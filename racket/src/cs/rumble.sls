@@ -667,6 +667,7 @@
           set-phantom-bytes!
           set-garbage-collect-notify!             ; not exported to Racket
           set-reachable-size-increments-callback! ; not exported to Racket
+          set-accounting-trigger!                 ; not exported to Racket
           set-custodian-memory-use-proc!          ; not exported to Racket
           set-immediate-allocation-check-proc!    ; not exported to Racket
           set-incremental-collection-enabled!     ; not exported to Racket

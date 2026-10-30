@@ -33,22 +33,22 @@
                 (1/custodian-account-root! custodian-account-root!)
                 (1/custodian-box-value custodian-box-value)
                 (1/custodian-box? custodian-box?)
-                (custodian-limit-evt custodian-limit-evt)
+                (1/custodian-limit-evt custodian-limit-evt)
                 (1/custodian-limit-memory custodian-limit-memory)
                 (1/custodian-managed-list custodian-managed-list)
                 (1/custodian-memory-accounting-available?
                  custodian-memory-accounting-available?)
                 (1/custodian-memory-limits custodian-memory-limits)
                 (1/custodian-require-memory custodian-require-memory)
-                (custodian-resume-all custodian-resume-all)
+                (1/custodian-resume-all custodian-resume-all)
                 (1/custodian-set-memory-limit! custodian-set-memory-limit!)
                 (1/custodian-shut-down? custodian-shut-down?)
                 (1/custodian-shutdown-all custodian-shutdown-all)
                 (1/custodian-shutdown-reason custodian-shutdown-reason)
                 (custodian-shutdown-root-at-exit
                  custodian-shutdown-root-at-exit)
-                (custodian-suspend-all custodian-suspend-all)
-                (custodian-suspended? custodian-suspended?)
+                (1/custodian-suspend-all custodian-suspend-all)
+                (1/custodian-suspended? custodian-suspended?)
                 (1/custodian? custodian?)
                 (1/dynamic-place dynamic-place)
                 (1/evt? evt?)
@@ -1304,6 +1304,8 @@
    (primitive-table '|#%engine|)
    'set-reachable-size-increments-callback!
    #f))
+(define set-accounting-trigger!
+  (hash-ref (primitive-table '|#%engine|) 'set-accounting-trigger! #f))
 (define set-custodian-memory-use-proc!
   (hash-ref (primitive-table '|#%engine|) 'set-custodian-memory-use-proc! #f))
 (define set-immediate-allocation-check-proc!
@@ -6327,6 +6329,7 @@
                        (cons app_0 (custodian-limits limit-cust36_0))))
                     (|#%app| host:enable-interrupts)
                     (update-immediate-limit! limit-cust36_0)
+                    (lower-accounting-trigger! limit-cust36_0 need-amt37_0)
                     (check-limit-custodian limit-cust36_0)))
                 (unlock-custodians)))))))
     (|#%name|
@@ -6457,6 +6460,11 @@
                               cust40_0
                               (- removed-fired_0)
                               #f))
+                           (if (if amount41_0
+                                 (not (1/custodian-shut-down? stop-cust_0))
+                                 #f)
+                             (lower-accounting-trigger! cust40_0 amount41_0)
+                             (void))
                            (update-immediate-limit! cust40_0)
                            (check-limit-custodian cust40_0)))))))
                 (unlock-custodians)))))))
@@ -6691,35 +6699,41 @@
          c_0
          "current custodian"
          cc_0)))))
-(define custodian-suspend-all
-  (lambda (c_0)
-    (begin
-      (if (1/custodian? c_0)
-        (void)
-        (raise-argument-error 'custodian-suspend-all "custodian?" c_0))
-      (check-manages 'custodian-suspend-all c_0)
-      (start-atomic)
-      (begin0 (do-custodian-suspend-all c_0) (end-atomic/no-barrier-exit))
-      (|#%app| post-shutdown-action))))
-(define custodian-resume-all
-  (lambda (c_0)
-    (begin
-      (if (1/custodian? c_0)
-        (void)
-        (raise-argument-error 'custodian-resume-all "custodian?" c_0))
-      (check-strict-ancestor 'custodian-resume-all c_0)
-      (start-atomic)
-      (begin0 (do-custodian-resume-all c_0) (end-atomic)))))
-(define custodian-suspended?
-  (lambda (c_0)
-    (begin
-      (if (1/custodian? c_0)
-        (void)
-        (raise-argument-error 'custodian-suspended? "custodian?" c_0))
-      (begin
-        (lock-custodians)
-        (let ((paused?_0 (custodian-paused-in-chain? c_0)))
-          (begin (unlock-custodians) paused?_0))))))
+(define 1/custodian-suspend-all
+  (|#%name|
+   custodian-suspend-all
+   (lambda (c_0)
+     (begin
+       (if (1/custodian? c_0)
+         (void)
+         (raise-argument-error 'custodian-suspend-all "custodian?" c_0))
+       (check-manages 'custodian-suspend-all c_0)
+       (start-atomic)
+       (begin0 (do-custodian-suspend-all c_0) (end-atomic/no-barrier-exit))
+       (|#%app| post-shutdown-action)))))
+(define 1/custodian-resume-all
+  (|#%name|
+   custodian-resume-all
+   (lambda (c_0)
+     (begin
+       (if (1/custodian? c_0)
+         (void)
+         (raise-argument-error 'custodian-resume-all "custodian?" c_0))
+       (check-strict-ancestor 'custodian-resume-all c_0)
+       (start-atomic)
+       (begin0 (do-custodian-resume-all c_0) (end-atomic))))))
+(define 1/custodian-suspended?
+  (|#%name|
+   custodian-suspended?
+   (lambda (c_0)
+     (begin
+       (if (1/custodian? c_0)
+         (void)
+         (raise-argument-error 'custodian-suspended? "custodian?" c_0))
+       (begin
+         (lock-custodians)
+         (let ((paused?_0 (custodian-paused-in-chain? c_0)))
+           (begin (unlock-custodians) paused?_0)))))))
 (define finish_2968
   (make-struct-type-install-properties
    '(limit-state)
@@ -6913,13 +6927,26 @@
   (|#%name|
    custodian-limit-event-c
    (record-accessor struct:custodian-limit-event 0)))
-(define custodian-limit-evt
-  (lambda (c_0)
-    (begin
-      (if (1/custodian? c_0)
-        (void)
-        (raise-argument-error 'custodian-limit-evt "custodian?" c_0))
-      (custodian-limit-event43.1 c_0))))
+(define 1/custodian-limit-evt
+  (|#%name|
+   custodian-limit-evt
+   (lambda (c_0)
+     (begin
+       (if (1/custodian? c_0)
+         (void)
+         (raise-argument-error 'custodian-limit-evt "custodian?" c_0))
+       (custodian-limit-event43.1 c_0)))))
+(define MB 1048576)
+(define limit-check-budget
+  (lambda (amount_0 use_0)
+    (let ((app_0 (- (max 16777216 (quotient amount_0 10)) 8388608)))
+      (max app_0 (- amount_0 use_0)))))
+(define lower-accounting-trigger!
+  (lambda (c_0 amount_0)
+    (|#%app|
+     set-accounting-trigger!
+     (limit-check-budget amount_0 (custodian-memory-use c_0))
+     'lower)))
 (define add-account-root!
   (lambda (c_0 v_0)
     (begin
@@ -7013,7 +7040,7 @@
 (define memory-limit-lock (make-mutex))
 (define compute-memory-sizes 0)
 (define computed-memory-sizes? #f)
-(define effect_2678
+(define effect_2675
   (begin
     (void
      (|#%app|
@@ -7220,156 +7247,180 @@
                                            (for-loop_0 rest_0 rest_1))))))
                                  (values))))))
                           (for-loop_0 sizes_0 custs_1))
-                         (let ((any-limits?_0
-                                (letrec*
-                                 ((c-loop_0
-                                   (|#%name|
-                                    c-loop
-                                    (lambda (c_0)
-                                      (let ((gc-roots_0
-                                             (custodian-gc-roots c_0)))
-                                        (let ((roots_1
-                                               (let ((app_0
-                                                      (hash-ref
-                                                       custodian-future-threads_0
-                                                       c_0
-                                                       null)))
-                                                 (append
-                                                  app_0
-                                                  (if gc-roots_0
-                                                    (hash-keys gc-roots_0)
-                                                    null)))))
-                                          (let ((any-limits?_0
-                                                 (letrec*
-                                                  ((for-loop_0
-                                                    (|#%name|
-                                                     for-loop
-                                                     (lambda (any-limits?_0
-                                                              lst_0)
-                                                       (if (pair? lst_0)
-                                                         (let ((root_0
-                                                                (unsafe-car
-                                                                 lst_0)))
-                                                           (let ((rest_0
-                                                                  (unsafe-cdr
+                         (let ((next-trigger_0 #f))
+                           (let ((any-limits?_0
+                                  (letrec*
+                                   ((c-loop_0
+                                     (|#%name|
+                                      c-loop
+                                      (lambda (c_0)
+                                        (let ((gc-roots_0
+                                               (custodian-gc-roots c_0)))
+                                          (let ((roots_1
+                                                 (let ((app_0
+                                                        (hash-ref
+                                                         custodian-future-threads_0
+                                                         c_0
+                                                         null)))
+                                                   (append
+                                                    app_0
+                                                    (if gc-roots_0
+                                                      (hash-keys gc-roots_0)
+                                                      null)))))
+                                            (let ((any-limits?_0
+                                                   (letrec*
+                                                    ((for-loop_0
+                                                      (|#%name|
+                                                       for-loop
+                                                       (lambda (any-limits?_0
+                                                                lst_0)
+                                                         (if (pair? lst_0)
+                                                           (let ((root_0
+                                                                  (unsafe-car
                                                                    lst_0)))
-                                                             (let ((any-limits?_1
-                                                                    (if (let ((or-part_0
-                                                                               (1/custodian?
-                                                                                root_0)))
-                                                                          (if or-part_0
-                                                                            or-part_0
-                                                                            (1/place?
-                                                                             root_0)))
-                                                                      (let ((any-limits?_1
-                                                                             (let ((next-c_0
-                                                                                    (if (1/custodian?
-                                                                                         root_0)
-                                                                                      root_0
-                                                                                      (place-custodian
-                                                                                       root_0))))
-                                                                               (let ((root-any-limits?_0
-                                                                                      (c-loop_0
-                                                                                       next-c_0)))
-                                                                                 (begin
-                                                                                   (set-custodian-memory-use!
-                                                                                    c_0
-                                                                                    (let ((app_0
-                                                                                           (custodian-memory-use
-                                                                                            next-c_0)))
-                                                                                      (+
-                                                                                       app_0
-                                                                                       (custodian-memory-use
-                                                                                        c_0))))
-                                                                                   (if root-any-limits?_0
-                                                                                     root-any-limits?_0
-                                                                                     any-limits?_0))))))
-                                                                        (values
-                                                                         any-limits?_1))
-                                                                      any-limits?_0)))
-                                                               (for-loop_0
-                                                                any-limits?_1
-                                                                rest_0))))
-                                                         any-limits?_0)))))
-                                                  (for-loop_0 #f roots_1))))
-                                            (let ((use_0
-                                                   (custodian-memory-use c_0)))
-                                              (let ((limits_0
-                                                     (custodian-limits c_0)))
-                                                (let ((any-armed?_0
-                                                       (letrec*
-                                                        ((for-loop_0
-                                                          (|#%name|
-                                                           for-loop
-                                                           (lambda (any-armed?_0
+                                                             (let ((rest_0
+                                                                    (unsafe-cdr
+                                                                     lst_0)))
+                                                               (let ((any-limits?_1
+                                                                      (if (let ((or-part_0
+                                                                                 (1/custodian?
+                                                                                  root_0)))
+                                                                            (if or-part_0
+                                                                              or-part_0
+                                                                              (1/place?
+                                                                               root_0)))
+                                                                        (let ((any-limits?_1
+                                                                               (let ((next-c_0
+                                                                                      (if (1/custodian?
+                                                                                           root_0)
+                                                                                        root_0
+                                                                                        (place-custodian
+                                                                                         root_0))))
+                                                                                 (let ((root-any-limits?_0
+                                                                                        (c-loop_0
+                                                                                         next-c_0)))
+                                                                                   (begin
+                                                                                     (set-custodian-memory-use!
+                                                                                      c_0
+                                                                                      (let ((app_0
+                                                                                             (custodian-memory-use
+                                                                                              next-c_0)))
+                                                                                        (+
+                                                                                         app_0
+                                                                                         (custodian-memory-use
+                                                                                          c_0))))
+                                                                                     (if root-any-limits?_0
+                                                                                       root-any-limits?_0
+                                                                                       any-limits?_0))))))
+                                                                          (values
+                                                                           any-limits?_1))
+                                                                        any-limits?_0)))
+                                                                 (for-loop_0
+                                                                  any-limits?_1
+                                                                  rest_0))))
+                                                           any-limits?_0)))))
+                                                    (for-loop_0 #f roots_1))))
+                                              (let ((use_0
+                                                     (custodian-memory-use
+                                                      c_0)))
+                                                (let ((limits_0
+                                                       (custodian-limits c_0)))
+                                                  (let ((any-armed?_0
+                                                         (letrec*
+                                                          ((for-loop_0
+                                                            (|#%name|
+                                                             for-loop
+                                                             (lambda (any-armed?_0
+                                                                      lst_0)
+                                                               (if (pair?
                                                                     lst_0)
-                                                             (if (pair? lst_0)
-                                                               (let ((limit_0
-                                                                      (unsafe-car
-                                                                       lst_0)))
-                                                                 (let ((rest_0
-                                                                        (unsafe-cdr
+                                                                 (let ((limit_0
+                                                                        (unsafe-car
                                                                          lst_0)))
-                                                                   (let ((any-armed?_1
-                                                                          (if (memory-limit-armed?
-                                                                               limit_0)
-                                                                            (let ((any-armed?_1
-                                                                                   (if (<=
-                                                                                        (memory-limit-amount
-                                                                                         limit_0)
-                                                                                        use_0)
-                                                                                     (begin
-                                                                                       (set-memory-limit-armed?!
-                                                                                        limit_0
-                                                                                        #f)
-                                                                                       (queue-limit-trigger!
-                                                                                        c_0
-                                                                                        limit_0
-                                                                                        use_0)
-                                                                                       any-armed?_0)
-                                                                                     #t)))
-                                                                              (values
-                                                                               any-armed?_1))
-                                                                            any-armed?_0)))
-                                                                     (for-loop_0
-                                                                      any-armed?_1
-                                                                      rest_0))))
-                                                               any-armed?_0)))))
-                                                        (for-loop_0
-                                                         #f
-                                                         limits_0))))
-                                                  (begin
-                                                    (if (if (pair? limits_0)
-                                                          (let ((or-part_0
-                                                                 (not
-                                                                  any-armed?_0)))
-                                                            (if or-part_0
-                                                              or-part_0
-                                                              (let ((or-part_1
-                                                                     (not
+                                                                   (let ((rest_0
+                                                                          (unsafe-cdr
+                                                                           lst_0)))
+                                                                     (let ((any-armed?_1
+                                                                            (if (memory-limit-armed?
+                                                                                 limit_0)
+                                                                              (let ((any-armed?_1
+                                                                                     (if (<=
+                                                                                          (memory-limit-amount
+                                                                                           limit_0)
+                                                                                          use_0)
+                                                                                       (begin
+                                                                                         (set-memory-limit-armed?!
+                                                                                          limit_0
+                                                                                          #f)
+                                                                                         (queue-limit-trigger!
+                                                                                          c_0
+                                                                                          limit_0
+                                                                                          use_0)
+                                                                                         any-armed?_0)
+                                                                                       (let ((budget_0
+                                                                                              (limit-check-budget
+                                                                                               (memory-limit-amount
+                                                                                                limit_0)
+                                                                                               use_0)))
+                                                                                         (begin
+                                                                                           (if (let ((or-part_0
+                                                                                                      (not
+                                                                                                       next-trigger_0)))
+                                                                                                 (if or-part_0
+                                                                                                   or-part_0
+                                                                                                   (<
+                                                                                                    budget_0
+                                                                                                    next-trigger_0)))
+                                                                                             (set! next-trigger_0
+                                                                                               budget_0)
+                                                                                             (void))
+                                                                                           #t)))))
+                                                                                (values
+                                                                                 any-armed?_1))
+                                                                              any-armed?_0)))
+                                                                       (for-loop_0
+                                                                        any-armed?_1
+                                                                        rest_0))))
+                                                                 any-armed?_0)))))
+                                                          (for-loop_0
+                                                           #f
+                                                           limits_0))))
+                                                    (begin
+                                                      (if (if (pair? limits_0)
+                                                            (let ((or-part_0
+                                                                   (not
+                                                                    any-armed?_0)))
+                                                              (if or-part_0
+                                                                or-part_0
+                                                                (let ((or-part_1
+                                                                       (not
+                                                                        (custodian-gc-roots
+                                                                         c_0))))
+                                                                  (if or-part_1
+                                                                    or-part_1
+                                                                    (zero?
+                                                                     (hash-count
                                                                       (custodian-gc-roots
-                                                                       c_0))))
-                                                                (if or-part_1
-                                                                  or-part_1
-                                                                  (zero?
-                                                                   (hash-count
-                                                                    (custodian-gc-roots
-                                                                     c_0)))))))
-                                                          #f)
-                                                      (hash-remove!
-                                                       custodians-with-limits
-                                                       c_0)
-                                                      (void))
-                                                    (if any-limits?_0
-                                                      any-limits?_0
-                                                      any-armed?_0))))))))))))
-                                 (c-loop_0 initial-place-root-custodian))))
-                           (begin
-                             (if any-limits?_0
-                               (void)
-                               (set! compute-memory-sizes
-                                 (sub1 compute-memory-sizes)))
-                             (set! computed-memory-sizes? #t))))))))))))))))
+                                                                       c_0)))))))
+                                                            #f)
+                                                        (hash-remove!
+                                                         custodians-with-limits
+                                                         c_0)
+                                                        (void))
+                                                      (if any-limits?_0
+                                                        any-limits?_0
+                                                        any-armed?_0))))))))))))
+                                   (c-loop_0 initial-place-root-custodian))))
+                             (begin
+                               (|#%app|
+                                set-accounting-trigger!
+                                next-trigger_0
+                                'replace)
+                               (if any-limits?_0
+                                 (void)
+                                 (set! compute-memory-sizes
+                                   (sub1 compute-memory-sizes)))
+                               (set! computed-memory-sizes? #t)))))))))))))))))
     (void)))
 (define effect_2620
   (begin

@@ -70,6 +70,7 @@
         [unsafe-make-weak-hasheq host:unsafe-make-weak-hasheq]
 
         set-reachable-size-increments-callback!
+        set-accounting-trigger!
         set-custodian-memory-use-proc!
         set-immediate-allocation-check-proc!
 

@@ -166,6 +166,17 @@ registered with @racket[limit-cust], but disarmed: see
              only one of the custodians would have reduced memory use
              for other custodians.}
 
+While a limit is armed, Racket schedules the collections that check
+it according to the limit, not only according to the size of the
+whole heap: if the custodian used @racket[_use] bytes at the last
+check, the next check happens once memory use has grown by about
+@racket[(- limit-amt _use)] bytes, and at most by
+@racket[(max (* 16 1024 1024) (quotient limit-amt 10))] bytes when
+@racket[_use] is close to @racket[limit-amt]. A limit is therefore
+noticed when @racket[limit-cust] owns at most about that much more
+than @racket[limit-amt] bytes, at the cost of more frequent major
+collections while a custodian's use stays near its limit.
+
 For reliable shutdown, @racket[limit-amt] for
 @racket[custodian-limit-memory] must be much lower than the total
 amount of memory available (minus the size of memory that is

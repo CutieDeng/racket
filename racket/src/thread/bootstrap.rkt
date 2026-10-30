@@ -289,6 +289,7 @@
                   'set-reachable-size-increments-callback! (lambda (proc) (void))
                   'set-custodian-memory-use-proc! (lambda (proc) (void))
                   'set-immediate-allocation-check-proc! (lambda (proc) (void))
+                  'set-accounting-trigger! (lambda (n mode) (void))
                   'exn:break/non-engine exn:break/non-engine
                   'exn:break:hang-up/non-engine exn:break:hang-up/non-engine
                   'exn:break:terminate/non-engine exn:break:terminate/non-engine

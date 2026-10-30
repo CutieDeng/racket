@@ -35,6 +35,30 @@
 (define (set-reachable-size-increments-callback! proc)
   (set! reachable-size-increments-callback proc))
 
+;; #f or a number of bytes: when memory use has grown by that much since
+;; the end of the last major collection, the next collection is a major
+;; one, which checks custodian memory limits. A major collection is
+;; otherwise scheduled relative to the size of the whole heap (see
+;; `trigger-major-gc-allocated`), so a limit that is small compared to
+;; the heap could be exceeded by any amount before it is checked. The
+;; thread layer sets the value from the armed limits after each
+;; accounting collection ('replace) and when a limit is armed ('lower).
+;; PLT_ACCOUNTING_TRIGGER=off disables this, for comparisons.
+(define accounting-trigger #f)
+(define accounting-trigger-enabled?
+  (not (equal? (getenv "PLT_ACCOUNTING_TRIGGER") "off")))
+(define allocated-after-major 0)
+(define (set-accounting-trigger! n mode)
+  (when accounting-trigger-enabled?
+    (with-interrupts-disabled
+     (set! accounting-trigger
+           (cond
+            [(eq? mode 'lower) (if (and n accounting-trigger) (min n accounting-trigger) (or n accounting-trigger))]
+            [else n])))))
+(define (accounting-trigger-reached? allocated)
+  (let ([n accounting-trigger])
+    (and n (>= (- allocated allocated-after-major) n))))
+
 (define allocating-places 1)
 (define (collect-trip-for-allocating-places! delta)
   (with-global-lock
@@ -141,8 +165,10 @@
                       [(and (not g)
                             (or (>= pre-allocated trigger-major-gc-allocated)
                                 (>= pre-allocated+overhead trigger-major-gc-allocated+overhead)
-                                (>= non-full-gc-counter 10000)))
-                       ;; Force a major collection if memory use has doubled
+                                (>= non-full-gc-counter 10000)
+                                (accounting-trigger-reached? pre-allocated)))
+                       ;; Force a major collection if memory use has doubled,
+                       ;; or if it has grown enough to check memory limits
                        (collect-maximum-generation)]
                       [else
                        ;; Find the minor generation implied by the counter
@@ -219,7 +245,8 @@
             (let ([scale (lambda (n)
                            (+ n (inexact->exact (floor (* (sqrt (max 0 n)) GC-TRIGGER-FACTOR)))))])
               (set! trigger-major-gc-allocated (scale (- post-allocated (bytes-finalized))))
-              (set! trigger-major-gc-allocated+overhead (scale post-allocated+overhead))))
+              (set! trigger-major-gc-allocated+overhead (scale post-allocated+overhead)))
+            (set! allocated-after-major post-allocated))
           (update-eq-hash-code-table-size!)
           (update-struct-procs-table-sizes!)
           (poll-foreign-guardian)
@@ -295,7 +322,10 @@
       ;; Watch out for radiply growing memory use that isn't captured
       ;; fast enough by regularly scheduled event checking because it's
       ;; allocated in large chunks
-      (when (>= (bytes-allocated 0) trigger-major-gc-allocated)
+      (when (or (>= (bytes-allocated 0) trigger-major-gc-allocated)
+                ;; check the trigger first: `(bytes-allocated)` is not free
+                (and accounting-trigger
+                     (accounting-trigger-reached? (bytes-allocated))))
         (when (eqv? (place-thread-category) PLACE-MAIN-THREAD)
           (set-timer 1))))))
 

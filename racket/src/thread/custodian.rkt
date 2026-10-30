@@ -532,6 +532,7 @@
                                         (custodian-limits limit-cust)))
     (host:enable-interrupts)
     (update-immediate-limit! limit-cust)
+    (lower-accounting-trigger! limit-cust need-amt)
     (check-limit-custodian limit-cust))
   (unlock-custodians))
 
@@ -561,6 +562,8 @@
     (host:enable-interrupts)
     (unless (zero? removed-fired)
       (adjust-limit-triggers! cust (- removed-fired) #f))
+    (when (and amount (not (custodian-shut-down? stop-cust)))
+      (lower-accounting-trigger! cust amount))
     (update-immediate-limit! cust)
     (check-limit-custodian cust))
   (unlock-custodians))
@@ -805,6 +808,24 @@
   (custodian-limit-event c))
 
 ;; ----------------------------------------
+;; Bounding how far use can exceed a limit before it is checked
+
+;; Memory use may grow by `(limit-check-budget amount use)` bytes before
+;; a limit of `amount` bytes for a custodian that used `use` bytes at
+;; the last check must be checked again. Checking at that growth, which
+;; the host notices within the collection trip (8 MB), keeps use at a
+;; check below `amount + max(16 MB, amount / 10)`; with less room left
+;; than that step, the step bounds how often checks happen
+(define MB (* 1024 1024))
+(define (limit-check-budget amount use)
+  (max (- (max (* 16 MB) (quotient amount 10)) (* 8 MB))
+       (- amount use)))
+
+;; With the custodian lock held, after arming a limit
+(define (lower-accounting-trigger! c amount)
+  (set-accounting-trigger! (limit-check-budget amount (custodian-memory-use c)) 'lower))
+
+;; ----------------------------------------
 
 ;; With the custodian lock held
 (define (add-account-root! c v)
@@ -968,6 +989,7 @@
                    (for ([size (in-list sizes)]
                          [c (in-list custs)])
                      (set-custodian-memory-use! c (+ size (custodian-memory-use c))))
+                   (define next-trigger #f)
                    ;; Merge child counts to parents:
                    (define any-limits?
                      (let c-loop ([c initial-place-root-custodian])
@@ -998,13 +1020,18 @@
                               (set-memory-limit-armed?! limit #f)
                               (queue-limit-trigger! c limit use)
                               any-armed?]
-                             [else #t])))
+                             [else
+                              (define budget (limit-check-budget (memory-limit-amount limit) use))
+                              (when (or (not next-trigger) (budget . < . next-trigger))
+                                (set! next-trigger budget))
+                              #t])))
                        (when (and (pair? limits)
                                   (or (not any-armed?)
                                       (not (custodian-gc-roots c))
                                       (zero? (hash-count (custodian-gc-roots c)))))
                          (hash-remove! custodians-with-limits c))
                        (or any-limits? any-armed?)))
+                   (set-accounting-trigger! next-trigger 'replace)
                    ;; If no limits are installed, decay demand for memory counts:
                    (unless any-limits?
                      (set! compute-memory-sizes (sub1 compute-memory-sizes)))

@@ -30,6 +30,7 @@
                   [set-ctl-c-handler! rumble:set-ctl-c-handler!]
                   [set-break-enabled-transition-hook! rumble:set-break-enabled-transition-hook!]
                   [set-reachable-size-increments-callback! rumble:set-reachable-size-increments-callback!]
+                  [set-accounting-trigger! rumble:set-accounting-trigger!]
                   [set-custodian-memory-use-proc! rumble:set-custodian-memory-use-proc!]
                   [set-immediate-allocation-check-proc! rumble:set-immediate-allocation-check-proc!]
                   [continuation-current-primitive rumble:continuation-current-primitive]))
@@ -229,6 +230,7 @@
         'set-break-enabled-transition-hook! rumble:set-break-enabled-transition-hook!
         'continuation-marks rumble:continuation-marks
         'set-reachable-size-increments-callback! rumble:set-reachable-size-increments-callback!
+        'set-accounting-trigger! rumble:set-accounting-trigger!
         'set-custodian-memory-use-proc! rumble:set-custodian-memory-use-proc!
         'set-immediate-allocation-check-proc! rumble:set-immediate-allocation-check-proc!
         'exn:break/non-engine exn:break
