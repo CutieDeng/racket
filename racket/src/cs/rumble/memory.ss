@@ -35,16 +35,16 @@
 (define (set-reachable-size-increments-callback! proc)
   (set! reachable-size-increments-callback proc))
 
-;; #f or a number of bytes: when memory use may have grown by that much
-;; since the last major collection, the next collection is a major one,
-;; which checks custodian memory limits. The growth counted is the
-;; increase in memory use since the end of the last major collection plus
-;; what collections of older generations have freed since then: data
-;; that was live at the major collection is only in older generations,
-;; so this is never less than the size of data allocated since then and
-;; still live (measuring memory use alone undercounts when a minor
-;; collection frees older data meanwhile), while garbage that dies young
-;; does not count. A major collection is
+;; #f or a number of bytes: when memory use has grown by that much since
+;; the last major collection, the next collection is a major one, which
+;; checks custodian memory limits. The growth counted is the sum of the
+;; increases of memory use from the end of one collection to the end of
+;; the next (and since the end of the last one), so that a collection
+;; that frees older data does not hide growth before it, as measuring
+;; from the end of the major collection would; garbage that dies young
+;; does not count. Growth in an interval that also frees older data is
+;; reduced by what is freed, which can delay a check by up to the
+;; allocation in that interval. A major collection is
 ;; otherwise scheduled relative to the size of the whole heap (see
 ;; `trigger-major-gc-allocated`), so a limit that is small compared to
 ;; the heap could be exceeded by any amount before it is checked. The
@@ -54,8 +54,8 @@
 (define accounting-trigger #f)
 (define accounting-trigger-enabled?
   (not (equal? (getenv "PLT_ACCOUNTING_TRIGGER") "off")))
-(define allocated-after-major 0)
-(define freed-older-since-major 0)
+(define growth-since-major 0)
+(define allocated-after-last 0) ; memory use at the end of the last collection
 (define (set-accounting-trigger! n mode)
   (when accounting-trigger-enabled?
     (with-interrupts-disabled
@@ -65,7 +65,7 @@
             [else n])))))
 (define (accounting-trigger-reached? allocated)
   (let ([n accounting-trigger])
-    (and n (>= (+ (- allocated allocated-after-major) freed-older-since-major) n))))
+    (and n (>= (+ growth-since-major (max 0 (- allocated allocated-after-last))) n))))
 
 (define allocating-places 1)
 (define (collect-trip-for-allocating-places! delta)
@@ -254,13 +254,11 @@
                            (+ n (inexact->exact (floor (* (sqrt (max 0 n)) GC-TRIGGER-FACTOR)))))])
               (set! trigger-major-gc-allocated (scale (- post-allocated (bytes-finalized))))
               (set! trigger-major-gc-allocated+overhead (scale post-allocated+overhead))))
-          (cond
-           [(= gen (collect-maximum-generation))
-            (set! allocated-after-major post-allocated)
-            (set! freed-older-since-major 0)]
-           [(fx> gen 0)
-            (set! freed-older-since-major
-                  (+ freed-older-since-major (max 0 (- pre-allocated post-allocated))))])
+          (set! growth-since-major
+                (if (= gen (collect-maximum-generation))
+                    0
+                    (+ growth-since-major (max 0 (- post-allocated allocated-after-last)))))
+          (set! allocated-after-last post-allocated)
           (update-eq-hash-code-table-size!)
           (update-struct-procs-table-sizes!)
           (poll-foreign-guardian)
