@@ -420,7 +420,10 @@ reachable from it that are not charged to a subordinate of
 reachable from a value or thread that is charged to a superior of
 @racket[cust]. Ordinarily, a value that is reachable from several
 custodians' threads and values is charged to the most superior of
-them.
+them. This applies to a @racket[v] that refers to other values, such
+as a pair, vector, box, hash table, structure, or procedure; a value
+without references to other values, such as a byte string, is
+charged to whichever custodian reaches it first.
 
 Unlike a @tech{custodian box}, @racket[cust] does not retain
 @racket[v]: the registration is dropped when @racket[v] is otherwise

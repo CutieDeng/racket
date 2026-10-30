@@ -166,7 +166,9 @@
    [pair
     (case-space
      [(< space-weakpair)
-      (space space-impure)
+      (space (cond
+               [(and-counts (is_counting_root si _)) space-count-impure]
+               [else space-impure]))
       (try-double-pair trace pair-car
                        trace pair-cdr
                        countof-pair)]
@@ -388,6 +390,7 @@
       ;; if not, vectors will need their own space
       (space
        (cond
+         [(and-counts (is_counting_root si _)) space-count-impure]
          [(& (cast uptr _tf_) vector_immutable_flag)
           (cond
            [_backreferences?_ space-pure-typed-object]
@@ -398,7 +401,7 @@
            [else space-impure])]))
       (define len : uptr (Svector_length _))
       (size (size_vector len))
-      (mark)
+      (mark counting-root)
       (copy-type vector-type)
       (trace-ptrs vector-data len)
       (pad (when (== (& len 1) 0)
@@ -410,11 +413,12 @@
       ;; if not, stencil vectors will need their own space
       (space
        (cond
+        [(and-counts (is_counting_root si _)) space-count-impure]
         [_backreferences?_ space-impure-typed-object]
         [else space-impure]))
       (define len : uptr (Sstencil_vector_length _))
       (size (size_stencil_vector len))
-      (mark within-segment) ; see assertion
+      (mark within-segment counting-root) ; see assertion
       (assert-stencil-vector-size)
       (copy-type stencil-vector-type)
       (trace-ptrs stencil-vector-data len)
@@ -495,6 +499,7 @@
      [box
       (space
        (cond
+         [(and-counts (is_counting_root si _)) space-count-impure]
          [(== (box-type _) type-immutable-box)
           (cond
            [_backreferences?_ space-pure-typed-object]
@@ -504,7 +509,7 @@
             [_backreferences?_ space-impure-typed-object]
             [else space-impure])]))
       (size size-box)
-      (mark)
+      (mark counting-root)
       (copy-type box-type)
       (trace box-ref)
       (count countof-box)]
@@ -590,7 +595,7 @@
                [(and-counts (is_counting_root si _)) space-count-pure]
                [else space-pure-typed-object]))
       (size size-thread)
-      (mark one-bit)
+      (mark one-bit counting-root)
       (case-mode
        [self-test]
        [else
@@ -653,12 +658,13 @@
     (define qsi : seginfo* NULL)
     (cond
       [(&& (!= cdr_p _)
+           (&& (! (and-counts (is_counting_root si _)))
            (&& (== (TYPEBITS cdr_p) type_pair)
                (&& (== (ptr_get_segment cdr_p) (ptr_get_segment _))
                    (&& (!= (FWDMARKER cdr_p) forward_marker)
                        ;; Checking `marked_mask`, in
                        ;; case the cdr pair is locked
-                       (! (-> si marked_mask))))))
+                       (! (-> si marked_mask)))))))
        (size size-pair 2)
        (define new_cdr_p : ptr (cast ptr (+ (cast uptr _copy_) size_pair)))
        (set! (pair-car _copy_) (pair-car _))
@@ -678,7 +684,7 @@
        (count count-pair)])]
    [else
     (size size-pair)
-    (mark)
+    (mark counting-root)
     (assert (= (constant size-pair) (constant byte-alignment)))
     (do-car pair-car)
     (do-cdr pair-cdr)

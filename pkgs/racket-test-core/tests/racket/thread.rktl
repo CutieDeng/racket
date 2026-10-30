@@ -325,6 +325,17 @@
   (check-charged (lambda (c b)
                    (custodian-account-root! c b)
                    (lambda () b)))
+  ;; also when the host keeps `v`, whatever kind of value it is
+  (for ([make (list box (lambda (v) (cons v #f)) vector (lambda (v) (lambda () v)))]
+        [get (list unbox car (lambda (v) (vector-ref v 0)) (lambda (v) (v)))])
+    (define c (make-custodian))
+    (custodian-limit-memory c (* 4000 1024 1024) c) ; keeps accounting on
+    (define v (make (for/list ([i (in-range 300)]) (make-bytes 100000))))
+    (custodian-account-root! c v)
+    (collect-garbage)
+    (test #t >= (current-memory-use c) (* 25 1024 1024))
+    (void (get v))
+    (custodian-shutdown-all c))
   (let ([c (make-custodian)])
     (custodian-shutdown-all c)
     (err/rt-test (custodian-account-root! c 'x) exn:fail:contract?)))

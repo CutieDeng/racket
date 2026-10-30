@@ -14,7 +14,8 @@
 ;; is reclaimed and reported as `safety-valve`.
 
 (require racket/list
-         racket/string)
+         racket/string
+         racket/place)
 
 (define MB (* 1024 1024))
 (define SAFETY (* 1200 MB))
@@ -59,6 +60,37 @@
     (make-thread thunk)))
 
 (define (grow! b) (set-box! b (cons (make-bytes 100000) (unbox b))))
+
+;; R7, collection by collection: what a running limited thread's data,
+;; reachable only through its continuation marks, is charged to (the
+;; limit never triggers; it keeps accounting on); in MB per collection
+(define (mark-charges rounds)
+  (define c (make-custodian))
+  (custodian-limit-memory c (* 4000 MB) c)
+  (define out (make-channel))
+  (in-custodian c thread
+                (lambda ()
+                  (with-continuation-mark 'k (for/list ([i (in-range 800)]) (make-bytes 100000))
+                    (let ([r (for/list ([i (in-range rounds)])
+                               (collect-garbage)
+                               (mb (current-memory-use c)))])
+                      (channel-put out (cons (length (continuation-mark-set-first #f 'k)) r))))))
+  (begin0
+    (cdr (channel-get out))
+    (custodian-shutdown-all c)))
+
+;; `mark-charges` in a new place, after some major collections there.
+;; The place body is at this module's level, which is cheap to
+;; instantiate in the place (unlike the test submodule)
+(define (mark-charges-in-place rounds)
+  (define pl (place ch
+                    (define rounds (place-channel-get ch))
+                    (for ([i (in-range 6)]) (collect-garbage))
+                    (place-channel-put ch (mark-charges rounds))))
+  (place-channel-put pl rounds)
+  (begin0
+    (place-channel-get pl)
+    (place-wait pl)))
 
 ;; ----------------------------------------
 ;; E-items (current behavior)
@@ -486,6 +518,12 @@
     (define t (in-custodian c thread (caddr (assoc id e16-trials))))
     (define-values (how ms peak) (watch c t))
     (check-equal? how 'limit-shutdown (format "T10: ~a" id)))
+
+  ;; T10 in a place other than the main one, where the thread object is
+  ;; not in the static generation: charged at every collection
+  (let ([charges (mark-charges-in-place 8)])
+    (check-true (andmap (lambda (m) (>= m 70)) charges)
+                (format "T10 in a place: ~a MB" charges)))
 
   ;; Suspending or shutting down a custodian whose parallel thread is
   ;; allocating large objects (each checked against immediate limits)
