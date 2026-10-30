@@ -25,6 +25,7 @@
          custodian-require-memory
          custodian-limit-memory
          custodian-shut-down?
+         custodian-shutdown-reason
 
          custodian-subordinate?
          custodian-manages-reference?
@@ -108,7 +109,7 @@
                                       (let ([children (custodian-children c)])
                                         (lambda (c)
                                           (reference-sink children)
-                                          (do-custodian-shutdown-all c)))
+                                          (do-custodian-shutdown-all c #f 'parent)))
                                       #:weak? #t
                                       #:gc-root? #t))
   (set-custodian-parent-reference! c cref)
@@ -256,7 +257,7 @@
 
 (define (custodian-shutdown-root-at-exit)
   (atomically
-   (do-custodian-shutdown-all root-custodian #t)))
+   (do-custodian-shutdown-all root-custodian #t 'parent)))
 
 ;; Custodians across all places that have a queued shutdown. Hold the
 ;; memory-limit lock and also disable interrupts (or OK as a GC
@@ -302,7 +303,7 @@
      (host:enable-interrupts)
      (for ([c (in-list queued)]
            #:when (custodian-this-place? c))
-       (do-custodian-shutdown-all c))
+       (do-custodian-shutdown-all c #f 'memory))
      ;; A shutdown in response to a memory limit merits another
      ;; major GC to clean up and reset the expected heap size.
      ;; Otherwise, if another limit is put in place, it will be
@@ -329,9 +330,13 @@
   (eq? (custodian-place c) current-place))
 
 ;; In atomic mode (as promised with `custodian-shut-down?`
-(define (do-custodian-shutdown-all c [only-at-exit? #f])
+;; The `reason` is reported by `custodian-shutdown-reason`: 'explicit,
+;; 'memory (a memory limit), or 'parent (the custodian is shut down
+;; because a managing custodian is shut down, including at exit)
+(define (do-custodian-shutdown-all c [only-at-exit? #f] [reason 'explicit])
   (lock-custodians)
   (unless (custodian-shut-down? c)
+    (set-custodian-reason! c reason)
     (set-custodian-shut-down! c)
     (when (custodian-sync-futures? c)
       (futures-sync-for-custodian-shutdown))
@@ -341,7 +346,7 @@
           [(and only-at-exit?
                 (custodian? child))
            ;; propagate `only-at-exit?`
-           (do-custodian-shutdown-all child #t)]
+           (do-custodian-shutdown-all child #t 'parent)]
           [(or (not only-at-exit?)
                (at-exit-callback? callback))
            (if (procedure-arity-includes? callback 2)
@@ -364,6 +369,13 @@
     (set-custodian-memory-limits! c null)
     (host:enable-interrupts))
   (unlock-custodians))
+
+(define/who (custodian-shutdown-reason c)
+  (check who custodian? c)
+  (lock-custodians)
+  (define reason (custodian-reason c))
+  (unlock-custodians)
+  reason)
 
 (define (custodian-get-shutdown-sema c)
   (lock-custodians)

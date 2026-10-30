@@ -399,6 +399,7 @@
   [custodian-require-memory (known-procedure/no-prompt 8)]
   [custodian-shut-down? (known-procedure/no-prompt 2)]
   [custodian-shutdown-all (known-procedure/single-valued 2)]
+  [custodian-shutdown-reason (known-procedure/no-prompt 2)]
   [custodian? (known-procedure/pure/folding 2)]
   [custom-print-quotable-accessor (known-procedure/no-prompt 6)]
   [custom-print-quotable? (known-procedure/no-prompt 2)]

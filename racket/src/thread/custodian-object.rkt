@@ -57,7 +57,8 @@
                    [memory-limits #:mutable]   ; list of (cons limit #f-or-cust) where #f means "self"; lock with atomic/no-gc
                    [immediate-limit #:mutable] ; limit on immediate allocation
                    [sync-futures? #:mutable]   ; whether a sync with future threads is needed on shutdown
-                   [post-shutdown #:mutable])  ; callbacks to run in atomic mode after shutdown
+                   [post-shutdown #:mutable]   ; callbacks to run in atomic mode after shutdown
+                   [reason #:mutable])         ; why shut down: #f (not), 'memory, 'explicit, or 'parent
   #:authentic)
 
 (define (create-custodian parent)
@@ -73,7 +74,8 @@
              null   ; memory limits
              #f     ; immediate limit
              #f     ; sync-futures?
-             null)) ; post-shutdown
+             null   ; post-shutdown
+             #f))   ; reason
 
 ;; Might be called with the custodian lock already held or in atomic mode, so that
 ;; a shut-down check can guard work that sholdn't be done if

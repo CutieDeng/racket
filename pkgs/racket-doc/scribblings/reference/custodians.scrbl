@@ -56,6 +56,31 @@ custodian that is shut down, @racket[#f] otherwise.
 @history[#:added "6.11.0.5"]}
 
 
+@defproc[(custodian-shutdown-reason [cust custodian?])
+         (or/c #f 'memory 'explicit 'parent)]{
+
+Reports why @racket[cust] was shut down:
+
+@itemlist[
+
+ @item{@racket[#f] --- @racket[cust] has not been shut down.}
+
+ @item{@racket['memory] --- a memory limit registered with
+       @racket[custodian-limit-memory] named @racket[cust] as the
+       custodian to shut down.}
+
+ @item{@racket['explicit] --- @racket[cust] was passed to
+       @racket[custodian-shutdown-all].}
+
+ @item{@racket['parent] --- a custodian that manages @racket[cust]
+       was shut down (for any reason), or @racket[cust] was shut down
+       because Racket or its @tech{place} is exiting.}
+
+]
+
+@history[#:added "9.3.15"]}
+
+
 @defparam[current-custodian cust custodian?]{
 
 @margin-note{Custodians also manage @|eventspaces|

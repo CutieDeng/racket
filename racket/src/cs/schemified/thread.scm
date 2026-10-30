@@ -39,6 +39,7 @@
                 (1/custodian-require-memory custodian-require-memory)
                 (1/custodian-shut-down? custodian-shut-down?)
                 (1/custodian-shutdown-all custodian-shutdown-all)
+                (custodian-shutdown-reason custodian-shutdown-reason)
                 (custodian-shutdown-root-at-exit
                  custodian-shutdown-root-at-exit)
                 (1/custodian? custodian?)
@@ -2877,10 +2878,10 @@
       (end-atomic/no-barrier-exit))))
 (define init-custodian-lock!
   (lambda () (unsafe-place-local-set! cell.1$9 (make-mutex))))
-(define finish_2379
+(define finish_2349
   (make-struct-type-install-properties
    '(custodian)
-   13
+   14
    0
    #f
    (list (cons prop:authentic #t))
@@ -2896,8 +2897,8 @@
    (|#%nongenerative-uid| custodian)
    #f
    #f
-   '(13 . 8188)))
-(define effect_2161 (finish_2379 struct:custodian))
+   '(14 . 16380)))
+(define effect_2161 (finish_2349 struct:custodian))
 (define custodian1.1
   (|#%name|
    custodian
@@ -2930,6 +2931,8 @@
   (|#%name| custodian-sync-futures? (record-accessor struct:custodian 11)))
 (define custodian-post-shutdown
   (|#%name| custodian-post-shutdown (record-accessor struct:custodian 12)))
+(define custodian-reason
+  (|#%name| custodian-reason (record-accessor struct:custodian 13)))
 (define set-custodian-shutdown-sema!
   (|#%name| set-custodian-shutdown-sema! (record-mutator struct:custodian 2)))
 (define set-custodian-need-shutdown!
@@ -2956,10 +2959,12 @@
   (|#%name| set-custodian-sync-futures?! (record-mutator struct:custodian 11)))
 (define set-custodian-post-shutdown!
   (|#%name| set-custodian-post-shutdown! (record-mutator struct:custodian 12)))
+(define set-custodian-reason!
+  (|#%name| set-custodian-reason! (record-mutator struct:custodian 13)))
 (define create-custodian
   (lambda (parent_0)
     (let ((app_0 (|#%app| host:unsafe-make-weak-hasheq)))
-      (custodian1.1 app_0 (box #f) #f #f #f #f #f 0 #f null #f #f null))))
+      (custodian1.1 app_0 (box #f) #f #f #f #f #f 0 #f null #f #f null #f))))
 (define 1/custodian-shut-down?
   (|#%name|
    custodian-shut-down?
@@ -5386,14 +5391,17 @@
                   (begin
                     (set-custodian-place! c_0 (custodian-place parent_0))
                     (let ((cref_0
-                           (let ((temp43_0
+                           (let ((temp44_0
                                   (let ((children_0 (custodian-children c_0)))
                                     (|#%name|
-                                     temp43
+                                     temp44
                                      (lambda (c_1)
                                        (begin
                                          (reference-sink children_0)
-                                         (do-custodian-shutdown-all c_1)))))))
+                                         (do-custodian-shutdown-all
+                                          c_1
+                                          #f
+                                          'parent)))))))
                              (do-custodian-register.1
                               #f
                               #f
@@ -5402,7 +5410,7 @@
                               #t
                               parent_0
                               c_0
-                              temp43_0))))
+                              temp44_0))))
                       (begin
                         (set-custodian-parent-reference! c_0 cref_0)
                         (if cref_0
@@ -5664,7 +5672,10 @@
     (begin
       (start-atomic)
       (begin0
-        (do-custodian-shutdown-all (unsafe-place-local-ref cell.2$5) #t)
+        (do-custodian-shutdown-all
+         (unsafe-place-local-ref cell.2$5)
+         #t
+         'parent)
         (end-atomic)))))
 (define queued-shutdowns null)
 (define queue-custodian-shutdown!
@@ -5740,7 +5751,7 @@
                              (lambda ()
                                (if (custodian-this-place? c_0)
                                  (begin
-                                   (do-custodian-shutdown-all c_0)
+                                   (do-custodian-shutdown-all c_0 #f 'memory)
                                    (values))
                                  (values)))
                              (lambda () (for-loop_0 rest_0)))))
@@ -5767,97 +5778,119 @@
   (let ((do-custodian-shutdown-all_0
          (|#%name|
           do-custodian-shutdown-all
-          (lambda (c28_0 only-at-exit?27_0)
+          (lambda (c29_0 only-at-exit?27_0 reason28_0)
             (begin
               (lock-custodians)
-              (if (1/custodian-shut-down? c28_0)
+              (if (1/custodian-shut-down? c29_0)
                 (void)
                 (begin
-                  (set-custodian-shut-down! c28_0)
+                  (set-custodian-reason! c29_0 reason28_0)
                   (begin
-                    (if (custodian-sync-futures? c28_0)
-                      (|#%app| futures-sync-for-custodian-shutdown)
-                      (void))
+                    (set-custodian-shut-down! c29_0)
                     (begin
-                      (let ((ht_0 (custodian-children c28_0)))
-                        (letrec*
-                         ((for-loop_0
-                           (|#%name|
-                            for-loop
-                            (lambda (i_0)
-                              (if i_0
-                                (call-with-values
-                                 (lambda ()
-                                   (hash-iterate-key+value ht_0 i_0 #f))
-                                 (lambda (child_0 callback_0)
-                                   (begin
-                                     (if child_0
-                                       (if (if only-at-exit?27_0
-                                             (1/custodian? child_0)
-                                             #f)
-                                         (do-custodian-shutdown-all child_0 #t)
-                                         (if (let ((or-part_0
-                                                    (not only-at-exit?27_0)))
-                                               (if or-part_0
-                                                 or-part_0
-                                                 (at-exit-callback?
-                                                  callback_0)))
-                                           (if (procedure-arity-includes?
-                                                callback_0
-                                                2)
-                                             (|#%app| callback_0 child_0 c28_0)
-                                             (|#%app| callback_0 child_0))
-                                           (void)))
-                                       (void))
-                                     (for-loop_0
-                                      (hash-iterate-next ht_0 i_0)))))
-                                (values))))))
-                         (for-loop_0 (hash-iterate-first ht_0))))
+                      (if (custodian-sync-futures? c29_0)
+                        (|#%app| futures-sync-for-custodian-shutdown)
+                        (void))
                       (begin
-                        (hash-clear! (custodian-children c28_0))
+                        (let ((ht_0 (custodian-children c29_0)))
+                          (letrec*
+                           ((for-loop_0
+                             (|#%name|
+                              for-loop
+                              (lambda (i_0)
+                                (if i_0
+                                  (call-with-values
+                                   (lambda ()
+                                     (hash-iterate-key+value ht_0 i_0 #f))
+                                   (lambda (child_0 callback_0)
+                                     (begin
+                                       (if child_0
+                                         (if (if only-at-exit?27_0
+                                               (1/custodian? child_0)
+                                               #f)
+                                           (do-custodian-shutdown-all
+                                            child_0
+                                            #t
+                                            'parent)
+                                           (if (let ((or-part_0
+                                                      (not only-at-exit?27_0)))
+                                                 (if or-part_0
+                                                   or-part_0
+                                                   (at-exit-callback?
+                                                    callback_0)))
+                                             (if (procedure-arity-includes?
+                                                  callback_0
+                                                  2)
+                                               (|#%app|
+                                                callback_0
+                                                child_0
+                                                c29_0)
+                                               (|#%app| callback_0 child_0))
+                                             (void)))
+                                         (void))
+                                       (for-loop_0
+                                        (hash-iterate-next ht_0 i_0)))))
+                                  (values))))))
+                           (for-loop_0 (hash-iterate-first ht_0))))
                         (begin
-                          (if (custodian-gc-roots c28_0)
-                            (hash-clear! (custodian-gc-roots c28_0))
-                            (void))
+                          (hash-clear! (custodian-children c29_0))
                           (begin
-                            (let ((lst_0 (custodian-post-shutdown c28_0)))
-                              (letrec*
-                               ((for-loop_0
-                                 (|#%name|
-                                  for-loop
-                                  (lambda (lst_1)
-                                    (if (pair? lst_1)
-                                      (let ((proc_0 (unsafe-car lst_1)))
-                                        (let ((rest_0 (unsafe-cdr lst_1)))
-                                          (begin
-                                            (|#%app| proc_0)
-                                            (for-loop_0 rest_0))))
-                                      (values))))))
-                               (for-loop_0 lst_0)))
+                            (if (custodian-gc-roots c29_0)
+                              (hash-clear! (custodian-gc-roots c29_0))
+                              (void))
                             (begin
-                              (set-custodian-post-shutdown! c28_0 null)
+                              (let ((lst_0 (custodian-post-shutdown c29_0)))
+                                (letrec*
+                                 ((for-loop_0
+                                   (|#%name|
+                                    for-loop
+                                    (lambda (lst_1)
+                                      (if (pair? lst_1)
+                                        (let ((proc_0 (unsafe-car lst_1)))
+                                          (let ((rest_0 (unsafe-cdr lst_1)))
+                                            (begin
+                                              (|#%app| proc_0)
+                                              (for-loop_0 rest_0))))
+                                        (values))))))
+                                 (for-loop_0 lst_0)))
                               (begin
-                                (let ((sema_0 (custodian-shutdown-sema c28_0)))
-                                  (if sema_0
-                                    (semaphore-post-all sema_0)
-                                    (void)))
-                                (let ((p-cref_0
-                                       (custodian-parent-reference c28_0)))
-                                  (begin
-                                    (if p-cref_0
-                                      (1/unsafe-custodian-unregister
-                                       c28_0
-                                       p-cref_0)
-                                      (void))
-                                    (|#%app| host:disable-interrupts)
-                                    (remove-limit-custodian! c28_0)
-                                    (set-custodian-memory-limits! c28_0 null)
-                                    (|#%app| host:enable-interrupts))))))))))))
+                                (set-custodian-post-shutdown! c29_0 null)
+                                (begin
+                                  (let ((sema_0
+                                         (custodian-shutdown-sema c29_0)))
+                                    (if sema_0
+                                      (semaphore-post-all sema_0)
+                                      (void)))
+                                  (let ((p-cref_0
+                                         (custodian-parent-reference c29_0)))
+                                    (begin
+                                      (if p-cref_0
+                                        (1/unsafe-custodian-unregister
+                                         c29_0
+                                         p-cref_0)
+                                        (void))
+                                      (|#%app| host:disable-interrupts)
+                                      (remove-limit-custodian! c29_0)
+                                      (set-custodian-memory-limits! c29_0 null)
+                                      (|#%app|
+                                       host:enable-interrupts)))))))))))))
               (unlock-custodians))))))
     (case-lambda
-     ((c_0) (do-custodian-shutdown-all_0 c_0 #f))
+     ((c_0) (do-custodian-shutdown-all_0 c_0 #f 'explicit))
+     ((c_0 only-at-exit?_0 reason28_0)
+      (do-custodian-shutdown-all_0 c_0 only-at-exit?_0 reason28_0))
      ((c_0 only-at-exit?27_0)
-      (do-custodian-shutdown-all_0 c_0 only-at-exit?27_0)))))
+      (do-custodian-shutdown-all_0 c_0 only-at-exit?27_0 'explicit)))))
+(define custodian-shutdown-reason
+  (lambda (c_0)
+    (begin
+      (if (1/custodian? c_0)
+        (void)
+        (raise-argument-error 'custodian-shutdown-reason "custodian?" c_0))
+      (begin
+        (lock-custodians)
+        (let ((reason_0 (custodian-reason c_0)))
+          (begin (unlock-custodians) reason_0))))))
 (define custodian-get-shutdown-sema
   (lambda (c_0)
     (begin
@@ -5878,27 +5911,27 @@
   (let ((unsafe-add-post-custodian-shutdown_0
          (|#%name|
           unsafe-add-post-custodian-shutdown
-          (lambda (proc30_0 custodian29_0)
+          (lambda (proc31_0 custodian30_0)
             (begin
-              (if (if (procedure? proc30_0)
-                    (procedure-arity-includes? proc30_0 0)
+              (if (if (procedure? proc31_0)
+                    (procedure-arity-includes? proc31_0 0)
                     #f)
                 (void)
                 (raise-argument-error
                  'unsafe-add-post-custodian-shutdown
                  "(procedure-arity-includes/c 0)"
-                 proc30_0))
+                 proc31_0))
               (begin
-                (if (let ((or-part_0 (not custodian29_0)))
-                      (if or-part_0 or-part_0 (1/custodian? custodian29_0)))
+                (if (let ((or-part_0 (not custodian30_0)))
+                      (if or-part_0 or-part_0 (1/custodian? custodian30_0)))
                   (void)
                   (raise-argument-error
                    'unsafe-add-post-custodian-shutdown
                    "(or/c custodian? #f)"
-                   custodian29_0))
+                   custodian30_0))
                 (let ((c_0
-                       (if custodian29_0
-                         custodian29_0
+                       (if custodian30_0
+                         custodian30_0
                          (place-custodian (unsafe-place-local-ref cell.1$2)))))
                   (if (if (not
                            (place-parent (unsafe-place-local-ref cell.1$2)))
@@ -5911,14 +5944,14 @@
                       (lock-custodians)
                       (set-custodian-post-shutdown!
                        c_0
-                       (cons proc30_0 (custodian-post-shutdown c_0)))
+                       (cons proc31_0 (custodian-post-shutdown c_0)))
                       (unlock-custodians))))))))))
     (|#%name|
      unsafe-add-post-custodian-shutdown
      (case-lambda
       ((proc_0) (unsafe-add-post-custodian-shutdown_0 proc_0 #f))
-      ((proc_0 custodian29_0)
-       (unsafe-add-post-custodian-shutdown_0 proc_0 custodian29_0))))))
+      ((proc_0 custodian30_0)
+       (unsafe-add-post-custodian-shutdown_0 proc_0 custodian30_0))))))
 (define custodian-subordinate?
   (lambda (c_0 super-c_0)
     (letrec*
@@ -6040,24 +6073,24 @@
   (let ((custodian-limit-memory_0
          (|#%name|
           custodian-limit-memory
-          (lambda (limit-cust32_0 need-amt33_0 stop-cust31_0)
+          (lambda (limit-cust33_0 need-amt34_0 stop-cust32_0)
             (let ((stop-cust_0
-                   (if (eq? stop-cust31_0 unsafe-undefined)
-                     limit-cust32_0
-                     stop-cust31_0)))
+                   (if (eq? stop-cust32_0 unsafe-undefined)
+                     limit-cust33_0
+                     stop-cust32_0)))
               (begin
-                (if (1/custodian? limit-cust32_0)
+                (if (1/custodian? limit-cust33_0)
                   (void)
                   (raise-argument-error
                    'custodian-limit-memory
                    "custodian?"
-                   limit-cust32_0))
-                (if (exact-nonnegative-integer? need-amt33_0)
+                   limit-cust33_0))
+                (if (exact-nonnegative-integer? need-amt34_0)
                   (void)
                   (raise-argument-error
                    'custodian-limit-memory
                    "exact-nonnegative-integer?"
-                   need-amt33_0))
+                   need-amt34_0))
                 (if (1/custodian? stop-cust_0)
                   (void)
                   (raise-argument-error
@@ -6066,7 +6099,7 @@
                    stop-cust_0))
                 (|#%app| place-ensure-wakeup!)
                 (lock-custodians)
-                (if (let ((or-part_0 (1/custodian-shut-down? limit-cust32_0)))
+                (if (let ((or-part_0 (1/custodian-shut-down? limit-cust33_0)))
                       (if or-part_0
                         or-part_0
                         (1/custodian-shut-down? stop-cust_0)))
@@ -6074,36 +6107,36 @@
                   (begin
                     (|#%app| host:disable-interrupts)
                     (set-custodian-memory-limits!
-                     limit-cust32_0
+                     limit-cust33_0
                      (let ((app_0
                             (cons
-                             need-amt33_0
-                             (if (eq? limit-cust32_0 stop-cust_0)
+                             need-amt34_0
+                             (if (eq? limit-cust33_0 stop-cust_0)
                                #f
                                stop-cust_0))))
-                       (cons app_0 (custodian-memory-limits limit-cust32_0))))
+                       (cons app_0 (custodian-memory-limits limit-cust33_0))))
                     (|#%app| host:enable-interrupts)
-                    (if (eq? stop-cust_0 limit-cust32_0)
+                    (if (eq? stop-cust_0 limit-cust33_0)
                       (let ((old-limit_0
-                             (custodian-immediate-limit limit-cust32_0)))
+                             (custodian-immediate-limit limit-cust33_0)))
                         (if (let ((or-part_0 (not old-limit_0)))
                               (if or-part_0
                                 or-part_0
-                                (> old-limit_0 need-amt33_0)))
+                                (> old-limit_0 need-amt34_0)))
                           (set-custodian-immediate-limit!
-                           limit-cust32_0
-                           need-amt33_0)
+                           limit-cust33_0
+                           need-amt34_0)
                           (void)))
                       (void))
-                    (check-limit-custodian limit-cust32_0)))
+                    (check-limit-custodian limit-cust33_0)))
                 (unlock-custodians)))))))
     (|#%name|
      custodian-limit-memory
      (case-lambda
       ((limit-cust_0 need-amt_0)
        (custodian-limit-memory_0 limit-cust_0 need-amt_0 unsafe-undefined))
-      ((limit-cust_0 need-amt_0 stop-cust31_0)
-       (custodian-limit-memory_0 limit-cust_0 need-amt_0 stop-cust31_0))))))
+      ((limit-cust_0 need-amt_0 stop-cust32_0)
+       (custodian-limit-memory_0 limit-cust_0 need-amt_0 stop-cust32_0))))))
 (define custodians-with-limits (|#%app| host:unsafe-make-hasheq))
 (define check-limit-custodian
   (lambda (limit-cust_0)
@@ -6143,8 +6176,8 @@
          (raise-argument-error 'make-custodian-box "custodian?" c_0))
        (let ((b_0 (custodian-box1.1 v_0 (custodian-get-shutdown-sema c_0))))
          (begin
-           (if (let ((temp78_0 (lambda (b_1) (set-custodian-box-v! b_1 #f))))
-                 (do-custodian-register.1 #f #f #t #f #t c_0 b_0 temp78_0))
+           (if (let ((temp80_0 (lambda (b_1) (set-custodian-box-v! b_1 #f))))
+                 (do-custodian-register.1 #f #f #t #f #t c_0 b_0 temp80_0))
              (void)
              (raise-arguments-error
               'make-custodian-box
@@ -15407,7 +15440,9 @@
                                                  (lambda (result_0)
                                                    (begin
                                                      (do-custodian-shutdown-all
-                                                      orig-cust_0)
+                                                      orig-cust_0
+                                                      #f
+                                                      'parent)
                                                      (let ((lst_0
                                                             (place-post-shutdown
                                                              new-place_0)))

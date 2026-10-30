@@ -123,6 +123,7 @@
          custodian-require-memory
          custodian-limit-memory
          custodian-shut-down?
+         custodian-shutdown-reason
          custodian-shutdown-root-at-exit
 
          make-will-executor
