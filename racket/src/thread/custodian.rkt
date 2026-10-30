@@ -981,6 +981,14 @@
   (set! futures-sync-for-custodian-shutdown sync-shutdown)
   (set! future-scheduler-add-thread-custodian-mapping! add-custodian-mapping))
 
+;; In a GC callback: maps custodians to the pthreads running their
+;; futures in place `pl`, both in the place's future scheduler and in
+;; the schedulers of parallel-thread pools (including a thread's own)
+(define (add-place-future-thread-custodians! pl ht)
+  (future-scheduler-add-thread-custodian-mapping! (place-future-scheduler pl) ht)
+  (for ([s (in-list (hash-keys (place-schedulers pl)))])
+    (future-scheduler-add-thread-custodian-mapping! s ht)))
+
 ;; ----------------------------------------
 
 ;; Disable interrupts before taking this lock, since it
@@ -1006,16 +1014,22 @@
                 ;; be running a future that becomes to a particular custodian;
                 ;; build up a custodian-to-pthread mapping in this table:
                 (define custodian-future-threads (host:unsafe-make-hasheq))
-                (future-scheduler-add-thread-custodian-mapping! (place-future-scheduler initial-place)
-                                                                custodian-future-threads)
+                (add-place-future-thread-custodians! initial-place custodian-future-threads)
                 ;; Get roots, which are threads and custodians, for all distinct accounting domains
                 (define-values (roots custs) ; parallel lists: root and custodian to charge for the root
                   (let c-loop ([c initial-place-root-custodian] [pl initial-place] [accum-roots null] [accum-custs null])
                     (set-custodian-memory-use! c 0)
                     (define gc-roots (custodian-gc-roots c))
-                    (define roots (if gc-roots
-                                      (hash-keys gc-roots)
-                                      null))
+                    (define roots (append
+                                   ;; a pthread running a future (such as a
+                                   ;; parallel thread) of this custodian: its
+                                   ;; stack is the future's continuation, which
+                                   ;; is otherwise reached through the scheduler
+                                   ;; and charged to the place's root custodian
+                                   (hash-ref custodian-future-threads c null)
+                                   (if gc-roots
+                                       (hash-keys gc-roots)
+                                       null)))
                     (define host-regs (let ([pl (custodian-place c)])
                                         (if (eq? (place-custodian pl) c)
                                             ;; Charge anything directly reachable from place registers
@@ -1043,8 +1057,7 @@
                         [(place? (car roots))
                          (define pl (car roots))
                          (define c (place-custodian pl))
-                         (future-scheduler-add-thread-custodian-mapping! (place-future-scheduler pl)
-                                                                         custodian-future-threads)
+                         (add-place-future-thread-custodians! pl custodian-future-threads)
                          (define-values (new-roots new-custs) (c-loop c pl accum-roots accum-custs))
                          (loop (cdr roots) local-accum-roots new-roots new-custs)]
                         [else

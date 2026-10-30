@@ -7227,10 +7227,33 @@
       (set! futures-sync-for-custodian-shutdown sync-shutdown_0)
       (set! future-scheduler-add-thread-custodian-mapping!
         add-custodian-mapping_0))))
+(define add-place-future-thread-custodians!
+  (lambda (pl_0 ht_0)
+    (begin
+      (let ((app_0 future-scheduler-add-thread-custodian-mapping!))
+        (|#%app| app_0 (place-future-scheduler pl_0) ht_0))
+      (let ((lst_0 (hash-keys (place-schedulers pl_0))))
+        (letrec*
+         ((for-loop_0
+           (|#%name|
+            for-loop
+            (lambda (lst_1)
+              (if (pair? lst_1)
+                (let ((s_0 (unsafe-car lst_1)))
+                  (let ((rest_0 (unsafe-cdr lst_1)))
+                    (begin
+                      (|#%app|
+                       future-scheduler-add-thread-custodian-mapping!
+                       s_0
+                       ht_0)
+                      (for-loop_0 rest_0))))
+                (values))))))
+         (for-loop_0 lst_0)))
+      (void))))
 (define memory-limit-lock (make-mutex))
 (define compute-memory-sizes 0)
 (define computed-memory-sizes? #f)
-(define effect_2176
+(define effect_2955
   (begin
     (void
      (|#%app|
@@ -7250,11 +7273,9 @@
              (let ((custodian-future-threads_0
                     (|#%app| host:unsafe-make-hasheq)))
                (begin
-                 (let ((app_0 future-scheduler-add-thread-custodian-mapping!))
-                   (|#%app|
-                    app_0
-                    (place-future-scheduler initial-place)
-                    custodian-future-threads_0))
+                 (add-place-future-thread-custodians!
+                  initial-place
+                  custodian-future-threads_0)
                  (call-with-values
                   (lambda ()
                     (letrec*
@@ -7266,9 +7287,16 @@
                             (set-custodian-memory-use! c_0 0)
                             (let ((gc-roots_0 (custodian-gc-roots c_0)))
                               (let ((roots_0
-                                     (if gc-roots_0
-                                       (hash-keys gc-roots_0)
-                                       null)))
+                                     (let ((app_0
+                                            (hash-ref
+                                             custodian-future-threads_0
+                                             c_0
+                                             null)))
+                                       (append
+                                        app_0
+                                        (if gc-roots_0
+                                          (hash-keys gc-roots_0)
+                                          null)))))
                                 (let ((host-regs_0
                                        (let ((pl_1 (custodian-place c_0)))
                                          (if (eq? (place-custodian pl_1) c_0)
@@ -7341,13 +7369,9 @@
                                                 (let ((c_1
                                                        (place-custodian pl_1)))
                                                   (begin
-                                                    (let ((app_0
-                                                           future-scheduler-add-thread-custodian-mapping!))
-                                                      (|#%app|
-                                                       app_0
-                                                       (place-future-scheduler
-                                                        pl_1)
-                                                       custodian-future-threads_0))
+                                                    (add-place-future-thread-custodians!
+                                                     pl_1
+                                                     custodian-future-threads_0)
                                                     (call-with-values
                                                      (lambda ()
                                                        (c-loop_0
@@ -10945,7 +10969,7 @@
    #f
    #f
    '(9 . 511)))
-(define effect_2177 (finish_2341 struct:syncer))
+(define effect_2176 (finish_2341 struct:syncer))
 (define syncer2.1
   (|#%name|
    syncer

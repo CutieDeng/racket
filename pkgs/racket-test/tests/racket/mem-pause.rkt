@@ -561,6 +561,26 @@
     (check-false (thread-running? a))
     (custodian-shutdown-all c))
 
+  ;; A parallel thread's memory is charged to its custodian also while
+  ;; it runs in a pthread, with its own pool or a shared one
+  (for ([pool (list 'own (make-parallel-thread-pool 1))])
+    (gc!)
+    (define c (limited-custodian 64 'suspend))
+    (define n (box 0))
+    (define t (in-custodian c (lambda (thunk) (thread #:pool pool thunk))
+                            (lambda ()
+                              (let loop ([acc '()] [i 0])
+                                (set-box! n i)
+                                (if (< i 1000)
+                                    (loop (cons (make-bytes 100000) acc) (add1 i))
+                                    (let spin ([k 0]) (if (eq? k -1) (length acc) (spin (add1 k)))))))))
+    (check-true (vector? (sync/timeout MAX-S (custodian-limit-evt c #f)))
+                (format "a parallel thread's limit triggers (pool ~a)" pool))
+    (check-false (thread-running? t))
+    (check-true (< (unbox n) 1000))
+    (custodian-shutdown-all c)
+    (unless (eq? pool 'own) (parallel-thread-pool-close pool)))
+
   ;; A custodian just below its 'suspend limit does not make every
   ;; collection a major one while the program allocates only
   ;; short-lived objects
