@@ -134,7 +134,7 @@ The @racket[stop-cust] must be a subordinate custodian of
 @defproc[(custodian-limit-memory [limit-cust custodian?]
                                  [limit-amt exact-nonnegative-integer?]
                                  [stop-cust custodian? limit-cust]
-                                 [action 'shutdown 'shutdown]) void?]{
+                                 [action (or/c 'shutdown 'suspend) 'shutdown]) void?]{
 
 Registers a limited-memory check if Racket is compiled with
 support for per-custodian memory accounting, otherwise the
@@ -143,7 +143,15 @@ support for per-custodian memory accounting, otherwise the
 If a check is registered, and if Racket later reaches a state
 after garbage collection (see @secref["gc-model"]) where
 @racket[limit-cust] owns more than @racket[limit-amt] bytes, then
-@racket[stop-cust] is shut down.
+@racket[stop-cust] is shut down, or, if @racket[action] is
+@racket['suspend], @racket[stop-cust] is suspended as by
+@racket[custodian-suspend-all] and is not shut down: its
+@tech{custodian box}es keep their values, its ports stay open, and
+its other limits stay in place. A host can then raise the limit with
+@racket[custodian-set-memory-limit!] and continue with
+@racket[custodian-resume-all], or reclaim with
+@racket[custodian-shutdown-all]. The event from
+@racket[custodian-limit-evt] reports either kind of trigger.
 
 A limit triggers at most once. After it triggers, it remains
 registered with @racket[limit-cust], but disarmed: see
@@ -166,7 +174,11 @@ individual allocations that are initially charged to
 @racket[limit-cust] can be arbitrarily large, then @racket[stop-cust]
 must be the same as @racket[limit-cust], so that excessively large
 immediate allocations can be rejected with an
-@racket[exn:fail:out-of-memory] exception.
+@racket[exn:fail:out-of-memory] exception. For a @racket['suspend]
+limit, such an allocation instead triggers the limit and suspends
+@racket[limit-cust] before the allocation; when the allocating thread
+is resumed, the allocation is checked again against the limits in
+place at that time.
 
 @margin-note{New memory allocation will be accounted to the running
  @seclink["threads"]{thread}'s managing custodian. In other words, a custodian's limit applies
@@ -217,7 +229,7 @@ immediate allocations can be rejected with an
 
 @defproc[(custodian-set-memory-limit! [cust custodian?]
                                       [amount (or/c #f exact-nonnegative-integer?)]
-                                      [action 'shutdown 'shutdown]
+                                      [action (or/c 'shutdown 'suspend) 'shutdown]
                                       [stop-cust custodian? cust])
          void?]{
 
@@ -242,7 +254,7 @@ and no limit is added.
 
 @defproc[(custodian-memory-limits [cust custodian?])
          (listof (list/c exact-nonnegative-integer?
-                         'shutdown
+                         (or/c 'shutdown 'suspend)
                          custodian?
                          boolean?))]{
 
@@ -251,6 +263,74 @@ recently registered first. Each limit is reported as a list of its
 size in bytes, its action, the custodian it stops, and whether it is
 still armed (@racket[#f] after it has triggered). The result is
 @racket['()] after @racket[cust] is shut down.
+
+@history[#:added "9.3.15"]}
+
+
+@defproc[(custodian-suspend-all [cust custodian?]) void?]{
+
+Suspends all threads managed by @racket[cust] and its subordinates,
+without shutting down @racket[cust]. A thread that is suspended this
+way stops at a point where it could be swapped out, like a thread
+suspended with @racket[thread-suspend], so it holds no locks of the
+runtime system; @racket[sync] on the thread, @racket[thread-dead?],
+@racket[kill-thread], and @racket[custodian-shutdown-all] all work as
+usual. Threads created later under @racket[cust] or a subordinate
+start out suspended. A suspended thread does not accumulate CPU time.
+
+A thread is suspended by @racket[custodian-suspend-all] only if all
+of its managing custodians (see @racket[thread-resume]) are
+suspended. This suspension is independent of @racket[thread-suspend]:
+@racket[thread-resume] does not resume a thread whose custodians are
+suspended, and @racket[custodian-resume-all] does not resume a thread
+that was suspended with @racket[thread-suspend]. Threads in other
+@tech{places} and @tech{futures} that are already running are not
+suspended. If the current thread is suspended, then
+@racket[custodian-suspend-all] returns only after it is resumed.
+
+Suspending an already suspended custodian has no effect. The
+@tech{current custodian} must be @racket[cust] or one of its
+superiors, otherwise the @exnraise[exn:fail:contract].
+
+@history[#:added "9.3.15"]}
+
+
+@defproc[(custodian-resume-all [cust custodian?]) void?]{
+
+Reverses @racket[custodian-suspend-all] for @racket[cust]: threads
+whose managing custodians are no longer all suspended continue,
+unless they are also suspended with @racket[thread-suspend].
+
+The @tech{current custodian} must be a strict superior of
+@racket[cust], so that code running under @racket[cust] cannot resume
+itself; otherwise, the @exnraise[exn:fail:contract].
+
+@history[#:added "9.3.15"]}
+
+
+@defproc[(custodian-suspended? [cust custodian?]) boolean?]{
+
+Returns @racket[#t] if @racket[cust] or one of its superiors is
+suspended with @racket[custodian-suspend-all], @racket[#f] otherwise.
+
+@history[#:added "9.3.15"]}
+
+
+@defproc[(custodian-limit-evt [cust custodian?]) evt?]{
+
+Returns a @tech{synchronizable event} that is ready while a memory
+limit registered with @racket[cust] or with one of its live
+subordinates has triggered and has not been replaced or re-armed
+with @racket[custodian-set-memory-limit!]. After @racket[cust] is shut
+down, the event stays ready if one of its limits ever triggered.
+
+The event's @tech{synchronization result} describes the most recent
+trigger as
+@racket[(vector 'memory _used _limit _stop-cust)], where @racket[_used]
+is the memory use in bytes that was found to exceed the limit,
+@racket[_limit] is the limit in bytes, and @racket[_stop-cust] is the
+custodian that was suspended or shut down. The event becomes ready
+only after that custodian is suspended or shut down.
 
 @history[#:added "9.3.15"]}
 

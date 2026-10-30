@@ -249,3 +249,140 @@
     [else
      (for ([item (in-list e-items)])
        ((cdr item)))]))
+
+;; ----------------------------------------
+;; T-items (feat-mem-pause): run with `raco test mem-pause.rkt`
+
+(module+ test
+  (require rackunit)
+
+  (define (wait-until pred [max-s MAX-S])
+    (define deadline (+ (current-inexact-milliseconds) (* 1000 max-s)))
+    (let loop ()
+      (cond
+        [(pred) #t]
+        [(> (current-inexact-milliseconds) deadline) #f]
+        [else (sync/timeout 0.005 never-evt) (loop)])))
+
+  ;; A thread that allocates `n` chunks of 100 KB and keeps them, then
+  ;; reports how many it kept; `progress` holds the count so far
+  (define (start-allocator c n progress result)
+    (parameterize ([current-custodian c])
+      (thread (lambda ()
+                (let loop ([acc '()] [i 0])
+                  (set-box! progress i)
+                  (if (< i n)
+                      (loop (cons (make-bytes 100000) acc) (add1 i))
+                      (channel-put result (length acc))))))))
+
+  ;; T1, T2, T3: a 'suspend limit suspends instead of shutting down;
+  ;; raising the limit and resuming lets the thread finish with its data
+  (let ()
+    (gc!)
+    (define c (make-custodian))
+    (define cb (make-custodian-box c 'page-data))
+    (custodian-limit-memory c (* 64 MB) c 'suspend)
+    (define evt (custodian-limit-evt c))
+    (define progress (box 0))
+    (define result (make-channel))
+    (define t (start-allocator c 3000 progress result))
+    (define v (sync/timeout MAX-S evt))
+    (check-true (vector? v) "T3: the limit event becomes ready")
+    (check-equal? (vector-ref v 0) 'memory)
+    (check-true (>= (vector-ref v 1) (* 64 MB)) "T3: used >= limit")
+    (check-equal? (vector-ref v 2) (* 64 MB))
+    (check-eq? (vector-ref v 3) c)
+    (check-false (thread-running? t) "T3: the thread is stopped when the event is ready")
+    (check-false (custodian-shut-down? c) "T1: not shut down")
+    (check-false (thread-dead? t) "T1: thread alive")
+    (check-true (custodian-suspended? c) "T1: suspended")
+    (check-equal? (custodian-box-value cb) 'page-data "T1: custodian box keeps its value")
+    (define stopped-at (unbox progress))
+    (sleep 0.05)
+    (check-equal? (unbox progress) stopped-at "T1: no progress while suspended")
+    (check-equal? (custodian-memory-limits c) (list (list (* 64 MB) 'suspend c #f)))
+    (custodian-set-memory-limit! c (* 512 MB) 'suspend)
+    (check-false (sync/timeout 0 evt) "re-arming makes the event unready")
+    (custodian-resume-all c)
+    (check-equal? (sync/timeout MAX-S result) 3000 "T2: the thread finishes with all its data")
+    (custodian-shutdown-all c))
+
+  ;; T4: without re-arming, a triggered limit does not trigger again;
+  ;; after re-arming, it triggers again
+  (let ()
+    (gc!)
+    (define c (make-custodian))
+    (custodian-limit-memory c (* 64 MB) c 'suspend)
+    (define evt (custodian-limit-evt c))
+    (define progress (box 0))
+    (define result (make-channel))
+    (define t (start-allocator c 5000 progress result))
+    (define v1 (sync/timeout MAX-S evt))
+    (check-true (vector? v1))
+    ;; resume without re-arming: the thread runs on past the old limit
+    (define p1 (unbox progress))
+    (custodian-resume-all c)
+    (check-true (wait-until (lambda () (> (unbox progress) (+ p1 500)))) "T4: runs on")
+    (gc!)
+    (check-false (custodian-suspended? c) "T4: no second trigger without re-arming")
+    (check-eq? (sync/timeout 0 evt) v1 "T4: still the first trigger")
+    ;; re-arm
+    (custodian-set-memory-limit! c (* 256 MB) 'suspend)
+    (define v2 (sync/timeout MAX-S evt))
+    (check-true (vector? v2) "T4: second trigger")
+    (check-false (eq? v1 v2))
+    (check-true (>= (vector-ref v2 1) (* 256 MB)))
+    (custodian-shutdown-all c)
+    (check-eq? (custodian-shutdown-reason c) 'explicit)
+    (check-eq? (sync/timeout 0 evt) v2 "ready after shutdown"))
+
+  ;; T9: a suspended custodian's threads can be killed and the custodian
+  ;; shut down at once; other custodians keep working meanwhile
+  (let ()
+    (gc!)
+    (define c (make-custodian))
+    (custodian-limit-memory c (* 64 MB) c 'suspend)
+    (define progress (box 0))
+    (define t (start-allocator c 3000 progress (make-channel)))
+    (define t2 (parameterize ([current-custodian c]) (thread (lambda () (sync never-evt)))))
+    (check-true (vector? (sync/timeout MAX-S (custodian-limit-evt c))))
+    (define other (make-custodian))
+    (define other-count (box 0))
+    (parameterize ([current-custodian other])
+      (thread (lambda () (let loop () (set-box! other-count (add1 (unbox other-count))) (sleep 0) (loop)))))
+    (define n0 (unbox other-count))
+    (sleep 0.05)
+    (check-true (> (unbox other-count) n0) "T9: another custodian keeps running")
+    (define t0 (current-inexact-milliseconds))
+    (kill-thread t)
+    (check-true (thread-dead? t))
+    (custodian-shutdown-all c)
+    (check-true (thread-dead? t2))
+    (check-true (< (- (current-inexact-milliseconds) t0) 100) "T9: < 100 ms")
+    (custodian-shutdown-all other))
+
+  ;; D3: a single allocation at or above a 'suspend limit suspends the
+  ;; allocating thread before the allocation; it proceeds after resuming
+  (let ()
+    (define c (make-custodian))
+    (custodian-limit-memory c (* 16 MB) c 'suspend)
+    (define result (make-channel))
+    (define t (parameterize ([current-custodian c])
+                (thread (lambda () (channel-put result (bytes-length (make-bytes (* 32 MB))))))))
+    (define v (sync/timeout MAX-S (custodian-limit-evt c)))
+    (check-true (vector? v) "D3: the large allocation triggers the limit")
+    (check-true (>= (vector-ref v 1) (* 32 MB)))
+    (check-false (thread-running? t))
+    (check-false (sync/timeout 0.05 result) "D3: the allocation waits")
+    (custodian-set-memory-limit! c (* 128 MB) 'suspend)
+    (custodian-resume-all c)
+    (check-equal? (sync/timeout MAX-S result) (* 32 MB) "D3: allocation completes")
+    (custodian-shutdown-all c))
+
+  ;; T10: data reachable only through a running thread's marks
+  (for ([id '("E16b" "E16c")])
+    (gc!)
+    (define c (limited-custodian 64))
+    (define t (in-custodian c thread (caddr (assoc id e16-trials))))
+    (define-values (how ms peak) (watch c t))
+    (check-equal? how 'limit-shutdown (format "T10: ~a" id))))

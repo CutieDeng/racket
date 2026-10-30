@@ -127,6 +127,10 @@
          custodian-account-root!
          custodian-shut-down?
          custodian-shutdown-reason
+         custodian-suspend-all
+         custodian-resume-all
+         custodian-suspended?
+         custodian-limit-evt
          custodian-shutdown-root-at-exit
 
          make-will-executor

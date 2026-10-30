@@ -48,7 +48,6 @@
 (struct custodian (children     ; weakly maps maps object to callback
                    shut-down?-box ; box of boolean
                    [shutdown-sema #:mutable]
-                   [need-shutdown #:mutable] ; queued asynchronous shutdown: #f, 'needed, or 'needed/sent-wakeup; lock with atomic/no-gc
                    [parent-reference #:mutable]
                    [self-reference #:mutable]
                    [place #:mutable]      ; place containing the custodian
@@ -56,16 +55,18 @@
                    [gc-roots #:mutable]   ; weak references to charge to custodian; access without interrupts; lock with atomic/npo-gc
                    [limits #:mutable]          ; list of `memory-limit`s (see "custodian.rkt"); lock with atomic/no-gc
                    [immediate-limit #:mutable] ; limit on immediate allocation
+                   [immediate-suspend-limit #:mutable] ; immediate allocation that suspends instead
                    [sync-futures? #:mutable]   ; whether a sync with future threads is needed on shutdown
                    [post-shutdown #:mutable]   ; callbacks to run in atomic mode after shutdown
-                   [reason #:mutable])         ; why shut down: #f (not), 'memory, 'explicit, or 'parent
+                   [reason #:mutable]          ; why shut down: #f (not), 'memory, 'explicit, or 'parent
+                   [paused? #:mutable]         ; suspended by `custodian-suspend-all`
+                   [limit-state #:mutable])    ; #f or `limit-state` for `custodian-limit-evt`
   #:authentic)
 
 (define (create-custodian parent)
   (custodian (host:unsafe-make-weak-hasheq)
              (box #f) ; shut-down?-box
              #f     ; shutdown semaphore
-             #f     ; need shutdown?
              #f     ; parent reference
              #f     ; self reference
              #f     ; place
@@ -73,9 +74,12 @@
              #f     ; GC roots
              null   ; memory limits
              #f     ; immediate limit
+             #f     ; immediate suspend limit
              #f     ; sync-futures?
              null   ; post-shutdown
-             #f))   ; reason
+             #f     ; reason
+             #f     ; paused?
+             #f))   ; limit state
 
 ;; Might be called with the custodian lock already held or in atomic mode, so that
 ;; a shut-down check can guard work that sholdn't be done if

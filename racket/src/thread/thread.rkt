@@ -110,6 +110,7 @@
            do-kill-thread
            thread-interrupt-callback
            set-thread-interrupt-callback!
+           thread-update-custodian-pause!
            set-future->thread!
            current-break-enabled-cell
            parallel-break-disabled-cell
@@ -142,6 +143,8 @@
                      [suspended-box #:mutable] ; created on demand; box contains thread if suspended
                      [suspended-evt #:mutable]
                      [resumed-evt #:mutable]
+                     [user-suspended? #:mutable] ; suspended by `thread-suspend` or `kill-thread`
+                     [custodian-paused? #:mutable] ; suspended because all custodians are suspended
                     
                      [pending-break #:mutable] ; #f, 'break, 'hang-up, or 'terminate
                      [ignore-break-cells #:mutable] ; => #f, a single cell, or a set of cells
@@ -234,6 +237,8 @@
                     #f ; suspended-box
                     #f ; suspended-evt
                     #f ; resumed-evt
+                    #f ; user-suspended?
+                    #f ; custodian-paused?
 
                     #f ; pending-break
                     #f ; ignore-break-cells
@@ -253,7 +258,15 @@
       [(or (not c) cref)
        (set-thread-custodian-references! t (list cref))
        (when schedule?
-         (thread-group-add! p t))
+         (cond
+           [(and c (custodian-paused-in-chain? c))
+            ;; Created under a suspended custodian, so it starts out
+            ;; suspended; `thread-reschedule!` adds it to the group
+            (set-thread-custodian-paused?! t #t)
+            (set-thread-suspended?! t #t)
+            (set-thread-descheduled?! t #t)]
+           [else
+            (thread-group-add! p t)]))
        void]
       [else (lambda () (raise-custodian-is-shut-down who c))])))
   (if return-cells?
@@ -508,7 +521,8 @@
          (let ([t (current-thread)])
            (when t ; in case custodians used (for testing) without threads
              (when (or (is-thread-dead? t)
-                       (null? (thread-custodian-references t)))
+                       (null? (thread-custodian-references t))
+                       (thread-custodian-paused? t))
                (thread-engine-block))
              (check-for-break-after-kill))))))
 
@@ -685,24 +699,75 @@
   (cond
     [(is-thread-dead? t) void]
     [else
-     (unless (thread-suspended? t)
-       (set-thread-suspended?! t #t)
-       ;; Suspending a thread is similar to issuing a break;
-       ;; the thread should get out of any queues where it's
-       ;; waiting, etc.:
-       (run-interrupt-callback t)
-       (run-suspend/resume-callbacks t car)
-       (define suspended-evt (thread-suspended-evt t))
-       (when suspended-evt
-         (set-suspend-resume-evt-thread! suspended-evt t)
-         (semaphore-post-all (suspend-resume-evt-sema suspended-evt))
-         (set-thread-suspended-evt! t #f)))
-     (cond
-       [(not (thread-descheduled? t))
-        (do-thread-deschedule! t #f)]
-       [else
-        (remove-from-sleeping-threads! t)
-        void])]))
+     (set-thread-user-suspended?! t #t)
+     (stop-thread! t)]))
+
+;; in atomic mode
+;; A thread is suspended (as reported by `thread-suspended?`) when it
+;; is suspended by `thread-suspend` or when all of its custodians are
+;; suspended by `custodian-suspend-all`; the two are independent, and
+;; it runs again only when neither applies. Returns a thunk like
+;; `do-thread-suspend`.
+(define (stop-thread! t)
+  (unless (thread-suspended? t)
+    (set-thread-suspended?! t #t)
+    ;; Suspending a thread is similar to issuing a break;
+    ;; the thread should get out of any queues where it's
+    ;; waiting, etc.:
+    (run-interrupt-callback t)
+    (run-suspend/resume-callbacks t car)
+    (define suspended-evt (thread-suspended-evt t))
+    (when suspended-evt
+      (set-suspend-resume-evt-thread! suspended-evt t)
+      (semaphore-post-all (suspend-resume-evt-sema suspended-evt))
+      (set-thread-suspended-evt! t #f)))
+  (cond
+    [(not (thread-descheduled? t))
+     (do-thread-deschedule! t #f)]
+    [else
+     (remove-from-sleeping-threads! t)
+     void]))
+
+;; in atomic mode
+(define (restart-thread! t)
+  (define resumed-evt (thread-resumed-evt t))
+  (when resumed-evt
+    (set-suspend-resume-evt-thread! resumed-evt t)
+    (semaphore-post-all (suspend-resume-evt-sema resumed-evt))
+    (set-thread-resumed-evt! t #f))
+  (set-thread-suspended?! t #f)
+  (run-suspend/resume-callbacks t cdr)
+  (thread-reschedule! t)
+  (do-resume-transitive-resumes t #f))
+
+;; in atomic mode
+(define (maybe-restart-thread! t)
+  (when (and (thread-suspended? t)
+             (not (thread-user-suspended? t))
+             (not (thread-custodian-paused? t))
+             (pair? (thread-custodian-references t)))
+    (restart-thread! t)))
+
+;; in atomic mode, possibly with the custodian lock held:
+;; a thread is paused when it has custodians and all of them are
+;; suspended, directly or through a superior
+(define (thread-update-custodian-pause! t)
+  (unless (is-thread-dead? t)
+    (define crs (thread-custodian-references t))
+    (define paused? (and (pair? crs)
+                         (for/and ([cr (in-list crs)])
+                           (define c (custodian-reference->custodian cr))
+                           (and c (custodian-paused-in-chain? c)))))
+    (unless (eq? paused? (thread-custodian-paused? t))
+      (set-thread-custodian-paused?! t paused?)
+      (if paused?
+          (void (stop-thread! t))
+          (maybe-restart-thread! t)))))
+
+(void (set-custodian-pause-callback!
+       (lambda (v)
+         (when (thread? v)
+           (thread-update-custodian-pause! v)))))
 
 (define/who (thread-resume t [benefactor #f])
   (check who thread? t)
@@ -734,17 +799,11 @@
          [(custodian? benefactor)
           (add-custodian-to-thread! t benefactor)]
          [else #t]))
-     (when (and (thread-suspended? t)
-                (pair? (thread-custodian-references t)))
-       (define resumed-evt (thread-resumed-evt t))
-       (when resumed-evt
-         (set-suspend-resume-evt-thread! resumed-evt t)
-         (semaphore-post-all (suspend-resume-evt-sema resumed-evt))
-         (set-thread-resumed-evt! t #f))
-       (set-thread-suspended?! t #f)
-       (run-suspend/resume-callbacks t cdr)
-       (thread-reschedule! t)
-       (do-resume-transitive-resumes t #f))
+     (when (pair? (thread-custodian-references t))
+       (set-thread-user-suspended?! t #f)
+       ;; an added custodian may not be suspended:
+       (thread-update-custodian-pause! t)
+       (maybe-restart-thread! t))
      add-ok?]))
 
 ;; in atomic mode

@@ -403,6 +403,9 @@
      (host:will-register parallel-thread-will-executor departure-box parallel-thread-unreachable)
      ;; this is the step (internally atomic) that commits the thread to running:
      (schedule-future! me-f #:check-pool-open? #t)
+     ;; if the custodian is suspended, stop the future through the
+     ;; suspend callback, as `thread-suspend` would
+     (atomically (thread-update-custodian-pause! th))
      th]))
 
 ;; called in scheduler thread

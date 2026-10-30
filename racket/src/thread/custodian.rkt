@@ -29,6 +29,12 @@
          custodian-account-root!
          custodian-shut-down?
          custodian-shutdown-reason
+         custodian-suspend-all
+         custodian-resume-all
+         custodian-suspended?
+         custodian-limit-evt
+         custodian-paused-in-chain?
+         set-custodian-pause-callback!
 
          custodian-subordinate?
          custodian-manages-reference?
@@ -101,6 +107,7 @@
   (set! root-custodian c)
   (current-custodian c)
   (set! custodian-will-executor (host:make-late-will-executor void #f))
+  (set! paused-custodians (make-hasheq))
   (init-custodian-lock!))
 
 (define/who (make-custodian [parent (current-custodian)])
@@ -267,25 +274,30 @@
   (atomically
    (do-custodian-shutdown-all root-custodian #t 'parent)))
 
-;; Custodians across all places that have a queued shutdown. Hold the
+;; A memory limit that has triggered, waiting for the scheduler to
+;; act on it: `limit` belongs to `limit-cust`, `stop` is the custodian
+;; to shut down or suspend, and `used` is `limit-cust`'s memory use
+(struct limit-trigger (limit-cust limit stop used [sent-wakeup? #:mutable])
+  #:authentic)
+
+;; Triggers across all places that have not been acted on. Hold the
 ;; memory-limit lock and also disable interrupts (or OK as a GC
 ;; callback) while modifying this list:
-(define queued-shutdowns null)
+(define queued-triggers null)
 
 ;; In atomic mode with gc interrupts off, via GC callback, so
 ;; in an arbitrary host thread but with other threads
 ;; suspended:
-(define (queue-custodian-shutdown! c)
-  (unless (custodian-need-shutdown c)
-    (set-custodian-need-shutdown! c 'needed)
-    (set! queued-shutdowns (cons c queued-shutdowns))
-    ;; We can't send a signal to wake up an arbitrary place, because
-    ;; the lock on the place is not always taken with interrupts
-    ;; disabled. But we don't need a lock to send a wakeup to the
-    ;; initial place, because it's wakeup handle never goeas away.
-    ;; When the initial place scans for queued shutdowns, it sends
-    ;; wakes up to other places as needed.
-    (place-wakeup-initial)))
+(define (queue-limit-trigger! c limit used)
+  (set! queued-triggers (cons (limit-trigger c limit (or (memory-limit-stop limit) c) used #f)
+                              queued-triggers))
+  ;; We can't send a signal to wake up an arbitrary place, because
+  ;; the lock on the place is not always taken with interrupts
+  ;; disabled. But we don't need a lock to send a wakeup to the
+  ;; initial place, because it's wakeup handle never goeas away.
+  ;; When the initial place scans for queued triggers, it sends
+  ;; wakes up to other places as needed.
+  (place-wakeup-initial))
 
 ;; Called in atomic mode by the scheduler
 (define (check-queued-custodian-shutdown)
@@ -293,34 +305,44 @@
     (set! gc-on-check-queue? #f)
     (collect-garbage))
   (cond
-    [(null? queued-shutdowns) #f]
+    [(null? queued-triggers) #f]
     [else
      (host:disable-interrupts)
      (host:mutex-acquire memory-limit-lock)
-     (define queued queued-shutdowns)
-     (set! queued-shutdowns
-           ;; Keep only custodians owned by other places
-           (for/list ([c (in-list queued)]
-                      #:unless (custodian-this-place? c))
-             (when (eq? (custodian-need-shutdown c) 'needed)
-               ;; Make sure custodian's place is polling for shutdowns:
-               (set-custodian-need-shutdown! c 'needed/sent-wakeup)
-               (place-wakeup (custodian-place c)))
-             c))
-     (host:mutex-release memory-limit-lock)    
+     (define queued queued-triggers)
+     (set! queued-triggers
+           ;; Keep only triggers for custodians owned by other places
+           (for/list ([tr (in-list queued)]
+                      #:unless (custodian-this-place? (limit-trigger-stop tr)))
+             (unless (limit-trigger-sent-wakeup? tr)
+               ;; Make sure custodian's place is polling for triggers:
+               (set-limit-trigger-sent-wakeup?! tr #t)
+               (place-wakeup (custodian-place (limit-trigger-stop tr))))
+             tr))
+     (host:mutex-release memory-limit-lock)
      (host:enable-interrupts)
-     (for ([c (in-list queued)]
-           #:when (custodian-this-place? c))
-       (do-custodian-shutdown-all c #f 'memory))
-     ;; A shutdown in response to a memory limit merits another
-     ;; major GC to clean up and reset the expected heap size.
-     ;; Otherwise, if another limit is put in place, it will be
-     ;; checked (on a major GC) even later, which will set the
-     ;; major-GC trigger even higher, and so on. Since the
-     ;; scheduler is likely working in the context of a thread
-     ;; that was shut down by the custodian, defer the GC to
-     ;; the scheduler's next time around.
-     (set! gc-on-check-queue? #t)
+     (define shut-down-any? #f)
+     (for ([tr (in-list (reverse queued))]
+           #:when (custodian-this-place? (limit-trigger-stop tr)))
+       (case (memory-limit-action (limit-trigger-limit tr))
+         [(suspend)
+          (do-custodian-suspend-all (limit-trigger-stop tr))]
+         [else
+          (do-custodian-shutdown-all (limit-trigger-stop tr) #f 'memory)
+          (set! shut-down-any? #t)])
+       ;; after the action, so that a thread that sees the event
+       ;; knows that the custodian is already suspended or shut down
+       (record-limit-trigger! tr))
+     (when shut-down-any?
+       ;; A shutdown in response to a memory limit merits another
+       ;; major GC to clean up and reset the expected heap size.
+       ;; Otherwise, if another limit is put in place, it will be
+       ;; checked (on a major GC) even later, which will set the
+       ;; major-GC trigger even higher, and so on. Since the
+       ;; scheduler is likely working in the context of a thread
+       ;; that was shut down by the custodian, defer the GC to
+       ;; the scheduler's next time around.
+       (set! gc-on-check-queue? #t))
      #t]))
 
 ;; Pending GC due to memory-limit custodian shutdown?
@@ -369,6 +391,9 @@
     (let ([sema (custodian-shutdown-sema c)])
       (when sema
         (semaphore-post-all sema)))
+    (release-limit-triggers! c)
+    (when (custodian-paused? c)
+      (hash-remove! paused-custodians c))
     (define p-cref (custodian-parent-reference c))
     (when p-cref
       (unsafe-custodian-unregister c p-cref))
@@ -465,10 +490,10 @@
 ;; replaces it. The `stop` field is #f when the stop custodian is the
 ;; limit custodian itself. The `armed?` field is changed by the GC
 ;; callback, so update it only with interrupts disabled.
-(struct memory-limit (amount action stop [armed? #:mutable])
+(struct memory-limit (amount action stop [armed? #:mutable] [fired? #:mutable])
   #:authentic)
 
-(define limit-actions '(shutdown))
+(define limit-actions '(shutdown suspend))
 
 (define (check-limit-action who action)
   (unless (memq action limit-actions)
@@ -502,7 +527,8 @@
                                                       (if (eq? limit-cust stop-cust)
                                                           #f ; => self
                                                           stop-cust)
-                                                      #t)
+                                                      #t
+                                                      #f)
                                         (custodian-limits limit-cust)))
     (host:enable-interrupts)
     (update-immediate-limit! limit-cust)
@@ -520,15 +546,21 @@
   (unless (custodian-shut-down? cust)
     (define stop (if (eq? stop-cust cust) #f stop-cust))
     (host:disable-interrupts)
-    (define kept (for/list ([limit (in-list (custodian-limits cust))]
-                            #:unless (eq? (memory-limit-stop limit) stop))
-                   limit))
+    (define-values (kept removed-fired)
+      (for/fold ([kept null] [removed-fired 0] #:result (values (reverse kept) removed-fired))
+                ([limit (in-list (custodian-limits cust))])
+        (cond
+          [(eq? (memory-limit-stop limit) stop)
+           (values kept (if (memory-limit-fired? limit) (add1 removed-fired) removed-fired))]
+          [else (values (cons limit kept) removed-fired)])))
     ;; a limit that would stop a shut-down custodian is not added
     (set-custodian-limits! cust (if (and amount
                                          (not (custodian-shut-down? stop-cust)))
-                                    (cons (memory-limit amount action stop #t) kept)
+                                    (cons (memory-limit amount action stop #t #f) kept)
                                     kept))
     (host:enable-interrupts)
+    (unless (zero? removed-fired)
+      (adjust-limit-triggers! cust (- removed-fired) #f))
     (update-immediate-limit! cust)
     (check-limit-custodian cust))
   (unlock-custodians))
@@ -548,19 +580,23 @@
   limits)
 
 ;; With the custodian lock held: the limit for an immediate allocation
-;; is the smallest armed limit that shuts down the custodian itself
+;; is the smallest armed limit that stops the custodian itself, kept
+;; separately for each action
 (define (update-immediate-limit! c)
   (host:disable-interrupts)
-  (define limit
+  (define (smallest action)
     (for/fold ([limit #f]) ([l (in-list (custodian-limits c))]
                             #:when (and (memory-limit-armed? l)
                                         (not (memory-limit-stop l))
-                                        (eq? 'shutdown (memory-limit-action l))))
+                                        (eq? action (memory-limit-action l))))
       (if (or (not limit) ((memory-limit-amount l) . < . limit))
           (memory-limit-amount l)
           limit)))
+  (define limit (smallest 'shutdown))
+  (define suspend-limit (smallest 'suspend))
   (host:enable-interrupts)
-  (set-custodian-immediate-limit! c limit))
+  (set-custodian-immediate-limit! c limit)
+  (set-custodian-immediate-suspend-limit! c suspend-limit))
 
 (define (any-armed-limit? c)
   (for/or ([l (in-list (custodian-limits c))])
@@ -576,6 +612,199 @@
   (unlock-custodians)
   (unless ok?
     (raise-custodian-is-shut-down who cust)))
+
+;; ----------------------------------------
+;; Suspending all threads of a custodian
+
+;; Custodians suspended with `custodian-suspend-all`, kept reachable so
+;; that a suspended custodian is not merged into its parent (which
+;; would resume its threads):
+(define-place-local paused-custodians (make-hasheq))
+
+;; Set by "thread.rkt"; called in atomic mode with the custodian lock
+;; held for each value managed by a custodian whose suspended state
+;; changes (including through a superior):
+(define custodian-pause-callback (lambda (v) (void)))
+(define (set-custodian-pause-callback! proc)
+  (set! custodian-pause-callback proc))
+
+(define (custodian-parent c)
+  (define p-cref (custodian-parent-reference c))
+  (and p-cref (custodian-reference->custodian p-cref)))
+
+;; In atomic mode or with the custodian lock held
+(define (custodian-paused-in-chain? c)
+  (let loop ([c c])
+    (and c
+         (or (custodian-paused? c)
+             (loop (custodian-parent c))))))
+
+;; With the custodian lock held
+(define (update-pause-in-tree! c)
+  (for ([child (in-list (hash-keys (custodian-children c) #f))])
+    (when child
+      (if (custodian? child)
+          (update-pause-in-tree! child)
+          (custodian-pause-callback child)))))
+
+;; In atomic mode
+(define (do-custodian-suspend-all c)
+  (lock-custodians)
+  (unless (or (custodian-shut-down? c)
+              (custodian-paused? c))
+    (set-custodian-paused?! c #t)
+    (hash-set! paused-custodians c #t)
+    (update-pause-in-tree! c))
+  (unlock-custodians))
+
+;; In atomic mode
+(define (do-custodian-resume-all c)
+  (lock-custodians)
+  (when (and (not (custodian-shut-down? c))
+             (custodian-paused? c))
+    (set-custodian-paused?! c #f)
+    (hash-remove! paused-custodians c)
+    (update-pause-in-tree! c))
+  (unlock-custodians))
+
+(define (check-manages who c)
+  (define cc (current-custodian))
+  (unless (or (eq? c cc)
+              (custodian-subordinate? c cc))
+    (raise-arguments-error who "the current custodian does not manage the given custodian"
+                           "custodian" c
+                           "current custodian" cc)))
+
+(define/who (custodian-suspend-all c)
+  (check who custodian? c)
+  (check-manages who c)
+  (atomically/no-barrier-exit
+   (do-custodian-suspend-all c))
+  ;; Set in "thread.rkt" to swap out the current thread if it is
+  ;; now suspended
+  (post-shutdown-action))
+
+(define/who (custodian-resume-all c)
+  (check who custodian? c)
+  (check-strict-ancestor who c)
+  (atomically
+   (do-custodian-resume-all c)))
+
+(define/who (custodian-suspended? c)
+  (check who custodian? c)
+  (lock-custodians)
+  (define paused? (custodian-paused-in-chain? c))
+  (unlock-custodians)
+  paused?)
+
+;; ----------------------------------------
+;; Limit events
+
+;; Per-custodian state for `custodian-limit-evt`: `fired` counts the
+;; triggered and not re-armed limits of the custodian and its live
+;; subordinates; `last` is the most recent trigger as reported by the
+;; event; `sema` is posted exactly when the event is ready
+(struct limit-state ([sema #:mutable] [posted? #:mutable] [last #:mutable] [fired #:mutable])
+  #:authentic)
+
+;; With the custodian lock held
+(define (get-limit-state c)
+  (or (custodian-limit-state c)
+      (let ([ls (limit-state #f #f #f 0)])
+        (set-custodian-limit-state! c ls)
+        ls)))
+
+(define (limit-ready? c ls)
+  (or (positive? (limit-state-fired ls))
+      ;; stays ready after the custodian is shut down
+      (and (limit-state-last ls)
+           (unbox* (custodian-shut-down?-box c))
+           #t)))
+
+;; With the custodian lock held
+(define (refresh-limit-sema! c)
+  (define ls (custodian-limit-state c))
+  (when (and ls (limit-state-sema ls))
+    (define ready? (limit-ready? c ls))
+    (cond
+      [(and ready? (not (limit-state-posted? ls)))
+       (semaphore-post-all (limit-state-sema ls))
+       (set-limit-state-posted?! ls #t)]
+      [(and (not ready?) (limit-state-posted? ls))
+       (set-limit-state-sema! ls (make-semaphore))
+       (set-limit-state-posted?! ls #f)])))
+
+;; With the custodian lock held: adds `delta` to the count of triggered,
+;; not re-armed limits for `c` and its superiors, and records `rec` as
+;; the most recent trigger, if it's not #f; stops at a shut-down superior
+(define (adjust-limit-triggers! c delta rec)
+  (let loop ([a c])
+    (when (and a
+               (or (eq? a c)
+                   (not (unbox* (custodian-shut-down?-box a)))))
+      (define ls (get-limit-state a))
+      (when rec (set-limit-state-last! ls rec))
+      (set-limit-state-fired! ls (+ (limit-state-fired ls) delta))
+      (refresh-limit-sema! a)
+      (loop (custodian-parent a)))))
+
+;; With the custodian lock held, as `c` is shut down: its triggered
+;; limits no longer count for its superiors
+(define (release-limit-triggers! c)
+  (define ls (custodian-limit-state c))
+  (when ls
+    (define n (limit-state-fired ls))
+    (unless (zero? n)
+      (define p (custodian-parent c))
+      (when p
+        (adjust-limit-triggers! p (- n) #f)))
+    (refresh-limit-sema! c)))
+
+;; In atomic mode, after the trigger's action
+(define (record-limit-trigger! tr)
+  (define c (limit-trigger-limit-cust tr))
+  (define limit (limit-trigger-limit tr))
+  (define rec (vector 'memory
+                      (limit-trigger-used tr)
+                      (memory-limit-amount limit)
+                      (limit-trigger-stop tr)))
+  (lock-custodians)
+  (host:disable-interrupts)
+  ;; A limit that was replaced in the meantime doesn't count as pending
+  (define count? (and (not (memory-limit-fired? limit))
+                      (memq limit (custodian-limits c))
+                      #t))
+  (when count?
+    (set-memory-limit-fired?! limit #t))
+  (host:enable-interrupts)
+  (adjust-limit-triggers! c (if count? 1 0) rec)
+  (update-immediate-limit! c)
+  (unlock-custodians))
+
+(struct custodian-limit-event (c)
+  #:authentic
+  #:property prop:evt (lambda (e)
+                        (define c (custodian-limit-event-c e))
+                        (lock-custodians)
+                        (define ls (get-limit-state c))
+                        (unless (limit-state-sema ls)
+                          (set-limit-state-sema! ls (make-semaphore))
+                          (set-limit-state-posted?! ls #f)
+                          (refresh-limit-sema! c))
+                        (define sema (limit-state-sema ls))
+                        (unlock-custodians)
+                        (wrap-evt (semaphore-peek-evt sema)
+                                  (lambda (v)
+                                    (lock-custodians)
+                                    (define last (limit-state-last (get-limit-state c)))
+                                    (unlock-custodians)
+                                    last))))
+
+(define/who (custodian-limit-evt c)
+  (check who custodian? c)
+  (custodian-limit-event c))
+
+;; ----------------------------------------
 
 ;; With the custodian lock held
 (define (add-account-root! c v)
@@ -767,7 +996,7 @@
                            (cond
                              [((memory-limit-amount limit) . <= . use)
                               (set-memory-limit-armed?! limit #f)
-                              (queue-custodian-shutdown! (or (memory-limit-stop limit) c))
+                              (queue-limit-trigger! c limit use)
                               any-armed?]
                              [else #t])))
                        (when (and (pair? limits)
@@ -812,16 +1041,53 @@
 
 (define (custodian-check-immediate-limit mref n)
   (unless (in-atomic-mode?)
-    (lock-custodians)
-    (let loop ([mref mref])
-      (when mref
-        (define c (custodian-reference->custodian mref))
-        (when c
-          (define limit (custodian-immediate-limit c))
-          (when (and limit (n . >= . limit))
-            (unlock-custodians)
-            (raise (exn:fail:out-of-memory
-                    (error-message->string #f "out of memory")
-                    (current-continuation-marks))))
-          (loop (custodian-parent-reference c)))))
-    (unlock-custodians)))
+    (let retry ()
+      (lock-custodians)
+      ;; Find a custodian whose 'shutdown limit rejects the allocation,
+      ;; or else one whose 'suspend limit suspends it
+      (define suspend-c
+        (let loop ([mref mref])
+          (define c (and mref (custodian-reference->custodian mref)))
+          (cond
+            [(not c) #f]
+            [else
+             (define limit (custodian-immediate-limit c))
+             (when (and limit (n . >= . limit))
+               (unlock-custodians)
+               (raise (exn:fail:out-of-memory
+                       (error-message->string #f "out of memory")
+                       (current-continuation-marks))))
+             (define suspend-limit (custodian-immediate-suspend-limit c))
+             (if (and suspend-limit (n . >= . suspend-limit))
+                 c
+                 (loop (custodian-parent-reference c)))])))
+      (unlock-custodians)
+      (when suspend-c
+        (atomically/no-barrier-exit
+         (trigger-immediate-suspend! suspend-c n))
+        ;; Swap out the current thread, which is normally suspended now;
+        ;; when it is resumed, check again against the current limits
+        (post-shutdown-action)
+        (retry)))))
+
+;; In atomic mode
+(define (trigger-immediate-suspend! c n)
+  (lock-custodians)
+  (host:disable-interrupts)
+  (define limit
+    (for/fold ([limit #f]) ([l (in-list (custodian-limits c))]
+                            #:when (and (memory-limit-armed? l)
+                                        (not (memory-limit-stop l))
+                                        (eq? 'suspend (memory-limit-action l))
+                                        (n . >= . (memory-limit-amount l))))
+      (if (or (not limit) ((memory-limit-amount l) . < . (memory-limit-amount limit)))
+          l
+          limit)))
+  (when limit
+    (set-memory-limit-armed?! limit #f))
+  (host:enable-interrupts)
+  (update-immediate-limit! c)
+  (unlock-custodians)
+  (when limit
+    (do-custodian-suspend-all c)
+    (record-limit-trigger! (limit-trigger c limit c (+ (custodian-memory-use c) n) #f))))
