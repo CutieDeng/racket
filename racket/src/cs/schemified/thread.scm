@@ -5429,10 +5429,10 @@
                   (begin
                     (set-custodian-place! c_0 (custodian-place parent_0))
                     (let ((cref_0
-                           (let ((temp53_0
+                           (let ((temp62_0
                                   (let ((children_0 (custodian-children c_0)))
                                     (|#%name|
-                                     temp53
+                                     temp62
                                      (lambda (c_1)
                                        (begin
                                          (reference-sink children_0)
@@ -5448,7 +5448,7 @@
                               #t
                               parent_0
                               c_0
-                              temp53_0))))
+                              temp62_0))))
                       (begin
                         (set-custodian-parent-reference! c_0 cref_0)
                         (if cref_0
@@ -5667,43 +5667,50 @@
                             (values))))))
                      (for-loop_0 (hash-iterate-first ht_0))))
                   (begin
-                    (if gc-roots_0
-                      (begin
-                        (letrec*
-                         ((for-loop_0
-                           (|#%name|
-                            for-loop
-                            (lambda (i_0)
-                              (if i_0
-                                (call-with-values
-                                 (lambda ()
-                                   (hash-iterate-key+value gc-roots_0 i_0 #f))
-                                 (lambda (v_0 kind_0)
-                                   (begin
-                                     (if (eq? kind_0 'account)
-                                       (add-account-root! parent_0 v_0)
-                                       (void))
-                                     (for-loop_0
-                                      (hash-iterate-next gc-roots_0 i_0)))))
-                                (values))))))
-                         (for-loop_0 (hash-iterate-first gc-roots_0)))
-                        (void))
-                      (void))
-                    (let ((self-ref_0 (custodian-self-reference c_0)))
-                      (begin
-                        (if self-ref_0
-                          (set-custodian-reference-weak-c!
-                           self-ref_0
-                           (custodian-self-reference parent_0))
+                    (release-limit-triggers! c_0 #t)
+                    (begin
+                      (if gc-roots_0
+                        (begin
+                          (letrec*
+                           ((for-loop_0
+                             (|#%name|
+                              for-loop
+                              (lambda (i_0)
+                                (if i_0
+                                  (call-with-values
+                                   (lambda ()
+                                     (hash-iterate-key+value
+                                      gc-roots_0
+                                      i_0
+                                      #f))
+                                   (lambda (v_0 kind_0)
+                                     (begin
+                                       (if (eq? kind_0 'account)
+                                         (add-account-root! parent_0 v_0)
+                                         (void))
+                                       (for-loop_0
+                                        (hash-iterate-next gc-roots_0 i_0)))))
+                                  (values))))))
+                           (for-loop_0 (hash-iterate-first gc-roots_0)))
                           (void))
-                        (hash-clear! (custodian-children c_0))
-                        (set-custodian-post-shutdown!
-                         parent_0
-                         (let ((app_0 (custodian-post-shutdown c_0)))
-                           (append app_0 (custodian-post-shutdown parent_0))))
-                        (set-custodian-post-shutdown! c_0 null)
-                        (if gc-roots_0 (hash-clear! gc-roots_0) (void))
-                        (check-limit-custodian parent_0))))))))))
+                        (void))
+                      (let ((self-ref_0 (custodian-self-reference c_0)))
+                        (begin
+                          (if self-ref_0
+                            (set-custodian-reference-weak-c!
+                             self-ref_0
+                             (custodian-self-reference parent_0))
+                            (void))
+                          (hash-clear! (custodian-children c_0))
+                          (set-custodian-post-shutdown!
+                           parent_0
+                           (let ((app_0 (custodian-post-shutdown c_0)))
+                             (append
+                              app_0
+                              (custodian-post-shutdown parent_0))))
+                          (set-custodian-post-shutdown! c_0 null)
+                          (if gc-roots_0 (hash-clear! gc-roots_0) (void))
+                          (check-limit-custodian parent_0)))))))))))
       (unlock-custodians))))
 (define poll-custodian-will-executor
   (lambda ()
@@ -6734,9 +6741,9 @@
          (lock-custodians)
          (let ((paused?_0 (custodian-paused-in-chain? c_0)))
            (begin (unlock-custodians) paused?_0)))))))
-(define finish_2968
+(define finish_2584
   (make-struct-type-install-properties
-   '(limit-state)
+   '(limit-view)
    4
    0
    #f
@@ -6744,6 +6751,50 @@
    (current-inspector)
    #f
    '()
+   #f
+   'limit-view))
+(define struct:limit-view
+  (make-record-type-descriptor
+   'limit-view
+   #f
+   (|#%nongenerative-uid| limit-view)
+   #f
+   #f
+   '(4 . 15)))
+(define effect_1700 (finish_2584 struct:limit-view))
+(define limit-view42.1
+  (|#%name|
+   limit-view
+   (record-constructor
+    (make-record-constructor-descriptor struct:limit-view #f #f))))
+(define limit-view?
+  (|#%name| limit-view? (record-predicate struct:limit-view)))
+(define limit-view-sema
+  (|#%name| limit-view-sema (record-accessor struct:limit-view 0)))
+(define limit-view-posted?
+  (|#%name| limit-view-posted? (record-accessor struct:limit-view 1)))
+(define limit-view-last
+  (|#%name| limit-view-last (record-accessor struct:limit-view 2)))
+(define limit-view-fired
+  (|#%name| limit-view-fired (record-accessor struct:limit-view 3)))
+(define set-limit-view-sema!
+  (|#%name| set-limit-view-sema! (record-mutator struct:limit-view 0)))
+(define set-limit-view-posted?!
+  (|#%name| set-limit-view-posted?! (record-mutator struct:limit-view 1)))
+(define set-limit-view-last!
+  (|#%name| set-limit-view-last! (record-mutator struct:limit-view 2)))
+(define set-limit-view-fired!
+  (|#%name| set-limit-view-fired! (record-mutator struct:limit-view 3)))
+(define finish_2403
+  (make-struct-type-install-properties
+   '(limit-state)
+   2
+   0
+   #f
+   (list (cons prop:authentic #t))
+   (current-inspector)
+   #f
+   '(0 1)
    #f
    'limit-state))
 (define struct:limit-state
@@ -6753,96 +6804,125 @@
    (|#%nongenerative-uid| limit-state)
    #f
    #f
-   '(4 . 15)))
-(define effect_2440 (finish_2968 struct:limit-state))
-(define limit-state42.1
+   '(2 . 0)))
+(define effect_2440 (finish_2403 struct:limit-state))
+(define limit-state43.1
   (|#%name|
    limit-state
    (record-constructor
     (make-record-constructor-descriptor struct:limit-state #f #f))))
 (define limit-state?
   (|#%name| limit-state? (record-predicate struct:limit-state)))
-(define limit-state-sema
-  (|#%name| limit-state-sema (record-accessor struct:limit-state 0)))
-(define limit-state-posted?
-  (|#%name| limit-state-posted? (record-accessor struct:limit-state 1)))
-(define limit-state-last
-  (|#%name| limit-state-last (record-accessor struct:limit-state 2)))
-(define limit-state-fired
-  (|#%name| limit-state-fired (record-accessor struct:limit-state 3)))
-(define set-limit-state-sema!
-  (|#%name| set-limit-state-sema! (record-mutator struct:limit-state 0)))
-(define set-limit-state-posted?!
-  (|#%name| set-limit-state-posted?! (record-mutator struct:limit-state 1)))
-(define set-limit-state-last!
-  (|#%name| set-limit-state-last! (record-mutator struct:limit-state 2)))
-(define set-limit-state-fired!
-  (|#%name| set-limit-state-fired! (record-mutator struct:limit-state 3)))
+(define limit-state-own
+  (|#%name| limit-state-own (record-accessor struct:limit-state 0)))
+(define limit-state-all
+  (|#%name| limit-state-all (record-accessor struct:limit-state 1)))
 (define get-limit-state
   (lambda (c_0)
     (let ((or-part_0 (custodian-limit-state c_0)))
       (if or-part_0
         or-part_0
-        (let ((ls_0 (limit-state42.1 #f #f #f 0)))
+        (let ((ls_0
+               (limit-state43.1
+                (limit-view42.1 #f #f #f 0)
+                (limit-view42.1 #f #f #f 0))))
           (begin (set-custodian-limit-state! c_0 ls_0) ls_0))))))
-(define limit-ready?
-  (lambda (c_0 ls_0)
-    (let ((or-part_0 (positive? (limit-state-fired ls_0))))
+(define view-ready?
+  (lambda (c_0 v_0)
+    (let ((or-part_0 (positive? (limit-view-fired v_0))))
       (if or-part_0
         or-part_0
-        (if (limit-state-last ls_0)
+        (if (limit-view-last v_0)
           (if (unsafe-unbox* (custodian-shut-down?-box c_0)) #t #f)
           #f)))))
-(define refresh-limit-sema!
-  (lambda (c_0)
-    (let ((ls_0 (custodian-limit-state c_0)))
-      (if (if ls_0 (limit-state-sema ls_0) #f)
-        (let ((ready?_0 (limit-ready? c_0 ls_0)))
-          (if (if ready?_0 (not (limit-state-posted? ls_0)) #f)
+(define refresh-view!
+  (lambda (c_0 v_0)
+    (if (limit-view-sema v_0)
+      (let ((ready?_0 (view-ready? c_0 v_0)))
+        (if (if ready?_0 (not (limit-view-posted? v_0)) #f)
+          (begin
+            (semaphore-post-all (limit-view-sema v_0))
+            (set-limit-view-posted?! v_0 #t))
+          (if (if (not ready?_0) (limit-view-posted? v_0) #f)
             (begin
-              (semaphore-post-all (limit-state-sema ls_0))
-              (set-limit-state-posted?! ls_0 #t))
-            (if (if (not ready?_0) (limit-state-posted? ls_0) #f)
-              (begin
-                (set-limit-state-sema! ls_0 (1/make-semaphore))
-                (set-limit-state-posted?! ls_0 #f))
-              (void))))
-        (void)))))
-(define adjust-limit-triggers!
-  (lambda (c_0 delta_0 rec_0)
-    (letrec*
-     ((loop_0
-       (|#%name|
-        loop
-        (lambda (a_0)
-          (if (if a_0
-                (let ((or-part_0 (eq? a_0 c_0)))
-                  (if or-part_0
-                    or-part_0
-                    (not (unsafe-unbox* (custodian-shut-down?-box a_0)))))
-                #f)
-            (let ((ls_0 (get-limit-state a_0)))
-              (begin
-                (if rec_0 (set-limit-state-last! ls_0 rec_0) (void))
-                (set-limit-state-fired!
-                 ls_0
-                 (+ (limit-state-fired ls_0) delta_0))
-                (refresh-limit-sema! a_0)
-                (loop_0 (custodian-parent a_0))))
-            (void))))))
-     (loop_0 c_0))))
-(define release-limit-triggers!
+              (set-limit-view-sema! v_0 (1/make-semaphore))
+              (set-limit-view-posted?! v_0 #f))
+            (void))))
+      (void))))
+(define refresh-limit-semas!
   (lambda (c_0)
     (let ((ls_0 (custodian-limit-state c_0)))
       (if ls_0
-        (let ((n_0 (limit-state-fired ls_0)))
-          (begin
-            (if (zero? n_0)
-              (void)
-              (let ((p_0 (custodian-parent c_0)))
-                (if p_0 (adjust-limit-triggers! p_0 (- n_0) #f) (void))))
-            (refresh-limit-sema! c_0)))
+        (begin
+          (refresh-view! c_0 (limit-state-own ls_0))
+          (refresh-view! c_0 (limit-state-all ls_0)))
         (void)))))
+(define adjust-limit-triggers!
+  (let ((adjust-limit-triggers!_0
+         (|#%name|
+          adjust-limit-triggers!
+          (lambda (c45_0 delta46_0 rec47_0 own?44_0)
+            (letrec*
+             ((loop_0
+               (|#%name|
+                loop
+                (lambda (a_0)
+                  (if (if a_0
+                        (let ((or-part_0 (eq? a_0 c45_0)))
+                          (if or-part_0
+                            or-part_0
+                            (not
+                             (unsafe-unbox* (custodian-shut-down?-box a_0)))))
+                        #f)
+                    (let ((ls_0 (get-limit-state a_0)))
+                      (let ((adjust!_0
+                             (|#%name|
+                              adjust!
+                              (lambda (v_0)
+                                (begin
+                                  (if rec47_0
+                                    (set-limit-view-last! v_0 rec47_0)
+                                    (void))
+                                  (set-limit-view-fired!
+                                   v_0
+                                   (+ (limit-view-fired v_0) delta46_0)))))))
+                        (begin
+                          (if (if own?44_0 (eq? a_0 c45_0) #f)
+                            (adjust!_0 (limit-state-own ls_0))
+                            (void))
+                          (adjust!_0 (limit-state-all ls_0))
+                          (refresh-limit-semas! a_0)
+                          (loop_0 (custodian-parent a_0)))))
+                    (void))))))
+             (loop_0 c45_0))))))
+    (case-lambda
+     ((c_0 delta_0 rec_0) (adjust-limit-triggers!_0 c_0 delta_0 rec_0 #t))
+     ((c_0 delta_0 rec_0 own?44_0)
+      (adjust-limit-triggers!_0 c_0 delta_0 rec_0 own?44_0)))))
+(define release-limit-triggers!
+  (let ((release-limit-triggers!_0
+         (|#%name|
+          release-limit-triggers!
+          (lambda (c49_0 own-only?48_0)
+            (let ((ls_0 (custodian-limit-state c49_0)))
+              (if ls_0
+                (let ((n_0
+                       (limit-view-fired
+                        (if own-only?48_0
+                          (limit-state-own ls_0)
+                          (limit-state-all ls_0)))))
+                  (begin
+                    (if (zero? n_0)
+                      (void)
+                      (let ((p_0 (custodian-parent c49_0)))
+                        (if p_0
+                          (adjust-limit-triggers! p_0 (- n_0) #f #f)
+                          (void))))
+                    (refresh-limit-semas! c49_0)))
+                (void)))))))
+    (case-lambda
+     ((c_0) (release-limit-triggers!_0 c_0 #f))
+     ((c_0 own-only?48_0) (release-limit-triggers!_0 c_0 own-only?48_0)))))
 (define record-limit-trigger!
   (lambda (tr_0)
     (let ((c_0 (limit-trigger-limit-cust tr_0)))
@@ -6867,10 +6947,10 @@
                   (adjust-limit-triggers! c_0 (if count?_0 1 0) rec_0)
                   (update-immediate-limit! c_0)
                   (unlock-custodians))))))))))
-(define finish_2935
+(define finish_2835
   (make-struct-type-install-properties
    '(custodian-limit-event)
-   1
+   2
    0
    #f
    (list
@@ -6879,30 +6959,37 @@
      1/prop:evt
      (lambda (e_0)
        (let ((c_0 (custodian-limit-event-c e_0)))
-         (begin
-           (lock-custodians)
-           (let ((ls_0 (get-limit-state c_0)))
-             (begin
-               (if (limit-state-sema ls_0)
-                 (void)
-                 (begin
-                   (set-limit-state-sema! ls_0 (1/make-semaphore))
-                   (set-limit-state-posted?! ls_0 #f)
-                   (refresh-limit-sema! c_0)))
-               (let ((sema_0 (limit-state-sema ls_0)))
-                 (begin
-                   (unlock-custodians)
-                   (wrap-evt7.1
-                    (semaphore-peek-evt3.1 sema_0)
-                    (lambda (v_0)
-                      (begin
-                        (lock-custodians)
-                        (let ((last_0
-                               (limit-state-last (get-limit-state c_0))))
-                          (begin (unlock-custodians) last_0))))))))))))))
+         (let ((get-view_0
+                (|#%name|
+                 get-view
+                 (lambda ()
+                   (let ((ls_0 (get-limit-state c_0)))
+                     (if (custodian-limit-event-own? e_0)
+                       (limit-state-own ls_0)
+                       (limit-state-all ls_0)))))))
+           (begin
+             (lock-custodians)
+             (let ((v_0 (get-view_0)))
+               (begin
+                 (if (limit-view-sema v_0)
+                   (void)
+                   (begin
+                     (set-limit-view-sema! v_0 (1/make-semaphore))
+                     (set-limit-view-posted?! v_0 #f)
+                     (refresh-view! c_0 v_0)))
+                 (let ((sema_0 (limit-view-sema v_0)))
+                   (begin
+                     (unlock-custodians)
+                     (wrap-evt7.1
+                      (semaphore-peek-evt3.1 sema_0)
+                      (lambda (__0)
+                        (begin
+                          (lock-custodians)
+                          (let ((last_0 (limit-view-last (get-view_0))))
+                            (begin (unlock-custodians) last_0)))))))))))))))
    (current-inspector)
    #f
-   '(0)
+   '(0 1)
    #f
    'custodian-limit-event))
 (define struct:custodian-limit-event
@@ -6912,9 +6999,9 @@
    (|#%nongenerative-uid| custodian-limit-event)
    #f
    #f
-   '(1 . 0)))
-(define effect_2509 (finish_2935 struct:custodian-limit-event))
-(define custodian-limit-event43.1
+   '(2 . 0)))
+(define effect_2509 (finish_2835 struct:custodian-limit-event))
+(define custodian-limit-event50.1
   (|#%name|
    custodian-limit-event
    (record-constructor
@@ -6927,15 +7014,26 @@
   (|#%name|
    custodian-limit-event-c
    (record-accessor struct:custodian-limit-event 0)))
-(define 1/custodian-limit-evt
+(define custodian-limit-event-own?
   (|#%name|
-   custodian-limit-evt
-   (lambda (c_0)
-     (begin
-       (if (1/custodian? c_0)
-         (void)
-         (raise-argument-error 'custodian-limit-evt "custodian?" c_0))
-       (custodian-limit-event43.1 c_0)))))
+   custodian-limit-event-own?
+   (record-accessor struct:custodian-limit-event 1)))
+(define 1/custodian-limit-evt
+  (let ((custodian-limit-evt_0
+         (|#%name|
+          custodian-limit-evt
+          (lambda (c52_0 subordinates?51_0)
+            (begin
+              (if (1/custodian? c52_0)
+                (void)
+                (raise-argument-error 'custodian-limit-evt "custodian?" c52_0))
+              (custodian-limit-event50.1 c52_0 (not subordinates?51_0)))))))
+    (|#%name|
+     custodian-limit-evt
+     (case-lambda
+      ((c_0) (custodian-limit-evt_0 c_0 #t))
+      ((c_0 subordinates?51_0)
+       (custodian-limit-evt_0 c_0 subordinates?51_0))))))
 (define MB 1048576)
 (define limit-check-budget
   (lambda (amount_0 use_0)
@@ -7000,8 +7098,8 @@
          (raise-argument-error 'make-custodian-box "custodian?" c_0))
        (let ((b_0 (custodian-box1.1 v_0 (custodian-get-shutdown-sema c_0))))
          (begin
-           (if (let ((temp100_0 (lambda (b_1) (set-custodian-box-v! b_1 #f))))
-                 (do-custodian-register.1 #f #f #t #f #t c_0 b_0 temp100_0))
+           (if (let ((temp110_0 (lambda (b_1) (set-custodian-box-v! b_1 #f))))
+                 (do-custodian-register.1 #f #f #t #f #t c_0 b_0 temp110_0))
              (void)
              (raise-arguments-error
               'make-custodian-box

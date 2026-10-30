@@ -392,6 +392,24 @@
     (check-eq? (custodian-shutdown-reason c) 'explicit)
     (check-eq? (sync/timeout 0 evt) v2 "ready after shutdown"))
 
+  ;; A subordinate's trigger makes a custodian's event ready, unless the
+  ;; event covers only the custodian's own limits
+  (let ()
+    (gc!)
+    (define parent (make-custodian))
+    (define c (make-custodian parent))
+    (custodian-limit-memory c (* 32 MB) c 'suspend)
+    (define progress (box 0))
+    (define t (start-allocator c 3000 progress (make-channel)))
+    (define v (sync/timeout MAX-S (custodian-limit-evt c #f)))
+    (check-true (vector? v))
+    (check-eq? (sync/timeout 0 (custodian-limit-evt parent)) v)
+    (check-false (sync/timeout 0 (custodian-limit-evt parent #f)))
+    (custodian-set-memory-limit! c (* 2048 MB) 'suspend)
+    (check-false (sync/timeout 0 (custodian-limit-evt parent)))
+    (check-false (sync/timeout 0 (custodian-limit-evt c)))
+    (custodian-shutdown-all parent))
+
   ;; T9: a suspended custodian's threads can be killed and the custodian
   ;; shut down at once; other custodians keep working meanwhile
   (let ()

@@ -327,13 +327,19 @@ suspended with @racket[custodian-suspend-all], @racket[#f] otherwise.
 @history[#:added "9.3.15"]}
 
 
-@defproc[(custodian-limit-evt [cust custodian?]) evt?]{
+@defproc[(custodian-limit-evt [cust custodian?]
+                              [subordinates? any/c #t])
+         evt?]{
 
 Returns a @tech{synchronizable event} that is ready while a memory
-limit registered with @racket[cust] or with one of its live
-subordinates has triggered and has not been replaced or re-armed
-with @racket[custodian-set-memory-limit!]. After @racket[cust] is shut
-down, the event stays ready if one of its limits ever triggered.
+limit registered with @racket[cust], or, if @racket[subordinates?] is
+true, with one of its live subordinates, has triggered and has not
+been replaced or re-armed with @racket[custodian-set-memory-limit!].
+After @racket[cust] is shut down, the event stays ready if one of
+those limits ever triggered. A supervisor that handles only
+@racket[cust]'s own limits should pass @racket[#f] for
+@racket[subordinates?], since the event is level-triggered: a pending
+trigger in a subordinate would otherwise keep it ready.
 
 The event's @tech{synchronization result} describes the most recent
 trigger as

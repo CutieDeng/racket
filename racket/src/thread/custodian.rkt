@@ -232,6 +232,7 @@
         (do-custodian-register parent child callback
                                #:gc-root? gc-root?
                                #:callback-wrapped? #t)))
+    (release-limit-triggers! c #t)
     (when gc-roots
       ;; Move roots registered with `custodian-account-root!`
       (for ([(v kind) (in-hash gc-roots #f)])
@@ -703,65 +704,79 @@
 ;; ----------------------------------------
 ;; Limit events
 
-;; Per-custodian state for `custodian-limit-evt`: `fired` counts the
-;; triggered and not re-armed limits of the custodian and its live
-;; subordinates; `last` is the most recent trigger as reported by the
-;; event; `sema` is posted exactly when the event is ready
-(struct limit-state ([sema #:mutable] [posted? #:mutable] [last #:mutable] [fired #:mutable])
+;; State for `custodian-limit-evt`, as two views: the custodian's own
+;; limits, and the limits of the custodian and its live subordinates.
+;; In a view, `fired` counts triggered and not re-armed limits, `last`
+;; is the most recent trigger as reported by the event, and `sema` is
+;; posted exactly when the view is ready
+(struct limit-view ([sema #:mutable] [posted? #:mutable] [last #:mutable] [fired #:mutable])
+  #:authentic)
+(struct limit-state (own all)
   #:authentic)
 
 ;; With the custodian lock held
 (define (get-limit-state c)
   (or (custodian-limit-state c)
-      (let ([ls (limit-state #f #f #f 0)])
+      (let ([ls (limit-state (limit-view #f #f #f 0) (limit-view #f #f #f 0))])
         (set-custodian-limit-state! c ls)
         ls)))
 
-(define (limit-ready? c ls)
-  (or (positive? (limit-state-fired ls))
+(define (view-ready? c v)
+  (or (positive? (limit-view-fired v))
       ;; stays ready after the custodian is shut down
-      (and (limit-state-last ls)
+      (and (limit-view-last v)
            (unbox* (custodian-shut-down?-box c))
            #t)))
 
 ;; With the custodian lock held
-(define (refresh-limit-sema! c)
-  (define ls (custodian-limit-state c))
-  (when (and ls (limit-state-sema ls))
-    (define ready? (limit-ready? c ls))
+(define (refresh-view! c v)
+  (when (limit-view-sema v)
+    (define ready? (view-ready? c v))
     (cond
-      [(and ready? (not (limit-state-posted? ls)))
-       (semaphore-post-all (limit-state-sema ls))
-       (set-limit-state-posted?! ls #t)]
-      [(and (not ready?) (limit-state-posted? ls))
-       (set-limit-state-sema! ls (make-semaphore))
-       (set-limit-state-posted?! ls #f)])))
+      [(and ready? (not (limit-view-posted? v)))
+       (semaphore-post-all (limit-view-sema v))
+       (set-limit-view-posted?! v #t)]
+      [(and (not ready?) (limit-view-posted? v))
+       (set-limit-view-sema! v (make-semaphore))
+       (set-limit-view-posted?! v #f)])))
+
+(define (refresh-limit-semas! c)
+  (define ls (custodian-limit-state c))
+  (when ls
+    (refresh-view! c (limit-state-own ls))
+    (refresh-view! c (limit-state-all ls))))
 
 ;; With the custodian lock held: adds `delta` to the count of triggered,
 ;; not re-armed limits for `c` and its superiors, and records `rec` as
-;; the most recent trigger, if it's not #f; stops at a shut-down superior
-(define (adjust-limit-triggers! c delta rec)
+;; the most recent trigger, if it's not #f; stops at a shut-down superior.
+;; When `own?`, the limits are `c`'s own.
+(define (adjust-limit-triggers! c delta rec [own? #t])
   (let loop ([a c])
     (when (and a
                (or (eq? a c)
                    (not (unbox* (custodian-shut-down?-box a)))))
       (define ls (get-limit-state a))
-      (when rec (set-limit-state-last! ls rec))
-      (set-limit-state-fired! ls (+ (limit-state-fired ls) delta))
-      (refresh-limit-sema! a)
+      (define (adjust! v)
+        (when rec (set-limit-view-last! v rec))
+        (set-limit-view-fired! v (+ (limit-view-fired v) delta)))
+      (when (and own? (eq? a c))
+        (adjust! (limit-state-own ls)))
+      (adjust! (limit-state-all ls))
+      (refresh-limit-semas! a)
       (loop (custodian-parent a)))))
 
-;; With the custodian lock held, as `c` is shut down: its triggered
-;; limits no longer count for its superiors
-(define (release-limit-triggers! c)
+;; With the custodian lock held, as `c` is shut down or merged into its
+;; parent: its triggered limits (or, with `own-only?`, just its own) no
+;; longer count for its superiors
+(define (release-limit-triggers! c [own-only? #f])
   (define ls (custodian-limit-state c))
   (when ls
-    (define n (limit-state-fired ls))
+    (define n (limit-view-fired (if own-only? (limit-state-own ls) (limit-state-all ls))))
     (unless (zero? n)
       (define p (custodian-parent c))
       (when p
-        (adjust-limit-triggers! p (- n) #f)))
-    (refresh-limit-sema! c)))
+        (adjust-limit-triggers! p (- n) #f #f)))
+    (refresh-limit-semas! c)))
 
 ;; In atomic mode, after the trigger's action
 (define (record-limit-trigger! tr)
@@ -784,28 +799,31 @@
   (update-immediate-limit! c)
   (unlock-custodians))
 
-(struct custodian-limit-event (c)
+(struct custodian-limit-event (c own?)
   #:authentic
   #:property prop:evt (lambda (e)
                         (define c (custodian-limit-event-c e))
+                        (define (get-view)
+                          (define ls (get-limit-state c))
+                          (if (custodian-limit-event-own? e) (limit-state-own ls) (limit-state-all ls)))
                         (lock-custodians)
-                        (define ls (get-limit-state c))
-                        (unless (limit-state-sema ls)
-                          (set-limit-state-sema! ls (make-semaphore))
-                          (set-limit-state-posted?! ls #f)
-                          (refresh-limit-sema! c))
-                        (define sema (limit-state-sema ls))
+                        (define v (get-view))
+                        (unless (limit-view-sema v)
+                          (set-limit-view-sema! v (make-semaphore))
+                          (set-limit-view-posted?! v #f)
+                          (refresh-view! c v))
+                        (define sema (limit-view-sema v))
                         (unlock-custodians)
                         (wrap-evt (semaphore-peek-evt sema)
-                                  (lambda (v)
+                                  (lambda (_)
                                     (lock-custodians)
-                                    (define last (limit-state-last (get-limit-state c)))
+                                    (define last (limit-view-last (get-view)))
                                     (unlock-custodians)
                                     last))))
 
-(define/who (custodian-limit-evt c)
+(define/who (custodian-limit-evt c [subordinates? #t])
   (check who custodian? c)
-  (custodian-limit-event c))
+  (custodian-limit-event c (not subordinates?)))
 
 ;; ----------------------------------------
 ;; Bounding how far use can exceed a limit before it is checked

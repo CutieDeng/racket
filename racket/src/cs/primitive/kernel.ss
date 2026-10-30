@@ -394,7 +394,7 @@
   [custodian-box-value (known-procedure/no-prompt 2)]
   [custodian-box? (known-procedure/pure/folding 2)]
   [custodian-account-root! (known-procedure/no-prompt 4)]
-  [custodian-limit-evt (known-procedure/no-prompt 2)]
+  [custodian-limit-evt (known-procedure/no-prompt 6)]
   [custodian-limit-memory (known-procedure/no-prompt 28)]
   [custodian-managed-list (known-procedure/no-prompt 4)]
   [custodian-memory-accounting-available? (known-procedure/no-prompt 1)]
