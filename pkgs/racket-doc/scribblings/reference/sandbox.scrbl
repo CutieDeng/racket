@@ -788,27 +788,38 @@ evaluators and for @racket[call-with-limits]:
        and the limit, in bytes for memory and milliseconds for time.
        If it returns a new limit, which must be larger than the old
        one for time, the evaluation continues under that limit; if it
-       returns @racket[#f], the evaluation is stopped. The procedure
-       can block, for example to ask a user; meanwhile the evaluation
-       stays suspended, and other uses of the evaluator wait as they
-       would for a running evaluation. If the procedure raises an
-       exception, the evaluation is stopped and the exception is
-       raised in its place (for a sandbox's overall memory limit, the
-       sandbox is terminated).}
+       returns @racket[#f] (or, for time, a limit that is not larger),
+       the evaluation is stopped. The procedure can block, for example
+       to ask a user; meanwhile the evaluation stays suspended, and
+       other uses of the evaluator wait as they would for a running
+       evaluation. If the procedure raises an exception, the
+       evaluation is stopped and the exception is raised in its place
+       (for a sandbox's overall memory limit, the sandbox is
+       terminated). For an evaluator, the procedure is called with
+       the custodian and parameterization in effect when the evaluator
+       was created, not in the sandbox.}
 
  @item{@racket['pause] --- for an evaluator, the evaluation is
        suspended until @racket[evaluator-resume!] or
        @racket[evaluator-terminate!] is used, and
        @racket[evaluator-paused] reports the limit that was reached.
-       For @racket[call-with-limits] outside of an evaluator,
-       @racket['pause] is the same as @racket[#f].}
+       While the evaluator's initial program runs (that is, before
+       @racket[make-evaluator] or @racket[make-module-evaluator]
+       returns), nothing can resume it, so @racket['pause] is the
+       same as @racket[#f]; it is the same as @racket[#f] also for
+       @racket[call-with-limits] outside of an evaluator.}
 
 ]
 
-Time spent suspended does not count against a time limit. Suspending
-requires @racket[custodian-suspend-all], which is available only in
-Racket CS; elsewhere, the handlers are ignored. For an evaluator, the
-handlers in effect when it is created apply to its whole life.
+Time while an evaluation is suspended, at one of its own limits or
+from outside (such as at an enclosing limit or the sandbox's overall
+memory limit), does not count against its time limit. Threads that an
+evaluation leaves running after it returns are no longer supervised: a
+memory limit stops them as under a @racket[#f] handler. Suspending
+requires @racket[custodian-suspend-all], which is available in Racket
+CS starting with version 9.3.15; elsewhere, the handlers are ignored.
+For an evaluator, the handlers in effect when it is created apply to
+its whole life.
 
 @history[#:added "1.3"]}
 
@@ -949,9 +960,14 @@ immediately.}
 
 Returns @racket[#f] unless an evaluation in @racket[evaluator] is
 suspended at a limit under a @racket['pause] handler (see
-@racket[sandbox-memory-limit-handler]), in which case the result
-reports the limit as the resource, the amount used, and the limit, in
-bytes for memory and milliseconds for time.
+@racket[sandbox-memory-limit-handler]), in which case the result is
+an immutable vector that reports the limit as the resource, the
+amount used, and the limit, in bytes for memory and milliseconds for
+time. When both an evaluation's own limit and the sandbox's overall
+memory limit have paused it, the one reached first is reported;
+@racket[evaluator-resume!] and @racket[evaluator-terminate!] answer
+that one, after which the other is reported. A pause ends when it is
+answered or the evaluator is killed.
 
 @history[#:added "1.3"]}
 
