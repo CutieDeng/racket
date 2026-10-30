@@ -324,7 +324,8 @@
      (host:enable-interrupts)
      (define shut-down-any? #f)
      (for ([tr (in-list (reverse queued))]
-           #:when (custodian-this-place? (limit-trigger-stop tr)))
+           #:when (and (custodian-this-place? (limit-trigger-stop tr))
+                       (limit-trigger-current? tr)))
        (case (memory-limit-action (limit-trigger-limit tr))
          [(suspend)
           (do-custodian-suspend-all (limit-trigger-stop tr))]
@@ -345,6 +346,21 @@
        ;; the scheduler's next time around.
        (set! gc-on-check-queue? #t))
      #t]))
+
+;; In atomic mode: whether acting on a queued trigger is still wanted.
+;; A limit that was replaced or removed after it triggered (for
+;; example, raised by a host that saw use approach it) no longer
+;; applies, and a stop custodian that was shut down in the meantime
+;; needs no action and was not stopped by the limit
+(define (limit-trigger-current? tr)
+  (lock-custodians)
+  (define current?
+    (and (memq (limit-trigger-limit tr)
+               (custodian-limits (limit-trigger-limit-cust tr)))
+         (not (custodian-shut-down? (limit-trigger-stop tr)))
+         #t))
+  (unlock-custodians)
+  current?)
 
 ;; Pending GC due to memory-limit custodian shutdown?
 (define-place-local gc-on-check-queue? #f)
@@ -533,8 +549,6 @@
                                         (custodian-limits limit-cust)))
     (host:enable-interrupts)
     (update-immediate-limit! limit-cust)
-    (when (eq? action 'suspend)
-      (lower-accounting-trigger! limit-cust need-amt))
     (check-limit-custodian limit-cust))
   (unlock-custodians))
 
@@ -564,23 +578,26 @@
     (host:enable-interrupts)
     (unless (zero? removed-fired)
       (adjust-limit-triggers! cust (- removed-fired) #f))
-    (when (and amount
-               (eq? action 'suspend)
-               (not (custodian-shut-down? stop-cust)))
-      (lower-accounting-trigger! cust amount))
     (update-immediate-limit! cust)
-    (check-limit-custodian cust))
+    (check-limit-custodian cust #t))
   (unlock-custodians))
 
 (define/who (custodian-memory-limits cust)
   (check who custodian? cust)
+  (define cc (current-custodian))
   (lock-custodians)
   (host:disable-interrupts)
   (define limits
     (for/list ([limit (in-list (custodian-limits cust))])
+      (define stop (or (memory-limit-stop limit) cust))
       (list (memory-limit-amount limit)
             (memory-limit-action limit)
-            (or (memory-limit-stop limit) cust)
+            ;; A stop custodian that the current custodian does not
+            ;; manage is not revealed: it could be a superior of the
+            ;; limited code, which could then lift its own limit
+            (and (or (eq? stop cc)
+                     (custodian-subordinate? stop cc))
+                 stop)
             (memory-limit-armed? limit))))
   (host:enable-interrupts)
   (unlock-custodians)
@@ -611,6 +628,11 @@
 
 (define/who (custodian-account-root! cust v)
   (check who custodian? cust)
+  ;; Accounting walks custodians and places as subordinates, so one
+  ;; registered here would be walked again or form a cycle
+  (check who (lambda (v) (not (or (custodian? v) (place? v))))
+         #:contract "(not/c (or/c custodian? place?))"
+         v)
   (lock-custodians)
   (define ok? (and (not (custodian-shut-down? cust))
                    (begin
@@ -628,9 +650,11 @@
 ;; would resume its threads):
 (define-place-local paused-custodians (make-hasheq))
 
-;; Set by "thread.rkt"; called in atomic mode with the custodian lock
-;; held for each value managed by a custodian whose suspended state
-;; changes (including through a superior):
+;; Set by "thread.rkt"; called in atomic mode for each value managed by
+;; a custodian whose suspended state changes (including through a
+;; superior), but not with the custodian lock held: stopping a
+;; parallel thread waits for it to reach a point where it can stop,
+;; and it may need the custodian lock to get there
 (define custodian-pause-callback (lambda (v) (void)))
 (define (set-custodian-pause-callback! proc)
   (set! custodian-pause-callback proc))
@@ -646,33 +670,48 @@
          (or (custodian-paused? c)
              (loop (custodian-parent c))))))
 
-;; With the custodian lock held
-(define (update-pause-in-tree! c)
-  (for ([child (in-list (hash-keys (custodian-children c) #f))])
-    (when child
-      (if (custodian? child)
-          (update-pause-in-tree! child)
-          (custodian-pause-callback child)))))
+;; With the custodian lock held: the values managed by `c` and its
+;; subordinates, consed onto `accum`
+(define (managed-in-tree c accum)
+  (for/fold ([accum accum]) ([child (in-list (hash-keys (custodian-children c) #f))])
+    (cond
+      [(not child) accum]
+      [(custodian? child) (managed-in-tree child accum)]
+      [else (cons child accum)])))
+
+;; In atomic mode, without the custodian lock
+(define (update-pause! vs)
+  (for ([v (in-list vs)])
+    (custodian-pause-callback v)))
 
 ;; In atomic mode
 (define (do-custodian-suspend-all c)
   (lock-custodians)
-  (unless (or (custodian-shut-down? c)
-              (custodian-paused? c))
-    (set-custodian-paused?! c #t)
-    (hash-set! paused-custodians c #t)
-    (update-pause-in-tree! c))
-  (unlock-custodians))
+  (define vs
+    (cond
+      [(or (custodian-shut-down? c)
+           (custodian-paused? c))
+       null]
+      [else
+       (set-custodian-paused?! c #t)
+       (hash-set! paused-custodians c #t)
+       (managed-in-tree c null)]))
+  (unlock-custodians)
+  (update-pause! vs))
 
 ;; In atomic mode
 (define (do-custodian-resume-all c)
   (lock-custodians)
-  (when (and (not (custodian-shut-down? c))
-             (custodian-paused? c))
-    (set-custodian-paused?! c #f)
-    (hash-remove! paused-custodians c)
-    (update-pause-in-tree! c))
-  (unlock-custodians))
+  (define vs
+    (cond
+      [(and (not (custodian-shut-down? c))
+            (custodian-paused? c))
+       (set-custodian-paused?! c #f)
+       (hash-remove! paused-custodians c)
+       (managed-in-tree c null)]
+      [else null]))
+  (unlock-custodians)
+  (update-pause! vs))
 
 (define (check-manages who c)
   (define cc (current-custodian))
@@ -833,21 +872,32 @@
 
 ;; Memory use may grow by `(limit-check-budget amount use)` bytes before
 ;; a limit of `amount` bytes for a custodian that used `use` bytes at
-;; the last check must be checked again. Checking at that growth, which
-;; the host notices within the collection trip (8 MB), keeps use at a
-;; check below `amount + max(16 MB, amount / 10)`; with less room left
-;; than that step, the step bounds how often checks happen. Only 'suspend
-;; limits schedule checks this way: each check is a major collection of
-;; the whole heap, and a 'shutdown limit keeps the older behavior of
-;; being checked only at collections scheduled by the heap's size
+;; the last accounting collection must be checked again; the host counts
+;; growth from that collection, too (see `accounting-trigger` in
+;; "rumble/memory.ss"). Growth is seen at the end of the collection
+;; after it happens, so within one collection trip (8 MB), and a check
+;; follows right away; checking at that growth keeps use at a check
+;; below `amount + max(16 MB, amount / 10)`. With less room left than
+;; that step, the step bounds how often checks happen. A custodian that
+;; was created since the last accounting collection used 0 bytes then,
+;; and its growth since then is counted. Only 'suspend limits schedule
+;; checks this way: each check is a major collection of the whole heap,
+;; and a 'shutdown limit keeps the older behavior of being checked only
+;; at collections scheduled by the heap's size
 (define MB (* 1024 1024))
 (define (limit-check-budget amount use)
   (max (- (max (* 16 MB) (quotient amount 10)) (* 8 MB))
        (- amount use)))
 
-;; With the custodian lock held, after arming a 'suspend limit
-(define (lower-accounting-trigger! c amount)
-  (set-accounting-trigger! (limit-check-budget amount (custodian-memory-use c)) 'lower))
+;; With the memory-limit lock held and interrupts disabled, for a
+;; custodian that is accounted for
+(define (lower-accounting-trigger! c)
+  (for ([limit (in-list (custodian-limits c))]
+        #:when (and (memory-limit-armed? limit)
+                    (eq? 'suspend (memory-limit-action limit))))
+    (set-accounting-trigger! (limit-check-budget (memory-limit-amount limit)
+                                                 (custodian-memory-use c))
+                             'lower)))
 
 ;; ----------------------------------------
 
@@ -866,17 +916,24 @@
 ;; memory-limit lock and with interrupts disabled (or be in a GC)
 (define custodians-with-limits (host:unsafe-make-hasheq))
 
-;; In uninterruptible mode, possibly with GC interrupts already disabled
-(define (check-limit-custodian limit-cust)
+;; In uninterruptible mode, possibly with GC interrupts already disabled.
+;; A custodian with armed limits and something to account for is kept
+;; in `custodians-with-limits`, which makes major collections account
+;; for memory use, and its armed 'suspend limits lower the accounting
+;; trigger. Use `limits-changed? #t` when the custodian's limits may
+;; have become empty, so that it is removed
+(define (check-limit-custodian limit-cust [limits-changed? #f])
   (host:disable-interrupts)
-  (when (pair? (custodian-limits limit-cust))
+  (when (or limits-changed?
+            (pair? (custodian-limits limit-cust)))
     (host:mutex-acquire memory-limit-lock)
     (cond
       [(and (custodian-gc-roots limit-cust)
             (positive? (hash-count (custodian-gc-roots limit-cust)))
             (any-armed-limit? limit-cust))
        (hash-set! custodians-with-limits limit-cust #t)
-       (set! compute-memory-sizes (max compute-memory-sizes 1))]
+       (set! compute-memory-sizes (max compute-memory-sizes 1))
+       (lower-accounting-trigger! limit-cust)]
       [else
        (hash-remove! custodians-with-limits limit-cust)])
     (host:mutex-release memory-limit-lock))
@@ -939,7 +996,10 @@
        ;; Called in an arbitrary host thread, with interrupts off and all other threads suspended:
        (lambda (call-with-size-increments)
          (if (zero? compute-memory-sizes)
-             (call-with-size-increments null null (lambda (sizes custs) (void)))
+             (begin
+               ;; No custodian is accounted for, so no limit needs a check
+               (set-accounting-trigger! #f 'replace)
+               (call-with-size-increments null null (lambda (sizes custs) (void))))
              (host:call-with-current-continuation-roots
               (lambda (k-roots)
                 ;; A place may have future pthreads, and each pthread may
@@ -1050,10 +1110,9 @@
                                 (when (or (not next-trigger) (budget . < . next-trigger))
                                   (set! next-trigger budget)))
                               #t])))
-                       (when (and (pair? limits)
-                                  (or (not any-armed?)
-                                      (not (custodian-gc-roots c))
-                                      (zero? (hash-count (custodian-gc-roots c)))))
+                       (when (or (not any-armed?)
+                                 (not (custodian-gc-roots c))
+                                 (zero? (hash-count (custodian-gc-roots c))))
                          (hash-remove! custodians-with-limits c))
                        (or any-limits? any-armed?)))
                    (set-accounting-trigger! next-trigger 'replace)
@@ -1094,9 +1153,13 @@
 (define (custodian-check-immediate-limit mref n)
   (unless (in-atomic-mode?)
     (let retry ()
-      (lock-custodians)
       ;; Find a custodian whose 'shutdown limit rejects the allocation,
-      ;; or else one whose 'suspend limit suspends it
+      ;; or else one whose 'suspend limit suspends it. This reads the
+      ;; limits without the custodian lock, because the allocating
+      ;; thread may be a parallel thread that another thread holding
+      ;; the lock is waiting for to stop (to suspend it or shut it
+      ;; down); a limit that changes concurrently with the allocation
+      ;; may or may not apply to it
       (define suspend-c
         (let loop ([mref mref])
           (define c (and mref (custodian-reference->custodian mref)))
@@ -1105,7 +1168,6 @@
             [else
              (define limit (custodian-immediate-limit c))
              (when (and limit (n . >= . limit))
-               (unlock-custodians)
                (raise (exn:fail:out-of-memory
                        (error-message->string #f "out of memory")
                        (current-continuation-marks))))
@@ -1113,7 +1175,6 @@
              (if (and suspend-limit (n . >= . suspend-limit))
                  c
                  (loop (custodian-parent-reference c)))])))
-      (unlock-custodians)
       (when suspend-c
         (atomically/no-barrier-exit
          (trigger-immediate-suspend! suspend-c n))

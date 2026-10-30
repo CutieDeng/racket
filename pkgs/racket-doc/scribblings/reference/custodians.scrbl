@@ -175,12 +175,16 @@ check, the next check happens once memory use has grown by about
 @racket[_use] is close to @racket[limit-amt]. A limit is therefore
 noticed when @racket[limit-cust] owns at most about that much more
 than @racket[limit-amt] bytes, at the cost of more frequent major
-collections while a custodian's use stays near its limit. Growth is
-estimated as the sum of the increases of memory use from one garbage
-collection to the next since the last check, so objects that die young
-do not count. When a collection frees memory that other code no longer
-uses, growth in the same period is reduced by that amount, which can
-delay the check by up to the memory allocated in that period. Each
+collections while a custodian's use grows near its limit. Growth is
+estimated as the sum of the increases of memory use from the end of
+one garbage collection to the end of the next since the last check,
+and the check follows right after the collection that sees enough
+growth; objects that die before a collection do not count, so a
+program that allocates only short-lived objects does not cause checks
+even when a custodian's use is just below its limit. When a collection
+frees memory that other code no longer uses, growth in the same period
+is reduced by that amount, which can delay the check by up to the
+memory allocated in that period. Each
 check is a major collection of the whole heap, so a program whose
 heap is large compared to the limit, and whose limited code allocates
 data that survives a minor collection, can spend much more time in
@@ -279,13 +283,17 @@ and no limit is added.
 @defproc[(custodian-memory-limits [cust custodian?])
          (listof (list/c exact-nonnegative-integer?
                          (or/c 'shutdown 'suspend)
-                         custodian?
+                         (or/c custodian? #f)
                          boolean?))]{
 
 Returns the memory limits registered with @racket[cust], most
 recently registered first. Each limit is reported as a list of its
 size in bytes, its action, the custodian it stops, and whether it is
-still armed (@racket[#f] after it has triggered). The result is
+still armed (@racket[#f] after it has triggered). The custodian that a
+limit stops is reported only if the @tech{current custodian} is that
+custodian or one of its superiors, and as @racket[#f] otherwise, so
+that code running under a limited custodian cannot obtain a superior
+custodian that a limit stops. The result is
 @racket['()] after @racket[cust] is shut down.
 
 @history[#:added "9.3.15"]}
@@ -311,6 +319,12 @@ that was suspended with @racket[thread-suspend]. Threads in other
 @tech{places} and @tech{futures} that are already running are not
 suspended. If the current thread is suspended, then
 @racket[custodian-suspend-all] returns only after it is resumed.
+
+While @racket[cust] is suspended, it and the threads that it
+suspends are retained, unlike a thread suspended with
+@racket[thread-suspend], which can be reclaimed when it is otherwise
+unreachable; they are released when @racket[cust] is resumed or shut
+down.
 
 Suspending an already suspended custodian has no effect. The
 @tech{current custodian} must be @racket[cust] or one of its
@@ -396,7 +410,9 @@ Returns the value in the given @tech{custodian box}, or @racket[#f] if
 the value has been removed.}
 
 
-@defproc[(custodian-account-root! [cust custodian?] [v any/c]) void?]{
+@defproc[(custodian-account-root! [cust custodian?]
+                                  [v (not/c (or/c custodian? place?))])
+         void?]{
 
 Directs memory accounting to charge @racket[v], and the values
 reachable from it that are not charged to a subordinate of

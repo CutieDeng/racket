@@ -11,6 +11,11 @@
                              (let ([r (unbox collect-request)])
                                (set-box! collect-request #f)
                                (collect/report r)
+                               (when accounting-collection-requested?
+                                 ;; Growth seen by that collection reached the
+                                 ;; accounting trigger: check limits right away
+                                 (set! accounting-collection-requested? #f)
+                                 (collect/report (collect-maximum-generation)))
                                ;; weak/ephemeron swisstables sweep lazily
                                ;; when they observe an epoch change
                                (swisstable-note-gc!)))))
@@ -36,26 +41,30 @@
   (set! reachable-size-increments-callback proc))
 
 ;; #f or a number of bytes: when memory use has grown by that much since
-;; the last major collection, the next collection is a major one, which
-;; checks custodian memory limits. The growth counted is the sum of the
+;; the last accounting collection (a major collection that checks
+;; custodian memory limits), a major collection follows right after the
+;; collection that sees the growth. The growth counted is the sum of the
 ;; increases of memory use from the end of one collection to the end of
-;; the next (and since the end of the last one), so that a collection
-;; that frees older data does not hide growth before it, as measuring
-;; from the end of the major collection would; garbage that dies young
-;; does not count. Growth in an interval that also frees older data is
-;; reduced by what is freed, which can delay a check by up to the
-;; allocation in that interval. A major collection is
-;; otherwise scheduled relative to the size of the whole heap (see
-;; `trigger-major-gc-allocated`), so a limit that is small compared to
-;; the heap could be exceeded by any amount before it is checked. The
-;; thread layer sets the value from the armed 'suspend limits after each
-;; accounting collection ('replace) and when one is armed ('lower).
-;; PLT_ACCOUNTING_TRIGGER=off disables this, for comparisons.
+;; the next, so that a collection that frees older data does not hide
+;; growth before it, and garbage allocated since the last collection does
+;; not count; a check is therefore not repeated at every collection when
+;; use stays just below a limit while garbage is allocated. Growth in an
+;; interval that also frees older data is reduced by what is freed,
+;; which can delay a check by up to the allocation in that interval. A
+;; major collection is otherwise scheduled relative to the size of the
+;; whole heap (see `trigger-major-gc-allocated`), so a limit that is
+;; small compared to the heap could be exceeded by any amount before it
+;; is checked. The thread layer sets the value from the armed 'suspend
+;; limits after each accounting collection ('replace), when a custodian
+;; with one comes to be accounted for ('lower), and to #f when no
+;; custodian is. PLT_ACCOUNTING_TRIGGER=off disables this, for
+;; comparisons.
 (define accounting-trigger #f)
 (define accounting-trigger-enabled?
   (not (equal? (getenv "PLT_ACCOUNTING_TRIGGER") "off")))
-(define growth-since-major 0)
+(define growth-since-accounting 0)
 (define allocated-after-last 0) ; memory use at the end of the last collection
+(define accounting-collection-requested? #f)
 (define (set-accounting-trigger! n mode)
   (when accounting-trigger-enabled?
     (with-interrupts-disabled
@@ -63,9 +72,9 @@
            (cond
             [(eq? mode 'lower) (if (and n accounting-trigger) (min n accounting-trigger) (or n accounting-trigger))]
             [else n])))))
-(define (accounting-trigger-reached? allocated)
+(define (accounting-trigger-reached?)
   (let ([n accounting-trigger])
-    (and n (>= (+ growth-since-major (max 0 (- allocated allocated-after-last))) n))))
+    (and n (>= growth-since-accounting n))))
 
 (define allocating-places 1)
 (define (collect-trip-for-allocating-places! delta)
@@ -174,7 +183,7 @@
                             (or (>= pre-allocated trigger-major-gc-allocated)
                                 (>= pre-allocated+overhead trigger-major-gc-allocated+overhead)
                                 (>= non-full-gc-counter 10000)
-                                (accounting-trigger-reached? pre-allocated)))
+                                (accounting-trigger-reached?)))
                        ;; Force a major collection if memory use has doubled,
                        ;; or if it has grown enough to check memory limits
                        (collect-maximum-generation)]
@@ -254,10 +263,10 @@
                            (+ n (inexact->exact (floor (* (sqrt (max 0 n)) GC-TRIGGER-FACTOR)))))])
               (set! trigger-major-gc-allocated (scale (- post-allocated (bytes-finalized))))
               (set! trigger-major-gc-allocated+overhead (scale post-allocated+overhead))))
-          (set! growth-since-major
-                (if (= gen (collect-maximum-generation))
+          (set! growth-since-accounting
+                (if maybe-finish-accounting
                     0
-                    (+ growth-since-major (max 0 (- post-allocated allocated-after-last)))))
+                    (+ growth-since-accounting (max 0 (- post-allocated allocated-after-last)))))
           (set! allocated-after-last post-allocated)
           (update-eq-hash-code-table-size!)
           (update-struct-procs-table-sizes!)
@@ -279,6 +288,11 @@
            (set! non-full-gc-counter 0)]
           [else
            (set! non-full-gc-counter (add1 non-full-gc-counter))])
+        (when (and (not (= req-gen (collect-maximum-generation)))
+                   (accounting-trigger-reached?))
+          ;; Not when a major collection was requested but deferred to
+          ;; the main thread, which will account then
+          (set! accounting-collection-requested? #t))
         (void)))))
 
 (define collect-garbage
@@ -336,8 +350,11 @@
       ;; allocated in large chunks
       (when (or (>= (bytes-allocated 0) trigger-major-gc-allocated)
                 ;; check the trigger first: `(bytes-allocated)` is not free
-                (and accounting-trigger
-                     (accounting-trigger-reached? (bytes-allocated))))
+                (let ([n accounting-trigger])
+                  (and n
+                       (>= (+ growth-since-accounting
+                              (max 0 (- (bytes-allocated) allocated-after-last)))
+                           n))))
         (when (eqv? (place-thread-category) PLACE-MAIN-THREAD)
           (set-timer 1))))))
 

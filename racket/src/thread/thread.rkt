@@ -262,7 +262,7 @@
            [(and c (custodian-paused-in-chain? c))
             ;; Created under a suspended custodian, so it starts out
             ;; suspended; `thread-reschedule!` adds it to the group
-            (set-thread-custodian-paused?! t #t)
+            (set-thread-custodian-paused! t #t)
             (set-thread-suspended?! t #t)
             (set-thread-descheduled?! t #t)]
            [else
@@ -376,6 +376,8 @@
     (thread-group-remove! (thread-parent t) t)
     (thread-unscheduled-for-work-tracking! t))
   (remove-from-sleeping-threads! t)
+  (when (thread-custodian-paused? t)
+    (set-thread-custodian-paused! t #f))
   (run-kill-callbacks! t)
   (set-thread-suspend+resume-callbacks! t null)
   (when (thread-forward-break-to t)
@@ -454,7 +456,9 @@
       [(thread-suspend-to-kill? t)
        (do-thread-suspend t)]
       [else
-       (do-kill-thread t)])))
+       (do-kill-thread t)]))
+  ;; The remaining custodians may all be suspended, or none remain
+  (thread-update-custodian-pause! t))
 
 ;; Called in atomic mode:
 (define (remove-dead-evt-custodian evt c)
@@ -759,10 +763,22 @@
                            (define c (custodian-reference->custodian cr))
                            (and c (custodian-paused-in-chain? c)))))
     (unless (eq? paused? (thread-custodian-paused? t))
-      (set-thread-custodian-paused?! t paused?)
+      (set-thread-custodian-paused! t paused?)
       (if paused?
           (void (stop-thread! t))
           (maybe-restart-thread! t)))))
+
+;; in atomic mode
+;; Threads that are suspended because their custodians are suspended
+;; are kept reachable, so that a thread that is otherwise reachable only
+;; through its custodian is still there to continue when the custodian
+;; is resumed (while a custodian is suspended, it is kept reachable, too)
+(define-place-local custodian-paused-threads (make-hasheq))
+(define (set-thread-custodian-paused! t paused?)
+  (set-thread-custodian-paused?! t paused?)
+  (if paused?
+      (hash-set! custodian-paused-threads t #t)
+      (hash-remove! custodian-paused-threads t)))
 
 (void (set-custodian-pause-callback!
        (lambda (v)

@@ -455,6 +455,68 @@
   ;; no trigger recorded, so still not ready after a shutdown
   (test #f sync/timeout 0 (custodian-limit-evt c)))
 
+;; Limits and suspension: what limited code can see and register, and
+;; what a suspended custodian keeps
+(when (eq? 'chez-scheme (system-type 'vm))
+  (define MB (* 1024 1024))
+  ;; a stop custodian is reported only to code that manages it, so code
+  ;; under `c` cannot obtain `host` and lift its own limit with it
+  (let* ([host (make-custodian)]
+         [c (make-custodian host)])
+    (custodian-limit-memory c (* 1000 MB) host 'suspend)
+    (test (list (list (* 1000 MB) 'suspend host #t)) custodian-memory-limits c)
+    (test (list (list (* 1000 MB) 'suspend #f #t))
+          'hidden-stop
+          (parameterize ([current-custodian c])
+            (custodian-memory-limits c)))
+    (custodian-shutdown-all host))
+  ;; a custodian or place is not an accounting root (it would be walked
+  ;; as a subordinate again, or form a cycle)
+  (let ([c (make-custodian)])
+    (err/rt-test (custodian-account-root! c c) exn:fail:contract?)
+    (err/rt-test (custodian-account-root! c (current-custodian)) exn:fail:contract?)
+    (err/rt-test (custodian-account-root! c (make-custodian)) exn:fail:contract?)
+    (custodian-shutdown-all c))
+  ;; a suspended thread that is reachable only through its suspended
+  ;; custodian is still there when the custodian is resumed
+  (let ([c (make-custodian)]
+        [ch (make-channel)]
+        [go (make-semaphore)])
+    (parameterize ([current-custodian c])
+      (thread (lambda () (semaphore-wait go) (channel-put ch 'done))))
+    (sleep 0.01)
+    (custodian-suspend-all c)
+    (semaphore-post go)
+    (collect-garbage)
+    (collect-garbage)
+    (custodian-resume-all c)
+    (test 'done sync/timeout 5 ch)
+    (custodian-shutdown-all c))
+  ;; a thread whose only unsuspended custodian is shut down is suspended
+  (let* ([c1 (make-custodian)]
+         [c2 (make-custodian)]
+         [t (parameterize ([current-custodian c1])
+              (thread (lambda () (let loop () (sleep 0.001) (loop)))))])
+    (thread-resume t c2)
+    (custodian-suspend-all c1)
+    (test #t thread-running? t)
+    (custodian-shutdown-all c2)
+    (test #f thread-running? t)
+    (custodian-resume-all c1)
+    (test #t thread-running? t)
+    (custodian-shutdown-all c1))
+  ;; a custodian whose limits were removed is not retained for them
+  (let ([wb (let ([c (make-custodian)])
+              (custodian-limit-memory c (* 1000 MB) c 'suspend)
+              (parameterize ([current-custodian c])
+                (thread (lambda () (sync never-evt))))
+              (custodian-set-memory-limit! c #f 'suspend)
+              (custodian-shutdown-all c)
+              (make-weak-box c))])
+    (collect-garbage)
+    (collect-garbage)
+    (test #f weak-box-value wb)))
+
 (test #t custodian? cm)
 (test #f custodian? 1)
 (arity-test custodian? 1 1)

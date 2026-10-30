@@ -321,7 +321,8 @@
 ;; T-items (feat-mem-pause): run with `raco test mem-pause.rkt`
 
 (module+ test
-  (require rackunit)
+  (require rackunit
+           ffi/unsafe/atomic)
 
   (define (wait-until pred [max-s MAX-S])
     (define deadline (+ (current-inexact-milliseconds) (* 1000 max-s)))
@@ -484,4 +485,117 @@
     (define c (limited-custodian 64))
     (define t (in-custodian c thread (caddr (assoc id e16-trials))))
     (define-values (how ms peak) (watch c t))
-    (check-equal? how 'limit-shutdown (format "T10: ~a" id))))
+    (check-equal? how 'limit-shutdown (format "T10: ~a" id)))
+
+  ;; Suspending or shutting down a custodian whose parallel thread is
+  ;; allocating large objects (each checked against immediate limits)
+  ;; does not deadlock, whether by a call or by a 'suspend limit
+  (for ([stop! (list custodian-suspend-all custodian-shutdown-all)])
+    (define c (make-custodian))
+    (define n (box 0))
+    (in-custodian c (lambda (thunk) (thread #:pool 'own thunk))
+                  (lambda ()
+                    (let loop ([keep #f])
+                      (set-box! n (add1 (unbox n)))
+                      (loop (make-bytes 100000)))))
+    (check-true (wait-until (lambda () (> (unbox n) 100))))
+    (for ([i (in-range 20)])
+      (stop! c)
+      (define n0 (unbox n))
+      (sleep 0.005)
+      (check-equal? (unbox n) n0 "a stopped parallel thread does not advance")
+      (custodian-resume-all c))
+    (custodian-shutdown-all c))
+  (let ()
+    (gc!)
+    (define c (limited-custodian 64 'suspend))
+    (define n (box 0))
+    (define p (in-custodian c (lambda (thunk) (thread #:pool 'own thunk))
+                            (lambda ()
+                              (let loop ([keep #f])
+                                (set-box! n (add1 (unbox n)))
+                                (loop (make-bytes 8192))))))
+    (check-true (wait-until (lambda () (> (unbox n) 100))))
+    (define a (start-allocator c 3000 (box 0) (make-channel)))
+    (check-true (vector? (sync/timeout MAX-S (custodian-limit-evt c #f)))
+                "the limit triggers while a parallel thread allocates")
+    (check-false (thread-running? p))
+    (check-false (thread-running? a))
+    (custodian-shutdown-all c))
+
+  ;; A custodian just below its 'suspend limit does not make every
+  ;; collection a major one while the program allocates only
+  ;; short-lived objects
+  (let ()
+    (gc!)
+    (define c (limited-custodian 64 'suspend))
+    (define cb (make-custodian-box c (for/list ([i (in-range 600)]) (make-bytes 100000))))
+    (in-custodian c thread (lambda () (sync never-evt)))
+    (gc!)
+    (define-values (v majors)
+      (count-majors-during
+       (lambda ()
+         (for ([i (in-range (* 1024 1024))])
+           (void (make-bytes 1000))))))
+    (check-true (< majors 5) (format "~a major collections for 1 GB of garbage" majors))
+    (check-false (custodian-suspended? c))
+    (void (custodian-box-value cb))
+    (custodian-shutdown-all c))
+
+  ;; A trigger that is queued but not yet acted on when its limit is
+  ;; replaced is dropped
+  (let ()
+    (define c (make-custodian))
+    (define cb (make-custodian-box c (make-bytes (* 20 MB))))
+    (in-custodian c thread (lambda () (let loop () (sleep 0.01) (loop))))
+    (custodian-limit-memory c MB c 'suspend)
+    (start-atomic)
+    (collect-garbage) ; queues the trigger; the scheduler cannot act on it yet
+    (custodian-set-memory-limit! c (* 500 MB) 'suspend)
+    (end-atomic)
+    (sleep 0.05)
+    (check-false (custodian-suspended? c) "a replaced limit does not suspend")
+    (check-false (sync/timeout 0 (custodian-limit-evt c)))
+    (check-equal? (custodian-memory-limits c) (list (list (* 500 MB) 'suspend c #t)))
+    (void (custodian-box-value cb))
+    (custodian-shutdown-all c))
+
+  ;; A 'suspend limit armed after the custodian's data exists and after
+  ;; a major collection still bounds the overshoot (R4)
+  (let ()
+    (gc!)
+    (define c (make-custodian))
+    (define go (make-semaphore))
+    (define count (box 0))
+    (define t (in-custodian c thread
+                            (lambda ()
+                              (define acc (for/list ([i (in-range 560)]) (make-bytes 100000)))
+                              (set-box! count 560)
+                              (semaphore-wait go)
+                              (let loop ([acc acc] [n 560])
+                                (set-box! count n)
+                                (when (< n 6000)
+                                  (loop (cons (make-bytes 100000) acc) (add1 n)))))))
+    (check-true (wait-until (lambda () (= (unbox count) 560))))
+    (collect-garbage)
+    (custodian-limit-memory c (* 64 MB) c 'suspend)
+    (semaphore-post go)
+    (check-true (wait-until (lambda () (or (custodian-suspended? c) (thread-dead? t)))))
+    (define retained (* (unbox count) 100000))
+    (check-true (custodian-suspended? c))
+    (check-true (<= retained (* 80 MB)) (format "armed late: retained ~a MB" (mb retained)))
+    (custodian-shutdown-all c))
+
+  ;; A 'suspend limit on a custodian with nothing to account for does
+  ;; not cause major collections
+  (let ()
+    (gc!)
+    (define-values (v0 base-majors)
+      (count-majors-during (lambda () (length (for/list ([i (in-range 3000)]) (make-bytes 100000))))))
+    (gc!)
+    (define c (limited-custodian 32 'suspend))
+    (define-values (v1 majors)
+      (count-majors-during (lambda () (length (for/list ([i (in-range 3000)]) (make-bytes 100000))))))
+    (check-true (<= majors (+ base-majors 2))
+                (format "~a major collections, ~a without the limit" majors base-majors))
+    (custodian-shutdown-all c)))

@@ -1875,7 +1875,7 @@
   (lambda () (|#%app| (sandman-do-sleepers-external-events the-sandman))))
 (define cell.1$1_3069 (unsafe-make-place-local '()))
 (define cell.2$7 (unsafe-make-place-local '()))
-(define cell.3$2 (unsafe-make-place-local #f))
+(define cell.3$3 (unsafe-make-place-local #f))
 (define min*
   (lambda (a-sleep-until_0 b-sleep-until_0)
     (if (if a-sleep-until_0 b-sleep-until_0 #f)
@@ -1893,10 +1893,10 @@
           (- app_0 (current-inexact-monotonic-milliseconds)))
         1000.0))))
    (lambda (wakeup_0)
-     (if (let ((t_0 (unsafe-place-local-ref cell.3$2))) (not t_0))
+     (if (let ((t_0 (unsafe-place-local-ref cell.3$3))) (not t_0))
        (void)
        (call-with-values
-        (lambda () (min-key+value (unsafe-place-local-ref cell.3$2)))
+        (lambda () (min-key+value (unsafe-place-local-ref cell.3$3)))
         (lambda (timeout-at_0 threads_0)
           (if (<= timeout-at_0 (current-inexact-monotonic-milliseconds))
             (if (null? threads_0)
@@ -1918,24 +1918,24 @@
             (void))))))
    (lambda () (|#%app| host:get-wakeup-handle))
    (lambda (h_0) (|#%app| host:wakeup h_0))
-   (lambda () (not (let ((t_0 (unsafe-place-local-ref cell.3$2))) (not t_0))))
+   (lambda () (not (let ((t_0 (unsafe-place-local-ref cell.3$3))) (not t_0))))
    (lambda ()
-     (if (not (let ((t_0 (unsafe-place-local-ref cell.3$2))) (not t_0)))
+     (if (not (let ((t_0 (unsafe-place-local-ref cell.3$3))) (not t_0)))
        (call-with-values
-        (lambda () (min-key+value (unsafe-place-local-ref cell.3$2)))
+        (lambda () (min-key+value (unsafe-place-local-ref cell.3$3)))
         (lambda (timeout-at_0 threads_0) timeout-at_0))
        #f))
    (lambda (t_0 sleep-until_0)
      (begin
        (unsafe-place-local-set!
-        cell.3$2
-        (let ((app_0 (unsafe-place-local-ref cell.3$2)))
+        cell.3$3
+        (let ((app_0 (unsafe-place-local-ref cell.3$3)))
           (insert
            app_0
            sleep-until_0
            (hash-set
             (let ((or-part_0
-                   (lookup (unsafe-place-local-ref cell.3$2) sleep-until_0 <)))
+                   (lookup (unsafe-place-local-ref cell.3$3) sleep-until_0 <)))
               (if or-part_0 or-part_0 hash2610))
             t_0
             #t)
@@ -1943,7 +1943,7 @@
        sleep-until_0))
    (lambda (t_0 sleep-until_0)
      (let ((threads_0
-            (lookup (unsafe-place-local-ref cell.3$2) sleep-until_0 <)))
+            (lookup (unsafe-place-local-ref cell.3$3) sleep-until_0 <)))
        (begin
          (if threads_0
            (void)
@@ -1952,11 +1952,11 @@
             "thread not found among sleeping threads"))
          (let ((new-threads_0 (hash-remove threads_0 t_0)))
            (unsafe-place-local-set!
-            cell.3$2
+            cell.3$3
             (if (zero? (hash-count new-threads_0))
-              (delete (unsafe-place-local-ref cell.3$2) sleep-until_0 <)
+              (delete (unsafe-place-local-ref cell.3$3) sleep-until_0 <)
               (insert
-               (unsafe-place-local-ref cell.3$2)
+               (unsafe-place-local-ref cell.3$3)
                sleep-until_0
                new-threads_0
                <)))))))
@@ -3023,7 +3023,7 @@
         #t
         (custodian-shut-down?/other-pthread c_0)))))
 (define initial-place-root-custodian (create-custodian #f))
-(define cell.2$5 (unsafe-make-place-local initial-place-root-custodian))
+(define cell.2$4 (unsafe-make-place-local initial-place-root-custodian))
 (define immutable-prefab-struct-key
   (lambda (v_0)
     (let ((k_0 (prefab-struct-key v_0)))
@@ -4053,7 +4053,7 @@
             (eqv? n_0 0)))))))
 (define initial-place
   (let ((temp10_0 (make-mutex)))
-    (let ((root-custodian11_0 (unsafe-place-local-ref cell.2$5)))
+    (let ((root-custodian11_0 (unsafe-place-local-ref cell.2$4)))
       (let ((temp10_1 temp10_0))
         (make-place.1 #f #f temp10_1 root-custodian11_0)))))
 (define cell.1$2 (unsafe-make-place-local initial-place))
@@ -5394,7 +5394,7 @@
   (unsafe-make-place-local (|#%app| host:make-late-will-executor void #f)))
 (define 1/current-custodian
   (make-parameter
-   (unsafe-place-local-ref cell.2$5)
+   (unsafe-place-local-ref cell.2$4)
    (lambda (v_0)
      (begin
        (if (1/custodian? v_0)
@@ -5405,12 +5405,12 @@
 (define set-root-custodian!
   (lambda (c_0)
     (begin
-      (unsafe-place-local-set! cell.2$5 c_0)
+      (unsafe-place-local-set! cell.2$4 c_0)
       (1/current-custodian c_0)
       (unsafe-place-local-set!
        cell.1$7
        (|#%app| host:make-late-will-executor void #f))
-      (unsafe-place-local-set! cell.3$1 (make-hasheq))
+      (unsafe-place-local-set! cell.3$2 (make-hasheq))
       (init-custodian-lock!))))
 (define 1/make-custodian
   (let ((make-custodian_0
@@ -5429,10 +5429,10 @@
                   (begin
                     (set-custodian-place! c_0 (custodian-place parent_0))
                     (let ((cref_0
-                           (let ((temp62_0
+                           (let ((temp64_0
                                   (let ((children_0 (custodian-children c_0)))
                                     (|#%name|
-                                     temp62
+                                     temp64
                                      (lambda (c_1)
                                        (begin
                                          (reference-sink children_0)
@@ -5448,7 +5448,7 @@
                               #t
                               parent_0
                               c_0
-                              temp62_0))))
+                              temp64_0))))
                       (begin
                         (set-custodian-parent-reference! c_0 cref_0)
                         (if cref_0
@@ -5472,7 +5472,7 @@
 (define 1/unsafe-make-custodian-at-root
   (|#%name|
    unsafe-make-custodian-at-root
-   (lambda () (1/make-custodian (unsafe-place-local-ref cell.2$5)))))
+   (lambda () (1/make-custodian (unsafe-place-local-ref cell.2$4)))))
 (define do-custodian-register.1
   (|#%name|
    do-custodian-register
@@ -5741,7 +5741,7 @@
       (start-atomic)
       (begin0
         (do-custodian-shutdown-all
-         (unsafe-place-local-ref cell.2$5)
+         (unsafe-place-local-ref cell.2$4)
          #t
          'parent)
         (end-atomic)))))
@@ -5872,8 +5872,10 @@
                                     (let ((rest_0 (unsafe-cdr lst_1)))
                                       (call-with-values
                                        (lambda ()
-                                         (if (custodian-this-place?
-                                              (limit-trigger-stop tr_0))
+                                         (if (if (custodian-this-place?
+                                                  (limit-trigger-stop tr_0))
+                                               (limit-trigger-current? tr_0)
+                                               #f)
                                            (begin
                                              (begin
                                                (let ((tmp_0
@@ -5901,6 +5903,19 @@
                           (unsafe-place-local-set! cell.2$6 #t)
                           (void))
                         #t))))))))))))
+(define limit-trigger-current?
+  (lambda (tr_0)
+    (begin
+      (lock-custodians)
+      (let ((current?_0
+             (if (memq
+                  (limit-trigger-limit tr_0)
+                  (custodian-limits (limit-trigger-limit-cust tr_0)))
+               (if (not (1/custodian-shut-down? (limit-trigger-stop tr_0)))
+                 #t
+                 #f)
+               #f)))
+        (begin (unlock-custodians) current?_0)))))
 (define cell.2$6 (unsafe-make-place-local #f))
 (define place-ensure-wakeup! (lambda () #f))
 (define place-wakeup-initial void)
@@ -6007,7 +6022,7 @@
                                     (begin
                                       (if (custodian-paused? c30_0)
                                         (hash-remove!
-                                         (unsafe-place-local-ref cell.3$1)
+                                         (unsafe-place-local-ref cell.3$2)
                                          c30_0)
                                         (void))
                                       (let ((p-cref_0
@@ -6336,9 +6351,6 @@
                        (cons app_0 (custodian-limits limit-cust36_0))))
                     (|#%app| host:enable-interrupts)
                     (update-immediate-limit! limit-cust36_0)
-                    (if (eq? action35_0 'suspend)
-                      (lower-accounting-trigger! limit-cust36_0 need-amt37_0)
-                      (void))
                     (check-limit-custodian limit-cust36_0)))
                 (unlock-custodians)))))))
     (|#%name|
@@ -6469,15 +6481,8 @@
                               cust40_0
                               (- removed-fired_0)
                               #f))
-                           (if (if amount41_0
-                                 (if (eq? action38_0 'suspend)
-                                   (not (1/custodian-shut-down? stop-cust_0))
-                                   #f)
-                                 #f)
-                             (lower-accounting-trigger! cust40_0 amount41_0)
-                             (void))
                            (update-immediate-limit! cust40_0)
-                           (check-limit-custodian cust40_0)))))))
+                           (check-limit-custodian cust40_0 #t)))))))
                 (unlock-custodians)))))))
     (|#%name|
      custodian-set-memory-limit!
@@ -6504,43 +6509,61 @@
        (if (1/custodian? cust_0)
          (void)
          (raise-argument-error 'custodian-memory-limits "custodian?" cust_0))
-       (begin
-         (lock-custodians)
+       (let ((cc_0 (1/current-custodian)))
          (begin
-           (|#%app| host:disable-interrupts)
-           (let ((limits_0
-                  (reverse$1
-                   (let ((lst_0 (custodian-limits cust_0)))
-                     (letrec*
-                      ((for-loop_0
-                        (|#%name|
-                         for-loop
-                         (lambda (fold-var_0 lst_1)
-                           (if (pair? lst_1)
-                             (let ((limit_0 (unsafe-car lst_1)))
-                               (let ((rest_0 (unsafe-cdr lst_1)))
-                                 (let ((fold-var_1
-                                        (let ((fold-var_1
-                                               (cons
-                                                (list
-                                                 (memory-limit-amount limit_0)
-                                                 (memory-limit-action limit_0)
-                                                 (let ((or-part_0
-                                                        (memory-limit-stop
-                                                         limit_0)))
-                                                   (if or-part_0
-                                                     or-part_0
-                                                     cust_0))
-                                                 (memory-limit-armed? limit_0))
-                                                fold-var_0)))
-                                          (values fold-var_1))))
-                                   (for-loop_0 fold-var_1 rest_0))))
-                             fold-var_0)))))
-                      (for-loop_0 null lst_0))))))
-             (begin
-               (|#%app| host:enable-interrupts)
-               (unlock-custodians)
-               limits_0))))))))
+           (lock-custodians)
+           (begin
+             (|#%app| host:disable-interrupts)
+             (let ((limits_0
+                    (reverse$1
+                     (let ((lst_0 (custodian-limits cust_0)))
+                       (letrec*
+                        ((for-loop_0
+                          (|#%name|
+                           for-loop
+                           (lambda (fold-var_0 lst_1)
+                             (if (pair? lst_1)
+                               (let ((limit_0 (unsafe-car lst_1)))
+                                 (let ((rest_0 (unsafe-cdr lst_1)))
+                                   (let ((fold-var_1
+                                          (let ((fold-var_1
+                                                 (cons
+                                                  (let ((stop_0
+                                                         (let ((or-part_0
+                                                                (memory-limit-stop
+                                                                 limit_0)))
+                                                           (if or-part_0
+                                                             or-part_0
+                                                             cust_0))))
+                                                    (let ((app_0
+                                                           (if (let ((or-part_0
+                                                                      (eq?
+                                                                       stop_0
+                                                                       cc_0)))
+                                                                 (if or-part_0
+                                                                   or-part_0
+                                                                   (custodian-subordinate?
+                                                                    stop_0
+                                                                    cc_0)))
+                                                             stop_0
+                                                             #f)))
+                                                      (list
+                                                       (memory-limit-amount
+                                                        limit_0)
+                                                       (memory-limit-action
+                                                        limit_0)
+                                                       app_0
+                                                       (memory-limit-armed?
+                                                        limit_0))))
+                                                  fold-var_0)))
+                                            (values fold-var_1))))
+                                     (for-loop_0 fold-var_1 rest_0))))
+                               fold-var_0)))))
+                        (for-loop_0 null lst_0))))))
+               (begin
+                 (|#%app| host:enable-interrupts)
+                 (unlock-custodians)
+                 limits_0)))))))))
 (define update-immediate-limit!
   (lambda (c_0)
     (begin
@@ -6618,21 +6641,30 @@
          (void)
          (raise-argument-error 'custodian-account-root! "custodian?" cust_0))
        (begin
-         (lock-custodians)
-         (let ((ok?_0
-                (if (not (1/custodian-shut-down? cust_0))
-                  (begin (add-account-root! cust_0 v_0) #t)
-                  #f)))
-           (begin
-             (unlock-custodians)
-             (if ok?_0
-               (void)
-               (raise-arguments-error
-                'custodian-account-root!
-                "the custodian has been shut down"
-                "custodian"
-                cust_0)))))))))
-(define cell.3$1 (unsafe-make-place-local (make-hasheq)))
+         (if (not
+              (let ((or-part_0 (1/custodian? v_0)))
+                (if or-part_0 or-part_0 (1/place? v_0))))
+           (void)
+           (raise-argument-error
+            'custodian-account-root!
+            "(not/c (or/c custodian? place?))"
+            v_0))
+         (begin
+           (lock-custodians)
+           (let ((ok?_0
+                  (if (not (1/custodian-shut-down? cust_0))
+                    (begin (add-account-root! cust_0 v_0) #t)
+                    #f)))
+             (begin
+               (unlock-custodians)
+               (if ok?_0
+                 (void)
+                 (raise-arguments-error
+                  'custodian-account-root!
+                  "the custodian has been shut down"
+                  "custodian"
+                  cust_0))))))))))
+(define cell.3$2 (unsafe-make-place-local (make-hasheq)))
 (define custodian-pause-callback (lambda (v_0) (void)))
 (define set-custodian-pause-callback!
   (lambda (proc_0) (set! custodian-pause-callback proc_0)))
@@ -6652,51 +6684,72 @@
               (if or-part_0 or-part_0 (loop_0 (custodian-parent c_1))))
             #f)))))
      (loop_0 c_0))))
-(define update-pause-in-tree!
-  (lambda (c_0)
+(define managed-in-tree
+  (lambda (c_0 accum_0)
+    (let ((lst_0 (hash-keys (custodian-children c_0) #f)))
+      (letrec*
+       ((for-loop_0
+         (|#%name|
+          for-loop
+          (lambda (accum_1 lst_1)
+            (if (pair? lst_1)
+              (let ((child_0 (unsafe-car lst_1)))
+                (let ((rest_0 (unsafe-cdr lst_1)))
+                  (let ((accum_2
+                         (let ((accum_2
+                                (if (not child_0)
+                                  accum_1
+                                  (if (1/custodian? child_0)
+                                    (managed-in-tree child_0 accum_1)
+                                    (cons child_0 accum_1)))))
+                           (values accum_2))))
+                    (for-loop_0 accum_2 rest_0))))
+              accum_1)))))
+       (for-loop_0 accum_0 lst_0)))))
+(define update-pause!
+  (lambda (vs_0)
     (begin
-      (let ((lst_0 (hash-keys (custodian-children c_0) #f)))
-        (letrec*
-         ((for-loop_0
-           (|#%name|
-            for-loop
-            (lambda (lst_1)
-              (if (pair? lst_1)
-                (let ((child_0 (unsafe-car lst_1)))
-                  (let ((rest_0 (unsafe-cdr lst_1)))
-                    (begin
-                      (if child_0
-                        (if (1/custodian? child_0)
-                          (update-pause-in-tree! child_0)
-                          (|#%app| custodian-pause-callback child_0))
-                        (void))
-                      (for-loop_0 rest_0))))
-                (values))))))
-         (for-loop_0 lst_0)))
+      (letrec*
+       ((for-loop_0
+         (|#%name|
+          for-loop
+          (lambda (lst_0)
+            (if (pair? lst_0)
+              (let ((v_0 (unsafe-car lst_0)))
+                (let ((rest_0 (unsafe-cdr lst_0)))
+                  (begin
+                    (|#%app| custodian-pause-callback v_0)
+                    (for-loop_0 rest_0))))
+              (values))))))
+       (for-loop_0 vs_0))
       (void))))
 (define do-custodian-suspend-all
   (lambda (c_0)
     (begin
       (lock-custodians)
-      (if (let ((or-part_0 (1/custodian-shut-down? c_0)))
-            (if or-part_0 or-part_0 (custodian-paused? c_0)))
-        (void)
-        (begin
-          (set-custodian-paused?! c_0 #t)
-          (hash-set! (unsafe-place-local-ref cell.3$1) c_0 #t)
-          (update-pause-in-tree! c_0)))
-      (unlock-custodians))))
+      (let ((vs_0
+             (if (let ((or-part_0 (1/custodian-shut-down? c_0)))
+                   (if or-part_0 or-part_0 (custodian-paused? c_0)))
+               null
+               (begin
+                 (set-custodian-paused?! c_0 #t)
+                 (hash-set! (unsafe-place-local-ref cell.3$2) c_0 #t)
+                 (managed-in-tree c_0 null)))))
+        (begin (unlock-custodians) (update-pause! vs_0))))))
 (define do-custodian-resume-all
   (lambda (c_0)
     (begin
       (lock-custodians)
-      (if (if (not (1/custodian-shut-down? c_0)) (custodian-paused? c_0) #f)
-        (begin
-          (set-custodian-paused?! c_0 #f)
-          (hash-remove! (unsafe-place-local-ref cell.3$1) c_0)
-          (update-pause-in-tree! c_0))
-        (void))
-      (unlock-custodians))))
+      (let ((vs_0
+             (if (if (not (1/custodian-shut-down? c_0))
+                   (custodian-paused? c_0)
+                   #f)
+               (begin
+                 (set-custodian-paused?! c_0 #f)
+                 (hash-remove! (unsafe-place-local-ref cell.3$2) c_0)
+                 (managed-in-tree c_0 null))
+               null)))
+        (begin (unlock-custodians) (update-pause! vs_0))))))
 (define check-manages
   (lambda (who_0 c_0)
     (let ((cc_0 (1/current-custodian)))
@@ -7044,11 +7097,35 @@
     (let ((app_0 (- (max 16777216 (quotient amount_0 10)) 8388608)))
       (max app_0 (- amount_0 use_0)))))
 (define lower-accounting-trigger!
-  (lambda (c_0 amount_0)
-    (|#%app|
-     set-accounting-trigger!
-     (limit-check-budget amount_0 (custodian-memory-use c_0))
-     'lower)))
+  (lambda (c_0)
+    (begin
+      (let ((lst_0 (custodian-limits c_0)))
+        (letrec*
+         ((for-loop_0
+           (|#%name|
+            for-loop
+            (lambda (lst_1)
+              (if (pair? lst_1)
+                (let ((limit_0 (unsafe-car lst_1)))
+                  (let ((rest_0 (unsafe-cdr lst_1)))
+                    (call-with-values
+                     (lambda ()
+                       (if (if (memory-limit-armed? limit_0)
+                             (eq? 'suspend (memory-limit-action limit_0))
+                             #f)
+                         (begin
+                           (|#%app|
+                            set-accounting-trigger!
+                            (limit-check-budget
+                             (memory-limit-amount limit_0)
+                             (custodian-memory-use c_0))
+                            'lower)
+                           (values))
+                         (values)))
+                     (lambda () (for-loop_0 rest_0)))))
+                (values))))))
+         (for-loop_0 lst_0)))
+      (void))))
 (define add-account-root!
   (lambda (c_0 v_0)
     (begin
@@ -7063,24 +7140,35 @@
       (|#%app| host:enable-interrupts))))
 (define custodians-with-limits (|#%app| host:unsafe-make-hasheq))
 (define check-limit-custodian
-  (lambda (limit-cust_0)
-    (begin
-      (|#%app| host:disable-interrupts)
-      (if (pair? (custodian-limits limit-cust_0))
-        (begin
-          (mutex-acquire memory-limit-lock)
-          (if (if (custodian-gc-roots limit-cust_0)
-                (if (positive? (hash-count (custodian-gc-roots limit-cust_0)))
-                  (any-armed-limit? limit-cust_0)
-                  #f)
-                #f)
+  (let ((check-limit-custodian_0
+         (|#%name|
+          check-limit-custodian
+          (lambda (limit-cust54_0 limits-changed?53_0)
             (begin
-              (hash-set! custodians-with-limits limit-cust_0 #t)
-              (set! compute-memory-sizes (max compute-memory-sizes 1)))
-            (hash-remove! custodians-with-limits limit-cust_0))
-          (mutex-release memory-limit-lock))
-        (void))
-      (|#%app| host:enable-interrupts))))
+              (|#%app| host:disable-interrupts)
+              (if (if limits-changed?53_0
+                    limits-changed?53_0
+                    (pair? (custodian-limits limit-cust54_0)))
+                (begin
+                  (mutex-acquire memory-limit-lock)
+                  (if (if (custodian-gc-roots limit-cust54_0)
+                        (if (positive?
+                             (hash-count (custodian-gc-roots limit-cust54_0)))
+                          (any-armed-limit? limit-cust54_0)
+                          #f)
+                        #f)
+                    (begin
+                      (hash-set! custodians-with-limits limit-cust54_0 #t)
+                      (set! compute-memory-sizes (max compute-memory-sizes 1))
+                      (lower-accounting-trigger! limit-cust54_0))
+                    (hash-remove! custodians-with-limits limit-cust54_0))
+                  (mutex-release memory-limit-lock))
+                (void))
+              (|#%app| host:enable-interrupts))))))
+    (case-lambda
+     ((limit-cust_0) (check-limit-custodian_0 limit-cust_0 #f))
+     ((limit-cust_0 limits-changed?53_0)
+      (check-limit-custodian_0 limit-cust_0 limits-changed?53_0)))))
 (define remove-limit-custodian!
   (lambda (c_0)
     (begin
@@ -7102,8 +7190,8 @@
          (raise-argument-error 'make-custodian-box "custodian?" c_0))
        (let ((b_0 (custodian-box1.1 v_0 (custodian-get-shutdown-sema c_0))))
          (begin
-           (if (let ((temp110_0 (lambda (b_1) (set-custodian-box-v! b_1 #f))))
-                 (do-custodian-register.1 #f #f #t #f #t c_0 b_0 temp110_0))
+           (if (let ((temp112_0 (lambda (b_1) (set-custodian-box-v! b_1 #f))))
+                 (do-custodian-register.1 #f #f #t #f #t c_0 b_0 temp112_0))
              (void)
              (raise-arguments-error
               'make-custodian-box
@@ -7142,18 +7230,20 @@
 (define memory-limit-lock (make-mutex))
 (define compute-memory-sizes 0)
 (define computed-memory-sizes? #f)
-(define effect_2453
+(define effect_2176
   (begin
     (void
      (|#%app|
       set-reachable-size-increments-callback!
       (lambda (call-with-size-increments_0)
         (if (zero? compute-memory-sizes)
-          (|#%app|
-           call-with-size-increments_0
-           null
-           null
-           (lambda (sizes_0 custs_0) (void)))
+          (begin
+            (|#%app| set-accounting-trigger! #f 'replace)
+            (|#%app|
+             call-with-size-increments_0
+             null
+             null
+             (lambda (sizes_0 custs_0) (void))))
           (|#%app|
            host:call-with-current-continuation-roots
            (lambda (k-roots_0)
@@ -7493,23 +7583,21 @@
                                                            #f
                                                            limits_0))))
                                                     (begin
-                                                      (if (if (pair? limits_0)
-                                                            (let ((or-part_0
-                                                                   (not
-                                                                    any-armed?_0)))
-                                                              (if or-part_0
-                                                                or-part_0
-                                                                (let ((or-part_1
-                                                                       (not
-                                                                        (custodian-gc-roots
-                                                                         c_0))))
-                                                                  (if or-part_1
-                                                                    or-part_1
-                                                                    (zero?
-                                                                     (hash-count
+                                                      (if (let ((or-part_0
+                                                                 (not
+                                                                  any-armed?_0)))
+                                                            (if or-part_0
+                                                              or-part_0
+                                                              (let ((or-part_1
+                                                                     (not
                                                                       (custodian-gc-roots
-                                                                       c_0)))))))
-                                                            #f)
+                                                                       c_0))))
+                                                                (if or-part_1
+                                                                  or-part_1
+                                                                  (zero?
+                                                                   (hash-count
+                                                                    (custodian-gc-roots
+                                                                     c_0)))))))
                                                         (hash-remove!
                                                          custodians-with-limits
                                                          c_0)
@@ -7574,60 +7662,54 @@
          (|#%name|
           retry
           (lambda ()
-            (begin
-              (lock-custodians)
-              (let ((suspend-c_0
-                     (letrec*
-                      ((loop_0
-                        (|#%name|
-                         loop
-                         (lambda (mref_1)
-                           (let ((c_0
-                                  (if mref_1
-                                    (custodian-reference->custodian mref_1)
-                                    #f)))
-                             (if (not c_0)
-                               #f
-                               (let ((limit_0 (custodian-immediate-limit c_0)))
-                                 (begin
-                                   (if (if limit_0 (>= n_0 limit_0) #f)
-                                     (begin
-                                       (unlock-custodians)
-                                       (raise
-                                        (let ((app_0
-                                               (let ((msg_0 "out of memory"))
-                                                 (error-message->adjusted-string
-                                                  #f
-                                                  'racket/primitive
-                                                  msg_0
-                                                  'racket/primitive))))
-                                          (|#%app|
-                                           exn:fail:out-of-memory
-                                           app_0
-                                           (current-continuation-marks)))))
-                                     (void))
-                                   (let ((suspend-limit_0
-                                          (custodian-immediate-suspend-limit
-                                           c_0)))
-                                     (if (if suspend-limit_0
-                                           (>= n_0 suspend-limit_0)
-                                           #f)
-                                       c_0
-                                       (loop_0
-                                        (custodian-parent-reference
-                                         c_0))))))))))))
-                      (loop_0 mref_0))))
+            (let ((suspend-c_0
+                   (letrec*
+                    ((loop_0
+                      (|#%name|
+                       loop
+                       (lambda (mref_1)
+                         (let ((c_0
+                                (if mref_1
+                                  (custodian-reference->custodian mref_1)
+                                  #f)))
+                           (if (not c_0)
+                             #f
+                             (let ((limit_0 (custodian-immediate-limit c_0)))
+                               (begin
+                                 (if (if limit_0 (>= n_0 limit_0) #f)
+                                   (raise
+                                    (let ((app_0
+                                           (let ((msg_0 "out of memory"))
+                                             (error-message->adjusted-string
+                                              #f
+                                              'racket/primitive
+                                              msg_0
+                                              'racket/primitive))))
+                                      (|#%app|
+                                       exn:fail:out-of-memory
+                                       app_0
+                                       (current-continuation-marks))))
+                                   (void))
+                                 (let ((suspend-limit_0
+                                        (custodian-immediate-suspend-limit
+                                         c_0)))
+                                   (if (if suspend-limit_0
+                                         (>= n_0 suspend-limit_0)
+                                         #f)
+                                     c_0
+                                     (loop_0
+                                      (custodian-parent-reference
+                                       c_0))))))))))))
+                    (loop_0 mref_0))))
+              (if suspend-c_0
                 (begin
-                  (unlock-custodians)
-                  (if suspend-c_0
-                    (begin
-                      (start-atomic)
-                      (begin0
-                        (trigger-immediate-suspend! suspend-c_0 n_0)
-                        (end-atomic/no-barrier-exit))
-                      (|#%app| post-shutdown-action)
-                      (retry_0))
-                    (void)))))))))
+                  (start-atomic)
+                  (begin0
+                    (trigger-immediate-suspend! suspend-c_0 n_0)
+                    (end-atomic/no-barrier-exit))
+                  (|#%app| post-shutdown-action)
+                  (retry_0))
+                (void)))))))
        (retry_0)))))
 (define trigger-immediate-suspend!
   (lambda (c_0 n_0)
@@ -7953,7 +8035,7 @@
                                         (custodian-paused-in-chain? c_0)
                                         #f)
                                     (begin
-                                      (set-thread-custodian-paused?! t_0 #t)
+                                      (set-thread-custodian-paused! t_0 #t)
                                       (set-thread-suspended?! t_0 #t)
                                       (set-thread-descheduled?! t_0 #t))
                                     (thread-group-add! p_0 t_0))
@@ -8053,7 +8135,7 @@
         (lambda (thunk_0) (|#%app| thunk_0))
         host:call-as-asynchronous-callback)
       (lambda ()
-        (let ((root-custodian71_0 (unsafe-place-local-ref cell.2$5)))
+        (let ((root-custodian71_0 (unsafe-place-local-ref cell.2$4)))
           (do-make-thread.1
            #t
            unsafe-undefined
@@ -8193,6 +8275,9 @@
           (thread-group-remove! (thread-parent t_0) t_0)
           (thread-unscheduled-for-work-tracking! t_0)))
       (remove-from-sleeping-threads! t_0)
+      (if (thread-custodian-paused? t_0)
+        (set-thread-custodian-paused! t_0 #f)
+        (void))
       (run-kill-callbacks! t_0)
       (set-thread-suspend+resume-callbacks! t_0 null)
       (if (thread-forward-break-to t_0)
@@ -8304,7 +8389,8 @@
           (if (thread-suspend-to-kill? t_0)
             (do-thread-suspend t_0)
             (do-kill-thread t_0))
-          (void))))))
+          (void))
+        (thread-update-custodian-pause! t_0)))))
 (define remove-dead-evt-custodian
   (lambda (evt_0 c_0)
     (let ((new-crs_0
@@ -8792,10 +8878,18 @@
           (if (eq? paused?_0 (thread-custodian-paused? t_0))
             (void)
             (begin
-              (set-thread-custodian-paused?! t_0 paused?_0)
+              (set-thread-custodian-paused! t_0 paused?_0)
               (if paused?_0
                 (void (stop-thread! t_0))
                 (maybe-restart-thread! t_0)))))))))
+(define cell.2$5 (unsafe-make-place-local (make-hasheq)))
+(define set-thread-custodian-paused!
+  (lambda (t_0 paused?_0)
+    (begin
+      (set-thread-custodian-paused?! t_0 paused?_0)
+      (if paused?_0
+        (hash-set! (unsafe-place-local-ref cell.2$5) t_0 #t)
+        (hash-remove! (unsafe-place-local-ref cell.2$5) t_0)))))
 (define effect_2349
   (begin
     (void
@@ -9408,24 +9502,24 @@
     (|#%name|
      sleep
      (case-lambda (() (sleep_0 0)) ((secs43_0) (sleep_0 secs43_0))))))
-(define cell.2$1 (unsafe-make-place-local hash2610))
+(define cell.3$1 (unsafe-make-place-local hash2610))
 (define thread-poll-done!
   (lambda (t_0)
     (unsafe-place-local-set!
-     cell.2$1
-     (hash-set (unsafe-place-local-ref cell.2$1) t_0 #t))))
+     cell.3$1
+     (hash-set (unsafe-place-local-ref cell.3$1) t_0 #t))))
 (define thread-poll-not-done!
   (lambda (t_0)
     (unsafe-place-local-set!
-     cell.2$1
-     (hash-remove (unsafe-place-local-ref cell.2$1) t_0))))
+     cell.3$1
+     (hash-remove (unsafe-place-local-ref cell.3$1) t_0))))
 (define thread-did-work!
-  (lambda () (unsafe-place-local-set! cell.2$1 hash2610)))
+  (lambda () (unsafe-place-local-set! cell.3$1 hash2610)))
 (define thread-unscheduled-for-work-tracking!
   (lambda (t_0)
     (unsafe-place-local-set!
-     cell.2$1
-     (hash-remove (unsafe-place-local-ref cell.2$1) t_0))))
+     cell.3$1
+     (hash-remove (unsafe-place-local-ref cell.3$1) t_0))))
 (define break-enabled-default-cell (make-thread-cell #t))
 (define parallel-break-disabled-cell (make-thread-cell #f))
 (define current-breakable-atomic (make-pthread-parameter 0))
@@ -10851,7 +10945,7 @@
    #f
    #f
    '(9 . 511)))
-(define effect_2176 (finish_2341 struct:syncer))
+(define effect_2177 (finish_2341 struct:syncer))
 (define syncer2.1
   (|#%name|
    syncer
@@ -12495,7 +12589,7 @@
                       (loop_0 app_0 (sub1 m_1))))))))
              (loop_0 first-sr_0 (sub1 m_0)))))))))
 (define cell.1$6 (unsafe-make-place-local (1/make-semaphore)))
-(define cell.2$4
+(define cell.2$3
   (unsafe-make-place-local
    (wrap-evt7.1 (unsafe-place-local-ref cell.1$6) void)))
 (define finish_2856
@@ -12504,7 +12598,7 @@
    0
    0
    #f
-   (list (cons 1/prop:evt (lambda (i_0) (unsafe-place-local-ref cell.2$4))))
+   (list (cons 1/prop:evt (lambda (i_0) (unsafe-place-local-ref cell.2$3))))
    (current-inspector)
    #f
    '()
@@ -12554,7 +12648,7 @@
     (begin
       (unsafe-place-local-set! cell.1$6 (1/make-semaphore))
       (unsafe-place-local-set!
-       cell.2$4
+       cell.2$3
        (wrap-evt7.1 (unsafe-place-local-ref cell.1$6) void)))))
 (define TICKS 100000)
 (define set-schedule-quantum! (lambda (n_0) (set! TICKS n_0)))
@@ -13584,15 +13678,15 @@
         (1/unsafe-custodian-unregister
          pool_0
          (parallel-thread-pool-custodian-reference pool_0))))))
-(define cell.2$3
+(define cell.2$2
   (unsafe-make-place-local (|#%app| host:make-late-will-executor void)))
 (define init-parallel-thread-will-executor!
   (lambda ()
-    (unsafe-place-local-set! cell.2$3 (|#%app| host:make-will-executor void))))
+    (unsafe-place-local-set! cell.2$2 (|#%app| host:make-will-executor void))))
 (define poll-parallel-thread-will-executor
   (lambda ()
     (let ((cond-val_0
-           (|#%app| host:will-try-execute (unsafe-place-local-ref cell.2$3))))
+           (|#%app| host:will-try-execute (unsafe-place-local-ref cell.2$2))))
       (if cond-val_0
         (begin
           (let ((app_0 (car cond-val_0))) (|#%app| app_0 (cdr cond-val_0)))
@@ -13723,7 +13817,7 @@
                                       th_0)
                                      (|#%app|
                                       host:will-register
-                                      (unsafe-place-local-ref cell.2$3)
+                                      (unsafe-place-local-ref cell.2$2)
                                       departure-box_0
                                       parallel-thread-unreachable)
                                      (schedule-future!.1 #t #f me-f_0)
@@ -14913,13 +15007,13 @@
        call-with-engine-completion
        (lambda (done_0) (poll-and-select-thread! 0))))))
 (define cell.1$3 (unsafe-make-place-local 0))
-(define cell.2$2 (unsafe-make-place-local 0))
+(define cell.2$1 (unsafe-make-place-local 0))
 (define cell.3 (unsafe-make-place-local 0))
 (define init-schedule-counters!
   (lambda ()
     (begin
       (unsafe-place-local-set! cell.1$3 0)
-      (unsafe-place-local-set! cell.2$2 0)
+      (unsafe-place-local-set! cell.2$1 0)
       (unsafe-place-local-set! cell.3 0))))
 (define poll-and-select-thread!
   (let ((poll-and-select-thread!_0
@@ -15223,7 +15317,7 @@
         callbacks_0))))
 (define all-threads-poll-done?
   (lambda ()
-    (let ((app_0 (hash-count (unsafe-place-local-ref cell.2$1))))
+    (let ((app_0 (hash-count (unsafe-place-local-ref cell.3$1))))
       (= app_0 (unsafe-place-local-ref cell.2)))))
 (define process-sleep
   (lambda ()
@@ -15271,15 +15365,15 @@
 (define accum-cpu-time!
   (lambda (t_0 timeout?_0)
     (if (not timeout?_0)
-      (let ((n_0 (unsafe-place-local-ref cell.2$2)))
+      (let ((n_0 (unsafe-place-local-ref cell.2$1)))
         (begin
-          (unsafe-place-local-set! cell.2$2 (add1 n_0))
+          (unsafe-place-local-set! cell.2$1 (add1 n_0))
           (if (= n_0 100) (accum-cpu-time! t_0 #t) (void))))
       (let ((start_0 (unsafe-place-local-ref cell.1$3)))
         (let ((now_0 (|#%app| current-process-milliseconds$1)))
           (begin
             (unsafe-place-local-set! cell.1$3 now_0)
-            (unsafe-place-local-set! cell.2$2 0)
+            (unsafe-place-local-set! cell.2$1 0)
             (set-thread-cpu-time!
              t_0
              (let ((app_0 (thread-cpu-time t_0)))
