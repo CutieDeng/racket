@@ -35,9 +35,16 @@
 (define (set-reachable-size-increments-callback! proc)
   (set! reachable-size-increments-callback proc))
 
-;; #f or a number of bytes: when memory use has grown by that much since
-;; the end of the last major collection, the next collection is a major
-;; one, which checks custodian memory limits. A major collection is
+;; #f or a number of bytes: when memory use may have grown by that much
+;; since the last major collection, the next collection is a major one,
+;; which checks custodian memory limits. The growth counted is the
+;; increase in memory use since the end of the last major collection plus
+;; what collections of older generations have freed since then: data
+;; that was live at the major collection is only in older generations,
+;; so this is never less than the size of data allocated since then and
+;; still live (measuring memory use alone undercounts when a minor
+;; collection frees older data meanwhile), while garbage that dies young
+;; does not count. A major collection is
 ;; otherwise scheduled relative to the size of the whole heap (see
 ;; `trigger-major-gc-allocated`), so a limit that is small compared to
 ;; the heap could be exceeded by any amount before it is checked. The
@@ -48,6 +55,7 @@
 (define accounting-trigger-enabled?
   (not (equal? (getenv "PLT_ACCOUNTING_TRIGGER") "off")))
 (define allocated-after-major 0)
+(define freed-older-since-major 0)
 (define (set-accounting-trigger! n mode)
   (when accounting-trigger-enabled?
     (with-interrupts-disabled
@@ -57,7 +65,7 @@
             [else n])))))
 (define (accounting-trigger-reached? allocated)
   (let ([n accounting-trigger])
-    (and n (>= (- allocated allocated-after-major) n))))
+    (and n (>= (+ (- allocated allocated-after-major) freed-older-since-major) n))))
 
 (define allocating-places 1)
 (define (collect-trip-for-allocating-places! delta)
@@ -245,8 +253,14 @@
             (let ([scale (lambda (n)
                            (+ n (inexact->exact (floor (* (sqrt (max 0 n)) GC-TRIGGER-FACTOR)))))])
               (set! trigger-major-gc-allocated (scale (- post-allocated (bytes-finalized))))
-              (set! trigger-major-gc-allocated+overhead (scale post-allocated+overhead)))
-            (set! allocated-after-major post-allocated))
+              (set! trigger-major-gc-allocated+overhead (scale post-allocated+overhead))))
+          (cond
+           [(= gen (collect-maximum-generation))
+            (set! allocated-after-major post-allocated)
+            (set! freed-older-since-major 0)]
+           [(fx> gen 0)
+            (set! freed-older-since-major
+                  (+ freed-older-since-major (max 0 (- pre-allocated post-allocated))))])
           (update-eq-hash-code-table-size!)
           (update-struct-procs-table-sizes!)
           (poll-foreign-guardian)

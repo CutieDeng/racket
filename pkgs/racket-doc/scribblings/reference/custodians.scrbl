@@ -175,7 +175,12 @@ check, the next check happens once memory use has grown by about
 @racket[_use] is close to @racket[limit-amt]. A limit is therefore
 noticed when @racket[limit-cust] owns at most about that much more
 than @racket[limit-amt] bytes, at the cost of more frequent major
-collections while a custodian's use stays near its limit.
+collections while a custodian's use stays near its limit. Growth is
+estimated as the increase in memory use since the last check plus the
+memory that collections of older objects have freed since then, which
+is never less than the size of data allocated since then and still in
+use; objects that live a while before becoming garbage therefore
+bring the next check closer, while objects that die young do not.
 
 For reliable shutdown, @racket[limit-amt] for
 @racket[custodian-limit-memory] must be much lower than the total
