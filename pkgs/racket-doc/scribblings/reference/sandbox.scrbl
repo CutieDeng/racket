@@ -751,7 +751,66 @@ then, assuming sufficiently small limits,
         the error message, and by the @racket[evaluator-alive?]
         predicate).}
 
-]}
+]
+
+Instead of stopping an evaluation or terminating the sandbox, a limit
+can suspend it and let a handler decide; see
+@racket[sandbox-memory-limit-handler] and
+@racket[sandbox-time-limit-handler].}
+
+
+@deftogether[(
+@defparam[sandbox-memory-limit-handler handler
+          (or/c #f
+                'pause
+                (exact-nonnegative-integer? exact-nonnegative-integer?
+                 . -> . (or/c #f exact-positive-integer?)))]
+@defparam[sandbox-time-limit-handler handler
+          (or/c #f
+                'pause
+                (exact-nonnegative-integer? exact-nonnegative-integer?
+                 . -> . (or/c #f exact-positive-integer?)))]
+)]{
+
+@tech{Parameters} that determine what happens when a memory limit (of
+@racket[sandbox-memory-limit] or @racket[sandbox-eval-limits]) or a
+time limit (of @racket[sandbox-eval-limits]) is reached, both for
+evaluators and for @racket[call-with-limits]:
+
+@itemlist[
+
+ @item{@racket[#f] (the default) --- the evaluation is stopped as
+       described for @racket[sandbox-eval-limits].}
+
+ @item{a procedure --- the evaluation is suspended (all of its
+       threads, as by @racket[custodian-suspend-all]), and the
+       procedure is called in a separate thread with the amount used
+       and the limit, in bytes for memory and milliseconds for time.
+       If it returns a new limit, which must be larger than the old
+       one for time, the evaluation continues under that limit; if it
+       returns @racket[#f], the evaluation is stopped. The procedure
+       can block, for example to ask a user; meanwhile the evaluation
+       stays suspended, and other uses of the evaluator wait as they
+       would for a running evaluation. If the procedure raises an
+       exception, the evaluation is stopped and the exception is
+       raised in its place (for a sandbox's overall memory limit, the
+       sandbox is terminated).}
+
+ @item{@racket['pause] --- for an evaluator, the evaluation is
+       suspended until @racket[evaluator-resume!] or
+       @racket[evaluator-terminate!] is used, and
+       @racket[evaluator-paused] reports the limit that was reached.
+       For @racket[call-with-limits] outside of an evaluator,
+       @racket['pause] is the same as @racket[#f].}
+
+]
+
+Time spent suspended does not count against a time limit. Suspending
+requires @racket[custodian-suspend-all], which is available only in
+Racket CS; elsewhere, the handlers are ignored. For an evaluator, the
+handlers in effect when it is created apply to its whole life.
+
+@history[#:added "1.3"]}
 
 
 @defparam[sandbox-eval-handlers handlers
@@ -881,6 +940,48 @@ ignored.
 Killing an evaluator is similar to sending an @racket[eof] value to
 the evaluator, except that an @racket[eof] value will raise an error
 immediately.}
+
+
+@defproc[(evaluator-paused [evaluator (any/c . -> . any)])
+         (or/c #f
+               (vector/c 'memory exact-nonnegative-integer? exact-nonnegative-integer?)
+               (vector/c 'time exact-nonnegative-integer? exact-nonnegative-integer?))]{
+
+Returns @racket[#f] unless an evaluation in @racket[evaluator] is
+suspended at a limit under a @racket['pause] handler (see
+@racket[sandbox-memory-limit-handler]), in which case the result
+reports the limit as the resource, the amount used, and the limit, in
+bytes for memory and milliseconds for time.
+
+@history[#:added "1.3"]}
+
+
+@defproc[(evaluator-resume! [evaluator (any/c . -> . any)]
+                            [#:memory-limit mb (or/c #f (>/c 0)) #f]
+                            [#:time-limit secs (or/c #f (>/c 0)) #f])
+         void?]{
+
+Continues an evaluation that @racket[evaluator-paused] reports as
+suspended, under a new limit: @racket[mb] megabytes when it was
+suspended at a memory limit, or @racket[secs] seconds when it was
+suspended at a time limit; the new limit must be larger than the one
+that was reached. If @racket[evaluator] is not paused, or the needed
+limit is missing, the @exnraise[exn:fail].
+
+@history[#:added "1.3"]}
+
+
+@defproc[(evaluator-terminate! [evaluator (any/c . -> . any)]) void?]{
+
+Stops an evaluation that @racket[evaluator-paused] reports as
+suspended, as if the limit had been reached under a @racket[#f]
+handler: an evaluation's own limit raises an exception recognizable by
+@racket[exn:fail:resource?] for that evaluation, and the sandbox's
+overall memory limit terminates the sandbox. If @racket[evaluator] is
+not paused, @racket[evaluator-terminate!] is the same as
+@racket[kill-evaluator].
+
+@history[#:added "1.3"]}
 
 
 @defproc[(break-evaluator [evaluator (any/c . -> . any)]) void?]{
@@ -1078,7 +1179,9 @@ aborted and an exception recognizable by @racket[exn:fail:resource?] is raised. 
 the thunk is returned as usual (a value, multiple values, or an
 exception).  Each of the two limits can be @racket[#f] to indicate the
 absence of a limit. See also @racket[custodian-limit-memory] for
-information on memory limits.
+information on memory limits, and @racket[sandbox-memory-limit-handler]
+and @racket[sandbox-time-limit-handler] for suspending at a limit
+instead of aborting.
 
 To enforce limits, @racket[thunk] is run in a new thread. As usual,
 the new thread starts with the same parameter values as the one that
@@ -1116,13 +1219,24 @@ A macro version of @racket[call-with-deep-time-limit].}
 
 @defproc*[([(exn:fail:resource? [v any/c]) boolean?]
            [(exn:fail:resource-resource [exn exn:fail:resource?])
-            (or/c 'time 'memory 'deep-time)])]{
+            (or/c 'time 'memory 'deep-time)]
+           [(exn:fail:resource-used [exn exn:fail:resource?])
+            (or/c #f exact-nonnegative-integer?)]
+           [(exn:fail:resource-limit [exn exn:fail:resource?])
+            exact-nonnegative-integer?])]{
 
-A predicate and accessor for exceptions that are raised by
+A predicate and accessors for exceptions that are raised by
 @racket[call-with-limits].  The @racket[resource] field holds a
 symbol, representing the resource that was expended. @racket['time] is
 used for @tech{shallow time} and @racket['deep-time] is used for
-@tech{deep time}.}
+@tech{deep time}. The @racket[used] and @racket[limit] fields report
+the amount used when the limit was found to be exceeded and the limit,
+in bytes for @racket['memory] and in milliseconds for @racket['time]
+and @racket['deep-time]; @racket[used] is @racket[#f] when the amount
+is not known, which is the case for memory when custodians cannot be
+suspended (see @racket[sandbox-memory-limit-handler]).
+
+@history[#:changed "1.3" @elem{Added the @racket[used] and @racket[limit] fields.}]}
 
 @; ----------------------------------------------------------------------
 
