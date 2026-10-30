@@ -24,6 +24,9 @@
          custodian-memory-accounting-available?
          custodian-require-memory
          custodian-limit-memory
+         custodian-set-memory-limit!
+         custodian-memory-limits
+         custodian-account-root!
          custodian-shut-down?
          custodian-shutdown-reason
 
@@ -222,6 +225,11 @@
         (do-custodian-register parent child callback
                                #:gc-root? gc-root?
                                #:callback-wrapped? #t)))
+    (when gc-roots
+      ;; Move roots registered with `custodian-account-root!`
+      (for ([(v kind) (in-hash gc-roots #f)])
+        (when (eq? kind 'account)
+          (add-account-root! parent v))))
     (define self-ref (custodian-self-reference c))
     (when self-ref
       (set-custodian-reference-weak-c! self-ref (custodian-self-reference parent)))
@@ -366,7 +374,7 @@
       (unsafe-custodian-unregister c p-cref))
     (host:disable-interrupts)
     (remove-limit-custodian! c)
-    (set-custodian-memory-limits! c null)
+    (set-custodian-limits! c null)
     (host:enable-interrupts))
   (unlock-custodians))
 
@@ -451,27 +459,133 @@
           (error-message->string 'custodian-require-memory "unsupported")
           (current-continuation-marks))))
 
-(define/who (custodian-limit-memory limit-cust need-amt [stop-cust limit-cust])
+;; A memory limit registered on a custodian. A limit is disarmed when
+;; it triggers, and it stays in the custodian's list (as reported by
+;; `custodian-memory-limits`) until `custodian-set-memory-limit!`
+;; replaces it. The `stop` field is #f when the stop custodian is the
+;; limit custodian itself. The `armed?` field is changed by the GC
+;; callback, so update it only with interrupts disabled.
+(struct memory-limit (amount action stop [armed? #:mutable])
+  #:authentic)
+
+(define limit-actions '(shutdown))
+
+(define (check-limit-action who action)
+  (unless (memq action limit-actions)
+    (raise-argument-error who (if (null? (cdr limit-actions))
+                                  "'shutdown"
+                                  "(or/c 'shutdown 'suspend)")
+                          action)))
+
+;; The caller's current custodian must be a strict ancestor of `c`, so
+;; that code running under `c` cannot extend its own limits
+(define (check-strict-ancestor who c)
+  (define cc (current-custodian))
+  (unless (custodian-subordinate? c cc)
+    (raise-arguments-error who "the current custodian is not an ancestor of the given custodian"
+                           "custodian" c
+                           "current custodian" cc)))
+
+(define/who (custodian-limit-memory limit-cust need-amt [stop-cust limit-cust] [action 'shutdown])
   (check who custodian? limit-cust)
   (check who exact-nonnegative-integer? need-amt)
   (check who custodian? stop-cust)
+  (check-limit-action who action)
   (place-ensure-wakeup!)
   (lock-custodians)
   (unless (or (custodian-shut-down? limit-cust)
               (custodian-shut-down? stop-cust))
     (host:disable-interrupts)
-    (set-custodian-memory-limits! limit-cust
-                                  (cons (cons need-amt (if (eq? limit-cust stop-cust)
-                                                           #f ; => self
-                                                           stop-cust))
-                                        (custodian-memory-limits limit-cust)))
+    (set-custodian-limits! limit-cust
+                                  (cons (memory-limit need-amt
+                                                      action
+                                                      (if (eq? limit-cust stop-cust)
+                                                          #f ; => self
+                                                          stop-cust)
+                                                      #t)
+                                        (custodian-limits limit-cust)))
     (host:enable-interrupts)
-    (when (eq? stop-cust limit-cust)
-      (define old-limit (custodian-immediate-limit limit-cust))
-      (when (or (not old-limit) (old-limit . > . need-amt))
-        (set-custodian-immediate-limit! limit-cust need-amt)))
+    (update-immediate-limit! limit-cust)
     (check-limit-custodian limit-cust))
   (unlock-custodians))
+
+(define/who (custodian-set-memory-limit! cust amount [action 'shutdown] [stop-cust cust])
+  (check who custodian? cust)
+  (check who exact-nonnegative-integer? #:or-false amount)
+  (check-limit-action who action)
+  (check who custodian? stop-cust)
+  (check-strict-ancestor who cust)
+  (place-ensure-wakeup!)
+  (lock-custodians)
+  (unless (custodian-shut-down? cust)
+    (define stop (if (eq? stop-cust cust) #f stop-cust))
+    (host:disable-interrupts)
+    (define kept (for/list ([limit (in-list (custodian-limits cust))]
+                            #:unless (eq? (memory-limit-stop limit) stop))
+                   limit))
+    ;; a limit that would stop a shut-down custodian is not added
+    (set-custodian-limits! cust (if (and amount
+                                         (not (custodian-shut-down? stop-cust)))
+                                    (cons (memory-limit amount action stop #t) kept)
+                                    kept))
+    (host:enable-interrupts)
+    (update-immediate-limit! cust)
+    (check-limit-custodian cust))
+  (unlock-custodians))
+
+(define/who (custodian-memory-limits cust)
+  (check who custodian? cust)
+  (lock-custodians)
+  (host:disable-interrupts)
+  (define limits
+    (for/list ([limit (in-list (custodian-limits cust))])
+      (list (memory-limit-amount limit)
+            (memory-limit-action limit)
+            (or (memory-limit-stop limit) cust)
+            (memory-limit-armed? limit))))
+  (host:enable-interrupts)
+  (unlock-custodians)
+  limits)
+
+;; With the custodian lock held: the limit for an immediate allocation
+;; is the smallest armed limit that shuts down the custodian itself
+(define (update-immediate-limit! c)
+  (host:disable-interrupts)
+  (define limit
+    (for/fold ([limit #f]) ([l (in-list (custodian-limits c))]
+                            #:when (and (memory-limit-armed? l)
+                                        (not (memory-limit-stop l))
+                                        (eq? 'shutdown (memory-limit-action l))))
+      (if (or (not limit) ((memory-limit-amount l) . < . limit))
+          (memory-limit-amount l)
+          limit)))
+  (host:enable-interrupts)
+  (set-custodian-immediate-limit! c limit))
+
+(define (any-armed-limit? c)
+  (for/or ([l (in-list (custodian-limits c))])
+    (memory-limit-armed? l)))
+
+(define/who (custodian-account-root! cust v)
+  (check who custodian? cust)
+  (lock-custodians)
+  (define ok? (and (not (custodian-shut-down? cust))
+                   (begin
+                     (add-account-root! cust v)
+                     #t)))
+  (unlock-custodians)
+  (unless ok?
+    (raise-custodian-is-shut-down who cust)))
+
+;; With the custodian lock held
+(define (add-account-root! c v)
+  (host:disable-interrupts)
+  (unless (custodian-gc-roots c)
+    (set-custodian-gc-roots! c (host:unsafe-make-weak-hasheq)))
+  (unless (hash-ref (custodian-gc-roots c) v #f)
+    (hash-set! (custodian-gc-roots c) v 'account))
+  (check-limit-custodian c)
+  (host:enable-interrupts))
 
 ;; Ensures that custodians with memory limits and children are not
 ;; treated as inaccessible and merged; use only while holding the
@@ -481,11 +595,12 @@
 ;; In uninterruptible mode, possibly with GC interrupts already disabled
 (define (check-limit-custodian limit-cust)
   (host:disable-interrupts)
-  (when (pair? (custodian-memory-limits limit-cust))
+  (when (pair? (custodian-limits limit-cust))
     (host:mutex-acquire memory-limit-lock)
     (cond
       [(and (custodian-gc-roots limit-cust)
-            (positive? (hash-count (custodian-gc-roots limit-cust))))
+            (positive? (hash-count (custodian-gc-roots limit-cust)))
+            (any-armed-limit? limit-cust))
        (hash-set! custodians-with-limits limit-cust #t)
        (set! compute-memory-sizes (max compute-memory-sizes 1))]
       [else
@@ -645,22 +760,22 @@
                                                            (custodian-memory-use c)))
                            (or root-any-limits? any-limits?)))
                        (define use (custodian-memory-use c))
-                       (define old-limits (custodian-memory-limits c))
-                       (define new-limits
-                         (for/list ([limit (in-list old-limits)]
-                                    #:when (cond
-                                             [((car limit) . <= . use)
-                                              (queue-custodian-shutdown! (or (cdr limit) c))
-                                              #f]
-                                             [else #t]))
-                           limit))
-                       (set-custodian-memory-limits! c new-limits)
-                       (when (and (pair? old-limits)
-                                  (or (null? new-limits)
+                       (define limits (custodian-limits c))
+                       (define any-armed?
+                         (for/fold ([any-armed? #f]) ([limit (in-list limits)]
+                                                      #:when (memory-limit-armed? limit))
+                           (cond
+                             [((memory-limit-amount limit) . <= . use)
+                              (set-memory-limit-armed?! limit #f)
+                              (queue-custodian-shutdown! (or (memory-limit-stop limit) c))
+                              any-armed?]
+                             [else #t])))
+                       (when (and (pair? limits)
+                                  (or (not any-armed?)
                                       (not (custodian-gc-roots c))
                                       (zero? (hash-count (custodian-gc-roots c)))))
                          (hash-remove! custodians-with-limits c))
-                       (or any-limits? (pair? new-limits))))
+                       (or any-limits? any-armed?)))
                    ;; If no limits are installed, decay demand for memory counts:
                    (unless any-limits?
                      (set! compute-memory-sizes (sub1 compute-memory-sizes)))

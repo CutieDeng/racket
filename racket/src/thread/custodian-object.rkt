@@ -54,7 +54,7 @@
                    [place #:mutable]      ; place containing the custodian
                    [memory-use #:mutable] ; set after a major GC; lock with atomic/no-gc
                    [gc-roots #:mutable]   ; weak references to charge to custodian; access without interrupts; lock with atomic/npo-gc
-                   [memory-limits #:mutable]   ; list of (cons limit #f-or-cust) where #f means "self"; lock with atomic/no-gc
+                   [limits #:mutable]          ; list of `memory-limit`s (see "custodian.rkt"); lock with atomic/no-gc
                    [immediate-limit #:mutable] ; limit on immediate allocation
                    [sync-futures? #:mutable]   ; whether a sync with future threads is needed on shutdown
                    [post-shutdown #:mutable]   ; callbacks to run in atomic mode after shutdown

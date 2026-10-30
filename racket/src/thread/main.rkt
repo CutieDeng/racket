@@ -122,6 +122,9 @@
          custodian-memory-accounting-available?
          custodian-require-memory
          custodian-limit-memory
+         custodian-set-memory-limit!
+         custodian-memory-limits
+         custodian-account-root!
          custodian-shut-down?
          custodian-shutdown-reason
          custodian-shutdown-root-at-exit

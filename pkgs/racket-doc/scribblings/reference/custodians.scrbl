@@ -66,7 +66,8 @@ Reports why @racket[cust] was shut down:
  @item{@racket[#f] --- @racket[cust] has not been shut down.}
 
  @item{@racket['memory] --- a memory limit registered with
-       @racket[custodian-limit-memory] named @racket[cust] as the
+       @racket[custodian-limit-memory] or
+       @racket[custodian-set-memory-limit!] named @racket[cust] as the
        custodian to shut down.}
 
  @item{@racket['explicit] --- @racket[cust] was passed to
@@ -132,7 +133,8 @@ The @racket[stop-cust] must be a subordinate custodian of
 
 @defproc[(custodian-limit-memory [limit-cust custodian?]
                                  [limit-amt exact-nonnegative-integer?]
-                                 [stop-cust custodian? limit-cust]) void?]{
+                                 [stop-cust custodian? limit-cust]
+                                 [action 'shutdown 'shutdown]) void?]{
 
 Registers a limited-memory check if Racket is compiled with
 support for per-custodian memory accounting, otherwise the
@@ -142,6 +144,11 @@ If a check is registered, and if Racket later reaches a state
 after garbage collection (see @secref["gc-model"]) where
 @racket[limit-cust] owns more than @racket[limit-amt] bytes, then
 @racket[stop-cust] is shut down.
+
+A limit triggers at most once. After it triggers, it remains
+registered with @racket[limit-cust], but disarmed: see
+@racket[custodian-memory-limits]. Use
+@racket[custodian-set-memory-limit!] to replace or re-arm a limit.
 
 @margin-note{A custodian's limit is checked only after a garbage
              collection, except that it may also be checked during
@@ -208,6 +215,46 @@ immediate allocations can be rejected with an
  ]
 }
 
+@defproc[(custodian-set-memory-limit! [cust custodian?]
+                                      [amount (or/c #f exact-nonnegative-integer?)]
+                                      [action 'shutdown 'shutdown]
+                                      [stop-cust custodian? cust])
+         void?]{
+
+Replaces the memory limits registered with @racket[cust] that stop
+@racket[stop-cust]: all of them, armed or not, are removed, and if
+@racket[amount] is not @racket[#f], a single armed limit of
+@racket[amount] bytes is added. A limit that has triggered can be
+re-armed this way, and the limit can be raised as well as lowered;
+if @racket[amount] is @racket[#f], the limits are only removed.
+Limits are checked as for @racket[custodian-limit-memory].
+
+The @tech{current custodian} must be a strict superior of
+@racket[cust] (i.e., @racket[cust] must be subordinate to it), so
+that code running under @racket[cust] cannot lift its own limits;
+otherwise, the @exnraise[exn:fail:contract]. If @racket[cust] is
+already shut down, @racket[custodian-set-memory-limit!] has no effect;
+if @racket[stop-cust] is shut down, the limits that stop it are removed
+and no limit is added.
+
+@history[#:added "9.3.15"]}
+
+
+@defproc[(custodian-memory-limits [cust custodian?])
+         (listof (list/c exact-nonnegative-integer?
+                         'shutdown
+                         custodian?
+                         boolean?))]{
+
+Returns the memory limits registered with @racket[cust], most
+recently registered first. Each limit is reported as a list of its
+size in bytes, its action, the custodian it stops, and whether it is
+still armed (@racket[#f] after it has triggered). The result is
+@racket['()] after @racket[cust] is shut down.
+
+@history[#:added "9.3.15"]}
+
+
 @defproc[(make-custodian-box [cust custodian?] [v any/c]) custodian-box?]{
 
 Returns a @tech{custodian box} that contains @racket[v] as long as
@@ -216,7 +263,15 @@ shut down, the custodian box's value is immediately removed.
 
 A @tech{custodian box} is a @tech{synchronizable event} (see @secref["sync"]).
 The @tech{custodian box} becomes ready when its custodian is shut down;
-@resultItself{@tech{custodian box}}.}
+@resultItself{@tech{custodian box}}.
+
+For memory accounting (see @racket[custodian-limit-memory]), the
+content of a custodian box is charged to @racket[cust], even when the
+box itself is also reachable from a value or thread that is charged to
+a superior of @racket[cust]. Holding data for code that runs under
+@racket[cust] in a custodian box is therefore a way to keep that data
+counted against @racket[cust]'s limits; see also
+@racket[custodian-account-root!].}
 
 
 @defproc[(custodian-box? [v any/c]) boolean?]{
@@ -229,3 +284,22 @@ by @racket[make-custodian-box], @racket[#f] otherwise.}
 
 Returns the value in the given @tech{custodian box}, or @racket[#f] if
 the value has been removed.}
+
+
+@defproc[(custodian-account-root! [cust custodian?] [v any/c]) void?]{
+
+Directs memory accounting to charge @racket[v], and the values
+reachable from it that are not charged to a subordinate of
+@racket[cust], to @racket[cust], even when @racket[v] is also
+reachable from a value or thread that is charged to a superior of
+@racket[cust]. Ordinarily, a value that is reachable from several
+custodians' threads and values is charged to the most superior of
+them.
+
+Unlike a @tech{custodian box}, @racket[cust] does not retain
+@racket[v]: the registration is dropped when @racket[v] is otherwise
+unreachable, and it ends when @racket[cust] is shut down. If
+@racket[cust] is already shut down, the
+@exnraise[exn:fail:contract].
+
+@history[#:added "9.3.15"]}
