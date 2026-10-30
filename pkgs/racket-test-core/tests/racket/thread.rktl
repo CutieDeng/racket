@@ -201,6 +201,36 @@
   (test #f weak-box-value b)
   (test #f weak-box-value bb))
 
+;; Data that is reachable only through the continuation marks of a
+;; running thread is charged to that thread's custodian, even when a
+;; major GC happens while the thread is running
+(unless (eq? 'cgc (system-type 'gc))
+  (define (check-charged-through-marks in-marks)
+    (define c (make-custodian))
+    (custodian-limit-memory c (* 32 1024 1024) c)
+    (define t (parameterize ([current-custodian c])
+                (thread
+                 (lambda ()
+                   (in-marks
+                    (lambda (get)
+                      ;; at most 300 MB, in case the limit is not noticed
+                      (let loop ([n 0])
+                        (when (< n 3000)
+                          (define b (get))
+                          (set-box! b (cons (make-bytes 100000) (unbox b)))
+                          (loop (add1 n))))))))))
+    (sync t)
+    (test #t custodian-shut-down? c))
+  (check-charged-through-marks
+   (lambda (body)
+     (with-continuation-mark 'charged-through-marks (box '())
+       (body (lambda () (continuation-mark-set-first #f 'charged-through-marks))))))
+  (let ([p (make-parameter #f)])
+    (check-charged-through-marks
+     (lambda (body)
+       (parameterize ([p (box '())])
+         (body p))))))
+
 (test #t custodian? cm)
 (test #f custodian? 1)
 (arity-test custodian? 1 1)

@@ -3436,6 +3436,15 @@ static void push_measure(thread_gc *tgc, ptr p)
     return;
   }
 
+#ifdef ENABLE_OBJECT_COUNTS
+  if (is_counting_root(si, p)) {
+    /* a counting root whose turn has not come: it is measured (and
+       swept) when its own turn comes, so that it is charged to its own
+       accounting domain instead of an earlier root's */
+    return;
+  }
+#endif
+
   if (si->generation > max_measure_generation)
     return;
   else if (si->generation < min_measure_generation) {
