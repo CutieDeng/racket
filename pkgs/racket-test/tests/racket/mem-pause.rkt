@@ -32,8 +32,8 @@
                        "  "))
   (flush-output))
 
-;; Waits until `c` is shut down, `t` is dead, the time limit, or the
-;; safety valve; returns (values outcome ms peak-bytes)
+;; Waits until `c` is shut down or suspended, `t` is dead, the time
+;; limit, or the safety valve; returns (values outcome ms peak-bytes)
 (define (watch c t)
   (define t0 (current-inexact-milliseconds))
   (let loop ([peak 0])
@@ -42,15 +42,16 @@
     (define (done how) (values how (round (- (current-inexact-milliseconds) t0)) pk))
     (cond
       [(custodian-shut-down? c) (done 'limit-shutdown)]
+      [(custodian-suspended? c) (done 'limit-suspend)]
       [(thread-dead? t) (done 'thread-ended)]
       [(> m SAFETY) (custodian-shutdown-all c) (kill-thread t) (done 'safety-valve)]
       [(> (- (current-inexact-milliseconds) t0) (* 1000 MAX-S))
        (custodian-shutdown-all c) (kill-thread t) (done 'timeout)]
       [else (sync/timeout 0.005 never-evt) (loop pk)])))
 
-(define (limited-custodian limit-mb)
+(define (limited-custodian limit-mb [action 'shutdown])
   (define c (make-custodian))
-  (custodian-limit-memory c (* limit-mb MB) c)
+  (custodian-limit-memory c (* limit-mb MB) c action)
   c)
 
 (define (in-custodian c make-thread thunk)
@@ -170,10 +171,12 @@
     (row (car trial) (format "running limited thread, limit 64 MB: ~a" (cadr trial))
          'outcome how 'ms ms)))
 
-;; E8: retained at detection, relative to the limit
-(define (e8-once lim obj)
+;; E8: retained at detection, relative to the limit; only a 'suspend
+;; limit schedules the collections that check it (R4), so a 'shutdown
+;; limit shows the overshoot without that
+(define (e8-once lim obj [action 'suspend])
   (gc!)
-  (define c (limited-custodian lim))
+  (define c (limited-custodian lim action))
   (define count (box 0))
   (define cap (quotient (* 1000 MB) obj))
   (define t (in-custodian c thread/suspend-to-kill
@@ -185,51 +188,59 @@
   (define-values (how ms peak) (watch c t))
   (define retained (* (unbox count) obj))
   (kill-thread t)
+  (custodian-shutdown-all c)
   (values how ms retained))
 
 (define e8-combinations '((64 100000) (64 1000) (256 100000) (256 1000)))
 
 (define (ratio retained lim) (/ (round (* 100 (/ retained (* lim MB)))) 100.0))
 
+(define e8-actions '(shutdown suspend))
+
 (define (e8)
-  (for ([combo (in-list e8-combinations)])
-    (define-values (how ms retained) (apply e8-once combo))
-    (row "E8" (format "retained at detection, limit ~a MB, objects of ~a B" (car combo) (cadr combo))
+  (for* ([action (in-list e8-actions)]
+         [combo (in-list e8-combinations)])
+    (define-values (how ms retained) (e8-once (car combo) (cadr combo) action))
+    (row "E8" (format "retained at detection, ~a limit ~a MB, objects of ~a B" action (car combo) (cadr combo))
          'outcome how 'ms ms 'retained-MB (mb retained) 'ratio-to-limit (ratio retained (car combo)))))
 
 (define (e8-distribution n)
-  (for ([combo (in-list e8-combinations)])
+  (for* ([action (in-list e8-actions)]
+         [combo (in-list e8-combinations)])
     (define lim (car combo))
     (define runs (for/list ([i (in-range n)])
-                   (define-values (how ms retained) (apply e8-once combo))
+                   (define-values (how ms retained) (e8-once lim (cadr combo) action))
                    (list how ms (ratio retained lim))))
     (define ratios (sort (map caddr runs) <))
     (define mss (sort (map cadr runs) <))
     (define outcomes (remove-duplicates (map car runs)))
     (define (median l) (list-ref l (quotient (length l) 2)))
-    (row "E8" (format "~a runs, limit ~a MB, objects of ~a B" n lim (cadr combo))
+    (row "E8" (format "~a runs, ~a limit ~a MB, objects of ~a B" n action lim (cadr combo))
          'outcomes outcomes
          'ratio-min (first ratios) 'ratio-median (median ratios) 'ratio-max (last ratios)
          'ms-median (median mss) 'ms-max (last mss)
          'ratios ratios)))
 
-;; E8 against the host's own live heap: the next major GC (where limits
-;; are checked) is scheduled relative to the live size, so the overshoot
-;; depends on how much the host retains, not on the limit
+;; E8 against the host's own live heap: without R4 (a 'shutdown limit),
+;; the next major GC (where limits are checked) is scheduled relative to
+;; the live size, so the overshoot depends on how much the host retains,
+;; not on the limit
 (define (e8-host-heap ballast-mbs)
   (for ([ballast-mb (in-list ballast-mbs)])
     (define ballast (for/list ([i (in-range (* 10 ballast-mb))]) (make-bytes 100000)))
     (gc!)
-    (for ([combo (in-list e8-combinations)])
-      (define-values (how ms retained) (apply e8-once combo))
-      (row "E8h" (format "host retains ~a MB, limit ~a MB, objects of ~a B" ballast-mb (car combo) (cadr combo))
+    (for* ([action (in-list e8-actions)]
+           [combo (in-list e8-combinations)])
+      (define-values (how ms retained) (e8-once (car combo) (cadr combo) action))
+      (row "E8h" (format "host retains ~a MB, ~a limit ~a MB, objects of ~a B" ballast-mb action (car combo) (cadr combo))
            'outcome how 'ms ms 'retained-MB (mb retained) 'ratio-to-limit (ratio retained (car combo))))
     (void (length ballast))))
 
 ;; R4 cost: a thread keeps `live-mb` of data in a ring and allocates
 ;; `total-mb` in 100 KB chunks while the host retains `ballast-mb`; the
-;; thread's custodian has a limit of `limit-mb` (or none). Reports time
-;; and major collections; compare runs with PLT_ACCOUNTING_TRIGGER=off.
+;; thread's custodian has a 'suspend limit of `limit-mb` (or none), since
+;; only a 'suspend limit schedules checks. Reports time and major
+;; collections; compare runs with PLT_ACCOUNTING_TRIGGER=off.
 (define (count-majors-during thunk)
   (define r (make-log-receiver (current-logger) 'debug 'GC))
   (define v (thunk))
@@ -250,7 +261,7 @@
   (define ballast (for/list ([i (in-range (* 10 ballast-mb))]) (make-bytes 100000)))
   (gc!)
   (define c (make-custodian))
-  (when limit-mb (custodian-limit-memory c (* limit-mb MB) c))
+  (when limit-mb (custodian-limit-memory c (* limit-mb MB) c 'suspend))
   (define-values (ms majors)
     (count-majors-during
      (lambda ()
@@ -262,9 +273,9 @@
                                    (vector-set! ring (modulo i (vector-length ring)) (make-bytes 100000))))))
        (sync t)
        (round (- (current-inexact-milliseconds) t0)))))
-  (row "R4" (format "churn: host +~a MB, limit ~a, live ~a MB, allocate ~a MB" ballast-mb (or limit-mb 'none) live-mb total-mb)
+  (row "R4" (format "churn: host +~a MB, 'suspend limit ~a, live ~a MB, allocate ~a MB" ballast-mb (or limit-mb 'none) live-mb total-mb)
        'trigger (or (getenv "PLT_ACCOUNTING_TRIGGER") 'on)
-       'shut-down (custodian-shut-down? c) 'ms ms 'majors majors)
+       'suspended (custodian-suspended? c) 'ms ms 'majors majors)
   (custodian-shutdown-all c)
   (void (length ballast)))
 
@@ -275,7 +286,7 @@
   (define ballast (for/list ([i (in-range 5000)]) (make-bytes 100000)))
   (for ([combo (in-list e8-combinations)])
     (define-values (v majors) (count-majors-during (lambda () (call-with-values (lambda () (apply e8-once combo)) list))))
-    (row "R4" (format "detection, host +500 MB, limit ~a MB, objects of ~a B" (car combo) (cadr combo))
+    (row "R4" (format "detection, host +500 MB, 'suspend limit ~a MB, objects of ~a B" (car combo) (cadr combo))
          'trigger (or (getenv "PLT_ACCOUNTING_TRIGGER") 'on)
          'ms (cadr v) 'retained-MB (mb (caddr v)) 'ratio-to-limit (ratio (caddr v) (car combo)) 'majors majors))
   (void (length ballast)))
@@ -453,14 +464,15 @@
     (check-equal? (sync/timeout MAX-S result) (* 32 MB) "D3: allocation completes")
     (custodian-shutdown-all c))
 
-  ;; T5: memory use at the check that notices a limit exceeds the limit
-  ;; by at most max(16 MB, limit / 10), whatever the host's heap size
+  ;; T5: memory use at the check that notices a 'suspend limit exceeds
+  ;; the limit by at most max(16 MB, limit / 10), whatever the host's
+  ;; heap size
   (for ([ballast-mb '(0 300)])
     (define ballast (for/list ([i (in-range (* 10 ballast-mb))]) (make-bytes 100000)))
     (for ([combo (in-list e8-combinations)])
       (define lim (* (car combo) MB))
-      (define-values (how ms retained) (apply e8-once combo))
-      (check-equal? how 'limit-shutdown)
+      (define-values (how ms retained) (e8-once (car combo) (cadr combo) 'suspend))
+      (check-equal? how 'limit-suspend)
       (check-true (<= retained (+ lim (max (* 16 MB) (quotient lim 10))))
                   (format "T5: limit ~a MB, objects of ~a B, host +~a MB: retained ~a MB"
                           (car combo) (cadr combo) ballast-mb (mb retained))))

@@ -166,9 +166,9 @@ registered with @racket[limit-cust], but disarmed: see
              only one of the custodians would have reduced memory use
              for other custodians.}
 
-While a limit is armed, Racket schedules the collections that check
-it according to the limit, not only according to the size of the
-whole heap: if the custodian used @racket[_use] bytes at the last
+While a @racket['suspend] limit is armed, Racket schedules the
+collections that check it according to the limit, not only according
+to the size of the whole heap: if the custodian used @racket[_use] bytes at the last
 check, the next check happens once memory use has grown by about
 @racket[(- limit-amt _use)] bytes, and at most by
 @racket[(max (* 16 1024 1024) (quotient limit-amt 10))] bytes when
@@ -180,7 +180,15 @@ estimated as the sum of the increases of memory use from one garbage
 collection to the next since the last check, so objects that die young
 do not count. When a collection frees memory that other code no longer
 uses, growth in the same period is reduced by that amount, which can
-delay the check by up to the memory allocated in that period.
+delay the check by up to the memory allocated in that period. Each
+check is a major collection of the whole heap, so a program whose
+heap is large compared to the limit, and whose limited code allocates
+data that survives a minor collection, can spend much more time in
+collections. A @racket['shutdown] limit does not schedule collections:
+it is checked only at collections that happen anyway, which are
+scheduled according to the size of the whole heap, so
+@racket[limit-cust] can own considerably more than
+@racket[limit-amt] bytes before the limit is noticed.
 
 For reliable shutdown, @racket[limit-amt] for
 @racket[custodian-limit-memory] must be much lower than the total

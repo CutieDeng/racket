@@ -48,8 +48,8 @@
 ;; otherwise scheduled relative to the size of the whole heap (see
 ;; `trigger-major-gc-allocated`), so a limit that is small compared to
 ;; the heap could be exceeded by any amount before it is checked. The
-;; thread layer sets the value from the armed limits after each
-;; accounting collection ('replace) and when a limit is armed ('lower).
+;; thread layer sets the value from the armed 'suspend limits after each
+;; accounting collection ('replace) and when one is armed ('lower).
 ;; PLT_ACCOUNTING_TRIGGER=off disables this, for comparisons.
 (define accounting-trigger #f)
 (define accounting-trigger-enabled?

@@ -533,7 +533,8 @@
                                         (custodian-limits limit-cust)))
     (host:enable-interrupts)
     (update-immediate-limit! limit-cust)
-    (lower-accounting-trigger! limit-cust need-amt)
+    (when (eq? action 'suspend)
+      (lower-accounting-trigger! limit-cust need-amt))
     (check-limit-custodian limit-cust))
   (unlock-custodians))
 
@@ -563,7 +564,9 @@
     (host:enable-interrupts)
     (unless (zero? removed-fired)
       (adjust-limit-triggers! cust (- removed-fired) #f))
-    (when (and amount (not (custodian-shut-down? stop-cust)))
+    (when (and amount
+               (eq? action 'suspend)
+               (not (custodian-shut-down? stop-cust)))
       (lower-accounting-trigger! cust amount))
     (update-immediate-limit! cust)
     (check-limit-custodian cust))
@@ -833,13 +836,16 @@
 ;; the last check must be checked again. Checking at that growth, which
 ;; the host notices within the collection trip (8 MB), keeps use at a
 ;; check below `amount + max(16 MB, amount / 10)`; with less room left
-;; than that step, the step bounds how often checks happen
+;; than that step, the step bounds how often checks happen. Only 'suspend
+;; limits schedule checks this way: each check is a major collection of
+;; the whole heap, and a 'shutdown limit keeps the older behavior of
+;; being checked only at collections scheduled by the heap's size
 (define MB (* 1024 1024))
 (define (limit-check-budget amount use)
   (max (- (max (* 16 MB) (quotient amount 10)) (* 8 MB))
        (- amount use)))
 
-;; With the custodian lock held, after arming a limit
+;; With the custodian lock held, after arming a 'suspend limit
 (define (lower-accounting-trigger! c amount)
   (set-accounting-trigger! (limit-check-budget amount (custodian-memory-use c)) 'lower))
 
@@ -1039,9 +1045,10 @@
                               (queue-limit-trigger! c limit use)
                               any-armed?]
                              [else
-                              (define budget (limit-check-budget (memory-limit-amount limit) use))
-                              (when (or (not next-trigger) (budget . < . next-trigger))
-                                (set! next-trigger budget))
+                              (when (eq? 'suspend (memory-limit-action limit))
+                                (define budget (limit-check-budget (memory-limit-amount limit) use))
+                                (when (or (not next-trigger) (budget . < . next-trigger))
+                                  (set! next-trigger budget)))
                               #t])))
                        (when (and (pair? limits)
                                   (or (not any-armed?)

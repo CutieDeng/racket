@@ -6336,7 +6336,9 @@
                        (cons app_0 (custodian-limits limit-cust36_0))))
                     (|#%app| host:enable-interrupts)
                     (update-immediate-limit! limit-cust36_0)
-                    (lower-accounting-trigger! limit-cust36_0 need-amt37_0)
+                    (if (eq? action35_0 'suspend)
+                      (lower-accounting-trigger! limit-cust36_0 need-amt37_0)
+                      (void))
                     (check-limit-custodian limit-cust36_0)))
                 (unlock-custodians)))))))
     (|#%name|
@@ -6468,7 +6470,9 @@
                               (- removed-fired_0)
                               #f))
                            (if (if amount41_0
-                                 (not (1/custodian-shut-down? stop-cust_0))
+                                 (if (eq? action38_0 'suspend)
+                                   (not (1/custodian-shut-down? stop-cust_0))
+                                   #f)
                                  #f)
                              (lower-accounting-trigger! cust40_0 amount41_0)
                              (void))
@@ -7138,7 +7142,7 @@
 (define memory-limit-lock (make-mutex))
 (define compute-memory-sizes 0)
 (define computed-memory-sizes? #f)
-(define effect_2675
+(define effect_2453
   (begin
     (void
      (|#%app|
@@ -7455,24 +7459,29 @@
                                                                                           limit_0
                                                                                           use_0)
                                                                                          any-armed?_0)
-                                                                                       (let ((budget_0
-                                                                                              (limit-check-budget
-                                                                                               (memory-limit-amount
-                                                                                                limit_0)
-                                                                                               use_0)))
-                                                                                         (begin
-                                                                                           (if (let ((or-part_0
-                                                                                                      (not
-                                                                                                       next-trigger_0)))
-                                                                                                 (if or-part_0
-                                                                                                   or-part_0
-                                                                                                   (<
-                                                                                                    budget_0
-                                                                                                    next-trigger_0)))
-                                                                                             (set! next-trigger_0
-                                                                                               budget_0)
-                                                                                             (void))
-                                                                                           #t)))))
+                                                                                       (begin
+                                                                                         (if (eq?
+                                                                                              'suspend
+                                                                                              (memory-limit-action
+                                                                                               limit_0))
+                                                                                           (let ((budget_0
+                                                                                                  (limit-check-budget
+                                                                                                   (memory-limit-amount
+                                                                                                    limit_0)
+                                                                                                   use_0)))
+                                                                                             (if (let ((or-part_0
+                                                                                                        (not
+                                                                                                         next-trigger_0)))
+                                                                                                   (if or-part_0
+                                                                                                     or-part_0
+                                                                                                     (<
+                                                                                                      budget_0
+                                                                                                      next-trigger_0)))
+                                                                                               (set! next-trigger_0
+                                                                                                 budget_0)
+                                                                                               (void)))
+                                                                                           (void))
+                                                                                         #t))))
                                                                                 (values
                                                                                  any-armed?_1))
                                                                               any-armed?_0)))
