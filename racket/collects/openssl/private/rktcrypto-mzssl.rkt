@@ -19,7 +19,8 @@
          "rktcrypto-ffi.rkt"
          (only-in "rktcrypto-win32-store.rkt" win32-store-ders)
          (only-in "rktcrypto-pkcs12.rkt" pkcs12-parse)
-         (only-in "rktcrypto-x509-build.rkt" cert-subject-name-tlv))
+         (only-in "rktcrypto-x509-build.rkt" cert-subject-name-tlv)
+         (only-in "rktcrypto-macos-trust.rkt" macos-trust-available?))
 
 (define protocol-symbol/c
   (or/c 'secure 'auto 'sslv2-or-v3 'sslv2 'sslv3 'tls 'tls11 'tls12 'tls13))
@@ -160,15 +161,15 @@
     (cond
       [(path-string? src) (ssl-load-verify-root-certificates! c src)]
       [(and (pair? src) (eq? (car src) 'directory)) (load-directory-anchors c (cadr src))]
-      [(and (pair? src) (eq? (car src) 'macosx-keychain))
-       (load-macosx-anchors c (or (cadr src) "/System/Library/Keychains/SystemRootCertificates.keychain"))]
+      [(and (pair? src) (eq? (car src) 'macosx-keychain) (not (cadr src))) (use-system-trust! c)]
+      [(and (pair? src) (eq? (car src) 'macosx-keychain)) (load-macosx-anchors c (cadr src))]
       [(and (pair? src) (eq? (car src) 'win32-store)) (load-win32-anchors c (cadr src))]
       [else (void)])))
 
 (define ssl-default-verify-sources
   (make-parameter
    (case (system-type 'os*)
-     [(macosx) (list '(macosx-keychain "/System/Library/Keychains/SystemRootCertificates.keychain"))]
+     [(macosx) (list '(macosx-keychain #f))]
      [(windows) (list '(win32-store "ROOT"))]
      [else (filter (lambda (p) (and (path-string? p) (file-exists? p)))
                    '("/etc/ssl/certs/ca-certificates.crt"
@@ -206,7 +207,18 @@
        (define loaded (list-tail (cx-ref c 'trust-anchors) (length before)))
        (hash-set! default-anchor-cache src (cons now loaded))])))
 
-;; macOS: export the system roots as PEM via /usr/bin/security, then parse.
+;; macOS, (macosx-keychain #f): the system decides, with everything it
+;; knows about trust (roots and trust settings at every scope, blocked and
+;; revoked CAs); see rktcrypto-macos-trust.rkt. Recorded as 'system among
+;; the anchors, which verify-chain consults after the loaded roots.
+(define (use-system-trust! c)
+  (unless macos-trust-available?
+    (error 'ssl-load-verify-source! "system trust evaluation is not available on this platform"))
+  (unless (memq 'system (cx-ref c 'trust-anchors))
+    (cx-set! c 'trust-anchors (append (cx-ref c 'trust-anchors) (list 'system)))))
+
+;; macOS, (macosx-keychain path): export the keychain's certificates as PEM
+;; via /usr/bin/security, then parse; they are roots like any loaded file.
 (define (load-macosx-anchors c keychain)
   (define-values (sp out in err)
     (subprocess #f #f #f "/usr/bin/security" "find-certificate" "-a" "-p" keychain))

@@ -23,6 +23,7 @@
 | S3 | 畸形握手消息抛 `exn:fail:contract` | 未处理 | — | — |
 | S4 | 客户端不按策略检查服务端所选 1.3 套件 | 未处理(信息) | — | — |
 | T1 | `TRUSTED CERTIFICATE` 的 reject/trust 设置被丢弃,按无限制根加载 | 已修复 | fix/os-trust-distrust | `test-trust-settings.rkt`(42) |
+| T2 | macOS/Windows 只取系统根,不取 OS 的 distrust(上游 #5643) | macOS 已修复;Windows 未做 | fix/os-trust-distrust | `test-system-trust.rkt`(macOS;含联网项) |
 
 另有两项修复不在原清单:握手失败异常文本改为上游形式 `<who>: connect failed (...)` /
 `accept failed (...)`(`peer-verif2.rkt` 依赖),`ssl-peer-subject-name` / `ssl-peer-issuer-name`
@@ -129,6 +130,13 @@ HMAC 内层哈希压缩块数 = 1 + ⌈(13 + frag-len + 1 + L)/B⌉(B = 64/128,L
   校验):首条路径与原贪心查找一致,原贪心走入死路时可回溯;无路径时的报错仍是深度优先顺序的第一个死路,
   与原文案相同。策略检查经 `problem!` 报告,可收集全部发现项(`chain-paths`/`path-findings`)。
   单次验证 microbench:101–118 µs(原)vs 103–116 µs(新),差异在噪声内;同名证书 200 张在预算内结束。
+- **T2(macOS 已验证)**:Apple 的 distrust 存于 trustd 私有库 `valid.sqlite3`(按签发者证书 SHA-256 索引,
+  含 allowlist/日期约束),不在 keychain/trust settings,无法以"加载 distrust 证书"方式获取。
+  修复:`(macosx-keychain #f)` 改为系统评估源(`rktcrypto-macos-trust.rkt`,`SecTrustEvaluateWithError`,
+  关网络抓取,主机名不交系统),并成为 macOS 默认源;组合 = 已加载根验证通过 **或** 系统信任;显式
+  distrust 对系统建出的链同样一票否决。实测:`'secure` 连 emudhra 被拒("certificate is blocked"),
+  example/github 通过;单次验证 1.72–1.74 ms(原导出 160 根方式 1.19–1.23 ms)。Windows
+  (`CertGetCertificateChain`+`CertVerifyCertificateChainPolicy`)未实现,本机无法验证。
 
 ## 2. 不属于 rktcrypto 的失败
 

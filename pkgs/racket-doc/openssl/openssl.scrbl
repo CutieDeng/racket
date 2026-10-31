@@ -543,10 +543,20 @@ needs verification.}
 certificates from the store named @racket[_store] are loaded
 immediately. Only supported on Windows.}
 
-@item{If @racket[src] is @racket[(list 'macosx-keychain #f)], then the
-certificates from the Mac OS trust anchor (root) certificates (as
-returned by @hyperlink["https://developer.apple.com/documentation/security/1401507-sectrustcopyanchorcertificates"]{@tt{SecTrustCopyAnchorCertificates}})
-are loaded immediately. Only supported on Mac OS.}
+@item{If @racket[src] is @racket[(list 'macosx-keychain #f)], then a
+peer's certificate chain that the other loaded certificates do not
+validate is evaluated with the system's trust settings
+(@hyperlink["https://developer.apple.com/documentation/security/sectrustevaluatewitherror(_:_:)"]{@tt{SecTrustEvaluateWithError}}),
+and accepted if the system trusts it. That evaluation applies what the
+system knows beyond its list of root certificates: roots and trust
+settings added by an administrator or user, including certificates
+marked as never trusted, and the certificate authorities that the
+system blocks or considers revoked. It does not download missing
+intermediate certificates or contact revocation servers. Hostname
+verification is still done as for other sources (see
+@racket[ssl-set-verify-hostname!]), and certificates loaded as
+distrusted (see @racket[ssl-load-distrusted-certificates!]) are rejected
+even when the system trusts the chain. Only supported on Mac OS.}
 
 @item{If @racket[src] is @racket[(list 'macosx-keychain _path)], then
 the certificates from the keychain stored at @racket[_path] are loaded
@@ -565,6 +575,9 @@ such a test configuration obviously provides no security.
 
 @history[#:changed "8.4.0.5" @elem{Added @racket[(list 'macosx-keychain #f)]
                              variant.}
+         #:changed "9.3.15" @elem{@racket[(list 'macosx-keychain #f)] evaluates
+                            chains with the system's trust settings instead of
+                            loading the system's root certificates.}
          #:changed "9.0.0.4" @elem{Exposed the @racket[#:try?] argument, which
                              was documented but previously available only internally.}]}
 
@@ -585,8 +598,8 @@ on the platform:
 @tt{SSL_CERT_FILE} and @tt{SSL_CERT_DIR} environment variables, if the
 variables are set, or the system-wide default locations otherwise.}
 
-@item{On Mac OS, the default sources consist of the OS trust anchor
-(root) certificates: @racket['(macosx-keychain #f)].}
+@item{On Mac OS, the default source is the system's trust evaluation:
+@racket['(macosx-keychain #f)].}
 
 @item{On Windows, the default sources consist of the system
 certificate store for root certificates: @racket['(win32-store
@@ -594,7 +607,9 @@ certificate store for root certificates: @racket['(win32-store
 
 ]
 
-@history[#:changed "8.4.0.5" @elem{Changed default source on Mac OS.}]}
+@history[#:changed "8.4.0.5" @elem{Changed default source on Mac OS.}
+         #:changed "9.3.15" @elem{The Mac OS default source evaluates chains
+                            with the system's trust settings.}]}
 
 @defproc[(ssl-load-default-verify-sources!
            [context (or/c ssl-client-context? ssl-server-context?)])

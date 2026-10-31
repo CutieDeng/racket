@@ -8,6 +8,7 @@
 
 (require "rktcrypto-ffi.rkt"
          "rktcrypto-x509.rkt"
+         "rktcrypto-macos-trust.rkt"
          racket/string
          racket/list)
 
@@ -17,6 +18,7 @@
          verify-chain
          chain-paths
          path-findings
+         system-trust-evaluate
          (struct-out finding)
          check-hostname
          (struct-out exn:tls:verify))
@@ -381,10 +383,12 @@
 (define (cert-identity c) (cons (certificate-subject c) (certificate-pub c)))
 
 ;; The trust settings in `anchors` for `purpose`. anchors: DER byte strings
-;; (trusted roots) and trust-entries (certificates with trust settings: an
-;; anchor for the purposes they allow, distrusted for the others). An
-;; anchor that does not parse is skipped, not fatal for every chain; a
-;; distrusted certificate is not an anchor even if also loaded as one.
+;; (trusted roots), trust-entries (certificates with trust settings: an
+;; anchor for the purposes they allow, distrusted for the others), and
+;; 'system (the system's trust evaluation, see verify-chain; not a root of
+;; its own). An anchor that does not parse is skipped, not fatal for every
+;; chain; a distrusted certificate is not an anchor even if also loaded as
+;; one.
 (struct trust-view (anchor-ders anchor-certs rejected-certs distrusted?))
 (define (parse-or-false d) (with-handlers ([exn:fail? (lambda (_) #f)]) (parse-certificate d)))
 (define (make-trust-view anchors purpose)
@@ -393,6 +397,7 @@
               ([a (in-list anchors)])
       (cond
         [(bytes? a) (values (cons a ok) bad)]
+        [(eq? a 'system) (values ok bad)]
         [(trust-entry-rejected? a purpose) (values ok (cons (trust-entry-der a) bad))]
         [else (values (cons (trust-entry-der a) ok) bad)])))
   (define rejected-certs (filter values (map parse-or-false rejected-ders)))
@@ -506,7 +511,45 @@
 ;; its root or a cross-signed version of one is still validated against the
 ;; configured anchor; a distrusted certificate is never part of it. Raises
 ;; exn:tls:verify for the first problem.
+;;
+;; With 'system among the anchors, a chain that the loaded roots do not
+;; validate is given to the system's trust evaluation (macOS), and accepted
+;; if the system trusts it -- unless the chain the system built contains a
+;; certificate distrusted here: explicit distrust applies to every source.
 (define (verify-chain peer-ders anchors #:purpose [purpose #f])
+  (cond
+    [(memq 'system anchors)
+     (define own (filter (lambda (a) (not (eq? a 'system))) anchors))
+     (with-handlers ([exn:tls:verify? (lambda (e) (verify-chain/system peer-ders own purpose e))])
+       (verify-chain/anchors peer-ders own purpose))]
+    [else (verify-chain/anchors peer-ders anchors purpose)]))
+
+(define (verify-chain/system peer-ders own purpose own-failure)
+  (unless macos-trust-available?
+    (verify-error "system trust evaluation is not available on this platform"))
+  (when (null? peer-ders) (verify-error "empty certificate chain"))
+  (define-values (ok? result)
+    (macos-trust-evaluate peer-ders #:purpose (if (eq? purpose 'client) 'client 'server)))
+  (cond
+    [ok?
+     (define distrusted? (trust-view-distrusted? (make-trust-view own purpose)))
+     (for ([d (in-list result)])
+       (define c (parse-or-false d))
+       (when (and c (distrusted? c))
+         (verify-error "certificate rejected by trust settings: ~a" (dn c))))
+     #t]
+    [(null? own) (verify-error "system trust: ~a" result)]
+    [else (verify-error "~a; system trust: ~a" (exn-message own-failure) result)]))
+
+;; Evaluates the chain with the system's trust settings alone: (values #t
+;; built-chain-ders) or (values #f message).
+(define (system-trust-evaluate peer-ders #:purpose [purpose 'server] #:ocsp [ocsp #f])
+  (cond
+    [(not macos-trust-available?) (values #f "system trust evaluation is not available on this platform")]
+    [(null? peer-ders) (values #f "empty certificate chain")]
+    [else (macos-trust-evaluate peer-ders #:purpose (if (eq? purpose 'client) 'client 'server) #:ocsp ocsp)]))
+
+(define (verify-chain/anchors peer-ders anchors purpose)
   (when (null? peer-ders) (verify-error "empty certificate chain"))
   (define leaf (or (parse-or-false (car peer-ders)) (verify-error "unparsable peer certificate")))
   (define extras (filter values (map parse-or-false (cdr peer-ders))))
