@@ -125,6 +125,10 @@ HMAC 内层哈希压缩块数 = 1 + ⌈(13 + frag-len + 1 + L)/B⌉(B = 64/128,L
   (含对端自带的副本)即拒,对应 libssl 的 `X509_V_FLAG_TRUSTED_FIRST` 效果。aux 解析失败的条目丢弃。
   新增 `ssl-load-distrusted-certificates!`。对拍:`generate-trust-certs.sh --oracle`(`openssl verify`,
   OpenSSL 3.6)27 例 0 不一致;变异测试(禁用 reject 判定)13 项失败。
+- **路径构建(已验证)**:`verify-chain` 的路径构建改为有界深度优先搜索(签名校验预算 64,候选逐个惰性
+  校验):首条路径与原贪心查找一致,原贪心走入死路时可回溯;无路径时的报错仍是深度优先顺序的第一个死路,
+  与原文案相同。策略检查经 `problem!` 报告,可收集全部发现项(`chain-paths`/`path-findings`)。
+  单次验证 microbench:101–118 µs(原)vs 103–116 µs(新),差异在噪声内;同名证书 200 张在预算内结束。
 
 ## 2. 不属于 rktcrypto 的失败
 
