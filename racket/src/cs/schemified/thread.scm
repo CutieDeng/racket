@@ -6287,6 +6287,15 @@
        who_0
        (if (null? (cdr limit-actions)) "'shutdown" "(or/c 'shutdown 'suspend)")
        action_0))))
+(define check-suspendable
+  (lambda (who_0 c_0)
+    (if (custodian-parent c_0)
+      (void)
+      (raise-arguments-error
+       who_0
+       "cannot suspend a custodian that has no superior"
+       "custodian"
+       c_0))))
 (define check-strict-ancestor
   (lambda (who_0 c_0)
     (let ((cc_0 (1/current-custodian)))
@@ -6328,6 +6337,9 @@
                    "custodian?"
                    stop-cust_0))
                 (check-limit-action 'custodian-limit-memory action35_0)
+                (if (eq? action35_0 'suspend)
+                  (check-suspendable 'custodian-limit-memory stop-cust_0)
+                  (void))
                 (|#%app| place-ensure-wakeup!)
                 (lock-custodians)
                 (if (let ((or-part_0 (1/custodian-shut-down? limit-cust36_0)))
@@ -6406,6 +6418,9 @@
                    'custodian-set-memory-limit!
                    "custodian?"
                    stop-cust_0))
+                (if (if amount41_0 (eq? action38_0 'suspend) #f)
+                  (check-suspendable 'custodian-set-memory-limit! stop-cust_0)
+                  (void))
                 (check-strict-ancestor 'custodian-set-memory-limit! cust40_0)
                 (|#%app| place-ensure-wakeup!)
                 (lock-custodians)
@@ -6672,6 +6687,8 @@
   (lambda (c_0)
     (let ((p-cref_0 (custodian-parent-reference c_0)))
       (if p-cref_0 (custodian-reference->custodian p-cref_0) #f))))
+(define any-custodian-paused?
+  (lambda () (positive? (hash-count (unsafe-place-local-ref cell.3$2)))))
 (define custodian-paused-in-chain?
   (lambda (c_0)
     (letrec*
@@ -6772,6 +6789,7 @@
          (void)
          (raise-argument-error 'custodian-suspend-all "custodian?" c_0))
        (check-manages 'custodian-suspend-all c_0)
+       (check-suspendable 'custodian-suspend-all c_0)
        (start-atomic)
        (begin0 (do-custodian-suspend-all c_0) (end-atomic/no-barrier-exit))
        (|#%app| post-shutdown-action)))))
@@ -6796,7 +6814,10 @@
          (raise-argument-error 'custodian-suspended? "custodian?" c_0))
        (begin
          (lock-custodians)
-         (let ((paused?_0 (custodian-paused-in-chain? c_0)))
+         (let ((paused?_0
+                (if (not (1/custodian-shut-down? c_0))
+                  (custodian-paused-in-chain? c_0)
+                  #f)))
            (begin (unlock-custodians) paused?_0)))))))
 (define finish_2584
   (make-struct-type-install-properties
@@ -7088,7 +7109,7 @@
     (|#%name|
      custodian-limit-evt
      (case-lambda
-      ((c_0) (custodian-limit-evt_0 c_0 #t))
+      ((c_0) (custodian-limit-evt_0 c_0 #f))
       ((c_0 subordinates?51_0)
        (custodian-limit-evt_0 c_0 subordinates?51_0))))))
 (define MB 1048576)
@@ -7795,7 +7816,7 @@
                   (+ (custodian-memory-use c_0) n_0)
                   #f)))
               (void))))))))
-(define finish_2516
+(define finish_2362
   (make-struct-type-install-properties
    '(thread)
    26
@@ -7814,13 +7835,13 @@
            (let ((app_4
                   (cons
                    prop:waiter
-                   (let ((temp51_0
+                   (let ((temp57_0
                           (lambda (t_0 i-cb_0)
                             (thread-deschedule!.1 void t_0 #f i-cb_0))))
-                     (let ((temp52_0
+                     (let ((temp58_0
                             (lambda (t_0 v_0)
                               (begin (thread-reschedule! t_0) v_0))))
-                       (make-waiter-methods.1 temp52_0 temp51_0))))))
+                       (make-waiter-methods.1 temp58_0 temp57_0))))))
              (list
               app_0
               app_1
@@ -7841,7 +7862,7 @@
    #t
    #f
    '(26 . 67108730)))
-(define effect_2668 (finish_2516 struct:thread))
+(define effect_2668 (finish_2362 struct:thread))
 (define thread1.1
   (|#%name|
    thread
@@ -8056,7 +8077,9 @@
                                  (list cref_0))
                                 (if schedule?8_0
                                   (if (if c_0
-                                        (custodian-paused-in-chain? c_0)
+                                        (if (any-custodian-paused?)
+                                          (custodian-paused-in-chain? c_0)
+                                          #f)
                                         #f)
                                     (begin
                                       (set-thread-custodian-paused! t_0 #t)
@@ -8077,40 +8100,40 @@
   (let ((thread_0
          (|#%name|
           thread
-          (lambda (proc57_0 keep-result?56_0)
+          (lambda (proc63_0 keep-result?62_0)
             (begin
-              (if (if (procedure? proc57_0)
-                    (procedure-arity-includes? proc57_0 0)
+              (if (if (procedure? proc63_0)
+                    (procedure-arity-includes? proc63_0 0)
                     #f)
                 (void)
                 (raise-argument-error
                  'thread
                  "(procedure-arity-includes/c 0)"
-                 proc57_0))
-              (if (let ((or-part_0 (not keep-result?56_0)))
-                    (if or-part_0 or-part_0 (eq? keep-result?56_0 'results)))
+                 proc63_0))
+              (if (let ((or-part_0 (not keep-result?62_0)))
+                    (if or-part_0 or-part_0 (eq? keep-result?62_0 'results)))
                 (void)
                 (raise-argument-error
                  'thread
                  "(or/c #f 'results)"
-                 keep-result?56_0))
+                 keep-result?62_0))
               (do-make-thread.1
                #f
                unsafe-undefined
                unsafe-undefined
                #f
-               keep-result?56_0
+               keep-result?62_0
                unsafe-undefined
                #f
                #t
                #f
                'thread
-               proc57_0))))))
+               proc63_0))))))
     (|#%name|
      thread
      (case-lambda
       ((proc_0) (thread_0 proc_0 #f))
-      ((proc_0 keep-result?56_0) (thread_0 proc_0 keep-result?56_0))))))
+      ((proc_0 keep-result?62_0) (thread_0 proc_0 keep-result?62_0))))))
 (define 1/thread/suspend-to-kill
   (|#%name|
    thread/suspend-to-kill
@@ -8159,11 +8182,11 @@
         (lambda (thunk_0) (|#%app| thunk_0))
         host:call-as-asynchronous-callback)
       (lambda ()
-        (let ((root-custodian71_0 (unsafe-place-local-ref cell.2$4)))
+        (let ((root-custodian77_0 (unsafe-place-local-ref cell.2$4)))
           (do-make-thread.1
            #t
            unsafe-undefined
-           root-custodian71_0
+           root-custodian77_0
            #f
            #f
            unsafe-undefined
@@ -8841,71 +8864,95 @@
         (do-thread-deschedule! t_0 #f)
         (begin (remove-from-sleeping-threads! t_0) void)))))
 (define restart-thread!
-  (lambda (t_0)
-    (let ((resumed-evt_0 (thread-resumed-evt t_0)))
-      (begin
-        (if resumed-evt_0
-          (begin
-            (set-suspend-resume-evt-thread! resumed-evt_0 t_0)
-            (semaphore-post-all (suspend-resume-evt-sema resumed-evt_0))
-            (set-thread-resumed-evt! t_0 #f))
-          (void))
-        (set-thread-suspended?! t_0 #f)
-        (run-suspend/resume-callbacks t_0 cdr)
-        (thread-reschedule! t_0)
-        (do-resume-transitive-resumes t_0 #f)))))
+  (let ((restart-thread!_0
+         (|#%name|
+          restart-thread!
+          (lambda (t34_0 transitive?33_0)
+            (let ((resumed-evt_0 (thread-resumed-evt t34_0)))
+              (begin
+                (if resumed-evt_0
+                  (begin
+                    (set-suspend-resume-evt-thread! resumed-evt_0 t34_0)
+                    (semaphore-post-all
+                     (suspend-resume-evt-sema resumed-evt_0))
+                    (set-thread-resumed-evt! t34_0 #f))
+                  (void))
+                (set-thread-suspended?! t34_0 #f)
+                (run-suspend/resume-callbacks t34_0 cdr)
+                (thread-reschedule! t34_0)
+                (if transitive?33_0
+                  (do-resume-transitive-resumes t34_0 #f)
+                  (void))))))))
+    (case-lambda
+     ((t_0) (restart-thread!_0 t_0 #t))
+     ((t_0 transitive?33_0) (restart-thread!_0 t_0 transitive?33_0)))))
 (define maybe-restart-thread!
+  (let ((maybe-restart-thread!_0
+         (|#%name|
+          maybe-restart-thread!
+          (lambda (t36_0 transitive?35_0)
+            (if (if (thread-suspended? t36_0)
+                  (if (not (thread-user-suspended? t36_0))
+                    (if (not (thread-custodian-paused? t36_0))
+                      (pair? (thread-custodian-references t36_0))
+                      #f)
+                    #f)
+                  #f)
+              (restart-thread! t36_0 transitive?35_0)
+              (void))))))
+    (case-lambda
+     ((t_0) (maybe-restart-thread!_0 t_0 #t))
+     ((t_0 transitive?35_0) (maybe-restart-thread!_0 t_0 transitive?35_0)))))
+(define thread-custodians-suspended?
   (lambda (t_0)
-    (if (if (thread-suspended? t_0)
-          (if (not (thread-user-suspended? t_0))
-            (if (not (thread-custodian-paused? t_0))
-              (pair? (thread-custodian-references t_0))
-              #f)
-            #f)
-          #f)
-      (restart-thread! t_0)
-      (void))))
+    (let ((crs_0 (thread-custodian-references t_0)))
+      (if (pair? crs_0)
+        (letrec*
+         ((for-loop_0
+           (|#%name|
+            for-loop
+            (lambda (result_0 lst_0)
+              (if (pair? lst_0)
+                (let ((cr_0 (unsafe-car lst_0)))
+                  (let ((rest_0 (unsafe-cdr lst_0)))
+                    (let ((result_1
+                           (let ((result_1
+                                  (let ((c_0
+                                         (custodian-reference->custodian
+                                          cr_0)))
+                                    (if c_0
+                                      (custodian-paused-in-chain? c_0)
+                                      #f))))
+                             (values result_1))))
+                      (if (if (not (let ((x_0 (list cr_0))) (not result_1)))
+                            #t
+                            #f)
+                        (for-loop_0 result_1 rest_0)
+                        result_1))))
+                result_0)))))
+         (for-loop_0 #t crs_0))
+        #f))))
 (define thread-update-custodian-pause!
-  (lambda (t_0)
-    (if (is-thread-dead? t_0)
-      (void)
-      (let ((crs_0 (thread-custodian-references t_0)))
-        (let ((paused?_0
-               (if (pair? crs_0)
-                 (letrec*
-                  ((for-loop_0
-                    (|#%name|
-                     for-loop
-                     (lambda (result_0 lst_0)
-                       (if (pair? lst_0)
-                         (let ((cr_0 (unsafe-car lst_0)))
-                           (let ((rest_0 (unsafe-cdr lst_0)))
-                             (let ((result_1
-                                    (let ((result_1
-                                           (let ((c_0
-                                                  (custodian-reference->custodian
-                                                   cr_0)))
-                                             (if c_0
-                                               (custodian-paused-in-chain? c_0)
-                                               #f))))
-                                      (values result_1))))
-                               (if (if (not
-                                        (let ((x_0 (list cr_0)))
-                                          (not result_1)))
-                                     #t
-                                     #f)
-                                 (for-loop_0 result_1 rest_0)
-                                 result_1))))
-                         result_0)))))
-                  (for-loop_0 #t crs_0))
-                 #f)))
-          (if (eq? paused?_0 (thread-custodian-paused? t_0))
-            (void)
-            (begin
-              (set-thread-custodian-paused! t_0 paused?_0)
-              (if paused?_0
-                (void (stop-thread! t_0))
-                (maybe-restart-thread! t_0)))))))))
+  (let ((thread-update-custodian-pause!_0
+         (|#%name|
+          thread-update-custodian-pause!
+          (lambda (t38_0 transitive?37_0)
+            (if (is-thread-dead? t38_0)
+              #f
+              (let ((paused?_0 (thread-custodians-suspended? t38_0)))
+                (begin
+                  (if (eq? paused?_0 (thread-custodian-paused? t38_0))
+                    (void)
+                    (begin
+                      (set-thread-custodian-paused! t38_0 paused?_0)
+                      (if paused?_0
+                        (void (stop-thread! t38_0))
+                        (maybe-restart-thread! t38_0 transitive?37_0))))
+                  paused?_0)))))))
+    (case-lambda
+     ((t_0) (thread-update-custodian-pause!_0 t_0 #f))
+     ((t_0 transitive?37_0)
+      (thread-update-custodian-pause!_0 t_0 transitive?37_0)))))
 (define cell.2$5 (unsafe-make-place-local (make-hasheq)))
 (define set-thread-custodian-paused!
   (lambda (t_0 paused?_0)
@@ -8928,39 +8975,39 @@
   (let ((thread-resume_0
          (|#%name|
           thread-resume
-          (lambda (t34_0 benefactor33_0)
+          (lambda (t40_0 benefactor39_0)
             (begin
-              (if (1/thread? t34_0)
+              (if (1/thread? t40_0)
                 (void)
-                (raise-argument-error 'thread-resume "thread?" t34_0))
-              (if (let ((or-part_0 (not benefactor33_0)))
+                (raise-argument-error 'thread-resume "thread?" t40_0))
+              (if (let ((or-part_0 (not benefactor39_0)))
                     (if or-part_0
                       or-part_0
-                      (let ((or-part_1 (1/thread? benefactor33_0)))
+                      (let ((or-part_1 (1/thread? benefactor39_0)))
                         (if or-part_1
                           or-part_1
-                          (1/custodian? benefactor33_0)))))
+                          (1/custodian? benefactor39_0)))))
                 (void)
                 (raise-argument-error
                  'thread-resume
                  "(or/c #f thread? custodian?)"
-                 benefactor33_0))
+                 benefactor39_0))
               (if (begin
                     (start-atomic)
                     (begin0
-                      (do-thread-resume t34_0 benefactor33_0)
+                      (do-thread-resume t40_0 benefactor39_0)
                       (end-atomic)))
                 (void)
                 (raise-arguments-error
                  'thread-resume
                  "the custodian has been shut down"
                  "custodian"
-                 benefactor33_0)))))))
+                 benefactor39_0)))))))
     (|#%name|
      thread-resume
      (case-lambda
       ((t_0) (thread-resume_0 t_0 #f))
-      ((t_0 benefactor33_0) (thread-resume_0 t_0 benefactor33_0))))))
+      ((t_0 benefactor39_0) (thread-resume_0 t_0 benefactor39_0))))))
 (define do-thread-resume
   (lambda (t_0 benefactor_0)
     (if (is-thread-dead? t_0)
@@ -8997,7 +9044,7 @@
           (if (pair? (thread-custodian-references t_0))
             (begin
               (set-thread-user-suspended?! t_0 #f)
-              (thread-update-custodian-pause! t_0)
+              (thread-update-custodian-pause! t_0 #t)
               (maybe-restart-thread! t_0))
             (void))
           add-ok?_0)))))
@@ -9085,7 +9132,7 @@
    #f
    '(2 . 0)))
 (define effect_3100 (finish_2826 struct:transitive-resume))
-(define transitive-resume35.1
+(define transitive-resume41.1
   (|#%name|
    transitive-resume
    (record-constructor
@@ -9113,7 +9160,7 @@
                      (set-thread-suspended?! b-t_0 (thread-suspended? b-t_0))
                      (list
                       (let ((app_0 (make-weak-box b-t_0)))
-                        (transitive-resume35.1
+                        (transitive-resume41.1
                          app_0
                          (thread-suspended-box b-t_0)))))
                    (let ((o-t_0
@@ -9154,20 +9201,20 @@
   (let ((thread-push-suspend+resume-callbacks!_0
          (|#%name|
           thread-push-suspend+resume-callbacks!
-          (lambda (s-cb37_0 r-cb38_0 t36_0)
+          (lambda (s-cb43_0 r-cb44_0 t42_0)
             (let ((t_0
-                   (if (eq? t36_0 unsafe-undefined)
+                   (if (eq? t42_0 unsafe-undefined)
                      (current-thread/in-racket)
-                     t36_0)))
+                     t42_0)))
               (set-thread-suspend+resume-callbacks!
                t_0
-               (let ((app_0 (cons s-cb37_0 r-cb38_0)))
+               (let ((app_0 (cons s-cb43_0 r-cb44_0)))
                  (cons app_0 (thread-suspend+resume-callbacks t_0)))))))))
     (case-lambda
      ((s-cb_0 r-cb_0)
       (thread-push-suspend+resume-callbacks!_0 s-cb_0 r-cb_0 unsafe-undefined))
-     ((s-cb_0 r-cb_0 t36_0)
-      (thread-push-suspend+resume-callbacks!_0 s-cb_0 r-cb_0 t36_0)))))
+     ((s-cb_0 r-cb_0 t42_0)
+      (thread-push-suspend+resume-callbacks!_0 s-cb_0 r-cb_0 t42_0)))))
 (define thread-pop-suspend+resume-callbacks!
   (lambda ()
     (let ((t_0 (current-thread/in-racket)))
@@ -9229,7 +9276,7 @@
    #f
    '(2 . 2)))
 (define effect_2478 (finish_2360 struct:suspend-resume-evt))
-(define suspend-resume-evt39.1
+(define suspend-resume-evt45.1
   (|#%name|
    suspend-resume-evt
    (record-constructor
@@ -9320,7 +9367,7 @@
    #f
    '(0 . 0)))
 (define effect_2442 (finish_2344 struct:suspend-evt))
-(define suspend-evt40.1
+(define suspend-evt46.1
   (|#%name|
    suspend-evt
    (record-constructor
@@ -9356,7 +9403,7 @@
    #f
    '(0 . 0)))
 (define effect_2874 (finish_2494 struct:resume-evt))
-(define resume-evt41.1
+(define resume-evt47.1
   (|#%name|
    resume-evt
    (record-constructor
@@ -9392,7 +9439,7 @@
    #f
    '(1 . 1)))
 (define effect_3021 (finish_2484 struct:suspend-semaphore))
-(define suspend-semaphore42.1
+(define suspend-semaphore48.1
   (|#%name|
    suspend-semaphore
    (record-constructor
@@ -9418,14 +9465,14 @@
        (start-atomic)
        (begin0
          (if (is-thread-dead? t_0)
-           (resume-evt41.1 the-never-evt #f)
+           (resume-evt47.1 the-never-evt #f)
            (if (thread-suspended? t_0)
              (let ((or-part_0 (thread-resumed-evt t_0)))
                (if or-part_0
                  or-part_0
-                 (let ((r_0 (resume-evt41.1 (1/make-semaphore) #f)))
+                 (let ((r_0 (resume-evt47.1 (1/make-semaphore) #f)))
                    (begin (set-thread-resumed-evt! t_0 r_0) r_0))))
-             (resume-evt41.1 the-always-evt t_0)))
+             (resume-evt47.1 the-always-evt t_0)))
          (end-atomic))))))
 (define 1/thread-suspend-evt
   (|#%name|
@@ -9438,9 +9485,9 @@
        (start-atomic)
        (begin0
          (if (is-thread-dead? t_0)
-           (suspend-evt40.1 the-never-evt #f)
+           (suspend-evt46.1 the-never-evt #f)
            (if (thread-suspended? t_0)
-             (suspend-evt40.1 the-always-evt t_0)
+             (suspend-evt46.1 the-always-evt t_0)
              (let ((or-part_0 (thread-suspended-evt t_0)))
                (if or-part_0
                  or-part_0
@@ -9448,7 +9495,7 @@
                         (if (thread-suspend-to-kill? t_0)
                           (let ((refs_0 (thread-custodian-references t_0)))
                             (let ((sema_0
-                                   (suspend-semaphore42.1 #f #f 0 refs_0)))
+                                   (suspend-semaphore48.1 #f #f 0 refs_0)))
                               (begin
                                 (lock-custodians)
                                 (letrec*
@@ -9474,7 +9521,7 @@
                                 sema_0)))
                           (1/make-semaphore))))
                    (let ((s_0
-                          (suspend-evt40.1
+                          (suspend-evt46.1
                            sema_0
                            (if (thread-suspend-to-kill? t_0) t_0 #f))))
                      (begin (set-thread-suspended-evt! t_0 s_0) s_0)))))))
@@ -9498,15 +9545,15 @@
   (let ((sleep_0
          (|#%name|
           sleep
-          (lambda (secs43_0)
+          (lambda (secs49_0)
             (begin
-              (if (if (real? secs43_0) (>= secs43_0 0) #f)
+              (if (if (real? secs49_0) (>= secs49_0 0) #f)
                 (void)
-                (raise-argument-error 'sleep "(>=/c 0)" secs43_0))
-              (if (if (zero? secs43_0) (not-atomic-mode?) #f)
+                (raise-argument-error 'sleep "(>=/c 0)" secs49_0))
+              (if (if (zero? secs49_0) (not-atomic-mode?) #f)
                 (thread-yield #f)
                 (let ((until-msecs_0
-                       (let ((app_0 (* secs43_0 1000.0)))
+                       (let ((app_0 (* secs49_0 1000.0)))
                          (+ app_0 (current-inexact-monotonic-milliseconds)))))
                   (letrec*
                    ((loop_0
@@ -9514,18 +9561,18 @@
                       loop
                       (lambda ()
                         (|#%app|
-                         (let ((temp89_0 (1/current-thread)))
-                           (let ((temp91_0 (lambda () (lambda () (loop_0)))))
-                             (let ((temp89_1 temp89_0))
+                         (let ((temp95_0 (1/current-thread)))
+                           (let ((temp97_0 (lambda () (lambda () (loop_0)))))
+                             (let ((temp95_1 temp95_0))
                                (thread-deschedule!.1
                                 void
-                                temp89_1
+                                temp95_1
                                 until-msecs_0
-                                temp91_0)))))))))
+                                temp97_0)))))))))
                    (loop_0)))))))))
     (|#%name|
      sleep
-     (case-lambda (() (sleep_0 0)) ((secs43_0) (sleep_0 secs43_0))))))
+     (case-lambda (() (sleep_0 0)) ((secs49_0) (sleep_0 secs49_0))))))
 (define cell.3$1 (unsafe-make-place-local hash2610))
 (define thread-poll-done!
   (lambda (t_0)
@@ -9646,30 +9693,30 @@
   (let ((break-thread_0
          (|#%name|
           break-thread
-          (lambda (t45_0 kind44_0)
+          (lambda (t51_0 kind50_0)
             (begin
-              (if (1/thread? t45_0)
+              (if (1/thread? t51_0)
                 (void)
-                (raise-argument-error 'break-thread "thread?" t45_0))
-              (if (let ((or-part_0 (not kind44_0)))
+                (raise-argument-error 'break-thread "thread?" t51_0))
+              (if (let ((or-part_0 (not kind50_0)))
                     (if or-part_0
                       or-part_0
-                      (let ((or-part_1 (eq? kind44_0 'hang-up)))
-                        (if or-part_1 or-part_1 (eq? kind44_0 'terminate)))))
+                      (let ((or-part_1 (eq? kind50_0 'hang-up)))
+                        (if or-part_1 or-part_1 (eq? kind50_0 'terminate)))))
                 (void)
                 (raise-argument-error
                  'break-thread
                  "(or/c #f 'hang-up 'terminate)"
-                 kind44_0))
+                 kind50_0))
               (do-break-thread
-               t45_0
-               (if kind44_0 kind44_0 'break)
+               t51_0
+               (if kind50_0 kind50_0 'break)
                (1/current-thread)))))))
     (|#%name|
      break-thread
      (case-lambda
       ((t_0) (break-thread_0 t_0 #f))
-      ((t_0 kind44_0) (break-thread_0 t_0 kind44_0))))))
+      ((t_0 kind50_0) (break-thread_0 t_0 kind50_0))))))
 (define do-break-thread
   (lambda (t_0 kind_0 check-t_0)
     (begin
@@ -9780,20 +9827,20 @@
   (let ((thread-send_0
          (|#%name|
           thread-send
-          (lambda (thd47_0 v48_0 fail-thunk46_0)
+          (lambda (thd53_0 v54_0 fail-thunk52_0)
             (let ((fail-thunk_0
-                   (if (eq? fail-thunk46_0 unsafe-undefined)
+                   (if (eq? fail-thunk52_0 unsafe-undefined)
                      (|#%name|
                       fail-thunk
                       (lambda ()
                         (raise-arguments-error
                          'thread-send
                          "target thread is not running")))
-                     fail-thunk46_0)))
+                     fail-thunk52_0)))
               (begin
-                (if (1/thread? thd47_0)
+                (if (1/thread? thd53_0)
                   (void)
-                  (raise-argument-error 'thread-send "thread?" thd47_0))
+                  (raise-argument-error 'thread-send "thread?" thd53_0))
                 (if (let ((or-part_0 (not fail-thunk_0)))
                       (if or-part_0
                         or-part_0
@@ -9809,12 +9856,12 @@
                  (begin
                    (start-atomic)
                    (begin0
-                     (if (not (is-thread-dead? thd47_0))
+                     (if (not (is-thread-dead? thd53_0))
                        (begin
-                         (queue-add! (thread-mailbox thd47_0) v48_0)
-                         (let ((wakeup_0 (thread-mailbox-wakeup thd47_0)))
+                         (queue-add! (thread-mailbox thd53_0) v54_0)
+                         (let ((wakeup_0 (thread-mailbox-wakeup thd53_0)))
                            (begin
-                             (set-thread-mailbox-wakeup! thd47_0 void)
+                             (set-thread-mailbox-wakeup! thd53_0 void)
                              (|#%app| wakeup_0)
                              void)))
                        (if fail-thunk_0 fail-thunk_0 (lambda () #f)))
@@ -9823,7 +9870,7 @@
      thread-send
      (case-lambda
       ((thd_0 v_0) (thread-send_0 thd_0 v_0 unsafe-undefined))
-      ((thd_0 v_0 fail-thunk46_0) (thread-send_0 thd_0 v_0 fail-thunk46_0))))))
+      ((thd_0 v_0 fail-thunk52_0) (thread-send_0 thd_0 v_0 fail-thunk52_0))))))
 (define 1/thread-receive
   (|#%name|
    thread-receive
@@ -9840,11 +9887,11 @@
                 (set-thread-mailbox-wakeup!
                  t_0
                  (lambda () (thread-reschedule! t_0)))
-                (let ((temp96_0
+                (let ((temp102_0
                        (lambda ()
                          (begin (set-thread-mailbox-wakeup! t_0 void) void))))
                   (let ((do-yield_0
-                         (thread-deschedule!.1 void t_0 #f temp96_0)))
+                         (thread-deschedule!.1 void t_0 #f temp102_0)))
                     (lambda ()
                       (begin (|#%app| do-yield_0) (1/thread-receive))))))))
           (end-atomic/no-barrier-exit)))))))
@@ -9937,7 +9984,7 @@
    #f
    '(0 . 0)))
 (define effect_2506 (finish_2796 struct:thread-receiver-evt))
-(define thread-receiver-evt49.1
+(define thread-receiver-evt55.1
   (|#%name|
    thread-receiver-evt
    (record-constructor
@@ -9955,7 +10002,7 @@
           (thread-receiver-evt?_2591 (impersonator-val v))
           #f))))))
 (define 1/thread-receive-evt
-  (|#%name| thread-receive-evt (lambda () (thread-receiver-evt49.1))))
+  (|#%name| thread-receive-evt (lambda () (thread-receiver-evt55.1))))
 (define future->thread (lambda (f_0) #f))
 (define future-swapping-out?$1
   (|#%name| future-swapping-out? (lambda (f_0) #f)))
@@ -13834,22 +13881,46 @@
                                        (set-thread-kill-callbacks!
                                         th_0
                                         (vector null cb_0)))
-                                     (thread-push-suspend+resume-callbacks!
-                                      (lambda () (future-external-stop me-f_0))
-                                      (lambda ()
-                                        (future-external-resume me-f_0))
-                                      th_0)
-                                     (|#%app|
-                                      host:will-register
-                                      (unsafe-place-local-ref cell.2$2)
-                                      departure-box_0
-                                      parallel-thread-unreachable)
-                                     (schedule-future!.1 #t #f me-f_0)
-                                     (start-atomic)
-                                     (begin0
-                                       (thread-update-custodian-pause! th_0)
-                                       (end-atomic))
-                                     th_0)))))))))))))))))
+                                     (begin
+                                       (thread-push-suspend+resume-callbacks!
+                                        (lambda ()
+                                          (future-external-stop me-f_0))
+                                        (lambda ()
+                                          (future-external-resume me-f_0))
+                                        th_0)
+                                       (begin
+                                         (|#%app|
+                                          host:will-register
+                                          (unsafe-place-local-ref cell.2$2)
+                                          departure-box_0
+                                          parallel-thread-unreachable)
+                                         (let ((paused-at-start?_0
+                                                (begin
+                                                  (start-atomic)
+                                                  (begin0
+                                                    (thread-custodians-suspended?
+                                                     th_0)
+                                                    (end-atomic)))))
+                                           (begin
+                                             (if paused-at-start?_0
+                                               (set-parallel*-stop?!
+                                                (future*-parallel me-f_0)
+                                                #t)
+                                               (void))
+                                             (schedule-future!.1 #t #f me-f_0)
+                                             (start-atomic)
+                                             (begin0
+                                               (let ((paused?_0
+                                                      (thread-update-custodian-pause!
+                                                       th_0)))
+                                                 (if (if paused-at-start?_0
+                                                       (not paused?_0)
+                                                       #f)
+                                                   (future-external-resume
+                                                    me-f_0)
+                                                   (void)))
+                                               (end-atomic))
+                                             th_0)))))))))))))))))))))
     (|#%name|
      thread/parallel
      (case-lambda

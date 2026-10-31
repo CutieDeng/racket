@@ -328,7 +328,10 @@ down.
 
 Suspending an already suspended custodian has no effect. The
 @tech{current custodian} must be @racket[cust] or one of its
-superiors, otherwise the @exnraise[exn:fail:contract].
+superiors, and @racket[cust] must have a superior (so that it can be
+resumed), otherwise the @exnraise[exn:fail:contract]. For the same
+reason, a @racket['suspend] limit cannot stop a custodian without a
+superior.
 
 @history[#:added "9.3.15"]}
 
@@ -349,13 +352,14 @@ itself; otherwise, the @exnraise[exn:fail:contract].
 @defproc[(custodian-suspended? [cust custodian?]) boolean?]{
 
 Returns @racket[#t] if @racket[cust] or one of its superiors is
-suspended with @racket[custodian-suspend-all], @racket[#f] otherwise.
+suspended with @racket[custodian-suspend-all], @racket[#f] otherwise,
+including when @racket[cust] is shut down.
 
 @history[#:added "9.3.15"]}
 
 
 @defproc[(custodian-limit-evt [cust custodian?]
-                              [subordinates? any/c #t])
+                              [subordinates? any/c #f])
          evt?]{
 
 Returns a @tech{synchronizable event} that is ready while a memory
@@ -363,10 +367,10 @@ limit registered with @racket[cust], or, if @racket[subordinates?] is
 true, with one of its live subordinates, has triggered and has not
 been replaced or re-armed with @racket[custodian-set-memory-limit!].
 After @racket[cust] is shut down, the event stays ready if one of
-those limits ever triggered. A supervisor that handles only
-@racket[cust]'s own limits should pass @racket[#f] for
-@racket[subordinates?], since the event is level-triggered: a pending
-trigger in a subordinate would otherwise keep it ready.
+those limits ever triggered. By default, the event covers only
+@racket[cust]'s own limits: since the event is level-triggered, a
+pending trigger in a subordinate, including one that code running
+under @racket[cust] set up for itself, would otherwise keep it ready.
 
 The event's @tech{synchronization result} describes the most recent
 trigger as

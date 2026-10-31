@@ -34,6 +34,7 @@
          custodian-suspended?
          custodian-limit-evt
          custodian-paused-in-chain?
+         any-custodian-paused?
          set-custodian-pause-callback!
 
          custodian-subordinate?
@@ -519,6 +520,13 @@
                                   "(or/c 'shutdown 'suspend)")
                           action)))
 
+;; A custodian without a superior (the root custodian of a place) cannot
+;; be suspended: only a strict superior can resume it
+(define (check-suspendable who c)
+  (unless (custodian-parent c)
+    (raise-arguments-error who "cannot suspend a custodian that has no superior"
+                           "custodian" c)))
+
 ;; The caller's current custodian must be a strict ancestor of `c`, so
 ;; that code running under `c` cannot extend its own limits
 (define (check-strict-ancestor who c)
@@ -533,6 +541,8 @@
   (check who exact-nonnegative-integer? need-amt)
   (check who custodian? stop-cust)
   (check-limit-action who action)
+  (when (eq? action 'suspend)
+    (check-suspendable who stop-cust))
   (place-ensure-wakeup!)
   (lock-custodians)
   (unless (or (custodian-shut-down? limit-cust)
@@ -557,6 +567,8 @@
   (check who exact-nonnegative-integer? #:or-false amount)
   (check-limit-action who action)
   (check who custodian? stop-cust)
+  (when (and amount (eq? action 'suspend))
+    (check-suspendable who stop-cust))
   (check-strict-ancestor who cust)
   (place-ensure-wakeup!)
   (lock-custodians)
@@ -663,6 +675,10 @@
   (define p-cref (custodian-parent-reference c))
   (and p-cref (custodian-reference->custodian p-cref)))
 
+;; In atomic mode: whether any custodian of this place is suspended
+(define (any-custodian-paused?)
+  (positive? (hash-count paused-custodians)))
+
 ;; In atomic mode or with the custodian lock held
 (define (custodian-paused-in-chain? c)
   (let loop ([c c])
@@ -724,6 +740,7 @@
 (define/who (custodian-suspend-all c)
   (check who custodian? c)
   (check-manages who c)
+  (check-suspendable who c)
   (atomically/no-barrier-exit
    (do-custodian-suspend-all c))
   ;; Set in "thread.rkt" to swap out the current thread if it is
@@ -739,7 +756,8 @@
 (define/who (custodian-suspended? c)
   (check who custodian? c)
   (lock-custodians)
-  (define paused? (custodian-paused-in-chain? c))
+  (define paused? (and (not (custodian-shut-down? c))
+                       (custodian-paused-in-chain? c)))
   (unlock-custodians)
   paused?)
 
@@ -863,7 +881,7 @@
                                     (unlock-custodians)
                                     last))))
 
-(define/who (custodian-limit-evt c [subordinates? #t])
+(define/who (custodian-limit-evt c [subordinates? #f])
   (check who custodian? c)
   (custodian-limit-event c (not subordinates?)))
 

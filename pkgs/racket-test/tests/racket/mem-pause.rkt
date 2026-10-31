@@ -354,7 +354,8 @@
 
 (module+ test
   (require rackunit
-           ffi/unsafe/atomic)
+           ffi/unsafe/atomic
+           compiler/find-exe)
 
   (define (wait-until pred [max-s MAX-S])
     (define deadline (+ (current-inexact-milliseconds) (* 1000 max-s)))
@@ -436,8 +437,9 @@
     (check-eq? (custodian-shutdown-reason c) 'explicit)
     (check-eq? (sync/timeout 0 evt) v2 "ready after shutdown"))
 
-  ;; A subordinate's trigger makes a custodian's event ready, unless the
-  ;; event covers only the custodian's own limits
+  ;; A subordinate's trigger makes a custodian's event ready when the
+  ;; event covers subordinates; by default, it covers only the
+  ;; custodian's own limits
   (let ()
     (gc!)
     (define parent (make-custodian))
@@ -445,12 +447,13 @@
     (custodian-limit-memory c (* 32 MB) c 'suspend)
     (define progress (box 0))
     (define t (start-allocator c 3000 progress (make-channel)))
-    (define v (sync/timeout MAX-S (custodian-limit-evt c #f)))
+    (define v (sync/timeout MAX-S (custodian-limit-evt c)))
     (check-true (vector? v))
-    (check-eq? (sync/timeout 0 (custodian-limit-evt parent)) v)
+    (check-eq? (sync/timeout 0 (custodian-limit-evt parent #t)) v)
+    (check-false (sync/timeout 0 (custodian-limit-evt parent)))
     (check-false (sync/timeout 0 (custodian-limit-evt parent #f)))
     (custodian-set-memory-limit! c (* 2048 MB) 'suspend)
-    (check-false (sync/timeout 0 (custodian-limit-evt parent)))
+    (check-false (sync/timeout 0 (custodian-limit-evt parent #t)))
     (check-false (sync/timeout 0 (custodian-limit-evt c)))
     (custodian-shutdown-all parent))
 
@@ -580,6 +583,38 @@
     (check-true (< (unbox n) 1000))
     (custodian-shutdown-all c)
     (unless (eq? pool 'own) (parallel-thread-pool-close pool)))
+
+  ;; A parallel thread created under a suspended custodian does not run
+  ;; until the custodian is resumed
+  (for ([pool (list (make-parallel-thread-pool 4) 'own)])
+    (define c (make-custodian))
+    (custodian-suspend-all c)
+    (define ran (make-vector 200 #f))
+    (define ts (in-custodian c (lambda (thunk)
+                                 (for/list ([i (in-range 200)])
+                                   (thread #:pool pool (lambda () (vector-set! ran i #t)))))
+                             void))
+    (sleep 0.2)
+    (check-equal? (for/sum ([v (in-vector ran)]) (if v 1 0)) 0
+                  (format "none ran while suspended (pool ~a)" pool))
+    (custodian-resume-all c)
+    (check-true (wait-until (lambda () (for/and ([v (in-vector ran)]) v)))
+                (format "all ran after the resume (pool ~a)" pool))
+    (custodian-shutdown-all c)
+    (unless (eq? pool 'own) (parallel-thread-pool-close pool)))
+
+  ;; A custodian without a superior cannot be suspended, since nothing
+  ;; could resume it; in a fresh process, whose initial custodian is the
+  ;; root
+  (for ([expr '((custodian-suspend-all (current-custodian))
+                (custodian-limit-memory (current-custodian) 1000000000 (current-custodian) 'suspend))])
+    (define-values (sp out in err)
+      (subprocess #f #f (current-error-port) (find-exe) "-l" "racket/base" "-e"
+                  (format "~s" `(exit (with-handlers ([exn:fail:contract? (lambda (e) 0)]) ,expr 1)))))
+    (close-output-port in)
+    (check-true (and (sync/timeout MAX-S sp) #t) (format "~s returns" expr))
+    (check-equal? (subprocess-status sp) 0 (format "~s is rejected" expr))
+    (close-input-port out))
 
   ;; A custodian just below its 'suspend limit does not make every
   ;; collection a major one while the program allocates only

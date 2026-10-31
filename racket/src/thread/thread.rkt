@@ -111,6 +111,7 @@
            thread-interrupt-callback
            set-thread-interrupt-callback!
            thread-update-custodian-pause!
+           thread-custodians-suspended?
            set-future->thread!
            current-break-enabled-cell
            parallel-break-disabled-cell
@@ -259,7 +260,9 @@
        (set-thread-custodian-references! t (list cref))
        (when schedule?
          (cond
-           [(and c (custodian-paused-in-chain? c))
+           [(and c
+                 (any-custodian-paused?) ; avoids walking the chain
+                 (custodian-paused-in-chain? c))
             ;; Created under a suspended custodian, so it starts out
             ;; suspended; `thread-reschedule!` adds it to the group
             (set-thread-custodian-paused! t #t)
@@ -733,7 +736,10 @@
      void]))
 
 ;; in atomic mode
-(define (restart-thread! t)
+;; Threads that `t` was told to resume along with it (see
+;; `thread-resume`) are resumed only when `transitive?`: a custodian's
+;; resume does not undo `thread-suspend` of other threads
+(define (restart-thread! t [transitive? #t])
   (define resumed-evt (thread-resumed-evt t))
   (when resumed-evt
     (set-suspend-resume-evt-thread! resumed-evt t)
@@ -742,31 +748,39 @@
   (set-thread-suspended?! t #f)
   (run-suspend/resume-callbacks t cdr)
   (thread-reschedule! t)
-  (do-resume-transitive-resumes t #f))
+  (when transitive?
+    (do-resume-transitive-resumes t #f)))
 
 ;; in atomic mode
-(define (maybe-restart-thread! t)
+(define (maybe-restart-thread! t [transitive? #t])
   (when (and (thread-suspended? t)
              (not (thread-user-suspended? t))
              (not (thread-custodian-paused? t))
              (pair? (thread-custodian-references t)))
-    (restart-thread! t)))
+    (restart-thread! t transitive?)))
 
-;; in atomic mode, possibly with the custodian lock held:
-;; a thread is paused when it has custodians and all of them are
-;; suspended, directly or through a superior
-(define (thread-update-custodian-pause! t)
-  (unless (is-thread-dead? t)
-    (define crs (thread-custodian-references t))
-    (define paused? (and (pair? crs)
-                         (for/and ([cr (in-list crs)])
-                           (define c (custodian-reference->custodian cr))
-                           (and c (custodian-paused-in-chain? c)))))
-    (unless (eq? paused? (thread-custodian-paused? t))
-      (set-thread-custodian-paused! t paused?)
-      (if paused?
-          (void (stop-thread! t))
-          (maybe-restart-thread! t)))))
+;; in atomic mode: a thread is paused when it has custodians and all
+;; of them are suspended, directly or through a superior
+(define (thread-custodians-suspended? t)
+  (define crs (thread-custodian-references t))
+  (and (pair? crs)
+       (for/and ([cr (in-list crs)])
+         (define c (custodian-reference->custodian cr))
+         (and c (custodian-paused-in-chain? c)))))
+
+;; in atomic mode; returns whether `t` is now paused for its custodians;
+;; `transitive?` is as for `restart-thread!`
+(define (thread-update-custodian-pause! t [transitive? #f])
+  (cond
+    [(is-thread-dead? t) #f]
+    [else
+     (define paused? (thread-custodians-suspended? t))
+     (unless (eq? paused? (thread-custodian-paused? t))
+       (set-thread-custodian-paused! t paused?)
+       (if paused?
+           (void (stop-thread! t))
+           (maybe-restart-thread! t transitive?)))
+     paused?]))
 
 ;; in atomic mode
 ;; Threads that are suspended because their custodians are suspended
@@ -818,7 +832,7 @@
      (when (pair? (thread-custodian-references t))
        (set-thread-user-suspended?! t #f)
        ;; an added custodian may not be suspended:
-       (thread-update-custodian-pause! t)
+       (thread-update-custodian-pause! t #t)
        (maybe-restart-thread! t))
      add-ok?]))
 

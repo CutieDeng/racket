@@ -516,6 +516,29 @@
     (custodian-resume-all c1)
     (test #t thread-running? t)
     (custodian-shutdown-all c1))
+  ;; resuming a custodian does not resume a thread that was suspended
+  ;; with `thread-suspend`, even one that is resumed along with a thread
+  ;; of that custodian
+  (let* ([c (make-custodian)]
+         [t (parameterize ([current-custodian c])
+              (thread (lambda () (sync never-evt))))]
+         [b (thread (lambda () (let loop () (sleep 0.001) (loop))))])
+    (thread-resume b t)
+    (thread-suspend b)
+    (custodian-suspend-all c)
+    (custodian-resume-all c)
+    (test #t thread-running? t)
+    (test #f thread-running? b)
+    (thread-resume b)
+    (test #t thread-running? b)
+    (kill-thread b)
+    (custodian-shutdown-all c))
+  ;; a shut-down custodian is not suspended
+  (let ([c (make-custodian)])
+    (custodian-suspend-all c)
+    (test #t custodian-suspended? c)
+    (custodian-shutdown-all c)
+    (test #f custodian-suspended? c))
   ;; a custodian whose limits were removed is not retained for them
   (let ([wb (let ([c (make-custodian)])
               (custodian-limit-memory c (* 1000 MB) c 'suspend)

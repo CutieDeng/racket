@@ -401,11 +401,20 @@
      ;; if the thread becomes unreachable, need an explicit termination
      ;; to exit the pool (which will maybe cause the pool to be shut down)
      (host:will-register parallel-thread-will-executor departure-box parallel-thread-unreachable)
+     ;; created under a suspended custodian: a worker that picks up the
+     ;; future does not run it, until the thread is resumed
+     (define paused-at-start? (atomically (thread-custodians-suspended? th)))
+     (when paused-at-start?
+       (set-parallel*-stop?! (future*-parallel me-f) #t))
      ;; this is the step (internally atomic) that commits the thread to running:
      (schedule-future! me-f #:check-pool-open? #t)
      ;; if the custodian is suspended, stop the future through the
      ;; suspend callback, as `thread-suspend` would
-     (atomically (thread-update-custodian-pause! th))
+     (atomically
+      (define paused? (thread-update-custodian-pause! th))
+      (when (and paused-at-start? (not paused?))
+        ;; resumed meanwhile, without a suspend callback to undo
+        (future-external-resume me-f)))
      th]))
 
 ;; called in scheduler thread

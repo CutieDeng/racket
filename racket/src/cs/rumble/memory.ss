@@ -58,8 +58,9 @@
 ;; limits after each accounting collection ('replace), when a custodian
 ;; with one comes to be accounted for ('lower), and to #f when no
 ;; custodian is. PLT_ACCOUNTING_TRIGGER=off disables this, for
-;; comparisons.
-(define accounting-trigger #f)
+;; comparisons. The value is in a box, so that places that arm limits at
+;; the same time each lower it with a compare-and-set.
+(define accounting-trigger (box #f))
 (define accounting-trigger-enabled?
   (not (equal? (getenv "PLT_ACCOUNTING_TRIGGER") "off")))
 (define growth-since-accounting 0)
@@ -67,14 +68,23 @@
 (define accounting-collection-requested? #f)
 (define (set-accounting-trigger! n mode)
   (when accounting-trigger-enabled?
-    (with-interrupts-disabled
-     (set! accounting-trigger
-           (cond
-            [(eq? mode 'lower) (if (and n accounting-trigger) (min n accounting-trigger) (or n accounting-trigger))]
-            [else n])))))
+    (cond
+     [(eq? mode 'lower)
+      (when n
+        (let loop ()
+          (let ([old (unbox accounting-trigger)])
+            (unless (and old (<= old n))
+              (unless (#%box-cas! accounting-trigger old n)
+                (loop))))))]
+     [else (set-box! accounting-trigger n)])))
+;; The thread layer's budget allows for a collection trip of 8 MB before
+;; growth is seen; with several places allocating, the trip is larger
+;; (see `collect-trip-for-allocating-places!`), and so is the lag
+(define (accounting-trigger-lag-allowance)
+  (max 0 (- (collect-trip-bytes) (* 8 1024 1024))))
 (define (accounting-trigger-reached?)
-  (let ([n accounting-trigger])
-    (and n (>= growth-since-accounting n))))
+  (let ([n (unbox accounting-trigger)])
+    (and n (>= (+ growth-since-accounting (accounting-trigger-lag-allowance)) n))))
 
 (define allocating-places 1)
 (define (collect-trip-for-allocating-places! delta)
@@ -348,13 +358,15 @@
       ;; Watch out for radiply growing memory use that isn't captured
       ;; fast enough by regularly scheduled event checking because it's
       ;; allocated in large chunks
-      (when (or (>= (bytes-allocated 0) trigger-major-gc-allocated)
-                ;; check the trigger first: `(bytes-allocated)` is not free
-                (let ([n accounting-trigger])
-                  (and n
-                       (>= (+ growth-since-accounting
-                              (max 0 (- (bytes-allocated) allocated-after-last)))
-                           n))))
+      (when (let ([allocated-0 (bytes-allocated 0)])
+              (or (>= allocated-0 trigger-major-gc-allocated)
+                  ;; generation 0 holds what was allocated since the last
+                  ;; collection, which is the growth not seen yet
+                  (let ([n (unbox accounting-trigger)])
+                    (and n
+                         (>= (+ growth-since-accounting allocated-0
+                                (accounting-trigger-lag-allowance))
+                             n)))))
         (when (eqv? (place-thread-category) PLACE-MAIN-THREAD)
           (set-timer 1))))))
 
