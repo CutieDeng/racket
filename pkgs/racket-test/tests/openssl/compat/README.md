@@ -22,6 +22,7 @@
 | S2 | 握手前明文 application_data 无界缓冲 | 已修复 | 3177a562d8 | `repro/handshake-unbounded-buffer.rkt` 输出 REJECTED |
 | S3 | 畸形握手消息抛 `exn:fail:contract` | 未处理 | — | — |
 | S4 | 客户端不按策略检查服务端所选 1.3 套件 | 未处理(信息) | — | — |
+| T1 | `TRUSTED CERTIFICATE` 的 reject/trust 设置被丢弃,按无限制根加载 | 已修复 | fix/os-trust-distrust | `test-trust-settings.rkt`(42) |
 
 另有两项修复不在原清单:握手失败异常文本改为上游形式 `<who>: connect failed (...)` /
 `accept failed (...)`(`peer-verif2.rkt` 依赖),`ssl-peer-subject-name` / `ssl-peer-issuer-name`
@@ -112,6 +113,18 @@ HMAC 内层哈希压缩块数 = 1 + ⌈(13 + frag-len + 1 + L)/B⌉(B = 64/128,L
 3. `ssl-try-verify!` 文档已改为与实现一致(出示但验证失败的证书被拒绝)。
 4. 关闭写方向时若对端已先关闭,不发送 close_notify(与上游实测一致,`basic.rkt` 依赖)。
 5. S3/S4 未处理。
+
+### 1.4 信任设置与 OS distrust(2026-10-31,上游 racket/racket#5643)
+
+分支 `fix/os-trust-distrust`。
+
+- **T1(已验证)**:`pem->der-list` 的标签匹配未锚定,`TRUSTED CERTIFICATE` 被当作普通证书,aux 中的
+  reject/trust 用途丢失。修复:标签精确匹配(`CERTIFICATE`/`X509 CERTIFICATE`/`TRUSTED CERTIFICATE`),
+  `pem->trust-entries` 保留用途,`verify-chain` 按 libssl `obj_trust` 判定(reject 含用途或 anyEKU → 拒;
+  有 trust 列表但不含用途或 anyEKU → 拒;reject 优先)。被拒证书按 subject+公钥匹配,出现在路径任意位置
+  (含对端自带的副本)即拒,对应 libssl 的 `X509_V_FLAG_TRUSTED_FIRST` 效果。aux 解析失败的条目丢弃。
+  新增 `ssl-load-distrusted-certificates!`。对拍:`generate-trust-certs.sh --oracle`(`openssl verify`,
+  OpenSSL 3.6)27 例 0 不一致;变异测试(禁用 reject 判定)13 项失败。
 
 ## 2. 不属于 rktcrypto 的失败
 

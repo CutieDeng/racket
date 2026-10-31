@@ -133,7 +133,27 @@
 (define (ssl-load-verify-root-certificates! c/l path)
   (define c (->context c/l))
   (cx-set! c 'trust-anchors
-           (append (cx-ref c 'trust-anchors) (pem->der-list (read-file-bytes path)))))
+           (append (cx-ref c 'trust-anchors) (pem->trust-entries (read-file-bytes path)))))
+
+;; Certificates that must not appear in any verified path, whatever else
+;; is trusted: each is recorded as rejected for every purpose (a trust
+;; entry whose reject list is anyExtendedKeyUsage) and is matched by
+;; subject and public key, so a copy that a peer presents is rejected too.
+;; A file without certificates, or with one that does not parse, is an
+;; error rather than an empty distrust list.
+(define (ssl-load-distrusted-certificates! c/l path)
+  (define c (->context c/l))
+  (define ders (pem->der-list (read-file-bytes path)))
+  (when (null? ders)
+    (error 'ssl-load-distrusted-certificates! "no certificates in file: ~e" path))
+  (for ([d (in-list ders)])
+    (with-handlers ([exn:fail? (lambda (e)
+                                 (error 'ssl-load-distrusted-certificates!
+                                        "unparsable certificate in file: ~e" path))])
+      (parse-certificate d)))
+  (cx-set! c 'trust-anchors
+           (append (cx-ref c 'trust-anchors)
+                   (for/list ([d (in-list ders)]) (trust-entry d #f (list "2.5.29.37.0"))))))
 
 (define (ssl-load-verify-source! c src #:try? [try? #f])
   (with-handlers ([exn:fail? (lambda (e) (unless try? (raise e)))])
@@ -164,7 +184,7 @@
     (for*/list ([f (in-list (directory-list dir #:build? #t))]
                 #:when (file-exists? f)
                 [d (in-list (with-handlers ([exn:fail? (lambda (_) '())])
-                              (pem->der-list (read-file-bytes f))))])
+                              (pem->trust-entries (read-file-bytes f))))])
       d))
   (cx-set! c 'trust-anchors (append (cx-ref c 'trust-anchors) ders)))
 
@@ -194,7 +214,7 @@
   (define pem (port->bytes out))
   (close-input-port out) (close-input-port err)
   (subprocess-wait sp)
-  (cx-set! c 'trust-anchors (append (cx-ref c 'trust-anchors) (pem->der-list pem))))
+  (cx-set! c 'trust-anchors (append (cx-ref c 'trust-anchors) (pem->trust-entries pem))))
 
 ;; Windows: the system store already hands out DER, so no PEM step.
 (define (load-win32-anchors c storename)
@@ -673,6 +693,7 @@
   [ssl-load-private-key! (->* ((or/c ssl-context? ssl-listener?) (or/c path-string? (list/c 'data bytes?))) (any/c any/c #:password (or/c string? bytes? #f)) void?)]
   [ssl-load-pkcs12! (->* ((or/c ssl-context? ssl-listener?) (or/c path-string? (list/c 'data bytes?))) (#:password (or/c string? bytes? #f)) void?)]
   [ssl-load-verify-root-certificates! (c-> (or/c ssl-context? ssl-listener? ssl-port?) path-string? void?)]
+  [ssl-load-distrusted-certificates! (c-> (or/c ssl-context? ssl-listener? ssl-port?) path-string? void?)]
   [ssl-load-verify-source! (->* (ssl-context? verify-source/c) (#:try? any/c) void?)]
   [ssl-load-suggested-certificate-authorities! (c-> (or/c ssl-context? ssl-listener?) path-string? void?)]
   [ssl-set-ciphers! (c-> ssl-context? string? void?)]

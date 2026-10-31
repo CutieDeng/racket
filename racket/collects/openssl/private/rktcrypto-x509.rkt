@@ -285,10 +285,12 @@
   (values (subbytes (certificate-der c) (certificate-tbs-start c) (certificate-tbs-end c))
           (certificate-sig-alg c) (certificate-sig-digest c) (certificate-signature c)))
 
-;; Splits a PEM file (bytes) into a list of DER byte strings, one per
-;; CERTIFICATE block (ignoring any private-key or other blocks). Uses the
-;; C base64 decoder.
-(define (pem->der-list pem [want #rx#"CERTIFICATE"])
+;; The certificate blocks of a PEM file (bytes), in order, as (cons
+;; trusted? der). The labels are libssl's: CERTIFICATE, X509 CERTIFICATE
+;; and TRUSTED CERTIFICATE; a TRUSTED CERTIFICATE is a certificate
+;; followed by OpenSSL's auxiliary trust data. Other blocks (keys,
+;; requests, CRLs) are skipped. Uses the C base64 decoder.
+(define (pem-certificate-blocks pem)
   (define s (if (bytes? pem) pem (string->bytes/utf-8 pem)))
   (let loop ([pos 0] [acc '()])
     (define b (regexp-match-positions #rx#"-----BEGIN ([A-Z0-9 ]*)-----" s pos))
@@ -301,10 +303,69 @@
        (cond
          [(not e) (reverse acc)]
          [else
-          (define keep? (and (regexp-match? want label)
-                             (not (regexp-match? #rx#"PRIVATE" label))))
+          (define keep? (regexp-match? #rx#"^(X509 |TRUSTED )?CERTIFICATE$" label))
           (define der (and keep? (base64-decode (subbytes s body-start (caar e)))))
-          (loop (cdar e) (if der (cons der acc) acc))])])))
+          (loop (cdar e) (if der
+                             (cons (cons (equal? label #"TRUSTED CERTIFICATE") der) acc)
+                             acc))])])))
+
+;; Splits a PEM file (bytes) into a list of DER certificates, one per
+;; certificate block. The auxiliary trust data of a TRUSTED CERTIFICATE
+;; is dropped; pem->trust-entries keeps it.
+(define (pem->der-list pem)
+  (for/list ([b (in-list (pem-certificate-blocks pem))])
+    (define bs (cdr b))
+    (if (car b)
+        (with-handlers ([exn:fail? (lambda (_) bs)])      ; unparsable: left for the caller to reject
+          (define-values (_ end) (der-read-at bs 0 (bytes-length bs)))
+          (subbytes bs 0 end))
+        bs)))
+
+;; A certificate with OpenSSL auxiliary trust data (X509_CERT_AUX), as
+;; `openssl x509 -addtrust/-addreject -trustout` writes it. trust and
+;; reject are lists of purpose OIDs (dotted strings), or #f when absent.
+;; rktcrypto-verify.rkt applies them as libssl's trust check does.
+(struct trust-entry (der trust reject) #:transparent)
+
+;; Like pem->der-list, but a TRUSTED CERTIFICATE whose auxiliary data
+;; names trusted or rejected purposes yields a trust-entry. One whose
+;; auxiliary data does not parse is dropped: a damaged restriction must
+;; not turn into unrestricted trust.
+(define (pem->trust-entries pem)
+  (for*/list ([b (in-list (pem-certificate-blocks pem))]
+              [v (in-value (if (car b) (parse-trusted-certificate (cdr b)) (cdr b)))]
+              #:when v)
+    v))
+
+;; certificate || X509_CERT_AUX, where
+;;   X509_CERT_AUX ::= SEQUENCE {
+;;     trust  SEQUENCE OF OBJECT IDENTIFIER OPTIONAL,
+;;     reject [0] IMPLICIT SEQUENCE OF OBJECT IDENTIFIER OPTIONAL,
+;;     alias  UTF8String OPTIONAL,
+;;     keyid  OCTET STRING OPTIONAL,
+;;     other  [1] IMPLICIT SEQUENCE OF AlgorithmIdentifier OPTIONAL }
+;; -> DER bytes (no purposes listed), a trust-entry, or #f (malformed)
+(define (parse-trusted-certificate bs)
+  (with-handlers ([exn:fail? (lambda (_) #f)])
+    (define len (bytes-length bs))
+    (define-values (_ cert-end) (der-read-at bs 0 len))
+    (cond
+      [(= cert-end len) bs]
+      [else
+       (define-values (aux aux-end) (der-read-at bs cert-end len))
+       (unless (and (= (der-tag aux) #x30) (= aux-end len))
+         (error 'parse-trusted-certificate "bad auxiliary data"))
+       (define (purposes d)
+         (for/list ([o (in-list (der-children d))])
+           (unless (= (der-tag o) #x06) (error 'parse-trusted-certificate "bad purpose"))
+           (bytes->oid-string o)))
+       (define kids (der-children aux))
+       (define trust (for/first ([k (in-list kids)] #:when (= (der-tag k) #x30)) (purposes k)))
+       (define reject (for/first ([k (in-list kids)] #:when (= (der-tag k) #xa0)) (purposes k)))
+       (define der (subbytes bs 0 cert-end))
+       (if (or trust reject) (trust-entry der trust reject) der)])))
+
+(provide (struct-out trust-entry) pem->trust-entries)
 
 (provide name->string)
 

@@ -340,29 +340,61 @@
       (when (for/or ([x (in-list excluded)]) (name-matches? type value x))
         (verify-error "~a: ~a ~a is an excluded name" what type value)))))
 
+;; Trust settings carried by a trust-entry (a TRUSTED CERTIFICATE), applied
+;; as libssl's trust check does (x509_trust.c, obj_trust): the certificate
+;; is rejected for a purpose that its reject list names, directly or as
+;; anyExtendedKeyUsage, and also when it has a trust list that names
+;; neither; reject wins over trust. Without a purpose only
+;; anyExtendedKeyUsage counts.
+(define (trust-entry-rejected? e purpose)
+  (define want (case purpose [(server) oid-server-auth] [(client) oid-client-auth] [else #f]))
+  (define (names-purpose? oids)
+    (and (or (member oid-any-eku oids) (and want (member want oids))) #t))
+  (or (and (trust-entry-reject e) (names-purpose? (trust-entry-reject e)))
+      (and (trust-entry-trust e) (not (names-purpose? (trust-entry-trust e))))))
+
+;; A rejected certificate is matched by subject and public key, so it is
+;; rejected wherever it appears in a path, including a copy of it that the
+;; peer presents (libssl gets the same effect by preferring the store's
+;; copy, X509_V_FLAG_TRUSTED_FIRST).
+(define (cert-identity c) (cons (certificate-subject c) (certificate-pub c)))
+
 ;; Builds and validates a certification path from the leaf to a trust anchor.
 ;; peer-ders: DER byte strings the peer presented (leaf first; the rest in any
 ;; order, possibly with certificates that are not used). anchors: DER byte
-;; strings (trusted roots). purpose: 'server, 'client or #f (no EKU/keyUsage
-;; purpose checks). The path is built by issuer lookup: at each step a trust
-;; anchor is preferred to a presented certificate, so a chain that includes
-;; its root or a cross-signed version of one is still validated against the
-;; configured anchor.
+;; strings (trusted roots) and trust-entries (certificates with trust
+;; settings: an anchor for the purposes they allow, distrusted for the
+;; others). purpose: 'server, 'client or #f (no EKU/keyUsage purpose
+;; checks). The path is built by issuer lookup: at each step a trust anchor
+;; is preferred to a presented certificate, so a chain that includes its
+;; root or a cross-signed version of one is still validated against the
+;; configured anchor. A distrusted certificate is never part of a path.
 (define (verify-chain peer-ders anchors #:purpose [purpose #f])
   (when (null? peer-ders) (verify-error "empty certificate chain"))
-  (define leaf (with-handlers ([exn:fail? (lambda (_) (verify-error "unparsable peer certificate"))])
-                 (parse-certificate (car peer-ders))))
-  (define extras (for/list ([d (in-list (cdr peer-ders))])
-                   (with-handlers ([exn:fail? (lambda (_) #f)]) (parse-certificate d))))
-  ;; an anchor that does not parse is skipped, not fatal for every chain
-  (define anchor-certs (filter values (for/list ([d (in-list anchors)])
-                                        (with-handlers ([exn:fail? (lambda (_) #f)]) (parse-certificate d)))))
-  (define leaf-is-anchor? (and (member (car peer-ders) anchors) #t))
+  (define (parse-or-false d) (with-handlers ([exn:fail? (lambda (_) #f)]) (parse-certificate d)))
+  (define leaf (or (parse-or-false (car peer-ders)) (verify-error "unparsable peer certificate")))
+  (define extras (filter values (map parse-or-false (cdr peer-ders))))
+  (define-values (anchor-ders rejected-ders)
+    (for/fold ([ok '()] [bad '()] #:result (values (reverse ok) bad))
+              ([a (in-list anchors)])
+      (cond
+        [(bytes? a) (values (cons a ok) bad)]
+        [(trust-entry-rejected? a purpose) (values ok (cons (trust-entry-der a) bad))]
+        [else (values (cons (trust-entry-der a) ok) bad)])))
   (define (dn c) (name->string (certificate-subject c)))
   (define (issuers-of c pool)
     (filter (lambda (i) (string=? (dn i) (name->string (certificate-issuer c)))) pool))
   (define (signed-by? c i)
     (with-handlers ([exn:fail? (lambda (_) #f)]) (verify-cert-signature c (certificate-pub i))))
+  (define rejected-certs (filter values (map parse-or-false rejected-ders)))
+  (define distrusted (map cert-identity rejected-certs))
+  (define (distrusted? c) (and (member (cert-identity c) distrusted) #t))
+  (define (rejected-error c) (verify-error "certificate rejected by trust settings: ~a" (dn c)))
+  ;; an anchor that does not parse is skipped, not fatal for every chain;
+  ;; a distrusted certificate is not an anchor even if also loaded as one
+  (define anchor-certs (filter (lambda (c) (and c (not (distrusted? c)))) (map parse-or-false anchor-ders)))
+  (when (distrusted? leaf) (rejected-error leaf))
+  (define leaf-is-anchor? (and (member (car peer-ders) anchor-ders) #t))
   ;; the path, leaf first, ending with the anchor (just the leaf when the
   ;; leaf itself is a trust anchor: a pinned self-signed certificate)
   (define path
@@ -373,12 +405,19 @@
       (cond
         [anchor (reverse (cons anchor acc))]
         [else
-         (define next (for/first ([i (in-list (issuers-of c (filter values extras)))]
-                                  #:when (and (not (memq i acc)) (signed-by? c i))) i))
+         (define candidates (for/list ([i (in-list (issuers-of c extras))]
+                                       #:when (and (not (memq i acc)) (signed-by? c i)))
+                              i))
+         (define next (for/first ([i (in-list candidates)] #:unless (distrusted? i)) i))
          (unless next
-           (if (null? (issuers-of c anchor-certs))
-               (verify-error "no trusted anchor for issuer ~a" (name->string (certificate-issuer c)))
-               (verify-error "top certificate not signed by trusted anchor")))
+           (define rejected-issuer
+             (or (and (pair? candidates) (car candidates))
+                 (for/first ([r (in-list (issuers-of c rejected-certs))] #:when (signed-by? c r)) r)))
+           (cond
+             [rejected-issuer (rejected-error rejected-issuer)]
+             [(null? (issuers-of c anchor-certs))
+              (verify-error "no trusted anchor for issuer ~a" (name->string (certificate-issuer c)))]
+             [else (verify-error "top certificate not signed by trusted anchor")]))
          (loop next (cons next acc) (add1 depth))]))))
   ;; per-certificate checks. A self-issued intermediate (subject = issuer,
   ;; a CA's key rollover) does not count toward path length constraints and

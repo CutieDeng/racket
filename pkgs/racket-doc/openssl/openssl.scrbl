@@ -519,7 +519,19 @@ The following kinds of verification sources are supported:
 @itemlist[
 
 @item{If @racket[src] is a path or string, it is treated as a PEM file
-containing root certificates. The file is loaded immediately.}
+containing root certificates. The file is loaded immediately.
+
+A @tt{TRUSTED CERTIFICATE} block (as written by @tt{openssl x509
+-addtrust}/@tt{-addreject} with @tt{-trustout}) carries trust settings,
+which are applied as libssl applies them: the certificate is rejected
+for a purpose (server or client authentication) that its reject list
+names, directly or as @tt{anyExtendedKeyUsage}, and for a purpose that
+its trust list (when it has one) does not name; otherwise it is a root
+certificate like any other. A rejected certificate is not used as a
+root, and a certificate path that contains it fails verification, also
+when the peer presents its own copy of it (certificates are matched by
+subject and public key). A block whose trust settings do not parse is
+ignored.}
 
 @item{If @racket[src] is @racket[(list 'directory _dir)], then
 @racket[_dir] should contain PEM files with hashed symbolic links (see
@@ -603,6 +615,29 @@ nonexistent paths.
 Deprecated; like @racket[ssl-load-verify-source!], but only supports
 loading certificate files in PEM format.
 }
+
+@defproc[(ssl-load-distrusted-certificates!
+            [context-or-listener (or/c ssl-client-context? ssl-server-context?
+                                       ssl-listener?)]
+            [pathname path-string?])
+         void?]{
+
+Loads the certificates in the PEM file @racket[pathname] as distrusted
+for @racket[context-or-listener]: verification of a peer's certificate
+fails when a distrusted certificate is part of its certificate path,
+whatever else is trusted, including when the same certificate is also
+loaded as a root and when the peer presents its own copy of it.
+Certificates are matched by subject and public key, so a distrusted
+intermediate or root certificate is rejected in every chain through
+it.
+
+The effect is the same as loading the certificates with
+@racket[ssl-load-verify-source!] as @tt{TRUSTED CERTIFICATE} blocks that
+reject @tt{anyExtendedKeyUsage}. A file that contains no certificates,
+or a certificate that does not parse, raises an exception instead of
+leaving the distrust list empty.
+
+@history[#:added "9.3.15"]}
 
 @defproc[(ssl-set-ciphers! [context (or/c ssl-client-context? ssl-server-context?)]
                            [cipher-spec string?])
