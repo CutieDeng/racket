@@ -1145,11 +1145,9 @@
         void
         (lambda () (semaphore-wait (pause-request-sema req)))
         (lambda () (update-pauses! (lambda (l) (remq req l)))))
+       ;; a new limit in bytes or milliseconds, as checked by `resume-paused`
        (define answer (pause-request-answer req))
-       (and (pair? answer)
-            (case kind
-              [(memory) (mb->bytes (cadr answer))]
-              [else (inexact->exact (round (* 1000 (caddr answer))))]))]))
+       (and (pair? answer) (cadr answer))]))
   (define breaks-originally-enabled? (break-enabled))
   (define submod-names (sandbox-run-submodules))
   (define (limit-thunk thunk)
@@ -1321,26 +1319,32 @@
     (define state (pause-request-info req))
     (define mb (car args))
     (define sec (cadr args))
-    (case (vector-ref state 0)
-      [(memory)
-       (unless (and (real? mb) (positive? mb))
-         (raise-arguments-error 'evaluator-resume!
-                                "a positive #:memory-limit (in MB) is required to resume from the memory limit"
-                                "memory limit" mb))
-       (unless ((mb->bytes mb) . > . (vector-ref state 2))
-         (raise-arguments-error 'evaluator-resume!
-                                "the new memory limit must be larger than the one reached"
-                                "memory limit" mb))]
-      [else
-       (unless (and (real? sec) (positive? sec))
-         (raise-arguments-error 'evaluator-resume!
-                                "a positive #:time-limit (in seconds) is required to resume from the time limit"
-                                "time limit" sec))
-       (unless ((* 1000 sec) . > . (vector-ref state 2))
-         (raise-arguments-error 'evaluator-resume!
-                                "the new time limit must be larger than the one reached"
-                                "time limit" sec))])
-    (answer-pause! req (list 'resume mb sec)))
+    ;; checked as converted, the same way for the limit that is installed
+    (define new-limit
+      (case (vector-ref state 0)
+        [(memory)
+         (unless (and (rational? mb) (positive? mb))
+           (raise-arguments-error 'evaluator-resume!
+                                  "a positive, finite #:memory-limit (in MB) is required to resume from the memory limit"
+                                  "memory limit" mb))
+         (define new (mb->bytes mb))
+         (unless (new . > . (vector-ref state 2))
+           (raise-arguments-error 'evaluator-resume!
+                                  "the new memory limit must be larger than the one reached"
+                                  "memory limit" mb))
+         new]
+        [else
+         (unless (and (rational? sec) (positive? sec))
+           (raise-arguments-error 'evaluator-resume!
+                                  "a positive, finite #:time-limit (in seconds) is required to resume from the time limit"
+                                  "time limit" sec))
+         (define new (inexact->exact (round (* 1000 sec))))
+         (unless (new . > . (vector-ref state 2))
+           (raise-arguments-error 'evaluator-resume!
+                                  "the new time limit, in whole milliseconds, must be larger than the one reached"
+                                  "time limit" sec))
+         new]))
+    (answer-pause! req (list 'resume new-limit)))
   (define (evaluator expr)
     (if (evaluator-message? expr)
       (let ([msg (evaluator-message-msg expr)])

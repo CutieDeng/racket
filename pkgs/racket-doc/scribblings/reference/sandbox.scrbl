@@ -680,7 +680,10 @@ the memory blocks are allocated within the interaction limit, but
 since they're chained to the defined variable, they're also reachable
 from the sandbox --- so they will count against the sandbox memory
 limit but not against the interaction limit (more precisely, no more
-than one block counts against the interaction limit).}
+than one block counts against the interaction limit).
+
+@history[#:changed "1.3" @elem{Added @racket[sandbox-memory-limit-handler]
+                              to suspend instead of terminating at this limit.}]}
 
 
 @defparam[sandbox-eval-limits limits
@@ -756,7 +759,9 @@ then, assuming sufficiently small limits,
 Instead of stopping an evaluation or terminating the sandbox, a limit
 can suspend it and let a handler decide; see
 @racket[sandbox-memory-limit-handler] and
-@racket[sandbox-time-limit-handler].}
+@racket[sandbox-time-limit-handler].
+
+@history[#:changed "1.3" @elem{Added the handlers that can suspend at a limit.}]}
 
 
 @deftogether[(
@@ -973,16 +978,21 @@ answered or the evaluator is killed.
 
 
 @defproc[(evaluator-resume! [evaluator (any/c . -> . any)]
-                            [#:memory-limit mb (or/c #f (>/c 0)) #f]
-                            [#:time-limit secs (or/c #f (>/c 0)) #f])
+                            [#:memory-limit mb (or/c #f (and/c rational? (>/c 0))) #f]
+                            [#:time-limit secs (or/c #f (and/c rational? (>/c 0))) #f])
          void?]{
 
 Continues an evaluation that @racket[evaluator-paused] reports as
 suspended, under a new limit: @racket[mb] megabytes when it was
 suspended at a memory limit, or @racket[secs] seconds when it was
-suspended at a time limit; the new limit must be larger than the one
-that was reached. If @racket[evaluator] is not paused, or the needed
-limit is missing, the @exnraise[exn:fail].
+suspended at a time limit. The new limit, rounded to whole bytes or
+milliseconds as it is installed, must be larger than the one that was
+reached. If @racket[evaluator] is not paused, or the needed limit is
+missing or not larger, the @exnraise[exn:fail].
+
+While an evaluation is paused, a break (as by @racket[break-evaluator])
+is delivered only when it continues; to stop a paused evaluation, use
+@racket[evaluator-terminate!] or @racket[kill-evaluator].
 
 @history[#:added "1.3"]}
 
@@ -1210,7 +1220,12 @@ Sandboxed evaluators use @racket[call-with-limits], according to the
 @racket[sandbox-eval-limits] setting and uses of
 @racket[set-eval-limits]: each expression evaluation is protected from
 timeouts and memory problems. Use @racket[call-with-limits] directly
-only to limit a whole testing session, instead of each expression.}
+only to limit a whole testing session, instead of each expression.
+
+@history[#:changed "1.3" @elem{Uses @racket[sandbox-memory-limit-handler] and
+                              @racket[sandbox-time-limit-handler], and the
+                              raised @racket[exn:fail:resource] reports the
+                              use and the limit.}]}
 
 @defform[(with-limits sec-expr mb-expr body ...)]{
 

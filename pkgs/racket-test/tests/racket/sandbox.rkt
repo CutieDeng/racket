@@ -172,6 +172,11 @@
     (define tch (start tev '(begin (sleep 0.6) 'done)))
     (define tstate (wait-paused tev))
     (check-equal? tstate (vector 'time 300 300))
+    ;; a new limit is checked as it is installed: finite, in whole
+    ;; milliseconds, and larger than the one reached
+    (check-exn exn:fail? (lambda () (evaluator-resume! tev #:time-limit +inf.0)))
+    (check-exn exn:fail? (lambda () (evaluator-resume! tev #:time-limit 0.3002)))
+    (check-equal? (evaluator-paused tev) tstate "still paused after rejected resumes")
     (evaluator-resume! tev #:time-limit 2)
     (check-equal? (sync/timeout 30 tch) 'done)
     (kill-evaluator tev)
