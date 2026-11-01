@@ -816,6 +816,11 @@ static ptr copy_stack(thread_gc *tgc, ptr old, iptr *length, iptr clength) {
 
 #ifndef NO_NEWSPACE_MARKS
   if (si->use_marks) {
+    /* An empty stack has no bytes to mark (marking 0 bytes at the start
+       of a segment would compute the previous segment as its end);
+       drop it as a copy does, below */
+    if (n == 0) return (ptr)0;
+
     if (!marked(si, old)) {
       mark_untyped_data_object(tgc, old, n, si);
     
