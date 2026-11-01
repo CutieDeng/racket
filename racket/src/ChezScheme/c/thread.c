@@ -76,8 +76,16 @@ ptr S_create_thread_object(const char *who, ptr p_tc) {
     if (free_thread_gcs) {
       tgc = free_thread_gcs;
       free_thread_gcs = tgc->next;
-    } else
+    } else {
+      IGEN g; ISPC s;
       tgc = malloc(sizeof(thread_gc));
+      for (g = 0; g <= static_generation; g++)
+        for (s = 0; s <= max_real_space; s++)
+          tgc->gc_parked[g][s] = NULL; /* a recycled `thread_gc` keeps its tables */
+      tgc->parked_areas = NULL;
+      tgc->parked_area_ids = NULL;
+      tgc->parked_areas_cap = 0;
+    }
 
     if (tc == (ptr)0)
       S_error(who, "unable to malloc thread data structure");
@@ -109,6 +117,8 @@ ptr S_create_thread_object(const char *who, ptr p_tc) {
     tgc->preserve_ownership = 0;
     tgc->alloc_region = 0;
     tgc->find_region = 0;
+    tgc->parked_areas_n = 0;
+    tgc->orig_g = 0xff;
     tgc->fasl_gen = 0;
     tgc->fasl_gen_mask = (uptr)-1;
     tgc->fasl_log = NULL;
@@ -279,6 +289,9 @@ static IBOOL destroy_thread(ptr tc) {
           for (s = 0; s <= max_real_space; s++)
             if (tgc->next_loc[g][s])
               S_close_off_thread_local_segment(tc, s, g);
+        S_drop_parked_areas(tgc);
+        for (g = 0; g <= static_generation; g++)
+          S_close_parked_cursors(tgc, g);
       }
       S_thread_end_code_write(tc, static_generation, 0, NULL, 0);
 

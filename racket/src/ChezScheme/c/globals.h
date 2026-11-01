@@ -118,6 +118,7 @@ EXTERN struct S_G_struct {
     uptr *region_segments;
     U32 region_capacity;
     U32 region_next;
+    IBOOL region_collecting; /* while a collection runs (see `S_switch_cursor_region`) */
 
   /* alloc.c */
     ptr *protected[max_protected];

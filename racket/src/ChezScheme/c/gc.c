@@ -977,6 +977,11 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
       thread_gc *t_tgc = THREAD_GC(t_tc);
       S_scan_dirty(TO_VOIDP(EAP(t_tc)), TO_VOIDP(REAL_EAP(t_tc)));
       EAP(t_tc) = REAL_EAP(t_tc) = AP(t_tc) = (ptr)0;
+      /* parked areas (see `S_switch_cursor_region`) are closed off,
+         like the current ones below; allocation areas are in generation 0 */
+      S_drop_parked_areas(t_tgc);
+      for (g = 0; g <= MAX_CG; g++)
+        S_close_parked_cursors(t_tgc, g);
 
       /* clear thread-local allocation: */
       for (g = 0; g <= MAX_CG; g++) {
@@ -1003,6 +1008,8 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
               *(ptr*)TO_VOIDP(old) = forward_marker;
           }
         }
+        S_close_parked_cursors(t_tgc, MAX_TG);
+        S_prepare_parked_cursors(t_tgc, MAX_TG, MAX_TG);
       } else {
         /* set up context for sweeping --- effectively remembering the current
            allocation state so anything new is recognized as needing sweeping */
@@ -1020,6 +1027,7 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
           for (g = MIN_TG; g <= MAX_TG; g++)
             t_tgc->sweep_next[g][s] = NULL;
         }
+        S_prepare_parked_cursors(t_tgc, MAX_CG, MAX_TG);
       }
     }
 
@@ -1939,6 +1947,26 @@ static void push_remote_sweep(thread_gc *tgc, ptr p, thread_gc *remote_tgc) {
 #define sweep_space(s, from_g, body) do {                               \
     sweep_space_segments(s, from_g, body);                              \
     sweep_space_bump_range(s, from_g, body);                            \
+    sweep_space_parked(s, from_g, body);                                \
+  } while (0)
+
+/* Sweeps the unswept parts of parked bump areas (see
+   `S_switch_cursor_region`); sweeping can park more */
+#define sweep_space_parked(s, from_g, body) do {                        \
+    parked_cursors *pcs = tgc->gc_parked[from_g][s];                    \
+    if (pcs != NULL) {                                                  \
+      while (pcs->nranges > 0) {                                        \
+        pcs->nranges -= 1;                                              \
+        sl = TO_VOIDP(pcs->ranges[2 * pcs->nranges]);                   \
+        nl = TO_VOIDP(pcs->ranges[2 * pcs->nranges + 1]);               \
+        pp = sl;                                                        \
+        while (pp != nl) {                                              \
+          p = *pp;                                                      \
+          do body while (0);                                            \
+        }                                                               \
+        COUNT_SWEPT_BYTES(sl, nl);                                      \
+      }                                                                 \
+    }                                                                   \
   } while (0)
 
 #define sweep_space_segments(s, from_g, body) do {                      \
@@ -1993,6 +2021,24 @@ static void resweep_weak_pairs(thread_gc *tgc, seginfo *oldweakspacesegments) {
           p = *pp;
           forward_or_bwp(tgc, from_g, pp, p);
           pp += 2;
+        }
+        { /* and parked areas (see `S_switch_cursor_region`) */
+          parked_cursors *pcs = s_tgc->gc_parked[from_g][space_weakpair];
+          U32 i;
+          if (pcs != NULL) {
+            for (i = 0; i < pcs->n; i++) {
+              parked_cursor *e = &pcs->by_region[pcs->ids[i]];
+              if (e->base_loc) {
+                pp = TO_VOIDP(e->base_loc);
+                nl = TO_VOIDP(e->next_loc);
+                while (pp != nl) {
+                  p = *pp;
+                  forward_or_bwp(tgc, from_g, pp, p);
+                  pp += 2;
+                }
+              }
+            }
+          }
         }
       }
     }
@@ -2376,7 +2422,10 @@ static uptr sweep_dirty_segments(thread_gc *tgc, seginfo **dirty_segments) {
            allocations while dirty sweeping runs, while all
            allocations for a thread with a sweeper will be only using
            that tc, and no allocation happens for a non-target generation. */
-        if (from_g == MAX_TG)
+        if (dirty_si->region != tgc->cursor_region[from_g][s])
+          /* another region's bump area, which may be parked */
+          nl = TO_VOIDP(S_parked_dirty_bound(tgc, from_g, s, dirty_si->region));
+        else if (from_g == MAX_TG)
           nl = TO_VOIDP(tgc->orig_next_loc[s]);
         else
           nl = TO_VOIDP(tgc->next_loc[from_g][s]);
@@ -2697,6 +2746,17 @@ static void resweep_dirty_weak_pairs(thread_gc *tgc) {
     old = tgc->next_loc[from_g][space_weakpair];
     if (old != (ptr)0)
       *(ptr*)TO_VOIDP(old) = forward_marker;
+    { /* and parked areas (see `S_switch_cursor_region`) */
+      parked_cursors *pcs = tgc->gc_parked[from_g][space_weakpair];
+      U32 i;
+      if (pcs != NULL) {
+        for (i = 0; i < pcs->n; i++) {
+          parked_cursor *e = &pcs->by_region[pcs->ids[i]];
+          if (e->base_loc)
+            *(ptr*)TO_VOIDP(e->next_loc) = forward_marker;
+        }
+      }
+    }
   }
 
   for (ls = weaksegments_to_resweep; ls != NULL; ls = ls->next) {
@@ -3011,6 +3071,7 @@ static uptr target_generation_space_so_far(thread_gc *tgc) {
       if (tgc->next_loc[g][s] != FIX(0))
         sz += (uptr)tgc->next_loc[g][s] - (uptr)tgc->base_loc[g][s];
     }
+    sz += S_parked_cursor_bytes(tgc, g);
   }
 
   return sz;

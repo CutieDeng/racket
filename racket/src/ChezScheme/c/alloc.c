@@ -526,17 +526,42 @@ U32 S_allocation_region(void) {
   return THREAD_GC(get_thread_context())->alloc_region;
 }
 
-/* Switches the current thread's allocation region; the rest of its
-   allocation area, which is in the old region's segment, is dropped */
+/* Grows a region-indexed table to cover all regions */
+static void *grow_region_table(void *old, U32 old_cap, U32 cap, size_t elt) {
+  void *t = malloc(cap * elt);
+  if (t == NULL) S_error_abort("memory regions: out of memory");
+  memset(t, 0, cap * elt);
+  if (old != NULL) {
+    memcpy(t, old, old_cap * elt);
+    free(old);
+  }
+  return t;
+}
+
+/* Switches the current thread's allocation region. The current
+   allocation area is parked, so that switching back to its region
+   resumes it; Racket threads in different regions take turns on a
+   thread, so a switch happens at each such turn. Each region has at
+   most one parked area per thread, so memory set aside is at most a
+   segment per region and thread; a collection drops all parked areas,
+   since they are in generation 0. */
 void S_set_allocation_region(U32 r) {
   ptr tc = get_thread_context();
   thread_gc *tgc = THREAD_GC(tc);
   uptr ap, eap, real_eap;
+  parked_area *e;
 
   if ((r != 0) && (r >= S_G.region_next)) S_error_abort("set_allocation_region: no such region");
   if (tgc->alloc_region == r) return;
 
   alloc_mutex_acquire();
+
+  if (tgc->parked_areas_cap < S_G.region_capacity) {
+    U32 cap = S_G.region_capacity;
+    tgc->parked_areas = grow_region_table(tgc->parked_areas, tgc->parked_areas_cap, cap, sizeof(parked_area));
+    tgc->parked_area_ids = grow_region_table(tgc->parked_area_ids, tgc->parked_areas_cap, cap, sizeof(U32));
+    tgc->parked_areas_cap = cap;
+  }
 
   ap = (uptr)AP(tc);
   eap = (uptr)EAP(tc);
@@ -546,33 +571,221 @@ void S_set_allocation_region(U32 r) {
   S_scan_dirty(TO_VOIDP(eap), TO_VOIDP(real_eap));
   eap = real_eap;
 
-  /* as when the area is too small to keep, in `S_scan_remembered_set` */
-  S_G.bytes_of_space[0][space_new] -= (eap - ap);
-  S_G.bytes_of_generation[0] -= (eap - ap);
+  /* park the current area, if there is one */
+  if (ap != 0) {
+    e = &tgc->parked_areas[tgc->alloc_region];
+    e->ap = (ptr)ap;
+    e->real_eap = (ptr)eap;
+    if (!e->listed) {
+      e->listed = 1;
+      tgc->parked_area_ids[tgc->parked_areas_n++] = tgc->alloc_region;
+    }
+  }
 
   tgc->alloc_region = r;
   tgc->find_region = r;
-  S_reset_allocation_pointer(tc);
+
+  /* resume a parked area of the new region, or start a new one */
+  e = &tgc->parked_areas[r];
+  if (e->ap != 0) {
+    AP(tc) = e->ap;
+    EAP(tc) = REAL_EAP(tc) = e->real_eap;
+    e->ap = (ptr)0;
+  } else
+    S_reset_allocation_pointer(tc);
 
   alloc_mutex_release();
   S_maybe_fire_collector(tgc);
 }
 
-/* Closes off the bump area for space s and generation g, if any, so that
-   the next allocation there acquires a segment in region r. During a
-   collection, a closed-off segment stays on the sweep list (unlike
-   `S_close_off_thread_local_segment`). */
+/* Drops all parked allocation areas of `tgc`, as a collection and a
+   thread's exit do */
+void S_drop_parked_areas(thread_gc *tgc) {
+  U32 i;
+  for (i = 0; i < tgc->parked_areas_n; i++) {
+    parked_area *e = &tgc->parked_areas[tgc->parked_area_ids[i]];
+    e->ap = (ptr)0;
+    e->listed = 0;
+  }
+  tgc->parked_areas_n = 0;
+}
+
+static parked_cursors *get_parked_cursors(thread_gc *tgc, ISPC s, IGEN g) {
+  parked_cursors *pcs = tgc->gc_parked[g][s];
+
+  if (pcs == NULL) {
+    pcs = malloc(sizeof(parked_cursors));
+    if (pcs == NULL) S_error_abort("memory regions: out of memory");
+    memset(pcs, 0, sizeof(parked_cursors));
+    tgc->gc_parked[g][s] = pcs;
+  }
+
+  if (pcs->cap < S_G.region_capacity) {
+    U32 cap = S_G.region_capacity;
+    pcs->by_region = grow_region_table(pcs->by_region, pcs->cap, cap, sizeof(parked_cursor));
+    pcs->ids = grow_region_table(pcs->ids, pcs->cap, cap, sizeof(U32));
+    pcs->cap = cap;
+  }
+
+  return pcs;
+}
+
+/* Spaces whose bump areas a collection sweeps with `sweep_space` in
+   "gc.c"; the others are unswept, swept through the sweep stack, or
+   never a copy's target */
+#define parked_space_is_swept(s) (((s) <= max_sweep_space) && ((s) != space_new) \
+                                  && ((s) != space_immobile_impure)             \
+                                  && ((s) != space_count_pure) && ((s) != space_count_impure))
+
+/* Makes region r's bump area current for space s and generation g. The
+   current area is parked, so that objects of interleaved regions (as
+   when a collection copies two regions' lists node by node) share
+   their segments instead of each starting one. During a collection,
+   the parked area's unswept part goes to the table's `ranges`, which
+   `sweep_space_parked` in "gc.c" sweeps; a resumed area starts
+   unswept-free. */
 void S_switch_cursor_region(thread_gc *tgc, U32 r, ISPC s, IGEN g) {
+  parked_cursors *pcs;
+  parked_cursor *e;
+  U32 c = tgc->cursor_region[g][s];
+
   alloc_mutex_acquire();
+
+  pcs = get_parked_cursors(tgc, s, g);
+
   if (tgc->base_loc[g][s]) {
-    close_off_segment(tgc, tgc->next_loc[g][s], tgc->base_loc[g][s], tgc->sweep_loc[g][s], s, g);
+    ptr sl = tgc->sweep_loc[g][s], nl = tgc->next_loc[g][s];
+    e = &pcs->by_region[c];
+    e->base_loc = tgc->base_loc[g][s];
+    e->next_loc = nl;
+    e->bytes_left = tgc->bytes_left[g][s];
+    if (g == tgc->orig_g) e->orig_next_loc = tgc->orig_next_loc[s];
+    if (!e->listed) {
+      e->listed = 1;
+      pcs->ids[pcs->n++] = c;
+    }
+    if (S_G.region_collecting && (sl != nl) && parked_space_is_swept(s)) {
+      if (pcs->nranges == pcs->ranges_cap) {
+        uptr cap = (pcs->ranges_cap == 0) ? 64 : 2 * pcs->ranges_cap;
+        ptr *ranges = malloc(2 * cap * sizeof(ptr));
+        if (ranges == NULL) S_error_abort("memory regions: out of memory");
+        if (pcs->ranges != NULL) {
+          memcpy(ranges, pcs->ranges, 2 * pcs->nranges * sizeof(ptr));
+          free(pcs->ranges);
+        }
+        pcs->ranges = ranges;
+        pcs->ranges_cap = cap;
+      }
+      pcs->ranges[2 * pcs->nranges] = sl;
+      pcs->ranges[2 * pcs->nranges + 1] = nl;
+      pcs->nranges += 1;
+    }
+  }
+
+  e = &pcs->by_region[r];
+  if (e->base_loc) {
+    tgc->base_loc[g][s] = e->base_loc;
+    tgc->next_loc[g][s] = e->next_loc;
+    tgc->sweep_loc[g][s] = e->next_loc;
+    tgc->bytes_left[g][s] = e->bytes_left;
+    if (g == tgc->orig_g) tgc->orig_next_loc[s] = e->orig_next_loc;
+    e->base_loc = (ptr)0;
+  } else {
     tgc->base_loc[g][s] = (ptr)0;
     tgc->bytes_left[g][s] = 0;
     tgc->next_loc[g][s] = (ptr)0;
     tgc->sweep_loc[g][s] = (ptr)0;
+    if (g == tgc->orig_g) tgc->orig_next_loc[s] = (ptr)0;
   }
   tgc->cursor_region[g][s] = r;
+
   alloc_mutex_release();
+}
+
+/* Applies `S_close_off_thread_local_segment` to all parked bump areas
+   of `tgc` in generation g: each gets an end-of-segment marker and has
+   its bytes counted. Called with the allocation mutex held or while
+   collecting. */
+void S_close_parked_cursors(thread_gc *tgc, IGEN g) {
+  ISPC s; U32 i;
+  for (s = 0; s <= max_real_space; s++) {
+    parked_cursors *pcs = tgc->gc_parked[g][s];
+    if (pcs != NULL) {
+      for (i = 0; i < pcs->n; i++) {
+        parked_cursor *e = &pcs->by_region[pcs->ids[i]];
+        if (e->base_loc) {
+          uptr bytes = (uptr)e->next_loc - (uptr)e->base_loc;
+          uptr n_delayed = (s != space_code) ? (bytes & (uptr)(bytes_per_segment - 1)) : bytes;
+          S_G.bytes_of_space[g][s] += n_delayed;
+          S_G.bytes_of_generation[g] += n_delayed;
+          *(ptr*)TO_VOIDP(e->next_loc) = forward_marker;
+          e->base_loc = (ptr)0;
+        }
+        e->listed = 0;
+      }
+      pcs->n = 0;
+      pcs->nranges = 0;
+    }
+  }
+}
+
+/* Prepares the parked bump areas of `tgc` in generations above
+   `max_cg` for a collection into `max_tg`, the way "gc.c" prepares
+   the current bump areas: areas that do not take new objects get
+   end-of-segment markers for dirty sweeping, and areas in `max_tg`
+   record their `orig_next_loc`. The lists drop resumed entries. */
+void S_prepare_parked_cursors(thread_gc *tgc, IGEN max_cg, IGEN max_tg) {
+  IGEN g; ISPC s; U32 i, j;
+  tgc->orig_g = max_tg;
+  for (g = max_cg + 1; g <= static_generation; g++) {
+    for (s = 0; s <= max_real_space; s++) {
+      parked_cursors *pcs = tgc->gc_parked[g][s];
+      if (pcs != NULL) {
+        for (i = 0, j = 0; i < pcs->n; i++) {
+          U32 r = pcs->ids[i];
+          parked_cursor *e = &pcs->by_region[r];
+          if (e->base_loc) {
+            pcs->ids[j++] = r;
+            /* a marker stops dirty sweeping of the area's segment when
+               the area is not resumed during the collection; the
+               `orig_next_loc` stops it otherwise */
+            *(ptr*)TO_VOIDP(e->next_loc) = forward_marker;
+            e->orig_next_loc = (g == max_tg) ? e->next_loc : (ptr)0;
+          } else
+            e->listed = 0;
+        }
+        pcs->n = j;
+        pcs->nranges = 0;
+      }
+    }
+  }
+}
+
+/* The bound for dirty sweeping of a segment of region r in space s
+   and generation g (see `sweep_dirty` in "gc.c") from a parked area,
+   or 0 if r has no parked area there */
+ptr S_parked_dirty_bound(thread_gc *tgc, IGEN g, ISPC s, U32 r) {
+  parked_cursors *pcs = tgc->gc_parked[g][s];
+  parked_cursor *e;
+  if ((pcs == NULL) || (r >= pcs->cap)) return (ptr)0;
+  e = &pcs->by_region[r];
+  if (!e->base_loc) return (ptr)0;
+  return (g == tgc->orig_g) ? e->orig_next_loc : e->next_loc;
+}
+
+/* Bytes in parked bump areas of `tgc` in generation g */
+uptr S_parked_cursor_bytes(thread_gc *tgc, IGEN g) {
+  ISPC s; U32 i; uptr sz = 0;
+  for (s = 0; s <= max_real_space; s++) {
+    parked_cursors *pcs = tgc->gc_parked[g][s];
+    if (pcs != NULL) {
+      for (i = 0; i < pcs->n; i++) {
+        parked_cursor *e = &pcs->by_region[pcs->ids[i]];
+        if (e->base_loc) sz += (uptr)e->next_loc - (uptr)e->base_loc;
+      }
+    }
+  }
+  return sz;
 }
 
 /* S_scan_remembered_set is called from generated machine code when there

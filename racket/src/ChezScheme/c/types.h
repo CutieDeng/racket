@@ -91,8 +91,8 @@ typedef int IFASLCODE;      /* fasl type codes */
   } while(0)
 
 /* allocation in memory region r: a thread's bump area for space s and
-   generation g is in one region at a time (`cursor_region`), so it is
-   closed off and restarted when an object goes to another region */
+   generation g is in one region at a time (`cursor_region`), so the
+   area is switched when an object goes to another region */
 #define find_gc_room_rgn_T(tgc, r, s, g, t, n, T, x) do {  \
     thread_gc *TGCR = tgc;                                  \
     U32 RR = r;                                             \
@@ -492,6 +492,34 @@ typedef struct young_ref_entry {
   IGEN youngest;
 } young_ref_entry;
 
+/* Bump areas set aside while other regions' objects are allocated in
+   the same space and generation (see `S_switch_cursor_region`), one
+   table per space and generation, indexed by region; an entry is
+   parked when its `base_loc` is not 0. `ids` lists the regions whose
+   entries may be parked. During a collection, `ranges` holds the
+   unswept start/end pairs of parked areas. */
+typedef struct parked_cursor {
+  ptr base_loc, next_loc;
+  iptr bytes_left;
+  ptr orig_next_loc;   /* `orig_next_loc` of "gc.c" for the area, or 0 */
+  IBOOL listed;        /* in `ids` */
+} parked_cursor;
+
+typedef struct parked_cursors {
+  parked_cursor *by_region;
+  U32 *ids;
+  U32 cap, n;
+  ptr *ranges;
+  uptr nranges, ranges_cap;
+} parked_cursors;
+
+/* an allocation area of the mutator set aside the same way (see
+   `S_set_allocation_region`); parked when `ap` is not 0 */
+typedef struct parked_area {
+  ptr ap, real_eap;
+  IBOOL listed;
+} parked_area;
+
 typedef struct thread_gc {
   ptr tc;
 
@@ -505,6 +533,11 @@ typedef struct thread_gc {
   U32 alloc_region;
   U32 find_region;
   U32 cursor_region[static_generation+1][max_real_space+1]; /* region of each bump area */
+  parked_cursors *gc_parked[static_generation+1][max_real_space+1]; /* NULL until a first park */
+  IGEN orig_g; /* generation whose bump areas have `orig_next_loc`s */
+  parked_area *parked_areas; /* indexed by region, `parked_areas_cap` entries */
+  U32 *parked_area_ids;
+  U32 parked_areas_cap, parked_areas_n;
 
   struct thread_gc *next;
 

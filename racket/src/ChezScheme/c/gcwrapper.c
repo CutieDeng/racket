@@ -1353,6 +1353,7 @@ static void set_find_regions(IBOOL collecting) {
     thread_gc *t_tgc = THREAD_GC(THREADTC(Scar(ls)));
     t_tgc->find_region = (collecting ? 0 : t_tgc->alloc_region);
   }
+  S_G.region_collecting = collecting;
 }
 
 ptr S_gc(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots) {
