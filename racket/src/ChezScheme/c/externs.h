@@ -199,14 +199,16 @@ extern ptr S_unregister_guardian(ptr tconc);
 extern void S_compact_heap(void);
 extern void S_check_heap(IBOOL aftergc, IGEN target_gen);
 
-/* gc-011.c */
+/* gc-011.c, gc-011r.c */
 extern void S_gc_011(ptr tc);
+extern void S_gc_011r(ptr tc);
 
 /* gc-par.c */
 extern ptr S_gc_par(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);
 
-/* gc-ocd.c */
+/* gc-ocd.c, gc-ocdr.c */
 extern ptr S_gc_ocd(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);
+extern ptr S_gc_ocdr(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);
 
 /* gc-oce.c */
 extern ptr S_gc_oce(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);

@@ -20,6 +20,18 @@
 #endif /* WIN32 */
 #include <assert.h>
 
+#ifdef NO_REGIONS
+/* This collector runs only while no memory region exists (see
+   `gc_dispatch` in "gcwrapper.c"), so every object and bump area is in
+   region 0 and copies skip the region check */
+# undef find_gc_room
+# undef find_gc_room_rgn
+# undef find_gc_room_voidp
+# define find_gc_room(tgc, s, g, t, n, x) find_gc_room_T(tgc, s, g, t, n, ALREADY_PTR, x)
+# define find_gc_room_rgn(tgc, r, s, g, t, n, x) find_gc_room_T(tgc, s, g, t, n, ALREADY_PTR, x)
+# define find_gc_room_voidp(tgc, s, g, n, x) find_gc_room_T(tgc, s, g, type_untyped, n, TO_VOIDP, x)
+#endif
+
 /* 
    GC Implementation
    -----------------
@@ -1944,11 +1956,19 @@ static void push_remote_sweep(thread_gc *tgc, ptr p, thread_gc *remote_tgc) {
 
 #endif
 
-#define sweep_space(s, from_g, body) do {                               \
+#ifdef NO_REGIONS
+/* no parked bump areas without regions */
+# define sweep_space(s, from_g, body) do {                              \
+    sweep_space_segments(s, from_g, body);                              \
+    sweep_space_bump_range(s, from_g, body);                            \
+  } while (0)
+#else
+# define sweep_space(s, from_g, body) do {                              \
     sweep_space_segments(s, from_g, body);                              \
     sweep_space_bump_range(s, from_g, body);                            \
     sweep_space_parked(s, from_g, body);                                \
   } while (0)
+#endif
 
 /* Sweeps the unswept parts of parked bump areas (see
    `S_switch_cursor_region`); sweeping can park more */
@@ -2422,10 +2442,13 @@ static uptr sweep_dirty_segments(thread_gc *tgc, seginfo **dirty_segments) {
            allocations while dirty sweeping runs, while all
            allocations for a thread with a sweeper will be only using
            that tc, and no allocation happens for a non-target generation. */
+#ifndef NO_REGIONS
         if (dirty_si->region != tgc->cursor_region[from_g][s])
           /* another region's bump area, which may be parked */
           nl = TO_VOIDP(S_parked_dirty_bound(tgc, from_g, s, dirty_si->region));
-        else if (from_g == MAX_TG)
+        else
+#endif
+        if (from_g == MAX_TG)
           nl = TO_VOIDP(tgc->orig_next_loc[s]);
         else
           nl = TO_VOIDP(tgc->next_loc[from_g][s]);

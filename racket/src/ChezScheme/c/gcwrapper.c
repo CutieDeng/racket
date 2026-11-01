@@ -1365,6 +1365,11 @@ ptr S_gc(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots) {
   return r;
 }
 
+/* The common collectors have variants that skip region checks, used
+   until a first region is created (see `S_region_new`); the counting
+   and parallel collectors always check */
+#define REGIONS_EXIST() (S_G.region_next > 1)
+
 static ptr gc_dispatch(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots) {
   if (min_tg == static_generation
       || S_G.enable_object_counts || S_G.enable_object_backreferences
@@ -1381,8 +1386,10 @@ static ptr gc_dispatch(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_
   } else if (max_cg == 0 && min_tg == 1 && max_tg == 1
            && !S_G.must_mark_gen0 && S_G.locked_objects[0] == Snil
            && (S_G.min_mark_gen > 0)) {
-    S_gc_011(tc);
+    if (REGIONS_EXIST()) S_gc_011r(tc); else S_gc_011(tc);
     return Svoid;
+  } else if (REGIONS_EXIST()) {
+    return S_gc_ocdr(tc, max_cg, min_tg, max_tg, Sfalse);
   } else {
     return S_gc_ocd(tc, max_cg, min_tg, max_tg, Sfalse);
   }

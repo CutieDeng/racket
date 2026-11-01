@@ -537,18 +537,6 @@ typedef struct thread_gc {
   IBOOL queued_fire;
   IBOOL preserve_ownership;
 
-  /* memory regions: `alloc_region` is where the thread allocates;
-     `find_region` is the region of segments that it acquires, which is
-     `alloc_region` except while collecting */
-  U32 alloc_region;
-  U32 find_region;
-  U32 cursor_region[static_generation+1][max_real_space+1]; /* region of each bump area */
-  parked_cursors *gc_parked[static_generation+1][max_real_space+1]; /* NULL until a first park */
-  IGEN orig_g; /* generation whose bump areas have `orig_next_loc`s */
-  parked_area *parked_areas; /* indexed by region, `parked_areas_cap` entries */
-  U32 *parked_area_ids;
-  U32 parked_areas_cap, parked_areas_n;
-
   struct thread_gc *next;
 
   ptr base_loc[static_generation+1][max_real_space+1];
@@ -590,6 +578,19 @@ typedef struct thread_gc {
   ptr *fasl_log;
   iptr fasl_log_n;
   iptr fasl_log_cap;
+
+  /* memory regions, after the fields that every collection uses, which
+     keep their layout: `alloc_region` is where the thread allocates;
+     `find_region` is the region of segments that it acquires, which is
+     `alloc_region` except while collecting */
+  U32 alloc_region;
+  U32 find_region;
+  U32 cursor_region[static_generation+1][max_real_space+1]; /* region of each bump area */
+  parked_cursors *gc_parked[static_generation+1][max_real_space+1]; /* NULL until a first park */
+  IGEN orig_g; /* generation whose bump areas have `orig_next_loc`s */
+  parked_area *parked_areas; /* indexed by region, `parked_areas_cap` entries */
+  U32 *parked_area_ids;
+  U32 parked_areas_cap, parked_areas_n;
 } thread_gc;
 
 #define THREAD_GC(tc) ((thread_gc *)TO_VOIDP(GCDATA(tc)))
