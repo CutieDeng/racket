@@ -149,6 +149,7 @@ typedef struct _seginfo {
   unsigned char has_triggers : 1;           /* set if trigger_ephemerons or trigger_guardians is set */
   unsigned char must_mark : 2;              /* a form of locking, where 3 counts as "infinite" */
   octet min_dirty_byte;                     /* dirty byte for full segment, effectively min(dirty_bytes) */
+  U32 region;                               /* memory region that owns the segment, 0 for none; fits in padding */
   octet *list_bits;                         /* for `$list-bits-ref` and `$list-bits-set!` */
   uptr number;                              /* the segment number */
 #ifdef PTHREADS
@@ -484,6 +485,12 @@ typedef struct thread_gc {
   int during_alloc;
   IBOOL queued_fire;
   IBOOL preserve_ownership;
+
+  /* memory regions: `alloc_region` is where the thread allocates;
+     `find_region` is the region of segments that it acquires, which is
+     `alloc_region` except while collecting */
+  U32 alloc_region;
+  U32 find_region;
 
   struct thread_gc *next;
 

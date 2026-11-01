@@ -217,6 +217,10 @@ void S_prim_init(void) {
     Sforeign_symbol("(cs)object_counts", (void *)S_object_counts);
     Sforeign_symbol("(cs)unregister_guardian", (void *)S_unregister_guardian);
     Sforeign_symbol("(cs)fire_collector", (void *)S_fire_collector);
+    Sforeign_symbol("(cs)region_new", (void *)S_region_new);
+    Sforeign_symbol("(cs)region_bytes", (void *)S_region_bytes);
+    Sforeign_symbol("(cs)set_allocation_region", (void *)S_set_allocation_region);
+    Sforeign_symbol("(cs)allocation_region", (void *)S_allocation_region);
     Sforeign_symbol("(cs)enable_object_backreferences", (void *)S_enable_object_backreferences);
     Sforeign_symbol("(cs)set_enable_object_backreferences", (void *)S_set_enable_object_backreferences);
     Sforeign_symbol("(cs)object_backreferences", (void *)S_object_backreferences);

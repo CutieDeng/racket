@@ -114,6 +114,10 @@ EXTERN struct S_G_struct {
     seginfo *occupied_segments[static_generation+1][max_real_space+1];
     uptr number_of_nonstatic_segments;
     uptr number_of_empty_segments;
+    /* memory regions: segments owned by each region (index 0 unused) */
+    uptr *region_segments;
+    U32 region_capacity;
+    U32 region_next;
 
   /* alloc.c */
     ptr *protected[max_protected];

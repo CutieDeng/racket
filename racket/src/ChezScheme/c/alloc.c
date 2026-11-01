@@ -485,6 +485,73 @@ void S_scan_dirty(ptr *p, ptr *endp) {
   }
 }
 
+/* Memory regions (see "region-gc.design.md" at the top of the Racket
+   tree): a region owns the segments that a thread acquires while it is
+   the thread's allocation region; segments created by a collection are
+   in region 0 for now */
+
+U32 S_region_new(void) {
+  U32 r;
+  alloc_mutex_acquire();
+  if (S_G.region_next == 0) S_G.region_next = 1;
+  if (S_G.region_next >= S_G.region_capacity) {
+    U32 cap = (S_G.region_capacity == 0) ? 64 : 2 * S_G.region_capacity;
+    uptr *segs = malloc(cap * sizeof(uptr));
+    if (segs == NULL) S_error_abort("region_new: out of memory");
+    memset(segs, 0, cap * sizeof(uptr));
+    if (S_G.region_segments != NULL) {
+      memcpy(segs, S_G.region_segments, S_G.region_capacity * sizeof(uptr));
+      free(S_G.region_segments);
+    }
+    S_G.region_segments = segs;
+    S_G.region_capacity = cap;
+  }
+  r = S_G.region_next++;
+  alloc_mutex_release();
+  return r;
+}
+
+uptr S_region_bytes(U32 r) {
+  if ((r == 0) || (r >= S_G.region_next)) return 0;
+  return S_G.region_segments[r] * bytes_per_segment;
+}
+
+U32 S_allocation_region(void) {
+  return THREAD_GC(get_thread_context())->alloc_region;
+}
+
+/* Switches the current thread's allocation region; the rest of its
+   allocation area, which is in the old region's segment, is dropped */
+void S_set_allocation_region(U32 r) {
+  ptr tc = get_thread_context();
+  thread_gc *tgc = THREAD_GC(tc);
+  uptr ap, eap, real_eap;
+
+  if ((r != 0) && (r >= S_G.region_next)) S_error_abort("set_allocation_region: no such region");
+  if (tgc->alloc_region == r) return;
+
+  alloc_mutex_acquire();
+
+  ap = (uptr)AP(tc);
+  eap = (uptr)EAP(tc);
+  real_eap = (uptr)REAL_EAP(tc);
+
+  /* the remembered set lives at the end of the allocation area */
+  S_scan_dirty(TO_VOIDP(eap), TO_VOIDP(real_eap));
+  eap = real_eap;
+
+  /* as when the area is too small to keep, in `S_scan_remembered_set` */
+  S_G.bytes_of_space[0][space_new] -= (eap - ap);
+  S_G.bytes_of_generation[0] -= (eap - ap);
+
+  tgc->alloc_region = r;
+  tgc->find_region = r;
+  S_reset_allocation_pointer(tc);
+
+  alloc_mutex_release();
+  S_maybe_fire_collector(tgc);
+}
+
 /* S_scan_remembered_set is called from generated machine code when there
  * is insufficient room for a remembered set addition.
  */

@@ -1343,7 +1343,27 @@ ptr S_do_gc(IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots) {
   return result;
 }
 
+static ptr gc_dispatch(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);
+
+/* Segments that a collection acquires are in region 0 for now (see
+   `S_region_new`), whichever thread's context they are acquired for */
+static void set_find_regions(IBOOL collecting) {
+  ptr ls;
+  for (ls = S_threads; ls != Snil; ls = Scdr(ls)) {
+    thread_gc *t_tgc = THREAD_GC(THREADTC(Scar(ls)));
+    t_tgc->find_region = (collecting ? 0 : t_tgc->alloc_region);
+  }
+}
+
 ptr S_gc(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots) {
+  ptr r;
+  set_find_regions(1);
+  r = gc_dispatch(tc, max_cg, min_tg, max_tg, count_roots);
+  set_find_regions(0);
+  return r;
+}
+
+static ptr gc_dispatch(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots) {
   if (min_tg == static_generation
       || S_G.enable_object_counts || S_G.enable_object_backreferences
       || (count_roots != Sfalse)) {
