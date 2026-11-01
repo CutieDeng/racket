@@ -8,20 +8,36 @@
                              ;; Handler is called in an unspecified thread with
                              ;; all other threads paused (at some point where interrupts
                              ;; were enabled) and with interrupts disabled
-                             (let ([r (unbox collect-request)])
-                               (set-box! collect-request #f)
-                               (collect/report r)
-                               (when (and accounting-collection-requested?
-                                          ;; not in the startup window, which
-                                          ;; collects only generation 0
-                                          (not startup-gc-mode?))
-                                 ;; Growth seen by that collection reached the
-                                 ;; accounting trigger: check limits right away
-                                 (set! accounting-collection-requested? #f)
-                                 (collect/report (collect-maximum-generation)))
-                               ;; weak/ephemeron swisstables sweep lazily
-                               ;; when they observe an epoch change
-                               (swisstable-note-gc!)))))
+                             (if (not (place-registers-ready?))
+                               (set! declined-collections (fx+ declined-collections 1))
+                               (let ([r (unbox collect-request)])
+                                 (set-box! collect-request #f)
+                                 (collect/report r)
+                                 (when (and accounting-collection-requested?
+                                            ;; not in the startup window, which
+                                            ;; collects only generation 0
+                                            (not startup-gc-mode?))
+                                   ;; Growth seen by that collection reached the
+                                   ;; accounting trigger: check limits right away
+                                   (set! accounting-collection-requested? #f)
+                                   (collect/report (collect-maximum-generation)))
+                                 ;; weak/ephemeron swisstables sweep lazily
+                                 ;; when they observe an epoch change
+                                 (swisstable-note-gc!))))))
+
+;; A new thread starts with all virtual registers, including the place
+;; registers, set to 0, and it sets them as it starts (see `fork-pthread`
+;; and `fork-place`). A collection requested in the meantime can reach
+;; the handler in that thread, where the callbacks of a collection would
+;; use the place's variables through those registers, so the handler
+;; does not collect there: an allocation trip requests the collection
+;; again later, and `collect-garbage` asks again right away when it sees
+;; that the count of declined requests changed.
+(define declined-collections 0)
+(define (place-registers-ready?)
+  (let ([r (place-registers)])
+    (and (#%vector? r)
+         (not (eqv? 0 (#%vector-ref r LOCAL_TABLE-INDEX))))))
 
 ;; Notification can be called in any Chez Scheme thread
 (define (set-garbage-collect-notify! proc)
@@ -328,7 +344,13 @@
           (let ([current-req (unbox collect-request)])
             (unless (#%box-cas! collect-request current-req (max req (or current-req 0)))
               (loop))))
-        (collect-rendezvous))])]))
+        (let retry ()
+          (let ([declined declined-collections])
+            (collect-rendezvous)
+            ;; the handler ran in a thread that is still starting, so the
+            ;; request is still there
+            (unless (eqv? declined declined-collections)
+              (retry)))))])]))
 
 (define current-memory-use
   (case-lambda
