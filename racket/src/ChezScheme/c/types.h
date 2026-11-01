@@ -90,10 +90,23 @@ typedef int IFASLCODE;      /* fasl type codes */
     (x) = T(TYPE(X, t));                                   \
   } while(0)
 
-#define find_room(tc, s, g, t, n, x) find_gc_room_T(THREAD_GC(tc), s, g, t, n, ALREADY_PTR, x)
-#define find_gc_room(tgc, s, g, t, n, x) find_gc_room_T(tgc, s, g, t, n, ALREADY_PTR, x)
-#define find_room_voidp(tc, s, g, n, x) find_gc_room_T(THREAD_GC(tc), s, g, type_untyped, n, TO_VOIDP, x)
-#define find_gc_room_voidp(tgc, s, g, n, x) find_gc_room_T(tgc, s, g, type_untyped, n, TO_VOIDP, x)
+/* allocation in memory region r: a thread's bump area for space s and
+   generation g is in one region at a time (`cursor_region`), so it is
+   closed off and restarted when an object goes to another region */
+#define find_gc_room_rgn_T(tgc, r, s, g, t, n, T, x) do {  \
+    thread_gc *TGCR = tgc;                                  \
+    U32 RR = r;                                             \
+    if (TGCR->cursor_region[g][s] != RR) S_switch_cursor_region(TGCR, RR, s, g); \
+    find_gc_room_T(TGCR, s, g, t, n, T, x);                 \
+  } while(0)
+
+/* the mutator allocates in the thread's region; a collection's own
+   objects (other than copies) are in region 0 */
+#define find_room(tc, s, g, t, n, x) find_gc_room_rgn_T(THREAD_GC(tc), THREAD_GC(tc)->find_region, s, g, t, n, ALREADY_PTR, x)
+#define find_gc_room(tgc, s, g, t, n, x) find_gc_room_rgn_T(tgc, 0, s, g, t, n, ALREADY_PTR, x)
+#define find_gc_room_rgn(tgc, r, s, g, t, n, x) find_gc_room_rgn_T(tgc, r, s, g, t, n, ALREADY_PTR, x)
+#define find_room_voidp(tc, s, g, n, x) find_gc_room_rgn_T(THREAD_GC(tc), THREAD_GC(tc)->find_region, s, g, type_untyped, n, TO_VOIDP, x)
+#define find_gc_room_voidp(tgc, s, g, n, x) find_gc_room_rgn_T(tgc, 0, s, g, type_untyped, n, TO_VOIDP, x)
 
 /* new-space inline allocation --- no mutex required */
 /* Like `find_room`, but always `space_new` and generation 0,
@@ -491,6 +504,7 @@ typedef struct thread_gc {
      `alloc_region` except while collecting */
   U32 alloc_region;
   U32 find_region;
+  U32 cursor_region[static_generation+1][max_real_space+1]; /* region of each bump area */
 
   struct thread_gc *next;
 

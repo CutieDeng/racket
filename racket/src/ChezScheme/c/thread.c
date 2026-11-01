@@ -95,6 +95,7 @@ ptr S_create_thread_object(const char *who, ptr p_tc) {
           tgc->bytes_left[g][s] = 0;
           tgc->sweep_loc[g][s] = (ptr)0;
           tgc->sweep_next[g][s] = NULL;
+          tgc->cursor_region[g][s] = 0;
         }
         tgc->bitmask_overhead[g] = 0;
       }

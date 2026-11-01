@@ -267,7 +267,13 @@ ptr S_find_more_gc_room(thread_gc *tgc, ISPC s, IGEN g, iptr n, ptr old) {
  /* block requests to minimize fragmentation and improve cache locality */
   if (s == space_code && nsegs < 16) nsegs = 16;
 
-  seg = S_find_segments(tgc, s, g, nsegs);
+  /* the new segments are in the region of this bump area */
+  {
+    U32 saved_region = tgc->find_region;
+    tgc->find_region = tgc->cursor_region[g][s];
+    seg = S_find_segments(tgc, s, g, nsegs);
+    tgc->find_region = saved_region;
+  }
   new = build_ptr(seg, 0);
 
   new_bytes = nsegs * bytes_per_segment;
@@ -550,6 +556,23 @@ void S_set_allocation_region(U32 r) {
 
   alloc_mutex_release();
   S_maybe_fire_collector(tgc);
+}
+
+/* Closes off the bump area for space s and generation g, if any, so that
+   the next allocation there acquires a segment in region r. During a
+   collection, a closed-off segment stays on the sweep list (unlike
+   `S_close_off_thread_local_segment`). */
+void S_switch_cursor_region(thread_gc *tgc, U32 r, ISPC s, IGEN g) {
+  alloc_mutex_acquire();
+  if (tgc->base_loc[g][s]) {
+    close_off_segment(tgc, tgc->next_loc[g][s], tgc->base_loc[g][s], tgc->sweep_loc[g][s], s, g);
+    tgc->base_loc[g][s] = (ptr)0;
+    tgc->bytes_left[g][s] = 0;
+    tgc->next_loc[g][s] = (ptr)0;
+    tgc->sweep_loc[g][s] = (ptr)0;
+  }
+  tgc->cursor_region[g][s] = r;
+  alloc_mutex_release();
 }
 
 /* S_scan_remembered_set is called from generated machine code when there

@@ -76,6 +76,7 @@ extern U32 S_region_new(void);
 extern uptr S_region_bytes(U32 r);
 extern void S_set_allocation_region(U32 r);
 extern U32 S_allocation_region(void);
+extern void S_switch_cursor_region(thread_gc *tgc, U32 r, ISPC s, IGEN g);
 extern void S_young_ref_add(ptr *v, iptr n, IGEN g);
 extern void S_mark_card_dirty(uptr card, IGEN to_g);
 extern void S_scan_dirty(ptr *p, ptr *endp);

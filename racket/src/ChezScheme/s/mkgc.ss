@@ -1172,7 +1172,7 @@
                       (mark_untyped_data_object _tgc_ t n t_si)])]
                   [else
                    (let* ([oldt : ptr t])
-                     (find_gc_room _tgc_ space_data from_g type-untyped n t)
+                     (find_gc_room_rgn _tgc_ (-> t_si region) space_data from_g type-untyped n t)
                      (memcpy_aligned (TO_VOIDP t) (TO_VOIDP oldt) n))])]
                [else
                 (RECORD_REMOTE t_si)])))
@@ -1741,8 +1741,9 @@
                        (unless (lookup 'space-ready? config #f)
                          (error 'generate "size before space"))
                        (hashtable-set! (lookup 'used config) 'p_sz #t)
+                       ;; the copy stays in the region of the original
                        (code (format "~a, ~a, p_sz, new_p);"
-                                     "find_gc_room(tgc, p_spc, tg"
+                                     "find_gc_room_rgn(tgc, si->region, p_spc, tg"
                                      (as-c 'type (lookup 'basetype config)))
                              ;; A counting root reached before its turn is copied into a
                              ;; counting space; its size is set aside until its turn, so
