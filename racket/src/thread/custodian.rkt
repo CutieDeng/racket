@@ -35,6 +35,7 @@
          custodian-limit-evt
          custodian-paused-in-chain?
          any-custodian-paused?
+         defer-pause-update!
          set-custodian-pause-callback!
 
          custodian-subordinate?
@@ -352,12 +353,15 @@
 ;; A limit that was replaced or removed after it triggered (for
 ;; example, raised by a host that saw use approach it) no longer
 ;; applies, and a stop custodian that was shut down in the meantime
-;; needs no action and was not stopped by the limit
+;; needs no action and was not stopped by the limit. A limit whose own
+;; custodian was shut down (which clears its limits) still stops its
+;; stop custodian, as before the shutdown
 (define (limit-trigger-current? tr)
   (lock-custodians)
+  (define limit-cust (limit-trigger-limit-cust tr))
   (define current?
-    (and (memq (limit-trigger-limit tr)
-               (custodian-limits (limit-trigger-limit-cust tr)))
+    (and (or (custodian-shut-down? limit-cust)
+             (memq (limit-trigger-limit tr) (custodian-limits limit-cust)))
          (not (custodian-shut-down? (limit-trigger-stop tr)))
          #t))
   (unlock-custodians)
@@ -377,11 +381,25 @@
 (define (custodian-this-place? c)
   (eq? (custodian-place c) current-place))
 
+;; Values whose pause state changes as a shutdown removes a custodian
+;; from them are updated after the shutdown releases the custodian lock:
+;; stopping a parallel thread waits for it to reach a point where it can
+;; stop, and it may need the custodian lock to get there
+(define-place-local deferred-pause-updates null)
+(define-place-local shutdown-depth 0)
+
+;; In atomic mode
+(define (defer-pause-update! v)
+  (if (zero? shutdown-depth)
+      (custodian-pause-callback v)
+      (set! deferred-pause-updates (cons v deferred-pause-updates))))
+
 ;; In atomic mode (as promised with `custodian-shut-down?`
 ;; The `reason` is reported by `custodian-shutdown-reason`: 'explicit,
 ;; 'memory (a memory limit), or 'parent (the custodian is shut down
 ;; because a managing custodian is shut down, including at exit)
 (define (do-custodian-shutdown-all c [only-at-exit? #f] [reason 'explicit])
+  (set! shutdown-depth (add1 shutdown-depth))
   (lock-custodians)
   (unless (custodian-shut-down? c)
     (set-custodian-reason! c reason)
@@ -419,10 +437,24 @@
     (remove-limit-custodian! c)
     (set-custodian-limits! c null)
     (host:enable-interrupts))
-  (unlock-custodians))
+  (unlock-custodians)
+  (set! shutdown-depth (sub1 shutdown-depth))
+  (when (and (zero? shutdown-depth)
+             (pair? deferred-pause-updates))
+    (define vs deferred-pause-updates)
+    (set! deferred-pause-updates null)
+    (update-pause! vs)))
+
+;; Before a primitive takes the custodian lock: a parallel thread that
+;; waits for the lock in a future pthread cannot be stopped, and a
+;; shutdown holds the lock while it stops the custodian's threads, so
+;; move to the parallel thread's Racket thread first
+(define (custodian-lock-barrier)
+  (future-barrier))
 
 (define/who (custodian-shutdown-reason c)
   (check who custodian? c)
+  (custodian-lock-barrier)
   (lock-custodians)
   (define reason (custodian-reason c))
   (unlock-custodians)
@@ -543,6 +575,7 @@
   (check-limit-action who action)
   (when (eq? action 'suspend)
     (check-suspendable who stop-cust))
+  (custodian-lock-barrier)
   (place-ensure-wakeup!)
   (lock-custodians)
   (unless (or (custodian-shut-down? limit-cust)
@@ -570,6 +603,7 @@
   (when (and amount (eq? action 'suspend))
     (check-suspendable who stop-cust))
   (check-strict-ancestor who cust)
+  (custodian-lock-barrier)
   (place-ensure-wakeup!)
   (lock-custodians)
   (unless (custodian-shut-down? cust)
@@ -597,6 +631,7 @@
 (define/who (custodian-memory-limits cust)
   (check who custodian? cust)
   (define cc (current-custodian))
+  (custodian-lock-barrier)
   (lock-custodians)
   (host:disable-interrupts)
   (define limits
@@ -645,6 +680,7 @@
   (check who (lambda (v) (not (or (custodian? v) (place? v))))
          #:contract "(not/c (or/c custodian? place?))"
          v)
+  (custodian-lock-barrier)
   (lock-custodians)
   (define ok? (and (not (custodian-shut-down? cust))
                    (begin
@@ -755,6 +791,7 @@
 
 (define/who (custodian-suspended? c)
   (check who custodian? c)
+  (custodian-lock-barrier)
   (lock-custodians)
   (define paused? (and (not (custodian-shut-down? c))
                        (custodian-paused-in-chain? c)))

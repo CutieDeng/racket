@@ -456,6 +456,119 @@
   (test #t > (unbox b) n)
   (custodian-shutdown-all c))
 
+;; A parallel thread is stopped even when most of its time is spent in
+;; uninterruptible regions (a timeout in a region checks again when the
+;; region ends; otherwise, a loop whose period divides the engine's
+;; ticks is never stopped)
+(when (and (eq? 'chez-scheme (system-type 'vm))
+           ((dynamic-require 'racket/future 'futures-enabled?)))
+  (define start-uninterruptible (dynamic-require 'ffi/unsafe/atomic 'start-uninterruptible))
+  (define end-uninterruptible (dynamic-require 'ffi/unsafe/atomic 'end-uninterruptible))
+  (for* ([k (in-range 1 10)]
+         [how '(kill suspend)])
+    (define b (box 0))
+    (define t (thread #:pool 'own
+                      (lambda ()
+                        (let loop ()
+                          (start-uninterruptible)
+                          (let iloop ([i k]) (unless (eqv? i 0) (iloop (sub1 i))))
+                          (end-uninterruptible)
+                          (set-box! b (add1 (unbox b)))
+                          (loop)))))
+    (sleep 0.02)
+    (if (eq? how 'kill)
+        (kill-thread t)
+        (thread-suspend t))
+    (define n (unbox b))
+    (sleep 0.02)
+    (test (list k how n) list k how (unbox b))
+    (kill-thread t)))
+
+;; A parallel thread that polls its custodian is stopped by every way of
+;; stopping it, including a shutdown of the custodian that it polls
+(when (and (eq? 'chez-scheme (system-type 'vm))
+           ((dynamic-require 'racket/future 'futures-enabled?)))
+  (for* ([poll (list custodian-suspended? custodian-shutdown-reason custodian-memory-limits)]
+         [how '(suspend-all thread-suspend kill shutdown)])
+    (define c (make-custodian))
+    (define b (box 0))
+    (define t (parameterize ([current-custodian c])
+                (thread #:pool 'own
+                        (lambda ()
+                          (let loop ()
+                            (poll c)
+                            (set-box! b (add1 (unbox b)))
+                            (loop))))))
+    (sleep 0.02)
+    (case how
+      [(suspend-all) (custodian-suspend-all c)]
+      [(thread-suspend) (thread-suspend t)]
+      [(kill) (kill-thread t)]
+      [(shutdown) (custodian-shutdown-all c)])
+    (define n (unbox b))
+    (sleep 0.02)
+    (test (list (object-name poll) how n) list (object-name poll) how (unbox b))
+    (custodian-shutdown-all c)))
+
+;; Suspending and resuming the custodian while its parallel threads are
+;; being created runs each thread once (not twice)
+(when (and (eq? 'chez-scheme (system-type 'vm))
+           ((dynamic-require 'racket/future 'futures-enabled?)))
+  (define N 2000)
+  (define pool (make-parallel-thread-pool 1))
+  (define c (make-custodian))
+  (define toggler (thread (lambda ()
+                            (let loop ()
+                              (custodian-suspend-all c)
+                              (custodian-resume-all c)
+                              (loop)))))
+  (define runs (make-vector N 0))
+  (define ths (for/list ([i (in-range N)])
+                (parameterize ([current-custodian c])
+                  (thread #:pool pool
+                          (lambda ()
+                            (let loop ()
+                              (define old (vector-ref runs i))
+                              (unless (vector-cas! runs i old (add1 old))
+                                (loop))))))))
+  (kill-thread toggler)
+  (custodian-resume-all c)
+  (test 0 'unfinished (for/sum ([t (in-list ths)])
+                        (if (sync/timeout 5 (thread-dead-evt t)) 0 1)))
+  (test 0 'ran-twice (for/sum ([v (in-vector runs)]) (if (> v 1) 1 0)))
+  (custodian-shutdown-all c)
+  (parallel-thread-pool-close pool))
+
+;; A parallel thread whose body finishes while it is suspended
+;; terminates when it is resumed
+(when (and (eq? 'chez-scheme (system-type 'vm))
+           ((dynamic-require 'racket/future 'futures-enabled?)))
+  (define pool (make-parallel-thread-pool 2))
+  (for* ([how '(thread custodian)]
+         [r (in-range 50)])
+    (define c (make-custodian))
+    (define k (random 200000))
+    (define t (parameterize ([current-custodian c])
+                (thread #:pool pool (lambda () (let loop ([i 0]) (when (< i k) (loop (add1 i))))))))
+    (let loop ([i 0]) (when (< i (random 20000)) (loop (add1 i))))
+    (if (eq? how 'thread) (thread-suspend t) (custodian-suspend-all c))
+    (sleep 0.001)
+    (if (eq? how 'thread) (thread-resume t) (custodian-resume-all c))
+    (test (list how r #t) list how r (and (sync/timeout 5 (thread-dead-evt t)) #t))
+    (custodian-shutdown-all c))
+  (parallel-thread-pool-close pool))
+
+;; A parallel thread with its own pool under a shut-down custodian is an
+;; error that leaves no pool behind (each pool has an OS thread)
+(when (and (eq? 'chez-scheme (system-type 'vm))
+           ((dynamic-require 'racket/future 'futures-enabled?)))
+  (define c (make-custodian))
+  (custodian-shutdown-all c)
+  (for ([i (in-range 3)])
+    (err/rt-test (parameterize ([current-custodian c])
+                   (thread #:pool 'own void))
+                 exn:fail:contract?)))
+
 ;; Limit events without a memory trigger
 (when (eq? 'chez-scheme (system-type 'vm))
   (define c (make-custodian))

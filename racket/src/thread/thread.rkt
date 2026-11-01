@@ -460,8 +460,9 @@
        (do-thread-suspend t)]
       [else
        (do-kill-thread t)]))
-  ;; The remaining custodians may all be suspended, or none remain
-  (thread-update-custodian-pause! t))
+  ;; The remaining custodians may all be suspended, or none remain; the
+  ;; update waits until the shutdown releases the custodian lock
+  (defer-pause-update! t))
 
 ;; Called in atomic mode:
 (define (remove-dead-evt-custodian evt c)
@@ -787,9 +788,11 @@
 ;; are kept reachable, so that a thread that is otherwise reachable only
 ;; through its custodian is still there to continue when the custodian
 ;; is resumed (while a custodian is suspended, it is kept reachable, too)
-(define-place-local custodian-paused-threads (make-hasheq))
+(define-place-local custodian-paused-threads #f) ; created in each place on demand
 (define (set-thread-custodian-paused! t paused?)
   (set-thread-custodian-paused?! t paused?)
+  (unless custodian-paused-threads
+    (set! custodian-paused-threads (make-hasheq)))
   (if paused?
       (hash-set! custodian-paused-threads t #t)
       (hash-remove! custodian-paused-threads t)))

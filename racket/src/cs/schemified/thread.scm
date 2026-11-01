@@ -208,6 +208,17 @@
                   (check-for-break)))
                (loop_0 (cdr l_1))))))))
       (loop_0 l_0)))))
+(define select-handler/breaks-as-is
+  (lambda (e_0 bpz_0 l_0)
+    (if (null? l_0)
+      (raise e_0)
+      (if (|#%app| (caar l_0) e_0)
+        (with-continuation-mark*
+         authentic
+         break-enabled-key
+         bpz_0
+         (begin (check-for-break) (|#%app| (cdar l_0) e_0)))
+        (select-handler/breaks-as-is e_0 bpz_0 (cdr l_0))))))
 (define false-thread-cell (make-thread-cell #f))
 (define handler-prompt-key (make-continuation-prompt-tag 'handler-prompt-tag))
 (define call-handled-body
@@ -5410,7 +5421,7 @@
       (unsafe-place-local-set!
        cell.1$7
        (|#%app| host:make-late-will-executor void #f))
-      (unsafe-place-local-set! cell.3$2 (make-hasheq))
+      (unsafe-place-local-set! cell.5$1 (make-hasheq))
       (init-custodian-lock!))))
 (define 1/make-custodian
   (let ((make-custodian_0
@@ -5907,15 +5918,19 @@
   (lambda (tr_0)
     (begin
       (lock-custodians)
-      (let ((current?_0
-             (if (memq
-                  (limit-trigger-limit tr_0)
-                  (custodian-limits (limit-trigger-limit-cust tr_0)))
-               (if (not (1/custodian-shut-down? (limit-trigger-stop tr_0)))
-                 #t
-                 #f)
-               #f)))
-        (begin (unlock-custodians) current?_0)))))
+      (let ((limit-cust_0 (limit-trigger-limit-cust tr_0)))
+        (let ((current?_0
+               (if (let ((or-part_0 (1/custodian-shut-down? limit-cust_0)))
+                     (if or-part_0
+                       or-part_0
+                       (memq
+                        (limit-trigger-limit tr_0)
+                        (custodian-limits limit-cust_0))))
+                 (if (not (1/custodian-shut-down? (limit-trigger-stop tr_0)))
+                   #t
+                   #f)
+                 #f)))
+          (begin (unlock-custodians) current?_0))))))
 (define cell.2$6 (unsafe-make-place-local #f))
 (define place-ensure-wakeup! (lambda () #f))
 (define place-wakeup-initial void)
@@ -5930,12 +5945,24 @@
   (lambda (c_0)
     (let ((app_0 (custodian-place c_0)))
       (eq? app_0 (unsafe-place-local-ref cell.1$2)))))
+(define cell.3$2 (unsafe-make-place-local null))
+(define cell.4$1 (unsafe-make-place-local 0))
+(define defer-pause-update!
+  (lambda (v_0)
+    (if (zero? (unsafe-place-local-ref cell.4$1))
+      (|#%app| custodian-pause-callback v_0)
+      (unsafe-place-local-set!
+       cell.3$2
+       (cons v_0 (unsafe-place-local-ref cell.3$2))))))
 (define do-custodian-shutdown-all
   (let ((do-custodian-shutdown-all_0
          (|#%name|
           do-custodian-shutdown-all
           (lambda (c30_0 only-at-exit?28_0 reason29_0)
             (begin
+              (unsafe-place-local-set!
+               cell.4$1
+               (add1 (unsafe-place-local-ref cell.4$1)))
               (lock-custodians)
               (if (1/custodian-shut-down? c30_0)
                 (void)
@@ -6022,7 +6049,7 @@
                                     (begin
                                       (if (custodian-paused? c30_0)
                                         (hash-remove!
-                                         (unsafe-place-local-ref cell.3$2)
+                                         (unsafe-place-local-ref cell.5$1)
                                          c30_0)
                                         (void))
                                       (let ((p-cref_0
@@ -6039,13 +6066,25 @@
                                           (set-custodian-limits! c30_0 null)
                                           (|#%app|
                                            host:enable-interrupts)))))))))))))))
-              (unlock-custodians))))))
+              (unlock-custodians)
+              (unsafe-place-local-set!
+               cell.4$1
+               (sub1 (unsafe-place-local-ref cell.4$1)))
+              (if (if (zero? (unsafe-place-local-ref cell.4$1))
+                    (pair? (unsafe-place-local-ref cell.3$2))
+                    #f)
+                (let ((vs_0 (unsafe-place-local-ref cell.3$2)))
+                  (begin
+                    (unsafe-place-local-set! cell.3$2 null)
+                    (update-pause! vs_0)))
+                (void)))))))
     (case-lambda
      ((c_0) (do-custodian-shutdown-all_0 c_0 #f 'explicit))
      ((c_0 only-at-exit?_0 reason29_0)
       (do-custodian-shutdown-all_0 c_0 only-at-exit?_0 reason29_0))
      ((c_0 only-at-exit?28_0)
       (do-custodian-shutdown-all_0 c_0 only-at-exit?28_0 'explicit)))))
+(define custodian-lock-barrier (lambda () (future-barrier)))
 (define 1/custodian-shutdown-reason
   (|#%name|
    custodian-shutdown-reason
@@ -6055,9 +6094,11 @@
          (void)
          (raise-argument-error 'custodian-shutdown-reason "custodian?" c_0))
        (begin
-         (lock-custodians)
-         (let ((reason_0 (custodian-reason c_0)))
-           (begin (unlock-custodians) reason_0)))))))
+         (future-barrier)
+         (begin
+           (lock-custodians)
+           (let ((reason_0 (custodian-reason c_0)))
+             (begin (unlock-custodians) reason_0))))))))
 (define custodian-get-shutdown-sema
   (lambda (c_0)
     (begin
@@ -6340,6 +6381,7 @@
                 (if (eq? action35_0 'suspend)
                   (check-suspendable 'custodian-limit-memory stop-cust_0)
                   (void))
+                (future-barrier)
                 (|#%app| place-ensure-wakeup!)
                 (lock-custodians)
                 (if (let ((or-part_0 (1/custodian-shut-down? limit-cust36_0)))
@@ -6422,6 +6464,7 @@
                   (check-suspendable 'custodian-set-memory-limit! stop-cust_0)
                   (void))
                 (check-strict-ancestor 'custodian-set-memory-limit! cust40_0)
+                (future-barrier)
                 (|#%app| place-ensure-wakeup!)
                 (lock-custodians)
                 (if (1/custodian-shut-down? cust40_0)
@@ -6526,59 +6569,61 @@
          (raise-argument-error 'custodian-memory-limits "custodian?" cust_0))
        (let ((cc_0 (1/current-custodian)))
          (begin
-           (lock-custodians)
+           (future-barrier)
            (begin
-             (|#%app| host:disable-interrupts)
-             (let ((limits_0
-                    (reverse$1
-                     (let ((lst_0 (custodian-limits cust_0)))
-                       (letrec*
-                        ((for-loop_0
-                          (|#%name|
-                           for-loop
-                           (lambda (fold-var_0 lst_1)
-                             (if (pair? lst_1)
-                               (let ((limit_0 (unsafe-car lst_1)))
-                                 (let ((rest_0 (unsafe-cdr lst_1)))
-                                   (let ((fold-var_1
-                                          (let ((fold-var_1
-                                                 (cons
-                                                  (let ((stop_0
-                                                         (let ((or-part_0
-                                                                (memory-limit-stop
-                                                                 limit_0)))
-                                                           (if or-part_0
-                                                             or-part_0
-                                                             cust_0))))
-                                                    (let ((app_0
-                                                           (if (let ((or-part_0
-                                                                      (eq?
-                                                                       stop_0
-                                                                       cc_0)))
-                                                                 (if or-part_0
-                                                                   or-part_0
-                                                                   (custodian-subordinate?
-                                                                    stop_0
-                                                                    cc_0)))
-                                                             stop_0
-                                                             #f)))
-                                                      (list
-                                                       (memory-limit-amount
-                                                        limit_0)
-                                                       (memory-limit-action
-                                                        limit_0)
-                                                       app_0
-                                                       (memory-limit-armed?
-                                                        limit_0))))
-                                                  fold-var_0)))
-                                            (values fold-var_1))))
-                                     (for-loop_0 fold-var_1 rest_0))))
-                               fold-var_0)))))
-                        (for-loop_0 null lst_0))))))
-               (begin
-                 (|#%app| host:enable-interrupts)
-                 (unlock-custodians)
-                 limits_0)))))))))
+             (lock-custodians)
+             (begin
+               (|#%app| host:disable-interrupts)
+               (let ((limits_0
+                      (reverse$1
+                       (let ((lst_0 (custodian-limits cust_0)))
+                         (letrec*
+                          ((for-loop_0
+                            (|#%name|
+                             for-loop
+                             (lambda (fold-var_0 lst_1)
+                               (if (pair? lst_1)
+                                 (let ((limit_0 (unsafe-car lst_1)))
+                                   (let ((rest_0 (unsafe-cdr lst_1)))
+                                     (let ((fold-var_1
+                                            (let ((fold-var_1
+                                                   (cons
+                                                    (let ((stop_0
+                                                           (let ((or-part_0
+                                                                  (memory-limit-stop
+                                                                   limit_0)))
+                                                             (if or-part_0
+                                                               or-part_0
+                                                               cust_0))))
+                                                      (let ((app_0
+                                                             (if (let ((or-part_0
+                                                                        (eq?
+                                                                         stop_0
+                                                                         cc_0)))
+                                                                   (if or-part_0
+                                                                     or-part_0
+                                                                     (custodian-subordinate?
+                                                                      stop_0
+                                                                      cc_0)))
+                                                               stop_0
+                                                               #f)))
+                                                        (list
+                                                         (memory-limit-amount
+                                                          limit_0)
+                                                         (memory-limit-action
+                                                          limit_0)
+                                                         app_0
+                                                         (memory-limit-armed?
+                                                          limit_0))))
+                                                    fold-var_0)))
+                                              (values fold-var_1))))
+                                       (for-loop_0 fold-var_1 rest_0))))
+                                 fold-var_0)))))
+                          (for-loop_0 null lst_0))))))
+                 (begin
+                   (|#%app| host:enable-interrupts)
+                   (unlock-custodians)
+                   limits_0))))))))))
 (define update-immediate-limit!
   (lambda (c_0)
     (begin
@@ -6665,21 +6710,23 @@
             "(not/c (or/c custodian? place?))"
             v_0))
          (begin
-           (lock-custodians)
-           (let ((ok?_0
-                  (if (not (1/custodian-shut-down? cust_0))
-                    (begin (add-account-root! cust_0 v_0) #t)
-                    #f)))
-             (begin
-               (unlock-custodians)
-               (if ok?_0
-                 (void)
-                 (raise-arguments-error
-                  'custodian-account-root!
-                  "the custodian has been shut down"
-                  "custodian"
-                  cust_0))))))))))
-(define cell.3$2 (unsafe-make-place-local (make-hasheq)))
+           (future-barrier)
+           (begin
+             (lock-custodians)
+             (let ((ok?_0
+                    (if (not (1/custodian-shut-down? cust_0))
+                      (begin (add-account-root! cust_0 v_0) #t)
+                      #f)))
+               (begin
+                 (unlock-custodians)
+                 (if ok?_0
+                   (void)
+                   (raise-arguments-error
+                    'custodian-account-root!
+                    "the custodian has been shut down"
+                    "custodian"
+                    cust_0)))))))))))
+(define cell.5$1 (unsafe-make-place-local (make-hasheq)))
 (define custodian-pause-callback (lambda (v_0) (void)))
 (define set-custodian-pause-callback!
   (lambda (proc_0) (set! custodian-pause-callback proc_0)))
@@ -6688,7 +6735,7 @@
     (let ((p-cref_0 (custodian-parent-reference c_0)))
       (if p-cref_0 (custodian-reference->custodian p-cref_0) #f))))
 (define any-custodian-paused?
-  (lambda () (positive? (hash-count (unsafe-place-local-ref cell.3$2)))))
+  (lambda () (positive? (hash-count (unsafe-place-local-ref cell.5$1)))))
 (define custodian-paused-in-chain?
   (lambda (c_0)
     (letrec*
@@ -6750,7 +6797,7 @@
                null
                (begin
                  (set-custodian-paused?! c_0 #t)
-                 (hash-set! (unsafe-place-local-ref cell.3$2) c_0 #t)
+                 (hash-set! (unsafe-place-local-ref cell.5$1) c_0 #t)
                  (managed-in-tree c_0 null)))))
         (begin (unlock-custodians) (update-pause! vs_0))))))
 (define do-custodian-resume-all
@@ -6763,7 +6810,7 @@
                    #f)
                (begin
                  (set-custodian-paused?! c_0 #f)
-                 (hash-remove! (unsafe-place-local-ref cell.3$2) c_0)
+                 (hash-remove! (unsafe-place-local-ref cell.5$1) c_0)
                  (managed-in-tree c_0 null))
                null)))
         (begin (unlock-custodians) (update-pause! vs_0))))))
@@ -6813,12 +6860,14 @@
          (void)
          (raise-argument-error 'custodian-suspended? "custodian?" c_0))
        (begin
-         (lock-custodians)
-         (let ((paused?_0
-                (if (not (1/custodian-shut-down? c_0))
-                  (custodian-paused-in-chain? c_0)
-                  #f)))
-           (begin (unlock-custodians) paused?_0)))))))
+         (future-barrier)
+         (begin
+           (lock-custodians)
+           (let ((paused?_0
+                  (if (not (1/custodian-shut-down? c_0))
+                    (custodian-paused-in-chain? c_0)
+                    #f)))
+             (begin (unlock-custodians) paused?_0))))))))
 (define finish_2584
   (make-struct-type-install-properties
    '(limit-view)
@@ -8437,7 +8486,7 @@
             (do-thread-suspend t_0)
             (do-kill-thread t_0))
           (void))
-        (thread-update-custodian-pause! t_0)))))
+        (defer-pause-update! t_0)))))
 (define remove-dead-evt-custodian
   (lambda (evt_0 c_0)
     (let ((new-crs_0
@@ -8953,11 +9002,14 @@
      ((t_0) (thread-update-custodian-pause!_0 t_0 #f))
      ((t_0 transitive?37_0)
       (thread-update-custodian-pause!_0 t_0 transitive?37_0)))))
-(define cell.2$5 (unsafe-make-place-local (make-hasheq)))
+(define cell.2$5 (unsafe-make-place-local #f))
 (define set-thread-custodian-paused!
   (lambda (t_0 paused?_0)
     (begin
       (set-thread-custodian-paused?! t_0 paused?_0)
+      (if (unsafe-place-local-ref cell.2$5)
+        (void)
+        (unsafe-place-local-set! cell.2$5 (make-hasheq)))
       (if paused?_0
         (hash-set! (unsafe-place-local-ref cell.2$5) t_0 #t)
         (hash-remove! (unsafe-place-local-ref cell.2$5) t_0)))))
@@ -12849,10 +12901,10 @@
   (|#%name|
    set-parallel-thread-pool-custodian-reference!
    (record-mutator struct:parallel-thread-pool 3)))
-(define finish_2892
+(define finish_3055
   (make-struct-type-install-properties
    '(parallel*)
-   4
+   5
    0
    #f
    null
@@ -12868,8 +12920,8 @@
    (|#%nongenerative-uid| parallel*)
    #f
    #f
-   '(4 . 6)))
-(define effect_2913 (finish_2892 struct:parallel*))
+   '(5 . 22)))
+(define effect_2913 (finish_3055 struct:parallel*))
 (define parallel*3.1
   (|#%name|
    parallel*
@@ -12930,6 +12982,21 @@
        (parallel*-cells_2936 s)
        ($value
         (impersonate-ref parallel*-cells_2936 struct:parallel* 3 s 'cells))))))
+(define parallel*-committed?_2621
+  (|#%name| parallel*-committed? (record-accessor struct:parallel* 4)))
+(define parallel*-committed?
+  (|#%name|
+   parallel*-committed?
+   (lambda (s)
+     (if (parallel*?_2681 s)
+       (parallel*-committed?_2621 s)
+       ($value
+        (impersonate-ref
+         parallel*-committed?_2621
+         struct:parallel*
+         4
+         s
+         'committed?))))))
 (define set-parallel*-thread!_2279
   (|#%name| set-parallel*-thread! (record-mutator struct:parallel* 1)))
 (define set-parallel*-thread!
@@ -12964,6 +13031,23 @@
          s
          v
          'stop?))))))
+(define set-parallel*-committed?!_2197
+  (|#%name| set-parallel*-committed?! (record-mutator struct:parallel* 4)))
+(define set-parallel*-committed?!
+  (|#%name|
+   set-parallel*-committed?!
+   (lambda (s v)
+     (if (parallel*?_2681 s)
+       (set-parallel*-committed?!_2197 s v)
+       ($value
+        (impersonate-set!
+         set-parallel*-committed?!_2197
+         struct:parallel*
+         4
+         4
+         s
+         v
+         'committed?))))))
 (define future-stop?
   (lambda (f_0)
     (let ((p_0 (future*-parallel f_0))) (if p_0 (parallel*-stop? p_0) #f))))
@@ -13535,6 +13619,7 @@
                             (call-with-continuation-prompt
                              (lambda ()
                                (begin
+                                 (flush-end-atomic-callbacks!)
                                  (end-atomic/no-barrier-exit)
                                  (|#%app| thunk_0)))
                              future-start-prompt-tag
@@ -13829,38 +13914,71 @@
                                  (create-future thunk-in-prompt_0 #f #f)))
                             (call-with-values
                              (lambda ()
-                               (let ((temp61_0 (object-name thunk11_0)))
-                                 (let ((temp67_0
-                                        (lambda ()
-                                          (letrec*
-                                           ((loop_0
-                                             (|#%name|
-                                              loop
-                                              (lambda ()
-                                                (call-with-continuation-prompt
+                               (let ((with-handlers-predicate58_0
+                                      (|#%name|
+                                       with-handlers-predicate58
+                                       (lambda (e_0) (eq? pool-in9_0 'own)))))
+                                 (let ((with-handlers-handler59_0
+                                        (|#%name|
+                                         with-handlers-handler59
+                                         (lambda (e_0)
+                                           (begin
+                                             (start-atomic)
+                                             (begin0
+                                               (do-parallel-thread-pool-close
+                                                pool_0)
+                                               (end-atomic))
+                                             (raise e_0))))))
+                                   (let ((bpz_0
+                                          (continuation-mark-set-first
+                                           #f
+                                           break-enabled-key)))
+                                     (call-handled-body
+                                      bpz_0
+                                      (lambda (e_0)
+                                        (select-handler/breaks-as-is
+                                         e_0
+                                         bpz_0
+                                         (list
+                                          (cons
+                                           with-handlers-predicate58_0
+                                           with-handlers-handler59_0))))
+                                      (lambda ()
+                                        (let ((temp61_0
+                                               (object-name thunk11_0)))
+                                          (let ((temp67_0
                                                  (lambda ()
-                                                   (touch-blocked me-f_0))
-                                                 future-start-prompt-tag
-                                                 (lambda args_0 (loop_0)))))))
-                                           (loop_0)))))
-                                   (let ((temp61_1 temp61_0))
-                                     (do-make-thread.1
-                                      #f
-                                      parallel-break-disabled-cell
-                                      cust_0
-                                      #f
-                                      keep-result?10_0
-                                      temp61_1
-                                      #t
-                                      #f
-                                      #f
-                                      'thread
-                                      temp67_0)))))
+                                                   (letrec*
+                                                    ((loop_0
+                                                      (|#%name|
+                                                       loop
+                                                       (lambda ()
+                                                         (call-with-continuation-prompt
+                                                          (lambda ()
+                                                            (touch-blocked
+                                                             me-f_0))
+                                                          future-start-prompt-tag
+                                                          (lambda args_0
+                                                            (loop_0)))))))
+                                                    (loop_0)))))
+                                            (let ((temp61_1 temp61_0))
+                                              (do-make-thread.1
+                                               #f
+                                               parallel-break-disabled-cell
+                                               cust_0
+                                               #f
+                                               keep-result?10_0
+                                               temp61_1
+                                               #t
+                                               #f
+                                               #f
+                                               'thread
+                                               temp67_0))))))))))
                              (lambda (th_0 cells_0)
                                (begin
                                  (set-future*-parallel!
                                   me-f_0
-                                  (parallel*3.1 pool_0 th_0 #f cells_0))
+                                  (parallel*3.1 pool_0 th_0 #f cells_0 #f))
                                  (let ((departure-box_0 (box pool_0)))
                                    (begin
                                      (let ((cb_0
@@ -13881,46 +13999,32 @@
                                        (set-thread-kill-callbacks!
                                         th_0
                                         (vector null cb_0)))
-                                     (begin
-                                       (thread-push-suspend+resume-callbacks!
-                                        (lambda ()
-                                          (future-external-stop me-f_0))
-                                        (lambda ()
-                                          (future-external-resume me-f_0))
-                                        th_0)
-                                       (begin
-                                         (|#%app|
-                                          host:will-register
-                                          (unsafe-place-local-ref cell.2$2)
-                                          departure-box_0
-                                          parallel-thread-unreachable)
-                                         (let ((paused-at-start?_0
-                                                (begin
-                                                  (start-atomic)
-                                                  (begin0
-                                                    (thread-custodians-suspended?
-                                                     th_0)
-                                                    (end-atomic)))))
-                                           (begin
-                                             (if paused-at-start?_0
-                                               (set-parallel*-stop?!
-                                                (future*-parallel me-f_0)
-                                                #t)
-                                               (void))
-                                             (schedule-future!.1 #t #f me-f_0)
-                                             (start-atomic)
-                                             (begin0
-                                               (let ((paused?_0
-                                                      (thread-update-custodian-pause!
-                                                       th_0)))
-                                                 (if (if paused-at-start?_0
-                                                       (not paused?_0)
-                                                       #f)
-                                                   (future-external-resume
-                                                    me-f_0)
-                                                   (void)))
-                                               (end-atomic))
-                                             th_0)))))))))))))))))))))
+                                     (thread-push-suspend+resume-callbacks!
+                                      (lambda () (future-external-stop me-f_0))
+                                      (lambda ()
+                                        (future-external-resume me-f_0))
+                                      th_0)
+                                     (|#%app|
+                                      host:will-register
+                                      (unsafe-place-local-ref cell.2$2)
+                                      departure-box_0
+                                      parallel-thread-unreachable)
+                                     (commit-future-to-pool! me-f_0)
+                                     (start-atomic)
+                                     (begin0
+                                       (let ((p_0 (future*-parallel me-f_0)))
+                                         (begin
+                                           (thread-update-custodian-pause!
+                                            th_0)
+                                           (set-parallel*-committed?! p_0 #t)
+                                           (if (thread-suspended? th_0)
+                                             (set-parallel*-stop?! p_0 #t)
+                                             (schedule-future!.1
+                                              #f
+                                              #f
+                                              me-f_0))))
+                                       (end-atomic))
+                                     th_0)))))))))))))))))
     (|#%name|
      thread/parallel
      (case-lambda
@@ -13958,7 +14062,7 @@
                  (begin
                    (set-future*-parallel!
                     me-f_0
-                    (parallel*3.1 pool_0 #f #f #f))
+                    (parallel*3.1 pool_0 #f #f #f #t))
                    me-f_0)))
              (1/would-be-future thunk_0))))
       (dynamic-wind
@@ -14062,23 +14166,23 @@
                             f_0
                             (hash-set (future*-dependents f_0) 'place #t))
                            (lock-release (future*-lock f_0))
-                           (let ((temp76_0 (future*-id f_0)))
+                           (let ((temp77_0 (future*-id f_0)))
                              (log-future.1
                               #f
                               #f
                               #f
                               unsafe-undefined
                               'touch-pause
-                              temp76_0))
+                              temp77_0))
                            (1/sync (future-evt1.1 f_0 #f))
-                           (let ((temp78_0 (future*-id f_0)))
+                           (let ((temp79_0 (future*-id f_0)))
                              (log-future.1
                               #f
                               #f
                               #f
                               unsafe-undefined
                               'touch-resume
-                              temp78_0))
+                              temp79_0))
                            (1/touch f_0)))
                        (if (future*? s_0)
                          (if (current-future-in-future-thread)
@@ -14093,23 +14197,23 @@
                              (dependent-on-future f_0)
                              (begin
                                (lock-release (future*-lock f_0))
-                               (let ((temp80_0 (future*-id f_0)))
+                               (let ((temp81_0 (future*-id f_0)))
                                  (log-future.1
                                   #f
                                   #f
                                   #f
                                   unsafe-undefined
                                   'touch-pause
-                                  temp80_0))
+                                  temp81_0))
                                (1/sync (future-evt1.1 f_0 #f))
-                               (let ((temp82_0 (future*-id f_0)))
+                               (let ((temp83_0 (future*-id f_0)))
                                  (log-future.1
                                   #f
                                   #f
                                   #f
                                   unsafe-undefined
                                   'touch-resume
-                                  temp82_0))
+                                  temp83_0))
                                (1/touch f_0)))
                            (begin
                              (lock-release (future*-lock f_0))
@@ -14131,11 +14235,11 @@
               (begin (lock-release (future*-lock f_0)) #f)
               (begin
                 (|#%app|
-                 (let ((temp87_0
+                 (let ((temp88_0
                         (lambda () (lock-release (future*-lock f_0)))))
-                   (let ((temp88_0 (current-thread/in-racket)))
-                     (let ((temp87_1 temp87_0))
-                       (thread-deschedule!.1 temp87_1 temp88_0 #f 'future)))))
+                   (let ((temp89_0 (current-thread/in-racket)))
+                     (let ((temp88_1 temp88_0))
+                       (thread-deschedule!.1 temp88_1 temp89_0 #f 'future)))))
                 (touch-blocked f_0)))))))))
 (define dependent-on-future
   (lambda (f_0)
@@ -14174,14 +14278,14 @@
              authentic
              break-enabled-key
              parallel-break-disabled-cell
-             (let ((temp93_0
+             (let ((temp94_0
                     (lambda ()
                       (begin
                         (1/current-future #f)
                         (unsafe-abort-current-continuation/no-wind
                          future-start-prompt-tag
                          (void))))))
-               (future-suspend.1 temp93_0 #t #f))))
+               (future-suspend.1 temp94_0 #t #f))))
           (void)))
       (void))))
 (define future-suspend.1
@@ -14221,26 +14325,27 @@
                       (set-future*-suspend-timestamp! me-f_0 timestamp_0))
                     (void))
                   (if reschedule?12_0 (schedule-future!.1 #f #f me-f_0) (void))
+                  (if (in-racket-thread?) (void) (flush-end-atomic-callbacks!))
                   (lock-release (future*-lock me-f_0))
                   (if touching-f16_0
-                    (let ((temp96_0 (future*-id me-f_0)))
-                      (let ((temp97_0 (future*-id touching-f16_0)))
-                        (let ((temp98_0
+                    (let ((temp97_0 (future*-id me-f_0)))
+                      (let ((temp98_0 (future*-id touching-f16_0)))
+                        (let ((temp99_0
                                (if timestamp_0
                                  timestamp_0
                                  (current-inexact-milliseconds))))
-                          (let ((temp97_1 temp97_0) (temp96_1 temp96_0))
+                          (let ((temp98_1 temp98_0) (temp97_1 temp97_0))
                             (log-future.1
-                             temp97_1
+                             temp98_1
                              #f
                              #f
-                             temp98_0
+                             temp99_0
                              'touch
-                             temp96_1)))))
+                             temp97_1)))))
                     (void))
                   (if timestamp_0
-                    (let ((temp100_0 (future*-id me-f_0)))
-                      (log-future.1 #f #f #f timestamp_0 'suspend temp100_0))
+                    (let ((temp101_0 (future*-id me-f_0)))
+                      (log-future.1 #f #f #f timestamp_0 'suspend temp101_0))
                     (void))
                   (if reschedule13_0
                     (|#%app| reschedule13_0)
@@ -14343,9 +14448,11 @@
                       (eq? 'future (thread-interrupt-callback th_0))))
                 (let ((tmp_0 (future*-state f_0)))
                   (if (eq? tmp_0 #f)
-                    (schedule-future!.1 #f #f f_0)
-                    (if (eq? tmp_0 'blocked)
-                      (set-thread-interrupt-callback! th_0 #f)
+                    (if (parallel*-committed? (future*-parallel f_0))
+                      (schedule-future!.1 #f #f f_0)
+                      (void))
+                    (if (if (eq? tmp_0 'blocked) #t (eq? tmp_0 'done))
+                      (if th_0 (set-thread-interrupt-callback! th_0 #f) (void))
                       (void))))
                 (void))
               (lock-release (future*-lock f_0))))))
@@ -14528,6 +14635,30 @@
    kill-future-scheduler
    (lambda (for-parallel?20_0 s22_0)
      (scheduler-sync-for-shutdown s22_0 'exit-request))))
+(define commit-future-to-pool!
+  (lambda (f_0)
+    (begin
+      (start-uninterruptible)
+      (let ((s_0 (future-scheduler f_0)))
+        (let ((pool_0 (parallel*-pool (future*-parallel f_0))))
+          (begin
+            (mutex-acquire (scheduler-mutex s_0))
+            (let ((capacity_0 (sub1 (parallel-thread-pool-capacity pool_0))))
+              (if (>= capacity_0 0)
+                (begin
+                  (set-parallel-thread-pool-capacity! pool_0 capacity_0)
+                  (set-parallel-thread-pool-swimmers!
+                   pool_0
+                   (add1 (parallel-thread-pool-swimmers pool_0)))
+                  (mutex-release (scheduler-mutex s_0))
+                  (end-atomic/no-barrier-exit))
+                (begin
+                  (set-future*-state! f_0 'failed)
+                  (mutex-release (scheduler-mutex s_0))
+                  (end-atomic/no-barrier-exit)
+                  (raise-arguments-error
+                   'thread
+                   "the parallel thread pool has been closed"))))))))))
 (define schedule-future!.1
   (|#%name|
    schedule-future!
@@ -14776,80 +14907,15 @@
                       TICKS
                       (lambda ()
                         (if (not-atomic-mode?)
-                          (call-with-values
-                           (lambda ()
-                             (if (worker-pinged? w_0)
-                               (begin
-                                 (mutex-acquire (scheduler-mutex s_0))
-                                 (let ((exit?_0
-                                        (eq?
-                                         (worker-state w_0)
-                                         'exit-request)))
-                                   (let ((shut-down?_0
-                                          (custodian-shut-down?/other-pthread*
-                                           (future*-custodian f_0))))
-                                     (begin
-                                       (worker-check-in w_0)
-                                       (mutex-release (scheduler-mutex s_0))
-                                       (values exit?_0 shut-down?_0)))))
-                               (values #f #f)))
-                           (lambda (exit?_0 shut-down?_0)
-                             (begin
-                               (if (if exit?_0
-                                     exit?_0
-                                     (if shut-down?_0
-                                       shut-down?_0
-                                       (future-stop? f_0)))
-                                 (begin
-                                   (lock-acquire (future*-lock f_0))
-                                   (future-maybe-notify-stop f_0)
-                                   (set-future*-state! f_0 #f)
-                                   (on-transition-to-unfinished)
-                                   (future-suspend.1 #f #f #f))
-                                 (void))
-                               (if (eq? (scheduler-round-robin s_0) 'round)
-                                 (begin
-                                   (1/check-for-break)
-                                   (begin
-                                     (mutex-acquire (scheduler-mutex s_0))
-                                     (let ((others?_0
-                                            (if (scheduler-futures-head s_0)
-                                              (zero? (scheduler-capacity s_0))
-                                              #f)))
-                                       (begin
-                                         (mutex-release (scheduler-mutex s_0))
-                                         (if others?_0
-                                           (begin
-                                             (lock-acquire (future*-lock f_0))
-                                             (begin
-                                               (future-maybe-notify-stop f_0)
-                                               (let ((stop?_0
-                                                      (future-stop? f_0)))
-                                                 (begin
-                                                   (set-future*-state! f_0 #f)
-                                                   (let ((temp117_0
-                                                          (not stop?_0)))
-                                                     (let ((temp118_0
-                                                            (lambda ()
-                                                              (begin
-                                                                (|#%app|
-                                                                 set-engine-thread-cell-state!
-                                                                 #f)
-                                                                (unsafe-abort-current-continuation/no-wind
-                                                                 future-scheduler-prompt-tag
-                                                                 (void))))))
-                                                       (future-suspend.1
-                                                        temp118_0
-                                                        temp117_0
-                                                        #f)))
-                                                   (void)))))
-                                           (void))))))
-                                 (void)))))
-                          (void)))
+                          (if (eq? (future*-state f_0) 'running)
+                            (check-in-running-future f_0 w_0 s_0)
+                            (void))
+                          (add-end-atomic-callback! expire-future-engine)))
                       (lambda (e_2 results_0 leftover-ticks_0)
                         (if e_2
                           (loop_0 e_2)
                           (begin
+                            (flush-end-atomic-callbacks!)
                             (if (future*-parallel f_0)
                               (if (increment-place-parallel-count! -1)
                                 (|#%app| wakeup-this-place)
@@ -14857,13 +14923,77 @@
                               (void))
                             (|#%app| done_0 (void))))))))))
                 (loop_0 e_0))))
-            (let ((temp115_0 (future*-id f_0)))
-              (log-future.1 #f #f #f unsafe-undefined 'end-work temp115_0))
+            (let ((temp116_0 (future*-id f_0)))
+              (log-future.1 #f #f #f unsafe-undefined 'end-work temp116_0))
             (1/current-future 'worker)
             (set-box! (worker-current-future-box w_0) #f)
             (if (scheduler-round-robin s_0)
               (set-scheduler-round-robin! s_0 'round)
               (void))))))))
+(define expire-future-engine
+  (lambda ()
+    (if (future*? (1/current-future)) (|#%app| engine-timeout) (void))))
+(define check-in-running-future
+  (lambda (f_0 w_0 s_0)
+    (call-with-values
+     (lambda ()
+       (if (worker-pinged? w_0)
+         (begin
+           (mutex-acquire (scheduler-mutex s_0))
+           (let ((exit?_0 (eq? (worker-state w_0) 'exit-request)))
+             (let ((shut-down?_0
+                    (custodian-shut-down?/other-pthread*
+                     (future*-custodian f_0))))
+               (begin
+                 (worker-check-in w_0)
+                 (mutex-release (scheduler-mutex s_0))
+                 (values exit?_0 shut-down?_0)))))
+         (values #f #f)))
+     (lambda (exit?_0 shut-down?_0)
+       (begin
+         (if (if exit?_0
+               exit?_0
+               (if shut-down?_0 shut-down?_0 (future-stop? f_0)))
+           (begin
+             (lock-acquire (future*-lock f_0))
+             (future-maybe-notify-stop f_0)
+             (set-future*-state! f_0 #f)
+             (on-transition-to-unfinished)
+             (future-suspend.1 #f #f #f))
+           (void))
+         (if (eq? (scheduler-round-robin s_0) 'round)
+           (begin
+             (1/check-for-break)
+             (begin
+               (mutex-acquire (scheduler-mutex s_0))
+               (let ((others?_0
+                      (if (scheduler-futures-head s_0)
+                        (zero? (scheduler-capacity s_0))
+                        #f)))
+                 (begin
+                   (mutex-release (scheduler-mutex s_0))
+                   (if others?_0
+                     (begin
+                       (lock-acquire (future*-lock f_0))
+                       (begin
+                         (future-maybe-notify-stop f_0)
+                         (let ((stop?_0 (future-stop? f_0)))
+                           (begin
+                             (set-future*-state! f_0 #f)
+                             (let ((temp118_0 (not stop?_0)))
+                               (let ((temp119_0
+                                      (lambda ()
+                                        (begin
+                                          (|#%app|
+                                           set-engine-thread-cell-state!
+                                           #f)
+                                          (unsafe-abort-current-continuation/no-wind
+                                           future-scheduler-prompt-tag
+                                           (void))))))
+                                 (future-suspend.1 temp119_0 temp118_0 #f)))
+                             (void)))))
+                     (void))))))
+           (void)))))))
 (define scheduler-sync-for-shutdown
   (lambda (s_0 request_0)
     (begin
@@ -14993,44 +15123,62 @@
          (void))))))
 (define scheduler-add-thread-custodian-mapping!
   (lambda (s_0 ht_0)
-    (if s_0
-      (begin
-        (let ((lst_0 (scheduler-workers s_0)))
-          (letrec*
-           ((for-loop_0
+    (let ((future-custodian_0
+           (|#%name|
+            future-custodian
+            (lambda (f_0)
+              (let ((or-part_0 (future*-custodian f_0)))
+                (if or-part_0
+                  or-part_0
+                  (let ((p_0 (future*-parallel f_0)))
+                    (if p_0
+                      (let ((th_0 (parallel*-thread p_0)))
+                        (if (1/thread? th_0)
+                          (thread-representative-custodian th_0)
+                          #f))
+                      #f))))))))
+      (let ((add!_0
              (|#%name|
-              for-loop
-              (lambda (lst_1)
-                (if (pair? lst_1)
-                  (let ((w_0 (unsafe-car lst_1)))
-                    (let ((rest_0 (unsafe-cdr lst_1)))
-                      (begin
-                        (let ((f_0 (unbox (worker-current-future-box w_0))))
-                          (if f_0
-                            (let ((c_0
-                                   (let ((or-part_0 (future*-custodian f_0)))
-                                     (if or-part_0
-                                       or-part_0
-                                       (let ((th_0
-                                              (parallel*-thread
-                                               (future*-parallel f_0))))
-                                         (if th_0
-                                           (thread-representative-custodian
-                                            th_0)
-                                           #f))))))
-                              (if c_0
-                                (hash-set!
-                                 ht_0
-                                 c_0
-                                 (let ((app_0 (worker-pthread w_0)))
-                                   (cons app_0 (hash-ref ht_0 c_0 null))))
+              add!
+              (lambda (c_0 v_0)
+                (hash-set! ht_0 c_0 (cons v_0 (hash-ref ht_0 c_0 null)))))))
+        (if s_0
+          (begin
+            (let ((lst_0 (scheduler-workers s_0)))
+              (letrec*
+               ((for-loop_0
+                 (|#%name|
+                  for-loop
+                  (lambda (lst_1)
+                    (if (pair? lst_1)
+                      (let ((w_0 (unsafe-car lst_1)))
+                        (let ((rest_0 (unsafe-cdr lst_1)))
+                          (begin
+                            (let ((f_0
+                                   (unbox (worker-current-future-box w_0))))
+                              (if f_0
+                                (let ((c_0 (future-custodian_0 f_0)))
+                                  (if c_0
+                                    (add!_0 c_0 (worker-pthread w_0))
+                                    (void)))
                                 (void)))
-                            (void)))
-                        (for-loop_0 rest_0))))
-                  (values))))))
-           (for-loop_0 lst_0)))
-        (void))
-      (void))))
+                            (for-loop_0 rest_0))))
+                      (values))))))
+               (for-loop_0 lst_0)))
+            (void)
+            (letrec*
+             ((loop_0
+               (|#%name|
+                loop
+                (lambda (f_0)
+                  (if f_0
+                    (let ((c_0 (future-custodian_0 f_0)))
+                      (begin
+                        (if c_0 (add!_0 c_0 f_0) (void))
+                        (loop_0 (future*-next f_0))))
+                    (void))))))
+             (loop_0 (scheduler-futures-head s_0))))
+          (void))))))
 (define 1/reset-future-logs-for-tracing!
   (|#%name|
    reset-future-logs-for-tracing!
