@@ -10,17 +10,26 @@
          "record.rkt"
          "core.rkt"
          "conn13.rkt"
-         "client13.rkt")
+         "client13.rkt"
+         "server13.rkt")
 
 (provide tls-step
          tls-start
          make-tls-client
+         make-tls-server
          (all-from-out "core.rkt"))
 
 (define (make-tls-client config)
   (unless (memq 'tls13 (tls-config-versions config))
     (error 'make-tls-client "TLS 1.2-only configurations are not supported yet"))
   (make-machine config 'client #f (make-reader 'tls13) client13-start))
+
+(define (make-tls-server config)
+  (unless (memq 'tls13 (tls-config-versions config))
+    (error 'make-tls-server "TLS 1.2-only configurations are not supported yet"))
+  (unless (or (tls-config-identity config) (tls-config-sni-select config))
+    (error 'make-tls-server "a server needs an identity"))
+  (make-machine config 'server #f (make-reader 'tls13) server13-start))
 
 ;; (values machine* out events)
 (define (tls-step m input)
@@ -49,7 +58,9 @@
      (pump (guard m (lambda (m) ((machine-on-decision m) m (tls-input-decide-decision input)))))]
     [(tls-input-send? input)
      (case (machine-phase m)
-       [(open) (guard m (lambda (m) (send-app-data m (tls-input-send-bytes input))))]
+       [(open)
+        (when (machine-write-closed? m) (raise-arguments-error 'tls-step "the write direction is closed"))
+        (guard m (lambda (m) (send-app-data m (tls-input-send-bytes input))))]
        [(closed) (raise-arguments-error 'tls-step "the connection is closed")]
        [else (struct-copy machine m [app-queue (cons (tls-input-send-bytes input) (machine-app-queue m))])])]
     [(tls-input-close? input)
@@ -62,7 +73,9 @@
        (raise-arguments-error 'tls-step "KeyUpdate needs an open TLS 1.3 connection" "phase" (machine-phase m)))
      (guard m (lambda (m) (conn13-send-key-update m (tls-input-key-update-request-peer? input))))]
     [(tls-input-request-client-auth? input)
-     (raise-arguments-error 'tls-step "post-handshake client authentication requests are not supported yet")]
+     (unless (and (eq? (machine-phase m) 'open) (eq? (machine-version m) 'tls13) (eq? (machine-role m) 'server))
+       (raise-arguments-error 'tls-step "a client authentication request needs an open TLS 1.3 server connection" "phase" (machine-phase m)))
+     (guard m (lambda (m) (conn13-request-client-auth m (tls-input-request-client-auth-require? input))))]
     [else (raise-argument-error 'tls-step "tls-input?" input)]))
 
 ;; Consume buffered handshake messages and records until nothing more can
