@@ -222,6 +222,41 @@
   (check "subregion limit point" (< (* steps vector-kb 1024) (* 21 MB))))
 
 ;; ----------------------------------------
+;; `call-with-memory-region` directs the current thread's allocation
+
+(let ()
+  (define c (make-memory-region-custodian))
+  (define before (current-memory-use c))
+  (define data (call-with-memory-region c (lambda () (allocate-kb 4096))))
+  (define data-bytes (* 4096 vector-kb 1024))
+  (gc!)
+  (check "call-with-memory-region counts" (>= (- (current-memory-use c) before) data-bytes))
+  (define after (current-memory-use c))
+  (define more (allocate-kb 4096))
+  (gc!)
+  (check "allocation afterward is not counted" (< (- (current-memory-use c) after) MB))
+  ;; an exception restores the region
+  (with-handlers ([exn:fail? void])
+    (call-with-memory-region c (lambda () (error "out"))))
+  (define after-exn (current-memory-use c))
+  (define more2 (allocate-kb 4096))
+  (gc!)
+  (check "allocation after an exception is not counted" (< (- (current-memory-use c) after-exn) MB))
+  ;; results pass through
+  (check "results" (equal? (call-with-values (lambda () (call-with-memory-region c (lambda () (values 1 2))))
+                                             list)
+                           '(1 2)))
+  ;; a custodian cannot direct allocation to a region it does not manage
+  (define sibling (make-memory-region-custodian))
+  (define err (in-thread c (lambda ()
+                             (with-handlers ([exn:fail:contract? (lambda (e) 'denied)])
+                               (call-with-memory-region sibling void)))))
+  (check "not managed" (eq? err 'denied))
+  (check "data intact" (and (= (length data) 4096) (= (length more) 4096) (= (length more2) 4096)))
+  (custodian-shutdown-all c)
+  (custodian-shutdown-all sibling))
+
+;; ----------------------------------------
 ;; Ordinary custodians are not affected
 
 (let ()

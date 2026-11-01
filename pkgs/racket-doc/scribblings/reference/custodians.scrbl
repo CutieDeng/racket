@@ -60,7 +60,24 @@ toward that region and its limits.
 A thread allocates in the region of the custodian that is current when
 the thread is created; @racket[thread-resume] with another custodian
 does not change its region. Memory that the run-time system allocates on
-behalf of all threads, such as for scheduling, is in no region.
+behalf of all threads, such as for scheduling, is in no region. See
+also @racket[call-with-memory-region].
+
+@history[#:added "9.3.16"]}
+
+@defproc[(call-with-memory-region [cust custodian?] [thunk (-> any)]) any]{
+
+Calls @racket[thunk] with the current thread allocating in the
+@tech{memory region} of @racket[cust], and returns the results of
+@racket[thunk]. Use it when code does work on behalf of code that it
+runs under @racket[cust], such as parsing input for it, so that the
+memory counts toward @racket[cust]'s region and its limits.
+
+The current custodian must be @racket[cust] or manage it; otherwise,
+the @exnraise[exn:fail:contract]. When control leaves @racket[thunk]
+(normally, by an exception, or through a continuation jump), the thread
+allocates in its previous region again. Threads and futures created by
+@racket[thunk] allocate in the region of their own custodian.
 
 @history[#:added "9.3.16"]}
 

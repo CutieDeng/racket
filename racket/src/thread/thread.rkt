@@ -29,6 +29,7 @@
          thread-dead?
          
          thread-wait
+         call-with-memory-region
          thread-suspend
          thread-resume
          thread-suspend-evt
@@ -159,7 +160,7 @@
 
                      [cpu-time #:mutable] ; accumulates CPU time in milliseconds
 
-                     memory-region ; where the thread allocates (see `make-memory-region-custodian`), 0 for none
+                     [memory-region #:mutable] ; where the thread allocates (see `make-memory-region-custodian`), 0 for none
 
                      [future #:mutable])  ; saved would-be future or parallel-thread future
   #:authentic
@@ -1417,3 +1418,42 @@
                 (and (not (eq? e 'done))
                      (not (eq? e 'running))
                      e))))))
+
+;; ----------------------------------------
+;; Memory regions
+
+;; Runs `thunk` with the current thread allocating in the memory region
+;; of `c` (see `make-memory-region-custodian`), as when a host does work
+;; on behalf of code that it runs under `c`; only a custodian that
+;; manages `c` can direct allocation to its region
+(define/who (call-with-memory-region c thunk)
+  (check who custodian? c)
+  (check who (procedure-arity-includes/c 0) thunk)
+  (define cc (current-custodian))
+  (unless (or (eq? c cc)
+              (custodian-subordinate? c cc))
+    (raise-arguments-error who "the current custodian does not manage the given custodian"
+                           "custodian" c
+                           "current custodian" cc))
+  ;; a future continues in its Racket thread
+  (future-barrier)
+  (define t (current-thread/in-racket))
+  (define region (custodian-memory-region c))
+  (define saved #f)
+  (dynamic-wind
+   (lambda ()
+     (set! saved (set-current-memory-region! t region)))
+   thunk
+   (lambda ()
+     (set-current-memory-region! t saved))))
+
+;; Changes the field and the allocation region together, so that the
+;; scheduler's switches see them agree; returns the old region
+(define (set-current-memory-region! t region)
+  (start-atomic)
+  (define old (thread-memory-region t))
+  (unless (eqv? old region)
+    (set-thread-memory-region! t region)
+    (host:set-allocation-region! region))
+  (end-atomic)
+  old)

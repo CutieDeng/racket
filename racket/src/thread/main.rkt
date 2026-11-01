@@ -128,6 +128,7 @@
          custodian-shut-down?
          custodian-shutdown-reason
          make-memory-region-custodian
+         call-with-memory-region
          custodian-suspend-all
          custodian-resume-all
          custodian-suspended?

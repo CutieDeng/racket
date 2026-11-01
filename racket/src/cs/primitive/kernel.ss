@@ -108,6 +108,7 @@
   [call-with-escape-continuation (known-procedure 2)]
   [call-with-immediate-continuation-mark (known-procedure 12)]
   [call-with-input-file (known-procedure/no-prompt/multi 12)]
+  [call-with-memory-region (known-procedure 4)]
   [call-with-output-file (known-procedure/no-prompt/multi 28)]
   [call-with-semaphore (known-procedure -4)]
   [call-with-semaphore/enable-break (known-procedure -4)]

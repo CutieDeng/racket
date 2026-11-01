@@ -6,6 +6,7 @@
                 (1/break-thread break-thread)
                 (call-in-main-thread call-in-main-thread)
                 (1/call-in-nested-thread call-in-nested-thread)
+                (call-with-memory-region call-with-memory-region)
                 (1/call-with-semaphore call-with-semaphore)
                 (1/call-with-semaphore/enable-break
                  call-with-semaphore/enable-break)
@@ -8050,7 +8051,7 @@
                   (+ (custodian-memory-use c_0) n_0)
                   #f)))
               (void))))))))
-(define finish_2596
+(define finish_2921
   (make-struct-type-install-properties
    '(thread)
    27
@@ -8085,7 +8086,7 @@
               (cons host:prop:unsafe-authentic-override #t)))))))
    (current-inspector)
    #f
-   '(0 2 7 25)
+   '(0 2 7)
    #f
    'thread))
 (define struct:thread
@@ -8095,8 +8096,8 @@
    (|#%nongenerative-uid| thread)
    #t
    #f
-   '(27 . 100663162)))
-(define effect_2668 (finish_2596 struct:thread))
+   '(27 . 134217594)))
+(define effect_2668 (finish_2921 struct:thread))
 (define thread1.1
   (|#%name|
    thread
@@ -8202,6 +8203,8 @@
   (|#%name| set-thread-results! (record-mutator struct:thread 23)))
 (define set-thread-cpu-time!
   (|#%name| set-thread-cpu-time! (record-mutator struct:thread 24)))
+(define set-thread-memory-region!
+  (|#%name| set-thread-memory-region! (record-mutator struct:thread 25)))
 (define set-thread-future!
   (|#%name| set-thread-future! (record-mutator struct:thread 26)))
 (define cell.1$1 (unsafe-make-place-local #f))
@@ -10279,6 +10282,56 @@
                 #f))))
        (set! thread-engine-for-roots thread-engine_0)))
     (void)))
+(define call-with-memory-region
+  (lambda (c_0 thunk_0)
+    (begin
+      (if (1/custodian? c_0)
+        (void)
+        (raise-argument-error 'call-with-memory-region "custodian?" c_0))
+      (begin
+        (if (if (procedure? thunk_0) (procedure-arity-includes? thunk_0 0) #f)
+          (void)
+          (raise-argument-error
+           'call-with-memory-region
+           "(procedure-arity-includes/c 0)"
+           thunk_0))
+        (let ((cc_0 (1/current-custodian)))
+          (begin
+            (if (let ((or-part_0 (eq? c_0 cc_0)))
+                  (if or-part_0 or-part_0 (custodian-subordinate? c_0 cc_0)))
+              (void)
+              (raise-arguments-error
+               'call-with-memory-region
+               "the current custodian does not manage the given custodian"
+               "custodian"
+               c_0
+               "current custodian"
+               cc_0))
+            (begin
+              (future-barrier)
+              (let ((t_0 (current-thread/in-racket)))
+                (let ((region_0 (custodian-memory-region c_0)))
+                  (let ((saved_0 #f))
+                    (dynamic-wind
+                     (lambda ()
+                       (set! saved_0
+                         (set-current-memory-region! t_0 region_0)))
+                     thunk_0
+                     (lambda ()
+                       (set-current-memory-region! t_0 saved_0)))))))))))))
+(define set-current-memory-region!
+  (lambda (t_0 region_0)
+    (begin
+      (start-atomic)
+      (let ((old_0 (thread-memory-region t_0)))
+        (begin
+          (if (eqv? old_0 region_0)
+            (void)
+            (begin
+              (set-thread-memory-region! t_0 region_0)
+              (|#%app| host:set-allocation-region! region_0)))
+          (end-atomic)
+          old_0)))))
 (define finish_2112
   (make-struct-type-install-properties
    '(channel)
