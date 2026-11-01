@@ -175,7 +175,9 @@ check, the next check happens once memory use has grown by about
 @racket[_use] is close to @racket[limit-amt]. A limit is therefore
 noticed when @racket[limit-cust] owns at most about that much more
 than @racket[limit-amt] bytes, at the cost of more frequent major
-collections while a custodian's use grows near its limit. Growth is
+collections while a custodian's use grows near its limit. When several
+@tech{places} or @tech{parallel threads} allocate at the same time,
+each can add up to about 8 megabytes more before the check. Growth is
 estimated as the sum of the increases of memory use from the end of
 one garbage collection to the end of the next since the last check,
 and the check follows right after the collection that sees enough

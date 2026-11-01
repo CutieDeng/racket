@@ -11,7 +11,10 @@
                              (let ([r (unbox collect-request)])
                                (set-box! collect-request #f)
                                (collect/report r)
-                               (when accounting-collection-requested?
+                               (when (and accounting-collection-requested?
+                                          ;; not in the startup window, which
+                                          ;; collects only generation 0
+                                          (not startup-gc-mode?))
                                  ;; Growth seen by that collection reached the
                                  ;; accounting trigger: check limits right away
                                  (set! accounting-collection-requested? #f)
@@ -59,7 +62,12 @@
 ;; with one comes to be accounted for ('lower), and to #f when no
 ;; custodian is. PLT_ACCOUNTING_TRIGGER=off disables this, for
 ;; comparisons. The value is in a box, so that places that arm limits at
-;; the same time each lower it with a compare-and-set.
+;; the same time each lower it with a compare-and-set. The thread layer's
+;; budget allows for one collection trip (8 MB) of growth not yet seen;
+;; with several places or pthreads allocating at once, more can be
+;; unseen, which the bound on use at a check does not cover (adding it
+;; to the growth would make every collection a check whenever use is
+;; within that much of a limit).
 (define accounting-trigger (box #f))
 (define accounting-trigger-enabled?
   (not (equal? (getenv "PLT_ACCOUNTING_TRIGGER") "off")))
@@ -77,14 +85,9 @@
               (unless (#%box-cas! accounting-trigger old n)
                 (loop))))))]
      [else (set-box! accounting-trigger n)])))
-;; The thread layer's budget allows for a collection trip of 8 MB before
-;; growth is seen; with several places allocating, the trip is larger
-;; (see `collect-trip-for-allocating-places!`), and so is the lag
-(define (accounting-trigger-lag-allowance)
-  (max 0 (- (collect-trip-bytes) (* 8 1024 1024))))
 (define (accounting-trigger-reached?)
   (let ([n (unbox accounting-trigger)])
-    (and n (>= (+ growth-since-accounting (accounting-trigger-lag-allowance)) n))))
+    (and n (>= growth-since-accounting n))))
 
 (define allocating-places 1)
 (define (collect-trip-for-allocating-places! delta)
@@ -364,9 +367,7 @@
                   ;; collection, which is the growth not seen yet
                   (let ([n (unbox accounting-trigger)])
                     (and n
-                         (>= (+ growth-since-accounting allocated-0
-                                (accounting-trigger-lag-allowance))
-                             n)))))
+                         (>= (+ growth-since-accounting allocated-0) n)))))
         (when (eqv? (place-thread-category) PLACE-MAIN-THREAD)
           (set-timer 1))))))
 
