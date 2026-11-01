@@ -115,7 +115,7 @@
 
 (define/who (make-custodian [parent (current-custodian)])
   (check who custodian? parent)
-  (do-make-custodian who parent (custodian-memory-region parent)))
+  (do-make-custodian who parent (custodian-memory-region parent) #f))
 
 ;; A custodian with its own memory region (see "region-gc.design.md"
 ;; at the top of the Racket tree): memory that threads allocate while
@@ -124,10 +124,12 @@
 ;; there
 (define/who (make-memory-region-custodian [parent (current-custodian)])
   (check who custodian? parent)
-  (do-make-custodian who parent (host:make-memory-region)))
+  ;; the region is a subregion of the parent's, so that it counts
+  ;; toward the parent's region and limits
+  (do-make-custodian who parent (host:make-memory-region (custodian-memory-region parent)) #t))
 
-(define (do-make-custodian who parent memory-region)
-  (define c (create-custodian parent memory-region))
+(define (do-make-custodian who parent memory-region own-memory-region?)
+  (define c (create-custodian parent memory-region own-memory-region?))
   (set-custodian-place! c (custodian-place parent))
   (define cref (do-custodian-register parent c
                                       ;; Retain children procs as long as proc for `c`
@@ -996,6 +998,10 @@
             (pair? (custodian-limits limit-cust)))
     (host:mutex-acquire memory-limit-lock)
     (cond
+      [(custodian-own-memory-region? limit-cust)
+       ;; Checked against the region instead of through accounting
+       (hash-remove! custodians-with-limits limit-cust)
+       (update-region-limit! limit-cust)]
       [(and (custodian-gc-roots limit-cust)
             (positive? (hash-count (custodian-gc-roots limit-cust)))
             (any-armed-limit? limit-cust))
@@ -1006,6 +1012,50 @@
        (hash-remove! custodians-with-limits limit-cust)])
     (host:mutex-release memory-limit-lock))
   (host:enable-interrupts))
+
+;; Custodians with their own memory region and armed limits. Their
+;; limits are checked against their region's bytes: acquiring a segment
+;; that takes the region over its smallest armed limit requests a major
+;; collection, after which `check-region-limits!` fires the limits that
+;; the region still reaches. Reachability accounting does not apply to
+;; them (see "region-gc.design.md" at the top of the Racket tree).
+(define region-limit-custodians (host:unsafe-make-hasheq))
+
+;; Fits in a C `uptr`; a larger limit cannot be reached
+(define max-region-limit (sub1 (arithmetic-shift 1 (if (fixnum? (expt 2 40)) 62 31))))
+
+;; With interrupts disabled, and the memory-limit lock held or in a GC
+;; callback: gives the region the smallest armed limit, if any
+(define (update-region-limit! c)
+  (define smallest
+    (and (not (unbox* (custodian-shut-down?-box c)))
+         (for/fold ([n #f]) ([l (in-list (custodian-limits c))]
+                             #:when (memory-limit-armed? l))
+           (define amt (memory-limit-amount l))
+           (if (or (not n) (amt . < . n)) amt n))))
+  (cond
+    [smallest
+     (hash-set! region-limit-custodians c #t)
+     ;; at least one byte, since 0 means no limit
+     (host:set-memory-region-limit! (custodian-memory-region c)
+                                    (max 1 (min smallest max-region-limit)))]
+    [else
+     (hash-remove! region-limit-custodians c)
+     (host:set-memory-region-limit! (custodian-memory-region c) 0)]))
+
+;; In a GC callback, after a major collection that follows a region
+;; going over its limit
+(define (check-region-limits!)
+  (for ([c (in-list (hash-keys region-limit-custodians))])
+    (define use (region-memory-use c))
+    (for ([limit (in-list (custodian-limits c))]
+          #:when (and (memory-limit-armed? limit)
+                      ((memory-limit-amount limit) . <= . use)))
+      (set-memory-limit-armed?! limit #f)
+      (queue-limit-trigger! c limit use))
+    (update-region-limit! c)))
+
+(void (set-region-limit-callback! check-region-limits!))
 
 ;; With custodian lock held and GC interrupts disabled
 (define (remove-limit-custodian! c)
@@ -1176,7 +1226,11 @@
                                                            (custodian-memory-use c)))
                            (or root-any-limits? any-limits?)))
                        (define use (custodian-memory-use c))
-                       (define limits (custodian-limits c))
+                       ;; a custodian with its own region has its limits
+                       ;; checked against the region (see `check-region-limits!`)
+                       (define limits (if (custodian-own-memory-region? c)
+                                          null
+                                          (custodian-limits c)))
                        (define any-armed?
                          (for/fold ([any-armed? #f]) ([limit (in-list limits)]
                                                       #:when (memory-limit-armed? limit))
@@ -1211,7 +1265,7 @@
            (raise-argument-error 'current-memory-use "(or/c #f 'cumulative 'peak custodian?)" c))
          (cond
            [(eq? c initial-place-root-custodian) all]
-           [(custodian-region-owner? c) (region-memory-use c)]
+           [(custodian-own-memory-region? c) (region-memory-use c)]
            [else
             (when (atomically/no-gc-interrupts
                    (host:mutex-acquire memory-limit-lock)
@@ -1232,32 +1286,12 @@
               (collect-garbage))
             (custodian-memory-use c)]))))
 
-;; Whether `c` has its own memory region, as opposed to none or its
-;; parent's
-(define (custodian-region-owner? c)
-  (define r (custodian-memory-region c))
-  (and (not (eqv? r 0))
-       (let ([p (custodian-parent c)])
-         (not (and p (eqv? r (custodian-memory-region p)))))))
-
 ;; Memory use of a custodian with its own region: the bytes in the
-;; segments of its region and of the distinct regions of its
-;; subordinates, without a collection; it includes garbage that has not
-;; been collected yet (see "region-gc.design.md" at the top of the
-;; Racket tree)
+;; segments of its region, which include its subregions, without a
+;; collection; it includes garbage that has not been collected yet (see
+;; "region-gc.design.md" at the top of the Racket tree)
 (define (region-memory-use c)
-  (define regions (make-hasheqv))
-  (lock-custodians)
-  (let loop ([c c])
-    (define r (custodian-memory-region c))
-    (unless (eqv? r 0)
-      (hash-set! regions r #t))
-    (for ([v (in-hash-keys (custodian-children c) #f)])
-      (when (custodian? v)
-        (loop v))))
-  (unlock-custodians)
-  (for/sum ([r (in-hash-keys regions)])
-    (host:memory-region-bytes r)))
+  (host:memory-region-bytes (custodian-memory-region c)))
 
 (define (custodian-check-immediate-limit mref n)
   (unless (in-atomic-mode?)

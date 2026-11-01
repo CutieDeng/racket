@@ -139,6 +139,89 @@
   (custodian-shutdown-all c))
 
 ;; ----------------------------------------
+;; Limits on a custodian with its own region are checked against the
+;; region: acquiring a segment past the limit triggers a major
+;; collection, and the limit fires if the region still reaches it
+
+;; Runs `step` in a new thread under `c` until the thread stops or
+;; `max-steps`; returns the number of steps done
+(define (run-until-stopped c step max-steps)
+  (define steps (box 0))
+  (define t (parameterize ([current-custodian c])
+              (thread (lambda ()
+                        (let loop ()
+                          (when (< (unbox steps) max-steps)
+                            (step)
+                            (set-box! steps (add1 (unbox steps)))
+                            (loop)))))))
+  (sync/timeout 30 t (custodian-limit-evt c))
+  ;; let a pending shutdown or suspension finish
+  (sync/timeout 0.1 t)
+  (values (unbox steps) t))
+
+(define (shutdown-run)
+  (define c (make-memory-region-custodian))
+  (custodian-limit-memory c (* 20 MB))
+  (define kept '())
+  (define-values (steps t)
+    (run-until-stopped c (lambda () (set! kept (cons (make-vector 128 0) kept))) 1000000))
+  (values c steps t))
+
+(let ()
+  (define-values (c steps t) (shutdown-run))
+  (define kept-bytes (* steps vector-kb 1024))
+  (check "limit shuts down" (custodian-shut-down? c))
+  (check "limit reason" (eq? (custodian-shutdown-reason c) 'memory))
+  ;; the region also holds the list's pairs, the thread's own data, and
+  ;; the unused ends of segments, so the vectors alone stay below
+  (check "limit reached" (>= kept-bytes (* 18 MB)))
+  (check "limit overshoot" (< kept-bytes (* 21 MB)))
+  (define-values (c2 steps2 t2) (shutdown-run))
+  (check "limit point repeats" (< (abs (- steps steps2)) (quotient MB 1024))))
+
+(let ()
+  ;; garbage does not reach the limit, since the triggered collection is major
+  (define c (make-memory-region-custodian))
+  (custodian-limit-memory c (* 20 MB))
+  (define-values (steps t)
+    (run-until-stopped c (lambda () (make-vector (* 16 1024) 0)) 3000)) ; 3000 x 128 KB
+  (check "garbage is not over the limit" (not (custodian-shut-down? c)))
+  (check "garbage run completes" (= steps 3000))
+  (custodian-shutdown-all c))
+
+(let ()
+  ;; a 'suspend limit suspends, and raising it lets the thread go on
+  (define parent (make-custodian))
+  (define c (parameterize ([current-custodian parent])
+              (make-memory-region-custodian)))
+  (parameterize ([current-custodian parent])
+    (custodian-set-memory-limit! c (* 20 MB) 'suspend))
+  (define kept '())
+  (define-values (steps t)
+    (run-until-stopped c (lambda () (set! kept (cons (make-vector 128 0) kept))) 40000))
+  (check "suspend limit suspends" (custodian-suspended? c))
+  (check "suspended thread is not done" (< steps 40000))
+  (parameterize ([current-custodian parent])
+    (custodian-set-memory-limit! c (* 100 MB) 'suspend)
+    (custodian-resume-all c))
+  (sync/timeout 30 t)
+  (check "resumed thread finishes" (thread-dead? t))
+  (check "resumed custodian is not shut down" (not (custodian-shut-down? c)))
+  (custodian-shutdown-all parent))
+
+(let ()
+  ;; a subregion counts toward the parent region's limit
+  (define c (make-memory-region-custodian))
+  (define sub (make-memory-region-custodian c))
+  (custodian-limit-memory c (* 20 MB))
+  (define kept '())
+  (define-values (steps t)
+    (run-until-stopped sub (lambda () (set! kept (cons (make-vector 128 0) kept))) 1000000))
+  (check "subregion reaches parent's limit" (custodian-shut-down? c))
+  (check "subregion shut down with parent" (custodian-shut-down? sub))
+  (check "subregion limit point" (< (* steps vector-kb 1024) (* 21 MB))))
+
+;; ----------------------------------------
 ;; Ordinary custodians are not affected
 
 (let ()

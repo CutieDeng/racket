@@ -492,6 +492,16 @@ typedef struct young_ref_entry {
   IGEN youngest;
 } young_ref_entry;
 
+/* A memory region (see `S_region_new`). Regions form a tree, and a
+   region's count includes its subregions, so that a limit covers a
+   subtree. */
+typedef struct region_info {
+  uptr segments;        /* segments of the region and its subregions */
+  uptr limit_segments;  /* 0 for no limit */
+  U32 parent;           /* 0 for none */
+  IBOOL over;           /* `segments` exceeded the limit since the limit was set */
+} region_info;
+
 /* Bump areas set aside while other regions' objects are allocated in
    the same space and generation (see `S_switch_cursor_region`), one
    table per space and generation, indexed by region; an entry is

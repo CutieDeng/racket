@@ -1809,7 +1809,7 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
         S_G.number_of_nonstatic_segments -= 1;
         S_G.number_of_empty_segments += 1;
         if (si->region != 0) {
-          S_G.region_segments[si->region] -= 1;
+          S_region_add_segments(tgc, si->region, -1);
           si->region = 0;
         }
         si->space = space_empty;

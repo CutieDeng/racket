@@ -44,6 +44,19 @@ accounting described for @racket[custodian-limit-memory], it counts
 memory where it was allocated, and it includes garbage that has not been
 collected yet.
 
+Memory limits on a custodian with its own region (see
+@racket[custodian-limit-memory] and @racket[custodian-set-memory-limit!])
+are checked against the same count: when allocation takes the region
+past the custodian's smallest armed limit, a major garbage collection
+is triggered right away, and every armed limit that the region still
+reaches after the collection fires. The point where a limit fires thus
+depends on the custodian's allocation and not on when other garbage
+collections happen; it can be past the limit by the memory that the
+custodian's threads allocate before the collection starts. If
+@racket[cust] is in a region (its own or one that it shares with its
+custodian), the new region is a subregion of it: its memory also counts
+toward that region and its limits.
+
 A thread allocates in the region of the custodian that is current when
 the thread is created; @racket[thread-resume] with another custodian
 does not change its region. Memory that the run-time system allocates on

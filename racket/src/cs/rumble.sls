@@ -673,6 +673,8 @@
           make-memory-region                      ; not exported to Racket
           memory-region-bytes                     ; not exported to Racket
           set-allocation-region!                  ; not exported to Racket
+          set-memory-region-limit!                ; not exported to Racket
+          set-region-limit-callback!              ; not exported to Racket
           set-incremental-collection-enabled!     ; not exported to Racket
           set-startup-gc-mode!                    ; not exported to Racket
           startup-fasl-generation                 ; not exported to Racket

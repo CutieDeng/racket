@@ -36,6 +36,8 @@
                   [make-memory-region rumble:make-memory-region]
                   [memory-region-bytes rumble:memory-region-bytes]
                   [set-allocation-region! rumble:set-allocation-region!]
+                  [set-memory-region-limit! rumble:set-memory-region-limit!]
+                  [set-region-limit-callback! rumble:set-region-limit-callback!]
                   [continuation-current-primitive rumble:continuation-current-primitive]))
 
   (include "place-register.ss")
@@ -239,6 +241,8 @@
         'make-memory-region rumble:make-memory-region
         'memory-region-bytes rumble:memory-region-bytes
         'set-allocation-region! rumble:set-allocation-region!
+        'set-memory-region-limit! rumble:set-memory-region-limit!
+        'set-region-limit-callback! rumble:set-region-limit-callback!
         'exn:break/non-engine exn:break
         'exn:break:hang-up/non-engine exn:break:hang-up
         'exn:break:terminate/non-engine exn:break:terminate

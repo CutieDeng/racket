@@ -61,13 +61,16 @@
                    [reason #:mutable]          ; why shut down: #f (not), 'memory, 'explicit, or 'parent
                    [paused? #:mutable]         ; suspended by `custodian-suspend-all`
                    [limit-state #:mutable]     ; #f or `limit-state` for `custodian-limit-evt`
-                   memory-region)              ; Chez memory region of its threads' allocation, 0 for none
+                   memory-region               ; Chez memory region of its threads' allocation, 0 for none
+                   own-memory-region?)         ; whether the region is its own, not its parent's
   #:authentic)
 
 ;; A custodian shares its parent's memory region unless given its own
-(define (create-custodian parent [memory-region (if parent
-                                                    (custodian-memory-region parent)
-                                                    0)])
+(define (create-custodian parent
+                          [memory-region (if parent
+                                             (custodian-memory-region parent)
+                                             0)]
+                          [own-memory-region? #f])
   (custodian (host:unsafe-make-weak-hasheq)
              (box #f) ; shut-down?-box
              #f     ; shutdown semaphore
@@ -84,7 +87,8 @@
              #f     ; reason
              #f     ; paused?
              #f     ; limit state
-             memory-region))
+             memory-region
+             own-memory-region?))
 
 ;; Might be called with the custodian lock already held or in atomic mode, so that
 ;; a shut-down check can guard work that sholdn't be done if

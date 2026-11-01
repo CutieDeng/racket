@@ -496,30 +496,98 @@ void S_scan_dirty(ptr *p, ptr *endp) {
    the thread's allocation region; segments created by a collection are
    in region 0 for now */
 
-U32 S_region_new(void) {
+U32 S_region_new(U32 parent) {
   U32 r;
   alloc_mutex_acquire();
+  if ((parent != 0) && (parent >= S_G.region_next)) S_error_abort("region_new: no such region");
   if (S_G.region_next == 0) S_G.region_next = 1;
   if (S_G.region_next >= S_G.region_capacity) {
     U32 cap = (S_G.region_capacity == 0) ? 64 : 2 * S_G.region_capacity;
-    uptr *segs = malloc(cap * sizeof(uptr));
-    if (segs == NULL) S_error_abort("region_new: out of memory");
-    memset(segs, 0, cap * sizeof(uptr));
-    if (S_G.region_segments != NULL) {
-      memcpy(segs, S_G.region_segments, S_G.region_capacity * sizeof(uptr));
-      free(S_G.region_segments);
+    region_info *regions = malloc(cap * sizeof(region_info));
+    if (regions == NULL) S_error_abort("region_new: out of memory");
+    memset(regions, 0, cap * sizeof(region_info));
+    if (S_G.regions != NULL) {
+      memcpy(regions, S_G.regions, S_G.region_capacity * sizeof(region_info));
+      free(S_G.regions);
     }
-    S_G.region_segments = segs;
+    S_G.regions = regions;
     S_G.region_capacity = cap;
   }
   r = S_G.region_next++;
+  S_G.regions[r].parent = parent;
   alloc_mutex_release();
   return r;
 }
 
+/* Bytes in the segments of region r and its subregions */
 uptr S_region_bytes(U32 r) {
   if ((r == 0) || (r >= S_G.region_next)) return 0;
-  return S_G.region_segments[r] * bytes_per_segment;
+  return S_G.regions[r].segments * bytes_per_segment;
+}
+
+/* Counts n segments (negative when freed) for region r and the regions
+   above it. Outside a collection, a region that goes over its limit is
+   flagged, and the thread that acquired the segment requests a
+   collection, which checks the flag (see "rumble/memory.ss"). During a
+   collection, a region's count includes both the original and the
+   copied objects, so the flags are set from the counts at its end
+   instead (see `S_refresh_regions_over`). Called with the allocation
+   mutex held or while collecting. */
+void S_region_add_segments(thread_gc *tgc, U32 r, iptr n) {
+  while (r != 0) {
+    region_info *ri = &S_G.regions[r];
+    ri->segments += n;
+    if ((n > 0) && !S_G.region_collecting && (ri->limit_segments != 0)
+        && (ri->segments > ri->limit_segments) && !ri->over) {
+      ri->over = 1;
+      S_G.regions_over = 1;
+      tgc->queued_fire = 1;
+    }
+    r = ri->parent;
+  }
+}
+
+/* Sets each region's flag to whether it is over its limit, and
+   `S_G.regions_over` to whether any is; called at the end of each
+   collection and after limits change */
+void S_refresh_regions_over(void) {
+  U32 r;
+  IBOOL any = 0;
+  if (S_G.limited_regions != 0) {
+    for (r = 1; r < S_G.region_next; r++) {
+      region_info *ri = &S_G.regions[r];
+      ri->over = ((ri->limit_segments != 0) && (ri->segments > ri->limit_segments));
+      if (ri->over) any = 1;
+    }
+  }
+  S_G.regions_over = any;
+}
+
+/* Sets region r's limit, 0 for none; a region already over the new
+   limit is flagged and requests a collection */
+void S_set_region_limit(U32 r, uptr bytes) {
+  region_info *ri;
+  uptr limit_segments;
+  if ((r == 0) || (r >= S_G.region_next)) S_error_abort("set_region_limit: no such region");
+  alloc_mutex_acquire();
+  ri = &S_G.regions[r];
+  limit_segments = (bytes + bytes_per_segment - 1) >> segment_offset_bits;
+  if ((bytes != 0) && (limit_segments == 0)) limit_segments = 1;
+  if ((ri->limit_segments == 0) != (limit_segments == 0))
+    S_G.limited_regions += ((limit_segments != 0) ? 1 : -1);
+  ri->limit_segments = limit_segments;
+  ri->over = ((limit_segments != 0) && (ri->segments > limit_segments));
+  if (ri->over) {
+    S_G.regions_over = 1;
+    THREAD_GC(get_thread_context())->queued_fire = 1;
+  }
+  alloc_mutex_release();
+  S_maybe_fire_collector(THREAD_GC(get_thread_context()));
+}
+
+/* Whether some region is over its limit */
+IBOOL S_regions_over(void) {
+  return S_G.regions_over;
 }
 
 U32 S_allocation_region(void) {

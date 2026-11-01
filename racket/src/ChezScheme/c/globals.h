@@ -114,10 +114,12 @@ EXTERN struct S_G_struct {
     seginfo *occupied_segments[static_generation+1][max_real_space+1];
     uptr number_of_nonstatic_segments;
     uptr number_of_empty_segments;
-    /* memory regions: segments owned by each region (index 0 unused) */
-    uptr *region_segments;
+    /* memory regions (index 0 unused) */
+    region_info *regions;
     U32 region_capacity;
     U32 region_next;
+    IBOOL regions_over; /* some region's `over` is set */
+    U32 limited_regions; /* regions with a limit */
     IBOOL region_collecting; /* while a collection runs (see `S_switch_cursor_region`) */
 
   /* alloc.c */

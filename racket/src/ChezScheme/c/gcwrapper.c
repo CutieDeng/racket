@@ -1361,6 +1361,7 @@ ptr S_gc(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots) {
   set_find_regions(1);
   r = gc_dispatch(tc, max_cg, min_tg, max_tg, count_roots);
   set_find_regions(0);
+  S_refresh_regions_over();
   return r;
 }
 

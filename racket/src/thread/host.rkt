@@ -76,6 +76,8 @@
         [make-memory-region host:make-memory-region]
         [memory-region-bytes host:memory-region-bytes]
         [set-allocation-region! host:set-allocation-region!]
+        [set-memory-region-limit! host:set-memory-region-limit!]
+        set-region-limit-callback!
 
         ;; Just `exn:break`, etc., but the host may need
         ;; to distinguish breaks raised by the thread

@@ -21,6 +21,13 @@
                                    ;; accounting trigger: check limits right away
                                    (set! accounting-collection-requested? #f)
                                    (collect/report (collect-maximum-generation)))
+                                 (when (and region-collection-requested?
+                                            ;; as for accounting, above
+                                            (not startup-gc-mode?))
+                                   ;; A region is over its limit after a minor
+                                   ;; collection: check it after a major one
+                                   (set! region-collection-requested? #f)
+                                   (collect/report (collect-maximum-generation)))
                                  ;; weak/ephemeron swisstables sweep lazily
                                  ;; when they observe an epoch change
                                  (swisstable-note-gc!))))))
@@ -212,7 +219,11 @@
                             (or (>= pre-allocated trigger-major-gc-allocated)
                                 (>= pre-allocated+overhead trigger-major-gc-allocated+overhead)
                                 (>= non-full-gc-counter 10000)
-                                (accounting-trigger-reached?)))
+                                (accounting-trigger-reached?)
+                                ;; A region went over its limit; a minor
+                                ;; collection would leave its garbage in
+                                ;; older generations
+                                (regions-over?)))
                        ;; Force a major collection if memory use has doubled,
                        ;; or if it has grown enough to check memory limits
                        (collect-maximum-generation)]
@@ -269,7 +280,8 @@
                 (collect gen 1 (fx+ gen 1))
                 #f])])
         (when (fx= gen (collect-maximum-generation))
-          (set! request-incremental? #f))
+          (set! request-incremental? #f)
+          (set! region-collection-requested? #f))
         (let ([post-allocated (bytes-allocated)]
               [post-allocated+overhead (current-memory-bytes)]
               [post-time (current-inexact-milliseconds)]
@@ -302,6 +314,15 @@
           (poll-foreign-guardian)
           (when maybe-finish-accounting
             (maybe-finish-accounting))
+          (when (regions-over?)
+            (cond
+              [(fx= gen (collect-maximum-generation))
+               (region-limit-callback)
+               (refresh-regions-over!)]
+              [(not (= req-gen (collect-maximum-generation)))
+               ;; Not when a major collection was requested but deferred
+               ;; to the main thread, which will check then
+               (set! region-collection-requested? #t)]))
           (run-collect-callbacks cdr)
           (garbage-collect-notify gen
                                   pre-allocated pre-allocated+overhead pre-time pre-cpu-time
@@ -370,9 +391,22 @@
 ;; tree): segments that a thread acquires while a region is its
 ;; allocation region count toward that region, and a collection keeps
 ;; objects in their region. Region 0 is no region.
-(define make-memory-region (foreign-procedure "(cs)region_new" () unsigned-32))
+;; Regions form a tree, and a region's bytes include its subregions'.
+;; A region with a limit is flagged when acquiring a segment takes it
+;; over the limit, and the segment's thread requests a collection; that
+;; collection is major, and afterward `region-limit-callback` checks the
+;; limits. A collection that is not major and leaves a region over its
+;; limit is followed by a major one in the same request (see
+;; `collect/report`).
+(define make-memory-region (foreign-procedure "(cs)region_new" (unsigned-32) unsigned-32))
 (define memory-region-bytes (foreign-procedure "(cs)region_bytes" (unsigned-32) uptr))
 (define set-allocation-region! (foreign-procedure "(cs)set_allocation_region" (unsigned-32) void))
+(define set-memory-region-limit! (foreign-procedure "(cs)set_region_limit" (unsigned-32 uptr) void))
+(define regions-over? (foreign-procedure "(cs)regions_over" () boolean))
+(define refresh-regions-over! (foreign-procedure "(cs)refresh_regions_over" () void))
+(define region-collection-requested? #f)
+(define region-limit-callback void)
+(define (set-region-limit-callback! proc) (set! region-limit-callback proc))
 
 (define immediate-allocation-check (lambda (n) (void)))
 (define (set-immediate-allocation-check-proc! proc) (set! immediate-allocation-check proc))
