@@ -1,0 +1,123 @@
+#lang racket/base
+
+;; The step function: one input in, the new machine, the bytes to send and
+;; the events out. No I/O, no threads, no parameters. Protocol failures
+;; raised as tls-failure anywhere below are caught here, once, and become
+;; the alert record plus a tls-fatal event; a failure in a handler is
+;; applied to the machine as it was when that handler started.
+
+(require "codec.rkt"
+         "record.rkt"
+         "core.rkt"
+         "conn13.rkt"
+         "client13.rkt")
+
+(provide tls-step
+         tls-start
+         make-tls-client
+         (all-from-out "core.rkt"))
+
+(define (make-tls-client config)
+  (unless (memq 'tls13 (tls-config-versions config))
+    (error 'make-tls-client "TLS 1.2-only configurations are not supported yet"))
+  (make-machine config 'client #f (make-reader 'tls13) client13-start))
+
+;; (values machine* out events)
+(define (tls-step m input)
+  (define m1 (if (eq? (machine-phase m) 'start) (guard m (machine-on-start m)) m))
+  (drain (handle-input m1 input)))
+
+;; produce the first flight without other input
+(define (tls-start m) (tls-step m (tls-input-bytes #"")))
+
+;; run `f` on `m`; a protocol failure closes the machine as of `m`
+(define (guard m f)
+  (with-handlers ([tls-failure? (lambda (e) (fail-with m (tls-failure-alert e) (tls-failure-message e)))])
+    (f m)))
+
+(define (handle-input m input)
+  (cond
+    [(and (eq? (machine-phase m) 'closed) (or (tls-input-bytes? input) (tls-input-close? input))) m]
+    [(tls-input-bytes? input)
+     (define m1 (pump (struct-copy machine m [reader (reader-feed (machine-reader m) (tls-input-bytes-bytes input))])))
+     (if (and (eq? (machine-phase m1) 'handshake) (null? (machine-events m1)))
+         (emit m1 (tls-need-input))
+         m1)]
+    [(tls-input-decide? input)
+     (unless (eq? (machine-phase m) 'awaiting-decision)
+       (raise-arguments-error 'tls-step "no decision is pending" "phase" (machine-phase m)))
+     (pump (guard m (lambda (m) ((machine-on-decision m) m (tls-input-decide-decision input)))))]
+    [(tls-input-send? input)
+     (case (machine-phase m)
+       [(open) (guard m (lambda (m) (send-app-data m (tls-input-send-bytes input))))]
+       [(closed) (raise-arguments-error 'tls-step "the connection is closed")]
+       [else (struct-copy machine m [app-queue (cons (tls-input-send-bytes input) (machine-app-queue m))])])]
+    [(tls-input-close? input)
+     (cond
+       [(or (machine-write-closed? m) (eq? (machine-phase m) 'closed)) m]
+       [else (struct-copy machine (send-record m CT-ALERT (encode-alert ALERT-LEVEL-WARNING ALERT-CLOSE-NOTIFY))
+                          [write-closed? #t])])]
+    [(tls-input-key-update? input)
+     (unless (and (eq? (machine-phase m) 'open) (eq? (machine-version m) 'tls13))
+       (raise-arguments-error 'tls-step "KeyUpdate needs an open TLS 1.3 connection" "phase" (machine-phase m)))
+     (guard m (lambda (m) (conn13-send-key-update m (tls-input-key-update-request-peer? input))))]
+    [(tls-input-request-client-auth? input)
+     (raise-arguments-error 'tls-step "post-handshake client authentication requests are not supported yet")]
+    [else (raise-argument-error 'tls-step "tls-input?" input)]))
+
+;; Consume buffered handshake messages and records until nothing more can
+;; be done: the machine waits for a decision, closed, or needs input.
+(define (pump m)
+  (let loop ([m m])
+    (cond
+      [(or (memq (machine-phase m) '(closed awaiting-decision)) (machine-read-closed? m)) m]
+      [else
+       (define-values (m* progressed?) (pump-once m))
+       (if progressed? (loop m*) m*)])))
+
+;; -> (values machine* progressed?)
+(define (pump-once m)
+  (with-handlers ([tls-failure? (lambda (e) (values (fail-with m (tls-failure-alert e) (tls-failure-message e)) #f))])
+    (define-values (raw end) (next-handshake-message (machine-hs-buf m)))
+    (cond
+      [raw
+       (values ((machine-on-message m) (struct-copy machine m [hs-buf (subbytes (machine-hs-buf m) end)]) raw) #t)]
+      [else
+       (define-values (rec r*) (reader-next (machine-reader m)))
+       (cond
+         [rec (values (handle-record (struct-copy machine m [reader r*]) rec) #t)]
+         [else (values m #f)])])))
+
+(define (handle-record m rec)
+  (define type (record-type rec))
+  (define payload (record-payload rec))
+  (cond
+    [(= type CT-HANDSHAKE)
+     ;; RFC 8446 §5.1: no zero-length handshake fragments; the reassembly
+     ;; buffer is bounded by the largest message plus one record
+     (when (zero? (bytes-length payload)) (tls-fail ALERT-DECODE-ERROR "empty handshake record"))
+     (define buf (bytes-append (machine-hs-buf m) payload))
+     (when (> (bytes-length buf) (+ HANDSHAKE-MAX-LENGTH 4 MAX-PLAINTEXT))
+       (tls-fail ALERT-DECODE-ERROR "handshake message too large"))
+     (struct-copy machine m [hs-buf buf])]
+    [(= type CT-APPLICATION-DATA)
+     (unless (eq? (machine-phase m) 'open)
+       (tls-fail ALERT-UNEXPECTED-MESSAGE "application data before the handshake completed"))
+     (if (zero? (bytes-length payload)) m (emit m (tls-app-data payload)))]
+    [(= type CT-ALERT) (handle-alert m payload)]
+    [(= type CT-CHANGE-CIPHER-SPEC)
+     ;; TLS 1.3: a middlebox-compatibility record, ignored during the handshake
+     (unless (and (equal? payload CCS-BODY) (not (eq? (machine-phase m) 'open)))
+       (tls-fail ALERT-UNEXPECTED-MESSAGE "unexpected ChangeCipherSpec"))
+     m]
+    [else (tls-fail ALERT-UNEXPECTED-MESSAGE (format "unexpected record type ~a" type))]))
+
+;; RFC 8446 §6: close_notify and user_canceled are closure alerts; every
+;; other alert ends the connection whatever its level
+(define (handle-alert m payload)
+  (define-values (level description) (decode-alert payload))
+  (cond
+    [(= description ALERT-CLOSE-NOTIFY)
+     (emit (struct-copy machine m [read-closed? #t]) (tls-peer-closed))]
+    [(= description ALERT-USER-CANCELED) m]
+    [else (peer-fatal m description)]))

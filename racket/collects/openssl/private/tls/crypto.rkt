@@ -265,3 +265,7 @@
 (define (signature-valid? scheme pub content sig)
   (with-handlers ([exn:tls:verify? (lambda (e) #f)])
     (verify-signature-over scheme pub content sig)))
+
+;; is `pub` an EC key on `curve` ('p256 / 'p384 / 'p521)?
+(define (pubkey-on-curve? pub curve)
+  (and (eq? (pubkey-type pub) 'ec) (eq? (pubkey-ec-curve pub) curve)))
