@@ -34,6 +34,7 @@
          sandbox-make-plumber
          sandbox-make-environment-variables
          sandbox-memory-limit
+         sandbox-memory-region
          sandbox-eval-limits
          sandbox-memory-limit-handler
          sandbox-time-limit-handler
@@ -92,6 +93,11 @@
   (make-parameter (lambda () (dup-output-port (current-error-port)))))
 (define sandbox-memory-limit (make-parameter 30))       ; 30mb total
 (define sandbox-eval-limits  (make-parameter '(30 20))) ; 30sec, 20mb
+;; Whether the custodians that carry memory limits have their own memory
+;; region (see `make-memory-region-custodian`), so that memory counts
+;; where it is allocated and a limit fires at a point that depends only
+;; on the evaluation's allocation
+(define sandbox-memory-region (make-parameter #f (lambda (v) (and v #t))))
 
 ;; What to do when a memory or time limit is reached: #f to stop the
 ;; evaluation (raising `exn:fail:resource`), a procedure that receives
@@ -397,12 +403,22 @@
 ;; that this library still works without them, without pausing
 (define-values (custodian-limit-evt* custodian-set-memory-limit!*
                 custodian-suspend-all* custodian-resume-all*
-                custodian-shutdown-reason*)
+                custodian-shutdown-reason*
+                make-memory-region-custodian*)
   (let ([get (lambda (name) (dynamic-require ''#%kernel name (lambda () #f)))])
     (values (get 'custodian-limit-evt) (get 'custodian-set-memory-limit!)
             (get 'custodian-suspend-all) (get 'custodian-resume-all)
-            (get 'custodian-shutdown-reason))))
+            (get 'custodian-shutdown-reason)
+            ;; starting with version 9.3.16
+            (get 'make-memory-region-custodian))))
 (define pausing-available? (and custodian-limit-evt* #t))
+
+;; A custodian for memory limits, with its own memory region when
+;; `region?` (from `sandbox-memory-region`) and regions are available
+(define (make-limit-custodian parent region?)
+  (if (and region? make-memory-region-custodian*)
+      (make-memory-region-custodian* parent)
+      (make-custodian parent)))
 
 ;; Set by an evaluator, to implement a 'pause limit handler: receives
 ;; 'memory or 'time, the use, and the limit, and returns a new limit or #f
@@ -493,13 +509,14 @@
                      (current-limit-supervisor)
                      (sandbox-memory-limit-handler)
                      (sandbox-time-limit-handler)
-                     (current-limit-pause-hook)))
+                     (current-limit-pause-hook)
+                     (sandbox-memory-region)))
 
 ;; An evaluator passes the supervisor context, handlers, and pause hook
 ;; that it was created with, instead of making them visible to the code
 ;; it evaluates through parameters (code that shares this module's
 ;; instance could otherwise use them)
-(define (call-with-limits* sec mb thunk context mem-handler time-handler pause-hook)
+(define (call-with-limits* sec mb thunk context mem-handler time-handler pause-hook region?)
   ;; an infinite time limit is no limit
   (let* ([sec (and sec (not (= sec +inf.0)) sec)]
          [mem-handler (and mb memory-accounting? mem-handler)]
@@ -517,8 +534,8 @@
               (parameterize ([current-limit-supervisor nested-context])
                 (thunk))))))
     (if (and pausing-available? (or mem-handler time-handler))
-        (call-with-pausing-limits sec mb mem-handler time-handler pause-hook context nested-thunk)
-        (call-with-stopping-limits sec mb context nested-thunk))))
+        (call-with-pausing-limits sec mb mem-handler time-handler pause-hook context nested-thunk region?)
+        (call-with-stopping-limits sec mb context nested-thunk region?))))
 
 ;; A thread in the custodian of an evaluation that is suspended exactly
 ;; when that custodian is suspended (by a limit, an enclosing limit, or
@@ -544,7 +561,7 @@
                     (handle-evt (thread-resume-evt sentinel)
                                 (lambda (_) (loop (+ deadline (- (now) start)))))))))))
 
-(define (call-with-stopping-limits sec mb context thunk)
+(define (call-with-stopping-limits sec mb context thunk region?)
   ;; note that when the thread is killed after using too much memory or time,
   ;; then all thread-local changes (parameters and thread cells) are discarded
   (define start (current-inexact-monotonic-milliseconds))
@@ -552,7 +569,7 @@
     (if (and mb memory-accounting?)
       ;; memory limit, set on a new custodian so if there's an out-of-memory
       ;; error, the user's custodian is still alive
-      (let ([c (make-custodian (current-custodian))])
+      (let ([c (make-limit-custodian (current-custodian) region?)])
         (custodian-limit-memory c (inexact->exact (round (* mb 1024 1024))) c)
         (values c (make-custodian-box c #t)))
       (values (current-custodian) #f)))
@@ -617,12 +634,12 @@
 ;; event, the time limit, or the end of the evaluation. Time while the
 ;; evaluation is suspended, by a limit here or from outside (an
 ;; enclosing limit or evaluator), is not counted against the time limit.
-(define (call-with-pausing-limits sec mb mem-handler time-handler pause-hook context thunk)
+(define (call-with-pausing-limits sec mb mem-handler time-handler pause-hook context thunk region?)
   (define parent (current-custodian))
   ;; the supervisor runs in the context's parameterization, or else in
   ;; this caller's, not in the evaluation's
   (define supervisor-paramz (if context (cdr context) (current-parameterization)))
-  (define cust (make-custodian parent))
+  (define cust (make-limit-custodian parent region?))
   (define mem-limit (and mb memory-accounting? (mb->bytes mb)))
   (when mem-limit
     (custodian-limit-memory cust mem-limit cust (if mem-handler 'suspend 'shutdown)))
@@ -1148,7 +1165,9 @@
   ;; for the limits of evaluations, as the evaluator is created
   (define eval-mem-handler (sandbox-memory-limit-handler))
   (define eval-time-handler (sandbox-time-limit-handler))
-  (define memory-cust   (make-custodian orig-cust))
+  ;; as the evaluator is created, like the handlers
+  (define memory-region? (sandbox-memory-region))
+  (define memory-cust   (make-limit-custodian orig-cust memory-region?))
   (define memory-cust-box (make-custodian-box memory-cust #t))
   (define user-cust     (make-custodian memory-cust))
   (define user-cust-box (make-custodian-box user-cust #t))
@@ -1209,7 +1228,7 @@
                       (call-with-limits* sec mb thunk
                                          (cons orig-cust orig-paramz)
                                          eval-mem-handler eval-time-handler
-                                         pause-hook))
+                                         pause-hook memory-region?))
                     thunk)]
            [thunk (if eval-handler (lambda () (eval-handler thunk)) thunk)])
       thunk))

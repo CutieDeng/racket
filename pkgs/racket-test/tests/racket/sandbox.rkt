@@ -485,3 +485,44 @@
                                                       (make-bytes 100000)))))))
                     '(3 1000))
       (kill-evaluator ev))))
+
+;; Memory regions (`sandbox-memory-region`): a limit is checked against
+;; the memory allocated in the evaluation's region
+(module+ test
+  (let ()
+    (define MB (* 1024 1024))
+    (define regions? (and (dynamic-require ''#%kernel 'make-memory-region-custodian (lambda () #f)) #t))
+    (define (resource-exn? resource)
+      (lambda (e) (and (exn:fail:resource? e) (eq? resource (exn:fail:resource-resource e)))))
+    (when regions?
+      ;; a per-evaluation limit fires at the same point in repeated runs
+      (define (count-at-limit)
+        (define ev (parameterize ([sandbox-memory-region #t]
+                                  [sandbox-memory-limit #f]
+                                  [sandbox-eval-limits (list #f 16)])
+                     (make-evaluator 'racket/base)))
+        (ev '(define n 0))
+        (define e (with-handlers ([exn:fail:resource? values])
+                    (ev '(let loop ([kept '()])
+                           (set! n (add1 n))
+                           (loop (cons (make-bytes 1000) kept))))))
+        (begin0
+          (list e (ev 'n))
+          (kill-evaluator ev)))
+      (define r1 (count-at-limit))
+      (define r2 (count-at-limit))
+      (check-pred (resource-exn? 'memory) (car r1))
+      (check-pred (resource-exn? 'memory) (car r2))
+      ;; about 1 KB each, with the evaluation's own allocation counted too
+      (check-true (< 8000 (cadr r1) 17000) (format "count ~a" (cadr r1)))
+      (check-true (< (abs (- (cadr r1) (cadr r2))) 500) (format "counts ~a" (list (cadr r1) (cadr r2))))
+
+      ;; a value that the host keeps still counts against the sandbox
+      (define ev (parameterize ([sandbox-memory-region #t]
+                                [sandbox-memory-limit 40]
+                                [sandbox-eval-limits #f])
+                   (make-evaluator 'racket/base)))
+      (define kept (ev '(make-bytes (* 30 1024 1024))))
+      (check-exn exn:fail? (lambda () (ev '(define more (make-bytes (* 20 1024 1024))))))
+      (check-false (evaluator-alive? ev))
+      (check-equal? (bytes-length kept) (* 30 MB)))))

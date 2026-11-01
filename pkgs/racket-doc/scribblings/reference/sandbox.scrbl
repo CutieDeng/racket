@@ -686,6 +686,25 @@ than one block counts against the interaction limit).
                               to suspend instead of terminating at this limit.}]}
 
 
+@defboolparam[sandbox-memory-region region?]{
+
+A @tech{parameter} that determines whether the custodians that carry
+the sandbox memory limit and per-evaluation memory limits (see
+@racket[sandbox-memory-limit] and @racket[sandbox-eval-limits]) are
+created with @racket[make-memory-region-custodian], so that memory is
+counted where it is allocated instead of being attributed to the
+highest custodian that refers to it. A limit then fires at a point
+that depends only on the evaluation's allocation, and a value that the
+sandbox returns and the host keeps still counts against the sandbox.
+A per-evaluation region is a subregion of the sandbox's region, so its
+memory also counts toward the sandbox limit. Like
+@racket[sandbox-memory-limit], the value is used when the sandbox is
+created. The default is @racket[#f]; when memory regions are not
+available, the parameter has no effect.
+
+@history[#:added "1.4"]}
+
+
 @defparam[sandbox-eval-limits limits
           (or/c (list/c (or/c (>=/c 0) #f)
                         (or/c (>=/c 0) #f))
