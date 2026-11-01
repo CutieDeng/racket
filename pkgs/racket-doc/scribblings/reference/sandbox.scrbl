@@ -796,8 +796,8 @@ evaluators and for @racket[call-with-limits]:
        returns @racket[#f] (or, for time, a limit that is not larger),
        the evaluation is stopped. The procedure can block, for example
        to ask a user; meanwhile the evaluation stays suspended, and
-       other uses of the evaluator wait as they would for a running
-       evaluation. If the procedure raises an exception, the
+       other uses of the evaluator are treated as they are while an
+       evaluation runs. If the procedure raises an exception, the
        evaluation is stopped and the exception is raised in its place
        (for a sandbox's overall memory limit, the sandbox is
        terminated). For an evaluator, the procedure is called with
@@ -818,13 +818,18 @@ evaluators and for @racket[call-with-limits]:
 
 Time while an evaluation is suspended, at one of its own limits or
 from outside (such as at an enclosing limit or the sandbox's overall
-memory limit), does not count against its time limit. Threads that an
-evaluation leaves running after it returns are no longer supervised: a
-memory limit stops them as under a @racket[#f] handler. Suspending
+memory limit), does not count against its time limit; time while the
+evaluation suspends its own thread (as with @racket[thread-suspend])
+counts. A time limit of @racket[+inf.0] is the same as no time limit.
+Threads that an evaluation leaves running after it returns or runs out
+of time are no longer supervised: a memory limit stops them as under a
+@racket[#f] handler, at the limit as last raised by the handler. Suspending
 requires @racket[custodian-suspend-all], which is available in Racket
 CS starting with version 9.3.15; elsewhere, the handlers are ignored.
 For an evaluator, the handlers in effect when it is created apply to
-its whole life.
+its whole life. Code in a sandbox that uses @racket[call-with-limits]
+(when @racketmodname[racket/sandbox] is shared with the sandbox) gets
+its own handlers, run in the sandbox, and not the evaluator's.
 
 @history[#:added "1.3"]}
 

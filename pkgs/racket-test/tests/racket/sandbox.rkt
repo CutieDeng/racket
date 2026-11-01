@@ -72,9 +72,15 @@
     (lambda (e) (and (exn:fail:resource? e) (eq? resource (exn:fail:resource-resource e)))))
 
   (when pausing?
-    ;; a stopped memory limit reports use and limit
+    ;; a stopped memory limit reports use and limit; such a limit is
+    ;; checked at major collections that happen anyway, so force one
+    ;; while the data is held
     (define e (with-handlers ([exn:fail:resource? values])
-                (call-with-limits #f 32 (lambda () (allocate 1000)))))
+                (call-with-limits #f 32 (lambda ()
+                                          (define l (for/list ([i (in-range 1000)])
+                                                      (make-bytes 100000)))
+                                          (collect-garbage)
+                                          (length l)))))
     (check-pred (resource-exn? 'memory) e)
     (check-equal? (exn:fail:resource-limit e) (* 32 MB))
     (check-true (>= (exn:fail:resource-used e) (* 32 MB)))
@@ -358,4 +364,124 @@
                                (parameterize ([sandbox-memory-limit-handler
                                                (lambda (u l) (current-custodian (make-custodian)) (* 4 l))])
                                  (call-with-limits #f 32 (lambda () (allocate 600))))))
-                  600)))
+                  600)
+
+    ;; time while an evaluation suspends its own thread counts against its
+    ;; time limit: under a handler, and nested in another limit
+    (check-pred (resource-exn? 'time)
+                (within 10 (lambda ()
+                             (parameterize ([sandbox-time-limit-handler (lambda (u l) #f)])
+                               (call-with-limits 0.3 #f (lambda () (thread-suspend (current-thread))))))))
+    (check-pred (resource-exn? 'time)
+                (within 3 (lambda ()
+                            (call-with-limits 5 #f
+                              (lambda ()
+                                (call-with-limits 0.3 #f
+                                  (lambda () (thread-suspend (current-thread)))))))))
+
+    ;; host-side threads and custodians under `c`, not counting dead threads
+    (define (live-under c)
+      (let loop ([c c])
+        (for/sum ([v (in-list (custodian-managed-list c (current-custodian)))])
+          (cond [(custodian? v) (+ 1 (loop v))]
+                [(and (thread? v) (not (thread-dead? v))) 1]
+                [else 0]))))
+    (define (eventually-zero c)
+      (for/or ([i (in-range 50)])
+        (collect-garbage)
+        (or (zero? (live-under c))
+            (begin (sync/timeout 0.1 never-evt) #f))))
+
+    ;; with an overall memory handler, `exit` or an end of input in the
+    ;; sandbox leaves no thread or custodian behind
+    (for ([how '(exit eof)])
+      (define host (make-custodian))
+      (define ev (parameterize ([current-custodian host]
+                                [sandbox-memory-limit 100]
+                                [sandbox-eval-limits #f]
+                                [sandbox-memory-limit-handler (lambda (u l) (* 2 l))])
+                   (make-evaluator 'racket/base)))
+      (with-handlers ([void void]) (ev (if (eq? how 'exit) '(exit) eof)))
+      (check-true (eventually-zero host) (format "left after ~a" how))
+      (custodian-shutdown-all host))
+
+    ;; a thread that an evaluation leaves behind when it runs out of time
+    ;; is under the memory limit as without a handler (it is not suspended
+    ;; forever when it reaches the limit)
+    (let ()
+      (define leftover #f)
+      (check-pred (resource-exn? 'time)
+                  (within 10 (lambda ()
+                               (parameterize ([sandbox-memory-limit-handler (lambda (u l) (* 2 l))])
+                                 (call-with-limits 0.2 32
+                                   (lambda ()
+                                     (set! leftover (thread (lambda () (sleep 0.3) (allocate 1000))))
+                                     (sleep 10)))))))
+      (check-true (for/or ([i (in-range 50)])
+                    (collect-garbage)
+                    (or (thread-dead? leftover)
+                        (begin (sync/timeout 0.1 never-evt) #f)))
+                  "leftover stopped at the limit"))
+
+    ;; when the initial program fails, nothing can answer a 'pause, so a
+    ;; thread that it leaves behind is stopped at the overall limit
+    (let ()
+      (define host (make-custodian))
+      (check-pred exn:fail?
+                  (with-handlers ([exn:fail? values])
+                    (parameterize ([current-custodian host]
+                                   [sandbox-memory-limit 40]
+                                   [sandbox-eval-limits #f]
+                                   [sandbox-memory-limit-handler 'pause])
+                      (make-evaluator 'racket/base
+                                      '(define t (thread (lambda ()
+                                                           (sleep 0.2)
+                                                           (let loop ([l '()] [n 0])
+                                                             (when (< n 100)
+                                                               (loop (cons (make-bytes (* 1024 1024)) l) (add1 n))))
+                                                           (sleep 1000))))
+                                      '(error 'boom "initial program failed")))))
+      (check-true (eventually-zero host) "left after a failed initial program")
+      (custodian-shutdown-all host))
+
+    ;; code in a sandbox that shares this library's instance does not get
+    ;; the evaluator's supervisor context: a limit handler that it
+    ;; installs runs in the sandbox
+    (let ()
+      (define secret (build-path (find-system-path 'temp-dir)
+                                 (format "sandbox-secret-~a" (current-milliseconds))))
+      (call-with-output-file secret (lambda (o) (write 'secret o)) #:exists 'truncate)
+      (define ev (parameterize ([sandbox-namespace-specs (append (sandbox-namespace-specs) '(racket/sandbox))]
+                                [sandbox-memory-limit #f]
+                                [sandbox-eval-limits '(10 #f)])
+                   (make-evaluator 'racket/base)))
+      (define r
+        (ev `(begin
+               (require racket/sandbox)
+               (define seen #f)
+               (parameterize ([sandbox-time-limit-handler
+                               (lambda (u l)
+                                 (set! seen (with-handlers ([exn:fail? exn-message])
+                                              (call-with-input-file ,(path->string secret) read)))
+                                 #f)])
+                 (with-handlers ([void void])
+                   (call-with-limits 0.1 #f (lambda () (sleep 1)))))
+               seen)))
+      (kill-evaluator ev)
+      (delete-file secret)
+      (check-true (and (string? r) (regexp-match? #rx"access denied" r))
+                  (format "handler in the sandbox read the file: ~s" r)))
+
+    ;; an infinite time limit is no time limit, also with a handler, which
+    ;; then still raises a memory limit that an evaluation reaches
+    (let ()
+      (define ev (parameterize ([sandbox-memory-limit #f]
+                                [sandbox-eval-limits (list +inf.0 64)]
+                                [sandbox-memory-limit-handler (lambda (u l) (* 4 l))])
+                   (make-evaluator 'racket/base)))
+      (check-equal? (within 20 (lambda ()
+                                 (list (ev '(+ 1 2))
+                                       (ev '(length (for/list ([i (in-range 1000)])
+                                                      (make-bytes 100000)))))))
+                    '(3 1000))
+      (kill-evaluator ev))))

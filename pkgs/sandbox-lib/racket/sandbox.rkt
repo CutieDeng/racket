@@ -489,36 +489,59 @@
    (lambda () 'kill) (lambda () 'shut)))
 
 (define (call-with-limits sec mb thunk)
-  (define mem-handler (and mb memory-accounting? (sandbox-memory-limit-handler)))
-  (define time-handler (and sec (sandbox-time-limit-handler)))
-  (define context (current-limit-supervisor))
-  ;; limits nested in this one are supervised from outside of it, so
-  ;; that suspending this evaluation does not suspend their supervisors
-  (define nested-thunk
-    (if (or context (not pausing-available?))
-        thunk
-        (let ([nested-context (cons (current-custodian) (current-parameterization))])
-          (lambda ()
-            (parameterize ([current-limit-supervisor nested-context])
-              (thunk))))))
-  (if (and pausing-available? (or mem-handler time-handler))
-      (call-with-pausing-limits sec mb mem-handler time-handler context nested-thunk)
-      (call-with-stopping-limits sec mb context nested-thunk)))
+  (call-with-limits* sec mb thunk
+                     (current-limit-supervisor)
+                     (sandbox-memory-limit-handler)
+                     (sandbox-time-limit-handler)
+                     (current-limit-pause-hook)))
+
+;; An evaluator passes the supervisor context, handlers, and pause hook
+;; that it was created with, instead of making them visible to the code
+;; it evaluates through parameters (code that shares this module's
+;; instance could otherwise use them)
+(define (call-with-limits* sec mb thunk context mem-handler time-handler pause-hook)
+  ;; an infinite time limit is no limit
+  (let* ([sec (and sec (not (= sec +inf.0)) sec)]
+         [mem-handler (and mb memory-accounting? mem-handler)]
+         [time-handler (and sec time-handler)]
+         ;; an inherited context whose custodian is shut down cannot
+         ;; supervise anymore
+         [context (and context (not (custodian-shut-down? (car context))) context)])
+    ;; limits nested in this one are supervised from outside of it, so
+    ;; that suspending this evaluation does not suspend their supervisors
+    (define nested-thunk
+      (if (or context (not pausing-available?))
+          thunk
+          (let ([nested-context (cons (current-custodian) (current-parameterization))])
+            (lambda ()
+              (parameterize ([current-limit-supervisor nested-context])
+                (thunk))))))
+    (if (and pausing-available? (or mem-handler time-handler))
+        (call-with-pausing-limits sec mb mem-handler time-handler pause-hook context nested-thunk)
+        (call-with-stopping-limits sec mb context nested-thunk))))
+
+;; A thread in the custodian of an evaluation that is suspended exactly
+;; when that custodian is suspended (by a limit, an enclosing limit, or
+;; its evaluator), unlike the evaluation's own thread, which can also
+;; suspend itself; time while it is suspended does not count
+(define (make-suspension-sentinel)
+  (thread (lambda () (sync never-evt))))
 
 ;; Waits until thread `t` ends, returning #t, or until `ms` milliseconds
-;; pass while it is not suspended, returning #f
-(define (wait-for-thread t ms)
+;; pass while `sentinel` (see `make-suspension-sentinel`) is not
+;; suspended, returning #f
+(define (wait-for-thread t sentinel ms)
   (define (now) (current-inexact-monotonic-milliseconds))
   (let loop ([deadline (+ (now) ms)])
     (sync
      (handle-evt t (lambda (_) #t))
      (handle-evt (alarm-evt deadline #t) (lambda (_) #f))
-     (handle-evt (thread-suspend-evt t)
+     (handle-evt (thread-suspend-evt sentinel)
                  (lambda (_)
                    (define start (now))
                    (sync
                     (handle-evt t (lambda (_) #t))
-                    (handle-evt (thread-resume-evt t)
+                    (handle-evt (thread-resume-evt sentinel)
                                 (lambda (_) (loop (+ deadline (- (now) start)))))))))))
 
 (define (call-with-stopping-limits sec mb context thunk)
@@ -544,12 +567,18 @@
              (define t (current-thread))
              (cond
                [context
-                ;; supervised from outside: time while this evaluation
-                ;; is suspended from outside does not count
-                (parameterize ([current-custodian (car context)])
-                  (thread (lambda ()
-                            (unless (wait-for-thread t (* 1000 sec)) (set! timeout? #t))
-                            (kill-thread t))))]
+                ;; supervised from outside, in the context's
+                ;; parameterization: time while this evaluation is
+                ;; suspended from outside does not count
+                (define sentinel (make-suspension-sentinel))
+                (call-with-parameterization
+                 (cdr context)
+                 (lambda ()
+                   (parameterize ([current-custodian (car context)])
+                     (thread (lambda ()
+                               (unless (wait-for-thread t sentinel (* 1000 sec)) (set! timeout? #t))
+                               (kill-thread t)
+                               (kill-thread sentinel))))))]
                [else
                 (thread (lambda ()
                           (unless (sync/timeout sec t) (set! timeout? #t))
@@ -588,13 +617,17 @@
 ;; event, the time limit, or the end of the evaluation. Time while the
 ;; evaluation is suspended, by a limit here or from outside (an
 ;; enclosing limit or evaluator), is not counted against the time limit.
-(define (call-with-pausing-limits sec mb mem-handler time-handler context thunk)
+(define (call-with-pausing-limits sec mb mem-handler time-handler pause-hook context thunk)
   (define parent (current-custodian))
+  ;; the supervisor runs in the context's parameterization, or else in
+  ;; this caller's, not in the evaluation's
+  (define supervisor-paramz (if context (cdr context) (current-parameterization)))
   (define cust (make-custodian parent))
   (define mem-limit (and mb memory-accounting? (mb->bytes mb)))
   (when mem-limit
     (custodian-limit-memory cust mem-limit cust (if mem-handler 'suspend 'shutdown)))
-  (define pause-hook (current-limit-pause-hook))
+  ;; the memory limit as last raised by the handler
+  (define current-mem-limit mem-limit)
   (define outcome #f) ; #f or (vector resource used limit)
   (define handler-exn #f) ; raised by a handler: stop, and re-raise in the caller
   (define (fail! e)
@@ -607,7 +640,7 @@
           (call-with-parameterization (cdr context) go)
           (go))))
   (define (now) (current-inexact-monotonic-milliseconds))
-  (define (supervise t)
+  (define (supervise t sentinel)
     ;; only `cust`'s own limit: code under `cust` can have its own limits
     (define limit-evt (and mem-limit (custodian-limit-evt* cust #f)))
     ;; The runtime has suspended `cust` for its memory limit
@@ -620,6 +653,7 @@
         [new
          (with-handlers ([(lambda (e) #t) fail!])
            (custodian-set-memory-limit!* cust new 'suspend)
+           (set! current-mem-limit new)
            (custodian-resume-all* cust))
          (loop (and deadline (+ deadline (- (now) start))) time-limit)]
         [else
@@ -647,7 +681,10 @@
          (unless handler-exn
            (set! outcome (vector 'time time-limit time-limit)))
          (kill-thread t)
-         (when time-handler
+         ;; threads that the evaluation leaves behind continue, under
+         ;; the limit as without a handler
+         (finish!)
+         (when (and time-handler (not (custodian-shut-down? cust)))
            (custodian-resume-all* cust))]))
     ;; Threads that the evaluation leaves behind are not supervised:
     ;; from now on, the memory limit stops them, as without a handler
@@ -660,7 +697,7 @@
                (define fired? (for/or ([l (in-list (custodian-memory-limits cust))])
                                 (not (cadddr l))))
                (unless fired?
-                 (custodian-set-memory-limit!* cust mem-limit 'shutdown))
+                 (custodian-set-memory-limit!* cust current-mem-limit 'shutdown))
                fired?))))
         (when fired?
           (custodian-shutdown-all cust))))
@@ -672,9 +709,10 @@
       (sync
        dead-evt
        memory-evt
-       ;; suspended from outside: wait, and do not count the time
+       ;; suspended from outside: wait, and do not count the time; the
+       ;; evaluation suspending its own thread does not stop the time
        (handle-evt
-        (thread-suspend-evt t)
+        (thread-suspend-evt sentinel)
         (lambda (_)
           (define start (now))
           (define (shifted) (and deadline (+ deadline (- (now) start))))
@@ -683,7 +721,7 @@
            (if limit-evt
                (handle-evt limit-evt (lambda (v) (on-memory v (shifted) time-limit)))
                never-evt)
-           (handle-evt (thread-resume-evt t) (lambda (_) (loop (shifted) time-limit))))))
+           (handle-evt (thread-resume-evt sentinel) (lambda (_) (loop (shifted) time-limit))))))
        (if deadline
            (handle-evt (alarm-evt deadline #t) (lambda (_) (on-time deadline time-limit)))
            never-evt)))
@@ -694,8 +732,16 @@
       (nested
        (lambda ()
          (define t (current-thread))
-         (parameterize ([current-custodian (if context (car context) parent)])
-           (thread (lambda () (supervise t))))
+         (define sentinel (make-suspension-sentinel))
+         (call-with-parameterization
+          supervisor-paramz
+          (lambda ()
+            (parameterize ([current-custodian (if context (car context) parent)])
+              (thread (lambda ()
+                        (dynamic-wind
+                         void
+                         (lambda () (supervise t sentinel))
+                         (lambda () (kill-thread sentinel))))))))
          (thunk)))))
   (cond
     [handler-exn (raise handler-exn)]
@@ -1099,6 +1145,9 @@
   (define orig-security-guard (current-security-guard))
   (define orig-cust     (current-custodian))
   (define orig-paramz   (current-parameterization))
+  ;; for the limits of evaluations, as the evaluator is created
+  (define eval-mem-handler (sandbox-memory-limit-handler))
+  (define eval-time-handler (sandbox-time-limit-handler))
   (define memory-cust   (make-custodian orig-cust))
   (define memory-cust-box (make-custodian-box memory-cust #t))
   (define user-cust     (make-custodian memory-cust))
@@ -1154,7 +1203,13 @@
     (define sec (and limits (car limits)))
     (define mb  (and limits (cadr limits)))
     (let* ([thunk (if (or sec mb)
-                    (lambda () (call-with-limits sec mb thunk))
+                    (lambda ()
+                      ;; supervised from outside the evaluator, with the
+                      ;; handlers it was created with
+                      (call-with-limits* sec mb thunk
+                                         (cons orig-cust orig-paramz)
+                                         eval-mem-handler eval-time-handler
+                                         pause-hook))
                     thunk)]
            [thunk (if eval-handler (lambda () (eval-handler thunk)) thunk)])
       thunk))
@@ -1178,12 +1233,14 @@
       (define t user-thread)
       (set! user-thread #f)
       (terminated! #f)
-      (custodian-shutdown-all user-cust)
-      (kill-thread t) ; just in case
       ;; no evaluation is left to continue, and the limit supervisor
-      ;; and limit of `memory-cust` are not needed anymore
+      ;; and limit of `memory-cust` are not needed anymore; this is done
+      ;; first, since the current thread can be the user's thread (for
+      ;; `exit` or an end of input), which the shutdown below kills
       (answer-all-pauses! 'terminate)
-      (custodian-shutdown-all memory-cust))
+      ;; `memory-cust` includes `user-cust`
+      (custodian-shutdown-all memory-cust)
+      (kill-thread t)) ; just in case
     (void))
   (define (terminate+kill! reason raise?)
     (terminated! reason)
@@ -1440,10 +1497,11 @@
                                 (gui-available?))]
     [current-custodian user-cust]
     [current-thread-group (make-thread-group)]
-    ;; for a 'pause limit handler in `call-with-limits`
-    [current-limit-pause-hook pause-hook]
-    ;; supervise evaluations' limits from outside the evaluator
-    [current-limit-supervisor (cons orig-cust orig-paramz)]
+    ;; the evaluator passes its pause hook and supervisor context to its
+    ;; own limits (see `limit-thunk`); `call-with-limits` in the sandbox
+    ;; does not get them
+    [current-limit-pause-hook #f]
+    [current-limit-supervisor #f]
     ;; paths
     [current-environment-variables ((sandbox-make-environment-variables))]
     [current-library-collection-paths
@@ -1592,7 +1650,10 @@
     (set! user-done-evt (handle-evt t (lambda (_) (terminate+kill! #t #t))))
     (set! user-thread t)))
   (define r (get-user-result))
-  (set! initialized? #t)
+  ;; a pause can be answered once there is an evaluator to answer it
+  ;; with, which is not when the initial program fails
+  (when (eq? r 'ok)
+    (set! initialized? #t))
   (if (eq? r 'ok)
     ;; initial program executed ok, so return an evaluator
     evaluator
