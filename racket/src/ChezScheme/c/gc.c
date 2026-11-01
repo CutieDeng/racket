@@ -237,6 +237,7 @@ static void copy_and_clear_list_bits(thread_gc *tgc, seginfo *oldspacesegments);
 #ifdef ENABLE_OBJECT_COUNTS
 static uptr total_size_so_far();
 static uptr list_length(ptr ls);
+static int counting_root_mark_sets_aside(ptr p, seginfo *si);
 #endif
 static uptr target_generation_space_so_far(thread_gc *tgc);
 
@@ -1195,6 +1196,12 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
 
              if (!si->old_space || FORWARDEDP(p, si) || marked(si, p)
                  || !count_roots[i].weak) {
+               /* Reached before this turn, by a root earlier in the list: its
+                  own size was set aside then, if it was copied into a counting
+                  space or marked as a counting root, and it is counted now */
+               int copied_before = si->old_space && FORWARDEDP(p, si);
+               int marked_aside = (si->old_space && !copied_before && marked(si, p)
+                                   && counting_root_mark_sets_aside(p, si));
                /* reached or older; sweep transitively */
 #ifdef ENABLE_PARALLEL
                if (si->creator->tc == 0) si->creator = tgc;
@@ -1209,8 +1216,11 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
                parallel_sweep_generation(tgc);
 
                /* now count this object's size, if we have deferred it before */
-               si = SegInfo(ptr_get_segment(p));
-               if ((si->space == space_count_pure) || (si->space == space_count_impure))
+               if (copied_before) {
+                 si = SegInfo(ptr_get_segment(p));
+                 if ((si->space == space_count_pure) || (si->space == space_count_impure))
+                   count_root_bytes -= size_object(p);
+               } else if (marked_aside)
                  count_root_bytes -= size_object(p);
              }
            } else {
@@ -2942,6 +2952,25 @@ static void finish_pending_ephemerons(thread_gc *tgc, seginfo *si) {
 }
 
 #ifdef ENABLE_OBJECT_COUNTS
+/* Whether marking `p` in place before its own turn as a counting root
+   set its size aside in `count_root_bytes`, which is when its kind of
+   object is marked with the `counting-root` flag in "mkgc.ss" */
+static int counting_root_mark_sets_aside(ptr p, seginfo *si) {
+  if (TYPEP(p, mask_pair, type_pair))
+    return si->space != space_ephemeron;
+  else if (TYPEP(p, mask_closure, type_closure))
+    return 1;
+  else if (TYPEP(p, mask_typed_object, type_typed_object)) {
+    ptr tf = TYPEFIELD(p);
+    return (TYPEP(tf, mask_record, type_record)
+            || TYPEP(tf, mask_vector, type_vector)
+            || TYPEP(tf, mask_any_stencil_vector, type_any_stencil_vector)
+            || TYPEP(tf, mask_box, type_box)
+            || TYPEP(tf, mask_thread, type_thread));
+  } else
+    return 0;
+}
+
 static uptr total_size_so_far() {
   IGEN g;
   int i;

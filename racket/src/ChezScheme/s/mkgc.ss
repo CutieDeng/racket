@@ -661,10 +661,13 @@
            (&& (! (and-counts (is_counting_root si _)))
            (&& (== (TYPEBITS cdr_p) type_pair)
                (&& (== (ptr_get_segment cdr_p) (ptr_get_segment _))
+                   ;; a counting-root cdr is copied on its own, into a
+                   ;; counting space (same segment, so same `si`)
+                   (&& (! (and-counts (is_counting_root si cdr_p)))
                    (&& (!= (FWDMARKER cdr_p) forward_marker)
                        ;; Checking `marked_mask`, in
                        ;; case the cdr pair is locked
-                       (! (-> si marked_mask)))))))
+                       (! (-> si marked_mask))))))))
        (size size-pair 2)
        (define new_cdr_p : ptr (cast ptr (+ (cast uptr _copy_) size_pair)))
        (set! (pair-car _copy_) (pair-car _))
@@ -940,11 +943,7 @@
               (when (!= (rtd-counts-timestamp counts) (array-ref S_G.gctimestamp 0))
                 (S_fixup_counts counts))])
            (set! (rtd-counts-data counts _tg_) (+ (rtd-counts-data counts _tg_) 1))))
-       ;; Copies size that we may have already gathered, but needed for counting from roots:
-       (case-mode
-        [(copy)
-         (when (== p_spc space-count-impure) (set! count_root_bytes += p_sz))]
-        [else])
+       ;; A copy into a counting space sets its size aside (see `size` in copy mode)
        (count countof-record)]
       [off]))]
    [else]))
@@ -1745,6 +1744,11 @@
                        (code (format "~a, ~a, p_sz, new_p);"
                                      "find_gc_room(tgc, p_spc, tg"
                                      (as-c 'type (lookup 'basetype config)))
+                             ;; A counting root reached before its turn is copied into a
+                             ;; counting space; its size is set aside until its turn, so
+                             ;; it is not charged to the root that reached it
+                             (and (lookup 'counts? config #f)
+                                  "if ((p_spc == space_count_pure) || (p_spc == space_count_impure)) count_root_bytes += p_sz;")
                              (statements (let ([extra (lookup 'copy-extra config #f)])
                                            (if extra
                                                (cons `(copy ,extra) (cdr l))
@@ -2298,8 +2302,12 @@
             (cond
               [(and (memq 'counting-root flags)
                     (lookup 'counts? config #f))
+               ;; A counting root reached before its turn is swept on its
+               ;; turn, and its size is set aside until then, as for a copy
                (code "if (!is_counting_root(si, p))"
-                     (code-block push))]
+                     (code-block push)
+                     "else"
+                     (code-block "count_root_bytes += p_sz;"))]
               [else push]))]))))
 
   (define (field-expression field config arg protect?)

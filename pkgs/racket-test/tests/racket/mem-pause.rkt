@@ -691,4 +691,43 @@
       (count-majors-during (lambda () (length (for/list ([i (in-range 3000)]) (make-bytes 100000))))))
     (check-true (<= majors (+ base-majors 2))
                 (format "~a major collections, ~a without the limit" majors base-majors))
-    (custodian-shutdown-all c)))
+    (custodian-shutdown-all c))
+
+  ;; An account root is charged to its custodian, itself included, and
+  ;; not also to a superior custodian that holds it: whether it is
+  ;; copied (vectors), marked in place (large vectors), or the cdr of a
+  ;; pair that the superior holds
+  (let ()
+    (define (charges make-roots make-holder)
+      (define P (make-custodian))
+      (define C (make-custodian P))
+      (custodian-limit-memory P (* 4000 MB) P) ; keeps accounting on
+      ;; only `P` holds the roots (through `hb`), so that the main
+      ;; thread does not reach them first
+      (define hb (let ([roots (make-roots)])
+                   (for ([v (in-list roots)]) (custodian-account-root! C v))
+                   (make-custodian-box P (make-holder roots))))
+      (begin0
+        (for/list ([i (in-range 4)])
+          (collect-garbage)
+          (define p (current-memory-use P))
+          (define c (current-memory-use C))
+          (cons (- p c) c))
+        (void (custodian-box-value hb))
+        (custodian-shutdown-all P)))
+    (define (check-charges what rs size)
+      (for ([r (in-list rs)])
+        (check-true (< (car r) (quotient size 10))
+                    (format "~a: ~a KB charged to the holder directly" what (quotient (car r) 1024)))
+        (check-true (>= (cdr r) size)
+                    (format "~a: ~a KB charged to the root's custodian" what (quotient (cdr r) 1024)))))
+    (check-charges "copied vectors"
+                   (charges (lambda () (for/list ([i 10]) (make-vector 100000 0))) list->vector)
+                   (* 10 8 100000))
+    (check-charges "vectors marked in place"
+                   (charges (lambda () (for/list ([i 3]) (make-vector 400000 0))) list->vector)
+                   (* 3 8 400000))
+    (check-charges "cdr of a held pair"
+                   (charges (lambda () (list (cons (make-bytes (* 8 MB)) '())))
+                            (lambda (roots) (cons 1 (car roots))))
+                   (* 8 MB))))
