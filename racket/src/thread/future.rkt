@@ -1113,6 +1113,12 @@
 (define (run-future-in-worker f w s)
   (current-future f)
   (set-box! (worker-current-future-box w) f)
+  ;; The future allocates in the memory region of its custodian or
+  ;; parallel thread (see `make-memory-region-custodian`), and the
+  ;; worker in no region
+  (define memory-region (future-memory-region f))
+  (unless (eqv? memory-region 0)
+    (host:set-allocation-region! memory-region))
   ;; If we didn't need to check custodians, could be just
   ;;   (call-with-continuation-prompt
   ;;     (lambda () (run-future f))
@@ -1158,11 +1164,25 @@
                  (when (increment-place-parallel-count! -1)
                    (wakeup-this-place)))
                (done (void))]))))))
+  (unless (eqv? memory-region 0)
+    (host:set-allocation-region! 0))
   (log-future 'end-work (future*-id f))
   (current-future 'worker)
   (set-box! (worker-current-future-box w) #f)
   (when (scheduler-round-robin s)
     (set-scheduler-round-robin! s 'round)))
+
+;; A parallel thread's future has no custodian; its thread has the region
+(define (future-memory-region f)
+  (define c (future*-custodian f))
+  (cond
+    [c (custodian-memory-region c)]
+    [else
+     (define p (future*-parallel f))
+     (define th (and p (parallel*-thread p)))
+     (if (thread? th)
+         (thread-memory-region th)
+         0)]))
 
 ;; in a future pthread, as an end-atomic callback
 (define (expire-future-engine)

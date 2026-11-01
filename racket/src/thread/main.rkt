@@ -127,6 +127,7 @@
          custodian-account-root!
          custodian-shut-down?
          custodian-shutdown-reason
+         make-memory-region-custodian
          custodian-suspend-all
          custodian-resume-all
          custodian-suspended?

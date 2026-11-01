@@ -59,6 +59,7 @@
          thread-remove-ignored-break-cell!
 
          thread-representative-custodian
+         thread-memory-region
          
          thread-send
          thread-receive
@@ -158,6 +159,8 @@
 
                      [cpu-time #:mutable] ; accumulates CPU time in milliseconds
 
+                     memory-region ; where the thread allocates (see `make-memory-region-custodian`), 0 for none
+
                      [future #:mutable])  ; saved would-be future or parallel-thread future
   #:authentic
   #:sealed
@@ -251,6 +254,8 @@
                     (if keep-result? 'pending 'pending/none)
 
                     0 ; cpu-time
+
+                    (if c (custodian-memory-region c) 0)
 
                     #f)) ; future
   ((atomically

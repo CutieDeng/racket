@@ -15,6 +15,7 @@
 
 (provide current-custodian
          make-custodian
+         make-memory-region-custodian
          custodian?
          custodian-shutdown-all
          custodian-managed-list
@@ -114,7 +115,19 @@
 
 (define/who (make-custodian [parent (current-custodian)])
   (check who custodian? parent)
-  (define c (create-custodian parent))
+  (do-make-custodian who parent (custodian-memory-region parent)))
+
+;; A custodian with its own memory region (see "region-gc.design.md"
+;; at the top of the Racket tree): memory that threads allocate while
+;; managed by the custodian or its subordinates (other than those with
+;; their own region) is counted in the region, and collections keep it
+;; there
+(define/who (make-memory-region-custodian [parent (current-custodian)])
+  (check who custodian? parent)
+  (do-make-custodian who parent (host:make-memory-region)))
+
+(define (do-make-custodian who parent memory-region)
+  (define c (create-custodian parent memory-region))
   (set-custodian-place! c (custodian-place parent))
   (define cref (do-custodian-register parent c
                                       ;; Retain children procs as long as proc for `c`
@@ -1198,6 +1211,7 @@
            (raise-argument-error 'current-memory-use "(or/c #f 'cumulative 'peak custodian?)" c))
          (cond
            [(eq? c initial-place-root-custodian) all]
+           [(custodian-region-owner? c) (region-memory-use c)]
            [else
             (when (atomically/no-gc-interrupts
                    (host:mutex-acquire memory-limit-lock)
@@ -1217,6 +1231,33 @@
                       (not done?)]))
               (collect-garbage))
             (custodian-memory-use c)]))))
+
+;; Whether `c` has its own memory region, as opposed to none or its
+;; parent's
+(define (custodian-region-owner? c)
+  (define r (custodian-memory-region c))
+  (and (not (eqv? r 0))
+       (let ([p (custodian-parent c)])
+         (not (and p (eqv? r (custodian-memory-region p)))))))
+
+;; Memory use of a custodian with its own region: the bytes in the
+;; segments of its region and of the distinct regions of its
+;; subordinates, without a collection; it includes garbage that has not
+;; been collected yet (see "region-gc.design.md" at the top of the
+;; Racket tree)
+(define (region-memory-use c)
+  (define regions (make-hasheqv))
+  (lock-custodians)
+  (let loop ([c c])
+    (define r (custodian-memory-region c))
+    (unless (eqv? r 0)
+      (hash-set! regions r #t))
+    (for ([v (in-hash-keys (custodian-children c) #f)])
+      (when (custodian? v)
+        (loop v))))
+  (unlock-custodians)
+  (for/sum ([r (in-hash-keys regions)])
+    (host:memory-region-bytes r)))
 
 (define (custodian-check-immediate-limit mref n)
   (unless (in-atomic-mode?)

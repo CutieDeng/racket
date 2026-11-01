@@ -409,14 +409,21 @@ Returns information about memory use:
        When Racket is compiled without support for memory accounting,
        the estimate is the same as when @racket[mode] is @racket[#f]
        (i.e., all memory) for any individual custodian. See also
-       @racket[custodian-memory-accounting-available?].}
+       @racket[custodian-memory-accounting-available?].
+
+       If @racket[mode] is a custodian with its own @tech{memory
+       region} (see @racket[make-memory-region-custodian]), the result
+       is instead the memory in its region and the regions of its
+       subordinates, which is current without a collection.}
 
 ]
 
 See also @racket[vector-set-performance-stats!].
 
 @history[#:changed "6.6.0.3" @elem{Added @racket['cumulative] mode.}
-         #:changed "8.10.0.3" @elem{Added @racket['peak] mode.}]}
+         #:changed "8.10.0.3" @elem{Added @racket['peak] mode.}
+         #:changed "9.3.16" @elem{Added the result for a custodian with
+                                  a memory region.}]}
 
 
 @defproc[(dump-memory-stats [v any/c] ...) any]{

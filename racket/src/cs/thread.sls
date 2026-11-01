@@ -33,6 +33,9 @@
                   [set-accounting-trigger! rumble:set-accounting-trigger!]
                   [set-custodian-memory-use-proc! rumble:set-custodian-memory-use-proc!]
                   [set-immediate-allocation-check-proc! rumble:set-immediate-allocation-check-proc!]
+                  [make-memory-region rumble:make-memory-region]
+                  [memory-region-bytes rumble:memory-region-bytes]
+                  [set-allocation-region! rumble:set-allocation-region!]
                   [continuation-current-primitive rumble:continuation-current-primitive]))
 
   (include "place-register.ss")
@@ -233,6 +236,9 @@
         'set-accounting-trigger! rumble:set-accounting-trigger!
         'set-custodian-memory-use-proc! rumble:set-custodian-memory-use-proc!
         'set-immediate-allocation-check-proc! rumble:set-immediate-allocation-check-proc!
+        'make-memory-region rumble:make-memory-region
+        'memory-region-bytes rumble:memory-region-bytes
+        'set-allocation-region! rumble:set-allocation-region!
         'exn:break/non-engine exn:break
         'exn:break:hang-up/non-engine exn:break:hang-up
         'exn:break:terminate/non-engine exn:break:terminate

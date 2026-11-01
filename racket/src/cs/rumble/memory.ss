@@ -366,6 +366,13 @@
 
 (define custodian-memory-use (lambda (mode all) all))
 (define (set-custodian-memory-use-proc! proc) (set! custodian-memory-use proc))
+;; Memory regions (see "region-gc.design.md" at the top of the Racket
+;; tree): segments that a thread acquires while a region is its
+;; allocation region count toward that region, and a collection keeps
+;; objects in their region. Region 0 is no region.
+(define make-memory-region (foreign-procedure "(cs)region_new" () unsigned-32))
+(define memory-region-bytes (foreign-procedure "(cs)region_bytes" (unsigned-32) uptr))
+(define set-allocation-region! (foreign-procedure "(cs)set_allocation_region" (unsigned-32) void))
 
 (define immediate-allocation-check (lambda (n) (void)))
 (define (set-immediate-allocation-check-proc! proc) (set! immediate-allocation-check proc))

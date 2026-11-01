@@ -24,6 +24,33 @@ Creates a new custodian that is subordinate to @racket[cust]. When
 shut down all of its managed values, the new subordinate custodian is
 automatically directed to shut down its managed values as well.}
 
+@defproc[(make-memory-region-custodian [cust (and/c custodian? (not/c custodian-shut-down?))
+                                             (current-custodian)])
+         custodian?]{
+
+Like @racket[make-custodian], but the new custodian also has its own
+@deftech{memory region}. Memory that is allocated by a thread or future
+created while the new custodian is current, or by one created that way
+under a subordinate custodian, is counted in the region. A subordinate
+custodian shares the region of its custodian, unless it is created by
+@racket[make-memory-region-custodian] itself. Garbage collection keeps
+objects in their region, even when they are reachable from values that
+are charged to other custodians.
+
+For a custodian with its own region, @racket[(current-memory-use cust)]
+reports the memory in the custodian's region and in the regions of its
+subordinate custodians, without a garbage collection. Unlike the
+accounting described for @racket[custodian-limit-memory], it counts
+memory where it was allocated, and it includes garbage that has not been
+collected yet.
+
+A thread allocates in the region of the custodian that is current when
+the thread is created; @racket[thread-resume] with another custodian
+does not change its region. Memory that the run-time system allocates on
+behalf of all threads, such as for scheduling, is in no region.
+
+@history[#:added "9.3.16"]}
+
 
 @defproc[(custodian-shutdown-all [cust custodian?]) void?]{
 

@@ -715,6 +715,7 @@
   [make-known-char-range-list (known-procedure/pure 1)]
   [make-log-receiver (known-procedure/no-prompt -4)]
   [make-logger (known-procedure/no-prompt -1)]
+  [make-memory-region-custodian (known-procedure/no-prompt 3)]
   [make-output-port (known-procedure/single-valued 4080)]
   [make-parameter (known-procedure/single-valued 30)]
   [make-phantom-bytes (known-procedure/no-prompt 2)]

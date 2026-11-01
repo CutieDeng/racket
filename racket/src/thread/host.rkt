@@ -73,6 +73,9 @@
         set-accounting-trigger!
         set-custodian-memory-use-proc!
         set-immediate-allocation-check-proc!
+        [make-memory-region host:make-memory-region]
+        [memory-region-bytes host:memory-region-bytes]
+        [set-allocation-region! host:set-allocation-region!]
 
         ;; Just `exn:break`, etc., but the host may need
         ;; to distinguish breaks raised by the thread
