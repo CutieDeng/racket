@@ -19,6 +19,8 @@
   imm->int64
   logical-imm-bits
   logical-imm-encodable?
+  gpr-mov-imm?
+  sve-mov-imm?
 
   ;; 约束提取
   width-to-reg-range
@@ -150,6 +152,58 @@
               [changes (bitwise-xor elem rotated)])
          (= 2 (for/sum ([i (in-range e)])
                 (if (bitwise-bit-set? changes i) 1 0))))))
+
+;; mov Xd/Wd, #imm: MOVZ/MOVN (只有一个非零 16 位段, 或取反后如此) 或 ORR 位掩码。
+;; 文字规则同逻辑立即数 (int64 视图; 32 位时高 32 位全 0 或全 1), 即 clang 与
+;; GNU as 都接受的集合 (clang 对 W 形式还接受高位任意的文字, GNU as 拒绝)
+(define (gpr-mov-imm? value width)
+  (define u (logical-imm-bits value width))
+  (and u
+       (let ([mask (sub1 (arithmetic-shift 1 width))])
+         (or (single-halfword? u width)
+             (single-halfword? (bitwise-xor u mask) width)
+             (logical-imm-encodable? u width)))))
+
+(define (single-halfword? u width)
+  (<= (for/sum ([i (in-range (quotient width 16))])
+        (if (zero? (bitwise-and (arithmetic-shift u (* -16 i)) #xffff)) 0 1))
+      1))
+
+;; mov Zd.T, #imm (esize 8/16/32/64): DUP (8 位有符号数, .h/.s/.d 可左移 8) 或
+;; DUPM 位掩码。DUPM 只在 ARM ARM SVEMoveMaskPreferred 为真时收 (否则应写成
+;; 更小元素的 DUP, GNU as 拒绝, clang 接受)。文字须 |v| < 2^esize (64 位按 int64
+;; 视图); 这是 clang 与 GNU as 都接受的集合
+(define (sve-mov-imm? value esize)
+  (define s (imm->int64 value))
+  (and s
+       (or (= esize 64) (< (abs s) (arithmetic-shift 1 esize)))
+       (let* ([u (bitwise-and s (sub1 (arithmetic-shift 1 esize)))]
+              [sv (if (>= u (arithmetic-shift 1 (sub1 esize))) (- u (arithmetic-shift 1 esize)) u)])
+         (or (<= -128 sv 127)
+             (and (> esize 8) (zero? (modulo sv 256)) (<= -128 (quotient sv 256) 127))
+             (and (logical-imm-encodable? u esize)
+                  (sve-move-mask-preferred? (replicate-to-64 u esize)))))))
+
+(define (replicate-to-64 u esize)
+  (for/fold ([acc 0]) ([_ (in-range (quotient 64 esize))])
+    (bitwise-ior (arithmetic-shift acc esize) u)))
+
+;; ARM ARM SVEMoveMaskPreferred (imm 为复制到 64 位的值)
+(define (sve-move-mask-preferred? imm)
+  (define (field hi lo) (bitwise-and (arithmetic-shift imm (- lo)) (sub1 (arithmetic-shift 1 (add1 (- hi lo))))))
+  (define (zero-or-ones? hi lo)
+    (define f (field hi lo))
+    (or (zero? f) (= f (sub1 (arithmetic-shift 1 (add1 (- hi lo)))))))
+  (define rep32 (= (field 63 32) (field 31 0)))
+  (define rep16 (and rep32 (= (field 31 16) (field 15 0))))
+  (if (not (zero? (field 7 0)))
+      (not (or (zero-or-ones? 63 7)
+               (and rep32 (zero-or-ones? 31 7))
+               (and rep16 (zero-or-ones? 15 7))
+               (and rep16 (= (field 15 8) (field 7 0)))))
+      (not (or (zero-or-ones? 63 15)
+               (and rep32 (zero-or-ones? 31 15))
+               rep16))))
 
 ;; bits 是否以 e 位为周期重复
 (define (periodic? bits e width)

@@ -13,6 +13,7 @@
          "constraint.rkt"
          "class.rkt"
          "bitfield-alias.rkt"
+         "mov-alias.rkt"
          racket/runtime-path)
 
 (provide
@@ -320,9 +321,12 @@
   (define transform (lookup-alias-transform mnem class sig))
 
   (cond
-    [(and transform (equal? (cdr transform) '(bitfield)))
-     ;; 位域别名: immr/imms 与跨操作数范围由 bitfield-alias.rkt 计算
-     (match (bitfield-alias-rewrite mnem operands)
+    [(and transform (member (cdr transform) '((bitfield) (movimm))))
+     ;; 位域别名: immr/imms 与跨操作数范围由 bitfield-alias.rkt 计算;
+     ;; mov 立即数: 可编码性由 mov-alias.rkt 判定
+     (match (if (equal? (cdr transform) '(bitfield))
+                (bitfield-alias-rewrite mnem operands)
+                (mov-imm-rewrite (car transform) operands))
        [(list 'ok target-mnem transformed-ops)
         (values target-mnem transformed-ops
                 (lookup-transformed-encodings target-mnem transformed-ops) #f)]
@@ -357,7 +361,8 @@
 ;; transform-rule: (elem ...)
 ;; elem: N (索引) | (zr size) | (const val) | (bitnot N) | (invert-cond N)
 ;;       | (xreg N) | (wreg N)
-;; 整条规则为 (bitfield) 时由 bitfield-alias.rkt 计算, 见 lookup-encodings-with-alias
+;; 整条规则为 (bitfield) / (movimm) 时由 bitfield-alias.rkt / mov-alias.rkt 处理,
+;; 见 lookup-encodings-with-alias
 (define (apply-transform transform-rule operands ins)
   (define loc (ast-ins-loc ins))
   (for/list ([elem (in-list transform-rule)])

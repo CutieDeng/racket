@@ -19,7 +19,8 @@
 ;;   - (xreg N): 第 N 个 W 寄存器操作数按 X 寄存器使用
 ;;   - (wreg N): 第 N 个 X 寄存器操作数按 W 寄存器使用
 ;; 整条转换写作 (bitfield) 表示位域别名, immr/imms 与范围检查由
-;; syntax/bitfield-alias.rkt 计算
+;; syntax/bitfield-alias.rkt 计算; (movimm) 表示 mov 立即数, 可编码性由
+;; syntax/mov-alias.rkt 判定
 ;;
 
 ;; ------------------------------------------------------------
@@ -109,14 +110,14 @@
 (tst (c2 (gpr-32 immediate)) ands ((zr 32) 0 1))
 
 ;; ------------------------------------------------------------
-;; MOV 立即数: (mov Xd #imm) -> 以 (movz Xd #0) 占位校验
+;; MOV 立即数: (mov Xd #imm) / (mov Zd.T #imm)
 ;; ------------------------------------------------------------
-;; 汇编器在 MOVZ/MOVN/ORR 间选编码, rktasm 不判定可编码性 (原行为);
-;; 生成表的 (orr Xd XZR #0) 在位掩码约束下会误拒全部 mov 立即数
-(mov (c2 (gpr-64 immediate)) movz (0 (const 0)))
-(mov (c2 (gpr-32 immediate)) movz (0 (const 0)))
-;; SVE 同理 (DUP/DUPM, clang 与 GNU as 的选择规则也不一致), 以 (dup Zd #0) 占位
-(mov (c2 (sve-z immediate)) dup (0 (const 0)))
+;; 汇编器在 MOVZ/MOVN/ORR (SVE: DUP/DUPM) 间选编码; mov-alias.rkt 按 clang 与
+;; GNU as 都接受的集合判定, 通过后以 (movz Xd #0) / (dup Zd #0) 做寄存器检查。
+;; 生成表的 (orr Xd XZR #0) 丢了立即数
+(mov (c2 (gpr-64 immediate)) movz (movimm))
+(mov (c2 (gpr-32 immediate)) movz (movimm))
+(mov (c2 (sve-z immediate)) dup (movimm))
 
 ;; ------------------------------------------------------------
 ;; 位域别名: lsl/lsr/asr #sh, ubfx/sbfx/bfxil, ubfiz/sbfiz/bfi, bfc
