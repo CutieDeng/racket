@@ -1,5 +1,7 @@
 #lang racket/base
 (require "custodian-object.rkt"
+         "memory-region.rkt"
+         "memory-region-util.rkt"
          "place-object.rkt"
          "place-local.rkt"
          "check.rkt"
@@ -1017,44 +1019,24 @@
     (host:mutex-release memory-limit-lock))
   (host:enable-interrupts))
 
-;; Custodians with their own memory region and armed limits. Their
-;; limits are checked against their region's bytes: acquiring a segment
-;; that takes the region over its smallest armed limit requests a major
-;; collection, after which `check-region-limits!` fires the limits that
-;; the region still reaches. Reachability accounting does not apply to
-;; them (see "region-gc.design.md" at the top of the Racket tree).
-(define region-limit-custodians (host:unsafe-make-hasheq))
-
-;; Fits in a C `uptr`; a larger limit cannot be reached
-(define max-region-limit (sub1 (arithmetic-shift 1 (if (fixnum? (expt 2 40)) 62 31))))
-
-;; With interrupts disabled, and the memory-limit lock held or in a GC
-;; callback: gives the region the smallest armed limit, if any
+;; Region limits (see "memory-region.rkt"). With interrupts disabled,
+;; and the memory-limit lock held or in a GC callback: gives the region
+;; the smallest armed limit, if any
 (define (update-region-limit! c)
-  (define smallest
-    (and (not (unbox* (custodian-shut-down?-box c)))
-         (for/fold ([n #f]) ([l (in-list (custodian-limits c))]
-                             #:when (memory-limit-armed? l))
-           (define amt (memory-limit-amount l))
-           (if (or (not n) (amt . < . n)) amt n))))
-  (cond
-    [smallest
-     (hash-set! region-limit-custodians c #t)
-     ;; at least one byte, since 0 means no limit
-     (host:set-memory-region-limit! (custodian-memory-region c)
-                                    (max 1 (min smallest max-region-limit)))]
-    [else
-     (hash-remove! region-limit-custodians c)
-     (host:set-memory-region-limit! (custodian-memory-region c) 0)]))
+  (set-region-limit! c (and (not (unbox* (custodian-shut-down?-box c)))
+                            (smallest-armed-amount (custodian-limits c)
+                                                   memory-limit-armed?
+                                                   memory-limit-amount))))
 
 ;; In a GC callback, after a major collection that follows a region
 ;; going over its limit
 (define (check-region-limits!)
-  (for ([c (in-list (hash-keys region-limit-custodians))])
+  (for ([c (in-list (region-limit-custodian-list))])
     (define use (region-memory-use c))
-    (for ([limit (in-list (custodian-limits c))]
-          #:when (and (memory-limit-armed? limit)
-                      ((memory-limit-amount limit) . <= . use)))
+    (for ([limit (in-list (reached-limits (custodian-limits c)
+                                          memory-limit-armed?
+                                          memory-limit-amount
+                                          use))])
       (set-memory-limit-armed?! limit #f)
       (queue-limit-trigger! c limit use))
     (update-region-limit! c)))
@@ -1290,12 +1272,6 @@
               (collect-garbage))
             (custodian-memory-use c)]))))
 
-;; Memory use of a custodian with its own region: the bytes in the
-;; segments of its region, which include its subregions, without a
-;; collection; it includes garbage that has not been collected yet (see
-;; "region-gc.design.md" at the top of the Racket tree)
-(define (region-memory-use c)
-  (host:memory-region-bytes (custodian-memory-region c)))
 
 (define (custodian-check-immediate-limit mref n)
   (unless (in-atomic-mode?)

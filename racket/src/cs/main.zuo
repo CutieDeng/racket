@@ -149,6 +149,7 @@
             "correlated.ss"
             "graph.ss"
             "time.ss"
+            "memory-region.ss"
             "memory.ss"
             "ephemeron.ss"
             "will-executor.ss"

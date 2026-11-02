@@ -4954,6 +4954,76 @@
   (lambda (sched-info_0)
     (let ((or-part_0 (schedule-info-did-work? sched-info_0)))
       (if or-part_0 or-part_0 (schedule-info-exts sched-info_0)))))
+(define max-region-limit
+  (sub1 (arithmetic-shift 1 (if (fixnum? 1099511627776) 62 31))))
+(define smallest-armed-amount
+  (lambda (limits_0 armed?_0 amount_0)
+    (letrec*
+     ((for-loop_0
+       (|#%name|
+        for-loop
+        (lambda (n_0 lst_0)
+          (if (pair? lst_0)
+            (let ((l_0 (unsafe-car lst_0)))
+              (let ((rest_0 (unsafe-cdr lst_0)))
+                (let ((n_1
+                       (if (|#%app| armed?_0 l_0)
+                         (let ((n_1
+                                (let ((amt_0 (|#%app| amount_0 l_0)))
+                                  (if (let ((or-part_0 (not n_0)))
+                                        (if or-part_0 or-part_0 (< amt_0 n_0)))
+                                    amt_0
+                                    n_0))))
+                           (values n_1))
+                         n_0)))
+                  (for-loop_0 n_1 rest_0))))
+            n_0)))))
+     (for-loop_0 #f limits_0))))
+(define region-limit-bytes
+  (lambda (amt_0) (max 1 (min amt_0 max-region-limit))))
+(define reached-limits
+  (lambda (limits_0 armed?_0 amount_0 use_0)
+    (reverse$1
+     (letrec*
+      ((for-loop_0
+        (|#%name|
+         for-loop
+         (lambda (fold-var_0 lst_0)
+           (if (pair? lst_0)
+             (let ((l_0 (unsafe-car lst_0)))
+               (let ((rest_0 (unsafe-cdr lst_0)))
+                 (let ((fold-var_1
+                        (if (if (|#%app| armed?_0 l_0)
+                              (<= (|#%app| amount_0 l_0) use_0)
+                              #f)
+                          (let ((fold-var_1 (cons l_0 fold-var_0)))
+                            (values fold-var_1))
+                          fold-var_0)))
+                   (for-loop_0 fold-var_1 rest_0))))
+             fold-var_0)))))
+      (for-loop_0 null limits_0)))))
+(define region-limit-custodians (|#%app| host:unsafe-make-hasheq))
+(define set-region-limit!
+  (lambda (c_0 amt_0)
+    (if amt_0
+      (begin
+        (hash-set! region-limit-custodians c_0 #t)
+        (let ((app_0 (custodian-memory-region c_0)))
+          (|#%app|
+           host:set-memory-region-limit!
+           app_0
+           (region-limit-bytes amt_0))))
+      (begin
+        (hash-remove! region-limit-custodians c_0)
+        (|#%app|
+         host:set-memory-region-limit!
+         (custodian-memory-region c_0)
+         0)))))
+(define region-limit-custodian-list
+  (lambda () (hash-keys region-limit-custodians)))
+(define region-memory-use
+  (lambda (c_0)
+    (|#%app| host:memory-region-bytes (custodian-memory-region c_0))))
 (define reference-sink (lambda (v_0) (begin (black-box v_0) (void))))
 (define finish_2437
   (make-struct-type-install-properties
@@ -7316,57 +7386,20 @@
      ((limit-cust_0) (check-limit-custodian_0 limit-cust_0 #f))
      ((limit-cust_0 limits-changed?54_0)
       (check-limit-custodian_0 limit-cust_0 limits-changed?54_0)))))
-(define region-limit-custodians (|#%app| host:unsafe-make-hasheq))
-(define max-region-limit
-  (sub1 (arithmetic-shift 1 (if (fixnum? 1099511627776) 62 31))))
 (define update-region-limit!
   (lambda (c_0)
-    (let ((smallest_0
-           (if (not (unsafe-unbox* (custodian-shut-down?-box c_0)))
-             (let ((lst_0 (custodian-limits c_0)))
-               (letrec*
-                ((for-loop_0
-                  (|#%name|
-                   for-loop
-                   (lambda (n_0 lst_1)
-                     (if (pair? lst_1)
-                       (let ((l_0 (unsafe-car lst_1)))
-                         (let ((rest_0 (unsafe-cdr lst_1)))
-                           (let ((n_1
-                                  (if (memory-limit-armed? l_0)
-                                    (let ((n_1
-                                           (let ((amt_0
-                                                  (memory-limit-amount l_0)))
-                                             (if (let ((or-part_0 (not n_0)))
-                                                   (if or-part_0
-                                                     or-part_0
-                                                     (< amt_0 n_0)))
-                                               amt_0
-                                               n_0))))
-                                      (values n_1))
-                                    n_0)))
-                             (for-loop_0 n_1 rest_0))))
-                       n_0)))))
-                (for-loop_0 #f lst_0)))
-             #f)))
-      (if smallest_0
-        (begin
-          (hash-set! region-limit-custodians c_0 #t)
-          (let ((app_0 (custodian-memory-region c_0)))
-            (|#%app|
-             host:set-memory-region-limit!
-             app_0
-             (max 1 (min smallest_0 max-region-limit)))))
-        (begin
-          (hash-remove! region-limit-custodians c_0)
-          (|#%app|
-           host:set-memory-region-limit!
-           (custodian-memory-region c_0)
-           0))))))
+    (set-region-limit!
+     c_0
+     (if (not (unsafe-unbox* (custodian-shut-down?-box c_0)))
+       (smallest-armed-amount
+        (custodian-limits c_0)
+        memory-limit-armed?
+        memory-limit-amount)
+       #f))))
 (define check-region-limits!
   (lambda ()
     (begin
-      (let ((lst_0 (hash-keys region-limit-custodians)))
+      (let ((lst_0 (region-limit-custodian-list)))
         (letrec*
          ((for-loop_0
            (|#%name|
@@ -7381,7 +7414,12 @@
                               host:memory-region-bytes
                               (custodian-memory-region c_0))))
                         (begin
-                          (let ((lst_2 (custodian-limits c_0)))
+                          (let ((lst_2
+                                 (reached-limits
+                                  (custodian-limits c_0)
+                                  memory-limit-armed?
+                                  memory-limit-amount
+                                  use_0)))
                             (letrec*
                              ((for-loop_1
                                (|#%name|
@@ -7390,26 +7428,16 @@
                                   (if (pair? lst_3)
                                     (let ((limit_0 (unsafe-car lst_3)))
                                       (let ((rest_1 (unsafe-cdr lst_3)))
-                                        (call-with-values
-                                         (lambda ()
-                                           (if (if (memory-limit-armed?
-                                                    limit_0)
-                                                 (<=
-                                                  (memory-limit-amount limit_0)
-                                                  use_0)
-                                                 #f)
-                                             (begin
-                                               (begin
-                                                 (set-memory-limit-armed?!
-                                                  limit_0
-                                                  #f)
-                                                 (queue-limit-trigger!
-                                                  c_0
-                                                  limit_0
-                                                  use_0))
-                                               (values))
-                                             (values)))
-                                         (lambda () (for-loop_1 rest_1)))))
+                                        (begin
+                                          (begin
+                                            (set-memory-limit-armed?!
+                                             limit_0
+                                             #f)
+                                            (queue-limit-trigger!
+                                             c_0
+                                             limit_0
+                                             use_0))
+                                          (for-loop_1 rest_1))))
                                     (values))))))
                              (for-loop_1 lst_2)))
                           (void)
@@ -7936,9 +7964,6 @@
                   (void))
                 (custodian-memory-use c_0))))))))
     (void)))
-(define region-memory-use
-  (lambda (c_0)
-    (|#%app| host:memory-region-bytes (custodian-memory-region c_0))))
 (define custodian-check-immediate-limit
   (lambda (mref_0 n_0)
     (if (in-atomic-mode?)

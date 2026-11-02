@@ -1064,6 +1064,7 @@
   (include "rumble/graph.ss")
   (include "rumble/time.ss")
   (include "rumble/random.ss")
+  (include "rumble/memory-region.ss")
   (include "rumble/memory.ss")
   (include "rumble/ephemeron.ss")
   (include "rumble/will-executor.ss")

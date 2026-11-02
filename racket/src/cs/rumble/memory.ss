@@ -207,8 +207,8 @@
 
 (define (collect/report g) (collect/report* g #f))
 
-;; `region` is #f or a region to collect with generation 0 (see
-;; `make-memory-region`)
+;; `region` is #f or the number of a region to collect with
+;; generation 0 (see "memory-region.ss")
 (define (collect/report* g region)
   ;; If you get "$collect-rendezvous: cannot return to the collect-request-handler", then
   ;; probably something here is trying to raise an exception. To get more information try
@@ -408,51 +408,18 @@
 
 (define custodian-memory-use (lambda (mode all) all))
 (define (set-custodian-memory-use-proc! proc) (set! custodian-memory-use proc))
-;; Memory regions (see "region-gc.design.md" at the top of the Racket
-;; tree): segments that a thread acquires while a region is its
-;; allocation region count toward that region, and a collection keeps
-;; objects in their region. Region 0 is no region.
-;; Regions form a tree, and a region's bytes include its subregions'.
-;; A region with a limit is flagged when acquiring a segment takes it
-;; over the limit, and the segment's thread requests a collection. That
-;; request first collects the region and its subregions with generation
-;; 0 (`$collect-region`), which leaves the rest of the heap alone; if the
-;; region stays over, a major collection follows in the same request,
-;; and afterward `region-limit-callback` checks the limits (see the
-;; collect-request handler and `collect/report*`).
-;; Outside of this file, a region is a handle or 0 for none. Region
-;; numbers are reused: when a handle is unreachable, nothing can
-;; allocate in its region or ask about it any more, so its number is
-;; released, and the next collection frees it, giving the region's
-;; remaining objects to the nearest region above it. A subregion's
-;; handle keeps its parent's handle.
-(define-record-type (memory-region create-memory-region memory-region?)
-  (fields id parent)
-  (sealed #t))
-(define region-new (foreign-procedure "(cs)region_new" (unsigned-32) unsigned-32))
-(define region-release (foreign-procedure "(cs)region_release" (unsigned-32) void))
-(define region-bytes (foreign-procedure "(cs)region_bytes" (unsigned-32) uptr))
-(define set-allocation-region-id! (foreign-procedure "(cs)set_allocation_region" (unsigned-32) void))
-(define set-region-limit! (foreign-procedure "(cs)set_region_limit" (unsigned-32 uptr) void))
-(define the-region-guardian (make-guardian))
-(define (region-id r) (if (eqv? r 0) 0 (memory-region-id r)))
-(define (make-memory-region parent)
-  (let ([r (create-memory-region (region-new (region-id parent)) parent)])
-    (the-region-guardian r)
-    r))
-(define (memory-region-bytes r) (if (eqv? r 0) 0 (region-bytes (memory-region-id r))))
-(define (set-allocation-region! r) (set-allocation-region-id! (region-id r)))
-(define (set-memory-region-limit! r bytes)
-  (unless (eqv? r 0) (set-region-limit! (memory-region-id r) bytes)))
-;; After a collection, while the other threads are stopped
-(define (poll-region-guardian)
-  (let ([r (the-region-guardian)])
-    (when r
-      (region-release (memory-region-id r))
-      (poll-region-guardian))))
-(define regions-over? (foreign-procedure "(cs)regions_over" () boolean))
-(define refresh-regions-over! (foreign-procedure "(cs)refresh_regions_over" () void))
-(define first-region-over (foreign-procedure "(cs)first_region_over" () unsigned-32))
+;; Memory regions (see "region-gc.design.md" and
+;; "region-gc.architecture.md" at the top of the Racket tree; the
+;; regions themselves are in "memory-region.ss"). This file is the
+;; driver of their collections: a region with a limit is flagged when
+;; acquiring a segment takes it over the limit, and the segment's thread
+;; requests a collection. That request first collects the region and its
+;; subregions with generation 0 (`$collect-region`), which leaves the
+;; rest of the heap alone; if the region stays over, a major collection
+;; follows in the same request, and afterward `region-limit-callback`
+;; checks the limits (see the collect-request handler and
+;; `collect/report*`). After each collection, `poll-region-guardian`
+;; releases the regions whose handles are unreachable.
 (define region-collection-requested? #f)
 (define region-limit-callback void)
 (define (set-region-limit-callback! proc) (set! region-limit-callback proc))
