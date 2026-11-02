@@ -239,6 +239,23 @@ static IBOOL memqp(ptr x, ptr ls) {
   }
 }
 
+/* A pair for the locked or unlocked list of generation g. The lists
+   are the runtime's, so a pair in an older generation is in region 0:
+   a region-local collection does not see these lists (see
+   "region-gc.design.md"); in generation 0, which every collection
+   collects, the pair stays in the thread's region. */
+static ptr lock_list_cons(ptr tc, IGEN g, ptr x, ptr ls) {
+  thread_gc *tgc = THREAD_GC(tc);
+  U32 saved_region;
+  ptr p;
+  if (g == 0) return S_cons_in(tc, space_new, 0, x, ls);
+  saved_region = tgc->find_region;
+  tgc->find_region = 0;
+  p = S_cons_in(tc, space_impure, g, x, ls);
+  tgc->find_region = saved_region;
+  return p;
+}
+
 static IBOOL remove_first_nomorep(ptr x, ptr *pls, IBOOL look) {
   ptr ls;
 
@@ -310,7 +327,7 @@ void Slock_object(ptr x) {
         S_G.must_mark_gen0 = 1;
     }
    /* add x to locked list. remove from unlocked list */
-    S_G.locked_objects[g] = S_cons_in(tc, (g == 0 ? space_new : space_impure), g, x, S_G.locked_objects[g]);
+    S_G.locked_objects[g] = lock_list_cons(tc, g, x, S_G.locked_objects[g]);
     if (S_G.enable_object_counts) {
       if (g != 0) S_G.countof[g][countof_pair] += 1;
     }
@@ -333,7 +350,7 @@ void Sunlock_object(ptr x) {
    /* remove first occurrence of x from locked list. if there are no
       others, add x to unlocked list */
     if (remove_first_nomorep(x, &S_G.locked_objects[g], (si->space == space_new) && (si->generation > 0))) {
-      S_G.unlocked_objects[g] = S_cons_in(tc, (g == 0 ? space_new : space_impure), g, x, S_G.unlocked_objects[g]);
+      S_G.unlocked_objects[g] = lock_list_cons(tc, g, x, S_G.unlocked_objects[g]);
       if (S_G.enable_object_counts) {
         if (g != 0) S_G.countof[g][countof_pair] += 1;
       }

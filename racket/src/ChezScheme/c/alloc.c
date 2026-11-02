@@ -275,7 +275,6 @@ ptr S_find_more_gc_room(thread_gc *tgc, ISPC s, IGEN g, iptr n, ptr old) {
     tgc->find_region = saved_region;
   }
   new = build_ptr(seg, 0);
-  SegInfo(seg)->area_start = 1;
 
   new_bytes = nsegs * bytes_per_segment;
 
@@ -514,6 +513,8 @@ U32 S_region_new(U32 parent) {
     S_G.regions = regions;
     S_G.region_capacity = cap;
   }
+  /* the top bit of a region is `REGION_KEPT_BIT` in "gc.c" */
+  if (S_G.region_next >= ((U32)1 << 31)) S_error_abort("region_new: too many regions");
   r = S_G.region_next++;
   S_G.regions[r].parent = parent;
   alloc_mutex_release();
@@ -630,6 +631,9 @@ void S_remset_add_card(U32 r, uptr card) {
 
 void S_remset_add_object(U32 r, ptr p) {
   region_remset *rs = get_remset(r);
+  /* an object that refers to several regions is recorded once per
+     region change while it is swept */
+  if ((rs->objects_n > 0) && (rs->objects[rs->objects_n - 1] == p)) return;
   if (rs->objects_n == rs->objects_cap) {
     uptr cap = (rs->objects_cap == 0) ? 16 : 2 * rs->objects_cap;
     ptr *objects = malloc(cap * sizeof(ptr));
