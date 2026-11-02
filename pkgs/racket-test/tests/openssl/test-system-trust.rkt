@@ -7,7 +7,6 @@
          openssl
          openssl/private/rktcrypto-verify
          openssl/private/rktcrypto-x509
-         openssl/private/rktcrypto-tls13
          openssl/private/rktcrypto-macos-trust)
 
 ;; macOS: `(macosx-keychain #f)`, the default verify source, hands chains
@@ -119,10 +118,9 @@
           (check-regexp-match #rx"system trust" (secure-connect "dv-g3b-emudhra.we-have-a-problem.com")))
         ;; explicit distrust of the server's intermediate, which the system
         ;; trusts; the chain comes from a handshake that does not verify
-        (define-values (ti to) (tcp-connect "example.com" 443))
-        (define conn (tls13-connect ti to (hash 'host "example.com" 'verify? #f)))
-        (define presented (tls-conn-peer-certs conn))
-        (close-input-port ti) (close-output-port to)
+        (define st (ssl-connect/staged "example.com" 443 (ssl-make-client-context 'auto)))
+        (define presented (ssl-staged-peer-certificates st))
+        (ssl-staged-abort! st)
         (define-values (sys-ok? sys-chain) (system-trust-evaluate presented))
         (check-true sys-ok?)
         (check-true (>= (length sys-chain) 2))

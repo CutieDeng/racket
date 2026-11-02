@@ -26,7 +26,7 @@
          "tls/machine.rkt"
          (only-in "tls/keysched.rkt" SUITES13 SUITES12 ks13-exporter)
          (only-in "rktcrypto-ffi.rkt" SHA256 SHA384 SHA512 digest)
-         (only-in "rktcrypto-tls13.rkt" exn:tls exn:tls? exn:tls-alert tls-error tls-alert with-transport-errors)
+         "rktcrypto-errors.rkt"
          "rktcrypto-verify.rkt"
          "rktcrypto-x509.rkt"
          "rktcrypto-ocsp.rkt")

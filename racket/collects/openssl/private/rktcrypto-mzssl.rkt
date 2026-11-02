@@ -13,7 +13,7 @@
          racket/list
          racket/string
          (rename-in racket/contract/base [-> c->])
-         (only-in "rktcrypto-tls13.rkt" exn:tls exn:tls? exn:tls-alert with-transport-errors)
+         (only-in "rktcrypto-errors.rkt" exn:tls exn:tls? exn:tls-alert with-transport-errors)
          (only-in "tls/core.rkt"
                   tls-peer-identity-role tls-peer-identity-version tls-peer-identity-peer-certs
                   tls-peer-identity-resumed? tls-peer-identity-server-name tls-peer-identity-ocsp-staple

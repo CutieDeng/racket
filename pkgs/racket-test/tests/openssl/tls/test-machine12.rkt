@@ -1,8 +1,7 @@
 #lang racket/base
 
 ;; The client and server machines negotiating TLS 1.2 in memory (no ports,
-;; no threads), with the config forced to 1.2 only, and against the old
-;; engine's 1.2 client and server over pipes. Covers every 1.2 suite family
+;; no threads), with the config forced to 1.2 only. Covers every 1.2 suite family
 ;; (ECDHE and DHE, GCM, ChaCha20, AES-CBC with EtM and MtE), EMS on and off,
 ;; ALPN, client certificates, tickets and resumption (including tls-unique
 ;; coming from the server Finished on resumption), and the channel-binding
@@ -18,11 +17,7 @@
          openssl/private/tls/record
          openssl/private/tls/conn12
          openssl/private/rktcrypto-x509
-         openssl/private/rktcrypto-ffi
-         (only-in openssl/private/rktcrypto-tls13
-                  tls13-connect tls13-accept tls-conn-read-bytes tls-conn-write-bytes
-                  tls-conn-close-notify tls-conn-peer-certs tls-conn-verified tls-conn-alpn
-                  tls-conn-protocol tls-conn-channel-binding))
+         openssl/private/rktcrypto-ffi)
 
 (define-runtime-path fixtures "..")
 (define (fixture n) (file->bytes (build-path fixtures n)))
@@ -168,86 +163,20 @@
   (define-values (s2 s-out s-evs2) (feed s1 c-out))
   (check-equal? (map tls-fatal-alert (filter tls-fatal? s-evs2)) (list ALERT-UNKNOWN-CA)))
 
-;; ---------- against the old engine ----------
-;; the old engine wraps everything behind its blocking tls-conn, so drive the
-;; new machine over pipes with a worker thread, exactly as the 1.3 tests do
-(struct drv (box in out) #:mutable)
-(define (drv-m d) (unbox (drv-box d)))
-(define (dstep! d input)
-  (define-values (m out evs) (tls-step (drv-m d) input))
-  (set-box! (drv-box d) m) (write-bytes out (drv-out d)) (flush-output (drv-out d)) evs)
-(define (drun! d stop?)
-  (let loop ([acc '()])
-    (cond [(stop? (drv-m d) acc) acc]
-          [else (define buf (make-bytes 4096))
-                (define got (sync/timeout 10 (read-bytes-avail!-evt buf (drv-in d))))
-                (unless got (error 'drun! "no data; events ~a" (map object-name acc)))
-                (when (eof-object? got) (error 'drun! "eof"))
-                (loop (append acc (dstep! d (tls-input-bytes (subbytes buf 0 got)))))])))
-(define ((is-phase? p) m acc) (eq? (machine-phase m) p))
-(define ((has-event? pred) m acc) (ormap pred acc))
-
-;; new client machine against the old 1.2 server
+;; a client that offers both versions and holds a TLS 1.2 session (from an
+;; earlier connection to a 1.2 server) offers it as a ticket, not as a PSK,
+;; and resumes against the 1.2 server
 (let ()
-  (define-values (c-in s-out) (make-pipe))
-  (define-values (s-in c-out) (make-pipe))
-  (define result (make-channel))
-  (thread (lambda ()
-            (define conn (with-handlers ([exn:fail? (lambda (e) (channel-put result e) #f)])
-                           (tls13-accept s-in s-out (hash 'cert-ders server-ders 'key server-key 'alpn (list #"h2")
-                                                          'tls12-only? #t 'alpn-allow-no-match? #t 'client-ca-anchors ca-ders))))
-            (when conn (channel-put result conn)
-              (with-handlers ([exn:fail? void])
-                (let loop () (define b (tls-conn-read-bytes conn 4096))
-                  (unless (eof-object? b) (tls-conn-write-bytes conn b) (loop)))))))
-  (define d (drv (box (make-tls-client (make-tls-config #:versions '(tls12) #:server-name "localhost" #:alpn (list #"h2")))) c-in c-out))
-  (dstep! d (tls-input-bytes #""))
-  (define evs (drun! d (is-phase? 'awaiting-decision)))
-  (define id (find-event tls-peer-identity? evs))
-  (check-equal? (tls-peer-identity-peer-certs id) server-ders)
-  (define accept-evs (dstep! d (tls-input-decide (tls-accept #t))))
-  (define est-evs (if (find-event tls-established? accept-evs) accept-evs (append accept-evs (drun! d (has-event? tls-established?)))))
-  (check-equal? (tls-established-version (find-event tls-established? est-evs)) (quote tls12))
-  (define conn (channel-get result))
-  (check-false (exn? conn))
-  (check-equal? (tls-conn-protocol conn) 'tls12)
-  (check-equal? (tls-conn-alpn conn) #"h2")
-  (dstep! d (tls-input-send #"from the new client"))
-  (define back (drun! d (has-event? tls-app-data?)))
-  (check-equal? (app-bytes back) #"from the new client")
-  ;; tls-unique agrees with the old server's view
-  (check-equal? (tls-binding-tls-unique (tls-established-binding (find-event tls-established? est-evs)))
-                (tls-conn-channel-binding conn 'tls-unique))
-  (dstep! d (tls-input-close)))
-
-;; new server machine against the old 1.2 client
-(let ()
-  (define-values (c-in s-out) (make-pipe))
-  (define-values (s-in c-out) (make-pipe))
-  (define result (make-channel))
-  (thread (lambda ()
-            (define conn (with-handlers ([exn:fail? (lambda (e) (channel-put result e) #f)])
-                           (tls13-connect c-in c-out (hash 'host "localhost" 'alpn (list #"h2") 'verify? #t
-                                                           'verify-hostname? #f 'trust-anchors ca-ders 'tls12-only? #t))))
-            (when conn (channel-put result conn)
-              (tls-conn-write-bytes conn #"from the old client")
-              (define r (tls-conn-read-bytes conn 100))
-              (tls-conn-close-notify conn)
-              (channel-put result (list (tls-conn-verified conn) (tls-conn-alpn conn) r)))))
-  (define d (drv (box (make-tls-server (make-tls-config #:versions '(tls12) #:identity (cons server-ders server-key) #:alpn (list #"h2")))) s-in s-out))
-  (dstep! d (tls-input-bytes #""))
-  (define evs (drun! d (is-phase? 'awaiting-decision)))
-  (define id (find-event tls-peer-identity? evs))
-  (define est-evs (dstep! d (tls-input-decide (tls-accept #t))))
-  (check-equal? (tls-established-version (find-event tls-established? est-evs)) 'tls12)
-  (define conn (channel-get result))
-  (check-false (exn? conn))
-  ;; echo what the old client sent
-  (define got (if (ormap tls-app-data? est-evs) est-evs (drun! d (has-event? tls-app-data?))))
-  (check-equal? (app-bytes got) #"from the old client")
-  (dstep! d (tls-input-send #"re"))
-  (define final (channel-get result))
-  (check-equal? (list-ref final 1) #"h2"))
+  (define-values (c s c-id s-id c-evs s-evs)
+    (handshake (make-tls-client (make-tls-config #:versions '(tls13 tls12) #:server-name "localhost"))
+               (make-tls-server (server-cfg #:ticket-key ticket-key))))
+  (define sess (tls-session-ticket-session (find-event tls-session-ticket? c-evs)))
+  (check-true (tls-session12? sess))
+  (define-values (c2 s2 c-id2 s-id2 c-evs2 s-evs2)
+    (handshake (make-tls-client (make-tls-config #:versions '(tls13 tls12) #:server-name "localhost" #:session sess))
+               (make-tls-server (server-cfg #:ticket-key ticket-key))))
+  (check-true (tls-established-resumed? (find-event tls-established? c-evs2)))
+  (check-true (tls-peer-identity-resumed? c-id2)))
 
 ;; ---------- renegotiation (RFC 5746) in memory ----------
 ;; the server asks an open connection's client for its certificate: a

@@ -239,21 +239,3 @@
   (check-equal? (cbc-open c 0 23 body) #"payload")
   (check-false (cbc-open c 1 23 body))                              ; wrong sequence number
   (check-false (cbc-open c 0 22 body)))                             ; wrong content type
-
-;; ---- byte compatibility with the previous engine's CBC protection ----
-;; Each side opens what the other sealed, for every MAC, key size, framing,
-;; fragment size and sequence number. (Goes away with rktcrypto-tls12.rkt.)
-(dynamic-require 'openssl/private/rktcrypto-tls12 #f)
-(define old-ns (module->namespace 'openssl/private/rktcrypto-tls12))
-(define old-cbc-seal (eval 'cbc-seal old-ns))
-(define old-cbc-open (eval 'cbc-open old-ns))
-(for* ([mac-alg (list SHA1 SHA256 SHA384)] [key-len '(16 32)] [etm? '(#t #f)]
-       [n '(0 1 15 16 17 1000 16384)] [seq '(0 1 77)])
-  (define key (random-bytes key-len))
-  (define mac-key (random-bytes (digest-size mac-alg)))
-  (define c (cipher12-cbc key mac-key mac-alg etm?))
-  (define frag (make-bytes n 42))
-  (check-equal? (old-cbc-open key mac-key mac-alg etm? seq 23 (cbc-seal c seq 23 frag (random-bytes 16))) frag
-                (format "old opens new: ~a ~a ~a ~a ~a" mac-alg key-len etm? n seq))
-  (check-equal? (cbc-open c seq 23 (old-cbc-seal key mac-key mac-alg etm? seq 23 frag)) frag
-                (format "new opens old: ~a ~a ~a ~a ~a" mac-alg key-len etm? n seq)))

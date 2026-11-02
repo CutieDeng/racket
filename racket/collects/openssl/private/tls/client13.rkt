@@ -101,7 +101,9 @@
   (define session-id (machine-random m 32))           ; middlebox compatibility (RFC 8446 §4.1.2)
   (define share-group (car (tls-config-groups cfg)))
   (define-values (priv pub) (ecdhe-generate share-group (lambda (n) (machine-random m n))))
-  (define session (and (offers? cfg 'tls13) (tls-config-session cfg)))
+  ;; a TLS 1.3 session is offered as a PSK; a TLS 1.2 one goes into the
+  ;; session_ticket extension (build-client-hello) and is not a PSK
+  (define session (and (offers? cfg 'tls13) (tls-session13? (tls-config-session cfg)) (tls-config-session cfg)))
   (define psk-suite (and session (suite13-ref (tls-session13-suite session))))
   (define base-suites
     (append (if (offers? cfg 'tls13) (tls-config-suites13 cfg) '())

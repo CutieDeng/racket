@@ -9,7 +9,10 @@
 ;; it omits CertificateVerify ("omit") or sends one with an invalid
 ;; signature ("bogus").
 (require openssl rackunit
-         openssl/private/rktcrypto-tls13
+         openssl/private/tls/codec
+         openssl/private/tls/record
+         openssl/private/tls/keysched
+         openssl/private/tls/crypto
          openssl/private/rktcrypto-ffi
          openssl/private/rktcrypto-x509
          racket/tcp racket/port)
@@ -18,68 +21,62 @@
 (define pem-path (collection-file-path "test.pem" "openssl"))
 (define cert-der (car (pem->der-list (call-with-input-file pem-path port->bytes))))   ; public cert only
 
-(define (empty-hash alg) (digest alg #""))
-
+;; A TLS 1.3 server built from the codec, record and key-schedule modules
+;; alone: it never has a private key, so it cannot produce a valid
+;; CertificateVerify.
 (define (evil-server in out)
-  (define alg SHA256) (define aead AEAD-AES128-GCM)
-  (define r (make-rl in out))
-  (define hs (make-hsr r))
-  (define-values (cht ch) (hsr-next hs))
-  ;; parse ClientHello
-  (define sid-len (bytes-ref ch 38))
-  (define sid (subbytes ch 39 (+ 39 sid-len)))
-  (define pos (+ 39 sid-len))
-  (define cs-len (be->int ch pos (+ pos 2)))
-  (define p2 (+ pos 2 cs-len))
-  (define comp-len (bytes-ref ch p2))
-  (define p3 (+ p2 1 comp-len))
-  (define ext-len (be->int ch p3 (+ p3 2)))
-  (define exts (parse-extensions (subbytes ch (+ p3 2) (+ p3 2 ext-len))))
-  (define shares (parse-key-share-list (cdr (assoc #x0033 exts))))
-  (define peer-pub (cdr (assoc #x001d shares)))
-  ;; our x25519 share
-  (define priv (random-bytes 32))
-  (define pub (make-bytes 32))
-  (rktcrypto_x25519 pub priv (bytes-append (bytes 9) (make-bytes 31 0)))
-  (define ecdhe (make-bytes 32))
-  (rktcrypto_x25519 ecdhe priv peer-pub)
-  (define tr (make-transcript alg))
-  (tr-add! tr ch)
-  (define sh-body (bytes-append (u16 #x0303) (random-bytes 32) (vec 1 sid) (u16 #x1301) (u8 0)
-                                (vec 2 (bytes-append (ext #x002b (u16 #x0304))
-                                                     (ext #x0033 (bytes-append (u16 #x001d) (vec 2 pub)))))))
-  (define sh (bytes-append (u8 2) (u24 (bytes-length sh-body)) sh-body))
-  (tr-add! tr sh) (rl-write-record r 22 sh)
-  ;; key schedule (RFC 8446 7.1), no PSK
-  (define early (tls13-extract alg #f #f))
-  (define hsec (tls13-extract alg (derive-secret alg early #"derived" (empty-hash alg)) ecdhe))
-  (define th1 (tr-hash tr))
-  (define c-hs (derive-secret alg hsec #"c hs traffic" th1))
-  (define s-hs (derive-secret alg hsec #"s hs traffic" th1))
-  (define-values (sk siv) (traffic-keys alg s-hs 16 12))
-  (define-values (ck civ) (traffic-keys alg c-hs 16 12))
-  (rl-set-write-key! r aead sk siv)
-  (define (send-hs! type body)
-    (define m (bytes-append (u8 type) (u24 (bytes-length body)) body))
-    (tr-add! tr m) (rl-write-record r 22 m))
-  (send-hs! 8 (vec 2 #""))                                            ; EncryptedExtensions
-  (send-hs! 11 (bytes-append (vec 1 #"") (vec 3 (bytes-append (vec 3 cert-der) (vec 2 #""))))) ; Certificate
-  (when (equal? (mode) "bogus")
-    (send-hs! 15 (bytes-append (u16 #x0804) (vec 2 (make-bytes 256 7)))))  ; CertificateVerify w/ garbage sig
-  ;; (mode "omit": no CertificateVerify at all)
-  (send-hs! 20 (finished-verify-data alg s-hs (tr-hash tr)))          ; server Finished
-  (define th-sfin (tr-hash tr))
-  (define master (tls13-extract alg (derive-secret alg hsec #"derived" (empty-hash alg)) #f))
-  (define c-ap (derive-secret alg master #"c ap traffic" th-sfin))
-  (define s-ap (derive-secret alg master #"s ap traffic" th-sfin))
-  (rl-set-read-key! r aead ck civ)
-  (define-values (cft cfin) (hsr-next hs))
-  (define-values (sak saiv) (traffic-keys alg s-ap 16 12))
-  (define-values (cak caiv) (traffic-keys alg c-ap 16 12))
-  (rl-set-write-key! r aead sak saiv)
-  (rl-set-read-key! r aead cak caiv)
-  (rl-write-record r 23 #"HELLO-FROM-IMPOSTOR (no private key used)\n")
-  (rl-write-record r 21 (bytes 1 0)))
+  (define suite (suite13-ref #x1301))
+  (define alg (suite13-hash suite))
+  ;; the ClientHello
+  (define reader0 (make-reader 'tls13))
+  (define ch-raw
+    (let loop ([r reader0])
+      (define-values (rec r*) (reader-next r))
+      (cond
+        [rec (define-values (raw end) (next-handshake-message (record-payload rec))) raw]
+        [else (define b (make-bytes 16384)) (define n (read-bytes-avail! b in))
+              (loop (reader-feed r (subbytes b 0 n)))])))
+  (define ch (decode-client-hello (handshake-body ch-raw)))
+  (define peer-pub (cdr (assv GROUP-X25519 (parse-key-share/client (find-ext (client-hello-extensions ch) EXT-KEY-SHARE)))))
+  (define-values (priv pub) (ecdhe-generate GROUP-X25519 random-bytes))
+  (define ecdhe (ecdhe-shared GROUP-X25519 priv peer-pub))
+  (define tr (transcript-add (make-transcript alg) ch-raw))
+  ;; ServerHello, plaintext
+  (define sh-raw (encode-server-hello
+                  (server-hello VERSION-TLS12 (random-bytes 32) (client-hello-session-id ch) #x1301 0
+                                (list (make-ext-supported-versions/server VERSION-TLS13)
+                                      (make-ext-key-share/server GROUP-X25519 pub)))))
+  (define w0 plaintext-writer)
+  (define-values (sh-bytes w1) (writer-seal w0 CT-HANDSHAKE sh-raw))
+  (write-bytes sh-bytes out) (flush-output out)
+  (define tr1 (transcript-add tr sh-raw))
+  ;; the handshake keys
+  (define ks (ks13-handshake alg ecdhe #f (transcript-hash tr1)))
+  (define (cipher-for secret) (let-values ([(k iv) (ks13-traffic-keys suite secret)]) (cipher13 (suite13-aead suite) k iv)))
+  (define w2 (writer-with-cipher w1 (cipher-for (ks13-s-hs ks))))
+  (define (send-all! w tr raws)
+    (for/fold ([w w] [tr tr]) ([raw (in-list raws)])
+      (define-values (bs w*) (writer-seal w CT-HANDSHAKE raw))
+      (write-bytes bs out)
+      (values w* (transcript-add tr raw))))
+  (define ee (encode-encrypted-extensions (encrypted-extensions '())))
+  (define cert (encode-certificate13 (certificate13 #"" (list (cert-entry cert-der '())))))
+  (define-values (w3 tr3)
+    (send-all! w2 tr1 (append (list ee cert)
+                              (if (equal? (mode) "bogus")
+                                  (list (encode-certificate-verify (certificate-verify SIG-RSA-PSS-RSAE-SHA256 (make-bytes 256 7))))
+                                  '()))))
+  (define fin (encode-finished (finished (ks13-finished alg (ks13-s-hs ks) (transcript-hash tr3)))))
+  (define-values (w4 tr4) (send-all! w3 tr3 (list fin)))
+  (flush-output out)
+  ;; application keys; the client's answer (or alert) is read and ignored
+  (define ks-app (ks13-application ks (transcript-hash tr4)))
+  (define w5 (writer-with-cipher w4 (cipher-for (ks13-s-ap ks-app))))
+  (define-values (app w6) (writer-seal w5 CT-APPLICATION-DATA #"HELLO-FROM-IMPOSTOR (no private key used)\n"))
+  (write-bytes app out) (flush-output out)
+  (define b (make-bytes 16384))
+  (read-bytes-avail! b in)
+  (void))
 
 (define (handshake server-mode)
   (define l (tcp-listen 0 5 #t "127.0.0.1"))

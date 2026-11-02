@@ -5,6 +5,8 @@
 
 本目录原先存放"当前失败、修复后应通过"的测试;全部修复后,测试已移入 `tests/openssl/`
 (见下表),本目录只剩本文件与 `repro/` 下两个演示脚本(`info.rkt` 将其排除于 `raco test`)。
+2026-11-02 起旧引擎(`rktcrypto-tls13.rkt`/`rktcrypto-tls12.rkt`)已删除,TLS 由 sans-IO 机器(`openssl/private/tls/`)与端口驱动
+(`rktcrypto-driver.rkt`)实现;两个演示脚本改为驱动公开的 `openssl/tls-machine`,预期输出不变(REJECTED)。
 
 ## 0. 结论
 
