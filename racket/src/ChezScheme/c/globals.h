@@ -117,7 +117,11 @@ EXTERN struct S_G_struct {
     /* memory regions (index 0 unused) */
     region_info *regions;
     U32 region_capacity;
-    U32 region_next;
+    U32 region_next; /* above every region in use */
+    U32 region_free; /* first free region, 0 for none */
+    U32 regions_live; /* regions that are not free */
+    U64 region_seq; /* regions created so far */
+    IBOOL regions_released; /* some region is released but not free yet */
     IBOOL regions_over; /* some region's `over` is set */
     U32 limited_regions; /* regions with a limit */
     IBOOL region_transfer; /* major collections move objects between regions (see "gc.c") */

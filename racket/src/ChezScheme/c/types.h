@@ -513,7 +513,17 @@ typedef struct region_info {
   U32 parent;           /* 0 for none */
   IBOOL over;           /* `segments` exceeded the limit since the limit was set */
   region_remset *remset; /* NULL until a first entry */
+  U64 seq;              /* creation order: a region comes after the regions above it */
+  U32 next_free;        /* the next free region, while free (see `S_free_released_regions`) */
+  unsigned char state;  /* one of the following */
 } region_info;
+
+/* Region numbers are reused: a region is live from `S_region_new`,
+   released by `S_region_release` once nothing outside the heap refers
+   to its number, and free from the end of the next collection */
+#define REGION_FREE 0
+#define REGION_LIVE 1
+#define REGION_RELEASED 2
 
 /* Bump areas set aside while other regions' objects are allocated in
    the same space and generation (see `S_switch_cursor_region`), one

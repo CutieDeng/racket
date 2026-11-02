@@ -40,11 +40,11 @@
    did not allocate; an edge from region 0 is treated like a root.
    The trace first follows only edges within a region (and from roots);
    an edge from a referrer in one region to a not-yet-copied object in
-   another is deferred. Then each round takes the lowest referrer
-   region R among the deferred edges, copies their targets into R, and
-   sweeps; while it sweeps, an edge from an object in R copies its
-   target into R directly. Lower regions (created earlier, so higher in
-   the custodian tree) take first. Only plain data moves: pairs,
+   another is deferred. Then each round takes the referrer region R
+   created earliest among the deferred edges, copies their targets into
+   R, and sweeps; while it sweeps, an edge from an object in R copies
+   its target into R directly. Regions created earlier (so never below
+   a later one in the custodian tree) take first. Only plain data moves: pairs,
    vectors, strings, bytevectors, fxvectors, flvectors, boxes, records,
    and numbers; continuations, closures, code, symbols, ports, weak
    pairs, and ephemerons stay where they are, and so do objects that
@@ -4124,8 +4124,10 @@ static void resolve_region_edges(thread_gc *tgc) {
     uptr i, j, n = tgc->region_edges_n;
     region_edge *round;
 
+    /* the region created earliest, which is never below another */
     for (i = 1; i < n; i++)
-      if (tgc->region_edges[i].region < r) r = tgc->region_edges[i].region;
+      if (S_G.regions[tgc->region_edges[i].region].seq < S_G.regions[r].seq)
+        r = tgc->region_edges[i].region;
 
     /* take this round's edges out, in the order they were found */
     round = malloc(n * sizeof(region_edge));
@@ -4383,7 +4385,7 @@ static void region_gc_roots(thread_gc *tgc) {
   /* every set of the subtree is taken out before anything is swept:
      sweeping an object records it again in the sets of the regions
      that it refers to, which must not still hold the old entries */
-  for (r = top; r < S_G.region_next; r++) {
+  for (r = 1; r < S_G.region_next; r++) {
     region_remset *rs = S_G.regions[r].remset;
     if ((rs != NULL) && S_region_in_subtree(r, top)) {
       for (i = 0; i < rs->cards_cap; i++) {

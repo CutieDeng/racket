@@ -61,7 +61,7 @@
                    [reason #:mutable]          ; why shut down: #f (not), 'memory, 'explicit, or 'parent
                    [paused? #:mutable]         ; suspended by `custodian-suspend-all`
                    [limit-state #:mutable]     ; #f or `limit-state` for `custodian-limit-evt`
-                   memory-region               ; Chez memory region of its threads' allocation, 0 for none
+                   [memory-region #:mutable]   ; memory region of its threads' allocation (see "rumble/memory.ss"), 0 for none or once shut down
                    own-memory-region?)         ; whether the region is its own, not its parent's
   #:authentic)
 

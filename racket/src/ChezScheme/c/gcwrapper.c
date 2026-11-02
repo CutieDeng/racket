@@ -1380,14 +1380,16 @@ ptr S_gc(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots) {
   r = gc_dispatch(tc, max_cg, min_tg, max_tg, count_roots);
   set_find_regions(0);
   S_G.collect_region = 0; /* applies to one collection */
+  S_free_released_regions(tc);
   S_refresh_regions_over();
   return r;
 }
 
 /* The common collectors have variants that skip region checks, used
-   until a first region is created (see `S_region_new`); the counting
-   and parallel collectors always check */
-#define REGIONS_EXIST() (S_G.region_next > 1)
+   while no region exists (see `S_region_new` and
+   `S_free_released_regions`); the counting and parallel collectors
+   always check */
+#define REGIONS_EXIST() (S_G.regions_live > 0)
 
 static ptr gc_dispatch(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots) {
   if (min_tg == static_generation

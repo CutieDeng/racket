@@ -63,9 +63,11 @@ collected yet.
 Memory limits on a custodian with its own region (see
 @racket[custodian-limit-memory] and @racket[custodian-set-memory-limit!])
 are checked against the same count: when allocation takes the region
-past the custodian's smallest armed limit, a major garbage collection
-is triggered right away, and every armed limit that the region still
-reaches after the collection fires. The point where a limit fires thus
+past the custodian's smallest armed limit, a garbage collection of the
+region (and of recently allocated objects elsewhere) is triggered right
+away; if the region is still past the limit, a major garbage collection
+follows, and every armed limit that the region still reaches after it
+fires. The point where a limit fires thus
 depends on the custodian's allocation and not on when other garbage
 collections happen; it can be past the limit by the memory that the
 custodian's threads allocate before the collection starts. If
@@ -78,6 +80,13 @@ the thread is created; @racket[thread-resume] with another custodian
 does not change its region. Memory that the run-time system allocates on
 behalf of all threads, such as for scheduling, is in no region. See
 also @racket[call-with-memory-region].
+
+After @racket[cust] is shut down, @racket[(current-memory-use cust)]
+reports @racket[0]. The region ends once nothing can allocate in it:
+when its custodian is shut down or unreachable, and the threads that
+allocate in it or in its subregions have terminated. Memory that is
+still reachable then counts toward the region that the ended region was
+a subregion of, if any.
 
 @history[#:added "9.3.16"]}
 

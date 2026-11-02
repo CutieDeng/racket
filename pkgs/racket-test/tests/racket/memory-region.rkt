@@ -4,7 +4,8 @@
 ;; allocated, collections keep it there, and `current-memory-use`
 ;; reports it without a collection.
 
-(require racket/future)
+(require racket/future
+         ffi/unsafe/vm)
 
 (define MB (* 1024 1024))
 (define errors 0)
@@ -108,11 +109,11 @@
 (let ()
   (define c (make-memory-region-custodian))
   (define data (in-thread c (lambda () (allocate-kb 4096))))
-  (custodian-shutdown-all c)
   (gc!)
   (check "data kept by others stays in the region"
          (>= (current-memory-use c) (* 4096 vector-kb 1024)))
-  (check "data intact" (= (length data) 4096)))
+  (check "data intact" (= (length data) 4096))
+  (custodian-shutdown-all c))
 
 ;; ----------------------------------------
 ;; A major collection moves an object that is reachable only through
@@ -336,6 +337,58 @@
   (check "data intact" (and (= (length data) 4096) (= (length more) 4096) (= (length more2) 4096)))
   (custodian-shutdown-all c)
   (custodian-shutdown-all sibling))
+
+;; ----------------------------------------
+;; A region ends once its custodian is shut down or unreachable and its
+;; threads have ended; what is still reachable counts toward the region
+;; above it, and region numbers are reused
+
+(let ()
+  (define live-regions (vm-eval '(foreign-procedure "(cs)regions_live" () unsigned-32)))
+  (define high-water (vm-eval '(foreign-procedure "(cs)region_high_water" () unsigned-32)))
+  (gc!)
+  (define live0 (live-regions))
+  (define high0 (high-water))
+  ;; shut down, or dropped without a shutdown
+  (for ([i 1000])
+    (define c (make-memory-region-custodian))
+    (in-thread c (lambda () (allocate-kb 10)))
+    (when (even? i) (custodian-shutdown-all c))
+    (when (zero? (modulo i 100)) (collect-garbage)))
+  (gc!)
+  (check "ended regions are freed" (= (live-regions) live0))
+  (check "region numbers are reused" (< (high-water) (+ high0 300)))
+  ;; data that outlives its region
+  (define p (make-memory-region-custodian))
+  (define c (make-memory-region-custodian p))
+  (define data (in-thread c (lambda () (allocate-kb 4096))))
+  (gc!)
+  (check "child counts the data" (> (current-memory-use c) (* 3 MB)))
+  (custodian-shutdown-all c)
+  (gc!)
+  (check "shut-down region custodian reports 0" (zero? (current-memory-use c)))
+  (check "parent counts the data that outlives the child" (> (current-memory-use p) (* 3 MB)))
+  (check "child region is freed" (= (live-regions) (+ live0 1)))
+  ;; the parent's limit applies to that data
+  (custodian-limit-memory p (* 2 MB))
+  (sync/timeout 10 (custodian-limit-evt p))
+  (check "parent limit fires on inherited data" (eq? (custodian-shutdown-reason p) 'memory))
+  (gc!)
+  (check "parent region is freed" (= (live-regions) live0))
+  (check "data intact" (and (= (length data) 4096) (= (vector-ref (list-ref data 4095) 0) 4095)))
+  ;; a thread that another custodian keeps alive keeps its region
+  (define c1 (make-memory-region-custodian))
+  (define go (make-semaphore))
+  (define t (parameterize ([current-custodian c1])
+              (thread (lambda () (semaphore-wait go) (allocate-kb 1000)))))
+  (thread-resume t (current-custodian))
+  (custodian-shutdown-all c1)
+  (gc!)
+  (check "region of a running thread stays" (= (live-regions) (+ live0 1)))
+  (semaphore-post go)
+  (thread-wait t)
+  (gc!)
+  (check "region ends with the thread" (= (live-regions) live0)))
 
 ;; ----------------------------------------
 ;; Ordinary custodians are not affected

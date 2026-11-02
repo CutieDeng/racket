@@ -6,7 +6,7 @@
                 (1/break-thread break-thread)
                 (call-in-main-thread call-in-main-thread)
                 (1/call-in-nested-thread call-in-nested-thread)
-                (call-with-memory-region call-with-memory-region)
+                (1/call-with-memory-region call-with-memory-region)
                 (1/call-with-semaphore call-with-semaphore)
                 (1/call-with-semaphore/enable-break
                  call-with-semaphore/enable-break)
@@ -2910,7 +2910,7 @@
       (end-atomic/no-barrier-exit))))
 (define init-custodian-lock!
   (lambda () (unsafe-place-local-set! cell.1$9 (make-mutex))))
-(define finish_2307
+(define finish_2853
   (make-struct-type-install-properties
    '(custodian)
    18
@@ -2919,7 +2919,7 @@
    (list (cons prop:authentic #t))
    (current-inspector)
    #f
-   '(0 1 16 17)
+   '(0 1 17)
    #f
    'custodian))
 (define struct:custodian
@@ -2929,8 +2929,8 @@
    (|#%nongenerative-uid| custodian)
    #f
    #f
-   '(18 . 65532)))
-(define effect_2161 (finish_2307 struct:custodian))
+   '(18 . 131068)))
+(define effect_2161 (finish_2853 struct:custodian))
 (define custodian1.1
   (|#%name|
    custodian
@@ -3011,6 +3011,8 @@
   (|#%name| set-custodian-paused?! (record-mutator struct:custodian 14)))
 (define set-custodian-limit-state!
   (|#%name| set-custodian-limit-state! (record-mutator struct:custodian 15)))
+(define set-custodian-memory-region!
+  (|#%name| set-custodian-memory-region! (record-mutator struct:custodian 16)))
 (define create-custodian
   (let ((create-custodian_0
          (|#%name|
@@ -6130,6 +6132,9 @@
                                           (|#%app| host:disable-interrupts)
                                           (remove-limit-custodian! c31_0)
                                           (set-custodian-limits! c31_0 null)
+                                          (set-custodian-memory-region!
+                                           c31_0
+                                           0)
                                           (|#%app|
                                            host:enable-interrupts)))))))))))))))
               (unlock-custodians)
@@ -7347,10 +7352,11 @@
       (if smallest_0
         (begin
           (hash-set! region-limit-custodians c_0 #t)
-          (|#%app|
-           host:set-memory-region-limit!
-           (custodian-memory-region c_0)
-           (max 1 (min smallest_0 max-region-limit))))
+          (let ((app_0 (custodian-memory-region c_0)))
+            (|#%app|
+             host:set-memory-region-limit!
+             app_0
+             (max 1 (min smallest_0 max-region-limit)))))
         (begin
           (hash-remove! region-limit-custodians c_0)
           (|#%app|
@@ -8510,6 +8516,13 @@
   (lambda (t_0)
     (begin
       (set-thread-engine! t_0 'done)
+      (if (eqv? (thread-memory-region t_0) 0)
+        (void)
+        (begin
+          (set-thread-memory-region! t_0 0)
+          (if (eq? t_0 (current-thread/in-racket))
+            (|#%app| host:set-allocation-region! 0)
+            (void))))
       (run-interrupt-callback t_0)
       (let ((dead-evt_0 (1/thread-dead-evt t_0)))
         (if dead-evt_0
@@ -10282,43 +10295,45 @@
                 #f))))
        (set! thread-engine-for-roots thread-engine_0)))
     (void)))
-(define call-with-memory-region
-  (lambda (c_0 thunk_0)
-    (begin
-      (if (1/custodian? c_0)
-        (void)
-        (raise-argument-error 'call-with-memory-region "custodian?" c_0))
-      (begin
-        (if (if (procedure? thunk_0) (procedure-arity-includes? thunk_0 0) #f)
-          (void)
-          (raise-argument-error
-           'call-with-memory-region
-           "(procedure-arity-includes/c 0)"
-           thunk_0))
-        (let ((cc_0 (1/current-custodian)))
-          (begin
-            (if (let ((or-part_0 (eq? c_0 cc_0)))
-                  (if or-part_0 or-part_0 (custodian-subordinate? c_0 cc_0)))
-              (void)
-              (raise-arguments-error
-               'call-with-memory-region
-               "the current custodian does not manage the given custodian"
-               "custodian"
-               c_0
-               "current custodian"
-               cc_0))
-            (begin
-              (future-barrier)
-              (let ((t_0 (current-thread/in-racket)))
-                (let ((region_0 (custodian-memory-region c_0)))
-                  (let ((saved_0 #f))
-                    (dynamic-wind
-                     (lambda ()
-                       (set! saved_0
-                         (set-current-memory-region! t_0 region_0)))
-                     thunk_0
-                     (lambda ()
-                       (set-current-memory-region! t_0 saved_0)))))))))))))
+(define 1/call-with-memory-region
+  (|#%name|
+   call-with-memory-region
+   (lambda (c_0 thunk_0)
+     (begin
+       (if (1/custodian? c_0)
+         (void)
+         (raise-argument-error 'call-with-memory-region "custodian?" c_0))
+       (begin
+         (if (if (procedure? thunk_0) (procedure-arity-includes? thunk_0 0) #f)
+           (void)
+           (raise-argument-error
+            'call-with-memory-region
+            "(procedure-arity-includes/c 0)"
+            thunk_0))
+         (let ((cc_0 (1/current-custodian)))
+           (begin
+             (if (let ((or-part_0 (eq? c_0 cc_0)))
+                   (if or-part_0 or-part_0 (custodian-subordinate? c_0 cc_0)))
+               (void)
+               (raise-arguments-error
+                'call-with-memory-region
+                "the current custodian does not manage the given custodian"
+                "custodian"
+                c_0
+                "current custodian"
+                cc_0))
+             (begin
+               (future-barrier)
+               (let ((t_0 (current-thread/in-racket)))
+                 (let ((region_0 (custodian-memory-region c_0)))
+                   (let ((saved_0 #f))
+                     (dynamic-wind
+                      (lambda ()
+                        (set! saved_0
+                          (set-current-memory-region! t_0 region_0)))
+                      thunk_0
+                      (lambda ()
+                        (set-current-memory-region! t_0 saved_0))))))))))))))
 (define set-current-memory-region!
   (lambda (t_0 region_0)
     (begin

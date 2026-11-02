@@ -367,6 +367,12 @@
 (define (thread-dead! t)
   (assert-atomic-mode)
   (set-thread-engine! t 'done)
+  ;; A dead thread no longer allocates, and its memory region can be
+  ;; released once nothing else refers to it
+  (unless (eqv? (thread-memory-region t) 0)
+    (set-thread-memory-region! t 0)
+    (when (eq? t (current-thread/in-racket))
+      (host:set-allocation-region! 0)))
   (run-interrupt-callback t)
   (let ([dead-evt (thread-dead-evt t)])
     (when dead-evt

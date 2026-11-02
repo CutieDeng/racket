@@ -496,34 +496,196 @@ void S_scan_dirty(ptr *p, ptr *endp) {
    the thread's allocation region; segments created by a collection are
    in region 0 for now */
 
+#define REGION_IS_LIVE(r) (((r) < S_G.region_next) && (S_G.regions[r].state == REGION_LIVE))
+
 U32 S_region_new(U32 parent) {
   U32 r;
+  region_info *ri;
   alloc_mutex_acquire();
-  if ((parent != 0) && (parent >= S_G.region_next)) S_error_abort("region_new: no such region");
-  if (S_G.region_next == 0) S_G.region_next = 1;
-  if (S_G.region_next >= S_G.region_capacity) {
-    U32 cap = (S_G.region_capacity == 0) ? 64 : 2 * S_G.region_capacity;
-    region_info *regions = malloc(cap * sizeof(region_info));
-    if (regions == NULL) S_error_abort("region_new: out of memory");
-    memset(regions, 0, cap * sizeof(region_info));
-    if (S_G.regions != NULL) {
-      memcpy(regions, S_G.regions, S_G.region_capacity * sizeof(region_info));
-      free(S_G.regions);
+  if ((parent != 0) && !REGION_IS_LIVE(parent)) S_error_abort("region_new: no such region");
+  if (S_G.region_free != 0) {
+    r = S_G.region_free;
+    S_G.region_free = S_G.regions[r].next_free;
+  } else {
+    if (S_G.region_next == 0) S_G.region_next = 1;
+    if (S_G.region_next >= S_G.region_capacity) {
+      U32 cap = (S_G.region_capacity == 0) ? 64 : 2 * S_G.region_capacity;
+      region_info *regions = malloc(cap * sizeof(region_info));
+      if (regions == NULL) S_error_abort("region_new: out of memory");
+      memset(regions, 0, cap * sizeof(region_info));
+      if (S_G.regions != NULL) {
+        memcpy(regions, S_G.regions, S_G.region_capacity * sizeof(region_info));
+        free(S_G.regions);
+      }
+      S_G.regions = regions;
+      S_G.region_capacity = cap;
     }
-    S_G.regions = regions;
-    S_G.region_capacity = cap;
+    /* the top bit of a region is `REGION_KEPT_BIT` in "gc.c" */
+    if (S_G.region_next >= ((U32)1 << 31)) S_error_abort("region_new: too many regions");
+    r = S_G.region_next++;
   }
-  /* the top bit of a region is `REGION_KEPT_BIT` in "gc.c" */
-  if (S_G.region_next >= ((U32)1 << 31)) S_error_abort("region_new: too many regions");
-  r = S_G.region_next++;
-  S_G.regions[r].parent = parent;
+  ri = &S_G.regions[r];
+  memset(ri, 0, sizeof(region_info));
+  ri->parent = parent;
+  ri->seq = ++S_G.region_seq;
+  ri->state = REGION_LIVE;
+  S_G.regions_live += 1;
   alloc_mutex_release();
   return r;
 }
 
+/* Releases region r, whose number nothing outside the heap refers to
+   any more (Racket releases a region when its handle is unreachable,
+   see "rumble/memory.ss"); its limit no longer applies, and the end of
+   the next collection frees it */
+void S_region_release(U32 r) {
+  region_info *ri;
+  alloc_mutex_acquire();
+  if ((r == 0) || !REGION_IS_LIVE(r)) S_error_abort("region_release: no such region");
+  ri = &S_G.regions[r];
+  if (ri->limit_segments != 0) {
+    S_G.limited_regions -= 1;
+    ri->limit_segments = 0;
+  }
+  ri->over = 0;
+  ri->state = REGION_RELEASED;
+  S_G.regions_released = 1;
+  alloc_mutex_release();
+}
+
+/* The nearest live region above r, or 0 */
+static U32 live_ancestor(U32 r) {
+  U32 p = S_G.regions[r].parent;
+  while ((p != 0) && (S_G.regions[p].state != REGION_LIVE))
+    p = S_G.regions[p].parent;
+  return p;
+}
+
+#define REGION_IS_RELEASED(r) (((r) != 0) && (S_G.regions[r].state == REGION_RELEASED))
+
+/* Frees the released regions, at the end of a collection while the
+   other threads are stopped. A released region's heir is its nearest
+   live ancestor, or region 0: the heir takes the region's remaining
+   segments (and already counts them, since a region's count includes
+   its subregions'), its subregions, and its remembered entries, and
+   every thread closes off its bump areas in the region. When no region
+   is left, threads close off all parked bump areas, so that the
+   collectors that skip region checks can be used again. Closing an
+   area writes an end marker, which may be in code memory. */
+void S_free_released_regions(ptr tc) {
+  U32 r; IGEN g; ISPC s; ptr ls;
+
+  if (!S_G.regions_released) return;
+  S_G.regions_released = 0;
+
+  S_thread_start_code_write(tc, static_generation, 0, NULL, 0);
+
+  /* `next_free` holds the heir until the region is free */
+  for (r = 1; r < S_G.region_next; r++)
+    if (S_G.regions[r].state == REGION_RELEASED)
+      S_G.regions[r].next_free = live_ancestor(r);
+
+  for (r = 1; r < S_G.region_next; r++) {
+    region_info *ri = &S_G.regions[r];
+    if ((ri->state == REGION_LIVE) && REGION_IS_RELEASED(ri->parent))
+      ri->parent = S_G.regions[ri->parent].next_free;
+  }
+
+  for (g = 0; g <= static_generation; g++)
+    for (s = 0; s <= max_real_space; s++) {
+      seginfo *si;
+      for (si = S_G.occupied_segments[g][s]; si != NULL; si = si->next)
+        if (REGION_IS_RELEASED(si->region))
+          si->region = S_G.regions[si->region].next_free;
+    }
+
+  for (ls = S_threads; ls != Snil; ls = Scdr(ls)) {
+    ptr t_tc = (ptr)THREADTC(Scar(ls));
+    thread_gc *t_tgc = THREAD_GC(t_tc);
+    for (g = 0; g <= static_generation; g++) {
+      for (s = 0; s <= max_real_space; s++) {
+        U32 c = t_tgc->cursor_region[g][s];
+        parked_cursors *pcs = t_tgc->gc_parked[g][s];
+        if (REGION_IS_RELEASED(c)) {
+          if (t_tgc->base_loc[g][s]) S_close_off_thread_local_segment(t_tc, s, g);
+          t_tgc->cursor_region[g][s] = S_G.regions[c].next_free;
+        }
+        if (pcs != NULL) {
+          U32 i, j;
+          for (i = 0, j = 0; i < pcs->n; i++) {
+            U32 pr = pcs->ids[i];
+            parked_cursor *e = &pcs->by_region[pr];
+            if (REGION_IS_RELEASED(pr)) {
+              if (e->base_loc) {
+                uptr bytes = (uptr)e->next_loc - (uptr)e->base_loc;
+                uptr n_delayed = (s != space_code) ? (bytes & (uptr)(bytes_per_segment - 1)) : bytes;
+                S_G.bytes_of_space[g][s] += n_delayed;
+                S_G.bytes_of_generation[g] += n_delayed;
+                *(ptr*)TO_VOIDP(e->next_loc) = forward_marker;
+                e->base_loc = (ptr)0;
+              }
+              e->listed = 0;
+            } else
+              pcs->ids[j++] = pr;
+          }
+          pcs->n = j;
+        }
+      }
+    }
+    /* a thread does not allocate in a released region, but be safe */
+    if (REGION_IS_RELEASED(t_tgc->alloc_region))
+      t_tgc->alloc_region = S_G.regions[t_tgc->alloc_region].next_free;
+    if (REGION_IS_RELEASED(t_tgc->find_region))
+      t_tgc->find_region = S_G.regions[t_tgc->find_region].next_free;
+  }
+
+  for (r = 1; r < S_G.region_next; r++) {
+    region_info *ri = &S_G.regions[r];
+    if (ri->state == REGION_RELEASED) {
+      region_remset *rs = ri->remset;
+      U32 heir = ri->next_free;
+      if (rs != NULL) {
+        /* pointers into the region now point into the heir */
+        if ((heir != 0) && S_G.remsets_valid) {
+          uptr i;
+          for (i = 0; i < rs->cards_cap; i++)
+            if (rs->cards[i] != 0) S_remset_add_card(heir, rs->cards[i]);
+          for (i = 0; i < rs->objects_n; i++)
+            S_remset_add_object(heir, rs->objects[i]);
+        }
+        if (rs->cards != NULL) free(rs->cards);
+        if (rs->objects != NULL) free(rs->objects);
+        free(rs);
+      }
+      memset(ri, 0, sizeof(region_info)); /* REGION_FREE */
+      ri->next_free = S_G.region_free;
+      S_G.region_free = r;
+      S_G.regions_live -= 1;
+    }
+  }
+
+  if (S_G.regions_live == 0) {
+    for (ls = S_threads; ls != Snil; ls = Scdr(ls)) {
+      thread_gc *t_tgc = THREAD_GC(THREADTC(Scar(ls)));
+      for (g = 1; g <= static_generation; g++) S_close_parked_cursors(t_tgc, g);
+    }
+  }
+
+  S_thread_end_code_write(tc, static_generation, 0, NULL, 0);
+}
+
+/* For tests: regions that are not free, and the bound on region numbers */
+U32 S_regions_live(void) {
+  return S_G.regions_live;
+}
+
+U32 S_region_high_water(void) {
+  return S_G.region_next;
+}
+
 /* Bytes in the segments of region r and its subregions */
 uptr S_region_bytes(U32 r) {
-  if ((r == 0) || (r >= S_G.region_next)) return 0;
+  if ((r == 0) || !REGION_IS_LIVE(r)) return 0;
   return S_G.regions[r].segments * bytes_per_segment;
 }
 
@@ -570,7 +732,7 @@ void S_refresh_regions_over(void) {
 void S_set_region_limit(U32 r, uptr bytes) {
   region_info *ri;
   uptr limit_segments;
-  if ((r == 0) || (r >= S_G.region_next)) S_error_abort("set_region_limit: no such region");
+  if ((r == 0) || !REGION_IS_LIVE(r)) S_error_abort("set_region_limit: no such region");
   alloc_mutex_acquire();
   ri = &S_G.regions[r];
   limit_segments = (bytes + bytes_per_segment - 1) >> segment_offset_bits;
@@ -681,7 +843,7 @@ IBOOL S_remsets_valid(void) {
    the maximum also collect region r's older objects (see "gc.c"), if
    the remembered sets are valid; 0 for none. Returns whether it will. */
 IBOOL S_set_collect_region(U32 r) {
-  if ((r != 0) && ((r >= S_G.region_next) || !S_G.remsets_valid || S_G.region_collect_off)) {
+  if ((r != 0) && (!REGION_IS_LIVE(r) || !S_G.remsets_valid || S_G.region_collect_off)) {
     S_G.collect_region = 0;
     return 0;
   }
@@ -698,14 +860,21 @@ IBOOL S_region_in_subtree(U32 r, U32 top) {
   return 0;
 }
 
-/* The lowest region that is over its limit, or 0; a region created
-   earlier is higher in the custodian tree */
+/* A region that is over its limit while no region above it is, the
+   earliest created if there are several, or 0 */
 U32 S_first_region_over(void) {
-  U32 r;
+  U32 r, best = 0;
   if (!S_G.regions_over) return 0;
-  for (r = 1; r < S_G.region_next; r++)
-    if (S_G.regions[r].over) return r;
-  return 0;
+  for (r = 1; r < S_G.region_next; r++) {
+    region_info *ri = &S_G.regions[r];
+    if ((ri->state == REGION_LIVE) && ri->over) {
+      U32 p = ri->parent;
+      while ((p != 0) && !S_G.regions[p].over) p = S_G.regions[p].parent;
+      if ((p == 0) && ((best == 0) || (ri->seq < S_G.regions[best].seq)))
+        best = r;
+    }
+  }
+  return best;
 }
 
 /* Turns region-local collection on or off (on by default), for measurements */
@@ -752,7 +921,7 @@ void S_set_allocation_region(U32 r) {
   uptr ap, eap, real_eap;
   parked_area *e;
 
-  if ((r != 0) && (r >= S_G.region_next)) S_error_abort("set_allocation_region: no such region");
+  if ((r != 0) && !REGION_IS_LIVE(r)) S_error_abort("set_allocation_region: no such region");
   if (tgc->alloc_region == r) return;
 
   alloc_mutex_acquire();

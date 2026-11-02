@@ -451,6 +451,10 @@
     (host:disable-interrupts)
     (remove-limit-custodian! c)
     (set-custodian-limits! c null)
+    ;; Forget the region, so that it can be released once its threads
+    ;; and subcustodians are gone; its remaining objects then count
+    ;; toward the region above it
+    (set-custodian-memory-region! c 0)
     (host:enable-interrupts))
   (unlock-custodians)
   (set! shutdown-depth (sub1 shutdown-depth))

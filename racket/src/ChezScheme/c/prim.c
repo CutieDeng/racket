@@ -218,6 +218,9 @@ void S_prim_init(void) {
     Sforeign_symbol("(cs)unregister_guardian", (void *)S_unregister_guardian);
     Sforeign_symbol("(cs)fire_collector", (void *)S_fire_collector);
     Sforeign_symbol("(cs)region_new", (void *)S_region_new);
+    Sforeign_symbol("(cs)region_release", (void *)S_region_release);
+    Sforeign_symbol("(cs)regions_live", (void *)S_regions_live);
+    Sforeign_symbol("(cs)region_high_water", (void *)S_region_high_water);
     Sforeign_symbol("(cs)region_bytes", (void *)S_region_bytes);
     Sforeign_symbol("(cs)set_region_limit", (void *)S_set_region_limit);
     Sforeign_symbol("(cs)refresh_regions_over", (void *)S_refresh_regions_over);
