@@ -85,6 +85,8 @@ ptr S_create_thread_object(const char *who, ptr p_tc) {
       tgc->parked_areas = NULL;
       tgc->parked_area_ids = NULL;
       tgc->parked_areas_cap = 0;
+      tgc->region_edges = NULL;
+      tgc->region_edges_cap = 0;
     }
 
     if (tc == (ptr)0)
@@ -118,6 +120,7 @@ ptr S_create_thread_object(const char *who, ptr p_tc) {
     tgc->alloc_region = 0;
     tgc->find_region = 0;
     tgc->parked_areas_n = 0;
+    tgc->region_edges_n = 0;
     tgc->orig_g = 0xff;
     tgc->fasl_gen = 0;
     tgc->fasl_gen_mask = (uptr)-1;

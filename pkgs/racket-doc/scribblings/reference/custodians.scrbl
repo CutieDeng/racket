@@ -33,9 +33,25 @@ Like @racket[make-custodian], but the new custodian also has its own
 created while the new custodian is current, or by one created that way
 under a subordinate custodian, is counted in the region. A subordinate
 custodian shares the region of its custodian, unless it is created by
-@racket[make-memory-region-custodian] itself. Garbage collection keeps
-objects in their region, even when they are reachable from values that
-are charged to other custodians.
+@racket[make-memory-region-custodian] itself.
+
+Garbage collection keeps objects in their region, with one exception:
+a major collection moves an object that is reachable only through
+objects of other regions to the region of such an object, preferring
+the region that was created first (so a custodian higher in the
+custodian tree takes first). For example, data that a host thread
+allocates and that only a thread in a region keeps moves to that
+region. Only plain data moves (pairs, vectors, strings, byte strings,
+boxes, structures, and numbers); procedures, continuations, ports, and
+other objects stay where they were allocated. An object that is in no
+region never takes a region's object, so code in a region cannot shed
+its memory by storing data into an object that it reaches but did not
+allocate; a host that shares a mutable object with such code can
+allocate the object with @racket[call-with-memory-region], so that what
+the code stores there counts toward the code's region either way. A
+reference from the stack of the thread that is running when the
+collection starts keeps an object in its own region; the object can
+move at a later major collection.
 
 For a custodian with its own region, @racket[(current-memory-use cust)]
 reports the memory in the custodian's region and in the regions of its

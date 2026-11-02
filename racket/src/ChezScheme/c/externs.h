@@ -78,6 +78,7 @@ extern void S_region_add_segments(thread_gc *tgc, U32 r, iptr n);
 extern void S_set_region_limit(U32 r, uptr bytes);
 extern void S_refresh_regions_over(void);
 extern IBOOL S_regions_over(void);
+extern void S_set_region_transfer(IBOOL on);
 extern void S_set_allocation_region(U32 r);
 extern U32 S_allocation_region(void);
 extern void S_switch_cursor_region(thread_gc *tgc, U32 r, ISPC s, IGEN g);

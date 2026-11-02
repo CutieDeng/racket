@@ -101,8 +101,9 @@
   (for-each custodian-shutdown-all cs))
 
 ;; ----------------------------------------
-;; Data that another custodian's thread keeps alive stays where it was
-;; allocated
+;; Data that only the current thread's running stack keeps stays where
+;; it was allocated: a running stack is a root, and roots do not claim
+;; objects
 
 (let ()
   (define c (make-memory-region-custodian))
@@ -112,6 +113,86 @@
   (check "data kept by others stays in the region"
          (>= (current-memory-use c) (* 4096 vector-kb 1024)))
   (check "data intact" (= (length data) 4096)))
+
+;; ----------------------------------------
+;; A major collection moves an object that is reachable only through
+;; another region's objects to that region; an earlier region (higher
+;; in the custodian tree) takes first. Objects in no region never claim
+;; a region's objects, so code cannot shed its data onto the host by
+;; storing it in an object that the host allocated.
+
+(define blocked-threads '()) ; keeps blocked threads reachable
+
+;; a thread under `c` that keeps `v` while it is blocked
+(define (hold-in c v)
+  (define ch (make-channel))
+  (define done (make-semaphore))
+  (define t (parameterize ([current-custodian c])
+              (thread (lambda ()
+                        (define d (channel-get ch))
+                        (semaphore-post done)
+                        (sync never-evt)
+                        (length d)))))
+  (set! blocked-threads (cons t blocked-threads))
+  (channel-put ch v)
+  (semaphore-wait done))
+
+(define host-box (box #f))
+
+(let ()
+  (define c (make-memory-region-custodian))
+  (define data-bytes (* 8192 vector-kb 1024))
+  (hold-in c (allocate-kb 8192))
+  (gc!)
+  (check "host data kept by a region moves to it" (>= (current-memory-use c) data-bytes))
+  (custodian-shutdown-all c))
+
+(let ()
+  (define c (make-memory-region-custodian))
+  (set-box! host-box (in-thread c (lambda () (allocate-kb 8192))))
+  (check "region data before a collection" (>= (current-memory-use c) (* 8192 vector-kb 1024)))
+  (gc!)
+  (check "region data kept by the host stays" (>= (current-memory-use c) (* 8192 vector-kb 1024)))
+  (check "kept data intact" (= (length (unbox host-box)) 8192))
+  (set-box! host-box #f)
+  (custodian-shutdown-all c))
+
+(let ()
+  (define c (make-memory-region-custodian))
+  (define d (in-thread c (lambda () (allocate-kb 8192))))
+  (hold-in c d)
+  (set-box! host-box d)
+  (set! d #f)
+  (gc!)
+  (check "data kept by its region and the host stays" (>= (current-memory-use c) (* 8192 vector-kb 1024)))
+  (set-box! host-box #f)
+  (custodian-shutdown-all c))
+
+(let ()
+  ;; data of one region kept only by another region moves there
+  (define b (make-memory-region-custodian))
+  (define c (make-memory-region-custodian))
+  (define d (in-thread c (lambda () (allocate-kb 8192))))
+  (hold-in b d)
+  (set! d #f)
+  (gc!)
+  (check "region data kept only by another region moves to it" (>= (current-memory-use b) (* 8192 vector-kb 1024)))
+  (check "and leaves its region" (< (current-memory-use c) MB))
+  (custodian-shutdown-all b)
+  (custodian-shutdown-all c))
+
+(let ()
+  (define b (make-memory-region-custodian))
+  (define c (make-memory-region-custodian))
+  (define data (allocate-kb 8192))
+  (hold-in c data)
+  (hold-in b data)
+  (set! data #f)
+  (gc!)
+  (check "the earlier region takes shared data" (>= (current-memory-use b) (* 8192 vector-kb 1024)))
+  (check "the later region does not" (< (current-memory-use c) MB))
+  (custodian-shutdown-all b)
+  (custodian-shutdown-all c))
 
 ;; ----------------------------------------
 ;; Futures and parallel threads allocate in the region of their

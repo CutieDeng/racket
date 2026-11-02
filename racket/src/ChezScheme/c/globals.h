@@ -120,6 +120,7 @@ EXTERN struct S_G_struct {
     U32 region_next;
     IBOOL regions_over; /* some region's `over` is set */
     U32 limited_regions; /* regions with a limit */
+    IBOOL region_transfer; /* major collections move objects between regions (see "gc.c") */
     IBOOL region_collecting; /* while a collection runs (see `S_switch_cursor_region`) */
 
   /* alloc.c */

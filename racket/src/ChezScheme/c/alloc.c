@@ -585,6 +585,11 @@ void S_set_region_limit(U32 r, uptr bytes) {
   S_maybe_fire_collector(THREAD_GC(get_thread_context()));
 }
 
+/* Turns region transfer in major collections on or off (on by default) */
+void S_set_region_transfer(IBOOL on) {
+  S_G.region_transfer = on;
+}
+
 /* Whether some region is over its limit */
 IBOOL S_regions_over(void) {
   return S_G.regions_over;

@@ -33,6 +33,7 @@ void S_gc_init(void) {
   S_checkheap_errors = 0; /* count of errors detected by checkheap */
   checkheap_noisy = 0; /* 0 for error output only; 1 for more noisy output */
   S_G.prcgeneration = static_generation;
+  S_G.region_transfer = 1;
 
   if (S_checkheap) {
     printf(checkheap_noisy ? "NB: check_heap is enabled and noisy\n" : "NB: check_heap_is_enabled\n");

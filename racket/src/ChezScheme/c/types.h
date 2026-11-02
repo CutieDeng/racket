@@ -523,6 +523,15 @@ typedef struct parked_cursors {
   uptr nranges, ranges_cap;
 } parked_cursors;
 
+/* an edge to an object in another region, deferred during a major
+   collection (see `REGION_EDGE` in "gc.c") */
+typedef struct region_edge {
+  ptr *ppp;
+  U32 region;   /* the referrer's region */
+  IBOOL impure;
+  IGEN from_g;  /* the referrer's generation, for an impure edge */
+} region_edge;
+
 /* an allocation area of the mutator set aside the same way (see
    `S_set_allocation_region`); parked when `ap` is not 0 */
 typedef struct parked_area {
@@ -591,6 +600,12 @@ typedef struct thread_gc {
   parked_area *parked_areas; /* indexed by region, `parked_areas_cap` entries */
   U32 *parked_area_ids;
   U32 parked_areas_cap, parked_areas_n;
+
+  /* region transfer in a major collection (see `REGION_EDGE` in "gc.c") */
+  IBOOL region_defer;
+  U32 sweep_region, copy_region, region_round;
+  region_edge *region_edges;
+  uptr region_edges_n, region_edges_cap;
 } thread_gc;
 
 #define THREAD_GC(tc) ((thread_gc *)TO_VOIDP(GCDATA(tc)))

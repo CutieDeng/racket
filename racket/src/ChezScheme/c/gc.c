@@ -32,6 +32,57 @@
 # define find_gc_room_voidp(tgc, s, g, n, x) find_gc_room_T(tgc, s, g, type_untyped, n, TO_VOIDP, x)
 #endif
 
+/* Region transfer (see "region-gc.design.md", §5.4), only in a major
+   collection by "gc-ocdr.c": an object that is reachable only through
+   objects of other regions moves to the region of such a referrer.
+   Region 0 (no region) never claims an object, so code in a region
+   cannot shed its data by storing it in an object that it reaches but
+   did not allocate; an edge from region 0 is treated like a root.
+   The trace first follows only edges within a region (and from roots);
+   an edge from a referrer in one region to a not-yet-copied object in
+   another is deferred. Then each round takes the lowest referrer
+   region R among the deferred edges, copies their targets into R, and
+   sweeps; while it sweeps, an edge from an object in R copies its
+   target into R directly. Lower regions (created earlier, so higher in
+   the custodian tree) take first. Only plain data moves: pairs,
+   vectors, strings, bytevectors, fxvectors, flvectors, boxes, records,
+   and numbers; continuations, closures, code, symbols, ports, weak
+   pairs, and ephemerons stay where they are, and so do objects that
+   are marked in place. */
+#define REGION_ROOT ((U32)-1)     /* `sweep_region` while sweeping roots */
+#define NO_COPY_REGION ((U32)-1)  /* `copy_region` for a copy in place */
+#ifdef ENABLE_REGION_TRANSFER
+# define SET_SWEEP_REGION(r) (tgc->sweep_region = (r))
+/* a reference slot holds a converted value while it is relocated, so
+   its edge is never deferred */
+# define SWEEP_REGION_SAVE() region_root_save(tgc)
+# define SWEEP_REGION_RESTORE(r) (tgc->sweep_region = (r))
+static U32 region_root_save(thread_gc *tgc) { U32 r = tgc->sweep_region; tgc->sweep_region = REGION_ROOT; return r; }
+/* the generation of the object that holds slot `ppp` */
+# define _si_from_g(ppp) (SegInfo(addr_get_segment(TO_PTR(ppp)))->generation)
+static IGEN copy_into_region(thread_gc *tgc, ptr p, seginfo *si, ptr *dest);
+# define COPY_REGION(si) ((tgc->copy_region != NO_COPY_REGION) ? tgc->copy_region : (si)->region)
+static int region_transfer_kind(ptr p, seginfo *si);
+static void defer_region_edge(thread_gc *tgc, ptr *ppp, int impure, IGEN from_g);
+static void resolve_region_edges(thread_gc *tgc);
+/* 0: copy as usual; 1: defer the edge; 2: copy into the referrer's region */
+# define REGION_EDGE(p, si) \
+  ((tgc->region_defer && (tgc->sweep_region != REGION_ROOT) && (tgc->sweep_region != 0) \
+    && ((si)->region != tgc->sweep_region)                             \
+    && region_transfer_kind(p, si))                                    \
+   ? ((tgc->sweep_region == tgc->region_round) ? 2 : 1)                 \
+   : 0)
+#else
+# define SET_SWEEP_REGION(r) do { } while (0)
+# define SWEEP_REGION_SAVE() 0
+# define SWEEP_REGION_RESTORE(r) (void)(r)
+# define _si_from_g(ppp) 0
+# define COPY_REGION(si) ((si)->region)
+# define REGION_EDGE(p, si) 0
+# define copy_into_region(tgc, p, si, dest) copy(tgc, p, si, dest)
+# define defer_region_edge(tgc, ppp, impure, from_g) do { } while (0)
+#endif
+
 /* 
    GC Implementation
    -----------------
@@ -615,8 +666,11 @@ static int flonum_is_forwarded_p(ptr p, seginfo *si) {
 #define mark_or_copy_pure(dest, p, si) do {   \
     if (CAN_MARK_AND(si->use_marks))          \
       (void)mark_object(tgc, p, si);          \
-    else                                      \
-      (void)copy(tgc, p, si, dest);           \
+    else switch (REGION_EDGE(p, si)) {        \
+      case 0: (void)copy(tgc, p, si, dest); break; \
+      case 1: defer_region_edge(tgc, dest, 0, 0); break; \
+      default: (void)copy_into_region(tgc, p, si, dest); break; \
+    }                                         \
   } while (0)
 
 #define relocate_pure_now(ppp) do {           \
@@ -687,8 +741,11 @@ static void do_relocate_pure_in_owner(thread_gc *tgc, ptr *ppp) {
 #define mark_or_copy_impure(to_g, dest, p, from_g, si) do {      \
     if (CAN_MARK_AND(si->use_marks))                             \
       to_g = mark_object(tgc, p, si);                            \
-    else                                                         \
-      to_g = copy(tgc, p, si, dest);                             \
+    else switch (REGION_EDGE(p, si)) {                           \
+      case 0: to_g = copy(tgc, p, si, dest); break;              \
+      case 1: defer_region_edge(tgc, dest, 1, from_g); to_g = 0xff; break; \
+      default: to_g = copy_into_region(tgc, p, si, dest); break; \
+    }                                                            \
   } while (0)
 
 # define NO_DIRTY_NEWSPACE_UNUSED    /* empty */
@@ -709,8 +766,10 @@ static void do_relocate_pure_in_owner(thread_gc *tgc, ptr *ppp) {
             _pg = TARGET_GENERATION(_si);                               \
           } else if (CAN_MARK_AND(_si->use_marks)) {                    \
             _pg = mark_object(tgc, _pp, _si);                           \
-          } else {                                                      \
-            _pg = copy(tgc, _pp, _si, _ppp);                            \
+          } else switch (REGION_EDGE(_pp, _si)) {                       \
+            case 0: _pg = copy(tgc, _pp, _si, _ppp); break;             \
+            case 1: defer_region_edge(tgc, _ppp, 1, _si_from_g(_ppp)); _pg = 0xff; break; \
+            default: _pg = copy_into_region(tgc, _pp, _si, _ppp); break; \
           }                                                             \
         } else {                                                        \
           RECORD_REMOTE(_si);                                           \
@@ -724,18 +783,22 @@ static void do_relocate_pure_in_owner(thread_gc *tgc, ptr *ppp) {
 #define relocate_reference(ppp, from_g) do {                    \
     ptr* rPPP = ppp; ptr rPP = *rPPP;                           \
     if (!FOREIGN_REFERENCEP(rPP)) {                             \
+      U32 rSR = SWEEP_REGION_SAVE();                            \
       *rPPP = S_reference_to_object(rPP);                       \
       relocate_impure(rPPP, from_g);                            \
       *rPPP = S_object_to_reference(*rPPP);                     \
+      SWEEP_REGION_RESTORE(rSR);                                \
     }                                                           \
   } while (0)
 
 #define relocate_reference_dirty(ppp, YOUNGEST) do {            \
     ptr* rPPP = ppp;                                            \
     if (!FOREIGN_REFERENCEP(*rPPP)) {                           \
+      U32 rSR = SWEEP_REGION_SAVE();                            \
       *rPPP = S_reference_to_object(*rPPP);                     \
       relocate_dirty(rPPP, YOUNGEST);                           \
       *rPPP = S_object_to_reference(*rPPP);                     \
+      SWEEP_REGION_RESTORE(rSR);                                \
     }                                                           \
   } while (0)
 
@@ -963,6 +1026,15 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
 
     GET_REAL_TIME(astart);
 
+#ifdef ENABLE_REGION_TRANSFER
+    /* transfer only in a major collection (see `REGION_EDGE`) */
+    tgc->region_defer = (S_G.region_transfer && (MAX_CG == S_G.max_nonstatic_generation));
+    tgc->sweep_region = REGION_ROOT;
+    tgc->copy_region = NO_COPY_REGION;
+    tgc->region_round = REGION_ROOT;
+    tgc->region_edges_n = 0;
+#endif
+
     /* code objects that "fasl.c" allocated into an older generation are
        swept as roots below and may be written to; W^X protection is per
        generation, so cover theirs too */
@@ -1096,6 +1168,10 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
           si->generation = compute_target_generation(si->generation);
           if (si->must_mark
               || (maybe_mark
+#ifdef ENABLE_REGION_TRANSFER
+                  /* a region's objects are copied, so that they can move */
+                  && !(tgc->region_defer && (si->region != 0))
+#endif
                   && (!si->marked_mask
                       || (si->marked_count >= segment_sufficiently_compact_bytes))
                   && (si->chunk->nused_segs >= chunk_sufficiently_compact(si->chunk->segs)))) {
@@ -1448,6 +1524,16 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
     setup_sweep_dirty(tgc);
 
     parallel_sweep_dirty_and_generation(tgc);
+
+#ifdef ENABLE_REGION_TRANSFER
+    /* deferred edges between regions, before anything decides on
+       liveness (guardians, weak pairs); later phases do not defer */
+    if (tgc->region_defer) {
+      resolve_region_edges(tgc);
+      tgc->region_defer = 0;
+    }
+    SET_SWEEP_REGION(REGION_ROOT);
+#endif
 
     teardown_sweepers();
 
@@ -1979,6 +2065,7 @@ static void push_remote_sweep(thread_gc *tgc, ptr p, thread_gc *remote_tgc) {
         pcs->nranges -= 1;                                              \
         sl = TO_VOIDP(pcs->ranges[2 * pcs->nranges]);                   \
         nl = TO_VOIDP(pcs->ranges[2 * pcs->nranges + 1]);               \
+        SET_SWEEP_REGION(SegInfo(addr_get_segment(TO_PTR(sl)))->region); \
         pp = sl;                                                        \
         while (pp != nl) {                                              \
           p = *pp;                                                      \
@@ -1992,6 +2079,7 @@ static void push_remote_sweep(thread_gc *tgc, ptr p, thread_gc *remote_tgc) {
 #define sweep_space_segments(s, from_g, body) do {                      \
     while ((si = (seginfo *)TO_VOIDP(tgc->sweep_next[from_g][s])) != NULL) { \
       tgc->sweep_next[from_g][s] = si->sweep_next;                      \
+      SET_SWEEP_REGION(si->region);                                     \
       pp = TO_VOIDP(si->sweep_start);                                   \
       while ((p = *pp) != forward_marker) {                             \
         do body while (0);                                              \
@@ -2006,6 +2094,7 @@ static void push_remote_sweep(thread_gc *tgc, ptr p, thread_gc *remote_tgc) {
     nlp = &tgc->next_loc[from_g][s];                                    \
     while ((sl = TO_VOIDP(*slp)) != (nl = TO_VOIDP(*nlp))) {            \
       *slp = TO_PTR(nl);                                                \
+      SET_SWEEP_REGION(tgc->cursor_region[from_g][s]);                  \
       pp = sl;                                                          \
       while (pp != nl) {                                                \
         p = *pp;                                                        \
@@ -2288,6 +2377,7 @@ iptr sweep_from_stack(thread_gc *tgc) {
       /* Room for improvement: `si->generation` is needed only for
          objects that have impure fields. */
       si = SegInfo(ptr_get_segment(p));
+      SET_SWEEP_REGION(si->region);
       sweep(tgc, p, si->generation);
       COUNT_SWEPT_BYTES(0, size_object(p));
     }
@@ -2411,6 +2501,7 @@ static uptr sweep_dirty_segments(thread_gc *tgc, seginfo **dirty_segments) {
         nextsi = dirty_si->dirty_next;
         seg = dirty_si->number;
         s = dirty_si->space;
+        SET_SWEEP_REGION(dirty_si->region);
 
         /* reset min dirty byte so we can detect if byte is set while card is swept */
         dirty_si->min_dirty_byte = 0xff;
@@ -2918,6 +3009,7 @@ static void check_ephemeron(thread_gc *tgc, ptr pe) {
   EPHEMERONPREVREF(pe) = 0;
   
   from_g = GENERATION(pe);
+  SET_SWEEP_REGION(SegInfo(ptr_get_segment(pe))->region);
   
   p = Scar(pe);
   if (!FIXMEDIATE(p) && (si = MaybeSegInfo(ptr_get_segment(p))) != NULL && si->old_space) {
@@ -3757,6 +3849,109 @@ ptr S_count_size_increments(ptr ls, IGEN generation) {
   finish_measure();
 
   return totals;
+}
+
+#endif
+
+#ifdef ENABLE_REGION_TRANSFER
+
+/* Whether a not-yet-copied `p` can move to another region (see
+   `REGION_EDGE`): plain data, not in a weak-pair or ephemeron space */
+static int region_transfer_kind(ptr p, seginfo *si) {
+  ISPC s = si->space;
+  if ((s == space_weakpair) || (s == space_ephemeron) || (s == space_code)
+      || (s == space_continuation) || (s == space_symbol) || (s == space_port)
+      || (s == space_immobile_impure) || (s == space_immobile_data))
+    return 0;
+  switch (TYPEBITS(p)) {
+  case type_pair:
+  case type_flonum:
+    return 1;
+  case type_typed_object: {
+    ptr tf = TYPEFIELD(p);
+    return (TYPEP(tf, mask_record, type_record)
+            || TYPEP(tf, mask_vector, type_vector)
+            || TYPEP(tf, mask_string, type_string)
+            || TYPEP(tf, mask_bytevector, type_bytevector)
+            || TYPEP(tf, mask_fxvector, type_fxvector)
+            || TYPEP(tf, mask_flvector, type_flvector)
+            || TYPEP(tf, mask_box, type_box)
+            || TYPEP(tf, mask_stencil_vector, type_stencil_vector)
+            || TYPEP(tf, mask_bignum, type_bignum)
+            || TYPEP(tf, mask_inexactnum, type_inexactnum)
+            || TYPEP(tf, mask_ratnum, type_ratnum));
+  }
+  default:
+    return 0;
+  }
+}
+
+/* Remembers an edge from the current sweep region to an object in
+   another region, for `resolve_region_edges` */
+static void defer_region_edge(thread_gc *tgc, ptr *ppp, int impure, IGEN from_g) {
+  region_edge *e;
+  if (tgc->region_edges_n == tgc->region_edges_cap) {
+    uptr cap = (tgc->region_edges_cap == 0) ? 256 : 2 * tgc->region_edges_cap;
+    region_edge *edges = malloc(cap * sizeof(region_edge));
+    if (edges == NULL) S_error_abort("defer_region_edge: out of memory");
+    if (tgc->region_edges != NULL) {
+      memcpy(edges, tgc->region_edges, tgc->region_edges_n * sizeof(region_edge));
+      free(tgc->region_edges);
+    }
+    tgc->region_edges = edges;
+    tgc->region_edges_cap = cap;
+  }
+  e = &tgc->region_edges[tgc->region_edges_n++];
+  e->ppp = ppp;
+  e->region = tgc->sweep_region;
+  e->impure = impure;
+  e->from_g = from_g;
+}
+
+/* Copies `p` into the region that is being swept */
+static IGEN copy_into_region(thread_gc *tgc, ptr p, seginfo *si, ptr *dest) {
+  IGEN tg;
+  tgc->copy_region = tgc->sweep_region;
+  tg = copy(tgc, p, si, dest);
+  tgc->copy_region = NO_COPY_REGION;
+  return tg;
+}
+
+/* Rounds of transfer (see `REGION_EDGE`): each takes the lowest
+   referrer region among the deferred edges, relocates their targets in
+   that region, and sweeps until no more progress */
+static void resolve_region_edges(thread_gc *tgc) {
+  while (tgc->region_edges_n > 0) {
+    U32 r = tgc->region_edges[0].region;
+    uptr i, j, n = tgc->region_edges_n;
+    region_edge *round;
+
+    for (i = 1; i < n; i++)
+      if (tgc->region_edges[i].region < r) r = tgc->region_edges[i].region;
+
+    /* take this round's edges out, in the order they were found */
+    round = malloc(n * sizeof(region_edge));
+    if (round == NULL) S_error_abort("resolve_region_edges: out of memory");
+    for (i = 0, j = 0; i < n; i++) {
+      if (tgc->region_edges[i].region == r)
+        round[j++] = tgc->region_edges[i];
+      else
+        tgc->region_edges[i - j] = tgc->region_edges[i];
+    }
+    tgc->region_edges_n = n - j;
+
+    tgc->region_round = r;
+    for (i = 0; i < j; i++) {
+      SET_SWEEP_REGION(r);
+      if (round[i].impure)
+        relocate_impure(round[i].ppp, round[i].from_g);
+      else
+        relocate_pure(round[i].ppp);
+    }
+    free(round);
+    sweep_generation(tgc);
+    tgc->region_round = REGION_ROOT;
+  }
 }
 
 #endif

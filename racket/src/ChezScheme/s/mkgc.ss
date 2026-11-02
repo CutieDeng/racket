@@ -1741,9 +1741,10 @@
                        (unless (lookup 'space-ready? config #f)
                          (error 'generate "size before space"))
                        (hashtable-set! (lookup 'used config) 'p_sz #t)
-                       ;; the copy stays in the region of the original
+                       ;; the copy stays in the region of the original, except
+                       ;; when a major collection moves it (`COPY_REGION` in "gc.c")
                        (code (format "~a, ~a, p_sz, new_p);"
-                                     "find_gc_room_rgn(tgc, si->region, p_spc, tg"
+                                     "find_gc_room_rgn(tgc, COPY_REGION(si), p_spc, tg"
                                      (as-c 'type (lookup 'basetype config)))
                              ;; A counting root reached before its turn is copied into a
                              ;; counting space; its size is set aside until its turn, so

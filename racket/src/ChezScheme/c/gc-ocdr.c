@@ -19,6 +19,7 @@
 /* like "gc-ocd.c", but for when memory regions exist */
 
 #define GCENTRY S_gc_ocdr_entry
+#define ENABLE_REGION_TRANSFER /* see `REGION_EDGE` in "gc.c" */
 #include "gc.c"
 
 ptr S_gc_ocdr(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots) {

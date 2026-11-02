@@ -222,6 +222,7 @@ void S_prim_init(void) {
     Sforeign_symbol("(cs)set_region_limit", (void *)S_set_region_limit);
     Sforeign_symbol("(cs)refresh_regions_over", (void *)S_refresh_regions_over);
     Sforeign_symbol("(cs)regions_over", (void *)S_regions_over);
+    Sforeign_symbol("(cs)set_region_transfer", (void *)S_set_region_transfer);
     Sforeign_symbol("(cs)set_allocation_region", (void *)S_set_allocation_region);
     Sforeign_symbol("(cs)allocation_region", (void *)S_allocation_region);
     Sforeign_symbol("(cs)enable_object_backreferences", (void *)S_enable_object_backreferences);
