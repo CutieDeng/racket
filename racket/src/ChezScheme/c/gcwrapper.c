@@ -33,7 +33,7 @@ void S_gc_init(void) {
   S_checkheap_errors = 0; /* count of errors detected by checkheap */
   checkheap_noisy = 0; /* 0 for error output only; 1 for more noisy output */
   S_G.prcgeneration = static_generation;
-  S_G.region_transfer = 1;
+  S_set_region_transfer(1);
 
   if (S_checkheap) {
     printf(checkheap_noisy ? "NB: check_heap is enabled and noisy\n" : "NB: check_heap_is_enabled\n");
@@ -249,10 +249,9 @@ static ptr lock_list_cons(ptr tc, IGEN g, ptr x, ptr ls) {
   U32 saved_region;
   ptr p;
   if (g == 0) return S_cons_in(tc, space_new, 0, x, ls);
-  saved_region = tgc->find_region;
-  tgc->find_region = 0;
+  saved_region = S_swap_find_region(tgc, 0);
   p = S_cons_in(tc, space_impure, g, x, ls);
-  tgc->find_region = saved_region;
+  (void)S_swap_find_region(tgc, saved_region);
   return p;
 }
 
@@ -1363,33 +1362,20 @@ ptr S_do_gc(IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots) {
 
 static ptr gc_dispatch(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);
 
-/* Segments that a collection acquires are in region 0 for now (see
-   `S_region_new`), whichever thread's context they are acquired for */
-static void set_find_regions(IBOOL collecting) {
-  ptr ls;
-  for (ls = S_threads; ls != Snil; ls = Scdr(ls)) {
-    thread_gc *t_tgc = THREAD_GC(THREADTC(Scar(ls)));
-    t_tgc->find_region = (collecting ? 0 : t_tgc->alloc_region);
-  }
-  S_G.region_collecting = collecting;
-}
-
+/* memory regions take steps around each collection (see
+   "region-driver.c") */
 ptr S_gc(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots) {
   ptr r;
-  set_find_regions(1);
+  S_regions_before_collection();
   r = gc_dispatch(tc, max_cg, min_tg, max_tg, count_roots);
-  set_find_regions(0);
-  S_G.collect_region = 0; /* applies to one collection */
-  S_free_released_regions(tc);
-  S_refresh_regions_over();
+  S_regions_after_collection(tc);
   return r;
 }
 
 /* The common collectors have variants that skip region checks, used
-   while no region exists (see `S_region_new` and
-   `S_free_released_regions`); the counting and parallel collectors
-   always check */
-#define REGIONS_EXIST() (S_G.regions_live > 0)
+   while no region exists (see "region.c"); the counting and parallel
+   collectors always check */
+#define REGIONS_EXIST() S_regions_exist()
 
 static ptr gc_dispatch(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots) {
   if (min_tg == static_generation
@@ -1406,7 +1392,7 @@ static ptr gc_dispatch(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_
 #endif
   } else if (max_cg == 0 && min_tg == 1 && max_tg == 1
            && !S_G.must_mark_gen0 && S_G.locked_objects[0] == Snil
-           && (S_G.min_mark_gen > 0) && (S_G.collect_region == 0)) {
+           && (S_G.min_mark_gen > 0) && (S_collect_region_request() == 0)) {
     if (REGIONS_EXIST()) S_gc_011r(tc); else S_gc_011(tc);
     return Svoid;
   } else if (REGIONS_EXIST()) {

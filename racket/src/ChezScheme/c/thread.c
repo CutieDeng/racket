@@ -77,16 +77,12 @@ ptr S_create_thread_object(const char *who, ptr p_tc) {
       tgc = free_thread_gcs;
       free_thread_gcs = tgc->next;
     } else {
-      IGEN g; ISPC s;
       tgc = malloc(sizeof(thread_gc));
-      for (g = 0; g <= static_generation; g++)
-        for (s = 0; s <= max_real_space; s++)
-          tgc->gc_parked[g][s] = NULL; /* a recycled `thread_gc` keeps its tables */
-      tgc->parked_areas = NULL;
-      tgc->parked_area_ids = NULL;
-      tgc->parked_areas_cap = 0;
-      tgc->region_edges = NULL;
-      tgc->region_edges_cap = 0;
+      if (tgc != NULL) {
+        S_parking_init_thread(tgc, 1);
+        tgc->region_edges = NULL;
+        tgc->region_edges_cap = 0;
+      }
     }
 
     if (tc == (ptr)0)
@@ -105,7 +101,6 @@ ptr S_create_thread_object(const char *who, ptr p_tc) {
           tgc->bytes_left[g][s] = 0;
           tgc->sweep_loc[g][s] = (ptr)0;
           tgc->sweep_next[g][s] = NULL;
-          tgc->cursor_region[g][s] = 0;
         }
         tgc->bitmask_overhead[g] = 0;
       }
@@ -117,11 +112,8 @@ ptr S_create_thread_object(const char *who, ptr p_tc) {
       tgc->dirty_segments[i] = NULL;
     tgc->queued_fire = 0;
     tgc->preserve_ownership = 0;
-    tgc->alloc_region = 0;
-    tgc->find_region = 0;
-    tgc->parked_areas_n = 0;
+    S_parking_init_thread(tgc, 0);
     tgc->region_edges_n = 0;
-    tgc->orig_g = 0xff;
     tgc->fasl_gen = 0;
     tgc->fasl_gen_mask = (uptr)-1;
     tgc->fasl_log = NULL;

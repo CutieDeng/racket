@@ -1,0 +1,90 @@
+/* region-driver.c
+ * Copyright 1984-2017 Cisco Systems, Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#include "system.h"
+
+/* Memory regions, the driver (see "region-gc.architecture.md" at the
+   top of the Racket tree): the entry points from Scheme that involve
+   more than one component or may request a collection, and the region
+   steps around each collection. The components are "region.c" (the
+   region table), "remset.c" (remembered sets), and "parking.c" (parked
+   areas); only Scheme (through "prim.c") and `S_gc` in "gcwrapper.c"
+   call this file. */
+
+/* (cs)set_allocation_region: starting an area in the new region can
+   acquire a segment that takes the region over its limit */
+void S_set_allocation_region(U32 r) {
+  ptr tc = get_thread_context();
+  S_switch_allocation_region(tc, r);
+  S_maybe_fire_collector(THREAD_GC(tc));
+}
+
+/* (cs)set_region_limit: a region that is over its new limit requests a
+   collection right away */
+void S_region_limit(U32 r, uptr bytes) {
+  thread_gc *tgc = THREAD_GC(get_thread_context());
+  if (S_set_region_limit(r, bytes)) {
+    tgc->queued_fire = 1;
+    S_maybe_fire_collector(tgc);
+  }
+}
+
+void S_regions_before_collection(void) {
+  S_parking_collection_mode(1);
+  S_regions_set_collecting(1);
+}
+
+/* Frees the regions released since the last collection: the segment
+   table, each thread's parked areas, and the remembered sets move what
+   they keep for those regions to their heirs (see "region.c"), and then
+   the numbers are free. When no region is left, threads close off all
+   parked areas, so that collections can skip region checks again. */
+static void free_released_regions(ptr tc) {
+  U32 r;
+  ptr ls;
+
+  if (S_regions_begin_free() == 0) return;
+
+  /* closing a bump area writes an end marker, which may be in code
+     memory */
+  S_thread_start_code_write(tc, static_generation, 0, NULL, 0);
+
+  S_segments_to_heirs();
+  for (ls = S_threads; ls != Snil; ls = Scdr(ls))
+    S_parked_forget_released((ptr)THREADTC(Scar(ls)));
+  for (r = S_released_region_after(0); r != 0; r = S_released_region_after(r))
+    S_remset_release(r, S_region_heir(r));
+  S_regions_end_free();
+
+  if (!S_regions_exist()) {
+    for (ls = S_threads; ls != Snil; ls = Scdr(ls)) {
+      thread_gc *t_tgc = THREAD_GC(THREADTC(Scar(ls)));
+      IGEN g;
+      for (g = 1; g <= static_generation; g++) S_close_parked_cursors(t_tgc, g);
+    }
+  }
+
+  S_thread_end_code_write(tc, static_generation, 0, NULL, 0);
+}
+
+/* At the end of a collection, while the other threads are stopped */
+void S_regions_after_collection(ptr tc) {
+  S_parking_collection_mode(0);
+  S_regions_set_collecting(0);
+  (void)S_set_collect_region(0); /* a request applies to one collection */
+  free_released_regions(tc);
+  S_refresh_regions_over();
+}

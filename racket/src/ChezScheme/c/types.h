@@ -512,7 +512,6 @@ typedef struct region_info {
   uptr limit_segments;  /* 0 for no limit */
   U32 parent;           /* 0 for none */
   IBOOL over;           /* `segments` exceeded the limit since the limit was set */
-  region_remset *remset; /* NULL until a first entry */
   U64 seq;              /* creation order: a region comes after the regions above it */
   U32 next_free;        /* the next free region, while free (see `S_free_released_regions`) */
   unsigned char state;  /* one of the following */
