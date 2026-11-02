@@ -88,8 +88,9 @@
                                    (eq? (ast-reg-id src) 'sp)
                                    'fp-established))))))))))
 
-(define (compute-spill-slots spilled-regs)
-  (define current-offset 0)
+;; base: 槽位起始偏移 (前几轮已预留的溢出区字节数, 见 rewrite-function)
+(define (compute-spill-slots spilled-regs #:base [base 0])
+  (define current-offset base)
   (for/fold ([slots (pvector-empty)])
             ([reg (in-pvector spilled-regs)])
     (define size (case (reg-id-width reg)
@@ -224,8 +225,15 @@
     (for/fold ([acc (pvector-empty)])
               ([r (in-pvector spilled-all)])
       (if (reg-om-ref remat-map r #f) acc (pvector-cons-right acc r))))
-  (define spill-slots (compute-spill-slots spilled))
-  (define spill-stack-size (compute-frame-size spill-slots))
+  ;; 分配循环每轮溢出都调用一次本函数, 每轮在 `mov fp, sp` 后插入自己的
+  ;; `sub sp`。本轮槽位须排在前几轮已预留的区域之下, 否则 FP 相对偏移重叠,
+  ;; 两个同时存活的值共用一个槽。已预留字节数记在函数 info 'fp-spill-reserved。
+  (define spill-base (fn-get-info fn 'fp-spill-reserved 0))
+  (define spill-slots (compute-spill-slots spilled #:base spill-base))
+  (define spill-stack-size
+    (if (pvector-empty? spill-slots)
+        0
+        (- (compute-frame-size spill-slots) spill-base)))
 
   ;; 检测是否建立了 frame pointer
   (define use-fp? (detect-frame-pointer fn))
@@ -305,7 +313,10 @@
                                         #:fp-spill-stack-size spill-stack-size))
       (intmap-set blocks bb-key new-block)))
 
-  (struct-copy asm-function fn [blocks new-blocks]))
+  (define rewritten (struct-copy asm-function fn [blocks new-blocks]))
+  (if (and (eq? spill-strategy 'fp-stack) (> spill-stack-size 0))
+      (fn-set-info rewritten 'fp-spill-reserved (+ spill-base spill-stack-size))
+      rewritten))
 
 ;; 收集所有被调函数 clobber 的 FPR 寄存器
 (define (collect-call-clobbered-fpr fn abi-info-map)
@@ -486,21 +497,22 @@
   (define uses (use-def-flat-uses use-def))
   (define defs (use-def-flat-defs use-def))
 
-  (define loads-needed
-    (for/list ([ref (in-list uses)]
-               #:when (reg-om-ref spill-map (reg-ref->reg-id ref) #f))
-      (reg-ref->reg-id ref)))
+  ;; 先按合并表解析到代表寄存器: 合并 (coalesce) 后溢出的节点, 其别名的出现
+  ;; 也要从代表的槽装载/存回。只按原始 id 判断时, 别名在本指令里会被替换成
+  ;; 代表的临时寄存器却没有装载 (mov x.c, x.a → mov x16, x16)
+  (define (spilled-ids refs table)
+    (remove-duplicates
+     (for*/list ([ref (in-list refs)]
+                 [rid (in-value (reg-om-ref coalesced (reg-ref->reg-id ref) (reg-ref->reg-id ref)))]
+                 #:when (reg-om-ref table rid #f))
+       rid)))
+
+  (define loads-needed (spilled-ids uses spill-map))
 
   ;; 重物化的使用：不从栈槽 reload，而在此处重建
-  (define remat-loads
-    (for/list ([ref (in-list uses)]
-               #:when (reg-om-ref remat-map (reg-ref->reg-id ref) #f))
-      (reg-ref->reg-id ref)))
+  (define remat-loads (spilled-ids uses remat-map))
 
-  (define stores-needed
-    (for/list ([ref (in-list defs)]
-               #:when (reg-om-ref spill-map (reg-ref->reg-id ref) #f))
-      (reg-ref->reg-id ref)))
+  (define stores-needed (spilled-ids defs spill-map))
 
   (cond
     [(or (not (null? loads-needed)) (not (null? stores-needed)) (not (null? remat-loads)))
@@ -518,19 +530,22 @@
   ;; 临时寄存器池
   ;; GPR: x16, x17 (IP registers)
   ;; FPR: v16-v23 (caller-saved, not argument registers)
-  (define gpr-temps '(16 17))
-  (define fpr-temps '(16 17 18 19 20 21 22 23))
-  (define gpr-idx 0)
-  (define fpr-idx 0)
+  ;; 前几轮溢出重写已把本指令的部分操作数换成池中寄存器, 本轮须避开;
+  ;; 池用尽时报错 (轮转复用会让两个操作数落在同一寄存器)
+  (define-values (used-gpr used-fpr) (physical-reg-numbers ins))
+  (define gpr-temps (remove* used-gpr '(16 17)))
+  (define fpr-temps (remove* used-fpr '(16 17 18 19 20 21 22 23)))
 
   (define (allocate-temp class)
+    (define pool (if (eq? class 'gpr) gpr-temps fpr-temps))
+    (when (null? pool)
+      (error 'rewrite-function
+             "指令 ~a 的溢出操作数超过可用的临时寄存器 (GPR x16/x17, FPR v16-v23)"
+             (ast->string ins)))
     (if (eq? class 'gpr)
-        (let ([temp (list-ref gpr-temps gpr-idx)])
-          (set! gpr-idx (modulo (add1 gpr-idx) (length gpr-temps)))
-          temp)
-        (let ([temp (list-ref fpr-temps fpr-idx)])
-          (set! fpr-idx (modulo (add1 fpr-idx) (length fpr-temps)))
-          temp)))
+        (set! gpr-temps (cdr gpr-temps))
+        (set! fpr-temps (cdr fpr-temps)))
+    (car pool))
 
   (define load-temps
     (for/fold ([m reg-om-empty])
@@ -614,6 +629,24 @@
         [else
          (make-store-instruction temp slot reg #f 0 source-loc)]))
     (for/fold ([r r]) ([i (in-list store-ins-list)]) (pvector-cons-right r i))))
+
+;; 指令中出现的物理寄存器编号: (values GPR 编号列表 FPR 编号列表)
+(define (physical-reg-numbers ins)
+  (define gpr '())
+  (define fpr '())
+  (define (visit op)
+    (match op
+      [(ast-reg kind (? exact-nonnegative-integer? n) _ _ _ _ _)
+       (cond
+         [(memq kind '(x w)) (set! gpr (cons n gpr))]
+         [(memq kind '(v q d s h b)) (set! fpr (cons n fpr))]
+         [else (void)])]
+      [(? ast-mem?)
+       (visit (ast-mem-base op))
+       (visit (ast-mem-offset op))]
+      [_ (void)]))
+  (for-each visit (ast-ins-operands ins))
+  (values gpr fpr))
 
 ;; ldr/str 立即数偏移可编码范围: scaled (0..32760, 正) 或 unscaled ldur/stur (-256..255)。
 ;; 大用户栈帧 + FP 相对负偏移 spill 会超出 -256 → 需先把地址算进临时寄存器。
