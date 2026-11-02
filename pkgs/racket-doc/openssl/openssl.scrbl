@@ -1150,6 +1150,209 @@ connection.
 
 @; ----------------------------------------------------------------------
 
+@section[#:tag "staged"]{Staged Handshakes}
+
+A staged handshake stops when the peer's identity is settled---its
+certificate chain has arrived and it has proven possession of the leaf
+certificate's private key (with @tt{CertificateVerify} or the signed
+@tt{ServerKeyExchange}, or on a resumed session with its @tt{Finished}
+message)---and returns control to the caller. The caller inspects the
+chain, decides, and then continues the handshake with
+@racket[ssl-staged-continue!] or ends it with @racket[ssl-staged-abort!].
+
+During a staged handshake the library makes no trust decision of its
+own: the verification settings of the context
+(@racket[ssl-set-verify!], @racket[ssl-try-verify!],
+@racket[ssl-set-verify-hostname!], @racket[ssl-set-revocation-check!])
+are not applied, and @racket[ssl-peer-verified?] reports the caller's
+decision. The checks that prove the peer holds the key of the
+certificate it presented always run, before the decision point; their
+failure ends the handshake. The @racketidfont{ssl-staged-...} queries
+compute the library's checks on request, as advice;
+@racket[ssl-staged-recommendation] is exactly what a handshake that is
+not staged would decide with the same context.
+
+A server that wants client certificates still asks for them through its
+context (@racket[ssl-set-verify!] or @racket[ssl-try-verify!]); on a
+staged handshake, the decision point is reached whether or not the
+client sent one.
+
+Sessions of staged handshakes are kept apart from the others': a staged
+client neither offers nor caches a resumable session, and a staged server
+issues session tickets that only staged handshakes on the same context
+can resume. A decision the caller made is thus never inherited by a
+handshake the library decides, nor the other way round
+(@racket[ssl-staged-resumed?] tells a staged server that a session is
+being resumed).
+
+A staged handshake must be continued or aborted; until then, the peer
+waits. Identity decisions that come up later on the connection are made
+by the library: a TLS 1.2 server that renegotiates must present the same
+chain the caller accepted, or the connection fails, and a server's own
+request for a client certificate on an established connection
+(@racket[ssl-set-verify!] on a port) is verified with the context's
+settings. A caller that wants to decide those as well drives the
+@racketmodname[openssl/tls-machine] directly (a later section).
+
+@defproc[(ports->ssl-ports/staged
+           [input-port input-port?]
+           [output-port output-port?]
+           [#:mode mode (or/c 'connect 'accept) 'connect]
+           [#:context context (or/c ssl-client-context? ssl-server-context?)
+                      ((if (eq? mode 'accept)
+                           ssl-make-server-context
+                           ssl-make-client-context)
+                       protocol)]
+           [#:encrypt protocol ssl-protocol-symbol/c 'auto]
+           [#:close-original? close-original? boolean? #f]
+           [#:shutdown-on-close? shutdown-on-close? boolean? #f]
+           [#:error/ssl error procedure? error]
+           [#:hostname hostname (or/c string? #f) #f]
+           [#:alpn alpn-protos (listof bytes?) null])
+         ssl-staged?]{
+
+Like @racket[ports->ssl-ports], but returns a staged handshake once the
+decision point is reached. A failure before that point raises an
+exception, as with @racket[ports->ssl-ports].}
+
+@defproc[(ssl-connect/staged [hostname string?]
+                             [port-no (integer-in 1 (sub1 (expt 2 16)))]
+                             [client-protocol (or/c ssl-client-context? ssl-protocol-symbol/c) 'auto]
+                             [#:alpn alpn-protos (listof bytes?) null])
+         ssl-staged?]{
+
+Like @racket[ssl-connect], but staged: connects to @racket[hostname]
+and returns at the decision point.}
+
+@defproc[(ssl-accept/staged [listener ssl-listener?]) ssl-staged?]{
+
+Like @racket[ssl-accept], but staged.}
+
+@defproc[(ssl-staged? [v any/c]) boolean?]{
+
+Returns @racket[#t] if @racket[v] is a staged handshake.}
+
+@defproc[(ssl-staged-continue! [staged ssl-staged?]
+                               [#:verified? verified? any/c #t])
+         (values input-port? output-port?)]{
+
+Finishes the handshake and returns the connection's ports;
+@racket[ssl-peer-verified?] reports @racket[verified?] for them. A
+failure while finishing raises an exception as @racket[ports->ssl-ports]
+would, after closing the original ports when they are to be closed.}
+
+@defproc[(ssl-staged-abort! [staged ssl-staged?]
+                            [alert (or/c 'handshake-failure 'bad-certificate
+                                         'unsupported-certificate 'certificate-revoked
+                                         'certificate-expired 'certificate-unknown
+                                         'unknown-ca 'access-denied
+                                         'certificate-required)
+                                   'bad-certificate]
+                            [message string? "rejected by the application"])
+         void?]{
+
+Sends a fatal @racket[alert] to the peer and ends the handshake. When
+the original ports are to be closed (with @racket[ssl-connect/staged],
+@racket[ssl-accept/staged], or @racket[#:close-original? #t]), they are
+closed. @racket['certificate-required] is a TLS 1.3 alert.
+
+A staged handshake is continued or aborted at most once; a second call
+of either procedure raises an exception.}
+
+@deftogether[(
+@defproc[(ssl-staged-role [staged ssl-staged?]) (or/c 'client 'server)]
+@defproc[(ssl-staged-context [staged ssl-staged?]) ssl-context?]
+@defproc[(ssl-staged-peer-certificates [staged ssl-staged?]) (listof bytes?)]
+@defproc[(ssl-staged-resumed? [staged ssl-staged?]) boolean?]
+@defproc[(ssl-staged-protocol-version [staged ssl-staged?]) (or/c 'tls13 'tls12)]
+@defproc[(ssl-staged-hostname [staged ssl-staged?]) (or/c string? #f)]
+@defproc[(ssl-staged-ocsp-response [staged ssl-staged?]) (or/c bytes? #f)]
+)]{
+
+What the decision is about: our role in the handshake; the context it
+uses; the peer's certificate chain as presented, DER-encoded, leaf
+first---on a resumed session, the chain of the original handshake, and
+for a server, @racket[null] when the client sent no certificate; whether
+the session is resumed; the protocol version; for a client the host name
+it connects to and for a server the name the client asked for (SNI), or
+@racket[#f]; and an OCSP response the server stapled (DER), or
+@racket[#f].}
+
+@defproc[(ssl-staged-certificate-paths [staged ssl-staged?]
+                                       [#:trust trust ssl-context? (ssl-staged-context staged)]
+                                       [#:limit limit exact-positive-integer? 16])
+         (listof (listof bytes?))]{
+
+Returns the certification paths from the peer's leaf certificate to the
+roots loaded into @racket[trust], each a list of DER-encoded
+certificates, leaf first and root last, at most @racket[limit] of them.
+The first path is the one a non-staged handshake would validate. When
+@racket[trust] uses the system's trust evaluation (see
+@racket[ssl-load-verify-source!]) and the system trusts the chain, the
+path the system built comes last. A path
+may go through a certificate that @racket[trust] distrusts (see
+@racket[ssl-load-distrusted-certificates!]); @racket[ssl-staged-path-findings]
+reports it. The search is bounded, so a peer that presents many
+certificates with the same name may get fewer paths.}
+
+@defproc[(ssl-staged-path-findings [staged ssl-staged?]
+                                   [path (non-empty-listof bytes?)]
+                                   [#:trust trust ssl-context? (ssl-staged-context staged)])
+         (listof ssl-finding?)]{
+
+Applies the library's checks for the peer's purpose (server or client
+authentication) to every certificate of @racket[path] and returns every
+problem found, or @racket[null] when there is none: validity period,
+unsupported critical extensions, extended key usage, key usage, CA
+status, path length and name constraints, and distrust by
+@racket[trust]. The certificate signatures along @racket[path] are
+checked when it is built by @racket[ssl-staged-certificate-paths].}
+
+@defproc[(ssl-staged-hostname-findings [staged ssl-staged?]
+                                       [hostname (or/c string? #f) (ssl-staged-hostname staged)])
+         (listof ssl-finding?)]{
+
+Returns @racket[null] if the peer's leaf certificate matches
+@racket[hostname], as @racket[ssl-set-verify-hostname!] checks it, or a
+list with one finding otherwise.}
+
+@defproc[(ssl-staged-system-trust [staged ssl-staged?])
+         (values boolean? (or/c (listof bytes?) string?))]{
+
+Evaluates the peer's chain with the system's trust settings alone, as
+the @racket[(list 'macosx-keychain #f)] verification source does: returns
+@racket[#t] and the chain the system built (DER-encoded, leaf first,
+ending with the trusted root), or @racket[#f] and the system's reason.
+On platforms without a system trust evaluation, the result is
+@racket[#f] and a message saying so.}
+
+@defproc[(ssl-staged-recommendation [staged ssl-staged?])
+         (values (or/c 'accept 'accept-unverified 'reject) (or/c string? #f))]{
+
+Returns what a non-staged handshake with the same context would do:
+@racket['accept] (continue, verified), @racket['accept-unverified]
+(continue, @racket[ssl-peer-verified?] returns @racket[#f]), or
+@racket['reject], and for the latter two the reason.}
+
+@deftogether[(
+@defproc[(ssl-finding? [v any/c]) boolean?]
+@defproc[(ssl-finding-code [finding ssl-finding?]) symbol?]
+@defproc[(ssl-finding-index [finding ssl-finding?]) exact-nonnegative-integer?]
+@defproc[(ssl-finding-message [finding ssl-finding?]) string?]
+)]{
+
+A problem found by a staged query: a symbol naming the check
+(@racket['not-yet-valid], @racket['expired], @racket['critical-extension],
+@racket['extended-key-usage], @racket['key-usage], @racket['not-ca],
+@racket['issuer-key-usage], @racket['path-length],
+@racket['name-constraints], @racket['rejected], @racket['hostname],
+@racket['no-certificate]), the position of the certificate in the path
+(@racket[0] for the leaf), and a message.}
+
+@history[#:added "9.3.15"]
+
+@; ----------------------------------------------------------------------
+
 @section{SHA-1 Hashing}
 
 @defmodule[openssl/sha1]{The @racketmodname[openssl/sha1] library

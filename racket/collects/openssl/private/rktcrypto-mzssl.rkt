@@ -14,6 +14,10 @@
          racket/string
          (rename-in racket/contract/base [-> c->])
          (only-in "rktcrypto-tls13.rkt" exn:tls exn:tls? exn:tls-alert with-transport-errors)
+         (only-in "tls/core.rkt"
+                  tls-peer-identity-role tls-peer-identity-version tls-peer-identity-peer-certs
+                  tls-peer-identity-resumed? tls-peer-identity-server-name tls-peer-identity-ocsp-staple
+                  tls-accept? tls-accept-verified? tls-reject? tls-reject-message)
          "rktcrypto-driver.rkt"
          "rktcrypto-x509.rkt"
          "rktcrypto-verify.rkt"
@@ -56,6 +60,7 @@
   (hash-set! h 'sealed? #f)
   (hash-set! h 'keylogger #f)
   (hash-set! h 'ticket-key (random-bytes 32))  ; A2: key for the server's self-contained resumption tickets
+  (hash-set! h 'staged-ticket-key (random-bytes 32))  ; ... and the key staged handshakes use (design §17.4)
   (hash-set! h 'session-cache (make-hash))     ; A2: client caches host -> the last resumable session
   (case kind
     [(client) (ssl-client-context h)]
@@ -472,62 +477,79 @@
     [else (error/ssl who "~a failed (~a)" dir msg)]))
 
 (define (wrap-ports who i o mode ctx encrypt close? shutdown? error/ssl hostname alpn)
-  (unless ssl-available?
-    (error who "~a" ssl-load-fail-reason))
-  (define context (or ctx (if (eq? mode 'connect)
-                              (ssl-make-client-context encrypt)
-                              (ssl-make-server-context encrypt))))
-  (when (and (eq? mode 'connect) (cx-ref context 'verify-hostname?) (not hostname))
-    (handshake-failed who mode error/ssl (exn:fail "hostname not provided for verification" (current-continuation-marks))))
+  (define context (handshake-context who mode ctx encrypt))
+  (define opts (connection-opts mode context error/ssl hostname alpn #f))
   (define conn
     (with-handlers ([exn:fail? (lambda (e) (handshake-failed who mode error/ssl e))])
-    (cond
-      [(eq? mode 'connect)
-       (define cache (cx-ref context 'session-cache))
-       (driver-connect i o
-                       (hash 'host hostname
-                             'protocol (cx-ref context 'protocol)
-                             'alpn (if (pair? alpn) alpn (cx-ref context 'alpn))
-                             'verify? (cx-ref context 'verify?)
-                             'try-verify? (cx-ref context 'try-verify?)
-                             'verify-hostname? (cx-ref context 'verify-hostname?)
-                             'trust-anchors (cx-ref context 'trust-anchors)
-                             'keylog (keylog-emitter (cx-ref context 'keylogger))
-                             'suite-policy (cx-ref context 'suite-policy)
-                             'check-revocation (cx-ref context 'check-revocation)
-                             'client-cert-ders (cx-ref context 'cert-ders)   ; A4 client auth
-                             'client-key (cx-ref context 'private-key)
-                             ;; A2: a prior connect to this host on this context cached a
-                             ;; session here; re-offer it, and store a fresh one when it comes
-                             'offer-session (and cache hostname (hash-ref cache hostname #f))
-                             'session-sink (and cache hostname (lambda (s) (hash-set! cache hostname s)))))]
-      [else
-       (define key (cx-ref context 'private-key))
-       (unless key (error/ssl "ssl-accept: server context has no private key"))
-       (define sni-cb (cx-ref context 'sni-callback))
-       (define (sni-select name)
-         (and sni-cb
-              (let ([c2 (sni-cb name)])
-                (and c2 (cx-ref c2 'private-key)
-                     (cons (cx-ref c2 'cert-ders) (cx-ref c2 'private-key))))))
-       (driver-accept i o
-                      (hash 'cert-ders (cx-ref context 'cert-ders)
-                            'key key
-                            'protocol (cx-ref context 'protocol)
-                            'sni-select sni-select
-                            'keylog (keylog-emitter (cx-ref context 'keylogger))
-                            'suite-policy (cx-ref context 'suite-policy)
-                            'ocsp-staple (cx-ref context 'ocsp-staple)
-                            ;; ssl-set-verify! requests + requires a client certificate;
-                            ;; ssl-try-verify! only requests one
-                            'request-client-cert (or (cx-ref context 'verify?) (cx-ref context 'try-verify?))
-                            'require-client-cert (cx-ref context 'verify?)
-                            'trust-anchors (cx-ref context 'trust-anchors)
-                            'client-ca-names (cx-ref context 'client-ca-names)
-                            'alpn-allow-no-match? (cx-ref context 'alpn-allow-no-match?)
-                            'ticket-key (cx-ref context 'ticket-key)   ; A2: self-contained resumption tickets
-                            'alpn (let ([sa (cx-ref context 'server-alpn)])
-                                    (if (pair? sa) sa alpn))))])))
+      (check-hostname-given who mode context hostname)
+      (if (eq? mode 'connect) (driver-connect i o opts) (driver-accept i o opts))))
+  (conn->ports i o conn context close? shutdown?))
+
+(define (handshake-context who mode ctx encrypt)
+  (unless ssl-available?
+    (error who "~a" ssl-load-fail-reason))
+  (or ctx (if (eq? mode 'connect)
+              (ssl-make-client-context encrypt)
+              (ssl-make-server-context encrypt))))
+
+(define (check-hostname-given who mode context hostname)
+  (when (and (eq? mode 'connect) (cx-ref context 'verify-hostname?) (not hostname))
+    (raise (exn:fail "hostname not provided for verification" (current-continuation-marks)))))
+
+;; The driver's settings for one connection, from the context. A staged
+;; handshake (design §17.4) keeps its sessions apart from the others': a
+;; staged client neither offers nor caches a session, and a staged server
+;; issues tickets under the context's second ticket key, so a session whose
+;; identity decision the caller made is never resumed by a handshake the
+;; library decides, nor the other way round.
+(define (connection-opts mode context error/ssl hostname alpn staged?)
+  (cond
+    [(eq? mode 'connect)
+     (define cache (and (not staged?) (cx-ref context 'session-cache)))
+     (hash 'host hostname
+           'protocol (cx-ref context 'protocol)
+           'alpn (if (pair? alpn) alpn (cx-ref context 'alpn))
+           'verify? (cx-ref context 'verify?)
+           'try-verify? (cx-ref context 'try-verify?)
+           'verify-hostname? (cx-ref context 'verify-hostname?)
+           'trust-anchors (cx-ref context 'trust-anchors)
+           'keylog (keylog-emitter (cx-ref context 'keylogger))
+           'suite-policy (cx-ref context 'suite-policy)
+           'check-revocation (cx-ref context 'check-revocation)
+           'client-cert-ders (cx-ref context 'cert-ders)   ; A4 client auth
+           'client-key (cx-ref context 'private-key)
+           ;; A2: a prior connect to this host on this context cached a
+           ;; session here; re-offer it, and store a fresh one when it comes
+           'offer-session (and cache hostname (hash-ref cache hostname #f))
+           'session-sink (and cache hostname (lambda (s) (hash-set! cache hostname s))))]
+    [else
+     (define key (cx-ref context 'private-key))
+     (unless key (error/ssl "ssl-accept: server context has no private key"))
+     (define sni-cb (cx-ref context 'sni-callback))
+     (define (sni-select name)
+       (and sni-cb
+            (let ([c2 (sni-cb name)])
+              (and c2 (cx-ref c2 'private-key)
+                   (cons (cx-ref c2 'cert-ders) (cx-ref c2 'private-key))))))
+     (hash 'cert-ders (cx-ref context 'cert-ders)
+           'key key
+           'protocol (cx-ref context 'protocol)
+           'sni-select sni-select
+           'keylog (keylog-emitter (cx-ref context 'keylogger))
+           'suite-policy (cx-ref context 'suite-policy)
+           'ocsp-staple (cx-ref context 'ocsp-staple)
+           ;; ssl-set-verify! requests + requires a client certificate;
+           ;; ssl-try-verify! only requests one
+           'request-client-cert (or (cx-ref context 'verify?) (cx-ref context 'try-verify?))
+           'require-client-cert (cx-ref context 'verify?)
+           'trust-anchors (cx-ref context 'trust-anchors)
+           'client-ca-names (cx-ref context 'client-ca-names)
+           'alpn-allow-no-match? (cx-ref context 'alpn-allow-no-match?)
+           'ticket-key (cx-ref context (if staged? 'staged-ticket-key 'ticket-key))   ; A2: self-contained resumption tickets
+           'alpn (let ([sa (cx-ref context 'server-alpn)])
+                   (if (pair? sa) sa alpn)))]))
+
+(define (conn->ports i o conn context close? shutdown?)
   (define name (object-name i))
   ;; The two SSL ports share one transport: closing just the output port
   ;; must not FIN the underlying TCP stream while the input port is still
@@ -578,6 +600,166 @@
     (wrap-ports who i o 'accept (ssl-listener-ctx l) 'auto #t #f error #f '())))
 (define (ssl-accept l) (do-accept 'ssl-accept tcp-accept l))
 (define (ssl-accept/enable-break l) (do-accept 'ssl-accept/enable-break tcp-accept/enable-break l))
+
+;; =====================================================================
+;; Staged handshakes (design §17)
+;; =====================================================================
+;; The handshake stops where the peer's identity is settled -- its
+;; certificate chain received and its possession of the leaf key proven
+;; (CertificateVerify / ServerKeyExchange; on resumption, Finished) -- and
+;; returns to the caller, which inspects the chain and then continues or
+;; aborts. The context's verification switches, hostname check and
+;; revocation check are not applied; the ssl-staged-... queries compute them
+;; on request, with the same policy a plain handshake would use. The driver
+;; itself stops at the machine's peer-identity event, so no thread is needed.
+(struct ssl-staged (who mode conn context opts host i o close? shutdown? error/ssl
+                        [state #:mutable]))   ; state: 'pending 'continued 'aborted
+
+(define (ports->ssl-ports/staged i o
+                                 #:mode [mode 'connect]
+                                 #:context [ctx #f]
+                                 #:encrypt [encrypt 'auto]
+                                 #:close-original? [close? #f]
+                                 #:shutdown-on-close? [shutdown? #f]
+                                 #:error/ssl [error/ssl error]
+                                 #:hostname [hostname #f]
+                                 #:alpn [alpn '()])
+  (stage 'ports->ssl-ports/staged i o mode ctx encrypt close? shutdown? error/ssl hostname alpn))
+
+(define (ssl-connect/staged host port [ctx-or-proto 'auto] #:alpn [alpn '()])
+  (define ctx (if (ssl-context? ctx-or-proto) ctx-or-proto (ssl-make-client-context ctx-or-proto)))
+  (define-values (i o) (tcp-connect host port))
+  (stage 'ssl-connect/staged i o 'connect ctx 'auto #t #f error host alpn))
+
+(define (ssl-accept/staged l)
+  (define-values (i o) (tcp-accept (ssl-listener-tcp l)))
+  (stage 'ssl-accept/staged i o 'accept (ssl-listener-ctx l) 'auto #t #f error #f '()))
+
+;; a failure before the decision point closes the original ports when they
+;; are ours to close and raises as ports->ssl-ports would
+(define (stage who i o mode ctx encrypt close? shutdown? error/ssl hostname alpn)
+  (define (close-original!) (when close? (close-input-port i) (close-output-port o)))
+  (with-handlers ([(lambda (e) #t) (lambda (e) (close-original!) (raise e))])
+    (define context (handshake-context who mode ctx encrypt))
+    (define opts (connection-opts mode context error/ssl hostname alpn #t))
+    (define conn
+      (with-handlers ([exn:fail? (lambda (e) (handshake-failed who mode error/ssl e))])
+        (if (eq? mode 'connect)
+            (driver-connect i o opts #:staged? #t)
+            (driver-accept i o opts #:staged? #t))))
+    (unless (dconn-staged-pending? conn)
+      (error who "handshake finished without a decision point"))
+    (ssl-staged who mode conn context opts hostname i o close? shutdown? error/ssl 'pending)))
+
+(define (staged-once! who st next)
+  (unless (eq? (ssl-staged-state st) 'pending)
+    (error who "staged handshake already ~a" (ssl-staged-state st)))
+  (set-ssl-staged-state! st next))
+(define (staged-close-original! st)
+  (when (ssl-staged-close? st)
+    (close-input-port (ssl-staged-i st))
+    (close-output-port (ssl-staged-o st))))
+
+;; Continues the handshake; verified? is what ssl-peer-verified? reports.
+(define (ssl-staged-continue! st #:verified? [verified? #t])
+  (staged-once! 'ssl-staged-continue! st 'continued)
+  (with-handlers ([exn:fail? (lambda (e)
+                               (staged-close-original! st)
+                               (handshake-failed (ssl-staged-who st) (ssl-staged-mode st) (ssl-staged-error/ssl st) e))])
+    (dconn-staged-continue! (ssl-staged-conn st) (and verified? #t)))
+  (conn->ports (ssl-staged-i st) (ssl-staged-o st) (ssl-staged-conn st) (ssl-staged-context st)
+               (ssl-staged-close? st) (ssl-staged-shutdown? st)))
+
+;; TLS alert descriptions a caller may abort with (RFC 8446 6.2, RFC 5246 7.2.2)
+(define abort-alerts
+  '((handshake-failure . 40) (bad-certificate . 42) (unsupported-certificate . 43)
+    (certificate-revoked . 44) (certificate-expired . 45) (certificate-unknown . 46)
+    (unknown-ca . 48) (access-denied . 49) (certificate-required . 116)))
+(define abort-alert/c (apply or/c (map car abort-alerts)))
+
+;; Sends `alert` to the peer and ends the handshake.
+(define (ssl-staged-abort! st [alert 'bad-certificate] [message "rejected by the application"])
+  (staged-once! 'ssl-staged-abort! st 'aborted)
+  (dynamic-wind
+   void
+   (lambda () (dconn-staged-abort! (ssl-staged-conn st) (cdr (assq alert abort-alerts)) message))
+   (lambda () (staged-close-original! st))))
+
+;; findings, as the staged queries report them
+(define ssl-finding? finding?)
+(define ssl-finding-code finding-code)
+(define ssl-finding-index finding-index)
+(define ssl-finding-message finding-message)
+
+;; ---- what the caller decides on ----
+(define (staged-info st) (dconn-staged-info (ssl-staged-conn st)))
+(define (ssl-staged-role st) (tls-peer-identity-role (staged-info st)))
+(define (ssl-staged-peer-certificates st) (tls-peer-identity-peer-certs (staged-info st)))
+(define (ssl-staged-resumed? st) (and (tls-peer-identity-resumed? (staged-info st)) #t))
+(define (ssl-staged-protocol-version st) (tls-peer-identity-version (staged-info st)))
+(define (ssl-staged-ocsp-response st) (tls-peer-identity-ocsp-staple (staged-info st)))
+;; a client's: the host it connects to; a server's: the name the client asked for (SNI)
+(define (ssl-staged-hostname st)
+  (if (eq? (ssl-staged-mode st) 'connect)
+      (ssl-staged-host st)
+      (tls-peer-identity-server-name (staged-info st))))
+(define (staged-purpose st) (if (eq? (ssl-staged-mode st) 'connect) 'server 'client))
+
+;; Certification paths of the peer's chain to the trust anchors loaded into
+;; `trust` (the handshake's context by default), each a list of DER
+;; certificates, leaf first; the first is the one the library verifies.
+;; When `trust` uses the system's trust evaluation and the system trusts the
+;; chain, the path the system built comes after the others.
+(define (ssl-staged-certificate-paths st #:trust [trust (ssl-staged-context st)] #:limit [limit 16])
+  (define anchors (cx-ref trust 'trust-anchors))
+  (define-values (paths failure truncated?)
+    (chain-paths (ssl-staged-peer-certificates st) anchors
+                 #:purpose (staged-purpose st) #:limit limit))
+  (define system-path
+    (and (memq 'system anchors)
+         (< (length paths) limit)
+         (let-values ([(ok? chain) (ssl-staged-system-trust st)])
+           (and ok? (pair? chain) chain))))
+  (if (and system-path (not (member system-path paths)))
+      (append paths (list system-path))
+      paths))
+
+;; The system's own verdict on the peer's chain (macOS), whatever `trust`
+;; has loaded: (values #t chain) with the chain the system built, leaf
+;; first, or (values #f reason).
+(define (ssl-staged-system-trust st)
+  (system-trust-evaluate (ssl-staged-peer-certificates st)
+                         #:purpose (staged-purpose st)
+                         #:ocsp (ssl-staged-ocsp-response st)))
+
+;; Every problem the library's checks find in one path: findings, '() for none.
+(define (ssl-staged-path-findings st path #:trust [trust (ssl-staged-context st)])
+  (path-findings path (cx-ref trust 'trust-anchors) #:purpose (staged-purpose st)))
+
+;; Whether the leaf certificate matches `host` (RFC 6125): '() or one finding.
+(define (ssl-staged-hostname-findings st [host (ssl-staged-hostname st)])
+  (define certs (ssl-staged-peer-certificates st))
+  (cond
+    [(null? certs) (list (finding 'no-certificate 0 "peer sent no certificate"))]
+    [(not host) (list (finding 'hostname 0 "no hostname to check"))]
+    [else
+     (with-handlers ([exn:fail? (lambda (e) (list (finding 'hostname 0 (exn-message e))))])
+       (check-hostname (parse-certificate (car certs)) host)
+       '())]))
+
+;; What the library would do with the handshake's context -- the very
+;; policy a non-staged handshake applies -- as a verdict ('accept,
+;; 'accept-unverified: continue with ssl-peer-verified? #f, or 'reject) and,
+;; for anything but 'accept, the reason.
+(define (ssl-staged-recommendation st)
+  (define info (staged-info st))
+  (define decision ((make-policy (ssl-staged-role st) (ssl-staged-opts st)) info))
+  (cond
+    [(tls-reject? decision) (values 'reject (tls-reject-message decision))]
+    [(tls-accept-verified? decision) (values 'accept #f)]
+    [(null? (tls-peer-identity-peer-certs info))
+     (values 'accept-unverified (if (eq? (ssl-staged-role st) 'client) "peer sent no certificate" "no client certificate"))]
+    [else (values 'accept-unverified "peer certificate not verified")]))
 
 (define (ssl-abandon-port p)
   (define obj (port-obj p))
@@ -744,6 +926,43 @@
   [ssl-connect/enable-break (->* [string? (integer-in 1 (sub1 (expt 2 16)))]
                                  [(or/c ssl-client-context? protocol-symbol/c) #:alpn (listof alpn-protocol-bytes/c)]
                                  (values input-port? output-port?))]
+  ;; staged handshakes
+  [ssl-staged? (c-> any/c boolean?)]
+  [ports->ssl-ports/staged (->* [input-port? output-port?]
+                                [#:mode (or/c 'connect 'accept)
+                                 #:context ssl-context?
+                                 #:encrypt protocol-symbol/c
+                                 #:close-original? any/c
+                                 #:shutdown-on-close? any/c
+                                 #:error/ssl procedure?
+                                 #:hostname (or/c string? #f)
+                                 #:alpn (listof alpn-protocol-bytes/c)]
+                                ssl-staged?)]
+  [ssl-connect/staged (->* [string? (integer-in 1 (sub1 (expt 2 16)))]
+                           [(or/c ssl-client-context? protocol-symbol/c) #:alpn (listof alpn-protocol-bytes/c)]
+                           ssl-staged?)]
+  [ssl-accept/staged (c-> ssl-listener? ssl-staged?)]
+  [ssl-staged-continue! (->* [ssl-staged?] [#:verified? any/c] (values input-port? output-port?))]
+  [ssl-staged-abort! (->* [ssl-staged?] [abort-alert/c string?] void?)]
+  [ssl-staged-role (c-> ssl-staged? (or/c 'client 'server))]
+  [ssl-staged-context (c-> ssl-staged? ssl-context?)]
+  [ssl-staged-peer-certificates (c-> ssl-staged? (listof bytes?))]
+  [ssl-staged-resumed? (c-> ssl-staged? boolean?)]
+  [ssl-staged-protocol-version (c-> ssl-staged? (or/c 'tls13 'tls12))]
+  [ssl-staged-hostname (c-> ssl-staged? (or/c string? #f))]
+  [ssl-staged-ocsp-response (c-> ssl-staged? (or/c bytes? #f))]
+  [ssl-staged-certificate-paths (->* [ssl-staged?] [#:trust ssl-context? #:limit exact-positive-integer?]
+                                     (listof (listof bytes?)))]
+  [ssl-staged-path-findings (->* [ssl-staged? (non-empty-listof bytes?)] [#:trust ssl-context?]
+                                 (listof ssl-finding?))]
+  [ssl-staged-hostname-findings (->* [ssl-staged?] [(or/c string? #f)] (listof ssl-finding?))]
+  [ssl-staged-system-trust (c-> ssl-staged? (values boolean? (or/c (listof bytes?) string?)))]
+  [ssl-staged-recommendation (c-> ssl-staged? (values (or/c 'accept 'accept-unverified 'reject)
+                                                      (or/c string? #f)))]
+  [ssl-finding? (c-> any/c boolean?)]
+  [ssl-finding-code (c-> ssl-finding? symbol?)]
+  [ssl-finding-index (c-> ssl-finding? exact-nonnegative-integer?)]
+  [ssl-finding-message (c-> ssl-finding? string?)]
   [ssl-listener? (c-> any/c boolean?)]
   [ssl-addresses (->* [(or/c ssl-listener? ssl-port?)] [any/c] any)]
   [ssl-abandon-port (c-> ssl-port? void?)]
