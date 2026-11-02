@@ -26,6 +26,7 @@
 
   ;; 主分析函数
   extract-use-def
+  branch-mnemonic?
 
   ;; 辅助查询
   use-def-flat-defs
@@ -240,7 +241,7 @@
        (make-operand-ref i 'use (extract-regs-from-operand op 'use) op))]
 
     ;; 分支指令：全是 use
-    [(regexp-match? #rx"^(b|br|blr|ret|cb|tb)" mnem-str)
+    [(branch-mnemonic? mnem)
      (for/list ([op (in-list operands)]
                 [i (in-naturals)])
        (make-operand-ref i 'use (extract-regs-from-operand op 'use) op))]
@@ -275,6 +276,13 @@
                 [i (in-naturals)])
        (make-operand-ref i (if (= i 0) 'def 'use)
                     (extract-regs-from-operand op (if (= i 0) 'def 'use)) op))]))
+
+;; 分支助记符 (fallback 用)。须整词匹配: 前缀 b/cb/tb 会把 bfi/bfxil/bfc、
+;; tbx 等当成分支, 目标寄存器的写就丢了
+(define (branch-mnemonic? mnem)
+  (regexp-match?
+   #rx"^(b|bl|br|blr|brb|bc|ret|reta[ab]|bra[ab]z?|blra[ab]z?|cbn?z|tbn?z|cb[bh]?(eq|ne|gt|ge|hi|hs|lt|le|lo|ls))$"
+   (symbol->string mnem)))
 
 ;; 分析 Load 指令操作数 (处理 pre/post-index)
 (define (analyze-load-operands operands)
