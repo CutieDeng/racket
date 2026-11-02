@@ -150,11 +150,13 @@
 
 ;; NSS key log lines (SSLKEYLOGFILE) for the handshake and the application
 ;; stage of a schedule
+(define hex-digits "0123456789abcdef")
 (define (hex bs)
-  (apply string-append
-         (for/list ([b (in-bytes bs)])
-           (define s (number->string b 16))
-           (if (= 1 (string-length s)) (string-append "0" s) s))))
+  (define out (make-string (* 2 (bytes-length bs))))
+  (for ([b (in-bytes bs)] [i (in-naturals)])
+    (string-set! out (* 2 i) (string-ref hex-digits (arithmetic-shift b -4)))
+    (string-set! out (add1 (* 2 i)) (string-ref hex-digits (bitwise-and b 15))))
+  out)
 (define (keylog-line label client-random secret)
   (string-append label " " (hex client-random) " " (hex secret)))
 (define (ks13-handshake-keylog k client-random)

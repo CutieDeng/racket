@@ -185,7 +185,7 @@
      (define m1 (send-handshake (add-transcript m0 raw) sh))
      ;; key schedule and handshake keys both ways
      (define ks (ks13-handshake alg ecdhe (and resumed? (ticket13-psk ticket)) (transcript-hash-of m1)))
-     (define m2 (emit-keylog m1 (ks13-handshake-keylog ks (client-hello-random ch))))
+     (define m2 (emit-keylog m1 (lambda () (ks13-handshake-keylog ks (client-hello-random ch)))))
      (define m3 (set-read-cipher (set-write-cipher m2 (conn13-cipher suite (ks13-s-hs ks)))
                                  (conn13-cipher suite (ks13-c-hs ks))))
      ;; EncryptedExtensions
@@ -219,7 +219,7 @@
      ;; alerts included, goes under the server application traffic key
      (define m7 (send-handshake m6 (encode-finished (finished (ks13-finished alg (ks13-s-hs ks) (transcript-hash-of m6))))))
      (define ks-app (ks13-application ks (transcript-hash-of m7)))
-     (define m8 (set-write-cipher (emit-keylog m7 (ks13-application-keylog ks-app (client-hello-random ch)))
+     (define m8 (set-write-cipher (emit-keylog m7 (lambda () (ks13-application-keylog ks-app (client-hello-random ch))))
                                   (conn13-cipher suite (ks13-s-ap ks-app))))
      (define m9 (struct-copy machine m8 [version 'tls13]
                              [hs (hs13s (client-hello-random ch) (and hs0 (hs13s-hrr-group hs0))

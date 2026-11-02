@@ -176,7 +176,7 @@
        (if (hs12c-ems? hs)
            (extended-master-secret12 prf-alg pms (transcript-hash-of m2))
            (master-secret12 prf-alg pms (hs12c-client-random hs) (hs12c-server-random hs))))
-     (define m2k (emit-keylog m2 (list (keylog-line12 (hs12c-client-random hs) master))))
+     (define m2k (emit-keylog m2 (lambda () (list (keylog-line12 (hs12c-client-random hs) master)))))
      ;; CertificateVerify over the transcript through CKE
      (define m3
        (cond

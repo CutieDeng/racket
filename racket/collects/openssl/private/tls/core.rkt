@@ -159,9 +159,11 @@
 ;; ---- accumulation ----
 (define (emit m ev) (struct-copy machine m [events (cons ev (machine-events m))]))
 (define (emit* m evs) (for/fold ([m m]) ([ev (in-list evs)]) (emit m ev)))
+;; `lines` is a thunk: the NSS key log lines are formatted only when a
+;; keylog is wanted (formatting them costs more than the key schedule)
 (define (emit-keylog m lines)
   (if (tls-config-keylog? (machine-config m))
-      (emit* m (map tls-keylog lines))
+      (emit* m (map tls-keylog (lines)))
       m))
 (define (push-out m bs) (struct-copy machine m [outbox (cons bs (machine-outbox m))]))
 ;; -> (values machine* out-bytes events)

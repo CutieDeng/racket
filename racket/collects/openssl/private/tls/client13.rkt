@@ -231,7 +231,7 @@
   (define ks (ks13-handshake alg ecdhe (and resumed? (tls-session13-psk session)) (transcript-hash tr)))
   (define m1 (emit-keylog (struct-copy machine m [version 'tls13] [transcript tr]
                                        [hs (struct-copy hs13c hs [suite suite] [ks ks] [resumed? resumed?])])
-                          (ks13-handshake-keylog ks (hs13c-client-random hs))))
+                          (lambda () (ks13-handshake-keylog ks (hs13c-client-random hs)))))
   ;; the handshake traffic keys protect everything from here on, our alerts included
   (define m2 (set-write-cipher (set-read-cipher m1 (conn13-cipher suite (ks13-s-hs ks)))
                                (conn13-cipher suite (ks13-c-hs ks))))
@@ -316,7 +316,7 @@
   ;; application secrets derive from the transcript through server Finished
   (define ks-app (ks13-application ks (transcript-hash-of m1)))
   (define m2 (emit-keylog (struct-copy machine m1 [hs (struct-copy hs13c hs [ks-app ks-app])])
-                          (ks13-application-keylog ks-app (hs13c-client-random hs))))
+                          (lambda () (ks13-application-keylog ks-app (hs13c-client-random hs)))))
   (define session (hs13c-psk-session hs))
   (define identity
     (tls-peer-identity 'client 'tls13

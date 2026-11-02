@@ -108,6 +108,15 @@
          [else (set-dconn-rhead-off! d (+ off n))])
        (loop (+ pos n))])))
 
+;; hold `sema` around `body`: released on return or escape; the wait is not
+;; breakable, so a break cannot leave the lock taken (call-with-semaphore
+;; does the same with a continuation barrier, at ~2 KB of allocation a call)
+(define-syntax-rule (with-lock sema body ...)
+  (let ([s sema])
+    (dynamic-wind (lambda () (parameterize-break #f (semaphore-wait s)))
+                  (lambda () body ...)
+                  (lambda () (semaphore-post s)))))
+
 ;; map an exn:tls:verify / exn:fail into the alert to send on a rejection
 (define (verify-failure-alert e)
   (define m (exn-message e))
@@ -245,7 +254,7 @@
 ;; =====================================================================
 ;; one step: the input in, the output written, the events handled
 (define (step! d input)
-  (call-with-semaphore (dconn-step-lock d) (lambda () (step/unlocked! d input))))
+  (with-lock (dconn-step-lock d) (let () (step/unlocked! d input))))
 (define (step/unlocked! d input)
   (define-values (m* out evs) (tls-step (unbox (dconn-mbox d)) input))
   (set-box! (dconn-mbox d) m*)
@@ -354,7 +363,7 @@
 ;; in one critical section: -> 'progress, 'none or 'eof. The decision the
 ;; driver may then owe is made outside the lock (settle!).
 (define (pull! d)
-  (begin0 (call-with-semaphore (dconn-step-lock d) (lambda () (pull/unlocked! d)))
+  (begin0 (with-lock (dconn-step-lock d) (let () (pull/unlocked! d)))
     (settle! d)))
 (define (pull/unlocked! d)
   (define tmp (pull-buffer d))
@@ -426,9 +435,7 @@
 ;; machine and fill rbuf meanwhile, so the evt also wakes on `wake`; stale
 ;; posts are cleared first, after which a post means news.
 (define (dconn-read-in! d bstr)
-  (call-with-semaphore
-   (dconn-lock d)
-   (lambda ()
+  (with-lock (dconn-lock d) (let ()
      (let loop ()
        (cond
          [(rbuf-has? d) (rbuf-take! d bstr)]
@@ -454,9 +461,7 @@
     [(machine-closed? d) (bytes-length bs)]   ; a fatal alert fired; writes go nowhere but do not raise
     [(dconn-write-closed? d) (raise (tls-error "write after the TLS write direction was closed"))]
     [else
-     (call-with-semaphore
-      (dconn-wlock d)
-      (lambda ()
+     (with-lock (dconn-wlock d) (let ()
         (feed! d (tls-input-send bs))
         ;; a client that answered a HelloRequest is renegotiating: the data was
         ;; queued, and nothing but a read would finish the handshake, so finish
@@ -469,13 +474,13 @@
   (unless (dconn-write-closed? d)
     (set-dconn-write-closed?! d #t)
     (unless (or (dconn-read-closed? d) (machine-closed? d))
-      (call-with-semaphore (dconn-wlock d) (lambda () (feed! d (tls-input-close)))))))
+      (with-lock (dconn-wlock d) (let () (feed! d (tls-input-close)))))))
 
 (define (dconn-abandon-write! d) (set-dconn-write-closed?! d #t))
 (define (machine-closed? d) (eq? (machine-phase (unbox (dconn-mbox d))) 'closed))
 
 (define (dconn-request-key-update d)
-  (call-with-semaphore (dconn-wlock d) (lambda () (feed! d (tls-input-key-update #t))))
+  (with-lock (dconn-wlock d) (let () (feed! d (tls-input-key-update #t))))
   (void))
 
 ;; ssl-set-verify! / ssl-try-verify! on an established connection: TLS 1.3
@@ -485,9 +490,7 @@
 ;; and the given anchors) and the connection is open again; a peer that
 ;; declines, or the connection closing, raises.
 (define (dconn-request-client-auth! d require? anchors)
-  (call-with-semaphore
-   (dconn-lock d)
-   (lambda ()
+  (with-lock (dconn-lock d) (let ()
      (define policy (dconn-policy d))
      (define decisions (dconn-decisions d))
      (set-dconn-declined! d #f)
