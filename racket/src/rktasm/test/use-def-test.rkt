@@ -37,7 +37,21 @@
 
     (test-case "无数据库条目的 CB<cc> 操作数全为 use"
       (check-equal? (roles (make-ins 'cbble (reg 'w 'a) (reg 'w 'b) (lbl "L")))
-                    '(use use use))))))
+                    '(use use use))))
+
+   (test-suite
+    "movk"
+
+    (test-case "Rd 读改写 (只替换一个 16 位段)"
+      (check-equal? (roles (make-ins 'movk (reg 'x 'r) (imm #x5678)
+                                     (ast-shift 'lsl #f no-srcloc) (imm 16)))
+                    '(def+use use use use))
+      (check-equal? (roles (make-ins 'movk (reg 'w 'r) (imm 1)))
+                    '(def+use use)))
+
+    (test-case "movz/movn 的 Rd 仍只写"
+      (check-equal? (roles (make-ins 'movz (reg 'x 'r) (imm 1))) '(def use))
+      (check-equal? (roles (make-ins 'movn (reg 'x 'r) (imm 1))) '(def use))))))
 
 (module+ main
   (void (run-tests use-def-tests)))
