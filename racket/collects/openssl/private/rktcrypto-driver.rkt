@@ -7,12 +7,18 @@
 ;; in staged mode), and presents the connection as the tls-conn-like object
 ;; the public API layer wraps in Racket ports. No worker thread: the machine
 ;; returns after every step, so the driver drives it directly.
+;;
+;; Identity decisions after the handshake -- a TLS 1.3 post-handshake
+;; authentication answer, or the chain a TLS 1.2 renegotiation presents --
+;; are made by the driver on every connection, staged ones included (design
+;; §12 Q3 / §18.8): a renegotiating server must present the chain the
+;; connection already accepted (rule (a)), then the context's policy applies.
 
 (require racket/port
          "tls/machine.rkt"
          (only-in "tls/keysched.rkt" SUITES13 SUITES12 ks13-exporter)
          (only-in "rktcrypto-ffi.rkt" SHA256 SHA384 SHA512 digest)
-         (only-in "rktcrypto-tls13.rkt" exn:tls tls-error tls-alert with-transport-errors)
+         (only-in "rktcrypto-tls13.rkt" exn:tls exn:tls? tls-error tls-alert with-transport-errors)
          "rktcrypto-verify.rkt"
          "rktcrypto-x509.rkt"
          "rktcrypto-ocsp.rkt")
@@ -33,19 +39,28 @@
          dconn-staged-info
          dconn-staged-continue!
          dconn-staged-abort!
-         ;; config construction
-         make-config-from)
+         ;; config construction and the trust policy
+         make-config-from
+         make-policy)
 
 ;; established connection facts, filled once the handshake opens
 (struct conn-facts (version suite alpn server-name resumed? verified? peer-certs binding) #:mutable)
 
-(struct dconn (mbox in out lock wlock
+;; mbox: the current machine value. lock serializes the read path, wlock the
+;; write path, and step-lock every step of the machine (a reader and a writer
+;; thread would otherwise each step from the same machine value and lose the
+;; other's record sequence number).
+(struct dconn (mbox in out lock wlock step-lock
+               role            ; 'client or 'server
+               staged?         ; the handshake's own identity decision belongs to the caller
                [rbuf #:mutable] [read-closed? #:mutable] [write-closed? #:mutable]
-               policy          ; (info -> decision) for non-staged, #f for staged
+               [policy #:mutable]   ; (info -> decision): the context's trust policy
                keylog          ; (string -> void) or #f
                on-session      ; (session -> void) or #f: cache a resumable session
                [facts #:mutable]
-               [pending #:mutable]))   ; staged: the tls-peer-identity being decided, or #f
+               [pending #:mutable]     ; staged: the tls-peer-identity being decided, or #f
+               [decisions #:mutable]   ; count of in-connection decisions made so far
+               [declined #:mutable]))  ; a renegotiation request the peer declined: the reason, or #f
 
 ;; map an exn:tls:verify / exn:fail into the alert to send on a rejection
 (define (verify-failure-alert e)
@@ -104,17 +119,20 @@
         [else (filter (lambda (s) (memv s policy)) defaults)]))
 
 ;; =====================================================================
-;; The default trust policy (non-staged peer-identity decision)
+;; The default trust policy (the library's peer-identity decision)
 ;; =====================================================================
 ;; `opts` carries the context's switches. `role` is ours. Returns an accept
-;; or reject decision for a tls-peer-identity info.
+;; or reject decision for a tls-peer-identity info. The accept's verified?
+;; says whether the chain validated against the context's anchors, which is
+;; computed whenever a chain was presented (so a context with roots loaded
+;; but no verification switch still reports a verified peer, as the old
+;; engine did); only when verification is switched on is a failure fatal.
 (define ((make-policy role opts) info)
   (define certs (tls-peer-identity-peer-certs info))
   (define purpose (if (eq? role 'client) 'server 'client))
-  ;; whether to validate a presented certificate; a validation failure on a
-  ;; presented certificate is always fatal (the old engine raised regardless of
-  ;; require vs request / verify vs try-verify). Only a *missing* certificate is
-  ;; governed by "require".
+  ;; whether a validation failure on a presented certificate is fatal (the old
+  ;; engine raised regardless of require vs request / verify vs try-verify).
+  ;; Only a *missing* certificate is governed by "require".
   (define verify? (if (eq? role 'client)
                       (or (hash-ref opts 'verify? #f) (hash-ref opts 'try-verify? #f))
                       (or (hash-ref opts 'require-client-cert #f) (hash-ref opts 'request-client-cert #f))))
@@ -132,10 +150,11 @@
       [else
        ;; chain: a failure here is fatal when we verify at all
        (define chain-ok?
-         (cond
-           [verify? (with-handlers ([exn:fail? (lambda (e) (reject (tls-reject (verify-failure-alert e) (exn-message e))))])
-                      (verify-chain certs anchors #:purpose purpose) #t)]
-           [else #f]))
+         (with-handlers ([exn:fail? (lambda (e)
+                                      (if verify?
+                                          (reject (tls-reject (verify-failure-alert e) (exn-message e)))
+                                          #f))])
+           (verify-chain certs anchors #:purpose purpose) #t))
        ;; hostname (client): a mismatch is always fatal when checking
        (when verify-hostname?
          (with-handlers ([exn:fail? (lambda (e) (reject (tls-reject 42 (exn-message e))))])
@@ -153,12 +172,46 @@
 ;; =====================================================================
 ;; Driving the machine
 ;; =====================================================================
-(define (feed! d input)
+;; one step: the input in, the output written, the events handled
+(define (step! d input)
+  (call-with-semaphore (dconn-step-lock d) (lambda () (step/unlocked! d input))))
+(define (step/unlocked! d input)
   (define-values (m* out evs) (tls-step (unbox (dconn-mbox d)) input))
   (set-box! (dconn-mbox d) m*)
   (unless (zero? (bytes-length out)) (write-all! d out))
-  (for ([e (in-list evs)]) (handle-event! d e))
-  m*)
+  (for ([e (in-list evs)]) (handle-event! d e)))
+
+;; a step, then any identity decision the driver makes itself: every
+;; decision of a non-staged connection, and the in-connection decisions
+;; (after the facts exist) of a staged one
+(define (feed! d input)
+  (step! d input)
+  (settle! d))
+(define (settle! d)
+  (let loop ()
+    (define m (unbox (dconn-mbox d)))
+    (when (and (eq? (machine-phase m) 'awaiting-decision)
+               (or (not (dconn-staged? d)) (dconn-facts d)))
+      (step! d (tls-input-decide (auto-decide d (machine-pending m))))
+      (loop))))
+
+;; the driver's decision on a peer identity: rule (a) for a renegotiated
+;; chain on a client, then the policy; the facts follow an accepted
+;; in-connection decision (a TLS 1.3 post-handshake authentication produces
+;; no new established event)
+(define (auto-decide d info)
+  (define facts (dconn-facts d))
+  (define decision
+    (cond
+      [(and (eq? (tls-peer-identity-when info) 'renegotiation) (eq? (dconn-role d) 'client) facts
+            (not (equal? (tls-peer-identity-peer-certs info) (conn-facts-peer-certs facts))))
+       (tls-reject 40 "renegotiation presented a different certificate chain")]
+      [else ((dconn-policy d) info)]))
+  (set-dconn-decisions! d (add1 (dconn-decisions d)))
+  (when (and facts (tls-accept? decision))
+    (set-conn-facts-peer-certs! facts (tls-peer-identity-peer-certs info))
+    (set-conn-facts-verified?! facts (and (tls-accept-verified? decision) #t)))
+  decision)
 
 (define (handle-event! d e)
   (cond
@@ -178,6 +231,7 @@
      ;; engine left the port writable after a fatal alert).
      (set-dconn-read-closed?! d #t)
      (raise (tls-alert (tls-fatal-alert e) (tls-fatal-message e)))]
+    [(tls-renegotiation-declined? e) (set-dconn-declined! d (tls-renegotiation-declined-reason e))]
     [(tls-key-updated? e) (void)]
     [else (void)]))
 
@@ -215,15 +269,23 @@
                (loop off #t)]
               [else (loop off #t)])])]))))
 
-;; feed bytes to the machine while already inside write-all!: process events,
-;; and write any produced bytes with a plain blocking write (small control
-;; records only; avoids unbounded recursion into write-all!)
+;; feed bytes to the machine while already inside write-all! (the step lock
+;; is held): process events, and write any produced bytes with a plain
+;; blocking write (small control records only; avoids unbounded recursion
+;; into write-all!). A decision point reached here waits for settle!.
 (define (feed-no-reentrant! d bs)
   (define-values (m* out evs) (tls-step (unbox (dconn-mbox d)) (tls-input-bytes bs)))
   (set-box! (dconn-mbox d) m*)
   (unless (zero? (bytes-length out)) (with-transport-errors (write-bytes out (dconn-out d)) (flush-output (dconn-out d))))
   (for ([e (in-list evs)]) (handle-event! d e)))
 (define (feed-bytes! d bs) (feed! d (tls-input-bytes bs)))
+
+;; one blocking read from the transport into the machine
+(define (read-some! d eof-message)
+  (define tmp (make-bytes 16384))
+  (define g (with-transport-errors (read-bytes-avail! tmp (dconn-in d))))
+  (when (eof-object? g) (raise (tls-error eof-message)))
+  (feed-bytes! d (subbytes tmp 0 g)))
 
 ;; run the handshake to the open connection (non-staged) or to the decision
 ;; point (staged); blocking reads from the transport
@@ -234,18 +296,9 @@
     (case (machine-phase m)
       [(open) (void)]
       [(closed) (raise (tls-error "the connection closed during the handshake"))]
-      [(awaiting-decision)
-       (cond
-         [(dconn-policy d)
-          (feed! d (tls-input-decide ((dconn-policy d) (machine-pending m))))
-          (loop)]
-         [else (set-dconn-pending! d (machine-pending m))])]   ; staged: stop here
+      [(awaiting-decision) (set-dconn-pending! d (machine-pending m))]   ; staged: stop here
       [else
-       ;; need more input: block for transport bytes
-       (define tmp (make-bytes 16384))
-       (define g (with-transport-errors (read-bytes-avail! tmp (dconn-in d))))
-       (when (eof-object? g) (raise (tls-error "unexpected EOF from peer during the handshake")))
-       (feed-bytes! d (subbytes tmp 0 g))
+       (read-some! d "unexpected EOF from peer during the handshake")
        (loop)])))
 
 ;; =====================================================================
@@ -260,12 +313,13 @@
   (define config (make-config-from role opts))
   (define m (if (eq? role 'client) (make-tls-client config) (make-tls-server config)))
   (define keylog (hash-ref opts 'keylog #f))
-  (define d (dconn (box m) in out (make-semaphore 1) (make-semaphore 1)
+  (define d (dconn (box m) in out (make-semaphore 1) (make-semaphore 1) (make-semaphore 1)
+                   role staged?
                    #"" #f #f
-                   (and (not staged?) (make-policy role opts))
+                   (make-policy role opts)
                    keylog
                    (make-session-sink role opts)
-                   #f #f))
+                   #f #f 0 #f))
   (drive-handshake! d)
   d)
 
@@ -303,8 +357,9 @@
             [else (wrap-evt (dconn-in d) (lambda (_) 0))])])))))
 
 ;; feed transport bytes to an open connection: app data accumulates in rbuf,
-;; a peer close sets read-closed?, a fatal alert raises, KeyUpdate replies and
-;; a renegotiation attempt is declined -- all inside the machine
+;; a peer close sets read-closed?, a fatal alert raises, KeyUpdate replies,
+;; and a TLS 1.2 server's HelloRequest starts a renegotiation whose identity
+;; decision settle! makes -- all inside the machine
 (define (feed-connection! d bs) (feed! d (tls-input-bytes bs)))
 
 (define (dconn-write-bytes d bs)
@@ -327,39 +382,37 @@
   (call-with-semaphore (dconn-wlock d) (lambda () (feed! d (tls-input-key-update #t))))
   (void))
 
+;; ssl-set-verify! / ssl-try-verify! on an established connection: TLS 1.3
+;; post-handshake authentication, or a TLS 1.2 renegotiation that asks for
+;; the client's certificate (RFC 5746). Reads the transport until the
+;; client's answer has been decided by the policy for this request (require?
+;; and the given anchors) and the connection is open again; a peer that
+;; declines, or the connection closing, raises.
 (define (dconn-request-client-auth! d require? anchors)
-  ;; post-handshake (1.3) authentication; drives to the new decision point and
-  ;; applies the policy with the given anchors. TLS 1.2 would renegotiate
-  ;; (RFC 5746), which the sans-IO driver does not implement yet.
-  (when (eq? (dconn-protocol d) 'tls12)
-    (raise (tls-error "TLS 1.2 renegotiation is not supported by the sans-IO driver yet")))
   (call-with-semaphore
    (dconn-lock d)
    (lambda ()
-     ;; send the CertificateRequest; the machine stays open until the client's
-     ;; answer arrives on the read path, so read until it reaches the new
-     ;; decision point, decide, and run back to open
-     (feed! d (tls-input-request-client-auth require?))
-     (let loop ([decided? #f])
-       (define m (unbox (dconn-mbox d)))
-       (cond
-         [(eq? (machine-phase m) 'closed) (raise (tls-error "the connection closed during post-handshake authentication"))]
-         [(eq? (machine-phase m) 'awaiting-decision)
-          (define info (machine-pending m))
-          (define opts2 (hasheq 'require-client-cert require? 'request-client-cert #t 'trust-anchors anchors))
-          (define decision ((make-policy 'server opts2) info))
-          (feed! d (tls-input-decide decision))
-          (when (dconn-facts d)
-            (set-conn-facts-peer-certs! (dconn-facts d) (tls-peer-identity-peer-certs info))
-            (set-conn-facts-verified?! (dconn-facts d) (and (tls-accept? decision) (tls-accept-verified? decision))))
-          (loop #t)]
-         [(and decided? (eq? (machine-phase m) 'open)) (void)]
-         [else
-          (define tmp (make-bytes 16384))
-          (define g (with-transport-errors (read-bytes-avail! tmp (dconn-in d))))
-          (when (eof-object? g) (raise (tls-error "connection closed before the peer authenticated")))
-          (feed-bytes! d (subbytes tmp 0 g))
-          (loop decided?)])))))
+     (define policy (dconn-policy d))
+     (define decisions (dconn-decisions d))
+     (set-dconn-declined! d #f)
+     (dynamic-wind
+      (lambda () (set-dconn-policy! d (make-policy 'server (hasheq 'require-client-cert require? 'request-client-cert #t 'trust-anchors anchors))))
+      (lambda ()
+        (feed! d (tls-input-request-client-auth require?))
+        (let loop ()
+          (define m (unbox (dconn-mbox d)))
+          (cond
+            [(dconn-declined d)
+             => (lambda (why)
+                  (raise (tls-error (if (eq? why 'insecure-peer)
+                                        "the client did not negotiate secure renegotiation (RFC 5746)"
+                                        "the client declined to renegotiate"))))]
+            [(eq? (machine-phase m) 'closed) (raise (tls-error "the connection closed during client authentication"))]
+            [(and (> (dconn-decisions d) decisions) (eq? (machine-phase m) 'open)) (void)]
+            [else
+             (read-some! d "connection closed before the peer authenticated")
+             (loop)])))
+      (lambda () (set-dconn-policy! d policy))))))
 
 ;; =====================================================================
 ;; Accessors
@@ -401,13 +454,16 @@
 ;; continue the handshake with the caller's verdict, driving to open
 (define (dconn-staged-continue! d verified?)
   (unless (dconn-pending d) (raise (tls-error "no staged decision is pending")))
-  (feed! d (tls-input-decide (tls-accept verified?)))
   (set-dconn-pending! d #f)
+  (feed! d (tls-input-decide (tls-accept (and verified? #t))))
   (drive-open! d))
+;; end the handshake with a fatal alert; the machine's own report of the
+;; alert it sent is not an error to the caller who asked for it
 (define (dconn-staged-abort! d alert message)
   (unless (dconn-pending d) (raise (tls-error "no staged decision is pending")))
-  (feed! d (tls-input-decide (tls-reject alert message)))
-  (set-dconn-pending! d #f))
+  (set-dconn-pending! d #f)
+  (with-handlers ([exn:tls? void])
+    (feed! d (tls-input-decide (tls-reject alert message)))))
 ;; after a staged continue, run to the open connection
 (define (drive-open! d)
   (let loop ()
@@ -416,8 +472,5 @@
       [(open) (void)]
       [(closed) (raise (tls-error "the connection closed during the handshake"))]
       [else
-       (define tmp (make-bytes 16384))
-       (define g (with-transport-errors (read-bytes-avail! tmp (dconn-in d))))
-       (when (eof-object? g) (raise (tls-error "unexpected EOF from peer during the handshake")))
-       (feed-bytes! d (subbytes tmp 0 g))
+       (read-some! d "unexpected EOF from peer during the handshake")
        (loop)])))

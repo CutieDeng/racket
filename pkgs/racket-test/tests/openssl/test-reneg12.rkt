@@ -14,6 +14,7 @@
 
 (define-runtime-path server-key "server_key.pem")
 (define-runtime-path server-crt "server_crt.pem")
+(define-runtime-path server-crt2 "server_crt2.pem")
 (define-runtime-path client-key "client_key.pem")
 (define-runtime-path client-crt "client_crt.pem")
 (define-runtime-path cacert "cacert.pem")
@@ -77,4 +78,44 @@
      (let-values ([(report line) (run ssl-set-verify!)])
        (check-equal? (car report) "before")
        (check-regexp-match #rx"ssl-set-verify!: failed .*certificate required" (cadr (cadr report)))
-       (check-false (caddr report)))]))
+       (check-false (caddr report)))
+     ;; rule (a): the chain a renegotiation presents must be the one the
+     ;; client accepted; a server whose SNI callback answers the second
+     ;; ClientHello with another certificate is rejected by the client
+     (let ()
+       (define sctx (ssl-make-server-context 'tls12))
+       (ssl-load-private-key! sctx server-key) (ssl-load-certificate-chain! sctx server-crt)
+       (define other (ssl-make-server-context 'tls12))
+       (ssl-load-private-key! other server-key) (ssl-load-certificate-chain! other server-crt2)
+       ;; the callback answers with the other certificate once the first
+       ;; handshake is over
+       (define established? #f)
+       (define calls 0)
+       (ssl-set-server-name-identification-callback! sctx (lambda (name) (set! calls (add1 calls)) (and established? other)))
+       (define l (ssl-listen 0 4 #t "127.0.0.1" sctx))
+       (define-values (a port b c) (ssl-addresses l #t))
+       (define report (make-channel))
+       (thread (lambda ()
+                 (channel-put report
+                              (with-handlers ([exn:fail? (lambda (e) (list 'exn (exn-message e)))])
+                                (define-values (in out) (ssl-accept l))
+                                (set! established? #t)
+                                (define first (read-line in))
+                                (define vr (with-handlers ([exn:fail? (lambda (e) (list 'verify-exn (exn-message e)))])
+                                             (ssl-try-verify! in #t) 'ok))
+                                (ssl-close l)
+                                (begin0 (list first vr (ssl-peer-subject-name in))
+                                  ;; unblock the client whatever happened
+                                  (close-output-port out) (close-input-port in))))))
+       (define cctx (ssl-make-client-context 'tls12))
+       (define-values (in out) (ssl-connect "127.0.0.1" port cctx))
+       (write-bytes #"before\n" out) (flush-output out)
+       (define line (with-handlers ([exn:fail? (lambda (e) (list 'exn (exn-message e)))]) (read-line in)))
+       (define r (sync/timeout 10 report))
+       (check-equal? (car r) "before")
+       (check-regexp-match #rx"ssl-try-verify!: failed .*handshake_failure" (cadr (cadr r)))
+       (check-true (>= calls 2))
+       ;; the client ended the connection with the alert it sent
+       (check-true (or (eof-object? line) (and (pair? line) (regexp-match? #rx"handshake_failure|different certificate" (cadr line))))
+                   (format "client saw ~s" line))
+       (close-output-port out) (close-input-port in))]))

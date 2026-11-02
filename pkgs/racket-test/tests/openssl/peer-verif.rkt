@@ -129,17 +129,12 @@
 (go #t)
 (go #t #:early 'req)
 (go #f)
-;; The #:later cases renegotiate on an established TLS 1.2 connection, which
-;; the sans-IO driver does not implement yet (design doc P5 / Q3). Skip them
-;; until TLS 1.2 renegotiation lands; the early-mode (handshake-time and TLS
-;; 1.3 post-handshake) verification above is unaffected.
-(define tls12-renegotiation-supported? #f)
-(when (and can-tls12? tls12-renegotiation-supported?)
+;; The #:later cases renegotiate on an established TLS 1.2 connection
+;; (RFC 5746; the server asks for the client's certificate after the fact).
+(when can-tls12?
   (go #t #:later 'try)
   (go #f #:later 'try)
   (go #t #:later 'req))
-(unless tls12-renegotiation-supported?
-  (eprintf "peer-verif: skipping TLS 1.2 renegotiation cases (not yet implemented in the sans-IO driver)\n"))
 
 (define (check-fail thunk)
   (define s
@@ -150,6 +145,6 @@
     (error 'test "failed: ~s" s)))
 
 (check-fail (lambda () (go #f #:early 'req #:accept-fail? #t)));
-(when tls12-renegotiation-supported?
+(when can-tls12?
   (go #f #:later 'req #:verify-fail? #t))
 
