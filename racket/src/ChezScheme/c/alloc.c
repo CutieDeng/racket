@@ -681,12 +681,36 @@ IBOOL S_remsets_valid(void) {
    the maximum also collect region r's older objects (see "gc.c"), if
    the remembered sets are valid; 0 for none. Returns whether it will. */
 IBOOL S_set_collect_region(U32 r) {
-  if ((r != 0) && ((r >= S_G.region_next) || !S_G.remsets_valid)) {
+  if ((r != 0) && ((r >= S_G.region_next) || !S_G.remsets_valid || S_G.region_collect_off)) {
     S_G.collect_region = 0;
     return 0;
   }
   S_G.collect_region = r;
   return 1;
+}
+
+/* Whether region r is region `top` or one of its subregions */
+IBOOL S_region_in_subtree(U32 r, U32 top) {
+  while (r != 0) {
+    if (r == top) return 1;
+    r = S_G.regions[r].parent;
+  }
+  return 0;
+}
+
+/* The lowest region that is over its limit, or 0; a region created
+   earlier is higher in the custodian tree */
+U32 S_first_region_over(void) {
+  U32 r;
+  if (!S_G.regions_over) return 0;
+  for (r = 1; r < S_G.region_next; r++)
+    if (S_G.regions[r].over) return r;
+  return 0;
+}
+
+/* Turns region-local collection on or off (on by default), for measurements */
+void S_set_region_collect(IBOOL on) {
+  S_G.region_collect_off = !on;
 }
 
 /* Turns region transfer in major collections on or off (on by default) */
@@ -906,16 +930,18 @@ void S_close_parked_cursors(thread_gc *tgc, IGEN g) {
   }
 }
 
-/* Closes off the parked bump areas of region r in generations 1 and
-   older, before a collection of the region's segments */
+/* Closes off the parked bump areas of region r and its subregions in
+   generations 1 and older, before a collection of their segments */
 void S_close_parked_region(thread_gc *tgc, U32 r) {
   IGEN g; ISPC s;
   for (g = 1; g <= static_generation; g++) {
     for (s = 0; s <= max_real_space; s++) {
       parked_cursors *pcs = tgc->gc_parked[g][s];
-      if ((pcs != NULL) && (r < pcs->cap)) {
-        parked_cursor *e = &pcs->by_region[r];
-        if (e->base_loc) {
+      U32 k;
+      if (pcs == NULL) continue;
+      for (k = 0; k < pcs->n; k++) {
+        parked_cursor *e = &pcs->by_region[pcs->ids[k]];
+        if (e->base_loc && S_region_in_subtree(pcs->ids[k], r)) {
           uptr bytes = (uptr)e->next_loc - (uptr)e->base_loc;
           uptr n_delayed = (s != space_code) ? (bytes & (uptr)(bytes_per_segment - 1)) : bytes;
           S_G.bytes_of_space[g][s] += n_delayed;

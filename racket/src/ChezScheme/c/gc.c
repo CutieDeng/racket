@@ -113,7 +113,7 @@ static void remsets_after_sweep(thread_gc *tgc);
                              || ((s) == space_immobile_impure))          \
                             ? REGION_KEPT_BIT : 0)
 /* While a region-local collection sweeps the remembered objects of the
-   collected region, the entries of those objects in the sets of other
+   collected regions, the entries of those objects in the sets of other
    regions stay (their segments are not collected), so they are not
    added again */
 static IBOOL remembered_sweep;
@@ -1181,7 +1181,7 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
         /* the region's bump areas are in segments about to be collected */
         for (g = 1; g <= static_generation; g++)
           for (s = 0; s <= max_real_space; s++)
-            if (t_tgc->base_loc[g][s] && (t_tgc->cursor_region[g][s] == tgc->region_gc))
+            if (t_tgc->base_loc[g][s] && S_region_in_subtree(t_tgc->cursor_region[g][s], tgc->region_gc))
               S_close_off_thread_local_segment(t_tc, s, g);
         S_close_parked_region(t_tgc, tgc->region_gc);
       }
@@ -4163,7 +4163,7 @@ static void remset_record(thread_gc *tgc, ptr *ppp, U32 r) {
   seginfo *ssi;
   if (r == 0) return;
   if (tgc->sweep_object != (ptr)0) {
-    if (remembered_sweep && (r != tgc->region_gc)) return;
+    if (remembered_sweep && !S_region_in_subtree(r, tgc->region_gc)) return;
     if (!tgc->sweep_object_recorded || (tgc->sweep_object_region != r)) {
       S_remset_add_object(r, tgc->sweep_object);
       tgc->sweep_object_recorded = 1;
@@ -4196,7 +4196,7 @@ static void remset_note_stack(thread_gc *tgc, ptr k) {
   stk = CONTSTACK(k);
   if ((stk == (ptr)0) || ((ssi = MaybeSegInfo(ptr_get_segment(stk))) == NULL)) return;
   if ((ssi->region != 0) && (ssi->region != SegInfo(ptr_get_segment(k))->region)
-      && !(remembered_sweep && (ssi->region != tgc->region_gc)))
+      && !(remembered_sweep && !S_region_in_subtree(ssi->region, tgc->region_gc)))
     S_remset_add_object(ssi->region, k);
 }
 
@@ -4273,9 +4273,10 @@ static void remsets_after_sweep(thread_gc *tgc) {
 #ifdef ENABLE_REGION_TRANSFER
 
 /* Region-local collection ("region-gc.design.md", §16.5b): a collection
-   of generation 0 that also collects one region's segments in older
-   generations, which stay in their generations. The region's outside
-   references come from its remembered set. Code, symbols, and immobile
+   of generation 0 that also collects the segments of one region and its
+   subregions (a limit covers the subtree) in older generations, which
+   stay in their generations. The outside references come from the
+   remembered sets of those regions. Code, symbols, and immobile
    objects of the region are not collected: moving code would break
    closures elsewhere whose cards are swept word by word, and symbols are
    filed in per-generation buckets; their pointers into their own region
@@ -4296,7 +4297,7 @@ static void collect_region_segments(thread_gc *tgc, seginfo **old, seginfo **old
       if (!region_collects_space(s)) continue;
       for (si = S_G.occupied_segments[g][s]; si != NULL; si = nextsi) {
         nextsi = si->next;
-        if (si->region == r) {
+        if (S_region_in_subtree(si->region, r)) {
           /* off its dirty list: its objects are swept as collected ones */
           if (si->min_dirty_byte != 0xff) {
             *si->dirty_prev = si->dirty_next;
@@ -4358,15 +4359,20 @@ static void mark_remembered_card_dirty(seginfo *si, uptr card) {
   }
 }
 
-/* Roots of a region-local collection: locked objects, the region's
-   remembered cards, which become dirty cards, and its remembered
-   objects, which are swept now. The set is rebuilt by the collection's
-   sweeps. */
+static int compare_ptrs(const void *a, const void *b) {
+  uptr x = (uptr)*(const ptr *)a, y = (uptr)*(const ptr *)b;
+  return (x < y) ? -1 : ((x > y) ? 1 : 0);
+}
+
+/* Roots of a region-local collection: locked objects, the remembered
+   cards of the region and its subregions, which become dirty cards,
+   and their remembered objects, which are swept now. The sets are
+   rebuilt by the collection's sweeps. */
 static void region_gc_roots(thread_gc *tgc) {
-  U32 r = tgc->region_gc;
-  region_remset *rs = S_G.regions[r].remset;
+  U32 top = tgc->region_gc, r;
   IGEN g;
-  ptr ls;
+  ptr ls, *objs = NULL;
+  uptr i, n = 0, cap = 0;
   /* locked objects in older generations are roots, as they are in a
      collection of their generation; the lists are in region 0 (see
      `Slock_object`) */
@@ -4374,53 +4380,69 @@ static void region_gc_roots(thread_gc *tgc) {
   for (g = 1; g <= S_G.max_nonstatic_generation; g++)
     for (ls = S_G.locked_objects[g]; ls != Snil; ls = Scdr(ls))
       relocate_pure(&INITCAR(ls));
-  if (rs != NULL) {
-    uptr i, n;
-    for (i = 0; i < rs->cards_cap; i++) {
-      uptr card = rs->cards[i];
-      if (card != 0) {
-        seginfo *si = MaybeSegInfo(card >> (segment_offset_bits - card_offset_bits));
-        if ((si != NULL) && !si->old_space && (si->space != space_empty) && (si->generation != 0)) {
-          if (!card_scannable_space(si->space)) {
-            fprintf(stderr, "region_gc_roots: card in space %d gen %d region %u\n", (int)si->space, (int)si->generation, si->region);
-            S_error_abort("region_gc_roots: remembered card in a space that has no card sweep");
+  /* every set of the subtree is taken out before anything is swept:
+     sweeping an object records it again in the sets of the regions
+     that it refers to, which must not still hold the old entries */
+  for (r = top; r < S_G.region_next; r++) {
+    region_remset *rs = S_G.regions[r].remset;
+    if ((rs != NULL) && S_region_in_subtree(r, top)) {
+      for (i = 0; i < rs->cards_cap; i++) {
+        uptr card = rs->cards[i];
+        if (card != 0) {
+          seginfo *si = MaybeSegInfo(card >> (segment_offset_bits - card_offset_bits));
+          if ((si != NULL) && !si->old_space && (si->space != space_empty) && (si->generation != 0)) {
+            if (!card_scannable_space(si->space)) {
+              fprintf(stderr, "region_gc_roots: card in space %d gen %d region %u\n", (int)si->space, (int)si->generation, si->region);
+              S_error_abort("region_gc_roots: remembered card in a space that has no card sweep");
+            }
+            mark_remembered_card_dirty(si, card);
           }
-          mark_remembered_card_dirty(si, card);
         }
       }
-    }
-    if (rs->cards != NULL) memset(rs->cards, 0, rs->cards_cap * sizeof(uptr));
-    rs->cards_n = 0;
-
-    n = rs->objects_n;
-    if (n > 0) {
-      ptr *objs = malloc(n * sizeof(ptr));
-      if (objs == NULL) S_error_abort("region_gc_roots: out of memory");
-      memcpy(objs, rs->objects, n * sizeof(ptr));
-      rs->objects_n = 0;
-      remembered_sweep = 1;
-      for (i = 0; i < n; i++) {
-        ptr p = objs[i];
-        seginfo *si = MaybeSegInfo(ptr_get_segment(p));
-        if ((si != NULL) && !si->old_space && (si->space != space_empty)) {
-          SET_SWEEP_REGION(SWEEP_REGION_OF(si->region, si->space));
-          SET_SWEEP_OBJECT(p);
-          if (si->space == space_code) {
-            sweep_code_object(tgc, p, si->generation);
-            remset_code_reloc(tgc, p);
-          } else if (si->space == space_continuation) {
-            sweep_continuation(tgc, p, si->generation);
-            remset_note_stack(tgc, p);
+      if (rs->cards != NULL) memset(rs->cards, 0, rs->cards_cap * sizeof(uptr));
+      rs->cards_n = 0;
+      if (rs->objects_n > 0) {
+        if (n + rs->objects_n > cap) {
+          ptr *more;
+          cap = 2 * (n + rs->objects_n);
+          more = malloc(cap * sizeof(ptr));
+          if (more == NULL) S_error_abort("region_gc_roots: out of memory");
+          if (objs != NULL) {
+            memcpy(more, objs, n * sizeof(ptr));
+            free(objs);
           }
-          else
-            sweep(tgc, p, si->generation);
-          SET_SWEEP_OBJECT((ptr)0);
+          objs = more;
         }
+        memcpy(objs + n, rs->objects, rs->objects_n * sizeof(ptr));
+        n += rs->objects_n;
+        rs->objects_n = 0;
       }
-      remembered_sweep = 0;
-      free(objs);
     }
   }
+  /* an object can be in the sets of several regions of the subtree */
+  if (n > 1) qsort(objs, n, sizeof(ptr), compare_ptrs);
+  remembered_sweep = 1;
+  for (i = 0; i < n; i++) {
+    ptr p = objs[i];
+    seginfo *si;
+    if ((i > 0) && (objs[i - 1] == p)) continue;
+    si = MaybeSegInfo(ptr_get_segment(p));
+    if ((si != NULL) && !si->old_space && (si->space != space_empty)) {
+      SET_SWEEP_REGION(SWEEP_REGION_OF(si->region, si->space));
+      SET_SWEEP_OBJECT(p);
+      if (si->space == space_code) {
+        sweep_code_object(tgc, p, si->generation);
+        remset_code_reloc(tgc, p);
+      } else if (si->space == space_continuation) {
+        sweep_continuation(tgc, p, si->generation);
+        remset_note_stack(tgc, p);
+      } else
+        sweep(tgc, p, si->generation);
+      SET_SWEEP_OBJECT((ptr)0);
+    }
+  }
+  remembered_sweep = 0;
+  if (objs != NULL) free(objs);
   SET_SWEEP_REGION(REGION_ROOT);
 }
 

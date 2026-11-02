@@ -123,6 +123,7 @@ EXTERN struct S_G_struct {
     IBOOL region_transfer; /* major collections move objects between regions (see "gc.c") */
     IBOOL remsets_valid; /* every collection since the last full one kept remembered sets */
     U32 collect_region; /* for the next collection, a region to collect (see "gc.c") */
+    IBOOL region_collect_off; /* region-local collection is turned off */
     IBOOL region_collecting; /* while a collection runs (see `S_switch_cursor_region`) */
 
   /* alloc.c */

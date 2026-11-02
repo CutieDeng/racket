@@ -1945,6 +1945,7 @@
   ($code-name [flags single-valued])
   ($code-pinfo* [flags single-valued])
   ($code-single-valued?  [sig [(code) -> (boolean)]] [flags discard])
+  ($collect-region [sig [(ufixnum) -> (boolean)]] [flags])
   ($collect-rendezvous [flags])
   ($compile-backend [flags single-valued])
   ($compiled-file-header? [sig [(port) -> (boolean)]] [flags discard])

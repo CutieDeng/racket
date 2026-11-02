@@ -12,7 +12,17 @@
                                (set! declined-collections (fx+ declined-collections 1))
                                (let ([r (unbox collect-request)])
                                  (set-box! collect-request #f)
-                                 (collect/report r)
+                                 (let ([over (and (not r)
+                                                  (not startup-gc-mode?)
+                                                  (regions-over?)
+                                                  (first-region-over))])
+                                   (if (and over (fx> over 0))
+                                       ;; A region is over its limit: first try collecting
+                                       ;; it with generation 0, which is cheaper than a
+                                       ;; major collection; a major one follows if it
+                                       ;; stays over
+                                       (collect/report* #f over)
+                                       (collect/report r)))
                                  (when (and accounting-collection-requested?
                                             ;; not in the startup window, which
                                             ;; collects only generation 0
@@ -195,7 +205,11 @@
          (set! startup-finish-target #f)]
         [else (raise-argument-error 'set-startup-gc-mode! "(or/c 'none 'major 'static)" finish)])])]))
 
-(define (collect/report g)
+(define (collect/report g) (collect/report* g #f))
+
+;; `region` is #f or a region to collect with generation 0 (see
+;; `make-memory-region`)
+(define (collect/report* g region)
   ;; If you get "$collect-rendezvous: cannot return to the collect-request-handler", then
   ;; probably something here is trying to raise an exception. To get more information try
   ;; uncommenting the exception-handler line below, and then move its last close parenthesis
@@ -212,6 +226,7 @@
           (set! gc-counter 1)
           (set! gc-counter (add1 this-counter))))
     (let* ([req-gen (cond
+                      [region 0]
                       [(and startup-gc-mode? (not g))
                        ;; Startup window: generation 0 only, survivors to generation 1
                        0]
@@ -245,6 +260,11 @@
       (run-collect-callbacks car)
       (let ([maybe-finish-accounting
              (cond
+               [region
+                ;; Region-local collection, or a minor one if declined
+                (unless (#%$collect-region region)
+                  (collect 0 1 1))
+                #f]
                [(and reachable-size-increments-callback
                      (fx= gen (collect-maximum-generation)))
                 ;; Collect with a fused `collect-size-increments`
@@ -393,17 +413,19 @@
 ;; objects in their region. Region 0 is no region.
 ;; Regions form a tree, and a region's bytes include its subregions'.
 ;; A region with a limit is flagged when acquiring a segment takes it
-;; over the limit, and the segment's thread requests a collection; that
-;; collection is major, and afterward `region-limit-callback` checks the
-;; limits. A collection that is not major and leaves a region over its
-;; limit is followed by a major one in the same request (see
-;; `collect/report`).
+;; over the limit, and the segment's thread requests a collection. That
+;; request first collects the region and its subregions with generation
+;; 0 (`$collect-region`), which leaves the rest of the heap alone; if the
+;; region stays over, a major collection follows in the same request,
+;; and afterward `region-limit-callback` checks the limits (see the
+;; collect-request handler and `collect/report*`).
 (define make-memory-region (foreign-procedure "(cs)region_new" (unsigned-32) unsigned-32))
 (define memory-region-bytes (foreign-procedure "(cs)region_bytes" (unsigned-32) uptr))
 (define set-allocation-region! (foreign-procedure "(cs)set_allocation_region" (unsigned-32) void))
 (define set-memory-region-limit! (foreign-procedure "(cs)set_region_limit" (unsigned-32 uptr) void))
 (define regions-over? (foreign-procedure "(cs)regions_over" () boolean))
 (define refresh-regions-over! (foreign-procedure "(cs)refresh_regions_over" () void))
+(define first-region-over (foreign-procedure "(cs)first_region_over" () unsigned-32))
 (define region-collection-requested? #f)
 (define region-limit-callback void)
 (define (set-region-limit-callback! proc) (set! region-limit-callback proc))
