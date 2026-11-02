@@ -76,8 +76,9 @@
   (cond
     [(and (eq? (machine-role m) 'client) (= type HS-HELLO-REQUEST))
      (check-empty-body (handshake-body raw) "HelloRequest")
-     (if (and (conn12-secure-reneg? c) (conn12-renegotiate c))
-         ((conn12-renegotiate c) m)
-         (conn12-decline m))]
+     (cond
+       [(machine-write-closed? m) m]             ; nothing can be sent any more: ignore it
+       [(and (conn12-secure-reneg? c) (conn12-renegotiate c)) ((conn12-renegotiate c) m)]
+       [else (conn12-decline m)])]
     [(and (eq? (machine-role m) 'server) (= type HS-CLIENT-HELLO)) (conn12-decline m)]
     [else (tls-fail ALERT-UNEXPECTED-MESSAGE (format "unexpected handshake message ~a on an open TLS 1.2 connection" type))]))

@@ -15,6 +15,7 @@
          openssl/private/tls/machine
          openssl/private/tls/codec
          openssl/private/tls/keysched
+         openssl/private/tls/record
          openssl/private/tls/conn12
          openssl/private/rktcrypto-x509
          openssl/private/rktcrypto-ffi
@@ -374,6 +375,63 @@
     (define-values (c4 s4 c-evs4 s-evs4) (run bad-c2 s3 #:c-in s-out3))
     (check-equal? (machine-phase c4) 'closed)
     (check-equal? (tls-fatal-alert (find-event tls-fatal? c-evs4)) ALERT-HANDSHAKE-FAILURE))
+
+  ;; the peer's new epoch starts at its ChangeCipherSpec: application data
+  ;; under the new keys before the Finished is rejected (RFC 5246 §7.4.9),
+  ;; on both sides
+  (let ()
+    (define (records bs)
+      (let loop ([i 0] [acc '()])
+        (if (>= i (bytes-length bs)) (reverse acc)
+            (let* ([len (+ (* 256 (bytes-ref bs (+ i 3))) (bytes-ref bs (+ i 4)))] [end (+ i 5 len)])
+              (loop end (cons (subbytes bs i end) acc))))))
+    (define (seal-as m type payload seq)
+      (define-values (bs _) (writer-seal (struct-copy writer (machine-writer m) [seq seq]) type payload))
+      bs)
+    ;; server side: the client's flight minus its Finished, then app data under the client's new keys
+    (define-values (c s c-id0 s-id0 c-evs0 s-evs0)
+      (handshake (make-tls-client (client-cfg #xC02F #:identity (cons client-ders client-key))) (make-tls-server (server-cfg))))
+    (define-values (s1 hr _1) (tls-step s (tls-input-request-client-auth #t)))
+    (define-values (c1 s2 c-evs1 s-evs2) (run c s1 #:c-in hr))
+    (define-values (c2 c-out c-evs2) (tls-step c1 (tls-input-decide (tls-accept #t))))
+    (define recs (records c-out))
+    (check-equal? (map (lambda (r) (bytes-ref r 0)) recs) '(22 22 22 20 22))
+    (define-values (s3 _o3 s-evs3) (feed s2 (apply bytes-append (reverse (cdr (reverse recs))))))
+    (check-equal? (machine-state s3) 'wait-client-finished)
+    (define-values (s4 _o4 s-evs4) (feed s3 (seal-as c2 CT-APPLICATION-DATA #"early" 0)))
+    (check-equal? (machine-phase s4) 'closed)
+    (check-equal? (map tls-fatal-alert (filter tls-fatal? s-evs4)) (list ALERT-UNEXPECTED-MESSAGE))
+    (check-false (ormap tls-app-data? s-evs4))
+    ;; client side: the server's CCS, then app data under the server's new keys before its Finished
+    (define-values (s5 _o5 s-evs5) (feed s2 c-out))
+    (check-equal? (machine-phase s5) 'awaiting-decision)
+    (define-values (s6 s-out6 s-evs6) (tls-step s5 (tls-input-decide (tls-accept #t))))
+    (define srecs (records s-out6))
+    (check-equal? (map (lambda (r) (bytes-ref r 0)) srecs) '(20 22))
+    (define-values (c3 _o7 c-evs3) (feed c2 (car srecs)))
+    (check-equal? (machine-state c3) 'wait-server-finished)
+    (define-values (c4 _o8 c-evs4) (feed c3 (seal-as s6 CT-APPLICATION-DATA #"early" 0)))
+    (check-equal? (machine-phase c4) 'closed)
+    (check-false (ormap tls-app-data? c-evs4))
+    ;; a HelloRequest while the client waits for the server Finished is ignored
+    (define-values (c5 _o9 c-evs5) (feed c2 (bytes-append (car srecs) (seal-as s6 CT-HANDSHAKE (encode-hello-request) 0))))
+    (check-equal? (machine-state c5) 'wait-server-finished)
+    ;; a stray plaintext ChangeCipherSpec in a TLS 1.2 handshake is fatal
+    (define-values (c6 _o10 c-evs6) (feed c2 (bytes-append (bytes CT-CHANGE-CIPHER-SPEC 3 3 0 1) CCS-BODY)))
+    (check-equal? (machine-phase c6) 'closed))
+
+  ;; after our close_notify no renegotiation starts: a request raises, a
+  ;; HelloRequest is ignored
+  (let ()
+    (define-values (c s c-id0 s-id0 c-evs0 s-evs0)
+      (handshake (make-tls-client (client-cfg #xC02F)) (make-tls-server (server-cfg))))
+    (define-values (s1 _o1 _e1) (tls-step s (tls-input-close)))
+    (check-exn exn:fail:contract? (lambda () (tls-step s1 (tls-input-request-client-auth #f))))
+    (define-values (s2 hr _e2) (tls-step s (tls-input-request-client-auth #f)))
+    (define-values (c1 _o2 _e3) (tls-step c (tls-input-close)))
+    (define-values (c2 c-out c-evs2) (feed c1 hr))
+    (check-equal? c-out #"")
+    (check-equal? (machine-state c2) 'open))
 
   ;; a client that did not negotiate secure renegotiation: the request is
   ;; declined without touching the connection

@@ -1189,7 +1189,8 @@ being resumed).
 A staged handshake must be continued or aborted; until then, the peer
 waits. Identity decisions that come up later on the connection are made
 by the library: a TLS 1.2 server that renegotiates must present the same
-chain the caller accepted, or the connection fails, and a server's own
+chain the caller accepted, or the connection fails, and the caller's
+decision then stands for the renegotiated connection; a server's own
 request for a client certificate on an established connection
 (@racket[ssl-set-verify!] on a port) is verified with the context's
 settings. A caller that wants to decide those as well drives the
@@ -1373,8 +1374,11 @@ in memory by handing each one's output to the other.
 
 Protocol failures do not raise exceptions: the machine sends a fatal
 alert, reports a @racket[tls-fatal] event and closes. An exception is
-raised only for an input the machine cannot take in its current phase,
-such as a decision when none is pending.
+raised only for an input the machine cannot take: a decision when none
+is pending, data to send on a closed write direction, a client
+authentication request on a client, on a TLS 1.3 connection whose client
+did not offer post-handshake authentication, or while a previous request
+is still in progress.
 
 @defproc[(make-tls-config [#:versions versions (listof (or/c 'tls13 'tls12)) '(tls13 tls12)]
                           [#:server-name server-name (or/c string? #f) #f]

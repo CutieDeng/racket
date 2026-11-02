@@ -197,6 +197,32 @@
       (check-true (or (eof-object? no-cert) (and (pair? no-cert) (regexp-match? #rx"certificate_required|closed|eof" (cadr no-cert))))
                   (format "client saw ~s" no-cert)))
 
+    ;; the caller's decision outlives a renegotiation: a context that would
+    ;; reject (verification on, no roots) does not get to overrule the
+    ;; caller when the server renegotiates with the same chain
+    (let ()
+      (define sctx (server-ctx 'tls12 #:client-certs? #t))
+      (define-values (c->s-in c->s-out) (make-pipe))
+      (define-values (s->c-in s->c-out) (make-pipe))
+      (define result (make-channel))
+      (thread (lambda ()
+                (channel-put result
+                             (with-handlers ([exn:fail? (lambda (e) (list 'server-exn (exn-message e)))])
+                               (define-values (in out) (ports->ssl-ports c->s-in s->c-out #:mode 'accept #:context sctx))
+                               (ssl-try-verify! in #t)
+                               (write-bytes #"after\n" out) (flush-output out)
+                               'ok))))
+      (define cctx (ssl-make-client-context 'tls12))
+      (ssl-set-verify! cctx #t)                                  ; verifying, but no roots: the policy rejects
+      (define st (ports->ssl-ports/staged s->c-in c->s-out #:mode 'connect #:context cctx #:hostname "server.example.com"))
+      (define-values (verdict why) (ssl-staged-recommendation st))
+      (check-equal? verdict 'reject)
+      (define-values (in out) (ssl-staged-continue! st #:verified? #t))
+      (check-equal? (read-line in) "after")
+      (check-true (ssl-peer-verified? in))
+      (check-equal? (sync/timeout 10 result) 'ok)
+      (close-output-port out) (close-input-port in))
+
     ;; session isolation, server side: a ticket a plain accept issued does not
     ;; resume on a staged accept and vice versa, while like resumes like
     (for ([protocol (in-list '(auto tls12))])

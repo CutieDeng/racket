@@ -118,4 +118,104 @@
        ;; the client ended the connection with the alert it sent
        (check-true (or (eof-object? line) (and (pair? line) (regexp-match? #rx"handshake_failure|different certificate" (cadr line))))
                    (format "client saw ~s" line))
-       (close-output-port out) (close-input-port in))]))
+       (close-output-port out) (close-input-port in))
+
+     ;; the renegotiation runs while the client is uploading over small pipes
+     ;; without reading: our records must stay in sequence order while the
+     ;; writer drains input, and the server gets every byte
+     (let ()
+       (define total (* 1024 1024))
+       (define sctx (ssl-make-server-context 'tls12))
+       (ssl-load-private-key! sctx server-key) (ssl-load-certificate-chain! sctx server-crt)
+       (ssl-load-verify-root-certificates! sctx cacert)
+       (define cctx (ssl-make-client-context 'tls12))
+       (ssl-load-private-key! cctx client-key) (ssl-load-certificate-chain! cctx client-crt)
+       (define-values (c->s-in c->s-out) (make-pipe 4096))
+       (define-values (s->c-in s->c-out) (make-pipe 4096))
+       (define result (make-channel))
+       (thread (lambda ()
+                 (channel-put result
+                              (with-handlers ([exn:fail? (lambda (e) (list 'server-exn (exn-message e)))])
+                                (define-values (in out) (ports->ssl-ports c->s-in s->c-out #:mode 'accept #:context sctx))
+                                (define first (read-bytes 65536 in))
+                                (define vr (with-handlers ([exn:fail? (lambda (e) (list 'verify-exn (exn-message e)))])
+                                             (ssl-try-verify! in #t) 'ok))
+                                (define rest (read-bytes (- total 65536) in))
+                                (list (bytes-length first) vr (ssl-peer-verified? in) (and (bytes? rest) (bytes-length rest)))))))
+       (define-values (in out) (ports->ssl-ports s->c-in c->s-out #:mode 'connect #:context cctx #:hostname "server.example.com"))
+       (write-bytes (make-bytes total 66) out) (flush-output out)
+       (check-equal? (sync/timeout 30 result) (list 65536 'ok #t (- total 65536)))
+       (close-output-port out) (close-input-port in))
+
+     ;; a client that only writes after answering the HelloRequest: the write
+     ;; path finishes the renegotiation, so the server's request returns and
+     ;; the data arrives
+     (let ()
+       (define sctx (ssl-make-server-context 'tls12))
+       (ssl-load-private-key! sctx server-key) (ssl-load-certificate-chain! sctx server-crt)
+       (ssl-load-verify-root-certificates! sctx cacert)
+       (define cctx (ssl-make-client-context 'tls12))
+       (ssl-load-private-key! cctx client-key) (ssl-load-certificate-chain! cctx client-crt)
+       (define l (ssl-listen 0 4 #t "127.0.0.1" sctx))
+       (define-values (a port b c) (ssl-addresses l #t))
+       (define result (make-channel))
+       (thread (lambda ()
+                 (channel-put result
+                              (with-handlers ([exn:fail? (lambda (e) (list 'server-exn (exn-message e)))])
+                                (define-values (in out) (ssl-accept l))
+                                (read-line in)
+                                (write-bytes #"hello\n" out) (flush-output out)
+                                (define vr (with-handlers ([exn:fail? (lambda (e) (list 'verify-exn (exn-message e)))])
+                                             (ssl-try-verify! in #t) 'ok))
+                                (define got (read-bytes 65536 in))
+                                (ssl-close l)
+                                (list vr (ssl-peer-verified? in) (and (bytes? got) (bytes-length got)))))))
+       (define-values (in out) (ssl-connect "127.0.0.1" port cctx))
+       (write-bytes #"go\n" out) (flush-output out)
+       (sleep 0.3)                                   ; hello and the HelloRequest arrive together
+       (check-equal? (read-line in) "hello")         ; consumes the HelloRequest: the ClientHello goes out
+       (define unique0 (ssl-channel-binding in 'tls-unique))
+       (write-bytes (make-bytes 65536 67) out) (flush-output out)   ; no read: the write drives the handshake
+       (check-equal? (sync/timeout 10 result) (list 'ok #t 65536))
+       (check-not-equal? (ssl-channel-binding in 'tls-unique) unique0)
+       (close-output-port out) (close-input-port in))
+
+     ;; a client that answers the HelloRequest with close_notify instead of a
+     ;; ClientHello: the server's request fails instead of waiting forever
+     (let ()
+       (define tm (dynamic-require 'openssl/tls-machine 'tls-step))
+       (define (ref n) (dynamic-require 'openssl/tls-machine n))
+       (define make-tls-client (ref 'make-tls-client)) (define make-tls-config (ref 'make-tls-config))
+       (define machine-phase (ref 'machine-phase)) (define tls-input-bytes (ref 'tls-input-bytes))
+       (define tls-input-decide (ref 'tls-input-decide)) (define tls-input-close (ref 'tls-input-close))
+       (define tls-accept (ref 'tls-accept))
+       (define sctx (ssl-make-server-context 'tls12))
+       (ssl-load-private-key! sctx server-key) (ssl-load-certificate-chain! sctx server-crt)
+       (define-values (c->s-in c->s-out) (make-pipe))
+       (define-values (s->c-in s->c-out) (make-pipe))
+       (define result (make-channel))
+       (thread (lambda ()
+                 (channel-put result
+                              (with-handlers ([exn:fail? (lambda (e) (list 'server-exn (exn-message e)))])
+                                (define-values (in out) (ports->ssl-ports c->s-in s->c-out #:mode 'accept #:context sctx))
+                                (with-handlers ([exn:fail? (lambda (e) (list 'verify-exn (exn-message e)))])
+                                  (ssl-set-verify! in #t) 'ok)))))
+       (define (drive m input)
+         (let loop ([m m] [input input])
+           (define-values (m* o evs) (tm m input))
+           (write-bytes o c->s-out) (flush-output c->s-out)
+           (case (machine-phase m*)
+             [(open awaiting-decision closed) m*]
+             [else (define b (make-bytes 16384)) (define n (read-bytes-avail! b s->c-in))
+                   (loop m* (tls-input-bytes (subbytes b 0 n)))])))
+       (define m1 (drive (make-tls-client (make-tls-config #:versions '(tls12) #:server-name "server.example.com")) (tls-input-bytes #"")))
+       (define m2 (drive m1 (tls-input-decide (tls-accept #t))))
+       ;; the HelloRequest may arrive with the server Finished, in which case
+       ;; the machine has already answered it and waits at the renegotiation's
+       ;; decision point; either way, close our write direction now
+       (check-true (and (memq (machine-phase m2) '(open awaiting-decision)) #t))
+       (let-values ([(m3 o evs) (tm m2 (tls-input-close))])
+         (write-bytes o c->s-out) (flush-output c->s-out))
+       (define r (sync/timeout 10 result))
+       (check-true (pair? r))
+       (check-regexp-match #rx"ssl-set-verify!: failed .*closed the connection" (cadr r)))]))

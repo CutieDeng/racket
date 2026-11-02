@@ -28,6 +28,7 @@
 ;; reneg: the open connection's conn12 when this handshake is a
 ;; renegotiation, else #f; sni: the name the client asked for, or #f
 (struct hs12s (suite client-random server-random ems? etm? alpn sni resuming? secure-reneg? reneg
+               client-cert                               ; #f, 'request or 'require: the config's, or what a renegotiation asks for
                group priv request-cert?                  ; chosen during ServerHello
                client-ders cv-content                    ; the client's flight
                master keys first-finished client-finished issue-ticket?)
@@ -53,7 +54,7 @@
 ;; reached from server13 with the machine's transcript holding the
 ;; ClientHello; in a renegotiation (`reneg` = the open connection) the
 ;; transcript holds the renegotiation ClientHello
-(define (server12-begin m raw ch #:reneg [reneg #f])
+(define (server12-begin m raw ch #:reneg [reneg #f] #:client-cert [client-cert (tls-config-client-cert (machine-cfg m))])
   (define cfg (machine-cfg m))
   (define identity (identity-of cfg ch))
   (define suite (select-suite12 cfg ch identity))
@@ -98,7 +99,7 @@
     (and t (not reneg)
          (= (ticket12-suite t) (suite12-id suite)) (eq? (ticket12-ems? t) ems?) (eq? (ticket12-etm? t) etm?)
          (< (- (machine-now m) (ticket12-issued-ms t)) (* 1000 7200))))
-  (define hs (hs12s suite client-random #f ems? etm? alpn (sni-of ch) resume? secure-reneg? reneg
+  (define hs (hs12s suite client-random #f ems? etm? alpn (sni-of ch) resume? secure-reneg? reneg client-cert
                     #f #f #f '() #f #f #f #f #f issue?))
   (cond
     [resume? (server12-resume m0 ch hs t)]
@@ -112,7 +113,10 @@
           (if (hs12s-etm? hs) (list (make-ext-empty EXT-ENCRYPT-THEN-MAC)) '())
           (if (hs12s-alpn hs) (list (make-ext-alpn (list (hs12s-alpn hs)))) '())
           (if ticket? (list (make-ext-session-ticket #"")) '())
-          (list (make-ext-renegotiation-info (if reneg (bytes-append (conn12-cvd reneg) (conn12-svd reneg)) #"")))))
+          ;; RFC 5746 §3.6: only for a client that signalled secure renegotiation
+          (if (hs12s-secure-reneg? hs)
+              (list (make-ext-renegotiation-info (if reneg (bytes-append (conn12-cvd reneg) (conn12-svd reneg)) #"")))
+              '())))
 
 ;; ServerHello.random carries the 1.3 downgrade sentinel when 1.3 was possible
 (define (server-random m)
@@ -145,8 +149,8 @@
   (define signed (server-key-exchange-signed-content client-random srandom (encode-kx-params params)))
   (define sig ((tls-config-sign cfg) key scheme signed))
   (define m3 (send-handshake m2 (encode-server-key-exchange params scheme sig)))
-  ;; CertificateRequest, if configured
-  (define request? (and (tls-config-client-cert cfg) #t))
+  ;; CertificateRequest, if configured (or asked for by the renegotiation)
+  (define request? (and (hs12s-client-cert hs0) #t))
   (define m4
     (if request?
         (send-handshake m3 (encode-certificate-request12
@@ -200,7 +204,7 @@
   (cond
     ;; the client authenticated: CertificateVerify over CH..CKE comes next
     [(pair? (hs12s-client-ders hs)) (transition m2 'wait-client-certificate-verify on-client-certificate-verify)]
-    [(and (hs12s-request-cert? hs) (eq? (tls-config-client-cert cfg) 'require))
+    [(and (hs12s-request-cert? hs) (eq? (hs12s-client-cert hs) 'require))
      (tls-fail ALERT-HANDSHAKE-FAILURE "client certificate required")]
     [else (expect-client-ccs m2)]))
 
@@ -337,8 +341,8 @@
      (define ch (decode-client-hello (handshake-body raw)))
      (define c (machine-conn m))
      ;; this handshake asks for the certificate the caller wants
-     (define cfg (struct-copy tls-config (machine-cfg m) [client-cert (if require? 'require 'request)]))
-     (server12-begin (add-transcript (struct-copy machine (conn12-reenter m) [config cfg]) raw) raw ch #:reneg c)]
+     (server12-begin (add-transcript (conn12-reenter m) raw) raw ch #:reneg c
+                     #:client-cert (if require? 'require 'request))]
     [else (tls-fail ALERT-UNEXPECTED-MESSAGE (format "expected ClientHello after HelloRequest, got ~a" type))]))
 
 ;; the client answered the HelloRequest with a no_renegotiation warning:

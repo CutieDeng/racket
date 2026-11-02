@@ -82,6 +82,7 @@
        (raise-arguments-error 'tls-step "a client authentication request needs an open server connection" "phase" (machine-phase m)))
      (when (eq? (machine-state m) 'reneg-wait-client-hello)
        (raise-arguments-error 'tls-step "a renegotiation is already in progress"))
+     (when (machine-write-closed? m) (raise-arguments-error 'tls-step "the write direction is closed"))
      (define require? (tls-input-request-client-auth-require? input))
      (guard m (lambda (m)
                 (if (eq? (machine-version m) 'tls13)
@@ -137,9 +138,14 @@
        ;; cipher the handshake armed for exactly this point
        [(machine-ccs-read-cipher m)
         (unless (equal? payload CCS-BODY) (tls-fail ALERT-UNEXPECTED-MESSAGE "malformed ChangeCipherSpec"))
-        (struct-copy machine (set-read-cipher m (machine-ccs-read-cipher m)) [ccs-read-cipher #f])]
+        ;; in a renegotiation the peer's new epoch starts here: nothing but
+        ;; its Finished may follow (RFC 5246 §7.4.9), so the open connection's
+        ;; allowance for application data ends with the old keys
+        (struct-copy machine (set-read-cipher m (machine-ccs-read-cipher m))
+                     [ccs-read-cipher #f]
+                     [conn (if (conn12-renegotiating? m) #f (machine-conn m))])]
        ;; TLS 1.3: a middlebox-compatibility record, ignored during the handshake
-       [(and (equal? payload CCS-BODY) (not (eq? (machine-phase m) 'open))) m]
+       [(and (equal? payload CCS-BODY) (not (eq? (machine-phase m) 'open)) (not (eq? (machine-version m) 'tls12))) m]
        [else (tls-fail ALERT-UNEXPECTED-MESSAGE "unexpected ChangeCipherSpec")])]
     [else (tls-fail ALERT-UNEXPECTED-MESSAGE (format "unexpected record type ~a" type))]))
 

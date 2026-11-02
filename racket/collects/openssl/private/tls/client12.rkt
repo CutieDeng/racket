@@ -217,6 +217,7 @@
      (transition (emit-ticket12 (add-transcript m raw) raw) 'wait-server-finished on-server-finished)]
     [(= type HS-FINISHED)
      (finish-client m raw #f)]
+    [(= type HS-HELLO-REQUEST) (transition m 'wait-server-finished on-server-finished)]   ; RFC 5246 §7.4.1.1: ignored
     [else (tls-fail ALERT-UNEXPECTED-MESSAGE (format "expected server Finished, got ~a" type))]))
 
 ;; =====================================================================
@@ -243,6 +244,7 @@
      (await-decision m1
                      (tls-peer-identity 'client 'tls12 (tls-session12-peer-certs offered) #t (tls-config-server-name (machine-cfg m)) #f (hs12c-when hs))
                      on-decision-resume)]
+    [(= type HS-HELLO-REQUEST) (transition m 'wait-server-finished-resume on-server-finished-resume)]
     [else (tls-fail ALERT-UNEXPECTED-MESSAGE (format "expected server Finished (resume), got ~a" type))]))
 
 (define (on-decision-resume m decision)
