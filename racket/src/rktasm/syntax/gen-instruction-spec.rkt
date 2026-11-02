@@ -54,10 +54,12 @@
               (let-values ([(operand-names syntax-class template)
                             (analyze-assembly* rules assembly)])
                 (let* ([operand-fields (extract-operand-fields* assembly)]
-                       [constraints (bitmask-constraints
-                                     (narrow-32bit-constraints
-                                      (extract-constraints* encoding) encoding)
-                                     operand-fields)])
+                       [constraints (sve-bitmask-constraints
+                                     (bitmask-constraints
+                                      (narrow-32bit-constraints
+                                       (extract-constraints* encoding) encoding)
+                                      operand-fields)
+                                     template)])
                   (list encoding-id mnemonic template constraints operand-fields)))))))
 
 ;; 32 位位域/提取 (sf='0', N='0': UBFM/SBFM/BFM/EXTR 的 W 形式): ARM ARM 规定
@@ -73,6 +75,15 @@
       (for/list ([c (in-list constraints)])
         (if (member (car c) '("immr" "imms"))
             (list (car c) '(imm-range 0 31 1))
+            c))
+      constraints))
+
+;; SVE 逻辑立即数 (AND/ORR/EOR/DUPM 的 imm13 = N:immr:imms): 位宽是 Zd 的元素大小
+(define (sve-bitmask-constraints constraints template)
+  (if (and (string? template) (regexp-match? #rx"^ZUInteger" template))
+      (for/list ([c (in-list constraints)])
+        (if (equal? (car c) "imm13")
+            (list "imm13" '(bitmask-imm elem))
             c))
       constraints))
 

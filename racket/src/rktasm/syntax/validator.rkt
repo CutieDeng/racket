@@ -278,13 +278,15 @@
               (define operand-values (extract-immediate-values transformed-ops))
               (define constraint-db (get-constraint-db))
               (define valid-encodings
-                (filter-valid-encodings encodings operand-values constraint-db))
+                (parameterize ([current-element-bits (operand-element-bits transformed-ops)])
+                  (filter-valid-encodings encodings operand-values constraint-db)))
 
               (cond
                 [(null? valid-encodings)
-                 (make-error 'layer3 mnem actual-class actual-sig
-                             (format-constraint-error encodings operand-values constraint-db)
-                             (constraint-hints encodings operand-values constraint-db))]
+                 (parameterize ([current-element-bits (operand-element-bits transformed-ops)])
+                   (make-error 'layer3 mnem actual-class actual-sig
+                               (format-constraint-error encodings operand-values constraint-db)
+                               (constraint-hints encodings operand-values constraint-db)))]
 
                 [else
                  ;; === 阶段 6: 检查绑定操作数 ===
@@ -662,11 +664,28 @@
         (validate-constraint constraint value))))
 
 (define (find-matching-constraint constraints field-name)
-  (or (hash-ref constraints field-name #f)
-      (and (string-prefix? field-name "imm")
-           (for/first ([key (in-hash-keys constraints)]
-                       #:when (string-prefix? key "imm"))
-             (hash-ref constraints key)))))
+  (resolve-element-width
+   (or (hash-ref constraints field-name #f)
+       (and (string-prefix? field-name "imm")
+            (for/first ([key (in-hash-keys constraints)]
+                        #:when (string-prefix? key "imm"))
+              (hash-ref constraints key))))))
+
+;; SVE 逻辑立即数 (bitmask-imm elem) 的位宽: 阶段 5 按操作数中 Z 寄存器的元素设置
+(define current-element-bits (make-parameter #f))
+
+(define (resolve-element-width constraint)
+  (match constraint
+    [(bitmask-imm 'elem) (bitmask-imm (current-element-bits))]
+    [_ constraint]))
+
+;; 第一个带 b/h/s/d 元素后缀的 Z 寄存器的元素位宽
+(define (operand-element-bits operands)
+  (for/or ([op (in-list operands)])
+    (match op
+      [(ast-reg 'z _ _ _ element _ _)
+       (case element [(b) 8] [(h) 16] [(s) 32] [(d) 64] [else #f])]
+      [_ #f])))
 
 (define (format-constraint-error encodings values constraint-db)
   (define violations
@@ -705,6 +724,9 @@
         (format "立即数 ~a 不在允许范围 [~a, ~a] 内" value min max)])]
     [(reg-range min max)
      (format "寄存器编号 ~a 超出范围 [~a, ~a]" value min max)]
+    [(bitmask-imm #f)
+     (format "立即数 ~a: 逻辑立即数需要带元素后缀 (.b/.h/.s/.d) 的 Z 寄存器"
+             (format-imm-hex value))]
     [(bitmask-imm width)
      (format "立即数 ~a 不能编码为 ~a 位逻辑立即数" (format-imm-hex value) width)]
     [_ (format "值 ~a 不满足约束" value)]))

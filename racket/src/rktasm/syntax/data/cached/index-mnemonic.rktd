@@ -5078,7 +5078,7 @@
 (and
   ("and_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
   ("and_z_zz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm"))
-  ("and_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("imm13" (imm-range 0 8191 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2"))
+  ("and_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("imm13" (bitmask-imm elem)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2"))
   ("and_p_p_pp_z" "PUInteger.B, PUInteger/Z, PUInteger.B, PUInteger.B" (("Pm" (reg-range 0 15)) ("Pg" (reg-range 0 15)) ("Pn" (reg-range 0 15)) ("Pd" (reg-range 0 15))) ("Pd" "Pg__2" "Pn__2" "Pm__2"))
   ("AND_32_log_imm" "WSP, WZR, UInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 32))) ("WdWSP_option" "WnOrWZR" "imm__bitmask_w"))
   ("AND_64_log_imm" "SP, XZR, UInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 64))) ("XdSP_option" "XnOrXZR__11" "imm__bitmask_x"))
@@ -6577,7 +6577,7 @@
 (orr
   ("orr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
   ("orr_z_zz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm"))
-  ("orr_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("imm13" (imm-range 0 8191 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2"))
+  ("orr_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("imm13" (bitmask-imm elem)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2"))
   ("orr_p_p_pp_z" "PUInteger.B, PUInteger/Z, PUInteger.B, PUInteger.B" (("Pm" (reg-range 0 15)) ("Pg" (reg-range 0 15)) ("Pn" (reg-range 0 15)) ("Pd" (reg-range 0 15))) ("Pd" "Pg__2" "Pn__2" "Pm__2"))
   ("ORR_32_log_imm" "WSP, WZR, UInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 32))) ("WdWSP_option" "WnOrWZR" "imm__bitmask_w"))
   ("ORR_64_log_imm" "SP, XZR, UInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 64))) ("XdSP_option" "XnOrXZR__11" "imm__bitmask_x"))
@@ -6769,7 +6769,7 @@
 (eor
   ("eor_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
   ("eor_z_zz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm"))
-  ("eor_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("imm13" (imm-range 0 8191 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2"))
+  ("eor_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("imm13" (bitmask-imm elem)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2"))
   ("eor_p_p_pp_z" "PUInteger.B, PUInteger/Z, PUInteger.B, PUInteger.B" (("Pm" (reg-range 0 15)) ("Pg" (reg-range 0 15)) ("Pn" (reg-range 0 15)) ("Pd" (reg-range 0 15))) ("Pd" "Pg__2" "Pn__2" "Pm__2"))
   ("EOR_32_log_imm" "WSP, WZR, UInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 32))) ("WdWSP_option" "WnOrWZR" "imm__bitmask_w"))
   ("EOR_64_log_imm" "SP, XZR, UInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 64))) ("XdSP_option" "XnOrXZR__11" "imm__bitmask_x"))
@@ -7171,7 +7171,7 @@
 )
 
 (dupm
-  ("dupm_z_i_" "ZUInteger.B, UInteger" (("imm13" (imm-range 0 8191 1)) ("Zd" (reg-range 0 31))) ("Zd"))
+  ("dupm_z_i_" "ZUInteger.B, UInteger" (("imm13" (bitmask-imm elem)) ("Zd" (reg-range 0 31))) ("Zd"))
 )
 
 (pacdzb

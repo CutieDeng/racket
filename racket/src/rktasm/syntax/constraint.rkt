@@ -52,8 +52,9 @@
 ;; values: 允许的值列表
 (struct imm-values (values) #:transparent)
 
-;; 逻辑立即数约束 (AND/ORR/EOR/ANDS 的 N:immr:imms)
-;; width: 32 或 64
+;; 逻辑立即数约束 (AND/ORR/EOR/ANDS 的 N:immr:imms, SVE 的 imm13)
+;; width: 32 或 64; 'elem 表示取 Z 寄存器的元素大小 (8/16/32/64),
+;;        由 validator 按操作数代入
 ;; 值是整个位掩码, 不是 immr/imms 字段本身
 (struct bitmask-imm (width) #:transparent)
 
@@ -83,7 +84,7 @@
     [(imm-values vals)
      (check-imm-values value vals)]
     [(bitmask-imm width)
-     (check-bitmask-imm value width)]
+     (and (exact-integer? width) (check-bitmask-imm value width))]
     [(arrangement arrs)
      (check-arrangement value arrs)]
     [(element-size sizes)
@@ -124,7 +125,7 @@
          (if (>= u (expt 2 63)) (- u (expt 2 64)) u))))
 
 ;; 立即数文字 -> width 位位模式, 规则同 LLVM AArch64AsmParser isLogicalImm:
-;; 文字先取 int64 视图; 32 位时高 32 位须全 0 或全 1 (允许 #-16 这类写法)
+;; 文字先取 int64 视图; 不足 64 位时高位须全 0 或全 1 (允许 #-16 这类写法)
 (define (logical-imm-bits value width)
   (define s (imm->int64 value))
   (and s

@@ -95,6 +95,12 @@
 (bic (c3 (gpr-64 gpr-64 immediate)) and (0 1 (bitnot 2)))
 (bic (c3 (gpr-32 gpr-32 immediate)) and (0 1 (bitnot 2)))
 
+;; SVE: (bic Zdn.T Zdn.T #imm) -> (and Zdn.T Zdn.T #~imm), orn→orr, eon→eor;
+;; 生成表把立即数放到了目标位置 (2 1 (const 0))
+(bic (c3 (sve-z sve-z immediate)) and (0 1 (bitnot 2)))
+(orn (c3 (sve-z sve-z immediate)) orr (0 1 (bitnot 2)))
+(eon (c3 (sve-z sve-z immediate)) eor (0 1 (bitnot 2)))
+
 ;; ------------------------------------------------------------
 ;; TST 立即数: (tst Xn #imm) -> (ands XZR Xn #imm)
 ;; ------------------------------------------------------------
@@ -109,6 +115,8 @@
 ;; 生成表的 (orr Xd XZR #0) 在位掩码约束下会误拒全部 mov 立即数
 (mov (c2 (gpr-64 immediate)) movz (0 (const 0)))
 (mov (c2 (gpr-32 immediate)) movz (0 (const 0)))
+;; SVE 同理 (DUP/DUPM, clang 与 GNU as 的选择规则也不一致), 以 (dup Zd #0) 占位
+(mov (c2 (sve-z immediate)) dup (0 (const 0)))
 
 ;; ------------------------------------------------------------
 ;; 位域别名: lsl/lsr/asr #sh, ubfx/sbfx/bfxil, ubfiz/sbfiz/bfi, bfc
