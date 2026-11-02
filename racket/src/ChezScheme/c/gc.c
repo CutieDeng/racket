@@ -49,15 +49,67 @@
    and numbers; continuations, closures, code, symbols, ports, weak
    pairs, and ephemerons stay where they are, and so do objects that
    are marked in place. */
-#define REGION_ROOT ((U32)-1)     /* `sweep_region` while sweeping roots */
+/* `sweep_region` while sweeping roots: like region 0, which takes no
+   object (see `REGION_EDGE`) and whose pointers into regions are
+   remembered when they are in the heap */
+#define REGION_ROOT 0
 #define NO_COPY_REGION ((U32)-1)  /* `copy_region` for a copy in place */
-#ifdef ENABLE_REGION_TRANSFER
+
+/* Remembered sets (see "region-gc.design.md", §16.4): a pointer from a
+   referrer in a generation 1 or older to an object of another real
+   region is recorded in that region's set, by card or, for
+   continuations and code, by object (`sweep_object`). Only collectors
+   that check regions and run on one thread record; the parallel one
+   makes the sets invalid. */
+#if !defined(NO_REGIONS) && !defined(ENABLE_PARALLEL)
+# define ENABLE_REMSETS
+#endif
+
+#if defined(ENABLE_REGION_TRANSFER) || defined(ENABLE_REMSETS)
+# define TRACK_SWEEP_REGION
+#endif
+
+#ifdef TRACK_SWEEP_REGION
 # define SET_SWEEP_REGION(r) (tgc->sweep_region = (r))
 /* a reference slot holds a converted value while it is relocated, so
-   its edge is never deferred */
+   its edge is neither deferred nor recorded */
 # define SWEEP_REGION_SAVE() region_root_save(tgc)
 # define SWEEP_REGION_RESTORE(r) (tgc->sweep_region = (r))
 static U32 region_root_save(thread_gc *tgc) { U32 r = tgc->sweep_region; tgc->sweep_region = REGION_ROOT; return r; }
+#else
+# define SET_SWEEP_REGION(r) do { } while (0)
+# define SWEEP_REGION_SAVE() 0
+# define SWEEP_REGION_RESTORE(r) (void)(r)
+#endif
+
+#ifdef ENABLE_REMSETS
+static void remset_record(thread_gc *tgc, ptr *ppp, U32 r);
+static void remset_record_moved(thread_gc *tgc, ptr *ppp, ptr pp, seginfo *tsi);
+static void remset_record_slot(thread_gc *tgc, ptr *ppp);
+static void remsets_after_sweep(thread_gc *tgc);
+/* `ppp` refers to an object that stays where it is, in segment `tsi`;
+   one compare on the common path */
+# define REMSET_UNLIKELY(e) __builtin_expect((e), 0)
+# define REMSET_KEPT(ppp, tsi) do {                                       \
+    if (REMSET_UNLIKELY((tsi)->region != tgc->sweep_region))              \
+      remset_record(tgc, ppp, (tsi)->region);                             \
+  } while (0)
+/* `ppp` was relocated from `pp`, in segment `tsi`; when an object moved
+   from `tsi` to another region (`xfer_out`), the new copy may be in
+   another region than `tsi` */
+# define REMSET_MOVED(ppp, pp, tsi) do {                                  \
+    if (REMSET_UNLIKELY(((tsi)->region != tgc->sweep_region) | (tsi)->xfer_out)) \
+      remset_record_moved(tgc, ppp, pp, tsi);                             \
+  } while (0)
+# define SET_SWEEP_OBJECT(p) (tgc->sweep_object = (p), tgc->sweep_object_recorded = 0)
+#else
+# define REMSET_KEPT(ppp, tsi) do { } while (0)
+# define REMSET_MOVED(ppp, pp, tsi) do { } while (0)
+# define remset_record_slot(tgc, ppp) do { } while (0)
+# define SET_SWEEP_OBJECT(p) do { } while (0)
+#endif
+
+#ifdef ENABLE_REGION_TRANSFER
 /* the generation of the object that holds slot `ppp` */
 # define _si_from_g(ppp) (SegInfo(addr_get_segment(TO_PTR(ppp)))->generation)
 static IGEN copy_into_region(thread_gc *tgc, ptr p, seginfo *si, ptr *dest);
@@ -73,9 +125,6 @@ static void resolve_region_edges(thread_gc *tgc);
    ? ((tgc->sweep_region == tgc->region_round) ? 2 : 1)                 \
    : 0)
 #else
-# define SET_SWEEP_REGION(r) do { } while (0)
-# define SWEEP_REGION_SAVE() 0
-# define SWEEP_REGION_RESTORE(r) (void)(r)
 # define _si_from_g(ppp) 0
 # define COPY_REGION(si) ((si)->region)
 # define REGION_EDGE(p, si) 0
@@ -617,11 +666,9 @@ static int flonum_is_forwarded_p(ptr p, seginfo *si) {
 #endif
 
 #ifdef ENABLE_OBJECT_COUNTS
-# define ELSE_MEASURE_NONOLDSPACE(p) \
-  else if (measure_all_enabled)      \
-    push_measure(tgc, p);
+# define MEASURE_NONOLDSPACE(p) do { if (measure_all_enabled) push_measure(tgc, p); } while (0)
 #else
-# define ELSE_MEASURE_NONOLDSPACE(p) /* empty */
+# define MEASURE_NONOLDSPACE(p) do { } while (0)
 #endif
 
 /* use relocate_pure for newspace fields that can't point to younger
@@ -635,9 +682,13 @@ static int flonum_is_forwarded_p(ptr p, seginfo *si) {
 #define relocate_pure_help(ppp, pp) do {     \
     seginfo *SI;                             \
     if (!FIXMEDIATE(pp) && (SI = MaybeSegInfo(ptr_get_segment(pp))) != NULL) {  \
-      if (SI->old_space)                      \
+      if (SI->old_space) {                    \
         relocate_pure_help_help(ppp, pp, SI); \
-      ELSE_MEASURE_NONOLDSPACE(pp)            \
+        REMSET_MOVED(ppp, pp, SI);            \
+      } else {                                \
+        REMSET_KEPT(ppp, SI);                 \
+        MEASURE_NONOLDSPACE(pp);              \
+      }                                       \
     }                                         \
   } while (0)
 
@@ -653,6 +704,7 @@ static int flonum_is_forwarded_p(ptr p, seginfo *si) {
 
 #define relocate_code(pp, si) do {              \
     if (si->old_space) {                        \
+      ptr rOLD = pp;                            \
       if (SEGMENT_IS_LOCAL(si, pp)) {           \
         if (FWDMARKER(pp) == forward_marker)    \
           pp = GET_FWDADDRESS(pp);              \
@@ -660,7 +712,11 @@ static int flonum_is_forwarded_p(ptr p, seginfo *si) {
           mark_or_copy_pure(&pp, pp, si);       \
       } else                                    \
         RECORD_REMOTE(si);                      \
-    } ELSE_MEASURE_NONOLDSPACE(pp)              \
+      REMSET_MOVED(&pp, rOLD, si);              \
+    } else {                                    \
+      REMSET_KEPT(&pp, si);                     \
+      MEASURE_NONOLDSPACE(pp);                  \
+    }                                           \
   } while (0)
 
 #define mark_or_copy_pure(dest, p, si) do {   \
@@ -716,9 +772,13 @@ static void do_relocate_pure_in_owner(thread_gc *tgc, ptr *ppp) {
 #define relocate_impure_help(ppp, pp, from_g) do {                      \
     seginfo *SI;                                                        \
     if (!FIXMEDIATE(pp) && (SI = MaybeSegInfo(ptr_get_segment(pp))) != NULL) { \
-      if (SI->old_space)                                                \
+      if (SI->old_space) {                                              \
         relocate_impure_help_help(ppp, pp, from_g, SI);                 \
-      ELSE_MEASURE_NONOLDSPACE(pp)                                      \
+        REMSET_MOVED(ppp, pp, SI);                                      \
+      } else {                                                          \
+        REMSET_KEPT(ppp, SI);                                           \
+        MEASURE_NONOLDSPACE(pp);                                        \
+      }                                                                 \
     }                                                                   \
   } while (0)
 
@@ -757,6 +817,7 @@ static void do_relocate_pure_in_owner(thread_gc *tgc, ptr *ppp) {
     if (!FIXMEDIATE(_pp) && (_si = MaybeSegInfo(ptr_get_segment(_pp))) != NULL) { \
       if (!_si->old_space) {                                            \
         _pg = _si->generation;                                          \
+        REMSET_KEPT(_ppp, _si);                                         \
       } else {                                                          \
         if (SEGMENT_IS_LOCAL(_si, _pp)) {                               \
           if (FORWARDEDP(_pp, _si)) {                                   \
@@ -775,6 +836,7 @@ static void do_relocate_pure_in_owner(thread_gc *tgc, ptr *ppp) {
           RECORD_REMOTE(_si);                                           \
           _pg = 0xff;                                                   \
         }                                                               \
+        REMSET_MOVED(_ppp, _pp, _si);                                   \
       }                                                                 \
       if (_pg < YOUNGEST) YOUNGEST = _pg;                               \
     }                                                                   \
@@ -1026,10 +1088,18 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
 
     GET_REAL_TIME(astart);
 
+#ifdef TRACK_SWEEP_REGION
+    tgc->sweep_region = REGION_ROOT;
+    tgc->sweep_object = (ptr)0;
+#endif
+#ifdef ENABLE_REMSETS
+    /* a full collection sweeps everything outside the static generation,
+       whose dirty cards it also sweeps, so it rebuilds the sets */
+    if (MAX_CG == S_G.max_nonstatic_generation) S_remsets_clear();
+#endif
 #ifdef ENABLE_REGION_TRANSFER
     /* transfer only in a major collection (see `REGION_EDGE`) */
     tgc->region_defer = (S_G.region_transfer && (MAX_CG == S_G.max_nonstatic_generation));
-    tgc->sweep_region = REGION_ROOT;
     tgc->copy_region = NO_COPY_REGION;
     tgc->region_round = REGION_ROOT;
     tgc->region_edges_n = 0;
@@ -1501,7 +1571,9 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
                  it refers to is younger than the code itself */
               IBOOL retain = S_G.retain_static_relocation;
               S_G.retain_static_relocation = 1;
+              SET_SWEEP_OBJECT(p);
               sweep_code_object(tgc, p, pg);
+              SET_SWEEP_OBJECT((ptr)0);
               S_G.retain_static_relocation = retain;
               e.youngest = young_ref_code_youngest(p);
               if ((e.youngest >= pg) && (pg == static_generation) && !retain
@@ -1532,8 +1604,8 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
       resolve_region_edges(tgc);
       tgc->region_defer = 0;
     }
-    SET_SWEEP_REGION(REGION_ROOT);
 #endif
+    SET_SWEEP_REGION(REGION_ROOT);
 
     teardown_sweepers();
 
@@ -1872,6 +1944,13 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
     }
 #endif /* WIN32 */
 
+#ifdef ENABLE_REMSETS
+    remsets_after_sweep(tgc);
+    if (MAX_CG == S_G.max_nonstatic_generation) S_G.remsets_valid = 1;
+#elif !defined(NO_REGIONS)
+    S_G.remsets_valid = 0; /* this collector does not keep them */
+#endif
+
     copy_and_clear_list_bits(tgc, oldspacesegments);
 
   /* move copied old space segments to empty space, and promote
@@ -2204,6 +2283,7 @@ static void forward_or_bwp(NO_DIRTY_NEWSPACE_UNUSED thread_gc *tgc, NO_DIRTY_NEW
       __to_g = static_generation;
     }
     if (__to_g < from_g) S_record_new_dirty_card(tgc, pp, __to_g);
+    if (*pp != Sbwp_object) remset_record_slot(tgc, pp);
   }
 #else
   if (!FIXMEDIATE(p) && (si = MaybeSegInfo(ptr_get_segment(p))) != NULL && si->old_space && !new_marked(si, p)) {
@@ -2284,7 +2364,9 @@ static iptr sweep_generation_pass(thread_gc *tgc) {
 
       sweep_space(space_continuation, from_g, {
           p = TYPE(TO_PTR(pp), type_closure);
+          SET_SWEEP_OBJECT(p);
           sweep_continuation(tgc, p, from_g);
+          SET_SWEEP_OBJECT((ptr)0);
           pp += size_continuation / sizeof(ptr);
         });
 
@@ -2295,7 +2377,9 @@ static iptr sweep_generation_pass(thread_gc *tgc) {
 
       sweep_space(space_code, from_g, {
           p = TYPE(TO_PTR(pp), type_typed_object);
+          SET_SWEEP_OBJECT(p);
           sweep_code_object(tgc, p, from_g);
+          SET_SWEEP_OBJECT((ptr)0);
           pp += size_code(CODELEN(p)) / sizeof(ptr);
         });
 
@@ -2378,7 +2462,13 @@ iptr sweep_from_stack(thread_gc *tgc) {
          objects that have impure fields. */
       si = SegInfo(ptr_get_segment(p));
       SET_SWEEP_REGION(si->region);
-      sweep(tgc, p, si->generation);
+      if ((si->space == space_continuation) || (si->space == space_code)) {
+        /* continuations and code are remembered by object */
+        SET_SWEEP_OBJECT(p);
+        sweep(tgc, p, si->generation);
+        SET_SWEEP_OBJECT((ptr)0);
+      } else
+        sweep(tgc, p, si->generation);
       COUNT_SWEPT_BYTES(0, size_object(p));
     }
   }
@@ -3019,6 +3109,7 @@ static void check_ephemeron(thread_gc *tgc, ptr pe) {
         IGEN tg = TARGET_GENERATION(si);
         if (tg < from_g) S_record_new_dirty_card(tgc, &INITCAR(pe), tg);
 #endif
+        remset_record_slot(tgc, &INITCAR(pe));
         relocate_impure(&INITCDR(pe), from_g);
       } else if (FORWARDEDP(p, si)) {
 #ifndef NO_DIRTY_NEWSPACE_POINTERS
@@ -3026,6 +3117,7 @@ static void check_ephemeron(thread_gc *tgc, ptr pe) {
         if (tg < from_g) S_record_new_dirty_card(tgc, &INITCAR(pe), tg);
 #endif
         INITCAR(pe) = GET_FWDADDRESS(p);
+        remset_record_slot(tgc, &INITCAR(pe));
         relocate_impure(&INITCDR(pe), from_g);
       } else {
         /* Not reached, so far; install as trigger */
@@ -3036,6 +3128,7 @@ static void check_ephemeron(thread_gc *tgc, ptr pe) {
       RECORD_REMOTE(si);
     }
   } else {
+    remset_record_slot(tgc, &INITCAR(pe));
     relocate_impure(&INITCDR(pe), from_g);
   }
 
@@ -3912,6 +4005,7 @@ static void defer_region_edge(thread_gc *tgc, ptr *ppp, int impure, IGEN from_g)
 static IGEN copy_into_region(thread_gc *tgc, ptr p, seginfo *si, ptr *dest) {
   IGEN tg;
   tgc->copy_region = tgc->sweep_region;
+  si->xfer_out = 1;
   tg = copy(tgc, p, si, dest);
   tgc->copy_region = NO_COPY_REGION;
   return tg;
@@ -3951,6 +4045,84 @@ static void resolve_region_edges(thread_gc *tgc) {
     free(round);
     sweep_generation(tgc);
     tgc->region_round = REGION_ROOT;
+  }
+}
+
+#endif
+
+#ifdef ENABLE_REMSETS
+
+/* Records that slot `ppp` (or, while sweeping a continuation or code
+   object, that object) refers to region r, which differs from the
+   sweep region */
+static void remset_record(thread_gc *tgc, ptr *ppp, U32 r) {
+  seginfo *ssi;
+  if (r == 0) return;
+  if (tgc->sweep_object != (ptr)0) {
+    if (!tgc->sweep_object_recorded || (tgc->sweep_object_region != r)) {
+      S_remset_add_object(r, tgc->sweep_object);
+      tgc->sweep_object_recorded = 1;
+      tgc->sweep_object_region = r;
+    }
+    return;
+  }
+  ssi = MaybeSegInfo(addr_get_segment(TO_PTR(ppp)));
+  if ((ssi != NULL) && (ssi->generation != 0))
+    S_remset_add_card(r, (uptr)TO_PTR(ppp) >> card_offset_bits);
+}
+
+static void remset_record_moved(thread_gc *tgc, ptr *ppp, ptr pp, seginfo *tsi) {
+  ptr np = *ppp;
+  U32 r = ((np == pp) || !tsi->xfer_out) ? tsi->region : SegInfo(ptr_get_segment(np))->region;
+  if (r != tgc->sweep_region) remset_record(tgc, ppp, r);
+}
+
+/* Like `REMSET_KEPT`, but for a slot that the regular sweeps skip (a
+   weak pair's car, an ephemeron's key), with both regions looked up */
+static void remset_record_slot(thread_gc *tgc, ptr *ppp) {
+  ptr p = *ppp;
+  seginfo *tsi, *ssi;
+  if (FIXMEDIATE(p) || ((tsi = MaybeSegInfo(ptr_get_segment(p))) == NULL) || (tsi->region == 0)) return;
+  ssi = MaybeSegInfo(addr_get_segment(TO_PTR(ppp)));
+  if ((ssi != NULL) && (ssi->generation != 0) && (ssi->region != tsi->region))
+    S_remset_add_card(tsi->region, (uptr)TO_PTR(ppp) >> card_offset_bits);
+}
+
+/* After sweeping, before the old space is freed: an entry whose card or
+   object is in the old space goes away, since a surviving referrer was
+   copied or marked and swept, and recorded again then */
+static void remsets_after_sweep(thread_gc *tgc) {
+  U32 r;
+  for (r = 1; r < S_G.region_next; r++) {
+    region_remset *rs = S_G.regions[r].remset;
+    if (rs != NULL) {
+      uptr i, j;
+      for (i = 0, j = 0; i < rs->objects_n; i++) {
+        ptr p = rs->objects[i];
+        seginfo *si = MaybeSegInfo(ptr_get_segment(p));
+        if ((si != NULL) && !si->old_space)
+          rs->objects[j++] = p;
+      }
+      rs->objects_n = j;
+      if ((MAX_CG >= 1) && (rs->cards_n > 0)) {
+        /* drop cards of collected segments; rehash the rest */
+        uptr cap = rs->cards_cap, *old = rs->cards;
+        uptr *keep = malloc(rs->cards_n * sizeof(uptr)), n = 0;
+        if (keep == NULL) S_error_abort("remsets_after_sweep: out of memory");
+        for (i = 0; i < cap; i++) {
+          uptr card = old[i];
+          if (card != 0) {
+            seginfo *si = MaybeSegInfo(card >> (segment_offset_bits - card_offset_bits));
+            if ((si != NULL) && !si->old_space && (si->space != space_empty))
+              keep[n++] = card;
+          }
+        }
+        memset(old, 0, cap * sizeof(uptr));
+        rs->cards_n = 0;
+        for (i = 0; i < n; i++) S_remset_add_card(r, keep[i]);
+        free(keep);
+      }
+    }
   }
 }
 

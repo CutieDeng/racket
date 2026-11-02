@@ -262,6 +262,7 @@ static void initialize_seginfo(seginfo *si, NO_THREADS_UNUSED thread_gc *creator
   if (si->region != 0) S_region_add_segments(creator, si->region, 1);
   si->sorted = 0;
   si->old_space = 0;
+  si->xfer_out = 0;
   si->use_marks = 0;
   si->must_mark = 0;
 #ifdef PTHREADS

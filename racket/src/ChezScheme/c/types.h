@@ -161,6 +161,7 @@ typedef struct _seginfo {
   unsigned char sorted : 1;                 /* sorted indicator */
   unsigned char has_triggers : 1;           /* set if trigger_ephemerons or trigger_guardians is set */
   unsigned char must_mark : 2;              /* a form of locking, where 3 counts as "infinite" */
+  unsigned char xfer_out : 1;               /* set during GC when an object moved from here to another region */
   octet min_dirty_byte;                     /* dirty byte for full segment, effectively min(dirty_bytes) */
   U32 region;                               /* memory region that owns the segment, 0 for none; fits in padding */
   octet *list_bits;                         /* for `$list-bits-ref` and `$list-bits-set!` */
@@ -495,11 +496,23 @@ typedef struct young_ref_entry {
 /* A memory region (see `S_region_new`). Regions form a tree, and a
    region's count includes its subregions, so that a limit covers a
    subtree. */
+/* A region's remembered set (see "region-gc.design.md", §16.3): cards
+   outside the region, in generation 1 or older, that may hold pointers
+   to the region's objects, and objects whose fields cannot be scanned by
+   card (continuations, code) that may */
+typedef struct region_remset {
+  uptr *cards;           /* open addressing; 0 is empty */
+  uptr cards_cap, cards_n;
+  ptr *objects;          /* updated or dropped by each collection */
+  uptr objects_cap, objects_n;
+} region_remset;
+
 typedef struct region_info {
   uptr segments;        /* segments of the region and its subregions */
   uptr limit_segments;  /* 0 for no limit */
   U32 parent;           /* 0 for none */
   IBOOL over;           /* `segments` exceeded the limit since the limit was set */
+  region_remset *remset; /* NULL until a first entry */
 } region_info;
 
 /* Bump areas set aside while other regions' objects are allocated in
@@ -600,6 +613,12 @@ typedef struct thread_gc {
   parked_area *parked_areas; /* indexed by region, `parked_areas_cap` entries */
   U32 *parked_area_ids;
   U32 parked_areas_cap, parked_areas_n;
+
+  /* remembered sets (see `REMSET_KEPT` in "gc.c"): the object whose
+     fields are swept when they cannot be scanned by card, or 0 */
+  ptr sweep_object;
+  IBOOL sweep_object_recorded; /* `sweep_object` is in the set of `sweep_object_region` */
+  U32 sweep_object_region;
 
   /* region transfer in a major collection (see `REGION_EDGE` in "gc.c") */
   IBOOL region_defer;

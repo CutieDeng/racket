@@ -585,6 +585,93 @@ void S_set_region_limit(U32 r, uptr bytes) {
   S_maybe_fire_collector(THREAD_GC(get_thread_context()));
 }
 
+/* Remembered sets (see "region-gc.design.md", §16.3). Called while
+   collecting, by one thread. */
+
+static region_remset *get_remset(U32 r) {
+  region_info *ri = &S_G.regions[r];
+  if (ri->remset == NULL) {
+    ri->remset = malloc(sizeof(region_remset));
+    if (ri->remset == NULL) S_error_abort("remset: out of memory");
+    memset(ri->remset, 0, sizeof(region_remset));
+  }
+  return ri->remset;
+}
+
+#define REMSET_HASH(card, cap) ((uptr)((card) * (uptr)0x9E3779B97F4A7C15ULL) & ((cap) - 1))
+
+static void remset_insert_card(region_remset *rs, uptr card) {
+  uptr i = REMSET_HASH(card, rs->cards_cap);
+  while (rs->cards[i] != 0) {
+    if (rs->cards[i] == card) return;
+    i = (i + 1) & (rs->cards_cap - 1);
+  }
+  rs->cards[i] = card;
+  rs->cards_n += 1;
+}
+
+void S_remset_add_card(U32 r, uptr card) {
+  region_remset *rs = get_remset(r);
+  if (2 * (rs->cards_n + 1) > rs->cards_cap) {
+    uptr old_cap = rs->cards_cap, i;
+    uptr *old = rs->cards;
+    rs->cards_cap = (old_cap == 0) ? 64 : 2 * old_cap;
+    rs->cards = malloc(rs->cards_cap * sizeof(uptr));
+    if (rs->cards == NULL) S_error_abort("remset: out of memory");
+    memset(rs->cards, 0, rs->cards_cap * sizeof(uptr));
+    rs->cards_n = 0;
+    for (i = 0; i < old_cap; i++)
+      if (old[i] != 0) remset_insert_card(rs, old[i]);
+    if (old != NULL) free(old);
+  }
+  remset_insert_card(rs, card);
+}
+
+void S_remset_add_object(U32 r, ptr p) {
+  region_remset *rs = get_remset(r);
+  if (rs->objects_n == rs->objects_cap) {
+    uptr cap = (rs->objects_cap == 0) ? 16 : 2 * rs->objects_cap;
+    ptr *objects = malloc(cap * sizeof(ptr));
+    if (objects == NULL) S_error_abort("remset: out of memory");
+    if (rs->objects != NULL) {
+      memcpy(objects, rs->objects, rs->objects_n * sizeof(ptr));
+      free(rs->objects);
+    }
+    rs->objects = objects;
+    rs->objects_cap = cap;
+  }
+  rs->objects[rs->objects_n++] = p;
+}
+
+/* Empties every remembered set, as a full collection rebuilds them */
+void S_remsets_clear(void) {
+  U32 r;
+  for (r = 1; r < S_G.region_next; r++) {
+    region_remset *rs = S_G.regions[r].remset;
+    if (rs != NULL) {
+      if (rs->cards != NULL) memset(rs->cards, 0, rs->cards_cap * sizeof(uptr));
+      rs->cards_n = 0;
+      rs->objects_n = 0;
+    }
+  }
+}
+
+/* For tests and measurements: cards and objects in region r's set,
+   and whether the sets are valid */
+uptr S_region_remset_cards(U32 r) {
+  if ((r == 0) || (r >= S_G.region_next) || (S_G.regions[r].remset == NULL)) return 0;
+  return S_G.regions[r].remset->cards_n;
+}
+
+uptr S_region_remset_objects(U32 r) {
+  if ((r == 0) || (r >= S_G.region_next) || (S_G.regions[r].remset == NULL)) return 0;
+  return S_G.regions[r].remset->objects_n;
+}
+
+IBOOL S_remsets_valid(void) {
+  return S_G.remsets_valid;
+}
+
 /* Turns region transfer in major collections on or off (on by default) */
 void S_set_region_transfer(IBOOL on) {
   S_G.region_transfer = on;
