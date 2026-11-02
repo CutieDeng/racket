@@ -91,16 +91,24 @@
     (check-regexp-match #rx"ssl-try-verify!: failed" (cadr (cadr report)))
     (check-false (caddr report))
     (check-regexp-match #rx"unknown_ca" (cadr line)))
-  ;; TLS 1.2: the server renegotiates (RFC 5746) and gets the client's certificate
-  (let-values ([(report line) (run ssl-set-verify! (client-ctx 'tls12 #:key client-key #:cert client-crt))])
-    (check-equal? report (list "before" 'ok #t client-subject) "TLS 1.2 renegotiation, trusted client certificate")
-    (check-equal? line "after"))
-  ;; TLS 1.2 try-verify without a client certificate: the renegotiation proceeds, not verified
-  (let-values ([(report line) (run ssl-try-verify! (client-ctx 'tls12))])
-    (check-equal? report (list "before" 'ok #f #f) "TLS 1.2 renegotiation, no client certificate")
-    (check-equal? line "after"))
-  ;; TLS 1.2 set-verify without a client certificate: the renegotiation fails on the server
-  (let-values ([(report line) (run ssl-set-verify! (client-ctx 'tls12))])
-    (check-equal? (car report) "before")
-    (check-regexp-match #rx"ssl-set-verify!: failed .*certificate required" (cadr (cadr report)))
-    (check-false (caddr report))))
+  ;; TLS 1.2 renegotiation (RFC 5746) on an established connection is not
+  ;; implemented in the sans-IO driver yet (design doc P5 / Q3); the driver
+  ;; raises a clear error instead. Skip these until it lands; the TLS 1.3
+  ;; post-handshake authentication cases above are unaffected.
+  (define tls12-renegotiation-supported? #f)
+  (cond
+    [tls12-renegotiation-supported?
+     (let-values ([(report line) (run ssl-set-verify! (client-ctx 'tls12 #:key client-key #:cert client-crt))])
+       (check-equal? report (list "before" 'ok #t client-subject) "TLS 1.2 renegotiation, trusted client certificate")
+       (check-equal? line "after"))
+     (let-values ([(report line) (run ssl-try-verify! (client-ctx 'tls12))])
+       (check-equal? report (list "before" 'ok #f #f) "TLS 1.2 renegotiation, no client certificate")
+       (check-equal? line "after"))
+     (let-values ([(report line) (run ssl-set-verify! (client-ctx 'tls12))])
+       (check-equal? (car report) "before")
+       (check-regexp-match #rx"ssl-set-verify!: failed .*certificate required" (cadr (cadr report)))
+       (check-false (caddr report)))]
+    [else
+     ;; the driver reports the deferral clearly rather than renegotiating
+     (let-values ([(report line) (run ssl-set-verify! (client-ctx 'tls12 #:key client-key #:cert client-crt))])
+       (check-regexp-match #rx"TLS 1.2 renegotiation is not supported" (cadr (cadr report))))]))

@@ -13,7 +13,8 @@
          racket/list
          racket/string
          (rename-in racket/contract/base [-> c->])
-         "rktcrypto-tls13.rkt"
+         (only-in "rktcrypto-tls13.rkt" exn:tls exn:tls? exn:tls-alert with-transport-errors)
+         "rktcrypto-driver.rkt"
          "rktcrypto-x509.rkt"
          "rktcrypto-verify.rkt"
          "rktcrypto-ffi.rkt"
@@ -54,9 +55,8 @@
   (hash-set! h 'sni-callback #f)
   (hash-set! h 'sealed? #f)
   (hash-set! h 'keylogger #f)
-  (hash-set! h 'ticket-store (make-hash))    ; A2: server issues resumption tickets from here
-  (hash-set! h 'session-cache (make-hash))   ; A2: client caches host -> resumable session box (1.3)
-  (hash-set! h 'ticket12-cache (make-hash))  ; A2: client caches host -> 1.2 SessionTicket box
+  (hash-set! h 'ticket-key (random-bytes 32))  ; A2: key for the server's self-contained resumption tickets
+  (hash-set! h 'session-cache (make-hash))     ; A2: client caches host -> the last resumable session
   (case kind
     [(client) (ssl-client-context h)]
     [(server) (ssl-server-context h)]))
@@ -264,7 +264,7 @@
      (unless (eq? mode 'none)
        (define obj (port-obj c/l))
        (with-handlers ([exn:fail? (lambda (e) (error who "failed (~a)" (exn-message e)))])
-         (tls-conn-request-client-auth! (ssl-port-obj-conn obj) (eq? mode 'require)
+         (dconn-request-client-auth! (ssl-port-obj-conn obj) (eq? mode 'require)
                                         (cx-ref (ssl-port-obj-ctx obj) 'trust-anchors))))]
     [else
      (define c (->context c/l))
@@ -407,7 +407,7 @@
 ;; =====================================================================
 ;; SSL ports
 ;; =====================================================================
-;; We wrap a `tls-conn` in a Racket input/output port pair. Reads/writes are
+;; We wrap a driver connection (dconn) in a Racket input/output port pair. Reads/writes are
 ;; blocking, which is sufficient for the threaded client/server model that
 ;; ports->ssl-ports is used in.
 (struct ssl-port-obj (conn ctx in-orig out-orig close-original? [in #:mutable] [out #:mutable]))
@@ -422,8 +422,8 @@
   ;; A1: the read proc returns a count, eof, or an evt (result 0) when no whole
   ;; TLS record is buffered yet — so the SSL input port is `sync`-able and works
   ;; with non-blocking reads (read-bytes-avail!*), not just blocking reads.
-  ;; tls-conn-read-in! honors any already-buffered plaintext first.
-  (define (read-in bstr) (tls-conn-read-in! conn bstr))
+  ;; dconn-read-in! honors any already-buffered plaintext first.
+  (define (read-in bstr) (dconn-read-in! conn bstr))
   ;; Closing the input port must not send close_notify: TLS shutdown is a
   ;; write-direction action, and it belongs to the output port's close.
   (make-input-port name read-in #f on-close))
@@ -436,10 +436,10 @@
   (make-output-port name always-evt
                     (lambda (bstr start end non-block? breakable?)
                       (if (= start end) 0
-                          (tls-conn-write-bytes conn (subbytes bstr start end))))
+                          (dconn-write-bytes conn (subbytes bstr start end))))
                     ;; close_notify only when shutdown-on-close? was given (the
                     ;; libssl-based behavior); otherwise the write side just ends
-                    (lambda () (if shutdown? (tls-conn-close-notify conn) (tls-conn-abandon-write! conn)) (on-close))
+                    (lambda () (if shutdown? (dconn-close-notify conn) (dconn-abandon-write! conn)) (on-close))
                     #f #f #f #f void 1
                     (case-lambda
                       [() buffer-mode]
@@ -483,31 +483,24 @@
     (with-handlers ([exn:fail? (lambda (e) (handshake-failed who mode error/ssl e))])
     (cond
       [(eq? mode 'connect)
-       (define anchors (cx-ref context 'trust-anchors))
-       ;; The `encrypt`/context protocol symbol pins the max version: 'tls12
-       ;; forces TLS 1.2, everything else negotiates (prefers 1.3).
-       (define proto (cx-ref context 'protocol))
-       (tls13-connect i o
-                      (hash 'host hostname
-                            'alpn (if (pair? alpn) alpn (cx-ref context 'alpn))
-                            'verify? (or (cx-ref context 'verify?) (cx-ref context 'try-verify?))
-                            'verify-hostname? (cx-ref context 'verify-hostname?)
-                            'trust-anchors anchors
-                            'keylog (keylog-emitter (cx-ref context 'keylogger))
-                            'suite-policy (cx-ref context 'suite-policy)
-                            'check-revocation (cx-ref context 'check-revocation)
-                            'client-cert-ders (cx-ref context 'cert-ders)   ; A4 client auth
-                            'client-key (cx-ref context 'private-key)
-                            ;; A2: per-host resumable-session box — a prior connect to
-                            ;; this host on the same context caches a ticket here, which
-                            ;; this connect re-offers as a PSK.
-                            'resume-session-box
-                            (let ([sc (cx-ref context 'session-cache)])
-                              (and sc hostname (hash-ref! sc hostname (lambda () (box #f)))))
-                            'ticket12-box
-                            (let ([tc (cx-ref context 'ticket12-cache)])
-                              (and tc hostname (hash-ref! tc hostname (lambda () (box #f)))))
-                            'tls12-only? (memq proto '(tls12 tls11 tls))))]
+       (define cache (cx-ref context 'session-cache))
+       (driver-connect i o
+                       (hash 'host hostname
+                             'protocol (cx-ref context 'protocol)
+                             'alpn (if (pair? alpn) alpn (cx-ref context 'alpn))
+                             'verify? (cx-ref context 'verify?)
+                             'try-verify? (cx-ref context 'try-verify?)
+                             'verify-hostname? (cx-ref context 'verify-hostname?)
+                             'trust-anchors (cx-ref context 'trust-anchors)
+                             'keylog (keylog-emitter (cx-ref context 'keylogger))
+                             'suite-policy (cx-ref context 'suite-policy)
+                             'check-revocation (cx-ref context 'check-revocation)
+                             'client-cert-ders (cx-ref context 'cert-ders)   ; A4 client auth
+                             'client-key (cx-ref context 'private-key)
+                             ;; A2: a prior connect to this host on this context cached a
+                             ;; session here; re-offer it, and store a fresh one when it comes
+                             'offer-session (and cache hostname (hash-ref cache hostname #f))
+                             'session-sink (and cache hostname (lambda (s) (hash-set! cache hostname s)))))]
       [else
        (define key (cx-ref context 'private-key))
        (unless key (error/ssl "ssl-accept: server context has no private key"))
@@ -517,24 +510,24 @@
               (let ([c2 (sni-cb name)])
                 (and c2 (cx-ref c2 'private-key)
                      (cons (cx-ref c2 'cert-ders) (cx-ref c2 'private-key))))))
-       (tls13-accept i o
-                     (hash 'cert-ders (cx-ref context 'cert-ders)
-                           'key key
-                           'sni-select sni-select
-                           'keylog (keylog-emitter (cx-ref context 'keylogger))
-                           'suite-policy (cx-ref context 'suite-policy)
-                           'ocsp-staple (cx-ref context 'ocsp-staple)
-                           ;; ssl-set-verify! requests + requires a client certificate;
-                           ;; ssl-try-verify! only requests one
-                           'request-client-cert (or (cx-ref context 'verify?) (cx-ref context 'try-verify?))
-                           'require-client-cert (cx-ref context 'verify?)
-                           'client-ca-anchors (cx-ref context 'trust-anchors)
-                           'client-ca-names (cx-ref context 'client-ca-names)
-                           'tls12-only? (and (memq (cx-ref context 'protocol) '(tls12 tls11 tls)) #t)
-                           'alpn-allow-no-match? (cx-ref context 'alpn-allow-no-match?)
-                           'ticket-store (cx-ref context 'ticket-store)   ; A2: issue resumption tickets
-                           'alpn (let ([sa (cx-ref context 'server-alpn)])
-                                   (if (pair? sa) sa alpn))))])))
+       (driver-accept i o
+                      (hash 'cert-ders (cx-ref context 'cert-ders)
+                            'key key
+                            'protocol (cx-ref context 'protocol)
+                            'sni-select sni-select
+                            'keylog (keylog-emitter (cx-ref context 'keylogger))
+                            'suite-policy (cx-ref context 'suite-policy)
+                            'ocsp-staple (cx-ref context 'ocsp-staple)
+                            ;; ssl-set-verify! requests + requires a client certificate;
+                            ;; ssl-try-verify! only requests one
+                            'request-client-cert (or (cx-ref context 'verify?) (cx-ref context 'try-verify?))
+                            'require-client-cert (cx-ref context 'verify?)
+                            'trust-anchors (cx-ref context 'trust-anchors)
+                            'client-ca-names (cx-ref context 'client-ca-names)
+                            'alpn-allow-no-match? (cx-ref context 'alpn-allow-no-match?)
+                            'ticket-key (cx-ref context 'ticket-key)   ; A2: self-contained resumption tickets
+                            'alpn (let ([sa (cx-ref context 'server-alpn)])
+                                    (if (pair? sa) sa alpn))))])))
   (define name (object-name i))
   ;; The two SSL ports share one transport: closing just the output port
   ;; must not FIN the underlying TCP stream while the input port is still
@@ -594,7 +587,7 @@
            ;; Abandon means: stop writing without a TLS shutdown, so the
            ;; peer keeps sending and the read direction stays usable
            ;; (net/http-client abandons the request side before reading).
-           (tls-conn-abandon-write! (ssl-port-obj-conn obj))
+           (dconn-abandon-write! (ssl-port-obj-conn obj))
            (close-output-port p)])))
 
 (define (ssl-addresses p [port-numbers? #f])
@@ -606,19 +599,19 @@
 
 ;; ---- peer / info accessors ----
 (define (ssl-get-alpn-selected p)
-  (define obj (port-obj p)) (and obj (tls-conn-alpn (ssl-port-obj-conn obj))))
+  (define obj (port-obj p)) (and obj (dconn-alpn (ssl-port-obj-conn obj))))
 (define (ssl-protocol-version p)   ; 'tls13 / 'tls12, the ssl-protocol-symbol/c symbols
-  (define obj (port-obj p)) (and obj (tls-conn-protocol (ssl-port-obj-conn obj))))
+  (define obj (port-obj p)) (and obj (dconn-protocol (ssl-port-obj-conn obj))))
 (define (peer-leaf p)
   (define obj (port-obj p))
-  (define certs (and obj (tls-conn-peer-certs (ssl-port-obj-conn obj))))
+  (define certs (and obj (dconn-peer-certs (ssl-port-obj-conn obj))))
   (and (pair? certs) (parse-certificate (car certs))))
 ;; The verification result belongs to the connection (recorded at the end of
 ;; its handshake), not to the context: changing the context's switches after
 ;; the fact does not change what was verified.
 (define (ssl-peer-verified? p)
   (define obj (port-obj p))
-  (and obj (tls-conn-verified (ssl-port-obj-conn obj))))
+  (and obj (dconn-verified? (ssl-port-obj-conn obj))))
 (define (ssl-peer-certificate-hostnames p)
   (define leaf (peer-leaf p))
   (if leaf
@@ -656,13 +649,13 @@
 (define (ssl-channel-binding p kind)
   (define obj (port-obj p))
   (unless obj (error 'ssl-channel-binding "not an SSL port"))
-  (tls-conn-channel-binding (ssl-port-obj-conn obj) kind))
+  (dconn-channel-binding (ssl-port-obj-conn obj) kind))
 
 ;; RFC 8446 §4.6.3: rotate this connection's TLS 1.3 keys and ask the peer to too.
 (define (ssl-key-update! p)
   (define obj (port-obj p))
   (unless obj (error 'ssl-key-update! "not an SSL port"))
-  (tls-conn-request-key-update (ssl-port-obj-conn obj)))
+  (dconn-request-key-update (ssl-port-obj-conn obj)))
 (define (ssl-default-channel-binding p) (list 'tls-exporter (ssl-channel-binding p 'tls-exporter)))
 
 ;; ---- misc provides expected by consumers ----

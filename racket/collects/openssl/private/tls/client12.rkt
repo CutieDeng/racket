@@ -25,7 +25,7 @@
 (struct hs12c (suite client-random server-random ems? etm? alpn resuming?
                peer-ders ske cert-sigalgs                 ; collected during the server flight
                group server-pub kx                        ; from the ServerKeyExchange
-               master keys first-finished)                ; after the client flight
+               master keys first-finished verified?)      ; after the client flight; verified? = the caller's verdict
   #:transparent)
 
 (define (sh-ext-present? sh type) (and (find-ext (server-hello-extensions sh) type) #t))
@@ -51,7 +51,7 @@
   (define m1 (struct-copy machine (add-transcript (struct-copy machine m [version 'tls12] [transcript (transcript-with-alg (machine-transcript m) (suite12-prf suite))]) raw)
                           [reader (reader-with-mode (machine-reader m) 'tls12)]))
   (define server-random (server-hello-random sh))
-  (define hs (hs12c suite client-random server-random ems? etm? alpn resuming? '() #f #f #f #f #f #f #f #f))
+  (define hs (hs12c suite client-random server-random ems? etm? alpn resuming? '() #f #f #f #f #f #f #f #f #f))
   (cond
     [resuming?
      (unless (= (suite12-id suite) (tls-session12-suite offered))
@@ -169,7 +169,8 @@
      (define cfin (verify-data12 prf-alg master 'client (transcript-hash-of m4)))
      (define m5 (send-handshake m4 (encode-finished (finished cfin))))
      ;; the server's second flight is encrypted after its CCS; arm the read cipher
-     (define m6 (arm-read-cipher (struct-copy machine m5 [hs (struct-copy hs12c hs [master master] [keys keys] [first-finished cfin])])
+     (define m6 (arm-read-cipher (struct-copy machine m5 [hs (struct-copy hs12c hs [master master] [keys keys] [first-finished cfin]
+                                                                   [verified? (tls-accept-verified? decision)])])
                                  (make-cipher12 suite keys 'server (hs12c-etm? hs))))
      (transition m6 'wait-server-finished on-server-finished)]))
 
@@ -251,4 +252,4 @@
     (tls-fail ALERT-DECRYPT-ERROR "server Finished mismatch"))
   ;; the client Finished was the first on the wire -> tls-unique (D3: full handshake)
   (conn12-establish (add-transcript m raw) suite master (hs12c-alpn hs) (tls-config-server-name (machine-cfg m))
-                    (hs12c-peer-ders hs) #t (hs12c-first-finished hs)))
+                    (hs12c-peer-ders hs) (hs12c-verified? hs) (hs12c-first-finished hs)))

@@ -104,7 +104,7 @@
    (lambda () (tcp-close l))))
 
 (module+ test
-  (check-exn #rx"unexpected handshake msg"
+  (check-exn #rx"expected CertificateVerify"
              (lambda () (handshake "omit")))
   (check-exn #rx"CertificateVerify signature invalid"
              (lambda () (handshake "bogus"))))
