@@ -2,6 +2,7 @@
 @(require scribble/manual
           racket/list
           (for-label openssl
+                     openssl/tls-machine
                      (except-in racket sha1-bytes)
                      openssl/sha1
                      openssl/md5
@@ -1192,7 +1193,7 @@ chain the caller accepted, or the connection fails, and a server's own
 request for a client certificate on an established connection
 (@racket[ssl-set-verify!] on a port) is verified with the context's
 settings. A caller that wants to decide those as well drives the
-@racketmodname[openssl/tls-machine] directly (a later section).
+@racketmodname[openssl/tls-machine] directly (see @secref["tls-machine"]).
 
 @defproc[(ports->ssl-ports/staged
            [input-port input-port?]
@@ -1348,6 +1349,258 @@ A problem found by a staged query: a symbol naming the check
 @racket['name-constraints], @racket['rejected], @racket['hostname],
 @racket['no-certificate]), the position of the certificate in the path
 (@racket[0] for the leaf), and a message.}
+
+@history[#:added "9.3.15"]
+
+@; ----------------------------------------------------------------------
+
+@section[#:tag "tls-machine"]{The TLS Machine}
+
+@defmodule[openssl/tls-machine]
+
+The @racketmodname[openssl/tls-machine] library is the TLS implementation
+underneath @racketmodname[openssl], without the ports: a @deftech{TLS
+machine} is an immutable value that holds the state of one connection,
+and @racket[tls-step] takes a machine and one input---bytes received from
+the transport, a decision about the peer, application data to send, or a
+control request---and returns the next machine, the bytes to send to the
+transport, and the events that happened. It performs no I/O, creates no
+threads, and makes no trust decision: when the peer's certificate chain
+has arrived and the peer has proven possession of its key, the machine
+reports a @racket[tls-peer-identity] event and waits for the caller's
+@racket[tls-accept] or @racket[tls-reject]. Two machines can be connected
+in memory by handing each one's output to the other.
+
+Protocol failures do not raise exceptions: the machine sends a fatal
+alert, reports a @racket[tls-fatal] event and closes. An exception is
+raised only for an input the machine cannot take in its current phase,
+such as a decision when none is pending.
+
+@defproc[(make-tls-config [#:versions versions (listof (or/c 'tls13 'tls12)) '(tls13 tls12)]
+                          [#:server-name server-name (or/c string? #f) #f]
+                          [#:alpn alpn (listof bytes?) null]
+                          [#:alpn-required? alpn-required? any/c #f]
+                          [#:identity identity (or/c (cons/c (listof bytes?) any/c) #f) #f]
+                          [#:sni-select sni-select (or/c (-> string? (or/c (cons/c (listof bytes?) any/c) #f)) #f) #f]
+                          [#:session session (or/c tls-session13? tls-session12? #f) #f]
+                          [#:ticket-key ticket-key (or/c bytes? #f) #f]
+                          [#:ocsp-request? ocsp-request? any/c #f]
+                          [#:ocsp-staple ocsp-staple (or/c bytes? #f) #f]
+                          [#:client-cert client-cert (or/c #f 'request 'require) #f]
+                          [#:client-ca-names client-ca-names (listof bytes?) null]
+                          [#:keylog? keylog? any/c #f]
+                          [#:random-bytes random-bytes (-> exact-nonnegative-integer? bytes?) @#,elem{the system random source}]
+                          [#:now now (-> real?) current-inexact-milliseconds]
+                          [#:sign sign (-> any/c exact-nonnegative-integer? bytes? bytes?) @#,elem{the built-in signer}]
+                          [#:dh-generate dh-generate (-> any/c (values bytes? bytes?)) @#,elem{the built-in generator}]
+                          [#:suites13 suites13 (listof exact-nonnegative-integer?) @#,elem{all TLS 1.3 suites}]
+                          [#:suites12 suites12 (listof exact-nonnegative-integer?) @#,elem{all TLS 1.2 suites}]
+                          [#:groups groups (listof exact-nonnegative-integer?) @#,elem{X25519, P-256, P-384, P-521}]
+                          [#:sig-schemes sig-schemes (listof exact-nonnegative-integer?) @#,elem{all supported schemes}])
+         tls-config?]{
+
+Creates the configuration of a machine. @racket[versions] are the
+protocol versions to negotiate, in preference order. @racket[server-name]
+is, for a client, the name used for SNI and session lookup.
+@racket[identity] is our certificate chain (DER, leaf first) and private
+key, the latter as @racket[ssl-load-private-key!] parses it; a server
+needs one, or an @racket[sni-select] procedure that maps the name a
+client asks for to an identity. @racket[session] is, for a client, a
+session received in an earlier @racket[tls-session-ticket] event to
+resume; @racket[ticket-key] is, for a server, the 32-byte key under which
+it issues self-contained session tickets, or @racket[#f] to issue none.
+@racket[client-cert] makes a server request or require a client
+certificate, naming the @racket[client-ca-names] (DER names) it accepts.
+Cipher suites, groups and signature schemes are the IANA code points, in
+preference order.
+
+Everything the handshake draws at random comes from
+@racket[random-bytes]; the time from @racket[now]; signatures with our
+private key from @racket[sign], which is given the key, the signature
+scheme and the content; and finite-field Diffie-Hellman key pairs from
+@racket[dh-generate], given the prime. Replacing them makes a handshake
+reproducible (the signature algorithms themselves draw their own
+randomness inside @racket[sign], so a reproducible signer caches by
+content).}
+
+@defproc[(tls-config? [v any/c]) boolean?]{Returns @racket[#t] if @racket[v] is a configuration.}
+
+@deftogether[(
+@defproc[(make-tls-client [config tls-config?]) tls-machine?]
+@defproc[(make-tls-server [config tls-config?]) tls-machine?]
+@defproc[(tls-machine? [v any/c]) boolean?]
+)]{
+
+Creates a client or server machine in its @racket['start] phase. A client
+produces its first flight on its first step (see @racket[tls-start]); a
+server waits for the client's.}
+
+@defproc[(tls-step [machine tls-machine?] [input tls-input?])
+         (values tls-machine? bytes? (listof tls-event?))]{
+
+Applies @racket[input] to @racket[machine] and returns the next machine,
+the bytes to write to the transport (possibly empty), and the events that
+happened, in order. One step processes everything the input allows: a
+whole flight of handshake messages, several records of application data.
+After a @racket[tls-peer-identity] event the machine stops consuming
+input until it receives a @racket[tls-input-decide]. The old machine
+value stays valid.
+
+The inputs are:
+
+@itemlist[
+
+@item{@racket[(tls-input-bytes _bs)]: bytes received from the transport,
+in any amount, including none (which only lets a machine in its
+@racket['start] phase produce its first flight).}
+
+@item{@racket[(tls-input-decide _decision)]: the answer to a pending
+@racket[tls-peer-identity] event, a @racket[tls-accept] or a
+@racket[tls-reject]. Raises @racket[exn:fail:contract] when no decision
+is pending.}
+
+@item{@racket[(tls-input-send _bs)]: application data to send. Before the
+handshake is over it is queued and sent when the connection opens; after
+the write direction is closed, or on a closed connection, it raises
+@racket[exn:fail:contract].}
+
+@item{@racket[(tls-input-close)]: sends @tt{close_notify} and closes the
+write direction.}
+
+@item{@racket[(tls-input-key-update _request-peer?)]: TLS 1.3, on an open
+connection: rotates our keys and, when @racket[_request-peer?] is true,
+asks the peer to rotate too.}
+
+@item{@racket[(tls-input-request-client-auth _require?)]: on an open server
+connection, asks the client for its certificate: by post-handshake
+authentication on TLS 1.3, by renegotiation on TLS 1.2 (RFC 5746). The
+client's answer arrives later as a @racket[tls-peer-identity] event whose
+@racket[when] is @racket['post-handshake] or @racket['renegotiation]; on
+TLS 1.2 the renegotiation runs under the connection's keys, application
+data keeps flowing, and a client that cannot renegotiate is reported with
+a @racket[tls-renegotiation-declined] event.}
+
+]}
+
+@defproc[(tls-start [machine tls-machine?])
+         (values tls-machine? bytes? (listof tls-event?))]{
+
+The same as a step with no bytes: the first flight of a client.}
+
+@deftogether[(
+@defproc[(machine-phase [machine tls-machine?])
+         (or/c 'start 'handshake 'awaiting-decision 'open 'closed)]
+@defproc[(machine-state [machine tls-machine?]) symbol?]
+@defproc[(machine-pending [machine tls-machine?]) (or/c tls-peer-identity? #f)]
+)]{
+
+Where the machine is: its phase; the name of its protocol state, for
+reports and tests; and the identity awaiting a decision, when the phase
+is @racket['awaiting-decision]. A TLS 1.2 renegotiation takes an open
+machine back through @racket['handshake] and @racket['awaiting-decision]
+to @racket['open].}
+
+@deftogether[(
+@defproc[(tls-input? [v any/c]) boolean?]
+@defproc[(tls-input-bytes [bs bytes?]) tls-input?]
+@defproc[(tls-input-decide [decision (or/c tls-accept? tls-reject?)]) tls-input?]
+@defproc[(tls-input-send [bs bytes?]) tls-input?]
+@defproc[(tls-input-close) tls-input?]
+@defproc[(tls-input-key-update [request-peer? any/c]) tls-input?]
+@defproc[(tls-input-request-client-auth [require? any/c]) tls-input?]
+)]{
+
+The inputs of @racket[tls-step]; each has a predicate as well
+(@racket[tls-input-bytes?] and so on).}
+
+@deftogether[(
+@defproc[(tls-accept [verified? any/c]) tls-accept?]
+@defproc[(tls-accept? [v any/c]) boolean?]
+@defproc[(tls-accept-verified? [decision tls-accept?]) any/c]
+@defproc[(tls-reject [alert (integer-in 0 255)] [message string?]) tls-reject?]
+@defproc[(tls-reject? [v any/c]) boolean?]
+@defproc[(tls-reject-alert [decision tls-reject?]) (integer-in 0 255)]
+@defproc[(tls-reject-message [decision tls-reject?]) string?]
+)]{
+
+Decisions about a @racket[tls-peer-identity]: continue, recording
+@racket[verified?] in the @racket[tls-established] event, or send the
+fatal @racket[alert] (a TLS alert description) and close.}
+
+@defproc[(tls-event? [v any/c]) boolean?]{Returns @racket[#t] for every event below.}
+
+@defstruct*[tls-need-input ()]{The machine needs more bytes from the transport to go on.}
+
+@defstruct*[tls-peer-identity ([role (or/c 'client 'server)]
+                               [version (or/c 'tls13 'tls12)]
+                               [peer-certs (listof bytes?)]
+                               [resumed? boolean?]
+                               [server-name (or/c string? #f)]
+                               [ocsp-staple (or/c bytes? #f)]
+                               [when (or/c 'handshake 'post-handshake 'renegotiation)])]{
+
+The peer's chain has arrived (DER, leaf first; on a resumed session the
+chain of the original handshake; @racket[null] when a client sent none)
+and the peer has proven possession of its key. @racket[role] is ours;
+@racket[server-name] is, for a client, the configured host name, and for
+a server the name the client asked for; @racket[ocsp-staple] is the OCSP
+response a server stapled. The machine waits for a
+@racket[tls-input-decide].}
+
+@defstruct*[tls-established ([version (or/c 'tls13 'tls12)]
+                             [suite exact-nonnegative-integer?]
+                             [alpn (or/c bytes? #f)]
+                             [server-name (or/c string? #f)]
+                             [resumed? boolean?]
+                             [verified? any/c]
+                             [peer-certs (listof bytes?)]
+                             [binding tls-binding?])]{
+
+The handshake is over and the connection is open; @racket[verified?] is
+what the decision said. A TLS 1.2 renegotiation produces a new one.}
+
+@defstruct*[tls-binding ([alg any/c] [exporter-master (or/c bytes? #f)]
+                         [server-cert-der (or/c bytes? #f)] [tls-unique (or/c bytes? #f)])]{
+
+Channel-binding material (RFC 5929, RFC 9266): the hash algorithm and
+exporter master secret (TLS 1.3, for @tt{tls-exporter}), the server's
+certificate (for @tt{tls-server-end-point}), and the first
+@tt{Finished} message (TLS 1.2, @tt{tls-unique}).}
+
+@deftogether[(
+@defstruct*[tls-app-data ([bytes bytes?])]
+@defstruct*[tls-session-ticket ([session (or/c tls-session13? tls-session12?)])]
+@defstruct*[tls-key-updated ()]
+@defstruct*[tls-peer-closed ()]
+@defstruct*[tls-fatal ([alert (integer-in 0 255)] [message string?] [sent? boolean?])]
+@defstruct*[tls-keylog ([line string?])]
+@defstruct*[tls-renegotiation-declined ([reason (or/c 'peer-declined 'insecure-peer)])]
+)]{
+
+Application data received; a session a client may give to a later
+configuration as @racket[#:session]; the peer rotated its keys (TLS
+1.3); the peer sent @tt{close_notify}, ending the read direction; the
+connection ended with a fatal alert that we sent (@racket[sent?]) or
+received, and the machine is closed; a line in the NSS key log format
+(when @racket[#:keylog?] is on); and a TLS 1.2 server's
+@racket[tls-input-request-client-auth] could not renegotiate, because the
+client answered with a @tt{no_renegotiation} warning or never negotiated
+RFC 5746 secure renegotiation (the connection stays open).}
+
+@deftogether[(
+@defstruct*[tls-session13 ([suite exact-nonnegative-integer?] [psk bytes?] [ticket bytes?]
+                           [issued-ms real?] [age-add exact-nonnegative-integer?]
+                           [lifetime exact-nonnegative-integer?] [alpn (or/c bytes? #f)]
+                           [server-name (or/c string? #f)] [peer-certs (listof bytes?)])]
+@defstruct*[tls-session12 ([ticket bytes?] [master bytes?] [suite exact-nonnegative-integer?]
+                           [ems? boolean?] [alpn (or/c bytes? #f)] [server-name (or/c string? #f)]
+                           [peer-certs (listof bytes?)])]
+)]{
+
+Resumable sessions, as a @racket[tls-session-ticket] event hands them
+out. They contain the session's secret and the chain that was
+authenticated when it was established; a caller that resumes one decides
+about that chain again at the new handshake's @racket[tls-peer-identity].}
 
 @history[#:added "9.3.15"]
 
