@@ -14,7 +14,8 @@
 ;;   - index-alias-transform.rktd
 
 (require "operand-type.rkt"
-         "class.rkt")
+         "class.rkt"
+         "spec-entry.rkt")
 
 (provide rebuild-all-caches
          load-instruction-spec
@@ -22,8 +23,6 @@
          build-layer1-index
          build-layer2-index
          build-integrated-table
-         load-alias-signatures
-         load-alias-transforms
          merge-alias-layer1
          merge-alias-layer2
          build-alias-transform-index)
@@ -65,22 +64,18 @@
 ;; 构建索引
 ;; ============================================================
 
-;; 按助记符索引: mnemonic -> (listof (encoding-id template constraints operand-fields))
+;; 索引里的编码条目: (encoding-id template constraints operand-fields)
+(define (spec-encoding spec)
+  (list (spec-entry-id spec) (spec-entry-template spec)
+        (spec-entry-constraints spec) (spec-entry-operand-fields spec)))
+
+;; 按助记符索引: mnemonic -> (listof 编码条目)
 (define (build-mnemonic-index specs)
   (define index (make-hash))
-  (for ([spec (in-list specs)])
-    (match spec
-      ;; 新格式 (5 元素)
-      [(list enc-id mnem template constraints operand-fields)
-       (hash-update! index mnem
-                     (λ (lst) (cons (list enc-id template constraints operand-fields) lst))
-                     '())]
-      ;; 旧格式 (4 元素)
-      [(list enc-id mnem template constraints)
-       (hash-update! index mnem
-                     (λ (lst) (cons (list enc-id template constraints '()) lst))
-                     '())]
-      [_ (void)]))
+  (for ([spec (in-list specs)] #:when (spec-entry? spec))
+    (hash-update! index (spec-entry-mnemonic spec)
+                  (λ (lst) (cons (spec-encoding spec) lst))
+                  '()))
   ;; Reverse to preserve order
   (for ([(k v) (in-hash index)])
     (hash-set! index k (reverse v)))
@@ -89,16 +84,9 @@
 ;; Layer1 索引: mnemonic -> (listof layer1-class)
 (define (build-layer1-index specs)
   (define index (make-hash))
-  (for ([spec (in-list specs)])
-    (match spec
-      ;; 支持新旧格式
-      [(list enc-id mnem template constraints _ ...)
-       (define sig (template->layer2 template))
-       (define cls (layer2->layer1 sig))
-       (hash-update! index mnem
-                     (λ (s) (set-add s cls))
-                     (set))]
-      [_ (void)]))
+  (for ([spec (in-list specs)] #:when (spec-entry? spec))
+    (define cls (layer2->layer1 (template->layer2 (spec-entry-template spec))))
+    (hash-update! index (spec-entry-mnemonic spec) (λ (s) (set-add s cls)) (set)))
   ;; Convert sets to sorted lists
   (for/hash ([(k v) (in-hash index)])
     (values k (sort (set->list v) symbol<?))))
@@ -106,95 +94,29 @@
 ;; Layer2 索引: (mnemonic layer1-class) -> (listof layer2-signature)
 (define (build-layer2-index specs)
   (define index (make-hash))
-  (for ([spec (in-list specs)])
-    (match spec
-      ;; 支持新旧格式
-      [(list enc-id mnem template constraints _ ...)
-       (define sig (template->layer2 template))
-       (define cls (layer2->layer1 sig))
-       (define key (list mnem cls))
-       (hash-update! index key
-                     (λ (s) (set-add s sig))
-                     (set))]
-      [_ (void)]))
+  (for ([spec (in-list specs)] #:when (spec-entry? spec))
+    (define sig (template->layer2 (spec-entry-template spec)))
+    (define key (list (spec-entry-mnemonic spec) (layer2->layer1 sig)))
+    (hash-update! index key (λ (s) (set-add s sig)) (set)))
   ;; Convert sets to lists
   (for/hash ([(k v) (in-hash index)])
     (values k (set->list v))))
 
-;; 完整整合表: mnemonic -> layer1 -> layer2 -> (listof encoding-info)
+;; 完整整合表: mnemonic -> layer1 -> layer2 -> (listof 编码条目)
 (define (build-integrated-table specs)
   (define table (make-hash))
-
-  (for ([spec (in-list specs)])
-    (match spec
-      ;; 新格式 (5 元素)
-      [(list enc-id mnem template constraints operand-fields)
-       (define sig (template->layer2 template))
-       (define cls (layer2->layer1 sig))
-
-       ;; 获取或创建 mnemonic 的 layer1 hash
-       (unless (hash-has-key? table mnem)
-         (hash-set! table mnem (make-hash)))
-       (define l1-table (hash-ref table mnem))
-
-       ;; 获取或创建 layer1-class 的 layer2 hash
-       (unless (hash-has-key? l1-table cls)
-         (hash-set! l1-table cls (make-hash)))
-       (define l2-table (hash-ref l1-table cls))
-
-       ;; 获取或创建 layer2-sig 的 encoding list
-       (define sig-key (format "~s" sig))
-       (hash-update! l2-table sig-key
-                     (λ (lst) (cons (list enc-id template constraints operand-fields) lst))
-                     '())]
-      ;; 旧格式 (4 元素)
-      [(list enc-id mnem template constraints)
-       (define sig (template->layer2 template))
-       (define cls (layer2->layer1 sig))
-
-       (unless (hash-has-key? table mnem)
-         (hash-set! table mnem (make-hash)))
-       (define l1-table (hash-ref table mnem))
-
-       (unless (hash-has-key? l1-table cls)
-         (hash-set! l1-table cls (make-hash)))
-       (define l2-table (hash-ref l1-table cls))
-
-       (define sig-key (format "~s" sig))
-       (hash-update! l2-table sig-key
-                     (λ (lst) (cons (list enc-id template constraints '()) lst))
-                     '())]
-      [_ (void)]))
-
+  (for ([spec (in-list specs)] #:when (spec-entry? spec))
+    (define sig (template->layer2 (spec-entry-template spec)))
+    (define l1-table (hash-ref! table (spec-entry-mnemonic spec) make-hash))
+    (define l2-table (hash-ref! l1-table (layer2->layer1 sig) make-hash))
+    (hash-update! l2-table (format "~s" sig)
+                  (λ (lst) (cons (spec-encoding spec) lst))
+                  '()))
   table)
 
 ;; ============================================================
 ;; 别名处理
 ;; ============================================================
-
-;; 加载别名签名规范
-(define (load-alias-signatures path)
-  (if (file-exists? path)
-      (with-input-from-file path
-        (lambda ()
-          (let loop ([aliases '()])
-            (define datum (read))
-            (if (eof-object? datum)
-                (reverse aliases)
-                (loop (cons datum aliases))))))
-      '()))
-
-;; 加载别名转换规则
-(define (load-alias-transforms path)
-  (if (file-exists? path)
-      (with-input-from-file path
-        (lambda ()
-          (let loop ([transforms '()])
-            (define datum (read))
-            (if (eof-object? datum)
-                (reverse transforms)
-                (loop (cons datum transforms))))))
-      '()))
 
 ;; 加载自定义别名
 ;; 格式: (mnemonic (class signature) target-mnemonic transform)
@@ -274,29 +196,12 @@
          (match rule
            [(list (list cls sig) target-mnem transform)
             (define key (list mnem cls sig))
-            (define new-val (cons target-mnem transform))
-            ;; 检查是否已存在更好的转换
-            (define existing (hash-ref index key #f))
-            (cond
-              [(not existing)
-               ;; 没有现有值，直接设置
-               (hash-set! index key new-val)]
-              [(transform-has-shift-keyword? transform)
-               ;; 新转换有 shift 关键字，优先使用
-               (hash-set! index key new-val)]
-              [else
-               ;; 保留现有的（可能有 shift 关键字）
-               (void)])]
+            (when (hash-has-key? index key)
+              (error 'build-alias-transform-index "custom-aliases.rktd 重复的键: ~s" key))
+            (hash-set! index key (cons target-mnem transform))]
            [_ (void)]))]
       [_ (void)]))
   index)
-
-;; 检查转换规则是否包含移位关键字 (const lsl/lsr/asr/ror)
-(define (transform-has-shift-keyword? transform)
-  (for/or ([elem (in-list transform)])
-    (and (pair? elem)
-         (eq? (car elem) 'const)
-         (memq (cadr elem) '(lsl lsr asr ror)))))
 
 ;; 保存别名转换索引
 (define (save-alias-transform-index index output-path)
@@ -370,26 +275,10 @@
 ;; ============================================================
 
 (define (rebuild-all-caches spec-path cache-dir
-                            #:alias-sig-path [alias-sig-path #f]
-                            #:alias-transform-path [alias-transform-path #f]
                             #:custom-alias-path [custom-alias-path #f])
   (printf "加载指令规范: ~a\n" spec-path)
   (define specs (load-instruction-spec spec-path))
   (printf "已加载 ~a 条记录\n\n" (length specs))
-
-  ;; 加载别名规范
-  (define alias-sigs-base
-    (if alias-sig-path
-        (begin
-          (printf "加载别名签名: ~a\n" alias-sig-path)
-          (load-alias-signatures alias-sig-path))
-        '()))
-  (define alias-transforms-base
-    (if alias-transform-path
-        (begin
-          (printf "加载别名转换: ~a\n" alias-transform-path)
-          (load-alias-transforms alias-transform-path))
-        '()))
 
   ;; 加载自定义别名
   (define-values (custom-sigs custom-transforms)
@@ -399,9 +288,11 @@
           (load-custom-aliases custom-alias-path))
         (values '() '())))
 
-  ;; 合并别名 (自定义优先)
-  (define alias-sigs (append custom-sigs alias-sigs-base))
-  (define alias-transforms (append custom-transforms alias-transforms-base))
+  ;; MRS 的别名已作为条目在 instruction-spec.rktd 里 (gen-instruction-spec.rkt);
+  ;; 这里只有取值需要变换的别名 (位域、mov 立即数、按位取反立即数) 与 MRS 之外
+  ;; 的汇编器写法
+  (define alias-sigs custom-sigs)
+  (define alias-transforms custom-transforms)
 
   (when (pair? alias-sigs)
     (printf "已加载 ~a 个别名定义\n\n" (length alias-sigs)))
@@ -442,10 +333,6 @@
     (make-parameter "syntax/data/generated/instruction-spec.rktd"))
   (define cache-dir
     (make-parameter "syntax/data/cached"))
-  (define alias-sig-path
-    (make-parameter "syntax/data/alias-signatures.rktd"))
-  (define alias-transform-path
-    (make-parameter "syntax/data/alias-transforms.rktd"))
   (define custom-alias-path
     (make-parameter "syntax/data/custom-aliases.rktd"))
 
@@ -454,12 +341,8 @@
    #:once-each
    [("-s" "--spec") path "Path to instruction-spec.rktd" (spec-path path)]
    [("-c" "--cache") dir "Cache output directory" (cache-dir dir)]
-   [("--alias-sig") path "Path to alias-signatures.rktd" (alias-sig-path path)]
-   [("--alias-transform") path "Path to alias-transforms.rktd" (alias-transform-path path)]
    [("--custom-alias") path "Path to custom-aliases.rktd" (custom-alias-path path)]
    #:args ()
 
    (rebuild-all-caches (spec-path) (cache-dir)
-                       #:alias-sig-path (alias-sig-path)
-                       #:alias-transform-path (alias-transform-path)
                        #:custom-alias-path (custom-alias-path))))

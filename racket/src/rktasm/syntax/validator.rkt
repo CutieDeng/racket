@@ -14,6 +14,7 @@
          "class.rkt"
          "bitfield-alias.rkt"
          "mov-alias.rkt"
+         "operand-check.rkt"
          racket/runtime-path)
 
 (provide
@@ -235,10 +236,13 @@
        [else
         ;; === 阶段 3: 检查 Layer2 ===
         (define l2-sigs (lookup-layer2-sigs mnem actual-class))
-        (define matching-sig
-          (for/first ([sig (in-list l2-sigs)]
-                      #:when (signature-matches? actual-sig sig))
+        ;; 一个操作数可匹配多种模板类型 (标识符 dsb ish 既匹配屏障选项, 也按
+        ;; 标号匹配立即数): 所有匹配的签名都参与后续阶段
+        (define matching-sigs
+          (for/list ([sig (in-list l2-sigs)]
+                     #:when (signature-matches? actual-sig sig))
             sig))
+        (define matching-sig (and (pair? matching-sigs) (car matching-sigs)))
 
         (cond
           [(not matching-sig)
@@ -252,23 +256,31 @@
            (make-invalid-reg-element-error mnem actual-class actual-sig bad-reg-element)]
 
           [else
-           ;; === 阶段 3.5: 检查谓词限定符 ===
-           (define pred-errors (validate-pred-qualifiers mnem actual-class matching-sig operands))
+           ;; === 阶段 4: 查找编码 (支持别名) ===
+           (define-values (target-mnem transformed-ops candidate-encodings alias-error)
+             (lookup-encodings-with-alias ins mnem actual-class matching-sigs operands))
+
+           ;; === 阶段 4.5: 谓词限定符 (/m /z) 按编码筛选 ===
+           ;; 同一签名下 /m 与 /z 是不同编码 (cpy Zd, Pg/Z|M, #imm), 逐个核对
+           (define pred-checks
+             (for/list ([enc (in-list candidate-encodings)])
+               (cons enc (validate-pred-quals-against-operands
+                          (extract-pred-qualifiers-from-template (cadr enc))
+                          transformed-ops))))
+           (define encodings
+             (for/list ([p (in-list pred-checks)] #:when (null? (cdr p))) (car p)))
+           (define pred-errors
+             (if (and (null? encodings) (pair? pred-checks)) (cdar pred-checks) '()))
+
            (cond
+             [alias-error
+              (make-error 'layer3 mnem actual-class actual-sig alias-error '())]
+
              [(pair? pred-errors)
               (make-error 'layer2 mnem actual-class actual-sig
                           (car pred-errors)  ; 第一个错误消息
                           (map (lambda (e) (hint:pred-qualifier (list-ref e 0) (list-ref e 1) (list-ref e 2)))
                                (cdr pred-errors)))]  ; 其余作为提示
-
-             [else
-              ;; === 阶段 4: 查找编码 (支持别名) ===
-           (define-values (target-mnem transformed-ops encodings alias-error)
-             (lookup-encodings-with-alias ins mnem actual-class matching-sig operands))
-
-           (cond
-             [alias-error
-              (make-error 'layer3 mnem actual-class actual-sig alias-error '())]
 
              [(null? encodings)
               (make-error 'layer3 mnem actual-class actual-sig
@@ -276,39 +288,29 @@
 
              [else
               ;; === 阶段 5: 检查 Layer3 约束 ===
+              ;; === 阶段 5: 检查 Layer3 约束 (字段、操作数位置、操作数间关系) ===
               (define operand-values (extract-immediate-values transformed-ops))
-              (define constraint-db (get-constraint-db))
+              (define violations
+                (for/list ([enc (in-list encodings)])
+                  (cons enc (encoding-violations enc operand-values transformed-ops))))
               (define valid-encodings
-                (parameterize ([current-element-bits (operand-element-bits transformed-ops)]
-                               [current-min-element-bits (operand-min-element-bits transformed-ops)])
-                  (filter-valid-encodings encodings operand-values constraint-db)))
+                (for/list ([v (in-list violations)] #:when (null? (cdr v))) (car v)))
 
               (cond
                 [(null? valid-encodings)
-                 (parameterize ([current-element-bits (operand-element-bits transformed-ops)]
-                                [current-min-element-bits (operand-min-element-bits transformed-ops)])
-                   (make-error 'layer3 mnem actual-class actual-sig
-                               (format-constraint-error encodings operand-values constraint-db)
-                               (constraint-hints encodings operand-values constraint-db)))]
+                 (define first-violations
+                   (for/first ([v (in-list violations)] #:when (pair? (cdr v))) (cdr v)))
+                 (define smart-hint (generate-smart-suggestion mnem operands actual-sig))
+                 (make-error 'layer3 mnem actual-class actual-sig
+                             (if first-violations
+                                 (format-violation (car first-violations))
+                                 "操作数值不满足编码约束")
+                             (append (if smart-hint (list smart-hint) '())
+                                     (violation-hints (append-map cdr violations))))]
 
                 [else
-                 ;; === 阶段 6: 检查绑定操作数 ===
-                 (define first-enc (car valid-encodings))
-                 (define operand-fields
-                   (tied-operand-fields (hash-ref constraint-db (car first-enc) (hash))
-                                        (length transformed-ops)))
-                 (define tied-errors (validate-tied-operands operand-fields transformed-ops))
-
-                 (if (pair? tied-errors)
-                     (make-error 'layer3 mnem actual-class actual-sig
-                                 (car tied-errors)
-                                 (map (lambda (e)
-                                        (hint:tied-operand (list-ref e 0)
-                                                          (list-ref e 1)
-                                                          (list-ref e 2)))
-                                      (cdr tied-errors)))
-                     (validation-result #t #f mnem actual-class actual-sig
-                                       valid-encodings #f '()))])])])])])]
+                 (validation-result #t #f mnem actual-class actual-sig
+                                   valid-encodings #f '())])])])])]
 
     [_ (validation-result #f 'mnemonic #f 'c0 '() '()
                          "无效的指令结构" '())]))
@@ -318,11 +320,13 @@
 ;; ============================================================
 
 ;; 查找编码，支持别名转换
+;; sigs: 与操作数匹配的全部 Layer2 签名
 ;; 返回: (values target-mnem transformed-operands encodings alias-error)
 ;; alias-error: 别名自身操作数非法时的消息 (位域别名的移位量/lsb/width), 否则 #f
-(define (lookup-encodings-with-alias ins mnem class sig operands)
-  ;; 首先检查是否有别名转换
-  (define transform (lookup-alias-transform mnem class sig))
+(define (lookup-encodings-with-alias ins mnem class sigs operands)
+  ;; 首先检查是否有别名转换 (按签名顺序取第一个)
+  (define transform
+    (for/or ([sig (in-list sigs)]) (lookup-alias-transform mnem class sig)))
 
   (cond
     [(and transform (member (cdr transform) '((bitfield) (movimm))))
@@ -347,8 +351,9 @@
              (lookup-transformed-encodings target-mnem transformed-ops) #f)]
 
     [else
-     ;; 不是别名，直接查找
-     (define encodings (lookup-encodings mnem class sig))
+     ;; 不是别名，直接查找: 各匹配签名的编码之并
+     (define encodings
+       (remove-duplicates (append-map (lambda (sig) (lookup-encodings mnem class sig)) sigs)))
      (values mnem operands encodings #f)]))
 
 ;; 按转换后的操作数查找目标指令的编码
@@ -363,8 +368,7 @@
 
 ;; 应用转换规则
 ;; transform-rule: (elem ...)
-;; elem: N (索引) | (zr size) | (const val) | (bitnot N) | (invert-cond N)
-;;       | (xreg N) | (wreg N)
+;; elem: N (索引) | (const 数) | (bitnot N) | (wreg N)
 ;; 整条规则为 (bitfield) / (movimm) 时由 bitfield-alias.rkt / mov-alias.rkt 处理,
 ;; 见 lookup-encodings-with-alias
 (define (apply-transform transform-rule operands ins)
@@ -374,13 +378,6 @@
       ;; 数字索引 - 使用原操作数
       [(? number? idx)
        (list-ref operands idx)]
-      ;; W 寄存器按 X 寄存器使用 - 用于 sxtb/sxth/sxtw Xd, Wn → sbfm Xd, Xn
-      [(list 'xreg idx)
-       (define orig-op (list-ref operands idx))
-       (match orig-op
-         [(ast-reg 'w id group-size index element pred-mode orig-loc)
-          (ast-reg 'x id group-size index element pred-mode orig-loc)]
-         [_ orig-op])]
       ;; X 寄存器按 W 寄存器使用 - 用于 uxtb/uxth Xd, Wn → ubfm Wd, Wn
       [(list 'wreg idx)
        (define orig-op (list-ref operands idx))
@@ -388,10 +385,6 @@
          [(ast-reg 'x id group-size index element pred-mode orig-loc)
           (ast-reg 'w id group-size index element pred-mode orig-loc)]
          [_ orig-op])]
-      ;; 零寄存器
-      [(list 'zr size)
-       (define kind (if (= size 64) 'x 'w))
-       (ast-reg kind 'zr #f #f #f #f loc)]
       ;; 按位取反 - 用于 bic 立即数 → and
       ;; 按 int64 视图取反: #0xfffffffffffffff0 与 #-16 同值; 越界文字原样保留,
       ;; 交给目标编码的约束拒绝
@@ -402,38 +395,10 @@
           (define s (imm->int64 value))
           (if s (ast-imm (bitwise-not s) orig-loc) orig-op)]
          [_ orig-op])]
-      ;; 条件码翻转 - 用于 cset → csinc
-      [(list 'invert-cond idx)
-       (define orig-op (list-ref operands idx))
-       (match orig-op
-         [(ast-cond code orig-loc)
-          (ast-cond (invert-condition code) orig-loc)]
-         [_ orig-op])]
       ;; 常量
-      [(list 'const val)
-       (cond
-         [(memq val '(lsl lsr asr ror))
-          (ast-shift val #f loc)]
-         [(memq val '(uxtb uxth uxtw uxtx sxtb sxth sxtw sxtx))
-          (ast-extend val #f loc)]
-         [(number? val)
-          (ast-imm val loc)]
-         [else
-          (ast-label (symbol->string val) #f loc)])]
-      [_ (ast-imm 0 loc)])))
-
-;; 条件码翻转表
-(define (invert-condition cond)
-  (case cond
-    [(eq) 'ne] [(ne) 'eq]
-    [(cs hs) 'cc] [(cc lo) 'cs]
-    [(mi) 'pl] [(pl) 'mi]
-    [(vs) 'vc] [(vc) 'vs]
-    [(hi) 'ls] [(ls) 'hi]
-    [(ge) 'lt] [(lt) 'ge]
-    [(gt) 'le] [(le) 'gt]
-    [(al) 'nv] [(nv) 'al]
-    [else cond]))
+      [(list 'const (? exact-integer? val))
+       (ast-imm val loc)]
+      [_ (error 'apply-transform "未知转换元素: ~s" elem)])))
 
 ;; ============================================================
 ;; 辅助函数
@@ -492,20 +457,6 @@
       '()
       (map string-trim (regexp-split #rx"," trimmed))))
 
-;; 验证谓词限定符
-;; 返回: '() 如果没有错误
-;;       (list error-msg (list index expected actual) ...) 如果有错误
-(define (validate-pred-qualifiers mnem class sig operands)
-  ;; 查找对应的模板
-  (define encodings (lookup-encodings mnem class sig))
-  (if (null? encodings)
-      '()  ; 没有编码，跳过谓词检查
-      (let* ([first-enc (car encodings)]
-             [enc-id (car first-enc)]
-             [template (cadr first-enc)]
-             [expected-quals (extract-pred-qualifiers-from-template template)])
-        (validate-pred-quals-against-operands expected-quals operands))))
-
 ;; 检查操作数的谓词限定符是否匹配期望
 (define (validate-pred-quals-against-operands expected-quals operands)
   (define errors '())
@@ -550,79 +501,7 @@
 (define (hint:tied-operand indices field-name actual-regs)
   (validation-hint 'tied-operand (list indices field-name actual-regs)))
 
-;; 验证绑定操作数
-;; operand-fields: 操作数字段名列表，如 ("Zdn" "Pg" "Zdn" "Zm")
-;; operands: AST 操作数列表
-;; 返回: '() 如果没有错误
-;;       (list error-msg error-details ...) 如果有错误
-;; 绑定操作数: 生成器从 MRS _meta.encoded_in 推出哪些操作数位置编码在同一个
-;; 寄存器字段 ("=tied")。转成按位置的字段名列表交给 validate-tied-operands,
-;; 不绑定的位置给互不相同的占位名
-(define (tied-operand-fields constraints n)
-  (match (hash-ref constraints "=tied" #f)
-    [(tied-operands groups)
-     (define by-pos
-       (for*/hash ([g (in-list groups)]
-                   [pos (in-list (cdr g))])
-         (values (sub1 pos) (car g))))
-     (for/list ([i (in-range n)])
-       (hash-ref by-pos i (lambda () (format "#~a" i))))]
-    [_ '()]))
-
-(define (validate-tied-operands operand-fields operands)
-  (when (or (not operand-fields) (null? operand-fields))
-    (set! operand-fields '()))
-
-  ;; 找出重复的字段名及其位置
-  (define field-positions (make-hash))  ; field-name -> (listof index)
-  (for ([field (in-list operand-fields)]
-        [i (in-naturals)])
-    (hash-update! field-positions field
-                  (lambda (lst) (cons i lst))
-                  '()))
-
-  ;; 检查每组绑定操作数
-  (define errors '())
-  (for ([(field-name positions) (in-hash field-positions)])
-    (define sorted-positions (sort (reverse positions) <))
-    (when (> (length sorted-positions) 1)
-      ;; 有多个位置使用同一字段 - 检查它们是否是同一寄存器
-      (define regs-at-positions
-        (for/list ([pos (in-list sorted-positions)]
-                   #:when (< pos (length operands)))
-          (define op (list-ref operands pos))
-          (cons pos (extract-reg-identity op))))
-
-      ;; 检查所有寄存器是否相同
-      (define unique-regs
-        (remove-duplicates
-         (filter identity (map cdr regs-at-positions))))
-
-      (when (> (length unique-regs) 1)
-        ;; 不同寄存器 - 错误!
-        (set! errors
-              (cons (list sorted-positions field-name regs-at-positions)
-                    errors)))))
-
-  (if (null? errors)
-      '()
-      (let* ([first-err (car errors)]
-             [positions (list-ref first-err 0)]
-             [field-name (list-ref first-err 1)]
-             [regs-info (list-ref first-err 2)]
-             [msg (format-tied-error positions field-name regs-info)])
-        (cons msg errors))))
-
-;; 提取寄存器标识 (kind + id); 寄存器列表取各寄存器的标识
-(define (extract-reg-identity op)
-  (match op
-    [(ast-reg kind id _ _ _ _ _)
-     (cons kind id)]
-    [(ast-reglist regs _)
-     (map extract-reg-identity regs)]
-    [_ #f]))
-
-;; 格式化绑定操作数错误
+;; 格式化绑定操作数错误 (positions 0 起; regs-info: ((位置 . 寄存器标识) ...))
 (define (format-tied-error positions field-name regs-info)
   (define pos-strs
     (string-join (map (lambda (p) (format "第 ~a 个" (add1 p))) positions) " 和 "))
@@ -672,102 +551,57 @@
     [(p) "Pn"]
     [else "Rn"]))
 
-(define (filter-valid-encodings encodings values constraint-db)
-  (filter
-   (λ (enc)
-     (define enc-id (car enc))
-     (define constraints (hash-ref constraint-db enc-id (hash)))
-     (encoding-satisfies-constraints? constraints values))
-   encodings))
+;; ============================================================
+;; Layer3: 编码约束
+;; ============================================================
+;; 一个编码的约束有三类: 按编码字段 (constraint-db, 寄存器编号等), 按操作数
+;; 位置 (spec 操作数表的 operands, 立即数), 操作数间关系 (操作数表的
+;; relations)。依赖元素大小的约束由操作数列表代入 (operand-check.rkt)。
 
-(define (encoding-satisfies-constraints? constraints values)
-  (for/and ([pair (in-list values)])
-    (define field-name (car pair))
-    (define value (cdr pair))
-    (define constraint (find-matching-constraint constraints field-name))
-    (or (not constraint)
-        (validate-constraint constraint value))))
+;; 编码的全部违规, 按出现顺序:
+;;   (list 'value 名称 值 约束)               字段或位置约束 (约束已代入)
+;;   (list 'tied 位置0起 字段名 regs-info)    绑定操作数
+;;   (list 'message 文本)                      其他关系
+(define (encoding-violations enc field-values operands)
+  (define enc-id (car enc))
+  (define constraints (hash-ref (get-constraint-db) enc-id (hash)))
+  (define table (hash-ref (get-operand-table-db) enc-id #f))
+  (define positional (if table (car table) (hash)))
+  (define relations (if table (cdr table) '()))
+  (append
+   (for*/list ([pair (in-list field-values)]
+               [c (in-value (value-constraint constraints positional (car pair) operands))]
+               #:when (and c (not (validate-constraint c (cdr pair)))))
+     (list 'value (car pair) (cdr pair) c))
+   (filter identity
+           (for/list ([r (in-list relations)]) (relation-violation r operands)))))
 
-(define (find-matching-constraint constraints field-name)
-  (resolve-element-width
-   (cond
-     ;; 生成器给出按操作数位置的约束 ("@N") 时只用它: 第 N 个操作数的立即数
-     [(and (regexp-match? #rx"^imm[0-9]+$" field-name)
-           (for/or ([key (in-hash-keys constraints)]) (string-prefix? key "@")))
-      (hash-ref constraints (string-append "@" (substring field-name 3)) #f)]
-     [else
-      (or (hash-ref constraints field-name #f)
-          (and (string-prefix? field-name "imm")
-               (for/first ([key (in-hash-keys constraints)]
-                           #:when (string-prefix? key "imm"))
-                 (hash-ref constraints key))))])))
+;; 立即数 ("immN", 第 N 个操作数) 只按位置取约束; 其余 (寄存器编号) 按字段名
+(define (value-constraint constraints positional field-name operands)
+  (define c
+    (match (regexp-match #rx"^imm([0-9]+)$" field-name)
+      [(list _ n) (hash-ref positional (string->number n) #f)]
+      [_ (hash-ref constraints field-name #f)]))
+  (and c (resolve-operand-constraint c operands)))
 
-;; SVE 逻辑立即数 (bitmask-imm elem) 的位宽: 阶段 5 按操作数中 Z 寄存器的元素设置
-(define current-element-bits (make-parameter #f))
+(define (format-violation v)
+  (match v
+    [(list 'value _ value constraint) (format-single-violation (list #f value constraint))]
+    [(list 'tied positions field regs) (format-tied-error positions field regs)]
+    [(list 'message text) text]))
 
-(define (resolve-element-width constraint)
-  (match constraint
-    [(bitmask-imm 'elem) (bitmask-imm (current-element-bits))]
-    [(shift-imm dir)
-     (define e (current-min-element-bits))
-     (cond
-       [(not e) constraint]
-       [(eq? dir 'left) (imm-range 0 (sub1 e) 1)]
-       [else (imm-range 1 e 1)])]
-    [_ constraint]))
-
-;; 立即数移位的元素大小: 各寄存器操作数中最小的元素位宽 (窄化右移取目标,
-;; 加宽左移取源); 阶段 5 设置
-(define current-min-element-bits (make-parameter #f))
-
-(define (operand-min-element-bits operands)
-  (define sizes
-    (for/list ([op (in-list operands)]
-               #:when (ast-reg? op))
-      (define kind (ast-reg-kind op))
-      (define element (ast-reg-element op))
-      (cond
-        [(memq kind '(v z)) (element-bits element)]
-        [(memq kind '(b h s d q)) (element-bits kind)]
-        [else #f])))
-  (define known (filter values sizes))
-  (and (pair? known) (apply min known)))
-
-(define (element-bits e)
-  (case e
-    [(b 8b 16b) 8]
-    [(h 4h 8h) 16]
-    [(s 2s 4s) 32]
-    [(d 1d 2d) 64]
-    [(q 1q) 128]
-    [else #f]))
-
-;; 第一个带 b/h/s/d 元素后缀的 Z 寄存器的元素位宽
-(define (operand-element-bits operands)
-  (for/or ([op (in-list operands)])
-    (match op
-      [(ast-reg 'z _ _ _ element _ _)
-       (case element [(b) 8] [(h) 16] [(s) 32] [(d) 64] [else #f])]
-      [_ #f])))
-
-(define (format-constraint-error encodings values constraint-db)
-  (define violations
-    (for/list ([enc (in-list encodings)])
-      (define enc-id (car enc))
-      (define constraints (hash-ref constraint-db enc-id (hash)))
-      (find-violations constraints values)))
-
-  (define first-violation
-    (for/first ([vs (in-list violations)]
-                #:when (pair? vs))
-      vs))
-
-  (if first-violation
-      (format-single-violation (car first-violation))
-      "操作数值不满足编码约束"))
+(define (violation-hints violations)
+  (remove-duplicates
+   (for*/list ([v (in-list violations)]
+               [h (in-value (match v
+                              [(list 'value name value constraint) (hint:constraint name value constraint)]
+                              [(list 'tied positions field regs) (hint:tied-operand positions field regs)]
+                              [(list 'message _) #f]))]
+               #:when h)
+     h)))
 
 (define (format-single-violation v)
-  (match-define (list field-name value constraint) v)
+  (match-define (list _field-name value constraint) v)
   (match constraint
     [(imm-range min max step)
      (cond
@@ -785,6 +619,8 @@
             (format "立即数 ~a 太大，最大值为 ~a" value max))]
        [else
         (format "立即数 ~a 不在允许范围 [~a, ~a] 内" value min max)])]
+    [(imm-values vals)
+     (format "立即数 ~a 只能是 ~a 之一" value vals)]
     [(reg-range min max)
      (format "寄存器编号 ~a 超出范围 [~a, ~a]" value min max)]
     [(bitmask-imm #f)
@@ -792,6 +628,10 @@
              (format-imm-hex value))]
     [(bitmask-imm width)
      (format "立即数 ~a 不能编码为 ~a 位逻辑立即数" (format-imm-hex value) width)]
+    [(byte-mask-imm)
+     (format "立即数 ~a 的每个字节须为 0x00 或 0xff" (format-imm-hex value))]
+    [(shift-imm _)
+     (format "移位量 ~a: 无法从操作数确定元素大小" value)]
     [_ (format "值 ~a 不满足约束" value)]))
 
 ;; 立即数的十六进制显示 (负数保留符号)
@@ -800,35 +640,9 @@
       (format "-0x~x" (- value))
       (format "0x~x" value)))
 
-(define (find-violations constraints values)
-  (for/list ([pair (in-list values)]
-             #:when (let* ([field-name (car pair)]
-                          [value (cdr pair)]
-                          [constraint (find-matching-constraint constraints field-name)])
-                      (and constraint
-                           (not (validate-constraint constraint value)))))
-    (define field-name (car pair))
-    (define value (cdr pair))
-    (define constraint (find-matching-constraint constraints field-name))
-    (list field-name value constraint)))
-
 ;; ============================================================
 ;; 结构化提示生成
 ;; ============================================================
-
-;; 生成约束违规提示
-(define (constraint-hints encodings values constraint-db)
-  (define hints '())
-  (for ([enc (in-list encodings)])
-    (define enc-id (car enc))
-    (define constraints (hash-ref constraint-db enc-id (hash)))
-    (for ([pair (in-list values)])
-      (define field-name (car pair))
-      (define value (cdr pair))
-      (define constraint (find-matching-constraint constraints field-name))
-      (when (and constraint (not (validate-constraint constraint value)))
-        (set! hints (cons (hint:constraint field-name value constraint) hints)))))
-  (remove-duplicates (reverse hints)))
 
 ;; ARM 模板 → DSL 示例字符串
 ;; "WZR, [SP]" → "(ldapurb w0 [sp])"
@@ -1019,12 +833,12 @@
    (list 'mov
          '((gpr-64 gpr-32) (simd-vector simd-v))
          (lambda (_fmt-op _operands _actual-sig)
-           "从向量提取到 GPR 请用 umov，并显式指定 lane (如 umov w0 v1.s@0)"))
+           "从向量取元素到 GPR 须带下标, 且 w 对应 s、x 对应 d (如 mov w0, v1.s@1, 即 umov); b/h 元素用 umov/smov"))
 
    (list 'mov
          '((simd-vector simd-v) (gpr-64 gpr-32))
          (lambda (_fmt-op _operands _actual-sig)
-           "将 GPR 写入向量请用 ins 指定 lane (如 ins v0.s@0, w1)；若需要广播请用 dup"))
+           "写入向量元素须带下标 (如 mov v0.s@1, w1, 即 ins); 广播到整个向量请用 dup (如 dup v0.4s, w1)"))
 
    ;; orn/eon/bics 立即数: clang 接受, GNU as 拒绝; rktasm 产物要过两者
    (logical-not-imm-rule 'orn 'orr)
@@ -1064,12 +878,7 @@
          (lambda (_fmt-op _operands _actual-sig)
            "UMOV 目标必须是 GPR (w/x)，不是 SIMD 标量"))
 
-   ;; ins 家族
-   (list 'ins
-         '((simd-vector simd-v) gpr-64)
-         (lambda (_fmt-op _operands _actual-sig)
-           "INS 的 GPR 源操作数应为 w 寄存器；请改用 wN 并指定目标 lane (如 ins v0.s@0, w1)"))
-
+   ;; ins 家族 (GPR 源宽度由操作数关系检查: b/h/s 用 w, d 用 x)
    (list 'ins
          '((gpr-64 gpr-32) (simd-vector simd-v))
          (lambda (_fmt-op _operands _actual-sig)

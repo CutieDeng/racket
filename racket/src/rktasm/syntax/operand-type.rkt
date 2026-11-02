@@ -244,8 +244,8 @@
     ;; System registers: ACTLR_ELx, CPACR_ELx, etc.
     [(regexp-match? #rx"^(ACTLR|CPACR|SPSR|ELR|TPIDR|SCTLR|MAIR|TCR|TTBR|FAR|ESR|VBAR|CurrentEL)_?EL[0-3]?" trimmed)
      'system-reg]
-    ;; System register by number: CUInteger
-    [(regexp-match? #rx"^CUInteger" trimmed) 'system-reg]
+    ;; SYS/SYSL/SYSP 的 Cn/Cm: CUInteger
+    [(regexp-match? #rx"^CUInteger" trimmed) 'sys-creg]
 
     ;; 元素排列标记 (通常作为寄存器后缀，但单独出现时)
     [(regexp-match? #rx"^\\.[BHSDQ0-9]+$" trimmed) 'unknown]
@@ -313,9 +313,10 @@
 
     ;; 标签（用于 mrs/msr 等场景时，具名系统寄存器也走 ast-label）
     [(ast-label name reloc _)
-     (if (and (not reloc) (label-looks-like-system-reg? name))
-         'system-reg
-         'label)]
+     (cond
+       [(and (not reloc) (regexp-match? #rx"^[cC]([0-9]|1[0-5])$" (format "~a" name))) 'sys-creg]
+       [(and (not reloc) (label-looks-like-system-reg? name)) 'system-reg]
+       [else 'label])]
 
     ;; 移位
     [(ast-shift _ _ _) 'keyword]
@@ -394,8 +395,8 @@
     ;; (逻辑立即数 #-16、mov → movn 等)
     [(and (eq? ast-type 'negimm) (eq? template-type 'immediate)) #t]
 
-    ;; label 可以匹配 immediate (PC-relative)
-    [(and (eq? ast-type 'label) (eq? template-type 'immediate)) #t]
+    ;; label 可以匹配 immediate (PC-relative); 名为 c0-c15 的标号同样
+    [(and (memq ast-type '(label sys-creg)) (eq? template-type 'immediate)) #t]
 
     ;; cond-code 可以匹配 keyword (条件码作为关键字)
     [(and (eq? ast-type 'cond-code) (eq? template-type 'keyword)) #t]
@@ -416,6 +417,10 @@
     ;; prefetch-op 可以匹配 keyword
     [(and (eq? ast-type 'keyword) (eq? template-type 'prefetch-op)) #t]
     [(and (eq? ast-type 'prefetch-op) (eq? template-type 'keyword)) #t]
+
+    ;; 屏障选项/预取操作写作标识符 (dsb ish, prfm pldl1keep): 具体名字由
+    ;; Layer3 的选项检查核对
+    [(and (eq? ast-type 'label) (memq template-type '(barrier-option prefetch-op))) #t]
 
     ;; barrier-option 可以匹配 keyword
     [(and (eq? ast-type 'keyword) (eq? template-type 'barrier-option)) #t]

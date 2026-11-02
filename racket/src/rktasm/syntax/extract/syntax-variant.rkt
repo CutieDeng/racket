@@ -12,6 +12,7 @@
 
          build-syntax-variant-db
          build-syntax-variant-db-from-json
+         analyze-assembly/marks
          save-syntax-variant-db
 
          ;; 按大类聚合
@@ -89,7 +90,7 @@
   (define symbols (get-symbol-list assembly))
 
   ;; Parse symbols to extract operands
-  (define-values (operand-names pre-count post-count has-brace-memory? has-real-memory? template-parts)
+  (define-values (operand-names pre-count post-count has-brace-memory? has-real-memory? template-parts _marks)
     (parse-assembly-symbols rules symbols))
 
   ;; 分类逻辑：
@@ -122,8 +123,18 @@
 
   (values operand-names syntax-class template))
 
+;; 模板、模板各部分与标记位置: (values template parts marks)
+;; marks: ((kind value 位置) ...) 按出现顺序, kind 为 'display (规则的 display,
+;; 如 "<amount>") 或 'choice (选项规则名); 位置是该符号落入的模板部分 (1 起),
+;; 与 AST 操作数一一对应 (移位/扩展关键字单独成一部分)。助记符阶段的标记不计
+(define (analyze-assembly/marks rules assembly)
+  (define-values (_names _pre _post _brace? _mem? template-parts marks)
+    (parse-assembly-symbols rules (get-symbol-list assembly)))
+  (define parts (filter string? template-parts))
+  (values (string-join parts ", ") parts marks))
+
 ;; Parse assembly symbols
-;; Returns: (values operand-names pre-count post-count brace-memory? real-memory? template-parts)
+;; Returns: (values operand-names pre-count post-count brace-memory? real-memory? template-parts marks)
 (define (parse-assembly-symbols rules symbols)
   ;; 首先展开所有符号（递归展开 RuleReference）
   (define flat-symbols (flatten-symbols rules symbols))
@@ -149,12 +160,34 @@
 
   (define prev-was-comma? #f)  ; Track if previous token was COMMA
 
+  ;; 标记: 已定位的 (kind value 位置), 与等下一个模板部分的
+  (define marks '())
+  (define pending-marks '())
+
+  ;; 追加一个模板部分; 等待中的标记落在这一部分
+  (define (append-part! str)
+    (define pos (add1 (length template-parts)))
+    (set! marks (append (for/list ([m (in-list (reverse pending-marks))])
+                          (list (first m) (second m) pos))
+                        marks))
+    (set! pending-marks '())
+    (set! template-parts (append template-parts (list str))))
+
+  ;; 标记落点: 当前操作数 (或括号组) 已开始则属于它, 否则属于下一部分
+  (define (add-mark! kind value)
+    (cond
+      [(eq? state 'mnemonic) (void)]
+      [(and (memq state '(before after)) (null? current-operand-parts))
+       (set! pending-marks (cons (list kind value) pending-marks))]
+      [else
+       (set! marks (cons (list kind value (add1 (length template-parts))) marks))]))
+
   ;; 辅助函数：结束当前操作数，合并到 template
   (define (finish-current-operand)
     (when (pair? current-operand-parts)
       (define merged (string-join (reverse current-operand-parts) ""))
-      (set! template-parts (append template-parts (list merged)))
-      (set! current-operand-parts '())))
+      (set! current-operand-parts '())
+      (append-part! merged)))
 
   (for ([sym (in-list flat-symbols)])
     (match sym
@@ -185,7 +218,7 @@
             [(eq? state 'in-bracket)
              ;; Memory operand
              (define mem-str (string-join (filter identity (reverse current-group-parts)) " "))
-             (set! template-parts (append template-parts (list (format "[~a]" mem-str))))
+             (append-part! (format "[~a]" mem-str))
              (set! state 'after)]
             [(eq? state 'in-index)
              ;; Element index - append to current operand parts
@@ -204,7 +237,7 @@
           (set! current-group-parts '())]
          [(string=? val "}")
           (define grp-str (string-join (filter identity (reverse current-group-parts)) " "))
-          (set! template-parts (append template-parts (list (format "{~a}" grp-str))))
+          (append-part! (format "{~a}" grp-str))
           (set! state 'before)]
          ;; Other literals
          [(eq? state 'in-brace-index)
@@ -221,7 +254,7 @@
           ;; 先结束当前操作数（如果有的话）
           (finish-current-operand)
           ;; 把 shift/extend 作为独立操作数
-          (set! template-parts (append template-parts (list val)))
+          (append-part! val)
           ;; 增加一次计数，为后面的 amount 准备（作为隐式分隔）
           (when (eq? state 'before)
             (set! comma-before (add1 comma-before)))
@@ -268,6 +301,7 @@
                (set! current-group-parts (cons name current-group-parts))]
               [(in-brace-index)
                (set! brace-index-parts (cons name brace-index-parts))]))])]
+      [(list 'mark kind value) (add-mark! kind value)]
       [_ (void)]))
 
   ;; 结束最后一个操作数
@@ -287,14 +321,16 @@
           comma-after
           has-brace-memory?
           has-memory?
-          template-parts))
+          template-parts
+          (reverse marks)))
 
 ;; ============================================================
 ;; Symbol Flattening - 递归展开规则引用
 ;; ============================================================
 
 ;; 将符号列表展开为扁平的 (type value) 列表
-;; 返回: (listof (list 'literal string) | (list 'rule string))
+;; 返回: (listof (list 'literal string) | (list 'rule string) | (list 'mark kind value))
+;; 标记在被展开的规则之前: 带 display 的规则 ('display), 选项规则 ('choice)
 (define (flatten-symbols rules symbols)
   (append-map (lambda (sym) (flatten-symbol rules sym '())) symbols))
 
@@ -316,7 +352,13 @@
         (list (list 'rule rule-id))]
        ;; 需要展开的规则
        [rule-id
-        (expand-rule rules rule-id (cons rule-id visited))]
+        (define rule (hash-ref rules (string->symbol rule-id) #f))
+        (define display (and (hash? rule) (hash-ref rule 'display #f)))
+        (define choice? (and (hash? rule)
+                             (equal? (hash-ref rule '_type #f) "Instruction.Rules.Choice")))
+        (append (if (string? display) (list (list 'mark 'display display)) '())
+                (if choice? (list (list 'mark 'choice rule-id)) '())
+                (expand-rule rules rule-id (cons rule-id visited)))]
        [else '()])]
 
     ["Instruction.Symbols.Optional"

@@ -13,6 +13,7 @@
 (require "operand-type.rkt"
          "class.rkt"
          "constraint.rkt"
+         "spec-entry.rkt"
          racket/runtime-path)
 
 (provide
@@ -23,6 +24,7 @@
   get-layer2-index      ; 获取 Layer2 索引
   get-integrated-table  ; 获取整合表
   get-constraint-db     ; 获取约束数据库
+  get-operand-table-db  ; 获取操作数表数据库 (按位置的约束与关系)
 
   ;; 查询接口
   lookup-by-mnemonic    ; 按助记符查找
@@ -143,31 +145,39 @@
 ;; 从 instruction-spec.rktd 构建约束数据库
 (define (build-constraint-db-from-spec)
   (define h (make-hash))
-  (for ([spec (get-spec-db)])
-    (match spec
-      ;; 新格式 (5 元素): enc-id mnem template constraints operand-fields
-      [(list enc-id mnem template constraints operand-fields)
-       (define field-hash (make-hash))
-       (for ([c (in-list constraints)])
-         (match c
-           [(list field-name constraint-sexp)
-            (define constraint (sexp->constraint constraint-sexp))
-            (when constraint
-              (hash-set! field-hash field-name constraint))]
-           [_ (void)]))
-       (hash-set! h enc-id field-hash)]
-      ;; 旧格式 (4 元素): enc-id mnem template constraints
-      [(list enc-id mnem template constraints)
-       (define field-hash (make-hash))
-       (for ([c (in-list constraints)])
-         (match c
-           [(list field-name constraint-sexp)
-            (define constraint (sexp->constraint constraint-sexp))
-            (when constraint
-              (hash-set! field-hash field-name constraint))]
-           [_ (void)]))
-       (hash-set! h enc-id field-hash)]
-      [_ (void)]))
+  (for ([spec (get-spec-db)] #:when (spec-entry? spec))
+    (define field-hash (make-hash))
+    (for ([c (in-list (spec-entry-constraints spec))])
+      (match c
+        [(list field-name constraint-sexp)
+         (define constraint (sexp->constraint constraint-sexp))
+         (when constraint
+           (hash-set! field-hash field-name constraint))]
+        [_ (void)]))
+    (hash-set! h (spec-entry-id spec) field-hash))
+  h)
+
+;; 获取操作数表数据库: enc-id -> (cons hash[位置 -> 约束] (listof 关系))
+(define *operand-table-db* (box #f))
+
+(define (get-operand-table-db)
+  (unless (unbox *operand-table-db*)
+    (set-box! *operand-table-db* (build-operand-table-db-from-spec)))
+  (unbox *operand-table-db*))
+
+(define (build-operand-table-db-from-spec)
+  (define h (make-hash))
+  (for ([spec (get-spec-db)] #:when (spec-entry? spec))
+    (define table (spec-entry-operand-table spec))
+    (define operands
+      (for*/hash ([o (in-list (operand-table-operands table))]
+                  [c (in-value (sexp->constraint (second o)))]
+                  #:when c)
+        (values (first o) c)))
+    (define relations
+      (filter values (map sexp->relation (operand-table-relations table))))
+    (unless (and (hash-empty? operands) (null? relations))
+      (hash-set! h (spec-entry-id spec) (cons operands relations))))
   h)
 
 ;; 将 S-表达式转换为约束结构
@@ -183,10 +193,23 @@
      (bitmask-imm width)]
     [(list 'shift-imm dir)
      (shift-imm dir)]
-    [(list 'tied groups ...)
-     (tied-operands groups)]
+    [(list 'byte-mask-imm)
+     (byte-mask-imm)]
+    [(list 'addsub-imm shifted?)
+     (addsub-imm shifted?)]
     [(list 'element-size sizes ...)
      (element-size sizes)]
+    [_ #f]))
+
+;; 操作数间关系 (spec 条目操作数表的 relations)
+(define (sexp->relation sexp)
+  (match sexp
+    [(list 'tied groups ...) (tied-operands groups)]
+    [(list 'gpr-width kind r-pos other-pos) (gpr-width-relation kind r-pos other-pos)]
+    [(list 'vector-index imm-pos vec-pos) (vector-index-relation imm-pos vec-pos)]
+    [(list 'choices entries ...) (choice-relation entries)]
+    [(list 'implied-extend sps r-pos) (implied-extend-relation sps r-pos)]
+    [(list 'operand-forms entries ...) (operand-forms-relation entries)]
     [_ #f]))
 
 ;; ============================================================
@@ -217,83 +240,47 @@
 
 (define (build-mnemonic-index-from-spec)
   (define h (make-hash))
-  (for ([spec (get-spec-db)])
-    (match spec
-      ;; 新格式 (5 元素)
-      [(list enc-id mnem template constraints operand-fields)
-       (hash-update! h mnem
-                     (λ (lst) (cons (list enc-id template constraints operand-fields) lst))
-                     '())]
-      ;; 旧格式 (4 元素)
-      [(list enc-id mnem template constraints)
-       (hash-update! h mnem
-                     (λ (lst) (cons (list enc-id template constraints '()) lst))
-                     '())]
-      [_ (void)]))
+  (for ([spec (get-spec-db)] #:when (spec-entry? spec))
+    (hash-update! h (spec-entry-mnemonic spec)
+                  (λ (lst) (cons (spec-entry->encoding spec) lst))
+                  '()))
   (for ([(k v) (in-hash h)])
     (hash-set! h k (reverse v)))
   h)
 
+;; 索引里的编码条目: (enc-id template constraints operand-fields)
+(define (spec-entry->encoding spec)
+  (list (spec-entry-id spec) (spec-entry-template spec)
+        (spec-entry-constraints spec) (spec-entry-operand-fields spec)))
+
 (define (build-layer1-index-from-spec)
   (define h (make-hash))
-  (for ([spec (get-spec-db)])
-    (match spec
-      ;; 新格式或旧格式都能匹配
-      [(list enc-id mnem template constraints _ ...)
-       (define l2 (template->layer2/cached template))
-       (define l1 (layer2->layer1/cached l2))
-       (hash-update! h mnem (λ (s) (set-add s l1)) (set))]
-      [_ (void)]))
+  (for ([spec (get-spec-db)] #:when (spec-entry? spec))
+    (define l2 (template->layer2/cached (spec-entry-template spec)))
+    (define l1 (layer2->layer1/cached l2))
+    (hash-update! h (spec-entry-mnemonic spec) (λ (s) (set-add s l1)) (set)))
   (for/hash ([(k v) (in-hash h)])
     (values k (sort (set->list v) symbol<?))))
 
 (define (build-layer2-index-from-spec)
   (define h (make-hash))
-  (for ([spec (get-spec-db)])
-    (match spec
-      ;; 新格式或旧格式都能匹配
-      [(list enc-id mnem template constraints _ ...)
-       (define l2 (template->layer2/cached template))
-       (define l1 (layer2->layer1/cached l2))
-       (hash-update! h (cons mnem l1) (λ (s) (set-add s l2)) (set))]
-      [_ (void)]))
+  (for ([spec (get-spec-db)] #:when (spec-entry? spec))
+    (define l2 (template->layer2/cached (spec-entry-template spec)))
+    (define l1 (layer2->layer1/cached l2))
+    (hash-update! h (cons (spec-entry-mnemonic spec) l1) (λ (s) (set-add s l2)) (set)))
   (for/hash ([(k v) (in-hash h)])
     (values k (set->list v))))
 
 (define (build-integrated-from-spec)
   (define h (make-hash))
-  (for ([spec (get-spec-db)])
-    (match spec
-      ;; 新格式 (5 元素)
-      [(list enc-id mnem template constraints operand-fields)
-       (define l2 (template->layer2/cached template))
-       (define l1 (layer2->layer1/cached l2))
-       ;; 创建层级结构
-       (unless (hash-has-key? h mnem)
-         (hash-set! h mnem (make-hash)))
-       (define l1-h (hash-ref h mnem))
-       (unless (hash-has-key? l1-h l1)
-         (hash-set! l1-h l1 (make-hash)))
-       (define l2-h (hash-ref l1-h l1))
-       (define l2-key (format "~s" l2))
-       (hash-update! l2-h l2-key
-                     (λ (lst) (cons (list enc-id template constraints operand-fields) lst))
-                     '())]
-      ;; 旧格式 (4 元素)
-      [(list enc-id mnem template constraints)
-       (define l2 (template->layer2/cached template))
-       (define l1 (layer2->layer1/cached l2))
-       (unless (hash-has-key? h mnem)
-         (hash-set! h mnem (make-hash)))
-       (define l1-h (hash-ref h mnem))
-       (unless (hash-has-key? l1-h l1)
-         (hash-set! l1-h l1 (make-hash)))
-       (define l2-h (hash-ref l1-h l1))
-       (define l2-key (format "~s" l2))
-       (hash-update! l2-h l2-key
-                     (λ (lst) (cons (list enc-id template constraints '()) lst))
-                     '())]
-      [_ (void)]))
+  (for ([spec (get-spec-db)] #:when (spec-entry? spec))
+    (define l2 (template->layer2/cached (spec-entry-template spec)))
+    (define l1 (layer2->layer1/cached l2))
+    (define l1-h (hash-ref! h (spec-entry-mnemonic spec) make-hash))
+    (define l2-h (hash-ref! l1-h l1 make-hash))
+    (hash-update! l2-h (format "~s" l2)
+                  (λ (lst) (cons (spec-entry->encoding spec) lst))
+                  '()))
   h)
 
 ;; ============================================================
@@ -394,6 +381,7 @@
   (set-box! *layer2-index* #f)
   (set-box! *integrated-table* #f)
   (set-box! *constraint-db* #f)
+  (set-box! *operand-table-db* #f)
   (hash-clear! *template->layer2-cache*)
   (hash-clear! *layer2->layer1-cache*))
 

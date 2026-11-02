@@ -506,7 +506,7 @@
         (filter (lambda (h) (eq? (validation-hint-kind h) 'type-mismatch)) hints))
       (check-equal? (length mismatch-hints) 1)
       (check-equal? (validation-hint-data (car mismatch-hints))
-                    '(2 simd-v simd-scalar)))
+                    '(2 simd-vector simd-scalar)))
 
     (test-case "mov v0.4s, w1 建议使用 ins/dup"
       (define ins (make-ins 'mov (vreg 0 '4s) (wreg 1)))
@@ -534,13 +534,20 @@
       (check-true (or (string-contains? msg "lane")
                       (string-contains? msg "fmov"))))
 
-    (test-case "ins v0.4s, x1 提示 GPR 源应为 w 寄存器"
-      (define ins (make-ins 'ins (vreg 0 '4s) (xreg 1)))
-      (define result (validate-instruction ins))
-      (check-true (validation-error? result))
-      (define msg (first-smart-suggestion result))
-      (check-not-false msg)
-      (check-true (string-contains? msg "w 寄存器")))
+    (test-case "ins: GPR 源宽度随元素 (s 用 w, d 用 x), 目标须带下标"
+      (define (lane id elem idx) (ast-reg 'v id #f idx elem #f no-srcloc))
+      (define (msg-of r) (validation-result-error-message r))
+      (define r1 (validate-instruction (make-ins 'ins (lane 0 's 1) (xreg 1))))
+      (check-true (validation-error? r1))
+      (check-true (string-contains? (msg-of r1) "W 寄存器"))
+      (define r2 (validate-instruction (make-ins 'ins (lane 0 'd 1) (wreg 1))))
+      (check-true (validation-error? r2))
+      (check-true (string-contains? (msg-of r2) "X 寄存器"))
+      (check-true (validation-ok? (validate-instruction (make-ins 'ins (lane 0 'd 1) (xreg 1)))))
+      (check-true (validation-ok? (validate-instruction (make-ins 'ins (lane 0 's 1) (wreg 1)))))
+      (define r3 (validate-instruction (make-ins 'ins (vreg 0 '4s) (wreg 1))))
+      (check-true (validation-error? r3))
+      (check-true (string-contains? (msg-of r3) "第 1 个操作数")))
 
     (test-case "sha1h s0, w1 提示先 fmov 到 s"
       (define ins (make-ins 'sha1h (sreg 0) (wreg 1)))
