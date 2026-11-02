@@ -80,6 +80,11 @@
 ;; and given back in a configuration
 (struct tls-session13 (suite psk ticket issued-ms age-add lifetime alpn server-name peer-certs)
   #:transparent)
+;; a resumable TLS 1.2 session (RFC 5077): the opaque ticket plus what both
+;; sides need to resume -- the master secret, the suite and the extended-
+;; master-secret flag -- and the originally authenticated chain. The server's
+;; ticket is self-contained (ticket.rkt), so it recovers the same values.
+(struct tls-session12 (ticket master suite ems? alpn server-name peer-certs) #:transparent)
 
 (struct tls-input-bytes (bytes) #:transparent)
 (struct tls-input-decide (decision) #:transparent)
@@ -126,7 +131,7 @@
    reader writer hs-buf transcript
    hs conn pending
    on-message on-decision on-start
-   app-queue read-closed? write-closed?
+   app-queue read-closed? write-closed? ccs-read-cipher
    outbox events)
   #:transparent)
 
@@ -135,7 +140,7 @@
            reader plaintext-writer #"" (make-transcript)
            #f #f #f
            #f #f on-start
-           '() #f #f
+           '() #f #f #f
            '() '()))
 
 ;; ---- configuration shortcuts ----
@@ -170,6 +175,9 @@
 ;; ---- keys ----
 (define (set-write-cipher m cipher)
   (struct-copy machine m [writer (writer-with-cipher (machine-writer m) cipher)]))
+;; TLS 1.2: install this read cipher when the peer's ChangeCipherSpec arrives
+(define (arm-read-cipher m cipher)
+  (struct-copy machine m [ccs-read-cipher cipher]))
 ;; RFC 8446 §5.1: handshake messages must not span a key change
 (define (set-read-cipher m cipher)
   (unless (zero? (bytes-length (machine-hs-buf m)))

@@ -60,3 +60,47 @@
   (and (> (bytes-length bs) (+ TICKET-NONCE-LENGTH (rktcrypto_aead_tag_size TICKET-AEAD)))
        (let ([pt (aead-open TICKET-AEAD key (subbytes bs 0 TICKET-NONCE-LENGTH) #"" (subbytes bs TICKET-NONCE-LENGTH))])
          (and pt (bytes->ticket13 pt)))))
+
+;; =====================================================================
+;; Self-contained TLS 1.2 session tickets (RFC 5077), the same scheme as
+;; the 1.3 ticket: the server recovers master/suite/ems?/etm?/chain from
+;; the encrypted ticket, so no server-side table is needed.
+;; payload = suite(2) ems?(1) etm?(1) issued-ms(8) master<1> alpn<1>
+;;           server-name<2> peer-certs<3 of <3>>
+;; =====================================================================
+(provide (struct-out ticket12) seal-ticket12 open-ticket12)
+
+(struct ticket12 (suite ems? etm? issued-ms master alpn server-name peer-certs) #:transparent)
+
+(define (ticket12->bytes t)
+  (bytes-append (u16 (ticket12-suite t))
+                (u8 (if (ticket12-ems? t) 1 0))
+                (u8 (if (ticket12-etm? t) 1 0))
+                (u64 (ticket12-issued-ms t))
+                (vec 1 (ticket12-master t))
+                (vec 1 (or (ticket12-alpn t) #""))
+                (vec 2 (let ([n (ticket12-server-name t)]) (if n (string->bytes/utf-8 n) #"")))
+                (vec 3 (bytes-join (for/list ([d (in-list (ticket12-peer-certs t))]) (vec 3 d))))))
+(define (bytes->ticket12 bs)
+  (with-handlers ([tls-failure? (lambda (e) #f)])
+    (define c (open-cursor bs "ticket12"))
+    (define suite (read-u16 c))
+    (define ems? (= 1 (read-u8 c)))
+    (define etm? (= 1 (read-u8 c)))
+    (define issued (read-uint c 8))
+    (define master (read-vec c 1))
+    (define alpn (read-vec c 1))
+    (define name (read-vec c 2))
+    (define certs (read-vec-list (read-sub c 3 "ticket12 peer certificates") 3))
+    (expect-end c)
+    (ticket12 suite ems? etm? issued master
+              (if (zero? (bytes-length alpn)) #f alpn)
+              (if (zero? (bytes-length name)) #f (bytes->string/utf-8 name #\?))
+              certs)))
+(define (seal-ticket12 key nonce t)
+  (bytes-append nonce (or (aead-seal TICKET-AEAD key nonce #"" (ticket12->bytes t))
+                          (error 'seal-ticket12 "AEAD seal failed"))))
+(define (open-ticket12 key bs)
+  (and (> (bytes-length bs) (+ TICKET-NONCE-LENGTH (rktcrypto_aead_tag_size TICKET-AEAD)))
+       (let ([pt (aead-open TICKET-AEAD key (subbytes bs 0 TICKET-NONCE-LENGTH) #"" (subbytes bs TICKET-NONCE-LENGTH))])
+         (and pt (bytes->ticket12 pt)))))

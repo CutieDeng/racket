@@ -1,0 +1,254 @@
+#lang racket/base
+
+;; The TLS 1.2 client continuation (RFC 5246 + RFC 5288 GCM + RFC 7905
+;; ChaCha20 + RFC 7627 extended master secret + RFC 7366 encrypt-then-MAC +
+;; RFC 5077 tickets), reached from client13.rkt when the ServerHello
+;; negotiates TLS 1.2. One handler per protocol state over the machine value.
+;;
+;; The decision point (RFC-wise, the server has proved possession of its key
+;; through the ServerKeyExchange signature) is ServerHelloDone for a full
+;; handshake and the server Finished for a resumption: the chain is handed out
+;; as a peer-identity event, and the caller's accept sends the client's flight.
+
+(require "codec.rkt"
+         "record.rkt"
+         "keysched.rkt"
+         "crypto.rkt"
+         "core.rkt"
+         "conn12.rkt"
+         "../rktcrypto-x509.rkt"
+         "../rktcrypto-ffi.rkt")
+
+(provide client12-begin)
+
+;; what the ServerHello settled, carried through the 1.2 states
+(struct hs12c (suite client-random server-random ems? etm? alpn resuming?
+               peer-ders ske cert-sigalgs                 ; collected during the server flight
+               group server-pub kx                        ; from the ServerKeyExchange
+               master keys first-finished)                ; after the client flight
+  #:transparent)
+
+(define (sh-ext-present? sh type) (and (find-ext (server-hello-extensions sh) type) #t))
+
+;; reached from client13 with the machine's transcript already holding the
+;; ClientHello; `raw` is the ServerHello and `sh` its decoded form
+(define (client12-begin m raw sh client-random session-id)
+  (define cfg (machine-cfg m))
+  (define suite (let ([s (suite12-ref (server-hello-cipher-suite sh))])
+                  (unless (and s (memv (suite12-id s) (tls-config-suites12 cfg)))
+                    (tls-fail ALERT-ILLEGAL-PARAMETER "server selected a TLS 1.2 suite we did not offer"))
+                  (unless (suite12-servable? s (if (tls-config-identity cfg) 'rsa 'rsa)) (void))
+                  s))
+  (define ems? (sh-ext-present? sh EXT-EXTENDED-MASTER-SECRET))
+  (define etm? (and (suite12-cbc? suite) (sh-ext-present? sh EXT-ENCRYPT-THEN-MAC)))
+  (define alpn (let ([b (find-ext (server-hello-extensions sh) EXT-ALPN)]) (and b (parse-alpn-selected b))))
+  (define offered (tls-config-session cfg))
+  (define resuming?
+    (and (tls-session12? offered)
+         (positive? (bytes-length session-id))
+         (equal? (server-hello-session-id sh) session-id)))
+  ;; the transcript continues in raw bytes, hashed under the suite's PRF digest
+  (define m1 (struct-copy machine (add-transcript (struct-copy machine m [version 'tls12] [transcript (transcript-with-alg (machine-transcript m) (suite12-prf suite))]) raw)
+                          [reader (reader-with-mode (machine-reader m) 'tls12)]))
+  (define server-random (server-hello-random sh))
+  (define hs (hs12c suite client-random server-random ems? etm? alpn resuming? '() #f #f #f #f #f #f #f #f))
+  (cond
+    [resuming?
+     (unless (= (suite12-id suite) (tls-session12-suite offered))
+       (tls-fail ALERT-ILLEGAL-PARAMETER "resumed session with a different cipher suite"))
+     (unless (eq? ems? (tls-session12-ems? offered))
+       (tls-fail ALERT-HANDSHAKE-FAILURE "extended_master_secret mismatch on resumption"))
+     ;; the server sends [NewSessionTicket] CCS Finished first; read them, then
+     ;; the caller decides, then we answer with our CCS + Finished
+     (define keys (key-block12 suite (tls-session12-master offered) client-random server-random))
+     (define m2 (arm-read-cipher (struct-copy machine m1 [hs (struct-copy hs12c hs [master (tls-session12-master offered)] [keys keys])])
+                                 (make-cipher12 suite keys 'server etm?)))
+     (transition m2 'wait-server-finished-resume on-server-finished-resume)]
+    [else (transition (struct-copy machine m1 [hs hs]) 'wait-server-flight on-server-flight)]))
+
+;; =====================================================================
+;; full handshake: the server flight
+;; =====================================================================
+(define (on-server-flight m raw)
+  (define type (handshake-type raw))
+  (define hs (machine-hs m))
+  (define m1 (add-transcript m raw))
+  (cond
+    [(= type HS-CERTIFICATE)
+     (define certs (certificate12-ders (decode-certificate12 (handshake-body raw))))
+     (transition (struct-copy machine m1 [hs (struct-copy hs12c hs [peer-ders certs])]) 'wait-server-flight on-server-flight)]
+    [(= type HS-SERVER-KEY-EXCHANGE)
+     (transition (struct-copy machine m1 [hs (struct-copy hs12c hs [ske raw])]) 'wait-server-flight on-server-flight)]
+    [(= type HS-CERTIFICATE-REQUEST)
+     (define cr (decode-certificate-request12 (handshake-body raw)))
+     (transition (struct-copy machine m1 [hs (struct-copy hs12c hs [cert-sigalgs (certificate-request12-sigalgs cr)])]) 'wait-server-flight on-server-flight)]
+    [(= type HS-SERVER-HELLO-DONE)
+     (check-empty-body (handshake-body raw) "ServerHelloDone")
+     (server-hello-done m1)]
+    [(= type HS-HELLO-REQUEST) (transition m1 'wait-server-flight on-server-flight)]
+    [else (tls-fail ALERT-UNEXPECTED-MESSAGE (format "unexpected 1.2 handshake message ~a" type))]))
+
+(define (server-hello-done m)
+  (define hs (machine-hs m))
+  (define cfg (machine-cfg m))
+  (define suite (hs12c-suite hs))
+  (when (null? (hs12c-peer-ders hs)) (tls-fail ALERT-HANDSHAKE-FAILURE "server sent no certificate"))
+  (unless (hs12c-ske hs) (tls-fail ALERT-UNEXPECTED-MESSAGE "missing ServerKeyExchange"))
+  (define kx (suite12-kx suite))
+  (define ske (decode-server-key-exchange (handshake-body (hs12c-ske hs)) kx))
+  (define params (server-key-exchange-params ske))
+  ;; the group, and the server's public value
+  (define-values (group server-pub)
+    (cond
+      [(ecdhe-params? params)
+       (unless (ecdhe-group? (ecdhe-params-group params)) (tls-fail ALERT-ILLEGAL-PARAMETER "ServerKeyExchange: unsupported curve"))
+       (values (ecdhe-params-group params) (ecdhe-params-public params))]
+      [else
+       (define p (dh-group-of (dhe-params-p params) (dhe-params-g params)))
+       (unless p (tls-fail ALERT-INSUFFICIENT-SECURITY "server DH parameters are not an RFC 7919 group"))
+       (values p (dhe-params-public params))]))
+  ;; verify the signature over client_random || server_random || params
+  (define leaf-pub
+    (with-handlers ([exn:fail? (lambda (e) (tls-fail ALERT-BAD-CERTIFICATE "server certificate does not parse"))])
+      (certificate-public-key (car (hs12c-peer-ders hs)))))
+  (define signed (server-key-exchange-signed-content (hs12c-client-random hs) (hs12c-server-random hs)
+                                                     (server-key-exchange-params-raw ske)))
+  (unless (signature-valid? (server-key-exchange-scheme ske) leaf-pub signed (server-key-exchange-signature ske))
+    (tls-fail ALERT-DECRYPT-ERROR "ServerKeyExchange signature invalid"))
+  (define m1 (struct-copy machine m [hs (struct-copy hs12c hs [group group] [server-pub server-pub] [kx kx])]))
+  (await-decision m1
+                  (tls-peer-identity 'client 'tls12 (hs12c-peer-ders hs) #f (tls-config-server-name cfg) #f 'handshake)
+                  on-decision-full))
+
+;; =====================================================================
+;; full handshake: the caller's decision -> the client flight
+;; =====================================================================
+(define (on-decision-full m decision)
+  (cond
+    [(tls-reject? decision) (fail-with m (tls-reject-alert decision) (tls-reject-message decision))]
+    [else
+     (define hs (machine-hs m))
+     (define cfg (machine-cfg m))
+     (define suite (hs12c-suite hs))
+     (define prf-alg (suite12-prf suite))
+     (define group (hs12c-group hs))
+     (define identity (tls-config-identity cfg))
+     ;; our ephemeral key and the premaster secret
+     (define-values (priv pub)
+       (if (ecdhe-group? group) (ecdhe-generate group (lambda (n) (machine-random m n)))
+           ((tls-config-dh-generate cfg) group)))
+     (define pms (if (ecdhe-group? group) (ecdhe-shared group priv (hs12c-server-pub hs))
+                     (dh-shared group priv (hs12c-server-pub hs))))
+     ;; client Certificate (empty list when we have none) only if asked
+     (define send-cert? (and (hs12c-cert-sigalgs hs) #t))
+     (define have-cert? (and send-cert? identity (pair? (car identity))))
+     (define m1
+       (if send-cert?
+           (send-handshake m (encode-certificate12 (certificate12 (if identity (car identity) '()))))
+           m))
+     ;; ClientKeyExchange
+     (define m2 (send-handshake m1 (encode-client-key-exchange (client-key-exchange pub) (hs12c-kx hs))))
+     ;; master secret: EMS session hash covers the transcript through CKE
+     (define master
+       (if (hs12c-ems? hs)
+           (extended-master-secret12 prf-alg pms (transcript-hash-of m2))
+           (master-secret12 prf-alg pms (hs12c-client-random hs) (hs12c-server-random hs))))
+     (define m2k (emit-keylog m2 (list (keylog-line12 (hs12c-client-random hs) master))))
+     ;; CertificateVerify over the transcript through CKE
+     (define m3
+       (cond
+         [have-cert?
+          (define key (cdr identity))
+          (define scheme (choose-sig-scheme key 'tls12 (hs12c-cert-sigalgs hs)))
+          (define sig ((tls-config-sign cfg) key scheme (transcript-data (machine-transcript m2k))))
+          (send-handshake m2k (encode-certificate-verify (certificate-verify scheme sig)))]
+         [else m2k]))
+     ;; ChangeCipherSpec, then the encrypted Finished
+     (define keys (key-block12 suite master (hs12c-client-random hs) (hs12c-server-random hs)))
+     (define m4 (set-write-cipher (send-record m3 CT-CHANGE-CIPHER-SPEC CCS-BODY) (make-cipher12 suite keys 'client (hs12c-etm? hs))))
+     (define cfin (verify-data12 prf-alg master 'client (transcript-hash-of m4)))
+     (define m5 (send-handshake m4 (encode-finished (finished cfin))))
+     ;; the server's second flight is encrypted after its CCS; arm the read cipher
+     (define m6 (arm-read-cipher (struct-copy machine m5 [hs (struct-copy hs12c hs [master master] [keys keys] [first-finished cfin])])
+                                 (make-cipher12 suite keys 'server (hs12c-etm? hs))))
+     (transition m6 'wait-server-finished on-server-finished)]))
+
+;; =====================================================================
+;; full handshake: the server's [NewSessionTicket] + Finished
+;; =====================================================================
+(define (emit-ticket12 m nst-raw)
+  (define hs (machine-hs m))
+  (define nst (decode-new-session-ticket12 (handshake-body nst-raw)))
+  (cond
+    [(zero? (bytes-length (new-session-ticket12-ticket nst))) m]
+    [else
+     (emit m (tls-session-ticket
+              (tls-session12 (new-session-ticket12-ticket nst) (hs12c-master hs) (suite12-id (hs12c-suite hs))
+                             (hs12c-ems? hs) (hs12c-alpn hs) (tls-config-server-name (machine-cfg m)) (hs12c-peer-ders hs))))]))
+
+(define (on-server-finished m raw)
+  (define type (handshake-type raw))
+  (cond
+    [(= type HS-NEW-SESSION-TICKET)
+     (transition (emit-ticket12 (add-transcript m raw) raw) 'wait-server-finished on-server-finished)]
+    [(= type HS-FINISHED)
+     (finish-client m raw #f)]
+    [else (tls-fail ALERT-UNEXPECTED-MESSAGE (format "expected server Finished, got ~a" type))]))
+
+;; =====================================================================
+;; resumption: the server flight first
+;; =====================================================================
+(define (on-server-finished-resume m raw)
+  (define type (handshake-type raw))
+  (cond
+    [(= type HS-NEW-SESSION-TICKET)
+     ;; a server that resumes normally does not renew the ticket, but tolerate it
+     (transition (emit-ticket12 (add-transcript m raw) raw) 'wait-server-finished-resume on-server-finished-resume)]
+    [(= type HS-FINISHED)
+     (define hs (machine-hs m))
+     (define suite (hs12c-suite hs))
+     (define prf-alg (suite12-prf suite))
+     (define master (hs12c-master hs))
+     (define expected (verify-data12 prf-alg master 'server (transcript-hash-of m)))
+     (unless (ct-equal? expected (finished-data (decode-finished (handshake-body raw))))
+       (tls-fail ALERT-DECRYPT-ERROR "server Finished mismatch (resume)"))
+     ;; the server Finished is the first on the wire -> tls-unique (D3); record it
+     ;; before it enters the transcript
+     (define m1 (add-transcript (struct-copy machine m [hs (struct-copy hs12c hs [first-finished expected])]) raw))
+     (define offered (tls-config-session (machine-cfg m)))
+     (await-decision m1
+                     (tls-peer-identity 'client 'tls12 (tls-session12-peer-certs offered) #t (tls-config-server-name (machine-cfg m)) #f 'handshake)
+                     on-decision-resume)]
+    [else (tls-fail ALERT-UNEXPECTED-MESSAGE (format "expected server Finished (resume), got ~a" type))]))
+
+(define (on-decision-resume m decision)
+  (cond
+    [(tls-reject? decision) (fail-with m (tls-reject-alert decision) (tls-reject-message decision))]
+    [else
+     (define hs (machine-hs m))
+     (define suite (hs12c-suite hs))
+     (define prf-alg (suite12-prf suite))
+     (define master (hs12c-master hs))
+     ;; our CCS + Finished; the server Finished was first on the wire -> tls-unique
+     (define m1 (set-write-cipher (send-record m CT-CHANGE-CIPHER-SPEC CCS-BODY) (make-cipher12 suite (hs12c-keys hs) 'client (hs12c-etm? hs))))
+     (define cfin (verify-data12 prf-alg master 'client (transcript-hash-of m1)))
+     (define m2 (send-handshake m1 (encode-finished (finished cfin))))
+     (define offered (tls-config-session (machine-cfg m)))
+     (conn12-establish m2 suite master (hs12c-alpn hs) (tls-config-server-name (machine-cfg m))
+                       (tls-session12-peer-certs offered) (tls-accept-verified? decision)
+                       (hs12c-first-finished hs) #:resumed? #t)]))
+
+;; =====================================================================
+;; finishing a full handshake (server Finished verified)
+;; =====================================================================
+(define (finish-client m raw resume?)
+  (define hs (machine-hs m))
+  (define suite (hs12c-suite hs))
+  (define prf-alg (suite12-prf suite))
+  (define master (hs12c-master hs))
+  (define expected (verify-data12 prf-alg master 'server (transcript-hash-of m)))
+  (unless (ct-equal? expected (finished-data (decode-finished (handshake-body raw))))
+    (tls-fail ALERT-DECRYPT-ERROR "server Finished mismatch"))
+  ;; the client Finished was the first on the wire -> tls-unique (D3: full handshake)
+  (conn12-establish (add-transcript m raw) suite master (hs12c-alpn hs) (tls-config-server-name (machine-cfg m))
+                    (hs12c-peer-ders hs) #t (hs12c-first-finished hs)))

@@ -20,6 +20,7 @@
          "crypto.rkt"
          "core.rkt"
          "conn13.rkt"
+         "client12.rkt"
          "../rktcrypto-ffi.rkt")
 
 (provide client13-start)
@@ -70,7 +71,9 @@
      (if (tls-config-server-name cfg) (list (make-ext-server-name (tls-config-server-name cfg))) '())
      (if (pair? (tls-config-alpn cfg)) (list (make-ext-alpn (tls-config-alpn cfg))) '())
      ;; a TLS 1.2 ticket, or an empty extension to signal support (RFC 5077)
-     (if (and offer-12? (tls-config-ticket12 cfg) (not cookie)) (list (make-ext-session-ticket (tls-config-ticket12 cfg))) '())
+     (if (and offer-12? (not cookie))
+         (list (make-ext-session-ticket (let ([os (tls-config-session cfg)]) (if (tls-session12? os) (tls-session12-ticket os) #""))))
+         '())
      ;; psk_key_exchange_modes must precede pre_shared_key
      (if session (list (make-ext-psk-key-exchange-modes (list PSK-DHE-KE))) '())))
   (define ch (client-hello VERSION-TLS12 (hs13c-client-random hs) (hs13c-session-id hs)
@@ -149,7 +152,7 @@
          (tls-fail ALERT-ILLEGAL-PARAMETER "TLS downgrade detected (RFC 8446 §4.1.3 sentinel)")))
      (unless (offers? (machine-cfg m) 'tls12)
        (tls-fail ALERT-PROTOCOL-VERSION "server selected TLS 1.2, which was not offered"))
-     (tls-fail ALERT-PROTOCOL-VERSION "TLS 1.2 is not implemented in this machine yet")]))
+     (client12-begin m raw sh (hs13c-client-random hs) (hs13c-session-id hs))]))
 
 (define (check-session-id-echo hs sh)
   (unless (equal? (server-hello-session-id sh) (hs13c-session-id hs))

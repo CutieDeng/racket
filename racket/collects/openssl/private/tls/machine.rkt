@@ -20,16 +20,18 @@
          (all-from-out "core.rkt"))
 
 (define (make-tls-client config)
-  (unless (memq 'tls13 (tls-config-versions config))
-    (error 'make-tls-client "TLS 1.2-only configurations are not supported yet"))
-  (make-machine config 'client #f (make-reader 'tls13) client13-start))
+  (when (null? (tls-config-versions config)) (error 'make-tls-client "no TLS version enabled"))
+  ;; the first flight always offers through the 1.3 ClientHello builder, which
+  ;; carries the 1.2 suites too; client13-start dispatches on the ServerHello
+  (make-machine config 'client #f (make-reader (if (memq 'tls13 (tls-config-versions config)) 'tls13 'tls12))
+                client13-start))
 
 (define (make-tls-server config)
-  (unless (memq 'tls13 (tls-config-versions config))
-    (error 'make-tls-server "TLS 1.2-only configurations are not supported yet"))
+  (when (null? (tls-config-versions config)) (error 'make-tls-server "no TLS version enabled"))
   (unless (or (tls-config-identity config) (tls-config-sni-select config))
     (error 'make-tls-server "a server needs an identity"))
-  (make-machine config 'server #f (make-reader 'tls13) server13-start))
+  (make-machine config 'server #f (make-reader (if (memq 'tls13 (tls-config-versions config)) 'tls13 'tls12))
+                server13-start))
 
 ;; (values machine* out events)
 (define (tls-step m input)
@@ -119,10 +121,15 @@
      (if (zero? (bytes-length payload)) m (emit m (tls-app-data payload)))]
     [(= type CT-ALERT) (handle-alert m payload)]
     [(= type CT-CHANGE-CIPHER-SPEC)
-     ;; TLS 1.3: a middlebox-compatibility record, ignored during the handshake
-     (unless (and (equal? payload CCS-BODY) (not (eq? (machine-phase m) 'open)))
-       (tls-fail ALERT-UNEXPECTED-MESSAGE "unexpected ChangeCipherSpec"))
-     m]
+     (cond
+       ;; TLS 1.2: the peer switched to its negotiated cipher; install the read
+       ;; cipher the handshake armed for exactly this point
+       [(machine-ccs-read-cipher m)
+        (unless (equal? payload CCS-BODY) (tls-fail ALERT-UNEXPECTED-MESSAGE "malformed ChangeCipherSpec"))
+        (struct-copy machine (set-read-cipher m (machine-ccs-read-cipher m)) [ccs-read-cipher #f])]
+       ;; TLS 1.3: a middlebox-compatibility record, ignored during the handshake
+       [(and (equal? payload CCS-BODY) (not (eq? (machine-phase m) 'open))) m]
+       [else (tls-fail ALERT-UNEXPECTED-MESSAGE "unexpected ChangeCipherSpec")])]
     [else (tls-fail ALERT-UNEXPECTED-MESSAGE (format "unexpected record type ~a" type))]))
 
 ;; RFC 8446 §6: close_notify and user_canceled are closure alerts; every

@@ -4,8 +4,8 @@
 ;; handshake with ALPN and SNI, reversed-echo traffic, session tickets and
 ;; resumption, HelloRetryRequest (the server insists on P-384), the
 ;; ChaCha20 suite, KeyUpdate, a required client certificate (sent, and
-;; missing), and a TLS 1.2-only server (refused until the 1.2 machine
-;; exists). Skipped when no OpenSSL 3 binary is found.
+;; missing), and a TLS 1.2-only server (negotiated down to 1.2). Skipped
+;; when no OpenSSL 3 binary is found.
 
 (require rackunit
          racket/file
@@ -88,7 +88,11 @@
   (define d (connect-driver port cfg))
   (define evs (run-until! d (phase? 'awaiting-decision)))
   (define id (find-event tls-peer-identity? evs))
-  (define est (find-event tls-established? (step! d (tls-input-decide (tls-accept #t)))))
+  ;; on 1.3 the accept opens at once; on 1.2 the client opens after the
+  ;; server's Finished, so run on until established
+  (define a (step! d (tls-input-decide (tls-accept #t))))
+  (define est (or (find-event tls-established? a)
+                  (find-event tls-established? (run-until! d (lambda (m acc) (ormap tls-established? acc))))))
   (values d id est))
 ;; send a line, get it back reversed
 (define (check-echo d text)
@@ -175,12 +179,12 @@
      (close-output-port (driver-out d2)) (close-input-port (driver-in d2))
      (stop-s_server sp))
 
-   ;; ---- a TLS 1.2-only server: refused by this machine for now ----
-   (let-values ([(sp port in) (start-s_server "-tls1_2")])
-     (define d (connect-driver port (make-tls-config #:server-name "localhost")))
-     (define evs (run-until! d (phase? 'closed)))
-     (define f (find-event tls-fatal? evs))
-     (check-equal? (tls-fatal-alert f) ALERT-PROTOCOL-VERSION)
-     (check-true (tls-fatal-sent? f))
-     (close-output-port (driver-out d)) (close-input-port (driver-in d))
+   ;; ---- a TLS 1.2-only server: the combined ClientHello negotiates 1.2 ----
+   (let-values ([(sp port in) (start-s_server "-tls1_2" "-alpn" "h2")])
+     (define-values (d id est) (handshake port (make-tls-config #:server-name "localhost" #:alpn (list #"h2"))))
+     (check-equal? (tls-peer-identity-version id) 'tls12)
+     (check-equal? (tls-established-version est) 'tls12)
+     (check-equal? (tls-established-alpn est) #"h2")
+     (check-echo d #"over tls 1.2")
+     (finish! d)
      (stop-s_server sp))])

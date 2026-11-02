@@ -21,6 +21,7 @@
          "core.rkt"
          "conn13.rkt"
          "ticket.rkt"
+         "server12.rkt"
          "../rktcrypto-ffi.rkt")
 
 (provide server13-start)
@@ -61,8 +62,9 @@
   (define suite (select-suite13 cfg ch))
   (cond
     [suite (continue-tls13 m raw ch suite)]
-    [(for/or ([s (in-list (client-hello-cipher-suites ch))]) (and (memv s (tls-config-suites12 cfg)) (offers? cfg 'tls12)))
-     (tls-fail ALERT-PROTOCOL-VERSION "TLS 1.2 is not implemented in this machine yet")]
+    [(and (offers? cfg 'tls12)
+          (for/or ([s (in-list (client-hello-cipher-suites ch))]) (memv s (tls-config-suites12 cfg))))
+     (server12-begin (add-transcript m raw) raw ch)]
     [else (tls-fail ALERT-HANDSHAKE-FAILURE "no common cipher suite")]))
 
 ;; the key share to use: (values group peer-public), or (values group #f)
