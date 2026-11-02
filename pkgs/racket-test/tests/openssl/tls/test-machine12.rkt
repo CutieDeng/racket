@@ -15,6 +15,7 @@
          openssl/private/tls/machine
          openssl/private/tls/codec
          openssl/private/tls/keysched
+         openssl/private/tls/conn12
          openssl/private/rktcrypto-x509
          openssl/private/rktcrypto-ffi
          (only-in openssl/private/rktcrypto-tls13
@@ -246,3 +247,152 @@
   (dstep! d (tls-input-send #"re"))
   (define final (channel-get result))
   (check-equal? (list-ref final 1) #"h2"))
+
+;; ---------- renegotiation (RFC 5746) in memory ----------
+;; the server asks an open connection's client for its certificate: a
+;; HelloRequest, a full handshake under the current keys (new transcript,
+;; renegotiation_info with both previous Finished), a 'renegotiation
+;; peer-identity on each side, application data interleaved and preserved
+(let ()
+  (define (reneg-handshake c s #:require? [require? #f] #:s-in [s-in #""] #:accept-client [cd (tls-accept #t)])
+    ;; the server sends HelloRequest; the client answers with a ClientHello
+    (define-values (s1 s-out s-evs1) (tls-step s (tls-input-request-client-auth require?)))
+    (check-equal? (machine-phase s1) 'open)
+    (check-equal? (machine-state s1) 'reneg-wait-client-hello)
+    (define-values (c1 s2 c-evs1 s-evs2) (run c s1 #:c-in s-out #:s-in s-in))
+    (check-equal? (machine-phase c1) (quote awaiting-decision) (format "client at ~a: ~a / ~a" (machine-state c1) (filter tls-fatal? c-evs1) (filter tls-fatal? s-evs2)))
+    (define c-id (find-event tls-peer-identity? c-evs1))
+    (check-equal? (tls-peer-identity-when c-id) 'renegotiation)
+    (check-equal? (tls-peer-identity-peer-certs c-id) server-ders)
+    (define-values (c2 c-out c-evs2) (tls-step c1 (tls-input-decide (tls-accept #t))))
+    (define-values (c3 s3 c-evs3 s-evs3) (run c2 s2 #:s-in c-out))
+    (check-equal? (machine-phase s3) 'awaiting-decision (format "server at ~a" (machine-state s3)))
+    (define s-id (find-event tls-peer-identity? s-evs3))
+    (check-equal? (tls-peer-identity-when s-id) 'renegotiation)
+    (define-values (s4 s-out4 s-evs4) (tls-step s3 (tls-input-decide cd)))
+    (define-values (c5 s5 c-evs5 s-evs5) (run c3 s4 #:c-in s-out4))
+    (values c5 s5 c-id s-id (append c-evs1 c-evs2 c-evs3 c-evs5) (append s-evs1 s-evs2 s-evs3 s-evs4 s-evs5)))
+
+  ;; a client with a certificate, requested during renegotiation
+  (define-values (c s c-id0 s-id0 c-evs0 s-evs0)
+    (handshake (make-tls-client (client-cfg #xC02F #:identity (cons client-ders client-key)))
+               (make-tls-server (server-cfg #:ticket-key ticket-key))))
+  (check-equal? (tls-peer-identity-peer-certs s-id0) '())
+  (define est0 (find-event tls-established? c-evs0))
+  ;; application data the client sent before the HelloRequest reached it
+  ;; arrives at the server, under the old keys, with the renegotiation ClientHello
+  (define-values (c0 c-app-out _c0) (tls-step c (tls-input-send #"in flight")))
+  (define-values (c* s* c-id s-id c-evs s-evs) (reneg-handshake c0 s #:require? #t #:s-in c-app-out))
+  (check-equal? (app-bytes s-evs) #"in flight")
+  (check-equal? (machine-phase c*) 'open)
+  (check-equal? (machine-phase s*) 'open)
+  (check-equal? (tls-peer-identity-peer-certs s-id) client-ders)
+  (define c-est (find-event tls-established? c-evs))
+  (define s-est (find-event tls-established? s-evs))
+  (check-true (tls-established? c-est))
+  (check-equal? (tls-established-peer-certs s-est) client-ders)
+  (check-true (tls-established-verified? s-est))
+  ;; new keys, new tls-unique, the same on both sides
+  (check-equal? (tls-binding-tls-unique (tls-established-binding c-est)) (tls-binding-tls-unique (tls-established-binding s-est)))
+  (check-not-equal? (tls-binding-tls-unique (tls-established-binding c-est)) (tls-binding-tls-unique (tls-established-binding est0)))
+  ;; traffic after the renegotiation, both ways
+  (let*-values ([(c1 c-out _) (tls-step c* (tls-input-send #"after reneg"))]
+                [(s1 s-out s-evs) (tls-step s* (tls-input-bytes c-out))])
+    (check-equal? (app-bytes s-evs) #"after reneg")
+    (let*-values ([(s2 s-out _) (tls-step s1 (tls-input-send #"server after"))]
+                  [(c2 c-out c-evs) (tls-step c1 (tls-input-bytes s-out))])
+      (check-equal? (app-bytes c-evs) #"server after")))
+
+  ;; application data sent by the server while waiting for the ClientHello,
+  ;; and by the client while the renegotiation handshake runs, arrives
+  (let ()
+    (define-values (c s c-id0 s-id0 c-evs0 s-evs0)
+      (handshake (make-tls-client (client-cfg #xC02B #:identity (cons client-ders client-key)))
+                 (make-tls-server (server-cfg #:identity (cons ec-ders ec-key)))))
+    (define-values (s1 hr-out _s1) (tls-step s (tls-input-request-client-auth #f)))
+    (define-values (s2 s-app-out _s2) (tls-step s1 (tls-input-send #"while waiting")))
+    ;; the client gets the HelloRequest and the app data in one chunk, answers
+    ;; with a ClientHello, and then sends app data mid-handshake (queued until open)
+    (define-values (c1 ch-out c-evs1) (tls-step c (tls-input-bytes (bytes-append hr-out s-app-out))))
+    (check-equal? (app-bytes c-evs1) #"while waiting")
+    (check-equal? (machine-phase c1) 'handshake)
+    (define-values (c2 c-out2 _c2) (tls-step c1 (tls-input-send #"mid-handshake")))
+    (check-equal? c-out2 #"")                               ; queued
+    (define-values (s3 s-out3 s-evs3) (tls-step s2 (tls-input-bytes ch-out)))
+    (define-values (c3 s4 c-evs3 s-evs4) (run c2 s3 #:c-in s-out3))
+    (check-equal? (machine-phase c3) 'awaiting-decision)
+    (define-values (c4 c-out4 _c4) (tls-step c3 (tls-input-decide (tls-accept #t))))
+    (define-values (c5 s5 c-evs5 s-evs5) (run c4 s4 #:s-in c-out4))
+    (check-equal? (machine-phase s5) 'awaiting-decision)
+    (define-values (s6 s-out6 s-evs6) (tls-step s5 (tls-input-decide (tls-accept #f))))
+    (define-values (c7 s7 c-evs7 s-evs7) (run c5 s6 #:c-in s-out6))
+    (check-equal? (machine-phase c7) 'open)
+    (check-equal? (machine-phase s7) 'open)
+    ;; the queued client data went out once the connection re-opened
+    (check-equal? (app-bytes (append s-evs4 s-evs5 s-evs6 s-evs7)) #"mid-handshake")
+    (check-false (tls-established-verified? (find-event tls-established? (append s-evs6 s-evs7)))))
+
+  ;; a required certificate the client does not have: the renegotiation fails
+  (let ()
+    (define-values (c s c-id0 s-id0 c-evs0 s-evs0)
+      (handshake (make-tls-client (client-cfg #xC030)) (make-tls-server (server-cfg))))
+    (define-values (s1 s-out _s1) (tls-step s (tls-input-request-client-auth #t)))
+    (define-values (c1 s2 c-evs1 s-evs2) (run c s1 #:c-in s-out))
+    (define-values (c2 c-out c-evs2) (tls-step c1 (tls-input-decide (tls-accept #t))))
+    (define-values (c3 s3 c-evs3 s-evs3) (run c2 s2 #:s-in c-out))
+    (check-equal? (machine-phase s3) 'closed)
+    (define f (find-event tls-fatal? s-evs3))
+    (check-equal? (tls-fatal-alert f) ALERT-HANDSHAKE-FAILURE)
+    (check-equal? (machine-phase c3) 'closed))
+
+  ;; a second request while one is in progress is a usage error; a request
+  ;; on a client machine too
+  (let ()
+    (define-values (c s c-id0 s-id0 c-evs0 s-evs0)
+      (handshake (make-tls-client (client-cfg #xC02F)) (make-tls-server (server-cfg))))
+    (define-values (s1 s-out _s1) (tls-step s (tls-input-request-client-auth #f)))
+    (check-exn exn:fail:contract? (lambda () (tls-step s1 (tls-input-request-client-auth #f))))
+    (check-exn exn:fail:contract? (lambda () (tls-step c (tls-input-request-client-auth #f)))))
+
+  ;; the server's renegotiation flights, decrypted by the client, carry
+  ;; renegotiation_info = client_verify_data || server_verify_data of the
+  ;; first handshake, and the client's ClientHello carries client_verify_data:
+  ;; a client whose record of those values is wrong cannot renegotiate
+  (let ()
+    (define-values (c s c-id0 s-id0 c-evs0 s-evs0)
+      (handshake (make-tls-client (client-cfg #xC02F)) (make-tls-server (server-cfg))))
+    ;; corrupt the client's remembered client_verify_data
+    (define conn (machine-conn c))
+    (define bad-c (struct-copy machine c [conn (struct-copy conn12 conn [cvd (make-bytes 12 0)])]))
+    (define-values (s1 s-out _s1) (tls-step s (tls-input-request-client-auth #f)))
+    (define-values (c1 s2 c-evs1 s-evs2) (run bad-c s1 #:c-in s-out))
+    (check-equal? (machine-phase s2) 'closed)
+    (check-equal? (tls-fatal-alert (find-event tls-fatal? s-evs2)) ALERT-HANDSHAKE-FAILURE)
+    ;; corrupt the client's remembered server_verify_data: the ServerHello is rejected
+    (define bad-c2 (struct-copy machine c [conn (struct-copy conn12 conn [svd (make-bytes 12 0)])]))
+    (define-values (s3 s-out3 _s3) (tls-step s (tls-input-request-client-auth #f)))
+    (define-values (c4 s4 c-evs4 s-evs4) (run bad-c2 s3 #:c-in s-out3))
+    (check-equal? (machine-phase c4) 'closed)
+    (check-equal? (tls-fatal-alert (find-event tls-fatal? c-evs4)) ALERT-HANDSHAKE-FAILURE))
+
+  ;; a client that did not negotiate secure renegotiation: the request is
+  ;; declined without touching the connection
+  (let ()
+    (define-values (c s c-id0 s-id0 c-evs0 s-evs0)
+      (handshake (make-tls-client (client-cfg #xC02F)) (make-tls-server (server-cfg))))
+    (define insecure-s (struct-copy machine s [conn (struct-copy conn12 (machine-conn s) [secure-reneg? #f])]))
+    (define-values (s1 s-out s-evs1) (tls-step insecure-s (tls-input-request-client-auth #f)))
+    (check-equal? s-out #"")
+    (check-equal? (tls-renegotiation-declined-reason (find-event tls-renegotiation-declined? s-evs1)) 'insecure-peer)
+    (check-equal? (machine-state s1) 'open)
+    ;; a client that declines with the no_renegotiation warning
+    (define declining-c (struct-copy machine c [conn (struct-copy conn12 (machine-conn c) [secure-reneg? #f])]))
+    (define-values (s2 s-out2 _s2) (tls-step s (tls-input-request-client-auth #f)))
+    (define-values (c3 s3 c-evs3 s-evs3) (run declining-c s2 #:c-in s-out2))
+    (check-equal? (machine-state c3) 'open)
+    (check-equal? (machine-state s3) 'open)
+    (check-equal? (tls-renegotiation-declined-reason (find-event tls-renegotiation-declined? s-evs3)) 'peer-declined)
+    ;; traffic still flows
+    (let*-values ([(c4 c-out _) (tls-step c3 (tls-input-send #"still here"))]
+                  [(s4 s-out s-evs) (tls-step s3 (tls-input-bytes c-out))])
+      (check-equal? (app-bytes s-evs) #"still here"))))

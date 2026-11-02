@@ -2,7 +2,9 @@
 
 ;; The TLS 1.2 server continuation, reached from server13.rkt when the
 ;; ClientHello offers no TLS 1.3 suite we accept but a 1.2 suite our key can
-;; serve. One handler per protocol state over the machine value.
+;; serve, and again from an open connection when the server renegotiates to
+;; ask for the client's certificate (RFC 5746). One handler per protocol
+;; state over the machine value.
 ;;
 ;; The decision point is the client's Finished: the client's chain (or none)
 ;; is handed out as a peer-identity event and the caller's accept sends the
@@ -19,32 +21,42 @@
          "../rktcrypto-x509.rkt"
          "../rktcrypto-ffi.rkt")
 
-(provide server12-begin)
+(provide server12-begin
+         server12-request-client-auth
+         server12-renegotiation-declined)
 
-(struct hs12s (suite client-random server-random ems? etm? alpn resuming?
+;; reneg: the open connection's conn12 when this handshake is a
+;; renegotiation, else #f; sni: the name the client asked for, or #f
+(struct hs12s (suite client-random server-random ems? etm? alpn sni resuming? secure-reneg? reneg
                group priv request-cert?                  ; chosen during ServerHello
                client-ders cv-content                    ; the client's flight
-               master keys first-finished issue-ticket?)
+               master keys first-finished client-finished issue-ticket?)
   #:transparent)
 
+(define (hs12s-when hs) (if (hs12s-reneg hs) 'renegotiation 'handshake))
+
 ;; the first of our 1.2 suites the client offered that our key can serve
-(define (select-suite12 cfg ch)
-  (define key-type (car (cdr (identity-of cfg ch))))   ; identity-of -> (cons cert-ders key)
+(define (select-suite12 cfg ch identity)
+  (define key-type (car (cdr identity)))   ; identity = (cons cert-ders key)
   (for/first ([s (in-list (tls-config-suites12 cfg))]
               #:when (and (memv s (client-hello-cipher-suites ch))
                           (let ([x (suite12-ref s)]) (and x (suite12-servable? x key-type)))))
     (suite12-ref s)))
+(define (sni-of ch)
+  (let ([b (find-ext (client-hello-extensions ch) EXT-SERVER-NAME)]) (and b (parse-server-name b))))
 (define (identity-of cfg ch)
-  (define exts (client-hello-extensions ch))
-  (define name (let ([b (find-ext exts EXT-SERVER-NAME)]) (and b (parse-server-name b))))
+  (define name (sni-of ch))
   (cdr (or (and name (tls-config-sni-select cfg) (let ([id ((tls-config-sni-select cfg) name)]) (and id (cons name id))))
            (let ([id (tls-config-identity cfg)]) (and id (cons name id)))
            (error 'tls-step "server configuration has no identity"))))
 
-;; reached from server13 with the machine's transcript holding the ClientHello
-(define (server12-begin m raw ch)
+;; reached from server13 with the machine's transcript holding the
+;; ClientHello; in a renegotiation (`reneg` = the open connection) the
+;; transcript holds the renegotiation ClientHello
+(define (server12-begin m raw ch #:reneg [reneg #f])
   (define cfg (machine-cfg m))
-  (define suite (select-suite12 cfg ch))
+  (define identity (identity-of cfg ch))
+  (define suite (select-suite12 cfg ch identity))
   (unless suite (tls-fail ALERT-HANDSHAKE-FAILURE "no common cipher suite"))
   (define exts (client-hello-extensions ch))
   (define ems? (has-ext? exts EXT-EXTENDED-MASTER-SECRET))
@@ -53,6 +65,23 @@
   (define alpn (and client-alpn (for/first ([p (in-list (tls-config-alpn cfg))] #:when (member p client-alpn)) p)))
   (when (and client-alpn (not alpn) (tls-config-alpn-required? cfg))
     (tls-fail ALERT-NO-APPLICATION-PROTOCOL "no application protocol in common"))
+  ;; secure renegotiation (RFC 5746 §3.6 / §3.7): the initial ClientHello
+  ;; signals support with an empty renegotiation_info or the SCSV; a
+  ;; renegotiation ClientHello must carry the previous client verify_data
+  (define ri (let ([b (find-ext exts EXT-RENEGOTIATION-INFO)]) (and b (parse-renegotiation-info b))))
+  (define scsv? (and (memv SCSV-RENEGOTIATION (client-hello-cipher-suites ch)) #t))
+  (cond
+    [reneg
+     (when scsv? (tls-fail ALERT-HANDSHAKE-FAILURE "TLS_EMPTY_RENEGOTIATION_INFO_SCSV in a renegotiation ClientHello"))
+     (unless ri (tls-fail ALERT-HANDSHAKE-FAILURE "renegotiation ClientHello without renegotiation_info"))
+     (unless (equal? ri (conn12-cvd reneg))
+       (tls-fail ALERT-HANDSHAKE-FAILURE "ClientHello renegotiation_info does not match the previous client Finished"))
+     (when (and (conn12-ems? reneg) (not ems?))
+       (tls-fail ALERT-HANDSHAKE-FAILURE "renegotiation without extended_master_secret (RFC 7627 §5.3)"))]
+    [else
+     (when (and ri (positive? (bytes-length ri)))
+       (tls-fail ALERT-HANDSHAKE-FAILURE "non-empty renegotiation_info in the initial ClientHello"))])
+  (define secure-reneg? (or scsv? (and ri #t)))
   ;; the transcript holds the ClientHello already; hash under the suite PRF
   (define m0 (struct-copy machine m [version 'tls12]
                           [transcript (transcript-with-alg (machine-transcript m) (suite12-prf suite))]
@@ -63,36 +92,47 @@
   (define ticket-bytes (and ticket-ext (positive? (bytes-length ticket-ext)) ticket-ext))
   (define issue? (and ticket-ext (tls-config-ticket-key cfg) #t))      ; issue one when both support them
   (define t (and ticket-bytes (tls-config-ticket-key cfg) (open-ticket12 (tls-config-ticket-key cfg) ticket-bytes)))
+  ;; a renegotiation we started asks for the client's certificate, which only
+  ;; a full handshake can do: a ticket the client offers then is not resumed
   (define resume?
-    (and t (= (ticket12-suite t) (suite12-id suite)) (eq? (ticket12-ems? t) ems?) (eq? (ticket12-etm? t) etm?)
+    (and t (not reneg)
+         (= (ticket12-suite t) (suite12-id suite)) (eq? (ticket12-ems? t) ems?) (eq? (ticket12-etm? t) etm?)
          (< (- (machine-now m) (ticket12-issued-ms t)) (* 1000 7200))))
+  (define hs (hs12s suite client-random #f ems? etm? alpn (sni-of ch) resume? secure-reneg? reneg
+                    #f #f #f '() #f #f #f #f #f issue?))
   (cond
-    [resume? (server12-resume m0 ch suite ems? etm? alpn t)]
-    [else (server12-full m0 ch suite ems? etm? alpn issue?)]))
+    [resume? (server12-resume m0 ch hs t)]
+    [else (server12-full m0 ch hs identity)]))
+
+;; the ServerHello extensions; renegotiation_info echoes both previous
+;; verify_data in a renegotiation (RFC 5746 §3.7)
+(define (server-hello-exts hs #:ticket? ticket?)
+  (define reneg (hs12s-reneg hs))
+  (append (if (hs12s-ems? hs) (list (make-ext-empty EXT-EXTENDED-MASTER-SECRET)) '())
+          (if (hs12s-etm? hs) (list (make-ext-empty EXT-ENCRYPT-THEN-MAC)) '())
+          (if (hs12s-alpn hs) (list (make-ext-alpn (list (hs12s-alpn hs)))) '())
+          (if ticket? (list (make-ext-session-ticket #"")) '())
+          (list (make-ext-renegotiation-info (if reneg (bytes-append (conn12-cvd reneg) (conn12-svd reneg)) #"")))))
+
+;; ServerHello.random carries the 1.3 downgrade sentinel when 1.3 was possible
+(define (server-random m)
+  (define r (machine-random m 32))
+  (if (memq 'tls13 (tls-config-versions (machine-cfg m)))
+      (bytes-append (subbytes r 0 24) DOWNGRADE-TLS12)
+      r))
 
 ;; =====================================================================
 ;; full handshake: the server flight
 ;; =====================================================================
-(define (server12-full m ch suite ems? etm? alpn issue-ticket?)
+(define (server12-full m ch hs0 identity)
   (define cfg (machine-cfg m))
   (define exts (client-hello-extensions ch))
-  (define identity (identity-of cfg ch))
   (define key (cdr identity))
-  (define prf-alg (suite12-prf suite))
-  (define client-random (client-hello-random ch))
-  ;; ServerHello.random carries the 1.3 downgrade sentinel when 1.3 was possible
-  (define server-random
-    (let ([r (machine-random m 32)])
-      (if (memq 'tls13 (tls-config-versions cfg))
-          (bytes-append (subbytes r 0 24) DOWNGRADE-TLS12)
-          r)))
-  (define sh-exts
-    (append (if ems? (list (make-ext-empty EXT-EXTENDED-MASTER-SECRET)) '())
-            (if etm? (list (make-ext-empty EXT-ENCRYPT-THEN-MAC)) '())
-            (if alpn (list (make-ext-alpn (list alpn))) '())
-            (if issue-ticket? (list (make-ext-session-ticket #"")) '())
-            (list (make-ext-renegotiation-info #""))))
-  (define m1 (send-handshake m (encode-server-hello (server-hello VERSION-TLS12 server-random #"" (suite12-id suite) 0 sh-exts))))
+  (define suite (hs12s-suite hs0))
+  (define client-random (hs12s-client-random hs0))
+  (define srandom (server-random m))
+  (define m1 (send-handshake m (encode-server-hello (server-hello VERSION-TLS12 srandom #"" (suite12-id suite) 0
+                                                                  (server-hello-exts hs0 #:ticket? (hs12s-issue-ticket? hs0))))))
   ;; Certificate
   (define m2 (send-handshake m1 (encode-certificate12 (certificate12 (car identity)))))
   ;; ServerKeyExchange
@@ -102,7 +142,7 @@
   (define params (if (eq? kx 'dhe) (dhe-params group (bytes 2) pub) (ecdhe-params group pub)))
   (define client-sigalgs (let ([b (find-ext exts EXT-SIGNATURE-ALGORITHMS)]) (and b (parse-signature-algorithms b))))
   (define scheme (choose-sig-scheme key 'tls12 client-sigalgs))
-  (define signed (server-key-exchange-signed-content client-random server-random (encode-kx-params params)))
+  (define signed (server-key-exchange-signed-content client-random srandom (encode-kx-params params)))
   (define sig ((tls-config-sign cfg) key scheme signed))
   (define m3 (send-handshake m2 (encode-server-key-exchange params scheme sig)))
   ;; CertificateRequest, if configured
@@ -116,8 +156,7 @@
         m3))
   ;; ServerHelloDone
   (define m5 (send-handshake m4 (encode-server-hello-done)))
-  (define hs (hs12s suite client-random server-random ems? etm? alpn #f group priv request?
-                    '() #f #f #f #f issue-ticket?))
+  (define hs (struct-copy hs12s hs0 [server-random srandom] [group group] [priv priv] [request-cert? request?]))
   (transition (struct-copy machine m5 [hs hs]) 'wait-client-flight on-client-flight))
 
 (define (choose-ecdhe-group cfg exts)
@@ -192,9 +231,9 @@
   (define expected (verify-data12 prf-alg master 'client (transcript-hash-of m)))
   (define cfin (finished-data (decode-finished (handshake-body raw))))
   (unless (ct-equal? expected cfin) (tls-fail ALERT-DECRYPT-ERROR "client Finished mismatch"))
-  (define m1 (struct-copy machine (add-transcript m raw) [hs (struct-copy hs12s hs [first-finished cfin])]))
+  (define m1 (struct-copy machine (add-transcript m raw) [hs (struct-copy hs12s hs [first-finished cfin] [client-finished cfin])]))
   (await-decision m1
-                  (tls-peer-identity 'server 'tls12 (hs12s-client-ders hs) #f (tls-config-server-name (machine-cfg m)) #f 'handshake)
+                  (tls-peer-identity 'server 'tls12 (hs12s-client-ders hs) #f (hs12s-sni hs) #f (hs12s-when hs))
                   on-decision))
 
 ;; =====================================================================
@@ -214,7 +253,7 @@
        (cond
          [(hs12s-issue-ticket? hs)
           (define t (ticket12 (suite12-id suite) (hs12s-ems? hs) (hs12s-etm? hs) (inexact->exact (floor (machine-now m)))
-                              master (hs12s-alpn hs) (tls-config-server-name cfg) (hs12s-client-ders hs)))
+                              master (hs12s-alpn hs) (hs12s-sni hs) (hs12s-client-ders hs)))
           (define ticket (seal-ticket12 (tls-config-ticket-key cfg) (machine-random m 12) t))
           (send-handshake m (encode-new-session-ticket12 (new-session-ticket12 7200 ticket)))]
          [else m]))
@@ -222,36 +261,28 @@
      (define m2 (set-write-cipher (send-record m1 CT-CHANGE-CIPHER-SPEC CCS-BODY) (make-cipher12 suite (hs12s-keys hs) 'server (hs12s-etm? hs))))
      (define sfin (verify-data12 prf-alg master 'server (transcript-hash-of m2)))
      (define m3 (send-handshake m2 (encode-finished (finished sfin))))
-     (conn12-establish m3 suite master (hs12s-alpn hs) (tls-config-server-name cfg)
-                       (hs12s-client-ders hs) (tls-accept-verified? decision)
-                       (hs12s-first-finished hs))]))
+     (establish m3 hs (tls-accept-verified? decision) #:svd sfin)]))
 
 ;; =====================================================================
 ;; resumption: ServerHello + CCS + Finished first, then the client's
 ;; =====================================================================
-(define (server12-resume m ch suite ems? etm? alpn t)
-  (define cfg (machine-cfg m))
+(define (server12-resume m ch hs0 t)
+  (define suite (hs12s-suite hs0))
   (define prf-alg (suite12-prf suite))
-  (define client-random (client-hello-random ch))
+  (define client-random (hs12s-client-random hs0))
   (define master (ticket12-master t))
-  (define server-random
-    (let ([r (machine-random m 32)])
-      (if (memq 'tls13 (tls-config-versions cfg)) (bytes-append (subbytes r 0 24) DOWNGRADE-TLS12) r)))
-  (define sh-exts
-    (append (if ems? (list (make-ext-empty EXT-EXTENDED-MASTER-SECRET)) '())
-            (if etm? (list (make-ext-empty EXT-ENCRYPT-THEN-MAC)) '())
-            (if alpn (list (make-ext-alpn (list alpn))) '())
-            (list (make-ext-renegotiation-info #""))))
-  (define m1 (send-handshake m (encode-server-hello (server-hello VERSION-TLS12 server-random (client-hello-session-id ch) (suite12-id suite) 0 sh-exts))))
-  (define keys (key-block12 suite master client-random server-random))
+  (define srandom (server-random m))
+  (define m1 (send-handshake m (encode-server-hello (server-hello VERSION-TLS12 srandom (client-hello-session-id ch) (suite12-id suite) 0
+                                                                  (server-hello-exts hs0 #:ticket? #f)))))
+  (define keys (key-block12 suite master client-random srandom))
   ;; server CCS + Finished; the server Finished is the first on the wire (D3)
-  (define m2 (set-write-cipher (send-record m1 CT-CHANGE-CIPHER-SPEC CCS-BODY) (make-cipher12 suite keys 'server etm?)))
+  (define m2 (set-write-cipher (send-record m1 CT-CHANGE-CIPHER-SPEC CCS-BODY) (make-cipher12 suite keys 'server (hs12s-etm? hs0))))
   (define sfin (verify-data12 prf-alg master 'server (transcript-hash-of m2)))
   (define m3 (send-handshake m2 (encode-finished (finished sfin))))
   ;; then the client's CCS + Finished
-  (define m4 (arm-read-cipher (struct-copy machine m3 [hs (hs12s suite client-random server-random ems? etm? alpn #t
-                                                                 #f #f #f (ticket12-peer-certs t) #f master keys sfin #f)])
-                              (make-cipher12 suite keys 'client etm?)))
+  (define hs (struct-copy hs12s hs0 [server-random srandom] [client-ders (ticket12-peer-certs t)]
+                          [master master] [keys keys] [first-finished sfin] [issue-ticket? #f]))
+  (define m4 (arm-read-cipher (struct-copy machine m3 [hs hs]) (make-cipher12 suite keys 'client (hs12s-etm? hs0))))
   (transition m4 'wait-client-finished-resume on-client-finished-resume))
 
 (define (on-client-finished-resume m raw)
@@ -264,9 +295,9 @@
   (define expected (verify-data12 prf-alg master 'client (transcript-hash-of m)))
   (unless (ct-equal? expected (finished-data (decode-finished (handshake-body raw))))
     (tls-fail ALERT-DECRYPT-ERROR "client Finished mismatch (resume)"))
-  (define m1 (add-transcript m raw))
+  (define m1 (struct-copy machine (add-transcript m raw) [hs (struct-copy hs12s hs [client-finished expected])]))
   (await-decision m1
-                  (tls-peer-identity 'server 'tls12 (hs12s-client-ders hs) #t (tls-config-server-name (machine-cfg m)) #f 'handshake)
+                  (tls-peer-identity 'server 'tls12 (hs12s-client-ders hs) #t (hs12s-sni hs) #f (hs12s-when hs))
                   on-decision-resume))
 
 (define (on-decision-resume m decision)
@@ -274,5 +305,44 @@
     [(tls-reject? decision) (fail-with m (tls-reject-alert decision) (tls-reject-message decision))]
     [else
      (define hs (machine-hs m))
-     (conn12-establish m (hs12s-suite hs) (hs12s-master hs) (hs12s-alpn hs) (tls-config-server-name (machine-cfg m))
-                       (hs12s-client-ders hs) (tls-accept-verified? decision) (hs12s-first-finished hs) #:resumed? #t)]))
+     (establish m hs (tls-accept-verified? decision) #:svd (hs12s-first-finished hs) #:resumed? #t)]))
+
+(define (establish m hs verified? #:svd svd #:resumed? [resumed? #f])
+  (conn12-establish m (hs12s-suite hs) (hs12s-master hs) (hs12s-alpn hs) (hs12s-sni hs)
+                    (hs12s-client-ders hs) verified? (hs12s-first-finished hs)
+                    #:cvd (hs12s-client-finished hs) #:svd svd
+                    #:ems? (hs12s-ems? hs) #:secure-reneg? (hs12s-secure-reneg? hs) #:resumed? resumed?))
+
+;; =====================================================================
+;; renegotiation: asking an open connection's client for its certificate
+;; =====================================================================
+;; tls-input-request-client-auth on an open TLS 1.2 server connection: send
+;; a HelloRequest (protected by the current cipher, never in a transcript)
+;; and wait, still open, for the client's ClientHello; the connection is
+;; renegotiated with a CertificateRequest, the client's answer reaching the
+;; caller as a 'renegotiation peer-identity. Without RFC 5746 on the
+;; client's side nothing is sent and the request is reported declined.
+(define (server12-request-client-auth m require?)
+  (define c (machine-conn m))
+  (cond
+    [(not (conn12-secure-reneg? c)) (emit m (tls-renegotiation-declined 'insecure-peer))]
+    [else
+     (define m1 (send-handshake/no-transcript m (encode-hello-request)))
+     (struct-copy machine m1 [state 'reneg-wait-client-hello] [on-message (make-on-reneg-client-hello require?)])]))
+
+(define ((make-on-reneg-client-hello require?) m raw)
+  (define type (handshake-type raw))
+  (cond
+    [(= type HS-CLIENT-HELLO)
+     (define ch (decode-client-hello (handshake-body raw)))
+     (define c (machine-conn m))
+     ;; this handshake asks for the certificate the caller wants
+     (define cfg (struct-copy tls-config (machine-cfg m) [client-cert (if require? 'require 'request)]))
+     (server12-begin (add-transcript (struct-copy machine (conn12-reenter m) [config cfg]) raw) raw ch #:reneg c)]
+    [else (tls-fail ALERT-UNEXPECTED-MESSAGE (format "expected ClientHello after HelloRequest, got ~a" type))]))
+
+;; the client answered the HelloRequest with a no_renegotiation warning:
+;; back to the plain open state
+(define (server12-renegotiation-declined m)
+  (emit (struct-copy machine m [state 'open] [on-message conn12-on-message])
+        (tls-renegotiation-declined 'peer-declined)))

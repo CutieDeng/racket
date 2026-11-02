@@ -92,6 +92,9 @@
 (struct tls-input-close () #:transparent)
 (struct tls-input-key-update (request-peer?) #:transparent)
 (struct tls-input-request-client-auth (require?) #:transparent)
+(define (tls-input? v)
+  (or (tls-input-bytes? v) (tls-input-decide? v) (tls-input-send? v) (tls-input-close? v)
+      (tls-input-key-update? v) (tls-input-request-client-auth? v)))
 
 (struct tls-accept (verified?) #:transparent)
 (struct tls-reject (alert message) #:transparent)
@@ -116,6 +119,11 @@
 ;; sent?: we produced the alert (as opposed to receiving it from the peer)
 (struct tls-fatal tls-event (alert message sent?) #:transparent)
 (struct tls-keylog tls-event (line) #:transparent)
+;; a TLS 1.2 server's tls-input-request-client-auth could not renegotiate:
+;; reason is 'peer-declined (the client answered the HelloRequest with a
+;; no_renegotiation warning) or 'insecure-peer (the client did not negotiate
+;; RFC 5746 secure renegotiation); the connection stays open
+(struct tls-renegotiation-declined tls-event (reason) #:transparent)
 
 ;; =====================================================================
 ;; The machine

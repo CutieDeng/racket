@@ -119,6 +119,8 @@
 (define EXT-POST-HANDSHAKE-AUTH 49)
 (define EXT-KEY-SHARE 51)
 (define EXT-RENEGOTIATION-INFO #xff01)
+;; TLS_EMPTY_RENEGOTIATION_INFO_SCSV (RFC 5746 §3.3), a cipher suite value
+(define SCSV-RENEGOTIATION #x00FF)
 
 ;; protocol versions
 (define VERSION-TLS10 #x0301)

@@ -10,8 +10,10 @@
          "record.rkt"
          "core.rkt"
          "conn13.rkt"
+         "conn12.rkt"
          "client13.rkt"
-         "server13.rkt")
+         "server13.rkt"
+         "server12.rkt")
 
 (provide tls-step
          tls-start
@@ -75,9 +77,16 @@
        (raise-arguments-error 'tls-step "KeyUpdate needs an open TLS 1.3 connection" "phase" (machine-phase m)))
      (guard m (lambda (m) (conn13-send-key-update m (tls-input-key-update-request-peer? input))))]
     [(tls-input-request-client-auth? input)
-     (unless (and (eq? (machine-phase m) 'open) (eq? (machine-version m) 'tls13) (eq? (machine-role m) 'server))
-       (raise-arguments-error 'tls-step "a client authentication request needs an open TLS 1.3 server connection" "phase" (machine-phase m)))
-     (guard m (lambda (m) (conn13-request-client-auth m (tls-input-request-client-auth-require? input))))]
+     ;; TLS 1.3: post-handshake authentication; TLS 1.2: a renegotiation
+     (unless (and (eq? (machine-phase m) 'open) (eq? (machine-role m) 'server))
+       (raise-arguments-error 'tls-step "a client authentication request needs an open server connection" "phase" (machine-phase m)))
+     (when (eq? (machine-state m) 'reneg-wait-client-hello)
+       (raise-arguments-error 'tls-step "a renegotiation is already in progress"))
+     (define require? (tls-input-request-client-auth-require? input))
+     (guard m (lambda (m)
+                (if (eq? (machine-version m) 'tls13)
+                    (conn13-request-client-auth m require?)
+                    (server12-request-client-auth m require?))))]
     [else (raise-argument-error 'tls-step "tls-input?" input)]))
 
 ;; Consume buffered handshake messages and records until nothing more can
@@ -116,7 +125,9 @@
        (tls-fail ALERT-DECODE-ERROR "handshake message too large"))
      (struct-copy machine m [hs-buf buf])]
     [(= type CT-APPLICATION-DATA)
-     (unless (eq? (machine-phase m) 'open)
+     ;; during a TLS 1.2 renegotiation the connection is still open under the
+     ;; current keys, so application data keeps arriving (RFC 5246 §7.4.1.1)
+     (unless (or (eq? (machine-phase m) 'open) (conn12-renegotiating? m))
        (tls-fail ALERT-UNEXPECTED-MESSAGE "application data before the handshake completed"))
      (if (zero? (bytes-length payload)) m (emit m (tls-app-data payload)))]
     [(= type CT-ALERT) (handle-alert m payload)]
@@ -133,11 +144,15 @@
     [else (tls-fail ALERT-UNEXPECTED-MESSAGE (format "unexpected record type ~a" type))]))
 
 ;; RFC 8446 §6: close_notify and user_canceled are closure alerts; every
-;; other alert ends the connection whatever its level
+;; other alert ends the connection whatever its level. The one TLS 1.2
+;; exception is a no_renegotiation warning (RFC 5746 §4.2): a client's
+;; answer to our HelloRequest, or noise otherwise.
 (define (handle-alert m payload)
   (define-values (level description) (decode-alert payload))
   (cond
     [(= description ALERT-CLOSE-NOTIFY)
      (emit (struct-copy machine m [read-closed? #t]) (tls-peer-closed))]
     [(= description ALERT-USER-CANCELED) m]
+    [(and (= description ALERT-NO-RENEGOTIATION) (= level ALERT-LEVEL-WARNING) (eq? (machine-version m) 'tls12))
+     (if (eq? (machine-state m) 'reneg-wait-client-hello) (server12-renegotiation-declined m) m)]
     [else (peer-fatal m description)]))
