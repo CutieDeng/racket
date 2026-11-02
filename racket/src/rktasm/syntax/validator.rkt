@@ -223,9 +223,12 @@
              (format "~a 有 ~a 个操作数，但支持: ~a 个"
                      mnem actual-count
                      (string-join (map number->string (sort allowed-counts <)) "/"))]))
+        (define smart-hint (generate-smart-suggestion mnem operands actual-sig))
         (make-error 'layer1 mnem actual-class actual-sig
                     msg
-                    (layer1-hints mnem actual-class l1-classes))]
+                    (if smart-hint
+                        (cons smart-hint (layer1-hints mnem actual-class l1-classes))
+                        (layer1-hints mnem actual-class l1-classes)))]
 
        [else
         ;; === 阶段 3: 检查 Layer2 ===
@@ -316,8 +319,11 @@
      (define transform-rule (cdr transform))
      (define transformed-ops (apply-transform transform-rule operands ins))
 
-     ;; 计算转换后的签名
-     (define transformed-sig (map classify-ast-operand transformed-ops))
+     ;; 计算转换后的签名 (负数立即数按 immediate 查编码, 取值交给 Layer3)
+     (define transformed-sig
+       (for/list ([op (in-list transformed-ops)])
+         (define t (classify-ast-operand op))
+         (if (eq? t 'negimm) 'immediate t)))
      (define transformed-class (layer2->layer1/cached transformed-sig))
 
      ;; 查找目标指令的编码
@@ -343,13 +349,15 @@
       [(list 'zr size)
        (define kind (if (= size 64) 'x 'w))
        (ast-reg kind 'zr #f #f #f #f loc)]
-      ;; 按位取反 - 用于 mov → movn (MRS: MOV_MOVN)
-      ;; mov Xd, -1 → movn Xd, #0 (因为 ~0 = -1)
+      ;; 按位取反 - 用于 bic 立即数 → and
+      ;; 按 int64 视图取反: #0xfffffffffffffff0 与 #-16 同值; 越界文字原样保留,
+      ;; 交给目标编码的约束拒绝
       [(list 'bitnot idx)
        (define orig-op (list-ref operands idx))
        (match orig-op
          [(ast-imm value orig-loc)
-          (ast-imm (bitwise-not value) orig-loc)]
+          (define s (imm->int64 value))
+          (if s (ast-imm (bitwise-not s) orig-loc) orig-op)]
          [_ orig-op])]
       ;; 条件码翻转 - 用于 cset → csinc
       [(list 'invert-cond idx)
@@ -655,7 +663,7 @@
                 value step aligned (+ aligned step))]
        [(< value min)
         (if (< value 0)
-            (format "立即数 ~a 是负数，试试 movn (mov-not) 指令" value)
+            (format "立即数 ~a 是负数，此处范围为 [~a, ~a]" value min max)
             (format "立即数 ~a 太小，最小值为 ~a" value min))]
        [(> value max)
         (if (> value 65535)
@@ -665,7 +673,15 @@
         (format "立即数 ~a 不在允许范围 [~a, ~a] 内" value min max)])]
     [(reg-range min max)
      (format "寄存器编号 ~a 超出范围 [~a, ~a]" value min max)]
+    [(bitmask-imm width)
+     (format "立即数 ~a 不能编码为 ~a 位逻辑立即数" (format-imm-hex value) width)]
     [_ (format "值 ~a 不满足约束" value)]))
+
+;; 立即数的十六进制显示 (负数保留符号)
+(define (format-imm-hex value)
+  (if (and (exact-integer? value) (< value 0))
+      (format "-0x~x" (- value))
+      (format "0x~x" value)))
 
 (define (find-violations constraints values)
   (for/list ([pair (in-list values)]
@@ -842,6 +858,18 @@
        (validation-hint 'smart-suggestion
                         ((caddr matched-rule) fmt-op operands actual-sig))))
 
+;; orn/eon/bics Rd, Rn, #imm 的改写建议: 目标指令 + 取反后的位掩码
+(define (logical-not-imm-rule mnem target)
+  (list mnem
+        '((gpr-64 gpr-32) (gpr-64 gpr-32) (immediate negimm))
+        (lambda (fmt-op operands _actual-sig)
+          (define width (if (eq? (ast-reg-kind (first operands)) 'w) 32 64))
+          (define s (imm->int64 (ast-imm-value (third operands))))
+          (define bits (and s (logical-imm-bits (bitwise-not s) width)))
+          (format "GNU as 不支持 ~a 立即数形式；请改写为 ~a ~a, ~a, #~a"
+                  mnem target (fmt-op 0) (fmt-op 1)
+                  (if bits (format "0x~x" bits) "~imm")))))
+
 ;; 智能建议规则:
 ;; (list mnemonic signature-pattern builder)
 ;; - signature-pattern: 每个元素可为 symbol 或 (listof symbol) 表示“其中之一”
@@ -880,6 +908,11 @@
          '((simd-vector simd-v) (gpr-64 gpr-32))
          (lambda (_fmt-op _operands _actual-sig)
            "将 GPR 写入向量请用 ins 指定 lane (如 ins v0.s@0, w1)；若需要广播请用 dup"))
+
+   ;; orn/eon/bics 立即数: clang 接受, GNU as 拒绝; rktasm 产物要过两者
+   (logical-not-imm-rule 'orn 'orr)
+   (logical-not-imm-rule 'eon 'eor)
+   (logical-not-imm-rule 'bics 'ands)
 
    ;; fmov 家族
    (list 'fmov
@@ -1251,4 +1284,6 @@
          (format "立即数范围: [~a, ~a]" min max))]
     [(reg-range min max)
      (format "寄存器编号范围: [~a, ~a]" min max)]
+    [(bitmask-imm width)
+     (format "~a 位逻辑立即数: 2/4/8/16/32/64 位元素内一段循环连续的 1 重复铺满, 不能全 0 或全 1" width)]
     [_ (format "约束: ~a" constraint)]))

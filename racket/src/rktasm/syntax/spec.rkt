@@ -179,6 +179,8 @@
      (imm-range min max step)]
     [(list 'imm-values vals ...)
      (imm-values vals)]
+    [(list 'bitmask-imm width)
+     (bitmask-imm width)]
     [(list 'element-size sizes ...)
      (element-size sizes)]
     [_ #f]))

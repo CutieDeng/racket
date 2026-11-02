@@ -390,6 +390,10 @@
     [(eq? template-type 'unknown) #t]
     [(eq? ast-type 'unknown) #t]
 
+    ;; 负数立即数可以匹配 immediate: 能否接受由 Layer3 约束判定
+    ;; (逻辑立即数 #-16、mov → movn 等)
+    [(and (eq? ast-type 'negimm) (eq? template-type 'immediate)) #t]
+
     ;; label 可以匹配 immediate (PC-relative)
     [(and (eq? ast-type 'label) (eq? template-type 'immediate)) #t]
 

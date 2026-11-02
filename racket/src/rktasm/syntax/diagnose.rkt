@@ -318,6 +318,8 @@
        (format "立即数 ~a 超出范围 [~a, ~a]" value min max)]
       [(imm-values vals)
        (format "立即数 ~a 不在允许值列表中" value)]
+      [(bitmask-imm width)
+       (format "立即数 ~a 不能编码为 ~a 位逻辑立即数" value width)]
       [(element-size sizes)
        (format "元素大小 ~a 不在允许列表中" value)]
       [_ (format "约束验证失败: ~a = ~a" field-name value)]))

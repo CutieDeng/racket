@@ -193,6 +193,75 @@
       (check-true (validation-result? result))))
 
    ;; --------------------------------------------------------
+   ;; validate-instruction: 逻辑立即数
+   ;; --------------------------------------------------------
+   (test-suite
+    "validate-instruction: 逻辑立即数"
+
+    (test-case "合法位掩码: 负数、uint64 视图、>63"
+      (for ([ins (list (make-ins 'and (xreg 0) (xreg 0) (imm -16))
+                       (make-ins 'and (xreg 0) (xreg 0) (imm #xfffffffffffffff0))
+                       (make-ins 'and (xreg 0) (xreg 1) (imm #xff))
+                       (make-ins 'and sp (xreg 0) (imm -16))
+                       (make-ins 'and (wreg 0) (wreg 0) (imm -16))
+                       (make-ins 'and (wreg 0) (wreg 0) (imm #xfffffff0))
+                       (make-ins 'orr (xreg 0) (xreg 1) (imm #x5555555555555555))
+                       (make-ins 'eor (xreg 0) (xreg 0) (imm -16))
+                       (make-ins 'ands (xreg 0) (xreg 0) (imm -16))
+                       (make-ins 'tst (xreg 0) (imm -16))
+                       (make-ins 'tst (xreg 0) (imm 15))
+                       (make-ins 'tst (wreg 0) (imm #xff)))])
+        (check-true (validation-ok? (validate-instruction ins))
+                    (format "~a" (ast->string ins)))))
+
+    (test-case "不可编码: 0、全 1、非连续、32 位越界"
+      (for ([ins (list (make-ins 'and (xreg 0) (xreg 0) (imm 0))
+                       (make-ins 'and (xreg 0) (xreg 0) (imm 5))
+                       (make-ins 'and (xreg 0) (xreg 0) (imm -1))
+                       (make-ins 'and (wreg 0) (wreg 0) (imm #xffffffff))
+                       (make-ins 'and (wreg 0) (wreg 0) (imm #x1fffffff0))
+                       (make-ins 'orr (xreg 0) (xreg 0) (imm #x12345))
+                       (make-ins 'tst (xreg 0) (imm 0)))])
+        (define result (validate-instruction ins))
+        (check-true (validation-error? result) (format "~a" (ast->string ins)))
+        (check-true (string-contains? (or (validation-result-error-message result) "")
+                                      "逻辑立即数")
+                    (format "~a: ~a" (ast->string ins) (validation-result-error-message result)))))
+
+    (test-case "bic 立即数 (取反后编码)"
+      (for ([ins (list (make-ins 'bic (xreg 0) (xreg 0) (imm 15))
+                       (make-ins 'bic (wreg 0) (wreg 0) (imm 15))
+                       (make-ins 'bic (wreg 0) (wreg 0) (imm #xfffffff0))
+                       (make-ins 'bic (xreg 0) (xreg 0) (imm #xfffffffffffffff0)))])
+        (check-true (validation-ok? (validate-instruction ins))
+                    (format "~a" (ast->string ins))))
+      (for ([ins (list (make-ins 'bic (xreg 0) (xreg 0) (imm 0))
+                       (make-ins 'bic (xreg 0) (xreg 0) (imm -1))
+                       (make-ins 'bic (xreg 0) (xreg 0) (imm 5)))])
+        (check-true (validation-error? (validate-instruction ins))
+                    (format "~a" (ast->string ins)))))
+
+    (test-case "orn/eon/bics 立即数: GNU as 不支持, 拒绝并给出改写"
+      (for ([ins (list (make-ins 'orn (xreg 0) (xreg 1) (imm 15))
+                       (make-ins 'eon (wreg 0) (wreg 1) (imm 15))
+                       (make-ins 'bics (xreg 0) (xreg 0) (imm -16)))]
+            [expect (list "orr x0, x1, #0xfffffffffffffff0"
+                          "eor w0, w1, #0xfffffff0"
+                          "ands x0, x0, #0xf")])
+        (define result (validate-instruction ins))
+        (check-true (validation-error? result) (format "~a" (ast->string ins)))
+        (define msg (first-smart-suggestion result))
+        (check-not-false msg (format "~a" (ast->string ins)))
+        (check-true (and msg (string-contains? msg expect)) (format "~a" msg))))
+
+    (test-case "mov 立即数不受位掩码约束 (含负数)"
+      (for ([ins (list (make-ins 'mov (xreg 1) (imm -16))
+                       (make-ins 'mov (xreg 0) (imm 1234))
+                       (make-ins 'mov (wreg 0) (imm #xfffffff0)))])
+        (check-true (validation-ok? (validate-instruction ins))
+                    (format "~a" (ast->string ins))))))
+
+   ;; --------------------------------------------------------
    ;; validation-hint 结构
    ;; --------------------------------------------------------
    (test-suite

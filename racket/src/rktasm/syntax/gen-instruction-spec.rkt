@@ -53,9 +53,25 @@
          (and mnemonic
               (let-values ([(operand-names syntax-class template)
                             (analyze-assembly* rules assembly)])
-                (let ([constraints (extract-constraints* encoding)]
-                      [operand-fields (extract-operand-fields* assembly)])
+                (let* ([operand-fields (extract-operand-fields* assembly)]
+                       [constraints (bitmask-constraints
+                                     (extract-constraints* encoding)
+                                     operand-fields)])
                   (list encoding-id mnemonic template constraints operand-fields)))))))
+
+;; 逻辑立即数 (imm__bitmask_x / imm__bitmask_w 操作数): 汇编操作数是整个位掩码,
+;; N:immr:imms 是它的编码而非取值范围; 用一条 bitmask-imm 约束替换 immr/imms
+(define (bitmask-constraints constraints operand-fields)
+  (define width
+    (for/or ([f (in-list operand-fields)])
+      (match (regexp-match #rx"^imm__bitmask_([xw])" f)
+        [(list _ "x") 64]
+        [(list _ "w") 32]
+        [_ #f])))
+  (if width
+      (append (filter (lambda (c) (not (member (car c) '("immr" "imms")))) constraints)
+              (list (list "imm__bitmask" `(bitmask-imm ,width))))
+      constraints))
 
 ;; 提取约束
 (define (extract-constraints* encoding)

@@ -111,6 +111,8 @@
        (cons field (reg-range min max))]
       [(list field (list 'imm-range min max step))
        (cons field (imm-range min max step))]
+      [(list field (list 'bitmask-imm width))
+       (cons field (bitmask-imm width))]
       [(list field (list 'element-size sizes ...))
        (cons field (element-size sizes))]
       [_ c])))

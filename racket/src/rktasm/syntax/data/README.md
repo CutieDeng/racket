@@ -51,6 +51,18 @@ instruction-spec.rktd (核心)
    ("imm12" (imm-range 0 4095 1))))
 ```
 
+逻辑立即数编码 (`*_log_imm`, 操作数 `imm__bitmask_x/w`) 的 N:immr:imms 是位掩码的
+编码而非取值范围, 生成器以一条 `bitmask-imm` 约束代替 immr/imms 的 `imm-range`:
+
+```scheme
+("AND_64_log_imm" and "SP, XZR, UInteger"
+  (("Rn" (reg-range 0 31))
+   ("Rd" (reg-range 0 31))
+   ("imm__bitmask" (bitmask-imm 64))) ...)
+```
+
+文件末尾有一段手工追加的 movz/movk 带 shift 变体, 重新生成时须保留。
+
 ### cached/index-layer1.rktd
 
 助记符到 Layer1 类的索引。
@@ -161,7 +173,7 @@ Layer2 签名通过 `layer2->layer1` 计算结构类：
 - 助记符数: 1527
 - Layer1 类: 13 种
 - Layer2 签名: ~200 种
-- Layer3 约束类型: 6 种
+- Layer3 约束类型: 7 种
 
 ## 旧文件迁移
 

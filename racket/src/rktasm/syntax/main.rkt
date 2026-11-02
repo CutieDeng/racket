@@ -70,13 +70,15 @@
   (struct-out reg-range)
   (struct-out imm-range)
   (struct-out imm-values)
+  (struct-out bitmask-imm)
   (struct-out arrangement)
   (struct-out element-size)
   (struct-out pred-mode-constraint)
   validate-constraint
   check-reg-range
   check-imm-range
-  check-imm-values)
+  check-imm-values
+  check-bitmask-imm)
 
 ;; Re-export class.rkt (Layer1)
 (provide
