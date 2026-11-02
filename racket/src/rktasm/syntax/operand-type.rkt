@@ -330,6 +330,9 @@
     ;; 内存
     [(ast-mem _ _ _ _ _ _) 'memory]
 
+    ;; 前变址的 "!" (按模板排列的操作数)
+    [(ast-writeback _) 'pre-index]
+
     ;; 寄存器列表
     [(ast-reglist _ _) 'reg-list]
 

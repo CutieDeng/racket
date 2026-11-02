@@ -9,7 +9,8 @@
 ;; 位置 1 起 (与 validator 的第 N 个操作数一致)。
 
 (require "../parser/ast.rkt"
-         "constraint.rkt")
+         "constraint.rkt"
+         "memory-operand.rkt")
 
 (provide resolve-operand-constraint
          operand-constraint-ok?
@@ -185,6 +186,9 @@
           (list 'message (format "下标 ~a 超出范围 [0, ~a] (第 ~a 个操作数为 ~a 字节向量)"
                                  (ast-imm-value imm) (sub1 bytes) vec-pos bytes)))]
     [(choice-relation entries) (choice-violation entries operands)]
+    [(memory-relation pos base forms)
+     (define msg (memory-violation base forms (operand-at operands pos)))
+     (and msg (list 'message (format "第 ~a 个操作数: ~a" pos msg)))]
     [(operand-forms-relation entries)
      (for/or ([e (in-list entries)])
        (define pos (car e))
@@ -196,6 +200,10 @@
            [('imm (ast-label name #f _)) (format "应为立即数, 不是符号 ~a" name)]
            [('lane (ast-reg (or 'v 'z) _ _ #f _ _ _)) "须带元素下标 (如 v1.s@1)"]
            [('whole (ast-reg (or 'v 'z) _ _ (? values) _ _ _)) "不能带元素下标"]
+           [((and w (or 'b 'h 's 'd 'q)) (ast-reg (and k (or 'b 'h 's 'd 'q)) _ _ _ _ _ _))
+            (and (not (eq? w k)) (format "应为 ~a 寄存器" w))]
+           [((list 'reglist n) (ast-reglist regs _))
+            (and (not (= n (length regs))) (format "寄存器列表应有 ~a 个寄存器" n))]
            [(_ _) #f]))
        (and msg (list 'message (format "第 ~a 个操作数~a" pos msg))))]
     [(implied-extend-relation sp-positions r-pos)

@@ -11,7 +11,8 @@
 (require "extract/loader.rkt"
          "extract/syntax-variant.rkt"
          "constraint.rkt"
-         "spec-entry.rkt")
+         "spec-entry.rkt"
+         "memory-spec.rkt")
 
 (provide extract-instruction-spec
          save-instruction-spec)
@@ -162,7 +163,7 @@
                 (hash-ref (hash-ref node '_meta (hash)) 'encoded_in (hash))
                 (encoding-field-widths encoding)
                 encoding-fixed (variant-fixed v) (variant-absent v)
-                mnemonic (template-parts template) marks))
+                mnemonic (template-parts template) marks (variant-symbols v)))
         (define table (if positional? (operand-table ctx constraints) (make-operand-table '() '())))
         (define wx-positions (wx-choice-positions ctx))
         (cons (make-spec-entry id mnemonic template constraints operand-fields table)
@@ -180,8 +181,9 @@
 ;;   absent         取了空候选的可选组里的 display 集合
 ;;   parts          模板各部分 (位置 1 起)
 ;;   marks          ((kind value 位置) ...), 见 analyze-assembly/marks
+;;   symbols        展开后的汇编符号
 (struct vctx (rules encoding-id encoded-in field-widths encoding-fixed variant-fixed
-              absent mnemonic parts marks))
+              absent mnemonic parts marks symbols))
 
 (define (fields-of ctx display)
   (for/list ([f (in-list (hash-ref (vctx-encoded-in ctx) (string->symbol display) '()))])
@@ -496,7 +498,7 @@
                 #:when (and (pair? fields) (andmap string? fields))
                 [c (in-value (operand-constraint ctx display fields
                                                  (regexp-match? #rx"^SInteger" part)
-                                                 constraints))]
+                                                 constraints pos))]
                 #:when c)
       (list pos c)))
   (define literal-operands
@@ -510,10 +512,55 @@
            (vector-index-relations ctx)
            (if (null? entries) '() (list `(choices ,@entries)))
            (implied-extend-relations ctx)
-           (operand-forms-relations ctx))))
+           (operand-forms-relations ctx)
+           (memory-relations ctx))))
+
+;; 内存操作数 (见 memory-spec.rkt): 逗号之后的 "[" 起, 到配对的 "]"
+(define (memory-relations ctx)
+  (define syms (vctx-symbols ctx))
+  (define start
+    (let loop ([ss syms] [i 0] [prev #f] [depth 0])
+      (match ss
+        ['() #f]
+        [(cons s rest)
+         (define lit (symbol-literal s))
+         (define rid (rule-ref-id s))
+         (cond
+           [(and (equal? lit "[") (zero? depth) (equal? prev "COMMA")) i]
+           [lit (loop rest (add1 i) lit
+                      (+ depth (length (regexp-match* #rx"{" lit)) (- (length (regexp-match* #rx"}" lit)))))]
+           [(member rid '("OPT_SPACE" "hash")) (loop rest (add1 i) prev depth)]
+           [else (loop rest (add1 i) rid depth)])])))
+  (define-values (content _end) (if start (memory-operand-symbols syms start) (values #f #f)))
+  (define spec
+    (and content
+         (memory-forms (vctx-rules ctx) (vctx-encoded-in ctx) (vctx-field-widths ctx)
+                       (vctx-encoding-fixed ctx) (vctx-mnemonic ctx) content)))
+  ;; 位置: 基址符号 (括号内第一个带 display 的规则) 落入的模板部分
+  (define base-display
+    (and content
+         (for/or ([s (in-list content)])
+           (define r (and (rule-ref-id s) (rule-of (vctx-rules ctx) (rule-ref-id s))))
+           (and r (let ([d (hash-ref r 'display #f)]) (and (string? d) d))))))
+  (define pos
+    (and base-display
+         (for/first ([m (in-list (vctx-marks ctx))]
+                     #:when (and (eq? (first m) 'display) (equal? (second m) base-display)
+                                 (let ([p (part-at ctx (third m))]) (and p (regexp-match? #rx"^\\[" p)))))
+           (third m))))
+  ;; CAS/CASP 的 [Xn{, #0}]: clang 不收 #0 (GNU as 收), 只留无偏移
+  (define forms
+    (and spec
+         (if (regexp-match? #rx"^casp?(a|al|l)?[bh]?$" (symbol->string (vctx-mnemonic ctx)))
+             (remove '(literal 0) (second spec))
+             (second spec))))
+  (if (and spec pos)
+      (list `(memory ,pos ,(first spec) ,forms))
+      '()))
 
 ;; 操作数写法 (见 constraint.rkt operand-forms-relation), 由模板部分与 display 定:
-;; SP/WSP 与 XZR/WZR 部分, 整数部分 (不是 <label> 的), 向量寄存器部分有无下标
+;; SP/WSP 与 XZR/WZR 部分, 整数部分 (不是 <label> 的), 向量寄存器部分有无下标,
+;; SIMD&FP 标量的宽度
 (define (operand-forms-relations ctx)
   (define label-positions
     (for/list ([o (in-list (display-occurrences ctx))] #:when (equal? (second o) "<label>"))
@@ -529,6 +576,15 @@
                           'imm]
                          [(regexp-match? #rx"^[VZ]UInteger\\.[0-9]*[BHSDQ]\\[" p) 'lane]
                          [(regexp-match? #rx"^[VZ]UInteger\\.[0-9]*[BHSDQ]$" p) 'whole]
+                         ;; SIMD&FP 标量 (类型层 B/H/S/D/Q 同为 simd-scalar); 选项规则
+                         ;; (<V>) 落在该位置时宽度可变, 不查
+                         [(and (regexp-match? #rx"^[BHSDQ]UInteger$" p)
+                               (not (memv i (choice-mark-positions ctx))))
+                          (string->symbol (string-downcase (substring p 0 1)))]
+                         ;; 寄存器列表的个数 ({Zn1.T-Zn4.T} 这样的区间写法个数看不出, 不查)
+                         [(and (regexp-match? #rx"^{" p) (not (regexp-match? #rx"-" p))
+                               (pair? (regexp-match* #rx"[VZP] ?UInteger" p)))
+                          `(reglist ,(length (regexp-match* #rx"[VZP] ?UInteger" p)))]
                          [else #f]))]
                 #:when form)
       (cons i form)))
@@ -541,7 +597,7 @@
 
 (define (imm-field? f) (regexp-match? #rx"^(imm|uimm|simm)" f))
 
-(define (operand-constraint ctx display fields signed? constraints)
+(define (operand-constraint ctx display fields signed? constraints pos)
   (define mnemonic (vctx-mnemonic ctx))
   (define field-widths (vctx-field-widths ctx))
   (define parts (vctx-parts ctx))
@@ -549,6 +605,11 @@
   (cond
     [(shift-fields? fields)
      `(shift-imm ,(if (memq mnemonic left-shift-mnemonics) 'left 'right))]
+    ;; 后变址的偏移 ([Xn], #imm): 与括号内的偏移同样按访问大小缩放
+    [(and (member display '("<imm>" "<simm>"))
+          (let ([p (part-at ctx (sub1 pos))]) (and p (regexp-match? #rx"^\\[" p)))
+          (access-scale mnemonic fields (vctx-encoding-fixed ctx)))
+     => (lambda (scale) `(imm-range ,@(offset-range width signed? scale) ,scale))]
     ;; ADDG/SUBG #uimm6: 字段 imm6 是 offset/16
     [(and (memq mnemonic '(addg subg)) (equal? display "<uimm6>"))
      '(imm-range 0 1008 16)]
@@ -643,7 +704,7 @@
                  (let ([l (simple-literal rules a)]) (and l (string-upcase l)))))
   (define source
     (cond
-      [(or (null? lits) (memv #f lits) (not part) (regexp-match? #rx"^[[{]" part)) #f]
+      [(or (null? lits) (memv #f lits) (not part) (regexp-match? #rx"^\\[" part)) #f]
       [(andmap (lambda (l) (member l '("W" "X"))) lits) #f]
       [(and (regexp-match? #rx"\\." part)
             (andmap (lambda (l) (regexp-match? #rx"^[0-9]*[BHSDQ]$" l)) lits))

@@ -339,7 +339,12 @@
 (define (flatten-symbol rules sym visited)
   (match (hash-ref sym '_type #f)
     ["Instruction.Symbols.Literal"
-     (list (list 'literal (hash-ref sym 'value "")))]
+     (define v (hash-ref sym 'value ""))
+     ;; 内存操作数的 "]" 可连在前一记号上 ('3]' 的 LSL #3]、'.D]'、'VL]'): 拆开,
+     ;; 否则括号不闭合, 整个内存部分从模板里丢失
+     (match (regexp-match #rx"^(#?[0-9]+|\\.[BHSDQ]|VL)\\]$" v)
+       [(list _ prefix) (list (list 'literal prefix) (list 'literal "]"))]
+       [_ (list (list 'literal v))])]
 
     ["Instruction.Symbols.RuleReference"
      (define rule-id (hash-ref sym 'rule_id #f))

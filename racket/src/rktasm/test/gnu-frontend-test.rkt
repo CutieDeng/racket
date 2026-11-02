@@ -1303,6 +1303,21 @@ ASM
      (check-equal? (ast-extend-kind (ast-mem-extend mem)) 'uxtw)
      (check-equal? (ast-extend-amount (ast-mem-extend mem)) 2))
 
+   (test-case "GNU SVE [Xn, #imm, MUL VL] lowers to ast-mem with a mul vl shift"
+     (define results
+       (parse-gnu #<<ASM
+load_vl:
+  ld1d {z0.d}, p0/z, [x0, #-3, mul vl]
+  ret
+.size load_vl, .-load_vl
+ASM
+                  ))
+     (check-equal? (parse-results-error-count results) 0)
+     (define mem (caddr (ast-ins-operands (car (instructions results)))))
+     (check-true (ast-mem? mem))
+     (check-equal? (ast-imm-value (ast-mem-offset mem)) -3)
+     (check-equal? (ast-shift-kind (ast-mem-shift mem)) '|mul vl|))
+
    (test-case "GNU relocation expressions lower to existing label reloc AST"
      (define results
        (parse-gnu #<<ASM

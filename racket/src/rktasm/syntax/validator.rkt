@@ -14,6 +14,7 @@
          "class.rkt"
          "bitfield-alias.rkt"
          "mov-alias.rkt"
+         "memory-operand.rkt"
          "operand-check.rkt"
          racket/runtime-path)
 
@@ -190,7 +191,9 @@
 
 (define (validate-instruction ins)
   (match ins
-    [(ast-ins mnem _ operands _)
+    [(ast-ins mnem _ source-operands _)
+     ;; 前/后变址的内存操作数按模板拆开 (memory-operand.rkt)
+     (define operands (template-operands source-operands))
      ;; 提取实际信息 (使用缓存计算)
      (define actual-sig (map classify-ast-operand operands))
      (define actual-class (layer2->layer1/cached actual-sig))

@@ -12,6 +12,7 @@
   (struct-out ast-shift)
   (struct-out ast-extend)
   (struct-out ast-mem)
+  (struct-out ast-writeback)
   (struct-out ast-reglist)
   (struct-out ast-cond)
   (struct-out ast-ins)
@@ -118,6 +119,10 @@
 ;; loc: srcloc
 (struct ast-mem (base offset index-mode shift extend loc) #:transparent)
 
+;; 前变址的 "!": 解析器不产生, 只出现在校验时按模板排列的操作数里
+;; ([Xn, #imm]! 在模板里是 "[...]" 与 "!" 两部分, 见 syntax/memory-operand.rkt)
+(struct ast-writeback (loc) #:transparent)
+
 ;; 寄存器列表 (显式 { reg ... })
 (struct ast-reglist (regs loc) #:transparent)
 
@@ -148,6 +153,7 @@
     [(ast-extend _ _ loc) loc]
     [(ast-cond _ loc) loc]
     [(ast-mem _ _ _ _ _ loc) loc]
+    [(ast-writeback loc) loc]
     [(ast-reglist _ loc) loc]
     [(ast-ins _ _ _ loc) loc]
     [(ast-directive _ _ _ loc) loc]

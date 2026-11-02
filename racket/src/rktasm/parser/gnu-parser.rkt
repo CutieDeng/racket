@@ -273,6 +273,13 @@
   (define extend #f)
   (match (cdr parts)
     ['() (void)]
+    ;; SVE: [Xn, #imm, MUL VL]; MUL VL 记作移位 |mul vl| (输出按种类名原样写回)
+    [(list off (pregexp #px"^(?i:mul\\s+vl)$"))
+     (define n (parse-number-token off))
+     (unless n
+       (error 'gnu-parser "invalid SVE VL offset: ~a" off))
+     (set! offset (ast-imm n (loc source line)))
+     (set! shift (ast-shift '|mul vl| #f (loc source line)))]
     [(list off)
      (define n (parse-number-token off))
      (set! offset
@@ -285,10 +292,6 @@
      (define-values (s e) (parse-memory-modifier modifier source line))
      (set! shift s)
      (set! extend e)]
-    [(or (list off "mul" "vl")
-         (list off "mul vl"))
-     (set! offset (or (parse-number-token off)
-                      (error 'gnu-parser "invalid SVE VL offset: ~a" off)))]
     [_
      (error 'gnu-parser "unsupported memory operand: ~a" text)])
   (cond

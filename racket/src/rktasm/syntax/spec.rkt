@@ -210,6 +210,7 @@
     [(list 'choices entries ...) (choice-relation entries)]
     [(list 'implied-extend sps r-pos) (implied-extend-relation sps r-pos)]
     [(list 'operand-forms entries ...) (operand-forms-relation entries)]
+    [(list 'memory pos base forms) (memory-relation pos base forms)]
     [_ #f]))
 
 ;; ============================================================

@@ -15,6 +15,7 @@
   (struct-out choice-relation)
   (struct-out implied-extend-relation)
   (struct-out operand-forms-relation)
+  (struct-out memory-relation)
   (struct-out arrangement)
   (struct-out element-size)
   (struct-out pred-mode-constraint)
@@ -117,7 +118,12 @@
 ;;   imm    立即数: 不能是不带重定位的符号 (标号只出现在 <label> 处)
 ;;   lane   带元素下标的向量寄存器 (Vn.S[1], rktasm 写作 v1.s@1)
 ;;   whole  不带元素下标的向量寄存器
+;;   b h s d q  SIMD&FP 标量寄存器的宽度
+;;   (reglist n)  寄存器列表有 n 个寄存器
 (struct operand-forms-relation (entries) #:transparent)
+
+;; 位置 pos 的内存操作数: base 与 forms 见 memory-spec.rkt (基址种类与偏移写法表)
+(struct memory-relation (pos base forms) #:transparent)
 
 ;; 扩展寄存器形式省略 {, <extend> {#<amount>}}: ARM ARM 只在 Rd/Rn 为 SP (WSP)
 ;; 时允许 (取 LSL, 即 UXTX/UXTW); sp-positions 至少一个是 SP, r-pos (64 位形式
