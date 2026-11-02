@@ -51,7 +51,22 @@
 
     (test-case "movz/movn 的 Rd 仍只写"
       (check-equal? (roles (make-ins 'movz (reg 'x 'r) (imm 1))) '(def use))
-      (check-equal? (roles (make-ins 'movn (reg 'x 'r) (imm 1))) '(def use))))))
+      (check-equal? (roles (make-ins 'movn (reg 'x 'r) (imm 1))) '(def use))))
+
+   (test-suite
+    "寄存器移位"
+
+    (test-case "lsl/lsr/asr Rd, Rn, Rm: Rd 只写"
+      (for ([m '(lsl lsr asr)] [k '(x w x)])
+        (check-equal? (roles (make-ins m (reg k 'd) (reg k 'a) (reg k 'b)))
+                      '(def use use)
+                      (symbol->string m))))
+
+    (test-case "SVE 谓词形式仍按数据库 (Zdn 读改写)"
+      (define zdn (ast-reg 'z 0 #f #f 'd #f no-srcloc))
+      (define pg (ast-reg 'p 0 #f #f #f 'm no-srcloc))
+      (define zm (ast-reg 'z 1 #f #f 'd #f no-srcloc))
+      (check-equal? (car (roles (make-ins 'lsl zdn pg zdn zm))) 'def+use)))))
 
 (module+ main
   (void (run-tests use-def-tests)))

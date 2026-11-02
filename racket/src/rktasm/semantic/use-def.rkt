@@ -144,11 +144,11 @@
      (use-def-result mnem op-refs)]
     [_ (use-def-result 'unknown '())]))
 
-;; GPR 位域指令及其别名、movk (带立即数的形式) 的目标操作数角色。
-;; 数据库按助记符索引: lsl/lsr/asr 取到的是 SVE 谓词形式 (Zdn 读改写),
-;; bfi/bfxil/bfc 没有条目, bfm 与 movk 的 Rd 被记成只写。BFM 族只替换 Rd
+;; GPR 移位/位域指令及其别名、movk 的目标操作数角色 (操作数只含 GPR、立即数、
+;; 移位关键字时适用)。数据库按助记符索引: lsl/lsr/asr 取到的是 SVE 谓词形式
+;; (Zdn 读改写), 立即数与寄存器移位 (lsl Xd, Xn, #sh / Xm) 的 Rd 因此多了一次
+;; 读; bfi/bfxil/bfc 没有条目, bfm 与 movk 的 Rd 被记成只写。BFM 族只替换 Rd
 ;; 的部分位, movk 只替换一个 16 位段, Rd 都是读改写。
-;; 寄存器移位 (lsl Xd, Xn, Xm) 不在此列, 仍按数据库。
 (define gpr-bitfield-roles
   (hash 'lsl 'def 'lsr 'def 'asr 'def
         'ubfm 'def 'sbfm 'def
@@ -162,7 +162,6 @@
        (pair? operands)
        (andmap (lambda (op) (or (gpr-operand? op) (ast-imm? op) (ast-shift? op))) operands)
        (gpr-operand? (car operands))
-       (ormap ast-imm? operands)
        role))
 
 (define (gpr-operand? op)
