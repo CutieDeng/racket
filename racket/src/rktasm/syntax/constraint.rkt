@@ -6,6 +6,7 @@
   (struct-out imm-range)
   (struct-out imm-values)
   (struct-out bitmask-imm)
+  (struct-out shift-imm)
   (struct-out arrangement)
   (struct-out element-size)
   (struct-out pred-mode-constraint)
@@ -35,6 +36,7 @@
 ;;   imm-range      ; 立即数范围 min-max
 ;;   imm-values     ; 特定立即数值列表
 ;;   bitmask-imm    ; 逻辑 (位掩码) 立即数, 32/64 位
+;;   shift-imm      ; 立即数移位量, 范围取决于元素大小 (validator 代入)
 ;;   arrangement    ; 向量排列 8B/16B/4H/...
 ;;   element-size   ; 元素大小 B/H/S/D
 ;;   pred-mode      ; 谓词模式 /Z /M
@@ -59,6 +61,11 @@
 ;;        由 validator 按操作数代入
 ;; 值是整个位掩码, 不是 immr/imms 字段本身
 (struct bitmask-imm (width) #:transparent)
+
+;; 立即数移位量 (SIMD immh:immb, SVE tsz:imm3 等): dir 为 'left ([0, esize-1])
+;; 或 'right ([1, esize]); esize 由 validator 取操作数中最小的元素大小后改写为
+;; imm-range, 未改写 (元素大小未知) 时不通过
+(struct shift-imm (dir) #:transparent)
 
 ;; 向量排列约束
 ;; arrangements: 允许的排列列表 (如 '(8B 16B 4H 8H 2S 4S 2D))
@@ -87,6 +94,7 @@
      (check-imm-values value vals)]
     [(bitmask-imm width)
      (and (exact-integer? width) (check-bitmask-imm value width))]
+    [(shift-imm _) #f]
     [(arrangement arrs)
      (check-arrangement value arrs)]
     [(element-size sizes)

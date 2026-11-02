@@ -279,12 +279,14 @@
               (define operand-values (extract-immediate-values transformed-ops))
               (define constraint-db (get-constraint-db))
               (define valid-encodings
-                (parameterize ([current-element-bits (operand-element-bits transformed-ops)])
+                (parameterize ([current-element-bits (operand-element-bits transformed-ops)]
+                               [current-min-element-bits (operand-min-element-bits transformed-ops)])
                   (filter-valid-encodings encodings operand-values constraint-db)))
 
               (cond
                 [(null? valid-encodings)
-                 (parameterize ([current-element-bits (operand-element-bits transformed-ops)])
+                 (parameterize ([current-element-bits (operand-element-bits transformed-ops)]
+                                [current-min-element-bits (operand-min-element-bits transformed-ops)])
                    (make-error 'layer3 mnem actual-class actual-sig
                                (format-constraint-error encodings operand-values constraint-db)
                                (constraint-hints encodings operand-values constraint-db)))]
@@ -670,11 +672,17 @@
 
 (define (find-matching-constraint constraints field-name)
   (resolve-element-width
-   (or (hash-ref constraints field-name #f)
-       (and (string-prefix? field-name "imm")
-            (for/first ([key (in-hash-keys constraints)]
-                        #:when (string-prefix? key "imm"))
-              (hash-ref constraints key))))))
+   (cond
+     ;; 生成器给出按操作数位置的约束 ("@N") 时只用它: 第 N 个操作数的立即数
+     [(and (regexp-match? #rx"^imm[0-9]+$" field-name)
+           (for/or ([key (in-hash-keys constraints)]) (string-prefix? key "@")))
+      (hash-ref constraints (string-append "@" (substring field-name 3)) #f)]
+     [else
+      (or (hash-ref constraints field-name #f)
+          (and (string-prefix? field-name "imm")
+               (for/first ([key (in-hash-keys constraints)]
+                           #:when (string-prefix? key "imm"))
+                 (hash-ref constraints key))))])))
 
 ;; SVE 逻辑立即数 (bitmask-imm elem) 的位宽: 阶段 5 按操作数中 Z 寄存器的元素设置
 (define current-element-bits (make-parameter #f))
@@ -682,7 +690,39 @@
 (define (resolve-element-width constraint)
   (match constraint
     [(bitmask-imm 'elem) (bitmask-imm (current-element-bits))]
+    [(shift-imm dir)
+     (define e (current-min-element-bits))
+     (cond
+       [(not e) constraint]
+       [(eq? dir 'left) (imm-range 0 (sub1 e) 1)]
+       [else (imm-range 1 e 1)])]
     [_ constraint]))
+
+;; 立即数移位的元素大小: 各寄存器操作数中最小的元素位宽 (窄化右移取目标,
+;; 加宽左移取源); 阶段 5 设置
+(define current-min-element-bits (make-parameter #f))
+
+(define (operand-min-element-bits operands)
+  (define sizes
+    (for/list ([op (in-list operands)]
+               #:when (ast-reg? op))
+      (define kind (ast-reg-kind op))
+      (define element (ast-reg-element op))
+      (cond
+        [(memq kind '(v z)) (element-bits element)]
+        [(memq kind '(b h s d q)) (element-bits kind)]
+        [else #f])))
+  (define known (filter values sizes))
+  (and (pair? known) (apply min known)))
+
+(define (element-bits e)
+  (case e
+    [(b 8b 16b) 8]
+    [(h 4h 8h) 16]
+    [(s 2s 4s) 32]
+    [(d 1d 2d) 64]
+    [(q 1q) 128]
+    [else #f]))
 
 ;; 第一个带 b/h/s/d 元素后缀的 Z 寄存器的元素位宽
 (define (operand-element-bits operands)

@@ -314,6 +314,45 @@
                     (format "~a" (ast->string ins))))))
 
    ;; --------------------------------------------------------
+   ;; 按操作数位置的立即数约束 (多立即数字段 / 立即数移位)
+   ;; --------------------------------------------------------
+   (test-suite
+    "validate-instruction: 立即数移位与多字段立即数"
+
+    (test-case "移位量范围取决于元素大小与方向"
+      (define (ok? ins) (validation-ok? (validate-instruction ins)))
+      (for ([ins (list (make-ins 'ushr (vreg 0 '4s) (vreg 1 '4s) (imm 25))
+                       (make-ins 'ushr (vreg 0 '4s) (vreg 1 '4s) (imm 32))
+                       (make-ins 'ushr (vreg 0 '16b) (vreg 1 '16b) (imm 8))
+                       (make-ins 'shl (vreg 0 '2d) (vreg 1 '2d) (imm 63))
+                       (make-ins 'shl (vreg 0 '8b) (vreg 1 '8b) (imm 0))
+                       (make-ins 'sshll (vreg 0 '8h) (vreg 1 '8b) (imm 7))
+                       (make-ins 'shrn (vreg 0 '8b) (vreg 1 '8h) (imm 8))
+                       (make-ins 'sshr (dreg 0) (dreg 1) (imm 64))
+                       (make-ins 'asr (zreg 0 's) (zreg 1 's) (imm 32))
+                       (make-ins 'lsl (zreg 0 'b) (zreg 1 'b) (imm 7)))])
+        (check-true (ok? ins) (format "~a" (ast->string ins))))
+      (for ([ins (list (make-ins 'ushr (vreg 0 '4s) (vreg 1 '4s) (imm 33))
+                       (make-ins 'ushr (vreg 0 '4s) (vreg 1 '4s) (imm 0))
+                       (make-ins 'ushr (vreg 0 '16b) (vreg 1 '16b) (imm 9))
+                       (make-ins 'shl (vreg 0 '2d) (vreg 1 '2d) (imm 64))
+                       (make-ins 'sshll (vreg 0 '8h) (vreg 1 '8b) (imm 8))
+                       (make-ins 'shrn (vreg 0 '8b) (vreg 1 '8h) (imm 9))
+                       (make-ins 'asr (zreg 0 's) (zreg 1 's) (imm 33))
+                       (make-ins 'lsl (zreg 0 'b) (zreg 1 'b) (imm 8)))])
+        (check-false (ok? ins) (format "~a" (ast->string ins)))))
+
+    (test-case "多字段立即数: addg/ext/index"
+      (define (ok? ins) (validation-ok? (validate-instruction ins)))
+      (check-true (ok? (make-ins 'addg (xreg 0) (xreg 1) (imm 1008) (imm 15))))
+      (check-false (ok? (make-ins 'addg (xreg 0) (xreg 1) (imm 20) (imm 3))))
+      (check-false (ok? (make-ins 'addg (xreg 0) (xreg 1) (imm 16) (imm 16))))
+      (check-true (ok? (make-ins 'ext (zreg 0 'b) (zreg 0 'b) (zreg 1 'b) (imm 255))))
+      (check-false (ok? (make-ins 'ext (zreg 0 'b) (zreg 0 'b) (zreg 1 'b) (imm 256))))
+      (check-true (ok? (make-ins 'index (zreg 0 's) (imm -16) (imm 15))))
+      (check-false (ok? (make-ins 'index (zreg 0 's) (imm -17) (imm 1))))))
+
+   ;; --------------------------------------------------------
    ;; validation-hint 结构
    ;; --------------------------------------------------------
    (test-suite

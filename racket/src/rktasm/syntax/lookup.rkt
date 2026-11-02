@@ -113,6 +113,8 @@
        (cons field (imm-range min max step))]
       [(list field (list 'bitmask-imm width))
        (cons field (bitmask-imm width))]
+      [(list field (list 'shift-imm dir))
+       (cons field (shift-imm dir))]
       [(list field (list 'element-size sizes ...))
        (cons field (element-size sizes))]
       [_ c])))

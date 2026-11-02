@@ -181,6 +181,8 @@
      (imm-values vals)]
     [(list 'bitmask-imm width)
      (bitmask-imm width)]
+    [(list 'shift-imm dir)
+     (shift-imm dir)]
     [(list 'element-size sizes ...)
      (element-size sizes)]
     [_ #f]))

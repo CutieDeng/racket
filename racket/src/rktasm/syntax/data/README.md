@@ -64,6 +64,10 @@ instruction-spec.rktd (核心)
 SVE 逻辑立即数 (`and/orr/eor/dupm` 的 `imm13`) 写作 `(bitmask-imm elem)`: 位宽取 Z
 寄存器的元素大小 (.b/.h/.s/.d → 8/16/32/64), 由 validator 按操作数代入。
 
+带 ≥2 个 imm* 字段的编码与立即数移位编码另有按操作数位置的约束 `("@N" ...)`
+(N 与 validator 的第 N 个操作数同号), validator 遇到 `@` 键时只按位置取约束;
+移位量写作 `(shift-imm left|right)`, 按操作数中最小的元素大小代入范围。
+
 32 位位域/提取编码 (sf='0' 且 N='0': UBFM/SBFM/BFM/EXTR 的 W 形式) 的 immr/imms
 在 MRS 中仍写作 6 位任意值, 生成器按 ARM ARM 收窄为 `(imm-range 0 31 1)`。
 

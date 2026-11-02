@@ -320,6 +320,8 @@
        (format "立即数 ~a 不在允许值列表中" value)]
       [(bitmask-imm width)
        (format "立即数 ~a 不能编码为 ~a 位逻辑立即数" value width)]
+      [(shift-imm dir)
+       (format "移位量 ~a 超出范围 (取决于元素大小)" value)]
       [(element-size sizes)
        (format "元素大小 ~a 不在允许列表中" value)]
       [_ (format "约束验证失败: ~a = ~a" field-name value)]))

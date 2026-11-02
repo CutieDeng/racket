@@ -60,7 +60,112 @@
                                        (extract-constraints* encoding) encoding)
                                       operand-fields)
                                      template)])
-                  (list encoding-id mnemonic template constraints operand-fields)))))))
+                  (list encoding-id mnemonic template
+                        (append constraints
+                                (operand-constraints rules node encoding constraints
+                                                     template mnemonic))
+                        operand-fields)))))))
+
+;; ------------------------------------------------------------
+;; 按操作数位置的立即数约束 ("@N", N 与 validator 的 immN 同号)
+;; ------------------------------------------------------------
+;; 只对两类编码生成: 带 ≥2 个 imm* 字段的 (否则 validator 按名字前缀取其中
+;; 一个字段的范围去校验整个操作数), 以及立即数移位 (immh:immb, tsz*:imm*;
+;; 移位量范围取决于元素大小)。操作数与字段的对应取自 MRS _meta.encoded_in;
+;; 操作数位置按汇编符号的顶层逗号计数, 并核对模板该位置确是立即数。
+(define left-shift-mnemonics
+  '(shl sli sqshl uqshl sqshlu sshll ushll sshll2 ushll2
+    lsl sshllb sshllt ushllb ushllt))
+
+(define (operand-constraints rules node encoding constraints template mnemonic)
+  (define field-widths (encoding-field-widths encoding))
+  (define encoded-in (hash-ref (hash-ref node '_meta (hash)) 'encoded_in (hash)))
+  (define imm-field-count
+    (for/sum ([c (in-list constraints)]) (if (regexp-match? #rx"^imm" (car c)) 1 0)))
+  (define positions (symbol-positions rules (hash-ref node 'assembly (hash))))
+  (define parts (template-parts template))
+  (define entries
+    (for*/list ([(sym fields-json) (in-hash encoded-in)]
+                [display (in-value (symbol->string sym))]
+                [pos (in-value (hash-ref positions display #f))]
+                #:when (and pos (<= pos (length parts))
+                            (regexp-match? #rx"^[US]Integer" (list-ref parts (sub1 pos))))
+                [fields (in-value (for/list ([f (in-list fields-json)])
+                                    (hash-ref f 'value #f)))]
+                #:when (andmap string? fields))
+      (list pos display fields
+            (regexp-match? #rx"^SInteger" (list-ref parts (sub1 pos))))))
+  (define shift-encoding?
+    (for/or ([e (in-list entries)])
+      (shift-fields? (third e))))
+  (if (or (>= imm-field-count 2) shift-encoding?)
+      (for/list ([e (in-list entries)])
+        (match-define (list pos display fields signed?) e)
+        (list (format "@~a" pos)
+              (operand-constraint mnemonic display fields signed?
+                                  field-widths constraints)))
+      '()))
+
+(define (shift-fields? fields)
+  (or (member "immh" fields)
+      (and (ormap (lambda (f) (member f '("tszh" "tszl" "tsz" "tsize"))) fields)
+           (ormap (lambda (f) (regexp-match? #rx"^imm" f)) fields))))
+
+(define (operand-constraint mnemonic display fields signed? field-widths constraints)
+  (define width (for/sum ([f (in-list fields)]) (hash-ref field-widths f 0)))
+  (cond
+    [(shift-fields? fields)
+     `(shift-imm ,(if (memq mnemonic left-shift-mnemonics) 'left 'right))]
+    ;; ADDG/SUBG #uimm6: 字段 imm6 是 offset/16
+    [(and (memq mnemonic '(addg subg)) (equal? display "<uimm6>"))
+     '(imm-range 0 1008 16)]
+    [signed?
+     `(imm-range ,(- (expt 2 (sub1 width))) ,(sub1 (expt 2 (sub1 width))) 1)]
+    ;; 单字段: 沿用该字段的约束 (含 32 位位域的收窄)
+    [(and (= (length fields) 1) (assoc (car fields) constraints))
+     => cadr]
+    [else `(imm-range 0 ,(sub1 (expt 2 width)) 1)]))
+
+(define (encoding-field-widths encoding)
+  (for*/hash ([field (in-list (hash-ref encoding 'values '()))]
+              [name (in-value (hash-ref field 'name #f))]
+              #:when name)
+    (values name (hash-ref (hash-ref field 'range (hash)) 'width 0))))
+
+;; 汇编符号 display (如 "<shift>") -> 操作数位置 (1 起): SPACE 之后第一个操作数,
+;; 括号外的每个 COMMA 进一位 ({Zn1, Zn2} 与 [Xn, #imm] 在 AST 里各是一个操作数)
+(define (symbol-positions rules assembly)
+  (define-values (h _pos _depth)
+    (for/fold ([h (hash)] [pos 0] [depth 0])
+              ([sym (in-list (hash-ref assembly 'symbols '()))])
+      (define type (hash-ref sym '_type #f))
+      (define rid (and (equal? type "Instruction.Symbols.RuleReference")
+                       (hash-ref sym 'rule_id #f)))
+      (define lit (and (equal? type "Instruction.Symbols.Literal")
+                       (hash-ref sym 'value #f)))
+      (cond
+        [(string? lit)
+         (values h pos (+ depth
+                          (length (regexp-match* #rx"[[{]" lit))
+                          (- (length (regexp-match* #rx"[]}]" lit)))))]
+        [(not rid) (values h pos depth)]
+        [(equal? rid "SPACE") (values h 1 depth)]
+        [(equal? rid "COMMA") (values h (if (zero? depth) (add1 pos) pos) depth)]
+        [(and (> pos 0) (rule-display rules rid))
+         => (lambda (d) (values (if (hash-has-key? h d) h (hash-set h d pos)) pos depth))]
+        [else (values h pos depth)])))
+  h)
+
+(define (rule-display rules rid)
+  (define r (hash-ref rules (string->symbol rid) #f))
+  (and (hash? r)
+       (let ([d (hash-ref r 'display #f)])
+         (and (string? d) d))))
+
+(define (template-parts template)
+  (if (and (string? template) (not (string=? (string-trim template) "")))
+      (map string-trim (string-split template ","))
+      '()))
 
 ;; 32 位位域/提取 (sf='0', N='0': UBFM/SBFM/BFM/EXTR 的 W 形式): ARM ARM 规定
 ;; immr<5>/imms<5> 须为 0, MRS 的 immr 字段值仍写作 'xxxxxx'; 收窄为 [0, 31]
