@@ -93,11 +93,17 @@
   (define ticket-bytes (and ticket-ext (positive? (bytes-length ticket-ext)) ticket-ext))
   (define issue? (and ticket-ext (tls-config-ticket-key cfg) #t))      ; issue one when both support them
   (define t (and ticket-bytes (tls-config-ticket-key cfg) (open-ticket12 (tls-config-ticket-key cfg) ticket-bytes)))
+  ;; RFC 7627 §5.3: a session established with the extended master secret is
+  ;; resumed only by a ClientHello that offers it (otherwise the handshake is
+  ;; aborted); one established without it is not resumed at all (the RFC
+  ;; says SHOULD abort, and a full handshake is the safe continuation).
+  (when (and t (ticket12-ems? t) (not ems?))
+    (tls-fail ALERT-HANDSHAKE-FAILURE "session ticket of an extended-master-secret session offered without the extension"))
   ;; a renegotiation we started asks for the client's certificate, which only
   ;; a full handshake can do: a ticket the client offers then is not resumed
   (define resume?
-    (and t (not reneg)
-         (= (ticket12-suite t) (suite12-id suite)) (eq? (ticket12-ems? t) ems?) (eq? (ticket12-etm? t) etm?)
+    (and t (not reneg) ems?
+         (= (ticket12-suite t) (suite12-id suite)) (eq? (ticket12-etm? t) etm?)
          (< (- (machine-now m) (ticket12-issued-ms t)) (* 1000 7200))))
   (define hs (hs12s suite client-random #f ems? etm? alpn (sni-of ch) resume? secure-reneg? reneg client-cert
                     #f #f #f '() #f #f #f #f #f issue?))

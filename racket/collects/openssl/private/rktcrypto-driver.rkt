@@ -60,9 +60,13 @@
 ;; step from the same machine value, or feed later bytes first).
 (struct dconn (mbox in out lock wlock step-lock
                wake            ; semaphore posted when rbuf grows or the read direction ends (by any thread)
+               [pbuf #:mutable] ; the buffer transport reads land in (used only under step-lock); grows with the traffic
                role            ; 'client or 'server
                staged?         ; the handshake's own identity decision belongs to the caller
-               [rbuf #:mutable] [read-closed? #:mutable] [write-closed? #:mutable]
+               ;; received application data, a queue of chunks: rfront oldest first
+               ;; (consumed from rhead-off into its first chunk), rback newest first
+               [rfront #:mutable] [rback #:mutable] [rhead-off #:mutable]
+               [read-closed? #:mutable] [write-closed? #:mutable]
                [policy #:mutable]   ; (info -> decision): the context's trust policy
                keylog          ; (string -> void) or #f
                on-session      ; (session -> void) or #f: cache a resumable session
@@ -70,6 +74,39 @@
                [pending #:mutable]     ; staged: the tls-peer-identity being decided, or #f
                [decisions #:mutable]   ; count of in-connection decisions made so far
                [declined #:mutable]))  ; a renegotiation request the peer declined: the reason, or #f
+
+;; ---- the received-data queue ----
+(define PULL-MIN 4096)
+(define PULL-MAX 65536)
+;; the pull buffer, grown after a read that filled it: a handshake stays
+;; small, bulk traffic reaches 64 KiB reads
+(define (pull-buffer d)
+  (dconn-pbuf d))
+(define (note-pull! d tmp g)
+  (when (and (= g (bytes-length tmp)) (< g PULL-MAX))
+    (set-dconn-pbuf! d (make-bytes (min PULL-MAX (* 4 g))))))
+(define (rbuf-has? d) (or (pair? (dconn-rfront d)) (pair? (dconn-rback d))))
+(define (rbuf-push! d bs)
+  (unless (zero? (bytes-length bs))
+    (set-dconn-rback! d (cons bs (dconn-rback d)))))
+;; copy as much queued data as fits into bstr; -> the count
+(define (rbuf-take! d bstr)
+  (let loop ([pos 0])
+    (cond
+      [(= pos (bytes-length bstr)) pos]
+      [(null? (dconn-rfront d))
+       (cond
+         [(null? (dconn-rback d)) pos]
+         [else (set-dconn-rfront! d (reverse (dconn-rback d))) (set-dconn-rback! d '()) (set-dconn-rhead-off! d 0) (loop pos)])]
+      [else
+       (define head (car (dconn-rfront d)))
+       (define off (dconn-rhead-off d))
+       (define n (min (- (bytes-length bstr) pos) (- (bytes-length head) off)))
+       (bytes-copy! bstr pos head off (+ off n))
+       (cond
+         [(= (+ off n) (bytes-length head)) (set-dconn-rfront! d (cdr (dconn-rfront d))) (set-dconn-rhead-off! d 0)]
+         [else (set-dconn-rhead-off! d (+ off n))])
+       (loop (+ pos n))])))
 
 ;; map an exn:tls:verify / exn:fail into the alert to send on a rejection
 (define (verify-failure-alert e)
@@ -149,6 +186,7 @@
   (define verify-hostname? (and (eq? role 'client) (hash-ref opts 'verify-hostname? #f)))
   (define anchors (hash-ref opts 'trust-anchors '()))
   (define host (hash-ref opts 'host #f))
+  (define cache (hash-ref opts 'verify-cache #f))
   (let/ec reject
     (cond
       [(null? certs)
@@ -158,12 +196,12 @@
          [else (tls-accept #f)])]
       [else
        ;; chain: a failure here is fatal when we verify at all
+       (define outcome (validate-chain cache certs anchors purpose))   ; #t, or (cons alert message)
        (define chain-ok?
-         (with-handlers ([exn:fail? (lambda (e)
-                                      (if verify?
-                                          (reject (tls-reject (verify-failure-alert e) (exn-message e)))
-                                          #f))])
-           (verify-chain certs anchors #:purpose purpose) #t))
+         (cond
+           [(eq? outcome #t) #t]
+           [verify? (reject (tls-reject (car outcome) (cdr outcome)))]
+           [else #f]))
        ;; hostname (client): a mismatch is always fatal when checking
        (when verify-hostname?
          (with-handlers ([exn:fail? (lambda (e) (reject (tls-reject 42 (exn-message e))))])
@@ -177,6 +215,30 @@
                                (verify-ocsp-staple (tls-peer-identity-ocsp-staple info) (car certs) issuer (current-seconds))))
            (reject (tls-reject 44 "peer certificate revoked (OCSP stapled response)"))))
        (tls-accept (and chain-ok? #t))])))
+
+;; verify-chain's verdict for a chain against anchors: #t or (cons alert
+;; message). The context's cache (anchors -> ((purpose . certs) -> (expiry
+;; . verdict))) spares a resumed or repeated connection the path validation
+;; for a minute, within which a certificate's validity period is the same
+;; question; a change of anchors is a different key.
+(define VERDICT-TTL-MS 60000.0)
+(define (validate-chain cache certs anchors purpose)
+  (define (compute)
+    (with-handlers ([exn:fail? (lambda (e) (cons (verify-failure-alert e) (exn-message e)))])
+      (verify-chain certs anchors #:purpose purpose) #t))
+  (cond
+    [(not cache) (compute)]
+    [else
+     (define per-anchors (hash-ref! cache anchors make-hash))
+     (define key (cons purpose certs))
+     (define now (current-inexact-milliseconds))
+     (define hit (hash-ref per-anchors key #f))
+     (cond
+       [(and hit (< now (car hit))) (cdr hit)]
+       [else
+        (define v (compute))
+        (hash-set! per-anchors key (cons (+ now VERDICT-TTL-MS) v))
+        v])]))
 
 ;; =====================================================================
 ;; Driving the machine
@@ -229,7 +291,7 @@
 (define (handle-event! d e)
   (cond
     [(tls-app-data? e)
-     (set-dconn-rbuf! d (bytes-append (dconn-rbuf d) (tls-app-data-bytes e)))
+     (rbuf-push! d (tls-app-data-bytes e))
      (semaphore-post (dconn-wake d))]
     [(tls-established? e)
      (set-dconn-facts! d (conn-facts (tls-established-version e) (tls-established-suite e)
@@ -274,11 +336,12 @@
          (cond
            [(eq? which 'out) (loop bs off #t)]
            [else
-            (define tmp (make-bytes 16384))
+            (define tmp (pull-buffer d))
             (define g (with-transport-errors (read-bytes-avail!* tmp in)))
             (cond
               [(eof-object? g) (loop bs off #f)]        ; transport closed for reading; only wait on out now
               [(and (exact-integer? g) (> g 0))
+               (note-pull! d tmp g)
                (define-values (m* more evs) (tls-step (unbox (dconn-mbox d)) (tls-input-bytes (subbytes tmp 0 g))))
                (set-box! (dconn-mbox d) m*)
                (define pending (if (zero? (bytes-length more)) bs (bytes-append (subbytes bs off) more)))
@@ -294,11 +357,11 @@
   (begin0 (call-with-semaphore (dconn-step-lock d) (lambda () (pull/unlocked! d)))
     (settle! d)))
 (define (pull/unlocked! d)
-  (define tmp (make-bytes 16384))
+  (define tmp (pull-buffer d))
   (define g (with-transport-errors (read-bytes-avail!* tmp (dconn-in d))))
   (cond
     [(eof-object? g) 'eof]
-    [(and (exact-integer? g) (> g 0)) (step/unlocked! d (tls-input-bytes (subbytes tmp 0 g))) 'progress]
+    [(and (exact-integer? g) (> g 0)) (note-pull! d tmp g) (step/unlocked! d (tls-input-bytes (subbytes tmp 0 g))) 'progress]
     [else 'none]))
 
 ;; wait for transport input and feed it; a peer that closed its TLS write
@@ -339,8 +402,9 @@
   (define m (if (eq? role 'client) (make-tls-client config) (make-tls-server config)))
   (define keylog (hash-ref opts 'keylog #f))
   (define d (dconn (box m) in out (make-semaphore 1) (make-semaphore 1) (make-semaphore 1) (make-semaphore 0)
+                   (make-bytes PULL-MIN)
                    role staged?
-                   #"" #f #f
+                   '() '() 0 #f #f
                    (make-policy role opts)
                    keylog
                    (make-session-sink role opts)
@@ -365,20 +429,14 @@
   (call-with-semaphore
    (dconn-lock d)
    (lambda ()
-     (define (take-from-rbuf)
-       (define buf (dconn-rbuf d))
-       (define take (min (bytes-length bstr) (bytes-length buf)))
-       (bytes-copy! bstr 0 buf 0 take)
-       (set-dconn-rbuf! d (subbytes buf take))
-       take)
      (let loop ()
        (cond
-         [(positive? (bytes-length (dconn-rbuf d))) (take-from-rbuf)]
+         [(rbuf-has? d) (rbuf-take! d bstr)]
          [(dconn-read-closed? d) eof]
          [else
           (let drain () (when (semaphore-try-wait? (dconn-wake d)) (drain)))
           (cond
-            [(positive? (bytes-length (dconn-rbuf d))) (take-from-rbuf)]
+            [(rbuf-has? d) (rbuf-take! d bstr)]
             [(dconn-read-closed? d) eof]
             [else
              ;; transport bytes fed to the open connection: app data accumulates

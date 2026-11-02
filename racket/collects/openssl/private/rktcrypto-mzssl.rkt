@@ -61,6 +61,7 @@
   (hash-set! h 'keylogger #f)
   (hash-set! h 'ticket-key (random-bytes 32))  ; A2: key for the server's self-contained resumption tickets
   (hash-set! h 'staged-ticket-key (random-bytes 32))  ; ... and the key staged handshakes use (design §17.4)
+  (hash-set! h 'verify-cache (make-weak-hasheq))      ; chain verdicts, keyed by the anchors list (see the driver)
   (hash-set! h 'session-cache (make-hash))     ; A2: client caches host -> the last resumable session
   (case kind
     [(client) (ssl-client-context h)]
@@ -513,6 +514,7 @@
            'try-verify? (cx-ref context 'try-verify?)
            'verify-hostname? (cx-ref context 'verify-hostname?)
            'trust-anchors (cx-ref context 'trust-anchors)
+           'verify-cache (cx-ref context 'verify-cache)
            'keylog (keylog-emitter (cx-ref context 'keylogger))
            'suite-policy (cx-ref context 'suite-policy)
            'check-revocation (cx-ref context 'check-revocation)
@@ -543,6 +545,7 @@
            'request-client-cert (or (cx-ref context 'verify?) (cx-ref context 'try-verify?))
            'require-client-cert (cx-ref context 'verify?)
            'trust-anchors (cx-ref context 'trust-anchors)
+           'verify-cache (cx-ref context 'verify-cache)
            'client-ca-names (cx-ref context 'client-ca-names)
            'alpn-allow-no-match? (cx-ref context 'alpn-allow-no-match?)
            'ticket-key (cx-ref context (if staged? 'staged-ticket-key 'ticket-key))   ; A2: self-contained resumption tickets
