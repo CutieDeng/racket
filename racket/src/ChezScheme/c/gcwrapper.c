@@ -1362,6 +1362,7 @@ ptr S_gc(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots) {
   set_find_regions(1);
   r = gc_dispatch(tc, max_cg, min_tg, max_tg, count_roots);
   set_find_regions(0);
+  S_G.collect_region = 0; /* applies to one collection */
   S_refresh_regions_over();
   return r;
 }
@@ -1386,7 +1387,7 @@ static ptr gc_dispatch(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_
 #endif
   } else if (max_cg == 0 && min_tg == 1 && max_tg == 1
            && !S_G.must_mark_gen0 && S_G.locked_objects[0] == Snil
-           && (S_G.min_mark_gen > 0)) {
+           && (S_G.min_mark_gen > 0) && (S_G.collect_region == 0)) {
     if (REGIONS_EXIST()) S_gc_011r(tc); else S_gc_011(tc);
     return Svoid;
   } else if (REGIONS_EXIST()) {

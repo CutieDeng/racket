@@ -162,6 +162,7 @@ typedef struct _seginfo {
   unsigned char has_triggers : 1;           /* set if trigger_ephemerons or trigger_guardians is set */
   unsigned char must_mark : 2;              /* a form of locking, where 3 counts as "infinite" */
   unsigned char xfer_out : 1;               /* set during GC when an object moved from here to another region */
+  unsigned char area_start : 1;             /* first segment of a bump area (see `sweep_kept_region_areas` in "gc.c") */
   octet min_dirty_byte;                     /* dirty byte for full segment, effectively min(dirty_bytes) */
   U32 region;                               /* memory region that owns the segment, 0 for none; fits in padding */
   octet *list_bits;                         /* for `$list-bits-ref` and `$list-bits-set!` */
@@ -619,6 +620,9 @@ typedef struct thread_gc {
   ptr sweep_object;
   IBOOL sweep_object_recorded; /* `sweep_object` is in the set of `sweep_object_region` */
   U32 sweep_object_region;
+
+  /* the region that a region-local collection collects, or 0 */
+  U32 region_gc;
 
   /* region transfer in a major collection (see `REGION_EDGE` in "gc.c") */
   IBOOL region_defer;

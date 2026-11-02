@@ -275,6 +275,7 @@ ptr S_find_more_gc_room(thread_gc *tgc, ISPC s, IGEN g, iptr n, ptr old) {
     tgc->find_region = saved_region;
   }
   new = build_ptr(seg, 0);
+  SegInfo(seg)->area_start = 1;
 
   new_bytes = nsegs * bytes_per_segment;
 
@@ -672,6 +673,33 @@ IBOOL S_remsets_valid(void) {
   return S_G.remsets_valid;
 }
 
+/* Makes the next collection of generation 0 into generations 1 through
+   the maximum also collect region r's older objects (see "gc.c"), if
+   the remembered sets are valid; 0 for none. Returns whether it will. */
+IBOOL S_set_collect_region(U32 r) {
+  if ((r != 0) && ((r >= S_G.region_next) || !S_G.remsets_valid)) {
+    S_G.collect_region = 0;
+    return 0;
+  }
+  /* A remembered continuation would be swept in place as a root, but a
+     continuation can share its stack with the running thread (one-shot),
+     so its frames are not reliable then; until that is handled, such a
+     region is not collected on its own */
+  if ((r != 0) && (S_G.regions[r].remset != NULL)) {
+    region_remset *rs = S_G.regions[r].remset;
+    uptr i;
+    for (i = 0; i < rs->objects_n; i++) {
+      seginfo *si = MaybeSegInfo(ptr_get_segment(rs->objects[i]));
+      if ((si != NULL) && (si->space == space_continuation)) {
+        S_G.collect_region = 0;
+        return 0;
+      }
+    }
+  }
+  S_G.collect_region = r;
+  return 1;
+}
+
 /* Turns region transfer in major collections on or off (on by default) */
 void S_set_region_transfer(IBOOL on) {
   S_G.region_transfer = on;
@@ -885,6 +913,28 @@ void S_close_parked_cursors(thread_gc *tgc, IGEN g) {
       }
       pcs->n = 0;
       pcs->nranges = 0;
+    }
+  }
+}
+
+/* Closes off the parked bump areas of region r in generations 1 and
+   older, before a collection of the region's segments */
+void S_close_parked_region(thread_gc *tgc, U32 r) {
+  IGEN g; ISPC s;
+  for (g = 1; g <= static_generation; g++) {
+    for (s = 0; s <= max_real_space; s++) {
+      parked_cursors *pcs = tgc->gc_parked[g][s];
+      if ((pcs != NULL) && (r < pcs->cap)) {
+        parked_cursor *e = &pcs->by_region[r];
+        if (e->base_loc) {
+          uptr bytes = (uptr)e->next_loc - (uptr)e->base_loc;
+          uptr n_delayed = (s != space_code) ? (bytes & (uptr)(bytes_per_segment - 1)) : bytes;
+          S_G.bytes_of_space[g][s] += n_delayed;
+          S_G.bytes_of_generation[g] += n_delayed;
+          *(ptr*)TO_VOIDP(e->next_loc) = forward_marker;
+          e->base_loc = (ptr)0;
+        }
+      }
     }
   }
 }
