@@ -353,6 +353,29 @@
       (check-false (ok? (make-ins 'index (zreg 0 's) (imm -17) (imm 1))))))
 
    ;; --------------------------------------------------------
+   ;; 绑定操作数 (同一汇编符号且同一寄存器字段)
+   ;; --------------------------------------------------------
+   (test-suite
+    "validate-instruction: 绑定操作数"
+
+    (test-case "破坏性操作须同一寄存器"
+      (define (ok? ins) (validation-ok? (validate-instruction ins)))
+      (check-true (ok? (make-ins 'and (zreg 0 'd) (zreg 0 'd) (imm 15))))
+      (check-false (ok? (make-ins 'and (zreg 0 'd) (zreg 1 'd) (imm 15))))
+      (check-true (ok? (make-ins 'fadda (dreg 0) (preg 0) (dreg 0) (zreg 1 'd))))
+      (check-false (ok? (make-ins 'fadda (dreg 0) (preg 0) (dreg 1) (zreg 1 'd))))
+      (check-true (ok? (make-ins 'clasta (wreg 0) (preg 0) (wreg 0) (zreg 1 's))))
+      (check-false (ok? (make-ins 'clasta (wreg 0) (preg 0) (wreg 1) (zreg 1 's)))))
+
+    (test-case "<V><d>, <V><n> 与 <Ws>, <W(s+1)> 不是绑定"
+      (define (ok? ins) (validation-ok? (validate-instruction ins)))
+      (check-true (ok? (make-ins 'sqshl (ast-reg 'b 0 #f #f #f #f no-srcloc)
+                                 (ast-reg 'b 1 #f #f #f #f no-srcloc) (imm 1))))
+      (check-true (ok? (make-ins 'scvtf (ast-reg 'h 0 #f #f #f #f no-srcloc)
+                                 (ast-reg 'h 1 #f #f #f #f no-srcloc) (imm 1))))
+      (check-true (ok? (make-ins 'fmulx (sreg 0) (sreg 1) (ast-reg 'v 2 #f 1 's #f no-srcloc))))))
+
+   ;; --------------------------------------------------------
    ;; validation-hint 结构
    ;; --------------------------------------------------------
    (test-suite

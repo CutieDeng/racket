@@ -7,6 +7,7 @@
   (struct-out imm-values)
   (struct-out bitmask-imm)
   (struct-out shift-imm)
+  (struct-out tied-operands)
   (struct-out arrangement)
   (struct-out element-size)
   (struct-out pred-mode-constraint)
@@ -66,6 +67,10 @@
 ;; 或 'right ([1, esize]); esize 由 validator 取操作数中最小的元素大小后改写为
 ;; imm-range, 未改写 (元素大小未知) 时不通过
 (struct shift-imm (dir) #:transparent)
+
+;; 绑定操作数 (破坏性操作): groups 为 (字段名 位置 ...) 的列表, 同组位置 (1 起)
+;; 编码在同一个寄存器字段, 必须写同一寄存器。不参与按值的约束检查
+(struct tied-operands (groups) #:transparent)
 
 ;; 向量排列约束
 ;; arrangements: 允许的排列列表 (如 '(8B 16B 4H 8H 2S 4S 2D))

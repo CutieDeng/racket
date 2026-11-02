@@ -63,7 +63,8 @@
                   (list encoding-id mnemonic template
                         (append constraints
                                 (operand-constraints rules node encoding constraints
-                                                     template mnemonic))
+                                                     template mnemonic)
+                                (tied-constraints rules node))
                         operand-fields)))))))
 
 ;; ------------------------------------------------------------
@@ -132,11 +133,12 @@
               #:when name)
     (values name (hash-ref (hash-ref field 'range (hash)) 'width 0))))
 
-;; 汇编符号 display (如 "<shift>") -> 操作数位置 (1 起): SPACE 之后第一个操作数,
-;; 括号外的每个 COMMA 进一位 ({Zn1, Zn2} 与 [Xn, #imm] 在 AST 里各是一个操作数)
-(define (symbol-positions rules assembly)
-  (define-values (h _pos _depth)
-    (for/fold ([h (hash)] [pos 0] [depth 0])
+;; 汇编符号的出现: (list 位置 display) 按出现顺序。位置 1 起: SPACE 之后第一个
+;; 操作数, 括号外的每个 COMMA 进一位 ({Zn1, Zn2} 与 [Xn, #imm] 在 AST 里各是
+;; 一个操作数)
+(define (symbol-occurrences rules assembly)
+  (define-values (acc _pos _depth)
+    (for/fold ([acc '()] [pos 0] [depth 0])
               ([sym (in-list (hash-ref assembly 'symbols '()))])
       (define type (hash-ref sym '_type #f))
       (define rid (and (equal? type "Instruction.Symbols.RuleReference")
@@ -145,16 +147,56 @@
                        (hash-ref sym 'value #f)))
       (cond
         [(string? lit)
-         (values h pos (+ depth
-                          (length (regexp-match* #rx"[[{]" lit))
-                          (- (length (regexp-match* #rx"[]}]" lit)))))]
-        [(not rid) (values h pos depth)]
-        [(equal? rid "SPACE") (values h 1 depth)]
-        [(equal? rid "COMMA") (values h (if (zero? depth) (add1 pos) pos) depth)]
+         (values acc pos (+ depth
+                            (length (regexp-match* #rx"[[{]" lit))
+                            (- (length (regexp-match* #rx"[]}]" lit)))))]
+        [(not rid) (values acc pos depth)]
+        [(equal? rid "SPACE") (values acc 1 depth)]
+        [(equal? rid "COMMA") (values acc (if (zero? depth) (add1 pos) pos) depth)]
         [(and (> pos 0) (rule-display rules rid))
-         => (lambda (d) (values (if (hash-has-key? h d) h (hash-set h d pos)) pos depth))]
-        [else (values h pos depth)])))
-  h)
+         => (lambda (d) (values (cons (list pos d) acc) pos depth))]
+        [else (values acc pos depth)])))
+  (reverse acc))
+
+;; display -> 第一次出现的操作数位置
+(define (symbol-positions rules assembly)
+  (for/fold ([h (hash)]) ([occ (in-list (symbol-occurrences rules assembly))])
+    (if (hash-has-key? h (second occ)) h (hash-set h (second occ) (first occ)))))
+
+;; ------------------------------------------------------------
+;; 绑定操作数 ("=tied")
+;; ------------------------------------------------------------
+;; 破坏性操作 (and Zdn.T, Zdn.T, #imm; fadda <V><dn>, Pg, <V><dn>, Zm.T) 的两个
+;; 操作数位置是同一个汇编符号且编码在同一个寄存器字段。按 MRS _meta.encoded_in
+;; 判断; 汇编规则名相等不能作依据: <V><d>, <V><n> 两处都以类型前缀规则开头,
+;; 寄存器号在 Rd/Rn
+(define (register-field? f)
+  (regexp-match? #rx"^[RVZP][a-z][a-z0-9]*$" f))
+
+(define (tied-constraints rules node)
+  (define encoded-in (hash-ref (hash-ref node '_meta (hash)) 'encoded_in (hash)))
+  (define pos->field
+    (for/fold ([h (hash)])
+              ([occ (in-list (symbol-occurrences rules (hash-ref node 'assembly (hash))))])
+      (match-define (list pos display) occ)
+      (define fields
+        (for/list ([f (in-list (hash-ref encoded-in (string->symbol display) '()))])
+          (hash-ref f 'value #f)))
+      (define reg (findf (lambda (f) (and (string? f) (register-field? f))) fields))
+      ;; 键为 (字段 . 符号): <Ws>, <W(s+1)> 同在 Rs 但不是同一寄存器
+      (if (and reg (not (hash-has-key? h pos))) (hash-set h pos (cons reg display)) h)))
+  (define groups
+    (for*/list ([key (in-list (sort (remove-duplicates (hash-values pos->field))
+                                    string<? #:key (lambda (k) (string-append (car k) (cdr k)))))]
+                [poss (in-value (sort (for/list ([(p k) (in-hash pos->field)]
+                                                 #:when (equal? k key))
+                                        p)
+                                      <))]
+                #:when (> (length poss) 1))
+      (cons (car key) poss)))
+  (if (null? groups)
+      '()
+      (list (list "=tied" `(tied ,@groups)))))
 
 (define (rule-display rules rid)
   (define r (hash-ref rules (string->symbol rid) #f))

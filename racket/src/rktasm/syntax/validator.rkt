@@ -294,7 +294,9 @@
                 [else
                  ;; === 阶段 6: 检查绑定操作数 ===
                  (define first-enc (car valid-encodings))
-                 (define operand-fields (get-encoding-operand-fields first-enc))
+                 (define operand-fields
+                   (tied-operand-fields (hash-ref constraint-db (car first-enc) (hash))
+                                        (length transformed-ops)))
                  (define tied-errors (validate-tied-operands operand-fields transformed-ops))
 
                  (if (pair? tied-errors)
@@ -553,6 +555,20 @@
 ;; operands: AST 操作数列表
 ;; 返回: '() 如果没有错误
 ;;       (list error-msg error-details ...) 如果有错误
+;; 绑定操作数: 生成器从 MRS _meta.encoded_in 推出哪些操作数位置编码在同一个
+;; 寄存器字段 ("=tied")。转成按位置的字段名列表交给 validate-tied-operands,
+;; 不绑定的位置给互不相同的占位名
+(define (tied-operand-fields constraints n)
+  (match (hash-ref constraints "=tied" #f)
+    [(tied-operands groups)
+     (define by-pos
+       (for*/hash ([g (in-list groups)]
+                   [pos (in-list (cdr g))])
+         (values (sub1 pos) (car g))))
+     (for/list ([i (in-range n)])
+       (hash-ref by-pos i (lambda () (format "#~a" i))))]
+    [_ '()]))
+
 (define (validate-tied-operands operand-fields operands)
   (when (or (not operand-fields) (null? operand-fields))
     (set! operand-fields '()))
@@ -597,11 +613,13 @@
              [msg (format-tied-error positions field-name regs-info)])
         (cons msg errors))))
 
-;; 提取寄存器标识 (kind + id)
+;; 提取寄存器标识 (kind + id); 寄存器列表取各寄存器的标识
 (define (extract-reg-identity op)
   (match op
     [(ast-reg kind id _ _ _ _ _)
      (cons kind id)]
+    [(ast-reglist regs _)
+     (map extract-reg-identity regs)]
     [_ #f]))
 
 ;; 格式化绑定操作数错误

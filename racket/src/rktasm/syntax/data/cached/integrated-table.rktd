@@ -458,7 +458,7 @@
 (shadd
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("shadd_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("shadd_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -627,7 +627,7 @@
 (nbsl
   (c4
     ((sve-z sve-z sve-z sve-z)
-      ("nbsl_z_zzz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Zdn" "Zm" "Zk"))
+      ("nbsl_z_zzz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn" "Zdn" "Zm" "Zk"))
     )
   )
 )
@@ -717,7 +717,7 @@
 (fscale
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("fscale_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("fscale_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -726,12 +726,12 @@
       ("FSCALE_asimdsame_only" "VUInteger.2S, VUInteger.2S, VUInteger.2S" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
     )
     ((reg-list reg-list sve-z)
-      ("fscale_mz_zzv_2x1" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
-      ("fscale_mz_zzv_4x1" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
+      ("fscale_mz_zzv_2x1" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
+      ("fscale_mz_zzv_4x1" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
     )
     ((reg-list reg-list reg-list)
-      ("fscale_mz_zzw_2x2" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
-      ("fscale_mz_zzw_4x4" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
+      ("fscale_mz_zzw_2x2" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
+      ("fscale_mz_zzw_4x4" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
     )
   )
 )
@@ -1100,7 +1100,7 @@
 (srhadd
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("srhadd_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("srhadd_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -1320,7 +1320,7 @@
 (udivr
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("udivr_z_p_zz_" "ZUInteger.S, PUInteger/M, ZUInteger.S, ZUInteger.S" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("udivr_z_p_zz_" "ZUInteger.S, PUInteger/M, ZUInteger.S, ZUInteger.S" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
 )
@@ -1336,10 +1336,10 @@
 (fsub
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("fsub_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("fsub_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
     ((sve-z sve-p sve-z float-const)
-      ("fsub_z_p_zs_" "ZUInteger.H, PUInteger/M, ZUInteger.H, 0.5" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Pg" "Zdn__2"))
+      ("fsub_z_p_zs_" "ZUInteger.H, PUInteger/M, ZUInteger.H, 0.5" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn__2" "Pg" "Zdn__2"))
     )
   )
   (c1
@@ -1436,12 +1436,12 @@
 (uqsub
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("uqsub_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("uqsub_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
     ((sve-z sve-z immediate)
-      ("uqsub_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__27"))
+      ("uqsub_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn__2" "Zdn__2" "imm__27"))
     )
     ((simd-vector simd-vector simd-vector)
       ("UQSUB_asimdsame_only" "VUInteger.8B, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
@@ -1658,7 +1658,7 @@
 (uhadd
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("uhadd_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("uhadd_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -1679,7 +1679,7 @@
 (uqshlr
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("uqshlr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("uqshlr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
 )
@@ -1731,8 +1731,8 @@
 (aesdimc
   (c3
     ((reg-list reg-list sve-z)
-      ("aesdimc_mz_zzi_2x1" "{Z UInteger .B- Z UInteger .B}, {Z UInteger .B- Z UInteger .B}, ZUInteger.Q[UInteger" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm"))
-      ("aesdimc_mz_zzi_4x1" "{Z UInteger .B- Z UInteger .B}, {Z UInteger .B- Z UInteger .B}, ZUInteger.Q[UInteger" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm"))
+      ("aesdimc_mz_zzi_2x1" "{Z UInteger .B- Z UInteger .B}, {Z UInteger .B- Z UInteger .B}, ZUInteger.Q[UInteger" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm"))
+      ("aesdimc_mz_zzi_4x1" "{Z UInteger .B- Z UInteger .B}, {Z UInteger .B- Z UInteger .B}, ZUInteger.Q[UInteger" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm"))
     )
   )
 )
@@ -1740,7 +1740,7 @@
 (uqrshl
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("uqrshl_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("uqrshl_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -1770,7 +1770,7 @@
   )
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("fminp_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("fminp_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -1792,7 +1792,7 @@
 (ftmad
   (c4
     ((sve-z sve-z sve-z immediate)
-      ("ftmad_z_zzi_" "ZUInteger.H, ZUInteger.H, ZUInteger.H, UInteger" (("size" (element-size B H S D)) ("imm3" (imm-range 0 7 1)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Zdn" "Zm" "imm__57"))
+      ("ftmad_z_zzi_" "ZUInteger.H, ZUInteger.H, ZUInteger.H, UInteger" (("size" (element-size B H S D)) ("imm3" (imm-range 0 7 1)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn" "Zdn" "Zm" "imm__57"))
     )
   )
 )
@@ -1838,7 +1838,7 @@
 (smulh
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("smulh_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("smulh_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -1916,7 +1916,7 @@
 (bfadd
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("bfadd_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("bfadd_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c1
@@ -2038,7 +2038,7 @@
 (shsubr
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("shsubr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("shsubr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
 )
@@ -2245,7 +2245,7 @@
   )
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("suqadd_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("suqadd_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
 )
@@ -2343,7 +2343,7 @@
   )
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("usqadd_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("usqadd_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
 )
@@ -2439,7 +2439,7 @@
 (sabd
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("sabd_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("sabd_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -2488,7 +2488,7 @@
 (fdiv
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("fdiv_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("fdiv_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -3052,15 +3052,15 @@
       ("SQDMULH_asisdelem_R" "HUInteger, HUInteger, VUInteger.H[UInteger]" (("size" (element-size B H S D)) ("Rm" (reg-range 0 15)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("V_option__8" "V_option__8" "Vm__5"))
     )
     ((reg-list reg-list sve-z)
-      ("sqdmulh_mz_zzv_2x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
-      ("sqdmulh_mz_zzv_4x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
+      ("sqdmulh_mz_zzv_2x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
+      ("sqdmulh_mz_zzv_4x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
     )
     ((simd-scalar simd-scalar simd-scalar)
       ("SQDMULH_asisdsame_only" "HUInteger, HUInteger, HUInteger" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("V_option__8" "V_option__8" "V_option__8"))
     )
     ((reg-list reg-list reg-list)
-      ("sqdmulh_mz_zzw_2x2" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
-      ("sqdmulh_mz_zzw_4x4" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
+      ("sqdmulh_mz_zzw_2x2" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
+      ("sqdmulh_mz_zzw_4x4" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
     )
     ((sve-z sve-z sve-z)
       ("sqdmulh_z_zz_" "ZUInteger.B, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm"))
@@ -3082,7 +3082,7 @@
 (umax
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("umax_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("umax_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -3090,7 +3090,7 @@
       ("UMAX_64U_minmax_imm" "XZR, XZR, UInteger" (("imm8" (imm-range 0 255 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__11"))
     )
     ((sve-z sve-z immediate)
-      ("umax_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__37"))
+      ("umax_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn__2" "Zdn__2" "imm__37"))
     )
     ((gpr-32 gpr-32 immediate)
       ("UMAX_32U_minmax_imm" "WZR, WZR, UInteger" (("imm8" (imm-range 0 255 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR"))
@@ -3102,15 +3102,15 @@
       ("UMAX_32_dp_2src" "WZR, WZR, WZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2"))
     )
     ((reg-list reg-list sve-z)
-      ("umax_mz_zzv_2x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
-      ("umax_mz_zzv_4x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
+      ("umax_mz_zzv_2x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
+      ("umax_mz_zzv_4x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
     )
     ((gpr-64 gpr-64 gpr-64)
       ("UMAX_64_dp_2src" "XZR, XZR, XZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4"))
     )
     ((reg-list reg-list reg-list)
-      ("umax_mz_zzw_2x2" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
-      ("umax_mz_zzw_4x4" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
+      ("umax_mz_zzw_2x2" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
+      ("umax_mz_zzw_4x4" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
     )
   )
 )
@@ -3241,7 +3241,7 @@
 (asrd
   (c4
     ((sve-z sve-p sve-z immediate)
-      ("asrd_z_p_zi_" "ZUInteger.B, PUInteger/M, ZUInteger.B, UInteger" (("Pg" (reg-range 0 7)) ("imm3" (imm-range 0 7 1)) ("Zdn" (reg-range 0 31)) ("@4" (shift-imm right))) ("Zdn__2" "Pg" "Zdn__2"))
+      ("asrd_z_p_zi_" "ZUInteger.B, PUInteger/M, ZUInteger.B, UInteger" (("Pg" (reg-range 0 7)) ("imm3" (imm-range 0 7 1)) ("Zdn" (reg-range 0 31)) ("@4" (shift-imm right)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn__2" "Pg" "Zdn__2"))
     )
   )
 )
@@ -3273,7 +3273,7 @@
 (sqshlu
   (c4
     ((sve-z sve-p sve-z immediate)
-      ("sqshlu_z_p_zi_" "ZUInteger.B, PUInteger/M, ZUInteger.B, UInteger" (("Pg" (reg-range 0 7)) ("imm3" (imm-range 0 7 1)) ("Zdn" (reg-range 0 31)) ("@4" (shift-imm left))) ("Zdn__2" "Pg" "Zdn__2"))
+      ("sqshlu_z_p_zi_" "ZUInteger.B, PUInteger/M, ZUInteger.B, UInteger" (("Pg" (reg-range 0 7)) ("imm3" (imm-range 0 7 1)) ("Zdn" (reg-range 0 31)) ("@4" (shift-imm left)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn__2" "Pg" "Zdn__2"))
     )
   )
   (c3
@@ -3289,7 +3289,7 @@
 (sminp
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("sminp_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("sminp_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -3326,13 +3326,13 @@
 (clastb
   (c4
     ((gpr-32 sve-p gpr-32 sve-z)
-      ("clastb_r_p_z_" "WZR, PUInteger, WZR, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Rdn" (reg-range 0 31))) ("Pg" "Zm__5"))
+      ("clastb_r_p_z_" "WZR, PUInteger, WZR, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Rdn" (reg-range 0 31)) ("=tied" (tied ("Rdn" 1 3)))) ("Pg" "Zm__5"))
     )
     ((sve-z sve-p sve-z sve-z)
-      ("clastb_z_p_zz_" "ZUInteger.B, PUInteger, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("clastb_z_p_zz_" "ZUInteger.B, PUInteger, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
     ((simd-scalar sve-p simd-scalar sve-z)
-      ("clastb_v_p_z_" "BUInteger, PUInteger, BUInteger, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31))) ("V__2" "Pg" "V__2" "Zm__5"))
+      ("clastb_v_p_z_" "BUInteger, PUInteger, BUInteger, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("=tied" (tied ("Vdn" 1 3)))) ("V__2" "Pg" "V__2" "Zm__5"))
     )
   )
 )
@@ -3786,7 +3786,7 @@
 (uhsub
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("uhsub_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("uhsub_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -3802,7 +3802,7 @@
       ("BCAX_VVV16_crypto4" "VUInteger.16B, VUInteger.16B, VUInteger.16B, VUInteger.16B" (("Rm" (reg-range 0 31)) ("Ra" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm" "Va"))
     )
     ((sve-z sve-z sve-z sve-z)
-      ("bcax_z_zzz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Zdn" "Zm" "Zk"))
+      ("bcax_z_zzz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn" "Zdn" "Zm" "Zk"))
     )
   )
 )
@@ -4206,17 +4206,17 @@
 (bfmax
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("bfmax_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("bfmax_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
     ((reg-list reg-list sve-z)
-      ("bfmax_mz_zzv_2x1" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, ZUInteger.H" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
-      ("bfmax_mz_zzv_4x1" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, ZUInteger.H" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
+      ("bfmax_mz_zzv_2x1" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, ZUInteger.H" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
+      ("bfmax_mz_zzv_4x1" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, ZUInteger.H" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
     )
     ((reg-list reg-list reg-list)
-      ("bfmax_mz_zzw_2x2" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, {Z UInteger . H- Z UInteger . H}" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
-      ("bfmax_mz_zzw_4x4" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, {Z UInteger . H- Z UInteger . H}" (("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
+      ("bfmax_mz_zzw_2x2" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, {Z UInteger . H- Z UInteger . H}" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
+      ("bfmax_mz_zzw_4x4" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, {Z UInteger . H- Z UInteger . H}" (("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
     )
   )
 )
@@ -4300,7 +4300,7 @@
 (uhsubr
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("uhsubr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("uhsubr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
 )
@@ -4387,7 +4387,7 @@
   )
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("fmaxnmp_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("fmaxnmp_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -4746,7 +4746,7 @@
 (srshl
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("srshl_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("srshl_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -4754,15 +4754,15 @@
       ("SRSHL_asimdsame_only" "VUInteger.8B, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
     )
     ((reg-list reg-list sve-z)
-      ("srshl_mz_zzv_2x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
-      ("srshl_mz_zzv_4x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
+      ("srshl_mz_zzv_2x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
+      ("srshl_mz_zzv_4x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
     )
     ((simd-scalar simd-scalar simd-scalar)
       ("SRSHL_asisdsame_only" "DUInteger, DUInteger, DUInteger" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ())
     )
     ((reg-list reg-list reg-list)
-      ("srshl_mz_zzw_2x2" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
-      ("srshl_mz_zzw_4x4" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
+      ("srshl_mz_zzw_2x2" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
+      ("srshl_mz_zzw_4x4" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
     )
   )
 )
@@ -5046,7 +5046,7 @@
 (umulh
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("umulh_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("umulh_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -5202,7 +5202,7 @@
 (urhadd
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("urhadd_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("urhadd_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -5249,7 +5249,7 @@
 (uqsubr
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("uqsubr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("uqsubr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
 )
@@ -5341,12 +5341,12 @@
 (uqadd
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("uqadd_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("uqadd_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
     ((sve-z sve-z immediate)
-      ("uqadd_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__27"))
+      ("uqadd_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn__2" "Zdn__2" "imm__27"))
     )
     ((simd-vector simd-vector simd-vector)
       ("UQADD_asimdsame_only" "VUInteger.8B, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
@@ -5363,7 +5363,7 @@
 (fcadd
   (c5
     ((sve-z sve-p sve-z sve-z immediate)
-      ("fcadd_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H, 90" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("fcadd_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H, 90" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c4
@@ -5387,7 +5387,7 @@
   )
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("sub_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("sub_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c1m1
@@ -5401,7 +5401,7 @@
       ("SUB_64_addsub_imm" "SP, SP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__3" "imm__17"))
     )
     ((sve-z sve-z immediate)
-      ("sub_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__27"))
+      ("sub_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn__2" "Zdn__2" "imm__27"))
     )
     ((gpr-32 gpr-32 immediate)
       ("SUB_32_addsub_imm" "WSP, WSP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdWSP_option" "WnWSP_option" "imm__17"))
@@ -5464,7 +5464,7 @@
 (bfmul
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("bfmul_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("bfmul_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -5802,7 +5802,7 @@
 (umaxp
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("umaxp_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("umaxp_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -5883,7 +5883,7 @@
 (xar
   (c4
     ((sve-z sve-z sve-z immediate)
-      ("xar_z_zzi_" "ZUInteger.B, ZUInteger.B, ZUInteger.B, UInteger" (("imm3" (imm-range 0 7 1)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("@4" (shift-imm right))) ("Zdn" "Zdn" "Zm"))
+      ("xar_z_zzi_" "ZUInteger.B, ZUInteger.B, ZUInteger.B, UInteger" (("imm3" (imm-range 0 7 1)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("@4" (shift-imm right)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn" "Zdn" "Zm"))
     )
     ((simd-vector simd-vector simd-vector immediate)
       ("XAR_VVV2_crypto3_imm6" "VUInteger.2D, VUInteger.2D, VUInteger.2D, UInteger" (("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm" "imm6"))
@@ -6082,7 +6082,7 @@
 (brkns
   (c4
     ((sve-p sve-p sve-p sve-p)
-      ("brkns_p_p_pp_" "PUInteger.B, PUInteger/Z, PUInteger.B, PUInteger.B" (("Pg" (reg-range 0 15)) ("Pn" (reg-range 0 15)) ("Pdm" (reg-range 0 15))) ("Pdm" "Pg__2" "Pn__2" "Pdm"))
+      ("brkns_p_p_pp_" "PUInteger.B, PUInteger/Z, PUInteger.B, PUInteger.B" (("Pg" (reg-range 0 15)) ("Pn" (reg-range 0 15)) ("Pdm" (reg-range 0 15)) ("=tied" (tied ("Pdm" 1 4)))) ("Pdm" "Pg__2" "Pn__2" "Pdm"))
     )
   )
 )
@@ -6150,7 +6150,7 @@
 (subp
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("subp_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("subp_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -6223,17 +6223,17 @@
 (bfmin
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("bfmin_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("bfmin_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
     ((reg-list reg-list sve-z)
-      ("bfmin_mz_zzv_2x1" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, ZUInteger.H" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
-      ("bfmin_mz_zzv_4x1" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, ZUInteger.H" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
+      ("bfmin_mz_zzv_2x1" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, ZUInteger.H" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
+      ("bfmin_mz_zzv_4x1" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, ZUInteger.H" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
     )
     ((reg-list reg-list reg-list)
-      ("bfmin_mz_zzw_2x2" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, {Z UInteger . H- Z UInteger . H}" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
-      ("bfmin_mz_zzw_4x4" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, {Z UInteger . H- Z UInteger . H}" (("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
+      ("bfmin_mz_zzw_2x2" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, {Z UInteger . H- Z UInteger . H}" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
+      ("bfmin_mz_zzw_4x4" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, {Z UInteger . H- Z UInteger . H}" (("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
     )
   )
 )
@@ -6249,7 +6249,7 @@
 (lsrr
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("lsrr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("lsrr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
 )
@@ -6634,7 +6634,7 @@
   )
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("fminnmp_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("fminnmp_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -6836,11 +6836,11 @@
   )
   (c3
     ((reg-list reg-list sve-z)
-      ("aesd_mz_zzi_2x1" "{Z UInteger .B- Z UInteger .B}, {Z UInteger .B- Z UInteger .B}, ZUInteger.Q[UInteger" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm"))
-      ("aesd_mz_zzi_4x1" "{Z UInteger .B- Z UInteger .B}, {Z UInteger .B- Z UInteger .B}, ZUInteger.Q[UInteger" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm"))
+      ("aesd_mz_zzi_2x1" "{Z UInteger .B- Z UInteger .B}, {Z UInteger .B- Z UInteger .B}, ZUInteger.Q[UInteger" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm"))
+      ("aesd_mz_zzi_4x1" "{Z UInteger .B- Z UInteger .B}, {Z UInteger .B- Z UInteger .B}, ZUInteger.Q[UInteger" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm"))
     )
     ((sve-z sve-z sve-z)
-      ("aesd_z_zz_" "ZUInteger.B, ZUInteger.B, ZUInteger.B" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Zdn" "Zm"))
+      ("aesd_z_zz_" "ZUInteger.B, ZUInteger.B, ZUInteger.B" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn" "Zdn" "Zm"))
     )
   )
 )
@@ -6973,7 +6973,7 @@
 (famin
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("famin_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("famin_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -6982,8 +6982,8 @@
       ("FAMIN_asimdsame_only" "VUInteger.2S, VUInteger.2S, VUInteger.2S" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
     )
     ((reg-list reg-list reg-list)
-      ("famin_mz_zzw_2x2" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
-      ("famin_mz_zzw_4x4" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
+      ("famin_mz_zzw_2x2" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
+      ("famin_mz_zzw_4x4" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
     )
   )
 )
@@ -6999,17 +6999,17 @@
 (bfmaxnm
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("bfmaxnm_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("bfmaxnm_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
     ((reg-list reg-list sve-z)
-      ("bfmaxnm_mz_zzv_2x1" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, ZUInteger.H" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
-      ("bfmaxnm_mz_zzv_4x1" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, ZUInteger.H" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
+      ("bfmaxnm_mz_zzv_2x1" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, ZUInteger.H" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
+      ("bfmaxnm_mz_zzv_4x1" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, ZUInteger.H" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
     )
     ((reg-list reg-list reg-list)
-      ("bfmaxnm_mz_zzw_2x2" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, {Z UInteger . H- Z UInteger . H}" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
-      ("bfmaxnm_mz_zzw_4x4" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, {Z UInteger . H- Z UInteger . H}" (("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
+      ("bfmaxnm_mz_zzw_2x2" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, {Z UInteger . H- Z UInteger . H}" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
+      ("bfmaxnm_mz_zzw_4x4" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, {Z UInteger . H- Z UInteger . H}" (("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
     )
   )
 )
@@ -7492,12 +7492,12 @@
 (subr
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("subr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("subr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
     ((sve-z sve-z immediate)
-      ("subr_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__27"))
+      ("subr_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn__2" "Zdn__2" "imm__27"))
     )
   )
 )
@@ -7580,10 +7580,10 @@
 (fmin
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("fmin_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("fmin_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
     ((sve-z sve-p sve-z float-const)
-      ("fmin_z_p_zs_" "ZUInteger.H, PUInteger/M, ZUInteger.H, 0.0" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Pg" "Zdn__2"))
+      ("fmin_z_p_zs_" "ZUInteger.H, PUInteger/M, ZUInteger.H, 0.0" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn__2" "Pg" "Zdn__2"))
     )
   )
   (c3
@@ -7592,8 +7592,8 @@
       ("FMIN_asimdsame_only" "VUInteger.2S, VUInteger.2S, VUInteger.2S" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
     )
     ((reg-list reg-list sve-z)
-      ("fmin_mz_zzv_2x1" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
-      ("fmin_mz_zzv_4x1" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
+      ("fmin_mz_zzv_2x1" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
+      ("fmin_mz_zzv_4x1" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
     )
     ((simd-scalar simd-scalar simd-scalar)
       ("FMIN_S_floatdp2" "SUInteger, SUInteger, SUInteger" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Sd" "Sn__3" "Sm"))
@@ -7601,8 +7601,8 @@
       ("FMIN_H_floatdp2" "HUInteger, HUInteger, HUInteger" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Hd" "Hn" "Hm"))
     )
     ((reg-list reg-list reg-list)
-      ("fmin_mz_zzw_2x2" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
-      ("fmin_mz_zzw_4x4" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
+      ("fmin_mz_zzw_2x2" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
+      ("fmin_mz_zzw_4x4" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
     )
   )
 )
@@ -7645,7 +7645,7 @@
 (sqrshlr
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("sqrshlr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("sqrshlr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
 )
@@ -7666,7 +7666,7 @@
 (shsub
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("shsub_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("shsub_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -8017,10 +8017,10 @@
 (fadd
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("fadd_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("fadd_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
     ((sve-z sve-p sve-z float-const)
-      ("fadd_z_p_zs_" "ZUInteger.H, PUInteger/M, ZUInteger.H, 0.5" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Pg" "Zdn__2"))
+      ("fadd_z_p_zs_" "ZUInteger.H, PUInteger/M, ZUInteger.H, 0.5" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn__2" "Pg" "Zdn__2"))
     )
   )
   (c1
@@ -8062,7 +8062,7 @@
 (splice
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("splice_z_p_zz_des" "ZUInteger.B, PUInteger, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pv__2" "Zdn" "Zm"))
+      ("splice_z_p_zz_des" "ZUInteger.B, PUInteger, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pv__2" "Zdn" "Zm"))
     )
   )
   (c3
@@ -8115,7 +8115,7 @@
 (asrr
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("asrr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("asrr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
 )
@@ -8229,17 +8229,17 @@
 (bfminnm
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("bfminnm_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("bfminnm_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
     ((reg-list reg-list sve-z)
-      ("bfminnm_mz_zzv_2x1" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, ZUInteger.H" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
-      ("bfminnm_mz_zzv_4x1" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, ZUInteger.H" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
+      ("bfminnm_mz_zzv_2x1" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, ZUInteger.H" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
+      ("bfminnm_mz_zzv_4x1" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, ZUInteger.H" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
     )
     ((reg-list reg-list reg-list)
-      ("bfminnm_mz_zzw_2x2" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, {Z UInteger . H- Z UInteger . H}" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
-      ("bfminnm_mz_zzw_4x4" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, {Z UInteger . H- Z UInteger . H}" (("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
+      ("bfminnm_mz_zzw_2x2" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, {Z UInteger . H- Z UInteger . H}" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
+      ("bfminnm_mz_zzw_4x4" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, {Z UInteger . H- Z UInteger . H}" (("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
     )
   )
 )
@@ -8306,7 +8306,7 @@
 (ext
   (c4
     ((sve-z sve-z sve-z immediate)
-      ("ext_z_zi_des" "ZUInteger.B, ZUInteger.B, ZUInteger.B, UInteger" (("imm8h" (imm-range 0 31 1)) ("imm8l" (imm-range 0 7 1)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("@4" (imm-range 0 255 1))) ("Zdn" "Zdn" "Zm" "imm__49"))
+      ("ext_z_zi_des" "ZUInteger.B, ZUInteger.B, ZUInteger.B, UInteger" (("imm8h" (imm-range 0 31 1)) ("imm8l" (imm-range 0 7 1)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("@4" (imm-range 0 255 1)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn" "Zdn" "Zm" "imm__49"))
     )
     ((simd-vector simd-vector simd-vector immediate)
       ("EXT_asimdext_only" "VUInteger.8B, VUInteger.8B, VUInteger.8B, UInteger" (("Rm" (reg-range 0 31)) ("imm4" (imm-range 0 15 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm" "imm420"))
@@ -8597,7 +8597,7 @@
 (sdivr
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("sdivr_z_p_zz_" "ZUInteger.S, PUInteger/M, ZUInteger.S, ZUInteger.S" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("sdivr_z_p_zz_" "ZUInteger.S, PUInteger/M, ZUInteger.S, ZUInteger.S" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
 )
@@ -8605,7 +8605,7 @@
 (pfirst
   (c3
     ((sve-p sve-p sve-p)
-      ("pfirst_p_p_p_" "PUInteger.B, PUInteger, PUInteger.B" (("Pg" (reg-range 0 15))) ("Pdn" "Pg__2" "Pdn"))
+      ("pfirst_p_p_p_" "PUInteger.B, PUInteger, PUInteger.B" (("Pg" (reg-range 0 15)) ("=tied" (tied ("Pdn" 1 3)))) ("Pdn" "Pg__2" "Pdn"))
     )
   )
 )
@@ -8799,7 +8799,7 @@
 (sqsubr
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("sqsubr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("sqsubr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
 )
@@ -9017,7 +9017,7 @@
 (srshr
   (c4
     ((sve-z sve-p sve-z immediate)
-      ("srshr_z_p_zi_" "ZUInteger.B, PUInteger/M, ZUInteger.B, UInteger" (("Pg" (reg-range 0 7)) ("imm3" (imm-range 0 7 1)) ("Zdn" (reg-range 0 31)) ("@4" (shift-imm right))) ("Zdn__2" "Pg" "Zdn__2"))
+      ("srshr_z_p_zi_" "ZUInteger.B, PUInteger/M, ZUInteger.B, UInteger" (("Pg" (reg-range 0 7)) ("imm3" (imm-range 0 7 1)) ("Zdn" (reg-range 0 31)) ("@4" (shift-imm right)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn__2" "Pg" "Zdn__2"))
     )
   )
   (c3
@@ -9494,7 +9494,7 @@
 (bsl
   (c4
     ((sve-z sve-z sve-z sve-z)
-      ("bsl_z_zzz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Zdn" "Zm" "Zk"))
+      ("bsl_z_zzz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn" "Zdn" "Zm" "Zk"))
     )
   )
   (c3
@@ -9569,7 +9569,7 @@
 (bsl1n
   (c4
     ((sve-z sve-z sve-z sve-z)
-      ("bsl1n_z_zzz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Zdn" "Zm" "Zk"))
+      ("bsl1n_z_zzz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn" "Zdn" "Zm" "Zk"))
     )
   )
 )
@@ -9815,10 +9815,10 @@
 (fmaxnm
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("fmaxnm_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("fmaxnm_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
     ((sve-z sve-p sve-z float-const)
-      ("fmaxnm_z_p_zs_" "ZUInteger.H, PUInteger/M, ZUInteger.H, 0.0" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Pg" "Zdn__2"))
+      ("fmaxnm_z_p_zs_" "ZUInteger.H, PUInteger/M, ZUInteger.H, 0.0" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn__2" "Pg" "Zdn__2"))
     )
   )
   (c3
@@ -9827,8 +9827,8 @@
       ("FMAXNM_asimdsame_only" "VUInteger.2S, VUInteger.2S, VUInteger.2S" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
     )
     ((reg-list reg-list sve-z)
-      ("fmaxnm_mz_zzv_2x1" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
-      ("fmaxnm_mz_zzv_4x1" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
+      ("fmaxnm_mz_zzv_2x1" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
+      ("fmaxnm_mz_zzv_4x1" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
     )
     ((simd-scalar simd-scalar simd-scalar)
       ("FMAXNM_S_floatdp2" "SUInteger, SUInteger, SUInteger" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Sd" "Sn__3" "Sm"))
@@ -9836,8 +9836,8 @@
       ("FMAXNM_H_floatdp2" "HUInteger, HUInteger, HUInteger" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Hd" "Hn" "Hm"))
     )
     ((reg-list reg-list reg-list)
-      ("fmaxnm_mz_zzw_2x2" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
-      ("fmaxnm_mz_zzw_4x4" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
+      ("fmaxnm_mz_zzw_2x2" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
+      ("fmaxnm_mz_zzw_4x4" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
     )
   )
 )
@@ -10238,7 +10238,7 @@
   )
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("and_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("and_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
     ((sve-p sve-p sve-p sve-p)
       ("and_p_p_pp_z" "PUInteger.B, PUInteger/Z, PUInteger.B, PUInteger.B" (("Pm" (reg-range 0 15)) ("Pg" (reg-range 0 15)) ("Pn" (reg-range 0 15)) ("Pd" (reg-range 0 15))) ("Pd" "Pg__2" "Pn__2" "Pm__2"))
@@ -10249,7 +10249,7 @@
       ("AND_64_log_imm" "SP, XZR, UInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 64))) ("XdSP_option" "XnOrXZR__11" "imm__bitmask_x"))
     )
     ((sve-z sve-z immediate)
-      ("and_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("imm13" (bitmask-imm elem)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2"))
+      ("and_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("imm13" (bitmask-imm elem)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn__2" "Zdn__2"))
     )
     ((gpr-32 gpr-32 immediate)
       ("AND_32_log_imm" "WSP, WZR, UInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 32))) ("WdWSP_option" "WnOrWZR" "imm__bitmask_w"))
@@ -10363,7 +10363,7 @@
 (lslr
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("lslr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("lslr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
 )
@@ -10623,7 +10623,7 @@
 (smin
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("smin_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("smin_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -10631,7 +10631,7 @@
       ("SMIN_64_minmax_imm" "XZR, XZR, SInteger" (("imm8" (imm-range 0 255 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__11"))
     )
     ((sve-z sve-z immediate)
-      ("smin_z_zi_" "ZUInteger.B, ZUInteger.B, SInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__79"))
+      ("smin_z_zi_" "ZUInteger.B, ZUInteger.B, SInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn__2" "Zdn__2" "imm__79"))
     )
     ((gpr-32 gpr-32 immediate)
       ("SMIN_32_minmax_imm" "WZR, WZR, SInteger" (("imm8" (imm-range 0 255 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR"))
@@ -10643,15 +10643,15 @@
       ("SMIN_32_dp_2src" "WZR, WZR, WZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2"))
     )
     ((reg-list reg-list sve-z)
-      ("smin_mz_zzv_2x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
-      ("smin_mz_zzv_4x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
+      ("smin_mz_zzv_2x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
+      ("smin_mz_zzv_4x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
     )
     ((gpr-64 gpr-64 gpr-64)
       ("SMIN_64_dp_2src" "XZR, XZR, XZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4"))
     )
     ((reg-list reg-list reg-list)
-      ("smin_mz_zzw_2x2" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
-      ("smin_mz_zzw_4x4" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
+      ("smin_mz_zzw_2x2" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
+      ("smin_mz_zzw_4x4" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
     )
   )
 )
@@ -10881,10 +10881,10 @@
 (fmax
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("fmax_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("fmax_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
     ((sve-z sve-p sve-z float-const)
-      ("fmax_z_p_zs_" "ZUInteger.H, PUInteger/M, ZUInteger.H, 0.0" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Pg" "Zdn__2"))
+      ("fmax_z_p_zs_" "ZUInteger.H, PUInteger/M, ZUInteger.H, 0.0" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn__2" "Pg" "Zdn__2"))
     )
   )
   (c3
@@ -10893,8 +10893,8 @@
       ("FMAX_asimdsame_only" "VUInteger.2S, VUInteger.2S, VUInteger.2S" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
     )
     ((reg-list reg-list sve-z)
-      ("fmax_mz_zzv_2x1" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
-      ("fmax_mz_zzv_4x1" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
+      ("fmax_mz_zzv_2x1" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
+      ("fmax_mz_zzv_4x1" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
     )
     ((simd-scalar simd-scalar simd-scalar)
       ("FMAX_S_floatdp2" "SUInteger, SUInteger, SUInteger" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Sd" "Sn__3" "Sm"))
@@ -10902,8 +10902,8 @@
       ("FMAX_H_floatdp2" "HUInteger, HUInteger, HUInteger" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Hd" "Hn" "Hm"))
     )
     ((reg-list reg-list reg-list)
-      ("fmax_mz_zzw_2x2" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
-      ("fmax_mz_zzw_4x4" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
+      ("fmax_mz_zzw_2x2" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
+      ("fmax_mz_zzw_4x4" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
     )
   )
 )
@@ -10964,7 +10964,7 @@
 (smax
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("smax_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("smax_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -10972,7 +10972,7 @@
       ("SMAX_64_minmax_imm" "XZR, XZR, SInteger" (("imm8" (imm-range 0 255 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__11"))
     )
     ((sve-z sve-z immediate)
-      ("smax_z_zi_" "ZUInteger.B, ZUInteger.B, SInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__79"))
+      ("smax_z_zi_" "ZUInteger.B, ZUInteger.B, SInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn__2" "Zdn__2" "imm__79"))
     )
     ((gpr-32 gpr-32 immediate)
       ("SMAX_32_minmax_imm" "WZR, WZR, SInteger" (("imm8" (imm-range 0 255 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR"))
@@ -10984,15 +10984,15 @@
       ("SMAX_32_dp_2src" "WZR, WZR, WZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2"))
     )
     ((reg-list reg-list sve-z)
-      ("smax_mz_zzv_2x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
-      ("smax_mz_zzv_4x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
+      ("smax_mz_zzv_2x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
+      ("smax_mz_zzv_4x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
     )
     ((gpr-64 gpr-64 gpr-64)
       ("SMAX_64_dp_2src" "XZR, XZR, XZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4"))
     )
     ((reg-list reg-list reg-list)
-      ("smax_mz_zzw_2x2" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
-      ("smax_mz_zzw_4x4" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
+      ("smax_mz_zzw_2x2" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
+      ("smax_mz_zzw_4x4" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
     )
   )
 )
@@ -11053,7 +11053,7 @@
 (uabd
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("uabd_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("uabd_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -11310,7 +11310,7 @@
 (sqrshl
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("sqrshl_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("sqrshl_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -11383,12 +11383,12 @@
 (sqsub
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("sqsub_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("sqsub_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
     ((sve-z sve-z immediate)
-      ("sqsub_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__27"))
+      ("sqsub_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn__2" "Zdn__2" "imm__27"))
     )
     ((simd-vector simd-vector simd-vector)
       ("SQSUB_asimdsame_only" "VUInteger.8B, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
@@ -11438,12 +11438,12 @@
 (mul
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("mul_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("mul_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
     ((sve-z sve-z immediate)
-      ("mul_z_zi_" "ZUInteger.B, ZUInteger.B, SInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__79"))
+      ("mul_z_zi_" "ZUInteger.B, ZUInteger.B, SInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn__2" "Zdn__2" "imm__79"))
     )
     ((simd-vector simd-vector simd-vector)
       ("MUL_asimdsame_only" "VUInteger.8B, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
@@ -11509,7 +11509,7 @@
 (bsl2n
   (c4
     ((sve-z sve-z sve-z sve-z)
-      ("bsl2n_z_zzz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Zdn" "Zm" "Zk"))
+      ("bsl2n_z_zzz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn" "Zdn" "Zm" "Zk"))
     )
   )
 )
@@ -11517,11 +11517,11 @@
 (asr
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("asr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
-      ("asr_z_p_zw_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.D" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("asr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("asr_z_p_zw_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.D" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
     ((sve-z sve-p sve-z immediate)
-      ("asr_z_p_zi_" "ZUInteger.B, PUInteger/M, ZUInteger.B, UInteger" (("Pg" (reg-range 0 7)) ("imm3" (imm-range 0 7 1)) ("Zdn" (reg-range 0 31)) ("@4" (shift-imm right))) ("Zdn__2" "Pg" "Zdn__2"))
+      ("asr_z_p_zi_" "ZUInteger.B, PUInteger/M, ZUInteger.B, UInteger" (("Pg" (reg-range 0 7)) ("imm3" (imm-range 0 7 1)) ("Zdn" (reg-range 0 31)) ("@4" (shift-imm right)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn__2" "Pg" "Zdn__2"))
     )
   )
   (c3
@@ -11612,7 +11612,7 @@
 (pnext
   (c3
     ((sve-p sve-p sve-p)
-      ("pnext_p_p_p_" "PUInteger.B, PUInteger, PUInteger.B" (("size" (element-size B H S D))) ("Pdn__2" "Pv" "Pdn__2"))
+      ("pnext_p_p_p_" "PUInteger.B, PUInteger, PUInteger.B" (("size" (element-size B H S D)) ("=tied" (tied ("Pdn" 1 3)))) ("Pdn__2" "Pv" "Pdn__2"))
     )
   )
 )
@@ -11629,7 +11629,7 @@
 (sqcadd
   (c4
     ((sve-z sve-z sve-z immediate)
-      ("sqcadd_z_zz_" "ZUInteger.B, ZUInteger.B, ZUInteger.B, 90" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Zdn" "Zm"))
+      ("sqcadd_z_zz_" "ZUInteger.B, ZUInteger.B, ZUInteger.B, 90" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn" "Zdn" "Zm"))
     )
   )
 )
@@ -11672,7 +11672,7 @@
 (sqshlr
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("sqshlr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("sqshlr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
 )
@@ -12026,7 +12026,7 @@
   )
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("fmaxp_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("fmaxp_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -12161,7 +12161,7 @@
 (srshlr
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("srshlr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("srshlr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
 )
@@ -12222,13 +12222,13 @@
 (clasta
   (c4
     ((gpr-32 sve-p gpr-32 sve-z)
-      ("clasta_r_p_z_" "WZR, PUInteger, WZR, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Rdn" (reg-range 0 31))) ("Pg" "Zm__5"))
+      ("clasta_r_p_z_" "WZR, PUInteger, WZR, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Rdn" (reg-range 0 31)) ("=tied" (tied ("Rdn" 1 3)))) ("Pg" "Zm__5"))
     )
     ((sve-z sve-p sve-z sve-z)
-      ("clasta_z_p_zz_" "ZUInteger.B, PUInteger, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("clasta_z_p_zz_" "ZUInteger.B, PUInteger, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
     ((simd-scalar sve-p simd-scalar sve-z)
-      ("clasta_v_p_z_" "BUInteger, PUInteger, BUInteger, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31))) ("V__2" "Pg" "V__2" "Zm__5"))
+      ("clasta_v_p_z_" "BUInteger, PUInteger, BUInteger, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("=tied" (tied ("Vdn" 1 3)))) ("V__2" "Pg" "V__2" "Zm__5"))
     )
   )
 )
@@ -12263,7 +12263,7 @@
 (urshl
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("urshl_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("urshl_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -12271,15 +12271,15 @@
       ("URSHL_asimdsame_only" "VUInteger.8B, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
     )
     ((reg-list reg-list sve-z)
-      ("urshl_mz_zzv_2x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
-      ("urshl_mz_zzv_4x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
+      ("urshl_mz_zzv_2x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
+      ("urshl_mz_zzv_4x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
     )
     ((simd-scalar simd-scalar simd-scalar)
       ("URSHL_asisdsame_only" "DUInteger, DUInteger, DUInteger" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ())
     )
     ((reg-list reg-list reg-list)
-      ("urshl_mz_zzw_2x2" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
-      ("urshl_mz_zzw_4x4" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
+      ("urshl_mz_zzw_2x2" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
+      ("urshl_mz_zzw_4x4" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
     )
   )
 )
@@ -12493,7 +12493,7 @@
 (urshlr
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("urshlr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("urshlr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
 )
@@ -12552,10 +12552,10 @@
 (sqshl
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("sqshl_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("sqshl_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
     ((sve-z sve-p sve-z immediate)
-      ("sqshl_z_p_zi_" "ZUInteger.B, PUInteger/M, ZUInteger.B, UInteger" (("Pg" (reg-range 0 7)) ("imm3" (imm-range 0 7 1)) ("Zdn" (reg-range 0 31)) ("@4" (shift-imm left))) ("Zdn__2" "Pg" "Zdn__2"))
+      ("sqshl_z_p_zi_" "ZUInteger.B, PUInteger/M, ZUInteger.B, UInteger" (("Pg" (reg-range 0 7)) ("imm3" (imm-range 0 7 1)) ("Zdn" (reg-range 0 31)) ("@4" (shift-imm left)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn__2" "Pg" "Zdn__2"))
     )
   )
   (c3
@@ -12627,7 +12627,7 @@
 (udiv
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("udiv_z_p_zz_" "ZUInteger.S, PUInteger/M, ZUInteger.S, ZUInteger.S" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("udiv_z_p_zz_" "ZUInteger.S, PUInteger/M, ZUInteger.S, ZUInteger.S" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -12665,7 +12665,7 @@
   )
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("faddp_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("faddp_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -12856,7 +12856,7 @@
   )
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("addp_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("addp_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -12958,7 +12958,7 @@
 (extq
   (c4
     ((sve-z sve-z sve-z immediate)
-      ("extq_z_zi_des" "ZUInteger.B, ZUInteger.B, ZUInteger.B, UInteger" (("imm4" (imm-range 0 15 1)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Zdn" "Zm" "imm__50"))
+      ("extq_z_zi_des" "ZUInteger.B, ZUInteger.B, ZUInteger.B, UInteger" (("imm4" (imm-range 0 15 1)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn" "Zdn" "Zm" "imm__50"))
     )
   )
 )
@@ -13101,7 +13101,7 @@
 (fdivr
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("fdivr_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("fdivr_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
 )
@@ -13321,7 +13321,7 @@
   )
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("orr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("orr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
     ((sve-p sve-p sve-p sve-p)
       ("orr_p_p_pp_z" "PUInteger.B, PUInteger/Z, PUInteger.B, PUInteger.B" (("Pm" (reg-range 0 15)) ("Pg" (reg-range 0 15)) ("Pn" (reg-range 0 15)) ("Pd" (reg-range 0 15))) ("Pd" "Pg__2" "Pn__2" "Pm__2"))
@@ -13332,7 +13332,7 @@
       ("ORR_64_log_imm" "SP, XZR, UInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 64))) ("XdSP_option" "XnOrXZR__11" "imm__bitmask_x"))
     )
     ((sve-z sve-z immediate)
-      ("orr_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("imm13" (bitmask-imm elem)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2"))
+      ("orr_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("imm13" (bitmask-imm elem)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn__2" "Zdn__2"))
     )
     ((gpr-32 gpr-32 immediate)
       ("ORR_32_log_imm" "WSP, WZR, UInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 32))) ("WdWSP_option" "WnOrWZR" "imm__bitmask_w"))
@@ -13434,7 +13434,7 @@
 (urshr
   (c4
     ((sve-z sve-p sve-z immediate)
-      ("urshr_z_p_zi_" "ZUInteger.B, PUInteger/M, ZUInteger.B, UInteger" (("Pg" (reg-range 0 7)) ("imm3" (imm-range 0 7 1)) ("Zdn" (reg-range 0 31)) ("@4" (shift-imm right))) ("Zdn__2" "Pg" "Zdn__2"))
+      ("urshr_z_p_zi_" "ZUInteger.B, PUInteger/M, ZUInteger.B, UInteger" (("Pg" (reg-range 0 7)) ("imm3" (imm-range 0 7 1)) ("Zdn" (reg-range 0 31)) ("@4" (shift-imm right)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn__2" "Pg" "Zdn__2"))
     )
   )
   (c3
@@ -13533,7 +13533,7 @@
 (subpt
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("subpt_z_p_zz_" "ZUInteger.D, PUInteger/M, ZUInteger.D, ZUInteger.D" (("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("subpt_z_p_zz_" "ZUInteger.D, PUInteger/M, ZUInteger.D, ZUInteger.D" (("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -13629,10 +13629,10 @@
 (fmul
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("fmul_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("fmul_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
     ((sve-z sve-p sve-z float-const)
-      ("fmul_z_p_zs_" "ZUInteger.H, PUInteger/M, ZUInteger.H, 0.5" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Pg" "Zdn__2"))
+      ("fmul_z_p_zs_" "ZUInteger.H, PUInteger/M, ZUInteger.H, 0.5" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn__2" "Pg" "Zdn__2"))
     )
   )
   (c3
@@ -13703,7 +13703,7 @@
   )
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("eor_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("eor_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
     ((sve-p sve-p sve-p sve-p)
       ("eor_p_p_pp_z" "PUInteger.B, PUInteger/Z, PUInteger.B, PUInteger.B" (("Pm" (reg-range 0 15)) ("Pg" (reg-range 0 15)) ("Pn" (reg-range 0 15)) ("Pd" (reg-range 0 15))) ("Pd" "Pg__2" "Pn__2" "Pm__2"))
@@ -13714,7 +13714,7 @@
       ("EOR_64_log_imm" "SP, XZR, UInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 64))) ("XdSP_option" "XnOrXZR__11" "imm__bitmask_x"))
     )
     ((sve-z sve-z immediate)
-      ("eor_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("imm13" (bitmask-imm elem)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2"))
+      ("eor_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("imm13" (bitmask-imm elem)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn__2" "Zdn__2"))
     )
     ((gpr-32 gpr-32 immediate)
       ("EOR_32_log_imm" "WSP, WZR, UInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 32))) ("WdWSP_option" "WnOrWZR" "imm__bitmask_w"))
@@ -13792,7 +13792,7 @@
 (sdiv
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("sdiv_z_p_zz_" "ZUInteger.S, PUInteger/M, ZUInteger.S, ZUInteger.S" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("sdiv_z_p_zz_" "ZUInteger.S, PUInteger/M, ZUInteger.S, ZUInteger.S" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -13808,7 +13808,7 @@
 (bfsub
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("bfsub_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("bfsub_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c1
@@ -13851,11 +13851,11 @@
 (lsl
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("lsl_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
-      ("lsl_z_p_zw_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.D" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("lsl_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("lsl_z_p_zw_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.D" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
     ((sve-z sve-p sve-z immediate)
-      ("lsl_z_p_zi_" "ZUInteger.B, PUInteger/M, ZUInteger.B, UInteger" (("Pg" (reg-range 0 7)) ("imm3" (imm-range 0 7 1)) ("Zdn" (reg-range 0 31)) ("@4" (shift-imm left))) ("Zdn__2" "Pg" "Zdn__2"))
+      ("lsl_z_p_zi_" "ZUInteger.B, PUInteger/M, ZUInteger.B, UInteger" (("Pg" (reg-range 0 7)) ("imm3" (imm-range 0 7 1)) ("Zdn" (reg-range 0 31)) ("@4" (shift-imm left)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn__2" "Pg" "Zdn__2"))
     )
   )
   (c3
@@ -14027,7 +14027,7 @@
 (brkn
   (c4
     ((sve-p sve-p sve-p sve-p)
-      ("brkn_p_p_pp_" "PUInteger.B, PUInteger/Z, PUInteger.B, PUInteger.B" (("Pg" (reg-range 0 15)) ("Pn" (reg-range 0 15)) ("Pdm" (reg-range 0 15))) ("Pdm" "Pg__2" "Pn__2" "Pdm"))
+      ("brkn_p_p_pp_" "PUInteger.B, PUInteger/Z, PUInteger.B, PUInteger.B" (("Pg" (reg-range 0 15)) ("Pn" (reg-range 0 15)) ("Pdm" (reg-range 0 15)) ("=tied" (tied ("Pdm" 1 4)))) ("Pdm" "Pg__2" "Pn__2" "Pdm"))
     )
   )
 )
@@ -14204,7 +14204,7 @@
 (umin
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("umin_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("umin_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -14212,7 +14212,7 @@
       ("UMIN_64U_minmax_imm" "XZR, XZR, UInteger" (("imm8" (imm-range 0 255 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__11"))
     )
     ((sve-z sve-z immediate)
-      ("umin_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__37"))
+      ("umin_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn__2" "Zdn__2" "imm__37"))
     )
     ((gpr-32 gpr-32 immediate)
       ("UMIN_32U_minmax_imm" "WZR, WZR, UInteger" (("imm8" (imm-range 0 255 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR"))
@@ -14224,15 +14224,15 @@
       ("UMIN_32_dp_2src" "WZR, WZR, WZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2"))
     )
     ((reg-list reg-list sve-z)
-      ("umin_mz_zzv_2x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
-      ("umin_mz_zzv_4x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
+      ("umin_mz_zzv_2x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
+      ("umin_mz_zzv_4x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
     )
     ((gpr-64 gpr-64 gpr-64)
       ("UMIN_64_dp_2src" "XZR, XZR, XZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4"))
     )
     ((reg-list reg-list reg-list)
-      ("umin_mz_zzw_2x2" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
-      ("umin_mz_zzw_4x4" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
+      ("umin_mz_zzw_2x2" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
+      ("umin_mz_zzw_4x4" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
     )
   )
 )
@@ -14271,7 +14271,7 @@
 (cadd
   (c4
     ((sve-z sve-z sve-z immediate)
-      ("cadd_z_zz_" "ZUInteger.B, ZUInteger.B, ZUInteger.B, 90" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Zdn" "Zm"))
+      ("cadd_z_zz_" "ZUInteger.B, ZUInteger.B, ZUInteger.B, 90" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn" "Zdn" "Zm"))
     )
   )
 )
@@ -14359,7 +14359,7 @@
 (fadda
   (c4
     ((simd-scalar sve-p simd-scalar sve-z)
-      ("fadda_v_p_z_" "HUInteger, PUInteger, HUInteger, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31))) ("V__4" "Pg" "V__4" "Zm__5"))
+      ("fadda_v_p_z_" "HUInteger, PUInteger, HUInteger, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("=tied" (tied ("Vdn" 1 3)))) ("V__4" "Pg" "V__4" "Zm__5"))
     )
   )
 )
@@ -14426,10 +14426,10 @@
 (uqshl
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("uqshl_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("uqshl_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
     ((sve-z sve-p sve-z immediate)
-      ("uqshl_z_p_zi_" "ZUInteger.B, PUInteger/M, ZUInteger.B, UInteger" (("Pg" (reg-range 0 7)) ("imm3" (imm-range 0 7 1)) ("Zdn" (reg-range 0 31)) ("@4" (shift-imm left))) ("Zdn__2" "Pg" "Zdn__2"))
+      ("uqshl_z_p_zi_" "ZUInteger.B, PUInteger/M, ZUInteger.B, UInteger" (("Pg" (reg-range 0 7)) ("imm3" (imm-range 0 7 1)) ("Zdn" (reg-range 0 31)) ("@4" (shift-imm left)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn__2" "Pg" "Zdn__2"))
     )
   )
   (c3
@@ -14614,7 +14614,7 @@
 (smaxp
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("smaxp_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("smaxp_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -15443,10 +15443,10 @@
 (fminnm
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("fminnm_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("fminnm_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
     ((sve-z sve-p sve-z float-const)
-      ("fminnm_z_p_zs_" "ZUInteger.H, PUInteger/M, ZUInteger.H, 0.0" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Pg" "Zdn__2"))
+      ("fminnm_z_p_zs_" "ZUInteger.H, PUInteger/M, ZUInteger.H, 0.0" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn__2" "Pg" "Zdn__2"))
     )
   )
   (c3
@@ -15455,8 +15455,8 @@
       ("FMINNM_asimdsame_only" "VUInteger.2S, VUInteger.2S, VUInteger.2S" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
     )
     ((reg-list reg-list sve-z)
-      ("fminnm_mz_zzv_2x1" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
-      ("fminnm_mz_zzv_4x1" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
+      ("fminnm_mz_zzv_2x1" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
+      ("fminnm_mz_zzv_4x1" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
     )
     ((simd-scalar simd-scalar simd-scalar)
       ("FMINNM_S_floatdp2" "SUInteger, SUInteger, SUInteger" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Sd" "Sn__3" "Sm"))
@@ -15464,8 +15464,8 @@
       ("FMINNM_H_floatdp2" "HUInteger, HUInteger, HUInteger" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Hd" "Hn" "Hm"))
     )
     ((reg-list reg-list reg-list)
-      ("fminnm_mz_zzw_2x2" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
-      ("fminnm_mz_zzw_4x4" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
+      ("fminnm_mz_zzw_2x2" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
+      ("fminnm_mz_zzw_4x4" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
     )
   )
 )
@@ -15663,7 +15663,7 @@
   )
   (c3
     ((sve-z sve-z sve-z)
-      ("sm4e_z_zz_" "ZUInteger.S, ZUInteger.S, ZUInteger.S" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Zdn" "Zm"))
+      ("sm4e_z_zz_" "ZUInteger.S, ZUInteger.S, ZUInteger.S" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn" "Zdn" "Zm"))
     )
   )
 )
@@ -15832,7 +15832,7 @@
       ("EOR3_VVV16_crypto4" "VUInteger.16B, VUInteger.16B, VUInteger.16B, VUInteger.16B" (("Rm" (reg-range 0 31)) ("Ra" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm" "Va"))
     )
     ((sve-z sve-z sve-z sve-z)
-      ("eor3_z_zzz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Zdn" "Zm" "Zk"))
+      ("eor3_z_zzz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn" "Zdn" "Zm" "Zk"))
     )
   )
 )
@@ -15962,7 +15962,7 @@
       ("AESIMC_B_cryptoaes" "VUInteger.16B, VUInteger.16B" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn"))
     )
     ((sve-z sve-z)
-      ("aesimc_z_z_" "ZUInteger.B, ZUInteger.B" (("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2"))
+      ("aesimc_z_z_" "ZUInteger.B, ZUInteger.B" (("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn__2" "Zdn__2"))
     )
   )
 )
@@ -16027,7 +16027,7 @@
 (addpt
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("addpt_z_p_zz_" "ZUInteger.D, PUInteger/M, ZUInteger.D, ZUInteger.D" (("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("addpt_z_p_zz_" "ZUInteger.D, PUInteger/M, ZUInteger.D, ZUInteger.D" (("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -16170,12 +16170,12 @@
 (sqadd
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("sqadd_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("sqadd_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
     ((sve-z sve-z immediate)
-      ("sqadd_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__27"))
+      ("sqadd_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn__2" "Zdn__2" "imm__27"))
     )
     ((simd-vector simd-vector simd-vector)
       ("SQADD_asimdsame_only" "VUInteger.8B, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
@@ -16398,8 +16398,8 @@
 (aesemc
   (c3
     ((reg-list reg-list sve-z)
-      ("aesemc_mz_zzi_2x1" "{Z UInteger .B- Z UInteger .B}, {Z UInteger .B- Z UInteger .B}, ZUInteger.Q[UInteger" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm"))
-      ("aesemc_mz_zzi_4x1" "{Z UInteger .B- Z UInteger .B}, {Z UInteger .B- Z UInteger .B}, ZUInteger.Q[UInteger" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm"))
+      ("aesemc_mz_zzi_2x1" "{Z UInteger .B- Z UInteger .B}, {Z UInteger .B- Z UInteger .B}, ZUInteger.Q[UInteger" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm"))
+      ("aesemc_mz_zzi_4x1" "{Z UInteger .B- Z UInteger .B}, {Z UInteger .B- Z UInteger .B}, ZUInteger.Q[UInteger" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm"))
     )
   )
 )
@@ -16412,11 +16412,11 @@
   )
   (c3
     ((reg-list reg-list sve-z)
-      ("aese_mz_zzi_2x1" "{Z UInteger .B- Z UInteger .B}, {Z UInteger .B- Z UInteger .B}, ZUInteger.Q[UInteger" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm"))
-      ("aese_mz_zzi_4x1" "{Z UInteger .B- Z UInteger .B}, {Z UInteger .B- Z UInteger .B}, ZUInteger.Q[UInteger" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm"))
+      ("aese_mz_zzi_2x1" "{Z UInteger .B- Z UInteger .B}, {Z UInteger .B- Z UInteger .B}, ZUInteger.Q[UInteger" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm"))
+      ("aese_mz_zzi_4x1" "{Z UInteger .B- Z UInteger .B}, {Z UInteger .B- Z UInteger .B}, ZUInteger.Q[UInteger" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm"))
     )
     ((sve-z sve-z sve-z)
-      ("aese_z_zz_" "ZUInteger.B, ZUInteger.B, ZUInteger.B" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Zdn" "Zm"))
+      ("aese_z_zz_" "ZUInteger.B, ZUInteger.B, ZUInteger.B" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn" "Zdn" "Zm"))
     )
   )
 )
@@ -16784,7 +16784,7 @@
   )
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("bic_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("bic_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
     ((sve-p sve-p sve-p sve-p)
       ("bic_p_p_pp_z" "PUInteger.B, PUInteger/Z, PUInteger.B, PUInteger.B" (("Pm" (reg-range 0 15)) ("Pg" (reg-range 0 15)) ("Pn" (reg-range 0 15)) ("Pd" (reg-range 0 15))) ("Pd" "Pg__2" "Pn__2" "Pm__2"))
@@ -17188,11 +17188,11 @@
 (lsr
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("lsr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
-      ("lsr_z_p_zw_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.D" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("lsr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("lsr_z_p_zw_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.D" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
     ((sve-z sve-p sve-z immediate)
-      ("lsr_z_p_zi_" "ZUInteger.B, PUInteger/M, ZUInteger.B, UInteger" (("Pg" (reg-range 0 7)) ("imm3" (imm-range 0 7 1)) ("Zdn" (reg-range 0 31)) ("@4" (shift-imm right))) ("Zdn__2" "Pg" "Zdn__2"))
+      ("lsr_z_p_zi_" "ZUInteger.B, PUInteger/M, ZUInteger.B, UInteger" (("Pg" (reg-range 0 7)) ("imm3" (imm-range 0 7 1)) ("Zdn" (reg-range 0 31)) ("@4" (shift-imm right)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn__2" "Pg" "Zdn__2"))
     )
   )
   (c3
@@ -17232,7 +17232,7 @@
 (uqrshlr
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("uqrshlr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("uqrshlr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
 )
@@ -17305,10 +17305,10 @@
 (fsubr
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("fsubr_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("fsubr_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
     ((sve-z sve-p sve-z float-const)
-      ("fsubr_z_p_zs_" "ZUInteger.H, PUInteger/M, ZUInteger.H, 0.5" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Pg" "Zdn__2"))
+      ("fsubr_z_p_zs_" "ZUInteger.H, PUInteger/M, ZUInteger.H, 0.5" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn__2" "Pg" "Zdn__2"))
     )
   )
 )
@@ -17406,7 +17406,7 @@
 (fmulx
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("fmulx_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("fmulx_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -17551,7 +17551,7 @@
 (uminp
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("uminp_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("uminp_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -17662,7 +17662,7 @@
   )
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("add_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("add_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c1m1
@@ -17676,7 +17676,7 @@
       ("ADD_64_addsub_imm" "SP, SP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__3" "imm__17"))
     )
     ((sve-z sve-z immediate)
-      ("add_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__27"))
+      ("add_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn__2" "Zdn__2" "imm__27"))
     )
     ((gpr-32 gpr-32 immediate)
       ("ADD_32_addsub_imm" "WSP, WSP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdWSP_option" "WnWSP_option" "imm__17"))
@@ -17688,8 +17688,8 @@
       ("ADD_32_addsub_ext" "WSP, WSP, WZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdWSP_option" "WnWSP_option__2" "WmOrWZR__2"))
     )
     ((reg-list reg-list sve-z)
-      ("add_mz_zzv_2x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
-      ("add_mz_zzv_4x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
+      ("add_mz_zzv_2x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
+      ("add_mz_zzv_4x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
     )
     ((simd-scalar simd-scalar simd-scalar)
       ("ADD_asisdsame_only" "DUInteger, DUInteger, DUInteger" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ())
@@ -17783,17 +17783,17 @@
 (bfscale
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("bfscale_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("bfscale_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
     ((reg-list reg-list sve-z)
-      ("bfscale_mz_zzv_2x1" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, ZUInteger.H" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
-      ("bfscale_mz_zzv_4x1" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, ZUInteger.H" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
+      ("bfscale_mz_zzv_2x1" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, ZUInteger.H" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
+      ("bfscale_mz_zzv_4x1" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, ZUInteger.H" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
     )
     ((reg-list reg-list reg-list)
-      ("bfscale_mz_zzw_2x2" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, {Z UInteger . H- Z UInteger . H}" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
-      ("bfscale_mz_zzw_4x4" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, {Z UInteger . H- Z UInteger . H}" (("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
+      ("bfscale_mz_zzw_2x2" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, {Z UInteger . H- Z UInteger . H}" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
+      ("bfscale_mz_zzw_4x4" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, {Z UInteger . H- Z UInteger . H}" (("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
     )
   )
 )
@@ -17881,7 +17881,7 @@
 (famax
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("famax_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("famax_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -17890,8 +17890,8 @@
       ("FAMAX_asimdsame_only" "VUInteger.2S, VUInteger.2S, VUInteger.2S" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
     )
     ((reg-list reg-list reg-list)
-      ("famax_mz_zzw_2x2" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
-      ("famax_mz_zzw_4x4" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
+      ("famax_mz_zzw_2x2" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
+      ("famax_mz_zzw_4x4" "{Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
     )
   )
 )
@@ -18012,7 +18012,7 @@
 (fabd
   (c4
     ((sve-z sve-p sve-z sve-z)
-      ("fabd_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+      ("fabd_z_p_zz_" "ZUInteger.H, PUInteger/M, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 3)))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
   )
   (c3
@@ -18096,7 +18096,7 @@
       ("AESMC_B_cryptoaes" "VUInteger.16B, VUInteger.16B" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn"))
     )
     ((sve-z sve-z)
-      ("aesmc_z_z_" "ZUInteger.B, ZUInteger.B" (("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2"))
+      ("aesmc_z_z_" "ZUInteger.B, ZUInteger.B" (("Zdn" (reg-range 0 31)) ("=tied" (tied ("Zdn" 1 2)))) ("Zdn__2" "Zdn__2"))
     )
   )
 )

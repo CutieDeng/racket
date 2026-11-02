@@ -183,6 +183,8 @@
      (bitmask-imm width)]
     [(list 'shift-imm dir)
      (shift-imm dir)]
+    [(list 'tied groups ...)
+     (tied-operands groups)]
     [(list 'element-size sizes ...)
      (element-size sizes)]
     [_ #f]))
