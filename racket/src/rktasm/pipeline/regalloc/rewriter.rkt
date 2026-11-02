@@ -530,22 +530,40 @@
   ;; 临时寄存器池
   ;; GPR: x16, x17 (IP registers)
   ;; FPR: v16-v23 (caller-saved, not argument registers)
-  ;; 前几轮溢出重写已把本指令的部分操作数换成池中寄存器, 本轮须避开;
-  ;; 池用尽时报错 (轮转复用会让两个操作数落在同一寄存器)
+  ;; 前几轮溢出重写已把本指令的部分操作数换成池中寄存器, 本轮须避开。
+  ;; GPR 池用尽时 (如 madd 三个源都溢出) 借用本指令未出现的寄存器: 指令前
+  ;; 压栈保存、存回之后弹栈恢复; FPR 池用尽时报错。
   (define-values (used-gpr used-fpr) (physical-reg-numbers ins))
+  (define-values (assigned-gpr _assigned-fpr)
+    (physical-reg-numbers (substitute-registers ins assignment coalesced abi)))
   (define gpr-temps (remove* used-gpr '(16 17)))
   (define fpr-temps (remove* used-fpr '(16 17 18 19 20 21 22 23)))
+  (define borrow-candidates
+    (remove* (append used-gpr assigned-gpr '(16 17))
+             (append (range 0 16) (range 19 29))))
+  (define borrowed '())   ; 按借用顺序
+
+  (define (borrow-gpr!)
+    (unless (and (pair? borrow-candidates) (borrowable-ins? ins))
+      (error 'rewrite-function
+             "指令 ~a 的溢出操作数超过 x16/x17, 且无法借用寄存器 (指令读写 sp 或是分支)"
+             (ast->string ins)))
+    (define r (car borrow-candidates))
+    (set! borrow-candidates (cdr borrow-candidates))
+    (set! borrowed (append borrowed (list r)))
+    r)
 
   (define (allocate-temp class)
-    (define pool (if (eq? class 'gpr) gpr-temps fpr-temps))
-    (when (null? pool)
-      (error 'rewrite-function
-             "指令 ~a 的溢出操作数超过可用的临时寄存器 (GPR x16/x17, FPR v16-v23)"
-             (ast->string ins)))
-    (if (eq? class 'gpr)
-        (set! gpr-temps (cdr gpr-temps))
-        (set! fpr-temps (cdr fpr-temps)))
-    (car pool))
+    (cond
+      [(eq? class 'gpr)
+       (cond
+         [(null? gpr-temps) (borrow-gpr!)]
+         [else (begin0 (car gpr-temps) (set! gpr-temps (cdr gpr-temps)))])]
+      [(null? fpr-temps)
+       (error 'rewrite-function
+              "指令 ~a 的溢出操作数超过可用的 FPR 临时寄存器 (v16-v23)"
+              (ast->string ins))]
+      [else (begin0 (car fpr-temps) (set! fpr-temps (cdr fpr-temps)))]))
 
   (define load-temps
     (for/fold ([m reg-om-empty])
@@ -574,9 +592,14 @@
                 ([kv (in-reg-om store-temps)])
         (reg-om-set m (car kv) (cdr kv)))))
 
+  ;; 借用寄存器先压栈
+  (define result-with-saves
+    (for/fold ([r result]) ([b (in-list borrowed)])
+      (pvector-cons-right r (make-push-instruction b source-loc))))
+
   ;; 先发射重物化配方 (把值重建进临时寄存器)
   (define result-with-remat
-    (for/fold ([r result])
+    (for/fold ([r result-with-saves])
               ([reg (in-list remat-loads)])
       (define recipe (reg-om-ref remat-map reg))
       (define temp (reg-om-ref temp-map reg))
@@ -615,20 +638,90 @@
   (define new-ins (substitute-registers ins extended-assignment coalesced abi))
   (define result-with-ins (pvector-cons-right result-with-loads new-ins))
 
-  (for/fold ([r result-with-ins])
-            ([reg (in-list stores-needed)])
-    (define slot (reg-om-ref spill-map reg))
-    (define temp (reg-om-ref temp-map reg))
-    (define store-ins-list
-      (case spill-strategy
-        [(neon-regs)
-         (define neon-reg (reg-om-ref neon-spill-map reg))
-         (list (make-neon-store-instruction temp neon-reg reg source-loc))]
-        [(fp-stack)
-         (make-store-instruction temp slot reg #t sp-adjustment source-loc)]
-        [else
-         (make-store-instruction temp slot reg #f 0 source-loc)]))
-    (for/fold ([r r]) ([i (in-list store-ins-list)]) (pvector-cons-right r i))))
+  ;; 存回: 偏移越界时地址要物化进一个 GPR, 不能是仍有值待存回的临时寄存器;
+  ;; 都占用时再借一个 (只包住这一条存回)
+  (define store-gpr-temps
+    (for/list ([reg (in-list stores-needed)]
+               #:when (eq? (reg-id-class reg) 'gpr))
+      (reg-om-ref temp-map reg)))
+  (define all-gpr-temps
+    (remove-duplicates
+     (append (for/list ([kv (in-reg-om temp-map)] #:when (eq? (reg-id-class (car kv)) 'gpr))
+               (cdr kv))
+             '(16 17))))
+  (define-values (result-with-stores _pending)
+    (for/fold ([r result-with-ins]
+               [pending store-gpr-temps])
+              ([reg (in-list stores-needed)])
+      (define slot (reg-om-ref spill-map reg))
+      (define temp (reg-om-ref temp-map reg))
+      (define use-fp? (eq? spill-strategy 'fp-stack))
+      (define out-of-range?
+        (and (not (eq? spill-strategy 'neon-regs))
+             (eq? (reg-id-class reg) 'gpr)
+             (not (spill-off-in-range? (spill-slot-offset* slot use-fp? sp-adjustment)))))
+      (define free-addr
+        (and out-of-range?
+             (for/first ([t (in-list all-gpr-temps)]
+                         #:unless (memv t pending)
+                         #:unless (memv t used-gpr)
+                         #:unless (memv t assigned-gpr))
+               t)))
+      (define addr-borrow
+        (and out-of-range? (not free-addr)
+             (for/first ([c (in-list (append (range 0 16) (range 19 29)))]
+                         #:unless (memv c pending)
+                         #:unless (memv c used-gpr)
+                         #:unless (memv c assigned-gpr)
+                         #:unless (memv c all-gpr-temps))
+               c)))
+      (define store-ins-list
+        (case spill-strategy
+          [(neon-regs)
+           (define neon-reg (reg-om-ref neon-spill-map reg))
+           (list (make-neon-store-instruction temp neon-reg reg source-loc))]
+          [else
+           (define base (make-store-instruction temp slot reg use-fp?
+                                                (if use-fp? sp-adjustment 0) source-loc
+                                                #:addr-tmp (or free-addr addr-borrow)))
+           (if addr-borrow
+               (append (list (make-push-instruction addr-borrow source-loc))
+                       base
+                       (list (make-pop-instruction addr-borrow source-loc)))
+               base)]))
+      (values (for/fold ([r r]) ([i (in-list store-ins-list)]) (pvector-cons-right r i))
+              (remv temp pending))))
+
+  ;; 借用寄存器逆序弹栈
+  (for/fold ([r result-with-stores]) ([b (in-list (reverse borrowed))])
+    (pvector-cons-right r (make-pop-instruction b source-loc))))
+
+;; 能否在指令前后压栈/弹栈借用寄存器: 不能是分支 (弹栈执行不到), 不能读写 sp
+(define (borrowable-ins? ins)
+  (and (not (branch-mnemonic? (ast-ins-mnemonic ins)))
+       (not (memq (ast-ins-mnemonic ins) '(ret retaa retab eret)))
+       (not (for/or ([op (in-list (ast-ins-operands ins))])
+              (mentions-sp? op)))))
+
+(define (mentions-sp? op)
+  (match op
+    [(ast-reg _ 'sp _ _ _ _ _) #t]
+    [(? ast-mem?) (or (mentions-sp? (ast-mem-base op))
+                      (and (ast-mem-offset op) (mentions-sp? (ast-mem-offset op))))]
+    [_ #f]))
+
+;; 借用寄存器的保存/恢复: str xN, [sp, #-16]! / ldr xN, [sp], #16
+(define (make-push-instruction n [loc no-srcloc])
+  (ast-ins 'str #f
+           (list (ast-reg 'x n #f #f #f #f no-srcloc)
+                 (ast-mem (sp-reg) (ast-imm -16 no-srcloc) 'pre #f #f no-srcloc))
+           loc))
+
+(define (make-pop-instruction n [loc no-srcloc])
+  (ast-ins 'ldr #f
+           (list (ast-reg 'x n #f #f #f #f no-srcloc)
+                 (ast-mem (sp-reg) (ast-imm 16 no-srcloc) 'post #f #f no-srcloc))
+           loc))
 
 ;; 指令中出现的物理寄存器编号: (values GPR 编号列表 FPR 编号列表)
 (define (physical-reg-numbers ins)
@@ -708,7 +801,8 @@
                      loc)))]
     [else (error 'make-load-instruction "spill offset ~a out of range for non-GPR" offset)]))
 
-(define (make-store-instruction temp-reg-num slot orig-reg use-fp? sp-adjustment [loc no-srcloc])
+(define (make-store-instruction temp-reg-num slot orig-reg use-fp? sp-adjustment [loc no-srcloc]
+                                #:addr-tmp [addr-tmp-arg #f])
   (define reg-kind (spill-reg-kind orig-reg))
   (define base-reg (if use-fp? 29 'sp))
   (define offset (spill-slot-offset* slot use-fp? sp-adjustment))
@@ -720,8 +814,8 @@
                                 (ast-imm offset no-srcloc) 'offset #f #f no-srcloc))
              loc))]
     [(eq? (reg-id-class orig-reg) 'gpr)
-     ;; 值在 temp 中; 地址物化进另一个 IP 寄存器 (x16/x17)
-     (define addr-tmp (if (= temp-reg-num 16) 17 16))
+     ;; 值在 temp 中; 地址物化进调用方给的空闲 GPR (缺省为另一个 IP 寄存器)
+     (define addr-tmp (or addr-tmp-arg (if (= temp-reg-num 16) 17 16)))
      (append (make-addr-materialize addr-tmp base-reg offset loc)
              (list (ast-ins 'str #f
                      (list val (ast-mem (ast-reg 'x addr-tmp #f #f #f #f no-srcloc)

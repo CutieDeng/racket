@@ -8,8 +8,11 @@
          "../pipeline/regalloc/rewriter.rkt"
          "../pipeline/regalloc/allocator.rkt"
          "../pipeline/regalloc/types.rkt"
+         "../pipeline/pipeline.rkt"
+         "../codegen/emit.rkt"
          racket/intmap
-         racket/pvector)
+         racket/pvector
+         racket/file)
 
 ;; ============================================================
 ;; 多轮溢出重写: 分配循环每轮溢出都调用一次 rewrite-function
@@ -123,24 +126,98 @@ ASM
      (check-equal? (length (fp-offsets rewritten 'str)) 2 (format "~a" texts))
      (check-equal? (length (fp-offsets rewritten 'ldr)) 2 (format "~a" texts)))
 
-   (test-case "同一轮内临时寄存器不足时报错而非复用"
-     (define fn
-       (source->first-function #<<ASM
-(: function three_loads (abi aapcs64))
+   (test-case "x16/x17 不够时借用寄存器: madd 三个源与目标都溢出"
+     (run-native-case
+      madd-source '(a b c d)
+      "uint64_t f(uint64_t a, uint64_t b, uint64_t c);"
+      "f(a, b, c)" "a * b + c + a"))
+
+   (test-case "越界存回: 地址寄存器不覆盖待存回的值"
+     ;; 先占 40 个槽, 使 a/b 的槽在 FP-256 之外; ldp 的两个目标都要存回
+     (run-native-case
+      ldp-source (append (for/list ([i (in-range 40)]) (string->symbol (format "pad~a" i))) '(a b))
+      "uint64_t f(const uint64_t *p);"
+      "({ uint64_t m[2] = {a, b}; f(m); })" "a - b"))))
+
+;; madd 之后读回 x0: 借来的 x0 若未恢复, 结果就错
+(define madd-source #<<ASM
+(: function f (abi aapcs64))
 (: label entry)
 (: save! all)
   (mov x29 sp)
   (mov x.a x0)
   (mov x.b x1)
   (mov x.c x2)
-  (madd x0 x.a x.b x.c)
+  (madd x.d x.a x.b x.c)
+  (add x0 x.d x0)
 (: load! all)
   (ret)
 (: end-function)
 ASM
-                               ))
-     (check-exn #rx"临时寄存器"
-                (lambda () (spill-round fn 'a 'b 'c))))))
+  )
+
+(define ldp-source #<<ASM
+(: function f (abi aapcs64))
+(: label entry)
+(: save! all)
+  (mov x29 sp)
+  (ldp x.a x.b (x0))
+  (sub x0 x.a x.b)
+(: load! all)
+  (ret)
+(: end-function)
+ASM
+  )
+
+(define (native-macos-aarch64?)
+  (and (eq? (system-type 'os) 'macosx)
+       (eq? (system-type 'arch) 'aarch64)
+       (find-executable-path "clang")))
+
+;; 按给定溢出集合重写一次, 跑完余下流水线, 与 C 参考比对 20000 组输入
+(define (run-native-case source spill-names c-decl c-call c-want)
+  (define fn1 (rewrite-function (source->first-function source)
+                                (alloc-result reg-om-empty
+                                              (for/pvector ([n (in-list spill-names)])
+                                                (make-virtual-gpr n))
+                                              reg-om-empty)))
+  (define result (run-pipeline fn1 default-pipeline-config))
+  (check-equal? (pipeline-result-errors result) '())
+  (define asm-text
+    (parameterize ([current-emit-config apple-emit-config])
+      (emit-function/result result)))
+  (cond
+    [(not (native-macos-aarch64?))
+     (printf "skip native rewriter test on ~a/~a\n" (system-type 'os) (system-type 'arch))]
+    [else
+     (define dir (make-temporary-file "asmp-rewriter-~a" 'directory))
+     (dynamic-wind
+      void
+      (lambda ()
+        (define asm (build-path dir "f.s"))
+        (define c (build-path dir "h.c"))
+        (define exe (build-path dir "h"))
+        (display-to-file (string-append ".text\n.globl _f\n" asm-text) asm)
+        (display-to-file
+         (format #<<C
+#include <stdint.h>
+~a
+int main(void) {
+  uint64_t s = 0x9e3779b97f4a7c15ULL; long bad = 0;
+  for (int i = 0; i < 20000; i++) {
+    s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+    uint64_t a = s, b = s * 3 + 1, c = s >> 3;
+    if (~a != ~a) bad++;
+  }
+  return bad != 0;
+}
+
+C
+                 c-decl c-call c-want)
+         c)
+        (check-true (system* (find-executable-path "clang") "-O1" c asm "-o" exe) "link")
+        (check-true (system* exe) (format "run: ~a" asm-text)))
+      (lambda () (delete-directory/files dir)))]))
 
 (module+ main
   (void (run-tests multiround-tests)))
