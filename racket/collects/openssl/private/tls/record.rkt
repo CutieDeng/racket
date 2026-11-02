@@ -155,38 +155,49 @@
                  [mac-ok? (ct-equal? got-mac exp-mac)])
             (and len-ok? mac-ok? frag)))]))
 
-;; one TLS 1.2 record body for `frag`; `random` supplies the CBC IV
-(define (seal12 c seq type frag random)
+;; one whole TLS 1.2 record (header included) for payload[start, end);
+;; `random` supplies the CBC IV. An AEAD record is sealed straight from the
+;; payload into the record buffer: no intermediate copy.
+(define (seal12 c seq type payload start end random)
+  (define len (- end start))
   (cond
-    [(cipher12-cbc? c) (cbc-seal c seq type frag (random 16))]
-    [else
-     (define aead (cipher12-aead-aead c))
-     (define key (cipher12-aead-key c))
-     (define a (aad12 seq type (bytes-length frag)))
-     (cond
-       [(cipher12-aead-explicit-nonce? c)
-        (define explicit (u64 seq))
-        (define nonce (bytes-append (cipher12-aead-fixed-iv c) explicit))
-        (bytes-append explicit (or (aead-seal aead key nonce a frag) (error 'record "AEAD seal failed")))]
-       [else
-        (define nonce (xor-iv (cipher12-aead-fixed-iv c) seq))
-        (or (aead-seal aead key nonce a frag) (error 'record "AEAD seal failed"))])]))
-
-;; -> the fragment, or #f when authentication fails
-(define (open12 c seq type body)
-  (cond
-    [(cipher12-cbc? c) (cbc-open c seq type body)]
+    [(cipher12-cbc? c) (plaintext-record type (cbc-seal c seq type (subbytes payload start end) (random 16)))]
     [else
      (define aead (cipher12-aead-aead c))
      (define key (cipher12-aead-key c))
      (define tag (rktcrypto_aead_tag_size aead))
-     (define explicit-len (if (cipher12-aead-explicit-nonce? c) 8 0))
-     (and (>= (bytes-length body) (+ explicit-len tag))
-          (let-values ([(nonce ct)
-                        (if (cipher12-aead-explicit-nonce? c)
-                            (values (bytes-append (cipher12-aead-fixed-iv c) (subbytes body 0 8)) (subbytes body 8))
-                            (values (xor-iv (cipher12-aead-fixed-iv c) seq) body))])
-            (aead-open aead key nonce (aad12 seq type (- (bytes-length ct) tag)) ct)))]))
+     (define a (aad12 seq type len))
+     (define explicit? (cipher12-aead-explicit-nonce? c))
+     (define body-len (+ (if explicit? 8 0) len tag))
+     (define out (make-bytes (+ 5 body-len)))
+     (write-record-header! out type body-len)
+     (define nonce
+       (cond
+         [explicit? (define explicit (u64 seq))
+                    (bytes-copy! out 5 explicit)
+                    (bytes-append (cipher12-aead-fixed-iv c) explicit)]
+         [else (xor-iv (cipher12-aead-fixed-iv c) seq)]))
+     (unless (aead-seal! aead key nonce a payload start end out (if explicit? 13 5))
+       (error 'record "AEAD seal failed"))
+     out]))
+
+;; -> the fragment of a whole record (header included), or #f when
+;; authentication fails
+(define (open12 c seq type whole)
+  (cond
+    [(cipher12-cbc? c) (cbc-open c seq type (subbytes whole 5))]
+    [else
+     (define aead (cipher12-aead-aead c))
+     (define key (cipher12-aead-key c))
+     (define tag (rktcrypto_aead_tag_size aead))
+     (define end (bytes-length whole))
+     (define explicit? (cipher12-aead-explicit-nonce? c))
+     (define start (if explicit? 13 5))
+     (and (>= end (+ start tag))
+          (let ([nonce (if explicit?
+                           (bytes-append (cipher12-aead-fixed-iv c) (subbytes whole 5 13))
+                           (xor-iv (cipher12-aead-fixed-iv c) seq))])
+            (aead-open/range aead key nonce (aad12 seq type (- end start tag)) whole start end)))]))
 
 ;; =====================================================================
 ;; Writer
@@ -197,37 +208,58 @@
 ;; installing a cipher restarts the sequence number (RFC 8446 §5.3, RFC 5246 §6.1)
 (define (writer-with-cipher w cipher) (writer cipher 0))
 
+(define (write-record-header! out type len)
+  (bytes-set! out 0 type) (bytes-set! out 1 3) (bytes-set! out 2 3)
+  (bytes-set! out 3 (arithmetic-shift len -8)) (bytes-set! out 4 (bitwise-and len 255)))
 (define (plaintext-record type payload)
-  (bytes-append (u8 type) (u16 VERSION-TLS12) (u16 (bytes-length payload)) payload))
+  (define out (make-bytes (+ 5 (bytes-length payload))))
+  (write-record-header! out type (bytes-length payload))
+  (bytes-copy! out 5 payload)
+  out)
+(define (plaintext-record/range type payload start end)
+  (define out (make-bytes (+ 5 (- end start))))
+  (write-record-header! out type (- end start))
+  (bytes-copy! out 5 payload start end)
+  out)
 
-(define (seal-one w type payload random)
+;; one record for payload[start, end) -> (values record-bytes writer*)
+(define (seal-one w type payload start end random)
   (define c (writer-cipher w))
   (define seq (writer-seq w))
   (cond
-    [(not c) (values (plaintext-record type payload) w)]
+    [(not c) (values (plaintext-record/range type payload start end) w)]
     [(cipher13? c)
      ;; TLSInnerPlaintext = content || type, no padding; outer type application_data
-     (values (tls13-seal (cipher13-aead c) (cipher13-key c) (cipher13-iv c) seq
-                         (bytes-append payload (u8 type)))
+     (define inner (make-bytes (add1 (- end start))))
+     (bytes-copy! inner 0 payload start end)
+     (bytes-set! inner (- end start) type)
+     (values (tls13-seal (cipher13-aead c) (cipher13-key c) (cipher13-iv c) seq inner)
              (writer c (add1 seq)))]
     [else
-     (values (plaintext-record type (seal12 c seq type payload random))
+     (values (seal12 c seq type payload start end random)
              (writer c (add1 seq)))]))
 
-;; -> (values bytes writer*): the records carrying `payload`, split into
-;; fragments of at most 2^14 bytes. `random` : n -> bytes, used for CBC IVs.
-(define (writer-seal w type payload [random #f])
+;; -> (values (listof bytes) writer*): the records carrying `payload`, split
+;; into fragments of at most 2^14 bytes, each sealed straight from `payload`.
+;; `random` : n -> bytes, used for CBC IVs.
+(define (writer-seal* w type payload [random #f])
   (define n (bytes-length payload))
   (cond
-    [(<= n MAX-PLAINTEXT) (seal-one w type payload random)]
+    [(<= n MAX-PLAINTEXT)
+     (define-values (rec w*) (seal-one w type payload 0 n random))
+     (values (list rec) w*)]
     [else
      (let loop ([off 0] [w w] [acc '()])
        (cond
-         [(>= off n) (values (bytes-join (reverse acc)) w)]
+         [(>= off n) (values (reverse acc) w)]
          [else
           (define end (min n (+ off MAX-PLAINTEXT)))
-          (define-values (rec w*) (seal-one w type (subbytes payload off end) random))
+          (define-values (rec w*) (seal-one w type payload off end random))
           (loop end w* (cons rec acc))]))]))
+;; the same, the records joined into one byte string
+(define (writer-seal w type payload [random #f])
+  (define-values (recs w*) (writer-seal* w type payload random))
+  (values (if (and (pair? recs) (null? (cdr recs))) (car recs) (bytes-join recs)) w*))
 
 ;; =====================================================================
 ;; Reader
@@ -260,29 +292,30 @@
       [(> i MAX-PLAINTEXT) (tls-fail ALERT-RECORD-OVERFLOW "record_overflow")]
       [else (values (bytes-ref inner i) (subbytes inner 0 i))])))
 
-;; one raw record -> (values record seq*) under the reader's cipher
-(define (open-record r type hdr body)
+;; one whole raw record (header included) -> (values record seq*) under the
+;; reader's cipher
+(define (open-record r type whole)
   (define c (reader-cipher r))
   (define seq (reader-seq r))
   (cond
-    [(not c) (values (record type body) seq)]
+    [(not c) (values (record type (subbytes whole 5)) seq)]
     [(cipher13? c)
      (cond
        [(not (= type CT-APPLICATION-DATA))
         ;; RFC 8446 §5: with keys installed every record is protected; the one
         ;; plaintext record still allowed is the middlebox ChangeCipherSpec,
         ;; and only until the handshake completes
-        (if (and (= type CT-CHANGE-CIPHER-SPEC) (not (reader-handshake-done? r)) (equal? body CCS-BODY))
-            (values (record type body) seq)
+        (if (and (= type CT-CHANGE-CIPHER-SPEC) (not (reader-handshake-done? r)) (equal? (subbytes whole 5) CCS-BODY))
+            (values (record type (subbytes whole 5)) seq)
             (tls-fail ALERT-UNEXPECTED-MESSAGE
                   (format "unprotected record of type ~a after keys were installed" type)))]
        [else
-        (define inner (tls13-open (cipher13-aead c) (cipher13-key c) (cipher13-iv c) seq (bytes-append hdr body)))
+        (define inner (tls13-open (cipher13-aead c) (cipher13-key c) (cipher13-iv c) seq whole))
         (unless inner (tls-fail ALERT-BAD-RECORD-MAC "bad_record_mac"))
         (define-values (ctype content) (strip-inner inner))
         (values (record ctype content) (add1 seq))])]
     [else
-     (define pt (open12 c seq type body))
+     (define pt (open12 c seq type whole))
      (unless pt (tls-fail ALERT-BAD-RECORD-MAC "bad_record_mac"))
      (when (> (bytes-length pt) MAX-PLAINTEXT) (tls-fail ALERT-RECORD-OVERFLOW "record_overflow"))
      (values (record type pt) (add1 seq))]))
@@ -302,10 +335,8 @@
      (cond
        [(< have (+ 5 len)) (values #f r)]
        [else
-        (define hdr (subbytes buf start (+ start 5)))
-        (define body (subbytes buf (+ start 5) (+ start 5 len)))
-        (define-values (rec seq*) (open-record r type hdr body))
         (define end (+ start 5 len))
+        (define-values (rec seq*) (open-record r type (subbytes buf start end)))
         (values rec
                 (if (= end (bytes-length buf))
                     (struct-copy reader r [buf #""] [start 0] [seq seq*])
