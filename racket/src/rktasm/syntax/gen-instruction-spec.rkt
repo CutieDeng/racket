@@ -55,9 +55,26 @@
                             (analyze-assembly* rules assembly)])
                 (let* ([operand-fields (extract-operand-fields* assembly)]
                        [constraints (bitmask-constraints
-                                     (extract-constraints* encoding)
+                                     (narrow-32bit-constraints
+                                      (extract-constraints* encoding) encoding)
                                      operand-fields)])
                   (list encoding-id mnemonic template constraints operand-fields)))))))
+
+;; 32 位位域/提取 (sf='0', N='0': UBFM/SBFM/BFM/EXTR 的 W 形式): ARM ARM 规定
+;; immr<5>/imms<5> 须为 0, MRS 的 immr 字段值仍写作 'xxxxxx'; 收窄为 [0, 31]
+(define (narrow-32bit-constraints constraints encoding)
+  (define fixed
+    (for/hash ([field (in-list (hash-ref encoding 'values '()))]
+               #:when (hash-ref field 'name #f))
+      (values (hash-ref field 'name)
+              (hash-ref (hash-ref field 'value (hash)) 'value ""))))
+  (if (and (equal? (hash-ref fixed "sf" #f) "'0'")
+           (equal? (hash-ref fixed "N" #f) "'0'"))
+      (for/list ([c (in-list constraints)])
+        (if (member (car c) '("immr" "imms"))
+            (list (car c) '(imm-range 0 31 1))
+            c))
+      constraints))
 
 ;; 逻辑立即数 (imm__bitmask_x / imm__bitmask_w 操作数): 汇编操作数是整个位掩码,
 ;; N:immr:imms 是它的编码而非取值范围; 用一条 bitmask-imm 约束替换 immr/imms

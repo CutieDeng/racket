@@ -12,6 +12,7 @@
          "operand-type.rkt"
          "constraint.rkt"
          "class.rkt"
+         "bitfield-alias.rkt"
          racket/runtime-path)
 
 (provide
@@ -261,10 +262,13 @@
 
              [else
               ;; === 阶段 4: 查找编码 (支持别名) ===
-           (define-values (target-mnem transformed-ops encodings)
+           (define-values (target-mnem transformed-ops encodings alias-error)
              (lookup-encodings-with-alias ins mnem actual-class matching-sig operands))
 
            (cond
+             [alias-error
+              (make-error 'layer3 mnem actual-class actual-sig alias-error '())]
+
              [(null? encodings)
               (make-error 'layer3 mnem actual-class actual-sig
                           "未找到匹配的编码" '())]
@@ -307,37 +311,51 @@
 ;; ============================================================
 
 ;; 查找编码，支持别名转换
-;; 返回: (values target-mnem transformed-operands encodings)
+;; 返回: (values target-mnem transformed-operands encodings alias-error)
+;; alias-error: 别名自身操作数非法时的消息 (位域别名的移位量/lsb/width), 否则 #f
 (define (lookup-encodings-with-alias ins mnem class sig operands)
   ;; 首先检查是否有别名转换
   (define transform (lookup-alias-transform mnem class sig))
 
   (cond
+    [(and transform (equal? (cdr transform) '(bitfield)))
+     ;; 位域别名: immr/imms 与跨操作数范围由 bitfield-alias.rkt 计算
+     (match (bitfield-alias-rewrite mnem operands)
+       [(list 'ok target-mnem transformed-ops)
+        (values target-mnem transformed-ops
+                (lookup-transformed-encodings target-mnem transformed-ops) #f)]
+       [(list 'error msg)
+        (values mnem operands '() msg)]
+       [#f
+        (values mnem operands '() #f)])]
+
     [transform
      ;; 是别名，应用转换
      (define target-mnem (car transform))
-     (define transform-rule (cdr transform))
-     (define transformed-ops (apply-transform transform-rule operands ins))
-
-     ;; 计算转换后的签名 (负数立即数按 immediate 查编码, 取值交给 Layer3)
-     (define transformed-sig
-       (for/list ([op (in-list transformed-ops)])
-         (define t (classify-ast-operand op))
-         (if (eq? t 'negimm) 'immediate t)))
-     (define transformed-class (layer2->layer1/cached transformed-sig))
-
-     ;; 查找目标指令的编码
-     (define encodings (lookup-encodings target-mnem transformed-class transformed-sig))
-     (values target-mnem transformed-ops encodings)]
+     (define transformed-ops (apply-transform (cdr transform) operands ins))
+     (values target-mnem transformed-ops
+             (lookup-transformed-encodings target-mnem transformed-ops) #f)]
 
     [else
      ;; 不是别名，直接查找
      (define encodings (lookup-encodings mnem class sig))
-     (values mnem operands encodings)]))
+     (values mnem operands encodings #f)]))
+
+;; 按转换后的操作数查找目标指令的编码
+;; (负数立即数按 immediate 查编码, 取值交给 Layer3)
+(define (lookup-transformed-encodings target-mnem transformed-ops)
+  (define transformed-sig
+    (for/list ([op (in-list transformed-ops)])
+      (define t (classify-ast-operand op))
+      (if (eq? t 'negimm) 'immediate t)))
+  (define transformed-class (layer2->layer1/cached transformed-sig))
+  (lookup-encodings target-mnem transformed-class transformed-sig))
 
 ;; 应用转换规则
 ;; transform-rule: (elem ...)
 ;; elem: N (索引) | (zr size) | (const val) | (bitnot N) | (invert-cond N)
+;;       | (xreg N) | (wreg N)
+;; 整条规则为 (bitfield) 时由 bitfield-alias.rkt 计算, 见 lookup-encodings-with-alias
 (define (apply-transform transform-rule operands ins)
   (define loc (ast-ins-loc ins))
   (for/list ([elem (in-list transform-rule)])
@@ -345,6 +363,20 @@
       ;; 数字索引 - 使用原操作数
       [(? number? idx)
        (list-ref operands idx)]
+      ;; W 寄存器按 X 寄存器使用 - 用于 sxtb/sxth/sxtw Xd, Wn → sbfm Xd, Xn
+      [(list 'xreg idx)
+       (define orig-op (list-ref operands idx))
+       (match orig-op
+         [(ast-reg 'w id group-size index element pred-mode orig-loc)
+          (ast-reg 'x id group-size index element pred-mode orig-loc)]
+         [_ orig-op])]
+      ;; X 寄存器按 W 寄存器使用 - 用于 uxtb/uxth Xd, Wn → ubfm Wd, Wn
+      [(list 'wreg idx)
+       (define orig-op (list-ref operands idx))
+       (match orig-op
+         [(ast-reg 'x id group-size index element pred-mode orig-loc)
+          (ast-reg 'w id group-size index element pred-mode orig-loc)]
+         [_ orig-op])]
       ;; 零寄存器
       [(list 'zr size)
        (define kind (if (= size 64) 'x 'w))

@@ -207,7 +207,7 @@
 )
 
 (bfm
-  ("BFM_32M_bitfield" "WZR, WZR, UInteger, UInteger" (("immr" (imm-range 0 63 1)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR" "immr" "imms"))
+  ("BFM_32M_bitfield" "WZR, WZR, UInteger, UInteger" (("immr" (imm-range 0 31 1)) ("imms" (imm-range 0 31 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR" "immr" "imms"))
   ("BFM_64M_bitfield" "XZR, XZR, UInteger, UInteger" (("immr" (imm-range 0 63 1)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__11" "immr__2" "imms__2"))
 )
 
@@ -2007,7 +2007,7 @@
 )
 
 (extr
-  ("EXTR_32_extract" "WZR, WZR, WZR, UInteger" (("Rm" (reg-range 0 31)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2"))
+  ("EXTR_32_extract" "WZR, WZR, WZR, UInteger" (("Rm" (reg-range 0 31)) ("imms" (imm-range 0 31 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2"))
   ("EXTR_64_extract" "XZR, XZR, XZR, UInteger" (("Rm" (reg-range 0 31)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4"))
 )
 
@@ -6676,7 +6676,7 @@
 )
 
 (ubfm
-  ("UBFM_32M_bitfield" "WZR, WZR, UInteger, UInteger" (("immr" (imm-range 0 63 1)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR" "immr" "imms"))
+  ("UBFM_32M_bitfield" "WZR, WZR, UInteger, UInteger" (("immr" (imm-range 0 31 1)) ("imms" (imm-range 0 31 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR" "immr" "imms"))
   ("UBFM_64M_bitfield" "XZR, XZR, UInteger, UInteger" (("immr" (imm-range 0 63 1)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__11" "immr__2" "imms__2"))
 )
 
@@ -6992,7 +6992,7 @@
 )
 
 (sbfm
-  ("SBFM_32M_bitfield" "WZR, WZR, UInteger, UInteger" (("immr" (imm-range 0 63 1)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR" "immr" "imms"))
+  ("SBFM_32M_bitfield" "WZR, WZR, UInteger, UInteger" (("immr" (imm-range 0 31 1)) ("imms" (imm-range 0 31 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR" "immr" "imms"))
   ("SBFM_64M_bitfield" "XZR, XZR, UInteger, UInteger" (("immr" (imm-range 0 63 1)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__11" "immr__2" "imms__2"))
 )
 

@@ -1,0 +1,135 @@
+#lang racket
+
+(require rackunit
+         rackunit/text-ui
+         racket/file
+         racket/runtime-path)
+
+(require (only-in "../cli/as.rkt" assemble))   ; in-process 汇编
+
+(define-runtime-path abi-config-source "../config/abi.rktd")
+
+;; ============================================================
+;; 位域别名 native 测试: 虚拟寄存器 + 寄存器压力, 不调度与 ASMP_SCHED=1
+;; 两种产物各自与 C 参考逐值比对。bfi/bfxil/bfc 的 Rd 是读改写: use-def
+;; 若不记 Rd 的写, 调度器会把后面读 Rd 的 str 提到 bfi 之前。
+;; ============================================================
+
+;; (汇编模板 C 表达式 读改写?) ; 模板里 r 是目标, a/b 是两个输入
+(define ops
+  '(("lsl x.r, x.a, #13"        "a << 13" #f)
+    ("lsr x.r, x.a, #7"         "a >> 7" #f)
+    ("asr x.r, x.a, #9"         "(uint64_t)((int64_t)a >> 9)" #f)
+    ("lsl w.r, w.a, #5"         "(uint32_t)((uint32_t)a << 5)" #f)
+    ("asr w.r, w.a, #3"         "(uint32_t)((int32_t)(uint32_t)a >> 3)" #f)
+    ("ubfx x.r, x.a, #8, #20"   "(a >> 8) & 0xfffff" #f)
+    ("sbfx x.r, x.a, #40, #12"  "(uint64_t)(((int64_t)(a << 12)) >> 52)" #f)
+    ("ubfiz x.r, x.a, #12, #16" "(a & 0xffff) << 12" #f)
+    ("sbfiz w.r, w.a, #4, #8"   "(uint32_t)((int32_t)(int8_t)a * 16)" #f)
+    ("sxtb x.r, w.a"            "(uint64_t)(int64_t)(int8_t)a" #f)
+    ("sxtw x.r, w.a"            "(uint64_t)(int64_t)(int32_t)a" #f)
+    ("uxth x.r, w.a"            "a & 0xffff" #f)
+    ("bfi x.r, x.a, #4, #8"     "(b & ~(0xffULL << 4)) | ((a & 0xff) << 4)" #t)
+    ("bfxil x.r, x.a, #16, #12" "(b & ~0xfffULL) | ((a >> 16) & 0xfff)" #t)
+    ("bfc x.r, #20, #9"         "b & ~(0x1ffULL << 20)" #t)
+    ("bfi w.r, w.a, #28, #4"    "((uint32_t)b & ~(0xfu << 28)) | (((uint32_t)a & 0xf) << 28)" #t)
+    ("bfc w.r, #0, #3"          "(uint32_t)b & ~7u" #t)))
+
+(define pressure 4)   ; 每条别名前后同时存活的临时 vreg 数
+
+(define (asm-source)
+  (string-join
+   (append
+    (list ".asmp.function bf_probe export" "  mov x.a, x0" "  mov x.b, x1")
+    (append*
+     (for/list ([op (in-list ops)] [i (in-naturals)])
+       (match-define (list tmpl _ rmw?) op)
+       (define r (format "r~a" i))
+       (append
+        (if rmw? (list (format "  mov x.~a, x.b" r)) '())
+        (for/list ([p (in-range pressure)])
+          (format "  add x.p~a_~a, x.a, #~a" i p (add1 p)))
+        (list (string-append "  " (regexp-replace* #rx"([xw])\\.r" tmpl (format "\\1.~a" r)))
+              (format "  add x.s~a, x.p~a_0, x.p~a_1" i i i))
+        (for/list ([p (in-range 2 pressure)])
+          (format "  add x.s~a, x.s~a, x.p~a_~a" i i i p))
+        (list (format "  str x.~a, [x2, #~a]" r (* 16 i))
+              (format "  str x.s~a, [x2, #~a]" i (+ 8 (* 16 i)))))))
+    (list "  ret" ".asmp.end_function" ""))
+   "\n"))
+
+(define (harness-source)
+  (string-join
+   (append
+    (list "#include <stdint.h>"
+          "#include <stdio.h>"
+          "void bf_probe(uint64_t a, uint64_t b, uint64_t *out);"
+          "static uint64_t rng = 0x9e3779b97f4a7c15ULL;"
+          "static uint64_t next(void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return rng; }"
+          (format "int main(void) { long bad = 0; uint64_t out[~a];" (* 2 (length ops)))
+          " for (int t = 0; t < 20000; t++) {"
+          "  uint64_t a = next(), b = next();"
+          "  if (t < 4) { a = t ? ~0ULL : 0; b = (t & 1) ? ~0ULL : 0x8000000000000001ULL; }"
+          "  bf_probe(a, b, out);")
+    (for/list ([op (in-list ops)] [i (in-naturals)])
+      (match-define (list tmpl c _) op)
+      (define expr (if (regexp-match? #rx"^[a-z]+ w\\." tmpl)
+                       (format "(uint64_t)(uint32_t)(~a)" c)
+                       (format "(uint64_t)(~a)" c)))
+      (format "  { uint64_t e = ~a, s = 0; for (int p = 0; p < ~a; p++) s += a + p + 1;\n    if (out[~a] != e || out[~a] != s) { if (bad < 5) fprintf(stderr, \"~a: a=%llx b=%llx got=%llx\\n\", (unsigned long long)a, (unsigned long long)b, (unsigned long long)out[~a]); bad++; } }"
+              expr pressure (* 2 i) (add1 (* 2 i)) tmpl (* 2 i)))
+    (list " }" " return bad != 0;" "}" ""))
+   "\n"))
+
+(define (native-macos-aarch64?)
+  (and (eq? (system-type 'os) 'macosx)
+       (eq? (system-type 'arch) 'aarch64)))
+
+(define (write-text path content)
+  (call-with-output-file path #:exists 'truncate/replace
+    (lambda (out) (display content out))))
+
+(define (assemble-to src out sched?)
+  (define env (environment-variables-copy (current-environment-variables)))
+  (when sched? (environment-variables-set! env #"ASMP_SCHED" #"1"))
+  (parameterize ([current-environment-variables env])
+    (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output out
+              #:elim? #t #:abi-config abi-config-source #:default-abi 'aapcs64)))
+
+(define (call-with-temp-dir proc)
+  (define dir (make-temporary-file "asmp-bitfield-alias-~a" 'directory))
+  (dynamic-wind void (lambda () (proc dir)) (lambda () (delete-directory/files dir))))
+
+(define bitfield-alias-native-tests
+  (test-suite
+   "native 位域别名"
+
+   (test-case "不调度与 ASMP_SCHED=1 的产物都与 C 参考一致"
+     (cond
+       [(not (native-macos-aarch64?))
+        (printf "skip native bitfield alias test on ~a/~a\n"
+                (system-type 'os) (system-type 'arch))
+        (check-true #t)]
+       [(not (find-executable-path "clang"))
+        (printf "skip native bitfield alias test: clang not found\n")
+        (check-true #t)]
+       [else
+        (call-with-temp-dir
+         (lambda (dir)
+           (define src (build-path dir "bf.asm"))
+           (define harness (build-path dir "harness.c"))
+           (write-text src (asm-source))
+           (write-text harness (harness-source))
+           (for ([sched? '(#f #t)])
+             (define asm (build-path dir (if sched? "bf-sched.s" "bf.s")))
+             (define exe (build-path dir (if sched? "probe-sched" "probe")))
+             (check-equal? (assemble-to src asm sched?) 0 (format "assemble sched=~a" sched?))
+             (check-true (system* (find-executable-path "clang") "-O1" harness asm "-o" exe)
+                         (format "link sched=~a" sched?))
+             (check-true (system* exe) (format "run sched=~a" sched?)))))]))))
+
+(module+ main
+  (void (run-tests bitfield-alias-native-tests)))
+
+(module+ test
+  (void (run-tests bitfield-alias-native-tests)))

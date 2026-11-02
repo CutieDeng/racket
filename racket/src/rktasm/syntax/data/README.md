@@ -61,6 +61,9 @@ instruction-spec.rktd (核心)
    ("imm__bitmask" (bitmask-imm 64))) ...)
 ```
 
+32 位位域/提取编码 (sf='0' 且 N='0': UBFM/SBFM/BFM/EXTR 的 W 形式) 的 immr/imms
+在 MRS 中仍写作 6 位任意值, 生成器按 ARM ARM 收窄为 `(imm-range 0 31 1)`。
+
 文件末尾有一段手工追加的 movz/movk 带 shift 变体, 重新生成时须保留。
 
 ### cached/index-layer1.rktd

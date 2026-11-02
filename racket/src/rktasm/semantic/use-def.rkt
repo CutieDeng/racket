@@ -128,12 +128,47 @@
   (match ins
     [(ast-ins mnem suffix operands _)
      (define db-pattern (lookup-use-def-pattern mnem))
+     (define bitfield-role (gpr-bitfield-dest-role mnem operands))
      (define op-refs
-       (if db-pattern
-           (analyze-operands-from-db mnem db-pattern operands)
-           (analyze-operands-fallback mnem operands)))
+       (cond
+         [bitfield-role
+          (for/list ([op (in-list operands)]
+                     [i (in-naturals)])
+            (define role (if (= i 0) bitfield-role 'use))
+            (make-operand-ref i role (extract-regs-from-operand op role) op))]
+         [db-pattern
+          (analyze-operands-from-db mnem db-pattern operands)]
+         [else
+          (analyze-operands-fallback mnem operands)]))
      (use-def-result mnem op-refs)]
     [_ (use-def-result 'unknown '())]))
+
+;; GPR 位域指令及其别名 (带立即数的形式) 的目标操作数角色。
+;; 数据库按助记符索引: lsl/lsr/asr 取到的是 SVE 谓词形式 (Zdn 读改写),
+;; bfi/bfxil/bfc 没有条目而落入 fallback 的分支规则 (b 前缀), bfm 的 Rd
+;; 被记成只写。BFM 族只替换 Rd 的部分位, Rd 是读改写。
+;; 寄存器移位 (lsl Xd, Xn, Xm) 不在此列, 仍按数据库。
+(define gpr-bitfield-roles
+  (hash 'lsl 'def 'lsr 'def 'asr 'def
+        'ubfm 'def 'sbfm 'def
+        'ubfx 'def 'sbfx 'def 'ubfiz 'def 'sbfiz 'def
+        'bfm 'def+use 'bfxil 'def+use 'bfi 'def+use 'bfc 'def+use))
+
+(define (gpr-bitfield-dest-role mnem operands)
+  (define role (hash-ref gpr-bitfield-roles mnem #f))
+  (and role
+       (pair? operands)
+       (andmap (lambda (op) (or (gpr-operand? op) (ast-imm? op))) operands)
+       (gpr-operand? (car operands))
+       (ormap ast-imm? operands)
+       role))
+
+(define (gpr-operand? op)
+  (and (ast-reg? op)
+       (memq (ast-reg-kind op) '(x w))
+       (not (ast-reg-element op))
+       (not (ast-reg-index op))
+       (not (ast-reg-group-size op))))
 
 ;; 基于数据库模式分析操作数
 ;; db-pattern: (list defs uses def+uses) 其中每个是字段名列表

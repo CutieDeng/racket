@@ -16,6 +16,10 @@
 ;;   - (zr N): N 位零寄存器 (32 或 64)
 ;;   - (bitnot N): 第 N 个立即数操作数按 int64 视图取反
 ;;   - (invert-cond N): 第 N 个条件码操作数取反
+;;   - (xreg N): 第 N 个 W 寄存器操作数按 X 寄存器使用
+;;   - (wreg N): 第 N 个 X 寄存器操作数按 W 寄存器使用
+;; 整条转换写作 (bitfield) 表示位域别名, immr/imms 与范围检查由
+;; syntax/bitfield-alias.rkt 计算
 ;;
 
 ;; ------------------------------------------------------------
@@ -105,6 +109,42 @@
 ;; 生成表的 (orr Xd XZR #0) 在位掩码约束下会误拒全部 mov 立即数
 (mov (c2 (gpr-64 immediate)) movz (0 (const 0)))
 (mov (c2 (gpr-32 immediate)) movz (0 (const 0)))
+
+;; ------------------------------------------------------------
+;; 位域别名: lsl/lsr/asr #sh, ubfx/sbfx/bfxil, ubfiz/sbfiz/bfi, bfc
+;; ------------------------------------------------------------
+;; UBFM/SBFM/BFM 的别名, MRS 生成表的转换丢了立即数 (以 (const 0) 代替)
+(lsl (c3 (gpr-64 gpr-64 immediate)) ubfm (bitfield))
+(lsl (c3 (gpr-32 gpr-32 immediate)) ubfm (bitfield))
+(lsr (c3 (gpr-64 gpr-64 immediate)) ubfm (bitfield))
+(lsr (c3 (gpr-32 gpr-32 immediate)) ubfm (bitfield))
+(asr (c3 (gpr-64 gpr-64 immediate)) sbfm (bitfield))
+(asr (c3 (gpr-32 gpr-32 immediate)) sbfm (bitfield))
+(ubfx (c4 (gpr-64 gpr-64 immediate immediate)) ubfm (bitfield))
+(ubfx (c4 (gpr-32 gpr-32 immediate immediate)) ubfm (bitfield))
+(sbfx (c4 (gpr-64 gpr-64 immediate immediate)) sbfm (bitfield))
+(sbfx (c4 (gpr-32 gpr-32 immediate immediate)) sbfm (bitfield))
+(bfxil (c4 (gpr-64 gpr-64 immediate immediate)) bfm (bitfield))
+(bfxil (c4 (gpr-32 gpr-32 immediate immediate)) bfm (bitfield))
+(ubfiz (c4 (gpr-64 gpr-64 immediate immediate)) ubfm (bitfield))
+(ubfiz (c4 (gpr-32 gpr-32 immediate immediate)) ubfm (bitfield))
+(sbfiz (c4 (gpr-64 gpr-64 immediate immediate)) sbfm (bitfield))
+(sbfiz (c4 (gpr-32 gpr-32 immediate immediate)) sbfm (bitfield))
+(bfi (c4 (gpr-64 gpr-64 immediate immediate)) bfm (bitfield))
+(bfi (c4 (gpr-32 gpr-32 immediate immediate)) bfm (bitfield))
+(bfc (c3 (gpr-64 immediate immediate)) bfm (bitfield))
+(bfc (c3 (gpr-32 immediate immediate)) bfm (bitfield))
+
+;; ------------------------------------------------------------
+;; 符号扩展到 X: (sxtb Xd Wn) -> (sbfm Xd Xn #0 #7)
+;; ------------------------------------------------------------
+(sxtb (c2 (gpr-64 gpr-32)) sbfm (0 (xreg 1) (const 0) (const 7)))
+(sxth (c2 (gpr-64 gpr-32)) sbfm (0 (xreg 1) (const 0) (const 15)))
+(sxtw (c2 (gpr-64 gpr-32)) sbfm (0 (xreg 1) (const 0) (const 31)))
+
+;; 零扩展到 X: (uxtb Xd Wn) -> (ubfm Wd Wn #0 #7); clang 与 GNU as 都编码为 W 形式
+(uxtb (c2 (gpr-64 gpr-32)) ubfm ((wreg 0) 1 (const 0) (const 7)))
+(uxth (c2 (gpr-64 gpr-32)) ubfm ((wreg 0) 1 (const 0) (const 15)))
 
 ;; ------------------------------------------------------------
 ;; CSET: (cset Wd cond) -> (csinc Wd WZR WZR invert(cond))
