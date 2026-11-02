@@ -681,21 +681,6 @@ IBOOL S_set_collect_region(U32 r) {
     S_G.collect_region = 0;
     return 0;
   }
-  /* A remembered continuation would be swept in place as a root, but a
-     continuation can share its stack with the running thread (one-shot),
-     so its frames are not reliable then; until that is handled, such a
-     region is not collected on its own */
-  if ((r != 0) && (S_G.regions[r].remset != NULL)) {
-    region_remset *rs = S_G.regions[r].remset;
-    uptr i;
-    for (i = 0; i < rs->objects_n; i++) {
-      seginfo *si = MaybeSegInfo(ptr_get_segment(rs->objects[i]));
-      if ((si != NULL) && (si->space == space_continuation)) {
-        S_G.collect_region = 0;
-        return 0;
-      }
-    }
-  }
   S_G.collect_region = r;
   return 1;
 }
