@@ -327,12 +327,36 @@
                [_ (error 'gnu-parser "invalid register list element: ~a" part)]))))
   (ast-reglist regs (loc source line)))
 
+;; GNU 的元素下标 reg[n] (rktasm 写法 reg@n): 寄存器带下标
+(define (parse-indexed-register text)
+  (match (regexp-match #px"^(.+?)\\s*\\[\\s*([0-9]+)\\s*\\]$" text)
+    [(list _ head n)
+     (define r (try-parse-register (string->symbol (string-trim head))))
+     (and r (not (ast-reg-index r)) (not (ast-reg-group-size r))
+          (struct-copy ast-reg r [index (string->number n)]))]
+    [_ #f]))
+
+;; 浮点立即数 #0.5、#-1.25、#1.0e1 (FMOV、SVE FADD/FMUL/FMAX ... #0.5/#1.0/#2.0)
+(define (parse-real-token text)
+  (and (regexp-match? #px"^#?[+-]?[0-9]+\\.[0-9]+(?:[eE][+-]?[0-9]+)?$" text)
+       (exact->inexact (string->number (regexp-replace #rx"^#" text "")))))
+
 (define (parse-operand-piece text source line)
   (define trimmed (string-trim text))
   (cond
     [(string=? trimmed "") '()]
     [(string-prefix? trimmed "[")
      (list (parse-memory trimmed source line))]
+    ;; 寄存器列表的公共下标 {v0.s, v1.s}[1]: 每个寄存器带下标
+    [(regexp-match #px"^(\\{.*\\})\\s*\\[\\s*([0-9]+)\\s*\\]$" trimmed)
+     => (lambda (m)
+          (define rl (parse-reglist (cadr m) source line))
+          (define i (string->number (caddr m)))
+          (list (ast-reglist (for/list ([r (in-list (ast-reglist-regs rl))])
+                               (when (ast-reg-index r)
+                                 (error 'gnu-parser "register list element already has an index: ~a" text))
+                               (struct-copy ast-reg r [index i]))
+                             (ast-reglist-loc rl))))]
     [(string-prefix? trimmed "{")
      (list (parse-reglist trimmed source line))]
     [(parse-shift-or-extend trimmed source line) => values]
@@ -340,8 +364,10 @@
      (define n (parse-number-token trimmed))
      (cond
        [n (list (ast-imm n (loc source line)))]
+       [(parse-real-token trimmed) => (lambda (x) (list (ast-imm x (loc source line))))]
        [(try-parse-register (string->symbol trimmed))
         => (lambda (r) (list r))]
+       [(parse-indexed-register trimmed) => list]
        [(member (symbol-ci trimmed) cond-keywords)
         (list (ast-cond (symbol-ci trimmed) (loc source line)))]
        [else
@@ -363,6 +389,16 @@
           => (lambda (post)
                (loop (cdr rest)
                      (cons (parse-memory part source line #:post-offset post) out)))]
+         ;; 后变址的寄存器偏移 [Xn], Xm (AdvSIMD LD1..LD4/ST1..ST4)
+         [(and (string-prefix? (string-trim part) "[")
+               (not (string-suffix? (string-trim part) "!"))
+               (pair? rest)
+               (let ([r (try-parse-register (string->symbol (string-trim (car rest))))])
+                 (and r (eq? (ast-reg-kind r) 'x) (not (ast-reg-element r)) r)))
+          => (lambda (post)
+               (define m (parse-memory part source line))
+               (loop (cdr rest)
+                     (cons (struct-copy ast-mem m [offset post] [index-mode 'post]) out)))]
          [else
           (loop rest
                 (append (reverse (parse-operand-piece part source line)) out))])])))

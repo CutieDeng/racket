@@ -215,6 +215,7 @@
     [(ast-reg k i g ix e p _) (ast-reg k i g ix e p no-srcloc)]
     [(ast-imm v _) (ast-imm v no-srcloc)]
     [(ast-label n r _) (ast-label n r no-srcloc)]
+    [(ast-name n _) (ast-name n no-srcloc)]
     [(ast-shift k a _) (ast-shift k a no-srcloc)]
     [(ast-extend k a _) (ast-extend k a no-srcloc)]
     [(ast-cond c _) (ast-cond c no-srcloc)]
@@ -264,6 +265,7 @@
      (when reloc
        (error 'gnu-writer "relocation operands not supported by writer: ~a" name))
      (symbol->string name)]
+    [(ast-name name _) (format "~a" name)]
     [(ast-shift kind amount _)
      (if amount
          (format "~a #~a" kind amount)

@@ -115,6 +115,7 @@
     [('keyword (ast-shift kind _ _)) (up kind)]
     [('keyword (ast-extend kind _ _)) (up kind)]
     [('keyword (ast-label name _ _)) (up name)]
+    [('keyword (ast-name name _)) (up name)]
     ;; 条件码: HS/LO 是 CS/CC 的同义写法
     [('keyword (ast-cond code _))
      (match (up code) ["HS" "CS"] ["LO" "CC"] [c c])]

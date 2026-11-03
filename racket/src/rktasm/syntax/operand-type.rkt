@@ -317,6 +317,12 @@
        [(and (not reloc) (regexp-match? #rx"^[cC]([0-9]|1[0-5])$" (format "~a" name))) 'sys-creg]
        [(and (not reloc) (label-looks-like-system-reg? name)) 'system-reg]
        [else 'label])]
+    ;; 架构名: 与不带重定位的标签同类 (屏障/预取名的写法兼容见 label 一类)
+    [(ast-name name _)
+     (cond
+       [(regexp-match? #rx"^[cC]([0-9]|1[0-5])$" (format "~a" name)) 'sys-creg]
+       [(label-looks-like-system-reg? name) 'system-reg]
+       [else 'label])]
 
     ;; 移位
     [(ast-shift _ _ _) 'keyword]

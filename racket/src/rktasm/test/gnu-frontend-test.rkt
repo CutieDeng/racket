@@ -1318,6 +1318,50 @@ ASM
      (check-equal? (ast-imm-value (ast-mem-offset mem)) -3)
      (check-equal? (ast-shift-kind (ast-mem-shift mem)) '|mul vl|))
 
+   (test-case "GNU element and list indexes, FP immediates, post-index register"
+     (define results
+       (parse-gnu #<<ASM
+idx:
+  mul v0.4s, v1.4s, v2.s[1]
+  ld2 {v0.s, v1.s}[3], [x0], x2
+  fmov d0, #0.5
+  ret
+.size idx, .-idx
+ASM
+                  ))
+     (check-equal? (parse-results-error-count results) 0)
+     (match-define (list mul ld2 fmov _) (instructions results))
+     (check-equal? (ast-reg-index (caddr (ast-ins-operands mul))) 1)
+     (define lst (car (ast-ins-operands ld2)))
+     (check-equal? (map ast-reg-index (ast-reglist-regs lst)) '(3 3))
+     (check-equal? (emit-operand lst) "{ v0.s, v1.s }[3]")
+     (define mem (cadr (ast-ins-operands ld2)))
+     (check-equal? (ast-mem-index-mode mem) 'post)
+     (check-equal? (ast-reg-id (ast-mem-offset mem)) 2)
+     (check-equal? (ast-imm-value (cadr (ast-ins-operands fmov))) 0.5))
+
+   (test-case "Architectural names are ast-name; only <label> positions are labels"
+     (define results
+       (parse-gnu #<<ASM
+names:
+  dsb ish
+  prfm pldl1keep, [x0]
+  ptrue p0.s, vl8
+  b names
+  ret
+.size names, .-names
+ASM
+                  ))
+     (check-equal? (parse-results-error-count results) 0)
+     (match-define (list dsb prfm ptrue b _) (instructions results))
+     (check-true (ast-name? (car (ast-ins-operands dsb))))
+     (check-true (ast-name? (car (ast-ins-operands prfm))))
+     (check-true (ast-name? (cadr (ast-ins-operands ptrue))))
+     (check-true (ast-label? (car (ast-ins-operands b))))
+     (parameterize ([current-emit-config apple-emit-config])
+       (check-equal? (string-trim (emit-instruction dsb)) "dsb ish")
+       (check-equal? (string-trim (emit-instruction prfm)) "prfm pldl1keep, [x0]")))
+
    (test-case "GNU relocation expressions lower to existing label reloc AST"
      (define results
        (parse-gnu #<<ASM

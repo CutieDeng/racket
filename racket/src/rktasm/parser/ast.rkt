@@ -9,6 +9,7 @@
   (struct-out ast-reg)
   (struct-out ast-imm)
   (struct-out ast-label)
+  (struct-out ast-name)
   (struct-out ast-shift)
   (struct-out ast-extend)
   (struct-out ast-mem)
@@ -97,6 +98,11 @@
 ;;   GNU 语法:   :pg_hi21:sym / :lo12:sym / :got:sym / :got_lo12:sym
 (struct ast-label (name reloc loc) #:transparent)
 
+;; 架构名: 屏障选项、预取操作、SVE 模式、TLBI/DC/IC/AT 操作、BTI 目标、系统寄存器 ...
+;; (解析器先读成 ast-label, frontend 按 MRS 匹配改写, 见 grammar/util/names.rkt)。
+;; 输出原样, 不是符号: 不加 Apple 前缀、不参与标号改名
+(struct ast-name (name loc) #:transparent)
+
 ;; 移位 (kind + 可选的 amount)
 ;; 普通指令中 amount 作为独立 ast-imm 跟随
 ;; 内存寻址中 amount 存在此字段
@@ -149,6 +155,7 @@
     [(ast-reg _ _ _ _ _ _ loc) loc]
     [(ast-imm _ loc) loc]
     [(ast-label _ _ loc) loc]
+    [(ast-name _ loc) loc]
     [(ast-shift _ _ loc) loc]
     [(ast-extend _ _ loc) loc]
     [(ast-cond _ loc) loc]
@@ -200,6 +207,7 @@
      (if reloc
          (format "~a@~a" name reloc)
          (symbol->string name))]
+    [(ast-name name _) (format "~a" name)]
     [(ast-shift kind amount _)
      (if amount
          (format "~a #~a" (symbol->string kind) amount)

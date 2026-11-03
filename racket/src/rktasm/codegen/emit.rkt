@@ -1020,6 +1020,10 @@
           (port-write-string port "@")
           (port-display port reloc))])]
 
+    ;; 架构名 (屏障选项、预取操作 ...): 原样
+    [(ast-name name _)
+     (port-display port name)]
+
     ;; 移位
     [(ast-shift kind amount _)
      (port-write-string port (string-upcase (symbol->string kind)))
@@ -1042,14 +1046,23 @@
     [(ast-mem base offset index-mode shift extend _)
      (emit-memory/port base offset index-mode shift extend port)]
 
-    ;; 寄存器列表
+    ;; 寄存器列表; 元素下标写在列表后 ({ v0.s, v1.s }[1]: clang 与 GNU as 都不收
+    ;; 列表里的下标)
     [(ast-reglist regs _)
+     (define idx (and (pair? regs) (ast-reg-index (car regs))
+                      (not (ast-reg-group-size (car regs)))
+                      (for/and ([r (in-list regs)]) (equal? (ast-reg-index r) (ast-reg-index (car regs))))
+                      (ast-reg-index (car regs))))
      (port-write-string port "{ ")
      (for ([r (in-list regs)]
            [i (in-naturals)])
        (when (> i 0) (port-write-string port ", "))
-       (emit-reg/port r port))
-     (port-write-string port " }")]
+       (emit-reg/port (if idx (struct-copy ast-reg r [index #f]) r) port))
+     (port-write-string port " }")
+     (when idx
+       (port-write-string port "[")
+       (port-display port idx)
+       (port-write-string port "]"))]
 
     ;; 其他 (fallback)
     [_ (port-display port op)]))
@@ -1132,9 +1145,12 @@
 ;; mrs/msr 的系统寄存器操作数应按原名输出，不参与 Apple 符号前缀规则。
 (define (sysreg-operand? mnem op)
   (and (memq mnem '(mrs msr))
-       (ast-label? op)
-       (not (ast-label-reloc op))
-       (label-looks-like-system-reg? (ast-label-name op))))
+       (or (and (ast-label? op) (not (ast-label-reloc op)))
+           (ast-name? op))
+       (label-looks-like-system-reg? (operand-name op))))
+
+(define (operand-name op)
+  (if (ast-name? op) (ast-name-name op) (ast-label-name op)))
 
 ;; 直接写入端口版本
 (define (emit-instruction/port ins port)
@@ -1165,7 +1181,7 @@
       (if (sysreg-operand? mnem op)
           ;; 具名系统寄存器发射时翻成结构式 Sx_x_Cx_Cx_x(下游汇编器都认,
           ;; 不依赖它是否认识新名字如 CNTVCTSS_EL0);结构式/未知名原样输出
-          (let ([nm (ast-label-name op)])
+          (let ([nm (operand-name op)])
             (port-write-string port
                                (or (sysreg->structural nm)
                                    (if (symbol? nm) (symbol->string nm) (format "~a" nm)))))

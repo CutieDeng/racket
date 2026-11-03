@@ -404,6 +404,7 @@
         (format "(~a ...)" base-str)])]
 
     ;; 标签
+    [(ast-name name _) (format "~a" name)]
     [(ast-label name reloc _)
      (if reloc
          (format "~a@~a" name reloc)

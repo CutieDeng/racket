@@ -121,6 +121,7 @@
      [(? ast-reg?) (reg-name op numbering)]
      [(ast-imm v _) (format "#~a" v)]
      [(ast-label name reloc _) (reloc-text name reloc)]
+     [(ast-name name _) (format "~a" name)]
      [(ast-shift kind amount _) (if amount (format "~a #~a" kind amount) (format "~a" kind))]
      [(ast-extend kind amount _) (if amount (format "~a #~a" kind amount) (format "~a" kind))]
      [(ast-cond code _) (condition-name code)]

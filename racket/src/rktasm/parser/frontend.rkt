@@ -12,6 +12,8 @@
          "gnu-parser.rkt"
          "unroll.rkt"
          "../syntax/validator.rkt"
+         "../grammar/util/names.rkt"
+         "../grammar/component/store.rkt"
          racket/struct)
 
 (provide
@@ -269,20 +271,24 @@
      ;; 元语法指令 - 不进行指令级验证
      (parse-result item (ast-srcloc item) #f #f)]
     [(ast-ins? item)
-     (define validation
-       (and validate? (validate-instruction/text item text)))
-     (define has-validation-error?
-       (and validation (validation-error? validation)))
-     (if has-validation-error?
-         (parse-result item
-                       (ast-srcloc item)
-                       validation
-                       (parse-error (validation-result-error-message validation)
-                                    (ast-srcloc item)
-                                    'validation))
-         (parse-result item (ast-srcloc item) validation #f))]
+     (parse-instruction-item (architectural-names (current-grammar) item) validate? text)]
     [else
      (error 'parse-ast-item "期待 AST 指令或元语法指令，得到: ~a" item)]))
+
+;; 指令: 架构名已按 MRS 匹配改写 (grammar/util/names.rkt)
+(define (parse-instruction-item item validate? text)
+  (define validation
+    (and validate? (validate-instruction/text item text)))
+  (define has-validation-error?
+    (and validation (validation-error? validation)))
+  (if has-validation-error?
+      (parse-result item
+                    (ast-srcloc item)
+                    validation
+                    (parse-error (validation-result-error-message validation)
+                                 (ast-srcloc item)
+                                 'validation))
+      (parse-result item (ast-srcloc item) validation #f)))
 
 (define (clean-parse-message raw-msg)
   (cond
