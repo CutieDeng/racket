@@ -84,6 +84,28 @@
                     "add z0.d, z0.d, z1.d" "sys #0, c7, c5, #0, x1")])
        (check-true (validates? l) l)))
 
+   ;; 寄存器号与字段值不等、寄存器序列、按元素下标 (clang 与 GNU as 的判定)
+   (test-case "寄存器序列与编号"
+     (for ([l (list "ld1b {z0.b-z1.b}, pn8/z, [x0]" "ld1b {z0.b, z1.b}, pn8/z, [x0]"
+                    "ld1b {z16.b, z24.b}, pn15/z, [x0]" "ld1b {z17.b, z21.b, z25.b, z29.b}, pn8/z, [x0]"
+                    "ld1 {v31.4s, v0.4s}, [x0]" "ld4 {v0.4s-v3.4s}, [x0]" "ld2d {z31.d, z0.d}, p0/z, [x0]"
+                    "add {z0.h, z1.h}, {z0.h, z1.h}, z4.h" "ptrue pn8.b" "pext p0.b, pn8[0]"
+                    "fmla za.s[w8, 0, vgx2], {z1.s-z2.s}, z2.s" "mova za0h.b[w12, 0:1], {z0.b-z1.b}"
+                    "casp x0, x1, x2, x3, [x4]" "tbl v0.16b, {v31.16b, v0.16b, v1.16b}, v3.16b"
+                    "mul v0.8h, v1.8h, v15.h[7]" "mul v0.4s, v1.4s, v31.s[3]" "fmlalb v1.8h, v1.16b, v7.b[15]"
+                    "ldr za[w12, 1], [sp, #1, mul vl]" "mrs x0, nzcv" "msr tpidr_el0, x1")])
+       (check-true (validates? l) l))
+     (for ([l (list "ld1b {z1.b-z2.b}, pn8/z, [x0]" "ld1b {z0.b-z2.b}, pn8/z, [x0]"
+                    "ld1b {z8.b, z16.b}, pn8/z, [x0]" "ld1b {z4.b, z8.b, z12.b, z16.b}, pn8/z, [x0]"
+                    "ld1b {z0.b-z1.b}, pn7/z, [x0]" "ld2d {z0.d, z2.d}, p0/z, [x0]"
+                    "ld1 {v0.4s, v1.4s, v3.4s}, [x0]" "ptrue pn7.b"
+                    "fmla za.s[w12, 0, vgx2], {z0.s-z1.s}, z2.s" "mova za0h.b[w8, 0:1], {z0.b-z1.b}"
+                    "mova za0h.b[w12, 1:2], {z0.b-z1.b}" "casp x1, x2, x2, x3, [x4]"
+                    "casp x0, x2, x2, x3, [x4]" "tbl v0.16b, {v1.16b, v3.16b}, v3.16b"
+                    "mul v0.8h, v1.8h, v16.h[0]" "mul v0.4s, v1.4s, v1.s[4]" "fmlalb v1.8h, v1.16b, v8.b[0]"
+                    "fmlalb v1.8h, v1.16b, v7.b[16]" "ldr za[w12, 1], [sp]")])
+       (check-false (validates? l) l)))
+
    (test-case "按编码的读写角色 (roles.rkt)"
      (for ([c (list
                ;; 字段名

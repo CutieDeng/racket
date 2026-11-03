@@ -13,6 +13,8 @@
 ;;      按 ARM ARM 的规则 (value-rule)
 ;;   4. W/X 寄存器与共用字段的操作数 (元素大小、另一个 <R>、TBZ 位号、扩展方式)
 ;;   5. 扩展寄存器形式省略扩展须有 SP 且为 X
+;;   8. 序列: 同名带序号、共用字段的几个 display (<Zt1>..<Zt4>、<Vt> <Vt2>、
+;;      <offs1>:<offs4>) 的个数、步长、对齐
 ;;
 ;; 返回违反消息的列表, 空表为通过。
 
@@ -31,8 +33,10 @@
   (define widths (make-immutable-hash widths-alist))
   (define fixed (make-immutable-hash fixed-alist))
   (define (fields-of d) (cond [(assoc d encoded-in) => cdr] [else '()]))
-  (define c (ctx rules enc-id parent mnemonic widths fixed fields-of binds text))
+  (define c (ctx rules enc-id parent mnemonic widths fixed fields-of binds text
+                 (sequence-displays encoded-in)))
   (append (tied-violations binds)
+          (sequence-violations c)
           (choice-violations c)
           (number-violations c)
           (gpr-width-violations c)
@@ -70,6 +74,14 @@
   (define binds (ctx-binds c))
   (filter values
           (list
+           ;; LDR/STR ZA[<Wv>, <offs>], [<Xn|SP>{, #<offs>, MUL VL}]: 两处 <offs> 相同
+           ;; (绑定检查), 省略内存偏移即为 0
+           (and (member (ctx-enc-id c) '("ldr_za_ri_" "str_za_ri_"))
+                (not (regexp-match? #px"mul\\s+vl" (ctx-text c)))
+                (for/or ([b (in-list binds)])
+                  (and (equal? (binding-display b) "<offs>")
+                       (not (equal? (binding-numbers b) '(0)))))
+                "省略内存偏移时 <offs> 须为 0")
            ;; MOVI Vd.8B/16B, #imm, LSL #0
            (and (equal? (ctx-enc-id c) "MOVI_asimdimm_N_b")
                 (regexp-match? #rx"lsl" (ctx-text c))
@@ -79,7 +91,7 @@
                 (regexp-match? #px",\\s*#?0\\s*\\]" (ctx-text c))
                 "clang 不收 cas/casp 的 [Xn, #0]"))))
 
-(struct ctx (rules enc-id parent mnemonic widths fixed fields-of binds text))
+(struct ctx (rules enc-id parent mnemonic widths fixed fields-of binds text sequences))
 
 ;; ------------------------------------------------------------
 ;; 1. 绑定操作数
@@ -194,7 +206,29 @@
   (define ds (data-size c))
   (define (range lo hi [step 1])
     (lambda (b v) (and (not (in-range? v lo hi step)) (range-message b lo hi step))))
+  (define width (for/sum ([f (in-list fields)]) (hash-ref (ctx-widths c) f 0)))
   (cond
+    ;; 序列成员由 sequence-violations 查
+    [(hash-ref (ctx-sequences c) d #f) 'skip]
+    ;; 寄存器号与字段值不等的 (ARM ARM): 3 位字段的 PN 为 PN8-PN15; 2 位的
+    ;; <Ws> 与 PSEL、LDR/STR ZA 的 <Wv> 为 W12-W15, 其余 <Wv> 为 W8-W11; MOP4 的
+    ;; <Zn>/<Zm> (3 位) 为 Z0-Z14 / Z16-Z30 的偶数; <Zk> (K:Zk) 为 Z20-Z23、Z28-Z31
+    [(and (regexp-match? #rx"^pn[0-9]" (binding-text b)) (= width 3)) (range 8 15)]
+    [(and (member d '("<Wv>" "<Ws>")) (= width 2))
+     (if (or (equal? d "<Ws>") (memq m '(psel ldr str))) (range 12 15) (range 8 11))]
+    [(and (regexp-match? #rx"mop4" (ctx-enc-id c)) (= width 3) (member d '("<Zn>" "<Zm>")))
+     (if (equal? d "<Zn>") (range 0 14 2) (range 16 30 2))]
+    [(and (equal? d "<Zk>") (equal? fields '("K" "Zk")))
+     (lambda (b v) (and (not (or (<= 20 v 23) (<= 28 v 31)))
+                        (format "<Zk> 须为 z20-z23 或 z28-z31, 实际 z~a" v)))]
+    ;; 按元素 (AdvSIMD by-element): 下标与 Vm 分字段
+    [(element-index-split c)
+     => (lambda (split)
+          (match-define (list index-max reg-display reg-max) split)
+          (cond
+            [(equal? d "<index>") (range 0 index-max)]
+            [(equal? d reg-display) (range 0 reg-max)]
+            [else #f]))]
     ;; 位域别名: 移位量 / lsb / width (ARM ARM 的别名定义)
     [(and alias (member alias bitfield-aliases) (member d '("<shift>" "<lsb>" "<width>")))
      (define w (if (regexp-match? #rx"_32" parent) 32 64))
@@ -269,6 +303,117 @@
                  (not (and unscaled? (in-range? v -256 255)))
                  (range-message b (car r) (cadr r) scale))))]
     [else #f]))
+
+;; AdvSIMD 按元素 (MUL Vd.8H, Vn.8H, Vm.H[i] 一类): <index> 的字段带 size/sz 或与
+;; 寄存器 (<m>/<Vm>) 共用字段时, 下标为 [0, 128/元素位数 - 1], 下标位数超过它独占的
+;; 字段 (H、L) 的部分从共用字段借 (H 元素借 M, FP8 B 元素借 Rm<3>), 寄存器少这几位
+;; (ARM ARM: .H 时 Vm 为 V0-V15, FP8 的 Vm 为 V0-V7)。
+;; 返回 (list 下标上限 寄存器display 寄存器上限) 或 #f
+(define size-fields '("size" "sz"))
+(define (element-index-split c)
+  (define index-fields ((ctx-fields-of c) "<index>"))
+  (define reg (for/first ([d (in-list '("<m>" "<Vm>"))]
+                          #:when (pair? ((ctx-fields-of c) d)))
+                d))
+  (define reg-fields (if reg ((ctx-fields-of c) reg) '()))
+  (define shared (filter (lambda (f) (and (member f reg-fields) (not (member f size-fields)))) index-fields))
+  (define group-bits
+    (match (regexp-match #px"\\.([0-9]*)([bhsd])\\[" (ctx-text c))
+      [(list _ n e) (* (if (string=? n "") 1 (string->number n)) (letter-bits e))]
+      [_ #f]))
+  (and (pair? index-fields) reg group-bits
+       (regexp-match? #rx"asimdelem|asisdelem" (or (ctx-parent c) (ctx-enc-id c)))
+       (or (pair? shared) (ormap (lambda (f) (member f size-fields)) index-fields))
+       (let* ([w (lambda (fs) (for/sum ([f (in-list fs)]) (hash-ref (ctx-widths c) f 0)))]
+              [need (integer-length (sub1 (quotient 128 group-bits)))]
+              [own (w (filter (lambda (f) (not (or (member f shared) (member f size-fields)))) index-fields))]
+              [borrowed (max 0 (- need own))])
+         (list (sub1 (expt 2 need))
+               reg
+               (sub1 (expt 2 (- (w (filter (lambda (f) (not (member f size-fields))) reg-fields)) borrowed)))))))
+
+;; ------------------------------------------------------------
+;; 8. 序列
+;; ------------------------------------------------------------
+;; 同名 (去掉序号) 且字段相同的几个 display: display -> (list 序号 个数 字段)。
+;; 序号的写法: <Zt1>..<Zt4> (<Vt> 为 1)、<Vn+1>..<Vn+3> 与 <Xt+1> (+k 为 k+1)、
+;; <X(s+1)> (与 <Xs> 同组)。区间写法只出现首尾两个 ({<Zd1>.H-<Zd4>.H})
+(define (sequence-displays encoded-in)
+  (define (base+index d)
+    (match d
+      [(regexp #rx"^<([A-Za-z]+?)([0-9]*)>$" (list _ b i)) (cons b (if (string=? i "") 1 (string->number i)))]
+      [(regexp #rx"^<([A-Za-z]+)\\+([0-9]+)>$" (list _ b k)) (cons b (add1 (string->number k)))]
+      [(regexp #rx"^<([A-Z])\\(([a-z]+)\\+([0-9]+)\\)>$" (list _ r b k))
+       (cons (string-append r b) (add1 (string->number k)))]
+      [_ #f]))
+  (for*/fold ([h (hash)])
+             ([grp (in-list (group-by (lambda (p) (cons (cond [(base+index (car p)) => car] [else (car p)])
+                                                        (cdr p)))
+                                      encoded-in))]
+              #:when (and (>= (length grp) 2) (andmap (lambda (p) (base+index (car p))) grp)))
+    (define n (apply max (map (lambda (p) (cdr (base+index (car p)))) grp)))
+    (for/fold ([h h]) ([p (in-list grp)])
+      (hash-set h (car p) (list (cdr (base+index (car p))) n (cdr p))))))
+
+;; 第 k 个的值 v_k (ARM ARM; 寄存器号 R 个: Z/V 32, P/PN 16):
+;;   数 (偏移区间 <offs1>:<offs4>): v_1 为 n 的倍数, v_1/n 在字段里, v_k = v_1 + k - 1
+;;   通用寄存器对 (CASP <Xs>, <X(s+1)>; MRRS <Xt>, <Xt+1>): 字段即 v_1, 为偶数,
+;;     v_k = v_1 + k - 1
+;;   寄存器, 两个字段 (1 位高位 + 低位, 跨步: {z0.b, z8.b}、{z1.b, z5.b, z9.b, z13.b}):
+;;     低位 L 位, v_1 mod 16 < 2^L, v_k = v_1 + (k-1)·2^L
+;;   寄存器, 一个字段且 2^W >= R: v_k = (v_1 + k - 1) mod R (AdvSIMD/SVE 列表可绕回)
+;;   寄存器, 一个字段且 2^W < R (SME2 多向量): v_1 - 基 为 n 的倍数且 (v_1 - 基)/n 在
+;;     字段里, v_k = v_1 + k - 1; 基为 16 (MOP4 的 <Zm1>) 或 0
+(define (sequence-violations c)
+  (define seqs (ctx-sequences c))
+  (define members
+    (for*/list ([b (in-list (ctx-binds c))]
+                [s (in-value (hash-ref seqs (binding-display b) #f))]
+                #:when (and s (pair? (binding-numbers b)) (exact-integer? (car (binding-numbers b)))))
+      (list (caddr s) (car s) (cadr s) (car (binding-numbers b)) b)))
+  (for*/list ([grp (in-list (group-by car members))]
+              [first (in-value (findf (lambda (m) (= (cadr m) 1)) grp))]
+              #:when first
+              [msg (in-value (sequence-message c grp first))]
+              #:when msg)
+    msg))
+
+(define (sequence-message c grp first)
+  (match-define (list fields _ n v1 b1) first)
+  (define W (for/sum ([f (in-list fields)]) (free-bits c f)))
+  (define reg (cond [(regexp-match #rx"^(pn|[zvpxw])[0-9]" (binding-text b1)) => cadr] [else #f]))
+  (define R (case reg [("p" "pn") 16] [("z" "v" "x" "w") 32] [else #f]))
+  (define base (if (and (regexp-match? #rx"mop4" (ctx-enc-id c))
+                        (regexp-match? #rx"^<Zm" (binding-display b1)))
+                   16 0))
+  (define-values (first-ok? first-rule expected)
+    (cond
+      [(not R)
+       (values (and (zero? (modulo v1 n)) (< (quotient v1 n) (expt 2 W)))
+               (format "为 ~a 的倍数且不大于 ~a" n (* n (sub1 (expt 2 W))))
+               (lambda (k) (+ v1 k -1)))]
+      [(member reg '("x" "w"))
+       (values (and (< v1 R) (zero? (modulo v1 n))) (format "为 ~a 的倍数" n)
+               (lambda (k) (+ v1 k -1)))]
+      [(= (length fields) 2)
+       (define stride (expt 2 (sub1 W)))
+       (values (and (< v1 R) (< (modulo v1 16) stride))
+               (format "在 ~a~a-~a~a 或 ~a~a-~a~a" reg 0 reg (sub1 stride) reg 16 reg (+ 15 stride))
+               (lambda (k) (+ v1 (* (sub1 k) stride))))]
+      [(>= (expt 2 W) R)
+       (values (< v1 R) (format "在 ~a0-~a~a" reg reg (sub1 R))
+               (lambda (k) (modulo (+ v1 k -1) R)))]
+      [else
+       (values (and (>= v1 base) (zero? (modulo (- v1 base) n)) (< (quotient (- v1 base) n) (expt 2 W)))
+               (format "为 ~a~a-~a~a 中 ~a 的倍数" reg base reg (+ base (* n (sub1 (expt 2 W)))) n)
+               (lambda (k) (+ v1 k -1)))]))
+  (cond
+    [(not first-ok?) (format "~a 的值 ~a 须~a" (binding-display b1) (binding-text b1) first-rule)]
+    [else
+     (for/first ([m (in-list grp)]
+                 #:unless (= (cadddr m) (expected (cadr m))))
+       (format "~a 应为 ~a~a, 实际 ~a" (binding-display (list-ref m 4)) (or reg "")
+               (expected (cadr m)) (binding-text (list-ref m 4))))]))
 
 (define (number-violations c)
   (for*/list ([b (in-list (ctx-binds c))]

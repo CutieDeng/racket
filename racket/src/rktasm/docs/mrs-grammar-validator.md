@@ -25,7 +25,7 @@ Instructions.json --compile-grammar--> assembly-grammar.rktd   (生成时)
 - **compile-grammar**（纯）：只取 A64 可达的规则（2330 条）与 4642 个编码/别名：汇编符号、`encoded_in`、字段宽度、编码固定位（别名代入 condition 的固定字段）、助记符首字面量。
 - **normalize**（纯）：源行换成 GNU 指令文本，只改操作数部分（`b.eq` 的 `b.` 不是虚拟寄存器）。去掉 `//`、`;` 注释与行首标号；虚拟寄存器 `x.name` 按名字给物理编号（同名同号，`x.`/`w.` 共用，避开本行出现的物理寄存器号，保持绑定操作数的相等关系）；`v0.s@1` → `v0.s[1]`；同义写法 `fp`/`lr` → `x29`/`x30`，条件 `hs`/`lo` → `cs`/`cc`（MRS 只列 CS/CC）。
 - **match**（纯）：字符级回溯匹配。终结符用 MRS 给的正则（`SPACE` `\s+`、`COMMA` `\s*,\s*` …）。在此之上、clang 与 GNU as 都收的写法明列为扩展：整数可写十六进制与负号（是否合法由字段范围或运算翻转规则判定）；`:lo12:sym` 一类重定位；`<label>` 处的符号名与局部数字标号 `1f`/`1b`；文本末尾的 `SPACE`（MRS 在空的可选组前也写 SPACE，如 `'SHUH' SPACE {∅ | PH}`）。结果是全部成功匹配的绑定（display、规则、原文、选中的候选、数值）。
-- **check**（纯）：语法管不到的取值。同一 display 出现几次须同一写法（绑定操作数）；排列/数值/"2" 后缀选项的候选位串（`bits.rkt`）与编码固定位相容、共用字段的互相一致；数值落在字段可变位里（`SInteger` 有符号），取值有变换的按 ARM ARM：立即数移位量、逻辑立即数、`b5:b40`、`a..h`（MOVI D 为字节掩码）、EXT 下标、fbits、ADD/SUB 立即数（负数与 imm12<<12）、MOVZ 的 hw、扩展量 0–4、32 位移位量、ADDG/SUBG、32 位位域 immr/imms、内存偏移按访问大小缩放（`memory-spec.rkt`，`#imm, MUL VL` 不缩放）、位域别名的移位量/lsb/width、MOV 立即数可编码性（`gpr-mov-imm?`/`sve-mov-imm?`）、SVE bic/eon/orn 取反后的位掩码；W/X 寄存器与元素大小/另一个 `<R>`/TBZ 位号/扩展方式；扩展寄存器形式省略扩展须有 SP 且为 X；内存寄存器偏移 Wm 配 UXTW/SXTW、Xm 配 LSL/SXTX 或不写、LSL 须写量；clang 不收的 MRS 写法（MOVI `lsl #0`、CAS/CASP `#0`）。
+- **check**（纯）：语法管不到的取值。同一 display 出现几次须同一写法（绑定操作数）；排列/数值/"2" 后缀选项的候选位串（`bits.rkt`）与编码固定位相容、共用字段的互相一致；数值落在字段可变位里（`SInteger` 有符号），取值有变换的按 ARM ARM：立即数移位量、逻辑立即数、`b5:b40`、`a..h`（MOVI D 为字节掩码）、EXT 下标、fbits、ADD/SUB 立即数（负数与 imm12<<12）、MOVZ 的 hw、扩展量 0–4、32 位移位量、ADDG/SUBG、32 位位域 immr/imms、内存偏移按访问大小缩放（`memory-spec.rkt`，`#imm, MUL VL` 不缩放）、位域别名的移位量/lsb/width、MOV 立即数可编码性（`gpr-mov-imm?`/`sve-mov-imm?`）、SVE bic/eon/orn 取反后的位掩码；W/X 寄存器与元素大小/另一个 `<R>`/TBZ 位号/扩展方式；扩展寄存器形式省略扩展须有 SP 且为 X；内存寄存器偏移 Wm 配 UXTW/SXTW、Xm 配 LSL/SXTX 或不写、LSL 须写量；clang 不收的 MRS 写法（MOVI `lsl #0`、CAS/CASP `#0`）；寄存器号与字段值不等的与序列（§7）。
 - **validate-line**（纯，入口）：文本 → 与旧实现同结构的 `validation-result`。
 
 旧实现不删。`current-validator`（环境变量 `RKTASM_VALIDATOR`）：`'legacy`（旧）、`'mrs`（新，默认）、`'compare`（两者都跑，结果取新的；判定不一致、或只经旧实现收下时报告）。
@@ -77,6 +77,7 @@ util 不读写文件、无模块级可变状态；store 与角色缓存是有状
 - MRS 开源版无伪码与符号取值表：取值变换（缩放等）仍是按 ARM ARM 写的规则，集中在 check 与 `memory-spec.rkt`。
 - 汇编器与 ARM ARM 的出入（clang∧gas 为验收标准）沿用已有例外表。
 - B1 不改变能进入下游的指令集合：AST 仍由 gnu-parser 产生。
+- 特性：MRS 收的编码多于 clang 21 与 gas 2.42 认识的（SVE2p3、LUTv3 等），校验不按目标特性筛；这些指令按 MRS 语法收下，汇编器不收（§7 表中的 43 行）。
 - `<systemreg>`：Instructions.json 只列两个代表名（ACTLR_EL3、ACTLR_EL2）。生成时把这些选项的候选换成 `sysreg-table.rktd`（Registers.json 导出，676 个具名寄存器）的全部名字；名字到编码仍由 `syntax/sysreg.rkt` 查。
 
 ## 6. B2a：按编码的读写角色
@@ -102,3 +103,30 @@ ast-ins --print--> 文本 + 各操作数区间 --match/check--> 编码 + 绑定(
 - crypto/asm 与 example 共 32159 条指令：没有编码匹配 0；与旧实现角色不同 358 条，4 个助记符：BCAX 150、XAR 144、EOR3 60、AESMC 4，均为旧实现把 SVE 破坏性形式（`Zdn` 读写）的模式用到 AdvSIMD 形式（`Vd` 只写）；新实现为 def，按 ARM ARM 正确。
 - 合成（每编码一条、旧解析器读得了的 3714 条）：角色相同 2664、不同 659（逐类核对，不同处新实现按 ARM ARM 正确：累加类旧记 def 或 use、原子与独占存储状态寄存器、SWP、PTRUE、SYSL …）、无匹配 391（322 为合成写法本身不合法：1 个寄存器的区间 `{z1.h-z1.h}` 314、数字标号写作 `1` 8；69 为合成文本取值不合法）。
 - 默认切到 `'mrs` 后：crypto/asm 44/44（Apple、ELF）与 example 38/38 输出逐字节相同；regen.sh check 为既有的两处 DRIFT（keccak、p256）；全套件 748 测 1 错（既有 gnu-writer 语料）。
+
+## 7. 寄存器号的变换与序列（2026-11-03 补）
+
+MRS 开源版的规则没有 assemble/disassemble 表达式与操作数说明（2472 条规则全为 null），`encoded_in` 只给字段名，不给位片。寄存器号 = 字段值只对一部分成立；下列按 ARM ARM 写在 check，以 clang∧gas 扫描验证：
+
+- **序列**：同名带序号、`encoded_in` 相同的几个 display 为一组（`<Zt1>`..`<Zt4>`、`<Vt>` `<Vt2>`、`<Vn>` `<Vn+1>`、`<Xs>` `<X(s+1)>`、`<Xt>` `<Xt+1>`、`<offs1>:<offs4>`）。个数 n 取最大序号；区间写法只出现首尾两个。设字段总宽 W、寄存器数 R（Z/V/X/W 32，P/PN 16）：
+  - 一个字段、2^W ≥ R：v_k = (v_1 + k − 1) mod R（AdvSIMD/SVE 列表，`{v31.4s, v0.4s}`）
+  - 一个字段、2^W < R（SME2 多向量）：v_1 − 基 为 n 的倍数且商在字段里，v_k = v_1 + k − 1；基为 16（MOP4 的 `<Zm1>`）或 0
+  - 两个字段（1 位高位 T/D + 低 L 位，跨步）：v_1 mod 16 < 2^L，v_k = v_1 + (k−1)·2^L（`{z0.b, z8.b}`、`{z1.b, z5.b, z9.b, z13.b}`）
+  - 通用寄存器对：v_1 为偶数，v_k = v_1 + k − 1
+  - 数（ZA 偏移区间）：v_1 为 n 的倍数且 v_1/n 在字段里，v_k = v_1 + k − 1
+- **单个寄存器**：3 位字段的 PN 为 PN8–PN15；2 位的 `<Ws>` 与 PSEL、LDR/STR ZA 的 `<Wv>` 为 W12–W15，其余 `<Wv>` 为 W8–W11（MRS 用两个规则名 `Wv`/`Wv__2` 区分，但不带取值）；MOP4 的 3 位 `<Zn>`/`<Zm>` 为 Z0–Z14 / Z16–Z30 的偶数；`<Zk>`（K:Zk）为 Z20–Z23、Z28–Z31。
+- **AdvSIMD 按元素**：`<index>` 的字段带 size/sz 或与 `<m>`/`<Vm>` 共用字段时，下标为 [0, 128/元素位数 − 1]，超出下标独占字段（H、L）的位从共用字段借（.H 借 M，FP8 .B 借 Rm<3>），寄存器少这几位（.H 时 V0–V15，FP8 时 V0–V7）。
+- **LDR/STR ZA**：两处 `<offs>` 相同；省略内存偏移时为 0。
+- **写法**：clang 与 GNU as 对连号列表两种写法都收，MRS 每个编码只列一种。校验时原文不通过则再试「区间全部展开为逗号」与「连号逗号全部写成区间」（normalize.rkt `register-list-respellings`）。
+
+验证（扫描工具：按 MRS 语法为每个编码合成，寄存器取值由默认组合中 clang 收下的为基线，再每次变一个寄存器；clang 分块跑、崩溃的块逐行；gas 2.42 不认识的编码只按 clang 判）：
+
+| 扫描 | 行数 | 不一致 |
+|---|---|---|
+| 基线（1907 个编码，1887 个有 clang 收下的基线） | 4741 | 43，全部为 clang 21 与 gas 2.42 都不认识的 SVE2p3/LUTv3 编码（sdot/udot `z.h`、sqrshrn 等 `.b←.h`、luti6、fcvtzsn、subp） |
+| 变一个寄存器/偏移/写法 | 70379 | 0 |
+| 按元素与寄存器对（asimdelem/asisdelem、CASP、MRRS/MSRR、TBL/TBX） | 8424 | 0 |
+
+修前同一组扫描的典型错：`ld1b {z0.b-z1.b}, pn8/z, [x0]` 被拒（「PNg 的值 8 超出 [0, 7]」）、`fmla za.s[w8, 0, vgx2], …` 被拒、`{z16.h-z17.h}` 被拒、`{z1.h-z2.h}`/`{z0.h-z2.h}`/`ld1 {v0.4s, v2.4s}`/`tbl {v1, v3}`/`casp x1, x2, …`/`mul v0.8h, v1.8h, v16.h[0]` 被收。
+
+clang 21 在 `luti4 {z0.b-z3.b}, zt0, {z1-z2}`（首寄存器为奇数）上崩溃（12 行），按拒处理。
