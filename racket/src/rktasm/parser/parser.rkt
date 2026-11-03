@@ -293,13 +293,14 @@
     [_ (or (parse-physical-register str loc)
            (parse-virtual-register str loc))]))
 
-;; 物理寄存器: x0, z31.B, p7/m, z0*4@2.D, v0.s@0
+;; 物理寄存器: x0, z31.B, p7/m, z0*4@2.D, v0.s@0, pn8/z (谓词计数器视图, 与 p8 同一
+;; 寄存器; 只有物理写法: 3 位字段只能是 PN8-PN15, 寄存器分配没有这个类)
 ;; 支持两种 @ 语法:
 ;;   - z0*4@2.D : 寄存器组内索引 (*group 在 @index 前)
 ;;   - v0.s@0   : SIMD lane 索引 (.element 在 @index 前)
 (define (parse-physical-register str loc)
   ;; 先尝试 .element@index 语法 (SIMD lane 访问)
-  (match (regexp-match #rx"^([xwzvpbhsdq])([0-9]+)(\\.([-a-zA-Z0-9]+))(@([0-9]+))?(/([mz]))?$" str)
+  (match (regexp-match #rx"^(pn|[xwzvpbhsdq])([0-9]+)(\\.([-a-zA-Z0-9]+))(@([0-9]+))?(/([mz]))?$" str)
     [(list _ kind-s id-s _ elem-s _ index-s _ pred-s)
      (ast-reg (string->symbol kind-s)
               (string->number id-s)
@@ -310,7 +311,7 @@
               loc)]
     [_
      ;; 再尝试 *group@index.element 语法 (寄存器组)
-     (match (regexp-match #rx"^([xwzvpbhsdq])([0-9]+)(\\*([0-9]+))?(@([0-9]+))?(\\.([-a-zA-Z0-9]+))?(/([mz]))?$" str)
+     (match (regexp-match #rx"^(pn|[xwzvpbhsdq])([0-9]+)(\\*([0-9]+))?(@([0-9]+))?(\\.([-a-zA-Z0-9]+))?(/([mz]))?$" str)
        [(list _ kind-s id-s _ group-s _ index-s _ elem-s _ pred-s)
         (ast-reg (string->symbol kind-s)
                  (string->number id-s)

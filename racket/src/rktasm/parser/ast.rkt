@@ -61,7 +61,7 @@
 ;; 契约定义
 ;; ============================================================
 
-(define reg-kind/c (or/c 'x 'w 'z 'v 'p 'b 'h 's 'd 'q))
+(define reg-kind/c (or/c 'x 'w 'z 'v 'p 'pn 'b 'h 's 'd 'q))
 (define shift-kind/c (or/c 'lsl 'lsr 'asr 'ror 'msl))
 (define extend-kind/c (or/c 'uxtb 'uxth 'uxtw 'uxtx 'sxtb 'sxth 'sxtw 'sxtx))
 (define cond-code/c (or/c 'eq 'ne 'cs 'hs 'cc 'lo 'mi 'pl
@@ -80,7 +80,7 @@
 ;; ============================================================
 
 ;; 寄存器
-;; kind: 'x 'w 'z 'v 'p 'b 'h 's 'd 'q
+;; kind: 'x 'w 'z 'v 'p 'pn 'b 'h 's 'd 'q ('pn 为 P 的谓词计数器视图, 同属谓词类)
 ;; id: number (物理) | symbol (虚拟) | 'sp | 'zr
 ;; group-size: number | #f (连续寄存器组大小, *n)
 ;; index: number | #f (组内索引, @n)
@@ -172,7 +172,7 @@
 
 (define (reg-kind->prefix kind)
   (match kind
-    ['x "x"] ['w "w"] ['z "z"] ['v "v"] ['p "p"]
+    ['x "x"] ['w "w"] ['z "z"] ['v "v"] ['p "p"] ['pn "pn"]
     ['b "b"] ['h "h"] ['s "s"] ['d "d"] ['q "q"]))
 
 (define (ast-reg->string r)

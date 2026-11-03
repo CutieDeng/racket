@@ -368,6 +368,8 @@
        [(try-parse-register (string->symbol trimmed))
         => (lambda (r) (list r))]
        [(parse-indexed-register trimmed) => list]
+       [(regexp-match? #rx"^(?i:pn)\\." trimmed)
+        (error 'gnu-parser "pn registers must be physical (pn8-pn15 in most encodings): ~a" trimmed)]
        [(member (symbol-ci trimmed) cond-keywords)
         (list (ast-cond (symbol-ci trimmed) (loc source line)))]
        [else

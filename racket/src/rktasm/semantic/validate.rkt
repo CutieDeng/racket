@@ -371,6 +371,7 @@
          [(eq? kind 'w) (format "w~a" id)]
          [(eq? kind 'z) (if virtual? (format "z.~a" id) (format "z~a" id))]
          [(eq? kind 'p) (if virtual? (format "p.~a" id) (format "p~a" id))]
+         [(eq? kind 'pn) (format "pn~a" id)]
          [(eq? kind 'v) (format "v~a" id)]
          [(eq? kind 'b) (format "b~a" id)]
          [(eq? kind 'h) (format "h~a" id)]

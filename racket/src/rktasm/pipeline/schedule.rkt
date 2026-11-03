@@ -207,7 +207,7 @@
 (define (areg->reg-id r)
   (and (ast-reg? r)
        (let* ([kind (ast-reg-kind r)] [id (ast-reg-id r)]
-              [class (case kind [(x w) 'gpr] [(z v d s h b q) 'fpr] [(p) 'predicate] [else 'gpr])])
+              [class (case kind [(x w) 'gpr] [(z v d s h b q) 'fpr] [(p pn) 'predicate] [else 'gpr])])
          (cond
            [(and (symbol? id) (not (memq id '(sp zr xzr wzr))))
             (reg-id class (canonical-width class) id #t)]

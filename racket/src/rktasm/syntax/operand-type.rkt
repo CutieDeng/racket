@@ -370,10 +370,9 @@
     ['z 'sve-z]
 
     ;; SVE P predicate register
-    ['p
-     ;; 判断是否为 PN (通过 ID 或其他标记)
-     ;; 在当前 AST 设计中，P 和 PN 的区分可能需要额外上下文
-     'sve-p]
+    ['p 'sve-p]
+    ;; PN (谓词计数器): 旧的类型表没有这一类, 只经 MRS 语法校验
+    ['pn 'sve-pn]
 
     [_ 'unknown]))
 
@@ -489,7 +488,7 @@
     [(ast-reg kind id _ _ element pred-mode _)
      (define base-type (classify-ast-reg kind id element pred-mode))
      (operand-info base-type
-                   (if (eq? kind 'p)
+                   (if (memq kind '(p pn))
                        (or pred-mode 'none)  ; #f -> 'none
                        #f))]
     [_

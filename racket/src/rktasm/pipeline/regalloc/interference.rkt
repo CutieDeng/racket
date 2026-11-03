@@ -606,7 +606,7 @@
     (case kind
       [(x w) 'gpr]
       [(z v d s h b q) 'fpr]
-      [(p) 'predicate]
+      [(p pn) 'predicate]
       [else 'gpr]))
   (define virtual? (symbol? id))
   (define actual-id

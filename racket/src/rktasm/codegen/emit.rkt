@@ -146,7 +146,7 @@
 ;; ============================================================
 
 (define *reg-prefix-cache*
-  (hasheq 'x "x" 'w "w" 'z "z" 'v "v" 'p "p"
+  (hasheq 'x "x" 'w "w" 'z "z" 'v "v" 'p "p" 'pn "pn"
           'b "b" 'h "h" 's "s" 'd "d" 'q "q"))
 
 (define (reg-kind->asm-prefix kind)

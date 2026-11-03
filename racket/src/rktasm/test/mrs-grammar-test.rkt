@@ -137,7 +137,10 @@
                '("stxr w0, x1, [x2]" (def use use))
                ;; 系统
                '("mrs x0, nzcv" (def #f))
-               '("msr nzcv, x0" (#f use)))])
+               '("msr nzcv, x0" (#f use))
+               ;; 谓词计数器 (pn8 即 p8)
+               '("ptrue pn8.b" (def))
+               '("ld1b {z0.b-z1.b}, pn8/z, [x0]" (def use use)))])
        (check-equal? (roles (car c)) (cadr c) (car c))))
 
    (test-case "拒"

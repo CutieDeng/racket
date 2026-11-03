@@ -37,7 +37,7 @@
               [class (case kind
                        [(x w) 'gpr]
                        [(z v d s h b q) 'fpr]
-                       [(p) 'predicate]
+                       [(p pn) 'predicate]
                        [else 'gpr])])
          (and (symbol? id) (not (memq id '(sp zr)))
               (reg-id class (canonical-width class) id #t)))))

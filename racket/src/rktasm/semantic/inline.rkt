@@ -109,7 +109,7 @@
   (eq? k 'z))
 
 (define (predicate-kind? k)
-  (eq? k 'p))
+  (memq k '(p pn)))
 
 (define (fixed-fpr-kind? k)
   (or (scalar-fpr-kind? k)

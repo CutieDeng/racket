@@ -24,7 +24,7 @@
 (define (register-class kind)
   (case kind
     [(x w) 'gpr]
-    [(p) 'pred]
+    [(p pn) 'pred]
     [else 'vec]))
 
 (define (instruction->text ins #:ranges? [ranges? #f])

@@ -386,7 +386,7 @@
 
     ;; 谓词寄存器 (SVE predicate)
     [(ast-reg kind id _ _ _ _ _)
-     #:when (eq? kind 'p)
+     #:when (memq kind '(p pn))
      (list (reg-ref kind id 'direct))]
 
     ;; 内存操作数

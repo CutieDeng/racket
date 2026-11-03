@@ -68,12 +68,12 @@
 
 ;; 虚拟寄存器: 种类字母 + "." + 名字 (名字后可跟 .元素 或 /m)
 (define virtual-rx #px"(?<![a-z0-9_.])([xwbhsdqvzp])\\.([a-z_][a-z0-9_]*)")
-(define physical-rx #px"(?<![a-z0-9_.])([xwbhsdqvzp])([0-9]+)(?![a-z0-9_])")
+(define physical-rx #px"(?<![a-z0-9_.])(pn|[xwbhsdqvzp])([0-9]+)(?![a-z0-9_])")
 
 (define (register-class k)
   (case k
     [("x" "w") 'gpr]
-    [("p") 'pred]
+    [("p" "pn") 'pred]
     [else 'vec]))
 
 (define (rename-virtual-registers s)

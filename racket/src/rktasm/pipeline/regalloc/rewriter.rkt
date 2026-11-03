@@ -859,7 +859,7 @@
   (match op
     [(ast-reg kind id group-size index element pred-mode loc)
      (define width (case kind [(x) 64] [(w) 32] [(z v q) 128] [(d) 64] [(s) 32] [(h) 16] [(b) 8] [else 64]))
-     (define class (case kind [(x w) 'gpr] [(z v d s h b q) 'fpr] [(p) 'predicate] [else 'gpr]))
+     (define class (case kind [(x w) 'gpr] [(z v d s h b q) 'fpr] [(p pn) 'predicate] [else 'gpr]))
      (define virtual? (symbol? id))
 
      (if virtual?

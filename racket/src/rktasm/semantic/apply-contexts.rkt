@@ -37,7 +37,7 @@
     [(memq kind '(x w)) 'gpr]
     [(memq kind '(v q d s h b)) 'vec]
     [(eq? kind 'z) 'sve-z]
-    [(eq? kind 'p) 'sve-p]
+    [(memq kind '(p pn)) 'sve-p]
     [else 'other]))
 
 (define (loc->string loc)

@@ -199,7 +199,7 @@
     (case kind
       [(x w) 'gpr]
       [(z v d s h b q) 'fpr]
-      [(p) 'predicate]
+      [(p pn) 'predicate]
       [else 'gpr]))
 
   ;; sp 和 zr 是特殊符号，不是虚拟寄存器
