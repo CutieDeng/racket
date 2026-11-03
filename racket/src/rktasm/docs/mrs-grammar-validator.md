@@ -42,17 +42,22 @@ Instructions.json --compile-grammar--> assembly-grammar.rktd   (生成时)
 | util | `grammar/util/normalize.rkt` | rktasm 写法 → GNU 写法 |
 | util | `grammar/util/match.rkt` | 规则树 × 文本 → 绑定 |
 | util | `grammar/util/check.rkt` | 绑定 → 违反 |
+| util | `grammar/util/print.rkt` | AST 指令 → 文本与各操作数区间 |
+| util | `grammar/util/roles.rkt` | 编码 × 寄存器 display → 读写角色 |
+| util | `grammar/util/use-def.rkt` | AST 指令 → 匹配的编码 → 各操作数角色 |
 | component | `grammar/component/store.rkt` | 读 rktd、按助记符建索引、缓存 |
-| driver | `driver/gen-assembly-grammar.rkt` | 读 JSON、写 rktd |
+| component | `grammar/component/use-def.rkt` | 角色缓存（指令对象、文本两级） |
+| driver | `driver/gen-assembly-grammar.rkt` | 读 JSON 与 sysreg 表、写 rktd |
 
-util 不读写文件、无模块级可变状态；store 是唯一有状态的部分。
+util 不读写文件、无模块级可变状态；store 与角色缓存是有状态的部分。
 
 ## 3. 阶段
 
 | 阶段 | 内容 |
 |---|---|
 | B1 | 校验：上述全部；frontend 把行文本交给校验（一行一条指令时）。✓ 2026-11-03 |
-| B2 | 下游：从绑定构造 AST（寄存器列表下标、`pn`、ZA 瓦片/切片、ZT0 的 AST 形状），use-def 与 emit 补对应形状 |
+| B2a | use-def：寄存器操作数的读写角色按匹配到的编码定（§6）。✓ 2026-11-03 |
+| B2b | 下游：从绑定构造 AST（寄存器列表下标、`pn`、ZA 瓦片/切片、ZT0 的 AST 形状），use-def 与 emit 补对应形状 |
 
 ## 4. 验证
 
@@ -72,3 +77,28 @@ util 不读写文件、无模块级可变状态；store 是唯一有状态的部
 - MRS 开源版无伪码与符号取值表：取值变换（缩放等）仍是按 ARM ARM 写的规则，集中在 check 与 `memory-spec.rkt`。
 - 汇编器与 ARM ARM 的出入（clang∧gas 为验收标准）沿用已有例外表。
 - B1 不改变能进入下游的指令集合：AST 仍由 gnu-parser 产生。
+- `<systemreg>`：Instructions.json 只列两个代表名（ACTLR_EL3、ACTLR_EL2）。生成时把这些选项的候选换成 `sysreg-table.rktd`（Registers.json 导出，676 个具名寄存器）的全部名字；名字到编码仍由 `syntax/sysreg.rkt` 查。
+
+## 6. B2a：按编码的读写角色
+
+旧实现（`semantic/use-def.rkt`）按助记符查模式表（`use-def-patterns.rktd`，由 MRS 约束数据导出）、按操作数位置给角色；同一助记符的不同编码（AdvSIMD `BCAX Vd` 只写，SVE `BCAX Zdn` 读写）共用一个模式，累加类（`FMLA`、`SDOT`、`SHA256H` …）只记一个角色。
+
+新实现：
+
+```
+ast-ins --print--> 文本 + 各操作数区间 --match/check--> 编码 + 绑定(带区间) --roles--> 各操作数角色
+```
+
+- **print**（纯）：与 normalize 对源行的结果同形（虚拟寄存器按名字编号、`[n]` 下标、`hs`/`lo` → `cs`/`cc`、`:lo12:`）。寄存器列表先按逗号写法，不匹配再按区间写法（SME2 多向量 `{z0.h-z1.h}`）。
+- **roles**（纯）：寄存器 display 的字段名后缀（`encoded_in`）：`d` def；`n m a k g …` use；`dn da dm` def+use；`t` 读内存的 def、写内存的 use（固定位 `L`，否则按助记符），`CB*/TB*/BR` 的 use；`s` 为 CAS/CASP def+use、独占存储 def、MOPS CPY def+use、其余 use。MRS 开源版无伪码，下列按 ARM ARM 语义列表：累加/插入/保留（MLA、SDOT、FMLA、SSRA、SLI/SRI、BSL/BIT/BIF、TBX、SADALP、SHA*/SM3*/SM4E/AESE/AESD、INS、FMOV 到高半、MOVK、BFM 族）、写高半的 "2" 形式（XTN2、SHRN2、ADDHN2 …）、单结构加载、SVE/SME 合并谓词 `/M`、成对原子（SWPP、LDCLRP、LDSETP、RCW*P）、MOPS 的 Rd/Rn。
+- **use-def**（纯）：取第一个通过 check 的匹配；绑定按区间落到 AST 操作数，同一操作数有读有写为 def+use；破坏性字段（`<Xdn>`/`<Wdn>` 两个视图、`<Zdn>` 两次）按字段算重复，后出现的为 use；`<Vt>`/`<Vt2>` 同在 Rt 但不是同一寄存器，按 display 算。
+- **缓存**（组件）：流水线各趟对同一条指令反复取 use-def；bn_fips32.asm 15613 条指令印出的文本 273 种。两级缓存（`ast-ins` 弱表 eq?；文本与区间 equal?）后，该文件汇编 1.27 s（旧）/ 1.29 s（新），无缓存时 5.37 s。
+- 内存操作数仍按寻址模式（前/后变址的基址 def+use）。没有编码匹配的指令用旧实现。
+
+`current-use-def`（环境变量 `RKTASM_USEDEF`）：`'legacy`、`'mrs`（默认）、`'compare`（两者都算，取新的，不一致时报告）。
+
+## 6.1 B2a 实测（2026-11-03）
+
+- crypto/asm 与 example 共 32159 条指令：没有编码匹配 0；与旧实现角色不同 358 条，4 个助记符：BCAX 150、XAR 144、EOR3 60、AESMC 4，均为旧实现把 SVE 破坏性形式（`Zdn` 读写）的模式用到 AdvSIMD 形式（`Vd` 只写）；新实现为 def，按 ARM ARM 正确。
+- 合成（每编码一条、旧解析器读得了的 3714 条）：角色相同 2664、不同 659（逐类核对，不同处新实现按 ARM ARM 正确：累加类旧记 def 或 use、原子与独占存储状态寄存器、SWP、PTRUE、SYSL …）、无匹配 391（322 为合成写法本身不合法：1 个寄存器的区间 `{z1.h-z1.h}` 314、数字标号写作 `1` 8；69 为合成文本取值不合法）。
+- 默认切到 `'mrs` 后：crypto/asm 44/44（Apple、ELF）与 example 38/38 输出逐字节相同；regen.sh check 为既有的两处 DRIFT（keccak、p256）；全套件 748 测 1 错（既有 gnu-writer 语料）。

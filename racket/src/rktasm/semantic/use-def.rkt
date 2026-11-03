@@ -14,6 +14,7 @@
 ;; 通过 tool/extract/use-def-extractor.rkt 从 MRS 约束数据生成
 
 (require "../parser/ast.rkt"
+         "../grammar/component/use-def.rkt"
          racket/runtime-path)
 
 ;; 模块位置: semantic/use-def.rkt
@@ -26,6 +27,9 @@
 
   ;; 主分析函数
   extract-use-def
+  extract-use-def/legacy
+  current-use-def
+  current-use-def-disagreement
   branch-mnemonic?
 
   ;; 辅助查询
@@ -125,7 +129,65 @@
 ;; 主分析函数
 ;; ============================================================
 
+;; ============================================================
+;; 角色来源的选择 (docs/mrs-grammar-validator.md B2)
+;; ============================================================
+;;   'legacy   按助记符的模式表 (use-def-patterns.rktd) 与操作数位置
+;;   'mrs      按 MRS 语法匹配到的编码定寄存器操作数的角色 (grammar/util/use-def.rkt,
+;;             缓存在 grammar/component/use-def.rkt); 内存操作数仍按寻址模式; 没有
+;;             编码匹配时用 'legacy
+;;   'compare  两者都算, 结果取 'mrs, 不一致时调 current-use-def-disagreement
+;; 默认取环境变量 RKTASM_USEDEF, 未设为 'mrs
+(define current-use-def
+  (make-parameter (match (getenv "RKTASM_USEDEF")
+                    ["legacy" 'legacy]
+                    ["compare" 'compare]
+                    [_ 'mrs])))
+
+(define current-use-def-disagreement
+  (make-parameter
+   (lambda (ins legacy mrs)
+     (eprintf "use-def: ~a ~a: legacy=~a mrs=~a\n"
+              (ast-ins-mnemonic ins) (ast-ins-operands ins)
+              (map operand-ref-role (use-def-result-operands legacy))
+              (map operand-ref-role (use-def-result-operands mrs))))))
+
 (define (extract-use-def ins)
+  (case (current-use-def)
+    [(legacy) (extract-use-def/legacy ins)]
+    [else
+     (define mrs (extract-use-def/mrs ins))
+     (cond
+       [(not mrs) (extract-use-def/legacy ins)]
+       [else
+        (when (eq? (current-use-def) 'compare)
+          (define legacy (extract-use-def/legacy ins))
+          (unless (equal? (map operand-ref-role (use-def-result-operands legacy))
+                          (map operand-ref-role (use-def-result-operands mrs)))
+            ((current-use-def-disagreement) ins legacy mrs)))
+        mrs])]))
+
+;; 寄存器与寄存器列表操作数按编码的角色; 内存操作数按寻址模式 (前/后变址的基址
+;; 读且写); 不含寄存器的操作数为 use
+(define (extract-use-def/mrs ins)
+  (match ins
+    [(ast-ins mnem _ operands _)
+     (define roles (instruction-roles/cached ins))
+     (and roles
+          (use-def-result
+           mnem
+           (for/list ([op (in-list operands)] [i (in-naturals)] [role (in-list roles)])
+             (cond
+               [(ast-mem? op)
+                (define mode (ast-mem-index-mode op))
+                (define base-role (if (memq mode '(pre post)) 'def+use 'use))
+                (operand-ref i base-role (extract-regs-from-memory op base-role) #f)]
+               [else
+                (define r (or role 'use))
+                (make-operand-ref i r (extract-regs-from-operand op r) op)]))))]
+    [_ #f]))
+
+(define (extract-use-def/legacy ins)
   (match ins
     [(ast-ins mnem suffix operands _)
      (define db-pattern (lookup-use-def-pattern mnem))

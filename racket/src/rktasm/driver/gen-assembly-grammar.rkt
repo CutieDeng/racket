@@ -6,8 +6,10 @@
 ;;
 ;; 读 MRS Instructions.json, 经 grammar/util/compile.rkt 写出
 ;; syntax/data/generated/assembly-grammar.rktd (grammar/component/store.rkt 读)。
+;; 具名系统寄存器取自 syntax/data/generated/sysreg-table.rktd (MRS Registers.json,
+;; 由 syntax/gen-sysreg-table.rkt 生成)。
 ;;
-;;   racket driver/gen-assembly-grammar.rkt -j <Instructions.json> [-o <输出>]
+;;   racket driver/gen-assembly-grammar.rkt -j <Instructions.json> [-s <sysreg-table>] [-o <输出>]
 
 (require racket/cmdline
          racket/pretty
@@ -17,15 +19,24 @@
 (module+ main
   (define json-path
     (make-parameter "data/aarchmrs/cache/AARCHMRS_OPENSOURCE_A_profile_FAT-2025-12/Instructions.json"))
+  (define sysreg-path
+    (make-parameter "syntax/data/generated/sysreg-table.rktd"))
   (define output-path
     (make-parameter "syntax/data/generated/assembly-grammar.rktd"))
   (command-line
    #:program "gen-assembly-grammar"
    #:once-each
    [("-j" "--json") path "Instructions.json" (json-path path)]
+   [("-s" "--sysreg") path "sysreg-table.rktd" (sysreg-path path)]
    [("-o" "--output") path "输出文件" (output-path path)]
    #:args ()
-   (define grammar (compile-grammar (call-with-input-file (json-path) read-json)))
+   (define system-registers
+     (call-with-input-file (sysreg-path)
+       (lambda (in)
+         (for/list ([d (in-port read in)] #:when (pair? d))
+           (symbol->string (car d))))))
+   (define grammar (compile-grammar (call-with-input-file (json-path) read-json)
+                                    #:system-registers system-registers))
    (call-with-output-file (output-path)
      (lambda (out)
        (fprintf out ";; assembly-grammar.rktd - MRS 汇编语法 (A64 指令与别名)\n")

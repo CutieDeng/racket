@@ -8,7 +8,7 @@
 ;; 见 normalize.rkt)。输出: 全部完整匹配的绑定列表 (上限 match-limit)。
 ;;
 ;; 绑定: (listof binding), binding 为
-;;   (binding display 规则 文本 候选 数值 有符号?)
+;;   (binding display 规则 文本 候选 数值 有符号? 起点 终点)
 ;;     display  规则的 display ("<Xn|SP>", "<imm>", "<T>" ...)
 ;;     规则     规则名 (symbol)
 ;;     文本     该规则匹配到的原文 (小写)
@@ -16,6 +16,7 @@
 ;;     数值     规则内匹配到的数值记号, 按出现顺序: 整数、实数、'reloc (重定位)、
 ;;              (label 文本) (标号)
 ;;     有符号?  数值里有来自 SInteger 记号的
+;;     起点/终点 该规则匹配到的原文在文本中的位置 [起点, 终点)
 ;; 只为带 display 的规则出绑定。
 ;;
 ;; 终结符 (MRS tokens) 按 MRS 给的正则; 在此之上的汇编器写法 (GNU as 与 clang
@@ -36,7 +37,7 @@
          match-text
          match-limit)
 
-(struct binding (display rule text alternative numbers signed?) #:transparent)
+(struct binding (display rule text alternative numbers signed? start end) #:transparent)
 
 (define match-limit (make-parameter 16))
 
@@ -95,7 +96,7 @@
       (if display
           (let ([nums (numbers-since b binds)])
             (k p (cons (binding display rid (substring text pos p) alternative
-                                (map car nums) (ormap cdr nums))
+                                (map car nums) (ormap cdr nums) pos p)
                        b)))
           (k p b))))
   (case kind

@@ -6,7 +6,10 @@
          "../grammar/util/match.rkt"
          "../grammar/util/normalize.rkt"
          "../grammar/util/validate.rkt"
-         "../grammar/component/store.rkt")
+         "../grammar/util/use-def.rkt"
+         "../grammar/component/store.rkt"
+         "../parser/ast.rkt"
+         "../parser/gnu-parser.rkt")
 
 ;; ============================================================
 ;; MRS 语法校验 (docs/mrs-grammar-validator.md)
@@ -32,6 +35,15 @@
                   [(list 'rule _ body) (loop body)]
                   [(list 'choice _ (cons first _)) (loop first)]
                   [(list 'choice _ '()) ""])])))))
+
+(define gnu-state
+  (let-values ([(n s) (parse-gnu-line/state ".asmp.function f export" "t" 1 (make-gnu-state))]) s))
+
+;; 一行 -> 按编码的各操作数角色 (内存操作数为其基址寄存器的 use; 写回由
+;; semantic/use-def.rkt 按寻址模式定)
+(define (roles line)
+  (define-values (nodes _s) (parse-gnu-line/state line "t" 2 gnu-state))
+  (instruction-roles g (findf ast-ins? nodes)))
 
 (define (validates? line)
   (define t (instruction-text line))
@@ -71,6 +83,40 @@
                     "mov x29, sp" "mov w0, #0xffff0000" "sdiv z0.s, p0/m, z0.s, z1.s"
                     "add z0.d, z0.d, z1.d" "sys #0, c7, c5, #0, x1")])
        (check-true (validates? l) l)))
+
+   (test-case "按编码的读写角色 (roles.rkt)"
+     (for ([c (list
+               ;; 字段名
+               '("add x0, x1, x2" (def use use))
+               '("ldr x0, [x1, #8]" (def use))
+               '("str x0, [x1, #8]" (use use))
+               '("ldp x0, x1, [x2]" (def def use))
+               '("cbz x0, l" (use #f))
+               ;; 破坏性操作: 第一次读写, 重复的只读
+               '("add z0.d, p0/m, z0.d, z1.d" (def+use use use use))
+               '("sqdecd x1, w1" (def+use use))
+               ;; 累加 (字段名为 Rd, 实际读写)
+               '("fmla v0.4s, v1.4s, v2.4s" (def+use use use))
+               '("sdot v0.4s, v1.16b, v2.16b" (def+use use use))
+               '("bsl v0.16b, v1.16b, v2.16b" (def+use use use))
+               '("sha256h q0, q1, v2.4s" (def+use use use))
+               '("xtn2 v0.16b, v1.8h" (def+use use))
+               '("ins v0.s@1, w1" (def+use use))
+               '("movk x0, #1, lsl #16" (def+use #f #f #f))
+               ;; 不读目的 (AdvSIMD; SVE 同名形式是破坏性的)
+               '("bcax v0.16b, v1.16b, v2.16b, v3.16b" (def use use use))
+               '("aesmc v0.16b, v1.16b" (def use))
+               ;; SVE 合并谓词 /M
+               '("neg z0.d, p0/m, z1.d" (def+use use use))
+               ;; 原子与独占
+               '("swp x0, x1, [x2]" (use def use))
+               '("ldadd x0, x1, [x2]" (use def use))
+               '("cas x0, x1, [x2]" (def+use use use))
+               '("stxr w0, x1, [x2]" (def use use))
+               ;; 系统
+               '("mrs x0, nzcv" (def #f))
+               '("msr nzcv, x0" (#f use)))])
+       (check-equal? (roles (car c)) (cadr c) (car c))))
 
    (test-case "拒"
      (for ([l (list "add x0, x1, #4096, lsl #12" "and x0, x1, #0" "xtn2 v0.8b, v1.8h"

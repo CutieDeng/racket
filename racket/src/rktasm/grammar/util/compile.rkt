@@ -18,6 +18,12 @@
 ;;   固定位    : ((字段 . 位串) ...), 位串不含引号, 可含 x; 别名代入 condition 的
 ;;               "字段 == '位串'" (含 && 连接)
 ;; 只收 A64 指令集里的编码与别名, 以及它们可达的规则。
+;;
+;; <systemreg> 选项 (MRS/MSR/MRRS/MSRR) 在 Instructions.json 里只列两个代表名
+;; (ACTLR_EL3、ACTLR_EL2); 全部具名系统寄存器在 Registers.json。system-registers
+;; 给出时 (名字列表, 由 driver 从 Registers.json 导出的 sysreg-table.rktd 读),
+;; 这些选项的候选换成每个名字一个字面量。名字到 op0/op1/CRn/CRm/op2 的编码仍由
+;; syntax/sysreg.rkt 查; 语法只判写法。
 
 (require racket/list
          racket/match
@@ -25,7 +31,7 @@
 
 (provide compile-grammar)
 
-(define (compile-grammar json)
+(define (compile-grammar json #:system-registers [system-registers #f])
   (define rules (hash-ref json 'assembly_rules))
   (define a64
     (for/first ([c (in-list (hash-ref json 'instructions))]
@@ -45,11 +51,20 @@
      ,@(for/list ([rid (in-list (sort (set->list reachable) symbol<?))]
                   #:unless (equal? (hash-ref (hash-ref rules rid) '_type #f)
                                    "Instruction.Rules.Token"))
-         (compile-rule rid (hash-ref rules rid))))
+         (with-system-registers (compile-rule rid (hash-ref rules rid)) system-registers)))
     (encodings
      ,@(for/list ([e (in-list encodings)])
          (match-define (list node parent) e)
          (compile-encoding node parent)))))
+
+;; <systemreg> 选项的候选 -> 每个具名系统寄存器一个字面量 (大写, 按名排序)
+(define (with-system-registers r names)
+  (match r
+    [(list rid 'choice "<systemreg>" _)
+     #:when names
+     (list rid 'choice "<systemreg>"
+           (for/list ([n (in-list (sort (map string-upcase names) string<?))]) (list n)))]
+    [_ r]))
 
 ;; ((节点 父节点|#f) ...): 指令与其别名 (别名的编码取父指令)
 (define (collect-encodings set-node)
