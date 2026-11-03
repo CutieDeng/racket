@@ -140,7 +140,11 @@
                '("msr nzcv, x0" (#f use))
                ;; 谓词计数器 (pn8 即 p8)
                '("ptrue pn8.b" (def))
-               '("ld1b {z0.b-z1.b}, pn8/z, [x0]" (def use use)))])
+               '("ld1b {z0.b-z1.b}, pn8/z, [x0]" (def use use))
+               ;; 没有专门结构的操作数 (ast-form): MOPS 的写回、PSEL、ZA 切片的 Wv
+               '("cpyfp [x0]!, [x1]!, x2!" (def+use def+use def+use))
+               '("psel p1, p2, p3.d[w12, 1]" (def use use))
+               '("mova za0h.b[w12, 1], p1/m, z1.b" (use use use)))])
        (check-equal? (roles (car c)) (cadr c) (car c))))
 
    (test-case "拒"

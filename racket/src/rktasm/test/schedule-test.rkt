@@ -5,7 +5,8 @@
 (require rackunit
          "../pipeline/schedule.rkt"
          "../pipeline/regalloc/types.rkt"
-         "../parser/ast.rkt")
+         "../parser/ast.rkt"
+         "../parser/gnu-parser.rkt")
 
 (define (vreg name) (reg-id 'gpr 64 name #t))
 (define (mk idx uses defs [lat 1] [mem 'none]) (sched-node idx #f uses defs lat mem))
@@ -125,3 +126,21 @@
               "端口关: 无约束,eor 排在 aese 之后 (端口模型确有作用)"))
 
 (displayln "schedule-test: all checks done")
+
+;; ------------------------------------------------------------
+;; U-ZA: SME 的 ZA/ZT0 操作数按读且写排序; smstart/smstop 为屏障
+;; ------------------------------------------------------------
+(let ()
+  (define (line->ins text)
+    (define-values (items _s)
+      (parse-gnu-line/state text 't 2
+                            (let-values ([(n s) (parse-gnu-line/state ".asmp.function f export" 't 1 (make-gnu-state))]) s)))
+    (findf ast-ins? items))
+  (define ZA (reg-id 'za 0 'za #f))
+  (for ([t (list "mova za0h.b[w12, 1], p1/m, z1.b" "fmla za.s[w8, 0, vgx2], {z0.s-z1.s}, z2.s"
+                 "zero { zt0 }" "ld1q { za0h.q[w12, 0] }, p1/z, [x0]")])
+    (define ud (stmt-use-def (line->ins t) (hash)))
+    (check-true (and (member ZA (car ud)) (member ZA (cdr ud)) #t) t))
+  (check-false (member ZA (car (stmt-use-def (line->ins "add x0, x1, x2") (hash)))))
+  (check-true (and (barrier? (line->ins "smstart")) #t))
+  (check-false (barrier? (line->ins "add x0, x1, x2"))))

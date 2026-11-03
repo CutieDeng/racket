@@ -75,6 +75,7 @@
     [(? ast-reg?) (list op)]
     [(ast-reglist regs _) regs]
     [(ast-mem base offset _ _ _ _) (filter ast-reg? (list base offset))]
+    [(ast-form pieces _) (filter ast-reg? pieces)]
     [_ '()]))
 
 (define (reg-number r numbering)
@@ -122,6 +123,8 @@
      [(ast-imm v _) (format "#~a" v)]
      [(ast-label name reloc _) (reloc-text name reloc)]
      [(ast-name name _) (format "~a" name)]
+     [(ast-form pieces _)
+      (apply string-append (for/list ([x (in-list pieces)]) (if (string? x) x (reg-name x numbering))))]
      [(ast-shift kind amount _) (if amount (format "~a #~a" kind amount) (format "~a" kind))]
      [(ast-extend kind amount _) (if amount (format "~a #~a" kind amount) (format "~a" kind))]
      [(ast-cond code _) (condition-name code)]

@@ -397,6 +397,10 @@
     [(ast-reglist regs _)
      (append-map (λ (r) (extract-regs-from-operand r role)) regs)]
 
+    ;; 没有专门结构的操作数 (ZA 切片的 Wv、x2! ...): 其中的寄存器
+    [(ast-form pieces _)
+     (append-map (λ (r) (extract-regs-from-operand r role)) (filter ast-reg? pieces))]
+
     ;; 其他 (立即数、标签等) - 无寄存器
     [_ '()]))
 

@@ -336,6 +336,33 @@
           (struct-copy ast-reg r [index (string->number n)]))]
     [_ #f]))
 
+;; 没有专门结构的操作数 -> ast-form (parser/ast.rkt): 标识符里能读成寄存器的为
+;; ast-reg (须为物理寄存器), 其余原样。只用于带 [ ] { } ! 的写法, 其余的读不成时仍按
+;; 标签报错
+(define form-token-rx
+  #px"(?<![A-Za-z0-9_.])[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z0-9]+)?(?:/[mzMZ])?")
+
+(define (form-text? text)
+  (regexp-match? #rx"[][{}!]" text))
+
+(define (parse-form text source line)
+  (define t (string-trim text))
+  (define (push-text acc s) (if (and (pair? acc) (string? (car acc))) (cons (string-append (car acc) s) (cdr acc)) (cons s acc)))
+  (define pieces
+    (let loop ([pos 0] [acc '()])
+      (match (regexp-match-positions form-token-rx t pos)
+        [#f (reverse (if (< pos (string-length t)) (push-text acc (substring t pos)) acc))]
+        [(list (cons s e))
+         (define tok (substring t s e))
+         (define r (try-parse-register (string->symbol tok)))
+         (define acc1 (if (> s pos) (push-text acc (substring t pos s)) acc))
+         (cond
+           [(and r (symbol? (ast-reg-id r)) (not (memq (ast-reg-id r) '(sp zr))))
+            (error 'gnu-parser "registers in this operand must be physical: ~a" text)]
+           [r (loop e (cons (struct-copy ast-reg r [loc (loc source line)]) acc1))]
+           [else (loop e (push-text acc1 tok))])])))
+  (ast-form pieces (loc source line)))
+
 ;; 浮点立即数 #0.5、#-1.25、#1.0e1 (FMOV、SVE FADD/FMUL/FMAX ... #0.5/#1.0/#2.0)
 (define (parse-real-token text)
   (and (regexp-match? #px"^#?[+-]?[0-9]+\\.[0-9]+(?:[eE][+-]?[0-9]+)?$" text)
@@ -358,7 +385,8 @@
                                (struct-copy ast-reg r [index i]))
                              (ast-reglist-loc rl))))]
     [(string-prefix? trimmed "{")
-     (list (parse-reglist trimmed source line))]
+     (list (with-handlers* ([exn:fail? (lambda (e) (parse-form trimmed source line))])
+             (parse-reglist trimmed source line)))]
     [(parse-shift-or-extend trimmed source line) => values]
     [else
      (define n (parse-number-token trimmed))
@@ -372,6 +400,7 @@
         (error 'gnu-parser "pn registers must be physical (pn8-pn15 in most encodings): ~a" trimmed)]
        [(member (symbol-ci trimmed) cond-keywords)
         (list (ast-cond (symbol-ci trimmed) (loc source line)))]
+       [(form-text? trimmed) (list (parse-form trimmed source line))]
        [else
         (list (parse-label-token trimmed (loc source line)))])]))
 

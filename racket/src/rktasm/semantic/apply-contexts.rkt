@@ -179,6 +179,8 @@
      (if (ast-reg? offset) (collect-phys-regs-in-operand offset a1) a1)]
     [(ast-reglist regs _)
      (for/fold ([a acc]) ([g (in-list regs)]) (collect-phys-regs-in-operand g a))]
+    [(ast-form pieces _)
+     (for/fold ([a acc]) ([g (in-list pieces)] #:when (ast-reg? g)) (collect-phys-regs-in-operand g a))]
     [_ acc]))
 
 ;; 上下文字段占用的 (class . id) 集合

@@ -1362,6 +1362,21 @@ ASM
        (check-equal? (string-trim (emit-instruction dsb)) "dsb ish")
        (check-equal? (string-trim (emit-instruction prfm)) "prfm pldl1keep, [x0]")))
 
+   (test-case "SME ZA/ZT0, MOPS and PSEL operands become ast-form and print as written"
+     (define lines
+       '("mova za0h.b[w12, 1], p1/m, z1.b" "fmla za.s[w8, 0, vgx2], { z0.s, z1.s }, z2.s"
+         "ld1q { za0h.q[w12, 0] }, p1/z, [x0]" "zero { zt0 }" "cpyfp [x0]!, [x1]!, x2!"
+         "psel p1, p2, p3.d[w12, 1]"))
+     (define results
+       (parse-gnu (string-append "sme:\n" (string-join (map (lambda (l) (string-append "  " l)) lines) "\n")
+                                 "\n  ret\n.size sme, .-sme\n")))
+     (check-equal? (parse-results-error-count results) 0)
+     (define inss (drop-right (instructions results) 1))
+     (check-true (ast-form? (car (ast-ins-operands (car inss)))))
+     (check-equal? (for/list ([i (in-list inss)]) (string-trim (emit-instruction i))) lines)
+     (define bad (parse-gnu "f:\n  mova za0h.b[w.i, 1], p1/m, z1.b\n  ret\n.size f, .-f\n"))
+     (check-equal? (parse-results-error-count bad) 1))
+
    (test-case "GNU relocation expressions lower to existing label reloc AST"
      (define results
        (parse-gnu #<<ASM

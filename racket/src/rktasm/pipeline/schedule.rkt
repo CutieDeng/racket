@@ -33,12 +33,28 @@
          list-schedule-region
          stmt-latency
          stmt-port
-         port-capacity)
+         port-capacity
+         stmt-use-def
+         barrier?)
 
 (define *enable-scheduler* (make-parameter #t))
 
 ;; NZCV 伪寄存器 (条件标志)，作依赖建模用的唯一标记
 (define NZCV (reg-id 'nzcv 0 'nzcv #f))
+
+;; SME 的 ZA 阵列与 ZT0 表: 操作数写到它们 (za、za0h.s[w12, 0]、{ zt0 } ...) 的指令按
+;; 读且写排序 (不区分瓦片与切片, 保守)
+(define ZA-STATE (reg-id 'za 0 'za #f))
+
+(define (za-operand? op)
+  (define rx #px"(?i:(?<![a-z0-9_])(za[0-9]*[hv]?|zt0)(?![a-z0-9_]))")
+  (match op
+    [(ast-name n _) (regexp-match? rx (format "~a" n))]
+    [(ast-form pieces _) (for/or ([p (in-list pieces)]) (and (string? p) (regexp-match? rx p)))]
+    [_ #f]))
+
+;; 进出流模式 / 开关 ZA (改变向量长度与 ZA 内容) 的助记符: 硬屏障
+(define STREAMING-MODE-MNEMONICS '(smstart smstop))
 
 ;; 置标志 (def NZCV) 的助记符
 (define FLAG-SETTERS
@@ -151,6 +167,7 @@
      (define m (ast-ins-mnemonic stmt))
      (or (memq m BRANCH-MNEMONICS)
          (memq m '(bl))                   ; 裸 bl (未知目标) 保守作屏障
+         (memq m STREAMING-MODE-MNEMONICS)
          (writes-special-reg? stmt))]
     [else #t]))
 
@@ -173,8 +190,11 @@
      (define m (ast-ins-mnemonic stmt))
      (define base-uses (map reg-ref->reg-id (use-def-flat-uses ud)))
      (define base-defs (map reg-ref->reg-id (use-def-flat-defs ud)))
-     (define uses (if (memq m FLAG-READERS) (cons NZCV base-uses) base-uses))
-     (define defs (if (or (memq m FLAG-SETTERS)) (cons NZCV base-defs) base-defs))
+     (define uses0 (if (memq m FLAG-READERS) (cons NZCV base-uses) base-uses))
+     (define defs0 (if (or (memq m FLAG-SETTERS)) (cons NZCV base-defs) base-defs))
+     (define za? (ormap za-operand? (ast-ins-operands stmt)))
+     (define uses (if za? (cons ZA-STATE uses0) uses0))
+     (define defs (if za? (cons ZA-STATE defs0) defs0))
      (cons uses defs)]
     [else (cons '() '())]))
 

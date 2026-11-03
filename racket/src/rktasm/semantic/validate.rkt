@@ -406,6 +406,7 @@
 
     ;; 标签
     [(ast-name name _) (format "~a" name)]
+    [(ast-form _ _) (ast->string op)]
     [(ast-label name reloc _)
      (if reloc
          (format "~a@~a" name reloc)

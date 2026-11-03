@@ -708,6 +708,7 @@
     [(ast-reg _ 'sp _ _ _ _ _) #t]
     [(? ast-mem?) (or (mentions-sp? (ast-mem-base op))
                       (and (ast-mem-offset op) (mentions-sp? (ast-mem-offset op))))]
+    [(ast-form pieces _) (ormap mentions-sp? (filter ast-reg? pieces))]
     [_ #f]))
 
 ;; 借用寄存器的保存/恢复: str xN, [sp, #-16]! / ldr xN, [sp], #16
@@ -737,6 +738,8 @@
       [(? ast-mem?)
        (visit (ast-mem-base op))
        (visit (ast-mem-offset op))]
+      [(ast-reglist regs _) (for-each visit regs)]
+      [(ast-form pieces _) (for-each visit (filter ast-reg? pieces))]
       [_ (void)]))
   (for-each visit (ast-ins-operands ins))
   (values gpr fpr))

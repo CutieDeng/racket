@@ -10,6 +10,7 @@
   (struct-out ast-imm)
   (struct-out ast-label)
   (struct-out ast-name)
+  (struct-out ast-form)
   (struct-out ast-shift)
   (struct-out ast-extend)
   (struct-out ast-mem)
@@ -103,6 +104,12 @@
 ;; 输出原样, 不是符号: 不加 Apple 前缀、不参与标号改名
 (struct ast-name (name loc) #:transparent)
 
+;; MRS 写法里解析器没有专门结构的操作数 (SME ZA 瓦片/切片/数组向量 za0h.s[w12, 0]、
+;; za.d[w8, 0, vgx2]、{ za0h.q[w12, 0] }, ZT0 { zt0 }, MOPS 的写回寄存器 x2!, PSEL 的
+;; p1.d[w12, 1]): 文本片段 (string) 与寄存器 (ast-reg) 交替, 原样输出。寄存器只能是
+;; 物理寄存器 (这些位置的寄存器类 W12-W15、W8-W11 等寄存器分配不支持)
+(struct ast-form (pieces loc) #:transparent)
+
 ;; 移位 (kind + 可选的 amount)
 ;; 普通指令中 amount 作为独立 ast-imm 跟随
 ;; 内存寻址中 amount 存在此字段
@@ -156,6 +163,7 @@
     [(ast-imm _ loc) loc]
     [(ast-label _ _ loc) loc]
     [(ast-name _ loc) loc]
+    [(ast-form _ loc) loc]
     [(ast-shift _ _ loc) loc]
     [(ast-extend _ _ loc) loc]
     [(ast-cond _ loc) loc]
@@ -208,6 +216,8 @@
          (format "~a@~a" name reloc)
          (symbol->string name))]
     [(ast-name name _) (format "~a" name)]
+    [(ast-form pieces _)
+     (apply string-append (for/list ([x (in-list pieces)]) (if (string? x) x (ast-reg->string x))))]
     [(ast-shift kind amount _)
      (if amount
          (format "~a #~a" (symbol->string kind) amount)

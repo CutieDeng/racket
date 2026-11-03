@@ -1024,6 +1024,11 @@
     [(ast-name name _)
      (port-display port name)]
 
+    ;; 没有专门结构的操作数 (ZA、ZT0、x2! ...): 文本原样, 寄存器照常
+    [(ast-form pieces _)
+     (for ([x (in-list pieces)])
+       (if (string? x) (port-write-string port x) (emit-reg/port x port)))]
+
     ;; 移位
     [(ast-shift kind amount _)
      (port-write-string port (string-upcase (symbol->string kind)))

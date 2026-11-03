@@ -57,7 +57,7 @@ util 不读写文件、无模块级可变状态；store 与角色缓存是有状
 |---|---|
 | B1 | 校验：上述全部；frontend 把行文本交给校验（一行一条指令时）。✓ 2026-11-03 |
 | B2a | use-def：寄存器操作数的读写角色按匹配到的编码定（§6）。✓ 2026-11-03 |
-| B2b | 下游：从绑定构造 AST（寄存器列表下标、`pn`、ZA 瓦片/切片、ZT0 的 AST 形状），use-def 与 emit 补对应形状 |
+| B2b | 解析器读得了 MRS 的全部写法，AST/emit/use-def/调度补对应形状（§8）。✓ 2026-11-04 |
 
 ## 4. 验证
 
@@ -76,7 +76,7 @@ util 不读写文件、无模块级可变状态；store 与角色缓存是有状
 
 - MRS 开源版无伪码与符号取值表：取值变换（缩放等）仍是按 ARM ARM 写的规则，集中在 check 与 `memory-spec.rkt`。
 - 汇编器与 ARM ARM 的出入（clang∧gas 为验收标准）沿用已有例外表。
-- B1 不改变能进入下游的指令集合：AST 仍由 gnu-parser 产生。
+- B1 不改变能进入下游的指令集合：AST 仍由 gnu-parser 产生（B2b 补齐，§8）。
 - 特性：MRS 收的编码多于 clang 21 与 gas 2.42 认识的（SVE2p3、LUTv3 等），校验不按目标特性筛；这些指令按 MRS 语法收下，汇编器不收（§7 表中的 43 行）。
 - `<systemreg>`：Instructions.json 只列两个代表名（ACTLR_EL3、ACTLR_EL2）。生成时把这些选项的候选换成 `sysreg-table.rktd`（Registers.json 导出，676 个具名寄存器）的全部名字；名字到编码仍由 `syntax/sysreg.rkt` 查。
 
@@ -130,3 +130,25 @@ MRS 开源版的规则没有 assemble/disassemble 表达式与操作数说明（
 修前同一组扫描的典型错：`ld1b {z0.b-z1.b}, pn8/z, [x0]` 被拒（「PNg 的值 8 超出 [0, 7]」）、`fmla za.s[w8, 0, vgx2], …` 被拒、`{z16.h-z17.h}` 被拒、`{z1.h-z2.h}`/`{z0.h-z2.h}`/`ld1 {v0.4s, v2.4s}`/`tbl {v1, v3}`/`casp x1, x2, …`/`mul v0.8h, v1.8h, v16.h[0]` 被收。
 
 clang 21 在 `luti4 {z0.b-z3.b}, zt0, {z1-z2}`（首寄存器为奇数）上崩溃（12 行），按拒处理。
+
+## 8. B2b：解析器读全部写法（2026-11-04）
+
+覆盖集：每个 MRS 编码合成一条（4642）加 §7 的基线（4741），clang 收下的 5990 条，再加 5 条 MOPS。改前 gnu-parser 读不了 1477 条；读得了的、Apple 输出里所有架构名带了符号前缀（`dsb _sy`、`dc _ivac`、`prfm _pldl1keep`，clang 拒 571 条）。
+
+| 形状 | 做法 | AST |
+|---|---|---|
+| GNU 元素下标 `v2.s[1]`、`v1[1]`、`z1.q[1]` | 解析器 | `ast-reg` 的 index（同 rktasm 的 `@n`） |
+| 列表下标 `{v0.s, v1.s}[1]` | 解析器；emit 写在列表后（原先写进列表里，两汇编器都拒） | `ast-reglist`，每个寄存器同 index |
+| 浮点立即数 `#0.5` | 解析器（原先只收整值，`(integer? 1.0)` 为真） | `ast-imm` 实数 |
+| 后变址寄存器偏移 `[x0], x2` | 解析器 | `ast-mem` post |
+| 架构名（屏障、预取、SVE 模式、TLBI/DC/IC/AT、BTI、系统寄存器 …） | `grammar/util/names.rkt`：匹配到的编码在该位置不是 `<label>`（MRS 唯一取符号的 display）即为架构名；frontend 对每条指令做 | `ast-name`：原样输出，不加前缀，不参与标号改名 |
+| 谓词计数器 `pn8/z`、`pn9.b` | 解析器，只收物理写法 | `ast-reg` kind `pn`，各寄存器类映射与 `p` 同类（pn8 即 p8） |
+| ZA 瓦片/切片/数组向量、`{ zt0 }`、MOPS `x2!`、PSEL `p3.d[w12, 1]` | 解析器：带 `[ ] { } !` 而读不成已有结构的操作数 | `ast-form`：文本片段与物理寄存器交替，原样输出；寄存器进 use-def |
+
+`ast-form` 里的寄存器只能是物理寄存器：这些位置的寄存器类（W12–W15、W8–W11、PN8–PN15、对齐的多向量）寄存器分配不支持，虚拟寄存器报解析错误。
+
+调度：`ZA-STATE` 伪寄存器——操作数提到 `za*`/`zt0`（`ast-name` 或 `ast-form`）的指令对它读且写（不分瓦片，保守）；`smstart`/`smstop` 为硬屏障。
+
+验证（解析→emit→clang 汇编，与原文的编码逐字比较；GNU 与 Apple 两种输出）：读不了 1477 → 0；输出被 clang 拒 0（不计需 `+mte` 的手写 `setgm` 1 条）；编码不同 0（`movprfx` 行不比编码：clang 对其后一条的检查跨过分隔符）。
+
+已知：调度器的访存与标志表是手写的，不全（SVE/SME 加载存储、原子、MOPS、prfm 不算访存；`ccmp`/`ccmn` 只记读 NZCV、`fcmp` 等未列；`dsb`/`dmb`/`isb`/`msr` 不是屏障）。只影响 `--sched`/`--sched-only` 调度的函数，另行修。
