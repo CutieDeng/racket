@@ -27,6 +27,7 @@
   check-imm-values
   check-bitmask-imm
   check-byte-mask-imm
+  check-addsub-imm
   imm->int64
   logical-imm-bits
   logical-imm-encodable?

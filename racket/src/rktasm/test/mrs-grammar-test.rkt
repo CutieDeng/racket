@@ -1,0 +1,86 @@
+#lang racket
+
+(require rackunit
+         rackunit/text-ui
+         "../grammar/util/grammar.rkt"
+         "../grammar/util/match.rkt"
+         "../grammar/util/normalize.rkt"
+         "../grammar/util/validate.rkt"
+         "../grammar/component/store.rkt")
+
+;; ============================================================
+;; MRS 语法校验 (docs/mrs-grammar-validator.md)
+;; ============================================================
+
+(define g (current-grammar))
+
+;; 按编码的符号合成一条文本: 选项取第一个候选, 数取 1
+(define (synthesize syms)
+  (define rules (grammar-rules g))
+  (define tokens (grammar-tokens g))
+  (let loop ([syms syms])
+    (apply string-append
+           (for/list ([s (in-list syms)])
+             (cond
+               [(string? s) s]
+               [(hash-ref tokens s #f)
+                (case s
+                  [(UInteger SInteger) "1"] [(Real) "1.0"] [(SPACE) " "] [(COMMA) ", "]
+                  [(DOT) "."] [(BANG) "!"] [else ""])]
+               [else
+                (match (hash-ref rules s)
+                  [(list 'rule _ body) (loop body)]
+                  [(list 'choice _ (cons first _)) (loop first)]
+                  [(list 'choice _ '()) ""])])))))
+
+(define (validates? line)
+  (define t (instruction-text line))
+  (and t (eq? (car (validate-text g t)) 'ok)))
+
+(define mrs-tests
+  (test-suite
+   "MRS 语法校验"
+
+   (test-case "每个编码 (含别名) 的合成写法匹配到它自己"
+     (define misses
+       (for*/list ([e (in-list (grammar-encodings g))]
+                   [text (in-value (string-downcase (synthesize (encoding-symbols e))))]
+                   #:unless (pair? (match-text (grammar-rules g) (grammar-tokens g)
+                                               (encoding-symbols e) text)))
+         (list (encoding-id e) text)))
+     (check-equal? (length (grammar-encodings g)) 4642)
+     (check-equal? misses '()))
+
+   (test-case "源行改写"
+     (check-equal? (instruction-text "  b.eq len_extra") "b.eq len_extra")
+     (check-equal? (instruction-text "loop: csel x0,x1,x2,lo ; c") "csel x0,x1,x2,cc")
+     (check-equal? (instruction-text "mov fp, sp") "mov x29, sp")
+     (check-equal? (instruction-text "add x.acc, x.acc, w.n, uxtw") "add x0, x0, w1, uxtw")
+     (check-equal? (instruction-text "add x.t, x0, x.u") "add x1, x0, x2")
+     (check-equal? (instruction-text "ins v.a.s@1, w2") "ins v0.s[1], w2")
+     (check-equal? (instruction-text "ror w0, w1, #3 // r") "ror w0, w1, #3")
+     (check-false (instruction-text "1:"))
+     (check-false (instruction-text "  .align 4")))
+
+   (test-case "收"
+     (for ([l (list "add x0, x1, #4095, lsl #12" "add x0, x1, #-1" "cmp x1, w2, uxtw #2"
+                    "and x0, x1, #0xff" "xtn2 v0.16b, v1.8h" "shll v0.4s, v1.4h, #16"
+                    "ldr x0, [x1, #32760]" "ldr x0, [x1, #3]" "ldp x0, x1, [x2, #-16]!"
+                    "ld1d {z0.d}, p0/z, [x0, #1, mul vl]" "ld1 {v0.4s, v1.4s}, [x0], #32"
+                    "ld1 {v0.s}[1], [x0], #4" "dsb ish" "isb" "bti c" "tbz w1, #31, 1f"
+                    "mov x29, sp" "mov w0, #0xffff0000" "sdiv z0.s, p0/m, z0.s, z1.s"
+                    "add z0.d, z0.d, z1.d" "sys #0, c7, c5, #0, x1")])
+       (check-true (validates? l) l)))
+
+   (test-case "拒"
+     (for ([l (list "add x0, x1, #4096, lsl #12" "and x0, x1, #0" "xtn2 v0.8b, v1.8h"
+                    "shll v0.4s, v1.4h, #8" "ldr x0, [x1, #4095]" "ldp x0, x1, [x2, #4]"
+                    "ld1d {z0.d}, p0/z, [x0, #8, mul vl]" "ld1 {v0.4s, v1.4s}, [x0], #16"
+                    "ld1 {v0.s}[4], [x0], #4" "isb ish" "tbz w1, #32, 1f" "mov sp, xzr"
+                    "mov w0, #0x12345678" "sdiv z0.s, p0/m, z0.s, z1.d" "add x0, x1, w2"
+                    "sshr d0, d1, #0" "ldr x0, [x1, w2, lsl #3]" "and z0.d, z1.d, #0xff"
+                    "movi v0.8b, #1, lsl #0")])
+       (check-false (validates? l) l)))))
+
+(module+ test
+  (run-tests mrs-tests))

@@ -16,11 +16,18 @@
          "mov-alias.rkt"
          "memory-operand.rkt"
          "operand-check.rkt"
+         "../grammar/util/normalize.rkt"
+         "../grammar/util/validate.rkt"
+         "../grammar/component/store.rkt"
          racket/runtime-path)
 
 (provide
   ;; 主验证函数
   validate-instruction
+  validate-instruction/text
+  mrs-accepts-line?
+  current-validator
+  current-validation-disagreement
 
   ;; 验证结果
   (struct-out validation-result)
@@ -317,6 +324,72 @@
 
     [_ (validation-result #f 'mnemonic #f 'c0 '() '()
                          "无效的指令结构" '())]))
+
+;; ============================================================
+;; 校验实现的选择 (docs/mrs-grammar-validator.md)
+;; ============================================================
+;;   'legacy   模板与类型层 (validate-instruction)
+;;   'mrs      MRS 语法 (grammar/): 按源行文本匹配编码的汇编语法再查取值; 没有编码
+;;             在语法上匹配的 (MRS 之外的汇编器写法, custom-aliases.rktd) 用 'legacy
+;;   'compare  两者都跑, 结果取 'mrs, 判定不一致时调 current-validation-disagreement
+;; 默认取环境变量 RKTASM_VALIDATOR, 未设为 'mrs
+(define current-validator
+  (make-parameter (match (getenv "RKTASM_VALIDATOR")
+                    ["legacy" 'legacy]
+                    ["compare" 'compare]
+                    [_ 'mrs])))
+
+;; 源行能否按 MRS 语法通过 (用于解析器报错时区分 "写法不支持" 与 "不合法")
+(define (mrs-accepts-line? text)
+  (and (not (eq? (current-validator) 'legacy))
+       (let ([t (instruction-text text)])
+         (and t (eq? (car (validate-text (current-grammar) t)) 'ok)))))
+
+(define current-validation-disagreement
+  (make-parameter
+   (lambda (text legacy mrs)
+     (eprintf "validator: ~a: legacy=~a mrs=~a\n" text
+              (if (validation-ok? legacy) "ok" (validation-result-error-message legacy))
+              (match mrs
+                [(list 'ok _ ...) "ok"]
+                [(list 'no-syntax) "无 MRS 语法"]
+                [(list 'invalid msg _ ...) msg])))))
+
+;; text: 指令所在的源行 (.for 展开后); #f 或不是本指令的文本时用 'legacy
+(define (validate-instruction/text ins text)
+  (define mode (current-validator))
+  (define normalized
+    (and text (not (eq? mode 'legacy))
+         (let ([t (instruction-text text)])
+           (and t (regexp-match? (pregexp (string-append "^" (regexp-quote (symbol->string (ast-ins-mnemonic ins)))))
+                                 t)
+                t))))
+  (cond
+    [(not normalized) (validate-instruction ins)]
+    [else
+     (define mrs (validate-text (current-grammar) normalized))
+     (define legacy
+       (and (or (eq? mode 'compare) (eq? (car mrs) 'no-syntax))
+            (validate-instruction ins)))
+     (define result (mrs->validation-result ins mrs legacy))
+     ;; compare: 判定不一致, 以及只经 'legacy 收下的 (MRS 语法外的写法)
+     (when (and legacy (eq? mode 'compare)
+                (if (eq? (car mrs) 'no-syntax)
+                    (validation-ok? legacy)
+                    (not (eq? (validation-ok? legacy) (validation-ok? result)))))
+       ((current-validation-disagreement) normalized legacy mrs))
+     result]))
+
+(define (mrs->validation-result ins mrs legacy)
+  (define operands (template-operands (ast-ins-operands ins)))
+  (define sig (map classify-ast-operand operands))
+  (define class (layer2->layer1/cached sig))
+  (match mrs
+    [(list 'no-syntax) legacy]
+    [(list 'ok _ ...)
+     (validation-result #t #f (ast-ins-mnemonic ins) class sig '() #f '())]
+    [(list 'invalid msg _ ...)
+     (validation-result #f 'layer3 (ast-ins-mnemonic ins) class sig '() msg '())]))
 
 ;; ============================================================
 ;; 带别名支持的编码查找

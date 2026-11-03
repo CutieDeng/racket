@@ -227,8 +227,10 @@
                           state))])
               (define-values (items new-state)
                 (parse-gnu-line/state line-text source line-number state))
+              ;; 一行一条指令时把源行交给校验 (MRS 语法校验按文本匹配)
+              (define text (and (= 1 (length (filter ast-ins? items))) line-text))
               (values (for/list ([item (in-list items)])
-                        (parse-ast-item item validate?))
+                        (parse-ast-item item validate? text))
                       new-state)))
           ;; enrich any error with `.for` provenance (iteration + expanded instr)
           (define line-results
@@ -261,14 +263,14 @@
          (parse-instruction/stx stx))
      validate?)))
 
-(define (parse-ast-item item validate?)
+(define (parse-ast-item item validate? [text #f])
   (cond
     [(ast-directive? item)
      ;; 元语法指令 - 不进行指令级验证
      (parse-result item (ast-srcloc item) #f #f)]
     [(ast-ins? item)
      (define validation
-       (and validate? (validate-instruction item)))
+       (and validate? (validate-instruction/text item text)))
      (define has-validation-error?
        (and validation (validation-error? validation)))
      (if has-validation-error?
@@ -295,10 +297,13 @@
 
 (define (make-line-parse-error source line-number line-text e)
   (define err-loc (srcloc source line-number 0 #f (string-length line-text)))
+  (define message (clean-parse-message (exn-message e)))
   (parse-result #f
                 err-loc
                 #f
-                (parse-error (clean-parse-message (exn-message e))
+                (parse-error (if (mrs-accepts-line? line-text)
+                                 (string-append message " (按 MRS 汇编语法合法; rktasm 的解析器尚不支持此写法)")
+                                 message)
                              err-loc
                              'syntax)))
 
