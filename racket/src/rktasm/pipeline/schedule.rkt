@@ -19,6 +19,8 @@
          "../semantic/use-def.rkt"
          "regalloc/types.rkt"
          "sched-model.rkt"
+         "../grammar/component/use-def.rkt"
+         "../grammar/util/effects.rkt"
          racket/pvector
          racket/intmap)
 
@@ -35,7 +37,8 @@
          stmt-port
          port-capacity
          stmt-use-def
-         barrier?)
+         barrier?
+         ins-memory-class)
 
 (define *enable-scheduler* (make-parameter #t))
 
@@ -56,7 +59,11 @@
 ;; 进出流模式 / 开关 ZA (改变向量长度与 ZA 内容) 的助记符: 硬屏障
 (define STREAMING-MODE-MNEMONICS '(smstart smstop))
 
-;; 置标志 (def NZCV) 的助记符
+;; 指令的访存、屏障与 NZCV: 按 MRS 匹配到的编码 (grammar/util/effects.rkt);
+;; 没有编码匹配 (custom-aliases 等汇编器扩展写法) 时用下面按助记符的表
+(define (ins-effects ins) (instruction-effects/cached ins))
+
+;; 置标志 (def NZCV) 的助记符 (没有编码匹配时用)
 (define FLAG-SETTERS
   '(adds adcs subs sbcs ands bics cmp cmn tst negs ngcs cmp.w))
 ;; 读标志 (use NZCV) 的助记符 (adcs/sbcs 既读又写)
@@ -83,16 +90,21 @@
 (define STORE-MNEMONICS
   '(str stp stur strb strh stlr stxr stlxr stnp st1 st2 st3 st4))
 
+;; 指令的内存类别: 编码的 (effects), 没有编码匹配时按助记符表
+(define (ins-memory-class ins)
+  (define m (ast-ins-mnemonic ins))
+  (define eff (ins-effects ins))
+  (cond [eff (effects-memory eff)]
+        [(memq m LOAD-MNEMONICS) 'load]
+        [(memq m STORE-MNEMONICS) 'store]
+        [else 'none]))
+
 ;; 语句的内存类别。纯 .call (被调方无访存) → 'none；否则 (impure/未知) → 'both。
 (define (stmt-mem-class stmt pure-callees)
   (cond
     [(call-directive? stmt)
      (if (hash-ref pure-callees (ast-directive-name stmt) #f) 'none 'both)]
-    [(ast-ins? stmt)
-     (define m (ast-ins-mnemonic stmt))
-     (cond [(memq m LOAD-MNEMONICS) 'load]
-           [(memq m STORE-MNEMONICS) 'store]
-           [else 'none])]
+    [(ast-ins? stmt) (ins-memory-class stmt)]
     [else 'none]))
 
 (define (mem-reads? c) (memq c '(load both)))
@@ -165,9 +177,11 @@
     [(ast-label? stmt) #t]
     [(ast-ins? stmt)
      (define m (ast-ins-mnemonic stmt))
+     (define eff (ins-effects stmt))
      (or (memq m BRANCH-MNEMONICS)
          (memq m '(bl))                   ; 裸 bl (未知目标) 保守作屏障
          (memq m STREAMING-MODE-MNEMONICS)
+         (and eff (effects-barrier? eff)) ; 系统指令、提示、屏障、异常 (control/*)
          (writes-special-reg? stmt))]
     [else #t]))
 
@@ -190,8 +204,11 @@
      (define m (ast-ins-mnemonic stmt))
      (define base-uses (map reg-ref->reg-id (use-def-flat-uses ud)))
      (define base-defs (map reg-ref->reg-id (use-def-flat-defs ud)))
-     (define uses0 (if (memq m FLAG-READERS) (cons NZCV base-uses) base-uses))
-     (define defs0 (if (or (memq m FLAG-SETTERS)) (cons NZCV base-defs) base-defs))
+     (define eff (ins-effects stmt))
+     (define reads-nzcv? (if eff (effects-nzcv-read? eff) (memq m FLAG-READERS)))
+     (define writes-nzcv? (if eff (effects-nzcv-write? eff) (memq m FLAG-SETTERS)))
+     (define uses0 (if reads-nzcv? (cons NZCV base-uses) base-uses))
+     (define defs0 (if writes-nzcv? (cons NZCV base-defs) base-defs))
      (define za? (ormap za-operand? (ast-ins-operands stmt)))
      (define uses (if za? (cons ZA-STATE uses0) uses0))
      (define defs (if za? (cons ZA-STATE defs0) defs0))
@@ -584,8 +601,11 @@
             [(call-directive? s) (set! calls (cons (ast-directive-name s) calls))]
             [(ast-ins? s)
              (define m (ast-ins-mnemonic s))
-             (when (or (memq m LOAD-MNEMONICS) (memq m STORE-MNEMONICS)
-                       (memq m '(bl blr)))
+             (define eff (ins-effects s))
+             (when (or (not (eq? (ins-memory-class s) 'none))
+                       (memq m '(bl blr))
+                       ;; 系统指令、屏障、提示 (分支与返回不改变访存纯度)
+                       (and eff (effects-barrier? eff) (not (branch-mnemonic? m))))
                (set! local-pure #f))]
             [else (void)]))))
     (hash-set! pure name local-pure)

@@ -20,7 +20,8 @@
 ;; tokens: hasheq 终结符名 -> 锚定正则
 ;; index: hash 首字面量 (小写) -> (listof encoding)
 (struct grammar (rules tokens encodings index))
-(struct encoding (id parent symbols encoded-in widths fixed) #:transparent)
+;; group: A64 指令组树里的路径 ("ldst/memop" ...; compile.rkt)
+(struct encoding (id parent symbols encoded-in widths fixed group) #:transparent)
 
 (define (build-grammar datum)
   (match-define (list 'assembly-grammar

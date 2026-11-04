@@ -22,6 +22,7 @@
          "roles.rkt")
 
 (provide instruction-roles
+         instruction-roles/encoding
          instruction-match)
 
 ;; 第一个通过检查的 (values 编码 绑定 区间), 或 (values #f #f #f)。寄存器列表
@@ -48,7 +49,15 @@
       (values #f #f #f)))
 
 (define (instruction-roles g ins)
+  (define-values (e roles) (instruction-roles/encoding g ins))
+  roles)
+
+;; (values 匹配到的编码 角色列表), 没有匹配时 (values #f #f)
+(define (instruction-roles/encoding g ins)
   (define-values (e binds spans) (instruction-match g ins))
+  (values e (roles-of e binds spans ins)))
+
+(define (roles-of e binds spans ins)
   (and e
        (let* ([mnemonic (ast-ins-mnemonic ins)]
               [fixed (make-immutable-hash (encoding-fixed e))]

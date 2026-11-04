@@ -10,13 +10,15 @@
 ;;    (tokens (名字 正则) ...)                     MRS 终结符 (UInteger, SPACE, COMMA ...)
 ;;    (rules (规则名 rule   display 符号表) ...    序列规则; symbols 为 null 时符号表为 ()
 ;;           (规则名 choice display (符号表 ...)) ...)  选项规则, 每个候选一个符号表
-;;    (encodings (编码名 父编码名|#f 符号表 encoded-in 字段宽度 固定位) ...))
+;;    (encodings (编码名 父编码名|#f 符号表 encoded-in 字段宽度 固定位 指令组) ...))
 ;;
 ;; 符号: 字符串为字面量, 符号 (symbol) 为规则引用。display 为字符串或 #f。
 ;;   encoded-in: ((display 字段 ...) ...)
 ;;   字段宽度  : ((字段 . 位宽) ...)
 ;;   固定位    : ((字段 . 位串) ...), 位串不含引号, 可含 x; 别名代入 condition 的
 ;;               "字段 == '位串'" (含 && 连接)
+;;   指令组    : 指令在 A64 指令组树里的路径, 如 "ldst/memop"、"sve/sve_memcld/sve_mem_cld_si"
+;;               (别名取父指令的); grammar/util/effects.rkt 按它分访存与屏障
 ;; 只收 A64 指令集里的编码与别名, 以及它们可达的规则。
 ;;
 ;; <systemreg> 选项 (MRS/MSR/MRRS/MSRR) 在 Instructions.json 里只列两个代表名
@@ -27,7 +29,8 @@
 
 (require racket/list
          racket/match
-         racket/set)
+         racket/set
+         racket/string)
 
 (provide compile-grammar)
 
@@ -54,8 +57,8 @@
          (with-system-registers (compile-rule rid (hash-ref rules rid)) system-registers)))
     (encodings
      ,@(for/list ([e (in-list encodings)])
-         (match-define (list node parent) e)
-         (compile-encoding node parent)))))
+         (match-define (list node parent group) e)
+         (append (compile-encoding node parent) (list group))))))
 
 ;; <systemreg> 选项的候选 -> 每个具名系统寄存器一个字面量 (大写, 按名排序)
 (define (with-system-registers r names)
@@ -66,21 +69,26 @@
            (for/list ([n (in-list (sort (map string-upcase names) string<?))]) (list n)))]
     [_ r]))
 
-;; ((节点 父节点|#f) ...): 指令与其别名 (别名的编码取父指令)
+;; ((节点 父节点|#f 指令组) ...): 指令与其别名 (别名的编码取父指令); 指令组为
+;; 指令组名的路径 (不含指令集 A64)
 (define (collect-encodings set-node)
-  (let walk ([n set-node])
+  (let walk ([n set-node] [path '()])
     (cond
       [(not (hash? n)) '()]
       [else
        (match (hash-ref n '_type #f)
-         [(or "Instruction.InstructionSet" "Instruction.InstructionGroup")
-          (append-map walk (hash-ref n 'children '()))]
+         ["Instruction.InstructionSet"
+          (append-map (lambda (c) (walk c path)) (hash-ref n 'children '()))]
+         ["Instruction.InstructionGroup"
+          (define p (append path (list (format "~a" (hash-ref n 'name "")))))
+          (append-map (lambda (c) (walk c p)) (hash-ref n 'children '()))]
          ["Instruction.Instruction"
-          (cons (list n #f)
+          (define group (string-join path "/"))
+          (cons (list n #f group)
                 (for/list ([c (in-list (let ([l (hash-ref n 'children '())]) (if (list? l) l '())))]
                            #:when (and (hash? c)
                                        (equal? (hash-ref c '_type #f) "Instruction.InstructionAlias")))
-                  (list c n)))]
+                  (list c n group)))]
          [_ '()])])))
 
 (define (symbol-list x)

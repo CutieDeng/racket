@@ -45,8 +45,10 @@ Instructions.json --compile-grammar--> assembly-grammar.rktd   (生成时)
 | util | `grammar/util/print.rkt` | AST 指令 → 文本与各操作数区间 |
 | util | `grammar/util/roles.rkt` | 编码 × 寄存器 display → 读写角色 |
 | util | `grammar/util/use-def.rkt` | AST 指令 → 匹配的编码 → 各操作数角色 |
+| util | `grammar/util/names.rkt` | 裸标识符 → 标签或架构名（按匹配到的 display） |
+| util | `grammar/util/effects.rkt` | 编码 → 访存、屏障、NZCV（按指令组与固定位） |
 | component | `grammar/component/store.rkt` | 读 rktd、按助记符建索引、缓存 |
-| component | `grammar/component/use-def.rkt` | 角色缓存（指令对象、文本两级） |
+| component | `grammar/component/use-def.rkt` | 匹配结果的缓存（指令对象、文本两级）：角色与副作用 |
 | driver | `driver/gen-assembly-grammar.rkt` | 读 JSON 与 sysreg 表、写 rktd |
 
 util 不读写文件、无模块级可变状态；store 与角色缓存是有状态的部分。
@@ -151,4 +153,21 @@ clang 21 在 `luti4 {z0.b-z3.b}, zt0, {z1-z2}`（首寄存器为奇数）上崩�
 
 验证（解析→emit→clang 汇编，与原文的编码逐字比较；GNU 与 Apple 两种输出）：读不了 1477 → 0；输出被 clang 拒 0（不计需 `+mte` 的手写 `setgm` 1 条）；编码不同 0（`movprfx` 行不比编码：clang 对其后一条的检查跨过分隔符）。
 
-已知：调度器的访存与标志表是手写的，不全（SVE/SME 加载存储、原子、MOPS、prfm 不算访存；`ccmp`/`ccmn` 只记读 NZCV、`fcmp` 等未列；`dsb`/`dmb`/`isb`/`msr` 不是屏障）。只影响 `--sched`/`--sched-only` 调度的函数，另行修。
+调度器的访存与标志表原是手写的、不全，见 §9。
+
+## 9. 调度器的访存、屏障与 NZCV（2026-11-04）
+
+原先按助记符的表（`pipeline/schedule.rkt`）：访存只列基本 ld/st（`ld1r`、SVE/SME 加载存储、原子、MOPS、`ldapr` … 不算访存，可被重排过存储）；`ccmp`/`ccmn` 只记读 NZCV（实际也写）；`fcmp`、`fccmp`、`fcsel`、SVE 比较/`while*`/`ptest` 未列；`dsb`/`dmb`/`isb`/`msr`/`mrs`/`svc`/提示不是屏障。只影响 `--sched`/`--sched-only` 调度的函数。
+
+改为按匹配到的编码（`grammar/util/effects.rkt`，纯）：生成时记下每个编码在 A64 指令组树里的路径（`encoding-group`，如 `ldst/memop`、`sve/sve_memcld/sve_mem_cld_si`、`control/barriers`），规则按 ARM ARM（MRS 无伪码）：
+
+| 类别 | 规则 |
+|---|---|
+| 访存 | `ldst/*`、`sve/sve_mem*`、`sme/mortlach_mem`、`sme/mortlach_multi_mem_*`；原子 `memop*`、`comswap*`、`rcw*` 与 MOPS 复制为读改写，MOPS 置值为存储；其余按助记符 `ld*` 加载、`st*`/`gcsst*` 存储、`prf*`/`rprfm` 无 |
+| 屏障 | `control/*`（屏障、提示、PSTATE、系统指令、系统寄存器、异常、分支） |
+| 写 NZCV | 基本数据处理与 SVE 谓词组里固定位 S=1；逻辑 opc=11；浮点比较；SVE 整数比较、CTERM、WHILE*、PNEXT、MATCH |
+| 读 NZCV | 带进位加减、条件比较、条件选择（含 FCSEL、FCCMP）、RMIF、SETF、CTERM |
+
+结果缓存在 `grammar/component/use-def.rkt`（与读写角色同一次匹配）。没有编码匹配的指令（汇编器扩展写法）仍用原表。纯函数判定（`.call` 能否跨访存重排）同用这一分类，系统指令也算不纯。
+
+语料（crypto/asm 与 example，32159 条，全部有编码匹配）上与原表不同的：`ld1r` 209 条（原不算加载）、`svc` 2 条（原不是屏障）。
