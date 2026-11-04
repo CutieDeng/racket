@@ -1,8 +1,8 @@
 #lang racket
 
 (require "../../parser/util/ast.rkt"
-         "../component/class.rkt"
-         "../component/variant.rkt"
+         "class.rkt"
+         "variant.rkt"
          "operand-type.rkt"
          "constraint.rkt")
 

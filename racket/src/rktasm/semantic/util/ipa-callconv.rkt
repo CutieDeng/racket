@@ -12,7 +12,7 @@
 (require "../../parser/util/ast.rkt"
          "control-flow.rkt"
          "function-clone.rkt"
-         "../../pipeline/component/regalloc/abi.rkt"
+         "../../pipeline/util/regalloc/abi.rkt"
          "../../pipeline/component/regalloc/abi-config.rkt"
          racket/pvector
          racket/intmap

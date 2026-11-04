@@ -24,9 +24,9 @@
 (require "../../../semantic/util/control-flow.rkt"
          "../../../semantic/component/use-def.rkt"
          "../../../parser/util/ast.rkt"
-         "../../../parser/component/frontend.rkt"  ; for format-srcloc
+         "../../../parser/util/frontend.rkt"  ; for format-srcloc
          "../../component/regalloc/types.rkt"
-         "../../component/regalloc/allocator.rkt"
+         "allocator.rkt"
          "../../component/regalloc/abi.rkt"
          "../../component/regalloc/abi-config.rkt"
          "../../component/regalloc/abi-infer.rkt"

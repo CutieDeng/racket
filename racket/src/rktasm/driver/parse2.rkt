@@ -14,12 +14,12 @@
 
 (require "../parser/component/frontend.rkt"
          "../parser/util/ast.rkt"
-         "../syntax/component/validator.rkt"
+         "../syntax/util/validator.rkt"
          "../syntax/component/spec.rkt"
          "../semantic/component/use-def.rkt"
          "../semantic/component/branch-info.rkt"
          "../semantic/util/control-flow.rkt"
-         (only-in "../syntax/component/lookup.rkt" encoding-info? encoding-info-encoding-id encoding-info-template)
+         (only-in "../syntax/util/lookup.rkt" encoding-info? encoding-info-encoding-id encoding-info-template)
          racket/cmdline)
 
 ;; 将 validation-hint 列表转换为字符串列表

@@ -1,7 +1,7 @@
 #lang racket
 
 (require "../parser/util/ast.rkt"
-         "../parser/component/parser.rkt")
+         "../parser/util/parser.rkt")
 
 ;; ============================================================
 ;; Parser 测试

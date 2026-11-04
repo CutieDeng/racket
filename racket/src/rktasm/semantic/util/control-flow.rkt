@@ -1405,7 +1405,7 @@
 ;; ============================================================
 
 (module+ test
-  (require "../../parser/component/parser.rkt")
+  (require "../../parser/util/parser.rkt")
 
   (displayln "=== CFG 测试 ===\n")
 

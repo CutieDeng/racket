@@ -8,7 +8,7 @@
          "../semantic/util/control-flow.rkt"
          "../semantic/util/inline.rkt"
          "../pipeline/component/pipeline.rkt"
-         "../pipeline/component/regalloc/abi-config.rkt"
+         "../pipeline/util/regalloc/abi-config.rkt"
          "../codegen/component/emit.rkt")
 
 (define (main args)

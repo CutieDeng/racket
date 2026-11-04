@@ -6,7 +6,7 @@
 ;; ============================================================
 
 (require "../syntax/component/extract/syntax-variant.rkt"
-         "../parser/component/parser.rkt"
+         "../parser/util/parser.rkt"
          "../syntax/component/main.rkt"
          "../syntax/util/diagnose.rkt"
          "../syntax/component/variant.rkt")

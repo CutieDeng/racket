@@ -18,7 +18,7 @@
 ;;
 ;; Deterministic by construction: node order is first appearance in the body,
 ;; never hash iteration order, so regeneration is byte-stable.
-(require racket/list racket/match racket/string "../component/parse.rkt" "../component/spec.rkt")
+(require racket/list racket/match racket/string "parse.rkt" "../component/spec.rkt")
 (provide allocate-fn (struct-out alloc-result))
 (require racket/function)
 

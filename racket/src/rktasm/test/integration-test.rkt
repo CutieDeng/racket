@@ -15,7 +15,7 @@
          "../parser/util/ast.rkt"
          "../semantic/util/control-flow.rkt"
          "../semantic/util/inline.rkt"
-         "../pipeline/component/regalloc/abi.rkt"
+         "../pipeline/util/regalloc/abi.rkt"
          "../pipeline/component/regalloc/abi-config.rkt"
          "../pipeline/component/regalloc/abi-infer.rkt"
          "../pipeline/component/pipeline.rkt"

@@ -4,7 +4,7 @@
          rackunit/text-ui
          "../semantic/util/control-flow.rkt"
          "../parser/util/ast.rkt"
-         "../parser/component/parser.rkt"
+         "../parser/util/parser.rkt"
          racket/pvector)
 
 ;; ============================================================

@@ -6,7 +6,7 @@
          "../parser/util/ast.rkt"
          "../semantic/util/control-flow.rkt"
          "../pipeline/util/regalloc/rewriter.rkt"
-         "../pipeline/component/regalloc/allocator.rkt"
+         "../pipeline/util/regalloc/allocator.rkt"
          "../pipeline/component/regalloc/types.rkt"
          "../pipeline/component/pipeline.rkt"
          "../codegen/component/emit.rkt"

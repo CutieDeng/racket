@@ -23,7 +23,7 @@
          "validator.rkt"
          "../util/operand-type.rkt"
          "../util/constraint.rkt"
-         "class.rkt")
+         "../util/class.rkt")
 
 ;; Re-export spec.rkt (核心数据接口)
 (provide

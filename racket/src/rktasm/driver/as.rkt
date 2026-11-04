@@ -25,7 +25,7 @@
          "../parser/util/ast.rkt"
          "../parser/util/comments.rkt"
          "../pipeline/component/sched-model.rkt"
-         "../syntax/component/validator.rkt"
+         "../syntax/util/validator.rkt"
          "../syntax/component/spec.rkt"
          "../semantic/component/use-def.rkt"
          "../semantic/component/branch-info.rkt"
@@ -44,7 +44,7 @@
          racket/pvector
          racket/intmap
          racket/graph
-         (only-in "../syntax/component/lookup.rkt"
+         (only-in "../syntax/util/lookup.rkt"
                   encoding-info? encoding-info-encoding-id encoding-info-template)
          racket/cmdline
          racket/format

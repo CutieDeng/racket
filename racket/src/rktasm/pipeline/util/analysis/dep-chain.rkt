@@ -12,7 +12,7 @@
 (require "../../../semantic/util/control-flow.rkt"
          "../../../semantic/component/use-def.rkt"
          "../../../parser/util/ast.rkt"
-         "../../component/regalloc/types.rkt"
+         "../regalloc/types.rkt"
          racket/pvector
          racket/intmap)
 

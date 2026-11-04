@@ -9,7 +9,7 @@
          "../parser/component/frontend.rkt"
          "../parser/util/ast.rkt"
          "../semantic/util/control-flow.rkt"
-         "../pipeline/component/regalloc/abi.rkt"
+         "../pipeline/util/regalloc/abi.rkt"
          "../pipeline/component/regalloc/abi-config.rkt"
          "../pipeline/component/regalloc/abi-infer.rkt"
          "../pipeline/util/regalloc/liveness.rkt"

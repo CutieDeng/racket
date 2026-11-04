@@ -1,4 +1,6 @@
 #lang racket
+
+(require "../util/sysreg.rkt")   ; 纯定义 (P2b)
 ;; ============================================================
 ;; sysreg.rkt — 具名 AArch64 系统寄存器表(运行时消费端)
 ;;
@@ -15,8 +17,6 @@
 ;; ============================================================
 (require racket/runtime-path)
 (provide sysreg-name? sysreg->structural)
-
-(define WHO 'sysreg)
 (define-runtime-path table-path "../data/generated/sysreg-table.rktd")
 
 ;; name(string) -> (list op0 op1 CRn CRm op2)
@@ -41,8 +41,6 @@
     (unless (equal? (hash-ref h "CNTVCTSS_EL0" #f) '(3 3 14 0 6))
       (error WHO "锚点 CNTVCTSS_EL0 缺失或编码不符——sysreg-table.rktd 可能已陈旧,请重跑生成器"))
     h))
-
-(define (norm s) (if (symbol? s) (symbol->string s) s))
 
 (define (sysreg-name? s)
   (hash-has-key? *table* (norm s)))

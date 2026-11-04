@@ -10,7 +10,7 @@
 ;; 用法：
 ;;   racket benchmark/abi-infer-bench.rkt
 
-(require "../pipeline/component/regalloc/abi.rkt"
+(require "../pipeline/util/regalloc/abi.rkt"
          "../pipeline/component/regalloc/abi-config.rkt"
          "../pipeline/component/regalloc/abi-infer.rkt"
          "../semantic/util/control-flow.rkt"

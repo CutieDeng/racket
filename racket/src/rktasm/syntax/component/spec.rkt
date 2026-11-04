@@ -1,5 +1,7 @@
 #lang racket
 
+(require "../util/spec.rkt")   ; 纯定义 (P2b)
+
 ;; ============================================================
 ;; syntax/spec.rkt - 指令规范加载与缓存
 ;; ============================================================
@@ -11,7 +13,7 @@
 ;;   Level 3: 计算缓存 (Layer2/Layer1 计算结果)
 
 (require "../util/operand-type.rkt"
-         "class.rkt"
+         "../util/class.rkt"
          "../util/constraint.rkt"
          "../util/spec-entry.rkt"
          racket/runtime-path)
@@ -180,39 +182,6 @@
       (hash-set! h (spec-entry-id spec) (cons operands relations))))
   h)
 
-;; 将 S-表达式转换为约束结构
-(define (sexp->constraint sexp)
-  (match sexp
-    [(list 'reg-range min max)
-     (reg-range min max)]
-    [(list 'imm-range min max step)
-     (imm-range min max step)]
-    [(list 'imm-values vals ...)
-     (imm-values vals)]
-    [(list 'bitmask-imm width)
-     (bitmask-imm width)]
-    [(list 'shift-imm dir)
-     (shift-imm dir)]
-    [(list 'byte-mask-imm)
-     (byte-mask-imm)]
-    [(list 'addsub-imm shifted?)
-     (addsub-imm shifted?)]
-    [(list 'element-size sizes ...)
-     (element-size sizes)]
-    [_ #f]))
-
-;; 操作数间关系 (spec 条目操作数表的 relations)
-(define (sexp->relation sexp)
-  (match sexp
-    [(list 'tied groups ...) (tied-operands groups)]
-    [(list 'gpr-width kind r-pos other-pos) (gpr-width-relation kind r-pos other-pos)]
-    [(list 'vector-index imm-pos vec-pos) (vector-index-relation imm-pos vec-pos)]
-    [(list 'choices entries ...) (choice-relation entries)]
-    [(list 'implied-extend sps r-pos) (implied-extend-relation sps r-pos)]
-    [(list 'operand-forms entries ...) (operand-forms-relation entries)]
-    [(list 'memory pos base forms) (memory-relation pos base forms)]
-    [_ #f]))
-
 ;; ============================================================
 ;; 从磁盘缓存加载
 ;; ============================================================
@@ -248,11 +217,6 @@
   (for ([(k v) (in-hash h)])
     (hash-set! h k (reverse v)))
   h)
-
-;; 索引里的编码条目: (enc-id template constraints operand-fields)
-(define (spec-entry->encoding spec)
-  (list (spec-entry-id spec) (spec-entry-template spec)
-        (spec-entry-constraints spec) (spec-entry-operand-fields spec)))
 
 (define (build-layer1-index-from-spec)
   (define h (make-hash))
@@ -298,17 +262,6 @@
   (define key (format "~s" signature))
   (hash-ref! *layer2->layer1-cache* key
              (λ () (compute-layer1 signature))))
-
-(define (compute-layer1 signature)
-  (define mem-idx
-    (for/first ([i (in-naturals)]
-                [t (in-list signature)]
-                #:when (eq? t 'memory))
-      i))
-  (define has-mem? (and mem-idx #t))
-  (define pre (or mem-idx (length signature)))
-  (define post (if has-mem? (- (length signature) mem-idx 1) 0))
-  (classify-operand-count pre has-mem? post))
 
 ;; ============================================================
 ;; 查询接口
@@ -360,15 +313,6 @@
         (if sig-entry
             (cdr sig-entry)  ; 返回编码列表
             '())])]
-    [else '()]))
-
-;; 从编码条目获取操作数字段列表
-;; encoding: (enc-id template constraints operand-fields) 或 (enc-id template constraints)
-;; 返回: (listof string) 或 '()
-(define (get-encoding-operand-fields encoding)
-  (cond
-    [(and (list? encoding) (>= (length encoding) 4))
-     (list-ref encoding 3)]
     [else '()]))
 
 ;; ============================================================

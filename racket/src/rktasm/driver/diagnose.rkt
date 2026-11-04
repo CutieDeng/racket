@@ -9,7 +9,7 @@
 (require "../syntax/component/extract/syntax-variant.rkt"
          "../syntax/util/diagnose.rkt"
          "../syntax/component/variant.rkt"
-         "../parser/component/parser.rkt"
+         "../parser/util/parser.rkt"
          "../syntax/component/main.rkt")
 
 (provide diagnose-sexp

@@ -3,7 +3,7 @@
 (require rackunit
          rackunit/text-ui
          "../parser/util/ast.rkt"
-         "../parser/component/parser.rkt"
+         "../parser/util/parser.rkt"
          "../syntax/component/validator.rkt")
 
 ;; validator 通过相对路径加载数据文件，确保 cwd 为项目根目录

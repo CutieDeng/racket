@@ -8,7 +8,7 @@
 
 (require json
          "../../syntax/util/operand-type.rkt"
-         "../../syntax/component/class.rkt")
+         "../../syntax/util/class.rkt")
 
 (provide extract-optional-aliases)
 

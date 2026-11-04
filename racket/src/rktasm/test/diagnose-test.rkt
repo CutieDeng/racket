@@ -6,7 +6,7 @@
          "../syntax/component/variant.rkt"
          "../syntax/util/diagnose.rkt"
          "../parser/util/ast.rkt"
-         "../parser/component/parser.rkt")
+         "../parser/util/parser.rkt")
 
 ;; ============================================================
 ;; Syntax Class Diagnostic Tests

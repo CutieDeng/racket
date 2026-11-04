@@ -8,9 +8,9 @@
          "../../../semantic/component/use-def.rkt"
          "../../../parser/util/ast.rkt"
          "../../component/regalloc/types.rkt"
-         "../../component/regalloc/allocator.rkt"
+         "allocator.rkt"
          "../../component/regalloc/abi.rkt"
-         "../../component/regalloc/abi-infer.rkt"
+         "abi-infer.rkt"
          racket/pvector
          racket/intmap
          racket/intbits)

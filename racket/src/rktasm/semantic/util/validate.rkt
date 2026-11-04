@@ -11,8 +11,8 @@
 (require "control-flow.rkt"
          "../component/use-def.rkt"
          "../../parser/util/ast.rkt"
-         "../../pipeline/component/regalloc/types.rkt"
-         "../../pipeline/component/regalloc/abi-config.rkt"
+         "../../pipeline/util/regalloc/types.rkt"
+         "../../pipeline/util/regalloc/abi-config.rkt"
          racket/pvector)
 
 (provide

@@ -11,9 +11,9 @@
 
 (require "dep-chain.rkt"
          "../../component/regalloc/loop-analysis.rkt"
-         "../../component/regalloc/allocator.rkt"
-         "../../component/regalloc/abi-infer.rkt"
-         "../../component/regalloc/types.rkt"
+         "../regalloc/allocator.rkt"
+         "../regalloc/abi-infer.rkt"
+         "../regalloc/types.rkt"
          "../../../semantic/util/control-flow.rkt"
          "../../../semantic/component/use-def.rkt"
          "../../../parser/util/ast.rkt"

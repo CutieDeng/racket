@@ -3,7 +3,7 @@
 ;; the whole body sits under #if defined(__x86_64__) && defined(__ELF__) (SysV ABI,
 ;; ELF directives) so the file is inert on other targets, the same convention as
 ;; the AArch64 kernels' platform guards; non-ELF x86-64 keeps the C/intrinsics path.
-(require racket/string racket/list racket/match "../component/parse.rkt" "../component/spec.rkt")
+(require racket/string racket/list racket/match "parse.rkt" "spec.rkt")
 (provide emit-module operand->text instr->text)
 
 ;; function whose body is being emitted: local labels print as .L<fn>_<label>

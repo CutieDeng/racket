@@ -3,7 +3,7 @@
 (require rackunit
          rackunit/text-ui
          "../parser/util/ast.rkt"
-         "../parser/component/parser.rkt"
+         "../parser/util/parser.rkt"
          "../codegen/component/emit.rkt")
 
 ;; ============================================================

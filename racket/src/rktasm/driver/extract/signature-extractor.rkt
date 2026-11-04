@@ -1,7 +1,7 @@
 #lang racket
 
 (require "../../syntax/component/extract/loader.rkt"
-         "../../tool/component/extract/syntax-variant.rkt"
+         "../../tool/util/extract/syntax-variant.rkt"
          "../../syntax/util/operand-type.rkt")
 
 (provide build-signature-db-from-json

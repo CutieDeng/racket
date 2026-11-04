@@ -3,7 +3,7 @@
 ;;   racket tests/alloc-tests.rkt
 ;; Parser + spec matching + register allocation on small kernels, asserting the
 ;; properties the SHA-256 bring-up relies on.
-(require racket/list racket/match racket/string rackunit "../../x86/component/parse.rkt" "../../x86/component/spec.rkt" "../../x86/util/regalloc.rkt" "../../x86/util/emit.rkt")
+(require racket/list racket/match racket/string rackunit "../../x86/util/parse.rkt" "../../x86/component/spec.rkt" "../../x86/util/regalloc.rkt" "../../x86/util/emit.rkt")
 
 ;; rackunit reports failures and continues; count them so the run exits non-zero
 (define failures 0)

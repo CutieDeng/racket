@@ -1,0 +1,92 @@
+#lang racket/base
+
+;; 由 pipeline/component/sched-model.rkt 拆出的纯定义 (docs/design-structure.md P2b);
+;; 组件 require 本文件并再导出
+
+(require racket/string)
+
+(provide (struct-out sched-model)
+         datum->sched-model
+         current-sched-model
+         model-latency
+         model-port
+         model-port-capacity)
+
+
+(struct sched-model
+  (name issue-width call-latency
+   default-latency default-port default-port-capacity
+   lat-table port-table cap-table)
+  #:transparent)
+
+(define (groups->table groups what)
+  (define tbl (make-hasheq))
+  (for ([entry (in-list groups)])
+    (define keys (car entry))
+    (define val (cdr entry))
+    (for ([k (in-list (if (list? keys) keys (list keys)))])
+      (when (hash-has-key? tbl k)
+        (error 'sched-model "duplicate ~a entry for mnemonic: ~a" what k))
+      (hash-set! tbl k val)))
+  tbl)
+
+(define (alist-ref alist key default)
+  (cond [(assq key alist) => cdr] [else default]))
+
+(define (datum->sched-model d source)
+  (unless (and (list? d) (andmap pair? d))
+    (error 'sched-model "malformed model datum in ~a" source))
+  (sched-model
+   (alist-ref d 'name (string->symbol (format "~a" source)))
+   (alist-ref d 'issue-width 3)
+   (alist-ref d 'call-latency 12)
+   (alist-ref d 'default-latency 1)
+   (alist-ref d 'default-port 'int)
+   (alist-ref d 'default-port-capacity 4)
+   (groups->table (alist-ref d 'latencies '()) 'latency)
+   (groups->table (alist-ref d 'ports '()) 'port)
+   (groups->table (alist-ref d 'port-capacities '()) 'port-capacity)))
+
+;; 内置 apple-m：与外置 data/latency.rktd 及旧硬编码表逐值一致，
+;; 保证无 data/ 目录（嵌入使用）时行为不变。
+(define builtin-apple-m
+  (datum->sched-model
+   '((name . apple-m)
+     (issue-width . 3)
+     (call-latency . 12)
+     (default-latency . 1)
+     (default-port . int)
+     (default-port-capacity . 4)
+     (latencies
+      ((mul umulh madd msub mneg smull umull) . 3)
+      ((ldr ldp ldur ldrb ldrh ldrsw) . 4)
+      ((str stp stur strb strh) . 1)
+      ((aese aesd aesmc aesimc) . 2)
+      ((pmull pmull2) . 3)
+      ((ld1 ld2 ld3 ld4 ldnp) . 4)
+      ((st1 st2 st3 st4 stnp) . 1)
+      ((add sub mla mls shl sshr ushr sli sri ext tbl tbx zip1 zip2 uzp1 uzp2
+        trn1 trn2 dup ins rev16 rev32 rev64 rbit cnt) . 2)
+      ((and orr eor bic orn eor3 bcax not mov movi mvni fmov) . 1))
+     (ports
+      ((aese aesd aesmc aesimc pmull pmull2) . crypto)
+      ((ldr ldp ldur ldrb ldrh ldrsw ld1 ld2 ld3 ld4 ldnp) . ld)
+      ((str stp stur strb strh st1 st2 st3 st4 stnp) . st)
+      ((mul umulh madd msub mneg smull umull) . mul)
+      ((add sub mla mls shl sshr ushr sli sri ext tbl tbx zip1 zip2 uzp1 uzp2
+        trn1 trn2 dup ins rev16 rev32 rev64 rbit cnt
+        and orr eor bic orn eor3 bcax not mov movi mvni fmov) . simd))
+     (port-capacities
+      (crypto . 1) (ld . 3) (st . 2) (mul . 2) (simd . 4) (int . 6)))
+   'builtin))
+
+(define current-sched-model (make-parameter builtin-apple-m))
+
+(define (model-latency m mnem)
+  (hash-ref (sched-model-lat-table m) mnem (sched-model-default-latency m)))
+
+(define (model-port m mnem)
+  (hash-ref (sched-model-port-table m) mnem (sched-model-default-port m)))
+
+(define (model-port-capacity m port)
+  (hash-ref (sched-model-cap-table m) port (sched-model-default-port-capacity m)))

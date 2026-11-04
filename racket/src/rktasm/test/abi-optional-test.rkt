@@ -5,7 +5,7 @@
          "../parser/component/frontend.rkt"
          "../semantic/util/control-flow.rkt"
          "../pipeline/component/pipeline.rkt"
-         "../pipeline/component/regalloc/abi-config.rkt")
+         "../pipeline/util/regalloc/abi-config.rkt")
 
 (define (source->fn source)
   (define parsed (parse-string source #:validate? #f))

@@ -4,7 +4,7 @@
 
 (require rackunit
          "../pipeline/component/schedule.rkt"
-         "../pipeline/component/regalloc/types.rkt"
+         "../pipeline/util/regalloc/types.rkt"
          "../parser/util/ast.rkt"
          "../parser/component/gnu-parser.rkt")
 

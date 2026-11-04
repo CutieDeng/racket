@@ -15,7 +15,7 @@
          "liveness.rkt"
          "../../component/regalloc/types.rkt"
          "../../component/regalloc/abi.rkt"
-         "../../component/regalloc/abi-infer.rkt"
+         "abi-infer.rkt"
          racket/pvector
          racket/intmap
          racket/intbits

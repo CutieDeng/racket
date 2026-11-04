@@ -1,5 +1,7 @@
 #lang racket
 
+(require "../util/branch-info.rkt")   ; 纯定义 (P2b)
+
 ;; ============================================================
 ;; semantic/branch-info.rkt - 分支指令语义信息
 ;; ============================================================
@@ -36,26 +38,6 @@
 
   ;; 数据库访问
   get-branch-db)
-
-;; ============================================================
-;; 数据结构
-;; ============================================================
-
-;; 分支指令信息
-(struct branch-info
-  (mnemonic        ; symbol - 助记符 (不含 suffix)
-   branch-type     ; 'unconditional | 'conditional
-   target-type     ; 'direct | 'indirect
-   is-call?        ; boolean - 是否保存返回地址
-   is-return?      ; boolean - 是否为返回指令
-   condition-src)  ; #f | 'suffix | 'register | 'bit
-  #:transparent)
-
-;; 分支目标信息
-(struct target-info
-  (kind            ; 'label | 'register
-   value)          ; symbol | ast-reg
-  #:transparent)
 
 ;; ============================================================
 ;; 分支模式数据库 (从 .rktd 文件加载)
@@ -215,18 +197,11 @@
     [_ #f]))
 
 ;; ============================================================
-;; 返回语法支持
-;; ============================================================
-
-(define-syntax-rule (return v)
-  (begin v))
-
-;; ============================================================
 ;; 测试
 ;; ============================================================
 
 (module+ test
-  (require "../../parser/component/parser.rkt")
+  (require "../../parser/util/parser.rkt")
 
   ;; 显示数据库统计
   (displayln "=== 分支指令数据库 ===")

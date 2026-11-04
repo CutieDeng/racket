@@ -9,7 +9,7 @@
 ;; 生成: data/generated/instruction-spec.rktd
 
 (require "../syntax/component/extract/loader.rkt"
-         "../syntax/component/extract/syntax-variant.rkt"
+         "../syntax/util/extract/syntax-variant.rkt"
          "../syntax/util/constraint.rkt"
          "../syntax/util/spec-entry.rkt"
          "../syntax/util/memory-spec.rkt")

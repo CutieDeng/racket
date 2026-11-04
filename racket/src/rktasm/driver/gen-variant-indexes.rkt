@@ -14,7 +14,7 @@
 ;;   - index-alias-transform.rktd
 
 (require "../syntax/util/operand-type.rkt"
-         "../syntax/component/class.rkt")
+         "../syntax/util/class.rkt")
 
 (provide rebuild-all-caches
          load-instruction-spec
