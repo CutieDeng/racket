@@ -146,23 +146,29 @@ static IBOOL remembered_sweep;
 static IGEN copy_into_region(thread_gc *tgc, ptr p, seginfo *si, ptr *dest);
 # define COPY_REGION(si) ((tgc->copy_region != NO_COPY_REGION) ? tgc->copy_region : (si)->region)
 static int region_transfer_kind(ptr p, seginfo *si);
+/* An edge is deferred only when its slot is in the heap: a code
+   object's relocations and a ratnum's or exactnum's parts are relocated
+   through a copy in C memory, which is written back before a deferred
+   edge would be resolved, so such an edge is copied as usual */
+# define region_slot_in_heap(ppp) (MaybeSegInfo(addr_get_segment(TO_PTR(ppp))) != NULL)
 static void defer_region_edge(thread_gc *tgc, ptr *ppp, int impure, IGEN from_g);
 static void resolve_region_edges(thread_gc *tgc);
 static void collect_region_segments(thread_gc *tgc, seginfo **old, seginfo **oldweak);
 static void region_gc_roots(thread_gc *tgc);
 static IBOOL guardian_involves_old_space(ptr ls);
-/* 0: copy as usual; 1: defer the edge; 2: copy into the referrer's region */
-# define REGION_EDGE(p, si) \
+/* 0: copy as usual; 1: defer the edge in slot `ppp`; 2: copy into the
+   referrer's region */
+# define REGION_EDGE(ppp, p, si) \
   ((tgc->region_defer && (SWEEP_REGION_REAL() != REGION_ROOT)           \
     && ((si)->region != SWEEP_REGION_REAL())                            \
-    && region_transfer_kind(p, si))                                    \
+    && region_transfer_kind(p, si) && region_slot_in_heap(ppp))         \
    ? ((SWEEP_REGION_REAL() == tgc->region_round) ? 2 : 1)               \
    : 0)
 #else
 # define REGION_GC_KEPT_YOUNGER(ppp, tsi, from_g) do { } while (0)
 # define _si_from_g(ppp) 0
 # define COPY_REGION(si) ((si)->region)
-# define REGION_EDGE(p, si) 0
+# define REGION_EDGE(ppp, p, si) 0
 # define copy_into_region(tgc, p, si, dest) copy(tgc, p, si, dest)
 # define defer_region_edge(tgc, ppp, impure, from_g) do { } while (0)
 #endif
@@ -757,7 +763,7 @@ static int flonum_is_forwarded_p(ptr p, seginfo *si) {
 #define mark_or_copy_pure(dest, p, si) do {   \
     if (CAN_MARK_AND(si->use_marks))          \
       (void)mark_object(tgc, p, si);          \
-    else switch (REGION_EDGE(p, si)) {        \
+    else switch (REGION_EDGE(dest, p, si)) {  \
       case 0: (void)copy(tgc, p, si, dest); break; \
       case 1: defer_region_edge(tgc, dest, 0, 0); break; \
       default: (void)copy_into_region(tgc, p, si, dest); break; \
@@ -837,7 +843,7 @@ static void do_relocate_pure_in_owner(thread_gc *tgc, ptr *ppp) {
 #define mark_or_copy_impure(to_g, dest, p, from_g, si) do {      \
     if (CAN_MARK_AND(si->use_marks))                             \
       to_g = mark_object(tgc, p, si);                            \
-    else switch (REGION_EDGE(p, si)) {                           \
+    else switch (REGION_EDGE(dest, p, si)) {                     \
       case 0: to_g = copy(tgc, p, si, dest); break;              \
       case 1: defer_region_edge(tgc, dest, 1, from_g); to_g = 0xff; break; \
       default: to_g = copy_into_region(tgc, p, si, dest); break; \
@@ -863,7 +869,7 @@ static void do_relocate_pure_in_owner(thread_gc *tgc, ptr *ppp) {
             _pg = TARGET_GENERATION(_si);                               \
           } else if (CAN_MARK_AND(_si->use_marks)) {                    \
             _pg = mark_object(tgc, _pp, _si);                           \
-          } else switch (REGION_EDGE(_pp, _si)) {                       \
+          } else switch (REGION_EDGE(_ppp, _pp, _si)) {                 \
             case 0: _pg = copy(tgc, _pp, _si, _ppp); break;             \
             case 1: defer_region_edge(tgc, _ppp, 1, _si_from_g(_ppp)); _pg = 0xff; break; \
             default: _pg = copy_into_region(tgc, _pp, _si, _ppp); break; \
@@ -4073,6 +4079,16 @@ static int region_transfer_kind(ptr p, seginfo *si) {
    another region, for `resolve_region_edges` */
 static void defer_region_edge(thread_gc *tgc, ptr *ppp, int impure, IGEN from_g) {
   region_edge *e;
+  /* the slot is updated when the edge is resolved, so it must stay where
+     it is until then: a slot of a heap object, not a copy in C memory */
+  if (MaybeSegInfo(addr_get_segment(TO_PTR(ppp))) == NULL) {
+    ptr p = *ppp;
+    seginfo *psi = MaybeSegInfo(ptr_get_segment(p));
+    fprintf(stderr, "defer_region_edge: slot %p is not in the heap; object %p, tag %d, space %d, region %u, sweep region %u, type word %p\n",
+            (void *)ppp, (void *)p, (int)((uptr)p & 7), psi ? (int)psi->space : -1, psi ? psi->region : 0,
+            SWEEP_REGION_REAL(), ((((uptr)p & 7) == type_typed_object) ? (void *)TYPEFIELD(p) : (void *)0));
+    S_error_abort("defer_region_edge: the slot is not in the heap");
+  }
   if (tgc->region_edges_n == tgc->region_edges_cap) {
     uptr cap = (tgc->region_edges_cap == 0) ? 256 : 2 * tgc->region_edges_cap;
     region_edge *edges = malloc(cap * sizeof(region_edge));

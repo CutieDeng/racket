@@ -43,7 +43,8 @@ custodian tree takes first). For example, data that a host thread
 allocates and that only a thread in a region keeps moves to that
 region. Only plain data moves (pairs, vectors, strings, byte strings,
 boxes, structures, and numbers); procedures, continuations, ports, and
-other objects stay where they were allocated. An object that is in no
+other objects stay where they were allocated, and a constant in
+compiled code does not move to the code's region. An object that is in no
 region never takes a region's object, so code in a region cannot shed
 its memory by storing data into an object that it reaches but did not
 allocate; a host that shares a mutable object with such code can

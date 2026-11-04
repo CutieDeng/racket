@@ -196,6 +196,31 @@
   (custodian-shutdown-all c))
 
 ;; ----------------------------------------
+;; Code compiled in a region that refers, through its relocations, to
+;; structures allocated outside any region: a collection relocates
+;; those references through a copy in C memory, so it must not defer
+;; them to a later round of a transfer
+
+(let ()
+  (struct pt (x y))
+  (define ns (make-base-namespace))
+  (define host-data (for/list ([i 200]) (pt i (list i))))
+  (define c (make-memory-region-custodian))
+  (define procs
+    (call-with-memory-region
+     c
+     (lambda ()
+       (for/list ([d (in-list host-data)])
+         (eval `(lambda () (quote ,d)) ns)))))
+  (define (intact?)
+    (for/and ([p (in-list procs)] [d (in-list host-data)] [i (in-naturals)])
+      (and (eq? (p) d) (equal? (pt-y (p)) (list i)))))
+  (check "code refers to host structures" (intact?))
+  (for ([i 4]) (collect-garbage))
+  (check "code still refers to host structures after majors" (intact?))
+  (custodian-shutdown-all c))
+
+;; ----------------------------------------
 ;; Futures and parallel threads allocate in the region of their
 ;; custodian, whether a future runs in a worker or when touched
 
