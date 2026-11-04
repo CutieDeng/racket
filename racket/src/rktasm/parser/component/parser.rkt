@@ -85,3 +85,8 @@
        (error 'parse-directive "弱 mov 需要两个寄存器: ~a ~a" dst src))
      (ast-directive 'weak-mov #f (list dst-reg src-reg) loc)]
     [_ (error 'parse-directive "未知指令: ~a" datum)]))
+
+;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
+(provide parser-parser-implementation)
+(define parser-parser-implementation
+  (parser-parser-impl parse-directive/stx))

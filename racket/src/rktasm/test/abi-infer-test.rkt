@@ -1,4 +1,5 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; ============================================================
 ;; test/abi-infer-test.rkt - ABI 推断与有效 ABI 语义测试

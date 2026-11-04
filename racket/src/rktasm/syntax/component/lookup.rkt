@@ -3,7 +3,7 @@
 (require "../util/lookup.rkt")   ; 纯定义 (P2b)
 
 (require "../util/class.rkt"
-         "variant.rkt"
+         "../util/variant.rkt"
          "../util/operand-type.rkt"
          "../util/constraint.rkt")
 

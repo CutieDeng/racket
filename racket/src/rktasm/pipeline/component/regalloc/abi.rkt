@@ -100,3 +100,8 @@
          (and (exact-nonnegative-integer? reg-num)
               (< reg-num (vector-length inv-map))
               (vector-ref inv-map reg-num)))))
+
+;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
+(provide pipeline-abi-implementation)
+(define pipeline-abi-implementation
+  (pipeline-abi-impl abi->effect abi-color->reg abi-reg->color abi<=?))

@@ -19,8 +19,8 @@
 ;;   (define result (validate-instruction ins))
 ;;   (displayln (format-validation-result result))
 
-(require "spec.rkt"
-         "validator.rkt"
+(require "../util/spec.rkt"
+         "../util/validator.rkt"
          "../util/operand-type.rkt"
          "../util/constraint.rkt"
          "../util/class.rkt")

@@ -16,3 +16,8 @@
 ;; Read the full Instructions.json file
 (define (read-instructions-json path)
   (call-with-input-file path read-json))
+
+;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
+(provide syntax-loader-implementation)
+(define syntax-loader-implementation
+  (syntax-loader-impl read-instructions-json))

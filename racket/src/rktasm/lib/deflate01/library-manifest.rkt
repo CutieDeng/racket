@@ -1,11 +1,12 @@
 #lang racket
+(require "../../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 (require racket/list
          racket/runtime-path
          racket/string
          "../../parser/component/frontend.rkt"
          "../../semantic/util/control-flow.rkt"
-         "../../semantic/component/public-abi.rkt")
+         "../../semantic/util/public-abi.rkt")
 
 (provide
  root-relative-path

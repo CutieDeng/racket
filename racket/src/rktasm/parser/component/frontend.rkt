@@ -10,12 +10,12 @@
 ;; 完整保留源码位置信息用于调试。
 
 (require "../util/ast.rkt"
-         "parser.rkt"
-         "gnu-parser.rkt"
+         "../util/parser.rkt"
+         "../util/gnu-parser.rkt"
          "../util/unroll.rkt"
-         "../../syntax/component/validator.rkt"
+         "../../syntax/util/validator.rkt"
          "../../grammar/util/names.rkt"
-         "../../grammar/component/store.rkt"
+         "../../grammar/util/store.rkt"
          racket/struct)
 
 (provide
@@ -258,3 +258,8 @@
   (when (parse-results-has-errors? results)
     (displayln (format-parse-errors-report results) port))
   (parse-results-has-errors? results))
+
+;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
+(provide parser-frontend-implementation)
+(define parser-frontend-implementation
+  (parser-frontend-impl parse-file parse-string))

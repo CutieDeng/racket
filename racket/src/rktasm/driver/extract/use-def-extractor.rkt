@@ -1,4 +1,5 @@
 #lang racket
+(require "../wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; ============================================================
 ;; use-def-extractor.rkt - 从 MRS 数据提取 use/def 模式
@@ -10,7 +11,7 @@
 ;;   Rdn, Zdn = def+use (destination that's also source)
 ;;   Rt, Rt2 = depends on instruction class
 
-(require "../../syntax/component/extract/loader.rkt")
+(require "../../syntax/util/extract/loader.rkt")
 
 (provide extract-use-def-db
          save-use-def-db)

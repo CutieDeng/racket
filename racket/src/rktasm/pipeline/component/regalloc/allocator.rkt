@@ -12,8 +12,8 @@
          "../../../parser/util/ast.rkt"
          "../../util/regalloc/liveness.rkt"
          "../../util/regalloc/interference.rkt"
-         "types.rkt"
-         "abi.rkt"
+         "../../util/regalloc/types.rkt"
+         "../../util/regalloc/abi.rkt"
          racket/pvector
          racket/intbits)
 
@@ -699,3 +699,8 @@
                      (string-append "=== Predicate ===\n" (format-alloc-result (multi-alloc-result-pred mar)))
                      "")))
    "\n\n"))
+
+;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
+(provide pipeline-allocator-implementation)
+(define pipeline-allocator-implementation
+  (pipeline-allocator-impl allocate-all-registers allocate-registers format-alloc-result format-multi-alloc-result merge-alloc-results))

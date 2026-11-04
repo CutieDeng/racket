@@ -1,5 +1,6 @@
 #!/usr/bin/env racket
 #lang racket
+(require "wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; ============================================================
 ;; cli/as.rkt - 完整汇编器 CLI
@@ -26,9 +27,9 @@
          "../parser/util/comments.rkt"
          "../pipeline/component/sched-model.rkt"
          "../syntax/util/validator.rkt"
-         "../syntax/component/spec.rkt"
-         "../semantic/component/use-def.rkt"
-         "../semantic/component/branch-info.rkt"
+         "../syntax/util/spec.rkt"
+         "../semantic/util/use-def.rkt"
+         "../semantic/util/branch-info.rkt"
          "../semantic/util/control-flow.rkt"
          "../semantic/util/inline.rkt"
          "../semantic/util/apply-contexts.rkt"

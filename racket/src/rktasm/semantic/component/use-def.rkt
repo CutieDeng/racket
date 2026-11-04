@@ -16,7 +16,7 @@
 ;; 通过 tool/extract/use-def-extractor.rkt 从 MRS 约束数据生成
 
 (require "../../parser/util/ast.rkt"
-         "../../grammar/component/use-def.rkt"
+         "../../grammar/util/use-def.rkt"
          racket/runtime-path)
 
 ;; 模块位置: semantic/use-def.rkt
@@ -192,3 +192,8 @@
 
   (displayln "=== Load Pair 指令 ===")
   (test-ins '(ldp x0 x1 (x2 16))))
+
+;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
+(provide semantic-use-def-implementation)
+(define semantic-use-def-implementation
+  (semantic-use-def-impl extract-use-def))

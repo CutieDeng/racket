@@ -19,3 +19,9 @@
 (define (current-grammar)
   (unless loaded (set! loaded (build-grammar (call-with-input-file grammar-path read))))
   loaded)
+
+;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
+(require (only-in "../util/store.rkt" grammar-store-impl))
+(provide grammar-store-implementation)
+(define grammar-store-implementation
+  (grammar-store-impl current-grammar))

@@ -18,7 +18,7 @@
 (require "../util/print.rkt"
          "../util/use-def.rkt"
          "../util/effects.rkt"
-         "store.rkt")
+         "../util/store.rkt")
 
 (provide instruction-roles/cached
          instruction-effects/cached)
@@ -41,3 +41,8 @@
 (define (instruction-effects/cached ins)
   (define e (car (match/cached ins)))
   (and e (encoding-effects e)))
+
+;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
+(provide grammar-use-def-implementation)
+(define grammar-use-def-implementation
+  (grammar-use-def-impl instruction-effects/cached instruction-roles/cached))

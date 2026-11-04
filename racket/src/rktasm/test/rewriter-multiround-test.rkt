@@ -1,4 +1,5 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 (require rackunit
          rackunit/text-ui
@@ -7,7 +8,7 @@
          "../semantic/util/control-flow.rkt"
          "../pipeline/util/regalloc/rewriter.rkt"
          "../pipeline/util/regalloc/allocator.rkt"
-         "../pipeline/component/regalloc/types.rkt"
+         "../pipeline/util/regalloc/types.rkt"
          "../pipeline/component/pipeline.rkt"
          "../codegen/component/emit.rkt"
          racket/intmap

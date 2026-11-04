@@ -17,10 +17,10 @@
 ;; - 按拓扑序对每个 SCC 进行不动点迭代
 
 (require "../../util/regalloc/abi.rkt"
-         "abi-config.rkt"
+         "../../util/regalloc/abi-config.rkt"
          "../../util/regalloc/types.rkt"
          "../../../semantic/util/control-flow.rkt"
-         "../../../semantic/component/use-def.rkt"
+         "../../../semantic/util/use-def.rkt"
          "../../../parser/util/ast.rkt"
          racket/intbits
          racket/pvector

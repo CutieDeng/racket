@@ -1,4 +1,5 @@
 #lang racket
+(require "../wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 (require "../../syntax/component/extract/loader.rkt"
          "../../tool/util/extract/syntax-variant.rkt"

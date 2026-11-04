@@ -20,8 +20,8 @@
 
 (require "../../../parser/util/ast.rkt"
          "../../../semantic/util/control-flow.rkt"
-         "../../../semantic/component/use-def.rkt"
-         "../../component/regalloc/types.rkt"
+         "../../../semantic/util/use-def.rkt"
+         "types.rkt"
          "liveness.rkt"
          racket/pvector
          racket/intmap

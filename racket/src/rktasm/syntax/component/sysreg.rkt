@@ -50,3 +50,8 @@
   (define e (hash-ref *table* (norm s) #f))
   (and e (match-let ([(list op0 op1 crn crm op2) e])
            (format "S~a_~a_C~a_C~a_~a" op0 op1 crn crm op2))))
+
+;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
+(provide syntax-sysreg-implementation)
+(define syntax-sysreg-implementation
+  (syntax-sysreg-impl sysreg->structural sysreg-name?))

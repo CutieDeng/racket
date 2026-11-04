@@ -16,12 +16,14 @@
 (require "../../parser/util/ast.rkt"
          "../../parser/util/comments.rkt"
          "../../semantic/util/control-flow.rkt"
-         "../../semantic/component/branch-info.rkt"
+         "../../semantic/util/branch-info.rkt"
          "../../syntax/util/operand-type.rkt"
-         "../../syntax/component/sysreg.rkt"
-         "../../pipeline/component/pipeline.rkt"
+         "../../syntax/util/sysreg.rkt"
+         "../../pipeline/util/pipeline.rkt"
+         "../../pipeline/util/regalloc/allocator.rkt"
+         "../../pipeline/util/regalloc/abi.rkt"
          racket/pvector
-         "../../pipeline/component/regalloc/types.rkt")
+         "../../pipeline/util/regalloc/types.rkt")
 
 (provide
   ;; 配置

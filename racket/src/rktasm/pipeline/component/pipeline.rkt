@@ -6,18 +6,18 @@
 ;; pipeline/pipeline.rkt - 代码变换流水线
 ;; ============================================================
 
-(require "regalloc/types.rkt"
+(require "../util/regalloc/types.rkt"
          "../util/regalloc/liveness.rkt"
          "../util/regalloc/interference.rkt"
-         "regalloc/allocator.rkt"
+         "../util/regalloc/allocator.rkt"
          "../util/regalloc/rewriter.rkt"
-         "regalloc/abi.rkt"
+         "../util/regalloc/abi.rkt"
          "../util/regalloc/spill-config.rkt"
          "../util/regalloc/save-load.rkt"
-         "regalloc/loop-analysis.rkt"
+         "../util/regalloc/loop-analysis.rkt"
          "../util/regalloc/remat-split.rkt"
          "../../semantic/util/control-flow.rkt"
-         "../../semantic/component/use-def.rkt"
+         "../../semantic/util/use-def.rkt"
          "../../semantic/util/validate.rkt"
          "../../parser/util/ast.rkt"
          racket/pvector
@@ -45,15 +45,15 @@
   (all-from-out "../../semantic/util/validate.rkt")
 
   ;; 重导出寄存器分配相关
-  (all-from-out "regalloc/types.rkt")
+  (all-from-out "../util/regalloc/types.rkt")
   (all-from-out "../util/regalloc/liveness.rkt")
   (all-from-out "../util/regalloc/interference.rkt")
-  (all-from-out "regalloc/allocator.rkt")
+  (all-from-out "../util/regalloc/allocator.rkt")
   (all-from-out "../util/regalloc/rewriter.rkt")
-  (all-from-out "regalloc/abi.rkt")
+  (all-from-out "../util/regalloc/abi.rkt")
   (all-from-out "../util/regalloc/spill-config.rkt")
   (all-from-out "../util/regalloc/save-load.rkt")
-  (all-from-out "regalloc/loop-analysis.rkt"))
+  (all-from-out "../util/regalloc/loop-analysis.rkt"))
 
 ;; ============================================================
 ;; 主流水线

@@ -10,7 +10,7 @@
 ;;     （ARM64 L1 cache hit ≈ 4 cycles latency）
 
 (require "../../../semantic/util/control-flow.rkt"
-         "../../../semantic/component/use-def.rkt"
+         "../../../semantic/util/use-def.rkt"
          "../../../parser/util/ast.rkt"
          "../regalloc/types.rkt"
          racket/pvector

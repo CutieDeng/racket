@@ -1,16 +1,17 @@
 #!/usr/bin/env racket
 #lang racket
+(require "wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; ============================================================
 ;; diagnose.rkt
 ;; 交互式指令语法诊断工具
 ;; ============================================================
 
-(require "../syntax/component/extract/syntax-variant.rkt"
+(require "../syntax/util/extract/syntax-variant.rkt"
          "../syntax/util/diagnose.rkt"
          "../syntax/component/variant.rkt"
          "../parser/util/parser.rkt"
-         "../syntax/component/main.rkt")
+         "../syntax/util/main.rkt")
 
 (provide diagnose-sexp
          run-interactive)

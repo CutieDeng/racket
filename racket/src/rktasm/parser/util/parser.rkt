@@ -537,3 +537,16 @@
   (filter values
           (list kind
                 (and abi-name (list 'abi abi-name)))))
+
+;; ------------------------------------------------------------
+;; 接口 (docs/design-structure.md §5): parser/component/parser.rkt 的实现由 driver/wiring.rkt 装上
+;; ------------------------------------------------------------
+(provide (struct-out parser-parser-impl)
+         current-parser-parser-impl
+         parse-directive/stx)
+(struct parser-parser-impl (parse-directive/stx))
+(define current-parser-parser-impl (make-parameter #f))
+(define (parser-parser-impl-of who)
+  (or (current-parser-parser-impl)
+      (error who "no implementation installed for parser/component/parser.rkt (require driver/wiring.rkt)")))
+(define (parse-directive/stx a0) ((parser-parser-impl-parse-directive/stx (parser-parser-impl-of 'parse-directive/stx)) a0))

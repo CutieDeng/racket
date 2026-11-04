@@ -5,11 +5,11 @@
 ;; ============================================================
 
 (require "../../../semantic/util/control-flow.rkt"
-         "../../../semantic/component/use-def.rkt"
+         "../../../semantic/util/use-def.rkt"
          "../../../parser/util/ast.rkt"
-         "../../component/regalloc/types.rkt"
+         "types.rkt"
          "allocator.rkt"
-         "../../component/regalloc/abi.rkt"
+         "abi.rkt"
          "abi-infer.rkt"
          racket/pvector
          racket/intmap

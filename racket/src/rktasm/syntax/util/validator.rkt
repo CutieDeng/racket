@@ -816,3 +816,20 @@
     [(bitmask-imm width)
      (format "~a 位逻辑立即数: 2/4/8/16/32/64 位元素内一段循环连续的 1 重复铺满, 不能全 0 或全 1" width)]
     [_ (format "约束: ~a" constraint)]))
+
+;; ------------------------------------------------------------
+;; 接口 (docs/design-structure.md §5): syntax/component/validator.rkt 的实现由 driver/wiring.rkt 装上
+;; ------------------------------------------------------------
+(provide (struct-out syntax-validator-impl)
+         current-syntax-validator-impl
+         mrs-accepts-line?
+         validate-instruction
+         validate-instruction/text)
+(struct syntax-validator-impl (mrs-accepts-line? validate-instruction validate-instruction/text))
+(define current-syntax-validator-impl (make-parameter #f))
+(define (syntax-validator-impl-of who)
+  (or (current-syntax-validator-impl)
+      (error who "no implementation installed for syntax/component/validator.rkt (require driver/wiring.rkt)")))
+(define (mrs-accepts-line? a0) ((syntax-validator-impl-mrs-accepts-line? (syntax-validator-impl-of 'mrs-accepts-line?)) a0))
+(define (validate-instruction a0) ((syntax-validator-impl-validate-instruction (syntax-validator-impl-of 'validate-instruction)) a0))
+(define (validate-instruction/text a0 a1) ((syntax-validator-impl-validate-instruction/text (syntax-validator-impl-of 'validate-instruction/text)) a0 a1))

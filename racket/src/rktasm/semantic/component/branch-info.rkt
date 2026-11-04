@@ -251,3 +251,8 @@
   (displayln "=== 非分支指令 ===")
   (test-ins '(add x0 x1 x2))
   (test-ins '(mov x0 1)))
+
+;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
+(provide semantic-branch-info-implementation)
+(define semantic-branch-info-implementation
+  (semantic-branch-info-impl branch-instruction? call-instruction? conditional-branch? extract-branch-target return-instruction? unconditional-branch?))

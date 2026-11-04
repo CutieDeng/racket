@@ -388,3 +388,22 @@
 (define (abi-is-return-reg? abi class reg-num)
   (define cfg (abi-get-class-config abi class))
   (and cfg (reg-is-return-reg? cfg reg-num)))
+
+;; ------------------------------------------------------------
+;; 接口 (docs/design-structure.md §5): pipeline/component/regalloc/abi.rkt 的实现由 driver/wiring.rkt 装上
+;; ------------------------------------------------------------
+(provide (struct-out pipeline-abi-impl)
+         current-pipeline-abi-impl
+         abi->effect
+         abi-color->reg
+         abi-reg->color
+         abi<=?)
+(struct pipeline-abi-impl (abi->effect abi-color->reg abi-reg->color abi<=?))
+(define current-pipeline-abi-impl (make-parameter #f))
+(define (pipeline-abi-impl-of who)
+  (or (current-pipeline-abi-impl)
+      (error who "no implementation installed for pipeline/component/regalloc/abi.rkt (require driver/wiring.rkt)")))
+(define (abi->effect a0) ((pipeline-abi-impl-abi->effect (pipeline-abi-impl-of 'abi->effect)) a0))
+(define (abi-color->reg a0 a1 a2) ((pipeline-abi-impl-abi-color->reg (pipeline-abi-impl-of 'abi-color->reg)) a0 a1 a2))
+(define (abi-reg->color a0 a1 a2) ((pipeline-abi-impl-abi-reg->color (pipeline-abi-impl-of 'abi-reg->color)) a0 a1 a2))
+(define (abi<=? a0 a1) ((pipeline-abi-impl-abi<=? (pipeline-abi-impl-of 'abi<=?)) a0 a1))

@@ -1,4 +1,5 @@
 #lang racket/base
+(require "wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; ============================================================
 ;; driver/gen-assembly-grammar.rkt - 生成汇编语法数据

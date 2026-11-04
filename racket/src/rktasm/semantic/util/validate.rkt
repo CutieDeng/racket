@@ -9,7 +9,7 @@
 ;; - 其他语义约束检查 (待扩展)
 
 (require "control-flow.rkt"
-         "../component/use-def.rkt"
+         "use-def.rkt"
          "../../parser/util/ast.rkt"
          "../../pipeline/util/regalloc/types.rkt"
          "../../pipeline/util/regalloc/abi-config.rkt"

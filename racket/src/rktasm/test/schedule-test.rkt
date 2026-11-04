@@ -1,4 +1,5 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; 操作级列表调度器单元测试 (docs/operation-scheduler-spec.md §5.1)
 

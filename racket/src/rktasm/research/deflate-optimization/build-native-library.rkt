@@ -1,5 +1,6 @@
 #!/usr/bin/env racket
 #lang racket
+(require "../../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 (require racket/cmdline
          racket/file

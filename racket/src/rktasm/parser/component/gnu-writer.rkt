@@ -25,7 +25,7 @@
          racket/list
          racket/string
          "../util/ast.rkt"
-         "frontend.rkt")
+         "../util/frontend.rkt")
 
 (provide
  ;; 操作数构造器 (全部挂 no-srcloc)

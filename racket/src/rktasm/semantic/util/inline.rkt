@@ -13,7 +13,7 @@
 (require "../../parser/util/ast.rkt"
          "control-flow.rkt"
          "../../pipeline/util/regalloc/abi.rkt"
-         "../../pipeline/component/regalloc/abi-config.rkt"
+         "../../pipeline/util/regalloc/abi-config.rkt"
          racket/intmap
          racket/pvector
          racket/set

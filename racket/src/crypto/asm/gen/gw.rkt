@@ -25,6 +25,8 @@
 
 (unless (file-exists? gnu-writer-path)
   (error 'asm/gen "rktasm 未找到 (设 RKTASM 环境变量): ~a" gnu-writer-path))
+;; rktasm 的组件之间经接口参数调用, 先装配 (rktasm/docs/design-structure.md §5)
+(dynamic-require (build-path rktasm-dir "driver" "wiring.rkt") #f)
 
 (define-syntax-rule (reexport-from path name ...)
   (begin

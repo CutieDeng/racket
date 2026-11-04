@@ -13,7 +13,7 @@
          "control-flow.rkt"
          "function-clone.rkt"
          "../../pipeline/util/regalloc/abi.rkt"
-         "../../pipeline/component/regalloc/abi-config.rkt"
+         "../../pipeline/util/regalloc/abi-config.rkt"
          racket/pvector
          racket/intmap
          racket/set)

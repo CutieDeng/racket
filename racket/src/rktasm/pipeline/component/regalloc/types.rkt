@@ -8,8 +8,7 @@
 ;;
 ;; 统一的寄存器标识类型，用于整个寄存器分配流程
 
-(require "../../../semantic/util/use-def.rkt"
-         racket/omap)
+(require "../../../semantic/util/use-def.rkt")
 
 (provide
   ;; 数据结构
@@ -55,8 +54,6 @@
   make-virtual-gpr
   make-virtual-fpr)
 
-;; reg-id 键宏单态化有序映射实例
-(define-omap reg-om #:key-compare reg-id-compare)
 
 ;; ============================================================
 ;; 寄存器组辅助函数
@@ -77,3 +74,8 @@
     (unless (eq? (reg-id-class m) class)
       (error 'make-reg-group "寄存器组成员必须是同一类: ~a vs ~a" class (reg-id-class m))))
   (reg-group id members class alignment))
+
+;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
+(provide pipeline-types-implementation)
+(define pipeline-types-implementation
+  (pipeline-types-impl make-reg-group))

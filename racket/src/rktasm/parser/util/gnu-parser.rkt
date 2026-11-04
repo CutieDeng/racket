@@ -397,11 +397,11 @@
     [(string=? trimmed "") '()]
     [(string-prefix? trimmed "[")
      (list (parse-memory trimmed source line))]
-    ;; 寄存器列表的公共下标 {v0.s, v1.s}[1]: 每个寄存器带下标
-    [(regexp-match #px"^(\\{.*\\})\\s*\\[\\s*([0-9]+)\\s*\\]$" trimmed)
+    ;; 寄存器列表的公共下标 {v0.s, v1.s}[1] (rktasm 写法 {v0.s, v1.s}@1): 每个寄存器带下标
+    [(regexp-match #px"^(\\{.*\\})\\s*(?:\\[\\s*([0-9]+)\\s*\\]|@([0-9]+))$" trimmed)
      => (lambda (m)
           (define rl (parse-reglist (cadr m) source line))
-          (define i (string->number (caddr m)))
+          (define i (string->number (or (caddr m) (cadddr m))))
           (list (ast-reglist (for/list ([r (in-list (ast-reglist-regs rl))])
                                (when (ast-reg-index r)
                                  (error 'gnu-parser "register list element already has an index: ~a" text))
@@ -1103,3 +1103,16 @@
     [(gnu-state-in-function? state)
      (list (ast-directive 'end-function #f '() (loc source line-number)))]
     [else '()]))
+
+;; ------------------------------------------------------------
+;; 接口 (docs/design-structure.md §5): parser/component/gnu-parser.rkt 的实现由 driver/wiring.rkt 装上
+;; ------------------------------------------------------------
+(provide (struct-out parser-gnu-parser-impl)
+         current-parser-gnu-parser-impl
+         parse-gnu-line/state)
+(struct parser-gnu-parser-impl (parse-gnu-line/state))
+(define current-parser-gnu-parser-impl (make-parameter #f))
+(define (parser-gnu-parser-impl-of who)
+  (or (current-parser-gnu-parser-impl)
+      (error who "no implementation installed for parser/component/gnu-parser.rkt (require driver/wiring.rkt)")))
+(define (parse-gnu-line/state a0 a1 a2 a3) ((parser-gnu-parser-impl-parse-gnu-line/state (parser-gnu-parser-impl-of 'parse-gnu-line/state)) a0 a1 a2 a3))

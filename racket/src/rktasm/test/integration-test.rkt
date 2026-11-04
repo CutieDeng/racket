@@ -1,4 +1,5 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; ============================================================
 ;; test/integration-test.rkt - 高级集成测试
@@ -19,7 +20,7 @@
          "../pipeline/component/regalloc/abi-config.rkt"
          "../pipeline/component/regalloc/abi-infer.rkt"
          "../pipeline/component/pipeline.rkt"
-         "../codegen/component/emit.rkt"
+         "../codegen/util/emit.rkt"
          racket/intbits
          racket/file)
 

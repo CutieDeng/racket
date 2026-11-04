@@ -2,7 +2,7 @@
 
 (require "../../util/extract/syntax-variant.rkt")   ; 纯定义 (P2b)
 
-(require "loader.rkt"
+(require "../../util/extract/loader.rkt"
          "../../util/extract/rule-resolver.rkt")
 
 (provide extract-syntax-variant

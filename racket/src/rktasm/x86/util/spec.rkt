@@ -212,3 +212,16 @@
   (define fr (for/list ([t toks] #:when (regexp-match? #rx"-tst$" t)) (flag-of t)))
   (define fw (for/list ([t toks] #:when (regexp-match? #rx"-(mod|u|0|1|pop|ah)$" t)) (flag-of t)))
   (values (reverse uses) (reverse defs) (remove-duplicates fr) (remove-duplicates fw)))
+
+;; ------------------------------------------------------------
+;; 接口 (docs/design-structure.md §5): x86/component/spec.rkt 的实现由 driver/wiring.rkt 装上
+;; ------------------------------------------------------------
+(provide (struct-out x86-spec-impl)
+         current-x86-spec-impl
+         match-form)
+(struct x86-spec-impl (match-form))
+(define current-x86-spec-impl (make-parameter #f))
+(define (x86-spec-impl-of who)
+  (or (current-x86-spec-impl)
+      (error who "no implementation installed for x86/component/spec.rkt (require driver/wiring.rkt)")))
+(define (match-form a0 a1) ((x86-spec-impl-match-form (x86-spec-impl-of 'match-form)) a0 a1))

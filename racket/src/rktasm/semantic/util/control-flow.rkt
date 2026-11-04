@@ -17,12 +17,12 @@
 (require "../../parser/util/ast.rkt"
          "function-identity.rkt"
          "../../syntax/util/operand-type.rkt"
-         (only-in "../component/use-def.rkt"
+         (only-in "use-def.rkt"
                   extract-use-def
                   use-def-flat-defs
                   reg-ref-id
                   reg-ref-position)
-         "../component/branch-info.rkt"
+         "branch-info.rkt"
          racket/pvector
          racket/intmap
          racket/intbits

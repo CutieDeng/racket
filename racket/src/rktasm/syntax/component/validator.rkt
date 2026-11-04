@@ -10,7 +10,7 @@
 ;; Layer3 使用别名转换表进行编码查找
 
 (require "../../parser/util/ast.rkt"
-         "spec.rkt"
+         "../util/spec.rkt"
          "../util/operand-type.rkt"
          "../util/constraint.rkt"
          "../util/class.rkt"
@@ -20,7 +20,7 @@
          "../util/operand-check.rkt"
          "../../grammar/util/normalize.rkt"
          "../../grammar/util/validate.rkt"
-         "../../grammar/component/store.rkt"
+         "../../grammar/util/store.rkt"
          racket/runtime-path)
 
 (provide
@@ -239,7 +239,12 @@
      (define legacy
        (and (or (eq? mode 'compare) (eq? (car mrs) 'no-syntax))
             (validate-instruction ins)))
-     (define result (mrs->validation-result ins mrs legacy))
+     ;; 没有专门结构的操作数 (ast-form: ZA、ZT0、x2! ...) 只按 MRS 语法校验, 旧实现判不了
+     (define result
+       (if (and (eq? (car mrs) 'no-syntax) (ormap ast-form? (ast-ins-operands ins)))
+           (validation-result #f 'layer1 (ast-ins-mnemonic ins) #f '() '()
+                              "没有 MRS 编码在语法上匹配这一行" '())
+           (mrs->validation-result ins mrs legacy)))
      ;; compare: 判定不一致, 以及只经 'legacy 收下的 (MRS 语法外的写法)
      (when (and legacy (eq? mode 'compare)
                 (if (eq? (car mrs) 'no-syntax)
@@ -519,3 +524,8 @@
   (if (pair? all-suggestions)
       (list (hint:similar-mnemonic (take all-suggestions (min 5 (length all-suggestions)))))
       '()))
+
+;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
+(provide syntax-validator-implementation)
+(define syntax-validator-implementation
+  (syntax-validator-impl mrs-accepts-line? validate-instruction validate-instruction/text))

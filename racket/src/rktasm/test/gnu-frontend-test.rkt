@@ -1,4 +1,5 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 (require rackunit
          rackunit/text-ui
@@ -1376,6 +1377,14 @@ ASM
      (check-equal? (for/list ([i (in-list inss)]) (string-trim (emit-instruction i))) lines)
      (define bad (parse-gnu "f:\n  mova za0h.b[w.i, 1], p1/m, z1.b\n  ret\n.size f, .-f\n"))
      (check-equal? (parse-results-error-count bad) 1))
+
+   (test-case "list index in rktasm spelling {..}@n; a line no MRS encoding matches is rejected even with a form operand"
+     (define ok (parse-gnu "f:\n  ld1 {v0.s}@1, [x0], #4\n  ret\n.size f, .-f\n"))
+     (check-equal? (parse-results-error-count ok) 0)
+     (check-equal? (map ast-reg-index (ast-reglist-regs (car (ast-ins-operands (car (instructions ok)))))) '(1))
+     (for ([l (list "ld1 {v0.s}@1, [x0], #8" "mova za0h.b[w12, 1:2], p1/m, z1.b")])
+       (define bad (parse-gnu (format "f:\n  ~a\n  ret\n.size f, .-f\n" l)))
+       (check-equal? (parse-results-error-count bad) 1 l)))
 
    (test-case "GNU relocation expressions lower to existing label reloc AST"
      (define results

@@ -13,7 +13,7 @@
 ;;   - (extends parent) - 继承父 ABI
 ;;   - (special-regs ...) - 特殊寄存器映射
 
-(require "abi.rkt"
+(require "../../util/regalloc/abi.rkt"
          racket/intbits
          racket/file
          racket/string)
@@ -201,3 +201,8 @@
     (printf "  GPR 可分配: ~a\n" (reg-num-allocatable (abi-config-gpr cfg)))
     (printf "  FPR 可分配: ~a\n" (reg-num-allocatable (abi-config-fpr cfg)))
     (printf "  Pred 可分配: ~a\n" (reg-num-allocatable (abi-config-pred cfg)))))
+
+;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
+(provide pipeline-abi-config-implementation)
+(define pipeline-abi-config-implementation
+  (pipeline-abi-config-impl get-abi-by-name load-abi-config))

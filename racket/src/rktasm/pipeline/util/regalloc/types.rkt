@@ -8,6 +8,17 @@
 
 (provide (struct-out reg-id)
          (struct-out reg-group)
+         reg-om-empty
+         reg-om-empty?
+         reg-om?
+         reg-om-count
+         reg-om-set
+         reg-om-ref
+         reg-om-has-key?
+         reg-om-delete
+         reg-om-min
+         reg-om->pairs
+         in-reg-om
          canonical-width
          reg-id-compare
          reg-group-compare
@@ -191,3 +202,21 @@
 
 (define (make-virtual-fpr name)
   (reg-id 'fpr (canonical-width 'fpr) name #t))
+
+;; reg-id 键宏单态化有序映射实例
+(define-omap reg-om #:key-compare reg-id-compare)
+
+;; ------------------------------------------------------------
+;; 接口 (docs/design-structure.md §5): pipeline/component/regalloc/types.rkt 的实现由 driver/wiring.rkt 装上
+;; ------------------------------------------------------------
+(provide (struct-out pipeline-types-impl)
+         current-pipeline-types-impl
+         make-reg-group)
+(struct pipeline-types-impl (make-reg-group))
+(define current-pipeline-types-impl (make-parameter #f))
+(define (pipeline-types-impl-of who)
+  (or (current-pipeline-types-impl)
+      (error who "no implementation installed for pipeline/component/regalloc/types.rkt (require driver/wiring.rkt)")))
+(define make-reg-group
+  (make-keyword-procedure
+   (lambda (kws kw-args . rest) (keyword-apply (pipeline-types-impl-make-reg-group (pipeline-types-impl-of 'make-reg-group)) kws kw-args rest))))

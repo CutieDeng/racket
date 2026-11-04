@@ -27,6 +27,8 @@
 | P2b | 混合文件（纯定义与副作用在同一文件）拆成 util + component：按顶层形式判纯度（直接用副作用原语、模块级可变状态、顶层语句，按引用传到不动点），纯的进 `util/<同名>.rkt`，组件 require 它、原 provide 不变；依赖方只用到 util 导出名字的改 require util。入口文件里的纯逻辑同样拆到相应模块的 util |
 | P3 | util → component 与组件之间的调用改走接口参数（§5）：`driver/wiring.rkt` 装配；structure-test 断言两者的 require 都为 0、登记表删除 |
 
+状态（2026-11-04）：P2a ✓（92 个文件搬家，登记 util → component 45、跨模块 component → component 16）；P2b ✓（31 个组件拆出 util，登记降到 26、13）；P3 ✓（见 §5.1，util → component 与 component → component（含同一模块内的）都为 0，登记表删除）。
+
 每阶段验证：全模块 `raco make`、structure-test、crypto/asm 44/44 与 example 38/38 输出逐字节同、`regen.sh check`、全套件、MRS 校验扫描与解析 round trip（`docs/mrs-grammar-validator.md` §7–§8）。
 
 ## 2. 普查（2026-11-04，P1）
@@ -192,6 +194,35 @@
 
 同 pi2 §6：被别的组件调用的组件 T（util 为 U）——U 里 `(struct <名>-impl (f …))`、`current-<名>-impl` 参数（初值 #f）、与原名同名的转发函数（关键字参数照传，没装实现时报错「no implementation installed … (require driver/wiring.rkt)」）；T 定义并导出 `<名>-implementation`；调用方组件 require U；`driver/wiring.rkt` 实例化时装上。用到组件的测试 require wiring。
 
+### 5.1 落地（P3）
+
+接口之前先消掉不必要的依赖：`pipeline/component/regalloc/loop-analysis.rkt` 被判有副作用是因为命名 let 叫 `process`（与进程原语同名），改名后整个文件进 util；`regalloc/types.rkt` 的 `define-omap reg-om` 拆分工具不认，手工移到 util（组件只剩带模块级计数器的 `make-reg-group`）；不用组件自己名字的 require 改到 util（24 处）；`codegen/component/emit.rkt` 与 `perf-report` 不再经 `pipeline.rkt` 的再导出取名字。`syntax/component/main.rkt` 只再导出，改后只 require util，移到 `syntax/util/main.rkt`。
+
+16 个接口（字段 = 调用方用到的组件自己的名字；被 `all-from-out` 再导出的取组件全部自己的导出）：
+
+| 组件 | 接口字段 |
+|---|---|
+| `grammar/component/store.rkt` | `current-grammar` |
+| `grammar/component/use-def.rkt` | `instruction-roles/cached`、`instruction-effects/cached` |
+| `parser/component/frontend.rkt` | `parse-file`、`parse-string` |
+| `parser/component/gnu-parser.rkt` | `parse-gnu-line/state` |
+| `parser/component/parser.rkt` | `parse-directive/stx` |
+| `pipeline/component/regalloc/abi-config.rkt` | `get-abi-by-name`、`load-abi-config` |
+| `pipeline/component/regalloc/abi.rkt` | `abi->effect`、`abi-color->reg`、`abi-reg->color`、`abi<=?` |
+| `pipeline/component/regalloc/allocator.rkt` | `allocate-registers`、`allocate-all-registers`、`merge-alloc-results`、`format-alloc-result`、`format-multi-alloc-result` |
+| `pipeline/component/regalloc/types.rkt` | `make-reg-group` |
+| `semantic/component/branch-info.rkt` | `branch-instruction?` 等 6 个 |
+| `semantic/component/use-def.rkt` | `extract-use-def` |
+| `syntax/component/extract/loader.rkt` | `read-instructions-json` |
+| `syntax/component/spec.rkt` | 规范表的取用与缓存 15 个 |
+| `syntax/component/sysreg.rkt` | `sysreg-name?`、`sysreg->structural` |
+| `syntax/component/validator.rkt` | `validate-instruction`、`validate-instruction/text`、`mrs-accepts-line?` |
+| `x86/component/spec.rkt` | `match-form` |
+
+转发函数：定长参数的直接调用（不经 `apply`），可变参数的 `apply`，带关键字的 `make-keyword-procedure` + `keyword-apply`；没装实现时报错 `no implementation installed for <组件> (require driver/wiring.rkt)`。`driver/wiring.rkt` 由 driver 的入口、测试、基准、`lib/`、`research/` 里用到模块的文件 require（77 个），`crypto/asm/gen/gw.rkt` 以 `dynamic-require` 载入。
+
+代价（已测）：`bn_fips32.asm` 汇编 3 次交替，旧中位 1.46 s、新中位 1.51 s（+3%，转发经参数取实现）；输出逐字节同。
+
 ## 6. structure-test
 
-`test/structure-test.rkt`：模块目录只有 `util/`、`component/`；util 只 require util（与库）；util 纯（文本 + 模块体）；没有模块 require driver（垫片除外，垫片只有 require / provide / module+）；组件之间的 require 为 0（P3 后）。
+`test/structure-test.rkt`：根目录只有模块、`driver/`、`cli/`（只有垫片）与结构外的目录；模块目录只有 `util/`、`component/`、`data/`（无 .rkt）、`README.md`；util 纯（文本 + 模块体：无 IO、进程、线程、时钟、输出、`define-runtime-path`、模块级可变状态）；util 不 require 组件；组件之间不 require（同一模块内的也算）；每个接口参数都由 `driver/wiring.rkt` 装上；没有模块 require driver（垫片除外，垫片只有 require / provide / module+）。

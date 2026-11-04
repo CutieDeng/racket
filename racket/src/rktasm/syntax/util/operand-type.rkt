@@ -1,7 +1,7 @@
 #lang racket
 
 (require "../../parser/util/ast.rkt"
-         "../component/sysreg.rkt")
+         "sysreg.rkt")
 
 (provide
   ;; 操作数类型

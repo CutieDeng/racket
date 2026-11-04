@@ -84,3 +84,18 @@
              (if (and (>= (binding-start b) (car span)) (<= (binding-end b) (cdr span)))
                  (cond [(not acc) (cdr br)] [(eq? acc (cdr br)) acc] [else 'def+use])
                  acc))))))
+
+;; ------------------------------------------------------------
+;; 接口 (docs/design-structure.md §5): grammar/component/use-def.rkt 的实现由 driver/wiring.rkt 装上
+;; ------------------------------------------------------------
+(provide (struct-out grammar-use-def-impl)
+         current-grammar-use-def-impl
+         instruction-effects/cached
+         instruction-roles/cached)
+(struct grammar-use-def-impl (instruction-effects/cached instruction-roles/cached))
+(define current-grammar-use-def-impl (make-parameter #f))
+(define (grammar-use-def-impl-of who)
+  (or (current-grammar-use-def-impl)
+      (error who "no implementation installed for grammar/component/use-def.rkt (require driver/wiring.rkt)")))
+(define (instruction-effects/cached a0) ((grammar-use-def-impl-instruction-effects/cached (grammar-use-def-impl-of 'instruction-effects/cached)) a0))
+(define (instruction-roles/cached a0) ((grammar-use-def-impl-instruction-roles/cached (grammar-use-def-impl-of 'instruction-roles/cached)) a0))

@@ -10,11 +10,11 @@
 ;;   - Predicate (p)
 
 (require "../../../semantic/util/control-flow.rkt"
-         "../../../semantic/component/use-def.rkt"
+         "../../../semantic/util/use-def.rkt"
          "../../../parser/util/ast.rkt"
          "liveness.rkt"
-         "../../component/regalloc/types.rkt"
-         "../../component/regalloc/abi.rkt"
+         "types.rkt"
+         "abi.rkt"
          "abi-infer.rkt"
          racket/pvector
          racket/intmap

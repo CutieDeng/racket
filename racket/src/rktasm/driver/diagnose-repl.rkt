@@ -1,4 +1,5 @@
 #lang racket
+(require "wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; ============================================================
 ;; diagnose-repl.rkt
@@ -7,7 +8,7 @@
 
 (require "../syntax/component/extract/syntax-variant.rkt"
          "../parser/util/parser.rkt"
-         "../syntax/component/main.rkt"
+         "../syntax/util/main.rkt"
          "../syntax/util/diagnose.rkt"
          "../syntax/component/variant.rkt")
 

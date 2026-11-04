@@ -336,3 +336,8 @@
   (get-layer1-index)
   (get-layer2-index)
   (get-integrated-table))
+
+;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
+(provide syntax-spec-implementation)
+(define syntax-spec-implementation
+  (syntax-spec-impl clear-all-caches! get-constraint-db get-integrated-table get-layer1-index get-layer2-index get-mnemonic-index get-operand-table-db get-spec-db layer2->layer1/cached lookup-by-mnemonic lookup-encodings lookup-layer1-classes lookup-layer2-sigs preload-all! template->layer2/cached))

@@ -10,12 +10,12 @@
 ;;   3. ABI 建议：可以使用更宽松的 ABI
 
 (require "dep-chain.rkt"
-         "../../component/regalloc/loop-analysis.rkt"
+         "../regalloc/loop-analysis.rkt"
          "../regalloc/allocator.rkt"
          "../regalloc/abi-infer.rkt"
          "../regalloc/types.rkt"
          "../../../semantic/util/control-flow.rkt"
-         "../../../semantic/component/use-def.rkt"
+         "../../../semantic/util/use-def.rkt"
          "../../../parser/util/ast.rkt"
          racket/pvector
          racket/intmap)
@@ -134,7 +134,7 @@
 ;; ============================================================
 
 ;; 需要从 pipeline-result 获取信息
-(require "../../component/pipeline.rkt")
+(require "../pipeline.rkt")
 
 (define (format-reg-id* r)
   (define prefix (case (reg-id-class r) [(gpr) "x"] [(fpr) "v"] [(predicate) "p"] [else "?"]))

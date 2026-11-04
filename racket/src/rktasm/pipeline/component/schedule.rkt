@@ -18,10 +18,10 @@
 
 (require "../../parser/util/ast.rkt"
          "../../semantic/util/control-flow.rkt"
-         "../../semantic/component/use-def.rkt"
+         "../../semantic/util/use-def.rkt"
          "../util/regalloc/types.rkt"
          "../util/sched-model.rkt"
-         "../../grammar/component/use-def.rkt"
+         "../../grammar/util/use-def.rkt"
          "../../grammar/util/effects.rkt"
          racket/pvector
          racket/intmap)

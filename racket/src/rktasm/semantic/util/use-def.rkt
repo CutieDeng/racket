@@ -383,3 +383,16 @@
                    [(offset) "/off"]
                    [else ""])))
        ", ")))
+
+;; ------------------------------------------------------------
+;; 接口 (docs/design-structure.md §5): semantic/component/use-def.rkt 的实现由 driver/wiring.rkt 装上
+;; ------------------------------------------------------------
+(provide (struct-out semantic-use-def-impl)
+         current-semantic-use-def-impl
+         extract-use-def)
+(struct semantic-use-def-impl (extract-use-def))
+(define current-semantic-use-def-impl (make-parameter #f))
+(define (semantic-use-def-impl-of who)
+  (or (current-semantic-use-def-impl)
+      (error who "no implementation installed for semantic/component/use-def.rkt (require driver/wiring.rkt)")))
+(define (extract-use-def a0) ((semantic-use-def-impl-extract-use-def (semantic-use-def-impl-of 'extract-use-def)) a0))

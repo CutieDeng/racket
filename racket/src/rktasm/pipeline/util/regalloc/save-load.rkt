@@ -22,14 +22,14 @@
 ;;    (: load! all)             - 恢复所有使用的 callee-saved 寄存器
 
 (require "../../../semantic/util/control-flow.rkt"
-         "../../../semantic/component/use-def.rkt"
+         "../../../semantic/util/use-def.rkt"
          "../../../parser/util/ast.rkt"
          "../../../parser/util/frontend.rkt"  ; for format-srcloc
-         "../../component/regalloc/types.rkt"
+         "types.rkt"
          "allocator.rkt"
-         "../../component/regalloc/abi.rkt"
-         "../../component/regalloc/abi-config.rkt"
-         "../../component/regalloc/abi-infer.rkt"
+         "abi.rkt"
+         "abi-config.rkt"
+         "abi-infer.rkt"
          "spill-config.rkt"
          racket/intbits
          racket/omap

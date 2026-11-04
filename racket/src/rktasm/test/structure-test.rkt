@@ -1,11 +1,10 @@
 #lang racket/base
 ;; test/structure-test.rkt — 三层结构 (docs/design-structure.md) 的机器检查:
 ;;   模块 = util + component (+ data/、README.md); driver 只在顶层 driver/, 谁都不 require 它
-;;   (入口垫片 cli/as.rkt 只转发); util 纯; util 只 require util; 组件之间不 require。
-;;   P2a 起登记的 util -> component 与 component -> component 依赖 (REGISTERED) 只许减少,
-;;   P3 改接口参数后清空。
+;;   (入口垫片 cli/as.rkt 只转发); util 纯; util 只 require util; 组件之间不 require (经
+;;   接口参数, driver/wiring.rkt 装上; 每个接口参数都装了)。
 
-(require rackunit racket/runtime-path racket/list racket/string racket/path racket/file racket/set)
+(require rackunit racket/runtime-path racket/list racket/string racket/path racket/file)
 
 (define-runtime-path ROOT "..")
 (define MODULES '("codegen" "encode" "grammar" "operand" "parser" "pipeline" "semantic" "syntax" "tool" "x86"))
@@ -54,32 +53,26 @@
       (check-not-false (member s '("util" "component" "data" "README.md")) (format "~a/~a" m s)))
     (check-equal? (rkt-files (build-path ROOT m "data")) '() (format "~a/data has .rkt files" m))))
 
-;; 登记: P2a 时存在的 util -> component 与 component -> component 依赖 (P3 清空)
-(define REGISTERED
-  (list->set
-   (with-input-from-file (build-path ROOT "test" "structure-registered.rktd")
-     (lambda () (for/list ([x (in-port read)]) x)))))
-
+;; util -> component 与 component -> component 的 require (同一模块里的也算)
 (define (module-files) (append* (for/list ([m (in-list MODULES)]) (rkt-files (build-path ROOT m)))))
 
-(define (cross-layer-edges)
-  (for*/list ([f (in-list (module-files))]
-              [t (in-list (local-requires f))]
-              #:when (equal? (layer t) "component")
-              #:when (member (layer (rel f)) '("util" "component"))
-              #:unless (and (equal? (layer (rel f)) "component")
-                            ;; 同一模块内的组件之间不算 (模块内部)
-                            (equal? (car (string-split (rel f) "/")) (car (string-split t "/")))))
-    (list (rel f) t)))
+(test-case "util requires no component"
+  (for* ([f (in-list (module-files))] #:when (equal? (layer (rel f)) "util")
+         [t (in-list (local-requires f))])
+    (check-false (equal? (layer t) "component") (format "~a requires ~a (go through its interface)" (rel f) t))))
 
-(test-case "util requires only util, and components require no other module's component, except the registered edges"
-  (for ([e (in-list (cross-layer-edges))])
-    (check-true (set-member? REGISTERED e) (format "unregistered: ~a requires ~a" (car e) (cadr e)))))
+(test-case "components do not require each other (interface parameters, wired by driver/wiring.rkt)"
+  (for* ([f (in-list (module-files))] #:when (equal? (layer (rel f)) "component")
+         [t (in-list (local-requires f))])
+    (check-false (equal? (layer t) "component") (format "~a requires ~a (go through its interface)" (rel f) t))))
 
-(test-case "the register holds only edges that still exist"
-  (define live (list->set (cross-layer-edges)))
-  (for ([e (in-set REGISTERED)])
-    (check-true (set-member? live e) (format "stale register entry: ~s" e))))
+(test-case "every interface parameter defined in a util is installed by driver/wiring.rkt"
+  (define wiring (strip-comments (file->string (build-path ROOT "driver" "wiring.rkt"))))
+  (for* ([f (in-list (module-files))] #:when (equal? (layer (rel f)) "util")
+         [p (in-list (regexp-match* #px"\\(define (current-[A-Za-z0-9-]+-impl) \\(make-parameter #f\\)\\)"
+                                    (file->string f) #:match-select cadr))])
+    (check-true (regexp-match? (pregexp (string-append "\\(" (regexp-quote p) " ")) wiring)
+                (format "~a (~a) is not installed by driver/wiring.rkt" p (rel f)))))
 
 (test-case "nothing outside driver/ requires a driver, except the entry shim; the shim only forwards"
   (for* ([f (in-list (module-files))] [t (in-list (local-requires f))])

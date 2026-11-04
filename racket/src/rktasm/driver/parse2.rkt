@@ -1,5 +1,6 @@
 #!/usr/bin/env racket
 #lang racket
+(require "wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; ============================================================
 ;; cli/parse2.rkt - 汇编文件解析 CLI (含 Use/Def 语义分析)
@@ -17,7 +18,7 @@
          "../syntax/util/validator.rkt"
          "../syntax/component/spec.rkt"
          "../semantic/component/use-def.rkt"
-         "../semantic/component/branch-info.rkt"
+         "../semantic/util/branch-info.rkt"
          "../semantic/util/control-flow.rkt"
          (only-in "../syntax/util/lookup.rkt" encoding-info? encoding-info-encoding-id encoding-info-template)
          racket/cmdline)

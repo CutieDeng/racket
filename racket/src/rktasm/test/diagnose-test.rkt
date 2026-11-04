@@ -1,8 +1,9 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 (require rackunit
          rackunit/text-ui
-         "../syntax/component/class.rkt"
+         "../syntax/util/class.rkt"
          "../syntax/component/variant.rkt"
          "../syntax/util/diagnose.rkt"
          "../parser/util/ast.rkt"

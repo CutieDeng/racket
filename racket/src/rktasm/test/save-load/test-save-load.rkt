@@ -1,4 +1,5 @@
 #lang racket
+(require "../../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; ============================================================
 ;; test/save-load/test-save-load.rkt - save!/load! 端到端测试
