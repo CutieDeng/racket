@@ -152,6 +152,9 @@ extern IBOOL S_remsets_valid(void);
 extern void S_remset_take_subtree(U32 top, uptr **cards, uptr *ncards, ptr **objs, uptr *nobjs);
 extern void S_remsets_filter(IBOOL (*keep_card)(uptr card), IBOOL (*keep_object)(ptr p), IBOOL cards_too);
 extern void S_remset_release(U32 r, U32 heir);
+extern void S_remset_pend_cards(uptr seg, U64 cards);
+extern void S_remset_pend_object(ptr p);
+extern void S_remset_take_pending(uptr **segs, U64 **cards, uptr *nsegs, ptr **objs, uptr *nobjs);
 extern uptr S_region_remset_cards(U32 r);
 extern uptr S_region_remset_objects(U32 r);
 
@@ -259,6 +262,7 @@ extern ptr S_gc_par(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roo
 /* gc-ocd.c, gc-ocdr.c */
 extern ptr S_gc_ocd(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);
 extern ptr S_gc_ocdr(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);
+extern ptr S_gc_ocdl(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);
 
 /* gc-oce.c */
 extern ptr S_gc_oce(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);

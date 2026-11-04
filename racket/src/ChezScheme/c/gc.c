@@ -60,8 +60,19 @@
    region is recorded in that region's set, by card or, for
    continuations and code, by object (`sweep_object`). Only collectors
    that check regions and run on one thread record; the parallel one
-   makes the sets invalid. */
-#if !defined(NO_REGIONS) && !defined(ENABLE_PARALLEL)
+   makes the sets invalid.
+
+   The collectors for collections that are neither major nor
+   region-local ("gc-011r.c" and "gc-ocdl.c") defer the sets
+   (`PENDING_REMSETS`): instead of checking each pointer, they note the
+   cards of the objects that they sweep (only cards that hold objects,
+   since the dirty sweep of a card reads it from its start or from its
+   segment's first object), the dirty cards that they sweep, and the
+   objects that are remembered by object (see "remset.c"). A
+   region-local collection turns those into dirty cards and roots before
+   it starts (`region_gc_roots`), so it records what they refer to; a
+   major collection rebuilds the sets. */
+#if !defined(NO_REGIONS) && !defined(ENABLE_PARALLEL) && !defined(PENDING_REMSETS)
 # define ENABLE_REMSETS
 #endif
 
@@ -88,7 +99,6 @@ static void remset_note_stack(thread_gc *tgc, ptr k);
 static void remset_record_moved(thread_gc *tgc, ptr *ppp, ptr pp, seginfo *tsi);
 static void remset_record_slot(thread_gc *tgc, ptr *ppp);
 static void remset_code_reloc(thread_gc *tgc, ptr co);
-static void remsets_after_sweep(thread_gc *tgc);
 /* `ppp` refers to an object that stays where it is, in segment `tsi`;
    one compare on the common path */
 # define REMSET_UNLIKELY(e) __builtin_expect((e), 0)
@@ -121,9 +131,42 @@ static IBOOL remembered_sweep;
 # define remset_record_slot(tgc, ppp) do { } while (0)
 # define remset_note_stack(tgc, k) do { } while (0)
 # define remset_code_reloc(tgc, co) do { } while (0)
-# define SET_SWEEP_OBJECT(p) do { } while (0)
+# ifdef PENDING_REMSETS
+#  define SET_SWEEP_OBJECT(p) do { ptr SWP = (p); if (SWP != (ptr)0) S_remset_pend_object(SWP); } while (0)
+# else
+#  define SET_SWEEP_OBJECT(p) do { } while (0)
+# endif
 # define REGION_KEPT_BIT 0
 # define KEPT_SPACE_BIT(s) 0
+#endif
+
+#ifdef PENDING_REMSETS
+/* the cards of a range of objects, of a marked segment (whose dirty
+   sweep visits only marked objects), of an object, and a dirty card */
+/* most ranges of copies are a few objects in the card noted last */
+# define PEND_RANGE(sl, nl) do {                                         \
+    if ((((uptr)TO_PTR(sl) >> card_offset_bits) != pend_last_card)      \
+        || ((((uptr)TO_PTR(nl) - 1) >> card_offset_bits) != pend_last_card)) \
+      pend_range(sl, nl);                                               \
+  } while (0)
+# define PEND_MARKED_SEGMENT(si) pend_cards((si)->number, ALL_CARDS)
+# define PEND_OBJECT(p) pend_object(p)
+# define PEND_CARD(pp) pend_cards(addr_get_segment(TO_PTR(pp)), \
+                                  (U64)1 << (((uptr)TO_PTR(pp) >> card_offset_bits) & (cards_per_segment - 1)))
+# define ALL_CARDS ((cards_per_segment == 64) ? ~(U64)0 : (((U64)1 << cards_per_segment) - 1))
+static void pend_cards(uptr seg, U64 cards);
+static uptr pend_last_card;
+static void pend_range(ptr *sl, ptr *nl);
+static void pend_object(ptr p);
+static void pend_cache_reset(void);
+#else
+# define PEND_RANGE(sl, nl) do { } while (0)
+# define PEND_MARKED_SEGMENT(si) do { } while (0)
+# define PEND_OBJECT(p) do { } while (0)
+# define PEND_CARD(pp) do { } while (0)
+#endif
+#if defined(ENABLE_REMSETS) || defined(PENDING_REMSETS)
+static void remsets_after_sweep(thread_gc *tgc);
 #endif
 /* the region being swept, without `REGION_KEPT_BIT` */
 #define SWEEP_REGION_REAL() (tgc->sweep_region & ~REGION_KEPT_BIT)
@@ -1140,6 +1183,9 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
        whose dirty cards it also sweeps, so it rebuilds the sets */
     if (MAX_CG == S_G.max_nonstatic_generation) S_remsets_clear();
 #endif
+#ifdef PENDING_REMSETS
+    pend_cache_reset();
+#endif
 #ifdef ENABLE_REGION_TRANSFER
     /* a region-local collection (see `region_gc_roots`) is a collection of
        generation 0 that also collects one region's older segments */
@@ -1642,6 +1688,7 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
                 CODERELOC(p) = (ptr)0;
             } else {
               SET_SWEEP_REGION(SWEEP_REGION_OF(p_si->region, p_si->space));
+              PEND_OBJECT(p);
               sweep(tgc, p, pg);
               e.youngest = MIN_TG;
             }
@@ -2037,6 +2084,8 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
 # ifdef ENABLE_REGION_TRANSFER
     tgc->region_gc = 0;
 # endif
+#elif defined(PENDING_REMSETS)
+    remsets_after_sweep(tgc);
 #elif !defined(NO_REGIONS)
     S_remsets_set_valid(0); /* this collector does not keep them */
 #endif
@@ -2233,6 +2282,7 @@ static void push_remote_sweep(thread_gc *tgc, ptr p, thread_gc *remote_tgc) {
       sl = TO_VOIDP(SL);                                                \
       nl = TO_VOIDP(NL);                                                \
       SET_SWEEP_REGION(SWEEP_REGION_OF(SegInfo(addr_get_segment(TO_PTR(sl)))->region, s)); \
+      PEND_RANGE(sl, nl);                                               \
       pp = sl;                                                          \
       while (pp != nl) {                                                \
         p = *pp;                                                        \
@@ -2250,6 +2300,7 @@ static void push_remote_sweep(thread_gc *tgc, ptr p, thread_gc *remote_tgc) {
       while ((p = *pp) != forward_marker) {                             \
         do body while (0);                                              \
       }                                                                 \
+      PEND_RANGE(TO_VOIDP(si->sweep_start), pp);                        \
       COUNT_SWEPT_BYTES(si->sweep_start, pp);                           \
       save_resweep(s, si);                                              \
     }                                                                   \
@@ -2261,6 +2312,7 @@ static void push_remote_sweep(thread_gc *tgc, ptr p, thread_gc *remote_tgc) {
     while ((sl = TO_VOIDP(*slp)) != (nl = TO_VOIDP(*nlp))) {            \
       *slp = TO_PTR(nl);                                                \
       SET_SWEEP_REGION(SWEEP_REGION_OF(tgc->cursor_region[from_g][s], s)); \
+      PEND_RANGE(sl, nl);                                               \
       pp = sl;                                                          \
       while (pp != nl) {                                                \
         p = *pp;                                                        \
@@ -2538,8 +2590,10 @@ void enlarge_stack(thread_gc *tgc, ptr *stack, ptr *stack_start, ptr *stack_limi
 
 iptr sweep_from_stack(thread_gc *tgc) {
   iptr num_swept_bytes = 0;
-#ifdef TRACK_SWEEP_REGION
+#if defined(TRACK_SWEEP_REGION) || defined(PENDING_REMSETS)
   seginfo *last_si = NULL;
+#endif
+#ifdef TRACK_SWEEP_REGION
   U32 last_region = 0;
   IBOOL last_by_object = 0;
 #endif
@@ -2573,6 +2627,15 @@ iptr sweep_from_stack(thread_gc *tgc) {
       } else
         sweep(tgc, p, si->generation);
 #else
+# ifdef PENDING_REMSETS
+      if (si->marked_mask) {
+        if (si != last_si) {
+          last_si = si;
+          PEND_MARKED_SEGMENT(si);
+        }
+      } else
+        PEND_OBJECT(p);
+# endif
       if ((si->space == space_continuation) || (si->space == space_code)
           || (si->space == space_pure_typed_object) || (si->space == space_count_pure)) {
         SET_SWEEP_OBJECT(p);
@@ -2769,6 +2832,8 @@ static uptr sweep_dirty_segments(thread_gc *tgc, seginfo **dirty_segments) {
               if (dirty_si->dirty_bytes[d] <= MAX_CG) {
                 /* start out with assumption that we won't find any wrong-way pointers */
                 youngest = 0xff;
+
+                PEND_CARD(pp);
 
                 COUNT_SWEPT_BYTES(pp, ppend);
 
@@ -4261,6 +4326,10 @@ static void remset_record_slot(thread_gc *tgc, ptr *ppp) {
    segment marked in place stays where it is, so its cards stay (the
    dirty sweep visits only its marked objects), and so do its marked
    objects. */
+#endif
+
+#if defined(ENABLE_REMSETS) || defined(PENDING_REMSETS)
+
 static IBOOL remset_keeps_object(ptr p) {
   seginfo *si = MaybeSegInfo(ptr_get_segment(p));
   return ((si != NULL)
@@ -4280,6 +4349,59 @@ static void remsets_after_sweep(thread_gc *tgc) {
   S_remsets_filter(remset_keeps_card, remset_keeps_object, (MAX_CG >= 1) || tgc->region_gc);
 }
 
+#endif
+
+#ifdef PENDING_REMSETS
+/* Cards already noted in this collection, for the segments that it
+   noted last (by segment number): ranges of copies come a few objects
+   at a time as the sweep catches up with copying, so most are in cards
+   just noted. The noted cards are taken only by a region-local
+   collection, which does not defer, so the cache holds within one
+   collection. */
+# define PEND_CACHE_SIZE 16
+static uptr pend_cache_seg[PEND_CACHE_SIZE];
+static U64 pend_cache_cards[PEND_CACHE_SIZE];
+
+static void pend_cache_reset(void) {
+  int i;
+  for (i = 0; i < PEND_CACHE_SIZE; i++) pend_cache_seg[i] = 0;
+  pend_last_card = 0;
+}
+
+static void pend_cards(uptr seg, U64 cards) {
+  int i = (int)(seg & (PEND_CACHE_SIZE - 1));
+  if (pend_cache_seg[i] == seg) {
+    if ((cards & ~pend_cache_cards[i]) == 0) return;
+    pend_cache_cards[i] |= cards;
+  } else {
+    pend_cache_seg[i] = seg;
+    pend_cache_cards[i] = cards;
+  }
+  S_remset_pend_cards(seg, cards);
+}
+
+/* Notes the cards from `sl` up to `nl`, which can span segments in a
+   bump area of more than one segment */
+static void pend_range(ptr *sl, ptr *nl) {
+  if (sl != nl) {
+    uptr from = (uptr)TO_PTR(sl), to = (uptr)TO_PTR(nl) - 1;
+    pend_last_card = to >> card_offset_bits;
+    uptr seg = addr_get_segment(from), last = addr_get_segment(to);
+    for (; seg <= last; seg++) {
+      uptr base = (uptr)build_ptr(seg, 0);
+      uptr c0 = (seg == addr_get_segment(from)) ? ((from - base) >> card_offset_bits) : 0;
+      uptr c1 = (seg == last) ? ((to - base) >> card_offset_bits) : (cards_per_segment - 1);
+      U64 below_c1 = (c1 == 63) ? ~(U64)0 : (((U64)1 << (c1 + 1)) - 1);
+      pend_cards(seg, below_c1 & ~(((U64)1 << c0) - 1));
+    }
+  }
+}
+
+/* Notes the cards of object `p` */
+static void pend_object(ptr p) {
+  ptr *start = TO_VOIDP((uptr)TO_PTR(p) & ~(uptr)(byte_alignment - 1));
+  pend_range(start, (ptr *)TO_VOIDP((uptr)TO_PTR(start) + size_object(p)));
+}
 #endif
 
 #ifdef ENABLE_REGION_TRANSFER
@@ -4358,15 +4480,52 @@ static void mark_remembered_card_dirty(seginfo *si, uptr card) {
   }
 }
 
-/* Roots of a region-local collection: locked objects, the remembered
-   cards of the region and its subregions, which become dirty cards,
-   and their remembered objects, which are swept now. The sets are
-   rebuilt by the collection's sweeps. */
+/* A remembered or pending card becomes a dirty card. A remembered card
+   is always in a space that the dirty sweep can scan; a pending card or
+   segment may not be (see `PENDING_REMSETS`), and it has no pointers to
+   record then, or its objects are pending objects. */
+static void card_root(uptr card, IBOOL remembered) {
+  seginfo *si = MaybeSegInfo(card >> (segment_offset_bits - card_offset_bits));
+  if ((si != NULL) && !si->old_space && (si->space != space_empty) && (si->generation != 0)) {
+    if (region_card_scannable_space(si->space))
+      mark_remembered_card_dirty(si, card);
+    else if (remembered) {
+      fprintf(stderr, "region_gc_roots: card in space %d gen %d region %u\n", (int)si->space, (int)si->generation, si->region);
+      S_error_abort("region_gc_roots: remembered card in a space that has no card sweep");
+    }
+  }
+}
+
+/* A remembered or pending object is swept now, which records it again */
+static void object_root(thread_gc *tgc, ptr p) {
+  seginfo *si = MaybeSegInfo(ptr_get_segment(p));
+  if ((si != NULL) && !si->old_space && (si->space != space_empty)) {
+    SET_SWEEP_REGION(SWEEP_REGION_OF(si->region, si->space));
+    SET_SWEEP_OBJECT(p);
+    if (si->space == space_code) {
+      sweep_code_object(tgc, p, si->generation);
+      remset_code_reloc(tgc, p);
+    } else if (si->space == space_continuation) {
+      sweep_continuation(tgc, p, si->generation);
+      remset_note_stack(tgc, p);
+    } else
+      sweep(tgc, p, si->generation);
+    SET_SWEEP_OBJECT((ptr)0);
+  }
+}
+
+/* Roots of a region-local collection: locked objects; the entries that
+   other collections deferred, which become dirty cards and objects
+   swept now, so that what they refer to is recorded; and the
+   remembered cards of the region and its subregions, which become dirty
+   cards, and their remembered objects, which are swept now. The sets
+   are rebuilt by the collection's sweeps. */
 static void region_gc_roots(thread_gc *tgc) {
   U32 top = tgc->region_gc;
   IGEN g;
   ptr ls, *objs;
-  uptr *cards, i, n, ncards;
+  uptr *segs, *cards, i, n, nsegs, ncards;
+  U64 *seg_cards;
   /* locked objects in older generations are roots, as they are in a
      collection of their generation; the lists are in region 0 (see
      `Slock_object`) */
@@ -4374,39 +4533,24 @@ static void region_gc_roots(thread_gc *tgc) {
   for (g = 1; g <= S_G.max_nonstatic_generation; g++)
     for (ls = S_G.locked_objects[g]; ls != Snil; ls = Scdr(ls))
       relocate_pure(&INITCAR(ls));
+  /* deferred entries, for every region */
+  S_remset_take_pending(&segs, &seg_cards, &nsegs, &objs, &n);
+  for (i = 0; i < nsegs; i++) {
+    uptr d, first = segs[i] << (segment_offset_bits - card_offset_bits);
+    for (d = 0; d < cards_per_segment; d++)
+      if (seg_cards[i] & ((U64)1 << d)) card_root(first + d, 0);
+  }
+  for (i = 0; i < n; i++) object_root(tgc, objs[i]);
+  if (segs != NULL) free(segs);
+  if (seg_cards != NULL) free(seg_cards);
+  if (objs != NULL) free(objs);
   /* the subtree's sets are emptied before anything is swept, since a
      sweep records entries again; an object is returned once */
   S_remset_take_subtree(top, &cards, &ncards, &objs, &n);
-  for (i = 0; i < ncards; i++) {
-    uptr card = cards[i];
-    seginfo *si = MaybeSegInfo(card >> (segment_offset_bits - card_offset_bits));
-    if ((si != NULL) && !si->old_space && (si->space != space_empty) && (si->generation != 0)) {
-      if (!region_card_scannable_space(si->space)) {
-        fprintf(stderr, "region_gc_roots: card in space %d gen %d region %u\n", (int)si->space, (int)si->generation, si->region);
-        S_error_abort("region_gc_roots: remembered card in a space that has no card sweep");
-      }
-      mark_remembered_card_dirty(si, card);
-    }
-  }
+  for (i = 0; i < ncards; i++) card_root(cards[i], 1);
   if (cards != NULL) free(cards);
   remembered_sweep = 1;
-  for (i = 0; i < n; i++) {
-    ptr p = objs[i];
-    seginfo *si = MaybeSegInfo(ptr_get_segment(p));
-    if ((si != NULL) && !si->old_space && (si->space != space_empty)) {
-      SET_SWEEP_REGION(SWEEP_REGION_OF(si->region, si->space));
-      SET_SWEEP_OBJECT(p);
-      if (si->space == space_code) {
-        sweep_code_object(tgc, p, si->generation);
-        remset_code_reloc(tgc, p);
-      } else if (si->space == space_continuation) {
-        sweep_continuation(tgc, p, si->generation);
-        remset_note_stack(tgc, p);
-      } else
-        sweep(tgc, p, si->generation);
-      SET_SWEEP_OBJECT((ptr)0);
-    }
-  }
+  for (i = 0; i < n; i++) object_root(tgc, objs[i]);
   remembered_sweep = 0;
   if (objs != NULL) free(objs);
   SET_SWEEP_REGION(REGION_ROOT);

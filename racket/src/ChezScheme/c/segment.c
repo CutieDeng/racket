@@ -278,6 +278,7 @@ static void initialize_seginfo(seginfo *si, NO_THREADS_UNUSED thread_gc *creator
   si->sorted = 0;
   si->old_space = 0;
   si->xfer_out = 0;
+  si->remset_pending = 0;
   si->use_marks = 0;
   si->must_mark = 0;
 #ifdef PTHREADS

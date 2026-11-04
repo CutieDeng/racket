@@ -19,6 +19,7 @@
 /* like "gc-011.c", but for when memory regions exist */
 
 #define GCENTRY S_gc_011r_entry
+#define PENDING_REMSETS /* see "gc.c" */
 #define MAX_CG 0
 #define MIN_TG 1
 #define MAX_TG 1

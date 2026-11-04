@@ -70,6 +70,9 @@ static void free_released_regions(ptr tc) {
   S_regions_end_free();
 
   if (!S_regions_exist()) {
+    /* the collectors that skip region checks do not keep the pending
+       remembered-set entries up to date (see "remset.c") */
+    S_remsets_clear();
     for (ls = S_threads; ls != Snil; ls = Scdr(ls)) {
       thread_gc *t_tgc = THREAD_GC(THREADTC(Scar(ls)));
       IGEN g;

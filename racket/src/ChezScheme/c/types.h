@@ -162,6 +162,7 @@ typedef struct _seginfo {
   unsigned char has_triggers : 1;           /* set if trigger_ephemerons or trigger_guardians is set */
   unsigned char must_mark : 2;              /* a form of locking, where 3 counts as "infinite" */
   unsigned char xfer_out : 1;               /* set during GC when an object moved from here to another region */
+  unsigned char remset_pending : 1;         /* noted for the remembered sets (see "remset.c") */
   octet min_dirty_byte;                     /* dirty byte for full segment, effectively min(dirty_bytes) */
   U32 region;                               /* memory region that owns the segment, 0 for none; fits in padding */
   octet *list_bits;                         /* for `$list-bits-ref` and `$list-bits-set!` */

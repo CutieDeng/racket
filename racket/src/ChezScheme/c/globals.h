@@ -128,6 +128,10 @@ EXTERN struct S_G_struct {
     region_remset **remsets; /* by region; NULL until a first entry (see "remset.c") */
     U32 remsets_cap;
     IBOOL remsets_valid; /* every collection since the last full one kept remembered sets */
+    region_remset remsets_pending; /* cards and objects noted by collections that defer the sets */
+    uptr *pending_segments; /* segments with cards noted by those collections (see "remset.c") */
+    U64 *pending_cards;     /* the noted cards of each, as a mask */
+    uptr pending_segments_n, pending_segments_cap;
     U32 collect_region; /* for the next collection, a region to collect (see "gc.c") */
     IBOOL region_collect_off; /* region-local collection is turned off */
     IBOOL region_collecting; /* while a collection runs (see `S_switch_cursor_region`) */

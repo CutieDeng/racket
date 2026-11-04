@@ -1396,7 +1396,13 @@ static ptr gc_dispatch(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_
     if (REGIONS_EXIST()) S_gc_011r(tc); else S_gc_011(tc);
     return Svoid;
   } else if (REGIONS_EXIST()) {
-    return S_gc_ocdr(tc, max_cg, min_tg, max_tg, Sfalse);
+    /* a major or region-local collection keeps the remembered sets
+       right away, and a major one moves objects between regions; the
+       others defer the sets */
+    if ((max_cg == S_G.max_nonstatic_generation) || (S_collect_region_request() != 0))
+      return S_gc_ocdr(tc, max_cg, min_tg, max_tg, Sfalse);
+    else
+      return S_gc_ocdl(tc, max_cg, min_tg, max_tg, Sfalse);
   } else {
     return S_gc_ocd(tc, max_cg, min_tg, max_tg, Sfalse);
   }
