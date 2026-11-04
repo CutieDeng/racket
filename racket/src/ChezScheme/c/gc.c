@@ -54,7 +54,6 @@
    object (see `REGION_EDGE`) and whose pointers into regions are
    remembered when they are in the heap */
 #define REGION_ROOT 0
-#define NO_COPY_REGION ((U32)-1)  /* `copy_region` for a copy in place */
 
 /* Remembered sets (see "region-gc.design.md", §16.4): a pointer from a
    referrer in a generation 1 or older to an object of another real
@@ -144,7 +143,9 @@ static IBOOL remembered_sweep;
 /* the generation of the object that holds slot `ppp` */
 # define _si_from_g(ppp) (SegInfo(addr_get_segment(TO_PTR(ppp)))->generation)
 static IGEN copy_into_region(thread_gc *tgc, ptr p, seginfo *si, ptr *dest);
-# define COPY_REGION(si) ((tgc->copy_region != NO_COPY_REGION) ? tgc->copy_region : (si)->region)
+/* a copy goes to the region of the original (`copy_into_region`
+   changes that for a moment) */
+# define COPY_REGION(si) ((si)->region)
 static int region_transfer_kind(ptr p, seginfo *si);
 /* An edge is deferred only when its slot is in the heap: a code
    object's relocations and a ratnum's or exactnum's parts are relocated
@@ -1145,7 +1146,6 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
     tgc->region_gc = (((MAX_CG == 0) && S_remsets_valid()) ? S_collect_region_request() : 0);
     /* transfer only in a major collection (see `REGION_EDGE`) */
     tgc->region_defer = (S_region_transfer_enabled() && (MAX_CG == S_G.max_nonstatic_generation));
-    tgc->copy_region = NO_COPY_REGION;
     tgc->region_round = REGION_ROOT;
     tgc->region_edges_n = 0;
 #endif
@@ -2538,6 +2538,11 @@ void enlarge_stack(thread_gc *tgc, ptr *stack, ptr *stack_start, ptr *stack_limi
 
 iptr sweep_from_stack(thread_gc *tgc) {
   iptr num_swept_bytes = 0;
+#ifdef TRACK_SWEEP_REGION
+  seginfo *last_si = NULL;
+  U32 last_region = 0;
+  IBOOL last_by_object = 0;
+#endif
 
   if (tgc->sweep_stack > tgc->sweep_stack_start) {
     while (tgc->sweep_stack > tgc->sweep_stack_start) {
@@ -2548,9 +2553,16 @@ iptr sweep_from_stack(thread_gc *tgc) {
       /* Room for improvement: `si->generation` is needed only for
          objects that have impure fields. */
       si = SegInfo(ptr_get_segment(p));
-      SET_SWEEP_REGION(SWEEP_REGION_OF(si->region, si->space));
-      if ((si->space == space_continuation) || (si->space == space_code)
-          || (si->space == space_pure_typed_object) || (si->space == space_count_pure)) {
+#ifdef TRACK_SWEEP_REGION
+      /* objects on the stack mostly come in runs from one segment, so
+         the segment's sweep region and kind are kept for the next one */
+      if (si != last_si) {
+        last_si = si;
+        last_region = SWEEP_REGION_OF(si->region, si->space);
+        last_by_object = region_by_object_space(si->space);
+      }
+      SET_SWEEP_REGION(last_region);
+      if (last_by_object) {
         /* objects whose fields cannot be scanned by card are remembered
            by object */
         SET_SWEEP_OBJECT(p);
@@ -2560,6 +2572,17 @@ iptr sweep_from_stack(thread_gc *tgc) {
         SET_SWEEP_OBJECT((ptr)0);
       } else
         sweep(tgc, p, si->generation);
+#else
+      if ((si->space == space_continuation) || (si->space == space_code)
+          || (si->space == space_pure_typed_object) || (si->space == space_count_pure)) {
+        SET_SWEEP_OBJECT(p);
+        sweep(tgc, p, si->generation);
+        if (si->space == space_continuation) remset_note_stack(tgc, p);
+        else if (si->space == space_code) remset_code_reloc(tgc, p);
+        SET_SWEEP_OBJECT((ptr)0);
+      } else
+        sweep(tgc, p, si->generation);
+#endif
       COUNT_SWEPT_BYTES(0, size_object(p));
     }
   }
@@ -4107,13 +4130,17 @@ static void defer_region_edge(thread_gc *tgc, ptr *ppp, int impure, IGEN from_g)
   e->from_g = from_g;
 }
 
-/* Copies `p` into the region that is being swept */
+/* Copies `p` into the region that is being swept: the copy takes the
+   region of its original's segment (`COPY_REGION`), so that segment
+   has the target region while `p` is copied, which also applies to the
+   parts that `copy` copies with it */
 static IGEN copy_into_region(thread_gc *tgc, ptr p, seginfo *si, ptr *dest) {
   IGEN tg;
-  tgc->copy_region = SWEEP_REGION_REAL();
+  U32 r = si->region;
   si->xfer_out = 1;
+  si->region = SWEEP_REGION_REAL();
   tg = copy(tgc, p, si, dest);
-  tgc->copy_region = NO_COPY_REGION;
+  si->region = r;
   return tg;
 }
 

@@ -98,6 +98,14 @@ static inline IBOOL region_kept_space(ISPC s) {
   return (s == space_code) || (s == space_symbol) || (s == space_immobile_impure);
 }
 
+/* Spaces whose objects are remembered by object rather than by card,
+   since their fields cannot be scanned by card (see `SET_SWEEP_OBJECT`
+   in "gc.c") */
+static inline IBOOL region_by_object_space(ISPC s) {
+  return ((s == space_continuation) || (s == space_code)
+          || (s == space_pure_typed_object) || (s == space_count_pure));
+}
+
 /* Spaces whose cards the dirty sweep in "gc.c" can scan */
 static inline IBOOL region_card_scannable_space(ISPC s) {
   return ((s == space_impure) || (s == space_immobile_impure) || (s == space_impure_typed_object)
