@@ -2,8 +2,8 @@
 
 (require rackunit
          rackunit/text-ui
-         "../semantic/control-flow.rkt"
-         "../parser/ast.rkt"
+         "../semantic/util/control-flow.rkt"
+         "../parser/util/ast.rkt"
          racket/pvector
          racket/intmap
          racket/graph)

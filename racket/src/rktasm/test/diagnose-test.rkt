@@ -2,11 +2,11 @@
 
 (require rackunit
          rackunit/text-ui
-         "../syntax/class.rkt"
-         "../syntax/variant.rkt"
-         "../syntax/diagnose.rkt"
-         "../parser/ast.rkt"
-         "../parser/parser.rkt")
+         "../syntax/component/class.rkt"
+         "../syntax/component/variant.rkt"
+         "../syntax/util/diagnose.rkt"
+         "../parser/util/ast.rkt"
+         "../parser/component/parser.rkt")
 
 ;; ============================================================
 ;; Syntax Class Diagnostic Tests

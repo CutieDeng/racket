@@ -11,15 +11,15 @@
 
 (require rackunit
          rackunit/text-ui
-         "../parser/frontend.rkt"
-         "../parser/ast.rkt"
-         "../semantic/control-flow.rkt"
-         "../semantic/inline.rkt"
-         "../pipeline/regalloc/abi.rkt"
-         "../pipeline/regalloc/abi-config.rkt"
-         "../pipeline/regalloc/abi-infer.rkt"
-         "../pipeline/pipeline.rkt"
-         "../codegen/emit.rkt"
+         "../parser/component/frontend.rkt"
+         "../parser/util/ast.rkt"
+         "../semantic/util/control-flow.rkt"
+         "../semantic/util/inline.rkt"
+         "../pipeline/component/regalloc/abi.rkt"
+         "../pipeline/component/regalloc/abi-config.rkt"
+         "../pipeline/component/regalloc/abi-infer.rkt"
+         "../pipeline/component/pipeline.rkt"
+         "../codegen/component/emit.rkt"
          racket/intbits
          racket/file)
 

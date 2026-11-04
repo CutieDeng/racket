@@ -2,11 +2,11 @@
 
 (require rackunit
          rackunit/text-ui
-         "../parser/frontend.rkt"
-         "../parser/ast.rkt"
-         "../parser/comments.rkt"
-         "../pipeline/sched-model.rkt"
-         "../codegen/emit.rkt")
+         "../parser/component/frontend.rkt"
+         "../parser/util/ast.rkt"
+         "../parser/util/comments.rkt"
+         "../pipeline/component/sched-model.rkt"
+         "../codegen/component/emit.rkt")
 
 ;; ============================================================
 ;; 注释透传 (parser/comments.rkt + emit) 与调度模型外置

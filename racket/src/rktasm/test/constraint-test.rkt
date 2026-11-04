@@ -2,7 +2,7 @@
 
 (require rackunit
          rackunit/text-ui
-         "../syntax/constraint.rkt")
+         "../syntax/util/constraint.rkt")
 
 ;; ============================================================
 ;; syntax/constraint.rkt 单元测试

@@ -14,8 +14,8 @@
 
 (require rackunit
          rackunit/text-ui
-         "../pipeline/regalloc/abi.rkt"
-         "../pipeline/regalloc/abi-config.rkt"
+         "../pipeline/component/regalloc/abi.rkt"
+         "../pipeline/component/regalloc/abi-config.rkt"
          racket/intbits
          racket/file)
 

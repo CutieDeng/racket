@@ -4,7 +4,7 @@
          rackunit/text-ui
          racket/runtime-path
          racket/file
-         "../cli/as.rkt")            ; in-process 汇编 (assemble)
+         "../driver/as.rkt")            ; in-process 汇编 (assemble)
 
 (define-runtime-path deflate-chain-source "../example/019-deflate-fixed-chain.asm")
 

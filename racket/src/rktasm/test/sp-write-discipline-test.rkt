@@ -2,8 +2,8 @@
 
 (require rackunit
          rackunit/text-ui
-         "../parser/frontend.rkt"
-         "../semantic/control-flow.rkt"
+         "../parser/component/frontend.rkt"
+         "../semantic/util/control-flow.rkt"
          racket/pvector)
 
 (define (source->fn source #:syntax [syntax 'sexp])

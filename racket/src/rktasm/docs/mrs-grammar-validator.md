@@ -80,11 +80,11 @@ util 不读写文件、无模块级可变状态；store 与角色缓存是有状
 - 汇编器与 ARM ARM 的出入（clang∧gas 为验收标准）沿用已有例外表。
 - B1 不改变能进入下游的指令集合：AST 仍由 gnu-parser 产生（B2b 补齐，§8）。
 - 特性：MRS 收的编码多于 clang 21 与 gas 2.42 认识的（SVE2p3、LUTv3 等），校验不按目标特性筛；这些指令按 MRS 语法收下，汇编器不收（§7 表中的 43 行）。
-- `<systemreg>`：Instructions.json 只列两个代表名（ACTLR_EL3、ACTLR_EL2）。生成时把这些选项的候选换成 `sysreg-table.rktd`（Registers.json 导出，676 个具名寄存器）的全部名字；名字到编码仍由 `syntax/sysreg.rkt` 查。
+- `<systemreg>`：Instructions.json 只列两个代表名（ACTLR_EL3、ACTLR_EL2）。生成时把这些选项的候选换成 `sysreg-table.rktd`（Registers.json 导出，676 个具名寄存器）的全部名字；名字到编码仍由 `syntax/component/sysreg.rkt` 查。
 
 ## 6. B2a：按编码的读写角色
 
-旧实现（`semantic/use-def.rkt`）按助记符查模式表（`use-def-patterns.rktd`，由 MRS 约束数据导出）、按操作数位置给角色；同一助记符的不同编码（AdvSIMD `BCAX Vd` 只写，SVE `BCAX Zdn` 读写）共用一个模式，累加类（`FMLA`、`SDOT`、`SHA256H` …）只记一个角色。
+旧实现（`semantic/component/use-def.rkt`）按助记符查模式表（`use-def-patterns.rktd`，由 MRS 约束数据导出）、按操作数位置给角色；同一助记符的不同编码（AdvSIMD `BCAX Vd` 只写，SVE `BCAX Zdn` 读写）共用一个模式，累加类（`FMLA`、`SDOT`、`SHA256H` …）只记一个角色。
 
 新实现：
 
@@ -157,7 +157,7 @@ clang 21 在 `luti4 {z0.b-z3.b}, zt0, {z1-z2}`（首寄存器为奇数）上崩�
 
 ## 9. 调度器的访存、屏障与 NZCV（2026-11-04）
 
-原先按助记符的表（`pipeline/schedule.rkt`）：访存只列基本 ld/st（`ld1r`、SVE/SME 加载存储、原子、MOPS、`ldapr` … 不算访存，可被重排过存储）；`ccmp`/`ccmn` 只记读 NZCV（实际也写）；`fcmp`、`fccmp`、`fcsel`、SVE 比较/`while*`/`ptest` 未列；`dsb`/`dmb`/`isb`/`msr`/`mrs`/`svc`/提示不是屏障。只影响 `--sched`/`--sched-only` 调度的函数。
+原先按助记符的表（`pipeline/component/schedule.rkt`）：访存只列基本 ld/st（`ld1r`、SVE/SME 加载存储、原子、MOPS、`ldapr` … 不算访存，可被重排过存储）；`ccmp`/`ccmn` 只记读 NZCV（实际也写）；`fcmp`、`fccmp`、`fcsel`、SVE 比较/`while*`/`ptest` 未列；`dsb`/`dmb`/`isb`/`msr`/`mrs`/`svc`/提示不是屏障。只影响 `--sched`/`--sched-only` 调度的函数。
 
 改为按匹配到的编码（`grammar/util/effects.rkt`，纯）：生成时记下每个编码在 A64 指令组树里的路径（`encoding-group`，如 `ldst/memop`、`sve/sve_memcld/sve_mem_cld_si`、`control/barriers`），规则按 ARM ARM（MRS 无伪码）：
 

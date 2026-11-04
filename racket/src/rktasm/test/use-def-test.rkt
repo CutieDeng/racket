@@ -2,8 +2,8 @@
 
 (require rackunit
          rackunit/text-ui
-         "../parser/ast.rkt"
-         "../semantic/use-def.rkt")
+         "../parser/util/ast.rkt"
+         "../semantic/component/use-def.rkt")
 
 ;; ============================================================
 ;; semantic/use-def.rkt 单元测试

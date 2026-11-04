@@ -23,8 +23,8 @@
          racket/string
          "match.rkt"
          "bits.rkt"
-         "../../syntax/constraint.rkt"
-         "../../syntax/memory-spec.rkt")
+         "../../syntax/util/constraint.rkt"
+         "../../syntax/util/memory-spec.rkt")
 
 (provide check-bindings)
 

@@ -17,11 +17,11 @@
   (or (getenv "RKTASM") default-rktasm-dir))
 
 (define gnu-writer-path
-  (build-path rktasm-dir "parser" "gnu-writer.rkt"))
+  (build-path rktasm-dir "parser" "component" "gnu-writer.rkt"))
 (define ast-path
-  (build-path rktasm-dir "parser" "ast.rkt"))
+  (build-path rktasm-dir "parser" "util" "ast.rkt"))
 (define sched-model-path
-  (build-path rktasm-dir "pipeline" "sched-model.rkt"))
+  (build-path rktasm-dir "pipeline" "component" "sched-model.rkt"))
 
 (unless (file-exists? gnu-writer-path)
   (error 'asm/gen "rktasm 未找到 (设 RKTASM 环境变量): ~a" gnu-writer-path))

@@ -3,15 +3,15 @@
 (require rackunit
          rackunit/text-ui
          racket/runtime-path
-         "../parser/frontend.rkt"
-         "../parser/ast.rkt"
-         "../semantic/control-flow.rkt"
-         "../semantic/inline.rkt"
-         "../pipeline/pipeline.rkt"
-         "../pipeline/regalloc/abi-config.rkt"
-         "../codegen/emit.rkt"
+         "../parser/component/frontend.rkt"
+         "../parser/util/ast.rkt"
+         "../semantic/util/control-flow.rkt"
+         "../semantic/util/inline.rkt"
+         "../pipeline/component/pipeline.rkt"
+         "../pipeline/component/regalloc/abi-config.rkt"
+         "../codegen/component/emit.rkt"
          racket/pvector
-         (prefix-in cli: "../cli/as.rkt"))
+         (prefix-in cli: "../driver/as.rkt"))
 
 ;; ============================================================
 ;; GNU frontend tests

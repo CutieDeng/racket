@@ -2,10 +2,10 @@
 
 (require rackunit
          rackunit/text-ui
-         "../codegen/emit.rkt"
-         "../semantic/control-flow.rkt"
-         "../parser/ast.rkt"
-         "../parser/parser.rkt"
+         "../codegen/component/emit.rkt"
+         "../semantic/util/control-flow.rkt"
+         "../parser/util/ast.rkt"
+         "../parser/component/parser.rkt"
          racket/pvector)
 
 ;; ============================================================

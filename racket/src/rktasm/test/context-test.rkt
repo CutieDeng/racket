@@ -15,11 +15,11 @@
 
 (require rackunit
          rackunit/text-ui
-         "../parser/frontend.rkt"
-         "../parser/ast.rkt"
-         "../semantic/apply-contexts.rkt"
-         (only-in "../semantic/control-flow.rkt" build-cfg cfg-get-function)
-         (only-in "../pipeline/pipeline.rkt"
+         "../parser/component/frontend.rkt"
+         "../parser/util/ast.rkt"
+         "../semantic/util/apply-contexts.rkt"
+         (only-in "../semantic/util/control-flow.rkt" build-cfg cfg-get-function)
+         (only-in "../pipeline/component/pipeline.rkt"
                   check-no-undefined-gpr-virtuals declared-param-reg-symbols))
 
 ;; 解析 GNU 源到扁平 item 列表

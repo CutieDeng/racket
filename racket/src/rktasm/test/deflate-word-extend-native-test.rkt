@@ -5,7 +5,7 @@
          racket/file
          racket/runtime-path)
 
-(require (only-in "../cli/as.rkt" assemble))   ; in-process 汇编
+(require (only-in "../driver/as.rkt" assemble))   ; in-process 汇编
 (define-runtime-path word-extend-source "../example/023-deflate-fixed-chain-word-extend.asm")
 (define-runtime-path word-dispatch-source "../example/026-deflate-default-word-dispatch.asm")
 

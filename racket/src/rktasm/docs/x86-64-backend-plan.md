@@ -13,7 +13,7 @@
 
 ## 1. "MRS 等价物"：数据从哪里来
 
-ARM 侧的根基是 Arm 官方 **Machine Readable Architecture Specification**（AARCHMRS，BSD 许可，`data/aarchmrs/` 固定版本 + sha256）：`Instructions.json` 生成语法/校验表（`syntax/gen-instruction-spec.rkt`）、编码表（`encode/tool/mrs-converter.rkt`）、use/def 模式（`semantic/gen-use-def.rkt`，由操作数字段名 Rd/Rn/Rdn 推导），`Registers.json` 生成系统寄存器表。**已验证**（实读源码）。
+ARM 侧的根基是 Arm 官方 **Machine Readable Architecture Specification**（AARCHMRS，BSD 许可，`data/aarchmrs/` 固定版本 + sha256）：`Instructions.json` 生成语法/校验表（`driver/gen-instruction-spec.rkt`）、编码表（`driver/mrs-converter.rkt`）、use/def 模式（`driver/gen-use-def.rkt`，由操作数字段名 Rd/Rn/Rdn 推导），`Registers.json` 生成系统寄存器表。**已验证**（实读源码）。
 
 x86-64 没有同等的厂商 JSON 规范；按"数据驱动、固定版本、离线可再生"的同一原则，各层的替代来源如下：
 
@@ -43,7 +43,7 @@ x86-64 没有同等的厂商 JSON 规范；按"数据驱动、固定版本、离
 
 x86-64 模块需要的部件（对应 ARM 侧的层，但独立实现）：
 
-1. `operand/x86.rkt`：当前 `reg-class/c = 'x 'w 'z` 是 AArch64 专属（**已验证**，`operand/operand.rkt`）。x86 需要：同一 GPR 的 8/16/32/64 位视图（`al/ax/eax/rax`，高 8 位 `ah` 类只读不分配），xmm/ymm/zmm 同寄存器三视图，掩码 k0–k7，内存操作数 `[base + index*scale + disp]`（+ RIP 相对、`{1toN}` 广播、`{k}{z}` 掩码），立即数宽度（imm8/imm32 符号扩展规则）。
+1. `operand/x86.rkt`：当前 `reg-class/c = 'x 'w 'z` 是 AArch64 专属（**已验证**，`operand/util/operand.rkt`）。x86 需要：同一 GPR 的 8/16/32/64 位视图（`al/ax/eax/rax`，高 8 位 `ah` 类只读不分配），xmm/ymm/zmm 同寄存器三视图，掩码 k0–k7，内存操作数 `[base + index*scale + disp]`（+ RIP 相对、`{1toN}` 广播、`{k}{z}` 掩码），立即数宽度（imm8/imm32 符号扩展规则）。
 2. `syntax/x86`：由 XED 生成 instruction-spec/variant/alias 表（Intel 语法助记符与操作数顺序，目的在前，与现有 DSL 习惯一致）。
 3. `semantic/x86`：use/def 由 XED 操作数 r/w + 隐式操作数 + FLAGS 生成；EFLAGS 作为伪寄存器进入依赖链（不参与着色）；部分更新表（`inc/dec` 不写 CF；`adcx` 只写 CF、`adox` 只写 OF——ADX 存在的理由，Montgomery 乘的两条进位链可并行）。
 4. `config/abi.rktd` 加 `sysv-amd64`：args rdi rsi rdx rcx r8 r9；返回 rax(:rdx)；callee-saved rbx rbp r12–r15；xmm 全 caller-saved；`special-regs (sp rsp) (fp rbp)`；红区 128B（叶函数可用）；调用点 16B 栈对齐。`win64` 后置（args rcx rdx r8 r9，shadow space 32B，xmm6–15 callee-saved）。
@@ -89,7 +89,7 @@ x86-64 模块需要的部件（对应 ARM 侧的层，但独立实现）：
 **X1-1 已落地（2026-10-21，已验证）**——物理寄存器模式的端到端闭环：
 - 模块文件 `rktasm/x86/{spec,parse,emit,as}.rkt`（见 `x86/README.md`）；`data/xed-x86.rktd` 为生成物不入库
   （`.gitignore`），从 pin 住的 XED checkout 用 `xed-convert.rkt` 再生。`.for var, lo, hi` / `${expr}`
-  直接复用 `parser/unroll.rkt`（唯一与 AArch64 管线共享的代码）。
+  直接复用 `parser/util/unroll.rkt`（唯一与 AArch64 管线共享的代码）。
 - 首个内核 `crypto/asm/x86/sha256.asm`（SHA-NI，从已验证的 intrinsics 逐条转写，状态驻寄存器跨块）→
   `rktcrypto_sha256_x86.S`，`rktcrypto_sha256.c` 在 x86-64 ELF 上分派；守卫 `__x86_64__ && __ELF__`，
   非 ELF x86-64 仍走 intrinsics。维护脚本 `crypto/asm/x86/regen-x86.sh {regen|check|gate|list}`。
@@ -101,7 +101,7 @@ x86-64 模块需要的部件（对应 ARM 侧的层，但独立实现）：
 - 未做（X1-2/X1-3）：虚拟寄存器 + 图着色分配、SysV 自动序幕/`.frame`/`.alloca`、两地址改写、
   Zen 5 调度模型；编码器 X4 仍后置。
 
-**X1-2a 已落地（2026-10-21，已验证）**——`rktasm/x86/regalloc.rkt`：指令级活跃性 + 含物理寄存器的干涉图 +
+**X1-2a 已落地（2026-10-21，已验证）**——`rktasm/x86/util/regalloc.rkt`：指令级活跃性 + 含物理寄存器的干涉图 +
 拷贝合并 + Chaitin-Briggs 着色，无溢出；SysV 入参预着色。`sha256.asm` 改为虚拟寄存器（xmm0 物理，
 为 `sha256rnds2` 隐式操作数）；分配结果 10 个向量寄存器（t 复用 xmm0 的空闲区间）。lan-11 gate 0/3001，
 harness asm 2666 MB/s（物理版 2665），integration 77/77，基准 sha256 2678 MB/s。主机端

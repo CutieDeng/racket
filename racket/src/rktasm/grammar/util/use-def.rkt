@@ -14,7 +14,7 @@
 
 (require racket/list
          racket/match
-         "../../parser/ast.rkt"
+         "../../parser/util/ast.rkt"
          "grammar.rkt"
          "match.rkt"
          "check.rkt"

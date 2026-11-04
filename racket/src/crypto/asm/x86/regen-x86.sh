@@ -11,7 +11,7 @@
 # target ISA (SHA-NI/AES-NI/...) on the running CPU, i.e. lan-11-class hardware.
 set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)        # racket/src/crypto
-RKTASM="$ROOT/../rktasm/x86/as.rkt"
+RKTASM="$ROOT/../rktasm/driver/x86-as.rkt"
 RACKET=${RACKET:-racket}
 CC=${CC:-cc}
 # kernel | .S output | harness | extra harness sources (every kernel .S of the table is linked into every gate,

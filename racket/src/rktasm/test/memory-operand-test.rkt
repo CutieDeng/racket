@@ -2,10 +2,10 @@
 
 (require rackunit
          rackunit/text-ui
-         "../parser/ast.rkt"
-         "../syntax/memory-spec.rkt"
-         "../syntax/memory-operand.rkt"
-         "../syntax/validator.rkt")
+         "../parser/util/ast.rkt"
+         "../syntax/util/memory-spec.rkt"
+         "../syntax/util/memory-operand.rkt"
+         "../syntax/component/validator.rkt")
 
 ;; ============================================================
 ;; 内存操作数: 缩放推导 (memory-spec.rkt)、按模板排列与写法核对

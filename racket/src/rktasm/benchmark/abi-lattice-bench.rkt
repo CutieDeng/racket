@@ -8,8 +8,8 @@
 ;; 用法：
 ;;   racket benchmark/abi-lattice-bench.rkt
 
-(require "../pipeline/regalloc/abi.rkt"
-         "../pipeline/regalloc/abi-config.rkt")
+(require "../pipeline/component/regalloc/abi.rkt"
+         "../pipeline/component/regalloc/abi-config.rkt")
 
 (define (bench name iters thunk)
   (collect-garbage)

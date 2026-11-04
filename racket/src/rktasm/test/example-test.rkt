@@ -10,14 +10,14 @@
 
 (require rackunit
          rackunit/text-ui
-         "../parser/frontend.rkt"
-         "../parser/ast.rkt"
-         "../semantic/control-flow.rkt"
-         "../semantic/inline.rkt"
-         "../semantic/ipa-callconv.rkt"
-         "../pipeline/pipeline.rkt"
-         "../pipeline/regalloc/abi-config.rkt"
-         "../codegen/emit.rkt")
+         "../parser/component/frontend.rkt"
+         "../parser/util/ast.rkt"
+         "../semantic/util/control-flow.rkt"
+         "../semantic/util/inline.rkt"
+         "../semantic/util/ipa-callconv.rkt"
+         "../pipeline/component/pipeline.rkt"
+         "../pipeline/component/regalloc/abi-config.rkt"
+         "../codegen/component/emit.rkt")
 
 (define here (path-only (syntax-source #'here)))
 (define repo-dir (simplify-path (build-path here "..")))

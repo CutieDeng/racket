@@ -2,13 +2,13 @@
 
 (require rackunit
          rackunit/text-ui
-         "../parser/frontend.rkt"
-         "../parser/ast.rkt"
-         "../semantic/control-flow.rkt"
-         "../pipeline/pipeline.rkt"
-         "../pipeline/regalloc/abi.rkt"
-         "../pipeline/regalloc/types.rkt"
-         "../codegen/emit.rkt"
+         "../parser/component/frontend.rkt"
+         "../parser/util/ast.rkt"
+         "../semantic/util/control-flow.rkt"
+         "../pipeline/component/pipeline.rkt"
+         "../pipeline/component/regalloc/abi.rkt"
+         "../pipeline/component/regalloc/types.rkt"
+         "../codegen/component/emit.rkt"
          racket/intmap
          racket/intbits
          racket/pvector)

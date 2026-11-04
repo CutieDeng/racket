@@ -2,8 +2,8 @@
 
 (require rackunit
          rackunit/text-ui
-         "../encode/loader.rkt"
-         "../encode/encode.rkt"
+         "../encode/component/loader.rkt"
+         "../encode/util/encode.rkt"
          (only-in racket/pvector
                   pvector?
                   pvector-length))
@@ -14,7 +14,7 @@
 
 (define here (path-only (syntax-source #'here)))
 (define root (simplify-path (build-path here "..")))
-(define config-dir (build-path root "encode" "config-generated"))
+(define config-dir (build-path root "encode" "data" "config-generated"))
 
 (define (rktd? p)
   (regexp-match? #rx"\\.rktd$" (path->string p)))

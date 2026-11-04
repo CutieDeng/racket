@@ -3,9 +3,9 @@
 (require racket/list
          racket/runtime-path
          racket/string
-         "../../parser/frontend.rkt"
-         "../../semantic/control-flow.rkt"
-         "../../semantic/public-abi.rkt")
+         "../../parser/component/frontend.rkt"
+         "../../semantic/util/control-flow.rkt"
+         "../../semantic/component/public-abi.rkt")
 
 (provide
  root-relative-path

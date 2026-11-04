@@ -2,16 +2,16 @@
 
 (require rackunit
          rackunit/text-ui
-         "../parser/frontend.rkt"
-         "../parser/ast.rkt"
-         "../semantic/control-flow.rkt"
-         "../semantic/inline.rkt"
-         "../semantic/function-clone.rkt"
-         "../semantic/ipa-callconv.rkt"
-         "../pipeline/regalloc/abi-config.rkt"
+         "../parser/component/frontend.rkt"
+         "../parser/util/ast.rkt"
+         "../semantic/util/control-flow.rkt"
+         "../semantic/util/inline.rkt"
+         "../semantic/util/function-clone.rkt"
+         "../semantic/util/ipa-callconv.rkt"
+         "../pipeline/component/regalloc/abi-config.rkt"
          racket/pvector
          racket/intmap
-         (prefix-in cli: "../cli/as.rkt"))
+         (prefix-in cli: "../driver/as.rkt"))
 
 (define (ok-items results)
   (for/list ([r (in-list (parse-results-items results))]

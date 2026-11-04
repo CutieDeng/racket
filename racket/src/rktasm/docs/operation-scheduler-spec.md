@@ -80,7 +80,7 @@ A/B 与回归对照）。
 | `str` / `stp` | 1 |
 | 其它 ALU（add/sub/adc/csel/mov/and/orr/movz/movk/extr…） | 1 |
 
-模型已外置为数据文件 `data/latency.rktd`（`pipeline/sched-model.rkt` 加载；`--sched-model <名字或路径>` / `ASMP_SCHED_MODEL` 选择，默认 apple-m 与内置表逐值一致），默认值须使域乘节点在关键路径计算中占主导。
+模型已外置为数据文件 `data/latency.rktd`（`pipeline/component/sched-model.rkt` 加载；`--sched-model <名字或路径>` / `ASMP_SCHED_MODEL` 选择，默认 apple-m 与内置表逐值一致），默认值须使域乘节点在关键路径计算中占主导。
 
 ### 3.4 列表调度算法（压力感知）
 
@@ -210,7 +210,7 @@ emit scheduled
 
 ## 8. 交付物
 
-- `pipeline/schedule.rkt`（调度器实现）。
+- `pipeline/component/schedule.rkt`（调度器实现）。
 - `test/schedule-test.rkt`（单元测试 U1-U7）。
 - 流水线挂载 + `*enable-scheduler*` / `ASMP_NO_SCHED` 开关 + `ASMP_SCHED_PLIMIT`。
 - 本文档更新"实测结果"节（阶段 C 后回填 cyc 与验收结论）。

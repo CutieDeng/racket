@@ -17,7 +17,7 @@
 (require racket/list
          racket/match
          racket/string
-         "../../parser/ast.rkt")
+         "../../parser/util/ast.rkt")
 
 (provide instruction->text)
 

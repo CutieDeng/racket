@@ -8,13 +8,13 @@
 
 (require rackunit
          rackunit/text-ui
-         "../../parser/frontend.rkt"
-         "../../parser/ast.rkt"
-         "../../semantic/control-flow.rkt"
-         "../../semantic/inline.rkt"
-         "../../pipeline/pipeline.rkt"
-         "../../pipeline/regalloc/abi-config.rkt"
-         "../../codegen/emit.rkt")
+         "../../parser/component/frontend.rkt"
+         "../../parser/util/ast.rkt"
+         "../../semantic/util/control-flow.rkt"
+         "../../semantic/util/inline.rkt"
+         "../../pipeline/component/pipeline.rkt"
+         "../../pipeline/component/regalloc/abi-config.rkt"
+         "../../codegen/component/emit.rkt")
 
 ;; ============================================================
 ;; 辅助函数

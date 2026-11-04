@@ -2,9 +2,9 @@
 
 (require rackunit
          rackunit/text-ui
-         "../semantic/control-flow.rkt"
-         "../parser/ast.rkt"
-         "../parser/parser.rkt"
+         "../semantic/util/control-flow.rkt"
+         "../parser/util/ast.rkt"
+         "../parser/component/parser.rkt"
          racket/pvector)
 
 ;; ============================================================

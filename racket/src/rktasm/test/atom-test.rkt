@@ -3,9 +3,9 @@
 (require rackunit
          rackunit/text-ui
          racket/match
-         "../parser/ast.rkt"
-         "../parser/parser.rkt"
-         "../codegen/emit.rkt")
+         "../parser/util/ast.rkt"
+         "../parser/component/parser.rkt"
+         "../codegen/component/emit.rkt")
 
 ;; ============================================================
 ;; AST 和 Emit 测试

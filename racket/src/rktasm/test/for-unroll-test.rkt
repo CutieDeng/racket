@@ -15,7 +15,7 @@
 
 (require rackunit
          rackunit/text-ui
-         "../parser/unroll.rkt")
+         "../parser/util/unroll.rkt")
 
 ;; expand a list of source line strings -> list of expanded line strings
 ;; (a "line" is (list text line-number prov); car is the text)

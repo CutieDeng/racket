@@ -10,7 +10,7 @@
 ;; 同时校验 '=' ⟺ (and (not (reg<? a b)) (not (reg<? b a)))。
 ;; 1e5 随机对 + 定向边界对 (数值 id vs 符号 id、物理 vs 虚拟、各 class)。
 
-(require "../pipeline/regalloc/types.rkt")
+(require "../pipeline/component/regalloc/types.rkt")
 
 (define classes '(gpr fpr predicate other))
 

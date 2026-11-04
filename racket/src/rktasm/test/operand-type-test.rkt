@@ -2,8 +2,8 @@
 
 (require rackunit
          rackunit/text-ui
-         "../parser/ast.rkt"
-         "../syntax/operand-type.rkt")
+         "../parser/util/ast.rkt"
+         "../syntax/util/operand-type.rkt")
 
 ;; ============================================================
 ;; syntax/operand-type.rkt 单元测试

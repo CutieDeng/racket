@@ -8,8 +8,8 @@
          "../grammar/util/validate.rkt"
          "../grammar/util/use-def.rkt"
          "../grammar/component/store.rkt"
-         "../parser/ast.rkt"
-         "../parser/gnu-parser.rkt")
+         "../parser/util/ast.rkt"
+         "../parser/component/gnu-parser.rkt")
 
 ;; ============================================================
 ;; MRS 语法校验 (docs/mrs-grammar-validator.md)

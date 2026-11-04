@@ -2,9 +2,9 @@
 
 (require rackunit
          rackunit/text-ui
-         "../parser/frontend.rkt"
-         "../semantic/control-flow.rkt"
-         "../semantic/save-verify.rkt")
+         "../parser/component/frontend.rkt"
+         "../semantic/util/control-flow.rkt"
+         "../semantic/component/save-verify.rkt")
 
 ;; 将源码字符串编译为首个函数并执行 save!/load! 验证
 (define (verify-source source)

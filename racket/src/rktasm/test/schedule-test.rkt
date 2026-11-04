@@ -3,10 +3,10 @@
 ;; 操作级列表调度器单元测试 (docs/operation-scheduler-spec.md §5.1)
 
 (require rackunit
-         "../pipeline/schedule.rkt"
-         "../pipeline/regalloc/types.rkt"
-         "../parser/ast.rkt"
-         "../parser/gnu-parser.rkt")
+         "../pipeline/component/schedule.rkt"
+         "../pipeline/component/regalloc/types.rkt"
+         "../parser/util/ast.rkt"
+         "../parser/component/gnu-parser.rkt")
 
 (define (vreg name) (reg-id 'gpr 64 name #t))
 (define (mk idx uses defs [lat 1] [mem 'none]) (sched-node idx #f uses defs lat mem))

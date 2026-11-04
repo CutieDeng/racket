@@ -6,14 +6,14 @@
 
 (require rackunit
          rackunit/text-ui
-         "../parser/frontend.rkt"
-         "../parser/ast.rkt"
-         "../semantic/control-flow.rkt"
-         "../pipeline/regalloc/abi.rkt"
-         "../pipeline/regalloc/abi-config.rkt"
-         "../pipeline/regalloc/abi-infer.rkt"
-         "../pipeline/regalloc/liveness.rkt"
-         "../pipeline/regalloc/interference.rkt"
+         "../parser/component/frontend.rkt"
+         "../parser/util/ast.rkt"
+         "../semantic/util/control-flow.rkt"
+         "../pipeline/component/regalloc/abi.rkt"
+         "../pipeline/component/regalloc/abi-config.rkt"
+         "../pipeline/component/regalloc/abi-infer.rkt"
+         "../pipeline/util/regalloc/liveness.rkt"
+         "../pipeline/util/regalloc/interference.rkt"
          racket/intbits)
 
 ;; 初始化配置文件路径

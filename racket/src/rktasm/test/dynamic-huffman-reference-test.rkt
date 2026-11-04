@@ -7,7 +7,7 @@
          racket/runtime-path
          "../research/deflate-optimization/dynamic-huffman-reference.rkt")
 
-(define-runtime-path cli-source "../cli/as.rkt")
+(define-runtime-path cli-source "../driver/as.rkt")
 (define-runtime-path dynamic-litonly-source "../example/020-deflate-dynamic-litonly.asm")
 (define-runtime-path dynamic-litfreq-source "../example/021-deflate-dynamic-litfreq.asm")
 (define-runtime-path dynamic-litlen-source "../example/022-deflate-dynamic-litlen-balanced.asm")

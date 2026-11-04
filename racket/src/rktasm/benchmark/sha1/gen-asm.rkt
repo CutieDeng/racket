@@ -3,13 +3,13 @@
 
 ;; gen-asm.rkt - 从 DSL 生成 SHA1 汇编代码
 
-(require "../../parser/frontend.rkt"
-         "../../parser/ast.rkt"
-         "../../semantic/control-flow.rkt"
-         "../../semantic/inline.rkt"
-         "../../pipeline/pipeline.rkt"
-         "../../pipeline/regalloc/abi-config.rkt"
-         "../../codegen/emit.rkt"
+(require "../../parser/component/frontend.rkt"
+         "../../parser/util/ast.rkt"
+         "../../semantic/util/control-flow.rkt"
+         "../../semantic/util/inline.rkt"
+         "../../pipeline/component/pipeline.rkt"
+         "../../pipeline/component/regalloc/abi-config.rkt"
+         "../../codegen/component/emit.rkt"
          racket/string)
 
 (define default-source "../../example/000-neon-sha1.d")

@@ -14,7 +14,7 @@
 ;; 操作数, 或没有编码匹配 (汇编器扩展写法) 时原样返回。
 
 (require racket/list
-         "../../parser/ast.rkt"
+         "../../parser/util/ast.rkt"
          "match.rkt"
          "use-def.rkt")
 

@@ -121,7 +121,7 @@ SVE 逻辑立即数 (`and/orr/eor/dupm` 的 `imm13`) 写作 `(bitmask-imm elem)`
 
 ```bash
 # 生成 instruction-spec.rktd (唯一核心文件)
-racket syntax/gen-instruction-spec.rkt
+racket driver/gen-instruction-spec.rkt
 
 # 可选参数:
 #   -j <path>  指定 Instructions.json 路径
@@ -132,7 +132,7 @@ racket syntax/gen-instruction-spec.rkt
 
 ```bash
 # 从 instruction-spec.rktd 重建所有缓存
-racket syntax/gen-cached.rkt
+racket driver/gen-cached.rkt
 
 # 可选参数:
 #   -s <path>  指定 instruction-spec.rktd 路径
@@ -143,10 +143,10 @@ racket syntax/gen-cached.rkt
 
 ```bash
 # 1. 从 MRS JSON 提取核心数据
-racket syntax/gen-instruction-spec.rkt
+racket driver/gen-instruction-spec.rkt
 
 # 2. 重建所有缓存
-racket syntax/gen-cached.rkt
+racket driver/gen-cached.rkt
 ```
 
 ## Layer 计算规则

@@ -2,10 +2,10 @@
 
 (require rackunit
          rackunit/text-ui
-         "../parser/ast.rkt"
-         "../syntax/validator.rkt"
-         "../syntax/bitfield-alias.rkt"
-         "../semantic/use-def.rkt")
+         "../parser/util/ast.rkt"
+         "../syntax/component/validator.rkt"
+         "../syntax/util/bitfield-alias.rkt"
+         "../semantic/component/use-def.rkt")
 
 ;; validator 通过相对路径加载数据文件，确保 cwd 为项目根目录
 (define project-root

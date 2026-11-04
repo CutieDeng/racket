@@ -24,7 +24,7 @@ So a fresh checkout builds with only a C toolchain; asmp is needed only to
 The table is authoritative against `asm/regen.sh`'s TABLE (the `source → .S`
 mapping is machine-checked by `regen.sh check`). **source kind**: *gen* = a
 generator emits the `.asm` — Racket emitters under `asm/gen/` that `require`
-asmp's `parser/gnu-writer.rkt` (construct AST, deterministic serialization,
+asmp's `parser/component/gnu-writer.rkt` (construct AST, deterministic serialization,
 reparse self-check; all five legacy `.py` text generators were migrated in
 Phase F, see `../ASM-ENHANCEMENT-PLAN.md`); *hand-.asm* = a hand-scheduled
 `.asm` with named virtual registers

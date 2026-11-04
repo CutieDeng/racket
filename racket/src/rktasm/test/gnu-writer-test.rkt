@@ -23,9 +23,9 @@
 (require rackunit
          rackunit/text-ui
          racket/runtime-path
-         "../parser/gnu-writer.rkt"
-         "../parser/frontend.rkt"
-         "../parser/ast.rkt")
+         "../parser/component/gnu-writer.rkt"
+         "../parser/component/frontend.rkt"
+         "../parser/util/ast.rkt")
 
 ;; ------------------------------------------------------------
 ;; 样例程序: 覆盖全部构造器面

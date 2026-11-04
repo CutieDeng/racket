@@ -3,12 +3,12 @@
 (require rackunit
          rackunit/text-ui
          racket/runtime-path
-         "../parser/frontend.rkt"
-         "../semantic/control-flow.rkt"
-         "../semantic/public-abi.rkt"
-         "../codegen/emit.rkt"
+         "../parser/component/frontend.rkt"
+         "../semantic/util/control-flow.rkt"
+         "../semantic/component/public-abi.rkt"
+         "../codegen/component/emit.rkt"
          racket/pvector
-         (prefix-in cli: "../cli/as.rkt"))
+         (prefix-in cli: "../driver/as.rkt"))
 
 (define-runtime-path deflate-chain-source "../example/019-deflate-fixed-chain.asm")
 

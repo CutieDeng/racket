@@ -2,9 +2,9 @@
 
 (require rackunit
          rackunit/text-ui
-         "../parser/ast.rkt"
-         "../parser/parser.rkt"
-         "../syntax/validator.rkt")
+         "../parser/util/ast.rkt"
+         "../parser/component/parser.rkt"
+         "../syntax/component/validator.rkt")
 
 ;; validator 通过相对路径加载数据文件，确保 cwd 为项目根目录
 (define project-root
@@ -584,7 +584,7 @@
 ;; ============================================================
 ;; 需要引入 imm-range 以测试 constraint hint
 ;; ============================================================
-(require "../syntax/constraint.rkt")
+(require "../syntax/util/constraint.rkt")
 
 ;; ============================================================
 ;; 执行

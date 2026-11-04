@@ -16,13 +16,13 @@
 
 (require rackunit
          rackunit/text-ui
-         "../parser/frontend.rkt"
-         "../parser/ast.rkt"
-         "../semantic/control-flow.rkt"
-         "../semantic/inline.rkt"
+         "../parser/component/frontend.rkt"
+         "../parser/util/ast.rkt"
+         "../semantic/util/control-flow.rkt"
+         "../semantic/util/inline.rkt"
          racket/pvector
-         "../pipeline/pipeline.rkt"
-         "../codegen/emit.rkt")
+         "../pipeline/component/pipeline.rkt"
+         "../codegen/component/emit.rkt")
 
 ;; ============================================================
 ;; 辅助函数
