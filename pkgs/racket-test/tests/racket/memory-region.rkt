@@ -221,6 +221,43 @@
   (custodian-shutdown-all c))
 
 ;; ----------------------------------------
+;; Memory that only C refers to, allocated by code running in a region
+;; for objects of older generations outside the region: the list bits
+;; of a host segment (set by `list?`) and the symbol-table buckets of
+;; old gensyms (made by forcing their unique names). A region-local
+;; collection of the region must not free them.
+
+(let ()
+  (define collect-region (vm-eval '($primitive $collect-region)))
+  (define allocation-region (vm-eval '(foreign-procedure "(cs)allocation_region" () unsigned-32)))
+  (define make-gensym (vm-eval '(lambda () (($primitive gensym)))))
+  (define unique-name (vm-eval '(lambda (g) (($primitive gensym->unique-string) g))))
+  (for ([round 3])
+    (define host (for/list ([i 2000]) (for/list ([j 50]) j)))
+    (define gs (for/vector ([i 3000]) (make-gensym)))
+    (gc!)
+    (define c (make-memory-region-custodian))
+    (define r (call-with-memory-region c allocation-region))
+    (define n (call-with-memory-region
+               c
+               (lambda () (for/sum ([l (in-list host)]) (if (list? l) 1 0)))))
+    (define names (call-with-memory-region
+                   c
+                   (lambda () (for/vector ([g (in-vector gs)]) (unique-name g)))))
+    (call-with-memory-region c (lambda () (for ([i 20000]) (exact->inexact i))))
+    (collect-region r)
+    (collect-region r)
+    (custodian-shutdown-all c)
+    (for ([i 200]) (make-bytes 100000 7))
+    (gc!)
+    (check "list? in a region" (= n 2000))
+    (check "list? after a region-local collection"
+           (for/and ([l (in-list host)]) (list? l)))
+    (check "gensym names after a region-local collection"
+           (for/and ([g (in-vector gs)] [n (in-vector names)])
+             (equal? (unique-name g) n)))))
+
+;; ----------------------------------------
 ;; Futures and parallel threads allocate in the region of their
 ;; custodian, whether a future runs in a worker or when touched
 

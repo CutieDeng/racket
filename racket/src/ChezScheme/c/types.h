@@ -106,6 +106,11 @@ typedef int IFASLCODE;      /* fasl type codes */
 #define find_gc_room(tgc, s, g, t, n, x) find_gc_room_rgn_T(tgc, 0, s, g, t, n, ALREADY_PTR, x)
 #define find_gc_room_rgn(tgc, r, s, g, t, n, x) find_gc_room_rgn_T(tgc, r, s, g, t, n, ALREADY_PTR, x)
 #define find_room_voidp(tc, s, g, n, x) find_gc_room_rgn_T(THREAD_GC(tc), THREAD_GC(tc)->find_region, s, g, type_untyped, n, TO_VOIDP, x)
+/* memory in an older generation that only C refers to (list bits,
+   symbol-table buckets) is in region 0: a region-local collection
+   frees a region's segments of older generations, and nothing would
+   copy such memory out of them */
+#define find_room_voidp_untraced(tc, s, g, n, x) find_gc_room_rgn_T(THREAD_GC(tc), 0, s, g, type_untyped, n, TO_VOIDP, x)
 #define find_gc_room_voidp(tgc, s, g, n, x) find_gc_room_rgn_T(tgc, 0, s, g, type_untyped, n, TO_VOIDP, x)
 
 /* new-space inline allocation --- no mutex required */

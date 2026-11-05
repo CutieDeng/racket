@@ -611,7 +611,7 @@ void S_list_bits_set(ptr p, iptr bits) {
     if (si->generation == 0)
       newspace_find_room_voidp(tc, ptr_align(segment_bitmap_bytes), list_bits);
     else
-      find_room_voidp(tc, space_data, si->generation, ptr_align(segment_bitmap_bytes), list_bits);
+      find_room_voidp_untraced(tc, space_data, si->generation, ptr_align(segment_bitmap_bytes), list_bits);
 
     memset(list_bits, 0, segment_bitmap_bytes);
 
