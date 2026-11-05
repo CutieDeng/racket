@@ -60,7 +60,13 @@
 ;; transport read that feeds it (a reader and a writer thread would otherwise
 ;; step from the same machine value, or feed later bytes first).
 (struct dconn (mbox in out lock wlock step-lock
+               auth-lock       ; serializes dconn-request-client-auth! calls
                wake            ; semaphore posted when rbuf grows or the read direction ends (by any thread)
+               ;; a semaphore replaced and posted after every step: a thread waiting
+               ;; for the machine to reach some phase reads it before looking at
+               ;; the machine, then waits on its peek evt together with the
+               ;; transport, so a step another thread makes meanwhile wakes it
+               [stepped #:mutable]
                [pbuf #:mutable] ; the buffer transport reads land in (used only under step-lock); grows with the traffic
                role            ; 'client or 'server
                staged?         ; the handshake's own identity decision belongs to the caller
@@ -269,6 +275,9 @@
 (define (step/unlocked! d input)
   (define-values (m* out evs) (tls-step (unbox (dconn-mbox d)) input))
   (set-box! (dconn-mbox d) m*)
+  (let ([s (dconn-stepped d)])
+    (set-dconn-stepped! d (make-semaphore 0))
+    (semaphore-post s))
   (unless (zero? (bytes-length out)) (write-all! d out))
   (for ([e (in-list evs)]) (handle-event! d e)))
 
@@ -397,30 +406,32 @@
     [(and (exact-integer? g) (> g 0)) (note-pull! d tmp g) (step/unlocked! d (tls-input-bytes (subbytes tmp 0 g))) 'progress]
     [else 'none]))
 
-;; wait for transport input and feed it; a peer that closed its TLS write
-;; direction (close_notify) or the transport ends the wait with an error
-(define (read-some! d eof-message)
+;; Wait until `ready?` holds, feeding transport input meanwhile. Another
+;; thread may take and feed the very bytes this one waits for (a reader
+;; thread while a client renegotiates, a reader or writer while a server's
+;; request waits for the client's answer), so the wait also ends when any
+;; thread has stepped the machine. A peer that closed its TLS write direction
+;; (close_notify) or the transport ends the wait with an error.
+(define (wait-until! d ready? eof-message)
   (let loop ()
-    (when (dconn-read-closed? d) (raise (tls-error eof-message)))
-    (sync (dconn-in d))
-    (case (pull! d)
-      [(eof) (raise (tls-error eof-message))]
-      [(none) (loop)]
-      [else (void)])))
+    (define stepped (dconn-stepped d))       ; before looking at the machine
+    (unless (ready?)
+      (when (dconn-read-closed? d) (raise (tls-error eof-message)))
+      (sync (dconn-in d) (semaphore-peek-evt stepped))
+      (when (eq? (pull! d) 'eof) (raise (tls-error eof-message)))
+      (loop))))
 
 ;; run the handshake to the open connection (non-staged) or to the decision
 ;; point (staged); blocking reads from the transport
 (define (drive-handshake! d)
   (feed! d (tls-input-bytes #""))      ; emit the first flight (client) / start (server)
-  (let loop ()
-    (define m (unbox (dconn-mbox d)))
-    (case (machine-phase m)
-      [(open) (void)]
-      [(closed) (raise (tls-error "the connection closed during the handshake"))]
-      [(awaiting-decision) (set-dconn-pending! d (machine-pending m))]   ; staged: stop here
-      [else
-       (read-some! d "unexpected EOF from peer during the handshake")
-       (loop)])))
+  (wait-until! d (lambda () (memq (machine-phase (unbox (dconn-mbox d))) '(open closed awaiting-decision)))
+               "unexpected EOF from peer during the handshake")
+  (define m (unbox (dconn-mbox d)))
+  (case (machine-phase m)
+    [(closed) (raise (tls-error "the connection closed during the handshake"))]
+    [(awaiting-decision) (set-dconn-pending! d (machine-pending m))]   ; staged: stop here
+    [else (void)]))
 
 ;; =====================================================================
 ;; Public construction
@@ -434,7 +445,8 @@
   (define config (make-config-from role opts))
   (define m (if (eq? role 'client) (make-tls-client config) (make-tls-server config)))
   (define keylog (hash-ref opts 'keylog #f))
-  (define d (dconn (box m) in out (make-semaphore 1) (make-semaphore 1) (make-semaphore 1) (make-semaphore 0)
+  (define d (dconn (box m) in out (make-semaphore 1) (make-semaphore 1) (make-semaphore 1) (make-semaphore 1)
+                   (make-semaphore 0) (make-semaphore 0)
                    (make-bytes PULL-MIN)
                    role staged?
                    '() '() 0 #f #f
@@ -489,14 +501,16 @@
 ;; and yielding #f so that the caller retries
 (define (dconn-write-bytes d bs #:block? [block? #t])
   (define (retry-after evt) (wrap-evt evt (lambda (_) #f)))
+  (define stepped (dconn-stepped d))
   (cond
     [(machine-closed? d) (bytes-length bs)]   ; a fatal alert fired; writes go nowhere but do not raise
     [(dconn-write-closed? d) (raise (tls-error "write after the TLS write direction was closed"))]
     ;; a client answering a HelloRequest: the handshake must finish first; a
-    ;; non-blocking caller gets to wait for the peer's next flight instead
+    ;; non-blocking caller gets to wait for the peer's next flight, or for
+    ;; another thread's step, instead
     [(and (not block?) (not (eq? (machine-phase (unbox (dconn-mbox d))) 'open))
           (begin (pull! d) (not (eq? (machine-phase (unbox (dconn-mbox d))) 'open))))
-     (retry-after (dconn-in d))]
+     (retry-after (choice-evt (dconn-in d) (semaphore-peek-evt stepped)))]
     ;; leftovers of an earlier non-blocking write go before anything new; if
     ;; they still do not fit, wait for the transport
     [(and (not block?) (not (with-lock (dconn-wlock d) (dconn-flush/nonblock! d))))
@@ -555,27 +569,30 @@
 ;; and the given anchors) and the connection is open again; a peer that
 ;; declines, or the connection closing, raises.
 (define (dconn-request-client-auth! d require? anchors)
-  (with-lock (dconn-lock d) (let ()
+  ;; only requests are serialized: other threads keep reading and writing
+  ;; the port meanwhile (application data flows during a renegotiation), and
+  ;; whichever thread feeds the client's answer decides it with this
+  ;; request's policy
+  (with-lock (dconn-auth-lock d) (let ()
      (define policy (dconn-policy d))
      (define decisions (dconn-decisions d))
+     (define (answered?)
+       (or (dconn-declined d) (machine-closed? d)
+           (and (> (dconn-decisions d) decisions) (eq? (machine-phase (unbox (dconn-mbox d))) 'open))))
      (set-dconn-declined! d #f)
      (dynamic-wind
       (lambda () (set-dconn-policy! d (make-policy 'server (hasheq 'require-client-cert require? 'request-client-cert #t 'trust-anchors anchors))))
       (lambda ()
         (feed! d (tls-input-request-client-auth require?))
-        (let loop ()
-          (define m (unbox (dconn-mbox d)))
-          (cond
-            [(dconn-declined d)
-             => (lambda (why)
-                  (raise (tls-error (if (eq? why 'insecure-peer)
-                                        "the client did not negotiate secure renegotiation (RFC 5746)"
-                                        "the client declined to renegotiate"))))]
-            [(eq? (machine-phase m) 'closed) (raise (tls-error "the connection closed during client authentication"))]
-            [(and (> (dconn-decisions d) decisions) (eq? (machine-phase m) 'open)) (void)]
-            [else
-             (read-some! d "the peer closed the connection before authenticating")
-             (loop)])))
+        (wait-until! d answered? "the peer closed the connection before authenticating")
+        (cond
+          [(dconn-declined d)
+           => (lambda (why)
+                (raise (tls-error (if (eq? why 'insecure-peer)
+                                      "the client did not negotiate secure renegotiation (RFC 5746)"
+                                      "the client declined to renegotiate"))))]
+          [(machine-closed? d) (raise (tls-error "the connection closed during client authentication"))]
+          [else (void)]))
       (lambda () (set-dconn-policy! d policy))))))
 
 ;; =====================================================================
@@ -632,11 +649,6 @@
 ;; run a handshake in progress (after a staged continue, or a client's
 ;; renegotiation) to the open connection
 (define (drive-open! d)
-  (let loop ()
-    (define m (unbox (dconn-mbox d)))
-    (case (machine-phase m)
-      [(open) (void)]
-      [(closed) (raise (tls-error "the connection closed during the handshake"))]
-      [else
-       (read-some! d "unexpected EOF from peer during the handshake")
-       (loop)])))
+  (wait-until! d (lambda () (memq (machine-phase (unbox (dconn-mbox d))) '(open closed)))
+               "unexpected EOF from peer during the handshake")
+  (when (machine-closed? d) (raise (tls-error "the connection closed during the handshake"))))

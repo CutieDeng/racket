@@ -38,8 +38,10 @@
 
 ;; The open-phase data. cvd / svd: the client and server Finished
 ;; verify_data of the latest handshake (renegotiation_info, RFC 5746 §3.5
-;; and §3.7); ems?: the extended master secret is in use (RFC 7627 §5.3
-;; constrains renegotiation); secure-reneg?: the peer negotiated RFC 5746;
+;; and §3.7); ems?: the extended master secret is in use (a renegotiation
+;; must keep it: RFC 7627 §5.3 only rules resumption, but notes that
+;; renegotiation is insecure without the extension, so this implementation
+;; refuses to drop it); secure-reneg?: the peer negotiated RFC 5746;
 ;; renegotiate: (machine -> machine) answering a HelloRequest (the client),
 ;; or #f
 (struct conn12 (suite master alpn server-name peer-certs ems? secure-reneg? cvd svd renegotiate) #:transparent)

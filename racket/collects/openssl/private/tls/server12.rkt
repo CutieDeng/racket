@@ -80,7 +80,7 @@
      (unless (equal? ri (conn12-cvd reneg))
        (tls-fail ALERT-HANDSHAKE-FAILURE "ClientHello renegotiation_info does not match the previous client Finished"))
      (when (and (conn12-ems? reneg) (not ems?))
-       (tls-fail ALERT-HANDSHAKE-FAILURE "renegotiation without extended_master_secret (RFC 7627 §5.3)"))]
+       (tls-fail ALERT-HANDSHAKE-FAILURE "renegotiation without extended_master_secret"))]
     [else
      (when (and ri (positive? (bytes-length ri)))
        (tls-fail ALERT-HANDSHAKE-FAILURE "non-empty renegotiation_info in the initial ClientHello"))])

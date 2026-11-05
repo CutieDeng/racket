@@ -965,8 +965,10 @@ server renegotiates (RFC 5746 secure renegotiation): it sends a
 @tt{HelloRequest} and runs a new handshake inside the protected
 connection, asking for the client's certificate; clients made by this
 library answer it, as do OpenSSL clients. In both cases the call returns
-once the client has answered, and the context shared with the port's
-listener is left unchanged. A renegotiation that the client asks for is
+once the client has answered; other threads keep reading and writing the
+port meanwhile (a TLS 1.2 renegotiation runs inside the established
+connection, so application data flows during it), and the context shared
+with the port's listener is left unchanged. A renegotiation that the client asks for is
 declined with a @tt{no_renegotiation} warning.
 
 A certificate that the peer presents must verify; with

@@ -221,6 +221,94 @@
        (check-true (and (sync/timeout 60 reader) #t) "reader finished")
        (close-output-port out) (close-input-port in))
 
+     ;; a client writing while a reader thread answers the HelloRequest: the
+     ;; reader thread may feed the server's last flight, and the writer, which
+     ;; waits for the handshake to finish, must notice that without the
+     ;; server sending anything more (the server here stays silent until the
+     ;; writer has returned)
+     (let ()
+       (define sctx (ssl-make-server-context 'tls12))
+       (ssl-load-private-key! sctx server-key) (ssl-load-certificate-chain! sctx server-crt)
+       (ssl-load-verify-root-certificates! sctx cacert)
+       (define cctx (ssl-make-client-context 'tls12))
+       (ssl-load-private-key! cctx client-key) (ssl-load-certificate-chain! cctx client-crt)
+       (define l (ssl-listen 0 4 #t "127.0.0.1" sctx))
+       (define-values (a port b c) (ssl-addresses l #t))
+       (for ([round (in-range 20)])
+         (define verified (make-semaphore 0))      ; the server's request has returned
+         (define writer-done (make-semaphore 0))   ; the client's writer thread has returned
+         (define result (make-channel))
+         (thread (lambda ()
+                   (channel-put result
+                                (with-handlers ([exn:fail? (lambda (e) (list 'server-exn (exn-message e)))])
+                                  (define-values (in out) (ssl-accept l))
+                                  (read-line in)
+                                  (define vr (with-handlers ([exn:fail? (lambda (e) (list 'verify-exn (exn-message e)))])
+                                               (ssl-try-verify! in #t) 'ok))
+                                  (semaphore-post verified)
+                                  (define w (sync/timeout 5 writer-done))
+                                  (write-bytes #"after\n" out) (flush-output out)
+                                  (begin0 (list vr (ssl-peer-verified? in) (and w #t))
+                                    (close-output-port out) (close-input-port in))))))
+         (define-values (in out) (ssl-connect "127.0.0.1" port cctx))
+         (write-bytes #"go\n" out) (flush-output out)
+         (define reply (make-channel))
+         ;; a polling reader: it answers the HelloRequest and feeds most of the
+         ;; server's flights, so the writer finds the bytes already taken
+         (define reader (thread (lambda ()
+                                  (define buf (make-bytes 64))
+                                  (let loop ()
+                                    (define n (read-bytes-avail!* buf in))
+                                    (if (eqv? n 0) (loop) (channel-put reply (bytes->string/utf-8 (subbytes buf 0 n))))))))
+         (define writer (thread (lambda ()
+                                  (let loop ()                 ; each write waits for the renegotiation to finish
+                                    (write-bytes #"x\n" out) (flush-output out)
+                                    (unless (semaphore-try-wait? verified) (loop)))
+                                  (semaphore-post writer-done))))
+         (check-true (and (sync/timeout 10 writer) #t) (format "round ~a: the writer returned" round))
+         (check-equal? (sync/timeout 10 result) (list 'ok #t #t) (format "round ~a" round))
+         (check-equal? (sync/timeout 10 reply) "after\n" (format "round ~a: the reader got the reply" round))
+         (close-output-port out) (close-input-port in))
+       (ssl-close l))
+
+     ;; while the server's request waits for the client's answer, another
+     ;; server thread reads the application data the client sent before
+     ;; answering (the client reads, and so answers, only a second later)
+     (let ()
+       (define sctx (ssl-make-server-context 'tls12))
+       (ssl-load-private-key! sctx server-key) (ssl-load-certificate-chain! sctx server-crt)
+       (ssl-load-verify-root-certificates! sctx cacert)
+       (define cctx (ssl-make-client-context 'tls12))
+       (ssl-load-private-key! cctx client-key) (ssl-load-certificate-chain! cctx client-crt)
+       (define l (ssl-listen 0 4 #t "127.0.0.1" sctx))
+       (define-values (a port b c) (ssl-addresses l #t))
+       (define result (make-channel))
+       (thread (lambda ()
+                 (channel-put result
+                              (with-handlers ([exn:fail? (lambda (e) (list 'server-exn (exn-message e)))])
+                                (define-values (in out) (ssl-accept l))
+                                (read-line in)
+                                (define second (make-channel))
+                                (thread (lambda () (channel-put second (cons (read-line in) (current-inexact-milliseconds)))))
+                                (define vr (with-handlers ([exn:fail? (lambda (e) (list 'verify-exn (exn-message e)))])
+                                             (ssl-try-verify! in #t) 'ok))
+                                (define verified-at (current-inexact-milliseconds))
+                                (define got (sync/timeout 10 second))
+                                (write-bytes #"after\n" out) (flush-output out)
+                                (ssl-close l)
+                                (begin0 (list vr (ssl-peer-verified? in) (car got) (- verified-at (cdr got)))
+                                  (close-output-port out) (close-input-port in))))))
+       (define-values (in out) (ssl-connect "127.0.0.1" port cctx))
+       (write-bytes #"one\n" out) (flush-output out)
+       (sleep 0.3)                                   ; the request is waiting by now
+       (write-bytes #"two\n" out) (flush-output out)
+       (sleep 1)                                     ; the HelloRequest waits unanswered in the transport
+       (check-equal? (read-line in) "after")
+       (define r (sync/timeout 10 result))
+       (check-equal? (and (list? r) (list (car r) (cadr r) (caddr r))) (list 'ok #t "two"))
+       (check-true (and (list? r) (> (cadddr r) 500)) (format "the second line was read before the request returned: ~a" r))
+       (close-output-port out) (close-input-port in))
+
      ;; a client that answers the HelloRequest with close_notify instead of a
      ;; ClientHello: the server's request fails instead of waiting forever
      (let ()

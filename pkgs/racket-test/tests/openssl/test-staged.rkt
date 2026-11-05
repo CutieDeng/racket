@@ -17,6 +17,8 @@
 (define-runtime-path cacert "cacert.pem")
 (define-runtime-path client-key "client_key.pem")
 (define-runtime-path client-crt "client_crt.pem")
+(define client-subject
+  #"/C=US/ST=Racketa/O=Testing Examples/OU=Testing/CN=client.example.com/emailAddress=client@example.com")
 (define (der-of pem-path)
   (define s (call-with-input-file pem-path port->bytes))
   ((dynamic-require 'net/base64 'base64-decode)
@@ -264,4 +266,68 @@
       ;; staged after staged: still a full handshake
       (let ([st (ssl-connect/staged "127.0.0.1" port cctx)])
         (check-false (ssl-staged-resumed? st))
-        (ssl-staged-abort! st)))))
+        (ssl-staged-abort! st)))
+
+    ;; session isolation, server side, the other direction: a ticket a
+    ;; staged accept issued does not resume on a plain accept of the same
+    ;; context. A plain port does not say whether it resumed, so the probe is
+    ;; the client certificate: the context asks for one, the first (ticket-
+    ;; issuing) connection has none to show and the second has, so the plain
+    ;; server sees the client's name after a full handshake and no name after
+    ;; a resumption (the chain then comes from the ticket).
+    (for ([protocol (in-list '(auto tls12))])
+      (define ctx (server-ctx protocol #:client-certs? #t))
+      (define-values (port reports)
+        (start-staged-server ctx (lambda (st)
+                                   (define-values (in out) (ssl-staged-continue! st))
+                                   (write-bytes #"hello\n" out) (flush-output out)
+                                   (close-output-port out) (close-input-port in)
+                                   'served)))
+      (define names (make-channel))
+      (define pl (ssl-listen 0 8 #t "127.0.0.1" ctx))
+      (define-values (pa pport pb pc) (ssl-addresses pl #t))
+      (thread (lambda ()
+                (let loop ()
+                  (with-handlers ([exn:fail? void])
+                    (define-values (in out) (ssl-accept pl))
+                    (write-bytes #"hello\n" out) (flush-output out)
+                    (channel-put names (ssl-peer-subject-name in))
+                    (close-output-port out) (close-input-port in))
+                  (loop))))
+      ;; staged, then plain: a full handshake, the client's certificate is seen
+      (let ([cctx (client-ctx protocol)])
+        (check-equal? (plain-connect port cctx) "hello")
+        (check-equal? (sync/timeout 10 reports) 'served)
+        (ssl-load-private-key! cctx client-key) (ssl-load-certificate-chain! cctx client-crt)
+        (check-equal? (plain-connect pport cctx) "hello")
+        (check-equal? (sync/timeout 10 names) client-subject (format "~a: a staged ticket resumed a plain accept" protocol)))
+      ;; control, plain then plain: the resumption shows no certificate
+      (let ([cctx (client-ctx protocol)])
+        (check-equal? (plain-connect pport cctx) "hello")
+        (check-false (sync/timeout 10 names))
+        (ssl-load-private-key! cctx client-key) (ssl-load-certificate-chain! cctx client-crt)
+        (check-equal? (plain-connect pport cctx) "hello")
+        (check-false (sync/timeout 10 names) (format "~a: a plain ticket did not resume a plain accept" protocol))))
+
+    ;; session isolation, client side, the other direction: a staged connect
+    ;; does not cache the session it is offered, so a plain connect after it
+    ;; starts from nothing (and a plain connect after that resumes)
+    (for ([protocol (in-list '(auto tls12))])
+      (define-values (port reports)
+        (start-staged-server (server-ctx protocol)
+                             (lambda (st)
+                               (define r (ssl-staged-resumed? st))
+                               (define-values (in out) (ssl-staged-continue! st))
+                               (write-bytes #"hello\n" out) (flush-output out)
+                               (close-output-port out) (close-input-port in)
+                               r)))
+      (define cctx (client-ctx protocol))
+      (let ([st (ssl-connect/staged "127.0.0.1" port cctx)])
+        (define-values (in out) (ssl-staged-continue! st))
+        (check-equal? (read-line in) "hello")
+        (close-output-port out) (close-input-port in))
+      (check-false (sync/timeout 10 reports))
+      (check-equal? (plain-connect port cctx) "hello")
+      (check-false (sync/timeout 10 reports) (format "~a: a plain connect resumed a staged connect's session" protocol))
+      (check-equal? (plain-connect port cctx) "hello")
+      (check-true (sync/timeout 10 reports) (format "~a: a plain connect did not resume a plain connect's session" protocol)))))
