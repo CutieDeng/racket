@@ -36,6 +36,7 @@
          (struct-out dconn)
          dconn-read-in!
          dconn-write-bytes
+         dconn-flush!
          dconn-close-notify
          dconn-abandon-write!
          dconn-channel-binding
@@ -73,7 +74,10 @@
                [facts #:mutable]
                [pending #:mutable]     ; staged: the tls-peer-identity being decided, or #f
                [decisions #:mutable]   ; count of in-connection decisions made so far
-               [declined #:mutable]))  ; a renegotiation request the peer declined: the reason, or #f
+               [declined #:mutable]    ; a renegotiation request the peer declined: the reason, or #f
+               [fatal #:mutable]       ; the exn:tls of the fatal alert that ended the connection, or #f
+               [pending-out #:mutable]     ; record bytes a non-blocking write could not place yet, or #f
+               [nonblock? #:mutable])) ; the current step's output must not wait for the transport
 
 ;; ---- the received-data queue ----
 (define PULL-MIN 4096)
@@ -229,8 +233,12 @@
 ;; message). The context's cache (anchors -> ((purpose . certs) -> (expiry
 ;; . verdict))) spares a resumed or repeated connection the path validation
 ;; for a minute, within which a certificate's validity period is the same
-;; question; a change of anchors is a different key.
+;; question; a change of anchors is a different key. A per-anchors table
+;; holds at most VERDICT-CACHE-SIZE chains: beyond that the expired entries
+;; go, then the whole table (a context talking to many hosts must not keep
+;; every chain it ever saw).
 (define VERDICT-TTL-MS 60000.0)
+(define VERDICT-CACHE-SIZE 64)
 (define (validate-chain cache certs anchors purpose)
   (define (compute)
     (with-handlers ([exn:fail? (lambda (e) (cons (verify-failure-alert e) (exn-message e)))])
@@ -246,6 +254,9 @@
        [(and hit (< now (car hit))) (cdr hit)]
        [else
         (define v (compute))
+        (when (>= (hash-count per-anchors) VERDICT-CACHE-SIZE)
+          (for ([(k e) (in-hash per-anchors)] #:when (>= now (car e))) (hash-remove! per-anchors k))
+          (when (>= (hash-count per-anchors) VERDICT-CACHE-SIZE) (hash-clear! per-anchors)))
         (hash-set! per-anchors key (cons (+ now VERDICT-TTL-MS) v))
         v])]))
 
@@ -263,17 +274,24 @@
 
 ;; a step, then any identity decision the driver makes itself: every
 ;; decision of a non-staged connection, and the in-connection decisions
-;; (after the facts exist) of a staged one
+;; (after the facts exist) of a staged one. The check and the deciding step
+;; are one critical section: a reader thread and a writer thread can both
+;; reach settle!, and only one of them may answer a decision point.
 (define (feed! d input)
   (step! d input)
   (settle! d))
 (define (settle! d)
   (let loop ()
-    (define m (unbox (dconn-mbox d)))
-    (when (and (eq? (machine-phase m) 'awaiting-decision)
-               (or (not (dconn-staged? d)) (dconn-facts d)))
-      (step! d (tls-input-decide (auto-decide d (machine-pending m))))
-      (loop))))
+    (define decided?
+      (with-lock (dconn-step-lock d)
+        (define m (unbox (dconn-mbox d)))
+        (cond
+          [(and (eq? (machine-phase m) 'awaiting-decision)
+                (or (not (dconn-staged? d)) (dconn-facts d)))
+           (step/unlocked! d (tls-input-decide (auto-decide d (machine-pending m))))
+           #t]
+          [else #f])))
+    (when decided? (loop))))
 
 ;; the driver's decision on a peer identity. A chain a renegotiating server
 ;; presents to a client must be the one the connection accepted (rule (a)),
@@ -316,8 +334,10 @@
      ;; direction is left as is: a later write becomes a silent no-op (the old
      ;; engine left the port writable after a fatal alert).
      (set-dconn-read-closed?! d #t)
+     (define x (tls-alert (tls-fatal-alert e) (tls-fatal-message e)))
+     (set-dconn-fatal! d x)
      (semaphore-post (dconn-wake d))
-     (raise (tls-alert (tls-fatal-alert e) (tls-fatal-message e)))]
+     (raise x)]
     [(tls-renegotiation-declined? e) (set-dconn-declined! d (tls-renegotiation-declined-reason e))]
     [(tls-key-updated? e) (void)]
     [else (void)]))
@@ -330,15 +350,19 @@
 ;; write-draining did. Bytes the machine produces during such a drain are
 ;; appended behind the bytes still pending, so records leave in
 ;; sequence-number order, and nothing here blocks on a write.
-(define (write-all! d bs)
+(define (write-all! d bs0)
   (define out (dconn-out d))
   (define in (dconn-in d))
+  ;; what an earlier non-blocking write left behind goes first (record order)
+  (define bs (let ([p (dconn-pending-out d)]) (if p (begin (set-dconn-pending-out! d #f) (bytes-append p bs0)) bs0)))
   (let loop ([bs bs] [off 0] [drain? #t])
     (define len (bytes-length bs))
     (when (< off len)
       (define n (with-transport-errors (write-bytes-avail* bs out off len)))
       (cond
         [(and n (> n 0)) (loop bs (+ n off) drain?)]
+        ;; a non-blocking caller: keep the rest for the next write or flush
+        [(dconn-nonblock? d) (set-dconn-pending-out! d (subbytes bs off))]
         [(not drain?) (sync out) (loop bs off #f)]
         [else
          (define which (sync (handle-evt out (lambda (_) 'out)) (handle-evt in (lambda (_) 'in))))
@@ -417,7 +441,7 @@
                    (make-policy role opts)
                    keylog
                    (make-session-sink role opts)
-                   #f #f 0 #f))
+                   #f #f 0 #f #f #f #f))
   (drive-handshake! d)
   d)
 
@@ -436,15 +460,18 @@
 ;; posts are cleared first, after which a post means news.
 (define (dconn-read-in! d bstr)
   (with-lock (dconn-lock d) (let ()
+     ;; after a fatal alert every reader sees the error, not only the thread
+     ;; that happened to process the alert record
+     (define (closed) (if (dconn-fatal d) (raise (dconn-fatal d)) eof))
      (let loop ()
        (cond
          [(rbuf-has? d) (rbuf-take! d bstr)]
-         [(dconn-read-closed? d) eof]
+         [(dconn-read-closed? d) (closed)]
          [else
           (let drain () (when (semaphore-try-wait? (dconn-wake d)) (drain)))
           (cond
             [(rbuf-has? d) (rbuf-take! d bstr)]
-            [(dconn-read-closed? d) eof]
+            [(dconn-read-closed? d) (closed)]
             [else
              ;; transport bytes fed to the open connection: app data accumulates
              ;; in rbuf, a peer close sets read-closed?, a fatal alert raises,
@@ -456,10 +483,30 @@
                [else (choice-evt (wrap-evt (dconn-in d) (lambda (_) 0))
                                  (wrap-evt (dconn-wake d) (lambda (_) 0)))])])])))))
 
-(define (dconn-write-bytes d bs)
+;; -> the byte count, or (when block? is #f and the write would block) an
+;; evt in the sense of a custom port's write procedure: ready when the
+;; transport can take more or, during a renegotiation, when input arrived,
+;; and yielding #f so that the caller retries
+(define (dconn-write-bytes d bs #:block? [block? #t])
+  (define (retry-after evt) (wrap-evt evt (lambda (_) #f)))
   (cond
     [(machine-closed? d) (bytes-length bs)]   ; a fatal alert fired; writes go nowhere but do not raise
     [(dconn-write-closed? d) (raise (tls-error "write after the TLS write direction was closed"))]
+    ;; a client answering a HelloRequest: the handshake must finish first; a
+    ;; non-blocking caller gets to wait for the peer's next flight instead
+    [(and (not block?) (not (eq? (machine-phase (unbox (dconn-mbox d))) 'open))
+          (begin (pull! d) (not (eq? (machine-phase (unbox (dconn-mbox d))) 'open))))
+     (retry-after (dconn-in d))]
+    ;; leftovers of an earlier non-blocking write go before anything new; if
+    ;; they still do not fit, wait for the transport
+    [(and (not block?) (not (with-lock (dconn-wlock d) (dconn-flush/nonblock! d))))
+     (retry-after (dconn-out d))]
+    [(not block?)
+     (with-lock (dconn-wlock d)
+       (dynamic-wind (lambda () (set-dconn-nonblock?! d #t))
+                     (lambda () (feed! d (tls-input-send bs)))
+                     (lambda () (set-dconn-nonblock?! d #f))))
+     (bytes-length bs)]
     [else
      (with-lock (dconn-wlock d) (let ()
         (feed! d (tls-input-send bs))
@@ -469,6 +516,24 @@
         (unless (memq (machine-phase (unbox (dconn-mbox d))) '(open closed))
           (drive-open! d))))
      (bytes-length bs)]))
+
+;; push pending record bytes without waiting; -> #t when nothing is pending afterwards
+(define (dconn-flush/nonblock! d)
+  (with-lock (dconn-step-lock d)
+    (define p (dconn-pending-out d))
+    (cond
+      [(not p) #t]
+      [else
+       (define n (with-transport-errors (write-bytes-avail* p (dconn-out d))))
+       (cond
+         [(and n (= n (bytes-length p))) (set-dconn-pending-out! d #f) #t]
+         [(and n (> n 0)) (set-dconn-pending-out! d (subbytes p n)) #f]
+         [else #f])])))
+;; push pending record bytes, waiting as needed (a flush request on the port)
+(define (dconn-flush! d)
+  (with-lock (dconn-wlock d)
+    (with-lock (dconn-step-lock d)
+      (when (dconn-pending-out d) (write-all! d #"")))))
 
 (define (dconn-close-notify d)
   (unless (dconn-write-closed? d)

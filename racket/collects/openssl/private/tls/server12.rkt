@@ -49,13 +49,15 @@
   (define name (sni-of ch))
   (cdr (or (and name (tls-config-sni-select cfg) (let ([id ((tls-config-sni-select cfg) name)]) (and id (cons name id))))
            (let ([id (tls-config-identity cfg)]) (and id (cons name id)))
-           (error 'tls-step "server configuration has no identity"))))
+           (tls-fail ALERT-UNRECOGNIZED-NAME "no certificate for the requested server name"))))
 
 ;; reached from server13 with the machine's transcript holding the
 ;; ClientHello; in a renegotiation (`reneg` = the open connection) the
 ;; transcript holds the renegotiation ClientHello
 (define (server12-begin m raw ch #:reneg [reneg #f] #:client-cert [client-cert (tls-config-client-cert (machine-cfg m))])
   (define cfg (machine-cfg m))
+  (unless (>= (client-hello-version ch) VERSION-TLS12)
+    (tls-fail ALERT-PROTOCOL-VERSION "ClientHello legacy_version below TLS 1.2"))
   (define identity (identity-of cfg ch))
   (define suite (select-suite12 cfg ch identity))
   (unless suite (tls-fail ALERT-HANDSHAKE-FAILURE "no common cipher suite"))
@@ -102,7 +104,7 @@
   ;; a renegotiation we started asks for the client's certificate, which only
   ;; a full handshake can do: a ticket the client offers then is not resumed
   (define resume?
-    (and t (not reneg) ems?
+    (and t (not reneg) ems? (ticket12-ems? t)
          (= (ticket12-suite t) (suite12-id suite)) (eq? (ticket12-etm? t) etm?)
          (< (- (machine-now m) (ticket12-issued-ms t)) (* 1000 7200))))
   (define hs (hs12s suite client-random #f ems? etm? alpn (sni-of ch) resume? secure-reneg? reneg client-cert
@@ -182,6 +184,7 @@
   (define hs (machine-hs m))
   (cond
     [(= type HS-CERTIFICATE)
+     (unless (hs12s-request-cert? hs) (tls-fail ALERT-UNEXPECTED-MESSAGE "client Certificate that was not requested"))
      (define ders (certificate12-ders (decode-certificate12 (handshake-body raw))))
      (transition (add-transcript (struct-copy machine m [hs (struct-copy hs12s hs [client-ders ders])]) raw) 'wait-client-flight on-client-flight)]
     [(= type HS-CLIENT-KEY-EXCHANGE)
@@ -205,8 +208,9 @@
         (extended-master-secret12 prf-alg pms (transcript-hash-of m1))
         (master-secret12 prf-alg pms (hs12s-client-random hs) (hs12s-server-random hs))))
   (define keys (key-block12 suite master (hs12s-client-random hs) (hs12s-server-random hs)))
-  (define m2 (struct-copy machine m1 [hs (struct-copy hs12s hs [master master] [keys keys]
-                                                      [cv-content (transcript-data (machine-transcript m1))])]))
+  (define m1k (emit-keylog m1 (lambda () (list (keylog-line12 (hs12s-client-random hs) master)))))
+  (define m2 (struct-copy machine m1k [hs (struct-copy hs12s hs [master master] [keys keys]
+                                                       [cv-content (transcript-data (machine-transcript m1))])]))
   (cond
     ;; the client authenticated: CertificateVerify over CH..CKE comes next
     [(pair? (hs12s-client-ders hs)) (transition m2 'wait-client-certificate-verify on-client-certificate-verify)]
@@ -219,6 +223,9 @@
   (unless (= (handshake-type raw) HS-CERTIFICATE-VERIFY)
     (tls-fail ALERT-UNEXPECTED-MESSAGE "expected CertificateVerify"))
   (define cv (decode-certificate-verify (handshake-body raw)))
+  ;; RFC 5246 §7.4.8: a scheme from our CertificateRequest
+  (unless (memv (certificate-verify-scheme cv) (tls-config-sig-schemes (machine-cfg m)))
+    (tls-fail ALERT-ILLEGAL-PARAMETER "client CertificateVerify uses a scheme we did not request"))
   (define pub (with-handlers ([exn:fail? (lambda (e) (tls-fail ALERT-BAD-CERTIFICATE "client certificate does not parse"))])
                 (certificate-public-key (car (hs12s-client-ders hs)))))
   (unless (signature-valid? (certificate-verify-scheme cv) pub (hs12s-cv-content hs) (certificate-verify-signature cv))
@@ -231,9 +238,13 @@
   (transition (arm-read-cipher m (make-cipher12 (hs12s-suite hs) (hs12s-keys hs) 'client (hs12s-etm? hs)))
               'wait-client-finished on-client-finished))
 
+(define (expect-ccs-done m)
+  (when (machine-ccs-read-cipher m)
+    (tls-fail ALERT-UNEXPECTED-MESSAGE "Finished before ChangeCipherSpec")))
 (define (on-client-finished m raw)
   (unless (= (handshake-type raw) HS-FINISHED)
     (tls-fail ALERT-UNEXPECTED-MESSAGE (format "expected client Finished, got ~a" (handshake-type raw))))
+  (expect-ccs-done m)
   (define hs (machine-hs m))
   (define suite (hs12s-suite hs))
   (define prf-alg (suite12-prf suite))
@@ -285,8 +296,9 @@
   (define m1 (send-handshake m (encode-server-hello (server-hello VERSION-TLS12 srandom (client-hello-session-id ch) (suite12-id suite) 0
                                                                   (server-hello-exts hs0 #:ticket? #f)))))
   (define keys (key-block12 suite master client-random srandom))
+  (define m1k (emit-keylog m1 (lambda () (list (keylog-line12 client-random master)))))
   ;; server CCS + Finished; the server Finished is the first on the wire (D3)
-  (define m2 (set-write-cipher (send-record m1 CT-CHANGE-CIPHER-SPEC CCS-BODY) (make-cipher12 suite keys 'server (hs12s-etm? hs0))))
+  (define m2 (set-write-cipher (send-record m1k CT-CHANGE-CIPHER-SPEC CCS-BODY) (make-cipher12 suite keys 'server (hs12s-etm? hs0))))
   (define sfin (verify-data12 prf-alg master 'server (transcript-hash-of m2)))
   (define m3 (send-handshake m2 (encode-finished (finished sfin))))
   ;; then the client's CCS + Finished
@@ -298,6 +310,7 @@
 (define (on-client-finished-resume m raw)
   (unless (= (handshake-type raw) HS-FINISHED)
     (tls-fail ALERT-UNEXPECTED-MESSAGE (format "expected client Finished (resume), got ~a" (handshake-type raw))))
+  (expect-ccs-done m)
   (define hs (machine-hs m))
   (define suite (hs12s-suite hs))
   (define prf-alg (suite12-prf suite))

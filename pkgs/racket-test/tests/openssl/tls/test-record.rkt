@@ -63,11 +63,19 @@
     (let-values ([(recs r) (drain (reader-feed r (subbytes bs 6)))])
       (check-equal? (length recs) 3))))
 ;; header length limits
-(check-equal? (failure-of (reader-next (reader-feed (make-reader 'tls13) (bytes 23 3 3 #x41 1)))) ALERT-RECORD-OVERFLOW)
-(check-equal? (failure-of (reader-next (reader-feed (make-reader 'tls13) (bytes 23 3 3 #x41 0)))) 'no-failure)
-(check-equal? (failure-of (reader-next (reader-feed (make-reader 'tls12) (bytes 23 3 3 #x48 1)))) ALERT-RECORD-OVERFLOW)
-(check-equal? (failure-of (reader-next (reader-feed (make-reader 'tls12) (bytes 23 3 3 #x48 0)))) 'no-failure)
-(check-equal? (failure-of (reader-next (reader-feed (reader-with-mode (make-reader 'tls13) 'tls12) (bytes 23 3 3 #x48 0)))) 'no-failure)
+;; a plaintext record is at most 2^14 bytes (RFC 8446 §5.1, RFC 5246 §6.2.1);
+;; the larger ciphertext limits (16640 / 18432) apply once a cipher is installed
+(check-equal? (failure-of (reader-next (reader-feed (make-reader 'tls13) (bytes 23 3 3 #x40 1)))) ALERT-RECORD-OVERFLOW)
+(check-equal? (failure-of (reader-next (reader-feed (make-reader 'tls13) (bytes 23 3 3 #x40 0)))) 'no-failure)
+(check-equal? (failure-of (reader-next (reader-feed (make-reader 'tls12) (bytes 23 3 3 #x40 1)))) ALERT-RECORD-OVERFLOW)
+(let ([c13 (cipher13 AEAD-AES128-GCM (make-bytes 16 1) (make-bytes 12 2))]
+      [c12 (cipher12-aead AEAD-AES128-GCM (make-bytes 16 1) (make-bytes 4 2))])
+  (check-equal? (failure-of (reader-next (reader-feed (reader-with-cipher (make-reader 'tls13) c13) (bytes 23 3 3 #x41 1)))) ALERT-RECORD-OVERFLOW)
+  (check-equal? (failure-of (reader-next (reader-feed (reader-with-cipher (make-reader 'tls13) c13) (bytes 23 3 3 #x41 0)))) 'no-failure)
+  (check-equal? (failure-of (reader-next (reader-feed (reader-with-cipher (make-reader 'tls12) c12) (bytes 23 3 3 #x48 1)))) ALERT-RECORD-OVERFLOW)
+  (check-equal? (failure-of (reader-next (reader-feed (reader-with-cipher (make-reader 'tls12) c12) (bytes 23 3 3 #x48 0)))) 'no-failure)
+  ;; under a cipher the record version must be 0x0303
+  (check-equal? (failure-of (reader-next (reader-feed (reader-with-cipher (make-reader 'tls12) c12) (bytes 23 3 1 0 32 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32)))) ALERT-PROTOCOL-VERSION))
 
 ;; ---- TLS 1.3 protection ----
 (define key13 (random-bytes 16))

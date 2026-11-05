@@ -72,7 +72,10 @@
      (if (pair? (tls-config-alpn cfg)) (list (make-ext-alpn (tls-config-alpn cfg))) '())
      ;; a TLS 1.2 ticket, or an empty extension to signal support (RFC 5077)
      (if (and offer-12? (not cookie))
-         (list (make-ext-session-ticket (let ([os (tls-config-session cfg)]) (if (tls-session12? os) (tls-session12-ticket os) #""))))
+         (list (make-ext-session-ticket (let ([os (tls-config-session cfg)])
+                                          (if (and (tls-session12? os) (equal? (tls-session12-server-name os) (tls-config-server-name cfg)))
+                                              (tls-session12-ticket os)
+                                              #""))))
          '())
      ;; psk_key_exchange_modes must precede pre_shared_key
      (if session (list (make-ext-psk-key-exchange-modes (list PSK-DHE-KE))) '())))
@@ -103,7 +106,12 @@
   (define-values (priv pub) (ecdhe-generate share-group (lambda (n) (machine-random m n))))
   ;; a TLS 1.3 session is offered as a PSK; a TLS 1.2 one goes into the
   ;; session_ticket extension (build-client-hello) and is not a PSK
-  (define session (and (offers? cfg 'tls13) (tls-session13? (tls-config-session cfg)) (tls-config-session cfg)))
+  ;; RFC 8446 §4.6.1: a session is resumed only for the server name it was
+  ;; established with
+  (define session (let ([s (tls-config-session cfg)])
+                    (and (offers? cfg 'tls13) (tls-session13? s)
+                         (equal? (tls-session13-server-name s) (tls-config-server-name cfg))
+                         s)))
   (define psk-suite (and session (suite13-ref (tls-session13-suite session))))
   (define base-suites
     (append (if (offers? cfg 'tls13) (tls-config-suites13 cfg) '())
@@ -138,6 +146,12 @@
   (define exts (server-hello-extensions sh))
   (define selected-version
     (let ([b (find-ext exts EXT-SUPPORTED-VERSIONS)]) (and b (parse-supported-versions/server b))))
+  ;; RFC 8446 §4.1.3/§4.1.4: a 1.3 ServerHello carries only supported_versions,
+  ;; key_share, pre_shared_key (and a HelloRetryRequest also cookie)
+  (when (eqv? selected-version VERSION-TLS13)
+    (for ([e (in-list exts)])
+      (unless (memv (ext-type e) (list EXT-SUPPORTED-VERSIONS EXT-KEY-SHARE EXT-PRE-SHARED-KEY EXT-COOKIE))
+        (tls-fail ALERT-UNSUPPORTED-EXTENSION (format "ServerHello extension ~a" (ext-type e))))))
   (cond
     [(server-hello-hrr? sh)
      (unless (eqv? selected-version VERSION-TLS13)
@@ -148,6 +162,8 @@
     [selected-version (tls-fail ALERT-ILLEGAL-PARAMETER "ServerHello selects an unsupported version")]
     [else
      ;; the server chose TLS 1.2 (or below)
+     (when (hs13c-hrr-suite hs)
+       (tls-fail ALERT-ILLEGAL-PARAMETER "TLS 1.2 ServerHello after a HelloRetryRequest"))
      (when (offers? (machine-cfg m) 'tls13)
        (define tail (subbytes (server-hello-random sh) 24 32))
        (when (or (equal? tail DOWNGRADE-TLS12) (equal? tail DOWNGRADE-TLS11))
@@ -244,6 +260,12 @@
   (expect-type raw HS-ENCRYPTED-EXTENSIONS "EncryptedExtensions")
   (define ee (decode-encrypted-extensions (handshake-body raw)))
   (define cfg (machine-cfg m))
+  ;; RFC 8446 §4.2: an extension that does not belong in EncryptedExtensions,
+  ;; or early_data (never offered), is fatal
+  (for ([e (in-list (encrypted-extensions-extensions ee))])
+    (unless (memv (ext-type e) (list EXT-SERVER-NAME 1 EXT-SUPPORTED-GROUPS 14 15 EXT-ALPN 19 20))
+      (tls-fail (if (eqv? (ext-type e) EXT-EARLY-DATA) ALERT-ILLEGAL-PARAMETER ALERT-UNSUPPORTED-EXTENSION)
+                (format "EncryptedExtensions extension ~a" (ext-type e)))))
   (define alpn
     (let ([b (find-ext (encrypted-extensions-extensions ee) EXT-ALPN)])
       (cond
@@ -264,6 +286,9 @@
   (cond
     [(= (handshake-type raw) HS-CERTIFICATE-REQUEST)
      (define cr (decode-certificate-request13 (handshake-body raw)))
+     ;; RFC 8446 §4.3.2: the context is empty in the handshake
+     (unless (zero? (bytes-length (certificate-request13-context cr)))
+       (tls-fail ALERT-ILLEGAL-PARAMETER "CertificateRequest with a non-empty context in the handshake"))
      (define sigalgs
        (let ([b (find-ext (certificate-request13-extensions cr) EXT-SIGNATURE-ALGORITHMS)])
          (if b (parse-signature-algorithms b)

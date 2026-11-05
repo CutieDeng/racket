@@ -51,14 +51,17 @@
               certs)))
 
 ;; `nonce` is 12 fresh random bytes
+;; the payload kind is the associated data: a 1.2 ticket never opens as a 1.3 one
+(define AAD13 #"tls13 ticket")
+(define AAD12 #"tls12 ticket")
 (define (seal-ticket13 key nonce t)
-  (bytes-append nonce (or (aead-seal TICKET-AEAD key nonce #"" (ticket13->bytes t))
+  (bytes-append nonce (or (aead-seal TICKET-AEAD key nonce AAD13 (ticket13->bytes t))
                           (error 'seal-ticket13 "AEAD seal failed"))))
 
 ;; -> ticket13 or #f
 (define (open-ticket13 key bs)
   (and (> (bytes-length bs) (+ TICKET-NONCE-LENGTH (rktcrypto_aead_tag_size TICKET-AEAD)))
-       (let ([pt (aead-open TICKET-AEAD key (subbytes bs 0 TICKET-NONCE-LENGTH) #"" (subbytes bs TICKET-NONCE-LENGTH))])
+       (let ([pt (aead-open TICKET-AEAD key (subbytes bs 0 TICKET-NONCE-LENGTH) AAD13 (subbytes bs TICKET-NONCE-LENGTH))])
          (and pt (bytes->ticket13 pt)))))
 
 ;; =====================================================================
@@ -98,9 +101,9 @@
               (if (zero? (bytes-length name)) #f (bytes->string/utf-8 name #\?))
               certs)))
 (define (seal-ticket12 key nonce t)
-  (bytes-append nonce (or (aead-seal TICKET-AEAD key nonce #"" (ticket12->bytes t))
+  (bytes-append nonce (or (aead-seal TICKET-AEAD key nonce AAD12 (ticket12->bytes t))
                           (error 'seal-ticket12 "AEAD seal failed"))))
 (define (open-ticket12 key bs)
   (and (> (bytes-length bs) (+ TICKET-NONCE-LENGTH (rktcrypto_aead_tag_size TICKET-AEAD)))
-       (let ([pt (aead-open TICKET-AEAD key (subbytes bs 0 TICKET-NONCE-LENGTH) #"" (subbytes bs TICKET-NONCE-LENGTH))])
+       (let ([pt (aead-open TICKET-AEAD key (subbytes bs 0 TICKET-NONCE-LENGTH) AAD12 (subbytes bs TICKET-NONCE-LENGTH))])
          (and pt (bytes->ticket12 pt)))))

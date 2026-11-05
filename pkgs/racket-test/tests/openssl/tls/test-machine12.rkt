@@ -15,6 +15,7 @@
          openssl/private/tls/codec
          openssl/private/tls/keysched
          openssl/private/tls/record
+         openssl/private/tls/ticket
          openssl/private/tls/conn12
          openssl/private/rktcrypto-x509
          openssl/private/rktcrypto-ffi)
@@ -177,6 +178,78 @@
                (make-tls-server (server-cfg #:ticket-key ticket-key))))
   (check-true (tls-established-resumed? (find-event tls-established? c-evs2)))
   (check-true (tls-peer-identity-resumed? c-id2)))
+
+;; ---------- a Finished must follow the peer's ChangeCipherSpec ----------
+;; the peer's flight with the ChangeCipherSpec record removed and the Finished
+;; re-sent in plaintext (built from the key log's master secret): both roles
+;; refuse it with unexpected_message instead of opening with a plaintext read
+;; direction
+(let ()
+  (define (records bs)
+    (let loop ([i 0] [acc '()])
+      (if (>= i (bytes-length bs)) (reverse acc)
+          (let* ([len (+ (* 256 (bytes-ref bs (+ i 3))) (bytes-ref bs (+ i 4)))] [end (+ i 5 len)])
+            (loop end (cons (cons (bytes-ref bs i) (subbytes bs (+ i 5) end)) acc))))))
+  (define (rec type payload) (bytes-append (bytes type 3 3 (arithmetic-shift (bytes-length payload) -8) (bitwise-and (bytes-length payload) 255)) payload))
+  (define (master-of evs)
+    (define kl (find-event tls-keylog? evs))
+    (define hx (caddr (regexp-split #rx" " (tls-keylog-line kl))))
+    (apply bytes (for/list ([i (in-range 0 (string-length hx) 2)]) (string->number (substring hx i (+ i 2)) 16))))
+  ;; server side
+  (let ()
+    (define c (make-tls-client (make-tls-config #:versions '(tls12) #:suites12 (list #xC02F) #:server-name "localhost" #:keylog? #t)))
+    (define s (make-tls-server (server-cfg)))
+    (define-values (c1 ch _0) (tls-start c))
+    (define-values (s1 s-out _1) (feed s ch))
+    (define-values (c2 _o2 _2) (feed c1 s-out))
+    (define-values (c3 c-out c-evs3) (tls-step c2 (tls-input-decide (tls-accept #t))))
+    (define master (master-of c-evs3))
+    (define c-recs (records c-out))                         ; CKE, CCS, Finished
+    (check-equal? (map car c-recs) '(22 20 22))
+    (define transcript (bytes-append (cdr (car (records ch))) (apply bytes-append (map cdr (records s-out))) (cdr (car c-recs))))
+    (define cfin (verify-data12 SHA256 master 'client (digest SHA256 transcript)))
+    (define-values (s2 _o3 s-evs2) (feed s1 (bytes-append (rec CT-HANDSHAKE (cdr (car c-recs))) (rec CT-HANDSHAKE (encode-finished (finished cfin))))))
+    (check-equal? (machine-phase s2) 'closed)
+    (check-equal? (tls-fatal-alert (find-event tls-fatal? s-evs2)) ALERT-UNEXPECTED-MESSAGE))
+  ;; client side
+  (let ()
+    (define c (make-tls-client (make-tls-config #:versions '(tls12) #:suites12 (list #xC02F) #:server-name "localhost" #:keylog? #t)))
+    (define s (make-tls-server (server-cfg)))
+    (define-values (c1 ch _0) (tls-start c))
+    (define-values (s1 s-out _1) (feed s ch))
+    (define-values (c2 _o2 _2) (feed c1 s-out))
+    (define-values (c3 c-out c-evs3) (tls-step c2 (tls-input-decide (tls-accept #t))))
+    (define master (master-of c-evs3))
+    (define-values (s2 _o3 _3) (feed s1 c-out))
+    (define-values (s3 s-fin-out _4) (tls-step s2 (tls-input-decide (tls-accept #t))))    ; CCS + encrypted Finished
+    (check-equal? (map car (records s-fin-out)) '(20 22))
+    (define transcript (bytes-append (cdr (car (records ch))) (apply bytes-append (map cdr (records s-out)))
+                                     (apply bytes-append (map cdr (filter (lambda (r) (= (car r) 22)) (records c-out))))))
+    (define sfin (verify-data12 SHA256 master 'server (digest SHA256 transcript)))
+    (define-values (c4 _o5 c-evs4) (feed c3 (rec CT-HANDSHAKE (encode-finished (finished sfin)))))
+    (check-equal? (machine-phase c4) 'closed)
+    (check-equal? (tls-fatal-alert (find-event tls-fatal? c-evs4)) ALERT-UNEXPECTED-MESSAGE)))
+
+;; a ticket from a session without the extended master secret is not resumed
+;; (RFC 7627 §5.3): the server runs a full handshake for it
+(let ()
+  (define-values (c s c-id s-id c-evs s-evs)
+    (handshake (make-tls-client (client-cfg #xC02F)) (make-tls-server (server-cfg #:ticket-key ticket-key))))
+  (define sess (tls-session-ticket-session (find-event tls-session-ticket? c-evs)))
+  (check-true (tls-session12-ems? sess))
+  ;; the same session's ticket, re-sealed with the EMS flag cleared, as a
+  ;; session established without EMS would carry it
+  (define t (open-ticket12 ticket-key (tls-session12-ticket sess)))
+  (define no-ems (seal-ticket12 ticket-key (make-bytes 12 5) (struct-copy ticket12 t [ems? #f])))
+  (define sess* (struct-copy tls-session12 sess [ticket no-ems] [ems? #f]))
+  (define-values (c2 s2 c-id2 s-id2 c-evs2 s-evs2)
+    (handshake (make-tls-client (client-cfg #xC02F #:session sess*)) (make-tls-server (server-cfg #:ticket-key ticket-key))))
+  (check-false (tls-peer-identity-resumed? c-id2))
+  (check-false (tls-established-resumed? (find-event tls-established? c-evs2)))
+  ;; the genuine EMS ticket still resumes
+  (define-values (c3 s3 c-id3 s-id3 c-evs3 s-evs3)
+    (handshake (make-tls-client (client-cfg #xC02F #:session sess)) (make-tls-server (server-cfg #:ticket-key ticket-key))))
+  (check-true (tls-peer-identity-resumed? c-id3)))
 
 ;; ---------- renegotiation (RFC 5746) in memory ----------
 ;; the server asks an open connection's client for its certificate: a

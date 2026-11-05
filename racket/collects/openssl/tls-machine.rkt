@@ -26,7 +26,7 @@
                          #:identity identity/c
                          #:sni-select (or/c (-> string? identity/c) #f)
                          #:session (or/c tls-session13? tls-session12? #f)
-                         #:ticket-key (or/c bytes? #f)
+                         #:ticket-key (or/c (and/c bytes? (lambda (b) (= 32 (bytes-length b)))) #f)
                          #:ocsp-request? any/c
                          #:ocsp-staple (or/c bytes? #f)
                          #:client-cert (or/c #f 'request 'require)

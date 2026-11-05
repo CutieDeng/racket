@@ -365,3 +365,13 @@
     (list c-out c-out6 s-out (map tls-keylog-line (filter tls-keylog? c-evs1)) (app-bytes s-evs6)))
   (check-equal? (streams) (streams))
   (check-equal? (list-ref (streams) 4) #"deterministic"))
+
+;; a server with only an sni-select (no default identity) answers an unknown
+;; name with unrecognized_name, not a Racket exception
+(let ()
+  (define server (make-tls-server (make-tls-config #:sni-select (lambda (name) (and (equal? name "known") (cons server-ders server-key))))))
+  (define client (make-tls-client (make-tls-config #:server-name "unknown")))
+  (define-values (c1 ch evs) (tls-start client))
+  (define-values (s1 out s-evs) (tls-step server (tls-input-bytes ch)))
+  (check-equal? (machine-phase s1) 'closed)
+  (check-equal? (tls-fatal-alert (find-event tls-fatal? s-evs)) ALERT-UNRECOGNIZED-NAME))

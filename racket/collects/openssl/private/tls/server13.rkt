@@ -27,7 +27,7 @@
 (provide server13-start)
 
 ;; the server's handshake data
-(struct hs13s (client-random hrr-group               ; the group a HelloRetryRequest asked for, or #f
+(struct hs13s (client-random hrr-group hrr-suite     ; the group and suite a HelloRetryRequest named, or #f
                suite ks resumed? ticket              ; after ServerHello; ticket: the opened ticket13 on resumption
                server-name alpn client-pha?          ; from the ClientHello
                cert-requested? peer-certs            ; the client's flight
@@ -60,10 +60,16 @@
   (define ch (decode-client-hello (handshake-body raw)))
   (define cfg (machine-cfg m))
   (define suite (select-suite13 cfg ch))
+  ;; RFC 8446 §4.2.1: with supported_versions present only its versions may
+  ;; be negotiated; without it, legacy_version (at least 0x0303 here)
+  (define versions (let ([b (find-ext (client-hello-extensions ch) EXT-SUPPORTED-VERSIONS)]) (and b (parse-supported-versions/client b))))
+  (define tls12-ok?
+    (and (offers? cfg 'tls12)
+         (if versions (and (memv VERSION-TLS12 versions) #t) (>= (client-hello-version ch) VERSION-TLS12))))
   (cond
     [suite (continue-tls13 m raw ch suite)]
-    [(and (offers? cfg 'tls12)
-          (for/or ([s (in-list (client-hello-cipher-suites ch))]) (memv s (tls-config-suites12 cfg))))
+    [(not tls12-ok?) (tls-fail ALERT-PROTOCOL-VERSION "no supported protocol version in common")]
+    [(for/or ([s (in-list (client-hello-cipher-suites ch))]) (memv s (tls-config-suites12 cfg)))
      (server12-begin (add-transcript m raw) raw ch)]
     [else (tls-fail ALERT-HANDSHAKE-FAILURE "no common cipher suite")]))
 
@@ -140,7 +146,7 @@
                                    (make-ext-key-share/hrr group)))))
   (define tr (transcript-collapse (transcript-add (transcript-with-alg (machine-transcript m) alg) raw) alg))
   (define m1 (struct-copy machine m [transcript tr]
-                          [hs (hs13s (client-hello-random ch) group #f #f #f #f #f #f #f #f '() #f)]))
+                          [hs (hs13s (client-hello-random ch) group (suite13-id suite) #f #f #f #f #f #f #f #f '() #f)]))
   (transition (send-handshake m1 hrr) 'wait-client-hello-2 on-client-hello))
 
 (define (continue-tls13 m raw ch suite)
@@ -152,16 +158,26 @@
   (cond
     [(not peer-pub) (hello-retry-request m raw ch suite group)]
     [else
+     ;; RFC 8446 §4.1.2: legacy_compression_methods is exactly [0]
+     (unless (equal? (client-hello-compression ch) (bytes 0))
+       (tls-fail ALERT-ILLEGAL-PARAMETER "TLS 1.3 ClientHello offers compression"))
+     ;; RFC 8446 §4.2.11: pre_shared_key must be the last extension
+     (when (and (has-ext? exts EXT-PRE-SHARED-KEY)
+                (not (eqv? (ext-type (list-ref exts (sub1 (length exts)))) EXT-PRE-SHARED-KEY)))
+       (tls-fail ALERT-ILLEGAL-PARAMETER "pre_shared_key is not the last extension"))
      (when (and hs0 (hs13s-hrr-group hs0))
        (unless (eqv? group (hs13s-hrr-group hs0))
          (tls-fail ALERT-ILLEGAL-PARAMETER "ClientHello after HelloRetryRequest with a share for another group"))
        (unless (equal? (client-hello-random ch) (hs13s-client-random hs0))
-         (tls-fail ALERT-ILLEGAL-PARAMETER "ClientHello after HelloRetryRequest with a different random")))
+         (tls-fail ALERT-ILLEGAL-PARAMETER "ClientHello after HelloRetryRequest with a different random"))
+       ;; RFC 8446 §4.1.4: the second ClientHello keeps the suite the retry named
+       (unless (= (suite13-id suite) (hs13s-hrr-suite hs0))
+         (tls-fail ALERT-ILLEGAL-PARAMETER "ClientHello after HelloRetryRequest changes the cipher suite")))
      (define server-name (let ([b (find-ext exts EXT-SERVER-NAME)]) (and b (parse-server-name b))))
      (define identity
        (or (and server-name (tls-config-sni-select cfg) ((tls-config-sni-select cfg) server-name))
            (tls-config-identity cfg)))
-     (unless identity (error 'tls-step "server configuration has no identity"))
+     (unless identity (tls-fail ALERT-UNRECOGNIZED-NAME "no certificate for the requested server name"))
      (define alpn (negotiate-alpn cfg ch))
      (define client-pha? (has-ext? exts EXT-POST-HANDSHAKE-AUTH))
      (define sigalgs (let ([b (find-ext exts EXT-SIGNATURE-ALGORITHMS)]) (and b (parse-signature-algorithms b))))
@@ -222,7 +238,7 @@
      (define m8 (set-write-cipher (emit-keylog m7 (lambda () (ks13-application-keylog ks-app (client-hello-random ch))))
                                   (conn13-cipher suite (ks13-s-ap ks-app))))
      (define m9 (struct-copy machine m8 [version 'tls13]
-                             [hs (hs13s (client-hello-random ch) (and hs0 (hs13s-hrr-group hs0))
+                             [hs (hs13s (client-hello-random ch) (and hs0 (hs13s-hrr-group hs0)) (and hs0 (hs13s-hrr-suite hs0))
                                         suite ks resumed? ticket server-name alpn client-pha?
                                         request? '() ks-app)]))
      (if request?

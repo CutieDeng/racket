@@ -307,7 +307,13 @@
       [else
        (define type (read-u8 l))
        (define name (read-vec l 2))
-       (if (= type 0) (bytes->string/latin-1 name) (loop))])))
+       (cond
+         [(= type 0)
+          ;; RFC 6066 §3: a host_name is non-empty and has no NUL
+          (when (or (zero? (bytes-length name)) (for/or ([b (in-bytes name)]) (zero? b)))
+            (tls-fail ALERT-ILLEGAL-PARAMETER "invalid server_name"))
+          (bytes->string/latin-1 name)]
+         [else (loop)])])))
 
 ;; status_request (RFC 6066 §8) in ClientHello: OCSP, no responders, no extensions
 (define (make-ext-status-request)
@@ -776,5 +782,5 @@
 (define (encode-alert level description) (bytes level description))
 ;; -> (values level description)
 (define (decode-alert body)
-  (unless (>= (bytes-length body) 2) (decode-fail "truncated alert"))
+  (unless (= (bytes-length body) 2) (decode-fail "alert is not two bytes"))
   (values (bytes-ref body 0) (bytes-ref body 1)))

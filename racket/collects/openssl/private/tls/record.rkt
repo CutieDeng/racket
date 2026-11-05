@@ -331,7 +331,12 @@
     [else
      (define type (bytes-ref buf start))
      (define len (be->int buf (+ start 3) (+ start 5)))
-     (when (> len (max-ciphertext (reader-mode r))) (tls-fail ALERT-RECORD-OVERFLOW "record_overflow"))
+     (when (> len (if (reader-cipher r) (max-ciphertext (reader-mode r)) MAX-PLAINTEXT))
+       (tls-fail ALERT-RECORD-OVERFLOW "record_overflow"))
+     ;; once keys are in place the record version is fixed at 0x0303 (TLS 1.3
+     ;; authenticates the header; a TLS 1.2 header is checked here)
+     (when (and (reader-cipher r) (not (and (= (bytes-ref buf (+ start 1)) 3) (= (bytes-ref buf (+ start 2)) 3))))
+       (tls-fail ALERT-PROTOCOL-VERSION "record version is not 0x0303"))
      (cond
        [(< have (+ 5 len)) (values #f r)]
        [else

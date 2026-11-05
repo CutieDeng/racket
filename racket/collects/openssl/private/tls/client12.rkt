@@ -33,6 +33,11 @@
   #:transparent)
 
 (define (hs12c-when hs) (if (hs12c-reneg hs) 'renegotiation 'handshake))
+;; RFC 5246 §7.4.9: a Finished is read under the new cipher; the armed read
+;; cipher still pending means no ChangeCipherSpec came
+(define (expect-ccs-done m)
+  (when (machine-ccs-read-cipher m)
+    (tls-fail ALERT-UNEXPECTED-MESSAGE "Finished before ChangeCipherSpec")))
 
 ;; reached from client13 with the machine's transcript already holding the
 ;; ClientHello; `raw` is the ServerHello and `sh` its decoded form. In a
@@ -47,7 +52,15 @@
                   s))
   (define ems? (has-ext? exts EXT-EXTENDED-MASTER-SECRET))
   (define etm? (and (suite12-cbc? suite) (has-ext? exts EXT-ENCRYPT-THEN-MAC)))
-  (define alpn (let ([b (find-ext exts EXT-ALPN)]) (and b (parse-alpn-selected b))))
+  ;; RFC 7301 §3.2: the selected protocol is one we offered
+  (define alpn
+    (let ([b (find-ext exts EXT-ALPN)])
+      (cond
+        [(not b) #f]
+        [(null? (tls-config-alpn cfg)) (tls-fail ALERT-UNSUPPORTED-EXTENSION "ALPN selected but not offered")]
+        [else (define p (parse-alpn-selected b))
+              (unless (member p (tls-config-alpn cfg)) (tls-fail ALERT-ILLEGAL-PARAMETER "server selected an ALPN protocol we did not offer"))
+              p])))
   ;; renegotiation_info (RFC 5746 §3.5): empty in the initial handshake, the
   ;; two previous verify_data in a renegotiation; its absence in a
   ;; renegotiation is fatal
@@ -82,7 +95,8 @@
      ;; the server sends [NewSessionTicket] CCS Finished first; read them, then
      ;; the caller decides, then we answer with our CCS + Finished
      (define keys (key-block12 suite (tls-session12-master offered) client-random server-random))
-     (define m2 (arm-read-cipher (struct-copy machine m1 [hs (struct-copy hs12c hs [master (tls-session12-master offered)] [keys keys])])
+     (define m2 (arm-read-cipher (struct-copy machine m1 [hs (struct-copy hs12c hs [master (tls-session12-master offered)] [keys keys]
+                                                                       [peer-ders (tls-session12-peer-certs offered)])])
                                  (make-cipher12 suite keys 'server etm?)))
      (transition m2 'wait-server-finished-resume on-server-finished-resume)]
     [else (transition (struct-copy machine m1 [hs hs]) 'wait-server-flight on-server-flight)]))
@@ -124,7 +138,8 @@
   (define-values (group server-pub)
     (cond
       [(ecdhe-params? params)
-       (unless (ecdhe-group? (ecdhe-params-group params)) (tls-fail ALERT-ILLEGAL-PARAMETER "ServerKeyExchange: unsupported curve"))
+       (unless (and (ecdhe-group? (ecdhe-params-group params)) (memv (ecdhe-params-group params) (tls-config-groups cfg)))
+         (tls-fail ALERT-ILLEGAL-PARAMETER "ServerKeyExchange: a curve we did not offer"))
        (values (ecdhe-params-group params) (ecdhe-params-public params))]
       [else
        (define p (dh-group-of (dhe-params-p params) (dhe-params-g params)))
@@ -136,6 +151,9 @@
       (certificate-public-key (car (hs12c-peer-ders hs)))))
   (define signed (server-key-exchange-signed-content (hs12c-client-random hs) (hs12c-server-random hs)
                                                      (server-key-exchange-params-raw ske)))
+  ;; RFC 5246 §7.4.3: the signature uses a scheme we offered
+  (unless (memv (server-key-exchange-scheme ske) (tls-config-sig-schemes cfg))
+    (tls-fail ALERT-ILLEGAL-PARAMETER "ServerKeyExchange signed with a scheme we did not offer"))
   (unless (signature-valid? (server-key-exchange-scheme ske) leaf-pub signed (server-key-exchange-signature ske))
     (tls-fail ALERT-DECRYPT-ERROR "ServerKeyExchange signature invalid"))
   (define m1 (struct-copy machine m [hs (struct-copy hs12c hs [group group] [server-pub server-pub] [kx kx])]))
@@ -216,6 +234,7 @@
     [(= type HS-NEW-SESSION-TICKET)
      (transition (emit-ticket12 (add-transcript m raw) raw) 'wait-server-finished on-server-finished)]
     [(= type HS-FINISHED)
+     (expect-ccs-done m)
      (finish-client m raw #f)]
     [(= type HS-HELLO-REQUEST) (transition m 'wait-server-finished on-server-finished)]   ; RFC 5246 §7.4.1.1: ignored
     [else (tls-fail ALERT-UNEXPECTED-MESSAGE (format "expected server Finished, got ~a" type))]))
@@ -230,6 +249,7 @@
      ;; a server that resumes normally does not renew the ticket, but tolerate it
      (transition (emit-ticket12 (add-transcript m raw) raw) 'wait-server-finished-resume on-server-finished-resume)]
     [(= type HS-FINISHED)
+     (expect-ccs-done m)
      (define hs (machine-hs m))
      (define suite (hs12c-suite hs))
      (define prf-alg (suite12-prf suite))
@@ -256,7 +276,8 @@
      (define prf-alg (suite12-prf suite))
      (define master (hs12c-master hs))
      ;; our CCS + Finished; the server Finished was first on the wire -> tls-unique
-     (define m1 (set-write-cipher (send-record m CT-CHANGE-CIPHER-SPEC CCS-BODY) (make-cipher12 suite (hs12c-keys hs) 'client (hs12c-etm? hs))))
+     (define m0 (emit-keylog m (lambda () (list (keylog-line12 (hs12c-client-random hs) master)))))
+     (define m1 (set-write-cipher (send-record m0 CT-CHANGE-CIPHER-SPEC CCS-BODY) (make-cipher12 suite (hs12c-keys hs) 'client (hs12c-etm? hs))))
      (define cfin (verify-data12 prf-alg master 'client (transcript-hash-of m1)))
      (define m2 (send-handshake m1 (encode-finished (finished cfin))))
      (define offered (tls-config-session (machine-cfg m)))

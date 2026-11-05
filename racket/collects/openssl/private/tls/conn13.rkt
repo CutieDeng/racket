@@ -90,26 +90,34 @@
   (define c (machine-conn m))
   (define nst (decode-new-session-ticket13 (handshake-body raw)))
   (define suite (conn13-suite c))
-  (define psk (ks13-psk (suite13-hash suite) (conn13-res-master c) (new-session-ticket13-nonce nst)))
-  (emit m (tls-session-ticket
-           (tls-session13 (suite13-id suite) psk (new-session-ticket13-ticket nst)
-                          (machine-now m) (new-session-ticket13-age-add nst) (new-session-ticket13-lifetime nst)
-                          (conn13-alpn c) (conn13-server-name c) (conn13-peer-certs c)))))
+  (define lifetime (new-session-ticket13-lifetime nst))
+  (cond
+    ;; RFC 8446 §4.6.1: lifetime 0 means the ticket is not to be used; a
+    ;; ticket is never cached for more than seven days
+    [(zero? lifetime) m]
+    [else
+     (define psk (ks13-psk (suite13-hash suite) (conn13-res-master c) (new-session-ticket13-nonce nst)))
+     (emit m (tls-session-ticket
+              (tls-session13 (suite13-id suite) psk (new-session-ticket13-ticket nst)
+                             (machine-now m) (new-session-ticket13-age-add nst) (min lifetime 604800)
+                             (conn13-alpn c) (conn13-server-name c) (conn13-peer-certs c))))]))
 
 ;; ---- client certificates: the flight, and its verification ----
 ;; Certificate [CertificateVerify] Finished over transcript `tr`; Finished
 ;; is keyed by `finished-secret`. -> (values machine transcript)
 (define (client-certificate-flight m tr ctx cert-req-sigalgs finished-secret alg)
   (define identity (tls-config-identity (machine-config m)))
-  (define ders (if identity (car identity) '()))
+  ;; RFC 8446 §4.4.2: no suitable certificate (the peer accepts none of the
+  ;; schemes our key can produce) means an empty Certificate, not a failure
+  (define scheme (and identity (pair? (car identity)) (choose-sig-scheme/maybe (cdr identity) 'tls13 cert-req-sigalgs)))
+  (define ders (if scheme (car identity) '()))
   (define cert-raw (encode-certificate13 (certificate13 ctx (for/list ([d (in-list ders)]) (cert-entry d '())))))
   (define tr1 (transcript-add tr cert-raw))
   (define m1 (send-handshake/no-transcript m cert-raw))
   (define-values (m2 tr2)
     (cond
-      [(and identity (pair? ders))
+      [scheme
        (define key (cdr identity))
-       (define scheme (choose-sig-scheme key 'tls13 cert-req-sigalgs))
        (define sig ((tls-config-sign (machine-config m)) key scheme
                                                           (certificate-verify-content 'client (transcript-hash tr1))))
        (define cv-raw (encode-certificate-verify (certificate-verify scheme sig)))

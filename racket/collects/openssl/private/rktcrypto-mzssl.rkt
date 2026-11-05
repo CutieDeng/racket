@@ -90,8 +90,12 @@
   (when pk (load-private-key-spec c pk))
   c)
 
+;; As documented: one context per value of (ssl-default-verify-sources),
+;; so that net/url's many 'secure connections share its loaded anchors and
+;; its chain-verdict cache
+(define secure-context-cache (make-hash))   ; sources -> context
 (define (ssl-secure-client-context)
-  (ssl-make-client-context 'secure))
+  (hash-ref! secure-context-cache (ssl-default-verify-sources) (lambda () (ssl-make-client-context 'secure))))
 
 (define (secure-client-context! c)
   (cx-set! c 'verify? #t)
@@ -398,10 +402,12 @@
 (define (ssl-set-ocsp-staple! c der) (cx-set! c 'ocsp-staple der))
 
 ;; Turn a keylogger (a logger) into a line emitter for the engine, or #f.
-;; Lines are the NSS Key Log format; a receiver on the logger (or an
-;; SSLKEYLOGFILE bridge) can write them for Wireshark.
+;; Lines are the NSS Key Log format; as documented (and as the libssl-based
+;; module did) each is logged at level 'debug, topic 'openssl-keylogger,
+;; with the line as the message's data (a byte string), so a receiver can
+;; write it for Wireshark.
 (define (keylog-emitter lg)
-  (and lg (lambda (line) (log-message lg 'info 'ssl-keylog line #f))))
+  (and lg (lambda (line) (log-message lg 'debug 'openssl-keylogger line (string->bytes/utf-8 line)))))
 
 (define (->context c/l)
   (cond [(ssl-context? c/l) c/l]
@@ -439,13 +445,14 @@
   ;; nominal; it is kept so `file-stream-buffer-mode` works on SSL ports as
   ;; it did with the libssl-based implementation.
   (define buffer-mode 'block)
-  (make-output-port name always-evt
+  (make-output-port name (wrap-evt (dconn-out conn) (lambda (_) #t))
                     (lambda (bstr start end non-block? breakable?)
-                      (if (= start end) 0
-                          (dconn-write-bytes conn (subbytes bstr start end))))
+                      (cond
+                        [(= start end) (dconn-flush! conn) 0]     ; a flush request: push what a non-blocking write left
+                        [else (dconn-write-bytes conn (subbytes bstr start end) #:block? (not non-block?))]))
                     ;; close_notify only when shutdown-on-close? was given (the
                     ;; libssl-based behavior); otherwise the write side just ends
-                    (lambda () (if shutdown? (dconn-close-notify conn) (dconn-abandon-write! conn)) (on-close))
+                    (lambda () (dconn-flush! conn) (if shutdown? (dconn-close-notify conn) (dconn-abandon-write! conn)) (on-close))
                     #f #f #f #f void 1
                     (case-lambda
                       [() buffer-mode]

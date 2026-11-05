@@ -32,6 +32,9 @@
   (when (null? (tls-config-versions config)) (error 'make-tls-server "no TLS version enabled"))
   (unless (or (tls-config-identity config) (tls-config-sni-select config))
     (error 'make-tls-server "a server needs an identity"))
+  (let ([k (tls-config-ticket-key config)])
+    (when (and k (not (= (bytes-length k) 32)))
+      (error 'make-tls-server "the ticket key must be 32 bytes")))
   (make-machine config 'server #f (make-reader (if (memq 'tls13 (tls-config-versions config)) 'tls13 'tls12))
                 server13-start))
 
@@ -159,6 +162,11 @@
     [(= description ALERT-CLOSE-NOTIFY)
      (emit (struct-copy machine m [read-closed? #t]) (tls-peer-closed))]
     [(= description ALERT-USER-CANCELED) m]
-    [(and (= description ALERT-NO-RENEGOTIATION) (= level ALERT-LEVEL-WARNING) (eq? (machine-version m) 'tls12))
-     (if (eq? (machine-state m) 'reneg-wait-client-hello) (server12-renegotiation-declined m) m)]
+    [(and (= level ALERT-LEVEL-WARNING) (eq? (machine-version m) 'tls12))
+     ;; TLS 1.2 (RFC 5246 §7.2.2): a warning other than close_notify may be
+     ;; ignored; OpenSSL servers send warning unrecognized_name (RFC 6066 §3)
+     ;; and continue. A no_renegotiation answers our HelloRequest.
+     (if (and (= description ALERT-NO-RENEGOTIATION) (eq? (machine-state m) 'reneg-wait-client-hello))
+         (server12-renegotiation-declined m)
+         m)]
     [else (peer-fatal m description)]))

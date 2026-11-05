@@ -180,6 +180,47 @@
        (check-not-equal? (ssl-channel-binding in 'tls-unique) unique0)
        (close-output-port out) (close-input-port in))
 
+     ;; a full-duplex client -- one thread uploading, one reading the echo --
+     ;; while the server renegotiates for its certificate in the middle of the
+     ;; transfer: the decision the renegotiation needs is made exactly once
+     ;; although both client threads drive the machine. The client reads until
+     ;; the server closes, so the HelloRequest is always seen.
+     (for ([round 3])
+       (define total (* 8 1024 1024))
+       (define sctx (ssl-make-server-context 'tls12))
+       (ssl-load-private-key! sctx server-key) (ssl-load-certificate-chain! sctx server-crt)
+       (ssl-load-verify-root-certificates! sctx cacert)
+       (define cctx (ssl-make-client-context 'tls12))
+       (ssl-load-private-key! cctx client-key) (ssl-load-certificate-chain! cctx client-crt)
+       (define l (ssl-listen 0 4 #t "127.0.0.1" sctx))
+       (define-values (a port b c) (ssl-addresses l #t))
+       (define result (make-channel))
+       (thread (lambda ()
+                 (channel-put result
+                              (with-handlers ([exn:fail? (lambda (e) (list 'server-exn (exn-message e)))])
+                                (define-values (in out) (ssl-accept l))
+                                (define echo (thread (lambda ()
+                                                       (let loop ([n 0])
+                                                         (when (< n total)
+                                                           (define g (read-bytes (min 65536 (- total n)) in))
+                                                           (unless (eof-object? g)
+                                                             (write-bytes g out) (flush-output out)
+                                                             (loop (+ n (bytes-length g)))))))))
+                                (sleep 0.002)
+                                (define vr (with-handlers ([exn:fail? (lambda (e) (list 'verify-exn (exn-message e)))])
+                                             (ssl-try-verify! in #t) 'ok))
+                                (thread-wait echo)
+                                (ssl-close l)
+                                (begin0 (list vr (ssl-peer-verified? in))
+                                  (close-output-port out) (close-input-port in))))))
+       (define-values (in out) (ssl-connect "127.0.0.1" port cctx))
+       (define reader (thread (lambda () (let loop ([n 0]) (define g (read-bytes 65536 in)) (if (eof-object? g) n (loop (+ n (bytes-length g))))))))
+       (define writer (thread (lambda () (write-bytes (make-bytes total 68) out) (flush-output out))))
+       (check-equal? (sync/timeout 60 result) (list 'ok #t) (format "round ~a" round))
+       (check-true (and (sync/timeout 60 writer) #t) "writer finished")
+       (check-true (and (sync/timeout 60 reader) #t) "reader finished")
+       (close-output-port out) (close-input-port in))
+
      ;; a client that answers the HelloRequest with close_notify instead of a
      ;; ClientHello: the server's request fails instead of waiting forever
      (let ()

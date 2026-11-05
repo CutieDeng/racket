@@ -173,10 +173,15 @@
           (reverse (machine-events m))))
 
 ;; ---- sending ----
+;; RFC 8446 §6.1: after our close_notify nothing more goes out (a KeyUpdate
+;; answer, a post-handshake flight, a late decision's Finished are dropped)
 (define (send-record m type payload)
-  (define-values (recs w) (writer-seal* (machine-writer m) type payload
-                                        (tls-config-random-bytes (machine-config m))))
-  (for/fold ([m (struct-copy machine m [writer w])]) ([bs (in-list recs)]) (push-out m bs)))
+  (cond
+    [(machine-write-closed? m) m]
+    [else
+     (define-values (recs w) (writer-seal* (machine-writer m) type payload
+                                           (tls-config-random-bytes (machine-config m))))
+     (for/fold ([m (struct-copy machine m [writer w])]) ([bs (in-list recs)]) (push-out m bs))]))
 (define (send-handshake m raw)
   (send-record (struct-copy machine m [transcript (transcript-add (machine-transcript m) raw)])
                CT-HANDSHAKE raw))

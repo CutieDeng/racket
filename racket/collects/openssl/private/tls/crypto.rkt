@@ -65,9 +65,10 @@
                 (define priv (random 32))
                 (define pub (make-bytes 65))
                 (if (eqv? 1 (rktcrypto_p256_pubkey pub priv)) (values priv pub) (loop)))]
-    [(#x0018) (let ([priv (random 48)] [pub (make-bytes 97)])
-                (rktcrypto_p384_pubkey pub priv)
-                (values priv pub))]
+    [(#x0018) (let loop ()
+                (define priv (random 48))
+                (define pub (make-bytes 97))
+                (if (eqv? 1 (rktcrypto_p384_pubkey pub priv)) (values priv pub) (loop)))]
     [(#x0019) (let loop ()
                 (define priv (random 66))
                 (bytes-set! priv 0 (bitwise-and (bytes-ref priv 0) 1))
@@ -204,11 +205,13 @@
 ;; a list) or none (#f: TLS 1.2 peers without the extension get the RFC 5246
 ;; default family; SHA-1 is not offered, so SHA-256 PKCS#1 for RSA keys)
 (define (choose-sig-scheme key version offered)
+  (or (choose-sig-scheme/maybe key version offered)
+      (tls-fail ALERT-HANDSHAKE-FAILURE "peer accepts no signature scheme for our key")))
+;; the same, #f when the peer accepts none (a client then sends no certificate)
+(define (choose-sig-scheme/maybe key version offered)
   (define prefs (key-sig-schemes key version))
   (cond
-    [(list? offered)
-     (or (for/first ([s (in-list prefs)] #:when (memv s offered)) s)
-         (tls-fail ALERT-HANDSHAKE-FAILURE "peer accepts no signature scheme for our key"))]
+    [(list? offered) (for/first ([s (in-list prefs)] #:when (memv s offered)) s)]
     [(and (eq? version 'tls12) (eq? (key-type key) 'rsa)) SIG-RSA-PKCS1-SHA256]
     [else (car prefs)]))
 
