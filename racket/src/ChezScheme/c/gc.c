@@ -50,8 +50,15 @@
    and numbers; continuations, closures, code, symbols, ports, weak
    pairs, and ephemerons stay where they are, and so do objects that
    are marked in place. */
+/* a test that the region checks below expect to fail */
+#if defined(__GNUC__) || defined(__clang__)
+# define REGION_UNLIKELY(e) __builtin_expect((e), 0)
+#else
+# define REGION_UNLIKELY(e) (e)
+#endif
+
 /* `sweep_region` while sweeping roots: like region 0, which takes no
-   object (see `REGION_EDGE`) and whose pointers into regions are
+   object (see `REGION_EDGE_MAYBE`) and whose pointers into regions are
    remembered when they are in the heap */
 #define REGION_ROOT 0
 
@@ -102,10 +109,9 @@ static void remset_code_reloc(thread_gc *tgc, ptr co);
 /* `ppp` refers to an object that stays where it is, in segment `tsi`.
    Region 0 has no set (see `remset_record`), so an object there, the
    common case, takes one load and test. */
-# define REMSET_UNLIKELY(e) __builtin_expect((e), 0)
 # define REMSET_OTHER_REAL(tsi) (((tsi)->region != 0) && ((tsi)->region != tgc->sweep_region))
 # define REMSET_KEPT(ppp, tsi) do {                                       \
-    if (REMSET_UNLIKELY(REMSET_OTHER_REAL(tsi)))                          \
+    if (REGION_UNLIKELY(REMSET_OTHER_REAL(tsi)))                          \
       remset_record(tgc, ppp, (tsi)->region);                             \
   } while (0)
 /* `ppp` was relocated from `pp`, in segment `tsi`; when an object moved
@@ -114,7 +120,7 @@ static void remset_code_reloc(thread_gc *tgc, ptr co);
    round of transfer sets `xfer_out` (see `copy_into_region`), so it is
    read only after one has. */
 # define REMSET_MOVED(ppp, pp, tsi) do {                                  \
-    if (REMSET_UNLIKELY(REMSET_OTHER_REAL(tsi) || (tgc->region_xfer && (tsi)->xfer_out))) \
+    if (REGION_UNLIKELY(REMSET_OTHER_REAL(tsi) || (tgc->region_xfer && (tsi)->xfer_out))) \
       remset_record_moved(tgc, ppp, pp, tsi);                             \
   } while (0)
 # define SET_SWEEP_OBJECT(p) (tgc->sweep_object = (p), tgc->sweep_object_recorded = 0)
@@ -221,21 +227,21 @@ static void resolve_region_edges(thread_gc *tgc);
 static void collect_region_segments(thread_gc *tgc, seginfo **old, seginfo **oldweak);
 static void region_gc_roots(thread_gc *tgc);
 static IBOOL guardian_involves_old_space(ptr ls);
-/* 0: copy as usual; 1: defer the edge in slot `ppp`; 2: copy into the
-   referrer's region */
-# define REGION_EDGE(ppp, p, si) \
-  ((tgc->region_defer && (SWEEP_REGION_REAL() != REGION_ROOT)           \
-    && ((si)->region != SWEEP_REGION_REAL())                            \
-    && region_transfer_kind(p, si) && region_slot_in_heap(ppp))         \
-   ? ((SWEEP_REGION_REAL() == tgc->region_round) ? 2 : 1)               \
-   : 0)
+/* Whether copying an object of segment `si` may instead defer the edge
+   or copy into the referrer's region: the cheap part of the test, inline
+   at every relocation; `copy_across_regions` does the rest */
+# define REGION_EDGE_MAYBE(si)                                          \
+  (tgc->region_defer && (SWEEP_REGION_REAL() != REGION_ROOT)            \
+   && ((si)->region != SWEEP_REGION_REAL()))
+/* `from_g` for `copy_across_regions` when the generation of the slot's
+   object is not at hand */
+# define REGION_FROM_SLOT 0xfe
+static IGEN copy_across_regions(thread_gc *tgc, ptr p, seginfo *si, ptr *dest, int impure, IGEN from_g);
 #else
 # define REGION_GC_KEPT_YOUNGER(ppp, tsi, from_g) do { } while (0)
-# define _si_from_g(ppp) 0
 # define COPY_REGION(si) ((si)->region)
-# define REGION_EDGE(ppp, p, si) 0
-# define copy_into_region(tgc, p, si, dest) copy(tgc, p, si, dest)
-# define defer_region_edge(tgc, ppp, impure, from_g) do { } while (0)
+# define REGION_EDGE_MAYBE(si) 0
+# define copy_across_regions(tgc, p, si, dest, impure, from_g) copy(tgc, p, si, dest)
 #endif
 
 /* 
@@ -828,11 +834,10 @@ static int flonum_is_forwarded_p(ptr p, seginfo *si) {
 #define mark_or_copy_pure(dest, p, si) do {   \
     if (CAN_MARK_AND(si->use_marks))          \
       (void)mark_object(tgc, p, si);          \
-    else switch (REGION_EDGE(dest, p, si)) {  \
-      case 0: (void)copy(tgc, p, si, dest); break; \
-      case 1: defer_region_edge(tgc, dest, 0, 0); break; \
-      default: (void)copy_into_region(tgc, p, si, dest); break; \
-    }                                         \
+    else if (REGION_UNLIKELY(REGION_EDGE_MAYBE(si))) \
+      (void)copy_across_regions(tgc, p, si, dest, 0, 0); \
+    else                                      \
+      (void)copy(tgc, p, si, dest);           \
   } while (0)
 
 #define relocate_pure_now(ppp) do {           \
@@ -908,11 +913,10 @@ static void do_relocate_pure_in_owner(thread_gc *tgc, ptr *ppp) {
 #define mark_or_copy_impure(to_g, dest, p, from_g, si) do {      \
     if (CAN_MARK_AND(si->use_marks))                             \
       to_g = mark_object(tgc, p, si);                            \
-    else switch (REGION_EDGE(dest, p, si)) {                     \
-      case 0: to_g = copy(tgc, p, si, dest); break;              \
-      case 1: defer_region_edge(tgc, dest, 1, from_g); to_g = 0xff; break; \
-      default: to_g = copy_into_region(tgc, p, si, dest); break; \
-    }                                                            \
+    else if (REGION_UNLIKELY(REGION_EDGE_MAYBE(si)))             \
+      to_g = copy_across_regions(tgc, p, si, dest, 1, from_g);   \
+    else                                                         \
+      to_g = copy(tgc, p, si, dest);                             \
   } while (0)
 
 # define NO_DIRTY_NEWSPACE_UNUSED    /* empty */
@@ -934,10 +938,10 @@ static void do_relocate_pure_in_owner(thread_gc *tgc, ptr *ppp) {
             _pg = TARGET_GENERATION(_si);                               \
           } else if (CAN_MARK_AND(_si->use_marks)) {                    \
             _pg = mark_object(tgc, _pp, _si);                           \
-          } else switch (REGION_EDGE(_ppp, _pp, _si)) {                 \
-            case 0: _pg = copy(tgc, _pp, _si, _ppp); break;             \
-            case 1: defer_region_edge(tgc, _ppp, 1, _si_from_g(_ppp)); _pg = 0xff; break; \
-            default: _pg = copy_into_region(tgc, _pp, _si, _ppp); break; \
+          } else if (REGION_UNLIKELY(REGION_EDGE_MAYBE(_si))) {         \
+            _pg = copy_across_regions(tgc, _pp, _si, _ppp, 1, REGION_FROM_SLOT); \
+          } else {                                                      \
+            _pg = copy(tgc, _pp, _si, _ppp);                            \
           }                                                             \
         } else {                                                        \
           RECORD_REMOTE(_si);                                           \
@@ -1212,7 +1216,7 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
     /* a region-local collection (see `region_gc_roots`) is a collection of
        generation 0 that also collects one region's older segments */
     tgc->region_gc = (((MAX_CG == 0) && S_remsets_valid()) ? S_collect_region_request() : 0);
-    /* transfer only in a major collection (see `REGION_EDGE`) */
+    /* transfer only in a major collection (see `REGION_EDGE_MAYBE`) */
     tgc->region_defer = (S_region_transfer_enabled() && (MAX_CG == S_G.max_nonstatic_generation));
     tgc->region_round = REGION_ROOT;
     tgc->region_edges_n = 0;
@@ -4157,7 +4161,7 @@ ptr S_count_size_increments(ptr ls, IGEN generation) {
 #ifdef ENABLE_REGION_TRANSFER
 
 /* Whether a not-yet-copied `p` can move to another region (see
-   `REGION_EDGE`): plain data, not in a weak-pair or ephemeron space */
+   `copy_across_regions`): plain data, not in a weak-pair or ephemeron space */
 static int region_transfer_kind(ptr p, seginfo *si) {
   ISPC s = si->space;
   if ((s == space_weakpair) || (s == space_ephemeron) || (s == space_code)
@@ -4234,7 +4238,23 @@ static IGEN copy_into_region(thread_gc *tgc, ptr p, seginfo *si, ptr *dest) {
   return tg;
 }
 
-/* Rounds of transfer (see `REGION_EDGE`): each takes the lowest
+/* The rest of `REGION_EDGE_MAYBE`: for plain data whose slot is in the
+   heap, copies `p` into the region being swept during a round of
+   transfer for that region, and otherwise defers the edge in `dest`
+   (the result is then 0xff); copies `p` as usual in other cases.
+   `impure` and `from_g` are for the deferred edge. */
+static IGEN copy_across_regions(thread_gc *tgc, ptr p, seginfo *si, ptr *dest, int impure, IGEN from_g) {
+  if (region_transfer_kind(p, si) && region_slot_in_heap(dest)) {
+    if (SWEEP_REGION_REAL() == tgc->region_round)
+      return copy_into_region(tgc, p, si, dest);
+    if (from_g == REGION_FROM_SLOT) from_g = _si_from_g(dest);
+    defer_region_edge(tgc, dest, impure, from_g);
+    return 0xff;
+  }
+  return copy(tgc, p, si, dest);
+}
+
+/* Rounds of transfer (see `REGION_EDGE_MAYBE`): each takes the lowest
    referrer region among the deferred edges, relocates their targets in
    that region, and sweeps until no more progress */
 static void resolve_region_edges(thread_gc *tgc) {
