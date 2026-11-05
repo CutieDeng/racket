@@ -640,6 +640,7 @@ typedef struct thread_gc {
 
   /* region transfer in a major collection (see `REGION_EDGE` in "gc.c") */
   IBOOL region_defer;
+  IBOOL region_xfer; /* an object of this collection moved to another region (`xfer_out`) */
   U32 sweep_region, region_round;
   region_edge *region_edges;
   uptr region_edges_n, region_edges_cap;

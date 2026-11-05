@@ -99,18 +99,22 @@ static void remset_note_stack(thread_gc *tgc, ptr k);
 static void remset_record_moved(thread_gc *tgc, ptr *ppp, ptr pp, seginfo *tsi);
 static void remset_record_slot(thread_gc *tgc, ptr *ppp);
 static void remset_code_reloc(thread_gc *tgc, ptr co);
-/* `ppp` refers to an object that stays where it is, in segment `tsi`;
-   one compare on the common path */
+/* `ppp` refers to an object that stays where it is, in segment `tsi`.
+   Region 0 has no set (see `remset_record`), so an object there, the
+   common case, takes one load and test. */
 # define REMSET_UNLIKELY(e) __builtin_expect((e), 0)
+# define REMSET_OTHER_REAL(tsi) (((tsi)->region != 0) && ((tsi)->region != tgc->sweep_region))
 # define REMSET_KEPT(ppp, tsi) do {                                       \
-    if (REMSET_UNLIKELY((tsi)->region != tgc->sweep_region))              \
+    if (REMSET_UNLIKELY(REMSET_OTHER_REAL(tsi)))                          \
       remset_record(tgc, ppp, (tsi)->region);                             \
   } while (0)
 /* `ppp` was relocated from `pp`, in segment `tsi`; when an object moved
    from `tsi` to another region (`xfer_out`), the new copy may be in
-   another region than `tsi` */
+   another region than `tsi`, even when `tsi` is in region 0. Only a
+   round of transfer sets `xfer_out` (see `copy_into_region`), so it is
+   read only after one has. */
 # define REMSET_MOVED(ppp, pp, tsi) do {                                  \
-    if (REMSET_UNLIKELY(((tsi)->region != tgc->sweep_region) | (tsi)->xfer_out)) \
+    if (REMSET_UNLIKELY(REMSET_OTHER_REAL(tsi) || (tgc->region_xfer && (tsi)->xfer_out))) \
       remset_record_moved(tgc, ppp, pp, tsi);                             \
   } while (0)
 # define SET_SWEEP_OBJECT(p) (tgc->sweep_object = (p), tgc->sweep_object_recorded = 0)
@@ -1182,6 +1186,7 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
     /* a full collection sweeps everything outside the static generation,
        whose dirty cards it also sweeps, so it rebuilds the sets */
     if (MAX_CG == S_G.max_nonstatic_generation) S_remsets_clear();
+    tgc->region_xfer = 0;
 #endif
 #ifdef PENDING_REMSETS
     pend_cache_reset();
@@ -4203,6 +4208,7 @@ static IGEN copy_into_region(thread_gc *tgc, ptr p, seginfo *si, ptr *dest) {
   IGEN tg;
   U32 r = si->region;
   si->xfer_out = 1;
+  tgc->region_xfer = 1;
   si->region = SWEEP_REGION_REAL();
   tg = copy(tgc, p, si, dest);
   si->region = r;
