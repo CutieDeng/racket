@@ -152,6 +152,7 @@ void S_remsets_clear(void) {
     if (S_G.remsets[r] != NULL) empty_remset(S_G.remsets[r]);
   empty_remset(&S_G.remsets_pending);
   drop_pending_segments();
+  S_G.remsets_gen0 = 0;
 }
 
 void S_remsets_set_valid(IBOOL valid) {
@@ -252,15 +253,25 @@ static void filter_remset(region_remset *rs, IBOOL (*keep_card)(uptr card), IBOO
 
 /* Keeps the entries that the collector's predicates keep, after a
    collection's sweeps and before its old space is freed (see
-   `remsets_after_sweep` in "gc.c"); cards are filtered only when
-   `cards_too`, since a collection of generation 0 alone moves none.
-   The pending entries are filtered the same way; a pending segment
-   that a collection frees loses its bit when the segment is reused. */
-void S_remsets_filter(IBOOL (*keep_card)(uptr card), IBOOL (*keep_object)(ptr p), IBOOL cards_too) {
+   `remsets_after_sweep` in "gc.c"). The pending entries are filtered
+   the same way; a pending segment that a collection frees loses its
+   bit when the segment is reused.
+
+   Entries are in generation 1 or older: a card is recorded only there,
+   and an object is the one being swept, which ends up in a target
+   generation. Only a collection into generation 0 puts objects there.
+   So a collection of generation 0 alone (not `older`) drops entries
+   only when such a collection came since the last filter; it then
+   checks only objects. `into_gen0` says whether this collection is
+   such a collection. */
+void S_remsets_filter(IBOOL (*keep_card)(uptr card), IBOOL (*keep_object)(ptr p), IBOOL older, IBOOL into_gen0) {
   U32 r;
-  for (r = 1; r < S_G.remsets_cap; r++)
-    if (S_G.remsets[r] != NULL) filter_remset(S_G.remsets[r], keep_card, keep_object, cards_too);
-  filter_remset(&S_G.remsets_pending, keep_card, keep_object, cards_too);
+  if (older || S_G.remsets_gen0) {
+    for (r = 1; r < S_G.remsets_cap; r++)
+      if (S_G.remsets[r] != NULL) filter_remset(S_G.remsets[r], keep_card, keep_object, older);
+    filter_remset(&S_G.remsets_pending, keep_card, keep_object, older);
+  }
+  S_G.remsets_gen0 = into_gen0;
 }
 
 /* Pending entries (see the top of this file) */

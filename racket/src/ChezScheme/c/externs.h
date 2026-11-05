@@ -150,7 +150,7 @@ extern void S_remsets_clear(void);
 extern void S_remsets_set_valid(IBOOL valid);
 extern IBOOL S_remsets_valid(void);
 extern void S_remset_take_subtree(U32 top, uptr **cards, uptr *ncards, ptr **objs, uptr *nobjs);
-extern void S_remsets_filter(IBOOL (*keep_card)(uptr card), IBOOL (*keep_object)(ptr p), IBOOL cards_too);
+extern void S_remsets_filter(IBOOL (*keep_card)(uptr card), IBOOL (*keep_object)(ptr p), IBOOL older, IBOOL into_gen0);
 extern void S_remset_release(U32 r, U32 heir);
 extern void S_remset_pend_cards(uptr seg, U64 cards);
 extern void S_remset_pend_object(ptr p);

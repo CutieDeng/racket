@@ -4345,8 +4345,9 @@ static IBOOL remset_keeps_card(uptr card) {
 
 static void remsets_after_sweep(thread_gc *tgc) {
   /* only a collection that moves objects out of older generations
-     drops cards */
-  S_remsets_filter(remset_keeps_card, remset_keeps_object, (MAX_CG >= 1) || tgc->region_gc);
+     drops cards; a collection of generation 0 alone usually drops
+     nothing (see "remset.c") */
+  S_remsets_filter(remset_keeps_card, remset_keeps_object, (MAX_CG >= 1) || tgc->region_gc, MIN_TG == 0);
 }
 
 #endif

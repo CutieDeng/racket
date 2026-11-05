@@ -93,7 +93,7 @@
    (list "region.c" "the region table"
          #px"\\bS_G\\.(regions|region_next|region_free|regions_live|region_seq|regions_released|regions_over|limited_regions|collect_region|region_collect_off|region_collecting|region_transfer|region_capacity)\\b")
    (list "remset.c" "the remembered sets"
-         #px"\\bS_G\\.(remsets|remsets_cap|remsets_valid|remsets_pending|pending_segments|pending_segments_n|pending_segments_cap)\\b|->(cards|cards_cap|cards_n|objects|objects_n|objects_cap)\\b")
+         #px"\\bS_G\\.(remsets|remsets_cap|remsets_valid|remsets_gen0|remsets_pending|pending_segments|pending_cards|pending_segments_n|pending_segments_cap)\\b|->(cards|cards_cap|cards_n|objects|objects_n|objects_cap)\\b")
    ;; a new segment's bit is cleared where the segment is initialized
    (list "remset.c" "a segment's pending bit (written)"
          #px"\\bremset_pending\\s*=(?!=)"

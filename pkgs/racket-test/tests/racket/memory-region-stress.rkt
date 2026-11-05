@@ -4,9 +4,10 @@
 ;; subregions) and stored across regions, in host objects, and on region
 ;; threads' stacks; regions are shut down, and in the second mode
 ;; replaced by new ones, which reuse freed region numbers; collections
-;; of all kinds happen along the way, including region-local ones and
-;; those that a region's limit triggers. After each major or
-;; region-local collection, every stored object is checked.
+;; of all kinds happen along the way, including region-local ones,
+;; those that a region's limit triggers, and ones that keep generation 0
+;; in generation 0. After each major or region-local collection, every
+;; stored object is checked.
 ;;
 ;; Usage: racket memory-region-stress.rkt [<runs> [<steps>]]
 ;; runs each mode with K = 4 and K = 8 for seeds 1 to <runs> (default
@@ -17,6 +18,9 @@
 (define collect-region (vm-eval '($primitive $collect-region)))
 (define allocation-region (vm-eval '(foreign-procedure "(cs)allocation_region" () unsigned-32)))
 (define regions-live (vm-eval '(foreign-procedure "(cs)regions_live" () unsigned-32)))
+;; a collection whose copies of generation 0 stay in generation 0, the
+;; only one that leaves remembered objects there
+(define collect-into-gen0 (vm-eval '(lambda () (collect 0 0))))
 (define (region-number c) (call-with-memory-region c allocation-region))
 
 (define MB (* 1024 1024))
@@ -138,7 +142,8 @@
         (vector-set! containers r (call-with-memory-region (vector-ref custs r) (lambda () (make-vector N #f))))))
     (case (random 400)
       [(0) (collect-garbage) (check-all step)]
-      [(1 2 3 4) (collect-garbage 'minor)]
+      [(1 2) (collect-garbage 'minor)]
+      [(3 4) (collect-into-gen0)]
       [(5 6 7 8 9 10) (collect-region (vector-ref numbers (random K))) (check-all step)]
       [else (void)])
     (will-try-execute will-ex))
