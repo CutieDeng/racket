@@ -153,6 +153,20 @@ static IBOOL remembered_sweep;
         || ((((uptr)TO_PTR(nl) - 1) >> card_offset_bits) != pend_last_card)) \
       pend_range(sl, nl);                                               \
   } while (0)
+/* the ranges that one `sweep_space_bump_range` sweeps mostly follow one
+   another, so they are noted once per run of adjacent ranges, which has
+   the same cards as the ranges */
+# define PEND_RUN_DECL ptr *pend_run_sl = NULL, *pend_run_nl = NULL
+# define PEND_RUN(sl, nl) do {                                           \
+    if ((sl) != pend_run_nl) {                                          \
+      if (pend_run_sl != NULL) PEND_RANGE(pend_run_sl, pend_run_nl);    \
+      pend_run_sl = (sl);                                               \
+    }                                                                   \
+    pend_run_nl = (nl);                                                 \
+  } while (0)
+# define PEND_RUN_END() do {                                            \
+    if (pend_run_sl != NULL) PEND_RANGE(pend_run_sl, pend_run_nl);      \
+  } while (0)
 # define PEND_MARKED_SEGMENT(si) pend_cards((si)->number, ALL_CARDS)
 # define PEND_OBJECT(p) pend_object(p)
 # define PEND_CARD(pp) pend_cards(addr_get_segment(TO_PTR(pp)), \
@@ -165,6 +179,9 @@ static void pend_object(ptr p);
 static void pend_cache_reset(void);
 #else
 # define PEND_RANGE(sl, nl) do { } while (0)
+# define PEND_RUN_DECL do { } while (0)
+# define PEND_RUN(sl, nl) do { } while (0)
+# define PEND_RUN_END() do { } while (0)
 # define PEND_MARKED_SEGMENT(si) do { } while (0)
 # define PEND_OBJECT(p) do { } while (0)
 # define PEND_CARD(pp) do { } while (0)
@@ -2312,12 +2329,13 @@ static void push_remote_sweep(thread_gc *tgc, ptr p, thread_gc *remote_tgc) {
   } while (0)
 
 #define sweep_space_bump_range(s, from_g, body) do {                    \
+    PEND_RUN_DECL;                                                      \
     slp = &tgc->sweep_loc[from_g][s];                                   \
     nlp = &tgc->next_loc[from_g][s];                                    \
     while ((sl = TO_VOIDP(*slp)) != (nl = TO_VOIDP(*nlp))) {            \
       *slp = TO_PTR(nl);                                                \
       SET_SWEEP_REGION(SWEEP_REGION_OF(tgc->cursor_region[from_g][s], s)); \
-      PEND_RANGE(sl, nl);                                               \
+      PEND_RUN(sl, nl);                                                 \
       pp = sl;                                                          \
       while (pp != nl) {                                                \
         p = *pp;                                                        \
@@ -2325,6 +2343,7 @@ static void push_remote_sweep(thread_gc *tgc, ptr p, thread_gc *remote_tgc) {
       }                                                                 \
       COUNT_SWEPT_BYTES(sl, nl);                                        \
     }                                                                   \
+    PEND_RUN_END();                                                     \
   } while (0)
 
 #define save_resweep(s, si) do {                  \
