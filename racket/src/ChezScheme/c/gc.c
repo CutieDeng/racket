@@ -98,12 +98,20 @@
 #endif
 
 #ifdef TRACK_SWEEP_REGION
-# define SET_SWEEP_REGION(r) (tgc->sweep_region = (r))
+/* While a major collection defers edges between regions, `defer_from`
+   is the sweep region without `REGION_KEPT_BIT`, and it is 0 otherwise,
+   so that the inline test of `REGION_EDGE_MAYBE` reads one field */
+# ifdef ENABLE_REGION_TRANSFER
+#  define SET_DEFER_FROM(r) (tgc->defer_from = (tgc->region_defer ? ((r) & ~REGION_KEPT_BIT) : 0))
+# else
+#  define SET_DEFER_FROM(r) (void)(r)
+# endif
+# define SET_SWEEP_REGION(r) do { U32 SSR = (r); tgc->sweep_region = SSR; SET_DEFER_FROM(SSR); } while (0)
 /* a reference slot holds a converted value while it is relocated, so
    its edge is neither deferred nor recorded */
 # define SWEEP_REGION_SAVE() region_root_save(tgc)
-# define SWEEP_REGION_RESTORE(r) (tgc->sweep_region = (r))
-static U32 region_root_save(thread_gc *tgc) { U32 r = tgc->sweep_region; tgc->sweep_region = REGION_ROOT; return r; }
+# define SWEEP_REGION_RESTORE(r) SET_SWEEP_REGION(r)
+static U32 region_root_save(thread_gc *tgc);
 #else
 # define SET_SWEEP_REGION(r) do { } while (0)
 # define SWEEP_REGION_SAVE() 0
@@ -158,6 +166,10 @@ static IBOOL remembered_sweep;
 # endif
 # define REGION_KEPT_BIT 0
 # define KEPT_SPACE_BIT(s) 0
+#endif
+
+#ifdef TRACK_SWEEP_REGION
+static U32 region_root_save(thread_gc *tgc) { U32 r = tgc->sweep_region; SET_SWEEP_REGION(REGION_ROOT); return r; }
 #endif
 
 #ifdef PENDING_REMSETS
@@ -243,11 +255,12 @@ static int region_transfer_kind(ptr p, seginfo *si);
 static void defer_region_edge(thread_gc *tgc, ptr *ppp, int impure, IGEN from_g);
 static void resolve_region_edges(thread_gc *tgc);
 /* Whether copying an object of segment `si` may instead defer the edge
-   or copy into the referrer's region: the cheap part of the test, inline
-   at every relocation; `copy_across_regions` does the rest */
+   or copy into the referrer's region: while edges are deferred, the
+   sweep region is a real region (not REGION_ROOT) and not the object's;
+   this cheap part of the test is inline at every relocation, and
+   `copy_across_regions` does the rest */
 # define REGION_EDGE_MAYBE(si)                                          \
-  (tgc->region_defer && (SWEEP_REGION_REAL() != REGION_ROOT)            \
-   && ((si)->region != SWEEP_REGION_REAL()))
+  ((tgc->defer_from != 0) && ((si)->region != tgc->defer_from))
 /* `from_g` for `copy_across_regions` when the generation of the slot's
    object is not at hand */
 # define REGION_FROM_SLOT 0xfe
@@ -1234,6 +1247,7 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
 #ifdef ENABLE_REGION_TRANSFER
     /* transfer only in a major collection (see `REGION_EDGE_MAYBE`) */
     tgc->region_defer = (S_region_transfer_enabled() && (MAX_CG == S_G.max_nonstatic_generation));
+    tgc->defer_from = 0; /* the sweep region is REGION_ROOT */
     tgc->region_round = REGION_ROOT;
     tgc->region_edges_n = 0;
 #endif
@@ -2653,13 +2667,15 @@ iptr sweep_from_stack(thread_gc *tgc) {
       si = SegInfo(ptr_get_segment(p));
 #ifdef TRACK_SWEEP_REGION
       /* objects on the stack mostly come in runs from one segment, so
-         the segment's sweep region and kind are kept for the next one */
+         the segment's sweep region and kind are kept for the next one;
+         sweeping an object leaves the sweep region as it was (see
+         `SWEEP_REGION_SAVE`), so it is set only for a new segment */
       if (si != last_si) {
         last_si = si;
         last_region = SWEEP_REGION_OF(si->region, si->space);
         last_by_object = region_by_object_space(si->space);
+        SET_SWEEP_REGION(last_region);
       }
-      SET_SWEEP_REGION(last_region);
       if (last_by_object) {
         /* objects whose fields cannot be scanned by card are remembered
            by object */
