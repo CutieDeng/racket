@@ -133,12 +133,12 @@ static void remset_code_reloc(thread_gc *tgc, ptr co);
       remset_record(tgc, ppp, (tsi)->region);                             \
   } while (0)
 /* `ppp` was relocated from `pp`, in segment `tsi`; when an object moved
-   from `tsi` to another region (`xfer_out`), the new copy may be in
-   another region than `tsi`, even when `tsi` is in region 0. Only a
-   round of transfer sets `xfer_out` (see `copy_into_region`), so it is
-   read only after one has. */
+   from `tsi` to another region (`xfer_out`, which only a round of
+   transfer sets, see `copy_into_region`), the new copy may be in another
+   region than `tsi`, even when `tsi` is in region 0; the bit is in the
+   byte with `old_space`, which relocation has just read */
 # define REMSET_MOVED(ppp, pp, tsi) do {                                  \
-    if (REGION_UNLIKELY(REMSET_OTHER_REAL(tsi) || (tgc->region_xfer && (tsi)->xfer_out))) \
+    if (REGION_UNLIKELY(REMSET_OTHER_REAL(tsi) || (tsi)->xfer_out))      \
       remset_record_moved(tgc, ppp, pp, tsi);                             \
   } while (0)
 # define SET_SWEEP_OBJECT(p) (tgc->sweep_object = (p), tgc->sweep_object_recorded = 0)
@@ -1234,7 +1234,6 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
     /* a full collection sweeps everything outside the static generation,
        whose dirty cards it also sweeps, so it rebuilds the sets */
     if (MAX_CG == S_G.max_nonstatic_generation) S_remsets_clear();
-    tgc->region_xfer = 0;
 #endif
 #ifdef PENDING_REMSETS
     pend_cache_reset();
@@ -4263,7 +4262,6 @@ static IGEN copy_into_region(thread_gc *tgc, ptr p, seginfo *si, ptr *dest) {
   IGEN tg;
   U32 r = si->region;
   si->xfer_out = 1;
-  tgc->region_xfer = 1;
   si->region = SWEEP_REGION_REAL();
   tg = copy(tgc, p, si, dest);
   si->region = r;
