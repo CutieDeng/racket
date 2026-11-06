@@ -119,6 +119,7 @@ extern U32 S_region_new(U32 parent);
 extern void S_region_release(U32 r);
 extern IBOOL S_region_is_live(U32 r);
 extern IBOOL S_regions_exist(void);
+extern IBOOL S_regions_limited(void);
 extern U32 S_region_capacity(void);
 extern uptr S_region_bytes(U32 r);
 extern void S_regions_set_collecting(IBOOL on);
@@ -255,6 +256,7 @@ extern void S_check_heap(IBOOL aftergc, IGEN target_gen);
 /* gc-011.c, gc-011r.c */
 extern void S_gc_011(ptr tc);
 extern void S_gc_011r(ptr tc);
+extern void S_gc_011a(ptr tc);
 
 /* gc-par.c */
 extern ptr S_gc_par(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);
@@ -263,6 +265,8 @@ extern ptr S_gc_par(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roo
 extern ptr S_gc_ocd(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);
 extern ptr S_gc_ocdr(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);
 extern ptr S_gc_ocdl(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);
+extern ptr S_gc_ocda(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);
+extern ptr S_gc_ocdt(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);
 
 /* gc-oce.c */
 extern ptr S_gc_oce(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);

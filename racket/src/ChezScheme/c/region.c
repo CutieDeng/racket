@@ -97,6 +97,13 @@ IBOOL S_regions_exist(void) {
   return S_G.regions_live > 0;
 }
 
+/* Whether a live region has a limit, so that a region-local collection
+   can happen and the collectors keep remembered sets (see `NO_REMSETS`
+   in "gc.c") */
+IBOOL S_regions_limited(void) {
+  return S_G.limited_regions != 0;
+}
+
 /* A size for tables indexed by region (see "parking.c") */
 U32 S_region_capacity(void) {
   return S_G.region_capacity;

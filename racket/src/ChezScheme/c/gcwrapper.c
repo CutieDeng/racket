@@ -1376,6 +1376,7 @@ ptr S_gc(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots) {
    while no region exists (see "region.c"); the counting and parallel
    collectors always check */
 #define REGIONS_EXIST() S_regions_exist()
+#define REGIONS_NEED_REMSETS() S_regions_limited()
 
 static ptr gc_dispatch(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots) {
   if (min_tg == static_generation
@@ -1393,16 +1394,27 @@ static ptr gc_dispatch(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_
   } else if (max_cg == 0 && min_tg == 1 && max_tg == 1
            && !S_G.must_mark_gen0 && S_G.locked_objects[0] == Snil
            && (S_G.min_mark_gen > 0) && (S_collect_region_request() == 0)) {
-    if (REGIONS_EXIST()) S_gc_011r(tc); else S_gc_011(tc);
+    if (!REGIONS_EXIST()) S_gc_011(tc);
+    else if (REGIONS_NEED_REMSETS()) S_gc_011r(tc);
+    else S_gc_011a(tc);
     return Svoid;
   } else if (REGIONS_EXIST()) {
     /* a major or region-local collection keeps the remembered sets
        right away, and a major one moves objects between regions; the
-       others defer the sets */
-    if ((max_cg == S_G.max_nonstatic_generation) || (S_collect_region_request() != 0))
+       others defer the sets. While no region has a limit, no collection
+       keeps the sets; a region-local collection is requested only while
+       they are valid (see `S_set_collect_region`), which can still be
+       the case just after the last limit is removed. */
+    if (S_collect_region_request() != 0)
       return S_gc_ocdr(tc, max_cg, min_tg, max_tg, Sfalse);
+    else if (max_cg == S_G.max_nonstatic_generation)
+      return (REGIONS_NEED_REMSETS()
+              ? S_gc_ocdr(tc, max_cg, min_tg, max_tg, Sfalse)
+              : S_gc_ocdt(tc, max_cg, min_tg, max_tg, Sfalse));
     else
-      return S_gc_ocdl(tc, max_cg, min_tg, max_tg, Sfalse);
+      return (REGIONS_NEED_REMSETS()
+              ? S_gc_ocdl(tc, max_cg, min_tg, max_tg, Sfalse)
+              : S_gc_ocda(tc, max_cg, min_tg, max_tg, Sfalse));
   } else {
     return S_gc_ocd(tc, max_cg, min_tg, max_tg, Sfalse);
   }

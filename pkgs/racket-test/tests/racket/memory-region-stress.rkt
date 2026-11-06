@@ -6,8 +6,11 @@
 ;; replaced by new ones, which reuse freed region numbers; collections
 ;; of all kinds happen along the way, including region-local ones,
 ;; those that a region's limit triggers, and ones that keep generation 0
-;; in generation 0. After each major or region-local collection, every
-;; stored object is checked.
+;; in generation 0. About half of the regions have a limit that they do
+;; not reach; while no live region has a limit, collections keep no
+;; remembered sets and region-local collections are refused, so runs
+;; also go back and forth between those states. After each major or
+;; region-local collection, every stored object is checked.
 ;;
 ;; Usage: racket memory-region-stress.rkt [<runs> [<steps>]]
 ;; runs each mode with K = 4 and K = 8 for seeds 1 to <runs> (default
@@ -22,6 +25,20 @@
 ;; only one that leaves remembered objects there
 (define collect-into-gen0 (vm-eval '(lambda () (collect 0 0))))
 (define (region-number c) (call-with-memory-region c allocation-region))
+
+;; region-local collections done and refused
+(define region-gcs 0)
+(define region-gcs-refused 0)
+(define (collect-region/count r)
+  (if (collect-region r)
+      (set! region-gcs (add1 region-gcs))
+      (set! region-gcs-refused (add1 region-gcs-refused))))
+
+;; a region custodian, half the time with a limit that it does not reach
+(define (make-region-custodian [parent #f])
+  (define c (if parent (make-memory-region-custodian parent) (make-memory-region-custodian)))
+  (when (zero? (random 2)) (custodian-limit-memory c (* 4096 MB)))
+  c)
 
 (define MB (* 1024 1024))
 (define N 64) ; slots per container
@@ -65,8 +82,8 @@
   (for ([i K])
     (vector-set! custs i
                  (if (and (> i 0) (zero? (random 2)))
-                     (make-memory-region-custodian (vector-ref custs (random i)))
-                     (make-memory-region-custodian))))
+                     (make-region-custodian (vector-ref custs (random i)))
+                     (make-region-custodian))))
   (define numbers (for/vector ([c (in-vector custs)]) (region-number c)))
   (define (alive? i) (not (custodian-shut-down? (vector-ref custs i))))
   ;; each region's container is allocated in the region
@@ -136,20 +153,20 @@
         (define live (for/list ([i K] #:when (alive? i)) i))
         (define p (and (pair? live) (zero? (random 2)) (list-ref live (random (length live)))))
         (vector-set! custs r (if p
-                                 (make-memory-region-custodian (vector-ref custs p))
-                                 (make-memory-region-custodian)))
+                                 (make-region-custodian (vector-ref custs p))
+                                 (make-region-custodian)))
         (vector-set! numbers r (region-number (vector-ref custs r)))
         (vector-set! containers r (call-with-memory-region (vector-ref custs r) (lambda () (make-vector N #f))))))
     (case (random 400)
       [(0) (collect-garbage) (check-all step)]
       [(1 2) (collect-garbage 'minor)]
       [(3 4) (collect-into-gen0)]
-      [(5 6 7 8 9 10) (collect-region (vector-ref numbers (random K))) (check-all step)]
+      [(5 6 7 8 9 10) (collect-region/count (vector-ref numbers (random K))) (check-all step)]
       [else (void)])
     (will-try-execute will-ex))
   (collect-garbage)
   (check-all 'end)
-  (for ([r (in-vector numbers)]) (collect-region r))
+  (for ([r (in-vector numbers)]) (collect-region/count r))
   (check-all 'after-region-collections)
   (collect-garbage)
   (collect-garbage)
@@ -167,7 +184,8 @@
   (collect-garbage)
   (unless (= (regions-live) live0)
     (error 'memory-region-stress "~a regions left, ~a before" (regions-live) live0))
-  (printf "memory-region-stress: ~a runs passed\n" (* 2 2 runs)))
+  (printf "memory-region-stress: ~a runs passed; region-local collections ~a, refused ~a\n"
+          (* 2 2 runs) region-gcs region-gcs-refused))
 
 (module+ test
   (run-all 2 6000))

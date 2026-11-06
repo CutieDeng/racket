@@ -79,8 +79,18 @@
    region-local collection turns those into dirty cards and roots before
    it starts (`region_gc_roots`), so it records what they refer to; a
    major collection rebuilds the sets. */
-#if !defined(NO_REGIONS) && !defined(ENABLE_PARALLEL) && !defined(PENDING_REMSETS)
+#if !defined(NO_REGIONS) && !defined(ENABLE_PARALLEL) && !defined(PENDING_REMSETS) && !defined(NO_REMSETS)
 # define ENABLE_REMSETS
+#endif
+
+/* While no live region has a limit, no region-local collection can
+   happen, so the collectors keep no remembered sets at all
+   (`NO_REMSETS`, see `gc_dispatch` in "gcwrapper.c") and make them
+   invalid; a major collection by "gc-ocdr.c" makes them valid again.
+   A region-local collection needs them, so only that collector does
+   one (`ENABLE_REGION_GC`). */
+#if defined(ENABLE_REGION_TRANSFER) && defined(ENABLE_REMSETS)
+# define ENABLE_REGION_GC
 #endif
 
 #if defined(ENABLE_REGION_TRANSFER) || defined(ENABLE_REMSETS)
@@ -201,7 +211,7 @@ static void remsets_after_sweep(thread_gc *tgc);
    no remembered set, so its kept spaces need no bit */
 #define SWEEP_REGION_OF(r, s) ((r) | (((r) != 0) ? KEPT_SPACE_BIT(s) : 0))
 
-#ifdef ENABLE_REGION_TRANSFER
+#ifdef ENABLE_REGION_GC
 /* In a region-local collection, a copy stays in its generation, so it
    can refer to an object that is not collected and is younger, which
    needs a dirty card; elsewhere, an object that is not collected is
@@ -210,6 +220,14 @@ static void remsets_after_sweep(thread_gc *tgc);
     if (tgc->region_gc && ((tsi)->generation < (from_g)))               \
       S_record_new_dirty_card(tgc, ppp, (tsi)->generation);             \
   } while (0)
+static void collect_region_segments(thread_gc *tgc, seginfo **old, seginfo **oldweak);
+static void region_gc_roots(thread_gc *tgc);
+static IBOOL guardian_involves_old_space(ptr ls);
+#else
+# define REGION_GC_KEPT_YOUNGER(ppp, tsi, from_g) do { } while (0)
+#endif
+
+#ifdef ENABLE_REGION_TRANSFER
 /* the generation of the object that holds slot `ppp` */
 # define _si_from_g(ppp) (SegInfo(addr_get_segment(TO_PTR(ppp)))->generation)
 static IGEN copy_into_region(thread_gc *tgc, ptr p, seginfo *si, ptr *dest);
@@ -224,9 +242,6 @@ static int region_transfer_kind(ptr p, seginfo *si);
 # define region_slot_in_heap(ppp) (MaybeSegInfo(addr_get_segment(TO_PTR(ppp))) != NULL)
 static void defer_region_edge(thread_gc *tgc, ptr *ppp, int impure, IGEN from_g);
 static void resolve_region_edges(thread_gc *tgc);
-static void collect_region_segments(thread_gc *tgc, seginfo **old, seginfo **oldweak);
-static void region_gc_roots(thread_gc *tgc);
-static IBOOL guardian_involves_old_space(ptr ls);
 /* Whether copying an object of segment `si` may instead defer the edge
    or copy into the referrer's region: the cheap part of the test, inline
    at every relocation; `copy_across_regions` does the rest */
@@ -238,7 +253,6 @@ static IBOOL guardian_involves_old_space(ptr ls);
 # define REGION_FROM_SLOT 0xfe
 static IGEN copy_across_regions(thread_gc *tgc, ptr p, seginfo *si, ptr *dest, int impure, IGEN from_g);
 #else
-# define REGION_GC_KEPT_YOUNGER(ppp, tsi, from_g) do { } while (0)
 # define COPY_REGION(si) ((si)->region)
 # define REGION_EDGE_MAYBE(si) 0
 # define copy_across_regions(tgc, p, si, dest, impure, from_g) copy(tgc, p, si, dest)
@@ -1212,10 +1226,12 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
 #ifdef PENDING_REMSETS
     pend_cache_reset();
 #endif
-#ifdef ENABLE_REGION_TRANSFER
+#ifdef ENABLE_REGION_GC
     /* a region-local collection (see `region_gc_roots`) is a collection of
        generation 0 that also collects one region's older segments */
     tgc->region_gc = (((MAX_CG == 0) && S_remsets_valid()) ? S_collect_region_request() : 0);
+#endif
+#ifdef ENABLE_REGION_TRANSFER
     /* transfer only in a major collection (see `REGION_EDGE_MAYBE`) */
     tgc->region_defer = (S_region_transfer_enabled() && (MAX_CG == S_G.max_nonstatic_generation));
     tgc->region_round = REGION_ROOT;
@@ -1253,7 +1269,7 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
       S_drop_parked_areas(t_tgc);
       for (g = 0; g <= MAX_CG; g++)
         S_close_parked_cursors(t_tgc, g);
-#ifdef ENABLE_REGION_TRANSFER
+#ifdef ENABLE_REGION_GC
       if (tgc->region_gc) {
         /* the region's bump areas are in segments about to be collected */
         for (g = 1; g <= static_generation; g++)
@@ -1390,7 +1406,7 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
         }
       }
     }
-#ifdef ENABLE_REGION_TRANSFER
+#ifdef ENABLE_REGION_GC
     if (tgc->region_gc)
       collect_region_segments(tgc, &oldspacesegments, &oldweakspacesegments);
 #endif
@@ -1727,7 +1743,7 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
       if (j == 0) S_G.young_ref_max_gen = 0;
     }
 
-#ifdef ENABLE_REGION_TRANSFER
+#ifdef ENABLE_REGION_GC
     if (tgc->region_gc) region_gc_roots(tgc);
 #endif
 
@@ -1785,7 +1801,7 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
           partition_guardians(S_G.guardians[g], ALWAYSTRUE);
           S_G.guardians[g] = Snil;
         }
-#ifdef ENABLE_REGION_TRANSFER
+#ifdef ENABLE_REGION_GC
         if (tgc->region_gc) {
           /* entries in older generations that involve the region's
              segments; the rest stay */
@@ -2107,7 +2123,7 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
 #ifdef ENABLE_REMSETS
     remsets_after_sweep(tgc);
     if (MAX_CG == S_G.max_nonstatic_generation) S_remsets_set_valid(1);
-# ifdef ENABLE_REGION_TRANSFER
+# ifdef ENABLE_REGION_GC
     tgc->region_gc = 0;
 # endif
 #elif defined(PENDING_REMSETS)
@@ -4450,7 +4466,7 @@ static void pend_object(ptr p) {
 }
 #endif
 
-#ifdef ENABLE_REGION_TRANSFER
+#ifdef ENABLE_REGION_GC
 
 /* Region-local collection ("region-gc.design.md", §16.5b): a collection
    of generation 0 that also collects the segments of one region and its

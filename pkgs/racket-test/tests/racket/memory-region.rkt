@@ -225,7 +225,9 @@
 ;; for objects of older generations outside the region: the list bits
 ;; of a host segment (set by `list?`) and the symbol-table buckets of
 ;; old gensyms (made by forcing their unique names). A region-local
-;; collection of the region must not free them.
+;; collection of the region must not free them. The region has a limit
+;; that it does not reach, since collections keep the remembered sets
+;; that a region-local collection needs only while a region has one.
 
 (let ()
   (define collect-region (vm-eval '($primitive $collect-region)))
@@ -235,8 +237,9 @@
   (for ([round 3])
     (define host (for/list ([i 2000]) (for/list ([j 50]) j)))
     (define gs (for/vector ([i 3000]) (make-gensym)))
-    (gc!)
     (define c (make-memory-region-custodian))
+    (custodian-limit-memory c (* 1024 MB))
+    (gc!)
     (define r (call-with-memory-region c allocation-region))
     (define n (call-with-memory-region
                c
@@ -245,7 +248,7 @@
                    c
                    (lambda () (for/vector ([g (in-vector gs)]) (unique-name g)))))
     (call-with-memory-region c (lambda () (for ([i 20000]) (exact->inexact i))))
-    (collect-region r)
+    (check "region-local collection" (collect-region r))
     (collect-region r)
     (custodian-shutdown-all c)
     (for ([i 200]) (make-bytes 100000 7))
