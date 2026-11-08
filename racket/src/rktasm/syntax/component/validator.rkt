@@ -234,14 +234,16 @@
     [else
      (define-values (normalized _spans) (instruction->text ins))
      (define mrs (validate-text (current-grammar) normalized))
+     (define no-syntax? (eq? (car mrs) 'no-syntax))
+     (define extension? (and no-syntax? (assembler-extension? ins)))
      (define legacy
-       (and (or (eq? mode 'compare) (eq? (car mrs) 'no-syntax))
+       (and (or (eq? mode 'compare) extension?)
             (validate-instruction ins)))
-     ;; 没有专门结构的操作数 (ast-form: ZA、ZT0、x2! ...) 只按 MRS 语法校验, 旧实现判不了
+     ;; 没有编码在语法上匹配: 只有所列的汇编器扩展写法取旧实现的判定, 其余报错
      (define result
-       (if (and (eq? (car mrs) 'no-syntax) (ormap ast-form? (ast-ins-operands ins)))
+       (if (and no-syntax? (not extension?))
            (validation-result #f 'layer1 (ast-ins-mnemonic ins) #f '() '()
-                              "没有 MRS 编码在语法上匹配这一行" '())
+                              "没有 MRS 编码在语法上匹配这条指令" '())
            (mrs->validation-result ins mrs legacy)))
      ;; compare: 判定不一致, 以及只经 'legacy 收下的 (MRS 语法外的写法)
      (when (and legacy (eq? mode 'compare)
@@ -250,6 +252,35 @@
                     (not (eq? (validation-ok? legacy) (validation-ok? result)))))
        ((current-validation-disagreement) normalized legacy mrs))
      result]))
+
+;; MRS 语法之外、clang 与 GNU as 都收的汇编器写法, 由旧实现判定; 只有两类:
+;;   - custom-aliases.rktd 的键 (助记符、操作数类别、签名): bic 立即数、
+;;     uxtb/uxth/uxtw Xd, Wn 等 (MRS 的别名, 如位域别名、mov 立即数, MRS 自己匹配,
+;;     到不了这里)
+;;   - memory-spec.rkt 的扩展: MRS 只列 [Xn, Xm] 的寄存器偏移也收 [Xn, Xm, LSL #0]
+;;     (SVE 字节访存一类)
+;; 原先任何没有 MRS 编码匹配的指令都取旧实现的判定 (fcmp s0, #1.0、
+;; fcmeq v0.4s, v1.4s, #1 收下并输出)
+(define-runtime-path custom-aliases-path "../data/custom-aliases.rktd")
+
+(define custom-alias-keys #f)
+
+(define (get-custom-alias-keys)
+  (unless custom-alias-keys
+    (set! custom-alias-keys
+          (for/set ([d (in-list (file->list custom-aliases-path))])
+            (match-define (list mnem (list class sig) _ _) d)
+            (list mnem class sig))))
+  custom-alias-keys)
+
+(define (assembler-extension? ins)
+  (define sig (map classify-ast-operand (template-operands (ast-ins-operands ins))))
+  (or (set-member? (get-custom-alias-keys)
+                   (list (ast-ins-mnemonic ins) (layer2->layer1/cached sig) sig))
+      (for/or ([op (in-list (ast-ins-operands ins))])
+        (match op
+          [(ast-mem _ (ast-reg 'x _ _ _ _ _ _) _ (ast-shift 'lsl 0 _) #f _) #t]
+          [_ #f]))))
 
 (define (mrs->validation-result ins mrs legacy)
   (define operands (template-operands (ast-ins-operands ins)))

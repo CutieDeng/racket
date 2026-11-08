@@ -30,7 +30,7 @@ AST 指令 --print--> GNU 文本 --match(候选编码的规则树)--> 绑定 --c
 
 旧实现不删。`current-validator`（环境变量 `RKTASM_VALIDATOR`）：`'legacy`（旧）、`'mrs`（新，默认）、`'compare`（两者都跑，结果取新的；判定不一致、或只经旧实现收下时报告）。
 
-没有编码在语法上匹配的行（MRS 之外的汇编器写法：`bic Xd, Xn, #imm`、`uxtb Xd, Wn`、SVE 字节 `[Xn, Xm, LSL #0]` 等，即 `custom-aliases.rktd` 与 `memory-spec.rkt` 里的扩展）用旧实现的判定。旧解析器解析不了、MRS 语法收的行，报错里注明「按 MRS 汇编语法合法；rktasm 的解析器尚不支持此写法」。
+没有编码在语法上匹配的指令，只有所列的汇编器扩展写法用旧实现的判定：`custom-aliases.rktd` 的键（助记符、操作数类别、签名：`bic Xd, Xn, #imm`、`uxtb Xd, Wn` 等）与 `memory-spec.rkt` 的扩展（MRS 只列 `[Xn, Xm]` 的偏移也收 `[Xn, Xm, LSL #0]`，SVE 字节访存一类）；其余报「没有 MRS 编码在语法上匹配这条指令」（`syntax/component/validator.rkt` `assembler-extension?`）。2026-11-08 前任何无语法匹配的指令都取旧实现的判定，`fcmp s0, #1.0`、`fcmeq v0.4s, v1.4s, #1`、`fadd z0.s, p0/m, z0.s, #2.0` 收下并输出（clang 拒）。clang 收而 MRS 没有、也不在所列扩展里的写法现在拒：`fcmeq v0.4s, v1.4s, #0`（MRS 只列 `#0.0`）、`ptrue p0.s, #31`、`sxtw x0, x1`、`ld1 {v0.16b}, [x0], xzr`（`fmov s0, #0.0`/`#0` 由 §12 的浮点立即数规则拒，clang 把它换成 `fmov s0, wzr`）。旧解析器解析不了、MRS 语法收的行，报错里注明「按 MRS 汇编语法合法；rktasm 的解析器尚不支持此写法」。
 
 ## 2. 分层
 

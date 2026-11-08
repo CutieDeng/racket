@@ -74,3 +74,14 @@
                    '("mov w12, #0xff" "mov w12, #255"))])
       (check-equal? (string-trim (emit-instruction (instruction-of (car c)))) (cadr c) (car c))))
   (check-rejected 'gnu '("fmov s0, #0x100" "fmov d0, #32" "fmov z0.s, #0.1")))
+
+;; 没有 MRS 编码在语法上匹配的指令: 只有所列的汇编器扩展写法 (custom-aliases.rktd 的键、
+;; memory-spec.rkt 的 [Xn, Xm, LSL #0]) 取旧实现的判定, 其余报错。原先一律取旧实现,
+;; fcmp s0, #1.0、fcmeq v0.4s, v1.4s, #1 收下并输出 (clang 拒)
+(test-case "only the listed assembler extensions fall back to the legacy validator"
+  (check-accepted 'gnu '("bic x0, x1, #0xff" "uxtb x0, w1" "uxtw x0, w1"
+                         "ld1b {z0.b}, p0/z, [x0, x1, lsl #0]"))
+  (check-rejected 'gnu '("bic w0, w1, #0xffffffff"))
+  (for ([l (list "fcmp s0, #1.0" "fcmeq v0.4s, v1.4s, #1" "fadd z0.s, p0/m, z0.s, #2.0"
+                 "isb ish" "cset x0, al" "add x0, x1, sp" "ld1d {z0.d}, p0/z, [x0, x1]")])
+    (check-equal? (error-of 'gnu l) "没有 MRS 编码在语法上匹配这条指令" l)))

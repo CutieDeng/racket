@@ -170,8 +170,9 @@
 ;; ============================================================
 ;;   'legacy   模板与类型层 (validate-instruction)
 ;;   'mrs      MRS 语法 (grammar/): 指令印成文本 (grammar/util/print.rkt) 匹配编码的
-;;             汇编语法再查取值; 没有编码在语法上匹配的 (MRS 之外的汇编器写法,
-;;             custom-aliases.rktd) 用 'legacy
+;;             汇编语法再查取值; 没有编码在语法上匹配的, 只有所列的汇编器扩展写法
+;;             (custom-aliases.rktd 的键、memory-spec.rkt 的 [Xn, Xm, LSL #0]) 用
+;;             'legacy, 其余报错
 ;;   'compare  两者都跑, 结果取 'mrs, 判定不一致时调 current-validation-disagreement
 ;; 默认取环境变量 RKTASM_VALIDATOR, 未设为 'mrs
 (define current-validator
