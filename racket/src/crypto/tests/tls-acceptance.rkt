@@ -172,7 +172,16 @@
        (check! "A2 resumption: 2 connections on shared contexts, both verified"
                (and (port? ci1) (port? ci2)
                     (ssl-peer-verified? ci2)
-                    (regexp-match? #rx#"CN=lambda" (ssl-peer-subject-name ci2)))))
+                    (regexp-match? #rx#"CN=lambda" (ssl-peer-subject-name ci2))))
+       ;; the resumed connection carries the original chain and the original
+       ;; path-validation result object (eq?: a fresh validation would build a
+       ;; new one, so this also shows the second handshake resumed)
+       (check! "A2 resumption: original chain and verification result carried over"
+               (and (port? ci1) (port? ci2)
+                    (equal? (ssl-peer-certificate-chain ci1) (ssl-peer-certificate-chain ci2))
+                    (pair? (ssl-peer-certificate-chain ci2))
+                    (ssl-peer-verify-result ci1)
+                    (eq? (ssl-peer-verify-result ci1) (ssl-peer-verify-result ci2)))))
 
      ;; 5. Negative: wrong hostname must be rejected.
      (let ([cc (ssl-make-client-context 'tls13)])

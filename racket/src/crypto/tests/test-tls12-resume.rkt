@@ -79,6 +79,11 @@
         (and (memv 2 hs2) (not (memv 11 hs2))))
 (check! "conn 2 reports the server identity from the cached session"
         (regexp-match? #rx#"CN=t12.test" (or (ssl-peer-subject-name ci2) #"")))
+(check! "conn 2 carries conn 1's chain and path-validation result object"
+        (and (pair? (ssl-peer-certificate-chain ci2))
+             (equal? (ssl-peer-certificate-chain ci1) (ssl-peer-certificate-chain ci2))
+             (ssl-peer-verify-result ci1)
+             (eq? (ssl-peer-verify-result ci1) (ssl-peer-verify-result ci2))))
 
 (delete-file cert-pem) (delete-file key-pem)
 (printf (if (zero? fails) "tls12-resume: 0 failure(s)\n" (format "tls12-resume: ~a FAILURE(S)\n" fails)))

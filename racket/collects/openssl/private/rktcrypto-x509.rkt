@@ -397,46 +397,120 @@
      (unless password (error 'pem->private-key "encrypted private key requires a password"))
      (pkcs8->key (decrypt-pkcs8-pbes2 der password))]
     [(regexp-match? #rx#"RSA PRIVATE KEY" label) (cons 'rsa der)]
-    [(regexp-match? #rx#"EC PRIVATE KEY" label) (sec1->key der #f #:standalone? #t)]
+    [(regexp-match? #rx#"EC PRIVATE KEY" label) (ec-key-info->key (sec1->ec-key-info der) #t)]
     [else (pkcs8->key der)]))
+
+;; ---- EC private keys: what the bytes say ----
+;; An EC private key read without deciding anything about it:
+;;   curve: 'p256, 'p384 or 'p521; the dotted OID string of a named curve
+;;     this library does not implement; or 'unknown when the bytes name no
+;;     curve
+;;   curve-source: where the curve came from -- 'oid (namedCurve), 'explicit
+;;     (specifiedCurve parameters, identified as P-256, P-384 or P-521),
+;;     'implicit (implicitlyCA: NULL parameters, which name no curve), or
+;;     'none (no parameters at all)
+;;   scalar: the privateKey octets as encoded
+;;   public-key: the publicKey [1] point octets, or #f when absent
+;; In PKCS#8 the parameters may appear in the AlgorithmIdentifier, in the
+;; SEC1 body's [0], or both; when the AlgorithmIdentifier names a curve, a
+;; [0] must name the same one, or the key is malformed.
+(struct ec-private-key-info (curve curve-source scalar public-key) #:transparent)
 
 ;; SEC1 ECPrivateKey ::= SEQUENCE { version INTEGER, privateKey OCTET STRING,
 ;;   parameters [0] EXPLICIT ECParameters OPTIONAL, publicKey [1] OPTIONAL }
-;; curve-hint: the curve from a PKCS#8 AlgorithmIdentifier, or #f (then the
-;; [0] parameters must name it). -> (cons curve scalar), scalar padded to the
-;; field size.
-;; standalone?: the key is a bare SEC1 structure (an "EC PRIVATE KEY" PEM block
-;; or SEC1 DER), not the inside of PKCS#8. Only such a key may name no curve
-;; at all: ec-private-key->pem wrote P-256 keys that way before it added [0],
-;; and this reader took every EC key as P-256 until the P-384/P-521 support.
-;; It is read as P-256 only when privateKey is 32 octets (RFC 5915 fixes the
-;; length) and its [1] public key, if present, is the P-256 point of the
-;; scalar; otherwise it stays "without a named curve".
-(define (sec1->key der curve-hint #:standalone? [standalone? #f])
+;; outer-curve / outer-source: the curve of a PKCS#8 AlgorithmIdentifier
+;; around it ('unknown / 'none for a bare SEC1 key).
+(define (sec1->ec-key-info der [outer-curve 'unknown] [outer-source 'none])
   (define kids (der-children (der-read der)))
+  (unless (and (>= (length kids) 2) (= #x04 (der-tag (cadr kids))))
+    (error 'pem->private-key "malformed EC private key: no privateKey octet string"))
   (define raw (der-content (cadr kids)))
-  (define (tagged n)   ; content of the [n] EXPLICIT field, #f when absent
+  (define (tagged n)   ; the element inside the [n] EXPLICIT field, #f when absent
     (for/first ([k (in-list (cddr kids))]
                 #:when (and (der-tag-context? k) (= n (der-tag-number k))))
       (define cs (der-children k))
       (when (null? cs) (error 'pem->private-key "malformed EC private key: empty [~a]" n))
       (car cs)))
   (define params (tagged 0))
-  (define curve (or (and params (ec-params->curve params)) curve-hint
-                    (and standalone? (not params) (= 32 (bytes-length raw))
-                         (let ([pub (tagged 1)])
-                           (or (not pub)
-                               (begin
-                                 (unless (and (= #x03 (der-tag pub)) (> (bytes-length (der-content pub)) 1))
-                                   (error 'pem->private-key "malformed EC private key: [1] is not a public key"))
-                                 (p256-public-key-of? raw (bit-string-content pub)))))
-                         'p256)
-                    (error 'pem->private-key "EC private key without a named curve")))
+  (define pub (tagged 1))
+  (when (and pub (not (and (= #x03 (der-tag pub)) (> (bytes-length (der-content pub)) 1))))
+    (error 'pem->private-key "malformed EC private key: [1] is not a public key"))
+  (define-values (curve source)
+    (cond
+      [params
+       (define-values (c src) (ec-params-info params))
+       ;; a curve named in both places must be the same curve (implicitlyCA
+       ;; in [0] against a named outer curve does not count as the same)
+       (when (and (memq outer-source '(oid explicit)) (not (equal? c outer-curve)))
+         (error 'pem->private-key "malformed EC private key: the PKCS#8 and SEC1 parameters name different curves"))
+       (values c src)]
+      [else (values outer-curve outer-source)]))
+  (ec-private-key-info curve source raw (and pub (bit-string-content pub))))
+
+;; PKCS#8 PrivateKeyInfo with an id-ecPublicKey AlgorithmIdentifier -> ec-private-key-info
+(define (pkcs8->ec-key-info der)
+  (define kids (der-children (der-read der)))
+  (define algid (cadr kids))
+  (unless (der-oid=? (car (der-children algid)) oid-ec-pubkey)
+    (error 'pem->private-key "not an EC private key"))
+  (define params (let ([ks (der-children algid)]) (and (pair? (cdr ks)) (cadr ks))))
+  (define-values (curve source) (if params (ec-params-info params) (values 'unknown 'none)))
+  (sec1->ec-key-info (der-content (caddr kids)) curve source))
+
+;; An EC private key as PEM ("EC PRIVATE KEY", "PRIVATE KEY", "ENCRYPTED
+;; PRIVATE KEY" with `password`) or DER (SEC1 or PKCS#8) -> ec-private-key-info.
+;; Raises when the bytes are not an EC private key or do not parse, or when
+;; explicit curve parameters describe a curve other than P-256/384/521.
+(define (bytes->ec-key-info bs [password #f])
+  (define m (regexp-match #rx#"-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----(.*?)-----END" bs))
+  (cond
+    [m
+     (define label (cadr m))
+     (define der (or (base64-decode (caddr m)) (error 'pem->private-key "invalid base64 in private key block")))
+     (cond
+       [(regexp-match? #rx#"ENCRYPTED PRIVATE KEY" label)
+        (unless password (error 'pem->private-key "encrypted private key requires a password"))
+        (pkcs8->ec-key-info (decrypt-pkcs8-pbes2 der password))]
+       [(regexp-match? #rx#"EC PRIVATE KEY" label) (sec1->ec-key-info der)]
+       [(regexp-match? #rx#"^PRIVATE KEY" label) (pkcs8->ec-key-info der)]
+       [else (error 'pem->private-key "not an EC private key")])]
+    [else
+     (define kids (with-handlers ([exn:fail? (lambda (_) (error 'pem->private-key "not a PEM or DER private key"))])
+                    (der-children (der-read bs))))
+     (cond
+       [(and (>= (length kids) 3) (= #x30 (der-tag (cadr kids)))) (pkcs8->ec-key-info bs)]
+       [(and (>= (length kids) 2) (= #x02 (der-tag (car kids))) (= #x04 (der-tag (cadr kids)))) (sec1->ec-key-info bs)]
+       [else (error 'pem->private-key "not an EC private key")])]))
+
+;; The legacy key loaders' reading of an ec-private-key-info: (cons curve
+;; scalar), the scalar padded to the field size. A key that names no curve
+;; is read as P-256 only when it is a bare SEC1 structure (`standalone?`: an
+;; "EC PRIVATE KEY" PEM block or SEC1 DER, not the inside of PKCS#8) whose
+;; privateKey is 32 octets (RFC 5915 fixes the length) and whose [1] public
+;; key, if present, is the P-256 point of the scalar: ec-private-key->pem
+;; wrote P-256 keys without [0] before it added it, and the loaders took
+;; every EC key as P-256 until the P-384/P-521 support.
+(define (ec-key-info->key info standalone?)
+  (define raw (ec-private-key-info-scalar info))
+  (define pub (ec-private-key-info-public-key info))
+  (define curve
+    (match-curve (ec-private-key-info-curve info)
+                 (lambda ()
+                   (if (and standalone?
+                            (eq? (ec-private-key-info-curve-source info) 'none)
+                            (= 32 (bytes-length raw))
+                            (or (not pub) (p256-public-key-of? raw pub)))
+                       'p256
+                       (error 'pem->private-key "EC private key without a named curve")))))
   (define size (case curve [(p256) 32] [(p384) 48] [(p521) 66]))
   (when (> (bytes-length raw) size) (error 'pem->private-key "EC private key longer than the field"))
   (cons curve (if (< (bytes-length raw) size)
                   (bytes-append (make-bytes (- size (bytes-length raw)) 0) raw)
                   raw)))
+(define (match-curve c none)
+  (cond [(memq c '(p256 p384 p521)) c]
+        [(string? c) (error 'pem->private-key "unsupported EC curve ~a" c)]
+        [else (none)]))
 ;; Is `point` (SEC1 uncompressed 04||x||y or compressed 02/03||x) the P-256
 ;; public key of `scalar`?
 (define (p256-public-key-of? scalar point)
@@ -455,17 +529,26 @@
   (list-ref (cdr (or (assq curve explicit-curves) (raise-argument-error 'ec-curve-order "(or/c 'p256 'p384 'p521)" curve)))
             4))
 
-;; ECParameters ::= CHOICE { namedCurve OID, specifiedCurve SpecifiedECDomain, ... }
-;; (RFC 3279, SEC1 C.2). macOS LibreSSL writes PKCS#8 EC keys with the curve
-;; spelled out. An explicit curve is accepted only when it is exactly P-256,
-;; P-384 or P-521: prime, coefficients a and b, base point and order must all
-;; match; the optional seed and cofactor are not compared.
-(define (ec-params->curve d)
+;; ECParameters ::= CHOICE { namedCurve OID, specifiedCurve SpecifiedECDomain,
+;; implicitlyCA NULL } (RFC 3279, SEC1 C.2) -> (values curve source), see
+;; ec-private-key-info. macOS LibreSSL writes PKCS#8 EC keys with the curve
+;; spelled out. An explicit curve is identified only when it is exactly
+;; P-256, P-384 or P-521: prime, coefficients a and b, base point and order
+;; must all match (a compressed base point is decompressed first); the
+;; optional seed and cofactor are not compared. Any other explicit curve is
+;; an error: there is no name to report for it.
+(define (ec-params-info d)
   (case (der-tag d)
-    [(#x06) (curve-oid->symbol d)]
+    [(#x06) (values (cond [(der-oid=? d oid-p256) 'p256]
+                          [(der-oid=? d oid-p384) 'p384]
+                          [(der-oid=? d oid-p521) 'p521]
+                          [else (bytes->oid-string d)])
+                    'oid)]
     [(#x30) (define k (specified-domain-key d))
-            (or (and k (for/first ([c (in-list explicit-curves)] #:when (equal? k (cdr c))) (car c)))
-                (error 'pem->private-key "unsupported EC curve (explicit parameters)"))]
+            (values (or (and k (for/first ([c (in-list explicit-curves)] #:when (equal? k (cdr c))) (car c)))
+                        (error 'pem->private-key "unsupported EC curve (explicit parameters)"))
+                    'explicit)]
+    [(#x05) (values 'unknown 'implicit)]
     [else (error 'pem->private-key "unsupported EC curve parameters")]))
 
 ;; SpecifiedECDomain ::= SEQUENCE { version, fieldID SEQ { prime-field OID, p INTEGER },
@@ -481,11 +564,41 @@
     (define field (der-children (list-ref ks 1)))
     (define curve (der-children (list-ref ks 2)))
     (unless (der-oid=? (car field) oid-prime-field) (error 'specified-domain-key "not a prime field"))
-    (list (strip (der-content (cadr field)))
-          (strip (der-content (car curve)))
-          (strip (der-content (cadr curve)))
-          (der-content (list-ref ks 3))
+    (define p (strip (der-content (cadr field))))
+    (define a (strip (der-content (car curve))))
+    (define b (strip (der-content (cadr curve))))
+    (define base (der-content (list-ref ks 3)))
+    (list p a b
+          (or (decompress-point base p a b) base)
           (strip (der-content (list-ref ks 4))))))
+
+;; A compressed point 02/03 || x on y^2 = x^3 + ax + b over GF(p) ->
+;; 04 || x || y, or #f when `pt` is not compressed or x is not on the curve.
+;; The square root is (rhs)^((p+1)/4), valid for p = 3 mod 4 (P-256, P-384
+;; and P-521 all are); for any other p this returns #f.
+(define (decompress-point pt p-bs a-bs b-bs)
+  (define (int bs) (for/fold ([v 0]) ([x (in-bytes bs)]) (+ (* v 256) x)))
+  (define (int->bytes v len) (let ([out (make-bytes len 0)])
+                               (for/fold ([v v]) ([i (in-range (sub1 len) -1 -1)])
+                                 (bytes-set! out i (bitwise-and v 255)) (arithmetic-shift v -8))
+                               out))
+  (define (mod-expt b e m)
+    (let loop ([b (modulo b m)] [e e] [r 1])
+      (if (zero? e) r (loop (modulo (* b b) m) (arithmetic-shift e -1) (if (odd? e) (modulo (* r b) m) r)))))
+  (define p (int p-bs))
+  (define len (quotient (+ (integer-length p) 7) 8))
+  (and (positive? (bytes-length pt))
+       (memv (bytes-ref pt 0) '(2 3))
+       (= (bytes-length pt) (add1 len))
+       (= 3 (modulo p 4))
+       (let* ([x (int (subbytes pt 1))]
+              [rhs (modulo (+ (* x x x) (* (int a-bs) x) (int b-bs)) p)]
+              [y0 (mod-expt rhs (quotient (+ p 1) 4) p)])
+         (and (< x p)
+              (= (modulo (* y0 y0) p) rhs)
+              (let ([y (if (= (bitwise-and y0 1) (- (bytes-ref pt 0) 2)) y0 (modulo (- p y0) p))])
+                (and (= (bitwise-and y 1) (- (bytes-ref pt 0) 2))   ; y = 0 has no odd root
+                     (bytes-append (bytes 4) (int->bytes x len) (int->bytes y len))))))))
 
 (define oid-prime-field #"\x2a\x86\x48\xce\x3d\x01\x01")   ; 1.2.840.10045.1.1
 ;; Reference values: `openssl ecparam -name <curve> -param_enc explicit -outform DER`
@@ -521,12 +634,6 @@
     (cons (car c) (or (specified-domain-key (der-read (hex->bytes (cdr c))))
                       (error 'explicit-curves "reference parameters for ~a do not parse" (car c))))))
 
-(define (curve-oid->symbol d)
-  (cond [(der-oid=? d oid-p256) 'p256]
-        [(der-oid=? d oid-p384) 'p384]
-        [(der-oid=? d oid-p521) 'p521]
-        [else (error 'pem->private-key "unsupported EC curve")]))
-
 ;; PKCS#8 PrivateKeyInfo ::= SEQUENCE { version, algId SEQ{OID..}, key OCTET STRING }
 (define (pkcs8->key der)
   (define kids (der-children (der-read der)))
@@ -536,10 +643,9 @@
   (cond
     [(der-oid=? alg-oid oid-rsa-encryption) (cons 'rsa inner)]
     [(der-oid=? alg-oid oid-ec-pubkey)
-     (define params (let ([ks (der-children algid)]) (and (pair? (cdr ks)) (cadr ks))))
      ;; NULL (implicitlyCA) or absent parameters name no curve: the SEC1 body's
      ;; own [0] must then name it, or the key is rejected
-     (sec1->key inner (and params (not (= #x05 (der-tag params))) (ec-params->curve params)))]
+     (ec-key-info->key (pkcs8->ec-key-info der) #f)]
     ;; RFC 8410: the key is an OCTET STRING holding CurvePrivateKey (the 32-byte seed)
     [(der-oid=? alg-oid oid-ed25519)
      (define seed (der-content (der-read inner)))
@@ -606,7 +712,8 @@
     (error 'pem->private-key "PKCS#8 decryption failed (wrong password?)"))
   (subbytes pt 0 (- (bytes-length pt) n)))
 
-(provide pem->private-key pkcs8->key der->private-key)
+(provide pem->private-key pkcs8->key der->private-key
+         (struct-out ec-private-key-info) bytes->ec-key-info)
 
 ;; A DER private key: PKCS#8 PrivateKeyInfo, PKCS#1 RSAPrivateKey or SEC1
 ;; ECPrivateKey, told apart by their shape (an AlgorithmIdentifier SEQUENCE
@@ -617,5 +724,5 @@
   (cond
     [(and (>= (length kids) 3) (= #x30 (der-tag (cadr kids)))) (pkcs8->key der)]
     [(and (>= (length kids) 9) (andmap (lambda (k) (= #x02 (der-tag k))) kids)) (cons 'rsa der)]
-    [(and (>= (length kids) 2) (= #x02 (der-tag (car kids))) (= #x04 (der-tag (cadr kids)))) (sec1->key der #f #:standalone? #t)]
+    [(and (>= (length kids) 2) (= #x02 (der-tag (car kids))) (= #x04 (der-tag (cadr kids)))) (ec-key-info->key (sec1->ec-key-info der) #t)]
     [else (error 'ssl-load-private-key! "unrecognized DER private key structure")]))

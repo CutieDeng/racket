@@ -16,7 +16,17 @@
          verify-chain-and-host
          verify-chain
          check-hostname
-         (struct-out exn:tls:verify))
+         (struct-out exn:tls:verify)
+         ;; result layer
+         validate-certificate-path
+         validate-certificate-path/legacy
+         raise-first-problem
+         path-result-valid?
+         (struct-out path-result)
+         (struct-out path-entry)
+         (struct-out path-anchor)
+         (struct-out path-finding)
+         (struct-out path-problem))
 
 (struct exn:tls:verify exn:fail () #:transparent)
 (define (verify-error fmt . args)
@@ -183,16 +193,17 @@
 ;; ---- validity time ----
 (define (time->int t)
   ;; UTCTime YYMMDDHHMMSSZ or GeneralizedTime YYYYMMDDHHMMSSZ -> integer
+  ;; YYYYMMDDHHMMSS, or #f when the string does not have that form
   (define digits (regexp-replace* #rx"[^0-9]" t ""))
   (cond
     [(>= (string-length digits) 14) (string->number (substring digits 0 14))]
     [(>= (string-length digits) 12)
      (define yy (string->number (substring digits 0 2)))
      (string->number (string-append (if (< yy 50) "20" "19") (substring digits 0 12)))]
-    [else 0]))
+    [else #f]))
 
-(define (now->int)
-  (define d (seconds->date (current-seconds) #f))   ; UTC
+(define (seconds->time-int secs)
+  (define d (seconds->date secs #f))   ; UTC
   (+ (* (date-year d) 10000000000)
      (* (date-month d) 100000000)
      (* (date-day d) 1000000)
@@ -201,12 +212,22 @@
      (date-second d)))
 (require racket/date)
 
-(define (check-validity cert)
+;; 'valid, 'not-yet-valid, 'expired, or 'unknown when a time in the
+;; certificate is not recognized; `now` from seconds->time-int
+(define (validity-status cert now)
   (define nb (time->int (certificate-not-before cert)))
   (define na (time->int (certificate-not-after cert)))
-  (define now (now->int))
-  (when (< now nb) (verify-error "certificate not yet valid"))
-  (when (> now na) (verify-error "certificate expired")))
+  (cond [(not (and nb na)) 'unknown]
+        [(< now nb) 'not-yet-valid]
+        [(> now na) 'expired]
+        [else 'valid]))
+
+(define (check-validity cert now)
+  (case (validity-status cert now)
+    [(unknown) (verify-error "certificate validity period not recognized")]
+    [(not-yet-valid) (verify-error "certificate not yet valid")]
+    [(expired) (verify-error "certificate expired")]
+    [else (void)]))
 
 ;; ---- certificate policy checks (RFC 5280 section 6; the checks libssl's
 ;; X509 verifier applies for the sslserver / sslclient purposes) ----
@@ -340,69 +361,227 @@
       (when (for/or ([x (in-list excluded)]) (name-matches? type value x))
         (verify-error "~a: ~a ~a is an excluded name" what type value)))))
 
-;; Builds and validates a certification path from the leaf to a trust anchor.
-;; peer-ders: DER byte strings the peer presented (leaf first; the rest in any
-;; order, possibly with certificates that are not used). anchors: DER byte
-;; strings (trusted roots). purpose: 'server, 'client or #f (no EKU/keyUsage
-;; purpose checks). The path is built by issuer lookup: at each step a trust
+;; ---- certification path validation ----
+;;
+;; validate-certificate-path builds a path from the peer's leaf to a
+;; configured anchor and checks every certificate on it, and returns what it
+;; found: the path, how each link's signature checked out, each
+;; certificate's validity period and policy checks, and which anchor the
+;; path ends at. It does not decide whether the peer is acceptable; a result
+;; with problems is still a result. It raises only when it cannot run at
+;; all: an empty chain, or a leaf that does not parse.
+;;
+;; peer-ders: DER byte strings the peer presented (leaf first; the rest in
+;; any order, possibly with certificates that are not used). anchors: DER
+;; byte strings. purpose: 'server, 'client or #f (no extendedKeyUsage /
+;; keyUsage purpose checks). time: seconds, the moment the validity periods
+;; are checked against. The path is built by issuer lookup: at each step an
 ;; anchor is preferred to a presented certificate, so a chain that includes
-;; its root or a cross-signed version of one is still validated against the
-;; configured anchor.
-(define (verify-chain peer-ders anchors #:purpose [purpose #f])
+;; its root or a cross-signed version of one ends at the configured anchor.
+;; Any certificate listed in `anchors` ends the path where it is reached,
+;; the leaf included; the result reports what kind of certificate that
+;; anchor is.
+
+;; The result. `entries` is the path, leaf first; when `anchor` is not #f
+;; the last entry is the anchor. `problems` lists every failed check in the
+;; order they were made; it is empty exactly when the path reaches an
+;; anchor and every check passed. `unparsable` lists inputs that did not
+;; parse and were left out, each as (cons 'presented der) or (cons 'anchor
+;; der). `time` is the moment the validity periods were checked against.
+(struct path-result (entries anchor problems unparsable time) #:transparent)
+;; One certificate on the path.
+;;   role: 'leaf, 'intermediate or 'anchor (a leaf that is itself the anchor
+;;     keeps role 'leaf; `path-result-anchor` says it is the anchor)
+;;   signature: the signature on this certificate, checked with the public
+;;     key of the next entry: 'valid; 'not-checked when there is no next
+;;     entry to check it with (the anchor, or the last certificate before
+;;     the path-length limit); and for the last entry of a path that
+;;     reaches no anchor, 'no-issuer (no certificate names this one's
+;;     issuer), 'invalid or 'unsupported (some do, and their keys do not
+;;     verify the signature / use an algorithm not implemented here)
+;;   rejected-issuers: (listof (cons der status)), the certificates tried as
+;;     issuer, in order, before one verified (status 'invalid or 'unsupported)
+;;   validity: 'valid, 'not-yet-valid, 'expired, or 'unknown when a time in
+;;     the certificate is not in a recognized form
+;;   findings: (listof path-finding), the checks made on this certificate
+(struct path-entry (der role signature rejected-issuers not-before not-after validity findings) #:transparent)
+;; The anchor the path ends at: its index in `entries`, its kind -- 'leaf
+;; (the peer's own certificate is listed as an anchor), 'root (a
+;; self-signed CA certificate) or 'intermediate (a CA certificate that is
+;; not self-signed, ending a partial chain) -- and whether it is
+;; self-signed in libssl's sense (certificate-self-signed?).
+(struct path-anchor (index kind self-signed?) #:transparent)
+;; check: 'validity 'critical-extensions 'extended-key-usage 'key-usage 'ca
+;;   'path-length 'name-constraints
+;; outcome: 'pass; 'fail (message says why); 'absent (the certificate does
+;;   not carry the extension the check reads, so it imposes nothing);
+;;   'not-evaluated (no purpose was given, so purpose checks were not made)
+(struct path-finding (check outcome message) #:transparent)
+;; A failed check: the entry index (#f for the path as a whole, check
+;; 'path) and the message.
+(struct path-problem (index check message) #:transparent)
+
+(define (path-result-valid? r)
+  (and (path-result-anchor r) (null? (path-result-problems r)) #t))
+
+;; The signature on `c`, checked with `issuer`'s public key: 'valid,
+;; 'invalid, or 'unsupported (the signature algorithm or the issuer key's
+;; type or curve is not implemented here).
+(define (cert-signature-status c issuer)
+  (define pub (certificate-pub issuer))
+  (define alg (certificate-sig-alg c))
+  (cond
+    [(not (memq alg '(rsa-pkcs1 rsa-pss ecdsa ed25519))) 'unsupported]
+    [(and (memq alg '(rsa-pkcs1 rsa-pss ecdsa))
+          (not (memq (certificate-sig-digest c) '(sha256 sha384 sha512))))
+     'unsupported]
+    [(eq? (pubkey-type pub) 'unknown) 'unsupported]
+    [(and (eq? (pubkey-type pub) 'ec) (not (memq (pubkey-ec-curve pub) '(p256 p384 p521)))) 'unsupported]
+    [(with-handlers ([exn:fail? (lambda (_) #f)]) (verify-cert-signature c pub)) 'valid]
+    [else 'invalid]))
+
+;; leaf-endpoint: 'listed -- a leaf listed among the anchors ends the path;
+;; 'self-signed -- only when it is also self-signed (libssl's rule, which
+;; the legacy entry points keep).
+(define (build-path-result peer-ders anchors purpose secs leaf-endpoint)
   (when (null? peer-ders) (verify-error "empty certificate chain"))
   (define leaf (with-handlers ([exn:fail? (lambda (_) (verify-error "unparsable peer certificate"))])
                  (parse-certificate (car peer-ders))))
-  (define extras (for/list ([d (in-list (cdr peer-ders))])
-                   (with-handlers ([exn:fail? (lambda (_) #f)]) (parse-certificate d))))
-  ;; an anchor that does not parse is skipped, not fatal for every chain
-  (define anchor-certs (filter values (for/list ([d (in-list anchors)])
-                                        (with-handlers ([exn:fail? (lambda (_) #f)]) (parse-certificate d)))))
-  ;; A leaf that is itself a trust anchor is a complete path only when it is
-  ;; self-signed in libssl's sense (certificate-self-signed?: names, key
-  ;; identifiers and algorithm family; its own signature is not checked). A
-  ;; CA-issued leaf listed as an anchor still needs its issuer among the
-  ;; anchors: OpenSSL 3.6 (without -partial_chain) and LibreSSL 3.3.6 reject it.
-  (define leaf-is-anchor? (and (member (car peer-ders) anchors) (certificate-self-signed? leaf) #t))
+  (define (parse-all ders kind)
+    (for/fold ([ok '()] [bad '()] #:result (values (reverse ok) (reverse bad)))
+              ([d (in-list ders)])
+      (define c (with-handlers ([exn:fail? (lambda (_) #f)]) (parse-certificate d)))
+      (if c (values (cons c ok) bad) (values ok (cons (cons kind d) bad)))))
+  (define-values (extras bad-extras) (parse-all (cdr peer-ders) 'presented))
+  ;; an anchor that does not parse is left out, not fatal for every chain
+  (define-values (anchor-certs bad-anchors) (parse-all anchors 'anchor))
+  (define leaf-listed? (and (member (car peer-ders) anchors) #t))
+  (define leaf-is-anchor?
+    (and leaf-listed? (or (eq? leaf-endpoint 'listed) (certificate-self-signed? leaf))))
   (define (dn c) (name->string (certificate-subject c)))
   (define (issuers-of c pool)
     (filter (lambda (i) (string=? (dn i) (name->string (certificate-issuer c)))) pool))
-  (define (signed-by? c i)
-    (with-handlers ([exn:fail? (lambda (_) #f)]) (verify-cert-signature c (certificate-pub i))))
-  ;; the path, leaf first, ending with the anchor (just the leaf when the
-  ;; leaf itself is a trust anchor: a pinned self-signed certificate)
-  (define path
-    (if leaf-is-anchor? (list leaf)
-    (let loop ([c leaf] [acc (list leaf)] [depth 0])
-      (when (> depth 8) (verify-error "certificate chain too long"))
-      (define anchor (for/first ([a (in-list (issuers-of c anchor-certs))] #:when (signed-by? c a)) a))
+  ;; the first candidate in `pool` whose key verifies c's signature, and the
+  ;; candidates tried before it -> (values issuer-or-#f rejected)
+  (define (find-issuer c pool exclude)
+    (let loop ([cs (issuers-of c pool)] [rejected '()])
       (cond
-        [anchor (reverse (cons anchor acc))]
+        [(null? cs) (values #f (reverse rejected))]
+        [(memq (car cs) exclude) (loop (cdr cs) rejected)]
         [else
-         (define next (for/first ([i (in-list (issuers-of c (filter values extras)))]
-                                  #:when (and (not (memq i acc)) (signed-by? c i))) i))
-         (unless next
-           (if (null? (issuers-of c anchor-certs))
-               (verify-error "no trusted anchor for issuer ~a" (name->string (certificate-issuer c)))
-               (verify-error "top certificate not signed by trusted anchor")))
-         (loop next (cons next acc) (add1 depth))]))))
+         (define st (cert-signature-status c (car cs)))
+         (if (eq? st 'valid)
+             (values (car cs) (reverse rejected))
+             (loop (cdr cs) (cons (cons (car cs) st) rejected)))])))
+  ;; links: (list cert signature rejected) per path certificate, leaf first
+  (define-values (links anchor-reached? path-problem-msg)
+    (if leaf-is-anchor?
+        (values (list (list leaf 'not-checked '())) #t #f)
+        (let loop ([c leaf] [acc '()] [depth 0])
+          (cond
+            [(> depth 8)
+             (values (reverse (cons (list c 'not-checked '()) acc)) #f "certificate chain too long")]
+            [else
+             (define-values (a rejected-a) (find-issuer c anchor-certs '()))
+             (cond
+               [a (values (reverse (list* (list a 'not-checked '()) (list c 'valid rejected-a) acc)) #t #f)]
+               [else
+                (define on-path (cons c (map car acc)))
+                (define-values (next rejected-x) (find-issuer c extras on-path))
+                (define rejected (append rejected-a rejected-x))
+                (cond
+                  [next (loop next (cons (list c 'valid rejected) acc) (add1 depth))]
+                  [else
+                   (define sig (cond [(null? rejected) 'no-issuer]
+                                     [(ormap (lambda (r) (eq? (cdr r) 'unsupported)) rejected) 'unsupported]
+                                     [else 'invalid]))
+                   (values (reverse (cons (list c sig rejected) acc)) #f
+                           (if (null? (issuers-of c anchor-certs))
+                               (format "no trusted anchor for issuer ~a" (name->string (certificate-issuer c)))
+                               "top certificate not signed by trusted anchor"))])])]))))
+  (define path (map car links))
+  (define n (length path))
+  (define anchor
+    (and anchor-reached?
+         (let* ([i (sub1 n)] [a (list-ref path i)] [ss? (certificate-self-signed? a)])
+           (path-anchor i (cond [(zero? i) 'leaf] [ss? 'root] [else 'intermediate]) ss?))))
   ;; per-certificate checks. A self-issued intermediate (subject = issuer,
   ;; a CA's key rollover) does not count toward path length constraints and
   ;; is not itself subject to name constraints (RFC 5280 6.1.4).
-  (define n (length path))
+  (define now (seconds->time-int secs))
   (define (self-issued? c) (equal? (certificate-subject c) (certificate-issuer c)))
-  (for ([c (in-list path)] [i (in-naturals)])
-    (define what (cond [(= i 0) "certificate"] [(= i (sub1 n)) "trust anchor"] [else "intermediate certificate"]))
-    (check-validity c)
-    (check-critical-extensions c)
-    (check-eku c purpose)
-    (cond
-      [(= i 0) (check-leaf-key-usage c purpose)]
-      [else
-       (check-issuer c what)
-       ;; intermediate CAs strictly between this certificate and the leaf, self-issued ones excepted
-       (check-path-len c (for/sum ([b (in-list (cdr (take path i)))]) (if (self-issued? b) 0 1)) what)
-       (check-name-constraints c (cons leaf (filter (lambda (b) (not (self-issued? b))) (cdr (take path i)))) what)]))
-  #t)
+  (define (run name thunk)
+    (with-handlers ([exn:tls:verify? (lambda (e) (path-finding name 'fail (exn-message e)))])
+      (thunk)
+      (path-finding name 'pass #f)))
+  (define entries
+    (for/list ([c (in-list path)] [link (in-list links)] [i (in-naturals)])
+      (define anchor? (and anchor-reached? (= i (sub1 n)) (> i 0)))
+      (define what (cond [(= i 0) "certificate"] [anchor? "trust anchor"] [else "intermediate certificate"]))
+      (define between (if (zero? i) '() (cdr (take path i))))   ; CA certificates strictly between the leaf and c
+      (define findings
+        (append
+         (list (run 'validity (lambda () (check-validity c now)))
+               (run 'critical-extensions (lambda () (check-critical-extensions c)))
+               (cond [(not purpose) (path-finding 'extended-key-usage 'not-evaluated #f)]
+                     [(not (certificate-eku c)) (path-finding 'extended-key-usage 'absent #f)]
+                     [else (run 'extended-key-usage (lambda () (check-eku c purpose)))]))
+         (if (= i 0)
+             (list (cond [(not purpose) (path-finding 'key-usage 'not-evaluated #f)]
+                         [(not (certificate-key-usage c)) (path-finding 'key-usage 'absent #f)]
+                         [else (run 'key-usage (lambda () (check-leaf-key-usage c purpose)))]))
+             (list (run 'ca (lambda () (check-issuer c what)))
+                   (if (certificate-path-len c)
+                       (run 'path-length
+                            (lambda () (check-path-len c (for/sum ([b (in-list between)]) (if (self-issued? b) 0 1)) what)))
+                       (path-finding 'path-length 'absent #f))
+                   (if (certificate-name-constraints c)
+                       (run 'name-constraints
+                            (lambda () (check-name-constraints c (cons leaf (filter (lambda (b) (not (self-issued? b))) between)) what)))
+                       (path-finding 'name-constraints 'absent #f))))))
+      (path-entry (certificate-der c)
+                  (cond [(= i 0) 'leaf] [anchor? 'anchor] [else 'intermediate])
+                  (cadr link)
+                  (for/list ([r (in-list (caddr link))]) (cons (certificate-der (car r)) (cdr r)))
+                  (certificate-not-before c) (certificate-not-after c)
+                  (validity-status c now)
+                  findings)))
+  (define problems
+    (append
+     (if path-problem-msg (list (path-problem #f 'path path-problem-msg)) '())
+     (for*/list ([(e i) (in-parallel (in-list entries) (in-naturals))]
+                 [f (in-list (path-entry-findings e))]
+                 #:when (eq? (path-finding-outcome f) 'fail))
+       (path-problem i (path-finding-check f) (path-finding-message f)))))
+  (path-result entries anchor problems (append bad-extras bad-anchors) secs))
+
+(define (validate-certificate-path peer-ders anchors #:purpose [purpose #f] #:time [secs (current-seconds)])
+  (build-path-result peer-ders anchors purpose secs 'listed))
+
+;; The result as validate-certificate-path reports it, and the result under
+;; libssl's rule for a leaf listed as an anchor (it ends the path only when
+;; it is self-signed; otherwise its issuer must be found as for any leaf),
+;; which the legacy entry points enforce. The second is the first unless
+;; the path ends at a leaf anchor that is not self-signed.
+(define (validate-certificate-path/legacy peer-ders anchors purpose [secs (current-seconds)])
+  (define r (build-path-result peer-ders anchors purpose secs 'listed))
+  (define a (path-result-anchor r))
+  (values r
+          (if (and a (eq? (path-anchor-kind a) 'leaf) (not (path-anchor-self-signed? a)))
+              (build-path-result peer-ders anchors purpose secs 'self-signed)
+              r)))
+
+;; Legacy entry point: raises exn:tls:verify with the first problem under
+;; libssl's rule, and returns the validate-certificate-path result otherwise.
+(define (verify-chain peer-ders anchors #:purpose [purpose #f])
+  (define-values (r legacy) (validate-certificate-path/legacy peer-ders anchors purpose))
+  (raise-first-problem legacy)
+  r)
+
+(define (raise-first-problem r)
+  (define ps (path-result-problems r))
+  (when (pair? ps)
+    (raise (exn:tls:verify (path-problem-message (car ps)) (current-continuation-marks)))))
 
 ;; RFC 6125 hostname check against the leaf's SAN dNSNames (falling back to
 ;; CN only when no SAN is present).

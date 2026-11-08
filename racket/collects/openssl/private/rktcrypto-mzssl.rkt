@@ -587,6 +587,19 @@
 (define (ssl-peer-verified? p)
   (define obj (port-obj p))
   (and obj (tls-conn-verified (ssl-port-obj-conn obj))))
+;; The peer's certificate chain as it was presented (DER, leaf first; '()
+;; when the peer sent none), and the path-validation result for it (a
+;; `path-result` from validate-certificate-path in openssl/x509; #f when the
+;; peer sent no certificate). Both are recorded at the end of the handshake,
+;; on every connection, whatever the context's verification settings; on a
+;; resumed session they are the original handshake's. The result reports
+;; what was found; it does not change what ssl-peer-verified? says.
+(define (ssl-peer-certificate-chain p)
+  (define obj (port-obj p))
+  (or (and obj (tls-conn-peer-certs (ssl-port-obj-conn obj))) '()))
+(define (ssl-peer-verify-result p)
+  (define obj (port-obj p))
+  (and obj (tls-conn-verify-result (ssl-port-obj-conn obj))))
 (define (ssl-peer-certificate-hostnames p)
   (define leaf (peer-leaf p))
   (if leaf
@@ -688,6 +701,8 @@
   [ssl-set-revocation-check! (c-> ssl-context? any/c void?)]
   [ssl-set-ocsp-staple! (c-> ssl-context? bytes? void?)]
   [ssl-peer-verified? (c-> ssl-port? boolean?)]
+  [ssl-peer-certificate-chain (c-> ssl-port? (listof bytes?))]
+  [ssl-peer-verify-result (c-> ssl-port? (or/c path-result? #f))]
   [ssl-peer-certificate-hostnames (c-> ssl-port? (listof string?))]
   [ssl-peer-check-hostname (c-> ssl-port? string? boolean?)]
   [ssl-peer-subject-name (c-> ssl-port? (or/c bytes? #f))]

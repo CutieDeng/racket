@@ -2,6 +2,7 @@
 @(require scribble/manual
           racket/list
           (for-label openssl
+                     openssl/x509
                      (except-in racket sha1-bytes)
                      openssl/sha1
                      openssl/md5
@@ -956,6 +957,45 @@ whether verification succeeded.}
 Returns @racket[#t] if the peer of SSL port @racket[p] has presented a
 valid and verified certificate, @racket[#f] otherwise.}
 
+@defproc[(ssl-peer-certificate-chain [p ssl-port?]) (listof bytes?)]{
+
+Returns the certificates that the peer of @racket[p] presented,
+DER-encoded, in the order the peer sent them (its own certificate
+first), or @racket['()] if the peer presented none. On a resumed
+session the result is the chain presented in the original handshake;
+after a certificate request on an established connection (see
+@racket[ssl-set-verify!]) it is the chain sent in answer.
+
+@history[#:added "9.3.14"]}
+
+@defproc[(ssl-peer-verify-result [p ssl-port?]) (or/c path-result? #f)]{
+
+Returns the result of validating the certificate chain that the peer of
+@racket[p] presented (see @racket[ssl-peer-certificate-chain]) against
+the trust anchors loaded into the connection's context, as
+@racket[validate-certificate-path] reports it, with the purpose
+@racket['server] when @racket[p] is a client port and @racket['client]
+when it is a server port. The result is @racket[#f] if the peer
+presented no certificate.
+
+The chain is validated on every connection on which the peer presents a
+certificate, whether or not the context enforces verification, and the
+result only reports what was found; it does not change what
+@racket[ssl-peer-verified?] returns or whether the connection proceeds.
+The two can differ: a certificate issued by a CA and loaded as a trust
+anchor by itself ends the path with an anchor of kind @racket['leaf]
+in the result, while @racket[ssl-peer-verified?] accepts a certificate
+as its own anchor only when it is self-signed, as libssl does. Hostname
+checks are not part of the result; see @racket[ssl-peer-check-hostname].
+
+On a server, a certificate that the client presents must verify (see
+@racket[ssl-try-verify!]), so a result is available only for a client
+whose certificate verified. On a resumed session the result is the one
+recorded in the original handshake, including the time it was checked
+at.
+
+@history[#:added "9.3.14"]}
+
 @defproc[(ssl-set-verify-hostname! [ctx (or/c ssl-client-context? ssl-server-context?)]
                                    [on? any/c])
          void?]{
@@ -1099,6 +1139,195 @@ connection.
 @history[#:added "8.0.0.13"]}
 
 @; ----------------------------------------------------------------------
+
+@section[#:tag "x509-results"]{Certificate Paths and EC Private Keys}
+
+@defmodule[openssl/x509]
+
+The functions in this section carry out an operation and return what
+they found; they do not decide whether the result is acceptable. A
+certification path that does not reach a trust anchor, or a private key
+whose bytes name no curve, is a result, not an error: the caller reads
+the result and decides. An exception is raised only when the operation
+itself cannot be carried out, such as for bytes that do not parse.
+
+The @racketmodname[openssl/x509] module also provides functions for
+reading and creating certificates that are not described here.
+
+@defproc[(validate-certificate-path
+          [chain (non-empty-listof (or/c bytes? certificate?))]
+          [anchors (listof (or/c bytes? certificate?))]
+          [#:purpose purpose (or/c 'server 'client #f) #f]
+          [#:time time exact-integer? (current-seconds)])
+         path-result?]{
+
+Builds a certification path from the first certificate of
+@racket[chain] (the end entity; the others may be in any order and may
+include unused certificates) to one of @racket[anchors], and applies the
+RFC 5280 checks that libssl applies for TLS peers to every certificate
+on it: validity period at @racket[time] (in seconds), unknown critical
+extensions, @tt{extendedKeyUsage} and the end entity's @tt{keyUsage}
+for @racket[purpose] (not evaluated when @racket[purpose] is
+@racket[#f]), and for each issuing certificate the CA flag and
+@tt{keyCertSign}, path length constraints and name constraints.
+Certificates are given as DER byte strings or as values from
+@racket[read-certificate].
+
+At each step a certificate from @racket[anchors] is preferred to one
+from @racket[chain] as the issuer. Any certificate in @racket[anchors]
+ends the path where it is reached, including the end entity itself; the
+result reports what kind of certificate that anchor is. A certificate
+in @racket[chain] (after the first) or in @racket[anchors] that does not
+parse is left out and listed in the result.
+
+Raises @racket[exn:fail] only if the first certificate of @racket[chain]
+does not parse.
+
+@history[#:added "9.3.14"]}
+
+@deftogether[(
+@defproc[(path-result? [v any/c]) boolean?]
+@defproc[(path-result-entries [r path-result?]) (listof path-entry?)]
+@defproc[(path-result-anchor [r path-result?]) (or/c path-anchor? #f)]
+@defproc[(path-result-problems [r path-result?]) (listof path-problem?)]
+@defproc[(path-result-unparsable [r path-result?]) (listof (cons/c (or/c 'presented 'anchor) bytes?))]
+@defproc[(path-result-time [r path-result?]) exact-integer?]
+@defproc[(path-result-valid? [r path-result?]) boolean?]
+)]{
+
+The result of @racket[validate-certificate-path].
+@racket[path-result-entries] is the path, end entity first; if
+@racket[path-result-anchor] is not @racket[#f], the last entry is the
+anchor. @racket[path-result-problems] lists every failed check in the
+order the checks were made, starting with a problem for the path as a
+whole when it does not reach an anchor. @racket[path-result-unparsable]
+lists the inputs that did not parse. @racket[path-result-time] is the
+time the validity periods were checked at. @racket[path-result-valid?]
+returns @racket[#t] when the path reaches an anchor and there are no
+problems.
+
+@history[#:added "9.3.14"]}
+
+@deftogether[(
+@defproc[(path-entry? [v any/c]) boolean?]
+@defproc[(path-entry-der [e path-entry?]) bytes?]
+@defproc[(path-entry-role [e path-entry?]) (or/c 'leaf 'intermediate 'anchor)]
+@defproc[(path-entry-signature [e path-entry?]) (or/c 'valid 'not-checked 'no-issuer 'invalid 'unsupported)]
+@defproc[(path-entry-rejected-issuers [e path-entry?]) (listof (cons/c bytes? (or/c 'invalid 'unsupported)))]
+@defproc[(path-entry-not-before [e path-entry?]) string?]
+@defproc[(path-entry-not-after [e path-entry?]) string?]
+@defproc[(path-entry-validity [e path-entry?]) (or/c 'valid 'not-yet-valid 'expired 'unknown)]
+@defproc[(path-entry-findings [e path-entry?]) (listof path-finding?)]
+)]{
+
+One certificate on a path. The role of an end entity that is itself the
+anchor is @racket['leaf].
+
+@racket[path-entry-signature] is the outcome of checking the
+certificate's signature with the public key of the next entry:
+@racket['valid]; @racket['not-checked] when there is no next entry to
+check it with (the anchor, whose own signature is not checked, or the
+last certificate before the path length limit of 10 certificates); and,
+for the last entry of a path that reaches no anchor, @racket['no-issuer]
+(no certificate names this one's issuer), or @racket['invalid] or
+@racket['unsupported] (certificates name the issuer, but their keys do
+not verify the signature, or use a signature or key algorithm that is
+not implemented). @racket[path-entry-rejected-issuers] lists the
+certificates that were tried as the issuer and did not verify the
+signature, with the outcome for each.
+
+@racket[path-entry-not-before] and @racket[path-entry-not-after] are
+the validity period as encoded; @racket[path-entry-validity] is the
+outcome of comparing it with the result's time, or @racket['unknown]
+when a time in the certificate is not in a recognized form.
+
+@history[#:added "9.3.14"]}
+
+@deftogether[(
+@defproc[(path-anchor? [v any/c]) boolean?]
+@defproc[(path-anchor-index [a path-anchor?]) exact-nonnegative-integer?]
+@defproc[(path-anchor-kind [a path-anchor?]) (or/c 'leaf 'root 'intermediate)]
+@defproc[(path-anchor-self-signed? [a path-anchor?]) boolean?]
+)]{
+
+The anchor that a path ends at: its index in the path, and its kind:
+@racket['leaf] when the end entity itself is one of the anchors,
+@racket['root] for a self-signed certificate, and
+@racket['intermediate] for a certificate that is not self-signed, which
+makes the path a partial chain. A certificate is self-signed as libssl
+decides it: its subject equals its issuer, its authority key identifier
+(if any) matches the certificate itself, and its signature algorithm
+belongs to its key's algorithm; the signature itself is not checked.
+
+@history[#:added "9.3.14"]}
+
+@deftogether[(
+@defproc[(path-finding? [v any/c]) boolean?]
+@defproc[(path-finding-check [f path-finding?])
+         (or/c 'validity 'critical-extensions 'extended-key-usage 'key-usage
+               'ca 'path-length 'name-constraints)]
+@defproc[(path-finding-outcome [f path-finding?]) (or/c 'pass 'fail 'absent 'not-evaluated)]
+@defproc[(path-finding-message [f path-finding?]) (or/c string? #f)]
+@defproc[(path-problem? [v any/c]) boolean?]
+@defproc[(path-problem-index [p path-problem?]) (or/c exact-nonnegative-integer? #f)]
+@defproc[(path-problem-check [p path-problem?]) symbol?]
+@defproc[(path-problem-message [p path-problem?]) string?]
+)]{
+
+A check made on one certificate of a path, and a failed check. The
+outcome @racket['absent] means that the certificate does not carry the
+extension that the check reads, so the check imposes nothing;
+@racket['not-evaluated] means that no purpose was given. The message
+says why a check failed and is @racket[#f] otherwise. A problem with
+index @racket[#f] and check @racket['path] concerns the path as a whole:
+no anchor was reached, or the path exceeded the length limit.
+
+@history[#:added "9.3.14"]}
+
+@defproc[(read-ec-private-key [src (or/c bytes? path-string?)]
+                              [#:password password (or/c string? bytes? #f) #f])
+         ec-private-key-info?]{
+
+Reads an EC private key from @racket[src], given as bytes or as a file:
+PEM (@tt{EC PRIVATE KEY}, @tt{PRIVATE KEY}, or @tt{ENCRYPTED PRIVATE KEY}
+with @racket[password], PKCS#8 with PBES2) or DER (SEC1 or PKCS#8), and
+reports what the key's bytes say, without supplying anything the bytes
+do not contain. A curve given by explicit parameters is identified when
+the parameters are exactly those of P-256, P-384 or P-521; a compressed
+base point is decompressed for the comparison.
+
+Raises @racket[exn:fail] if the bytes do not parse or are not an EC
+private key, if explicit parameters describe a curve other than P-256,
+P-384 or P-521, or if the PKCS#8 algorithm identifier and the SEC1
+parameters name different curves.
+
+@history[#:added "9.3.14"]}
+
+@deftogether[(
+@defproc[(ec-private-key-info? [v any/c]) boolean?]
+@defproc[(ec-private-key-info-curve [k ec-private-key-info?]) (or/c 'p256 'p384 'p521 string? 'unknown)]
+@defproc[(ec-private-key-info-curve-source [k ec-private-key-info?]) (or/c 'oid 'explicit 'implicit 'none)]
+@defproc[(ec-private-key-info-scalar [k ec-private-key-info?]) bytes?]
+@defproc[(ec-private-key-info-public-key [k ec-private-key-info?]) (or/c bytes? #f)]
+)]{
+
+What an EC private key's bytes say. The curve is @racket['p256],
+@racket['p384] or @racket['p521]; the dotted object identifier of a named
+curve that is not implemented; or @racket['unknown] when the bytes name
+no curve. The curve source says where the curve came from: a named
+curve (@racket['oid]), explicit parameters (@racket['explicit]), NULL
+@tt{implicitlyCA} parameters, which name no curve (@racket['implicit]),
+or no parameters at all (@racket['none]). The scalar is the private key
+octets as encoded, and the public key is the point octets of the
+optional SEC1 public key field, or @racket[#f] when it is absent.
+
+@racket[ssl-load-private-key!] keeps reading a key that names no curve
+as P-256 when it is a bare SEC1 key with a 32-octet private key whose
+public key, if present, is the P-256 point of the private key, as this
+library's earlier key writer produced; this function reports such a key
+as @racket['unknown].
+
+@history[#:added "9.3.14"]}
 
 @section{SHA-1 Hashing}
 

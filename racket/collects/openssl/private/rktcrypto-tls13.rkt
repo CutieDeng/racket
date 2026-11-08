@@ -482,8 +482,9 @@
 ;; peer-certs carries the originally-authenticated chain so a resumed connection
 ;; still reports the peer identity (server-side sessions leave it '()).
 ;; verified? records whether that chain was verified, so a resumed connection
-;; reports the same `ssl-peer-verified?` as the original.
-(struct tls-session (psk ticket suite alpn issued-ms age-add lifetime peer-certs verified?) #:transparent)
+;; reports the same `ssl-peer-verified?` as the original; verify-result is the
+;; original path-validation result (validate-certificate-path), or #f.
+(struct tls-session (psk ticket suite alpn issued-ms age-add lifetime peer-certs verified? verify-result) #:transparent)
 (provide (struct-out tls-session))
 
 ;; resumption_master_secret = Derive-Secret(master, "res master", Hash(msgs..CF))
@@ -536,7 +537,8 @@
                   key-update             ; thunk to send a post-handshake KeyUpdate, or #f
                   recv-nb                ; A1: non-blocking recv (-> bytes | eof | evt), or #f
                   verified               ; this connection's peer-verification result (boolean)
-                  pha)                   ; post-handshake client authentication state, or #f (TLS 1.2)
+                  pha                    ; post-handshake client authentication state, or #f (TLS 1.2)
+                  verify-result)         ; path-validation result for peer-certs (validate-certificate-path), or #f
   #:mutable)
 
 ;; Post-handshake client authentication (RFC 8446 §4.6.2). Each request is
@@ -593,7 +595,8 @@
 
 ;; Build the 1.3 tls-conn from an installed record layer. `kus` (a ku struct or
 ;; #f) enables post-handshake KeyUpdate processing on the read path.
-(define (tls13-make-conn r alpn peer-certs [binding #f] [kus #f] [resume #f] [verified? #f] [pha #f])
+(define (tls13-make-conn r alpn peer-certs [binding #f] [kus #f] [resume #f] [verified? #f] [pha #f]
+                         [verify-result #f])
   ;; A2: on the client, capture a server NewSessionTicket into resume's
   ;; 'session-box so a later connect can offer it as a PSK.
   (define (capture-nst! payload)
@@ -613,7 +616,8 @@
                                (hash-ref resume 'suite) (hash-ref resume 'alpn)
                                (current-inexact-milliseconds) age-add lifetime
                                (hash-ref resume 'peer-certs '())
-                               (hash-ref resume 'verified? #f))))))
+                               (hash-ref resume 'verified? #f)
+                               (hash-ref resume 'verify-result #f))))))
   (define (do-key-update! payload)
     ;; peer updated its send key -> advance our receive key; if it requested an
     ;; update, reply with our own KeyUpdate and advance our send key.
@@ -685,17 +689,17 @@
        (define expected (finished-verify-data (pha-alg pha) (unbox (ku-recv kus)) (tr-hash tr)))
        (unless (ct-equal? expected (subbytes msg 4)) (fatal-alert! r 51 "client Finished mismatch"))
        (define certs (pha-req-certs req))
-       (define verified?
+       (define-values (verified? verify-result)
          (cond
            [(pair? certs)
             (with-handlers ([exn:fail? (lambda (e) (fatal-alert! r (verify-failure-alert e) (exn-message e)))])
               (verify-certificate-verify (pha-req-cv req) certs (pha-req-cv-th req) 'client)
-              (verify-chain certs (pha-req-anchors req) #:purpose 'client))
-            #t]
+              (values #t (verify-chain certs (pha-req-anchors req) #:purpose 'client)))]
            [(pha-req-require? req) (fatal-alert! r 116 "client certificate required")]
-           [else #f]))
+           [else (values #f #f)]))
        (set-tls-conn-peer-certs! conn certs)
        (set-tls-conn-verified! conn verified?)
+       (set-tls-conn-verify-result! conn verify-result)
        (semaphore-post (pha-req-done req))]))
   (define (dispatch type payload)
     (cond
@@ -796,7 +800,7 @@
      (lambda () (set-pha-pending! pha #f))))
   (define conn
     (tls-conn recv send shut #"" #f #f alpn peer-certs 'tls13 binding request-key-update recv-nb
-              (and verified? #t) pha))
+              (and verified? #t) pha verify-result))
   (when (and pha (eq? (pha-role pha) 'server))
     (set-pha-request! pha request-client-auth!))
   conn)
@@ -922,8 +926,9 @@
      u]
     [else (raise (tls-error (format "unsupported channel binding ~a" kind)))]))
 ;; Generic tls-conn constructor used by the TLS 1.2 engine.
-(define (make-tls-conn recv send shut peer-ders protocol [binding #f] [verified? #f] [alpn #f])
-  (tls-conn recv send shut #"" #f #f alpn peer-ders protocol binding #f #f (and verified? #t) #f))
+(define (make-tls-conn recv send shut peer-ders protocol [binding #f] [verified? #f] [alpn #f]
+                       [verify-result #f])
+  (tls-conn recv send shut #"" #f #f alpn peer-ders protocol binding #f #f (and verified? #t) #f verify-result))
 
 ;; Peer verification outcome for a connection. Chain validation
 ;; (`verify?`) and hostname matching (`verify-hostname?`) are independent
@@ -931,16 +936,22 @@
 ;; enable the other. The chain is validated whenever a certificate was
 ;; presented, so that `ssl-peer-verified?` reports the outcome even on a
 ;; connection that does not enforce it; a failure aborts the handshake
-;; only for the checks that are enforced. Returns #t when the chain
-;; validates against `anchors` and, with `verify-hostname?`, the leaf
-;; matches `host`.
+;; only for the checks that are enforced. Returns (values verified?
+;; result): verified? is #t when the chain validates against `anchors`
+;; under libssl's rules and, with `verify-hostname?`, the leaf matches
+;; `host`; result is the validate-certificate-path result for the chain,
+;; or #f when no certificate was presented or the leaf does not parse.
 (define (peer-verification-result certs anchors host verify? verify-hostname?)
   (when (and (null? certs) (or verify? verify-hostname?))
     (raise (tls-alert 42 "peer sent no certificate")))          ; bad_certificate
-  (define chain-ok?
+  (define results       ; (cons result legacy-result), or #f
     (and (pair? certs)
          (with-handlers ([exn:fail? (lambda (e) (if verify? (raise e) #f))])
-           (verify-chain certs anchors #:purpose 'server)
+           (call-with-values (lambda () (validate-certificate-path/legacy certs anchors 'server)) cons))))
+  (define chain-ok?
+    (and results
+         (with-handlers ([exn:fail? (lambda (e) (if verify? (raise e) #f))])
+           (raise-first-problem (cdr results))
            #t)))
   (define host-ok?
     (and verify-hostname?
@@ -948,7 +959,8 @@
            (unless host (raise (tls-error "hostname not provided for verification")))
            (check-hostname (parse-certificate (car certs)) host)
            #t)))
-  (and chain-ok? (or (not verify-hostname?) host-ok?) #t))
+  (values (and chain-ok? (or (not verify-hostname?) host-ok?) #t)
+          (and results (car results))))
 (provide peer-verification-result)
 
 ;; TLS 1.3 exporter (RFC 8446 sec 7.5) for channel binding (RFC 9266).
@@ -1316,11 +1328,11 @@
   ;; resumption: a PSK handshake sends no certificate — trust derives from the
   ;; ticket, and the original chain and its verification result are restored
   ;; so the connection still reports the peer identity (ssl-peer-verified? etc.)
-  (define verified?
+  (define-values (verified? verify-result)
     (cond
       [resuming?
        (set-box! peer-certs (tls-session-peer-certs offered-psk))
-       (tls-session-verified? offered-psk)]
+       (values (tls-session-verified? offered-psk) (tls-session-verify-result offered-psk))]
       [else (peer-verification-result (unbox peer-certs) anchors host verify? verify-hostname?)]))
   ;; A3: if we asked for OCSP stapling and got a stapled response, verify it and
   ;; abort on a revoked status (soft-fail on a missing/unparseable staple).
@@ -1358,7 +1370,7 @@
   (define resume
     (and resume-box
          (hash 'alg alg 'suite suite 'alpn (unbox selected-alpn) 'session-box resume-box
-               'peer-certs (unbox peer-certs) 'verified? verified?
+               'peer-certs (unbox peer-certs) 'verified? verified? 'verify-result verify-result
                'res-master (res-master-secret alg (ks-master k) (tr-hash tr)))))
   ;; install application keys both directions
   (define-values (sapk sapiv) (traffic->keys k (ks-s-ap k)))
@@ -1374,7 +1386,8 @@
                    resume
                    verified?
                    ;; we offered post_handshake_auth: be ready to answer a CertificateRequest
-                   (pha 'client (transcript-data tr) alg client-auth #t '() #f #f)))
+                   (pha 'client (transcript-data tr) alg client-auth #t '() #f #f)
+                   verify-result))
 
 ;; ---- helpers for client ----
 ;; P-521 scalar in [1, n-1]: 66 bytes with the top 7 bits clear, rejection-sampled
@@ -1691,20 +1704,20 @@
   ;; "accept anything" mode. A missing certificate is fatal only when the
   ;; context requires one (ssl-set-verify!); with ssl-try-verify! the
   ;; connection proceeds unauthenticated.
-  (define client-verified?
+  (define-values (client-verified? client-verify-result)
     (cond
       [(pair? (unbox client-certs))
        (with-handlers ([exn:fail? (lambda (e) (fatal-alert! r (verify-failure-alert e) (exn-message e)))])
          (verify-certificate-verify (unbox client-cv) (unbox client-certs) (unbox client-cv-th) 'client)
-         (verify-chain (unbox client-certs) (hash-ref opts 'client-ca-anchors '()) #:purpose 'client))
-       #t]
+         (values #t (verify-chain (unbox client-certs) (hash-ref opts 'client-ca-anchors '()) #:purpose 'client)))]
       [(hash-ref opts 'require-client-cert #f)
        (fatal-alert! r 116 "client certificate required")]           ; certificate_required
-      [else #f]))
+      [else (values #f #f)]))
 
   ;; on resumption the client's identity comes from the original session
   (define peer-certs (if resume-sess (tls-session-peer-certs resume-sess) (unbox client-certs)))
   (define peer-verified? (if resume-sess (tls-session-verified? resume-sess) client-verified?))
+  (define peer-verify-result (if resume-sess (tls-session-verify-result resume-sess) client-verify-result))
 
   ;; install the client's application read key
   (rl-set-read-key! r aead capk capiv)
@@ -1724,7 +1737,7 @@
       ;; reports it again (a PSK handshake exchanges no certificates)
       (hash-set! store ticket
                  (tls-session psk ticket suite neg-alpn (current-inexact-milliseconds)
-                              (be->int age-add-bytes) lifetime peer-certs peer-verified?))
+                              (be->int age-add-bytes) lifetime peer-certs peer-verified? peer-verify-result))
       (define body (bytes-append (u32 lifetime) age-add-bytes (vec 1 nonce)
                                  (vec 2 ticket) (vec 2 #"")))
       (rl-write-record r 22 (bytes-append (u8 4) (u24 (bytes-length body)) body))))
@@ -1735,7 +1748,8 @@
                    #f
                    peer-verified?
                    (pha 'server (transcript-data tr) alg #f (and (assoc #x0031 ch-exts) #t)
-                        (hash-ref opts 'client-ca-names '()) #f #f))))
+                        (hash-ref opts 'client-ca-names '()) #f #f)
+                   peer-verify-result)))
 
 ;; Send a fatal alert (best effort) and raise it.
 (define (fatal-alert! r code msg)
