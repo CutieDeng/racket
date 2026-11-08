@@ -2,12 +2,12 @@
 ;; test/structure-test.rkt — 三层结构 (docs/design-structure.md) 的机器检查:
 ;;   模块 = util + component (+ data/、README.md); driver 只在顶层 driver/, 谁都不 require 它
 ;;   (入口垫片 cli/as.rkt 只转发; 结构外的文件只可 require driver/wiring.rkt); util 纯; util 只 require util; 组件之间不 require (经
-;;   接口参数, driver/wiring.rkt 装上; 每个接口参数都装了)。
+;;   接口, docs/system-design.md; driver/wiring.rkt 组装系统; 每个接口都装了)。
 
 (require rackunit racket/runtime-path racket/list racket/string racket/path racket/file)
 
 (define-runtime-path ROOT "..")
-(define MODULES '("assembler" "codegen" "encode" "grammar" "operand" "parser" "pipeline" "semantic" "syntax" "tool" "x86"))
+(define MODULES '("assembler" "codegen" "encode" "grammar" "operand" "parser" "pipeline" "semantic" "syntax" "system" "tool" "x86"))
 (define OUTSIDE '("benchmark" "config" "data" "docs" "example" "lib" "research" "test"))
 (define ENTRY-SHIMS '("cli/as.rkt"))
 
@@ -66,13 +66,12 @@
          [t (in-list (local-requires f))])
     (check-false (equal? (layer t) "component") (format "~a requires ~a (go through its interface)" (rel f) t))))
 
-(test-case "every interface parameter defined in a util is installed by driver/wiring.rkt"
+(test-case "every interface declared with define-interface is assembled by driver/wiring.rkt"
   (define wiring (strip-comments (file->string (build-path ROOT "driver" "wiring.rkt"))))
   (for* ([f (in-list (module-files))] #:when (equal? (layer (rel f)) "util")
-         [p (in-list (regexp-match* #px"\\(define (current-[A-Za-z0-9-]+-impl) \\(make-parameter #f\\)\\)"
-                                    (file->string f) #:match-select cadr))])
-    (check-true (regexp-match? (pregexp (string-append "\\(" (regexp-quote p) " ")) wiring)
-                (format "~a (~a) is not installed by driver/wiring.rkt" p (rel f)))))
+         [n (in-list (regexp-match* #px"(?m:^\\(define-interface ([A-Za-z0-9-]+))" (strip-comments (file->string f)) #:match-select cadr))])
+    (check-true (regexp-match? (pregexp (string-append "'" (regexp-quote n) "\\s")) wiring)
+                (format "interface ~a (~a) is not assembled by driver/wiring.rkt" n (rel f)))))
 
 (test-case "nothing outside driver/ requires a driver, except the entry shim; the shim only forwards"
   (for* ([f (in-list (module-files))] [t (in-list (local-requires f))])

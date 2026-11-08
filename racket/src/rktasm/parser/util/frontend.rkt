@@ -248,20 +248,12 @@
       (srcloc source #f #f #f #f)))
 
 ;; ------------------------------------------------------------
-;; 接口 (docs/design-structure.md §5): parser/component/frontend.rkt 的实现由 driver/wiring.rkt 装上
+;; 接口 (docs/system-design.md §2): parser/component/frontend.rkt 实现, driver/wiring.rkt 装进系统
 ;; ------------------------------------------------------------
+(require "../../system/util/interface.rkt")
 (provide (struct-out parser-frontend-impl)
-         current-parser-frontend-impl
          parse-file
          parse-string)
-(struct parser-frontend-impl (parse-file parse-string))
-(define current-parser-frontend-impl (make-parameter #f))
-(define (parser-frontend-impl-of who)
-  (or (current-parser-frontend-impl)
-      (error who "no implementation installed for parser/component/frontend.rkt (require driver/wiring.rkt)")))
-(define parse-file
-  (make-keyword-procedure
-   (lambda (kws kw-args . rest) (keyword-apply (parser-frontend-impl-parse-file (parser-frontend-impl-of 'parse-file)) kws kw-args rest))))
-(define parse-string
-  (make-keyword-procedure
-   (lambda (kws kw-args . rest) (keyword-apply (parser-frontend-impl-parse-string (parser-frontend-impl-of 'parse-string)) kws kw-args rest))))
+(define-interface parser-frontend
+  (parse-file #:kw)
+  (parse-string #:kw))

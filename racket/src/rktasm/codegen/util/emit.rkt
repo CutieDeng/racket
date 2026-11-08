@@ -1148,14 +1148,10 @@
   (string-append (emit-config-indent config) line))
 
 ;; ------------------------------------------------------------
-;; 接口 (docs/design-structure.md §5): codegen/component/emit.rkt 的实现由 driver/wiring.rkt 装上
+;; 接口 (docs/system-design.md §2): codegen/component/emit.rkt 实现, driver/wiring.rkt 装进系统
 ;; ------------------------------------------------------------
+(require "../../system/util/interface.rkt")
 (provide (struct-out codegen-emit-impl)
-         current-codegen-emit-impl
          emit-function/result)
-(struct codegen-emit-impl (emit-function/result))
-(define current-codegen-emit-impl (make-parameter #f))
-(define (codegen-emit-impl-of who)
-  (or (current-codegen-emit-impl)
-      (error who "no implementation installed for codegen/component/emit.rkt (require driver/wiring.rkt)")))
-(define (emit-function/result a0) ((codegen-emit-impl-emit-function/result (codegen-emit-impl-of 'emit-function/result)) a0))
+(define-interface codegen-emit
+  (emit-function/result result))

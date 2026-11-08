@@ -38,24 +38,20 @@
   (begin v))
 
 ;; ------------------------------------------------------------
-;; 接口 (docs/design-structure.md §5): semantic/component/branch-info.rkt 的实现由 driver/wiring.rkt 装上
+;; 接口 (docs/system-design.md §2): semantic/component/branch-info.rkt 实现, driver/wiring.rkt 装进系统
 ;; ------------------------------------------------------------
+(require "../../system/util/interface.rkt")
 (provide (struct-out semantic-branch-info-impl)
-         current-semantic-branch-info-impl
          branch-instruction?
          call-instruction?
          conditional-branch?
          extract-branch-target
          return-instruction?
          unconditional-branch?)
-(struct semantic-branch-info-impl (branch-instruction? call-instruction? conditional-branch? extract-branch-target return-instruction? unconditional-branch?))
-(define current-semantic-branch-info-impl (make-parameter #f))
-(define (semantic-branch-info-impl-of who)
-  (or (current-semantic-branch-info-impl)
-      (error who "no implementation installed for semantic/component/branch-info.rkt (require driver/wiring.rkt)")))
-(define (branch-instruction? a0) ((semantic-branch-info-impl-branch-instruction? (semantic-branch-info-impl-of 'branch-instruction?)) a0))
-(define (call-instruction? a0) ((semantic-branch-info-impl-call-instruction? (semantic-branch-info-impl-of 'call-instruction?)) a0))
-(define (conditional-branch? a0) ((semantic-branch-info-impl-conditional-branch? (semantic-branch-info-impl-of 'conditional-branch?)) a0))
-(define (extract-branch-target a0) ((semantic-branch-info-impl-extract-branch-target (semantic-branch-info-impl-of 'extract-branch-target)) a0))
-(define (return-instruction? a0) ((semantic-branch-info-impl-return-instruction? (semantic-branch-info-impl-of 'return-instruction?)) a0))
-(define (unconditional-branch? a0) ((semantic-branch-info-impl-unconditional-branch? (semantic-branch-info-impl-of 'unconditional-branch?)) a0))
+(define-interface semantic-branch-info
+  (branch-instruction? ins)
+  (call-instruction? ins)
+  (conditional-branch? ins)
+  (extract-branch-target ins)
+  (return-instruction? ins)
+  (unconditional-branch? ins))

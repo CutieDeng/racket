@@ -158,16 +158,12 @@
   (hash-ref special-regs name default))
 
 ;; ------------------------------------------------------------
-;; 接口 (docs/design-structure.md §5): pipeline/component/regalloc/abi-config.rkt 的实现由 driver/wiring.rkt 装上
+;; 接口 (docs/system-design.md §2): pipeline/component/regalloc/abi-config.rkt 实现, driver/wiring.rkt 装进系统
 ;; ------------------------------------------------------------
+(require "../../../system/util/interface.rkt")
 (provide (struct-out pipeline-abi-config-impl)
-         current-pipeline-abi-config-impl
          get-abi-by-name
          load-abi-config)
-(struct pipeline-abi-config-impl (get-abi-by-name load-abi-config))
-(define current-pipeline-abi-config-impl (make-parameter #f))
-(define (pipeline-abi-config-impl-of who)
-  (or (current-pipeline-abi-config-impl)
-      (error who "no implementation installed for pipeline/component/regalloc/abi-config.rkt (require driver/wiring.rkt)")))
-(define (get-abi-by-name a0) ((pipeline-abi-config-impl-get-abi-by-name (pipeline-abi-config-impl-of 'get-abi-by-name)) a0))
-(define (load-abi-config . args) (apply (pipeline-abi-config-impl-load-abi-config (pipeline-abi-config-impl-of 'load-abi-config)) args))
+(define-interface pipeline-abi-config
+  (get-abi-by-name name)
+  (load-abi-config . args))

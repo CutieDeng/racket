@@ -820,18 +820,14 @@
     [_ (format "约束: ~a" constraint)]))
 
 ;; ------------------------------------------------------------
-;; 接口 (docs/design-structure.md §5): syntax/component/validator.rkt 的实现由 driver/wiring.rkt 装上
+;; 接口 (docs/system-design.md §2): syntax/component/validator.rkt 实现, driver/wiring.rkt 装进系统
 ;; ------------------------------------------------------------
+(require "../../system/util/interface.rkt")
 (provide (struct-out syntax-validator-impl)
-         current-syntax-validator-impl
          mrs-accepts-line?
          validate-instruction
          validate-instruction/mrs)
-(struct syntax-validator-impl (mrs-accepts-line? validate-instruction validate-instruction/mrs))
-(define current-syntax-validator-impl (make-parameter #f))
-(define (syntax-validator-impl-of who)
-  (or (current-syntax-validator-impl)
-      (error who "no implementation installed for syntax/component/validator.rkt (require driver/wiring.rkt)")))
-(define (mrs-accepts-line? a0) ((syntax-validator-impl-mrs-accepts-line? (syntax-validator-impl-of 'mrs-accepts-line?)) a0))
-(define (validate-instruction a0) ((syntax-validator-impl-validate-instruction (syntax-validator-impl-of 'validate-instruction)) a0))
-(define (validate-instruction/mrs a0) ((syntax-validator-impl-validate-instruction/mrs (syntax-validator-impl-of 'validate-instruction/mrs)) a0))
+(define-interface syntax-validator
+  (mrs-accepts-line? text)
+  (validate-instruction ins)
+  (validate-instruction/mrs ins))

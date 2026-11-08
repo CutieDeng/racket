@@ -1,7 +1,9 @@
 #lang racket/base
 
-;; driver/wiring.rkt - 装配 (docs/design-structure.md §5): 组件之间、util -> 组件的调用
-;; 经接口参数; 本模块实例化时把各组件的实现装上 (在任何工作线程创建之前)。
+;; driver/wiring.rkt - 组装层 (docs/system-design.md §2.3): 组件之间、util -> 组件的调用
+;; 经接口 (system/util/interface.rkt) 的转发函数, 从当前系统取实现。本模块实例化时把
+;; 各组件的实现组成系统, 设为 current-system 的值: 这是进程的默认系统 (在任何工作线程
+;; 创建之前); 任何作用域可以用 call-with-system 换成别的系统。
 ;; 入口 (driver/*)、用到组件的测试与基准 require 本模块。
 
 (require (only-in "../codegen/component/emit.rkt" codegen-emit-implementation)
@@ -26,46 +28,29 @@
          "../syntax/component/validator.rkt"
          "../x86/component/spec.rkt")
 
-(require (only-in "../codegen/util/emit.rkt" current-codegen-emit-impl)
-         (only-in "../grammar/util/store.rkt" current-grammar-store-impl)
-         (only-in "../grammar/util/use-def.rkt" current-grammar-use-def-impl)
-         (only-in "../parser/util/frontend.rkt" current-parser-frontend-impl)
-         (only-in "../parser/util/gnu-parser.rkt" current-parser-gnu-parser-impl)
-         (only-in "../parser/util/parser.rkt" current-parser-parser-impl)
-         (only-in "../pipeline/util/pipeline.rkt" current-pipeline-pipeline-impl)
-         (only-in "../pipeline/util/regalloc/abi-config.rkt" current-pipeline-abi-config-impl)
-         (only-in "../pipeline/util/regalloc/abi-infer.rkt" current-pipeline-abi-infer-impl)
-         (only-in "../pipeline/util/regalloc/abi.rkt" current-pipeline-abi-impl)
-         (only-in "../pipeline/util/regalloc/allocator.rkt" current-pipeline-allocator-impl)
-         (only-in "../pipeline/util/regalloc/types.rkt" current-pipeline-types-impl)
-         (only-in "../pipeline/util/schedule.rkt" current-pipeline-schedule-impl)
-         (only-in "../semantic/util/branch-info.rkt" current-semantic-branch-info-impl)
-         (only-in "../semantic/util/save-verify.rkt" current-semantic-save-verify-impl)
-         (only-in "../semantic/util/use-def.rkt" current-semantic-use-def-impl)
-         (only-in "../syntax/util/extract/loader.rkt" current-syntax-loader-impl)
-         (only-in "../syntax/util/spec.rkt" current-syntax-spec-impl)
-         (only-in "../syntax/util/sysreg.rkt" current-syntax-sysreg-impl)
-         (only-in "../syntax/util/validator.rkt" current-syntax-validator-impl)
-         (only-in "../x86/util/spec.rkt" current-x86-spec-impl))
+(require "../system/util/system.rkt")
 
-(current-codegen-emit-impl codegen-emit-implementation)
-(current-grammar-store-impl grammar-store-implementation)
-(current-grammar-use-def-impl grammar-use-def-implementation)
-(current-parser-frontend-impl parser-frontend-implementation)
-(current-parser-gnu-parser-impl parser-gnu-parser-implementation)
-(current-parser-parser-impl parser-parser-implementation)
-(current-pipeline-pipeline-impl pipeline-pipeline-implementation)
-(current-pipeline-abi-config-impl pipeline-abi-config-implementation)
-(current-pipeline-abi-infer-impl pipeline-abi-infer-implementation)
-(current-pipeline-abi-impl pipeline-abi-implementation)
-(current-pipeline-allocator-impl pipeline-allocator-implementation)
-(current-pipeline-types-impl pipeline-types-implementation)
-(current-pipeline-schedule-impl pipeline-schedule-implementation)
-(current-semantic-branch-info-impl semantic-branch-info-implementation)
-(current-semantic-save-verify-impl semantic-save-verify-implementation)
-(current-semantic-use-def-impl semantic-use-def-implementation)
-(current-syntax-loader-impl syntax-loader-implementation)
-(current-syntax-spec-impl syntax-spec-implementation)
-(current-syntax-sysreg-impl syntax-sysreg-implementation)
-(current-syntax-validator-impl syntax-validator-implementation)
-(current-x86-spec-impl x86-spec-implementation)
+(current-system
+ (system
+  (hasheq
+   'codegen-emit         codegen-emit-implementation
+   'grammar-store        grammar-store-implementation
+   'grammar-use-def      grammar-use-def-implementation
+   'parser-frontend      parser-frontend-implementation
+   'parser-gnu-parser    parser-gnu-parser-implementation
+   'parser-parser        parser-parser-implementation
+   'pipeline-pipeline    pipeline-pipeline-implementation
+   'pipeline-abi-config  pipeline-abi-config-implementation
+   'pipeline-abi-infer   pipeline-abi-infer-implementation
+   'pipeline-abi         pipeline-abi-implementation
+   'pipeline-allocator   pipeline-allocator-implementation
+   'pipeline-types       pipeline-types-implementation
+   'pipeline-schedule    pipeline-schedule-implementation
+   'semantic-branch-info semantic-branch-info-implementation
+   'semantic-save-verify semantic-save-verify-implementation
+   'semantic-use-def     semantic-use-def-implementation
+   'syntax-loader        syntax-loader-implementation
+   'syntax-spec          syntax-spec-implementation
+   'syntax-sysreg        syntax-sysreg-implementation
+   'syntax-validator     syntax-validator-implementation
+   'x86-spec             x86-spec-implementation)))

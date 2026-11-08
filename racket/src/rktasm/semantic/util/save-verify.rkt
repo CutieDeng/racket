@@ -183,14 +183,10 @@
   (save-load-info-errors info))
 
 ;; ------------------------------------------------------------
-;; 接口 (docs/design-structure.md §5): semantic/component/save-verify.rkt 的实现由 driver/wiring.rkt 装上
+;; 接口 (docs/system-design.md §2): semantic/component/save-verify.rkt 实现, driver/wiring.rkt 装进系统
 ;; ------------------------------------------------------------
+(require "../../system/util/interface.rkt")
 (provide (struct-out semantic-save-verify-impl)
-         current-semantic-save-verify-impl
          verify-save-load)
-(struct semantic-save-verify-impl (verify-save-load))
-(define current-semantic-save-verify-impl (make-parameter #f))
-(define (semantic-save-verify-impl-of who)
-  (or (current-semantic-save-verify-impl)
-      (error who "no implementation installed for semantic/component/save-verify.rkt (require driver/wiring.rkt)")))
-(define (verify-save-load a0) ((semantic-save-verify-impl-verify-save-load (semantic-save-verify-impl-of 'verify-save-load)) a0))
+(define-interface semantic-save-verify
+  (verify-save-load fn))
