@@ -35,6 +35,9 @@
   ;; 跨调用 clobber 并集 (clobber-aware 分配用)
   compute-clobber-union-map
 
+  ;; 函数是否建立帧指针 (x29 不参与分配; 溢出改写据此用栈槽)
+  fn-establishes-frame-pointer?
+
   ;; 查询 (class-ig)
   ig-neighbors
   ig-neighbors/intbits  ; 新增：直接返回 intbits
@@ -679,7 +682,8 @@
 ;; 某个调用指令 clobber 的 GPR 集（对调用方可用寄存器而言的 sound 上界）：
 ;;   直接 bl 到有声明 ABI 的目标 -> 该 ABI 的 caller-saved (allocatable−preserved)。
 ;;     依据 ABI 契约：被调方只会 clobber 自身 caller-saved，preserved 的会保存恢复；
-;;     被调方 banned 的寄存器 (如 x16/x17 spill 临时) 在调用方也 banned，故遗漏无害。
+;;     被调方 banned 的寄存器不在其中: 被调方的分配不用它们 (被调方手写代码直接写它们、
+;;     链接器插入的跳板改写 x16/x17, 都不在这个模型里)。
 ;;   无声明 ABI / blr / 未知目标 -> 保守全部 caller-saved (default-clob)。
 ;; lr(x30)：bl/blr 一定会写 lr (返回地址)，故 lr 恒在 clobber 集里，
 ;; 否则跨调用值可能被分配到 x30 而被调用指令本身破坏。

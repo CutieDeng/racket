@@ -354,9 +354,8 @@
     ;; 如果合并会导致 live-across-call 的虚拟寄存器被分配到 caller-saved，禁止
     [(and ui (intbits-ref (allocator-state-precolored state) ui))
      (cond
-       ;; Reserved physical registers (for example x16/x17 rewrite temps) do
-       ;; not have allocator colors, so a virtual value must not coalesce into
-       ;; them and become live across later rewrite-time scratch use.
+       ;; ABI 禁止分配的物理寄存器 (如 x16/x17、x18) 没有颜色: 虚拟寄存器不得
+       ;; 合并进去, 否则它就占用了一个 ABI 不许分配的寄存器。
        [(and vi
              (not (intbits-ref (allocator-state-precolored state) vi))
              (uncolored-physical? u))

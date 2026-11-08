@@ -155,6 +155,8 @@
   (define max-iters (pipeline-config-max-iters config))
   (define debug-level (pipeline-config-debug-level config))
   (define debug? (> debug-level 0))
+  ;; 溢出的去处 (栈槽 / FPR 家) 按原函数定一次 (rewriter.rkt)
+  (define home (spill-home fn))
 
   (let loop ([current-fn fn] [iter 0])
     (when debug?
@@ -210,19 +212,15 @@
                            (pvector-empty) 0 iter
                            (list (format "分配失败：需要溢出 ~a 个寄存器，但溢出被禁止"
                                          (pvector-length spilled))))]
-         ;; 允许溢出 - 重写并重新分配
+         ;; 允许溢出 - 被溢出者改写成溢出临时, 丢弃本轮着色, 重新分配
          [else
-          (define rewritten-fn (rewrite-function current-fn/debug alloc-result
-                                                  #:abi effective-abi
-                                                  #:abi-info-map abi-info-map))
-          (loop rewritten-fn (add1 iter))])]
+          (loop (spill-registers current-fn/debug alloc-result home) (add1 iter))])]
 
       ;; 无溢出 - 完成
       [else
        ;; 4. 重写虚拟寄存器为物理寄存器
-       (define rewritten-fn (rewrite-function current-fn/debug alloc-result
-                                               #:abi effective-abi
-                                               #:abi-info-map abi-info-map))
+       (define rewritten-fn (assign-registers current-fn/debug alloc-result
+                                              #:abi effective-abi))
 
        ;; 5. 处理 save!/load! 指令
        (define sl-context (analyze-save-load rewritten-fn alloc-result
@@ -249,9 +247,10 @@
        (for ([w (in-list sl-warnings)])
          (eprintf "~a\n" w))
 
-       (define spill-slots (compute-spill-slots spilled))
+       ;; 各轮分出的溢出槽; 栈帧 = 溢出区 + save!/load! 区
+       (define spill-slots (spill-slots-of current-fn))
        (define save-load-size (save-load-context-total-stack-size sl-context))
-       (define frame-size (+ (compute-frame-size spill-slots) save-load-size))
+       (define frame-size (+ (spill-area-size current-fn) save-load-size))
 
        ;; 收集错误
        (define all-errors (save-load-context-errors sl-context))
@@ -265,7 +264,8 @@
 ;; ============================================================
 
 ;; 计算每个寄存器变量的溢出代价
-;; cost(v) = Σ (每个 use/def 点所在 block 的 10^loop_depth)
+;; cost(v) = Σ (每个 use/def 点所在 block 的 10^loop_depth); 溢出临时为 +inf.0
+;; (再溢出它不减少任何活跃区间, 只会让分配循环不收敛)
 ;; 返回 reg-om[reg-id -> number]
 (define (compute-spill-cost-map fn)
   (define depths (compute-loop-depths fn))
@@ -291,7 +291,7 @@
   ;; 转换为 reg-om
   (for/fold ([m reg-om-empty])
             ([(rid cost) (in-hash cost-map)])
-    (reg-om-set m rid cost)))
+    (reg-om-set m rid (if (spill-temp? rid) +inf.0 cost))))
 
 ;; 从 ugraph 模块获取顶点数
 (require racket/graph)

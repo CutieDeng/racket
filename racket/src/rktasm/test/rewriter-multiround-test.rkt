@@ -3,225 +3,339 @@
 
 (require rackunit
          rackunit/text-ui
-         "../parser/component/frontend.rkt"
-         "../parser/util/ast.rkt"
-         "../semantic/util/control-flow.rkt"
-         "../pipeline/util/regalloc/rewriter.rkt"
-         "../pipeline/util/regalloc/allocator.rkt"
-         "../pipeline/util/regalloc/types.rkt"
-         "../pipeline/component/pipeline.rkt"
-         "../codegen/component/emit.rkt"
-         racket/intmap
-         racket/pvector
-         racket/file)
+         racket/file
+         racket/runtime-path
+         "../driver/as.rkt")            ; in-process 汇编 (assemble)
+
+(define-runtime-path abi-config "../config/abi.rktd")
 
 ;; ============================================================
-;; 多轮溢出重写: 分配循环每轮溢出都调用一次 rewrite-function
-;; 前一轮的栈槽与临时寄存器 (x16/x17) 已在函数里, 本轮不得复用
+;; 溢出: 真实流水线 (同 cli/as.rkt --gnu-input --apple --allow-sp-writes) 汇编,
+;; 输出与 C 参考实现链接后在本机运行比对
 ;; ============================================================
 
-(define (source->first-function source)
-  (define results (parse-string source #:validate? #t))
-  (when (parse-results-has-errors? results)
-    (error 'source->first-function "parse errors:\n~a"
-           (format-parse-errors-report results)))
-  (define items
-    (for/list ([r (in-list (parse-results-items results))]
-               #:when (parse-result-ok? r))
-      (parse-result-instruction r)))
-  (cfg-get-function (build-cfg items) 0))
+(define (lines . xs) (string-append (string-join (flatten xs) "\n") "\n"))
 
-(define (spill-round fn . names)
-  (rewrite-function fn (alloc-result reg-om-empty
-                                     (for/pvector ([n (in-list names)]) (make-virtual-gpr n))
-                                     reg-om-empty)))
+(define (call-with-temp-dir proc)
+  (define dir (make-temporary-file "rktasm-spill-~a" 'directory))
+  (dynamic-wind void (lambda () (proc dir)) (lambda () (delete-directory/files dir))))
 
-(define (instructions fn)
-  (for*/list ([kv (in-intmap-pairs (asm-function-blocks fn))]
-              [ins (in-pvector (basic-block-instructions (cdr kv)))]
-              #:when (ast-ins? ins))
-    ins))
-
-;; [x29, #off] 的 str/ldr 偏移
-(define (fp-offsets fn mnem)
-  (for*/list ([ins (in-list (instructions fn))]
-              #:when (eq? (ast-ins-mnemonic ins) mnem)
-              [op (in-list (ast-ins-operands ins))]
-              #:when (and (ast-mem? op)
-                          (ast-reg? (ast-mem-base op))
-                          (eqv? (ast-reg-id (ast-mem-base op)) 29)))
-    (ast-imm-value (ast-mem-offset op))))
-
-(define (sp-adjust-total fn mnem)
-  (for/sum ([ins (in-list (instructions fn))]
-            #:when (and (eq? (ast-ins-mnemonic ins) mnem)
-                        (match (ast-ins-operands ins)
-                          [(list (ast-reg _ 'sp _ _ _ _ _) (ast-reg _ 'sp _ _ _ _ _) (ast-imm _ _)) #t]
-                          [_ #f])))
-    (ast-imm-value (third (ast-ins-operands ins)))))
-
-(define two-operand-source #<<ASM
-(: function two_rounds (abi aapcs64))
-(: label entry)
-(: save! all)
-  (mov x29 sp)
-  (mov x.a x0)
-  (mov x.b x1)
-  (add x0 x.a x.b)
-(: load! all)
-  (ret)
-(: end-function)
-ASM
-  )
-
-(define multiround-tests
-  (test-suite
-   "多轮溢出重写"
-
-   (test-case "第二轮的栈槽排在第一轮之下"
-     (define fn2 (spill-round (spill-round (source->first-function two-operand-source) 'a) 'b))
-     (define stores (fp-offsets fn2 'str))
-     (check-equal? (length stores) 2)
-     (check-equal? (length (remove-duplicates stores)) 2 (format "store offsets ~a" stores))
-     ;; 两轮各预留 16 字节, 所有槽位都在 [fp-32, fp) 内
-     (check-equal? (sp-adjust-total fn2 'sub) 32)
-     (check-equal? (sp-adjust-total fn2 'add) 32)
-     (for ([off (in-list stores)])
-       (check-true (<= -32 off -8) (format "offset ~a" off))))
-
-   (test-case "第二轮的临时寄存器避开第一轮已占用的 x16"
-     (define fn2 (spill-round (spill-round (source->first-function two-operand-source) 'a) 'b))
-     (define add-ins
-       (for/first ([ins (in-list (instructions fn2))]
-                   #:when (eq? (ast-ins-mnemonic ins) 'add)
-                   #:when (eqv? (ast-reg-id (first (ast-ins-operands ins))) 0))
-         ins))
-     (check-not-false add-ins)
-     (define srcs (map ast-reg-id (cdr (ast-ins-operands add-ins))))
-     (check-equal? (length (remove-duplicates srcs)) 2 (format "add sources ~a" srcs)))
-
-   (test-case "合并进溢出节点的别名按代表寄存器装载/保存"
-     ;; x.a 合并进 x.c, x.c 溢出: x.a 的定义要存进 x.c 的槽, mov x.c, x.a 要先装载
-     (define fn
-       (source->first-function #<<ASM
-(: function coalesced_spill (abi aapcs64))
-(: label entry)
-(: save! all)
-  (mov x29 sp)
-  (mov x.a x0)
-  (mov x.c x.a)
-  (add x0 x.c 1)
-(: load! all)
-  (ret)
-(: end-function)
-ASM
-                               ))
-     (define rewritten
-       (rewrite-function fn (alloc-result reg-om-empty
-                                          (pvector (make-virtual-gpr 'c))
-                                          (reg-om-set reg-om-empty
-                                                      (make-virtual-gpr 'a)
-                                                      (make-virtual-gpr 'c)))))
-     (define texts (map ast->string (instructions rewritten)))
-     (check-false (ormap (lambda (t) (regexp-match? #rx"x\\.a" t)) texts) (format "~a" texts))
-     (check-equal? (length (fp-offsets rewritten 'str)) 2 (format "~a" texts))
-     (check-equal? (length (fp-offsets rewritten 'ldr)) 2 (format "~a" texts)))
-
-   (test-case "x16/x17 不够时借用寄存器: madd 三个源与目标都溢出"
-     (run-native-case
-      madd-source '(a b c d)
-      "uint64_t f(uint64_t a, uint64_t b, uint64_t c);"
-      "f(a, b, c)" "a * b + c + a"))
-
-   (test-case "越界存回: 地址寄存器不覆盖待存回的值"
-     ;; 先占 40 个槽, 使 a/b 的槽在 FP-256 之外; ldp 的两个目标都要存回
-     (run-native-case
-      ldp-source (append (for/list ([i (in-range 40)]) (string->symbol (format "pad~a" i))) '(a b))
-      "uint64_t f(const uint64_t *p);"
-      "({ uint64_t m[2] = {a, b}; f(m); })" "a - b"))))
-
-;; madd 之后读回 x0: 借来的 x0 若未恢复, 结果就错
-(define madd-source #<<ASM
-(: function f (abi aapcs64))
-(: label entry)
-(: save! all)
-  (mov x29 sp)
-  (mov x.a x0)
-  (mov x.b x1)
-  (mov x.c x2)
-  (madd x.d x.a x.b x.c)
-  (add x0 x.d x0)
-(: load! all)
-  (ret)
-(: end-function)
-ASM
-  )
-
-(define ldp-source #<<ASM
-(: function f (abi aapcs64))
-(: label entry)
-(: save! all)
-  (mov x29 sp)
-  (ldp x.a x.b (x0))
-  (sub x0 x.a x.b)
-(: load! all)
-  (ret)
-(: end-function)
-ASM
-  )
+;; GNU 语法源码 → Apple 汇编文本; 失败时抛出 exn:fail (消息含汇编器的输出)
+(define (assemble-text source)
+  (call-with-temp-dir
+   (lambda (dir)
+     (define in (build-path dir "in.asm"))
+     (define out (build-path dir "out.s"))
+     (display-to-file source in)
+     (define msgs (open-output-string))
+     (define code
+       (parameterize ([sp-write-policy 'allow]
+                      [current-output-port msgs]
+                      [current-error-port msgs])
+         (assemble in #:output out #:input-syntax 'gnu #:asm-syntax 'apple
+                   #:abi-config abi-config)))
+     (unless (zero? code)
+       (error 'assemble-text "rc ~a: ~a" code (get-output-string msgs)))
+     (file->string out))))
 
 (define (native-macos-aarch64?)
   (and (eq? (system-type 'os) 'macosx)
        (eq? (system-type 'arch) 'aarch64)
        (find-executable-path "clang")))
 
-;; 按给定溢出集合重写一次, 跑完余下流水线, 与 C 参考比对 20000 组输入
-(define (run-native-case source spill-names c-decl c-call c-want)
-  (define fn1 (rewrite-function (source->first-function source)
-                                (alloc-result reg-om-empty
-                                              (for/pvector ([n (in-list spill-names)])
-                                                (make-virtual-gpr n))
-                                              reg-om-empty)))
-  (define result (run-pipeline fn1 default-pipeline-config))
-  (check-equal? (pipeline-result-errors result) '())
-  (define asm-text
-    (parameterize ([current-emit-config apple-emit-config])
-      (emit-function/result result)))
+;; 汇编 sources (GNU 语法) 与 extra-asm (现成的 Apple 汇编), 与 C 驱动程序链接并运行;
+;; 驱动程序以退出码 0 表示与参考实现全部一致
+(define (run-native-case sources c-source #:extra-asm [extra-asm '()])
+  (define asm-texts (map assemble-text sources))
   (cond
     [(not (native-macos-aarch64?))
-     (printf "skip native rewriter test on ~a/~a\n" (system-type 'os) (system-type 'arch))]
+     (printf "skip native spill test on ~a/~a\n" (system-type 'os) (system-type 'arch))]
     [else
-     (define dir (make-temporary-file "asmp-rewriter-~a" 'directory))
-     (dynamic-wind
-      void
-      (lambda ()
-        (define asm (build-path dir "f.s"))
+     (call-with-temp-dir
+      (lambda (dir)
+        (define asm-paths
+          (for/list ([text (in-list (append asm-texts extra-asm))] [i (in-naturals)])
+            (define p (build-path dir (format "f~a.s" i)))
+            (display-to-file text p)
+            p))
         (define c (build-path dir "h.c"))
         (define exe (build-path dir "h"))
-        (display-to-file (string-append ".text\n.globl _f\n" asm-text) asm)
-        (display-to-file
-         (format #<<C
+        (display-to-file c-source c)
+        (check-true (apply system* (find-executable-path "clang") "-O1" c
+                           (append asm-paths (list "-o" (path->string exe))))
+                    "link")
+        (define out (open-output-string))
+        (define ok? (parameterize ([current-output-port out]) (system* exe)))
+        (check-true ok? (format "run: ~a\n~a" (get-output-string out)
+                                (string-join asm-texts "\n")))))]))
+
+;; 带帧指针的函数骨架
+(define (framed name abi body)
+  (lines (format ".text\n.asmp.function ~a abi=~a export\n~a:" name abi name)
+         "  .save all"
+         "  mov x29, sp"
+         body
+         "  b out"
+         "out:"
+         "  .restore all"
+         "  ret"
+         ".asmp.end_function"))
+
+;; 没有帧指针的函数骨架
+(define (frameless name body)
+  (lines (format ".text\n.asmp.function ~a abi=aapcs64 export\n~a:" name name)
+         body
+         "  ret"
+         ".asmp.end_function"))
+
+(define (rng n f) (for/list ([i (in-range n)]) (f i)))
+
+;; ------------------------------------------------------------
+;; 源码
+;; ------------------------------------------------------------
+
+;; 36 个同时活跃的 FPR 值: FPR 溢出, 临时寄存器不得覆盖活值
+(define fpress-source
+  (framed "fpress" "aapcs64"
+          (list (rng 36 (lambda (i) (format "  add x.t, x0, #~a\n  scvtf d.f~a, x.t" (add1 i) i)))
+                (rng 36 (lambda (i) (format "  fadd d.f~a, d.f~a, d.f~a" i i (modulo (add1 i) 36))))
+                "  fmov d.acc, d.f0"
+                (rng 35 (lambda (i) (format "  fadd d.acc, d.acc, d.f~a" (add1 i))))
+                "  fcvtzu x0, d.acc")))
+
+(define fpress-c #<<C
 #include <stdint.h>
-~a
+#include <stdio.h>
+uint64_t fpress(uint64_t);
+static uint64_t ref(uint64_t x) {
+  double f[36]; for (int i = 0; i < 36; i++) f[i] = (double)(int64_t)(x + i + 1);
+  for (int i = 0; i < 36; i++) f[i] = f[i] + f[(i + 1) % 36];
+  double acc = f[0]; for (int i = 1; i < 36; i++) acc += f[i];
+  return (uint64_t)acc;
+}
 int main(void) {
-  uint64_t s = 0x9e3779b97f4a7c15ULL; long bad = 0;
-  for (int i = 0; i < 20000; i++) {
-    s ^= s << 13; s ^= s >> 7; s ^= s << 17;
-    uint64_t a = s, b = s * 3 + 1, c = s >> 3;
-    if (~a != ~a) bad++;
-  }
-  return bad != 0;
+  int bad = 0;
+  for (uint64_t x = 0; x < 1000; x += 7) if (fpress(x) != ref(x)) bad++;
+  printf("bad=%d\n", bad); return bad != 0;
 }
 
 C
-                 c-decl c-call c-want)
-         c)
-        (check-true (system* (find-executable-path "clang") "-O1" c asm "-o" exe) "link")
-        (check-true (system* exe) (format "run: ~a" asm-text)))
-      (lambda () (delete-directory/files dir)))]))
+  )
+
+;; 30 个 GPR 值 + acc: GPR 溢出。prefix 在这些值之前执行, acc 的初值为 x.init
+(define (gpr-press-body prefix init)
+  (list prefix
+        (rng 30 (lambda (i) (format "  add x.v~a, x0, #~a" i (add1 i))))
+        (rng 30 (lambda (i) (format "  eor x.v~a, x.v~a, x1" i i)))
+        (format "  mov x.acc, ~a" init)
+        (rng 30 (lambda (i) (format "  add x.acc, x.acc, x.v~a" i)))
+        "  mov x0, x.acc"))
+
+;; acc = init + Σ (a+i+1) ^ b
+(define (gpr-press-c name init-expr)
+  (format #<<C
+#include <stdint.h>
+#include <stdio.h>
+uint64_t ~a(uint64_t, uint64_t);
+static uint64_t ref(uint64_t a, uint64_t b) {
+  uint64_t acc = ~a; for (int i = 0; i < 30; i++) acc += (a + i + 1) ^ b; return acc;
+}
+int main(void) {
+  int bad = 0; uint64_t s = 0x9e3779b97f4a7c15ULL;
+  for (int k = 0; k < 2000; k++) {
+    s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+    uint64_t a = s, b = s * 3 + 1;
+    if (~a(a, b) != ref(a, b)) bad++;
+  }
+  printf("bad=%d\n", bad); return bad != 0;
+}
+
+C
+          name init-expr name))
+
+;; 用户在溢出点持有物理 x16
+(define x16live-source
+  (framed "x16live" "aapcs64" (gpr-press-body "  add x16, x1, #99" "x16")))
+
+;; omul ABI 允许分配 x16/x17 (config/abi.rktd); 经 C ABI 的包装函数调用
+(define omul-source
+  (lines ".text"
+         ".asmp.function press abi=omul export"
+         "press:"
+         "  .save all"
+         "  mov x29, sp"
+         (gpr-press-body '() "#0")
+         "  .restore all"
+         "  ret"
+         ".asmp.end_function"))
+
+(define omul-wrap-asm #<<S
+.text
+.globl _wrap
+.p2align 2
+_wrap:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    bl _press
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+S
+  )
+
+;; 没有帧指针: 20 个 GPR 值溢出到 FPR, 同时有 12 个 FPR 值
+(define neon-source
+  (frameless "neon"
+             (list (rng 12 (lambda (i) (format "  add x.t, x0, #~a\n  scvtf d.f~a, x.t" (add1 i) i)))
+                   (rng 20 (lambda (i) (format "  add x.g~a, x0, #~a" i (+ 100 i))))
+                   (rng 20 (lambda (i) (format "  eor x.g~a, x.g~a, x1" i i)))
+                   "  fmov d.acc, d.f0"
+                   (rng 11 (lambda (i) (format "  fadd d.acc, d.acc, d.f~a" (add1 i))))
+                   "  fcvtzu x.s, d.acc"
+                   (rng 20 (lambda (i) (format "  add x.s, x.s, x.g~a" i)))
+                   "  mov x0, x.s")))
+
+(define neon-c #<<C
+#include <stdint.h>
+#include <stdio.h>
+uint64_t neon(uint64_t a, uint64_t b);
+static uint64_t ref(uint64_t a, uint64_t b) {
+  double acc = 0; for (int i = 0; i < 12; i++) acc += (double)(int64_t)(a + i + 1);
+  uint64_t s = (uint64_t)acc; for (int i = 0; i < 20; i++) s += (a + i + 100) ^ b; return s;
+}
+int main(void) {
+  int bad = 0;
+  for (uint64_t a = 0; a < 1000; a += 3) { uint64_t b = a * 7 + 1; if (neon(a, b) != ref(a, b)) bad++; }
+  printf("bad=%d\n", bad); return bad != 0;
+}
+
+C
+  )
+
+;; 没有帧指针也没有 .save: 跨调用的 GPR 值无处可放 (被调方可改写任何 caller-saved FPR)
+(define call-without-frame-source
+  (lines (frameless "cf" (list (rng 12 (lambda (i) (format "  add x.t, x0, #~a\n  scvtf d.f~a, x.t" (add1 i) i)))
+                               "  fmov d.acc, d.f0"
+                               (rng 11 (lambda (i) (format "  fadd d.acc, d.acc, d.f~a" (add1 i))))
+                               "  fcvtzu x0, d.acc"))
+         ".asmp.function cr abi=aapcs64 export"
+         "cr:"
+         "  stp x29, x30, [sp, #-16]!"
+         "  add x.a, x0, #1000"
+         "  add x.b, x0, #2000"
+         "  mov x0, x1"
+         "  bl cf"
+         "  add x0, x0, x.a"
+         "  add x0, x0, x.b"
+         "  ldp x29, x30, [sp], #16"
+         "  ret"
+         ".asmp.end_function"))
+
+;; 没有帧指针, 40 个 FPR 值: FPR 无处溢出
+(define fpr-without-frame-source
+  (frameless "fnoframe"
+             (list (rng 40 (lambda (i) (format "  add x.t, x0, #~a\n  scvtf d.f~a, x.t" (add1 i) i)))
+                   "  fmov d.acc, d.f0"
+                   (rng 39 (lambda (i) (format "  fadd d.acc, d.acc, d.f~a" (add1 i))))
+                   "  fcvtzu x0, d.acc")))
+
+;; madd 的三个源在高压下溢出 (原先 x16/x17 不够时借寄存器压栈)
+(define madd-source
+  (framed "bor" "aapcs64"
+          (list "  add x.a, x0, #3" "  add x.b, x0, #5" "  add x.c, x0, #7" "  mov x.n, #3"
+                (rng 26 (lambda (i) (format "  add x.h~a, x1, #~a" i (add1 i))))
+                "loop:"
+                (rng 26 (lambda (i) (format "  eor x.h~a, x.h~a, x.h~a" i i (modulo (add1 i) 26))))
+                "  subs x.n, x.n, #1"
+                "  b.ne loop"
+                "  madd x.d, x.a, x.b, x.c"
+                (rng 26 (lambda (i) (format "  add x.d, x.d, x.h~a" i)))
+                "  mov x0, x.d")))
+
+(define madd-c #<<C
+#include <stdint.h>
+#include <stdio.h>
+uint64_t bor(uint64_t a, uint64_t b);
+static uint64_t ref(uint64_t x0, uint64_t x1) {
+  uint64_t h[26]; for (int i = 0; i < 26; i++) h[i] = x1 + i + 1;
+  for (int k = 0; k < 3; k++) for (int i = 0; i < 26; i++) h[i] ^= h[(i + 1) % 26];
+  uint64_t d = (x0 + 3) * (x0 + 5) + (x0 + 7); for (int i = 0; i < 26; i++) d += h[i]; return d;
+}
+int main(void) {
+  int bad = 0; uint64_t s = 88172645463325252ULL;
+  for (int k = 0; k < 20000; k++) {
+    s ^= s << 13; s ^= s >> 7; s ^= s << 17; uint64_t a = s, b = s * 5 + 3;
+    if (bor(a, b) != ref(a, b)) bad++;
+  }
+  printf("bad=%d\n", bad); return bad != 0;
+}
+
+C
+  )
+
+;; 70 个同时活跃的 GPR 值: 溢出区超过 256 字节
+(define many-source
+  (framed "many" "aapcs64"
+          (list (rng 70 (lambda (i) (format "  add x.v~a, x0, #~a" i (add1 i))))
+                (rng 70 (lambda (i) (format "  eor x.v~a, x.v~a, x1" i i)))
+                "  mov x.acc, #0"
+                (rng 70 (lambda (i) (format "  add x.acc, x.acc, x.v~a" i)))
+                "  mov x0, x.acc")))
+
+(define many-c #<<C
+#include <stdint.h>
+#include <stdio.h>
+uint64_t many(uint64_t, uint64_t);
+static uint64_t ref(uint64_t a, uint64_t b) {
+  uint64_t acc = 0; for (int i = 0; i < 70; i++) acc += (a + i + 1) ^ b; return acc;
+}
+int main(void) {
+  int bad = 0;
+  for (uint64_t a = 0; a < 1000; a += 7) { uint64_t b = a * 13 + 5; if (many(a, b) != ref(a, b)) bad++; }
+  printf("bad=%d\n", bad); return bad != 0;
+}
+
+C
+  )
+
+;; ------------------------------------------------------------
+;; 测试
+;; ------------------------------------------------------------
+
+(define spill-tests
+  (test-suite
+   "溢出 (真实流水线, 本机运行)"
+
+   (test-case "FPR 溢出: 临时寄存器不覆盖活值"
+     (run-native-case (list fpress-source) fpress-c))
+
+   (test-case "GPR 溢出: 用户持有的 x16 不被溢出临时覆盖"
+     (run-native-case (list x16live-source) (gpr-press-c "x16live" "b + 99")))
+
+   (test-case "GPR 溢出: ABI 允许分配 x16/x17 时临时寄存器不与之冲突"
+     (run-native-case (list omul-source) (gpr-press-c "wrap" "0") #:extra-asm (list omul-wrap-asm)))
+
+   (test-case "无帧指针: GPR 溢出到 FPR, 不与同轮着色的 FPR 值冲突"
+     (run-native-case (list neon-source) neon-c))
+
+   (test-case "无帧指针且跨调用: 报错而非放进会被被调方改写的 FPR"
+     (check-exn #rx"函数 cr: 没有帧指针, x\\.[ab] 溢出到 FPR 后"
+                (lambda () (assemble-text call-without-frame-source))))
+
+   (test-case "无帧指针的 FPR 溢出: 报错"
+     (check-exn #rx"函数 fnoframe: 没有帧指针, FPR v\\.f[0-9]+ 无处溢出"
+                (lambda () (assemble-text fpr-without-frame-source))))
+
+   (test-case "madd 的三个源都溢出"
+     (run-native-case (list madd-source) madd-c))
+
+   (test-case "溢出区超过 256 字节"
+     (run-native-case (list many-source) many-c))))
 
 (module+ main
-  (void (run-tests multiround-tests)))
+  (void (run-tests spill-tests)))
 
 (module+ test
-  (void (run-tests multiround-tests)))
+  (void (run-tests spill-tests)))
