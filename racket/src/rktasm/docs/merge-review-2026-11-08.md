@@ -103,3 +103,16 @@ A、B 各项都在 `fix/rktasm-memory-order` 上，一项一提交，每个新�
 | B11 CASP 寄存器对 | 178a270edd |
 
 留给 C 分支（不阻塞合入）：`.call` 不算 FFR/ZA 的 clobber；区段末尾的 movprfx；分组节点按整数端口计；C13。
+
+## 7. 合入前最终门禁（f67f74c582，机器空闲时）
+
+| 项 | 结果 |
+|---|---|
+| 全模块 `raco make` | 失败 0 |
+| `raco test -j 8 test` | 2967 项，失败 2，均为已知（gnu-writer x86 语料；x86 alloc-tests 缺 xed-x86.rktd） |
+| 产物对 b40f30c464 | Apple 21、ELF 2：分配器（38bbe3f562、a036014f59）与 AVL 源修正（a00c5f2bc6）；`--sched` 48：B1/B2/B3/B6 加分配器 |
+| `RKTASM_VALIDATOR=compare` | 不一致 0 |
+| `regen.sh check` | rc 0；漂移只剩登记的 keccak、p256；sched-cost 快照不变 |
+| `regen.sh gate` | 11 个内核差分全绿。keccak 4 次运行均有个别尺寸 +2.0–2.5%：基准是已提交的 .S，当前生成体与之差 142 行（登记的"性能性漂移，不可重提交"），且本分支与 v9.3-dev 生成体逐字节同，不是本分支引入。p256 3 次：2 次 PASS，1 次 5 项中 2 项 +2.0/+2.4%；p256 的 .S 未重生成，发布的库不受影响 |
+| `ASMP_SCHED=1 regen.sh gate` | 10/11 个内核的指令体被调度改变，11 个差分门禁全绿 |
+| 外部使用方（corotine-design 3、rkttls 1） | 4/4 逐字节同，clang 0 错 |
