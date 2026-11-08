@@ -7,6 +7,7 @@
          "../semantic/util/control-flow.rkt"
          "../parser/util/ast.rkt"
          "../parser/util/parser.rkt"
+         "../parser/component/gnu-parser.rkt"
          racket/pvector)
 
 ;; ============================================================
@@ -37,9 +38,34 @@
 ;; 测试套件
 ;; ============================================================
 
+(define gnu-state
+  (let-values ([(n s) (parse-gnu-line/state ".asmp.function f export" "t" 1 (make-gnu-state))]) s))
+
+(define (emit-line line)
+  (define-values (nodes _s) (parse-gnu-line/state line "t" 2 gnu-state))
+  (string-trim (emit-instruction (findf ast-ins? nodes))))
+
 (define emit-tests
   (test-suite
    "Emit 测试"
+
+   (test-suite
+    "系统寄存器名翻成结构式"
+    ;; 下游汇编器不必认识新名字 (GNU as 2.42 不认 spmevcntr0_el0); 名字不分大小写
+    ;; (原先小写名查不到); MSR 立即数形式的 PSTATE 字段不翻 (msr pan, #1 原先若写大写
+    ;; 会输出 msr S3_0_C4_C2_3, #1, clang 拒)
+    (test-case "mrs/msr 寄存器形式"
+      (for ([c (list '("mrs x0, cntvctss_el0" "mrs x0, S3_3_C14_C0_6")
+                     '("MRS x2, CNTVCTSS_EL0" "mrs x2, S3_3_C14_C0_6")
+                     '("msr tpidr_el0, x1" "msr S3_3_C13_C0_2, x1")
+                     '("mrs x3, nzcv" "mrs x3, S3_3_C4_C2_0")
+                     '("mrs x6, spmevcntr0_el0" "mrs x6, S2_3_C14_C0_0")
+                     '("mrs x7, pmevcntr3_el0" "mrs x7, S3_3_C14_C8_3")
+                     '("mrs x4, s3_0_c15_c15_0" "mrs x4, s3_0_c15_c15_0"))])
+        (check-equal? (emit-line (car c)) (cadr c) (car c))))
+    (test-case "msr 立即数形式 (PSTATE 字段) 不翻"
+      (for ([l (list "msr pan, #1" "msr PAN, #0" "msr daifset, #2" "msr spsel, #1")])
+        (check-equal? (emit-line l) l l))))
 
    ;; ----------------------------------------------------------
    ;; 局部标签转换测试

@@ -241,7 +241,7 @@
         (if (or (ast-shift? prev) (ast-extend? prev))
             (port-write-string port " ")    ; 空格: LSL #16
             (port-write-string port ", "))) ; 逗号: w1, #123
-      (if (sysreg-operand? mnem op)
+      (if (sysreg-operand? mnem op operands)
           ;; 具名系统寄存器发射时翻成结构式 Sx_x_Cx_Cx_x(下游汇编器都认,
           ;; 不依赖它是否认识新名字如 CNTVCTSS_EL0);结构式/未知名原样输出
           (let ([nm (operand-name op)])

@@ -1001,8 +1001,11 @@
     [_ #f]))
 
 ;; mrs/msr 的系统寄存器操作数应按原名输出，不参与 Apple 符号前缀规则。
-(define (sysreg-operand? mnem op)
+;; MSR 的立即数形式 (msr pan, #1) 的操作数是 PSTATE 字段, 不是系统寄存器: 不算
+;; (原先按名字查到 PAN 的寄存器编码, 输出 msr S3_0_C4_C2_3, #1, clang 拒)
+(define (sysreg-operand? mnem op operands)
   (and (memq mnem '(mrs msr))
+       (not (and (eq? mnem 'msr) (pair? operands) (not (ast-reg? (last operands)))))
        (or (and (ast-label? op) (not (ast-label-reloc op)))
            (ast-name? op))
        (label-looks-like-system-reg? (operand-name op))))
