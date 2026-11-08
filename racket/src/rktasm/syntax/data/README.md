@@ -185,23 +185,18 @@ Layer2 签名通过 `layer2->layer1` 计算结构类：
 - Layer2 签名: ~200 种
 - Layer3 约束类型: 7 种
 
-## 旧文件迁移
+## 没有读者的文件（只标注，不删除）
 
-以下旧文件可以删除 (数据已整合到新结构):
+下列文件在本目录里，但没有任何模块、测试或脚本读它们（2026-11-08 在 9a48587076 上按文件名
+grep 全部 .rkt/.py/.sh；生成器写它们不算读）。按用户决定（`docs/merge-review-2026-11-08.md` §5）
+不删除。
 
-```
-syntax/data/instruction-variants.rktd    → 整合到 instruction-spec.rktd
-syntax/data/variant-class.rktd           → 可计算
-syntax/data/template-signature.rktd      → 可计算
-syntax/data/instruction-constraints.rktd → 整合到 instruction-spec.rktd
-syntax/data/syntax-class-db.rktd         → 整合到 index-layer1.rktd
-syntax/data/index-layer1.rktd (旧)       → 移到 cached/
-syntax/data/index-layer2.rktd (旧)       → 移到 cached/
-syntax/data/index-layer3.rktd            → 不再需要
-syntax/data/integrated-table.rktd (旧)   → 移到 cached/
-syntax/data/instruction-layer2-map.rktd  → 调试用，可删除
-syntax/data/instruction-signatures.rktd  → 调试用，可删除
-syntax/data/layer2-types.rktd            → 文档，可保留
-syntax/data/layer3-types.rktd            → 文档，可保留
-syntax/data/layer3-summary.rktd          → 调试用，可删除
-```
+| 文件 | 写者 | 内容 |
+|---|---|---|
+| `instruction-constraints.rktd` | `driver/extract/constraint-extractor.rkt` | 编码 → 字段约束；同样的约束在 `generated/instruction-spec.rktd` 每个条目的约束字段里（抽查 `ADD_64_addsub_imm` 相同） |
+| `layer3-summary.rktd` | 同上 | 约束统计 |
+| `layer2-types.rktd` | 无（手写） | Layer2 操作数类型说明 |
+| `layer3-types.rktd` | 无（手写） | Layer3 约束类型说明 |
+| `instruction-aliases.rktd` | `driver/extract/alias-extractor.rkt` | MRS 别名表；运行时用的 MRS 别名由 `driver/gen-instruction-spec.rkt` 写成 `instruction-spec.rktd` 的 `<父编码>=<别名>` 条目 |
+
+`alias-map.rktd` 只被只有测试使用的 `syntax/component/alias.rkt` 读（见 `../README.md`）。

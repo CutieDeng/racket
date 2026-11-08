@@ -303,6 +303,30 @@ asmp/
 | `example/006-virtual-reg.d` | 虚拟寄存器和分配 | `racket cli/as.rkt --no-verify-save-load example/006-virtual-reg.d` |
 | `example/007-abi.d` | ABI 声明 | `racket cli/as.rkt --default-abi aapcs64 example/007-abi.d` |
 
+## 重复、无读者与无引用的文件（只标注，不删除）
+
+2026-11-08 检视（`docs/merge-review-2026-11-08.md` §4 C1–C4）找到的重复与死代码。用户决定不删除，
+只标注（同文 §5）。下表每项写明是什么、以哪一份为准（「规范」：改动时只改它）；细节与依据在
+「详见」一栏的 README。依据是在 9a48587076 上按字符串路径（含 `define-runtime-path`）反查
+require 与数据路径、`cmp`/`diff`、把生成器输出到临时目录后与已提交数据比对。
+
+| 项 | 是什么 | 规范 | 详见 |
+|---|---|---|---|
+| `driver/gen-config.rkt`、`driver/mrs-converter.rkt` | 与 `driver/gen-encoding-fields.rkt` 代码相同，写同一目录 `encode/data/config-generated/` | `driver/gen-encoding-fields.rkt` | `driver/README.md` |
+| `driver/gen-variant-indexes.rkt`、`driver/extract/cache-rebuilder.rkt` | 与 `driver/gen-cached.rkt` 写同一组 `syntax/data/cached/*.rktd`；只有 gen-cached 的输出与已提交文件逐字节相同 | `driver/gen-cached.rkt` | `driver/README.md` |
+| `driver/extract/use-def-extractor.rkt`、`driver/extract/branch-extractor.py` | 与 `driver/gen-use-def.rkt`、`driver/gen-branch-patterns.rkt` 写同一个 `semantic/data/` 文件 | `driver/gen-use-def.rkt`、`driver/gen-branch-patterns.rkt` | `driver/README.md` |
+| `driver/extract/alias-extractor.py`、`driver/extract/optional-extractor.rkt` | 都写 `syntax/data/alias-signatures.rktd`、`alias-transforms.rktd`；这两个文件不在树里，运行时不用 | — | `driver/README.md` |
+| `driver/extract/` 其余文件 | 写不在树里或没有读者的文件，或与 `driver/gen-*` 重复 | 见 driver/README.md | `driver/README.md` |
+| `tool/` | `syntax/{util,component}/extract/syntax-variant.rkt` 的旧副本，只被 `driver/extract/` 与 `driver/tool-extract-syntax.rkt` 使用 | `syntax/…/extract/syntax-variant.rkt` | `tool/README.md` |
+| `operand/` | 没有任何文件 require | — | `operand/README.md` |
+| `syntax/component/class.rkt`、`syntax/component/lookup.rkt` | 没有任何文件 require | — | `syntax/README.md` |
+| `syntax/{util,component}/alias.rkt` | 只有 `test/alias-test.rkt` 使用 | — | `syntax/README.md` |
+| `encode/` | 只有 `test/encode-loader.rkt` 使用；`docs/x86-64-backend-plan.md` 计划在其下生成 x86 编码表 | — | `encode/README.md` |
+| `syntax/data/{instruction-constraints,layer2-types,layer3-summary,layer3-types,instruction-aliases}.rktd`、`encode/data/config/` | 没有读者 | — | `syntax/data/README.md`、`encode/README.md` |
+| `driver/parse.rkt`、`parse2.rkt`、`diagnose.rkt`、`diagnose-repl.rkt`、`tool-extract-syntax.rkt` | 没有被脚本、测试或模块引用的入口；parse/parse2 只收 S 表达式输入 | 汇编器入口 `cli/as.rkt` | `driver/README.md` |
+| `research/deflate-optimization/`、`example/` 的 deflate 源 | `lib/deflate01/` 的旧副本（example 的 37 个 deflate 源 36 个与 `lib/deflate01/src/` 逐字节相同）；`test/` 的 deflate 测试读的仍是这两处 | `lib/deflate01/` | 三处各自的 README |
+| `benchmark/` 与 `benchmark/sha1/` 的 `debug_sha1.c` 等 5 个文件 | 两处逐字节相同；SHA-1 基准的输入 `example/000-neon-sha1.d` 等不在树里 | — | `benchmark/README.md` |
+
 ## License
 
 [待补充]

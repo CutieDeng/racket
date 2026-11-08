@@ -1,5 +1,13 @@
 # asmp deflate01
 
+> **Canonical copy (marked 2026-11-08).** `research/deflate-optimization/` is an older copy
+> of this directory and 36 of the 37 files in `src/` are also in `example/` byte for byte
+> (`020-deflate-dynamic-litonly.asm` differs in one comment path); see `example/README.md`
+> and `research/deflate-optimization/README.md`. Change the deflate sources here. The tests
+> under `test/` still read the copies in `example/` and `research/deflate-optimization/`,
+> not this directory; `test/` here holds this directory's own versions of the two library
+> tests.
+
 This library subproject tracks the first asmp-generated AArch64 deflate product
 line. It keeps the historical implementation versions under `src/` so they
 remain available for reading, regression testing, and performance comparison,
