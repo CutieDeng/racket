@@ -13,7 +13,8 @@
 ;; With no TLS backend present it SKIPS; with a backend present it is the
 ;; functional gate. `ssl-available?` is #t iff a backend loaded.
 
-(require openssl
+(require (for-syntax racket/base)
+         openssl
          openssl/x509
          racket/port
          racket/file
@@ -25,15 +26,39 @@
 (define-runtime-path mtls-dir "mtls-vectors")
 
 (define failures 0)
-(define (check! name ok?)
+(define (record! name ok?)
   (if ok? (printf "  ok: ~a\n" name)
       (begin (set! failures (add1 failures)) (eprintf "FAIL: ~a\n" name))))
 
+;; `check!` evaluates `expr` itself, so an exception raised while computing a
+;; check is a failure of that check (with its message), not the end of the run.
+(define-syntax-rule (check! name expr)
+  (record! name (with-handlers ([exn:fail? (lambda (e)
+                                             (eprintf "  (~a raised: ~a)\n" name (exn-message e))
+                                             #f)])
+                  expr)))
+
+;; Every case in `run-all` runs inside `isolated`: an exception from a case's
+;; setup code (outside any `check!`) counts as one failure, reported with the
+;; case's source line, and the following cases still run.
+(define (run-case line thunk)
+  (with-handlers ([exn:fail? (lambda (e)
+                               (set! failures (add1 failures))
+                               (eprintf "FAIL: case at line ~a raised: ~a\n" line (exn-message e)))])
+    (thunk)))
+(define-syntax (isolated stx)
+  (syntax-case stx ()
+    [(_ form ...)
+     (with-syntax ([(line ...) (map (lambda (f) (or (syntax-line f) 0))
+                                    (syntax->list #'(form ...)))])
+       #'(begin (run-case line (lambda () form)) ...))]))
+
 ;; A full in-process TLS session over two pipes. `client-ctx`/`server-ctx`
 ;; are built by the caller; `hostname` is passed to the client;
-;; `payload-size` bytes are echoed. Returns 'ok, or (cons 'role exn) on the
-;; first failing side. When `expect-fail` is 'client the client handshake is
-;; expected to raise (negative test): returns 'ok iff it did.
+;; `payload-size` bytes are echoed. Returns the client's input port when both
+;; sides finish and the echo matches, (cons 'client exn) when the client
+;; raises, and #f otherwise. With `expect-client-fail` the client handshake is
+;; expected to raise (negative test): returns #t iff it did.
 (define (loopback #:server-ctx server-ctx
                   #:client-ctx client-ctx
                   #:hostname [hostname #f]
@@ -90,6 +115,8 @@
      (printf "TLS acceptance: SKIP -- no TLS backend loaded (ssl-available? = #f).\n")]
     [else
      (printf "TLS acceptance: backend present (ssl-available? = #t).\n")
+
+     (isolated   ; each form from here to the summary line is one case
 
      ;; 1. Basic TLS 1.3 loopback, no verification.
      (check! "TLS 1.3 loopback handshake + 4KiB echo"
@@ -161,7 +188,7 @@
      (check! "TLS 1.2 loopback handshake + echo"
              (let ([ci (loopback #:server-ctx (server-ctx-with-test-cert)
                                  #:client-ctx (ssl-make-client-context 'tls12))])
-               (and (port? ci) (eq? (ssl-protocol-version ci) 'tls1.2))))
+               (and (port? ci) (eq? (ssl-protocol-version ci) 'tls12))))
 
      ;; 7. Negative: untrusted root must be rejected (empty trust store).
      (let ([cc (ssl-make-client-context 'tls13)])
@@ -178,13 +205,17 @@
        (check! "ssl-set-ciphers! client CHACHA20-only handshakes"
                (port? (loopback #:server-ctx (server-ctx-with-test-cert) #:client-ctx cc))))
 
-     ;; 9. ssl-set-ciphers! (A5): a policy matching no supported suite makes the
-     ;;    client refuse to connect (like OpenSSL "no cipher match").
+     ;; 9. ssl-set-ciphers! (A5): a policy matching no supported suite is
+     ;;    rejected when it is set, as libssl did ("no cipher match"), and the
+     ;;    context keeps the policy it had.
      (let ([cc (ssl-make-client-context 'tls13)])
-       (ssl-set-ciphers! cc "AES128-CCM:DES-CBC3-SHA")   ; none supported by this AEAD-only backend
-       (check! "ssl-set-ciphers! empty policy refuses to connect"
-               (loopback #:server-ctx (server-ctx-with-test-cert)
-                         #:client-ctx cc #:expect-client-fail #t)))
+       (check! "ssl-set-ciphers! empty policy rejected when set"
+               (with-handlers ([exn:fail? (lambda (e)
+                                            (regexp-match? #rx"no cipher match" (exn-message e)))])
+                 (ssl-set-ciphers! cc "AES128-CCM:DES-CBC3-SHA")   ; none supported by this AEAD-only backend
+                 #f))
+       (check! "ssl-set-ciphers! rejected policy leaves the context usable"
+               (port? (loopback #:server-ctx (server-ctx-with-test-cert) #:client-ctx cc))))
 
      ;; 10. ssl-set-ciphers! (A5): server restricts via the "AES256" alias; client
      ;;     offers all -> server picks an AES-256 suite -> succeeds.
@@ -357,7 +388,7 @@
        (check! "mutual TLS 1.2: valid client cert accepted"
                (let ([ci (loopback #:server-ctx (mk-server) #:client-ctx (mk-client #t)
                                    #:hostname "leaf.example")])
-                 (and (port? ci) (eq? (ssl-protocol-version ci) 'tls1.2)))))
+                 (and (port? ci) (eq? (ssl-protocol-version ci) 'tls12))))))
 
      (printf "TLS acceptance: ~a failure(s)\n" failures)
      (when (> failures 0) (error 'tls-acceptance "~a check(s) failed" failures))]))

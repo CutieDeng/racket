@@ -7,6 +7,7 @@
 
 (require "rktcrypto-ffi.rkt"
          "rktcrypto-der.rkt"
+         (only-in "rktcrypto-x509.rkt" ec-curve-order)
          racket/date
          racket/random)
 
@@ -50,7 +51,17 @@
 
 (define (p256-priv)
   (let loop () (define k (crypto-random-bytes 32))
-    (if (eqv? 1 (rktcrypto_p256_pubkey (make-bytes 65) k)) k (loop))))
+    (if (p256-scalar? k) k (loop))))
+
+;; SEC1 / RFC 5915: a P-256 private key is an integer 0 < k < n in 32 octets.
+;; (rktcrypto_p256_pubkey reduces mod n, so it rejects only k = 0 mod n.)
+(define p256-n (for/fold ([v 0]) ([b (in-bytes (ec-curve-order 'p256))]) (+ (* v 256) b)))
+(define (p256-scalar? k)
+  (and (bytes? k) (= 32 (bytes-length k))
+       (< 0 (for/fold ([v 0]) ([b (in-bytes k)]) (+ (* v 256) b)) p256-n)))
+(define (check-p256-scalar who k)
+  (unless (p256-scalar? k)
+    (raise-argument-error who "P-256 private scalar (32 bytes, 0 < k < n)" k)))
 
 ;; raw r||s (32+32) -> DER SEQUENCE { INTEGER r, INTEGER s }
 (define (raw->ecdsa-der raw)
@@ -83,10 +94,22 @@
   (get-output-string o))
 ;; SEC1 ECPrivateKey { version=1, privateKey OCTET STRING(scalar) }.
 (define (sec1-ec-der scalar) (d-seq (d-int-small 1) (tlv #x04 scalar)))
+;; Standalone SEC1 ECPrivateKey (RFC 5915): version, privateKey, [0] the named
+;; curve, [1] the public key -- the form OpenSSL writes. RFC 5915 requires the
+;; parameters; without them neither OpenSSL nor pem->private-key can tell the
+;; curve. (Inside PKCS#8 the AlgorithmIdentifier names it, so sec1-ec-der
+;; stays minimal there.)
 (define (ec-private-key->pem scalar)
-  (der->pem-body (sec1-ec-der scalar) "EC PRIVATE KEY"))
+  (check-p256-scalar 'ec-private-key->pem scalar)
+  (define pub (make-bytes 65))
+  (rktcrypto_p256_pubkey pub scalar)
+  (der->pem-body (d-seq (d-int-small 1) (tlv #x04 scalar)
+                        (d-ctx-explicit 0 (d-oid oid-p256))
+                        (d-ctx-explicit 1 (d-bitstring pub)))
+                 "EC PRIVATE KEY"))
 ;; PKCS#8 PrivateKeyInfo { version=0, {ecPublicKey, prime256v1}, OCTET STRING(SEC1) }.
 (define (ec-private-key->pkcs8-pem scalar)
+  (check-p256-scalar 'ec-private-key->pkcs8-pem scalar)
   (der->pem-body (d-seq (d-int-small 0)
                         (d-seq (d-oid oid-ec-pubkey) (d-oid oid-p256))
                         (tlv #x04 (sec1-ec-der scalar)))

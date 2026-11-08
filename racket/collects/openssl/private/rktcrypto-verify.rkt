@@ -357,7 +357,12 @@
   ;; an anchor that does not parse is skipped, not fatal for every chain
   (define anchor-certs (filter values (for/list ([d (in-list anchors)])
                                         (with-handlers ([exn:fail? (lambda (_) #f)]) (parse-certificate d)))))
-  (define leaf-is-anchor? (and (member (car peer-ders) anchors) #t))
+  ;; A leaf that is itself a trust anchor is a complete path only when it is
+  ;; self-signed in libssl's sense (certificate-self-signed?: names, key
+  ;; identifiers and algorithm family; its own signature is not checked). A
+  ;; CA-issued leaf listed as an anchor still needs its issuer among the
+  ;; anchors: OpenSSL 3.6 (without -partial_chain) and LibreSSL 3.3.6 reject it.
+  (define leaf-is-anchor? (and (member (car peer-ders) anchors) (certificate-self-signed? leaf) #t))
   (define (dn c) (name->string (certificate-subject c)))
   (define (issuers-of c pool)
     (filter (lambda (i) (string=? (dn i) (name->string (certificate-issuer c)))) pool))
