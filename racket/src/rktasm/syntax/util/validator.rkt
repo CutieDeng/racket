@@ -169,8 +169,9 @@
 ;; 校验实现的选择 (docs/mrs-grammar-validator.md)
 ;; ============================================================
 ;;   'legacy   模板与类型层 (validate-instruction)
-;;   'mrs      MRS 语法 (grammar/): 按源行文本匹配编码的汇编语法再查取值; 没有编码
-;;             在语法上匹配的 (MRS 之外的汇编器写法, custom-aliases.rktd) 用 'legacy
+;;   'mrs      MRS 语法 (grammar/): 指令印成文本 (grammar/util/print.rkt) 匹配编码的
+;;             汇编语法再查取值; 没有编码在语法上匹配的 (MRS 之外的汇编器写法,
+;;             custom-aliases.rktd) 用 'legacy
 ;;   'compare  两者都跑, 结果取 'mrs, 判定不一致时调 current-validation-disagreement
 ;; 默认取环境变量 RKTASM_VALIDATOR, 未设为 'mrs
 (define current-validator
@@ -824,12 +825,12 @@
          current-syntax-validator-impl
          mrs-accepts-line?
          validate-instruction
-         validate-instruction/text)
-(struct syntax-validator-impl (mrs-accepts-line? validate-instruction validate-instruction/text))
+         validate-instruction/mrs)
+(struct syntax-validator-impl (mrs-accepts-line? validate-instruction validate-instruction/mrs))
 (define current-syntax-validator-impl (make-parameter #f))
 (define (syntax-validator-impl-of who)
   (or (current-syntax-validator-impl)
       (error who "no implementation installed for syntax/component/validator.rkt (require driver/wiring.rkt)")))
 (define (mrs-accepts-line? a0) ((syntax-validator-impl-mrs-accepts-line? (syntax-validator-impl-of 'mrs-accepts-line?)) a0))
 (define (validate-instruction a0) ((syntax-validator-impl-validate-instruction (syntax-validator-impl-of 'validate-instruction)) a0))
-(define (validate-instruction/text a0 a1) ((syntax-validator-impl-validate-instruction/text (syntax-validator-impl-of 'validate-instruction/text)) a0 a1))
+(define (validate-instruction/mrs a0) ((syntax-validator-impl-validate-instruction/mrs (syntax-validator-impl-of 'validate-instruction/mrs)) a0))

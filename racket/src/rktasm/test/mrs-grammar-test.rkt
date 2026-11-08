@@ -64,22 +64,27 @@
      (check-equal? (length (grammar-encodings g)) 4642)
      (check-equal? misses '()))
 
+   ;; 源行 -> 解析器 -> print.rkt (与校验、use-def 同一个翻译); 解析器读不了的行取原文
    (test-case "源行改写"
      (check-equal? (instruction-text "  b.eq len_extra") "b.eq len_extra")
-     (check-equal? (instruction-text "loop: csel x0,x1,x2,lo ; c") "csel x0,x1,x2,cc")
+     (check-equal? (instruction-text "loop: csel x0,x1,x2,lo ; c") "csel x0, x1, x2, cc")
      (check-equal? (instruction-text "mov fp, sp") "mov x29, sp")
      (check-equal? (instruction-text "add x.acc, x.acc, w.n, uxtw") "add x0, x0, w1, uxtw")
      (check-equal? (instruction-text "add x.t, x0, x.u") "add x1, x0, x2")
-     ;; 不转小写: 虚拟寄存器名、标号与符号名区分大小写; 语法不分大小写地匹配
+     ;; 虚拟寄存器名、标号与符号名区分大小写; 语法不分大小写
      (check-equal? (instruction-text "ldr w.km, [x.Km], #4") "ldr w0, [x1], #4")
-     (check-equal? (instruction-text "add x.a, x.A, X0") "add x1, x2, X0")
+     (check-equal? (instruction-text "add x.a, x.A, X0") "add x1, x2, x0")
      (check-equal? (instruction-text "add x.kM, x.k, x.kM") "add x0, x1, x0")
-     (check-equal? (instruction-text "Loop: ADD X0, X1, X2") "ADD X0, X1, X2")
+     (check-equal? (instruction-text "Loop: ADD X0, X1, X2") "add x0, x1, x2")
      (check-equal? (instruction-text "b.HS Done") "b.cs Done")
      (check-equal? (instruction-text "adrp x0, MySym") "adrp x0, MySym")
-     (check-equal? (instruction-text "ld1b {Z0.B-Z1.B}, pn8/z, [x0]") "ld1b {Z0.B-Z1.B}, pn8/z, [x0]")
+     (check-equal? (instruction-text "ld1b {Z0.B-Z1.B}, pn8/z, [x0]") "ld1b {z0.B, z1.B}, pn8/z, [x0]")
      (check-equal? (instruction-text "ins v.a.s@1, w2") "ins v0.s[1], w2")
      (check-equal? (instruction-text "ror w0, w1, #3 // r") "ror w0, w1, #3")
+     ;; 组写法 zN*k.T、解析器收的虚拟寄存器名字符 ($ -)
+     (check-equal? (instruction-text "add z.a*2.h, z.a*2.h, z4.h") "add {z0.h-z1.h}, {z0.h-z1.h}, z4.h")
+     (check-equal? (instruction-text "mov x.a$b, x.c-d") "mov x0, x1")
+     (check-equal? (instruction-text "tbz w1, #31, 1f") "tbz w1, #31, 1f")
      (check-false (instruction-text "1:"))
      (check-false (instruction-text "  .align 4")))
 

@@ -180,10 +180,8 @@
                           state))])
               (define-values (items new-state)
                 (parse-gnu-line/state line-text source line-number state))
-              ;; 一行一条指令时把源行交给校验 (MRS 语法校验按文本匹配)
-              (define text (and (= 1 (length (filter ast-ins? items))) line-text))
               (values (for/list ([item (in-list items)])
-                        (parse-ast-item item validate? text))
+                        (parse-ast-item item validate?))
                       new-state)))
           ;; enrich any error with `.for` provenance (iteration + expanded instr)
           (define line-results
@@ -216,7 +214,7 @@
          (parse-instruction/stx stx))
      validate?)))
 
-(define (parse-ast-item item validate? [text #f])
+(define (parse-ast-item item validate?)
   (cond
     [(ast-directive? item)
      ;; 元语法指令 - 不进行指令级验证
@@ -229,14 +227,14 @@
                        (parse-error (format "寄存器操作数 ~a 没有读成寄存器" (car register-names))
                                     (ast-srcloc ins)
                                     'validation))
-         (parse-instruction-item ins validate? text))]
+         (parse-instruction-item ins validate?))]
     [else
      (error 'parse-ast-item "期待 AST 指令或元语法指令，得到: ~a" item)]))
 
 ;; 指令: 架构名已按 MRS 匹配改写 (grammar/util/names.rkt)
-(define (parse-instruction-item item validate? text)
+(define (parse-instruction-item item validate?)
   (define validation
-    (and validate? (validate-instruction/text item text)))
+    (and validate? (validate-instruction/mrs item)))
   (define has-validation-error?
     (and validation (validation-error? validation)))
   (if has-validation-error?

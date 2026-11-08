@@ -19,11 +19,11 @@ MRS 只在 AST 之后起作用。文本→AST 的解析器与模板→类型的�
 
 ```
 Instructions.json --compile-grammar--> assembly-grammar.rktd   (生成时)
-文本 --normalize--> GNU 文本 --match(候选编码的规则树)--> 绑定 --check--> 结果   (运行时)
+AST 指令 --print--> GNU 文本 --match(候选编码的规则树)--> 绑定 --check--> 结果   (运行时)
 ```
 
 - **compile-grammar**（纯）：只取 A64 可达的规则（2330 条）与 4642 个编码/别名：汇编符号、`encoded_in`、字段宽度、编码固定位（别名代入 condition 的固定字段）、助记符首字面量。
-- **normalize**（纯）：源行换成 GNU 指令文本，只改操作数部分（`b.eq` 的 `b.` 不是虚拟寄存器）。去掉 `//`、`;` 注释与行首标号；虚拟寄存器 `x.name` 按名字给物理编号（同名同号，`x.`/`w.` 共用，避开本行出现的物理寄存器号，保持绑定操作数的相等关系）；`v0.s@1` → `v0.s[1]`；同义写法 `fp`/`lr` → `x29`/`x30`，条件 `hs`/`lo` → `cs`/`cc`（MRS 只列 CS/CC）。
+- **print**（纯，`grammar/util/print.rkt`）：AST 指令印成 GNU 指令文本，校验、use-def（§6）与架构名（§8）共用这一个翻译。虚拟寄存器 `x.name` 按名字给物理编号（同名同号，`x.`/`w.` 共用，避开本指令出现的物理寄存器号，保持绑定操作数的相等关系）；`v0.s@1` → `v0.s[1]`；组写法 `z0*2.h` → `{z0.h-z1.h}`；`fp`/`lr` 由解析器读成 x29/x30；条件 `hs`/`lo` → `cs`/`cc`（MRS 只列 CS/CC）；重定位 `sym@PAGEOFF` → `:lo12:sym`。2026-11-08 前校验的是源行文本（`normalize.rkt` 另写一套改写，只在 GNU 输入一行一条指令时用）：组写法 `zN*k.T` 与名字含 `$`/`-` 的虚拟寄存器（解析器收）不改写，S 表达式输入没有源行，这些都只经旧实现（`add z1*2.h, z1*2.h, z4.h`、`ldr x.a$b, [x.a$b], #8`、`(stxr w1 x1 (x0))` 收下）。现在 `normalize.rkt` 的 `instruction-text`（源行 → 文本）也是解析后经 print 印出，只用于测试与解析器读不了的行（取去掉注释与标号的原文，报错时注明 MRS 是否收）。
 - **match**（纯）：字符级回溯匹配。终结符用 MRS 给的正则（`SPACE` `\s+`、`COMMA` `\s*,\s*` …）。在此之上、clang 与 GNU as 都收的写法明列为扩展：整数可写十六进制与负号（是否合法由字段范围或运算翻转规则判定）；`:lo12:sym` 一类重定位；`<label>` 处的符号名与局部数字标号 `1f`/`1b`；文本末尾的 `SPACE`（MRS 在空的可选组前也写 SPACE，如 `'SHUH' SPACE {∅ | PH}`）。结果是全部成功匹配的绑定（display、规则、原文、选中的候选、数值）。
 - **check**（纯）：语法管不到的取值。同一 display 出现几次须同一写法（绑定操作数）；排列/数值/"2" 后缀选项的候选位串（`bits.rkt`）与编码固定位相容、共用字段的互相一致；数值落在字段可变位里（`SInteger` 有符号），取值有变换的按 ARM ARM：立即数移位量、逻辑立即数、`b5:b40`、`a..h`（MOVI D 为字节掩码）、EXT 下标、fbits、ADD/SUB 立即数（负数与 imm12<<12）、MOVZ 的 hw、扩展量 0–4、32 位移位量、ADDG/SUBG、32 位位域 immr/imms、内存偏移按访问大小缩放（`memory-spec.rkt`，`#imm, MUL VL` 不缩放）、位域别名的移位量/lsb/width、MOV 立即数可编码性（`gpr-mov-imm?`/`sve-mov-imm?`）、SVE bic/eon/orn 取反后的位掩码；W/X 寄存器与元素大小/另一个 `<R>`/TBZ 位号/扩展方式；扩展寄存器形式省略扩展须有 SP 且为 X；内存寄存器偏移 Wm 配 UXTW/SXTW、Xm 配 LSL/SXTX 或不写、LSL 须写量；clang 不收的 MRS 写法（MOVI `lsl #0`、CAS/CASP `#0`）；寄存器号与字段值不等的与序列（§7）。
 - **validate-line**（纯，入口）：文本 → 与旧实现同结构的 `validation-result`。
@@ -39,7 +39,7 @@ Instructions.json --compile-grammar--> assembly-grammar.rktd   (生成时)
 | 层 | 文件 | 内容 |
 |---|---|---|
 | util | `grammar/util/compile.rkt` | JSON 树 → 语法数据 |
-| util | `grammar/util/normalize.rkt` | rktasm 写法 → GNU 写法 |
+| util | `grammar/util/normalize.rkt` | 源行 → 文本（经解析器与 print）；寄存器列表的两种写法 |
 | util | `grammar/util/match.rkt` | 规则树 × 文本 → 绑定 |
 | util | `grammar/util/check.rkt` | 绑定 → 违反 |
 | util | `grammar/util/print.rkt` | AST 指令 → 文本与各操作数区间 |
@@ -57,7 +57,7 @@ util 不读写文件、无模块级可变状态；store 与角色缓存是有状
 
 | 阶段 | 内容 |
 |---|---|
-| B1 | 校验：上述全部；frontend 把行文本交给校验（一行一条指令时）。✓ 2026-11-03 |
+| B1 | 校验：上述全部；frontend 把行文本交给校验（一行一条指令时；2026-11-08 起改为每条指令印出的文本，见 §1 print）。✓ 2026-11-03 |
 | B2a | use-def：寄存器操作数的读写角色按匹配到的编码定（§6）。✓ 2026-11-03 |
 | B2b | 解析器读得了 MRS 的全部写法，AST/emit/use-def/调度补对应形状（§8）。✓ 2026-11-04 |
 
@@ -92,7 +92,7 @@ util 不读写文件、无模块级可变状态；store 与角色缓存是有状
 ast-ins --print--> 文本 + 各操作数区间 --match/check--> 编码 + 绑定(带区间) --roles--> 各操作数角色
 ```
 
-- **print**（纯）：与 normalize 对源行的结果同形（虚拟寄存器按名字编号、`[n]` 下标、`hs`/`lo` → `cs`/`cc`、`:lo12:`）。寄存器列表先按逗号写法，不匹配再按区间写法（SME2 多向量 `{z0.h-z1.h}`）。
+- **print**（纯）：§1，校验用的同一个翻译。寄存器列表先按逗号写法，不匹配再按区间写法（SME2 多向量 `{z0.h-z1.h}`）。
 - **roles**（纯）：寄存器 display 的字段名后缀（`encoded_in`）：`d` def；`n m a k g …` use；`dn da dm` def+use；`t` 读内存的 def、写内存的 use（固定位 `L`，否则按助记符），`CB*/TB*/BR` 的 use；`s` 为 CAS/CASP def+use、独占存储 def、MOPS CPY def+use、其余 use。MRS 开源版无伪码，下列按 ARM ARM 语义列表：累加/插入/保留（MLA、SDOT、FMLA、SSRA、SLI/SRI、BSL/BIT/BIF、TBX、SADALP、SHA*/SM3*/SM4E/AESE/AESD、INS、FMOV 到高半、MOVK、BFM 族）、写高半的 "2" 形式（XTN2、SHRN2、ADDHN2 …）、单结构加载、SVE/SME 合并谓词 `/M`、成对原子（SWPP、LDCLRP、LDSETP、RCW*P）、MOPS 的 Rd/Rn。
 - **use-def**（纯）：取第一个通过 check 的匹配；绑定按区间落到 AST 操作数，同一操作数有读有写为 def+use；破坏性字段（`<Xdn>`/`<Wdn>` 两个视图、`<Zdn>` 两次）按字段算重复，后出现的为 use；`<Vt>`/`<Vt2>` 同在 Rt 但不是同一寄存器，按 display 算。
 - **缓存**（组件）：流水线各趟对同一条指令反复取 use-def；bn_fips32.asm 15613 条指令印出的文本 273 种。两级缓存（`ast-ins` 弱表 eq?；文本与区间 equal?）后，该文件汇编 1.27 s（旧）/ 1.29 s（新），无缓存时 5.37 s。

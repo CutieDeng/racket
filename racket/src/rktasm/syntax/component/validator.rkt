@@ -19,6 +19,7 @@
          "../util/memory-operand.rkt"
          "../util/operand-check.rkt"
          "../../grammar/util/normalize.rkt"
+         "../../grammar/util/print.rkt"
          "../../grammar/util/validate.rkt"
          "../../grammar/util/store.rkt"
          racket/runtime-path)
@@ -26,7 +27,7 @@
 (provide
   ;; 主验证函数
   validate-instruction
-  validate-instruction/text
+  validate-instruction/mrs
   mrs-accepts-line?
   current-validator
   current-validation-disagreement
@@ -207,7 +208,7 @@
     [_ (validation-result #f 'mnemonic #f 'c0 '() '()
                          "无效的指令结构" '())]))
 
-;; 源行能否按 MRS 语法通过 (用于解析器报错时区分 "写法不支持" 与 "不合法")
+;; 解析器读不了的源行能否按 MRS 语法通过 (报错时区分 "写法不支持" 与 "不合法")
 (define (mrs-accepts-line? text)
   (and (not (eq? (current-validator) 'legacy))
        (let ([t (instruction-text text)])
@@ -223,18 +224,15 @@
                 [(list 'no-syntax) "无 MRS 语法"]
                 [(list 'invalid msg _ ...) msg])))))
 
-;; text: 指令所在的源行 (.for 展开后); #f 或不是本指令的文本时用 'legacy
-(define (validate-instruction/text ins text)
+;; 按 current-validator 校验一条指令。MRS 语法匹配的文本由 grammar/util/print.rkt
+;; 从 AST 印出 (与 use-def、names.rkt 同一个翻译: 虚拟寄存器的代号、hs/lo、组写法
+;; zN*k.T、元素下标、重定位), GNU 与 S 表达式输入一样
+(define (validate-instruction/mrs ins)
   (define mode (current-validator))
-  (define normalized
-    (and text (not (eq? mode 'legacy))
-         (let ([t (instruction-text text)])
-           (and t (regexp-match? (pregexp (string-append "^(?i:" (regexp-quote (symbol->string (ast-ins-mnemonic ins))) ")"))
-                                 t)
-                t))))
   (cond
-    [(not normalized) (validate-instruction ins)]
+    [(eq? mode 'legacy) (validate-instruction ins)]
     [else
+     (define-values (normalized _spans) (instruction->text ins))
      (define mrs (validate-text (current-grammar) normalized))
      (define legacy
        (and (or (eq? mode 'compare) (eq? (car mrs) 'no-syntax))
@@ -528,4 +526,4 @@
 ;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
 (provide syntax-validator-implementation)
 (define syntax-validator-implementation
-  (syntax-validator-impl mrs-accepts-line? validate-instruction validate-instruction/text))
+  (syntax-validator-impl mrs-accepts-line? validate-instruction validate-instruction/mrs))

@@ -5,17 +5,11 @@
 ;; ============================================================
 ;;
 ;; instruction-text: 一行 rktasm GNU 输入 (.for 展开后) -> GNU 指令文本, 不是指令
-;; (空行、标号行、伪指令) 时 #f。不转小写: 虚拟寄存器名、标号与符号名区分大小写
-;; (x.Km 与 w.km 是两个寄存器); 助记符、寄存器、关键字不分大小写, 由 match.rkt
-;; 不分大小写比较, 本文件的改写也不分大小写匹配。
-;;   - 去掉 // 与 ; 注释、行首标号 ("loop:" "1:")
-;;   - 同义写法换成 MRS 的写法: fp/lr -> x29/x30, 条件 hs/lo -> cs/cc
-;;     (b.hs 与操作数 lo)
-;;   - 虚拟寄存器 x.name / w.name / z.name.B / p.mask/m / v.name.4S 换成物理
-;;     编号: 同名同号 (x. 与 w. 共用), 不与本行出现的物理寄存器同号, 使绑定
-;;     操作数 (同一寄存器) 的相等关系不变。谓词从 0 编起 (Pg 只有 3 位)
-;;   - 元素下标 v0.s@1 -> v0.s[1]
-;;   以上改写只作用于操作数 (b.eq 的 "b." 不是虚拟寄存器)
+;; (空行、标号行、伪指令) 时 #f。去掉 // 与 ; 注释、行首标号 ("loop:" "1:"), 其余
+;; 由 GNU 解析器读成 AST、再由 print.rkt 印出: 与校验 (syntax/component/validator.rkt)、
+;; use-def、names.rkt 同一个翻译 (虚拟寄存器的代号、fp/lr、hs/lo、元素下标 @n、组写法
+;; zN*k.T、重定位)。解析器读不了的行 (只用于解析报错时判断 MRS 是否收这一行) 返回
+;; 去掉注释与标号的原文。
 ;;
 ;; register-list-respellings: 指令文本 -> 寄存器列表换写法的文本 (0-2 个, 不含原文)。
 ;; clang 与 GNU as 对连号的列表两种写法都收 ({z0.h-z1.h} 与 {z0.h, z1.h};
@@ -24,7 +18,9 @@
 
 (require racket/list
          racket/match
-         racket/string)
+         racket/string
+         "print.rkt"
+         "../../parser/util/gnu-parser.rkt")
 
 (provide instruction-text
          register-list-respellings)
@@ -35,17 +31,11 @@
     [(string=? body "") #f]
     [(regexp-match? #rx"^\\." body) #f]
     [else
-     (match-define (list _ mnemonic operands) (regexp-match #px"^([^\\s]*)(.*)$" body))
-     (string-append (rewrite-condition-suffix mnemonic)
-                    (rewrite-lanes (rewrite-synonyms (rename-virtual-registers operands))))]))
-
-(define (rewrite-condition-suffix m)
-  (regexp-replace #px"\\.(?i:(hs|lo))$" m (lambda (all c) (if (string-ci=? c "hs") ".cs" ".cc"))))
-
-(define (rewrite-synonyms s)
-  (regexp-replace* #px"(?i:(?<![a-z0-9_.$])(fp|lr|hs|lo)(?![a-z0-9_.$]))" s
-                   (lambda (all w)
-                     (case (string-downcase w) [("fp") "x29"] [("lr") "x30"] [("hs") "cs"] [("lo") "cc"]))))
+     (define ins (with-handlers ([exn:fail? (lambda (e) #f)])
+                   (parse-instruction-line body #f 0)))
+     (if ins
+         (let-values ([(text _spans) (instruction->text ins)]) text)
+         body)]))
 
 (define (strip-comment s)
   (let loop ([i 0] [in-string? #f])
@@ -66,38 +56,6 @@
   (match (regexp-match label-prefix s)
     [(list m) (strip-labels (string-trim (substring s (string-length m))))]
     [_ s]))
-
-;; 虚拟寄存器: 种类字母 + "." + 名字 (名字后可跟 .元素 或 /m); 名字区分大小写。
-;; 物理寄存器不分大小写
-(define virtual-rx #px"(?<![a-zA-Z0-9_.])([xwbhsdqvzp])\\.([a-zA-Z_][a-zA-Z0-9_]*)")
-(define physical-rx #px"(?i:(?<![a-z0-9_.])(pn|[xwbhsdqvzp])([0-9]+)(?![a-z0-9_]))")
-
-(define (register-class k)
-  (case k
-    [("x" "w") 'gpr]
-    [("p" "pn") 'pred]
-    [else 'vec]))
-
-(define (rename-virtual-registers s)
-  (define used
-    (for/fold ([h (hash)]) ([m (in-list (regexp-match* physical-rx s #:match-select cdr))])
-      (hash-update h (register-class (string-downcase (car m))) (lambda (l) (cons (string->number (cadr m)) l)) '())))
-  (define-values (out _assigned _used)
-    (for/fold ([out s] [assigned (hash)] [used used])
-              ([m (in-list (remove-duplicates (regexp-match* virtual-rx s #:match-select cdr)))])
-      (match-define (list kind name) m)
-      (define cls (register-class kind))
-      (define key (cons cls name))
-      (define n (or (hash-ref assigned key #f)
-                    (for/first ([i (in-naturals)] #:unless (memv i (hash-ref used cls '()))) i)))
-      (values (regexp-replace* (pregexp (string-append "(?<![a-zA-Z0-9_.])" kind "\\." name "(?![a-zA-Z0-9_])"))
-                               out (string-append kind (number->string n)))
-              (hash-set assigned key n)
-              (hash-update used cls (lambda (l) (cons n l)) '()))))
-  out)
-
-(define (rewrite-lanes s)
-  (regexp-replace* #px"@([0-9]+)" s "[\\1]"))
 
 (define list-register-rx "(?i:(?:pn|[zvp])[0-9]+(?:\\.[0-9a-z]+)?)")
 
