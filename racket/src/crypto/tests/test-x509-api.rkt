@@ -109,14 +109,16 @@
                                       (cadr (regexp-match #rx"-----BEGIN [A-Z ]+-----(.*)-----END" pem))))])
             (and (regexp-match? (regexp-quote #"\xa0\x0a\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07") der)
                  (regexp-match? (regexp-quote #"\xa1\x44\x03\x42\x00\x04") der))))
-  ;; A SEC1 key without parameters -- what ec-private-key->pem wrote before --
-  ;; still reads as P-256 (RFC 5915 fixes privateKey at 32 octets for P-256).
-  (check! "SEC1 EC key without parameters (earlier writer output) reads as P-256"
-          (equal? (cons 'p256 k)
-                  (pem->private-key
-                   (string-append "-----BEGIN EC PRIVATE KEY-----\n"
-                                  (bytes->string/latin-1 (base64-encode (bytes-append #"\x30\x25\x02\x01\x01\x04\x20" k)))
-                                  "-----END EC PRIVATE KEY-----\n"))))
+  ;; A SEC1 key with neither parameters nor a public key -- what
+  ;; ec-private-key->pem wrote before -- names no curve; the loader refuses
+  ;; it, as OpenSSL 3.6 and LibreSSL 3.3 do (read-ec-private-key reports it).
+  (check! "SEC1 EC key with neither [0] nor [1] (earlier writer output) is refused"
+          (with-handlers ([exn:fail? (lambda (e) (regexp-match? #rx"without a named curve" (exn-message e)))])
+            (pem->private-key
+             (string-append "-----BEGIN EC PRIVATE KEY-----\n"
+                            (bytes->string/latin-1 (base64-encode (bytes-append #"\x30\x25\x02\x01\x01\x04\x20" k)))
+                            "-----END EC PRIVATE KEY-----\n"))
+            #f))
   (check! "ec-private-key->pem rejects a scalar that is not 32 bytes"
           (with-handlers ([exn:fail:contract? (lambda (_) #t)]) (ec-private-key->pem (make-bytes 31 1)) #f)))
 

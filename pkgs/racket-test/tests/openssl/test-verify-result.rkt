@@ -2,6 +2,7 @@
 (require rackunit
          racket/tcp
          racket/port
+         racket/file
          openssl
          openssl/x509
          "local-server.rkt")
@@ -98,6 +99,29 @@
   (close-output-port out) (close-input-port in)
   (sync/timeout 10 ch))
 
+;; A server whose certificate is issued by an intermediate CA, made here:
+;; CA -> intermediate -> server.example.com. Returns the server context and
+;; the PEM files of the intermediate and the CA.
+(define (intermediate-pki)
+  (define-values (ca ca-key) (create-self-signed-certificate #:common-name "Result Test CA" #:ca? #t))
+  (define-values (inter inter-key) (create-certificate #:ca-cert-der ca #:ca-key ca-key
+                                                       #:common-name "Result Test Intermediate" #:ca? #t))
+  (define-values (leaf leaf-key) (create-certificate #:ca-cert-der inter #:ca-key inter-key
+                                                     #:common-name "server.example.com"
+                                                     #:dns-names '("server.example.com")))
+  (define (temp content)
+    (define p (make-temporary-file "verify-result-~a.pem"))
+    (call-with-output-file p #:exists 'truncate (lambda (o) (write-string content o)))
+    p)
+  (define key-file (temp (ec-private-key->pem leaf-key)))
+  (define chain-file (temp (string-append (der->pem leaf) (der->pem inter))))
+  (define ctx (ssl-make-server-context 'auto))
+  (ssl-load-private-key! ctx key-file)
+  (ssl-load-certificate-chain! ctx chain-file)
+  (define inter-file (temp (der->pem inter)))
+  (define both-file (temp (string-append (der->pem inter) (der->pem ca))))
+  (values ctx inter-file both-file (list key-file chain-file inter-file both-file)))
+
 (define (anchor-of r) (let ([a (path-result-anchor r)]) (and a (list (path-anchor-kind a) (path-anchor-self-signed? a)))))
 
 (module+ test
@@ -148,4 +172,21 @@
       (check-equal? (car (cadr r)) #t (format "~a, later authentication: verified" protocol))
       (check-equal? (cadr (cadr r)) (list client-der) (format "~a, later authentication: client chain" protocol))
       (check-true (path-result-valid? (caddr (cadr r))))
-      (check-equal? (anchor-of (caddr (cadr r))) '(root #t)))))
+      (check-equal? (anchor-of (caddr (cadr r))) '(root #t))))
+
+  ;; the client trusts only the intermediate (not self-signed). The result
+  ;; reports a partial chain; ssl-set-verify! and ssl-peer-verified? follow
+  ;; libssl, where only a self-signed anchor ends a path.
+  (define-values (pki-server inter-file both-file pki-files) (intermediate-pki))
+  (let ([c (client-context #:anchors inter-file #:verify? #t)])
+    (check-exn #rx"no trusted anchor" (lambda () (connect c pki-server))
+               "intermediate as the only anchor: ssl-set-verify! rejects"))
+  (let-values ([(seen _s) (connect (client-context #:anchors inter-file) pki-server)])
+    (check-equal? (car seen) #f "intermediate as the only anchor: not verified")
+    (check-true (path-result-valid? (caddr seen)) "intermediate as the only anchor: the path ends there")
+    (check-equal? (anchor-of (caddr seen)) '(intermediate #f)))
+  ;; with the root loaded as well, the connection verifies through it
+  (let-values ([(seen _s) (connect (client-context #:anchors both-file #:verify? #t) pki-server)])
+    (check-equal? (car seen) #t "intermediate and root as anchors: verified")
+    (check-equal? (length (cadr seen)) 2 "the server presents its certificate and the intermediate"))
+  (for-each delete-file pki-files))

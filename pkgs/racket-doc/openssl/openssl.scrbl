@@ -690,6 +690,11 @@ SEC1 or PKCS#8 form, PEM by default or DER when @racket[asn1?] is true
 (PKCS#8 may be PBES2-encrypted, see @racket[#:password]); the
 certificate's key type decides the signature scheme offered to peers.
 The @racket[rsa?] argument is accepted for compatibility and ignored.
+An EC key must identify its curve: by named or explicit parameters, or,
+for a SEC1 key without parameters, by a public key that is the P-256
+point of its private key. A key that carries neither is rejected, as
+OpenSSL rejects it; @racket[read-ec-private-key] reads such a key and
+reports its curve as unknown.
 
 If @racket[path-or-data] is a @tech[#:doc '(lib "scribblings/reference/reference.scrbl")]{
 path or string}, the private key is loaded from a file at the given
@@ -931,6 +936,15 @@ extension is present), the end entity's @tt{keyUsage}, and rejection of
 unknown critical extensions. Revocation is checked only through OCSP
 stapling (see @racket[ssl-set-revocation-check!]).
 
+The path must end at a self-signed trust anchor, as with libssl
+verifying without partial chains. A certificate loaded as a trust
+anchor that is not self-signed, such as an intermediate CA certificate
+or the peer's own CA-issued certificate, is used only as an issuer on
+the path, and its own issuer must still be found among the trust
+anchors or the presented certificates. To accept a path that ends at
+such a certificate, leave verification off and inspect
+@racket[ssl-peer-verify-result], which reports where the path ends.
+
 Enabling verification also requires, at a minimum, designating trusted
 certificate authorities with @racket[ssl-load-verify-source!].
 
@@ -982,11 +996,13 @@ The chain is validated on every connection on which the peer presents a
 certificate, whether or not the context enforces verification, and the
 result only reports what was found; it does not change what
 @racket[ssl-peer-verified?] returns or whether the connection proceeds.
-The two can differ: a certificate issued by a CA and loaded as a trust
-anchor by itself ends the path with an anchor of kind @racket['leaf]
-in the result, while @racket[ssl-peer-verified?] accepts a certificate
-as its own anchor only when it is self-signed, as libssl does. Hostname
-checks are not part of the result; see @racket[ssl-peer-check-hostname].
+The two can differ: any loaded trust anchor ends the path in the result,
+so a path can end at a CA-issued peer certificate (anchor kind
+@racket['leaf]) or at an intermediate CA certificate (anchor kind
+@racket['intermediate]), while @racket[ssl-peer-verified?] and
+@racket[ssl-set-verify!] accept a path only when it ends at a
+self-signed anchor, as libssl does. Hostname checks are not part of the
+result; see @racket[ssl-peer-check-hostname].
 
 On a server, a certificate that the client presents must verify (see
 @racket[ssl-try-verify!]), so a result is available only for a client
@@ -1321,11 +1337,12 @@ or no parameters at all (@racket['none]). The scalar is the private key
 octets as encoded, and the public key is the point octets of the
 optional SEC1 public key field, or @racket[#f] when it is absent.
 
-@racket[ssl-load-private-key!] keeps reading a key that names no curve
-as P-256 when it is a bare SEC1 key with a 32-octet private key whose
-public key, if present, is the P-256 point of the private key, as this
-library's earlier key writer produced; this function reports such a key
-as @racket['unknown].
+@racket[ssl-load-private-key!] loads a key that names no curve only
+when it is a bare SEC1 key with a 32-octet private key and a public key
+that is the P-256 point of the private key; it rejects a key with
+neither parameters nor a public key, such as this library's earlier key
+writer produced. This function reads both and reports the curve as
+@racket['unknown].
 
 @history[#:added "9.3.14"]}
 

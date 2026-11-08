@@ -487,9 +487,12 @@
 ;; is read as P-256 only when it is a bare SEC1 structure (`standalone?`: an
 ;; "EC PRIVATE KEY" PEM block or SEC1 DER, not the inside of PKCS#8) whose
 ;; privateKey is 32 octets (RFC 5915 fixes the length) and whose [1] public
-;; key, if present, is the P-256 point of the scalar: ec-private-key->pem
-;; wrote P-256 keys without [0] before it added it, and the loaders took
-;; every EC key as P-256 until the P-384/P-521 support.
+;; key is the P-256 point of the scalar, which identifies the curve. A key
+;; with neither parameters nor a public key is refused, as OpenSSL 3.6 and
+;; LibreSSL 3.3 refuse it: nothing in it tells the curve. (Before
+;; ec-private-key->pem wrote [0] and [1] it wrote such keys, and they were
+;; read as P-256; read-ec-private-key still reads them, reporting the curve
+;; as 'unknown.)
 (define (ec-key-info->key info standalone?)
   (define raw (ec-private-key-info-scalar info))
   (define pub (ec-private-key-info-public-key info))
@@ -499,7 +502,8 @@
                    (if (and standalone?
                             (eq? (ec-private-key-info-curve-source info) 'none)
                             (= 32 (bytes-length raw))
-                            (or (not pub) (p256-public-key-of? raw pub)))
+                            pub
+                            (p256-public-key-of? raw pub))
                        'p256
                        (error 'pem->private-key "EC private key without a named curve")))))
   (define size (case curve [(p256) 32] [(p384) 48] [(p521) 66]))

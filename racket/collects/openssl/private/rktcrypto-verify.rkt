@@ -440,10 +440,12 @@
     [(with-handlers ([exn:fail? (lambda (_) #f)]) (verify-cert-signature c pub)) 'valid]
     [else 'invalid]))
 
-;; leaf-endpoint: 'listed -- a leaf listed among the anchors ends the path;
-;; 'self-signed -- only when it is also self-signed (libssl's rule, which
-;; the legacy entry points keep).
-(define (build-path-result peer-ders anchors purpose secs leaf-endpoint)
+;; anchor-rule: 'listed -- any certificate listed among the anchors ends
+;; the path where it is reached, the leaf included; 'self-signed -- only a
+;; self-signed one does (libssl without X509_V_FLAG_PARTIAL_CHAIN, which the
+;; legacy entry points follow): a listed certificate that is not
+;; self-signed is used as an issuer and the path continues above it.
+(define (build-path-result peer-ders anchors purpose secs anchor-rule)
   (when (null? peer-ders) (verify-error "empty certificate chain"))
   (define leaf (with-handlers ([exn:fail? (lambda (_) (verify-error "unparsable peer certificate"))])
                  (parse-certificate (car peer-ders))))
@@ -457,7 +459,13 @@
   (define-values (anchor-certs bad-anchors) (parse-all anchors 'anchor))
   (define leaf-listed? (and (member (car peer-ders) anchors) #t))
   (define leaf-is-anchor?
-    (and leaf-listed? (or (eq? leaf-endpoint 'listed) (certificate-self-signed? leaf))))
+    (and leaf-listed? (or (eq? anchor-rule 'listed) (certificate-self-signed? leaf))))
+  ;; anchors that end a path, and (libssl rule) anchors usable only as
+  ;; issuers on the way to one
+  (define-values (anchors-ending anchors-through)
+    (if (eq? anchor-rule 'listed)
+        (values anchor-certs '())
+        (partition certificate-self-signed? anchor-certs)))
   (define (dn c) (name->string (certificate-subject c)))
   (define (issuers-of c pool)
     (filter (lambda (i) (string=? (dn i) (name->string (certificate-issuer c)))) pool))
@@ -482,12 +490,12 @@
             [(> depth 8)
              (values (reverse (cons (list c 'not-checked '()) acc)) #f "certificate chain too long")]
             [else
-             (define-values (a rejected-a) (find-issuer c anchor-certs '()))
+             (define-values (a rejected-a) (find-issuer c anchors-ending '()))
              (cond
                [a (values (reverse (list* (list a 'not-checked '()) (list c 'valid rejected-a) acc)) #t #f)]
                [else
                 (define on-path (cons c (map car acc)))
-                (define-values (next rejected-x) (find-issuer c extras on-path))
+                (define-values (next rejected-x) (find-issuer c (append anchors-through extras) on-path))
                 (define rejected (append rejected-a rejected-x))
                 (cond
                   [next (loop next (cons (list c 'valid rejected) acc) (add1 depth))]
@@ -559,15 +567,17 @@
   (build-path-result peer-ders anchors purpose secs 'listed))
 
 ;; The result as validate-certificate-path reports it, and the result under
-;; libssl's rule for a leaf listed as an anchor (it ends the path only when
-;; it is self-signed; otherwise its issuer must be found as for any leaf),
-;; which the legacy entry points enforce. The second is the first unless
-;; the path ends at a leaf anchor that is not self-signed.
+;; libssl's rule, which the legacy entry points enforce: only a self-signed
+;; anchor ends a path (a listed certificate that is not self-signed, the
+;; leaf or an intermediate, is used as an issuer and its own issuer must be
+;; found), as OpenSSL and LibreSSL verify without partial chains. The
+;; second is the first unless the path ends at an anchor that is not
+;; self-signed.
 (define (validate-certificate-path/legacy peer-ders anchors purpose [secs (current-seconds)])
   (define r (build-path-result peer-ders anchors purpose secs 'listed))
   (define a (path-result-anchor r))
   (values r
-          (if (and a (eq? (path-anchor-kind a) 'leaf) (not (path-anchor-self-signed? a)))
+          (if (and a (not (path-anchor-self-signed? a)))
               (build-path-result peer-ders anchors purpose secs 'self-signed)
               r)))
 

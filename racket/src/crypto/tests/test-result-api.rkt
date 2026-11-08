@@ -6,7 +6,8 @@
 ;; behavior on top of them.
 (require racket/runtime-path openssl/x509 net/base64
          (only-in file/sha1 hex-string->bytes bytes->hex-string)
-         (only-in (file "../../../collects/openssl/private/rktcrypto-verify.rkt") verify-chain)
+         (only-in (file "../../../collects/openssl/private/rktcrypto-verify.rkt")
+                  verify-chain validate-certificate-path/legacy)
          (only-in (file "../../../collects/openssl/private/rktcrypto-der.rkt")
                   der-read der-children der-content der-tag)
          (only-in (file "../../../collects/openssl/private/rktcrypto-x509.rkt")
@@ -74,6 +75,18 @@
       [full (validate-certificate-path (list leaf2 inter) (list ca))])
   (check! "intermediate as anchor: partial path, anchor kind intermediate"
           (and (path-result-valid? partial) (equal? (anchor-of partial) '(1 intermediate #f)) (equal? (roles partial) '(leaf anchor))))
+  ;; libssl rule in the legacy entry points: only a self-signed anchor ends
+  ;; a path; a listed intermediate is used as an issuer and the path continues
+  (check! "intermediate as the only anchor: legacy verify-chain refuses it"
+          (raises? (lambda () (verify-chain (list leaf2 inter) (list inter))) #rx"no trusted anchor for issuer"))
+  (let-values ([(r legacy) (validate-certificate-path/legacy (list leaf2) (list inter ca) #f)])
+    (check! "intermediate and root as anchors: the result ends at the intermediate, the legacy path at the root"
+            (and (equal? (anchor-of r) '(1 intermediate #f))
+                 (path-result-valid? legacy)
+                 (equal? (roles legacy) '(leaf intermediate anchor))
+                 (equal? (anchor-of legacy) '(2 root #t))
+                 (equal? (ders legacy) (list leaf2 inter ca))
+                 (legacy-ok? (list leaf2) (list inter ca)))))
   (check! "full path through the intermediate"
           (and (path-result-valid? full) (equal? (roles full) '(leaf intermediate anchor))
                (equal? (anchor-of full) '(2 root #t)) (equal? (sigs full) '(valid valid not-checked)))))
@@ -139,7 +152,9 @@
   (check! "SEC1 naming no curve: curve unknown, source none, no public key"
           (and (equal? (info-of i) '(unknown none)) (not (ec-private-key-info-public-key i))))
   (check! "the same key through DER" (equal? '(unknown none) (info-of (read-ec-private-key bare))))
-  (check! "legacy loader still reads that key as P-256" (equal? (cons 'p256 k) (pem->private-key (pem "EC PRIVATE KEY" bare)))))
+  (check! "legacy loader refuses that key (no curve, no public key)"
+          (and (raises? (lambda () (pem->private-key (pem "EC PRIVATE KEY" bare))) #rx"without a named curve")
+               (raises? (lambda () (der->private-key bare)) #rx"without a named curve"))))
 (let ([i (read-ec-private-key (build-path pkcs8-vec "secp256k1-sec1.pem"))])
   (check! "a named curve not implemented here is reported by its OID"
           (equal? (info-of i) '("1.3.132.0.10" oid)))
