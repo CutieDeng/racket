@@ -113,6 +113,6 @@
      (void)]
     [else
      (printf "用法:\n")
-     (printf "  racket syntax/diagnose-repl.rkt          # 交互式\n")
-     (printf "  racket syntax/diagnose-repl.rkt extract  # 提取并保存\n")
-     (printf "  racket syntax/diagnose-repl.rkt test     # 运行测试\n")]))
+     (printf "  racket driver/diagnose-repl.rkt          # 交互式\n")
+     (printf "  racket driver/diagnose-repl.rkt extract  # 提取并保存\n")
+     (printf "  racket driver/diagnose-repl.rkt test     # 运行测试\n")]))

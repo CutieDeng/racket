@@ -81,5 +81,5 @@
      (void)]
     [else
      (printf "用法:\n")
-     (printf "  racket cli/diagnose.rkt        # 交互式\n")
-     (printf "  racket cli/diagnose.rkt test   # 运行测试\n")]))
+     (printf "  racket driver/diagnose.rkt        # 交互式\n")
+     (printf "  racket driver/diagnose.rkt test   # 运行测试\n")]))

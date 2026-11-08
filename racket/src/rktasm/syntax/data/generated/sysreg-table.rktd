@@ -1,6 +1,6 @@
 ;; ============================================================
 ;; sysreg-table.rktd - 具名 AArch64 系统寄存器 -> 编码
-;; 由 syntax/gen-sysreg-table.rkt 从 AARCHMRS Registers.json 生成 - 请勿手改
+;; 由 driver/gen-sysreg-table.rkt 从 AARCHMRS Registers.json 生成 - 请勿手改
 ;; 格式: (NAME op0 op1 CRn CRm op2)
 ;; ============================================================
 

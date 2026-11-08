@@ -8,7 +8,7 @@
 ;; 读 MRS Instructions.json, 经 grammar/util/compile.rkt 写出
 ;; syntax/data/generated/assembly-grammar.rktd (grammar/component/store.rkt 读)。
 ;; 具名系统寄存器取自 syntax/data/generated/sysreg-table.rktd (MRS Registers.json,
-;; 由 syntax/gen-sysreg-table.rkt 生成)。
+;; 由 driver/gen-sysreg-table.rkt 生成)。
 ;;
 ;;   racket driver/gen-assembly-grammar.rkt -j <Instructions.json> [-s <sysreg-table>] [-o <输出>]
 
