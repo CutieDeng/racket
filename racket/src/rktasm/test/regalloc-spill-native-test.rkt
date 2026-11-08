@@ -254,6 +254,55 @@ int main(void){
 C
           n))
 
+;; 被调方会写的寄存器 (评审 1 D 组, call-clobbers.rkt):
+;; omul 函数 f 有 n 个值跨 bl g 存活, g 为 aapcs64 (禁止分配 x16/x17, 但照样会写)。
+;; 原先干涉按 g 的 allocatable − preserved 算, 漏了 x16/x17, f 把跨调用的值放进去
+(define (clobber-source n)
+  (string-append
+   ".asmp.function g abi=aapcs64\ng:\n  mov x16, #0x1234\n  mov x17, #0x5678\n  ret\n.asmp.end_function\n"
+   ".asmp.function f abi=omul\nf:\n  .save all\n  mov fp, sp\n"
+   (string-append* (for/list ([i n]) (format "  ldr x.v~a, [x1, #~a]\n" i (* 8 i))))
+   "  bl g\n  mov x.s, #0\n"
+   (string-append* (for/list ([i n]) (format "  add x.s, x.s, x.v~a\n" i)))
+   "  str x.s, [x1]\n  .restore all\n  ret\n.asmp.end_function\n"
+   ".asmp.function cw abi=aapcs64 export\ncw:\n  .save all\n  mov fp, sp\n  bl f\n  .restore all\n  ret\n.asmp.end_function\n"))
+
+(define (clobber-harness n)
+  (format #<<C
+#include <stdint.h>
+#include <stdio.h>
+#define N ~a
+void cw(void *unused, uint64_t *arr);
+int main(void){
+  uint64_t arr[N]; long bad=0;
+  for(int t=0;t<1000;t++){
+    uint64_t want=0;
+    for(int i=0;i<N;i++){ arr[i]=0x100000u*(i+1)+t; want+=arr[i]; }
+    cw(0,arr);
+    if(arr[0]!=want) bad++;
+  }
+  printf("bad=%ld\n",bad); return bad!=0;
+}
+
+C
+          n))
+
+;; 无帧的函数 GPR 溢出到 NEON 寄存器, 又调用了 aapcs64 函数 g: g 分配到的 v16-v31 会改写
+;; 落脚的 d 寄存器 (原先按 g 推断的 FPR 写集, 推断在 g 分配之前, 是空的; 本机 100/100 错)。
+;; 现在按 g 的约定 v16-v31 都会被改写, 无处落脚, 报错要求建立栈帧
+(define neon-across-call-source
+  (string-append
+   ".asmp.function g abi=aapcs64\ng:\n"
+   (string-append* (for/list ([i 24]) (format "  ldr q.w~a, [x0, #~a]\n" i (* 16 i))))
+   "  mov v.acc.16b, v.w0.16b\n"
+   (string-append* (for/list ([i (in-range 1 24)]) (format "  eor v.acc.16b, v.acc.16b, v.w~a.16b\n" i)))
+   "  str q.acc, [x0]\n  ret\n.asmp.end_function\n"
+   ".asmp.function f abi=aapcs64 export\nf:\n  .save all\n"
+   (string-append* (for/list ([i 14]) (format "  ldr x.v~a, [x1, #~a]\n" i (* 8 i))))
+   "  bl g\n  mov x.s, #0\n"
+   (string-append* (for/list ([i 14]) (format "  add x.s, x.s, x.v~a\n" i)))
+   "  str x.s, [x1]\n  .restore all\n  ret\n.asmp.end_function\n"))
+
 (define cases
   (append
    (for/list ([n '(33 40)])
@@ -288,7 +337,8 @@ C
     (list "FPR 溢出 n=60" (fpr-source 60 "all") (fpr-harness 60))
     ;; 评审 1 R1-11
     (list "CASP 用虚拟寄存器" casp-source casp-harness)
-    (list "MUL 按 .H 元素 (Vm 为 V0-V15) 用虚拟寄存器" mulh-source mulh-harness))))
+    (list "MUL 按 .H 元素 (Vm 为 V0-V15) 用虚拟寄存器" mulh-source mulh-harness)
+    (list "跨调用的值不放在被调方会写的 x16/x17 (omul 调 aapcs64)" (clobber-source 11) (clobber-harness 11)))))
 
 (define (native-macos-aarch64?)
   (and (eq? (system-type 'os) 'macosx)
@@ -336,8 +386,24 @@ C
                            (system* exe))
                          name))))]))))
 
+(define neon-across-call-tests
+  (test-suite
+   "NEON 溢出与调用"
+   (test-case "无帧、GPR 溢出跨调用 aapcs64 函数: 报错 (v16-v31 都会被改写)"
+     (call-with-temp-dir
+      (lambda (dir)
+        (define src (build-path dir "n.asm"))
+        (write-text src neon-across-call-source)
+        (check-exn #rx"建立栈帧"
+                   (lambda ()
+                     (parameterize ([current-error-port (open-output-nowhere)])
+                       (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "n.s")
+                                 #:abi-config abi-config-source #:default-abi 'aapcs64)))))))))
+
 (module+ main
-  (void (run-tests spill-native-tests)))
+  (void (run-tests spill-native-tests))
+  (void (run-tests neon-across-call-tests)))
 
 (module+ test
-  (void (run-tests spill-native-tests)))
+  (void (run-tests spill-native-tests))
+  (void (run-tests neon-across-call-tests)))

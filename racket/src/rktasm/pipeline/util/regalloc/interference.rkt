@@ -18,6 +18,7 @@
          "types.rkt"
          "abi.rkt"
          "abi-infer.rkt"
+         "call-clobbers.rkt"
          racket/pvector
          racket/intmap
          racket/intbits
@@ -666,25 +667,13 @@
 ;; 跨调用 clobber 并集 (clobber-aware 分配)
 ;; ============================================================
 ;;
-;; 对每个跨调用存活的虚拟 GPR，计算它跨越的所有调用的"实际 GPR clobber
-;; 集"的并集 (来自 abi-info-map 的 inferred gpr-def，已跨过程传递闭包)。
-;; 分配器据此只把这些寄存器排除在"被实际 clobber 的物理寄存器"之外，而非
-;; 保守地排除全部 caller-saved —— 从而跨越轻量被调方 (保留大部分寄存器) 的
-;; 值可留在 caller-saved 寄存器里，不必进 callee-saved 或溢出。
+;; 对每个跨调用存活的虚拟 GPR，计算它跨越的所有调用改写的 GPR 的并集
+;; (call-clobbers.rkt: 被调方声明的 ABI 不保存的全部, 没有声明的按本函数的约定)。
+;; 分配器据此只把这些寄存器排除在外，而非保守地排除全部 caller-saved —— 跨越
+;; 保存更多寄存器的被调方的值可留在本函数的 caller-saved 寄存器里。
 ;;
 ;; 返回 reg-om[reg-id -> phys-gpr-intbits]。
 
-(define (abi-caller-saved-gpr-intbits abi)
-  (define cfg (abi-get-class-config abi 'gpr))
-  (if cfg
-      (intbits-subtract (reg-allocatable cfg) (reg-callee-saved cfg))
-      intbits-empty))
-
-;; 某个调用指令 clobber 的 GPR 集（对调用方可用寄存器而言的 sound 上界）：
-;;   直接 bl 到有声明 ABI 的目标 -> 该 ABI 的 caller-saved (allocatable−preserved)。
-;;     依据 ABI 契约：被调方只会 clobber 自身 caller-saved，preserved 的会保存恢复；
-;;     被调方 banned 的寄存器 (如 x16/x17 spill 临时) 在调用方也 banned，故遗漏无害。
-;;   无声明 ABI / blr / 未知目标 -> 保守全部 caller-saved (default-clob)。
 ;; lr(x30)：bl/blr 一定会写 lr (返回地址)，故 lr 恒在 clobber 集里，
 ;; 否则跨调用值可能被分配到 x30 而被调用指令本身破坏。
 (define lr-clobber (intbits-set intbits-empty 30))
@@ -692,22 +681,9 @@
 (define (lr-reg-ref? r)
   (and (memq (reg-ref-kind r) '(x w)) (eqv? (reg-ref-id r) 30)))
 
-(define (call-target-clobber-gpr ins abi-info-map default-clob)
-  (match ins
-    [(ast-ins 'bl _ (list (ast-label name _ _)) _)
-     (define info (and abi-info-map (get-function-abi-info abi-info-map name)))
-     (define callee-abi (and info (function-abi-info-declared-abi info)))
-     (intbits-union lr-clobber
-                   (if callee-abi
-                       (let ([cfg (abi-config-gpr callee-abi)])
-                         (intbits-subtract (reg-allocatable cfg) (reg-callee-saved cfg)))
-                       default-clob))]
-    [_ (intbits-union lr-clobber default-clob)]))
-
 (define (compute-clobber-union-map fn liveness abi abi-info-map)
   (define index-reg (fn-liveness-index-reg liveness))
   (define reg-index (fn-liveness-reg-index liveness))
-  (define default-clob (abi-caller-saved-gpr-intbits abi))
   (define result (box reg-om-empty))
   (fn-for-each-block fn
     (lambda (block)
@@ -721,7 +697,7 @@
         (cond
           [ud
            (when (is-call-instruction? ins)
-             (define clob (call-target-clobber-gpr ins abi-info-map default-clob))
+             (define clob (intbits-union lr-clobber (call-clobbers ins abi-info-map 'gpr abi)))
              (for ([idx (in-intbits live)])
                (define r (pvector-ref index-reg idx))
                (when (and (reg-id-virtual? r) (eq? (reg-id-class r) 'gpr))

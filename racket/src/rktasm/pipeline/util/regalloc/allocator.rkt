@@ -74,7 +74,7 @@
 (define *criticality-map* (make-parameter #f))
 
 ;; 跨调用值的合法颜色 = allocatable − clobber-phys (clobber 已含 lr，见
-;; call-target-clobber-gpr)。故跨调用值绝不会落在被 clobber 的 caller-saved
+;; interference.rkt compute-clobber-union-map 与 call-clobbers.rkt)。故跨调用值绝不会落在被 clobber 的 caller-saved
 ;; 或 lr 上；fp 未被 clobber 但作为帧基址全程存活，由干涉图排除。
 (define (compute-colors-excluding-phys abi class clobber-phys)
   (define cfg (abi-get-class-config abi class))

@@ -31,6 +31,7 @@
          "abi.rkt"
          "abi-config.rkt"
          "abi-infer.rkt"
+         (rename-in "call-clobbers.rkt" [call-clobbers instruction-call-clobbers])
          "spill-config.rkt"
          racket/intbits
          racket/omap
@@ -761,33 +762,20 @@
         (define regs-with-calls
           (intbits-union regs-final
                          (intbits-intersect callee-saved
-                                            (call-clobbers fn abi-info-map abi-class))))
+                                            (call-clobbers fn abi-info-map abi-class abi))))
 
         ;; intbits 自然有序，直接转为升序列表
         (for/list ([i (in-intbits regs-with-calls)])
           i))))
 
-;; 调用改写的寄存器: 被调方有声明 ABI 时为其不保存的全部 (num-regs 之内去掉 preserved);
-;; 没有声明的 (外部函数、blr) 按调用约定只改调用者保存的, 与本函数要保存的不相交, 不计
-(define (call-clobbers fn abi-info-map abi-class)
-  (if (not abi-info-map)
-      intbits-empty
-      (for*/fold ([bs intbits-empty])
-                 ([kv (in-intmap-pairs (asm-function-blocks fn))]
-                  [ins (in-pvector (basic-block-instructions (cdr kv)))]
-                  #:when (and (ast-ins? ins) (call-instruction? ins)))
-        (define ops (ast-ins-operands ins))
-        (define target (and (pair? ops) (ast-label? (car ops)) (ast-label-name (car ops))))
-        (define info (and target (get-function-abi-info abi-info-map target)))
-        (define declared (and info (function-abi-info-declared-abi info)))
-        (define cfg (and declared (abi-get-class-config declared abi-class)))
-        (if cfg
-            (intbits-union bs
-                           (intbits-subtract
-                            (for/fold ([a intbits-empty]) ([i (in-range (reg-class-config-num-regs cfg))])
-                              (intbits-set a i))
-                            (reg-class-config-preserved cfg)))
-            bs))))
+;; 本函数里的调用改写的寄存器 (call-clobbers.rkt; 没有声明 ABI 的目标按本函数的约定, 与
+;; 本函数要保存的不相交)
+(define (call-clobbers fn abi-info-map abi-class abi)
+  (for*/fold ([bs intbits-empty])
+             ([kv (in-intmap-pairs (asm-function-blocks fn))]
+              [ins (in-pvector (basic-block-instructions (cdr kv)))]
+              #:when (and (ast-ins? ins) (call-instruction? ins)))
+    (intbits-union bs (instruction-call-clobbers ins abi-info-map abi-class abi))))
 
 (define (extract-physical-callee-saved op class callee-saved)
   (match op

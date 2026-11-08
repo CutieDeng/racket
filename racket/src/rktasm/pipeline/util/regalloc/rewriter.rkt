@@ -14,6 +14,7 @@
          "allocator.rkt"
          "abi.rkt"
          "abi-infer.rkt"
+         "call-clobbers.rkt"
          "liveness.rkt"
          "sve-spill.rkt"
          racket/pvector
@@ -291,8 +292,14 @@
   ;; 收集函数中使用的 NEON 寄存器（本函数直接使用的）
   (define used-neon-regs (collect-used-neon-regs fn))
 
-  ;; 收集所有被调函数 clobber 的 FPR 寄存器（invoke-abi 视图）
-  (define call-clobbered-fpr (collect-call-clobbered-fpr fn abi-info-map))
+  ;; 本函数里的调用改写的 FPR (call-clobbers.rkt; 原先取被调方推断的 FPR 写集, 推断在
+  ;; 被调方分配之前, 漏了它的虚拟寄存器分到的 v16-v31)
+  (define call-clobbered-fpr
+    (for*/fold ([bs intbits-empty])
+               ([kv (in-intmap-pairs (asm-function-blocks fn))]
+                [ins (in-pvector (basic-block-instructions (cdr kv)))]
+                #:when (and (ast-ins? ins) (call-instruction? ins)))
+      (intbits-union bs (call-clobbers ins abi-info-map 'fpr abi))))
 
   ;; NEON scratch 寄存器 (v16-v31): 溢出的 GPR 整个函数都住在这里
   ;; 排除：本函数直接写出的 + 被调函数会 clobber 的 + 分给 FPR 虚拟寄存器的
@@ -422,40 +429,6 @@
   (* 16 (quotient (+ deepest 15) 16)))
 
 ;; 收集所有被调函数 clobber 的 FPR 寄存器
-(define (collect-call-clobbered-fpr fn abi-info-map)
-  (define clobbered intbits-empty)
-  (fn-for-each-block fn
-    (lambda (block)
-      (for ([ins (in-pvector (basic-block-instructions block))])
-        (when (ast-ins? ins)
-          (when (call-instruction? ins)
-            (define target (get-call-target-name ins))
-            (define callee-abi (get-callee-fpr-def target abi-info-map))
-            (set! clobbered (intbits-union clobbered callee-abi)))))))
-  clobbered)
-
-;; 获取调用目标函数名
-(define (get-call-target-name ins)
-  (define ops (ast-ins-operands ins))
-  (and (pair? ops)
-       (ast-label? (car ops))
-       (ast-label-name (car ops))))
-
-;; 获取被调函数的 FPR def 集合
-(define (get-callee-fpr-def target abi-info-map)
-  (cond
-    ;; 有 ABI 信息，使用实际推断的 fpr-def
-    [(and target abi-info-map (hash-ref abi-info-map target #f))
-     => (lambda (info)
-          (inferred-abi-fpr-def (function-abi-info-inferred-abi info)))]
-    ;; 无 ABI 信息，保守假设所有 caller-saved FPR 被 clobber (v0-v31)
-    ;; 但 v8-v15 是 callee-saved 的低 64 位，不会被 clobber
-    ;; 保守起见，假设 v0-v7 和 v16-v31 被 clobber
-    [else
-     (intbits-union
-       (for/intbits ([i (in-range 0 8)]) i)    ; v0-v7
-       (for/intbits ([i (in-range 16 32)]) i))])) ; v16-v31
-
 ;; intbits 转 list（用于调试输出）
 (define (intbits->list bs)
   (for/list ([i (in-intbits bs)]) i))
