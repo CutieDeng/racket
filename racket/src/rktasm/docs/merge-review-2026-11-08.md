@@ -69,6 +69,7 @@ B7–B10 有共同根因：溢出轮保留全部着色，改写器把重装载�
 | C9 | 13 个从未被设置的参数改常量或删除 | — |
 | C10 | 文档与过时路径：README（asmp、vendor/、不存在的 example 与 flag、旧目录树）、生成头里的旧命令路径、diagnose 帮助、x86/README、syntax/data/README、.gitmodules、operation-scheduler-spec.md §3.2 与代码不符 | — |
 | C11 | 测试缺口：validator-test 只测 legacy；mrs-grammar-test 把无语法匹配当拒；check.rkt 多条规则删掉也不会有测试失败；memory-order-test 的"独立推导"复用实现的组正则；schedule-test 无 B1–B6；rewriter 测试用分配器不会产生的空着色；structure-test 漏查标准输出原语、参数里的可变表、对 driver 的 require | — |
+| C13 | A9 重构时发现的原有缺陷（v9.3-dev 上同样）：`--no-spill` 报 spill-config 参数个数不符；`--dump interference` 打印几行后报内部错误 graph-vertex-count* | — |
 | C12 | 其余次要：tied 比较按文本（`0x1` 与 `1`）、`x31` 被收、cnt `mul #imm`、`lo/hs/fp/lr` 改写波及标号、编码名不唯一、LDAPR 记为读改写、`[Xn], Xm` 把 Xm 记为写、v29–v31 写被当屏障、规则表在 check.rkt 与生成器重复、`gen-instruction-spec.rkt` 的纯逻辑应进 util、死代码若干 | — |
 
 ## 5. 决定与计划（用户 2026-11-08）
@@ -76,3 +77,29 @@ B7–B10 有共同根因：溢出轮保留全部着色，改写器把重装载�
 1. 合入门槛：A + B 全部修完再合入 v9.3-dev。C 另开分支。
 2. C1–C4 不删除，只标注（在 C 分支的 README / 各模块 README 中标出重复、废弃与仅测试使用）。
 3. 实施：A1/A5–A7（校验器）、A2/A3/B1–B6（use-def 与调度器）、A4/B7–B11（寄存器分配）三组互不重叠，各在独立 worktree 上做，逐项一提交；A9（管线移出 driver）在三组合并后做，要求产物逐字节不变。每组合并后过 §1 全部门禁。
+
+## 6. 修复状态（2026-11-08 晚）
+
+A、B 各项都在 `fix/rktasm-memory-order` 上，一项一提交，每个新测试做过负控制（去掉修复后失败）：
+
+| 项 | 提交 |
+|---|---|
+| A1 大写寄存器 | 27cafd6798 |
+| A2 NZCV 与 `.call` | fa5e79e38d |
+| A3 use-def 角色 | d82dc432bb |
+| A4 LL/SC 窗口 | 39ef196204 |
+| A5 回写重叠选编码 | ca61e0bc94 |
+| A6 legacy 回落 | eda30fed87 |
+| A7 校验器缺口 | 1f3be59c6a（从打印文本校验：组写法、`$`/`-` 名字、S 表达式输入）、dd62c25efe、d4ef9b7d3e、6dd0150ae3、5b8c736f30；a00c5f2bc6 修正了 AVL 源里被新校验拒收的 `.D` 操作数 |
+| A8 产物差异 | 已定位，无需改代码（§2） |
+| A9 管线移出 driver | 320f125c65、c0c40d7b16、28df3f49e5、e257e3f257、250cd4f86f、1716c5694e（产物、退出码、70 条 CLI 调用的输出逐字节不变） |
+| B1 访问宽度 | 9d9c86de05 |
+| B2 load 依赖全部可能别名的 store | f603177eb3 |
+| B3 `.call` 纯度 | 5bf70abc06 |
+| B4 FFR | d7e46b7571 |
+| B5 movprfx / MOPS 相邻 | a9af243bd6；另 5e7bb4072e 补 MOPS 的 NZCV 读写（新发现） |
+| B6 同地址 load | 9864a71642（可能同址的 load 保持源序，含不同基址：保守，调度空间变小） |
+| B7–B10 溢出 | 38bbe3f562（溢出临时寄存器由分配器分配，不再固定 x16/x17、v16–v23）、a036014f59（溢出区放在 save! 帧顶） |
+| B11 CASP 寄存器对 | 178a270edd |
+
+留给 C 分支（不阻塞合入）：`.call` 不算 FFR/ZA 的 clobber；区段末尾的 movprfx；分组节点按整数端口计；C13。
