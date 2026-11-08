@@ -25,11 +25,14 @@
          "allocator.rkt"
          "abi.rkt"
          (only-in "interference.rkt" fn-establishes-frame-pointer?)
+         "exclusive-window.rkt"
          racket/pvector
          racket/intmap)
 
 (provide
   spill-home
+  unspillable-registers
+  window-memory-accesses
   spill-registers
   assign-registers
   spill-temp?
@@ -42,6 +45,12 @@
 
 (define (spill-home fn)
   (if (fn-establishes-frame-pointer? fn) 'frame 'fpr))
+
+;; 不能溢出的虚拟寄存器 (溢出代价无穷; 仍被溢出时 spill-registers 报错):
+;; reg-om[reg-id -> 原因]。栈槽的装载/存回不得进 LDXR..STXR 独占窗口
+;; (exclusive-window.rkt); FPR 家的 fmov 与重物化不访存, 不受此限
+(define (unspillable-registers fn home)
+  (if (eq? home 'frame) (window-unspillable fn) reg-om-empty))
 
 (define spill-temp-rx #rx"^__asmp_spill[0-9]+$")
 

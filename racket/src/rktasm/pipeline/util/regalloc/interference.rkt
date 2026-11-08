@@ -11,8 +11,7 @@
 
 (require "../../../semantic/util/control-flow.rkt"
          "../../../semantic/util/use-def.rkt"
-         (only-in "../../../grammar/util/use-def.rkt" instruction-effects/cached)
-         (only-in "../../../grammar/util/effects.rkt" effects-exclusive? effects-memory)
+         (only-in "exclusive-window.rkt" exclusive-access)
          "../../../parser/util/ast.rkt"
          "liveness.rkt"
          "types.rkt"
@@ -468,10 +467,7 @@
 
 ;; 独占存储 (STXR/STLXR/STXP/STLXP ...): 编码的效果, 没有编码匹配时按助记符
 (define (store-exclusive? ins)
-  (define eff (instruction-effects/cached ins))
-  (if eff
-      (and (effects-exclusive? eff) (eq? (effects-memory eff) 'store))
-      (and (memq (ast-ins-mnemonic ins) '(stxr stlxr stxrb stxrh stlxrb stlxrh stxp stlxp)) #t)))
+  (eq? (exclusive-access ins) 'store))
 
 ;; 同一条指令的 defs 两两加边; 独占存储再加 def 与各 use 的边。只连本类、不同节点,
 ;; 两端都是物理寄存器的不连 (预着色, 本来就不同号)

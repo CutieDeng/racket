@@ -300,6 +300,117 @@ int main(void) {
 C
   )
 
+;; 单次 LL/SC: 窗口里引用的 x.p、x.k 溢出代价低 (用得少), 26 个 x.h 在循环里用得多;
+;; 修复前溢出 x.p、x.k, 装载/存回落在 ldaxr 与 stlxr 之间
+(define cas-source
+  (framed "cas1" "aapcs64"
+          (list "  mov x.p, x0" "  add x.k, x1, #7" "  mov x.n, #3"
+                (rng 26 (lambda (i) (format "  add x.h~a, x1, #~a" i (add1 i))))
+                "loop:"
+                (rng 26 (lambda (i) (format "  eor x.h~a, x.h~a, x.h~a" i i (modulo (add1 i) 26))))
+                "  subs x.n, x.n, #1"
+                "  b.ne loop"
+                "  ldaxr x.old, [x.p]"
+                "  add x.new, x.old, x.k"
+                "  stlxr w.s, x.new, [x.p]"
+                "  str x.s, [x.p, #8]"
+                "  mov x.d, #0"
+                (rng 26 (lambda (i) (format "  add x.d, x.d, x.h~a" i)))
+                "  mov x0, x.d")))
+
+(define cas-c #<<C
+#include <stdint.h>
+#include <stdio.h>
+uint64_t cas1(uint64_t *p, uint64_t b);
+static uint64_t ref(uint64_t x1) {
+  uint64_t h[26]; for (int i = 0; i < 26; i++) h[i] = x1 + i + 1;
+  for (int k = 0; k < 3; k++) for (int i = 0; i < 26; i++) h[i] ^= h[(i + 1) % 26];
+  uint64_t d = 0; for (int i = 0; i < 26; i++) d += h[i]; return d;
+}
+static uint64_t cell[2] __attribute__((aligned(16)));
+int main(void) {
+  int bad = 0;
+  for (uint64_t b = 0; b < 2000; b++) {
+    uint64_t before = cell[0], r = 0; int tries = 0;
+    do { r = cas1(cell, b); tries++; } while (cell[1] != 0 && tries < 100);
+    if (cell[1] != 0 || cell[0] != before + b + 7 || r != ref(b)) bad++;
+  }
+  printf("bad=%d\n", bad); return bad != 0;
+}
+
+C
+  )
+
+;; 比较交换循环: 窗口跨两个基本块 (ldaxr; cmp; b.ne 出窗口 | stlxr; cbnz 回到 retry)
+(define cas-loop-source
+  (framed "cas2" "aapcs64"
+          (list "  mov x.p, x0" "  mov x.exp, x1" "  add x.new, x1, #7" "  mov x.n, #3"
+                (rng 26 (lambda (i) (format "  add x.h~a, x1, #~a" i (add1 i))))
+                "loop:"
+                (rng 26 (lambda (i) (format "  eor x.h~a, x.h~a, x.h~a" i i (modulo (add1 i) 26))))
+                "  subs x.n, x.n, #1"
+                "  b.ne loop"
+                "retry:"
+                "  ldaxr x.old, [x.p]"
+                "  cmp x.old, x.exp"
+                "  b.ne fail"
+                "  stlxr w.s, x.new, [x.p]"
+                "  cbnz w.s, retry"
+                "  mov x.r, #1"
+                "  b done"
+                "fail:"
+                "  clrex"
+                "  mov x.r, #0"
+                "done:"
+                "  mov x.d, x.r"
+                (rng 26 (lambda (i) (format "  add x.d, x.d, x.h~a" i)))
+                "  mov x0, x.d")))
+
+(define cas-loop-c #<<C
+#include <stdint.h>
+#include <stdio.h>
+uint64_t cas2(uint64_t *p, uint64_t b);
+static uint64_t ref(uint64_t x1) {
+  uint64_t h[26]; for (int i = 0; i < 26; i++) h[i] = x1 + i + 1;
+  for (int k = 0; k < 3; k++) for (int i = 0; i < 26; i++) h[i] ^= h[(i + 1) % 26];
+  uint64_t d = 0; for (int i = 0; i < 26; i++) d += h[i]; return d;
+}
+static uint64_t cell __attribute__((aligned(16)));
+int main(void) {
+  int bad = 0;
+  for (uint64_t b = 0; b < 2000; b++) {
+    int hit = (b % 3) != 0;
+    cell = hit ? b : b + 1;
+    uint64_t r = cas2(&cell, b);
+    if (r != ref(b) + hit || cell != (hit ? b + 7 : b + 1)) bad++;
+  }
+  printf("bad=%d\n", bad); return bad != 0;
+}
+
+C
+  )
+
+;; 窗口里同时要用 30 个值 (审查的 llsc.asm): 放不下, 报错
+(define llsc-pressure-source
+  (framed "llsc" "aapcs64"
+          (list "  mov x.p, x0"
+                (rng 30 (lambda (i) (format "  add x.a~a, x1, #~a" i (add1 i))))
+                "retry:"
+                "  ldaxr x.old, [x.p]"
+                "  add x.t0, x.old, x.a0"
+                (rng 29 (lambda (i) (format "  add x.t~a, x.t~a, x.a~a" (add1 i) i (add1 i))))
+                "  stlxr w.s, x.t29, [x.p]"
+                "  cbnz w.s, retry"
+                "  mov x0, x.old")))
+
+;; ldaxr 与 stlxr 之间的指令文本
+(define (window-lines asm)
+  (define ls (string-split asm "
+"))
+  (define from (index-where ls (lambda (l) (regexp-match? #rx"ldaxr" l))))
+  (define to (index-where ls (lambda (l) (regexp-match? #rx"stlxr" l))))
+  (take (drop ls (add1 from)) (- to from 1)))
+
 ;; ------------------------------------------------------------
 ;; 测试
 ;; ------------------------------------------------------------
@@ -332,7 +443,23 @@ C
      (run-native-case (list madd-source) madd-c))
 
    (test-case "溢出区超过 256 字节"
-     (run-native-case (list many-source) many-c))))
+     (run-native-case (list many-source) many-c))
+
+   (test-case "LL/SC 窗口里引用的值不溢出, 窗口内没有访存"
+     (define body (window-lines (assemble-text cas-source)))
+     (check-false (ormap (lambda (l) (regexp-match? #rx"(ldr|str|ldp|stp)" l)) body)
+                  (format "window: ~a" body))
+     (run-native-case (list cas-source) cas-c))
+
+   (test-case "比较交换循环: 跨基本块的窗口内没有访存"
+     (define body (window-lines (assemble-text cas-loop-source)))
+     (check-false (ormap (lambda (l) (regexp-match? #rx"(ldr|str|ldp|stp)" l)) body)
+                  (format "window: ~a" body))
+     (run-native-case (list cas-loop-source) cas-loop-c))
+
+   (test-case "LL/SC 窗口里同时要用的值放不下: 报错"
+     (check-exn #rx"函数 llsc: x\\.[a-z0-9]+ 无法分配寄存器 \\(溢出代价无穷\\), 它在独占窗口内被引用"
+                (lambda () (assemble-text llsc-pressure-source))))))
 
 (module+ main
   (void (run-tests spill-tests)))

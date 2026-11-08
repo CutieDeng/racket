@@ -157,6 +157,8 @@
   (define debug? (> debug-level 0))
   ;; 溢出的去处 (栈槽 / FPR 家) 按原函数定一次 (rewriter.rkt)
   (define home (spill-home fn))
+  ;; 分配前 LDXR..STXR 独占窗口里的访存条数 (用户自己写的); 分配后不得增加
+  (define window-accesses (window-memory-accesses fn))
 
   (let loop ([current-fn fn] [iter 0])
     (when debug?
@@ -185,8 +187,9 @@
     ;; 3. 图着色分配（各类独立分配）
     ;; 使用 effective-abi（考虑 save! 声明）
     (define effective-abi (multi-class-ig-effective-abi mig))
-    ;; 计算循环感知溢出代价
-    (define cost-map (compute-spill-cost-map current-fn))
+    ;; 计算循环感知溢出代价; 不能溢出的 (溢出临时、独占窗口里引用的) 代价无穷
+    (define unspillable (unspillable-registers current-fn home))
+    (define cost-map (compute-spill-cost-map current-fn unspillable))
     ;; clobber-aware：跨调用值的实际 clobber 并集 (来自 abi-info-map)
     (define clobber-union-map
       (compute-clobber-union-map current-fn liveness effective-abi abi-info-map))
@@ -214,7 +217,8 @@
                                          (pvector-length spilled))))]
          ;; 允许溢出 - 被溢出者改写成溢出临时, 丢弃本轮着色, 重新分配
          [else
-          (loop (spill-registers current-fn/debug alloc-result home) (add1 iter))])]
+          (loop (spill-registers current-fn/debug alloc-result home #:unspillable unspillable)
+                (add1 iter))])]
 
       ;; 无溢出 - 完成
       [else
@@ -252,6 +256,12 @@
        (define save-load-size (save-load-context-total-stack-size sl-context))
        (define frame-size (+ (spill-area-size current-fn) save-load-size))
 
+       ;; 独占窗口里不得多出访存 (溢出代码、save!/load! 展开)
+       (define window-accesses* (window-memory-accesses final-fn))
+       (when (> window-accesses* window-accesses)
+         (error 'regalloc "函数 ~a: 寄存器分配往 LDXR..STXR 独占窗口里加了 ~a 条访存"
+                (asm-function-name fn) (- window-accesses* window-accesses)))
+
        ;; 收集错误
        (define all-errors (save-load-context-errors sl-context))
 
@@ -264,10 +274,10 @@
 ;; ============================================================
 
 ;; 计算每个寄存器变量的溢出代价
-;; cost(v) = Σ (每个 use/def 点所在 block 的 10^loop_depth); 溢出临时为 +inf.0
-;; (再溢出它不减少任何活跃区间, 只会让分配循环不收敛)
+;; cost(v) = Σ (每个 use/def 点所在 block 的 10^loop_depth); 溢出临时 (再溢出它不
+;; 减少任何活跃区间, 只会让分配循环不收敛) 与 unspillable 里的为 +inf.0
 ;; 返回 reg-om[reg-id -> number]
-(define (compute-spill-cost-map fn)
+(define (compute-spill-cost-map fn unspillable)
   (define depths (compute-loop-depths fn))
   (define cost-map (make-hash))
 
@@ -291,7 +301,7 @@
   ;; 转换为 reg-om
   (for/fold ([m reg-om-empty])
             ([(rid cost) (in-hash cost-map)])
-    (reg-om-set m rid (if (spill-temp? rid) +inf.0 cost))))
+    (reg-om-set m rid (if (or (spill-temp? rid) (reg-om-ref unspillable rid #f)) +inf.0 cost))))
 
 ;; 从 ugraph 模块获取顶点数
 (require racket/graph)
