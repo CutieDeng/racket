@@ -44,7 +44,8 @@
          barrier?
          ins-memory-class
          ins-memory-order
-         stmt-mem-class)
+         stmt-mem-class
+         region-nodes)
 
 ;; 指令的访存、屏障与 NZCV: 按 MRS 匹配到的编码 (grammar/util/effects.rkt);
 ;; 没有编码匹配 (custom-aliases 等汇编器扩展写法) 时用下面按助记符的表
@@ -325,6 +326,50 @@
   (flush!)
   (reverse regions))
 
+;; ------------------------------------------------------------
+;; 区段语句 → 调度节点。前缀指令 (effects-prefix?: movprfx; MOPS 的序言、主体) 与其后
+;; 一条语句合成一个节点, 组内不会插进别的指令: stmt 为语句列表, uses/defs 取并集,
+;; 延迟相加, 内存类别与定序取能涵盖全部成员的 ('both、'exclusive)。
+(define (region-nodes stmts callee-params pure-callees)
+  (for/vector ([g (in-list (adjacent-groups stmts))] [i (in-naturals)])
+    (define (node s)
+      (define ud (stmt-use-def s callee-params))
+      (sched-node i s (car ud) (cdr ud) (stmt-latency s)
+                  (stmt-mem-class s pure-callees) (stmt-mem-order s)))
+    (define ns (map node g))
+    (if (null? (cdr ns))
+        (car ns)
+        (sched-node i g
+                    (remove-duplicates (append-map sched-node-uses ns))
+                    (remove-duplicates (append-map sched-node-defs ns))
+                    (apply + (map sched-node-latency ns))
+                    (merge-kinds (map sched-node-mem ns) 'both)
+                    (merge-kinds (map sched-node-order ns) 'exclusive)))))
+
+;; 语句向量 → 组的列表 (保持原序); 前缀指令把下一条语句并进自己的组
+(define (adjacent-groups stmts)
+  (for/fold ([groups '()] #:result (reverse (map reverse groups)))
+            ([s (in-vector stmts)])
+    (if (and (pair? groups) (prefix-stmt? (car (car groups))))
+        (cons (cons s (car groups)) (cdr groups))
+        (cons (list s) groups))))
+
+(define (prefix-stmt? s)
+  (define eff (and (ast-ins? s) (ins-effects s)))
+  (and eff (effects-prefix? eff)))
+
+;; 都是 'none 为 'none; 只有一种取它; 否则取 top
+(define (merge-kinds ks top)
+  (match (remove-duplicates (remq* '(none) ks))
+    ['() 'none]
+    [(list k) k]
+    [_ top]))
+
+;; 节点的语句 (合成的节点按原序)
+(define (node-stmts nd)
+  (define s (sched-node-stmt nd))
+  (if (pair? s) s (list s)))
+
 ;; ============================================================
 ;; 主入口
 ;; ============================================================
@@ -393,11 +438,7 @@
             #:when (eq? (car r) 'sched))
         (define stmts (cdr r))
         (when (> (vector-length stmts) 1)
-          (define nodes
-            (for/vector ([s (in-vector stmts)] [i (in-naturals)])
-              (define ud (stmt-use-def s callee-params))
-              (sched-node i s (car ud) (cdr ud) (stmt-latency s)
-                          (stmt-mem-class s pure-callees) (stmt-mem-order s))))
+          (define nodes (region-nodes stmts callee-params pure-callees))
           (define-values (succs preds) (build-region-dag nodes))
           (define cp (critical-path-heights nodes succs))
           (for ([i (in-range (vector-length nodes))])
@@ -430,15 +471,11 @@
       (case (car r)
         [(barrier) (pvector-cons-right acc (cdr r))]
         [(sched)
-         (define stmts (cdr r))
-         (define nodes
-           (for/vector ([s (in-vector stmts)] [i (in-naturals)])
-             (define ud (stmt-use-def s callee-params))
-             (sched-node i s (car ud) (cdr ud) (stmt-latency s)
-                         (stmt-mem-class s pure-callees) (stmt-mem-order s))))
+         (define nodes (region-nodes (cdr r) callee-params pure-callees))
          (define order (list-schedule-region nodes #:identity? identity?))
-         (for/fold ([a acc]) ([idx (in-list order)])
-           (pvector-cons-right a (sched-node-stmt (vector-ref nodes idx))))])))
+         (for*/fold ([a acc]) ([idx (in-list order)]
+                               [s (in-list (node-stmts (vector-ref nodes idx)))])
+           (pvector-cons-right a s))])))
   (struct-copy basic-block block [instructions new-instrs]))
 
 ;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)

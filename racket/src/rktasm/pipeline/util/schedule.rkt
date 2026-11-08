@@ -73,7 +73,7 @@
 ;; ============================================================
 (struct sched-node
   (index      ; 原始序号 (稳定性/平手)
-   stmt       ; ast-ins | ast-directive('call)
+   stmt       ; ast-ins | ast-directive('call) | 须紧邻的一组语句 (list, 见 region-nodes)
    uses       ; (listof reg-id)  含 NZCV
    defs       ; (listof reg-id)  含 NZCV
    latency    ; 延迟 (cyc)
@@ -340,7 +340,7 @@
        (for ([r (in-list nzcv-earlier)]) (add-edge/dedup! r j))
        (set! nzcv-clobbers (cons j nzcv-clobbers))]
       [nzcv-read? (set! nzcv-readers (cons j nzcv-readers))])
-    ;; 内存边 (别名消歧)
+    ;; 内存边 (别名消歧; 一组语句的节点地址未知, 与全部访存别名)
     (define c (sched-node-mem nd))
     (when (or (mem-reads? c) (mem-writes? c))
       (define addr (stmt-mem-addr (sched-node-stmt nd)))

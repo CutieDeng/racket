@@ -10,7 +10,9 @@
          "../parser/component/gnu-parser.rkt"
          (only-in "../parser/component/frontend.rkt"
                   parse-string parse-results-items parse-result-ok? parse-result-instruction)
-         (only-in "../semantic/util/control-flow.rkt" build-cfg control-flow-graph-functions))
+         (only-in "../semantic/util/control-flow.rkt" build-cfg control-flow-graph-functions
+                  cfg-get-function-by-name fn-for-each-block basic-block-instructions)
+         racket/pvector)
 
 (define (vreg name) (reg-id 'gpr 64 name #t))
 (define (mk idx uses defs [lat 1] [mem 'none] [order 'none]) (sched-node idx #f uses defs lat mem order))
@@ -475,3 +477,71 @@ ASM
   (define order (list-schedule-region (nodes-of lines)))
   (check-true (< (index-of order 0) (index-of order 4) (index-of order 5))
               "调度后 setffr、ldff1b、rdffr 保持原序"))
+
+;; ------------------------------------------------------------
+;; U-ADJ: movprfx 与其后指令、MOPS 的序言/主体/尾声各合成一个节点, 调度后仍紧邻
+;; ------------------------------------------------------------
+(let ()
+  (define st (let-values ([(n s) (parse-gnu-line/state ".asmp.function f export" 't 1 (make-gnu-state))]) s))
+  (define (line->ins text)
+    (define-values (items _s) (parse-gnu-line/state text 't 2 st))
+    (findf ast-ins? items))
+  ;; 节点划分
+  (define (node-sizes lines)
+    (for/list ([nd (in-vector (region-nodes (list->vector (map line->ins lines)) (hash) (hash)))])
+      (define s (sched-node-stmt nd))
+      (if (pair? s) (length s) 1)))
+  (check-equal? (node-sizes '("movprfx z0, z1" "fmla z0.s, p0/m, z2.s, z3.s" "add x6, x6, #1"))
+                '(2 1) "movprfx + fmla 一个节点")
+  (check-equal? (node-sizes '("cpyfp [x0]!, [x1]!, x2!" "cpyfm [x0]!, [x1]!, x2!" "cpyfe [x0]!, [x1]!, x2!"
+                              "add x6, x6, #1"))
+                '(3 1) "cpyfp/cpyfm/cpyfe 一个节点, 尾声之后不并")
+  (check-equal? (node-sizes '("mov z0.d, z1.d" "fmla z0.s, p0/m, z2.s, z3.s")) '(1 1) "mov 不是前缀")
+  (define g (vector-ref (region-nodes (list->vector (map line->ins '("setp [x0]!, x1!, x2" "setm [x0]!, x1!, x2"
+                                                                     "sete [x0]!, x1!, x2")))
+                                      (hash) (hash))
+                        0))
+  (check-equal? (sched-node-mem g) 'store "setp/setm/sete 节点为 store")
+  (check-true (and (member (reg-id 'gpr 64 0 #f) (sched-node-defs g)) #t) "组节点的 defs 是成员的并集")
+
+  ;; 端到端: 前后各一条独立的 add 链, 修复前 (review-r2/adj.asm) 链上的 add 被排进组内
+  (define (scheduled-mnemonics lines)
+    (define src (string-append ".function adj export ()\nentry:\n"
+                               (string-append* (for/list ([l (in-list lines)]) (string-append "  " l "\n")))
+                               "  ret\n.end\n"))
+    (define items
+      (for/list ([r (in-list (parse-results-items (parse-string src #:source 'adj-test #:syntax 'gnu)))]
+                 #:when (parse-result-ok? r))
+        (parse-result-instruction r)))
+    (define fn (schedule-function (cfg-get-function-by-name (build-cfg items) 'adj) (hash)))
+    (define out '())
+    (fn-for-each-block fn (lambda (b) (for ([s (in-pvector (basic-block-instructions b))] #:when (ast-ins? s))
+                                        (set! out (cons (ast-ins-mnemonic s) out)))))
+    (reverse out))
+  (define (adjacent? out group)
+    (define ms (for/list ([l (in-list group)]) (string->symbol (car (string-split l)))))
+    (define i (index-of out (car ms)))
+    (and i (equal? (take (drop out i) (min (length ms) (- (length out) i))) ms)))
+  (define (chain r n) (for/list ([_ (in-range n)]) (format "add ~a, ~a, #1" r r)))
+  (define groups
+    (list '("movprfx z0, z1" "fmla z0.s, p0/m, z2.s, z3.s")
+          '("movprfx z0.s, p0/m, z1.s" "add z0.s, p0/m, z0.s, z2.s")
+          '("cpyfp [x0]!, [x1]!, x2!" "cpyfm [x0]!, [x1]!, x2!" "cpyfe [x0]!, [x1]!, x2!")
+          '("cpyp [x0]!, [x1]!, x2!" "cpym [x0]!, [x1]!, x2!" "cpye [x0]!, [x1]!, x2!")
+          '("setp [x0]!, x1!, x2" "setm [x0]!, x1!, x2" "sete [x0]!, x1!, x2")
+          '("setgp [x0]!, x1!, x2" "setgm [x0]!, x1!, x2" "setge [x0]!, x1!, x2")
+          '("setgop [x0]!, x1!" "setgom [x0]!, x1!" "setgoe [x0]!, x1!")))
+  ;; 组在两条链之间, 或在两条链之前
+  (for* ([grp (in-list groups)]
+         [lines (in-list (list (append (chain "x6" 5) grp (chain "x7" 6))
+                               (append grp (chain "x6" 5) (chain "x7" 6))))])
+    (define out (scheduled-mnemonics lines))
+    (check-true (adjacent? out grp) (format "~a 调度后紧邻: ~a" (car grp) out)))
+  ;; 两对互不相关的 movprfx (修复前两条 movprfx 同一周期发射, 排在一起)
+  (define pair2 '("movprfx z4, z5" "fmla z4.s, p0/m, z6.s, z7.s"))
+  (define out2 (scheduled-mnemonics (append (list-ref groups 0) pair2)))
+  (check-equal? out2 '(movprfx fmla movprfx fmla ret) "两对 movprfx 各自紧邻")
+  ;; review-r2/adj.asm 原样
+  (define adj (append (list-ref groups 0) (chain "x6" 5) (list-ref groups 2) (chain "x7" 6)))
+  (define out (scheduled-mnemonics adj))
+  (check-true (and (adjacent? out (list-ref groups 0)) (adjacent? out (list-ref groups 2))) (format "adj.asm: ~a" out)))
