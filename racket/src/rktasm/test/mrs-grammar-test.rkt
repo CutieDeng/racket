@@ -139,6 +139,20 @@
                     "msr svcrsm, #2" "msr svcrsmza, #2")])
        (check-false (validates? l) l)))
 
+   ;; 8 位浮点立即数 (FMOV 标量/向量、SVE FDUP/FCPY/FMOV): 实数与十进制整数是数值,
+   ;; 十六进制是原始编码 (clang -march=armv9.2-a+sve2 判定)
+   (test-case "浮点立即数"
+     (for ([l (list "fmov d0, #1" "fmov d0, #-31" "fmov d0, #1.0" "fmov D0, #1.0E0" "fmov d0, #0.125"
+                    "fmov d0, #1.9375" "fmov s0, #0x70" "fmov s0, #0xff" "fmov s0, #0x0" "fmov v0.4s, #0x70"
+                    "fmov v0.2d, #-1.5" "fmov h0, #0x70" "fmov v0.8h, #0.25" "fmov z0.s, #1.5" "fmov z0.s, #0x70"
+                    "fdup z0.d, #0xff" "fcpy z0.s, p0/m, #0x10" "fmov z0.s, p0/m, #2")])
+       (check-true (validates? l) l))
+     (for ([l (list "fmov d0, #32" "fmov d0, #64" "fmov d0, #-100" "fmov d0, #0.0625" "fmov d0, #0.1"
+                    "fmov d0, #1.96875" "fmov s0, #0x100" "fmov v0.4s, #64" "fmov v0.2d, #-64" "fmov h0, #64"
+                    "fmov z0.s, #0.1" "fmov z0.s, #100.0" "fdup z0.d, #64" "fcpy z0.s, p0/m, #64"
+                    "add x0, x1, #1.5" "ldr x0, [x1, #8.0]")])
+       (check-false (validates? l) l)))
+
    (test-case "按编码的读写角色 (roles.rkt)"
      (for ([c (list
                ;; 字段名

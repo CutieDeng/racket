@@ -414,7 +414,9 @@
     [else
      (define n (parse-number-token trimmed))
      (cond
-       [n (list (ast-imm n (loc source line)))]
+       [n (list (if (regexp-match? #rx"^#?[+-]?0[xX]" trimmed)
+                    (ast-imm/hex n (loc source line))
+                    (ast-imm n (loc source line))))]
        [(parse-real-token trimmed) => (lambda (x) (list (ast-imm x (loc source line))))]
        [(try-parse-register (string->symbol trimmed))
         => (lambda (r) (list r))]

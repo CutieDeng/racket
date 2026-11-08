@@ -15,15 +15,21 @@
 ;;     TLBI/DC/IC/AT 操作、BTI 目标、系统寄存器、zt0 ...): 架构名, 改为 ast-name:
 ;;     输出原样 (不加 Apple 的符号前缀 "_"), 不参与标号改名
 ;;
+;;
+;; 同一次匹配还改写十六进制写的立即数 (ast-imm/hex): 在 8 位浮点立即数位置
+;; (check.rkt fp-imm8-encoding?) 它是原始编码 (clang 的写法, fmov s0, #0x70 即 #1.0),
+;; 换成所表示的实数 (ast-imm 1.0), 输出写实数, 汇编出同一编码; 其余位置是整数, 不改。
+;;
 ;; architectural-names: grammar × ast-ins -> (values ast-ins 落在寄存器位置的标识符的
-;; 列表)。没有不带重定位的 ast-label 与 ast-name 操作数, 或没有编码匹配 (汇编器扩展
-;; 写法) 时原样返回、列表为空。
+;; 列表)。没有不带重定位的 ast-label、ast-name 与十六进制立即数操作数, 或没有编码匹配
+;; (汇编器扩展写法) 时原样返回、列表为空。
 
 (require racket/list
          "../../parser/util/ast.rkt"
          "match.rkt"
          "roles.rkt"
          "grammar.rkt"
+         "check.rkt"
          "use-def.rkt")
 
 (provide architectural-names)
@@ -39,7 +45,7 @@
 (define (architectural-names g ins)
   (define ops (ast-ins-operands ins))
   (cond
-    [(not (ormap identifier ops)) (values ins '())]
+    [(not (ormap (lambda (op) (or (identifier op) (ast-imm/hex? op))) ops)) (values ins '())]
     [else
      (define-values (e binds spans) (instruction-match g ins))
      (cond
@@ -55,12 +61,16 @@
                (cond [(assoc (binding-display b) (encoding-encoded-in e))
                       => (lambda (p) (ormap register-field? (cdr p)))]
                      [else #f])))
+        (define fp-imm8? (fp-imm8-encoding? (encoding-group e) (make-immutable-hash (encoding-fixed e))))
         (define-values (new-ops bad)
           (for/fold ([acc '()] [bad '()] #:result (values (reverse acc) (reverse bad)))
                     ([op (in-list ops)] [span (in-list spans)])
             (define name (identifier op))
             (define bs (if name (bindings-at span) '()))
             (cond
+              [(and (ast-imm/hex? op) fp-imm8?)
+               (values (cons (ast-imm (exact->inexact (fp-imm8-value (ast-imm-value op))) (ast-imm-loc op)) acc)
+                       bad)]
               [(not name) (values (cons op acc) bad)]
               [(ormap register-binding? bs) (values (cons op acc) (cons name bad))]
               [(and (bare-label? op) (member "<label>" (map binding-display bs))) (values (cons op acc) bad)]

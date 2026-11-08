@@ -8,6 +8,7 @@
   ;; AST 类型
   (struct-out ast-reg)
   (struct-out ast-imm)
+  (struct-out ast-imm/hex)
   (struct-out ast-label)
   (struct-out ast-name)
   (struct-out ast-form)
@@ -92,6 +93,11 @@
 
 ;; 立即数
 (struct ast-imm (value loc) #:transparent)
+
+;; 写成十六进制的立即数 (GNU 输入 #0x70): 值同 ast-imm, 只记写法。浮点立即数位置上
+;; 十六进制是 8 位原始编码 (clang: fmov s0, #0x70 即 #1.0), 不是数值;
+;; grammar/util/names.rkt 按匹配到的编码把它换成所表示的浮点数, 其余位置照常为整数
+(struct ast-imm/hex ast-imm () #:transparent)
 
 ;; 标签/符号 (可带 relocation 修饰符)
 ;; reloc: #f | 'PAGE | 'PAGEOFF | 'GOTPAGE | 'GOTPAGEOFF

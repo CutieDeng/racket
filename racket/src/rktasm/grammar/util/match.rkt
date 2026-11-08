@@ -21,8 +21,10 @@
 ;;
 ;; 终结符 (MRS tokens) 按 MRS 给的正则; 在此之上的汇编器写法 (GNU as 与 clang
 ;; 都收) 明列如下, 取值是否合法交给 check.rkt:
-;;   整数    十六进制 0x...、负号 (UInteger 也收, 由字段范围判定)
-;;   实数    负号
+;;   整数    十六进制 0x...、负号 (UInteger 也收, 由字段范围判定); 也收带小数点或
+;;           指数的实数 (MRS 把 FMOV 的浮点立即数写成 SInteger), 不是整数的值由
+;;           check.rkt 判定 (只有浮点立即数收)
+;;   实数    负号; 也收整数与十六进制 (浮点立即数的原始编码, clang 的写法)
 ;;   立即数  :reloc:symbol (如 :lo12:sym), 取值记为 'reloc
 ;;   <label> 符号名或局部数字标号 (1f / 1b), 可带 +/- 常数
 ;;   SPACE   在文本末尾也算匹配: MRS 在空的可选组前也写 SPACE ('SHUH' SPACE
@@ -115,7 +117,8 @@
       [else (loop (cdr b) acc)])))
 
 (define integer-rx #px"^-?(?:0[xX][0-9a-fA-F]+|[0-9]+)")
-(define real-rx #px"^-?(?:[0-9]+\\.[0-9]*|[0-9]+)(?:[eE][-+]?[0-9]+)?")
+;; 带小数点或指数的实数 (整数由 integer-rx 读)
+(define fraction-rx #px"^-?[0-9]+(?:\\.[0-9]*(?:[eE][-+]?[0-9]+)?|[eE][-+]?[0-9]+)")
 (define reloc-rx #px"^:[a-zA-Z0-9_]+:[a-zA-Z_.$][a-zA-Z0-9_.$]*")
 (define label-rx #px"^(?:[0-9]+[fb]\\b|[a-zA-Z_.$][a-zA-Z0-9_.$]*)(?:[-+](?:0[xX][0-9a-fA-F]+|[0-9]+))?")
 
@@ -130,6 +133,8 @@
        [(at integer-rx)
         => (lambda (m) (emit (string-length (car m)) (parse-integer (car m))))])
      (cond
+       [(at fraction-rx) => (lambda (m) (emit (string-length (car m)) (string->number (car m) 10)))])
+     (cond
        [(at reloc-rx) => (lambda (m) (emit (string-length (car m)) 'reloc))])
      (cond
        [(and (equal? ctx "<label>") (at label-rx))
@@ -137,7 +142,10 @@
      (void)]
     [(Real)
      (cond
-       [(at real-rx) => (lambda (m) (emit (string-length (car m)) (string->number (car m) 10)))])
+       [(at integer-rx)
+        => (lambda (m) (emit (string-length (car m)) (parse-integer (car m))))])
+     (cond
+       [(at fraction-rx) => (lambda (m) (emit (string-length (car m)) (string->number (car m) 10)))])
      (void)]
     [(SPACE)
      (cond

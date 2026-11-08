@@ -16,6 +16,7 @@
 ;;   - 元素下标写作 [n]; 寄存器列表的公共下标写在列表后 ({v0.s, v1.s}[1])
 ;;   - 移位/扩展与其后的量用空格相连 (lsl #3), 其余操作数用 ", " (同 emit)
 ;;   - 重定位: PAGEOFF/GOTPAGEOFF 一类写作 :lo12:sym, PAGE 一类写作符号名
+;;   - 十六进制写的立即数 (ast-imm/hex) 仍写十六进制: 浮点立即数位置上它是原始编码
 ;;   - 条件 hs/lo 写作 cs/cc (MRS 只列 CS/CC; 同 normalize.rkt)
 ;;   - 寄存器列表默认逗号分隔 ({v0.4s, v1.4s}, AdvSIMD 的写法); #:ranges? 为真时
 ;;     连号的写成区间 ({z0.h-z1.h}, SME2 多向量的写法)
@@ -143,9 +144,13 @@
     [(regexp-match? #rx"(?i:off|lo12)" (format "~a" reloc)) (string-append ":lo12:" s)]
     [else s]))
 
+(define (imm-text v)
+  (if (negative? v) (format "#-0x~a" (number->string (- v) 16)) (format "#0x~a" (number->string v 16))))
+
 (define (operand->text op numbering [ranges? #f])
   (match op
      [(? ast-reg?) (reg-name op numbering)]
+     [(ast-imm/hex v _) (imm-text v)]
      [(ast-imm v _) (format "#~a" v)]
      [(ast-label name reloc _) (reloc-text name reloc)]
      [(ast-name name _) (format "~a" name)]

@@ -11,7 +11,8 @@
          "../parser/component/gnu-parser.rkt"
          "../parser/util/ast.rkt"
          "../grammar/util/use-def.rkt"
-         "../grammar/component/store.rkt")
+         "../grammar/component/store.rkt"
+         "../codegen/component/emit.rkt")
 
 ;; 一条指令放进函数里经 frontend 解析与校验: 通过为 #f, 否则为第一条错误消息
 (define (error-of syntax line)
@@ -54,3 +55,22 @@
   (define-values (nodes _s)
     (parse-gnu-line/state "tbl v.d.16b, {v.a.16b, v.b.16b}, v2.16b" "t" 1 (make-gnu-state)))
   (check-equal? (instruction-roles (current-grammar) (findf ast-ins? nodes)) '(def use use)))
+
+;; 浮点立即数的十六进制写法是 8 位原始编码 (clang: fmov s0, #0x70 即 #1.0)。AST 只存值,
+;; 原先校验按源行收下 0x70, 输出却写 #112 (clang 读作 112.0, 不能编码); 现在 names.rkt
+;; 把它换成所表示的实数, 输出 #1.0, 汇编出同一编码。其余位置的十六进制仍是整数
+(define (instruction-of line)
+  (define r (parse-string (format ".asmp.function f abi=naked export\nf:\n  ~a\n  ret\n.asmp.end_function\n" line)
+                          #:source 'mrs-validation-test #:syntax 'gnu #:validate? #t))
+  (check-equal? (parse-results-error-count r) 0 line)
+  (for/first ([x (in-list (parse-results-items r))] #:when (ast-ins? (parse-result-instruction x)))
+    (parse-result-instruction x)))
+
+(test-case "hexadecimal floating-point immediates are encodings; the output writes the value"
+  (parameterize ([current-emit-config apple-emit-config])
+    (for ([c (list '("fmov s0, #0x70" "fmov s0, #1.0") '("fmov s1, #0xff" "fmov s1, #-1.9375")
+                   '("fmov d2, #0x10" "fmov d2, #4.0") '("fmov v4.4s, #0x70" "fmov v4.4s, #1.0")
+                   '("fdup z7.d, #0xff" "fdup z7.d, #-1.9375") '("fmov d9, #3" "fmov d9, #3")
+                   '("mov w12, #0xff" "mov w12, #255"))])
+      (check-equal? (string-trim (emit-instruction (instruction-of (car c)))) (cadr c) (car c))))
+  (check-rejected 'gnu '("fmov s0, #0x100" "fmov d0, #32" "fmov z0.s, #0.1")))

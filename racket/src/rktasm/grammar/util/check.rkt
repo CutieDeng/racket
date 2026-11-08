@@ -28,7 +28,9 @@
          "../../syntax/util/constraint.rkt"
          "../../syntax/util/memory-spec.rkt")
 
-(provide check-bindings)
+(provide check-bindings
+         fp-imm8-encoding?
+         fp-imm8-value)
 
 ;; enc: 编码名 父编码名 encoded-in 字段宽度 固定位 指令组 (见 compile.rkt); text 为指令文本
 (define (check-bindings rules enc-id parent encoded-in widths-alist fixed-alist group mnemonic0 binds0 text0)
@@ -503,13 +505,17 @@
               [fields (in-value ((ctx-fields-of c) (binding-display b)))]
               #:when (and (pair? fields) (andmap string? fields))
               [nums (in-value (binding-numbers b))]
-              #:when (and (= (length nums) 1) (exact-integer? (car nums)))
+              #:when (and (= (length nums) 1) (real? (car nums)))
               [v (in-value (car nums))]
               [rule (in-value (value-rule c b fields))]
               #:unless (eq? rule 'skip)
               [msg (in-value
-                    (if rule
-                        (rule b v)
+                    (cond
+                      [(fp-imm8-display? c b) (fp-imm8-violation b v)]
+                      ;; 实数只有浮点立即数收
+                      [(not (exact-integer? v)) (format "~a 须为整数, 实际 ~a" (binding-display b) (binding-text b))]
+                      [rule (rule b v)]
+                      [else
                         ;; 默认: 字段可变位 (选项决定的共用字段不算; 字段全与选项共用时
                         ;; 取全部可变位为上限, 确切的范围由上面的规则给)
                         (let* ([own (for/sum ([f (in-list fields)]
@@ -519,9 +525,41 @@
                                [signed? (binding-signed? b)]
                                [lo (if signed? (- (expt 2 (max 0 (sub1 w)))) 0)]
                                [hi (if signed? (sub1 (expt 2 (max 0 (sub1 w)))) (sub1 (expt 2 w)))])
-                          (and (> w 0) (not (<= lo v hi)) (range-message b lo hi)))))]
+                          (and (> w 0) (not (<= lo v hi)) (range-message b lo hi)))]))]
               #:when msg)
     msg))
+
+;; ------------------------------------------------------------
+;; 3a. 8 位浮点立即数 (FMOV 标量/向量、SVE FDUP/FCPY/FMOV)
+;; ------------------------------------------------------------
+;; ARM ARM VFPExpandImm: imm8 = a:b:c:d:efgh 表示 (-1)^a * (1 + efgh/16) * 2^r, r 为
+;; b=0 时 cd+1、b=1 时 cd-3, 即 ±n/16 * 2^r (n 为 16-31, r 为 -3..4); 0 不能表示。
+;; 写法 (clang): 实数与十进制整数是数值 (#1.0、#3), 十六进制是 imm8 原始编码
+;; (#0x70 即 1.0); MRS 只记 imm8 字段。十六进制由 names.rkt 换成它表示的实数
+(define (fp-imm8-encoding? group fixed)
+  (or (equal? group "simd_dp/floatimm")
+      (and (equal? group "simd_dp/asimdimm") (equal? (hash-ref fixed "cmode" #f) "1111"))
+      (regexp-match? #rx"/sve_int_dup_fpimm(_pred)?$" group)))
+
+(define (fp-imm8-display? c b)
+  (and (member (binding-display b) '("<imm>" "<const>"))
+       (fp-imm8-encoding? (ctx-group c) (ctx-fixed c))))
+
+;; imm8 -> 所表示的值 (精确)
+(define (fp-imm8-value n)
+  (define b (bitwise-bit-field n 6 7))
+  (define cd (bitwise-bit-field n 4 6))
+  (* (if (bitwise-bit-set? n 7) -1 1)
+     (+ 1 (/ (bitwise-bit-field n 0 4) 16))
+     (expt 2 (if (= b 0) (add1 cd) (- cd 3)))))
+
+(define (fp-imm8-violation b v)
+  (cond
+    [(regexp-match? #rx"^#?-?0[xX]" (binding-text b))
+     (and (not (and (exact-integer? v) (<= 0 v 255)))
+          (format "十六进制的浮点立即数是 8 位编码, 须在 [0x0, 0xff], 实际 ~a" (binding-text b)))]
+    [(for/or ([n (in-range 256)]) (= (fp-imm8-value n) (inexact->exact v))) #f]
+    [else (format "~a 不能用 8 位浮点立即数表示 (±n/16·2^r, n 为 16-31, r 为 -3..4)" (binding-text b))]))
 
 ;; 字段 f 是否也由某个选项绑定 (如 <T> 的 size/Q) 决定
 (define (shared-with-choice? c f self)
