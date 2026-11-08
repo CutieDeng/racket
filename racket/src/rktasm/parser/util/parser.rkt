@@ -341,9 +341,11 @@
 ;;   - v.x.s@0     : SIMD lane 索引
 ;; 元素后缀严格匹配: B, H, S, D, Q 及 NEON 排列 (8B, 4S, 16b 等，大小写均可)
 ;; GPR (x, w) 不允许元素后缀
+;; 名字只含字母、数字、下划线: 原先除 . * @ / 外都收, x.n! 成了名为 "n!" 的寄存器,
+;; 写回记号 ! 丢了 (评审 1 R3-2)
 (define (parse-virtual-register str loc)
   ;; 先尝试 .element@index 语法 (SIMD lane 访问)
-  (match (regexp-match #rx"^([xwzvpbhsdq])\\.([^.\\*@/]+)(\\.(1?[0-9]?[BHSDQbhsdq]))(@([0-9]+))?(/([mz]))?$" str)
+  (match (regexp-match #rx"^([xwzvpbhsdq])\\.([A-Za-z0-9_]+)(\\.(1?[0-9]?[BHSDQbhsdq]))(@([0-9]+))?(/([mz]))?$" str)
     [(list _ kind-s name-s _ elem-s _ index-s _ pred-s)
      (ast-reg (string->symbol kind-s)
               (string->symbol name-s)
@@ -354,7 +356,7 @@
               loc)]
     [_
      ;; 再尝试 *group@index.element 语法 (寄存器组)
-     (match (regexp-match #rx"^([xwzvpbhsdq])\\.([^.\\*@/]+)(\\*([0-9]+))?(@([0-9]+))?(\\.(1?[0-9]?[BHSDQbhsdq]))?(/([mz]))?$" str)
+     (match (regexp-match #rx"^([xwzvpbhsdq])\\.([A-Za-z0-9_]+)(\\*([0-9]+))?(@([0-9]+))?(\\.(1?[0-9]?[BHSDQbhsdq]))?(/([mz]))?$" str)
        [(list _ kind-s name-s _ group-s _ index-s _ elem-s _ pred-s)
         (ast-reg (string->symbol kind-s)
                  (string->symbol name-s)

@@ -18,10 +18,13 @@
 (require "../util/print.rkt"
          "../util/use-def.rkt"
          "../util/effects.rkt"
+         "../util/reg-constraints.rkt"
          "../util/store.rkt")
 
 (provide instruction-roles/cached
-         instruction-effects/cached)
+         instruction-effects/cached
+         instruction-encoding/cached
+         register-constraints/cached)
 
 (define by-instruction (make-weak-hasheq))
 (define by-text (make-hash))
@@ -42,7 +45,21 @@
   (define e (car (match/cached ins)))
   (and e (encoding-effects e)))
 
+(define (instruction-encoding/cached ins)
+  (car (match/cached ins)))
+
+;; 虚拟寄存器的编号约束 (reg-constraints.rkt)。约束里是 AST 的 ast-reg, 按指令对象缓存;
+;; 编码没有编号约束的直接为空表
+(define constraints-by-instruction (make-weak-hasheq))
+(define (register-constraints/cached ins)
+  (define e (instruction-encoding/cached ins))
+  (if (and e (register-number-constrained? e))
+      (hash-ref! constraints-by-instruction ins
+                 (lambda () (register-constraints (current-grammar) ins)))
+      '()))
+
 ;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
 (provide grammar-use-def-implementation)
 (define grammar-use-def-implementation
-  (grammar-use-def-impl instruction-effects/cached instruction-roles/cached))
+  (grammar-use-def-impl instruction-effects/cached instruction-roles/cached
+                        instruction-encoding/cached register-constraints/cached))

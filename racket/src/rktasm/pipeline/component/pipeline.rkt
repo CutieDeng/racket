@@ -157,7 +157,9 @@
   (define debug? (> debug-level 0))
 
   ;; fpr-temps: 禁用作 FPR 溢出临时寄存器的 FPR (rewriter.rkt fpr-spill-temps-needed)
-  (let loop ([current-fn fn] [iter 0] [fpr-temps '()])
+  ;; gpr-temps?: 是否已禁用 GPR 溢出临时寄存器 x16/x17 (ABI 本身不禁用时; 评审 1 R5-4)
+  ;; pred-temps: 禁用作谓词溢出临时寄存器的谓词寄存器
+  (let loop ([current-fn fn] [iter 0] [fpr-temps '()] [gpr-temps? #f] [pred-temps '()])
     (when debug?
       (printf "=== 寄存器分配迭代 ~a ===\n" iter))
 
@@ -171,8 +173,12 @@
       (printf "变量数: ~a\n" (fn-liveness-num-vars liveness)))
 
     ;; 2. 构建干涉图（3 张分离的图）
-    (define mig (build-interference-graphs current-fn liveness
-                                           #:abi (abi-ban-fpr-regs abi fpr-temps)))
+    (define mig (build-interference-graphs
+                 current-fn liveness
+                 #:abi (abi-ban-pred-regs
+                        (abi-ban-fpr-regs (if gpr-temps? (abi-ban-gpr-regs abi '(16 17)) abi)
+                                          fpr-temps)
+                        pred-temps)))
     (when (>= debug-level 2)
       (printf "干涉图:\n")
       (when (mig-gpr mig)
@@ -205,15 +211,32 @@
     ;; FPR 溢出要的临时寄存器多于已禁用的: 多禁用几个, 重新着色
     (define fpr-temps-needed
       (if (> (pvector-length spilled) 0) (fpr-spill-temps-needed current-fn alloc-result) 0))
+    (define pred-temps-needed
+      (if (> (pvector-length spilled) 0) (pred-spill-temps-needed current-fn alloc-result) 0))
+    ;; GPR 溢出 (含重物化) 经 x16/x17 装载存回; ABI 允许分配它们时先禁用再着色
+    (define gpr-temps-needed?
+      (and (not gpr-temps?)
+           (for/or ([r (in-pvector spilled)]) (eq? (reg-id-class r) 'gpr))
+           (for/or ([n (in-list '(16 17))])
+             (reg-allocatable? (abi-config-gpr effective-abi) n))))
 
     (cond
+      [(and gpr-temps-needed? (spill-allowed? spill-cfg))
+       (loop current-fn (add1 iter) fpr-temps #t pred-temps)]
+      [(and (> pred-temps-needed (length pred-temps)) (spill-allowed? spill-cfg))
+       (define pool (pred-spill-temp-pool current-fn))
+       (when (< (length pool) pred-temps-needed)
+         (error 'run-regalloc-pipeline
+                "函数 ~a 的谓词溢出要 ~a 个临时寄存器, p0-p7 里本函数没直接写出的只有 ~a 个"
+                (asm-function-name current-fn) pred-temps-needed (length pool)))
+       (loop current-fn (add1 iter) fpr-temps gpr-temps? (take pool pred-temps-needed))]
       [(and (> fpr-temps-needed (length fpr-temps)) (spill-allowed? spill-cfg))
        (define pool (fpr-spill-temp-pool current-fn))
        (when (< (length pool) fpr-temps-needed)
          (error 'run-regalloc-pipeline
                 "函数 ~a 的 FPR 溢出要 ~a 个临时寄存器, v16-v31 里本函数没直接写出的只有 ~a 个"
                 (asm-function-name current-fn) fpr-temps-needed (length pool)))
-       (loop current-fn (add1 iter) (take pool fpr-temps-needed))]
+       (loop current-fn (add1 iter) (take pool fpr-temps-needed) gpr-temps? pred-temps)]
       ;; 有溢出
       [(> (pvector-length spilled) 0)
        (cond
@@ -228,8 +251,9 @@
           (define rewritten-fn (rewrite-function current-fn/debug alloc-result
                                                   #:abi effective-abi
                                                   #:abi-info-map abi-info-map
-                                                  #:fpr-temps fpr-temps))
-          (loop rewritten-fn (add1 iter) fpr-temps)])]
+                                                  #:fpr-temps fpr-temps
+                                                  #:pred-temps pred-temps))
+          (loop rewritten-fn (add1 iter) fpr-temps gpr-temps? pred-temps)])]
 
       ;; 无溢出 - 完成
       [else
@@ -237,11 +261,13 @@
        (define rewritten-fn (rewrite-function current-fn/debug alloc-result
                                                #:abi effective-abi
                                                #:abi-info-map abi-info-map
-                                               #:fpr-temps fpr-temps))
+                                               #:fpr-temps fpr-temps
+                                               #:pred-temps pred-temps))
 
        ;; 5. 处理 save!/load! 指令
        (define sl-context (analyze-save-load rewritten-fn alloc-result
-                                              #:abi effective-abi))
+                                              #:abi effective-abi
+                                              #:abi-info-map abi-info-map))
 
        ;; 检查是否有 save!/load!
        (define has-save-load?

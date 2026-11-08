@@ -216,3 +216,26 @@ LD64B/ST64B/ST64BV/ST64BV0 的 Xt 指 Xt..Xt+7，八个寄存器成组（`group?
 - R5-3：重物化要求 def 是同一基本块里的一条链（恰好一条 MOVZ/MOVN 起头，其后只有 MOVK）。两条路径各自 MOVZ 时原先把两条连放，取到后一条的值。
 
 **实测**。评审的复现：fpr40all/fpr40 bad 8000→0、ne_34_20 8000→0、remat26/30/40 1000→0；review-2/e2e 的 SABAL、gather、gath2、PACIA、SCLAMP、BIC 输出按读写正确。crypto/asm 44/44（Apple、ELF）、ASMP_SCHED=1 44/44、example 38/38 与改前逐字节相同；regen.sh check 为既有两处 DRIFT（keccak、p256）；全套件 747 测 1 错（既有 gnu-writer 语料把 x86 .asm 当 AArch64 解析）。新增 test/regalloc-roles-e2e-test.rkt、test/regalloc-spill-native-test.rkt，use-def-test、mrs-grammar-test 补例。
+
+## 11. 评审 1 B 组：溢出重写、ABI 与寄存器编号约束（2026-11-08）
+
+**溢出临时寄存器与帧**：
+- R5-4：omul 一类 ABI 不禁用 x16/x17。分配出现 GPR 溢出且 x16/x17 可分配时，先禁用它们再着色；重写时临时寄存器还避开指令前后活着的物理寄存器（用户直接写的 x16/x17）。
+- R5-5：手写序言（`stp x29, x30, [sp, #-16]!`）、没有 `.restore` 时，插入的 `sub sp` 在弹出帧记录（`ldp x29, x30, [sp], #n`）之前还回；找不到还回的位置时报错。
+- R5-6：用户把 `[x29, #-k]` 当局部量时，溢出槽排在最深的 k 之下（这一段一并由插入的 `sub sp` 预留）。
+- R5-9：FPR 溢出槽偏移超出 -256 时地址物化进空闲 GPR（没有就借一个，压栈包住）。
+- R5-12：naked ABI 禁用 x18（Apple 平台保留）。
+- R5-7：`is-sp-reg?` 只认 GPR（`add z31, z31, z6` 原先被当成写 sp）。
+- 新发现：`.save all` 只保存本函数用到的被调者保存寄存器，调用声明了别的 ABI 的函数时（aapcs64 函数 bl 一个 omul 函数）不保存被调方可改的 x19/x20。现在按被调方声明的 ABI 把它不保存、本函数要保存的也算进 `all`。
+
+**可伸缩值的溢出（R5-8）**：z 原先按 128 位 q 存取（VL > 128 丢高位），谓词当 GPR 存取（`whilelo p16.s`、`str x16`，汇编器不收）。现在 z 与谓词进按 VL 计的溢出区（`pipeline/util/regalloc/sve-spill.rkt`）：定长溢出区之下 `addvl sp, sp, #-K`；z 槽 `[Xb, #-(j+1), mul vl]`，谓词槽以 PL 为单位排在 z 槽之下；谓词临时寄存器按需从 p7 往下禁用（控制谓词字段多为 3 位）。栈平衡检查另记 addvl 的 VL 个数。输出 clang 与 GNU as 都收；**本机无 SVE，运行时未验证**。
+
+**虚拟寄存器的编号约束（R1-11）**：校验时虚拟寄存器按出现序取替代编号，字段比寄存器堆窄（MUL 按 .H 元素的 `<Vm>` 只有 V0-V15、SVE 按元素的 `<Zm>`）、成对（CASP `<Xs>, <X(s+1)>`）、对齐（SME2 多向量列表）对它们恒过，分配出的寄存器汇编器不收。
+- `grammar/util/reg-constraints.rkt`（纯）：对字段窄于寄存器堆或有序列的编码，逐个试编号（其余虚拟寄存器放在不冲突处、列表连续），求出每个虚拟寄存器操作数可取的编号与须连续的组及首个编号；结果缓存在 `grammar/component/use-def.rkt`（接口新增 `register-constraints/cached`、`instruction-encoding/cached`）。
+- 分配：编号限制化成与不可取物理寄存器的干涉；组带对齐。组着色改在物理编号上找连续与对齐（原先在颜色上找，x16-x18 禁用时颜色 15、16 是 x15、x19）；组的成员不参与合并（原先合并后的成员颜色别的结点看不到，CASP 的 x.a 与 x.c 分到同一寄存器）。
+- 校验与匹配：替代编号从 0 起不成时，再试 4、8、16 起（与物理寄存器并用时从 0 数会错开对齐）。
+- 重写后，有编号约束的指令再按 MRS 查一次，不合时报错（溢出临时寄存器 v16 起不满足 V0-V15 时）。
+
+**R3-2**：虚拟寄存器名只收字母、数字、下划线；原先 `x.n!` 读成名为 `n!` 的寄存器，写回记号丢失。
+
+**实测**。评审 5 的程序（`scratchpad review-5/t`）：omul n=40 包装后 bad 33000→0；手写序言 m30man、FP 局部量 fpl30 由段错误到 bad=0；f60 由内部错误到 bad=0；naked n=40 不再用 x18。CASP 与 MUL .H 按元素用虚拟寄存器在压力下分配，运行结果与 C 一致。新增用例在 test/regalloc-spill-native-test.rkt（16 例）与 test/regalloc-roles-e2e-test.rkt（可伸缩溢出、`x.n!`）。

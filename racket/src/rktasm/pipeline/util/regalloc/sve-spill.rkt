@@ -1,0 +1,84 @@
+#lang racket/base
+
+;; ============================================================
+;; pipeline/util/regalloc/sve-spill.rkt - 可伸缩值的溢出槽 (纯)
+;; ============================================================
+;;
+;; SVE 的 z 寄存器是 VL 字节、谓词 p 是 VL/8 字节, VL 在运行时才知道。原先溢出时
+;; z 按 128 位 q 存取 (VL > 128 时丢高位), 谓词当 GPR 存取 (评审 1 R5-8)。
+;;
+;; 布局: 定长溢出区 (S 字节, 由 `sub sp, sp, #S` 预留, 位于 [fp-S, fp)) 之下再用
+;; `addvl sp, sp, #-K` 预留 K 个 VL; 记 B = fp - S:
+;;   z 槽 j (0 起):  [B - (j+1)·VL, B - j·VL)      ldr/str z, [Xb, #-(j+1), mul vl]
+;;   p 槽 k (0 起):  z 槽之下, 以 PL = VL/8 为单位    ldr/str p, [Xb, #-(8·nz + k + 1), mul vl]
+;; K = nz + ⌈np/8⌉。立即数范围 [-256, 255] (z 以 VL、p 以 PL 计)。
+
+(require racket/list
+         "../../../parser/util/ast.rkt"
+         "types.rkt")
+
+(provide (struct-out sve-slot)
+         scalable-vreg-ids
+         sve-slot-assignment
+         sve-units
+         sve-access-instruction
+         sve-adjust-instruction)
+
+;; kind: 'z | 'p; index: 槽序号
+(struct sve-slot (kind index) #:transparent)
+
+;; 函数里以 z 写出的虚拟寄存器名 (同名的 v/q 视图也是这个值)
+(define (scalable-vreg-ids fn-instructions)
+  (define (regs-of op)
+    (cond
+      [(ast-reg? op) (list op)]
+      [(ast-reglist? op) (ast-reglist-regs op)]
+      [(ast-mem? op) (filter ast-reg? (list (ast-mem-base op) (ast-mem-offset op)))]
+      [(ast-form? op) (filter ast-reg? (ast-form-pieces op))]
+      [else '()]))
+  (for*/fold ([ids '()] #:result (remove-duplicates ids))
+             ([ins (in-list fn-instructions)]
+              #:when (ast-ins? ins)
+              [op (in-list (ast-ins-operands ins))]
+              [r (in-list (regs-of op))])
+    (if (and (eq? (ast-reg-kind r) 'z) (symbol? (ast-reg-id r)))
+        (cons (ast-reg-id r) ids)
+        ids)))
+
+;; 溢出的可伸缩值 -> sve-slot (reg-om)。z-ids: scalable-vreg-ids;
+;; members: reg-id -> 合并进它的虚拟寄存器 id 表 (含自身)
+(define (sve-slot-assignment spilled z-ids members)
+  (define-values (m nz np)
+    (for/fold ([m reg-om-empty] [nz 0] [np 0])
+              ([r (in-list spilled)])
+      (cond
+        [(eq? (reg-id-class r) 'predicate)
+         (values (reg-om-set m r (sve-slot 'p np)) nz (add1 np))]
+        [(and (eq? (reg-id-class r) 'fpr)
+              (for/or ([id (in-list (members r))]) (memq id z-ids)))
+         (values (reg-om-set m r (sve-slot 'z nz)) (add1 nz) np)]
+        [else (values m nz np)])))
+  (values m nz np))
+
+(define (sve-units nz np)
+  (+ nz (quotient (+ np 7) 8)))
+
+;; ldr/str 可伸缩值: op 'ldr | 'str; temp: 临时寄存器号; base: 地址寄存器号 (Xb = fp - S)
+(define (sve-access-instruction op slot temp nz base loc)
+  (define imm
+    (case (sve-slot-kind slot)
+      [(z) (- (add1 (sve-slot-index slot)))]
+      [(p) (- (+ (* 8 nz) (sve-slot-index slot) 1))]))
+  (unless (<= -256 imm)
+    (error 'sve-spill "可伸缩溢出槽过多: ~a 槽偏移 ~a 超出 [-256, 255]" (sve-slot-kind slot) imm))
+  (ast-ins op #f
+           (list (ast-reg (sve-slot-kind slot) temp #f #f #f #f no-srcloc)
+                 (ast-mem (ast-reg 'x base #f #f #f #f no-srcloc)
+                          (ast-imm imm no-srcloc) 'offset
+                          (ast-shift '|mul vl| #f no-srcloc) #f no-srcloc))
+           loc))
+
+;; addvl sp, sp, #n
+(define (sve-adjust-instruction n loc)
+  (define sp (ast-reg 'x 'sp #f #f #f #f no-srcloc))
+  (ast-ins 'addvl #f (list sp sp (ast-imm n no-srcloc)) loc))

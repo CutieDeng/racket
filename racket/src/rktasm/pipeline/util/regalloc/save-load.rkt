@@ -23,6 +23,7 @@
 
 (require "../../../semantic/util/control-flow.rkt"
          "../../../semantic/util/use-def.rkt"
+         (only-in "../../../semantic/util/branch-info.rkt" call-instruction?)
          "../../../parser/util/ast.rkt"
          "../../../parser/util/frontend.rkt"  ; for format-srcloc
          "types.rkt"
@@ -170,7 +171,8 @@
 ;; abi           : abi-config
 ;; → save-load-context
 (define (analyze-save-load fn alloc-result [config default-save-load-config]
-                            #:abi [abi arm64-abi])
+                            #:abi [abi arm64-abi]
+                            #:abi-info-map [abi-info-map #f])
   ;; assignment : reg-om[reg-id → color]
   (define assignment (alloc-result-assignment alloc-result))
   ;; coalesced : reg-om[reg-id → reg-id]
@@ -178,8 +180,8 @@
 
   ;; 收集 'all' 模式需要的 callee-saved 寄存器
   ;; used-callee-saved-* : (listof integer) — 物理寄存器编号
-  (define used-callee-saved-gpr (collect-used-callee-saved fn alloc-result abi 'gpr))
-  (define used-callee-saved-fpr (collect-used-callee-saved fn alloc-result abi 'fpr))
+  (define used-callee-saved-gpr (collect-used-callee-saved fn alloc-result abi 'gpr abi-info-map))
+  (define used-callee-saved-fpr (collect-used-callee-saved fn alloc-result abi 'fpr abi-info-map))
   (define used-callee-saved-sve-z
     (if (save-load-config-sve-enabled? config)
         (collect-used-callee-saved fn alloc-result abi 'sve-z)
@@ -372,6 +374,7 @@
 ;; - mov sp, fp      → sp-offset = fp-offset (if valid)
 ;; - mov fp, sp      → fp-offset = sp-offset
 ;; - 其他 FP 写入    → fp-offset = #f
+;; - addvl sp, sp, #K → vl += K (按 VL 计, 单独记; 可伸缩溢出区, sve-spill.rkt)
 ;; - 其他 SP 修改    → sp-offset = 'unknown
 ;;
 ;; 栈状态:
@@ -406,16 +409,23 @@
                         [fp #f]       ; FP 保存的 SP 偏移值，#f 表示无效
                         [active? #f]  ; 是否在 save! 之后
                         [uc #f]       ; 导致 unknown 的原因
+                        [vl 0]        ; addvl 累计的 VL 个数
                         #:result ws)
                        ([ins (in-pvector (basic-block-instructions block))]
                         [i (in-naturals)])
                (define now-active? (or active? (= i first-save-idx)))
                (if (not now-active?)
-                   (values ws sp fp #f uc)
+                   (values ws sp fp #f uc vl)
                    (let ()
                      ;; 分析指令对栈状态的影响
+                     (define new-vl
+                       (match (analyze-stack-effect ins)
+                         [(list 'addvl-sp k) (+ vl k)]
+                         [_ vl]))
                      (define-values (new-sp new-fp new-uc)
                        (match (analyze-stack-effect ins)
+                         [(list 'addvl-sp _)
+                          (values sp fp uc)]
                          [(list 'sub-sp n)
                           (values (if (number? sp) (- sp n) sp) fp uc)]
                          [(list 'add-sp n)
@@ -458,9 +468,13 @@
                                 (cons (format "警告 [~a] ~a: load! 处栈不平衡，SP 偏移 = ~a 字节"
                                               fn-name loc-str new-sp)
                                       ws)]
-                               [_ ws]))))
+                               [_ (if (zero? new-vl)
+                                      ws
+                                      (cons (format "警告 [~a] ~a: load! 处栈不平衡，SP 偏移 = ~a 个 VL"
+                                                    fn-name loc-str new-vl)
+                                            ws))]))))
 
-                     (values new-ws new-sp new-fp #t new-uc))))))))
+                     (values new-ws new-sp new-fp #t new-uc new-vl))))))))
 
      (reverse result-warnings)]))
 
@@ -518,6 +532,11 @@
      (define op (ast-ins-mnemonic ins))
      (define operands (ast-ins-operands ins))
      (match op
+       ['addvl
+        (match operands
+          [(list (? is-sp-reg?) (? is-sp-reg?) (? ast-imm? imm)) (list 'addvl-sp (ast-imm-value imm))]
+          [(list (? is-sp-reg?) _ ...) '(write-sp)]
+          [_ '(none)])]
        ['sub
         (match operands
           [(list (? is-sp-reg?) (? is-sp-reg?) (? ast-imm? imm) _ ...)
@@ -572,8 +591,10 @@
     [_ '(none)]))
 
 ;; 判断是否是 SP 寄存器
+;; 只认 GPR: v31/z31 作目的不是写 sp (评审 1 R5-7)
 (define (is-sp-reg? op)
   (and (ast-reg? op)
+       (memq (ast-reg-kind op) '(x w))
        (match (ast-reg-id op)
          [(or 'sp 31) #t]
          [_ #f])))
@@ -659,7 +680,9 @@
 ;; abi          : abi-config
 ;; class        : 'gpr | 'fpr | 'sve-z | 'sve-p
 ;; → (listof integer) — 升序排列的物理寄存器编号
-(define (collect-used-callee-saved fn alloc-result abi class)
+;; abi-info-map: 有时, 被调方按其声明 ABI 不保存而本函数要保存的寄存器也算 (调用会改
+;; 它们: aapcs64 函数 bl 一个 omul 函数, x19/x20 由 omul 随意用)
+(define (collect-used-callee-saved fn alloc-result abi class [abi-info-map #f])
   ;; assignment : reg-om[reg-id → color]
   (define assignment (alloc-result-assignment alloc-result))
 
@@ -723,9 +746,36 @@
                 (intbits-set bs reg-num)
                 bs)))
 
+        (define regs-with-calls
+          (intbits-union regs-final
+                         (intbits-intersect callee-saved
+                                            (call-clobbers fn abi-info-map abi-class))))
+
         ;; intbits 自然有序，直接转为升序列表
-        (for/list ([i (in-intbits regs-final)])
+        (for/list ([i (in-intbits regs-with-calls)])
           i))))
+
+;; 调用改写的寄存器: 被调方有声明 ABI 时为其不保存的全部 (num-regs 之内去掉 preserved);
+;; 没有声明的 (外部函数、blr) 按调用约定只改调用者保存的, 与本函数要保存的不相交, 不计
+(define (call-clobbers fn abi-info-map abi-class)
+  (if (not abi-info-map)
+      intbits-empty
+      (for*/fold ([bs intbits-empty])
+                 ([kv (in-intmap-pairs (asm-function-blocks fn))]
+                  [ins (in-pvector (basic-block-instructions (cdr kv)))]
+                  #:when (and (ast-ins? ins) (call-instruction? ins)))
+        (define ops (ast-ins-operands ins))
+        (define target (and (pair? ops) (ast-label? (car ops)) (ast-label-name (car ops))))
+        (define info (and target (get-function-abi-info abi-info-map target)))
+        (define declared (and info (function-abi-info-declared-abi info)))
+        (define cfg (and declared (abi-get-class-config declared abi-class)))
+        (if cfg
+            (intbits-union bs
+                           (intbits-subtract
+                            (for/fold ([a intbits-empty]) ([i (in-range (reg-class-config-num-regs cfg))])
+                              (intbits-set a i))
+                            (reg-class-config-preserved cfg)))
+            bs))))
 
 (define (extract-physical-callee-saved op class callee-saved)
   (match op

@@ -203,7 +203,7 @@
 | 组件 | 接口字段 |
 |---|---|
 | `grammar/component/store.rkt` | `current-grammar` |
-| `grammar/component/use-def.rkt` | `instruction-roles/cached`、`instruction-effects/cached` |
+| `grammar/component/use-def.rkt` | `instruction-roles/cached`、`instruction-effects/cached`、`instruction-encoding/cached`、`register-constraints/cached` |
 | `parser/component/frontend.rkt` | `parse-file`、`parse-string` |
 | `parser/component/gnu-parser.rkt` | `parse-gnu-line/state` |
 | `parser/component/parser.rkt` | `parse-directive/stx` |

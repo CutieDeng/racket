@@ -19,6 +19,7 @@
          "match.rkt"
          "check.rkt"
          "print.rkt"
+         (only-in "normalize.rkt" virtual-register-bases)
          "roles.rkt")
 
 (provide instruction-roles
@@ -26,15 +27,33 @@
          instruction-match)
 
 ;; 第一个通过检查的 (values 编码 绑定 区间), 或 (values #f #f #f)。寄存器列表
-;; 先按逗号写法匹配, 不成再按区间写法 (print.rkt)
+;; 先按逗号写法匹配, 不成再按区间写法 (print.rkt); 有虚拟寄存器时再按其他替代编号的
+;; 起点试 (normalize.rkt virtual-register-bases)
 (define (instruction-match g ins)
-  (define-values (e binds spans) (instruction-match/text g ins #f))
-  (if (or e (not (ormap ast-reglist? (ast-ins-operands ins))))
-      (values e binds spans)
-      (instruction-match/text g ins #t)))
+  (define lists? (ormap ast-reglist? (ast-ins-operands ins)))
+  (define bases (if (has-virtual-register? ins) virtual-register-bases '(0)))
+  (let loop ([bases bases])
+    (cond
+      [(null? bases) (values #f #f #f)]
+      [else
+       (define-values (e binds spans) (instruction-match/text g ins #f (car bases)))
+       (cond
+         [e (values e binds spans)]
+         [lists?
+          (define-values (e2 binds2 spans2) (instruction-match/text g ins #t (car bases)))
+          (if e2 (values e2 binds2 spans2) (loop (cdr bases)))]
+         [else (loop (cdr bases))])])))
 
-(define (instruction-match/text g ins ranges?)
-  (define-values (text spans) (instruction->text ins #:ranges? ranges?))
+(define (has-virtual-register? ins)
+  (for/or ([op (in-list (ast-ins-operands ins))])
+    (cond [(ast-reg? op) (symbol? (ast-reg-id op))]
+          [(ast-reglist? op) (ormap (lambda (r) (symbol? (ast-reg-id r))) (ast-reglist-regs op))]
+          [(ast-mem? op) (for/or ([r (list (ast-mem-base op) (ast-mem-offset op))])
+                           (and (ast-reg? r) (symbol? (ast-reg-id r))))]
+          [else #f])))
+
+(define (instruction-match/text g ins ranges? [base 0])
+  (define-values (text spans) (instruction->text ins #:ranges? ranges? #:base base))
   (define mnemonic (string->symbol (car (regexp-match #px"^[^\\s]*" text))))
   (define hit
     (for*/first ([e (in-list (candidate-encodings g text))]
@@ -91,11 +110,16 @@
 (provide (struct-out grammar-use-def-impl)
          current-grammar-use-def-impl
          instruction-effects/cached
-         instruction-roles/cached)
-(struct grammar-use-def-impl (instruction-effects/cached instruction-roles/cached))
+         instruction-roles/cached
+         instruction-encoding/cached
+         register-constraints/cached)
+(struct grammar-use-def-impl (instruction-effects/cached instruction-roles/cached
+                              instruction-encoding/cached register-constraints/cached))
 (define current-grammar-use-def-impl (make-parameter #f))
 (define (grammar-use-def-impl-of who)
   (or (current-grammar-use-def-impl)
       (error who "no implementation installed for grammar/component/use-def.rkt (require driver/wiring.rkt)")))
 (define (instruction-effects/cached a0) ((grammar-use-def-impl-instruction-effects/cached (grammar-use-def-impl-of 'instruction-effects/cached)) a0))
 (define (instruction-roles/cached a0) ((grammar-use-def-impl-instruction-roles/cached (grammar-use-def-impl-of 'instruction-roles/cached)) a0))
+(define (instruction-encoding/cached a0) ((grammar-use-def-impl-instruction-encoding/cached (grammar-use-def-impl-of 'instruction-encoding/cached)) a0))
+(define (register-constraints/cached a0) ((grammar-use-def-impl-register-constraints/cached (grammar-use-def-impl-of 'register-constraints/cached)) a0))

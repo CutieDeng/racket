@@ -12,6 +12,7 @@
 (require "../../../semantic/util/control-flow.rkt"
          "../../../semantic/util/use-def.rkt"
          (only-in "../../../semantic/util/branch-info.rkt" call-instruction?)
+         (only-in "../../../grammar/util/use-def.rkt" register-constraints/cached)
          "../../../parser/util/ast.rkt"
          "liveness.rkt"
          "types.rkt"
@@ -31,6 +32,8 @@
   ;; 构建
   build-interference-graphs
   abi-ban-fpr-regs
+  abi-ban-gpr-regs
+  abi-ban-pred-regs
 
   ;; 跨调用 clobber 并集 (clobber-aware 分配用)
   compute-clobber-union-map
@@ -170,6 +173,19 @@
               (abi-config-fpr abi)
               (abi-config-pred abi)))
 
+;; 禁用一组 GPR (溢出临时寄存器 x16/x17: 有的 ABI 不禁用它们, 评审 1 R5-4)
+(define (abi-ban-gpr-regs abi reg-nums)
+  (for/fold ([a abi]) ([r (in-list reg-nums)]) (abi-ban-gpr-reg a r)))
+
+;; 禁用一组谓词寄存器 (可伸缩溢出的临时寄存器)
+(define (abi-ban-pred-regs abi reg-nums)
+  (if (null? reg-nums)
+      abi
+      (abi-config (abi-config-gpr abi)
+                  (abi-config-fpr abi)
+                  (for/fold ([cfg (abi-config-pred abi)]) ([r (in-list reg-nums)])
+                    (reg-class-ban-reg cfg r)))))
+
 ;; 禁用一组 FPR (溢出临时寄存器, rewriter.rkt fpr-spill-temps-needed)
 (define (abi-ban-fpr-regs abi reg-nums)
   (if (null? reg-nums)
@@ -193,7 +209,11 @@
   ;; 收集显式干涉约束（全局，稍后按类过滤）。约束里可能只出现
   ;; 物理寄存器；这些寄存器也必须成为图顶点，否则 virtual-vs-physical
   ;; 约束不会排除对应颜色。
-  (define all-interference-constraints (collect-interference-constraints fn))
+  ;; 编码对虚拟寄存器编号的约束 (成对、对齐、字段窄于寄存器堆) 也化成寄存器组与
+  ;; 干涉约束 (collect-encoding-constraints)
+  (define-values (encoding-groups encoding-pairs) (collect-encoding-constraints fn))
+  (define all-interference-constraints
+    (append (collect-interference-constraints fn) encoding-pairs))
 
   ;; 分类寄存器
   (define-values (gpr-regs fpr-regs pred-regs)
@@ -243,7 +263,7 @@
   (define all-move-edges (collect-move-edges fn reg-index))
 
   ;; 收集寄存器组（全局）
-  (define all-groups (collect-reg-groups fn reg-index))
+  (define all-groups (collect-reg-groups fn reg-index encoding-groups))
 
   ;; 收集跨调用活跃信息
   (define live-across-call (collect-live-across-call fn liveness index-reg))
@@ -503,7 +523,11 @@
   (unbox result))
 
 ;; 收集寄存器组
-(define (collect-reg-groups fn reg-index)
+;; encoding-groups: ((成员 reg-id ...) . 对齐) 表, 来自编码的约束; 寄存器列表按它取对齐,
+;; 不是寄存器列表的 (CASP 的 <Xs>, <X(s+1)>) 另成组
+(define (collect-reg-groups fn reg-index [encoding-groups '()])
+  (define alignment-of (for/hash ([g (in-list encoding-groups)]) (values (car g) (cdr g))))
+  (define list-members (make-hash))
   (define groups (pvector-empty))
   (fn-for-each-block fn
     (lambda (block)
@@ -518,9 +542,43 @@
                 (for/list ([ref (in-list refs)])
                   (reg-ref->reg-id ref)))
               (when (for/or ([m (in-list members)]) (reg-id-virtual? m))
-                (define group (make-reg-group members))
+                (hash-set! list-members members #t)
+                (define group (make-reg-group members #:alignment (hash-ref alignment-of members 1)))
                 (set! groups (pvector-cons-right groups group)))))))))
+  (for ([g (in-list encoding-groups)]
+        #:unless (hash-ref list-members (car g) #f))
+    (hash-set! list-members (car g) #t)
+    (set! groups (pvector-cons-right groups (make-reg-group (car g) #:alignment (cdr g)))))
   groups)
+
+;; 编码对虚拟寄存器编号的约束 (grammar/util/reg-constraints.rkt, 评审 1 R1-11)。
+;; 返回 (values 寄存器组表 干涉约束表): 组为 ((成员 reg-id ...) . 对齐); 不可取的编号
+;; 化成该虚拟寄存器 (组为首个成员) 与对应物理寄存器的干涉
+(define (collect-encoding-constraints fn)
+  (define (class-size cls) (case cls [(gpr) 31] [(predicate) 16] [else 32]))
+  (define (excluded rid allowed)
+    (if (reg-id-virtual? rid)
+        (for/list ([n (in-range (class-size (reg-id-class rid)))] #:unless (memv n allowed))
+          (cons rid (reg-id (reg-id-class rid) (canonical-width (reg-id-class rid)) n #f)))
+        '()))
+  (define (alignment starts)
+    (cond [(and (pair? starts) (andmap (lambda (n) (zero? (remainder n 4))) starts)) 4]
+          [(and (pair? starts) (andmap even? starts)) 2]
+          [else 1]))
+  (for*/fold ([groups '()] [pairs '()] #:result (values (reverse groups) pairs))
+             ([kv (in-intmap-pairs (asm-function-blocks fn))]
+              [ins (in-pvector (basic-block-instructions (cdr kv)))]
+              #:when (ast-ins? ins)
+              [c (in-list (register-constraints/cached ins))])
+    (match c
+      [(list 'range r allowed)
+       (values groups (append (excluded (ast-reg->reg-id r) allowed) pairs))]
+      [(list 'group regs starts)
+       ;; 组只交对齐; 起点的其他限制 (少见) 由重写后的检查报出 (rewriter.rkt
+       ;; check-register-numbers)。给首个成员连不可取起点的边不行: 着色按组内全部
+       ;; 成员的邻居取已用颜色, 奇数号全被占, 偶数起的一对也放不下
+       (define rids (map ast-reg->reg-id regs))
+       (values (cons (cons rids (alignment starts)) groups) pairs)])))
 
 ;; 收集 move 边
 (define (collect-move-edges fn reg-index)

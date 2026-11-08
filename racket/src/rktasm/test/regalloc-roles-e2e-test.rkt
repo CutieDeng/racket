@@ -159,8 +159,74 @@
      (check-false (for/or ([l (in-list ls)]) (regexp-match? #px"\\b[xw]30\\b|\\blr\\b" l))
                   (string-join ls "\n")))))
 
+;; ============================================================
+;; 可伸缩值的溢出 (评审 1 R5-8): z 按 VL、谓词按 PL 存取, 溢出区由 addvl 预留
+;; ============================================================
+
+(define (pred-spill-source n)
+  (string-append
+   ".asmp.function pv export\npv:\n  .save all\n  mov fp, sp\n"
+   (string-append* (for/list ([i n]) (format "  whilelo p.q~a.s, xzr, x~a\n" i (modulo i 8))))
+   "  ptrue p.acc.s\n"
+   (string-append* (for/list ([i n]) (format "  and p.acc.b, p.acc/z, p.acc.b, p.q~a.b\n" i)))
+   "  ptrue p0.s\n  mov z0.s, #0\n  mov z0.s, p.acc/m, #1\n  st1w {z0.s}, p0, [x0]\n"
+   "  .restore all\n  ret\n.asmp.end_function\n"))
+
+(define (z-spill-source n)
+  (string-append
+   ".asmp.function sv export\nsv:\n  .save all\n  mov fp, sp\n  ptrue p0.d\n"
+   (string-append* (for/list ([i n]) (format "  ld1d {z.v~a.d}, p0/z, [x0, #~a, mul vl]\n" i (modulo i 8))))
+   "  add z.s.d, z.v0.d, z.v1.d\n"
+   (string-append* (for/list ([i (in-range 2 n)]) (format "  add z.s.d, z.s.d, z.v~a.d\n" i)))
+   "  st1d {z.s.d}, p0, [x1]\n  .restore all\n  ret\n.asmp.end_function\n"))
+
+(define (clang-accepts? asm)
+  (define clang (find-executable-path "clang"))
+  (or (not clang)
+      (let ([dir (make-temporary-file "asmp-sve-~a" 'directory)])
+        (dynamic-wind
+          void
+          (lambda ()
+            (define f (build-path dir "t.s"))
+            (call-with-output-file f (lambda (o) (display asm o)))
+            (parameterize ([current-error-port (open-output-nowhere)])
+              (system* clang "-c" "--target=aarch64-linux-gnu" "-march=armv9-a+sve2"
+                       (path->string f) "-o" (path->string (build-path dir "t.o")))))
+          (lambda () (delete-directory/files dir))))))
+
+(define sve-spill-tests
+  (test-suite
+   "可伸缩值的溢出"
+
+   (test-case "谓词按 PL 存取, 不当 GPR"
+     (define asm (assemble-gnu (pred-spill-source 20)))
+     (define ls (instruction-lines asm))
+     (check-not-false (member "addvl sp, sp, #-1" ls) (string-join ls "\n"))
+     (check-not-false (member "addvl sp, sp, #1" ls))
+     (check-true (for/or ([l ls]) (regexp-match? #px"^str p[0-7], \\[x29, #-[0-9]+, mul vl\\]$" l)))
+     (check-false (for/or ([l ls]) (regexp-match? #px"\\bp(1[6-9]|[2-9][0-9])\\b" l)))
+     (check-true (clang-accepts? asm)))
+
+   (test-case "z 按 VL 存取, 不按 q"
+     (define asm (assemble-gnu (z-spill-source 40)))
+     (define ls (instruction-lines asm))
+     (check-true (for/or ([l ls]) (regexp-match? #px"^addvl sp, sp, #-[0-9]+$" l)))
+     (check-true (for/or ([l ls]) (regexp-match? #px"^str z[0-9]+, \\[x29, #-[0-9]+, mul vl\\]$" l)))
+     (check-false (for/or ([l ls]) (regexp-match? #px"^(ldr|str) q" l)) (string-join ls "\n"))
+     (check-true (clang-accepts? asm)))))
+
+(define parse-tests
+  (test-suite
+   "虚拟寄存器名"
+   (test-case "x.n! 不是寄存器名 (评审 1 R3-2)"
+     (check-exn exn:fail?
+                (lambda ()
+                  (parameterize ([current-error-port (open-output-nowhere)]
+                                 [current-output-port (open-output-nowhere)])
+                    (assemble-gnu (function "  mov x.n, x2" "  cpyfp [x0]!, [x1]!, x.n!"))))))))
+
 (module+ main
-  (void (run-tests roles-e2e-tests)))
+  (void (run-tests roles-e2e-tests) (run-tests sve-spill-tests) (run-tests parse-tests)))
 
 (module+ test
-  (void (run-tests roles-e2e-tests)))
+  (void (run-tests roles-e2e-tests) (run-tests sve-spill-tests) (run-tests parse-tests)))

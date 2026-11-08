@@ -235,7 +235,17 @@
   (cond
     [(not normalized) (validate-instruction ins)]
     [else
-     (define mrs (validate-text (current-grammar) normalized))
+     ;; 虚拟寄存器的替代编号从 0 起不成 (成对、对齐) 时, 试其他起点 (normalize.rkt)
+     (define mrs
+       (let ([first (validate-text (current-grammar) normalized)])
+         (if (or (eq? (car first) 'ok) (not (regexp-match? #px"(?<![a-z0-9_.])[xwbhsdqvzp]\\.[a-z_]" (string-downcase text))))
+             first
+             (or (for*/first ([b (in-list (cdr virtual-register-bases))]
+                              [t (in-value (instruction-text text #:base b))]
+                              [r (in-value (and t (validate-text (current-grammar) t)))]
+                              #:when (and r (eq? (car r) 'ok)))
+                   r)
+                 first))))
      (define legacy
        (and (or (eq? mode 'compare) (eq? (car mrs) 'no-syntax))
             (validate-instruction ins)))

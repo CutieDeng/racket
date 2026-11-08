@@ -253,9 +253,13 @@
     [(equal? u v)
      (add-worklist (struct-copy allocator-state st1
                                 [coalesced-moves (cons move (allocator-state-coalesced-moves st1))]) u)]
+    ;; 寄存器组的成员不合并: 组着色直接给成员定颜色, 别的结点经代表查它的颜色时
+    ;; 看不到 (CASP x.a 与 x.c 分到同一寄存器; 评审 1 R1-11)
     [(or (let ([vi (reg-om-ref (allocator-state-reg-index st1) v #f)])
            (and vi (intbits-ref (allocator-state-precolored st1) vi)))
-         (effective-interferes? st1 u v))
+         (effective-interferes? st1 u v)
+         (group-member? st1 u)
+         (group-member? st1 v))
      (let ([st2 (struct-copy allocator-state st1
                              [constrained-moves (cons move (allocator-state-constrained-moves st1))])])
        (add-worklist (add-worklist st2 u) v))]
@@ -264,6 +268,10 @@
     [else
      (struct-copy allocator-state st1
                   [active-moves (cons move (allocator-state-active-moves st1))])]))
+
+(define (group-member? state reg)
+  (for/or ([g (in-pvector (ig-get-groups (allocator-state-ig state)))])
+    (and (member reg (reg-group-members g)) #t)))
 
 (define (get-alias state reg)
   (define idx (reg-om-ref (allocator-state-reg-index state) reg #f))
@@ -533,13 +541,23 @@
                   [neighbor-color (intbits-set u neighbor-color)]
                   [else u]))))))
 
-    (define start-color (find-consecutive-colors k group-size alignment used-colors))
+    ;; 连续与对齐是物理寄存器编号上的 (颜色与编号之间有禁用寄存器的空隙: x16-x18
+    ;; 禁用时颜色 15、16 是 x15、x19; 评审 1 R1-11)
+    (define class (reg-id-class (car members)))
+    (define nregs (case class [(gpr) 31] [(predicate) 16] [else 32]))
+    (define start-reg
+      (for/first ([r (in-range 0 (- nregs (sub1 group-size)))]
+                  #:when (zero? (remainder r alignment))
+                  #:when (for/and ([j (in-range group-size)])
+                           (define c (abi-reg->color abi class (+ r j)))
+                           (and c (< c k) (not (intbits-ref used-colors c)))))
+        r))
 
-    (if start-color
+    (if start-reg
         (for/fold ([s st])
                   ([m (in-list members)]
                    [offset (in-naturals)])
-          (define color (+ start-color offset))
+          (define color (abi-reg->color abi class (+ start-reg offset)))
           (define idx (reg-om-ref (allocator-state-reg-index s) m #f))
           (struct-copy allocator-state s
                        [color-map (reg-om-set (allocator-state-color-map s) m color)]

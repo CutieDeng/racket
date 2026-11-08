@@ -26,7 +26,8 @@
          "../../syntax/util/constraint.rkt"
          "../../syntax/util/memory-spec.rkt")
 
-(provide check-bindings)
+(provide check-bindings
+         sequence-displays)
 
 ;; enc: 编码名 父编码名 encoded-in 字段宽度 固定位 (见 compile.rkt); text 为指令文本
 (define (check-bindings rules enc-id parent encoded-in widths-alist fixed-alist mnemonic binds text)

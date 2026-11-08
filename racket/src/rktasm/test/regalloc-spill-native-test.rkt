@@ -96,6 +96,124 @@ int main(void){
 C
           n nv))
 
+;; n 个 GPR 值做 3 轮 madd 链 (gen_gpr): 函数 ABI、保存方式、手写序言、FP 相对局部量可选
+(define (gpr-source n #:name [name "gf"] #:abi [abi "aapcs64"] #:export? [export? #t]
+                    #:save [save "all"] #:manual? [manual? #f] #:fp-local? [fp-local? #f])
+  (define (p fmt . a) (string-append (apply format fmt a) "\n"))
+  (string-append
+   (p ".asmp.function ~a abi=~a~a" name abi (if export? " export" "")) (p "~a:" name)
+   (if manual?
+       (string-append (p "  stp x29, x30, [sp, #-16]!") (p "  mov x29, sp")
+                      (string-append* (for/list ([i (in-range 19 29 2)]) (p "  stp x~a, x~a, [sp, #-16]!" i (add1 i)))))
+       (string-append (p "  .save ~a" save) (p "  mov fp, sp")))
+   (p "  mov x.p, x0") (p "  mov x.o, x1")
+   (if fp-local? (string-append (p "  sub sp, sp, #16") (p "  str x1, [x29, #-8]")) "")
+   (string-append* (for/list ([i (in-range 0 n 2)]) (p "  ldp x.a~a, x.a~a, [x.p, #~a]" i (add1 i) (* 8 i))))
+   (p "  mov x.k, #3") (p "loop:")
+   (string-append*
+    (for/list ([i n])
+      (string-append
+       (p "  madd x.t, x.a~a, x.a~a, x.a~a" (modulo (+ i 1) n) (modulo (+ i 2) n) (modulo (+ i 3) n))
+       (p "  add x.a~a, x.a~a, x.t, lsl #1" i i))))
+   (p "  and x.idx, x.a0, #7") (p "  ldr x.m, [x.p, x.idx, lsl #3]") (p "  eor x.a1, x.a1, x.m")
+   (p "  subs x.k, x.k, #1") (p "  b.ne loop")
+   (string-append* (for/list ([i (in-range 0 n 2)]) (p "  stp x.a~a, x.a~a, [x.o, #~a]" i (add1 i) (* 8 i))))
+   (if fp-local?
+       (string-append (p "  ldr x.oo, [x29, #-8]") (p "  ldr x.q, [x.oo]") (p "  str x.q, [x.oo]")
+                      (p "  add sp, sp, #16"))
+       "")
+   (if manual?
+       (string-append (string-append* (for/list ([i (in-range 27 18 -2)]) (p "  ldp x~a, x~a, [sp], #16" i (add1 i))))
+                      (p "  ldp x29, x30, [sp], #16"))
+       (p "  .restore ~a" save))
+   (p "  ret") (p ".asmp.end_function")))
+
+;; aapcs64 包装: 被包的函数 (另一个 ABI) 可以改 x19-x28, 包装按 save 保存
+(define (wrapper callee save)
+  (format ".asmp.function gf abi=aapcs64 export\ngf:\n  .save ~a\n  mov fp, sp\n  bl ~a\n  .restore ~a\n  ret\n.asmp.end_function\n"
+          save callee save))
+
+(define all-callee-saved "x19, x20, x21, x22, x23, x24, x25, x26, x27, x28, x29, x30")
+
+(define (gpr-harness n)
+  (format #<<C
+#include <stdint.h>
+#include <stdio.h>
+#define N ~a
+void gf(const uint64_t *in, uint64_t *out);
+int main(void){
+  uint64_t in[N], out[N], a[N]; uint64_t s=0x9e3779b97f4a7c15ULL; long bad=0;
+  for(int t=0;t<2000;t++){
+    for(int i=0;i<N;i++){ s^=s<<13; s^=s>>7; s^=s<<17; in[i]=s; a[i]=s; }
+    for(int k=0;k<3;k++){
+      for(int i=0;i<N;i++){ uint64_t tt = a[(i+1)%N]*a[(i+2)%N] + a[(i+3)%N]; a[i] += tt<<1; }
+      uint64_t m = in[a[0]&7]; a[1]^=m;
+    }
+    gf(in,out);
+    for(int i=0;i<N;i++) if(out[i]!=a[i]){ if(bad<3) fprintf(stderr,"t=%d i=%d got %llx want %llx\n",t,i,(unsigned long long)out[i],(unsigned long long)a[i]); bad++; }
+  }
+  printf("bad=%ld\n",bad); return bad!=0;
+}
+
+C
+          n))
+
+;; CASP 的两对与 MUL 按 .H 元素的 Vm (V0-V15) 用虚拟寄存器, 压力下分配 (评审 1 R1-11)
+(define casp-source
+  (string-append
+   ".asmp.function gf export\ngf:\n  .save all\n  mov fp, sp\n  mov x.p, x0\n"
+   (string-append* (for/list ([i 20]) (format "  ldr x.t~a, [x.p, #~a]\n" i (+ 16 (* 8 i)))))
+   "  ldp x.a, x.b, [x.p]\n  mov x.c, x1\n  mov x.d, x2\n"
+   "  casp x.a, x.b, x.c, x.d, [x.p]\n  stp x.a, x.b, [x3]\n"
+   (string-append* (for/list ([i 20]) (format "  str x.t~a, [x3, #~a]\n" i (+ 16 (* 8 i)))))
+   "  .restore all\n  ret\n.asmp.end_function\n"))
+
+(define casp-harness #<<C
+#include <stdint.h>
+#include <stdio.h>
+void gf(uint64_t *mem, uint64_t c, uint64_t d, uint64_t *out);
+int main(void){
+  uint64_t mem[22], out[22]; long bad=0;
+  for(int t=0;t<1000;t++){
+    for(int i=0;i<22;i++) mem[i]=0x1111111111111111ULL*(uint64_t)(i+t);
+    uint64_t old0=mem[0], old1=mem[1];
+    gf(mem, 7+t, 9+t, out);
+    if(mem[0]!=7+(uint64_t)t || mem[1]!=9+(uint64_t)t || out[0]!=old0 || out[1]!=old1) bad++;
+    for(int i=2;i<22;i++) if(out[i]!=0x1111111111111111ULL*(uint64_t)(i+t)) bad++;
+  }
+  printf("bad=%ld\n",bad); return bad!=0;
+}
+
+C
+  )
+
+(define mulh-source
+  (string-append
+   ".asmp.function gf export\ngf:\n  .save all\n  mov fp, sp\n"
+   (string-append* (for/list ([i 28]) (format "  ldr q.v~a, [x0, #~a]\n" i (* 16 i))))
+   "  ldr q.m, [x1]\n"
+   (string-append* (for/list ([i 28]) (format "  mul v.v~a.8h, v.v~a.8h, v.m.h@1\n" i i)))
+   (string-append* (for/list ([i 28]) (format "  str q.v~a, [x0, #~a]\n" i (* 16 i))))
+   "  .restore all\n  ret\n.asmp.end_function\n"))
+
+(define mulh-harness #<<C
+#include <stdint.h>
+#include <stdio.h>
+void gf(uint16_t *v, const uint16_t *m);
+int main(void){
+  uint16_t v[28*8], want[28*8], m[8]; long bad=0;
+  for(int t=0;t<1000;t++){
+    for(int i=0;i<8;i++) m[i]=(uint16_t)(t*31+i*7+1);
+    for(int i=0;i<28*8;i++){ v[i]=(uint16_t)(i*13+t); want[i]=(uint16_t)(v[i]*m[1]); }
+    gf(v,m);
+    for(int i=0;i<28*8;i++) if(v[i]!=want[i]) bad++;
+  }
+  printf("bad=%ld\n",bad); return bad!=0;
+}
+
+C
+  )
+
 ;; x.c 在两条路径上各由一条 movz 定义, 溢出后不能重物化成两条 movz 的连放
 (define (remat-source n)
   (define (p fmt . a) (string-append (apply format fmt a) "\n"))
@@ -145,7 +263,32 @@ C
      (list (format "GPR 溢出到 NEON n=~a nv=~a" (car c) (cadr c))
            (neon-source (car c) (cadr c)) (neon-harness (car c) (cadr c))))
    (for/list ([n '(26 30)])
-     (list (format "两路 movz 不重物化 n=~a" n) (remat-source n) (remat-harness n)))))
+     (list (format "两路 movz 不重物化 n=~a" n) (remat-source n) (remat-harness n)))
+   (list
+    ;; 评审 1 R5-4: omul 不禁用 x16/x17, 溢出临时寄存器原先与分配的冲突
+    (list "omul ABI 下的 GPR 溢出 n=40"
+          (string-append (gpr-source 40 #:name "gf_om" #:abi "omul" #:export? #f)
+                         (wrapper "gf_om" all-callee-saved))
+          (gpr-harness 40))
+    ;; .save all 的函数调 omul 函数: x19/x20 由被调方随意用, 要保存
+    (list ".save all 保存被调方 ABI 不保存的寄存器"
+          (string-append (gpr-source 20 #:name "gf_om" #:abi "omul" #:export? #f)
+                         (wrapper "gf_om" "all"))
+          (gpr-harness 20))
+    ;; naked ABI 不分配 x18 (Apple 平台保留)
+    (list "naked ABI 的 GPR 溢出 n=40"
+          (string-append (gpr-source 40 #:name "gf_nk" #:abi "naked" #:export? #f)
+                         (wrapper "gf_nk" all-callee-saved))
+          (gpr-harness 40))
+    ;; 评审 1 R5-5: 手写序言、没有 .restore 时还回溢出区
+    (list "手写序言的 GPR 溢出 n=30" (gpr-source 30 #:manual? #t) (gpr-harness 30))
+    ;; 评审 1 R5-6: 用户 FP 相对局部量 [x29, #-8] 不与溢出槽重叠
+    (list "FP 相对局部量 n=30" (gpr-source 30 #:fp-local? #t) (gpr-harness 30))
+    ;; 评审 1 R5-9: FPR 溢出槽偏移超出 -256
+    (list "FPR 溢出 n=60" (fpr-source 60 "all") (fpr-harness 60))
+    ;; 评审 1 R1-11
+    (list "CASP 用虚拟寄存器" casp-source casp-harness)
+    (list "MUL 按 .H 元素 (Vm 为 V0-V15) 用虚拟寄存器" mulh-source mulh-harness))))
 
 (define (native-macos-aarch64?)
   (and (eq? (system-type 'os) 'macosx)
@@ -182,8 +325,10 @@ C
              (define exe (build-path dir (format "c~a" k)))
              (write-text src src-text)
              (write-text harness harness-text)
-             (check-equal? (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output asm
-                                   #:abi-config abi-config-source #:default-abi 'aapcs64)
+             ;; 手写序言与 FP 局部量的例子直接写 sp, 汇编器会警告, 不打印
+             (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                             (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output asm
+                                       #:abi-config abi-config-source #:default-abi 'aapcs64))
                            0 (format "assemble: ~a" name))
              (check-true (system* (find-executable-path "clang") "-O1" harness asm "-o" exe)
                          (format "link: ~a" name))

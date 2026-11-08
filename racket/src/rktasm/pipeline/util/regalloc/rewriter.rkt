@@ -7,11 +7,15 @@
 (require "../../../semantic/util/control-flow.rkt"
          "../../../semantic/util/use-def.rkt"
          (only-in "../../../semantic/util/branch-info.rkt" call-instruction?)
+         (only-in "../../../grammar/util/use-def.rkt" register-constraints/cached instruction-match)
+         (only-in "../../../grammar/util/store.rkt" current-grammar)
          "../../../parser/util/ast.rkt"
          "types.rkt"
          "allocator.rkt"
          "abi.rkt"
          "abi-infer.rkt"
+         "liveness.rkt"
+         "sve-spill.rkt"
          racket/pvector
          racket/intmap
          racket/intbits)
@@ -20,6 +24,8 @@
   rewrite-function
   fpr-spill-temps-needed
   fpr-spill-temp-pool
+  pred-spill-temps-needed
+  pred-spill-temp-pool
   compute-frame-size
   compute-spill-slots
   format-spill-slots
@@ -226,28 +232,55 @@
 ;; 指令重写
 ;; ============================================================
 
-;; fpr-temps: FPR 溢出临时寄存器 (分配时已禁用, 见 fpr-spill-temps-needed)
+;; 溢出重写的上下文: FPR/谓词溢出临时寄存器 (分配时已禁用, 见 fpr-spill-temps-needed),
+;; 可伸缩溢出区的基址偏移 S (Xb = fp - S) 与 z 槽个数 (sve-spill.rkt)
+(struct spill-ctx (fpr-temps pred-temps sve-base sve-nz))
+
+;; fpr-temps / pred-temps: FPR、谓词溢出临时寄存器 (分配时已禁用)
 (define (rewrite-function fn alloc-result #:abi [abi arm64-abi] #:abi-info-map [abi-info-map #f]
-                          #:fpr-temps [fpr-temp-pool '(16 17 18 19 20 21 22 23)])
+                          #:fpr-temps [fpr-temp-pool '(16 17 18 19 20 21 22 23)]
+                          #:pred-temps [pred-temp-pool '(7 6 5 4)])
   (define assignment (alloc-result-assignment alloc-result))
   (define spilled-all (alloc-result-spilled alloc-result))
   (define coalesced (alloc-result-coalesced alloc-result))
   ;; 重物化分析：把可由立即数链重建的溢出寄存器从"栈槽 spill"中剔除，
   ;; 改为使用点重建 (见 analyze-remat)。
   (define-values (remat-map remat-def-set) (analyze-remat fn spilled-all))
-  (define spilled
+  (define spilled-stack
     (for/fold ([acc (pvector-empty)])
               ([r (in-pvector spilled-all)])
       (if (reg-om-ref remat-map r #f) acc (pvector-cons-right acc r))))
+  ;; 可伸缩值 (SVE z、谓词) 进按 VL 计的溢出区 (sve-spill.rkt), 其余进定长溢出区
+  (define-values (sve-map sve-nz sve-np)
+    (sve-slot-assignment (for/list ([r (in-pvector spilled-stack)]) r)
+                         (scalable-vreg-ids (fn-instruction-list fn))
+                         (lambda (r)
+                           (cons (reg-id-id r)
+                                 (for/list ([kv (in-reg-om coalesced)] #:when (equal? (cdr kv) r))
+                                   (reg-id-id (car kv)))))))
+  (define sve-k (sve-units sve-nz sve-np))
+  (define spilled
+    (for/fold ([acc (pvector-empty)])
+              ([r (in-pvector spilled-stack)])
+      (if (reg-om-ref sve-map r #f) acc (pvector-cons-right acc r))))
   ;; 分配循环每轮溢出都调用一次本函数, 每轮在 `mov fp, sp` 后插入自己的
   ;; `sub sp`。本轮槽位须排在前几轮已预留的区域之下, 否则 FP 相对偏移重叠,
   ;; 两个同时存活的值共用一个槽。已预留字节数记在函数 info 'fp-spill-reserved。
-  (define spill-base (fn-get-info fn 'fp-spill-reserved 0))
+  ;; 第一轮: 槽位排在用户 FP 相对局部量 ([x29, #-k] 的最深处) 之下 (评审 1 R5-6),
+  ;; 这段一并由插入的 `sub sp` 预留
+  (define reserved (fn-get-info fn 'fp-spill-reserved #f))
+  (define spill-base (or reserved (user-fp-local-depth fn)))
   (define spill-slots (compute-spill-slots spilled #:base spill-base))
   (define spill-stack-size
     (if (pvector-empty? spill-slots)
         0
-        (- (compute-frame-size spill-slots) spill-base)))
+        (- (compute-frame-size spill-slots) (or reserved 0))))
+
+  ;; 溢出临时寄存器须避开指令前后活着的物理寄存器 (x16/x17 可能是用户直接写的
+  ;; 寄存器, 如域乘 ABI 的输出; 评审 1 R5-4)。有溢出或重物化时才算活跃
+  (define liveness
+    (and (or (positive? (pvector-length spilled)) (not (reg-om-empty? remat-map)))
+         (analyze-liveness fn)))
 
   ;; 检测是否建立了 frame pointer
   (define use-fp? (detect-frame-pointer fn))
@@ -302,9 +335,32 @@
               callee-info)]))
 
   (define spill-map
-    (for/fold ([m reg-om-empty])
+    (for/fold ([m sve-map])
               ([slot (in-pvector spill-slots)])
       (reg-om-set m (spill-slot-reg slot) slot)))
+
+  (when (> sve-k 0)
+    (unless (eq? spill-strategy 'fp-stack)
+      (error 'rewrite-function "函数 ~a 的 SVE z/谓词值需要溢出, 须先建立帧 (mov fp, sp)"
+             (asm-function-name fn)))
+    (when reserved
+      (error 'rewrite-function "函数 ~a: 第二轮溢出出现 SVE z/谓词值 (不支持)"
+             (asm-function-name fn))))
+  (define frame-reserve? (or (> spill-stack-size 0) (> sve-k 0)))
+  (define ctx (spill-ctx fpr-temp-pool pred-temp-pool spill-stack-size sve-nz))
+
+  ;; 插入的 `sub sp` 在哪里还回: load! 之前; 手写序言 (stp x29, x30, [sp, #-16]!)
+  ;; 而没有 load! 时, 在弹出帧记录 (ldp x29, x30, [sp], #n) 之前 (评审 1 R5-5);
+  ;; 用户自己 `mov sp, fp` 的块不还。都没有时报错, 不生成 sp 失衡的代码
+  (define has-load!? (fn-has-stmt? fn load-directive?))
+  (define release-at-frame-pop? (not has-load!?))
+  (when (and (eq? spill-strategy 'fp-stack) frame-reserve?
+             (not has-load!?)
+             (not (fn-has-stmt? fn frame-record-pop?))
+             (not (fn-has-stmt? fn restore-sp-from-fp-ins?)))
+    (error 'rewrite-function
+           "函数 ~a 需要 ~a 字节溢出区, 但找不到还回 sp 的位置 (.restore、ldp x29, x30, [sp], #n 或 mov sp, fp)"
+           (asm-function-name fn) spill-stack-size))
 
   ;; 为 NEON spill 分配寄存器
   (define neon-spill-map
@@ -320,20 +376,50 @@
       (define entry-block (fn-entry-block fn))
       (define insert-fp-spill-prologue?
         (and (eq? spill-strategy 'fp-stack)
-             (> spill-stack-size 0)
+             frame-reserve?
              entry-block
              (equal? bb-key (bb-id-val (basic-block-id entry-block)))))
       (define new-block (rewrite-block block assignment coalesced spill-map abi
+                                        release-at-frame-pop?
                                         spill-strategy neon-spill-map sp-adjustment
-                                        remat-map remat-def-set fpr-temp-pool
+                                        remat-map remat-def-set ctx
+                                        (and liveness (block-busy-gpr block liveness))
                                         #:insert-fp-spill-prologue? insert-fp-spill-prologue?
-                                        #:fp-spill-stack-size spill-stack-size))
+                                        #:fp-spill-stack-size spill-stack-size
+                                        #:sve-units sve-k))
       (intmap-set blocks bb-key new-block)))
 
   (define rewritten (struct-copy asm-function fn [blocks new-blocks]))
   (if (and (eq? spill-strategy 'fp-stack) (> spill-stack-size 0))
-      (fn-set-info rewritten 'fp-spill-reserved (+ spill-base spill-stack-size))
+      (fn-set-info rewritten 'fp-spill-reserved (+ (or reserved 0) spill-stack-size))
       rewritten))
+
+;; 函数全部语句 (按块序)
+(define (fn-instruction-list fn)
+  (for*/list ([kv (in-intmap-pairs (asm-function-blocks fn))]
+              [s (in-pvector (basic-block-instructions (cdr kv)))])
+    s))
+
+;; 用户代码里 FP 相对负偏移访存的最深处 (按 16 对齐), 即用户把 [fp-k, fp) 当局部量用
+(define (user-fp-local-depth fn)
+  (define deepest
+    (for*/fold ([m 0])
+               ([kv (in-intmap-pairs (asm-function-blocks fn))]
+                [ins (in-pvector (basic-block-instructions (cdr kv)))]
+                #:when (ast-ins? ins)
+                [op (in-list (ast-ins-operands ins))]
+                #:when (ast-mem? op))
+      (define base (ast-mem-base op))
+      (define off (ast-mem-offset op))
+      (if (and (ast-reg? base)
+               (or (and (eq? (ast-reg-kind base) 'x) (eqv? (ast-reg-id base) 29))
+                   (eq? (ast-reg-id base) 'fp))
+               (ast-imm? off)
+               (exact-integer? (ast-imm-value off))
+               (negative? (ast-imm-value off)))
+          (max m (- (ast-imm-value off)))
+          m)))
+  (* 16 (quotient (+ deepest 15) 16)))
 
 ;; 收集所有被调函数 clobber 的 FPR 寄存器
 (define (collect-call-clobbered-fpr fn abi-info-map)
@@ -432,11 +518,30 @@
 
 ;; 一条指令同时用到的溢出 FPR 值的最多个数 (同一值读写共用一个临时寄存器)
 (define (fpr-spill-temps-needed fn alloc-result)
+  (spill-temps-needed fn alloc-result 'fpr))
+
+;; 同上, 谓词 (可伸缩溢出, sve-spill.rkt)
+(define (pred-spill-temps-needed fn alloc-result)
+  (spill-temps-needed fn alloc-result 'predicate))
+
+;; 谓词临时寄存器候选: p7 到 p0 中本函数没有直接写出的 (取低号: 作控制谓词的
+;; 字段多为 3 位)
+(define (pred-spill-temp-pool fn)
+  (define used
+    (remove-duplicates
+     (for*/list ([kv (in-intmap-pairs (asm-function-blocks fn))]
+                 [ins (in-pvector (basic-block-instructions (cdr kv)))]
+                 #:when (ast-ins? ins)
+                 [n (in-list (physical-pred-numbers ins))])
+       n)))
+  (for/list ([i (in-range 7 -1 -1)] #:unless (memv i used)) i))
+
+(define (spill-temps-needed fn alloc-result class)
   (define coalesced (alloc-result-coalesced alloc-result))
   (define spilled
     (for/fold ([m reg-om-empty])
               ([r (in-pvector (alloc-result-spilled alloc-result))]
-               #:when (eq? (reg-id-class r) 'fpr))
+               #:when (eq? (reg-id-class r) class))
       (reg-om-set m r #t)))
   (if (reg-om-empty? spilled)
       0
@@ -490,6 +595,26 @@
   (and (ast-directive? ins)
        (eq? (ast-directive-kind ins) 'load!)))
 
+;; 弹出帧记录: ldp x29, x30, [sp], #n (或 ldr x29, [sp], #n)
+(define (frame-record-pop? ins)
+  (and (ast-ins? ins)
+       (memq (ast-ins-mnemonic ins) '(ldp ldr))
+       (let ([ops (ast-ins-operands ins)])
+         (and (pair? ops)
+              (ast-reg? (car ops))
+              (or (and (eq? (ast-reg-kind (car ops)) 'x) (eqv? (ast-reg-id (car ops)) 29))
+                  (eq? (ast-reg-id (car ops)) 'fp))
+              (let ([mem (last ops)])
+                (and (ast-mem? mem)
+                     (eq? (ast-mem-index-mode mem) 'post)
+                     (ast-reg? (ast-mem-base mem))
+                     (eq? (ast-reg-id (ast-mem-base mem)) 'sp)))))))
+
+(define (fn-has-stmt? fn pred)
+  (for*/or ([kv (in-intmap-pairs (asm-function-blocks fn))]
+            [s (in-pvector (basic-block-instructions (cdr kv)))])
+    (pred s)))
+
 ;; `mov sp, fp` —— 手动栈帧拆除 (用户函数自己恢复 sp)。存在时 rewriter 不应再插
 ;; `add sp,#spillsize` 反预留 (会把 sp 抬过头)。
 (define (restore-sp-from-fp-ins? ins)
@@ -502,11 +627,50 @@
               (or (equal? (ast-reg-id (cadr ops)) 29)
                   (equal? (ast-reg-id (cadr ops)) 'fp))))))
 
-(define (rewrite-block block assignment coalesced spill-map abi
+;; 每条指令前后 (活跃入 ∪ 活跃出) 的物理 GPR 编号
+(define (block-busy-gpr block liveness)
+  (define instrs (basic-block-instructions block))
+  (define n (pvector-length instrs))
+  (define reg-index (fn-liveness-reg-index liveness))
+  (define index-reg (fn-liveness-index-reg liveness))
+  (define busy (make-vector n '()))
+  (define (phys-gprs bs)
+    (for*/list ([i (in-intbits bs)]
+                [r (in-value (pvector-ref index-reg i))]
+                #:when (and (reg-id-physical? r) (eq? (reg-id-class r) 'gpr)
+                            (exact-integer? (reg-id-id r))))
+      (reg-id-id r)))
+  (for/fold ([live (get-live-out liveness (basic-block-id block))])
+            ([i (in-range (sub1 n) -1 -1)])
+    (define ud (regalloc-stmt-use-def (pvector-ref instrs i) liveness))
+    (define live-in
+      (if ud
+          (let ([l1 (for/fold ([l live]) ([d (in-list (use-def-flat-defs ud))])
+                      (define idx (reg-om-ref reg-index (reg-ref->reg-id d) #f))
+                      (if idx (intbits-clear l idx) l))])
+            (for/fold ([l l1]) ([u (in-list (use-def-flat-uses ud))])
+              (define idx (reg-om-ref reg-index (reg-ref->reg-id u) #f))
+              (if idx (intbits-set l idx) l)))
+          live))
+    (vector-set! busy i (remove-duplicates (append (phys-gprs live) (phys-gprs live-in))))
+    live-in)
+  busy)
+
+(define (rewrite-block block assignment coalesced spill-map abi release-at-frame-pop?
                         spill-strategy neon-spill-map sp-adjustment
-                        remat-map remat-def-set fpr-temp-pool
+                        remat-map remat-def-set ctx busy
                         #:insert-fp-spill-prologue? [insert-fp-spill-prologue? #f]
-                        #:fp-spill-stack-size [fp-spill-stack-size 0])
+                        #:fp-spill-stack-size [fp-spill-stack-size 0]
+                        #:sve-units [sve-units 0])
+  ;; 预留: sub sp, sp, #S 之后 addvl sp, sp, #-K; 还回反序
+  (define reserve? (or (> fp-spill-stack-size 0) (> sve-units 0)))
+  (define (reserve-instructions loc)
+    (append (if (> fp-spill-stack-size 0) (list (make-sp-adjust-instruction 'sub fp-spill-stack-size loc)) '())
+            (if (> sve-units 0) (list (sve-adjust-instruction (- sve-units) loc)) '())))
+  (define (release-instructions loc)
+    (append (if (> sve-units 0) (list (sve-adjust-instruction sve-units loc)) '())
+            (if (> fp-spill-stack-size 0) (list (make-sp-adjust-instruction 'add fp-spill-stack-size loc)) '())))
+  (define (append-all r l) (for/fold ([r r]) ([i (in-list l)]) (pvector-cons-right r i)))
   (define instructions (basic-block-instructions block))
   ;; 用户函数若自行 `mov sp, fp` 拆帧, 跳过 rewriter 的反预留 add。
   (define manual-sp-teardown?
@@ -514,36 +678,39 @@
   (define-values (rewritten-instructions _)
     (for/fold ([result (pvector-empty)]
                [inserted-prologue? #f])
-              ([ins (in-pvector instructions)])
+              ([ins (in-pvector instructions)]
+               [k (in-naturals)])
       (cond
         ;; 重物化：删除构成配方的立即数 def 指令 (值将在使用点重建)
         [(hash-ref remat-def-set ins #f)
          (values result inserted-prologue?)]
         [(ast-ins? ins)
+         ;; 手写序言、没有 load! 时, 弹出帧记录前还回溢出区
+         (define result0
+           (if (and release-at-frame-pop?
+                    (frame-record-pop? ins)
+                    (eq? spill-strategy 'fp-stack)
+                    reserve?
+                    (not manual-sp-teardown?))
+               (append-all result (release-instructions (ast-srcloc ins)))
+               result))
          (define result*
-           (rewrite-instruction ins result assignment coalesced spill-map abi
+           (rewrite-instruction ins result0 assignment coalesced spill-map abi
                                 spill-strategy neon-spill-map sp-adjustment
-                                remat-map fpr-temp-pool))
+                                remat-map ctx
+                                (if busy (vector-ref busy k) '())))
          (if (and insert-fp-spill-prologue?
                   (not inserted-prologue?)
-                  (> fp-spill-stack-size 0)
+                  reserve?
                   (frame-pointer-setup-ins? ins))
-             (values (pvector-cons-right
-                      result*
-                      (make-sp-adjust-instruction 'sub fp-spill-stack-size
-                                                  (ast-srcloc ins)))
+             (values (append-all result* (reserve-instructions (ast-srcloc ins)))
                      #t)
              (values result* inserted-prologue?))]
         [(and (load-directive? ins)
               (eq? spill-strategy 'fp-stack)
-              (> fp-spill-stack-size 0)
+              reserve?
               (not manual-sp-teardown?))
-         (values (pvector-cons-right
-                  (pvector-cons-right
-                   result
-                   (make-sp-adjust-instruction 'add fp-spill-stack-size
-                                               (ast-srcloc ins)))
-                  ins)
+         (values (pvector-cons-right (append-all result (release-instructions (ast-srcloc ins))) ins)
                  inserted-prologue?)]
         [else
          (values (pvector-cons-right result ins)
@@ -552,7 +719,7 @@
 
 (define (rewrite-instruction ins result assignment coalesced spill-map abi
                              spill-strategy neon-spill-map sp-adjustment
-                             remat-map fpr-temp-pool)
+                             remat-map ctx busy-gpr)
   (define use-def (extract-use-def ins))
   (define uses (use-def-flat-uses use-def))
   (define defs (use-def-flat-defs use-def))
@@ -578,26 +745,40 @@
     [(or (not (null? loads-needed)) (not (null? stores-needed)) (not (null? remat-loads)))
      (rewrite-with-spill ins result assignment coalesced spill-map loads-needed stores-needed abi
                          spill-strategy neon-spill-map sp-adjustment
-                         remat-loads remat-map fpr-temp-pool)]
+                         remat-loads remat-map ctx busy-gpr)]
     [else
      (define new-ins (substitute-registers ins assignment coalesced abi))
+     (check-register-numbers ins new-ins)
      (pvector-cons-right result new-ins)]))
+
+;; 编码对寄存器编号有约束的指令 (grammar/util/reg-constraints.rkt), 替换后再按 MRS 查一次:
+;; 约束已交给分配器 (interference.rkt collect-encoding-constraints), 溢出临时寄存器
+;; (v16 起、x16/x17) 仍可能不合; 不合时报错, 不输出汇编器不收的指令
+(define (check-register-numbers ins new-ins)
+  (when (pair? (register-constraints/cached ins))
+    (define-values (e binds spans) (instruction-match (current-grammar) new-ins))
+    (unless e
+      (error 'rewrite-function "指令 ~a 分配后为 ~a, 寄存器编号不合编码的约束"
+             (ast->string ins) (ast->string new-ins)))))
 
 (define (rewrite-with-spill ins result assignment coalesced spill-map loads-needed stores-needed abi
                             spill-strategy neon-spill-map sp-adjustment
-                            remat-loads remat-map fpr-temp-pool)
+                            remat-loads remat-map ctx busy-gpr)
   (define source-loc (ast-srcloc ins))
   ;; 临时寄存器池
   ;; GPR: x16, x17 (IP registers, 分配时禁用)
-  ;; FPR: fpr-temp-pool (分配时禁用, 见 fpr-spill-temps-needed)
+  ;; FPR: (spill-ctx-fpr-temps ctx), 谓词: (spill-ctx-pred-temps ctx) (分配时禁用, 见
+  ;; fpr-spill-temps-needed)
   ;; 前几轮溢出重写已把本指令的部分操作数换成池中寄存器, 本轮须避开。
   ;; GPR 池用尽时 (如 madd 三个源都溢出) 借用本指令未出现的寄存器: 指令前
   ;; 压栈保存、存回之后弹栈恢复; FPR 池用尽时报错。
   (define-values (used-gpr used-fpr) (physical-reg-numbers ins))
   (define-values (assigned-gpr _assigned-fpr)
     (physical-reg-numbers (substitute-registers ins assignment coalesced abi)))
-  (define gpr-temps (remove* used-gpr '(16 17)))
-  (define fpr-temps (remove* used-fpr fpr-temp-pool))
+  ;; x16/x17 在本指令前后活着 (用户直接写的物理寄存器) 时不能作临时寄存器
+  (define gpr-temps (remove* (append used-gpr busy-gpr) '(16 17)))
+  (define fpr-temps (remove* used-fpr (spill-ctx-fpr-temps ctx)))
+  (define pred-temps (remove* (physical-pred-numbers ins) (spill-ctx-pred-temps ctx)))
   (define borrow-candidates
     (remove* (append used-gpr assigned-gpr '(16 17))
              (append (range 0 16) (range 19 29))))
@@ -619,11 +800,17 @@
        (cond
          [(null? gpr-temps) (borrow-gpr!)]
          [else (begin0 (car gpr-temps) (set! gpr-temps (cdr gpr-temps)))])]
+      [(eq? class 'predicate)
+       (when (null? pred-temps)
+         (error 'rewrite-function "指令 ~a 的溢出谓词超过可用的谓词临时寄存器 (~a)"
+                (ast->string ins)
+                (string-join (map (lambda (r) (format "p~a" r)) (spill-ctx-pred-temps ctx)) ", ")))
+       (begin0 (car pred-temps) (set! pred-temps (cdr pred-temps)))]
       [(null? fpr-temps)
        (error 'rewrite-function
               "指令 ~a 的溢出操作数超过可用的 FPR 临时寄存器 (~a)"
               (ast->string ins)
-              (string-join (map (lambda (r) (format "v~a" r)) fpr-temp-pool) ", "))]
+              (string-join (map (lambda (r) (format "v~a" r)) (spill-ctx-fpr-temps ctx)) ", "))]
       [else (begin0 (car fpr-temps) (set! fpr-temps (cdr fpr-temps)))]))
 
   (define load-temps
@@ -668,20 +855,69 @@
                 ([rins (in-list (rewrite-remat-recipe recipe reg temp source-loc))])
         (pvector-cons-right r2 rins))))
 
+  ;; 装载前要一个地址 GPR: x16/x17 中空闲的, 没有就借一个 (压栈、弹栈只包住这次装载)
+  (define (with-load-addr-gpr what make-body)
+    (define taken (for/list ([kv (in-reg-om temp-map)] #:when (eq? (reg-id-class (car kv)) 'gpr))
+                    (cdr kv)))
+    (define free (for/first ([t (in-list '(16 17))]
+                             #:unless (memv t used-gpr)
+                             #:unless (memv t busy-gpr)
+                             #:unless (memv t assigned-gpr)
+                             #:unless (memv t taken))
+                   t))
+    (define borrow
+      (and (not free)
+           (for/first ([c (in-list (append (range 0 16) (range 19 29)))]
+                       #:unless (memv c used-gpr)
+                       #:unless (memv c assigned-gpr)
+                       #:unless (memv c taken)
+                       #:unless (memv c '(16 17)))
+             c)))
+    (unless (or free (and borrow (borrowable-ins? ins)))
+      (error 'rewrite-function "指令 ~a: ~a, 且没有可用的地址寄存器" (ast->string ins) what))
+    (define body (make-body (or free borrow)))
+    (if borrow
+        (append (list (make-push-instruction borrow source-loc))
+                body
+                (list (make-pop-instruction borrow source-loc)))
+        body))
+
+  ;; 可伸缩溢出区基址 Xb = fp - S (S = 0 时就是 fp)
+  (define sve-base (spill-ctx-sve-base ctx))
+  (define (sve-instructions op slot temp addr)
+    (if (zero? sve-base)
+        (list (sve-access-instruction op slot temp (spill-ctx-sve-nz ctx) 29 source-loc))
+        (append (make-addr-materialize addr 29 (- sve-base) source-loc)
+                (list (sve-access-instruction op slot temp (spill-ctx-sve-nz ctx) addr source-loc)))))
+
   (define result-with-loads
     (for/fold ([r result-with-remat])
               ([reg (in-list loads-needed)])
       (define slot (reg-om-ref spill-map reg))
       (define temp (reg-om-ref temp-map reg))
       (define load-ins-list
-        (case spill-strategy
-          [(neon-regs)
-           (define neon-reg (reg-om-ref neon-spill-map reg))
-           (list (make-neon-load-instruction temp neon-reg reg source-loc))]
-          [(fp-stack)
-           (make-load-instruction temp slot reg #t sp-adjustment source-loc)]
+        (cond
+          [(sve-slot? slot)
+           (if (zero? sve-base)
+               (sve-instructions 'ldr slot temp #f)
+               (with-load-addr-gpr "可伸缩溢出区基址"
+                 (lambda (a) (sve-instructions 'ldr slot temp a))))]
           [else
-           (make-load-instruction temp slot reg #f 0 source-loc)]))
+           (case spill-strategy
+             [(neon-regs)
+              (define neon-reg (reg-om-ref neon-spill-map reg))
+              (list (make-neon-load-instruction temp neon-reg reg source-loc))]
+             [(fp-stack)
+              ;; FPR 槽偏移越界 (评审 1 R5-9): 地址物化进一个空闲 GPR, 没有就借一个
+              (define off (spill-slot-offset* slot #t sp-adjustment))
+              (if (or (eq? (reg-id-class reg) 'gpr) (spill-off-in-range? off))
+                  (make-load-instruction temp slot reg #t sp-adjustment source-loc)
+                  (with-load-addr-gpr (format "FPR 溢出槽偏移 ~a 越界" off)
+                    (lambda (a)
+                      (make-load-instruction temp slot reg #t sp-adjustment source-loc
+                                             #:addr-tmp a))))]
+             [else
+              (make-load-instruction temp slot reg #f 0 source-loc)])]))
       (for/fold ([r r]) ([i (in-list load-ins-list)]) (pvector-cons-right r i))))
 
   (define extended-assignment
@@ -697,6 +933,7 @@
                                #f))))
 
   (define new-ins (substitute-registers ins extended-assignment coalesced abi))
+  (check-register-numbers ins new-ins)
   (define result-with-ins (pvector-cons-right result-with-loads new-ins))
 
   ;; 存回: 偏移越界时地址要物化进一个 GPR, 不能是仍有值待存回的临时寄存器;
@@ -718,14 +955,16 @@
       (define temp (reg-om-ref temp-map reg))
       (define use-fp? (eq? spill-strategy 'fp-stack))
       (define out-of-range?
-        (and (not (eq? spill-strategy 'neon-regs))
-             (eq? (reg-id-class reg) 'gpr)
-             (not (spill-off-in-range? (spill-slot-offset* slot use-fp? sp-adjustment)))))
+        (if (sve-slot? slot)
+            (positive? sve-base)
+            (and (not (eq? spill-strategy 'neon-regs))
+                 (not (spill-off-in-range? (spill-slot-offset* slot use-fp? sp-adjustment))))))
       (define free-addr
         (and out-of-range?
              (for/first ([t (in-list all-gpr-temps)]
                          #:unless (memv t pending)
                          #:unless (memv t used-gpr)
+                         #:unless (memv t busy-gpr)
                          #:unless (memv t assigned-gpr))
                t)))
       (define addr-borrow
@@ -737,14 +976,17 @@
                          #:unless (memv c all-gpr-temps))
                c)))
       (define store-ins-list
-        (case spill-strategy
+        (case (if (sve-slot? slot) 'sve spill-strategy)
           [(neon-regs)
            (define neon-reg (reg-om-ref neon-spill-map reg))
            (list (make-neon-store-instruction temp neon-reg reg source-loc))]
           [else
-           (define base (make-store-instruction temp slot reg use-fp?
-                                                (if use-fp? sp-adjustment 0) source-loc
-                                                #:addr-tmp (or free-addr addr-borrow)))
+           (define base
+             (if (sve-slot? slot)
+                 (sve-instructions 'str slot temp (or free-addr addr-borrow))
+                 (make-store-instruction temp slot reg use-fp?
+                                         (if use-fp? sp-adjustment 0) source-loc
+                                         #:addr-tmp (or free-addr addr-borrow))))
            (if addr-borrow
                (append (list (make-push-instruction addr-borrow source-loc))
                        base
@@ -794,7 +1036,7 @@
       [(ast-reg kind (? exact-nonnegative-integer? n) _ _ _ _ _)
        (cond
          [(memq kind '(x w)) (set! gpr (cons n gpr))]
-         [(memq kind '(v q d s h b)) (set! fpr (cons n fpr))]
+         [(memq kind '(v q d s h b z)) (set! fpr (cons n fpr))]
          [else (void)])]
       [(? ast-mem?)
        (visit (ast-mem-base op))
@@ -804,6 +1046,17 @@
       [_ (void)]))
   (for-each visit (ast-ins-operands ins))
   (values gpr fpr))
+
+;; 指令中出现的谓词寄存器编号 (pn8 即 p8)
+(define (physical-pred-numbers ins)
+  (define (visit op)
+    (match op
+      [(ast-reg (or 'p 'pn) (? exact-nonnegative-integer? n) _ _ _ _ _) (list n)]
+      [(? ast-mem?) (append (visit (ast-mem-base op)) (visit (ast-mem-offset op)))]
+      [(ast-reglist regs _) (append-map visit regs)]
+      [(ast-form pieces _) (append-map visit (filter ast-reg? pieces))]
+      [_ '()]))
+  (append-map visit (ast-ins-operands ins)))
 
 ;; ldr/str 立即数偏移可编码范围: scaled (0..32760, 正) 或 unscaled ldur/stur (-256..255)。
 ;; 大用户栈帧 + FP 相对负偏移 spill 会超出 -256 → 需先把地址算进临时寄存器。
@@ -845,7 +1098,8 @@
          (list (ast-ins op #f (list addr base addr) loc))))))
 
 ;; 返回指令列表 (通常 1 条; 超范围时先物化地址)。
-(define (make-load-instruction temp-reg-num slot orig-reg use-fp? sp-adjustment [loc no-srcloc])
+(define (make-load-instruction temp-reg-num slot orig-reg use-fp? sp-adjustment [loc no-srcloc]
+                               #:addr-tmp [addr-tmp #f])
   (define reg-kind (spill-reg-kind orig-reg))
   (define base-reg (if use-fp? 29 'sp))
   (define offset (spill-slot-offset* slot use-fp? sp-adjustment))
@@ -856,11 +1110,12 @@
              (list val (ast-mem (ast-reg 'x base-reg #f #f #f #f no-srcloc)
                                 (ast-imm offset no-srcloc) 'offset #f #f no-srcloc))
              loc))]
-    [(eq? (reg-id-class orig-reg) 'gpr)
-     ;; 地址物化进 temp 本身 (先地址后值, 同一 GPR)
-     (append (make-addr-materialize temp-reg-num base-reg offset loc)
+    [(or (eq? (reg-id-class orig-reg) 'gpr) addr-tmp)
+     ;; 地址物化进 GPR: GPR 值用 temp 本身 (先地址后值), FPR 值用调用方给的 addr-tmp
+     (define a (if (eq? (reg-id-class orig-reg) 'gpr) temp-reg-num addr-tmp))
+     (append (make-addr-materialize a base-reg offset loc)
              (list (ast-ins 'ldr #f
-                     (list val (ast-mem (ast-reg 'x temp-reg-num #f #f #f #f no-srcloc)
+                     (list val (ast-mem (ast-reg 'x a #f #f #f #f no-srcloc)
                                         (ast-imm 0 no-srcloc) 'offset #f #f no-srcloc))
                      loc)))]
     [else (error 'make-load-instruction "spill offset ~a out of range for non-GPR" offset)]))
@@ -877,7 +1132,7 @@
              (list val (ast-mem (ast-reg 'x base-reg #f #f #f #f no-srcloc)
                                 (ast-imm offset no-srcloc) 'offset #f #f no-srcloc))
              loc))]
-    [(eq? (reg-id-class orig-reg) 'gpr)
+    [(or (eq? (reg-id-class orig-reg) 'gpr) addr-tmp-arg)
      ;; 值在 temp 中; 地址物化进调用方给的空闲 GPR (缺省为另一个 IP 寄存器)
      (define addr-tmp (or addr-tmp-arg (if (= temp-reg-num 16) 17 16)))
      (append (make-addr-materialize addr-tmp base-reg offset loc)

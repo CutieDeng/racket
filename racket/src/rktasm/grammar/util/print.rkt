@@ -27,9 +27,9 @@
     [(p pn) 'pred]
     [else 'vec]))
 
-(define (instruction->text ins #:ranges? [ranges? #f])
+(define (instruction->text ins #:ranges? [ranges? #f] #:base [base 0])
   (match-define (ast-ins mnem suffix operands _) ins)
-  (define numbering (virtual-numbering operands))
+  (define numbering (virtual-numbering operands base))
   (define head (string-downcase (if suffix (format "~a.~a" mnem (condition-name suffix)) (format "~a" mnem))))
   (define out (open-output-string))
   (write-string head out)
@@ -47,8 +47,8 @@
       (values (cons (cons start (file-position out)) spans) op)))
   (values (get-output-string out) spans))
 
-;; 虚拟寄存器 -> 编号: 名字 (含 x./w. 同名) 一个号, 避开同类物理号
-(define (virtual-numbering operands)
+;; 虚拟寄存器 -> 编号: 名字 (含 x./w. 同名) 一个号, 避开同类物理号, 从 base 起
+(define (virtual-numbering operands [base 0])
   (define regs (append-map operand-registers operands))
   (define used
     (for/fold ([h (hash)]) ([r (in-list regs)] #:when (number? (ast-reg-id r)))
@@ -64,7 +64,7 @@
       [else
        (define span (or (ast-reg-group-size r) 1))
        (define taken (hash-ref used cls '()))
-       (define n (for/first ([i (in-naturals)]
+       (define n (for/first ([i (in-naturals base)]
                              #:unless (for/or ([k (in-range span)]) (memv (+ i k) taken)))
                    i))
        (values (hash-set assigned key n)

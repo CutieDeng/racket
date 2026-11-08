@@ -121,8 +121,8 @@
     (when naked
       (check-equal? (abi-get-arg-regs naked 'gpr) '(0 1 2 3 4 5 6 7))
       (check-equal? (abi-get-return-regs naked 'gpr) '(0))
-      ;; naked 没有 preserved，但 x16/x17 仍保留给 rewrite-time scratch。
-      (check-equal? (reg-num-allocatable (abi-config-gpr naked)) 29))))
+      ;; naked 没有 preserved，但 x16/x17 仍保留给 rewrite-time scratch，x18 平台保留。
+      (check-equal? (reg-num-allocatable (abi-config-gpr naked)) 28))))
 
 ;; ============================================================
 ;; 测试特殊寄存器

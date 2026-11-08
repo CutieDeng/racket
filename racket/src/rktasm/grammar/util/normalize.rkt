@@ -25,9 +25,14 @@
          racket/string)
 
 (provide instruction-text
+         virtual-register-bases
          register-list-respellings)
 
-(define (instruction-text line)
+;; 虚拟寄存器替代编号的起点: 先 0; 不匹配时再试对齐的起点 (CASP 等成对的须偶数起,
+;; SME2 多向量列表须 2/4 对齐, 与物理寄存器并用时从 0 数可能错开; 评审 1 R1-11)
+(define virtual-register-bases '(0 4 8 16))
+
+(define (instruction-text line #:base [base 0])
   (define code (string-downcase (string-trim (strip-comment line))))
   (define body (strip-labels code))
   (cond
@@ -36,7 +41,7 @@
     [else
      (match-define (list _ mnemonic operands) (regexp-match #px"^([^\\s]*)(.*)$" body))
      (string-append (rewrite-condition-suffix mnemonic)
-                    (rewrite-lanes (rewrite-synonyms (rename-virtual-registers operands))))]))
+                    (rewrite-lanes (rewrite-synonyms (rename-virtual-registers operands base))))]))
 
 (define (rewrite-condition-suffix m)
   (regexp-replace #px"\\.(hs|lo)$" m (lambda (all c) (if (equal? c "hs") ".cs" ".cc"))))
@@ -76,7 +81,7 @@
     [("p" "pn") 'pred]
     [else 'vec]))
 
-(define (rename-virtual-registers s)
+(define (rename-virtual-registers s [base 0])
   (define used
     (for/fold ([h (hash)]) ([m (in-list (regexp-match* physical-rx s #:match-select cdr))])
       (hash-update h (register-class (car m)) (lambda (l) (cons (string->number (cadr m)) l)) '())))
@@ -87,7 +92,7 @@
       (define cls (register-class kind))
       (define key (cons cls name))
       (define n (or (hash-ref assigned key #f)
-                    (for/first ([i (in-naturals)] #:unless (memv i (hash-ref used cls '()))) i)))
+                    (for/first ([i (in-naturals base)] #:unless (memv i (hash-ref used cls '()))) i)))
       (values (regexp-replace* (pregexp (string-append "(?<![a-z0-9_.])" kind "\\." name "(?![a-z0-9_])"))
                                out (string-append kind (number->string n)))
               (hash-set assigned key n)
