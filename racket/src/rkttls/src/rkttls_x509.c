@@ -1,0 +1,303 @@
+#include "rkttls_x509.h"
+#include "rktcrypto.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+// ---------------------------------------------------------------- DER
+int der_tlv(der_t *d, int *tag, const uint8_t **cp, const uint8_t **ce) {
+    const uint8_t *p = d->p; size_t len; int first;
+    if (d->end - p < 2) return 0;
+    *tag = *p++; first = *p++;
+    if (first < 0x80) len = (size_t)first;
+    else { int nb = first & 0x7f; len = 0; if (nb < 1 || nb > 4 || d->end - p < nb) return 0; while (nb--) len = (len << 8) | *p++; }
+    if ((size_t)(d->end - p) < len) return 0;
+    *cp = p; *ce = p + len; d->p = p + len; return 1;
+}
+int der_into(der_t *d, int wanttag, der_t *sub) {
+    int tag; const uint8_t *cp, *ce; if (!der_tlv(d, &tag, &cp, &ce)) return 0;
+    if (wanttag >= 0 && tag != wanttag) return 0; sub->p = cp; sub->end = ce; return 1;
+}
+int der_skip(der_t *d) { int tag; const uint8_t *cp, *ce; return der_tlv(d, &tag, &cp, &ce); }
+int der_peek(const der_t *d) { return d->p < d->end ? *d->p : -1; }
+static void trim_int(const uint8_t **p, size_t *len) { while (*len > 1 && (*p)[0] == 0) { (*p)++; (*len)--; } }
+
+// ---------------------------------------------------------------- OIDs
+#define OID(name, ...) static const uint8_t name[] = { __VA_ARGS__ }
+OID(OID_EC_PUBKEY,   0x2a,0x86,0x48,0xce,0x3d,0x02,0x01);
+OID(OID_P256,        0x2a,0x86,0x48,0xce,0x3d,0x03,0x01,0x07);
+OID(OID_P384,        0x2b,0x81,0x04,0x00,0x22);
+OID(OID_P521,        0x2b,0x81,0x04,0x00,0x23);
+OID(OID_RSA,         0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x01);
+OID(OID_RSA_SHA256,  0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x0b);
+OID(OID_RSA_SHA384,  0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x0c);
+OID(OID_RSA_SHA512,  0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x0d);
+OID(OID_RSA_PSS,     0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x0a);
+OID(OID_ECDSA_SHA256,0x2a,0x86,0x48,0xce,0x3d,0x04,0x03,0x02);
+OID(OID_ECDSA_SHA384,0x2a,0x86,0x48,0xce,0x3d,0x04,0x03,0x03);
+OID(OID_ECDSA_SHA512,0x2a,0x86,0x48,0xce,0x3d,0x04,0x03,0x04);
+OID(OID_SAN,         0x55,0x1d,0x11);
+OID(OID_BASIC_CONSTRAINTS, 0x55,0x1d,0x13);
+OID(OID_SHA256,      0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x02,0x01);
+OID(OID_SHA384,      0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x02,0x02);
+OID(OID_SHA512,      0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x02,0x03);
+#define OIDEQ(p, n, o) ((n) == sizeof(o) && memcmp((p), (o), sizeof(o)) == 0)
+
+int sig_alg_hash(int s) {
+    switch (s) {
+    case SIG_ECDSA_SHA256: case SIG_RSA_PKCS1_SHA256: case SIG_RSA_PSS_SHA256: return RKTCRYPTO_SHA256;
+    case SIG_ECDSA_SHA384: case SIG_RSA_PKCS1_SHA384: case SIG_RSA_PSS_SHA384: return RKTCRYPTO_SHA384;
+    case SIG_ECDSA_SHA512: case SIG_RSA_PKCS1_SHA512: case SIG_RSA_PSS_SHA512: return RKTCRYPTO_SHA512;
+    default: return 0;
+    }
+}
+// AlgorithmIdentifier for a signature: SEQUENCE { OID, params }
+static int parse_sig_alg(der_t *seq) {
+    int tag; const uint8_t *cp, *ce;
+    if (!der_tlv(seq, &tag, &cp, &ce) || tag != 0x06) return SIG_NONE;
+    size_t n = (size_t)(ce - cp);
+    if (OIDEQ(cp, n, OID_ECDSA_SHA256)) return SIG_ECDSA_SHA256;
+    if (OIDEQ(cp, n, OID_ECDSA_SHA384)) return SIG_ECDSA_SHA384;
+    if (OIDEQ(cp, n, OID_ECDSA_SHA512)) return SIG_ECDSA_SHA512;
+    if (OIDEQ(cp, n, OID_RSA_SHA256)) return SIG_RSA_PKCS1_SHA256;
+    if (OIDEQ(cp, n, OID_RSA_SHA384)) return SIG_RSA_PKCS1_SHA384;
+    if (OIDEQ(cp, n, OID_RSA_SHA512)) return SIG_RSA_PKCS1_SHA512;
+    if (OIDEQ(cp, n, OID_RSA_PSS)) {
+        // RSASSA-PSS-params ::= SEQUENCE { [0] hashAlgorithm, [1] mgf, [2] saltLength, [3] trailer }
+        der_t params, h, hoid; int alg = SIG_RSA_PSS_SHA256;   // default sha1 is not accepted by TLS 1.3; assume sha256 if absent
+        if (der_into(seq, 0x30, &params) && der_into(&params, 0xA0, &h) && der_into(&h, 0x30, &hoid)) {
+            int t2; const uint8_t *hp, *he;
+            if (der_tlv(&hoid, &t2, &hp, &he) && t2 == 0x06) {
+                size_t hn = (size_t)(he - hp);
+                if (OIDEQ(hp, hn, OID_SHA384)) alg = SIG_RSA_PSS_SHA384; else if (OIDEQ(hp, hn, OID_SHA512)) alg = SIG_RSA_PSS_SHA512;
+                else if (!OIDEQ(hp, hn, OID_SHA256)) return SIG_NONE;
+            }
+        }
+        return alg;
+    }
+    return SIG_NONE;
+}
+// ---------------------------------------------------------------- time
+static int64_t days_from_civil(int y, int m, int d) {
+    y -= m <= 2; int64_t era = (y >= 0 ? y : y - 399) / 400; int64_t yoe = y - era * 400;
+    int64_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1; int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+static int64_t parse_time(int tag, const uint8_t *p, size_t n) {
+    int y, m, d, hh, mm, ss = 0; size_t i = 0;
+    #define D2(v) do { if (i + 2 > n) return -1; v = (p[i]-'0')*10 + (p[i+1]-'0'); i += 2; } while (0)
+    if (tag == 0x17) { D2(y); y += y < 50 ? 2000 : 1900; } else if (tag == 0x18) { int y1; D2(y1); D2(y); y = y1 * 100 + y; } else return -1;
+    D2(m); D2(d); D2(hh); D2(mm); if (i < n && p[i] != 'Z') D2(ss);
+    return days_from_civil(y, m, d) * 86400 + hh * 3600 + mm * 60 + ss;
+}
+// ---------------------------------------------------------------- certificate
+int x509_parse(x509_cert *c, const uint8_t *der, size_t len) {
+    memset(c, 0, sizeof *c); c->der = der; c->der_len = len;
+    der_t top = { der, der + len }, cert, tbs, algid; int tag; const uint8_t *cp, *ce;
+    if (!der_into(&top, 0x30, &cert)) return 0;
+    c->tbs = cert.p;
+    if (!der_tlv(&cert, &tag, &cp, &ce) || tag != 0x30) return 0;
+    c->tbs_len = (size_t)(ce - c->tbs); tbs.p = cp; tbs.end = ce;
+    if (!der_into(&cert, 0x30, &algid)) return 0;
+    c->sig_alg = parse_sig_alg(&algid);
+    if (!der_tlv(&cert, &tag, &cp, &ce) || tag != 0x03 || ce - cp < 2) return 0;
+    c->sig = cp + 1; c->sig_len = (size_t)(ce - cp) - 1;
+    // TBSCertificate
+    if (der_peek(&tbs) == 0xA0) { if (!der_skip(&tbs)) return 0; }      // version
+    if (!der_skip(&tbs)) return 0;                                      // serial
+    if (!der_skip(&tbs)) return 0;                                      // signature algid
+    c->issuer = tbs.p; if (!der_tlv(&tbs, &tag, &cp, &ce) || tag != 0x30) return 0; c->issuer_len = (size_t)(ce - c->issuer);
+    { der_t v; if (!der_into(&tbs, 0x30, &v)) return 0;                 // validity
+      if (!der_tlv(&v, &tag, &cp, &ce)) return 0; c->not_before = parse_time(tag, cp, (size_t)(ce - cp));
+      if (!der_tlv(&v, &tag, &cp, &ce)) return 0; c->not_after = parse_time(tag, cp, (size_t)(ce - cp)); }
+    c->subject = tbs.p; if (!der_tlv(&tbs, &tag, &cp, &ce) || tag != 0x30) return 0; c->subject_len = (size_t)(ce - c->subject);
+    { der_t spki, alg; if (!der_into(&tbs, 0x30, &spki) || !der_into(&spki, 0x30, &alg)) return 0;
+      if (!der_tlv(&alg, &tag, &cp, &ce) || tag != 0x06) return 0;
+      size_t n = (size_t)(ce - cp);
+      if (OIDEQ(cp, n, OID_EC_PUBKEY)) {
+          if (!der_tlv(&alg, &tag, &cp, &ce) || tag != 0x06) return 0; n = (size_t)(ce - cp);
+          if (OIDEQ(cp, n, OID_P256)) c->key_type = KEY_EC_P256; else if (OIDEQ(cp, n, OID_P384)) c->key_type = KEY_EC_P384;
+          else if (OIDEQ(cp, n, OID_P521)) c->key_type = KEY_EC_P521; else return 0;
+          if (!der_tlv(&spki, &tag, &cp, &ce) || tag != 0x03 || ce - cp < 2) return 0;
+          c->pub = cp + 1; c->pub_len = (size_t)(ce - cp) - 1;
+          size_t want = c->key_type == KEY_EC_P256 ? 65 : c->key_type == KEY_EC_P384 ? 97 : 133;
+          if (c->pub_len != want || c->pub[0] != 4) return 0;
+      } else if (OIDEQ(cp, n, OID_RSA)) {
+          c->key_type = KEY_RSA;
+          if (!der_tlv(&spki, &tag, &cp, &ce) || tag != 0x03 || ce - cp < 2) return 0;
+          der_t bits = { cp + 1, ce }, rk;
+          if (!der_into(&bits, 0x30, &rk)) return 0;
+          if (!der_tlv(&rk, &tag, &cp, &ce) || tag != 0x02) return 0; c->rsa_n = cp; c->rsa_n_len = (size_t)(ce - cp); trim_int(&c->rsa_n, &c->rsa_n_len);
+          if (!der_tlv(&rk, &tag, &cp, &ce) || tag != 0x02) return 0; c->rsa_e = cp; c->rsa_e_len = (size_t)(ce - cp); trim_int(&c->rsa_e, &c->rsa_e_len);
+      } else return 0;
+    }
+    // optional issuerUniqueID [1], subjectUniqueID [2], extensions [3]
+    while (tbs.p < tbs.end) {
+        int t = der_peek(&tbs);
+        if (t == 0xA3) {
+            der_t exts_wrap, exts; if (!der_into(&tbs, 0xA3, &exts_wrap) || !der_into(&exts_wrap, 0x30, &exts)) return 0;
+            while (exts.p < exts.end) {
+                der_t ext; if (!der_into(&exts, 0x30, &ext)) return 0;
+                if (!der_tlv(&ext, &tag, &cp, &ce) || tag != 0x06) return 0;
+                const uint8_t *oid = cp; size_t on = (size_t)(ce - cp);
+                if (der_peek(&ext) == 0x01) { if (!der_skip(&ext)) return 0; }   // critical
+                if (!der_tlv(&ext, &tag, &cp, &ce) || tag != 0x04) return 0;
+                der_t val = { cp, ce };
+                if (OIDEQ(oid, on, OID_SAN)) { der_t names; if (!der_into(&val, 0x30, &names)) return 0; c->san = names.p; c->san_len = (size_t)(names.end - names.p); }
+                else if (OIDEQ(oid, on, OID_BASIC_CONSTRAINTS)) { der_t bc; if (der_into(&val, 0x30, &bc) && der_peek(&bc) == 0x01) { int t2; const uint8_t *bp, *be; if (der_tlv(&bc, &t2, &bp, &be) && be > bp) c->is_ca = bp[0] != 0; } }
+            }
+        } else if (!der_skip(&tbs)) return 0;
+    }
+    return c->sig_alg != SIG_NONE;
+}
+int x509_name_eq(const x509_cert *a, const x509_cert *b) {
+    return a->subject_len == b->issuer_len && memcmp(a->subject, b->issuer, a->subject_len) == 0;
+}
+int ecdsa_der_to_fixed(const uint8_t *der, size_t len, uint8_t *out, size_t coord) {
+    der_t d = { der, der + len }, seq; int tag; const uint8_t *cp, *ce;
+    if (!der_into(&d, 0x30, &seq)) return 0;
+    memset(out, 0, 2 * coord);
+    for (int i = 0; i < 2; i++) {
+        if (!der_tlv(&seq, &tag, &cp, &ce) || tag != 0x02) return 0;
+        size_t n = (size_t)(ce - cp); trim_int(&cp, &n);
+        if (n > coord) return 0;
+        memcpy(out + i * coord + (coord - n), cp, n);
+    }
+    return 1;
+}
+static size_t der_int(const uint8_t *v, size_t n, uint8_t *out) {
+    while (n > 1 && v[0] == 0) { v++; n--; }
+    int pad = (v[0] & 0x80) != 0; size_t len = n + pad;
+    out[0] = 0x02; size_t h = 1;
+    if (len < 128) out[h++] = (uint8_t)len; else { out[h++] = 0x81; out[h++] = (uint8_t)len; }
+    if (pad) out[h++] = 0;
+    memcpy(out + h, v, n); return h + n;
+}
+size_t ecdsa_fixed_to_der(const uint8_t *rs, size_t coord, uint8_t *out) {
+    uint8_t body[2 * 70 + 8]; size_t bl = der_int(rs, coord, body); bl += der_int(rs + coord, coord, body + bl);
+    size_t h = 0; out[h++] = 0x30; if (bl < 128) out[h++] = (uint8_t)bl; else { out[h++] = 0x81; out[h++] = (uint8_t)bl; }
+    memcpy(out + h, body, bl); return h + bl;
+}
+int x509_verify_signature(const x509_cert *s, const x509_cert *iss) {
+    int halg = sig_alg_hash(s->sig_alg); if (!halg) return 0;
+    switch (s->sig_alg) {
+    case SIG_ECDSA_SHA256: case SIG_ECDSA_SHA384: case SIG_ECDSA_SHA512: {
+        uint8_t h[64]; intptr_t hl = rktcrypto_digest_size(halg);
+        rktcrypto_digest_oneshot(halg, s->tbs, 0, (intptr_t)s->tbs_len, h, 0, hl);
+        uint8_t fixed[132];
+        if (iss->key_type == KEY_EC_P256) return ecdsa_der_to_fixed(s->sig, s->sig_len, fixed, 32) && rktcrypto_p256_ecdsa_verify_h(fixed, h, hl, iss->pub);
+        if (iss->key_type == KEY_EC_P384) return ecdsa_der_to_fixed(s->sig, s->sig_len, fixed, 48) && rktcrypto_p384_ecdsa_verify_h(fixed, h, hl, iss->pub);
+        if (iss->key_type == KEY_EC_P521) return ecdsa_der_to_fixed(s->sig, s->sig_len, fixed, 66) && rktcrypto_p521_ecdsa_verify_h(fixed, h, hl, iss->pub);
+        return 0; }
+    default: {
+        if (iss->key_type != KEY_RSA) return 0;
+        int pss = s->sig_alg >= SIG_RSA_PSS_SHA256;
+        return rktcrypto_rsa_verify_msg(pss, halg, iss->rsa_n, (intptr_t)iss->rsa_n_len, iss->rsa_e, (intptr_t)iss->rsa_e_len,
+                                        s->tbs, (intptr_t)s->tbs_len, s->sig, (intptr_t)s->sig_len); }
+    }
+}
+int x509_time_valid(const x509_cert *c, int64_t now) { return c->not_before >= 0 && c->not_after >= 0 && now >= c->not_before && now <= c->not_after; }
+static int dns_match(const uint8_t *pat, size_t pn, const char *host) {
+    size_t hn = strlen(host);
+    if (pn >= 2 && pat[0] == '*' && pat[1] == '.') {   // wildcard: one leftmost label
+        const char *dot = strchr(host, '.'); if (!dot) return 0;
+        size_t rest = hn - (size_t)(dot - host);
+        return rest == pn - 1 && strncasecmp((const char *)pat + 1, dot, rest) == 0;
+    }
+    return pn == hn && strncasecmp((const char *)pat, host, hn) == 0;
+}
+int x509_hostname_match(const x509_cert *c, const char *host) {
+    if (!host || !c->san) return 0;
+    uint8_t ip4[4]; int is_ip4 = 0; { unsigned a, b, cc, d; if (sscanf(host, "%u.%u.%u.%u", &a, &b, &cc, &d) == 4 && a < 256 && b < 256 && cc < 256 && d < 256) { ip4[0] = a; ip4[1] = b; ip4[2] = cc; ip4[3] = d; is_ip4 = 1; } }
+    der_t names = { c->san, c->san + c->san_len }; int tag; const uint8_t *cp, *ce;
+    while (names.p < names.end) {
+        if (!der_tlv(&names, &tag, &cp, &ce)) return 0;
+        if (tag == 0x82 && !is_ip4 && dns_match(cp, (size_t)(ce - cp), host)) return 1;
+        if (tag == 0x87 && is_ip4 && ce - cp == 4 && memcmp(cp, ip4, 4) == 0) return 1;
+    }
+    return 0;
+}
+// ---------------------------------------------------------------- PEM files
+static uint8_t *read_file(const char *path, size_t *n) {
+    FILE *f = fopen(path, "rb"); if (!f) return NULL;
+    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+    uint8_t *b = malloc((size_t)sz + 1); if (fread(b, 1, (size_t)sz, f) != (size_t)sz) { fclose(f); free(b); return NULL; }
+    fclose(f); b[sz] = 0; *n = (size_t)sz; return b;
+}
+// find next "-----BEGIN <label>-----" ... "-----END"; returns DER (malloc) and advances *cur
+static uint8_t *pem_next(const char **cur, const char *label_want, size_t *der_len, char *label_out, size_t label_cap) {
+    for (;;) {
+        const char *b = strstr(*cur, "-----BEGIN "); if (!b) return NULL;
+        const char *l0 = b + 11, *l1 = strstr(l0, "-----"); if (!l1) return NULL;
+        size_t ln = (size_t)(l1 - l0); if (label_out) { size_t k = ln < label_cap - 1 ? ln : label_cap - 1; memcpy(label_out, l0, k); label_out[k] = 0; }
+        const char *e = strstr(l1, "-----END "); if (!e) return NULL;
+        const char *e2 = strstr(e + 9, "-----"); *cur = e2 ? e2 + 5 : e + 9;
+        if (label_want && (ln != strlen(label_want) || strncmp(l0, label_want, ln))) continue;
+        size_t blen = (size_t)(e - (l1 + 5));
+        uint8_t *der = malloc(blen);
+        intptr_t n = rktcrypto_base64_decode((const uint8_t *)(l1 + 5), (intptr_t)blen, der);
+        if (n <= 0) { free(der); return NULL; }
+        *der_len = (size_t)n; return der;
+    }
+}
+long pem_read_certs(const char *path, cert_entry **out) {
+    size_t fn; uint8_t *f = read_file(path, &fn); if (!f) return -1;
+    const char *cur = (const char *)f; cert_entry *arr = NULL; long n = 0, cap = 0;
+    for (;;) {
+        size_t dl; uint8_t *der = pem_next(&cur, "CERTIFICATE", &dl, NULL, 0); if (!der) break;
+        if (n == cap) { cap = cap ? cap * 2 : 8; arr = realloc(arr, (size_t)cap * sizeof *arr); }
+        arr[n].der = der; arr[n].der_len = dl;
+        if (!x509_parse(&arr[n].cert, der, dl)) { free(der); continue; }   // skip unparsable (e.g. unsupported sig alg) entries
+        n++;
+    }
+    free(f); *out = arr; return n;
+}
+void cert_entries_free(cert_entry *e, long n) { for (long i = 0; i < n; i++) free(e[i].der); free(e); }
+
+// ---------------------------------------------------------------- private keys
+static int parse_sec1(priv_key *k, const uint8_t *der, size_t len, const uint8_t *curve_oid, size_t curve_oid_len) {
+    der_t d = { der, der + len }, seq; int tag; const uint8_t *cp, *ce;
+    if (!der_into(&d, 0x30, &seq)) return 0;
+    if (!der_tlv(&seq, &tag, &cp, &ce) || tag != 0x02) return 0;             // version 1
+    if (!der_tlv(&seq, &tag, &cp, &ce) || tag != 0x04) return 0;             // privateKey
+    size_t pl = (size_t)(ce - cp); const uint8_t *pk = cp;
+    if (!curve_oid && der_peek(&seq) == 0xA0) {                             // [0] parameters { OID }
+        der_t ps; if (!der_into(&seq, 0xA0, &ps)) return 0;
+        if (!der_tlv(&ps, &tag, &cp, &ce) || tag != 0x06) return 0; curve_oid = cp; curve_oid_len = (size_t)(ce - cp);
+    }
+    if (!curve_oid) return 0;
+    size_t want;
+    if (OIDEQ(curve_oid, curve_oid_len, OID_P256)) { k->type = KEY_EC_P256; want = 32; }
+    else if (OIDEQ(curve_oid, curve_oid_len, OID_P384)) { k->type = KEY_EC_P384; want = 48; }
+    else if (OIDEQ(curve_oid, curve_oid_len, OID_P521)) { k->type = KEY_EC_P521; want = 66; }
+    else return 0;
+    if (pl > want) { trim_int(&pk, &pl); } if (pl > want) return 0;
+    memset(k->ec_priv, 0, sizeof k->ec_priv); memcpy(k->ec_priv + (want - pl), pk, pl); k->ec_len = want;
+    return 1;
+}
+int priv_key_load(priv_key *k, const char *path) {
+    memset(k, 0, sizeof *k);
+    size_t fn; uint8_t *f = read_file(path, &fn); if (!f) return 0;
+    const char *cur = (const char *)f; char label[64]; size_t dl; int ok = 0;
+    uint8_t *der = pem_next(&cur, NULL, &dl, label, sizeof label);
+    if (der) {
+        if (!strcmp(label, "EC PRIVATE KEY")) ok = parse_sec1(k, der, dl, NULL, 0);
+        else if (!strcmp(label, "RSA PRIVATE KEY")) { k->type = KEY_RSA; k->rsa_pkcs1 = der; k->rsa_pkcs1_len = dl; der = NULL; ok = 1; }
+        else if (!strcmp(label, "PRIVATE KEY")) {   // PKCS#8
+            der_t d = { der, der + dl }, seq, alg; int tag; const uint8_t *cp, *ce;
+            if (der_into(&d, 0x30, &seq) && der_skip(&seq) && der_into(&seq, 0x30, &alg) && der_tlv(&alg, &tag, &cp, &ce) && tag == 0x06) {
+                const uint8_t *aoid = cp; size_t an = (size_t)(ce - cp); const uint8_t *coid = NULL; size_t cn = 0;
+                if (OIDEQ(aoid, an, OID_EC_PUBKEY) && der_tlv(&alg, &tag, &cp, &ce) && tag == 0x06) { coid = cp; cn = (size_t)(ce - cp); }
+                if (der_tlv(&seq, &tag, &cp, &ce) && tag == 0x04) {
+                    if (coid) ok = parse_sec1(k, cp, (size_t)(ce - cp), coid, cn);
+                    else if (OIDEQ(aoid, an, OID_RSA)) { k->type = KEY_RSA; k->rsa_pkcs1_len = (size_t)(ce - cp); k->rsa_pkcs1 = malloc(k->rsa_pkcs1_len); memcpy(k->rsa_pkcs1, cp, k->rsa_pkcs1_len); ok = 1; }
+                }
+            }
+        }
+    }
+    free(der); free(f);
+    if (!ok) k->type = KEY_NONE;
+    return ok;
+}
+void priv_key_free(priv_key *k) { free(k->rsa_pkcs1); memset(k, 0, sizeof *k); }

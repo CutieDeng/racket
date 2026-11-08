@@ -1,0 +1,83 @@
+# rkttls — 基于 rktcrypto 的 TLS 1.3 连接层
+
+把 Racket 分支里 `racket/src/crypto`（rktcrypto，C99 + rktasm 生成的 AArch64 内核）已有的 TLS 1.3 **原语**
+——密钥调度、流量密钥、Finished、AEAD 记录封/解、X25519、P-256/384/521、ECDSA/RSA-PSS、SHA-2——
+补齐为一个可直接给非阻塞事件循环使用的 **TLS 1.3 连接对象**。rktcrypto 树里缺的那部分（握手状态机、握手消息编解码、
+证书链与主机名校验、私钥解析、告警、KeyUpdate）此前只存在于 Racket 侧（`collects/openssl/private/rktcrypto-tls13.rkt`），
+本库用 C 重新实现，供 `corotine-design` 的反代在运行时与 OpenSSL 对比。
+
+## 文件
+
+| 路径 | 内容 |
+|---|---|
+| `include/rkttls.h` | 公开 API（见下） |
+| `src/rkttls.c` | 记录层、客户端/服务端握手状态机（HRR、PSK 票据恢复、X25519MLKEM768）、NewSessionTicket/KeyUpdate、SNI 证书选择、ALPN、record_size_limit、非阻塞读写缓冲 |
+| `src/rkttls_x509.c/.h` | DER 遍历、X.509 解析（SPKI、SAN、basicConstraints、有效期）、链验证、主机名匹配、PEM 读取、SEC1/PKCS#8/PKCS#1 私钥 |
+| `asm/rkttls_rec.asm` | rktasm：常量时间比较、内层明文去填充、记录头解析 |
+| `test/selftest.c` | rktcrypto KAT + X.509/密钥单元检查 |
+| `test/loopback.c` | 本库客户端 ↔ 本库服务端，非阻塞 poll 驱动，4 MiB 回显 + close_notify |
+| `test/tlscat.c` / `test/tlsserve.c` | 最小 HTTPS 客户端/服务端 |
+| `test/interop.sh` | 与 OpenSSL 3.6 `s_server`/`s_client`、macOS curl（LibreSSL 3.3）的互操作，以及三类负向校验 |
+
+## API
+
+```c
+rkttls_ctx *rkttls_ctx_new_server(cert_chain_pem, key_pem, alpn);
+rkttls_ctx *rkttls_ctx_new_client(ca_bundle_pem, verify_peer, alpn);
+rkttls *rkttls_new(ctx, fd, server_name);          // fd 必须是非阻塞 socket
+int  rkttls_handshake(t);                           // RKTTLS_OK | WANT_READ | WANT_WRITE | ERROR
+long rkttls_read(t, buf, n);                        // >0 | CLOSED(0) | WANT_* | ERROR
+long rkttls_write(t, buf, n);                       // >0 已接受字节数（先缓冲再尽量发出）| WANT_WRITE | ERROR
+int  rkttls_shutdown(t);  void rkttls_free(t);
+```
+返回码与 `corotine-design/src/tlsx.h` 的 `TLSX_*` 取值相同，可直接互换。
+
+## 支持范围（已验证，`test/interop.sh`）
+
+- TLS 1.3 only；套件 `TLS_AES_128_GCM_SHA256`、`TLS_AES_256_GCM_SHA384`、`TLS_CHACHA20_POLY1305_SHA256`。
+- 密钥交换：x25519、secp256r1、**X25519MLKEM768**（后量子混合，ML-KEM-768 来自 rktcrypto）。客户端默认发 x25519 + P-256 两份 key_share，
+  在 supported_groups 里同时声明 X25519MLKEM768；OpenSSL 3.6 默认服务端会据此发 HelloRetryRequest 要求混合组，客户端在 CH2 中补发（约 1.2 KB）。
+  `rkttls_ctx_set_pq_eager(ctx, 1)` 可在首个 ClientHello 就带上混合份额，免去一次往返。服务端收到混合份额时优先选它。
+- **HelloRetryRequest**：服务端（客户端只给了我们不支持的 key_share 但 supported_groups 有交集时）与客户端（含 cookie 回显、transcript 的 message_hash 替换）。
+- **会话恢复（PSK, psk_dhe_ke）**：服务端在握手完成后签发一张无状态票据（进程内随机密钥 AES-128-GCM 封装 PSK + 创建时间 + age_add，有效期 7200 s）；
+  客户端按 SNI 缓存票据（64 条，互斥锁保护，可跨 worker 线程共享 ctx），下次连接自动 offer 并计算 binder；恢复握手跳过 Certificate/CertificateVerify。
+  不做 0-RTT。
+- 服务端证书：EC P-256/384/521（ECDSA）或 RSA（RSA-PSS SHA-256）；链可多级；私钥 SEC1 / PKCS#8 / PKCS#1；**SNI 选证书**（`rkttls_ctx_add_cert`，按 SAN 匹配，默认取第一张）。
+- 客户端校验：链到信任库（subject/issuer 字节匹配 + 签名验证，深度 ≤ 8）、有效期、SAN dNSName（含单级通配）/iPAddress。
+- **ALPN**：逗号分隔的协议列表，服务端按自己的偏好顺序选择（RFC 7301）；客户端校验服务端选择的协议确实在自己的列表里。
+- **record_size_limit**（RFC 8449）：双方互相声明 16385；收到对端更小的限制时按其分片。
+- 记录层：16 KiB 分片、跨记录握手消息重组、CCS 忽略、close_notify、对端 KeyUpdate（含 update_requested 回应），**写方向每 2^24 条记录主动 KeyUpdate**。
+- 互操作：双向对 OpenSSL 3.6（全部套件/组、HRR 两个方向、票据恢复两个方向、ML-KEM 两个方向、SNI、ALPN 偏好）、curl/LibreSSL 作为客户端。
+
+## 未实现
+
+下列取舍最初按"协程研究的服务端负载"写成；对**生产级库**目标，状态与计划见 [`ROADMAP.md`](./ROADMAP.md)：
+
+| 项 | 计划 |
+|---|---|
+| TLS 1.2 | 待决策（ROADMAP D2）；目标客户端全部支持 1.3 时可不做 |
+| 客户端证书（mTLS） | Phase 4。库级对等需要；当前客户端收到 CertificateRequest 时回空 Certificate |
+| 0-RTT | 建议不做（D3） |
+| OCSP | Phase 3。**更正**：stapling（`status_request`）是服务端职责，此前"与服务端角色无关"的说法不成立；客户端吊销校验同在 Phase 3 |
+| keyUsage/EKU/pathLen/名称约束、回溯式链构建 | Phase 3 |
+| subject CN 回退 | 不做（RFC 9525 要求不再匹配 CN-ID） |
+| 票据密钥轮换、跨进程票据、票据绑定 SNI | Phase 4（绑定 SNI 属于缺陷修复，见 ROADMAP §2 #16） |
+| ECH、证书压缩、GREASE、外部 PSK | Phase 4 可选项 |
+| max_fragment_length | 不做（RFC 8449 已由 record_size_limit 取代） |
+
+已知缺陷 17 项（含 OOM 越界写、私钥释放前不清零、Linux SIGPIPE）列在 ROADMAP §2，修复前不应用于公网流量。
+
+## 构建与测试
+
+```sh
+make            # 需要 racket 分支的 librktcrypto.a（路径见 Makefile 的 RKT）
+make test       # selftest + loopback
+make interop    # 需要 /opt/homebrew/opt/openssl@3 与系统 curl
+```
+
+## 实现中确认的事实
+
+- `rktcrypto_tls13_record_seal/open` 已包含 5 字节记录头与 AAD 处理；调用方只负责 TLSInnerPlaintext 的尾部类型字节与填充。
+- `rktcrypto_tls13_selftest()` 返回 0 表示通过（与库内其它 `int` 布尔约定相反，以源码注释为准）。
+- `rktcrypto_mlkem768_*` 与 OpenSSL 3.6 的 X25519MLKEM768 共享密钥逐字节一致（混合份额次序：ML-KEM 在前，X25519 在后；两半各自独立的 x25519 私钥，不能复用单独 x25519 份额的私钥——首版曾因此在"同时提供两种份额"时握手失败）。
+- 一次握手（x25519 + ECDSA P-256，本机回环）0.9 ms；4 MiB 应用数据双向往返 8 ms（AES-128-GCM，ARMv8 AES/PMULL 路径）。
