@@ -124,7 +124,7 @@ RKTASM=../rktasm   # in-tree, relative to racket/src/crypto
 # 1. (re)generate the asmp source IF it is script-produced (e.g. bn_op, sha1);
 #    hand-.asm and .context kernels (mont_mul*, md5, p256_hand) skip this step.
 RKTASM=$RKTASM racket asm/gen/opscan.rkt 16 asm/mont_mul_op16.asm
-# 2. assemble to Apple AArch64 syntax (must run with cwd=$RKTASM for config/).
+# 2. assemble to Apple AArch64 syntax (any cwd; config/abi.rktd is located from $RKTASM).
 #    p256_hand additionally needs --allow-sp-writes (hand M3 scratch frames).
 (cd $RKTASM && racket cli/as.rkt --gnu-input --apple --elim --default-abi aapcs64 \
     --keep-comments -o /tmp/body.s <abs-path>/asm/mont_mul_op16.asm)

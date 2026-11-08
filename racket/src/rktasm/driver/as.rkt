@@ -26,6 +26,7 @@
 
 (require "../assembler/component/assemble.rkt"
          (only-in "../pipeline/component/sched-model.rkt" load-sched-model)
+         (only-in "../pipeline/util/regalloc/abi-config.rkt" load-abi-config)
          "../system/util/system.rkt"
          "../system/util/config.rkt"
          racket/cmdline
@@ -73,8 +74,9 @@
 (module+ main
   ;; 先建配置, 再做事: 环境变量 (driver/wiring.rkt; ASMP_SCHED_MODEL 选调度模型,
   ;; --sched-model 旗标在其后解析, 优先生效), 再按旗标逐个 struct-copy 进 config 与 opts。
-  ;; 环境变量与旗标的问题都收进 problems, 命令行解析完后与 make-system 的问题一起作为
-  ;; exn:fail:rktasm:config 报告 (--help 在解析时打印并退出, 不受环境变量影响)。
+  ;; config-from-environment、options-from-environment、make-system 抛的 exn:fail:rktasm:config
+  ;; 与旗标值的问题都收进 problems, 命令行解析完后一起报告: 每条一行, 退出码 2 (--help 在
+  ;; 解析时打印并退出, 不受环境变量影响)。
   (define problems '())
   (define (problem! setting value reason)
     (set! problems (append problems (list (config-problem setting value reason)))))
@@ -292,13 +294,18 @@
      #:args input-files
      input-files))
 
-  (with-handlers ([exn:fail:rktasm:config?
-                   (lambda (e)
-                     (for ([p (in-list (exn:fail:rktasm:config-problems e))])
-                       (eprintf "配置错误: ~a\n" (config-problem->string p)))
-                     (exit 2))])
-    (unless (null? problems)
-      (raise-config-error problems))
-    (define system (make-system config))
-    (exit (call-with-system system
-                            (lambda () (run-assembler/cli input-files opts))))))
+  ;; 系统: make-system 装载默认 ABI 配置文件并查调度模型; --abi-config 给的文件要存在,
+  ;; 并在这个系统里能装载
+  (define system (or-problems #f (make-system config)))
+  (define abi-file (as-options-abi-config opts))
+  (cond
+    [(not abi-file) (void)]
+    [(not (file-exists? abi-file)) (problem! "--abi-config" abi-file "文件不存在")]
+    [system (with-handlers ([exn:fail? (lambda (e) (problem! "--abi-config" abi-file (exn-message e)))])
+              (call-with-system system (lambda () (load-abi-config abi-file))))])
+  (unless (null? problems)
+    (for ([p (in-list problems)])
+      (eprintf "配置错误: ~a\n" (config-problem->string p)))
+    (exit 2))
+  (exit (call-with-system system
+                          (lambda () (run-assembler/cli input-files opts)))))

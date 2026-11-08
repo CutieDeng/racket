@@ -24,7 +24,7 @@
 | `*check-cross-class-naming*` | `semantic/util/validate.rkt` | C | 同上，`cross-class-naming` |
 | `*check-memory-base-width*` | `semantic/util/validate.rkt` | C | 同上，`memory-base-width` |
 | `*check-abi-declaration*` | `semantic/util/validate.rkt` | C | 同上，`abi-declaration`（默认不含） |
-| `abi-config-path` | `pipeline/util/regalloc/abi-config.rkt` | R | `as-options-abi-config`（`--abi-config`、`assemble #:abi-config`）；参数保留，`run-assembler` 按选项设置，初值 `config/abi.rktd`（相对 cwd） |
+| `abi-config-path` | `pipeline/util/regalloc/abi-config.rkt` | C + R | 默认文件：`pipeline-abi-config-config-file`（`default-config` 给 `config/abi.rktd` 的绝对路径，2026-11-09）；一次汇编另给：`as-options-abi-config`（`--abi-config`、`assemble #:abi-config`）。参数保留，`run-assembler` 按选项设置，初值 `#f` = 用系统的默认文件（接口函数 `abi-config-file` 给出现在用的文件） |
 | `default-abi-name` | `pipeline/util/regalloc/abi-config.rkt` | R | `as-options-default-abi`（`--default-abi`、`assemble #:default-abi`）；参数保留，同上 |
 | `current-source-comments` | `parser/util/comments.rkt` | R | `as-options-keep-comments?`；参数保留（解析时填、输出时读的侧表），`run-assembler` 设置 |
 | `current-emit-config` | `codegen/util/emit.rkt` | P | 保留；`assembler/util/stages.rkt` 按 `as-options` 设置，`codegen/component/emit.rkt` 内部局部改 |
@@ -55,6 +55,8 @@
 合计：C 8、R 3、P 15、K 7、H 2。新增的参数只有 `current-system`（`system/util/system.rkt`）。
 
 `abi-config-path` 与 `default-abi-name` 归 R 而不归 C（`system-design.md` §2.4 把「ABI 配置文件」列在 `system-config`）：ABI 配置文件在同一进程里逐次汇编地换（`assemble #:abi-config`，3 个调用者；13 个测试按用例换临时文件），ABI 配置组件按路径与文件戳缓存，ABI 推断的缓存键含这两个值，所以它们是一次汇编的输入，不是组件的配置。
+
+2026-11-09（`system-design.md` §6）：ABI 配置文件分两层。默认文件归 C：系统配置的 `pipeline-abi-config` 节（`file`），`default-config` 给 `config/abi.rktd` 的绝对路径，`make-system` 组成系统后就装载它（不存在、读不了或定义非法时报配置错误）；基线的初值 `config/abi.rktd` 相对 cwd，在别的目录运行命令行时文件找不到、被当成空表，到推断 ABI 时才报「默认 ABI 'aapcs64' 未定义」。一次汇编另给的文件仍归 R（`--abi-config`、`assemble #:abi-config`、测试的 `parameterize`），`abi-config-path` 为 `#f` 时用默认文件。
 
 ## 3. 环境变量（18 处 getenv）
 

@@ -3,12 +3,13 @@
 ;; driver/wiring.rkt - 组装层 (docs/system-design.md §2.3): 组件之间、util -> 组件的调用
 ;; 经接口 (system/util/interface.rkt) 的转发函数, 从当前系统取实现。
 ;;
-;;   default-config           唯一的默认配置; 数据文件路径在这里用 define-runtime-path 给出
+;;   default-config           唯一的默认配置; 数据文件路径 (含 ABI 配置文件) 在这里用
+;;                            define-runtime-path 给出, 是绝对路径, 与 cwd 无关
 ;;   config-from-environment  读环境变量 (ASMP_*、RKTASM_*), 覆盖到配置上; 环境变量只在这里读
 ;;                            (ASMP_SCHED_MODEL 在这里装载模型文件)
 ;;   options-from-environment 一次汇编的选项里与旗标等价的环境变量 (ASMP_SCHED、ASMP_SCHED_ONLY)
-;;   make-system              配置 -> 系统: 逐个调用组件的构造函数
-;; 前两个查完全部变量后把不合法的值一次报告为 exn:fail:rktasm:config (system/util/config.rkt)。
+;;   make-system              配置 -> 系统: 逐个调用组件的构造函数; 先查构造时装载的数据
+;; 这三个把查出的全部问题一次报告为 exn:fail:rktasm:config (system/util/config.rkt)。
 ;;
 ;; 本模块实例化时把 (make-system default-config) 设为 current-system 的值: 这是进程的默认
 ;; 系统 (在任何工作线程创建之前), 不读环境变量, 所以 require 本模块不因环境变量失败; 要按
@@ -19,8 +20,9 @@
          racket/set
          racket/string
          (only-in "../assembler/util/options.rkt" as-options as-options-scheduler-all? as-options-scheduler-only)
-         (only-in "../pipeline/util/sched-model.rkt" builtin-apple-m)
+         (only-in "../pipeline/util/sched-model.rkt" builtin-apple-m sched-model?)
          (only-in "../pipeline/component/sched-model.rkt" load-sched-model)
+         (only-in "../pipeline/util/regalloc/abi-config.rkt" load-abi-config)
          "../system/util/system.rkt"
          "../system/util/config.rkt"
          (only-in "../codegen/component/emit.rkt" make-codegen-emit-implementation)
@@ -60,6 +62,7 @@
 (define-runtime-path semantic-data-dir "../semantic/data")
 (define-runtime-path x86-data-dir "../x86/data")
 (define-runtime-path rktasm-dir "..")
+(define-runtime-path abi-config-file "../config/abi.rktd")
 ;; 调度模型的名字解析为 <sched-model-dir>/<name>.rktd (pipeline/component/sched-model.rkt);
 ;; 路径的写法与 9a48587076 相同 (找不到模型时的报错文本含这个路径)
 (define sched-model-dir
@@ -81,6 +84,7 @@
    (semantic-branch-info-config (build-path semantic-data-dir "branch-patterns.rktd"))
    (semantic-use-def-config 'mrs (build-path semantic-data-dir "use-def-patterns.rktd"))
    (pipeline-pipeline-config #t '(virtual-name-format cross-class-naming memory-base-width))
+   (pipeline-abi-config-config abi-config-file)
    (pipeline-allocator-config #f #t #t 1.0)
    (pipeline-schedule-config builtin-apple-m
                              #f      ; identity?
@@ -219,30 +223,53 @@
 ;; 系统
 ;; ============================================================
 
+;; 组成系统后先装载默认 ABI 配置文件 (在新系统里: 解析要用 pipeline-abi 等接口), 并查调度
+;; 模型是装载好的模型 (config-from-environment 与 --sched-model 装载); 文件不存在、读不了、
+;; 定义非法或模型不对时抛 exn:fail:rktasm:config, setting 是配置字段 (<节>.<字段>)
 (define (make-system cfg)
-  (system
-   (hasheq
-    'codegen-emit         (make-codegen-emit-implementation)
-    'grammar-store        (make-grammar-store-implementation (system-config-grammar-store cfg))
-    'grammar-use-def      (make-grammar-use-def-implementation)
-    'parser-frontend      (make-parser-frontend-implementation)
-    'parser-gnu-parser    (make-parser-gnu-parser-implementation)
-    'parser-parser        (make-parser-parser-implementation)
-    'pipeline-pipeline    (make-pipeline-pipeline-implementation (system-config-pipeline-pipeline cfg))
-    'pipeline-abi-config  (make-pipeline-abi-config-implementation)
-    'pipeline-abi-infer   (make-pipeline-abi-infer-implementation)
-    'pipeline-abi         (make-pipeline-abi-implementation)
-    'pipeline-allocator   (make-pipeline-allocator-implementation (system-config-pipeline-allocator cfg))
-    'pipeline-types       (make-pipeline-types-implementation)
-    'pipeline-schedule    (make-pipeline-schedule-implementation (system-config-pipeline-schedule cfg))
-    'semantic-branch-info (make-semantic-branch-info-implementation (system-config-semantic-branch-info cfg))
-    'semantic-save-verify (make-semantic-save-verify-implementation)
-    'semantic-use-def     (make-semantic-use-def-implementation (system-config-semantic-use-def cfg))
-    'syntax-loader        (make-syntax-loader-implementation)
-    'syntax-spec          (make-syntax-spec-implementation (system-config-syntax-spec cfg))
-    'syntax-sysreg        (make-syntax-sysreg-implementation (system-config-syntax-sysreg cfg))
-    'syntax-validator     (make-syntax-validator-implementation (system-config-syntax-validator cfg))
-    'x86-spec             (make-x86-spec-implementation (system-config-x86-spec cfg)))))
+  (define sys
+    (system
+     (hasheq
+      'codegen-emit         (make-codegen-emit-implementation)
+      'grammar-store        (make-grammar-store-implementation (system-config-grammar-store cfg))
+      'grammar-use-def      (make-grammar-use-def-implementation)
+      'parser-frontend      (make-parser-frontend-implementation)
+      'parser-gnu-parser    (make-parser-gnu-parser-implementation)
+      'parser-parser        (make-parser-parser-implementation)
+      'pipeline-pipeline    (make-pipeline-pipeline-implementation (system-config-pipeline-pipeline cfg))
+      'pipeline-abi-config  (make-pipeline-abi-config-implementation (system-config-pipeline-abi-config cfg))
+      'pipeline-abi-infer   (make-pipeline-abi-infer-implementation)
+      'pipeline-abi         (make-pipeline-abi-implementation)
+      'pipeline-allocator   (make-pipeline-allocator-implementation (system-config-pipeline-allocator cfg))
+      'pipeline-types       (make-pipeline-types-implementation)
+      'pipeline-schedule    (make-pipeline-schedule-implementation (system-config-pipeline-schedule cfg))
+      'semantic-branch-info (make-semantic-branch-info-implementation (system-config-semantic-branch-info cfg))
+      'semantic-save-verify (make-semantic-save-verify-implementation)
+      'semantic-use-def     (make-semantic-use-def-implementation (system-config-semantic-use-def cfg))
+      'syntax-loader        (make-syntax-loader-implementation)
+      'syntax-spec          (make-syntax-spec-implementation (system-config-syntax-spec cfg))
+      'syntax-sysreg        (make-syntax-sysreg-implementation (system-config-syntax-sysreg cfg))
+      'syntax-validator     (make-syntax-validator-implementation (system-config-syntax-validator cfg))
+      'x86-spec             (make-x86-spec-implementation (system-config-x86-spec cfg)))))
+  (define abi-file (pipeline-abi-config-config-file (system-config-pipeline-abi-config cfg)))
+  (define model (pipeline-schedule-config-model (system-config-pipeline-schedule cfg)))
+  (define problems
+    (append
+     (cond
+       [(not (file-exists? abi-file))
+        (list (config-problem "pipeline-abi-config.file" abi-file "文件不存在"))]
+       [else
+        (with-handlers ([exn:fail? (lambda (e) (list (config-problem "pipeline-abi-config.file" abi-file
+                                                                     (exn-message e))))])
+          (call-with-system sys (lambda () (load-abi-config abi-file)))
+          '())])
+     (if (sched-model? model)
+         '()
+         (list (config-problem "pipeline-schedule.model" model
+                               "不是调度模型 (pipeline/util/sched-model.rkt 的 sched-model)")))))
+  (unless (null? problems)
+    (raise-config-error problems))
+  sys)
 
 ;; 进程的默认系统: 只用 default-config, 不读环境变量 (读环境变量的入口自己调用
 ;; config-from-environment, 错误在那次调用里抛出, 不在 require 本模块时)

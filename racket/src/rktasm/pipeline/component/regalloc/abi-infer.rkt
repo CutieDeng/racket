@@ -63,7 +63,7 @@
   (set-box! (infer-caches-next-fn-summary-id caches) 0))
 
 (define (abi-config-signature)
-  (define p (abi-config-path))
+  (define p (abi-config-file))
   (define path (if (path? p) p (string->path p)))
   (define path* (path->string (simplify-path (path->complete-path path))))
   (if (file-exists? path*)

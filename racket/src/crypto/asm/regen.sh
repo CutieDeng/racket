@@ -116,7 +116,7 @@ body() {
 }
 
 assemble() { # $1..: .asm 源 → stdout 拼接产物体（apple 语法）
-  # as.rkt 从 cwd 解析 config/abi.rktd，必须在 $RKTASM 内调用
+  # 源按绝对路径给出; as.rkt 的默认 ABI 配置文件按 rktasm 目录定位, 与 cwd 无关
   local out here; here=$(pwd)
   for src in "$@"; do
     out=$(mktemp)

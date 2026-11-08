@@ -25,6 +25,7 @@
          (struct-out semantic-branch-info-config)
          (struct-out semantic-use-def-config)
          (struct-out pipeline-pipeline-config)
+         (struct-out pipeline-abi-config-config)
          (struct-out pipeline-allocator-config)
          (struct-out pipeline-schedule-config)
          (struct-out x86-spec-config))
@@ -37,6 +38,7 @@
    semantic-branch-info
    semantic-use-def
    pipeline-pipeline
+   pipeline-abi-config
    pipeline-allocator
    pipeline-schedule
    x86-spec)
@@ -80,6 +82,12 @@
 (struct pipeline-pipeline-config
   (remat-split?                  ; 分配前拆分可重算的装载; ASMP_NO_REMAT 关
    semantic-checks)              ; 分配前的语义检查项 (semantic/util/validate.rkt)
+  #:transparent)
+
+;; pipeline/component/regalloc/abi-config.rkt
+(struct pipeline-abi-config-config
+  (file)                         ; 默认的 ABI 配置文件 (config/abi.rktd); 一次汇编可另给
+                                 ; (as-options-abi-config: --abi-config、assemble #:abi-config)
   #:transparent)
 
 ;; pipeline/component/regalloc/allocator.rkt

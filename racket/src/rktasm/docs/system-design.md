@@ -88,5 +88,8 @@
 - 异常：`system/util/config.rkt` 的 `exn:fail:rktasm:config`（`exn:fail` 的子类型），字段 `problems` 是 `config-problem` 的表，每条 `(setting value reason)`：`setting` 是环境变量名、旗标（`--sched-model`）或配置字段（`<节>.<字段>`）；`value` 是给出的值；`reason` 是原因。消息每条问题一行：`配置错误: <setting>=<value>: <reason>`。`raise-config-error` 抛出它。
 - 抛出处：`config-from-environment`、`options-from-environment` 先查完全部变量，再一次抛出全部问题，不退回默认值。各变量接受的值见 `system-design-params.md` §3。
 - 默认系统：`driver/wiring.rkt` 实例化时只用 `default-config` 建系统，不读环境变量，require 它不因环境变量失败。
-- 命令行（`driver/as.rkt`）：先建配置，再做事。环境变量的问题与旗标值的问题（`--stop-after`、`--input-syntax`、`--format`、`--regalloc-debug`、`--max-iters`、`--ipa-callconv-min-savings`、`--sched-model`）收在一起，命令行解析完后作为一个 `exn:fail:rktasm:config` 抛出；处理器每条问题向 stderr 打印一行 `配置错误: <setting>=<value>: <reason>`，以 **2** 退出（0 成功，1 汇编错误）。`--help` 在解析时打印并以 0 退出，不受环境变量影响。
+- `make-system`：组成系统后在新系统里装载默认 ABI 配置文件（`pipeline-abi-config.file`；解析要经 `pipeline-abi` 等接口），并查调度模型（`pipeline-schedule.model`）是装载好的 `sched-model`（模型文件在建配置时由 `config-from-environment` 或 `--sched-model` 装载）；文件不存在、读不了、定义非法或模型不对时抛 `exn:fail:rktasm:config`，`setting` 是配置字段、`value` 是路径或值。
+- ABI 配置文件两层（`system-design-params.md` §2）：默认文件在系统配置（`default-config` 给绝对路径，与 cwd 无关）；一次汇编另给的文件在 `as-options`（`--abi-config`、`assemble #:abi-config`），`abi-config-path` 为 `#f` 时用默认文件。基线的默认值是相对 cwd 的 `config/abi.rktd`，在 `/tmp` 运行命令行时到推断 ABI 才失败（`infer-all-abis: 默认 ABI 'aapcs64' 未定义`）。
+- 命令行（`driver/as.rkt`）：先建配置，再做事。`config-from-environment`、`options-from-environment`、`make-system` 抛的问题与旗标值的问题（`--stop-after`、`--input-syntax`、`--format`、`--regalloc-debug`、`--max-iters`、`--ipa-callconv-min-savings`、`--sched-model`；`--abi-config` 的文件要存在并在新系统里能装载）收在一起，命令行解析完后每条问题向 stderr 打印一行 `配置错误: <setting>=<value>: <reason>`，以 **2** 退出（0 成功，1 汇编错误），不做任何汇编。`--help` 在解析时打印并以 0 退出，不受环境变量影响。
+- 仍在汇编时才查的设置：`--default-abi`（名字是否在所用的 ABI 配置文件里定义；`nosuchabi` 时报「编译器错误」退出 1）、`-d` 的名字（不认识的忽略）。
 - 测试：`test/config-error-test.rkt`。

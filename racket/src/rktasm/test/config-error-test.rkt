@@ -1,19 +1,22 @@
 #lang racket/base
 ;; test/config-error-test.rkt — 配置错误 (docs/system-design.md §6)
 ;;
-;; 建配置时 (config-from-environment、options-from-environment、命令行旗标) 查出的不合法值
-;; 一次全部报告为 exn:fail:rktasm:config (字段 problems: setting value reason), 外部用
-;; with-handlers 可以捕获; require driver/wiring.rkt 不读环境变量, 不因它们失败;
-;; 命令行打印「配置错误: <设置>=<值>: <原因>」并以 2 退出 (汇编错误是 1)。
+;; 建配置时 (config-from-environment、options-from-environment、make-system、命令行旗标)
+;; 查出的问题一次全部报告为 exn:fail:rktasm:config (字段 problems: setting value reason),
+;; 外部用 with-handlers 可以捕获; require driver/wiring.rkt 不读环境变量, 不因它们失败;
+;; 命令行打印「配置错误: <设置>=<值>: <原因>」并以 2 退出 (汇编错误是 1)。默认 ABI 配置
+;; 文件是系统配置里的绝对路径, 命令行在任何 cwd 下都能汇编。
 
 (require rackunit
          racket/file
          racket/set
          racket/string
-         racket/system
+         (only-in racket/system system*/exit-code)
          racket/runtime-path
          "../driver/wiring.rkt"
          "../system/util/config.rkt"
+         (only-in "../system/util/system.rkt" call-with-system)
+         (only-in "../pipeline/util/regalloc/abi-config.rkt" abi-config-path abi-config-file get-abi-by-name)
          (only-in "../assembler/util/options.rkt" as-options-scheduler-all? as-options-scheduler-only
                   default-as-options)
          (only-in "../pipeline/util/sched-model.rkt" sched-model-name))
@@ -122,6 +125,65 @@
   (check-equal? (as-options-scheduler-only opts) (set 'f 'g)))
 
 ;; ------------------------------------------------------------
+;; make-system: 默认 ABI 配置文件与调度模型
+;; ------------------------------------------------------------
+
+(define (with-abi-file cfg file)
+  (struct-copy system-config cfg [pipeline-abi-config (pipeline-abi-config-config file)]))
+(define (with-model cfg model)
+  (struct-copy system-config cfg
+               [pipeline-schedule (struct-copy pipeline-schedule-config (system-config-pipeline-schedule cfg)
+                                               [model model])]))
+(define (problem-list e)
+  (for/list ([p (in-list (exn:fail:rktasm:config-problems e))])
+    (list (config-problem-setting p) (config-problem-value p))))
+
+(test-case "make-system: a missing default ABI file raises exn:fail:rktasm:config naming the field and the path"
+  (define missing (build-path (find-system-path 'temp-dir) "rktasm-no-such-abi.rktd"))
+  (define e (config-error-of (lambda () (make-system (with-abi-file default-config missing)))))
+  (check-pred exn:fail:rktasm:config? e)
+  (when e
+    (check-equal? (problem-list e) (list (list "pipeline-abi-config.file" missing)))
+    (check-equal? (config-problem-reason (car (exn:fail:rktasm:config-problems e))) "文件不存在")))
+
+(test-case "make-system: an unreadable ABI file and a model that is not a model are reported together"
+  (define bad (make-temporary-file "rktasm-bad-abi-~a.rktd"))
+  (dynamic-wind
+   void
+   (lambda ()
+     (display-to-file "(aapcs64 (gpr (num-regs 31)\n" bad #:exists 'truncate)
+     (define e (config-error-of
+                (lambda () (make-system (with-model (with-abi-file default-config bad) "apple-m")))))
+     (check-pred exn:fail:rktasm:config? e)
+     (when e
+       (check-equal? (problem-list e) (list (list "pipeline-abi-config.file" bad)
+                                            (list "pipeline-schedule.model" "apple-m")))
+       (check-regexp-match #rx"read" (config-problem-reason (car (exn:fail:rktasm:config-problems e))))))
+   (lambda () (delete-file bad))))
+
+(test-case "the default ABI file is an absolute path from the system; abi-config-path overrides it per call (control)"
+  (define sys (make-system default-config))
+  (call-with-system
+   sys
+   (lambda ()
+     (check-true (complete-path? (abi-config-file)))
+     (check-equal? (abi-config-file)
+                   (pipeline-abi-config-config-file (system-config-pipeline-abi-config default-config)))
+     (check-pred values (get-abi-by-name 'aapcs64))
+     ;; 一次汇编另给的文件 (测试按用例换临时文件的做法)
+     (define tmp (make-temporary-file "rktasm-abi-~a.rktd"))
+     (dynamic-wind
+      void
+      (lambda ()
+        (display-to-file "(only (gpr (num-regs 31) (banned 0) (preserved 0)))\n" tmp #:exists 'truncate)
+        (parameterize ([abi-config-path tmp])
+          (check-equal? (abi-config-file) tmp)
+          (check-pred values (get-abi-by-name 'only))
+          (check-false (get-abi-by-name 'aapcs64))))
+      (lambda () (delete-file tmp)))
+     (check-pred values (get-abi-by-name 'aapcs64)))))
+
+;; ------------------------------------------------------------
 ;; 子进程: require driver/wiring.rkt 与命令行
 ;; ------------------------------------------------------------
 
@@ -217,3 +279,32 @@
     (run-racket rktasm-root '("ASMP_SCHED_MODEL" "nosuch") "cli/as.rkt" "--help"))
   (check-equal? codeh 0 stderrh)
   (check-regexp-match #rx"--sched-model" stdouth))
+
+(test-case "CLI: a missing or unreadable --abi-config file is a configuration error"
+  (define bad (make-temporary-file "rktasm-bad-abi-~a.rktd"))
+  (dynamic-wind
+   void
+   (lambda ()
+     (display-to-file "(aapcs64 (gpr (num-regs 31)\n" bad #:exists 'truncate)
+     (define-values (code stdout stderr written?) (run-cli '() "--abi-config" "no-such-abi.rktd"))
+     (check-equal? code 2 stderr)
+     (check-equal? stderr "配置错误: --abi-config=no-such-abi.rktd: 文件不存在\n")
+     (check-false written?)
+     (define-values (code2 stdout2 stderr2 written2?) (run-cli '() "--abi-config" (path->string bad)))
+     (check-equal? code2 2 stderr2)
+     (check-regexp-match (regexp (string-append "^配置错误: --abi-config=" (regexp-quote (path->string bad)) ": "))
+                         stderr2)
+     (check-false written2?))
+   (lambda () (delete-file bad))))
+
+(test-case "CLI: run from another directory, an example assembles with exit 0 and the same output"
+  (define example (path->string (simplify-path (build-path rktasm-root "example" "020-deflate-dynamic-litonly.asm"))))
+  (define (assemble-from dir)
+    (run-racket dir '() (path->string (simplify-path (build-path rktasm-root "cli" "as.rkt")))
+                "--gnu-input" "--apple" "--allow-sp-writes" "--default-abi" "aapcs64" example))
+  (define-values (code stdout stderr) (assemble-from (find-system-path 'temp-dir)))
+  (check-equal? code 0 stderr)
+  (define-values (code-root stdout-root stderr-root) (assemble-from rktasm-root))
+  (check-equal? code-root 0 stderr-root)
+  (check-true (> (string-length stdout) 0))
+  (check-equal? stdout stdout-root))

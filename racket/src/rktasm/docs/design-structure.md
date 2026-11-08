@@ -47,7 +47,7 @@
 
 重复文件：`tool/extract/loader.rkt`、`rule-resolver.rkt` 与 `syntax/extract/` 的逐字相同（P2a 只留一份）；`tool/extract/syntax-variant.rkt` 是 `syntax/extract/syntax-variant.rkt` 的旧版（无 `analyze-assembly/marks` 等），提取工具用它，合并会改变它们的产物，留作 `tool` 模块的 util，不合并。
 
-外部引用：`crypto/asm/regen.sh`、`perf-check.sh`（`cli/as.rkt`，cwd = rktasm，`config/abi.rktd` 相对路径）；`crypto/asm/gen/gw.rkt`（按路径载入 `parser/gnu-writer.rkt`、`parser/ast.rkt`、`pipeline/sched-model.rkt`）；`crypto/asm/x86/regen-x86.sh`（`x86/as.rkt`）。
+外部引用：`crypto/asm/regen.sh`、`perf-check.sh`（`cli/as.rkt`；2026-11-09 起默认 ABI 配置文件由 `default-config` 按 rktasm 目录定位，与 cwd 无关）；`crypto/asm/gen/gw.rkt`（按路径载入 `parser/gnu-writer.rkt`、`parser/ast.rkt`、`pipeline/sched-model.rkt`）；`crypto/asm/x86/regen-x86.sh`（`x86/as.rkt`）。
 
 ### 2.1 依赖的根
 

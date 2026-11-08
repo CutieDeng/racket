@@ -75,9 +75,9 @@ raco distribute dist/ rktasm
 
 ### 基本用法
 
-`cli/as.rkt` 按 cwd 读 `config/abi.rktd`（ABI 定义）。在别的目录运行时该文件找不到，被当成空表，
-函数报「ABI 'aapcs64' 未在配置文件中定义」；须在 `racket/src/rktasm` 下运行，或用
-`--abi-config <路径>` 指定。默认输入语法是 S 表达式，GNU 语法输入加 `--gnu-input`。
+`cli/as.rkt` 可以在任何目录运行：默认的 ABI 定义 `config/abi.rktd` 按 rktasm 目录定位（`driver/wiring.rkt`
+的 `default-config`，绝对路径），与 cwd 无关；`--abi-config <路径>` 换成别的文件（相对路径按 cwd）。
+默认输入语法是 S 表达式，GNU 语法输入加 `--gnu-input`。
 
 ```bash
 # S 表达式输入, 输出到标准输出
@@ -105,7 +105,7 @@ racket cli/as.rkt -v example/009-deflate-fixed-fast.d
 | `--debug-reg-map` | 在输出汇编中追加虚拟寄存器分配映射注释 |
 | `--cfi` | 生成调用帧展开信息，支持常见 `sp`/`fp` 栈帧 |
 | `--default-abi ABI` | 未指定调用 ABI 时的兼容默认值（aapcs64/leaf/naked/auto） |
-| `--abi-config PATH` | ABI 配置文件（默认按 cwd 读 `config/abi.rktd`） |
+| `--abi-config PATH` | ABI 配置文件（默认 rktasm 目录下的 `config/abi.rktd`，与 cwd 无关） |
 | `--allow-sp-writes` | 允许源码直接写 `sp`（默认警告） |
 | `--no-spill` | 禁止寄存器溢出（默认允许）；需要溢出时报错 |
 | `--sched` | 启用列表调度器 |
@@ -119,7 +119,7 @@ racket cli/as.rkt -v example/009-deflate-fixed-fast.d
 |------|------|
 | 0 | 成功 |
 | 1 | 汇编有错误（解析、校验、CFG、寄存器分配等，含「编译器错误」），或命令行本身不合法（未知选项、缺参数） |
-| 2 | 配置错误：环境变量或选项的值不合法（如 `ASMP_SCHED_ISSUE=abc`、`--sched-model nosuch`、`-S nosuch`） |
+| 2 | 配置错误：环境变量或选项的值不合法（如 `ASMP_SCHED_ISSUE=abc`、`--sched-model nosuch`、`-S nosuch`），ABI 配置文件不存在或读不了 |
 
 配置在汇编开始前建好：全部环境变量与选项的值都检查完后，每条问题向标准错误打印一行
 `配置错误: <设置>=<值>: <原因>`，以 2 退出，不做任何汇编。环境变量（`ASMP_*`、`RKTASM_*`）与它们接受的值见
@@ -271,7 +271,7 @@ racket/src/rktasm/
 ├── encode/                 # 指令编码字段表 (只有测试使用, 见 encode/README.md)
 ├── operand/                # 没有引用 (见 operand/README.md)
 ├── tool/                   # syntax-variant 旧副本 (见 tool/README.md)
-├── config/abi.rktd         # ABI 定义 (按 cwd 读)
+├── config/abi.rktd         # ABI 定义 (默认 ABI 配置文件, default-config 给绝对路径)
 ├── data/                   # aarchmrs/ (MRS 压缩包, regen 输入)、latency.rktd (调度模型, Apple M 近似)
 ├── lib/                    # 库: deflate01、zstd01、avl-batch、avl-forest
 ├── example/                # 示例源 (多为 lib/deflate01/src 的副本, 见 example/README.md)
