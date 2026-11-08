@@ -1,7 +1,5 @@
 #lang racket
 
-(require "../util/gnu-parser.rkt")   ; 纯定义 (P2b)
-
 ;; ============================================================
 ;; parser/gnu-parser.rkt - GNU-ish AArch64 frontend
 ;; ============================================================
@@ -10,6 +8,7 @@
 ;; and lowers it into the existing AST. All semantic checks still flow through
 ;; syntax/validator.rkt and the shared CFG/regalloc pipeline.
 
+(require "../util/gnu-parser.rkt")   ; 纯定义 (P2b)
 (require "../util/ast.rkt"
          "../util/parser.rkt"
          "../util/comments.rkt"

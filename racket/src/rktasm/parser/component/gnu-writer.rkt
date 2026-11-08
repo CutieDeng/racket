@@ -1,7 +1,5 @@
 #lang racket/base
 
-(require "../util/gnu-writer.rkt")   ; 纯定义 (P2b)
-
 ;; ============================================================
 ;; parser/gnu-writer.rkt - gnu-parser 的逆: AST → GNU 前端 .asm 文本
 ;; ============================================================
@@ -21,6 +19,7 @@
 ;; 序列化覆盖面 = 语料实际用到的指示 (.function/.end/.save/.restore/
 ;; .context/.frame/.alloca/标签); 未覆盖的 directive 一律 fail-fast 报错, 不静默吞掉。
 
+(require "../util/gnu-writer.rkt")   ; 纯定义 (P2b)
 (require racket/match
          racket/list
          racket/string

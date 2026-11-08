@@ -1,7 +1,5 @@
 #lang racket/base
 
-(require "../util/sched-model.rkt")   ; 纯定义 (P2b)
-
 ;; ============================================================
 ;; pipeline/sched-model.rkt - 调度器微架构模型（延迟/端口表外置）
 ;; ============================================================
@@ -24,6 +22,7 @@
 ;; 选择顺序：--sched-model 旗标 > ASMP_SCHED_MODEL 环境变量 > 内置 apple-m。
 ;; 名字解析为 data/<name>.rktd；含路径分隔符或 .rktd 后缀则按路径读取。
 
+(require "../util/sched-model.rkt")   ; 纯定义 (P2b)
 (require racket/runtime-path
          racket/string)
 

@@ -1,6 +1,5 @@
 #lang racket
 
-(require "../util/sysreg.rkt")   ; 纯定义 (P2b)
 ;; ============================================================
 ;; sysreg.rkt — 具名 AArch64 系统寄存器表(运行时消费端)
 ;;
@@ -15,6 +14,8 @@
 ;;
 ;; 软断言:表缺失/为空/格式异常/锚点丢失都响亮失败,指引维护者重跑生成器。
 ;; ============================================================
+
+(require "../util/sysreg.rkt")   ; 纯定义 (P2b)
 (require racket/runtime-path)
 (provide sysreg-name? sysreg->structural)
 (define-runtime-path table-path "../data/generated/sysreg-table.rktd")

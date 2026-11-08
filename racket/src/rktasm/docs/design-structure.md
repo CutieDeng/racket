@@ -219,7 +219,7 @@
 | `syntax/component/validator.rkt` | `validate-instruction`、`validate-instruction/text`、`mrs-accepts-line?` |
 | `x86/component/spec.rkt` | `match-form` |
 
-转发函数：定长参数的直接调用（不经 `apply`），可变参数的 `apply`，带关键字的 `make-keyword-procedure` + `keyword-apply`；没装实现时报错 `no implementation installed for <组件> (require driver/wiring.rkt)`。`driver/wiring.rkt` 由 driver 的入口、测试、基准、`lib/`、`research/` 里用到模块的文件 require（77 个），`crypto/asm/gen/gw.rkt` 以 `dynamic-require` 载入。x86 模块的接口由 `driver/wiring-x86.rkt` 装，`driver/x86-as.rkt` 与 x86 的测试只 require 它（评审 1 R4-2：原先 x86 入口经同一个装配装载全部 AArch64 组件与系统寄存器表，67 个模块；拆开后 10 个，`x86-as --help` 0.09→0.05 s）。系统寄存器表改为第一次查时才读。
+转发函数：定长参数的直接调用（不经 `apply`），可变参数的 `apply`，带关键字的与实现同签名、没给的关键字不传（缺省值只在实现里；评审 1 R4-6 前是 `make-keyword-procedure` + `keyword-apply`，收任意参数）；没装实现时报错 `no implementation installed for <组件> (require driver/wiring.rkt)`。`driver/wiring.rkt` 由 driver 的入口、测试、基准、`lib/`、`research/` 里用到模块的文件 require（77 个），`crypto/asm/gen/gw.rkt` 以 `dynamic-require` 载入。x86 模块的接口由 `driver/wiring-x86.rkt` 装，`driver/x86-as.rkt` 与 x86 的测试只 require 它（评审 1 R4-2：原先 x86 入口经同一个装配装载全部 AArch64 组件与系统寄存器表，67 个模块；拆开后 10 个，`x86-as --help` 0.09→0.05 s）。系统寄存器表改为第一次查时才读。
 
 代价（已测）：`bn_fips32.asm` 汇编 3 次交替，旧中位 1.46 s、新中位 1.51 s（+3%，转发经参数取实现）；输出逐字节同。
 

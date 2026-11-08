@@ -1,7 +1,5 @@
 #lang racket
 
-(require "../util/public-abi.rkt")   ; 纯定义 (P2b)
-
 ;; ============================================================
 ;; semantic/public-abi.rkt - public ABI profile checks
 ;; ============================================================
@@ -10,6 +8,7 @@
 ;; can still be used on private functions and IPA clones, but an explicitly
 ;; profiled public root should not directly claim a private managed ABI.
 
+(require "../util/public-abi.rkt")   ; 纯定义 (P2b)
 (require "../util/control-flow.rkt"
          "../../parser/util/ast.rkt"
          racket/intmap)

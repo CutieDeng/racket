@@ -721,4 +721,8 @@
 ;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
 (provide pipeline-allocator-implementation)
 (define pipeline-allocator-implementation
-  (pipeline-allocator-impl allocate-all-registers allocate-registers format-alloc-result format-multi-alloc-result merge-alloc-results))
+  (pipeline-allocator-impl allocate-all-registers
+                           allocate-registers
+                           format-alloc-result
+                           format-multi-alloc-result
+                           merge-alloc-results))

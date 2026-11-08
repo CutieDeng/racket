@@ -1,7 +1,5 @@
 #lang racket
 
-(require "../util/spec.rkt")   ; 纯定义 (P2b)
-
 ;; ============================================================
 ;; syntax/spec.rkt - 指令规范加载与缓存
 ;; ============================================================
@@ -12,6 +10,7 @@
 ;;   Level 2: 内存缓存 (运行时)
 ;;   Level 3: 计算缓存 (Layer2/Layer1 计算结果)
 
+(require "../util/spec.rkt")   ; 纯定义 (P2b)
 (require "../util/operand-type.rkt"
          "../util/class.rkt"
          "../util/constraint.rkt"
@@ -340,4 +339,18 @@
 ;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
 (provide syntax-spec-implementation)
 (define syntax-spec-implementation
-  (syntax-spec-impl clear-all-caches! get-constraint-db get-integrated-table get-layer1-index get-layer2-index get-mnemonic-index get-operand-table-db get-spec-db layer2->layer1/cached lookup-by-mnemonic lookup-encodings lookup-layer1-classes lookup-layer2-sigs preload-all! template->layer2/cached))
+  (syntax-spec-impl clear-all-caches!
+                    get-constraint-db
+                    get-integrated-table
+                    get-layer1-index
+                    get-layer2-index
+                    get-mnemonic-index
+                    get-operand-table-db
+                    get-spec-db
+                    layer2->layer1/cached
+                    lookup-by-mnemonic
+                    lookup-encodings
+                    lookup-layer1-classes
+                    lookup-layer2-sigs
+                    preload-all!
+                    template->layer2/cached))

@@ -93,18 +93,39 @@
          lookup-layer2-sigs
          preload-all!
          template->layer2/cached)
-(struct syntax-spec-impl (clear-all-caches! get-constraint-db get-integrated-table get-layer1-index get-layer2-index get-mnemonic-index get-operand-table-db get-spec-db layer2->layer1/cached lookup-by-mnemonic lookup-encodings lookup-layer1-classes lookup-layer2-sigs preload-all! template->layer2/cached))
+(struct syntax-spec-impl (clear-all-caches!
+                          get-constraint-db
+                          get-integrated-table
+                          get-layer1-index
+                          get-layer2-index
+                          get-mnemonic-index
+                          get-operand-table-db
+                          get-spec-db
+                          layer2->layer1/cached
+                          lookup-by-mnemonic
+                          lookup-encodings
+                          lookup-layer1-classes
+                          lookup-layer2-sigs
+                          preload-all!
+                          template->layer2/cached))
 (define current-syntax-spec-impl (make-parameter #f))
 (define (syntax-spec-impl-of who)
   (or (current-syntax-spec-impl)
       (error who "no implementation installed for syntax/component/spec.rkt (require driver/wiring.rkt)")))
-(define (clear-all-caches!) ((syntax-spec-impl-clear-all-caches! (syntax-spec-impl-of 'clear-all-caches!))))
-(define (get-constraint-db) ((syntax-spec-impl-get-constraint-db (syntax-spec-impl-of 'get-constraint-db))))
-(define (get-integrated-table) ((syntax-spec-impl-get-integrated-table (syntax-spec-impl-of 'get-integrated-table))))
-(define (get-layer1-index) ((syntax-spec-impl-get-layer1-index (syntax-spec-impl-of 'get-layer1-index))))
-(define (get-layer2-index) ((syntax-spec-impl-get-layer2-index (syntax-spec-impl-of 'get-layer2-index))))
-(define (get-mnemonic-index) ((syntax-spec-impl-get-mnemonic-index (syntax-spec-impl-of 'get-mnemonic-index))))
-(define (get-operand-table-db) ((syntax-spec-impl-get-operand-table-db (syntax-spec-impl-of 'get-operand-table-db))))
+(define (clear-all-caches!)
+  ((syntax-spec-impl-clear-all-caches! (syntax-spec-impl-of 'clear-all-caches!))))
+(define (get-constraint-db)
+  ((syntax-spec-impl-get-constraint-db (syntax-spec-impl-of 'get-constraint-db))))
+(define (get-integrated-table)
+  ((syntax-spec-impl-get-integrated-table (syntax-spec-impl-of 'get-integrated-table))))
+(define (get-layer1-index)
+  ((syntax-spec-impl-get-layer1-index (syntax-spec-impl-of 'get-layer1-index))))
+(define (get-layer2-index)
+  ((syntax-spec-impl-get-layer2-index (syntax-spec-impl-of 'get-layer2-index))))
+(define (get-mnemonic-index)
+  ((syntax-spec-impl-get-mnemonic-index (syntax-spec-impl-of 'get-mnemonic-index))))
+(define (get-operand-table-db)
+  ((syntax-spec-impl-get-operand-table-db (syntax-spec-impl-of 'get-operand-table-db))))
 (define (get-spec-db) ((syntax-spec-impl-get-spec-db (syntax-spec-impl-of 'get-spec-db))))
 (define (layer2->layer1/cached a0) ((syntax-spec-impl-layer2->layer1/cached (syntax-spec-impl-of 'layer2->layer1/cached)) a0))
 (define (lookup-by-mnemonic a0) ((syntax-spec-impl-lookup-by-mnemonic (syntax-spec-impl-of 'lookup-by-mnemonic)) a0))

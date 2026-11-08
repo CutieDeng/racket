@@ -1,7 +1,5 @@
 #lang racket
 
-(require "../util/alias.rkt")   ; 纯定义 (P2b)
-
 ;; ============================================================
 ;; syntax/alias.rkt - 指令别名处理
 ;; ============================================================
@@ -14,6 +12,7 @@
 ;;   cmp Xn, Xm    → subs xzr, Xn, Xm
 ;;   tst Xn, Xm    → ands xzr, Xn, Xm
 
+(require "../util/alias.rkt")   ; 纯定义 (P2b)
 (require racket/runtime-path)
 
 (provide

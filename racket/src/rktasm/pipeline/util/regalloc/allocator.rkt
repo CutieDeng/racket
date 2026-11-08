@@ -150,7 +150,11 @@
          format-alloc-result
          format-multi-alloc-result
          merge-alloc-results)
-(struct pipeline-allocator-impl (allocate-all-registers allocate-registers format-alloc-result format-multi-alloc-result merge-alloc-results))
+(struct pipeline-allocator-impl (allocate-all-registers
+                                 allocate-registers
+                                 format-alloc-result
+                                 format-multi-alloc-result
+                                 merge-alloc-results))
 (define current-pipeline-allocator-impl (make-parameter #f))
 (define (pipeline-allocator-impl-of who)
   (or (current-pipeline-allocator-impl)

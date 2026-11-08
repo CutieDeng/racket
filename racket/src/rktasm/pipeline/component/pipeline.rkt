@@ -1,11 +1,10 @@
 #lang racket
 
-(require "../util/pipeline.rkt")   ; 纯定义 (P2b)
-
 ;; ============================================================
 ;; pipeline/pipeline.rkt - 代码变换流水线
 ;; ============================================================
 
+(require "../util/pipeline.rkt")   ; 纯定义 (P2b)
 (require "../util/regalloc/types.rkt"
          "../util/regalloc/liveness.rkt"
          "../util/regalloc/interference.rkt"

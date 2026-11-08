@@ -1,7 +1,5 @@
 #lang racket
 
-(require "../util/branch-info.rkt")   ; 纯定义 (P2b)
-
 ;; ============================================================
 ;; semantic/branch-info.rkt - 分支指令语义信息
 ;; ============================================================
@@ -15,6 +13,7 @@
 ;;
 ;; 数据来源: semantic/data/branch-patterns.rktd
 
+(require "../util/branch-info.rkt")   ; 纯定义 (P2b)
 (require "../../parser/util/ast.rkt"
          racket/runtime-path)
 
@@ -199,4 +198,9 @@
 ;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
 (provide semantic-branch-info-implementation)
 (define semantic-branch-info-implementation
-  (semantic-branch-info-impl branch-instruction? call-instruction? conditional-branch? extract-branch-target return-instruction? unconditional-branch?))
+  (semantic-branch-info-impl branch-instruction?
+                             call-instruction?
+                             conditional-branch?
+                             extract-branch-target
+                             return-instruction?
+                             unconditional-branch?))

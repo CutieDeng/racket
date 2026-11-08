@@ -1,7 +1,5 @@
 #lang racket
 
-(require "../util/emit.rkt")   ; 纯定义 (P2b)
-
 ;; ============================================================
 ;; codegen/emit.rkt - 汇编文件生成 (高性能 printf 模式)
 ;; ============================================================
@@ -13,6 +11,7 @@
 ;;   - 缓存常用字符串
 ;;   - 使用 display/write-string 代替 format
 
+(require "../util/emit.rkt")   ; 纯定义 (P2b)
 (require "../../parser/util/ast.rkt"
          "../../parser/util/comments.rkt"
          "../../semantic/util/control-flow.rkt"

@@ -1,7 +1,5 @@
 #lang racket
 
-(require "../util/frontend.rkt")   ; 纯定义 (P2b)
-
 ;; ============================================================
 ;; parser/frontend.rkt - 前端语法解析层
 ;; ============================================================
@@ -9,6 +7,7 @@
 ;; 提供从字符串和文件解析 S-expression / GNU 风格汇编指令的功能，
 ;; 完整保留源码位置信息用于调试。
 
+(require "../util/frontend.rkt")   ; 纯定义 (P2b)
 (require "../util/ast.rkt"
          "../util/parser.rkt"
          "../util/gnu-parser.rkt"

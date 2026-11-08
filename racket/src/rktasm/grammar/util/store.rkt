@@ -13,4 +13,5 @@
 (define (grammar-store-impl-of who)
   (or (current-grammar-store-impl)
       (error who "no implementation installed for grammar/component/store.rkt (require driver/wiring.rkt)")))
-(define (current-grammar) ((grammar-store-impl-current-grammar (grammar-store-impl-of 'current-grammar))))
+(define (current-grammar)
+  ((grammar-store-impl-current-grammar (grammar-store-impl-of 'current-grammar))))

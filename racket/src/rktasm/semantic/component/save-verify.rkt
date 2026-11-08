@@ -1,7 +1,5 @@
 #lang racket
 
-(require "../util/save-verify.rkt")   ; 纯定义 (P2b)
-
 ;; ============================================================
 ;; semantic/save-verify.rkt - save!/load! 控制流验证
 ;; ============================================================
@@ -15,6 +13,7 @@
 ;; - 这是面向 DSL 的宽松验证策略，不做严格的控制流深度分析
 ;; - 详细的栈正确性由后续代码生成与运行时行为共同保障
 
+(require "../util/save-verify.rkt")   ; 纯定义 (P2b)
 (require "../util/control-flow.rkt"
          "../../parser/util/ast.rkt"
          racket/pvector

@@ -40,7 +40,12 @@
          extract-branch-target
          return-instruction?
          unconditional-branch?)
-(struct semantic-branch-info-impl (branch-instruction? call-instruction? conditional-branch? extract-branch-target return-instruction? unconditional-branch?))
+(struct semantic-branch-info-impl (branch-instruction?
+                                   call-instruction?
+                                   conditional-branch?
+                                   extract-branch-target
+                                   return-instruction?
+                                   unconditional-branch?))
 (define current-semantic-branch-info-impl (make-parameter #f))
 (define (semantic-branch-info-impl-of who)
   (or (current-semantic-branch-info-impl)

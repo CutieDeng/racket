@@ -1,7 +1,5 @@
 #lang racket
 
-(require "../util/validator.rkt")   ; 纯定义 (P2b)
-
 ;; ============================================================
 ;; syntax/validator.rkt - 三层指令验证器 (规范化设计)
 ;; ============================================================
@@ -9,6 +7,7 @@
 ;; 别名作为一等公民存在于 Layer1/2 索引中
 ;; Layer3 使用别名转换表进行编码查找
 
+(require "../util/validator.rkt")   ; 纯定义 (P2b)
 (require "../../parser/util/ast.rkt"
          "../util/spec.rkt"
          "../util/operand-type.rkt"

@@ -1,7 +1,5 @@
 #lang racket
 
-(require "../util/use-def.rkt")   ; 纯定义 (P2b)
-
 ;; ============================================================
 ;; semantic/use-def.rkt - 指令 Use/Def 语义分析
 ;; ============================================================
@@ -15,6 +13,7 @@
 ;; 数据来源: semantic/data/use-def-patterns.rktd
 ;; 通过 tool/extract/use-def-extractor.rkt 从 MRS 约束数据生成
 
+(require "../util/use-def.rkt")   ; 纯定义 (P2b)
 (require "../../parser/util/ast.rkt"
          "../../grammar/util/use-def.rkt"
          racket/runtime-path)
