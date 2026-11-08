@@ -236,10 +236,17 @@
 ;; 渲染: 操作数
 ;; ============================================================
 
+;; 下标写成 v1.s[1] (gnu-parser 读回同一个 AST; 评审 1 R3-10: 原先遇到下标就报错)。
+;; 寄存器组 (*n) 不是 GNU 写法, 仍报错
 (define (reg->text r)
   (match-define (ast-reg kind id group-size index element pred-mode _) r)
-  (when (or group-size index)
+  (when group-size
     (error 'gnu-writer "register group syntax not supported by writer: ~a" (ast->string r)))
+  (string-append (reg->text/no-index (struct-copy ast-reg r [index #f]))
+                 (if index (format "[~a]" index) "")))
+
+(define (reg->text/no-index r)
+  (match-define (ast-reg kind id group-size index element pred-mode _) r)
   (define prefix (symbol->string kind))
   (define base
     (match id
@@ -289,8 +296,15 @@
                        (reg->text base)
                        (operand->text offset))]
        [else (error 'gnu-writer "unsupported memory index mode: ~a" index-mode)])]
+    ;; 列表的公共下标写在列表后: { v0.s, v1.s }[1]
     [(ast-reglist rs _)
-     (format "{ ~a }" (string-join (map reg->text rs) ", "))]
+     (define idx (and (pair? rs) (ast-reg-index (car rs))
+                      (for/and ([r (in-list rs)]) (equal? (ast-reg-index r) (ast-reg-index (car rs))))
+                      (ast-reg-index (car rs))))
+     (define body (string-join (for/list ([r (in-list rs)])
+                                 (reg->text (if idx (struct-copy ast-reg r [index #f]) r)))
+                               ", "))
+     (if idx (format "{ ~a }[~a]" body idx) (format "{ ~a }" body))]
     [_ (error 'gnu-writer "unsupported operand: ~a" op)]))
 
 ;; ============================================================

@@ -120,6 +120,22 @@
      (has? ".function gw_helper (context gw_field)")
      (has? "  add x.a1, x.a0, x.a0, lsl #2"))
 
+   ;; 评审 1 R3-10: 原先遇到任何下标都报错
+   (test-case "下标: v.x.s[1] 与列表的公共下标 { ... }[1], 回读一致"
+     (define (with-index r i) (struct-copy ast-reg r [index i]))
+     (define text
+       (gnu-program->string
+        (list (fn-begin 'gw_lane #:export? #t #:in (list (rx 'p)))
+              (lbl 'entry)
+              (ins 'ins (with-index (rv 'a "s") 1) (rw 'w))
+              (ins 'mov (rw 'w) (with-index (rv 'a "s") 3))
+              (ins 'ld1 (regs (with-index (rv 'a "s") 2) (with-index (rv 'b "s") 2)) (mem (rx 'p)))
+              (ins 'ret)
+              (fn-end))))
+     (check-true (string-contains? text "  ins v.a.s[1], w.w") text)
+     (check-true (string-contains? text "  mov w.w, v.a.s[3]") text)
+     (check-true (string-contains? text "  ld1 { v.a.s, v.b.s }[2], [x.p]") text))
+
    (test-case "fail-fast: 非虚拟形参"
      (check-exn #rx"must be virtual"
                 (lambda () (fn-begin 'f #:in (list (rx 0))))))
