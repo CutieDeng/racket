@@ -166,6 +166,35 @@ void xp_probe(uint64_t a, uint64_t b, uint64_t *out);
 int main(void) { uint64_t out[2]; xp_probe(100, 0, out); return !(out[0] == 0x1234 && out[1] == 836); }
 
 C
+         )
+   ;; B1: 别名判定不看宽度, stp q0, q1 (32 字节) 与 ldr q2, [x0, #16] 被换序
+   (list "alias-access-width"
+         #<<ASM
+.text
+.globl q32
+.type q32, %function
+q32:
+  stp q0, q1, [x0, #0]
+  ldr q2, [x0, #16]
+  mul v2.4s, v2.4s, v2.4s
+  mul v2.4s, v2.4s, v2.4s
+  mul v2.4s, v2.4s, v2.4s
+  str q2, [x1]
+  ret
+.size q32, .-q32
+
+ASM
+         #<<C
+#include <stdint.h>
+#include <arm_neon.h>
+void q32(void *x0, uint32_t *x1, uint32x4_t v0, uint32x4_t v1);
+int main(void) {
+  uint32_t mem[8] = {0}, res[4];
+  q32(mem, res, vdupq_n_u32(1), vdupq_n_u32(2));
+  return !(res[0] == 256 && res[3] == 256);
+}
+
+C
          )))
 
 (define (native-macos-aarch64?)

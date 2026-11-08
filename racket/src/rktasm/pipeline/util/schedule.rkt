@@ -85,35 +85,97 @@
 (define (mem-reads? c) (memq c '(load both)))
 (define (mem-writes? c) (memq c '(store both)))
 
-;; 内存地址 (base . offset)，用于别名消歧。offset=#f 表示未知（保守）。
-;; 仅识别 [base, #imm] 直接寻址（无回写/无变址寄存器）；否则返回 #f (未知)。
+;; 访存的地址区间 (别名消歧用): 基址寄存器 base 上的 [offset, offset+size), 以 unit 计:
+;;   'byte       普通访存, 偏移与大小按字节
+;;   (vl . k)    SVE 按向量长度缩放 ([Xn, #imm, mul vl]), 一个单位 = VL·k 字节,
+;;               k = 内存元素 / 寄存器元素 (ld1b {z0.h} 为 1/2, ldr z 与 ld1d {z0.d} 为 1)
+;;   'pl         ldr/str p (一个单位 = VL/8 字节)
+;; 只认 [Xn]、[Xn, #imm]、[Xn, #imm, mul vl] (无回写、无变址寄存器), 且大小可知;
+;; 否则 #f (未知)。
+(struct mem-range (base offset size unit) #:transparent)
+
 (define (stmt-mem-addr stmt)
-  (and (ast-ins? stmt)
-       (let loop ([ops (ast-ins-operands stmt)])
-         (cond
-           [(null? ops) #f]
-           [(ast-mem? (car ops))
-            (define mem (car ops))
-            (define base (ast-mem-base mem))
-            (define off (ast-mem-offset mem))
-            (if (and (ast-reg? base)
-                     (eq? (ast-mem-index-mode mem) 'offset)
-                     (not (ast-mem-index-mode-writeback? mem)))
-                (cons (ast-reg-id base)
-                      (and (ast-imm? off) (ast-imm-value off)))
-                #f)]                        ; 变址/回写 → 未知
-           [else (loop (cdr ops))]))))
+  (define mem (and (ast-ins? stmt) (findf ast-mem? (ast-ins-operands stmt))))
+  (and mem
+       (let* ([base (ast-mem-base mem)]
+              [off (ast-mem-offset mem)]
+              [shift (ast-mem-shift mem)]
+              [mul-vl? (and shift (eq? (ast-shift-kind shift) '|mul vl|))]
+              [offset (cond [(not off) 0] [(ast-imm? off) (ast-imm-value off)] [else #f])]
+              [size (access-size stmt mem)])
+         (and (ast-reg? base) (eq? (ast-reg-kind base) 'x)
+              (eq? (ast-mem-index-mode mem) 'offset)
+              (exact-integer? offset)
+              (or (not shift) mul-vl?)
+              size
+              ;; mul vl 的偏移只与按向量长度缩放的大小同单位; 偏移 0 任何单位都一样
+              (if (eq? (cdr size) 'byte) (not mul-vl?) (or mul-vl? (zero? offset)))
+              (mem-range (ast-reg-id base) offset (car size) (cdr size))))))
 
-(define (ast-mem-index-mode-writeback? mem)
-  (memq (ast-mem-index-mode mem) '(pre post)))
+;; 访存大小 (cons 大小 单位), 不知道为 #f。数据寄存器 = 内存操作数以外的寄存器 (含列表
+;; 里的); 独占存储的状态寄存器、原子的源寄存器也算进去, 只会多算 (多算只多别名边)。
+(define (access-size ins mem)
+  (define m (symbol->string (ast-ins-mnemonic ins)))
+  (define ops (remq mem (ast-ins-operands ins)))
+  (define regs (append* (for/list ([op (in-list ops)])
+                          (cond [(ast-reg? op) (list op)]
+                                [(ast-reglist? op) (ast-reglist-regs op)]
+                                [else '()]))))
+  (define zs (filter (lambda (r) (eq? (ast-reg-kind r) 'z)) regs))
+  (define ps (filter (lambda (r) (memq (ast-reg-kind r) '(p pn))) regs))
+  (cond
+    [(ormap (lambda (op) (or (ast-form? op) (ast-name? op) (ast-label? op))) ops) #f] ; ZA、ZT0 ...
+    [(regexp-match? #rx"^(ld|st)64b" m) (cons 64 'byte)]          ; Xt..Xt+7
+    ;; MTE 标签访存 (标签存储另有其地址空间与粒度)、带指针认证的基址: 不判
+    [(regexp-match? #rx"^(ldg|ldgm|stz?2?g|stgp|stz?gm|ldra[ab])$" m) #f]
+    [(pair? zs)                                  ; 谓词是控制谓词, 不是数据
+     (define k (vl-ratio m (car zs)))
+     (and k (cons (length zs) (cons 'vl k)))]
+    [(pair? ps) (cons (length ps) 'pl)]
+    [(null? regs) #f]
+    [else
+     (define bytes (map reg-bytes regs))
+     (and (andmap values bytes) (cons (apply + bytes) 'byte))]))
 
-;; 两个内存地址可能别名？未知/异基址/近偏移 → 保守别名；同基址且偏移相距≥16 → 不别名。
+;; 元素的字节数: 'b 'h 's 'd 'q (或排列 '16b '4s ... 的元素部分)
+(define (element-bytes e)
+  (match (and e (regexp-match #px"^([0-9]*)([bhsdq])$" (string-downcase (format "~a" e))))
+    [(list _ n c) (* (if (string=? n "") 1 (string->number n))
+                     (case c [("b") 1] [("h") 2] [("s") 4] [("d") 8] [("q") 16]))]
+    [_ #f]))
+
+;; 一个 GPR / FP / AdvSIMD 寄存器传送的字节数: 带下标的是一个元素, 否则整个排列,
+;; 没有排列的 V 按 16 (多算)
+(define (reg-bytes r)
+  (case (ast-reg-kind r)
+    [(x d) 8] [(w s) 4] [(h) 2] [(b) 1] [(q) 16]
+    [(v) (define e (ast-reg-element r))
+         (cond [(ast-reg-index r)
+                (and e (element-bytes (regexp-replace #px"^[0-9]+" (format "~a" e) "")))]
+               [e (or (element-bytes e) 16)]
+               [else 16])]
+    [else #f]))
+
+;; SVE 连续访存一个单位的倍数 k (VL·k 字节): ldr/str z 为 1; 其余按助记符的内存元素
+;; (ld1b/st1h/ldnt1w/ldff1sb ... 的 b/h/w/d/q) 除以寄存器元素
+(define (vl-ratio m z)
+  (define msize
+    (match (regexp-match #px"^(?:ld|st)(?:nt|ff|nf)?[1-4]r?s?([bhwdq])$" m)
+      [(list _ c) (case c [("b") 1] [("h") 2] [("w") 4] [("d") 8] [("q") 16])]
+      [_ #f]))
+  (define esize (element-bytes (ast-reg-element z)))
+  (cond [(member m '("ldr" "str")) 1]
+        [(and msize esize) (/ msize esize)]
+        [else #f]))
+
+;; 两次访存可能别名? 任一方未知、基址不同、单位不同 → 保守别名; 否则看区间是否相交。
 (define (mem-may-alias? a1 a2)
   (or (getenv "ASMP_SCHED_NOMEMDIS")           ; 关消歧 → 全部保守别名 (调试)
       (not a1) (not a2)
-      (not (cdr a1)) (not (cdr a2))          ; 未知偏移
-      (not (equal? (car a1) (car a2)))       ; 异基址 → 保守别名
-      (< (abs (- (cdr a1) (cdr a2))) 16)))    ; 同基址近偏移 → 别名
+      (not (equal? (mem-range-base a1) (mem-range-base a2)))
+      (not (equal? (mem-range-unit a1) (mem-range-unit a2)))
+      (and (< (mem-range-offset a1) (+ (mem-range-offset a2) (mem-range-size a2)))
+           (< (mem-range-offset a2) (+ (mem-range-offset a1) (mem-range-size a1))))))
 
 ;; ------------------------------------------------------------
 ;; 助记符 → 延迟 / 执行端口。表由微架构模型提供（pipeline/sched-model.rkt，

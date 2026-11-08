@@ -44,7 +44,9 @@
 (define (asm-source)
   (string-join
    (append
-    (list ".asmp.function bf_probe export" "  mov x.a, x0" "  mov x.b, x1")
+    ;; .save all: 19 组互不相关, 调度后同时存活的值多于无帧时的 caller-saved 寄存器
+    ;; (store 地址互不相交, 调度器可交错各组), 让分配器能用 callee-saved
+    (list ".asmp.function bf_probe export" "  .save all" "  mov x.a, x0" "  mov x.b, x1")
     (append*
      (for/list ([op (in-list ops)] [i (in-naturals)])
        (match-define (list tmpl _ rmw?) op)
@@ -59,7 +61,7 @@
           (format "  add x.s~a, x.s~a, x.p~a_~a" i i i p))
         (list (format "  str x.~a, [x2, #~a]" r (* 16 i))
               (format "  str x.s~a, [x2, #~a]" i (+ 8 (* 16 i)))))))
-    (list "  ret" ".asmp.end_function" ""))
+    (list "  .restore all" "  ret" ".asmp.end_function" ""))
    "\n"))
 
 (define (harness-source)
