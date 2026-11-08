@@ -77,6 +77,12 @@
       (define result (validate-instruction ins))
       (check-true (validation-ok? result) "add x0, x1, x2 应当通过"))
 
+    ;; 评审 1 R5-11: 目的为 SP 时只有 ORR 的逻辑立即数, 原先按 movz 查报 "不能是 SP"
+    (test-case "mov sp/wsp, #逻辑立即数"
+      (check-true (validation-ok? (validate-instruction (parse-instruction '(mov sp 4096)))))
+      (check-true (validation-ok? (validate-instruction (parse-instruction '(mov wsp 255)))))
+      (check-false (validation-ok? (validate-instruction (parse-instruction '(mov sp 5))))))
+
     (test-case "add w0, w1, w2"
       (define ins (parse-instruction '(add w0 w1 w2)))
       (define result (validate-instruction ins))
