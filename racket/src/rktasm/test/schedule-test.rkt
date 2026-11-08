@@ -241,3 +241,31 @@
                 "stlur x1, [x0, #8]"))
   (define s2 (scheduled rel))
   (check-true (< (index-of s2 "str x3, [x0, #64]") (index-of s2 "stlur x1, [x0, #8]")) "调度后 str 仍在 stlur 前"))
+
+;; ------------------------------------------------------------
+;; U-NZCV-CLOBBER: .call 是标志 clobber (被调方可能写标志)
+;; ------------------------------------------------------------
+(let ()
+  (define NZ (reg-id 'nzcv 0 'nzcv #f))
+  (define (call idx) (sched-node idx (ast-directive 'call 'fl (hash) no-srcloc) '() '() 12 'none 'none))
+  (define (w idx) (mk idx '() (list NZ)))            ; cmp / adds: 只写
+  (define (rw idx) (mk idx (list NZ) (list NZ)))     ; adcs: 读且写
+  (define (r idx) (mk idx (list NZ) (list a)))       ; cset: 只读
+  (define (edge? nodes i j)
+    (define-values (succs preds) (build-region-dag nodes))
+    (and (member j (vector-ref succs i)) #t))
+  ;; `.call; cmp; cset`: clobber 不得推后到其后的真写者之后
+  (define ccs (vector (call 0) (w 1) (r 2)))
+  (check-true (edge? ccs 0 1) ".call -> 后随 cmp")
+  (check-equal? (list-schedule-region ccs) '(0 1 2) ".call; cmp; cset 保持原序")
+  ;; 区段末尾 (后随 nop 再 b.eq): 不靠 live-out 特判
+  (check-true (edge? (vector (mk 0 '() (list b) 3) (call 1) (w 2)) 1 2) ".call -> 区段末 cmp")
+  ;; clobber 不插进 adds 与 adcs 之间: 链尾是 adcs (进位不再读) 也一样
+  (check-true (edge? (vector (w 0) (rw 1) (call 2)) 1 2) "adcs -> 后随 .call")
+  (check-true (edge? (vector (w 0) (rw 1) (w 2) (call 3)) 1 3) "adcs; cmp(死) -> 后随 .call")
+  (check-true (edge? (vector (w 0) (r 1) (w 2) (call 3)) 1 3) "cset; cmp(死) -> 后随 .call")
+  ;; clobber 之后的读者也依赖上个真写者 (被调方不写标志时读的是它)
+  (check-true (edge? (vector (w 0) (call 1) (r 2)) 0 2) "cmp -> .call 之后的 cset")
+  ;; 两个 clobber 之间、clobber 与此前的死写者之间仍无边 (域乘可重叠)
+  (check-false (edge? (vector (call 0) (call 1)) 0 1) ".call / .call 无边")
+  (check-false (edge? (vector (w 0) (call 1)) 0 1) "cmp(死) / .call 无边"))

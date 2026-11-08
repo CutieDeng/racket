@@ -128,14 +128,13 @@
 
 (define (list-schedule-region nodes #:live-in [live-in #f]
                               #:pressure-limit [plimit (env-plimit)]
-                              #:nzcv-live-out? [nzcv-live-out? #f]
                               #:identity? [identity? #f])
   (define n (vector-length nodes))
   (cond
     [(<= n 1) (for/list ([i (in-range n)]) i)]
     [(or identity? (getenv "ASMP_SCHED_IDENTITY")) (for/list ([i (in-range n)]) i)]
     [else
-     (define-values (succs preds) (build-region-dag nodes #:nzcv-live-out? nzcv-live-out?))
+     (define-values (succs preds) (build-region-dag nodes))
      (define cp (critical-path-heights nodes succs))
      (define pred-count (make-vector n 0))
      (for ([i (in-range n)]) (vector-set! pred-count i (length (vector-ref preds i))))
@@ -411,18 +410,12 @@
         [(barrier) (pvector-cons-right acc (cdr r))]
         [(sched)
          (define stmts (cdr r))
-         ;; 下一个元素是屏障；若其读标志 → NZCV 活跃出口，末位 NZCV 写须保持
-         (define nzcv-lo?
-           (and (< (add1 ri) nr)
-                (eq? (car (vector-ref regions (add1 ri))) 'barrier)
-                (barrier-reads-flags? (cdr (vector-ref regions (add1 ri))))))
          (define nodes
            (for/vector ([s (in-vector stmts)] [i (in-naturals)])
              (define ud (stmt-use-def s callee-params))
              (sched-node i s (car ud) (cdr ud) (stmt-latency s)
                          (stmt-mem-class s pure-callees) (stmt-mem-order s))))
-         (define order (list-schedule-region nodes #:identity? identity?
-                                             #:nzcv-live-out? nzcv-lo?))
+         (define order (list-schedule-region nodes #:identity? identity?))
          (for/fold ([a acc]) ([idx (in-list order)])
            (pvector-cons-right a (sched-node-stmt (vector-ref nodes idx))))])))
   (struct-copy basic-block block [instructions new-instrs]))

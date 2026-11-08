@@ -32,8 +32,7 @@
          critical-path-heights
          env-plimit
          countable?
-         argmin-node
-         barrier-reads-flags?)
+         argmin-node)
 
 
 (define *enable-scheduler* (make-parameter #t))
@@ -145,9 +144,8 @@
   (and (ast-directive? s) (eq? (ast-directive-kind s) 'call)))
 
 ;; .call: 输入绑定 actual = use；输出绑定 actual = def。
-;; 不建模 NZCV：托管 .call 到纯域子例程，调用方不跨调用依赖标志 (ABI 标准——
-;; 调用会 clobber 标志，故良构代码从不跨调用读旧标志)。若把 .call 也算 NZCV-def，
-;; 会把所有域乘串进进位链的总序 → 完全无法重排。正确性由差分 KAT 兜底。
+;; NZCV 不在这里: .call 在 build-region-dag 里按 clobber 处理 (不是普通的 def,
+;; 否则所有域乘都串进进位链的总序 → 完全无法重排)。
 (define (call-use-def stmt callee-params)
   (define target (ast-directive-name stmt))
   (define bindings (call-directive-bindings* (ast-directive-args stmt)))
@@ -192,13 +190,10 @@
 ;; DAG 构建 (一个区段 = 无屏障的指令向量)
 ;; ============================================================
 ;; 返回 (values succs preds) : vector[idx -> (listof idx)]
-;; nzcv-live-out?：本区段末尾 NZCV 是否活跃 (后随条件分支读标志)。若是，原序中
-;; 最后一个 NZCV 写者/clobber 必须仍是调度中最后一个 NZCV 写 (否则条件分支读到错误标志)。
-(define (build-region-dag nodes #:nzcv-live-out? [nzcv-live-out? #f])
+(define (build-region-dag nodes)
   (define n (vector-length nodes))
   (define succs (make-vector n '()))
   (define preds (make-vector n '()))
-  (define nzcv-write-idxs '())     ; 所有 NZCV 写者/clobber 的 idx
   (define (add-edge! i j)          ; i 在 j 前
     (unless (= i j)
       (vector-set! succs i (cons j (vector-ref succs i)))
@@ -226,9 +221,11 @@
   (define mem-seen '())           ; 此前全部访存节点
   (define acquires-seen '())      ; 此前的 acquire / acquire-pc / acq-rel / exclusive
   (define releases-seen '())      ; 此前的 release / acq-rel
-  ;; NZCV 单独处理 (含 clobber 语义)：last-writer=(cons idx clobber?) 或 #f
-  (define nzcv-writer #f)
-  (define nzcv-readers '())       ; 自上个 writer 以来的读者 idx
+  ;; NZCV 单独处理。.call 是 clobber: 被调方可能写标志 (值无定义), 也可能不写。
+  (define nzcv-writer #f)         ; 上个真写者 idx
+  (define nzcv-clobbers '())      ; 上个真写者以来的 clobber
+  (define nzcv-readers '())       ; 上个真写者以来的只读者 (含 clobber 之后的)
+  (define nzcv-earlier '())       ; 更早的读者都排在其中某个之前 (或就是它)
   (for ([j (in-range n)])
     (define nd (vector-ref nodes j))
     ;; 一般寄存器 RAW/WAR/WAW (排除 NZCV，NZCV 单独处理)
@@ -243,21 +240,37 @@
       (when d (add-edge/dedup! d j))
       (hash-set! last-def w j)
       (hash-set! uses-since-def w '()))
-    ;; NZCV：读=RAW(依赖 last-writer)；真写=WAR+WAW(跳过 clobber 前驱)；
-    ;; .call=clobber(dead write)=WAR(不能进位链内插) 但不给/受 WAW → 域乘可重叠。
+    ;; NZCV:
+    ;;   读者: RAW 依赖上个真写者与其后的每个 clobber (读到的是其中之一);
+    ;;   真写者: WAR (只读者)、WAW (上个真写者)、clobber→写者 (clobber 推后到写者
+    ;;     之后会覆盖写者给读者的标志: `.call; cmp; cset` 不得成 `cmp; .call; cset`);
+    ;;   clobber: 排在此前全部读者之后 (不插进写者与其读者之间, 读者含 adcs 这种
+    ;;     又读又写的), 与此前的真写者、别的 clobber 无边 → 域乘可重叠。
+    ;; 真写者之间有 WAW 链, 其前的 clobber 都排在它之前, 故区段末尾的标志仍是原序
+    ;; 最后一个真写者 (或其后 clobber) 的, 后随屏障读不读标志都不必另管。
     (define nzcv-read? (and (member NZCV (sched-node-uses nd)) #t))
     (define nzcv-write? (and (member NZCV (sched-node-defs nd)) #t))
     (define nzcv-clobber? (call-directive? (sched-node-stmt nd)))
-    (when (and nzcv-read? nzcv-writer) (add-edge/dedup! (car nzcv-writer) j)) ; RAW
-    (when (or nzcv-write? nzcv-clobber?)
-      (for ([r (in-list nzcv-readers)]) (add-edge/dedup! r j))               ; WAR
-      (when (and nzcv-write? nzcv-writer (not (cdr nzcv-writer)))
-        (add-edge/dedup! (car nzcv-writer) j))                                ; WAW (非 clobber)
-      (set! nzcv-writer (cons j nzcv-clobber?))
-      (set! nzcv-readers '())
-      (set! nzcv-write-idxs (cons j nzcv-write-idxs)))
-    (when (and nzcv-read? (not nzcv-write?) (not nzcv-clobber?))
-      (set! nzcv-readers (cons j nzcv-readers)))
+    (when nzcv-read?                                                         ; RAW
+      (when nzcv-writer (add-edge/dedup! nzcv-writer j))
+      (for ([c (in-list nzcv-clobbers)]) (add-edge/dedup! c j)))
+    (cond
+      [nzcv-write?
+       (for ([r (in-list nzcv-readers)]) (add-edge/dedup! r j))              ; WAR
+       (for ([c (in-list nzcv-clobbers)]) (add-edge/dedup! c j))             ; clobber→写者
+       (when nzcv-writer (add-edge/dedup! nzcv-writer j))                     ; WAW
+       ;; 此前的读者都排在 j 之前 (j 也读时), 或都排在只读者之前 (只读者非空时)
+       (set! nzcv-earlier (cond [nzcv-read? (list j)]
+                                [(pair? nzcv-readers) nzcv-readers]
+                                [else nzcv-earlier]))
+       (set! nzcv-writer j)
+       (set! nzcv-clobbers '())
+       (set! nzcv-readers '())]
+      [nzcv-clobber?
+       (for ([r (in-list nzcv-readers)]) (add-edge/dedup! r j))              ; WAR
+       (for ([r (in-list nzcv-earlier)]) (add-edge/dedup! r j))
+       (set! nzcv-clobbers (cons j nzcv-clobbers))]
+      [nzcv-read? (set! nzcv-readers (cons j nzcv-readers))])
     ;; 内存边 (别名消歧)
     (define c (sched-node-mem nd))
     (when (or (mem-reads? c) (mem-writes? c))
@@ -288,12 +301,6 @@
       (when (memq o '(release acq-rel))
         (set! releases-seen (cons j releases-seen)))
       (set! mem-seen (cons j mem-seen))))
-  ;; NZCV live-out：原序最后一个 NZCV 写者 (max idx) 须仍是最后一个 → 其余写者/clobber
-  ;; 都排在它之前 (否则会 clobber 掉传给后随条件分支的标志)。
-  (when (and nzcv-live-out? (pair? nzcv-write-idxs))
-    (define last-w (apply max nzcv-write-idxs))
-    (for ([w (in-list nzcv-write-idxs)] #:unless (= w last-w))
-      (add-edge/dedup! w last-w)))
   (values succs preds))
 
 ;; ============================================================
@@ -335,12 +342,6 @@
   (cond [(null? a) #f] [(null? b) #f]
         [(< (car a) (car b)) #t] [(> (car a) (car b)) #f]
         [else (list<? (cdr a) (cdr b))]))
-
-;; 后随屏障是否读 NZCV (条件分支 b.<cond>) → 本区段 NZCV 活跃出口
-(define (barrier-reads-flags? s)
-  (and (ast-ins? s)
-       (eq? (ast-ins-mnemonic s) 'b)
-       (ast-ins-suffix s)))
 
 ;; ------------------------------------------------------------
 ;; 接口 (docs/design-structure.md §5): pipeline/component/schedule.rkt 的实现由 driver/wiring.rkt 装上
