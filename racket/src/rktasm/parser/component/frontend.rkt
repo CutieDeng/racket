@@ -222,7 +222,14 @@
      ;; 元语法指令 - 不进行指令级验证
      (parse-result item (ast-srcloc item) #f #f)]
     [(ast-ins? item)
-     (parse-instruction-item (architectural-names (current-grammar) item) validate? text)]
+     (define-values (ins register-names) (architectural-names (current-grammar) item))
+     (if (pair? register-names)
+         ;; 寄存器位置上的标识符: 解析器没有读成寄存器, use-def 与寄存器分配看不见
+         (parse-result ins (ast-srcloc ins) #f
+                       (parse-error (format "寄存器操作数 ~a 没有读成寄存器" (car register-names))
+                                    (ast-srcloc ins)
+                                    'validation))
+         (parse-instruction-item ins validate? text))]
     [else
      (error 'parse-ast-item "期待 AST 指令或元语法指令，得到: ~a" item)]))
 

@@ -44,9 +44,15 @@
 ;;   { z0.B z1.B z2.B }          ; 显式寄存器组
 
 ;; 关键字集合
+;; 大小写: 助记符、寄存器种类字母与编号、谓词模式 (/m /z)、关键字 (移位、扩展、条件码)
+;; 不分大小写, 读成小写的符号; 虚拟寄存器名 (x.Name)、标号与符号名区分大小写
 (define shift-keywords '(lsl lsr asr ror msl))
 (define extend-keywords '(uxtb uxth uxtw uxtx sxtb sxth sxtw sxtx))
 (define cond-keywords '(eq ne cs hs cc lo mi pl vs vc hi ls ge lt gt le al nv))
+
+;; 符号按关键字读: 小写的符号, 不是符号时 #f
+(define (keyword-ci x)
+  (and (symbol? x) (string->symbol (string-downcase (symbol->string x)))))
 
 ;; ============================================================
 ;; 大小写控制
@@ -114,21 +120,21 @@
     ['() '()]
     ;; shift + amount
     [(cons (? shift-keyword? kw) (cons (? number? amt) rest))
-     (cons (ast-shift kw #f no-srcloc)
+     (cons (ast-shift (keyword-ci kw) #f no-srcloc)
            (cons (ast-imm amt no-srcloc)
                  (parse-operand-list rest)))]
     ;; shift only
     [(cons (? shift-keyword? kw) rest)
-     (cons (ast-shift kw #f no-srcloc)
+     (cons (ast-shift (keyword-ci kw) #f no-srcloc)
            (parse-operand-list rest))]
     ;; extend + amount
     [(cons (? extend-keyword? kw) (cons (? number? amt) rest))
-     (cons (ast-extend kw #f no-srcloc)
+     (cons (ast-extend (keyword-ci kw) #f no-srcloc)
            (cons (ast-imm amt no-srcloc)
                  (parse-operand-list rest)))]
     ;; extend only
     [(cons (? extend-keyword? kw) rest)
-     (cons (ast-extend kw #f no-srcloc)
+     (cons (ast-extend (keyword-ci kw) #f no-srcloc)
            (parse-operand-list rest))]
     ;; 其他
     [(cons item rest)
@@ -145,32 +151,35 @@
        ;; shift + amount
        [((? shift-keyword? kw) (cons amt-stx rest2))
         #:when (number? (syntax->datum amt-stx))
-        (cons (ast-shift kw #f loc)
+        (cons (ast-shift (keyword-ci kw) #f loc)
               (cons (ast-imm (syntax->datum amt-stx) (syntax->srcloc amt-stx))
                     (parse-operand-list/stx rest2)))]
        ;; shift only
        [((? shift-keyword? kw) _)
-        (cons (ast-shift kw #f loc)
+        (cons (ast-shift (keyword-ci kw) #f loc)
               (parse-operand-list/stx rest))]
        ;; extend + amount
        [((? extend-keyword? kw) (cons amt-stx rest2))
         #:when (number? (syntax->datum amt-stx))
-        (cons (ast-extend kw #f loc)
+        (cons (ast-extend (keyword-ci kw) #f loc)
               (cons (ast-imm (syntax->datum amt-stx) (syntax->srcloc amt-stx))
                     (parse-operand-list/stx rest2)))]
        ;; extend only
        [((? extend-keyword? kw) _)
-        (cons (ast-extend kw #f loc)
+        (cons (ast-extend (keyword-ci kw) #f loc)
               (parse-operand-list/stx rest))]
        ;; 其他
        [(_ _)
         (cons (parse-operand/stx stx) (parse-operand-list/stx rest))])]))
 
 (define (shift-keyword? x)
-  (and (symbol? x) (memq x shift-keywords)))
+  (and (memq (keyword-ci x) shift-keywords) #t))
 
 (define (extend-keyword? x)
-  (and (symbol? x) (memq x extend-keywords)))
+  (and (memq (keyword-ci x) extend-keywords) #t))
+
+(define (cond-keyword? x)
+  (and (memq (keyword-ci x) cond-keywords) #t))
 
 ;; ============================================================
 ;; 单个操作数解析
@@ -191,8 +200,8 @@
     [(? symbol? sym)
      (or (try-parse-register sym)
          ;; 条件码
-         (and (member sym cond-keywords)
-              (ast-cond sym no-srcloc))
+         (and (cond-keyword? sym)
+              (ast-cond (keyword-ci sym) no-srcloc))
          (parse-label-with-reloc sym no-srcloc))]))
 
 ;; 解析可能带 relocation 修饰符的标签
@@ -230,18 +239,18 @@
     [(? symbol? sym)
      (or (try-parse-register/loc sym loc)
          ;; 条件码
-         (and (member sym cond-keywords)
-              (ast-cond sym loc))
+         (and (cond-keyword? sym)
+              (ast-cond (keyword-ci sym) loc))
          ;; 检查是否看起来像寄存器但解析失败
          (begin
            (let ([str (symbol->string sym)])
-             (when (and (regexp-match? #rx"^[xwzvpbhsdq]\\." str)
+             (when (and (regexp-match? #rx"^(?i:[xwzvpbhsdq])\\." str)
                         (not (regexp-match? #rx"@" str)))  ; 排除 reloc 情况
                ;; 提供更具体的错误信息
                (define hint
                  (cond
                    ;; 检查是否是元素后缀问题
-                   [(regexp-match #rx"^[xwzvpbhsdq]\\.[^.]+\\.(.+)$" str)
+                   [(regexp-match #rx"^(?i:[xwzvpbhsdq])\\.[^.]+\\.(.+)$" str)
                     => (lambda (m)
                          (format "无效的元素后缀 '.~a'，有效后缀: B/H/S/D/Q 或 4S/8B/16B 等" (cadr m)))]
                    ;; 其他情况
@@ -259,8 +268,8 @@
 (define (looks-like-vector-reg? sym)
   (and (symbol? sym)
        (let ([str (symbol->string sym)])
-         (or (regexp-match? #rx"^[zv][0-9]+(\\*[0-9]+)?(@[0-9]+)?\\.[a-zA-Z0-9]+$" str)
-             (regexp-match? #rx"^[zv]\\.[^.\\*@]+(\\*[0-9]+)?(@[0-9]+)?\\.[a-zA-Z0-9]+$" str)))))
+         (or (regexp-match? #rx"^(?i:[zv])[0-9]+(\\*[0-9]+)?(@[0-9]+)?\\.[a-zA-Z0-9]+$" str)
+             (regexp-match? #rx"^(?i:[zv])\\.[^.\\*@]+(\\*[0-9]+)?(@[0-9]+)?\\.[a-zA-Z0-9]+$" str)))))
 
 ;; 判断是否为内存
 (define (memory-sexp? sexp)
@@ -272,9 +281,9 @@
 (define (looks-like-register? sym)
   (and (symbol? sym)
        (let ([str (symbol->string sym)])
-         (or (regexp-match? #rx"^[xwzvpbhsdq][0-9]" str)
-             (regexp-match? #rx"^[xwzvpbhsdq]\\." str)
-             (member str '("sp" "wsp" "xzr" "wzr" "xsp"))))))
+         (or (regexp-match? #rx"^(?i:[xwzvpbhsdq])[0-9]" str)
+             (regexp-match? #rx"^(?i:[xwzvpbhsdq])\\." str)
+             (member (string-downcase str) '("sp" "wsp" "xzr" "wzr" "xsp"))))))
 
 ;; ============================================================
 ;; 寄存器解析
@@ -285,7 +294,7 @@
 
 (define (try-parse-register/loc sym loc)
   (define str (symbol->string sym))
-  (match str
+  (match (string-downcase str)
     ["sp" (ast-reg 'x 'sp #f #f #f #f loc)]
     ["wsp" (ast-reg 'w 'sp #f #f #f #f loc)]
     ["xsp" (ast-reg 'x 'sp #f #f #f #f loc)]
@@ -298,34 +307,39 @@
 
 ;; 物理寄存器: x0, z31.B, p7/m, z0*4@2.D, v0.s@0, pn8/z (谓词计数器视图, 与 p8 同一
 ;; 寄存器; 只有物理写法: 3 位字段只能是 PN8-PN15, 寄存器分配没有这个类)
+;; 种类字母与谓词模式不分大小写 (X0、V1.4S、P0/Z), 读成小写; 元素后缀照原文
 ;; 支持两种 @ 语法:
 ;;   - z0*4@2.D : 寄存器组内索引 (*group 在 @index 前)
 ;;   - v0.s@0   : SIMD lane 索引 (.element 在 @index 前)
+(define (ci-symbol s) (and s (string->symbol (string-downcase s))))
+
 (define (parse-physical-register str loc)
   ;; 先尝试 .element@index 语法 (SIMD lane 访问)
-  (match (regexp-match #rx"^(pn|[xwzvpbhsdq])([0-9]+)(\\.([-a-zA-Z0-9]+))(@([0-9]+))?(/([mz]))?$" str)
+  (match (regexp-match #rx"^(?i:(pn|[xwzvpbhsdq]))([0-9]+)(\\.([-a-zA-Z0-9]+))(@([0-9]+))?(/(?i:([mz])))?$" str)
     [(list _ kind-s id-s _ elem-s _ index-s _ pred-s)
-     (ast-reg (string->symbol kind-s)
+     (ast-reg (ci-symbol kind-s)
               (string->number id-s)
               #f  ; 无 group-size
               (and index-s (string->number index-s))
               (and elem-s (string->symbol elem-s))
-              (and pred-s (string->symbol pred-s))
+              (ci-symbol pred-s)
               loc)]
     [_
      ;; 再尝试 *group@index.element 语法 (寄存器组)
-     (match (regexp-match #rx"^(pn|[xwzvpbhsdq])([0-9]+)(\\*([0-9]+))?(@([0-9]+))?(\\.([-a-zA-Z0-9]+))?(/([mz]))?$" str)
+     (match (regexp-match #rx"^(?i:(pn|[xwzvpbhsdq]))([0-9]+)(\\*([0-9]+))?(@([0-9]+))?(\\.([-a-zA-Z0-9]+))?(/(?i:([mz])))?$" str)
        [(list _ kind-s id-s _ group-s _ index-s _ elem-s _ pred-s)
-        (ast-reg (string->symbol kind-s)
+        (ast-reg (ci-symbol kind-s)
                  (string->number id-s)
                  (and group-s (string->number group-s))
                  (and index-s (string->number index-s))
                  (and elem-s (string->symbol elem-s))
-                 (and pred-s (string->symbol pred-s))
+                 (ci-symbol pred-s)
                  loc)]
        [_ #f])]))
 
 ;; 虚拟寄存器: x.foo, z.vec*4@2.D, v.name.4s, p.mask/z, v.x.s@0
+;; 种类字母与谓词模式不分大小写 (X.foo 即 x.foo); 名字区分大小写 (x.Km 与 x.km 是
+;; 两个寄存器)
 ;; 支持两种 @ 语法:
 ;;   - z.vec*4@2.D : 寄存器组内索引
 ;;   - v.x.s@0     : SIMD lane 索引
@@ -333,25 +347,25 @@
 ;; GPR (x, w) 不允许元素后缀
 (define (parse-virtual-register str loc)
   ;; 先尝试 .element@index 语法 (SIMD lane 访问)
-  (match (regexp-match #rx"^([xwzvpbhsdq])\\.([^.\\*@/]+)(\\.(1?[0-9]?[BHSDQbhsdq]))(@([0-9]+))?(/([mz]))?$" str)
+  (match (regexp-match #rx"^(?i:([xwzvpbhsdq]))\\.([^.\\*@/]+)(\\.(1?[0-9]?[BHSDQbhsdq]))(@([0-9]+))?(/(?i:([mz])))?$" str)
     [(list _ kind-s name-s _ elem-s _ index-s _ pred-s)
-     (ast-reg (string->symbol kind-s)
+     (ast-reg (ci-symbol kind-s)
               (string->symbol name-s)
               #f  ; 无 group-size
               (and index-s (string->number index-s))
               (and elem-s (string->symbol elem-s))
-              (and pred-s (string->symbol pred-s))
+              (ci-symbol pred-s)
               loc)]
     [_
      ;; 再尝试 *group@index.element 语法 (寄存器组)
-     (match (regexp-match #rx"^([xwzvpbhsdq])\\.([^.\\*@/]+)(\\*([0-9]+))?(@([0-9]+))?(\\.(1?[0-9]?[BHSDQbhsdq]))?(/([mz]))?$" str)
+     (match (regexp-match #rx"^(?i:([xwzvpbhsdq]))\\.([^.\\*@/]+)(\\*([0-9]+))?(@([0-9]+))?(\\.(1?[0-9]?[BHSDQbhsdq]))?(/(?i:([mz])))?$" str)
        [(list _ kind-s name-s _ group-s _ index-s _ elem-s _ pred-s)
-        (ast-reg (string->symbol kind-s)
+        (ast-reg (ci-symbol kind-s)
                  (string->symbol name-s)
                  (and group-s (string->number group-s))
                  (and index-s (string->number index-s))
                  (and elem-s (string->symbol elem-s))
-                 (and pred-s (string->symbol pred-s))
+                 (ci-symbol pred-s)
                  loc)]
        [_ #f])]))
 
@@ -398,19 +412,19 @@
      (ast-mem (parse-register base-sym)
               (parse-register reg-sym)
               'pre
-              (ast-shift sk amt no-srcloc)
+              (ast-shift (keyword-ci sk) amt no-srcloc)
               #f loc)]
     ;; Pre-index with extend: (base reg extend !) 或 (base reg extend amount !)
     [(list base-sym reg-sym (? extend-keyword? ek) '!)
      (ast-mem (parse-register base-sym)
               (parse-register reg-sym)
               'pre #f
-              (ast-extend ek #f no-srcloc) loc)]
+              (ast-extend (keyword-ci ek) #f no-srcloc) loc)]
     [(list base-sym reg-sym (? extend-keyword? ek) (? number? amt) '!)
      (ast-mem (parse-register base-sym)
               (parse-register reg-sym)
               'pre #f
-              (ast-extend ek amt no-srcloc) loc)]
+              (ast-extend (keyword-ci ek) amt no-srcloc) loc)]
     ;; Simple: (base)
     [(list base-sym)
      (ast-mem (parse-register base-sym) #f 'offset #f #f loc)]
@@ -424,19 +438,19 @@
      (ast-mem (parse-register base-sym)
               (parse-register reg-sym)
               'offset
-              (ast-shift sk amt no-srcloc)
+              (ast-shift (keyword-ci sk) amt no-srcloc)
               #f loc)]
     ;; Register offset with extend: (base reg extend) 或 (base reg extend amount)
     [(list base-sym reg-sym (? extend-keyword? ek))
      (ast-mem (parse-register base-sym)
               (parse-register reg-sym)
               'offset #f
-              (ast-extend ek #f no-srcloc) loc)]
+              (ast-extend (keyword-ci ek) #f no-srcloc) loc)]
     [(list base-sym reg-sym (? extend-keyword? ek) (? number? amt))
      (ast-mem (parse-register base-sym)
               (parse-register reg-sym)
               'offset #f
-              (ast-extend ek amt no-srcloc) loc)]))
+              (ast-extend (keyword-ci ek) amt no-srcloc) loc)]))
 
 (define (parse-offset sexp)
   (match sexp
