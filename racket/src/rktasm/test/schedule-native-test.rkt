@@ -195,6 +195,41 @@ int main(void) {
 }
 
 C
+         )
+   ;; B2: ldr [x1] 只依赖最近的可能别名 store (str [x0, #32]), str [x0, #0] 被推到它之后
+   (list "load-after-every-aliasing-store"
+         #<<ASM
+.text
+.globl nt
+.type nt, %function
+nt:
+  mul x3, x3, x3
+  mul x3, x3, x3
+  mul x3, x3, x3
+  str x3, [x0, #0]
+  str x4, [x0, #32]
+  ldr x5, [x1]
+  mul x5, x5, x5
+  mul x5, x5, x5
+  mul x5, x5, x5
+  str x5, [x2, #8]
+  ret
+.size nt, .-nt
+
+ASM
+         #<<C
+#include <stdint.h>
+void nt(uint64_t *x0, uint64_t *x1, uint64_t *x2, uint64_t x3, uint64_t x4);
+int main(void) {
+  uint64_t buf[8] = {100, 0, 0, 0, 0, 0, 0, 0}, out[2] = {0, 0};
+  nt(buf, buf, out, 3, 4);
+  uint64_t v = 3 * 3, e;
+  v = v * v; v = v * v;              /* x3 = 3^8 */
+  e = v * v; e = e * e; e = e * e;   /* x5 = x3^8 */
+  return out[1] != e;
+}
+
+C
          )))
 
 (define (native-macos-aarch64?)

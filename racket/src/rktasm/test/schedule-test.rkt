@@ -312,3 +312,22 @@
   (check-false (edge-of? "str z0, [x0]" "ldr z1, [x0, #1, mul vl]") "str z / ldr z #1 mul vl")
   (check-false (edge-of? "st1d {z0.d}, p0, [x0, #1, mul vl]" "ld1d {z1.d}, p0/z, [x0, #2, mul vl]")
                "st1d #1 / ld1d #2 mul vl"))
+
+;; ------------------------------------------------------------
+;; U-NONTRANS: load 依赖此前每个可能别名的 store ("可能别名"不传递)
+;; ------------------------------------------------------------
+(let ()
+  (define st (let-values ([(n s) (parse-gnu-line/state ".asmp.function f export" 't 1 (make-gnu-state))]) s))
+  (define (line->ins text)
+    (define-values (items _s) (parse-gnu-line/state text 't 2 st))
+    (findf ast-ins? items))
+  (define (nodes-of lines)
+    (for/vector ([t (in-list lines)] [i (in-naturals)])
+      (define s (line->ins t))
+      (define ud (stmt-use-def s (hash)))
+      (sched-node i s (car ud) (cdr ud) (stmt-latency s) (ins-memory-class s) (ins-memory-order s))))
+  ;; str [x0]、str [x0, #32] 互不别名, 都可能与 ldr [x1] 别名: 修复前只有最近的 str -> ldr
+  (define-values (succs preds)
+    (build-region-dag (nodes-of '("str x3, [x0]" "str x4, [x0, #32]" "ldr x5, [x1]"))))
+  (check-true (and (member 2 (vector-ref succs 1)) #t) "str [x0, #32] -> ldr [x1]")
+  (check-true (and (member 2 (vector-ref succs 0)) #t) "str [x0] -> ldr [x1] (隔着一个 store)"))

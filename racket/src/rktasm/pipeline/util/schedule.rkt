@@ -270,9 +270,10 @@
       (hash-set! edge-seen k #t)
       (add-edge! i j)))
   ;; 内存定序（带别名消歧）：
-  ;;   load-like 依赖最近的"可能别名"store-like；
+  ;;   load-like 依赖此前每个"可能别名"的 store-like (可能别名不传递: 最近的别名
+  ;;     store 之前还可能有与它不别名、却与本 load 别名的 store);
   ;;   store-like 依赖此前所有"可能别名"的内存 op。
-  ;; 同基址不同偏移 (如不同栈帧槽) 互不别名 → 可自由重排；异基址/未知 → 保守别名。
+  ;; 同基址且区间不相交 (如不同栈帧槽) 互不别名 → 可自由重排；异基址/未知 → 保守别名。
   (define mem-history '())        ; (list idx addr is-store?) 逆序 (最近在前)
   ;; 访存定序 (其它核可见的顺序, 与别名无关; ARM ARM B2.3)：
   ;;   acquire (含 -pc、acq-rel)：其后的访存不得提前到它之前；
@@ -337,14 +338,11 @@
     (define c (sched-node-mem nd))
     (when (or (mem-reads? c) (mem-writes? c))
       (define addr (stmt-mem-addr (sched-node-stmt nd)))
-      ;; load-like 依赖最近的可能别名 store
+      ;; load-like 依赖此前每个可能别名的 store
       (when (mem-reads? c)
-        (let find ([h mem-history])
-          (cond
-            [(null? h) (void)]
-            [(and (caddr (car h)) (mem-may-alias? addr (cadr (car h))))
-             (add-edge/dedup! (car (car h)) j)]   ; 最近别名 store，止
-            [else (find (cdr h))])))
+        (for ([e (in-list mem-history)])
+          (when (and (caddr e) (mem-may-alias? addr (cadr e)))
+            (add-edge/dedup! (car e) j))))
       ;; store-like 依赖此前所有可能别名的内存 op
       (when (mem-writes? c)
         (for ([e (in-list mem-history)])
