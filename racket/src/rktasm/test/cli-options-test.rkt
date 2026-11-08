@@ -2,6 +2,7 @@
 
 ;; 命令行选项的端到端测试: 以子进程运行 cli/as.rkt (与用户的调用相同), 检查退出码与输出
 ;;   --no-spill   寄存器够用时照常汇编; 需要溢出时报「溢出被禁止」, 不是 Racket 内部错误
+;;   --stop-after regalloc --dump interference   打印各函数的干涉图后退出 0
 
 (require rackunit
          racket/file
@@ -77,3 +78,17 @@
   (check-equal? code 1 msgs)
   (check-true (regexp-match? #rx"分配失败：需要溢出 [0-9]+ 个寄存器，但溢出被禁止" msgs) msgs)
   (check-false (regexp-match? #rx"arity mismatch|编译器错误" msgs) msgs))
+
+(test-case "--stop-after regalloc --dump interference prints the graph and exits 0"
+  (define-values (code msgs asm) (run-cli small-source "--stop-after" "regalloc" "--dump" "interference"))
+  (check-equal? code 0 msgs)
+  (check-false (regexp-match? #rx"内部错误|编译器错误" msgs) msgs)
+  ;; 段首尾、函数名、GPR 图的统计与 x.t 的顶点行 (x.t 与 x1 干涉: add 定义 x.t 时 x1 仍活跃, eor 还要读)
+  (for ([rx (in-list (list #rx"(?m:^;; === Interference Graph Dump ===$)"
+                           #rx"(?m:^;; Function: small$)"
+                           #rx"(?m:^;;   === gpr 干涉图 ===$)"
+                           #rx"(?m:^;;   顶点数: [0-9]+$)"
+                           #rx"(?m:^;;   边数: [0-9]+$)"
+                           #rx"(?m:^;;     x[.]t: [[]度数=1[]] -> { x1 }$)"
+                           #rx"(?m:^;; === End Interference ===$)"))])
+    (check-true (regexp-match? rx msgs) (format "~a\n~a" rx msgs))))
