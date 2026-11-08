@@ -17,9 +17,9 @@
 ;; 示例:
 ;;   racket cli/as.rkt input.lisp                    # 完整编译
 ;;   racket cli/as.rkt -o output.s input.lisp        # 指定输出文件
-;;   racket cli/as.rkt --stop-after=cfg input.lisp   # 只到 CFG 阶段
+;;   racket cli/as.rkt --stop-after cfg input.lisp   # 只到 CFG 阶段
 ;;   racket cli/as.rkt --apple input.lisp            # Apple 汇编语法
-;;   racket cli/as.rkt --dump=liveness input.lisp    # 调试: 输出活跃信息
+;;   racket cli/as.rkt --dump liveness input.lisp    # 调试: 输出活跃信息
 
 (require "../assembler/component/assemble.rkt"
          (only-in "../pipeline/component/sched-model.rkt" load-sched-model)

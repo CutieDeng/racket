@@ -11,7 +11,8 @@
 > **构建独立性**：rktasm 是**开发期工具**，不进 racket 构建图——消费方
 > （rktcrypto 等）提交装配产物 `.S`，构建只需 C 工具链；rktasm 仅在
 > `regen`（再生内核）时被调用（见 `crypto/asm/regen.sh`，`RKTASM` 环境
-> 变量可覆盖定位）。原仓的 `research/`、`example*/` 未随迁。
+> 变量可覆盖定位）。原仓的 `research/deflate-optimization/` 与 `example/` 也随迁，二者都是
+> `lib/deflate01/` 的旧副本（见文末「重复、无读者与无引用的文件」）。
 
 ## 功能特性
 
@@ -27,16 +28,16 @@
 
 ### 依赖
 
-- [Racket](https://racket-lang.org/) 编程环境
+- 本仓库构建的 Racket：持久化数据结构 `racket/pvector`、`racket/intmap`、`racket/intbits`、`racket/omap`、
+  `racket/graph` 在本仓库的 `racket/collects/racket/` 里，上游 Racket 没有。没有 `vendor/` 目录。
 
 ### 获取代码
 
-```bash
-git clone <repository-url>
-cd asmp
-```
+rktasm 在本仓库的 `racket/src/rktasm`，下面的命令都在这个目录下运行：
 
-无需额外安装依赖，所有必要的库已包含在 `vendor/` 目录中。
+```bash
+cd racket/src/rktasm
+```
 
 ### 预编译（推荐）
 
@@ -53,10 +54,10 @@ raco make cli/as.rkt
 
 ```bash
 # 创建独立可执行文件
-raco exe -o asmp cli/as.rkt
+raco exe -o rktasm cli/as.rkt
 
-# 运行
-./asmp example/001-basic.d
+# 运行 (同样须在 racket/src/rktasm 下, 或加 --abi-config, 见下)
+./rktasm --gnu-input -o hello.s example/011-gnu-standalone-hello.asm
 ```
 
 ### 创建可分发包
@@ -64,8 +65,8 @@ raco exe -o asmp cli/as.rkt
 生成可在无 Racket 环境的机器上运行的分发包：
 
 ```bash
-raco exe -o asmp cli/as.rkt
-raco distribute dist/ asmp
+raco exe -o rktasm cli/as.rkt
+raco distribute dist/ rktasm
 ```
 
 生成的 `dist/` 目录包含所有依赖，可直接复制到目标机器运行。
@@ -74,15 +75,19 @@ raco distribute dist/ asmp
 
 ### 基本用法
 
-```bash
-# 编译并输出到标准输出
-racket cli/as.rkt example/001-basic.d
+`cli/as.rkt` 按 cwd 读 `config/abi.rktd`（ABI 定义）。在别的目录运行时该文件找不到，被当成空表，
+函数报「ABI 'aapcs64' 未在配置文件中定义」；须在 `racket/src/rktasm` 下运行，或用
+`--abi-config <路径>` 指定。默认输入语法是 S 表达式，GNU 语法输入加 `--gnu-input`。
 
-# 编译到文件
-racket cli/as.rkt -o output.s example/001-basic.d
+```bash
+# S 表达式输入, 输出到标准输出
+racket cli/as.rkt example/009-deflate-fixed-fast.d
+
+# GNU 语法输入, Apple 汇编语法输出到文件 (crypto/asm/regen.sh 另加 --elim --default-abi aapcs64 --keep-comments)
+racket cli/as.rkt --gnu-input --apple --allow-sp-writes -o output.s example/013-deflate-fixed-fast.asm
 
 # 详细输出模式
-racket cli/as.rkt -v example/001-basic.d
+racket cli/as.rkt -v example/009-deflate-fixed-fast.d
 ```
 
 ### 命令行选项
@@ -92,21 +97,28 @@ racket cli/as.rkt -v example/001-basic.d
 | `-o FILE` | 输出到文件 |
 | `--stdout` | 输出到标准输出 |
 | `-v`, `-vv`, `-vvv` | 详细程度 |
+| `--gnu-input` / `--sexp-input` / `--input-syntax SYNTAX` | 输入语法（默认 S 表达式） |
 | `--gnu` / `--apple` | 选择汇编语法（默认 GNU） |
-| `--stop-after=PHASE` | 在指定阶段停止（parse/validate/cfg/regalloc/emit） |
-| `--dump=INFO` | 调试输出（ast/cfg/liveness/interference/allocation） |
+| `--stop-after PHASE`, `-S PHASE` | 在指定阶段停止（parse/validate/cfg/regalloc/emit） |
+| `--dump FLAGS`, `-d FLAGS` | 调试输出（ast/cfg/liveness/interference/allocation） |
 | `-g`, `--debug-lines` | 生成源码行号和寄存器变量 DWARF 调试信息 |
 | `--debug-reg-map` | 在输出汇编中追加虚拟寄存器分配映射注释 |
 | `--cfi` | 生成调用帧展开信息，支持常见 `sp`/`fp` 栈帧 |
-| `--default-abi=ABI` | 未指定调用 ABI 时的兼容默认值（aapcs64/leaf/naked/auto） |
-| `--allow-spill` | 允许寄存器溢出 |
+| `--default-abi ABI` | 未指定调用 ABI 时的兼容默认值（aapcs64/leaf/naked/auto） |
+| `--abi-config PATH` | ABI 配置文件（默认按 cwd 读 `config/abi.rktd`） |
+| `--allow-sp-writes` | 允许源码直接写 `sp`（默认警告） |
+| `--no-spill` | 禁止寄存器溢出（默认允许）；需要溢出时报错 |
+| `--sched` | 启用列表调度器 |
 | `--no-verify-save-load` | 跳过 save/load 验证 |
+
+完整列表见 `racket cli/as.rkt --help`。
 
 ### 运行测试
 
 ```bash
-racket test/integration-test.rkt
-racket test/parser-test.rkt
+raco make cli/as.rkt test/*.rkt
+raco test -j 8 test                 # 全部
+raco test test/integration-test.rkt # 单个
 ```
 
 ## 语法示例
@@ -225,44 +237,36 @@ racket test/parser-test.rkt
 
 ## 项目结构
 
+分层规则（util = 纯计算，component = 状态 / IO / 缓存，driver = 入口与装配）见
+`docs/design-structure.md` §0；`test/structure-test.rkt` 机器检查。模块目录里只有 `util/`、
+`component/`、`data/` 与 README。
+
 ```
-asmp/
-├── cli/                    # 命令行工具
-│   ├── as.rkt              # 主汇编器入口 (垫片, 转发到 driver/as.rkt)
-│   ├── parse.rkt           # 解析器 CLI
-│   └── diagnose.rkt        # 诊断工具
-├── driver/                 # 程序入口与组装层
-│   ├── wiring.rkt          # 组装层: default-config、config-from-environment、make-system, 进程的默认系统
-│   ├── as.rkt              # 汇编器命令行 → (系统配置, as-options), call-with-system 里运行
-│   └── gen-instruction-spec.rkt # 读 MRS JSON, 写 instruction-spec.rktd
-├── system/util/            # 系统 (docs/system-design.md)
-│   ├── interface.rkt       # define-interface: <名>-impl 结构与转发函数
-│   ├── system.rkt          # system、current-system、call-with-system、system-replace
-│   └── config.rkt          # system-config: 按组件分节的配置
-├── assembler/              # 汇编器 (driver/as.rkt 的实现)
-│   ├── util/               # 设置 (options)、阶段计算 (stages)、诊断文本 (diagnostics)
-│   └── component/          # assemble.rkt: 读入、打印、写出; 库入口 assemble
-├── parser/                 # 解析模块
-│   ├── frontend.rkt        # 高层解析接口
-│   ├── parser.rkt          # S-expression 解析器
-│   └── ast.rkt             # AST 定义
-├── syntax/                 # 语法验证
-│   ├── validator.rkt       # 指令验证器
-│   ├── spec.rkt            # 指令规格
-│   └── util/extract/instruction-spec.rkt # 从 MRS JSON 推导指令规格条目
-├── semantic/               # 语义分析
-│   ├── control-flow.rkt    # 控制流图构建
-│   └── use-def.rkt         # use-def 分析
-├── pipeline/               # 编译管线
-│   ├── pipeline.rkt        # 管线协调器
-│   └── regalloc/           # 寄存器分配
-├── codegen/                # 代码生成
-│   ├── emit.rkt            # ARM64 汇编输出
-│   └── util/debug-reg-map.rkt # --debug-reg-map 注释与调试寄存器名
-├── encode/                 # 指令编码
-├── example/               # 示例代码
-├── test/                   # 测试用例
-└── ds/                     # 数据结构 (core 薄壳 + 宏单态化 omap 等)
+racket/src/rktasm/
+├── cli/as.rkt              # 汇编器入口垫片, 转发到 driver/as.rkt
+├── driver/                 # 全部入口: as.rkt (命令行 → 系统配置与 as-options, 在 call-with-system 里运行)、
+│                           #   x86-as.rkt、数据生成器 gen-*、提取工具; wiring.rkt 是组装层: default-config、
+│                           #   config-from-environment、make-system (见 docs/system-design.md、driver/README.md)
+├── system/util/            # 系统: define-interface、system、current-system、system-config
+├── assembler/              # 汇编器: util/ (options、stages、diagnostics), component/assemble.rkt
+├── parser/                 # S 表达式与 GNU 语法前端、AST、.for 展开、GNU 语法输出
+├── syntax/                 # 指令规范与校验 (legacy 校验器、系统寄存器); data/ 是 MRS 生成的表
+├── grammar/                # MRS 汇编语法: 编译、匹配、校验、use/def 角色
+├── semantic/               # CFG、use-def、inline、函数克隆、IPA 调用约定、public ABI
+├── pipeline/               # 寄存器分配 (regalloc/)、调度器、调度模型、分析报告
+├── codegen/                # 汇编文本输出、--debug-reg-map
+├── x86/                    # x86-64 后端 (独立实现, 见 x86/README.md)
+├── encode/                 # 指令编码字段表 (只有测试使用, 见 encode/README.md)
+├── operand/                # 没有引用 (见 operand/README.md)
+├── tool/                   # syntax-variant 旧副本 (见 tool/README.md)
+├── config/abi.rktd         # ABI 定义 (按 cwd 读)
+├── data/                   # aarchmrs/ (MRS 压缩包, regen 输入)、latency.rktd (调度模型, Apple M 近似)
+├── lib/                    # 库: deflate01、zstd01、avl-batch、avl-forest
+├── example/                # 示例源 (多为 lib/deflate01/src 的副本, 见 example/README.md)
+├── research/               # deflate-optimization: lib/deflate01 的旧副本
+├── benchmark/              # 基准 (见 benchmark/README.md)
+├── docs/                   # 设计文档与检视记录
+└── test/                   # raco test 测试
 ```
 
 持久化数据结构 (pvector/intmap/intbits/graph) 已全部使用 core 原生实现
@@ -296,12 +300,10 @@ asmp/
 
 | 文件 | 说明 | 运行命令 |
 |------|------|----------|
-| `example/001-basic.d` | 基本算术、立即数、位操作 | `racket cli/as.rkt example/001-basic.d` |
-| `example/002-memory.d` | 内存加载/存储寻址模式 | `racket cli/as.rkt example/002-memory.d` |
-| `example/003-branch.d` | 条件分支和循环 | `racket cli/as.rkt --no-verify-save-load example/003-branch.d` |
-| `example/005-function.d` | 函数调用约定 | `racket cli/as.rkt --no-verify-save-load example/005-function.d` |
-| `example/006-virtual-reg.d` | 虚拟寄存器和分配 | `racket cli/as.rkt --no-verify-save-load example/006-virtual-reg.d` |
-| `example/007-abi.d` | ABI 声明 | `racket cli/as.rkt --default-abi aapcs64 example/007-abi.d` |
+| `example/009-deflate-fixed-fast.d` | S 表达式输入的 deflate 固定 Huffman 版本 | `racket cli/as.rkt example/009-deflate-fixed-fast.d` |
+| `example/011-gnu-standalone-hello.asm` | GNU 输入, Linux 独立程序 (svc 系统调用) | `racket cli/as.rkt --gnu-input example/011-gnu-standalone-hello.asm` |
+| `example/012-macos-standalone-hello.asm` | GNU 输入, macOS 上调用 `puts` 的 `main` | `racket cli/as.rkt --gnu-input --apple example/012-macos-standalone-hello.asm` |
+| `example/013-*.asm` … `053-*.asm` | deflate 各版本 (GNU 输入), `lib/deflate01/src/` 的副本 | `racket cli/as.rkt --gnu-input --apple example/019-deflate-fixed-chain.asm` |
 
 ## 重复、无读者与无引用的文件（只标注，不删除）
 

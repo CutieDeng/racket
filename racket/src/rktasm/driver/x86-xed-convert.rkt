@@ -1,10 +1,10 @@
 #lang racket/base
 ;; XED ISA datafiles -> normalized x86 instruction table (.rktd); the x86 module's counterpart of
-;; encode/tool/mrs-converter.rkt. Reads an Intel XED checkout (not vendored yet; see docs/x86-64-backend-plan.md §1).
+;; driver/gen-encoding-fields.rkt. Reads an Intel XED checkout (not vendored yet; see docs/x86-64-backend-plan.md §1).
 ;;   (iclass . #hash((category . C) (forms . (form ...))))
 ;;   form = (isa-set extension flags attributes operands pattern)
 ;;   operand = (role lookup action width xtype implicit?)   role: REG0/REG1/MEM0/IMM0/... ; lookup: GPRv_R / XMM_B3 / XED_REG_RDX ...
-;; usage: racket xed-convert.rkt <xed-dir> <out.rktd>
+;; usage: racket driver/x86-xed-convert.rkt <xed-dir> <out.rktd>
 (require racket/list racket/string racket/file racket/pretty)
 (define xed (vector-ref (current-command-line-arguments) 0))
 (define out (vector-ref (current-command-line-arguments) 1))

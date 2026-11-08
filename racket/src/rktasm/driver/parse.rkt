@@ -3,10 +3,10 @@
 (require "wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; ============================================================
-;; cli/parse.rkt - 汇编文件解析 CLI
+;; driver/parse.rkt - 汇编文件解析 CLI
 ;; ============================================================
 ;;
-;; 用法: racket cli/parse.rkt [options] <input-file>
+;; 用法: racket driver/parse.rkt [options] <input-file>
 
 (require "../parser/component/frontend.rkt"
          "../parser/util/ast.rkt"

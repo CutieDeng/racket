@@ -13,7 +13,7 @@
 ;; 输出为 Tree 结构，保留操作数层级关系
 ;;
 ;; 数据来源: semantic/data/use-def-patterns.rktd
-;; 通过 tool/extract/use-def-extractor.rkt 从 MRS 约束数据生成
+;; 由 driver/gen-use-def.rkt 从 instruction-spec.rktd 的约束字段名生成 (含手工修正, 见该文件头)
 
 (require "../../parser/util/ast.rkt"
          "../../grammar/util/use-def.rkt"

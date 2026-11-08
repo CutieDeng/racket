@@ -5,7 +5,7 @@ branch-extractor.py - 从 MRS 数据提取分支指令信息
 从 MRS 探索结果提取分支指令的语义信息，生成 branch-patterns.rktd
 
 用法:
-    python branch-extractor.py [--mrs-path PATH] [--output PATH]
+    python3 driver/extract/branch-extractor.py [--mrs-path PATH] [--output PATH]
 
 分支指令分类:
     - 无条件直接跳转: B, BL (imm26, PC-relative)

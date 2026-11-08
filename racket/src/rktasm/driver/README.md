@@ -21,6 +21,10 @@
 | `syntax/data/instruction-constraints.rktd`、`layer3-summary.rktd` | `extract/constraint-extractor.rkt`（唯一写者） | — | 两个文件都没有读者 |
 | `syntax/data/{integrated-table,index-layer1,index-layer2,index-layer3}.rktd`、`template-signature.rktd` | 无 | `extract/integrated-table.rkt`、`extract/signature-extractor.rkt` | 默认写到 `syntax/data/` 下，这些文件不在树里（运行时用的索引在 `syntax/data/cached/`，由 gen-cached 写） |
 
+表中「逐字节相同」是在 9a48587076 上比的。此后生成器写进文件头的命令行由旧路径（如
+`racket syntax/gen-cached.rkt`、`racket semantic/gen-branch-patterns.rkt`）改成了 `driver/` 路径，
+已提交数据的文件头要到下次重新生成才更新；在那之前重新生成的输出与已提交文件只差这一行。
+
 `extract/` 下的文件都没有被 require，也没有被脚本调用；其中 4 个（constraint-extractor、instruction-spec-extractor、
 integrated-table、signature-extractor）require `tool/` 里 syntax-variant.rkt 的旧副本（见 `../tool/README.md`）。
 

@@ -7,7 +7,7 @@
 ;; 为指令变体建立索引（按助记符、Layer1/Layer2 分类）
 ;; ============================================================
 ;;
-;; 生成: data/cached/*.rktd
+;; 生成: syntax/data/cached/*.rktd
 ;;   - index-mnemonic.rktd
 ;;   - index-layer1.rktd
 ;;   - index-layer2.rktd
@@ -304,7 +304,7 @@
   (call-with-output-file output-path
     (lambda (out)
       (fprintf out ";; 别名转换索引: (alias-mnem class sig) -> (target-mnem . transform)\n")
-      (fprintf out ";; 生成命令: racket syntax/gen-cached.rkt\n\n")
+      (fprintf out ";; 生成命令: racket driver/gen-variant-indexes.rkt\n\n")
       (for ([(key val) (in-hash index)])
         (fprintf out "(~s ~s)\n" key val)))
     #:exists 'replace)
@@ -318,7 +318,7 @@
   (call-with-output-file output-path
     (lambda (out)
       (fprintf out ";; 助记符索引: mnemonic -> ((encoding-id template constraints) ...)\n")
-      (fprintf out ";; 生成命令: racket syntax/gen-cached.rkt\n\n")
+      (fprintf out ";; 生成命令: racket driver/gen-variant-indexes.rkt\n\n")
       (for ([(mnem entries) (in-hash index)])
         (fprintf out "(~a\n" mnem)
         (for ([e (in-list entries)])
@@ -331,7 +331,7 @@
   (call-with-output-file output-path
     (lambda (out)
       (fprintf out ";; Layer1 索引: mnemonic -> (layer1-classes ...)\n")
-      (fprintf out ";; 生成命令: racket syntax/gen-cached.rkt\n\n")
+      (fprintf out ";; 生成命令: racket driver/gen-variant-indexes.rkt\n\n")
       (for ([(mnem classes) (in-hash index)])
         (fprintf out "(~a ~a)\n" mnem classes)))
     #:exists 'replace)
@@ -341,7 +341,7 @@
   (call-with-output-file output-path
     (lambda (out)
       (fprintf out ";; Layer2 索引: (mnemonic layer1-class) -> (signatures ...)\n")
-      (fprintf out ";; 生成命令: racket syntax/gen-cached.rkt\n\n")
+      (fprintf out ";; 生成命令: racket driver/gen-variant-indexes.rkt\n\n")
       (for ([(key sigs) (in-hash index)])
         (fprintf out "(~s ~s)\n" key sigs)))
     #:exists 'replace)
@@ -351,7 +351,7 @@
   (call-with-output-file output-path
     (lambda (out)
       (fprintf out ";; 整合表: mnemonic -> layer1 -> layer2 -> encodings\n")
-      (fprintf out ";; 生成命令: racket syntax/gen-cached.rkt\n\n")
+      (fprintf out ";; 生成命令: racket driver/gen-variant-indexes.rkt\n\n")
       (for ([(mnem l1-table) (in-hash table)])
         (fprintf out "(~a\n" mnem)
         (for ([(cls l2-table) (in-hash l1-table)])

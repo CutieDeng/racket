@@ -3,7 +3,7 @@
 
 ;; ============================================================
 ;; gen-branch-patterns.rkt
-;; 生成: data/branch-patterns.rktd
+;; 生成: semantic/data/branch-patterns.rktd
 ;; ============================================================
 ;;
 ;; 分支指令语义模式 (硬编码，非 MRS 来源)
@@ -94,7 +94,7 @@
       (fprintf out ";; target-type: direct | indirect\n")
       (fprintf out ";; condition-source: #f | suffix | register | bit\n")
       (fprintf out ";;\n")
-      (fprintf out ";; 生成命令: racket semantic/gen-branch-patterns.rkt\n")
+      (fprintf out ";; 生成命令: racket driver/gen-branch-patterns.rkt\n")
       (fprintf out ";;\n\n")
 
       ;; 分类输出

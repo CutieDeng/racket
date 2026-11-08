@@ -3,10 +3,10 @@
 (require "wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; ============================================================
-;; cli/parse2.rkt - 汇编文件解析 CLI (含 Use/Def 语义分析)
+;; driver/parse2.rkt - 汇编文件解析 CLI (含 Use/Def 语义分析)
 ;; ============================================================
 ;;
-;; 用法: racket cli/parse2.rkt [options] <input-file>
+;; 用法: racket driver/parse2.rkt [options] <input-file>
 ;;
 ;; 功能:
 ;;   - 解析汇编文件

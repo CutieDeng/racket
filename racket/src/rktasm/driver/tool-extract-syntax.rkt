@@ -113,6 +113,6 @@
      (void)]
     [else
      (printf "用法:\n")
-     (printf "  racket tool-extract-syntax.rkt          # 交互式\n")
-     (printf "  racket tool-extract-syntax.rkt extract  # 提取并保存\n")
-     (printf "  racket tool-extract-syntax.rkt test     # 运行测试\n")]))
+     (printf "  racket driver/tool-extract-syntax.rkt          # 交互式\n")
+     (printf "  racket driver/tool-extract-syntax.rkt extract  # 提取并保存\n")
+     (printf "  racket driver/tool-extract-syntax.rkt test     # 运行测试\n")]))
