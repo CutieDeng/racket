@@ -23,7 +23,8 @@
          "../../pipeline/util/regalloc/allocator.rkt"
          "../../pipeline/util/regalloc/abi.rkt"
          racket/pvector
-         "../../pipeline/util/regalloc/types.rkt")
+         "../../pipeline/util/regalloc/types.rkt"
+         "../util/debug-reg-map.rkt")   ; 寄存器名、内部寄存器与空记录的判定 (与 --debug-reg-map 共用)
 
 (provide
   ;; 配置
@@ -60,34 +61,6 @@
   ;; 工具
   format-label        ; symbol → string (根据配置添加前缀)
   indent-line)
-
-(define (debug-reg-id->name r)
-  (define prefix
-    (case (reg-id-class r)
-      [(gpr) (if (<= (reg-id-width r) 32) "w" "x")]
-      [(fpr) (case (reg-id-width r)
-               [(8) "b"]
-               [(16) "h"]
-               [(32) "s"]
-               [(64) "d"]
-               [else "q"])]
-      [(predicate) "p"]
-      [else "?"]))
-  (if (reg-id-virtual? r)
-      (format "~a.~a" prefix (reg-id-id r))
-      (format "~a~a" prefix (reg-id-id r))))
-
-(define (debug-internal-reg-id? r)
-  (and (reg-id-virtual? r)
-       (symbol? (reg-id-id r))
-       (regexp-match? #rx"^__asmp_" (symbol->string (reg-id-id r)))))
-
-(define (debug-alloc-record-empty? record)
-  (define alloc (hash-ref record 'allocation #f))
-  (or (not alloc)
-      (and (reg-om-empty? (alloc-result-assignment alloc))
-           (reg-om-empty? (alloc-result-coalesced alloc))
-           (= (pvector-length (alloc-result-spilled alloc)) 0))))
 
 (define (debug-allocation-records fn)
   (define records (fn-get-info fn 'debug-reg-maps '()))
