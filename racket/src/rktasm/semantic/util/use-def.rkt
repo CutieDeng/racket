@@ -56,19 +56,6 @@
   #:transparent)
 
 ;; ============================================================
-;; 字段名到寄存器类型映射
-;; ============================================================
-
-;; 从字段名推断寄存器类型
-(define (field-name->reg-kind field)
-  (cond
-    [(regexp-match? #rx"^[XRWS]" field) 'x]  ; X, R, W, S 开头
-    [(regexp-match? #rx"^Z" field) 'z]       ; SVE 寄存器
-    [(regexp-match? #rx"^V" field) 'v]       ; SIMD 寄存器
-    [(regexp-match? #rx"^P" field) 'p]       ; 谓词寄存器
-    [else 'x]))  ; 默认
-
-;; ============================================================
 ;; 主分析函数
 ;; ============================================================
 
@@ -255,19 +242,9 @@
 ;; 从操作数提取寄存器引用
 (define (extract-regs-from-operand op role)
   (match op
-    ;; GPR 寄存器
+    ;; 寄存器 (GPR、FPR/SIMD/SVE、谓词; 种类之外由 register-kind-file 报错)
     [(ast-reg kind id _ _ _ _ _)
-     #:when (memq kind '(x w))
-     (list (reg-ref kind id 'direct))]
-
-    ;; FPR 寄存器 (SIMD/FP)
-    [(ast-reg kind id _ _ _ _ _)
-     #:when (memq kind '(v d s h b q z))
-     (list (reg-ref kind id 'direct))]
-
-    ;; 谓词寄存器 (SVE predicate)
-    [(ast-reg kind id _ _ _ _ _)
-     #:when (memq kind '(p pn))
+     (register-kind-file kind)
      (list (reg-ref kind id 'direct))]
 
     ;; 内存操作数

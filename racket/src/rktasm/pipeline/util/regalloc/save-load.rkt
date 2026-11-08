@@ -824,14 +824,14 @@
 
   (struct-copy asm-function fn [blocks new-blocks]))
 
-;; 从 kind 推断 class 的辅助函数
+;; 寄存器种类 -> 保存的类: z 按 VL 存 (sve-z), 谓词 (p 与 pn) 按 PL 存 (sve-p), 其余同寄存器堆
+;; (原先 pn 落 else 'gpr, .save pn8 生成 str x8; 评审 1 R3-7)
 (define (kind->class kind)
-  (match kind
-    [(or 'x 'w) 'gpr]
-    [(or 'v 'd 's 'h 'b 'q) 'fpr]
-    ['z 'sve-z]
-    ['p 'sve-p]
-    [_ 'gpr]))
+  (define file (register-kind-file kind))
+  (cond
+    [(eq? kind 'z) 'sve-z]
+    [(eq? file 'predicate) 'sve-p]
+    [else file]))
 
 ;; 从物理寄存器列表构建 reg-key 列表
 (define (regs->reg-keys regs)

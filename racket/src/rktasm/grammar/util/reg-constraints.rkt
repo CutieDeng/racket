@@ -28,10 +28,9 @@
 (provide register-number-constrained?
          register-constraints)
 
-(define (register-class kind)
-  (case kind [(x w) 'gpr] [(p pn) 'pred] [else 'vec]))
+(define (register-class kind) (register-kind-file kind))
 
-(define (class-size cls) (case cls [(gpr) 31] [(pred) 16] [else 32]))
+(define (class-size cls) (case cls [(gpr) 31] [(predicate) 16] [(fpr) 32]))
 
 ;; 编码的寄存器编号受字段宽度或序列约束
 (define (register-number-constrained? e)

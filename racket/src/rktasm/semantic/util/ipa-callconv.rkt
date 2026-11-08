@@ -12,6 +12,7 @@
 (require "../../parser/util/ast.rkt"
          "control-flow.rkt"
          "function-clone.rkt"
+         "managed-reg-kinds.rkt"
          "../../pipeline/util/regalloc/abi.rkt"
          "../../pipeline/util/regalloc/abi-config.rkt"
          racket/pvector
@@ -148,25 +149,6 @@
            (managed-callsite-callee site)
            (managed-callsite-abi-name site))
      #:site-loc (managed-callsite-loc site))))
-
-(define (gpr-kind? k)
-  (memq k '(x w)))
-
-(define (scalar-fpr-kind? k)
-  (memq k '(s d)))
-
-(define (vector-fpr-kind? k)
-  (memq k '(v q)))
-
-(define (sve-fpr-kind? k)
-  (eq? k 'z))
-
-(define (predicate-kind? k)
-  (memq k '(p pn)))
-
-(define (fixed-fpr-kind? k)
-  (or (scalar-fpr-kind? k)
-      (vector-fpr-kind? k)))
 
 (define (formal-key reg)
   (cons (ast-reg-kind reg) (ast-reg-id reg)))

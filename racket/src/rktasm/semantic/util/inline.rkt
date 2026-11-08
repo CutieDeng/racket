@@ -12,6 +12,7 @@
 
 (require "../../parser/util/ast.rkt"
          "control-flow.rkt"
+         "managed-reg-kinds.rkt"
          "../../pipeline/util/regalloc/abi.rkt"
          "../../pipeline/util/regalloc/abi-config.rkt"
          racket/intmap
@@ -95,25 +96,6 @@
                          (symbol? (ast-directive-name item))))
     (define old (ast-directive-name item))
     (values old (rename-symbol old))))
-
-(define (gpr-kind? k)
-  (memq k '(x w)))
-
-(define (scalar-fpr-kind? k)
-  (memq k '(s d)))
-
-(define (vector-fpr-kind? k)
-  (memq k '(v q)))
-
-(define (sve-fpr-kind? k)
-  (eq? k 'z))
-
-(define (predicate-kind? k)
-  (memq k '(p pn)))
-
-(define (fixed-fpr-kind? k)
-  (or (scalar-fpr-kind? k)
-      (vector-fpr-kind? k)))
 
 (define (adapt-bound-reg template actual)
   (define template-kind (ast-reg-kind template))

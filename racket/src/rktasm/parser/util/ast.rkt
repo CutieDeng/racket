@@ -20,6 +20,9 @@
   (struct-out ast-ins)
   (struct-out ast-directive)
 
+  ;; 寄存器种类所属的寄存器堆
+  register-kind-file
+
   ;; 契约
   reg-kind/c
   shift-kind/c
@@ -63,6 +66,16 @@
 ;; ============================================================
 
 (define reg-kind/c (or/c 'x 'w 'z 'v 'p 'pn 'b 'h 's 'd 'q))
+
+;; 寄存器种类 -> 所属的寄存器堆: 'gpr (x w)、'fpr (v q d s h b z; z 的低 128 位即 v)、
+;; 'predicate (p pn)。各处 (分配、调度、重写、保存、校验) 都从这里取; 种类之外的值报错
+;; (评审 1 D 组: 原先十几处各写一份并以 else 兜底, pn 落进 GPR, .save pn8 生成 str x8)
+(define (register-kind-file kind)
+  (case kind
+    [(x w) 'gpr]
+    [(v q d s h b z) 'fpr]
+    [(p pn) 'predicate]
+    [else (raise-argument-error 'register-kind-file "(or/c 'x 'w 'v 'q 'd 's 'h 'b 'z 'p 'pn)" kind)]))
 (define shift-kind/c (or/c 'lsl 'lsr 'asr 'ror 'msl))
 (define extend-kind/c (or/c 'uxtb 'uxth 'uxtw 'uxtx 'sxtb 'sxth 'sxtw 'sxtx))
 (define cond-code/c (or/c 'eq 'ne 'cs 'hs 'cc 'lo 'mi 'pl

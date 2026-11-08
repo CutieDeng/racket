@@ -1034,10 +1034,10 @@
   (define (visit op)
     (match op
       [(ast-reg kind (? exact-nonnegative-integer? n) _ _ _ _ _)
-       (cond
-         [(memq kind '(x w)) (set! gpr (cons n gpr))]
-         [(memq kind '(v q d s h b z)) (set! fpr (cons n fpr))]
-         [else (void)])]
+       (case (register-kind-file kind)
+         [(gpr) (set! gpr (cons n gpr))]
+         [(fpr) (set! fpr (cons n fpr))]
+         [(predicate) (void)])]
       [(? ast-mem?)
        (visit (ast-mem-base op))
        (visit (ast-mem-offset op))]
@@ -1072,12 +1072,14 @@
       (- (+ (spill-slot-offset slot) (spill-slot-size slot)))
       (spill-slot-offset slot)))
 
+;; 定长溢出槽里存取用的视图; 谓词 (与 z) 的槽按 VL 计, 走 sve-spill.rkt, 不经这里
+;; (原先谓词落 else 'x, 输出 str x16 一类; 评审 1 R5-8)
 (define (spill-reg-kind orig-reg)
   (define width (reg-id-width orig-reg))
   (case (reg-id-class orig-reg)
     [(gpr) (if (= width 32) 'w 'x)]
     [(fpr) (case width [(32) 's] [(64) 'd] [else 'q])]
-    [else 'x]))
+    [else (error 'spill-reg-kind "~a 不经定长溢出槽" orig-reg)]))
 
 ;; 为超范围偏移在 addr-tmp (GPR 编号) 内构造有效地址 base±|off|。
 ;; off 为编译期常量; |off|<=4095 用单条 sub/add 立即数; 否则 movz(+movk)+寄存器加减。
@@ -1177,8 +1179,7 @@
 (define (substitute-operand op assignment coalesced abi)
   (match op
     [(ast-reg kind id group-size index element pred-mode loc)
-     (define width (case kind [(x) 64] [(w) 32] [(z v q) 128] [(d) 64] [(s) 32] [(h) 16] [(b) 8] [else 64]))
-     (define class (case kind [(x w) 'gpr] [(z v d s h b q) 'fpr] [(p pn) 'predicate] [else 'gpr]))
+     (define class (register-kind-file kind))
      (define virtual? (symbol? id))
 
      (if virtual?

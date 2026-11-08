@@ -224,16 +224,11 @@
       (when (memq mode '(out inout)) (set! defs (cons rid defs)))))
   (cons uses defs))
 
-;; ast-reg -> 虚拟 reg-id (与 areg 一致处理)
+;; ast-reg -> reg-id (虚拟或物理); sp/zr 不算
 (define (areg->reg-id r)
   (and (ast-reg? r)
-       (let* ([kind (ast-reg-kind r)] [id (ast-reg-id r)]
-              [class (case kind [(x w) 'gpr] [(z v d s h b q) 'fpr] [(p pn) 'predicate] [else 'gpr])])
-         (cond
-           [(and (symbol? id) (not (memq id '(sp zr xzr wzr))))
-            (reg-id class (canonical-width class) id #t)]
-           [(number? id) (reg-id class (canonical-width class) id #f)]
-           [else #f]))))
+       (not (memq (ast-reg-id r) '(sp zr)))
+       (ast-reg->reg-id r)))
 
 ;; 绑定/formal 辅助 (与 inline.rkt 同义，独立实现避免耦合)
 (define (call-directive-bindings* args)

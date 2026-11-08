@@ -21,11 +21,7 @@
 
 (provide instruction->text)
 
-(define (register-class kind)
-  (case kind
-    [(x w) 'gpr]
-    [(p pn) 'pred]
-    [else 'vec]))
+(define (register-class kind) (register-kind-file kind))
 
 (define (instruction->text ins #:ranges? [ranges? #f] #:base [base 0])
   (match-define (ast-ins mnem suffix operands _) ins)

@@ -22,7 +22,8 @@
 
 (require racket/list
          racket/match
-         racket/string)
+         racket/string
+         (only-in "../../parser/util/ast.rkt" register-kind-file))
 
 (provide instruction-text
          virtual-register-bases
@@ -114,11 +115,7 @@
 (define virtual-rx #px"(?<![A-Za-z0-9_.])([xwbhsdqvzp])\\.([A-Za-z0-9_]+)")
 (define physical-rx #px"(?<![A-Za-z0-9_.])((?i:pn|[xwbhsdqvzp]))([0-9]+)(?![A-Za-z0-9_])")
 
-(define (register-class k)
-  (case (string-downcase k)
-    [("x" "w") 'gpr]
-    [("p" "pn") 'pred]
-    [else 'vec]))
+(define (register-class k) (register-kind-file (string->symbol (string-downcase k))))
 
 (define (rename-virtual-registers s [base 0])
   (define used

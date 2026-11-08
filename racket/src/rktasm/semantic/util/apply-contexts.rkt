@@ -31,14 +31,15 @@
 ;; 工具
 ;; ------------------------------------------------------------
 
-;; 物理寄存器所属的分配类 (x/w 共享整型寄存器堆)。
+;; 物理寄存器所属的分配类 (x/w 共享整型寄存器堆; z 单列, 按 VL 保存)。寄存器堆取自
+;; register-kind-file, 种类之外报错 (原先 else 'other)
 (define (reg-kind->class kind)
+  (define file (register-kind-file kind))
   (cond
-    [(memq kind '(x w)) 'gpr]
-    [(memq kind '(v q d s h b)) 'vec]
     [(eq? kind 'z) 'sve-z]
-    [(memq kind '(p pn)) 'sve-p]
-    [else 'other]))
+    [(eq? file 'fpr) 'vec]
+    [(eq? file 'predicate) 'sve-p]
+    [else file]))
 
 (define (loc->string loc)
   (match loc

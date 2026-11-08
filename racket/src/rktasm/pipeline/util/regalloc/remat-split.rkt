@@ -33,15 +33,8 @@
 ;; ast-reg -> 虚拟 reg-id；非虚拟/非寄存器/sp/zr 返回 #f
 (define (areg->reg-id r)
   (and (ast-reg? r)
-       (let* ([kind (ast-reg-kind r)]
-              [id (ast-reg-id r)]
-              [class (case kind
-                       [(x w) 'gpr]
-                       [(z v d s h b q) 'fpr]
-                       [(p pn) 'predicate]
-                       [else 'gpr])])
-         (and (symbol? id) (not (memq id '(sp zr)))
-              (reg-id class (canonical-width class) id #t)))))
+       (let ([rid (ast-reg->reg-id r)])
+         (and (reg-id-virtual? rid) rid))))
 
 ;; 跨调用存活的虚拟寄存器集合 (reg-om[reg-id -> #t])
 (define (regs-live-across-call fn liveness)

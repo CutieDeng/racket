@@ -658,24 +658,6 @@
               current-g))
         current-g)))
 
-;; 从 ast-reg 转换为 reg-id
-(define (ast-reg->reg-id reg)
-  (define kind (ast-reg-kind reg))
-  (define id (ast-reg-id reg))
-  (define class
-    (case kind
-      [(x w) 'gpr]
-      [(z v d s h b q) 'fpr]
-      [(p pn) 'predicate]
-      [else 'gpr]))
-  (define virtual? (symbol? id))
-  (define actual-id
-    (cond
-      [(eq? id 'sp) 31]
-      [(eq? id 'zr) 31]
-      [else id]))
-  (reg-id class (canonical-width class) actual-id virtual?))
-
 ;; 调用: BL、BLR 与带指针认证的 BLRAA/BLRAAZ/BLRAB/BLRABZ (都写 x30、转到被调方)
 (define (is-call-instruction? ins)
   (and (ast-ins? ins) (call-instruction? ins)))

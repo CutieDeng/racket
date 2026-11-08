@@ -4,6 +4,7 @@
 ;; 组件 require 本文件并再导出
 
 (require "../../../semantic/util/use-def.rkt"
+         (only-in "../../../parser/util/ast.rkt" ast-reg-kind ast-reg-id register-kind-file)
          racket/omap)
 
 (provide (struct-out reg-id)
@@ -26,6 +27,7 @@
          reg-group-member-at
          reg-group-has-virtual?
          reg-ref->reg-id
+         ast-reg->reg-id
          reg-id-physical?
          reg-id-gpr?
          reg-id-fpr?
@@ -148,31 +150,27 @@
 ;; 从 use-def 的 reg-ref 转换
 ;; ============================================================
 
-;; 将 reg-ref 转换为归一化的 reg-id
-;; 同一物理寄存器的不同视图 (x0/w0, v0/d0/s0/h0/b0) 得到相同的 reg-id
-(define (reg-ref->reg-id ref)
-  (define kind (reg-ref-kind ref))
-  (define id (reg-ref-id ref))
-
-  (define class
-    (case kind
-      [(x w) 'gpr]
-      [(z v d s h b q) 'fpr]
-      [(p pn) 'predicate]
-      [else 'gpr]))
-
+;; 将 reg-ref / ast-reg 转换为归一化的 reg-id (两者共用这一份; 原先 interference、
+;; remat-split、schedule、rewriter 各写一份)
+;; 同一物理寄存器的不同视图 (x0/w0, v0/d0/s0/h0/b0/z0) 得到相同的 reg-id
+(define (kind+id->reg-id kind id)
+  (define class (register-kind-file kind))
   ;; sp 和 zr 是特殊符号，不是虚拟寄存器
   (define virtual? (and (symbol? id)
                         (not (memq id '(sp zr)))))
-
   (define actual-id
     (cond
       [(eq? id 'sp) 31]
       [(eq? id 'zr) 31]
       [else id]))
-
   ;; 使用规范 width，忽略实际视图的 width
   (reg-id class (canonical-width class) actual-id virtual?))
+
+(define (reg-ref->reg-id ref)
+  (kind+id->reg-id (reg-ref-kind ref) (reg-ref-id ref)))
+
+(define (ast-reg->reg-id r)
+  (kind+id->reg-id (ast-reg-kind r) (ast-reg-id r)))
 
 ;; ============================================================
 ;; 查询函数
