@@ -189,3 +189,15 @@ clang 21 在 `luti4 {z0.b-z3.b}, zt0, {z1-z2}`（首寄存器为奇数）上崩�
 全部 4642 个编码：acquire 101、acquire-pc 25、release 174、acq-rel 91、独占 32（其中 acquire 8、release 8）。`test/memory-order-test.rkt` 用助记符后缀独立推一遍逐条比对，并检查判定所用的固定位（L、o0、A、R）在每个编码里都已固定。
 
 调度器据此加定序边（`pipeline/util/schedule.rkt` 的 `build-region-dag`，规则见 operation-scheduler-spec.md §3.2「访存定序」）；`sched-node` 加 `order` 字段，独占访存记为 `exclusive`。
+
+## 11. 寄存器重叠（2026-11-08）
+
+MRS 语法只定寄存器种类与写法，不管两个操作数是否同号；以下写法原先全部通过，而 ARM ARM 定为 CONSTRAINED UNPREDICTABLE。`grammar/util/check.rkt` §9 按编码字段（`Rs`/`Rt`/`Rt2`/`Rn`）比寄存器号：
+
+| 规则 | 编码 | clang 21 |
+|---|---|---|
+| 独占存储的状态寄存器 Ws 与 Rt/Rt2/Rn 同号 | `*_ldstexcl*` 且 L=0 | 拒 |
+| 成对加载 Rt == Rt2（含 SIMD/FP） | `*_ldstpair_{off,pre,post}`、`*_ldstnapair_offs`、`*_ldstexclp` 且 L=1 | 多数拒；LDXP/LDAXP、LDNP、通用寄存器 LDP 前/后变址、LDPSW 前变址收 |
+| 回写的 Rn 与通用寄存器 Rt/Rt2 同号（Rn 为 SP 不限） | `*_ldst_imm{pre,post}`、`*_ldstpair_{pre,post}`、`*_ldapstl_writeback`、`*_ldst_pac` 且 W=1 | 拒；LDPSW 后变址收 |
+
+clang 收而 ARM ARM 同为不可预测的写法一并拒收（没有正当用途）。对拍（186 写法，含 SIMD 回写、SP 基址、无回写等不重叠对照）：clang 拒的 75 条 rktasm 全拒；rktasm 多拒 11 条，全是上表 clang 收的那几类。
