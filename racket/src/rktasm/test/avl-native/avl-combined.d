@@ -805,8 +805,8 @@
   (ld1sw {z0.D} p0/z [x.roots])
 
   ;; 广播 key → z1
-  ;; NOTE: assembler 写 w.key 但 .D 编码使 CPU 读取完整 64-bit x.key
-  (dup z1.D w.key)
+  ;; .D 元素的 DUP 取 X 寄存器 (完整 64 位 key)
+  (dup z1.D x.key)
 
   ;; z5 = -1 (sentinel): 用 S 元素填充 0xFFFFFFFF → 每个 D 元素 = -1
   (mvn w.neg wzr)
@@ -844,7 +844,7 @@
   (b sp_loop)
 
 (: label sp_hit)
-  (lastb w0 p2 z0.D)
+  (lastb x0 p2 z0.D)
   (ret)
 
 (: label sp_miss)
@@ -889,7 +889,7 @@
   (ld1sw {z0.D} p0/z [x.roots])
 
   ;; 广播 key → z1
-  (dup z1.D w.key)
+  (dup z1.D x.key)
 
   ;; z5 = -1 sentinel
   (mvn w.neg wzr)
@@ -1079,14 +1079,14 @@
   (ld1d {z1.D} p0/z [x.buf])
 
   ;; z0 = dup(root) — 所有 lane 从同一 root 开始
-  (dup z0.D w.root)
+  (dup z0.D x.root)
 
   ;; z5 = -1 sentinel (via .S fill)
   (mvn w.neg wzr)
   (dup z5.S w.neg)
 
   ;; z6 = 0 (dup_mask: 0=新key)
-  (dup z6.D w.zero)
+  (dup z6.D x.zero)
 
   ;; p1 = active lanes (cur != -1)
   (cmpne p1.D p0/z z0.D z5.D)
