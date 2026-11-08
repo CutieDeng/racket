@@ -187,7 +187,8 @@
     ;; 3. 图着色分配（各类独立分配）
     ;; 使用 effective-abi（考虑 save! 声明）
     (define effective-abi (multi-class-ig-effective-abi mig))
-    ;; 计算循环感知溢出代价; 不能溢出的 (溢出临时、独占窗口里引用的) 代价无穷
+    ;; 计算循环感知溢出代价; 不能溢出的 (溢出临时、独占窗口里引用的、帧外引用的)
+    ;; 代价无穷
     (define unspillable (unspillable-registers current-fn home))
     (define cost-map (compute-spill-cost-map current-fn unspillable))
     ;; clobber-aware：跨调用值的实际 clobber 并集 (来自 abi-info-map)
@@ -222,13 +223,17 @@
 
       ;; 无溢出 - 完成
       [else
-       ;; 4. 重写虚拟寄存器为物理寄存器
-       (define rewritten-fn (assign-registers current-fn/debug alloc-result
-                                              #:abi effective-abi))
+       ;; 4. save!/load! 的帧布局 (溢出区在帧顶, 其基址取决于着色用到的 callee-saved);
+       ;;    替换前分析: 指令下标与替换后一一对应
+       (define sl-context (analyze-save-load current-fn/debug alloc-result
+                                              #:abi effective-abi
+                                              #:spill-size (spill-area-size current-fn)))
 
-       ;; 5. 处理 save!/load! 指令
-       (define sl-context (analyze-save-load rewritten-fn alloc-result
-                                              #:abi effective-abi))
+       ;; 5. 重写虚拟寄存器为物理寄存器, 栈槽访问补上溢出区基址
+       (define rewritten-fn
+         (assign-registers current-fn/debug alloc-result
+                           #:abi effective-abi
+                           #:spill-base (save-load-context-spill-base sl-context)))
 
        ;; 检查是否有 save!/load!
        (define has-save-load?
@@ -251,10 +256,9 @@
        (for ([w (in-list sl-warnings)])
          (eprintf "~a\n" w))
 
-       ;; 各轮分出的溢出槽; 栈帧 = 溢出区 + save!/load! 区
+       ;; 各轮分出的溢出槽; 栈帧 = save!/load! 区 (含溢出区)
        (define spill-slots (spill-slots-of current-fn))
-       (define save-load-size (save-load-context-total-stack-size sl-context))
-       (define frame-size (+ (spill-area-size current-fn) save-load-size))
+       (define frame-size (save-load-context-total-stack-size sl-context))
 
        ;; 独占窗口里不得多出访存 (溢出代码、save!/load! 展开)
        (define window-accesses* (window-memory-accesses final-fn))

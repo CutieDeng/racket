@@ -11,11 +11,14 @@
 ;;   本轮无溢出 → assign-registers: 虚拟寄存器换成着色的物理寄存器
 ;;
 ;; 溢出的去处 (spill-home):
-;;   'frame  函数建立了帧指针 (interference.rkt fn-establishes-frame-pointer?): 栈槽,
-;;           [x29, #-(槽偏移+大小)]; 溢出区由 FP 建立后插入的 `sub sp` 预留
-;;   'fpr    没有帧指针: GPR 溢出到一个新的 FPR 虚拟寄存器 (FPR 家, fmov 来回), 由
-;;           FPR 分配给出寄存器 (与本函数的 FPR 值、跨调用的约束一起); FPR 与谓词寄存器
-;;           无处溢出, 报错
+;;   'frame  入口块 save! 之后紧接着 (中间不碰 sp/x29) `mov x29, sp`: 帧指针即 save!
+;;           分出的帧的底。溢出区放在这个帧的顶部 (callee-saved 区与 .frame 本地区之上,
+;;           save-load.rkt), 栈槽 [x29, #溢出区基址+槽偏移]; 用户在 FP 之下的本地区
+;;           (FP 相对或 SP 相对) 都不受影响。溢出区基址要到末轮才知道 (callee-saved 区
+;;           的大小取决于着色), 栈槽访问先记偏移, 末轮 assign-registers 补上基址
+;;   'fpr    其余情况 (没有帧指针, 或帧指针不在 save! 的帧底): GPR 溢出到一个新的 FPR
+;;           虚拟寄存器 (FPR 家, fmov 来回), 由 FPR 分配给出寄存器 (与本函数的 FPR 值、
+;;           跨调用的约束一起); FPR 与谓词寄存器无处溢出, 报错
 ;; 溢出临时与 FPR 家以 __asmp_ 开头 (调试变量表略去这一前缀的名字)。
 
 (require "../../../semantic/util/control-flow.rkt"
@@ -44,13 +47,74 @@
 ;; ============================================================
 
 (define (spill-home fn)
-  (if (fn-establishes-frame-pointer? fn) 'frame 'fpr))
+  (if (frame-pointer-setup-index fn) 'frame 'fpr))
+
+;; 入口块里 `mov x29, sp` 的下标: 它之前有 save!, 两者之间不碰 sp/x29 (帧指针 =
+;; save! 分出的帧的底), 且 x29 不参与分配; 否则 #f
+(define (frame-pointer-setup-index fn)
+  (define entry (fn-entry-block fn))
+  (and entry
+       (fn-establishes-frame-pointer? fn)
+       (let ([instructions (basic-block-instructions entry)])
+         (let loop ([i 0] [saved? #f])
+           (and (< i (pvector-length instructions))
+                (let ([ins (pvector-ref instructions i)])
+                  (cond
+                    [(frame-pointer-setup-ins? ins) (and saved? i)]
+                    [(ast-directive? ins)
+                     (case (ast-directive-kind ins)
+                       [(save!) (loop (add1 i) #t)]
+                       [(load! alloca) #f]
+                       [else (loop (add1 i) saved?)])]
+                    [(and (ast-ins? ins) (mentions-frame-registers? ins)) #f]
+                    [else (loop (add1 i) saved?)])))))))
+
+(define (mentions-frame-registers? ins)
+  (define (reg? op)
+    (match op
+      [(ast-reg kind id _ _ _ _ _) (or (memq id '(sp fp)) (and (eq? kind 'x) (eqv? id 29)))]
+      [(ast-mem base offset _ _ _ _) (or (reg? base) (and offset (reg? offset)))]
+      [_ #f]))
+  (ormap reg? (ast-ins-operands ins)))
+
+;; 栈槽只在帧存在时可用: 帧指针建立之前 (入口块 `mov x29, sp` 之前) 与出口块最后
+;; 一个 load! (释放帧) 之后引用的虚拟寄存器不能溢出。
+;; 返回 reg-om[reg-id -> 原因]
+(define (frame-unspillable fn)
+  (define setup (frame-pointer-setup-index fn))
+  (define entry (fn-entry-block fn))
+  (define (refs ins)
+    (if (ast-ins? ins)
+        (let ([ud (extract-use-def ins)])
+          (filter reg-id-virtual?
+                  (map reg-ref->reg-id (append (use-def-flat-uses ud) (use-def-flat-defs ud)))))
+        '()))
+  (define (mark m instructions from to why)
+    (for*/fold ([m m]) ([i (in-range from to)] [r (in-list (refs (pvector-ref instructions i)))])
+      (reg-om-set m r why)))
+  (define before
+    (if (and setup entry)
+        (mark reg-om-empty (basic-block-instructions entry) 0 setup
+              "它在帧指针建立之前被引用, 那里还没有溢出槽")
+        reg-om-empty))
+  (for/fold ([m before]) ([block (in-list (fn-exit-blocks fn))])
+    (define instructions (basic-block-instructions block))
+    (define last-load
+      (for/last ([ins (in-pvector instructions)] [i (in-naturals)] #:when (load-directive? ins)) i))
+    (if last-load
+        (mark m instructions (add1 last-load) (pvector-length instructions)
+              "它在栈帧释放 (load!) 之后被引用, 那里已没有溢出槽")
+        m)))
 
 ;; 不能溢出的虚拟寄存器 (溢出代价无穷; 仍被溢出时 spill-registers 报错):
 ;; reg-om[reg-id -> 原因]。栈槽的装载/存回不得进 LDXR..STXR 独占窗口
-;; (exclusive-window.rkt); FPR 家的 fmov 与重物化不访存, 不受此限
+;; (exclusive-window.rkt), 也不得在帧之外 (frame-unspillable); FPR 家的 fmov 与
+;; 重物化不访存, 不受此限
 (define (unspillable-registers fn home)
-  (if (eq? home 'frame) (window-unspillable fn) reg-om-empty))
+  (if (eq? home 'frame)
+      (for/fold ([m (frame-unspillable fn)]) ([kv (in-reg-om (window-unspillable fn))])
+        (reg-om-set m (car kv) (cdr kv)))
+      reg-om-empty))
 
 (define spill-temp-rx #rx"^__asmp_spill[0-9]+$")
 
@@ -207,18 +271,24 @@
     (for/fold ([h (fn-get-info fn 'spill-home-of (hash))]) ([kv (in-reg-om home-of)])
       (hash-set h (reg-id-id (cdr kv)) (car kv))))
 
+  ;; 本轮生成的栈槽访问 (按对象记, 末轮补基址; 用户自己的 [x29, #k] 访问不动)
+  (define accesses (fn-get-info fn 'spill-accesses (hasheq)))
+  (define (slot-access! mnem temp slot loc)
+    (define ins (slot-access mnem temp slot loc))
+    (set! accesses (hash-set accesses ins #t))
+    (list ins))
   (define (reload u temp loc)
     (cond
       [(reg-om-ref remat-map u #f)
        => (lambda (recipe) (rewrite-remat-recipe recipe u temp loc))]
       [(reg-om-ref slot-of u #f)
-       => (lambda (slot) (slot-access 'ldr temp slot fresh-temp loc))]
+       => (lambda (slot) (slot-access! 'ldr temp slot loc))]
       [else (list (home-move temp (reg-om-ref home-of u) #t loc))]))
   (define (store u temp loc)
     (cond
       [(reg-om-ref remat-map u #f) '()]
       [(reg-om-ref slot-of u #f)
-       => (lambda (slot) (slot-access 'str temp slot fresh-temp loc))]
+       => (lambda (slot) (slot-access! 'str temp slot loc))]
       [else (list (home-move temp (reg-om-ref home-of u) #f loc))]))
 
   (define (rewrite-ins ins)
@@ -266,6 +336,7 @@
   (let* ([fn (struct-copy asm-function fn [blocks new-blocks])]
          [fn (fn-set-info fn 'spill-temp-count counter)]
          [fn (fn-set-info fn 'spill-home-of home-names)]
+         [fn (fn-set-info fn 'spill-accesses accesses)]
          [fn (fn-set-info fn 'spill-slots all-slots)])
     (fn-set-info fn 'spill-area-size (align16 (slots-end all-slots)))))
 
@@ -297,9 +368,9 @@
          [(eq? home 'fpr)
           (define orig (hash-ref home-of (reg-id-id r) #f))
           (if orig
-              (error 'regalloc "函数 ~a: 没有帧指针, ~a 溢出到 FPR 后 FPR 也无寄存器可用 (跨调用存活或 FPR 压力过大); 需要 .save 后 mov x29, sp 建立栈帧"
+              (error 'regalloc "函数 ~a: 没有帧指针, ~a 溢出到 FPR 后 FPR 也无寄存器可用 (跨调用存活或 FPR 压力过大); 需要 .save 后紧接 mov x29, sp 建立栈帧"
                      fname (format-reg-id orig))
-              (error 'regalloc "函数 ~a: 没有帧指针, FPR ~a 无处溢出; 需要 .save 后 mov x29, sp 建立栈帧"
+              (error 'regalloc "函数 ~a: 没有帧指针, FPR ~a 无处溢出; 需要 .save 后紧接 mov x29, sp 建立栈帧"
                      fname (format-reg-id r)))]
          [(reg-om-ref z-regs r #f)
           (error 'regalloc "函数 ~a: SVE 向量寄存器 ~a 不能溢出" fname (format-reg-id r))]
@@ -372,46 +443,19 @@
   (define d (ast-reg 'd (reg-id-id home-reg) #f #f #f #f no-srcloc))
   (ast-ins 'fmov #f (if to-gpr? (list g d) (list d g)) loc))
 
-;; ldr/str 未缩放立即数偏移的范围 (FP 相对的负偏移)
-(define (spill-off-in-range? off) (>= off -256))
-
-;; 栈槽访问: [x29, #-(槽偏移+大小)]; GPR 用 x 视图, FPR 用 q 视图 (整个 128 位)。
-;; 偏移超出 -256 时地址先算进一个新的 GPR 溢出临时
-(define (slot-access mnem temp slot fresh-temp loc)
+;; 栈槽访问 ldr/str temp, [x29, #槽偏移]; GPR 用 x 视图, FPR 用 q 视图 (整个 128 位)。
+;; 偏移相对溢出区, 末轮加上溢出区基址 (assign-registers)
+(define (slot-access mnem temp slot loc)
   (define kind (if (eq? (reg-id-class temp) 'gpr) 'x 'q))
-  (define off (- (+ (spill-slot-offset slot) (spill-slot-size slot))))
-  (define val (ast-reg kind (reg-id-id temp) #f #f #f #f no-srcloc))
-  (define (access base off)
-    (ast-ins mnem #f (list val (ast-mem base (ast-imm off no-srcloc) 'offset #f #f no-srcloc)) loc))
-  (if (spill-off-in-range? off)
-      (list (access (ast-reg 'x 29 #f #f #f #f no-srcloc) off))
-      (let ([addr (ast-reg 'x (reg-id-id (fresh-temp 'gpr)) #f #f #f #f no-srcloc)])
-        (append (make-addr-materialize addr off loc)
-                (list (access addr 0))))))
-
-;; addr = x29 - |off|; |off|<=4095 用一条 sub, 否则 movz(+movk) 后寄存器相减
-(define (make-addr-materialize addr off loc)
-  (define mag (abs off))
-  (define fp (ast-reg 'x 29 #f #f #f #f no-srcloc))
-  (if (<= mag 4095)
-      (list (ast-ins 'sub #f (list addr fp (ast-imm mag no-srcloc)) loc))
-      (let ([lo (bitwise-and mag #xffff)] [hi (arithmetic-shift mag -16)])
-        (append
-         (list (ast-ins 'movz #f (list addr (ast-imm lo no-srcloc)) loc))
-         (if (> hi 0)
-             (list (ast-ins 'movk #f (list addr (ast-imm hi no-srcloc)
-                                           (ast-shift 'lsl 16 no-srcloc)) loc))
-             '())
-         (list (ast-ins 'sub #f (list addr fp addr) loc))))))
+  (ast-ins mnem #f
+           (list (ast-reg kind (reg-id-id temp) #f #f #f #f no-srcloc)
+                 (ast-mem (ast-reg 'x 29 #f #f #f #f no-srcloc)
+                          (ast-imm (spill-slot-offset slot) no-srcloc) 'offset #f #f no-srcloc))
+           loc))
 
 ;; ============================================================
 ;; 末轮: 着色替换
 ;; ============================================================
-
-(define (sp-reg) (ast-reg 'x 'sp #f #f #f #f no-srcloc))
-
-(define (make-sp-adjust-instruction mnemonic amount [loc no-srcloc])
-  (ast-ins mnemonic #f (list (sp-reg) (sp-reg) (ast-imm amount no-srcloc)) loc))
 
 (define (frame-pointer-setup-ins? ins)
   (and (ast-ins? ins)
@@ -425,49 +469,42 @@
   (and (ast-directive? ins)
        (eq? (ast-directive-kind ins) 'load!)))
 
-;; `mov sp, fp` —— 手动栈帧拆除 (用户函数自己恢复 sp)。存在时不再插
-;; `add sp, #溢出区` 反预留 (会把 sp 抬过头)。
-(define (restore-sp-from-fp-ins? ins)
-  (and (ast-ins? ins)
-       (eq? (ast-ins-mnemonic ins) 'mov)
-       (match (ast-ins-operands ins)
-         [(list (ast-reg _ 'sp _ _ _ _ _) (ast-reg _ id _ _ _ _ _)) (memv id '(29 fp))]
-         [_ #f])))
-
-;; 虚拟寄存器换成着色的物理寄存器; 有溢出区时在 FP 建立后 `sub sp` 预留、
-;; 每个 load! 前 `add sp` 释放
-(define (assign-registers fn alloc-result #:abi [abi arm64-abi])
+;; 虚拟寄存器换成着色的物理寄存器; 栈槽访问的偏移加上溢出区基址 spill-base
+;; (save-load.rkt: callee-saved 区 + .frame 本地区之上)
+(define (assign-registers fn alloc-result #:abi [abi arm64-abi] #:spill-base [spill-base 0])
   (define assignment (alloc-result-assignment alloc-result))
   (define coalesced (alloc-result-coalesced alloc-result))
-  (define area (spill-area-size fn))
-  (define entry-key (and (asm-function-entry fn) (bb-id-val (asm-function-entry fn))))
+  (define accesses (fn-get-info fn 'spill-accesses (hasheq)))
   (define new-blocks
     (for/fold ([blocks (asm-function-blocks fn)])
               ([kv (in-intmap-pairs (asm-function-blocks fn))])
       (define block (cdr kv))
-      (define instructions (basic-block-instructions block))
-      (define reserve? (and (> area 0) (equal? (car kv) entry-key)))
-      (define release? (and (> area 0)
-                            (not (for/or ([ins (in-pvector instructions)])
-                                   (restore-sp-from-fp-ins? ins)))))
-      (define-values (out _)
-        (for/fold ([out (pvector-empty)] [reserved? #f])
-                  ([ins (in-pvector instructions)])
-          (cond
-            [(ast-ins? ins)
-             (define out* (pvector-cons-right out (substitute-registers ins assignment coalesced abi)))
-             (if (and reserve? (not reserved?) (frame-pointer-setup-ins? ins))
-                 (values (pvector-cons-right out* (make-sp-adjust-instruction 'sub area (ast-srcloc ins)))
-                         #t)
-                 (values out* reserved?))]
-            [(and release? (load-directive? ins))
-             (values (pvector-cons-right
-                      (pvector-cons-right out (make-sp-adjust-instruction 'add area (ast-srcloc ins)))
-                      ins)
-                     reserved?)]
-            [else (values (pvector-cons-right out ins) reserved?)])))
+      (define out
+        (for/fold ([out (pvector-empty)])
+                  ([ins (in-pvector (basic-block-instructions block))])
+          (pvector-cons-right
+           out
+           (cond
+             [(not (ast-ins? ins)) ins]
+             [(hash-ref accesses ins #f)
+              (rebase-spill-access (asm-function-name fn)
+                                   (substitute-registers ins assignment coalesced abi)
+                                   spill-base)]
+             [else (substitute-registers ins assignment coalesced abi)]))))
       (intmap-set blocks (car kv) (struct-copy basic-block block [instructions out]))))
   (struct-copy asm-function fn [blocks new-blocks]))
+
+;; [x29, #off] → [x29, #(base+off)]; 须在 ldr/str 无符号缩放立即数的范围内
+;; (x: 8 的倍数, ≤ 32760; q: 16 的倍数, ≤ 65520)
+(define (rebase-spill-access fname ins base)
+  (match ins
+    [(ast-ins mnem suffix (list val (ast-mem b (ast-imm off iloc) mode sh ex mloc)) loc)
+     (define size (if (eq? (ast-reg-kind val) 'q) 16 8))
+     (define final (+ base off))
+     (unless (and (zero? (modulo final size)) (<= 0 final (* 4095 size)))
+       (error 'regalloc "函数 ~a: 溢出槽偏移 ~a 超出 ~a 的立即数范围 (帧太大)"
+              fname final mnem))
+     (ast-ins mnem suffix (list val (ast-mem b (ast-imm final iloc) mode sh ex mloc)) loc)]))
 
 (define (substitute-registers ins assignment coalesced abi)
   (match ins

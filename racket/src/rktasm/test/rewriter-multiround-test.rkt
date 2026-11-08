@@ -122,12 +122,12 @@ int main(void) {
 C
   )
 
-;; 30 个 GPR 值 + acc: GPR 溢出。prefix 在这些值之前执行, acc 的初值为 x.init
+;; 30 个 GPR 值 + acc: GPR 溢出。prefix 在这些值之前执行, init 给 acc 初值
 (define (gpr-press-body prefix init)
   (list prefix
         (rng 30 (lambda (i) (format "  add x.v~a, x0, #~a" i (add1 i))))
         (rng 30 (lambda (i) (format "  eor x.v~a, x.v~a, x1" i i)))
-        (format "  mov x.acc, ~a" init)
+        init
         (rng 30 (lambda (i) (format "  add x.acc, x.acc, x.v~a" i)))
         "  mov x0, x.acc"))
 
@@ -155,7 +155,7 @@ C
 
 ;; 用户在溢出点持有物理 x16
 (define x16live-source
-  (framed "x16live" "aapcs64" (gpr-press-body "  add x16, x1, #99" "x16")))
+  (framed "x16live" "aapcs64" (gpr-press-body "  add x16, x1, #99" "  mov x.acc, x16")))
 
 ;; omul ABI 允许分配 x16/x17 (config/abi.rktd); 经 C ABI 的包装函数调用
 (define omul-source
@@ -164,7 +164,7 @@ C
          "press:"
          "  .save all"
          "  mov x29, sp"
-         (gpr-press-body '() "#0")
+         (gpr-press-body '() "  mov x.acc, #0")
          "  .restore all"
          "  ret"
          ".asmp.end_function"))
@@ -184,6 +184,24 @@ _wrap:
 
 S
   )
+
+;; 用户在 FP 之下自建本地区 (sub sp), 分别以 FP 相对、SP 相对寻址; 溢出区不得与之重叠
+(define (user-frame-source name store load)
+  (framed name "aapcs64"
+          (gpr-press-body (list "  sub sp, sp, #16" store) (list load "  add sp, sp, #16"))))
+(define fp-local-source
+  (user-frame-source "fploc" "  str x1, [x29, #-8]" "  ldr x.acc, [x29, #-8]"))
+(define sp-local-source
+  (user-frame-source "sploc" "  str x1, [sp, #8]" "  ldr x.acc, [sp, #8]"))
+
+;; x.k 在 `mov x29, sp` 之前定义 (那里还没有溢出槽, x29 还是调用方的), 只用一次
+(define early-def-source
+  (lines ".text" ".asmp.function early abi=aapcs64 export" "early:"
+         "  .save all"
+         "  add x.k, x1, #5"
+         "  mov x29, sp"
+         (gpr-press-body '() "  mov x.acc, x.k")
+         "  b out" "out:" "  .restore all" "  ret" ".asmp.end_function"))
 
 ;; 没有帧指针: 20 个 GPR 值溢出到 FPR, 同时有 12 个 FPR 值
 (define neon-source
@@ -427,6 +445,18 @@ C
 
    (test-case "GPR 溢出: ABI 允许分配 x16/x17 时临时寄存器不与之冲突"
      (run-native-case (list omul-source) (gpr-press-c "wrap" "0") #:extra-asm (list omul-wrap-asm)))
+
+   (test-case "溢出区不与用户 FP 相对的本地区重叠"
+     (run-native-case (list fp-local-source) (gpr-press-c "fploc" "b")))
+
+   (test-case "溢出区不与用户 SP 相对的本地区重叠"
+     (run-native-case (list sp-local-source) (gpr-press-c "sploc" "b")))
+
+   (test-case "帧指针建立之前定义的值不溢出"
+     (define asm (assemble-text early-def-source))
+     (define before-fp (car (string-split asm "mov x29, sp")))
+     (check-false (regexp-match? #rx"str [xq][0-9]+, \\[x29" before-fp) before-fp)
+     (run-native-case (list early-def-source) (gpr-press-c "early" "b + 5")))
 
    (test-case "无帧指针: GPR 溢出到 FPR, 不与同轮着色的 FPR 值冲突"
      (run-native-case (list neon-source) neon-c))

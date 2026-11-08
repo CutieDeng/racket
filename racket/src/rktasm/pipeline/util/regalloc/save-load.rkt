@@ -156,6 +156,7 @@
    resolved-regs      ; hash[(cons bb-id-val ins-idx) → (listof reg-key)] - 已解析的寄存器
    frame?             ; boolean - 函数是否用 .frame 建立帧指针 (x29)
    alloca?            ; boolean - 函数是否用 .alloca 做变长栈分配
+   spill-base         ; integer - 溢出区相对帧底的偏移 (callee-saved 区 + .frame 本地区)
    errors)            ; (listof string)
   #:transparent)
 
@@ -170,7 +171,8 @@
 ;; abi           : abi-config
 ;; → save-load-context
 (define (analyze-save-load fn alloc-result [config default-save-load-config]
-                            #:abi [abi arm64-abi])
+                            #:abi [abi arm64-abi]
+                            #:spill-size [spill-size 0])
   ;; assignment : reg-om[reg-id → color]
   (define assignment (alloc-result-assignment alloc-result))
   ;; coalesced : reg-om[reg-id → reg-id]
@@ -278,9 +280,11 @@
         [(alloca) (values fr? local #t)]
         [else (values fr? local al?)])))
 
-  ;; 帧总大小 = callee-saved 区 + 对齐后的 FP-relative 本地保留区
-  (define total-size
+  ;; 帧总大小 = callee-saved 区 + 对齐后的 FP-relative 本地保留区 + 寄存器分配的
+  ;; 溢出区 (spill-size, 16 对齐; 在帧的顶部, 见 rewriter.rkt)
+  (define spill-base
     (+ cs-total-size (align-up frame-local-bytes (save-load-config-stack-alignment config))))
+  (define total-size (+ spill-base spill-size))
 
   ;; 3. 确定第一个 save! 和需要释放栈的结尾 load!
   ;; 规则:
@@ -337,6 +341,7 @@
                      all-expansion
                      resolved-map
                      frame? alloca?
+                     spill-base
                      balance-warnings))
 
 ;; 解析寄存器列表到 reg-key 列表
