@@ -6,7 +6,7 @@
          racket/string
          "../../parser/component/frontend.rkt"
          "../../semantic/util/control-flow.rkt"
-         "../../semantic/component/public-abi.rkt")
+         "../../semantic/util/public-abi.rkt")
 
 (provide
  root-relative-path

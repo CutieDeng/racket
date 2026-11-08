@@ -6,7 +6,7 @@
          racket/file
          racket/runtime-path)
 
-(require (only-in "../driver/as.rkt" assemble))   ; in-process 汇编
+(require (only-in "../assembler/component/assemble.rkt" assemble))   ; in-process 汇编
 (define-runtime-path neon-extend-source "../example/024-deflate-fixed-chain-neon-extend.asm")
 (define-runtime-path neon-dispatch-source "../example/025-deflate-default-neon-dispatch.asm")
 

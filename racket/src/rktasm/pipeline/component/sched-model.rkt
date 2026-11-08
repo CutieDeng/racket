@@ -21,14 +21,15 @@
 ;;    (ports      ((aese ...) . crypto) ...)
 ;;    (port-capacities (crypto . 1) (ld . 3) ...))
 ;;
-;; 选择顺序：--sched-model 旗标 > ASMP_SCHED_MODEL 环境变量 > 内置 apple-m。
+;; 选择顺序：--sched-model 旗标 > ASMP_SCHED_MODEL 环境变量 > 内置 apple-m
+;; (driver/as.rkt 读入 as-options, 汇编器以 parameterize 装进 current-sched-model)。
 ;; 名字解析为 data/<name>.rktd；含路径分隔符或 .rktd 后缀则按路径读取。
 
 (require racket/runtime-path
          racket/string)
 
 (provide current-sched-model
-         resolve-sched-model!
+         load-sched-model
          sched-model-name
          sched-model-issue-width
          sched-model-call-latency
@@ -38,6 +39,7 @@
 
 (define-runtime-path data-dir "../../data")
 
+;; spec 为名字或路径 -> sched-model
 (define (load-sched-model spec)
   (define path
     (cond
@@ -47,7 +49,3 @@
   (unless (file-exists? path)
     (error 'sched-model "model file not found: ~a" path))
   (datum->sched-model (with-input-from-file path read) path))
-
-;; CLI/env 入口：spec 为名字或路径
-(define (resolve-sched-model! spec)
-  (current-sched-model (load-sched-model spec)))

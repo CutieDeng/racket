@@ -1,0 +1,174 @@
+#lang racket/base
+
+;; assembler/util/diagnostics.rkt - 汇编器的诊断与调试输出文本 (纯; 打印由
+;; assembler/component/assemble.rkt 做)
+;;
+;; - 错误与警告: 校验、标签引用、符号名、fall-through、写 sp、函数外指令、阶段错误汇总、
+;;   内部错误
+;; - IPA 调用约定报告行
+;; --dump 与 --stop-after 的输出边算边打印 (冲突图转储中途出错时已打印的行留在输出里),
+;; 在组件里。
+
+(require "../../parser/util/frontend.rkt"
+         "../../parser/util/ast.rkt"
+         "../../syntax/util/validator.rkt"
+         "../../semantic/util/control-flow.rkt"
+         "../../semantic/util/ipa-callconv.rkt"
+         racket/string
+         racket/pvector)
+
+(provide format-validation-error
+         format-label-ref-error
+         format-symbol-name-error
+         format-linear-fallthrough-warning
+         format-sp-write-error
+         format-outside-function-error
+         format-errors
+         format-ipa-callconv-report-line
+         format-internal-error)
+
+;; ============================================================
+;; 错误与警告
+;; ============================================================
+
+;; item: parse-result; show-hints?: 附上校验器的提示
+(define (format-validation-error item show-hints?)
+  (define ins (parse-result-instruction item))
+  (define loc (parse-result-srcloc item))
+  (define validation (parse-result-validation item))
+  (define err (parse-result-parse-error item))
+
+  (cond
+    [(and err (eq? (parse-error-kind err) 'read))
+     (format "~a: 读取错误: ~a"
+             (format-srcloc loc)
+             (parse-error-message err))]
+
+    ;; 语法错误 (解析时抛出异常)
+    [(and err (eq? (parse-error-kind err) 'syntax))
+     (format "~a: 语法错误: ~a"
+             (format-srcloc loc)
+             (parse-error-message err))]
+
+    [(and ins validation)
+     (define mnem (validation-result-mnemonic validation))
+     (define layer (validation-result-error-layer validation))
+     (define msg (validation-result-error-message validation))
+     (define hints (validation-result-hints validation))
+
+     (define base-msg
+       (format "~a: ~a: ~a"
+               (format-srcloc loc)
+               (ast->string ins)
+               (or msg (format "~a 层验证失败" layer))))
+
+     (if (and show-hints? (pair? hints))
+         (string-append base-msg "\n"
+                        (string-join
+                         (for/list ([h (in-list hints)])
+                           (format "  提示: ~a" (format-hint h)))
+                         "\n"))
+         base-msg)]
+
+    [else
+     (format "~a: 未知错误" (format-srcloc loc))]))
+
+;; 标签引用错误
+(define (format-label-ref-error err show-hints?)
+  (define label (label-ref-error-label err))
+  (define ins (label-ref-error-instruction err))
+  (define loc (label-ref-error-srcloc err))
+  (define fn-name (label-ref-error-function-name err))
+  (define defined (label-ref-error-defined-labels err))
+
+  (define base-msg
+    (format "~a: ~a: 未定义的标签 '~a'"
+            (format-srcloc loc)
+            (ast->string ins)
+            label))
+
+  (if (and show-hints? (pair? defined))
+      (string-append base-msg "\n"
+                     (format "  提示: 函数 ~a 中已定义的标签: ~a"
+                             fn-name
+                             (string-join (map symbol->string defined) ", ")))
+      base-msg))
+
+;; 符号名错误
+(define (format-symbol-name-error err show-hints?)
+  (define sym (symbol-name-error-symbol err))
+  (define kind (symbol-name-error-kind err))
+  (define fn-name (symbol-name-error-function-name err))
+  (define reason (symbol-name-error-reason err))
+
+  (define kind-str (case kind [(function) "函数"] [(label) "标签"]))
+  (define sanitized (sanitize-symbol sym))
+
+  (define base-msg
+    (format "~a '~a': 符号名不合法" kind-str sym))
+
+  (if show-hints?
+      (string-append base-msg "\n"
+                     (format "  提示: ~a" reason) "\n"
+                     (format "  建议: 改为 '~a'" sanitized))
+      base-msg))
+
+;; 线性 fallthrough 警告
+(define (format-linear-fallthrough-warning w)
+  (define fn-name (linear-fallthrough-warning-function-name w))
+  (define count (linear-fallthrough-warning-instruction-count w))
+  (define last-ins (linear-fallthrough-warning-last-instruction w))
+  (define loc (linear-fallthrough-warning-srcloc w))
+
+  (define loc-str (if loc (format-srcloc loc) "<unknown>"))
+  (define ins-str (if last-ins (ast->string last-ins) "<none>"))
+
+  (format "~a: ~a: [pedantic] 函数 '~a' 可能 fall-through (~a 条指令，末尾无终止指令)"
+          loc-str ins-str fn-name count))
+
+;; 源码层 SP 写入诊断
+(define (format-sp-write-error err)
+  (define fn-name (sp-write-error-function-name err))
+  (define ins (sp-write-error-instruction err))
+  (define loc (sp-write-error-srcloc err))
+  (define reason (sp-write-error-reason err))
+
+  (define loc-str (if loc (format-srcloc loc) "<unknown>"))
+  (format "~a: ~a: 函数 '~a' 直接写入 sp (~a)。请使用 .asmp.save/.asmp.restore 等栈管理指令"
+          loc-str
+          (ast->string ins)
+          fn-name
+          reason))
+
+;; 函数定义外的指令
+(define (format-outside-function-error item)
+  (format "~a: ~a: 指令在函数定义外"
+          (format-srcloc (ast-srcloc item)) (ast->string item)))
+
+;; 一个阶段的错误汇总 (errors: pvector of string)
+(define (format-errors errors stage)
+  (if (pvector-empty? errors)
+      ""
+      (string-append
+       (format "\n=== ~a 阶段错误 ===\n" stage)
+       (string-join (pvector->list errors) "\n")
+       "\n")))
+
+(define (format-ipa-callconv-report-line report)
+  (format "~a -> ~a: ~a cost ~a -> ~a cost ~a (save ~a move~a)"
+          (callconv-selection-report-caller report)
+          (callconv-selection-report-callee report)
+          (callconv-selection-report-baseline-abi report)
+          (callconv-selection-report-baseline-cost report)
+          (callconv-selection-report-selected-abi report)
+          (callconv-selection-report-selected-cost report)
+          (callconv-selection-report-savings report)
+          (if (= (callconv-selection-report-savings report) 1) "" "s")))
+
+;; 内部错误 (未处理的异常) 的消息: 合约违规换成提示, 其余原样
+(define (format-internal-error msg)
+  (cond
+    [(regexp-match #rx"^([^:]+): contract violation" msg)
+     => (lambda (m)
+          (format "内部错误: ~a 参数无效\n建议: 检查输入文件是否完整 (如缺少 end-function)" (cadr m)))]
+    [else msg]))

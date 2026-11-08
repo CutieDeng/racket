@@ -5,7 +5,7 @@
          rackunit/text-ui
          racket/file
          racket/runtime-path
-         "../driver/as.rkt")            ; in-process 汇编 (assemble)
+         "../assembler/component/assemble.rkt")   ; in-process 汇编 (run-assembler)
 
 (define-runtime-path abi-config "../config/abi.rktd")
 
@@ -29,11 +29,15 @@
      (display-to-file source in)
      (define msgs (open-output-string))
      (define code
-       (parameterize ([sp-write-policy 'allow]
-                      [current-output-port msgs]
+       (parameterize ([current-output-port msgs]
                       [current-error-port msgs])
-         (assemble in #:output out #:input-syntax 'gnu #:asm-syntax 'apple
-                   #:abi-config abi-config)))
+         (run-assembler (list in)
+                        (struct-copy as-options default-as-options
+                                     [output-file out]
+                                     [input-syntax 'gnu]
+                                     [asm-syntax 'apple]
+                                     [abi-config abi-config]
+                                     [sp-write-policy 'allow]))))
      (unless (zero? code)
        (error 'assemble-text "rc ~a: ~a" code (get-output-string msgs)))
      (file->string out))))

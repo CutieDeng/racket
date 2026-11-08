@@ -86,8 +86,7 @@
    (test-case "data/latency.rktd 与内置模型逐值一致"
      (parameterize ([current-sched-model (current-sched-model)])
        (define builtin (current-sched-model))
-       (resolve-sched-model! "latency")
-       (define loaded (current-sched-model))
+       (define loaded (load-sched-model "latency"))
        (for ([mnem '(mul umulh ldr ldp str aese aesd aesmc pmull pmull2
                      ld1 st1 add sub eor3 bcax and orr mov fmov
                      some-unknown-mnemonic)])

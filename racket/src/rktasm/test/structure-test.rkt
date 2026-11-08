@@ -7,7 +7,7 @@
 (require rackunit racket/runtime-path racket/list racket/string racket/path racket/file)
 
 (define-runtime-path ROOT "..")
-(define MODULES '("codegen" "encode" "grammar" "operand" "parser" "pipeline" "semantic" "syntax" "tool" "x86"))
+(define MODULES '("assembler" "codegen" "encode" "grammar" "operand" "parser" "pipeline" "semantic" "syntax" "tool" "x86"))
 (define OUTSIDE '("benchmark" "config" "data" "docs" "example" "lib" "research" "test"))
 (define ENTRY-SHIMS '("cli/as.rkt"))
 

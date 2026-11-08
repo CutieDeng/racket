@@ -28,7 +28,7 @@
 ;; ============================================================
 
 ;; 生成性能分析报告
-;; pipeline-results : (listof pipeline-result)  — 来自 run-regalloc-stage
+;; pipeline-results : (listof pipeline-result)  — 来自 run-regalloc-stage (assembler/component/assemble.rkt)
 ;; functions : (listof asm-function) — inline 展开后的函数列表
 ;; abi-info-map : hash[fn-name -> function-abi-info]
 ;; → string

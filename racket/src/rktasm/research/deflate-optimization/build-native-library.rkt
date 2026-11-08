@@ -7,7 +7,7 @@
          racket/runtime-path
          racket/string
          "library-manifest.rkt"
-         "../../driver/as.rkt")            ; in-process 汇编 (assemble), 免 racket 子进程
+         (only-in "../../assembler/component/assemble.rkt" assemble))   ; in-process 汇编, 免 racket 子进程
 
 (define-runtime-path root-dir "../..")
 (define-runtime-path default-out-dir "build/native")

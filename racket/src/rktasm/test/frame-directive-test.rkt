@@ -21,7 +21,7 @@
          racket/runtime-path
          racket/file)
 
-(require (only-in "../driver/as.rkt" assemble))   ; in-process 汇编
+(require (only-in "../assembler/component/assemble.rkt" assemble))   ; in-process 汇编
 (define-runtime-path rktasm-root "..")
 
 ;; 汇编一段 GNU 语法源, 返回发射的汇编文本。

@@ -12,7 +12,7 @@
          "../pipeline/component/regalloc/abi-config.rkt"
          "../codegen/component/emit.rkt"
          racket/pvector
-         (prefix-in cli: "../driver/as.rkt"))
+         (prefix-in cli: "../assembler/component/assemble.rkt"))
 
 ;; ============================================================
 ;; GNU frontend tests
@@ -163,12 +163,13 @@ ASM
      (define fn (cfg-get-function-by-name cfg 'debug_cu))
      (define result (run-pipeline fn default-pipeline-config))
      (define rendered
-       (parameterize ([cli:asm-syntax 'gnu]
-                      [cli:emit-debug-lines #t]
-                      [cli:emit-debug-reg-map #f]
-                      [cli:emit-cfi #f])
-         (cli:emit-stage-result-assembly
-          (cli:run-emit-stage (list result)))))
+       (cli:emit-stage-result-assembly
+        (cli:run-emit-stage (list result) '()
+                            (struct-copy cli:as-options cli:default-as-options
+                                         [asm-syntax 'gnu]
+                                         [emit-debug-lines? #t]
+                                         [emit-debug-reg-map? #f]
+                                         [emit-cfi? #f]))))
      (check-not-false (regexp-match? #rx"\\.Lasmp_debug_text_begin:" rendered))
      (check-not-false (regexp-match? #rx"\\.section \\.debug_abbrev" rendered))
      (check-not-false (regexp-match? #rx"\\.section \\.debug_info" rendered))
@@ -305,12 +306,13 @@ ASM
      (define fn (cfg-get-function-by-name cfg 'deflate_fixed_fast_aarch64_asm))
      (define result (run-pipeline fn default-pipeline-config))
      (define rendered
-       (parameterize ([cli:asm-syntax 'gnu]
-                      [cli:emit-debug-reg-map #t]
-                      [cli:emit-debug-lines #f]
-                      [cli:emit-cfi #f])
-         (cli:emit-stage-result-assembly
-          (cli:run-emit-stage (list result)))))
+       (cli:emit-stage-result-assembly
+        (cli:run-emit-stage (list result) '()
+                            (struct-copy cli:as-options cli:default-as-options
+                                         [asm-syntax 'gnu]
+                                         [emit-debug-reg-map? #t]
+                                         [emit-debug-lines? #f]
+                                         [emit-cfi? #f]))))
      (check-not-false (regexp-match? #rx"// asmp debug reg map: deflate_fixed_fast_aarch64_asm" rendered))
      (check-not-false (regexp-match? #rx"// iteration 0:" rendered))
      (check-not-false (regexp-match? #rx"x\\.out -> x[0-9]+" rendered))
@@ -445,12 +447,13 @@ ASM
          (emit-function/result pipeline-result)))
      (check-false (regexp-match? #rx"__asmp_entry_arg" dwarf-rendered))
      (define reg-map-rendered
-       (parameterize ([cli:asm-syntax 'gnu]
-                      [cli:emit-debug-reg-map #t]
-                      [cli:emit-debug-lines #f]
-                      [cli:emit-cfi #f])
-         (cli:emit-stage-result-assembly
-          (cli:run-emit-stage (list pipeline-result)))))
+       (cli:emit-stage-result-assembly
+        (cli:run-emit-stage (list pipeline-result) '()
+                            (struct-copy cli:as-options cli:default-as-options
+                                         [asm-syntax 'gnu]
+                                         [emit-debug-reg-map? #t]
+                                         [emit-debug-lines? #f]
+                                         [emit-cfi? #f]))))
      (check-false (regexp-match? #rx"__asmp_entry_arg" reg-map-rendered)))
 
    (test-case ".function entry ABI moves are inserted after leading save"
@@ -641,18 +644,19 @@ entry:
 ASM
                   out))
        #:exists 'truncate)
-     (parameterize ([cli:input-syntax 'gnu]
-                    [abi-config-path abi-config-source]
+     (parameterize ([abi-config-path abi-config-source]
                     [default-abi-name 'aapcs64])
        (reload-abi-config abi-config-source #:force? #t)
-       (define parse-result (cli:run-parse-stage path))
+       (define opts (struct-copy cli:as-options cli:default-as-options [input-syntax 'gnu]))
+       (define parse-result (cli:run-parse-stage path opts))
        (check-equal? (pvector-length (cli:parse-stage-result-errors parse-result)) 0)
        (define cfg-result
-         (cli:run-cfg-stage (cli:parse-stage-result-items parse-result) path))
+         (cli:run-cfg-stage (cli:parse-stage-result-items parse-result) path opts))
        (check-equal? (pvector-length (cli:cfg-stage-result-errors cfg-result)) 0)
        (define regalloc-result
          (cli:run-regalloc-stage (cli:cfg-stage-result-cfg cfg-result)
-                                 (cli:cfg-stage-result-functions cfg-result)))
+                                 (cli:cfg-stage-result-functions cfg-result)
+                                 opts))
        (check-equal? (pvector-length (cli:regalloc-stage-result-errors regalloc-result)) 0)
        (check-equal? (map asm-function-name
                           (cli:regalloc-stage-result-functions regalloc-result))
@@ -1218,10 +1222,10 @@ ASM
                   out))
        #:exists 'truncate/replace)
      (define parse-result
-       (parameterize ([cli:input-syntax 'gnu])
-         (cli:run-parse-stage/files
-          (list (path->string caller-path)
-                (path->string callee-path)))))
+       (cli:run-parse-stage/files
+        (list (path->string caller-path)
+              (path->string callee-path))
+        (struct-copy cli:as-options cli:default-as-options [input-syntax 'gnu])))
      (check-true (pvector-empty? (cli:parse-stage-result-errors parse-result)))
      (define cfg
        (expand-inline-cfg

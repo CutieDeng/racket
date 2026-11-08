@@ -1,7 +1,6 @@
 #lang racket
 
-;; 由 semantic/component/public-abi.rkt 拆出的纯定义 (docs/design-structure.md P2b);
-;; 组件 require 本文件并再导出
+;; public ABI 的检查、manifest 与 C header 文本 (纯); 写文件在 assembler/component/assemble.rkt
 
 (require "control-flow.rkt"
          "../../parser/util/ast.rkt"
