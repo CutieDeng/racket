@@ -547,3 +547,8 @@
 (define (emit-to-port cfg port #:config [config (current-emit-config)])
   (parameterize ([current-emit-config config])
     (emit-module/port cfg port)))
+
+;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
+(provide codegen-emit-implementation)
+(define codegen-emit-implementation
+  (codegen-emit-impl emit-function/result))

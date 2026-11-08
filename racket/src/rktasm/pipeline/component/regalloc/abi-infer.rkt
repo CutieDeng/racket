@@ -331,3 +331,8 @@
 (module+ test
   (displayln "=== ABI 推断测试 ===\n")
   (displayln "（需要完整 CFG 进行测试）"))
+
+;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
+(provide pipeline-abi-infer-implementation)
+(define pipeline-abi-infer-implementation
+  (pipeline-abi-infer-impl infer-all-abis))

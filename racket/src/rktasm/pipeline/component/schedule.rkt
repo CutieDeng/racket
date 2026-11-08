@@ -426,3 +426,8 @@
          (for/fold ([a acc]) ([idx (in-list order)])
            (pvector-cons-right a (sched-node-stmt (vector-ref nodes idx))))])))
   (struct-copy basic-block block [instructions new-instrs]))
+
+;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
+(provide pipeline-schedule-implementation)
+(define pipeline-schedule-implementation
+  (pipeline-schedule-impl schedule-function compute-pure-callees compute-criticality-map))

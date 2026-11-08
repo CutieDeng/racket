@@ -341,3 +341,22 @@
   (and (ast-ins? s)
        (eq? (ast-ins-mnemonic s) 'b)
        (ast-ins-suffix s)))
+
+;; ------------------------------------------------------------
+;; 接口 (docs/design-structure.md §5): pipeline/component/schedule.rkt 的实现由 driver/wiring.rkt 装上
+;; ------------------------------------------------------------
+(provide (struct-out pipeline-schedule-impl)
+         current-pipeline-schedule-impl
+         schedule-function
+         compute-pure-callees
+         compute-criticality-map)
+(struct pipeline-schedule-impl (schedule-function compute-pure-callees compute-criticality-map))
+(define current-pipeline-schedule-impl (make-parameter #f))
+(define (pipeline-schedule-impl-of who)
+  (or (current-pipeline-schedule-impl)
+      (error who "no implementation installed for pipeline/component/schedule.rkt (require driver/wiring.rkt)")))
+(define schedule-function
+  (make-keyword-procedure
+   (lambda (kws kw-args . rest) (keyword-apply (pipeline-schedule-impl-schedule-function (pipeline-schedule-impl-of 'schedule-function)) kws kw-args rest))))
+(define (compute-pure-callees a0) ((pipeline-schedule-impl-compute-pure-callees (pipeline-schedule-impl-of 'compute-pure-callees)) a0))
+(define (compute-criticality-map . args) (apply (pipeline-schedule-impl-compute-criticality-map (pipeline-schedule-impl-of 'compute-criticality-map)) args))

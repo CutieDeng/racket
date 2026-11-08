@@ -106,3 +106,8 @@
              (set! loads (cons lp loads))])))))
 
   (values (reverse saves) (reverse loads)))
+
+;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
+(provide semantic-save-verify-implementation)
+(define semantic-save-verify-implementation
+  (semantic-save-verify-impl verify-save-load))

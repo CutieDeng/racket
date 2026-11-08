@@ -101,46 +101,6 @@
                        'effective-abi effective-abi
                        'views (collect-debug-reg-views fn))))))
 
-;; `param-syms`：该函数声明形参(in:/out:)的寄存器符号集，由调用方在 function-params
-;; 尚存时(cfg 阶段捕获的函数)算好传入——因为到 post-inline 时 callconv 已消费它。
-;; 调用点必须是 **post-inline**(cli/as.rkt run-regalloc-stage, expand-inline-cfg 之后)：
-;; 那时 `.inline`/`.call` 已展开成真指令，被内联体提供的定义(如 deflate 的 best_len)
-;; 全部可见，故对**所有**函数精确、无需按 `.context` 收窄作用域。
-(define (check-no-undefined-gpr-virtuals fn param-syms)
-  ;; 按“符号名”归一化，忽略 w/x 视图：AArch64 上 w 写清零 x 的高 32 位，故
-  ;; `mov w.foo, …` 定义了完整的 x.foo；否则 w-定义/x-使用会被误判为无定义。
-  (define defined (mutable-set))
-  (define used (mutable-set))
-  (fn-for-each-block fn
-    (lambda (block)
-      (for ([ins (in-pvector (basic-block-instructions block))]
-            #:when (ast-ins? ins))
-        (define ud (extract-use-def ins))
-        (for ([d (in-list (use-def-flat-defs ud))])
-          (define r (reg-ref->reg-id d))
-          (when (and (reg-id-virtual? r) (eq? (reg-id-class r) 'gpr))
-            (set-add! defined (reg-id-id r))))
-        (for ([u (in-list (use-def-flat-uses ud))])
-          (define r (reg-ref->reg-id u))
-          (when (and (reg-id-virtual? r) (eq? (reg-id-class r) 'gpr))
-            (set-add! used (reg-id-id r)))))))
-  (define bad
-    (for/list ([sym (in-set used)]
-               #:unless (set-member? defined sym)
-               #:unless (set-member? param-syms sym))
-      sym))
-  (unless (null? bad)
-    (error 'check-undefined-virtuals
-           (string-append
-            "函数 '~a'：GPR 虚拟寄存器被使用却通篇无定义（无值来源）：~a\n"
-            "  这些寄存器既未被写入、也不是声明形参。若它们是入参或上下文寄存器，\n"
-            "  须在 `.context` 里 pin 到具体物理寄存器（如 AAPCS64 入参 x0-x7）或用\n"
-            "  `in:` 声明，否则分配器会把它们静默放到任意寄存器、产出读错寄存器的代码。")
-           (asm-function-name fn)
-           (string-join
-            (sort (map (lambda (sym) (format "x.~a" sym)) bad) string<?)
-            ", "))))
-
 (define (run-regalloc-pipeline fn [config default-pipeline-config]
                                 #:abi-info-map [abi-info-map #f])
   ;; 0. 前端语义验证
@@ -309,3 +269,8 @@
 
 ;; 从 ugraph 模块获取顶点数
 (require racket/graph)
+
+;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
+(provide pipeline-pipeline-implementation)
+(define pipeline-pipeline-implementation
+  (pipeline-pipeline-impl run-pipeline-with-abi-info))

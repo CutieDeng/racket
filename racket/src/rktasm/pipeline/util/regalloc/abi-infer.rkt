@@ -420,3 +420,16 @@
              [ins (in-pvector (basic-block-instructions (cdr kv)))]
              #:when (ast-ins? ins))
     (not (memq (ast-ins-mnemonic ins) '(bl blr)))))
+
+;; ------------------------------------------------------------
+;; 接口 (docs/design-structure.md §5): pipeline/component/regalloc/abi-infer.rkt 的实现由 driver/wiring.rkt 装上
+;; ------------------------------------------------------------
+(provide (struct-out pipeline-abi-infer-impl)
+         current-pipeline-abi-infer-impl
+         infer-all-abis)
+(struct pipeline-abi-infer-impl (infer-all-abis))
+(define current-pipeline-abi-infer-impl (make-parameter #f))
+(define (pipeline-abi-infer-impl-of who)
+  (or (current-pipeline-abi-infer-impl)
+      (error who "no implementation installed for pipeline/component/regalloc/abi-infer.rkt (require driver/wiring.rkt)")))
+(define (infer-all-abis a0) ((pipeline-abi-infer-impl-infer-all-abis (pipeline-abi-infer-impl-of 'infer-all-abis)) a0))
