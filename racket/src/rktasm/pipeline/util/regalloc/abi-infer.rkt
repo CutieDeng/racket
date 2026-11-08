@@ -422,14 +422,12 @@
     (not (memq (ast-ins-mnemonic ins) '(bl blr)))))
 
 ;; ------------------------------------------------------------
-;; 接口 (docs/design-structure.md §5): pipeline/component/regalloc/abi-infer.rkt 的实现由 driver/wiring.rkt 装上
+;; 接口 (docs/system-design.md §2): pipeline/component/regalloc/abi-infer.rkt 实现, driver/wiring.rkt 装进系统
 ;; ------------------------------------------------------------
+(require "../../../system/util/interface.rkt")
 (provide (struct-out pipeline-abi-infer-impl)
-         current-pipeline-abi-infer-impl
-         infer-all-abis)
-(struct pipeline-abi-infer-impl (infer-all-abis))
-(define current-pipeline-abi-infer-impl (make-parameter #f))
-(define (pipeline-abi-infer-impl-of who)
-  (or (current-pipeline-abi-infer-impl)
-      (error who "no implementation installed for pipeline/component/regalloc/abi-infer.rkt (require driver/wiring.rkt)")))
-(define (infer-all-abis a0) ((pipeline-abi-infer-impl-infer-all-abis (pipeline-abi-infer-impl-of 'infer-all-abis)) a0))
+         infer-all-abis
+         clear-abi-infer-cache!)
+(define-interface pipeline-abi-infer
+  (infer-all-abis cfg)
+  (clear-abi-infer-cache!))

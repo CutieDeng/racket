@@ -42,7 +42,7 @@
 
 (define (run-interactive)
   (printf "加载数据库...\n")
-  (define-values (by-mnem _enc _cls) (load-variant-db/default))
+  (define-values (by-mnem _enc _cls) (load-variant-db syntax-data-dir))
   (printf "就绪。输入指令 S-expr 进行诊断，输入 quit 退出。\n\n")
 
   (let loop ()
@@ -71,7 +71,7 @@
      (run-interactive)]
     [(string=? (vector-ref args 0) "test")
      ;; 使用运行时数据库进行测试
-     (define-values (by-mnem _enc _cls) (load-variant-db/default))
+     (define-values (by-mnem _enc _cls) (load-variant-db syntax-data-dir))
      (printf "\n=== 测试诊断 ===\n\n")
      (diagnose-sexp '(add x0 x1 x2) by-mnem)
      (newline)
@@ -81,5 +81,5 @@
      (void)]
     [else
      (printf "用法:\n")
-     (printf "  racket cli/diagnose.rkt        # 交互式\n")
-     (printf "  racket cli/diagnose.rkt test   # 运行测试\n")]))
+     (printf "  racket driver/diagnose.rkt        # 交互式\n")
+     (printf "  racket driver/diagnose.rkt test   # 运行测试\n")]))

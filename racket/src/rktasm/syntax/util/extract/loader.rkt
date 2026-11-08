@@ -27,14 +27,10 @@
     ['() (error 'get-a64-instruction-set "empty instructions array")]))
 
 ;; ------------------------------------------------------------
-;; 接口 (docs/design-structure.md §5): syntax/component/extract/loader.rkt 的实现由 driver/wiring.rkt 装上
+;; 接口 (docs/system-design.md §2): syntax/component/extract/loader.rkt 实现, driver/wiring.rkt 装进系统
 ;; ------------------------------------------------------------
+(require "../../../system/util/interface.rkt")
 (provide (struct-out syntax-loader-impl)
-         current-syntax-loader-impl
          read-instructions-json)
-(struct syntax-loader-impl (read-instructions-json))
-(define current-syntax-loader-impl (make-parameter #f))
-(define (syntax-loader-impl-of who)
-  (or (current-syntax-loader-impl)
-      (error who "no implementation installed for syntax/component/extract/loader.rkt (require driver/wiring.rkt)")))
-(define (read-instructions-json a0) ((syntax-loader-impl-read-instructions-json (syntax-loader-impl-of 'read-instructions-json)) a0))
+(define-interface syntax-loader
+  (read-instructions-json path))

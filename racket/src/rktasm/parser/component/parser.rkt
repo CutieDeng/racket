@@ -17,8 +17,6 @@
          ;; 用于带位置信息的解析
          parse-instruction/stx
          syntax->srcloc
-         ;; 大小写控制
-         mnemonic-case-sensitive?
          ;; 元语法指令解析
          directive-form?
          parse-directive/stx)
@@ -86,7 +84,7 @@
      (ast-directive 'weak-mov #f (list dst-reg src-reg) loc)]
     [_ (error 'parse-directive "未知指令: ~a" datum)]))
 
-;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
-(provide parser-parser-implementation)
-(define parser-parser-implementation
+;; 接口的实现 (docs/system-design.md §2.2; driver/wiring.rkt 组装); 组件没有配置与状态
+(provide make-parser-parser-implementation)
+(define (make-parser-parser-implementation)
   (parser-parser-impl parse-directive/stx))

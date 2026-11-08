@@ -3,10 +3,10 @@
 (require "wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; ============================================================
-;; cli/parse2.rkt - 汇编文件解析 CLI (含 Use/Def 语义分析)
+;; driver/parse2.rkt - 汇编文件解析 CLI (含 Use/Def 语义分析)
 ;; ============================================================
 ;;
-;; 用法: racket cli/parse2.rkt [options] <input-file>
+;; 用法: racket driver/parse2.rkt [options] <input-file>
 ;;
 ;; 功能:
 ;;   - 解析汇编文件
@@ -16,7 +16,7 @@
 (require "../parser/component/frontend.rkt"
          "../parser/util/ast.rkt"
          "../syntax/util/validator.rkt"
-         "../syntax/component/spec.rkt"
+         "../syntax/util/spec.rkt"
          "../semantic/component/use-def.rkt"
          "../semantic/util/branch-info.rkt"
          "../semantic/util/control-flow.rkt"
@@ -477,10 +477,6 @@
      (run-parser-normal results has-errors)]))
 
 (define (run-parser-normal results has-errors)
-  ;; 预加载 use/def 数据库
-  (when (show-use-def)
-    (void (get-use-def-db)))
-
   ;; 输出成功结果
   (when (or (not has-errors) (show-ok-on-error))
     (unless (compact-mode)

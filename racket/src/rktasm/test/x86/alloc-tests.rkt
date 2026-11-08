@@ -1,7 +1,7 @@
 #lang racket/base
 (require "../../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 ;; Host-side checks for the x86 module (no x86 hardware needed):
-;;   racket tests/alloc-tests.rkt
+;;   racket test/x86/alloc-tests.rkt
 ;; Parser + spec matching + register allocation on small kernels, asserting the
 ;; properties the SHA-256 bring-up relies on.
 (require racket/list racket/match racket/string rackunit "../../x86/util/parse.rkt" "../../x86/component/spec.rkt" "../../x86/util/regalloc.rkt" "../../x86/util/emit.rkt")

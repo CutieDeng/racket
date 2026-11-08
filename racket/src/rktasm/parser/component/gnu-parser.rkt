@@ -195,7 +195,7 @@
                                  (list (parse-instruction-line rest source line-number)))
                          state-after-labels)]))))))))
 
-;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
-(provide parser-gnu-parser-implementation)
-(define parser-gnu-parser-implementation
+;; 接口的实现 (docs/system-design.md §2.2; driver/wiring.rkt 组装); 组件没有配置与状态
+(provide make-parser-gnu-parser-implementation)
+(define (make-parser-gnu-parser-implementation)
   (parser-gnu-parser-impl parse-gnu-line/state))

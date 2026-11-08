@@ -5,8 +5,7 @@
 
 (require "ast.rkt")
 
-(provide mnemonic-case-sensitive?
-         parse-instruction
+(provide parse-instruction
          parse-instruction/stx
          syntax->srcloc
          split-mnemonic
@@ -55,17 +54,12 @@
   (and (symbol? x) (string->symbol (string-downcase (symbol->string x)))))
 
 ;; ============================================================
-;; 大小写控制
+;; 大小写: 助记符不区分大小写
 ;; ============================================================
 
-;; 助记符是否区分大小写 (默认不区分)
-(define mnemonic-case-sensitive? (make-parameter #f))
-
-;; 规范化助记符 (根据参数决定是否转小写)
+;; 规范化助记符 (转小写)
 (define (normalize-mnemonic sym)
-  (if (mnemonic-case-sensitive?)
-      sym
-      (string->symbol (string-downcase (symbol->string sym)))))
+  (string->symbol (string-downcase (symbol->string sym))))
 
 ;; ============================================================
 ;; 指令解析
@@ -105,11 +99,11 @@
 (define (split-mnemonic mnem)
   (define str (symbol->string mnem))
   ;; 先转小写再匹配条件码
-  (define normalized-str (if (mnemonic-case-sensitive?) str (string-downcase str)))
+  (define normalized-str (string-downcase str))
   (match (regexp-match #rx"^([^.]+)\\.(eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|al|nv)$" normalized-str)
     [(list _ base suffix)
      (values (string->symbol base) (string->symbol suffix))]
-    [_ (values (if (mnemonic-case-sensitive?) mnem (string->symbol normalized-str)) #f)]))
+    [_ (values (string->symbol normalized-str) #f)]))
 
 ;; ============================================================
 ;; 操作数列表解析
@@ -553,14 +547,10 @@
                 (and abi-name (list 'abi abi-name)))))
 
 ;; ------------------------------------------------------------
-;; 接口 (docs/design-structure.md §5): parser/component/parser.rkt 的实现由 driver/wiring.rkt 装上
+;; 接口 (docs/system-design.md §2): parser/component/parser.rkt 实现, driver/wiring.rkt 装进系统
 ;; ------------------------------------------------------------
+(require "../../system/util/interface.rkt")
 (provide (struct-out parser-parser-impl)
-         current-parser-parser-impl
          parse-directive/stx)
-(struct parser-parser-impl (parse-directive/stx))
-(define current-parser-parser-impl (make-parameter #f))
-(define (parser-parser-impl-of who)
-  (or (current-parser-parser-impl)
-      (error who "no implementation installed for parser/component/parser.rkt (require driver/wiring.rkt)")))
-(define (parse-directive/stx a0) ((parser-parser-impl-parse-directive/stx (parser-parser-impl-of 'parse-directive/stx)) a0))
+(define-interface parser-parser
+  (parse-directive/stx stx))

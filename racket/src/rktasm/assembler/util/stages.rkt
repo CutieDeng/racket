@@ -10,7 +10,8 @@
 ;;   ABI 推断 (prepare-allocation) → 逐函数分配 (allocate-functions)
 ;;   汇编文本 (emit-text)
 ;;
-;; 别的组件 (校验、调度、ABI 推断、分配流水线、输出) 经接口参数调用 (docs/design-structure.md §5);
+;; 别的组件 (校验、调度、ABI 推断、分配流水线、输出) 经接口调用, 实现来自当前系统
+;; (docs/system-design.md);
 ;; ABI 配置文件由 abi-config 组件经其接口装载 (load-abi-config、get-abi-by-name), 本文件自身
 ;; 不碰文件。
 
@@ -379,16 +380,13 @@
 ;;   --sched         / ASMP_SCHED=1            → 调度所有函数
 ;;   --sched-only=…  / ASMP_SCHED_ONLY=fn1,fn2 → 只调度指定函数
 ;;                                               （推荐：仅经 KAT 验证的内核）
+;; (环境变量由 driver/wiring.rkt 的 options-from-environment 读进 as-options)
 ;; -> (values cfg 临界度 hash[函数名 -> 临界度表])
 (define (schedule-cfg cfg opts)
-  (define all? (or (as-options-scheduler-all? opts) (and (getenv "ASMP_SCHED") #t)))
-  (define only
-    (set-union
-     (as-options-scheduler-only opts)
-     (let ([e (getenv "ASMP_SCHED_ONLY")])
-       (if e (list->set (map string->symbol (string-split e ","))) (set)))))
+  (define all? (as-options-scheduler-all? opts))
+  (define only (as-options-scheduler-only opts))
   (define (scheduled? name) (or all? (set-member? only name)))
-  (if (or (not (*enable-scheduler*)) (not (or all? (positive? (set-count only)))))
+  (if (not (or all? (positive? (set-count only))))
       (values cfg (hash))
       (let* ([items (cfg->items cfg)]
              [attrs (collect-function-attrs items)]
@@ -474,9 +472,7 @@
     (define config
       (make-pipeline-config
        #:abi abi
-       #:spill (if (as-options-allow-spill? opts)
-                   default-spill-config
-                   (spill-config #f 0 'none))
+       #:spill (if (as-options-allow-spill? opts) default-spill-config no-spill-config)
        #:max-iters (as-options-max-regalloc-iters opts)
        #:debug-level (as-options-regalloc-debug opts)))
     ;; 运行 pipeline 并传入 abi-info-map 用于假溢出分析；

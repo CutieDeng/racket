@@ -1,5 +1,20 @@
 # Deflate Optimization Subproject
 
+> **Older copy of `lib/deflate01/` (marked 2026-11-08, not deleted by user decision,
+> `docs/merge-review-2026-11-08.md` §5).** The canonical copy is `lib/deflate01/`;
+> the deflate sources it builds are `lib/deflate01/src/` (this directory points at the
+> copies in `example/`, see `example/README.md`). File by file, against `lib/deflate01/`:
+> `dynamic-huffman-reference.rkt`, `include/`, `c-examples/`, `IPA-REGALLOC-ROADMAP.md` and
+> `quality-baseline.csv` are identical; `library-manifest.rkt`, `render-library-header.rkt`
+> (`render-header.rkt`) and `asmp-deflate-library.rktd` (`manifest.rktd`) differ only in
+> file names and paths;
+> `check-native-quality.rkt` and `record-native-bench.rkt` differ in how the racket
+> executable is found; `build-native-library.rkt` (`build.rkt`), `bench-native.rkt`, this
+> README and the other design notes have further differences (12–82 diff lines each).
+> The test suite still uses this copy: `test/dynamic-huffman-reference-test.rkt`,
+> `test/deflate-library-build-native-test.rkt` and `test/deflate-library-header-test.rkt`
+> load files from here.
+
 This subproject tracks deflate algorithm experiments for asmp-generated
 AArch64 assembly. It is intentionally separate from `example/` so each
 implementation version can remain available for reading, regression testing,

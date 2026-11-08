@@ -1107,14 +1107,10 @@
     [else '()]))
 
 ;; ------------------------------------------------------------
-;; 接口 (docs/design-structure.md §5): parser/component/gnu-parser.rkt 的实现由 driver/wiring.rkt 装上
+;; 接口 (docs/system-design.md §2): parser/component/gnu-parser.rkt 实现, driver/wiring.rkt 装进系统
 ;; ------------------------------------------------------------
+(require "../../system/util/interface.rkt")
 (provide (struct-out parser-gnu-parser-impl)
-         current-parser-gnu-parser-impl
          parse-gnu-line/state)
-(struct parser-gnu-parser-impl (parse-gnu-line/state))
-(define current-parser-gnu-parser-impl (make-parameter #f))
-(define (parser-gnu-parser-impl-of who)
-  (or (current-parser-gnu-parser-impl)
-      (error who "no implementation installed for parser/component/gnu-parser.rkt (require driver/wiring.rkt)")))
-(define (parse-gnu-line/state a0 a1 a2 a3) ((parser-gnu-parser-impl-parse-gnu-line/state (parser-gnu-parser-impl-of 'parse-gnu-line/state)) a0 a1 a2 a3))
+(define-interface parser-gnu-parser
+  (parse-gnu-line/state line-text source line-number state))

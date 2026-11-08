@@ -43,7 +43,7 @@
   reg-id-fpr?
   canonical-width
 
-  ;; 寄存器组
+  ;; 寄存器组 (make-reg-group 是接口的转发函数)
   make-reg-group
   reg-group-member-at
   reg-group-has-virtual?
@@ -52,7 +52,9 @@
   make-gpr
   make-fpr
   make-virtual-gpr
-  make-virtual-fpr)
+  make-virtual-fpr
+
+  make-pipeline-types-implementation)
 
 
 ;; ============================================================
@@ -60,22 +62,19 @@
 ;; ============================================================
 
 ;; 创建寄存器组
-;; 自动生成组 ID，推断 class
-(define group-counter 0)
-
-(define (make-reg-group members #:alignment [alignment 1])
-  (when (null? members)
-    (error 'make-reg-group "寄存器组不能为空"))
-  (set! group-counter (add1 group-counter))
-  (define id (string->symbol (format "group~a" group-counter)))
-  (define class (reg-id-class (car members)))
-  ;; 验证所有成员是同一 class
-  (for ([m (in-list members)])
-    (unless (eq? (reg-id-class m) class)
-      (error 'make-reg-group "寄存器组成员必须是同一类: ~a vs ~a" class (reg-id-class m))))
-  (reg-group id members class alignment))
-
-;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
-(provide pipeline-types-implementation)
-(define pipeline-types-implementation
+;; 自动生成组 ID (group<n>, 计数器每个实例一份)，推断 class
+;; 接口的实现 (docs/system-design.md §2.2; driver/wiring.rkt 组装)
+(define (make-pipeline-types-implementation)
+  (define group-counter 0)
+  (define (make-reg-group members #:alignment [alignment 1])
+    (when (null? members)
+      (error 'make-reg-group "寄存器组不能为空"))
+    (set! group-counter (add1 group-counter))
+    (define id (string->symbol (format "group~a" group-counter)))
+    (define class (reg-id-class (car members)))
+    ;; 验证所有成员是同一 class
+    (for ([m (in-list members)])
+      (unless (eq? (reg-id-class m) class)
+        (error 'make-reg-group "寄存器组成员必须是同一类: ~a vs ~a" class (reg-id-class m))))
+    (reg-group id members class alignment))
   (pipeline-types-impl make-reg-group))

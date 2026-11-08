@@ -14,6 +14,7 @@
          "../../util/regalloc/interference.rkt"
          "../../util/regalloc/types.rkt"
          "../../util/regalloc/abi.rkt"
+         "../../../system/util/config.rkt"
          racket/pvector
          racket/intbits)
 
@@ -21,22 +22,20 @@
   (struct-out alloc-result)
   (struct-out spill-slot)
   (struct-out multi-alloc-result)
-  allocate-registers         ; 单类分配
-  allocate-all-registers     ; 多类分配
+  make-pipeline-allocator-implementation
   merge-alloc-results
   format-alloc-result
   format-multi-alloc-result
-  *trace-allocator*          ; 性能追踪开关
   *spill-cost-map*           ; 溢出代价映射参数
   *clobber-union-map*        ; 跨调用 clobber 并集 (clobber-aware 分配)
   *criticality-map*)
 
-;; 分配单类干涉图
-(define (allocate-registers ig #:abi [abi arm64-abi])
-  (define trace? (*trace-allocator*))
+;; 分配单类干涉图; cfg: 节配置 (pipeline-allocator-config)
+(define (allocate-registers cfg ig #:abi [abi arm64-abi])
+  (define trace? (pipeline-allocator-config-trace? cfg))
   (define t0 (if trace? (current-inexact-milliseconds) 0))
 
-  (define state (initialize-allocator ig abi))
+  (define state (initialize-allocator ig abi cfg))
 
   (define t1 (if trace? (current-inexact-milliseconds) 0))
 
@@ -77,16 +76,16 @@
   (build-alloc-result colored-state))
 
 ;; 分配多类干涉图（并行友好）
-(define (allocate-all-registers mig #:abi [abi arm64-abi])
+(define (allocate-all-registers cfg mig #:abi [abi arm64-abi])
   (define gpr-result
     (and (mig-gpr mig)
-         (allocate-registers (mig-gpr mig) #:abi abi)))
+         (allocate-registers cfg (mig-gpr mig) #:abi abi)))
   (define fpr-result
     (and (mig-fpr mig)
-         (allocate-registers (mig-fpr mig) #:abi abi)))
+         (allocate-registers cfg (mig-fpr mig) #:abi abi)))
   (define pred-result
     (and (mig-pred mig)
-         (allocate-registers (mig-pred mig) #:abi abi)))
+         (allocate-registers cfg (mig-pred mig) #:abi abi)))
   (multi-alloc-result gpr-result fpr-result pred-result))
 
 ;; 合并多类结果为单个 alloc-result
@@ -124,7 +123,7 @@
 ;; 初始化
 ;; ============================================================
 
-(define (initialize-allocator ig abi)
+(define (initialize-allocator ig abi cfg)
   (define k (class-ig-num-colors ig))
   (define class (class-ig-class ig))
 
@@ -181,7 +180,7 @@
                    degree move-list worklist-moves
                    '() '() '() '()
                    index-reg reg-index k
-                   abi))
+                   abi cfg))
 
 ;; ============================================================
 ;; Simplify
@@ -304,7 +303,8 @@
 ;; 跨调用 clobber 并集（合并别名类各成员）。
 ;; 返回 phys-gpr-intbits；无映射/非 gpr/空集 时返回 #f (退回保守 callee-saved)。
 (define (effective-clobber-union state reg)
-  (define m (and (not (getenv "ASMP_NO_CLOB")) (*clobber-union-map*)))
+  (define m (and (pipeline-allocator-config-clobber-union? (allocator-state-config state))
+                 (*clobber-union-map*)))
   (and m
        (eq? (reg-id-class reg) 'gpr)
        (let ([cu (for/fold ([acc intbits-empty])
@@ -467,8 +467,7 @@
   ;; 关键路径感知：临界度高的值 (溢出会给关键路径加 reload 延迟) priority 被压低,
   ;; 从而优先溢出远离关键路径的值，让关键链留在寄存器里 —— 利用依赖图动态分析
   ;; 做人手工凭直觉做的溢出取舍。
-  (define crit-w
-    (let ([e (getenv "ASMP_CRIT_WEIGHT")]) (if e (string->number e) 1.0)))
+  (define crit-w (pipeline-allocator-config-criticality-weight (allocator-state-config state)))
   (for ([i (in-intbits worklist)])
     (define reg (pvector-ref (allocator-state-index-reg state) i))
     (define degree (reg-om-ref (allocator-state-degree state) reg 0))
@@ -596,7 +595,7 @@
                   (and (not (intbits-ref used-colors c))
                        (if allowed-colors (intbits-ref allowed-colors c) (< c k))))]
                [preferred-color
-                (and (not (getenv "ASMP_NO_BIAS"))
+                (and (pipeline-allocator-config-bias? (allocator-state-config st))
                      (let ([rep (get-alias st reg)])
                        (for/first ([edge (in-list (reg-om-ref
                                                    (allocator-state-move-list st) reg '()))]
@@ -699,7 +698,9 @@
                      "")))
    "\n\n"))
 
-;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
-(provide pipeline-allocator-implementation)
-(define pipeline-allocator-implementation
-  (pipeline-allocator-impl allocate-all-registers allocate-registers format-alloc-result format-multi-alloc-result merge-alloc-results))
+;; 接口的实现 (docs/system-design.md §2.2; driver/wiring.rkt 组装)
+(define (make-pipeline-allocator-implementation cfg)
+  (pipeline-allocator-impl
+   (lambda (mig #:abi [abi arm64-abi]) (allocate-all-registers cfg mig #:abi abi))
+   (lambda (ig #:abi [abi arm64-abi]) (allocate-registers cfg ig #:abi abi))
+   format-alloc-result format-multi-alloc-result merge-alloc-results))

@@ -23,14 +23,13 @@
   load-abi-config
   get-abi-by-name
   reload-abi-config                      ; [新增] 重新加载配置
+  make-pipeline-abi-config-implementation
 
   ;; 参数
   abi-config-path
   default-abi-name
 
   ;; 验证
-  validate-function-abi
-
   ;; 特殊寄存器查询 [新增]
   abi-get-special-regs
   abi-get-special-reg)
@@ -38,18 +37,6 @@
 ;; ============================================================
 ;; 配置加载
 ;; ============================================================
-
-;; 缓存
-(define *abi-cache* (box #f))
-
-;; 清除缓存并重新加载
-(define (reload-abi-config [path (abi-config-path)] #:force? [force? #f])
-  (if force?
-      (begin
-        (set-box! *abi-cache* #f)
-        (load-abi-config path))
-      ;; 默认走增量刷新：文件未变化则直接复用缓存
-      (load-abi-config path)))
 
 (define (config-stamp path-str)
   (if (file-exists? path-str)
@@ -59,10 +46,11 @@
       (values #f #f #f)))
 
 ;; 加载配置文件
-(define (load-abi-config [path (abi-config-path)])
+;; cache: 实例的缓存 (box: abi-cache-state | #f)
+(define (load-abi-config/cache cache path)
   (define path* (normalize-config-path path))
   (define-values (exists? mtime size) (config-stamp path*))
-  (define cached (unbox *abi-cache*))
+  (define cached (unbox cache))
 
   (define cache-hit?
     (and (abi-cache-state? cached)
@@ -99,7 +87,7 @@
           (hash-set! parsed-hash name
                      (parse-abi-props-with-inherit name props raw-hash parsed-hash)))
 
-        (set-box! *abi-cache*
+        (set-box! cache
                   (abi-cache-state path* exists? mtime size parsed-hash))
         parsed-hash)))
 
@@ -158,34 +146,6 @@
 ;; 查询
 ;; ============================================================
 
-;; 按名称获取 ABI
-(define (get-abi-by-name name)
-  (define configs (load-abi-config))
-  (hash-ref configs name #f))
-
-;; ============================================================
-;; 验证
-;; ============================================================
-
-;; 解析函数 ABI 声明；未声明时返回内建 arm64-abi。
-;; fn-attrs: hash 函数属性
-;; 返回: (values abi-config error-message)
-(define (validate-function-abi fn-name fn-attrs)
-  (define abi-name
-    (cond
-      [(and (hash? fn-attrs) (hash-ref fn-attrs 'abi #f))]
-      [(default-abi-name)]
-      [else #f]))
-
-  (cond
-    [(not abi-name)
-     (values arm64-abi #f)]
-    [else
-     (define abi (get-abi-by-name abi-name))
-     (if abi
-         (values abi #f)
-         (values #f (format "函数 ~a 指定的 ABI '~a' 未定义" fn-name abi-name)))]))
-
 ;; ============================================================
 ;; 测试
 ;; ============================================================
@@ -202,7 +162,18 @@
     (printf "  FPR 可分配: ~a\n" (reg-num-allocatable (abi-config-fpr cfg)))
     (printf "  Pred 可分配: ~a\n" (reg-num-allocatable (abi-config-pred cfg)))))
 
-;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
-(provide pipeline-abi-config-implementation)
-(define pipeline-abi-config-implementation
-  (pipeline-abi-config-impl get-abi-by-name load-abi-config))
+;; 接口的实现 (docs/system-design.md §2.2; driver/wiring.rkt 组装): 已装载的配置按路径与
+;; 文件戳缓存, 每个实例一份。本模块导出的 load-abi-config、get-abi-by-name、
+;; reload-abi-config 是接口的转发函数 (经当前系统)。
+(define (make-pipeline-abi-config-implementation)
+  (define cache (box #f))
+  (define (load-abi-config [path (abi-config-path)])
+    (load-abi-config/cache cache path))
+  ;; 清除缓存并重新加载; 默认走增量刷新: 文件未变化则直接复用缓存
+  (define (reload-abi-config [path (abi-config-path)] #:force? [force? #f])
+    (when force? (set-box! cache #f))
+    (load-abi-config path))
+  ;; 按名称获取 ABI
+  (define (get-abi-by-name name)
+    (hash-ref (load-abi-config) name #f))
+  (pipeline-abi-config-impl get-abi-by-name load-abi-config reload-abi-config))

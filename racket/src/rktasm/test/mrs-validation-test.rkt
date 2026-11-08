@@ -11,7 +11,7 @@
          "../parser/component/gnu-parser.rkt"
          "../parser/util/ast.rkt"
          "../grammar/util/use-def.rkt"
-         "../grammar/component/store.rkt"
+         "../grammar/util/store.rkt"
          "../codegen/component/emit.rkt")
 
 ;; 一条指令放进函数里经 frontend 解析与校验: 通过为 #f, 否则为第一条错误消息

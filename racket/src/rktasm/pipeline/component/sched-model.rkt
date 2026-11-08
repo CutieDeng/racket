@@ -22,11 +22,12 @@
 ;;    (port-capacities (crypto . 1) (ld . 3) ...))
 ;;
 ;; 选择顺序：--sched-model 旗标 > ASMP_SCHED_MODEL 环境变量 > 内置 apple-m
-;; (driver/as.rkt 读入 as-options, 汇编器以 parameterize 装进 current-sched-model)。
-;; 名字解析为 data/<name>.rktd；含路径分隔符或 .rktd 后缀则按路径读取。
+;; (driver/wiring.rkt 的 default-config 与 config-from-environment, driver/as.rkt 的旗标:
+;; 调度组件的节配置; 调度组件在调度时把它 parameterize 进 current-sched-model)。
+;; 名字解析为 <模型目录>/<name>.rktd (模型目录由调用方给, 默认 data/, 见
+;; driver/wiring.rkt 的 sched-model-dir)；含路径分隔符或 .rktd 后缀则按路径读取。
 
-(require racket/runtime-path
-         racket/string)
+(require racket/string)
 
 (provide current-sched-model
          load-sched-model
@@ -37,10 +38,8 @@
          model-port
          model-port-capacity)
 
-(define-runtime-path data-dir "../../data")
-
-;; spec 为名字或路径 -> sched-model
-(define (load-sched-model spec)
+;; spec 为名字或路径, data-dir 为模型目录 -> sched-model
+(define (load-sched-model spec data-dir)
   (define path
     (cond
       [(or (string-contains? spec "/") (string-suffix? spec ".rktd"))

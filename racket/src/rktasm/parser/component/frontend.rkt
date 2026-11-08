@@ -264,7 +264,7 @@
     (displayln (format-parse-errors-report results) port))
   (parse-results-has-errors? results))
 
-;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
-(provide parser-frontend-implementation)
-(define parser-frontend-implementation
+;; 接口的实现 (docs/system-design.md §2.2; driver/wiring.rkt 组装); 组件没有配置与状态
+(provide make-parser-frontend-implementation)
+(define (make-parser-frontend-implementation)
   (parser-frontend-impl parse-file parse-string))

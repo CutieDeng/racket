@@ -7,8 +7,7 @@
   (struct-out syntax-variant)
 
   ;; 数据库操作
-  load-variant-db
-  load-variant-db/default
+  load-variant-db          ; 数据目录由调用方给 (syntax/data, driver/wiring.rkt 的 syntax-data-dir)
   load-instruction-variants
   load-variant-classes
 
@@ -20,28 +19,16 @@
 
   ;; 分组工具
   group-variants-by-class
-  group-variants-by-mnemonic
-
-  ;; 路径
-  default-data-dir)
+  group-variants-by-mnemonic)
 
 ;; ============================================================
 ;; 数据库加载
 ;; ============================================================
 
-(require racket/runtime-path)
-
-;; 默认数据目录 (相对于此文件)
-(define-runtime-path default-data-dir "../data")
-
 ;; 完整数据库结构:
 ;; - variants: hash[mnemonic -> (listof syntax-variant)]
 ;; - encoding-map: hash[encoding-id -> syntax-variant]
 ;; - template-class: hash[template -> syntax-class]
-
-;; 从默认目录加载
-(define (load-variant-db/default)
-  (load-variant-db default-data-dir))
 
 ;; 从目录加载完整数据库
 ;; 需要: instruction-variants.rktd, variant-class.rktd

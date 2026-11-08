@@ -17,7 +17,7 @@
 (define (read-instructions-json path)
   (call-with-input-file path read-json))
 
-;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
-(provide syntax-loader-implementation)
-(define syntax-loader-implementation
+;; 接口的实现 (docs/system-design.md §2.2; driver/wiring.rkt 组装); 组件没有配置与状态
+(provide make-syntax-loader-implementation)
+(define (make-syntax-loader-implementation)
   (syntax-loader-impl read-instructions-json))

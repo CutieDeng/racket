@@ -9,9 +9,7 @@
 
 (provide raise-or-error
          unwrap-quote
-         syntax->encode-field
-         enforce-32b?
-         enforce-unique-encode-name?)
+         syntax->encode-field)
 
 
 (define (raise-or-error who msg v stx enc-stx)
@@ -58,5 +56,3 @@
       (encode-field (assert-field-name! name stx enc-stx) len lo hi)]
     [_ (raise-or-error 'syntax->encode-field "invalid field" v stx enc-stx)]))
 
-(define enforce-32b? (make-parameter #t))
-(define enforce-unique-encode-name? (make-parameter #t))

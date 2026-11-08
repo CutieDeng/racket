@@ -4,15 +4,25 @@
 
 ```
 syntax/data/
-├── generated/                    # 核心数据 (从 MRS 提取，不可派生)
-│   └── instruction-spec.rktd     # 指令规范 - 唯一核心文件
+├── generated/                    # 从 MRS JSON 生成 (driver/ 下的生成器)
+│   ├── instruction-spec.rktd     # 指令规范: 编码、模板、约束 (gen-instruction-spec; syntax/component/spec.rkt 等读)
+│   ├── assembly-grammar.rktd     # MRS 汇编语法 (gen-assembly-grammar; grammar/component/store.rkt 读)
+│   └── sysreg-table.rktd         # 具名系统寄存器 (gen-sysreg-table, 读 Registers.json; syntax/component/sysreg.rkt 读)
 │
-├── cached/                       # 派生数据 (可从 generated 重建)
+├── cached/                       # 派生数据, 从 instruction-spec.rktd 与 custom-aliases.rktd 重建 (driver/gen-cached.rkt)
 │   ├── index-mnemonic.rktd       # 按助记符索引
 │   ├── index-layer1.rktd         # Layer1 类索引
 │   ├── index-layer2.rktd         # Layer2 签名索引
-│   └── integrated-table.rktd     # 整合查找表
+│   ├── integrated-table.rktd     # 整合查找表
+│   └── index-alias-transform.rktd # 取值需要变换的别名 (syntax/component/validator.rkt 读)
 │
+├── custom-aliases.rktd           # 手写: MRS 之外的汇编器写法与取值变换别名 (validator、gen-cached 读)
+├── alias-map.rktd                # 只被只有测试使用的 syntax/component/alias.rkt 读
+├── instruction-aliases.rktd      # 没有读者 (见文末)
+├── instruction-constraints.rktd  # 没有读者 (见文末)
+├── layer2-types.rktd             # 没有读者 (见文末)
+├── layer3-summary.rktd           # 没有读者 (见文末)
+├── layer3-types.rktd             # 没有读者 (见文末)
 └── README.md                     # 本文件
 ```
 
@@ -117,14 +127,24 @@ SVE 逻辑立即数 (`and/orr/eor/dupm` 的 `imm13`) 写作 `(bitmask-imm elem)`
 
 ## 生成命令
 
+在 `racket/src/rktasm` 下运行 (默认路径都相对 cwd)。MRS JSON 先由
+`data/aarchmrs/prepare-aarchmrs.sh` 解包到 `data/aarchmrs/cache/` (见 `data/aarchmrs/README.md`);
+`gen-instruction-spec.rkt` 与 `gen-sysreg-table.rkt` 的默认 JSON 路径不在那里, 须用 `-j` 指定。
+
 ### 从 MRS 生成核心数据
 
 ```bash
-# 生成 instruction-spec.rktd (唯一核心文件)
-racket driver/gen-instruction-spec.rkt
+MRS=data/aarchmrs/cache/AARCHMRS_OPENSOURCE_A_profile_FAT-2025-12
+
+# 生成 instruction-spec.rktd
+racket driver/gen-instruction-spec.rkt -j $MRS/Instructions.json
+
+# 生成 sysreg-table.rktd 与 assembly-grammar.rktd (后者读前者)
+racket driver/gen-sysreg-table.rkt -j $MRS/Registers.json
+racket driver/gen-assembly-grammar.rkt -j $MRS/Instructions.json
 
 # 可选参数:
-#   -j <path>  指定 Instructions.json 路径
+#   -j <path>  指定 JSON 路径
 #   -o <path>  指定输出文件路径
 ```
 
@@ -143,11 +163,16 @@ racket driver/gen-cached.rkt
 
 ```bash
 # 1. 从 MRS JSON 提取核心数据
-racket driver/gen-instruction-spec.rkt
+racket driver/gen-instruction-spec.rkt -j $MRS/Instructions.json
+racket driver/gen-sysreg-table.rkt -j $MRS/Registers.json
+racket driver/gen-assembly-grammar.rkt -j $MRS/Instructions.json
 
 # 2. 重建所有缓存
 racket driver/gen-cached.rkt
 ```
+
+`driver/gen-variant-indexes.rkt` 与 `driver/extract/cache-rebuilder.rkt` 也写 `cached/`, 但输出与已提交
+文件不同, 不要用 (见 `driver/README.md`)。
 
 ## Layer 计算规则
 
@@ -185,23 +210,18 @@ Layer2 签名通过 `layer2->layer1` 计算结构类：
 - Layer2 签名: ~200 种
 - Layer3 约束类型: 7 种
 
-## 旧文件迁移
+## 没有读者的文件（只标注，不删除）
 
-以下旧文件可以删除 (数据已整合到新结构):
+下列文件在本目录里，但没有任何模块、测试或脚本读它们（2026-11-08 在 9a48587076 上按文件名
+grep 全部 .rkt/.py/.sh；生成器写它们不算读）。按用户决定（`docs/merge-review-2026-11-08.md` §5）
+不删除。
 
-```
-syntax/data/instruction-variants.rktd    → 整合到 instruction-spec.rktd
-syntax/data/variant-class.rktd           → 可计算
-syntax/data/template-signature.rktd      → 可计算
-syntax/data/instruction-constraints.rktd → 整合到 instruction-spec.rktd
-syntax/data/syntax-class-db.rktd         → 整合到 index-layer1.rktd
-syntax/data/index-layer1.rktd (旧)       → 移到 cached/
-syntax/data/index-layer2.rktd (旧)       → 移到 cached/
-syntax/data/index-layer3.rktd            → 不再需要
-syntax/data/integrated-table.rktd (旧)   → 移到 cached/
-syntax/data/instruction-layer2-map.rktd  → 调试用，可删除
-syntax/data/instruction-signatures.rktd  → 调试用，可删除
-syntax/data/layer2-types.rktd            → 文档，可保留
-syntax/data/layer3-types.rktd            → 文档，可保留
-syntax/data/layer3-summary.rktd          → 调试用，可删除
-```
+| 文件 | 写者 | 内容 |
+|---|---|---|
+| `instruction-constraints.rktd` | `driver/extract/constraint-extractor.rkt` | 编码 → 字段约束；同样的约束在 `generated/instruction-spec.rktd` 每个条目的约束字段里（抽查 `ADD_64_addsub_imm` 相同） |
+| `layer3-summary.rktd` | 同上 | 约束统计 |
+| `layer2-types.rktd` | 无（手写） | Layer2 操作数类型说明 |
+| `layer3-types.rktd` | 无（手写） | Layer3 约束类型说明 |
+| `instruction-aliases.rktd` | `driver/extract/alias-extractor.rkt` | MRS 别名表；运行时用的 MRS 别名由 `driver/gen-instruction-spec.rkt` 写成 `instruction-spec.rktd` 的 `<父编码>=<别名>` 条目 |
+
+`alias-map.rktd` 只被只有测试使用的 `syntax/component/alias.rkt` 读（见 `../README.md`）。

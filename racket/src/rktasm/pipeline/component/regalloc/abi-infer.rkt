@@ -33,9 +33,10 @@
   inferred-abi-empty
   inferred-abi-union
 
-  ;; 主函数
+  ;; 主函数 (接口的转发函数, 经当前系统)
   infer-all-abis
   clear-abi-infer-cache!
+  make-pipeline-abi-infer-implementation
 
   ;; 验证
   verify-declared-abi
@@ -44,21 +45,22 @@
   get-function-abi-info
   function-is-leaf?)
 
-(define *infer-prepared-cache* (make-weak-hasheq))
-;; key: 函数规范化指令序列（listof string），value: fn-local-summary
-(define *fn-local-summary-cache* (make-hash))
-;; key: 程序结构签名，value: infer-prepared
-(define *infer-prepared-structure-cache* (make-hash))
-;; key: infer-prepared(eq?)，value: hash[result-signature -> abi-info-map]
-(define *infer-result-cache* (make-weak-hasheq))
-(define *next-fn-summary-id* (box 0))
+;; 推断的缓存, 每个实例一份 (make-pipeline-abi-infer-implementation)
+(struct infer-caches
+  (prepared             ; key: cfg (eq?), value: infer-prepared
+   fn-local-summary     ; key: 函数规范化指令序列（listof string），value: fn-local-summary
+   prepared-structure   ; key: 程序结构签名，value: infer-prepared
+   result               ; key: infer-prepared(eq?)，value: hash[result-signature -> abi-info-map]
+   next-fn-summary-id)) ; box
+(define (make-infer-caches)
+  (infer-caches (make-weak-hasheq) (make-hash) (make-hash) (make-weak-hasheq) (box 0)))
 
-(define (clear-abi-infer-cache!)
-  (hash-clear! *infer-prepared-cache*)
-  (hash-clear! *fn-local-summary-cache*)
-  (hash-clear! *infer-prepared-structure-cache*)
-  (hash-clear! *infer-result-cache*)
-  (set-box! *next-fn-summary-id* 0))
+(define (clear-abi-infer-cache!* caches)
+  (hash-clear! (infer-caches-prepared caches))
+  (hash-clear! (infer-caches-fn-local-summary caches))
+  (hash-clear! (infer-caches-prepared-structure caches))
+  (hash-clear! (infer-caches-result caches))
+  (set-box! (infer-caches-next-fn-summary-id caches) 0))
 
 (define (abi-config-signature)
   (define p (abi-config-path))
@@ -73,19 +75,19 @@
 (define (infer-result-signature)
   (list (default-abi-name) (abi-config-signature)))
 
-(define (intern-fn-local-summary summary-key fn)
-  (define cached (hash-ref *fn-local-summary-cache* summary-key #f))
+(define (intern-fn-local-summary caches summary-key fn)
+  (define cached (hash-ref (infer-caches-fn-local-summary caches) summary-key #f))
   (if cached
       cached
       (let-values ([(local-def callees) (collect-local-defs fn)])
-        (define sid (unbox *next-fn-summary-id*))
-        (set-box! *next-fn-summary-id* (add1 sid))
+        (define sid (unbox (infer-caches-next-fn-summary-id caches)))
+        (set-box! (infer-caches-next-fn-summary-id caches) (add1 sid))
         (define summary (fn-local-summary sid local-def callees))
-        (hash-set! *fn-local-summary-cache* summary-key summary)
+        (hash-set! (infer-caches-fn-local-summary caches) summary-key summary)
         summary)))
 
-(define (prepare-infer-context cfg)
-  (define cached (hash-ref *infer-prepared-cache* cfg #f))
+(define (prepare-infer-context caches cfg)
+  (define cached (hash-ref (infer-caches-prepared caches) cfg #f))
   (if cached
       cached
       (let ()
@@ -101,7 +103,7 @@
           (vector-set! names-vec i fn-name)
           (vector-set! declared-abi-names-vec i (fn-get-info fn 'abi #f))
           (define summary-key (function-summary-key fn))
-          (define summary (intern-fn-local-summary summary-key fn))
+          (define summary (intern-fn-local-summary caches summary-key fn))
           (vector-set! summaries-vec i summary)
           (vector-set! summary-ids-vec i (fn-local-summary-id summary)))
 
@@ -115,10 +117,10 @@
                    (vector-ref declared-abi-names-vec i)
                    (vector-ref summary-ids-vec i)))))
         (define structure-cached
-          (hash-ref *infer-prepared-structure-cache* structure-key #f))
+          (hash-ref (infer-caches-prepared-structure caches) structure-key #f))
         (if structure-cached
             (begin
-              (hash-set! *infer-prepared-cache* cfg structure-cached)
+              (hash-set! (infer-caches-prepared caches) cfg structure-cached)
               structure-cached)
             (let ()
               ;; 3) 结构缓存 miss：构建完整预处理结果
@@ -152,8 +154,8 @@
                                 callee-refs-vec
                                 declared-abi-names-vec
                                 sccs))
-              (hash-set! *infer-prepared-structure-cache* structure-key prepared)
-              (hash-set! *infer-prepared-cache* cfg prepared)
+              (hash-set! (infer-caches-prepared-structure caches) structure-key prepared)
+              (hash-set! (infer-caches-prepared caches) cfg prepared)
               prepared)))))
 
 ;; ============================================================
@@ -219,12 +221,12 @@
 ;; 对 CFG 中的所有函数进行 ABI 推断和验证
 ;; cfg : cfg (程序 CFG)
 ;; → hash[fn-name → function-abi-info]
-(define (infer-all-abis cfg)
+(define (infer-all-abis* caches cfg)
   ;; 1. 复用与 ABI 配置无关的预处理结果（可跨多次推断增量复用）
-  (define prepared (prepare-infer-context cfg))
+  (define prepared (prepare-infer-context caches cfg))
   ;; 结果级缓存：同一 prepared + 同一 ABI 配置签名，直接复用最终 abi-map
   (define result-sig (infer-result-signature))
-  (define prepared-result-bucket (hash-ref *infer-result-cache* prepared #f))
+  (define prepared-result-bucket (hash-ref (infer-caches-result caches) prepared #f))
   (define cached-result
     (and prepared-result-bucket
          (hash-ref prepared-result-bucket result-sig #f)))
@@ -320,7 +322,7 @@
 
   (unless prepared-result-bucket
     (set! prepared-result-bucket (make-hash))
-    (hash-set! *infer-result-cache* prepared prepared-result-bucket))
+    (hash-set! (infer-caches-result caches) prepared prepared-result-bucket))
   (hash-set! prepared-result-bucket result-sig final-result)
   final-result)))
 
@@ -332,7 +334,8 @@
   (displayln "=== ABI 推断测试 ===\n")
   (displayln "（需要完整 CFG 进行测试）"))
 
-;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
-(provide pipeline-abi-infer-implementation)
-(define pipeline-abi-infer-implementation
-  (pipeline-abi-infer-impl infer-all-abis))
+;; 接口的实现 (docs/system-design.md §2.2; driver/wiring.rkt 组装)
+(define (make-pipeline-abi-infer-implementation)
+  (define caches (make-infer-caches))
+  (pipeline-abi-infer-impl (lambda (cfg) (infer-all-abis* caches cfg))
+                           (lambda () (clear-abi-infer-cache!* caches))))

@@ -8,7 +8,7 @@
          "../grammar/util/normalize.rkt"
          "../grammar/util/validate.rkt"
          "../grammar/util/use-def.rkt"
-         "../grammar/component/store.rkt"
+         "../grammar/util/store.rkt"
          "../parser/util/ast.rkt"
          "../parser/component/gnu-parser.rkt")
 

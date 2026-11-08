@@ -26,7 +26,6 @@
          validation-error?
          find-invalid-reg-element
          make-invalid-reg-element-error
-         current-validator
          apply-transform
          make-error
          extract-pred-qualifiers-from-template
@@ -173,13 +172,9 @@
 ;;             汇编语法再查取值; 没有编码在语法上匹配的, 只有所列的汇编器扩展写法
 ;;             (custom-aliases.rktd 的键、memory-spec.rkt 的 [Xn, Xm, LSL #0]) 用
 ;;             'legacy, 其余报错
-;;   'compare  两者都跑, 结果取 'mrs, 判定不一致时调 current-validation-disagreement
-;; 默认取环境变量 RKTASM_VALIDATOR, 未设为 'mrs
-(define current-validator
-  (make-parameter (match (getenv "RKTASM_VALIDATOR")
-                    ["legacy" 'legacy]
-                    ["compare" 'compare]
-                    [_ 'mrs])))
+;;   'compare  两者都跑, 结果取 'mrs, 判定不一致时在标准错误上报告
+;; 选择是 syntax/component/validator.rkt 的节配置 (syntax-validator-config-mode;
+;; driver/wiring.rkt: 环境变量 RKTASM_VALIDATOR, 未设为 'mrs)
 
 ;; 应用转换规则
 ;; transform-rule: (elem ...)
@@ -820,18 +815,14 @@
     [_ (format "约束: ~a" constraint)]))
 
 ;; ------------------------------------------------------------
-;; 接口 (docs/design-structure.md §5): syntax/component/validator.rkt 的实现由 driver/wiring.rkt 装上
+;; 接口 (docs/system-design.md §2): syntax/component/validator.rkt 实现, driver/wiring.rkt 装进系统
 ;; ------------------------------------------------------------
+(require "../../system/util/interface.rkt")
 (provide (struct-out syntax-validator-impl)
-         current-syntax-validator-impl
          mrs-accepts-line?
          validate-instruction
          validate-instruction/mrs)
-(struct syntax-validator-impl (mrs-accepts-line? validate-instruction validate-instruction/mrs))
-(define current-syntax-validator-impl (make-parameter #f))
-(define (syntax-validator-impl-of who)
-  (or (current-syntax-validator-impl)
-      (error who "no implementation installed for syntax/component/validator.rkt (require driver/wiring.rkt)")))
-(define (mrs-accepts-line? a0) ((syntax-validator-impl-mrs-accepts-line? (syntax-validator-impl-of 'mrs-accepts-line?)) a0))
-(define (validate-instruction a0) ((syntax-validator-impl-validate-instruction (syntax-validator-impl-of 'validate-instruction)) a0))
-(define (validate-instruction/mrs a0) ((syntax-validator-impl-validate-instruction/mrs (syntax-validator-impl-of 'validate-instruction/mrs)) a0))
+(define-interface syntax-validator
+  (mrs-accepts-line? text)
+  (validate-instruction ins)
+  (validate-instruction/mrs ins))

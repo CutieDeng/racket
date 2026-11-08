@@ -17,7 +17,7 @@
          "../pipeline/component/regalloc/abi-config.rkt"
          "../codegen/component/emit.rkt"
          "../grammar/util/names.rkt"
-         "../grammar/component/store.rkt")
+         "../grammar/util/store.rkt")
 
 (define (parse-one line)
   (define-values (nodes _s) (parse-gnu-line/state line "t" 1 (make-gnu-state)))

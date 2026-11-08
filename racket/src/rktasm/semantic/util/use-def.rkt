@@ -9,7 +9,6 @@
          (struct-out operand-ref)
          make-operand-ref
          (struct-out use-def-result)
-         current-use-def
          gpr-bitfield-dest-role
          add-64-byte-transfer-registers
          analyze-operands-from-db
@@ -77,13 +76,9 @@
 ;;   'mrs      按 MRS 语法匹配到的编码定寄存器操作数的角色 (grammar/util/use-def.rkt,
 ;;             缓存在 grammar/component/use-def.rkt); 内存操作数仍按寻址模式; 没有
 ;;             编码匹配时用 'legacy
-;;   'compare  两者都算, 结果取 'mrs, 不一致时调 current-use-def-disagreement
-;; 默认取环境变量 RKTASM_USEDEF, 未设为 'mrs
-(define current-use-def
-  (make-parameter (match (getenv "RKTASM_USEDEF")
-                    ["legacy" 'legacy]
-                    ["compare" 'compare]
-                    [_ 'mrs])))
+;;   'compare  两者都算, 结果取 'mrs, 不一致时在标准错误上报告
+;; 选择是 semantic/component/use-def.rkt 的节配置 (semantic-use-def-config-mode;
+;; driver/wiring.rkt: 环境变量 RKTASM_USEDEF, 未设为 'mrs)
 
 ;; GPR 移位/位域指令及其别名、movk 的目标操作数角色 (操作数只含 GPR、立即数、
 ;; 移位关键字时适用)。数据库按助记符索引: lsl/lsr/asr 取到的是 SVE 谓词形式
@@ -405,14 +400,10 @@
        ", ")))
 
 ;; ------------------------------------------------------------
-;; 接口 (docs/design-structure.md §5): semantic/component/use-def.rkt 的实现由 driver/wiring.rkt 装上
+;; 接口 (docs/system-design.md §2): semantic/component/use-def.rkt 实现, driver/wiring.rkt 装进系统
 ;; ------------------------------------------------------------
+(require "../../system/util/interface.rkt")
 (provide (struct-out semantic-use-def-impl)
-         current-semantic-use-def-impl
          extract-use-def)
-(struct semantic-use-def-impl (extract-use-def))
-(define current-semantic-use-def-impl (make-parameter #f))
-(define (semantic-use-def-impl-of who)
-  (or (current-semantic-use-def-impl)
-      (error who "no implementation installed for semantic/component/use-def.rkt (require driver/wiring.rkt)")))
-(define (extract-use-def a0) ((semantic-use-def-impl-extract-use-def (semantic-use-def-impl-of 'extract-use-def)) a0))
+(define-interface semantic-use-def
+  (extract-use-def ins))

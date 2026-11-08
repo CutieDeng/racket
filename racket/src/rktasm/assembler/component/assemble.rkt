@@ -7,8 +7,8 @@
 ;;   assemble        库入口 (构建工具、测试): 关键字参数 -> 退出码, 异常照常抛出
 ;;   run-assembler   文件表 + as-options -> 退出码 (0 成功, 1 有错误), 异常照常抛出
 ;;   run-assembler/cli  命令行 (driver/as.rkt): 同上, 未处理的异常打印为「编译器错误」返回 1
-;; 别的模块经已有参数读取的设置 (abi-config-path、default-abi-name、current-sched-model、
-;; current-source-comments) 在这里按 as-options parameterize 装上。
+;; 别的模块经已有参数读取的设置 (abi-config-path、default-abi-name、current-source-comments)
+;; 在这里按 as-options parameterize 装上。组件 (调度模型等) 来自当前系统 (docs/system-design.md)。
 
 (require "../util/options.rkt"
          "../util/diagnostics.rkt"
@@ -19,15 +19,13 @@
          "../../semantic/util/control-flow.rkt"
          "../../semantic/util/public-abi.rkt"
          "../../pipeline/util/pipeline.rkt"
-         "../../pipeline/util/sched-model.rkt"
          "../../pipeline/util/regalloc/types.rkt"
          "../../pipeline/util/regalloc/liveness.rkt"
          "../../pipeline/util/regalloc/interference.rkt"
          "../../pipeline/util/regalloc/allocator.rkt"
          "../../pipeline/util/regalloc/abi-config.rkt"
          "../../pipeline/util/analysis/perf-report.rkt"
-         racket/pvector
-         racket/graph)
+         racket/pvector)
 
 (provide assemble
          run-assembler
@@ -75,7 +73,6 @@
 (define (run-assembler input-files opts)
   (parameterize ([abi-config-path (or (as-options-abi-config opts) (abi-config-path))]
                  [default-abi-name (or (as-options-default-abi opts) (default-abi-name))]
-                 [current-sched-model (or (as-options-sched-model opts) (current-sched-model))]
                  [current-source-comments (if (as-options-keep-comments? opts)
                                               (make-hash)
                                               (current-source-comments))])
@@ -309,21 +306,14 @@
     (printf ";;   变量数: ~a\n" (fn-liveness-num-vars liveness)))
   (displayln ";; === End Liveness ===\n"))
 
+;; 各类干涉图 (顶点数、边数、每个顶点的度数与邻居、move 边), 每行加 ";;   " 前缀
 (define (dump-interference results)
   (displayln ";; === Interference Graph Dump ===")
   (for ([r (in-list results)])
-    (define mig (pipeline-result-interference r))
-    (define fn (pipeline-result-function r))
-    (printf ";; Function: ~a\n" (asm-function-name fn))
-    (when (mig-gpr mig)
-      (printf ";;   GPR 顶点: ~a\n"
-              (graph-vertex-count (class-ig-graph (mig-gpr mig)))))
-    (when (mig-fpr mig)
-      (printf ";;   FPR 顶点: ~a\n"
-              (graph-vertex-count (class-ig-graph (mig-fpr mig)))))
-    (when (mig-pred mig)
-      (printf ";;   Predicate 顶点: ~a\n"
-              (graph-vertex-count (class-ig-graph (mig-pred mig))))))
+    (printf ";; Function: ~a\n" (asm-function-name (pipeline-result-function r)))
+    (for ([line (in-list (regexp-split #rx"\n" (format-multi-class-ig
+                                                  (pipeline-result-interference r))))])
+      (printf ";;   ~a\n" line)))
   (displayln ";; === End Interference ===\n"))
 
 (define (dump-allocation results opts)

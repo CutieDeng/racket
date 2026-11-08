@@ -141,14 +141,10 @@
             ", "))))
 
 ;; ------------------------------------------------------------
-;; 接口 (docs/design-structure.md §5): pipeline/component/pipeline.rkt 的实现由 driver/wiring.rkt 装上
+;; 接口 (docs/system-design.md §2): pipeline/component/pipeline.rkt 实现, driver/wiring.rkt 装进系统
 ;; ------------------------------------------------------------
+(require "../../system/util/interface.rkt")
 (provide (struct-out pipeline-pipeline-impl)
-         current-pipeline-pipeline-impl
          run-pipeline-with-abi-info)
-(struct pipeline-pipeline-impl (run-pipeline-with-abi-info))
-(define current-pipeline-pipeline-impl (make-parameter #f))
-(define (pipeline-pipeline-impl-of who)
-  (or (current-pipeline-pipeline-impl)
-      (error who "no implementation installed for pipeline/component/pipeline.rkt (require driver/wiring.rkt)")))
-(define (run-pipeline-with-abi-info a0 a1 a2) ((pipeline-pipeline-impl-run-pipeline-with-abi-info (pipeline-pipeline-impl-of 'run-pipeline-with-abi-info)) a0 a1 a2))
+(define-interface pipeline-pipeline
+  (run-pipeline-with-abi-info fn config abi-info-map))

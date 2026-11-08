@@ -16,7 +16,6 @@
          (struct-out spill-slot)
          (struct-out multi-alloc-result)
          (struct-out allocator-state)
-         *trace-allocator*
          *spill-cost-map*
          *clobber-union-map*
          *criticality-map*
@@ -48,15 +47,13 @@
    coalesce-map color-map degree move-list worklist-moves
    active-moves coalesced-moves frozen-moves constrained-moves
    index-reg reg-index k
-   abi)  ;; 新增：ABI 配置
+   abi   ;; 新增：ABI 配置
+   config)  ;; 分配器组件的节配置 (pipeline-allocator-config, system/util/config.rkt)
   #:transparent)
 
 ;; ============================================================
 ;; 主函数
 ;; ============================================================
-
-;; 性能追踪参数
-(define *trace-allocator* (make-parameter #f))
 
 ;; 溢出代价映射：reg-om[reg-id -> number]
 ;; 值越大表示溢出代价越高（应优先保留在寄存器中）
@@ -130,26 +127,18 @@
     [else (format "?~a" id)]))
 
 ;; ------------------------------------------------------------
-;; 接口 (docs/design-structure.md §5): pipeline/component/regalloc/allocator.rkt 的实现由 driver/wiring.rkt 装上
+;; 接口 (docs/system-design.md §2): pipeline/component/regalloc/allocator.rkt 实现, driver/wiring.rkt 装进系统
 ;; ------------------------------------------------------------
+(require "../../../system/util/interface.rkt")
 (provide (struct-out pipeline-allocator-impl)
-         current-pipeline-allocator-impl
          allocate-all-registers
          allocate-registers
          format-alloc-result
          format-multi-alloc-result
          merge-alloc-results)
-(struct pipeline-allocator-impl (allocate-all-registers allocate-registers format-alloc-result format-multi-alloc-result merge-alloc-results))
-(define current-pipeline-allocator-impl (make-parameter #f))
-(define (pipeline-allocator-impl-of who)
-  (or (current-pipeline-allocator-impl)
-      (error who "no implementation installed for pipeline/component/regalloc/allocator.rkt (require driver/wiring.rkt)")))
-(define allocate-all-registers
-  (make-keyword-procedure
-   (lambda (kws kw-args . rest) (keyword-apply (pipeline-allocator-impl-allocate-all-registers (pipeline-allocator-impl-of 'allocate-all-registers)) kws kw-args rest))))
-(define allocate-registers
-  (make-keyword-procedure
-   (lambda (kws kw-args . rest) (keyword-apply (pipeline-allocator-impl-allocate-registers (pipeline-allocator-impl-of 'allocate-registers)) kws kw-args rest))))
-(define (format-alloc-result a0) ((pipeline-allocator-impl-format-alloc-result (pipeline-allocator-impl-of 'format-alloc-result)) a0))
-(define (format-multi-alloc-result a0) ((pipeline-allocator-impl-format-multi-alloc-result (pipeline-allocator-impl-of 'format-multi-alloc-result)) a0))
-(define (merge-alloc-results a0) ((pipeline-allocator-impl-merge-alloc-results (pipeline-allocator-impl-of 'merge-alloc-results)) a0))
+(define-interface pipeline-allocator
+  (allocate-all-registers #:kw)
+  (allocate-registers #:kw)
+  (format-alloc-result result)
+  (format-multi-alloc-result mar)
+  (merge-alloc-results mar))

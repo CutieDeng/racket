@@ -5,8 +5,7 @@
 
 
 (provide add-common-aliases!
-         expand-alias
-         validation-ok?)
+         expand-alias)
 
 
 ;; 手工补充常用别名 (MRS 数据可能不完整)
@@ -228,6 +227,3 @@
           [else 'x]))
       'x))
 
-;; 导入 validation-ok? (需要外部提供或延迟绑定)
-(define validation-ok?
-  (make-parameter (λ (r) #t)))

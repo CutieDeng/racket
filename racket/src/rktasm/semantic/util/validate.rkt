@@ -17,12 +17,6 @@
 
 (provide
   validate-function
-  validate-cfg
-  ;; 配置参数
-  *check-cross-class-naming*
-  *check-memory-base-width*
-  *check-virtual-name-format*
-  *check-abi-declaration*
   ;; 错误收集（供外部使用）
   semantic-error
   semantic-error?
@@ -31,24 +25,14 @@
   semantic-error-location)
 
 ;; ============================================================
-;; 配置参数
+;; 检查项 (validate-function 的 checks; pipeline 组件的节配置 semantic-checks,
+;; 默认值在 driver/wiring.rkt)
 ;; ============================================================
-
-;; 是否检查跨寄存器类别的同名虚拟变量（默认开启）
-;; 例如: z.result 和 p.result 会被禁止，因为它们共享名称 "result"
-(define *check-cross-class-naming* (make-parameter #t))
-
-;; 是否检查内存基址寄存器位宽（默认开启）
-;; ARM64 要求内存基址必须是 64 位寄存器
-(define *check-memory-base-width* (make-parameter #t))
-
-;; 是否检查虚拟寄存器名称格式（默认开启）
-;; 禁止以数字开头的变量名，如 z.0、p.123
-(define *check-virtual-name-format* (make-parameter #t))
-
-;; 是否检查 ABI 声明（默认关闭）
-;; ABI 更适合作为 call 边界约束；函数自身不需要为了使用虚拟寄存器而声明 ABI。
-(define *check-abi-declaration* (make-parameter #f))
+;;   virtual-name-format  虚拟寄存器名称格式: 禁止以数字开头的变量名，如 z.0、p.123
+;;   cross-class-naming   跨寄存器类别的同名虚拟变量: z.result 和 p.result 共享名称 "result"
+;;   memory-base-width    内存基址寄存器位宽: ARM64 要求内存基址必须是 64 位寄存器
+;;   abi-declaration      ABI 声明 (默认不查: ABI 更适合作为 call 边界约束；函数自身
+;;                        不需要为了使用虚拟寄存器而声明 ABI)
 
 ;; ============================================================
 ;; 错误结构
@@ -64,26 +48,16 @@
 ;; 主验证函数
 ;; ============================================================
 
-;; 验证整个 CFG 中的所有函数
-(define (validate-cfg cfg)
-  (define all-errors '())
-  (cfg-for-each-function cfg
-    (lambda (fn)
-      (define fn-errors (validate-function fn))
-      (set! all-errors (append all-errors fn-errors))))
-  (unless (null? all-errors)
-    (report-all-errors all-errors)))
-
-;; 验证单个函数，返回错误列表
-(define (validate-function fn)
+;; 验证单个函数，返回错误列表; checks: 要做的检查项 (上表的符号)
+(define (validate-function fn checks)
   (define errors '())
-  (when (*check-virtual-name-format*)
+  (when (memq 'virtual-name-format checks)
     (set! errors (append errors (check-virtual-name-format fn))))
-  (when (*check-cross-class-naming*)
+  (when (memq 'cross-class-naming checks)
     (set! errors (append errors (check-cross-class-naming fn))))
-  (when (*check-memory-base-width*)
+  (when (memq 'memory-base-width checks)
     (set! errors (append errors (check-memory-base-width fn))))
-  (when (*check-abi-declaration*)
+  (when (memq 'abi-declaration checks)
     (set! errors (append errors (check-abi-declaration fn))))
   ;; 如果有错误，汇总报告
   (unless (null? errors)

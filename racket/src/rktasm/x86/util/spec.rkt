@@ -214,14 +214,12 @@
   (values (reverse uses) (reverse defs) (remove-duplicates fr) (remove-duplicates fw)))
 
 ;; ------------------------------------------------------------
-;; 接口 (docs/design-structure.md §5): x86/component/spec.rkt 的实现由 driver/wiring.rkt 装上
+;; 接口 (docs/system-design.md §2): x86/component/spec.rkt 实现, driver/wiring.rkt 装进系统
 ;; ------------------------------------------------------------
+(require "../../system/util/interface.rkt")
 (provide (struct-out x86-spec-impl)
-         current-x86-spec-impl
-         match-form)
-(struct x86-spec-impl (match-form))
-(define current-x86-spec-impl (make-parameter #f))
-(define (x86-spec-impl-of who)
-  (or (current-x86-spec-impl)
-      (error who "no implementation installed for x86/component/spec.rkt (require driver/wiring.rkt)")))
-(define (match-form a0 a1) ((x86-spec-impl-match-form (x86-spec-impl-of 'match-form)) a0 a1))
+         match-form
+         spec-forms)
+(define-interface x86-spec
+  (match-form mnemonic u-ops)
+  (spec-forms mnemonic))

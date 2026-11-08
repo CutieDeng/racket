@@ -7,7 +7,7 @@
 ;; 从 MRS JSON 提取指令规范 - 唯一的核心数据生成器
 ;; ============================================================
 ;;
-;; 生成: data/generated/instruction-spec.rktd
+;; 生成: syntax/data/generated/instruction-spec.rktd
 ;; 本文件读 JSON、写 .rktd; 条目的推导在 syntax/util/extract/instruction-spec.rkt
 
 (require "../syntax/component/extract/loader.rkt"
@@ -29,7 +29,7 @@
       (fprintf out ";; ============================================================\n")
       (fprintf out ";;\n")
       (fprintf out ";; 格式: (encoding-id mnemonic template constraints operand-fields operand-table)\n")
-      (fprintf out ";;   见 syntax/spec-entry.rkt\n")
+      (fprintf out ";;   见 syntax/util/spec-entry.rkt\n")
       (fprintf out ";;\n")
       (fprintf out ";; encoding-id: MRS 编码名; 变体加后缀:\n")
       (fprintf out ";;   /o<k>  可选组/候选展开的第 k 个形式 (模板构造只取第一个候选)\n")
@@ -42,7 +42,7 @@
       (fprintf out ";;   - Layer1 类别: 从 Layer2 签名通过 layer2->layer1 计算\n")
       (fprintf out ";;\n")
       (fprintf out ";; 生成命令:\n")
-      (fprintf out ";;   racket syntax/gen-instruction-spec.rkt\n")
+      (fprintf out ";;   racket driver/gen-instruction-spec.rkt\n")
       (fprintf out ";;\n")
       (fprintf out ";; 总条目数: ~a\n" (length specs))
       (fprintf out ";; ============================================================\n\n")
