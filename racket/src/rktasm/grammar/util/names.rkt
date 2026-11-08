@@ -12,34 +12,54 @@
 ;;
 ;; architectural-names: grammar × ast-ins -> ast-ins。没有不带重定位的 ast-label
 ;; 操作数, 或没有编码匹配 (汇编器扩展写法) 时原样返回。
+;;
+;; 落在寄存器 display (<Xd>、<Vn>.<T> ...) 上的标号不改: 那是解析器没认出的寄存器
+;; 写法, 改成架构名会让 use-def 与寄存器分配看不见这个寄存器。
+;; architectural-names/labels 另外返回这些标号的名字, 由前端报错。
 
 (require racket/list
          "../../parser/util/ast.rkt"
          "match.rkt"
          "use-def.rkt")
 
-(provide architectural-names)
+(provide architectural-names
+         architectural-names/labels)
+
+;; 寄存器 display: <Xd>、<Wn|WSP>、<Vt2>、<Zda>、<PNg>、<X(t+1)> ...; 不含 ZA 瓦片
+;; (<ZAda> 裸写时读成标号, 是架构名)。按字段名判不行: PRFM 的 <prfop> 在 Rt 字段
+(define register-display-rx #px"^<(?:(?:[WXBHSDQVZRP]|PN)[a-z0-9]|[WX]\\()")
 
 (define (bare-label? op)
   (and (ast-label? op) (not (ast-label-reloc op))))
 
 (define (architectural-names g ins)
+  (let-values ([(ins* _) (architectural-names/labels g ins)]) ins*))
+
+;; (values ast-ins 落在寄存器 display 上的标号名表)
+(define (architectural-names/labels g ins)
   (define ops (ast-ins-operands ins))
   (cond
-    [(not (ormap bare-label? ops)) ins]
+    [(not (ormap bare-label? ops)) (values ins '())]
     [else
      (define-values (e binds spans) (instruction-match g ins))
      (cond
-       [(not e) ins]
+       [(not e) (values ins '())]
        [else
-        (define (label-at? span)
+        (define (binding-at? span ok?)
           (for/or ([b (in-list binds)])
-            (and (equal? (binding-display b) "<label>")
+            (and (ok? b)
                  (< (binding-start b) (cdr span))
                  (> (binding-end b) (car span)))))
-        (struct-copy ast-ins ins
-                     [operands
-                      (for/list ([op (in-list ops)] [span (in-list spans)])
-                        (if (and (bare-label? op) (not (label-at? span)))
-                            (ast-name (ast-label-name op) (ast-label-loc op))
-                            op))])])]))
+        (define (label-binding? b) (equal? (binding-display b) "<label>"))
+        (define (register-binding? b)
+          (regexp-match? register-display-rx (binding-display b)))
+        (define-values (ops* bad)
+          (for/fold ([acc '()] [bad '()] #:result (values (reverse acc) (reverse bad)))
+                    ([op (in-list ops)] [span (in-list spans)])
+            (cond
+              [(not (bare-label? op)) (values (cons op acc) bad)]
+              [(binding-at? span label-binding?) (values (cons op acc) bad)]
+              [(binding-at? span register-binding?)
+               (values (cons op acc) (cons (ast-label-name op) bad))]
+              [else (values (cons (ast-name (ast-label-name op) (ast-label-loc op)) acc) bad)])))
+        (values (struct-copy ast-ins ins [operands ops*]) bad)])]))

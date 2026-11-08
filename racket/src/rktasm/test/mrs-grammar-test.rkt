@@ -8,6 +8,7 @@
          "../grammar/util/normalize.rkt"
          "../grammar/util/validate.rkt"
          "../grammar/util/use-def.rkt"
+         "../grammar/util/names.rkt"
          "../grammar/component/store.rkt"
          "../parser/util/ast.rkt"
          "../parser/component/gnu-parser.rkt")
@@ -147,6 +148,24 @@
                '("psel p1, p2, p3.d[w12, 1]" (def use use))
                '("mova za0h.b[w12, 1], p1/m, z1.b" (use use use)))])
        (check-equal? (roles (car c)) (cadr c) (car c))))
+
+   (test-case "架构名: 寄存器 display 上的标号不改名, 另行报出 (names.rkt)"
+     (define (lbl s) (ast-label s #f no-srcloc))
+     (define (reg k i) (ast-reg k i #f #f #f #f no-srcloc))
+     ;; 解析器绕过: 寄存器位置上的 ast-label
+     (define-values (ins bad)
+       (architectural-names/labels g (ast-ins 'add #f (list (lbl 'x0) (reg 'x 1) (reg 'x 2)) no-srcloc)))
+     (check-equal? bad '(x0))
+     (check-true (ast-label? (car (ast-ins-operands ins))))
+     ;; 架构名照改, 分支目标照旧
+     (define-values (ins2 bad2)
+       (architectural-names/labels g (ast-ins 'dmb #f (list (lbl 'ish)) no-srcloc)))
+     (check-equal? bad2 '())
+     (check-true (ast-name? (car (ast-ins-operands ins2))))
+     (define-values (ins3 bad3)
+       (architectural-names/labels g (ast-ins 'b #f (list (lbl 'done)) no-srcloc)))
+     (check-equal? bad3 '())
+     (check-true (ast-label? (car (ast-ins-operands ins3)))))
 
    (test-case "拒"
      (for ([l (list "add x0, x1, #4096, lsl #12" "and x0, x1, #0" "xtn2 v0.8b, v1.8h"

@@ -127,6 +127,19 @@
      (check-equal? (capture ls #px"^ld1d \\{ ?z[0-9]+\\.d ?\\}, p0/z, \\[(z[0-9]+)\\.d, #8\\]") base)
      (check-not-equal? (capture ls #px"^ld1d \\{ ?(z[0-9]+)\\.d ?\\}, p0/z, \\[x2\\]") base))
 
+   (test-case "大写的物理寄存器是寄存器 (评审 1 R3-1)"
+     (define ls (instruction-lines
+                 (assemble-gnu (function "  add x.t, x1, x2"
+                                         "  mov X0, #7"
+                                         "  ADD V2.4S, V3.4S, V4.4S"
+                                         "  ldr X3, [SP, #8]"
+                                         "  add x0, x.t, X3"))))
+     (define t (capture ls #px"^add (x[0-9]+), x1, x2"))
+     (check-not-equal? t "x0")
+     (check-not-equal? t "x3")
+     (check-equal? (capture ls #px"^add x0, (x[0-9]+), x3") t)
+     (check-not-false (member "add v2.4s, v3.4s, v4.4s" ls) (string-join ls "\n")))
+
    (test-case "有 save! 时 ret 读 x30: 不保存 x30 的 save! 下虚拟寄存器不分到 x30"
      ;; 只保存 x19-x28 (不含 x30); 27 个同时活着的 GPR 用满 x0-x15、x19-x28
      (define live (for/list ([i (in-range 27)]) (format "x.v~a" i)))

@@ -222,7 +222,16 @@
      ;; 元语法指令 - 不进行指令级验证
      (parse-result item (ast-srcloc item) #f #f)]
     [(ast-ins? item)
-     (parse-instruction-item (architectural-names (current-grammar) item) validate? text)]
+     (define-values (ins bad-labels) (architectural-names/labels (current-grammar) item))
+     (if (and validate? (pair? bad-labels))
+         (parse-result ins
+                       (ast-srcloc ins)
+                       #f
+                       (parse-error (format "寄存器位置上是符号 ~a (不是寄存器名)"
+                                            (string-join (map ~a bad-labels) ", "))
+                                    (ast-srcloc ins)
+                                    'validation))
+         (parse-instruction-item ins validate? text))]
     [else
      (error 'parse-ast-item "期待 AST 指令或元语法指令，得到: ~a" item)]))
 

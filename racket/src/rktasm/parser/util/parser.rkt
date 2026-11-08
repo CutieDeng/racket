@@ -285,6 +285,17 @@
 
 (define (try-parse-register/loc sym loc)
   (define str (symbol->string sym))
+  (or (parse-named-register str loc)
+      (parse-physical-register str loc)
+      (parse-virtual-register str loc)
+      ;; 物理寄存器名不分大小写 (GNU as 与 LLVM 都认 X0、SP、V2.4S、P8/M); 虚拟寄存器
+      ;; 的名字区分大小写, 不在此列
+      (let ([lower (string-downcase str)])
+        (and (not (string=? lower str))
+             (or (parse-named-register lower loc)
+                 (parse-physical-register lower loc))))))
+
+(define (parse-named-register str loc)
   (match str
     ["sp" (ast-reg 'x 'sp #f #f #f #f loc)]
     ["wsp" (ast-reg 'w 'sp #f #f #f #f loc)]
@@ -293,8 +304,7 @@
     ["wzr" (ast-reg 'w 'zr #f #f #f #f loc)]
     ["fp" (ast-reg 'x 29 #f #f #f #f loc)]
     ["lr" (ast-reg 'x 30 #f #f #f #f loc)]
-    [_ (or (parse-physical-register str loc)
-           (parse-virtual-register str loc))]))
+    [_ #f]))
 
 ;; 物理寄存器: x0, z31.B, p7/m, z0*4@2.D, v0.s@0, pn8/z (谓词计数器视图, 与 p8 同一
 ;; 寄存器; 只有物理写法: 3 位字段只能是 PN8-PN15, 寄存器分配没有这个类)
