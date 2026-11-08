@@ -21,6 +21,7 @@
          "../../grammar/util/normalize.rkt"
          "../../grammar/util/validate.rkt"
          "../../grammar/util/store.rkt"
+         "../../grammar/util/syntax-text.rkt"
          racket/runtime-path)
 
 (provide
@@ -256,7 +257,7 @@
        (if (and (eq? (car mrs) 'no-syntax)
                 (or (eq? mode 'mrs) (ormap ast-form? (ast-ins-operands ins))))
            (validation-result #f 'layer1 (ast-ins-mnemonic ins) #f '() '()
-                              "没有 MRS 编码在语法上匹配这一行" '())
+                              (no-syntax-message normalized text) '())
            (mrs->validation-result ins mrs legacy)))
      ;; compare: 判定不一致, 以及只经 'legacy 收下的 (MRS 语法外的写法)
      (when (and legacy (eq? mode 'compare)
@@ -265,6 +266,22 @@
                     (not (eq? (validation-ok? legacy) (validation-ok? result)))))
        ((current-validation-disagreement) normalized legacy mrs))
      result]))
+
+;; 没有编码在语法上匹配时的报错: 附上该助记符最接近的几种 MRS 写法 (评审 1 R3-8: 原先
+;; 只说不匹配; ld1 {v0.s, v1.s}[1] 一类看不出该写 ld2)
+(define (no-syntax-message normalized text)
+  (define-values (near total) (closest-syntaxes (current-grammar) normalized 3))
+  (string-append
+   "没有 MRS 编码在语法上匹配这一行"
+   (if (regexp-match? #px"(?<![A-Za-z0-9_.])(?i:pn)\\.[A-Za-z_]" text)
+       "; pn 只能写物理寄存器 (pn0-pn15), pn.名字 不是虚拟寄存器"
+       "")
+   (if (null? near)
+       ""
+       (format "; ~a 的写法~a: ~a"
+               (car (regexp-match #px"^\\S*" normalized))
+               (if (> total (length near)) (format " (共 ~a 种, 最接近的 ~a 种)" total (length near)) "")
+               (string-join near " | ")))))
 
 (define (mrs->validation-result ins mrs legacy)
   (define operands (template-operands (ast-ins-operands ins)))

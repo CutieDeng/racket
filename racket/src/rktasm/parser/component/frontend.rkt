@@ -256,7 +256,7 @@
   (parse-result #f
                 err-loc
                 #f
-                (parse-error (if (mrs-accepts-line? line-text)
+                (parse-error (if (and (not (exn:fail:gnu-input? e)) (mrs-accepts-line? line-text))
                                  (string-append message " (按 MRS 汇编语法合法; rktasm 的解析器尚不支持此写法)")
                                  message)
                              err-loc

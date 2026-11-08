@@ -1520,8 +1520,36 @@ ASM
      (check-equal? (parse-error-kind (parse-result-parse-error (car errors)))
                    'validation))))
 
+;; 评审 1 R3-6、R3-8: pn. 开头的标号与函数名; 写错时的报错说清是哪里错
+(define (error-messages source)
+  (for/list ([r (in-list (parse-results-filter-errors (parse-gnu source)))])
+    (parse-error-message (parse-result-parse-error r))))
+
+(define report-tests
+  (test-suite
+   "报错与 pn. 名字"
+
+   (test-case "pn. 开头的标号与函数名照常是名字 (原先报 pn 寄存器须为物理)"
+     (check-equal? (error-messages ".function pn.helper export ()\nentry:\n  b pn.done\npn.done:\n  ret\n.end\n")
+                   '()))
+
+   (test-case "报错说清错在哪里"
+     (define (one line)
+       (define ms (error-messages (string-append ".asmp.function f export\n  " line "\n  ret\n.asmp.end_function\n")))
+       (check-equal? (length ms) 1 line)
+       (car ms))
+     (check-regexp-match #rx"寄存器区间只能写物理寄存器" (one "ld1 {v.a.4s - v.d.4s}, [x0]"))
+     (check-false (regexp-match? #rx"按 MRS 汇编语法合法" (one "ld1 {v.a.4s - v.d.4s}, [x0]")))
+     (check-regexp-match #rx"括号不配对 \\(缺 }\\)" (one "ld1 {v0.4s, v1.4s, [x0]"))
+     (check-regexp-match #rx"括号不配对 \\(多余的 ]\\)" (one "ld1 {v0.4s, v1.4s}], [x0]"))
+     ;; 没有编码匹配: 附最接近的写法 (该写 ld2 时看得出单通道 ld1 只有一个寄存器)
+     (check-regexp-match #rx"LD1 [{]<Vt>[.]B[}][[]<index>[]]" (one "ld1 {v0.s, v1.s}[1], [x0]"))
+     (check-regexp-match #rx"pn 只能写物理寄存器" (one "ptrue pn.x.b")))))
+
 (module+ main
-  (void (run-tests gnu-frontend-tests)))
+  (void (run-tests gnu-frontend-tests))
+  (void (run-tests report-tests)))
 
 (module+ test
-  (void (run-tests gnu-frontend-tests)))
+  (void (run-tests gnu-frontend-tests))
+  (void (run-tests report-tests)))

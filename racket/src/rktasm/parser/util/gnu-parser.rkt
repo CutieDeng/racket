@@ -9,6 +9,7 @@
          racket/string)
 
 (provide (struct-out gnu-state)
+         (struct-out exn:fail:gnu-input)
          make-gnu-state
          loc
          split-comment
@@ -333,6 +334,13 @@
     [else
      (ast-mem base offset 'offset shift extend (loc source line))]))
 
+;; 输入本身写错 (不是解析器还不支持的写法): 前端报错时不附 "按 MRS 语法合法" 的说明
+;; (评审 1 R3-8)
+(struct exn:fail:gnu-input exn:fail ())
+(define (input-error fmt . args)
+  (raise (exn:fail:gnu-input (string-append "gnu-parser: " (apply format fmt args))
+                             (current-continuation-marks))))
+
 (define (parse-reglist text source line)
   (define trimmed (string-trim text))
   (unless (and (string-prefix? trimmed "{") (string-suffix? trimmed "}"))
@@ -348,6 +356,8 @@
                [(list first last)
                 (define r0 (parse-reg first source line))
                 (define r1 (parse-reg last source line))
+                (when (or (symbol? (ast-reg-id r0)) (symbol? (ast-reg-id r1)))
+                  (input-error "寄存器区间只能写物理寄存器 (虚拟寄存器的编号由分配决定, 要逐个写出): ~a" part))
                 ;; 两端种类、元素后缀相同, 至少两个 (评审 1 R1-4)
                 (unless (and (eq? (ast-reg-kind r0) (ast-reg-kind r1))
                              (equal? (ast-reg-element r0) (ast-reg-element r1))
@@ -417,8 +427,13 @@
                                  (error 'gnu-parser "register list element already has an index: ~a" text))
                                (struct-copy ast-reg r [index i]))
                              (ast-reglist-loc rl))))]
+    ;; 读不成列表时再按 ast-form 读 (ZA 一类); 也读不成时报列表的错 (原先报 form 的错,
+    ;; 看不出是列表写错; 评审 1 R3-8)
     [(string-prefix? trimmed "{")
-     (list (with-handlers* ([exn:fail? (lambda (e) (parse-form trimmed source line))])
+     (list (with-handlers* ([exn:fail:gnu-input? raise]
+                            [exn:fail? (lambda (e)
+                                         (with-handlers* ([exn:fail? (lambda (_) (raise e))])
+                                           (parse-form trimmed source line)))])
              (parse-reglist trimmed source line)))]
     [(parse-shift-or-extend trimmed source line) => values]
     [else
@@ -429,15 +444,32 @@
        [(try-parse-register (string->symbol trimmed))
         => (lambda (r) (list r))]
        [(parse-indexed-register trimmed) => list]
-       [(regexp-match? #rx"^(?i:pn)\\." trimmed)
-        (error 'gnu-parser "pn registers must be physical (pn8-pn15 in most encodings): ~a" trimmed)]
        [(member (symbol-ci trimmed) cond-keywords)
         (list (ast-cond (symbol-ci trimmed) (loc source line)))]
        [(form-text? trimmed) (list (parse-form trimmed source line))]
        [else
         (list (parse-label-token trimmed (loc source line)))])]))
 
+;; 操作数里的 { } 与 [ ] 须配对 (字符串里的不算)
+(define (check-brackets text)
+  (let loop ([cs (string->list text)] [stack '()] [in-string? #f])
+    (cond
+      [(null? cs)
+       (unless (null? stack) (input-error "括号不配对 (缺 ~a): ~a" (car stack) (string-trim text)))]
+      [in-string? (loop (cdr cs) stack (not (char=? (car cs) #\")))]
+      [else
+       (case (car cs)
+         [(#\") (loop (cdr cs) stack #t)]
+         [(#\{) (loop (cdr cs) (cons #\} stack) #f)]
+         [(#\[) (loop (cdr cs) (cons #\] stack) #f)]
+         [(#\} #\])
+          (if (and (pair? stack) (char=? (car stack) (car cs)))
+              (loop (cdr cs) (cdr stack) #f)
+              (input-error "括号不配对 (多余的 ~a): ~a" (car cs) (string-trim text)))]
+         [else (loop (cdr cs) stack #f)])])))
+
 (define (parse-operands text source line)
+  (check-brackets text)
   (define raw-parts (if (string=? (string-trim text) "")
                         '()
                         (split-top-level text)))
