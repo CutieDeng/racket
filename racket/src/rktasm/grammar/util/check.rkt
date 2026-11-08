@@ -17,6 +17,7 @@
 ;;      <offs1>:<offs4>) 的个数、步长、对齐
 ;;   9. 寄存器重叠: 独占存储的状态寄存器、成对加载的两个目标、回写的基址 (ARM ARM
 ;;      的 CONSTRAINED UNPREDICTABLE)
+;;  10. SVE 宽立即数 (imm8 + sh): 8 位元素不能写 lsl #8
 ;;
 ;; 返回违反消息的列表, 空表为通过。
 
@@ -53,7 +54,8 @@
           (implied-extend-violations c encoded-in)
           (memory-index-violations c)
           (assembler-rejected c)
-          (overlap-violations c)))
+          (overlap-violations c)
+          (wide-imm-violations c)))
 
 ;; ------------------------------------------------------------
 ;; 6. 内存寄存器偏移 [Xn, Wm|Xm{, extend {#amount}}]
@@ -324,6 +326,18 @@
         (lambda (b v) (and (exact-integer? lsb) (not (in-range? v 1 (- w lsb)))
                            (format "width ~a 超出 [1, ~a] (lsb = ~a, ~a 位)" v (- w lsb) lsb w)))]
        [else (range 0 (sub1 w))])]
+    ;; SVE 宽立即数 (§10): MOV (DUP 别名) 不写移位时按下面的 DUP/DUPM 判定
+    [(and (equal? d "<imm>") (equal? fields '("imm8")) (sve-wide-imm-kind c)
+          (not (and (equal? alias "mov_z_i_") (not (wide-imm-shift c)))))
+     (define signed? (eq? (sve-wide-imm-kind c) 'signed))
+     ;; 写 lsl #0 与省略相同 (clang 收 add z0.s, z0.s, #256, lsl #0)
+     (define shifted? (eqv? (wide-imm-shift c) 8))
+     (define e (let ([es (element-sizes c)]) (if (pair? es) (apply min es) 64)))
+     (lambda (b v)
+       (and (not (wide-imm-ok? v e shifted? signed?))
+            (format "SVE 立即数 ~a 不能编码 (~a 8 位数~a)" (binding-text b)
+                    (if signed? "有符号" "无符号")
+                    (cond [shifted? ""] [(= e 8) ", 8 位元素不能移位"] [else ", 或其 256 倍"]))))]
     ;; MOV 立即数别名: MOVZ/MOVN/ORR 任一可编码 (mov-alias 的判定)
     [(and (equal? alias "MOV") (regexp-match? #rx"^(MOVZ|MOVN|ORR)_" parent) (equal? d "<imm>"))
      (lambda (b v) (and (not (gpr-mov-imm? v ds)) (format "mov 立即数 ~a 不能用 MOVZ/MOVN/ORR 编码" v)))]
@@ -388,6 +402,44 @@
                  (not (and unscaled? (in-range? v -256 255)))
                  (range-message b (car r) (cadr r) scale))))]
     [else #f]))
+
+;; ------------------------------------------------------------
+;; 10. SVE 宽立即数 (imm8 + sh)
+;; ------------------------------------------------------------
+;; ADD/SUB/SUBR/SQADD/SQSUB/UQADD/UQSUB (立即数, sve_int_arith_imm0) 的 imm8 无符号,
+;; DUP/CPY (立即数, sve_int_dup_imm、sve_int_dup_imm_pred; 含 MOV 别名) 有符号; 写
+;; <shift> (lsl #8) 时值为 imm8 << 8。ARM ARM: size:sh = 001 (8 位元素且移位) 未定义。
+;; 汇编器 (clang) 对省略 <shift> (或写 lsl #0) 的值: 8 位数, 或 8 位数的 256 倍 (取
+;; sh=1, 8 位元素除外); DUP/CPY 的值先按元素位宽回绕 (dup z0.b, #255 即 -1, dup z0.h, #0xff00 即
+;; -1 << 8)。MRS 只记 imm8 与 sh 两个字段
+(define (sve-wide-imm-kind c)
+  (define g (ctx-group c))
+  (cond [(regexp-match? #rx"/sve_int_arith_imm0$" g) 'unsigned]
+        [(regexp-match? #rx"/sve_int_dup_imm(_pred)?$" g) 'signed]
+        [else #f]))
+
+;; 写出的 <shift> 的量: #f (省略)、0 或 8
+(define (wide-imm-shift c)
+  (for/or ([b (in-list (ctx-binds c))])
+    (and (equal? (binding-display b) "<shift>")
+         (if (regexp-match? #px"#\\s*8$" (binding-text b)) 8 0))))
+
+(define (wide-imm-ok? v e shifted? signed?)
+  (define (in8? x) (if signed? (<= -128 x 127) (<= 0 x 255)))
+  (define (wrap x) (if (and signed? (<= (expt 2 (sub1 e)) x (sub1 (expt 2 e)))) (- x (expt 2 e)) x))
+  (define (shifted-in8? x) (and (zero? (modulo x 256)) (in8? (quotient x 256))))
+  (define s (wrap v))
+  (cond
+    ;; 写 lsl #8: 值为 imm << 8, DUP/CPY 同样按元素位宽回绕 (dup z0.h, #255, lsl #8 即 -1 << 8)
+    [shifted? (if signed? (shifted-in8? (wrap (* v 256))) (in8? v))]
+    [(= e 8) (in8? s)]
+    [else (or (in8? s) (shifted-in8? s))]))
+
+(define (wide-imm-violations c)
+  (define es (element-sizes c))
+  (if (and (sve-wide-imm-kind c) (eqv? (wide-imm-shift c) 8) (pair? es) (= (apply min es) 8))
+      (list "8 位元素的立即数不能写 lsl #8")
+      '()))
 
 ;; AdvSIMD 按元素 (MUL Vd.8H, Vn.8H, Vm.H[i] 一类): <index> 的字段带 size/sz 或与
 ;; 寄存器 (<m>/<Vm>) 共用字段时, 下标为 [0, 128/元素位数 - 1], 下标位数超过它独占的

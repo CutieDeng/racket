@@ -153,6 +153,23 @@
                     "add x0, x1, #1.5" "ldr x0, [x1, #8.0]")])
        (check-false (validates? l) l)))
 
+   ;; SVE 宽立即数 (imm8 + sh): 8 位数或其 256 倍, DUP/CPY 有符号且按元素位宽回绕, 8 位
+   ;; 元素不能移位 (clang -march=armv9.2-a+sve2 判定)
+   (test-case "SVE 宽立即数"
+     (for ([l (list "add z0.s, z0.s, #256" "add z0.s, z0.s, #0xff00" "add z0.d, z0.d, #65280"
+                    "sub z0.s, z0.s, #512" "uqsub z0.h, z0.h, #0x100" "add z0.s, z0.s, #255, lsl #8"
+                    "add z0.b, z0.b, #255" "dup z0.s, #-32768" "dup z0.s, #32512" "dup z0.h, #0xff00"
+                    "dup z0.b, #255" "dup z0.d, #-256" "dup z0.h, #255, lsl #8" "cpy z0.s, p0/m, #256"
+                    "cpy z0.s, p0/z, #-32768" "mov z0.s, p0/m, #256" "mov z0.h, #1, lsl #8")])
+       (check-true (validates? l) l))
+     (for ([l (list "add z0.s, z0.s, #257" "add z0.s, z0.s, #0x10000" "add z0.s, z0.s, #256, lsl #8"
+                    "add z0.s, z0.s, #-1" "add z0.b, z0.b, #256" "add z0.b, z0.b, #1, lsl #8"
+                    "sqadd z0.b, z0.b, #1, lsl #8" "dup z0.s, #128" "dup z0.s, #32768"
+                    "dup z0.s, #128, lsl #8" "dup z0.b, #256" "dup z0.b, #1, lsl #8"
+                    "cpy z0.b, p0/m, #1, lsl #8" "mov z0.b, #1, lsl #8" "mov z0.b, p0/m, #1, lsl #8"
+                    "mov z0.s, #255, lsl #8")])
+       (check-false (validates? l) l)))
+
    (test-case "按编码的读写角色 (roles.rkt)"
      (for ([c (list
                ;; 字段名
