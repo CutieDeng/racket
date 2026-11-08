@@ -1,0 +1,146 @@
+#lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
+
+;; ============================================================
+;; 寄存器类 × 情形 (评审 1 D 组)
+;; ============================================================
+;; 评审 1 的缺陷多是某一类寄存器在某一种情形下没走通 (谓词溢出成 str x16、z 溢出按 q、
+;; .save pn8 存 x8、CASP 两对同号、MUL .H 的 Vm 超出 V15 ...)。这里每个类 (GPR、
+;; SIMD/FP、SVE z、谓词) 都过一遍: 寄存器压力下的溢出、编号受约束的组 (成对、连续、
+;; 对齐)、.save/.restore。判据是 clang 收下输出 (clang 拒不连续的列表、未对齐的 SME2
+;; 组、p16 以上、x 寄存器存谓词 ...); GPR/FPR 溢出另有本机运行的对照
+;; (test/regalloc-spill-native-test.rkt)。
+
+(require rackunit
+         rackunit/text-ui
+         racket/runtime-path
+         racket/file)
+
+(require (only-in "../driver/as.rkt" assemble))   ; in-process 汇编
+(define-runtime-path rktasm-root "..")
+
+(define (assemble-gnu src)
+  (define dir (make-temporary-file "asmp-class-matrix-~a" 'directory))
+  (dynamic-wind
+    void
+    (lambda ()
+      (define in-path (build-path dir "in.asm"))
+      (define out-path (build-path dir "out.S"))
+      (call-with-output-file in-path #:exists 'truncate/replace (lambda (o) (display src o)))
+      (define code
+        (parameterize ([current-directory rktasm-root]
+                       [current-error-port (open-output-nowhere)])
+          (assemble (path->string in-path) #:input-syntax 'gnu #:default-abi 'aapcs64
+                    #:output (path->string out-path))))
+      (unless (zero? code) (error 'assemble-gnu "汇编失败"))
+      (file->string out-path))
+    (lambda () (delete-directory/files dir))))
+
+(define clang (find-executable-path "clang"))
+
+(define (clang-accepts? asm)
+  (or (not clang)
+      (let ([dir (make-temporary-file "asmp-class-matrix-~a" 'directory)])
+        (dynamic-wind
+          void
+          (lambda ()
+            (define f (build-path dir "t.s"))
+            (call-with-output-file f (lambda (o) (display asm o)))
+            (parameterize ([current-error-port (open-output-nowhere)])
+              (system* clang "-c" "--target=aarch64-linux-gnu" "-march=armv9.4-a+sve2+sme2"
+                       (path->string f) "-o" (path->string (build-path dir "t.o")))))
+          (lambda () (delete-directory/files dir))))))
+
+(define (lines . ls) (string-append (string-join ls "\n") "\n"))
+
+(define (function name . body)
+  (string-append (format ".asmp.function ~a export\n~a:\n  .save all\n  mov fp, sp\n" name name)
+                 (apply lines body)
+                 "  .restore all\n  ret\n.asmp.end_function\n"))
+
+;; n 个值同时存活 (写 n 个, 再全部读回), 逼出溢出
+(define (pressure n load use)
+  (append (for/list ([i n]) (load i))
+          (for/list ([i n]) (use i))))
+
+(define spill-cases
+  (list
+   (list "GPR" (apply function "gs"
+                      (append (pressure 40 (lambda (i) (format "  ldr x.v~a, [x0, #~a]" i (* 8 i))) (lambda (i) (format "  add x1, x1, x.v~a" i)))
+                              (list "  str x1, [x0]"))))
+   (list "SIMD/FP" (apply function "fs"
+                          (append (pressure 40 (lambda (i) (format "  ldr q.v~a, [x0, #~a]" i (* 16 i))) (lambda (i) (format "  eor v1.16b, v1.16b, v.v~a.16b" i)))
+                                  (list "  str q1, [x0]"))))
+   (list "SVE z" (apply function "zs"
+                        (append (list "  ptrue p0.d")
+                                (pressure 40 (lambda (i) (format "  ld1d {z.v~a.d}, p0/z, [x0, #~a, mul vl]" i (modulo i 8))) (lambda (i) (format "  add z1.d, z1.d, z.v~a.d" i)))
+                                (list "  st1d {z1.d}, p0, [x1]"))))
+   (list "谓词" (apply function "ps"
+                       (append (for/list ([i 20]) (format "  whilelo p.q~a.s, xzr, x~a" i (modulo i 8)))
+                               (list "  ptrue p.acc.s")
+                               (for/list ([i 20]) (format "  and p.acc.b, p.acc/z, p.acc.b, p.q~a.b" i))
+                               (list "  mov z0.s, #0" "  mov z0.s, p.acc/m, #1" "  ptrue p0.s" "  st1w {z0.s}, p0, [x0]"))))))
+
+;; 编号受约束的组, 加上一些同时存活的值, 让分配器没有现成的空位
+(define group-cases
+  (list
+   (list "GPR: CASP 偶数起的一对" (apply function "gg"
+                                        (append (pressure 12 (lambda (i) (format "  ldr x.v~a, [x2, #~a]" i (* 8 i))) (lambda (i) (format "  add x9, x9, x.v~a" i)))
+                                                (list "  mov x.a, #1" "  mov x.b, #2" "  mov x.c, #3" "  mov x.d, #4"
+                                                      "  casp x.a, x.b, x.c, x.d, [x0]"
+                                                      "  add x9, x9, x.c" "  add x9, x9, x.d" "  str x9, [x1]"))))
+   (list "SIMD/FP: LD1 连续列表、MUL .H 的 Vm 在 V0-V15"
+         (apply function "fg"
+                (append (pressure 20 (lambda (i) (format "  ldr q.v~a, [x2, #~a]" i (* 16 i))) (lambda (i) (format "  eor v9.16b, v9.16b, v.v~a.16b" i)))
+                        (list "  ld1 {v.a.4s, v.b.4s, v.c.4s}, [x0]"
+                              "  mul v.m.8h, v.a.8h, v.b.h[3]"
+                              "  add v9.4s, v9.4s, v.c.4s" "  add v9.8h, v9.8h, v.m.8h" "  str q9, [x1]"))))
+   (list "SVE z: SME2 两个、四个一组对齐"
+         (apply function "zg"
+                (append (list "  ptrue pn8.b")
+                        (list "  ld1b {z.a.b, z.b.b}, pn8/z, [x0]"
+                              "  ld1b {z.c.b, z.d.b, z.e.b, z.f.b}, pn8/z, [x1]"
+                              "  add z1.b, z.a.b, z.b.b" "  add z1.b, z1.b, z.c.b" "  add z1.b, z1.b, z.f.b"
+                              "  ptrue p0.b" "  st1b {z1.b}, p0, [x2]"))))
+   (list "谓词: WHILELO 一对连续"
+         (apply function "pg"
+                (list "  whilelo {p.a.s, p.b.s}, x0, x1"
+                      "  mov z0.s, #0" "  mov z0.s, p.a/m, #1" "  mov z0.s, p.b/m, #2"
+                      "  ptrue p0.s" "  st1w {z0.s}, p0, [x2]")))))
+
+(define save-cases
+  (list
+   (list ".save 各类各一个" ".save x19, d8, z8, p8" ".restore x19, d8, z8, p8"
+         '("str x19," "str q8," "str z8," "str p8,") '("ldr x19," "ldr q8," "ldr z8," "ldr p8,"))
+   (list ".save pn8 即 p8" ".save pn9" ".restore pn9" '("str p9,") '("ldr p9,"))))
+
+(define (save-function save restore)
+  (lines ".asmp.function sv export" "sv:" (string-append "  " save)
+         "  mov x19, #1" "  fmov d8, #1.0" "  mov z8.d, #2" "  ptrue p8.b" "  ptrue p9.s"
+         (string-append "  " restore) "  ret" ".asmp.end_function"))
+
+(define matrix-tests
+  (test-suite
+   "寄存器类 × 情形"
+
+   (test-case "溢出"
+     (for ([c (in-list spill-cases)])
+       (match-define (list name src) c)
+       (check-true (clang-accepts? (assemble-gnu src)) name)))
+
+   (test-case "编号受约束的组"
+     (for ([c (in-list group-cases)])
+       (match-define (list name src) c)
+       (check-true (clang-accepts? (assemble-gnu src)) name)))
+
+   (test-case ".save/.restore"
+     (for ([c (in-list save-cases)])
+       (match-define (list name save restore stores loads) c)
+       (define asm (assemble-gnu (save-function save restore)))
+       (for ([s (in-list (append stores loads))])
+         (check-true (string-contains? (string-downcase asm) s) (format "~a: ~a" name s)))
+       (check-false (regexp-match? #px"(?m:^\\s+str x[89],)" asm) name)
+       (check-true (clang-accepts? asm) name)))))
+
+(module+ test
+  (void (run-tests matrix-tests)))
