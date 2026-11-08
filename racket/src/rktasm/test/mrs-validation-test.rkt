@@ -7,7 +7,11 @@
 ;; (组写法 zN*k.T、名字含 $ - 的虚拟寄存器) 与 S 表达式输入都只经旧实现。
 
 (require rackunit
-         "../parser/component/frontend.rkt")
+         "../parser/component/frontend.rkt"
+         "../parser/component/gnu-parser.rkt"
+         "../parser/util/ast.rkt"
+         "../grammar/util/use-def.rkt"
+         "../grammar/component/store.rkt")
 
 ;; 一条指令放进函数里经 frontend 解析与校验: 通过为 #f, 否则为第一条错误消息
 (define (error-of syntax line)
@@ -38,3 +42,15 @@
   (check-accepted 'sexp '("(add x0 x1 x2)" "(stxr w2 x1 (x0))" "(dup z0.D x1)" "(ldr x0 (x1 8))"))
   (check-rejected 'sexp '("(stxr w1 x1 (x0))" "(ldp x1 x1 (x0))" "(dup z0.D w1)"
                           "(lastb w0 p2 z0.D)" "(ldr x0 (x0 8 !))")))
+
+;; 虚拟寄存器的代号 (grammar/util/print.rkt virtual-numbering): 列表成员连号、组按大小
+;; 对齐。原先依次取空号, v2 被占时 {v.a.16b, v.b.16b} 印成 {v0.16b, v2.16b}, z0 被占时
+;; z.a*2 印成 {z1.h-z2.h}, 校验拒收、use-def 退回旧实现
+(test-case "stand-in numbers keep register lists consecutive and groups aligned"
+  (check-accepted 'gnu '("tbl v.d.16b, {v.a.16b, v.b.16b}, v2.16b"
+                         "tbl v1.16b, {v.a.16b, v.b.16b, v.c.16b}, v.d.16b"
+                         "ld1 {v.a.4s, v.b.4s}, [x1]" "tbl v0.16b, {v1.16b, v.b.16b}, v.c.16b"
+                         "add z.a*2.h, z.a*2.h, z0.h"))
+  (define-values (nodes _s)
+    (parse-gnu-line/state "tbl v.d.16b, {v.a.16b, v.b.16b}, v2.16b" "t" 1 (make-gnu-state)))
+  (check-equal? (instruction-roles (current-grammar) (findf ast-ins? nodes)) '(def use use)))
