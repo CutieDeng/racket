@@ -1,7 +1,7 @@
 #lang racket
 ;; Public openssl/x509 read API: parse the mtls/ocsp vectors and check the
 ;; exposed fields + PEM/DER round-trip.
-(require racket/runtime-path openssl/x509
+(require racket/runtime-path openssl/x509 net/base64
          (only-in (file "../../../collects/openssl/private/rktcrypto-verify.rkt") verify-chain)
          (only-in (file "../../../collects/openssl/private/rktcrypto-ffi.rkt") rktcrypto_p256_ecdsa_verify)
          (only-in (file "../../../collects/openssl/private/rktcrypto-der.rkt")
@@ -96,7 +96,25 @@
   (check! "SEC1 EC key PEM round-trips"
           (equal? (cons 'p256 k) (pem->private-key (ec-private-key->pem k))))
   (check! "PKCS#8 EC key PEM round-trips"
-          (equal? (cons 'p256 k) (pem->private-key (ec-private-key->pkcs8-pem k)))))
+          (equal? (cons 'p256 k) (pem->private-key (ec-private-key->pkcs8-pem k))))
+  ;; RFC 5915: standalone SEC1 names its curve in [0] and carries the public
+  ;; key in [1], as OpenSSL writes it (and as OpenSSL needs it to load).
+  (check! "SEC1 EC key PEM carries [0] prime256v1 and [1] public key"
+          (let* ([pem (ec-private-key->pem k)]
+                 [der (base64-decode (string->bytes/latin-1
+                                      (cadr (regexp-match #rx"-----BEGIN [A-Z ]+-----(.*)-----END" pem))))])
+            (and (regexp-match? (regexp-quote #"\xa0\x0a\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07") der)
+                 (regexp-match? (regexp-quote #"\xa1\x44\x03\x42\x00\x04") der))))
+  ;; A SEC1 key without parameters -- what ec-private-key->pem wrote before --
+  ;; still reads as P-256 (RFC 5915 fixes privateKey at 32 octets for P-256).
+  (check! "SEC1 EC key without parameters (earlier writer output) reads as P-256"
+          (equal? (cons 'p256 k)
+                  (pem->private-key
+                   (string-append "-----BEGIN EC PRIVATE KEY-----\n"
+                                  (bytes->string/latin-1 (base64-encode (bytes-append #"\x30\x25\x02\x01\x01\x04\x20" k)))
+                                  "-----END EC PRIVATE KEY-----\n"))))
+  (check! "ec-private-key->pem rejects a scalar that is not 32 bytes"
+          (with-handlers ([exn:fail:contract? (lambda (_) #t)]) (ec-private-key->pem (make-bytes 31 1)) #f)))
 
 (printf "openssl/x509: ~a failure(s)\n" failures)
 (when (> failures 0) (error 'test-x509-api "~a check(s) failed" failures))

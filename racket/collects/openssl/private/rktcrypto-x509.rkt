@@ -331,21 +331,95 @@
 ;; SEC1 ECPrivateKey ::= SEQUENCE { version INTEGER, privateKey OCTET STRING,
 ;;   parameters [0] EXPLICIT ECParameters OPTIONAL, publicKey [1] OPTIONAL }
 ;; curve-hint: the curve from a PKCS#8 AlgorithmIdentifier, or #f (then the
-;; [0] parameters must name it). -> (cons curve scalar), scalar padded to
-;; the field size.
+;; [0] parameters name it). -> (cons curve scalar), scalar padded to the
+;; field size. A key with neither parameters nor a hint is identified by the
+;; length of privateKey, which RFC 5915 fixes at ceil(log2(n)/8) octets: such
+;; keys are what ec-private-key->pem wrote before it added [0], and what this
+;; reader took as P-256 until the P-384/P-521 support.
 (define (sec1->key der curve-hint)
   (define kids (der-children (der-read der)))
   (define raw (der-content (cadr kids)))
   (define params (for/first ([k (in-list (cddr kids))]
                              #:when (and (der-tag-context? k) (= 0 (der-tag-number k))))
                    (car (der-children k))))
-  (define curve (or (and params (curve-oid->symbol params)) curve-hint
+  (define curve (or (and params (ec-params->curve params)) curve-hint
+                    (and (not params) (sec1-length->curve raw))
                     (error 'pem->private-key "EC private key without a named curve")))
   (define size (case curve [(p256) 32] [(p384) 48] [(p521) 66]))
   (when (> (bytes-length raw) size) (error 'pem->private-key "EC private key longer than the field"))
   (cons curve (if (< (bytes-length raw) size)
                   (bytes-append (make-bytes (- size (bytes-length raw)) 0) raw)
                   raw)))
+;; privateKey length -> curve, for a SEC1 key that carries no parameters.
+(define (sec1-length->curve raw)
+  (case (bytes-length raw) [(32) 'p256] [(48) 'p384] [(66) 'p521] [else #f]))
+
+;; ECParameters ::= CHOICE { namedCurve OID, specifiedCurve SpecifiedECDomain, ... }
+;; (RFC 3279, SEC1 C.2). macOS LibreSSL writes PKCS#8 EC keys with the curve
+;; spelled out. An explicit curve is accepted only when it is exactly P-256,
+;; P-384 or P-521: prime, coefficients a and b, base point and order must all
+;; match; the optional seed and cofactor are not compared.
+(define (ec-params->curve d)
+  (case (der-tag d)
+    [(#x06) (curve-oid->symbol d)]
+    [(#x30) (define k (specified-domain-key d))
+            (or (and k (for/first ([c (in-list explicit-curves)] #:when (equal? k (cdr c))) (car c)))
+                (error 'pem->private-key "unsupported EC curve (explicit parameters)"))]
+    [else (error 'pem->private-key "unsupported EC curve parameters")]))
+
+;; SpecifiedECDomain ::= SEQUENCE { version, fieldID SEQ { prime-field OID, p INTEGER },
+;;   curve SEQ { a OCTET STRING, b OCTET STRING, seed BIT STRING OPTIONAL },
+;;   base OCTET STRING, order INTEGER, cofactor INTEGER OPTIONAL }
+;; -> (list p a b base order), each with leading zero octets removed, or #f
+;; when the structure does not have that shape.
+(define (specified-domain-key d)
+  (define (strip bs)
+    (let loop ([i 0]) (if (and (< i (sub1 (bytes-length bs))) (zero? (bytes-ref bs i))) (loop (add1 i)) (subbytes bs i))))
+  (with-handlers ([exn:fail? (lambda (_) #f)])
+    (define ks (der-children d))
+    (define field (der-children (list-ref ks 1)))
+    (define curve (der-children (list-ref ks 2)))
+    (unless (der-oid=? (car field) oid-prime-field) (error 'specified-domain-key "not a prime field"))
+    (list (strip (der-content (cadr field)))
+          (strip (der-content (car curve)))
+          (strip (der-content (cadr curve)))
+          (der-content (list-ref ks 3))
+          (strip (der-content (list-ref ks 4))))))
+
+(define oid-prime-field #"\x2a\x86\x48\xce\x3d\x01\x01")   ; 1.2.840.10045.1.1
+;; Reference values: `openssl ecparam -name <curve> -param_enc explicit -outform DER`
+;; (OpenSSL 3.6.3), read with the same parser.
+(define (hex->bytes h)
+  (apply bytes (for/list ([i (in-range 0 (string-length h) 2)]) (string->number (substring h i (+ i 2)) 16))))
+(define explicit-curves
+  (for/list ([c (in-list (list (cons 'p256 (string-append
+    "3081f7020101302c06072a8648ce3d0101022100ffffffff00000001000000000000000000000000ffffffffffffffff"
+    "ffffffff305b0420ffffffff00000001000000000000000000000000fffffffffffffffffffffffc04205ac635d8aa3a"
+    "93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b031500c49d360886e704936a6678e1139d26b7819f7e"
+    "900441046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a"
+    "7c0f9e162bce33576b315ececbb6406837bf51f5022100ffffffff00000000ffffffffffffffffbce6faada7179e84f3"
+    "b9cac2fc632551020101")) (cons 'p384 (string-append
+    "30820157020101303c06072a8648ce3d0101023100ffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    "fffffffffeffffffff0000000000000000ffffffff307b0430ffffffffffffffffffffffffffffffffffffffffffffff"
+    "fffffffffffffffffeffffffff0000000000000000fffffffc0430b3312fa7e23ee7e4988e056be3f82d19181d9c6efe"
+    "8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef031500a335926aa319a27a1d00896a6773a4827acd"
+    "ac73046104aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e"
+    "3872760ab73617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d"
+    "7c90ea0e5f023100ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77a"
+    "ecec196accc52973020101")) (cons 'p521 (string-append
+    "308201c3020101304d06072a8648ce3d0101024201ffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff30819f044201ffffffff"
+    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    "fffffffffffffffffffffffffc04420051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109"
+    "e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00031500d09e8800291cb85396cc6717"
+    "393284aaa0da64ba0481850400c6858e06b70404e9cd9e3ecb662395b4429c648139053fb521f828af606b4d3dbaa14b"
+    "5e77efe75928fe1dc127a2ffa8de3348b3c1856a429bf97e7e31c2e5bd66011839296a789a3bc0045c8a5fb42c7d1bd9"
+    "98f54449579b446817afbd17273e662c97ee72995ef42640c550b9013fad0761353c7086a272c24088be94769fd16650"
+    "024201fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148"
+    "f709a5d03bb5c9b8899c47aebb6fb71e91386409020101"))))])
+    (cons (car c) (or (specified-domain-key (der-read (hex->bytes (cdr c))))
+                      (error 'explicit-curves "reference parameters for ~a do not parse" (car c))))))
+
 (define (curve-oid->symbol d)
   (cond [(der-oid=? d oid-p256) 'p256]
         [(der-oid=? d oid-p384) 'p384]
@@ -362,7 +436,8 @@
     [(der-oid=? alg-oid oid-rsa-encryption) (cons 'rsa inner)]
     [(der-oid=? alg-oid oid-ec-pubkey)
      (define params (let ([ks (der-children algid)]) (and (pair? (cdr ks)) (cadr ks))))
-     (sec1->key inner (and params (= #x06 (der-tag params)) (curve-oid->symbol params)))]
+     ;; implicitlyCA (NULL) gives no curve; the SEC1 body must then name it
+     (sec1->key inner (and params (not (= #x05 (der-tag params))) (ec-params->curve params)))]
     ;; RFC 8410: the key is an OCTET STRING holding CurvePrivateKey (the 32-byte seed)
     [(der-oid=? alg-oid oid-ed25519)
      (define seed (der-content (der-read inner)))

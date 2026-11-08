@@ -83,8 +83,21 @@
   (get-output-string o))
 ;; SEC1 ECPrivateKey { version=1, privateKey OCTET STRING(scalar) }.
 (define (sec1-ec-der scalar) (d-seq (d-int-small 1) (tlv #x04 scalar)))
+;; Standalone SEC1 ECPrivateKey (RFC 5915): version, privateKey, [0] the named
+;; curve, [1] the public key -- the form OpenSSL writes. RFC 5915 requires the
+;; parameters; without them neither OpenSSL nor pem->private-key can tell the
+;; curve. (Inside PKCS#8 the AlgorithmIdentifier names it, so sec1-ec-der
+;; stays minimal there.)
 (define (ec-private-key->pem scalar)
-  (der->pem-body (sec1-ec-der scalar) "EC PRIVATE KEY"))
+  (unless (and (bytes? scalar) (= 32 (bytes-length scalar)))
+    (raise-argument-error 'ec-private-key->pem "(bytes-length/c 32)" scalar))
+  (define pub (make-bytes 65))
+  (unless (eqv? 1 (rktcrypto_p256_pubkey pub scalar))
+    (raise-argument-error 'ec-private-key->pem "valid P-256 private scalar" scalar))
+  (der->pem-body (d-seq (d-int-small 1) (tlv #x04 scalar)
+                        (d-ctx-explicit 0 (d-oid oid-p256))
+                        (d-ctx-explicit 1 (d-bitstring pub)))
+                 "EC PRIVATE KEY"))
 ;; PKCS#8 PrivateKeyInfo { version=0, {ecPublicKey, prime256v1}, OCTET STRING(SEC1) }.
 (define (ec-private-key->pkcs8-pem scalar)
   (der->pem-body (d-seq (d-int-small 0)
