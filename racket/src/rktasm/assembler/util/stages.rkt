@@ -472,9 +472,7 @@
     (define config
       (make-pipeline-config
        #:abi abi
-       #:spill (if (as-options-allow-spill? opts)
-                   default-spill-config
-                   (spill-config #f 0 'none))
+       #:spill (if (as-options-allow-spill? opts) default-spill-config no-spill-config)
        #:max-iters (as-options-max-regalloc-iters opts)
        #:debug-level (as-options-regalloc-debug opts)))
     ;; 运行 pipeline 并传入 abi-info-map 用于假溢出分析；
