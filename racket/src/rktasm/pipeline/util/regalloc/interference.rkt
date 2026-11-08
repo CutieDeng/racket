@@ -12,6 +12,7 @@
 (require "../../../semantic/util/control-flow.rkt"
          "../../../semantic/util/use-def.rkt"
          (only-in "exclusive-window.rkt" exclusive-access)
+         (only-in "../../../grammar/util/use-def.rkt" instruction-sequences/cached)
          "../../../parser/util/ast.rkt"
          "liveness.rkt"
          "types.rkt"
@@ -418,9 +419,7 @@
                 (for/fold ([g g])
                           ([def-ref (in-list defs)])
                   (define def-id (reg-ref->reg-id def-ref))
-                  (when (not (eq? (reg-id-class def-id) class))
-                    (set! g g))  ; 跳过非本类
-                  (if (not (eq? (reg-id-class def-id) class))
+                  (if (not (eq? (reg-id-class def-id) class))  ; 跳过非本类
                       g
                       (let ([def-idx (reg-om-ref class-reg-index def-id #f)])
                         (if (not def-idx)
@@ -538,24 +537,28 @@
 
   (unbox result))
 
-;; 收集寄存器组
+;; 收集寄存器组: 寄存器列表 ({v0.16b, v1.16b}, use-def 的组), 与编码要求连号的
+;; 单个寄存器操作数 (CASP 的 <Xs>, <X(s+1)>; 首号按编码对齐, grammar/util/use-def.rkt
+;; register-sequences)。只收有虚拟寄存器的组
 (define (collect-reg-groups fn reg-index)
   (define groups (pvector-empty))
+  (define (add! members alignment)
+    (when (for/or ([m (in-list members)]) (reg-id-virtual? m))
+      (set! groups (pvector-cons-right groups (make-reg-group members #:alignment alignment)))))
   (fn-for-each-block fn
     (lambda (block)
       (for ([ins (in-pvector (basic-block-instructions block))])
         (when (ast-ins? ins)
           (define use-def (extract-use-def ins))
-          (define ud-groups (use-def-groups use-def))
-          (for ([grp (in-list ud-groups)])
+          (for ([grp (in-list (use-def-groups use-def))])
             (define refs (cadr grp))
             (when (> (length refs) 1)
-              (define members
-                (for/list ([ref (in-list refs)])
-                  (reg-ref->reg-id ref)))
-              (when (for/or ([m (in-list members)]) (reg-id-virtual? m))
-                (define group (make-reg-group members))
-                (set! groups (pvector-cons-right groups group)))))))))
+              (add! (map reg-ref->reg-id refs) 1)))
+          (define operands (ast-ins-operands ins))
+          (for ([seq (in-list (instruction-sequences/cached ins))])
+            (define ops (for/list ([i (in-list (cdr seq))]) (list-ref operands i)))
+            (when (andmap ast-reg? ops)
+              (add! (map ast-reg->reg-id ops) (car seq))))))))
   groups)
 
 ;; 收集 move 边

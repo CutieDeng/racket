@@ -350,7 +350,13 @@
              (precolored-reg? alias)
              (< degree k))))
 
+  (define (group-member? r)
+    (for*/or ([g (in-pvector (ig-get-groups ig))] [m (in-list (reg-group-members g))])
+      (equal? m r)))
+
   (cond
+    ;; 寄存器组的成员按组着色 (assign-group-colors), 不合并
+    [(or (group-member? u) (group-member? v)) #f]
     ;; 如果合并会导致 live-across-call 的虚拟寄存器被分配到 caller-saved，禁止
     [(and ui (intbits-ref (allocator-state-precolored state) ui))
      (cond
@@ -493,65 +499,65 @@
   (define state-after-groups (assign-group-colors state abi))
   (assign-individual-colors state-after-groups abi))
 
+;; 寄存器组 (寄存器列表; CASP 的 <Xs>, <X(s+1)> 等): 成员取连号的物理寄存器, 首号是
+;; 对齐的倍数。颜色是可分配寄存器的序号, 跳过 ABI 禁用的寄存器 (x16-x18 ...), 连号的
+;; 颜色未必是连号的寄存器, 故按物理号找; 物理寄存器成员定死它的号, 虚拟成员的号须
+;; 可分配、不与邻居同色、满足跨调用约束。找不到时组内虚拟成员都溢出。
+;; 组成员不参与合并 (can-coalesce?), 颜色直接记在成员上。
 (define (assign-group-colors state abi)
   (define ig (allocator-state-ig state))
-  (define groups (ig-get-groups ig))
-  (define k (allocator-state-k state))
-
-  (define reg->group
-    (for*/fold ([m reg-om-empty])
-               ([group (in-pvector groups)]
-                [mem (in-list (reg-group-members group))])
-      (reg-om-set m mem group)))
-
+  (define class (class-ig-class ig))
+  (define num-regs (reg-class-config-num-regs (abi-get-class-config abi class)))
+  (define callee-saved-colors (compute-callee-saved-colors abi class))
   (for/fold ([st state])
-            ([group (in-pvector groups)])
+            ([group (in-pvector (ig-get-groups ig))])
     (define members (reg-group-members group))
-    (define group-size (length members))
     (define alignment (reg-group-alignment group))
+    (define used
+      (for*/fold ([used intbits-empty])
+                 ([m (in-list members)]
+                  [neighbor (in-list (effective-neighbors st m))]
+                  #:unless (member neighbor members))
+        (define color (reg-om-ref (allocator-state-color-map st) (get-alias st neighbor) #f))
+        (if color (intbits-set used color) used)))
+    ;; 成员 m 能否落在物理寄存器 p: 返回它的颜色 (物理成员为 'fixed), 否则 #f
+    (define (fit m p)
+      (cond
+        [(reg-id-physical? m) (and (eqv? (reg-id-id m) p) 'fixed)]
+        [else
+         (define c (and (< p num-regs) (abi-reg->color abi class p)))
+         (define allowed (allowed-colors st m abi class callee-saved-colors))
+         (and c
+              (not (intbits-ref used c))
+              (or (not allowed) (intbits-ref allowed c))
+              c)]))
+    (define colors
+      (for*/first ([p0 (in-range 0 num-regs alignment)]
+                   [cs (in-value (for/list ([m (in-list members)] [i (in-naturals)])
+                                   (fit m (+ p0 i))))]
+                   #:when (andmap values cs))
+        cs))
+    (for/fold ([s st])
+              ([m (in-list members)]
+               [c (in-list (or colors (map (lambda (_) #f) members)))]
+               #:when (reg-id-virtual? m))
+      (define idx (reg-om-ref (allocator-state-reg-index s) m #f))
+      (cond
+        [(not idx) s]
+        [c (struct-copy allocator-state s
+                        [color-map (reg-om-set (allocator-state-color-map s) m c)]
+                        [colored-nodes (intbits-set (allocator-state-colored-nodes s) idx)])]
+        [else (struct-copy allocator-state s
+                           [spilled-nodes (intbits-set (allocator-state-spilled-nodes s) idx)])]))))
 
-    (define used-colors
-      (for/fold ([used intbits-empty])
-                ([m (in-list members)])
-        (for/fold ([u used])
-                  ([neighbor (in-list (effective-neighbors st m))])
-          (if (member neighbor members)
-              u
-              (let* ([alias (get-alias st neighbor)]
-                     [neighbor-group (reg-om-ref reg->group alias #f)]
-                     [neighbor-color (reg-om-ref (allocator-state-color-map st) alias #f)])
-                (cond
-                  [(and neighbor-group neighbor-color)
-                   (define ng-size (length (reg-group-members neighbor-group)))
-                   (define ng-first-member (car (reg-group-members neighbor-group)))
-                   (define ng-start (reg-om-ref (allocator-state-color-map st) ng-first-member #f))
-                   (if ng-start
-                       (for/fold ([u* u]) ([c (in-range ng-start (+ ng-start ng-size))])
-                         (intbits-set u* c))
-                       u)]
-                  [neighbor-color (intbits-set u neighbor-color)]
-                  [else u]))))))
-
-    (define start-color (find-consecutive-colors k group-size alignment used-colors))
-
-    (if start-color
-        (for/fold ([s st])
-                  ([m (in-list members)]
-                   [offset (in-naturals)])
-          (define color (+ start-color offset))
-          (define idx (reg-om-ref (allocator-state-reg-index s) m #f))
-          (struct-copy allocator-state s
-                       [color-map (reg-om-set (allocator-state-color-map s) m color)]
-                       [colored-nodes (if idx
-                                          (intbits-set (allocator-state-colored-nodes s) idx)
-                                          (allocator-state-colored-nodes s))]))
-        (for/fold ([s st])
-                  ([m (in-list members)])
-          (define idx (reg-om-ref (allocator-state-reg-index s) m #f))
-          (if (and idx (reg-id-virtual? m))
-              (struct-copy allocator-state s
-                           [spilled-nodes (intbits-set (allocator-state-spilled-nodes s) idx)])
-              s)))))
+;; 跨调用存活的虚拟寄存器可用的颜色: 只排除被调用实际 clobber 的物理寄存器; 没有
+;; clobber 信息时退回 callee-saved。不跨调用时为 #f (不受限)
+(define (allowed-colors st reg abi class callee-saved-colors)
+  (and (reg-om-ref (allocator-state-reg-index st) reg #f)
+       (effective-live-across-call? st reg)
+       (let ([cu (effective-clobber-union st reg)])
+         (or (and cu (compute-colors-excluding-phys abi class cu))
+             callee-saved-colors))))
 
 (define (assign-individual-colors state abi)
   (define stack (allocator-state-select-stack state))
@@ -572,15 +578,9 @@
     (if (or already-colored? already-spilled?)
         st
         (let* ([idx (reg-om-ref (allocator-state-reg-index st) reg #f)]
-               [is-live-across-call? (and idx (effective-live-across-call? st reg))]
                ;; clobber-aware：跨调用值只排除被实际 clobber 的物理寄存器；
                ;; 无 clobber 信息时退回保守的 callee-saved-only。
-               [allowed-colors
-                (if is-live-across-call?
-                    (let ([cu (effective-clobber-union st reg)])
-                      (or (and cu (compute-colors-excluding-phys abi class cu))
-                          callee-saved-colors))
-                    #f)]
+               [allowed-colors (allowed-colors st reg abi class callee-saved-colors)]
                [used-colors
                 (for/fold ([used intbits-empty])
                           ([neighbor (in-list (effective-neighbors st reg))])

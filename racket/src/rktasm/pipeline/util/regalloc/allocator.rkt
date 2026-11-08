@@ -22,7 +22,6 @@
          *criticality-map*
          compute-colors-excluding-phys
          is-callee-saved-physical?
-         find-consecutive-colors
          compute-callee-saved-colors
          format-reg-id
          format-phys-reg)
@@ -93,16 +92,6 @@
               [callee-saved (and cfg (reg-callee-saved cfg))])
          (and callee-saved
               (intbits-ref callee-saved (reg-id-id reg))))))
-
-(define (find-consecutive-colors k n alignment used-colors)
-  (for/first ([start (in-range 0 (- k (sub1 n)))]
-              #:when (and (= 0 (remainder start alignment))
-                         (consecutive-colors-available? start n used-colors)))
-    start))
-
-(define (consecutive-colors-available? start n used-colors)
-  (for/and ([c (in-range start (+ start n))])
-    (not (intbits-ref used-colors c))))
 
 (define (compute-callee-saved-colors abi class)
   (define cfg (abi-get-class-config abi class))

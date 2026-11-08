@@ -11,6 +11,12 @@
 ;; 有读有写的为 def+use。同一寄存器出现几次 (破坏性操作的 <Zdn> 两次, SQDECD
 ;; 的 <Xdn>/<Wdn> 两个视图) 时, 角色落在第一次, 之后的只读。没有寄存器 display
 ;; 的操作数为 #f。
+;;
+;; register-sequences: 编码要求连号、写在不同操作数里的通用寄存器 (CASP 的 <Xs>,
+;; <X(s+1)> 与 <Xt>, <X(t+1)>; MRRS 的 <Xt>, <Xt+1>): 同名带序号、由同一字段编码
+;; 的 display (check.rkt sequence-displays)。返回 (listof (cons 对齐 (listof 操作数
+;; 下标))), 下标按序号; 首个寄存器号须是个数的倍数 (ARM ARM, check.rkt 第 8 节)。
+;; 寄存器列表 ({<Vt>, <Vt2>}) 在一个操作数里, 不在其中 (use-def 按列表分组)。
 
 (require racket/list
          racket/match
@@ -23,7 +29,9 @@
 
 (provide instruction-roles
          instruction-roles/encoding
-         instruction-match)
+         instruction-match
+         instruction-match-info
+         register-sequences)
 
 ;; 第一个通过检查的 (values 编码 绑定 区间), 或 (values #f #f #f)。寄存器列表
 ;; 先按逗号写法匹配, 不成再按区间写法 (print.rkt)
@@ -48,6 +56,24 @@
       (values (car hit) (cdr hit) spans)
       (values #f #f #f)))
 
+;; 匹配结果 (编码 绑定 操作数区间) 的连号通用寄存器
+(define (register-sequences e binds spans)
+  (define seqs (if e (sequence-displays (encoding-encoded-in e)) (hash)))
+  (define members                       ; (list 字段 序号 操作数下标 个数)
+    (for*/list ([b (in-list (or binds '()))]
+                [s (in-value (hash-ref seqs (binding-display b) #f))]
+                #:when (and s (regexp-match? #rx"^<[XW]" (binding-display b)))
+                [oi (in-value (for/first ([span (in-list spans)] [i (in-naturals)]
+                                          #:when (and (>= (binding-start b) (car span))
+                                                      (<= (binding-end b) (cdr span))))
+                                i))]
+                #:when oi)
+      (list (caddr s) (car s) oi (cadr s))))
+  (for*/list ([grp (in-list (group-by car members))]
+              [ois (in-value (map caddr (sort grp < #:key cadr)))]
+              #:when (> (length (remove-duplicates ois)) 1))
+    (cons (cadddr (car grp)) ois)))
+
 (define (instruction-roles g ins)
   (define-values (e roles) (instruction-roles/encoding g ins))
   roles)
@@ -56,6 +82,11 @@
 (define (instruction-roles/encoding g ins)
   (define-values (e binds spans) (instruction-match g ins))
   (values e (roles-of e binds spans ins)))
+
+;; (values 编码 角色列表 连号寄存器), 没有匹配时 (values #f #f '())
+(define (instruction-match-info g ins)
+  (define-values (e binds spans) (instruction-match g ins))
+  (values e (roles-of e binds spans ins) (register-sequences e binds spans)))
 
 (define (roles-of e binds spans ins)
   (and e
@@ -91,11 +122,13 @@
 (provide (struct-out grammar-use-def-impl)
          current-grammar-use-def-impl
          instruction-effects/cached
-         instruction-roles/cached)
-(struct grammar-use-def-impl (instruction-effects/cached instruction-roles/cached))
+         instruction-roles/cached
+         instruction-sequences/cached)
+(struct grammar-use-def-impl (instruction-effects/cached instruction-roles/cached instruction-sequences/cached))
 (define current-grammar-use-def-impl (make-parameter #f))
 (define (grammar-use-def-impl-of who)
   (or (current-grammar-use-def-impl)
       (error who "no implementation installed for grammar/component/use-def.rkt (require driver/wiring.rkt)")))
 (define (instruction-effects/cached a0) ((grammar-use-def-impl-instruction-effects/cached (grammar-use-def-impl-of 'instruction-effects/cached)) a0))
 (define (instruction-roles/cached a0) ((grammar-use-def-impl-instruction-roles/cached (grammar-use-def-impl-of 'instruction-roles/cached)) a0))
+(define (instruction-sequences/cached a0) ((grammar-use-def-impl-instruction-sequences/cached (grammar-use-def-impl-of 'instruction-sequences/cached)) a0))

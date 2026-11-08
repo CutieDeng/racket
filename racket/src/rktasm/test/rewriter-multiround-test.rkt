@@ -421,6 +421,67 @@ C
                 "  cbnz w.s, retry"
                 "  mov x0, x.old")))
 
+;; CASP: <Xs>, <X(s+1)> 与 <Xt>, <X(t+1)> 须是偶数起始的连号寄存器 (审查的 casp.asm)
+(define casp-source
+  (frameless "cp"
+             (list "  mov x.p, x0"
+                   "  add x.e0, x1, #1" "  add x.e1, x1, #2"
+                   "  add x.n0, x2, #3" "  add x.n1, x2, #4"
+                   "  casp x.e0, x.e1, x.n0, x.n1, [x.p]"
+                   "  add x0, x.e0, x.e1")))
+
+;; x0-x15 在 casp 处都被占用: 对只能取 x19 之后; 颜色 16、17 是 x19、x20 (x16-x18
+;; 不可分配), 颜色连号而寄存器号是奇数起始
+(define casp-high-source
+  (lines ".text" ".asmp.function cp2 abi=aapcs64 export" "cp2:"
+         "  .save all"
+         "  mov x.p, x0"
+         "  add x.e0, x1, #1" "  add x.e1, x1, #2"
+         "  add x.n0, x2, #3" "  add x.n1, x2, #4"
+         (rng 13 (lambda (i) (format "  add x~a, x1, #~a" (+ i 3) (+ i 3))))
+         "  casp x.e0, x.e1, x.n0, x.n1, [x.p]"
+         "  add x.r, x.e0, x.e1, lsl #1"
+         (rng 13 (lambda (i) (format "  add x.r, x.r, x~a" (+ i 3))))
+         "  add x.r, x.r, x1"
+         "  add x.r, x.r, x2"
+         "  mov x0, x.r"
+         "  .restore all"
+         "  ret"
+         ".asmp.end_function"))
+
+(define casp-c #<<C
+#include <stdint.h>
+#include <stdio.h>
+uint64_t cp(uint64_t *p, uint64_t a, uint64_t b);
+uint64_t cp2(uint64_t *p, uint64_t a, uint64_t b);
+static uint64_t m[2] __attribute__((aligned(16)));
+int main(void) {
+  int bad = 0;
+  for (uint64_t a = 0; a < 1000; a++) {
+    uint64_t b = a * 7 + 1; int hit = (a % 3) != 0;
+    m[0] = hit ? a + 1 : a; m[1] = a + 2;
+    uint64_t o0 = m[0], o1 = m[1];
+    if (cp(m, a, b) != o0 + o1) bad++;
+    if (hit ? (m[0] != b + 3 || m[1] != b + 4) : (m[0] != o0 || m[1] != o1)) bad++;
+    m[0] = hit ? a + 1 : a; m[1] = a + 2;
+    o0 = m[0]; o1 = m[1];
+    uint64_t want = o0 + 2 * o1 + a + b;
+    for (uint64_t i = 3; i <= 15; i++) want += a + i;
+    if (cp2(m, a, b) != want) bad++;
+    if (hit ? (m[0] != b + 3 || m[1] != b + 4) : (m[0] != o0 || m[1] != o1)) bad++;
+  }
+  printf("bad=%d\n", bad); return bad != 0;
+}
+
+C
+  )
+
+;; 输出里各 casp 的四个寄存器号
+(define (casp-registers asm)
+  (for/list ([m (in-list (regexp-match* #px"casp x(\\d+), x(\\d+), x(\\d+), x(\\d+)" asm
+                                        #:match-select cdr))])
+    (map string->number m)))
+
 ;; ldaxr 与 stlxr 之间的指令文本
 (define (window-lines asm)
   (define ls (string-split asm "
@@ -474,6 +535,15 @@ C
 
    (test-case "溢出区超过 256 字节"
      (run-native-case (list many-source) many-c))
+
+   (test-case "CASP 的寄存器对是偶数起始的连号寄存器"
+     (for ([src (list casp-source casp-high-source)])
+       (define regs (casp-registers (assemble-text src)))
+       (check-equal? (length regs) 1)
+       (match-define (list s s1 t t1) (car regs))
+       (check-true (and (even? s) (= s1 (add1 s)) (even? t) (= t1 (add1 t)))
+                   (format "casp x~a, x~a, x~a, x~a" s s1 t t1)))
+     (run-native-case (list casp-source casp-high-source) casp-c))
 
    (test-case "LL/SC 窗口里引用的值不溢出, 窗口内没有访存"
      (define body (window-lines (assemble-text cas-source)))
