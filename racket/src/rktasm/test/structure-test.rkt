@@ -1,7 +1,7 @@
 #lang racket/base
 ;; test/structure-test.rkt — 三层结构 (docs/design-structure.md) 的机器检查:
 ;;   模块 = util + component (+ data/、README.md); driver 只在顶层 driver/, 谁都不 require 它
-;;   (入口垫片 cli/as.rkt 只转发); util 纯; util 只 require util; 组件之间不 require (经
+;;   (入口垫片 cli/as.rkt 只转发; 结构外的文件只可 require driver/wiring.rkt); util 纯; util 只 require util; 组件之间不 require (经
 ;;   接口参数, driver/wiring.rkt 装上; 每个接口参数都装了)。
 
 (require rackunit racket/runtime-path racket/list racket/string racket/path racket/file)
@@ -82,6 +82,17 @@
     (define body (let ([b (cdddr form)]) (if (and (= 1 (length b)) (pair? (car b)) (eq? (caar b) '#%module-begin)) (cdar b) b)))
     (for ([e (in-list body)])
       (check-not-false (and (pair? e) (memq (car e) '(require provide module+))) (format "~a: not a forwarding form: ~s" s e)))))
+
+;; driver/ 只被 driver/ 与 cli/ require; 结构外的文件 (test/、research/、lib/、benchmark/ 等) 也一样,
+;; 只有装配接口的 driver/wiring.rkt 例外 (§5: 用到组件的测试、基准与脚本 require 它)
+(test-case "no file outside driver/ and cli/ requires a driver module other than driver/wiring.rkt"
+  (check-equal? (for*/list ([f (in-list (rkt-files ROOT))]
+                            #:unless (regexp-match? #rx"^(driver|cli)/" (rel f))
+                            [t (in-list (local-requires f))]
+                            #:when (regexp-match? #rx"^driver/" t)
+                            #:unless (equal? t "driver/wiring.rkt"))
+                  (format "~a requires ~a" (rel f) t))
+                '()))
 
 ;; util 的「纯」(docs/design-structure.md §0; 同 pi2): 可读参数、current-directory、getenv,
 ;; 函数内局部可变 (含写字符串端口); 不许文件系统 / 进程 / 网络 / 线程与同步 / 时钟与随机 /
