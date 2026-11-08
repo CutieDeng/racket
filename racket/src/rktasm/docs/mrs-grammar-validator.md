@@ -80,7 +80,7 @@ util 不读写文件、无模块级可变状态；store 与角色缓存是有状
 - 汇编器与 ARM ARM 的出入（clang∧gas 为验收标准）沿用已有例外表。
 - B1 不改变能进入下游的指令集合：AST 仍由 gnu-parser 产生（B2b 补齐，§8）。
 - 特性：MRS 收的编码多于 clang 21 与 gas 2.42 认识的（SVE2p3、LUTv3 等），校验不按目标特性筛；这些指令按 MRS 语法收下，汇编器不收（§7 表中的 43 行）。
-- `<systemreg>`：Instructions.json 只列两个代表名（ACTLR_EL3、ACTLR_EL2）。生成时把这些选项的候选换成 `sysreg-table.rktd`（Registers.json 导出，676 个具名寄存器）的全部名字；名字到编码仍由 `syntax/component/sysreg.rkt` 查。
+- `<systemreg>`：Instructions.json 只列两个代表名（ACTLR_EL3、ACTLR_EL2）。生成时把这些选项的候选换成 `sysreg-table.rktd`（Registers.json 导出，1515 个具名寄存器，含展开的带下标族；§12）的全部名字；名字到编码仍由 `syntax/component/sysreg.rkt` 查。
 
 ## 6. B2a：按编码的读写角色
 
@@ -239,3 +239,46 @@ LD64B/ST64B/ST64BV/ST64BV0 的 Xt 指 Xt..Xt+7，八个寄存器成组（`group?
 **R3-2**：虚拟寄存器名只收字母、数字、下划线；原先 `x.n!` 读成名为 `n!` 的寄存器，写回记号丢失。
 
 **实测**。评审 5 的程序（`scratchpad review-5/t`）：omul n=40 包装后 bad 33000→0；手写序言 m30man、FP 局部量 fpl30 由段错误到 bad=0；f60 由内部错误到 bad=0；naked n=40 不再用 x18。CASP 与 MUL .H 按元素用虚拟寄存器在压力下分配，运行结果与 C 一致。新增用例在 test/regalloc-spill-native-test.rkt（16 例）与 test/regalloc-roles-e2e-test.rkt（可伸缩溢出、`x.n!`）。
+
+## 12. 评审 1 C 组：校验的误收与误拒（2026-11-08）
+
+验收标准不变：clang 21（llvm-mc）与 GNU as 2.42 都收的行收，任一拒的行拒。
+
+**no-syntax 一律拒**（R1-3、R3-3、R3-4、R1-10）：`'mrs` 模式下 MRS 语法匹配不上的行原先回退旧实现，旧实现误收浮点常数（`fmov d0, #0.1`）、`ptrue p0.s, #32`、`chkfeat x0`、`ld1 {w0}[1]` 等，且这些行里的架构名仍按标号处理（`prfb pldl1keep, …` 报未定义标号）。现在 `'mrs` 模式下报错；旧实现只在 `'compare` 模式对照。为此先补 MRS 写法与两个汇编器都收的拼写之间的差（`normalize.rkt`）：`#+4`、`#- 4`、`# -4`、`lsl#12`、`[ x1 ]`、`{ v0.16b }`、内存操作数的 `, lsl #0]`、AdvSIMD/标量 `fcm<cc> …, #0`（换成 `#0.0`；SVE 与 `fcmp` 不换，clang 拒）、PSEL 的 `pn8, pn9`（两个都写 pn 时换成 p；只写一个 GNU as 拒）、`uxtb x0, w1`（换成 w 目的，结果相同）。虚拟寄存器改在转小写之前编号：名字区分大小写（与解析器同），原先 `w.km` 与 `x.Km` 编成同一个号，新加的写回重叠检查因此误拒 `crypto/asm/cast5.asm`。SVE 的 `<pattern>`、`<prfop>` 数值写法补 `#`（`cntb x0, #31`，MRS 写成不带 `#` 的整数；`compile.rkt` 更正 7）。
+
+**取值**（`check.rkt` 的 value-rule）：
+- R1-1 多寄存器 `#imm, MUL VL`：值须为寄存器个数 n 的倍数，值/n 在字段内（`ld2d … #2, mul vl` 收、`#1` 拒）。
+- R1-2 下标与 `<T>` 共用 imm5/imm4/tsz：上限按 `<T>` 或文本里的元素定（`dup v0.4s, v1.s[4]` 拒、`dup z0.b, z1.b[63]` 收）；EXT 的 .8B 0–7；SVE DUP（索引）64/字节−1；DUPQ 16/字节−1；PSEL 16/字节−1；FCMLA。
+- 浮点常数（R1-3）：FMOV（标量、向量、SVE）立即数须能编码为 imm8；`compile.rkt` 把 FMOV 浮点写法的 `<imm>` 改指 `Real`。
+- SVE DUP/CPY 立即数：不写移位时 .B 收 (−256, 256)、其余 [−128, 127] 或 [−32768, 32512] 内 256 的倍数（.H 另收 32768–65535）；.B 不能带非零移位。MOV（ORR 别名）须是位掩码立即数。
+- 其他：`msr daifset/daifclr` 0–15、其余 PSTATE 字段 0–1；LD64B/ST64B* 的 `<Xt>` 为 ≤22 的偶数；MOVT ZT0 的 `<offs>` 0–56 步 8；SVE 计数 `mul #` 1–16（R3-5）；DSB nXS 的 `#imm` ∈ {16, 20, 24, 28}；PRFM（寄存器偏移）`#imm` 0–23；四寄存器窄化移位（SQRSHR 等 `_mz4_`）按源元素 1–32/1–64；整数写的 PC 偏移：分支与 LDR 字面量为 4 的倍数、ADRP 为 4096 的倍数。
+
+**寄存器编号**（`check.rkt` 的 register-number-violations）：
+- R1-6 `x31`/`w31` 不是寄存器名（LDFF1 `[Xn, Xm]` 的 `<Xm>` 两个汇编器都收，例外）。
+- R1-9 写回寻址的基址也是传送寄存器、LDP 两个目的相同、STXR/STXP 状态寄存器与传送/基址重叠、MOPS 三个寄存器不两两不同：拒（按编码的 pair-rules 表，LDP/LDPSW/LDNP/STP 的规则不同，逐条对过 clang 与 GNU as）。
+- R1-7 成对寄存器以 xzr 开头：只有 SYSP/TLBIP 收 `xzr, xzr`；CASP/MRRS/MSRR 的 `x30, xzr` 一类由 `compile.rkt` 生成带 XZR/WZR 候选的副本后按 31 号查。
+- R1-8 ZERO 瓦片号按元素（.B 0、.H 0–1、.S 0–3、.D 0–7）；`.H` 补瓦片列表。
+- IC/TLBI 的寄存器有无按操作名（`*all*` 不带）；TLBIP 必须带寄存器对；SYSP 的 Cn 为 C8/C9。
+- MOPS 的寄存器（SET* 的值 `<Xs>` 除外）与成对原子（LDSETP、SWPP、RCW*P …）的寄存器不能是 xzr。
+
+**重定位**（R1-5）：只在 `<label>`、ADD 立即数（`:lo12:`）、LDR/STR/PRFM 无符号偏移、MOVZ/MOVK/MOVN 处收；原先任何整数位置都收（`and x0, x1, #:lo12:s`）。
+
+**寄存器列表区间**（R1-4）：`{a-b}` 两端须同种类、同元素后缀且 a ≠ b（`normalize.rkt` 与 `gnu-parser.rkt` 都查）。
+
+**系统寄存器**（R1-13）：`gen-sysreg-table.rkt` 展开带下标的族（`pmevcntr<n>_el0`、`amevcntr0<m>_el0`、`brbinf<n>_el1` …），表由 676 个名字增到 1515 个（新增的 551 个按 LLVM 的编码对过，0 不一致）；另生成 `sysreg-access.rktd` 记读写方向。MRS 只收可读的、MSR 只收可写的、MRRS/MSRR 只收 128 位的；通用名 `s<op0>_<op1>_c<n>_c<m>_<op2>` 的前导零拒（clang 拒）。
+
+**匹配与解析**：`match.rkt` 的可省空白在字母与字母数字之间不可省；`gnu-parser.rkt` 读 `#-0x10`、`#- 4`、`# -4`、`lsl#12`/`uxtw#2`、二段写法的 `mul`。
+
+**实测**：
+- 评审的合成探测（p0 879 行、q 5627 行起）：p0 879→2、q 5627→113，余下全是 GNU as 2.42 不认识的编码上的 `x31`（见下）。
+- 评审手写批次 1180 行（clang∧gas 逐行判定）：C 组开始时不一致 164 行，现 58 行：GNU as 2.42 缺特性 36、解析器不收的表达式 10、两个汇编器都不认识的 MRS 指令 7、LD2Q–LD4Q 首寄存器 2、TME 2、`s1_` 通用名 1（均见下）。
+- 补充批次 t1–t16 共 614 行：不一致 19 行，同属上述几类。
+- `test/mrs-grammar-test.rkt` 新增「评审 1 C 组」用例（收 39、拒 37，每行按两个汇编器逐行判定过）。
+
+**与 clang∧gas 的已知出入**（有意保留）：
+- GNU as 2.42 不认识的编码（报 “selected processor does not support” 或未知助记符，或报与特性无关的操作数错误）按 ARM ARM 与 clang 判：FP8 `fdot`/`fmlalb`、SME2 `bfmla`/`fadd za.h`、`fmopa za.h`、`ld1q`/`st1q`、`luti` 跨步列表、`movaz`、`zero za.d[…]`、`extq`、`msr pm`、`spmevcntr<n>_el0`；这些编码上的 `x31` 拒（clang 收为 31 号，ARM ARM 无此名）。
+- LD2Q–LD4Q/ST2Q–ST4Q：GNU as 2.42 要求首寄存器为 n 的倍数、不回绕；ARM ARM 与 clang 无此限制，按后者收。
+- 两个汇编器都不认识的 MRS 指令（`gic`/`gsb`/`plbi`/`mlbi`、`sqshrun_z_mz2_`）按 MRS 收。
+- TME 的 `tcancel`/`tstart` MRS 无编码（FEAT_TME 已从 ARM ARM 撤下），拒。
+- `mrs x0, s1_0_c0_c0_0`：op0=1 不在 MRS 编码里（o0 只给 2、3），两个汇编器按 SYSL 编码收；拒。
+- 解析器不收的写法（明确报错，不产生代码）：符号加常数（`sym+4`、`#:lo12:sym+8`）、`.` 表达式（`b .+8`）、带引号的符号名、`:abs_g*:` 与 TLS 一类重定位修饰（只收 `:pg_hi21:`、`:lo12:`、`:got:`、`:got_lo12:`，与 Mach-O 写法一一对应）。

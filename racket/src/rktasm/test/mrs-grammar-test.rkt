@@ -72,6 +72,9 @@
      (check-equal? (instruction-text "add x.acc, x.acc, w.n, uxtw") "add x0, x0, w1, uxtw")
      (check-equal? (instruction-text "add x.t, x0, x.u") "add x1, x0, x2")
      (check-equal? (instruction-text "ins v.a.s@1, w2") "ins v0.s[1], w2")
+     ;; 虚拟寄存器名区分大小写 (crypto/asm/cast5.asm: 写回检查曾把两个当成一个)
+     (check-equal? (instruction-text "ldr w.km, [x.Km], #4") "ldr w0, [x1], #4")
+     (check-equal? (instruction-text "Loop: ADD x.t, X0, x.T") "add x1, x0, x2")
      (check-equal? (instruction-text "ror w0, w1, #3 // r") "ror w0, w1, #3")
      (check-false (instruction-text "1:"))
      (check-false (instruction-text "  .align 4")))
@@ -177,5 +180,42 @@
                     "movi v0.8b, #1, lsl #0")])
        (check-false (validates? l) l)))))
 
+;; 评审 1 C 组: 每行按 clang 21 (llvm-mc) 与 GNU as 2.42 逐行汇编的判定 (两个都收才收)
+(define review-c-tests
+  (test-suite
+   "评审 1 C 组 (clang 与 GNU as 的判定)"
+
+   (test-case "收"
+     (for ([l (list "fcmlt v0.2d, v1.2d, #0" "fcmeq d0, d1, #0" "cntd x0, all, mul #4"
+                    "inch z0.h, all, mul #3" "ldr x0, [x1, x2, lsl #0]" "add x0, x1, #+0x10"
+                    "ldr x0, [ x1, #8 ]" "tlbip vae1, x0, x1" "tlbip vae1, xzr, xzr"
+                    "dup z0.b, #1, lsl #0" "sqrshr z0.b, {z0.s-z3.s}, #32"
+                    "sqrshrn z0.h, {z0.d-z3.d}, #64" "psel p0, p1, p2.b[w12, 15]"
+                    "psel pn8, pn9, p2.b[w12, 0]" "setp [x0]!, x1!, xzr" "swpp x0, x1, [x2]"
+                    "b 8" "adrp x0, 4096" "adr x0, 3" "cntb x0, #31" "ptrue p0.s, #13"
+                    "prfw #15, p0, [x0]" "add x0, x1, #- 4" "add x0, x1, # -4" "add w0, w1, #1, lsl#12"
+                    "add x0, x1, w2, uxtw#2" "uxtb x0, w1" "ldr x0, [x1, x2, lsl#3]"
+                    "zero {za0.h, za1.h}" "mrrs x30, xzr, ttbr0_el1" "sysp #0, c8, c0, #0, xzr, xzr"
+                    "dsb #16" "msr daifset, #15" "dup z0.b, z1.b[63]" "dup z0.b, #255"
+                    "ld2d {z0.d, z1.d}, p0/z, [x0, #14, mul vl]" "mrs x0, pmevcntr0_el0"
+                    "fmov d0, #0.5" "and x0, x1, #0xff")])
+       (check-true (validates? l) l)))
+
+   (test-case "拒"
+     (for ([l (list "fcmeq p0.s, p0/z, z0.s, #0" "fcmpe s0, #0" "tlbip vae1"
+                    "dup z0.b, #1, lsl #8" "sqrshr z0.b, {z0.s-z3.s}, #33"
+                    "psel p0, p1, p2.h[w12, 8]" "psel pn8, p9, p2.b[w12, 0]"
+                    "cpyfp [x0]!, [x1]!, xzr!" "setp [x0]!, xzr!, x2" "ldsetp xzr, x1, [x2]"
+                    "rcwsetp x0, xzr, [x2]" "b 6" "cbz x0, 6" "adrp x0, 100" "cntb x0, #32"
+                    "prfw #16, p0, [x0]" "uxtb x0, x1" "ld2d {z0.d, z1.d}, p0/z, [x0, #1, mul vl]"
+                    "dup v0.4s, v1.s[4]" "ins v0.s[4], w0" "msr daifset, #16" "fmov d0, #0.1"
+                    "fmov z0.s, #0.1" "ptrue p0.s, #32" "chkfeat x0"
+                    "ld1 {v0.4s-v1.2d}, [x0]" "and x0, x1, #:lo12:s" "ldr x31, [x0]"
+                    "mrrs xzr, x5, ttbr0_el1" "zero {za5.s}" "ldr x0, [x0, #8]!" "ldp x0, x0, [x1]"
+                    "stxr w0, x0, [x1]" "cpyp [x0]!, [x0]!, x2!" "mrrs x0, x1, midr_el1"
+                    "msr midr_el1, x0" "mrs x0, s3_0_c15_c15_07")])
+       (check-false (validates? l) l)))))
+
 (module+ test
-  (run-tests mrs-tests))
+  (run-tests mrs-tests)
+  (run-tests review-c-tests))

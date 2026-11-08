@@ -249,9 +249,12 @@
      (define legacy
        (and (or (eq? mode 'compare) (eq? (car mrs) 'no-syntax))
             (validate-instruction ins)))
-     ;; 没有专门结构的操作数 (ast-form: ZA、ZT0、x2! ...) 只按 MRS 语法校验, 旧实现判不了
+     ;; 'mrs: 没有 MRS 编码在语法上匹配的行不收 (评审 1 R1-3/R3-3/R5-10: 原先回退旧实现,
+     ;; 旧实现误收 fadd z0.s, p0/m, z0.s, #2.0、ptrue p0.s, #32、chkfeat x0 一类; 语料
+     ;; crypto/asm 与 example 没有一条要靠回退)。'compare 仍回退, 供对照
      (define result
-       (if (and (eq? (car mrs) 'no-syntax) (ormap ast-form? (ast-ins-operands ins)))
+       (if (and (eq? (car mrs) 'no-syntax)
+                (or (eq? mode 'mrs) (ormap ast-form? (ast-ins-operands ins))))
            (validation-result #f 'layer1 (ast-ins-mnemonic ins) #f '() '()
                               "没有 MRS 编码在语法上匹配这一行" '())
            (mrs->validation-result ins mrs legacy)))

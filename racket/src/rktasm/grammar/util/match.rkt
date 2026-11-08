@@ -102,8 +102,16 @@
   (case kind
     [(rule) (match-seq rules tokens text body pos binds ctx* (finish #f))]
     [(choice)
-     (for ([alt (in-list body)] [i (in-naturals)])
+     (for ([alt (in-list body)] [i (in-naturals)]
+           ;; OPT_SPACE 取空时不能把前面的词与后面的字母数字粘成一个 ("lsl12": GNU as 收,
+           ;; clang 不收; "lsl#12"、"lsl 12" 都收; 评审 1 探测)
+           #:unless (and (eq? rid 'OPT_SPACE) (null? alt) (glued? text pos)))
        (match-seq rules tokens text alt pos binds ctx* (finish i)))]))
+
+(define (glued? text pos)
+  (and (> pos 0) (< pos (string-length text))
+       (char-alphabetic? (string-ref text (sub1 pos)))
+       (let ([c (string-ref text pos)]) (or (char-alphabetic? c) (char-numeric? c)))))
 
 ;; 数值记号记作 (num 值 有符号?) 放在 binds 前部 (外层 display 也会收到);
 ;; b 是 base 前面加了若干项, 取其中的 ((值 . 有符号?) ...), 按出现顺序

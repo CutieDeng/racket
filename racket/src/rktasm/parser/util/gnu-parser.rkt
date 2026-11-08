@@ -136,14 +136,17 @@
   (define trimmed0 (string-trim s))
   (define trimmed
     (if (string-prefix? trimmed0 "#")
-        (substring trimmed0 1)
+        (string-trim (substring trimmed0 1))
         trimmed0))
+  ;; 符号与数之间可有空白 (#- 4、# -4); 十六进制带符号写作 #x-10 (原先拼成 -#x10, 读不出;
+  ;; 评审 1 手写批次: #-0x10、#+4)
+  (define compact (regexp-replace #px"^([+-])\\s+" trimmed "\\1"))
   (define normalized
     (cond
-      [(regexp-match #rx"^([+-]?)0[xX]([0-9a-fA-F]+)$" trimmed)
+      [(regexp-match #rx"^([+-]?)0[xX]([0-9a-fA-F]+)$" compact)
        => (lambda (m)
-            (string-append (cadr m) "#x" (caddr m)))]
-      [else trimmed]))
+            (string-append "#x" (cadr m) (caddr m)))]
+      [else compact]))
   (define n (string->number normalized))
   (and (integer? n) n))
 
@@ -233,8 +236,12 @@
 (define extend-keywords '(uxtb uxth uxtw uxtx sxtb sxth sxtw sxtx))
 (define cond-keywords '(eq ne cs hs cc lo mi pl vs vc hi ls ge lt gt le al nv))
 
+;; "lsl#12"、"uxtw#2" (两个汇编器都收) 与 "lsl #12" 同
+(define (modifier-pieces text)
+  (regexp-split #rx"[ \t]+" (regexp-replace #px"^([A-Za-z]+)#" (string-trim text) "\\1 #")))
+
 (define (parse-shift-or-extend text source line)
-  (define pieces (regexp-split #rx"[ \t]+" (string-trim text)))
+  (define pieces (modifier-pieces text))
   (match pieces
     [(list kw)
      (define sym (symbol-ci kw))
@@ -247,7 +254,8 @@
      (define n (parse-number-token amount))
      (and n
           (cond
-            [(memq sym shift-keywords)
+            ;; SVE 计数的 MUL #<imm> (cntd x0, all, mul #4; 评审 1 R3-5): 只认带量的写法
+            [(or (memq sym shift-keywords) (eq? sym 'mul))
              (list (ast-shift sym #f (loc source line))
                    (ast-imm n (loc source line)))]
             [(memq sym extend-keywords)
@@ -257,7 +265,7 @@
     [_ #f]))
 
 (define (parse-memory-modifier text source line)
-  (define pieces (regexp-split #rx"[ \t]+" (string-trim text)))
+  (define pieces (modifier-pieces text))
   (match pieces
     [(list kw)
      (define sym (symbol-ci kw))
@@ -340,10 +348,12 @@
                [(list first last)
                 (define r0 (parse-reg first source line))
                 (define r1 (parse-reg last source line))
+                ;; 两端种类、元素后缀相同, 至少两个 (评审 1 R1-4)
                 (unless (and (eq? (ast-reg-kind r0) (ast-reg-kind r1))
+                             (equal? (ast-reg-element r0) (ast-reg-element r1))
                              (number? (ast-reg-id r0))
                              (number? (ast-reg-id r1))
-                             (<= (ast-reg-id r0) (ast-reg-id r1)))
+                             (< (ast-reg-id r0) (ast-reg-id r1)))
                   (error 'gnu-parser "invalid register range: ~a" part))
                 (for/list ([i (in-range (ast-reg-id r0) (add1 (ast-reg-id r1)))])
                   (struct-copy ast-reg r0 [id i]))]

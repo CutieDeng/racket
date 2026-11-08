@@ -33,15 +33,53 @@
 (define virtual-register-bases '(0 4 8 16))
 
 (define (instruction-text line #:base [base 0])
-  (define code (string-downcase (string-trim (strip-comment line))))
-  (define body (strip-labels code))
+  (define body (strip-labels (string-trim (strip-comment line))))
   (cond
     [(string=? body "") #f]
     [(regexp-match? #rx"^\\." body) #f]
     [else
-     (match-define (list _ mnemonic operands) (regexp-match #px"^([^\\s]*)(.*)$" body))
+     (match-define (list _ mnemonic0 operands0) (regexp-match #px"^([^\\s]*)(.*)$" body))
+     ;; 虚拟寄存器的名字区分大小写 (w.km 与 x.Km 是两个; 解析器同), 先编号再转小写
+     (define mnemonic (string-downcase mnemonic0))
+     (define operands (string-downcase (rename-virtual-registers operands0 base)))
      (string-append (rewrite-condition-suffix mnemonic)
-                    (rewrite-lanes (rewrite-synonyms (rename-virtual-registers operands base))))]))
+                    (rewrite-fcm-zero mnemonic
+                                      (rewrite-assembler-aliases
+                                       mnemonic
+                                       (rewrite-spelling
+                                        (rewrite-lanes (rewrite-synonyms operands))))))]))
+
+;; 两个汇编器都收、MRS 写法没有的拼写 (评审 1 手写批次):
+;;   # -4、#- 4 -> #-4; #+4 -> #4; lsl#12 -> lsl #12; [ x1 ] -> [x1] ({ v0.16b } 同);
+;;   内存操作数的 ", lsl #0]" -> "]"
+(define (rewrite-spelling s)
+  (let* ([s (regexp-replace* #px"#\\s+" s "#")]
+         [s (regexp-replace* #px"#([+-])\\s+" s "#\\1")]
+         [s (regexp-replace* #px"#\\+" s "#")]
+         [s (regexp-replace* #px"\\b(lsl|lsr|asr|ror|msl|mul|[su]xt[bhwx])#" s "\\1 #")]
+         [s (regexp-replace* #px"([\\[{])\\s+" s "\\1")]
+         [s (regexp-replace* #px"\\s+([\\]}])" s "\\1")]
+         [s (regexp-replace* #px",\\s*lsl\\s+#0\\]" s "]")])
+    s))
+
+;; 两个汇编器都收、MRS 没有的按助记符的写法, 换成同义的 MRS 写法 (只用于校验):
+;;   PSEL 的 <Pd>、<Pn> 都写成 pn8 一类 (同一编码): 换成 p8。只换一个 (psel pn8, p9, ...)
+;;     GNU as 拒, 不换
+;;   UXTB/UXTH 的目的写成 x (uxtb x0, w1; 结果与 uxtb w0, w1 相同, 高 32 位为 0): 换成 w
+(define (rewrite-assembler-aliases mnemonic s)
+  (cond
+    [(and (equal? mnemonic "psel") (regexp-match #px"^(\\s*)pn([0-9]+)(\\s*,\\s*)pn([0-9]+)(.*)$" s))
+     => (lambda (m) (string-append (list-ref m 1) "p" (list-ref m 2) (list-ref m 3) "p" (list-ref m 4) (list-ref m 5)))]
+    [(and (member mnemonic '("uxtb" "uxth")) (regexp-match #px"^(\\s*)x([0-9]+|zr)(\\s*,\\s*w.*)$" s))
+     => (lambda (m) (string-append (list-ref m 1) "w" (list-ref m 2) (list-ref m 3)))]
+    [else s]))
+
+;; AdvSIMD/标量的 FCM<cc> ..., #0 (clang 与 GNU as 都收) -> #0.0; SVE 的与 FCMP/FCMPE 不收 #0
+(define (rewrite-fcm-zero mnemonic s)
+  (if (and (regexp-match? #px"^fcm(eq|ge|gt|le|lt)$" mnemonic)
+           (not (regexp-match? #px"(?<![a-z0-9_.])[zp][0-9]" s)))
+      (regexp-replace #px",\\s*#0$" s ", #0.0")
+      s))
 
 (define (rewrite-condition-suffix m)
   (regexp-replace #px"\\.(hs|lo)$" m (lambda (all c) (if (equal? c "hs") ".cs" ".cc"))))
@@ -64,7 +102,7 @@
       [(char=? (string-ref s i) #\;) (substring s 0 i)]
       [else (loop (add1 i) #f)])))
 
-(define label-prefix #px"^(?:[a-z_.$][a-z0-9_.$]*|[0-9]+):\\s*")
+(define label-prefix #px"^(?:[A-Za-z_.$][A-Za-z0-9_.$]*|[0-9]+):\\s*")
 
 (define (strip-labels s)
   (match (regexp-match label-prefix s)
@@ -72,11 +110,12 @@
     [_ s]))
 
 ;; 虚拟寄存器: 种类字母 + "." + 名字 (名字后可跟 .元素 或 /m)
-(define virtual-rx #px"(?<![a-z0-9_.])([xwbhsdqvzp])\\.([a-z_][a-z0-9_]*)")
-(define physical-rx #px"(?<![a-z0-9_.])(pn|[xwbhsdqvzp])([0-9]+)(?![a-z0-9_])")
+;; 在转小写之前用: 虚拟寄存器的种类小写、名字同解析器 ([A-Za-z0-9_]+); 物理寄存器不分大小写
+(define virtual-rx #px"(?<![A-Za-z0-9_.])([xwbhsdqvzp])\\.([A-Za-z0-9_]+)")
+(define physical-rx #px"(?<![A-Za-z0-9_.])((?i:pn|[xwbhsdqvzp]))([0-9]+)(?![A-Za-z0-9_])")
 
 (define (register-class k)
-  (case k
+  (case (string-downcase k)
     [("x" "w") 'gpr]
     [("p" "pn") 'pred]
     [else 'vec]))
@@ -93,7 +132,7 @@
       (define key (cons cls name))
       (define n (or (hash-ref assigned key #f)
                     (for/first ([i (in-naturals base)] #:unless (memv i (hash-ref used cls '()))) i)))
-      (values (regexp-replace* (pregexp (string-append "(?<![a-z0-9_.])" kind "\\." name "(?![a-z0-9_])"))
+      (values (regexp-replace* (pregexp (string-append "(?<![A-Za-z0-9_.])" kind "\\." name "(?![A-Za-z0-9_])"))
                                out (string-append kind (number->string n)))
               (hash-set assigned key n)
               (hash-update used cls (lambda (l) (cons n l)) '()))))
@@ -111,17 +150,25 @@
   (define ranges (contract-register-lists commas))
   (remove-duplicates (filter (lambda (t) (not (equal? t text))) (list commas ranges))))
 
+;; 区间两端种类与元素后缀须相同、至少两个寄存器 (评审 1 R1-4: {v0.4s-v1.2d}、
+;; {v0.4s-z1.4s}、{v0.4s-v0.4s} 原先照展开); 不符时不展开 (MRS 不会匹配)
 (define (expand-register-ranges text)
-  (regexp-replace* #px"\\{\\s*(pn|[zvp])([0-9]+)(\\.[0-9a-z]+)?\\s*-\\s*(?:pn|[zvp])([0-9]+)(?:\\.[0-9a-z]+)?\\s*\\}"
+  (regexp-replace* #px"\\{\\s*(pn|[zvp])([0-9]+)(\\.[0-9a-z]+)?\\s*-\\s*(pn|[zvp])([0-9]+)(\\.[0-9a-z]+)?\\s*\\}"
                    text
-                   (lambda (all kind a element b)
-                     (define r (list-file-size kind))
-                     (define n (add1 (modulo (- (string->number b) (string->number a)) r)))
-                     (format "{~a}"
-                             (string-join
-                              (for/list ([k (in-range n)])
-                                (format "~a~a~a" kind (modulo (+ (string->number a) k) r) (or element "")))
-                              ", ")))))
+                   (lambda (all kind a element kind2 b element2)
+                     (if (or (not (equal? kind kind2)) (not (equal? element element2))
+                             (equal? a b))
+                         all
+                         (expand-range kind a element b)))))
+
+(define (expand-range kind a element b)
+  (define r (list-file-size kind))
+  (define n (add1 (modulo (- (string->number b) (string->number a)) r)))
+  (format "{~a}"
+          (string-join
+           (for/list ([k (in-range n)])
+             (format "~a~a~a" kind (modulo (+ (string->number a) k) r) (or element "")))
+           ", ")))
 
 (define (contract-register-lists text)
   (regexp-replace* (pregexp (string-append "\\{\\s*(" list-register-rx "(?:\\s*,\\s*" list-register-rx ")+)\\s*\\}"))
