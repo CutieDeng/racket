@@ -19,6 +19,8 @@
 (require "../../parser/util/ast.rkt"
          "../../semantic/util/control-flow.rkt"
          "../../semantic/util/use-def.rkt"
+         (only-in "../../semantic/util/branch-info.rkt"
+                  extract-branch-target return-instruction? target-info-kind target-info-value)
          "../util/regalloc/types.rkt"
          "../util/sched-model.rkt"
          "../../grammar/util/use-def.rkt"
@@ -41,7 +43,8 @@
          stmt-use-def
          barrier?
          ins-memory-class
-         ins-memory-order)
+         ins-memory-order
+         stmt-mem-class)
 
 ;; 指令的访存、屏障与 NZCV: 按 MRS 匹配到的编码 (grammar/util/effects.rkt);
 ;; 没有编码匹配 (custom-aliases 等汇编器扩展写法) 时用下面按助记符的表
@@ -322,7 +325,10 @@
 ;; ============================================================
 ;; 主入口
 ;; ============================================================
-;; 计算各函数是否"内存纯"(无 load/store、无裸 bl/blr、所调用者全纯)。
+;; 计算各函数是否"内存纯": 本体无 load/store、无裸 bl/blr、无跳出本函数的分支
+;; (尾跳转: 目标不是本函数标号的 b/b.cond/cbz/tbz, 以及 br 等寄存器目标), 没有
+;; 不认识的 directive, 且 .call 与 .inline 的目标全纯 (.inline 的函数体展开在调度之后,
+;; 此时还是一条 directive)。
 ;; 纯函数的 .call 不引内存定序边 → 域乘可自由重排。
 (define (compute-pure-callees functions-omap)
   (define pure (make-hash))
@@ -337,16 +343,22 @@
       (lambda (block)
         (for ([s (in-pvector (basic-block-instructions block))])
           (cond
-            [(call-directive? s) (set! calls (cons (ast-directive-name s) calls))]
+            [(and (ast-directive? s) (memq (ast-directive-kind s) '(call inline)))
+             (set! calls (cons (ast-directive-name s) calls))]
             [(ast-ins? s)
              (define m (ast-ins-mnemonic s))
              (define eff (ins-effects s))
              (when (or (not (eq? (ins-memory-class s) 'none))
                        (memq m '(bl blr))
-                       ;; 系统指令、屏障、提示 (分支与返回不改变访存纯度)
+                       (and (branch-mnemonic? m) (leaves-function? fn s))
+                       ;; 系统指令、屏障、提示 (函数内的分支与返回不改变访存纯度)
                        (and eff (effects-barrier? eff) (not (branch-mnemonic? m))))
                (set! local-pure #f))]
-            [else (void)]))))
+            ;; 只动被调方自己的栈帧或寄存器: 保存/恢复、帧、栈分配、寄存器传送、对齐
+            [(and (ast-directive? s)
+                  (memq (ast-directive-kind s) '(save! load! frame alloca weak-mov reg-interfere align)))
+             (void)]
+            [else (set! local-pure #f)]))))
     (hash-set! pure name local-pure)
     (hash-set! callees-of name calls))
   ;; 不动点：若调用了不纯者 → 不纯
@@ -360,6 +372,12 @@
               (hash-set! pure name #f) (set! changed #t))))))
     (when changed (loop)))
   pure)
+
+;; 分支离开函数 fn? 返回不算; 目标是 fn 的标号的不算; 寄存器目标 (br) 与别处的标号算
+(define (leaves-function? fn ins)
+  (define t (extract-branch-target ins))
+  (not (or (return-instruction? ins)
+           (and t (eq? (target-info-kind t) 'label) (fn-get-id fn (target-info-value t))))))
 
 ;; 关键路径感知溢出：对每个虚拟 gpr 算"临界度"= 使用它的节点的最大关键路径高度
 ;; (下游延迟加权链长)。临界度高 = 溢出它会给关键路径加 reload 延迟 → 应尽量不溢出。

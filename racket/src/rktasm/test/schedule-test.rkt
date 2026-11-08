@@ -7,7 +7,10 @@
          "../pipeline/component/schedule.rkt"
          "../pipeline/util/regalloc/types.rkt"
          "../parser/util/ast.rkt"
-         "../parser/component/gnu-parser.rkt")
+         "../parser/component/gnu-parser.rkt"
+         (only-in "../parser/component/frontend.rkt"
+                  parse-string parse-results-items parse-result-ok? parse-result-instruction)
+         (only-in "../semantic/util/control-flow.rkt" build-cfg control-flow-graph-functions))
 
 (define (vreg name) (reg-id 'gpr 64 name #t))
 (define (mk idx uses defs [lat 1] [mem 'none] [order 'none]) (sched-node idx #f uses defs lat mem order))
@@ -359,3 +362,76 @@
   (define lines '("ldr x5, [x0]" "ldr x6, [x0]" "mul x6, x6, x6" "mul x6, x6, x6" "sub x0, x6, x5"))
   (define order (list-schedule-region (nodes-of lines)))
   (check-true (< (index-of order 0) (index-of order 1)) "调度后两个同址 ldr 保持原序"))
+
+;; ------------------------------------------------------------
+;; U-PURE: .call 的纯度看 .inline 的目标、跳出函数的分支与不认识的 directive
+;; ------------------------------------------------------------
+(let ()
+  (define src #<<ASM
+.function st_helper (in: x.p, x.v)
+entry:
+  str x.v, [x.p]
+  .return
+.end
+
+.function via_inline (in: x.p, x.v)
+entry:
+  .inline st_helper (x.p=x.p, x.v=x.v)
+  ret
+.end
+
+.function sq (inout: x.v)
+entry:
+  mul x.v, x.v, x.v
+  ret
+.end
+
+.function sq_loop (inout: x.v, in: x.n)
+entry:
+  mul x.v, x.v, x.v
+  subs x.n, x.n, #1
+  b.ne entry
+  ret
+.end
+
+.function via_inline_pure (inout: x.v)
+entry:
+  .inline sq (x.v=x.v)
+  ret
+.end
+
+.function tail_b (in: x.p, x.v)
+entry:
+  b st_helper
+.end
+
+.function tail_cbz (in: x.p, x.v)
+entry:
+  cbz x.v, st_helper
+  ret
+.end
+
+.function tail_br (in: x.p)
+entry:
+  br x.p
+.end
+
+ASM
+    )
+  (define items
+    (for/list ([r (in-list (parse-results-items (parse-string src #:source 'pure-test #:syntax 'gnu)))]
+               #:when (parse-result-ok? r))
+      (parse-result-instruction r)))
+  (define pure (compute-pure-callees (control-flow-graph-functions (build-cfg items))))
+  (for ([c (list '(st_helper #f) '(via_inline #f) '(sq #t) '(sq_loop #t) '(via_inline_pure #t)
+                 '(tail_b #f) '(tail_cbz #f) '(tail_br #f))])
+    (check-equal? (hash-ref pure (car c) 'missing) (cadr c) (format "~a 纯?" (car c))))
+  ;; 修复前 via_inline 算纯: 其 .call 不带内存类别, 后随的 ldr 可提到 bl 之前
+  (define call (ast-directive 'call 'via_inline (hash) no-srcloc))
+  (define ld (let-values ([(n s) (parse-gnu-line/state ".asmp.function f export" 't 1 (make-gnu-state))])
+               (let-values ([(items _s) (parse-gnu-line/state "ldr x2, [x0]" 't 2 s)])
+                 (findf ast-ins? items))))
+  (define nodes (vector (sched-node 0 call '() '() 12 (stmt-mem-class call pure) 'none)
+                        (sched-node 1 ld '() '() 4 (ins-memory-class ld) 'none)))
+  (define-values (succs preds) (build-region-dag nodes))
+  (check-true (and (member 1 (vector-ref succs 0)) #t) ".call via_inline -> 后随 ldr"))

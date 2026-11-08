@@ -230,6 +230,51 @@ int main(void) {
 }
 
 C
+         )
+   ;; B3: 被调方经 .inline 的函数写内存, 纯度分析不看 .inline → .call 算纯, ldr 提到 bl 之前
+   (list "call-stores-through-inline"
+         #<<ASM
+.function st_helper (in: x.p, x.v)
+entry:
+  str x.v, [x.p]
+  .return
+.end
+
+.function callee (in: x.p, x.v)
+entry:
+  .inline st_helper (x.p=x.p, x.v=x.v)
+  ret
+.end
+
+.function app export ()
+entry:
+  .save all
+  .call callee (
+    x.p=x0,
+    x.v=x1
+  )
+  ldr x2, [x0]
+  mul x2, x2, x2
+  mul x2, x2, x2
+  mul x2, x2, x2
+  mul x2, x2, x2
+  str x2, [x3]
+  .restore all
+  ret
+.end
+
+ASM
+         #<<C
+#include <stdint.h>
+void app(uint64_t *x0, uint64_t x1, uint64_t x2, uint64_t *x3);
+int main(void) {
+  uint64_t m = 3, out = 0, e = 5;
+  app(&m, 5, 0, &out);
+  e = e * e; e = e * e; e = e * e; e = e * e;   /* 5^16: 读到被调方写的 5 */
+  return out != e;
+}
+
+C
          )))
 
 (define (native-macos-aarch64?)
