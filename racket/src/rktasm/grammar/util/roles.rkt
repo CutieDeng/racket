@@ -12,17 +12,23 @@
 ;;   dn da dm             def+use
 ;;   t t1 t2 (传输)       读内存的为 def, 写内存的为 use (编码固定位 L, 否则助记符)
 ;;   s                    按指令类, 见下
-;; 来源 2: MRS 开源版没有伪码, 下列由 ARM ARM 的指令语义写成表 (字段名是 Rd/Zd,
+;; 来源 2: MRS 开源版没有伪码, 下列由 ARM ARM 的指令语义写成表 (字段名是 Rd/Zd/Rt,
 ;; 实际读且写):
 ;;   - 累加/插入/保留: MLA、SDOT、FMLA (AdvSIMD)、SSRA、SLI/SRI、BSL/BIT/BIF、
-;;     TBX、SADALP、SHA*/SM3*/SM4E/AESE/AESD、INS (含 MOV 元素别名)、FMOV 到高半
+;;     TBX/TBXQ、SADALP、SABAL/UABAL(2)、SHA*/SM3*/SM4E/AESE/AESD、INS (含 MOV 元素
+;;     别名)、FMOV 到高半、ORR/BIC (向量, 立即数)
 ;;   - 写高半、保留低半的 "2" 形式: XTN2、SHRN2、ADDHN2、FCVTN2 ...
-;;   - 单元素加载 (LD1..LD4 单结构, 只写一个元素)
+;;   - SVE2 写奇数 (top) 元素、保留偶数元素的: 窄化 top (ADDHNT ... SQXTUNT、FCVTNT、
+;;     BFCVTNT)、EORBT/EORTB; PMOV 到向量 (只写一段)
+;;   - 目的也是源: SCLAMP/UCLAMP/FCLAMP/BFCLAMP; PAC*/AUT*/XPAC* (改写指针的高位)
+;;   - 单元素加载 (LD1..LD4 单结构、LDAP1, 只写一个元素); LDG (只写标签位 [59:56])
 ;;   - SVE/SME 合并谓词 (/M): 未激活的元素保留
 ;;   - MOVK、BFM 族 (BFI/BFXIL/BFC): 只改部分位
-;; Rs 的角色: CAS/CASP 为 def+use (读比较值、写回旧值); 独占存储 (STXR 等) 为
-;; def (状态); 原子 LD<op>/SWP/ST<op> 为 use; MOPS CPY 为 def+use; 其余 use。
-;; MOPS (CPY*/SET*) 的 Rd、Rn 为 def+use (地址与长度随操作更新)。
+;; Rs 的角色: CAS/CASP 为 def+use (读比较值、写回旧值); 独占存储 (STXR、STLTXR 等) 与
+;; ST64BV/ST64BV0 为 def (状态); 原子 LD<op>/SWP/ST<op> 为 use; MOPS CPY 为 def+use;
+;; 其余 use。
+;; MOPS (CPY*/SET*/SETGO*) 的 Rd、Rn 为 def+use (地址与长度随操作更新)。
+;; WFET/WFIT 的 Rd 是超时值, 为 use。
 ;; 成对原子 (SWPP、LDCLRP、LDSETP、RCW*P) 的 Rt/Rt2 为 def+use (读出新值、写回旧值)。
 
 (require racket/list
@@ -39,7 +45,8 @@
   (cadr (regexp-match #rx"^(?:PN|R|Z|V|P)([a-z][a-z0-9]*)$" f)))
 
 (define accumulate-mnemonics
-  '(mla mls saba uaba sadalp uadalp ssra usra srsra ursra sli sri bsl bit bif
+  '(mla mls saba uaba sabal sabal2 uabal uabal2
+    sadalp uadalp ssra usra srsra ursra sli sri bsl bit bif
     sqrdmlah sqrdmlsh sdot udot usdot sudot bfdot bfmmla smmla ummla usmmla
     fmla fmls fmlal fmlsl fmlal2 fmlsl2 fcmla bfmlalb bfmlalt fmlalb fmlalt
     smlal smlal2 umlal umlal2 smlsl smlsl2 umlsl umlsl2
@@ -47,19 +54,25 @@
     sha1c sha1m sha1p sha1su0 sha1su1 sha256h sha256h2 sha256su0 sha256su1
     sha512h sha512h2 sha512su0 sha512su1
     sm3tt1a sm3tt1b sm3tt2a sm3tt2b sm3partw1 sm3partw2 sm4e
-    aese aesd tbx ins movk bfm bfi bfxil bfc fdot
+    aese aesd tbx tbxq ins movk bfm bfi bfxil bfc fdot
     xtn2 sqxtn2 uqxtn2 sqxtun2 fcvtn2 fcvtxn2 bfcvtn2
     shrn2 rshrn2 sqshrn2 uqshrn2 sqrshrn2 uqrshrn2 sqshrun2 sqrshrun2
-    addhn2 subhn2 raddhn2 rsubhn2))
+    addhn2 subhn2 raddhn2 rsubhn2
+    addhnt raddhnt subhnt rsubhnt shrnt rshrnt sqshrnt sqrshrnt uqshrnt uqrshrnt
+    sqshrunt sqrshrunt sqxtnt uqxtnt sqxtunt fcvtnt fcvtxnt bfcvtnt eorbt eortb
+    sclamp uclamp fclamp bfclamp
+    pacia pacib pacda pacdb paciza pacizb pacdza pacdzb
+    autia autib autda autdb autiza autizb autdza autdzb xpaci xpacd
+    ldg))
 
 ;; 编码名 (或别名的父编码名) 表明只写一部分的: INS (MOV 元素别名)、FMOV 到高半、
-;; 单结构加载
+;; 单结构加载、LDAP1、ORR/BIC (向量, 立即数)、PMOV 到向量 (到谓词的 pmov_p_zi 写全部)
 ;; 前缀一族的累加 (FP8/FP16 点积与长乘累加的各变体)
 (define accumulate-prefix-rx #rx"^(fmlal|fmlsl|bfmlal|fmlall|fdot|bfdot|fmmla)")
 
 (define (partial-write-encoding? id parent)
   (define e (or parent id))
-  (regexp-match? #rx"^(INS_|FMOV_V64I_|LD[1-4]R?_asisdlsop?_[BHSD])" e))
+  (regexp-match? #rx"^(INS_|FMOV_V64I_|LD[1-4]R?_asisdlsop?_[BHSD]|LDAP1_|ORR_asimdimm_|BIC_asimdimm_|pmov_z_pi_)" e))
 
 (define (load-encoding? mnemonic fixed)
   (match (hash-ref fixed "L" #f)
@@ -68,14 +81,14 @@
     [_ (regexp-match? #rx"^(ld|swp|cas|mrs|sysl|mrrs|rcw.*swp)" (symbol->string mnemonic))]))
 
 (define (exclusive-store? mnemonic)
-  (regexp-match? #rx"^st(l)?x(r|p)[bh]?$|^stl?xp$|^sttxr$" (symbol->string mnemonic)))
+  (regexp-match? #rx"^st(l)?x(r|p)[bh]?$|^stl?xp$|^stl?txr$" (symbol->string mnemonic)))
 
 (define (cas? mnemonic)
   (regexp-match? #rx"^casp?(a|al|l)?t?[bh]?$|^rcws?casp?" (symbol->string mnemonic)))
 
-;; MOPS: CPYF?{P,M,E}* / SETG?{P,M,E}* (SETF8/SETF16 不是)
+;; MOPS: CPYF?{P,M,E}* / SETG?{P,M,E}* / SETGO{P,M,E}* (SETF8/SETF16 不是)
 (define (mops? mnemonic)
-  (regexp-match? #rx"^(cpyf?|setg?)[pme]" (symbol->string mnemonic)))
+  (regexp-match? #rx"^(cpyf?|setg?o?)[pme]" (symbol->string mnemonic)))
 
 (define (pair-atomic? mnemonic)
   (regexp-match? #rx"^(swpp|ldclrp|ldsetp|rcws?(swp|clr|set)p)" (symbol->string mnemonic)))
@@ -107,7 +120,9 @@
   (cond
     [(member suffix '("dn" "da" "dm" "dn1" "dn2" "da1" "da2")) 'def+use]
     [(regexp-match? #rx"^d[0-9]*$" suffix)
-     (if (mops? mnemonic) 'def+use 'def)]
+     (cond [(mops? mnemonic) 'def+use]
+           [(memq mnemonic '(wfet wfit)) 'use]
+           [else 'def])]
     [(regexp-match? #rx"^t[0-9]*$" suffix)
      (cond
        [(regexp-match? #rx"^(cb|tb|br|blr|ret)" (symbol->string mnemonic)) 'use]
@@ -119,6 +134,7 @@
      (cond
        [(cas? mnemonic) 'def+use]
        [(exclusive-store? mnemonic) 'def]
+       [(regexp-match? #rx"^st64bv" (symbol->string mnemonic)) 'def]
        [(regexp-match? #rx"^cpy" (symbol->string mnemonic)) 'def+use]
        [else 'use])]
     [(and (equal? suffix "n") (mops? mnemonic)) 'def+use]

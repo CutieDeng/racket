@@ -11,6 +11,7 @@
          (struct-out use-def-result)
          current-use-def
          gpr-bitfield-dest-role
+         add-64-byte-transfer-registers
          analyze-operands-from-db
          analyze-operands-fallback
          branch-mnemonic?
@@ -110,6 +111,25 @@
        (not (ast-reg-element op))
        (not (ast-reg-index op))
        (not (ast-reg-group-size op))))
+
+;; LD64B/ST64B/ST64BV/ST64BV0 传送 Xt..Xt+7 八个寄存器 (ARM ARM), 写法里只有 Xt
+;; (ST64BV* 的第二个操作数): 物理 Xt 时把 Xt+1..Xt+7 记进这个操作数。虚拟 Xt 表示
+;; 不了连号, 不加 (分配器不支持这种寄存器组)
+(define (add-64-byte-transfer-registers result)
+  (match result
+    [(use-def-result (and mnem (or 'ld64b 'st64b 'st64bv 'st64bv0)) ops)
+     (define xt-index (if (memq mnem '(st64bv st64bv0)) 1 0))
+     (use-def-result
+      mnem
+      (for/list ([op (in-list ops)])
+        (match op
+          [(operand-ref (== xt-index) role (list (reg-ref 'x (? exact-integer? n) pos)) group?)
+           (operand-ref xt-index role
+                        (for/list ([k (in-range 8)] #:when (<= (+ n k) 30))
+                          (reg-ref 'x (+ n k) pos))
+                        group?)]
+          [_ op])))]
+    [_ result]))
 
 ;; 基于数据库模式分析操作数
 ;; db-pattern: (list defs uses def+uses) 其中每个是字段名列表

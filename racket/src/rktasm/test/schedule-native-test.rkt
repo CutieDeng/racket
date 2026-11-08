@@ -90,6 +90,82 @@ uint64_t app(uint64_t x0, uint64_t x1);
 int main(void) { return app(3, 0) != 82; }
 
 C
+         )
+   ;; A3: sabal 的累加目的被记为只写: movi 的 0 被判为已死, 寄存器被别的临时值占用
+   (list "sabal-accumulator"
+         #<<ASM
+.asmp.function sabal_probe export
+  mov v.a.16b, v0.16b
+  movi v.r.2d, #0
+  add v.p0.4s, v.a.4s, v.a.4s
+  add v.p1.4s, v.a.4s, v.a.4s
+  add v.p2.4s, v.a.4s, v.a.4s
+  add v.p3.4s, v.a.4s, v.a.4s
+  add v.p4.4s, v.a.4s, v.a.4s
+  add v.p5.4s, v.a.4s, v.a.4s
+  add v.p6.4s, v.a.4s, v.a.4s
+  add v.p7.4s, v.a.4s, v.a.4s
+  sabal v.r.2d, v1.2s, v2.2s
+  add v.s.4s, v.p0.4s, v.p1.4s
+  add v.s.4s, v.s.4s, v.p2.4s
+  add v.s.4s, v.s.4s, v.p3.4s
+  add v.s.4s, v.s.4s, v.p4.4s
+  add v.s.4s, v.s.4s, v.p5.4s
+  add v.s.4s, v.s.4s, v.p6.4s
+  add v.s.4s, v.s.4s, v.p7.4s
+  str q.r, [x0]
+  str q.s, [x0, #16]
+  ret
+.asmp.end_function
+
+ASM
+         #<<C
+#include <stdint.h>
+#include <arm_neon.h>
+void sabal_probe(uint64_t *out, int32x4_t v0, int32x4_t v1, int32x4_t v2);
+int main(void) {
+  uint64_t out[4];
+  sabal_probe(out, vdupq_n_s32(7), vdupq_n_s32(10), vdupq_n_s32(3));
+  uint32_t *s = (uint32_t *)&out[2];
+  return !(out[0] == 7 && out[1] == 7 && s[0] == 112 && s[3] == 112);
+}
+
+C
+         )
+   ;; A3: xpaci 的 Rd 被记为只写: mov #0x1234 被判为已死
+   (list "xpaci-read-modify-write"
+         #<<ASM
+.asmp.function xp_probe export
+  mov x.a, x0
+  mov x.r, #0x1234
+  add x.p0, x.a, #1
+  add x.p1, x.a, #2
+  add x.p2, x.a, #3
+  add x.p3, x.a, #4
+  add x.p4, x.a, #5
+  add x.p5, x.a, #6
+  add x.p6, x.a, #7
+  add x.p7, x.a, #8
+  xpaci x.r
+  add x.s, x.p0, x.p1
+  add x.s, x.s, x.p2
+  add x.s, x.s, x.p3
+  add x.s, x.s, x.p4
+  add x.s, x.s, x.p5
+  add x.s, x.s, x.p6
+  add x.s, x.s, x.p7
+  str x.r, [x2]
+  str x.s, [x2, #8]
+  ret
+.asmp.end_function
+
+ASM
+         #<<C
+#include <stdint.h>
+void xp_probe(uint64_t a, uint64_t b, uint64_t *out);
+int main(void) { uint64_t out[2]; xp_probe(100, 0, out); return !(out[0] == 0x1234 && out[1] == 836); }
+
+C
          )))
 
 (define (native-macos-aarch64?)

@@ -94,19 +94,20 @@
               (map operand-ref-role (use-def-result-operands mrs))))))
 
 (define (extract-use-def ins)
-  (case (current-use-def)
-    [(legacy) (extract-use-def/legacy ins)]
-    [else
-     (define mrs (extract-use-def/mrs ins))
-     (cond
-       [(not mrs) (extract-use-def/legacy ins)]
-       [else
-        (when (eq? (current-use-def) 'compare)
-          (define legacy (extract-use-def/legacy ins))
-          (unless (equal? (map operand-ref-role (use-def-result-operands legacy))
-                          (map operand-ref-role (use-def-result-operands mrs)))
-            ((current-use-def-disagreement) ins legacy mrs)))
-        mrs])]))
+  (add-64-byte-transfer-registers
+   (case (current-use-def)
+     [(legacy) (extract-use-def/legacy ins)]
+     [else
+      (define mrs (extract-use-def/mrs ins))
+      (cond
+        [(not mrs) (extract-use-def/legacy ins)]
+        [else
+         (when (eq? (current-use-def) 'compare)
+           (define legacy (extract-use-def/legacy ins))
+           (unless (equal? (map operand-ref-role (use-def-result-operands legacy))
+                           (map operand-ref-role (use-def-result-operands mrs)))
+             ((current-use-def-disagreement) ins legacy mrs)))
+         mrs])])))
 
 ;; 寄存器与寄存器列表操作数按编码的角色; 内存操作数按寻址模式 (前/后变址的基址
 ;; 读且写); 不含寄存器的操作数为 use
