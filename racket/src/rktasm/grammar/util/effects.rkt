@@ -1,13 +1,15 @@
 #lang racket/base
 
 ;; ============================================================
-;; grammar/util/effects.rkt - 编码的副作用类别: 访存、屏障、NZCV (纯)
+;; grammar/util/effects.rkt - 编码的副作用类别: 访存、屏障、NZCV、访存定序 (纯)
 ;; ============================================================
 ;;
 ;; encoding-effects: encoding (grammar.rkt) -> effects
 ;;   memory     'none | 'load | 'store | 'both
 ;;   barrier?   调度不跨越 (系统指令、提示、屏障、异常、分支)
 ;;   nzcv-read? / nzcv-write?
+;;   order      'none | 'acquire | 'acquire-pc | 'release | 'acq-rel
+;;   exclusive? 独占访存 (LDXR/STXR 一族, 含 LDXP/STXP 与非特权的 LDTXR/STTXR)
 ;;
 ;; MRS 开源版没有伪码; 依据是编码所在的指令组 (encoding-group, A64 指令组树的路径)、
 ;; 编码固定位与助记符, 规则按 ARM ARM:
@@ -23,6 +25,16 @@
 ;;   NZCV 读: 带进位加减 (ADC、SBC)、条件比较 (CCMP、FCCMP)、条件选择 (CSEL、FCSEL)、
 ;;     RMIF、SETF8 (保留 C)、CTERM (保留部分标志)
 ;;   SVE 浮点比较 (FCMEQ ... 谓词结果) 不写 NZCV。
+;;   定序 (ARM ARM B2.3 的 Load-Acquire / Load-AcquirePC / Store-Release):
+;;     ldstord (LDAR/STLR、LDLAR/STLLR): L=1 acquire, L=0 release
+;;     ldstexcl* (LDAXR/STLXR ...): o0=1 时 L=1 acquire, L=0 release; o0=0 无序
+;;     comswap* (CAS*): L=1 acquire, o0=1 release
+;;     memop*、rcw* (LSE 原子、LSE128、LSUI、RCW): A=1 acquire, R=1 release;
+;;       o3=1 opc=100 A=1 R=0 是 LDAPR/LDAPRB/LDAPRH (RCpc, acquire-pc)
+;;     ldapstl_*、ldiappstilp、LDAP1/STL1 (FEAT_LRCPC2/3): ld* 读, st* 写;
+;;       读为 acquire-pc, 但 LDAP/LDAPP 未确证是 RCpc, 按 RCsc (acquire) 保守
+;;     acquire 与 acquire-pc 只差一条: 程序序在前的 release 不得排到 acquire 之后
+;;     (RCsc), acquire-pc 无此约束; 误判 RCpc 为 RCsc 只多一条边, 反之不安全。
 
 (require racket/list
          racket/string
@@ -32,7 +44,7 @@
          encoding-effects
          encoding-mnemonic)
 
-(struct effects (memory barrier? nzcv-read? nzcv-write?) #:transparent)
+(struct effects (memory barrier? nzcv-read? nzcv-write? order exclusive?) #:transparent)
 
 ;; 编码的助记符: 汇编符号的第一个字面量 (小写)
 (define (encoding-mnemonic e)
@@ -74,8 +86,39 @@
       (and (group-match? #rx"^(dpimm/log_imm|dpreg/log_shift)" e) (equal? (fixed e "opc") "11"))
       (group-match? always-write-group-rx e)))
 
+(define (bit-set? e field) (equal? (fixed e field) "1"))
+
+(define (order-of acquire? release?)
+  (cond [(and acquire? release?) 'acq-rel]
+        [acquire? 'acquire]
+        [release? 'release]
+        [else 'none]))
+
+(define (memory-order e)
+  (define m (encoding-mnemonic e))
+  (cond
+    [(group-match? #rx"^ldst/ldstord" e)
+     (if (bit-set? e "L") 'acquire 'release)]
+    [(group-match? #rx"^ldst/ldstexcl" e)
+     (if (bit-set? e "o0") (if (bit-set? e "L") 'acquire 'release) 'none)]
+    [(group-match? #rx"^ldst/comswap" e)
+     (order-of (bit-set? e "L") (bit-set? e "o0"))]
+    [(group-match? #rx"^ldst/(memop|rcw)" e)
+     (if (and (bit-set? e "o3") (equal? (fixed e "opc") "100")
+              (bit-set? e "A") (not (bit-set? e "R")))
+         'acquire-pc
+         (order-of (bit-set? e "A") (bit-set? e "R")))]
+    [(or (group-match? #rx"^ldst/(ldapstl_|ldiappstilp)" e)
+         (member m '("ldap1" "stl1")))
+     (cond [(regexp-match? #rx"^(ldapr|ldapur|ldiapp|ldap1)" m) 'acquire-pc]
+           [(regexp-match? #rx"^ld" m) 'acquire]
+           [else 'release])]
+    [else 'none]))
+
 (define (encoding-effects e)
   (effects (memory-class e)
            (group-match? #rx"^control/" e)
            (group-match? read-group-rx e)
-           (nzcv-write? e)))
+           (nzcv-write? e)
+           (memory-order e)
+           (group-match? #rx"^ldst/ldstexcl" e)))

@@ -171,3 +171,19 @@ clang 21 在 `luti4 {z0.b-z3.b}, zt0, {z1-z2}`（首寄存器为奇数）上崩�
 结果缓存在 `grammar/component/use-def.rkt`（与读写角色同一次匹配）。没有编码匹配的指令（汇编器扩展写法）仍用原表。纯函数判定（`.call` 能否跨访存重排）同用这一分类，系统指令也算不纯。
 
 语料（crypto/asm 与 example，32159 条，全部有编码匹配）上与原表不同的：`ld1r` 209 条（原不算加载）、`svc` 2 条（原不是屏障）。
+
+## 10. 访存定序（2026-11-08）
+
+§9 只给出访存类别，调度器的内存边只按单线程别名建：加载只依赖可能别名的存储。于是带定序的访存被当作普通访存——实测 `--sched` 把 `ldr x10, [x1]` 提到 `ldar x9, [x0]` 之前（acquire 失效），把 `stlur x1, [x0, #8]` 提到 `str x3, [x0, #64]` 之前（release 失效；`stlr [x0]` 没有偏移，被当未知偏移保守别名，碰巧没出错）。
+
+`effects` 加两项，按编码组与固定位（ARM ARM B2.3）：
+
+| 组 | 定序 |
+|---|---|
+| `ldst/ldstord`（LDAR/STLR、LDLAR/STLLR） | L=1 acquire，L=0 release |
+| `ldst/ldstexcl*`（LDXR/STXR 一族） | `exclusive?`；o0=1 时 L=1 acquire、L=0 release |
+| `ldst/comswap*`（CAS*） | L=1 acquire，o0=1 release，两者都有为 acq-rel |
+| `ldst/memop*`、`ldst/rcw*`（LSE 原子、LSE128、LSUI、RCW） | A=1 acquire，R=1 release；o3=1 opc=100 A=1 R=0（LDAPR/LDAPRB/LDAPRH）为 acquire-pc |
+| `ldst/ldapstl_*`、`ldst/ldiappstilp`、LDAP1/STL1 | 写为 release；读为 acquire-pc（LDAPR、LDAPUR*、LDIAPP、LDAP1），LDAP/LDAPP 未确证是 RCpc，按 RCsc 保守 |
+
+全部 4642 个编码：acquire 101、acquire-pc 25、release 174、acq-rel 91、独占 32（其中 acquire 8、release 8）。`test/memory-order-test.rkt` 用助记符后缀独立推一遍逐条比对，并检查判定所用的固定位（L、o0、A、R）在每个编码里都已固定。
