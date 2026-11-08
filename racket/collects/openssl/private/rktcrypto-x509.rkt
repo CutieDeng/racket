@@ -16,7 +16,9 @@
          (struct-out pubkey)
          parse-certificate
          pem->der-list
-         cert-signature-inputs)
+         cert-signature-inputs
+         certificate-self-signed?
+         ec-curve-order)
 
 ;; A parsed certificate. `der` is the whole certificate; `tbs-start`/
 ;; `tbs-end` bound its TBSCertificate for signature verification.
@@ -63,6 +65,8 @@
 (define oid-ext-ku         #"\x55\x1d\x0f")
 (define oid-ext-eku        #"\x55\x1d\x25")
 (define oid-ext-nc         #"\x55\x1d\x1e")   ; nameConstraints
+(define oid-ext-skid       #"\x55\x1d\x0e")   ; subjectKeyIdentifier
+(define oid-ext-akid       #"\x55\x1d\x23")   ; authorityKeyIdentifier
 ;; extensions that are understood (or safely ignorable) when marked critical
 (define known-critical-exts
   (list oid-ext-san oid-ext-bc oid-ext-ku oid-ext-eku oid-ext-nc
@@ -280,6 +284,74 @@
 
 (define (raw-time d) (bytes->string/latin-1 (der-content d)))
 
+;; ---- self-signed, as libssl decides it ----
+;; OpenSSL 3 (crypto/x509/v3_purp.c, EXFLAG_SS) calls a certificate
+;; self-signed when its subject equals its issuer, its authorityKeyIdentifier
+;; (if any) matches the certificate itself (keyIdentifier against its own
+;; subjectKeyIdentifier, authorityCertIssuer against its issuer name,
+;; authorityCertSerialNumber against its serial number), and its signature
+;; algorithm belongs to its public key's algorithm. The signature is not
+;; verified: by default OpenSSL does not check a trust anchor's own
+;; signature, so a pinned certificate signed with an algorithm this verifier
+;; does not implement (sha1WithRSAEncryption, DSA, Ed448, ...) or with a
+;; damaged signature is still usable as its own anchor.
+(define (certificate-self-signed? c)
+  (and (equal? (certificate-subject c) (certificate-issuer c))
+       (let* ([kids (der-children (der-read (certificate-der c)))]
+              [after-ver (tbs-after-version (der-children (car kids)))]
+              [sig-family (alg-family (car (der-children (cadr kids))))]
+              [key-family (alg-family (car (der-children (car (der-children (list-ref after-ver 5))))))])
+         (and sig-family (eq? sig-family key-family)
+              (akid-matches-self? c after-ver)))))
+
+(define (tbs-after-version tbs-kids)
+  (if (and (pair? tbs-kids) (der-tag-context? (car tbs-kids)) (= 0 (der-tag-number (car tbs-kids))))
+      (cdr tbs-kids)
+      tbs-kids))
+
+;; The parsed extnValue of extension `oid` in a TBSCertificate (given its
+;; fields after the version), or #f when the certificate has none.
+(define (tbs-extension after-ver oid)
+  (define ext (for/or ([r (in-list (list-tail after-ver 6))])
+                (and (der-tag-context? r) (= 3 (der-tag-number r)) r)))
+  (and ext
+       (for/or ([e (in-list (der-children (der-explicit ext)))])
+         (define ks (der-children e))
+         (and (der-oid=? (car ks) oid)
+              (der-read (der-content (if (= #x01 (der-tag (cadr ks))) (caddr ks) (cadr ks))))))))
+
+;; AuthorityKeyIdentifier ::= SEQUENCE { keyIdentifier [0] OPTIONAL,
+;;   authorityCertIssuer [1] GeneralNames OPTIONAL, authorityCertSerialNumber [2] OPTIONAL }
+(define (akid-matches-self? c after-ver)
+  (define akid (tbs-extension after-ver oid-ext-akid))
+  (define skid (tbs-extension after-ver oid-ext-skid))
+  (define serial (car after-ver))
+  (or (not akid)
+      (for/and ([k (in-list (der-children akid))])
+        (case (der-tag k)
+          [(#x80) (or (not skid) (equal? (der-content k) (der-content skid)))]
+          [(#xa1) (for/and ([gn (in-list (der-children k))])
+                    (define n (parse-general-name gn))
+                    (or (not (eq? (car n) 'dn)) (equal? (cdr n) (certificate-issuer c))))]
+          [(#x82) (equal? (der-content k) (der-content serial))]
+          [else #t]))))
+
+;; Algorithm family of a signature-algorithm or public-key-algorithm OID.
+(define (alg-family oid)
+  (define b (der-content oid))
+  (define (prefix? p) (and (> (bytes-length b) (bytes-length p)) (equal? (subbytes b 0 (bytes-length p)) p)))
+  (cond
+    [(prefix? #"\x2a\x86\x48\x86\xf7\x0d\x01\x01") 'rsa]   ; 1.2.840.113549.1.1.n: rsaEncryption, RSASSA-PSS, *WithRSAEncryption
+    [(prefix? #"\x2a\x86\x48\xce\x3d\x04") 'ec]            ; 1.2.840.10045.4.*: ecdsa-with-*
+    [(equal? b #"\x2a\x86\x48\xce\x3d\x02\x01") 'ec]       ; 1.2.840.10045.2.1: id-ecPublicKey
+    [(prefix? #"\x2a\x86\x48\xce\x38\x04") 'dsa]           ; 1.2.840.10040.4.n: id-dsa, dsa-with-sha1
+    [(prefix? #"\x60\x86\x48\x01\x65\x03\x04\x03")       ; 2.16.840.1.101.3.4.3.n (NIST): 1-8 DSA, 9-12 ECDSA, 13-16 RSA (SHA-2/SHA-3)
+     (define n (bytes-ref b (sub1 (bytes-length b))))
+     (cond [(<= 1 n 8) 'dsa] [(<= 9 n 12) 'ec] [(<= 13 n 16) 'rsa] [else #f])]
+    [(equal? b #"\x2b\x65\x70") 'ed25519]                     ; 1.3.101.112
+    [(equal? b #"\x2b\x65\x71") 'ed448]                       ; 1.3.101.113
+    [else #f]))
+
 ;; Convenience: returns (values tbs-bytes sig-alg sig-digest signature).
 (define (cert-signature-inputs c)
   (values (subbytes (certificate-der c) (certificate-tbs-start c) (certificate-tbs-end c))
@@ -325,34 +397,63 @@
      (unless password (error 'pem->private-key "encrypted private key requires a password"))
      (pkcs8->key (decrypt-pkcs8-pbes2 der password))]
     [(regexp-match? #rx#"RSA PRIVATE KEY" label) (cons 'rsa der)]
-    [(regexp-match? #rx#"EC PRIVATE KEY" label) (sec1->key der #f)]
+    [(regexp-match? #rx#"EC PRIVATE KEY" label) (sec1->key der #f #:standalone? #t)]
     [else (pkcs8->key der)]))
 
 ;; SEC1 ECPrivateKey ::= SEQUENCE { version INTEGER, privateKey OCTET STRING,
 ;;   parameters [0] EXPLICIT ECParameters OPTIONAL, publicKey [1] OPTIONAL }
 ;; curve-hint: the curve from a PKCS#8 AlgorithmIdentifier, or #f (then the
-;; [0] parameters name it). -> (cons curve scalar), scalar padded to the
-;; field size. A key with neither parameters nor a hint is identified by the
-;; length of privateKey, which RFC 5915 fixes at ceil(log2(n)/8) octets: such
-;; keys are what ec-private-key->pem wrote before it added [0], and what this
-;; reader took as P-256 until the P-384/P-521 support.
-(define (sec1->key der curve-hint)
+;; [0] parameters must name it). -> (cons curve scalar), scalar padded to the
+;; field size.
+;; standalone?: the key is a bare SEC1 structure (an "EC PRIVATE KEY" PEM block
+;; or SEC1 DER), not the inside of PKCS#8. Only such a key may name no curve
+;; at all: ec-private-key->pem wrote P-256 keys that way before it added [0],
+;; and this reader took every EC key as P-256 until the P-384/P-521 support.
+;; It is read as P-256 only when privateKey is 32 octets (RFC 5915 fixes the
+;; length) and its [1] public key, if present, is the P-256 point of the
+;; scalar; otherwise it stays "without a named curve".
+(define (sec1->key der curve-hint #:standalone? [standalone? #f])
   (define kids (der-children (der-read der)))
   (define raw (der-content (cadr kids)))
-  (define params (for/first ([k (in-list (cddr kids))]
-                             #:when (and (der-tag-context? k) (= 0 (der-tag-number k))))
-                   (car (der-children k))))
+  (define (tagged n)   ; content of the [n] EXPLICIT field, #f when absent
+    (for/first ([k (in-list (cddr kids))]
+                #:when (and (der-tag-context? k) (= n (der-tag-number k))))
+      (define cs (der-children k))
+      (when (null? cs) (error 'pem->private-key "malformed EC private key: empty [~a]" n))
+      (car cs)))
+  (define params (tagged 0))
   (define curve (or (and params (ec-params->curve params)) curve-hint
-                    (and (not params) (sec1-length->curve raw))
+                    (and standalone? (not params) (= 32 (bytes-length raw))
+                         (let ([pub (tagged 1)])
+                           (or (not pub)
+                               (begin
+                                 (unless (and (= #x03 (der-tag pub)) (> (bytes-length (der-content pub)) 1))
+                                   (error 'pem->private-key "malformed EC private key: [1] is not a public key"))
+                                 (p256-public-key-of? raw (bit-string-content pub)))))
+                         'p256)
                     (error 'pem->private-key "EC private key without a named curve")))
   (define size (case curve [(p256) 32] [(p384) 48] [(p521) 66]))
   (when (> (bytes-length raw) size) (error 'pem->private-key "EC private key longer than the field"))
   (cons curve (if (< (bytes-length raw) size)
                   (bytes-append (make-bytes (- size (bytes-length raw)) 0) raw)
                   raw)))
-;; privateKey length -> curve, for a SEC1 key that carries no parameters.
-(define (sec1-length->curve raw)
-  (case (bytes-length raw) [(32) 'p256] [(48) 'p384] [(66) 'p521] [else #f]))
+;; Is `point` (SEC1 uncompressed 04||x||y or compressed 02/03||x) the P-256
+;; public key of `scalar`?
+(define (p256-public-key-of? scalar point)
+  (define full (make-bytes 65))
+  (and (eqv? 1 (rktcrypto_p256_pubkey full scalar))
+       (case (and (positive? (bytes-length point)) (bytes-ref point 0))
+         [(4) (equal? point full)]
+         [(2 3) (and (= 33 (bytes-length point))
+                     (equal? (subbytes point 1) (subbytes full 1 33))
+                     (= (- (bytes-ref point 0) 2) (bitwise-and 1 (bytes-ref full 64))))]
+         [else #f])))
+
+;; Group order n of a supported curve, big-endian, from the reference
+;; parameters below.
+(define (ec-curve-order curve)
+  (list-ref (cdr (or (assq curve explicit-curves) (raise-argument-error 'ec-curve-order "(or/c 'p256 'p384 'p521)" curve)))
+            4))
 
 ;; ECParameters ::= CHOICE { namedCurve OID, specifiedCurve SpecifiedECDomain, ... }
 ;; (RFC 3279, SEC1 C.2). macOS LibreSSL writes PKCS#8 EC keys with the curve
@@ -436,7 +537,8 @@
     [(der-oid=? alg-oid oid-rsa-encryption) (cons 'rsa inner)]
     [(der-oid=? alg-oid oid-ec-pubkey)
      (define params (let ([ks (der-children algid)]) (and (pair? (cdr ks)) (cadr ks))))
-     ;; implicitlyCA (NULL) gives no curve; the SEC1 body must then name it
+     ;; NULL (implicitlyCA) or absent parameters name no curve: the SEC1 body's
+     ;; own [0] must then name it, or the key is rejected
      (sec1->key inner (and params (not (= #x05 (der-tag params))) (ec-params->curve params)))]
     ;; RFC 8410: the key is an OCTET STRING holding CurvePrivateKey (the 32-byte seed)
     [(der-oid=? alg-oid oid-ed25519)
@@ -515,5 +617,5 @@
   (cond
     [(and (>= (length kids) 3) (= #x30 (der-tag (cadr kids)))) (pkcs8->key der)]
     [(and (>= (length kids) 9) (andmap (lambda (k) (= #x02 (der-tag k))) kids)) (cons 'rsa der)]
-    [(and (>= (length kids) 2) (= #x02 (der-tag (car kids))) (= #x04 (der-tag (cadr kids)))) (sec1->key der #f)]
+    [(and (>= (length kids) 2) (= #x02 (der-tag (car kids))) (= #x04 (der-tag (cadr kids)))) (sec1->key der #f #:standalone? #t)]
     [else (error 'ssl-load-private-key! "unrecognized DER private key structure")]))
