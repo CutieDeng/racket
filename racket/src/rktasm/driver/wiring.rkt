@@ -55,9 +55,11 @@
 (define-runtime-path syntax-data-dir "../syntax/data")
 (define-runtime-path semantic-data-dir "../semantic/data")
 (define-runtime-path x86-data-dir "../x86/data")
+(define-runtime-path rktasm-dir "..")
 ;; 调度模型的名字解析为 <sched-model-dir>/<name>.rktd (pipeline/component/sched-model.rkt);
 ;; 路径的写法与 9a48587076 相同 (找不到模型时的报错文本含这个路径)
-(define-runtime-path sched-model-dir "../pipeline/component/../../data")
+(define sched-model-dir
+  (build-path (simplify-path rktasm-dir #f) "pipeline" "component" 'up 'up "data"))
 
 ;; ============================================================
 ;; 默认配置

@@ -1,4 +1,5 @@
 #lang racket/base
+(require "../driver/wiring.rkt")   ; 组装系统 (docs/system-design.md): 语法表经接口取
 ;; 访存定序 (grammar/util/effects.rkt 的 order / exclusive?) 的全编码交叉核对:
 ;; 按编码固定位得出的定序与按助记符独立推出的定序逐条比对, 并检查判定所依据的
 ;; 固定位在每个编码里都已固定 (不是 x)。
