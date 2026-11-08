@@ -43,6 +43,18 @@
    (test-suite
     "按编码的角色: 读改写、内存操作数、隐式寄存器"
 
+    ;; 原 semantic/component/use-def.rkt 里只打印的 module+ test (评审 1 R4-1)
+    (test-case "基本形式"
+      (for ([c (list '("add x0, x1, x2" ("x0") ("x1" "x2"))
+                     '("sub w0, w1, w2" ("x0") ("x1" "x2"))
+                     '("cmp x0, x1" () ("x0" "x1"))
+                     '("ldr x0, [x1]" ("x0") ("x1"))
+                     '("ldr x0, [x1, x2]" ("x0") ("x1" "x2"))
+                     '("ldr x0, [x1, #16]!" ("x0" "x1") ("x1"))
+                     '("str x0, [x1, #16]" () ("x0" "x1"))
+                     '("ldp x0, x1, [x2, #16]" ("x0" "x1") ("x2")))])
+        (check-equal? (line-defs+uses (car c)) (cdr c) (car c))))
+
     (test-case "目的寄存器也被读"
       (for ([c (list
                 '("sabal v0.2d, v1.2s, v2.2s" ("v0") ("v0" "v1" "v2"))

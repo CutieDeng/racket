@@ -4,7 +4,7 @@
 ;;   (入口垫片 cli/as.rkt 只转发); util 纯; util 只 require util; 组件之间不 require (经
 ;;   接口参数, driver/wiring.rkt 装上; 每个接口参数都装了)。
 
-(require rackunit racket/runtime-path racket/list racket/string racket/path racket/file)
+(require rackunit racket/runtime-path racket/list racket/string racket/path racket/file racket/match)
 
 (define-runtime-path ROOT "..")
 (define MODULES '("codegen" "encode" "grammar" "operand" "parser" "pipeline" "semantic" "syntax" "tool" "x86"))
@@ -115,3 +115,110 @@
     (for ([d (in-list defined)])
       (when (regexp-match? (pregexp (string-append "\\(set! " (regexp-quote (symbol->string d)) "[ )]")) text)
         (fail (format "~a: module-level variable ~a is set!" (rel f) d))))))
+
+;; 模块里的 module+ test 要装配组件才能跑, 而模块不许 require driver/wiring.rkt
+;; (评审 1 R4-1: 原有 6 个跑不起来); 测试放 test/
+(test-case "no module+ test inside the modules (tests live in test/)"
+  (for ([f (in-list (module-files))])
+    (check-false (regexp-match? #px"\\(module[+*]\\s+test\\b" (strip-comments (file->string f)))
+                 (format "~a has a test submodule" (rel f)))))
+
+;; util 的模块体: 只有声明与定义; 值定义 (求值一次) 的右侧在 lambda 体之外不许有可变构造;
+;; 不许不带端口写标准输出; 不许 dynamic-require (评审 1 R4-3: 模块体 displayln、let 包的
+;; make-hash、make-parameter 的可变初值、vector、define-values + box、dynamic-require 原先都能过)
+(define EAGER-MUTABLE
+  '(box make-hash make-hasheq make-hasheqv make-weak-hash make-weak-hasheq make-weak-hasheqv
+    make-ephemeron-hash make-ephemeron-hasheq make-ephemeron-hasheqv
+    make-vector vector build-vector vector-copy list->vector make-string string-copy make-bytes bytes-copy
+    mcons make-channel make-semaphore make-custodian make-thread-cell make-will-executor
+    open-output-string open-output-bytes make-pipe))
+(define DECLARATION-HEADS
+  '(require provide struct define-syntax define-syntax-rule define-syntaxes begin-for-syntax
+    module module+ module* define-struct define-for-syntax #%declare define-match-expander
+    define-omap))   ; racket/omap: 展开成一组单态的纯函数
+(define STDOUT-WRITERS '((display . 1) (displayln . 1) (write . 1) (writeln . 1) (print . 1)
+                         (println . 1) (pretty-print . 1) (pretty-write . 1) (newline . 0)))
+
+(define (read-module-body f)
+  (define form (parameterize ([read-accept-reader #t] [read-accept-lang #t]) (with-input-from-file f read)))
+  (let ([b (cdddr form)]) (if (and (= 1 (length b)) (pair? (car b)) (eq? (caar b) '#%module-begin)) (cdar b) b)))
+
+;; e 求值时 (不进 lambda 体、quote) 调用到的可变构造
+(define (eager-mutable-calls e)
+  (let walk ([e e])
+    (cond
+      [(not (pair? e)) '()]
+      [(memq (car e) '(lambda λ case-lambda quote quasiquote syntax quasisyntax)) '()]
+      [(and (eq? (car e) 'define) (pair? (cdr e)) (pair? (cadr e))) '()]
+      [(memq (car e) EAGER-MUTABLE) (cons (car e) (append-map walk (if (list? e) (cdr e) '())))]
+      [(list? e) (append-map walk e)]
+      [else (append (walk (car e)) (walk (cdr e)))])))
+
+;; 任何位置不带端口写标准输出的调用
+(define (stdout-calls e)
+  (let walk ([e e])
+    (cond
+      [(not (pair? e)) '()]
+      [(memq (car e) '(quote quasiquote syntax quasisyntax)) '()]
+      [(and (list? e) (assq (car e) STDOUT-WRITERS))
+       => (lambda (p) (append (if (= (length (cdr e)) (cdr p)) (list (car e)) '()) (append-map walk (cdr e))))]
+      [(list? e) (append-map walk e)]
+      [else (append (walk (car e)) (walk (cdr e)))])))
+
+(define (util-body-violations f)
+  (define body (read-module-body f))
+  (append
+   (append*
+    (for/list ([e (in-list body)])
+      (match e
+        [(cons (? (lambda (h) (memq h DECLARATION-HEADS))) _) '()]
+        [(list 'define (? symbol?) (list 'make-parameter #f)) '()]   ; 接口参数
+        [(list 'define (? symbol? x) rhs)
+         (define hits (eager-mutable-calls rhs))
+         (if (null? hits) '() (list (format "~a: ~a holds mutable state ~a" (rel f) x hits)))]
+        [(list* 'define (? pair?) _) '()]                               ; 函数定义 (含柯里化)
+        [(list 'define-values xs rhs)
+         (define hits (eager-mutable-calls rhs))
+         (if (null? hits) '() (list (format "~a: ~a hold mutable state ~a" (rel f) xs hits)))]
+        [_ (list (format "~a: module-level expression ~s" (rel f) (if (pair? e) (car e) e)))])))
+   (let ([w (stdout-calls body)])
+     (if (null? w) '() (list (format "~a writes to standard output ~a" (rel f) w))))
+   (if (regexp-match? #px"\\(dynamic-require\\b" (strip-strings+comments (file->string f)))
+       (list (format "~a uses dynamic-require" (rel f)))
+       '())))
+
+(test-case "util module bodies hold only declarations and definitions without mutable state"
+  (check-equal? (append* (for*/list ([m (in-list MODULES)] [f (in-list (rkt-files (build-path ROOT m "util")))])
+                           (util-body-violations f)))
+                '()))
+
+(test-case "components do not dynamic-require other components"
+  (for* ([f (in-list (module-files))] #:when (equal? (layer (rel f)) "component"))
+    (check-false (regexp-match? #px"\\(dynamic-require[^)]*component/" (strip-comments (file->string f)))
+                 (format "~a dynamic-requires a component" (rel f)))))
+
+;; 上面检查自身: 评审 1 R4-3 列的写法都要报出, 允许的写法不报
+(test-case "the util purity check reports the patterns of review 1 R4-3"
+  (define (violations body)
+    (define f (make-temporary-file "structure-probe-~a.rkt"))
+    (dynamic-wind
+      void
+      (lambda ()
+        (with-output-to-file f #:exists 'truncate
+          (lambda () (printf "#lang racket/base\n~a\n" body)))
+        (util-body-violations f))
+      (lambda () (delete-file f))))
+  (for ([body (list "(displayln \"x\")"
+                    "(define t (let ([h (make-hash)]) h))"
+                    "(define p (make-parameter (make-hash)))"
+                    "(define v (vector 1 2))"
+                    "(define-values (a b) (values (box 1) 2))"
+                    "(define (f) (dynamic-require 'x 'y))"
+                    "(define (g x) (displayln x))")])
+    (check-not-equal? (violations body) '() body))
+  (for ([body (list "(define (f) (make-hash))"
+                    "(define (g x out) (displayln x out))"
+                    "(define t (for/hasheq ([i 3]) (values i i)))"
+                    "(define current-x-impl (make-parameter #f))"
+                    "(define ((h a) b) (vector a b))")])
+    (check-equal? (violations body) '() body)))

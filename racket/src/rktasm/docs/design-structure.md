@@ -226,3 +226,5 @@
 ## 6. structure-test
 
 `test/structure-test.rkt`：根目录只有模块、`driver/`、`cli/`（只有垫片）与结构外的目录；模块目录只有 `util/`、`component/`、`data/`（无 .rkt）、`README.md`；util 纯（文本 + 模块体：无 IO、进程、线程、时钟、输出、`define-runtime-path`、模块级可变状态）；util 不 require 组件；组件之间不 require（同一模块内的也算）；每个接口参数都由 `driver/wiring.rkt` 装上；没有模块 require driver（垫片除外，垫片只有 require / provide / module+）。
+
+评审 1 后补（R4-1、R4-3）：模块里不许有 `module+ test`（测试要装配组件，而模块不能 require `driver/wiring.rkt`，原有 6 个跑不起来，改写成 test/ 下的断言）；util 的模块体逐个顶层形式读：只许声明与定义，值定义（求值一次）的右侧在 lambda 体之外不许有可变构造（`make-hash`、`vector`、`box`、`mcons`、字符串/字节端口……，含包在 `let` 与 `make-parameter` 初值里的），任何位置不许不带端口写标准输出，不许 `dynamic-require`；组件不许 `dynamic-require` 别的组件。检查本身有用例（R4-3 列的六种写法都要报出）。

@@ -324,11 +324,3 @@
     (hash-set! *infer-result-cache* prepared prepared-result-bucket))
   (hash-set! prepared-result-bucket result-sig final-result)
   final-result)))
-
-;; ============================================================
-;; 测试
-;; ============================================================
-
-(module+ test
-  (displayln "=== ABI 推断测试 ===\n")
-  (displayln "（需要完整 CFG 进行测试）"))

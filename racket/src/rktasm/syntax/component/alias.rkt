@@ -108,21 +108,3 @@
           (and result
                (validation-ok? result)
                result))])]))
-
-;; ============================================================
-;; 测试
-;; ============================================================
-
-(module+ test
-  (displayln "=== 别名数据库测试 ===")
-  (define m (get-alias-map))
-  (printf "已加载 ~a 个别名\n\n" (hash-count m))
-
-  (displayln "核心别名:")
-  (for ([mnem '(mov cmp cmn tst mvn neg negs mul)])
-    (printf "  ~a → ~a\n" mnem (get-alias-targets mnem)))
-
-  (newline)
-  (displayln "别名检查:")
-  (for ([mnem '(mov add sub ldr str cmp)])
-    (printf "  ~a: ~a\n" mnem (if (alias? mnem) "是别名" "不是别名"))))

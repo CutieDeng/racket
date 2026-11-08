@@ -186,22 +186,6 @@
          (values abi #f)
          (values #f (format "函数 ~a 指定的 ABI '~a' 未定义" fn-name abi-name)))]))
 
-;; ============================================================
-;; 测试
-;; ============================================================
-
-(module+ test
-  (displayln "=== ABI 配置测试 ===\n")
-
-  (define configs (load-abi-config))
-  (printf "已加载 ~a 个 ABI 配置\n" (hash-count configs))
-
-  (for ([(name cfg) (in-hash configs)])
-    (printf "\n~a:\n" name)
-    (printf "  GPR 可分配: ~a\n" (reg-num-allocatable (abi-config-gpr cfg)))
-    (printf "  FPR 可分配: ~a\n" (reg-num-allocatable (abi-config-fpr cfg)))
-    (printf "  Pred 可分配: ~a\n" (reg-num-allocatable (abi-config-pred cfg)))))
-
 ;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
 (provide pipeline-abi-config-implementation)
 (define pipeline-abi-config-implementation

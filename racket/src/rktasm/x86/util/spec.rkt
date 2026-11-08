@@ -53,18 +53,20 @@
 (define gpr8-names  '(al cl dl bl spl bpl sil dil r8b r9b r10b r11b r12b r13b r14b r15b))
 (define gpr8h-names '(ah ch dh bh))
 (define reg-table
-  (let ([h (make-hasheq)])
-    (for ([names (list gpr64-names gpr32-names gpr16-names gpr8-names)]
-          [w '(64 32 16 8)])
-      (for ([n names] [i (in-naturals)]) (hash-set! h n (list 'gpr w i))))
-    (for ([n gpr8h-names] [i (in-naturals)]) (hash-set! h n (list 'gpr 8 (+ 4 i))))
-    (for ([i 32])
-      (hash-set! h (string->symbol (format "xmm~a" i)) (list 'xmm 128 i))
-      (hash-set! h (string->symbol (format "ymm~a" i)) (list 'ymm 256 i))
-      (hash-set! h (string->symbol (format "zmm~a" i)) (list 'zmm 512 i)))
-    (for ([i 8]) (hash-set! h (string->symbol (format "k~a" i)) (list 'k 64 i)))
-    (hash-set! h 'rip (list 'rip 64 0))
-    h))
+  (for/hasheq ([entry
+                (in-list
+                 (append
+                  (for*/list ([(names w) (in-parallel (list gpr64-names gpr32-names gpr16-names gpr8-names)
+                                                      '(64 32 16 8))]
+                              [(n i) (in-indexed names)])
+                    (cons n (list 'gpr w i)))
+                  (for/list ([(n i) (in-indexed gpr8h-names)]) (cons n (list 'gpr 8 (+ 4 i))))
+                  (for*/list ([i (in-range 32)]
+                              [c (in-list '((xmm 128) (ymm 256) (zmm 512)))])
+                    (cons (string->symbol (format "~a~a" (car c) i)) (list (car c) (cadr c) i)))
+                  (for/list ([i (in-range 8)]) (cons (string->symbol (format "k~a" i)) (list 'k 64 i)))
+                  (list (cons 'rip (list 'rip 64 0)))))])
+    (values (car entry) (cdr entry))))
 (define (reg-name-info n) (hash-ref reg-table n #f))
 (define (reg-name->class n) (let ([i (reg-name-info n)]) (and i (car i))))
 

@@ -196,62 +196,6 @@
        [else #f])]
     [_ #f]))
 
-;; ============================================================
-;; 测试
-;; ============================================================
-
-(module+ test
-  (require "../../parser/util/parser.rkt")
-
-  ;; 显示数据库统计
-  (displayln "=== 分支指令数据库 ===")
-  (define db (get-branch-db))
-  (printf "已加载 ~a 条分支模式\n\n" (hash-count db))
-
-  ;; 显示所有模式
-  (displayln "分支模式列表:")
-  (for ([(mnem info) (in-hash db)])
-    (printf "  ~a: type=~a target=~a call?=~a ret?=~a cond=~a\n"
-            mnem
-            (branch-info-branch-type info)
-            (branch-info-target-type info)
-            (branch-info-is-call? info)
-            (branch-info-is-return? info)
-            (branch-info-condition-src info)))
-  (newline)
-
-  ;; 测试查询
-  (displayln "=== 查询测试 ===")
-  (define (test-ins sexp)
-    (define ins (parse-instruction sexp))
-    (printf "指令: ~a\n" (ast->string ins))
-    (printf "  分支? ~a\n" (if (branch-instruction? ins) "是" "否"))
-    (when (branch-instruction? ins)
-      (printf "  无条件? ~a\n" (unconditional-branch? ins))
-      (printf "  条件? ~a\n" (conditional-branch? ins))
-      (printf "  直接? ~a\n" (direct-branch? ins))
-      (printf "  间接? ~a\n" (indirect-branch? ins))
-      (printf "  调用? ~a\n" (call-instruction? ins))
-      (printf "  返回? ~a\n" (return-instruction? ins))
-      (define target (extract-branch-target ins))
-      (printf "  目标: ~a\n" target))
-    (newline))
-
-  (test-ins '(b loop))
-  (test-ins '(bl printf))
-  (test-ins '(b.eq done))
-  (test-ins '(cbz x0 exit))
-  (test-ins '(tbz x0 5 error))
-  (test-ins '(br x16))
-  (test-ins '(blr x16))
-  (test-ins '(ret))
-  (test-ins '(ret x30))
-
-  ;; 非分支指令测试
-  (displayln "=== 非分支指令 ===")
-  (test-ins '(add x0 x1 x2))
-  (test-ins '(mov x0 1)))
-
 ;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
 (provide semantic-branch-info-implementation)
 (define semantic-branch-info-implementation

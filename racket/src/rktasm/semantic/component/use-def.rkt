@@ -179,52 +179,6 @@
      (use-def-result mnem op-refs)]
     [_ (use-def-result 'unknown '())]))
 
-;; ============================================================
-;; 测试
-;; ============================================================
-
-(module+ test
-  (require "../../parser/util/parser.rkt")
-
-  ;; 显示数据库统计
-  (displayln "=== Use/Def 数据库 ===")
-  (define db (get-use-def-db))
-  (printf "已加载 ~a 条助记符模式\n\n" (hash-count db))
-
-  ;; 显示部分模式
-  (displayln "示例模式:")
-  (for ([mnem (in-list '(add sub ldr str ldp stp cmp mov))])
-    (define pattern (hash-ref db mnem #f))
-    (when pattern
-      (match-define (list defs uses def+uses) pattern)
-      (printf "  ~a: defs=~a uses=~a def+uses=~a\n"
-              mnem defs uses def+uses)))
-  (newline)
-
-  (define (test-ins sexp)
-    (define ins (parse-instruction sexp))
-    (define result (extract-use-def ins))
-    (displayln (format-use-def result))
-    (newline))
-
-  (displayln "=== ALU 指令 ===")
-  (test-ins '(add x0 x1 x2))
-  (test-ins '(sub w0 w1 w2))
-
-  (displayln "=== 比较指令 ===")
-  (test-ins '(cmp x0 x1))
-
-  (displayln "=== Load 指令 ===")
-  (test-ins '(ldr x0 (x1)))
-  (test-ins '(ldr x0 (x1 x2)))
-  (test-ins '(ldr x0 (x1 16 !)))  ; pre-index
-
-  (displayln "=== Store 指令 ===")
-  (test-ins '(str x0 (x1 16)))
-
-  (displayln "=== Load Pair 指令 ===")
-  (test-ins '(ldp x0 x1 (x2 16))))
-
 ;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
 (provide semantic-use-def-implementation)
 (define semantic-use-def-implementation

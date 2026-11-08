@@ -1399,33 +1399,3 @@
                    len
                    last-ins
                    (and (ast-ins? last-ins) (ast-srcloc last-ins))))])])])]))
-
-;; ============================================================
-;; 测试
-;; ============================================================
-
-(module+ test
-  (require "../../parser/util/parser.rkt")
-
-  (displayln "=== CFG 测试 ===\n")
-
-  (define test-items
-    (list
-     (ast-directive 'function 'main '() no-srcloc)
-     (ast-directive 'label 'start '() no-srcloc)
-     (parse-instruction '(mov x0 0))
-     (parse-instruction '(cmp x0 10))
-     (parse-instruction '(b.ge done))
-     (ast-directive 'label 'loop '() no-srcloc)
-     (parse-instruction '(add x0 x0 1))
-     (parse-instruction '(cmp x0 10))
-     (parse-instruction '(b.lt loop))
-     (ast-directive 'label 'done '() no-srcloc)
-     (parse-instruction '(ret))))
-
-  (define cfg (build-cfg test-items 'test))
-
-  (displayln (format-cfg cfg))
-  (displayln "")
-  (displayln "=== DOT ===")
-  (displayln (format-cfg-dot cfg)))
