@@ -4,13 +4,30 @@
 ;; (PEM or DER) and read its subject/issuer, validity, SANs, key usage, and
 ;; public-key type, plus PEM<->DER conversion. No OpenSSL. (Construction / CSR /
 ;; PKCS#8/#12 are a separate, larger follow-on.)
+;;
+;; The operations here report what they find and leave the decision to the
+;; caller: validate-certificate-path returns the path it built and every
+;; check's outcome, read-ec-private-key returns what the key's bytes say
+;; (including "no curve named"). They raise only when the operation itself
+;; cannot be carried out (bytes that do not parse, an algorithm that is not
+;; implemented where it is needed to proceed).
 
 (require racket/contract/base
          racket/file
          racket/date
          (prefix-in i: "private/rktcrypto-x509.rkt")
          "private/rktcrypto-der.rkt"
-         "private/rktcrypto-x509-build.rkt")
+         "private/rktcrypto-x509-build.rkt"
+         (only-in "private/rktcrypto-verify.rkt"
+                  [validate-certificate-path v:validate-certificate-path]
+                  path-result? path-result-entries path-result-anchor path-result-problems
+                  path-result-unparsable path-result-time path-result-valid?
+                  path-entry? path-entry-der path-entry-role path-entry-signature
+                  path-entry-rejected-issuers path-entry-not-before path-entry-not-after
+                  path-entry-validity path-entry-findings
+                  path-anchor? path-anchor-index path-anchor-kind path-anchor-self-signed?
+                  path-finding? path-finding-check path-finding-outcome path-finding-message
+                  path-problem? path-problem-index path-problem-check path-problem-message))
 
 (define certificate? i:certificate?)
 
@@ -86,8 +103,43 @@
   (write-string "\n-----END CERTIFICATE-----\n" out)
   (get-output-string out))
 
+;; ---- certification path validation ----
+;; chain: the peer's certificates, leaf first (DER bytes or certificates);
+;; anchors: the trust anchors. See private/rktcrypto-verify.rkt for the
+;; result's fields.
+(define (->der c) (if (bytes? c) c (i:certificate-der c)))
+(define (validate-certificate-path chain anchors #:purpose [purpose #f] #:time [time (current-seconds)])
+  (v:validate-certificate-path (map ->der chain) (map ->der anchors) #:purpose purpose #:time time))
+
+;; ---- EC private keys ----
+;; PEM ("EC PRIVATE KEY", "PRIVATE KEY", "ENCRYPTED PRIVATE KEY") or DER
+;; (SEC1 or PKCS#8), as bytes or a file -> ec-private-key-info.
+(define (read-ec-private-key src #:password [password #f])
+  (i:bytes->ec-key-info (if (bytes? src) src (file->bytes src)) password))
+(define ec-private-key-info? i:ec-private-key-info?)
+(define ec-private-key-info-curve i:ec-private-key-info-curve)
+(define ec-private-key-info-curve-source i:ec-private-key-info-curve-source)
+(define ec-private-key-info-scalar i:ec-private-key-info-scalar)
+(define ec-private-key-info-public-key i:ec-private-key-info-public-key)
+
 (provide
+ path-result? path-result-entries path-result-anchor path-result-problems
+ path-result-unparsable path-result-time path-result-valid?
+ path-entry? path-entry-der path-entry-role path-entry-signature
+ path-entry-rejected-issuers path-entry-not-before path-entry-not-after
+ path-entry-validity path-entry-findings
+ path-anchor? path-anchor-index path-anchor-kind path-anchor-self-signed?
+ path-finding? path-finding-check path-finding-outcome path-finding-message
+ path-problem? path-problem-index path-problem-check path-problem-message
+ ec-private-key-info? ec-private-key-info-curve ec-private-key-info-curve-source
+ ec-private-key-info-scalar ec-private-key-info-public-key
  (contract-out
+  [validate-certificate-path
+   (->* ((non-empty-listof (or/c bytes? certificate?)) (listof (or/c bytes? certificate?)))
+        (#:purpose (or/c 'server 'client #f) #:time exact-integer?)
+        path-result?)]
+  [read-ec-private-key
+   (->* ((or/c bytes? path-string?)) (#:password (or/c string? bytes? #f)) ec-private-key-info?)]
   [certificate? (-> any/c boolean?)]
   [read-certificate (-> (or/c bytes? path-string?) certificate?)]
   [certificate-subject (-> certificate? (listof (cons/c string? string?)))]
@@ -103,7 +155,7 @@
   [certificate-ca? (-> certificate? boolean?)]
   [certificate-key-usage (-> certificate? (or/c (listof symbol?) #f))]
   [certificate-extended-key-usage (-> certificate? (or/c (listof string?) #f))]
-  [certificate-public-key-type (-> certificate? (or/c 'rsa 'ec 'ed25519))]
+  [certificate-public-key-type (-> certificate? (or/c 'rsa 'ec 'ed25519 'unknown))]
   [certificate-der (-> certificate? bytes?)]
   [pem->der (-> (or/c bytes? string?) bytes?)]
   [der->pem (-> bytes? string?)]

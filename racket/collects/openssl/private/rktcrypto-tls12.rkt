@@ -298,7 +298,7 @@
   (define cs-len (be->int ch pos (+ pos 2)))
   (for/list ([i (in-range (+ pos 2) (+ pos 2 cs-len) 2)]) (be->int ch i (+ i 2))))
 ;; the result of a 1.2 handshake: the record layer and what the connection keeps of it
-(struct hs12 (r peer-ders tls-unique cfin-vd sfin-vd verified? alpn))
+(struct hs12 (r peer-ders tls-unique cfin-vd sfin-vd verified? alpn verify-result))  ; verify-result: validate-certificate-path result or #f
 
 (define (aead-tag aead) (rktcrypto_aead_tag_size aead))
 
@@ -484,7 +484,8 @@
   (unless (verify-signature-over ske-sig-scheme (certificate-pub leaf) signed ske-sig)
     (raise (tls-alert 51 "ServerKeyExchange signature invalid")))
   ;; chain validation / hostname check per the context's switches (independent)
-  (define verified? (peer-verification-result (unbox peer-ders) anchors host verify? verify-hostname?))
+  (define-values (verified? verify-result)
+    (peer-verification-result (unbox peer-ders) anchors host verify? verify-hostname?))
 
   ;; our ephemeral key + premaster secret
   (define-values (our-priv our-pub) (gen-kx group))
@@ -559,7 +560,7 @@
          (let ([tlen (+ (* 256 (bytes-ref body 8)) (bytes-ref body 9))])
            (when (positive? tlen)
              (set-box! ticket12-box (vector (subbytes body 10 (+ 10 tlen)) master suite (and exts-em? #t)
-                                            (unbox peer-ders) verified?)))))
+                                            (unbox peer-ders) verified? verify-result)))))
        (loop)]
       [else (loop)]))
   (when old-r (r12-adopt-pending! r old-r))     ; what the old state already pulled in follows the CCS
@@ -568,13 +569,14 @@
   (define expect-sfin (prf prf-alg master #"server finished" (digest prf-alg (unbox tr)) 12))
   (unless (ct-equal? expect-sfin (subbytes fmsg 4)) (raise (tls-alert 51 "server Finished mismatch")))
 
-  (hs12 r (unbox peer-ders) cfin-vd cfin-vd expect-sfin verified? alpn)]))
+  (hs12 r (unbox peer-ders) cfin-vd cfin-vd expect-sfin verified? alpn verify-result)]))
 
 ;; A2 (1.2): abbreviated (resumption) client handshake. Keys come from the cached
 ;; master secret; read the server's [NewSessionTicket] + CCS + Finished, then send
 ;; our CCS + Finished. No Certificate/ServerKeyExchange in either direction.
-;; The ticket record #(ticket master suite ems? peer-ders verified?) also carries
-;; the originally authenticated server chain and its verification result.
+;; The ticket record #(ticket master suite ems? peer-ders verified? verify-result)
+;; also carries the originally authenticated server chain and its verification
+;; result.
 (define (tls12-client-resume rl-in rl-out raw-transcript sh client-random ticket12-box)
   (define server-random (subbytes sh 6 38))
   (define sid-len (bytes-ref sh 38))
@@ -582,11 +584,12 @@
   (define alpn (sh-alpn sh (+ 39 sid-len)))               ; RFC 7301: negotiated on every handshake
   (define suite (let ([p (+ 39 sid-len)]) (+ (* 256 (bytes-ref sh p)) (bytes-ref sh (add1 p)))))
   (define-values (kx sig-type cipher mac key-len prf-alg) (suite12 suite))
-  (define rec (unbox ticket12-box))            ; #(ticket master suite ems? peer-ders verified?)
+  (define rec (unbox ticket12-box))            ; #(ticket master suite ems? peer-ders verified? verify-result)
   (define master (vector-ref rec 1))
   (define ems? (vector-ref rec 3))
   (define peer-ders (vector-ref rec 4))
   (define verified? (vector-ref rec 5))
+  (define verify-result (vector-ref rec 6))
   (define tr (box raw-transcript))             ; CH1 || SH
   (define (tr+ b) (set-box! tr (bytes-append (unbox tr) b)))
   (define r (make-r12/keys rl-in rl-out cipher mac etm? key-len prf-alg master server-random client-random #t))
@@ -602,7 +605,7 @@
        (tr+ body)
        (let ([tlen (+ (* 256 (bytes-ref body 8)) (bytes-ref body 9))])
          (when (positive? tlen)
-           (set-box! ticket12-box (vector (subbytes body 10 (+ 10 tlen)) master suite ems? peer-ders verified?))))
+           (set-box! ticket12-box (vector (subbytes body 10 (+ 10 tlen)) master suite ems? peer-ders verified? verify-result))))
        (loop)]
       [else (loop)]))
   (define-values (ft fmsg) (r12-read-handshake r))     ; encrypted server Finished
@@ -613,7 +616,7 @@
   (write-plaintext rl-out 20 (bytes 1))                ; client ChangeCipherSpec
   (define cfin-vd (prf prf-alg master #"client finished" (digest prf-alg (unbox tr)) 12))
   (r12-write r 22 (bytes-append (u8 20) (u24 12) cfin-vd))
-  (hs12 r peer-ders cfin-vd cfin-vd expect-sfin verified? alpn))
+  (hs12 r peer-ders cfin-vd cfin-vd expect-sfin verified? alpn verify-result))
 
 ;; =====================================================================
 ;; Server (1.2)
@@ -774,7 +777,7 @@
   (define (fatal-plain! code msg)
     (with-handlers ([exn:fail? void]) (send 21 (bytes 2 code)))
     (raise (tls-alert code msg)))
-  (define client-verified?
+  (define-values (client-verified? client-verify-result)
     (cond
       [(pair? (unbox client-ders))
        (unless request-client-cert? (fatal-plain! 10 "unsolicited client Certificate"))   ; unexpected_message
@@ -782,11 +785,10 @@
          (unless (verify-signature-over (unbox cv-scheme) (certificate-pub (parse-certificate (car (unbox client-ders))))
                                         (unbox cv-content) (unbox cv-sig))
            (raise (tls-alert 51 "client CertificateVerify invalid")))
-         (verify-chain (unbox client-ders) (hash-ref opts 'client-ca-anchors '()) #:purpose 'client))
-       #t]
+         (values #t (verify-chain (unbox client-ders) (hash-ref opts 'client-ca-anchors '()) #:purpose 'client)))]
       [(hash-ref opts 'require-client-cert #f)
        (fatal-plain! 40 "client certificate required")]           ; handshake_failure
-      [else #f]))
+      [else (values #f #f)]))
   (define r (make-r12/keys rl-in rl-out cipher mac etm? key-len prf-alg master server-random client-random #f))
 
   ;; read client CCS + Finished
@@ -804,9 +806,9 @@
   ;; and is covered by the server Finished hash.
   (when (and ticket-store ticket-ext)
     (define ticket (random-bytes 48))
-    ;; #(master suite ems? issued-ms etm? client-certs verified?)
+    ;; #(master suite ems? issued-ms etm? client-certs verified? verify-result)
     (hash-set! ticket-store ticket (vector master suite (and ems? #t) (current-inexact-milliseconds) etm?
-                                           (unbox client-ders) client-verified?))
+                                           (unbox client-ders) client-verified? client-verify-result))
     (define nst-body (bytes-append (u32 7200) (vec 2 ticket)))
     (define nst (bytes-append (u8 4) (u24 (bytes-length nst-body)) nst-body))
     (tr+ nst)
@@ -816,7 +818,7 @@
   (send 20 (bytes 1))
   (define sfin-vd (prf prf-alg master #"server finished" (digest prf-alg (unbox tr)) 12))
   (r12-write r 22 (bytes-append (u8 20) (u24 12) sfin-vd))
-  (hs12 r (unbox client-ders) cfin-vd cfin-vd sfin-vd client-verified? neg-alpn)]))
+  (hs12 r (unbox client-ders) cfin-vd cfin-vd sfin-vd client-verified? neg-alpn client-verify-result)]))
 
 ;; A2 (1.2): abbreviated (resumption) server handshake — ServerHello + CCS +
 ;; Finished first, then read the client's CCS + Finished. Keys come from the
@@ -849,7 +851,7 @@
   (define expect-cfin (prf prf-alg master #"client finished" (digest prf-alg (unbox tr)) 12))
   (unless (ct-equal? expect-cfin (subbytes cfmsg 4)) (raise (tls-alert 51 "client Finished mismatch (resume)")))
   ;; the original handshake's client identity carries over
-  (hs12 r (vector-ref entry 5) expect-cfin expect-cfin sfin-vd (vector-ref entry 6) neg-alpn))
+  (hs12 r (vector-ref entry 5) expect-cfin expect-cfin sfin-vd (vector-ref entry 6) neg-alpn (vector-ref entry 7)))
 
 ;; =====================================================================
 ;; helpers
@@ -1137,6 +1139,7 @@
     (set-box! svd (hs12-sfin-vd res2))
     (set-tls-conn-peer-certs! conn (hs12-peer-ders res2))
     (set-tls-conn-verified! conn (and (hs12-verified? res2) #t))
+    (set-tls-conn-verify-result! conn (hs12-verify-result res2))
     (set-tls-conn-binding! conn (and (hs12-tls-unique res2) (hash 'tls-unique (hs12-tls-unique res2)))))
   ;; client: answer a HelloRequest (or decline it with a no_renegotiation warning)
   (define (client-renegotiate!)
@@ -1228,6 +1231,6 @@
   (define (shut) (with-handlers ([exn:fail? void]) (r12-write (unbox rb) 21 (bytes 1 0))))
   (set! conn (make-tls-conn recv send shut (hs12-peer-ders res) 'tls12
                             (and (hs12-tls-unique res) (hash 'tls-unique (hs12-tls-unique res)))
-                            (hs12-verified? res) (hs12-alpn res)))
+                            (hs12-verified? res) (hs12-alpn res) (hs12-verify-result res)))
   (when (eq? role 'server) (set-tls-conn-pha! conn server-renegotiate!))
   conn)
