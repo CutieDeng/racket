@@ -23,9 +23,11 @@
 ;;   NZCV 写: 基本数据处理与 SVE 谓词组里固定位 S=1 的 (ADDS、SUBS、ADCS、CCMP、SUBPS、
 ;;     RMIF、SETF8、ANDS (谓词)、BRKAS、PTRUES、RDFFRS、PTEST、PFIRST ...); 逻辑运算
 ;;     opc=11 (ANDS、BICS); 浮点比较 (FCMP、FCCMP); SVE 整数比较、CTERM、WHILE*
-;;     (含谓词计数器与成对的)、PNEXT、MATCH/NMATCH
+;;     (含谓词计数器与成对的)、PNEXT、MATCH/NMATCH; MOPS 序言 (CPYP/CPYFP/SETP/SETGP/SETGOP
+;;     ..., 按算法选项 A/B 置 {0,0,0,0} / {0,0,1,0})
 ;;   NZCV 读: 带进位加减 (ADC、SBC)、条件比较 (CCMP、FCCMP)、条件选择 (CSEL、FCSEL)、
-;;     RMIF、SETF8 (保留 C)、CTERM (保留部分标志)
+;;     RMIF、SETF8 (保留 C)、CTERM (保留部分标志); MOPS 主体与尾声 (按 C 核对算法选项,
+;;     不写 NZCV)。MOPS 依据 A64 XML 的 CPYFP/SETP 页伪码 (只有序言写 PSTATE.NZCV)
 ;;   SVE 浮点比较 (FCMEQ ... 谓词结果) 不写 NZCV。
 ;;   FFR 写: SETFFR、WRFFR (sve_pred_wrffr); FFR 读: RDFFR、RDFFRS (sve_int_rdffr*);
 ;;     读且写: 首错与不错加载 LDFF1*、LDNF1* (连续的在 sve_mem_cldff/cldnf 组, gather 的
@@ -93,6 +95,7 @@
 
 (define (nzcv-write? e)
   (or (and (group-match? s-bit-group-rx e) (equal? (fixed e "S") "1"))
+      (equal? (mops-stage e) "00")
       (and (group-match? #rx"^(dpimm/log_imm|dpreg/log_shift)" e) (equal? (fixed e "opc") "11"))
       (group-match? always-write-group-rx e)))
 
@@ -130,15 +133,18 @@
 
 (define (prefix? e)
   (or (equal? (encoding-mnemonic e) "movprfx")
-      (and (group-match? #rx"^ldst/mem(cms|set_go)" e)
-           (let* ([op1 (fixed e "op1")]
-                  [stage (if (equal? op1 "11") (substring (fixed e "op2") 0 2) op1)])
-             (and (member stage '("00" "01")) #t)))))
+      (and (member (mops-stage e) '("00" "01")) #t)))
+
+;; MOPS (CPY*、SET*、SETGO*) 的阶段: "00" 序言、"01" 主体、"10" 尾声; 不是 MOPS 为 #f
+(define (mops-stage e)
+  (and (group-match? #rx"^ldst/mem(cms|set_go)" e)
+       (let ([op1 (fixed e "op1")])
+         (if (equal? op1 "11") (substring (fixed e "op2") 0 2) op1))))
 
 (define (encoding-effects e)
   (effects (memory-class e)
            (group-match? #rx"^control/" e)
-           (group-match? read-group-rx e)
+           (or (group-match? read-group-rx e) (and (member (mops-stage e) '("01" "10")) #t))
            (nzcv-write? e)
            (memory-order e)
            (group-match? #rx"^ldst/ldstexcl" e)

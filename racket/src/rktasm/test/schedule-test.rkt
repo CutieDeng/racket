@@ -545,3 +545,43 @@ ASM
   (define adj (append (list-ref groups 0) (chain "x6" 5) (list-ref groups 2) (chain "x7" 6)))
   (define out (scheduled-mnemonics adj))
   (check-true (and (adjacent? out (list-ref groups 0)) (adjacent? out (list-ref groups 2))) (format "adj.asm: ~a" out)))
+
+;; ------------------------------------------------------------
+;; U-MOPS-NZCV: MOPS 序言写 NZCV (算法选项), 主体与尾声读 NZCV
+;; ------------------------------------------------------------
+(let ()
+  (define st (let-values ([(n s) (parse-gnu-line/state ".asmp.function f export" 't 1 (make-gnu-state))]) s))
+  (define (line->ins text)
+    (define-values (items _s) (parse-gnu-line/state text 't 2 st))
+    (findf ast-ins? items))
+  (define NZ (reg-id 'nzcv 0 'nzcv #f))
+  ;; (读 写)
+  (define (flags t)
+    (define ud (stmt-use-def (line->ins t) (hash)))
+    (list (and (member NZ (car ud)) #t) (and (member NZ (cdr ud)) #t)))
+  (for ([c (list '("cpyfp [x0]!, [x1]!, x2!" (#f #t)) '("cpyfm [x0]!, [x1]!, x2!" (#t #f))
+                 '("cpyfe [x0]!, [x1]!, x2!" (#t #f)) '("cpypwt [x0]!, [x1]!, x2!" (#f #t))
+                 '("setp [x0]!, x1!, x2" (#f #t)) '("setm [x0]!, x1!, x2" (#t #f))
+                 '("sete [x0]!, x1!, x2" (#t #f)) '("setgop [x0]!, x1!" (#f #t))
+                 '("setgoe [x0]!, x1!" (#t #f)))])
+    (check-equal? (flags (car c)) (cadr c) (car c)))
+  ;; 端到端: 修复前组节点不碰 NZCV, cset 可被排到组后、cmp 可被排到组前
+  (define (scheduled-mnemonics lines)
+    (define src (string-append ".function mf export ()\nentry:\n"
+                               (string-append* (for/list ([l (in-list lines)]) (string-append "  " l "\n")))
+                               "  b.eq done\ndone:\n  ret\n.end\n"))
+    (define items
+      (for/list ([r (in-list (parse-results-items (parse-string src #:source 'mops-test #:syntax 'gnu)))]
+                 #:when (parse-result-ok? r))
+        (parse-result-instruction r)))
+    (define fn (schedule-function (cfg-get-function-by-name (build-cfg items) 'mf) (hash)))
+    (define out '())
+    (fn-for-each-block fn (lambda (b) (for ([s (in-pvector (basic-block-instructions b))] #:when (ast-ins? s))
+                                        (set! out (cons (ast-ins-mnemonic s) out)))))
+    (reverse out))
+  (define mops '("cpyfp [x0]!, [x1]!, x2!" "cpyfm [x0]!, [x1]!, x2!" "cpyfe [x0]!, [x1]!, x2!"))
+  (define (mul r n) (for/list ([_ (in-range n)]) (format "mul ~a, ~a, ~a" r r r)))
+  (define o1 (scheduled-mnemonics (append '("cmp x3, #0" "cset x4, eq") (mul "x4" 4) mops)))
+  (check-true (< (index-of o1 'cset) (index-of o1 'cpyfp)) (format "cset 在 cpyfp 之前: ~a" o1))
+  (define o2 (scheduled-mnemonics (append (mul "x2" 3) mops '("cmp x3, #0"))))
+  (check-true (> (index-of o2 'cmp) (index-of o2 'cpyfe)) (format "cmp 在 cpyfe 之后 (b.eq 读它): ~a" o2)))
