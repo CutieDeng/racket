@@ -6,12 +6,13 @@
          racket/file
          racket/runtime-path)
 
-(require (only-in "../assembler/component/assemble.rkt" assemble))   ; in-process 汇编
+(require (only-in "../assembler/component/assemble.rkt"   ; in-process 汇编
+                  run-assembler as-options default-as-options))
 
 (define-runtime-path abi-config-source "../config/abi.rktd")
 
 ;; ============================================================
-;; 位域别名与 movk native 测试: 虚拟寄存器 + 寄存器压力, 不调度与 ASMP_SCHED=1
+;; 位域别名与 movk native 测试: 虚拟寄存器 + 寄存器压力, 不调度与调度全部函数 (--sched)
 ;; 两种产物各自与 C 参考逐值比对。bfi/bfxil/bfc/movk 的 Rd 是读改写: use-def
 ;; 若不记 Rd 的写, 调度器会把后面读 Rd 的 str 提到 bfi 之前; 若不记 Rd 的读,
 ;; Rd 旧值在中间被判为已死, 寄存器被别的临时值占用 (movk)。
@@ -134,11 +135,16 @@ C
     (lambda (out) (display content out))))
 
 (define (assemble-to src out sched?)
-  (define env (environment-variables-copy (current-environment-variables)))
-  (when sched? (environment-variables-set! env #"ASMP_SCHED" #"1"))
-  (parameterize ([current-environment-variables env])
-    (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output out
-              #:elim? #t #:abi-config abi-config-source #:default-abi 'aapcs64)))
+  ;; 调度与否是一次汇编的选项 (as-options-scheduler-all?, 同 --sched); 库入口不读 ASMP_SCHED
+  (run-assembler (list src)
+                 (struct-copy as-options default-as-options
+                              [input-syntax 'gnu]
+                              [asm-syntax 'apple]
+                              [output-file out]
+                              [skip-redundant-mov? #t]
+                              [abi-config abi-config-source]
+                              [default-abi 'aapcs64]
+                              [scheduler-all? sched?])))
 
 (define (call-with-temp-dir proc)
   (define dir (make-temporary-file "asmp-bitfield-alias-~a" 'directory))
@@ -148,7 +154,7 @@ C
   (test-suite
    "native 位域别名"
 
-   (test-case "不调度与 ASMP_SCHED=1 的产物都与 C 参考一致"
+   (test-case "不调度与调度全部函数 (--sched) 的产物都与 C 参考一致"
      (cond
        [(not (native-macos-aarch64?))
         (printf "skip native bitfield alias test on ~a/~a\n"
@@ -170,7 +176,11 @@ C
              (check-equal? (assemble-to src asm sched?) 0 (format "assemble sched=~a" sched?))
              (check-true (system* (find-executable-path "clang") "-O1" harness asm "-o" exe)
                          (format "link sched=~a" sched?))
-             (check-true (system* exe) (format "run sched=~a" sched?)))))]))
+             (check-true (system* exe) (format "run sched=~a" sched?)))
+           ;; 调度确实发生: 调度产物与不调度的不同
+           (check-not-equal? (file->string (build-path dir "bf-sched.s"))
+                             (file->string (build-path dir "bf.s"))
+                             "--sched output equals the unscheduled output")))]))
 
    (test-case "movk: Rd 旧值跨寄存器压力存活"
      (cond
@@ -190,7 +200,11 @@ C
              (check-equal? (assemble-to src asm sched?) 0 (format "assemble sched=~a" sched?))
              (check-true (system* (find-executable-path "clang") "-O1" harness asm "-o" exe)
                          (format "link sched=~a" sched?))
-             (check-true (system* exe) (format "run sched=~a" sched?)))))]))))
+             (check-true (system* exe) (format "run sched=~a" sched?)))
+           ;; 调度确实发生: 调度产物与不调度的不同
+           (check-not-equal? (file->string (build-path dir "mk-sched.s"))
+                             (file->string (build-path dir "mk.s"))
+                             "--sched output equals the unscheduled output")))]))))
 
 (module+ main
   (void (run-tests bitfield-alias-native-tests)))

@@ -24,7 +24,7 @@
 | `*check-cross-class-naming*` | `semantic/util/validate.rkt` | C | 同上，`cross-class-naming` |
 | `*check-memory-base-width*` | `semantic/util/validate.rkt` | C | 同上，`memory-base-width` |
 | `*check-abi-declaration*` | `semantic/util/validate.rkt` | C | 同上，`abi-declaration`（默认不含） |
-| `abi-config-path` | `pipeline/util/regalloc/abi-config.rkt` | R | `as-options-abi-config`（`--abi-config`、`assemble #:abi-config`）；参数保留，`run-assembler` 按选项设置，初值 `config/abi.rktd`（相对 cwd） |
+| `abi-config-path` | `pipeline/util/regalloc/abi-config.rkt` | C + R | 默认文件：`pipeline-abi-config-config-file`（`default-config` 给 `config/abi.rktd` 的绝对路径，2026-11-09）；一次汇编另给：`as-options-abi-config`（`--abi-config`、`assemble #:abi-config`）。参数保留，`run-assembler` 按选项设置，初值 `#f` = 用系统的默认文件（接口函数 `abi-config-file` 给出现在用的文件） |
 | `default-abi-name` | `pipeline/util/regalloc/abi-config.rkt` | R | `as-options-default-abi`（`--default-abi`、`assemble #:default-abi`）；参数保留，同上 |
 | `current-source-comments` | `parser/util/comments.rkt` | R | `as-options-keep-comments?`；参数保留（解析时填、输出时读的侧表），`run-assembler` 设置 |
 | `current-emit-config` | `codegen/util/emit.rkt` | P | 保留；`assembler/util/stages.rkt` 按 `as-options` 设置，`codegen/component/emit.rkt` 内部局部改 |
@@ -56,33 +56,36 @@
 
 `abi-config-path` 与 `default-abi-name` 归 R 而不归 C（`system-design.md` §2.4 把「ABI 配置文件」列在 `system-config`）：ABI 配置文件在同一进程里逐次汇编地换（`assemble #:abi-config`，3 个调用者；13 个测试按用例换临时文件），ABI 配置组件按路径与文件戳缓存，ABI 推断的缓存键含这两个值，所以它们是一次汇编的输入，不是组件的配置。
 
+2026-11-09（`system-design.md` §6）：ABI 配置文件分两层。默认文件归 C：系统配置的 `pipeline-abi-config` 节（`file`），`default-config` 给 `config/abi.rktd` 的绝对路径，`make-system` 组成系统后就装载它（不存在、读不了或定义非法时报配置错误）；基线的初值 `config/abi.rktd` 相对 cwd，在别的目录运行命令行时文件找不到、被当成空表，到推断 ABI 时才报「默认 ABI 'aapcs64' 未定义」。一次汇编另给的文件仍归 R（`--abi-config`、`assemble #:abi-config`、测试的 `parameterize`），`abi-config-path` 为 `#f` 时用默认文件。
+
 ## 3. 环境变量（18 处 getenv）
 
-基线里读环境变量的 util 与组件，现在只在 `driver/wiring.rkt` 读（名字与含义不变：设了即生效，值的解析同基线）。
+基线里读环境变量的 util 与组件，现在只在 `driver/wiring.rkt` 读（名字不变，合法值的含义不变）。2026-11-09 起（`system-design.md` §6）：只有调用 `config-from-environment` / `options-from-environment` 时才读（默认系统不读，命令行 `driver/as.rkt` 调用它们）；值必须是「取值」一栏里的一种，否则该变量记为一条问题，两函数查完全部变量后抛 `exn:fail:rktasm:config`，不退回默认值。开关「1」：设为 `1` 即开，不设即关，其他值（含 `0`、空串）是错误。
 
-| 变量 | 基线读处 | 现在 |
-|---|---|---|
-| `RKTASM_VALIDATOR` | `syntax/util/validator.rkt`（参数初值） | `config-from-environment` → `syntax-validator-config-mode` |
-| `RKTASM_USEDEF` | `semantic/util/use-def.rkt`（参数初值） | → `semantic-use-def-config-mode` |
-| `ASMP_NO_REMAT` | `pipeline/util/regalloc/remat-split.rkt` | → `pipeline-pipeline-config-remat-split?` |
-| `ASMP_NO_CLOB` | `pipeline/component/regalloc/allocator.rkt` | → `pipeline-allocator-config-clobber-union?` |
-| `ASMP_NO_BIAS` | 同上 | → `pipeline-allocator-config-bias?` |
-| `ASMP_CRIT_WEIGHT` | 同上 | → `pipeline-allocator-config-criticality-weight` |
-| `ASMP_SCHED_IDENTITY` | `pipeline/component/schedule.rkt` | → `pipeline-schedule-config-identity?` |
-| `ASMP_SCHED_ISSUE` | 同上 | → `pipeline-schedule-config-issue-width` |
-| `ASMP_SCHED_PORTS` | 同上 | → `pipeline-schedule-config-ports?` |
-| `ASMP_SCHED_MAXDIST` | 同上 | → `pipeline-schedule-config-max-distance` |
-| `ASMP_SCHED_PRIO` | 同上 | → `pipeline-schedule-config-priority` |
-| `ASMP_SCHED_DEBUG`（2 处） | 同上 | → `pipeline-schedule-config-debug?` |
-| `ASMP_SCHED_PRESSURE` | 同上 | → `pipeline-schedule-config-pressure-report?` |
-| `ASMP_SCHED_PLIMIT` | `pipeline/util/schedule.rkt` | → `pipeline-schedule-config-pressure-limit` |
-| `ASMP_SCHED_NOMEMDIS` | `pipeline/util/schedule.rkt` | → `pipeline-schedule-config-mem-disambiguation?` |
-| `ASMP_SCHED` | `assembler/util/stages.rkt` | `options-from-environment` → `as-options-scheduler-all?`（与 `--sched` 等价） |
-| `ASMP_SCHED_ONLY` | 同上 | → `as-options-scheduler-only`（与 `--sched-only` 取并集） |
+| 变量 | 基线读处 | 现在 | 取值 |
+|---|---|---|---|
+| `RKTASM_VALIDATOR` | `syntax/util/validator.rkt`（参数初值） | `config-from-environment` → `syntax-validator-config-mode` | `mrs`、`legacy`、`compare` |
+| `RKTASM_USEDEF` | `semantic/util/use-def.rkt`（参数初值） | → `semantic-use-def-config-mode` | `mrs`、`legacy`、`compare` |
+| `ASMP_NO_REMAT` | `pipeline/util/regalloc/remat-split.rkt` | → `pipeline-pipeline-config-remat-split?` | 开关 `1` |
+| `ASMP_NO_CLOB` | `pipeline/component/regalloc/allocator.rkt` | → `pipeline-allocator-config-clobber-union?` | 开关 `1` |
+| `ASMP_NO_BIAS` | 同上 | → `pipeline-allocator-config-bias?` | 开关 `1` |
+| `ASMP_CRIT_WEIGHT` | 同上 | → `pipeline-allocator-config-criticality-weight` | 实数（`rational?`） |
+| `ASMP_SCHED_IDENTITY` | `pipeline/component/schedule.rkt` | → `pipeline-schedule-config-identity?` | 开关 `1` |
+| `ASMP_SCHED_ISSUE` | 同上 | → `pipeline-schedule-config-issue-width` | 正整数 |
+| `ASMP_SCHED_PORTS` | 同上 | → `pipeline-schedule-config-ports?` | `0`（关）、`1` |
+| `ASMP_SCHED_MAXDIST` | 同上 | → `pipeline-schedule-config-max-distance` | 非负整数 |
+| `ASMP_SCHED_PRIO` | 同上 | → `pipeline-schedule-config-priority` | `cp`、`pmin`、`blend` |
+| `ASMP_SCHED_DEBUG`（2 处） | 同上 | → `pipeline-schedule-config-debug?` | 开关 `1` |
+| `ASMP_SCHED_PRESSURE` | 同上 | → `pipeline-schedule-config-pressure-report?` | 开关 `1` |
+| `ASMP_SCHED_PLIMIT` | `pipeline/util/schedule.rkt` | → `pipeline-schedule-config-pressure-limit` | 非负整数 |
+| `ASMP_SCHED_NOMEMDIS` | `pipeline/util/schedule.rkt` | → `pipeline-schedule-config-mem-disambiguation?` | 开关 `1` |
+| `ASMP_SCHED_MODEL` | `driver/as.rkt` | → `pipeline-schedule-config-model`（在这里装载） | 模型名（`data/<名>.rktd`）或路径，装载成功 |
+| `ASMP_SCHED` | `assembler/util/stages.rkt` | `options-from-environment` → `as-options-scheduler-all?`（与 `--sched` 等价） | 开关 `1` |
+| `ASMP_SCHED_ONLY` | 同上 | → `as-options-scheduler-only`（与 `--sched-only` 取并集） | 逗号分隔的函数名，不含空名 |
 
-`ASMP_SCHED_MODEL` 基线里已在 `driver/as.rkt` 读，现在也归 `config-from-environment`（→ `pipeline-schedule-config-model`）。
+`ASMP_SCHED_MODEL` 基线里已在 `driver/as.rkt` 读，合入时归 `config-from-environment`。
 
-与基线的差别：
+与基线（v9.3-dev 9a48587076）的差别：
 - 基线在热路径上逐次读环境变量，现在在建配置时读一次；进程内改环境变量（`putenv`）不再影响已建的系统（`test/schedule-test.rkt` 原用 `putenv "ASMP_SCHED_PORTS"`，改为换节配置）。
-- `ASMP_SCHED_ISSUE` 设了但不是数时，基线得到 `#f` 并在比较时出错，现在退回调度模型的发射宽度。
-- 库入口 `assemble` / `run-assembler` 不再读 `ASMP_SCHED`、`ASMP_SCHED_ONLY`（它们是 `as-options` 的字段，命令行在 `driver/as.rkt` 经 `options-from-environment` 读）。
+- 不合法的值（基线：数值得 `#f`，`ASMP_SCHED_ISSUE` 退回调度模型的发射宽度；枚举取默认；开关设任何值都算开）现在是配置错误。
+- 库入口 `assemble` / `run-assembler` 不再读 `ASMP_SCHED`、`ASMP_SCHED_ONLY`（它们是 `as-options` 的字段，命令行在 `driver/as.rkt` 经 `options-from-environment` 读）；默认系统不读任何变量，在进程内汇编又要按环境变量配置的程序自己调用 `config-from-environment` 并 `call-with-system`。

@@ -31,9 +31,9 @@
 ### 2.3 组装层（`driver/wiring.rkt`）
 
 - `default-config`：唯一的默认值所在；数据文件路径在这里用 `define-runtime-path` 给出。
-- `config-from-environment`：读现有环境变量（`ASMP_*`、`RKTASM_*`，名字与语义不变），覆盖到配置上。环境变量只在这里读。
+- `config-from-environment`：读现有环境变量（`ASMP_*`、`RKTASM_*`，名字与语义不变），覆盖到配置上。环境变量只在这里读。值不合法时报配置错误（§6）。
 - `make-system : system-config → system`：逐个调用组件构造函数，组成系统。
-- 被 require 时把 `(make-system (config-from-environment default-config))` 设为 `current-system` 的值：这是进程的默认系统，文档注明；任何作用域可以用 `call-with-system` 换成别的系统。现有 77 个 require wiring 的文件不用改。
+- 被 require 时把 `(make-system default-config)` 设为 `current-system` 的值：这是进程的默认系统，不读环境变量（2026-11-09 起，§6）；任何作用域可以用 `call-with-system` 换成别的系统。要按环境变量配置的入口自己调用 `config-from-environment`（现在只有 `driver/as.rkt`）。
 
 ### 2.4 运行选项与配置的分工
 
@@ -73,3 +73,23 @@
 - CLI：A9 两套脚本 77 个用例（stdout、stderr、退出码、写出的文件，217 + 21 个文件）把树根路径换成同一记号后，只有 `k-env-model-bad.err`（`ASMP_SCHED_MODEL=nosuch`）的调用栈不同：报错行与退出码相同，栈从 `driver/as.rkt:66:2` 变为 `driver/wiring.rkt` 的 `config-from-environment`（模型现在由它装载）。其余逐字节同。
 - `raco test -j 8 test`：2975 个检查（基线 2967，加 structure-test 4 条、system-test 4 条）2 个失败（同基线：gnu-writer 语料 `x86/aes_ctr_vaes.asm`；`test/x86/alloc-tests.rkt` 缺未入库的 `xed-x86.rktd`）。
 - 代价：`bn_fips32.asm`（regen 的 Apple 旗标）交替汇编，3 对：基线中位 1.596 s、新 1.577 s；5 对：基线 1.600 s、新 1.589 s（−1.2%、−0.7%）。
+
+## 6. 配置错误（2026-11-09）
+
+来源（用户）：配置错误在建配置时报告，不在用到时；外部的处理器能捕获：专门的异常类型、带结构化字段，从用户自己发起的调用里抛出，不在模块实例化时。
+
+基线（ac43522b66）的三个现象：
+- `ASMP_SCHED_MODEL=nosuch` 时 `driver/wiring.rkt` 在实例化时（建默认系统时读环境变量）抛普通 `exn:fail`，require 它的任何程序（包括 `racket cli/as.rkt --help`）都在 require 处失败，调用方无从捕获。
+- 数值变量不能解析时得 `#f`：`ASMP_SCHED_ISSUE=abc` 静默退回调度模型的发射宽度，`ASMP_SCHED_MAXDIST` 静默等于不限距；`ASMP_CRIT_WEIGHT`、`ASMP_SCHED_PLIMIT` 到用时（选溢出候选、调度时比较压力）才出错。枚举变量不认识的值静默取默认（如 `ASMP_SCHED_PRIO=fast` 当 `cp`，`RKTASM_VALIDATOR=new` 当 `mrs`）；开关变量设成 `0` 也算开。
+- 命令行 `-S nosuch`、`--input-syntax cobol`、`--sched-model nosuch` 以普通 `exn:fail` 加调用栈退出 1，与汇编错误同码；`--max-iters`、`--regalloc-debug`、`--ipa-callconv-min-savings`、`-f` 的不合法值静默变成 `#f` 或未知格式。
+
+现在：
+
+- 异常：`system/util/config.rkt` 的 `exn:fail:rktasm:config`（`exn:fail` 的子类型），字段 `problems` 是 `config-problem` 的表，每条 `(setting value reason)`：`setting` 是环境变量名、旗标（`--sched-model`）或配置字段（`<节>.<字段>`）；`value` 是给出的值；`reason` 是原因。消息每条问题一行：`配置错误: <setting>=<value>: <reason>`。`raise-config-error` 抛出它。
+- 抛出处：`config-from-environment`、`options-from-environment` 先查完全部变量，再一次抛出全部问题，不退回默认值。各变量接受的值见 `system-design-params.md` §3。
+- 默认系统：`driver/wiring.rkt` 实例化时只用 `default-config` 建系统，不读环境变量，require 它不因环境变量失败。
+- `make-system`：组成系统后在新系统里装载默认 ABI 配置文件（`pipeline-abi-config.file`；解析要经 `pipeline-abi` 等接口），并查调度模型（`pipeline-schedule.model`）是装载好的 `sched-model`（模型文件在建配置时由 `config-from-environment` 或 `--sched-model` 装载）；文件不存在、读不了、定义非法或模型不对时抛 `exn:fail:rktasm:config`，`setting` 是配置字段、`value` 是路径或值。
+- ABI 配置文件两层（`system-design-params.md` §2）：默认文件在系统配置（`default-config` 给绝对路径，与 cwd 无关）；一次汇编另给的文件在 `as-options`（`--abi-config`、`assemble #:abi-config`），`abi-config-path` 为 `#f` 时用默认文件。基线的默认值是相对 cwd 的 `config/abi.rktd`，在 `/tmp` 运行命令行时到推断 ABI 才失败（`infer-all-abis: 默认 ABI 'aapcs64' 未定义`）。
+- 命令行（`driver/as.rkt`）：先建配置，再做事。`config-from-environment`、`options-from-environment`、`make-system` 抛的问题与旗标值的问题（`--stop-after`、`--input-syntax`、`--format`、`--regalloc-debug`、`--max-iters`、`--ipa-callconv-min-savings`、`--sched-model`；`--abi-config` 的文件要存在并在新系统里能装载）收在一起，命令行解析完后每条问题向 stderr 打印一行 `配置错误: <setting>=<value>: <reason>`，以 **2** 退出（0 成功，1 汇编错误），不做任何汇编。`--help` 在解析时打印并以 0 退出，不受环境变量影响。
+- 仍在汇编时才查的设置：`--default-abi`（名字是否在所用的 ABI 配置文件里定义；`nosuchabi` 时报「编译器错误」退出 1）、`-d` 的名字（不认识的忽略）。
+- 测试：`test/config-error-test.rkt`。

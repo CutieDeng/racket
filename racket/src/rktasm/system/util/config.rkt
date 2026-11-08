@@ -6,8 +6,18 @@
 ;; 组件的构造函数 make-<名>-implementation 只收自己那一节。这里不给默认值: 默认值
 ;; 只在 driver/wiring.rkt 的 default-config, 环境变量只在那里的 config-from-environment
 ;; 读 (变量名写在各字段后)。没有配置的组件 (构造函数不带参数) 没有节。
+;;
+;; 配置错误 (docs/system-design.md §6): 建配置时 (config-from-environment、
+;; options-from-environment、make-system、driver/as.rkt 的旗标) 查出的全部问题一次抛出,
+;; 异常 exn:fail:rktasm:config 的 problems 字段是 config-problem 的表。
 
-(provide (struct-out system-config)
+(require racket/string)
+
+(provide (struct-out exn:fail:rktasm:config)
+         (struct-out config-problem)
+         config-problem->string
+         raise-config-error
+         (struct-out system-config)
          (struct-out grammar-store-config)
          (struct-out syntax-spec-config)
          (struct-out syntax-sysreg-config)
@@ -15,6 +25,7 @@
          (struct-out semantic-branch-info-config)
          (struct-out semantic-use-def-config)
          (struct-out pipeline-pipeline-config)
+         (struct-out pipeline-abi-config-config)
          (struct-out pipeline-allocator-config)
          (struct-out pipeline-schedule-config)
          (struct-out x86-spec-config))
@@ -27,6 +38,7 @@
    semantic-branch-info
    semantic-use-def
    pipeline-pipeline
+   pipeline-abi-config
    pipeline-allocator
    pipeline-schedule
    x86-spec)
@@ -72,6 +84,12 @@
    semantic-checks)              ; 分配前的语义检查项 (semantic/util/validate.rkt)
   #:transparent)
 
+;; pipeline/component/regalloc/abi-config.rkt
+(struct pipeline-abi-config-config
+  (file)                         ; 默认的 ABI 配置文件 (config/abi.rktd); 一次汇编可另给
+                                 ; (as-options-abi-config: --abi-config、assemble #:abi-config)
+  #:transparent)
+
 ;; pipeline/component/regalloc/allocator.rkt
 (struct pipeline-allocator-config
   (trace?                        ; 打印各阶段耗时
@@ -98,3 +116,27 @@
 (struct x86-spec-config
   (data-dir)                     ; 含 XED 表
   #:transparent)
+
+;; ============================================================
+;; 配置错误
+;; ============================================================
+
+;; 一条问题: setting 是环境变量名 ("ASMP_SCHED_ISSUE")、旗标 ("--sched-model") 或配置字段
+;; ("<节>.<字段>", 如 "pipeline-schedule.model"); value 是给出的值 (字符串或路径);
+;; reason 说明错在哪里
+(struct config-problem (setting value reason) #:transparent)
+
+(struct exn:fail:rktasm:config exn:fail (problems))
+
+;; "<setting>=<value>: <reason>"
+(define (config-problem->string p)
+  (format "~a=~a: ~a" (config-problem-setting p) (config-problem-value p) (config-problem-reason p)))
+
+;; problems 非空; 消息每条问题一行: "配置错误: <setting>=<value>: <reason>"
+(define (raise-config-error problems)
+  (raise (exn:fail:rktasm:config
+          (string-join (for/list ([p (in-list problems)])
+                         (string-append "配置错误: " (config-problem->string p)))
+                       "\n")
+          (current-continuation-marks)
+          problems)))

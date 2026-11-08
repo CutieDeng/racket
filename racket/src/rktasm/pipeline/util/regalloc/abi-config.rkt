@@ -21,7 +21,9 @@
 ;; 配置参数
 ;; ============================================================
 
-(define abi-config-path (make-parameter "config/abi.rktd"))
+;; 一次汇编用的 ABI 配置文件; #f: 用系统配置的默认文件 (pipeline-abi-config-config-file,
+;; 由 abi-config 组件解析, 见接口的 abi-config-file)
+(define abi-config-path (make-parameter #f))
 (define default-abi-name (make-parameter #f))
 
 (struct abi-cache-state
@@ -164,8 +166,10 @@
 (provide (struct-out pipeline-abi-config-impl)
          get-abi-by-name
          load-abi-config
-         reload-abi-config)
+         reload-abi-config
+         abi-config-file)
 (define-interface pipeline-abi-config
   (get-abi-by-name name)
   (load-abi-config . args)
-  (reload-abi-config #:kw))
+  (reload-abi-config #:kw)
+  (abi-config-file))             ; 现在用的文件: (abi-config-path), 为 #f 时系统配置的默认文件

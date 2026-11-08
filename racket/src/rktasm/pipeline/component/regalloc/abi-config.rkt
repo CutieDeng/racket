@@ -14,6 +14,7 @@
 ;;   - (special-regs ...) - 特殊寄存器映射
 
 (require "../../util/regalloc/abi.rkt"
+         (only-in "../../../system/util/config.rkt" pipeline-abi-config-config-file)
          racket/intbits
          racket/file
          racket/string)
@@ -23,6 +24,7 @@
   load-abi-config
   get-abi-by-name
   reload-abi-config                      ; [新增] 重新加载配置
+  abi-config-file
   make-pipeline-abi-config-implementation
 
   ;; 参数
@@ -165,15 +167,20 @@
 ;; 接口的实现 (docs/system-design.md §2.2; driver/wiring.rkt 组装): 已装载的配置按路径与
 ;; 文件戳缓存, 每个实例一份。本模块导出的 load-abi-config、get-abi-by-name、
 ;; reload-abi-config 是接口的转发函数 (经当前系统)。
-(define (make-pipeline-abi-config-implementation)
+;; 默认文件是节配置的 file (abi-config-path 为 #f 时用); driver/wiring.rkt 的 make-system 在
+;; 组成系统后就装载它 (读不了或定义非法时报配置错误)。
+(define (make-pipeline-abi-config-implementation section)
+  (define default-file (pipeline-abi-config-config-file section))
   (define cache (box #f))
-  (define (load-abi-config [path (abi-config-path)])
+  (define (abi-config-file)
+    (or (abi-config-path) default-file))
+  (define (load-abi-config [path (abi-config-file)])
     (load-abi-config/cache cache path))
   ;; 清除缓存并重新加载; 默认走增量刷新: 文件未变化则直接复用缓存
-  (define (reload-abi-config [path (abi-config-path)] #:force? [force? #f])
+  (define (reload-abi-config [path (abi-config-file)] #:force? [force? #f])
     (when force? (set-box! cache #f))
     (load-abi-config path))
   ;; 按名称获取 ABI
   (define (get-abi-by-name name)
     (hash-ref (load-abi-config) name #f))
-  (pipeline-abi-config-impl get-abi-by-name load-abi-config reload-abi-config))
+  (pipeline-abi-config-impl get-abi-by-name load-abi-config reload-abi-config abi-config-file))

@@ -12,6 +12,9 @@
 ;; as-options (assembler/util/options.rkt, 一次汇编的选项), 在由配置组装的系统里
 ;; (driver/wiring.rkt 的 make-system, call-with-system) 调用 run-assembler/cli
 ;; (assembler/component/assemble.rkt), 以其返回值退出。
+;;
+;; 退出码: 0 成功; 1 汇编有错误 (含内部错误); 2 配置错误 (环境变量或旗标的值不合法、数据
+;; 文件缺失或读不了), 这时每条问题打印一行「配置错误: <设置>=<值>: <原因>」, 不做任何汇编。
 ;; 阶段: parse → validate → cfg → regalloc → emit
 ;;
 ;; 示例:
@@ -23,6 +26,7 @@
 
 (require "../assembler/component/assemble.rkt"
          (only-in "../pipeline/component/sched-model.rkt" load-sched-model)
+         (only-in "../pipeline/util/regalloc/abi-config.rkt" load-abi-config)
          "../system/util/system.rkt"
          "../system/util/config.rkt"
          racket/cmdline
@@ -30,22 +34,28 @@
          racket/string)
 
 ;; ============================================================
-;; 旗标的值
+;; 旗标的值 (不合法时返回 #f, 由命令行记为配置问题)
 ;; ============================================================
 
 (define (parse-stop-after str)
   (define sym (string->symbol str))
-  (unless (member sym stages)
-    (error 'as "无效的阶段: ~a (可选: ~a)" str stages))
-  sym)
+  (and (memq sym stages) sym))
 
 (define (parse-input-syntax str)
   (case (string->symbol (string-downcase str))
     [(sexp s-expression lisp) 'sexp]
     [(gnu gas) 'gnu]
     [(auto) 'auto]
-    [else
-     (error 'as "无效的输入语法: ~a (可选: sexp, gnu, auto)" str)]))
+    [else #f]))
+
+(define (parse-format str)
+  (define sym (string->symbol str))
+  (and (memq sym '(text json dot sexp)) sym))
+
+;; ok? 成立的数, 否则 #f
+(define ((parse-number ok?) str)
+  (define n (string->number str 10))
+  (and n (ok? n) n))
 
 (define (parse-dump-flags str)
   (map string->symbol (string-split str ",")))
@@ -62,12 +72,28 @@
 ;; ============================================================
 
 (module+ main
-  ;; 环境变量 (driver/wiring.rkt; ASMP_SCHED_MODEL 选调度模型, --sched-model 旗标在其后
-  ;; 解析, 优先生效), 再按旗标逐个 struct-copy 进 config 与 opts
-  (define config (config-from-environment default-config))
-  (define opts (options-from-environment default-as-options))
+  ;; 先建配置, 再做事: 环境变量 (driver/wiring.rkt; ASMP_SCHED_MODEL 选调度模型,
+  ;; --sched-model 旗标在其后解析, 优先生效), 再按旗标逐个 struct-copy 进 config 与 opts。
+  ;; config-from-environment、options-from-environment、make-system 抛的 exn:fail:rktasm:config
+  ;; 与旗标值的问题都收进 problems, 命令行解析完后一起报告: 每条一行, 退出码 2 (--help 在
+  ;; 解析时打印并退出, 不受环境变量影响)。
+  (define problems '())
+  (define (problem! setting value reason)
+    (set! problems (append problems (list (config-problem setting value reason)))))
+  (define-syntax-rule (or-problems fallback expr)
+    (with-handlers ([exn:fail:rktasm:config?
+                     (lambda (e)
+                       (set! problems (append problems (exn:fail:rktasm:config-problems e)))
+                       fallback)])
+      expr))
+  (define config (or-problems default-config (config-from-environment default-config)))
+  (define opts (or-problems default-as-options (options-from-environment default-as-options)))
   (define-syntax-rule (set-option! field value)
     (set! opts (struct-copy as-options opts [field value])))
+  ;; 旗标的值经 parse 解析, 不合法 (#f) 时记一条问题
+  (define-syntax-rule (set-parsed-option! field flag text parse reason)
+    (let ([v (parse text)])
+      (if v (set-option! field v) (problem! flag text reason))))
   (define (set-sched-model! model)
     (define section (system-config-pipeline-schedule config))
     (set! config (struct-copy system-config config
@@ -100,7 +126,8 @@
      ;; 阶段控制
      [("-S" "--stop-after") stage
       "在指定阶段后停止 (parse|validate|cfg|regalloc|emit)"
-      (set-option! stop-after (parse-stop-after stage))]
+      (set-parsed-option! stop-after "--stop-after" stage parse-stop-after
+                          (format "可选: ~a" (string-join (map symbol->string stages) ", ")))]
 
      ;; 调试
      [("-d" "--dump") flags
@@ -109,7 +136,8 @@
 
      [("--regalloc-debug") level
       "寄存器分配调试级别 (0-3)"
-      (set-option! regalloc-debug (string->number level))]
+      (set-parsed-option! regalloc-debug "--regalloc-debug" level
+                          (parse-number (lambda (n) (and (exact-integer? n) (<= 0 n 3)))) "应为 0-3")]
 
      [("-g" "--debug-lines")
       "生成 .file/.loc 行号调试信息，供 GDB/LLDB 源码级单步使用"
@@ -134,7 +162,8 @@
      [("--sched-model")
       model
       "调度器微架构模型：data/<name>.rktd 的名字或文件路径 (默认 apple-m)"
-      (set-sched-model! (load-sched-model model sched-model-dir))]
+      (with-handlers ([exn:fail? (lambda (e) (problem! "--sched-model" model (exn-message e)))])
+        (set-sched-model! (load-sched-model model sched-model-dir)))]
 
      #:multi
      [("-v" "--verbose")
@@ -146,7 +175,7 @@
      ;; 汇编语法
      [("--input-syntax") syntax
       "输入语法 (sexp|gnu|auto，默认: sexp)"
-      (set-option! input-syntax (parse-input-syntax syntax))]
+      (set-parsed-option! input-syntax "--input-syntax" syntax parse-input-syntax "可选: sexp, gnu, auto")]
 
      [("--gnu-input")
       "GNU as / 传统汇编输入语法"
@@ -183,7 +212,7 @@
 
      [("--max-iters") n
       "最大寄存器分配迭代次数"
-      (set-option! max-regalloc-iters (string->number n))]
+      (set-parsed-option! max-regalloc-iters "--max-iters" n (parse-number exact-positive-integer?) "应为正整数")]
 
      [("--ipa-callconv-candidates") names
       "启用 IPA callconv clone planner，逗号分隔候选 ABI"
@@ -191,7 +220,8 @@
 
      [("--ipa-callconv-min-savings") n
       "IPA callconv planner 的最小 move 节省"
-      (set-option! ipa-callconv-min-savings (string->number n))]
+      (set-parsed-option! ipa-callconv-min-savings "--ipa-callconv-min-savings" n
+                          (parse-number exact-nonnegative-integer?) "应为非负整数")]
 
      [("--ipa-callconv-report")
       "输出 IPA callconv clone planner 报告"
@@ -200,7 +230,7 @@
      ;; 格式
      [("-f" "--format") fmt
       "输出格式 (text|json|dot|sexp)"
-      (set-option! format-mode (string->symbol fmt))]
+      (set-parsed-option! format-mode "--format" fmt parse-format "可选: text, json, dot, sexp")]
 
      ;; 错误处理
      [("--continue-on-error")
@@ -264,5 +294,19 @@
      #:args input-files
      input-files))
 
-  (exit (call-with-system (make-system config)
+  ;; 系统: make-system 装载默认 ABI 配置文件并查调度模型; --abi-config 给的文件要存在,
+  ;; 并在这个系统里能装载
+  (define system (or-problems #f (make-system config)))
+  (define abi-file (as-options-abi-config opts))
+  (cond
+    [(not abi-file) (void)]
+    [(not (file-exists? abi-file)) (problem! "--abi-config" abi-file "文件不存在")]
+    [system (with-handlers ([exn:fail? (lambda (e) (problem! "--abi-config" abi-file (exn-message e)))])
+              ;; 只为检查: 模块体里的表达式值会被打印, 丢掉装载出的表
+              (void (call-with-system system (lambda () (load-abi-config abi-file)))))])
+  (unless (null? problems)
+    (for ([p (in-list problems)])
+      (eprintf "配置错误: ~a\n" (config-problem->string p)))
+    (exit 2))
+  (exit (call-with-system system
                           (lambda () (run-assembler/cli input-files opts)))))
