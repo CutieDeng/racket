@@ -15,40 +15,37 @@
 ;;   1. 指令对象 (eq?, 弱表): 同一个 ast-ins 只印一次
 ;;   2. 文本与各操作数的区间 (equal?): 匹配只取决于印出的文本与操作数的切分
 ;;      (print.rkt; "lsl #3" 可以是一个操作数, 也可以是移位与立即数两个)
-;; 缓存的值: (vector 编码|#f 角色列表|#f 连号寄存器)
+;; 缓存的值: (vector 编码|#f 角色列表|#f 连号寄存器); 每个实例一份。
 
 (require "../util/print.rkt"
          "../util/use-def.rkt"
          "../util/effects.rkt"
          "../util/store.rkt")
 
-(provide instruction-roles/cached
-         instruction-effects/cached
-         instruction-sequences/cached)
+(provide make-grammar-use-def-implementation)
 
-(define by-instruction (make-weak-hasheq))
-(define by-text (make-hash))
+;; 接口的实现 (docs/system-design.md §2.2; driver/wiring.rkt 组装)
+(define (make-grammar-use-def-implementation)
+  (define by-instruction (make-weak-hasheq))
+  (define by-text (make-hash))
 
-(define (match/cached ins)
-  (hash-ref! by-instruction ins
-             (lambda ()
-               (define-values (text spans) (instruction->text ins))
-               (hash-ref! by-text (cons text spans)
-                          (lambda ()
-                            (define-values (e roles seqs) (instruction-match-info (current-grammar) ins))
-                            (vector e roles seqs))))))
+  (define (match/cached ins)
+    (hash-ref! by-instruction ins
+               (lambda ()
+                 (define-values (text spans) (instruction->text ins))
+                 (hash-ref! by-text (cons text spans)
+                            (lambda ()
+                              (define-values (e roles seqs) (instruction-match-info (current-grammar) ins))
+                              (vector e roles seqs))))))
 
-(define (instruction-roles/cached ins)
-  (vector-ref (match/cached ins) 1))
+  (define (instruction-roles/cached ins)
+    (vector-ref (match/cached ins) 1))
 
-(define (instruction-effects/cached ins)
-  (define e (vector-ref (match/cached ins) 0))
-  (and e (encoding-effects e)))
+  (define (instruction-effects/cached ins)
+    (define e (vector-ref (match/cached ins) 0))
+    (and e (encoding-effects e)))
 
-(define (instruction-sequences/cached ins)
-  (vector-ref (match/cached ins) 2))
+  (define (instruction-sequences/cached ins)
+    (vector-ref (match/cached ins) 2))
 
-;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
-(provide grammar-use-def-implementation)
-(define grammar-use-def-implementation
   (grammar-use-def-impl instruction-effects/cached instruction-roles/cached instruction-sequences/cached))

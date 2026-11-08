@@ -16,6 +16,7 @@
          "../util/regalloc/save-load.rkt"
          "../util/regalloc/loop-analysis.rkt"
          "../util/regalloc/remat-split.rkt"
+         "../../system/util/config.rkt"
          "../../semantic/util/control-flow.rkt"
          "../../semantic/util/use-def.rkt"
          "../../semantic/util/validate.rkt"
@@ -26,8 +27,7 @@
 (provide
   ;; 主流水线
   run-pipeline
-  run-regalloc-pipeline
-  run-pipeline-with-abi-info
+  make-pipeline-pipeline-implementation
 
   ;; 健全性关卡（post-inline 调用；param-syms 由 cfg 阶段捕获）
   check-no-undefined-gpr-virtuals
@@ -59,12 +59,9 @@
 ;; 主流水线
 ;; ============================================================
 
+;; 经当前系统的实现 (run-pipeline-with-abi-info 是接口的转发函数, 测试与基准用)
 (define (run-pipeline fn [config default-pipeline-config])
-  (run-regalloc-pipeline fn config))
-
-;; 带 ABI 信息的流水线（用于假溢出分析）
-(define (run-pipeline-with-abi-info fn config abi-info-map)
-  (run-regalloc-pipeline fn config #:abi-info-map abi-info-map))
+  (run-pipeline-with-abi-info fn config #f))
 
 (define (collect-debug-reg-views fn)
   (define seen (make-hash))
@@ -101,14 +98,16 @@
                        'effective-abi effective-abi
                        'views (collect-debug-reg-views fn))))))
 
-(define (run-regalloc-pipeline fn [config default-pipeline-config]
+;; remat-split?: 节配置 (pipeline-pipeline-config); abi-info-map: 假溢出分析用的 ABI 信息
+(define (run-regalloc-pipeline fn config remat-split?
                                 #:abi-info-map [abi-info-map #f])
   ;; 0. 前端语义验证
   (validate-function fn)
 
   ;; 0.5 重物化·重载拆分 (预分配)：把跨调用存活的不变装载拆成使用点重载，
   ;; 消除溢出、让基址指针自然驻留 callee-saved。无候选时原样返回。
-  (set! fn (split-remat-loads fn))
+  (when remat-split?
+    (set! fn (split-remat-loads fn)))
 
   (define abi (pipeline-config-abi config))
   (define spill-cfg (pipeline-config-spill config))
@@ -270,7 +269,9 @@
 ;; 从 ugraph 模块获取顶点数
 (require racket/graph)
 
-;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
-(provide pipeline-pipeline-implementation)
-(define pipeline-pipeline-implementation
-  (pipeline-pipeline-impl run-pipeline-with-abi-info))
+;; 接口的实现 (docs/system-design.md §2.2; driver/wiring.rkt 组装)
+(define (make-pipeline-pipeline-implementation cfg)
+  (define remat-split? (pipeline-pipeline-config-remat-split? cfg))
+  (pipeline-pipeline-impl
+   (lambda (fn config abi-info-map)
+     (run-regalloc-pipeline fn config remat-split? #:abi-info-map abi-info-map))))

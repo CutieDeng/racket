@@ -73,11 +73,8 @@
           [else live]))))
   (unbox result))
 
-;; 主入口
+;; 主入口 (开关在 pipeline 组件的节配置: remat-split?, ASMP_NO_REMAT)
 (define (split-remat-loads fn)
-  (if (getenv "ASMP_NO_REMAT") fn (split-remat-loads* fn)))
-
-(define (split-remat-loads* fn)
   (define liveness (analyze-liveness fn))
   (define across (regs-live-across-call fn liveness))
   ;; def 统计

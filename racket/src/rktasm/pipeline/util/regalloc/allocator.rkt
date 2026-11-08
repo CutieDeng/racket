@@ -48,7 +48,8 @@
    coalesce-map color-map degree move-list worklist-moves
    active-moves coalesced-moves frozen-moves constrained-moves
    index-reg reg-index k
-   abi)  ;; 新增：ABI 配置
+   abi   ;; 新增：ABI 配置
+   config)  ;; 分配器组件的节配置 (pipeline-allocator-config, system/util/config.rkt)
   #:transparent)
 
 ;; ============================================================

@@ -25,10 +25,13 @@
          "../util/sched-model.rkt"
          "../../grammar/util/use-def.rkt"
          "../../grammar/util/effects.rkt"
+         "../../system/util/config.rkt"
          racket/pvector
          racket/intmap)
 
-(provide schedule-function
+;; schedule-function、compute-criticality-map 是接口的转发函数 (经当前系统)
+(provide make-pipeline-schedule-implementation
+         schedule-function
          compute-pure-callees
          compute-criticality-map
          *enable-scheduler*
@@ -133,15 +136,19 @@
      (cons uses defs)]
     [else (cons '() '())]))
 
-(define (list-schedule-region nodes #:live-in [live-in #f]
-                              #:pressure-limit [plimit (env-plimit)]
-                              #:identity? [identity? #f])
+;; cfg: 节配置 (pipeline-schedule-config); max-live: 调试统计的最大活跃数 (box, 实例一份)
+(define (list-schedule-region nodes cfg
+                              #:live-in [live-in #f]
+                              #:pressure-limit [plimit (pipeline-schedule-config-pressure-limit cfg)]
+                              #:identity? [identity? #f]
+                              #:max-live [max-live (box 0)])
   (define n (vector-length nodes))
   (cond
     [(<= n 1) (for/list ([i (in-range n)]) i)]
-    [(or identity? (getenv "ASMP_SCHED_IDENTITY")) (for/list ([i (in-range n)]) i)]
+    [(or identity? (pipeline-schedule-config-identity? cfg)) (for/list ([i (in-range n)]) i)]
     [else
-     (define-values (succs preds) (build-region-dag nodes))
+     (define-values (succs preds)
+       (build-region-dag nodes #:mem-disambiguation? (pipeline-schedule-config-mem-disambiguation? cfg)))
      (define cp (critical-path-heights nodes succs))
      (define pred-count (make-vector n 0))
      (for ([i (in-range n)]) (vector-set! pred-count i (length (vector-ref preds i))))
@@ -174,12 +181,10 @@
      ;; 期间独立域乘被发射 → 填满延迟阴影 → 独立乘在输出中相邻 → 乱序核重叠。
      (define finish (make-vector n 0))       ; 各节点完成周期
      (define issue-width                      ; 每周期最多发射数 (宽乱序核)
-       (let ([e (getenv "ASMP_SCHED_ISSUE")])
-         (if e
-             (string->number e)
-             (sched-model-issue-width (current-sched-model)))))
+       (or (pipeline-schedule-config-issue-width cfg)
+           (sched-model-issue-width (current-sched-model))))
      ;; 端口感知：本周期各执行端口已发射数，推进周期时清零。
-     (define ports-off? (equal? (getenv "ASMP_SCHED_PORTS") "0"))
+     (define ports-off? (not (pipeline-schedule-config-ports? cfg)))
      (define port-used (make-hash))
      (define (node-port i) (stmt-port (sched-node-stmt (vector-ref nodes i))))
      (define (port-avail? i)
@@ -213,8 +218,7 @@
        (cond
          [(null? pending) (void)]             ; 全部调度完
          [else
-          (define maxdist
-            (let ([e (getenv "ASMP_SCHED_MAXDIST")]) (and e (string->number e))))
+          (define maxdist (pipeline-schedule-config-max-distance cfg))
           (define outpos (length result))
           (define data-ready
             (for/list ([i (in-list pending)] #:when (<= (data-ready-cycle i) cycle)) i))
@@ -247,15 +251,15 @@
              ;;  cp    (默认历史): 纯关键路径 (- cp); 仅 live>plimit 时退化到压力
              ;;  pmin  : 压力优先 (delta-live, -cp) —— 最小化跨调用活跃度
              ;;  blend : 关键路径, 但 live 逼近寄存器上限时按压力挑
-             (define prio-mode (or (getenv "ASMP_SCHED_PRIO") "cp"))
+             (define prio-mode (pipeline-schedule-config-priority cfg))
              (define hi-pressure? (> (live-count) plimit))
              (define pick
                (cond
-                 [(equal? prio-mode "pmin")
+                 [(eq? prio-mode 'pmin)
                   (argmin-node ready-port nodes
                                (lambda (i) (list (delta-live (vector-ref nodes i))
                                                  (- (vector-ref cp i)) i)))]
-                 [(equal? prio-mode "blend")
+                 [(eq? prio-mode 'blend)
                   ;; live 在寄存器预算内 → 关键路径; 超预算 → 压力优先
                   (if hi-pressure?
                       (argmin-node ready-port nodes
@@ -270,15 +274,15 @@
                  [else
                   (argmin-node ready-port nodes
                                (lambda (i) (list (- (vector-ref cp i)) i)))]))
-             (when (getenv "ASMP_SCHED_DEBUG")
-               (when (> (live-count) (unbox *max-live*)) (set-box! *max-live* (live-count))))
+             (when (pipeline-schedule-config-debug? cfg)
+               (when (> (live-count) (unbox max-live)) (set-box! max-live (live-count))))
              (unless ports-off? (hash-update! port-used (node-port pick) add1 0))
              (schedule-node! pick cycle)
              (loop cycle (add1 issued-this-cycle))])]))
-     (when (and (getenv "ASMP_SCHED_DEBUG") (> n 20))
-       (eprintf "[sched] region n=~a max-live=~a plimit=~a\n" n (unbox *max-live*) plimit))
+     (when (and (pipeline-schedule-config-debug? cfg) (> n 20))
+       (eprintf "[sched] region n=~a max-live=~a plimit=~a\n" n (unbox max-live) plimit))
      (define final (reverse result))
-     (when (and (getenv "ASMP_SCHED_PRESSURE") (> n 6))
+     (when (and (pipeline-schedule-config-pressure-report? cfg) (> n 6))
        (report-cross-call-pressure nodes final))
      final]))
 
@@ -306,7 +310,6 @@
   (eprintf "[pressure] ~a calls, cross-call live per call: ~a  (max=~a)\n"
            (length call-positions) per-call
            (if (null? per-call) 0 (apply max per-call))))
-(define *max-live* (box 0))
 
 ;; ============================================================
 ;; 区段切分 (基本块 → 屏障分隔的可调度区段)
@@ -430,7 +433,7 @@
 ;; 关键路径感知溢出：对每个虚拟 gpr 算"临界度"= 使用它的节点的最大关键路径高度
 ;; (下游延迟加权链长)。临界度高 = 溢出它会给关键路径加 reload 延迟 → 应尽量不溢出。
 ;; 利用 asmp 的动态依赖分析 (人手工凭直觉做的事)。返回 hash[reg-id -> number]。
-(define (compute-criticality-map fn callee-params [pure-callees (hash)])
+(define (compute-criticality-map* cfg fn callee-params [pure-callees (hash)])
   (define crit (make-hash))
   (fn-for-each-block fn
     (lambda (block)
@@ -439,7 +442,8 @@
         (define stmts (cdr r))
         (when (> (vector-length stmts) 1)
           (define nodes (region-nodes stmts callee-params pure-callees))
-          (define-values (succs preds) (build-region-dag nodes))
+          (define-values (succs preds)
+            (build-region-dag nodes #:mem-disambiguation? (pipeline-schedule-config-mem-disambiguation? cfg)))
           (define cp (critical-path-heights nodes succs))
           (for ([i (in-range (vector-length nodes))])
             (for ([u (in-list (sched-node-uses (vector-ref nodes i)))])
@@ -447,9 +451,10 @@
                 (hash-update! crit u (lambda (m) (max m (vector-ref cp i))) 0))))))))
   crit)
 
-(define (schedule-function fn callee-params
-                           #:pure-callees [pure-callees (hash)]
-                           #:identity? [identity? #f])
+;; cfg、max-live 同 list-schedule-region
+(define (schedule-function* cfg max-live fn callee-params
+                            #:pure-callees [pure-callees (hash)]
+                            #:identity? [identity? #f])
   (if (not (*enable-scheduler*))
       fn
       (let ([new-blocks
@@ -458,10 +463,10 @@
                (define bb-key (car kv))
                (define block (cdr kv))
                (intmap-set blocks bb-key
-                           (schedule-block block callee-params pure-callees identity?)))])
+                           (schedule-block cfg max-live block callee-params pure-callees identity?)))])
         (struct-copy asm-function fn [blocks new-blocks]))))
 
-(define (schedule-block block callee-params pure-callees identity?)
+(define (schedule-block cfg max-live block callee-params pure-callees identity?)
   (define instrs (basic-block-instructions block))
   (define regions (list->vector (split-regions instrs)))
   (define nr (vector-length regions))
@@ -472,13 +477,19 @@
         [(barrier) (pvector-cons-right acc (cdr r))]
         [(sched)
          (define nodes (region-nodes (cdr r) callee-params pure-callees))
-         (define order (list-schedule-region nodes #:identity? identity?))
+         (define order (list-schedule-region nodes cfg #:identity? identity? #:max-live max-live))
          (for*/fold ([a acc]) ([idx (in-list order)]
                                [s (in-list (node-stmts (vector-ref nodes idx)))])
            (pvector-cons-right a s))])))
   (struct-copy basic-block block [instructions new-instrs]))
 
-;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
-(provide pipeline-schedule-implementation)
-(define pipeline-schedule-implementation
-  (pipeline-schedule-impl schedule-function compute-pure-callees compute-criticality-map))
+;; 接口的实现 (docs/system-design.md §2.2; driver/wiring.rkt 组装): 调试统计 max-live
+;; 每个实例一份
+(define (make-pipeline-schedule-implementation cfg)
+  (define max-live (box 0))
+  (pipeline-schedule-impl
+   (lambda (fn callee-params #:pure-callees [pure-callees (hash)] #:identity? [identity? #f])
+     (schedule-function* cfg max-live fn callee-params
+                         #:pure-callees pure-callees #:identity? identity?))
+   compute-pure-callees
+   (lambda args (apply compute-criticality-map* cfg args))))

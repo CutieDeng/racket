@@ -16,7 +16,7 @@
 (require "../parser/component/frontend.rkt"
          "../parser/util/ast.rkt"
          "../syntax/util/validator.rkt"
-         "../syntax/component/spec.rkt"
+         "../syntax/util/spec.rkt"
          "../semantic/component/use-def.rkt"
          "../semantic/util/branch-info.rkt"
          "../semantic/util/control-flow.rkt"
@@ -477,10 +477,6 @@
      (run-parser-normal results has-errors)]))
 
 (define (run-parser-normal results has-errors)
-  ;; 预加载 use/def 数据库
-  (when (show-use-def)
-    (void (get-use-def-db)))
-
   ;; 输出成功结果
   (when (or (not has-errors) (show-ok-on-error))
     (unless (compact-mode)

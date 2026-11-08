@@ -31,7 +31,6 @@
          call-use-def
          build-region-dag
          critical-path-heights
-         env-plimit
          countable?
          argmin-node)
 
@@ -174,8 +173,7 @@
 
 ;; 两次访存可能别名? 任一方未知、基址不同、单位不同 → 保守别名; 否则看区间是否相交。
 (define (mem-may-alias? a1 a2)
-  (or (getenv "ASMP_SCHED_NOMEMDIS")           ; 关消歧 → 全部保守别名 (调试)
-      (not a1) (not a2)
+  (or (not a1) (not a2)
       (not (equal? (mem-range-base a1) (mem-range-base a2)))
       (not (equal? (mem-range-unit a1) (mem-range-unit a2)))
       (and (< (mem-range-offset a1) (+ (mem-range-offset a2) (mem-range-size a2)))
@@ -256,7 +254,8 @@
 ;; DAG 构建 (一个区段 = 无屏障的指令向量)
 ;; ============================================================
 ;; 返回 (values succs preds) : vector[idx -> (listof idx)]
-(define (build-region-dag nodes)
+;; mem-disambiguation?: #f 时全部访存保守别名 (调试; 调度组件按节配置传, ASMP_SCHED_NOMEMDIS)
+(define (build-region-dag nodes #:mem-disambiguation? [mem-disambiguation? #t])
   (define n (vector-length nodes))
   (define succs (make-vector n '()))
   (define preds (make-vector n '()))
@@ -345,7 +344,7 @@
     (when (or (mem-reads? c) (mem-writes? c))
       (define addr (stmt-mem-addr (sched-node-stmt nd)))
       (for ([e (in-list mem-history)])
-        (when (mem-may-alias? addr (cdr e))
+        (when (or (not mem-disambiguation?) (mem-may-alias? addr (cdr e)))
           (add-edge/dedup! (car e) j)))
       (set! mem-history (cons (cons j addr) mem-history))
       ;; 定序边
@@ -382,10 +381,6 @@
 ;; 列表调度 (压力感知)
 ;; ============================================================
 ;; live-in: 区段入口活跃 vreg 集合 (hash reg-id->#t)；#f 表示不估压力
-(define (env-plimit)
-  (define e (getenv "ASMP_SCHED_PLIMIT"))
-  (if e (string->number e) 24))
-
 (define (countable? rid)
   (and (reg-id-virtual? rid) (eq? (reg-id-class rid) 'gpr)))
 

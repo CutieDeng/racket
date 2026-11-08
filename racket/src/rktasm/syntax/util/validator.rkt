@@ -26,7 +26,6 @@
          validation-error?
          find-invalid-reg-element
          make-invalid-reg-element-error
-         current-validator
          apply-transform
          make-error
          extract-pred-qualifiers-from-template
@@ -174,12 +173,8 @@
 ;;             (custom-aliases.rktd 的键、memory-spec.rkt 的 [Xn, Xm, LSL #0]) 用
 ;;             'legacy, 其余报错
 ;;   'compare  两者都跑, 结果取 'mrs, 判定不一致时调 current-validation-disagreement
-;; 默认取环境变量 RKTASM_VALIDATOR, 未设为 'mrs
-(define current-validator
-  (make-parameter (match (getenv "RKTASM_VALIDATOR")
-                    ["legacy" 'legacy]
-                    ["compare" 'compare]
-                    [_ 'mrs])))
+;; 选择是 syntax/component/validator.rkt 的节配置 (syntax-validator-config-mode;
+;; driver/wiring.rkt: 环境变量 RKTASM_VALIDATOR, 未设为 'mrs)
 
 ;; 应用转换规则
 ;; transform-rule: (elem ...)

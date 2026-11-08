@@ -426,6 +426,8 @@
 ;; ------------------------------------------------------------
 (require "../../../system/util/interface.rkt")
 (provide (struct-out pipeline-abi-infer-impl)
-         infer-all-abis)
+         infer-all-abis
+         clear-abi-infer-cache!)
 (define-interface pipeline-abi-infer
-  (infer-all-abis cfg))
+  (infer-all-abis cfg)
+  (clear-abi-infer-cache!))

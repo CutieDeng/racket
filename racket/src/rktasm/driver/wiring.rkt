@@ -1,56 +1,189 @@
 #lang racket/base
 
 ;; driver/wiring.rkt - 组装层 (docs/system-design.md §2.3): 组件之间、util -> 组件的调用
-;; 经接口 (system/util/interface.rkt) 的转发函数, 从当前系统取实现。本模块实例化时把
-;; 各组件的实现组成系统, 设为 current-system 的值: 这是进程的默认系统 (在任何工作线程
-;; 创建之前); 任何作用域可以用 call-with-system 换成别的系统。
-;; 入口 (driver/*)、用到组件的测试与基准 require 本模块。
+;; 经接口 (system/util/interface.rkt) 的转发函数, 从当前系统取实现。
+;;
+;;   default-config           唯一的默认配置; 数据文件路径在这里用 define-runtime-path 给出
+;;   config-from-environment  读环境变量 (ASMP_*、RKTASM_*), 覆盖到配置上; 环境变量只在这里读
+;;   options-from-environment 一次汇编的选项里与旗标等价的环境变量 (ASMP_SCHED、ASMP_SCHED_ONLY)
+;;   make-system              配置 -> 系统: 逐个调用组件的构造函数
+;;
+;; 本模块实例化时把 (make-system (config-from-environment default-config)) 设为
+;; current-system 的值: 这是进程的默认系统 (在任何工作线程创建之前); 任何作用域可以用
+;; call-with-system 换成别的系统。入口 (driver/*)、用到组件的测试与基准 require 本模块。
 
-(require (only-in "../codegen/component/emit.rkt" codegen-emit-implementation)
-         "../grammar/component/store.rkt"
-         "../grammar/component/use-def.rkt"
-         "../parser/component/frontend.rkt"
-         "../parser/component/gnu-parser.rkt"
-         "../parser/component/parser.rkt"
-         (only-in "../pipeline/component/pipeline.rkt" pipeline-pipeline-implementation)
-         "../pipeline/component/regalloc/abi-config.rkt"
-         (only-in "../pipeline/component/regalloc/abi-infer.rkt" pipeline-abi-infer-implementation)
-         "../pipeline/component/regalloc/abi.rkt"
-         "../pipeline/component/regalloc/allocator.rkt"
-         "../pipeline/component/regalloc/types.rkt"
-         (only-in "../pipeline/component/schedule.rkt" pipeline-schedule-implementation)
-         "../semantic/component/branch-info.rkt"
-         (only-in "../semantic/component/save-verify.rkt" semantic-save-verify-implementation)
-         "../semantic/component/use-def.rkt"
-         "../syntax/component/extract/loader.rkt"
-         "../syntax/component/spec.rkt"
-         "../syntax/component/sysreg.rkt"
-         "../syntax/component/validator.rkt"
-         "../x86/component/spec.rkt")
+(require racket/runtime-path
+         racket/match
+         racket/set
+         racket/string
+         (only-in "../assembler/util/options.rkt" as-options as-options-scheduler-all? as-options-scheduler-only)
+         "../system/util/system.rkt"
+         "../system/util/config.rkt"
+         (only-in "../codegen/component/emit.rkt" make-codegen-emit-implementation)
+         (only-in "../grammar/component/store.rkt" make-grammar-store-implementation)
+         (only-in "../grammar/component/use-def.rkt" make-grammar-use-def-implementation)
+         (only-in "../parser/component/frontend.rkt" make-parser-frontend-implementation)
+         (only-in "../parser/component/gnu-parser.rkt" make-parser-gnu-parser-implementation)
+         (only-in "../parser/component/parser.rkt" make-parser-parser-implementation)
+         (only-in "../pipeline/component/pipeline.rkt" make-pipeline-pipeline-implementation)
+         (only-in "../pipeline/component/regalloc/abi-config.rkt" make-pipeline-abi-config-implementation)
+         (only-in "../pipeline/component/regalloc/abi-infer.rkt" make-pipeline-abi-infer-implementation)
+         (only-in "../pipeline/component/regalloc/abi.rkt" make-pipeline-abi-implementation)
+         (only-in "../pipeline/component/regalloc/allocator.rkt" make-pipeline-allocator-implementation)
+         (only-in "../pipeline/component/regalloc/types.rkt" make-pipeline-types-implementation)
+         (only-in "../pipeline/component/schedule.rkt" make-pipeline-schedule-implementation)
+         (only-in "../semantic/component/branch-info.rkt" make-semantic-branch-info-implementation)
+         (only-in "../semantic/component/save-verify.rkt" make-semantic-save-verify-implementation)
+         (only-in "../semantic/component/use-def.rkt" make-semantic-use-def-implementation)
+         (only-in "../syntax/component/extract/loader.rkt" make-syntax-loader-implementation)
+         (only-in "../syntax/component/spec.rkt" make-syntax-spec-implementation)
+         (only-in "../syntax/component/sysreg.rkt" make-syntax-sysreg-implementation)
+         (only-in "../syntax/component/validator.rkt" make-syntax-validator-implementation)
+         (only-in "../x86/component/spec.rkt" make-x86-spec-implementation))
 
-(require "../system/util/system.rkt")
+(provide default-config
+         config-from-environment
+         options-from-environment
+         make-system
+         syntax-data-dir
+         sched-model-dir)
 
-(current-system
- (system
-  (hasheq
-   'codegen-emit         codegen-emit-implementation
-   'grammar-store        grammar-store-implementation
-   'grammar-use-def      grammar-use-def-implementation
-   'parser-frontend      parser-frontend-implementation
-   'parser-gnu-parser    parser-gnu-parser-implementation
-   'parser-parser        parser-parser-implementation
-   'pipeline-pipeline    pipeline-pipeline-implementation
-   'pipeline-abi-config  pipeline-abi-config-implementation
-   'pipeline-abi-infer   pipeline-abi-infer-implementation
-   'pipeline-abi         pipeline-abi-implementation
-   'pipeline-allocator   pipeline-allocator-implementation
-   'pipeline-types       pipeline-types-implementation
-   'pipeline-schedule    pipeline-schedule-implementation
-   'semantic-branch-info semantic-branch-info-implementation
-   'semantic-save-verify semantic-save-verify-implementation
-   'semantic-use-def     semantic-use-def-implementation
-   'syntax-loader        syntax-loader-implementation
-   'syntax-spec          syntax-spec-implementation
-   'syntax-sysreg        syntax-sysreg-implementation
-   'syntax-validator     syntax-validator-implementation
-   'x86-spec             x86-spec-implementation)))
+;; ============================================================
+;; 数据文件
+;; ============================================================
+
+(define-runtime-path syntax-data-dir "../syntax/data")
+(define-runtime-path semantic-data-dir "../semantic/data")
+(define-runtime-path x86-data-dir "../x86/data")
+;; 调度模型的名字解析为 <sched-model-dir>/<name>.rktd (pipeline/component/sched-model.rkt);
+;; 路径的写法与 9a48587076 相同 (找不到模型时的报错文本含这个路径)
+(define-runtime-path sched-model-dir "../pipeline/component/../../data")
+
+;; ============================================================
+;; 默认配置
+;; ============================================================
+
+(define default-config
+  (system-config
+   (grammar-store-config (build-path syntax-data-dir "generated" "assembly-grammar.rktd"))
+   (syntax-spec-config syntax-data-dir)
+   (syntax-sysreg-config (build-path syntax-data-dir "generated" "sysreg-table.rktd"))
+   (syntax-validator-config 'mrs
+                            (build-path syntax-data-dir "cached" "index-alias-transform.rktd")
+                            (build-path syntax-data-dir "generated" "instruction-spec.rktd")
+                            (build-path syntax-data-dir "custom-aliases.rktd"))
+   (semantic-branch-info-config (build-path semantic-data-dir "branch-patterns.rktd"))
+   (semantic-use-def-config 'mrs (build-path semantic-data-dir "use-def-patterns.rktd"))
+   (pipeline-pipeline-config #t)
+   (pipeline-allocator-config #t #t 1.0)
+   (pipeline-schedule-config #f      ; identity?
+                             #f      ; issue-width: 取调度模型的
+                             #t      ; ports?
+                             #f      ; max-distance
+                             'cp     ; priority
+                             24      ; pressure-limit
+                             #t      ; mem-disambiguation?
+                             #f      ; debug?
+                             #f)     ; pressure-report?
+   (x86-spec-config x86-data-dir)))
+
+;; ============================================================
+;; 环境变量 (名字与含义同 9a48587076 时组件里的 getenv: 设了即生效, 值按下面解析)
+;; ============================================================
+
+(define (config-from-environment cfg)
+  (define (set? name) (and (getenv name) #t))
+  (define (number-of name default) (let ([e (getenv name)]) (if e (string->number e) default)))
+  (define (mode-of name default)
+    (match (getenv name)
+      [#f default]
+      ["legacy" 'legacy]
+      ["compare" 'compare]
+      [_ 'mrs]))
+  (define validator (system-config-syntax-validator cfg))
+  (define use-def (system-config-semantic-use-def cfg))
+  (define pipeline (system-config-pipeline-pipeline cfg))
+  (define allocator (system-config-pipeline-allocator cfg))
+  (define schedule (system-config-pipeline-schedule cfg))
+  (struct-copy
+   system-config cfg
+   [syntax-validator
+    (struct-copy syntax-validator-config validator
+                 [mode (mode-of "RKTASM_VALIDATOR" (syntax-validator-config-mode validator))])]
+   [semantic-use-def
+    (struct-copy semantic-use-def-config use-def
+                 [mode (mode-of "RKTASM_USEDEF" (semantic-use-def-config-mode use-def))])]
+   [pipeline-pipeline
+    (struct-copy pipeline-pipeline-config pipeline
+                 [remat-split? (and (not (set? "ASMP_NO_REMAT"))
+                                    (pipeline-pipeline-config-remat-split? pipeline))])]
+   [pipeline-allocator
+    (struct-copy pipeline-allocator-config allocator
+                 [clobber-union? (and (not (set? "ASMP_NO_CLOB"))
+                                      (pipeline-allocator-config-clobber-union? allocator))]
+                 [bias? (and (not (set? "ASMP_NO_BIAS"))
+                             (pipeline-allocator-config-bias? allocator))]
+                 [criticality-weight
+                  (number-of "ASMP_CRIT_WEIGHT" (pipeline-allocator-config-criticality-weight allocator))])]
+   [pipeline-schedule
+    (struct-copy pipeline-schedule-config schedule
+                 [identity? (or (set? "ASMP_SCHED_IDENTITY") (pipeline-schedule-config-identity? schedule))]
+                 [issue-width (number-of "ASMP_SCHED_ISSUE" (pipeline-schedule-config-issue-width schedule))]
+                 [ports? (match (getenv "ASMP_SCHED_PORTS")
+                           [#f (pipeline-schedule-config-ports? schedule)]
+                           ["0" #f]
+                           [_ #t])]
+                 [max-distance (number-of "ASMP_SCHED_MAXDIST" (pipeline-schedule-config-max-distance schedule))]
+                 [priority (match (getenv "ASMP_SCHED_PRIO")
+                             [#f (pipeline-schedule-config-priority schedule)]
+                             ["pmin" 'pmin]
+                             ["blend" 'blend]
+                             [_ 'cp])]
+                 [pressure-limit (number-of "ASMP_SCHED_PLIMIT" (pipeline-schedule-config-pressure-limit schedule))]
+                 [mem-disambiguation? (and (not (set? "ASMP_SCHED_NOMEMDIS"))
+                                           (pipeline-schedule-config-mem-disambiguation? schedule))]
+                 [debug? (or (set? "ASMP_SCHED_DEBUG") (pipeline-schedule-config-debug? schedule))]
+                 [pressure-report? (or (set? "ASMP_SCHED_PRESSURE")
+                                       (pipeline-schedule-config-pressure-report? schedule))])]))
+
+;; --sched 与 ASMP_SCHED=1 等价, --sched-only 与 ASMP_SCHED_ONLY=fn1,fn2 等价 (取并集)
+(define (options-from-environment opts)
+  (define only (getenv "ASMP_SCHED_ONLY"))
+  (struct-copy as-options opts
+               [scheduler-all? (or (as-options-scheduler-all? opts) (and (getenv "ASMP_SCHED") #t))]
+               [scheduler-only (if only
+                                   (set-union (as-options-scheduler-only opts)
+                                              (list->set (map string->symbol (string-split only ","))))
+                                   (as-options-scheduler-only opts))]))
+
+;; ============================================================
+;; 系统
+;; ============================================================
+
+(define (make-system cfg)
+  (system
+   (hasheq
+    'codegen-emit         (make-codegen-emit-implementation)
+    'grammar-store        (make-grammar-store-implementation (system-config-grammar-store cfg))
+    'grammar-use-def      (make-grammar-use-def-implementation)
+    'parser-frontend      (make-parser-frontend-implementation)
+    'parser-gnu-parser    (make-parser-gnu-parser-implementation)
+    'parser-parser        (make-parser-parser-implementation)
+    'pipeline-pipeline    (make-pipeline-pipeline-implementation (system-config-pipeline-pipeline cfg))
+    'pipeline-abi-config  (make-pipeline-abi-config-implementation)
+    'pipeline-abi-infer   (make-pipeline-abi-infer-implementation)
+    'pipeline-abi         (make-pipeline-abi-implementation)
+    'pipeline-allocator   (make-pipeline-allocator-implementation (system-config-pipeline-allocator cfg))
+    'pipeline-types       (make-pipeline-types-implementation)
+    'pipeline-schedule    (make-pipeline-schedule-implementation (system-config-pipeline-schedule cfg))
+    'semantic-branch-info (make-semantic-branch-info-implementation (system-config-semantic-branch-info cfg))
+    'semantic-save-verify (make-semantic-save-verify-implementation)
+    'semantic-use-def     (make-semantic-use-def-implementation (system-config-semantic-use-def cfg))
+    'syntax-loader        (make-syntax-loader-implementation)
+    'syntax-spec          (make-syntax-spec-implementation (system-config-syntax-spec cfg))
+    'syntax-sysreg        (make-syntax-sysreg-implementation (system-config-syntax-sysreg cfg))
+    'syntax-validator     (make-syntax-validator-implementation (system-config-syntax-validator cfg))
+    'x86-spec             (make-x86-spec-implementation (system-config-x86-spec cfg)))))
+
+;; 进程的默认系统
+(current-system (make-system (config-from-environment default-config)))

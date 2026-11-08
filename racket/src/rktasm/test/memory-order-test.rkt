@@ -6,7 +6,7 @@
 (require rackunit
          racket/list
          racket/string
-         "../grammar/component/store.rkt"
+         "../grammar/util/store.rkt"
          "../grammar/util/grammar.rkt"
          "../grammar/util/effects.rkt")
 

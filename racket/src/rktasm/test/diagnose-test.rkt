@@ -104,13 +104,13 @@
                       (lambda (e)
                         ;; Database files may not exist, skip test
                         (void))])
-       (define db (load-variant-db/default))
+       (define db (load-variant-db syntax-data-dir))
        (check-true (hash? db))))
 
    (test-case "Lookup variants by mnemonic"
      (with-handlers ([exn:fail:filesystem?
                       (lambda (e) (void))])
-       (define db (load-variant-db/default))
+       (define db (load-variant-db syntax-data-dir))
        (define add-variants (lookup-variants-by-mnemonic db 'add))
        (check-true (list? add-variants))
        ;; ADD should have multiple variants

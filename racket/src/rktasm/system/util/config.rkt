@@ -1,0 +1,97 @@
+#lang racket/base
+
+;; system/util/config.rkt - 系统配置 (docs/system-design.md §2.1)
+;;
+;; system-config 按组件分节, 每节一个不可变结构: 组件读哪份数据、行为开关、模型。
+;; 组件的构造函数 make-<名>-implementation 只收自己那一节。这里不给默认值: 默认值
+;; 只在 driver/wiring.rkt 的 default-config, 环境变量只在那里的 config-from-environment
+;; 读 (变量名写在各字段后)。没有配置的组件 (构造函数不带参数) 没有节。
+
+(provide (struct-out system-config)
+         (struct-out grammar-store-config)
+         (struct-out syntax-spec-config)
+         (struct-out syntax-sysreg-config)
+         (struct-out syntax-validator-config)
+         (struct-out semantic-branch-info-config)
+         (struct-out semantic-use-def-config)
+         (struct-out pipeline-pipeline-config)
+         (struct-out pipeline-allocator-config)
+         (struct-out pipeline-schedule-config)
+         (struct-out x86-spec-config))
+
+(struct system-config
+  (grammar-store
+   syntax-spec
+   syntax-sysreg
+   syntax-validator
+   semantic-branch-info
+   semantic-use-def
+   pipeline-pipeline
+   pipeline-allocator
+   pipeline-schedule
+   x86-spec)
+  #:transparent)
+
+;; grammar/component/store.rkt
+(struct grammar-store-config
+  (grammar-file)                 ; assembly-grammar.rktd
+  #:transparent)
+
+;; syntax/component/spec.rkt
+(struct syntax-spec-config
+  (data-dir)                     ; 含 generated/instruction-spec.rktd 与 cached/index-*.rktd
+  #:transparent)
+
+;; syntax/component/sysreg.rkt
+(struct syntax-sysreg-config
+  (table-file)                   ; sysreg-table.rktd
+  #:transparent)
+
+;; syntax/component/validator.rkt
+(struct syntax-validator-config
+  (mode                          ; 'mrs | 'legacy | 'compare (docs/mrs-grammar-validator.md); RKTASM_VALIDATOR
+   alias-transform-file          ; cached/index-alias-transform.rktd
+   instruction-spec-file         ; generated/instruction-spec.rktd (谓词限定)
+   custom-aliases-file)          ; custom-aliases.rktd
+  #:transparent)
+
+;; semantic/component/branch-info.rkt
+(struct semantic-branch-info-config
+  (patterns-file)                ; branch-patterns.rktd
+  #:transparent)
+
+;; semantic/component/use-def.rkt
+(struct semantic-use-def-config
+  (mode                          ; 'mrs | 'legacy | 'compare; RKTASM_USEDEF
+   patterns-file)                ; use-def-patterns.rktd
+  #:transparent)
+
+;; pipeline/component/pipeline.rkt
+(struct pipeline-pipeline-config
+  (remat-split?)                 ; 分配前拆分可重算的装载; ASMP_NO_REMAT 关
+  #:transparent)
+
+;; pipeline/component/regalloc/allocator.rkt
+(struct pipeline-allocator-config
+  (clobber-union?                ; 用调用点 clobber 并集定颜色; ASMP_NO_CLOB 关
+   bias?                         ; 着色偏好 (move 相关); ASMP_NO_BIAS 关
+   criticality-weight)           ; 关键路径临界度在溢出代价里的权重; ASMP_CRIT_WEIGHT
+  #:transparent)
+
+;; pipeline/component/schedule.rkt
+(struct pipeline-schedule-config
+  (identity?                     ; 不重排 (调试); ASMP_SCHED_IDENTITY
+   issue-width                   ; #f: 取调度模型的; ASMP_SCHED_ISSUE
+   ports?                        ; 端口模型; ASMP_SCHED_PORTS=0 关
+   max-distance                  ; #f | 离原序的最大距离; ASMP_SCHED_MAXDIST
+   priority                      ; 'cp | 'pmin | 'blend; ASMP_SCHED_PRIO
+   pressure-limit                ; 压力阈值 (gpr 虚拟寄存器数); ASMP_SCHED_PLIMIT
+   mem-disambiguation?           ; 访存别名消歧; ASMP_SCHED_NOMEMDIS 关
+   debug?                        ; 打印各区段的最大活跃数; ASMP_SCHED_DEBUG
+   pressure-report?)             ; 打印跨调用活跃数; ASMP_SCHED_PRESSURE
+  #:transparent)
+
+;; x86/component/spec.rkt
+(struct x86-spec-config
+  (data-dir)                     ; 含 XED 表
+  #:transparent)

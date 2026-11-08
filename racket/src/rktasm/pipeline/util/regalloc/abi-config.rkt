@@ -163,7 +163,9 @@
 (require "../../../system/util/interface.rkt")
 (provide (struct-out pipeline-abi-config-impl)
          get-abi-by-name
-         load-abi-config)
+         load-abi-config
+         reload-abi-config)
 (define-interface pipeline-abi-config
   (get-abi-by-name name)
-  (load-abi-config . args))
+  (load-abi-config . args)
+  (reload-abi-config #:kw))

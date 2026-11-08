@@ -548,7 +548,7 @@
   (parameterize ([current-emit-config config])
     (emit-module/port cfg port)))
 
-;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
-(provide codegen-emit-implementation)
-(define codegen-emit-implementation
+;; 接口的实现 (docs/system-design.md §2.2; driver/wiring.rkt 组装); 组件没有配置与状态
+(provide make-codegen-emit-implementation)
+(define (make-codegen-emit-implementation)
   (codegen-emit-impl emit-function/result))

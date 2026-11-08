@@ -5,7 +5,20 @@
          rackunit/text-ui
          "../parser/util/ast.rkt"
          "../parser/component/gnu-parser.rkt"
-         "../semantic/component/use-def.rkt")
+         "../semantic/component/use-def.rkt"
+         "../system/util/system.rkt"
+         "../system/util/config.rkt")
+
+;; 角色来源 (mode) 是 use-def 组件的节配置: 每种来源一个系统, 只换 use-def 组件
+(define use-def-systems
+  (for/hash ([mode '(mrs legacy compare)])
+    (define section (system-config-semantic-use-def default-config))
+    (values mode
+            (system-replace (current-system) 'semantic-use-def
+                            (make-semantic-use-def-implementation
+                             (struct-copy semantic-use-def-config section [mode mode]))))))
+(define (call-with-use-def mode thunk)
+  (call-with-system (hash-ref use-def-systems mode) thunk))
 
 ;; ============================================================
 ;; semantic/use-def.rkt 单元测试
@@ -26,7 +39,7 @@
   (define-values (nodes _s) (parse-gnu-line/state text "t" 2 gnu-state))
   (findf ast-ins? nodes))
 (define (line-roles text [mode 'mrs])
-  (parameterize ([current-use-def mode]) (roles (line->ins text))))
+  (call-with-use-def mode (lambda () (roles (line->ins text)))))
 (define (reg-names refs) (map (lambda (r) (format "~a~a" (reg-ref-kind r) (reg-ref-id r))) refs))
 
 ;; 目的寄存器只写一部分、或也是源的指令 (ARM ARM; MRS 的字段名是 Rd/Zd/Rt):
@@ -75,7 +88,7 @@
 
    (test-case "LD64B/ST64B*: Xt..Xt+7 八个寄存器"
      (for ([mode '(mrs legacy)])
-       (parameterize ([current-use-def mode])
+       (call-with-use-def mode (lambda ()
          (define (ud t) (extract-use-def (line->ins t)))
          (check-equal? (reg-names (use-def-flat-defs (ud "ld64b x0, [x1]")))
                        '("x0" "x1" "x2" "x3" "x4" "x5" "x6" "x7"))
@@ -83,7 +96,7 @@
                        '("x2" "x3" "x4" "x5" "x6" "x7" "x8" "x9" "x1"))
          (check-equal? (reg-names (use-def-flat-defs (ud "st64bv x5, x8, [x1]"))) '("x5"))
          (check-equal? (reg-names (use-def-flat-uses (ud "st64bv0 x5, x8, [x1]")))
-                       '("x8" "x9" "x10" "x11" "x12" "x13" "x14" "x15" "x1")))))
+                       '("x8" "x9" "x10" "x11" "x12" "x13" "x14" "x15" "x1"))))))
 
    (test-suite
     "fallback 的分支判定"

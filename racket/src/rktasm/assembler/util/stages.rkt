@@ -379,14 +379,11 @@
 ;;   --sched         / ASMP_SCHED=1            → 调度所有函数
 ;;   --sched-only=…  / ASMP_SCHED_ONLY=fn1,fn2 → 只调度指定函数
 ;;                                               （推荐：仅经 KAT 验证的内核）
+;; (环境变量由 driver/wiring.rkt 的 options-from-environment 读进 as-options)
 ;; -> (values cfg 临界度 hash[函数名 -> 临界度表])
 (define (schedule-cfg cfg opts)
-  (define all? (or (as-options-scheduler-all? opts) (and (getenv "ASMP_SCHED") #t)))
-  (define only
-    (set-union
-     (as-options-scheduler-only opts)
-     (let ([e (getenv "ASMP_SCHED_ONLY")])
-       (if e (list->set (map string->symbol (string-split e ","))) (set)))))
+  (define all? (as-options-scheduler-all? opts))
+  (define only (as-options-scheduler-only opts))
   (define (scheduled? name) (or all? (set-member? only name)))
   (if (or (not (*enable-scheduler*)) (not (or all? (positive? (set-count only)))))
       (values cfg (hash))

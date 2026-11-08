@@ -5,6 +5,10 @@
          rackunit/text-ui
          "../syntax/component/alias.rkt")
 
+;; 别名表文件的位置由组装层给 (driver/wiring.rkt)
+(define alias-map-file (build-path syntax-data-dir "alias-map.rktd"))
+(define alias-map (load-alias-map alias-map-file))
+
 ;; ============================================================
 ;; syntax/alias.rkt 单元测试
 ;; ============================================================
@@ -20,47 +24,47 @@
     "alias?"
 
     (test-case "核心别名"
-      (check-true (alias? 'mov))
-      (check-true (alias? 'cmp))
-      (check-true (alias? 'cmn))
-      (check-true (alias? 'tst))
-      (check-true (alias? 'mvn))
-      (check-true (alias? 'neg))
-      (check-true (alias? 'negs)))
+      (check-true (alias? alias-map 'mov))
+      (check-true (alias? alias-map 'cmp))
+      (check-true (alias? alias-map 'cmn))
+      (check-true (alias? alias-map 'tst))
+      (check-true (alias? alias-map 'mvn))
+      (check-true (alias? alias-map 'neg))
+      (check-true (alias? alias-map 'negs)))
 
     (test-case "移位别名"
-      (check-true (alias? 'lsl))
-      (check-true (alias? 'lsr))
-      (check-true (alias? 'asr))
-      (check-true (alias? 'ror)))
+      (check-true (alias? alias-map 'lsl))
+      (check-true (alias? alias-map 'lsr))
+      (check-true (alias? alias-map 'asr))
+      (check-true (alias? alias-map 'ror)))
 
     (test-case "符号扩展别名"
-      (check-true (alias? 'sxtb))
-      (check-true (alias? 'sxth))
-      (check-true (alias? 'sxtw))
-      (check-true (alias? 'uxtb))
-      (check-true (alias? 'uxth)))
+      (check-true (alias? alias-map 'sxtb))
+      (check-true (alias? alias-map 'sxth))
+      (check-true (alias? alias-map 'sxtw))
+      (check-true (alias? alias-map 'uxtb))
+      (check-true (alias? alias-map 'uxth)))
 
     (test-case "乘法别名"
-      (check-true (alias? 'mul))
-      (check-true (alias? 'mneg))
-      (check-true (alias? 'smull))
-      (check-true (alias? 'umull)))
+      (check-true (alias? alias-map 'mul))
+      (check-true (alias? alias-map 'mneg))
+      (check-true (alias? alias-map 'smull))
+      (check-true (alias? alias-map 'umull)))
 
     (test-case "条件选择别名"
-      (check-true (alias? 'cinc))
-      (check-true (alias? 'cinv))
-      (check-true (alias? 'cneg))
-      (check-true (alias? 'cset))
-      (check-true (alias? 'csetm)))
+      (check-true (alias? alias-map 'cinc))
+      (check-true (alias? alias-map 'cinv))
+      (check-true (alias? alias-map 'cneg))
+      (check-true (alias? alias-map 'cset))
+      (check-true (alias? alias-map 'csetm)))
 
     (test-case "非别名指令"
-      (check-false (alias? 'add))
-      (check-false (alias? 'sub))
-      (check-false (alias? 'orr))
-      (check-false (alias? 'nop))
-      (check-false (alias? 'ret))
-      (check-false (alias? 'foobar))))
+      (check-false (alias? alias-map 'add))
+      (check-false (alias? alias-map 'sub))
+      (check-false (alias? alias-map 'orr))
+      (check-false (alias? alias-map 'nop))
+      (check-false (alias? alias-map 'ret))
+      (check-false (alias? alias-map 'foobar))))
 
    ;; --------------------------------------------------------
    ;; get-alias-targets
@@ -69,37 +73,37 @@
     "get-alias-targets"
 
     (test-case "mov 目标包含 orr/movz/movn"
-      (define targets (get-alias-targets 'mov))
+      (define targets (get-alias-targets alias-map 'mov))
       (check-not-false (member 'orr targets) "mov 应包含 orr")
       (check-not-false (member 'movz targets) "mov 应包含 movz")
       (check-not-false (member 'movn targets) "mov 应包含 movn"))
 
     (test-case "cmp 目标包含 subs"
-      (define targets (get-alias-targets 'cmp))
+      (define targets (get-alias-targets alias-map 'cmp))
       (check-not-false (member 'subs targets) "cmp 应包含 subs"))
 
     (test-case "cmn 目标包含 adds"
-      (define targets (get-alias-targets 'cmn))
+      (define targets (get-alias-targets alias-map 'cmn))
       (check-not-false (member 'adds targets) "cmn 应包含 adds"))
 
     (test-case "tst 目标包含 ands"
-      (define targets (get-alias-targets 'tst))
+      (define targets (get-alias-targets alias-map 'tst))
       (check-not-false (member 'ands targets) "tst 应包含 ands"))
 
     (test-case "mvn 目标包含 orn"
-      (define targets (get-alias-targets 'mvn))
+      (define targets (get-alias-targets alias-map 'mvn))
       (check-not-false (member 'orn targets) "mvn 应包含 orn"))
 
     (test-case "neg 目标包含 sub"
-      (define targets (get-alias-targets 'neg))
+      (define targets (get-alias-targets alias-map 'neg))
       (check-not-false (member 'sub targets) "neg 应包含 sub"))
 
     (test-case "mul 目标包含 madd"
-      (define targets (get-alias-targets 'mul))
+      (define targets (get-alias-targets alias-map 'mul))
       (check-not-false (member 'madd targets) "mul 应包含 madd"))
 
     (test-case "不存在的别名返回空"
-      (check-equal? (get-alias-targets 'nonexistent) '())))
+      (check-equal? (get-alias-targets alias-map 'nonexistent) '())))
 
    ;; --------------------------------------------------------
    ;; expand-alias: MOV
@@ -267,17 +271,17 @@
       (check-equal? (car expanded) 'ands)))
 
    ;; --------------------------------------------------------
-   ;; get-alias-map
+   ;; load-alias-map
    ;; --------------------------------------------------------
    (test-suite
-    "get-alias-map"
+    "load-alias-map"
 
     (test-case "返回 hash"
-      (define m (get-alias-map))
+      (define m (load-alias-map alias-map-file))
       (check-true (hash? m)))
 
     (test-case "包含核心别名"
-      (define m (get-alias-map))
+      (define m (load-alias-map alias-map-file))
       (check-true (hash-has-key? m 'mov))
       (check-true (hash-has-key? m 'cmp))
       (check-true (hash-has-key? m 'tst))))))

@@ -218,6 +218,8 @@
 ;; ------------------------------------------------------------
 (require "../../system/util/interface.rkt")
 (provide (struct-out x86-spec-impl)
-         match-form)
+         match-form
+         spec-forms)
 (define-interface x86-spec
-  (match-form mnemonic u-ops))
+  (match-form mnemonic u-ops)
+  (spec-forms mnemonic))

@@ -20,26 +20,14 @@
          racket/pvector
 )
 
-(provide
-  ;; 验证
-  verify-save-load
-
-  ;; 结果
-  (struct-out save-load-info)
-  (struct-out save-point)
-  (struct-out load-point)
-
-  ;; 查询
-  get-save-points
-  get-load-points
-  get-pairing
-  save-load-errors)
+(provide make-semantic-save-verify-implementation)
 
 ;; ============================================================
 ;; 主验证函数
 ;; ============================================================
 
-(define (verify-save-load fn)
+;; next-save-id! / next-load-id!: () -> 符号 save<n> / load<n>, 编号在实例里累加
+(define (verify-save-load fn next-save-id! next-load-id!)
   ;; 空函数 (无入口块) 直接返回空结果
   (define entry (asm-function-entry fn))
   (if (not entry)
@@ -47,11 +35,11 @@
                       (hasheq)
                       (hasheq)
                       '())
-      (verify-save-load-impl fn)))
+      (verify-save-load-impl fn next-save-id! next-load-id!)))
 
-(define (verify-save-load-impl fn)
+(define (verify-save-load-impl fn next-save-id! next-load-id!)
   ;; 1. 收集所有 save!/load! 点
-  (define-values (saves loads) (collect-save-load-points fn))
+  (define-values (saves loads) (collect-save-load-points fn next-save-id! next-load-id!))
 
   ;; 2. 边界配对检查（首个是 save!，末个是 load!）
   (define boundary-errors (verify-boundary-pairing saves loads))
@@ -68,10 +56,7 @@
 ;; 收集 save!/load! 点
 ;; ============================================================
 
-(define save-counter 0)
-(define load-counter 0)
-
-(define (collect-save-load-points fn)
+(define (collect-save-load-points fn next-save-id! next-load-id!)
   (define saves '())
   (define loads '())
 
@@ -83,10 +68,9 @@
         (when (ast-directive? ins)
           (case (ast-directive-kind ins)
             [(save!)
-             (set! save-counter (add1 save-counter))
              (define args (ast-directive-args ins))
              (define sp (save-point
-                         (string->symbol (format "save~a" save-counter))
+                         (next-save-id!)
                          (first args)   ; registers
                          (second args)  ; size-spec
                          bb-id
@@ -94,10 +78,9 @@
                          (ast-directive-loc ins)))
              (set! saves (cons sp saves))]
             [(load!)
-             (set! load-counter (add1 load-counter))
              (define args (ast-directive-args ins))
              (define lp (load-point
-                         (string->symbol (format "load~a" load-counter))
+                         (next-load-id!)
                          (first args)
                          (second args)
                          bb-id
@@ -107,7 +90,16 @@
 
   (values (reverse saves) (reverse loads)))
 
-;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
-(provide semantic-save-verify-implementation)
-(define semantic-save-verify-implementation
-  (semantic-save-verify-impl verify-save-load))
+;; 接口的实现 (docs/system-design.md §2.2; driver/wiring.rkt 组装): save!/load! 点的编号
+;; 计数器每个实例一份
+(define (make-semantic-save-verify-implementation)
+  (define save-counter 0)
+  (define load-counter 0)
+  (define (next-save-id!)
+    (set! save-counter (add1 save-counter))
+    (string->symbol (format "save~a" save-counter)))
+  (define (next-load-id!)
+    (set! load-counter (add1 load-counter))
+    (string->symbol (format "load~a" load-counter)))
+  (semantic-save-verify-impl
+   (lambda (fn) (verify-save-load fn next-save-id! next-load-id!))))

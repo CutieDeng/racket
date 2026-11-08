@@ -12,7 +12,11 @@
                   parse-string parse-results-items parse-result-ok? parse-result-instruction)
          (only-in "../semantic/util/control-flow.rkt" build-cfg control-flow-graph-functions
                   cfg-get-function-by-name fn-for-each-block basic-block-instructions)
-         racket/pvector)
+         racket/pvector
+         "../system/util/config.rkt")
+
+;; 调度组件的节配置 (默认值来自组装层 driver/wiring.rkt)
+(define sched-cfg (system-config-pipeline-schedule default-config))
 
 (define (vreg name) (reg-id 'gpr 64 name #t))
 (define (mk idx uses defs [lat 1] [mem 'none] [order 'none]) (sched-node idx #f uses defs lat mem order))
@@ -48,7 +52,7 @@
   (define nodes (vector (mk 0 (list x y) (list r0 NZ))       ; adds
                         (mk 1 (list w) (list z))              ; indep mov
                         (mk 2 (list x y NZ) (list r1 NZ))))   ; adcs (reads NZCV)
-  (define order (list-schedule-region nodes))
+  (define order (list-schedule-region nodes sched-cfg))
   (check-true (< (index-of order 0) (index-of order 2)) "adds before adcs (NZCV RAW)"))
 
 ;; ------------------------------------------------------------
@@ -58,7 +62,7 @@
   (define nodes (for/vector ([i (in-range 8)])
                   (mk i (if (> i 0) (list (vreg (string->symbol (format "v~a" (sub1 i))))) '())
                       (list (vreg (string->symbol (format "v~a" i)))))))
-  (define order (list-schedule-region nodes))
+  (define order (list-schedule-region nodes sched-cfg))
   (check-equal? (sort order <) (build-list 8 values) "输出是 0..7 的排列"))
 
 ;; ------------------------------------------------------------
@@ -67,7 +71,7 @@
 (let ()
   (define (mknodes)
     (vector (mk 0 '() (list a)) (mk 1 '() (list b)) (mk 2 (list a b) (list c))))
-  (check-equal? (list-schedule-region (mknodes)) (list-schedule-region (mknodes)) "确定性"))
+  (check-equal? (list-schedule-region (mknodes) sched-cfg) (list-schedule-region (mknodes) sched-cfg) "确定性"))
 
 ;; ------------------------------------------------------------
 ;; U7: 纯依赖链 → 恒等 (无重排空间)
@@ -77,7 +81,7 @@
   (define nodes (vector (mk 0 (list v0) (list v1))
                         (mk 1 (list v1) (list v2))
                         (mk 2 (list v2) (list v3))))
-  (check-equal? (list-schedule-region nodes) '(0 1 2) "纯链恒等"))
+  (check-equal? (list-schedule-region nodes sched-cfg) '(0 1 2) "纯链恒等"))
 
 ;; ------------------------------------------------------------
 ;; F2/ILP: 独立长延迟节点被提前 (关键路径优先)
@@ -89,7 +93,7 @@
   (define nodes (vector (sched-node 0 #f '() (list m0) 12 'none 'none)
                         (sched-node 1 #f (list m0) (list d1) 1 'none 'none)
                         (sched-node 2 #f '() (list m2) 12 'none 'none)))
-  (define order (list-schedule-region nodes))
+  (define order (list-schedule-region nodes sched-cfg))
   ;; 节点2(独立高延迟)应在节点1(低延迟)之前被调度
   (check-true (< (index-of order 2) (index-of order 1)) "独立高延迟节点提前 (ILP)"))
 
@@ -121,13 +125,11 @@
                         (pn 3 'eor  (list (vreg 'q3)) 1)))
   ;; 端口开 (默认): crypto 每周期只发 1 个 aese, simd 在第 0 周期即可填入 -> eor(3)
   ;; 先于第三个 aese(2) 被排出。
-  (define order-on (parameterize () (list-schedule-region nodes)))
+  (define order-on (list-schedule-region nodes sched-cfg))
   (check-true (< (index-of order-on 3) (index-of order-on 2))
               "端口开: simd 填 crypto 端口空档 (eor 先于第三个 aese)")
   ;; 端口关: 无端口约束,三个 aese 按关键路径(延迟2 > eor 1)聚在前 -> eor 最后。
-  (putenv "ASMP_SCHED_PORTS" "0")
-  (define order-off (list-schedule-region nodes))
-  (putenv "ASMP_SCHED_PORTS" "")
+  (define order-off (list-schedule-region nodes (struct-copy pipeline-schedule-config sched-cfg [ports? #f])))
   (check-true (> (index-of order-off 3) (index-of order-off 2))
               "端口关: 无约束,eor 排在 aese 之后 (端口模型确有作用)"))
 
@@ -237,7 +239,7 @@
   ;; 端到端: 修复前调度器把 ldr 提到 ldar 之前、把 stlur 提到 str 之前
   (define (scheduled lines)
     (define nodes (nodes-of lines))
-    (for/list ([i (in-list (list-schedule-region nodes))])
+    (for/list ([i (in-list (list-schedule-region nodes sched-cfg))])
       (vector-ref (list->vector lines) i)))
   (define acq '("ldar x9, [x0]" "add x9, x9, #1" "ldr x10, [x1]" "mul x10, x10, x10"
                 "mul x10, x10, x10" "mul x10, x10, x10" "add x0, x10, x9"))
@@ -263,7 +265,7 @@
   ;; `.call; cmp; cset`: clobber 不得推后到其后的真写者之后
   (define ccs (vector (call 0) (w 1) (r 2)))
   (check-true (edge? ccs 0 1) ".call -> 后随 cmp")
-  (check-equal? (list-schedule-region ccs) '(0 1 2) ".call; cmp; cset 保持原序")
+  (check-equal? (list-schedule-region ccs sched-cfg) '(0 1 2) ".call; cmp; cset 保持原序")
   ;; 区段末尾 (后随 nop 再 b.eq): 不靠 live-out 特判
   (check-true (edge? (vector (mk 0 '() (list b) 3) (call 1) (w 2)) 1 2) ".call -> 区段末 cmp")
   ;; clobber 不插进 adds 与 adcs 之间: 链尾是 adcs (进位不再读) 也一样
@@ -362,7 +364,7 @@
   (check-false (edge-of? "ldr x5, [x0]" "ldr x6, [x0, #8]") "同基址不相交 ldr / ldr")
   ;; 端到端: 修复前第二个 ldr (关键路径更长) 被提到第一个之前
   (define lines '("ldr x5, [x0]" "ldr x6, [x0]" "mul x6, x6, x6" "mul x6, x6, x6" "sub x0, x6, x5"))
-  (define order (list-schedule-region (nodes-of lines)))
+  (define order (list-schedule-region (nodes-of lines) sched-cfg))
   (check-true (< (index-of order 0) (index-of order 1)) "调度后两个同址 ldr 保持原序"))
 
 ;; ------------------------------------------------------------
@@ -474,7 +476,7 @@ ASM
   ;; 端到端 (review-r2/ffr.asm): 修复前 rdffr 被提到 setffr 与 ldff1b 之前
   (define lines '("setffr" "mul x0, x0, x0" "mul x0, x0, x0" "mul x0, x0, x0"
                   "ldff1b {z0.b}, p0/z, [x0]" "rdffr p1.b" "str p1, [x1]"))
-  (define order (list-schedule-region (nodes-of lines)))
+  (define order (list-schedule-region (nodes-of lines) sched-cfg))
   (check-true (< (index-of order 0) (index-of order 4) (index-of order 5))
               "调度后 setffr、ldff1b、rdffr 保持原序"))
 

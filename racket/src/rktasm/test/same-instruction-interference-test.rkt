@@ -13,7 +13,7 @@
          "../pipeline/component/pipeline.rkt"
          "../pipeline/component/regalloc/abi-config.rkt"
          "../codegen/component/emit.rkt"
-         "../grammar/component/store.rkt"
+         "../grammar/util/store.rkt"
          "../grammar/util/validate.rkt"
          "../grammar/util/normalize.rkt")
 

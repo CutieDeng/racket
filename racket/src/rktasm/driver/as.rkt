@@ -58,13 +58,13 @@
 ;; ============================================================
 
 (module+ main
-  ;; 旗标逐个 struct-copy 进 opts
-  (define opts default-as-options)
+  ;; 环境变量 (driver/wiring.rkt), 再按旗标逐个 struct-copy 进 opts
+  (define opts (options-from-environment default-as-options))
   (define-syntax-rule (set-option! field value)
     (set! opts (struct-copy as-options opts [field value])))
   ;; 环境变量选择调度模型（--sched-model 旗标在其后解析，优先生效）
   (let ([e (getenv "ASMP_SCHED_MODEL")])
-    (when e (set-option! sched-model (load-sched-model e))))
+    (when e (set-option! sched-model (load-sched-model e sched-model-dir))))
   (define input-files
     (command-line
      #:program "as"
@@ -126,7 +126,7 @@
      [("--sched-model")
       model
       "调度器微架构模型：data/<name>.rktd 的名字或文件路径 (默认 apple-m)"
-      (set-option! sched-model (load-sched-model model))]
+      (set-option! sched-model (load-sched-model model sched-model-dir))]
 
      #:multi
      [("-v" "--verbose")

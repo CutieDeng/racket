@@ -11,7 +11,7 @@
 (require "../parser/component/frontend.rkt"
          "../parser/util/ast.rkt"
          "../syntax/util/validator.rkt"
-         "../syntax/component/spec.rkt"
+         "../syntax/util/spec.rkt"
          (only-in "../syntax/util/lookup.rkt" encoding-info? encoding-info-encoding-id encoding-info-template)
          racket/cmdline)
 
