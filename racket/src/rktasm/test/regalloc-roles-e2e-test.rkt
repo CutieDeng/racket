@@ -1,0 +1,153 @@
+#lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
+
+;; ============================================================
+;; 读写角色到寄存器分配的端到端检查
+;; ============================================================
+;;
+;; 读改写的目的寄存器、内存操作数里的向量寄存器、隐式的 x30 一旦记错, 寄存器分配
+;; 就会把仍活着的值所在的寄存器分给别的虚拟寄存器。每例汇编一段 GNU 语法源, 在
+;; 输出里核对: 被读的寄存器在读之前没有被另一个值覆盖。
+;; 例子取自评审 1 的复现 (reviews/rktasm-logimm-review-1.md R2-1、R2-2)。
+
+(require rackunit
+         rackunit/text-ui
+         racket/runtime-path
+         racket/file)
+
+(require (only-in "../driver/as.rkt" assemble))   ; in-process 汇编
+(define-runtime-path rktasm-root "..")
+
+(define (assemble-gnu src)
+  (define dir (make-temporary-file "asmp-roles-~a" 'directory))
+  (dynamic-wind
+    void
+    (lambda ()
+      (define in-path (build-path dir "in.asm"))
+      (define out-path (build-path dir "out.S"))
+      (call-with-output-file in-path #:exists 'truncate/replace
+        (lambda (o) (display src o)))
+      (define code
+        (parameterize ([current-directory rktasm-root])
+          (assemble (path->string in-path)
+                    #:input-syntax 'gnu #:default-abi 'aapcs64
+                    #:output (path->string out-path))))
+      (unless (zero? code) (error 'assemble-gnu "汇编失败"))
+      (file->string out-path))
+    (lambda () (delete-directory/files dir))))
+
+;; 输出的指令行 (去掉注释与空白, 小写)
+(define (instruction-lines asm)
+  (for/list ([l (in-list (string-split asm "\n"))]
+             #:when (regexp-match? #px"^\\s+[a-z]" l))
+    (string-downcase (string-trim (car (regexp-split #rx"//|;" l))))))
+
+;; 第一条匹配 rx 的指令的第 k 个捕获
+(define (capture lines rx [k 1])
+  (for/or ([l (in-list lines)])
+    (define m (regexp-match rx l))
+    (and m (list-ref m k))))
+
+(define (function . body)
+  (string-append ".asmp.function f export\n"
+                 (string-join body "\n")
+                 "\n  ret\n.asmp.end_function\n"))
+
+(define roles-e2e-tests
+  (test-suite
+   "读写角色 -> 寄存器分配"
+
+   (test-case "SABAL 的累加器在 ld1 之后仍是 movi 的值"
+     (define ls (instruction-lines
+                 (assemble-gnu (function "  movi v.acc.8h, #1"
+                                         "  ld1 {v.a.8b}, [x0]"
+                                         "  ld1 {v.b.8b}, [x1]"
+                                         "  sabal v.acc.8h, v.a.8b, v.b.8b"
+                                         "  st1 {v.acc.8h}, [x2]"))))
+     (define acc (capture ls #px"^movi (v[0-9]+)\\.8h"))
+     (check-equal? (capture ls #px"^sabal (v[0-9]+)\\.8h") acc)
+     (check-not-equal? (capture ls #px"^ld1 \\{ ?(v[0-9]+)\\.8b ?\\}, \\[x0\\]") acc)
+     (check-not-equal? (capture ls #px"^ld1 \\{ ?(v[0-9]+)\\.8b ?\\}, \\[x1\\]") acc))
+
+   (test-case "BIC 向量立即数读目的寄存器"
+     (define ls (instruction-lines
+                 (assemble-gnu (function "  ld1 {v.a.4s}, [x0]"
+                                         "  ld1 {v.b.4s}, [x1]"
+                                         "  st1 {v.b.4s}, [x2]"
+                                         "  bic v.a.4s, #255"
+                                         "  st1 {v.a.4s}, [x3]"))))
+     (define a (capture ls #px"^ld1 \\{ ?(v[0-9]+)\\.4s ?\\}, \\[x0\\]"))
+     (check-equal? (capture ls #px"^bic (v[0-9]+)\\.4s") a)
+     (check-not-equal? (capture ls #px"^ld1 \\{ ?(v[0-9]+)\\.4s ?\\}, \\[x1\\]") a))
+
+   (test-case "PACIA 的 Xd 读改写"
+     (define ls (instruction-lines
+                 (assemble-gnu (function "  mov x.p, x0"
+                                         "  ldr x.k, [x1]"
+                                         "  ldr x.q, [x1, #8]"
+                                         "  pacia x.p, x.k"
+                                         "  str x.q, [x2]"
+                                         "  str x.p, [x2, #8]"))))
+     (define p (capture ls #px"^pacia (x[0-9]+), "))
+     (check-equal? (capture ls #px"^str (x[0-9]+), \\[x2, #8\\]") p)
+     (check-not-equal? (capture ls #px"^ldr (x[0-9]+), \\[x1, #8\\]") p)
+     ;; x.p 来自 x0: 要么就分到 x0, 要么有 mov 从 x0 取
+     (check-true (or (equal? p "x0")
+                     (and (member (format "mov ~a, x0" p) ls) #t))))
+
+   (test-case "SCLAMP 的 Zd 是被夹的值"
+     (define ls (instruction-lines
+                 (assemble-gnu (function "  ld1d {z.v.d}, p0/z, [x0]"
+                                         "  ld1d {z.lo.d}, p0/z, [x1]"
+                                         "  ld1d {z.hi.d}, p0/z, [x2]"
+                                         "  sclamp z.v.d, z.lo.d, z.hi.d"
+                                         "  st1d {z.v.d}, p0, [x3]"))))
+     (check-equal? (capture ls #px"^sclamp (z[0-9]+)\\.d")
+                   (capture ls #px"^ld1d \\{ ?(z[0-9]+)\\.d ?\\}, p0/z, \\[x0\\]")))
+
+   (test-case "gather 的向量变址在 gather 之前不被覆盖"
+     (define ls (instruction-lines
+                 (assemble-gnu (function "  ld1d {z.idx.d}, p0/z, [x1]"
+                                         "  ld1d {z.t.d}, p0/z, [x2]"
+                                         "  ld1d {z.r.d}, p0/z, [x0, z.idx.d, lsl #3]"
+                                         "  st1d {z.t.d}, p0, [x3]"
+                                         "  st1d {z.r.d}, p0, [x4]"))))
+     (define idx (capture ls #px"^ld1d \\{ ?(z[0-9]+)\\.d ?\\}, p0/z, \\[x1\\]"))
+     (check-equal? (capture ls #px"^ld1d \\{ ?z[0-9]+\\.d ?\\}, p0/z, \\[x0, (z[0-9]+)\\.d") idx)
+     (check-not-equal? (capture ls #px"^ld1d \\{ ?(z[0-9]+)\\.d ?\\}, p0/z, \\[x2\\]") idx))
+
+   (test-case "gather 的向量基址在 gather 之前不被覆盖"
+     (define ls (instruction-lines
+                 (assemble-gnu (function "  ld1d {z.base.d}, p0/z, [x1]"
+                                         "  ld1d {z.t.d}, p0/z, [x2]"
+                                         "  ld1d {z.r.d}, p0/z, [z.base.d, #8]"
+                                         "  st1d {z.t.d}, p0, [x3]"
+                                         "  st1d {z.r.d}, p0, [x4]"))))
+     (define base (capture ls #px"^ld1d \\{ ?(z[0-9]+)\\.d ?\\}, p0/z, \\[x1\\]"))
+     (check-equal? (capture ls #px"^ld1d \\{ ?z[0-9]+\\.d ?\\}, p0/z, \\[(z[0-9]+)\\.d, #8\\]") base)
+     (check-not-equal? (capture ls #px"^ld1d \\{ ?(z[0-9]+)\\.d ?\\}, p0/z, \\[x2\\]") base))
+
+   (test-case "有 save! 时 ret 读 x30: 不保存 x30 的 save! 下虚拟寄存器不分到 x30"
+     ;; 只保存 x19-x28 (不含 x30); 27 个同时活着的 GPR 用满 x0-x15、x19-x28
+     (define live (for/list ([i (in-range 27)]) (format "x.v~a" i)))
+     (define ls (instruction-lines
+                 (assemble-gnu
+                  (string-append
+                   ".asmp.function f export\n"
+                   "  .save x19, x20, x21, x22, x23, x24, x25, x26, x27, x28\n"
+                   (string-append*
+                    (for/list ([v (in-list live)] [i (in-naturals)])
+                      (format "  ldr ~a, [x0, #~a]\n" v (* 8 i))))
+                   (string-append*
+                    (for/list ([v (in-list live)] [i (in-naturals)])
+                      (format "  str ~a, [x1, #~a]\n" v (* 8 i))))
+                   "  .restore x19, x20, x21, x22, x23, x24, x25, x26, x27, x28\n"
+                   "  ret\n.asmp.end_function\n"))))
+     (check-false (for/or ([l (in-list ls)]) (regexp-match? #px"\\b[xw]30\\b|\\blr\\b" l))
+                  (string-join ls "\n")))))
+
+(module+ main
+  (void (run-tests roles-e2e-tests)))
+
+(module+ test
+  (void (run-tests roles-e2e-tests)))

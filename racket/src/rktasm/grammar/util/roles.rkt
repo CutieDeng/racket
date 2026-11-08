@@ -15,13 +15,20 @@
 ;; 来源 2: MRS 开源版没有伪码, 下列由 ARM ARM 的指令语义写成表 (字段名是 Rd/Zd,
 ;; 实际读且写):
 ;;   - 累加/插入/保留: MLA、SDOT、FMLA (AdvSIMD)、SSRA、SLI/SRI、BSL/BIT/BIF、
-;;     TBX、SADALP、SHA*/SM3*/SM4E/AESE/AESD、INS (含 MOV 元素别名)、FMOV 到高半
+;;     TBX/TBXQ、SADALP、SABAL/UABAL、SUQADD/USQADD、SHA*/SM3*/SM4E/AESE/AESD、
+;;     INS (含 MOV 元素别名)、FMOV 到高半、BIC/ORR 向量立即数
 ;;   - 写高半、保留低半的 "2" 形式: XTN2、SHRN2、ADDHN2、FCVTN2 ...
-;;   - 单元素加载 (LD1..LD4 单结构, 只写一个元素)
+;;   - 写奇数元素、保留偶数元素的 SVE "T" 形式: ADDHNT、SHRNT、SQXTNT、FCVTNT、
+;;     EORBT/EORTB (写偶/奇一半) ...
+;;   - CLAMP (Zd 是被夹的值): SCLAMP/UCLAMP/FCLAMP/BFCLAMP
+;;   - 单元素加载 (LD1..LD4 单结构、LDAP1, 只写一个元素)、PMOV 到向量
 ;;   - SVE/SME 合并谓词 (/M): 未激活的元素保留
 ;;   - MOVK、BFM 族 (BFI/BFXIL/BFC): 只改部分位
-;; Rs 的角色: CAS/CASP 为 def+use (读比较值、写回旧值); 独占存储 (STXR 等) 为
-;; def (状态); 原子 LD<op>/SWP/ST<op> 为 use; MOPS CPY 为 def+use; 其余 use。
+;;   - 指针认证 PAC*/AUT*/XPAC* 的 Xd (改写原指针)、LDG 的 Xt (只换标签位)
+;; 反过来, WFET/WFIT 的 Rd 只读 (超时值)。
+;; Rs 的角色: CAS/CASP 为 def+use (读比较值、写回旧值); 独占存储 (STXR、STLTXR
+;; 等) 与 ST64BV/ST64BV0 为 def (状态); 原子 LD<op>/SWP/ST<op> 与 RCW CLR/SET/SWP
+;; 为 use; MOPS CPY 为 def+use; 其余 use。RCW 族 (非 CAS) 的 Rt 为 def (旧值)。
 ;; MOPS (CPY*/SET*) 的 Rd、Rn 为 def+use (地址与长度随操作更新)。
 ;; 成对原子 (SWPP、LDCLRP、LDSETP、RCW*P) 的 Rt/Rt2 为 def+use (读出新值、写回旧值)。
 
@@ -47,10 +54,22 @@
     sha1c sha1m sha1p sha1su0 sha1su1 sha256h sha256h2 sha256su0 sha256su1
     sha512h sha512h2 sha512su0 sha512su1
     sm3tt1a sm3tt1b sm3tt2a sm3tt2b sm3partw1 sm3partw2 sm4e
-    aese aesd tbx ins movk bfm bfi bfxil bfc fdot
+    aese aesd tbx tbxq ins movk bfm bfi bfxil bfc fdot
+    sabal sabal2 uabal uabal2 suqadd usqadd
     xtn2 sqxtn2 uqxtn2 sqxtun2 fcvtn2 fcvtxn2 bfcvtn2
     shrn2 rshrn2 sqshrn2 uqshrn2 sqrshrn2 uqrshrn2 sqshrun2 sqrshrun2
-    addhn2 subhn2 raddhn2 rsubhn2))
+    addhn2 subhn2 raddhn2 rsubhn2
+    addhnt subhnt raddhnt rsubhnt shrnt rshrnt sqshrnt sqrshrnt sqshrunt sqrshrunt
+    uqshrnt uqrshrnt sqxtnt uqxtnt sqxtunt fcvtnt fcvtxnt bfcvtnt eorbt eortb
+    sclamp uclamp fclamp bfclamp
+    pacia pacib pacda pacdb paciza pacizb pacdza pacdzb
+    autia autib autda autdb autiza autizb autdza autdzb xpacd xpaci ldg
+    ;; LLVM 21 把 GCSPOPM/GCSSS2 的 Xt 绑定为读写 (GCSRtOut: $src = $Rt), 照取
+    ;; (多记一次读只更保守)
+    gcspopm gcsss2))
+
+;; Rd 字段实际只读的
+(define read-only-dest-mnemonics '(wfet wfit))
 
 ;; 编码名 (或别名的父编码名) 表明只写一部分的: INS (MOV 元素别名)、FMOV 到高半、
 ;; 单结构加载
@@ -59,16 +78,17 @@
 
 (define (partial-write-encoding? id parent)
   (define e (or parent id))
-  (regexp-match? #rx"^(INS_|FMOV_V64I_|LD[1-4]R?_asisdlsop?_[BHSD])" e))
+  (regexp-match? #rx"^(INS_|FMOV_V64I_|LD[1-4]R?_asisdlsop?_[BHSD]|LDAP1_|(BIC|ORR)_asimdimm|pmov_z_pi_)" e))
 
 (define (load-encoding? mnemonic fixed)
   (match (hash-ref fixed "L" #f)
     ["1" #t]
     ["0" #f]
-    [_ (regexp-match? #rx"^(ld|swp|cas|mrs|sysl|mrrs|rcw.*swp)" (symbol->string mnemonic))]))
+    [_ (regexp-match? #rx"^(ld|swp|cas|mrs|sysl|mrrs|rcw)" (symbol->string mnemonic))]))
 
+;; Rs 为状态结果的存储: STXR/STLXR/STXP/STLXP/STTXR/STLTXR (含 B/H)、ST64BV/ST64BV0
 (define (exclusive-store? mnemonic)
-  (regexp-match? #rx"^st(l)?x(r|p)[bh]?$|^stl?xp$|^sttxr$" (symbol->string mnemonic)))
+  (regexp-match? #rx"^stl?t?x[rp][bh]?$|^st64bv0?$" (symbol->string mnemonic)))
 
 (define (cas? mnemonic)
   (regexp-match? #rx"^casp?(a|al|l)?t?[bh]?$|^rcws?casp?" (symbol->string mnemonic)))
@@ -91,6 +111,7 @@
        (for/fold ([acc #f]) ([f (in-list regs)])
          (combine acc (field-role (field-suffix f) mnemonic fixed))))
      (cond
+       [(and (eq? base 'def) (memq mnemonic read-only-dest-mnemonics)) 'use]
        [(and (eq? base 'def)
              (or (memq mnemonic accumulate-mnemonics)
                  (regexp-match? accumulate-prefix-rx (symbol->string mnemonic))

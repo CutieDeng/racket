@@ -1,6 +1,7 @@
 #lang racket
 
 (require "../../util/regalloc/abi-infer.rkt")   ; 纯定义 (P2b)
+(require (only-in "../../../semantic/util/branch-info.rkt" call-instruction?))
 
 ;; ============================================================
 ;; pipeline/regalloc/abi-infer.rkt - ABI 推断与验证
@@ -182,7 +183,7 @@
       (define mnem (ast-ins-mnemonic ins))
       (cond
         ;; bl/blr 调用：收集被调用函数名
-        [(memq mnem '(bl blr))
+        [(call-instruction? ins)
          (define target (get-call-target ins))
          (define callee
            (if (and target (symbol? target))

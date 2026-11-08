@@ -11,6 +11,7 @@
 
 (require "../../../semantic/util/control-flow.rkt"
          "../../../semantic/util/use-def.rkt"
+         (only-in "../../../semantic/util/branch-info.rkt" call-instruction?)
          "../../../parser/util/ast.rkt"
          "liveness.rkt"
          "types.rkt"
@@ -92,18 +93,6 @@
 ;; ============================================================
 ;; 构建干涉图
 ;; ============================================================
-
-;; 检查函数是否有 save! 声明
-(define (fn-has-save-directive? fn)
-  (define found #f)
-  (fn-for-each-block fn
-    (lambda (block)
-      (unless found
-        (for ([ins (in-pvector (basic-block-instructions block))])
-          (when (and (ast-directive? ins)
-                     (eq? (ast-directive-kind ins) 'save!))
-            (set! found #t))))))
-  found)
 
 (define (entry-sp-reg? op)
   (and (ast-reg? op)
@@ -404,15 +393,19 @@
       (for/fold ([g current-g] [live live])
                 ([i (in-range (sub1 n-instructions) -1 -1)])
         (define ins (pvector-ref instructions i))
-        (if (ast-ins? ins)
-            (let* ([use-def (extract-use-def ins)]
-                   [defs (use-def-flat-defs use-def)]
+        (define use-def (regalloc-stmt-use-def ins liveness))
+        (if use-def
+            (let* ([defs (use-def-flat-defs use-def)]
                    [uses (use-def-flat-uses use-def)])
 
-              ;; 添加 def 和 live 变量之间的干涉（仅限本类）
+              ;; 添加 def 和 live 变量之间的干涉（仅限本类）。调用写 x30 已由 lr-clobber
+              ;; 按禁用颜色建模 (compute-clobber-union-map), 不再连边: 边只抬高度数,
+              ;; 改变溢出的选择, 不多约束什么
               (define g-with-def-interference
                 (for/fold ([g g])
-                          ([def-ref (in-list defs)])
+                          ([def-ref (in-list (if (is-call-instruction? ins)
+                                                 (filter (lambda (r) (not (lr-reg-ref? r))) defs)
+                                                 defs))])
                   (define def-id (reg-ref->reg-id def-ref))
                   (when (not (eq? (reg-id-class def-id) class))
                     (set! g g))  ; 跳过非本类
@@ -471,12 +464,11 @@
       (for/fold ([live live])
                 ([i (in-range (sub1 n-instructions) -1 -1)])
         (define ins (pvector-ref instructions i))
-        (if (ast-ins? ins)
-            (let* ([mnem (ast-ins-mnemonic ins)]
-                   [use-def (extract-use-def ins)]
-                   [defs (use-def-flat-defs use-def)]
+        (define use-def (regalloc-stmt-use-def ins liveness))
+        (if use-def
+            (let* ([defs (use-def-flat-defs use-def)]
                    [uses (use-def-flat-uses use-def)]
-                   [is-call? (is-call-instruction? mnem)])
+                   [is-call? (is-call-instruction? ins)])
 
               (when is-call?
                 (for ([live-idx (in-intbits live)])
@@ -616,8 +608,9 @@
       [else id]))
   (reg-id class (canonical-width class) actual-id virtual?))
 
-(define (is-call-instruction? mnem)
-  (memq mnem '(bl blr)))
+;; 调用: BL、BLR 与带指针认证的 BLRAA/BLRAAZ/BLRAB/BLRABZ (都写 x30、转到被调方)
+(define (is-call-instruction? ins)
+  (and (ast-ins? ins) (call-instruction? ins)))
 
 ;; ============================================================
 ;; 跨调用 clobber 并集 (clobber-aware 分配)
@@ -646,6 +639,9 @@
 ;; 否则跨调用值可能被分配到 x30 而被调用指令本身破坏。
 (define lr-clobber (intbits-set intbits-empty 30))
 
+(define (lr-reg-ref? r)
+  (and (memq (reg-ref-kind r) '(x w)) (eqv? (reg-ref-id r) 30)))
+
 (define (call-target-clobber-gpr ins abi-info-map default-clob)
   (match ins
     [(ast-ins 'bl _ (list (ast-label name _ _)) _)
@@ -671,11 +667,10 @@
       (for/fold ([live live0])
                 ([i (in-range (sub1 n) -1 -1)])
         (define ins (pvector-ref instrs i))
+        (define ud (regalloc-stmt-use-def ins liveness))
         (cond
-          [(ast-ins? ins)
-           (define mnem (ast-ins-mnemonic ins))
-           (define ud (extract-use-def ins))
-           (when (is-call-instruction? mnem)
+          [ud
+           (when (is-call-instruction? ins)
              (define clob (call-target-clobber-gpr ins abi-info-map default-clob))
              (for ([idx (in-intbits live)])
                (define r (pvector-ref index-reg idx))

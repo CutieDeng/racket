@@ -16,6 +16,9 @@
          branch-mnemonic?
          extract-regs-from-operand
          extract-regs-from-memory
+         memory-operand-refs
+         implicit-operand-refs
+         register-tuple-operand
          use-def-flat-defs
          use-def-flat-uses
          use-def-has-memory?
@@ -288,24 +291,82 @@
     [(ast-mem base offset index-mode shift extend _)
      (define result '())
 
-     ;; 基址寄存器
+     ;; 基址寄存器 (SVE gather/scatter 的向量基址 [Zn.D, #imm] 也是)
      (when (ast-reg? base)
        (match base
          [(ast-reg kind id _ _ _ _ _)
-          #:when (memq kind '(x w))
+          #:when (memq kind '(x w z))
           (set! result (cons (reg-ref kind id 'base) result))]
          [_ (void)]))
 
-     ;; 偏移量 (如果是寄存器)
+     ;; 偏移量 (如果是寄存器; SVE 向量变址 [Xn, Zm.D] 也是)
      (when (ast-reg? offset)
        (match offset
          [(ast-reg kind id _ _ _ _ _)
-          #:when (memq kind '(x w))
+          #:when (memq kind '(x w z))
           (set! result (cons (reg-ref kind id 'index) result))]
          [_ (void)]))
 
      (reverse result)]
     [_ '()]))
+
+;; 内存操作数 (第 i 个操作数) 的引用: 前/后变址时基址读且写, 变址寄存器 (后变址的
+;; 寄存器步长 [Xn], Xm 等) 只读, 另成一项放在 extra; 其余情况整个操作数只读。
+;; 返回 (values 位置上的引用 extra 引用表)
+(define (memory-operand-refs i mem)
+  (define regs (extract-regs-from-memory mem 'use))
+  (cond
+    [(memq (ast-mem-index-mode mem) '(pre post))
+     (define base (filter (λ (r) (eq? (reg-ref-position r) 'base)) regs))
+     (define index (filter (λ (r) (not (eq? (reg-ref-position r) 'base))) regs))
+     (values (operand-ref i 'def+use base #f)
+             (if (null? index) '() (list (operand-ref i 'use index #f))))]
+    [else (values (operand-ref i 'use regs #f) '())]))
+
+;; ============================================================
+;; 编码之外读写的寄存器
+;; ============================================================
+;; 依据 ARM ARM 各指令的说明; 与 LLVM 21 AArch64InstrInfo.td 的 Defs/Uses 对照过。
+;; LLVM 给 BL/BLR* 记的 SP 读、给 ERETAA/ERETAB 记的 LR 读不是指令语义 (ERETAA 认证
+;; 的是 ELR_ELx), 不取。返回的引用的 index 为 'implicit。
+
+;; 助记符 -> (listof (list 种类 编号 角色))
+(define implicit-register-table
+  (let ([lr+sp '((x 30 def+use) (x sp use))]   ; 以 SP 为修饰值签名/认证 LR
+        [lr '((x 30 def+use))]                 ; 以 0 为修饰值签名/认证 LR, XPACLRI
+        [x17 '((x 17 def+use) (x 16 use))]     ; *1716: X17 指针, X16 修饰值
+        [x17/15 '((x 17 def+use) (x 16 use) (x 15 use))]
+        [call '((x 30 def))]                   ; 返回地址写入 LR
+        [ret/sp '((x 30 use) (x sp use))])     ; 认证 LR 后返回
+    (hash 'paciasp lr+sp 'pacibsp lr+sp 'autiasp lr+sp 'autibsp lr+sp
+          'paciasppc lr+sp 'pacibsppc lr+sp 'pacnbiasppc lr+sp 'pacnbibsppc lr+sp
+          'autiasppc lr+sp 'autibsppc lr+sp 'autiasppcr lr+sp 'autibsppcr lr+sp
+          'paciaz lr 'pacibz lr 'autiaz lr 'autibz lr 'xpaclri lr
+          'pacia1716 x17 'pacib1716 x17 'autia1716 x17 'autib1716 x17
+          'pacia171615 x17/15 'pacib171615 x17/15 'autia171615 x17/15 'autib171615 x17/15
+          'chkfeat '((x 16 def+use))
+          'bl call 'blr call 'blraa call 'blraaz call 'blrab call 'blrabz call
+          'retaa ret/sp 'retab ret/sp 'retaasppc ret/sp 'retabsppc ret/sp
+          'retaasppcr ret/sp 'retabsppcr ret/sp
+          'eretaa '((x sp use)) 'eretab '((x sp use)))))
+
+(define (implicit-operand-refs mnem operands)
+  (define entries
+    (cond
+      [(hash-ref implicit-register-table mnem #f)]
+      ;; RET 省略 Xn 时为 X30
+      [(and (eq? mnem 'ret) (null? operands)) '((x 30 use))]
+      [else '()]))
+  (for/list ([e (in-list entries)])
+    (operand-ref 'implicit (caddr e) (list (reg-ref (car e) (cadr e) 'direct)) #f)))
+
+;; LD64B/ST64B/ST64BV/ST64BV0 的 Xt 指 Xt..Xt+7 八个连续寄存器 (Xt 须为偶数且
+;; <= 22, 编码只记 Xt)。返回 Xt 所在的操作数位置, 不是这类指令时返回 #f
+(define (register-tuple-operand mnem)
+  (case mnem
+    [(ld64b st64b) 0]
+    [(st64bv st64bv0) 1]
+    [else #f]))
 
 ;; ============================================================
 ;; 辅助查询函数

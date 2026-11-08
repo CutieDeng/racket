@@ -21,6 +21,7 @@
 (require "../../../parser/util/ast.rkt"
          "../../../semantic/util/control-flow.rkt"
          "../../../semantic/util/use-def.rkt"
+         (only-in "../../../semantic/util/branch-info.rkt" call-instruction?)
          "types.rkt"
          "liveness.rkt"
          racket/pvector
@@ -55,10 +56,10 @@
       (for/fold ([live live0])
                 ([i (in-range (sub1 n) -1 -1)])
         (define ins (pvector-ref instrs i))
+        (define ud (regalloc-stmt-use-def ins liveness))
         (cond
-          [(ast-ins? ins)
-           (define ud (extract-use-def ins))
-           (when (memq (ast-ins-mnemonic ins) '(bl blr))
+          [ud
+           (when (call-instruction? ins)
              (for ([idx (in-intbits live)])
                (define r (pvector-ref index-reg idx))
                (when (reg-id-virtual? r)

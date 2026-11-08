@@ -6,6 +6,7 @@
 
 (require "../../../semantic/util/control-flow.rkt"
          "../../../semantic/util/use-def.rkt"
+         (only-in "../../../semantic/util/branch-info.rkt" call-instruction?)
          "../../../parser/util/ast.rkt"
          "types.rkt"
          "allocator.rkt"
@@ -325,8 +326,7 @@
     (lambda (block)
       (for ([ins (in-pvector (basic-block-instructions block))])
         (when (ast-ins? ins)
-          (define mnem (ast-ins-mnemonic ins))
-          (when (memq mnem '(bl blr))
+          (when (call-instruction? ins)
             (define target (get-call-target-name ins))
             (define callee-abi (get-callee-fpr-def target abi-info-map))
             (set! clobbered (intbits-union clobbered callee-abi)))))))

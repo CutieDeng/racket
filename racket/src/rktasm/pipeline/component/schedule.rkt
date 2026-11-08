@@ -1,6 +1,7 @@
 #lang racket
 
 (require "../util/schedule.rkt")   ; 纯定义 (P2b)
+(require (only-in "../../semantic/util/branch-info.rkt" call-instruction?))
 
 ;; ============================================================
 ;; pipeline/schedule.rkt - 操作级压力感知列表调度器
@@ -327,7 +328,7 @@
              (define m (ast-ins-mnemonic s))
              (define eff (ins-effects s))
              (when (or (not (eq? (ins-memory-class s) 'none))
-                       (memq m '(bl blr))
+                       (call-instruction? s)
                        ;; 系统指令、屏障、提示 (分支与返回不改变访存纯度)
                        (and eff (effects-barrier? eff) (not (branch-mnemonic? m))))
                (set! local-pure #f))]

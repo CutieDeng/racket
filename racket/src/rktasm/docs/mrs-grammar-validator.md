@@ -171,3 +171,35 @@ clang 21 在 `luti4 {z0.b-z3.b}, zt0, {z1-z2}`（首寄存器为奇数）上崩�
 结果缓存在 `grammar/component/use-def.rkt`（与读写角色同一次匹配）。没有编码匹配的指令（汇编器扩展写法）仍用原表。纯函数判定（`.call` 能否跨访存重排）同用这一分类，系统指令也算不纯。
 
 语料（crypto/asm 与 example，32159 条，全部有编码匹配）上与原表不同的：`ld1r` 209 条（原不算加载）、`svc` 2 条（原不是屏障）。
+
+## 10. 评审 1 A 组：读写角色与隐式寄存器（2026-11-08）
+
+评审报告 `reviews/rktasm-logimm-review-1.md` 的 6 组阻断项（默认路径生成错误代码）。
+
+**读写角色（R2-1）**。roles.rkt 的表按 ARM ARM 补：读目的寄存器的 SABAL/UABAL(2)、SUQADD/USQADD、TBXQ、SVE2 "T" 窄化（ADDHNT、SHRNT、SQXTNT … 写奇数元素、保留偶数元素）、FCVTNT/FCVTXNT/BFCVTNT、EORBT/EORTB、S/U/F/BFCLAMP、PAC*/AUT*/XPACD/XPACI 的 Xd、LDG 的 Xt；部分写入的 BIC/ORR 向量立即数、LDAP1 单元素、PMOV 到向量；RCW CLR/SET 的 Rt 为旧值（def）；STLTXR、ST64BV/ST64BV0 的 Rs 为状态（def）；WFET/WFIT 的 Rd 只读；GCSPOPM/GCSSS2 的 Xt 按 LLVM 记为读写（LLVM 把 Rt 绑定为读）。顺带处理了评审的次要项 R2-9、R2-10、R2-12。
+
+**内存操作数（R2-2）**。SVE gather/scatter 的向量基址 `[Zn.D, #imm]` 与向量变址 `[Xn, Zm.D, LSL #3]` 记为读。前/后变址只有基址读写，变址寄存器（`[Xn], Xm`）只读，另成一项。
+
+**编码之外的寄存器**（`semantic/util/use-def.rkt` `implicit-operand-refs`，操作数位置记 `'implicit`）：
+
+| 指令 | 读 | 写 |
+|---|---|---|
+| PACIASP/PACIBSP/AUTIASP/AUTIBSP、*SPPC(R) | x30、sp | x30 |
+| PACIAZ/PACIBZ/AUTIAZ/AUTIBZ、XPACLRI | x30 | x30 |
+| PACIA1716 … AUTIB1716（171615 另读 x15） | x16、x17 | x17 |
+| CHKFEAT | x16 | x16 |
+| BL、BLR、BLRAA/BLRAAZ/BLRAB/BLRABZ | — | x30 |
+| RET（省略 Xn）、RETAA/RETAB/RETA*SPPC(R) | x30（RETA* 另读 sp） | — |
+| ERETAA/ERETAB | sp | — |
+
+LD64B/ST64B/ST64BV/ST64BV0 的 Xt 指 Xt..Xt+7，八个寄存器成组（`group?`）。
+
+**对照**。LLVM 21.1.8 的 tablegen 指令记录（outs/ins、tied 约束、隐式 Defs/Uses）作离线对照，只作验证、不入库：每编码合成一条（7833 条可比），LLVM 有而 rktasm 没有的读写从 109 个助记符降到 5 个，余下为 LLVM 的调用约定记账（BL/BLR 读 sp、ERETAA 读 LR，不是指令语义）；rktasm 多出的写 0，多出的读 1 类（FMOV 到高半读目的，按 ARM ARM 保留低半，正确）。
+
+**寄存器分配跟进**：
+- 活跃分析把 `save!`/`load!` 指示记为读/写所列寄存器（`all` 记 x29、x30，`collect-used-callee-saved` 总保存这两个）。否则 RET 隐式读的 x30 从函数入口一直活到 RET，保存与恢复之间 x30 不能分配。
+- 函数没有 `save!` 时 x30 整个函数禁用，x30 的隐式读写不进活跃分析（不约束分配，只抬高图的度数，改变溢出选择）。
+- 调用写 x30 已由 lr-clobber 按禁用颜色建模，干涉图不再连边。
+- 调用的判定改用 `call-instruction?`（含 BLRAA 等）：原先只认 `bl`/`blr`，经 BLRAA 调用时跨调用存活的值不避开调用者保存寄存器，调度器把该函数当纯函数。
+- 只保存 x19-x28 的 `save!` 下，原先 x30 可分给虚拟寄存器而不保存，RET 返回到被覆盖的地址；现在 RET 读 x30，x30 不分配。
+

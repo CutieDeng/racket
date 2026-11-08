@@ -8,6 +8,7 @@
          "types.rkt"
          "../../../semantic/util/control-flow.rkt"
          "../../../semantic/util/use-def.rkt"
+         (only-in "../../../semantic/util/branch-info.rkt" call-instruction?)
          "../../../parser/util/ast.rkt"
          racket/intbits
          racket/pvector
@@ -413,10 +414,9 @@
 (define (get-function-abi-info abi-info-map fn-name)
   (hash-ref abi-info-map fn-name #f))
 
-;; 判断函数是否为叶子函数（无任何 bl/blr 调用）
-;; 通过检查函数体是否包含 bl/blr 指令来判断
+;; 判断函数是否为叶子函数（无任何调用: BL/BLR/BLRAA ...）
 (define (function-is-leaf? fn)
   (for*/and ([kv (in-intmap-pairs (asm-function-blocks fn))]
              [ins (in-pvector (basic-block-instructions (cdr kv)))]
              #:when (ast-ins? ins))
-    (not (memq (ast-ins-mnemonic ins) '(bl blr)))))
+    (not (call-instruction? ins))))
