@@ -269,12 +269,14 @@
     (unless (or (= i j) (hash-ref edge-seen k #f))
       (hash-set! edge-seen k #t)
       (add-edge! i j)))
-  ;; 内存定序（带别名消歧）：
-  ;;   load-like 依赖此前每个"可能别名"的 store-like (可能别名不传递: 最近的别名
-  ;;     store 之前还可能有与它不别名、却与本 load 别名的 store);
-  ;;   store-like 依赖此前所有"可能别名"的内存 op。
+  ;; 内存定序（带别名消歧）：任意两个"可能别名"的访存保持原序 ——
+  ;;   load 依赖此前每个可能别名的 store (可能别名不传递: 最近的别名 store 之前
+  ;;     还可能有与它不别名、却与本 load 别名的 store);
+  ;;   load 也依赖此前每个可能别名的 load (读-读一致性: 同一地址的两个读换序后可能
+  ;;     先读到新值再读到旧值, C/C++ relaxed 原子读依赖它; 普通 ldr 看不出是不是原子);
+  ;;   store 依赖此前所有可能别名的访存。
   ;; 同基址且区间不相交 (如不同栈帧槽) 互不别名 → 可自由重排；异基址/未知 → 保守别名。
-  (define mem-history '())        ; (list idx addr is-store?) 逆序 (最近在前)
+  (define mem-history '())        ; (cons idx addr) 逆序 (最近在前)
   ;; 访存定序 (其它核可见的顺序, 与别名无关; ARM ARM B2.3)：
   ;;   acquire (含 -pc、acq-rel)：其后的访存不得提前到它之前；
   ;;   release (含 acq-rel)：其前的访存不得推后到它之后；
@@ -338,17 +340,10 @@
     (define c (sched-node-mem nd))
     (when (or (mem-reads? c) (mem-writes? c))
       (define addr (stmt-mem-addr (sched-node-stmt nd)))
-      ;; load-like 依赖此前每个可能别名的 store
-      (when (mem-reads? c)
-        (for ([e (in-list mem-history)])
-          (when (and (caddr e) (mem-may-alias? addr (cadr e)))
-            (add-edge/dedup! (car e) j))))
-      ;; store-like 依赖此前所有可能别名的内存 op
-      (when (mem-writes? c)
-        (for ([e (in-list mem-history)])
-          (when (mem-may-alias? addr (cadr e))
-            (add-edge/dedup! (car e) j))))
-      (set! mem-history (cons (list j addr (mem-writes? c)) mem-history))
+      (for ([e (in-list mem-history)])
+        (when (mem-may-alias? addr (cdr e))
+          (add-edge/dedup! (car e) j)))
+      (set! mem-history (cons (cons j addr) mem-history))
       ;; 定序边
       (define o (sched-node-order nd))
       (for ([i (in-list acquires-seen)]) (add-edge/dedup! i j))

@@ -217,8 +217,9 @@
   ;; 独占: 双向
   (check-true (edge-of? "ldr x10, [x1]" "ldxr x9, [x0]") "ldr -> 后随 ldxr")
   (check-true (edge-of? "ldxr x9, [x0]" "ldr x10, [x1]") "ldxr -> 后随 ldr")
-  ;; 无定序的仍自由: 两个普通 load、acquire 与非访存指令
-  (check-false (edge-of? "ldr x9, [x0]" "ldr x10, [x1]") "ldr / ldr 无边")
+  ;; 无定序的仍自由: 证明了不相交的两个普通 load、acquire 与非访存指令
+  ;; (异基址的两个 load 可能是同一地址, 按读-读一致性有边, 见 U-CORR)
+  (check-false (edge-of? "ldr x9, [x0]" "ldr x10, [x0, #8]") "ldr / ldr 不相交无边")
   (check-false (edge-of? "ldar x9, [x0]" "add x5, x6, x7") "ldar / add 无边")
   (check-false (edge-of? "add x5, x6, x7" "stlr x1, [x0]") "add / stlr 无边")
   ;; RCsc: 在前的 release -> 在后的 acquire; acquire-pc 不受此约束。
@@ -331,3 +332,30 @@
     (build-region-dag (nodes-of '("str x3, [x0]" "str x4, [x0, #32]" "ldr x5, [x1]"))))
   (check-true (and (member 2 (vector-ref succs 1)) #t) "str [x0, #32] -> ldr [x1]")
   (check-true (and (member 2 (vector-ref succs 0)) #t) "str [x0] -> ldr [x1] (隔着一个 store)"))
+
+;; ------------------------------------------------------------
+;; U-CORR: 可能同址的两个 load 保持原序 (读-读一致性; relaxed 原子读依赖它)
+;; ------------------------------------------------------------
+(let ()
+  (define st (let-values ([(n s) (parse-gnu-line/state ".asmp.function f export" 't 1 (make-gnu-state))]) s))
+  (define (line->ins text)
+    (define-values (items _s) (parse-gnu-line/state text 't 2 st))
+    (findf ast-ins? items))
+  (define (nodes-of lines)
+    (for/vector ([t (in-list lines)] [i (in-naturals)])
+      (define s (line->ins t))
+      (define ud (stmt-use-def s (hash)))
+      (sched-node i s (car ud) (cdr ud) (stmt-latency s) (ins-memory-class s) (ins-memory-order s))))
+  (define (edge-of? . lines)
+    (define-values (succs preds) (build-region-dag (nodes-of lines)))
+    (and (member 1 (vector-ref succs 0)) #t))
+  (check-true (edge-of? "ldr x5, [x0]" "ldr x6, [x0]") "同址 ldr / ldr")
+  (check-true (edge-of? "ldr w5, [x0, #4]" "ldr x6, [x0]") "相交的 ldr w / ldr x")
+  (check-true (edge-of? "ldr x5, [x0, x1]" "ldr x6, [x2]") "地址未知的 ldr / ldr")
+  (check-true (edge-of? "ldr x5, [x0]" "ldr x6, [x1]") "异基址 ldr / ldr (可能同址)")
+  (check-true (edge-of? "ld1 {v0.4s}, [x0]" "ldr q1, [x0]") "ld1 / ldr q 同址")
+  (check-false (edge-of? "ldr x5, [x0]" "ldr x6, [x0, #8]") "同基址不相交 ldr / ldr")
+  ;; 端到端: 修复前第二个 ldr (关键路径更长) 被提到第一个之前
+  (define lines '("ldr x5, [x0]" "ldr x6, [x0]" "mul x6, x6, x6" "mul x6, x6, x6" "sub x0, x6, x5"))
+  (define order (list-schedule-region (nodes-of lines)))
+  (check-true (< (index-of order 0) (index-of order 1)) "调度后两个同址 ldr 保持原序"))
