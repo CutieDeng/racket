@@ -819,6 +819,17 @@
      (define prefix (emit-config-label-prefix (current-emit-config)))
      (emit-asm-symbol/port name port prefix)]))
 
+;; 寄存器组 (物理) 的区间写法, 不含大括号: z0.B - z3.B; 组宽 1 时只写首个。
+;; 虚拟寄存器组在分配前由 semantic/util/validate.rkt 拒掉, 到这里不会出现
+(define (emit-group-body/port reg port)
+  (match-define (ast-reg kind id group-size _ element _ _) reg)
+  (unless (number? id)
+    (error 'emit "未分配的虚拟寄存器组: ~a.~a*~a" kind id group-size))
+  (emit-reg/port (struct-copy ast-reg reg [group-size #f]) port)
+  (when (> group-size 1)
+    (port-write-string port " - ")
+    (emit-reg/port (struct-copy ast-reg reg [id (+ id group-size -1)] [group-size #f] [pred-mode #f]) port)))
+
 ;; 直接写入端口版本
 (define (emit-operand/port op port)
   (match op
@@ -827,24 +838,7 @@
     [(ast-reg kind id group-size index element _ _)
      #:when (and group-size (>= group-size 1) (not index))
      (port-write-string port "{ ")
-     (emit-reg/port op port)
-     ;; 如果 group-size > 1，输出范围表示法 (如 z0.B - z3.B)
-     (when (> group-size 1)
-       (port-write-string port " - ")
-       ;; 计算结束寄存器编号
-       (define end-id
-         (if (number? id)
-             (+ id group-size -1)
-             id))  ; 虚拟寄存器暂时不处理范围
-       (port-write-string port (symbol->string kind))
-       (if (number? end-id)
-           (port-display port end-id)
-           (begin
-             (port-write-string port ".")
-             (port-display port end-id)))
-       (when element
-         (port-write-string port ".")
-         (port-write-string port (symbol->string element))))
+     (emit-group-body/port op port)
      (port-write-string port " }")]
 
     ;; 普通寄存器 (包括带 index 的)
@@ -915,7 +909,10 @@
      (for ([r (in-list regs)]
            [i (in-naturals)])
        (when (> i 0) (port-write-string port ", "))
-       (emit-reg/port (if idx (struct-copy ast-reg r [index #f]) r) port))
+       ;; 列表里的寄存器组 ({z0*2.d}) 写成区间 (原先丢了组宽, 输出 { z0.d }; 评审 1 R3-9)
+       (if (and (ast-reg-group-size r) (not (ast-reg-index r)))
+           (emit-group-body/port r port)
+           (emit-reg/port (if idx (struct-copy ast-reg r [index #f]) r) port)))
      (port-write-string port " }")
      (when idx
        (port-write-string port "[")
