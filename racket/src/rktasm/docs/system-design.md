@@ -70,6 +70,6 @@
 
 验收（`9a48587076` 为基线）：
 - 产物：Apple 128、ELF 22、`--sched` 128 个文件，`.s` 与退出码逐字节同（3 种模式各 0 差异）。
-- CLI：A9 两套脚本 77 个用例（stdout、stderr、退出码、写出的文件，217 + 21 个文件）把树根路径换成同一记号后逐字节同。
-- `raco test -j 8 test`：2967 个检查 2 个失败（同基线：gnu-writer 语料 `x86/aes_ctr_vaes.asm`；`test/x86/alloc-tests.rkt` 缺未入库的 `xed-x86.rktd`）。
+- CLI：A9 两套脚本 77 个用例（stdout、stderr、退出码、写出的文件，217 + 21 个文件）把树根路径换成同一记号后，只有 `k-env-model-bad.err`（`ASMP_SCHED_MODEL=nosuch`）的调用栈不同：报错行与退出码相同，栈从 `driver/as.rkt:66:2` 变为 `driver/wiring.rkt` 的 `config-from-environment`（模型现在由它装载）。其余逐字节同。
+- `raco test -j 8 test`：2975 个检查（基线 2967，加 structure-test 4 条、system-test 4 条）2 个失败（同基线：gnu-writer 语料 `x86/aes_ctr_vaes.asm`；`test/x86/alloc-tests.rkt` 缺未入库的 `xed-x86.rktd`）。
 - 代价：`bn_fips32.asm`（regen 的 Apple 旗标）交替汇编，3 对：基线中位 1.596 s、新 1.577 s；5 对：基线 1.600 s、新 1.589 s（−1.2%、−0.7%）。
