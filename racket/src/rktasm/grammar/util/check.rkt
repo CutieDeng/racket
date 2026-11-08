@@ -30,8 +30,8 @@
 
 (provide check-bindings)
 
-;; enc: 编码名 父编码名 encoded-in 字段宽度 固定位 (见 compile.rkt); text 为指令文本
-(define (check-bindings rules enc-id parent encoded-in widths-alist fixed-alist mnemonic0 binds0 text0)
+;; enc: 编码名 父编码名 encoded-in 字段宽度 固定位 指令组 (见 compile.rkt); text 为指令文本
+(define (check-bindings rules enc-id parent encoded-in widths-alist fixed-alist group mnemonic0 binds0 text0)
   ;; 这里只比较语法 (助记符、寄存器名、关键字、排列后缀; 虚拟寄存器已换成编号,
   ;; 标号只以数值出现), 都不分大小写, 故按小写比较
   (define mnemonic (string->symbol (string-downcase (symbol->string mnemonic0))))
@@ -41,7 +41,7 @@
   (define widths (make-immutable-hash widths-alist))
   (define fixed (make-immutable-hash fixed-alist))
   (define (fields-of d) (cond [(assoc d encoded-in) => cdr] [else '()]))
-  (define c (ctx rules enc-id parent mnemonic widths fixed fields-of binds text
+  (define c (ctx rules enc-id parent mnemonic widths fixed group fields-of binds text
                  (sequence-displays encoded-in)))
   (append (tied-violations binds)
           (sequence-violations c)
@@ -103,13 +103,22 @@
 ;; ------------------------------------------------------------
 ;; 9. 寄存器重叠 (ARM ARM 的 CONSTRAINED UNPREDICTABLE)
 ;; ------------------------------------------------------------
-;; 独占存储的状态寄存器 Ws 与 Rt/Rt2/Rn 相同; 成对加载 (LDP/LDPSW/LDNP/LDXP/LDAXP,
-;; 含 SIMD/FP) 的 Rt == Rt2; 前/后变址回写的 Rn 与通用寄存器 Rt/Rt2 相同 (Rn 为 SP
-;; 时不限)。clang 21 拒收其中大部分, 但收 LDXP/LDAXP/LDNP 与通用寄存器 LDP 前/后变址、
-;; LDPSW 前变址的 Rt == Rt2; ARM ARM 对它们同为 CONSTRAINED UNPREDICTABLE, 没有正当
-;; 用途, 一并拒收。回写与独占只比通用寄存器: SIMD/FP 的 Rt 与 Rn 编号相同不算重叠。
+;; 按指令组 (encoding-group) 与编码固定位选编码, 条款取自 ARM ARM 各指令的解码伪码:
+;;   独占存储 (ldst/ldstexcl*, L=0): 状态寄存器 Ws 与 Rt/Rt2/Rn 相同
+;;   成对加载 t == t2: ldst/ldstpair_{off,pre,post} (LDP、LDPSW、LDTP, 含 SIMD/FP)、
+;;     ldst/ldstnapair_offs (LDNP)、ldst/ldstexclp (LDXP/LDAXP), 均 L=1; LDIAPP
+;;     (ldst/ldiappstilp, L=1, opc2=000x; 解码同 LDP)
+;;   回写 wback && (t == n || t2 == n) && n != 31, 只比通用寄存器: ldst/ldst_imm{pre,post}、
+;;     ldst/ldstpair_{pre,post} (STGP 除外)、ldst/ldapstl_writeback、ldst/ldst_pac 且
+;;     W=1、ldst/ldiappstilp 且 opc2=0000 (LDIAPP 后变址、STILP 前变址; 解码同 LDP/STP)
+;; STGP (ldstpair, opc=01 VR=0 L=0) 的解码没有回写重叠的条款 (先读 Rt/Rt2, 再写回 Rn),
+;; clang 也收, 不拒。clang 21 收而 ARM ARM 定为不可预测的 (LDXP/LDAXP/LDNP 与通用
+;; 寄存器 LDP 前/后变址、LDPSW 前变址的 Rt == Rt2; LDPSW 后变址的回写重叠) 没有正当
+;; 用途, 一并拒收。SIMD/FP 的 Rt 与 Rn 编号相同不算重叠。
 (define (overlap-violations c)
-  (define id (ctx-enc-id c))
+  (define group (ctx-group c))
+  (define (fixed f) (hash-ref (ctx-fixed c) f #f))
+  (define (in-group? rx) (regexp-match? rx group))
   (define (reg field [rx #rx"^<"])
     (for/or ([b (in-list (ctx-binds c))])
       (and (equal? ((ctx-fields-of c) (binding-display b)) (list field))
@@ -118,26 +127,35 @@
            (car (binding-numbers b)))))
   (define (gpr field) (reg field #rx"^<[WX]"))
   (define (same? a b) (and a b (= a b)))
-  (define load? (equal? (hash-ref (ctx-fixed c) "L" #f) "1"))
+  (define load? (equal? (fixed "L") "1"))
+  (define stgp? (and (in-group? #rx"^ldst/ldstpair_")
+                     (equal? (fixed "opc") "01") (equal? (fixed "VR") "0") (not load?)))
+  (define ldiapp-stilp? (and (in-group? #rx"^ldst/ldiappstilp$")
+                             (member (fixed "opc2") '("0000" "0001"))))
   (define s (gpr "Rs"))
   (define t (gpr "Rt"))
   (define t2 (gpr "Rt2"))
   (define n (gpr "Rn"))
+  (define pair-load?
+    (and load?
+         (or (in-group? #rx"^ldst/(ldstpair_(off|pre|post)|ldstnapair_offs|ldstexclp)$")
+             ldiapp-stilp?)))
   (define writeback?
-    (or (regexp-match? #rx"_(ldst_immpost|ldst_immpre|ldstpair_post|ldstpair_pre|ldapstl_writeback)$" id)
-        (and (regexp-match? #rx"_ldst_pac$" id) (equal? (hash-ref (ctx-fixed c) "W" #f) "1"))))
+    (or (in-group? #rx"^ldst/(ldst_immpre|ldst_immpost|ldapstl_writeback)$")
+        (and (in-group? #rx"^ldst/ldstpair_(pre|post)$") (not stgp?))
+        (and (in-group? #rx"^ldst/ldst_pac$") (equal? (fixed "W") "1"))
+        (and ldiapp-stilp? (equal? (fixed "opc2") "0000"))))
   (filter values
           (list
-           (and (regexp-match? #rx"_ldstexcl" id) (not load?)
+           (and (in-group? #rx"^ldst/ldstexcl") (not load?)
                 (or (same? s t) (same? s t2) (same? s n))
                 "独占存储的状态寄存器不能与数据或基址寄存器相同")
-           (and (regexp-match? #rx"_(ldstpair_(off|pre|post)|ldstnapair_offs|ldstexclp)$" id) load?
-                (same? (reg "Rt") (reg "Rt2"))
+           (and pair-load? (same? (reg "Rt") (reg "Rt2"))
                 "成对加载的两个目标寄存器不能相同")
            (and writeback? (or (same? n t) (same? n t2))
                 "回写的基址寄存器不能与数据寄存器相同"))))
 
-(struct ctx (rules enc-id parent mnemonic widths fixed fields-of binds text sequences))
+(struct ctx (rules enc-id parent mnemonic widths fixed group fields-of binds text sequences))
 
 ;; ------------------------------------------------------------
 ;; 1. 绑定操作数

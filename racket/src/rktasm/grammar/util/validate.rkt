@@ -40,7 +40,7 @@
                                             (encoding-symbols e) text))])
       (cons e (check-bindings (grammar-rules g) (encoding-id e) (encoding-parent e)
                               (encoding-encoded-in e) (encoding-widths e) (encoding-fixed e)
-                              mnemonic binds text))))
+                              (encoding-group e) mnemonic binds text))))
   (define passed (for/list ([a (in-list attempts)] #:when (null? (cdr a))) (car a)))
   (cond
     [(pair? passed) (cons 'ok (remove-duplicates (map encoding-id passed)))]
