@@ -229,7 +229,7 @@
   (define normalized
     (and text (not (eq? mode 'legacy))
          (let ([t (instruction-text text)])
-           (and t (regexp-match? (pregexp (string-append "^" (regexp-quote (symbol->string (ast-ins-mnemonic ins)))))
+           (and t (regexp-match? (pregexp (string-append "^(?i:" (regexp-quote (symbol->string (ast-ins-mnemonic ins))) ")"))
                                  t)
                 t))))
   (cond

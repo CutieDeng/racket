@@ -70,6 +70,14 @@
      (check-equal? (instruction-text "mov fp, sp") "mov x29, sp")
      (check-equal? (instruction-text "add x.acc, x.acc, w.n, uxtw") "add x0, x0, w1, uxtw")
      (check-equal? (instruction-text "add x.t, x0, x.u") "add x1, x0, x2")
+     ;; 不转小写: 虚拟寄存器名、标号与符号名区分大小写; 语法不分大小写地匹配
+     (check-equal? (instruction-text "ldr w.km, [x.Km], #4") "ldr w0, [x1], #4")
+     (check-equal? (instruction-text "add x.a, x.A, X0") "add x1, x2, X0")
+     (check-equal? (instruction-text "add x.kM, x.k, x.kM") "add x0, x1, x0")
+     (check-equal? (instruction-text "Loop: ADD X0, X1, X2") "ADD X0, X1, X2")
+     (check-equal? (instruction-text "b.HS Done") "b.cs Done")
+     (check-equal? (instruction-text "adrp x0, MySym") "adrp x0, MySym")
+     (check-equal? (instruction-text "ld1b {Z0.B-Z1.B}, pn8/z, [x0]") "ld1b {Z0.B-Z1.B}, pn8/z, [x0]")
      (check-equal? (instruction-text "ins v.a.s@1, w2") "ins v0.s[1], w2")
      (check-equal? (instruction-text "ror w0, w1, #3 // r") "ror w0, w1, #3")
      (check-false (instruction-text "1:"))
@@ -82,7 +90,10 @@
                     "ld1d {z0.d}, p0/z, [x0, #1, mul vl]" "ld1 {v0.4s, v1.4s}, [x0], #32"
                     "ld1 {v0.s}[1], [x0], #4" "dsb ish" "isb" "bti c" "tbz w1, #31, 1f"
                     "mov x29, sp" "mov w0, #0xffff0000" "sdiv z0.s, p0/m, z0.s, z1.s"
-                    "add z0.d, z0.d, z1.d" "sys #0, c7, c5, #0, x1")])
+                    "add z0.d, z0.d, z1.d" "sys #0, c7, c5, #0, x1"
+                    ;; 大写的助记符、寄存器、关键字、十六进制; 大小写混写的标号与符号
+                    "ADD X0, X1, #4095, LSL #12" "AND X0, X1, #0XFF" "LD1D {Z0.D}, P0/Z, [X0, #1, MUL VL]"
+                    "Loop: CSEL X0, X1, X2, LO" "b.NE Loop" "adrp x0, MySym" "add x0, x0, :lo12:MySym")])
        (check-true (validates? l) l)))
 
    ;; 寄存器号与字段值不等、寄存器序列、按元素下标 (clang 与 GNU as 的判定)

@@ -11,7 +11,7 @@
 ;;   (binding display 规则 文本 候选 数值 有符号? 起点 终点)
 ;;     display  规则的 display ("<Xn|SP>", "<imm>", "<T>" ...)
 ;;     规则     规则名 (symbol)
-;;     文本     该规则匹配到的原文 (小写)
+;;     文本     该规则匹配到的原文 (不转小写)
 ;;     候选     选项规则时为选中候选的序号, 否则 #f
 ;;     数值     规则内匹配到的数值记号, 按出现顺序: 整数、实数、'reloc (重定位)、
 ;;              (label 文本) (标号)
@@ -27,7 +27,8 @@
 ;;   <label> 符号名或局部数字标号 (1f / 1b), 可带 +/- 常数
 ;;   SPACE   在文本末尾也算匹配: MRS 在空的可选组前也写 SPACE ('SHUH' SPACE
 ;;           {∅ | PH}), 汇编器收 "shuh"
-;; 字面量不分大小写; 文本已小写。
+;; 字面量、十六进制前缀与数字、指数、重定位说明符不分大小写; 标号与符号名保留原文
+;; (区分大小写)。文本不转小写。
 
 (require racket/list
          racket/match
@@ -76,9 +77,8 @@
 (define (match-one rules tokens text sym pos binds ctx k)
   (cond
     [(string? sym)
-     (define lit (string-downcase sym))
-     (define end (+ pos (string-length lit)))
-     (when (and (<= end (string-length text)) (string=? (substring text pos end) lit))
+     (define end (+ pos (string-length sym)))
+     (when (and (<= end (string-length text)) (string-ci=? (substring text pos end) sym))
        (k end binds))]
     [(hash-ref tokens sym #f)
      => (lambda (rx) (match-token sym rx text pos binds ctx k))]
@@ -114,10 +114,10 @@
       [(and (pair? (car b)) (eq? (caar b) 'num)) (loop (cdr b) (cons (cons (cadar b) (caddar b)) acc))]
       [else (loop (cdr b) acc)])))
 
-(define integer-rx #px"^-?(?:0x[0-9a-f]+|[0-9]+)")
-(define real-rx #px"^-?(?:[0-9]+\\.[0-9]*|[0-9]+)(?:e[-+]?[0-9]+)?")
-(define reloc-rx #px"^:[a-z0-9_]+:[a-z_.$][a-z0-9_.$]*")
-(define label-rx #px"^(?:[0-9]+[fb]\\b|[a-z_.$][a-z0-9_.$]*)(?:[-+](?:0x[0-9a-f]+|[0-9]+))?")
+(define integer-rx #px"^-?(?:0[xX][0-9a-fA-F]+|[0-9]+)")
+(define real-rx #px"^-?(?:[0-9]+\\.[0-9]*|[0-9]+)(?:[eE][-+]?[0-9]+)?")
+(define reloc-rx #px"^:[a-zA-Z0-9_]+:[a-zA-Z_.$][a-zA-Z0-9_.$]*")
+(define label-rx #px"^(?:[0-9]+[fb]\\b|[a-zA-Z_.$][a-zA-Z0-9_.$]*)(?:[-+](?:0[xX][0-9a-fA-F]+|[0-9]+))?")
 
 (define (match-token name rx text pos binds ctx k)
   (define (at rx) (regexp-match rx text pos))
@@ -152,7 +152,7 @@
 (define (parse-integer s)
   (define neg? (string-prefix? s "-"))
   (define body (if neg? (substring s 1) s))
-  (define v (if (string-prefix? body "0x")
+  (define v (if (regexp-match? #rx"^0[xX]" body)
                 (string->number (substring body 2) 16)
                 (string->number body 10)))
   (if neg? (- v) v))

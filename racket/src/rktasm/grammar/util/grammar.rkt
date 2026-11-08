@@ -46,10 +46,10 @@
 (define (first-literal syms)
   (and (pair? syms) (string? (car syms)) (string-downcase (car syms))))
 
-;; 指令文本 (小写) 的候选编码: 首字面量是首个词的前缀 (xtn2 的首字面量是
-;; XTN, b.eq 的是 B)
+;; 指令文本的候选编码: 首字面量是首个词的前缀 (xtn2 的首字面量是 XTN, b.eq 的是
+;; B); 助记符不分大小写
 (define (candidate-encodings g text)
-  (define word (car (regexp-match #px"^[^\\s]*" text)))
+  (define word (string-downcase (car (regexp-match #px"^[^\\s]*" text))))
   (remove-duplicates
    (for*/list ([i (in-range (string-length word) 0 -1)]
                [e (in-list (hash-ref (grammar-index g) (substring word 0 i) '()))])

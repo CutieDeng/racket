@@ -5,7 +5,8 @@
 ;; ============================================================
 ;;
 ;; instruction->text: ast-ins -> (values 文本 区间), 区间为每个 AST 操作数在文本中
-;; 的 (起点 . 终点)。文本是小写 GNU 写法, 与 normalize.rkt 对源行的结果同形:
+;; 的 (起点 . 终点)。文本是 GNU 写法 (不转小写: 标号与符号名区分大小写, 语法由
+;; match.rkt 不分大小写比较), 与 normalize.rkt 对源行的结果同形:
 ;;   - 虚拟寄存器按名字给物理编号 (x./w. 共用; 同类里避开本指令出现的物理号)
 ;;   - 元素下标写作 [n]; 寄存器列表的公共下标写在列表后 ({v0.s, v1.s}[1])
 ;;   - 移位/扩展与其后的量用空格相连 (lsl #3), 其余操作数用 ", " (同 emit)
@@ -30,7 +31,7 @@
 (define (instruction->text ins #:ranges? [ranges? #f])
   (match-define (ast-ins mnem suffix operands _) ins)
   (define numbering (virtual-numbering operands))
-  (define head (string-downcase (if suffix (format "~a.~a" mnem (condition-name suffix)) (format "~a" mnem))))
+  (define head (if suffix (format "~a.~a" mnem (condition-name suffix)) (format "~a" mnem)))
   (define out (open-output-string))
   (write-string head out)
   (define spans
@@ -107,7 +108,7 @@
 
 (define (condition-name c)
   (case (string->symbol (string-downcase (format "~a" c)))
-    [(hs) "cs"] [(lo) "cc"] [else (string-downcase (format "~a" c))]))
+    [(hs) "cs"] [(lo) "cc"] [else (format "~a" c)]))
 
 (define (reloc-text name reloc)
   (define s (format "~a" name))
@@ -117,8 +118,7 @@
     [else s]))
 
 (define (operand->text op numbering [ranges? #f])
-  (string-downcase
-   (match op
+  (match op
      [(? ast-reg?) (reg-name op numbering)]
      [(ast-imm v _) (format "#~a" v)]
      [(ast-label name reloc _) (reloc-text name reloc)]
@@ -159,4 +159,4 @@
         [(post) (format "[~a], ~a" (piece base) (if offset (piece offset) ""))]
         [(pre) (format "[~a~a~a]!" (piece base) (if offset (format ", ~a" (piece offset)) "") mods)]
         [else (format "[~a~a~a]" (piece base) (if offset (format ", ~a" (piece offset)) "") mods)])]
-     [_ (format "~a" op)])))
+     [_ (format "~a" op)]))

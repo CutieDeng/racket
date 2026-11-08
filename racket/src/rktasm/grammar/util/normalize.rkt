@@ -4,8 +4,10 @@
 ;; grammar/util/normalize.rkt - 源行 -> 供 MRS 语法匹配的指令文本 (纯)
 ;; ============================================================
 ;;
-;; instruction-text: 一行 rktasm GNU 输入 (.for 展开后) -> 小写的 GNU 指令文本,
-;; 不是指令 (空行、标号行、伪指令) 时 #f。
+;; instruction-text: 一行 rktasm GNU 输入 (.for 展开后) -> GNU 指令文本, 不是指令
+;; (空行、标号行、伪指令) 时 #f。不转小写: 虚拟寄存器名、标号与符号名区分大小写
+;; (x.Km 与 w.km 是两个寄存器); 助记符、寄存器、关键字不分大小写, 由 match.rkt
+;; 不分大小写比较, 本文件的改写也不分大小写匹配。
 ;;   - 去掉 // 与 ; 注释、行首标号 ("loop:" "1:")
 ;;   - 同义写法换成 MRS 的写法: fp/lr -> x29/x30, 条件 hs/lo -> cs/cc
 ;;     (b.hs 与操作数 lo)
@@ -28,8 +30,7 @@
          register-list-respellings)
 
 (define (instruction-text line)
-  (define code (string-downcase (string-trim (strip-comment line))))
-  (define body (strip-labels code))
+  (define body (strip-labels (string-trim (strip-comment line))))
   (cond
     [(string=? body "") #f]
     [(regexp-match? #rx"^\\." body) #f]
@@ -39,12 +40,12 @@
                     (rewrite-lanes (rewrite-synonyms (rename-virtual-registers operands))))]))
 
 (define (rewrite-condition-suffix m)
-  (regexp-replace #px"\\.(hs|lo)$" m (lambda (all c) (if (equal? c "hs") ".cs" ".cc"))))
+  (regexp-replace #px"\\.(?i:(hs|lo))$" m (lambda (all c) (if (string-ci=? c "hs") ".cs" ".cc"))))
 
 (define (rewrite-synonyms s)
-  (regexp-replace* #px"(?<![a-z0-9_.$])(fp|lr|hs|lo)(?![a-z0-9_.$])" s
+  (regexp-replace* #px"(?i:(?<![a-z0-9_.$])(fp|lr|hs|lo)(?![a-z0-9_.$]))" s
                    (lambda (all w)
-                     (case w [("fp") "x29"] [("lr") "x30"] [("hs") "cs"] [("lo") "cc"]))))
+                     (case (string-downcase w) [("fp") "x29"] [("lr") "x30"] [("hs") "cs"] [("lo") "cc"]))))
 
 (define (strip-comment s)
   (let loop ([i 0] [in-string? #f])
@@ -59,16 +60,17 @@
       [(char=? (string-ref s i) #\;) (substring s 0 i)]
       [else (loop (add1 i) #f)])))
 
-(define label-prefix #px"^(?:[a-z_.$][a-z0-9_.$]*|[0-9]+):\\s*")
+(define label-prefix #px"^(?:[a-zA-Z_.$][a-zA-Z0-9_.$]*|[0-9]+):\\s*")
 
 (define (strip-labels s)
   (match (regexp-match label-prefix s)
     [(list m) (strip-labels (string-trim (substring s (string-length m))))]
     [_ s]))
 
-;; 虚拟寄存器: 种类字母 + "." + 名字 (名字后可跟 .元素 或 /m)
-(define virtual-rx #px"(?<![a-z0-9_.])([xwbhsdqvzp])\\.([a-z_][a-z0-9_]*)")
-(define physical-rx #px"(?<![a-z0-9_.])(pn|[xwbhsdqvzp])([0-9]+)(?![a-z0-9_])")
+;; 虚拟寄存器: 种类字母 + "." + 名字 (名字后可跟 .元素 或 /m); 名字区分大小写。
+;; 物理寄存器不分大小写
+(define virtual-rx #px"(?<![a-zA-Z0-9_.])([xwbhsdqvzp])\\.([a-zA-Z_][a-zA-Z0-9_]*)")
+(define physical-rx #px"(?i:(?<![a-z0-9_.])(pn|[xwbhsdqvzp])([0-9]+)(?![a-z0-9_]))")
 
 (define (register-class k)
   (case k
@@ -79,7 +81,7 @@
 (define (rename-virtual-registers s)
   (define used
     (for/fold ([h (hash)]) ([m (in-list (regexp-match* physical-rx s #:match-select cdr))])
-      (hash-update h (register-class (car m)) (lambda (l) (cons (string->number (cadr m)) l)) '())))
+      (hash-update h (register-class (string-downcase (car m))) (lambda (l) (cons (string->number (cadr m)) l)) '())))
   (define-values (out _assigned _used)
     (for/fold ([out s] [assigned (hash)] [used used])
               ([m (in-list (remove-duplicates (regexp-match* virtual-rx s #:match-select cdr)))])
@@ -88,7 +90,7 @@
       (define key (cons cls name))
       (define n (or (hash-ref assigned key #f)
                     (for/first ([i (in-naturals)] #:unless (memv i (hash-ref used cls '()))) i)))
-      (values (regexp-replace* (pregexp (string-append "(?<![a-z0-9_.])" kind "\\." name "(?![a-z0-9_])"))
+      (values (regexp-replace* (pregexp (string-append "(?<![a-zA-Z0-9_.])" kind "\\." name "(?![a-zA-Z0-9_])"))
                                out (string-append kind (number->string n)))
               (hash-set assigned key n)
               (hash-update used cls (lambda (l) (cons n l)) '()))))
@@ -97,9 +99,9 @@
 (define (rewrite-lanes s)
   (regexp-replace* #px"@([0-9]+)" s "[\\1]"))
 
-(define list-register-rx "(?:pn|[zvp])[0-9]+(?:\\.[0-9a-z]+)?")
+(define list-register-rx "(?i:(?:pn|[zvp])[0-9]+(?:\\.[0-9a-z]+)?)")
 
-(define (list-file-size kind) (if (member kind '("p" "pn")) 16 32))
+(define (list-file-size kind) (if (member (string-downcase kind) '("p" "pn")) 16 32))
 
 (define (register-list-respellings text)
   (define commas (expand-register-ranges text))
@@ -107,7 +109,7 @@
   (remove-duplicates (filter (lambda (t) (not (equal? t text))) (list commas ranges))))
 
 (define (expand-register-ranges text)
-  (regexp-replace* #px"\\{\\s*(pn|[zvp])([0-9]+)(\\.[0-9a-z]+)?\\s*-\\s*(?:pn|[zvp])([0-9]+)(?:\\.[0-9a-z]+)?\\s*\\}"
+  (regexp-replace* #px"(?i:\\{\\s*(pn|[zvp])([0-9]+)(\\.[0-9a-z]+)?\\s*-\\s*(?:pn|[zvp])([0-9]+)(?:\\.[0-9a-z]+)?\\s*\\})"
                    text
                    (lambda (all kind a element b)
                      (define r (list-file-size kind))
@@ -125,10 +127,10 @@
                      (define regs (regexp-split #px"\\s*,\\s*" inner))
                      (define parsed
                        (for/list ([r (in-list regs)])
-                         (match-define (list _ kind n element) (regexp-match #px"^(pn|[zvp])([0-9]+)(.*)$" r))
+                         (match-define (list _ kind n element) (regexp-match #px"^(?i:(pn|[zvp]))([0-9]+)(.*)$" r))
                          (list kind (string->number n) element)))
                      (if (for/and ([x (in-list parsed)] [y (in-list (cdr parsed))])
-                           (and (equal? (car x) (car y)) (equal? (caddr x) (caddr y))
+                           (and (string-ci=? (car x) (car y)) (string-ci=? (caddr x) (caddr y))
                                 (= (cadr y) (modulo (add1 (cadr x)) (list-file-size (car x))))))
                          (format "{~a-~a}" (car regs) (last regs))
                          all))))

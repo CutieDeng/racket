@@ -29,7 +29,13 @@
 (provide check-bindings)
 
 ;; enc: 编码名 父编码名 encoded-in 字段宽度 固定位 (见 compile.rkt); text 为指令文本
-(define (check-bindings rules enc-id parent encoded-in widths-alist fixed-alist mnemonic binds text)
+(define (check-bindings rules enc-id parent encoded-in widths-alist fixed-alist mnemonic0 binds0 text0)
+  ;; 这里只比较语法 (助记符、寄存器名、关键字、排列后缀; 虚拟寄存器已换成编号,
+  ;; 标号只以数值出现), 都不分大小写, 故按小写比较
+  (define mnemonic (string->symbol (string-downcase (symbol->string mnemonic0))))
+  (define binds (for/list ([b (in-list binds0)])
+                  (struct-copy binding b [text (string-downcase (binding-text b))])))
+  (define text (string-downcase text0))
   (define widths (make-immutable-hash widths-alist))
   (define fixed (make-immutable-hash fixed-alist))
   (define (fields-of d) (cond [(assoc d encoded-in) => cdr] [else '()]))
