@@ -118,6 +118,11 @@
 (define (reg-key-class key) (car key))
 (define (reg-key-num key) (cdr key))
 
+;; 报错用: z8、p9、x19、q8
+(define (reg-key-name key)
+  (format "~a~a" (case (reg-key-class key) [(gpr) "x"] [(fpr) "q"] [(sve-z) "z"] [(sve-p) "p"])
+          (reg-key-num key)))
+
 (define (reg-key-compare a b)
   (let ([sa (symbol->string (car a))] [sb (symbol->string (car b))])
     (cond
@@ -655,14 +660,21 @@
   ;; 对齐总大小
   (define total-size (align-up offset-after-fpr alignment))
 
-  ;; SVE slots (VL-based, 单独计数)
-  (define-values (table-after-sve sve-slot-count)
-    (for/fold ([tbl table-after-fpr]
-               [idx 0])
-              ([key (in-list (append sorted-sve-z sorted-sve-p))])
-      (define sve-class (reg-key-class key))
-      (values (regkey-om-set tbl key (slot-info idx 'vl sve-class))
-              (add1 idx))))
+  ;; SVE 槽 (定长区之上, 见 generate-save-code): z 槽 j 在 [base + j·VL]; 谓词的
+  ;; `[sp, #k, mul vl]` 以 PL = VL/8 计, 谓词槽 k 排在 z 槽之后 (8·nz + k)。共
+  ;; nz + ⌈np/8⌉ 个 VL (原先 z 与谓词共用一个以 VL 计的序号, 谓词槽落进 z 槽里)
+  (define nz (length sorted-sve-z))
+  (define table-after-sve-z
+    (for/fold ([tbl table-after-fpr])
+              ([key (in-list sorted-sve-z)] [j (in-naturals)])
+      (regkey-om-set tbl key (slot-info j 'vl 'sve-z))))
+  (define table-after-sve
+    (for/fold ([tbl table-after-sve-z])
+              ([key (in-list sorted-sve-p)] [k (in-naturals)])
+      (regkey-om-set tbl key (slot-info (+ (* 8 nz) k) 'vl 'sve-p))))
+  (define sve-slot-count (+ nz (quotient (+ (length sorted-sve-p) 7) 8)))
+  (unless (<= (+ (* 8 nz) (length sorted-sve-p)) 256)
+    (error 'save-load "可伸缩寄存器保存槽过多: ~a 个 z、~a 个谓词" nz (length sorted-sve-p)))
 
   (values table-after-sve total-size sve-slot-count))
 
@@ -942,34 +954,37 @@
         (fold-stack-allocation-into-first-store fixed-save-ops total-size)
         (values fixed-save-ops #f)))
 
-  ;; 3. 处理栈分配:
-  ;;    - 若已折叠到 pre-index，不再单独生成 sub
-  ;;    - SVE 分配 (addvl) 逻辑保持不变
+  ;; 3. 布局: 可伸缩区 (K 个 VL) 在定长区 (total-size 字节) 之上。首个 save! 先
+  ;;    addvl 预留可伸缩区并存 z/谓词 (此刻 sp 即可伸缩区底), 再分配定长区 (sub 或折叠
+  ;;    进首条 stp 的前变址) 并存 GPR/FPR。之后 sp 是定长区底: GPR/FPR 槽 [sp, #off]、
+  ;;    .frame 的 x29、按 x29 寻址的溢出槽都与没有可伸缩区时相同。
+  ;;    (原先 sub 之后 addvl 再按 [sp, #off] 存 GPR/FPR, 落进可伸缩区, 与谓词槽重叠,
+  ;;    恢复时又从定长区读)
+  ;;    中途的 save! (非首个) 在 sp = 定长区底时取不到可伸缩槽 (要 sp + total-size +
+  ;;    j·VL): 有定长区时报错。
+  (when (and (not is-first?) (> total-size 0) (or (pair? sve-z-keys) (pair? sve-p-keys)))
+    (error 'save-load "中途的 .save 不能保存 z/谓词寄存器 (函数还保存了 GPR/FPR, 可伸缩槽在定长区之上, 地址取不到): ~a"
+           (map reg-key-name (append sve-z-keys sve-p-keys))))
+  (define result-after-sve-alloc
+    (if (and is-first? (> sve-slots 0))
+        (pvector-cons-right result
+          (make-ins 'addvl (list sp-reg sp-reg (make-imm (- sve-slots)))))
+        result))
+  (define result-after-sve
+    (generate-sve-stores (generate-sve-stores result-after-sve-alloc sve-z-keys slot-table 'z)
+                         sve-p-keys slot-table 'p))
+
+  ;; 4. 定长区: 若已折叠到 pre-index，不再单独生成 sub
   (define result-after-alloc
-    (let ([res
-           (if (and is-first? (> total-size 0) (not folded?))
-               (pvector-cons-right result
-                 (make-ins 'sub (list sp-reg sp-reg (make-imm total-size))))
-               result)])
-      (if (and is-first? (> sve-slots 0))
-          (pvector-cons-right res
-            (make-ins 'addvl (list sp-reg sp-reg (make-imm (- sve-slots)))))
-          res)))
+    (if (and is-first? (> total-size 0) (not folded?))
+        (pvector-cons-right result-after-sve
+          (make-ins 'sub (list sp-reg sp-reg (make-imm total-size))))
+        result-after-sve))
 
-  ;; 4. 追加 GPR/FPR 保存指令
-  (define result-after-fixed
-    (for/fold ([res result-after-alloc])
-              ([ins (in-pvector folded-save-ops)])
-      (pvector-cons-right res ins)))
-
-  ;; 5. 生成 SVE 存储
-  (define result-after-sve-z
-    (generate-sve-stores result-after-fixed sve-z-keys slot-table 'z))
-
-  (define result-final
-    (generate-sve-stores result-after-sve-z sve-p-keys slot-table 'p))
-
-  result-final)
+  ;; 5. 追加 GPR/FPR 保存指令
+  (for/fold ([res result-after-alloc])
+            ([ins (in-pvector folded-save-ops)])
+    (pvector-cons-right res ins)))
 
 ;; 判断内存操作数是否是 [sp, #0] (offset 模式)
 (define (sp-zero-offset-mem? mem)
@@ -1070,23 +1085,15 @@
   (define sve-z-keys (filter-by-class 'sve-z reg-keys))
   (define sve-p-keys (filter-by-class 'sve-p reg-keys))
 
-  ;; 1. 生成 SVE 加载 (先加载 SVE，因为它们在栈顶)
-  (define result-after-sve-p
-    (generate-sve-loads result sve-p-keys slot-table 'p))
-
-  (define result-after-sve-z
-    (generate-sve-loads result-after-sve-p sve-z-keys slot-table 'z))
-
-  ;; 2. 如果是最后一个 load! 且有 SVE，释放 SVE 栈空间
-  (define result-after-sve-dealloc
-    (if (and is-last? (> sve-slots 0))
-        (pvector-cons-right result-after-sve-z
-          (make-ins 'addvl (list sp-reg sp-reg (make-imm sve-slots))))
-        result-after-sve-z))
+  ;; 布局见 generate-save-code: 先恢复 GPR/FPR 并释放定长区, 再恢复 z/谓词并释放
+  ;; 可伸缩区。中途的 load! (不释放) 在有定长区时取不到可伸缩槽: 报错
+  (when (and (not is-last?) (> total-size 0) (or (pair? sve-z-keys) (pair? sve-p-keys)))
+    (error 'save-load "中途的 .restore 不能恢复 z/谓词寄存器 (函数还保存了 GPR/FPR, 可伸缩槽在定长区之上, 地址取不到): ~a"
+           (map reg-key-name (append sve-z-keys sve-p-keys))))
 
   ;; 3. 生成 FPR 加载
   (define result-after-fpr
-    (generate-load-pairs result-after-sve-dealloc fpr-keys slot-table 'q use-paired?
+    (generate-load-pairs result fpr-keys slot-table 'q use-paired?
                          #f 0))  ; FPR 不使用 post-index
 
   ;; 4. 生成 GPR 加载
@@ -1113,13 +1120,20 @@
                          can-use-post-index? total-size))
 
   ;; 5. 如果需要释放但没用 post-index，手动释放
-  (define result-final
+  (define result-after-fixed
     (if (and is-last? (> total-size 0) (not can-use-post-index?))
         (pvector-cons-right result-after-gpr
           (make-ins 'add (list sp-reg sp-reg (make-imm total-size))))
         result-after-gpr))
 
-  result-final)
+  ;; 6. z/谓词 (此刻 sp 是可伸缩区底), 最后一个 load! 释放可伸缩区
+  (define result-after-sve
+    (generate-sve-loads (generate-sve-loads result-after-fixed sve-p-keys slot-table 'p)
+                        sve-z-keys slot-table 'z))
+  (if (and is-last? (> sve-slots 0))
+      (pvector-cons-right result-after-sve
+        (make-ins 'addvl (list sp-reg sp-reg (make-imm sve-slots))))
+      result-after-sve))
 
 ;; 生成成对加载指令
 ;; 如果 use-post-index? 为 #t，最后一对使用 post-index (必须是偏移 0 的 ldp)

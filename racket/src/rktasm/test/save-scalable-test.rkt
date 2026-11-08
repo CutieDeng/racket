@@ -1,0 +1,111 @@
+#lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
+
+;; ============================================================
+;; .save/.restore 的 z 与谓词寄存器
+;; ============================================================
+;; 评审 1 R3-7 (.save pn8 存成 x8) 之后查到的三处:
+;;   - 只存 z/谓词时整个被丢掉 (流水线只看定长区大小)
+;;   - 同时存 GPR/FPR 时 sub 之后 addvl 再按 [sp, #off] 存 GPR, 落进可伸缩区, 与谓词槽
+;;     重叠, 恢复时又从定长区读
+;;   - 谓词槽与 z 槽共用以 VL 计的序号, 而谓词的 mul vl 以 PL = VL/8 计, 谓词槽落进 z 槽
+;; 现在可伸缩区在定长区之上 (pipeline/util/regalloc/save-load.rkt generate-save-code)。
+;; 本机无 SVE, 只查输出与 clang 能否汇编。
+
+(require rackunit
+         rackunit/text-ui
+         racket/runtime-path
+         racket/file)
+
+(require (only-in "../driver/as.rkt" assemble))   ; in-process 汇编
+(define-runtime-path rktasm-root "..")
+
+;; 汇编; 失败时返回报错文本
+(define (assemble-gnu src)
+  (define dir (make-temporary-file "asmp-save-sve-~a" 'directory))
+  (dynamic-wind
+    void
+    (lambda ()
+      (define in-path (build-path dir "in.asm"))
+      (define out-path (build-path dir "out.S"))
+      (call-with-output-file in-path #:exists 'truncate/replace
+        (lambda (o) (display src o)))
+      (define err (open-output-string))
+      (define code
+        (parameterize ([current-directory rktasm-root]
+                       [current-error-port err])
+          (with-handlers ([exn:fail? (lambda (e) (display (exn-message e) err) 1)])
+            (assemble (path->string in-path) #:input-syntax 'gnu #:output (path->string out-path)))))
+      (if (zero? code)
+          (file->string out-path)
+          (list 'error (get-output-string err))))
+    (lambda () (delete-directory/files dir))))
+
+(define (lines asm)
+  (for/list ([l (in-list (string-split asm "\n"))]
+             #:when (regexp-match? #px"^\\s+[a-z]" l))
+    (string-downcase (string-trim l))))
+
+(define (function . body)
+  (string-append ".extern ext\n.asmp.function f export\n" (string-join body "\n") "\n  ret\n.asmp.end_function\n"))
+
+(define (clang-accepts? asm)
+  (define clang (find-executable-path "clang"))
+  (or (not clang)
+      (let ([dir (make-temporary-file "asmp-save-sve-~a" 'directory)])
+        (dynamic-wind
+          void
+          (lambda ()
+            (define f (build-path dir "t.s"))
+            (call-with-output-file f (lambda (o) (display asm o)))
+            (parameterize ([current-error-port (open-output-nowhere)])
+              (system* clang "-c" "--target=aarch64-linux-gnu" "-march=armv9-a+sve2"
+                       (path->string f) "-o" (path->string (build-path dir "t.o")))))
+          (lambda () (delete-directory/files dir))))))
+
+(define save-scalable-tests
+  (test-suite
+   ".save/.restore 的 z 与谓词"
+
+   (test-case "只存谓词: 按 PL 存在 addvl 预留的区里 (pn8 即 p8)"
+     (for ([r '("p8" "pn8")])
+       (define asm (assemble-gnu (function (format "  .save ~a" r) "  ptrue p8.b" (format "  .restore ~a" r))))
+       (check-equal? (lines asm)
+                     '("addvl sp, sp, #-1" "str p8, [sp, #0, mul vl]" "ptrue p8.b"
+                       "ldr p8, [sp, #0, mul vl]" "addvl sp, sp, #1" "ret")
+                     r)))
+
+   (test-case "与 GPR 同存: 可伸缩区在定长区之上, 先 addvl 再 sub, 恢复反序"
+     (define asm (assemble-gnu (function "  .save x19, p8" "  ptrue p8.b" "  mov x19, #1" "  .restore x19, p8")))
+     (check-equal? (lines asm)
+                   '("addvl sp, sp, #-1" "str p8, [sp, #0, mul vl]" "sub sp, sp, #16" "str x19, [sp, #0]"
+                     "ptrue p8.b" "mov x19, #1"
+                     "ldr x19, [sp, #0]" "add sp, sp, #16" "ldr p8, [sp, #0, mul vl]" "addvl sp, sp, #1" "ret")))
+
+   (test-case "z 槽以 VL 计, 谓词槽以 PL 计排在 z 槽之后; .frame 的 x29 是定长区底"
+     (define asm (assemble-gnu (function "  .save x29, x30, x19, z8, z9, p4, p5" "  .frame"
+                                         "  ptrue p4.b" "  ptrue p5.s" "  mov x19, #2" "  add z8.d, z8.d, z9.d"
+                                         "  .restore x29, x30, x19, z8, z9, p4, p5")))
+     (define ls (lines asm))
+     (check-equal? (take ls 8)
+                   '("addvl sp, sp, #-3" "str z8, [sp, #0, mul vl]" "str z9, [sp, #1, mul vl]"
+                     "str p4, [sp, #16, mul vl]" "str p5, [sp, #17, mul vl]"
+                     "stp x29, x30, [sp, #-32]!" "str x19, [sp, #16]" "add x29, sp, #0"))
+     (check-equal? (take-right ls 8)
+                   '("ldr x19, [sp, #16]" "ldp x29, x30, [sp], #32"
+                     "ldr p5, [sp, #17, mul vl]" "ldr p4, [sp, #16, mul vl]"
+                     "ldr z9, [sp, #1, mul vl]" "ldr z8, [sp, #0, mul vl]" "addvl sp, sp, #3" "ret"))
+     (check-true (clang-accepts? asm)))
+
+   (test-case "中途的 .restore/.save 只存谓词时可以, 同时存了 GPR 时报错"
+     (define ok (assemble-gnu (function "  .save p8" "  ptrue p8.b" "  .restore p8" "  bl ext"
+                                        "  .save p8" "  ptrue p8.s" "  .restore p8")))
+     (check-equal? (filter (lambda (l) (regexp-match? #rx"p8, \\[sp" l)) (lines ok))
+                   '("str p8, [sp, #0, mul vl]" "ldr p8, [sp, #0, mul vl]"
+                     "str p8, [sp, #0, mul vl]" "ldr p8, [sp, #0, mul vl]"))
+     (define bad (assemble-gnu (function "  .save x19, p8" "  ptrue p8.b" "  .restore p8" "  bl ext"
+                                         "  .save p8" "  ptrue p8.s" "  .restore x19, p8")))
+     (check-match bad (list 'error (regexp #rx"不能恢复 z/谓词"))))))
+
+(module+ test
+  (void (run-tests save-scalable-tests)))

@@ -269,9 +269,11 @@
                                               #:abi effective-abi
                                               #:abi-info-map abi-info-map))
 
-       ;; 检查是否有 save!/load!
+       ;; 检查是否有 save!/load! (只存 z/谓词时定长区为 0, 可伸缩区不为 0; 原先只看
+       ;; 定长区, .save p8 整个被丢掉)
        (define has-save-load?
-         (> (save-load-context-total-stack-size sl-context) 0))
+         (or (> (save-load-context-total-stack-size sl-context) 0)
+             (> (save-load-context-sve-stack-slots sl-context) 0)))
 
        (define final-fn
          (if has-save-load?
