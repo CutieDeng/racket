@@ -1,5 +1,5 @@
 #lang racket/base
-(require "../../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
+(require "../../driver/wiring-x86.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 ;; Host-side checks for the x86 module (no x86 hardware needed):
 ;;   racket tests/alloc-tests.rkt
 ;; Parser + spec matching + register allocation on small kernels, asserting the

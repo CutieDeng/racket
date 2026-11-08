@@ -66,13 +66,21 @@
          [t (in-list (local-requires f))])
     (check-false (equal? (layer t) "component") (format "~a requires ~a (go through its interface)" (rel f) t))))
 
-(test-case "every interface parameter defined in a util is installed by driver/wiring.rkt"
-  (define wiring (strip-comments (file->string (build-path ROOT "driver" "wiring.rkt"))))
+(test-case "every interface parameter defined in a util is installed by driver/wiring.rkt or driver/wiring-x86.rkt"
+  (define wiring (string-append (strip-comments (file->string (build-path ROOT "driver" "wiring.rkt")))
+                                (strip-comments (file->string (build-path ROOT "driver" "wiring-x86.rkt")))))
   (for* ([f (in-list (module-files))] #:when (equal? (layer (rel f)) "util")
          [p (in-list (regexp-match* #px"\\(define (current-[A-Za-z0-9-]+-impl) \\(make-parameter #f\\)\\)"
                                     (file->string f) #:match-select cadr))])
     (check-true (regexp-match? (pregexp (string-append "\\(" (regexp-quote p) " ")) wiring)
-                (format "~a (~a) is not installed by driver/wiring.rkt" p (rel f)))))
+                (format "~a (~a) is not installed by driver/wiring.rkt or driver/wiring-x86.rkt" p (rel f)))))
+
+;; x86 的入口与 AArch64 的组件互不装载 (评审 1 R4-2)
+(test-case "driver/wiring.rkt installs no x86 component and driver/wiring-x86.rkt only x86 ones"
+  (for ([t (in-list (local-requires (build-path ROOT "driver" "wiring.rkt")))])
+    (check-false (regexp-match? #rx"^x86/" t) (format "driver/wiring.rkt requires ~a" t)))
+  (for ([t (in-list (local-requires (build-path ROOT "driver" "wiring-x86.rkt")))])
+    (check-true (regexp-match? #rx"^x86/" t) (format "driver/wiring-x86.rkt requires ~a" t))))
 
 (test-case "nothing outside driver/ requires a driver, except the entry shim; the shim only forwards"
   (for* ([f (in-list (module-files))] [t (in-list (local-requires f))])

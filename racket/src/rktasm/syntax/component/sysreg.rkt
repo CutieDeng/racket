@@ -4,7 +4,7 @@
 ;; ============================================================
 ;; sysreg.rkt — 具名 AArch64 系统寄存器表(运行时消费端)
 ;;
-;; 加载 data/generated/sysreg-table.rktd(由 gen-sysreg-table.rkt 生成),
+;; 加载 data/generated/sysreg-table.rktd(由 driver/gen-sysreg-table.rkt 生成),
 ;; 提供:
 ;;   (sysreg-name? s)        — s 是否为已知具名系统寄存器
 ;;   (sysreg->structural s)  — "CNTVCTSS_EL0" -> "S3_3_C14_C0_6"(#f 表示未知)
@@ -19,11 +19,13 @@
 (provide sysreg-name? sysreg->structural)
 (define-runtime-path table-path "../data/generated/sysreg-table.rktd")
 
-;; name(string) -> (list op0 op1 CRn CRm op2)
+;; name(string) -> (list op0 op1 CRn CRm op2)。第一次查时才读 (表 1515 项; 用不到系统
+;; 寄存器的入口不付读表的时间; 评审 1 R4-2)
 (define *table*
-  (let ([h (make-hash)])
+  (delay/sync   ; 工作线程可能同时第一次查
+   (let ([h (make-hash)])
     (unless (file-exists? table-path)
-      (error WHO "缺少 ~a——请运行 syntax/gen-sysreg-table.rkt 生成" table-path))
+      (error WHO "缺少 ~a——请运行 racket driver/gen-sysreg-table.rkt 生成" table-path))
     (with-input-from-file table-path
       (lambda ()
         (let loop ()
@@ -40,14 +42,14 @@
     ;; 锚点:表若陈旧/损坏,此处即拦
     (unless (equal? (hash-ref h "CNTVCTSS_EL0" #f) '(3 3 14 0 6))
       (error WHO "锚点 CNTVCTSS_EL0 缺失或编码不符——sysreg-table.rktd 可能已陈旧,请重跑生成器"))
-    h))
+    h)))
 
 (define (sysreg-name? s)
-  (hash-has-key? *table* (norm s)))
+  (hash-has-key? (force *table*) (norm s)))
 
 ;; 具名 -> 结构式;未知返回 #f(结构式/普通标签由调用方原样处理)
 (define (sysreg->structural s)
-  (define e (hash-ref *table* (norm s) #f))
+  (define e (hash-ref (force *table*) (norm s) #f))
   (and e (match-let ([(list op0 op1 crn crm op2) e])
            (format "S~a_~a_C~a_C~a_~a" op0 op1 crn crm op2))))
 

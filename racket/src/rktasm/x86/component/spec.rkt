@@ -37,7 +37,7 @@
       f))
   (and (pair? cands) (argmin (lambda (f) (form-rank f u-ops)) cands)))
 
-;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
+;; 接口的实现 (docs/design-structure.md §5; driver/wiring-x86.rkt 装上)
 (provide x86-spec-implementation)
 (define x86-spec-implementation
   (x86-spec-impl match-form))

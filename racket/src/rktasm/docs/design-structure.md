@@ -219,12 +219,12 @@
 | `syntax/component/validator.rkt` | `validate-instruction`、`validate-instruction/text`、`mrs-accepts-line?` |
 | `x86/component/spec.rkt` | `match-form` |
 
-转发函数：定长参数的直接调用（不经 `apply`），可变参数的 `apply`，带关键字的 `make-keyword-procedure` + `keyword-apply`；没装实现时报错 `no implementation installed for <组件> (require driver/wiring.rkt)`。`driver/wiring.rkt` 由 driver 的入口、测试、基准、`lib/`、`research/` 里用到模块的文件 require（77 个），`crypto/asm/gen/gw.rkt` 以 `dynamic-require` 载入。
+转发函数：定长参数的直接调用（不经 `apply`），可变参数的 `apply`，带关键字的 `make-keyword-procedure` + `keyword-apply`；没装实现时报错 `no implementation installed for <组件> (require driver/wiring.rkt)`。`driver/wiring.rkt` 由 driver 的入口、测试、基准、`lib/`、`research/` 里用到模块的文件 require（77 个），`crypto/asm/gen/gw.rkt` 以 `dynamic-require` 载入。x86 模块的接口由 `driver/wiring-x86.rkt` 装，`driver/x86-as.rkt` 与 x86 的测试只 require 它（评审 1 R4-2：原先 x86 入口经同一个装配装载全部 AArch64 组件与系统寄存器表，67 个模块；拆开后 10 个，`x86-as --help` 0.09→0.05 s）。系统寄存器表改为第一次查时才读。
 
 代价（已测）：`bn_fips32.asm` 汇编 3 次交替，旧中位 1.46 s、新中位 1.51 s（+3%，转发经参数取实现）；输出逐字节同。
 
 ## 6. structure-test
 
-`test/structure-test.rkt`：根目录只有模块、`driver/`、`cli/`（只有垫片）与结构外的目录；模块目录只有 `util/`、`component/`、`data/`（无 .rkt）、`README.md`；util 纯（文本 + 模块体：无 IO、进程、线程、时钟、输出、`define-runtime-path`、模块级可变状态）；util 不 require 组件；组件之间不 require（同一模块内的也算）；每个接口参数都由 `driver/wiring.rkt` 装上；没有模块 require driver（垫片除外，垫片只有 require / provide / module+）。
+`test/structure-test.rkt`：根目录只有模块、`driver/`、`cli/`（只有垫片）与结构外的目录；模块目录只有 `util/`、`component/`、`data/`（无 .rkt）、`README.md`；util 纯（文本 + 模块体：无 IO、进程、线程、时钟、输出、`define-runtime-path`、模块级可变状态）；util 不 require 组件；组件之间不 require（同一模块内的也算）；每个接口参数都由 `driver/wiring.rkt` 或 `driver/wiring-x86.rkt` 装上（前者不装 x86 组件，后者只装 x86 组件）；没有模块 require driver（垫片除外，垫片只有 require / provide / module+）。
 
 评审 1 后补（R4-1、R4-3）：模块里不许有 `module+ test`（测试要装配组件，而模块不能 require `driver/wiring.rkt`，原有 6 个跑不起来，改写成 test/ 下的断言）；util 的模块体逐个顶层形式读：只许声明与定义，值定义（求值一次）的右侧在 lambda 体之外不许有可变构造（`make-hash`、`vector`、`box`、`mcons`、字符串/字节端口……，含包在 `let` 与 `make-parameter` 初值里的），任何位置不许不带端口写标准输出，不许 `dynamic-require`；组件不许 `dynamic-require` 别的组件。检查本身有用例（R4-3 列的六种写法都要报出）。

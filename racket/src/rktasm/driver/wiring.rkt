@@ -1,8 +1,9 @@
 #lang racket/base
 
 ;; driver/wiring.rkt - 装配 (docs/design-structure.md §5): 组件之间、util -> 组件的调用
-;; 经接口参数; 本模块实例化时把各组件的实现装上 (在任何工作线程创建之前)。
-;; 入口 (driver/*)、用到组件的测试与基准 require 本模块。
+;; 经接口参数; 本模块实例化时把 AArch64 汇编器各组件的实现装上 (在任何工作线程创建之前)。
+;; 入口 (driver/*)、用到组件的测试与基准 require 本模块。x86 模块另由 driver/wiring-x86.rkt
+;; 装 (x86 入口不装载 AArch64 的组件与数据; 评审 1 R4-2)。
 
 (require "../grammar/component/store.rkt"
          "../grammar/component/use-def.rkt"
@@ -18,8 +19,7 @@
          "../syntax/component/extract/loader.rkt"
          "../syntax/component/spec.rkt"
          "../syntax/component/sysreg.rkt"
-         "../syntax/component/validator.rkt"
-         "../x86/component/spec.rkt")
+         "../syntax/component/validator.rkt")
 
 (require (only-in "../grammar/util/store.rkt" current-grammar-store-impl)
          (only-in "../grammar/util/use-def.rkt" current-grammar-use-def-impl)
@@ -35,8 +35,7 @@
          (only-in "../syntax/util/extract/loader.rkt" current-syntax-loader-impl)
          (only-in "../syntax/util/spec.rkt" current-syntax-spec-impl)
          (only-in "../syntax/util/sysreg.rkt" current-syntax-sysreg-impl)
-         (only-in "../syntax/util/validator.rkt" current-syntax-validator-impl)
-         (only-in "../x86/util/spec.rkt" current-x86-spec-impl))
+         (only-in "../syntax/util/validator.rkt" current-syntax-validator-impl))
 
 (current-grammar-store-impl grammar-store-implementation)
 (current-grammar-use-def-impl grammar-use-def-implementation)
@@ -53,4 +52,3 @@
 (current-syntax-spec-impl syntax-spec-implementation)
 (current-syntax-sysreg-impl syntax-sysreg-implementation)
 (current-syntax-validator-impl syntax-validator-implementation)
-(current-x86-spec-impl x86-spec-implementation)
