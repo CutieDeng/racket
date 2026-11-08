@@ -1,17 +1,18 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 (require rackunit
          rackunit/text-ui
          racket/runtime-path
-         "../parser/frontend.rkt"
-         "../parser/ast.rkt"
-         "../semantic/control-flow.rkt"
-         "../semantic/inline.rkt"
-         "../pipeline/pipeline.rkt"
-         "../pipeline/regalloc/abi-config.rkt"
-         "../codegen/emit.rkt"
+         "../parser/component/frontend.rkt"
+         "../parser/util/ast.rkt"
+         "../semantic/util/control-flow.rkt"
+         "../semantic/util/inline.rkt"
+         "../pipeline/component/pipeline.rkt"
+         "../pipeline/component/regalloc/abi-config.rkt"
+         "../codegen/component/emit.rkt"
          racket/pvector
-         (prefix-in cli: "../cli/as.rkt"))
+         (prefix-in cli: "../assembler/component/assemble.rkt"))
 
 ;; ============================================================
 ;; GNU frontend tests
@@ -162,12 +163,13 @@ ASM
      (define fn (cfg-get-function-by-name cfg 'debug_cu))
      (define result (run-pipeline fn default-pipeline-config))
      (define rendered
-       (parameterize ([cli:asm-syntax 'gnu]
-                      [cli:emit-debug-lines #t]
-                      [cli:emit-debug-reg-map #f]
-                      [cli:emit-cfi #f])
-         (cli:emit-stage-result-assembly
-          (cli:run-emit-stage (list result)))))
+       (cli:emit-stage-result-assembly
+        (cli:run-emit-stage (list result) '()
+                            (struct-copy cli:as-options cli:default-as-options
+                                         [asm-syntax 'gnu]
+                                         [emit-debug-lines? #t]
+                                         [emit-debug-reg-map? #f]
+                                         [emit-cfi? #f]))))
      (check-not-false (regexp-match? #rx"\\.Lasmp_debug_text_begin:" rendered))
      (check-not-false (regexp-match? #rx"\\.section \\.debug_abbrev" rendered))
      (check-not-false (regexp-match? #rx"\\.section \\.debug_info" rendered))
@@ -304,12 +306,13 @@ ASM
      (define fn (cfg-get-function-by-name cfg 'deflate_fixed_fast_aarch64_asm))
      (define result (run-pipeline fn default-pipeline-config))
      (define rendered
-       (parameterize ([cli:asm-syntax 'gnu]
-                      [cli:emit-debug-reg-map #t]
-                      [cli:emit-debug-lines #f]
-                      [cli:emit-cfi #f])
-         (cli:emit-stage-result-assembly
-          (cli:run-emit-stage (list result)))))
+       (cli:emit-stage-result-assembly
+        (cli:run-emit-stage (list result) '()
+                            (struct-copy cli:as-options cli:default-as-options
+                                         [asm-syntax 'gnu]
+                                         [emit-debug-reg-map? #t]
+                                         [emit-debug-lines? #f]
+                                         [emit-cfi? #f]))))
      (check-not-false (regexp-match? #rx"// asmp debug reg map: deflate_fixed_fast_aarch64_asm" rendered))
      (check-not-false (regexp-match? #rx"// iteration 0:" rendered))
      (check-not-false (regexp-match? #rx"x\\.out -> x[0-9]+" rendered))
@@ -444,12 +447,13 @@ ASM
          (emit-function/result pipeline-result)))
      (check-false (regexp-match? #rx"__asmp_entry_arg" dwarf-rendered))
      (define reg-map-rendered
-       (parameterize ([cli:asm-syntax 'gnu]
-                      [cli:emit-debug-reg-map #t]
-                      [cli:emit-debug-lines #f]
-                      [cli:emit-cfi #f])
-         (cli:emit-stage-result-assembly
-          (cli:run-emit-stage (list pipeline-result)))))
+       (cli:emit-stage-result-assembly
+        (cli:run-emit-stage (list pipeline-result) '()
+                            (struct-copy cli:as-options cli:default-as-options
+                                         [asm-syntax 'gnu]
+                                         [emit-debug-reg-map? #t]
+                                         [emit-debug-lines? #f]
+                                         [emit-cfi? #f]))))
      (check-false (regexp-match? #rx"__asmp_entry_arg" reg-map-rendered)))
 
    (test-case ".function entry ABI moves are inserted after leading save"
@@ -640,18 +644,19 @@ entry:
 ASM
                   out))
        #:exists 'truncate)
-     (parameterize ([cli:input-syntax 'gnu]
-                    [abi-config-path abi-config-source]
+     (parameterize ([abi-config-path abi-config-source]
                     [default-abi-name 'aapcs64])
        (reload-abi-config abi-config-source #:force? #t)
-       (define parse-result (cli:run-parse-stage path))
+       (define opts (struct-copy cli:as-options cli:default-as-options [input-syntax 'gnu]))
+       (define parse-result (cli:run-parse-stage path opts))
        (check-equal? (pvector-length (cli:parse-stage-result-errors parse-result)) 0)
        (define cfg-result
-         (cli:run-cfg-stage (cli:parse-stage-result-items parse-result) path))
+         (cli:run-cfg-stage (cli:parse-stage-result-items parse-result) path opts))
        (check-equal? (pvector-length (cli:cfg-stage-result-errors cfg-result)) 0)
        (define regalloc-result
          (cli:run-regalloc-stage (cli:cfg-stage-result-cfg cfg-result)
-                                 (cli:cfg-stage-result-functions cfg-result)))
+                                 (cli:cfg-stage-result-functions cfg-result)
+                                 opts))
        (check-equal? (pvector-length (cli:regalloc-stage-result-errors regalloc-result)) 0)
        (check-equal? (map asm-function-name
                           (cli:regalloc-stage-result-functions regalloc-result))
@@ -1217,10 +1222,10 @@ ASM
                   out))
        #:exists 'truncate/replace)
      (define parse-result
-       (parameterize ([cli:input-syntax 'gnu])
-         (cli:run-parse-stage/files
-          (list (path->string caller-path)
-                (path->string callee-path)))))
+       (cli:run-parse-stage/files
+        (list (path->string caller-path)
+              (path->string callee-path))
+        (struct-copy cli:as-options cli:default-as-options [input-syntax 'gnu])))
      (check-true (pvector-empty? (cli:parse-stage-result-errors parse-result)))
      (define cfg
        (expand-inline-cfg
@@ -1302,6 +1307,88 @@ ASM
      (check-true (ast-extend? (ast-mem-extend mem)))
      (check-equal? (ast-extend-kind (ast-mem-extend mem)) 'uxtw)
      (check-equal? (ast-extend-amount (ast-mem-extend mem)) 2))
+
+   (test-case "GNU SVE [Xn, #imm, MUL VL] lowers to ast-mem with a mul vl shift"
+     (define results
+       (parse-gnu #<<ASM
+load_vl:
+  ld1d {z0.d}, p0/z, [x0, #-3, mul vl]
+  ret
+.size load_vl, .-load_vl
+ASM
+                  ))
+     (check-equal? (parse-results-error-count results) 0)
+     (define mem (caddr (ast-ins-operands (car (instructions results)))))
+     (check-true (ast-mem? mem))
+     (check-equal? (ast-imm-value (ast-mem-offset mem)) -3)
+     (check-equal? (ast-shift-kind (ast-mem-shift mem)) '|mul vl|))
+
+   (test-case "GNU element and list indexes, FP immediates, post-index register"
+     (define results
+       (parse-gnu #<<ASM
+idx:
+  mul v0.4s, v1.4s, v2.s[1]
+  ld2 {v0.s, v1.s}[3], [x0], x2
+  fmov d0, #0.5
+  ret
+.size idx, .-idx
+ASM
+                  ))
+     (check-equal? (parse-results-error-count results) 0)
+     (match-define (list mul ld2 fmov _) (instructions results))
+     (check-equal? (ast-reg-index (caddr (ast-ins-operands mul))) 1)
+     (define lst (car (ast-ins-operands ld2)))
+     (check-equal? (map ast-reg-index (ast-reglist-regs lst)) '(3 3))
+     (check-equal? (emit-operand lst) "{ v0.s, v1.s }[3]")
+     (define mem (cadr (ast-ins-operands ld2)))
+     (check-equal? (ast-mem-index-mode mem) 'post)
+     (check-equal? (ast-reg-id (ast-mem-offset mem)) 2)
+     (check-equal? (ast-imm-value (cadr (ast-ins-operands fmov))) 0.5))
+
+   (test-case "Architectural names are ast-name; only <label> positions are labels"
+     (define results
+       (parse-gnu #<<ASM
+names:
+  dsb ish
+  prfm pldl1keep, [x0]
+  ptrue p0.s, vl8
+  b names
+  ret
+.size names, .-names
+ASM
+                  ))
+     (check-equal? (parse-results-error-count results) 0)
+     (match-define (list dsb prfm ptrue b _) (instructions results))
+     (check-true (ast-name? (car (ast-ins-operands dsb))))
+     (check-true (ast-name? (car (ast-ins-operands prfm))))
+     (check-true (ast-name? (cadr (ast-ins-operands ptrue))))
+     (check-true (ast-label? (car (ast-ins-operands b))))
+     (parameterize ([current-emit-config apple-emit-config])
+       (check-equal? (string-trim (emit-instruction dsb)) "dsb ish")
+       (check-equal? (string-trim (emit-instruction prfm)) "prfm pldl1keep, [x0]")))
+
+   (test-case "SME ZA/ZT0, MOPS and PSEL operands become ast-form and print as written"
+     (define lines
+       '("mova za0h.b[w12, 1], p1/m, z1.b" "fmla za.s[w8, 0, vgx2], { z0.s, z1.s }, z2.s"
+         "ld1q { za0h.q[w12, 0] }, p1/z, [x0]" "zero { zt0 }" "cpyfp [x0]!, [x1]!, x2!"
+         "psel p1, p2, p3.d[w12, 1]"))
+     (define results
+       (parse-gnu (string-append "sme:\n" (string-join (map (lambda (l) (string-append "  " l)) lines) "\n")
+                                 "\n  ret\n.size sme, .-sme\n")))
+     (check-equal? (parse-results-error-count results) 0)
+     (define inss (drop-right (instructions results) 1))
+     (check-true (ast-form? (car (ast-ins-operands (car inss)))))
+     (check-equal? (for/list ([i (in-list inss)]) (string-trim (emit-instruction i))) lines)
+     (define bad (parse-gnu "f:\n  mova za0h.b[w.i, 1], p1/m, z1.b\n  ret\n.size f, .-f\n"))
+     (check-equal? (parse-results-error-count bad) 1))
+
+   (test-case "list index in rktasm spelling {..}@n; a line no MRS encoding matches is rejected even with a form operand"
+     (define ok (parse-gnu "f:\n  ld1 {v0.s}@1, [x0], #4\n  ret\n.size f, .-f\n"))
+     (check-equal? (parse-results-error-count ok) 0)
+     (check-equal? (map ast-reg-index (ast-reglist-regs (car (ast-ins-operands (car (instructions ok)))))) '(1))
+     (for ([l (list "ld1 {v0.s}@1, [x0], #8" "mova za0h.b[w12, 1:2], p1/m, z1.b")])
+       (define bad (parse-gnu (format "f:\n  ~a\n  ret\n.size f, .-f\n" l)))
+       (check-equal? (parse-results-error-count bad) 1 l)))
 
    (test-case "GNU relocation expressions lower to existing label reloc AST"
      (define results

@@ -51,6 +51,28 @@ instruction-spec.rktd (核心)
    ("imm12" (imm-range 0 4095 1))))
 ```
 
+逻辑立即数编码 (`*_log_imm`, 操作数 `imm__bitmask_x/w`) 的 N:immr:imms 是位掩码的
+编码而非取值范围, 生成器以一条 `bitmask-imm` 约束代替 immr/imms 的 `imm-range`:
+
+```scheme
+("AND_64_log_imm" and "SP, XZR, UInteger"
+  (("Rn" (reg-range 0 31))
+   ("Rd" (reg-range 0 31))
+   ("imm__bitmask" (bitmask-imm 64))) ...)
+```
+
+SVE 逻辑立即数 (`and/orr/eor/dupm` 的 `imm13`) 写作 `(bitmask-imm elem)`: 位宽取 Z
+寄存器的元素大小 (.b/.h/.s/.d → 8/16/32/64), 由 validator 按操作数代入。
+
+带 ≥2 个 imm* 字段的编码与立即数移位编码另有按操作数位置的约束 `("@N" ...)`
+(N 与 validator 的第 N 个操作数同号), validator 遇到 `@` 键时只按位置取约束;
+移位量写作 `(shift-imm left|right)`, 按操作数中最小的元素大小代入范围。
+
+32 位位域/提取编码 (sf='0' 且 N='0': UBFM/SBFM/BFM/EXTR 的 W 形式) 的 immr/imms
+在 MRS 中仍写作 6 位任意值, 生成器按 ARM ARM 收窄为 `(imm-range 0 31 1)`。
+
+文件末尾有一段手工追加的 movz/movk 带 shift 变体, 重新生成时须保留。
+
 ### cached/index-layer1.rktd
 
 助记符到 Layer1 类的索引。
@@ -99,7 +121,7 @@ instruction-spec.rktd (核心)
 
 ```bash
 # 生成 instruction-spec.rktd (唯一核心文件)
-racket syntax/gen-instruction-spec.rkt
+racket driver/gen-instruction-spec.rkt
 
 # 可选参数:
 #   -j <path>  指定 Instructions.json 路径
@@ -110,7 +132,7 @@ racket syntax/gen-instruction-spec.rkt
 
 ```bash
 # 从 instruction-spec.rktd 重建所有缓存
-racket syntax/gen-cached.rkt
+racket driver/gen-cached.rkt
 
 # 可选参数:
 #   -s <path>  指定 instruction-spec.rktd 路径
@@ -121,10 +143,10 @@ racket syntax/gen-cached.rkt
 
 ```bash
 # 1. 从 MRS JSON 提取核心数据
-racket syntax/gen-instruction-spec.rkt
+racket driver/gen-instruction-spec.rkt
 
 # 2. 重建所有缓存
-racket syntax/gen-cached.rkt
+racket driver/gen-cached.rkt
 ```
 
 ## Layer 计算规则
@@ -161,7 +183,7 @@ Layer2 签名通过 `layer2->layer1` 计算结构类：
 - 助记符数: 1527
 - Layer1 类: 13 种
 - Layer2 签名: ~200 种
-- Layer3 约束类型: 6 种
+- Layer3 约束类型: 7 种
 
 ## 旧文件迁移
 

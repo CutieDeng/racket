@@ -1,11 +1,12 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 (require rackunit
          rackunit/text-ui
-         "../parser/frontend.rkt"
-         "../semantic/control-flow.rkt"
-         "../pipeline/pipeline.rkt"
-         "../pipeline/regalloc/abi-config.rkt")
+         "../parser/component/frontend.rkt"
+         "../semantic/util/control-flow.rkt"
+         "../pipeline/component/pipeline.rkt"
+         "../pipeline/util/regalloc/abi-config.rkt")
 
 (define (source->fn source)
   (define parsed (parse-string source #:validate? #f))

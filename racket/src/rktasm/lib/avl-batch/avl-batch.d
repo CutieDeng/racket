@@ -122,14 +122,14 @@
   (ld1d {z1.D} p0/z [x.buf])
 
   ;; z0 = dup(root) — 所有 lane 从同一 root 开始
-  (dup z0.D w.root)
+  (dup z0.D x.root)
 
   ;; z5 = -1 sentinel (via .S fill)
   (mvn w.neg wzr)
   (dup z5.S w.neg)
 
   ;; z6 = 0 (dup_mask: 0=新key)
-  (dup z6.D w.zero)
+  (dup z6.D x.zero)
 
   ;; p1 = active lanes (cur != -1)
   (cmpne p1.D p0/z z0.D z5.D)

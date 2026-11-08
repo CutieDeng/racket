@@ -1,15 +1,16 @@
 #!/usr/bin/env racket
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; gen-asm.rkt - 从 DSL 生成 SHA1 汇编代码
 
-(require "../parser/frontend.rkt"
-         "../parser/ast.rkt"
-         "../semantic/control-flow.rkt"
-         "../semantic/inline.rkt"
-         "../pipeline/pipeline.rkt"
-         "../pipeline/regalloc/abi-config.rkt"
-         "../codegen/emit.rkt")
+(require "../parser/component/frontend.rkt"
+         "../parser/util/ast.rkt"
+         "../semantic/util/control-flow.rkt"
+         "../semantic/util/inline.rkt"
+         "../pipeline/component/pipeline.rkt"
+         "../pipeline/util/regalloc/abi-config.rkt"
+         "../codegen/component/emit.rkt")
 
 (define (main args)
   (define use-apple-config?

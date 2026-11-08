@@ -1,4 +1,5 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; ============================================================
 ;; test/frame-directive-test.rkt — M3 `.frame` + 变长 `.alloca`
@@ -20,7 +21,7 @@
          racket/runtime-path
          racket/file)
 
-(require (only-in "../cli/as.rkt" assemble))   ; in-process 汇编
+(require (only-in "../assembler/component/assemble.rkt" assemble))   ; in-process 汇编
 (define-runtime-path rktasm-root "..")
 
 ;; 汇编一段 GNU 语法源, 返回发射的汇编文本。

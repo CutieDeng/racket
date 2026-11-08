@@ -1,10 +1,11 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 (require rackunit
          rackunit/text-ui
-         "../parser/ast.rkt"
-         "../parser/parser.rkt"
-         "../syntax/validator.rkt")
+         "../parser/util/ast.rkt"
+         "../parser/util/parser.rkt"
+         "../syntax/component/validator.rkt")
 
 ;; validator 通过相对路径加载数据文件，确保 cwd 为项目根目录
 (define project-root
@@ -193,6 +194,189 @@
       (check-true (validation-result? result))))
 
    ;; --------------------------------------------------------
+   ;; validate-instruction: 逻辑立即数
+   ;; --------------------------------------------------------
+   (test-suite
+    "validate-instruction: 逻辑立即数"
+
+    (test-case "合法位掩码: 负数、uint64 视图、>63"
+      (for ([ins (list (make-ins 'and (xreg 0) (xreg 0) (imm -16))
+                       (make-ins 'and (xreg 0) (xreg 0) (imm #xfffffffffffffff0))
+                       (make-ins 'and (xreg 0) (xreg 1) (imm #xff))
+                       (make-ins 'and sp (xreg 0) (imm -16))
+                       (make-ins 'and (wreg 0) (wreg 0) (imm -16))
+                       (make-ins 'and (wreg 0) (wreg 0) (imm #xfffffff0))
+                       (make-ins 'orr (xreg 0) (xreg 1) (imm #x5555555555555555))
+                       (make-ins 'eor (xreg 0) (xreg 0) (imm -16))
+                       (make-ins 'ands (xreg 0) (xreg 0) (imm -16))
+                       (make-ins 'tst (xreg 0) (imm -16))
+                       (make-ins 'tst (xreg 0) (imm 15))
+                       (make-ins 'tst (wreg 0) (imm #xff)))])
+        (check-true (validation-ok? (validate-instruction ins))
+                    (format "~a" (ast->string ins)))))
+
+    (test-case "不可编码: 0、全 1、非连续、32 位越界"
+      (for ([ins (list (make-ins 'and (xreg 0) (xreg 0) (imm 0))
+                       (make-ins 'and (xreg 0) (xreg 0) (imm 5))
+                       (make-ins 'and (xreg 0) (xreg 0) (imm -1))
+                       (make-ins 'and (wreg 0) (wreg 0) (imm #xffffffff))
+                       (make-ins 'and (wreg 0) (wreg 0) (imm #x1fffffff0))
+                       (make-ins 'orr (xreg 0) (xreg 0) (imm #x12345))
+                       (make-ins 'tst (xreg 0) (imm 0)))])
+        (define result (validate-instruction ins))
+        (check-true (validation-error? result) (format "~a" (ast->string ins)))
+        (check-true (string-contains? (or (validation-result-error-message result) "")
+                                      "逻辑立即数")
+                    (format "~a: ~a" (ast->string ins) (validation-result-error-message result)))))
+
+    (test-case "bic 立即数 (取反后编码)"
+      (for ([ins (list (make-ins 'bic (xreg 0) (xreg 0) (imm 15))
+                       (make-ins 'bic (wreg 0) (wreg 0) (imm 15))
+                       (make-ins 'bic (wreg 0) (wreg 0) (imm #xfffffff0))
+                       (make-ins 'bic (xreg 0) (xreg 0) (imm #xfffffffffffffff0)))])
+        (check-true (validation-ok? (validate-instruction ins))
+                    (format "~a" (ast->string ins))))
+      (for ([ins (list (make-ins 'bic (xreg 0) (xreg 0) (imm 0))
+                       (make-ins 'bic (xreg 0) (xreg 0) (imm -1))
+                       (make-ins 'bic (xreg 0) (xreg 0) (imm 5)))])
+        (check-true (validation-error? (validate-instruction ins))
+                    (format "~a" (ast->string ins)))))
+
+    (test-case "orn/eon/bics 立即数: GNU as 不支持, 拒绝并给出改写"
+      (for ([ins (list (make-ins 'orn (xreg 0) (xreg 1) (imm 15))
+                       (make-ins 'eon (wreg 0) (wreg 1) (imm 15))
+                       (make-ins 'bics (xreg 0) (xreg 0) (imm -16)))]
+            [expect (list "orr x0, x1, #0xfffffffffffffff0"
+                          "eor w0, w1, #0xfffffff0"
+                          "ands x0, x0, #0xf")])
+        (define result (validate-instruction ins))
+        (check-true (validation-error? result) (format "~a" (ast->string ins)))
+        (define msg (first-smart-suggestion result))
+        (check-not-false msg (format "~a" (ast->string ins)))
+        (check-true (and msg (string-contains? msg expect)) (format "~a" msg))))
+
+    (test-case "SVE: 位宽取 Zd 元素大小"
+      (for ([ins (list (make-ins 'and (zreg 0 'd) (zreg 0 'd) (imm #xff00ff00ff00ff00))
+                       (make-ins 'and (zreg 0 'd) (zreg 0 'd) (imm -16))
+                       (make-ins 'orr (zreg 1 's) (zreg 1 's) (imm #xfffffff0))
+                       (make-ins 'eor (zreg 2 'h) (zreg 2 'h) (imm #x0f0f))
+                       (make-ins 'and (zreg 3 'b) (zreg 3 'b) (imm #xf0))
+                       (make-ins 'and (zreg 3 'b) (zreg 3 'b) (imm -16))
+                       (make-ins 'dupm (zreg 4 'd) (imm #x5555555555555555))
+                       (make-ins 'dupm (zreg 4 's) (imm #xff00ff00))
+                       (make-ins 'bic (zreg 5 'd) (zreg 5 'd) (imm 15))
+                       (make-ins 'orn (zreg 5 'h) (zreg 5 'h) (imm #xff))
+                       (make-ins 'eon (zreg 5 'b) (zreg 5 'b) (imm 1)))])
+        (check-true (validation-ok? (validate-instruction ins))
+                    (format "~a" (ast->string ins))))
+      (for ([ins (list (make-ins 'and (zreg 0 'd) (zreg 0 'd) (imm 0))
+                       (make-ins 'and (zreg 0 'd) (zreg 0 'd) (imm 5))
+                       (make-ins 'and (zreg 0 'b) (zreg 0 'b) (imm #xff))
+                       (make-ins 'and (zreg 0 'b) (zreg 0 'b) (imm #x100))
+                       (make-ins 'orr (zreg 0 'h) (zreg 0 'h) (imm #x10000))
+                       (make-ins 'dupm (zreg 0 's) (imm #x100000000))
+                       (make-ins 'bic (zreg 0 'b) (zreg 0 'b) (imm #xff)))])
+        (define result (validate-instruction ins))
+        (check-true (validation-error? result) (format "~a" (ast->string ins)))))
+
+    (test-case "mov 立即数: movz/movn 单段或 orr 位掩码"
+      (for ([ins (list (make-ins 'mov (xreg 1) (imm -16))
+                       (make-ins 'mov (xreg 0) (imm 1234))
+                       (make-ins 'mov (xreg 0) (imm #x12340000))
+                       (make-ins 'mov (xreg 0) (imm #xffff1234ffffffff))
+                       (make-ins 'mov (xreg 0) (imm #x5555555555555555))
+                       (make-ins 'mov (wreg 0) (imm #xfffffff0))
+                       (make-ins 'mov (wreg 0) (imm -1)))])
+        (check-true (validation-ok? (validate-instruction ins))
+                    (format "~a" (ast->string ins))))
+      (for ([ins (list (make-ins 'mov (xreg 0) (imm #x12345))
+                       (make-ins 'mov (xreg 0) (imm #x12345678))
+                       (make-ins 'mov (wreg 0) (imm #x100000000))
+                       (make-ins 'mov (wreg 0) (imm #x12345)))])
+        (define result (validate-instruction ins))
+        (check-true (validation-error? result) (format "~a" (ast->string ins)))
+        (check-true (string-contains? (or (validation-result-error-message result) "") "mov")
+                    (format "~a" (validation-result-error-message result)))))
+
+    (test-case "SVE mov 立即数: dup 或 dupm (SVEMoveMaskPreferred)"
+      (for ([ins (list (make-ins 'mov (zreg 0 'b) (imm -1))
+                       (make-ins 'mov (zreg 0 'b) (imm 255))
+                       (make-ins 'mov (zreg 0 'h) (imm #x7f00))
+                       (make-ins 'mov (zreg 0 's) (imm -128))
+                       (make-ins 'mov (zreg 0 'd) (imm #xfffffffffffffff0))
+                       (make-ins 'mov (zreg 0 's) (imm #xfff0ffff)))])
+        (check-true (validation-ok? (validate-instruction ins))
+                    (format "~a" (ast->string ins))))
+      (for ([ins (list (make-ins 'mov (zreg 0 'd) (imm #x12345))
+                       (make-ins 'mov (zreg 0 'b) (imm -256))
+                       (make-ins 'mov (zreg 0 'd) (imm #x5555555555555555))
+                       (make-ins 'mov (zreg 0 's) (imm #xff00ff00)))])
+        (check-true (validation-error? (validate-instruction ins))
+                    (format "~a" (ast->string ins))))))
+
+   ;; --------------------------------------------------------
+   ;; 按操作数位置的立即数约束 (多立即数字段 / 立即数移位)
+   ;; --------------------------------------------------------
+   (test-suite
+    "validate-instruction: 立即数移位与多字段立即数"
+
+    (test-case "移位量范围取决于元素大小与方向"
+      (define (ok? ins) (validation-ok? (validate-instruction ins)))
+      (for ([ins (list (make-ins 'ushr (vreg 0 '4s) (vreg 1 '4s) (imm 25))
+                       (make-ins 'ushr (vreg 0 '4s) (vreg 1 '4s) (imm 32))
+                       (make-ins 'ushr (vreg 0 '16b) (vreg 1 '16b) (imm 8))
+                       (make-ins 'shl (vreg 0 '2d) (vreg 1 '2d) (imm 63))
+                       (make-ins 'shl (vreg 0 '8b) (vreg 1 '8b) (imm 0))
+                       (make-ins 'sshll (vreg 0 '8h) (vreg 1 '8b) (imm 7))
+                       (make-ins 'shrn (vreg 0 '8b) (vreg 1 '8h) (imm 8))
+                       (make-ins 'sshr (dreg 0) (dreg 1) (imm 64))
+                       (make-ins 'asr (zreg 0 's) (zreg 1 's) (imm 32))
+                       (make-ins 'lsl (zreg 0 'b) (zreg 1 'b) (imm 7)))])
+        (check-true (ok? ins) (format "~a" (ast->string ins))))
+      (for ([ins (list (make-ins 'ushr (vreg 0 '4s) (vreg 1 '4s) (imm 33))
+                       (make-ins 'ushr (vreg 0 '4s) (vreg 1 '4s) (imm 0))
+                       (make-ins 'ushr (vreg 0 '16b) (vreg 1 '16b) (imm 9))
+                       (make-ins 'shl (vreg 0 '2d) (vreg 1 '2d) (imm 64))
+                       (make-ins 'sshll (vreg 0 '8h) (vreg 1 '8b) (imm 8))
+                       (make-ins 'shrn (vreg 0 '8b) (vreg 1 '8h) (imm 9))
+                       (make-ins 'asr (zreg 0 's) (zreg 1 's) (imm 33))
+                       (make-ins 'lsl (zreg 0 'b) (zreg 1 'b) (imm 8)))])
+        (check-false (ok? ins) (format "~a" (ast->string ins)))))
+
+    (test-case "多字段立即数: addg/ext/index"
+      (define (ok? ins) (validation-ok? (validate-instruction ins)))
+      (check-true (ok? (make-ins 'addg (xreg 0) (xreg 1) (imm 1008) (imm 15))))
+      (check-false (ok? (make-ins 'addg (xreg 0) (xreg 1) (imm 20) (imm 3))))
+      (check-false (ok? (make-ins 'addg (xreg 0) (xreg 1) (imm 16) (imm 16))))
+      (check-true (ok? (make-ins 'ext (zreg 0 'b) (zreg 0 'b) (zreg 1 'b) (imm 255))))
+      (check-false (ok? (make-ins 'ext (zreg 0 'b) (zreg 0 'b) (zreg 1 'b) (imm 256))))
+      (check-true (ok? (make-ins 'index (zreg 0 's) (imm -16) (imm 15))))
+      (check-false (ok? (make-ins 'index (zreg 0 's) (imm -17) (imm 1))))))
+
+   ;; --------------------------------------------------------
+   ;; 绑定操作数 (同一汇编符号且同一寄存器字段)
+   ;; --------------------------------------------------------
+   (test-suite
+    "validate-instruction: 绑定操作数"
+
+    (test-case "破坏性操作须同一寄存器"
+      (define (ok? ins) (validation-ok? (validate-instruction ins)))
+      (check-true (ok? (make-ins 'and (zreg 0 'd) (zreg 0 'd) (imm 15))))
+      (check-false (ok? (make-ins 'and (zreg 0 'd) (zreg 1 'd) (imm 15))))
+      (check-true (ok? (make-ins 'fadda (dreg 0) (preg 0) (dreg 0) (zreg 1 'd))))
+      (check-false (ok? (make-ins 'fadda (dreg 0) (preg 0) (dreg 1) (zreg 1 'd))))
+      (check-true (ok? (make-ins 'clasta (wreg 0) (preg 0) (wreg 0) (zreg 1 's))))
+      (check-false (ok? (make-ins 'clasta (wreg 0) (preg 0) (wreg 1) (zreg 1 's)))))
+
+    (test-case "<V><d>, <V><n> 与 <Ws>, <W(s+1)> 不是绑定"
+      (define (ok? ins) (validation-ok? (validate-instruction ins)))
+      (check-true (ok? (make-ins 'sqshl (ast-reg 'b 0 #f #f #f #f no-srcloc)
+                                 (ast-reg 'b 1 #f #f #f #f no-srcloc) (imm 1))))
+      (check-true (ok? (make-ins 'scvtf (ast-reg 'h 0 #f #f #f #f no-srcloc)
+                                 (ast-reg 'h 1 #f #f #f #f no-srcloc) (imm 1))))
+      (check-true (ok? (make-ins 'fmulx (sreg 0) (sreg 1) (ast-reg 'v 2 #f 1 's #f no-srcloc))))))
+
+   ;; --------------------------------------------------------
    ;; validation-hint 结构
    ;; --------------------------------------------------------
    (test-suite
@@ -323,7 +507,7 @@
         (filter (lambda (h) (eq? (validation-hint-kind h) 'type-mismatch)) hints))
       (check-equal? (length mismatch-hints) 1)
       (check-equal? (validation-hint-data (car mismatch-hints))
-                    '(2 simd-v simd-scalar)))
+                    '(2 simd-vector simd-scalar)))
 
     (test-case "mov v0.4s, w1 建议使用 ins/dup"
       (define ins (make-ins 'mov (vreg 0 '4s) (wreg 1)))
@@ -351,13 +535,20 @@
       (check-true (or (string-contains? msg "lane")
                       (string-contains? msg "fmov"))))
 
-    (test-case "ins v0.4s, x1 提示 GPR 源应为 w 寄存器"
-      (define ins (make-ins 'ins (vreg 0 '4s) (xreg 1)))
-      (define result (validate-instruction ins))
-      (check-true (validation-error? result))
-      (define msg (first-smart-suggestion result))
-      (check-not-false msg)
-      (check-true (string-contains? msg "w 寄存器")))
+    (test-case "ins: GPR 源宽度随元素 (s 用 w, d 用 x), 目标须带下标"
+      (define (lane id elem idx) (ast-reg 'v id #f idx elem #f no-srcloc))
+      (define (msg-of r) (validation-result-error-message r))
+      (define r1 (validate-instruction (make-ins 'ins (lane 0 's 1) (xreg 1))))
+      (check-true (validation-error? r1))
+      (check-true (string-contains? (msg-of r1) "W 寄存器"))
+      (define r2 (validate-instruction (make-ins 'ins (lane 0 'd 1) (wreg 1))))
+      (check-true (validation-error? r2))
+      (check-true (string-contains? (msg-of r2) "X 寄存器"))
+      (check-true (validation-ok? (validate-instruction (make-ins 'ins (lane 0 'd 1) (xreg 1)))))
+      (check-true (validation-ok? (validate-instruction (make-ins 'ins (lane 0 's 1) (wreg 1)))))
+      (define r3 (validate-instruction (make-ins 'ins (vreg 0 '4s) (wreg 1))))
+      (check-true (validation-error? r3))
+      (check-true (string-contains? (msg-of r3) "第 1 个操作数")))
 
     (test-case "sha1h s0, w1 提示先 fmov 到 s"
       (define ins (make-ins 'sha1h (sreg 0) (wreg 1)))
@@ -394,7 +585,7 @@
 ;; ============================================================
 ;; 需要引入 imm-range 以测试 constraint hint
 ;; ============================================================
-(require "../syntax/constraint.rkt")
+(require "../syntax/util/constraint.rkt")
 
 ;; ============================================================
 ;; 执行

@@ -1,12 +1,43 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 (require rackunit
          rackunit/text-ui
-         "../syntax/constraint.rkt")
+         "../syntax/util/constraint.rkt")
 
 ;; ============================================================
 ;; syntax/constraint.rkt 单元测试
 ;; ============================================================
+
+;; 逻辑立即数对照表: 按 ARM ARM DecodeBitMasks 正向枚举 (N, immr, imms)
+(define (decode-bit-masks n imms immr width)
+  (define len (sub1 (integer-length (bitwise-ior (arithmetic-shift n 6)
+                                                 (bitwise-xor imms #x3f)))))
+  (and (>= len 1)
+       (let* ([levels (sub1 (arithmetic-shift 1 len))]
+              [s (bitwise-and imms levels)]
+              [r (bitwise-and immr levels)]
+              [esize (arithmetic-shift 1 len)])
+         (and (< s levels)
+              (<= esize width)
+              (let* ([welem (sub1 (arithmetic-shift 1 (add1 s)))]
+                     [mask (sub1 (arithmetic-shift 1 esize))]
+                     [rot (bitwise-and (bitwise-ior (arithmetic-shift welem (- r))
+                                                    (arithmetic-shift welem (- esize r)))
+                                       mask)])
+                (for/fold ([acc 0]) ([_ (in-range (quotient width esize))])
+                  (bitwise-ior (arithmetic-shift acc esize) rot)))))))
+
+(define (bitmask-value-set width)
+  (for*/set ([n (in-range (if (= width 64) 2 1))]
+             [immr (in-range 64)]
+             [imms (in-range 64)]
+             [v (in-value (decode-bit-masks n imms immr width))]
+             #:when v)
+    v))
+
+(define bitmask-values-64 (bitmask-value-set 64))
+(define bitmask-values-32 (bitmask-value-set 32))
 
 (define constraint-tests
   (test-suite
@@ -36,6 +67,65 @@
     (test-case "非数字输入"
       (check-false (check-reg-range 'x0 0 31))
       (check-false (check-reg-range "0" 0 31))))
+
+   ;; --------------------------------------------------------
+   ;; check-bitmask-imm
+   ;; --------------------------------------------------------
+   (test-suite
+    "check-bitmask-imm"
+
+    (test-case "全部合法值: 正向 DecodeBitMasks 枚举"
+      (check-equal? (set-count bitmask-values-64) 5334)
+      (check-equal? (set-count bitmask-values-32) 1302)
+      (for ([v (in-set bitmask-values-64)])
+        (check-true (logical-imm-encodable? v 64) (format "~x" v)))
+      (for ([v (in-set bitmask-values-32)])
+        (check-true (logical-imm-encodable? v 32) (format "~x" v))))
+
+    (test-case "近邻值: 合法值翻转一位"
+      (for* ([(vals width) (in-parallel (list bitmask-values-64 bitmask-values-32)
+                                        '(64 32))]
+             [v (in-set vals)]
+             [i (in-range width)])
+        (define w (bitwise-xor v (arithmetic-shift 1 i)))
+        (check-equal? (logical-imm-encodable? w width) (set-member? vals w)
+                      (format "~x/~a" w width))))
+
+    (test-case "伪随机值"
+      (random-seed 20261102)
+      (for ([_ (in-range 20000)])
+        (define v (for/fold ([acc 0]) ([_ (in-range 4)])
+                    (+ (* acc 65536) (random 65536))))
+        (check-equal? (logical-imm-encodable? v 64) (set-member? bitmask-values-64 v))
+        (define w (bitwise-and v #xffffffff))
+        (check-equal? (logical-imm-encodable? w 32) (set-member? bitmask-values-32 w))))
+
+    (test-case "文字写法: 负数与 uint64 视图"
+      (check-true (check-bitmask-imm -16 64))
+      (check-true (check-bitmask-imm #xfffffffffffffff0 64))
+      (check-true (check-bitmask-imm -16 32))
+      (check-true (check-bitmask-imm #xfffffff0 32))
+      (check-true (check-bitmask-imm #xfffffffffffffff0 32))
+      (check-true (check-bitmask-imm #xff 64))
+      (check-true (check-bitmask-imm (- (expt 2 63)) 64))
+      ;; clang 按模 2^64 解释负数文字: -(2^63+1) ≡ 0x7fffffffffffffff, -(2^64-1) ≡ 1
+      (check-true (check-bitmask-imm (- -1 (expt 2 63)) 64))
+      (check-true (check-bitmask-imm (- 1 (expt 2 64)) 64)))
+
+    (test-case "文字写法: 不可编码或越界"
+      (check-false (check-bitmask-imm 0 64))
+      (check-false (check-bitmask-imm 5 64))
+      (check-false (check-bitmask-imm -1 64))
+      (check-false (check-bitmask-imm -1 32))
+      (check-false (check-bitmask-imm #xffffffff 32))
+      (check-false (check-bitmask-imm #x1fffffff0 32))
+      (check-false (check-bitmask-imm (expt 2 64) 64))
+      (check-false (check-bitmask-imm (- (expt 2 64)) 64))
+      (check-false (check-bitmask-imm 'imm 64)))
+
+    (test-case "validate-constraint 分发"
+      (check-true (validate-constraint (bitmask-imm 64) -16))
+      (check-false (validate-constraint (bitmask-imm 64) 0))))
 
    ;; --------------------------------------------------------
    ;; check-imm-range

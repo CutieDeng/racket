@@ -1,4 +1,5 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; ============================================================
 ;; test/abi-test.rkt - ABI 系统测试
@@ -6,8 +7,8 @@
 
 (require rackunit
          rackunit/text-ui
-         "../pipeline/regalloc/abi.rkt"
-         "../pipeline/regalloc/abi-config.rkt"
+         "../pipeline/component/regalloc/abi.rkt"
+         "../pipeline/component/regalloc/abi-config.rkt"
          racket/intbits)
 
 ;; 初始化配置文件路径

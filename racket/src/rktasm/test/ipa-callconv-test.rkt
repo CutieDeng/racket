@@ -1,17 +1,18 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 (require rackunit
          rackunit/text-ui
-         "../parser/frontend.rkt"
-         "../parser/ast.rkt"
-         "../semantic/control-flow.rkt"
-         "../semantic/inline.rkt"
-         "../semantic/function-clone.rkt"
-         "../semantic/ipa-callconv.rkt"
-         "../pipeline/regalloc/abi-config.rkt"
+         "../parser/component/frontend.rkt"
+         "../parser/util/ast.rkt"
+         "../semantic/util/control-flow.rkt"
+         "../semantic/util/inline.rkt"
+         "../semantic/util/function-clone.rkt"
+         "../semantic/util/ipa-callconv.rkt"
+         "../pipeline/component/regalloc/abi-config.rkt"
          racket/pvector
          racket/intmap
-         (prefix-in cli: "../cli/as.rkt"))
+         (prefix-in cli: "../assembler/component/assemble.rkt"))
 
 (define (ok-items results)
   (for/list ([r (in-list (parse-results-items results))]
@@ -475,19 +476,21 @@ entry:
 ASM
                      out))
           #:exists 'truncate/replace)
-        (parameterize ([cli:input-syntax 'gnu]
-                       [cli:ipa-callconv-candidate-abis '(fast20)]
-                       [cli:ipa-callconv-min-savings 1]
-                       [cli:ipa-callconv-report #f]
-                       [default-abi-name #f])
-          (define parse-result (cli:run-parse-stage path))
+        (parameterize ([default-abi-name #f])
+          (define opts (struct-copy cli:as-options cli:default-as-options
+                                    [input-syntax 'gnu]
+                                    [ipa-callconv-candidate-abis '(fast20)]
+                                    [ipa-callconv-min-savings 1]
+                                    [ipa-callconv-report? #f]))
+          (define parse-result (cli:run-parse-stage path opts))
           (check-equal? (pvector-length (cli:parse-stage-result-errors parse-result)) 0)
           (define cfg-result
-            (cli:run-cfg-stage (cli:parse-stage-result-items parse-result) path))
+            (cli:run-cfg-stage (cli:parse-stage-result-items parse-result) path opts))
           (check-equal? (pvector-length (cli:cfg-stage-result-errors cfg-result)) 0)
           (define regalloc-result
             (cli:run-regalloc-stage (cli:cfg-stage-result-cfg cfg-result)
-                                    (cli:cfg-stage-result-functions cfg-result)))
+                                    (cli:cfg-stage-result-functions cfg-result)
+                                    opts))
           (check-equal? (pvector-length (cli:regalloc-stage-result-errors regalloc-result)) 0)
           (define app-fn
             (for/first ([fn (in-list (cli:regalloc-stage-result-functions regalloc-result))]
@@ -528,18 +531,20 @@ entry:
 ASM
                      out))
           #:exists 'truncate/replace)
-        (parameterize ([cli:input-syntax 'gnu]
-                       [cli:ipa-callconv-candidate-abis '()]
-                       [cli:ipa-callconv-report #f]
-                       [default-abi-name #f])
-          (define parse-result (cli:run-parse-stage path))
+        (parameterize ([default-abi-name #f])
+          (define opts (struct-copy cli:as-options cli:default-as-options
+                                    [input-syntax 'gnu]
+                                    [ipa-callconv-candidate-abis '()]
+                                    [ipa-callconv-report? #f]))
+          (define parse-result (cli:run-parse-stage path opts))
           (check-equal? (pvector-length (cli:parse-stage-result-errors parse-result)) 0)
           (define cfg-result
-            (cli:run-cfg-stage (cli:parse-stage-result-items parse-result) path))
+            (cli:run-cfg-stage (cli:parse-stage-result-items parse-result) path opts))
           (check-equal? (pvector-length (cli:cfg-stage-result-errors cfg-result)) 0)
           (define regalloc-result
             (cli:run-regalloc-stage (cli:cfg-stage-result-cfg cfg-result)
-                                    (cli:cfg-stage-result-functions cfg-result)))
+                                    (cli:cfg-stage-result-functions cfg-result)
+                                    opts))
           (check-equal? (pvector-length (cli:regalloc-stage-result-errors regalloc-result)) 0)
           (define app-fn
             (for/first ([fn (in-list (cli:regalloc-stage-result-functions regalloc-result))]

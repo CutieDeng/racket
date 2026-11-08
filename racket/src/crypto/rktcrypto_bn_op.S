@@ -5,7 +5,7 @@
    one-word shift implicit. RSA-CRT (mod p/q) hot path at k=16.
    Source: asm/mont_mul_op16.asm
    Generator: RKTASM="$RKTASM" "$RACKET" asm/gen/opscan.rkt 16 asm/mont_mul_op16.asm
-   rktasm 0d08901f47: cli/as.rkt --gnu-input --apple --elim --default-abi aapcs64 --keep-comments --allow-sp-writes
+   rktasm 6ef490448c: cli/as.rkt --gnu-input --apple --elim --default-abi aapcs64 --keep-comments --allow-sp-writes
    Regenerate: asm/regen.sh regen bn_op   (gates: asm/tests/ diff + BASELINE.md ±2%)
    AArch64 dual-branch: __APPLE__ = Apple/Mach-O body (--gnu-input --apple --elim --default-abi aapcs64 --keep-comments --allow-sp-writes),
    else = ELF/GNU body (same instructions, ELF symbol syntax). */
@@ -3265,11 +3265,11 @@ Lbn_mul_mont_op16$entry:
     adc x12, x12, xzr
     mov x25, xzr
     ldr x22, [x3, #0]
-    subs x16, x11, x22
-    fmov d16, x16
+    subs x22, x11, x22
+    fmov d6, x22
     ldr x22, [x3, #8]
-    sbcs x16, x10, x22
-    fmov d17, x16
+    sbcs x22, x10, x22
+    fmov d5, x22
     ldr x22, [x3, #16]
     sbcs x30, x21, x22
     ldr x22, [x3, #24]
@@ -3287,27 +3287,27 @@ Lbn_mul_mont_op16$entry:
     ldr x22, [x3, #72]
     sbcs x23, x4, x22
     ldr x22, [x3, #80]
-    sbcs x16, x2, x22
-    fmov d18, x16
+    sbcs x22, x2, x22
+    fmov d4, x22
     ldr x22, [x3, #88]
-    sbcs x16, x1, x22
-    fmov d19, x16
+    sbcs x22, x1, x22
+    fmov d3, x22
     ldr x22, [x3, #96]
-    sbcs x16, x19, x22
-    fmov d20, x16
+    sbcs x22, x19, x22
+    fmov d2, x22
     ldr x22, [x3, #104]
-    sbcs x16, x15, x22
-    fmov d21, x16
+    sbcs x22, x15, x22
+    fmov d1, x22
     ldr x22, [x3, #112]
-    sbcs x16, x14, x22
-    fmov d22, x16
+    sbcs x22, x14, x22
+    fmov d0, x22
     ldr x22, [x3, #120]
     sbcs x3, x13, x22
     sbcs xzr, x12, xzr
-    fmov x16, d16
-    csel x11, x16, x11, CS
-    fmov x16, d17
-    csel x10, x16, x10, CS
+    fmov x12, d6
+    csel x11, x12, x11, CS
+    fmov x12, d5
+    csel x10, x12, x10, CS
     csel x12, x30, x21, CS
     csel x20, x29, x20, CS
     csel x9, x28, x9, CS
@@ -3316,16 +3316,16 @@ Lbn_mul_mont_op16$entry:
     csel x6, x25, x6, CS
     csel x5, x24, x5, CS
     csel x4, x23, x4, CS
-    fmov x16, d18
-    csel x22, x16, x2, CS
-    fmov x16, d19
-    csel x21, x16, x1, CS
-    fmov x16, d20
-    csel x19, x16, x19, CS
-    fmov x16, d21
-    csel x15, x16, x15, CS
-    fmov x16, d22
-    csel x2, x16, x14, CS
+    fmov x21, d4
+    csel x22, x21, x2, CS
+    fmov x2, d3
+    csel x21, x2, x1, CS
+    fmov x1, d2
+    csel x19, x1, x19, CS
+    fmov x1, d1
+    csel x15, x1, x15, CS
+    fmov x1, d0
+    csel x2, x1, x14, CS
     csel x1, x3, x13, CS
     str x11, [x0, #0]
     str x10, [x0, #8]
@@ -6607,11 +6607,11 @@ Lbn_mul_mont_op16$entry:
     adc x12, x12, xzr
     mov x25, xzr
     ldr x22, [x3, #0]
-    subs x16, x11, x22
-    fmov d16, x16
+    subs x22, x11, x22
+    fmov d6, x22
     ldr x22, [x3, #8]
-    sbcs x16, x10, x22
-    fmov d17, x16
+    sbcs x22, x10, x22
+    fmov d5, x22
     ldr x22, [x3, #16]
     sbcs x30, x21, x22
     ldr x22, [x3, #24]
@@ -6629,27 +6629,27 @@ Lbn_mul_mont_op16$entry:
     ldr x22, [x3, #72]
     sbcs x23, x4, x22
     ldr x22, [x3, #80]
-    sbcs x16, x2, x22
-    fmov d18, x16
+    sbcs x22, x2, x22
+    fmov d4, x22
     ldr x22, [x3, #88]
-    sbcs x16, x1, x22
-    fmov d19, x16
+    sbcs x22, x1, x22
+    fmov d3, x22
     ldr x22, [x3, #96]
-    sbcs x16, x19, x22
-    fmov d20, x16
+    sbcs x22, x19, x22
+    fmov d2, x22
     ldr x22, [x3, #104]
-    sbcs x16, x15, x22
-    fmov d21, x16
+    sbcs x22, x15, x22
+    fmov d1, x22
     ldr x22, [x3, #112]
-    sbcs x16, x14, x22
-    fmov d22, x16
+    sbcs x22, x14, x22
+    fmov d0, x22
     ldr x22, [x3, #120]
     sbcs x3, x13, x22
     sbcs xzr, x12, xzr
-    fmov x16, d16
-    csel x11, x16, x11, CS
-    fmov x16, d17
-    csel x10, x16, x10, CS
+    fmov x12, d6
+    csel x11, x12, x11, CS
+    fmov x12, d5
+    csel x10, x12, x10, CS
     csel x12, x30, x21, CS
     csel x20, x29, x20, CS
     csel x9, x28, x9, CS
@@ -6658,16 +6658,16 @@ Lbn_mul_mont_op16$entry:
     csel x6, x25, x6, CS
     csel x5, x24, x5, CS
     csel x4, x23, x4, CS
-    fmov x16, d18
-    csel x22, x16, x2, CS
-    fmov x16, d19
-    csel x21, x16, x1, CS
-    fmov x16, d20
-    csel x19, x16, x19, CS
-    fmov x16, d21
-    csel x15, x16, x15, CS
-    fmov x16, d22
-    csel x2, x16, x14, CS
+    fmov x21, d4
+    csel x22, x21, x2, CS
+    fmov x2, d3
+    csel x21, x2, x1, CS
+    fmov x1, d2
+    csel x19, x1, x19, CS
+    fmov x1, d1
+    csel x15, x1, x15, CS
+    fmov x1, d0
+    csel x2, x1, x14, CS
     csel x1, x3, x13, CS
     str x11, [x0, #0]
     str x10, [x0, #8]

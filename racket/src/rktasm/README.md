@@ -228,16 +228,23 @@ racket test/parser-test.rkt
 ```
 asmp/
 ├── cli/                    # 命令行工具
-│   ├── as.rkt              # 主汇编器入口
+│   ├── as.rkt              # 主汇编器入口 (垫片, 转发到 driver/as.rkt)
 │   ├── parse.rkt           # 解析器 CLI
 │   └── diagnose.rkt        # 诊断工具
+├── driver/                 # 程序入口
+│   ├── as.rkt              # 汇编器命令行 → as-options
+│   └── gen-instruction-spec.rkt # 读 MRS JSON, 写 instruction-spec.rktd
+├── assembler/              # 汇编器 (driver/as.rkt 的实现)
+│   ├── util/               # 设置 (options)、阶段计算 (stages)、诊断文本 (diagnostics)
+│   └── component/          # assemble.rkt: 读入、打印、写出; 库入口 assemble
 ├── parser/                 # 解析模块
 │   ├── frontend.rkt        # 高层解析接口
 │   ├── parser.rkt          # S-expression 解析器
 │   └── ast.rkt             # AST 定义
 ├── syntax/                 # 语法验证
 │   ├── validator.rkt       # 指令验证器
-│   └── spec.rkt            # 指令规格
+│   ├── spec.rkt            # 指令规格
+│   └── util/extract/instruction-spec.rkt # 从 MRS JSON 推导指令规格条目
 ├── semantic/               # 语义分析
 │   ├── control-flow.rkt    # 控制流图构建
 │   └── use-def.rkt         # use-def 分析
@@ -245,7 +252,8 @@ asmp/
 │   ├── pipeline.rkt        # 管线协调器
 │   └── regalloc/           # 寄存器分配
 ├── codegen/                # 代码生成
-│   └── emit.rkt            # ARM64 汇编输出
+│   ├── emit.rkt            # ARM64 汇编输出
+│   └── util/debug-reg-map.rkt # --debug-reg-map 注释与调试寄存器名
 ├── encode/                 # 指令编码
 ├── example/               # 示例代码
 ├── test/                   # 测试用例

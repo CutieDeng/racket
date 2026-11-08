@@ -1,4 +1,5 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; ============================================================
 ;; test/gnu-writer-test.rkt - gnu-writer (AST → GNU .asm 文本) 测试
@@ -23,9 +24,9 @@
 (require rackunit
          rackunit/text-ui
          racket/runtime-path
-         "../parser/gnu-writer.rkt"
-         "../parser/frontend.rkt"
-         "../parser/ast.rkt")
+         "../parser/component/gnu-writer.rkt"
+         "../parser/component/frontend.rkt"
+         "../parser/util/ast.rkt")
 
 ;; ------------------------------------------------------------
 ;; 样例程序: 覆盖全部构造器面

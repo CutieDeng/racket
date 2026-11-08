@@ -1,4 +1,5 @@
 #lang racket
+(require "../../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; ============================================================
 ;; test/save-load/test-save-load.rkt - save!/load! 端到端测试
@@ -8,13 +9,13 @@
 
 (require rackunit
          rackunit/text-ui
-         "../../parser/frontend.rkt"
-         "../../parser/ast.rkt"
-         "../../semantic/control-flow.rkt"
-         "../../semantic/inline.rkt"
-         "../../pipeline/pipeline.rkt"
-         "../../pipeline/regalloc/abi-config.rkt"
-         "../../codegen/emit.rkt")
+         "../../parser/component/frontend.rkt"
+         "../../parser/util/ast.rkt"
+         "../../semantic/util/control-flow.rkt"
+         "../../semantic/util/inline.rkt"
+         "../../pipeline/component/pipeline.rkt"
+         "../../pipeline/util/regalloc/abi-config.rkt"
+         "../../codegen/component/emit.rkt")
 
 ;; ============================================================
 ;; 辅助函数

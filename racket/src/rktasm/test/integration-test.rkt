@@ -1,4 +1,5 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; ============================================================
 ;; test/integration-test.rkt - 高级集成测试
@@ -11,15 +12,15 @@
 
 (require rackunit
          rackunit/text-ui
-         "../parser/frontend.rkt"
-         "../parser/ast.rkt"
-         "../semantic/control-flow.rkt"
-         "../semantic/inline.rkt"
-         "../pipeline/regalloc/abi.rkt"
-         "../pipeline/regalloc/abi-config.rkt"
-         "../pipeline/regalloc/abi-infer.rkt"
-         "../pipeline/pipeline.rkt"
-         "../codegen/emit.rkt"
+         "../parser/component/frontend.rkt"
+         "../parser/util/ast.rkt"
+         "../semantic/util/control-flow.rkt"
+         "../semantic/util/inline.rkt"
+         "../pipeline/util/regalloc/abi.rkt"
+         "../pipeline/component/regalloc/abi-config.rkt"
+         "../pipeline/component/regalloc/abi-infer.rkt"
+         "../pipeline/component/pipeline.rkt"
+         "../codegen/util/emit.rkt"
          racket/intbits
          racket/file)
 

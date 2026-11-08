@@ -32,7 +32,7 @@ asmp 一致分配并在汇编期校验**的共享寄存器集。本文提议把�
 
 ### 1.2 asmp 现有机制已拼出"数据面"（但缺抽象）
 
-调研（见 config/abi.rktd、semantic/inline.rkt、pipeline/regalloc/）确认现成能力：
+调研（见 config/abi.rktd、semantic/util/inline.rkt、pipeline/regalloc/）确认现成能力：
 
 - **自定义 ABI**（`abi.rktd`）：`(args …) (return …) (banned …) (preserved …)`，clobber = 派生
   的 caller-saved。
@@ -384,8 +384,8 @@ md5 用 SSA 重命名（A2）、bn_sqr 因帧指针+变长 alloca 被**拒绝**�
 **里程碑 M1（保守版，最小可用）** ✅ **已实现（2026-07-28）**：`.context NAME
 field=reg …` 声明 + `.function (context NAME)` import + 替换 pass（把命名虚拟寄存器
 `x.<field>` 替换为映射的物理寄存器，保 w/x 视图）+ 一致性/冲突校验。改动：
-`parser/ast.rkt`（'context directive kind）、`parser/gnu-parser.rkt`（解析 .context 与
-签名里的 context import）、`semantic/apply-contexts.rkt`（新，替换 pass + 校验）、
+`parser/util/ast.rkt`（'context directive kind）、`parser/component/gnu-parser.rkt`（解析 .context 与
+签名里的 context import）、`semantic/util/apply-contexts.rkt`（新，替换 pass + 校验）、
 `cli/as.rkt`（挂为 parse→CFG 之间的 stage 1.5）、`test/context-test.rkt`（9 用例）。
 **门禁全绿**：(1) asmp 全套 666 tests 通过（新增 9 context 用例，零回归——apply-contexts
 对无 context 代码是恒等）；(2) **字节等价**：p256 field-add 手写物理 vs `.context` 版
@@ -445,9 +445,9 @@ M1（`.context` 声明 + 替换 + 冲突校验）已实现。L1/L2 是叠在其�
 ### 10.1 L1 · 库层级（默认）—— 实现方案 ✅ **已实现（2026-07-28）**
 
 > **已实现**：解析 `(scope library|process|signal)`（默认 library）+ L1 校验（callee-saved
-> 上下文字段被 export 函数用却未 `.save` → 汇编期报错）。改动：`parser/gnu-parser.rkt`
+> 上下文字段被 export 函数用却未 `.save` → 汇编期报错）。改动：`parser/component/gnu-parser.rkt`
 > （`parse-context-directive` 解析 `(scope …)`，args 改为 `(list scope field-map)`）、
-> `semantic/apply-contexts.rkt`（collect-contexts 带 scope-registry、`callee-saved-lib-regmap`、
+> `semantic/util/apply-contexts.rkt`（collect-contexts 带 scope-registry、`callee-saved-lib-regmap`、
 > 主循环追踪 used/saved + `l1-check!`）、`test/context-test.rkt`（+5 L1 用例）。
 > **门禁全绿**：asmp 全套 **671 tests**；正向（`scope library`+`.save all`→自动 `stp x19`）；
 > **负向**（用 x19 漏 `.save all`→报错"上下文字段 's0' 落在 callee-saved 寄存器 x19，但
@@ -460,7 +460,7 @@ M1（`.context` 声明 + 替换 + 冲突校验）已实现。L1/L2 是叠在其�
 **目标**：上下文寄存器是库私有，asmp 自动处理 AAPCS64 边界（公开入口/出口、出库调用）。
 
 **关键复用**：`.save all` **已自动收集"函数实际用到的 callee-saved 寄存器"并生成
-prologue/epilogue + 栈槽**（`pipeline/regalloc/save-load.rkt:159`）。M1 替换后，若某上下文
+prologue/epilogue + 栈槽**（`pipeline/util/regalloc/save-load.rkt:159`）。M1 替换后，若某上下文
 字段落在 callee-saved（x19-x28 / v8-v15）且被 `export` 函数使用，**该函数只要写 `.save all`，
 边界保存已自动完成**——L1 的 callee-saved 边界处理**基本免费**。
 
@@ -479,7 +479,7 @@ prologue/epilogue + 栈槽**（`pipeline/regalloc/save-load.rkt:159`）。M1 替
      交程序员。**先做这个**（rktcrypto `_p256_*` 只有族内 `bl`，此情形不出现）。
    - **L1-完整**：自动在调用点插保存/恢复（复用 clobber-aware / spill 机制）。后做。
 4. **校验**：`export` 函数 import `scope library` 上下文却未保存它用到的 callee-saved 字段
-   → 报错（复用 `semantic/save-verify.rkt`）。
+   → 报错（复用 `semantic/component/save-verify.rkt`）。
 
 **rktcrypto 具体收益**：`jac_double_hw` 等现手写 `stp x19,x20,[sp,#16]` 保存 x19-x22
 （callee-saved，充当 r/p/q 指针 + 循环态）。把它们声明为 `scope library` 上下文字段 +
@@ -494,7 +494,7 @@ prologue/epilogue + 栈槽**（`pipeline/regalloc/save-load.rkt:159`）。M1 替
 **目标**：上下文寄存器经 `-ffixed` 进程级保留 → 跨任意调用稳定（连出库也免保存）+ 产出
 构建契约。
 
-**关键复用**：`semantic/public-abi.rkt` 已有 `public-abi-manifest` / `write-public-abi-manifest`
+**关键复用**：`semantic/component/public-abi.rkt` 已有 `public-abi-manifest` / `write-public-abi-manifest`
 / `public-c-header` / `write-public-c-header`——manifest/头生成基础设施现成。
 
 **实现步骤**：

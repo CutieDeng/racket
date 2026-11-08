@@ -1,4 +1,5 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; ============================================================
 ;; test/abi-infer-test.rkt - ABI 推断与有效 ABI 语义测试
@@ -6,14 +7,14 @@
 
 (require rackunit
          rackunit/text-ui
-         "../parser/frontend.rkt"
-         "../parser/ast.rkt"
-         "../semantic/control-flow.rkt"
-         "../pipeline/regalloc/abi.rkt"
-         "../pipeline/regalloc/abi-config.rkt"
-         "../pipeline/regalloc/abi-infer.rkt"
-         "../pipeline/regalloc/liveness.rkt"
-         "../pipeline/regalloc/interference.rkt"
+         "../parser/component/frontend.rkt"
+         "../parser/util/ast.rkt"
+         "../semantic/util/control-flow.rkt"
+         "../pipeline/util/regalloc/abi.rkt"
+         "../pipeline/component/regalloc/abi-config.rkt"
+         "../pipeline/component/regalloc/abi-infer.rkt"
+         "../pipeline/util/regalloc/liveness.rkt"
+         "../pipeline/util/regalloc/interference.rkt"
          racket/intbits)
 
 ;; 初始化配置文件路径

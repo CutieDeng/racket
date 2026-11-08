@@ -1,4 +1,5 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; ============================================================
 ;; test/inline-test.rkt - Inline 展开功能测试
@@ -16,13 +17,13 @@
 
 (require rackunit
          rackunit/text-ui
-         "../parser/frontend.rkt"
-         "../parser/ast.rkt"
-         "../semantic/control-flow.rkt"
-         "../semantic/inline.rkt"
+         "../parser/component/frontend.rkt"
+         "../parser/util/ast.rkt"
+         "../semantic/util/control-flow.rkt"
+         "../semantic/util/inline.rkt"
          racket/pvector
-         "../pipeline/pipeline.rkt"
-         "../codegen/emit.rkt")
+         "../pipeline/component/pipeline.rkt"
+         "../codegen/component/emit.rkt")
 
 ;; ============================================================
 ;; 辅助函数

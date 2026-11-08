@@ -1,12 +1,13 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 (require rackunit
          rackunit/text-ui
-         "../syntax/class.rkt"
-         "../syntax/variant.rkt"
-         "../syntax/diagnose.rkt"
-         "../parser/ast.rkt"
-         "../parser/parser.rkt")
+         "../syntax/util/class.rkt"
+         "../syntax/component/variant.rkt"
+         "../syntax/util/diagnose.rkt"
+         "../parser/util/ast.rkt"
+         "../parser/util/parser.rkt")
 
 ;; ============================================================
 ;; Syntax Class Diagnostic Tests

@@ -1,4 +1,5 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; ============================================================
 ;; test/for-unroll-test.rkt — compile-time `.for` loop unrolling
@@ -15,7 +16,7 @@
 
 (require rackunit
          rackunit/text-ui
-         "../parser/unroll.rkt")
+         "../parser/util/unroll.rkt")
 
 ;; expand a list of source line strings -> list of expanded line strings
 ;; (a "line" is (list text line-number prov); car is the text)

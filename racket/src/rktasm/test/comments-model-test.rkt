@@ -1,12 +1,13 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 (require rackunit
          rackunit/text-ui
-         "../parser/frontend.rkt"
-         "../parser/ast.rkt"
-         "../parser/comments.rkt"
-         "../pipeline/sched-model.rkt"
-         "../codegen/emit.rkt")
+         "../parser/component/frontend.rkt"
+         "../parser/util/ast.rkt"
+         "../parser/util/comments.rkt"
+         "../pipeline/component/sched-model.rkt"
+         "../codegen/component/emit.rkt")
 
 ;; ============================================================
 ;; 注释透传 (parser/comments.rkt + emit) 与调度模型外置
@@ -85,8 +86,7 @@
    (test-case "data/latency.rktd 与内置模型逐值一致"
      (parameterize ([current-sched-model (current-sched-model)])
        (define builtin (current-sched-model))
-       (resolve-sched-model! "latency")
-       (define loaded (current-sched-model))
+       (define loaded (load-sched-model "latency"))
        (for ([mnem '(mul umulh ldr ldp str aese aesd aesmc pmull pmull2
                      ld1 st1 add sub eor3 bcax and orr mov fmov
                      some-unknown-mnemonic)])

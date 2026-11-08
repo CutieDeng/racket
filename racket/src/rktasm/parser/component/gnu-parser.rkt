@@ -1,0 +1,201 @@
+#lang racket
+
+(require "../util/gnu-parser.rkt")   ; 纯定义 (P2b)
+
+;; ============================================================
+;; parser/gnu-parser.rkt - GNU-ish AArch64 frontend
+;; ============================================================
+;;
+;; This parser is deliberately thin: it accepts traditional assembly syntax
+;; and lowers it into the existing AST. All semantic checks still flow through
+;; syntax/validator.rkt and the shared CFG/regalloc pipeline.
+
+(require "../util/ast.rkt"
+         "../util/parser.rkt"
+         "../util/comments.rkt"
+         racket/string)
+
+(provide
+ make-gnu-state
+ parse-gnu-line/state
+ finish-gnu-state)
+
+(define (parse-directive text source line st)
+  (define m (regexp-match #rx"^\\.([^ \t]+)(?:[ \t]+(.*))?$" text))
+  (unless m
+    (error 'gnu-parser "invalid directive: ~a" text))
+  (define directive (string-downcase (cadr m)))
+  (define rest (string-trim (or (caddr m) "")))
+  (match directive
+    ["text"
+     (values '() (struct-copy gnu-state st [section 'text]))]
+    ["data"
+     (values (list (ast-directive 'section ".data" '() (loc source line)))
+             (struct-copy gnu-state st [section 'data]))]
+    ["section"
+     (define name (if (string=? rest "") ".text" rest))
+     (define section (section-kind name))
+     (values (if (eq? section 'text)
+                 '()
+                 (list (ast-directive 'section name '() (loc source line))))
+             (struct-copy gnu-state st [section section]))]
+    [(or "globl" "global")
+     (define names (map parse-symbol-token (parse-token-list-after-directive rest)))
+     (values (for/list ([name (in-list names)])
+               (ast-directive 'global name '() (loc source line)))
+             (struct-copy gnu-state st
+                          [globals (for/fold ([s (gnu-state-globals st)])
+                                              ([name (in-list names)])
+                                     (set-add s name))]))]
+    ["extern"
+     (define names (map parse-symbol-token (parse-token-list-after-directive rest)))
+     (values (for/list ([name (in-list names)])
+               (ast-directive 'extern name '(func) (loc source line)))
+             st)]
+    ["type"
+     (define parts (parse-list-after-directive rest))
+     (if (and (>= (length parts) 2)
+              (regexp-match? #rx"%?function$" (cadr parts)))
+         (values '()
+                 (struct-copy gnu-state st
+                              [function-types
+                               (set-add (gnu-state-function-types st)
+                                        (parse-symbol-token (car parts)))]))
+         (values '() st))]
+    ["size"
+     (define parts (parse-list-after-directive rest))
+     (define maybe-name (and (pair? parts) (parse-symbol-token (car parts))))
+     (if (and (gnu-state-in-function? st)
+              maybe-name
+              (eq? maybe-name (gnu-state-current-function st)))
+         (values (list (ast-directive 'end-function #f '() (loc source line)))
+                 (struct-copy gnu-state st [in-function? #f] [current-function #f]))
+         (values '() st))]
+    [(or "p2align" "align")
+     (define n (parse-number-token (car (parse-list-after-directive rest))))
+     (unless n
+       (error 'gnu-parser "invalid alignment: ~a" rest))
+     (cond
+       [(gnu-state-in-function? st)
+        (values (list (ast-directive 'align #f (list n) (loc source line))) st)]
+       [(eq? (gnu-state-section st) 'text)
+        (values '() (struct-copy gnu-state st [pending-align n]))]
+       [else
+        (values (list (ast-directive 'align #f (list n) (loc source line))) st)])]
+    ["asmp.function"
+     (define parts (parse-token-list-after-directive rest))
+     (when (null? parts)
+       (error 'gnu-parser ".asmp.function needs a name"))
+     (define name (parse-managed-symbol-token (car parts) "function"))
+     (define attrs0 (parse-asmp-attrs (cdr parts)))
+     (define attrs (if (gnu-state-pending-align st)
+                       (hash-set attrs0 'align (gnu-state-pending-align st))
+                       attrs0))
+     (define close (if (gnu-state-in-function? st)
+                       (list (ast-directive 'end-function #f '() (loc source line)))
+                       '()))
+     (values (append close (list (ast-directive 'function name attrs (loc source line))))
+             (struct-copy gnu-state st
+                          [in-function? #t]
+                          [current-function name]
+                          [pending-align #f]))]
+    ["function"
+     (parse-function-start rest source line st)]
+    ["inline-function"
+     (parse-inline-function-start rest source line st)]
+    [(or "asmp.end_function" "asmp.end-function")
+     (if (gnu-state-in-function? st)
+         (values (list (ast-directive 'end-function #f '() (loc source line)))
+                 (struct-copy gnu-state st [in-function? #f] [current-function #f]))
+         (values '() st))]
+    ["end"
+     (cond
+       [(gnu-state-pending-inline-function st)
+        (error 'gnu-parser ".end before closing .inline-function signature")]
+       [(gnu-state-in-function? st)
+        (values (list (ast-directive 'end-function #f '() (loc source line)))
+                (struct-copy gnu-state st [in-function? #f] [current-function #f]))]
+       [else (values '() st)])]
+    [(or "inline" "asmp.inline")
+     (define-values (target bindings) (parse-inline-call rest source line))
+     (values (list (ast-directive 'inline
+                                   target
+                                   bindings
+                                   (loc source line)))
+             st)]
+    ["call"
+     (parse-call-start rest source line st)]
+    ["context"
+     (values (list (parse-context-directive rest source line)) st)]
+    ["return"
+     (values (list (ast-ins 'ret #f '() (loc source line))) st)]
+    ["clobber"
+     ;; 语法预留：尚无语义。显式告警，避免"写了以为生效"
+     (eprintf "gnu-parser: 警告: ~a:~a: .clobber 未实现，已忽略\n" source line)
+     (values '() st)]
+    [(or "frame" "asmp.frame")
+     ;; .frame [N]  —— 建立 x29 为真帧指针 (在 .save 前导保存 x29/x30 之后发射
+     ;; `add x29, sp, #0`), 并可选保留 N 字节 FP-relative 本地槽 (在 callee-saved
+     ;; 区之上)。须与 .save 搭配; 由 save-load 管线在前导展开点消费。
+     (values (list (parse-frame-directive rest source line)) st)]
+    [(or "alloca" "asmp.alloca")
+     ;; .alloca xN [, k]  —— 变长栈分配, 发射 `sub sp, sp, xN, lsl #k` (k 默认 0)。
+     ;; 须先有 .frame (由 fp 在 epilogue 前 `mov sp, x29` 复原 sp)。
+     (values (list (parse-alloca-directive rest source line)) st)]
+    ["asmp.extern"
+     (define parts (parse-token-list-after-directive rest))
+     (when (null? parts)
+       (error 'gnu-parser ".asmp.extern needs a name"))
+     (define name (parse-symbol-token (car parts)))
+     (define attrs (parse-asmp-attrs (cdr parts)))
+     (values (list (ast-directive 'extern name (asmp-extern-args attrs) (loc source line))) st)]
+    [(or "save" "asmp.save")
+     (values (list (parse-save-load-directive 'save! rest source line)) st)]
+    [(or "load" "restore" "asmp.load" "asmp.restore")
+     (values (list (parse-save-load-directive 'load! rest source line)) st)]
+    ["ascii"
+     (values (list (ast-directive 'ascii #f (parse-string-list rest) (loc source line))) st)]
+    ["asciz"
+     (values (list (ast-directive 'asciz #f (parse-string-list rest) (loc source line))) st)]
+    ["byte"
+     (values (list (ast-directive 'byte #f (parse-data-values 'byte rest source line) (loc source line))) st)]
+    [_
+     (define data-kind (canonical-data-directive directive))
+     (if data-kind
+         (values (list (ast-directive data-kind #f (parse-data-values data-kind rest source line) (loc source line))) st)
+         (values '() st))]))
+
+(define (parse-gnu-line/state line-text source line-number state)
+  ;; 尾注释记入侧表（--keep-comments 时 emit 阶段重新附着到指令）
+  (let-values ([(_code comment) (split-comment line-text)])
+    (when comment
+      (record-source-comment! source line-number comment)))
+  (if (blank-or-comment? line-text)
+      (values '() state)
+      (let* ([without-comment (strip-comment line-text)]
+             [text (string-trim without-comment)])
+        (if (gnu-state-pending-call state)
+            (continue-call text source line-number state)
+            (if (gnu-state-pending-function state)
+                (continue-function-signature text source line-number state)
+                (if (gnu-state-pending-inline-function state)
+                    (continue-inline-function-signature text source line-number state)
+            (let ()
+              (define-values (label-items rest state-after-labels)
+                (parse-label-prefix text source line-number state))
+              (cond
+                [(string=? rest "")
+                 (values label-items state-after-labels)]
+                [(string-prefix? rest ".")
+                 (define-values (directive-items state-after-directive)
+                   (parse-directive rest source line-number state-after-labels))
+                 (values (append label-items directive-items) state-after-directive)]
+                [else
+                 (values (append label-items
+                                 (list (parse-instruction-line rest source line-number)))
+                         state-after-labels)]))))))))
+
+;; 接口的实现 (docs/design-structure.md §5; driver/wiring.rkt 装上)
+(provide parser-gnu-parser-implementation)
+(define parser-gnu-parser-implementation
+  (parser-gnu-parser-impl parse-gnu-line/state))

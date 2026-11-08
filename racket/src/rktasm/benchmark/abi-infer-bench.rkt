@@ -1,5 +1,6 @@
 #!/usr/bin/env racket
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; abi-infer-bench.rkt
 ;;
@@ -10,12 +11,12 @@
 ;; 用法：
 ;;   racket benchmark/abi-infer-bench.rkt
 
-(require "../pipeline/regalloc/abi.rkt"
-         "../pipeline/regalloc/abi-config.rkt"
-         "../pipeline/regalloc/abi-infer.rkt"
-         "../semantic/control-flow.rkt"
-         "../parser/frontend.rkt"
-         "../parser/ast.rkt"
+(require "../pipeline/util/regalloc/abi.rkt"
+         "../pipeline/component/regalloc/abi-config.rkt"
+         "../pipeline/component/regalloc/abi-infer.rkt"
+         "../semantic/util/control-flow.rkt"
+         "../parser/component/frontend.rkt"
+         "../parser/util/ast.rkt"
          racket/intbits
          racket/string)
 

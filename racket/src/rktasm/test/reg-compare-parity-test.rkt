@@ -1,4 +1,5 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; ============================================================
 ;; test/reg-compare-parity-test.rkt — reg<? / reg-id-compare 对拍
@@ -10,7 +11,7 @@
 ;; 同时校验 '=' ⟺ (and (not (reg<? a b)) (not (reg<? b a)))。
 ;; 1e5 随机对 + 定向边界对 (数值 id vs 符号 id、物理 vs 虚拟、各 class)。
 
-(require "../pipeline/regalloc/types.rkt")
+(require "../pipeline/util/regalloc/types.rkt")
 
 (define classes '(gpr fpr predicate other))
 

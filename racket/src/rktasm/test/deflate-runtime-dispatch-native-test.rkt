@@ -1,11 +1,12 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 (require rackunit
          rackunit/text-ui
          racket/file
          racket/runtime-path)
 
-(require (only-in "../cli/as.rkt" assemble))   ; in-process 汇编
+(require (only-in "../assembler/component/assemble.rkt" assemble))   ; in-process 汇编
 (define-runtime-path word-extend-source "../example/023-deflate-fixed-chain-word-extend.asm")
 (define-runtime-path neon-extend-source "../example/024-deflate-fixed-chain-neon-extend.asm")
 (define-runtime-path runtime-dispatch-source "../example/027-deflate-runtime-dispatch.asm")

@@ -1,0 +1,154 @@
+#lang racket
+
+;; 由 pipeline/component/pipeline.rkt 拆出的纯定义 (docs/design-structure.md P2b);
+;; 组件 require 本文件并再导出
+
+(require "regalloc/types.rkt"
+         "regalloc/liveness.rkt"
+         "regalloc/interference.rkt"
+         "regalloc/allocator.rkt"
+         "regalloc/rewriter.rkt"
+         "regalloc/abi.rkt"
+         "regalloc/spill-config.rkt"
+         "regalloc/save-load.rkt"
+         "regalloc/loop-analysis.rkt"
+         "regalloc/remat-split.rkt"
+         "../../semantic/util/control-flow.rkt"
+         "../../semantic/util/use-def.rkt"
+         "../../semantic/util/validate.rkt"
+         "../../parser/util/ast.rkt"
+         racket/pvector
+         racket/intmap
+         racket/graph)
+
+(provide (struct-out pipeline-config)
+         make-pipeline-config
+         default-pipeline-config
+         (struct-out pipeline-result)
+         debug-ref-byte-size
+         debug-ref-name
+         declared-param-reg-symbols
+         check-no-undefined-gpr-virtuals)
+
+
+;; ============================================================
+;; 配置
+;; ============================================================
+
+(struct pipeline-config
+  (abi              ; abi-config - ABI 配置
+   spill            ; spill-config - 溢出策略
+   max-iters        ; integer - 最大迭代次数
+   debug-level)     ; 0=none, 1=summary, 2=detail, 3=trace
+  #:transparent)
+
+(define (make-pipeline-config
+          #:abi [abi arm64-abi]
+          #:spill [spill default-spill-config]
+          #:max-iters [max-iters 10]
+          #:debug-level [debug-level 0])
+  (pipeline-config abi spill max-iters debug-level))
+
+(define default-pipeline-config
+  (make-pipeline-config))
+
+;; ============================================================
+;; 结果
+;; ============================================================
+
+(struct pipeline-result
+  (function          ; 变换后的 asm-function
+   liveness          ; fn-liveness
+   interference      ; multi-class-ig (3 张干涉图)
+   allocation        ; alloc-result (合并后的分配结果)
+   multi-allocation  ; multi-alloc-result (分类的分配结果)
+   spill-slots       ; pvector[spill-slot]
+   frame-size        ; 栈帧大小
+   iterations        ; 溢出迭代次数
+   errors)           ; (listof error) - 分配失败信息
+  #:transparent)
+
+(define (debug-ref-byte-size ref)
+  (case (reg-ref-kind ref)
+    [(w s) 4]
+    [(x d) 8]
+    [(b) 1]
+    [(h) 2]
+    [(q v z) 16]
+    [else 8]))
+
+(define (debug-ref-name ref)
+  (format "~a.~a" (reg-ref-kind ref) (reg-ref-id ref)))
+
+;; 健全性关卡：GPR 虚拟寄存器被“使用”却在整个函数体内“从未被定义”，且不是声明
+;; 形参（in:/out:）——这样的寄存器没有任何值来源。它多半是忘了在 `.context` 里
+;; pin 到物理寄存器、或忘了 `in:` 声明的入参（典型：某个入参指针）。旧行为是把它
+;; 静默着色到任意物理寄存器、产出读错寄存器的代码（如从错误地址加载 → 运行时
+;; 段错误）；这里改为汇编期 fail-fast，带清晰指引。
+;;
+;; 只查“通篇无定义”（而非 liveness 的 live-in）：liveness 是保守上近似，会把大量
+;; 已定义、只是某路径上先用后定义的正常临时算作入口 live-in（deflate 库里有几十
+;; 个这样的临时，差分已验证正确）——用“无定义”做信号才能零误报地区分真 bug。
+;; 只查 GPR：整数/指针入参是危险类；向量的 SHA3 指令(eor3/rax1)use-def 建模不全，
+;; 不纳入以免误报。声明形参（in:/out:）合法地“无定义”（值由 ABI 传入），须排除。
+(define (declared-param-reg-symbols fn)
+  (define params (fn-get-info fn 'function-params #f))
+  (if params
+      (for/fold ([s (set)]) ([param (in-list params)])
+        (match param
+          [(list _mode (? ast-reg? formal)) (set-add s (ast-reg-id formal))]
+          [_ s]))
+      (set)))
+
+;; `param-syms`：该函数声明形参(in:/out:)的寄存器符号集，由调用方在 function-params
+;; 尚存时(cfg 阶段捕获的函数)算好传入——因为到 post-inline 时 callconv 已消费它。
+;; 调用点必须是 **post-inline**(assembler/util/stages.rkt 的 prepare-allocation, expand-inline-cfg 之后)：
+;; 那时 `.inline`/`.call` 已展开成真指令，被内联体提供的定义(如 deflate 的 best_len)
+;; 全部可见，故对**所有**函数精确、无需按 `.context` 收窄作用域。
+(define (check-no-undefined-gpr-virtuals fn param-syms)
+  ;; 按“符号名”归一化，忽略 w/x 视图：AArch64 上 w 写清零 x 的高 32 位，故
+  ;; `mov w.foo, …` 定义了完整的 x.foo；否则 w-定义/x-使用会被误判为无定义。
+  (define defined (mutable-set))
+  (define used (mutable-set))
+  (fn-for-each-block fn
+    (lambda (block)
+      (for ([ins (in-pvector (basic-block-instructions block))]
+            #:when (ast-ins? ins))
+        (define ud (extract-use-def ins))
+        (for ([d (in-list (use-def-flat-defs ud))])
+          (define r (reg-ref->reg-id d))
+          (when (and (reg-id-virtual? r) (eq? (reg-id-class r) 'gpr))
+            (set-add! defined (reg-id-id r))))
+        (for ([u (in-list (use-def-flat-uses ud))])
+          (define r (reg-ref->reg-id u))
+          (when (and (reg-id-virtual? r) (eq? (reg-id-class r) 'gpr))
+            (set-add! used (reg-id-id r)))))))
+  (define bad
+    (for/list ([sym (in-set used)]
+               #:unless (set-member? defined sym)
+               #:unless (set-member? param-syms sym))
+      sym))
+  (unless (null? bad)
+    (error 'check-undefined-virtuals
+           (string-append
+            "函数 '~a'：GPR 虚拟寄存器被使用却通篇无定义（无值来源）：~a\n"
+            "  这些寄存器既未被写入、也不是声明形参。若它们是入参或上下文寄存器，\n"
+            "  须在 `.context` 里 pin 到具体物理寄存器（如 AAPCS64 入参 x0-x7）或用\n"
+            "  `in:` 声明，否则分配器会把它们静默放到任意寄存器、产出读错寄存器的代码。")
+           (asm-function-name fn)
+           (string-join
+            (sort (map (lambda (sym) (format "x.~a" sym)) bad) string<?)
+            ", "))))
+
+;; ------------------------------------------------------------
+;; 接口 (docs/design-structure.md §5): pipeline/component/pipeline.rkt 的实现由 driver/wiring.rkt 装上
+;; ------------------------------------------------------------
+(provide (struct-out pipeline-pipeline-impl)
+         current-pipeline-pipeline-impl
+         run-pipeline-with-abi-info)
+(struct pipeline-pipeline-impl (run-pipeline-with-abi-info))
+(define current-pipeline-pipeline-impl (make-parameter #f))
+(define (pipeline-pipeline-impl-of who)
+  (or (current-pipeline-pipeline-impl)
+      (error who "no implementation installed for pipeline/component/pipeline.rkt (require driver/wiring.rkt)")))
+(define (run-pipeline-with-abi-info a0 a1 a2) ((pipeline-pipeline-impl-run-pipeline-with-abi-info (pipeline-pipeline-impl-of 'run-pipeline-with-abi-info)) a0 a1 a2))

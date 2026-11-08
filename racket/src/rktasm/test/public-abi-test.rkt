@@ -1,14 +1,15 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 (require rackunit
          rackunit/text-ui
          racket/runtime-path
-         "../parser/frontend.rkt"
-         "../semantic/control-flow.rkt"
-         "../semantic/public-abi.rkt"
-         "../codegen/emit.rkt"
+         "../parser/component/frontend.rkt"
+         "../semantic/util/control-flow.rkt"
+         "../semantic/util/public-abi.rkt"
+         "../codegen/component/emit.rkt"
          racket/pvector
-         (prefix-in cli: "../cli/as.rkt"))
+         (prefix-in cli: "../assembler/component/assemble.rkt"))
 
 (define-runtime-path deflate-chain-source "../example/019-deflate-fixed-chain.asm")
 
@@ -411,7 +412,7 @@ ASM
      (dynamic-wind
        void
        (lambda ()
-         (write-public-abi-manifest (public-abi-manifest cfg) path)
+         (cli:write-public-abi-manifest (public-abi-manifest cfg) path)
          (define manifest (call-with-input-file path read))
          (define entry (car (hash-ref manifest 'exports)))
          (check-equal? (hash-ref manifest 'format) 'asmp-public-abi)
@@ -438,12 +439,14 @@ ASM
                       out))
            #:exists 'truncate/replace))
        (lambda ()
-         (parameterize ([cli:input-syntax 'gnu]
-                        [cli:output-file asm-path]
-                        [cli:output-stdout #f]
-                        [cli:public-abi-manifest-file manifest-path]
-                        [cli:stop-after 'emit])
-           (check-equal? (cli:run-compiler/files (list source-path)) 0))
+         (check-equal? (cli:run-assembler (list source-path)
+                                          (struct-copy cli:as-options cli:default-as-options
+                                                       [input-syntax 'gnu]
+                                                       [output-file asm-path]
+                                                       [output-stdout? #f]
+                                                       [public-abi-manifest-file manifest-path]
+                                                       [stop-after 'emit]))
+                       0)
          (define manifest (call-with-input-file manifest-path read))
          (define entry (car (hash-ref manifest 'exports)))
          (check-equal? (hash-ref entry 'name) 'api.entry)
@@ -473,12 +476,14 @@ ASM
                       out))
            #:exists 'truncate/replace))
        (lambda ()
-         (parameterize ([cli:input-syntax 'gnu]
-                        [cli:output-file asm-path]
-                        [cli:output-stdout #f]
-                        [cli:public-c-header-file header-path]
-                        [cli:stop-after 'emit])
-           (check-equal? (cli:run-compiler/files (list source-path)) 0))
+         (check-equal? (cli:run-assembler (list source-path)
+                                          (struct-copy cli:as-options cli:default-as-options
+                                                       [input-syntax 'gnu]
+                                                       [output-file asm-path]
+                                                       [output-stdout? #f]
+                                                       [public-c-header-file header-path]
+                                                       [stop-after 'emit]))
+                       0)
          (define header (file->string header-path))
          (check-not-false
           (regexp-match? #rx"extern uint64_t api_add\\(uint64_t left, uint64_t right\\)"
@@ -517,7 +522,7 @@ ASM
         #:validate? #t))
      (check-equal? (parse-results-error-count results) 0)
      (define cfg-result
-       (cli:run-cfg-stage (ok-items results) 'public-abi-test))
+       (cli:run-cfg-stage (ok-items results) 'public-abi-test cli:default-as-options))
      (check-equal? (pvector-length (cli:cfg-stage-result-errors cfg-result)) 1)
      (check-not-false
       (regexp-match? #rx"profile=c-aapcs64 conflicts with function abi=fast20"

@@ -1,5 +1,6 @@
 #!/usr/bin/env racket
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; abi-lattice-bench.rkt
 ;;
@@ -8,8 +9,8 @@
 ;; 用法：
 ;;   racket benchmark/abi-lattice-bench.rkt
 
-(require "../pipeline/regalloc/abi.rkt"
-         "../pipeline/regalloc/abi-config.rkt")
+(require "../pipeline/component/regalloc/abi.rkt"
+         "../pipeline/component/regalloc/abi-config.rkt")
 
 (define (bench name iters thunk)
   (collect-garbage)

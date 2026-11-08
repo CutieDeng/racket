@@ -1,9 +1,10 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 (require rackunit
          rackunit/text-ui
-         "../semantic/control-flow.rkt"
-         "../parser/ast.rkt"
+         "../semantic/util/control-flow.rkt"
+         "../parser/util/ast.rkt"
          racket/pvector
          racket/intmap
          racket/graph)

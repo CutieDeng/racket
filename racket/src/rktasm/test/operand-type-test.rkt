@@ -1,9 +1,10 @@
 #lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 (require rackunit
          rackunit/text-ui
-         "../parser/ast.rkt"
-         "../syntax/operand-type.rkt")
+         "../parser/util/ast.rkt"
+         "../syntax/util/operand-type.rkt")
 
 ;; ============================================================
 ;; syntax/operand-type.rkt 单元测试

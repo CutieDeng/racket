@@ -1,0 +1,576 @@
+#lang racket/base
+
+;; assembler/util/stages.rkt - 汇编各阶段的计算 (纯: 返回结果与错误, 不打印、不退出、
+;; 不读写文件; 读入、打印与写出在 assembler/component/assemble.rkt)
+;;
+;;   解析结果 → 校验错误、函数外指令 (parse-stage-of)
+;;   .context 替换 (apply-context-stage)
+;;   CFG 与检查: save!/load!、标签引用、符号名、写 sp、public ABI、pedantic (check-cfg)
+;;   IPA 调用约定克隆 (plan-ipa-callconv) → 调度选择、inline 展开、无定义虚拟寄存器关卡、
+;;   ABI 推断 (prepare-allocation) → 逐函数分配 (allocate-functions)
+;;   汇编文本 (emit-text)
+;;
+;; 别的组件 (校验、调度、ABI 推断、分配流水线、输出) 经接口参数调用 (docs/design-structure.md §5);
+;; ABI 配置文件由 abi-config 组件经其接口装载 (load-abi-config、get-abi-by-name), 本文件自身
+;; 不碰文件。
+
+(require "options.rkt"
+         "diagnostics.rkt"
+         "../../parser/util/frontend.rkt"
+         "../../parser/util/ast.rkt"
+         "../../semantic/util/control-flow.rkt"
+         "../../semantic/util/inline.rkt"
+         "../../semantic/util/apply-contexts.rkt"
+         "../../semantic/util/ipa-callconv.rkt"
+         "../../semantic/util/public-abi.rkt"
+         "../../semantic/util/save-verify.rkt"
+         "../../pipeline/util/pipeline.rkt"
+         "../../pipeline/util/schedule.rkt"
+         "../../pipeline/util/regalloc/abi.rkt"
+         "../../pipeline/util/regalloc/abi-config.rkt"
+         "../../pipeline/util/regalloc/abi-infer.rkt"
+         "../../pipeline/util/regalloc/allocator.rkt"
+         "../../pipeline/util/regalloc/spill-config.rkt"
+         "../../codegen/util/emit.rkt"
+         "../../codegen/util/debug-reg-map.rkt"
+         racket/match
+         racket/set
+         racket/string
+         racket/pvector
+         racket/intmap)
+
+(provide (struct-out parse-stage-result)
+         (struct-out cfg-stage-result)
+         (struct-out allocation-plan)
+         (struct-out regalloc-stage-result)
+         (struct-out emit-stage-result)
+         parse-stage-of
+         merge-parse-stage-results
+         no-input-parse-stage-result
+         check-instructions-outside-function
+         apply-context-stage
+         cfg-functions
+         check-cfg
+         resolve-function-abi
+         plan-ipa-callconv
+         schedule-cfg
+         prepare-allocation
+         allocate-functions
+         regalloc-stage-of
+         emit-text)
+
+;; ============================================================
+;; 阶段 1: 解析
+;; ============================================================
+
+(struct parse-stage-result
+  (items          ; (listof ast-node) - 成功解析的指令/directive
+   errors         ; pvector of string - 错误消息
+   raw-results)   ; parse-results (单文件) | (listof parse-stage-result) (多文件)
+  #:transparent)
+
+;; results: parse-file 的 parse-results
+(define (parse-stage-of results input-file opts)
+  (define items
+    (for/list ([r (in-list (parse-results-items results))]
+               #:when (parse-result-instruction r))
+      (parse-result-instruction r)))
+
+  (define validation-errors
+    (for/fold ([errs (pvector-empty)])
+              ([r (in-list (parse-results-items results))]
+               #:when (not (parse-result-ok? r)))
+      (pvector-cons-right errs (format-validation-error r (as-options-show-hints? opts)))))
+
+  ;; 检查函数外指令
+  (define outside-function-errors
+    (if (as-options-check-outside-function? opts)
+        (check-instructions-outside-function items input-file)
+        (pvector-empty)))
+
+  (parse-stage-result items
+                      (pvector-append validation-errors outside-function-errors)
+                      results))
+
+(define (merge-parse-stage-results results)
+  (parse-stage-result
+   (apply append (map parse-stage-result-items results))
+   (for/fold ([errs (pvector-empty)])
+             ([r (in-list results)])
+     (pvector-append errs (parse-stage-result-errors r)))
+   results))
+
+(define no-input-parse-stage-result
+  (parse-stage-result '()
+                      (pvector-cons-right (pvector-empty) "未提供输入文件")
+                      '()))
+
+;; 函数外的指令 -> pvector of 错误消息
+(define (check-instructions-outside-function items source)
+  (for/fold ([errors (pvector-empty)]
+             [in-function? #f]
+             #:result errors)
+            ([item (in-list items)])
+    (cond
+      ;; 函数开始
+      [(and (ast-directive? item)
+            (eq? (ast-directive-kind item) 'function))
+       (values errors #t)]
+      ;; 函数结束
+      [(and (ast-directive? item)
+            (eq? (ast-directive-kind item) 'end-function))
+       (values errors #f)]
+      ;; 非函数内的指令
+      [(and (ast-ins? item) (not in-function?))
+       (values (pvector-cons-right errors (format-outside-function-error item))
+               in-function?)]
+      [else (values errors in-function?)])))
+
+;; 阶段 1.5: .context —— 命名上下文虚拟寄存器 → 物理寄存器替换。在 CFG/regalloc 之前,
+;; 剥离 .context 声明并对 import 上下文的函数完成替换。-> (values items 错误 pvector)
+(define (apply-context-stage items)
+  (define-values (context-items context-error-list)
+    (apply-contexts items))
+  (values context-items
+          (for/fold ([pv (pvector-empty)]) ([e (in-list context-error-list)])
+            (pvector-cons-right pv e))))
+
+;; ============================================================
+;; 阶段 2: CFG
+;; ============================================================
+
+(struct cfg-stage-result
+  (cfg            ; control-flow-graph
+   functions      ; (listof asm-function)
+   errors)        ; pvector of string
+  #:transparent)
+
+(define (cfg-functions cfg)
+  (for/list ([i (in-range (cfg-function-count cfg))])
+    (cfg-get-function cfg i)))
+
+;; CFG 上的检查 -> (values 错误 pvector, 警告 (listof string))
+;; 警告是 --warn-sp-writes (默认) 下的写 sp 诊断; --forbid-sp-writes 下它们是错误
+(define (check-cfg cfg functions opts)
+  (define show-hints? (as-options-show-hints? opts))
+  (define sp-write-policy (as-options-sp-write-policy opts))
+
+  ;; 可选: 验证 save!/load!
+  (define sv-errors
+    (if (as-options-verify-save-load? opts)
+        (for/fold ([errs (pvector-empty)])
+                  ([fn (in-list functions)])
+          (define info (verify-save-load fn))
+          (for/fold ([e errs])
+                    ([err (in-list (save-load-errors info))])
+            (pvector-cons-right e err)))
+        (pvector-empty)))
+
+  ;; 可选: 验证标签引用
+  (define lr-errors
+    (if (as-options-verify-label-refs? opts)
+        (for/fold ([errs (pvector-empty)])
+                  ([fn (in-list functions)])
+          (pvector-append errs (verify-label-references fn cfg)))
+        (pvector-empty)))
+
+  ;; 可选: 验证符号名合法性
+  (define sn-errors
+    (if (as-options-verify-symbol-names? opts)
+        (for/fold ([errs (pvector-empty)])
+                  ([fn (in-list functions)])
+          (pvector-append errs (verify-symbol-names fn)))
+        (pvector-empty)))
+
+  ;; 默认警告源码层直接写 sp；严格模式下作为 CFG 错误。
+  (define sp-write-findings
+    (case sp-write-policy
+      [(allow) (pvector-empty)]
+      [else
+       (for/fold ([errs (pvector-empty)])
+                 ([fn (in-list functions)])
+         (pvector-append errs (verify-sp-write-discipline fn)))]))
+
+  (define label-ref-error-msgs
+    (for/fold ([msgs (pvector-empty)])
+              ([err (in-pvector lr-errors)])
+      (pvector-cons-right msgs (format-label-ref-error err show-hints?))))
+
+  (define symbol-name-error-msgs
+    (for/fold ([msgs (pvector-empty)])
+              ([err (in-pvector sn-errors)])
+      (pvector-cons-right msgs (format-symbol-name-error err show-hints?))))
+
+  (define sp-write-msgs
+    (for/fold ([msgs (pvector-empty)])
+              ([err (in-pvector sp-write-findings)])
+      (pvector-cons-right msgs (format-sp-write-error err))))
+
+  ;; Public ABI profile checks
+  (define public-abi-msgs
+    (for/fold ([msgs (pvector-empty)])
+              ([err (in-list (check-public-abi-profiles cfg))])
+      (pvector-cons-right msgs (format-public-abi-error err))))
+
+  ;; Pedantic: 检查线性 fallthrough
+  (define pedantic-warnings
+    (if (as-options-pedantic? opts)
+        (for/fold ([warns (pvector-empty)])
+                  ([fn (in-list functions)])
+          (define w (check-linear-fallthrough fn))
+          (if w
+              (pvector-cons-right warns (format-linear-fallthrough-warning w))
+              warns))
+        (pvector-empty)))
+
+  (define errors (pvector-append sv-errors
+                                 (pvector-append label-ref-error-msgs
+                                                 (pvector-append symbol-name-error-msgs
+                                                                 (pvector-append (if (eq? sp-write-policy 'error)
+                                                                                     sp-write-msgs
+                                                                                     (pvector-empty))
+                                                                                 (pvector-append public-abi-msgs
+                                                                                                 pedantic-warnings))))))
+  (values errors
+          (if (eq? sp-write-policy 'warn)
+              (pvector->list sp-write-msgs)
+              '())))
+
+;; ============================================================
+;; 阶段 3: 寄存器分配
+;; ============================================================
+
+;; 解析函数的 ABI 名称 → abi-config
+;; 优先使用函数属性 (abi <name>)，其次 --default-abi (参数 default-abi-name)
+;; 当 --default-abi 为 auto 时，根据 abi-info-map 自动推断：
+;;   无调用 → leaf，有调用 → aapcs64
+(define (resolve-function-abi fn [abi-info-map #f])
+  (define fn-name (asm-function-name fn))
+  (define explicit-abi (fn-get-info fn 'abi #f))
+  (define abi-name
+    (cond
+      ;; 函数显式声明了 ABI → 直接使用
+      [explicit-abi explicit-abi]
+      ;; --default-abi auto → 自动推断
+      [(eq? (default-abi-name) 'auto)
+       (if (function-is-leaf? fn)
+           'leaf      ; 无 bl/blr → leaf ABI
+           'aapcs64)] ; 有调用 → aapcs64
+      ;; 其他 --default-abi 值
+      [else (default-abi-name)]))
+  (cond
+    [(not abi-name) #f]
+    [else
+     (load-abi-config)
+     (define abi (get-abi-by-name abi-name))
+     (unless abi
+       (error 'regalloc
+              "函数 '~a' 的 ABI '~a' 未在配置文件中定义" fn-name abi-name))
+     abi]))
+
+(define (inline-only-function? fn)
+  (fn-get-info fn 'inline-only #f))
+
+(define (function-inline-targets fn)
+  (for*/fold ([targets (set)])
+             ([kv (in-intmap-pairs (asm-function-blocks fn))]
+              [ins (in-pvector (basic-block-instructions (cdr kv)))])
+    (match ins
+      [(ast-directive 'inline target _ _)
+       (if (symbol? target) (set-add targets target) targets)]
+      [_ targets])))
+
+(define (cfg-inline-targets cfg)
+  (for/fold ([targets (set)])
+            ([i (in-range (cfg-function-count cfg))])
+    (define fn (cfg-get-function cfg i))
+    (if fn
+        (set-union targets (function-inline-targets fn))
+        targets)))
+
+(define (function-bl-targets fn)
+  (for*/fold ([targets (set)])
+             ([kv (in-intmap-pairs (asm-function-blocks fn))]
+              [ins (in-pvector (basic-block-instructions (cdr kv)))])
+    (match ins
+      [(ast-ins 'bl #f (list (ast-label target #f _)) _)
+       (if (symbol? target) (set-add targets target) targets)]
+      [_ targets])))
+
+(define (cfg-bl-targets cfg)
+  (for/fold ([targets (set)])
+            ([i (in-range (cfg-function-count cfg))])
+    (define fn (cfg-get-function cfg i))
+    (if fn
+        (set-union targets (function-bl-targets fn))
+        targets)))
+
+(define (omit-inline-selected-function? fn inline-targets bl-targets)
+  (define name (asm-function-name fn))
+  (and (set-member? inline-targets name)
+       (not (fn-get-info fn 'export #f))
+       (not (set-member? bl-targets name))))
+
+;; IPA 调用约定克隆: 源码提示 (.callconv) 加上 --ipa-callconv-candidates 的规划
+;; -> (values cfg 报告行): 有选择且 (--ipa-callconv-report 或 -v) 时报告行非空
+(define (plan-ipa-callconv cfg opts)
+  (define candidates (as-options-ipa-callconv-candidate-abis opts))
+  (define hinted-selections (collect-callconv-hint-selections cfg))
+  (define hinted-edges
+    (for/set ([selection (in-list hinted-selections)])
+      (cons (callconv-selection-caller selection)
+            (callconv-selection-callee selection))))
+  (define-values (planned-selections reports)
+    (if (null? candidates)
+        (values '() '())
+        (plan-callconv-selections
+         cfg
+         #:candidate-abis candidates
+         #:min-move-savings (as-options-ipa-callconv-min-savings opts))))
+  (define planned-selections*
+    (filter (lambda (selection)
+              (not (set-member?
+                    hinted-edges
+                    (cons (callconv-selection-caller selection)
+                          (callconv-selection-callee selection)))))
+            planned-selections))
+  (define reports*
+    (filter (lambda (report)
+              (not (set-member?
+                    hinted-edges
+                    (cons (callconv-selection-report-caller report)
+                          (callconv-selection-report-callee report)))))
+            reports))
+  (define selections (append hinted-selections planned-selections*))
+  (cond
+    [(null? selections) (values cfg '())]
+    [else
+     (define-values (cfg* _summaries)
+       (apply-callconv-selections cfg selections))
+     (define report-lines
+       (if (or (as-options-ipa-callconv-report? opts)
+               (>= (as-options-verbose-level opts) 1))
+           (append
+            (if (pair? hinted-selections)
+                (list (format "  IPA callconv: ~a source hint~a"
+                              (length hinted-selections)
+                              (if (= (length hinted-selections) 1) "" "s")))
+                '())
+            (cond
+              [(and (null? hinted-selections)
+                    (null? reports*)
+                    (null? planned-selections*))
+               (list "  IPA callconv: no profitable managed .call clones")]
+              [else
+               (append
+                (if (pair? reports*)
+                    (list (format "  IPA callconv: ~a planned clone selection~a"
+                                  (length reports*)
+                                  (if (= (length reports*) 1) "" "s")))
+                    '())
+                (for/list ([report (in-list reports*)])
+                  (format "    ~a" (format-ipa-callconv-report-line report))))]))
+           '()))
+     (values cfg* report-lines)]))
+
+;; 操作级列表调度：在 .call 降级前，对 cfg 中被"允许"的函数做压力感知列表调度。
+;; **默认关闭**（调度器对含复杂控制流/内存的代码仍有依赖建模盲点，见
+;; docs/operation-scheduler-spec.md §10 已知问题）。opt-in：
+;;   --sched         / ASMP_SCHED=1            → 调度所有函数
+;;   --sched-only=…  / ASMP_SCHED_ONLY=fn1,fn2 → 只调度指定函数
+;;                                               （推荐：仅经 KAT 验证的内核）
+;; -> (values cfg 临界度 hash[函数名 -> 临界度表])
+(define (schedule-cfg cfg opts)
+  (define all? (or (as-options-scheduler-all? opts) (and (getenv "ASMP_SCHED") #t)))
+  (define only
+    (set-union
+     (as-options-scheduler-only opts)
+     (let ([e (getenv "ASMP_SCHED_ONLY")])
+       (if e (list->set (map string->symbol (string-split e ","))) (set)))))
+  (define (scheduled? name) (or all? (set-member? only name)))
+  (if (or (not (*enable-scheduler*)) (not (or all? (positive? (set-count only)))))
+      (values cfg (hash))
+      (let* ([items (cfg->items cfg)]
+             [attrs (collect-function-attrs items)]
+             [callee-params
+              (for/hash ([(name a) (in-hash attrs)]
+                         #:when (and (hash? a) (hash-ref a 'function-params #f)))
+                (values name (hash-ref a 'function-params)))]
+             [pure-callees (compute-pure-callees (control-flow-graph-functions cfg))])
+        (for/fold ([m (control-flow-graph-functions cfg)]
+                   [crit-by-name (hash)]
+                   #:result (values (struct-copy control-flow-graph cfg [functions m])
+                                    crit-by-name))
+                  ([kv (in-intmap-pairs (control-flow-graph-functions cfg))])
+          (define fn (cdr kv))
+          (define name (asm-function-name fn))
+          (cond
+            [(scheduled? name)
+             (define sfn (schedule-function fn callee-params
+                                            #:pure-callees pure-callees))
+             ;; 关键路径临界度 (供 critical-path-aware 溢出)
+             (values (intmap-set m (car kv) sfn)
+                     (hash-set crit-by-name name
+                               (compute-criticality-map sfn callee-params pure-callees)))]
+            [else (values (intmap-set m (car kv) fn) crit-by-name)])))))
+
+;; 分配前的准备
+(struct allocation-plan
+  (cfg              ; inline 展开后的 cfg
+   functions        ; (listof asm-function) - 要分配并输出的函数
+   crit-by-name     ; hash[函数名 -> 临界度表]
+   abi-info-map     ; hash[fn-name -> function-abi-info]
+   abi-errors)      ; (listof string) - ABI 推断/验证的警告
+  #:transparent)
+
+;; cfg: IPA 之后; functions: cfg 阶段的函数 (形参表还在)
+(define (prepare-allocation cfg functions opts)
+  ;; 操作级列表调度 (在 .call 降级前，把域乘等 .call 作节点重排以最大化 ILP)
+  ;; 并算出各函数的关键路径临界度 (供 critical-path-aware 溢出)
+  (define-values (cfg/sched crit-by-name) (schedule-cfg cfg opts))
+  ;; 在 CFG 构建后展开 inline 指令，确保 CFG 阶段可见原始 inline
+  (define inline-targets (cfg-inline-targets cfg/sched))
+  (define cfg* (expand-inline-cfg cfg/sched))
+  (define bl-targets (cfg-bl-targets cfg*))
+  (define output-functions
+    (filter (lambda (fn)
+              (and (not (inline-only-function? fn))
+                   (not (omit-inline-selected-function? fn inline-targets bl-targets))))
+            (cfg-functions cfg*)))
+
+  ;; 健全性关卡（通用）：拒绝“被用却通篇无定义、又非声明形参”的 GPR 虚拟寄存器
+  ;; （无值来源 → 分配器静默错分配 → 运行时段错误）。在此点执行的两个理由：
+  ;; ① post-inline —— `.inline`/`.call` 已展开成真指令，被内联体提供的定义此刻全部
+  ;;    可见（如 deflate 的 best_len），故对所有函数精确、无需按 .context 收窄作用域；
+  ;; ② 声明形参 —— 用 cfg 阶段捕获的 `functions`（function-params 未被 callconv 消费）
+  ;;    建 {函数名→形参符号} 侧表，post-inline 函数按名查表排除(如 c-public out: 形参)。
+  (define param-syms-by-name
+    (for/hash ([fn (in-list functions)])
+      (values (asm-function-name fn) (declared-param-reg-symbols fn))))
+  (for ([fn (in-list output-functions)])
+    (check-no-undefined-gpr-virtuals
+     fn (hash-ref param-syms-by-name (asm-function-name fn) (set))))
+
+  ;; 预加载 ABI 配置
+  (load-abi-config)
+
+  ;; 推断所有函数的 ABI（用于假溢出分析和 ABI 验证）
+  (define abi-info-map (infer-all-abis cfg*))
+
+  ;; ABI 推断/验证错误
+  (define abi-errors
+    (for/fold ([errs '()])
+              ([(fn-name info) (in-hash abi-info-map)])
+      (append errs (function-abi-info-errors info))))
+
+  (allocation-plan cfg* output-functions crit-by-name abi-info-map abi-errors))
+
+;; 逐函数分配 -> (listof pipeline-result)
+(define (allocate-functions plan opts)
+  (define abi-info-map (allocation-plan-abi-info-map plan))
+  (define crit-by-name (allocation-plan-crit-by-name plan))
+  (for/list ([fn (in-list (allocation-plan-functions plan))])
+    (define abi (or (resolve-function-abi fn abi-info-map) arm64-abi))
+    (define config
+      (make-pipeline-config
+       #:abi abi
+       #:spill (if (as-options-allow-spill? opts)
+                   default-spill-config
+                   (spill-config #f 0 'none))
+       #:max-iters (as-options-max-regalloc-iters opts)
+       #:debug-level (as-options-regalloc-debug opts)))
+    ;; 运行 pipeline 并传入 abi-info-map 用于假溢出分析；
+    ;; critical-path-aware 溢出用本函数的临界度 (调度阶段算出)
+    (parameterize ([*criticality-map* (hash-ref crit-by-name (asm-function-name fn) #f)])
+      (run-pipeline-with-abi-info fn config abi-info-map))))
+
+(struct regalloc-stage-result
+  (results        ; (listof pipeline-result)
+   errors         ; pvector of string
+   functions      ; (listof asm-function) — inline 展开后的函数
+   abi-info-map   ; hash[fn-name -> function-abi-info]
+   module-items)  ; (listof ast-directive) - 函数外模块级指令/数据
+  #:transparent)
+
+(define (regalloc-stage-of plan results)
+  (regalloc-stage-result
+   results
+   (for/fold ([errs (pvector-empty)])
+             ([r (in-list results)])
+     (for/fold ([e errs])
+               ([err (in-list (pipeline-result-errors r))])
+       (pvector-cons-right e err)))
+   (allocation-plan-functions plan)
+   (allocation-plan-abi-info-map plan)
+   (cfg-get-info (allocation-plan-cfg plan) 'module-items '())))
+
+;; ============================================================
+;; 阶段 4: 代码生成
+;; ============================================================
+
+(struct emit-stage-result
+  (assembly       ; string - 汇编输出
+   errors)        ; (listof string)
+  #:transparent)
+
+;; results: (listof pipeline-result); module-items: 函数外的模块级指令/数据 -> 汇编文本
+(define (emit-text results module-items opts)
+  (define asm-syntax (as-options-asm-syntax opts))
+  (define base-config
+    (case asm-syntax
+      [(apple) apple-emit-config]
+      [else default-emit-config]))
+
+  (define config
+    (struct-copy emit-config base-config
+                 [emit-debug-info? (as-options-emit-debug-lines? opts)]
+                 [emit-cfi? (as-options-emit-cfi? opts)]
+                 [skip-redundant-mov? (as-options-skip-redundant-mov? opts)]
+                 [merge-colocated-labels? (as-options-merge-colocated-labels? opts)]))
+  (define comment-prefix
+    (case asm-syntax
+      [(gnu) "//"]
+      [else (string (emit-config-comment-char config))]))
+
+  (parameterize ([current-emit-config config])
+    (call-with-fresh-debug-file-state
+     (lambda ()
+       (define function-sections
+         (for/list ([r (in-list results)])
+           (define function-asm (emit-function/result r))
+           (if (as-options-emit-debug-reg-map? opts)
+               (string-append (format-debug-reg-map/result r comment-prefix)
+                              "\n"
+                              function-asm)
+               function-asm)))
+       (define module-section
+         (format-module-items module-items))
+       ;; string-join 只在元素之间放分隔符, 末元素 (.subsections_via_symbols 等)
+       ;; 无尾随换行 -> 拼进 C 的 #if/#endif 时会粘成 ".subsections_via_symbols#endif"
+       ;; 令汇编器/编译器报 "unterminated conditional directive"。补一个尾随换行,
+       ;; 使输出始终以 \n 结束 (POSIX 文本文件惯例)。
+       (string-append
+        (string-join
+         (filter (lambda (section) (not (string=? section "")))
+                 (append
+                  (list (format "~a Generated by asmp\n~a Syntax: ~a\n\n.text\n"
+                                comment-prefix
+                                comment-prefix
+                                asm-syntax)
+                        (emit-debug-text-begin))
+                  function-sections
+                  (list (emit-debug-text-end)
+                        module-section
+                        (emit-debug-dwarf-footer)
+                        (if (eq? asm-syntax 'apple)
+                            ".subsections_via_symbols"
+                            ""))))
+         "\n\n")
+        "\n")))))
+
+(define (format-module-items module-items)
+  (string-join
+   (filter (lambda (s) (not (string=? s "")))
+           (for/list ([item (in-list module-items)])
+             (emit-directive item)))
+   "\n"))

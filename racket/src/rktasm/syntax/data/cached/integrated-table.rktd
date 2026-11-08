@@ -106,6 +106,14 @@
   )
 )
 
+(f1cvtl2
+  (c2
+    ((simd-vector simd-vector)
+      ("F1CVTL_asimdmisc_V/o1" "VUInteger.8H, VUInteger.8B" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn"))
+    )
+  )
+)
+
 (sabdl
   (c3
     ((simd-vector simd-vector simd-vector)
@@ -146,20 +154,27 @@
   )
 )
 
-(ld1sw
-  (c2
-    ((reg-list sve-p)
-      ("ld1sw_z_p_br_s64" "{Z UInteger .D}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-      ("ld1sw_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ld1sw_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ld1sw_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+(stsetl
+  (c1m
+    ((gpr-32 memory)
+      ("LDSETL_32_memop=STSETL" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+    ((gpr-64 memory)
+      ("LDSETL_64_memop=STSETL" "XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XsOrXZR__2" "XnSP_option"))
     )
   )
+)
+
+(ld1sw
   (c2m
     ((reg-list sve-p memory)
+      ("ld1sw_z_p_br_s64" "{Z UInteger .D}, PUInteger/Z, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
       ("ld1sw_z_p_bi_s64" "{Z UInteger .D}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ld1sw_z_p_bz_d_x32_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ld1sw_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW 2]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ld1sw_z_p_ai_d" "{Z UInteger .D}, PUInteger/Z, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
+      ("ld1sw_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ld1sw_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D LSL 2]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
     )
   )
 )
@@ -257,6 +272,11 @@
 )
 
 (uxth
+  (c2
+    ((gpr-32 gpr-32)
+      ("UBFM_32M_bitfield=UXTH" "WZR, WZR" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR"))
+    )
+  )
   (c3
     ((sve-z sve-p sve-z)
       ("uxth_z_p_z_m" "ZUInteger.S, PUInteger/M, ZUInteger.S" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Pg" "Zn"))
@@ -362,6 +382,9 @@
 
 (ctermeq
   (c2
+    ((gpr-64 gpr-64)
+      ("ctermeq_rr_/X" "XZR, XZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ())
+    )
     ((gpr-32 gpr-32)
       ("ctermeq_rr_" "WZR, WZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ())
     )
@@ -383,6 +406,17 @@
   (c2m
     ((simd-scalar simd-scalar memory)
       ("LDBFMIN_16" "HUInteger, HUInteger, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("XnSP_option"))
+    )
+  )
+)
+
+(stset
+  (c1m
+    ((gpr-32 memory)
+      ("LDSET_32_memop=STSET" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+    ((gpr-64 memory)
+      ("LDSET_64_memop=STSET" "XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XsOrXZR__2" "XnSP_option"))
     )
   )
 )
@@ -420,7 +454,15 @@
       ("BFM_64M_bitfield" "XZR, XZR, UInteger, UInteger" (("immr" (imm-range 0 63 1)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__11" "immr__2" "imms__2"))
     )
     ((gpr-32 gpr-32 immediate immediate)
-      ("BFM_32M_bitfield" "WZR, WZR, UInteger, UInteger" (("immr" (imm-range 0 63 1)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR" "immr" "imms"))
+      ("BFM_32M_bitfield" "WZR, WZR, UInteger, UInteger" (("immr" (imm-range 0 31 1)) ("imms" (imm-range 0 31 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR" "immr" "imms"))
+    )
+  )
+)
+
+(cpyfmrtn
+  (c0m3
+    ((memory memory pre-index gpr-64)
+      ("CPYFMRTN_CPY_memcms" "[XZR]!, [XZR], !, XZR!" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__2" "XsOrXZR__6" "XnOrXZR__3"))
     )
   )
 )
@@ -436,21 +478,30 @@
   )
 )
 
-(cpyfmrtn
-  (c0m3
-    ((memory memory pre-index gpr-64)
-      ("CPYFMRTN_CPY_memcms" "[XZR]!, [XZR], !, XZR!" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__2" "XsOrXZR__6" "XnOrXZR__3"))
+(cblt
+  (c3
+    ((gpr-64 gpr-64 immediate)
+      ("CBGT_64_regs=CBLT" "XZR, XZR, SInteger" (("Rm" (reg-range 0 31)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("XmOrXZR__4" "XtOrXZR" "imm9_offset"))
+    )
+    ((gpr-64 immediate immediate)
+      ("CBLT_64_imm" "XZR, UInteger, SInteger" (("imm6" (imm-range 0 63 1)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("XtOrXZR" "imm_cbr" "imm9_offset"))
+    )
+    ((gpr-32 gpr-32 immediate)
+      ("CBGT_32_regs=CBLT" "WZR, WZR, SInteger" (("Rm" (reg-range 0 31)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("WmOrWZR__2" "WtOrWZR" "imm9_offset"))
+    )
+    ((gpr-32 immediate immediate)
+      ("CBLT_32_imm" "WZR, UInteger, SInteger" (("imm6" (imm-range 0 63 1)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("WtOrWZR" "imm_cbr" "imm9_offset"))
     )
   )
 )
 
-(cblt
-  (c3
-    ((gpr-64 immediate immediate)
-      ("CBLT_64_imm" "XZR, UInteger, SInteger" (("imm6" (imm-range 0 63 1)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("XtOrXZR" "imm_cbr" "imm9_offset"))
+(stclr
+  (c1m
+    ((gpr-32 memory)
+      ("LDCLR_32_memop=STCLR" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
     )
-    ((gpr-32 immediate immediate)
-      ("CBLT_32_imm" "WZR, UInteger, SInteger" (("imm6" (imm-range 0 63 1)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("WtOrWZR" "imm_cbr" "imm9_offset"))
+    ((gpr-64 memory)
+      ("LDCLR_64_memop=STCLR" "XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XsOrXZR__2" "XnSP_option"))
     )
   )
 )
@@ -550,6 +601,14 @@
   )
 )
 
+(stseth
+  (c1m
+    ((gpr-32 memory)
+      ("LDSETH_32_memop=STSETH" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+  )
+)
+
 (cpyert
   (c0m3
     ((memory memory pre-index gpr-64)
@@ -570,9 +629,25 @@
 )
 
 (decb
+  (c2
+    ((gpr-64 immediate)
+      ("decb_r_rs_/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((gpr-64 unknown)
+      ("decb_r_rs_/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+  )
   (c1
     ((gpr-64)
       ("decb_r_rs_" "XUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+  )
+  (c3
+    ((gpr-64 immediate unknown)
+      ("decb_r_rs_/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((gpr-64 unknown unknown)
+      ("decb_r_rs_/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
     )
   )
 )
@@ -589,6 +664,14 @@
   (c1
     ((barrier-option)
       ("GCSB_HD_hints" "DSYNC" () ())
+    )
+  )
+)
+
+(steorlh
+  (c1m
+    ((gpr-32 memory)
+      ("LDEORLH_32_memop=STEORLH" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
     )
   )
 )
@@ -690,8 +773,13 @@
 
 (sysp
   (c4
-    ((immediate system-reg system-reg immediate)
-      ("SYSP_CR_syspairinstrs" "UInteger, CUInteger, CUInteger, UInteger" (("Rt" (reg-range 0 31))) ("SYSP_optional_xt1_xt2"))
+    ((immediate sys-creg sys-creg immediate)
+      ("SYSP_CR_syspairinstrs" "UInteger, CUInteger, CUInteger, UInteger" (("Rt" (reg-range 0 31))) ())
+    )
+  )
+  (c6
+    ((immediate sys-creg sys-creg immediate gpr-64 gpr-64)
+      ("SYSP_CR_syspairinstrs/o1" "UInteger, CUInteger, CUInteger, UInteger, XUInteger, XUInteger" (("Rt" (reg-range 0 31))) ("Xt1_register" "Xt2"))
     )
   )
 )
@@ -805,6 +893,9 @@
     ((prefetch-op gpr-64 memory)
       ("RPRFM_R_ldst_regoff" "PLDKEEP, XZR, [SP]" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("XmOrXZR__3" "XnSP_option"))
     )
+    ((immediate gpr-64 memory)
+      ("RPRFM_R_ldst_regoff/o1" "UInteger, XZR, [SP]" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("XmOrXZR__3" "XnSP_option"))
+    )
   )
 )
 
@@ -823,6 +914,14 @@
     ((simd-vector simd-vector simd-vector)
       ("FCVTN_asimdsame2_H" "VUInteger.8B, VUInteger.4S, VUInteger.4S" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
       ("FCVTN_asimdsame2_D" "VUInteger.8B, VUInteger.4H, VUInteger.4H" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
+    )
+  )
+)
+
+(sqrshrn2
+  (c3
+    ((simd-vector simd-vector immediate)
+      ("SQRSHRN_asimdshf_N/o1" "VUInteger.8B, VUInteger.8H, UInteger" (("immh" (imm-range 0 15 1)) ("immb" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn" "immh_shift__6"))
     )
   )
 )
@@ -936,6 +1035,11 @@
 )
 
 (sxtw
+  (c2
+    ((gpr-64 gpr-32)
+      ("SBFM_64M_bitfield=SXTW" "XZR, WZR" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "WnOrWZR__2"))
+    )
+  )
   (c3
     ((sve-z sve-p sve-z)
       ("sxtw_z_p_z_m" "ZUInteger.D, PUInteger/M, ZUInteger.D" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Pg" "Zn"))
@@ -975,13 +1079,9 @@
 )
 
 (ld3q
-  (c2
-    ((reg-list sve-p)
-      ("ld3q_z_p_br_contiguous" "{Z UInteger .Q Z UInteger .Q Z UInteger .Q}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("ld3q_z_p_br_contiguous" "{Z UInteger .Q Z UInteger .Q Z UInteger .Q}, PUInteger/Z, [SP X UInteger LSL 4]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3" "Xm__4"))
       ("ld3q_z_p_bi_contiguous" "{Z UInteger .Q Z UInteger .Q Z UInteger .Q}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3"))
     )
   )
@@ -996,13 +1096,9 @@
 )
 
 (st2h
-  (c2
-    ((reg-list sve-p)
-      ("st2h_z_p_br_contiguous" "{Z UInteger .H Z UInteger .H}, PUInteger" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("st2h_z_p_br_contiguous" "{Z UInteger .H Z UInteger .H}, PUInteger, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3" "Xm__4"))
       ("st2h_z_p_bi_contiguous" "{Z UInteger .H Z UInteger .H}, PUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3"))
     )
   )
@@ -1033,13 +1129,9 @@
 )
 
 (ld1roh
-  (c2
-    ((reg-list sve-p)
-      ("ld1roh_z_p_br_contiguous" "{Z UInteger .H}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("ld1roh_z_p_br_contiguous" "{Z UInteger .H}, PUInteger/Z, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
       ("ld1roh_z_p_bi_u16" "{Z UInteger .H}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
     )
   )
@@ -1085,6 +1177,14 @@
   (c2m
     ((gpr-32 gpr-32 memory)
       ("STXRB_SR32_ldstexclr" "WZR, WZR, [SP 0]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("WsOrWZR__4" "WtOrWZR__4" "XnSP_option"))
+    )
+  )
+)
+
+(uxtl
+  (c2
+    ((simd-vector simd-vector)
+      ("USHLL_asimdshf_L=UXTL" "VUInteger.8H, VUInteger.8B" (("immh" (imm-range 0 15 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn"))
     )
   )
 )
@@ -1193,6 +1293,14 @@
   )
 )
 
+(cpyfpwt
+  (c0m3
+    ((memory memory pre-index gpr-64)
+      ("CPYFPWT_CPY_memcms" "[XZR]!, [XZR], !, XZR!" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR" "XsOrXZR__5" "XnOrXZR__2"))
+    )
+  )
+)
+
 (tchangeb
   (c2
     ((immediate gpr-64)
@@ -1202,12 +1310,12 @@
       ("TCHANGEB_tc_imm" "UInteger, UInteger" (("imm7" (imm-range 0 127 1)) ("Rd" (reg-range 0 31))) ("Xd_tchange" "imm_tindex"))
     )
   )
-)
-
-(cpyfpwt
-  (c0m3
-    ((memory memory pre-index gpr-64)
-      ("CPYFPWT_CPY_memcms" "[XZR]!, [XZR], !, XZR!" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR" "XsOrXZR__5" "XnOrXZR__2"))
+  (c3
+    ((immediate immediate unknown)
+      ("TCHANGEB_tc_imm/o1" "UInteger, UInteger, NB" (("imm7" (imm-range 0 127 1)) ("Rd" (reg-range 0 31))) ("Xd_tchange" "imm_tindex"))
+    )
+    ((immediate gpr-64 unknown)
+      ("TCHANGEB_tc_reg/o1" "UInteger, XUInteger, NB" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Xd_tchange" "Xn_tchange"))
     )
   )
 )
@@ -1284,10 +1392,37 @@
   )
 )
 
+(stumaxb
+  (c1m
+    ((gpr-32 memory)
+      ("LDUMAXB_32_memop=STUMAXB" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+  )
+)
+
 (lastp
   (c3
     ((gpr-64 sve-p sve-p)
       ("lastp_r_p_p_" "XUInteger, PUInteger, PUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 15)) ("Pn" (reg-range 0 15)) ("Rd" (reg-range 0 31))) ("Xd__2" "Pg__2" "Pn__3"))
+    )
+  )
+)
+
+(stumax
+  (c1m
+    ((gpr-32 memory)
+      ("LDUMAX_32_memop=STUMAX" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+    ((gpr-64 memory)
+      ("LDUMAX_64_memop=STUMAX" "XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XsOrXZR__2" "XnSP_option"))
+    )
+  )
+)
+
+(steorlb
+  (c1m
+    ((gpr-32 memory)
+      ("LDEORLB_32_memop=STEORLB" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
     )
   )
 )
@@ -1310,6 +1445,9 @@
 
 (smull
   (c3
+    ((gpr-64 gpr-32 gpr-32)
+      ("SMADDL_64WA_dp_3src=SMULL" "XZR, WZR, WZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "WnOrWZR__5" "WmOrWZR__6"))
+    )
     ((simd-vector simd-vector simd-vector)
       ("SMULL_asimddiff_L" "VUInteger.8H, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
       ("SMULL_asimdelem_L" "VUInteger.4S, VUInteger.4H, VUInteger.H[UInteger]" (("size" (element-size B H S D)) ("Rm" (reg-range 0 15)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm__5"))
@@ -1370,6 +1508,22 @@
   )
 )
 
+(gicr
+  (c2
+    ((gpr-64 unknown)
+      ("SYSL_RC_systeminstrs=GICR" "XZR, CDIA" (("Rt" (reg-range 0 31))) ("XtOrXZR__4"))
+    )
+  )
+)
+
+(cbbls
+  (c3
+    ((gpr-32 gpr-32 immediate)
+      ("CBBHS_8_regs=CBBLS" "WZR, WZR, SInteger" (("Rm" (reg-range 0 31)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("WmOrWZR__2" "WtOrWZR" "imm9_offset"))
+    )
+  )
+)
+
 (rcwswpal
   (c2m
     ((gpr-64 gpr-64 memory)
@@ -1392,6 +1546,14 @@
   (c0m3
     ((memory memory pre-index gpr-64)
       ("CPYFPT_CPY_memcms" "[XZR]!, [XZR], !, XZR!" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR" "XsOrXZR__5" "XnOrXZR__2"))
+    )
+  )
+)
+
+(uaddl2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("UADDL_asimddiff_L/o1" "VUInteger.8H, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
     )
   )
 )
@@ -1434,6 +1596,12 @@
 )
 
 (uqsub
+  (c5
+    ((sve-z sve-z immediate keyword immediate)
+      ("uqsub_z_zi_/o1" "ZUInteger.B, ZUInteger.B, UInteger, LSL, 0" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__27" "shift_LSL0"))
+      ("uqsub_z_zi_/o2" "ZUInteger.B, ZUInteger.B, UInteger, LSL, 8" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__27" "shift_LSL8"))
+    )
+  )
   (c4
     ((sve-z sve-p sve-z sve-z)
       ("uqsub_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
@@ -1464,6 +1632,11 @@
 )
 
 (texit
+  (c1
+    ((unknown)
+      ("TEXIT_te_branch_reg/o1" "NB" () ())
+    )
+  )
   (c0
     (()
       ("TEXIT_te_branch_reg" "" () ())
@@ -1601,6 +1774,11 @@
       ("movt_zt_z_" "ZT0, ZUInteger" (("off2" (imm-range 0 3 1)) ("Zt" (reg-range 0 31))) ("Zt"))
     )
   )
+  (c1m1
+    ((sme-zt memory sve-z)
+      ("movt_zt_z_/o1" "ZT0, [UInteger MUL VL], ZUInteger" (("off2" (imm-range 0 3 1)) ("Zt" (reg-range 0 31))) ("offs__9" "Zt"))
+    )
+  )
   (c1
     ((sme-zt)
       ("movt_zt_r_" "ZT0[UInteger, XUInteger" (("off3" (imm-range 0 7 1)) ("Rt" (reg-range 0 31))) ("offs__8" "Xt__3"))
@@ -1609,6 +1787,11 @@
 )
 
 (uxtb
+  (c2
+    ((gpr-32 gpr-32)
+      ("UBFM_32M_bitfield=UXTB" "WZR, WZR" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR"))
+    )
+  )
   (c3
     ((sve-z sve-p sve-z)
       ("uxtb_z_p_z_m" "ZUInteger.H, PUInteger/M, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Pg" "Zn"))
@@ -1693,26 +1876,16 @@
 )
 
 (st1w
-  (c2
-    ((reg-list sve-pn)
-      ("st1w_mz_p_br_2" "{Z UInteger .S- Z UInteger .S}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
-      ("st1w_mz_p_br_4" "{Z UInteger .S- Z UInteger .S}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
-      ("st1w_mzx_p_br_2x8" "{Z UInteger .S Z UInteger .S}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
-      ("st1w_mzx_p_br_4x4" "{Z UInteger .S Z UInteger .S Z UInteger .S Z UInteger .S}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
-    )
-    ((reg-list sve-p)
-      ("st1w_z_p_br_u128" "{Z UInteger .Q}, PUInteger" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-      ("st1w_z_p_br_" "{Z UInteger . S}, PUInteger" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-      ("st1w_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("st1w_z_p_bz_s_x32_scaled" "{Z UInteger .S}, PUInteger" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("st1w_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("st1w_z_p_br_u128" "{Z UInteger .Q}, PUInteger, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
+      ("st1w_z_p_br_" "{Z UInteger . S}, PUInteger, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
       ("st1w_z_p_bz_d_x32_unscaled" "{Z UInteger .D}, PUInteger, [SP Z UInteger .D UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("st1w_z_p_bz_s_x32_unscaled" "{Z UInteger .S}, PUInteger, [SP Z UInteger .S UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("st1w_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger, [SP Z UInteger .D UXTW 2]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("st1w_z_p_bz_s_x32_scaled" "{Z UInteger .S}, PUInteger, [SP Z UInteger .S UXTW 2]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("st1w_z_p_bz_d_64_unscaled" "{Z UInteger . D}, PUInteger, [SP Z UInteger . D]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("st1w_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger, [SP Z UInteger .D LSL 2]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("st1w_z_p_ai_d" "{Z UInteger .D}, PUInteger, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
       ("st1w_z_p_ai_s" "{Z UInteger .S}, PUInteger, [Z UInteger .S]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
       ("st1w_z_p_bi_u128" "{Z UInteger .Q}, PUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
@@ -1720,8 +1893,12 @@
       ("st1w_za_p_rrr_" "{ZA UInteger H .S [W UInteger UInteger]}, PUInteger, [SP]" (("Rm" (reg-range 0 31)) ("Rs" (reg-range 0 3)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("off2" (imm-range 0 3 1))) ("ZAt__4" "HV" "Ws__3" "offs__6" "Pg" "XnSP__3"))
     )
     ((reg-list sve-pn memory)
+      ("st1w_mz_p_br_2" "{Z UInteger .S- Z UInteger .S}, PNUInteger, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
+      ("st1w_mz_p_br_4" "{Z UInteger .S- Z UInteger .S}, PNUInteger, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
       ("st1w_mz_p_bi_2" "{Z UInteger .S- Z UInteger .S}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3"))
       ("st1w_mz_p_bi_4" "{Z UInteger .S- Z UInteger .S}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3"))
+      ("st1w_mzx_p_br_2x8" "{Z UInteger .S Z UInteger .S}, PNUInteger, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
+      ("st1w_mzx_p_br_4x4" "{Z UInteger .S Z UInteger .S Z UInteger .S Z UInteger .S}, PNUInteger, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
       ("st1w_mzx_p_bi_2x8" "{Z UInteger .S Z UInteger .S}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3"))
       ("st1w_mzx_p_bi_4x4" "{Z UInteger .S Z UInteger .S Z UInteger .S Z UInteger .S}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3"))
     )
@@ -1781,18 +1958,18 @@
   )
 )
 
-(cpyprtn
-  (c0m3
-    ((memory memory pre-index gpr-64)
-      ("CPYPRTN_CPY_memcms" "[XZR]!, [XZR], !, XZR!" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR" "XsOrXZR__5" "XnOrXZR__2"))
+(cbhle
+  (c3
+    ((gpr-32 gpr-32 immediate)
+      ("CBHGE_16_regs=CBHLE" "WZR, WZR, SInteger" (("Rm" (reg-range 0 31)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("WmOrWZR__2" "WtOrWZR" "imm9_offset"))
     )
   )
 )
 
-(ftmad
-  (c4
-    ((sve-z sve-z sve-z immediate)
-      ("ftmad_z_zzi_" "ZUInteger.H, ZUInteger.H, ZUInteger.H, UInteger" (("size" (element-size B H S D)) ("imm3" (imm-range 0 7 1)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Zdn" "Zm" "imm__57"))
+(cpyprtn
+  (c0m3
+    ((memory memory pre-index gpr-64)
+      ("CPYPRTN_CPY_memcms" "[XZR]!, [XZR], !, XZR!" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR" "XsOrXZR__5" "XnOrXZR__2"))
     )
   )
 )
@@ -1804,6 +1981,14 @@
     )
     ((sve-p sve-p sve-z sve-z)
       ("fcmne_p_p_zz_" "PUInteger.H, PUInteger/Z, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zn__2" "Zm"))
+    )
+  )
+)
+
+(ftmad
+  (c4
+    ((sve-z sve-z sve-z immediate)
+      ("ftmad_z_zzi_" "ZUInteger.H, ZUInteger.H, ZUInteger.H, UInteger" (("size" (element-size B H S D)) ("imm3" (imm-range 0 7 1)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Zdn" "Zm" "imm__57"))
     )
   )
 )
@@ -1823,6 +2008,39 @@
     )
     ((sve-z sve-z)
       ("f1cvt_z_z8_b2h" "ZUInteger.H, ZUInteger.B" (("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn"))
+    )
+  )
+)
+
+(sxtl2
+  (c2
+    ((simd-vector simd-vector)
+      ("SSHLL_asimdshf_L=SXTL/o1" "VUInteger.8H, VUInteger.8B" (("immh" (imm-range 0 15 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn"))
+    )
+  )
+)
+
+(tst
+  (c2
+    ((gpr-64 gpr-64)
+      ("ANDS_64_log_shift=TST/o1" "XZR, XZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31))) ("XnOrXZR__12" "XmOrXZR__4" "shift_default"))
+    )
+    ((gpr-64 immediate)
+      ("ANDS_64S_log_imm=TST" "XZR, UInteger" (("Rn" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 64))) ("XnOrXZR__11" "imm__bitmask_x"))
+    )
+    ((gpr-32 gpr-32)
+      ("ANDS_32_log_shift=TST/o1" "WZR, WZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31))) ("WnOrWZR__3" "WmOrWZR__2" "shift_default"))
+    )
+    ((gpr-32 immediate)
+      ("ANDS_32S_log_imm=TST" "WZR, UInteger" (("Rn" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 32))) ("WnOrWZR" "imm__bitmask_w"))
+    )
+  )
+  (c4
+    ((gpr-64 gpr-64 keyword immediate)
+      ("ANDS_64_log_shift=TST" "XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31))) ("XnOrXZR__12" "XmOrXZR__4" "shift_option__3"))
+    )
+    ((gpr-32 gpr-32 keyword immediate)
+      ("ANDS_32_log_shift=TST" "WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31))) ("WnOrWZR__3" "WmOrWZR__2" "shift_option__3"))
     )
   )
 )
@@ -1877,13 +2095,9 @@
 )
 
 (st3d
-  (c2
-    ((reg-list sve-p)
-      ("st3d_z_p_br_contiguous" "{Z UInteger .D Z UInteger .D Z UInteger .D}, PUInteger" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("st3d_z_p_br_contiguous" "{Z UInteger .D Z UInteger .D Z UInteger .D}, PUInteger, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3" "Xm__4"))
       ("st3d_z_p_bi_contiguous" "{Z UInteger .D Z UInteger .D Z UInteger .D}, PUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3"))
     )
   )
@@ -2119,6 +2333,14 @@
   )
 )
 
+(gcspushx
+  (c0
+    (()
+      ("SYS_CR_systeminstrs=GCSPUSHX" "" (("Rt" (reg-range 0 31))) ())
+    )
+  )
+)
+
 (cbbgt
   (c3
     ((gpr-32 gpr-32 immediate)
@@ -2149,7 +2371,12 @@
 (irg
   (c2
     ((gpr-64 gpr-64)
-      ("IRG_64I_dp_2src" "SP, SP" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__6"))
+      ("IRG_64I_dp_2src" "SP, SP" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__6" "Xm_default"))
+    )
+  )
+  (c3
+    ((gpr-64 gpr-64 gpr-64)
+      ("IRG_64I_dp_2src/o1" "SP, SP, XZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__6" "XmOrXZR__5"))
     )
   )
 )
@@ -2174,6 +2401,14 @@
   (c2m
     ((gpr-32 gpr-32 memory)
       ("LDUMAXLB_32_memop" "WZR, WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("WsOrWZR" "WtOrWZR__2" "XnSP_option"))
+    )
+  )
+)
+
+(cbblo
+  (c3
+    ((gpr-32 gpr-32 immediate)
+      ("CBBHI_8_regs=CBBLO" "WZR, WZR, SInteger" (("Rm" (reg-range 0 31)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("WmOrWZR__2" "WtOrWZR" "imm9_offset"))
     )
   )
 )
@@ -2386,6 +2621,9 @@
 
 (umull
   (c3
+    ((gpr-64 gpr-32 gpr-32)
+      ("UMADDL_64WA_dp_3src=UMULL" "XZR, WZR, WZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "WnOrWZR__5" "WmOrWZR__6"))
+    )
     ((simd-vector simd-vector simd-vector)
       ("UMULL_asimddiff_L" "VUInteger.8H, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
       ("UMULL_asimdelem_L" "VUInteger.4S, VUInteger.4H, VUInteger.H[UInteger]" (("size" (element-size B H S D)) ("Rm" (reg-range 0 15)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm__5"))
@@ -2478,9 +2716,78 @@
 )
 
 (cntb
+  (c2
+    ((gpr-64 immediate)
+      ("cntb_r_s_/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rd" (reg-range 0 31))) ("Xd__2"))
+    )
+    ((gpr-64 unknown)
+      ("cntb_r_s_/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rd" (reg-range 0 31))) ("Xd__2"))
+    )
+  )
   (c1
     ((gpr-64)
       ("cntb_r_s_" "XUInteger" (("imm4" (imm-range 0 15 1)) ("Rd" (reg-range 0 31))) ("Xd__2"))
+    )
+  )
+  (c3
+    ((gpr-64 immediate unknown)
+      ("cntb_r_s_/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rd" (reg-range 0 31))) ("Xd__2" "imm__45"))
+    )
+    ((gpr-64 unknown unknown)
+      ("cntb_r_s_/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rd" (reg-range 0 31))) ("Xd__2" "imm__45"))
+    )
+  )
+)
+
+(sqdecb
+  (c2
+    ((gpr-64 immediate)
+      ("sqdecb_r_rs_x/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((gpr-64 gpr-32)
+      ("sqdecb_r_rs_sx" "XUInteger, WUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
+    )
+    ((gpr-64 unknown)
+      ("sqdecb_r_rs_x/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+  )
+  (c4
+    ((gpr-64 gpr-32 immediate unknown)
+      ("sqdecb_r_rs_sx/o4" "XUInteger, WUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn" "imm__45"))
+    )
+    ((gpr-64 gpr-32 unknown unknown)
+      ("sqdecb_r_rs_sx/o2" "XUInteger, WUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn" "imm__45"))
+    )
+  )
+  (c1
+    ((gpr-64)
+      ("sqdecb_r_rs_x" "XUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+  )
+  (c3
+    ((gpr-64 immediate unknown)
+      ("sqdecb_r_rs_x/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((gpr-64 gpr-32 immediate)
+      ("sqdecb_r_rs_sx/o3" "XUInteger, WUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
+    )
+    ((gpr-64 unknown unknown)
+      ("sqdecb_r_rs_x/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((gpr-64 gpr-32 unknown)
+      ("sqdecb_r_rs_sx/o1" "XUInteger, WUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
+    )
+  )
+)
+
+(cmphs
+  (c4
+    ((sve-p sve-p sve-z immediate)
+      ("cmphs_p_p_zi_" "PUInteger.B, PUInteger/Z, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm7" (imm-range 0 127 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zn" "imm__44"))
+    )
+    ((sve-p sve-p sve-z sve-z)
+      ("cmphs_p_p_zz_" "PUInteger.B, PUInteger/Z, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zn__2" "Zm"))
+      ("cmphs_p_p_zw_" "PUInteger.B, PUInteger/Z, ZUInteger.B, ZUInteger.D" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zn__2" "Zm"))
     )
   )
 )
@@ -2500,31 +2807,6 @@
       ("FDIV_S_floatdp2" "SUInteger, SUInteger, SUInteger" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Sd" "Sn__3" "Sm"))
       ("FDIV_D_floatdp2" "DUInteger, DUInteger, DUInteger" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Dd" "Dn__2" "Dm"))
       ("FDIV_H_floatdp2" "HUInteger, HUInteger, HUInteger" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Hd" "Hn" "Hm"))
-    )
-  )
-)
-
-(sqdecb
-  (c2
-    ((gpr-64 gpr-32)
-      ("sqdecb_r_rs_sx" "XUInteger, WUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
-    )
-  )
-  (c1
-    ((gpr-64)
-      ("sqdecb_r_rs_x" "XUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
-    )
-  )
-)
-
-(cmphs
-  (c4
-    ((sve-p sve-p sve-z immediate)
-      ("cmphs_p_p_zi_" "PUInteger.B, PUInteger/Z, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm7" (imm-range 0 127 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zn" "imm__44"))
-    )
-    ((sve-p sve-p sve-z sve-z)
-      ("cmphs_p_p_zz_" "PUInteger.B, PUInteger/Z, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zn__2" "Zm"))
-      ("cmphs_p_p_zw_" "PUInteger.B, PUInteger/Z, ZUInteger.B, ZUInteger.D" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zn__2" "Zm"))
     )
   )
 )
@@ -2549,6 +2831,14 @@
   (c3
     ((simd-vector simd-vector simd-vector)
       ("BIT_asimdsame_only" "VUInteger.8B, VUInteger.8B, VUInteger.8B" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
+    )
+  )
+)
+
+(sabal2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("SABAL_asimddiff_L/o1" "VUInteger.8H, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
     )
   )
 )
@@ -2611,6 +2901,14 @@
   (c0m3
     ((memory memory pre-index gpr-64)
       ("CPYFMWTRN_CPY_memcms" "[XZR]!, [XZR], !, XZR!" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__2" "XsOrXZR__6" "XnOrXZR__3"))
+    )
+  )
+)
+
+(cbble
+  (c3
+    ((gpr-32 gpr-32 immediate)
+      ("CBBGE_8_regs=CBBLE" "WZR, WZR, SInteger" (("Rm" (reg-range 0 31)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("WmOrWZR__2" "WtOrWZR" "imm9_offset"))
     )
   )
 )
@@ -2681,6 +2979,26 @@
 )
 
 (uqincd
+  (c2
+    ((gpr-64 immediate)
+      ("uqincd_r_rs_x/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((gpr-64 unknown)
+      ("uqincd_r_rs_x/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((sve-z immediate)
+      ("uqincd_z_zs_/o3" "ZUInteger.D, UInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+    ((gpr-32 immediate)
+      ("uqincd_r_rs_uw/o3" "WUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
+    )
+    ((gpr-32 unknown)
+      ("uqincd_r_rs_uw/o1" "WUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
+    )
+    ((sve-z unknown)
+      ("uqincd_z_zs_/o1" "ZUInteger.D, POW2" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
   (c1
     ((gpr-64)
       ("uqincd_r_rs_x" "XUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
@@ -2690,6 +3008,26 @@
     )
     ((gpr-32)
       ("uqincd_r_rs_uw" "WUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
+    )
+  )
+  (c3
+    ((gpr-32 unknown unknown)
+      ("uqincd_r_rs_uw/o2" "WUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn" "imm__45"))
+    )
+    ((gpr-64 immediate unknown)
+      ("uqincd_r_rs_x/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((sve-z unknown unknown)
+      ("uqincd_z_zs_/o2" "ZUInteger.D, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((sve-z immediate unknown)
+      ("uqincd_z_zs_/o4" "ZUInteger.D, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((gpr-64 unknown unknown)
+      ("uqincd_r_rs_x/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((gpr-32 immediate unknown)
+      ("uqincd_r_rs_uw/o4" "WUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn" "imm__45"))
     )
   )
 )
@@ -2736,6 +3074,14 @@
     )
     ((immediate immediate)
       ("TCHANGEF_tc_imm" "UInteger, UInteger" (("imm7" (imm-range 0 127 1)) ("Rd" (reg-range 0 31))) ("Xd_tchange" "imm_tindex"))
+    )
+  )
+  (c3
+    ((immediate immediate unknown)
+      ("TCHANGEF_tc_imm/o1" "UInteger, UInteger, NB" (("imm7" (imm-range 0 127 1)) ("Rd" (reg-range 0 31))) ("Xd_tchange" "imm_tindex"))
+    )
+    ((immediate gpr-64 unknown)
+      ("TCHANGEF_tc_reg/o1" "UInteger, XUInteger, NB" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Xd_tchange" "Xn_tchange"))
     )
   )
 )
@@ -2849,6 +3195,9 @@
     ((reg-list gpr-64 gpr-64)
       ("whilele_pp_rr_" "{P UInteger . B P UInteger . B}, XUInteger, XUInteger" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 7))) ("Pd1__2" "Pd2__2" "Xn__4" "Xm__6"))
     )
+    ((sve-p gpr-64 gpr-64)
+      ("whilele_p_p_rr_/X" "PUInteger.B, XZR, XZR" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd"))
+    )
     ((sve-p gpr-32 gpr-32)
       ("whilele_p_p_rr_" "PUInteger.B, WZR, WZR" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd"))
     )
@@ -2902,27 +3251,29 @@
 )
 
 (stnt1d
-  (c2
-    ((reg-list sve-pn)
-      ("stnt1d_mz_p_br_2" "{Z UInteger .D- Z UInteger .D}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
-      ("stnt1d_mz_p_br_4" "{Z UInteger .D- Z UInteger .D}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
-      ("stnt1d_mzx_p_br_2x8" "{Z UInteger .D Z UInteger .D}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
-      ("stnt1d_mzx_p_br_4x4" "{Z UInteger .D Z UInteger .D Z UInteger .D Z UInteger .D}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
-    )
-    ((reg-list sve-p)
-      ("stnt1d_z_p_br_contiguous" "{Z UInteger .D}, PUInteger" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
       ("stnt1d_z_p_ar_d_64_unscaled" "{Z UInteger .D}, PUInteger, [Z UInteger .D]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
+      ("stnt1d_z_p_br_contiguous" "{Z UInteger .D}, PUInteger, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
       ("stnt1d_z_p_bi_contiguous" "{Z UInteger .D}, PUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
     )
     ((reg-list sve-pn memory)
+      ("stnt1d_mz_p_br_2" "{Z UInteger .D- Z UInteger .D}, PNUInteger, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
+      ("stnt1d_mz_p_br_4" "{Z UInteger .D- Z UInteger .D}, PNUInteger, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
       ("stnt1d_mz_p_bi_2" "{Z UInteger .D- Z UInteger .D}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3"))
       ("stnt1d_mz_p_bi_4" "{Z UInteger .D- Z UInteger .D}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3"))
+      ("stnt1d_mzx_p_br_2x8" "{Z UInteger .D Z UInteger .D}, PNUInteger, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
+      ("stnt1d_mzx_p_br_4x4" "{Z UInteger .D Z UInteger .D Z UInteger .D Z UInteger .D}, PNUInteger, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
       ("stnt1d_mzx_p_bi_2x8" "{Z UInteger .D Z UInteger .D}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3"))
       ("stnt1d_mzx_p_bi_4x4" "{Z UInteger .D Z UInteger .D Z UInteger .D Z UInteger .D}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3"))
+    )
+  )
+)
+
+(cosp
+  (c2
+    ((unknown gpr-64)
+      ("SYS_CR_systeminstrs=COSP" "RCTX, XZR" (("Rt" (reg-range 0 31))) ("XtOrXZR__3"))
     )
   )
 )
@@ -2964,8 +3315,17 @@
     ((sve-z immediate gpr-32)
       ("index_z_ir_" "ZUInteger.B, SInteger, WZR" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("imm5" (imm-range 0 31 1)) ("Zd" (reg-range 0 31))) ("Zd" "imm__43"))
     )
+    ((sve-z gpr-64 gpr-64)
+      ("index_z_rr_/X" "ZUInteger.B, XZR, XZR" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd"))
+    )
     ((sve-z gpr-32 gpr-32)
       ("index_z_rr_" "ZUInteger.B, WZR, WZR" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd"))
+    )
+    ((sve-z immediate gpr-64)
+      ("index_z_ir_/X" "ZUInteger.B, SInteger, XZR" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("imm5" (imm-range 0 31 1)) ("Zd" (reg-range 0 31))) ("Zd" "imm__43"))
+    )
+    ((sve-z gpr-64 immediate)
+      ("index_z_ri_/X" "ZUInteger.B, XZR, SInteger" (("size" (element-size B H S D)) ("imm5" (imm-range 0 31 1)) ("Rn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "imm__43"))
     )
     ((sve-z gpr-32 immediate)
       ("index_z_ri_" "ZUInteger.B, WZR, SInteger" (("size" (element-size B H S D)) ("imm5" (imm-range 0 31 1)) ("Rn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "imm__43"))
@@ -3030,13 +3390,9 @@
 )
 
 (ld1rqd
-  (c2
-    ((reg-list sve-p)
-      ("ld1rqd_z_p_br_contiguous" "{Z UInteger .D}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("ld1rqd_z_p_br_contiguous" "{Z UInteger .D}, PUInteger/Z, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
       ("ld1rqd_z_p_bi_u64" "{Z UInteger .D}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
     )
   )
@@ -3067,6 +3423,14 @@
       ("sqdmulh_z_zzi_h" "ZUInteger.H, ZUInteger.H, ZUInteger.H[UInteger" (("Zm" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm__4" "imm__78"))
       ("sqdmulh_z_zzi_s" "ZUInteger.S, ZUInteger.S, ZUInteger.S[UInteger" (("Zm" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm__4" "imm__41"))
       ("sqdmulh_z_zzi_d" "ZUInteger.D, ZUInteger.D, ZUInteger.D[UInteger" (("Zm" (reg-range 0 15)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm__2" "imm__42"))
+    )
+  )
+)
+
+(sshll2
+  (c3
+    ((simd-vector simd-vector immediate)
+      ("SSHLL_asimdshf_L/o1" "VUInteger.8H, VUInteger.8B, UInteger" (("immh" (imm-range 0 15 1)) ("immb" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn" "immh_shift__8"))
     )
   )
 )
@@ -3134,24 +3498,31 @@
   )
 )
 
-(setgopn
-  (c0m1
-    ((memory gpr-64)
-      ("SETGOPN_memset_go" "[XZR]!, XZR!" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__4" "XnOrXZR__8"))
-    )
-  )
-)
-
 (prfm
   (c2
+    ((immediate immediate)
+      ("PRFM_P_loadlit/o1" "UInteger, SInteger" (("imm19" (imm-range 0 524287 1)) ("Rt" (reg-range 0 31))) ("imm19_offset__2"))
+    )
     ((prefetch-op immediate)
       ("PRFM_P_loadlit" "PLDL1KEEP, SInteger" (("imm19" (imm-range 0 524287 1)) ("Rt" (reg-range 0 31))) ("imm19_offset__2"))
     )
   )
   (c1m
+    ((immediate memory)
+      ("PRFM_P_ldst_regoff/o1" "UInteger, [SP WZR UXTW 0]" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("XnSP_option" "WorX_choice"))
+      ("PRFM_P_ldst_pos/o1" "UInteger, [SP]" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("XnSP_option" "imm12_option__8"))
+    )
     ((prefetch-op memory)
       ("PRFM_P_ldst_regoff" "PLDL1KEEP, [SP WZR UXTW 0]" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("XnSP_option" "WorX_choice"))
       ("PRFM_P_ldst_pos" "PLDL1KEEP, [SP]" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("XnSP_option" "imm12_option__8"))
+    )
+  )
+)
+
+(setgopn
+  (c0m1
+    ((memory gpr-64)
+      ("SETGOPN_memset_go" "[XZR]!, XZR!" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__4" "XnOrXZR__8"))
     )
   )
 )
@@ -3217,6 +3588,26 @@
 )
 
 (uqinch
+  (c2
+    ((gpr-64 immediate)
+      ("uqinch_r_rs_x/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((gpr-64 unknown)
+      ("uqinch_r_rs_x/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((sve-z immediate)
+      ("uqinch_z_zs_/o3" "ZUInteger.H, UInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+    ((gpr-32 immediate)
+      ("uqinch_r_rs_uw/o3" "WUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
+    )
+    ((gpr-32 unknown)
+      ("uqinch_r_rs_uw/o1" "WUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
+    )
+    ((sve-z unknown)
+      ("uqinch_z_zs_/o1" "ZUInteger.H, POW2" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
   (c1
     ((gpr-64)
       ("uqinch_r_rs_x" "XUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
@@ -3226,6 +3617,26 @@
     )
     ((gpr-32)
       ("uqinch_r_rs_uw" "WUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
+    )
+  )
+  (c3
+    ((gpr-32 unknown unknown)
+      ("uqinch_r_rs_uw/o2" "WUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn" "imm__45"))
+    )
+    ((gpr-64 immediate unknown)
+      ("uqinch_r_rs_x/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((sve-z unknown unknown)
+      ("uqinch_z_zs_/o2" "ZUInteger.H, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((sve-z immediate unknown)
+      ("uqinch_z_zs_/o4" "ZUInteger.H, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((gpr-64 unknown unknown)
+      ("uqinch_r_rs_x/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((gpr-32 immediate unknown)
+      ("uqinch_r_rs_uw/o4" "WUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn" "imm__45"))
     )
   )
 )
@@ -3323,6 +3734,14 @@
   )
 )
 
+(subhn2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("SUBHN_asimddiff_N/o1" "VUInteger.8B, VUInteger.8H, VUInteger.8H" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
+    )
+  )
+)
+
 (clastb
   (c4
     ((gpr-32 sve-p gpr-32 sve-z)
@@ -3331,6 +3750,9 @@
     ((sve-z sve-p sve-z sve-z)
       ("clastb_z_p_zz_" "ZUInteger.B, PUInteger, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
+    ((gpr-64 sve-p gpr-64 sve-z)
+      ("clastb_r_p_z_/X" "XZR, PUInteger, XZR, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Rdn" (reg-range 0 31))) ("Pg" "Zm__5"))
+    )
     ((simd-scalar sve-p simd-scalar sve-z)
       ("clastb_v_p_z_" "BUInteger, PUInteger, BUInteger, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31))) ("V__2" "Pg" "V__2" "Zm__5"))
     )
@@ -3338,13 +3760,9 @@
 )
 
 (st3h
-  (c2
-    ((reg-list sve-p)
-      ("st3h_z_p_br_contiguous" "{Z UInteger .H Z UInteger .H Z UInteger .H}, PUInteger" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("st3h_z_p_br_contiguous" "{Z UInteger .H Z UInteger .H Z UInteger .H}, PUInteger, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3" "Xm__4"))
       ("st3h_z_p_bi_contiguous" "{Z UInteger .H Z UInteger .H Z UInteger .H}, PUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3"))
     )
   )
@@ -3451,6 +3869,14 @@
   )
 )
 
+(cbhlo
+  (c3
+    ((gpr-32 gpr-32 immediate)
+      ("CBHHI_16_regs=CBHLO" "WZR, WZR, SInteger" (("Rm" (reg-range 0 31)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("WmOrWZR__2" "WtOrWZR" "imm9_offset"))
+    )
+  )
+)
+
 (ldtclr
   (c2m
     ((gpr-64 gpr-64 memory)
@@ -3466,6 +3892,15 @@
   (c1m
     ((gpr-64 memory)
       ("LDGM_64bulk_ldsttags" "XZR, [SP]" (("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("XtOrXZR__4" "XnSP_option"))
+    )
+  )
+)
+
+(smull2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("SMULL_asimddiff_L/o1" "VUInteger.8H, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
+      ("SMULL_asimdelem_L/o1" "VUInteger.4S, VUInteger.4H, VUInteger.H[UInteger]" (("size" (element-size B H S D)) ("Rm" (reg-range 0 15)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm__5"))
     )
   )
 )
@@ -3522,13 +3957,9 @@
 )
 
 (ld4q
-  (c2
-    ((reg-list sve-p)
-      ("ld4q_z_p_br_contiguous" "{Z UInteger .Q Z UInteger .Q Z UInteger .Q Z UInteger .Q}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("ld4q_z_p_br_contiguous" "{Z UInteger .Q Z UInteger .Q Z UInteger .Q Z UInteger .Q}, PUInteger/Z, [SP X UInteger LSL 4]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3" "Xm__4"))
       ("ld4q_z_p_bi_contiguous" "{Z UInteger .Q Z UInteger .Q Z UInteger .Q Z UInteger .Q}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3"))
     )
   )
@@ -3540,6 +3971,7 @@
       ("cmplt_p_p_zi_" "PUInteger.B, PUInteger/Z, ZUInteger.B, SInteger" (("size" (element-size B H S D)) ("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zn" "imm__43"))
     )
     ((sve-p sve-p sve-z sve-z)
+      ("cmpgt_p_p_zz_=cmplt_p_p_zz_" "PUInteger.B, PUInteger/Z, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zm" "Zn__2"))
       ("cmplt_p_p_zw_" "PUInteger.B, PUInteger/Z, ZUInteger.B, ZUInteger.D" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zn__2" "Zm"))
     )
   )
@@ -3566,8 +3998,14 @@
     ((gpr-64 gpr-64 immediate)
       ("CBHS_64_regs" "XZR, XZR, SInteger" (("Rm" (reg-range 0 31)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("XtOrXZR" "XmOrXZR__4" "imm9_offset"))
     )
+    ((gpr-64 immediate immediate)
+      ("CBHI_64_imm=CBHS" "XZR, UInteger, SInteger" (("imm6" (imm-range 0 63 1)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("XtOrXZR" "immp1_cbr" "imm9_offset"))
+    )
     ((gpr-32 gpr-32 immediate)
       ("CBHS_32_regs" "WZR, WZR, SInteger" (("Rm" (reg-range 0 31)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("WtOrWZR" "WmOrWZR__2" "imm9_offset"))
+    )
+    ((gpr-32 immediate immediate)
+      ("CBHI_32_imm=CBHS" "WZR, UInteger, SInteger" (("imm6" (imm-range 0 63 1)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("WtOrWZR" "immp1_cbr" "imm9_offset"))
     )
   )
 )
@@ -3601,14 +4039,44 @@
 )
 
 (cnth
+  (c2
+    ((gpr-64 immediate)
+      ("cnth_r_s_/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rd" (reg-range 0 31))) ("Xd__2"))
+    )
+    ((gpr-64 unknown)
+      ("cnth_r_s_/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rd" (reg-range 0 31))) ("Xd__2"))
+    )
+  )
   (c1
     ((gpr-64)
       ("cnth_r_s_" "XUInteger" (("imm4" (imm-range 0 15 1)) ("Rd" (reg-range 0 31))) ("Xd__2"))
     )
   )
+  (c3
+    ((gpr-64 immediate unknown)
+      ("cnth_r_s_/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rd" (reg-range 0 31))) ("Xd__2" "imm__45"))
+    )
+    ((gpr-64 unknown unknown)
+      ("cnth_r_s_/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rd" (reg-range 0 31))) ("Xd__2" "imm__45"))
+    )
+  )
 )
 
 (dech
+  (c2
+    ((gpr-64 immediate)
+      ("dech_r_rs_/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((gpr-64 unknown)
+      ("dech_r_rs_/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((sve-z immediate)
+      ("dech_z_zs_/o3" "ZUInteger.H, UInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+    ((sve-z unknown)
+      ("dech_z_zs_/o1" "ZUInteger.H, POW2" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
   (c1
     ((gpr-64)
       ("dech_r_rs_" "XUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
@@ -3617,12 +4085,46 @@
       ("dech_z_zs_" "ZUInteger.H" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
     )
   )
+  (c3
+    ((gpr-64 immediate unknown)
+      ("dech_r_rs_/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((sve-z unknown unknown)
+      ("dech_z_zs_/o2" "ZUInteger.H, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((sve-z immediate unknown)
+      ("dech_z_zs_/o4" "ZUInteger.H, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((gpr-64 unknown unknown)
+      ("dech_r_rs_/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+  )
 )
 
 (sqdech
   (c2
+    ((gpr-64 immediate)
+      ("sqdech_r_rs_x/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
     ((gpr-64 gpr-32)
       ("sqdech_r_rs_sx" "XUInteger, WUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
+    )
+    ((gpr-64 unknown)
+      ("sqdech_r_rs_x/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((sve-z immediate)
+      ("sqdech_z_zs_/o3" "ZUInteger.H, UInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+    ((sve-z unknown)
+      ("sqdech_z_zs_/o1" "ZUInteger.H, POW2" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
+  (c4
+    ((gpr-64 gpr-32 immediate unknown)
+      ("sqdech_r_rs_sx/o4" "XUInteger, WUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn" "imm__45"))
+    )
+    ((gpr-64 gpr-32 unknown unknown)
+      ("sqdech_r_rs_sx/o2" "XUInteger, WUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn" "imm__45"))
     )
   )
   (c1
@@ -3633,12 +4135,65 @@
       ("sqdech_z_zs_" "ZUInteger.H" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
     )
   )
+  (c3
+    ((gpr-64 immediate unknown)
+      ("sqdech_r_rs_x/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((sve-z unknown unknown)
+      ("sqdech_z_zs_/o2" "ZUInteger.H, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((sve-z immediate unknown)
+      ("sqdech_z_zs_/o4" "ZUInteger.H, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((gpr-64 gpr-32 immediate)
+      ("sqdech_r_rs_sx/o3" "XUInteger, WUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
+    )
+    ((gpr-64 unknown unknown)
+      ("sqdech_r_rs_x/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((gpr-64 gpr-32 unknown)
+      ("sqdech_r_rs_sx/o1" "XUInteger, WUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
+    )
+  )
+)
+
+(mlbi
+  (c2
+    ((unknown gpr-64)
+      ("SYS_CR_systeminstrs=MLBI/o1" "ALLE1, XZR" (("Rt" (reg-range 0 31))) ("XtOrXZR__2"))
+    )
+  )
+  (c1
+    ((unknown)
+      ("SYS_CR_systeminstrs=MLBI" "ALLE1" (("Rt" (reg-range 0 31))) ())
+    )
+  )
 )
 
 (sqinch
   (c2
+    ((gpr-64 immediate)
+      ("sqinch_r_rs_x/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
     ((gpr-64 gpr-32)
       ("sqinch_r_rs_sx" "XUInteger, WUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
+    )
+    ((gpr-64 unknown)
+      ("sqinch_r_rs_x/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((sve-z immediate)
+      ("sqinch_z_zs_/o3" "ZUInteger.H, UInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+    ((sve-z unknown)
+      ("sqinch_z_zs_/o1" "ZUInteger.H, POW2" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
+  (c4
+    ((gpr-64 gpr-32 immediate unknown)
+      ("sqinch_r_rs_sx/o4" "XUInteger, WUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn" "imm__45"))
+    )
+    ((gpr-64 gpr-32 unknown unknown)
+      ("sqinch_r_rs_sx/o2" "XUInteger, WUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn" "imm__45"))
     )
   )
   (c1
@@ -3647,6 +4202,39 @@
     )
     ((sve-z)
       ("sqinch_z_zs_" "ZUInteger.H" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
+  (c3
+    ((gpr-64 immediate unknown)
+      ("sqinch_r_rs_x/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((sve-z unknown unknown)
+      ("sqinch_z_zs_/o2" "ZUInteger.H, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((sve-z immediate unknown)
+      ("sqinch_z_zs_/o4" "ZUInteger.H, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((gpr-64 gpr-32 immediate)
+      ("sqinch_r_rs_sx/o3" "XUInteger, WUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
+    )
+    ((gpr-64 unknown unknown)
+      ("sqinch_r_rs_x/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((gpr-64 gpr-32 unknown)
+      ("sqinch_r_rs_sx/o1" "XUInteger, WUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
+    )
+  )
+)
+
+(fcvtn2
+  (c2
+    ((simd-vector simd-vector)
+      ("FCVTN_asimdmisc_N/o1" "VUInteger.4H, VUInteger.4S" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn"))
+    )
+  )
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("FCVTN_asimdsame2_H/o1" "VUInteger.8B, VUInteger.4S, VUInteger.4S" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
     )
   )
 )
@@ -3687,6 +4275,9 @@
     ((reg-list gpr-64 gpr-64)
       ("whilehs_pp_rr_" "{P UInteger . B P UInteger . B}, XUInteger, XUInteger" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 7))) ("Pd1__2" "Pd2__2" "Xn__4" "Xm__6"))
     )
+    ((sve-p gpr-64 gpr-64)
+      ("whilehs_p_p_rr_/X" "PUInteger.B, XZR, XZR" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd"))
+    )
     ((sve-p gpr-32 gpr-32)
       ("whilehs_p_p_rr_" "PUInteger.B, WZR, WZR" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd"))
     )
@@ -3720,6 +4311,27 @@
   )
 )
 
+(stsetlh
+  (c1m
+    ((gpr-32 memory)
+      ("LDSETLH_32_memop=STSETLH" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+  )
+)
+
+(smstart
+  (c1
+    ((unknown)
+      ("MSR_SI_pstate=SMSTART/o1" "SM" () ())
+    )
+  )
+  (c0
+    (()
+      ("MSR_SI_pstate=SMSTART" "" () ())
+    )
+  )
+)
+
 (sqrshrn
   (c3
     ((simd-scalar simd-scalar immediate)
@@ -3745,6 +4357,8 @@
   )
   (c4
     ((simd-vector immediate keyword immediate)
+      ("MVNI_asimdimm_L_sl/o1" "VUInteger.2S, UInteger, LSL, 0" (("Rd" (reg-range 0 31))) ("Vd"))
+      ("MVNI_asimdimm_L_hl/o1" "VUInteger.4H, UInteger, LSL, 0" (("Rd" (reg-range 0 31))) ("Vd"))
       ("MVNI_asimdimm_M_sm" "VUInteger.2S, UInteger, MSL, 8" (("Rd" (reg-range 0 31))) ("Vd"))
     )
   )
@@ -3775,10 +4389,29 @@
   )
 )
 
+(sabdl2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("SABDL_asimddiff_L/o1" "VUInteger.8H, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
+    )
+  )
+)
+
 (ldbfminal
   (c2m
     ((simd-scalar simd-scalar memory)
       ("LDBFMINAL_16" "HUInteger, HUInteger, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("XnSP_option"))
+    )
+  )
+)
+
+(sttadd
+  (c1m
+    ((gpr-32 memory)
+      ("LDTADD_32_memop_unpriv=STTADD" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+    ((gpr-64 memory)
+      ("LDTADD_64_memop_unpriv=STTADD" "XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XsOrXZR__2" "XnSP_option"))
     )
   )
 )
@@ -3845,26 +4478,20 @@
 )
 
 (stnt1h
-  (c2
-    ((reg-list sve-pn)
-      ("stnt1h_mz_p_br_2" "{Z UInteger .H- Z UInteger .H}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
-      ("stnt1h_mz_p_br_4" "{Z UInteger .H- Z UInteger .H}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
-      ("stnt1h_mzx_p_br_2x8" "{Z UInteger .H Z UInteger .H}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
-      ("stnt1h_mzx_p_br_4x4" "{Z UInteger .H Z UInteger .H Z UInteger .H Z UInteger .H}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
-    )
-    ((reg-list sve-p)
-      ("stnt1h_z_p_br_contiguous" "{Z UInteger .H}, PUInteger" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
       ("stnt1h_z_p_ar_d_64_unscaled" "{Z UInteger .D}, PUInteger, [Z UInteger .D]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
       ("stnt1h_z_p_ar_s_x32_unscaled" "{Z UInteger .S}, PUInteger, [Z UInteger .S]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
+      ("stnt1h_z_p_br_contiguous" "{Z UInteger .H}, PUInteger, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
       ("stnt1h_z_p_bi_contiguous" "{Z UInteger .H}, PUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
     )
     ((reg-list sve-pn memory)
+      ("stnt1h_mz_p_br_2" "{Z UInteger .H- Z UInteger .H}, PNUInteger, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
+      ("stnt1h_mz_p_br_4" "{Z UInteger .H- Z UInteger .H}, PNUInteger, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
       ("stnt1h_mz_p_bi_2" "{Z UInteger .H- Z UInteger .H}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3"))
       ("stnt1h_mz_p_bi_4" "{Z UInteger .H- Z UInteger .H}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3"))
+      ("stnt1h_mzx_p_br_2x8" "{Z UInteger .H Z UInteger .H}, PNUInteger, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
+      ("stnt1h_mzx_p_br_4x4" "{Z UInteger .H Z UInteger .H Z UInteger .H Z UInteger .H}, PNUInteger, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
       ("stnt1h_mzx_p_bi_2x8" "{Z UInteger .H Z UInteger .H}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3"))
       ("stnt1h_mzx_p_bi_4x4" "{Z UInteger .H Z UInteger .H Z UInteger .H Z UInteger .H}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3"))
     )
@@ -3872,12 +4499,40 @@
 )
 
 (incw
+  (c2
+    ((gpr-64 immediate)
+      ("incw_r_rs_/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((gpr-64 unknown)
+      ("incw_r_rs_/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((sve-z immediate)
+      ("incw_z_zs_/o3" "ZUInteger.S, UInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+    ((sve-z unknown)
+      ("incw_z_zs_/o1" "ZUInteger.S, POW2" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
   (c1
     ((gpr-64)
       ("incw_r_rs_" "XUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
     )
     ((sve-z)
       ("incw_z_zs_" "ZUInteger.S" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
+  (c3
+    ((gpr-64 immediate unknown)
+      ("incw_r_rs_/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((sve-z unknown unknown)
+      ("incw_z_zs_/o2" "ZUInteger.S, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((sve-z immediate unknown)
+      ("incw_z_zs_/o4" "ZUInteger.S, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((gpr-64 unknown unknown)
+      ("incw_r_rs_/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
     )
   )
 )
@@ -3890,15 +4545,44 @@
   )
 )
 
+(stsetlb
+  (c1m
+    ((gpr-32 memory)
+      ("LDSETLB_32_memop=STSETLB" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+  )
+)
+
 (cntd
+  (c2
+    ((gpr-64 immediate)
+      ("cntd_r_s_/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rd" (reg-range 0 31))) ("Xd__2"))
+    )
+    ((gpr-64 unknown)
+      ("cntd_r_s_/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rd" (reg-range 0 31))) ("Xd__2"))
+    )
+  )
   (c1
     ((gpr-64)
       ("cntd_r_s_" "XUInteger" (("imm4" (imm-range 0 15 1)) ("Rd" (reg-range 0 31))) ("Xd__2"))
     )
   )
+  (c3
+    ((gpr-64 immediate unknown)
+      ("cntd_r_s_/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rd" (reg-range 0 31))) ("Xd__2" "imm__45"))
+    )
+    ((gpr-64 unknown unknown)
+      ("cntd_r_s_/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rd" (reg-range 0 31))) ("Xd__2" "imm__45"))
+    )
+  )
 )
 
 (clrex
+  (c1
+    ((immediate)
+      ("CLREX_BN_barriers/o1" "UInteger" () ())
+    )
+  )
   (c0
     (()
       ("CLREX_BN_barriers" "" () ())
@@ -3908,8 +4592,28 @@
 
 (sqdecd
   (c2
+    ((gpr-64 immediate)
+      ("sqdecd_r_rs_x/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
     ((gpr-64 gpr-32)
       ("sqdecd_r_rs_sx" "XUInteger, WUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
+    )
+    ((gpr-64 unknown)
+      ("sqdecd_r_rs_x/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((sve-z immediate)
+      ("sqdecd_z_zs_/o3" "ZUInteger.D, UInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+    ((sve-z unknown)
+      ("sqdecd_z_zs_/o1" "ZUInteger.D, POW2" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
+  (c4
+    ((gpr-64 gpr-32 immediate unknown)
+      ("sqdecd_r_rs_sx/o4" "XUInteger, WUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn" "imm__45"))
+    )
+    ((gpr-64 gpr-32 unknown unknown)
+      ("sqdecd_r_rs_sx/o2" "XUInteger, WUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn" "imm__45"))
     )
   )
   (c1
@@ -3918,6 +4622,26 @@
     )
     ((sve-z)
       ("sqdecd_z_zs_" "ZUInteger.D" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
+  (c3
+    ((gpr-64 immediate unknown)
+      ("sqdecd_r_rs_x/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((sve-z unknown unknown)
+      ("sqdecd_z_zs_/o2" "ZUInteger.D, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((sve-z immediate unknown)
+      ("sqdecd_z_zs_/o4" "ZUInteger.D, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((gpr-64 gpr-32 immediate)
+      ("sqdecd_r_rs_sx/o3" "XUInteger, WUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
+    )
+    ((gpr-64 unknown unknown)
+      ("sqdecd_r_rs_x/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((gpr-64 gpr-32 unknown)
+      ("sqdecd_r_rs_sx/o1" "XUInteger, WUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
     )
   )
 )
@@ -3951,26 +4675,20 @@
 )
 
 (ldnt1w
-  (c2
-    ((reg-list sve-pn)
-      ("ldnt1w_mz_p_br_2" "{Z UInteger .S- Z UInteger .S}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
-      ("ldnt1w_mz_p_br_4" "{Z UInteger .S- Z UInteger .S}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
-      ("ldnt1w_mzx_p_br_2x8" "{Z UInteger .S Z UInteger .S}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
-      ("ldnt1w_mzx_p_br_4x4" "{Z UInteger .S Z UInteger .S Z UInteger .S Z UInteger .S}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
-    )
-    ((reg-list sve-p)
-      ("ldnt1w_z_p_br_contiguous" "{Z UInteger .S}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
       ("ldnt1w_z_p_ar_s_x32_unscaled" "{Z UInteger .S}, PUInteger/Z, [Z UInteger .S]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
+      ("ldnt1w_z_p_br_contiguous" "{Z UInteger .S}, PUInteger/Z, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
       ("ldnt1w_z_p_bi_contiguous" "{Z UInteger .S}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ldnt1w_z_p_ar_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z, [Z UInteger .D]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
     )
     ((reg-list sve-pn memory)
+      ("ldnt1w_mz_p_br_2" "{Z UInteger .S- Z UInteger .S}, PNUInteger/Z, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
+      ("ldnt1w_mz_p_br_4" "{Z UInteger .S- Z UInteger .S}, PNUInteger/Z, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
       ("ldnt1w_mz_p_bi_2" "{Z UInteger .S- Z UInteger .S}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3"))
       ("ldnt1w_mz_p_bi_4" "{Z UInteger .S- Z UInteger .S}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3"))
+      ("ldnt1w_mzx_p_br_2x8" "{Z UInteger .S Z UInteger .S}, PNUInteger/Z, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
+      ("ldnt1w_mzx_p_br_4x4" "{Z UInteger .S Z UInteger .S Z UInteger .S Z UInteger .S}, PNUInteger/Z, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
       ("ldnt1w_mzx_p_bi_2x8" "{Z UInteger .S Z UInteger .S}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3"))
       ("ldnt1w_mzx_p_bi_4x4" "{Z UInteger .S Z UInteger .S Z UInteger .S Z UInteger .S}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3"))
     )
@@ -4005,6 +4723,14 @@
   (c2
     ((sve-z reg-list)
       ("fcvtzsn_z_mz2_" "ZUInteger.B, {Z UInteger . H - Z UInteger . H}" (("size" (element-size B H S D)) ("Zn" (reg-range 0 15)) ("Zd" (reg-range 0 31))) ("Zd" "Zn1__4" "Zn2__3"))
+    )
+  )
+)
+
+(facle
+  (c4
+    ((sve-p sve-p sve-z sve-z)
+      ("facge_p_p_zz_=facle_p_p_zz_" "PUInteger.H, PUInteger/Z, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zm" "Zn__2"))
     )
   )
 )
@@ -4045,12 +4771,40 @@
 )
 
 (decd
+  (c2
+    ((gpr-64 immediate)
+      ("decd_r_rs_/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((gpr-64 unknown)
+      ("decd_r_rs_/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((sve-z immediate)
+      ("decd_z_zs_/o3" "ZUInteger.D, UInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+    ((sve-z unknown)
+      ("decd_z_zs_/o1" "ZUInteger.D, POW2" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
   (c1
     ((gpr-64)
       ("decd_r_rs_" "XUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
     )
     ((sve-z)
       ("decd_z_zs_" "ZUInteger.D" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
+  (c3
+    ((gpr-64 immediate unknown)
+      ("decd_r_rs_/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((sve-z unknown unknown)
+      ("decd_z_zs_/o2" "ZUInteger.D, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((sve-z immediate unknown)
+      ("decd_z_zs_/o4" "ZUInteger.D, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((gpr-64 unknown unknown)
+      ("decd_r_rs_/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
     )
   )
 )
@@ -4068,8 +4822,19 @@
     ((gpr-32 sve-p sve-z)
       ("lastb_r_p_z_" "WZR, PUInteger, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Pg" "Zn"))
     )
+    ((gpr-64 sve-p sve-z)
+      ("lastb_r_p_z_/X" "XZR, PUInteger, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Pg" "Zn"))
+    )
     ((simd-scalar sve-p sve-z)
       ("lastb_v_p_z_" "BUInteger, PUInteger, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Vd" (reg-range 0 31))) ("V__7" "Pg" "Zn"))
+    )
+  )
+)
+
+(stsetb
+  (c1m
+    ((gpr-32 memory)
+      ("LDSETB_32_memop=STSETB" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
     )
   )
 )
@@ -4080,25 +4845,46 @@
       ("EXTR_64_extract" "XZR, XZR, XZR, UInteger" (("Rm" (reg-range 0 31)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4"))
     )
     ((gpr-32 gpr-32 gpr-32 immediate)
-      ("EXTR_32_extract" "WZR, WZR, WZR, UInteger" (("Rm" (reg-range 0 31)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2"))
+      ("EXTR_32_extract" "WZR, WZR, WZR, UInteger" (("Rm" (reg-range 0 31)) ("imms" (imm-range 0 31 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2"))
+    )
+  )
+)
+
+(cbhls
+  (c3
+    ((gpr-32 gpr-32 immediate)
+      ("CBHHS_16_regs=CBHLS" "WZR, WZR, SInteger" (("Rm" (reg-range 0 31)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("WmOrWZR__2" "WtOrWZR" "imm9_offset"))
+    )
+  )
+)
+
+(sqxtun2
+  (c2
+    ((simd-vector simd-vector)
+      ("SQXTUN_asimdmisc_N/o1" "VUInteger.8B, VUInteger.8H" (("size" (element-size B H S D)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn"))
     )
   )
 )
 
 (prfw
-  (c2
-    ((prefetch-op sve-p)
-      ("prfw_i_p_bz_s_x32_scaled" "PLDL1KEEP, PUInteger" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
-      ("prfw_i_p_br_s" "PLDL1KEEP, PUInteger" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Xm__4"))
-      ("prfw_i_p_bz_d_x32_scaled" "PLDL1KEEP, PUInteger" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
-      ("prfw_i_p_bz_d_64_scaled" "PLDL1KEEP, PUInteger" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
-    )
-  )
   (c2m
+    ((immediate sve-p memory)
+      ("prfw_i_p_bz_s_x32_scaled/o1" "UInteger, PUInteger, [SP Z UInteger .S UXTW 2]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
+      ("prfw_i_p_bi_s/o1" "UInteger, PUInteger, [SP]" (("imm6" (imm-range 0 63 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3"))
+      ("prfw_i_p_br_s/o1" "UInteger, PUInteger, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Xm__4"))
+      ("prfw_i_p_ai_s/o1" "UInteger, PUInteger, [Z UInteger .S]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31))) ("Pg" "Zn__3"))
+      ("prfw_i_p_bz_d_x32_scaled/o1" "UInteger, PUInteger, [SP Z UInteger .D UXTW 2]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
+      ("prfw_i_p_ai_d/o1" "UInteger, PUInteger, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31))) ("Pg" "Zn__3"))
+      ("prfw_i_p_bz_d_64_scaled/o1" "UInteger, PUInteger, [SP Z UInteger .D LSL 2]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
+    )
     ((prefetch-op sve-p memory)
+      ("prfw_i_p_bz_s_x32_scaled" "PLDL1KEEP, PUInteger, [SP Z UInteger .S UXTW 2]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
       ("prfw_i_p_bi_s" "PLDL1KEEP, PUInteger, [SP]" (("imm6" (imm-range 0 63 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3"))
+      ("prfw_i_p_br_s" "PLDL1KEEP, PUInteger, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Xm__4"))
       ("prfw_i_p_ai_s" "PLDL1KEEP, PUInteger, [Z UInteger .S]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31))) ("Pg" "Zn__3"))
+      ("prfw_i_p_bz_d_x32_scaled" "PLDL1KEEP, PUInteger, [SP Z UInteger .D UXTW 2]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
       ("prfw_i_p_ai_d" "PLDL1KEEP, PUInteger, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31))) ("Pg" "Zn__3"))
+      ("prfw_i_p_bz_d_64_scaled" "PLDL1KEEP, PUInteger, [SP Z UInteger .D LSL 2]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
     )
   )
 )
@@ -4122,8 +4908,22 @@
 
 (sqincb
   (c2
+    ((gpr-64 immediate)
+      ("sqincb_r_rs_x/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
     ((gpr-64 gpr-32)
       ("sqincb_r_rs_sx" "XUInteger, WUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
+    )
+    ((gpr-64 unknown)
+      ("sqincb_r_rs_x/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+  )
+  (c4
+    ((gpr-64 gpr-32 immediate unknown)
+      ("sqincb_r_rs_sx/o4" "XUInteger, WUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn" "imm__45"))
+    )
+    ((gpr-64 gpr-32 unknown unknown)
+      ("sqincb_r_rs_sx/o2" "XUInteger, WUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn" "imm__45"))
     )
   )
   (c1
@@ -4131,23 +4931,37 @@
       ("sqincb_r_rs_x" "XUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
     )
   )
+  (c3
+    ((gpr-64 immediate unknown)
+      ("sqincb_r_rs_x/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((gpr-64 gpr-32 immediate)
+      ("sqincb_r_rs_sx/o3" "XUInteger, WUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
+    )
+    ((gpr-64 unknown unknown)
+      ("sqincb_r_rs_x/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((gpr-64 gpr-32 unknown)
+      ("sqincb_r_rs_sx/o1" "XUInteger, WUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
+    )
+  )
 )
 
 (movz
   (c2
     ((gpr-64 immediate)
-      ("MOVZ_64_movewide" "XZR, UInteger" (("imm16" (imm-range 0 65535 1)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "imm__18"))
+      ("MOVZ_64_movewide" "XZR, UInteger" (("imm16" (imm-range 0 65535 1)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "imm__18" "shift_default"))
     )
     ((gpr-32 immediate)
-      ("MOVZ_32_movewide" "WZR, UInteger" (("imm16" (imm-range 0 65535 1)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "imm__18"))
+      ("MOVZ_32_movewide" "WZR, UInteger" (("imm16" (imm-range 0 65535 1)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "imm__18" "shift_default"))
     )
   )
   (c4
-    ((gpr-64 immediate unknown immediate)
-      ("MOVZ_64_movewide_shift" "XZR, UInteger, lsl, UInteger" (("imm16" (imm-range 0 65535 1)) ("hw" (imm-range 0 3 1)) ("Rd" (reg-range 0 31))) ("XdOrXZR" "imm" "lsl" "shift"))
+    ((gpr-32 immediate keyword immediate)
+      ("MOVZ_32_movewide/o1" "WZR, UInteger, LSL, UInteger" (("imm16" (imm-range 0 65535 1)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "imm__18" "shift__7"))
     )
-    ((gpr-32 immediate unknown immediate)
-      ("MOVZ_32_movewide_shift" "WZR, UInteger, lsl, UInteger" (("imm16" (imm-range 0 65535 1)) ("hw" (imm-range 0 1 1)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "imm" "lsl" "shift"))
+    ((gpr-64 immediate keyword immediate)
+      ("MOVZ_64_movewide/o1" "XZR, UInteger, LSL, UInteger" (("imm16" (imm-range 0 65535 1)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "imm__18" "shift__8"))
     )
   )
 )
@@ -4249,23 +5063,54 @@
 
 (adds
   (c5
+    ((gpr-32 gpr-32 immediate keyword immediate)
+      ("ADDS_32S_addsub_imm/o1" "WZR, WSP, UInteger, LSL, 0" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnWSP_option" "imm__17" "shift_0_LSL0"))
+      ("ADDS_32S_addsub_imm/o2" "WZR, WSP, UInteger, LSL, 12" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnWSP_option" "imm__17" "shift_1_LSL12"))
+    )
     ((gpr-64 gpr-64 gpr-32 keyword immediate)
       ("ADDS_64S_addsub_ext" "XZR, SP, WZR, UXTB, UInteger" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnSP_option__6"))
     )
     ((gpr-32 gpr-32 gpr-32 keyword immediate)
-      ("ADDS_32_addsub_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2"))
+      ("ADDS_32_addsub_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_option__2"))
       ("ADDS_32S_addsub_ext" "WZR, WSP, WZR, UXTB, UInteger" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnWSP_option__2" "WmOrWZR__2"))
     )
     ((gpr-64 gpr-64 gpr-64 keyword immediate)
-      ("ADDS_64_addsub_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4"))
+      ("ADDS_64_addsub_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_option__2"))
+      ("ADDS_64S_addsub_ext/X" "XZR, SP, XZR, UXTB, UInteger" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnSP_option__6"))
+    )
+    ((gpr-64 gpr-64 immediate keyword immediate)
+      ("ADDS_64S_addsub_imm/o1" "XZR, SP, UInteger, LSL, 0" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnSP_option__3" "imm__17" "shift_0_LSL0"))
+      ("ADDS_64S_addsub_imm/o2" "XZR, SP, UInteger, LSL, 12" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnSP_option__3" "imm__17" "shift_1_LSL12"))
+    )
+  )
+  (c4
+    ((gpr-64 gpr-64 gpr-32 keyword)
+      ("ADDS_64S_addsub_ext/o1" "XZR, SP, WZR, UXTB" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnSP_option__6"))
+    )
+    ((gpr-64 gpr-64 gpr-64 keyword)
+      ("ADDS_64S_addsub_ext/o1/X" "XZR, SP, XZR, UXTB" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnSP_option__6"))
+    )
+    ((gpr-32 gpr-32 gpr-32 keyword)
+      ("ADDS_32S_addsub_ext/o1" "WZR, WSP, WZR, UXTB" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnWSP_option__2" "WmOrWZR__2"))
     )
   )
   (c3
     ((gpr-64 gpr-64 immediate)
-      ("ADDS_64S_addsub_imm" "XZR, SP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnSP_option__3" "imm__17"))
+      ("ADDS_64S_addsub_imm" "XZR, SP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnSP_option__3" "imm__17" "shift_default"))
     )
     ((gpr-32 gpr-32 immediate)
-      ("ADDS_32S_addsub_imm" "WZR, WSP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnWSP_option" "imm__17"))
+      ("ADDS_32S_addsub_imm" "WZR, WSP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnWSP_option" "imm__17" "shift_default"))
+    )
+    ((gpr-32 gpr-32 gpr-32)
+      ("ADDS_32_addsub_shift/o1" "WZR, WZR, WZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_default"))
+      ("ADDS_32S_addsub_ext/o2" "WZR, WSP, WZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnWSP_option__2" "WmOrWZR__2"))
+    )
+    ((gpr-64 gpr-64 gpr-32)
+      ("ADDS_64S_addsub_ext/o2" "XZR, SP, WZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnSP_option__6"))
+    )
+    ((gpr-64 gpr-64 gpr-64)
+      ("ADDS_64_addsub_shift/o1" "XZR, XZR, XZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_default"))
+      ("ADDS_64S_addsub_ext/o2/X" "XZR, SP, XZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnSP_option__6"))
     )
   )
 )
@@ -4320,6 +5165,14 @@
   )
 )
 
+(stuminlh
+  (c1m
+    ((gpr-32 memory)
+      ("LDUMINLH_32_memop=STUMINLH" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+  )
+)
+
 (usubl
   (c3
     ((simd-vector simd-vector simd-vector)
@@ -4348,8 +5201,28 @@
 
 (sqincd
   (c2
+    ((gpr-64 immediate)
+      ("sqincd_r_rs_x/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
     ((gpr-64 gpr-32)
       ("sqincd_r_rs_sx" "XUInteger, WUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
+    )
+    ((gpr-64 unknown)
+      ("sqincd_r_rs_x/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((sve-z immediate)
+      ("sqincd_z_zs_/o3" "ZUInteger.D, UInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+    ((sve-z unknown)
+      ("sqincd_z_zs_/o1" "ZUInteger.D, POW2" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
+  (c4
+    ((gpr-64 gpr-32 immediate unknown)
+      ("sqincd_r_rs_sx/o4" "XUInteger, WUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn" "imm__45"))
+    )
+    ((gpr-64 gpr-32 unknown unknown)
+      ("sqincd_r_rs_sx/o2" "XUInteger, WUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn" "imm__45"))
     )
   )
   (c1
@@ -4358,6 +5231,26 @@
     )
     ((sve-z)
       ("sqincd_z_zs_" "ZUInteger.D" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
+  (c3
+    ((gpr-64 immediate unknown)
+      ("sqincd_r_rs_x/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((sve-z unknown unknown)
+      ("sqincd_z_zs_/o2" "ZUInteger.D, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((sve-z immediate unknown)
+      ("sqincd_z_zs_/o4" "ZUInteger.D, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((gpr-64 gpr-32 immediate)
+      ("sqincd_r_rs_sx/o3" "XUInteger, WUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
+    )
+    ((gpr-64 unknown unknown)
+      ("sqincd_r_rs_x/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((gpr-64 gpr-32 unknown)
+      ("sqincd_r_rs_sx/o1" "XUInteger, WUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
     )
   )
 )
@@ -4441,6 +5334,9 @@
 
 (ctermne
   (c2
+    ((gpr-64 gpr-64)
+      ("ctermne_rr_/X" "XZR, XZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ())
+    )
     ((gpr-32 gpr-32)
       ("ctermne_rr_" "WZR, WZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ())
     )
@@ -4457,13 +5353,9 @@
 )
 
 (ld3w
-  (c2
-    ((reg-list sve-p)
-      ("ld3w_z_p_br_contiguous" "{Z UInteger .S Z UInteger .S Z UInteger .S}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("ld3w_z_p_br_contiguous" "{Z UInteger .S Z UInteger .S Z UInteger .S}, PUInteger/Z, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3" "Xm__4"))
       ("ld3w_z_p_bi_contiguous" "{Z UInteger .S Z UInteger .S Z UInteger .S}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3"))
     )
   )
@@ -4473,6 +5365,14 @@
   (c0
     (()
       ("SEVL_HI_hints" "" () ())
+    )
+  )
+)
+
+(saddw2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("SADDW_asimddiff_W/o1" "VUInteger.8H, VUInteger.8H, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
     )
   )
 )
@@ -4587,11 +5487,6 @@
 )
 
 (ld1b
-  (c2
-    ((reg-list sve-p)
-      ("ld1b_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
       ("ld1b_z_p_bz_s_x32_unscaled" "{Z UInteger .S}, PUInteger/Z, [SP Z UInteger .S UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
@@ -4606,6 +5501,7 @@
       ("ld1b_z_p_bi_u64" "{Z UInteger .D}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ld1b_z_p_bz_d_x32_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ld1b_z_p_ai_d" "{Z UInteger .D}, PUInteger/Z, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
+      ("ld1b_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ld1b_za_p_rrr_" "{ZA0 H .B [W UInteger UInteger]}, PUInteger/Z, [SP]" (("Rm" (reg-range 0 31)) ("Rs" (reg-range 0 3)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("off4" (imm-range 0 15 1))) ("HV" "Ws__3" "offs__2" "Pg" "XnSP__3"))
     )
     ((reg-list sve-pn memory)
@@ -4669,6 +5565,17 @@
   )
 )
 
+(ngcs
+  (c2
+    ((gpr-64 gpr-64)
+      ("SBCS_64_addsub_carry=NGCS" "XZR, XZR" (("Rm" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XmOrXZR"))
+    )
+    ((gpr-32 gpr-32)
+      ("SBCS_32_addsub_carry=NGCS" "WZR, WZR" (("Rm" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WmOrWZR__3"))
+    )
+  )
+)
+
 (cpymwn
   (c0m3
     ((memory memory pre-index gpr-64)
@@ -4700,6 +5607,14 @@
   (c2m
     ((gpr-64 gpr-64 memory)
       ("RCWSETL_64_memop" "XZR, XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("XsOrXZR" "XtOrXZR__8" "XnSP_option"))
+    )
+  )
+)
+
+(dc
+  (c2
+    ((unknown gpr-64)
+      ("SYS_CR_systeminstrs=DC" "IVAC, XZR" (("Rt" (reg-range 0 31))) ("XtOrXZR__3"))
     )
   )
 )
@@ -4775,10 +5690,29 @@
   )
 )
 
+(trcit
+  (c1
+    ((gpr-64)
+      ("SYS_CR_systeminstrs=TRCIT" "XZR" (("Rt" (reg-range 0 31))) ("XtOrXZR__3"))
+    )
+  )
+)
+
 (fdup
   (c2
     ((sve-z float-const)
       ("fdup_z_i_" "ZUInteger.H, Real" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zd" (reg-range 0 31))) ("Zd"))
+    )
+  )
+)
+
+(cset
+  (c2
+    ((gpr-32 cond-code)
+      ("CSINC_32_condsel=CSET" "WZR, EQ" (("Rd" (reg-range 0 31))) ("WdOrWZR"))
+    )
+    ((gpr-64 cond-code)
+      ("CSINC_64_condsel=CSET" "XZR, EQ" (("Rd" (reg-range 0 31))) ("XdOrXZR__6"))
     )
   )
 )
@@ -4852,32 +5786,26 @@
 )
 
 (ld1d
-  (c2
-    ((reg-list sve-pn)
-      ("ld1d_mz_p_br_2" "{Z UInteger .D- Z UInteger .D}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
-      ("ld1d_mz_p_br_4" "{Z UInteger .D- Z UInteger .D}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
-      ("ld1d_mzx_p_br_2x8" "{Z UInteger .D Z UInteger .D}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
-      ("ld1d_mzx_p_br_4x4" "{Z UInteger .D Z UInteger .D Z UInteger .D Z UInteger .D}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
-    )
-    ((reg-list sve-p)
-      ("ld1d_z_p_br_u64" "{Z UInteger .D}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-      ("ld1d_z_p_br_u128" "{Z UInteger .Q}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-      ("ld1d_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ld1d_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ld1d_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
       ("ld1d_z_p_bi_u128" "{Z UInteger .Q}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
+      ("ld1d_z_p_br_u64" "{Z UInteger .D}, PUInteger/Z, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
+      ("ld1d_z_p_br_u128" "{Z UInteger .Q}, PUInteger/Z, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
       ("ld1d_z_p_bi_u64" "{Z UInteger .D}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ld1d_z_p_bz_d_x32_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ld1d_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW 3]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ld1d_z_p_ai_d" "{Z UInteger .D}, PUInteger/Z, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
+      ("ld1d_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ld1d_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D LSL 3]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ld1d_za_p_rrr_" "{ZA UInteger H .D [W UInteger UInteger]}, PUInteger/Z, [SP]" (("Rm" (reg-range 0 31)) ("Rs" (reg-range 0 3)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("ZAt" "HV" "Ws__3" "offs__3" "Pg" "XnSP__3"))
     )
     ((reg-list sve-pn memory)
+      ("ld1d_mz_p_br_2" "{Z UInteger .D- Z UInteger .D}, PNUInteger/Z, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
+      ("ld1d_mz_p_br_4" "{Z UInteger .D- Z UInteger .D}, PNUInteger/Z, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
       ("ld1d_mz_p_bi_2" "{Z UInteger .D- Z UInteger .D}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3"))
       ("ld1d_mz_p_bi_4" "{Z UInteger .D- Z UInteger .D}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3"))
+      ("ld1d_mzx_p_br_2x8" "{Z UInteger .D Z UInteger .D}, PNUInteger/Z, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
+      ("ld1d_mzx_p_br_4x4" "{Z UInteger .D Z UInteger .D Z UInteger .D Z UInteger .D}, PNUInteger/Z, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
       ("ld1d_mzx_p_bi_2x8" "{Z UInteger .D Z UInteger .D}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3"))
       ("ld1d_mzx_p_bi_4x4" "{Z UInteger .D Z UInteger .D Z UInteger .D Z UInteger .D}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3"))
     )
@@ -4960,6 +5888,7 @@
       ("cmple_p_p_zi_" "PUInteger.B, PUInteger/Z, ZUInteger.B, SInteger" (("size" (element-size B H S D)) ("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zn" "imm__43"))
     )
     ((sve-p sve-p sve-z sve-z)
+      ("cmpge_p_p_zz_=cmple_p_p_zz_" "PUInteger.B, PUInteger/Z, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zm" "Zn__2"))
       ("cmple_p_p_zw_" "PUInteger.B, PUInteger/Z, ZUInteger.B, ZUInteger.D" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zn__2" "Zm"))
     )
   )
@@ -4982,11 +5911,6 @@
 )
 
 (ldff1b
-  (c2
-    ((reg-list sve-p)
-      ("ldff1b_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
       ("ldff1b_z_p_bz_s_x32_unscaled" "{Z UInteger .S}, PUInteger/Z, [SP Z UInteger .S UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
@@ -4997,6 +5921,7 @@
       ("ldff1b_z_p_br_u64" "{Z UInteger .D}, PUInteger/Z, [SP]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ldff1b_z_p_bz_d_x32_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ldff1b_z_p_ai_d" "{Z UInteger .D}, PUInteger/Z, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
+      ("ldff1b_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
     )
   )
 )
@@ -5153,13 +6078,21 @@
   )
 )
 
+(usubl2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("USUBL_asimddiff_L/o1" "VUInteger.8H, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
+    )
+  )
+)
+
 (ands
   (c5
     ((gpr-32 gpr-32 gpr-32 keyword immediate)
-      ("ANDS_32_log_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2"))
+      ("ANDS_32_log_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_option__3"))
     )
     ((gpr-64 gpr-64 gpr-64 keyword immediate)
-      ("ANDS_64_log_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4"))
+      ("ANDS_64_log_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_option__3"))
     )
   )
   (c4
@@ -5169,10 +6102,16 @@
   )
   (c3
     ((gpr-64 gpr-64 immediate)
-      ("ANDS_64S_log_imm" "XZR, XZR, UInteger" (("immr" (imm-range 0 63 1)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__11" "imm__bitmask_x"))
+      ("ANDS_64S_log_imm" "XZR, XZR, UInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 64))) ("XdOrXZR__6" "XnOrXZR__11" "imm__bitmask_x"))
     )
     ((gpr-32 gpr-32 immediate)
-      ("ANDS_32S_log_imm" "WZR, WZR, UInteger" (("immr" (imm-range 0 63 1)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR" "imm__bitmask_w"))
+      ("ANDS_32S_log_imm" "WZR, WZR, UInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 32))) ("WdOrWZR" "WnOrWZR" "imm__bitmask_w"))
+    )
+    ((gpr-32 gpr-32 gpr-32)
+      ("ANDS_32_log_shift/o1" "WZR, WZR, WZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_default"))
+    )
+    ((gpr-64 gpr-64 gpr-64)
+      ("ANDS_64_log_shift/o1" "XZR, XZR, XZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_default"))
     )
   )
 )
@@ -5250,6 +6189,17 @@
   (c4
     ((sve-z sve-p sve-z sve-z)
       ("uqsubr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+    )
+  )
+)
+
+(csetm
+  (c2
+    ((gpr-32 cond-code)
+      ("CSINV_32_condsel=CSETM" "WZR, EQ" (("Rd" (reg-range 0 31))) ("WdOrWZR"))
+    )
+    ((gpr-64 cond-code)
+      ("CSINV_64_condsel=CSETM" "XZR, EQ" (("Rd" (reg-range 0 31))) ("XdOrXZR__6"))
     )
   )
 )
@@ -5339,6 +6289,12 @@
 )
 
 (uqadd
+  (c5
+    ((sve-z sve-z immediate keyword immediate)
+      ("uqadd_z_zi_/o1" "ZUInteger.B, ZUInteger.B, UInteger, LSL, 0" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__27" "shift_LSL0"))
+      ("uqadd_z_zi_/o2" "ZUInteger.B, ZUInteger.B, UInteger, LSL, 8" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__27" "shift_LSL8"))
+    )
+  )
   (c4
     ((sve-z sve-p sve-z sve-z)
       ("uqadd_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
@@ -5375,19 +6331,42 @@
 
 (sub
   (c5
+    ((gpr-32 gpr-32 immediate keyword immediate)
+      ("SUB_32_addsub_imm/o1" "WSP, WSP, UInteger, LSL, 0" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdWSP_option" "WnWSP_option" "imm__17" "shift_0_LSL0"))
+      ("SUB_32_addsub_imm/o2" "WSP, WSP, UInteger, LSL, 12" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdWSP_option" "WnWSP_option" "imm__17" "shift_1_LSL12"))
+    )
+    ((sve-z sve-z immediate keyword immediate)
+      ("sub_z_zi_/o1" "ZUInteger.B, ZUInteger.B, UInteger, LSL, 0" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__27" "shift_LSL0"))
+      ("sub_z_zi_/o2" "ZUInteger.B, ZUInteger.B, UInteger, LSL, 8" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__27" "shift_LSL8"))
+    )
     ((gpr-64 gpr-64 gpr-32 keyword immediate)
       ("SUB_64_addsub_ext" "SP, SP, WZR, UXTB, UInteger" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__6"))
     )
     ((gpr-32 gpr-32 gpr-32 keyword immediate)
-      ("SUB_32_addsub_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2"))
+      ("SUB_32_addsub_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_option__2"))
+      ("SUB_32_addsub_ext/o1" "WSP, WSP, WZR, UXTB, UInteger" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdWSP_option" "WnWSP_option__2" "WmOrWZR__2"))
     )
     ((gpr-64 gpr-64 gpr-64 keyword immediate)
-      ("SUB_64_addsub_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4"))
+      ("SUB_64_addsub_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_option__2"))
+      ("SUB_64_addsub_ext/X" "SP, SP, XZR, UXTB, UInteger" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__6"))
+    )
+    ((gpr-64 gpr-64 immediate keyword immediate)
+      ("SUB_64_addsub_imm/o1" "SP, SP, UInteger, LSL, 0" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__3" "imm__17" "shift_0_LSL0"))
+      ("SUB_64_addsub_imm/o2" "SP, SP, UInteger, LSL, 12" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__3" "imm__17" "shift_1_LSL12"))
     )
   )
   (c4
+    ((gpr-64 gpr-64 gpr-32 keyword)
+      ("SUB_64_addsub_ext/o1" "SP, SP, WZR, UXTB" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__6"))
+    )
     ((sve-z sve-p sve-z sve-z)
       ("sub_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+    )
+    ((gpr-64 gpr-64 gpr-64 keyword)
+      ("SUB_64_addsub_ext/o1/X" "SP, SP, XZR, UXTB" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__6"))
+    )
+    ((gpr-32 gpr-32 gpr-32 keyword)
+      ("SUB_32_addsub_ext/o2" "WSP, WSP, WZR, UXTB" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdWSP_option" "WnWSP_option__2" "WmOrWZR__2"))
     )
   )
   (c1m1
@@ -5398,19 +6377,27 @@
   )
   (c3
     ((gpr-64 gpr-64 immediate)
-      ("SUB_64_addsub_imm" "SP, SP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__3" "imm__17"))
+      ("SUB_64_addsub_imm" "SP, SP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__3" "imm__17" "shift_default"))
     )
     ((sve-z sve-z immediate)
       ("sub_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__27"))
     )
     ((gpr-32 gpr-32 immediate)
-      ("SUB_32_addsub_imm" "WSP, WSP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdWSP_option" "WnWSP_option" "imm__17"))
+      ("SUB_32_addsub_imm" "WSP, WSP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdWSP_option" "WnWSP_option" "imm__17" "shift_default"))
+    )
+    ((gpr-64 gpr-64 gpr-64)
+      ("SUB_64_addsub_shift/o1" "XZR, XZR, XZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_default"))
+      ("SUB_64_addsub_ext/o2/X" "SP, SP, XZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__6"))
+    )
+    ((gpr-64 gpr-64 gpr-32)
+      ("SUB_64_addsub_ext/o2" "SP, SP, WZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__6"))
+    )
+    ((gpr-32 gpr-32 gpr-32)
+      ("SUB_32_addsub_shift/o1" "WZR, WZR, WZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_default"))
+      ("SUB_32_addsub_ext" "WSP, WSP, WZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdWSP_option" "WnWSP_option__2" "WmOrWZR__2"))
     )
     ((simd-vector simd-vector simd-vector)
       ("SUB_asimdsame_only" "VUInteger.8B, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
-    )
-    ((gpr-32 gpr-32 gpr-32)
-      ("SUB_32_addsub_ext" "WSP, WSP, WZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdWSP_option" "WnWSP_option__2" "WmOrWZR__2"))
     )
     ((simd-scalar simd-scalar simd-scalar)
       ("SUB_asisdsame_only" "DUInteger, DUInteger, DUInteger" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ())
@@ -5440,12 +6427,40 @@
 )
 
 (uqincb
+  (c2
+    ((gpr-64 immediate)
+      ("uqincb_r_rs_x/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((gpr-64 unknown)
+      ("uqincb_r_rs_x/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((gpr-32 immediate)
+      ("uqincb_r_rs_uw/o3" "WUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
+    )
+    ((gpr-32 unknown)
+      ("uqincb_r_rs_uw/o1" "WUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
+    )
+  )
   (c1
     ((gpr-64)
       ("uqincb_r_rs_x" "XUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
     )
     ((gpr-32)
       ("uqincb_r_rs_uw" "WUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
+    )
+  )
+  (c3
+    ((gpr-32 unknown unknown)
+      ("uqincb_r_rs_uw/o2" "WUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn" "imm__45"))
+    )
+    ((gpr-64 immediate unknown)
+      ("uqincb_r_rs_x/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((gpr-64 unknown unknown)
+      ("uqincb_r_rs_x/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((gpr-32 immediate unknown)
+      ("uqincb_r_rs_uw/o4" "WUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn" "imm__45"))
     )
   )
 )
@@ -5457,6 +6472,17 @@
     )
     ((gpr-32 gpr-32 memory)
       ("LDAXP_LP32_ldstexclp" "WZR, WZR, [SP 0]" (("Rt2" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("Wt1OrWZR" "Wt2OrWZR" "XnSP_option"))
+    )
+  )
+)
+
+(sttset
+  (c1m
+    ((gpr-32 memory)
+      ("LDTSET_32_memop_unpriv=STTSET" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+    ((gpr-64 memory)
+      ("LDTSET_64_memop_unpriv=STTSET" "XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XsOrXZR__2" "XnSP_option"))
     )
   )
 )
@@ -5479,6 +6505,17 @@
     ((sve-z sve-z sve-z)
       ("bfmul_z_zzi_h" "ZUInteger.H, ZUInteger.H, ZUInteger.H[UInteger" (("Zm" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm__4" "imm__36"))
       ("bfmul_z_zz_" "ZUInteger.H, ZUInteger.H, ZUInteger.H" (("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm"))
+    )
+  )
+)
+
+(steor
+  (c1m
+    ((gpr-32 memory)
+      ("LDEOR_32_memop=STEOR" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+    ((gpr-64 memory)
+      ("LDEOR_64_memop=STEOR" "XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XsOrXZR__2" "XnSP_option"))
     )
   )
 )
@@ -5608,8 +6645,28 @@
 
 (sqincw
   (c2
+    ((gpr-64 immediate)
+      ("sqincw_r_rs_x/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
     ((gpr-64 gpr-32)
       ("sqincw_r_rs_sx" "XUInteger, WUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
+    )
+    ((gpr-64 unknown)
+      ("sqincw_r_rs_x/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((sve-z immediate)
+      ("sqincw_z_zs_/o3" "ZUInteger.S, UInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+    ((sve-z unknown)
+      ("sqincw_z_zs_/o1" "ZUInteger.S, POW2" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
+  (c4
+    ((gpr-64 gpr-32 immediate unknown)
+      ("sqincw_r_rs_sx/o4" "XUInteger, WUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn" "imm__45"))
+    )
+    ((gpr-64 gpr-32 unknown unknown)
+      ("sqincw_r_rs_sx/o2" "XUInteger, WUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn" "imm__45"))
     )
   )
   (c1
@@ -5618,6 +6675,26 @@
     )
     ((sve-z)
       ("sqincw_z_zs_" "ZUInteger.S" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
+  (c3
+    ((gpr-64 immediate unknown)
+      ("sqincw_r_rs_x/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((sve-z unknown unknown)
+      ("sqincw_z_zs_/o2" "ZUInteger.S, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((sve-z immediate unknown)
+      ("sqincw_z_zs_/o4" "ZUInteger.S, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((gpr-64 gpr-32 immediate)
+      ("sqincw_r_rs_sx/o3" "XUInteger, WUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
+    )
+    ((gpr-64 unknown unknown)
+      ("sqincw_r_rs_x/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((gpr-64 gpr-32 unknown)
+      ("sqincw_r_rs_sx/o1" "XUInteger, WUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
     )
   )
 )
@@ -5656,51 +6733,49 @@
 )
 
 (ld1h
-  (c2
-    ((reg-list sve-pn)
-      ("ld1h_mz_p_br_2" "{Z UInteger .H- Z UInteger .H}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
-      ("ld1h_mz_p_br_4" "{Z UInteger .H- Z UInteger .H}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
-      ("ld1h_mzx_p_br_2x8" "{Z UInteger .H Z UInteger .H}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
-      ("ld1h_mzx_p_br_4x4" "{Z UInteger .H Z UInteger .H Z UInteger .H Z UInteger .H}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
-    )
-    ((reg-list sve-p)
-      ("ld1h_z_p_bz_s_x32_scaled" "{Z UInteger .S}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ld1h_z_p_br_u16" "{Z UInteger .H}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-      ("ld1h_z_p_br_u32" "{Z UInteger .S}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-      ("ld1h_z_p_br_u64" "{Z UInteger .D}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-      ("ld1h_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ld1h_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ld1h_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
       ("ld1h_z_p_bz_s_x32_unscaled" "{Z UInteger .S}, PUInteger/Z, [SP Z UInteger .S UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ld1h_z_p_bz_s_x32_scaled" "{Z UInteger .S}, PUInteger/Z, [SP Z UInteger .S UXTW 1]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ld1h_z_p_ai_s" "{Z UInteger .S}, PUInteger/Z, [Z UInteger .S]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
+      ("ld1h_z_p_br_u16" "{Z UInteger .H}, PUInteger/Z, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
+      ("ld1h_z_p_br_u32" "{Z UInteger .S}, PUInteger/Z, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
+      ("ld1h_z_p_br_u64" "{Z UInteger .D}, PUInteger/Z, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
       ("ld1h_z_p_bi_u16" "{Z UInteger .H}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ld1h_z_p_bi_u32" "{Z UInteger .S}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ld1h_z_p_bi_u64" "{Z UInteger .D}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ld1h_z_p_bz_d_x32_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ld1h_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW 1]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ld1h_z_p_ai_d" "{Z UInteger .D}, PUInteger/Z, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
+      ("ld1h_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ld1h_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D LSL 1]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ld1h_za_p_rrr_" "{ZA UInteger H .H [W UInteger UInteger]}, PUInteger/Z, [SP]" (("Rm" (reg-range 0 31)) ("Rs" (reg-range 0 3)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("off3" (imm-range 0 7 1))) ("ZAt__2" "HV" "Ws__3" "offs__4" "Pg" "XnSP__3"))
     )
     ((reg-list sve-pn memory)
+      ("ld1h_mz_p_br_2" "{Z UInteger .H- Z UInteger .H}, PNUInteger/Z, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
+      ("ld1h_mz_p_br_4" "{Z UInteger .H- Z UInteger .H}, PNUInteger/Z, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
       ("ld1h_mz_p_bi_2" "{Z UInteger .H- Z UInteger .H}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3"))
       ("ld1h_mz_p_bi_4" "{Z UInteger .H- Z UInteger .H}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3"))
+      ("ld1h_mzx_p_br_2x8" "{Z UInteger .H Z UInteger .H}, PNUInteger/Z, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
+      ("ld1h_mzx_p_br_4x4" "{Z UInteger .H Z UInteger .H Z UInteger .H Z UInteger .H}, PNUInteger/Z, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
       ("ld1h_mzx_p_bi_2x8" "{Z UInteger .H Z UInteger .H}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3"))
       ("ld1h_mzx_p_bi_4x4" "{Z UInteger .H Z UInteger .H Z UInteger .H Z UInteger .H}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3"))
     )
   )
 )
 
-(ld1rqh
-  (c2
-    ((reg-list sve-p)
-      ("ld1rqh_z_p_br_contiguous" "{Z UInteger .H}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
+(shll2
+  (c3
+    ((simd-vector simd-vector immediate)
+      ("SHLL_asimdmisc_S/o1" "VUInteger.8H, VUInteger.8B, 8" (("size" (element-size B H S D)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn" "shift_option__4"))
     )
   )
+)
+
+(ld1rqh
   (c2m
     ((reg-list sve-p memory)
+      ("ld1rqh_z_p_br_contiguous" "{Z UInteger .H}, PUInteger/Z, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
       ("ld1rqh_z_p_bi_u16" "{Z UInteger .H}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
     )
   )
@@ -5808,6 +6883,14 @@
   (c3
     ((simd-vector simd-vector simd-vector)
       ("UMAXP_asimdsame_only" "VUInteger.8B, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
+    )
+  )
+)
+
+(uxtl2
+  (c2
+    ((simd-vector simd-vector)
+      ("USHLL_asimdshf_L=UXTL/o1" "VUInteger.8H, VUInteger.8B" (("immh" (imm-range 0 15 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn"))
     )
   )
 )
@@ -5922,13 +7005,9 @@
 )
 
 (st3w
-  (c2
-    ((reg-list sve-p)
-      ("st3w_z_p_br_contiguous" "{Z UInteger .S Z UInteger .S Z UInteger .S}, PUInteger" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("st3w_z_p_br_contiguous" "{Z UInteger .S Z UInteger .S Z UInteger .S}, PUInteger, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3" "Xm__4"))
       ("st3w_z_p_bi_contiguous" "{Z UInteger .S Z UInteger .S Z UInteger .S}, PUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3"))
     )
   )
@@ -5951,18 +7030,14 @@
 )
 
 (ldff1sw
-  (c2
-    ((reg-list sve-p)
-      ("ldff1sw_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ldff1sw_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ldff1sw_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
       ("ldff1sw_z_p_br_s64" "{Z UInteger .D}, PUInteger/Z, [SP]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ldff1sw_z_p_bz_d_x32_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ldff1sw_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW 2]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ldff1sw_z_p_ai_d" "{Z UInteger .D}, PUInteger/Z, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
+      ("ldff1sw_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ldff1sw_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D LSL 2]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
     )
   )
 )
@@ -6112,6 +7187,14 @@
   )
 )
 
+(addhn2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("ADDHN_asimddiff_N/o1" "VUInteger.8B, VUInteger.8H, VUInteger.8H" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
+    )
+  )
+)
+
 (ldtaddl
   (c2m
     ((gpr-64 gpr-64 memory)
@@ -6135,6 +7218,17 @@
   (c1
     ((immediate)
       ("HINT_HM_hints" "UInteger" () ())
+    )
+  )
+)
+
+(steorl
+  (c1m
+    ((gpr-32 memory)
+      ("LDEORL_32_memop=STEORL" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+    ((gpr-64 memory)
+      ("LDEORL_64_memop=STEORL" "XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XsOrXZR__2" "XnSP_option"))
     )
   )
 )
@@ -6168,6 +7262,14 @@
   )
 )
 
+(gcsss1
+  (c1
+    ((gpr-64)
+      ("SYS_CR_systeminstrs=GCSSS1" "XZR" (("Rt" (reg-range 0 31))) ("XtOrXZR__3"))
+    )
+  )
+)
+
 (cmgt
   (c3
     ((simd-scalar simd-scalar immediate)
@@ -6189,6 +7291,14 @@
   (c2m
     ((gpr-32 gpr-32 memory)
       ("LDADDALH_32_memop" "WZR, WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("WsOrWZR" "WtOrWZR__2" "XnSP_option"))
+    )
+  )
+)
+
+(stsminlb
+  (c1m
+    ((gpr-32 memory)
+      ("LDSMINLB_32_memop=STSMINLB" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
     )
   )
 )
@@ -6234,6 +7344,19 @@
     ((reg-list reg-list reg-list)
       ("bfmin_mz_zzw_2x2" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, {Z UInteger . H- Z UInteger . H}" (("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm1__3" "Zm2__2"))
       ("bfmin_mz_zzw_4x4" "{Z UInteger .H- Z UInteger . H}, {Z UInteger . H- Z UInteger .H}, {Z UInteger . H- Z UInteger . H}" (("Zm" (reg-range 0 7)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm1__4" "Zm4__2"))
+    )
+  )
+)
+
+(plbi
+  (c2
+    ((unknown gpr-64)
+      ("SYS_CR_systeminstrs=PLBI/o1" "VMALLE1OS, XZR" (("Rt" (reg-range 0 31))) ("XtOrXZR__2"))
+    )
+  )
+  (c1
+    ((unknown)
+      ("SYS_CR_systeminstrs=PLBI" "VMALLE1OS" (("Rt" (reg-range 0 31))) ())
     )
   )
 )
@@ -6294,6 +7417,14 @@
     ((sve-z sve-p sve-z)
       ("fabs_z_p_z_m" "ZUInteger.H, PUInteger/M, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Pg" "Zn"))
       ("fabs_z_p_z_z" "ZUInteger.H, PUInteger/Z, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Pg" "Zn"))
+    )
+  )
+)
+
+(cmpp
+  (c2
+    ((gpr-64 gpr-64)
+      ("SUBPS_64S_dp_2src=CMPP" "SP, SP" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XnSP_option__6" "XmSP_option__2"))
     )
   )
 )
@@ -6362,6 +7493,14 @@
   )
 )
 
+(ushll2
+  (c3
+    ((simd-vector simd-vector immediate)
+      ("USHLL_asimdshf_L/o1" "VUInteger.8H, VUInteger.8B, UInteger" (("immh" (imm-range 0 15 1)) ("immb" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn" "immh_shift__new"))
+    )
+  )
+)
+
 (sshllb
   (c3
     ((sve-z sve-z immediate)
@@ -6382,6 +7521,9 @@
   (c4
     ((sve-p sve-p sve-z float-const)
       ("fcmle_p_p_z0_" "PUInteger.H, PUInteger/Z, ZUInteger.H, 0.0" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zn"))
+    )
+    ((sve-p sve-p sve-z sve-z)
+      ("fcmge_p_p_zz_=fcmle_p_p_zz_" "PUInteger.H, PUInteger/Z, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zm" "Zn__2"))
     )
   )
   (c3
@@ -6406,6 +7548,9 @@
     ((reg-list gpr-64 gpr-64)
       ("whilelt_pp_rr_" "{P UInteger . B P UInteger . B}, XUInteger, XUInteger" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 7))) ("Pd1__2" "Pd2__2" "Xn__4" "Xm__6"))
     )
+    ((sve-p gpr-64 gpr-64)
+      ("whilelt_p_p_rr_/X" "PUInteger.B, XZR, XZR" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd"))
+    )
     ((sve-p gpr-32 gpr-32)
       ("whilelt_p_p_rr_" "PUInteger.B, WZR, WZR" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd"))
     )
@@ -6414,6 +7559,9 @@
 
 (tbz
   (c3
+    ((gpr-64 immediate immediate)
+      ("TBZ_only_testbranch/X" "XZR, UInteger, SInteger" (("imm14" (imm-range 0 16383 1)) ("Rt" (reg-range 0 31))) ("imm_0_63" "imm14_offset"))
+    )
     ((gpr-32 immediate immediate)
       ("TBZ_only_testbranch" "WZR, UInteger, SInteger" (("imm14" (imm-range 0 16383 1)) ("Rt" (reg-range 0 31))) ("imm_0_63" "imm14_offset"))
     )
@@ -6454,6 +7602,14 @@
     )
     ((gpr-32 gpr-32)
       ("REV16_32_dp_1src" "WZR, WZR" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR"))
+    )
+  )
+)
+
+(stsminlh
+  (c1m
+    ((gpr-32 memory)
+      ("LDSMINLH_32_memop=STSMINLH" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
     )
   )
 )
@@ -6565,6 +7721,14 @@
   )
 )
 
+(uqshrn2
+  (c3
+    ((simd-vector simd-vector immediate)
+      ("UQSHRN_asimdshf_N/o1" "VUInteger.8B, VUInteger.8H, UInteger" (("immh" (imm-range 0 15 1)) ("immb" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn" "immh_shift__6"))
+    )
+  )
+)
+
 (caspat
   (c4m
     ((gpr-64 gpr-64 gpr-64 gpr-64 memory)
@@ -6577,6 +7741,14 @@
   (c2m
     ((gpr-64 gpr-64 memory)
       ("RCWSSET_64_memop" "XZR, XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("XsOrXZR" "XtOrXZR__8" "XnSP_option"))
+    )
+  )
+)
+
+(umnegl
+  (c3
+    ((gpr-64 gpr-32 gpr-32)
+      ("UMSUBL_64WA_dp_3src=UMNEGL" "XZR, WZR, WZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "WnOrWZR__5" "WmOrWZR__6"))
     )
   )
 )
@@ -6605,6 +7777,14 @@
   (c0m2
     ((memory gpr-64 gpr-64)
       ("SETMN_SET_memcms" "[XZR]!, XZR!, XZR" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__3" "XnOrXZR__6" "XsOrXZR__7"))
+    )
+  )
+)
+
+(rsubhn2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("RSUBHN_asimddiff_N/o1" "VUInteger.8B, VUInteger.8H, VUInteger.8H" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
     )
   )
 )
@@ -6743,6 +7923,14 @@
   )
 )
 
+(gsb
+  (c1
+    ((unknown)
+      ("SYS_CR_systeminstrs=GSB" "SYS" (("Rt" (reg-range 0 31))) ())
+    )
+  )
+)
+
 (swpalh
   (c2m
     ((gpr-32 gpr-32 memory)
@@ -6763,6 +7951,17 @@
   (c3
     ((gpr-32 gpr-32 gpr-64)
       ("CRC32CX_64C_dp_2src" "WZR, WZR, XZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR__2" "WnOrWZR__4" "XmOrXZR__8"))
+    )
+  )
+)
+
+(stumin
+  (c1m
+    ((gpr-32 memory)
+      ("LDUMIN_32_memop=STUMIN" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+    ((gpr-64 memory)
+      ("LDUMIN_64_memop=STUMIN" "XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XsOrXZR__2" "XnSP_option"))
     )
   )
 )
@@ -6808,6 +8007,17 @@
   (c2
     ((gpr-64 gpr-64)
       ("AUTDA_64P_dp_1src" "XZR, SP" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnSP_option__7"))
+    )
+  )
+)
+
+(stumaxl
+  (c1m
+    ((gpr-32 memory)
+      ("LDUMAXL_32_memop=STUMAXL" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+    ((gpr-64 memory)
+      ("LDUMAXL_64_memop=STUMAXL" "XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XsOrXZR__2" "XnSP_option"))
     )
   )
 )
@@ -6989,6 +8199,11 @@
 )
 
 (dcps1
+  (c1
+    ((immediate)
+      ("DCPS1_DC_exception/o1" "UInteger" (("imm16" (imm-range 0 65535 1))) ("imm__2"))
+    )
+  )
   (c0
     (()
       ("DCPS1_DC_exception" "" (("imm16" (imm-range 0 65535 1))) ())
@@ -7059,6 +8274,18 @@
     ((sve-z immediate)
       ("dup_z_i_" "ZUInteger.B, SInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zd" (reg-range 0 31))) ("Zd" "imm__46"))
     )
+    ((sve-z unknown)
+      ("dup_z_r_/X" "ZUInteger.B, XSP" (("size" (element-size B H S D)) ("Rn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd"))
+    )
+    ((simd-vector gpr-64)
+      ("DUP_asimdins_DR_r/X" "VUInteger.8B, XZR" (("imm5" (imm-range 0 31 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd"))
+    )
+  )
+  (c4
+    ((sve-z immediate keyword immediate)
+      ("dup_z_i_/o1" "ZUInteger.B, SInteger, LSL, 0" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zd" (reg-range 0 31))) ("Zd" "imm__46" "shift_LSL0"))
+      ("dup_z_i_/o2" "ZUInteger.B, SInteger, LSL, 8" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zd" (reg-range 0 31))) ("Zd" "imm__46" "shift_LSL8"))
+    )
   )
 )
 
@@ -7085,6 +8312,22 @@
     )
     ((gpr-32 gpr-32 memory)
       ("LDUMINA_32_memop" "WZR, WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("WsOrWZR" "WtOrWZR__2" "XnSP_option"))
+    )
+  )
+)
+
+(steorh
+  (c1m
+    ((gpr-32 memory)
+      ("LDEORH_32_memop=STEORH" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+  )
+)
+
+(cpyfp
+  (c0m3
+    ((memory memory pre-index gpr-64)
+      ("CPYFP_CPY_memcms" "[XZR]!, [XZR], !, XZR!" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR" "XsOrXZR__5" "XnOrXZR__2"))
     )
   )
 )
@@ -7170,19 +8413,12 @@
   )
 )
 
-(cpyfp
-  (c0m3
-    ((memory memory pre-index gpr-64)
-      ("CPYFP_CPY_memcms" "[XZR]!, [XZR], !, XZR!" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR" "XsOrXZR__5" "XnOrXZR__2"))
-    )
-  )
-)
-
 (movi
   (c2
     ((simd-vector immediate)
       ("MOVI_asimdimm_L_sl" "VUInteger.2S, UInteger" (("Rd" (reg-range 0 31))) ("Vd"))
       ("MOVI_asimdimm_L_hl" "VUInteger.4H, UInteger" (("Rd" (reg-range 0 31))) ("Vd"))
+      ("MOVI_asimdimm_N_b/o1" "VUInteger.8B, UInteger" (("Rd" (reg-range 0 31))) ("Vd"))
       ("MOVI_asimdimm_D2_d" "VUInteger.2D, UInteger" (("Rd" (reg-range 0 31))) ("Vd"))
     )
     ((simd-scalar immediate)
@@ -7191,8 +8427,9 @@
   )
   (c4
     ((simd-vector immediate keyword immediate)
+      ("MOVI_asimdimm_L_sl/o1" "VUInteger.2S, UInteger, LSL, 0" (("Rd" (reg-range 0 31))) ("Vd"))
+      ("MOVI_asimdimm_L_hl/o1" "VUInteger.4H, UInteger, LSL, 0" (("Rd" (reg-range 0 31))) ("Vd"))
       ("MOVI_asimdimm_M_sm" "VUInteger.2S, UInteger, MSL, 8" (("Rd" (reg-range 0 31))) ("Vd"))
-      ("MOVI_asimdimm_N_b" "VUInteger.8B, UInteger, LSL, 0" (("Rd" (reg-range 0 31))) ("Vd"))
     )
   )
 )
@@ -7226,6 +8463,9 @@
     ((reg-list gpr-64 gpr-64)
       ("whilegt_pp_rr_" "{P UInteger . B P UInteger . B}, XUInteger, XUInteger" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 7))) ("Pd1__2" "Pd2__2" "Xn__4" "Xm__6"))
     )
+    ((sve-p gpr-64 gpr-64)
+      ("whilegt_p_p_rr_/X" "PUInteger.B, XZR, XZR" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd"))
+    )
     ((sve-p gpr-32 gpr-32)
       ("whilegt_p_p_rr_" "PUInteger.B, WZR, WZR" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd"))
     )
@@ -7257,13 +8497,9 @@
 )
 
 (ld2d
-  (c2
-    ((reg-list sve-p)
-      ("ld2d_z_p_br_contiguous" "{Z UInteger .D Z UInteger .D}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("ld2d_z_p_br_contiguous" "{Z UInteger .D Z UInteger .D}, PUInteger/Z, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3" "Xm__4"))
       ("ld2d_z_p_bi_contiguous" "{Z UInteger .D Z UInteger .D}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3"))
     )
   )
@@ -7331,24 +8567,20 @@
 )
 
 (ld1sh
-  (c2
-    ((reg-list sve-p)
-      ("ld1sh_z_p_bz_s_x32_scaled" "{Z UInteger .S}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ld1sh_z_p_br_s64" "{Z UInteger .D}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-      ("ld1sh_z_p_br_s32" "{Z UInteger .S}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-      ("ld1sh_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ld1sh_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ld1sh_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
       ("ld1sh_z_p_bz_s_x32_unscaled" "{Z UInteger .S}, PUInteger/Z, [SP Z UInteger .S UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ld1sh_z_p_bz_s_x32_scaled" "{Z UInteger .S}, PUInteger/Z, [SP Z UInteger .S UXTW 1]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ld1sh_z_p_ai_s" "{Z UInteger .S}, PUInteger/Z, [Z UInteger .S]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
+      ("ld1sh_z_p_br_s64" "{Z UInteger .D}, PUInteger/Z, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
+      ("ld1sh_z_p_br_s32" "{Z UInteger .S}, PUInteger/Z, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
       ("ld1sh_z_p_bi_s64" "{Z UInteger .D}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ld1sh_z_p_bi_s32" "{Z UInteger .S}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ld1sh_z_p_bz_d_x32_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ld1sh_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW 1]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ld1sh_z_p_ai_d" "{Z UInteger .D}, PUInteger/Z, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
+      ("ld1sh_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ld1sh_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D LSL 1]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
     )
   )
 )
@@ -7368,6 +8600,14 @@
     )
     ((gpr-64 gpr-64 memory)
       ("STTNP_64_ldstnapair_offs" "XZR, XZR, [SP]" (("imm7" (imm-range 0 127 1)) ("Rt2" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("Xt1OrXZR" "Xt2OrXZR" "XnSP_option" "imm7_option__2"))
+    )
+  )
+)
+
+(rshrn2
+  (c3
+    ((simd-vector simd-vector immediate)
+      ("RSHRN_asimdshf_N/o1" "VUInteger.8B, VUInteger.8H, UInteger" (("immh" (imm-range 0 15 1)) ("immb" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn" "immh_shift__6"))
     )
   )
 )
@@ -7404,19 +8644,19 @@
   )
 )
 
+(cpyfprtrn
+  (c0m3
+    ((memory memory pre-index gpr-64)
+      ("CPYFPRTRN_CPY_memcms" "[XZR]!, [XZR], !, XZR!" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR" "XsOrXZR__5" "XnOrXZR__2"))
+    )
+  )
+)
+
 (bftmopa
   (c4
     ((sme-za reg-list sve-z sve-z)
       ("bftmopa_za32_zzzi_h2x1" "ZAUInteger.S, {Z UInteger .H- Z UInteger .H}, ZUInteger.H, ZUInteger[UInteger]" (("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 15))) ("ZAda" "Zn1__2" "Zn2__2" "Zm" "Zk__2"))
       ("bftmopa_za_zzzi_h2x1" "ZAUInteger.H, {Z UInteger .H- Z UInteger .H}, ZUInteger.H, ZUInteger[UInteger]" (("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 15))) ("ZAda__3" "Zn1__2" "Zn2__2" "Zm" "Zk__2"))
-    )
-  )
-)
-
-(cpyfprtrn
-  (c0m3
-    ((memory memory pre-index gpr-64)
-      ("CPYFPRTRN_CPY_memcms" "[XZR]!, [XZR], !, XZR!" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR" "XsOrXZR__5" "XnOrXZR__2"))
     )
   )
 )
@@ -7450,6 +8690,14 @@
   (c4
     ((sve-p sve-p sve-p sve-p)
       ("brkpa_p_p_pp_" "PUInteger.B, PUInteger/Z, PUInteger.B, PUInteger.B" (("Pm" (reg-range 0 15)) ("Pg" (reg-range 0 15)) ("Pn" (reg-range 0 15)) ("Pd" (reg-range 0 15))) ("Pd" "Pg__2" "Pn__2" "Pm__2"))
+    )
+  )
+)
+
+(stumaxlb
+  (c1m
+    ((gpr-32 memory)
+      ("LDUMAXLB_32_memop=STUMAXLB" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
     )
   )
 )
@@ -7490,6 +8738,12 @@
 )
 
 (subr
+  (c5
+    ((sve-z sve-z immediate keyword immediate)
+      ("subr_z_zi_/o1" "ZUInteger.B, ZUInteger.B, UInteger, LSL, 0" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__27" "shift_LSL0"))
+      ("subr_z_zi_/o2" "ZUInteger.B, ZUInteger.B, UInteger, LSL, 8" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__27" "shift_LSL8"))
+    )
+  )
   (c4
     ((sve-z sve-p sve-z sve-z)
       ("subr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
@@ -7615,6 +8869,14 @@
   )
 )
 
+(stumaxlh
+  (c1m
+    ((gpr-32 memory)
+      ("LDUMAXLH_32_memop=STUMAXLH" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+  )
+)
+
 (ldaddalb
   (c2m
     ((gpr-32 gpr-32 memory)
@@ -7650,14 +8912,18 @@
   )
 )
 
-(st2d
+(cpp
   (c2
-    ((reg-list sve-p)
-      ("st2d_z_p_br_contiguous" "{Z UInteger .D Z UInteger .D}, PUInteger" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3" "Xm__4"))
+    ((unknown gpr-64)
+      ("SYS_CR_systeminstrs=CPP" "RCTX, XZR" (("Rt" (reg-range 0 31))) ("XtOrXZR__3"))
     )
   )
+)
+
+(st2d
   (c2m
     ((reg-list sve-p memory)
+      ("st2d_z_p_br_contiguous" "{Z UInteger .D Z UInteger .D}, PUInteger, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3" "Xm__4"))
       ("st2d_z_p_bi_contiguous" "{Z UInteger .D Z UInteger .D}, PUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3"))
     )
   )
@@ -7676,14 +8942,18 @@
   )
 )
 
-(ld2h
-  (c2
-    ((reg-list sve-p)
-      ("ld2h_z_p_br_contiguous" "{Z UInteger .H Z UInteger .H}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3" "Xm__4"))
+(sqrshrun2
+  (c3
+    ((simd-vector simd-vector immediate)
+      ("SQRSHRUN_asimdshf_N/o1" "VUInteger.8B, VUInteger.8H, UInteger" (("immh" (imm-range 0 15 1)) ("immb" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn" "immh_shift__6"))
     )
   )
+)
+
+(ld2h
   (c2m
     ((reg-list sve-p memory)
+      ("ld2h_z_p_br_contiguous" "{Z UInteger .H Z UInteger .H}, PUInteger/Z, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3" "Xm__4"))
       ("ld2h_z_p_bi_contiguous" "{Z UInteger .H Z UInteger .H}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3"))
     )
   )
@@ -7853,7 +9123,7 @@
 
 (sysl
   (c5
-    ((gpr-64 immediate system-reg system-reg immediate)
+    ((gpr-64 immediate sys-creg sys-creg immediate)
       ("SYSL_RC_systeminstrs" "XZR, UInteger, CUInteger, CUInteger, UInteger" (("Rt" (reg-range 0 31))) ("XtOrXZR__4"))
     )
   )
@@ -7879,6 +9149,14 @@
   (c1m
     ((gpr-32 memory)
       ("STTRB_32_ldst_unpriv" "WZR, [SP]" (("imm9" (imm-range 0 511 1)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("WtOrWZR__4" "XnSP_option" "imm9_option"))
+    )
+  )
+)
+
+(gcspopx
+  (c0
+    (()
+      ("SYS_CR_systeminstrs=GCSPOPX" "" (("Rt" (reg-range 0 31))) ())
     )
   )
 )
@@ -7918,10 +9196,154 @@
   )
 )
 
+(steorb
+  (c1m
+    ((gpr-32 memory)
+      ("LDEORB_32_memop=STEORB" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+  )
+)
+
 (dcps3
+  (c1
+    ((immediate)
+      ("DCPS3_DC_exception/o1" "UInteger" (("imm16" (imm-range 0 65535 1))) ("imm__2"))
+    )
+  )
   (c0
     (()
       ("DCPS3_DC_exception" "" (("imm16" (imm-range 0 65535 1))) ())
+    )
+  )
+)
+
+(mov
+  (c5
+    ((sve-z sve-p immediate keyword immediate)
+      ("cpy_z_o_i_=mov_z_o_i_/o1" "ZUInteger.B, PUInteger/Z, SInteger, LSL, 0" (("size" (element-size B H S D)) ("Pg" (reg-range 0 15)) ("imm8" (imm-range 0 255 1)) ("Zd" (reg-range 0 31))) ("Zd" "Pg__2" "imm__46" "shift_LSL0"))
+      ("cpy_z_o_i_=mov_z_o_i_/o2" "ZUInteger.B, PUInteger/Z, SInteger, LSL, 8" (("size" (element-size B H S D)) ("Pg" (reg-range 0 15)) ("imm8" (imm-range 0 255 1)) ("Zd" (reg-range 0 31))) ("Zd" "Pg__2" "imm__46" "shift_LSL8"))
+      ("cpy_z_p_i_=mov_z_p_i_/o1" "ZUInteger.B, PUInteger/M, SInteger, LSL, 0" (("size" (element-size B H S D)) ("Pg" (reg-range 0 15)) ("imm8" (imm-range 0 255 1)) ("Zd" (reg-range 0 31))) ("Zd" "Pg__2" "imm__46" "shift_LSL0"))
+      ("cpy_z_p_i_=mov_z_p_i_/o2" "ZUInteger.B, PUInteger/M, SInteger, LSL, 8" (("size" (element-size B H S D)) ("Pg" (reg-range 0 15)) ("imm8" (imm-range 0 255 1)) ("Zd" (reg-range 0 31))) ("Zd" "Pg__2" "imm__46" "shift_LSL8"))
+    )
+  )
+  (c2
+    ((simd-scalar simd-vector)
+      ("DUP_asisdone_only=MOV" "BUInteger, VUInteger.B[UInteger]" (("imm5" (imm-range 0 31 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("V_option__3" "Vn" "imm5_index__7"))
+    )
+    ((sve-z immediate)
+      ("dup_z_i_=mov_z_i_" "ZUInteger.B, SInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zd" (reg-range 0 31))) ("Zd" "imm__46"))
+    )
+    ((sve-z simd-scalar)
+      ("dup_z_zi_=mov_z_v_" "ZUInteger.Q, QUInteger" (("imm2" (imm-range 0 3 1)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "V__8"))
+    )
+    ((sve-z unknown)
+      ("dup_z_r_=mov_z_r_/X" "ZUInteger.B, XSP" (("size" (element-size B H S D)) ("Rn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd"))
+    )
+    ((simd-vector gpr-64)
+      ("INS_asimdins_IR_r=MOV/X" "VUInteger.B[UInteger], XZR" (("imm5" (imm-range 0 31 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "imm5_index"))
+    )
+    ((sve-z gpr-32)
+      ("dup_z_r_=mov_z_r_" "ZUInteger.B, WSP" (("size" (element-size B H S D)) ("Rn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd"))
+    )
+    ((gpr-64 immediate)
+      ("ORR_64_log_imm=MOV" "SP, UInteger" (("Rd" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 64))) ("XdSP_option" "imm__bitmask_x2"))
+    )
+    ((simd-vector simd-vector)
+      ("INS_asimdins_IV_v=MOV" "VUInteger.B[UInteger], VUInteger.B[UInteger]" (("imm5" (imm-range 0 31 1)) ("imm4" (imm-range 0 15 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "imm5_index__5" "Vn" "imm5_index__6"))
+      ("ORR_asimdsame_only=MOV" "VUInteger.8B, VUInteger.8B" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn"))
+    )
+    ((sve-z sve-z)
+      ("orr_z_zz_=mov_z_z_" "ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn"))
+      ("dup_z_zi_=mov_z_zi_" "ZUInteger.Q, ZUInteger.Q[UInteger]" (("imm2" (imm-range 0 3 1)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn" "imm__47"))
+    )
+    ((gpr-64 simd-vector)
+      ("UMOV_asimdins_X_x=MOV" "XZR, VUInteger.D[UInteger]" (("imm5" (imm-range 0 31 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "Vn"))
+    )
+    ((gpr-32 simd-vector)
+      ("UMOV_asimdins_W_w=MOV" "WZR, VUInteger.S[UInteger]" (("imm5" (imm-range 0 31 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "Vn"))
+    )
+    ((gpr-64 gpr-64)
+      ("ADD_64_addsub_imm=MOV" "SP, SP" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__3"))
+      ("ORR_64_log_shift=MOV" "XZR, XZR" (("Rm" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XmOrXZR"))
+    )
+    ((reg-list sme-za)
+      ("mova_mz2_za_b1=mov_mz2_za_b1" "{Z UInteger .B- Z UInteger .B}, ZA0H.B[WUInteger, UInteger:UInteger" (("Rs" (reg-range 0 3)) ("off3" (imm-range 0 7 1)) ("Zd" (reg-range 0 15))) ("Zd1" "Zd2" "HV__2" "Ws__3" "offs1__5" "offs2__3"))
+      ("mova_mz2_za_h1=mov_mz2_za_h1" "{Z UInteger .H- Z UInteger .H}, ZAUIntegerH.H[WUInteger, UInteger:UInteger" (("Rs" (reg-range 0 3)) ("off2" (imm-range 0 3 1)) ("Zd" (reg-range 0 15))) ("Zd1" "Zd2" "ZAn__2" "HV__2" "Ws__3" "offs1__7" "offs2__5"))
+      ("mova_mz2_za_w1=mov_mz2_za_w1" "{Z UInteger .S- Z UInteger .S}, ZAUIntegerH.S[WUInteger, UInteger:UInteger" (("Rs" (reg-range 0 3)) ("Zd" (reg-range 0 15))) ("Zd1" "Zd2" "ZAn__3" "HV__2" "Ws__3" "offs1__8" "offs2__6"))
+      ("mova_mz2_za_d1=mov_mz2_za_d1" "{Z UInteger .D- Z UInteger .D}, ZAUIntegerH.D[WUInteger, 0:1" (("Rs" (reg-range 0 3)) ("Zd" (reg-range 0 15))) ("Zd1" "Zd2" "ZAn" "HV__2" "Ws__3" "offs1__6" "offs2__4"))
+      ("mova_mz4_za_b1=mov_mz4_za_b1" "{Z UInteger .B- Z UInteger .B}, ZA0H.B[WUInteger, UInteger:UInteger" (("Rs" (reg-range 0 3)) ("off2" (imm-range 0 3 1)) ("Zd" (reg-range 0 7))) ("Zd1__2" "Zd4" "HV__3" "Ws__3" "offs1__9" "offs4__3"))
+      ("mova_mz4_za_h1=mov_mz4_za_h1" "{Z UInteger .H- Z UInteger .H}, ZAUIntegerH.H[WUInteger, UInteger:UInteger" (("Rs" (reg-range 0 3)) ("Zd" (reg-range 0 7))) ("Zd1__2" "Zd4" "ZAn__2" "HV__3" "Ws__3" "offs1__10" "offs4__5"))
+      ("mova_mz4_za_w1=mov_mz4_za_w1" "{Z UInteger .S- Z UInteger .S}, ZAUIntegerH.S[WUInteger, 0:3" (("Rs" (reg-range 0 3)) ("Zd" (reg-range 0 7))) ("Zd1__2" "Zd4" "ZAn__3" "HV__3" "Ws__3" "offs1__6" "offs4__4"))
+      ("mova_mz4_za_d1=mov_mz4_za_d1" "{Z UInteger .D- Z UInteger .D}, ZAUIntegerH.D[WUInteger, 0:3" (("Rs" (reg-range 0 3)) ("Zd" (reg-range 0 7))) ("Zd1__2" "Zd4" "ZAn" "HV__3" "Ws__3" "offs1__6" "offs4__4"))
+      ("mova_mz_za2_1=mov_mz_za2_1" "{Z UInteger .D- Z UInteger .D}, ZA.D[WUInteger, UInteger, VGx2" (("off3" (imm-range 0 7 1)) ("Zd" (reg-range 0 15))) ("Zd1" "Zd2" "Wv" "offs"))
+      ("mova_mz_za4_1=mov_mz_za4_1" "{Z UInteger .D- Z UInteger .D}, ZA.D[WUInteger, UInteger, VGx4" (("off3" (imm-range 0 7 1)) ("Zd" (reg-range 0 7))) ("Zd1__2" "Zd4" "Wv" "offs"))
+    )
+    ((sve-p sve-p)
+      ("orr_p_p_pp_z=mov_p_p_" "PUInteger.B, PUInteger.B" (("Pm" (reg-range 0 15)) ("Pg" (reg-range 0 15)) ("Pn" (reg-range 0 15)) ("Pd" (reg-range 0 15))) ("Pd" "Pn__3"))
+    )
+    ((gpr-32 gpr-32)
+      ("ADD_32_addsub_imm=MOV" "WSP, WSP" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdWSP_option" "WnWSP_option"))
+      ("ORR_32_log_shift=MOV" "WZR, WZR" (("Rm" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WmOrWZR__3"))
+    )
+    ((simd-vector gpr-32)
+      ("INS_asimdins_IR_r=MOV" "VUInteger.B[UInteger], WZR" (("imm5" (imm-range 0 31 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "imm5_index"))
+    )
+    ((gpr-32 immediate)
+      ("ORR_32_log_imm=MOV" "WSP, UInteger" (("Rd" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 32))) ("WdWSP_option" "imm__bitmask_w2"))
+    )
+  )
+  (c4
+    ((sve-z immediate keyword immediate)
+      ("dup_z_i_=mov_z_i_/o1" "ZUInteger.B, SInteger, LSL, 0" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zd" (reg-range 0 31))) ("Zd" "imm__46" "shift_LSL0"))
+      ("dup_z_i_=mov_z_i_/o2" "ZUInteger.B, SInteger, LSL, 8" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zd" (reg-range 0 31))) ("Zd" "imm__46" "shift_LSL8"))
+    )
+  )
+  (c1
+    ((sme-za)
+      ("mova_za_p_rz_b=mov_za_p_rz_b" "ZA0H.B[WUInteger, UInteger, PUInteger/M, ZUInteger.B" (("Rs" (reg-range 0 3)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("off4" (imm-range 0 15 1))) ("HV__7" "Ws__3" "offs__2" "Pg" "Zn"))
+      ("mova_za_p_rz_h=mov_za_p_rz_h" "ZAUIntegerH.H[WUInteger, UInteger, PUInteger/M, ZUInteger.H" (("Rs" (reg-range 0 3)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("off3" (imm-range 0 7 1))) ("ZAd__2" "HV__7" "Ws__3" "offs__4" "Pg" "Zn"))
+      ("mova_za_p_rz_w=mov_za_p_rz_w" "ZAUIntegerH.S[WUInteger, UInteger, PUInteger/M, ZUInteger.S" (("Rs" (reg-range 0 3)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("off2" (imm-range 0 3 1))) ("ZAd__3" "HV__7" "Ws__3" "offs__6" "Pg" "Zn"))
+      ("mova_za_p_rz_d=mov_za_p_rz_d" "ZAUIntegerH.D[WUInteger, UInteger, PUInteger/M, ZUInteger.D" (("Rs" (reg-range 0 3)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31))) ("ZAd" "HV__7" "Ws__3" "offs__3" "Pg" "Zn"))
+      ("mova_za_p_rz_q=mov_za_p_rz_q" "ZAUIntegerH.Q[WUInteger, 0, PUInteger/M, ZUInteger.Q" (("Rs" (reg-range 0 3)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31))) ("ZAd__4" "HV__7" "Ws__3" "offs__5" "Pg" "Zn"))
+      ("mova_za2_z_b1=mov_za2_z_b1" "ZA0H.B[WUInteger, UInteger:UInteger, {Z UInteger .B- Z UInteger .B}" (("Rs" (reg-range 0 3)) ("Zn" (reg-range 0 15)) ("off3" (imm-range 0 7 1))) ("HV__5" "Ws__3" "offs1__5" "offs2__3" "Zn1__4" "Zn2__3"))
+      ("mova_za2_z_h1=mov_za2_z_h1" "ZAUIntegerH.H[WUInteger, UInteger:UInteger, {Z UInteger .H- Z UInteger .H}" (("Rs" (reg-range 0 3)) ("Zn" (reg-range 0 15)) ("off2" (imm-range 0 3 1))) ("ZAd__2" "HV__5" "Ws__3" "offs1__7" "offs2__5" "Zn1__4" "Zn2__3"))
+      ("mova_za2_z_w1=mov_za2_z_w1" "ZAUIntegerH.S[WUInteger, UInteger:UInteger, {Z UInteger .S- Z UInteger .S}" (("Rs" (reg-range 0 3)) ("Zn" (reg-range 0 15))) ("ZAd__3" "HV__5" "Ws__3" "offs1__8" "offs2__6" "Zn1__4" "Zn2__3"))
+      ("mova_za2_z_d1=mov_za2_z_d1" "ZAUIntegerH.D[WUInteger, 0:1, {Z UInteger .D- Z UInteger .D}" (("Rs" (reg-range 0 3)) ("Zn" (reg-range 0 15))) ("ZAd" "HV__5" "Ws__3" "offs1__6" "offs2__4" "Zn1__4" "Zn2__3"))
+      ("mova_za4_z_b1=mov_za4_z_b1" "ZA0H.B[WUInteger, UInteger:UInteger, {Z UInteger .B- Z UInteger .B}" (("Rs" (reg-range 0 3)) ("Zn" (reg-range 0 7)) ("off2" (imm-range 0 3 1))) ("HV__6" "Ws__3" "offs1__9" "offs4__3" "Zn1__6" "Zn4__3"))
+      ("mova_za4_z_h1=mov_za4_z_h1" "ZAUIntegerH.H[WUInteger, UInteger:UInteger, {Z UInteger .H- Z UInteger .H}" (("Rs" (reg-range 0 3)) ("Zn" (reg-range 0 7))) ("ZAd__2" "HV__6" "Ws__3" "offs1__10" "offs4__5" "Zn1__6" "Zn4__3"))
+      ("mova_za4_z_w1=mov_za4_z_w1" "ZAUIntegerH.S[WUInteger, 0:3, {Z UInteger .S- Z UInteger .S}" (("Rs" (reg-range 0 3)) ("Zn" (reg-range 0 7))) ("ZAd__3" "HV__6" "Ws__3" "offs1__6" "offs4__4" "Zn1__6" "Zn4__3"))
+      ("mova_za4_z_d1=mov_za4_z_d1" "ZAUIntegerH.D[WUInteger, 0:3, {Z UInteger .D- Z UInteger .D}" (("Rs" (reg-range 0 3)) ("Zn" (reg-range 0 7))) ("ZAd" "HV__6" "Ws__3" "offs1__6" "offs4__4" "Zn1__6" "Zn4__3"))
+      ("mova_za_mz2_1=mov_za_mz2_1" "ZA.D[WUInteger, UInteger, VGx2, {Z UInteger .D- Z UInteger .D}" (("Zn" (reg-range 0 15)) ("off3" (imm-range 0 7 1))) ("Wv" "offs" "Zn1__4" "Zn2__3"))
+      ("mova_za_mz4_1=mov_za_mz4_1" "ZA.D[WUInteger, UInteger, VGx4, {Z UInteger .D- Z UInteger .D}" (("Zn" (reg-range 0 7)) ("off3" (imm-range 0 7 1))) ("Wv" "offs" "Zn1__6" "Zn4__3"))
+    )
+  )
+  (c3
+    ((sve-z sve-p gpr-32)
+      ("cpy_z_p_r_=mov_z_p_r_" "ZUInteger.B, PUInteger/M, WSP" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Pg"))
+    )
+    ((sve-z sve-p sme-za)
+      ("mova_z_p_rza_b=mov_z_p_rza_b" "ZUInteger.B, PUInteger/M, ZA0H.B[WUInteger, UInteger" (("Rs" (reg-range 0 3)) ("Pg" (reg-range 0 7)) ("off4" (imm-range 0 15 1)) ("Zd" (reg-range 0 31))) ("Zd" "Pg" "HV__4" "Ws__3" "offs__2"))
+      ("mova_z_p_rza_h=mov_z_p_rza_h" "ZUInteger.H, PUInteger/M, ZAUIntegerH.H[WUInteger, UInteger" (("Rs" (reg-range 0 3)) ("Pg" (reg-range 0 7)) ("off3" (imm-range 0 7 1)) ("Zd" (reg-range 0 31))) ("Zd" "Pg" "ZAn__2" "HV__4" "Ws__3" "offs__4"))
+      ("mova_z_p_rza_w=mov_z_p_rza_w" "ZUInteger.S, PUInteger/M, ZAUIntegerH.S[WUInteger, UInteger" (("Rs" (reg-range 0 3)) ("Pg" (reg-range 0 7)) ("off2" (imm-range 0 3 1)) ("Zd" (reg-range 0 31))) ("Zd" "Pg" "ZAn__3" "HV__4" "Ws__3" "offs__6"))
+      ("mova_z_p_rza_d=mov_z_p_rza_d" "ZUInteger.D, PUInteger/M, ZAUIntegerH.D[WUInteger, UInteger" (("Rs" (reg-range 0 3)) ("Pg" (reg-range 0 7)) ("Zd" (reg-range 0 31))) ("Zd" "Pg" "ZAn" "HV__4" "Ws__3" "offs__3"))
+      ("mova_z_p_rza_q=mov_z_p_rza_q" "ZUInteger.Q, PUInteger/M, ZAUIntegerH.Q[WUInteger, 0" (("Rs" (reg-range 0 3)) ("Pg" (reg-range 0 7)) ("Zd" (reg-range 0 31))) ("Zd" "Pg" "ZAn__4" "HV__4" "Ws__3" "offs__5"))
+    )
+    ((sve-p sve-p sve-p)
+      ("and_p_p_pp_z=movz_p_p_p_" "PUInteger.B, PUInteger/Z, PUInteger.B" (("Pm" (reg-range 0 15)) ("Pg" (reg-range 0 15)) ("Pn" (reg-range 0 15)) ("Pd" (reg-range 0 15))) ("Pd" "Pg__2" "Pn__3"))
+      ("sel_p_p_pp_=movm_p_p_p_" "PUInteger.B, PUInteger/M, PUInteger.B" (("Pm" (reg-range 0 15)) ("Pg" (reg-range 0 15)) ("Pn" (reg-range 0 15)) ("Pd" (reg-range 0 15))) ("Pd" "Pg__2" "Pn__3"))
+    )
+    ((sve-z sve-p sve-z)
+      ("sel_z_p_zz_=mov_z_p_z_" "ZUInteger.B, PUInteger/M, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Pv" "Zn"))
+    )
+    ((sve-z sve-p unknown)
+      ("cpy_z_p_r_=mov_z_p_r_/X" "ZUInteger.B, PUInteger/M, XSP" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Pg"))
+    )
+    ((sve-z sve-p simd-scalar)
+      ("cpy_z_p_v_=mov_z_p_v_" "ZUInteger.B, PUInteger/M, BUInteger" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Vn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Pg" "V__3"))
+    )
+    ((sve-z sve-p immediate)
+      ("cpy_z_o_i_=mov_z_o_i_" "ZUInteger.B, PUInteger/Z, SInteger" (("size" (element-size B H S D)) ("Pg" (reg-range 0 15)) ("imm8" (imm-range 0 255 1)) ("Zd" (reg-range 0 31))) ("Zd" "Pg__2" "imm__46"))
+      ("cpy_z_p_i_=mov_z_p_i_" "ZUInteger.B, PUInteger/M, SInteger" (("size" (element-size B H S D)) ("Pg" (reg-range 0 15)) ("imm8" (imm-range 0 255 1)) ("Zd" (reg-range 0 31))) ("Zd" "Pg__2" "imm__46"))
     )
   )
 )
@@ -7930,6 +9352,15 @@
   (c4m
     ((gpr-64 gpr-64 gpr-64 gpr-64 memory)
       ("RCWCASPL_C64_rcwcomswappr" "XUInteger, XUInteger, XUInteger, XUInteger, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("Xs" "XsPlus1" "Xt" "XtPlus1__3" "XnSP_option"))
+    )
+  )
+)
+
+(umull2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("UMULL_asimddiff_L/o1" "VUInteger.8H, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
+      ("UMULL_asimdelem_L/o1" "VUInteger.4S, VUInteger.4H, VUInteger.H[UInteger]" (("size" (element-size B H S D)) ("Rm" (reg-range 0 15)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm__5"))
     )
   )
 )
@@ -8073,6 +9504,14 @@
 )
 
 (ptrues
+  (c2
+    ((sve-p immediate)
+      ("ptrues_p_s_/o2" "PUInteger.B, UInteger" (("size" (element-size B H S D)) ("Pd" (reg-range 0 15))) ("Pd"))
+    )
+    ((sve-p unknown)
+      ("ptrues_p_s_/o1" "PUInteger.B, POW2" (("size" (element-size B H S D)) ("Pd" (reg-range 0 15))) ("Pd"))
+    )
+  )
   (c1
     ((sve-p)
       ("ptrues_p_s_" "PUInteger.B" (("size" (element-size B H S D)) ("Pd" (reg-range 0 15))) ("Pd"))
@@ -8153,6 +9592,14 @@
   )
 )
 
+(sqshrun2
+  (c3
+    ((simd-vector simd-vector immediate)
+      ("SQSHRUN_asimdshf_N/o1" "VUInteger.8B, VUInteger.8H, UInteger" (("immh" (imm-range 0 15 1)) ("immb" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn" "immh_shift__6"))
+    )
+  )
+)
+
 (ldumaxb
   (c2m
     ((gpr-32 gpr-32 memory)
@@ -8185,6 +9632,14 @@
   )
 )
 
+(ssubl2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("SSUBL_asimddiff_L/o1" "VUInteger.8H, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
+    )
+  )
+)
+
 (shl
   (c3
     ((simd-scalar simd-scalar immediate)
@@ -8192,6 +9647,14 @@
     )
     ((simd-vector simd-vector immediate)
       ("SHL_asimdshf_R" "VUInteger.8B, VUInteger.8B, UInteger" (("immh" (imm-range 0 15 1)) ("immb" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn" "immh_shift__5"))
+    )
+  )
+)
+
+(usubw2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("USUBW_asimddiff_W/o1" "VUInteger.8H, VUInteger.8H, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
     )
   )
 )
@@ -8279,6 +9742,25 @@
   )
 )
 
+(mneg
+  (c3
+    ((gpr-32 gpr-32 gpr-32)
+      ("MSUB_32A_dp_3src=MNEG" "WZR, WZR, WZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__5" "WmOrWZR__6"))
+    )
+    ((gpr-64 gpr-64 gpr-64)
+      ("MSUB_64A_dp_3src=MNEG" "XZR, XZR, XZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__13" "XmOrXZR__9"))
+    )
+  )
+)
+
+(cpyfptwn
+  (c0m3
+    ((memory memory pre-index gpr-64)
+      ("CPYFPTWN_CPY_memcms" "[XZR]!, [XZR], !, XZR!" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR" "XsOrXZR__5" "XnOrXZR__2"))
+    )
+  )
+)
+
 (bfvdot
   (c1
     ((sme-za)
@@ -8291,14 +9773,6 @@
   (c1
     ((sme-za)
       ("suvdot_za_zzi_s4xi" "ZA.S[WUInteger, UInteger, VGx4, {Z UInteger .B- Z UInteger .B}, ZUInteger.B[UInteger" (("Zm" (reg-range 0 15)) ("Zn" (reg-range 0 7)) ("off3" (imm-range 0 7 1))) ("Wv" "offs" "Zn1__3" "Zn4__2" "Zm__2"))
-    )
-  )
-)
-
-(cpyfptwn
-  (c0m3
-    ((memory memory pre-index gpr-64)
-      ("CPYFPTWN_CPY_memcms" "[XZR]!, [XZR], !, XZR!" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR" "XsOrXZR__5" "XnOrXZR__2"))
     )
   )
 )
@@ -8323,6 +9797,14 @@
   (c0m2
     ((memory gpr-64 gpr-64)
       ("SETGPN_SET_memcms" "[XZR]!, XZR!, XZR" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__4" "XnOrXZR__8" "XsOrXZR__8"))
+    )
+  )
+)
+
+(bf2cvtl2
+  (c2
+    ((simd-vector simd-vector)
+      ("BF2CVTL_asimdmisc_V/o1" "VUInteger.8H, VUInteger.8B" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn"))
     )
   )
 )
@@ -8498,6 +9980,26 @@
 )
 
 (uqdecw
+  (c2
+    ((gpr-64 immediate)
+      ("uqdecw_r_rs_x/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((gpr-64 unknown)
+      ("uqdecw_r_rs_x/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((sve-z immediate)
+      ("uqdecw_z_zs_/o3" "ZUInteger.S, UInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+    ((gpr-32 immediate)
+      ("uqdecw_r_rs_uw/o3" "WUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
+    )
+    ((gpr-32 unknown)
+      ("uqdecw_r_rs_uw/o1" "WUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
+    )
+    ((sve-z unknown)
+      ("uqdecw_z_zs_/o1" "ZUInteger.S, POW2" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
   (c1
     ((gpr-64)
       ("uqdecw_r_rs_x" "XUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
@@ -8507,6 +10009,26 @@
     )
     ((gpr-32)
       ("uqdecw_r_rs_uw" "WUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
+    )
+  )
+  (c3
+    ((gpr-32 unknown unknown)
+      ("uqdecw_r_rs_uw/o2" "WUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn" "imm__45"))
+    )
+    ((gpr-64 immediate unknown)
+      ("uqdecw_r_rs_x/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((sve-z unknown unknown)
+      ("uqdecw_z_zs_/o2" "ZUInteger.S, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((sve-z immediate unknown)
+      ("uqdecw_z_zs_/o4" "ZUInteger.S, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((gpr-64 unknown unknown)
+      ("uqdecw_r_rs_x/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((gpr-32 immediate unknown)
+      ("uqdecw_r_rs_uw/o4" "WUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn" "imm__45"))
     )
   )
 )
@@ -8570,18 +10092,14 @@
 )
 
 (ldff1d
-  (c2
-    ((reg-list sve-p)
-      ("ldff1d_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ldff1d_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ldff1d_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
       ("ldff1d_z_p_br_u64" "{Z UInteger .D}, PUInteger/Z, [SP]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ldff1d_z_p_bz_d_x32_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ldff1d_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW 3]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ldff1d_z_p_ai_d" "{Z UInteger .D}, PUInteger/Z, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
+      ("ldff1d_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ldff1d_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D LSL 3]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
     )
   )
 )
@@ -8590,6 +10108,19 @@
   (c4
     ((gpr-64 gpr-32 gpr-32 gpr-64)
       ("UMADDL_64WA_dp_3src" "XZR, WZR, WZR, XZR" (("Rm" (reg-range 0 31)) ("Ra" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "WnOrWZR__5" "WmOrWZR__6" "XaOrXZR"))
+    )
+  )
+)
+
+(ic
+  (c2
+    ((unknown gpr-64)
+      ("SYS_CR_systeminstrs=IC/o1" "IALLUIS, XZR" (("Rt" (reg-range 0 31))) ("XtOrXZR__2"))
+    )
+  )
+  (c1
+    ((unknown)
+      ("SYS_CR_systeminstrs=IC" "IALLUIS" (("Rt" (reg-range 0 31))) ())
     )
   )
 )
@@ -8611,11 +10142,6 @@
 )
 
 (ld1sb
-  (c2
-    ((reg-list sve-p)
-      ("ld1sb_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
       ("ld1sb_z_p_bz_s_x32_unscaled" "{Z UInteger .S}, PUInteger/Z, [SP Z UInteger .S UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
@@ -8628,14 +10154,31 @@
       ("ld1sb_z_p_bi_s16" "{Z UInteger .H}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ld1sb_z_p_bz_d_x32_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ld1sb_z_p_ai_d" "{Z UInteger .D}, PUInteger/Z, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
+      ("ld1sb_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
     )
   )
 )
 
 (isb
+  (c1
+    ((barrier-option)
+      ("ISB_BI_barriers/o1" "SY" () ())
+    )
+    ((immediate)
+      ("ISB_BI_barriers/o2" "UInteger" () ())
+    )
+  )
   (c0
     (()
       ("ISB_BI_barriers" "" () ())
+    )
+  )
+)
+
+(fcvtxn2
+  (c2
+    ((simd-vector simd-vector)
+      ("FCVTXN_asimdmisc_N/o1" "VUInteger.2S, VUInteger.2D" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn"))
     )
   )
 )
@@ -8661,6 +10204,14 @@
   (c1m
     ((simd-scalar memory)
       ("STBFMIN_16" "HUInteger, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XnSP_option"))
+    )
+  )
+)
+
+(uqrshrn2
+  (c3
+    ((simd-vector simd-vector immediate)
+      ("UQRSHRN_asimdshf_N/o1" "VUInteger.8B, VUInteger.8H, UInteger" (("immh" (imm-range 0 15 1)) ("immb" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn" "immh_shift__6"))
     )
   )
 )
@@ -8704,6 +10255,14 @@
     )
     ((sve-z sve-z sve-z)
       ("sclamp_z_zz_" "ZUInteger.B, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm"))
+    )
+  )
+)
+
+(stumaxh
+  (c1m
+    ((gpr-32 memory)
+      ("LDUMAXH_32_memop=STUMAXH" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
     )
   )
 )
@@ -8815,18 +10374,18 @@
   )
 )
 
-(orqv
-  (c3
-    ((simd-vector sve-p sve-z)
-      ("orqv_z_p_z_" "VUInteger.16B, PUInteger, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Vd" (reg-range 0 31))) ("Vd__5" "Pg" "Zn"))
-    )
-  )
-)
-
 (cpyfewn
   (c0m3
     ((memory memory pre-index gpr-64)
       ("CPYFEWN_CPY_memcms" "[XZR]!, [XZR], !, XZR!" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__2" "XsOrXZR__6" "XnOrXZR__4"))
+    )
+  )
+)
+
+(orqv
+  (c3
+    ((simd-vector sve-p sve-z)
+      ("orqv_z_p_z_" "VUInteger.16B, PUInteger, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Vd" (reg-range 0 31))) ("Vd__5" "Pg" "Zn"))
     )
   )
 )
@@ -8858,6 +10417,14 @@
     ((sve-z sve-z sve-z)
       ("zip2_z_zz_q" "ZUInteger.Q, ZUInteger.Q, ZUInteger.Q" (("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm"))
       ("zip2_z_zz_" "ZUInteger.B, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm"))
+    )
+  )
+)
+
+(smnegl
+  (c3
+    ((gpr-64 gpr-32 gpr-32)
+      ("SMSUBL_64WA_dp_3src=SMNEGL" "XZR, WZR, WZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "WnOrWZR__5" "WmOrWZR__6"))
     )
   )
 )
@@ -8897,8 +10464,22 @@
     ((simd-vector simd-vector)
       ("NEG_asimdmisc_R" "VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn"))
     )
+    ((gpr-64 gpr-64)
+      ("SUB_64_addsub_shift=NEG/o1" "XZR, XZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XmOrXZR" "shift_default"))
+    )
+    ((gpr-32 gpr-32)
+      ("SUB_32_addsub_shift=NEG/o1" "WZR, WZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WmOrWZR__3" "shift_default"))
+    )
     ((simd-scalar simd-scalar)
       ("NEG_asisdmisc_R" "DUInteger, DUInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ())
+    )
+  )
+  (c4
+    ((gpr-64 gpr-64 keyword immediate)
+      ("SUB_64_addsub_shift=NEG" "XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XmOrXZR" "shift_option__2"))
+    )
+    ((gpr-32 gpr-32 keyword immediate)
+      ("SUB_32_addsub_shift=NEG" "WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WmOrWZR__3" "shift_option__2"))
     )
   )
   (c3
@@ -8916,6 +10497,9 @@
     )
     ((simd-vector gpr-32)
       ("INS_asimdins_IR_r" "VUInteger.B[UInteger], WZR" (("imm5" (imm-range 0 31 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "imm5_index"))
+    )
+    ((simd-vector gpr-64)
+      ("INS_asimdins_IR_r/X" "VUInteger.B[UInteger], XZR" (("imm5" (imm-range 0 31 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "imm5_index"))
     )
   )
 )
@@ -8949,23 +10533,19 @@
 )
 
 (ldff1h
-  (c2
-    ((reg-list sve-p)
-      ("ldff1h_z_p_bz_s_x32_scaled" "{Z UInteger .S}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ldff1h_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ldff1h_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ldff1h_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
       ("ldff1h_z_p_bz_s_x32_unscaled" "{Z UInteger .S}, PUInteger/Z, [SP Z UInteger .S UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ldff1h_z_p_bz_s_x32_scaled" "{Z UInteger .S}, PUInteger/Z, [SP Z UInteger .S UXTW 1]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ldff1h_z_p_ai_s" "{Z UInteger .S}, PUInteger/Z, [Z UInteger .S]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
       ("ldff1h_z_p_br_u16" "{Z UInteger .H}, PUInteger/Z, [SP]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ldff1h_z_p_br_u32" "{Z UInteger .S}, PUInteger/Z, [SP]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ldff1h_z_p_br_u64" "{Z UInteger .D}, PUInteger/Z, [SP]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ldff1h_z_p_bz_d_x32_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ldff1h_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW 1]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ldff1h_z_p_ai_d" "{Z UInteger .D}, PUInteger/Z, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
+      ("ldff1h_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ldff1h_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D LSL 1]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
     )
   )
 )
@@ -9002,6 +10582,19 @@
     ((sve-z sve-p sve-z)
       ("fcvtx_z_p_z_d2sz" "ZUInteger.S, PUInteger/Z, ZUInteger.D" (("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Pg" "Zn"))
       ("fcvtx_z_p_z_d2s" "ZUInteger.S, PUInteger/M, ZUInteger.D" (("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Pg" "Zn"))
+    )
+  )
+)
+
+(smstop
+  (c1
+    ((unknown)
+      ("MSR_SI_pstate=SMSTOP/o1" "SM" () ())
+    )
+  )
+  (c0
+    (()
+      ("MSR_SI_pstate=SMSTOP" "" () ())
     )
   )
 )
@@ -9131,18 +10724,18 @@
 (movk
   (c2
     ((gpr-64 immediate)
-      ("MOVK_64_movewide" "XZR, UInteger" (("imm16" (imm-range 0 65535 1)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "imm__18"))
+      ("MOVK_64_movewide" "XZR, UInteger" (("imm16" (imm-range 0 65535 1)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "imm__18" "shift_default"))
     )
     ((gpr-32 immediate)
-      ("MOVK_32_movewide" "WZR, UInteger" (("imm16" (imm-range 0 65535 1)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "imm__18"))
+      ("MOVK_32_movewide" "WZR, UInteger" (("imm16" (imm-range 0 65535 1)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "imm__18" "shift_default"))
     )
   )
   (c4
-    ((gpr-64 immediate unknown immediate)
-      ("MOVK_64_movewide_shift" "XZR, UInteger, lsl, UInteger" (("imm16" (imm-range 0 65535 1)) ("hw" (imm-range 0 3 1)) ("Rd" (reg-range 0 31))) ("XdOrXZR" "imm" "lsl" "shift"))
+    ((gpr-32 immediate keyword immediate)
+      ("MOVK_32_movewide/o1" "WZR, UInteger, LSL, UInteger" (("imm16" (imm-range 0 65535 1)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "imm__18" "shift__7"))
     )
-    ((gpr-32 immediate unknown immediate)
-      ("MOVK_32_movewide_shift" "WZR, UInteger, lsl, UInteger" (("imm16" (imm-range 0 65535 1)) ("hw" (imm-range 0 1 1)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "imm" "lsl" "shift"))
+    ((gpr-64 immediate keyword immediate)
+      ("MOVK_64_movewide/o1" "XZR, UInteger, LSL, UInteger" (("imm16" (imm-range 0 65535 1)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "imm__18" "shift__8"))
     )
   )
 )
@@ -9218,14 +10811,10 @@
 )
 
 (st4q
-  (c2
-    ((reg-list sve-p)
-      ("st4q_z_p_br_contiguous" "{Z UInteger .Q Z UInteger .Q Z UInteger .Q Z UInteger .Q}, PUInteger" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
       ("st4q_z_p_bi_contiguous" "{Z UInteger .Q Z UInteger .Q Z UInteger .Q Z UInteger .Q}, PUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3"))
+      ("st4q_z_p_br_contiguous" "{Z UInteger .Q Z UInteger .Q Z UInteger .Q Z UInteger .Q}, PUInteger, [SP X UInteger LSL 4]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3" "Xm__4"))
     )
   )
 )
@@ -9239,26 +10828,20 @@
 )
 
 (stnt1w
-  (c2
-    ((reg-list sve-pn)
-      ("stnt1w_mz_p_br_2" "{Z UInteger .S- Z UInteger .S}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
-      ("stnt1w_mz_p_br_4" "{Z UInteger .S- Z UInteger .S}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
-      ("stnt1w_mzx_p_br_2x8" "{Z UInteger .S Z UInteger .S}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
-      ("stnt1w_mzx_p_br_4x4" "{Z UInteger .S Z UInteger .S Z UInteger .S Z UInteger .S}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
-    )
-    ((reg-list sve-p)
-      ("stnt1w_z_p_br_contiguous" "{Z UInteger .S}, PUInteger" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
       ("stnt1w_z_p_ar_d_64_unscaled" "{Z UInteger .D}, PUInteger, [Z UInteger .D]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
       ("stnt1w_z_p_ar_s_x32_unscaled" "{Z UInteger .S}, PUInteger, [Z UInteger .S]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
+      ("stnt1w_z_p_br_contiguous" "{Z UInteger .S}, PUInteger, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
       ("stnt1w_z_p_bi_contiguous" "{Z UInteger .S}, PUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
     )
     ((reg-list sve-pn memory)
+      ("stnt1w_mz_p_br_2" "{Z UInteger .S- Z UInteger .S}, PNUInteger, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
+      ("stnt1w_mz_p_br_4" "{Z UInteger .S- Z UInteger .S}, PNUInteger, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
       ("stnt1w_mz_p_bi_2" "{Z UInteger .S- Z UInteger .S}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3"))
       ("stnt1w_mz_p_bi_4" "{Z UInteger .S- Z UInteger .S}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3"))
+      ("stnt1w_mzx_p_br_2x8" "{Z UInteger .S Z UInteger .S}, PNUInteger, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
+      ("stnt1w_mzx_p_br_4x4" "{Z UInteger .S Z UInteger .S Z UInteger .S Z UInteger .S}, PNUInteger, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
       ("stnt1w_mzx_p_bi_2x8" "{Z UInteger .S Z UInteger .S}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3"))
       ("stnt1w_mzx_p_bi_4x4" "{Z UInteger .S Z UInteger .S Z UInteger .S Z UInteger .S}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3"))
     )
@@ -9266,13 +10849,9 @@
 )
 
 (ld4d
-  (c2
-    ((reg-list sve-p)
-      ("ld4d_z_p_br_contiguous" "{Z UInteger .D Z UInteger .D Z UInteger .D Z UInteger .D}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("ld4d_z_p_br_contiguous" "{Z UInteger .D Z UInteger .D Z UInteger .D Z UInteger .D}, PUInteger/Z, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3" "Xm__4"))
       ("ld4d_z_p_bi_contiguous" "{Z UInteger .D Z UInteger .D Z UInteger .D Z UInteger .D}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3"))
     )
   )
@@ -9423,6 +11002,23 @@
   )
 )
 
+(cbls
+  (c3
+    ((gpr-64 gpr-64 immediate)
+      ("CBHS_64_regs=CBLS" "XZR, XZR, SInteger" (("Rm" (reg-range 0 31)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("XmOrXZR__4" "XtOrXZR" "imm9_offset"))
+    )
+    ((gpr-64 immediate immediate)
+      ("CBLO_64_imm=CBLS" "XZR, SInteger, SInteger" (("imm6" (imm-range 0 63 1)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("XtOrXZR" "imms1_cbr" "imm9_offset"))
+    )
+    ((gpr-32 gpr-32 immediate)
+      ("CBHS_32_regs=CBLS" "WZR, WZR, SInteger" (("Rm" (reg-range 0 31)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("WmOrWZR__2" "WtOrWZR" "imm9_offset"))
+    )
+    ((gpr-32 immediate immediate)
+      ("CBLO_32_imm=CBLS" "WZR, SInteger, SInteger" (("imm6" (imm-range 0 63 1)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("WtOrWZR" "imms1_cbr" "imm9_offset"))
+    )
+  )
+)
+
 (uqrshrn
   (c3
     ((simd-scalar simd-scalar immediate)
@@ -9566,18 +11162,18 @@
   )
 )
 
-(bsl1n
-  (c4
-    ((sve-z sve-z sve-z sve-z)
-      ("bsl1n_z_zzz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Zdn" "Zm" "Zk"))
-    )
-  )
-)
-
 (cpyfpwtrn
   (c0m3
     ((memory memory pre-index gpr-64)
       ("CPYFPWTRN_CPY_memcms" "[XZR]!, [XZR], !, XZR!" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR" "XsOrXZR__5" "XnOrXZR__2"))
+    )
+  )
+)
+
+(bsl1n
+  (c4
+    ((sve-z sve-z sve-z sve-z)
+      ("bsl1n_z_zzz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Zdn" "Zm" "Zk"))
     )
   )
 )
@@ -9636,10 +11232,10 @@
 (orn
   (c5
     ((gpr-32 gpr-32 gpr-32 keyword immediate)
-      ("ORN_32_log_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2"))
+      ("ORN_32_log_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_option__3"))
     )
     ((gpr-64 gpr-64 gpr-64 keyword immediate)
-      ("ORN_64_log_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4"))
+      ("ORN_64_log_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_option__3"))
     )
   )
   (c4
@@ -9650,6 +11246,12 @@
   (c3
     ((simd-vector simd-vector simd-vector)
       ("ORN_asimdsame_only" "VUInteger.8B, VUInteger.8B, VUInteger.8B" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
+    )
+    ((gpr-32 gpr-32 gpr-32)
+      ("ORN_32_log_shift/o1" "WZR, WZR, WZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_default"))
+    )
+    ((gpr-64 gpr-64 gpr-64)
+      ("ORN_64_log_shift/o1" "XZR, XZR, XZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_default"))
     )
   )
 )
@@ -9664,8 +11266,14 @@
 
 (cblo
   (c3
+    ((gpr-64 gpr-64 immediate)
+      ("CBHI_64_regs=CBLO" "XZR, XZR, SInteger" (("Rm" (reg-range 0 31)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("XmOrXZR__4" "XtOrXZR" "imm9_offset"))
+    )
     ((gpr-64 immediate immediate)
       ("CBLO_64_imm" "XZR, UInteger, SInteger" (("imm6" (imm-range 0 63 1)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("XtOrXZR" "imm_cbr" "imm9_offset"))
+    )
+    ((gpr-32 gpr-32 immediate)
+      ("CBHI_32_regs=CBLO" "WZR, WZR, SInteger" (("Rm" (reg-range 0 31)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("WmOrWZR__2" "WtOrWZR" "imm9_offset"))
     )
     ((gpr-32 immediate immediate)
       ("CBLO_32_imm" "WZR, UInteger, SInteger" (("imm6" (imm-range 0 63 1)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("WtOrWZR" "imm_cbr" "imm9_offset"))
@@ -9711,22 +11319,18 @@
 )
 
 (ldff1w
-  (c2
-    ((reg-list sve-p)
-      ("ldff1w_z_p_bz_s_x32_scaled" "{Z UInteger .S}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ldff1w_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ldff1w_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ldff1w_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
       ("ldff1w_z_p_bz_s_x32_unscaled" "{Z UInteger .S}, PUInteger/Z, [SP Z UInteger .S UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ldff1w_z_p_bz_s_x32_scaled" "{Z UInteger .S}, PUInteger/Z, [SP Z UInteger .S UXTW 2]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ldff1w_z_p_ai_s" "{Z UInteger .S}, PUInteger/Z, [Z UInteger .S]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
       ("ldff1w_z_p_br_u32" "{Z UInteger .S}, PUInteger/Z, [SP]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ldff1w_z_p_br_u64" "{Z UInteger .D}, PUInteger/Z, [SP]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ldff1w_z_p_bz_d_x32_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ldff1w_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW 2]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ldff1w_z_p_ai_d" "{Z UInteger .D}, PUInteger/Z, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
+      ("ldff1w_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ldff1w_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D LSL 2]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
     )
   )
 )
@@ -9792,6 +11396,14 @@
       ("mls_z_zzzi_h" "ZUInteger.H, ZUInteger.H, ZUInteger.H[UInteger" (("Zm" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zda" (reg-range 0 31))) ("Zda" "Zn__2" "Zm__4" "imm__78"))
       ("mls_z_zzzi_s" "ZUInteger.S, ZUInteger.S, ZUInteger.S[UInteger" (("Zm" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zda" (reg-range 0 31))) ("Zda" "Zn__2" "Zm__4" "imm__41"))
       ("mls_z_zzzi_d" "ZUInteger.D, ZUInteger.D, ZUInteger.D[UInteger" (("Zm" (reg-range 0 15)) ("Zn" (reg-range 0 31)) ("Zda" (reg-range 0 31))) ("Zda" "Zn__2" "Zm__2" "imm__42"))
+    )
+  )
+)
+
+(uabal2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("UABAL_asimddiff_L/o1" "VUInteger.8H, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
     )
   )
 )
@@ -9880,6 +11492,26 @@
 )
 
 (uqincw
+  (c2
+    ((gpr-64 immediate)
+      ("uqincw_r_rs_x/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((gpr-64 unknown)
+      ("uqincw_r_rs_x/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((sve-z immediate)
+      ("uqincw_z_zs_/o3" "ZUInteger.S, UInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+    ((gpr-32 immediate)
+      ("uqincw_r_rs_uw/o3" "WUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
+    )
+    ((gpr-32 unknown)
+      ("uqincw_r_rs_uw/o1" "WUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
+    )
+    ((sve-z unknown)
+      ("uqincw_z_zs_/o1" "ZUInteger.S, POW2" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
   (c1
     ((gpr-64)
       ("uqincw_r_rs_x" "XUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
@@ -9889,6 +11521,26 @@
     )
     ((gpr-32)
       ("uqincw_r_rs_uw" "WUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
+    )
+  )
+  (c3
+    ((gpr-32 unknown unknown)
+      ("uqincw_r_rs_uw/o2" "WUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn" "imm__45"))
+    )
+    ((gpr-64 immediate unknown)
+      ("uqincw_r_rs_x/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((sve-z unknown unknown)
+      ("uqincw_z_zs_/o2" "ZUInteger.S, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((sve-z immediate unknown)
+      ("uqincw_z_zs_/o4" "ZUInteger.S, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((gpr-64 unknown unknown)
+      ("uqincw_r_rs_x/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((gpr-32 immediate unknown)
+      ("uqincw_r_rs_uw/o4" "WUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn" "imm__45"))
     )
   )
 )
@@ -10004,6 +11656,11 @@
 )
 
 (tenter
+  (c2
+    ((immediate unknown)
+      ("TENTER_te_exception/o1" "UInteger, NB" (("imm7" (imm-range 0 127 1))) ("imm_tindex"))
+    )
+  )
   (c1
     ((immediate)
       ("TENTER_te_exception" "UInteger" (("imm7" (imm-range 0 127 1))) ("imm_tindex"))
@@ -10096,6 +11753,9 @@
 
 (tbnz
   (c3
+    ((gpr-64 immediate immediate)
+      ("TBNZ_only_testbranch/X" "XZR, UInteger, SInteger" (("imm14" (imm-range 0 16383 1)) ("Rt" (reg-range 0 31))) ("imm_0_63" "imm14_offset"))
+    )
     ((gpr-32 immediate immediate)
       ("TBNZ_only_testbranch" "WZR, UInteger, SInteger" (("imm14" (imm-range 0 16383 1)) ("Rt" (reg-range 0 31))) ("imm_0_63" "imm14_offset"))
     )
@@ -10169,6 +11829,15 @@
   )
 )
 
+(umlal2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("UMLAL_asimddiff_L/o1" "VUInteger.8H, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
+      ("UMLAL_asimdelem_L/o1" "VUInteger.4S, VUInteger.4H, VUInteger.H[UInteger]" (("size" (element-size B H S D)) ("Rm" (reg-range 0 15)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm__5"))
+    )
+  )
+)
+
 (cast
   (c2m
     ((gpr-64 gpr-64 memory)
@@ -10186,13 +11855,9 @@
 )
 
 (st4w
-  (c2
-    ((reg-list sve-p)
-      ("st4w_z_p_br_contiguous" "{Z UInteger .S Z UInteger .S Z UInteger .S Z UInteger .S}, PUInteger" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("st4w_z_p_br_contiguous" "{Z UInteger .S Z UInteger .S Z UInteger .S Z UInteger .S}, PUInteger, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3" "Xm__4"))
       ("st4w_z_p_bi_contiguous" "{Z UInteger .S Z UInteger .S Z UInteger .S Z UInteger .S}, PUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3"))
     )
   )
@@ -10215,13 +11880,9 @@
 )
 
 (ld2w
-  (c2
-    ((reg-list sve-p)
-      ("ld2w_z_p_br_contiguous" "{Z UInteger .S Z UInteger .S}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("ld2w_z_p_br_contiguous" "{Z UInteger .S Z UInteger .S}, PUInteger/Z, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3" "Xm__4"))
       ("ld2w_z_p_bi_contiguous" "{Z UInteger .S Z UInteger .S}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3"))
     )
   )
@@ -10230,10 +11891,10 @@
 (and
   (c5
     ((gpr-32 gpr-32 gpr-32 keyword immediate)
-      ("AND_32_log_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2"))
+      ("AND_32_log_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_option__3"))
     )
     ((gpr-64 gpr-64 gpr-64 keyword immediate)
-      ("AND_64_log_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4"))
+      ("AND_64_log_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_option__3"))
     )
   )
   (c4
@@ -10246,16 +11907,22 @@
   )
   (c3
     ((gpr-64 gpr-64 immediate)
-      ("AND_64_log_imm" "SP, XZR, UInteger" (("immr" (imm-range 0 63 1)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnOrXZR__11" "imm__bitmask_x"))
+      ("AND_64_log_imm" "SP, XZR, UInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 64))) ("XdSP_option" "XnOrXZR__11" "imm__bitmask_x"))
     )
     ((sve-z sve-z immediate)
-      ("and_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("imm13" (imm-range 0 8191 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2"))
+      ("and_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("imm13" (bitmask-imm elem)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2"))
     )
     ((gpr-32 gpr-32 immediate)
-      ("AND_32_log_imm" "WSP, WZR, UInteger" (("immr" (imm-range 0 63 1)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdWSP_option" "WnOrWZR" "imm__bitmask_w"))
+      ("AND_32_log_imm" "WSP, WZR, UInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 32))) ("WdWSP_option" "WnOrWZR" "imm__bitmask_w"))
     )
     ((simd-vector simd-vector simd-vector)
       ("AND_asimdsame_only" "VUInteger.8B, VUInteger.8B, VUInteger.8B" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
+    )
+    ((gpr-32 gpr-32 gpr-32)
+      ("AND_32_log_shift/o1" "WZR, WZR, WZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_default"))
+    )
+    ((gpr-64 gpr-64 gpr-64)
+      ("AND_64_log_shift/o1" "XZR, XZR, XZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_default"))
     )
     ((sve-z sve-z sve-z)
       ("and_z_zz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm"))
@@ -10296,6 +11963,38 @@
   (c3
     ((simd-vector sve-p sve-z)
       ("uminqv_z_p_z_" "VUInteger.16B, PUInteger, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Vd" (reg-range 0 31))) ("Vd__5" "Pg" "Zn"))
+    )
+  )
+)
+
+(apas
+  (c1
+    ((gpr-64)
+      ("SYS_CR_systeminstrs=APAS" "XZR" (("Rt" (reg-range 0 31))) ("XtOrXZR__3"))
+    )
+  )
+)
+
+(stsmaxl
+  (c1m
+    ((gpr-32 memory)
+      ("LDSMAXL_32_memop=STSMAXL" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+    ((gpr-64 memory)
+      ("LDSMAXL_64_memop=STSMAXL" "XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XsOrXZR__2" "XnSP_option"))
+    )
+  )
+)
+
+(movs
+  (c2
+    ((sve-p sve-p)
+      ("orrs_p_p_pp_z=movs_p_p_" "PUInteger.B, PUInteger.B" (("Pm" (reg-range 0 15)) ("Pg" (reg-range 0 15)) ("Pn" (reg-range 0 15)) ("Pd" (reg-range 0 15))) ("Pd" "Pn__3"))
+    )
+  )
+  (c3
+    ((sve-p sve-p sve-p)
+      ("ands_p_p_pp_z=movzs_p_p_p_" "PUInteger.B, PUInteger/Z, PUInteger.B" (("Pm" (reg-range 0 15)) ("Pg" (reg-range 0 15)) ("Pn" (reg-range 0 15)) ("Pd" (reg-range 0 15))) ("Pd" "Pg__2" "Pn__3"))
     )
   )
 )
@@ -10535,12 +12234,16 @@
 )
 
 (prfb
-  (c2
-    ((prefetch-op sve-p)
-      ("prfb_i_p_bz_d_64_scaled" "PLDL1KEEP, PUInteger" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
-    )
-  )
   (c2m
+    ((immediate sve-p memory)
+      ("prfb_i_p_bz_s_x32_scaled/o1" "UInteger, PUInteger, [SP Z UInteger .S UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
+      ("prfb_i_p_bi_s/o1" "UInteger, PUInteger, [SP]" (("imm6" (imm-range 0 63 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3"))
+      ("prfb_i_p_br_s/o1" "UInteger, PUInteger, [SP X UInteger]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Xm__4"))
+      ("prfb_i_p_ai_s/o1" "UInteger, PUInteger, [Z UInteger .S]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31))) ("Pg" "Zn__3"))
+      ("prfb_i_p_bz_d_x32_scaled/o1" "UInteger, PUInteger, [SP Z UInteger .D UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
+      ("prfb_i_p_ai_d/o1" "UInteger, PUInteger, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31))) ("Pg" "Zn__3"))
+      ("prfb_i_p_bz_d_64_scaled/o1" "UInteger, PUInteger, [SP Z UInteger .D]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
+    )
     ((prefetch-op sve-p memory)
       ("prfb_i_p_bz_s_x32_scaled" "PLDL1KEEP, PUInteger, [SP Z UInteger .S UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
       ("prfb_i_p_bi_s" "PLDL1KEEP, PUInteger, [SP]" (("imm6" (imm-range 0 63 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3"))
@@ -10548,6 +12251,7 @@
       ("prfb_i_p_ai_s" "PLDL1KEEP, PUInteger, [Z UInteger .S]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31))) ("Pg" "Zn__3"))
       ("prfb_i_p_bz_d_x32_scaled" "PLDL1KEEP, PUInteger, [SP Z UInteger .D UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
       ("prfb_i_p_ai_d" "PLDL1KEEP, PUInteger, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31))) ("Pg" "Zn__3"))
+      ("prfb_i_p_bz_d_64_scaled" "PLDL1KEEP, PUInteger, [SP Z UInteger .D]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
     )
   )
 )
@@ -10561,12 +12265,40 @@
 )
 
 (incd
+  (c2
+    ((gpr-64 immediate)
+      ("incd_r_rs_/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((gpr-64 unknown)
+      ("incd_r_rs_/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((sve-z immediate)
+      ("incd_z_zs_/o3" "ZUInteger.D, UInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+    ((sve-z unknown)
+      ("incd_z_zs_/o1" "ZUInteger.D, POW2" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
   (c1
     ((gpr-64)
       ("incd_r_rs_" "XUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
     )
     ((sve-z)
       ("incd_z_zs_" "ZUInteger.D" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
+  (c3
+    ((gpr-64 immediate unknown)
+      ("incd_r_rs_/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((sve-z unknown unknown)
+      ("incd_z_zs_/o2" "ZUInteger.D, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((sve-z immediate unknown)
+      ("incd_z_zs_/o4" "ZUInteger.D, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((gpr-64 unknown unknown)
+      ("incd_r_rs_/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
     )
   )
 )
@@ -10583,6 +12315,14 @@
   (c0
     (()
       ("AUTIAZ_HI_hints" "" () ())
+    )
+  )
+)
+
+(stclrlh
+  (c1m
+    ((gpr-32 memory)
+      ("LDCLRLH_32_memop=STCLRLH" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
     )
   )
 )
@@ -10616,6 +12356,14 @@
     )
     ((gpr-32 immediate immediate)
       ("CBEQ_32_imm" "WZR, UInteger, SInteger" (("imm6" (imm-range 0 63 1)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("WtOrWZR" "imm_cbr" "imm9_offset"))
+    )
+  )
+)
+
+(f2cvtl2
+  (c2
+    ((simd-vector simd-vector)
+      ("F2CVTL_asimdmisc_V/o1" "VUInteger.8H, VUInteger.8B" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn"))
     )
   )
 )
@@ -10669,6 +12417,9 @@
     ((simd-vector simd-vector)
       ("REV64_asimdmisc_R" "VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn"))
     )
+    ((gpr-64 gpr-64)
+      ("REV_64_dp_1src=REV64" "XZR, XZR" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__11"))
+    )
   )
 )
 
@@ -10676,6 +12427,14 @@
   (c2
     ((sve-z reg-list)
       ("fcvtnb_z8_mz2_s2b" "ZUInteger.B, {Z UInteger .S- Z UInteger .S}" (("Zn" (reg-range 0 15)) ("Zd" (reg-range 0 31))) ("Zd" "Zn1__4" "Zn2__3"))
+    )
+  )
+)
+
+(cbblt
+  (c3
+    ((gpr-32 gpr-32 immediate)
+      ("CBBGT_8_regs=CBBLT" "WZR, WZR, SInteger" (("Rm" (reg-range 0 31)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("WmOrWZR__2" "WtOrWZR" "imm9_offset"))
     )
   )
 )
@@ -10743,13 +12502,9 @@
 )
 
 (ld3h
-  (c2
-    ((reg-list sve-p)
-      ("ld3h_z_p_br_contiguous" "{Z UInteger .H Z UInteger .H Z UInteger .H}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("ld3h_z_p_br_contiguous" "{Z UInteger .H Z UInteger .H Z UInteger .H}, PUInteger/Z, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3" "Xm__4"))
       ("ld3h_z_p_bi_contiguous" "{Z UInteger .H Z UInteger .H Z UInteger .H}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3"))
     )
   )
@@ -10785,6 +12540,9 @@
     ((barrier-option)
       ("DMB_BO_barriers" "SY" () ())
     )
+    ((immediate)
+      ("DMB_BO_barriers/o1" "UInteger" () ())
+    )
   )
 )
 
@@ -10801,8 +12559,14 @@
     ((gpr-64 gpr-64 immediate)
       ("CBGE_64_regs" "XZR, XZR, SInteger" (("Rm" (reg-range 0 31)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("XtOrXZR" "XmOrXZR__4" "imm9_offset"))
     )
+    ((gpr-64 immediate immediate)
+      ("CBGT_64_imm=CBGE" "XZR, UInteger, SInteger" (("imm6" (imm-range 0 63 1)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("XtOrXZR" "immp1_cbr" "imm9_offset"))
+    )
     ((gpr-32 gpr-32 immediate)
       ("CBGE_32_regs" "WZR, WZR, SInteger" (("Rm" (reg-range 0 31)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("WtOrWZR" "WmOrWZR__2" "imm9_offset"))
+    )
+    ((gpr-32 immediate immediate)
+      ("CBGT_32_imm=CBGE" "WZR, UInteger, SInteger" (("imm6" (imm-range 0 63 1)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("WtOrWZR" "immp1_cbr" "imm9_offset"))
     )
   )
 )
@@ -10855,6 +12619,23 @@
     )
     ((gpr-64 gpr-64 immediate cond-code)
       ("CCMP_64_condcmp_reg" "XZR, XZR, UInteger, EQ" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XnOrXZR__12" "XmOrXZR__4"))
+    )
+  )
+)
+
+(cble
+  (c3
+    ((gpr-64 gpr-64 immediate)
+      ("CBGE_64_regs=CBLE" "XZR, XZR, SInteger" (("Rm" (reg-range 0 31)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("XmOrXZR__4" "XtOrXZR" "imm9_offset"))
+    )
+    ((gpr-64 immediate immediate)
+      ("CBLT_64_imm=CBLE" "XZR, SInteger, SInteger" (("imm6" (imm-range 0 63 1)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("XtOrXZR" "imms1_cbr" "imm9_offset"))
+    )
+    ((gpr-32 gpr-32 immediate)
+      ("CBGE_32_regs=CBLE" "WZR, WZR, SInteger" (("Rm" (reg-range 0 31)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("WmOrWZR__2" "WtOrWZR" "imm9_offset"))
+    )
+    ((gpr-32 immediate immediate)
+      ("CBLT_32_imm=CBLE" "WZR, SInteger, SInteger" (("imm6" (imm-range 0 63 1)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("WtOrWZR" "imms1_cbr" "imm9_offset"))
     )
   )
 )
@@ -10943,20 +12724,33 @@
   )
 )
 
-(prfd
-  (c2
-    ((prefetch-op sve-p)
-      ("prfd_i_p_bz_s_x32_scaled" "PLDL1KEEP, PUInteger" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
-      ("prfd_i_p_br_s" "PLDL1KEEP, PUInteger" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Xm__4"))
-      ("prfd_i_p_bz_d_x32_scaled" "PLDL1KEEP, PUInteger" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
-      ("prfd_i_p_bz_d_64_scaled" "PLDL1KEEP, PUInteger" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
+(stclrlb
+  (c1m
+    ((gpr-32 memory)
+      ("LDCLRLB_32_memop=STCLRLB" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
     )
   )
+)
+
+(prfd
   (c2m
+    ((immediate sve-p memory)
+      ("prfd_i_p_bz_s_x32_scaled/o1" "UInteger, PUInteger, [SP Z UInteger .S UXTW 3]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
+      ("prfd_i_p_bi_s/o1" "UInteger, PUInteger, [SP]" (("imm6" (imm-range 0 63 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3"))
+      ("prfd_i_p_br_s/o1" "UInteger, PUInteger, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Xm__4"))
+      ("prfd_i_p_ai_s/o1" "UInteger, PUInteger, [Z UInteger .S]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31))) ("Pg" "Zn__3"))
+      ("prfd_i_p_bz_d_x32_scaled/o1" "UInteger, PUInteger, [SP Z UInteger .D UXTW 3]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
+      ("prfd_i_p_ai_d/o1" "UInteger, PUInteger, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31))) ("Pg" "Zn__3"))
+      ("prfd_i_p_bz_d_64_scaled/o1" "UInteger, PUInteger, [SP Z UInteger .D LSL 3]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
+    )
     ((prefetch-op sve-p memory)
+      ("prfd_i_p_bz_s_x32_scaled" "PLDL1KEEP, PUInteger, [SP Z UInteger .S UXTW 3]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
       ("prfd_i_p_bi_s" "PLDL1KEEP, PUInteger, [SP]" (("imm6" (imm-range 0 63 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3"))
+      ("prfd_i_p_br_s" "PLDL1KEEP, PUInteger, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Xm__4"))
       ("prfd_i_p_ai_s" "PLDL1KEEP, PUInteger, [Z UInteger .S]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31))) ("Pg" "Zn__3"))
+      ("prfd_i_p_bz_d_x32_scaled" "PLDL1KEEP, PUInteger, [SP Z UInteger .D UXTW 3]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
       ("prfd_i_p_ai_d" "PLDL1KEEP, PUInteger, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31))) ("Pg" "Zn__3"))
+      ("prfd_i_p_bz_d_64_scaled" "PLDL1KEEP, PUInteger, [SP Z UInteger .D LSL 3]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
     )
   )
 )
@@ -11007,8 +12801,28 @@
 
 (sqdecw
   (c2
+    ((gpr-64 immediate)
+      ("sqdecw_r_rs_x/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
     ((gpr-64 gpr-32)
       ("sqdecw_r_rs_sx" "XUInteger, WUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
+    )
+    ((gpr-64 unknown)
+      ("sqdecw_r_rs_x/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((sve-z immediate)
+      ("sqdecw_z_zs_/o3" "ZUInteger.S, UInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+    ((sve-z unknown)
+      ("sqdecw_z_zs_/o1" "ZUInteger.S, POW2" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
+  (c4
+    ((gpr-64 gpr-32 immediate unknown)
+      ("sqdecw_r_rs_sx/o4" "XUInteger, WUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn" "imm__45"))
+    )
+    ((gpr-64 gpr-32 unknown unknown)
+      ("sqdecw_r_rs_sx/o2" "XUInteger, WUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn" "imm__45"))
     )
   )
   (c1
@@ -11017,6 +12831,26 @@
     )
     ((sve-z)
       ("sqdecw_z_zs_" "ZUInteger.S" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
+  (c3
+    ((gpr-64 immediate unknown)
+      ("sqdecw_r_rs_x/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((sve-z unknown unknown)
+      ("sqdecw_z_zs_/o2" "ZUInteger.S, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((sve-z immediate unknown)
+      ("sqdecw_z_zs_/o4" "ZUInteger.S, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((gpr-64 gpr-32 immediate)
+      ("sqdecw_r_rs_sx/o3" "XUInteger, WUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
+    )
+    ((gpr-64 unknown unknown)
+      ("sqdecw_r_rs_x/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((gpr-64 gpr-32 unknown)
+      ("sqdecw_r_rs_sx/o1" "XUInteger, WUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "Wdn"))
     )
   )
 )
@@ -11033,9 +12867,25 @@
 )
 
 (incb
+  (c2
+    ((gpr-64 immediate)
+      ("incb_r_rs_/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((gpr-64 unknown)
+      ("incb_r_rs_/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+  )
   (c1
     ((gpr-64)
       ("incb_r_rs_" "XUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+  )
+  (c3
+    ((gpr-64 immediate unknown)
+      ("incb_r_rs_/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((gpr-64 unknown unknown)
+      ("incb_r_rs_/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
     )
   )
 )
@@ -11112,6 +12962,14 @@
   )
 )
 
+(xtn2
+  (c2
+    ((simd-vector simd-vector)
+      ("XTN_asimdmisc_N/o1" "VUInteger.8B, VUInteger.8H" (("size" (element-size B H S D)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn"))
+    )
+  )
+)
+
 (eretab
   (c0
     (()
@@ -11135,6 +12993,17 @@
     )
     ((sve-z sve-z sve-z)
       ("ummla_z_zzz_" "ZUInteger.S, ZUInteger.B, ZUInteger.B" (("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zda" (reg-range 0 31))) ("Zda" "Zn__2" "Zm"))
+    )
+  )
+)
+
+(cneg
+  (c3
+    ((gpr-32 gpr-32 cond-code)
+      ("CSNEG_32_condsel=CNEG" "WZR, WZR, EQ" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR"))
+    )
+    ((gpr-64 gpr-64 cond-code)
+      ("CSNEG_64_condsel=CNEG" "XZR, XZR, EQ" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6"))
     )
   )
 )
@@ -11170,13 +13039,9 @@
 )
 
 (ld2q
-  (c2
-    ((reg-list sve-p)
-      ("ld2q_z_p_br_contiguous" "{Z UInteger .Q Z UInteger .Q}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("ld2q_z_p_br_contiguous" "{Z UInteger .Q Z UInteger .Q}, PUInteger/Z, [SP X UInteger LSL 4]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3" "Xm__4"))
       ("ld2q_z_p_bi_contiguous" "{Z UInteger .Q Z UInteger .Q}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3"))
     )
   )
@@ -11263,14 +13128,21 @@
 )
 
 (st2q
-  (c2
-    ((reg-list sve-p)
-      ("st2q_z_p_br_contiguous" "{Z UInteger .Q Z UInteger .Q}, PUInteger" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
       ("st2q_z_p_bi_contiguous" "{Z UInteger .Q Z UInteger .Q}, PUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3"))
+      ("st2q_z_p_br_contiguous" "{Z UInteger .Q Z UInteger .Q}, PUInteger, [SP X UInteger LSL 4]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3" "Xm__4"))
+    )
+  )
+)
+
+(stadd
+  (c1m
+    ((gpr-32 memory)
+      ("LDADD_32_memop=STADD" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+    ((gpr-64 memory)
+      ("LDADD_64_memop=STADD" "XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XsOrXZR__2" "XnSP_option"))
     )
   )
 )
@@ -11292,9 +13164,25 @@
 )
 
 (cntw
+  (c2
+    ((gpr-64 immediate)
+      ("cntw_r_s_/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rd" (reg-range 0 31))) ("Xd__2"))
+    )
+    ((gpr-64 unknown)
+      ("cntw_r_s_/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rd" (reg-range 0 31))) ("Xd__2"))
+    )
+  )
   (c1
     ((gpr-64)
       ("cntw_r_s_" "XUInteger" (("imm4" (imm-range 0 15 1)) ("Rd" (reg-range 0 31))) ("Xd__2"))
+    )
+  )
+  (c3
+    ((gpr-64 immediate unknown)
+      ("cntw_r_s_/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rd" (reg-range 0 31))) ("Xd__2" "imm__45"))
+    )
+    ((gpr-64 unknown unknown)
+      ("cntw_r_s_/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rd" (reg-range 0 31))) ("Xd__2" "imm__45"))
     )
   )
 )
@@ -11332,12 +13220,48 @@
 )
 
 (inch
+  (c2
+    ((gpr-64 immediate)
+      ("inch_r_rs_/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((gpr-64 unknown)
+      ("inch_r_rs_/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((sve-z immediate)
+      ("inch_z_zs_/o3" "ZUInteger.H, UInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+    ((sve-z unknown)
+      ("inch_z_zs_/o1" "ZUInteger.H, POW2" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
   (c1
     ((gpr-64)
       ("inch_r_rs_" "XUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
     )
     ((sve-z)
       ("inch_z_zs_" "ZUInteger.H" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
+  (c3
+    ((gpr-64 immediate unknown)
+      ("inch_r_rs_/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((sve-z unknown unknown)
+      ("inch_z_zs_/o2" "ZUInteger.H, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((sve-z immediate unknown)
+      ("inch_z_zs_/o4" "ZUInteger.H, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((gpr-64 unknown unknown)
+      ("inch_r_rs_/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+  )
+)
+
+(stuminh
+  (c1m
+    ((gpr-32 memory)
+      ("LDUMINH_32_memop=STUMINH" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
     )
   )
 )
@@ -11373,6 +13297,9 @@
     )
   )
   (c3
+    ((sve-p sve-p sve-p)
+      ("eor_p_p_pp_z=not_p_p_p_z" "PUInteger.B, PUInteger/Z, PUInteger.B" (("Pm" (reg-range 0 15)) ("Pg" (reg-range 0 15)) ("Pn" (reg-range 0 15)) ("Pd" (reg-range 0 15))) ("Pd" "Pg__2" "Pn__3"))
+    )
     ((sve-z sve-p sve-z)
       ("not_z_p_z_m" "ZUInteger.B, PUInteger/M, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Pg" "Zn"))
       ("not_z_p_z_z" "ZUInteger.B, PUInteger/Z, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Pg" "Zn"))
@@ -11381,6 +13308,12 @@
 )
 
 (sqsub
+  (c5
+    ((sve-z sve-z immediate keyword immediate)
+      ("sqsub_z_zi_/o1" "ZUInteger.B, ZUInteger.B, UInteger, LSL, 0" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__27" "shift_LSL0"))
+      ("sqsub_z_zi_/o2" "ZUInteger.B, ZUInteger.B, UInteger, LSL, 8" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__27" "shift_LSL8"))
+    )
+  )
   (c4
     ((sve-z sve-p sve-z sve-z)
       ("sqsub_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
@@ -11424,6 +13357,9 @@
       ("DSB_BO_barriers" "SY" () ())
       ("DSB_BOn_barriers" "SYnXS" (("imm2" (imm-range 0 3 1))) ("imm2_option"))
     )
+    ((immediate)
+      ("DSB_BO_barriers/o1" "UInteger" () ())
+    )
   )
 )
 
@@ -11448,6 +13384,12 @@
     ((simd-vector simd-vector simd-vector)
       ("MUL_asimdsame_only" "VUInteger.8B, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
       ("MUL_asimdelem_R" "VUInteger.4H, VUInteger.4H, VUInteger.H[UInteger]" (("size" (element-size B H S D)) ("Rm" (reg-range 0 15)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm__5"))
+    )
+    ((gpr-32 gpr-32 gpr-32)
+      ("MADD_32A_dp_3src=MUL" "WZR, WZR, WZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__5" "WmOrWZR__6"))
+    )
+    ((gpr-64 gpr-64 gpr-64)
+      ("MADD_64A_dp_3src=MUL" "XZR, XZR, XZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__13" "XmOrXZR__9"))
     )
     ((sve-z sve-z sve-z)
       ("mul_z_zz_" "ZUInteger.B, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm"))
@@ -11528,6 +13470,12 @@
     ((sve-z sve-z immediate)
       ("asr_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("imm3" (imm-range 0 7 1)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn"))
     )
+    ((gpr-32 gpr-32 gpr-32)
+      ("ASRV_32_dp_2src=ASR" "WZR, WZR, WZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__4"))
+    )
+    ((gpr-64 gpr-64 gpr-64)
+      ("ASRV_64_dp_2src=ASR" "XZR, XZR, XZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__7"))
+    )
     ((sve-z sve-z sve-z)
       ("asr_z_zw_" "ZUInteger.B, ZUInteger.B, ZUInteger.D" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm"))
     )
@@ -11579,6 +13527,17 @@
     ((sve-z sve-p sve-z)
       ("fneg_z_p_z_m" "ZUInteger.H, PUInteger/M, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Pg" "Zn"))
       ("fneg_z_p_z_z" "ZUInteger.H, PUInteger/Z, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Pg" "Zn"))
+    )
+  )
+)
+
+(stsmax
+  (c1m
+    ((gpr-32 memory)
+      ("LDSMAX_32_memop=STSMAX" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+    ((gpr-64 memory)
+      ("LDSMAX_64_memop=STSMAX" "XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XsOrXZR__2" "XnSP_option"))
     )
   )
 )
@@ -11642,20 +13601,20 @@
   )
 )
 
+(cpyfmtn
+  (c0m3
+    ((memory memory pre-index gpr-64)
+      ("CPYFMTN_CPY_memcms" "[XZR]!, [XZR], !, XZR!" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__2" "XsOrXZR__6" "XnOrXZR__3"))
+    )
+  )
+)
+
 (sqdmlalt
   (c3
     ((sve-z sve-z sve-z)
       ("sqdmlalt_z_zzz_" "ZUInteger.H, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zda" (reg-range 0 31))) ("Zda" "Zn__2" "Zm"))
       ("sqdmlalt_z_zzzi_s" "ZUInteger.S, ZUInteger.H, ZUInteger.H[UInteger" (("Zm" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zda" (reg-range 0 31))) ("Zda" "Zn__2" "Zm__4" "imm__78"))
       ("sqdmlalt_z_zzzi_d" "ZUInteger.D, ZUInteger.S, ZUInteger.S[UInteger" (("Zm" (reg-range 0 15)) ("Zn" (reg-range 0 31)) ("Zda" (reg-range 0 31))) ("Zda" "Zn__2" "Zm__2" "imm__88"))
-    )
-  )
-)
-
-(cpyfmtn
-  (c0m3
-    ((memory memory pre-index gpr-64)
-      ("CPYFMTN_CPY_memcms" "[XZR]!, [XZR], !, XZR!" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__2" "XsOrXZR__6" "XnOrXZR__3"))
     )
   )
 )
@@ -11769,6 +13728,15 @@
   )
 )
 
+(umlsl2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("UMLSL_asimddiff_L/o1" "VUInteger.8H, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
+      ("UMLSL_asimdelem_L/o1" "VUInteger.4S, VUInteger.4H, VUInteger.H[UInteger]" (("size" (element-size B H S D)) ("Rm" (reg-range 0 15)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm__5"))
+    )
+  )
+)
+
 (stshh
   (c1
     ((prefetch-op)
@@ -11811,14 +13779,19 @@
 )
 
 (ld1row
-  (c2
-    ((reg-list sve-p)
-      ("ld1row_z_p_br_contiguous" "{Z UInteger .S}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("ld1row_z_p_br_contiguous" "{Z UInteger .S}, PUInteger/Z, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
       ("ld1row_z_p_bi_u32" "{Z UInteger .S}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
+    )
+  )
+)
+
+(sqdmlsl2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("SQDMLSL_asimddiff_L/o1" "VUInteger.4S, VUInteger.4H, VUInteger.4H" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
+      ("SQDMLSL_asimdelem_L/o1" "VUInteger.4S, VUInteger.4H, VUInteger.H[UInteger]" (("size" (element-size B H S D)) ("Rm" (reg-range 0 15)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm__5"))
     )
   )
 )
@@ -11845,13 +13818,9 @@
 )
 
 (st2w
-  (c2
-    ((reg-list sve-p)
-      ("st2w_z_p_br_contiguous" "{Z UInteger .S Z UInteger .S}, PUInteger" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("st2w_z_p_br_contiguous" "{Z UInteger .S Z UInteger .S}, PUInteger, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3" "Xm__4"))
       ("st2w_z_p_bi_contiguous" "{Z UInteger .S Z UInteger .S}, PUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Pg" "XnSP__3"))
     )
   )
@@ -11970,6 +13939,17 @@
   (c3
     ((simd-scalar sve-p sve-z)
       ("faddv_v_p_z_" "HUInteger, PUInteger, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Vd" (reg-range 0 31))) ("V__5" "Pg" "Zn"))
+    )
+  )
+)
+
+(stuminl
+  (c1m
+    ((gpr-32 memory)
+      ("LDUMINL_32_memop=STUMINL" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+    ((gpr-64 memory)
+      ("LDUMINL_64_memop=STUMINL" "XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XsOrXZR__2" "XnSP_option"))
     )
   )
 )
@@ -12123,6 +14103,14 @@
   )
 )
 
+(stsmaxb
+  (c1m
+    ((gpr-32 memory)
+      ("LDSMAXB_32_memop=STSMAXB" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+  )
+)
+
 (pext
   (c2
     ((reg-list sve-pn)
@@ -12182,6 +14170,14 @@
   )
 )
 
+(sqxtn2
+  (c2
+    ((simd-vector simd-vector)
+      ("SQXTN_asimdmisc_N/o1" "VUInteger.8B, VUInteger.8H" (("size" (element-size B H S D)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn"))
+    )
+  )
+)
+
 (rorv
   (c3
     ((gpr-32 gpr-32 gpr-32)
@@ -12194,19 +14190,24 @@
 )
 
 (prfh
-  (c2
-    ((prefetch-op sve-p)
-      ("prfh_i_p_bz_s_x32_scaled" "PLDL1KEEP, PUInteger" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
-      ("prfh_i_p_br_s" "PLDL1KEEP, PUInteger" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Xm__4"))
-      ("prfh_i_p_bz_d_x32_scaled" "PLDL1KEEP, PUInteger" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
-      ("prfh_i_p_bz_d_64_scaled" "PLDL1KEEP, PUInteger" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
-    )
-  )
   (c2m
+    ((immediate sve-p memory)
+      ("prfh_i_p_bz_s_x32_scaled/o1" "UInteger, PUInteger, [SP Z UInteger .S UXTW 1]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
+      ("prfh_i_p_bi_s/o1" "UInteger, PUInteger, [SP]" (("imm6" (imm-range 0 63 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3"))
+      ("prfh_i_p_br_s/o1" "UInteger, PUInteger, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Xm__4"))
+      ("prfh_i_p_ai_s/o1" "UInteger, PUInteger, [Z UInteger .S]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31))) ("Pg" "Zn__3"))
+      ("prfh_i_p_bz_d_x32_scaled/o1" "UInteger, PUInteger, [SP Z UInteger .D UXTW 1]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
+      ("prfh_i_p_ai_d/o1" "UInteger, PUInteger, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31))) ("Pg" "Zn__3"))
+      ("prfh_i_p_bz_d_64_scaled/o1" "UInteger, PUInteger, [SP Z UInteger .D LSL 1]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
+    )
     ((prefetch-op sve-p memory)
+      ("prfh_i_p_bz_s_x32_scaled" "PLDL1KEEP, PUInteger, [SP Z UInteger .S UXTW 1]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
       ("prfh_i_p_bi_s" "PLDL1KEEP, PUInteger, [SP]" (("imm6" (imm-range 0 63 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3"))
+      ("prfh_i_p_br_s" "PLDL1KEEP, PUInteger, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Xm__4"))
       ("prfh_i_p_ai_s" "PLDL1KEEP, PUInteger, [Z UInteger .S]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31))) ("Pg" "Zn__3"))
+      ("prfh_i_p_bz_d_x32_scaled" "PLDL1KEEP, PUInteger, [SP Z UInteger .D UXTW 1]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
       ("prfh_i_p_ai_d" "PLDL1KEEP, PUInteger, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31))) ("Pg" "Zn__3"))
+      ("prfh_i_p_bz_d_64_scaled" "PLDL1KEEP, PUInteger, [SP Z UInteger .D LSL 1]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("Pg" "XnSP__3" "Zm__3"))
     )
   )
 )
@@ -12226,6 +14227,9 @@
     )
     ((sve-z sve-p sve-z sve-z)
       ("clasta_z_p_zz_" "ZUInteger.B, PUInteger, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+    )
+    ((gpr-64 sve-p gpr-64 sve-z)
+      ("clasta_r_p_z_/X" "XZR, PUInteger, XZR, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Rdn" (reg-range 0 31))) ("Pg" "Zm__5"))
     )
     ((simd-scalar sve-p simd-scalar sve-z)
       ("clasta_v_p_z_" "BUInteger, PUInteger, BUInteger, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31))) ("V__2" "Pg" "V__2" "Zm__5"))
@@ -12301,6 +14305,7 @@
       ("cmplo_p_p_zi_" "PUInteger.B, PUInteger/Z, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm7" (imm-range 0 127 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zn" "imm__44"))
     )
     ((sve-p sve-p sve-z sve-z)
+      ("cmphi_p_p_zz_=cmplo_p_p_zz_" "PUInteger.B, PUInteger/Z, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zm" "Zn__2"))
       ("cmplo_p_p_zw_" "PUInteger.B, PUInteger/Z, ZUInteger.B, ZUInteger.D" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zn__2" "Zm"))
     )
   )
@@ -12363,22 +14368,18 @@
 )
 
 (ldff1sh
-  (c2
-    ((reg-list sve-p)
-      ("ldff1sh_z_p_bz_s_x32_scaled" "{Z UInteger .S}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ldff1sh_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ldff1sh_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ldff1sh_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
       ("ldff1sh_z_p_bz_s_x32_unscaled" "{Z UInteger .S}, PUInteger/Z, [SP Z UInteger .S UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ldff1sh_z_p_bz_s_x32_scaled" "{Z UInteger .S}, PUInteger/Z, [SP Z UInteger .S UXTW 1]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ldff1sh_z_p_ai_s" "{Z UInteger .S}, PUInteger/Z, [Z UInteger .S]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
       ("ldff1sh_z_p_br_s64" "{Z UInteger .D}, PUInteger/Z, [SP]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ldff1sh_z_p_br_s32" "{Z UInteger .S}, PUInteger/Z, [SP]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ldff1sh_z_p_bz_d_x32_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ldff1sh_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW 1]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ldff1sh_z_p_ai_d" "{Z UInteger .D}, PUInteger/Z, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
+      ("ldff1sh_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ldff1sh_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D LSL 1]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
     )
   )
 )
@@ -12412,6 +14413,14 @@
   (c1
     ((gpr-64)
       ("AUTIZA_64Z_dp_1src" "XZR" (("Rd" (reg-range 0 31))) ("XdOrXZR__6"))
+    )
+  )
+)
+
+(stuminb
+  (c1m
+    ((gpr-32 memory)
+      ("LDUMINB_32_memop=STUMINB" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
     )
   )
 )
@@ -12512,12 +14521,18 @@
       ("cmpls_p_p_zi_" "PUInteger.B, PUInteger/Z, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm7" (imm-range 0 127 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zn" "imm__44"))
     )
     ((sve-p sve-p sve-z sve-z)
+      ("cmphs_p_p_zz_=cmpls_p_p_zz_" "PUInteger.B, PUInteger/Z, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zm" "Zn__2"))
       ("cmpls_p_p_zw_" "PUInteger.B, PUInteger/Z, ZUInteger.B, ZUInteger.D" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zn__2" "Zm"))
     )
   )
 )
 
 (shuh
+  (c1
+    ((unknown)
+      ("SHUH_HI_hints/o1" "PH" () ())
+    )
+  )
   (c0
     (()
       ("SHUH_HI_hints" "" () ())
@@ -12608,6 +14623,9 @@
 
 (prfum
   (c1m
+    ((immediate memory)
+      ("PRFUM_P_ldst_unscaled/o1" "UInteger, [SP]" (("imm9" (imm-range 0 511 1)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("XnSP_option" "imm9_option"))
+    )
     ((prefetch-op memory)
       ("PRFUM_P_ldst_unscaled" "PLDL1KEEP, [SP]" (("imm9" (imm-range 0 511 1)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("XnSP_option" "imm9_option"))
     )
@@ -12821,10 +14839,26 @@
   )
 )
 
+(gcspopcx
+  (c0
+    (()
+      ("SYS_CR_systeminstrs=GCSPOPCX" "" (("Rt" (reg-range 0 31))) ())
+    )
+  )
+)
+
 (rcwsetal
   (c2m
     ((gpr-64 gpr-64 memory)
       ("RCWSETAL_64_memop" "XZR, XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("XsOrXZR" "XtOrXZR__8" "XnSP_option"))
+    )
+  )
+)
+
+(setgomtn
+  (c0m1
+    ((memory gpr-64)
+      ("SETGOMTN_memset_go" "[XZR]!, XZR!" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__5" "XnOrXZR__9"))
     )
   )
 )
@@ -12836,14 +14870,6 @@
     )
     ((sve-z sve-p)
       ("incp_z_p_z_" "ZUInteger.H, PUInteger.H" (("size" (element-size B H S D)) ("Pm" (reg-range 0 15)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Pm__3"))
-    )
-  )
-)
-
-(setgomtn
-  (c0m1
-    ((memory gpr-64)
-      ("SETGOMTN_memset_go" "[XZR]!, XZR!" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__5" "XnOrXZR__9"))
     )
   )
 )
@@ -12896,32 +14922,26 @@
 )
 
 (st1d
-  (c2
-    ((reg-list sve-pn)
-      ("st1d_mz_p_br_2" "{Z UInteger .D- Z UInteger .D}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
-      ("st1d_mz_p_br_4" "{Z UInteger .D- Z UInteger .D}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
-      ("st1d_mzx_p_br_2x8" "{Z UInteger .D Z UInteger .D}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
-      ("st1d_mzx_p_br_4x4" "{Z UInteger .D Z UInteger .D Z UInteger .D Z UInteger .D}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
-    )
-    ((reg-list sve-p)
-      ("st1d_z_p_br_u128" "{Z UInteger .Q}, PUInteger" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-      ("st1d_z_p_br_" "{Z UInteger .D}, PUInteger" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-      ("st1d_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("st1d_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("st1d_z_p_br_u128" "{Z UInteger .Q}, PUInteger, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
+      ("st1d_z_p_br_" "{Z UInteger .D}, PUInteger, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
       ("st1d_z_p_bz_d_x32_unscaled" "{Z UInteger .D}, PUInteger, [SP Z UInteger .D UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("st1d_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger, [SP Z UInteger .D UXTW 3]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("st1d_z_p_bz_d_64_unscaled" "{Z UInteger . D}, PUInteger, [SP Z UInteger . D]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("st1d_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger, [SP Z UInteger .D LSL 3]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("st1d_z_p_ai_d" "{Z UInteger .D}, PUInteger, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
       ("st1d_z_p_bi_u128" "{Z UInteger .Q}, PUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("st1d_z_p_bi_" "{Z UInteger .D}, PUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("st1d_za_p_rrr_" "{ZA UInteger H .D [W UInteger UInteger]}, PUInteger, [SP]" (("Rm" (reg-range 0 31)) ("Rs" (reg-range 0 3)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31))) ("ZAt" "HV" "Ws__3" "offs__3" "Pg" "XnSP__3"))
     )
     ((reg-list sve-pn memory)
+      ("st1d_mz_p_br_2" "{Z UInteger .D- Z UInteger .D}, PNUInteger, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
+      ("st1d_mz_p_br_4" "{Z UInteger .D- Z UInteger .D}, PNUInteger, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
       ("st1d_mz_p_bi_2" "{Z UInteger .D- Z UInteger .D}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3"))
       ("st1d_mz_p_bi_4" "{Z UInteger .D- Z UInteger .D}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3"))
+      ("st1d_mzx_p_br_2x8" "{Z UInteger .D Z UInteger .D}, PNUInteger, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
+      ("st1d_mzx_p_br_4x4" "{Z UInteger .D Z UInteger .D Z UInteger .D Z UInteger .D}, PNUInteger, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
       ("st1d_mzx_p_bi_2x8" "{Z UInteger .D Z UInteger .D}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3"))
       ("st1d_mzx_p_bi_4x4" "{Z UInteger .D Z UInteger .D Z UInteger .D Z UInteger .D}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3"))
     )
@@ -12972,14 +14992,19 @@
 )
 
 (ld4h
-  (c2
-    ((reg-list sve-p)
-      ("ld4h_z_p_br_contiguous" "{Z UInteger .H Z UInteger .H Z UInteger .H Z UInteger .H}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("ld4h_z_p_br_contiguous" "{Z UInteger .H Z UInteger .H Z UInteger .H Z UInteger .H}, PUInteger/Z, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3" "Xm__4"))
       ("ld4h_z_p_bi_contiguous" "{Z UInteger .H Z UInteger .H Z UInteger .H Z UInteger .H}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3"))
+    )
+  )
+)
+
+(smlsl2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("SMLSL_asimddiff_L/o1" "VUInteger.8H, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
+      ("SMLSL_asimdelem_L/o1" "VUInteger.4S, VUInteger.4H, VUInteger.H[UInteger]" (("size" (element-size B H S D)) ("Rm" (reg-range 0 15)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm__5"))
     )
   )
 )
@@ -12987,15 +15012,23 @@
 (bics
   (c5
     ((gpr-32 gpr-32 gpr-32 keyword immediate)
-      ("BICS_32_log_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2"))
+      ("BICS_32_log_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_option__3"))
     )
     ((gpr-64 gpr-64 gpr-64 keyword immediate)
-      ("BICS_64_log_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4"))
+      ("BICS_64_log_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_option__3"))
     )
   )
   (c4
     ((sve-p sve-p sve-p sve-p)
       ("bics_p_p_pp_z" "PUInteger.B, PUInteger/Z, PUInteger.B, PUInteger.B" (("Pm" (reg-range 0 15)) ("Pg" (reg-range 0 15)) ("Pn" (reg-range 0 15)) ("Pd" (reg-range 0 15))) ("Pd" "Pg__2" "Pn__2" "Pm__2"))
+    )
+  )
+  (c3
+    ((gpr-32 gpr-32 gpr-32)
+      ("BICS_32_log_shift/o1" "WZR, WZR, WZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_default"))
+    )
+    ((gpr-64 gpr-64 gpr-64)
+      ("BICS_64_log_shift/o1" "XZR, XZR, XZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_default"))
     )
   )
 )
@@ -13023,6 +15056,9 @@
     ((gpr-32 sve-p sve-z)
       ("lasta_r_p_z_" "WZR, PUInteger, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Pg" "Zn"))
     )
+    ((gpr-64 sve-p sve-z)
+      ("lasta_r_p_z_/X" "XZR, PUInteger, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Pg" "Zn"))
+    )
     ((simd-scalar sve-p sve-z)
       ("lasta_v_p_z_" "BUInteger, PUInteger, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Vd" (reg-range 0 31))) ("V__7" "Pg" "Zn"))
     )
@@ -13043,6 +15079,17 @@
   (c2m
     ((gpr-32 gpr-32 memory)
       ("SWPB_32_memop" "WZR, WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("WsOrWZR__2" "WtOrWZR__2" "XnSP_option"))
+    )
+  )
+)
+
+(ngc
+  (c2
+    ((gpr-64 gpr-64)
+      ("SBC_64_addsub_carry=NGC" "XZR, XZR" (("Rm" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XmOrXZR"))
+    )
+    ((gpr-32 gpr-32)
+      ("SBC_32_addsub_carry=NGC" "WZR, WZR" (("Rm" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WmOrWZR__3"))
     )
   )
 )
@@ -13081,6 +15128,9 @@
 
 (insr
   (c2
+    ((sve-z gpr-64)
+      ("insr_z_r_/X" "ZUInteger.B, XZR" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
     ((sve-z gpr-32)
       ("insr_z_r_" "ZUInteger.B, WZR" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
     )
@@ -13141,14 +15191,10 @@
 )
 
 (st3q
-  (c2
-    ((reg-list sve-p)
-      ("st3q_z_p_br_contiguous" "{Z UInteger .Q Z UInteger .Q Z UInteger .Q}, PUInteger" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
       ("st3q_z_p_bi_contiguous" "{Z UInteger .Q Z UInteger .Q Z UInteger .Q}, PUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3"))
+      ("st3q_z_p_br_contiguous" "{Z UInteger .Q Z UInteger .Q Z UInteger .Q}, PUInteger, [SP X UInteger LSL 4]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3" "Xm__4"))
     )
   )
 )
@@ -13185,10 +15231,26 @@
   )
 )
 
+(stsmaxh
+  (c1m
+    ((gpr-32 memory)
+      ("LDSMAXH_32_memop=STSMAXH" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+  )
+)
+
 (nor
   (c4
     ((sve-p sve-p sve-p sve-p)
       ("nor_p_p_pp_z" "PUInteger.B, PUInteger/Z, PUInteger.B, PUInteger.B" (("Pm" (reg-range 0 15)) ("Pg" (reg-range 0 15)) ("Pn" (reg-range 0 15)) ("Pd" (reg-range 0 15))) ("Pd" "Pg__2" "Pn__2" "Pm__2"))
+    )
+  )
+)
+
+(ssbb
+  (c0
+    (()
+      ("DSB_BO_barriers=SSBB" "" () ())
     )
   )
 )
@@ -13304,13 +15366,21 @@
   )
 )
 
+(cbhlt
+  (c3
+    ((gpr-32 gpr-32 immediate)
+      ("CBHGT_16_regs=CBHLT" "WZR, WZR, SInteger" (("Rm" (reg-range 0 31)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("WmOrWZR__2" "WtOrWZR" "imm9_offset"))
+    )
+  )
+)
+
 (orr
   (c5
     ((gpr-32 gpr-32 gpr-32 keyword immediate)
-      ("ORR_32_log_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2"))
+      ("ORR_32_log_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_option__3"))
     )
     ((gpr-64 gpr-64 gpr-64 keyword immediate)
-      ("ORR_64_log_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4"))
+      ("ORR_64_log_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_option__3"))
     )
   )
   (c2
@@ -13320,6 +15390,10 @@
     )
   )
   (c4
+    ((simd-vector immediate keyword immediate)
+      ("ORR_asimdimm_L_sl/o1" "VUInteger.2S, UInteger, LSL, 0" (("Rd" (reg-range 0 31))) ("Vd__2"))
+      ("ORR_asimdimm_L_hl/o1" "VUInteger.4H, UInteger, LSL, 0" (("Rd" (reg-range 0 31))) ("Vd__2"))
+    )
     ((sve-z sve-p sve-z sve-z)
       ("orr_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
@@ -13329,16 +15403,22 @@
   )
   (c3
     ((gpr-64 gpr-64 immediate)
-      ("ORR_64_log_imm" "SP, XZR, UInteger" (("immr" (imm-range 0 63 1)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnOrXZR__11" "imm__bitmask_x"))
+      ("ORR_64_log_imm" "SP, XZR, UInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 64))) ("XdSP_option" "XnOrXZR__11" "imm__bitmask_x"))
     )
     ((sve-z sve-z immediate)
-      ("orr_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("imm13" (imm-range 0 8191 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2"))
+      ("orr_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("imm13" (bitmask-imm elem)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2"))
     )
     ((gpr-32 gpr-32 immediate)
-      ("ORR_32_log_imm" "WSP, WZR, UInteger" (("immr" (imm-range 0 63 1)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdWSP_option" "WnOrWZR" "imm__bitmask_w"))
+      ("ORR_32_log_imm" "WSP, WZR, UInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 32))) ("WdWSP_option" "WnOrWZR" "imm__bitmask_w"))
     )
     ((simd-vector simd-vector simd-vector)
       ("ORR_asimdsame_only" "VUInteger.8B, VUInteger.8B, VUInteger.8B" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
+    )
+    ((gpr-32 gpr-32 gpr-32)
+      ("ORR_32_log_shift/o1" "WZR, WZR, WZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_default"))
+    )
+    ((gpr-64 gpr-64 gpr-64)
+      ("ORR_64_log_shift/o1" "XZR, XZR, XZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_default"))
     )
     ((sve-z sve-z sve-z)
       ("orr_z_zz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm"))
@@ -13347,33 +15427,27 @@
 )
 
 (st1h
-  (c2
-    ((reg-list sve-pn)
-      ("st1h_mz_p_br_2" "{Z UInteger .H- Z UInteger .H}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
-      ("st1h_mz_p_br_4" "{Z UInteger .H- Z UInteger .H}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
-      ("st1h_mzx_p_br_2x8" "{Z UInteger .H Z UInteger .H}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
-      ("st1h_mzx_p_br_4x4" "{Z UInteger .H Z UInteger .H Z UInteger .H Z UInteger .H}, PNUInteger" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
-    )
-    ((reg-list sve-p)
-      ("st1h_z_p_br_" "{Z UInteger . H}, PUInteger" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-      ("st1h_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("st1h_z_p_bz_s_x32_scaled" "{Z UInteger .S}, PUInteger" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("st1h_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("st1h_z_p_br_" "{Z UInteger . H}, PUInteger, [SP X UInteger LSL 1]" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
       ("st1h_z_p_bz_d_x32_unscaled" "{Z UInteger .D}, PUInteger, [SP Z UInteger .D UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("st1h_z_p_bz_s_x32_unscaled" "{Z UInteger .S}, PUInteger, [SP Z UInteger .S UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("st1h_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger, [SP Z UInteger .D UXTW 1]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("st1h_z_p_bz_s_x32_scaled" "{Z UInteger .S}, PUInteger, [SP Z UInteger .S UXTW 1]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("st1h_z_p_bz_d_64_unscaled" "{Z UInteger . D}, PUInteger, [SP Z UInteger . D]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("st1h_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger, [SP Z UInteger .D LSL 1]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("st1h_z_p_ai_d" "{Z UInteger .D}, PUInteger, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
       ("st1h_z_p_ai_s" "{Z UInteger .S}, PUInteger, [Z UInteger .S]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
       ("st1h_z_p_bi_" "{Z UInteger . H}, PUInteger, [SP]" (("size" (element-size B H S D)) ("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("st1h_za_p_rrr_" "{ZA UInteger H .H [W UInteger UInteger]}, PUInteger, [SP]" (("Rm" (reg-range 0 31)) ("Rs" (reg-range 0 3)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("off3" (imm-range 0 7 1))) ("ZAt__2" "HV" "Ws__3" "offs__4" "Pg" "XnSP__3"))
     )
     ((reg-list sve-pn memory)
+      ("st1h_mz_p_br_2" "{Z UInteger .H- Z UInteger .H}, PNUInteger, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
+      ("st1h_mz_p_br_4" "{Z UInteger .H- Z UInteger .H}, PNUInteger, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
       ("st1h_mz_p_bi_2" "{Z UInteger .H- Z UInteger .H}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3"))
       ("st1h_mz_p_bi_4" "{Z UInteger .H- Z UInteger .H}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3"))
+      ("st1h_mzx_p_br_2x8" "{Z UInteger .H Z UInteger .H}, PNUInteger, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
+      ("st1h_mzx_p_br_4x4" "{Z UInteger .H Z UInteger .H Z UInteger .H Z UInteger .H}, PNUInteger, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
       ("st1h_mzx_p_bi_2x8" "{Z UInteger .H Z UInteger .H}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3"))
       ("st1h_mzx_p_bi_4x4" "{Z UInteger .H Z UInteger .H Z UInteger .H Z UInteger .H}, PNUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3"))
     )
@@ -13397,11 +15471,6 @@
 )
 
 (ldff1sb
-  (c2
-    ((reg-list sve-p)
-      ("ldff1sb_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
       ("ldff1sb_z_p_bz_s_x32_unscaled" "{Z UInteger .S}, PUInteger/Z, [SP Z UInteger .S UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
@@ -13411,6 +15480,7 @@
       ("ldff1sb_z_p_br_s16" "{Z UInteger .H}, PUInteger/Z, [SP]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ldff1sb_z_p_bz_d_x32_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ldff1sb_z_p_ai_d" "{Z UInteger .D}, PUInteger/Z, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
+      ("ldff1sb_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
     )
   )
 )
@@ -13419,6 +15489,25 @@
   (c4
     ((sve-z sve-p sve-z sve-z)
       ("histcnt_z_p_zz_" "ZUInteger.S, PUInteger/Z, ZUInteger.S, ZUInteger.S" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Pg" "Zn__2" "Zm"))
+    )
+  )
+)
+
+(bf1cvtl2
+  (c2
+    ((simd-vector simd-vector)
+      ("BF1CVTL_asimdmisc_V/o1" "VUInteger.8H, VUInteger.8B" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn"))
+    )
+  )
+)
+
+(cinv
+  (c3
+    ((gpr-32 gpr-32 cond-code)
+      ("CSINV_32_condsel=CINV" "WZR, WZR, EQ" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR"))
+    )
+    ((gpr-64 gpr-64 cond-code)
+      ("CSINV_64_condsel=CINV" "XZR, XZR, EQ" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6"))
     )
   )
 )
@@ -13471,6 +15560,14 @@
   )
 )
 
+(brb
+  (c1
+    ((unknown)
+      ("SYS_CR_systeminstrs=BRB" "IALL" (("Rt" (reg-range 0 31))) ())
+    )
+  )
+)
+
 (cpyfern
   (c0m3
     ((memory memory pre-index gpr-64)
@@ -13517,7 +15614,7 @@
       ("UBFM_64M_bitfield" "XZR, XZR, UInteger, UInteger" (("immr" (imm-range 0 63 1)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__11" "immr__2" "imms__2"))
     )
     ((gpr-32 gpr-32 immediate immediate)
-      ("UBFM_32M_bitfield" "WZR, WZR, UInteger, UInteger" (("immr" (imm-range 0 63 1)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR" "immr" "imms"))
+      ("UBFM_32M_bitfield" "WZR, WZR, UInteger, UInteger" (("immr" (imm-range 0 31 1)) ("imms" (imm-range 0 31 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR" "immr" "imms"))
     )
   )
 )
@@ -13531,6 +15628,11 @@
 )
 
 (subpt
+  (c5
+    ((gpr-64 gpr-64 gpr-64 keyword immediate)
+      ("SUBPT_64_addsub_pt/o1" "SP, SP, XZR, LSL, UInteger" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option__3" "XnSP_option__5" "XmOrXZR__4"))
+    )
+  )
   (c4
     ((sve-z sve-p sve-z sve-z)
       ("subpt_z_p_zz_" "ZUInteger.D, PUInteger/M, ZUInteger.D, ZUInteger.D" (("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
@@ -13538,7 +15640,7 @@
   )
   (c3
     ((gpr-64 gpr-64 gpr-64)
-      ("SUBPT_64_addsub_pt" "SP, SP, XZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option__3" "XnSP_option__5" "XmOrXZR__4" "imm3_option"))
+      ("SUBPT_64_addsub_pt" "SP, SP, XZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option__3" "XnSP_option__5" "XmOrXZR__4"))
     )
     ((sve-z sve-z sve-z)
       ("subpt_z_zz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm"))
@@ -13695,10 +15797,10 @@
 (eor
   (c5
     ((gpr-32 gpr-32 gpr-32 keyword immediate)
-      ("EOR_32_log_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2"))
+      ("EOR_32_log_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_option__3"))
     )
     ((gpr-64 gpr-64 gpr-64 keyword immediate)
-      ("EOR_64_log_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4"))
+      ("EOR_64_log_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_option__3"))
     )
   )
   (c4
@@ -13711,16 +15813,22 @@
   )
   (c3
     ((gpr-64 gpr-64 immediate)
-      ("EOR_64_log_imm" "SP, XZR, UInteger" (("immr" (imm-range 0 63 1)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnOrXZR__11" "imm__bitmask_x"))
+      ("EOR_64_log_imm" "SP, XZR, UInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 64))) ("XdSP_option" "XnOrXZR__11" "imm__bitmask_x"))
     )
     ((sve-z sve-z immediate)
-      ("eor_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("imm13" (imm-range 0 8191 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2"))
+      ("eor_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("imm13" (bitmask-imm elem)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2"))
     )
     ((gpr-32 gpr-32 immediate)
-      ("EOR_32_log_imm" "WSP, WZR, UInteger" (("immr" (imm-range 0 63 1)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdWSP_option" "WnOrWZR" "imm__bitmask_w"))
+      ("EOR_32_log_imm" "WSP, WZR, UInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31)) ("imm__bitmask" (bitmask-imm 32))) ("WdWSP_option" "WnOrWZR" "imm__bitmask_w"))
     )
     ((simd-vector simd-vector simd-vector)
       ("EOR_asimdsame_only" "VUInteger.8B, VUInteger.8B, VUInteger.8B" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
+    )
+    ((gpr-32 gpr-32 gpr-32)
+      ("EOR_32_log_shift/o1" "WZR, WZR, WZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_default"))
+    )
+    ((gpr-64 gpr-64 gpr-64)
+      ("EOR_64_log_shift/o1" "XZR, XZR, XZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_default"))
     )
     ((sve-z sve-z sve-z)
       ("eor_z_zz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm"))
@@ -13737,6 +15845,9 @@
   (c3
     ((reg-list gpr-64 gpr-64)
       ("whilelo_pp_rr_" "{P UInteger . B P UInteger . B}, XUInteger, XUInteger" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 7))) ("Pd1__2" "Pd2__2" "Xn__4" "Xm__6"))
+    )
+    ((sve-p gpr-64 gpr-64)
+      ("whilelo_p_p_rr_/X" "PUInteger.B, XZR, XZR" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd"))
     )
     ((sve-p gpr-32 gpr-32)
       ("whilelo_p_p_rr_" "PUInteger.B, WZR, WZR" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd"))
@@ -13760,6 +15871,15 @@
   )
 )
 
+(sqdmlal2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("SQDMLAL_asimddiff_L/o1" "VUInteger.4S, VUInteger.4H, VUInteger.4H" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
+      ("SQDMLAL_asimdelem_L/o1" "VUInteger.4S, VUInteger.4H, VUInteger.H[UInteger]" (("size" (element-size B H S D)) ("Rm" (reg-range 0 15)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm__5"))
+    )
+  )
+)
+
 (ftmopa
   (c4
     ((sme-za reg-list sve-z sve-z)
@@ -13768,6 +15888,17 @@
       ("ftmopa_za32_zzzi_h2x1" "ZAUInteger.S, {Z UInteger .H- Z UInteger .H}, ZUInteger.H, ZUInteger[UInteger]" (("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 15))) ("ZAda" "Zn1__2" "Zn2__2" "Zm" "Zk__2"))
       ("ftmopa_za16_z8z8zi_b2x1" "ZAUInteger.H, {Z UInteger .B- Z UInteger .B}, ZUInteger.B, ZUInteger[UInteger]" (("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 15))) ("ZAda__3" "Zn1__2" "Zn2__2" "Zm" "Zk__2"))
       ("ftmopa_za_zzzi_h2x1" "ZAUInteger.H, {Z UInteger .H- Z UInteger .H}, ZUInteger.H, ZUInteger[UInteger]" (("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 15))) ("ZAda__3" "Zn1__2" "Zn2__2" "Zm" "Zk__2"))
+    )
+  )
+)
+
+(cinc
+  (c3
+    ((gpr-32 gpr-32 cond-code)
+      ("CSINC_32_condsel=CINC" "WZR, WZR, EQ" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR"))
+    )
+    ((gpr-64 gpr-64 cond-code)
+      ("CSINC_64_condsel=CINC" "XZR, XZR, EQ" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6"))
     )
   )
 )
@@ -13848,6 +15979,14 @@
   )
 )
 
+(faclt
+  (c4
+    ((sve-p sve-p sve-z sve-z)
+      ("facgt_p_p_zz_=faclt_p_p_zz_" "PUInteger.H, PUInteger/Z, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zm" "Zn__2"))
+    )
+  )
+)
+
 (lsl
   (c4
     ((sve-z sve-p sve-z sve-z)
@@ -13861,6 +16000,12 @@
   (c3
     ((sve-z sve-z immediate)
       ("lsl_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("imm3" (imm-range 0 7 1)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn"))
+    )
+    ((gpr-32 gpr-32 gpr-32)
+      ("LSLV_32_dp_2src=LSL" "WZR, WZR, WZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__4"))
+    )
+    ((gpr-64 gpr-64 gpr-64)
+      ("LSLV_64_dp_2src=LSL" "XZR, XZR, XZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__7"))
     )
     ((sve-z sve-z sve-z)
       ("lsl_z_zw_" "ZUInteger.B, ZUInteger.B, ZUInteger.D" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm"))
@@ -13877,6 +16022,11 @@
 )
 
 (ret
+  (c1
+    ((gpr-64)
+      ("RET_64R_branch_reg/o1" "XUInteger" (("Rn" (reg-range 0 31))) ("Xn"))
+    )
+  )
   (c0
     (()
       ("RET_64R_branch_reg" "" (("Rn" (reg-range 0 31))) ())
@@ -13922,6 +16072,26 @@
 )
 
 (uqdech
+  (c2
+    ((gpr-64 immediate)
+      ("uqdech_r_rs_x/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((gpr-64 unknown)
+      ("uqdech_r_rs_x/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((sve-z immediate)
+      ("uqdech_z_zs_/o3" "ZUInteger.H, UInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+    ((gpr-32 immediate)
+      ("uqdech_r_rs_uw/o3" "WUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
+    )
+    ((gpr-32 unknown)
+      ("uqdech_r_rs_uw/o1" "WUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
+    )
+    ((sve-z unknown)
+      ("uqdech_z_zs_/o1" "ZUInteger.H, POW2" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
   (c1
     ((gpr-64)
       ("uqdech_r_rs_x" "XUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
@@ -13933,29 +16103,51 @@
       ("uqdech_r_rs_uw" "WUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
     )
   )
+  (c3
+    ((gpr-32 unknown unknown)
+      ("uqdech_r_rs_uw/o2" "WUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn" "imm__45"))
+    )
+    ((gpr-64 immediate unknown)
+      ("uqdech_r_rs_x/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((sve-z unknown unknown)
+      ("uqdech_z_zs_/o2" "ZUInteger.H, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((sve-z immediate unknown)
+      ("uqdech_z_zs_/o4" "ZUInteger.H, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((gpr-64 unknown unknown)
+      ("uqdech_r_rs_x/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((gpr-32 immediate unknown)
+      ("uqdech_r_rs_uw/o4" "WUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn" "imm__45"))
+    )
+  )
+)
+
+(staddh
+  (c1m
+    ((gpr-32 memory)
+      ("LDADDH_32_memop=STADDH" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+  )
 )
 
 (ldnt1h
-  (c2
-    ((reg-list sve-pn)
-      ("ldnt1h_mz_p_br_2" "{Z UInteger .H- Z UInteger .H}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
-      ("ldnt1h_mz_p_br_4" "{Z UInteger .H- Z UInteger .H}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
-      ("ldnt1h_mzx_p_br_2x8" "{Z UInteger .H Z UInteger .H}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
-      ("ldnt1h_mzx_p_br_4x4" "{Z UInteger .H Z UInteger .H Z UInteger .H Z UInteger .H}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
-    )
-    ((reg-list sve-p)
-      ("ldnt1h_z_p_br_contiguous" "{Z UInteger .H}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
       ("ldnt1h_z_p_ar_s_x32_unscaled" "{Z UInteger .S}, PUInteger/Z, [Z UInteger .S]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
+      ("ldnt1h_z_p_br_contiguous" "{Z UInteger .H}, PUInteger/Z, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
       ("ldnt1h_z_p_bi_contiguous" "{Z UInteger .H}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ldnt1h_z_p_ar_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z, [Z UInteger .D]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
     )
     ((reg-list sve-pn memory)
+      ("ldnt1h_mz_p_br_2" "{Z UInteger .H- Z UInteger .H}, PNUInteger/Z, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
+      ("ldnt1h_mz_p_br_4" "{Z UInteger .H- Z UInteger .H}, PNUInteger/Z, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
       ("ldnt1h_mz_p_bi_2" "{Z UInteger .H- Z UInteger .H}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3"))
       ("ldnt1h_mz_p_bi_4" "{Z UInteger .H- Z UInteger .H}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3"))
+      ("ldnt1h_mzx_p_br_2x8" "{Z UInteger .H Z UInteger .H}, PNUInteger/Z, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
+      ("ldnt1h_mzx_p_br_4x4" "{Z UInteger .H Z UInteger .H Z UInteger .H Z UInteger .H}, PNUInteger/Z, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
       ("ldnt1h_mzx_p_bi_2x8" "{Z UInteger .H Z UInteger .H}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3"))
       ("ldnt1h_mzx_p_bi_4x4" "{Z UInteger .H Z UInteger .H Z UInteger .H Z UInteger .H}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3"))
     )
@@ -13971,6 +16163,9 @@
   (c3
     ((reg-list gpr-64 gpr-64)
       ("whilehi_pp_rr_" "{P UInteger . B P UInteger . B}, XUInteger, XUInteger" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 7))) ("Pd1__2" "Pd2__2" "Xn__4" "Xm__6"))
+    )
+    ((sve-p gpr-64 gpr-64)
+      ("whilehi_p_p_rr_/X" "PUInteger.B, XZR, XZR" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd"))
     )
     ((sve-p gpr-32 gpr-32)
       ("whilehi_p_p_rr_" "PUInteger.B, WZR, WZR" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd"))
@@ -14032,10 +16227,49 @@
   )
 )
 
+(ror
+  (c3
+    ((gpr-64 gpr-64 immediate)
+      ("EXTR_64_extract=ROR" "XZR, XZR, UInteger" (("Rm" (reg-range 0 31)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "shift__6"))
+    )
+    ((gpr-32 gpr-32 immediate)
+      ("EXTR_32_extract=ROR" "WZR, WZR, UInteger" (("Rm" (reg-range 0 31)) ("imms" (imm-range 0 31 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "shift__5"))
+    )
+    ((gpr-32 gpr-32 gpr-32)
+      ("RORV_32_dp_2src=ROR" "WZR, WZR, WZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__4"))
+    )
+    ((gpr-64 gpr-64 gpr-64)
+      ("RORV_64_dp_2src=ROR" "XZR, XZR, XZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__7"))
+    )
+  )
+)
+
 (subg
   (c4
     ((gpr-64 gpr-64 immediate immediate)
       ("SUBG_64_addsub_immtags" "SP, SP, UInteger, UInteger" (("imm6" (imm-range 0 63 1)) ("imm4" (imm-range 0 15 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__3"))
+    )
+  )
+)
+
+(mvn
+  (c2
+    ((simd-vector simd-vector)
+      ("NOT_asimdmisc_R=MVN" "VUInteger.8B, VUInteger.8B" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn"))
+    )
+    ((gpr-64 gpr-64)
+      ("ORN_64_log_shift=MVN/o1" "XZR, XZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XmOrXZR" "shift_default"))
+    )
+    ((gpr-32 gpr-32)
+      ("ORN_32_log_shift=MVN/o1" "WZR, WZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WmOrWZR__3" "shift_default"))
+    )
+  )
+  (c4
+    ((gpr-64 gpr-64 keyword immediate)
+      ("ORN_64_log_shift=MVN" "XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XmOrXZR" "shift_option__3"))
+    )
+    ((gpr-32 gpr-32 keyword immediate)
+      ("ORN_32_log_shift=MVN" "WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WmOrWZR__3" "shift_option__3"))
     )
   )
 )
@@ -14074,10 +16308,29 @@
   )
 )
 
+(pssbb
+  (c0
+    (()
+      ("DSB_BO_barriers=PSSBB" "" () ())
+    )
+  )
+)
+
 (cbheq
   (c3
     ((gpr-32 gpr-32 immediate)
       ("CBHEQ_16_regs" "WZR, WZR, SInteger" (("Rm" (reg-range 0 31)) ("imm9" (imm-range 0 511 1)) ("Rt" (reg-range 0 31))) ("WtOrWZR" "WmOrWZR__2" "imm9_offset"))
+    )
+  )
+)
+
+(sttsetl
+  (c1m
+    ((gpr-32 memory)
+      ("LDTSETL_32_memop_unpriv=STTSETL" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+    ((gpr-64 memory)
+      ("LDTSETL_64_memop_unpriv=STTSETL" "XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XsOrXZR__2" "XnSP_option"))
     )
   )
 )
@@ -14173,7 +16426,7 @@
       ("SBFM_64M_bitfield" "XZR, XZR, UInteger, UInteger" (("immr" (imm-range 0 63 1)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__11" "immr__2" "imms__2"))
     )
     ((gpr-32 gpr-32 immediate immediate)
-      ("SBFM_32M_bitfield" "WZR, WZR, UInteger, UInteger" (("immr" (imm-range 0 63 1)) ("imms" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR" "immr" "imms"))
+      ("SBFM_32M_bitfield" "WZR, WZR, UInteger, UInteger" (("immr" (imm-range 0 31 1)) ("imms" (imm-range 0 31 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR" "immr" "imms"))
     )
   )
 )
@@ -14365,6 +16618,14 @@
 )
 
 (ptrue
+  (c2
+    ((sve-p immediate)
+      ("ptrue_p_s_/o2" "PUInteger.B, UInteger" (("size" (element-size B H S D)) ("Pd" (reg-range 0 15))) ("Pd"))
+    )
+    ((sve-p unknown)
+      ("ptrue_p_s_/o1" "PUInteger.B, POW2" (("size" (element-size B H S D)) ("Pd" (reg-range 0 15))) ("Pd"))
+    )
+  )
   (c1
     ((sve-pn)
       ("ptrue_pn_i_" "PNUInteger.B" (("size" (element-size B H S D)) ("PNd" (reg-range 0 7))) ("PNd"))
@@ -14384,6 +16645,9 @@
   (c3
     ((reg-list gpr-64 gpr-64)
       ("whilege_pp_rr_" "{P UInteger . B P UInteger . B}, XUInteger, XUInteger" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 7))) ("Pd1__2" "Pd2__2" "Xn__4" "Xm__6"))
+    )
+    ((sve-p gpr-64 gpr-64)
+      ("whilege_p_p_rr_/X" "PUInteger.B, XZR, XZR" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd"))
     )
     ((sve-p gpr-32 gpr-32)
       ("whilege_p_p_rr_" "PUInteger.B, WZR, WZR" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd"))
@@ -14488,6 +16752,14 @@
   )
 )
 
+(staddb
+  (c1m
+    ((gpr-32 memory)
+      ("LDADDB_32_memop=STADDB" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+  )
+)
+
 (usublt
   (c3
     ((sve-z sve-z sve-z)
@@ -14506,9 +16778,20 @@
 )
 
 (cpy
+  (c5
+    ((sve-z sve-p immediate keyword immediate)
+      ("cpy_z_o_i_/o1" "ZUInteger.B, PUInteger/Z, SInteger, LSL, 0" (("size" (element-size B H S D)) ("Pg" (reg-range 0 15)) ("imm8" (imm-range 0 255 1)) ("Zd" (reg-range 0 31))) ("Zd" "Pg__2" "imm__46" "shift_LSL0"))
+      ("cpy_z_o_i_/o2" "ZUInteger.B, PUInteger/Z, SInteger, LSL, 8" (("size" (element-size B H S D)) ("Pg" (reg-range 0 15)) ("imm8" (imm-range 0 255 1)) ("Zd" (reg-range 0 31))) ("Zd" "Pg__2" "imm__46" "shift_LSL8"))
+      ("cpy_z_p_i_/o1" "ZUInteger.B, PUInteger/M, SInteger, LSL, 0" (("size" (element-size B H S D)) ("Pg" (reg-range 0 15)) ("imm8" (imm-range 0 255 1)) ("Zd" (reg-range 0 31))) ("Zd" "Pg__2" "imm__46" "shift_LSL0"))
+      ("cpy_z_p_i_/o2" "ZUInteger.B, PUInteger/M, SInteger, LSL, 8" (("size" (element-size B H S D)) ("Pg" (reg-range 0 15)) ("imm8" (imm-range 0 255 1)) ("Zd" (reg-range 0 31))) ("Zd" "Pg__2" "imm__46" "shift_LSL8"))
+    )
+  )
   (c3
     ((sve-z sve-p gpr-32)
       ("cpy_z_p_r_" "ZUInteger.B, PUInteger/M, WSP" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Pg"))
+    )
+    ((sve-z sve-p unknown)
+      ("cpy_z_p_r_/X" "ZUInteger.B, PUInteger/M, XSP" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Pg"))
     )
     ((sve-z sve-p simd-scalar)
       ("cpy_z_p_v_" "ZUInteger.B, PUInteger/M, BUInteger" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Vn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Pg" "V__3"))
@@ -14541,7 +16824,15 @@
 (dupm
   (c2
     ((sve-z immediate)
-      ("dupm_z_i_" "ZUInteger.B, UInteger" (("imm13" (imm-range 0 8191 1)) ("Zd" (reg-range 0 31))) ("Zd"))
+      ("dupm_z_i_" "ZUInteger.B, UInteger" (("imm13" (bitmask-imm elem)) ("Zd" (reg-range 0 31))) ("Zd"))
+    )
+  )
+)
+
+(uaddw2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("UADDW_asimddiff_W/o1" "VUInteger.8H, VUInteger.8H, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
     )
   )
 )
@@ -14561,6 +16852,17 @@
     )
     ((gpr-32 gpr-32 memory)
       ("LDADDAL_32_memop" "WZR, WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("WsOrWZR" "WtOrWZR__2" "XnSP_option"))
+    )
+  )
+)
+
+(stsminl
+  (c1m
+    ((gpr-32 memory)
+      ("LDSMINL_32_memop=STSMINL" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+    ((gpr-64 memory)
+      ("LDSMINL_64_memop=STSMINL" "XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XsOrXZR__2" "XnSP_option"))
     )
   )
 )
@@ -14745,6 +17047,20 @@
 )
 
 (decw
+  (c2
+    ((gpr-64 immediate)
+      ("decw_r_rs_/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((gpr-64 unknown)
+      ("decw_r_rs_/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((sve-z immediate)
+      ("decw_z_zs_/o3" "ZUInteger.S, UInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+    ((sve-z unknown)
+      ("decw_z_zs_/o1" "ZUInteger.S, POW2" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
   (c1
     ((gpr-64)
       ("decw_r_rs_" "XUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
@@ -14753,28 +17069,57 @@
       ("decw_z_zs_" "ZUInteger.S" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
     )
   )
+  (c3
+    ((gpr-64 immediate unknown)
+      ("decw_r_rs_/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((sve-z unknown unknown)
+      ("decw_z_zs_/o2" "ZUInteger.S, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((sve-z immediate unknown)
+      ("decw_z_zs_/o4" "ZUInteger.S, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((gpr-64 unknown unknown)
+      ("decw_r_rs_/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+  )
+)
+
+(tlbip
+  (c1
+    ((unknown)
+      ("SYSP_CR_syspairinstrs=TLBIP" "VAE1OS" (("Rt" (reg-range 0 31))) ())
+    )
+  )
+  (c3
+    ((unknown gpr-64 gpr-64)
+      ("SYSP_CR_syspairinstrs=TLBIP/o1" "VAE1OS, XUInteger, XUInteger" (("Rt" (reg-range 0 31))) ("Xt1_register" "Xt2"))
+    )
+  )
+)
+
+(pmull2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("PMULL_asimddiff_L/o1" "VUInteger.8H, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
+    )
+  )
 )
 
 (ldnt1d
-  (c2
-    ((reg-list sve-pn)
-      ("ldnt1d_mz_p_br_2" "{Z UInteger .D- Z UInteger .D}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
-      ("ldnt1d_mz_p_br_4" "{Z UInteger .D- Z UInteger .D}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
-      ("ldnt1d_mzx_p_br_2x8" "{Z UInteger .D Z UInteger .D}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
-      ("ldnt1d_mzx_p_br_4x4" "{Z UInteger .D Z UInteger .D Z UInteger .D Z UInteger .D}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
-    )
-    ((reg-list sve-p)
-      ("ldnt1d_z_p_br_contiguous" "{Z UInteger .D}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("ldnt1d_z_p_br_contiguous" "{Z UInteger .D}, PUInteger/Z, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
       ("ldnt1d_z_p_bi_contiguous" "{Z UInteger .D}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ldnt1d_z_p_ar_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z, [Z UInteger .D]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
     )
     ((reg-list sve-pn memory)
+      ("ldnt1d_mz_p_br_2" "{Z UInteger .D- Z UInteger .D}, PNUInteger/Z, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
+      ("ldnt1d_mz_p_br_4" "{Z UInteger .D- Z UInteger .D}, PNUInteger/Z, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
       ("ldnt1d_mz_p_bi_2" "{Z UInteger .D- Z UInteger .D}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3"))
       ("ldnt1d_mz_p_bi_4" "{Z UInteger .D- Z UInteger .D}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3"))
+      ("ldnt1d_mzx_p_br_2x8" "{Z UInteger .D Z UInteger .D}, PNUInteger/Z, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
+      ("ldnt1d_mzx_p_br_4x4" "{Z UInteger .D Z UInteger .D Z UInteger .D Z UInteger .D}, PNUInteger/Z, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
       ("ldnt1d_mzx_p_bi_2x8" "{Z UInteger .D Z UInteger .D}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3"))
       ("ldnt1d_mzx_p_bi_4x4" "{Z UInteger .D Z UInteger .D Z UInteger .D Z UInteger .D}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3"))
     )
@@ -14864,23 +17209,19 @@
   )
 )
 
-(ld4w
-  (c2
-    ((reg-list sve-p)
-      ("ld4w_z_p_br_contiguous" "{Z UInteger .S Z UInteger .S Z UInteger .S Z UInteger .S}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
-  (c2m
-    ((reg-list sve-p memory)
-      ("ld4w_z_p_bi_contiguous" "{Z UInteger .S Z UInteger .S Z UInteger .S Z UInteger .S}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3"))
-    )
-  )
-)
-
 (cpyfptrn
   (c0m3
     ((memory memory pre-index gpr-64)
       ("CPYFPTRN_CPY_memcms" "[XZR]!, [XZR], !, XZR!" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR" "XsOrXZR__5" "XnOrXZR__2"))
+    )
+  )
+)
+
+(ld4w
+  (c2m
+    ((reg-list sve-p memory)
+      ("ld4w_z_p_br_contiguous" "{Z UInteger .S Z UInteger .S Z UInteger .S Z UInteger .S}, PUInteger/Z, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3" "Xm__4"))
+      ("ld4w_z_p_bi_contiguous" "{Z UInteger .S Z UInteger .S Z UInteger .S Z UInteger .S}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3"))
     )
   )
 )
@@ -14897,6 +17238,60 @@
   (c3
     ((sve-z sve-z sve-z)
       ("mlapt_z_zzz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zda" (reg-range 0 31))) ("Zda" "Zn__2" "Zm"))
+    )
+  )
+)
+
+(cmp
+  (c2
+    ((gpr-64 gpr-32)
+      ("SUBS_64S_addsub_ext=CMP/o2" "SP, WZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31))) ("XnSP_option__6"))
+    )
+    ((gpr-64 gpr-64)
+      ("SUBS_64_addsub_shift=CMP/o1" "XZR, XZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31))) ("XnOrXZR__12" "XmOrXZR__4" "shift_default"))
+      ("SUBS_64S_addsub_ext=CMP/o2/X" "SP, XZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31))) ("XnSP_option__6"))
+    )
+    ((gpr-64 immediate)
+      ("SUBS_64S_addsub_imm=CMP" "SP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31))) ("XnSP_option__3" "imm__17" "shift_default"))
+    )
+    ((gpr-32 gpr-32)
+      ("SUBS_32_addsub_shift=CMP/o1" "WZR, WZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31))) ("WnOrWZR__3" "WmOrWZR__2" "shift_default"))
+      ("SUBS_32S_addsub_ext=CMP/o2" "WSP, WZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31))) ("WnWSP_option__2" "WmOrWZR__2"))
+    )
+    ((gpr-32 immediate)
+      ("SUBS_32S_addsub_imm=CMP" "WSP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31))) ("WnWSP_option" "imm__17" "shift_default"))
+    )
+  )
+  (c4
+    ((gpr-32 immediate keyword immediate)
+      ("SUBS_32S_addsub_imm=CMP/o1" "WSP, UInteger, LSL, 0" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31))) ("WnWSP_option" "imm__17" "shift_0_LSL0"))
+      ("SUBS_32S_addsub_imm=CMP/o2" "WSP, UInteger, LSL, 12" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31))) ("WnWSP_option" "imm__17" "shift_1_LSL12"))
+    )
+    ((gpr-64 gpr-64 keyword immediate)
+      ("SUBS_64_addsub_shift=CMP" "XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31))) ("XnOrXZR__12" "XmOrXZR__4" "shift_option__2"))
+      ("SUBS_64S_addsub_ext=CMP/X" "SP, XZR, UXTB, UInteger" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31))) ("XnSP_option__6"))
+    )
+    ((gpr-64 immediate keyword immediate)
+      ("SUBS_64S_addsub_imm=CMP/o1" "SP, UInteger, LSL, 0" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31))) ("XnSP_option__3" "imm__17" "shift_0_LSL0"))
+      ("SUBS_64S_addsub_imm=CMP/o2" "SP, UInteger, LSL, 12" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31))) ("XnSP_option__3" "imm__17" "shift_1_LSL12"))
+    )
+    ((gpr-64 gpr-32 keyword immediate)
+      ("SUBS_64S_addsub_ext=CMP" "SP, WZR, UXTB, UInteger" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31))) ("XnSP_option__6"))
+    )
+    ((gpr-32 gpr-32 keyword immediate)
+      ("SUBS_32_addsub_shift=CMP" "WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31))) ("WnOrWZR__3" "WmOrWZR__2" "shift_option__2"))
+      ("SUBS_32S_addsub_ext=CMP" "WSP, WZR, UXTB, UInteger" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31))) ("WnWSP_option__2" "WmOrWZR__2"))
+    )
+  )
+  (c3
+    ((gpr-64 gpr-64 keyword)
+      ("SUBS_64S_addsub_ext=CMP/o1/X" "SP, XZR, UXTB" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31))) ("XnSP_option__6"))
+    )
+    ((gpr-64 gpr-32 keyword)
+      ("SUBS_64S_addsub_ext=CMP/o1" "SP, WZR, UXTB" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31))) ("XnSP_option__6"))
+    )
+    ((gpr-32 gpr-32 keyword)
+      ("SUBS_32S_addsub_ext=CMP/o1" "WSP, WZR, UXTB" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31))) ("WnWSP_option__2" "WmOrWZR__2"))
     )
   )
 )
@@ -14923,6 +17318,25 @@
   (c3
     ((sve-z sve-z sve-z)
       ("subhnb_z_zz_" "ZUInteger.B, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm"))
+    )
+  )
+)
+
+(negs
+  (c2
+    ((gpr-64 gpr-64)
+      ("SUBS_64_addsub_shift=NEGS/o1" "XZR, XZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XmOrXZR" "shift_default"))
+    )
+    ((gpr-32 gpr-32)
+      ("SUBS_32_addsub_shift=NEGS/o1" "WZR, WZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WmOrWZR__3" "shift_default"))
+    )
+  )
+  (c4
+    ((gpr-64 gpr-64 keyword immediate)
+      ("SUBS_64_addsub_shift=NEGS" "XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XmOrXZR" "shift_option__2"))
+    )
+    ((gpr-32 gpr-32 keyword immediate)
+      ("SUBS_32_addsub_shift=NEGS" "WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WmOrWZR__3" "shift_option__2"))
     )
   )
 )
@@ -14956,6 +17370,15 @@
   (c3
     ((sve-z sve-z immediate)
       ("rshrnb_z_zi_" "ZUInteger.B, ZUInteger.H, UInteger" (("imm3" (imm-range 0 7 1)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn"))
+    )
+  )
+)
+
+(sqdmull2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("SQDMULL_asimddiff_L/o1" "VUInteger.4S, VUInteger.4H, VUInteger.4H" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
+      ("SQDMULL_asimdelem_L/o1" "VUInteger.4S, VUInteger.4H, VUInteger.H[UInteger]" (("size" (element-size B H S D)) ("Rm" (reg-range 0 15)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm__5"))
     )
   )
 )
@@ -14999,6 +17422,14 @@
       ("FCVTMS_64S_float2int" "XZR, SUInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "Sn"))
       ("FCVTMS_64D_float2int" "XZR, DUInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "Dn"))
       ("FCVTMS_64H_float2int" "XZR, HUInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "Hn__2"))
+    )
+  )
+)
+
+(cfp
+  (c2
+    ((unknown gpr-64)
+      ("SYS_CR_systeminstrs=CFP" "RCTX, XZR" (("Rt" (reg-range 0 31))) ("XtOrXZR__3"))
     )
   )
 )
@@ -15105,6 +17536,14 @@
   )
 )
 
+(at
+  (c2
+    ((unknown gpr-64)
+      ("SYS_CR_systeminstrs=AT" "S1E1R, XZR" (("Rt" (reg-range 0 31))) ("XtOrXZR__3"))
+    )
+  )
+)
+
 (sha256su0
   (c2
     ((simd-vector simd-vector)
@@ -15155,6 +17594,14 @@
   )
 )
 
+(stuminlb
+  (c1m
+    ((gpr-32 memory)
+      ("LDUMINLB_32_memop=STUMINLB" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+  )
+)
+
 (fmlsl2
   (c3
     ((simd-vector simd-vector simd-vector)
@@ -15183,10 +17630,73 @@
   )
 )
 
+(cmn
+  (c2
+    ((gpr-64 gpr-32)
+      ("ADDS_64S_addsub_ext=CMN/o2" "SP, WZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31))) ("XnSP_option__6"))
+    )
+    ((gpr-64 gpr-64)
+      ("ADDS_64_addsub_shift=CMN/o1" "XZR, XZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31))) ("XnOrXZR__12" "XmOrXZR__4" "shift_default"))
+      ("ADDS_64S_addsub_ext=CMN/o2/X" "SP, XZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31))) ("XnSP_option__6"))
+    )
+    ((gpr-64 immediate)
+      ("ADDS_64S_addsub_imm=CMN" "SP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31))) ("XnSP_option__3" "imm__17" "shift_default"))
+    )
+    ((gpr-32 gpr-32)
+      ("ADDS_32_addsub_shift=CMN/o1" "WZR, WZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31))) ("WnOrWZR__3" "WmOrWZR__2" "shift_default"))
+      ("ADDS_32S_addsub_ext=CMN/o2" "WSP, WZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31))) ("WnWSP_option__2" "WmOrWZR__2"))
+    )
+    ((gpr-32 immediate)
+      ("ADDS_32S_addsub_imm=CMN" "WSP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31))) ("WnWSP_option" "imm__17" "shift_default"))
+    )
+  )
+  (c4
+    ((gpr-32 immediate keyword immediate)
+      ("ADDS_32S_addsub_imm=CMN/o1" "WSP, UInteger, LSL, 0" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31))) ("WnWSP_option" "imm__17" "shift_0_LSL0"))
+      ("ADDS_32S_addsub_imm=CMN/o2" "WSP, UInteger, LSL, 12" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31))) ("WnWSP_option" "imm__17" "shift_1_LSL12"))
+    )
+    ((gpr-64 gpr-64 keyword immediate)
+      ("ADDS_64_addsub_shift=CMN" "XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31))) ("XnOrXZR__12" "XmOrXZR__4" "shift_option__2"))
+      ("ADDS_64S_addsub_ext=CMN/X" "SP, XZR, UXTB, UInteger" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31))) ("XnSP_option__6"))
+    )
+    ((gpr-64 immediate keyword immediate)
+      ("ADDS_64S_addsub_imm=CMN/o1" "SP, UInteger, LSL, 0" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31))) ("XnSP_option__3" "imm__17" "shift_0_LSL0"))
+      ("ADDS_64S_addsub_imm=CMN/o2" "SP, UInteger, LSL, 12" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31))) ("XnSP_option__3" "imm__17" "shift_1_LSL12"))
+    )
+    ((gpr-64 gpr-32 keyword immediate)
+      ("ADDS_64S_addsub_ext=CMN" "SP, WZR, UXTB, UInteger" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31))) ("XnSP_option__6"))
+    )
+    ((gpr-32 gpr-32 keyword immediate)
+      ("ADDS_32_addsub_shift=CMN" "WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31))) ("WnOrWZR__3" "WmOrWZR__2" "shift_option__2"))
+      ("ADDS_32S_addsub_ext=CMN" "WSP, WZR, UXTB, UInteger" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31))) ("WnWSP_option__2" "WmOrWZR__2"))
+    )
+  )
+  (c3
+    ((gpr-64 gpr-64 keyword)
+      ("ADDS_64S_addsub_ext=CMN/o1/X" "SP, XZR, UXTB" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31))) ("XnSP_option__6"))
+    )
+    ((gpr-64 gpr-32 keyword)
+      ("ADDS_64S_addsub_ext=CMN/o1" "SP, WZR, UXTB" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31))) ("XnSP_option__6"))
+    )
+    ((gpr-32 gpr-32 keyword)
+      ("ADDS_32S_addsub_ext=CMN/o1" "WSP, WZR, UXTB" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31))) ("WnWSP_option__2" "WmOrWZR__2"))
+    )
+  )
+)
+
 (sb
   (c0
     (()
       ("SB_only_barriers" "" () ())
+    )
+  )
+)
+
+(smlal2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("SMLAL_asimddiff_L/o1" "VUInteger.8H, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
+      ("SMLAL_asimdelem_L/o1" "VUInteger.4S, VUInteger.4H, VUInteger.H[UInteger]" (("size" (element-size B H S D)) ("Rm" (reg-range 0 15)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm__5"))
     )
   )
 )
@@ -15269,6 +17779,14 @@
   )
 )
 
+(staddlh
+  (c1m
+    ((gpr-32 memory)
+      ("LDADDLH_32_memop=STADDLH" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+  )
+)
+
 (cpyfe
   (c0m3
     ((memory memory pre-index gpr-64)
@@ -15304,6 +17822,19 @@
   )
 )
 
+(gcspopm
+  (c1
+    ((gpr-64)
+      ("SYSL_RC_systeminstrs=GCSPOPM/o1" "XZR" (("Rt" (reg-range 0 31))) ())
+    )
+  )
+  (c0
+    (()
+      ("SYSL_RC_systeminstrs=GCSPOPM" "" (("Rt" (reg-range 0 31))) ())
+    )
+  )
+)
+
 (br
   (c1
     ((gpr-64)
@@ -15324,6 +17855,14 @@
   (c2m
     ((gpr-64 gpr-64 memory)
       ("STGP_64_ldstpair_off" "XZR, XZR, [SP]" (("Rt2" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("Xt1OrXZR" "Xt2OrXZR" "XnSP_option"))
+    )
+  )
+)
+
+(ssubw2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("SSUBW_asimddiff_W/o1" "VUInteger.8H, VUInteger.8H, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
     )
   )
 )
@@ -15585,6 +18124,26 @@
 )
 
 (uqdecd
+  (c2
+    ((gpr-64 immediate)
+      ("uqdecd_r_rs_x/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((gpr-64 unknown)
+      ("uqdecd_r_rs_x/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((sve-z immediate)
+      ("uqdecd_z_zs_/o3" "ZUInteger.D, UInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+    ((gpr-32 immediate)
+      ("uqdecd_r_rs_uw/o3" "WUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
+    )
+    ((gpr-32 unknown)
+      ("uqdecd_r_rs_uw/o1" "WUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
+    )
+    ((sve-z unknown)
+      ("uqdecd_z_zs_/o1" "ZUInteger.D, POW2" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2"))
+    )
+  )
   (c1
     ((gpr-64)
       ("uqdecd_r_rs_x" "XUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
@@ -15596,12 +18155,54 @@
       ("uqdecd_r_rs_uw" "WUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
     )
   )
+  (c3
+    ((gpr-32 unknown unknown)
+      ("uqdecd_r_rs_uw/o2" "WUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn" "imm__45"))
+    )
+    ((gpr-64 immediate unknown)
+      ("uqdecd_r_rs_x/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((sve-z unknown unknown)
+      ("uqdecd_z_zs_/o2" "ZUInteger.D, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((sve-z immediate unknown)
+      ("uqdecd_z_zs_/o4" "ZUInteger.D, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "imm__45"))
+    )
+    ((gpr-64 unknown unknown)
+      ("uqdecd_r_rs_x/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((gpr-32 immediate unknown)
+      ("uqdecd_r_rs_uw/o4" "WUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn" "imm__45"))
+    )
+  )
 )
 
 (lduminalb
   (c2m
     ((gpr-32 gpr-32 memory)
       ("LDUMINALB_32_memop" "WZR, WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("WsOrWZR" "WtOrWZR__2" "XnSP_option"))
+    )
+  )
+)
+
+(staddl
+  (c1m
+    ((gpr-32 memory)
+      ("LDADDL_32_memop=STADDL" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+    ((gpr-64 memory)
+      ("LDADDL_64_memop=STADDL" "XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XsOrXZR__2" "XnSP_option"))
+    )
+  )
+)
+
+(sttaddl
+  (c1m
+    ((gpr-32 memory)
+      ("LDTADDL_32_memop_unpriv=STTADDL" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+    ((gpr-64 memory)
+      ("LDTADDL_64_memop_unpriv=STTADDL" "XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XsOrXZR__2" "XnSP_option"))
     )
   )
 )
@@ -15669,6 +18270,14 @@
 )
 
 (sxtb
+  (c2
+    ((gpr-64 gpr-32)
+      ("SBFM_64M_bitfield=SXTB" "XZR, WZR" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "WnOrWZR__2"))
+    )
+    ((gpr-32 gpr-32)
+      ("SBFM_32M_bitfield=SXTB" "WZR, WZR" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR"))
+    )
+  )
   (c3
     ((sve-z sve-p sve-z)
       ("sxtb_z_p_z_m" "ZUInteger.H, PUInteger/M, ZUInteger.H" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Pg" "Zn"))
@@ -15691,6 +18300,14 @@
   (c2m
     ((gpr-32 gpr-32 memory)
       ("SWPAB_32_memop" "WZR, WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("WsOrWZR__2" "WtOrWZR__2" "XnSP_option"))
+    )
+  )
+)
+
+(nots
+  (c3
+    ((sve-p sve-p sve-p)
+      ("eors_p_p_pp_z=nots_p_p_p_z" "PUInteger.B, PUInteger/Z, PUInteger.B" (("Pm" (reg-range 0 15)) ("Pg" (reg-range 0 15)) ("Pn" (reg-range 0 15)) ("Pd" (reg-range 0 15))) ("Pd" "Pg__2" "Pn__3"))
     )
   )
 )
@@ -15781,21 +18398,57 @@
 (eon
   (c5
     ((gpr-32 gpr-32 gpr-32 keyword immediate)
-      ("EON_32_log_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2"))
+      ("EON_32_log_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_option__3"))
     )
     ((gpr-64 gpr-64 gpr-64 keyword immediate)
-      ("EON_64_log_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4"))
+      ("EON_64_log_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_option__3"))
+    )
+  )
+  (c3
+    ((gpr-32 gpr-32 gpr-32)
+      ("EON_32_log_shift/o1" "WZR, WZR, WZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_default"))
+    )
+    ((gpr-64 gpr-64 gpr-64)
+      ("EON_64_log_shift/o1" "XZR, XZR, XZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_default"))
     )
   )
 )
 
 (uqdecb
+  (c2
+    ((gpr-64 immediate)
+      ("uqdecb_r_rs_x/o3" "XUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((gpr-64 unknown)
+      ("uqdecb_r_rs_x/o1" "XUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
+    )
+    ((gpr-32 immediate)
+      ("uqdecb_r_rs_uw/o3" "WUInteger, UInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
+    )
+    ((gpr-32 unknown)
+      ("uqdecb_r_rs_uw/o1" "WUInteger, POW2" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
+    )
+  )
   (c1
     ((gpr-64)
       ("uqdecb_r_rs_x" "XUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn"))
     )
     ((gpr-32)
       ("uqdecb_r_rs_uw" "WUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn"))
+    )
+  )
+  (c3
+    ((gpr-32 unknown unknown)
+      ("uqdecb_r_rs_uw/o2" "WUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn" "imm__45"))
+    )
+    ((gpr-64 immediate unknown)
+      ("uqdecb_r_rs_x/o4" "XUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((gpr-64 unknown unknown)
+      ("uqdecb_r_rs_x/o2" "XUInteger, POW2, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Xdn" "imm__45"))
+    )
+    ((gpr-32 immediate unknown)
+      ("uqdecb_r_rs_uw/o4" "WUInteger, UInteger, MULUInteger" (("imm4" (imm-range 0 15 1)) ("Rdn" (reg-range 0 31))) ("Wdn" "imm__45"))
     )
   )
 )
@@ -15846,6 +18499,9 @@
   (c3
     ((reg-list gpr-64 gpr-64)
       ("whilels_pp_rr_" "{P UInteger . B P UInteger . B}, XUInteger, XUInteger" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 7))) ("Pd1__2" "Pd2__2" "Xn__4" "Xm__6"))
+    )
+    ((sve-p gpr-64 gpr-64)
+      ("whilels_p_p_rr_/X" "PUInteger.B, XZR, XZR" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd"))
     )
     ((sve-p gpr-32 gpr-32)
       ("whilels_p_p_rr_" "PUInteger.B, WZR, WZR" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd"))
@@ -15956,6 +18612,22 @@
   )
 )
 
+(stclrb
+  (c1m
+    ((gpr-32 memory)
+      ("LDCLRB_32_memop=STCLRB" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+  )
+)
+
+(fcvtl2
+  (c2
+    ((simd-vector simd-vector)
+      ("FCVTL_asimdmisc_L/o1" "VUInteger.4S, VUInteger.4H" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn"))
+    )
+  )
+)
+
 (aesimc
   (c2
     ((simd-vector simd-vector)
@@ -15976,37 +18648,31 @@
 )
 
 (ld1w
-  (c2
-    ((reg-list sve-pn)
-      ("ld1w_mz_p_br_2" "{Z UInteger .S- Z UInteger .S}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
-      ("ld1w_mz_p_br_4" "{Z UInteger .S- Z UInteger .S}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
-      ("ld1w_mzx_p_br_2x8" "{Z UInteger .S Z UInteger .S}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
-      ("ld1w_mzx_p_br_4x4" "{Z UInteger .S Z UInteger .S Z UInteger .S Z UInteger .S}, PNUInteger/Z" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
-    )
-    ((reg-list sve-p)
-      ("ld1w_z_p_bz_s_x32_scaled" "{Z UInteger .S}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ld1w_z_p_br_u32" "{Z UInteger .S}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-      ("ld1w_z_p_br_u64" "{Z UInteger .D}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-      ("ld1w_z_p_br_u128" "{Z UInteger .Q}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-      ("ld1w_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ld1w_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-      ("ld1w_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger/Z" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
       ("ld1w_z_p_bz_s_x32_unscaled" "{Z UInteger .S}, PUInteger/Z, [SP Z UInteger .S UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ld1w_z_p_bz_s_x32_scaled" "{Z UInteger .S}, PUInteger/Z, [SP Z UInteger .S UXTW 2]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ld1w_z_p_ai_s" "{Z UInteger .S}, PUInteger/Z, [Z UInteger .S]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
       ("ld1w_z_p_bi_u128" "{Z UInteger .Q}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
+      ("ld1w_z_p_br_u32" "{Z UInteger .S}, PUInteger/Z, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
+      ("ld1w_z_p_br_u64" "{Z UInteger .D}, PUInteger/Z, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
+      ("ld1w_z_p_br_u128" "{Z UInteger .Q}, PUInteger/Z, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
       ("ld1w_z_p_bi_u32" "{Z UInteger .S}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ld1w_z_p_bi_u64" "{Z UInteger .D}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
       ("ld1w_z_p_bz_d_x32_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ld1w_z_p_bz_d_x32_scaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D UXTW 2]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ld1w_z_p_ai_d" "{Z UInteger .D}, PUInteger/Z, [Z UInteger .D]" (("imm5" (imm-range 0 31 1)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "Zn__3"))
+      ("ld1w_z_p_bz_d_64_unscaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
+      ("ld1w_z_p_bz_d_64_scaled" "{Z UInteger .D}, PUInteger/Z, [SP Z UInteger .D LSL 2]" (("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Zm__3"))
       ("ld1w_za_p_rrr_" "{ZA UInteger H .S [W UInteger UInteger]}, PUInteger/Z, [SP]" (("Rm" (reg-range 0 31)) ("Rs" (reg-range 0 3)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("off2" (imm-range 0 3 1))) ("ZAt__4" "HV" "Ws__3" "offs__6" "Pg" "XnSP__3"))
     )
     ((reg-list sve-pn memory)
+      ("ld1w_mz_p_br_2" "{Z UInteger .S- Z UInteger .S}, PNUInteger/Z, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3" "Xm__4"))
+      ("ld1w_mz_p_br_4" "{Z UInteger .S- Z UInteger .S}, PNUInteger/Z, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3" "Xm__4"))
       ("ld1w_mz_p_bi_2" "{Z UInteger .S- Z UInteger .S}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 15))) ("Zt1" "Zt2" "PNg" "XnSP__3"))
       ("ld1w_mz_p_bi_4" "{Z UInteger .S- Z UInteger .S}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__2" "Zt4" "PNg" "XnSP__3"))
+      ("ld1w_mzx_p_br_2x8" "{Z UInteger .S Z UInteger .S}, PNUInteger/Z, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3" "Xm__4"))
+      ("ld1w_mzx_p_br_4x4" "{Z UInteger .S Z UInteger .S Z UInteger .S Z UInteger .S}, PNUInteger/Z, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3" "Xm__4"))
       ("ld1w_mzx_p_bi_2x8" "{Z UInteger .S Z UInteger .S}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 7))) ("Zt1__3" "Zt2__2" "PNg" "XnSP__3"))
       ("ld1w_mzx_p_bi_4x4" "{Z UInteger .S Z UInteger .S Z UInteger .S Z UInteger .S}, PNUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("PNg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 3))) ("Zt1__4" "Zt2__3" "Zt3" "Zt4__2" "PNg" "XnSP__3"))
     )
@@ -16025,6 +18691,11 @@
 )
 
 (addpt
+  (c5
+    ((gpr-64 gpr-64 gpr-64 keyword immediate)
+      ("ADDPT_64_addsub_pt/o1" "SP, SP, XZR, LSL, UInteger" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option__3" "XnSP_option__5" "XmOrXZR__4"))
+    )
+  )
   (c4
     ((sve-z sve-p sve-z sve-z)
       ("addpt_z_p_zz_" "ZUInteger.D, PUInteger/M, ZUInteger.D, ZUInteger.D" (("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
@@ -16032,7 +18703,7 @@
   )
   (c3
     ((gpr-64 gpr-64 gpr-64)
-      ("ADDPT_64_addsub_pt" "SP, SP, XZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option__3" "XnSP_option__5" "XmOrXZR__4" "imm3_option"))
+      ("ADDPT_64_addsub_pt" "SP, SP, XZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option__3" "XnSP_option__5" "XmOrXZR__4"))
     )
     ((sve-z sve-z sve-z)
       ("addpt_z_zz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm"))
@@ -16049,13 +18720,9 @@
 )
 
 (st4d
-  (c2
-    ((reg-list sve-p)
-      ("st4d_z_p_br_contiguous" "{Z UInteger .D Z UInteger .D Z UInteger .D Z UInteger .D}, PUInteger" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("st4d_z_p_br_contiguous" "{Z UInteger .D Z UInteger .D Z UInteger .D Z UInteger .D}, PUInteger, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3" "Xm__4"))
       ("st4d_z_p_bi_contiguous" "{Z UInteger .D Z UInteger .D Z UInteger .D Z UInteger .D}, PUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3"))
     )
   )
@@ -16127,18 +18794,18 @@
   )
 )
 
-(gcsstr
-  (c1m
-    ((gpr-64 memory)
-      ("GCSSTR_64_ldst_gcs" "XZR, [SP]" (("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("XtOrXZR__11" "XnSP_option"))
-    )
-  )
-)
-
 (cpyfmn
   (c0m3
     ((memory memory pre-index gpr-64)
       ("CPYFMN_CPY_memcms" "[XZR]!, [XZR], !, XZR!" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__2" "XsOrXZR__6" "XnOrXZR__3"))
+    )
+  )
+)
+
+(gcsstr
+  (c1m
+    ((gpr-64 memory)
+      ("GCSSTR_64_ldst_gcs" "XZR, [SP]" (("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("XtOrXZR__11" "XnSP_option"))
     )
   )
 )
@@ -16168,6 +18835,12 @@
 )
 
 (sqadd
+  (c5
+    ((sve-z sve-z immediate keyword immediate)
+      ("sqadd_z_zi_/o1" "ZUInteger.B, ZUInteger.B, UInteger, LSL, 0" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__27" "shift_LSL0"))
+      ("sqadd_z_zi_/o2" "ZUInteger.B, ZUInteger.B, UInteger, LSL, 8" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__27" "shift_LSL8"))
+    )
+  )
   (c4
     ((sve-z sve-p sve-z sve-z)
       ("sqadd_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
@@ -16236,6 +18909,14 @@
   )
 )
 
+(gcsss2
+  (c1
+    ((gpr-64)
+      ("SYSL_RC_systeminstrs=GCSSS2" "XZR" (("Rt" (reg-range 0 31))) ("XtOrXZR__4"))
+    )
+  )
+)
+
 (fnmls
   (c4
     ((sve-z sve-p sve-z sve-z)
@@ -16255,23 +18936,54 @@
 
 (subs
   (c5
+    ((gpr-32 gpr-32 immediate keyword immediate)
+      ("SUBS_32S_addsub_imm/o1" "WZR, WSP, UInteger, LSL, 0" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnWSP_option" "imm__17" "shift_0_LSL0"))
+      ("SUBS_32S_addsub_imm/o2" "WZR, WSP, UInteger, LSL, 12" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnWSP_option" "imm__17" "shift_1_LSL12"))
+    )
     ((gpr-64 gpr-64 gpr-32 keyword immediate)
       ("SUBS_64S_addsub_ext" "XZR, SP, WZR, UXTB, UInteger" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnSP_option__6"))
     )
     ((gpr-32 gpr-32 gpr-32 keyword immediate)
-      ("SUBS_32_addsub_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2"))
+      ("SUBS_32_addsub_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_option__2"))
       ("SUBS_32S_addsub_ext" "WZR, WSP, WZR, UXTB, UInteger" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnWSP_option__2" "WmOrWZR__2"))
     )
     ((gpr-64 gpr-64 gpr-64 keyword immediate)
-      ("SUBS_64_addsub_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4"))
+      ("SUBS_64_addsub_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_option__2"))
+      ("SUBS_64S_addsub_ext/X" "XZR, SP, XZR, UXTB, UInteger" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnSP_option__6"))
+    )
+    ((gpr-64 gpr-64 immediate keyword immediate)
+      ("SUBS_64S_addsub_imm/o1" "XZR, SP, UInteger, LSL, 0" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnSP_option__3" "imm__17" "shift_0_LSL0"))
+      ("SUBS_64S_addsub_imm/o2" "XZR, SP, UInteger, LSL, 12" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnSP_option__3" "imm__17" "shift_1_LSL12"))
+    )
+  )
+  (c4
+    ((gpr-64 gpr-64 gpr-32 keyword)
+      ("SUBS_64S_addsub_ext/o1" "XZR, SP, WZR, UXTB" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnSP_option__6"))
+    )
+    ((gpr-64 gpr-64 gpr-64 keyword)
+      ("SUBS_64S_addsub_ext/o1/X" "XZR, SP, XZR, UXTB" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnSP_option__6"))
+    )
+    ((gpr-32 gpr-32 gpr-32 keyword)
+      ("SUBS_32S_addsub_ext/o1" "WZR, WSP, WZR, UXTB" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnWSP_option__2" "WmOrWZR__2"))
     )
   )
   (c3
     ((gpr-64 gpr-64 immediate)
-      ("SUBS_64S_addsub_imm" "XZR, SP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnSP_option__3" "imm__17"))
+      ("SUBS_64S_addsub_imm" "XZR, SP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnSP_option__3" "imm__17" "shift_default"))
     )
     ((gpr-32 gpr-32 immediate)
-      ("SUBS_32S_addsub_imm" "WZR, WSP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnWSP_option" "imm__17"))
+      ("SUBS_32S_addsub_imm" "WZR, WSP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnWSP_option" "imm__17" "shift_default"))
+    )
+    ((gpr-32 gpr-32 gpr-32)
+      ("SUBS_32_addsub_shift/o1" "WZR, WZR, WZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_default"))
+      ("SUBS_32S_addsub_ext/o2" "WZR, WSP, WZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnWSP_option__2" "WmOrWZR__2"))
+    )
+    ((gpr-64 gpr-64 gpr-32)
+      ("SUBS_64S_addsub_ext/o2" "XZR, SP, WZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnSP_option__6"))
+    )
+    ((gpr-64 gpr-64 gpr-64)
+      ("SUBS_64_addsub_shift/o1" "XZR, XZR, XZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_default"))
+      ("SUBS_64S_addsub_ext/o2/X" "XZR, SP, XZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnSP_option__6"))
     )
   )
 )
@@ -16306,14 +19018,18 @@
 )
 
 (ld1rqw
-  (c2
-    ((reg-list sve-p)
-      ("ld1rqw_z_p_br_contiguous" "{Z UInteger .S}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("ld1rqw_z_p_br_contiguous" "{Z UInteger .S}, PUInteger/Z, [SP X UInteger LSL 2]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
       ("ld1rqw_z_p_bi_u32" "{Z UInteger .S}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
+    )
+  )
+)
+
+(stsmaxlh
+  (c1m
+    ((gpr-32 memory)
+      ("LDSMAXLH_32_memop=STSMAXLH" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
     )
   )
 )
@@ -16654,13 +19370,9 @@
 )
 
 (ld1rod
-  (c2
-    ((reg-list sve-p)
-      ("ld1rod_z_p_br_contiguous" "{Z UInteger .D}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("ld1rod_z_p_br_contiguous" "{Z UInteger .D}, PUInteger/Z, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3" "Xm__4"))
       ("ld1rod_z_p_bi_u64" "{Z UInteger .D}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt" "Pg" "XnSP__3"))
     )
   )
@@ -16678,13 +19390,9 @@
 )
 
 (st4h
-  (c2
-    ((reg-list sve-p)
-      ("st4h_z_p_br_contiguous" "{Z UInteger .H Z UInteger .H Z UInteger .H Z UInteger .H}, PUInteger" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3" "Xm__4"))
-    )
-  )
   (c2m
     ((reg-list sve-p memory)
+      ("st4h_z_p_br_contiguous" "{Z UInteger .H Z UInteger .H Z UInteger .H Z UInteger .H}, PUInteger, [SP X UInteger LSL 1]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3" "Xm__4"))
       ("st4h_z_p_bi_contiguous" "{Z UInteger .H Z UInteger .H Z UInteger .H Z UInteger .H}, PUInteger, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Zt4__3" "Pg" "XnSP__3"))
     )
   )
@@ -16767,13 +19475,21 @@
   )
 )
 
+(cpyfm
+  (c0m3
+    ((memory memory pre-index gpr-64)
+      ("CPYFM_CPY_memcms" "[XZR]!, [XZR], !, XZR!" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__2" "XsOrXZR__6" "XnOrXZR__3"))
+    )
+  )
+)
+
 (bic
   (c5
     ((gpr-32 gpr-32 gpr-32 keyword immediate)
-      ("BIC_32_log_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2"))
+      ("BIC_32_log_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_option__3"))
     )
     ((gpr-64 gpr-64 gpr-64 keyword immediate)
-      ("BIC_64_log_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4"))
+      ("BIC_64_log_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_option__3"))
     )
   )
   (c2
@@ -16783,6 +19499,10 @@
     )
   )
   (c4
+    ((simd-vector immediate keyword immediate)
+      ("BIC_asimdimm_L_sl/o1" "VUInteger.2S, UInteger, LSL, 0" (("Rd" (reg-range 0 31))) ("Vd__2"))
+      ("BIC_asimdimm_L_hl/o1" "VUInteger.4H, UInteger, LSL, 0" (("Rd" (reg-range 0 31))) ("Vd__2"))
+    )
     ((sve-z sve-p sve-z sve-z)
       ("bic_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
     )
@@ -16794,16 +19514,22 @@
     ((simd-vector simd-vector simd-vector)
       ("BIC_asimdsame_only" "VUInteger.8B, VUInteger.8B, VUInteger.8B" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
     )
+    ((gpr-32 gpr-32 gpr-32)
+      ("BIC_32_log_shift/o1" "WZR, WZR, WZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_default"))
+    )
+    ((gpr-64 gpr-64 gpr-64)
+      ("BIC_64_log_shift/o1" "XZR, XZR, XZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_default"))
+    )
     ((sve-z sve-z sve-z)
       ("bic_z_zz_" "ZUInteger.D, ZUInteger.D, ZUInteger.D" (("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm"))
     )
   )
 )
 
-(cpyfm
-  (c0m3
-    ((memory memory pre-index gpr-64)
-      ("CPYFM_CPY_memcms" "[XZR]!, [XZR], !, XZR!" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__2" "XsOrXZR__6" "XnOrXZR__3"))
+(shrn2
+  (c3
+    ((simd-vector simd-vector immediate)
+      ("SHRN_asimdshf_N/o1" "VUInteger.8B, VUInteger.8H, UInteger" (("immh" (imm-range 0 15 1)) ("immb" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn" "immh_shift__6"))
     )
   )
 )
@@ -16873,10 +19599,10 @@
   )
 )
 
-(casplt
-  (c4m
-    ((gpr-64 gpr-64 gpr-64 gpr-64 memory)
-      ("CASPLT_CP64_comswappr_unpriv" "XUInteger, XUInteger, XUInteger, XUInteger, [SP 0]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("Xs" "XsPlus1" "Xt" "XtPlus1__3" "XnSP_option"))
+(stsminb
+  (c1m
+    ((gpr-32 memory)
+      ("LDSMINB_32_memop=STSMINB" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
     )
   )
 )
@@ -16885,6 +19611,14 @@
   (c0m3
     ((memory memory pre-index gpr-64)
       ("CPYFMWT_CPY_memcms" "[XZR]!, [XZR], !, XZR!" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__2" "XsOrXZR__6" "XnOrXZR__3"))
+    )
+  )
+)
+
+(casplt
+  (c4m
+    ((gpr-64 gpr-64 gpr-64 gpr-64 memory)
+      ("CASPLT_CP64_comswappr_unpriv" "XUInteger, XUInteger, XUInteger, XUInteger, [SP 0]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("Xs" "XsPlus1" "Xt" "XtPlus1__3" "XnSP_option"))
     )
   )
 )
@@ -16971,6 +19705,25 @@
   )
 )
 
+(sttclr
+  (c1m
+    ((gpr-32 memory)
+      ("LDTCLR_32_memop_unpriv=STTCLR" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+    ((gpr-64 memory)
+      ("LDTCLR_64_memop_unpriv=STTCLR" "XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XsOrXZR__2" "XnSP_option"))
+    )
+  )
+)
+
+(staddlb
+  (c1m
+    ((gpr-32 memory)
+      ("LDADDLB_32_memop=STADDLB" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+  )
+)
+
 (ctz
   (c2
     ((gpr-64 gpr-64)
@@ -16978,6 +19731,14 @@
     )
     ((gpr-32 gpr-32)
       ("CTZ_32_dp_1src" "WZR, WZR" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR"))
+    )
+  )
+)
+
+(gcspushm
+  (c1
+    ((gpr-64)
+      ("SYS_CR_systeminstrs=GCSPUSHM" "XZR" (("Rt" (reg-range 0 31))) ("XtOrXZR__3"))
     )
   )
 )
@@ -16991,8 +19752,13 @@
 )
 
 (sys
+  (c5
+    ((immediate sys-creg sys-creg immediate gpr-64)
+      ("SYS_CR_systeminstrs/o1" "UInteger, CUInteger, CUInteger, UInteger, XZR" (("Rt" (reg-range 0 31))) ("XtOrXZR__2"))
+    )
+  )
   (c4
-    ((immediate system-reg system-reg immediate)
+    ((immediate sys-creg sys-creg immediate)
       ("SYS_CR_systeminstrs" "UInteger, CUInteger, CUInteger, UInteger" (("Rt" (reg-range 0 31))) ())
     )
   )
@@ -17034,6 +19800,11 @@
 )
 
 (dcps2
+  (c1
+    ((immediate)
+      ("DCPS2_DC_exception/o1" "UInteger" (("imm16" (imm-range 0 65535 1))) ("imm__2"))
+    )
+  )
   (c0
     (()
       ("DCPS2_DC_exception" "" (("imm16" (imm-range 0 65535 1))) ())
@@ -17049,10 +19820,24 @@
   )
 )
 
+(stsmin
+  (c1m
+    ((gpr-32 memory)
+      ("LDSMIN_32_memop=STSMIN" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+    ((gpr-64 memory)
+      ("LDSMIN_64_memop=STSMIN" "XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XsOrXZR__2" "XnSP_option"))
+    )
+  )
+)
+
 (fcmlt
   (c4
     ((sve-p sve-p sve-z float-const)
       ("fcmlt_p_p_z0_" "PUInteger.H, PUInteger/Z, ZUInteger.H, 0.0" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zn"))
+    )
+    ((sve-p sve-p sve-z sve-z)
+      ("fcmgt_p_p_zz_=fcmlt_p_p_zz_" "PUInteger.H, PUInteger/Z, ZUInteger.H, ZUInteger.H" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Pg" "Zm" "Zn__2"))
     )
   )
   (c3
@@ -17094,6 +19879,11 @@
 )
 
 (bti
+  (c1
+    ((unknown)
+      ("BTI_HB_hints/o1" "r" () ())
+    )
+  )
   (c0
     (()
       ("BTI_HB_hints" "" () ())
@@ -17114,14 +19904,20 @@
     ((sve-z sve-p)
       ("pmov_z_pi_b" "ZUInteger, PUInteger.B" (("Pn" (reg-range 0 15)) ("Zd" (reg-range 0 31))) ("Zd" "Pn__3"))
       ("pmov_z_pi_h" "ZUInteger, PUInteger.H" (("Pn" (reg-range 0 15)) ("Zd" (reg-range 0 31))) ("Zd" "Pn__3"))
+      ("pmov_z_pi_h/o1" "ZUInteger[UInteger], PUInteger.H" (("Pn" (reg-range 0 15)) ("Zd" (reg-range 0 31))) ("Zd" "imm__84" "Pn__3"))
       ("pmov_z_pi_s" "ZUInteger, PUInteger.S" (("Pn" (reg-range 0 15)) ("Zd" (reg-range 0 31))) ("Zd" "Pn__3"))
+      ("pmov_z_pi_s/o1" "ZUInteger[UInteger], PUInteger.S" (("Pn" (reg-range 0 15)) ("Zd" (reg-range 0 31))) ("Zd" "imm__85" "Pn__3"))
       ("pmov_z_pi_d" "ZUInteger, PUInteger.D" (("Pn" (reg-range 0 15)) ("Zd" (reg-range 0 31))) ("Zd" "Pn__3"))
+      ("pmov_z_pi_d/o1" "ZUInteger[UInteger], PUInteger.D" (("Pn" (reg-range 0 15)) ("Zd" (reg-range 0 31))) ("Zd" "imm__83" "Pn__3"))
     )
     ((sve-p sve-z)
       ("pmov_p_zi_b" "PUInteger.B, ZUInteger" (("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Zn"))
       ("pmov_p_zi_h" "PUInteger.H, ZUInteger" (("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Zn"))
+      ("pmov_p_zi_h/o1" "PUInteger.H, ZUInteger[UInteger]" (("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Zn" "imm__84"))
       ("pmov_p_zi_s" "PUInteger.S, ZUInteger" (("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Zn"))
+      ("pmov_p_zi_s/o1" "PUInteger.S, ZUInteger[UInteger]" (("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Zn" "imm__85"))
       ("pmov_p_zi_d" "PUInteger.D, ZUInteger" (("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Zn"))
+      ("pmov_p_zi_d/o1" "PUInteger.D, ZUInteger[UInteger]" (("Zn" (reg-range 0 31)) ("Pd" (reg-range 0 15))) ("Pd" "Zn" "imm__83"))
     )
   )
 )
@@ -17149,6 +19945,22 @@
     )
     ((gpr-32 gpr-32 memory)
       ("STILP_32S_ldiappstilp" "WZR, WZR, [SP]" (("Rt2" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rt" (reg-range 0 31))) ("Wt1OrWZR" "Wt2OrWZR" "XnSP_option"))
+    )
+  )
+)
+
+(bfcvtn2
+  (c2
+    ((simd-vector simd-vector)
+      ("BFCVTN_asimdmisc_4S/o1" "VUInteger.4H, VUInteger.4S" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn"))
+    )
+  )
+)
+
+(stclrh
+  (c1m
+    ((gpr-32 memory)
+      ("LDCLRH_32_memop=STCLRH" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
     )
   )
 )
@@ -17199,20 +20011,35 @@
     ((sve-z sve-z immediate)
       ("lsr_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("imm3" (imm-range 0 7 1)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn"))
     )
+    ((gpr-32 gpr-32 gpr-32)
+      ("LSRV_32_dp_2src=LSR" "WZR, WZR, WZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__4"))
+    )
+    ((gpr-64 gpr-64 gpr-64)
+      ("LSRV_64_dp_2src=LSR" "XZR, XZR, XZR" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__7"))
+    )
     ((sve-z sve-z sve-z)
       ("lsr_z_zw_" "ZUInteger.B, ZUInteger.B, ZUInteger.D" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm"))
     )
   )
 )
 
-(ld3d
+(tlbi
   (c2
-    ((reg-list sve-p)
-      ("ld3d_z_p_br_contiguous" "{Z UInteger .D Z UInteger .D Z UInteger .D}, PUInteger/Z" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3" "Xm__4"))
+    ((unknown gpr-64)
+      ("SYS_CR_systeminstrs=TLBI/o1" "VMALLE1OS, XZR" (("Rt" (reg-range 0 31))) ("XtOrXZR__2"))
     )
   )
+  (c1
+    ((unknown)
+      ("SYS_CR_systeminstrs=TLBI" "VMALLE1OS" (("Rt" (reg-range 0 31))) ())
+    )
+  )
+)
+
+(ld3d
   (c2m
     ((reg-list sve-p memory)
+      ("ld3d_z_p_br_contiguous" "{Z UInteger .D Z UInteger .D Z UInteger .D}, PUInteger/Z, [SP X UInteger LSL 3]" (("Rm" (reg-range 0 31)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3" "Xm__4"))
       ("ld3d_z_p_bi_contiguous" "{Z UInteger .D Z UInteger .D Z UInteger .D}, PUInteger/Z, [SP]" (("imm4" (imm-range 0 15 1)) ("Pg" (reg-range 0 7)) ("Rn" (reg-range 0 31)) ("Zt" (reg-range 0 31))) ("Zt1__5" "Zt2__4" "Zt3__2" "Pg" "XnSP__3"))
     )
   )
@@ -17386,6 +20213,14 @@
 )
 
 (sxth
+  (c2
+    ((gpr-64 gpr-32)
+      ("SBFM_64M_bitfield=SXTH" "XZR, WZR" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "WnOrWZR__2"))
+    )
+    ((gpr-32 gpr-32)
+      ("SBFM_32M_bitfield=SXTH" "WZR, WZR" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR"))
+    )
+  )
   (c3
     ((sve-z sve-p sve-z)
       ("sxth_z_p_z_m" "ZUInteger.S, PUInteger/M, ZUInteger.S" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Pg" "Zn"))
@@ -17456,6 +20291,10 @@
       ("FMOV_S32_float2int" "SUInteger, WZR" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Sd" "WnOrWZR"))
       ("FMOV_H32_float2int" "HUInteger, WZR" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Hd" "WnOrWZR"))
     )
+    ((sve-z float-const)
+      ("dup_z_i_=fmov_z_0_" "ZUInteger.H, 0.0" (("size" (element-size B H S D)) ("Zd" (reg-range 0 31))) ("Zd"))
+      ("fdup_z_i_=fmov_z_i_" "ZUInteger.H, Real" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zd" (reg-range 0 31))) ("Zd"))
+    )
     ((simd-vector gpr-64)
       ("FMOV_V64I_float2int" "VUInteger.D[1], XZR" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "XnOrXZR__11"))
     )
@@ -17485,6 +20324,12 @@
       ("FMOV_64H_float2int" "XZR, HUInteger" (("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "Hn__2"))
     )
   )
+  (c3
+    ((sve-z sve-p float-const)
+      ("cpy_z_p_i_=fmov_z_p_0_" "ZUInteger.H, PUInteger/M, 0.0" (("size" (element-size B H S D)) ("Pg" (reg-range 0 15)) ("Zd" (reg-range 0 31))) ("Zd" "Pg__2"))
+      ("fcpy_z_p_i_=fmov_z_p_i_" "ZUInteger.H, PUInteger/M, Real" (("size" (element-size B H S D)) ("Pg" (reg-range 0 15)) ("imm8" (imm-range 0 255 1)) ("Zd" (reg-range 0 31))) ("Zd" "Pg__2"))
+    )
+  )
 )
 
 (addva
@@ -17502,6 +20347,14 @@
       ("umops_za_pp_zz_32" "ZAUInteger.S, PUInteger/M, PUInteger/M, ZUInteger.B, ZUInteger.B" (("Zm" (reg-range 0 31)) ("Pm" (reg-range 0 7)) ("Pn" (reg-range 0 7)) ("Zn" (reg-range 0 31))) ("ZAda" "Pn" "Pm" "Zn__2" "Zm"))
       ("umops_za32_pp_zz_16" "ZAUInteger.S, PUInteger/M, PUInteger/M, ZUInteger.H, ZUInteger.H" (("Zm" (reg-range 0 31)) ("Pm" (reg-range 0 7)) ("Pn" (reg-range 0 7)) ("Zn" (reg-range 0 31))) ("ZAda" "Pn" "Pm" "Zn__2" "Zm"))
       ("umops_za_pp_zz_64" "ZAUInteger.D, PUInteger/M, PUInteger/M, ZUInteger.H, ZUInteger.H" (("Zm" (reg-range 0 31)) ("Pm" (reg-range 0 7)) ("Pn" (reg-range 0 7)) ("Zn" (reg-range 0 31))) ("ZAda__2" "Pn" "Pm" "Zn__2" "Zm"))
+    )
+  )
+)
+
+(stsmaxlb
+  (c1m
+    ((gpr-32 memory)
+      ("LDSMAXLB_32_memop=STSMAXLB" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
     )
   )
 )
@@ -17608,10 +20461,26 @@
 (movn
   (c2
     ((gpr-64 immediate)
-      ("MOVN_64_movewide" "XZR, UInteger" (("imm16" (imm-range 0 65535 1)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "imm__18"))
+      ("MOVN_64_movewide" "XZR, UInteger" (("imm16" (imm-range 0 65535 1)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "imm__18" "shift_default"))
     )
     ((gpr-32 immediate)
-      ("MOVN_32_movewide" "WZR, UInteger" (("imm16" (imm-range 0 65535 1)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "imm__18"))
+      ("MOVN_32_movewide" "WZR, UInteger" (("imm16" (imm-range 0 65535 1)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "imm__18" "shift_default"))
+    )
+  )
+  (c4
+    ((gpr-32 immediate keyword immediate)
+      ("MOVN_32_movewide/o1" "WZR, UInteger, LSL, UInteger" (("imm16" (imm-range 0 65535 1)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "imm__18" "shift__7"))
+    )
+    ((gpr-64 immediate keyword immediate)
+      ("MOVN_64_movewide/o1" "XZR, UInteger, LSL, UInteger" (("imm16" (imm-range 0 65535 1)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "imm__18" "shift__8"))
+    )
+  )
+)
+
+(uqxtn2
+  (c2
+    ((simd-vector simd-vector)
+      ("UQXTN_asimdmisc_N/o1" "VUInteger.8B, VUInteger.8H" (("size" (element-size B H S D)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn"))
     )
   )
 )
@@ -17650,19 +20519,42 @@
 
 (add
   (c5
+    ((gpr-32 gpr-32 immediate keyword immediate)
+      ("ADD_32_addsub_imm/o1" "WSP, WSP, UInteger, LSL, 0" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdWSP_option" "WnWSP_option" "imm__17" "shift_0_LSL0"))
+      ("ADD_32_addsub_imm/o2" "WSP, WSP, UInteger, LSL, 12" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdWSP_option" "WnWSP_option" "imm__17" "shift_1_LSL12"))
+    )
+    ((sve-z sve-z immediate keyword immediate)
+      ("add_z_zi_/o1" "ZUInteger.B, ZUInteger.B, UInteger, LSL, 0" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__27" "shift_LSL0"))
+      ("add_z_zi_/o2" "ZUInteger.B, ZUInteger.B, UInteger, LSL, 8" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__27" "shift_LSL8"))
+    )
     ((gpr-64 gpr-64 gpr-32 keyword immediate)
       ("ADD_64_addsub_ext" "SP, SP, WZR, UXTB, UInteger" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__6"))
     )
     ((gpr-32 gpr-32 gpr-32 keyword immediate)
-      ("ADD_32_addsub_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2"))
+      ("ADD_32_addsub_shift" "WZR, WZR, WZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_option__2"))
+      ("ADD_32_addsub_ext/o1" "WSP, WSP, WZR, UXTB, UInteger" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdWSP_option" "WnWSP_option__2" "WmOrWZR__2"))
     )
     ((gpr-64 gpr-64 gpr-64 keyword immediate)
-      ("ADD_64_addsub_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4"))
+      ("ADD_64_addsub_shift" "XZR, XZR, XZR, LSL, UInteger" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_option__2"))
+      ("ADD_64_addsub_ext/X" "SP, SP, XZR, UXTB, UInteger" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__6"))
+    )
+    ((gpr-64 gpr-64 immediate keyword immediate)
+      ("ADD_64_addsub_imm/o1" "SP, SP, UInteger, LSL, 0" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__3" "imm__17" "shift_0_LSL0"))
+      ("ADD_64_addsub_imm/o2" "SP, SP, UInteger, LSL, 12" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__3" "imm__17" "shift_1_LSL12"))
     )
   )
   (c4
+    ((gpr-64 gpr-64 gpr-32 keyword)
+      ("ADD_64_addsub_ext/o1" "SP, SP, WZR, UXTB" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__6"))
+    )
     ((sve-z sve-p sve-z sve-z)
       ("add_z_p_zz_" "ZUInteger.B, PUInteger/M, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Pg" (reg-range 0 7)) ("Zm" (reg-range 0 31)) ("Zdn" (reg-range 0 31))) ("Zdn" "Pg" "Zdn" "Zm"))
+    )
+    ((gpr-64 gpr-64 gpr-64 keyword)
+      ("ADD_64_addsub_ext/o1/X" "SP, SP, XZR, UXTB" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__6"))
+    )
+    ((gpr-32 gpr-32 gpr-32 keyword)
+      ("ADD_32_addsub_ext/o2" "WSP, WSP, WZR, UXTB" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdWSP_option" "WnWSP_option__2" "WmOrWZR__2"))
     )
   )
   (c1m1
@@ -17673,23 +20565,31 @@
   )
   (c3
     ((gpr-64 gpr-64 immediate)
-      ("ADD_64_addsub_imm" "SP, SP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__3" "imm__17"))
+      ("ADD_64_addsub_imm" "SP, SP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__3" "imm__17" "shift_default"))
     )
     ((sve-z sve-z immediate)
       ("add_z_zi_" "ZUInteger.B, ZUInteger.B, UInteger" (("size" (element-size B H S D)) ("imm8" (imm-range 0 255 1)) ("Zdn" (reg-range 0 31))) ("Zdn__2" "Zdn__2" "imm__27"))
     )
     ((gpr-32 gpr-32 immediate)
-      ("ADD_32_addsub_imm" "WSP, WSP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdWSP_option" "WnWSP_option" "imm__17"))
+      ("ADD_32_addsub_imm" "WSP, WSP, UInteger" (("imm12" (imm-range 0 4095 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdWSP_option" "WnWSP_option" "imm__17" "shift_default"))
+    )
+    ((gpr-64 gpr-64 gpr-64)
+      ("ADD_64_addsub_shift/o1" "XZR, XZR, XZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdOrXZR__6" "XnOrXZR__12" "XmOrXZR__4" "shift_default"))
+      ("ADD_64_addsub_ext/o2/X" "SP, SP, XZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__6"))
+    )
+    ((gpr-64 gpr-64 gpr-32)
+      ("ADD_64_addsub_ext/o2" "SP, SP, WZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("XdSP_option" "XnSP_option__6"))
     )
     ((simd-vector simd-vector simd-vector)
       ("ADD_asimdsame_only" "VUInteger.8B, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
     )
-    ((gpr-32 gpr-32 gpr-32)
-      ("ADD_32_addsub_ext" "WSP, WSP, WZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdWSP_option" "WnWSP_option__2" "WmOrWZR__2"))
-    )
     ((reg-list reg-list sve-z)
       ("add_mz_zzv_2x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 15))) ("Zdn1" "Zdn2" "Zdn1" "Zdn2" "Zm__2"))
       ("add_mz_zzv_4x1" "{Z UInteger . B - Z UInteger . B}, {Z UInteger . B - Z UInteger . B}, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 15)) ("Zdn" (reg-range 0 7))) ("Zdn1__2" "Zdn4" "Zdn1__2" "Zdn4" "Zm__2"))
+    )
+    ((gpr-32 gpr-32 gpr-32)
+      ("ADD_32_addsub_shift/o1" "WZR, WZR, WZR" (("shift" (imm-range 0 3 1)) ("Rm" (reg-range 0 31)) ("imm6" (imm-range 0 63 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdOrWZR" "WnOrWZR__3" "WmOrWZR__2" "shift_default"))
+      ("ADD_32_addsub_ext" "WSP, WSP, WZR" (("Rm" (reg-range 0 31)) ("imm3" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("WdWSP_option" "WnWSP_option__2" "WmOrWZR__2"))
     )
     ((simd-scalar simd-scalar simd-scalar)
       ("ADD_asisdsame_only" "DUInteger, DUInteger, DUInteger" (("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ())
@@ -17719,6 +20619,17 @@
     ((sve-z sve-z sve-z)
       ("fmlalltt_z32_z8z8z8_" "ZUInteger.S, ZUInteger.B, ZUInteger.B" (("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zda" (reg-range 0 31))) ("Zda" "Zn__2" "Zm"))
       ("fmlalltt_z32_z8z8z8i_" "ZUInteger.S, ZUInteger.B, ZUInteger.B[UInteger" (("Zm" (reg-range 0 7)) ("Zn" (reg-range 0 31)) ("Zda" (reg-range 0 31))) ("Zda" "Zn__2" "Zm__4" "imm__56"))
+    )
+  )
+)
+
+(stclrl
+  (c1m
+    ((gpr-32 memory)
+      ("LDCLRL_32_memop=STCLRL" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+    ((gpr-64 memory)
+      ("LDCLRL_64_memop=STCLRL" "XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XsOrXZR__2" "XnSP_option"))
     )
   )
 )
@@ -17758,6 +20669,14 @@
   (c2
     ((gpr-64 gpr-64)
       ("BLRAA_64P_branch_reg" "XZR, SP" (("Rn" (reg-range 0 31)) ("Rm" (reg-range 0 31))) ("XnOrXZR" "XmSP_option"))
+    )
+  )
+)
+
+(raddhn2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("RADDHN_asimddiff_N/o1" "VUInteger.8B, VUInteger.8H, VUInteger.8H" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
     )
   )
 )
@@ -17810,6 +20729,17 @@
   (c2
     ((sve-z sve-z)
       ("sunpkhi_z_z_" "ZUInteger.H, ZUInteger.B" (("size" (element-size B H S D)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn"))
+    )
+  )
+)
+
+(sttclrl
+  (c1m
+    ((gpr-32 memory)
+      ("LDTCLRL_32_memop_unpriv=STTCLRL" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+    ((gpr-64 memory)
+      ("LDTCLRL_64_memop_unpriv=STTCLRL" "XZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("XsOrXZR__2" "XnSP_option"))
     )
   )
 )
@@ -17907,6 +20837,27 @@
   )
 )
 
+(gic
+  (c2
+    ((unknown gpr-64)
+      ("SYS_CR_systeminstrs=GIC/o1" "CDDIS, XZR" (("Rt" (reg-range 0 31))) ("XtOrXZR__2"))
+    )
+  )
+  (c1
+    ((unknown)
+      ("SYS_CR_systeminstrs=GIC" "CDDIS" (("Rt" (reg-range 0 31))) ())
+    )
+  )
+)
+
+(saddl2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("SADDL_asimddiff_L/o1" "VUInteger.8H, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
+    )
+  )
+)
+
 (stxr
   (c2m
     ((gpr-32 gpr-32 memory)
@@ -17978,6 +20929,14 @@
   )
 )
 
+(stsminh
+  (c1m
+    ((gpr-32 memory)
+      ("LDSMINH_32_memop=STSMINH" "WZR, [SP]" (("Rs" (reg-range 0 31)) ("Rn" (reg-range 0 31))) ("WsOrWZR" "XnSP_option"))
+    )
+  )
+)
+
 (sha256h2
   (c3
     ((simd-scalar simd-scalar simd-vector)
@@ -17997,6 +20956,22 @@
     ((sve-z sve-z sve-z)
       ("uzp1_z_zz_q" "ZUInteger.Q, ZUInteger.Q, ZUInteger.Q" (("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm"))
       ("uzp1_z_zz_" "ZUInteger.B, ZUInteger.B, ZUInteger.B" (("size" (element-size B H S D)) ("Zm" (reg-range 0 31)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 31))) ("Zd" "Zn__2" "Zm"))
+    )
+  )
+)
+
+(dvp
+  (c2
+    ((unknown gpr-64)
+      ("SYS_CR_systeminstrs=DVP" "RCTX, XZR" (("Rt" (reg-range 0 31))) ("XtOrXZR__3"))
+    )
+  )
+)
+
+(sqshrn2
+  (c3
+    ((simd-vector simd-vector immediate)
+      ("SQSHRN_asimdshf_N/o1" "VUInteger.8B, VUInteger.8H, UInteger" (("immh" (imm-range 0 15 1)) ("immb" (imm-range 0 7 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn" "immh_shift__6"))
     )
   )
 )
@@ -18046,6 +21021,14 @@
   )
 )
 
+(sxtl
+  (c2
+    ((simd-vector simd-vector)
+      ("SSHLL_asimdshf_L=SXTL" "VUInteger.8H, VUInteger.8B" (("immh" (imm-range 0 15 1)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn"))
+    )
+  )
+)
+
 (ldsetalb
   (c2m
     ((gpr-32 gpr-32 memory)
@@ -18086,6 +21069,14 @@
     )
     ((reg-list sve-z)
       ("uunpk_mz_z_2" "{Z UInteger . H - Z UInteger . H}, ZUInteger.B" (("size" (element-size B H S D)) ("Zn" (reg-range 0 31)) ("Zd" (reg-range 0 15))) ("Zd1" "Zd2" "Zn"))
+    )
+  )
+)
+
+(uabdl2
+  (c3
+    ((simd-vector simd-vector simd-vector)
+      ("UABDL_asimddiff_L/o1" "VUInteger.8H, VUInteger.8B, VUInteger.8B" (("size" (element-size B H S D)) ("Rm" (reg-range 0 31)) ("Rn" (reg-range 0 31)) ("Rd" (reg-range 0 31))) ("Vd" "Vn__2" "Vm"))
     )
   )
 )
