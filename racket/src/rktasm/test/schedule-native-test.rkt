@@ -6,12 +6,13 @@
          racket/file
          racket/runtime-path)
 
-(require (only-in "../assembler/component/assemble.rkt" assemble))   ; in-process 汇编
+(require (only-in "../assembler/component/assemble.rkt"   ; in-process 汇编
+                  run-assembler as-options default-as-options))
 
 (define-runtime-path abi-config-source "../config/abi.rktd")
 
 ;; ============================================================
-;; 调度器 native 测试: 每个用例的函数不调度与 ASMP_SCHED=1 各汇编一次, 与 C 驱动
+;; 调度器 native 测试: 每个用例的函数不调度与调度全部函数 (--sched) 各汇编一次, 与 C 驱动
 ;; 链接后运行, 两种产物都须给出 C 驱动期望的结果 (单线程语义不变)。用例来自
 ;; docs/merge-review-2026-11-08.md §2–§3 的复现。
 ;; ============================================================
@@ -286,11 +287,15 @@ C
     (lambda (out) (display content out))))
 
 (define (assemble-to src out sched?)
-  (define env (environment-variables-copy (current-environment-variables)))
-  (when sched? (environment-variables-set! env #"ASMP_SCHED" #"1"))
-  (parameterize ([current-environment-variables env])
-    (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output out
-              #:abi-config abi-config-source #:default-abi 'aapcs64)))
+  ;; 调度与否是一次汇编的选项 (as-options-scheduler-all?, 同 --sched); 库入口不读 ASMP_SCHED
+  (run-assembler (list src)
+                 (struct-copy as-options default-as-options
+                              [input-syntax 'gnu]
+                              [asm-syntax 'apple]
+                              [output-file out]
+                              [abi-config abi-config-source]
+                              [default-abi 'aapcs64]
+                              [scheduler-all? sched?])))
 
 ;; 运行可执行文件, 10 秒内退出码 0 为真 (产物错时可能死循环)
 (define (run-ok? exe)
@@ -302,6 +307,9 @@ C
 (define (call-with-temp-dir proc)
   (define dir (make-temporary-file "asmp-schedule-native-~a" 'directory))
   (dynamic-wind void (lambda () (proc dir)) (lambda () (delete-directory/files dir))))
+
+;; 调度产物与不调度产物不同的用例数
+(define reordered 0)
 
 (define schedule-native-tests
   (test-suite
@@ -326,7 +334,13 @@ C
                (check-equal? (assemble-to src asm sched?) 0 (format "~a: assemble sched=~a" name sched?))
                (check-true (system* (find-executable-path "clang") "-O1" harness asm "-o" exe)
                            (format "~a: link sched=~a" name sched?))
-               (check-true (run-ok? exe) (format "~a: run sched=~a" name sched?)))))])))))
+               (check-true (run-ok? exe) (format "~a: run sched=~a" name sched?)))
+             (unless (equal? (file->string (build-path dir "t-sched.s")) (file->string (build-path dir "t.s")))
+               (set! reordered (add1 reordered)))))])))
+   ;; 调度确实发生: 至少一个用例的调度产物与不调度的不同 (有的用例正确的调度就是原序)
+   (test-case "the scheduled builds differ from the unscheduled ones in at least one case"
+     (when (and (native-macos-aarch64?) (find-executable-path "clang"))
+       (check-true (positive? reordered) "every --sched output equals the unscheduled output")))))
 
 (module+ main
   (void (run-tests schedule-native-tests)))
