@@ -156,7 +156,8 @@
   (define debug-level (pipeline-config-debug-level config))
   (define debug? (> debug-level 0))
 
-  (let loop ([current-fn fn] [iter 0])
+  ;; fpr-temps: 禁用作 FPR 溢出临时寄存器的 FPR (rewriter.rkt fpr-spill-temps-needed)
+  (let loop ([current-fn fn] [iter 0] [fpr-temps '()])
     (when debug?
       (printf "=== 寄存器分配迭代 ~a ===\n" iter))
 
@@ -170,7 +171,8 @@
       (printf "变量数: ~a\n" (fn-liveness-num-vars liveness)))
 
     ;; 2. 构建干涉图（3 张分离的图）
-    (define mig (build-interference-graphs current-fn liveness #:abi abi))
+    (define mig (build-interference-graphs current-fn liveness
+                                           #:abi (abi-ban-fpr-regs abi fpr-temps)))
     (when (>= debug-level 2)
       (printf "干涉图:\n")
       (when (mig-gpr mig)
@@ -200,7 +202,18 @@
     (when debug?
       (printf "溢出寄存器: ~a\n" (pvector-length spilled)))
 
+    ;; FPR 溢出要的临时寄存器多于已禁用的: 多禁用几个, 重新着色
+    (define fpr-temps-needed
+      (if (> (pvector-length spilled) 0) (fpr-spill-temps-needed current-fn alloc-result) 0))
+
     (cond
+      [(and (> fpr-temps-needed (length fpr-temps)) (spill-allowed? spill-cfg))
+       (define pool (fpr-spill-temp-pool current-fn))
+       (when (< (length pool) fpr-temps-needed)
+         (error 'run-regalloc-pipeline
+                "函数 ~a 的 FPR 溢出要 ~a 个临时寄存器, v16-v31 里本函数没直接写出的只有 ~a 个"
+                (asm-function-name current-fn) fpr-temps-needed (length pool)))
+       (loop current-fn (add1 iter) (take pool fpr-temps-needed))]
       ;; 有溢出
       [(> (pvector-length spilled) 0)
        (cond
@@ -214,15 +227,17 @@
          [else
           (define rewritten-fn (rewrite-function current-fn/debug alloc-result
                                                   #:abi effective-abi
-                                                  #:abi-info-map abi-info-map))
-          (loop rewritten-fn (add1 iter))])]
+                                                  #:abi-info-map abi-info-map
+                                                  #:fpr-temps fpr-temps))
+          (loop rewritten-fn (add1 iter) fpr-temps)])]
 
       ;; 无溢出 - 完成
       [else
        ;; 4. 重写虚拟寄存器为物理寄存器
        (define rewritten-fn (rewrite-function current-fn/debug alloc-result
                                                #:abi effective-abi
-                                               #:abi-info-map abi-info-map))
+                                               #:abi-info-map abi-info-map
+                                               #:fpr-temps fpr-temps))
 
        ;; 5. 处理 save!/load! 指令
        (define sl-context (analyze-save-load rewritten-fn alloc-result

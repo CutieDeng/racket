@@ -208,3 +208,11 @@ LD64B/ST64B/ST64BV/ST64BV0 的 Xt 指 Xt..Xt+7，八个寄存器成组（`group?
 
 物理寄存器名不分大小写（GNU as 与 LLVM 都认 `X0`、`SP`、`V2.4S`、`P8/M`）；虚拟寄存器名仍区分。`b B1` 这类以寄存器名作标号的写法 clang 拒、GNU as 收，按验收规则（两者都收）不支持。names.rkt 不把落在寄存器 display 上的标号改成架构名，前端报错。
 
+
+## 10.2 溢出重写（评审 1 R5-1/2/3，2026-11-08）
+
+- R5-1：FPR 溢出的临时寄存器原取 v16-v23 中本指令没写出的，不看是否分给了别的虚拟寄存器。现在分配出现 FPR 溢出时，按一条指令同时用到的溢出 FPR 值的最多个数，从 v16-v31 中本函数没直接写出的取寄存器禁用、重新着色，重写只用这几个。
+- R5-2：无帧时 GPR 溢出到 NEON 寄存器，落脚的 d 寄存器另外避开分给 FPR 虚拟寄存器的（替换后才出现）与 FPR 溢出临时寄存器。
+- R5-3：重物化要求 def 是同一基本块里的一条链（恰好一条 MOVZ/MOVN 起头，其后只有 MOVK）。两条路径各自 MOVZ 时原先把两条连放，取到后一条的值。
+
+**实测**。评审的复现：fpr40all/fpr40 bad 8000→0、ne_34_20 8000→0、remat26/30/40 1000→0；review-2/e2e 的 SABAL、gather、gath2、PACIA、SCLAMP、BIC 输出按读写正确。crypto/asm 44/44（Apple、ELF）、ASMP_SCHED=1 44/44、example 38/38 与改前逐字节相同；regen.sh check 为既有两处 DRIFT（keccak、p256）；全套件 747 测 1 错（既有 gnu-writer 语料把 x86 .asm 当 AArch64 解析）。新增 test/regalloc-roles-e2e-test.rkt、test/regalloc-spill-native-test.rkt，use-def-test、mrs-grammar-test 补例。

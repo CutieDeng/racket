@@ -18,6 +18,8 @@
 
 (provide
   rewrite-function
+  fpr-spill-temps-needed
+  fpr-spill-temp-pool
   compute-frame-size
   compute-spill-slots
   format-spill-slots
@@ -129,6 +131,8 @@
 ;; 安全条件 (总是正确)：
 ;;   - 该虚拟寄存器被溢出且属 gpr；
 ;;   - 其所有 def 都是 movz/movn/movk 且除目的寄存器外无寄存器操作数；
+;;   - 这些 def 是同一基本块里的一条链: 恰好一条 movz/movn 起头, 其后只有 movk
+;;     (两条路径各自 movz 时, 值取决于走了哪条路, 重放不出来; 评审 1 R5-3)；
 ;;   - 其所有 def 位置 < 其所有 use 位置 (整条链先构建后使用，
 ;;     故重建完整链在任意使用点都等于原值)。
 
@@ -152,9 +156,11 @@
   (define def-info (make-hash))      ; reg-id -> (listof (cons pos ins))
   (define use-min (make-hash))       ; reg-id -> 最早 use 位置
   (define all-immediate (make-hash)) ; reg-id -> 是否所有 def 都是 immediate-mov
+  (define def-block (make-hash))     ; reg-id -> def 所在块 (多个块时为 'many)
   (define pos (box 0))
   (fn-for-each-block fn
     (lambda (block)
+      (define bb (basic-block-id block))
       (for ([ins (in-pvector (basic-block-instructions block))])
         (when (ast-ins? ins)
           (define p (unbox pos))
@@ -166,6 +172,7 @@
           (for ([rid (in-list def-ids)])
             (when (reg-id-virtual? rid)
               (hash-update! def-info rid (lambda (l) (cons (cons p ins) l)) '())
+              (hash-update! def-block rid (lambda (b) (if (equal? b bb) b 'many)) bb)
               (hash-update! all-immediate rid (lambda (b) (and b imm?)) #t)))
           (for ([uref (in-list (use-def-flat-uses ud))])
             (define rid (reg-ref->reg-id uref))
@@ -185,8 +192,12 @@
          (define sorted (sort defs < #:key car))
          (define max-def-pos (car (last sorted)))
          (define min-use (hash-ref use-min rid #f))
+         (define chain? (and (not (eq? (hash-ref def-block rid) 'many))
+                             (memq (ast-ins-mnemonic (cdar sorted)) '(movz movn))
+                             (for/and ([pi (in-list (cdr sorted))])
+                               (eq? (ast-ins-mnemonic (cdr pi)) 'movk))))
          (cond
-           [(and min-use (< max-def-pos min-use))
+           [(and chain? min-use (< max-def-pos min-use))
             (for ([pi (in-list sorted)]) (hash-set! remat-def-set (cdr pi) #t))
             (reg-om-set m rid (map cdr sorted))]
            [else m])]
@@ -215,7 +226,9 @@
 ;; 指令重写
 ;; ============================================================
 
-(define (rewrite-function fn alloc-result #:abi [abi arm64-abi] #:abi-info-map [abi-info-map #f])
+;; fpr-temps: FPR 溢出临时寄存器 (分配时已禁用, 见 fpr-spill-temps-needed)
+(define (rewrite-function fn alloc-result #:abi [abi arm64-abi] #:abi-info-map [abi-info-map #f]
+                          #:fpr-temps [fpr-temp-pool '(16 17 18 19 20 21 22 23)])
   (define assignment (alloc-result-assignment alloc-result))
   (define spilled-all (alloc-result-spilled alloc-result))
   (define coalesced (alloc-result-coalesced alloc-result))
@@ -248,10 +261,13 @@
   ;; 收集所有被调函数 clobber 的 FPR 寄存器（invoke-abi 视图）
   (define call-clobbered-fpr (collect-call-clobbered-fpr fn abi-info-map))
 
-  ;; NEON scratch 寄存器 (v16-v31)
-  ;; 排除：本函数使用的 + 被调函数会 clobber 的
+  ;; NEON scratch 寄存器 (v16-v31): 溢出的 GPR 整个函数都住在这里
+  ;; 排除：本函数直接写出的 + 被调函数会 clobber 的 + 分给 FPR 虚拟寄存器的
+  ;; (替换之后才出现, 评审 1 R5-2) + FPR 溢出临时寄存器
   (define unavailable-neon
-    (intbits-union used-neon-regs call-clobbered-fpr))
+    (intbits-union used-neon-regs call-clobbered-fpr
+                   (assigned-fpr-regs assignment abi)
+                   (for/fold ([bs intbits-empty]) ([r (in-list fpr-temp-pool)]) (intbits-set bs r))))
 
   (define available-neon-spill-regs
     (for/list ([i (in-range 16 32)]  ; v16-v31
@@ -309,7 +325,7 @@
              (equal? bb-key (bb-id-val (basic-block-id entry-block)))))
       (define new-block (rewrite-block block assignment coalesced spill-map abi
                                         spill-strategy neon-spill-map sp-adjustment
-                                        remat-map remat-def-set
+                                        remat-map remat-def-set fpr-temp-pool
                                         #:insert-fp-spill-prologue? insert-fp-spill-prologue?
                                         #:fp-spill-stack-size spill-stack-size))
       (intmap-set blocks bb-key new-block)))
@@ -397,6 +413,50 @@
                 (set! used (intbits-set used id)))))))))
   used)
 
+;; 分给虚拟寄存器的 FPR 物理编号
+(define (assigned-fpr-regs assignment abi)
+  (for/fold ([bs intbits-empty])
+            ([kv (in-reg-om assignment)]
+             #:when (eq? (reg-id-class (car kv)) 'fpr))
+    (define c (cdr kv))
+    (define n (if (reg-id? c) (reg-id-id c) (abi-color->reg abi 'fpr c)))
+    (if (exact-nonnegative-integer? n) (intbits-set bs n) bs)))
+
+;; ============================================================
+;; FPR 溢出临时寄存器 (评审 1 R5-1)
+;; ============================================================
+;; 溢出的 FPR 值在用到它的指令前装进临时寄存器、指令后从临时寄存器存回。临时寄存器
+;; 若也分给了别的虚拟寄存器, 装载就覆盖了仍活着的值。GPR 的 x16/x17 一直禁用;
+;; FPR 不常溢出, 一直禁用 8 个代价太大: 分配出现 FPR 溢出时, 按需要的个数从
+;; fpr-spill-temp-pool 取寄存器禁用, 重新着色 (pipeline.rkt), 重写时只用这几个。
+
+;; 一条指令同时用到的溢出 FPR 值的最多个数 (同一值读写共用一个临时寄存器)
+(define (fpr-spill-temps-needed fn alloc-result)
+  (define coalesced (alloc-result-coalesced alloc-result))
+  (define spilled
+    (for/fold ([m reg-om-empty])
+              ([r (in-pvector (alloc-result-spilled alloc-result))]
+               #:when (eq? (reg-id-class r) 'fpr))
+      (reg-om-set m r #t)))
+  (if (reg-om-empty? spilled)
+      0
+      (for*/fold ([k 0])
+                 ([kv (in-intmap-pairs (asm-function-blocks fn))]
+                  [ins (in-pvector (basic-block-instructions (cdr kv)))]
+                  #:when (ast-ins? ins))
+        (define ud (extract-use-def ins))
+        (define ids
+          (for*/list ([ref (in-list (append (use-def-flat-uses ud) (use-def-flat-defs ud)))]
+                      [rid (in-value (let ([r (reg-ref->reg-id ref)]) (reg-om-ref coalesced r r)))]
+                      #:when (reg-om-ref spilled rid #f))
+            rid))
+        (max k (length (remove-duplicates ids))))))
+
+;; 候选: v16-v31 (调用者保存, 不必入栈) 中本函数没有直接写出的
+(define (fpr-spill-temp-pool fn)
+  (define used (collect-used-neon-regs fn))
+  (for/list ([i (in-range 16 32)] #:unless (intbits-ref used i)) i))
+
 ;; 统计 GPR spills
 (define (count-gpr-spills spilled)
   (for/sum ([reg (in-pvector spilled)])
@@ -444,7 +504,7 @@
 
 (define (rewrite-block block assignment coalesced spill-map abi
                         spill-strategy neon-spill-map sp-adjustment
-                        remat-map remat-def-set
+                        remat-map remat-def-set fpr-temp-pool
                         #:insert-fp-spill-prologue? [insert-fp-spill-prologue? #f]
                         #:fp-spill-stack-size [fp-spill-stack-size 0])
   (define instructions (basic-block-instructions block))
@@ -463,7 +523,7 @@
          (define result*
            (rewrite-instruction ins result assignment coalesced spill-map abi
                                 spill-strategy neon-spill-map sp-adjustment
-                                remat-map))
+                                remat-map fpr-temp-pool))
          (if (and insert-fp-spill-prologue?
                   (not inserted-prologue?)
                   (> fp-spill-stack-size 0)
@@ -492,7 +552,7 @@
 
 (define (rewrite-instruction ins result assignment coalesced spill-map abi
                              spill-strategy neon-spill-map sp-adjustment
-                             remat-map)
+                             remat-map fpr-temp-pool)
   (define use-def (extract-use-def ins))
   (define uses (use-def-flat-uses use-def))
   (define defs (use-def-flat-defs use-def))
@@ -518,18 +578,18 @@
     [(or (not (null? loads-needed)) (not (null? stores-needed)) (not (null? remat-loads)))
      (rewrite-with-spill ins result assignment coalesced spill-map loads-needed stores-needed abi
                          spill-strategy neon-spill-map sp-adjustment
-                         remat-loads remat-map)]
+                         remat-loads remat-map fpr-temp-pool)]
     [else
      (define new-ins (substitute-registers ins assignment coalesced abi))
      (pvector-cons-right result new-ins)]))
 
 (define (rewrite-with-spill ins result assignment coalesced spill-map loads-needed stores-needed abi
                             spill-strategy neon-spill-map sp-adjustment
-                            remat-loads remat-map)
+                            remat-loads remat-map fpr-temp-pool)
   (define source-loc (ast-srcloc ins))
   ;; 临时寄存器池
-  ;; GPR: x16, x17 (IP registers)
-  ;; FPR: v16-v23 (caller-saved, not argument registers)
+  ;; GPR: x16, x17 (IP registers, 分配时禁用)
+  ;; FPR: fpr-temp-pool (分配时禁用, 见 fpr-spill-temps-needed)
   ;; 前几轮溢出重写已把本指令的部分操作数换成池中寄存器, 本轮须避开。
   ;; GPR 池用尽时 (如 madd 三个源都溢出) 借用本指令未出现的寄存器: 指令前
   ;; 压栈保存、存回之后弹栈恢复; FPR 池用尽时报错。
@@ -537,7 +597,7 @@
   (define-values (assigned-gpr _assigned-fpr)
     (physical-reg-numbers (substitute-registers ins assignment coalesced abi)))
   (define gpr-temps (remove* used-gpr '(16 17)))
-  (define fpr-temps (remove* used-fpr '(16 17 18 19 20 21 22 23)))
+  (define fpr-temps (remove* used-fpr fpr-temp-pool))
   (define borrow-candidates
     (remove* (append used-gpr assigned-gpr '(16 17))
              (append (range 0 16) (range 19 29))))
@@ -561,8 +621,9 @@
          [else (begin0 (car gpr-temps) (set! gpr-temps (cdr gpr-temps)))])]
       [(null? fpr-temps)
        (error 'rewrite-function
-              "指令 ~a 的溢出操作数超过可用的 FPR 临时寄存器 (v16-v23)"
-              (ast->string ins))]
+              "指令 ~a 的溢出操作数超过可用的 FPR 临时寄存器 (~a)"
+              (ast->string ins)
+              (string-join (map (lambda (r) (format "v~a" r)) fpr-temp-pool) ", "))]
       [else (begin0 (car fpr-temps) (set! fpr-temps (cdr fpr-temps)))]))
 
   (define load-temps

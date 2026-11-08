@@ -30,6 +30,7 @@
 
   ;; 构建
   build-interference-graphs
+  abi-ban-fpr-regs
 
   ;; 跨调用 clobber 并集 (clobber-aware 分配用)
   compute-clobber-union-map
@@ -168,6 +169,15 @@
   (abi-config (reg-class-ban-reg (abi-config-gpr abi) reg-num)
               (abi-config-fpr abi)
               (abi-config-pred abi)))
+
+;; 禁用一组 FPR (溢出临时寄存器, rewriter.rkt fpr-spill-temps-needed)
+(define (abi-ban-fpr-regs abi reg-nums)
+  (if (null? reg-nums)
+      abi
+      (abi-config (abi-config-gpr abi)
+                  (for/fold ([cfg (abi-config-fpr abi)]) ([r (in-list reg-nums)])
+                    (reg-class-ban-reg cfg r))
+                  (abi-config-pred abi))))
 
 (define (abi-unpreserve-gpr-reg abi reg-num)
   (abi-config (reg-class-unpreserve-reg (abi-config-gpr abi) reg-num)
