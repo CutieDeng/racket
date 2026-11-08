@@ -259,9 +259,21 @@
 (define (parser-frontend-impl-of who)
   (or (current-parser-frontend-impl)
       (error who "no implementation installed for parser/component/frontend.rkt (require driver/wiring.rkt)")))
-(define parse-file
-  (make-keyword-procedure
-   (lambda (kws kw-args . rest) (keyword-apply (parser-frontend-impl-parse-file (parser-frontend-impl-of 'parse-file)) kws kw-args rest))))
-(define parse-string
-  (make-keyword-procedure
-   (lambda (kws kw-args . rest) (keyword-apply (parser-frontend-impl-parse-string (parser-frontend-impl-of 'parse-string)) kws kw-args rest))))
+;; 带关键字的转发: 签名与实现相同 (没给的关键字不传, 缺省值只在实现里); 原先
+;; make-keyword-procedure + keyword-apply 收任意参数, 每次调用多一层 (评审 1 R4-6)
+(define absent (string->uninterned-symbol "absent"))
+;; 给出的关键字 (按关键字序, keyword-apply 要求) 与值
+(define (present-keywords . kw+vals)
+  (sort (let loop ([l kw+vals])
+          (cond [(null? l) '()]
+                [(eq? (cadr l) absent) (loop (cddr l))]
+                [else (cons (cons (car l) (cadr l)) (loop (cddr l)))]))
+        keyword<? #:key car))
+(define (parse-file path #:validate? [validate? absent] #:syntax [syntax-mode absent])
+  (define kvs (present-keywords '#:validate? validate? '#:syntax syntax-mode))
+  (keyword-apply (parser-frontend-impl-parse-file (parser-frontend-impl-of 'parse-file))
+                 (map car kvs) (map cdr kvs) (list path)))
+(define (parse-string str #:source [source absent] #:validate? [validate? absent] #:syntax [syntax-mode absent])
+  (define kvs (present-keywords '#:source source '#:validate? validate? '#:syntax syntax-mode))
+  (keyword-apply (parser-frontend-impl-parse-string (parser-frontend-impl-of 'parse-string))
+                 (map car kvs) (map cdr kvs) (list str)))

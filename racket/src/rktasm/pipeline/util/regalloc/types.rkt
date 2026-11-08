@@ -215,6 +215,9 @@
 (define (pipeline-types-impl-of who)
   (or (current-pipeline-types-impl)
       (error who "no implementation installed for pipeline/component/regalloc/types.rkt (require driver/wiring.rkt)")))
-(define make-reg-group
-  (make-keyword-procedure
-   (lambda (kws kw-args . rest) (keyword-apply (pipeline-types-impl-make-reg-group (pipeline-types-impl-of 'make-reg-group)) kws kw-args rest))))
+;; 带关键字的转发: 签名与实现相同 (没给的关键字不传, 缺省值只在实现里); 原先
+;; make-keyword-procedure + keyword-apply 收任意参数, 每次调用多一层 (评审 1 R4-6)
+(define absent (string->uninterned-symbol "absent"))
+(define (make-reg-group members #:alignment [alignment absent])
+  (define f (pipeline-types-impl-make-reg-group (pipeline-types-impl-of 'make-reg-group)))
+  (if (eq? alignment absent) (f members) (f members #:alignment alignment)))
