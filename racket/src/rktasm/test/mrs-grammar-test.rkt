@@ -123,6 +123,22 @@
                     "fmlalb v1.8h, v1.16b, v7.b[16]" "ldr za[w12, 1], [sp]")])
        (check-false (validates? l) l)))
 
+   ;; 字段与选项共用的数 (元素下标、MSR 立即数): 原先不查范围 (clang -march=armv9.4-a 判定)
+   (test-case "选项共用字段的数"
+     (for ([l (list "ins v0.d[1], x1" "mov v0.b[15], w1" "umov w0, v1.s[3]" "mov w0, v1.s[3]"
+                    "smov x0, v1.h[7]" "ins v0.s[1], v1.s[3]" "dup v0.8h, v1.h[7]" "dup b0, v1.b[15]"
+                    "mov s0, v1.s[3]" "dup z0.b, z1.b[63]" "dup z0.s, z1.s[15]" "dup z0.q, z1.q[3]"
+                    "mov z0.d, z1.d[7]" "msr daifset, #15" "msr spsel, #15" "msr pan, #15"
+                    "msr allint, #1" "msr svcrsm, #1")])
+       (check-true (validates? l) l))
+     (for ([l (list "ins v0.d[2], x1" "mov v0.b[16], w1" "umov w0, v1.s[4]" "mov w0, v1.s[4]"
+                    "umov x0, v1.d[2]" "smov x0, v1.h[8]" "ins v0.s[1], v1.s[4]" "ins v0.d[1], v1.d[2]"
+                    "dup v0.8h, v1.h[8]" "dup b0, v1.b[16]" "mov s0, v1.s[4]" "dup z0.b, z1.b[64]"
+                    "dup z0.s, z1.s[16]" "dup z0.d, z1.d[8]" "dup z0.q, z1.q[4]" "mov z0.s, z1.s[16]"
+                    "msr daifset, #16" "msr spsel, #16" "msr pan, #16" "msr allint, #2" "msr pm, #2"
+                    "msr svcrsm, #2" "msr svcrsmza, #2")])
+       (check-false (validates? l) l)))
+
    (test-case "按编码的读写角色 (roles.rkt)"
      (for ([c (list
                ;; 字段名

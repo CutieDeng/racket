@@ -285,6 +285,25 @@
     [(and (equal? d "<Zk>") (equal? fields '("K" "Zk")))
      (lambda (b v) (and (not (or (<= 20 v 23) (<= 28 v 31)))
                         (format "<Zk> 须为 z20-z23 或 z28-z31, 实际 z~a" v)))]
+    ;; 元素下标, 字段与元素大小选项共用 (大小标记之上的位为下标; MRS 的选项规则名
+    ;; 只部分带位串, 别名的固定位也不全, 按 ARM ARM 的范围写):
+    ;;   AdvSIMD 复制 (INS/UMOV/SMOV/DUP 元素与别名 MOV; imm5、imm4): 下标所在的
+    ;;   寄存器为 128 位, [0, 128/元素位数 - 1]
+    ;;   SVE DUP (indexed) 的 imm2:tsz: [0, 512/元素位数 - 1]
+    [(and (regexp-match? #rx"^simd_dp/(asimdins|asisdone)$" (ctx-group c))
+          (member d '("<index>" "<index1>" "<index2>")))
+     (define es (element-sizes c))
+     (if (null? es) 'skip (range 0 (sub1 (quotient 128 (apply min es)))))]
+    [(and (equal? fields '("imm2" "tsz")) (equal? d "<imm>"))
+     (define es (element-sizes c))
+     (if (null? es) 'skip (range 0 (sub1 (quotient 512 (apply min es)))))]
+    ;; MSR (immediate): 立即数在 CRm; ALLINT、PM、SVCRSM/SVCRZA/SVCRSMZA 的 CRm<3:1>
+    ;; 是字段编码的一部分, 立即数只有 CRm<0> (ARM ARM)。MRS 的 <pstatefield> 候选不带位串
+    [(and (equal? (ctx-group c) "control/pstate") (equal? d "<imm>"))
+     (define field (for/first ([x (in-list (ctx-binds c))]
+                               #:when (equal? (binding-display x) "<pstatefield>"))
+                     (binding-text x)))
+     (if (member field '("allint" "pm" "svcrsm" "svcrza" "svcrsmza")) (range 0 1) (range 0 15))]
     ;; 按元素 (AdvSIMD by-element): 下标与 Vm 分字段
     [(element-index-split c)
      => (lambda (split)
@@ -491,10 +510,12 @@
               [msg (in-value
                     (if rule
                         (rule b v)
-                        ;; 默认: 字段可变位 (选项决定的共用字段不算)
-                        (let* ([w (for/sum ([f (in-list fields)]
-                                            #:unless (shared-with-choice? c f b))
-                                    (free-bits c f))]
+                        ;; 默认: 字段可变位 (选项决定的共用字段不算; 字段全与选项共用时
+                        ;; 取全部可变位为上限, 确切的范围由上面的规则给)
+                        (let* ([own (for/sum ([f (in-list fields)]
+                                              #:unless (shared-with-choice? c f b))
+                                      (free-bits c f))]
+                               [w (if (> own 0) own (for/sum ([f (in-list fields)]) (free-bits c f)))]
                                [signed? (binding-signed? b)]
                                [lo (if signed? (- (expt 2 (max 0 (sub1 w)))) 0)]
                                [hi (if signed? (sub1 (expt 2 (max 0 (sub1 w)))) (sub1 (expt 2 w)))])
