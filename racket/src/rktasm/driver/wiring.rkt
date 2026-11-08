@@ -5,16 +5,17 @@
 ;;
 ;;   default-config           唯一的默认配置; 数据文件路径在这里用 define-runtime-path 给出
 ;;   config-from-environment  读环境变量 (ASMP_*、RKTASM_*), 覆盖到配置上; 环境变量只在这里读
-;;                            (ASMP_SCHED_MODEL 在这里装载模型文件, 找不到时报错)
+;;                            (ASMP_SCHED_MODEL 在这里装载模型文件)
 ;;   options-from-environment 一次汇编的选项里与旗标等价的环境变量 (ASMP_SCHED、ASMP_SCHED_ONLY)
 ;;   make-system              配置 -> 系统: 逐个调用组件的构造函数
+;; 前两个查完全部变量后把不合法的值一次报告为 exn:fail:rktasm:config (system/util/config.rkt)。
 ;;
-;; 本模块实例化时把 (make-system (config-from-environment default-config)) 设为
-;; current-system 的值: 这是进程的默认系统 (在任何工作线程创建之前); 任何作用域可以用
+;; 本模块实例化时把 (make-system default-config) 设为 current-system 的值: 这是进程的默认
+;; 系统 (在任何工作线程创建之前), 不读环境变量, 所以 require 本模块不因环境变量失败; 要按
+;; 环境变量配置的入口 (driver/as.rkt) 自己调用 config-from-environment。任何作用域可以用
 ;; call-with-system 换成别的系统。入口 (driver/*)、用到组件的测试与基准 require 本模块。
 
 (require racket/runtime-path
-         racket/match
          racket/set
          racket/string
          (only-in "../assembler/util/options.rkt" as-options as-options-scheduler-all? as-options-scheduler-only)
@@ -94,75 +95,125 @@
    (x86-spec-config x86-data-dir)))
 
 ;; ============================================================
-;; 环境变量 (名字与含义同 9a48587076 时组件里的 getenv: 设了即生效, 值按下面解析)
+;; 环境变量 (名字与含义同 9a48587076 时组件里的 getenv)
 ;; ============================================================
+;;
+;; 两个函数都先查完全部变量, 有不合法的值时抛 exn:fail:rktasm:config (system/util/config.rkt),
+;; 列出每一条; 不退回默认值。取值:
+;;   开关 (ASMP_NO_*、ASMP_SCHED_IDENTITY、_DEBUG、_PRESSURE、_NOMEMDIS、ASMP_SCHED)  1; 不设即关
+;;   ASMP_SCHED_PORTS                    0 | 1
+;;   RKTASM_VALIDATOR、RKTASM_USEDEF      mrs | legacy | compare
+;;   ASMP_SCHED_PRIO                     cp | pmin | blend
+;;   ASMP_CRIT_WEIGHT                    实数
+;;   ASMP_SCHED_ISSUE                    正整数
+;;   ASMP_SCHED_MAXDIST、ASMP_SCHED_PLIMIT 非负整数
+;;   ASMP_SCHED_MODEL                    模型名或路径 (装载成功)
+;;   ASMP_SCHED_ONLY                     逗号分隔的函数名, 不含空名
+
+;; 读变量的小工具: 未设时取 default; 值不合法时记一条问题 (problem!) 并取 default
+(define (make-env-reader problem!)
+  ;; choices: (("值" . 结果) ...)
+  (define (choice name choices default
+                  [reason (format "可选: ~a" (string-join (map car choices) ", "))])
+    (define text (getenv name))
+    (cond
+      [(not text) default]
+      [(assoc text choices) => cdr]
+      [else (problem! name text reason) default]))
+  ;; ok?: 数的条件, expected: 说明
+  (define (number name ok? expected default)
+    (define text (getenv name))
+    (define n (and text (string->number text 10)))
+    (cond
+      [(not text) default]
+      [(and n (ok? n)) n]
+      [else (problem! name text (format "应为~a" expected)) default]))
+  (values choice number))
+
+(define switch-reason "开关只取 1 (不设即关)")
+
+(define (collect-problems proc)
+  (define problems '())
+  (define (problem! name text reason)
+    (set! problems (cons (config-problem name text reason) problems)))
+  (define result (proc problem!))
+  (unless (null? problems)
+    (raise-config-error (reverse problems)))
+  result)
 
 (define (config-from-environment cfg)
-  (define (set? name) (and (getenv name) #t))
-  (define (number-of name default) (let ([e (getenv name)]) (if e (string->number e) default)))
-  (define (mode-of name default)
-    (match (getenv name)
-      [#f default]
-      ["legacy" 'legacy]
-      ["compare" 'compare]
-      [_ 'mrs]))
-  (define validator (system-config-syntax-validator cfg))
-  (define use-def (system-config-semantic-use-def cfg))
-  (define pipeline (system-config-pipeline-pipeline cfg))
-  (define allocator (system-config-pipeline-allocator cfg))
-  (define schedule (system-config-pipeline-schedule cfg))
-  (struct-copy
-   system-config cfg
-   [syntax-validator
-    (struct-copy syntax-validator-config validator
-                 [mode (mode-of "RKTASM_VALIDATOR" (syntax-validator-config-mode validator))])]
-   [semantic-use-def
-    (struct-copy semantic-use-def-config use-def
-                 [mode (mode-of "RKTASM_USEDEF" (semantic-use-def-config-mode use-def))])]
-   [pipeline-pipeline
-    (struct-copy pipeline-pipeline-config pipeline
-                 [remat-split? (and (not (set? "ASMP_NO_REMAT"))
-                                    (pipeline-pipeline-config-remat-split? pipeline))])]
-   [pipeline-allocator
-    (struct-copy pipeline-allocator-config allocator
-                 [clobber-union? (and (not (set? "ASMP_NO_CLOB"))
-                                      (pipeline-allocator-config-clobber-union? allocator))]
-                 [bias? (and (not (set? "ASMP_NO_BIAS"))
-                             (pipeline-allocator-config-bias? allocator))]
-                 [criticality-weight
-                  (number-of "ASMP_CRIT_WEIGHT" (pipeline-allocator-config-criticality-weight allocator))])]
-   [pipeline-schedule
-    (struct-copy pipeline-schedule-config schedule
-                 [model (let ([e (getenv "ASMP_SCHED_MODEL")])
-                          (if e (load-sched-model e sched-model-dir) (pipeline-schedule-config-model schedule)))]
-                 [identity? (or (set? "ASMP_SCHED_IDENTITY") (pipeline-schedule-config-identity? schedule))]
-                 [issue-width (number-of "ASMP_SCHED_ISSUE" (pipeline-schedule-config-issue-width schedule))]
-                 [ports? (match (getenv "ASMP_SCHED_PORTS")
-                           [#f (pipeline-schedule-config-ports? schedule)]
-                           ["0" #f]
-                           [_ #t])]
-                 [max-distance (number-of "ASMP_SCHED_MAXDIST" (pipeline-schedule-config-max-distance schedule))]
-                 [priority (match (getenv "ASMP_SCHED_PRIO")
-                             [#f (pipeline-schedule-config-priority schedule)]
-                             ["pmin" 'pmin]
-                             ["blend" 'blend]
-                             [_ 'cp])]
-                 [pressure-limit (number-of "ASMP_SCHED_PLIMIT" (pipeline-schedule-config-pressure-limit schedule))]
-                 [mem-disambiguation? (and (not (set? "ASMP_SCHED_NOMEMDIS"))
-                                           (pipeline-schedule-config-mem-disambiguation? schedule))]
-                 [debug? (or (set? "ASMP_SCHED_DEBUG") (pipeline-schedule-config-debug? schedule))]
-                 [pressure-report? (or (set? "ASMP_SCHED_PRESSURE")
-                                       (pipeline-schedule-config-pressure-report? schedule))])]))
+  (collect-problems
+   (lambda (problem!)
+     (define-values (choice number) (make-env-reader problem!))
+     (define (mode name default) (choice name '(("mrs" . mrs) ("legacy" . legacy) ("compare" . compare)) default))
+     ;; 开关: 设为 1 时取 on, 不设取 default
+     (define (switch name on default) (choice name `(("1" . ,on)) default switch-reason))
+     (define validator (system-config-syntax-validator cfg))
+     (define use-def (system-config-semantic-use-def cfg))
+     (define pipeline (system-config-pipeline-pipeline cfg))
+     (define allocator (system-config-pipeline-allocator cfg))
+     (define schedule (system-config-pipeline-schedule cfg))
+     (define model
+       (let ([text (getenv "ASMP_SCHED_MODEL")]
+             [default (pipeline-schedule-config-model schedule)])
+         (if text
+             (with-handlers ([exn:fail? (lambda (e) (problem! "ASMP_SCHED_MODEL" text (exn-message e)) default)])
+               (load-sched-model text sched-model-dir))
+             default)))
+     (struct-copy
+      system-config cfg
+      [syntax-validator
+       (struct-copy syntax-validator-config validator
+                    [mode (mode "RKTASM_VALIDATOR" (syntax-validator-config-mode validator))])]
+      [semantic-use-def
+       (struct-copy semantic-use-def-config use-def
+                    [mode (mode "RKTASM_USEDEF" (semantic-use-def-config-mode use-def))])]
+      [pipeline-pipeline
+       (struct-copy pipeline-pipeline-config pipeline
+                    [remat-split? (switch "ASMP_NO_REMAT" #f (pipeline-pipeline-config-remat-split? pipeline))])]
+      [pipeline-allocator
+       (struct-copy pipeline-allocator-config allocator
+                    [clobber-union? (switch "ASMP_NO_CLOB" #f (pipeline-allocator-config-clobber-union? allocator))]
+                    [bias? (switch "ASMP_NO_BIAS" #f (pipeline-allocator-config-bias? allocator))]
+                    [criticality-weight
+                     (number "ASMP_CRIT_WEIGHT" rational? "实数"
+                             (pipeline-allocator-config-criticality-weight allocator))])]
+      [pipeline-schedule
+       (struct-copy pipeline-schedule-config schedule
+                    [model model]
+                    [identity? (switch "ASMP_SCHED_IDENTITY" #t (pipeline-schedule-config-identity? schedule))]
+                    [issue-width (number "ASMP_SCHED_ISSUE" exact-positive-integer? "正整数"
+                                         (pipeline-schedule-config-issue-width schedule))]
+                    [ports? (choice "ASMP_SCHED_PORTS" '(("0" . #f) ("1" . #t))
+                                    (pipeline-schedule-config-ports? schedule))]
+                    [max-distance (number "ASMP_SCHED_MAXDIST" exact-nonnegative-integer? "非负整数"
+                                          (pipeline-schedule-config-max-distance schedule))]
+                    [priority (choice "ASMP_SCHED_PRIO" '(("cp" . cp) ("pmin" . pmin) ("blend" . blend))
+                                      (pipeline-schedule-config-priority schedule))]
+                    [pressure-limit (number "ASMP_SCHED_PLIMIT" exact-nonnegative-integer? "非负整数"
+                                            (pipeline-schedule-config-pressure-limit schedule))]
+                    [mem-disambiguation? (switch "ASMP_SCHED_NOMEMDIS" #f
+                                                 (pipeline-schedule-config-mem-disambiguation? schedule))]
+                    [debug? (switch "ASMP_SCHED_DEBUG" #t (pipeline-schedule-config-debug? schedule))]
+                    [pressure-report? (switch "ASMP_SCHED_PRESSURE" #t
+                                              (pipeline-schedule-config-pressure-report? schedule))])]))))
 
 ;; --sched 与 ASMP_SCHED=1 等价, --sched-only 与 ASMP_SCHED_ONLY=fn1,fn2 等价 (取并集)
 (define (options-from-environment opts)
-  (define only (getenv "ASMP_SCHED_ONLY"))
-  (struct-copy as-options opts
-               [scheduler-all? (or (as-options-scheduler-all? opts) (and (getenv "ASMP_SCHED") #t))]
-               [scheduler-only (if only
-                                   (set-union (as-options-scheduler-only opts)
-                                              (list->set (map string->symbol (string-split only ","))))
-                                   (as-options-scheduler-only opts))]))
+  (collect-problems
+   (lambda (problem!)
+     (define-values (choice _number) (make-env-reader problem!))
+     (define only
+       (let ([text (getenv "ASMP_SCHED_ONLY")])
+         (cond
+           [(not text) '()]
+           [(member "" (string-split text "," #:trim? #f))
+            (problem! "ASMP_SCHED_ONLY" text "应为逗号分隔的函数名, 不含空名")
+            '()]
+           [else (map string->symbol (string-split text ","))])))
+     (struct-copy as-options opts
+                  [scheduler-all? (choice "ASMP_SCHED" '(("1" . #t)) (as-options-scheduler-all? opts) switch-reason)]
+                  [scheduler-only (set-union (as-options-scheduler-only opts) (list->set only))]))))
 
 ;; ============================================================
 ;; 系统
@@ -193,5 +244,6 @@
     'syntax-validator     (make-syntax-validator-implementation (system-config-syntax-validator cfg))
     'x86-spec             (make-x86-spec-implementation (system-config-x86-spec cfg)))))
 
-;; 进程的默认系统
-(current-system (make-system (config-from-environment default-config)))
+;; 进程的默认系统: 只用 default-config, 不读环境变量 (读环境变量的入口自己调用
+;; config-from-environment, 错误在那次调用里抛出, 不在 require 本模块时)
+(current-system (make-system default-config))

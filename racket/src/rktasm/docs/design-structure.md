@@ -196,7 +196,7 @@
 
 ## 5. 接口（P3；2026-11-08 起为 `docs/system-design.md` 的系统）
 
-被别的组件调用的组件 T（util 为 U）：U 里 `(define-interface <名> 字段 …)`（`system/util/interface.rkt`）生成 `<名>-impl` 结构与与字段同名的转发函数；转发函数每次调用从当前系统取实现，`(system-ref (current-system) '<名>)`，没有时报错，指出接口名与「系统未装配」。T 导出构造函数 `make-<名>-implementation`（节配置 → 实现；没有配置的组件不带参数），缓存每个实例一份。调用方组件 require U。`driver/wiring.rkt` 是组装层：`default-config`、`config-from-environment`、`make-system`；被 require 时把 `(make-system (config-from-environment default-config))` 设为 `current-system` 的值（进程的默认系统），任何作用域可以用 `call-with-system` 换成别的系统（`test/system-test.rkt` 在同一进程里用两个调度模型）。用到组件的测试、基准与脚本 require wiring。
+被别的组件调用的组件 T（util 为 U）：U 里 `(define-interface <名> 字段 …)`（`system/util/interface.rkt`）生成 `<名>-impl` 结构与与字段同名的转发函数；转发函数每次调用从当前系统取实现，`(system-ref (current-system) '<名>)`，没有时报错，指出接口名与「系统未装配」。T 导出构造函数 `make-<名>-implementation`（节配置 → 实现；没有配置的组件不带参数），缓存每个实例一份。调用方组件 require U。`driver/wiring.rkt` 是组装层：`default-config`、`config-from-environment`、`make-system`；被 require 时把 `(make-system default-config)` 设为 `current-system` 的值（进程的默认系统，不读环境变量；`docs/system-design.md` §6），任何作用域可以用 `call-with-system` 换成别的系统（`test/system-test.rkt` 在同一进程里用两个调度模型）。用到组件的测试、基准与脚本 require wiring。
 
 2026-11-04 至 11-08 的做法（每个接口一个手写的结构、一个 `current-<名>-impl` 参数、一个查找函数、每字段一个转发函数，wiring 把单例 `<名>-implementation` 装进 21 个参数）已被取代；手写的 215 行接口样板删除。
 

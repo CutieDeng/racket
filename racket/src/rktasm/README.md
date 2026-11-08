@@ -113,6 +113,18 @@ racket cli/as.rkt -v example/009-deflate-fixed-fast.d
 
 完整列表见 `racket cli/as.rkt --help`。
 
+### 退出码与配置错误
+
+| 退出码 | 含义 |
+|------|------|
+| 0 | 成功 |
+| 1 | 汇编有错误（解析、校验、CFG、寄存器分配等，含「编译器错误」），或命令行本身不合法（未知选项、缺参数） |
+| 2 | 配置错误：环境变量或选项的值不合法（如 `ASMP_SCHED_ISSUE=abc`、`--sched-model nosuch`、`-S nosuch`） |
+
+配置在汇编开始前建好：全部环境变量与选项的值都检查完后，每条问题向标准错误打印一行
+`配置错误: <设置>=<值>: <原因>`，以 2 退出，不做任何汇编。环境变量（`ASMP_*`、`RKTASM_*`）与它们接受的值见
+`docs/system-design-params.md` §3；在进程内调用时，配置错误是异常 `exn:fail:rktasm:config`（`docs/system-design.md` §6）。
+
 ### 运行测试
 
 ```bash
