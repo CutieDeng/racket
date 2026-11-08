@@ -11,6 +11,8 @@
 
 (require "../../../semantic/util/control-flow.rkt"
          "../../../semantic/util/use-def.rkt"
+         (only-in "../../../grammar/util/use-def.rkt" instruction-effects/cached)
+         (only-in "../../../grammar/util/effects.rkt" effects-exclusive? effects-memory)
          "../../../parser/util/ast.rkt"
          "liveness.rkt"
          "types.rkt"
@@ -433,6 +435,14 @@
                                         g
                                         (add-undirected-edge g def-idx live-class-idx))))))))))
 
+              ;; 同一条指令里不能同号的寄存器 (ARM ARM 的 CONSTRAINED UNPREDICTABLE),
+              ;; def 与 live-out 的边管不到: 之后不再用的写不在 live-out 里, 在本指令
+              ;; 死去的读也不在。两个写两两不同号 (LDP/LDXP 的一对、回写的基址与数据、
+              ;; MOPS 的三个寄存器); 独占存储的状态寄存器 (先写) 与本指令的读不同号。
+              (define g-with-same-ins-interference
+                (add-same-instruction-edges g-with-def-interference ins defs uses
+                                            class-reg-index class))
+
               ;; 更新活跃集
               (define live-after-def
                 (for/fold ([l live])
@@ -448,10 +458,39 @@
                   (define idx (reg-om-ref (fn-liveness-reg-index liveness) use-id #f))
                   (if idx (intbits-set l idx) l)))
 
-              (values g-with-def-interference live-after-use))
+              (values g-with-same-ins-interference live-after-use))
             (values g live))))
 
     block-g))
+
+;; 独占存储 (STXR/STLXR/STXP/STLXP ...): 编码的效果, 没有编码匹配时按助记符
+(define (store-exclusive? ins)
+  (define eff (instruction-effects/cached ins))
+  (if eff
+      (and (effects-exclusive? eff) (eq? (effects-memory eff) 'store))
+      (and (memq (ast-ins-mnemonic ins) '(stxr stlxr stxrb stxrh stlxrb stlxrh stxp stlxp)) #t)))
+
+;; 同一条指令的 defs 两两加边; 独占存储再加 def 与各 use 的边。只连本类、不同节点,
+;; 两端都是物理寄存器的不连 (预着色, 本来就不同号)
+(define (add-same-instruction-edges g ins defs uses class-reg-index class)
+  (define (index-of ref)
+    (define id (reg-ref->reg-id ref))
+    (and (eq? (reg-id-class id) class)
+         (let ([idx (reg-om-ref class-reg-index id #f)])
+           (and idx (cons idx (reg-id-physical? id))))))
+  (define def-ids (filter values (map index-of defs)))
+  (define pairs
+    (append
+     (for*/list ([a (in-list def-ids)] [b (in-list def-ids)] #:when (< (car a) (car b))) (cons a b))
+     (if (and (pair? def-ids) (store-exclusive? ins))
+         (for*/list ([a (in-list def-ids)] [b (in-list (filter values (map index-of uses)))]) (cons a b))
+         '())))
+  (for/fold ([g g]) ([p (in-list pairs)])
+    (define a (car p))
+    (define b (cdr p))
+    (if (or (= (car a) (car b)) (and (cdr a) (cdr b)))
+        g
+        (add-undirected-edge g (car a) (car b)))))
 
 ;; ============================================================
 ;; 辅助函数
