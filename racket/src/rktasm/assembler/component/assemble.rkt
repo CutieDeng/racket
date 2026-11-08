@@ -7,8 +7,8 @@
 ;;   assemble        库入口 (构建工具、测试): 关键字参数 -> 退出码, 异常照常抛出
 ;;   run-assembler   文件表 + as-options -> 退出码 (0 成功, 1 有错误), 异常照常抛出
 ;;   run-assembler/cli  命令行 (driver/as.rkt): 同上, 未处理的异常打印为「编译器错误」返回 1
-;; 别的模块经已有参数读取的设置 (abi-config-path、default-abi-name、current-sched-model、
-;; current-source-comments) 在这里按 as-options parameterize 装上。
+;; 别的模块经已有参数读取的设置 (abi-config-path、default-abi-name、current-source-comments)
+;; 在这里按 as-options parameterize 装上。组件 (调度模型等) 来自当前系统 (docs/system-design.md)。
 
 (require "../util/options.rkt"
          "../util/diagnostics.rkt"
@@ -19,7 +19,6 @@
          "../../semantic/util/control-flow.rkt"
          "../../semantic/util/public-abi.rkt"
          "../../pipeline/util/pipeline.rkt"
-         "../../pipeline/util/sched-model.rkt"
          "../../pipeline/util/regalloc/types.rkt"
          "../../pipeline/util/regalloc/liveness.rkt"
          "../../pipeline/util/regalloc/interference.rkt"
@@ -75,7 +74,6 @@
 (define (run-assembler input-files opts)
   (parameterize ([abi-config-path (or (as-options-abi-config opts) (abi-config-path))]
                  [default-abi-name (or (as-options-default-abi opts) (default-abi-name))]
-                 [current-sched-model (or (as-options-sched-model opts) (current-sched-model))]
                  [current-source-comments (if (as-options-keep-comments? opts)
                                               (make-hash)
                                               (current-source-comments))])

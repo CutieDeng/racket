@@ -4,9 +4,9 @@
 ;;
 ;; as-options 是不可变结构: 命令行 (driver/as.rkt) 从 default-as-options 起逐个旗标
 ;; struct-copy, 库入口 assemble (assembler/component/assemble.rkt) 由关键字参数构造。
-;; 别的模块经已有参数读取的设置 (abi-config-path、default-abi-name、current-sched-model、
-;; current-source-comments) 由组件按本结构 parameterize 装上; 字段为 #f 时沿用调用方
-;; 当前的参数值。
+;; 别的模块经已有参数读取的设置 (abi-config-path、default-abi-name、current-source-comments)
+;; 由组件按本结构 parameterize 装上; 字段为 #f 时沿用调用方当前的参数值。组件的配置
+;; (调度模型等) 不在这里, 在系统配置 (system/util/config.rkt, docs/system-design.md §2.4)。
 
 (require racket/list
          racket/set
@@ -37,7 +37,6 @@
    ;; 调度
    scheduler-all?             ; --sched: 调度全部函数
    scheduler-only             ; (setof symbol): --sched-only
-   sched-model                ; #f (沿用 current-sched-model) | sched-model: --sched-model
    ;; 语法
    input-syntax               ; 'sexp | 'gnu | 'auto
    asm-syntax                 ; 'gnu | 'apple
@@ -85,7 +84,6 @@
               #f                   ; keep-comments?
               #f                   ; scheduler-all?
               (set)                ; scheduler-only
-              #f                   ; sched-model
               'sexp                ; input-syntax
               'gnu                 ; asm-syntax
               #f                   ; emit-cfi?

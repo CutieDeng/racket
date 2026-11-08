@@ -7,6 +7,7 @@
 
 (provide (struct-out sched-model)
          datum->sched-model
+         builtin-apple-m
          current-sched-model
          model-latency
          model-port
@@ -80,6 +81,8 @@
       (crypto . 1) (ld . 3) (st . 2) (mul . 2) (simd . 4) (int . 6)))
    'builtin))
 
+;; 调度时的模型: 调度组件按自己的节配置 (system/util/config.rkt) parameterize;
+;; 初值为内置 apple-m (crypto/asm/gen/gw.rkt 读它做静态成本估算)
 (define current-sched-model (make-parameter builtin-apple-m))
 
 (define (model-latency m mnem)

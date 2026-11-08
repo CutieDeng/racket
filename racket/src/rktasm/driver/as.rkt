@@ -8,8 +8,10 @@
 ;;
 ;; 用法: racket cli/as.rkt [options] <input-file> ...
 ;;
-;; 本文件只把命令行读成 as-options (assembler/util/options.rkt) 并调用
-;; run-assembler/cli (assembler/component/assemble.rkt), 以其返回值退出。
+;; 本文件只把命令行与环境变量读成系统配置 (system/util/config.rkt, 组件的配置) 与
+;; as-options (assembler/util/options.rkt, 一次汇编的选项), 在由配置组装的系统里
+;; (driver/wiring.rkt 的 make-system, call-with-system) 调用 run-assembler/cli
+;; (assembler/component/assemble.rkt), 以其返回值退出。
 ;; 阶段: parse → validate → cfg → regalloc → emit
 ;;
 ;; 示例:
@@ -21,6 +23,8 @@
 
 (require "../assembler/component/assemble.rkt"
          (only-in "../pipeline/component/sched-model.rkt" load-sched-model)
+         "../system/util/system.rkt"
+         "../system/util/config.rkt"
          racket/cmdline
          racket/set
          racket/string)
@@ -58,13 +62,17 @@
 ;; ============================================================
 
 (module+ main
-  ;; 环境变量 (driver/wiring.rkt), 再按旗标逐个 struct-copy 进 opts
+  ;; 环境变量 (driver/wiring.rkt; ASMP_SCHED_MODEL 选调度模型, --sched-model 旗标在其后
+  ;; 解析, 优先生效), 再按旗标逐个 struct-copy 进 config 与 opts
+  (define config (config-from-environment default-config))
   (define opts (options-from-environment default-as-options))
   (define-syntax-rule (set-option! field value)
     (set! opts (struct-copy as-options opts [field value])))
-  ;; 环境变量选择调度模型（--sched-model 旗标在其后解析，优先生效）
-  (let ([e (getenv "ASMP_SCHED_MODEL")])
-    (when e (set-option! sched-model (load-sched-model e sched-model-dir))))
+  (define (set-sched-model! model)
+    (define section (system-config-pipeline-schedule config))
+    (set! config (struct-copy system-config config
+                              [pipeline-schedule (struct-copy pipeline-schedule-config section
+                                                              [model model])])))
   (define input-files
     (command-line
      #:program "as"
@@ -126,7 +134,7 @@
      [("--sched-model")
       model
       "调度器微架构模型：data/<name>.rktd 的名字或文件路径 (默认 apple-m)"
-      (set-option! sched-model (load-sched-model model sched-model-dir))]
+      (set-sched-model! (load-sched-model model sched-model-dir))]
 
      #:multi
      [("-v" "--verbose")
@@ -256,4 +264,5 @@
      #:args input-files
      input-files))
 
-  (exit (run-assembler/cli input-files opts)))
+  (exit (call-with-system (make-system config)
+                          (lambda () (run-assembler/cli input-files opts)))))

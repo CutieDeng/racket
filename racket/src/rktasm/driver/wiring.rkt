@@ -5,6 +5,7 @@
 ;;
 ;;   default-config           唯一的默认配置; 数据文件路径在这里用 define-runtime-path 给出
 ;;   config-from-environment  读环境变量 (ASMP_*、RKTASM_*), 覆盖到配置上; 环境变量只在这里读
+;;                            (ASMP_SCHED_MODEL 在这里装载模型文件, 找不到时报错)
 ;;   options-from-environment 一次汇编的选项里与旗标等价的环境变量 (ASMP_SCHED、ASMP_SCHED_ONLY)
 ;;   make-system              配置 -> 系统: 逐个调用组件的构造函数
 ;;
@@ -17,6 +18,8 @@
          racket/set
          racket/string
          (only-in "../assembler/util/options.rkt" as-options as-options-scheduler-all? as-options-scheduler-only)
+         (only-in "../pipeline/util/sched-model.rkt" builtin-apple-m)
+         (only-in "../pipeline/component/sched-model.rkt" load-sched-model)
          "../system/util/system.rkt"
          "../system/util/config.rkt"
          (only-in "../codegen/component/emit.rkt" make-codegen-emit-implementation)
@@ -78,7 +81,8 @@
    (semantic-use-def-config 'mrs (build-path semantic-data-dir "use-def-patterns.rktd"))
    (pipeline-pipeline-config #t '(virtual-name-format cross-class-naming memory-base-width))
    (pipeline-allocator-config #f #t #t 1.0)
-   (pipeline-schedule-config #f      ; identity?
+   (pipeline-schedule-config builtin-apple-m
+                             #f      ; identity?
                              #f      ; issue-width: 取调度模型的
                              #t      ; ports?
                              #f      ; max-distance
@@ -129,6 +133,8 @@
                   (number-of "ASMP_CRIT_WEIGHT" (pipeline-allocator-config-criticality-weight allocator))])]
    [pipeline-schedule
     (struct-copy pipeline-schedule-config schedule
+                 [model (let ([e (getenv "ASMP_SCHED_MODEL")])
+                          (if e (load-sched-model e sched-model-dir) (pipeline-schedule-config-model schedule)))]
                  [identity? (or (set? "ASMP_SCHED_IDENTITY") (pipeline-schedule-config-identity? schedule))]
                  [issue-width (number-of "ASMP_SCHED_ISSUE" (pipeline-schedule-config-issue-width schedule))]
                  [ports? (match (getenv "ASMP_SCHED_PORTS")

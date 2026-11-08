@@ -82,7 +82,8 @@
 
 ;; pipeline/component/schedule.rkt
 (struct pipeline-schedule-config
-  (identity?                     ; 不重排 (调试); ASMP_SCHED_IDENTITY
+  (model                         ; 微架构模型 (pipeline/util/sched-model.rkt); --sched-model, ASMP_SCHED_MODEL
+   identity?                     ; 不重排 (调试); ASMP_SCHED_IDENTITY
    issue-width                   ; #f: 取调度模型的; ASMP_SCHED_ISSUE
    ports?                        ; 端口模型; ASMP_SCHED_PORTS=0 关
    max-distance                  ; #f | 离原序的最大距离; ASMP_SCHED_MAXDIST

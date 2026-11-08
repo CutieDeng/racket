@@ -481,12 +481,16 @@
   (struct-copy basic-block block [instructions new-instrs]))
 
 ;; 接口的实现 (docs/system-design.md §2.2; driver/wiring.rkt 组装): 调试统计 max-live
-;; 每个实例一份
+;; 每个实例一份; 延迟与端口表 (stmt-latency 等读 current-sched-model) 取节配置的模型
 (define (make-pipeline-schedule-implementation cfg)
+  (define model (pipeline-schedule-config-model cfg))
   (define max-live (box 0))
   (pipeline-schedule-impl
    (lambda (fn callee-params #:pure-callees [pure-callees (hash)] #:identity? [identity? #f])
-     (schedule-function* cfg max-live fn callee-params
-                         #:pure-callees pure-callees #:identity? identity?))
+     (parameterize ([current-sched-model model])
+       (schedule-function* cfg max-live fn callee-params
+                           #:pure-callees pure-callees #:identity? identity?)))
    compute-pure-callees
-   (lambda args (apply compute-criticality-map* cfg args))))
+   (lambda args
+     (parameterize ([current-sched-model model])
+       (apply compute-criticality-map* cfg args)))))
