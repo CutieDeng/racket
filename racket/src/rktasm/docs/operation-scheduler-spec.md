@@ -65,6 +65,12 @@ A/B 与回归对照）。
   或无法证明不相交 → 保守别名；`[fp/sp,#imm]` 不同偏移 → 不别名。
 - **调用副作用**：`.call` 保守地对内存"可能读写"，与其前后的访存定序（除非能证明
   `.call` 只写其 out 指向的内存——首版保守：`.call` 与所有 store 定序）。
+- **访存定序**（2026-11-08 补，与别名无关；定序按编码，见 mrs-grammar-validator.md §10）：
+  acquire（LDAR、LDAPR、`*A`/`*AL` 原子、CASA…）→ 其后每条访存；release（STLR、STLUR、
+  `*L`/`*AL` 原子、CASL…）← 其前每条访存；RCsc：在前的 release → 在后的 acquire
+  （LDAPR 一族为 RCpc，不加）；独占访存（LDXR/STXR 一族）与前后每条访存双向定序。
+  只约束访存，非访存指令可跨越。补之前别名边是唯一的内存边：`ldr` 会被提到 `ldar`
+  之前、`stlur` 会被提到同基址不别名的 `str` 之前。
 
 **硬屏障**（其两侧指令一律不跨越重排）：标签、分支（b/b./cbz/cbnz/tbz/ret/br）、
 写 sp/fp/lr 的指令、`.save`/`.restore`/其它 directive（`.call` 除外）。屏障把基本块
@@ -189,6 +195,7 @@ emit scheduled
 |---|---|
 | 进位链被错误拆散 → 静默算错 | NZCV 伪寄存器依赖 + U2 单测 + K1 差分 KAT（0/200000 硬门槛）|
 | 内存重排违反别名 | 保守别名（不能证明不相交即定序）+ `.call` 与 store 全定序 |
+| 重排越过 acquire/release，多线程下可见序错 | 按编码的定序边（§3.2 访存定序）+ schedule-test U-ORD |
 | 压力增大导致溢出反变慢 | 压力感知选择 + P2 对照 + 阈值可调；若某块调度后更慢，回退该块原序 |
 | 破坏既有内核 | G1 回归 + 开关 `ASMP_NO_SCHED` 兜底 |
 | `.call` in/out 分类错误 | 从 callee 签名精确分类；未知目标保守（全 def+use） |

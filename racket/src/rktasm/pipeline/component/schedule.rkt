@@ -40,7 +40,8 @@
          port-capacity
          stmt-use-def
          barrier?
-         ins-memory-class)
+         ins-memory-class
+         ins-memory-order)
 
 ;; 指令的访存、屏障与 NZCV: 按 MRS 匹配到的编码 (grammar/util/effects.rkt);
 ;; 没有编码匹配 (custom-aliases 等汇编器扩展写法) 时用下面按助记符的表
@@ -54,6 +55,21 @@
         [(memq m LOAD-MNEMONICS) 'load]
         [(memq m STORE-MNEMONICS) 'store]
         [else 'none]))
+
+;; 指令的访存定序 (sched-node-order): 编码的 (effects), 独占访存记为 'exclusive
+;; (双向, 涵盖其 acquire/release); 没有编码匹配时按助记符表
+(define (ins-memory-order ins)
+  (define m (ast-ins-mnemonic ins))
+  (define eff (ins-effects ins))
+  (cond [eff (if (effects-exclusive? eff) 'exclusive (effects-order eff))]
+        [(memq m '(ldxr ldaxr stxr stlxr)) 'exclusive]
+        [(eq? m 'ldar) 'acquire]
+        [(eq? m 'stlr) 'release]
+        [else 'none]))
+
+;; 语句的访存定序。.call 不带定序 (不纯的 .call 按 'both 别名, 已与全部访存定序)。
+(define (stmt-mem-order stmt)
+  (if (ast-ins? stmt) (ins-memory-order stmt) 'none))
 
 ;; 语句的内存类别。纯 .call (被调方无访存) → 'none；否则 (impure/未知) → 'both。
 (define (stmt-mem-class stmt pure-callees)
@@ -361,7 +377,7 @@
             (for/vector ([s (in-vector stmts)] [i (in-naturals)])
               (define ud (stmt-use-def s callee-params))
               (sched-node i s (car ud) (cdr ud) (stmt-latency s)
-                          (stmt-mem-class s pure-callees))))
+                          (stmt-mem-class s pure-callees) (stmt-mem-order s))))
           (define-values (succs preds) (build-region-dag nodes))
           (define cp (critical-path-heights nodes succs))
           (for ([i (in-range (vector-length nodes))])
@@ -404,7 +420,7 @@
            (for/vector ([s (in-vector stmts)] [i (in-naturals)])
              (define ud (stmt-use-def s callee-params))
              (sched-node i s (car ud) (cdr ud) (stmt-latency s)
-                         (stmt-mem-class s pure-callees))))
+                         (stmt-mem-class s pure-callees) (stmt-mem-order s))))
          (define order (list-schedule-region nodes #:identity? identity?
                                              #:nzcv-live-out? nzcv-lo?))
          (for/fold ([a acc]) ([idx (in-list order)])

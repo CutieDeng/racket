@@ -74,7 +74,8 @@
    uses       ; (listof reg-id)  含 NZCV
    defs       ; (listof reg-id)  含 NZCV
    latency    ; 延迟 (cyc)
-   mem)       ; 'none | 'load | 'store | 'both  (内存副作用类别)
+   mem        ; 'none | 'load | 'store | 'both  (内存副作用类别)
+   order)     ; 'none | 'acquire | 'acquire-pc | 'release | 'acq-rel | 'exclusive (访存定序)
   #:transparent)
 
 (define LOAD-MNEMONICS
@@ -216,6 +217,15 @@
   ;;   store-like 依赖此前所有"可能别名"的内存 op。
   ;; 同基址不同偏移 (如不同栈帧槽) 互不别名 → 可自由重排；异基址/未知 → 保守别名。
   (define mem-history '())        ; (list idx addr is-store?) 逆序 (最近在前)
+  ;; 访存定序 (其它核可见的顺序, 与别名无关; ARM ARM B2.3)：
+  ;;   acquire (含 -pc、acq-rel)：其后的访存不得提前到它之前；
+  ;;   release (含 acq-rel)：其前的访存不得推后到它之后；
+  ;;   RCsc：在前的 release 不得推后到 acquire 之后 (acquire-pc 即 LDAPR 一族无此约束)；
+  ;;   独占访存 (LDXR/STXR 一族)：访存不得移进或移出 LL/SC 窗口 → 双向。
+  ;; 只约束访存节点；非访存指令可跨越 (地址/数据依赖已由寄存器边保持)。
+  (define mem-seen '())           ; 此前全部访存节点
+  (define acquires-seen '())      ; 此前的 acquire / acquire-pc / acq-rel / exclusive
+  (define releases-seen '())      ; 此前的 release / acq-rel
   ;; NZCV 单独处理 (含 clobber 语义)：last-writer=(cons idx clobber?) 或 #f
   (define nzcv-writer #f)
   (define nzcv-readers '())       ; 自上个 writer 以来的读者 idx
@@ -265,7 +275,19 @@
         (for ([e (in-list mem-history)])
           (when (mem-may-alias? addr (cadr e))
             (add-edge/dedup! (car e) j))))
-      (set! mem-history (cons (list j addr (mem-writes? c)) mem-history))))
+      (set! mem-history (cons (list j addr (mem-writes? c)) mem-history))
+      ;; 定序边
+      (define o (sched-node-order nd))
+      (for ([i (in-list acquires-seen)]) (add-edge/dedup! i j))
+      (when (memq o '(release acq-rel exclusive))
+        (for ([i (in-list mem-seen)]) (add-edge/dedup! i j)))
+      (when (eq? o 'acquire)
+        (for ([i (in-list releases-seen)]) (add-edge/dedup! i j)))
+      (when (memq o '(acquire acquire-pc acq-rel exclusive))
+        (set! acquires-seen (cons j acquires-seen)))
+      (when (memq o '(release acq-rel))
+        (set! releases-seen (cons j releases-seen)))
+      (set! mem-seen (cons j mem-seen))))
   ;; NZCV live-out：原序最后一个 NZCV 写者 (max idx) 须仍是最后一个 → 其余写者/clobber
   ;; 都排在它之前 (否则会 clobber 掉传给后随条件分支的标志)。
   (when (and nzcv-live-out? (pair? nzcv-write-idxs))

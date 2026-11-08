@@ -187,3 +187,5 @@ clang 21 在 `luti4 {z0.b-z3.b}, zt0, {z1-z2}`（首寄存器为奇数）上崩�
 | `ldst/ldapstl_*`、`ldst/ldiappstilp`、LDAP1/STL1 | 写为 release；读为 acquire-pc（LDAPR、LDAPUR*、LDIAPP、LDAP1），LDAP/LDAPP 未确证是 RCpc，按 RCsc 保守 |
 
 全部 4642 个编码：acquire 101、acquire-pc 25、release 174、acq-rel 91、独占 32（其中 acquire 8、release 8）。`test/memory-order-test.rkt` 用助记符后缀独立推一遍逐条比对，并检查判定所用的固定位（L、o0、A、R）在每个编码里都已固定。
+
+调度器据此加定序边（`pipeline/util/schedule.rkt` 的 `build-region-dag`，规则见 operation-scheduler-spec.md §3.2「访存定序」）；`sched-node` 加 `order` 字段，独占访存记为 `exclusive`。

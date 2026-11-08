@@ -10,7 +10,7 @@
          "../parser/component/gnu-parser.rkt")
 
 (define (vreg name) (reg-id 'gpr 64 name #t))
-(define (mk idx uses defs [lat 1] [mem 'none]) (sched-node idx #f uses defs lat mem))
+(define (mk idx uses defs [lat 1] [mem 'none] [order 'none]) (sched-node idx #f uses defs lat mem order))
 
 ;; ------------------------------------------------------------
 ;; U1: DAG RAW/WAR/WAW 边
@@ -81,9 +81,9 @@
   ;; 0: 高延迟(12) 无依赖 ; 1: 低延迟依赖0的输出 ; 2: 高延迟(12) 无依赖(独立)
   ;; 关键路径优先应把两个高延迟节点(0,2)排在前面
   (define m0 (vreg 'm0)) (define m2 (vreg 'm2)) (define d1 (vreg 'd1))
-  (define nodes (vector (sched-node 0 #f '() (list m0) 12 'none)
-                        (sched-node 1 #f (list m0) (list d1) 1 'none)
-                        (sched-node 2 #f '() (list m2) 12 'none)))
+  (define nodes (vector (sched-node 0 #f '() (list m0) 12 'none 'none)
+                        (sched-node 1 #f (list m0) (list d1) 1 'none 'none)
+                        (sched-node 2 #f '() (list m2) 12 'none 'none)))
   (define order (list-schedule-region nodes))
   ;; 节点2(独立高延迟)应在节点1(低延迟)之前被调度
   (check-true (< (index-of order 2) (index-of order 1)) "独立高延迟节点提前 (ILP)"))
@@ -108,7 +108,7 @@
 ;; P2: 端口感知调度 —— crypto 端口(容量1)串行化独立 AES,期间独立 simd 填空
 ;; ------------------------------------------------------------
 (let ()
-  (define (pn idx mnem defs lat) (sched-node idx (ast-ins mnem #f '() no-srcloc) '() defs lat 'none))
+  (define (pn idx mnem defs lat) (sched-node idx (ast-ins mnem #f '() no-srcloc) '() defs lat 'none 'none))
   ;; 三个独立 aese (crypto) + 一个独立 eor (simd),彼此无依赖
   (define nodes (vector (pn 0 'aese (list (vreg 'q0)) 2)
                         (pn 1 'aese (list (vreg 'q1)) 2)
@@ -172,3 +172,72 @@
     (check-equal? (ins-memory-class (line->ins (car c))) (cadr c) (car c)))
   (for ([t (list "dsb ish" "isb" "mrs x0, tpidr_el0" "svc #0" "bti c")])
     (check-true (and (barrier? (line->ins t)) #t) t)))
+
+;; ------------------------------------------------------------
+;; U-ORD: 访存定序 (acquire / release / RCsc / 独占) 按 MRS 编码
+;; ------------------------------------------------------------
+(let ()
+  (define st (let-values ([(n s) (parse-gnu-line/state ".asmp.function f export" 't 1 (make-gnu-state))]) s))
+  (define (line->ins text)
+    (define-values (items _s) (parse-gnu-line/state text 't 2 st))
+    (findf ast-ins? items))
+  (for ([c (list '("ldar x9, [x0]" acquire) '("ldapr x9, [x0]" acquire-pc)
+                 '("ldaprb w9, [x0]" acquire-pc) '("ldapur x9, [x0, #8]" acquire-pc)
+                 '("stlr x9, [x0]" release) '("stlur x9, [x0, #8]" release)
+                 '("ldxr x9, [x0]" exclusive) '("ldaxr x9, [x0]" exclusive)
+                 '("stxr w10, x9, [x0]" exclusive) '("stlxr w10, x9, [x0]" exclusive)
+                 '("ldaxp x10, x11, [x0]" exclusive)
+                 '("ldadd x1, x9, [x0]" none) '("ldadda x1, x9, [x0]" acquire)
+                 '("ldaddl x1, x9, [x0]" release) '("ldaddal x1, x9, [x0]" acq-rel)
+                 '("stadd x1, [x0]" none) '("staddl x1, [x0]" release)
+                 '("cas x9, x1, [x0]" none) '("casa x9, x1, [x0]" acquire)
+                 '("casl x9, x1, [x0]" release) '("casal x9, x1, [x0]" acq-rel)
+                 '("caspal x10, x11, x12, x13, [x0]" acq-rel) '("swpal x1, x9, [x0]" acq-rel)
+                 '("ldr x9, [x0]" none) '("stp x1, x2, [x0]" none) '("prfm pstl1keep, [x0]" none)
+                 '("dmb ish" none))])
+    (check-equal? (ins-memory-order (line->ins (car c))) (cadr c) (car c)))
+
+  ;; DAG 边: 寄存器互不相关, 只看访存/定序边
+  (define (nodes-of lines)
+    (for/vector ([t (in-list lines)] [i (in-naturals)])
+      (define s (line->ins t))
+      (define ud (stmt-use-def s (hash)))
+      (sched-node i s (car ud) (cdr ud) (stmt-latency s) (ins-memory-class s) (ins-memory-order s))))
+  (define (edge? nodes i j)
+    (define-values (succs preds) (build-region-dag nodes))
+    (and (member j (vector-ref succs i)) #t))
+  (define (edge-of? . lines) (edge? (nodes-of lines) 0 1))
+  ;; acquire: 其后的普通 load 不得提前 (修复前无边: load 只依赖可能别名的 store)
+  (check-true (edge-of? "ldar x9, [x0]" "ldr x10, [x1]") "ldar -> 后随 ldr")
+  (check-true (edge-of? "ldapr x9, [x0]" "ldr x10, [x1]") "ldapr -> 后随 ldr")
+  (check-true (edge-of? "ldadda x1, x9, [x0]" "ldr x10, [x2, #8]") "ldadda -> 后随 ldr")
+  ;; release: 其前的普通 store 不得推后 (同基址相距 56 字节, 别名分析判不别名)
+  (check-true (edge-of? "str x3, [x0, #64]" "stlur x1, [x0, #8]") "str -> 后随 stlur")
+  (check-true (edge-of? "ldr x3, [x1]" "stlr x1, [x0]") "ldr -> 后随 stlr")
+  ;; 独占: 双向
+  (check-true (edge-of? "ldr x10, [x1]" "ldxr x9, [x0]") "ldr -> 后随 ldxr")
+  (check-true (edge-of? "ldxr x9, [x0]" "ldr x10, [x1]") "ldxr -> 后随 ldr")
+  ;; 无定序的仍自由: 两个普通 load、acquire 与非访存指令
+  (check-false (edge-of? "ldr x9, [x0]" "ldr x10, [x1]") "ldr / ldr 无边")
+  (check-false (edge-of? "ldar x9, [x0]" "add x5, x6, x7") "ldar / add 无边")
+  (check-false (edge-of? "add x5, x6, x7" "stlr x1, [x0]") "add / stlr 无边")
+  ;; RCsc: 在前的 release -> 在后的 acquire; acquire-pc 不受此约束。
+  ;; 有偏移的 acquire 只有 RCpc 的 LDAPUR, 故把它的定序改写成 'acquire 来单测这条规则
+  (define rc (nodes-of '("stlur x1, [x0, #64]" "ldapur x2, [x0, #8]")))
+  (check-false (edge? rc 0 1) "stlur / ldapur (RCpc) 无边")
+  (vector-set! rc 1 (struct-copy sched-node (vector-ref rc 1) [order 'acquire]))
+  (check-true (edge? rc 0 1) "stlur -> 后随 RCsc acquire")
+
+  ;; 端到端: 修复前调度器把 ldr 提到 ldar 之前、把 stlur 提到 str 之前
+  (define (scheduled lines)
+    (define nodes (nodes-of lines))
+    (for/list ([i (in-list (list-schedule-region nodes))])
+      (vector-ref (list->vector lines) i)))
+  (define acq '("ldar x9, [x0]" "add x9, x9, #1" "ldr x10, [x1]" "mul x10, x10, x10"
+                "mul x10, x10, x10" "mul x10, x10, x10" "add x0, x10, x9"))
+  (define s1 (scheduled acq))
+  (check-true (< (index-of s1 "ldar x9, [x0]") (index-of s1 "ldr x10, [x1]")) "调度后 ldar 仍在 ldr 前")
+  (define rel '("mul x3, x3, x3" "mul x3, x3, x3" "mul x3, x3, x3" "str x3, [x0, #64]"
+                "stlur x1, [x0, #8]"))
+  (define s2 (scheduled rel))
+  (check-true (< (index-of s2 "str x3, [x0, #64]") (index-of s2 "stlur x1, [x0, #8]")) "调度后 str 仍在 stlur 前"))
