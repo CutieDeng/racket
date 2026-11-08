@@ -76,8 +76,8 @@
                             (build-path syntax-data-dir "custom-aliases.rktd"))
    (semantic-branch-info-config (build-path semantic-data-dir "branch-patterns.rktd"))
    (semantic-use-def-config 'mrs (build-path semantic-data-dir "use-def-patterns.rktd"))
-   (pipeline-pipeline-config #t)
-   (pipeline-allocator-config #t #t 1.0)
+   (pipeline-pipeline-config #t '(virtual-name-format cross-class-naming memory-base-width))
+   (pipeline-allocator-config #f #t #t 1.0)
    (pipeline-schedule-config #f      ; identity?
                              #f      ; issue-width: 取调度模型的
                              #t      ; ports?

@@ -5,8 +5,7 @@
 
 (require "ast.rkt")
 
-(provide mnemonic-case-sensitive?
-         parse-instruction
+(provide parse-instruction
          parse-instruction/stx
          syntax->srcloc
          split-mnemonic
@@ -55,17 +54,12 @@
   (and (symbol? x) (string->symbol (string-downcase (symbol->string x)))))
 
 ;; ============================================================
-;; 大小写控制
+;; 大小写: 助记符不区分大小写
 ;; ============================================================
 
-;; 助记符是否区分大小写 (默认不区分)
-(define mnemonic-case-sensitive? (make-parameter #f))
-
-;; 规范化助记符 (根据参数决定是否转小写)
+;; 规范化助记符 (转小写)
 (define (normalize-mnemonic sym)
-  (if (mnemonic-case-sensitive?)
-      sym
-      (string->symbol (string-downcase (symbol->string sym)))))
+  (string->symbol (string-downcase (symbol->string sym))))
 
 ;; ============================================================
 ;; 指令解析
@@ -105,11 +99,11 @@
 (define (split-mnemonic mnem)
   (define str (symbol->string mnem))
   ;; 先转小写再匹配条件码
-  (define normalized-str (if (mnemonic-case-sensitive?) str (string-downcase str)))
+  (define normalized-str (string-downcase str))
   (match (regexp-match #rx"^([^.]+)\\.(eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|al|nv)$" normalized-str)
     [(list _ base suffix)
      (values (string->symbol base) (string->symbol suffix))]
-    [_ (values (if (mnemonic-case-sensitive?) mnem (string->symbol normalized-str)) #f)]))
+    [_ (values (string->symbol normalized-str) #f)]))
 
 ;; ============================================================
 ;; 操作数列表解析

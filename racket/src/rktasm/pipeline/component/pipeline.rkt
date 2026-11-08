@@ -98,15 +98,15 @@
                        'effective-abi effective-abi
                        'views (collect-debug-reg-views fn))))))
 
-;; remat-split?: 节配置 (pipeline-pipeline-config); abi-info-map: 假溢出分析用的 ABI 信息
-(define (run-regalloc-pipeline fn config remat-split?
+;; section: 节配置 (pipeline-pipeline-config); abi-info-map: 假溢出分析用的 ABI 信息
+(define (run-regalloc-pipeline fn config section
                                 #:abi-info-map [abi-info-map #f])
   ;; 0. 前端语义验证
-  (validate-function fn)
+  (validate-function fn (pipeline-pipeline-config-semantic-checks section))
 
   ;; 0.5 重物化·重载拆分 (预分配)：把跨调用存活的不变装载拆成使用点重载，
   ;; 消除溢出、让基址指针自然驻留 callee-saved。无候选时原样返回。
-  (when remat-split?
+  (when (pipeline-pipeline-config-remat-split? section)
     (set! fn (split-remat-loads fn)))
 
   (define abi (pipeline-config-abi config))
@@ -270,8 +270,7 @@
 (require racket/graph)
 
 ;; 接口的实现 (docs/system-design.md §2.2; driver/wiring.rkt 组装)
-(define (make-pipeline-pipeline-implementation cfg)
-  (define remat-split? (pipeline-pipeline-config-remat-split? cfg))
+(define (make-pipeline-pipeline-implementation section)
   (pipeline-pipeline-impl
    (lambda (fn config abi-info-map)
-     (run-regalloc-pipeline fn config remat-split? #:abi-info-map abi-info-map))))
+     (run-regalloc-pipeline fn config section #:abi-info-map abi-info-map))))

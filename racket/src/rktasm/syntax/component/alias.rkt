@@ -23,8 +23,7 @@
   get-alias-targets
 
   ;; 别名展开
-  expand-alias
-  try-alias-validation)
+  expand-alias)
 
 ;; ============================================================
 ;; 别名数据库
@@ -66,36 +65,3 @@
 ;; 获取别名的目标指令列表
 (define (get-alias-targets alias-map mnem)
   (hash-ref alias-map mnem '()))
-
-;; ============================================================
-;; 验证集成
-;; ============================================================
-
-;; 尝试使用别名验证
-;; 返回: validation-result 或 #f
-;;
-;; validate-fn: (-> mnemonic operands validation-result)
-(define (try-alias-validation alias-map mnem operands validate-fn)
-  (define targets (get-alias-targets alias-map mnem))
-  (cond
-    [(null? targets) #f]
-    [else
-     ;; 首先尝试展开
-     (define expansions (expand-alias mnem operands))
-     (cond
-       [expansions
-        ;; 尝试每个展开
-        (for/or ([exp (in-list expansions)])
-          (define exp-mnem (car exp))
-          (define exp-operands (cdr exp))
-          (define result (validate-fn exp-mnem exp-operands))
-          (and result
-               (validation-ok? result)
-               result))]
-       ;; 如果没有展开规则，尝试直接用目标助记符
-       [else
-        (for/or ([target (in-list targets)])
-          (define result (validate-fn target operands))
-          (and result
-               (validation-ok? result)
-               result))])]))

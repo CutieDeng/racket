@@ -17,8 +17,6 @@
          ;; 用于带位置信息的解析
          parse-instruction/stx
          syntax->srcloc
-         ;; 大小写控制
-         mnemonic-case-sensitive?
          ;; 元语法指令解析
          directive-form?
          parse-directive/stx)

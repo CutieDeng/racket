@@ -30,7 +30,6 @@
   ;; 主分析函数 (extract-use-def 是接口的转发函数)
   extract-use-def
   make-semantic-use-def-implementation
-  current-use-def-disagreement
   branch-mnemonic?
 
   ;; 辅助查询
@@ -58,13 +57,12 @@
                 (loop (cons datum items))))))
       '()))
 
-(define current-use-def-disagreement
-  (make-parameter
-   (lambda (ins legacy mrs)
-     (eprintf "use-def: ~a ~a: legacy=~a mrs=~a\n"
-              (ast-ins-mnemonic ins) (ast-ins-operands ins)
-              (map operand-ref-role (use-def-result-operands legacy))
-              (map operand-ref-role (use-def-result-operands mrs))))))
+;; 'compare 模式下角色不一致时的报告
+(define (report-use-def-disagreement ins legacy mrs)
+  (eprintf "use-def: ~a ~a: legacy=~a mrs=~a\n"
+           (ast-ins-mnemonic ins) (ast-ins-operands ins)
+           (map operand-ref-role (use-def-result-operands legacy))
+           (map operand-ref-role (use-def-result-operands mrs))))
 
 ;; 接口的实现 (docs/system-design.md §2.2; driver/wiring.rkt 组装): 角色来源 (mode) 与模式表
 ;; 文件来自节配置, 模式表懒加载, 每个实例一份
@@ -104,7 +102,7 @@
              (define legacy (extract-use-def/legacy ins))
              (unless (equal? (map operand-ref-role (use-def-result-operands legacy))
                              (map operand-ref-role (use-def-result-operands mrs)))
-               ((current-use-def-disagreement) ins legacy mrs)))
+               (report-use-def-disagreement ins legacy mrs)))
            mrs])])))
 
   ;; 寄存器与寄存器列表操作数按编码的角色; 内存操作数按寻址模式 (前/后变址的基址

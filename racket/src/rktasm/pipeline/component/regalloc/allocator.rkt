@@ -26,14 +26,13 @@
   merge-alloc-results
   format-alloc-result
   format-multi-alloc-result
-  *trace-allocator*          ; 性能追踪开关
   *spill-cost-map*           ; 溢出代价映射参数
   *clobber-union-map*        ; 跨调用 clobber 并集 (clobber-aware 分配)
   *criticality-map*)
 
 ;; 分配单类干涉图; cfg: 节配置 (pipeline-allocator-config)
 (define (allocate-registers cfg ig #:abi [abi arm64-abi])
-  (define trace? (*trace-allocator*))
+  (define trace? (pipeline-allocator-config-trace? cfg))
   (define t0 (if trace? (current-inexact-milliseconds) 0))
 
   (define state (initialize-allocator ig abi cfg))

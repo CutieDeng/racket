@@ -385,7 +385,7 @@
   (define all? (as-options-scheduler-all? opts))
   (define only (as-options-scheduler-only opts))
   (define (scheduled? name) (or all? (set-member? only name)))
-  (if (or (not (*enable-scheduler*)) (not (or all? (positive? (set-count only)))))
+  (if (not (or all? (positive? (set-count only))))
       (values cfg (hash))
       (let* ([items (cfg->items cfg)]
              [attrs (collect-function-attrs items)]

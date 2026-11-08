@@ -68,12 +68,14 @@
 
 ;; pipeline/component/pipeline.rkt
 (struct pipeline-pipeline-config
-  (remat-split?)                 ; 分配前拆分可重算的装载; ASMP_NO_REMAT 关
+  (remat-split?                  ; 分配前拆分可重算的装载; ASMP_NO_REMAT 关
+   semantic-checks)              ; 分配前的语义检查项 (semantic/util/validate.rkt)
   #:transparent)
 
 ;; pipeline/component/regalloc/allocator.rkt
 (struct pipeline-allocator-config
-  (clobber-union?                ; 用调用点 clobber 并集定颜色; ASMP_NO_CLOB 关
+  (trace?                        ; 打印各阶段耗时
+   clobber-union?                ; 用调用点 clobber 并集定颜色; ASMP_NO_CLOB 关
    bias?                         ; 着色偏好 (move 相关); ASMP_NO_BIAS 关
    criticality-weight)           ; 关键路径临界度在溢出代价里的权重; ASMP_CRIT_WEIGHT
   #:transparent)

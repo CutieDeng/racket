@@ -42,7 +42,8 @@
 
 (struct binding (display rule text alternative numbers signed? start end) #:transparent)
 
-(define match-limit (make-parameter 16))
+;; 一段文本最多取的匹配数
+(define match-limit 16)
 
 ;; rules: hasheq 规则名 -> (list 种类 display 体)
 ;; tokens: hasheq 终结符名 -> 锚定在开头的正则 (由 MRS 的正则编译)
@@ -51,7 +52,7 @@
   (define results '())
   (define count 0)
   (define (done pos binds)
-    (when (and (< count (match-limit)) (= (skip-space text pos) n))
+    (when (and (< count match-limit) (= (skip-space text pos) n))
       (set! count (add1 count))
       (set! results (cons (filter binding? (reverse binds)) results)))
     (void))
@@ -59,7 +60,7 @@
     (match-seq rules tokens text syms 0 '() #f
                (lambda (pos binds)
                  (done pos binds)
-                 (when (>= count (match-limit)) (escape (void))))))
+                 (when (>= count match-limit) (escape (void))))))
   (reverse results))
 
 (define (skip-space text pos)

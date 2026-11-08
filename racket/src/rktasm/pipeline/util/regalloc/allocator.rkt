@@ -16,7 +16,6 @@
          (struct-out spill-slot)
          (struct-out multi-alloc-result)
          (struct-out allocator-state)
-         *trace-allocator*
          *spill-cost-map*
          *clobber-union-map*
          *criticality-map*
@@ -55,9 +54,6 @@
 ;; ============================================================
 ;; 主函数
 ;; ============================================================
-
-;; 性能追踪参数
-(define *trace-allocator* (make-parameter #f))
 
 ;; 溢出代价映射：reg-om[reg-id -> number]
 ;; 值越大表示溢出代价越高（应优先保留在寄存器中）

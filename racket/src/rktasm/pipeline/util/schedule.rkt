@@ -12,8 +12,7 @@
          racket/pvector
          racket/intmap)
 
-(provide *enable-scheduler*
-         NZCV
+(provide NZCV
          FFR
          ZA-STATE
          za-operand?
@@ -34,8 +33,6 @@
          countable?
          argmin-node)
 
-
-(define *enable-scheduler* (make-parameter #t))
 
 ;; NZCV 伪寄存器 (条件标志)，作依赖建模用的唯一标记
 (define NZCV (reg-id 'nzcv 0 'nzcv #f))

@@ -31,7 +31,6 @@
   validate-instruction/mrs
   mrs-accepts-line?
   make-syntax-validator-implementation
-  current-validation-disagreement
 
   ;; 验证结果
   (struct-out validation-result)
@@ -47,15 +46,14 @@
 ;; 别名转换表 (从缓存加载)
 ;; ============================================================
 
-(define current-validation-disagreement
-  (make-parameter
-   (lambda (text legacy mrs)
-     (eprintf "validator: ~a: legacy=~a mrs=~a\n" text
-              (if (validation-ok? legacy) "ok" (validation-result-error-message legacy))
-              (match mrs
-                [(list 'ok _ ...) "ok"]
-                [(list 'no-syntax) "无 MRS 语法"]
-                [(list 'invalid msg _ ...) msg])))))
+;; 'compare 模式下判定不一致时的报告
+(define (report-validation-disagreement text legacy mrs)
+  (eprintf "validator: ~a: legacy=~a mrs=~a\n" text
+           (if (validation-ok? legacy) "ok" (validation-result-error-message legacy))
+           (match mrs
+             [(list 'ok _ ...) "ok"]
+             [(list 'no-syntax) "无 MRS 语法"]
+             [(list 'invalid msg _ ...) msg])))
 
 ;; 接口的实现 (docs/system-design.md §2.2; driver/wiring.rkt 组装): 校验模式与三份数据文件来自
 ;; 节配置, 装载的表每个实例一份
@@ -256,7 +254,7 @@
                   (if (eq? (car mrs) 'no-syntax)
                       (validation-ok? legacy)
                       (not (eq? (validation-ok? legacy) (validation-ok? result)))))
-         ((current-validation-disagreement) normalized legacy mrs))
+         (report-validation-disagreement normalized legacy mrs))
        result]))
 
   ;; MRS 语法之外、clang 与 GNU as 都收的汇编器写法, 由旧实现判定; 只有两类:

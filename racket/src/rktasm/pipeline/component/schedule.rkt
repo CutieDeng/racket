@@ -34,7 +34,6 @@
          schedule-function
          compute-pure-callees
          compute-criticality-map
-         *enable-scheduler*
          ;; 供测试
          build-region-dag
          (struct-out sched-node)
@@ -455,16 +454,14 @@
 (define (schedule-function* cfg max-live fn callee-params
                             #:pure-callees [pure-callees (hash)]
                             #:identity? [identity? #f])
-  (if (not (*enable-scheduler*))
-      fn
-      (let ([new-blocks
-             (for/fold ([blocks (asm-function-blocks fn)])
-                       ([kv (in-intmap-pairs (asm-function-blocks fn))])
-               (define bb-key (car kv))
-               (define block (cdr kv))
-               (intmap-set blocks bb-key
-                           (schedule-block cfg max-live block callee-params pure-callees identity?)))])
-        (struct-copy asm-function fn [blocks new-blocks]))))
+  (define new-blocks
+    (for/fold ([blocks (asm-function-blocks fn)])
+              ([kv (in-intmap-pairs (asm-function-blocks fn))])
+      (define bb-key (car kv))
+      (define block (cdr kv))
+      (intmap-set blocks bb-key
+                  (schedule-block cfg max-live block callee-params pure-callees identity?))))
+  (struct-copy asm-function fn [blocks new-blocks]))
 
 (define (schedule-block cfg max-live block callee-params pure-callees identity?)
   (define instrs (basic-block-instructions block))

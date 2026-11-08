@@ -76,7 +76,7 @@
 ;;   'mrs      按 MRS 语法匹配到的编码定寄存器操作数的角色 (grammar/util/use-def.rkt,
 ;;             缓存在 grammar/component/use-def.rkt); 内存操作数仍按寻址模式; 没有
 ;;             编码匹配时用 'legacy
-;;   'compare  两者都算, 结果取 'mrs, 不一致时调 current-use-def-disagreement
+;;   'compare  两者都算, 结果取 'mrs, 不一致时在标准错误上报告
 ;; 选择是 semantic/component/use-def.rkt 的节配置 (semantic-use-def-config-mode;
 ;; driver/wiring.rkt: 环境变量 RKTASM_USEDEF, 未设为 'mrs)
 
