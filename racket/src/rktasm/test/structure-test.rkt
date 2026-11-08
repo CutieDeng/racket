@@ -3,6 +3,9 @@
 ;;   模块 = util + component (+ data/、README.md); driver 只在顶层 driver/, 谁都不 require 它
 ;;   (入口垫片 cli/as.rkt 只转发; 结构外的文件只可 require driver/wiring.rkt); util 纯; util 只 require util; 组件之间不 require (经
 ;;   接口, docs/system-design.md; driver/wiring.rkt 组装系统; 每个接口都装了)。
+;; docs/system-design.md §3 的四条: util 与组件不读环境变量; 组件不用 define-runtime-path 定位
+;; 数据; 接口只用 define-interface 声明, current-system 只在 driver/wiring.rkt 设默认值、别处只经
+;; call-with-system; 至少一个测试在同一进程里组装两个不同配置的系统 (test/system-test.rkt)。
 
 (require rackunit racket/runtime-path racket/list racket/string racket/path racket/file)
 
@@ -93,7 +96,7 @@
                   (format "~a requires ~a" (rel f) t))
                 '()))
 
-;; util 的「纯」(docs/design-structure.md §0; 同 pi2): 可读参数、current-directory、getenv,
+;; util 的「纯」(docs/design-structure.md §0; 同 pi2): 可读参数、current-directory,
 ;; 函数内局部可变 (含写字符串端口); 不许文件系统 / 进程 / 网络 / 线程与同步 / 时钟与随机 /
 ;; 日志与标准输出, 不许模块级可变状态
 (define UTIL-FORBIDDEN
@@ -125,3 +128,38 @@
     (for ([d (in-list defined)])
       (when (regexp-match? (pregexp (string-append "\\(set! " (regexp-quote (symbol->string d)) "[ )]")) text)
         (fail (format "~a: module-level variable ~a is set!" (rel f) d))))))
+
+;; docs/system-design.md §3
+(test-case "rule 1: util and component files do not read environment variables"
+  (for ([f (in-list (module-files))] #:when (layer (rel f)))
+    (check-false (regexp-match? #px"\\(getenv[ )]" (strip-strings+comments (file->string f)))
+                 (format "~a reads an environment variable (read it in driver/wiring.rkt)" (rel f)))))
+
+(test-case "rule 2: component files do not locate data with define-runtime-path"
+  (for ([f (in-list (module-files))] #:when (equal? (layer (rel f)) "component"))
+    (check-false (regexp-match? #px"define-runtime-path" (strip-strings+comments (file->string f)))
+                 (format "~a uses define-runtime-path (data paths come from its config section)" (rel f)))))
+
+(test-case "rule 3: interfaces only by define-interface; current-system set only by driver/wiring.rkt"
+  (for ([f (in-list (module-files))])
+    (define text (strip-strings+comments (file->string f)))
+    (check-false (regexp-match? #px"\\(struct [A-Za-z0-9-]+-impl[ )]|-impl \\(make-parameter" text)
+                 (format "~a declares an interface by hand (use define-interface)" (rel f))))
+  ;; 设置 current-system: 带参数调用 (current-system v), 或 parameterize 的绑定 [current-system v]
+  (define allowed '("driver/wiring.rkt" "system/util/system.rkt"))
+  (check-equal? (for/list ([f (in-list (rkt-files ROOT))]
+                           #:unless (member (rel f) allowed)
+                           #:when (regexp-match? #px"\\(current-system\\s+[^)\\s]|\\[current-system\\s"
+                                                 (strip-strings+comments (file->string f))))
+                  (rel f))
+                '()
+                "current-system is set outside driver/wiring.rkt (use call-with-system)"))
+
+(test-case "rule 4: a test assembles two systems with different configurations in one process"
+  (check-not-false
+   (for/or ([f (in-list (rkt-files (build-path ROOT "test")))])
+     (define text (strip-strings+comments (file->string f)))
+     (and (>= (length (regexp-match* #px"\\(make-system " text)) 2)
+          (regexp-match? #px"\\(call-with-system " text)
+          (rel f)))
+   "no test builds two systems with make-system and runs under call-with-system"))
