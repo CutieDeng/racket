@@ -14,6 +14,7 @@
 
 (provide *enable-scheduler*
          NZCV
+         FFR
          ZA-STATE
          za-operand?
          STREAMING-MODE-MNEMONICS
@@ -39,6 +40,9 @@
 
 ;; NZCV 伪寄存器 (条件标志)，作依赖建模用的唯一标记
 (define NZCV (reg-id 'nzcv 0 'nzcv #f))
+
+;; SVE 首错寄存器 FFR 伪寄存器: 读写者按编码 (effects-ffr-read? / effects-ffr-write?)
+(define FFR (reg-id 'ffr 0 'ffr #f))
 
 ;; SME 的 ZA 阵列与 ZT0 表: 操作数写到它们 (za、za0h.s[w12, 0]、{ zt0 } ...) 的指令按
 ;; 读且写排序 (不区分瓦片与切片, 保守)

@@ -435,3 +435,43 @@ ASM
                         (sched-node 1 ld '() '() 4 (ins-memory-class ld) 'none)))
   (define-values (succs preds) (build-region-dag nodes))
   (check-true (and (member 1 (vector-ref succs 0)) #t) ".call via_inline -> 后随 ldr"))
+
+;; ------------------------------------------------------------
+;; U-FFR: SVE 首错寄存器 FFR 按编码读写: setffr/wrffr 写, rdffr/rdffrs 读,
+;; 首错/不错加载 (ldff1*/ldnf1*) 读且写
+;; ------------------------------------------------------------
+(let ()
+  (define st (let-values ([(n s) (parse-gnu-line/state ".asmp.function f export" 't 1 (make-gnu-state))]) s))
+  (define (line->ins text)
+    (define-values (items _s) (parse-gnu-line/state text 't 2 st))
+    (findf ast-ins? items))
+  (define (nodes-of lines)
+    (for/vector ([t (in-list lines)] [i (in-naturals)])
+      (define s (line->ins t))
+      (define ud (stmt-use-def s (hash)))
+      (sched-node i s (car ud) (cdr ud) (stmt-latency s) (ins-memory-class s) (ins-memory-order s))))
+  (define FF (reg-id 'ffr 0 'ffr #f))
+  ;; (读 写)
+  (define (ffr t)
+    (define ud (stmt-use-def (line->ins t) (hash)))
+    (list (and (member FF (car ud)) #t) (and (member FF (cdr ud)) #t)))
+  (for ([c (list '("setffr" (#f #t)) '("wrffr p1.b" (#f #t))
+                 '("rdffr p1.b" (#t #f)) '("rdffr p1.b, p0/z" (#t #f)) '("rdffrs p1.b, p0/z" (#t #f))
+                 '("ldff1b {z0.b}, p0/z, [x0]" (#t #t)) '("ldff1d {z0.d}, p0/z, [x0, z1.d]" (#t #t))
+                 '("ldnf1w {z0.s}, p0/z, [x0]" (#t #t))
+                 '("ld1b {z0.b}, p0/z, [x0]" (#f #f)) '("ld1d {z0.d}, p0/z, [x0, z1.d]" (#f #f))
+                 '("ptrue p1.b" (#f #f)))])
+    (check-equal? (ffr (car c)) (cadr c) (car c)))
+  (define (edge-of? . lines)
+    (define-values (succs preds) (build-region-dag (nodes-of lines)))
+    (and (member 1 (vector-ref succs 0)) #t))
+  (check-true (edge-of? "setffr" "rdffr p1.b") "setffr -> rdffr")
+  (check-true (edge-of? "ldff1b {z0.b}, p0/z, [x0]" "rdffr p1.b") "ldff1b -> rdffr")
+  (check-true (edge-of? "setffr" "ldff1b {z0.b}, p0/z, [x0]") "setffr -> ldff1b")
+  (check-true (edge-of? "rdffr p1.b" "wrffr p2.b") "rdffr -> wrffr (WAR)")
+  ;; 端到端 (review-r2/ffr.asm): 修复前 rdffr 被提到 setffr 与 ldff1b 之前
+  (define lines '("setffr" "mul x0, x0, x0" "mul x0, x0, x0" "mul x0, x0, x0"
+                  "ldff1b {z0.b}, p0/z, [x0]" "rdffr p1.b" "str p1, [x1]"))
+  (define order (list-schedule-region (nodes-of lines)))
+  (check-true (< (index-of order 0) (index-of order 4) (index-of order 5))
+              "调度后 setffr、ldff1b、rdffr 保持原序"))

@@ -108,7 +108,7 @@
          (memv (reg-id-id rid) '(sp 29 30 31 fp lr)))))
 
 ;; ------------------------------------------------------------
-;; 计算一条语句的 (uses . defs)，reg-id 列表 (含 NZCV)
+;; 计算一条语句的 (uses . defs)，reg-id 列表 (含 NZCV、FFR、ZA)
 (define (stmt-use-def stmt callee-params)
   (cond
     [(call-directive? stmt)
@@ -124,8 +124,11 @@
      (define uses0 (if reads-nzcv? (cons NZCV base-uses) base-uses))
      (define defs0 (if writes-nzcv? (cons NZCV base-defs) base-defs))
      (define za? (ormap za-operand? (ast-ins-operands stmt)))
-     (define uses (if za? (cons ZA-STATE uses0) uses0))
-     (define defs (if za? (cons ZA-STATE defs0) defs0))
+     (define uses1 (if za? (cons ZA-STATE uses0) uses0))
+     (define defs1 (if za? (cons ZA-STATE defs0) defs0))
+     ;; FFR 只按编码 (没有编码匹配的扩展写法里没有 FFR 指令)
+     (define uses (if (and eff (effects-ffr-read? eff)) (cons FFR uses1) uses1))
+     (define defs (if (and eff (effects-ffr-write? eff)) (cons FFR defs1) defs1))
      (cons uses defs)]
     [else (cons '() '())]))
 

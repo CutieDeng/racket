@@ -10,6 +10,7 @@
 ;;   nzcv-read? / nzcv-write?
 ;;   order      'none | 'acquire | 'acquire-pc | 'release | 'acq-rel
 ;;   exclusive? 独占访存 (LDXR/STXR 一族, 含 LDXP/STXP 与非特权的 LDTXR/STTXR)
+;;   ffr-read? / ffr-write?  SVE 首错寄存器 FFR
 ;;
 ;; MRS 开源版没有伪码; 依据是编码所在的指令组 (encoding-group, A64 指令组树的路径)、
 ;; 编码固定位与助记符, 规则按 ARM ARM:
@@ -25,6 +26,9 @@
 ;;   NZCV 读: 带进位加减 (ADC、SBC)、条件比较 (CCMP、FCCMP)、条件选择 (CSEL、FCSEL)、
 ;;     RMIF、SETF8 (保留 C)、CTERM (保留部分标志)
 ;;   SVE 浮点比较 (FCMEQ ... 谓词结果) 不写 NZCV。
+;;   FFR 写: SETFFR、WRFFR (sve_pred_wrffr); FFR 读: RDFFR、RDFFRS (sve_int_rdffr*);
+;;     读且写: 首错与不错加载 LDFF1*、LDNF1* (连续的在 sve_mem_cldff/cldnf 组, gather 的
+;;     固定位 ff=1): 读不到的元素及其后的 FFR 位清零, 其余位保留
 ;;   定序 (ARM ARM B2.3 的 Load-Acquire / Load-AcquirePC / Store-Release):
 ;;     ldstord (LDAR/STLR、LDLAR/STLLR): L=1 acquire, L=0 release
 ;;     ldstexcl* (LDAXR/STLXR ...): o0=1 时 L=1 acquire, L=0 release; o0=0 无序
@@ -44,7 +48,8 @@
          encoding-effects
          encoding-mnemonic)
 
-(struct effects (memory barrier? nzcv-read? nzcv-write? order exclusive?) #:transparent)
+(struct effects (memory barrier? nzcv-read? nzcv-write? order exclusive? ffr-read? ffr-write?)
+  #:transparent)
 
 ;; 编码的助记符: 汇编符号的第一个字面量 (小写)
 (define (encoding-mnemonic e)
@@ -115,10 +120,15 @@
            [else 'release])]
     [else 'none]))
 
+(define (ffr-load? e)
+  (or (group-match? #rx"^sve/sve_memcld/sve_mem_cld(ff|nf)" e) (bit-set? e "ff")))
+
 (define (encoding-effects e)
   (effects (memory-class e)
            (group-match? #rx"^control/" e)
            (group-match? read-group-rx e)
            (nzcv-write? e)
            (memory-order e)
-           (group-match? #rx"^ldst/ldstexcl" e)))
+           (group-match? #rx"^ldst/ldstexcl" e)
+           (or (group-match? #rx"^sve/sve_pred_gen_d/sve_int_rdffr" e) (ffr-load? e))
+           (or (group-match? #rx"^sve/sve_pred_wrffr" e) (ffr-load? e))))
