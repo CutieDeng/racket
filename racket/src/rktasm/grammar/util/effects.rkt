@@ -69,13 +69,25 @@
 (define read-group-rx
   #rx"^(dpreg/(addsub_carry|condcmp|condsel|rmif|setf)|simd_dp/(floatccmp|floatsel)|sve/sve_cmpgpr/sve_int_cterm)")
 
+;; MOPS 的序言 (CPY*P、SET*P) 写 NZCV、主体与收尾 (*M、*E) 读; FJCVTZS 与 RCW* 写
+;; (ARM ARM; 与 LLVM 21 的 Defs/Uses 一致; 评审 1 R2-5)
+(define (mops-prologue? e)
+  (and (group-match? #rx"^ldst/(memcms|memset)" e)
+       (regexp-match? #rx"^(cpyf?|setg?)p" (encoding-mnemonic e))))
+(define (mops-body? e)
+  (and (group-match? #rx"^ldst/(memcms|memset)" e)
+       (regexp-match? #rx"^(cpyf?|setg?)[me]" (encoding-mnemonic e))))
+
 (define (nzcv-write? e)
   (or (and (group-match? s-bit-group-rx e) (equal? (fixed e "S") "1"))
+      (mops-prologue? e)
+      (equal? (encoding-mnemonic e) "fjcvtzs")
+      (group-match? #rx"^ldst/rcw" e)
       (and (group-match? #rx"^(dpimm/log_imm|dpreg/log_shift)" e) (equal? (fixed e "opc") "11"))
       (group-match? always-write-group-rx e)))
 
 (define (encoding-effects e)
   (effects (memory-class e)
            (group-match? #rx"^control/" e)
-           (group-match? read-group-rx e)
+           (or (group-match? read-group-rx e) (mops-body? e))
            (nzcv-write? e)))

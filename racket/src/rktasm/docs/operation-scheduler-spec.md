@@ -306,3 +306,19 @@ load 命名、块末回写同名）——调度器重排跨越了这条循环携
 差分 0/200000 **正确但无性能增益**（宽 OoO M 核硬件已乱序，静态调度差异全在噪声内）。
 结论强化：调度器对宽 OoO 目标既无收益又不安全于循环携带态；根因建议从"区段调度未
 建模循环携带 (loop-carried across back-edge) 依赖"入手（md5 是最小复现）。
+
+### §10.2 评审 1 的调度次序缺陷（2026-11-08）
+
+`reviews/rktasm-logimm-review-1.md` R2-3…R2-8、R2-11，均已端到端复现（`test/schedule-order-e2e-test.rkt`，改前 4/7 失败）：
+
+| 编号 | 缺陷 | 改法 |
+|---|---|---|
+| R2-3 | 同基址消歧按 ≤16 字节算：`stp q0, q1, [x0]`（32 字节）之后的 `ldr [x0, #16]` 被提前 | 访存字节数由内存操作数前的寄存器（列表）求；同基址时偏移相距 < 16（原规则）或区间 `[偏移, 偏移+字节数)` 相交即别名，只比原规则多认；`MUL VL`、z/p 与认不出的排列为未知（保守别名）。只按区间判（相距 8 的两个 8 字节存储可换序）时调度放得太开，压力控制跟不上（位域别名 native 测试 73 个溢出），未采用 |
+| R2-4 | 获取语义的加载与其后访存换序 | 获取/释放/独占访存（LDAR/LDAPR/LDAPUR/LDAXR、STLR/STLUR/STLXR、LDXR/STXR、A/L/AL 形式的原子）作屏障 |
+| R2-5 | MOPS、FJCVTZS、RCW* 的 NZCV 未建模 | CPY*P/SET*P、FJCVTZS、RCW* 写 NZCV；CPY*M/E、SET*M/E 读（与 LLVM 21 的 Defs/Uses 一致；M/E 是否也写 ARM ARM 原文未核对，按 LLVM 只记读，推断） |
+| R2-6 | FFR 未建模 | 伪寄存器 FFR：SETFFR/WRFFR 写，LDFF1*/LDNF1* 读且写，RDFFR/RDFFRS 读 |
+| R2-7 | movprfx 与其后一条被拆开 | movprfx 与后一条都作屏障，原样相邻 |
+| R2-8 | `.call` 无 ZA 依赖 | `.call` 保守读写 ZA-STATE 与 FFR |
+| R2-11 | 后随屏障读标志只认 `b.cond` | 另认 `bc.cond` 与按编码读 NZCV 的屏障 |
+
+另：`writes-special-reg?` 把 v29–v31 的写当成写 FP/LR/SP（作屏障），改为只认 GPR。crypto/asm 在 `ASMP_SCHED=1` 下 44/44、不调度 44/44、example 38/38 与改前逐字节相同，regen.sh check 不变。

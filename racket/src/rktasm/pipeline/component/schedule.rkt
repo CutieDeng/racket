@@ -77,6 +77,8 @@
      (or (memq m BRANCH-MNEMONICS)
          (memq m '(bl))                   ; 裸 bl (未知目标) 保守作屏障
          (memq m STREAMING-MODE-MNEMONICS)
+         (ordered-memory-mnemonic? m)     ; 获取/释放/独占访存 (评审 1 R2-4)
+         (eq? m 'movprfx)                 ; 与其后一条须相邻 (split-regions; R2-7)
          (and eff (effects-barrier? eff)) ; 系统指令、提示、屏障、异常 (control/*)
          (writes-special-reg? stmt))]
     [else #t]))
@@ -87,6 +89,7 @@
   (for/or ([ref (in-list (use-def-flat-defs ud))])
     (define rid (reg-ref->reg-id ref))
     (and (not (reg-id-virtual? rid))
+         (eq? (reg-id-class rid) 'gpr)         ; v29-v31 不是 (评审 1 R5-7 同类)
          (memv (reg-id-id rid) '(sp 29 30 31 fp lr)))))
 
 ;; ------------------------------------------------------------
@@ -94,7 +97,9 @@
 (define (stmt-use-def stmt callee-params)
   (cond
     [(call-directive? stmt)
-     (call-use-def stmt callee-params)]
+     ;; 被调方可能用 ZA/ZT0 与 FFR: 保守按读且写 (评审 1 R2-8)
+     (define ud (call-use-def stmt callee-params))
+     (cons (list* ZA-STATE FFR (car ud)) (list* ZA-STATE FFR (cdr ud)))]
     [(ast-ins? stmt)
      (define ud (extract-use-def stmt))
      (define m (ast-ins-mnemonic stmt))
@@ -106,8 +111,11 @@
      (define uses0 (if reads-nzcv? (cons NZCV base-uses) base-uses))
      (define defs0 (if writes-nzcv? (cons NZCV base-defs) base-defs))
      (define za? (ormap za-operand? (ast-ins-operands stmt)))
-     (define uses (if za? (cons ZA-STATE uses0) uses0))
-     (define defs (if za? (cons ZA-STATE defs0) defs0))
+     (define ffr (ffr-effect m))
+     (define uses1 (if za? (cons ZA-STATE uses0) uses0))
+     (define defs1 (if za? (cons ZA-STATE defs0) defs0))
+     (define uses (if (and ffr (car ffr)) (cons FFR uses1) uses1))
+     (define defs (if (and ffr (cdr ffr)) (cons FFR defs1) defs1))
      (cons uses defs)]
     [else (cons '() '())]))
 
@@ -298,10 +306,12 @@
     (unless (null? cur)
       (set! regions (cons (cons 'sched (list->vector (reverse cur))) regions))
       (set! cur '())))
-  (for ([s (in-pvector instrs)])
-    (if (barrier? s)
+  ;; movprfx 后面那条也当屏障: 两条原样相邻 (评审 1 R2-7)
+  (for/fold ([after-movprfx? #f]) ([s (in-pvector instrs)])
+    (if (or after-movprfx? (barrier? s))
         (begin (flush!) (set! regions (cons (cons 'barrier s) regions)))
-        (set! cur (cons s cur))))
+        (set! cur (cons s cur)))
+    (and (ast-ins? s) (eq? (ast-ins-mnemonic s) 'movprfx)))
   (flush!)
   (reverse regions))
 

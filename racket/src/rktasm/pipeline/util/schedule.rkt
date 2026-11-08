@@ -9,12 +9,16 @@
          "regalloc/types.rkt"
          "sched-model.rkt"
          "../../grammar/util/effects.rkt"
+         (only-in "../../grammar/util/use-def.rkt" instruction-effects/cached)
          racket/pvector
          racket/intmap)
 
 (provide *enable-scheduler*
          NZCV
          ZA-STATE
+         FFR
+         ffr-effect
+         ordered-memory-mnemonic?
          za-operand?
          STREAMING-MODE-MNEMONICS
          FLAG-SETTERS
@@ -52,6 +56,27 @@
     [(ast-form pieces _) (for/or ([p (in-list pieces)]) (and (string? p) (regexp-match? rx p)))]
     [_ #f]))
 
+;; SVE 的首错寄存器 FFR (评审 1 R2-6): SETFFR/WRFFR 写, LDFF1*/LDNF1* 读且写,
+;; RDFFR/RDFFRS 读
+(define FFR (reg-id 'ffr 0 'ffr #f))
+
+;; 助记符 -> (cons 读? 写?) 或 #f
+(define (ffr-effect m)
+  (define s (symbol->string m))
+  (cond
+    [(memq m '(setffr wrffr)) (cons #f #t)]
+    [(regexp-match? #rx"^ld(ff|nf)1" s) (cons #t #t)]
+    [(memq m '(rdffr rdffrs)) (cons #t #f)]
+    [else #f]))
+
+;; 有获取/释放语义或独占监视的访存: 不与前后的访存换序 (评审 1 R2-4)。
+;; LDAR/LDAPR/LDAPUR/LDLAR/LDAXR、STLR/STLUR/STLLR/STLXR/STLP/STILP/LDIAPP、LDAP1/STL1、
+;; 独占 LDXR/STXR (含 P、B/H), 原子 LD<op>/ST<op>/SWP/CAS/RCW 的 A/L/AL 形式
+(define (ordered-memory-mnemonic? m)
+  (regexp-match?
+   #rx"^(ldar|ldlar|ldapr|ldapur|ldaxr|ldaxp|ldxr|ldxp|stlr|stlur|stllr|stlxr|stlxp|stxr|stxp|stlp|stilp|ldiapp|ldapp|ldap1|stl1)|^(ld(add|clr|eor|set|smax|smin|umax|umin)|st(add|clr|eor|set|smax|smin|umax|umin)|swp|cas|rcws?(cas|clr|set|swp))p?(a|l|al)[bh]?$"
+   (symbol->string m)))
+
 ;; 进出流模式 / 开关 ZA (改变向量长度与 ZA 内容) 的助记符: 硬屏障
 (define STREAMING-MODE-MNEMONICS '(smstart smstop))
 
@@ -85,11 +110,13 @@
 (define (mem-reads? c) (memq c '(load both)))
 (define (mem-writes? c) (memq c '(store both)))
 
-;; 内存地址 (base . offset)，用于别名消歧。offset=#f 表示未知（保守）。
-;; 仅识别 [base, #imm] 直接寻址（无回写/无变址寄存器）；否则返回 #f (未知)。
+;; 内存地址 (list base offset size)，用于别名消歧。offset 或 size 为 #f 表示未知（保守）。
+;; 仅识别 [base, #imm] 直接寻址（无回写/无变址寄存器/无 MUL VL）；否则返回 #f (未知)。
+;; size: 传送的字节数, 由内存操作数之前的寄存器 (或寄存器列表) 求 (评审 1 R2-3:
+;; 原先按 ≤16 字节算, stp q0, q1 的 32 字节漏了后一半)
 (define (stmt-mem-addr stmt)
   (and (ast-ins? stmt)
-       (let loop ([ops (ast-ins-operands stmt)])
+       (let loop ([ops (ast-ins-operands stmt)] [before '()])
          (cond
            [(null? ops) #f]
            [(ast-mem? (car ops))
@@ -98,22 +125,51 @@
             (define off (ast-mem-offset mem))
             (if (and (ast-reg? base)
                      (eq? (ast-mem-index-mode mem) 'offset)
-                     (not (ast-mem-index-mode-writeback? mem)))
-                (cons (ast-reg-id base)
-                      (and (ast-imm? off) (ast-imm-value off)))
-                #f)]                        ; 变址/回写 → 未知
-           [else (loop (cdr ops))]))))
+                     (not (ast-mem-index-mode-writeback? mem))
+                     (not (ast-mem-shift mem)))
+                (list (ast-reg-id base)
+                      (and (ast-imm? off) (exact-integer? (ast-imm-value off)) (ast-imm-value off))
+                      (transfer-size (reverse before)))
+                #f)]                        ; 变址/回写/MUL VL → 未知
+           [else (loop (cdr ops) (cons (car ops) before))]))))
+
+;; 寄存器操作数传送的字节数; 不认识的 (z、p、未知排列) 为 #f
+(define (transfer-size ops)
+  (define (reg-size r)
+    (define el (and (ast-reg-element r) (string-downcase (format "~a" (ast-reg-element r)))))
+    (cond
+      [(and (ast-reg-index r) el) (element-bytes (regexp-replace #rx"^[0-9]+" el ""))]
+      [el (match (regexp-match #rx"^([0-9]+)([bhsdq])$" el)
+            [(list _ n e) (and (element-bytes e) (* (string->number n) (element-bytes e)))]
+            [_ #f])]
+      [else (case (ast-reg-kind r)
+              [(x) 8] [(w) 4] [(b) 1] [(h) 2] [(s) 4] [(d) 8] [(q) 16] [else #f])]))
+  (define sizes
+    (for*/list ([op (in-list ops)]
+                [r (in-list (cond [(ast-reg? op) (list op)]
+                                  [(ast-reglist? op) (ast-reglist-regs op)]
+                                  [else '()]))])
+      (reg-size r)))
+  (and (pair? sizes) (andmap values sizes) (apply + sizes)))
+
+(define (element-bytes e)
+  (case e [("b") 1] [("h") 2] [("s") 4] [("d") 8] [("q") 16] [else #f]))
 
 (define (ast-mem-index-mode-writeback? mem)
   (memq (ast-mem-index-mode mem) '(pre post)))
 
-;; 两个内存地址可能别名？未知/异基址/近偏移 → 保守别名；同基址且偏移相距≥16 → 不别名。
+;; 两个内存地址可能别名？未知/异基址 → 保守别名；同基址时偏移相距 < 16 (原规则) 或
+;; [偏移, 偏移+字节数) 相交 → 别名。只比原规则多认别名, 不少认: 少认 (相距 8 的两个
+;; 8 字节存储可换序) 会放开调度, 压力控制跟不上 (位域别名 native 测试 73 个溢出)
 (define (mem-may-alias? a1 a2)
   (or (getenv "ASMP_SCHED_NOMEMDIS")           ; 关消歧 → 全部保守别名 (调试)
       (not a1) (not a2)
-      (not (cdr a1)) (not (cdr a2))          ; 未知偏移
+      (not (cadr a1)) (not (cadr a2))        ; 未知偏移
+      (not (caddr a1)) (not (caddr a2))      ; 未知字节数
       (not (equal? (car a1) (car a2)))       ; 异基址 → 保守别名
-      (< (abs (- (cdr a1) (cdr a2))) 16)))    ; 同基址近偏移 → 别名
+      (< (abs (- (cadr a1) (cadr a2))) 16)
+      (and (< (cadr a1) (+ (cadr a2) (caddr a2)))
+           (< (cadr a2) (+ (cadr a1) (caddr a1))))))
 
 ;; ------------------------------------------------------------
 ;; 助记符 → 延迟 / 执行端口。表由微架构模型提供（pipeline/sched-model.rkt，
@@ -314,8 +370,9 @@
         [(< (car a) (car b)) #t] [(> (car a) (car b)) #f]
         [else (list<? (cdr a) (cdr b))]))
 
-;; 后随屏障是否读 NZCV (条件分支 b.<cond>) → 本区段 NZCV 活跃出口
+;; 后随屏障是否读 NZCV (条件分支 b.<cond>、bc.<cond>, 以及按编码读标志的屏障) →
+;; 本区段 NZCV 活跃出口
 (define (barrier-reads-flags? s)
   (and (ast-ins? s)
-       (eq? (ast-ins-mnemonic s) 'b)
-       (ast-ins-suffix s)))
+       (or (and (memq (ast-ins-mnemonic s) '(b bc)) (ast-ins-suffix s) #t)
+           (let ([eff (instruction-effects/cached s)]) (and eff (effects-nzcv-read? eff))))))
