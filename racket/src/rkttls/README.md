@@ -1,5 +1,9 @@
 # rkttls — 基于 rktcrypto 的 TLS 1.3 连接层
 
+> **位置**：自 2026-11-08 起位于 racket 树 `racket/src/rkttls`（与 `crypto`、`rktasm` 平级），开发分支 `feat/rkttls`。
+> 并入前的独立版本原样归档在分支 `backup/rkttls-v2-2026-11-08`。与 rktasm 相同，目前**不在 Racket 构建图中**：
+> 它链接本树 Racket 构建产出的 `librktcrypto.a`，构建时调用本树的 rktasm。
+
 把 Racket 分支里 `racket/src/crypto`（rktcrypto，C99 + rktasm 生成的 AArch64 内核）已有的 TLS 1.3 **原语**
 ——密钥调度、流量密钥、Finished、AEAD 记录封/解、X25519、P-256/384/521、ECDSA/RSA-PSS、SHA-2——
 补齐为一个可直接给非阻塞事件循环使用的 **TLS 1.3 连接对象**。rktcrypto 树里缺的那部分（握手状态机、握手消息编解码、
@@ -70,9 +74,10 @@ int  rkttls_shutdown(t);  void rkttls_free(t);
 ## 构建与测试
 
 ```sh
-make            # 需要 racket 分支的 librktcrypto.a（路径见 Makefile 的 RKT）
-make test       # selftest + loopback
-make interop    # 需要 /opt/homebrew/opt/openssl@3 与系统 curl
+make            # 默认链接 ../build/cs/c/rktcrypto/librktcrypto.a（本树 Racket 构建的产物）
+                # 未构建 Racket 时可指定其他同版本构建：make RKTC_LIB=/path/to/librktcrypto.a
+make test       # selftest + loopback，证书取自 test/certs
+make interop    # 需要 OpenSSL 3（默认 /opt/homebrew/opt/openssl@3，可用 OPENSSL= 覆盖）与系统 curl
 ```
 
 ## 实现中确认的事实

@@ -2,8 +2,8 @@
 # interop: rkttls client vs openssl s_server ; rkttls server vs openssl s_client and curl (LibreSSL)
 set -uo pipefail
 cd "$(dirname "$0")/.."
-OPENSSL=/opt/homebrew/opt/openssl@3/bin/openssl
-CERTS=/Users/cutiedeng/Y2026/M11/D02/corotine-design/certs
+OPENSSL=${OPENSSL:-/opt/homebrew/opt/openssl@3/bin/openssl}
+CERTS=${CERTS:-test/certs}
 T=./test/tmo.sh
 fail=0
 start_sserver() { $OPENSSL s_server -accept 14433 -tls1_3 "$@" -cert $CERTS/server.crt -key $CERTS/server.key -www -quiet >/tmp/rkttls-sserver.log 2>&1 & SP=$!; sleep 0.5; }

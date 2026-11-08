@@ -2,6 +2,10 @@
 
 分支名：`rkttls-prod`。日期：2026-11-08。基线：`rkttls` v2（2026-11-02，`src/` + `include/` + `asm/` 共 1315 行）。
 
+> **2026-11-08 更新**：已并入 racket 树 `racket/src/rkttls`（分支 `feat/rkttls`；并入前原样快照在 `backup/rkttls-v2-2026-11-08`）。
+> §0.1 表中 Makefile、rktasm.sh、测试证书的绝对路径已改为树内相对路径。仍未解决：librktcrypto 只能由 Racket 构建产出；
+> rkttls 未纳入 `build.zuo`；构建时仍调用 rktasm；§0.3 的 D1（与 `collects/openssl` 的 Racket 实现如何分工）未决。
+
 目标：把 rkttls 从"研究用 TLS 1.3 服务端/客户端"推进到**可作为独立 C 库发布、可承载公网 HTTPS 流量**的实现，
 对标对象是同类 TLS 1.3 C 库（picotls、BearSSL、s2n-tls）在协议严格性、API、验证体系上的水平。
 

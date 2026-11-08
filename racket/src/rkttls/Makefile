@@ -1,11 +1,13 @@
 # rkttls -- TLS 1.3 on librktcrypto
-RKT      := /Users/cutiedeng/Y2026/M11/D02/racket-rgc-new/racket
-RKTC_INC := $(RKT)/src/crypto
-RKTC_LIB := $(RKT)/src/build/cs/c/rktcrypto/librktcrypto.a
+# In-tree defaults: this directory is racket/src/rkttls, so ../.. is racket/.
+# librktcrypto.a comes from a Racket build of this tree; override RKTC_LIB to use another build.
+RKT      ?= $(abspath ../..)
+RKTC_INC ?= $(RKT)/src/crypto
+RKTC_LIB ?= $(RKT)/src/build/cs/c/rktcrypto/librktcrypto.a
 CC       := clang
 CFLAGS   := -O2 -g -Wall -Wextra -Wno-unused-parameter -std=c11 -D_DARWIN_C_SOURCE -Iinclude -Isrc -I$(RKTC_INC)
 B        := build
-CERTS    := /Users/cutiedeng/Y2026/M11/D02/corotine-design/certs
+CERTS    ?= test/certs
 
 LIB  := $(B)/librkttls.a
 OBJS := $(B)/rkttls.o $(B)/rkttls_x509.o $(B)/rkttls_rec.o
@@ -22,8 +24,10 @@ $(B)/%.o: $(B)/%.s
 	$(CC) -c $< -o $@
 $(LIB): $(OBJS)
 	ar rcs $@ $^
-$(B)/%: test/%.c $(LIB)
+$(B)/%: test/%.c $(LIB) $(RKTC_LIB)
 	$(CC) $(CFLAGS) $< $(LIB) $(RKTC_LIB) -o $@
+$(RKTC_LIB):
+	@echo "librktcrypto.a not found at $(RKTC_LIB): build racket in this tree, or pass RKTC_LIB=/path/to/librktcrypto.a" >&2; exit 1
 
 test: all
 	./$(B)/selftest $(CERTS)/server.crt $(CERTS)/ca.crt $(CERTS)/server.key
