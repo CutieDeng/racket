@@ -58,3 +58,18 @@
 - CLI 行为：A9 的两套 CLI 调用脚本（70 + 7 条，stdout、stderr、退出码、写出的文件）逐字节同。
 - `raco test -j 8 test`：只有 2 个已知失败；`regen.sh check` 与合入时相同。
 - 代价：`bn_fips32.asm` 汇编时间 3 次交替取中位，不比 9a48587076 慢 5% 以上（§5 记录的转发代价为 +3%）。
+
+## 5. 落地（2026-11-08）
+
+- `system/util/`：`interface.rkt`（`define-interface`，49 行）、`system.rkt`（34 行）、`config.rkt`（10 节，100 行）。21 个 util 文件里手写的接口块（结构、参数、查找函数、转发函数，217 行）换成 `define-interface` 声明（21 个 `require` + 21 个声明头 + 56 个字段行）；接口名即原结构名去掉 `-impl`，转发函数的名字与调用形状不变，字段顺序不变。
+- 组件：21 个接口组件导出 `make-<名>-implementation`；有配置的 10 个收自己的节，其余不带参数。缓存与计数器移进实例。`define-runtime-path` 只在 `driver/wiring.rkt`（syntax、semantic、x86 的数据目录与 rktasm 目录，调度模型目录由后者导出）；不实现接口的 `sched-model`、`variant`、`alias` 由调用方给数据位置。
+- `driver/wiring.rkt`：`default-config`、`config-from-environment`（16 个变量：基线 util 与组件里 18 处 `getenv` 中的 15 个变量，加原在 `driver/as.rkt` 读的 `ASMP_SCHED_MODEL`）、`options-from-environment`（`ASMP_SCHED`、`ASMP_SCHED_ONLY` → `as-options`）、`make-system`、默认系统。
+- 参数归类：`docs/system-design-params.md`（C 8、R 3、P 15、K 7、H 2）。与 §2.4 的差别：ABI 配置文件（`abi-config-path`）与默认 ABI 归一次运行（`as-options`），理由见附表 §2。
+- `driver/as.rkt`：命令行与环境变量 → `(values 配置 as-options)` → `(call-with-system (make-system 配置) …)`。
+- 机器检查：`test/structure-test.rkt` 的规则 1–4；`test/system-test.rkt`（两个调度模型 apple-m / flat，A、B、A 次序，A 与 B 不同、两次 A 相同；两个系统的组件实例与语法表各自一份）。
+
+验收（`9a48587076` 为基线）：
+- 产物：Apple 128、ELF 22、`--sched` 128 个文件，`.s` 与退出码逐字节同（3 种模式各 0 差异）。
+- CLI：A9 两套脚本 77 个用例（stdout、stderr、退出码、写出的文件，217 + 21 个文件）把树根路径换成同一记号后逐字节同。
+- `raco test -j 8 test`：2967 个检查 2 个失败（同基线：gnu-writer 语料 `x86/aes_ctr_vaes.asm`；`test/x86/alloc-tests.rkt` 缺未入库的 `xed-x86.rktd`）。
+- 代价：`bn_fips32.asm`（regen 的 Apple 旗标）交替汇编，3 对：基线中位 1.596 s、新 1.577 s；5 对：基线 1.600 s、新 1.589 s（−1.2%、−0.7%）。

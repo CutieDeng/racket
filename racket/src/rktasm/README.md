@@ -231,9 +231,14 @@ asmp/
 │   ├── as.rkt              # 主汇编器入口 (垫片, 转发到 driver/as.rkt)
 │   ├── parse.rkt           # 解析器 CLI
 │   └── diagnose.rkt        # 诊断工具
-├── driver/                 # 程序入口
-│   ├── as.rkt              # 汇编器命令行 → as-options
+├── driver/                 # 程序入口与组装层
+│   ├── wiring.rkt          # 组装层: default-config、config-from-environment、make-system, 进程的默认系统
+│   ├── as.rkt              # 汇编器命令行 → (系统配置, as-options), call-with-system 里运行
 │   └── gen-instruction-spec.rkt # 读 MRS JSON, 写 instruction-spec.rktd
+├── system/util/            # 系统 (docs/system-design.md)
+│   ├── interface.rkt       # define-interface: <名>-impl 结构与转发函数
+│   ├── system.rkt          # system、current-system、call-with-system、system-replace
+│   └── config.rkt          # system-config: 按组件分节的配置
 ├── assembler/              # 汇编器 (driver/as.rkt 的实现)
 │   ├── util/               # 设置 (options)、阶段计算 (stages)、诊断文本 (diagnostics)
 │   └── component/          # assemble.rkt: 读入、打印、写出; 库入口 assemble
