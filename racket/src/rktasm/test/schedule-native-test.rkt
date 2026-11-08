@@ -6,7 +6,7 @@
          racket/file
          racket/runtime-path)
 
-(require (only-in "../driver/as.rkt" assemble))   ; in-process 汇编
+(require (only-in "../assembler/component/assemble.rkt" assemble))   ; in-process 汇编
 
 (define-runtime-path abi-config-source "../config/abi.rktd")
 
