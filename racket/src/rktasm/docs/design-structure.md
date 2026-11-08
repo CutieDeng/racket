@@ -8,11 +8,11 @@
 |---|---|---|---|
 | util（计算层） | `rktasm/<模块>/util/` | 纯：数据 + 函数。可读 Racket 参数、`current-directory`、`getenv` 与函数内局部可变（含写字符串端口）；不许碰文件系统 / 进程 / 网络 / 线程与同步 / 时钟与随机数 / 日志与标准输出，不许模块级可变状态（含被 `set!` 的模块级变量）。可以定义参数（`make-parameter`） | 任何模块的 util；库 |
 | component（组件层） | `rktasm/<模块>/component/` | 有状态、有生命周期、碰外界：装载数据文件、缓存、读写文件、计时、诊断输出 | util；别的组件只经接口参数（§5） |
-| driver（驱动层） | `rktasm/driver/`（只此一处） | 程序入口：命令行汇编器、数据生成器、提取工具；把组件拼起来、装上接口实现（`driver/wiring.rkt`） | 任何；谁都不许 require driver |
+| driver（驱动层） | `rktasm/driver/`（只此一处） | 程序入口：命令行汇编器、数据生成器、提取工具；把组件拼起来、装上接口实现（`driver/wiring.rkt`） | 任何；谁都不许 require driver（结构外的文件只可 require `driver/wiring.rkt`，§5） |
 
 模块目录里除 `util/`、`component/` 外只可有 `data/`（模块的数据文件：生成的表、配置；不放 .rkt）与 `README.md`。`encode/config/`、`encode/config-generated/` 移到 `encode/data/` 下。
 
-入口垫片：`cli/as.rkt` 只转发到 `driver/as.rkt`（`crypto/asm/regen.sh`、`perf-check.sh` 以 `cli/as.rkt` 调用并写进 `.S` 的来历头）。
+入口垫片：`cli/as.rkt` 只转发到 `driver/as.rkt`（`crypto/asm/regen.sh`、`perf-check.sh` 以 `cli/as.rkt` 调用并写进 `.S` 的来历头）。`driver/as.rkt` 只把命令行读成 `as-options` 并以 `run-assembler/cli` 的返回值退出；汇编器本身是模块 `assembler/`（§3），库用法 require `assembler/component/assemble.rkt`（`assemble`、`run-assembler`）。
 
 不在结构内（照常 require 模块的 util / component / driver）：`test/`、`benchmark/`、`research/`、`lib/`（用 rktasm 构建的库）、`example/`、`data/`、`config/`、`docs/`。
 
@@ -28,6 +28,8 @@
 | P3 | util → component 与组件之间的调用改走接口参数（§5）：`driver/wiring.rkt` 装配；structure-test 断言两者的 require 都为 0、登记表删除 |
 
 状态（2026-11-04）：P2a ✓（92 个文件搬家，登记 util → component 45、跨模块 component → component 16）；P2b ✓（31 个组件拆出 util，登记降到 26、13）；P3 ✓（见 §5.1，util → component 与 component → component（含同一模块内的）都为 0，登记表删除）。
+
+2026-11-08（审查 A9）：P2b 的「入口文件里的纯逻辑」此前未做——`driver/as.rkt`（1526 行）承载整个汇编管线，11 个测试与 `research/deflate-optimization/build-native-library.rkt` 把它当库 require（另一个测试以 `define-runtime-path` 指向它作子进程运行，现改为 `cli/as.rkt`）。拆成模块 `assembler/`（§3）：`util/options.rkt`（不可变设置 `as-options`、默认值、阶段表与阶段控制）、`util/stages.rkt`（各阶段的计算，返回结果与错误，不打印、不退出、不读写文件）、`util/diagnostics.rkt`（错误与警告文本）、`component/assemble.rkt`（读入、按 verbose 打印诊断与 `--dump`、写出汇编 / manifest / C header、`assemble`、`run-assembler`、`run-assembler/cli`；`abi-config-path`、`default-abi-name`、`current-sched-model`、`current-source-comments` 按设置 `parameterize`，不再改全局参数）；`driver/as.rkt` 剩命令行（259 行）。阶段控制不再调 `exit`，返回退出码。`--debug-reg-map` 的格式化与 `codegen/component/emit.rkt` 共用的寄存器名等助手只留一份（`codegen/util/debug-reg-map.rkt`）。为此新增 5 个接口（§5.1）；`semantic/component/public-abi.rkt` 只剩两个写文件函数，移进 `assembler/component/assemble.rkt` 后删除；`resolve-sched-model!`（改全局参数）换成 `load-sched-model`。`driver/gen-instruction-spec.rkt` 的推导（约 1000 行）移到 `syntax/util/extract/instruction-spec.rkt`，driver 剩参数、读 JSON、写 `.rktd`。structure-test 加规则（§6）。
 
 每阶段验证：全模块 `raco make`、structure-test、crypto/asm 44/44 与 example 38/38 输出逐字节同、`regen.sh check`、全套件、MRS 校验扫描与解析 round trip（`docs/mrs-grammar-validator.md` §7–§8）。
 
@@ -181,8 +183,9 @@
 | encode | 编码表与装载 |
 | operand | 操作数结构 |
 | x86 | x86-64 后端（表、解析、分配、输出、宏） |
+| assembler | 汇编器（2026-11-08 从 `driver/as.rkt` 拆出）：设置 `as-options`、阶段计算、诊断文本（util）；读入、打印、写出、`assemble`（component） |
 | tool | 提取工具的共用部分（旧版 `syntax-variant`） |
-| driver | 全部入口：`as`、`parse`、`parse2`、`diagnose`、`diagnose-repl`、`x86-as`；生成器 `gen-*`、`mrs-converter`、`xed-convert`；提取工具 |
+| driver | 全部入口：`as`（命令行 → `as-options` → `assembler/`）、`parse`、`parse2`、`diagnose`、`diagnose-repl`、`x86-as`；生成器 `gen-*`、`mrs-converter`、`xed-convert`；提取工具 |
 
 `cli/` 只剩垫片 `as.rkt`；`x86/tests/` 并入 `test/x86/`；`parser/test.rkt`（打印式冒烟）并入 `test/`。
 
@@ -219,10 +222,20 @@
 | `syntax/component/validator.rkt` | `validate-instruction`、`validate-instruction/text`、`mrs-accepts-line?` |
 | `x86/component/spec.rkt` | `match-form` |
 
+2026-11-08（A9）加 5 个，供 `assembler/` 的阶段计算调用（此前只有 `driver/as.rkt` 直接 require 它们）：
+
+| 组件 | 接口字段 |
+|---|---|
+| `codegen/component/emit.rkt` | `emit-function/result` |
+| `pipeline/component/pipeline.rkt` | `run-pipeline-with-abi-info`（`check-no-undefined-gpr-virtuals` 是纯的，移到 `pipeline/util/pipeline.rkt`） |
+| `pipeline/component/regalloc/abi-infer.rkt` | `infer-all-abis` |
+| `pipeline/component/schedule.rkt` | `schedule-function`、`compute-pure-callees`、`compute-criticality-map` |
+| `semantic/component/save-verify.rkt` | `verify-save-load` |
+
 转发函数：定长参数的直接调用（不经 `apply`），可变参数的 `apply`，带关键字的 `make-keyword-procedure` + `keyword-apply`；没装实现时报错 `no implementation installed for <组件> (require driver/wiring.rkt)`。`driver/wiring.rkt` 由 driver 的入口、测试、基准、`lib/`、`research/` 里用到模块的文件 require（77 个），`crypto/asm/gen/gw.rkt` 以 `dynamic-require` 载入。
 
 代价（已测）：`bn_fips32.asm` 汇编 3 次交替，旧中位 1.46 s、新中位 1.51 s（+3%，转发经参数取实现）；输出逐字节同。
 
 ## 6. structure-test
 
-`test/structure-test.rkt`：根目录只有模块、`driver/`、`cli/`（只有垫片）与结构外的目录；模块目录只有 `util/`、`component/`、`data/`（无 .rkt）、`README.md`；util 纯（文本 + 模块体：无 IO、进程、线程、时钟、输出、`define-runtime-path`、模块级可变状态）；util 不 require 组件；组件之间不 require（同一模块内的也算）；每个接口参数都由 `driver/wiring.rkt` 装上；没有模块 require driver（垫片除外，垫片只有 require / provide / module+）。
+`test/structure-test.rkt`：根目录只有模块、`driver/`、`cli/`（只有垫片）与结构外的目录；模块目录只有 `util/`、`component/`、`data/`（无 .rkt）、`README.md`；util 纯（文本 + 模块体：无 IO、进程、线程、时钟、输出、`define-runtime-path`、模块级可变状态）；util 不 require 组件；组件之间不 require（同一模块内的也算）；每个接口参数都由 `driver/wiring.rkt` 装上；没有模块 require driver（垫片除外，垫片只有 require / provide / module+）；`driver/`、`cli/` 以外的任何文件（`test/`、`research/`、`lib/`、`benchmark/` 也算）只可 require `driver/wiring.rkt`，不可 require 别的 driver 文件（2026-11-08，A9）。
