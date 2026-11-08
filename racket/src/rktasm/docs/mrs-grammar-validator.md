@@ -282,3 +282,26 @@ LD64B/ST64B/ST64BV/ST64BV0 的 Xt 指 Xt..Xt+7，八个寄存器成组（`group?
 - TME 的 `tcancel`/`tstart` MRS 无编码（FEAT_TME 已从 ARM ARM 撤下），拒。
 - `mrs x0, s1_0_c0_c0_0`：op0=1 不在 MRS 编码里（o0 只给 2、3），两个汇编器按 SYSL 编码收；拒。
 - 解析器不收的写法（明确报错，不产生代码）：符号加常数（`sym+4`、`#:lo12:sym+8`）、`.` 表达式（`b .+8`）、带引号的符号名、`:abs_g*:` 与 TLS 一类重定位修饰（只收 `:pg_hi21:`、`:lo12:`、`:got:`、`:got_lo12:`，与 Mach-O 写法一一对应）。
+
+## 13. 评审 1 D 组：结构、单一来源与随之查出的缺陷（2026-11-08）
+
+**结构**（`docs/design-structure.md` §5–§6 同步）：
+- R4-1：6 个模块里只打印、跑不起来的 `module+ test` 去掉，所示内容改成 `test/branch-info-test.rkt`、`test/control-flow-test.rkt` 与 `test/use-def-test.rkt` 的断言；structure-test 禁止模块里有 test 子模块。
+- R4-3：util 纯度按顶层形式读（值定义右侧在 lambda 体外的可变构造、不带端口写标准输出、`dynamic-require`），检查本身有用例；`x86/util/spec.rkt` 的寄存器表改为不可变。
+- R4-2：x86 的接口由 `driver/wiring-x86.rkt` 装，x86-as 装载的 rktasm 模块 67→10、`--help` 0.09→0.05 s；系统寄存器表第一次查时才读。
+- R4-4 路径字符串与生成头、R4-6 关键字转发改为与实现同签名、R4-7 拆分工具残留（require 在文件头注释之前、超长的转发与 impl 行）。R4-5（REFACTOR 提交夹带修复）是已提交的历史，未改写。
+
+**单一来源**（评审时的问题：为什么多是特判——同一事实各处各算、分派以 else 兜底、扩展没有测试）：
+- 寄存器种类 → 寄存器堆：`parser/util/ast.rkt` 的 `register-kind-file`，未知种类报错；原先约 15 处各写一份并以 else 兜底（pn 落进 GPR，即 R3-7 `.save pn8` 存 x8）。ast-reg → reg-id 的 4 份合为 `pipeline/util/regalloc/types.rkt` 的 `ast-reg->reg-id`。
+- 调用会改写的寄存器：`pipeline/util/regalloc/call-clobbers.rkt`，被调方有声明 ABI 时为其不保存的全部（num-regs 去掉 preserved），否则按调用方约定。原先三处各算：干涉用 allocatable − preserved（漏了 aapcs64 禁止分配却照写的 x16/x17，omul 调用方把跨调用的值放进去，本机 1000/1000 错）；无帧的 NEON 溢出用被调方推断的 FPR 写集（推断在被调方分配之前，漏了它分到的 v16–v31，本机 100/100 错）；`.save all` 用 num-regs − preserved。两处错码在本分支之前即存在。
+
+**随之查出并修的缺陷**：
+- `extract-branch-target` 对非分支抛 contract violation（`return` 宏是 `(begin v)`，不返回）。
+- 具名系统寄存器只在大写时翻成结构式（小写的 `mrs x0, spmevcntr0_el0` 原样输出，GNU as 2.42 拒）；翻译只用于寄存器形式，MSR 立即数形式的 PSTATE 字段不翻（原先大写 `msr PAN, #1` 输出 `S3_0_C4_C2_3, #1`，clang 拒）。
+- `.save`/`.restore` 的 z 与谓词：只存它们时整个被丢掉；与 GPR/FPR 同存时 GPR 存进可伸缩区、与谓词槽重叠，恢复从定长区读；谓词槽以 VL 计而 `mul vl` 以 PL 计，落进 z 槽。现在可伸缩区在定长区之上，z 槽以 VL、谓词槽以 PL 排在 z 槽之后；中途的 save/restore 在有定长区时取不到可伸缩槽，报错。
+
+**次要项**：R3-6（`pn.` 开头的标号与函数名被拒，B2b 的回归）；R3-8（寄存器区间里的虚拟寄存器、括号不配对各有明确报错，不再附 "按 MRS 语法合法"；没有编码匹配时列出该助记符按操作数种类最接近的几种写法，`grammar/util/syntax-text.rkt`）；R3-9（列表里的寄存器组写成区间；虚拟寄存器组在分配前拒绝，分配只给首个寄存器定号）；R3-10（gnu-writer 写下标）；R5-11（legacy 校验 `mov sp, #逻辑立即数` 按 ORR 查）。
+
+**门禁**（D 组末，gate d1）：crypto/asm 44/44（Apple、ELF，开关 ASMP_SCHED 两种）与 example 38/38 与 B 组提交逐字节相同；`regen.sh check` 只有既有的 keccak/p256 漂移；全套件 784 个测试，1 个既有错误（gnu-writer 的 x86 语料）。
+
+**测试**：`test/register-class-matrix-test.rkt` 让 GPR、SIMD/FP、SVE z、谓词各过一遍寄存器压力下的溢出、编号受约束的组（CASP、连续列表、MUL .H 的 Vm、SME2 对齐、WHILELO 一对）与 `.save/.restore`，以 clang 收下为判据；新增 `test/save-scalable-test.rkt`、`test/register-kind-test.rkt`，`test/regalloc-spill-native-test.rkt` 加 omul 跨调用 x16/x17 的本机对照与无帧 NEON 溢出跨调用的报错。
