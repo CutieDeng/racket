@@ -158,9 +158,9 @@
                  [(ast-ins mnem suffix _ _)
                   (get-branch-info mnem suffix)]
                  [_ #f]))
-  (unless info (return #f))
-
-  (match ins
+  ;; 非分支返回 #f (原先 (unless info (return #f)) 的 return 是 (begin v), 不返回,
+  ;; 往下对 #f 取字段报 contract violation)
+  (match (and info ins)
     [(ast-ins mnem suffix operands _)
      (cond
        ;; ret 默认使用 x30，但可以指定

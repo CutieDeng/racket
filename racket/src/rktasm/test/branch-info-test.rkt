@@ -54,9 +54,12 @@
      (check-equal? (target '(ret)) '(x 30))
      (check-equal? (target '(ret x30)) '(x 30)))
 
-   (test-case "非分支指令: 判定为假"
+   (test-case "非分支指令: 判定为假, 没有目标"
      (check-equal? (classify '(add x0 x1 x2)) '(#f #f #f #f #f #f #f))
-     (check-equal? (classify '(mov x0 1))     '(#f #f #f #f #f #f #f)))))
+     (check-equal? (classify '(mov x0 1))     '(#f #f #f #f #f #f #f))
+     ;; 原先报 contract violation (早退的 return 宏不返回)
+     (check-false (target '(add x0 x1 x2)))
+     (check-false (target '(mov x0 1))))))
 
 (module+ test
   (void (run-tests branch-info-tests)))

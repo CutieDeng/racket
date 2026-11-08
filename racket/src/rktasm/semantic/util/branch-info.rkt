@@ -6,8 +6,7 @@
 (require "../../parser/util/ast.rkt")
 
 (provide (struct-out branch-info)
-         (struct-out target-info)
-         return)
+         (struct-out target-info))
 
 
 ;; ============================================================
@@ -29,13 +28,6 @@
   (kind            ; 'label | 'register
    value)          ; symbol | ast-reg
   #:transparent)
-
-;; ============================================================
-;; 返回语法支持
-;; ============================================================
-
-(define-syntax-rule (return v)
-  (begin v))
 
 ;; ------------------------------------------------------------
 ;; 接口 (docs/design-structure.md §5): semantic/component/branch-info.rkt 的实现由 driver/wiring.rkt 装上
