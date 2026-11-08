@@ -302,7 +302,8 @@
     [(not abi-file) (void)]
     [(not (file-exists? abi-file)) (problem! "--abi-config" abi-file "文件不存在")]
     [system (with-handlers ([exn:fail? (lambda (e) (problem! "--abi-config" abi-file (exn-message e)))])
-              (call-with-system system (lambda () (load-abi-config abi-file))))])
+              ;; 只为检查: 模块体里的表达式值会被打印, 丢掉装载出的表
+              (void (call-with-system system (lambda () (load-abi-config abi-file)))))])
   (unless (null? problems)
     (for ([p (in-list problems)])
       (eprintf "配置错误: ~a\n" (config-problem->string p)))

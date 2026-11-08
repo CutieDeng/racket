@@ -280,6 +280,13 @@
   (check-equal? codeh 0 stderrh)
   (check-regexp-match #rx"--sched-model" stdouth))
 
+(test-case "CLI: a valid --abi-config file assembles and prints nothing to stdout (control)"
+  (define-values (code stdout stderr written?)
+    (run-cli '() "--abi-config" (path->string (simplify-path (build-path rktasm-root "config" "abi.rktd")))))
+  (check-equal? code 0 stderr)
+  (check-equal? stdout "")
+  (check-true written?))
+
 (test-case "CLI: a missing or unreadable --abi-config file is a configuration error"
   (define bad (make-temporary-file "rktasm-bad-abi-~a.rktd"))
   (dynamic-wind
