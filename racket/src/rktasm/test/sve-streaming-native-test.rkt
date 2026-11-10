@@ -22,6 +22,8 @@
 ;; 链接失败)。现在一对一起重写: 装载在 movprfx 之前, 存回在后一条之后。
 ;;   chain    40 个 z 值, s = (s << 1) + v_i, 每步 movprfx z.t, z.s; add z.t, p0/m, z.t, v_i
 ;;   wide     32 个 z 值, w_i = v_i + v_(i+1) 全部活到最后 (movprfx 的目的也溢出)
+;;   wide 40  溢出区 44 个 VL, 超出 addvl 的立即数 [-32, 31]: 拆成几条 (原先 addvl sp, sp,
+;;            #-44, 汇编器拒)
 
 (require rackunit
          rackunit/text-ui
@@ -206,6 +208,7 @@ C
   (list (list "movprfx z, p/m, z" movprfx-source movprfx-harness)
         (list "movprfx 与溢出: chain" (movprfx-spill-source 40 #f) (movprfx-spill-harness 40 #f))
         (list "movprfx 与溢出: wide" (movprfx-spill-source 32 #t) (movprfx-spill-harness 32 #t))
+        (list "溢出区 44 个 VL" (movprfx-spill-source 40 #t) (movprfx-spill-harness 40 #t))
         (list "brka p, p/m, p" (brk-source "brka") (brk-harness #t))
         (list "brkb p, p/m, p" (brk-source "brkb") (brk-harness #f))))
 

@@ -128,7 +128,17 @@
                      "str p8, [sp, #0, mul vl]" "ldr p8, [sp, #0, mul vl]"))
      (define bad (assemble-gnu (function "  .save x19, p8" "  ptrue p8.b" "  .restore p8" "  bl ext"
                                          "  .save p8" "  ptrue p8.s" "  .restore x19, p8")))
-     (check-match bad (list 'error (regexp #rx"不能恢复 z/谓词"))))))
+     (check-match bad (list 'error (regexp #rx"不能恢复 z/谓词"))))
+
+   (test-case "可伸缩保存区超过 31 个 VL: addvl 拆成几条 (立即数 [-32, 31])"
+     ;; 30 个 z + 16 个谓词 = 32 个 VL; 原先还回写成 addvl sp, sp, #32, 两个汇编器都拒
+     (define regs (string-join (append (for/list ([i 30]) (format "z~a" i)) (for/list ([i 16]) (format "p~a" i))) ", "))
+     (define asm (assemble-gnu (function (format "  .save ~a" regs) "  mov z29.d, #1" "  pfalse p15.b"
+                                         (format "  .restore ~a" regs))))
+     (define adj (for/list ([l (lines asm)] #:when (regexp-match? #px"^addvl sp, sp, #" l))
+                   (string->number (cadr (regexp-match #px"#(-?[0-9]+)$" l)))))
+     (check-equal? adj '(-32 31 1))
+     (check-true (clang-accepts? asm)))))
 
 (module+ test
   (void (run-tests save-scalable-tests)))

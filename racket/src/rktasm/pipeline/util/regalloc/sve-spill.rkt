@@ -11,7 +11,8 @@
 ;; `addvl sp, sp, #-K` 预留 K 个 VL; 记 B = fp - S:
 ;;   z 槽 j (0 起):  [B - (j+1)·VL, B - j·VL)      ldr/str z, [Xb, #-(j+1), mul vl]
 ;;   p 槽 k (0 起):  z 槽之下, 以 PL = VL/8 为单位    ldr/str p, [Xb, #-(8·nz + k + 1), mul vl]
-;; K = nz + ⌈np/8⌉。立即数范围 [-256, 255] (z 以 VL、p 以 PL 计)。
+;; K = nz + ⌈np/8⌉。立即数范围 [-256, 255] (z 以 VL、p 以 PL 计)。addvl 的立即数范围
+;; [-32, 31], K 超出时拆成几条 (原先写成一条 addvl sp, sp, #-44, 两个汇编器都拒)。
 
 (require racket/list
          "../../../parser/util/ast.rkt"
@@ -22,7 +23,7 @@
          sve-slot-assignment
          sve-units
          sve-access-instruction
-         sve-adjust-instruction)
+         sve-adjust-instructions)
 
 ;; kind: 'z | 'p; index: 槽序号
 (struct sve-slot (kind index) #:transparent)
@@ -78,7 +79,12 @@
                           (ast-shift '|mul vl| #f no-srcloc) #f no-srcloc))
            loc))
 
-;; addvl sp, sp, #n
-(define (sve-adjust-instruction n loc)
+;; sp 加 n 个 VL: addvl sp, sp, #k, 每条 k 在 [-32, 31] 之内
+(define (sve-adjust-instructions n loc)
   (define sp (ast-reg 'x 'sp #f #f #f #f no-srcloc))
-  (ast-ins 'addvl #f (list sp sp (ast-imm n no-srcloc)) loc))
+  (let loop ([n n] [acc '()])
+    (cond
+      [(zero? n) (reverse acc)]
+      [else
+       (define k (max -32 (min 31 n)))
+       (loop (- n k) (cons (ast-ins 'addvl #f (list sp sp (ast-imm k no-srcloc)) loc) acc))])))

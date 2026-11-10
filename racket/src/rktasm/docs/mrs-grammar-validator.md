@@ -415,3 +415,15 @@ C 组把"没有 MRS 写法"的行由回退旧实现改为拒（§12），原先�
 **验证**。`test/regalloc-roles-e2e-test.rkt`：32 个 z 值、`w_i = v_i + v_(i+1)` 全部活到最后（源与 movprfx 的目的都溢出），31 对全部相邻且 clang 收；重载拆分一例 movprfx 后紧跟 cpy。`test/sve-streaming-native-test.rkt` 在流模式（Apple M5，SVL 512）运行链式 40 值与 wide 32 值两例，0/1600 错；父提交上前者链接失败。
 
 另：溢出区超过 31 个 VL 时预留写成 `addvl sp, sp, #-44`（立即数范围 [-32, 31]），见 §22。
+
+## 22. addvl 的立即数范围（评审 2 之后发现，2026-11-10）
+
+**缺陷**。可伸缩溢出区（§11 R5-8）与 `.save` 的可伸缩保存区都用一条 `addvl sp, sp, #∓K` 预留与还回 K 个 VL。`addvl` 的立即数范围是 [-32, 31]：
+- 溢出 40 个 z 值时 K = 44，输出 `addvl sp, sp, #-44`，clang 与 GNU as 都拒；
+- `.save` 30 个 z 与 16 个谓词时 K = 32，预留 `#-32` 可以，还回 `addvl sp, sp, #32` 被拒。
+
+评审 2 没有列出；做 U-7 的测试（§21）时 40 个 z 值的用例暴露。
+
+**改法**。`sve-spill.rkt` 的 `sve-adjust-instructions` 按 [-32, 31] 拆成几条（-44 → -32、-12；44 → 31、13），溢出区（rewriter.rkt）与保存区（save-load.rkt）共用。栈平衡检查按条累计 VL 数，不用改。
+
+**验证**。`test/regalloc-roles-e2e-test.rkt`（40 个 z 值）、`test/save-scalable-test.rkt`（30 z + 16 p，`-32 31 1`）检查立即数都在范围内且 clang 收；`test/sve-streaming-native-test.rkt` 在流模式运行 44 个 VL 的溢出区，0/1600 错。父提交上三者都失败。

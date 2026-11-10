@@ -248,6 +248,16 @@
                    (and (regexp-match? #px"^movprfx " l) (regexp-match? #px"^str z" n2))))
      (check-true (clang-accepts? asm)))
 
+   (test-case "溢出区超过 31 个 VL: addvl 拆成几条 (立即数 [-32, 31])"
+     ;; 40 个 z 值溢出 44 个 VL; 原先写成 addvl sp, sp, #-44, 两个汇编器都拒
+     (define asm (assemble-gnu (movprfx-spill-source 40)))
+     (define adj (for/list ([l (instruction-lines asm)] #:when (regexp-match? #px"^addvl sp, sp, #" l))
+                   (string->number (cadr (regexp-match #px"#(-?[0-9]+)$" l)))))
+     (check-true (andmap (lambda (k) (<= -32 k 31)) adj) (format "~a" adj))
+     (check-true (> (length adj) 2) (format "~a" adj))
+     (check-equal? (apply + adj) 0)
+     (check-true (clang-accepts? asm)))
+
    (test-case "重载拆分 (remat-split) 的装载在 movprfx 之前 (评审 2 U-7)"
      ;; x.c 从不变的基址装载、跨调用活着: 拆成在使用点重载, 使用点是 movprfx 后的 cpy
      (define asm

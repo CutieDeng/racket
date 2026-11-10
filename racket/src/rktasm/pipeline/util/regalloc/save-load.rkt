@@ -34,6 +34,7 @@
          (rename-in "call-clobbers.rkt" [call-clobbers instruction-call-clobbers])
          "physical-regs.rkt"
          "spill-config.rkt"
+         (only-in "sve-spill.rkt" sve-adjust-instructions)
          racket/intbits
          racket/omap
          racket/pvector
@@ -1003,8 +1004,8 @@
            (map reg-key-name (append sve-z-keys sve-p-keys))))
   (define result-after-sve-alloc
     (if (and is-first? (> sve-slots 0))
-        (pvector-cons-right result
-          (make-ins 'addvl (list sp-reg sp-reg (make-imm (- sve-slots)))))
+        (for/fold ([r result]) ([i (in-list (sve-adjust-instructions (- sve-slots) (current-generated-loc)))])
+          (pvector-cons-right r i))
         result))
   (define result-after-sve
     (generate-sve-stores (generate-sve-stores result-after-sve-alloc sve-z-keys slot-table 'z)
@@ -1167,8 +1168,8 @@
     (generate-sve-loads (generate-sve-loads result-after-fixed sve-p-keys slot-table 'p)
                         sve-z-keys slot-table 'z))
   (if (and is-last? (> sve-slots 0))
-      (pvector-cons-right result-after-sve
-        (make-ins 'addvl (list sp-reg sp-reg (make-imm sve-slots))))
+      (for/fold ([r result-after-sve]) ([i (in-list (sve-adjust-instructions sve-slots (current-generated-loc)))])
+        (pvector-cons-right r i))
       result-after-sve))
 
 ;; 生成成对加载指令
