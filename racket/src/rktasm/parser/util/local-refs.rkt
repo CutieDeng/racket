@@ -89,6 +89,10 @@
 
 (define (resolve-numeric results)
   (define items (map parse-result-instruction results))
+  ;; 指令引用另一个函数里的数字标号: 报错 (评审 2 F-13: 原先报 "未定义的标签 __asmp_n1_0",
+  ;; 合成名泄漏到报错里; 那个函数的代码会被 rktasm 变换)
+  (define ranges (function-ranges items))
+  (define (range-of i) (for/first ([r (in-list ranges)] #:when (and (< (car r) i) (< i (cadr r)))) r))
   ;; 定义: 位置 -> 唯一名字; 每个数字的定义位置表
   (define-values (new-name defs)
     (for/fold ([new-name (hash)] [defs (hash)])
@@ -117,6 +121,9 @@
                      (for/first ([p (in-list positions)] #:when (> p i)) p)
                      (for/last ([p (in-list positions)] #:when (< p i)) p)))
                (cond
+                 [(and target (ast-ins? item) (range-of i) (not (equal? (range-of i) (range-of target))))
+                  (set! bad (format "数字局部标号 ~a~a: 目标在另一个函数里" n dir))
+                  l]
                  [target (struct-copy ast-label l [name (hash-ref new-name target)])]
                  [else
                   (set! bad (format "数字局部标号 ~a~a: ~a没有 ~a:" n dir (if (eq? dir 'f) "往后" "往前") n))

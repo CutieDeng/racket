@@ -171,8 +171,11 @@
     (cond
       [(regexp-match #px"^\"([^\"\\\\]+)\"(.*)$" t)
        => (lambda (m) (values (string->symbol (cadr m)) (caddr m)))]
-      [(regexp-match #px"^([0-9]+[fbFB])(?![A-Za-z0-9_.$])(.*)$" t)
-       => (lambda (m) (values (string->symbol (string-downcase (cadr m))) (caddr m)))]
+      [(regexp-match #px"^([0-9]+[fb])(?![A-Za-z0-9_.$])(.*)$" t)
+       => (lambda (m) (values (string->symbol (cadr m)) (caddr m)))]
+      ;; 1F/1B 两个汇编器都拒 (评审 2 F-6: 原先转小写收下)
+      [(regexp-match? #px"^[0-9]+[FB](?![A-Za-z0-9_.$])" t)
+       (input-error "数字局部标号的方向写小写 (1f/1b): ~a" t)]
       [(regexp-match #px"^\\.(?![A-Za-z0-9_.$])(.*)$" t)
        => (lambda (m) (values '|.| (cadr m)))]
       [(regexp-match #px"^([A-Za-z_.$][A-Za-z0-9_.$]*)(.*)$" t)
@@ -187,9 +190,18 @@
             (and n (not (regexp-match? #px"^[+-]" (string-trim num)))
                  (if (equal? sign "-") (- n) n))]
            [_ #f])))
-  (cond
-    [(and name addend) (values (if (string? name) (parse-symbol-token name) name) addend)]
-    [else (values (parse-symbol-token t) 0)]))
+  (define-values (sym n)
+    (cond
+      [(and name addend) (values (if (string? name) (parse-symbol-token name) name) addend)]
+      [else (values (parse-symbol-token t) 0)]))
+  (check-reserved-name sym)
+  (values sym n))
+
+;; __asmp_ 开头的名字留给 local-refs 的合成标号 (__asmp_at<k>、__asmp_n<n>_<k>): 用户写同名
+;; 标号时分支目标静默改变 (评审 2 F-9)
+(define (check-reserved-name sym)
+  (when (and (symbol? sym) (regexp-match? #rx"^__asmp_" (symbol->string sym)))
+    (input-error "以 __asmp_ 开头的名字留给 rktasm 的合成标号: ~a" sym)))
 
 (define (parse-label-token text label-loc)
   (define trimmed0 (string-trim text))
@@ -209,14 +221,18 @@
           (define-values (name addend) (parse-symbol-expression (caddr m)))
           (label name reloc addend))]
     ;; Apple 写法 sym@PAGEOFF, 可带加数 sym@PAGEOFF+8
-    [(regexp-match #px"^(.+)@(GOTPAGEOFF|GOTPAGE|PAGEOFF|PAGE)(\\s*[-+].*)?$" trimmed)
+    ;; 后缀不分大小写 (clang 收 sym@pageoff; 评审 2 F-5)
+    [(regexp-match #px"^(.+)@(?i:(GOTPAGEOFF|GOTPAGE|PAGEOFF|PAGE))(\\s*[-+].*)?$" trimmed)
      => (lambda (m)
           (define-values (name addend0) (parse-symbol-expression (cadr m)))
-          (define-values (_n addend1)
-            (if (cadddr m)
-                (parse-symbol-expression (string-append "x" (cadddr m)))
-                (values #f 0)))
-          (label name (string->symbol (caddr m)) (+ addend0 addend1)))]
+          (define addend1
+            (match (and (cadddr m) (string-trim (cadddr m)))
+              [#f 0]
+              [(pregexp #px"^([+-])\\s*(0[xX][0-9a-fA-F]+|[0-9]+)$" (list _ sign num))
+               (define n (parse-number-token num))
+               (if (equal? sign "-") (- n) n)]
+              [bad (input-error "符号加数须为整数: ~a" bad)]))
+          (label name (string->symbol (string-upcase (caddr m))) (+ addend0 addend1)))]
     [(or (string-prefix? trimmed ":")
          (regexp-match? #rx"@" trimmed))
      (error 'gnu-parser "invalid or unsupported relocation expression: ~a" text)]
@@ -486,6 +502,8 @@
        [(parse-indexed-register trimmed) => list]
        [(member (symbol-ci trimmed) cond-keywords)
         (list (ast-cond (symbol-ci trimmed) (loc source line)))]
+       ;; "a{b" 一类带引号的名字 (评审 2 F-10: 原先含 [ ] { } ! 的读成 ast-form)
+       [(regexp-match? #px"^\"[^\"]+\"" trimmed) (list (parse-label-token trimmed (loc source line)))]
        [(form-text? trimmed) (list (parse-form trimmed source line))]
        [else
         (list (parse-label-token trimmed (loc source line)))])]))
@@ -550,8 +568,9 @@
   ;; relative")。本函数的标号与 . 一类 (parser/util/local-refs.rkt 改写) 除外
   (define operands
     (match* (mnem operands0)
+      ;; . 与数字标号同样 (local-refs 改写成合成标号时保留重定位; 评审 2 F-6: 原先除外,
+      ;; Apple 输出 adrp x0, Lf$__asmp_at1 clang 拒)
       [('adrp (list rd (and l (ast-label name #f addend lloc))))
-       #:when (not (or (eq? name '|.|) (regexp-match? #px"^[0-9]+[fb]$" (symbol->string name))))
        (list rd (ast-label name 'PAGE addend lloc))]
       [(_ _) operands0]))
   (ast-ins mnem suffix operands (loc source line)))
@@ -632,7 +651,11 @@
     [else
      (unless (symbol-data-width-supported? kind)
        (error 'gnu-parser ".~a supports integer values only; symbolic data is supported up to .byte8" kind))
-     (parse-label-token trimmed (loc source line))]))
+     (define l (parse-label-token trimmed (loc source line)))
+     ;; .quad :lo12:sym、.quad sym@PAGE 两个汇编器都拒 (评审 2 F-5: 原先 @PAGE 被去掉成 sym)
+     (when (ast-label-reloc l)
+       (error 'gnu-parser ".~a: relocation modifiers are not allowed in data: ~a" kind trimmed))
+     l]))
 
 (define (parse-data-values kind rest source line)
   (define parts (split-top-level rest))
@@ -1104,8 +1127,10 @@
                                (list name pieces* start-line pending-align)])))]))
 
 (define (function-start-label? label st)
+  ;; 数字局部标号 (1:) 不开函数 (评审 2 F-13: 顶层 1: 原先报 "function '1' 名字非法")
   (define local-label?
-    (string-prefix? (symbol->string label) "."))
+    (or (string-prefix? (symbol->string label) ".")
+        (regexp-match? #rx"^[0-9]+$" (symbol->string label))))
   (and (eq? (gnu-state-section st) 'text)
        (or (set-member? (gnu-state-globals st) label)
            (set-member? (gnu-state-function-types st) label)
@@ -1186,6 +1211,7 @@
         (values (reverse items) remaining state)
         (let* ([label (string->symbol (cadr m))]
                [rest (string-trim (caddr m))])
+          (check-reserved-name label)
           ;; 数据段里定义的标号带 '(data): 函数中途切到 .rodata 定义的表不是代码位置,
           ;; tbl+8 的加数留给链接器 (parser/util/local-refs.rkt; 评审 2 F-2)
           (define-values (new-items new-state)

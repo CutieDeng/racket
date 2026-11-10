@@ -124,10 +124,11 @@
 
 (define integer-rx #px"^-?(?:0x[0-9a-f]+|[0-9]+)")
 (define real-rx #px"^-?(?:[0-9]+\\.[0-9]*|[0-9]+)(?:e[-+]?[0-9]+)?")
-;; 符号: 标识符或 "带引号的名字"; 可带加数 sym+8、sym - 0x10
-(define symbol-addend-rx "(?:\"[^\"]+\"|[a-z_.$][a-z0-9_.$]*)(?:\\s*[-+]\\s*(?:0x[0-9a-f]+|[0-9]+))?")
+;; 符号: 标识符、"带引号的名字" 或数字局部标号的引用 1f/1b (评审 2 F-6: :lo12:1f、1f + 4 两个
+;; 汇编器都收); 可带加数 sym+8、sym - 0x10
+(define symbol-addend-rx "(?:\"[^\"]+\"|[a-z_.$][a-z0-9_.$]*|[0-9]+[fb](?![a-z0-9_.$]))(?:\\s*[-+]\\s*(?:0x[0-9a-f]+|[0-9]+))?")
 (define reloc-rx (pregexp (string-append "^:[a-z0-9_]+:" symbol-addend-rx)))
-(define label-rx (pregexp (string-append "^(?:[0-9]+[fb]\\b|" symbol-addend-rx ")")))
+(define label-rx (pregexp (string-append "^(?:" symbol-addend-rx ")")))
 
 (define (match-token name rx text pos binds ctx k)
   (define (at rx) (regexp-match rx text pos))

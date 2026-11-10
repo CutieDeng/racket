@@ -23,6 +23,7 @@
          "../../pipeline/util/regalloc/allocator.rkt"
          "../../pipeline/util/regalloc/abi.rkt"
          racket/pvector
+         (only-in racket/intmap in-intmap-pairs)
          "../../pipeline/util/regalloc/types.rkt")
 
 (provide
@@ -502,6 +503,21 @@
     ;; 只有非空函数才输出基本块
     (when entry-id
       (emit-block entry-id))
+    ;; 控制流到不了、但标号被指令引用的块 (adrp/add :lo12:/adr/ldr 字面量取地址, 或别的
+    ;; 块里的分支) 也输出, 按块号 (源码顺序); 原先只输出从入口可达的块, 引用它们的指令
+    ;; 指向不存在的标号 (评审 2 期间发现: adrp x0, 1f 而 1: 被 b 1f+4 跳过)
+    (define referenced-ids
+      (sort (remove-duplicates
+             (for*/list ([kv (in-intmap-pairs (asm-function-blocks fn))]
+                         [ins (in-pvector (basic-block-instructions (cdr kv)))]
+                         #:when (ast-ins? ins)
+                         [l (in-list (instruction-label-operands ins))]
+                         [id (in-value (fn-get-id fn (ast-label-name l)))]
+                         #:when id)
+               (bb-id-val id)))
+            <))
+    (for ([k (in-list referenced-ids)])
+      (emit-block (bb-id k)))
 
     (when (emit-config-emit-cfi? config)
       (port-write-string port ".cfi_endproc")

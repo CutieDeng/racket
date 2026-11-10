@@ -172,6 +172,37 @@
      (check-regexp-match #rx"adrp 的整数偏移" (error-text (function "  adrp x0, #4096")))
      (check-regexp-match #rx"目标在函数之外" (error-text (function "  b #4000"))))
 
+   ;; 评审 2 F-5/F-6/F-9/F-10/F-13/F-15: 前端的写法与报错
+   (test-case "前端写法: @PAGE 的位置、数字标号、保留名、引号名"
+     (define (err . body) (error-text (apply function body)))
+     ;; F-5: @PAGE 只用于 adrp (原先 ldr x0, sym@PAGE 校验过, ELF 输出丢了重定位); 小写后缀收
+     (check-regexp-match #rx"不能写重定位 :pg_hi21:" (err "  ldr x0, ext@PAGE"))
+     (check-not-false (member "add x0, x0, :lo12:ext" (lines (assemble-text (function "  add x0, x0, ext@pageoff")))))
+     (check-regexp-match #rx"relocation modifiers are not allowed in data" (error-text ".data\nt:\n  .quad :lo12:ext\n"))
+     ;; F-6: adrp 的 . 与数字标号是页重定位 (Apple 原先缺 @PAGE, clang 拒); :lo12:1f、1f + 4 收; 1F 拒
+     (define apple (assemble-text (function "  adrp x0, 1f" "  add x0, x0, :lo12:1f" "  adrp x1, ." "  b 1f + 4" "1:" "  nop" "  nop")
+                                  #:apple? #t))
+     (check-pred string? apple)
+     (check-true (regexp-match? #px"adrp x0, \\S+__asmp_n1_0@PAGE" apple) apple)
+     (check-true (regexp-match? #px"adrp x1, \\S+__asmp_at\\d+@PAGE" apple) apple)
+     (check-true (clang-accepts? apple #:apple? #t))
+     (check-regexp-match #rx"方向写小写" (err "  b 1F" "1:" "  nop"))
+     ;; F-9: __asmp_ 前缀留给合成标号 (原先同名时分支目标静默改变)
+     (check-regexp-match #rx"留给 rktasm 的合成标号" (err "__asmp_at1:" "  nop"))
+     (check-regexp-match #rx"留给 rktasm 的合成标号" (err "  b __asmp_at1"))
+     ;; F-10: 与寄存器同名的符号加引号 (原先输出 bl x0, llvm-mc 拒)
+     (define gnu (assemble-text (string-append ".extern \"x0\"\n" (function "  bl \"x0\""))))
+     (check-not-false (member "bl \"x0\"" (lines gnu)) gnu)
+     (check-true (clang-accepts? gnu))
+     ;; F-13: 报错不再借内部写法、不泄漏合成名
+     (check-regexp-match #rx"符号加数须为整数: \\+bad" (err "  adrp x0, ext@PAGE+bad"))
+     (check-regexp-match #rx"目标在另一个函数里"
+                         (error-text (string-append ".asmp.function g export\ng:\n1:\n  ret\n.asmp.end_function\n"
+                                                    (function "  b 1b"))))
+     (check-equal? (error-text ".text\n1:\n  nop\n") "")
+     ;; F-15: 寄存器列表的元素后缀大小写须一致 (clang 拒 "mismatched register size suffix")
+     (check-regexp-match #rx"大小写不一致" (err "  ld2 {v0.S, V1.s}[1], [x0]")))
+
    ;; 评审 2 V-12: #+ 只对整数 (原先套到浮点, fmov d0, #+1.0 clang 拒)
    (test-case "#+ 写法只用于整数"
      (check-true (validates? "add x0, x1, #+4"))

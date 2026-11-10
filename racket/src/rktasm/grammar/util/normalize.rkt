@@ -27,7 +27,17 @@
 
 (provide instruction-text
          virtual-register-bases
-         register-list-respellings)
+         register-list-respellings
+         register-list-case-mismatch)
+
+;; 寄存器列表里元素后缀的大小写不一致 ({v0.S, V1.s}: clang 拒 "mismatched register size
+;; suffix", GNU as 收; 评审 2 F-15)。instruction-text 转小写后看不出, 按源行查; 返回列表文本或 #f
+(define (register-list-case-mismatch line)
+  (for/or ([m (in-list (regexp-match* #px"\\{[^{}]*\\}" (strip-comment line)))])
+    (define cases
+      (for/list ([s (in-list (regexp-match* #px"\\.[0-9]*([bhsdqBHSDQ])(?![A-Za-z0-9_])" m #:match-select cadr))])
+        (char-upper-case? (string-ref s 0))))
+    (and (memq #t cases) (memq #f cases) m)))
 
 ;; 虚拟寄存器替代编号的起点: 先 0; 不匹配时再试对齐的起点 (CASP 等成对的须偶数起,
 ;; SME2 多向量列表须 2/4 对齐, 与物理寄存器并用时从 0 数可能错开; 评审 1 R1-11)
@@ -51,14 +61,15 @@
                     (rewrite-fcm-zero mnemonic* operands*))]))
 
 ;; 重定位写成 GNU 的一种写法 (校验只看这一种): Apple 的 sym@pageoff+8 -> :lo12:sym+8、
-;; sym@page -> sym (ADRP)、sym@gotpage -> :got:sym、sym@gotpageoff -> :got_lo12:sym
+;; sym@page -> :pg_hi21:sym (只有 ADRP 收; 评审 2 F-5: 原先改成裸 sym, ldr/adr/b 带 @PAGE
+;; 校验通过而 ELF 输出丢了重定位)、sym@gotpage -> :got:sym、sym@gotpageoff -> :got_lo12:sym
 ;; (原先 Apple 写法不改, 评审 1 C 组之后 MRS 匹配不上被拒)。修饰的别名 :lo12_nc: 一类两个
 ;; 汇编器都不认识, 不改写 (评审 2 V-14)
 (define (rewrite-relocations s)
   (regexp-replace* #px"(\"[^\"]+\"|[a-z_.$][a-z0-9_.$]*)@(gotpageoff|gotpage|pageoff|page)\\b" s
                    (lambda (all sym kind)
                      (case kind
-                       [("page") sym]
+                       [("page") (string-append ":pg_hi21:" sym)]
                        [("pageoff") (string-append ":lo12:" sym)]
                        [("gotpage") (string-append ":got:" sym)]
                        [("gotpageoff") (string-append ":got_lo12:" sym)]))))

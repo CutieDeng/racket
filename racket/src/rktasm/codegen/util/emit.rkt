@@ -14,6 +14,7 @@
          "../../pipeline/util/regalloc/types.rkt")
 
 (provide apple-relocation-violation
+         instruction-label-operands
          (struct-out emit-config)
          default-emit-config
          apple-emit-config
@@ -165,9 +166,14 @@
     [(gnu) "//"]
     [else (string (emit-config-comment-char config))]))
 
+(define register-like-name
+  #px"^(?i:[xwbhsdqvzp][0-9]{1,2}|pn[0-9]{1,2}|xzr|wzr|sp|wsp|fp|lr|za|zt0|ffr)$")
+
 (define (asm-symbol-token name [prefix ""])
   (define raw (string-append prefix (if (symbol? name) (symbol->string name) (~a name))))
-  (if (regexp-match? #rx"^[A-Za-z_.$][A-Za-z0-9_.$]*$" raw)
+  ;; 与寄存器同名的符号也加引号 (评审 2 F-10: bl "x0" 原先输出 bl x0, llvm-mc 拒)
+  (if (and (regexp-match? #rx"^[A-Za-z_.$][A-Za-z0-9_.$]*$" raw)
+           (not (regexp-match? register-like-name raw)))
       raw
       (let ([out (open-output-string)])
         (write raw out)
@@ -1187,6 +1193,15 @@
   ;; 从预计算的映射中获取唯一标签名
   (define unique-label (hash-ref ids label-name (sanitize-symbol label-name)))
   (format "L~a$~a" sanitized-fn unique-label))
+
+;; 指令操作数里的标号 (含内存操作数的偏移)
+(define (instruction-label-operands ins)
+  (for*/list ([op (in-list (ast-ins-operands ins))]
+              [l (in-value (cond [(ast-label? op) op]
+                                 [(and (ast-mem? op) (ast-label? (ast-mem-offset op))) (ast-mem-offset op)]
+                                 [else #f]))]
+              #:when l)
+    l))
 
 (define (emit-module-items/port items port)
   (when (pair? items)

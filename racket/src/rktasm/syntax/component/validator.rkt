@@ -249,15 +249,20 @@
      (define legacy
        (and (or (eq? mode 'compare) (eq? (car mrs) 'no-syntax))
             (validate-instruction ins)))
+     (define list-case (register-list-case-mismatch text))
      ;; 'mrs: 没有 MRS 编码在语法上匹配的行不收 (评审 1 R1-3/R3-3/R5-10: 原先回退旧实现,
      ;; 旧实现误收 fadd z0.s, p0/m, z0.s, #2.0、ptrue p0.s, #32、chkfeat x0 一类; 语料
      ;; crypto/asm 与 example 没有一条要靠回退)。'compare 仍回退, 供对照
      (define result
-       (if (and (eq? (car mrs) 'no-syntax)
-                (or (eq? mode 'mrs) (ormap ast-form? (ast-ins-operands ins))))
-           (validation-result #f 'layer1 (ast-ins-mnemonic ins) #f '() '()
-                              (no-syntax-message normalized text) '())
-           (mrs->validation-result ins mrs legacy)))
+       (cond
+         [list-case
+          (validation-result #f 'layer3 (ast-ins-mnemonic ins) #f '() '()
+                             (format "寄存器列表里元素后缀的大小写不一致 (clang 拒): ~a" list-case) '())]
+         [(and (eq? (car mrs) 'no-syntax)
+               (or (eq? mode 'mrs) (ormap ast-form? (ast-ins-operands ins))))
+          (validation-result #f 'layer1 (ast-ins-mnemonic ins) #f '() '()
+                             (no-syntax-message normalized text) '())]
+         [else (mrs->validation-result ins mrs legacy)]))
      ;; compare: 判定不一致, 以及只经 'legacy 收下的 (MRS 语法外的写法)
      (when (and legacy (eq? mode 'compare)
                 (if (eq? (car mrs) 'no-syntax)
