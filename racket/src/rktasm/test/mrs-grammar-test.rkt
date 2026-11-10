@@ -198,7 +198,10 @@
                     "zero {za0.h, za1.h}" "mrrs x30, xzr, ttbr0_el1" "sysp #0, c8, c0, #0, xzr, xzr"
                     "dsb #16" "msr daifset, #15" "dup z0.b, z1.b[63]" "dup z0.b, #255"
                     "ld2d {z0.d, z1.d}, p0/z, [x0, #14, mul vl]" "mrs x0, pmevcntr0_el0"
-                    "fmov d0, #0.5" "and x0, x1, #0xff")])
+                    "fmov d0, #0.5" "and x0, x1, #0xff"
+                    ;; Apple 写法的重定位输入 (C 组之后一度被拒)
+                    "adrp x0, sym@PAGE" "add x0, x0, sym@PAGEOFF" "adrp x1, sym@GOTPAGE"
+                    "ldr x1, [x1, sym@GOTPAGEOFF]" "add x0, x0, #:lo12_nc:sym")])
        (check-true (validates? l) l)))
 
    (test-case "拒"
