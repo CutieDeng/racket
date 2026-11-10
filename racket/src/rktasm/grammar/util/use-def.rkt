@@ -77,17 +77,26 @@
   (define-values (e binds spans) (instruction-match g ins))
   (values e (roles-of e binds spans ins)))
 
+;; 合并谓词 (/M): 编码的符号里写死 "/M" (279 个编码), 或者在 <ZM> 里选了 M (MOVPRFX、
+;; BRKA、BRKB 的 Pg/<ZM>, 字段 M; 评审 2 U-1: 原先只查写死的, 这三条的目的按只写算,
+;; 未激活通道的旧值没有活着, 寄存器被别的值占用)。MRS 里产出 M 的选择规则只有 <ZM>。
+(define (merging-predicate? e binds)
+  (or (and (member "/M" (filter string? (encoding-symbols e))) #t)
+      (for/or ([b (in-list binds)])
+        (and (equal? (binding-display b) "<ZM>") (string-ci=? (binding-text b) "M")))))
+
 (define (roles-of e binds spans ins)
   (and e
        (let* ([mnemonic (ast-ins-mnemonic ins)]
               [fixed (make-immutable-hash (encoding-fixed e))]
+              [merging? (merging-predicate? e binds)]
               [roles
                (for/fold ([acc '()] [seen '()] #:result (reverse acc))
                          ([b (in-list binds)])
                  (define fields (cond [(assoc (binding-display b) (encoding-encoded-in e)) => cdr]
                                       [else '()]))
                  (define r (display-role (encoding-id e) (encoding-parent e) mnemonic fixed
-                                         (encoding-symbols e) fields))
+                                         merging? fields))
                  ;; 破坏性字段 (Rdn 的 <Xdn> 与 <Wdn> 两个视图) 按字段算重复; 其余按
                  ;; display (<Vt> 与 <Vt2> 同在 Rt, 但 Vt2 是 Vt+1, 不是同一寄存器)
                  (define reg-field (findf register-field? fields))

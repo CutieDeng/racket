@@ -133,8 +133,13 @@
                ;; 不读目的 (AdvSIMD; SVE 同名形式是破坏性的)
                '("bcax v0.16b, v1.16b, v2.16b, v3.16b" (def use use use))
                '("aesmc v0.16b, v1.16b" (def use))
-               ;; SVE 合并谓词 /M
+               ;; SVE 合并谓词 /M; MOVPRFX、BRKA、BRKB 的 /M 在 <ZM> 里 (评审 2 U-1), /Z 只写
                '("neg z0.d, p0/m, z1.d" (def+use use use))
+               '("movprfx z0.s, p0/m, z1.s" (def+use use use))
+               '("movprfx z0.s, p0/z, z1.s" (def use use))
+               '("brka p0.b, p1/m, p2.b" (def+use use use))
+               '("brkb p0.b, p1/m, p2.b" (def+use use use))
+               '("brkb p0.b, p1/z, p2.b" (def use use))
                ;; 原子与独占
                '("swp x0, x1, [x2]" (use def use))
                '("ldadd x0, x1, [x2]" (use def use))

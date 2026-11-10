@@ -1,0 +1,194 @@
+#lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
+
+;; ============================================================
+;; SVE 流模式运行: 合并谓词的目的是读+写 (只在有 SME 的 macOS/aarch64 上跑)
+;; ============================================================
+;; 评审 2 U-1: MOVPRFX、BRKA、BRKB 的合并谓词写在 Pg/<ZM> 里 (<ZM> 选 M), 不是写死的
+;; "/M", 目的原先按只写算: 未激活通道的旧值不算活着, 它的寄存器在定义与 movprfx/brka
+;; 之间被别的值占用。父提交上 (Apple M5, SVL 512) movprfx 16 通道 1612/3200 错、brka/
+;; brkb 64 通道 3037/12800 错; 本测试的提交 0 错。
+;;
+;; Apple 的 C 编译器为 __arm_streaming 在非流模式发 cntd (SIGILL), 这里用 C 顶层汇编
+;; 写包装: 存 d8-d15 (smstart/smstop 清零 z), smstart sm, 调内核, smstop sm。
+;;
+;;   movprfx  z.a 先装载; n 个 index 临时量在其后定义、movprfx 之前用完 (汇入 z.b);
+;;            movprfx z.a.s, p.g/m, z.b.s; add z.a.s, p.g/m, z.a.s, z.b.s
+;;            期望: p.g 的通道 2*b, 其余通道 a
+;;   brka/b   p.d = whilelo(0, x2); n 个谓词临时量其后定义、brk 之前用完 (汇入 p.n);
+;;            brk* p.d.b, p.g/m, p.n.b; 期望: p.g 的通道按 break, 其余通道 p.d
+
+(require rackunit
+         rackunit/text-ui
+         racket/runtime-path
+         racket/file
+         racket/system)
+
+(require (only-in "../driver/as.rkt" assemble))   ; in-process 汇编
+(define-runtime-path abi-config "../config/abi.rktd")
+
+(define (sme-macos?)
+  (and (eq? (system-type 'os) 'macosx)
+       (eq? (system-type 'arch) 'aarch64)
+       (equal? "1"
+               (string-trim
+                (with-output-to-string
+                  (lambda ()
+                    (parameterize ([current-error-port (open-output-nowhere)])
+                      (system* "/usr/sbin/sysctl" "-n" "hw.optional.arm.FEAT_SME"))))))))
+
+(define N 8)    ; z 临时量个数
+(define NP 4)   ; 谓词临时量个数
+
+(define (p fmt . a) (string-append (apply format fmt a) "\n"))
+
+(define (index-base i) (- (modulo (* 7 i) 31) 16))
+(define (index-step i) (- (modulo (* 3 i) 15) 7))
+
+(define movprfx-source
+  (string-append
+   (p ".asmp.function k export") (p "k:")
+   (p "  ptrue p0.s")
+   (p "  ld1w {z.a.s}, p0/z, [x0]")
+   (p "  ld1w {z.m.s}, p0/z, [x0, #1, mul vl]")
+   (p "  cmpne p.g.s, p0/z, z.m.s, #0")
+   (string-append* (for/list ([i N]) (p "  index z.t~a.s, #~a, #~a" i (index-base i) (index-step i))))
+   (p "  eor z.b.d, z.t0.d, z.t1.d")
+   (string-append* (for/list ([i (in-range 2 N)]) (p "  add z.b.s, z.b.s, z.t~a.s" i)))
+   (p "  movprfx z.a.s, p.g/m, z.b.s")
+   (p "  add z.a.s, p.g/m, z.a.s, z.b.s")
+   (p "  st1w {z.a.s}, p0, [x1]")
+   (p "  ret") (p ".asmp.end_function")))
+
+(define (brk-source mnemonic)
+  (string-append
+   (p ".asmp.function k export") (p "k:")
+   (p "  ptrue p0.b")
+   (p "  whilelo p.d.b, xzr, x2")
+   (p "  ld1b {z.m.b}, p0/z, [x0]")
+   (p "  cmpne p.g.b, p0/z, z.m.b, #0")
+   (p "  ld1b {z.q.b}, p0/z, [x0, #1, mul vl]")
+   (string-append* (for/list ([i NP]) (p "  cmpeq p.t~a.b, p0/z, z.q.b, #~a" i i)))
+   (p "  orr p.n.b, p0/z, p.t0.b, p.t1.b")
+   (string-append* (for/list ([i (in-range 2 NP)]) (p "  orr p.n.b, p0/z, p.n.b, p.t~a.b" i)))
+   (p "  ~a p.d.b, p.g/m, p.n.b" mnemonic)
+   (p "  mov z.r.b, #0")
+   (p "  mov z.r.b, p.d/m, #1")
+   (p "  st1b {z.r.b}, p0, [x1]")
+   (p "  ret") (p ".asmp.end_function")))
+
+;; 包装: svlb 返回流模式向量字节数; call_k 在流模式里调 k
+(define wrapper
+  (string-append
+   "__asm__(\".globl _svlb\\n_svlb:\\n rdsvl x0, #1\\n ret\\n\"\n"
+   "        \".globl _call_k\\n_call_k:\\n stp x29, x30, [sp, #-80]!\\n mov x29, sp\\n\"\n"
+   "        \" stp d8, d9, [sp, #16]\\n stp d10, d11, [sp, #32]\\n stp d12, d13, [sp, #48]\\n stp d14, d15, [sp, #64]\\n\"\n"
+   "        \" smstart sm\\n bl _k\\n smstop sm\\n\"\n"
+   "        \" ldp d8, d9, [sp, #16]\\n ldp d10, d11, [sp, #32]\\n ldp d12, d13, [sp, #48]\\n ldp d14, d15, [sp, #64]\\n\"\n"
+   "        \" ldp x29, x30, [sp], #80\\n ret\\n\");\n"))
+
+(define movprfx-harness
+  (string-append
+   "#include <stdint.h>\n#include <stdio.h>\n"
+   (format "#define N ~a\n" N)
+   "extern uint64_t svlb(void);\nextern void call_k(const uint32_t *in, uint32_t *out);\n"
+   wrapper
+   "static int32_t tv(int i, int l){ int b = (7*i)%31 - 16, s = (3*i)%15 - 7; return b + l*s; }\n"
+   #<<C
+int main(void){
+  int L = (int)(svlb()/4); uint32_t in[2*64], out[64]; uint64_t s=0x9e3779b97f4a7c15ULL; long bad=0;
+  if(L > 64) return 2;
+  for(int t=0;t<200;t++){
+    for(int i=0;i<2*L;i++){ s^=s<<13; s^=s>>7; s^=s<<17; in[i]=(uint32_t)s; }
+    for(int l=0;l<L;l++) in[L+l] = (in[L+l]>>3)&1;
+    call_k(in,out);
+    for(int l=0;l<L;l++){
+      uint32_t b = (uint32_t)(tv(0,l) ^ tv(1,l)); for(int i=2;i<N;i++) b += (uint32_t)tv(i,l);
+      uint32_t want = in[L+l] ? 2*b : in[l];
+      if(out[l]!=want){ if(bad<3) fprintf(stderr,"lane %d got %x want %x\n",l,out[l],want); bad++; }
+    }
+  }
+  printf("lanes=%d bad=%ld/%d\n",L,bad,200*L); return bad!=0;
+}
+
+C
+   ))
+
+(define (brk-harness after?)
+  (string-append
+   "#include <stdint.h>\n#include <stdio.h>\n"
+   (format "#define N ~a\n#define AFTER ~a\n" NP (if after? 1 0))
+   "extern uint64_t svlb(void);\nextern void call_k(const uint8_t *in, uint8_t *out, uint64_t cnt);\n"
+   wrapper
+   #<<C
+int main(void){
+  int L = (int)svlb(); uint8_t in[2*256], out[256]; uint64_t s=0x9e3779b97f4a7c15ULL; long bad=0;
+  if(L > 256) return 2;
+  for(int t=0;t<200;t++){
+    for(int i=0;i<2*L;i++){ s^=s<<13; s^=s>>7; s^=s<<17; in[i]=(uint8_t)(s>>11); }
+    for(int l=0;l<L;l++){ in[l] = (in[l]>>2)&1; in[L+l] = in[L+l] % (4*N); }
+    uint64_t cnt = (uint64_t)(t % (L+1));
+    call_k(in,out,cnt);
+    int brk = 0;  /* BRKA 含首个 p.g 且 p.n 为真的通道, BRKB 不含 */
+    for(int l=0;l<L;l++){
+      int g = in[l], nn = in[L+l] < N, d = l < (int)cnt, want;
+      if(g){ if(AFTER){ want = !brk; if(nn) brk = 1; } else { if(nn) brk = 1; want = !brk; } }
+      else want = d;
+      if(out[l]!=want){ if(bad<3) fprintf(stderr,"lane %d got %d want %d\n",l,out[l],want); bad++; }
+    }
+  }
+  printf("lanes=%d bad=%ld/%d\n",L,bad,200*L); return bad!=0;
+}
+
+C
+   ))
+
+(define cases
+  (list (list "movprfx z, p/m, z" movprfx-source movprfx-harness)
+        (list "brka p, p/m, p" (brk-source "brka") (brk-harness #t))
+        (list "brkb p, p/m, p" (brk-source "brkb") (brk-harness #f))))
+
+(define (write-text path content)
+  (call-with-output-file path #:exists 'truncate/replace
+    (lambda (out) (display content out))))
+
+(define streaming-tests
+  (test-suite
+   "SVE 流模式: 合并谓词的目的"
+   (test-case "产物与 C 参考一致"
+     (cond
+       [(not (sme-macos?))
+        (printf "skip SVE streaming test on ~a/~a (needs macOS with FEAT_SME)\n" (system-type 'os) (system-type 'arch))
+        (check-true #t)]
+       [(not (find-executable-path "clang"))
+        (printf "skip SVE streaming test: clang not found\n")
+        (check-true #t)]
+       [else
+        (define dir (make-temporary-file "asmp-sve-streaming-~a" 'directory))
+        (dynamic-wind
+          void
+          (lambda ()
+            (for ([c (in-list cases)] [k (in-naturals)])
+              (match-define (list name src-text harness-text) c)
+              (define src (build-path dir (format "c~a.asm" k)))
+              (define harness (build-path dir (format "c~a.c" k)))
+              (define asm (build-path dir (format "c~a.s" k)))
+              (define exe (build-path dir (format "c~a" k)))
+              (write-text src src-text)
+              (write-text harness harness-text)
+              (check-equal? (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output asm
+                                      #:abi-config abi-config #:default-abi 'aapcs64)
+                            0 (format "assemble: ~a" name))
+              (check-true (system* (find-executable-path "clang") "-O1" "-march=armv9-a+sme+sve2"
+                                   harness asm "-o" exe)
+                          (format "link: ~a" name))
+              (check-true (parameterize ([current-output-port (open-output-nowhere)])
+                            (system* exe))
+                          name)))
+          (lambda () (delete-directory/files dir)))]))))
+
+(module+ test
+  (void (run-tests streaming-tests)))
+
+(module+ main
+  (void (run-tests streaming-tests)))

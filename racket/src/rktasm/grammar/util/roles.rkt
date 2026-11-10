@@ -22,7 +22,8 @@
 ;;     EORBT/EORTB (写偶/奇一半) ...
 ;;   - CLAMP (Zd 是被夹的值): SCLAMP/UCLAMP/FCLAMP/BFCLAMP
 ;;   - 单元素加载 (LD1..LD4 单结构、LDAP1, 只写一个元素)、PMOV 到向量
-;;   - SVE/SME 合并谓词 (/M): 未激活的元素保留
+;;   - SVE/SME 合并谓词 (/M): 未激活的元素保留。符号里写死 "/M", 或 Pg/<ZM> 选了 M
+;;     (MOVPRFX、BRKA、BRKB), 由调用方 (use-def.rkt merging-predicate?) 按匹配结果判定
 ;;   - MOVK、BFM 族 (BFI/BFXIL/BFC): 只改部分位
 ;;   - 指针认证 PAC*/AUT*/XPAC* 的 Xd (改写原指针)、LDG 的 Xt (只换标签位)
 ;; 反过来, WFET/WFIT 的 Rd 只读 (超时值)。
@@ -101,8 +102,8 @@
   (regexp-match? #rx"^(swpp|ldclrp|ldsetp|rcws?(swp|clr|set)p)" (symbol->string mnemonic)))
 
 ;; id/parent: 编码名与别名的父编码名; fixed: 字段 -> 位串 (hash)
-;; symbols: 编码的汇编符号 (查合并谓词 "/M"); fields: 该 display 的字段
-(define (display-role id parent mnemonic fixed symbols fields)
+;; merging?: 谓词是合并的 (/M), 由调用方按匹配结果给出; fields: 该 display 的字段
+(define (display-role id parent mnemonic fixed merging? fields)
   (define regs (filter register-field? fields))
   (cond
     [(null? regs) #f]
@@ -116,8 +117,7 @@
              (or (memq mnemonic accumulate-mnemonics)
                  (regexp-match? accumulate-prefix-rx (symbol->string mnemonic))
                  (partial-write-encoding? id parent)
-                 (and (member "/M" (filter string? symbols))
-                      (regexp-match? #rx"^(Z|P)" (car regs)))))
+                 (and merging? (regexp-match? #rx"^(Z|P)" (car regs)))))
         'def+use]
        [else base])]))
 
