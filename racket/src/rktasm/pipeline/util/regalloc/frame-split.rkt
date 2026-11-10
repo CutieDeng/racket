@@ -38,7 +38,8 @@
          "liveness.rkt"
          "value-width.rkt")
 
-(provide split-across-setup
+(provide copy-ins
+         split-across-setup
          setup-head-vregs
          split-across-teardown
          teardown-tail-vregs)

@@ -474,31 +474,67 @@
 ;; 收集寄存器组
 ;; encoding-groups: ((成员 reg-id ...) . 对齐) 表, 来自编码的约束; 寄存器列表按它取对齐,
 ;; 不是寄存器列表的 (CASP 的 <Xs>, <X(s+1)>) 另成组
+;; 同一个虚拟寄存器在几个组里时 (st1 {v.a, v.b}; st1 {v.b, v.c}) 按相对位置并成一组
+;; (merge-overlapping-groups; 评审 2 R-17: 原先各成一组, 后着色的覆盖先着色的颜色, 输出
+;; st1 { v1.16b, v3.16b })
 (define (collect-reg-groups fn reg-index [encoding-groups '()])
   (define alignment-of (for/hash ([g (in-list encoding-groups)]) (values (car g) (cdr g))))
-  (define list-members (make-hash))
-  (define groups (pvector-empty))
-  (fn-for-each-block fn
-    (lambda (block)
-      (for ([ins (in-pvector (basic-block-instructions block))])
-        (when (ast-ins? ins)
-          (define use-def (extract-use-def ins))
-          (define ud-groups (use-def-groups use-def))
-          (for ([grp (in-list ud-groups)])
-            (define refs (cadr grp))
-            (when (> (length refs) 1)
-              (define members
-                (for/list ([ref (in-list refs)])
-                  (reg-ref->reg-id ref)))
-              (when (for/or ([m (in-list members)]) (reg-id-virtual? m))
-                (hash-set! list-members members #t)
-                (define group (make-reg-group members #:alignment (hash-ref alignment-of members 1)))
-                (set! groups (pvector-cons-right groups group)))))))))
-  (for ([g (in-list encoding-groups)]
-        #:unless (hash-ref list-members (car g) #f))
-    (hash-set! list-members (car g) #t)
-    (set! groups (pvector-cons-right groups (make-reg-group (car g) #:alignment (cdr g)))))
-  groups)
+  (define raw
+    (for*/fold ([acc '()] #:result (reverse acc))
+               ([kv (in-intmap-pairs (asm-function-blocks fn))]
+                [ins (in-pvector (basic-block-instructions (cdr kv)))]
+                #:when (ast-ins? ins)
+                [grp (in-list (use-def-groups (extract-use-def ins)))]
+                #:when (> (length (cadr grp)) 1))
+      (define members (for/list ([ref (in-list (cadr grp))]) (reg-ref->reg-id ref)))
+      (if (and (for/or ([m (in-list members)]) (reg-id-virtual? m))
+               (not (assoc members acc)))
+          (cons (cons members (hash-ref alignment-of members 1)) acc)
+          acc)))
+  (define all-raw
+    (append raw (for/list ([g (in-list encoding-groups)] #:unless (assoc (car g) raw)) g)))
+  (for/fold ([groups (pvector-empty)])
+            ([g (in-list (merge-overlapping-groups (asm-function-name fn) all-raw))])
+    (pvector-cons-right groups (make-reg-group (car g) #:alignment (cdr g)))))
+
+;; raw: ((成员 ...) . 对齐) 表 -> 合并后的同形表。共享成员的组按成员在各组里的位置对齐
+;; 拼成一组; 同一位置落了两个不同的寄存器、某个寄存器落在两个位置、对齐要求在合并后的
+;; 起点上合不起来时报错 (同一个寄存器不能同时满足)
+(define (merge-overlapping-groups fn-name raw)
+  (define (fail fmt . args)
+    (apply error 'regalloc (string-append "函数 ~a: " fmt) fn-name args))
+  ;; 合并中的组: (vector 成员->位置 hash, ((位置 . 对齐) ...))
+  (define merged
+    (for/fold ([ms '()]) ([g (in-list raw)])
+      (define members (car g))
+      (define-values (hits rest) (partition (lambda (m) (for/or ([r (in-list members)]) (hash-ref (car m) r #f))) ms))
+      ;; 新组放在 0 起, 再把每个相交的组按共享成员的位置差平移进来
+      (define base (cons (for/hash ([r (in-list members)] [i (in-naturals)]) (values r i))
+                         (list (cons 0 (cdr g)))))
+      (define combined
+        (for/fold ([acc base]) ([m (in-list hits)])
+          (define shared (for/first ([(r i) (in-hash (car m))] #:when (hash-ref (car acc) r #f)) r))
+          (define d (- (hash-ref (car acc) shared) (hash-ref (car m) shared)))
+          (define pos
+            (for/fold ([h (car acc)]) ([(r i) (in-hash (car m))])
+              (define p (+ i d))
+              (define old (hash-ref h r #f))
+              (when (and old (not (= old p)))
+                (fail "寄存器 ~a 在几个寄存器列表里的相对位置矛盾" (reg-id-id r)))
+              (hash-set h r p)))
+          (cons pos (append (cdr acc) (for/list ([c (in-list (cdr m))]) (cons (+ (car c) d) (cdr c)))))))
+      (cons combined rest)))
+  (for/list ([m (in-list (reverse merged))])
+    (define lo (apply min (hash-values (car m))))
+    (define by-pos (for/hash ([(r i) (in-hash (car m))]) (values (- i lo) r)))
+    (unless (= (hash-count by-pos) (hash-count (car m)))
+      (fail "寄存器列表 ~a 合并后同一位置有两个寄存器" (map reg-id-id (hash-keys (car m)))))
+    (define members (for/list ([i (in-range (hash-count by-pos))]) (hash-ref by-pos i)))
+    (define alignment (apply max 1 (map cdr (cdr m))))
+    (for ([c (in-list (cdr m))])
+      (unless (zero? (remainder (- (car c) lo) (cdr c)))
+        (fail "寄存器列表 ~a 的对齐要求合不起来" (map reg-id-id members))))
+    (cons members alignment)))
 
 ;; 编码对虚拟寄存器编号的约束 (grammar/util/reg-constraints.rkt, 评审 1 R1-11)。
 ;; 返回 (values 寄存器组表 干涉约束表): 组为 ((成员 reg-id ...) . 对齐); 不可取的编号

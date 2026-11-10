@@ -733,11 +733,14 @@
        (check-register-numbers ins new-ins)
        (pvector-cons-right r new-ins))]))
 
-;; 编码对寄存器编号有约束的指令 (grammar/util/reg-constraints.rkt), 替换后再按 MRS 查一次:
-;; 约束已交给分配器 (interference.rkt collect-encoding-constraints), 溢出临时寄存器
+;; 编码对寄存器编号有约束的指令 (grammar/util/reg-constraints.rkt) 与含虚拟寄存器的寄存器
+;; 列表 (须连续; 评审 2 R-17: 原先不在复查之列), 替换后再按 MRS 查一次: 约束已交给分配器
+;; (interference.rkt collect-encoding-constraints、collect-reg-groups), 溢出临时寄存器
 ;; (v16 起、x16/x17) 仍可能不合; 不合时报错, 不输出汇编器不收的指令
 (define (check-register-numbers ins new-ins)
-  (when (pair? (register-constraints/cached ins))
+  (when (or (pair? (register-constraints/cached ins))
+            (for/or ([op (in-list (ast-ins-operands ins))])
+              (and (ast-reglist? op) (for/or ([r (in-list (ast-reglist-regs op))]) (symbol? (ast-reg-id r))))))
     (define-values (e binds spans) (instruction-match (current-grammar) new-ins))
     (unless e
       (error 'rewrite-function "指令 ~a 分配后为 ~a, 寄存器编号不合编码的约束"

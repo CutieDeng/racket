@@ -303,6 +303,36 @@
        (check-equal? (length (remove-duplicates nums)) k (format "~a: ~a" name line))
        (check-true (clang-accepts? asm) name)))
 
+   ;; 评审 2 R-17: v.b 同在 {a, b} 与 {b, c} 两组; 原先各成一组, 后着色的覆盖先前的颜色,
+   ;; 输出 st1 { v3.16b, v5.16b } (clang 拒)。现在按相对位置并成 {a, b, c}
+   (test-case "同一个寄存器在两个列表里: 并成一组"
+     (define asm (assemble-gnu (function "  ld1 {v.a.16b, v.b.16b}, [x0]" "  ld1 {v.c.16b}, [x1]"
+                                         "  st1 {v.b.16b, v.c.16b}, [x2]" "  st1 {v.a.16b, v.b.16b}, [x3]")))
+     (for ([l (instruction-lines asm)] #:when (regexp-match? #px"^(ld1|st1) \\{" l))
+       (define ns (map string->number (regexp-match* #px"v([0-9]+)\\." l #:match-select cadr)))
+       (check-equal? ns (for/list ([i (length ns)]) (+ (car ns) i)) l))
+     (check-true (clang-accepts? asm)))
+
+   (test-case "同一个寄存器在两个列表里的相对位置矛盾: 报错"
+     (check-exn #rx"同一位置有两个寄存器|相对位置矛盾"
+                (lambda ()
+                  (parameterize ([current-error-port (open-output-nowhere)])
+                    (assemble-gnu (function "  ld1 {v.a.16b, v.b.16b}, [x0]" "  ld1 {v.c.16b}, [x1]"
+                                            "  st1 {v.a.16b, v.c.16b}, [x2]" "  st1 {v.b.16b}, [x3]"))))))
+
+   ;; 评审 2 R-19: .save/.restore 写 FPR 虚拟寄存器, 压力下原先迭代到上限
+   (test-case ".save/.restore 的 FPR 虚拟寄存器降成复制"
+     (define src
+       (string-append
+        ".asmp.function vs abi=aapcs64 export\nvs:\n  .save all\n  mov fp, sp\n"
+        (string-append* (for/list ([i 34]) (format "  ldr q.v~a, [x0, #~a]\n" i (* 16 i))))
+        "  ldr q.t, [x1]\n  .save q.t\n  add v.t.4s, v.t.4s, v.t.4s\n  str q.t, [x2]\n  .restore q.t\n  str q.t, [x3]\n"
+        "  add v.s.4s, v.v0.4s, v.v1.4s\n"
+        (string-append* (for/list ([i (in-range 2 34)]) (format "  add v.s.4s, v.s.4s, v.v~a.4s\n" i)))
+        "  str q.s, [x4]\n  .restore all\n  ret\n.asmp.end_function\n"))
+     (define asm (assemble-gnu src))
+     (check-true (clang-accepts? asm)))
+
    (test-case "LD64B 的 Xt 是八个寄存器, 不能是虚拟寄存器"
      (check-exn #rx"八个寄存器"
                 (lambda ()

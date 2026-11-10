@@ -338,6 +338,8 @@ main:
 
 `.save` / `.restore` 会进入同一套 `save!` / `load!` 管线：源码显式声明保存哪些寄存器，后端自动分配栈槽，并选择 `stp` / `ldp`、pre-index / post-index、栈对齐和释放位置。`.load` 是 `.restore` 的别名；旧 `.asmp.save` / `.asmp.restore` / `.asmp.load` 仍可作为兼容写法解析。
 
+列表里也可以写虚拟寄存器（`.save x.t` … `.restore x.t`：恢复之后 `x.t` 是保存时的值）。它们在分配之前降成复制（`mov x.t$sv, x.t` / `mov x.t, x.t$sv`，`pipeline/util/regalloc/virtual-saves.rkt`），不占保存区的槽，溢出由分配器处理；每个虚拟寄存器一个副本，同一寄存器嵌套保存时内层覆盖外层，与物理寄存器"一个寄存器一个槽"相同。原先虚拟寄存器留在指示里，溢出轮不替换，压力大时迭代到上限报错，压力小时生成错误代码（评审 2 R-19）。
+
 ## 栈指针写入纪律
 
 源码中直接写 `sp` 默认会发出警告，推荐只通过 `.save` / `.restore` 等栈管理 directive 改变栈边界：

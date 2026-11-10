@@ -20,6 +20,7 @@
          "../util/regalloc/loop-analysis.rkt"
          "../util/regalloc/remat-split.rkt"
          "../util/regalloc/frame-split.rkt"
+         "../util/regalloc/virtual-saves.rkt"
          "../../semantic/util/control-flow.rkt"
          "../../semantic/util/use-def.rkt"
          "../../semantic/util/validate.rkt"
@@ -149,6 +150,9 @@
                                 #:abi-info-map [abi-info-map #f])
   ;; 0. 前端语义验证
   (validate-function fn)
+
+  ;; 0.4 .save/.restore 里的虚拟寄存器降成复制 (virtual-saves.rkt; 评审 2 R-19)
+  (set! fn (lower-virtual-saves fn))
 
   ;; 0.5 重物化·重载拆分 (预分配)：把跨调用存活的不变装载拆成使用点重载，
   ;; 消除溢出、让基址指针自然驻留 callee-saved。无候选时原样返回。
