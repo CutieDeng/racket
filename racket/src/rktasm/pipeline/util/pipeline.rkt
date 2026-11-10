@@ -38,15 +38,17 @@
   (abi              ; abi-config - ABI 配置
    spill            ; spill-config - 溢出策略
    max-iters        ; integer - 最大迭代次数
-   debug-level)     ; 0=none, 1=summary, 2=detail, 3=trace
+   debug-level      ; 0=none, 1=summary, 2=detail, 3=trace
+   call-contracts)  ; call-contracts | #f - 被调方契约 (regalloc/call-clobbers.rkt)
   #:transparent)
 
 (define (make-pipeline-config
           #:abi [abi arm64-abi]
           #:spill [spill default-spill-config]
           #:max-iters [max-iters 10]
-          #:debug-level [debug-level 0])
-  (pipeline-config abi spill max-iters debug-level))
+          #:debug-level [debug-level 0]
+          #:call-contracts [call-contracts #f])
+  (pipeline-config abi spill max-iters debug-level call-contracts))
 
 (define default-pipeline-config
   (make-pipeline-config))

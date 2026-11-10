@@ -310,11 +310,12 @@
     (and idx (ig-live-across-call? ig idx))))
 
 ;; 跨调用 clobber 并集（合并别名类各成员）。
-;; 返回 phys-gpr-intbits；无映射/非 gpr/空集 时返回 #f (退回保守 callee-saved)。
+;; 返回物理寄存器 intbits (三类都有: interference.rkt compute-clobber-union-map 按被调方
+;; 契约与值宽度算; 评审 2 R-4: 原先只有 GPR, FPR/谓词退回本函数的 callee-saved);
+;; 无映射/空集时返回 #f (退回保守 callee-saved)。
 (define (effective-clobber-union state reg)
   (define m (and (not (getenv "ASMP_NO_CLOB")) (*clobber-union-map*)))
   (and m
-       (eq? (reg-id-class reg) 'gpr)
        (let ([cu (for/fold ([acc intbits-empty])
                            ([member (in-list (alias-class-members state reg))])
                    (define c (reg-om-ref m member #f))

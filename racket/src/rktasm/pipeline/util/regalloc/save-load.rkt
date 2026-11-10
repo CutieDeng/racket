@@ -178,7 +178,7 @@
 ;; → save-load-context
 (define (analyze-save-load fn alloc-result [config default-save-load-config]
                             #:abi [abi arm64-abi]
-                            #:abi-info-map [abi-info-map #f])
+                            #:call-contracts [contracts #f])
   ;; assignment : reg-om[reg-id → color]
   (define assignment (alloc-result-assignment alloc-result))
   ;; coalesced : reg-om[reg-id → reg-id]
@@ -186,8 +186,8 @@
 
   ;; 收集 'all' 模式需要的 callee-saved 寄存器
   ;; used-callee-saved-* : (listof integer) — 物理寄存器编号
-  (define used-callee-saved-gpr (collect-used-callee-saved fn alloc-result abi 'gpr abi-info-map))
-  (define used-callee-saved-fpr (collect-used-callee-saved fn alloc-result abi 'fpr abi-info-map))
+  (define used-callee-saved-gpr (collect-used-callee-saved fn alloc-result abi 'gpr contracts))
+  (define used-callee-saved-fpr (collect-used-callee-saved fn alloc-result abi 'fpr contracts))
   (define used-callee-saved-sve-z
     (if (save-load-config-sve-enabled? config)
         (collect-used-callee-saved fn alloc-result abi 'sve-z)
@@ -693,9 +693,10 @@
 ;; abi          : abi-config
 ;; class        : 'gpr | 'fpr | 'sve-z | 'sve-p
 ;; → (listof integer) — 升序排列的物理寄存器编号
-;; abi-info-map: 有时, 被调方按其声明 ABI 不保存而本函数要保存的寄存器也算 (调用会改
-;; 它们: aapcs64 函数 bl 一个 omul 函数, x19/x20 由 omul 随意用)
-(define (collect-used-callee-saved fn alloc-result abi class [abi-info-map #f])
+;; contracts: 有时, 被调方按其契约不保住而本函数要保存的寄存器也算 (调用会改它们:
+;; aapcs64 函数 bl 一个 omul 函数, x19/x20 由 omul 随意用; FPR 按本函数的保存宽度, 被调方
+;; 保得更窄时高位也由本函数保存)
+(define (collect-used-callee-saved fn alloc-result abi class [contracts #f])
   ;; assignment : reg-om[reg-id → color]
   (define assignment (alloc-result-assignment alloc-result))
 
@@ -762,20 +763,21 @@
         (define regs-with-calls
           (intbits-union regs-final
                          (intbits-intersect callee-saved
-                                            (call-clobbers fn abi-info-map abi-class abi))))
+                                            (call-clobbers fn contracts abi-class
+                                                           (and cfg (reg-class-config-saved-width cfg))))))
 
         ;; intbits 自然有序，直接转为升序列表
         (for/list ([i (in-intbits regs-with-calls)])
           i))))
 
-;; 本函数里的调用改写的寄存器 (call-clobbers.rkt; 没有声明 ABI 的目标按本函数的约定, 与
-;; 本函数要保存的不相交)
-(define (call-clobbers fn abi-info-map abi-class abi)
+;; 本函数里的调用改写的寄存器 (call-clobbers.rkt: 按被调方契约; width 为本函数要保住的宽度)
+(define (call-clobbers fn contracts abi-class width)
   (for*/fold ([bs intbits-empty])
              ([kv (in-intmap-pairs (asm-function-blocks fn))]
               [ins (in-pvector (basic-block-instructions (cdr kv)))]
               #:when (and (ast-ins? ins) (call-instruction? ins)))
-    (intbits-union bs (instruction-call-clobbers ins abi-info-map abi-class abi))))
+    (intbits-union bs (instruction-call-clobbers ins contracts abi-class
+                                                 #:width (and (eq? abi-class 'fpr) width)))))
 
 (define (extract-physical-callee-saved op class callee-saved)
   (match op

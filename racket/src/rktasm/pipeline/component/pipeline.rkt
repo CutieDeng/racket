@@ -13,6 +13,10 @@
          "../util/regalloc/abi.rkt"
          "../util/regalloc/spill-config.rkt"
          "../util/regalloc/save-load.rkt"
+         (only-in "../util/regalloc/call-clobbers.rkt" call-contracts)
+         "../util/regalloc/contract-check.rkt"
+         (only-in racket/string string-join)
+         (only-in "../util/regalloc/abi-infer.rkt" function-abi-info-declared-abi)
          "../util/regalloc/loop-analysis.rkt"
          "../util/regalloc/remat-split.rkt"
          "../../semantic/util/control-flow.rkt"
@@ -150,6 +154,19 @@
   (set! fn (split-remat-loads fn))
 
   (define abi (pipeline-config-abi config))
+  ;; 被调方契约: 驱动给的 (构建里的函数、.asmp.extern abi=、平台 AAPCS64); 没给时按
+  ;; abi-info-map 里声明的 ABI, 其余平台 AAPCS64
+  (define contracts
+    (or (pipeline-config-call-contracts config)
+        (call-contracts (for*/hasheq ([(name info) (in-hash (or abi-info-map (hasheq)))]
+                                      [declared (in-value (function-abi-info-declared-abi info))]
+                                      #:when declared)
+                          (values name declared))
+                        arm64-abi)))
+  ;; 本函数一侧的契约: 手写指令不写 fixed 寄存器, 被调方也不改它们 (contract-check.rkt)
+  (let ([bad (fixed-register-violations fn abi contracts)])
+    (unless (null? bad)
+      (error 'run-regalloc-pipeline "~a" (string-join bad "\n"))))
   (define spill-cfg (pipeline-config-spill config))
   (define max-iters (pipeline-config-max-iters config))
   (define debug-level (pipeline-config-debug-level config))
@@ -194,7 +211,7 @@
     (define cost-map (compute-spill-cost-map current-fn))
     ;; clobber-aware：跨调用值的实际 clobber 并集 (来自 abi-info-map)
     (define clobber-union-map
-      (compute-clobber-union-map current-fn liveness effective-abi abi-info-map))
+      (compute-clobber-union-map current-fn liveness contracts))
     (define multi-result
       (parameterize ([*spill-cost-map* cost-map]
                      [*clobber-union-map* clobber-union-map])
@@ -252,7 +269,7 @@
          [else
           (define rewritten-fn (rewrite-function current-fn/debug alloc-result
                                                   #:abi effective-abi
-                                                  #:abi-info-map abi-info-map
+                                                  #:call-contracts contracts
                                                   #:fpr-temps fpr-temps
                                                   #:pred-temps pred-temps))
           (loop rewritten-fn (add1 iter) fpr-temps gpr-temps? pred-temps)])]
@@ -262,14 +279,14 @@
        ;; 4. 重写虚拟寄存器为物理寄存器
        (define rewritten-fn (rewrite-function current-fn/debug alloc-result
                                                #:abi effective-abi
-                                               #:abi-info-map abi-info-map
+                                               #:call-contracts contracts
                                                #:fpr-temps fpr-temps
                                                #:pred-temps pred-temps))
 
        ;; 5. 处理 save!/load! 指令
        (define sl-context (analyze-save-load rewritten-fn alloc-result
                                               #:abi effective-abi
-                                              #:abi-info-map abi-info-map))
+                                              #:call-contracts contracts))
 
        ;; 检查是否有 save!/load! (只存 z/谓词时定长区为 0, 可伸缩区不为 0; 原先只看
        ;; 定长区, .save p8 整个被丢掉)

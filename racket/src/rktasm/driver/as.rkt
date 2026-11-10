@@ -40,6 +40,7 @@
          "../pipeline/component/schedule.rkt"
          "../pipeline/component/regalloc/abi-config.rkt"
          "../pipeline/component/regalloc/abi-infer.rkt"
+         (only-in "../pipeline/util/regalloc/call-clobbers.rkt" call-contracts)
          "../pipeline/util/analysis/perf-report.rkt"
          "../codegen/component/emit.rkt"
          racket/pvector
@@ -735,11 +736,27 @@
     (for ([err (in-list abi-errors)])
       (eprintf "警告: ~a\n" err)))
 
+  ;; 被调方契约 (pipeline/util/regalloc/call-clobbers.rkt, docs/abi-contract.md): 构建里的
+  ;; 函数取它编译时用的 ABI; .asmp.extern abi= 声明的外部符号取声明的; 其余平台 AAPCS64
+  ;; (评审 2 R-14: 原先未声明的按调用方自己的 ABI 算)
+  (define platform-abi (or (get-abi-by-name 'aapcs64) arm64-abi))
+  (define contracts
+    (call-contracts
+     (for/fold ([h (for/hasheq ([fn (in-list functions*)])
+                     (values (asm-function-name fn) (or (resolve-function-abi fn abi-info-map) platform-abi)))])
+               ([(name abi-name) (in-hash (cfg-get-info cfg* 'extern-abi-names (hash)))])
+       (define abi (get-abi-by-name abi-name))
+       (unless abi
+         (error 'regalloc "外部函数 '~a' 指定的 ABI '~a' 未定义" name abi-name))
+       (hash-set h name abi))
+     platform-abi))
+
   (define results
     (for/list ([fn (in-list output-functions*)])
       (define abi (or (resolve-function-abi fn abi-info-map) arm64-abi))
       (define config
         (make-pipeline-config
+         #:call-contracts contracts
          #:abi abi
          #:spill (if (allow-spill)
                      default-spill-config

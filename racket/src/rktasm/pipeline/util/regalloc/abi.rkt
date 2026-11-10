@@ -11,6 +11,7 @@
          reg-caller-saved
          reg-callee-saved
          reg-allocatable?
+         saved-width-covers?
          reg-banned?
          reg-preserved?
          reg-num-allocatable
@@ -47,20 +48,41 @@
 ;; 寄存器类配置
 ;; ============================================================
 
+;; 调用契约 (评审 2, 用户定 "三类": docs/abi-contract.md): 每个寄存器属于且只属于
+;;   caller-saved  被调方可写, 返回后未定义 (num-regs 之内去掉 preserved、fixed)
+;;   preserved     callee-saved: 被调方可写, 返回前恢复; 只保住 saved-width 位
+;;   fixed         never-change: 被调方全程不写, 调用方的值在被调方里读得到 (上下文透传);
+;;                 本函数自己也不分配、不写
+;; banned 只约束本函数自己的分配 (x16/x17 溢出临时、x18 平台), 不对调用方承诺什么, 在
+;; 契约里按 caller-saved 算。saved-width: preserved 保住的位数, 64、128 或 'vl (整个 z);
+;; AAPCS64 的 v8-v15 只要求低 64 位 (d8-d15)
 (struct reg-class-config
   (num-regs     ; integer - 参与分配的寄存器数量上限
    banned       ; intbits - 禁止分配
    preserved    ; intbits - callee-saved
    arg-regs     ; (listof integer) - 参数寄存器 [新增]
-   return-regs) ; (listof integer) - 返回值寄存器 [新增]
+   return-regs  ; (listof integer) - 返回值寄存器 [新增]
+   fixed        ; intbits - never-change
+   saved-width) ; 64 | 128 | 'vl - preserved 保住的位数
   #:transparent)
 
 (define (make-reg-class-config #:num-regs num
                                 #:banned [banned intbits-empty]
                                 #:preserved [preserved intbits-empty]
                                 #:arg-regs [arg-regs '()]
-                                #:return-regs [return-regs '()])
-  (reg-class-config num banned preserved arg-regs return-regs))
+                                #:return-regs [return-regs '()]
+                                #:fixed [fixed intbits-empty]
+                                #:saved-width [saved-width 64])
+  (reg-class-config num banned preserved arg-regs return-regs fixed saved-width))
+
+;; 宽度 w (64、128、'vl 或 #f=不超过 64) 的值放在 preserved 里, 调用之后还完整吗
+(define (saved-width-covers? cfg w)
+  (define sw (reg-class-config-saved-width cfg))
+  (cond
+    [(or (not w) (eqv? w 64) (< (if (eq? w 'vl) 1000 w) 64)) #t]
+    [(eq? sw 'vl) #t]
+    [(eq? w 'vl) #f]
+    [else (<= w sw)]))
 
 ;; ============================================================
 ;; 派生查询
@@ -72,7 +94,8 @@
 
 (define (reg-allocatable cfg)
   (intbits-subtract (bits-range 0 (reg-class-config-num-regs cfg))
-                   (reg-class-config-banned cfg)))
+                   (intbits-union (reg-class-config-banned cfg)
+                                  (reg-class-config-fixed cfg))))
 
 (define (reg-caller-saved cfg)
   (intbits-subtract (reg-allocatable cfg)
@@ -145,6 +168,20 @@
   (unless (intbits-empty? both)
     (add! "~a: preserved 与 banned 交叉（非法）: ~a"
           class-name (for/list ([r (in-intbits both)]) r)))
+
+  (define fixed (reg-class-config-fixed cfg))
+  (define fixed-oob (for/list ([r (in-intbits fixed)] #:when (>= r upper)) r))
+  (unless (null? fixed-oob)
+    (add! "~a: fixed 包含越界寄存器: ~a (num-regs=~a)" class-name fixed-oob num-regs))
+  (define fixed+preserved (intbits-intersect fixed preserved))
+  (unless (intbits-empty? fixed+preserved)
+    (add! "~a: fixed 与 preserved 交叉（一个寄存器只属于一类契约）: ~a"
+          class-name (for/list ([r (in-intbits fixed+preserved)]) r)))
+  (define ret-fixed (for/list ([r (in-list (reg-class-config-return-regs cfg))] #:when (intbits-ref fixed r)) r))
+  (unless (null? ret-fixed)
+    (add! "~a: return 包含 fixed (never-change) 寄存器: ~a" class-name ret-fixed))
+  (unless (memv (reg-class-config-saved-width cfg) '(64 128 vl))
+    (add! "~a: saved-width 须为 64、128 或 vl, 实际为 ~a" class-name (reg-class-config-saved-width cfg)))
 
   (define arg-oob
     (for/list ([r (in-list arg-regs)]
@@ -274,26 +311,15 @@
   (define pred-cfg (abi-config-pred abi))
 
   ;; 把 preserved (callee-saved) 加入 banned
-  (define new-gpr-cfg
-    (make-reg-class-config
-      #:num-regs (reg-class-config-num-regs gpr-cfg)
-      #:banned (intbits-union (reg-class-config-banned gpr-cfg)
-                             (reg-class-config-preserved gpr-cfg))
-      #:preserved intbits-empty))
-
-  (define new-fpr-cfg
-    (make-reg-class-config
-      #:num-regs (reg-class-config-num-regs fpr-cfg)
-      #:banned (intbits-union (reg-class-config-banned fpr-cfg)
-                             (reg-class-config-preserved fpr-cfg))
-      #:preserved intbits-empty))
-
-  (define new-pred-cfg
-    (make-reg-class-config
-      #:num-regs (reg-class-config-num-regs pred-cfg)
-      #:banned (intbits-union (reg-class-config-banned pred-cfg)
-                             (reg-class-config-preserved pred-cfg))
-      #:preserved intbits-empty))
+  (define (scratch-only cfg)
+    (struct-copy reg-class-config cfg
+                 [banned (intbits-union (reg-class-config-banned cfg) (reg-class-config-preserved cfg))]
+                 [preserved intbits-empty]
+                 [arg-regs '()]
+                 [return-regs '()]))
+  (define new-gpr-cfg (scratch-only gpr-cfg))
+  (define new-fpr-cfg (scratch-only fpr-cfg))
+  (define new-pred-cfg (scratch-only pred-cfg))
 
   (abi-config new-gpr-cfg new-fpr-cfg new-pred-cfg))
 

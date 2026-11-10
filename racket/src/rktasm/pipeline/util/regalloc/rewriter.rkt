@@ -177,7 +177,7 @@
 (struct spill-ctx (fpr-temps pred-temps sve-base sve-nz))
 
 ;; fpr-temps / pred-temps: FPR、谓词溢出临时寄存器 (分配时已禁用)
-(define (rewrite-function fn alloc-result #:abi [abi arm64-abi] #:abi-info-map [abi-info-map #f]
+(define (rewrite-function fn alloc-result #:abi [abi arm64-abi] #:call-contracts [contracts #f]
                           #:fpr-temps [fpr-temp-pool '(16 17 18 19 20 21 22 23)]
                           #:pred-temps [pred-temp-pool '(7 6 5 4)])
   (define assignment (alloc-result-assignment alloc-result))
@@ -238,7 +238,8 @@
                ([kv (in-intmap-pairs (asm-function-blocks fn))]
                 [ins (in-pvector (basic-block-instructions (cdr kv)))]
                 #:when (and (ast-ins? ins) (call-instruction? ins)))
-      (intbits-union bs (call-clobbers ins abi-info-map 'fpr abi))))
+      ;; 落脚的是 64 位的 GPR 值 (d 视图)
+      (intbits-union bs (call-clobbers ins contracts 'fpr #:width 64))))
 
   ;; NEON scratch 寄存器 (v16-v31): 溢出的 GPR 整个函数都住在这里
   ;; 排除：本函数直接写出的 + 被调函数会 clobber 的 + 分给 FPR 虚拟寄存器的
@@ -270,7 +271,7 @@
       ;; 无法 spill - 输出详细调试信息
       [else
        (define callee-info
-         (if abi-info-map
+         (if contracts
              (format "\n调用的函数 clobber 的 FPR: ~a" (intbits->list call-clobbered-fpr))
              "\n(无 ABI 信息，假设所有 caller-saved FPR 被 clobber)"))
        (error 'rewrite-function

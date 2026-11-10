@@ -8,7 +8,17 @@
 
 (require (only-in "../driver/as.rkt" assemble))   ; in-process 汇编
 
-(define-runtime-path abi-config-source "../config/abi.rktd")
+(define-runtime-path abi-config-repo "../config/abi.rktd")
+
+;; 仓库的 ABI 配置加测试专用的 x16ok: 可分配 x16/x17 且没有 fixed 寄存器 (omul 一类把 x0
+;; 定为 never-change, 不能调用 aapcs64 函数; docs/abi-contract.md)
+(define abi-config-source
+  (let ([f (make-temporary-file "asmp-abi-~a.rktd")])
+    (call-with-output-file f #:exists 'truncate/replace
+      (lambda (o)
+        (display (file->string abi-config-repo) o)
+        (display "\n(x16ok\n  (gpr (num-regs 31) (banned #x40000) (preserved #x7FE00000) (args 0 1 2 3 4 5 6 7) (return 0))\n  (fpr (num-regs 32) (banned #xFF00) (preserved #x0) (args 0 1 2 3 4 5 6 7) (return 0 1))\n  (pred (num-regs 16) (banned #x0) (preserved #x0) (args 0 1 2 3) (return 0 1 2 3))\n  (special-regs (sp 31) (fp 29) (lr 30) (platform 18)))\n" o)))
+    f))
 
 ;; ============================================================
 ;; 溢出重写 native 测试 (评审 1 R5-1/R5-2/R5-3)
@@ -257,12 +267,13 @@ C
           n))
 
 ;; 被调方会写的寄存器 (评审 1 D 组, call-clobbers.rkt):
-;; omul 函数 f 有 n 个值跨 bl g 存活, g 为 aapcs64 (禁止分配 x16/x17, 但照样会写)。
-;; 原先干涉按 g 的 allocatable − preserved 算, 漏了 x16/x17, f 把跨调用的值放进去
+;; x16ok 函数 f (可分配 x16/x17) 有 n 个值跨 bl g 存活, g 为 aapcs64 (禁止分配 x16/x17,
+;; 但照样会写)。原先干涉按 g 的 allocatable − preserved 算, 漏了 x16/x17, f 把跨调用的值
+;; 放进去。原先这里用 omul; omul 把 x0 定为不变 (fixed), 调用 aapcs64 函数现在报错
 (define (clobber-source n)
   (string-append
    ".asmp.function g abi=aapcs64\ng:\n  mov x16, #0x1234\n  mov x17, #0x5678\n  ret\n.asmp.end_function\n"
-   ".asmp.function f abi=omul\nf:\n  .save all\n  mov fp, sp\n"
+   ".asmp.function f abi=x16ok\nf:\n  .save all\n  mov fp, sp\n"
    (string-append* (for/list ([i n]) (format "  ldr x.v~a, [x1, #~a]\n" i (* 8 i))))
    "  bl g\n  mov x.s, #0\n"
    (string-append* (for/list ([i n]) (format "  add x.s, x.s, x.v~a\n" i)))
@@ -374,6 +385,90 @@ int main(void){
 C
   )
 
+;; 评审 2 R-3/R-2: AAPCS64 被调方只保 d8-d15。g 照 AAPCS64 只存取 d8-d15, 改写 v8-v15 的高
+;; 64 位; 跨 bl g 的 q 值与 q 列表原先放在 v8-v15 (各 1000/1000 错)
+(define fpr-width-source
+  (string-append
+   ".asmp.function g abi=aapcs64\ng:\n  stp d8, d9, [sp, #-16]!\n  stp d10, d11, [sp, #-16]!\n"
+   "  stp d12, d13, [sp, #-16]!\n  stp d14, d15, [sp, #-16]!\n"
+   (string-append* (for/list ([i 20]) (format "  movi v~a.16b, #0x5a\n" i)))
+   "  ldp d14, d15, [sp], #16\n  ldp d12, d13, [sp], #16\n  ldp d10, d11, [sp], #16\n  ldp d8, d9, [sp], #16\n"
+   "  ret\n.asmp.end_function\n"
+   ".asmp.function fgroup abi=aapcs64 export\nfgroup:\n  .save all\n  mov fp, sp\n  mov x.p, x0\n  mov x.o, x1\n"
+   "  ld1 {v.a.16b, v.b.16b}, [x.p]\n  bl g\n  st1 {v.a.16b, v.b.16b}, [x.o]\n  .restore all\n  ret\n.asmp.end_function\n"
+   ".asmp.function fq abi=aapcs64 export\nfq:\n  .save all\n  mov fp, sp\n  mov x.p, x0\n  mov x.o, x1\n"
+   "  ldr q.a, [x.p]\n  bl g\n  str q.a, [x.o]\n  .restore all\n  ret\n.asmp.end_function\n"))
+
+(define fpr-width-harness #<<C
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+void fgroup(const uint8_t *in, uint8_t *out);
+void fq(const uint8_t *in, uint8_t *out);
+int main(void){
+  uint8_t in[32], out[32]; long bad=0;
+  for(int t=0;t<1000;t++){
+    for(int i=0;i<32;i++) in[i]=(uint8_t)(i*7+t);
+    memset(out,0,32); fgroup(in,out); for(int i=0;i<32;i++) if(out[i]!=in[i]) { bad++; break; }
+    memset(out,0,32); fq(in,out); for(int i=0;i<16;i++) if(out[i]!=in[i]) { bad++; break; }
+  }
+  printf("bad=%ld\n",bad); return bad!=0;
+}
+
+C
+  )
+
+;; 评审 2 R-4: h 声明为 naked (不保住任何 FPR) 并改写 v8; 跨 bl h 的 d 值原先只按本函数的
+;; callee-saved 放在 v8 (1000/1000 错)
+(define naked-callee-source
+  (string-append
+   ".asmp.function h abi=naked\nh:\n  movi v8.16b, #0x5a\n  movi v9.16b, #0x5a\n  ret\n.asmp.end_function\n"
+   ".asmp.function fd abi=aapcs64 export\nfd:\n  .save all\n  mov fp, sp\n  mov x.p, x0\n  mov x.o, x1\n"
+   "  ldr d.a, [x.p]\n  bl h\n  str d.a, [x.o]\n  .restore all\n  ret\n.asmp.end_function\n"))
+
+(define naked-callee-harness #<<C
+#include <stdint.h>
+#include <stdio.h>
+void fd(const uint64_t *in, uint64_t *out);
+int main(void){
+  long bad=0;
+  for(int t=0;t<1000;t++){ uint64_t in[1]={0x0123456789abcdefULL+t}, out[1]={0}; fd(in,out); if(out[0]!=in[0]) bad++; }
+  printf("bad=%ld\n",bad); return bad!=0;
+}
+
+C
+  )
+
+;; 评审 2 R-14: 没有声明 ABI 的外部函数按平台 AAPCS64 改写 x0-x18; fieldadd 调用方 (自己保
+;; x4-x7) 原先按自己的约定把跨调用的值放在 x4-x7 (exit 139)
+(define extern-callee-source
+  (string-append
+   ".extern clob\n"
+   ".asmp.function fz abi=fieldadd\nfz:\n  .save all\n  mov fp, sp\n  mov x.p, x0\n"
+   "  ldp x.a, x.b, [x.p]\n  ldp x.c, x.d, [x.p, #16]\n  ldp x.e, x.f, [x.p, #32]\n  bl clob\n"
+   "  stp x.a, x.b, [x.p]\n  stp x.c, x.d, [x.p, #16]\n  stp x.e, x.f, [x.p, #32]\n  .restore all\n  ret\n.asmp.end_function\n"
+   ".asmp.function fzw abi=aapcs64 export\nfzw:\n  .save all\n  mov fp, sp\n  bl fz\n  .restore all\n  ret\n.asmp.end_function\n"))
+
+(define extern-callee-harness #<<C
+#include <stdint.h>
+#include <stdio.h>
+void fzw(uint64_t *p);
+__attribute__((naked)) void clob(void) {
+  __asm__ volatile("mov x0, #0x5a\n mov x1, #0x5a\n mov x2, #0x5a\n mov x3, #0x5a\n mov x4, #0x5a\n"
+                   "mov x5, #0x5a\n mov x6, #0x5a\n mov x7, #0x5a\n mov x8, #0x5a\n mov x9, #0x5a\n"
+                   "mov x10, #0x5a\n mov x11, #0x5a\n mov x12, #0x5a\n mov x13, #0x5a\n mov x14, #0x5a\n"
+                   "mov x15, #0x5a\n mov x16, #0x5a\n mov x17, #0x5a\n ret");
+}
+int main(void){
+  long bad=0;
+  for(int t=0;t<100;t++){ uint64_t a[6]; for(int i=0;i<6;i++) a[i]=1000*i+t; fzw(a);
+    for(int i=0;i<6;i++) if(a[i]!=1000*(uint64_t)i+t) { bad++; break; } }
+  printf("bad=%ld\n",bad); return bad!=0;
+}
+
+C
+  )
+
 (define cases
   (append
    (for/list ([n '(33 40)])
@@ -410,6 +505,9 @@ C
     (list ".frame 与 .alloca n=24" (gpr-source 24 #:frame ".frame" #:alloca? #t) (gpr-harness 24))
     (list "omul ABI 只有 FPR 溢出 (越界槽地址经 x16) nv=50 ng=24" (omul-fpr-source 50 24) (omul-fpr-harness 50 24))
     (list "CASP 的寄存器对跨调用" casp-call-source casp-call-harness)
+    (list "q 值与 q 列表跨 AAPCS64 调用 (被调方只保 d8-d15)" fpr-width-source fpr-width-harness)
+    (list "d 值跨 naked 被调方" naked-callee-source naked-callee-harness)
+    (list "未声明 ABI 的外部被调方按平台 AAPCS64" extern-callee-source extern-callee-harness)
     ;; 评审 1 R5-9: FPR 溢出槽偏移超出 -256
     (list "FPR 溢出 n=60" (fpr-source 60 "all") (fpr-harness 60))
     ;; 评审 1 R1-11
@@ -477,10 +575,34 @@ C
                        (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "n.s")
                                  #:abi-config abi-config-source #:default-abi 'aapcs64)))))))))
 
+;; 评审 2 (用户定 "三类契约"): fixed (never-change) 的寄存器本函数不写, 被调方也须定为不变
+(define contract-tests
+  (test-suite
+   "fixed 寄存器的契约"
+   (test-case "omul 函数写 x0、调用 aapcs64 函数: 报错"
+     (call-with-temp-dir
+      (lambda (dir)
+        (define (err src-text)
+          (define src (build-path dir "k.asm"))
+          (write-text src src-text)
+          (with-handlers ([exn:fail? exn-message])
+            (parameterize ([current-error-port (open-output-nowhere)])
+              (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "k.s")
+                        #:abi-config abi-config-source #:default-abi 'aapcs64))
+            ""))
+        (check-regexp-match #rx"x0 不变 \\(fixed\\), 这条指令写了它"
+                            (err ".asmp.function m abi=omul\nm:\n  mov x0, #1\n  ret\n.asmp.end_function\n"))
+        (check-regexp-match #rx"x0 不变 \\(fixed\\), 被调方的契约没有把它也定为不变"
+                            (err (string-append
+                                  ".asmp.function g abi=aapcs64\ng:\n  ret\n.asmp.end_function\n"
+                                  ".asmp.function m abi=omul\nm:\n  .save all\n  mov fp, sp\n  bl g\n  .restore all\n  ret\n.asmp.end_function\n"))))))))
+
 (module+ main
+  (void (run-tests contract-tests))
   (void (run-tests spill-native-tests))
   (void (run-tests neon-across-call-tests)))
 
 (module+ test
+  (void (run-tests contract-tests))
   (void (run-tests spill-native-tests))
   (void (run-tests neon-across-call-tests)))

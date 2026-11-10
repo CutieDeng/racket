@@ -39,7 +39,8 @@
 ;; 解析 ABI 属性到 abi-config
 ;;
 ;; 新配置格式:
-;;   (gpr (num-regs N) (banned BITS) (preserved BITS) (args 0 1 ...) (return 0))
+;;   (gpr (num-regs N) (banned BITS) (preserved BITS) (args 0 1 ...) (return 0)
+;;        (fixed BITS) (saved-width 64|128|vl))   ; fixed = never-change (docs/abi-contract.md)
 ;;   (fpr ...)
 ;;   (pred ...)
 ;;   (extends parent-name)
@@ -111,6 +112,8 @@
   (define preserved intbits-empty)
   (define arg-regs '())
   (define return-regs '())
+  (define fixed intbits-empty)
+  (define saved-width #f)
 
   (for ([p (in-list props)])
     (match p
@@ -122,21 +125,31 @@
        (set! arg-regs regs)]
       [(list 'return regs ...)
        (set! return-regs regs)]
+      ;; never-change (docs/abi-contract.md)
+      [(list 'fixed val)
+       (set! fixed (integer->intbits val))]
+      ;; preserved 保住的位数: 64、128 或 vl
+      [(list 'saved-width w)
+       (set! saved-width w)]
       [_ (void)]))
 
-  ;; 如果有父配置且未指定，从父配置继承 arg-regs 和 return-regs
+  ;; 如果有父配置且未指定，从父配置继承 arg-regs、return-regs 与 saved-width
   (when parent-cfg
     (when (null? arg-regs)
       (set! arg-regs (reg-class-config-arg-regs parent-cfg)))
     (when (null? return-regs)
-      (set! return-regs (reg-class-config-return-regs parent-cfg))))
+      (set! return-regs (reg-class-config-return-regs parent-cfg)))
+    (unless saved-width
+      (set! saved-width (reg-class-config-saved-width parent-cfg))))
 
   (make-reg-class-config
     #:num-regs num-regs
     #:banned banned
     #:preserved preserved
     #:arg-regs arg-regs
-    #:return-regs return-regs))
+    #:return-regs return-regs
+    #:fixed fixed
+    #:saved-width (or saved-width 64)))
 
 ;; 整数位域 -> intbits
 (define (integer->intbits n)

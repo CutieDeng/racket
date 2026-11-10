@@ -19,6 +19,7 @@
          "abi.rkt"
          "abi-infer.rkt"
          "call-clobbers.rkt"
+         "value-width.rkt"
          (only-in "../../../semantic/util/frame-pointer.rkt" fn-frame-pointer-reserved?)
          racket/pvector
          racket/intmap
@@ -101,20 +102,13 @@
 ;; ============================================================
 
 (define (reg-class-ban-reg cfg reg-num)
-  (make-reg-class-config
-   #:num-regs (reg-class-config-num-regs cfg)
-   #:banned (intbits-set (reg-class-config-banned cfg) reg-num)
-   #:preserved (intbits-clear (reg-class-config-preserved cfg) reg-num)
-   #:arg-regs (reg-class-config-arg-regs cfg)
-   #:return-regs (reg-class-config-return-regs cfg)))
+  (struct-copy reg-class-config cfg
+               [banned (intbits-set (reg-class-config-banned cfg) reg-num)]
+               [preserved (intbits-clear (reg-class-config-preserved cfg) reg-num)]))
 
 (define (reg-class-unpreserve-reg cfg reg-num)
-  (make-reg-class-config
-   #:num-regs (reg-class-config-num-regs cfg)
-   #:banned (reg-class-config-banned cfg)
-   #:preserved (intbits-clear (reg-class-config-preserved cfg) reg-num)
-   #:arg-regs (reg-class-config-arg-regs cfg)
-   #:return-regs (reg-class-config-return-regs cfg)))
+  (struct-copy reg-class-config cfg
+               [preserved (intbits-clear (reg-class-config-preserved cfg) reg-num)]))
 
 (define (abi-ban-gpr-reg abi reg-num)
   (abi-config (reg-class-ban-reg (abi-config-gpr abi) reg-num)
@@ -614,8 +608,8 @@
 ;; 跨调用 clobber 并集 (clobber-aware 分配)
 ;; ============================================================
 ;;
-;; 对每个跨调用存活的虚拟 GPR，计算它跨越的所有调用改写的 GPR 的并集
-;; (call-clobbers.rkt: 被调方声明的 ABI 不保存的全部, 没有声明的按本函数的约定)。
+;; 对每个跨调用存活的虚拟寄存器 (GPR、FPR、谓词)，计算它跨越的所有调用改写的寄存器的
+;; 并集 (call-clobbers.rkt: 被调方契约不保住的全部, FPR 按值宽度)。
 ;; 分配器据此只把这些寄存器排除在外，而非保守地排除全部 caller-saved —— 跨越
 ;; 保存更多寄存器的被调方的值可留在本函数的 caller-saved 寄存器里。
 ;;
@@ -628,9 +622,11 @@
 (define (lr-reg-ref? r)
   (and (memq (reg-ref-kind r) '(x w)) (eqv? (reg-ref-id r) 30)))
 
-(define (compute-clobber-union-map fn liveness abi abi-info-map)
+(define (compute-clobber-union-map fn liveness contracts)
   (define index-reg (fn-liveness-index-reg liveness))
   (define reg-index (fn-liveness-reg-index liveness))
+  ;; FPR 值的宽度: 宽于被调方 saved-width 的值连 preserved 也不能放 (评审 2 R-3)
+  (define widths (fn-fpr-value-widths fn))
   (define result (box reg-om-empty))
   (fn-for-each-block fn
     (lambda (block)
@@ -643,16 +639,23 @@
         (define ud (regalloc-stmt-use-def ins liveness))
         (cond
           [ud
+           ;; 三类寄存器都按被调方契约 (评审 2 R-4: 原先只有 GPR, FPR/谓词跨调用只用
+           ;; 本函数的 callee-saved, 不看被调方声明的 ABI)
            (when (is-call-instruction? ins)
-             (define clob (intbits-union lr-clobber (call-clobbers ins abi-info-map 'gpr abi)))
              (for ([idx (in-intbits live)])
                (define r (pvector-ref index-reg idx))
-               (when (and (reg-id-virtual? r) (eq? (reg-id-class r) 'gpr))
+               (when (reg-id-virtual? r)
+                 (define class (reg-id-class r))
+                 (define clob
+                   (case class
+                     [(gpr) (intbits-union lr-clobber (call-clobbers ins contracts 'gpr))]
+                     [(fpr) (call-clobbers ins contracts 'fpr
+                                           #:width (hash-ref widths (reg-id-id r) #f))]
+                     [(predicate) (call-clobbers ins contracts 'predicate #:width 'vl)]
+                     [else intbits-empty]))
                  (set-box! result
                            (reg-om-set (unbox result) r
-                                            (intbits-union
-                                             (reg-om-ref (unbox result) r intbits-empty)
-                                             clob))))))
+                                       (intbits-union (reg-om-ref (unbox result) r intbits-empty) clob))))))
            (define live1
              (for/fold ([l live]) ([d (in-list (use-def-flat-defs ud))])
                (define idx (reg-om-ref reg-index (reg-ref->reg-id d) #f))
