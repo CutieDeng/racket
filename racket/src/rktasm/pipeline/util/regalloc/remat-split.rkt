@@ -13,9 +13,13 @@
 ;; 策略。对 P-256 point-double：X,Y,Z 从 [in_ptr] 重读，取代跨 7 个域乘
 ;; 调用的寄存器驻留 (后者只会导致 spill store + reload)。
 ;;
-;; 安全条件 (总是正确)：
+;; 安全条件：
 ;;   - 候选 v 恰好一个 def，且 def 是 `ldr v,[base,#imm]` (无回写)；
 ;;   - base 在整个函数中从不被定义 (函数输入指针，值不变)；
+;;   - 装载之后、每个使用之前的任何路径上都不写内存 (memory-stable?; 评审 2 U-9/R-13:
+;;     原先不查, ldr x.v, [x.p]; str x.z, [x.p]; bl g; str x.v, ... 重载读到新值)。写内存
+;;     的判定见 semantic/util/memory-effects.rkt: store、.save、系统调用, 调用按被调方摘要
+;;     (call-contracts 的 memory-writes; 外部与间接调用算写);
 ;;   - v 跨至少一个调用存活 (否则拆分只是徒增指令)。
 
 (require "../../../parser/util/ast.rkt"
@@ -23,6 +27,8 @@
          "../../../semantic/util/prefix.rkt"
          "../../../semantic/util/use-def.rkt"
          (only-in "../../../semantic/util/branch-info.rkt" call-instruction?)
+         (only-in "../../../semantic/util/memory-effects.rkt" statement-may-write-memory?)
+         (only-in "call-clobbers.rkt" call-contracts-callee-writes?)
          "types.rkt"
          "liveness.rkt"
          racket/pvector
@@ -107,18 +113,59 @@
                  (cons (ast-reg-kind dst) mem))]
            [_ #f])))
   ;; 候选来源：跨调用存活的虚拟 gpr
+  (define contracts (fn-get-info fn 'call-contracts #f))
+  (define (callee-writes? name) (call-contracts-callee-writes? contracts name))
   (define recipe (make-hash))       ; v -> (cons kind mem)
   (define remove-def (make-hasheq)) ; def 指令 -> #t
   (for ([kv (in-reg-om across)])
     (define v (car kv))
     (when (and (reg-id-virtual? v) (eq? (reg-id-class v) 'gpr))
       (define r (invariant-load-recipe v))
-      (when r
+      (when (and r (memory-stable? fn (hash-ref def-ins-of v) v callee-writes?))
         (hash-set! recipe v r)
         (hash-set! remove-def (hash-ref def-ins-of v) #t))))
   (if (zero? (hash-count recipe))
       fn
       (transform-fn fn recipe remove-def)))
+
+;; 装载 def-ins (定义 v) 之后、v 的每个使用之前, 任何路径上都不写内存。前向数据流, 每块
+;; 入口状态: 'out (还没经过装载)、'clean、'dirty (经过装载之后写过内存); 汇合取最坏。
+;; 循环里重新经过装载回到 'clean (原程序在那里重新装载)
+(define (memory-stable? fn def-ins v callee-writes?)
+  (define (join a b)
+    (cond [(or (eq? a 'dirty) (eq? b 'dirty)) 'dirty]
+          [(or (eq? a 'clean) (eq? b 'clean)) 'clean]
+          [else 'out]))
+  (define (step state st)
+    (cond
+      [(eq? st def-ins) 'clean]
+      [(and (not (eq? state 'out)) (statement-may-write-memory? st callee-writes?)) 'dirty]
+      [else state]))
+  (define (block-out in block)
+    (for/fold ([s in]) ([st (in-pvector (basic-block-instructions block))]) (step s st)))
+  (define blocks (for/list ([kv (in-intmap-pairs (asm-function-blocks fn))]) (cdr kv)))
+  (define in-states
+    (let loop ([ins (for/hash ([b (in-list blocks)]) (values (bb-id-val (basic-block-id b)) 'out))])
+      (define outs (for/hash ([b (in-list blocks)])
+                     (values (bb-id-val (basic-block-id b)) (block-out (hash-ref ins (bb-id-val (basic-block-id b))) b))))
+      (define next
+        (for/hash ([b (in-list blocks)])
+          (define preds (fn-predecessors fn (basic-block-id b)))
+          (values (bb-id-val (basic-block-id b))
+                  (for/fold ([s 'out]) ([p (in-list preds)] #:when p)
+                    (join s (hash-ref outs (if (bb-id? p) (bb-id-val p) p) 'out))))))
+      (if (equal? next ins) ins (loop next))))
+  (define (uses-v? st)
+    (and (ast-ins? st)
+         (for/or ([u (in-list (use-def-flat-uses (extract-use-def st)))])
+           (equal? (reg-ref->reg-id u) v))))
+  (for/and ([b (in-list blocks)])
+    (let loop ([s (hash-ref in-states (bb-id-val (basic-block-id b)))]
+               [sts (pvector->list (basic-block-instructions b))])
+      (cond
+        [(null? sts) #t]
+        [(and (eq? s 'dirty) (uses-v? (car sts))) #f]
+        [else (loop (step s (car sts)) (cdr sts))]))))
 
 (define (transform-fn fn recipe remove-def)
   (define counter (box 0))

@@ -151,6 +151,20 @@
   ;; 0. 前端语义验证
   (validate-function fn)
 
+  (define abi (pipeline-config-abi config))
+  ;; 被调方契约: 驱动给的 (构建里的函数、.asmp.extern abi=、平台 AAPCS64); 没给时按
+  ;; abi-info-map 里声明的 ABI, 其余平台 AAPCS64
+  (define contracts
+    (or (pipeline-config-call-contracts config)
+        (make-call-contracts (for*/hasheq ([(name info) (in-hash (or abi-info-map (hasheq)))]
+                                           [declared (in-value (function-abi-info-declared-abi info))]
+                                           #:when declared)
+                               (values name declared))
+                             arm64-abi)))
+  ;; 活跃分析按它补 ret/bl/svc/尾调用的隐式读写 (liveness.rkt, abi-reads.rkt); 重物化按它查
+  ;; 调用会不会写内存 (remat-split.rkt)
+  (set! fn (fn-set-info fn 'call-contracts contracts))
+
   ;; 0.4 .save/.restore 里的虚拟寄存器降成复制 (virtual-saves.rkt; 评审 2 R-19)
   (set! fn (lower-virtual-saves fn))
 
@@ -165,18 +179,6 @@
   (define no-spill-tail (teardown-tail-vregs fn))
   (define no-spill (append no-spill-head no-spill-tail))
 
-  (define abi (pipeline-config-abi config))
-  ;; 被调方契约: 驱动给的 (构建里的函数、.asmp.extern abi=、平台 AAPCS64); 没给时按
-  ;; abi-info-map 里声明的 ABI, 其余平台 AAPCS64
-  (define contracts
-    (or (pipeline-config-call-contracts config)
-        (make-call-contracts (for*/hasheq ([(name info) (in-hash (or abi-info-map (hasheq)))]
-                                           [declared (in-value (function-abi-info-declared-abi info))]
-                                           #:when declared)
-                               (values name declared))
-                             arm64-abi)))
-  ;; 活跃分析按它补 ret/bl/svc/尾调用的隐式读写 (liveness.rkt, abi-reads.rkt)
-  (set! fn (fn-set-info fn 'call-contracts contracts))
   ;; 本函数一侧的契约: 手写指令不写 fixed 寄存器, 被调方也不改它们 (contract-check.rkt)
   (let ([bad (fixed-register-violations fn abi contracts)])
     (unless (null? bad)

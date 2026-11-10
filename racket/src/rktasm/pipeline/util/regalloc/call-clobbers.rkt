@@ -33,15 +33,23 @@
          abi-return-pairs
          call-contracts-arg-reads
          call-contracts-return-reads
-         call-contracts-function?)
+         call-contracts-function?
+         call-contracts-callee-writes?)
 
 ;; by-name: hasheq 函数名 -> abi-config; platform: 外部与间接调用的 abi-config;
 ;; arg-reads / return-reads: hasheq 函数名 -> ((kind . 编号) ...), 有签名的函数按 in/out 槽
-;; (abi-reads.rkt 用; 没有的按契约 ABI 的 args/return)
-(struct call-contracts (by-name platform arg-reads-table return-reads-table))
+;; (abi-reads.rkt 用; 没有的按契约 ABI 的 args/return);
+;; memory-writes: hasheq 函数名 -> 'none | 'any, 被调方会不会写内存 (memory-effects.rkt 的
+;; 摘要; 没有的按 'any, 用户定 IPA 提供之前按 "可写任意内存")
+(struct call-contracts (by-name platform arg-reads-table return-reads-table memory-writes-table))
 
-(define (make-call-contracts by-name platform #:arg-reads [arg-reads (hasheq)] #:return-reads [return-reads (hasheq)])
-  (call-contracts by-name platform arg-reads return-reads))
+(define (make-call-contracts by-name platform #:arg-reads [arg-reads (hasheq)] #:return-reads [return-reads (hasheq)]
+                             #:memory-writes [memory-writes (hasheq)])
+  (call-contracts by-name platform arg-reads return-reads memory-writes))
+
+;; 调用 name (间接调用为 #f) 会不会写内存
+(define (call-contracts-callee-writes? c name)
+  (not (and c name (eq? (hash-ref (call-contracts-memory-writes-table c) name 'any) 'none))))
 
 ;; ABI 的参数 / 返回寄存器 -> ((kind . 编号) ...)
 (define (class-pairs abi class kind sel)

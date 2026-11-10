@@ -34,6 +34,7 @@
          "../semantic/util/inline.rkt"
          "../semantic/util/apply-contexts.rkt"
          "../semantic/util/ipa-callconv.rkt"
+         (only-in "../semantic/util/memory-effects.rkt" memory-write-summaries)
          "../semantic/component/public-abi.rkt"
          "../semantic/component/save-verify.rkt"
          "../pipeline/component/pipeline.rkt"
@@ -774,7 +775,9 @@
      #:return-reads (for*/hasheq ([fn (in-list functions*)]
                                   [pairs (in-value (param-slot-pairs fn param-slot-output))]
                                   #:when pairs)
-                      (values (asm-function-name fn) pairs))))
+                      (values (asm-function-name fn) pairs))
+     ;; 被调方会不会写内存 (重物化的依赖检查用; 评审 2 U-9)
+     #:memory-writes (memory-write-summaries functions*)))
 
   (define results
     (for/list ([fn (in-list output-functions*)])

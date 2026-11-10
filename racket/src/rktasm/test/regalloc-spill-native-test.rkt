@@ -640,6 +640,34 @@ int main(void){
 C
           n))
 
+;; 评审 2 U-9/R-13: 重物化把装载拆到使用点重载, 原先不查其间的写: 装载之后 str 改了同一
+;; 地址 (store), 或被调方改了它 (callee), 重载读到新值。callee 为 #f 时调用的函数不写内存
+(define (remat-dep-source mode)
+  (string-append
+   (if (eq? mode 'callee)
+       ".asmp.function gw abi=aapcs64\ngw:\n  str xzr, [x0]\n  ret\n.asmp.end_function\n"
+       ".asmp.function gw abi=aapcs64\ngw:\n  ret\n.asmp.end_function\n")
+   ".asmp.function rs abi=aapcs64 export\nrs:\n  .save all\n  mov fp, sp\n"
+   "  mov x.p, x0\n  mov x.o, x1\n  ldr x.v, [x.p]\n"
+   (case mode
+     [(store) "  mov x.z, #0\n  str x.z, [x.p]\n  bl gw\n"]
+     [(callee) "  mov x0, x.p\n  bl gw\n"]
+     [else "  bl gw\n"])
+   "  str x.v, [x.o]\n  .restore all\n  ret\n.asmp.end_function\n"))
+
+(define remat-dep-harness #<<C
+#include <stdint.h>
+#include <stdio.h>
+void rs(uint64_t *p, uint64_t *o);
+int main(void){
+  long bad = 0;
+  for(int t=0;t<1000;t++){ uint64_t m = 0x1234 + t, o = 0; rs(&m, &o); if(o != 0x1234 + (uint64_t)t || m != 0) bad++; }
+  printf("bad=%ld\n",bad); return bad!=0;
+}
+
+C
+  )
+
 (define cases
   (append
    (for/list ([n '(33 40)])
@@ -703,7 +731,9 @@ C
     ;; 评审 2 R-12: 算出的 x29 之下的指针所指的局部量原先不计入, 与溢出槽重叠
     (list "x29 之下按算出的指针用局部量 n=30" (gpr-source 30 #:fp-computed? #t) (gpr-harness 30))
     ;; 评审 2 R-19: .save/.restore 写虚拟寄存器, 原先溢出轮不替换指示, 迭代到上限
-    (list ".save/.restore 虚拟寄存器与溢出 n=30" (gpr-source 30 #:vsave? #t) (gpr-harness 30 #:mid-save? 'virt)))))
+    (list ".save/.restore 虚拟寄存器与溢出 n=30" (gpr-source 30 #:vsave? #t) (gpr-harness 30 #:mid-save? 'virt))
+    (list "重物化: 装载之后 str 同一地址" (remat-dep-source 'store) remat-dep-harness)
+    (list "重物化: 被调方写同一地址" (remat-dep-source 'callee) remat-dep-harness))))
 
 (define (native-macos-aarch64?)
   (and (eq? (system-type 'os) 'macosx)
@@ -836,12 +866,33 @@ C
                        (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "t.s")
                                  #:abi-config abi-config-source #:default-abi 'aapcs64)))))))))
 
+;; 被调方不写内存 (memory-effects.rkt 的摘要为 'none) 时仍重物化: 装载挪到调用之后的使用点
+(define remat-tests
+  (test-suite
+   "重物化的依赖检查"
+   (test-case "被调方不写内存: 装载挪到调用之后"
+     (call-with-temp-dir
+      (lambda (dir)
+        (define src (build-path dir "r.asm"))
+        (define out (build-path dir "r.s"))
+        (write-text src (remat-dep-source 'pure))
+        (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                        (assemble src #:input-syntax 'gnu #:asm-syntax 'gnu #:output out
+                                  #:abi-config abi-config-source #:default-abi 'aapcs64))
+                      0)
+        (define ls (for/list ([l (file->lines out)] #:when (regexp-match? #px"^\\s+(ldr|bl) " l)) (string-trim l)))
+        (define k-bl (index-where ls (lambda (l) (regexp-match? #px"^bl gw" l))))
+        (define k-ldr (index-where ls (lambda (l) (regexp-match? #px"^ldr x[0-9]+, \\[x[0-9]+\\]$" l))))
+        (check-true (and k-bl k-ldr (> k-ldr k-bl)) (string-join ls "\n")))))))
+
 (module+ main
+  (void (run-tests remat-tests))
   (void (run-tests contract-tests))
   (void (run-tests spill-native-tests))
   (void (run-tests neon-across-call-tests)))
 
 (module+ test
+  (void (run-tests remat-tests))
   (void (run-tests contract-tests))
   (void (run-tests spill-native-tests))
   (void (run-tests neon-across-call-tests)))
