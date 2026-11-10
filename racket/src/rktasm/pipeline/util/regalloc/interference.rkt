@@ -19,6 +19,7 @@
          "abi.rkt"
          "abi-infer.rkt"
          "call-clobbers.rkt"
+         (only-in "../../../semantic/util/frame-pointer.rkt" fn-frame-pointer-reserved?)
          racket/pvector
          racket/intmap
          racket/intbits
@@ -98,60 +99,6 @@
 ;; ============================================================
 ;; 构建干涉图
 ;; ============================================================
-
-(define (entry-sp-reg? op)
-  (and (ast-reg? op)
-       (equal? (ast-reg-id op) 'sp)))
-
-(define (entry-fp-reg? op)
-  (and (ast-reg? op)
-       (or (and (eq? (ast-reg-kind op) 'x)
-                (equal? (ast-reg-id op) 29))
-           (equal? (ast-reg-id op) 'fp))))
-
-(define (entry-lr-reg? op)
-  (and (ast-reg? op)
-       (or (and (eq? (ast-reg-kind op) 'x)
-                (equal? (ast-reg-id op) 30))
-           (equal? (ast-reg-id op) 'lr))))
-
-(define (entry-save-directive? ins)
-  (and (ast-directive? ins)
-       (eq? (ast-directive-kind ins) 'save!)))
-
-(define (entry-frame-save-ins? ins)
-  (and (ast-ins? ins)
-       (eq? (ast-ins-mnemonic ins) 'stp)
-       (let ([ops (ast-ins-operands ins)])
-         (and (>= (length ops) 3)
-              (entry-fp-reg? (car ops))
-              (entry-lr-reg? (cadr ops))
-              (ast-mem? (caddr ops))
-              (let ([mem (caddr ops)])
-                (and (eq? (ast-mem-index-mode mem) 'pre)
-                     (entry-sp-reg? (ast-mem-base mem))))))))
-
-(define (entry-frame-pointer-ins? ins)
-  (and (ast-ins? ins)
-       (eq? (ast-ins-mnemonic ins) 'mov)
-       (let ([ops (ast-ins-operands ins)])
-         (and (= (length ops) 2)
-              (entry-fp-reg? (car ops))
-              (entry-sp-reg? (cadr ops))))))
-
-(define (fn-establishes-frame-pointer? fn)
-  (define entry-bb (fn-entry-block fn))
-  (and entry-bb
-       (let ([instructions (basic-block-instructions entry-bb)])
-         (define prefix-len (min 8 (pvector-length instructions)))
-         (define has-frame-save?
-           (for/or ([i (in-range prefix-len)])
-             (define ins (pvector-ref instructions i))
-             (or (entry-save-directive? ins)
-                 (entry-frame-save-ins? ins))))
-         (and has-frame-save?
-              (for/or ([i (in-range (min 16 (pvector-length instructions)))])
-                (entry-frame-pointer-ins? (pvector-ref instructions i)))))))
 
 (define (reg-class-ban-reg cfg reg-num)
   (make-reg-class-config
@@ -283,7 +230,7 @@
         (abi-unpreserve-gpr-reg effective-abi/base 30)
         (abi-ban-gpr-reg effective-abi/base 30)))
   (define effective-abi
-    (if (fn-establishes-frame-pointer? fn)
+    (if (fn-frame-pointer-reserved? fn)
         (abi-ban-gpr-reg effective-abi/no-lr 29)
         effective-abi/no-lr))
 

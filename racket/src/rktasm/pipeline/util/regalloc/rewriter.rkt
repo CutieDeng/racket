@@ -17,6 +17,8 @@
          "call-clobbers.rkt"
          "liveness.rkt"
          "sve-spill.rkt"
+         (only-in "../../../semantic/util/frame-pointer.rkt"
+                  fn-entry-frame-pointer? frame-pointer-mov? frame-directive?)
          racket/pvector
          racket/intmap
          racket/intbits)
@@ -29,76 +31,11 @@
   pred-spill-temp-pool
   compute-frame-size
   compute-spill-slots
-  format-spill-slots
-  detect-frame-pointer)
+  format-spill-slots)
 
 ;; ============================================================
 ;; 栈帧布局
 ;; ============================================================
-
-;; 检测函数是否建立了 frame pointer
-;; 方式 1: (: save! ...) + (mov x29 sp) / (mov fp sp)
-;; 方式 2: (stp x29 x30 (sp -16 !)) + (mov x29 sp) / (mov fp sp)
-;; 返回 'fp-established 如果检测到
-;; 返回 #f 否则 - 此时禁用基于栈的 spilling
-(define (detect-frame-pointer fn)
-  (define entry-bb (fn-entry-block fn))
-  (and entry-bb
-       (let ([instructions (basic-block-instructions entry-bb)])
-         ;; 检查是否有 (: save ...) 指令
-         (define has-save!?
-           (for/or ([i (in-range (min 5 (pvector-length instructions)))])
-             (define ins (pvector-ref instructions i))
-             (and (ast-directive? ins)
-                  (eq? (ast-directive-kind ins) 'save!))))
-
-         ;; 检查是否有手动的 stp x29 x30 [sp, #-16]! 序言
-         (define has-manual-prologue?
-           (for/or ([i (in-range (min 5 (pvector-length instructions)))])
-             (define ins (pvector-ref instructions i))
-             (and (ast-ins? ins)
-                  (eq? (ast-ins-mnemonic ins) 'stp)
-                  (let ([ops (ast-ins-operands ins)])
-                    (and (>= (length ops) 3)
-                         (ast-reg? (car ops))
-                         (ast-reg? (cadr ops))
-                         (ast-mem? (caddr ops))
-                         (let ([r1 (car ops)]
-                               [r2 (cadr ops)]
-                               [mem (caddr ops)])
-                           ;; 检查是 x29 x30 或 fp lr
-                           (and (or (and (eq? (ast-reg-kind r1) 'x)
-                                         (or (eq? (ast-reg-id r1) 29)
-                                             (eq? (ast-reg-id r1) 'fp)))
-                                    (eq? (ast-reg-id r1) 'fp))
-                                (or (and (eq? (ast-reg-kind r2) 'x)
-                                         (or (eq? (ast-reg-id r2) 30)
-                                             (eq? (ast-reg-id r2) 'lr)))
-                                    (eq? (ast-reg-id r2) 'lr))
-                                ;; 检查内存操作数是 pre-index 到 sp
-                                (eq? (ast-mem-index-mode mem) 'pre)
-                                (ast-reg? (ast-mem-base mem))
-                                (eq? (ast-reg-id (ast-mem-base mem)) 'sp))))))))
-
-         ;; 只有在有 save! 或手动序言的情况下才检查 mov fp sp 或 .frame (保存之后发射
-         ;; add x29, sp, #0; 原先不认, 用 .frame 的函数要溢出 z/谓词时报 "须先建立帧")
-         (and (or has-save!? has-manual-prologue?)
-              (for/or ([i (in-range (min 10 (pvector-length instructions)))])
-                (define ins (pvector-ref instructions i))
-                (or (frame-directive? ins)
-                (and (ast-ins? ins)
-                     (eq? (ast-ins-mnemonic ins) 'mov)
-                     (let ([ops (ast-ins-operands ins)])
-                       (and (= (length ops) 2)
-                            (ast-reg? (car ops))
-                            (ast-reg? (cadr ops))
-                            (let ([dst (car ops)]
-                                  [src (cadr ops)])
-                              (and (or (and (eq? (ast-reg-kind dst) 'x)
-                                            (eq? (ast-reg-id dst) 29))
-                                       (eq? (ast-reg-id dst) 'fp))
-                                   (eq? (ast-reg-id src) 'sp)
-                                   'fp-established)))))))))))
 
 ;; base: 槽位起始偏移 (前几轮已预留的溢出区字节数, 见 rewrite-function)
 (define (compute-spill-slots spilled-regs #:base [base 0])
@@ -286,7 +223,7 @@
          (analyze-liveness fn)))
 
   ;; 检测是否建立了 frame pointer
-  (define use-fp? (detect-frame-pointer fn))
+  (define use-fp? (fn-entry-frame-pointer? fn))
 
   ;; 检测函数中的 SP 修改量（用于调整 FP-based spill 偏移）
   (define sp-adjustment (detect-sp-adjustment fn))
@@ -554,22 +491,6 @@
     (set! neon-idx (add1 neon-idx))
     (reg-om-set m reg neon-reg)))
 
-(define (frame-pointer-setup-ins? ins)
-  (and (ast-ins? ins)
-       (eq? (ast-ins-mnemonic ins) 'mov)
-       (let ([ops (ast-ins-operands ins)])
-         (and (= (length ops) 2)
-              (ast-reg? (car ops))
-              (ast-reg? (cadr ops))
-              (or (and (eq? (ast-reg-kind (car ops)) 'x)
-                       (equal? (ast-reg-id (car ops)) 29))
-                  (equal? (ast-reg-id (car ops)) 'fp))
-              (equal? (ast-reg-id (cadr ops)) 'sp)))))
-
-;; .frame: 保存之后建立帧指针 (save-load.rkt 展开成 add x29, sp, #0)
-(define (frame-directive? ins)
-  (and (ast-directive? ins) (eq? (ast-directive-kind ins) 'frame)))
-
 (define (load-directive? ins)
   (and (ast-directive? ins)
        (eq? (ast-directive-kind ins) 'load!)))
@@ -681,7 +602,7 @@
          (if (and insert-fp-spill-prologue?
                   (not inserted-prologue?)
                   reserve?
-                  (frame-pointer-setup-ins? ins))
+                  (frame-pointer-mov? ins))
              (values (append-all result* (reserve-instructions (ast-srcloc ins)))
                      #t)
              (values result* inserted-prologue?))]

@@ -98,15 +98,17 @@ C
 
 ;; n 个 GPR 值做 3 轮 madd 链 (gen_gpr): 函数 ABI、保存方式、手写序言、FP 相对局部量可选
 (define (gpr-source n #:name [name "gf"] #:abi [abi "aapcs64"] #:export? [export? #t]
-                    #:save [save "all"] #:manual? [manual? #f] #:fp-local? [fp-local? #f])
+                    #:save [save "all"] #:manual? [manual? #f] #:fp-local? [fp-local? #f]
+                    #:frame [frame "mov fp, sp"] #:alloca? [alloca? #f])
   (define (p fmt . a) (string-append (apply format fmt a) "\n"))
   (string-append
    (p ".asmp.function ~a abi=~a~a" name abi (if export? " export" "")) (p "~a:" name)
    (if manual?
        (string-append (p "  stp x29, x30, [sp, #-16]!") (p "  mov x29, sp")
                       (string-append* (for/list ([i (in-range 19 29 2)]) (p "  stp x~a, x~a, [sp, #-16]!" i (add1 i)))))
-       (string-append (p "  .save ~a" save) (p "  mov fp, sp")))
+       (string-append (p "  .save ~a" save) (p "  ~a" frame)))
    (p "  mov x.p, x0") (p "  mov x.o, x1")
+   (if alloca? (string-append (p "  mov x9, #64") (p "  .alloca x9") (p "  str x.o, [sp]")) "")
    (if fp-local? (string-append (p "  sub sp, sp, #16") (p "  str x1, [x29, #-8]")) "")
    (string-append* (for/list ([i (in-range 0 n 2)]) (p "  ldp x.a~a, x.a~a, [x.p, #~a]" i (add1 i) (* 8 i))))
    (p "  mov x.k, #3") (p "loop:")
@@ -333,6 +335,10 @@ C
     (list "手写序言的 GPR 溢出 n=30" (gpr-source 30 #:manual? #t) (gpr-harness 30))
     ;; 评审 1 R5-6: 用户 FP 相对局部量 [x29, #-8] 不与溢出槽重叠
     (list "FP 相对局部量 n=30" (gpr-source 30 #:fp-local? #t) (gpr-harness 30))
+    ;; 评审 2 R-5: .frame 建帧时 x29 不分配 (原先只认 mov fp, sp, 溢出槽按 x29 寻址而 x29
+    ;; 分给了虚拟寄存器, 段错误); .alloca 的尾声 mov sp, x29 同样要 x29 不被占用
+    (list ".frame 建帧的 GPR 溢出 n=30" (gpr-source 30 #:frame ".frame") (gpr-harness 30))
+    (list ".frame 与 .alloca n=24" (gpr-source 24 #:frame ".frame" #:alloca? #t) (gpr-harness 24))
     ;; 评审 1 R5-9: FPR 溢出槽偏移超出 -256
     (list "FPR 溢出 n=60" (fpr-source 60 "all") (fpr-harness 60))
     ;; 评审 1 R1-11
