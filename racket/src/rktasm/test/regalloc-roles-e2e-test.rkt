@@ -181,6 +181,26 @@
    (string-append* (for/list ([i (in-range 2 n)]) (format "  add z.s.d, z.s.d, z.v~a.d\n" i)))
    "  st1d {z.s.d}, p0, [x1]\n  .restore all\n  ret\n.asmp.end_function\n"))
 
+;; movprfx 与下一条: 溢出的装载/存回不能插在两条之间 (评审 2 U-7)。n 个 z 值, w_i = v_i +
+;; v_(i+1) 全部活到最后 (movprfx 的源、后一条的源、movprfx 的目的都会溢出), 交替用不带谓词与
+;; 带合并谓词的 movprfx
+(define (movprfx-spill-source n)
+  (define (p fmt . a) (string-append (apply format fmt a) "\n"))
+  (string-append
+   (p ".asmp.function mp export") (p "mp:") (p "  .save all") (p "  mov fp, sp")
+   (p "  ptrue p0.d") (p "  mov x.p, x0")
+   (string-append* (for/list ([i n]) (string-append (p "  ld1d {z.v~a.d}, p0/z, [x.p]" i) (p "  incb x.p"))))
+   (string-append*
+    (for/list ([i (in-range 0 (sub1 n))])
+      (string-append
+       (if (even? i) (p "  movprfx z.w~a, z.v~a" i i) (p "  movprfx z.w~a.d, p0/m, z.v~a.d" i i))
+       (p "  add z.w~a.d, p0/m, z.w~a.d, z.v~a.d" i i (add1 i)))))
+   (p "  mov z.s.d, z.w0.d")
+   (string-append*
+    (for/list ([i (in-range 1 (sub1 n))])
+      (string-append (p "  lsl z.s.d, z.s.d, #1") (p "  add z.s.d, z.s.d, z.w~a.d" i))))
+   (p "  st1d {z.s.d}, p0, [x1]") (p "  .restore all") (p "  ret") (p ".asmp.end_function")))
+
 (define (clang-accepts? asm)
   (define clang (find-executable-path "clang"))
   (or (not clang)
@@ -215,6 +235,31 @@
      (check-true (for/or ([l ls]) (regexp-match? #px"^addvl sp, sp, #-[0-9]+$" l)))
      (check-true (for/or ([l ls]) (regexp-match? #px"^str z[0-9]+, \\[x29, #-[0-9]+, mul vl\\]$" l)))
      (check-false (for/or ([l ls]) (regexp-match? #px"^(ldr|str) q" l)) (string-join ls "\n"))
+     (check-true (clang-accepts? asm)))
+
+   (test-case "movprfx 与下一条之间不插装载/存回 (评审 2 U-7)"
+     (define asm (assemble-gnu (movprfx-spill-source 32)))
+     (define ls (instruction-lines asm))
+     (define pairs (for/list ([l ls] [next (cdr ls)] #:when (regexp-match? #px"^movprfx " l)) next))
+     (check-equal? (length pairs) 31)
+     (check-true (andmap (lambda (l) (regexp-match? #px"^add z" l)) pairs) (string-join pairs "\n"))
+     ;; 有溢出的目的: 后一条之后存回
+     (check-true (for/or ([l ls] [next (cdr ls)] [n2 (cddr ls)])
+                   (and (regexp-match? #px"^movprfx " l) (regexp-match? #px"^str z" n2))))
+     (check-true (clang-accepts? asm)))
+
+   (test-case "重载拆分 (remat-split) 的装载在 movprfx 之前 (评审 2 U-7)"
+     ;; x.c 从不变的基址装载、跨调用活着: 拆成在使用点重载, 使用点是 movprfx 后的 cpy
+     (define asm
+       (assemble-gnu
+        (string-append
+         ".asmp.extern ext\n.asmp.function rs export\nrs:\n  .save all\n  mov fp, sp\n"
+         "  mov x.b, x0\n  ldr x.c, [x.b, #8]\n  bl ext\n  ptrue p0.d\n  ld1d {z.s.d}, p0/z, [x.b]\n"
+         "  movprfx z.t, z.s\n  cpy z.t.d, p0/m, x.c\n  st1d {z.t.d}, p0, [x.b]\n  bl ext\n"
+         "  add x0, x.c, #1\n  .restore all\n  ret\n.asmp.end_function\n")))
+     (define ls (instruction-lines asm))
+     (define after (for/first ([l ls] [next (cdr ls)] #:when (regexp-match? #px"^movprfx " l)) next))
+     (check-true (regexp-match? #px"^cpy " after) (string-join ls "\n"))
      (check-true (clang-accepts? asm)))))
 
 ;; ============================================================

@@ -17,6 +17,11 @@
 ;;            期望: p.g 的通道 2*b, 其余通道 a
 ;;   brka/b   p.d = whilelo(0, x2); n 个谓词临时量其后定义、brk 之前用完 (汇入 p.n);
 ;;            brk* p.d.b, p.g/m, p.n.b; 期望: p.g 的通道按 break, 其余通道 p.d
+;;
+;; 评审 2 U-7: z 值溢出时, 溢出重写把装载插在 movprfx 与其后一条之间 (clang 拒, 父提交
+;; 链接失败)。现在一对一起重写: 装载在 movprfx 之前, 存回在后一条之后。
+;;   chain    40 个 z 值, s = (s << 1) + v_i, 每步 movprfx z.t, z.s; add z.t, p0/m, z.t, v_i
+;;   wide     32 个 z 值, w_i = v_i + v_(i+1) 全部活到最后 (movprfx 的目的也溢出)
 
 (require rackunit
          rackunit/text-ui
@@ -143,8 +148,64 @@ int main(void){
 C
    ))
 
+(define (movprfx-spill-source n wide?)
+  (string-append
+   (p ".asmp.function k export") (p "k:") (p "  .save all") (p "  mov fp, sp")
+   (p "  ptrue p0.d") (p "  mov x.p, x0")
+   (string-append* (for/list ([i n]) (string-append (p "  ld1d {z.v~a.d}, p0/z, [x.p]" i) (p "  incb x.p"))))
+   (if wide?
+       (string-append
+        (string-append*
+         (for/list ([i (in-range 0 (sub1 n))])
+           (string-append
+            (if (even? i) (p "  movprfx z.w~a, z.v~a" i i) (p "  movprfx z.w~a.d, p0/m, z.v~a.d" i i))
+            (p "  add z.w~a.d, p0/m, z.w~a.d, z.v~a.d" i i (add1 i)))))
+        (p "  mov z.s.d, z.w0.d")
+        (string-append*
+         (for/list ([i (in-range 1 (sub1 n))])
+           (string-append (p "  lsl z.s.d, z.s.d, #1") (p "  add z.s.d, z.s.d, z.w~a.d" i)))))
+       (string-append
+        (p "  mov z.s.d, z.v0.d")
+        (string-append*
+         (for/list ([i (in-range 1 n)])
+           (string-append
+            (p "  lsl z.s.d, z.s.d, #1")
+            (if (even? i) (p "  movprfx z.t, z.s") (p "  movprfx z.t.d, p0/m, z.s.d"))
+            (p "  add z.t.d, p0/m, z.t.d, z.v~a.d" i)
+            (p "  mov z.s.d, z.t.d"))))))
+   (p "  st1d {z.s.d}, p0, [x1]")
+   (p "  .restore all") (p "  ret") (p ".asmp.end_function")))
+
+(define (movprfx-spill-harness n wide?)
+  (string-append
+   "#include <stdint.h>\n#include <stdio.h>\n"
+   (format "#define N ~a\n#define WIDE ~a\n" n (if wide? 1 0))
+   "extern uint64_t svlb(void);\nextern void call_k(const uint64_t *in, uint64_t *out);\n"
+   wrapper
+   #<<C
+int main(void){
+  int L = (int)(svlb()/8); static uint64_t in[N*32]; uint64_t out[32]; uint64_t s=0x9e3779b97f4a7c15ULL; long bad=0;
+  if(L > 32) return 2;
+  for(int t=0;t<200;t++){
+    for(int i=0;i<N*L;i++){ s^=s<<13; s^=s>>7; s^=s<<17; in[i]=s; }
+    call_k(in,out);
+    for(int l=0;l<L;l++){
+      uint64_t a;
+      if(WIDE){ a = in[l] + in[L+l]; for(int i=1;i<N-1;i++) a = (a<<1) + in[i*L+l] + in[(i+1)*L+l]; }
+      else { a = in[l]; for(int i=1;i<N;i++) a = (a<<1) + in[i*L+l]; }
+      if(out[l]!=a){ if(bad<3) fprintf(stderr,"lane %d got %llx want %llx\n",l,(unsigned long long)out[l],(unsigned long long)a); bad++; }
+    }
+  }
+  printf("lanes=%d bad=%ld/%d\n",L,bad,200*L); return bad!=0;
+}
+
+C
+   ))
+
 (define cases
   (list (list "movprfx z, p/m, z" movprfx-source movprfx-harness)
+        (list "movprfx 与溢出: chain" (movprfx-spill-source 40 #f) (movprfx-spill-harness 40 #f))
+        (list "movprfx 与溢出: wide" (movprfx-spill-source 32 #t) (movprfx-spill-harness 32 #t))
         (list "brka p, p/m, p" (brk-source "brka") (brk-harness #t))
         (list "brkb p, p/m, p" (brk-source "brkb") (brk-harness #f))))
 

@@ -317,7 +317,7 @@ load 命名、块末回写同名）——调度器重排跨越了这条循环携
 | R2-4 | 获取语义的加载与其后访存换序 | 获取/释放/独占访存（LDAR/LDAPR/LDAPUR/LDAXR、STLR/STLUR/STLXR、LDXR/STXR、A/L/AL 形式的原子）作屏障 |
 | R2-5 | MOPS、FJCVTZS、RCW* 的 NZCV 未建模 | CPY*P/SET*P、FJCVTZS、RCW* 写 NZCV；CPY*M/E、SET*M/E 读（与 LLVM 21 的 Defs/Uses 一致；M/E 是否也写 ARM ARM 原文未核对，按 LLVM 只记读，推断） |
 | R2-6 | FFR 未建模 | 伪寄存器 FFR：SETFFR/WRFFR 写，LDFF1*/LDNF1* 读且写，RDFFR/RDFFRS 读 |
-| R2-7 | movprfx 与其后一条被拆开 | movprfx 与后一条都作屏障，原样相邻 |
+| R2-7 | movprfx 与其后一条被拆开 | movprfx 与后一条都作屏障，原样相邻（判定与溢出重写、重载拆分共用 `semantic/util/prefix.rkt`，评审 2 U-7） |
 | R2-8 | `.call` 无 ZA 依赖 | `.call` 保守读写 ZA-STATE 与 FFR |
 | R2-11 | 后随屏障读标志只认 `b.cond` | 另认 `bc.cond` 与按编码读 NZCV 的屏障 |
 

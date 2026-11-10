@@ -400,3 +400,18 @@ C 组把"没有 MRS 写法"的行由回退旧实现改为拒（§12），原先�
 - LD64B/ST64B/ST64BV/ST64BV0 的 Xt 是虚拟寄存器时报错（`collect-encoding-constraints`）。ST64BV/ST64BV0 的状态寄存器落在 Xt..Xt+7 里、LD64B 的基址落在其中两个汇编器都收，不加约束。
 
 **验证**。`test/regalloc-roles-e2e-test.rkt` 的 6 例检查对应寄存器两两不同且 clang 收，另 1 例检查虚拟 Xt 报错；父提交上失败。校验侧 `mrs-grammar-test`、`validation-oracle-test`（3951 行）不变。
+
+## 21. 评审 2：movprfx 与其后一条之间不插指令（U-7，2026-11-10）
+
+**缺陷**。MOVPRFX 与其后的破坏性指令之间不能有别的指令（ARM ARM CONSTRAINED UNPREDICTABLE；clang 拒 "instruction is unpredictable when following a movprfx"）。调度已把两条都当屏障（评审 1 R2-7），但寄存器分配之后的两处插入不知道：
+- 溢出重写（`rewriter.rkt`）逐条处理：后一条的源溢出时装载插在两条之间，movprfx 的目的溢出时存回插在两条之间。父提交上 40 个 z 值的链式加法有 21 处不相邻，链接失败。
+- 重载拆分（`remat-split.rkt`）在使用点前插重载：movprfx 后的 `cpy z.t.d, p0/m, x.c` 读跨调用的 x.c 时，`ldr x9, [x19, #8]` 插在两条之间。
+
+**改法**。
+- `semantic/util/prefix.rkt`（纯，新）：`prefix-instruction?`，调度、溢出重写、重载拆分共用。
+- 溢出重写把 movprfx 与下一条当一组：装载（含重物化配方）都在 movprfx 之前，存回都在后一条之后；临时寄存器一张表，movprfx 写、后一条读的目的经同一个临时寄存器传递，不装载；借用寄存器、压栈弹栈包住整组。FPR/谓词临时寄存器个数（`spill-temps-needed`）按整组算（原先按单条，整组要 3 个时报池子不够）。
+- 重载拆分遇到 movprfx 先留着，下一条的重载插在它前面。
+
+**验证**。`test/regalloc-roles-e2e-test.rkt`：32 个 z 值、`w_i = v_i + v_(i+1)` 全部活到最后（源与 movprfx 的目的都溢出），31 对全部相邻且 clang 收；重载拆分一例 movprfx 后紧跟 cpy。`test/sve-streaming-native-test.rkt` 在流模式（Apple M5，SVL 512）运行链式 40 值与 wide 32 值两例，0/1600 错；父提交上前者链接失败。
+
+另：溢出区超过 31 个 VL 时预留写成 `addvl sp, sp, #-44`（立即数范围 [-32, 31]），见 §22。

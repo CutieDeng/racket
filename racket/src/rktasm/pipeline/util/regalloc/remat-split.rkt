@@ -20,6 +20,7 @@
 
 (require "../../../parser/util/ast.rkt"
          "../../../semantic/util/control-flow.rkt"
+         "../../../semantic/util/prefix.rkt"
          "../../../semantic/util/use-def.rkt"
          (only-in "../../../semantic/util/branch-info.rkt" call-instruction?)
          "types.rkt"
@@ -134,12 +135,16 @@
                        (transform-block block recipe remove-def fresh-sym))))
   (struct-copy asm-function fn [blocks new-blocks]))
 
+;; movprfx 与下一条之间不插重载 (评审 2 U-7): movprfx 先留着 (held), 下一条的重载插在它前面
 (define (transform-block block recipe remove-def fresh-sym)
-  (define new-instrs
-    (for/fold ([acc (pvector-empty)])
+  (define-values (new-instrs held)
+    (for/fold ([acc (pvector-empty)] [held #f])
               ([ins (in-pvector (basic-block-instructions block))])
+      (define (emit a x) (pvector-cons-right a x))
+      (define (flush a) (if held (emit a held) a))
       (cond
-        [(hash-ref remove-def ins #f) acc]   ; 删除原始一次性装载
+        [(hash-ref remove-def ins #f) (values acc held)]   ; 删除原始一次性装载
+        [(and (not held) (prefix-instruction? ins)) (values acc ins)]
         [(ast-ins? ins)
          (define ud (extract-use-def ins))
          (define used-cands
@@ -148,7 +153,7 @@
                        #:when (hash-ref recipe (reg-ref->reg-id u) #f))
               (reg-ref->reg-id u))))
          (cond
-           [(null? used-cands) (pvector-cons-right acc ins)]
+           [(null? used-cands) (values (emit (flush acc) ins) #f)]
            [else
             (define sym-map (make-hash))  ; 旧符号 -> 新符号
             (define acc1
@@ -163,9 +168,9 @@
                            (list (ast-reg kind nsym #f #f #f #f (ast-srcloc ins))
                                  mem)
                            (ast-srcloc ins)))))
-            (pvector-cons-right acc1 (subst-ins-ids ins sym-map))])]
-        [else (pvector-cons-right acc ins)])))
-  (struct-copy basic-block block [instructions new-instrs]))
+            (values (emit (flush acc1) (subst-ins-ids ins sym-map)) #f)])]
+        [else (values (emit (flush acc) ins) #f)])))
+  (struct-copy basic-block block [instructions (if held (pvector-cons-right new-instrs held) new-instrs)]))
 
 ;; 把指令中 id 属于 sym-map 的 ast-reg 替换为新符号 (仅使用位置；
 ;; 候选的唯一 def 已删除，故其余出现都是使用)

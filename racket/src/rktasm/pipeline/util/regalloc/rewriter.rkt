@@ -6,6 +6,7 @@
 
 (require "../../../semantic/util/control-flow.rkt"
          "../../../semantic/util/use-def.rkt"
+         "../../../semantic/util/prefix.rkt"
          (only-in "../../../semantic/util/branch-info.rkt" call-instruction?)
          (only-in "../../../grammar/util/use-def.rkt" register-constraints/cached instruction-match)
          (only-in "../../../grammar/util/store.rkt" current-grammar)
@@ -427,7 +428,8 @@
 ;; FPR 不常溢出, 一直禁用 8 个代价太大: 分配出现 FPR 溢出时, 按需要的个数从
 ;; fpr-spill-temp-pool 取寄存器禁用, 重新着色 (pipeline.rkt), 重写时只用这几个。
 
-;; 一条指令同时用到的溢出 FPR 值的最多个数 (同一值读写共用一个临时寄存器)
+;; 一条指令同时用到的溢出 FPR 值的最多个数 (同一值读写共用一个临时寄存器); movprfx 与
+;; 下一条一起重写 (rewrite-block), 合起来算
 (define (fpr-spill-temps-needed fn alloc-result)
   (spill-temps-needed fn alloc-result 'fpr))
 
@@ -456,17 +458,20 @@
       (reg-om-set m r #t)))
   (if (reg-om-empty? spilled)
       0
-      (for*/fold ([k 0])
+      (for*/fold ([k 0] [held '()] #:result k)
                  ([kv (in-intmap-pairs (asm-function-blocks fn))]
                   [ins (in-pvector (basic-block-instructions (cdr kv)))]
                   #:when (ast-ins? ins))
         (define ud (extract-use-def ins))
         (define ids
-          (for*/list ([ref (in-list (append (use-def-flat-uses ud) (use-def-flat-defs ud)))]
-                      [rid (in-value (let ([r (reg-ref->reg-id ref)]) (reg-om-ref coalesced r r)))]
-                      #:when (reg-om-ref spilled rid #f))
-            rid))
-        (max k (length (remove-duplicates ids))))))
+          (remove-duplicates
+           (append held
+                   (for*/list ([ref (in-list (append (use-def-flat-uses ud) (use-def-flat-defs ud)))]
+                               [rid (in-value (let ([r (reg-ref->reg-id ref)]) (reg-om-ref coalesced r r)))]
+                               #:when (reg-om-ref spilled rid #f))
+                     rid))))
+        (values (max k (length ids))
+                (if (and (null? held) (prefix-instruction? ins)) ids '())))))
 
 ;; 候选: v16-v31 (调用者保存, 不必入栈) 中本函数没有直接写出的
 (define (fpr-spill-temp-pool fn)
@@ -574,15 +579,22 @@
   ;; 用户函数若自行 `mov sp, fp` 拆帧, 跳过 rewriter 的反预留 add。
   (define manual-sp-teardown?
     (for/or ([ins (in-pvector instructions)]) (restore-sp-from-fp-ins? ins)))
-  (define-values (rewritten-instructions _)
+  (define n-instructions (pvector-length instructions))
+  (define-values (rewritten-instructions _ _held)
     (for/fold ([result (pvector-empty)]
-               [inserted-prologue? #f])
+               [inserted-prologue? #f]
+               [held #f])   ; movprfx 的下标: 与下一条一起重写 (评审 2 U-7)
               ([ins (in-pvector instructions)]
                [k (in-naturals)])
       (cond
         ;; 重物化：删除构成配方的立即数 def 指令 (值将在使用点重建)
         [(hash-ref remat-def-set ins #f)
-         (values result inserted-prologue?)]
+         (values result inserted-prologue? held)]
+        ;; movprfx 与下一条之间不能插装载/存回: 先留着, 与下一条一起重写
+        [(and (not held) (prefix-instruction? ins) (< (add1 k) n-instructions)
+              (let ([next (pvector-ref instructions (add1 k))])
+                (and (ast-ins? next) (not (hash-ref remat-def-set next #f)))))
+         (values result inserted-prologue? k)]
         [(ast-ins? ins)
          ;; 手写序言、没有 load! 时, 弹出帧记录前还回溢出区
          (define result0
@@ -593,39 +605,44 @@
                     (not manual-sp-teardown?))
                (append-all result (release-instructions (ast-srcloc ins)))
                result))
+         (define bundle (if held (list (pvector-ref instructions held) ins) (list ins)))
          (define result*
-           (rewrite-instruction ins result0 assignment coalesced spill-map abi
+           (rewrite-instruction bundle result0 assignment coalesced spill-map abi
                                 spill-strategy neon-spill-map sp-adjustment
                                 remat-map ctx
-                                (if busy (vector-ref busy k) '())))
+                                (if busy
+                                    (remove-duplicates
+                                     (append (vector-ref busy k) (if held (vector-ref busy held) '())))
+                                    '())))
          (if (and insert-fp-spill-prologue?
                   (not inserted-prologue?)
                   reserve?
                   (frame-pointer-mov? ins))
              (values (append-all result* (reserve-instructions (ast-srcloc ins)))
-                     #t)
-             (values result* inserted-prologue?))]
+                     #t #f)
+             (values result* inserted-prologue? #f))]
         ;; .frame 之后预留溢出区 (同 mov fp, sp 之后)
         [(and insert-fp-spill-prologue? (not inserted-prologue?) reserve? (frame-directive? ins))
          (values (append-all (pvector-cons-right result ins) (reserve-instructions (ast-srcloc ins)))
-                 #t)]
+                 #t #f)]
         [(and (load-directive? ins)
               (eq? spill-strategy 'fp-stack)
               reserve?
               (not manual-sp-teardown?))
          (values (pvector-cons-right (append-all result (release-instructions (ast-srcloc ins))) ins)
-                 inserted-prologue?)]
+                 inserted-prologue? #f)]
         [else
          (values (pvector-cons-right result ins)
-                 inserted-prologue?)])))
+                 inserted-prologue? #f)])))
   (struct-copy basic-block block [instructions rewritten-instructions]))
 
-(define (rewrite-instruction ins result assignment coalesced spill-map abi
+;; bundle: 一条指令, 或 movprfx 与其后一条 (评审 2 U-7: 原先溢出的装载插在两条之间,
+;; clang 拒)。一对时装载都在 movprfx 之前、存回都在后一条之后, 临时寄存器共用: movprfx
+;; 写、后一条读的目的经同一个临时寄存器传递, 不装载
+(define (rewrite-instruction bundle result assignment coalesced spill-map abi
                              spill-strategy neon-spill-map sp-adjustment
                              remat-map ctx busy-gpr)
-  (define use-def (extract-use-def ins))
-  (define uses (use-def-flat-uses use-def))
-  (define defs (use-def-flat-defs use-def))
+  (define uds (map extract-use-def bundle))
 
   ;; 先按合并表解析到代表寄存器: 合并 (coalesce) 后溢出的节点, 其别名的出现
   ;; 也要从代表的槽装载/存回。只按原始 id 判断时, 别名在本指令里会被替换成
@@ -637,22 +654,26 @@
                  #:when (reg-om-ref table rid #f))
        rid)))
 
-  (define loads-needed (spilled-ids uses spill-map))
+  ;; 前面的指令已写的 (存回在整组之后) 不再装载
+  (define-values (loads-needed stores-needed)
+    (for/fold ([loads '()] [stores '()]) ([ud (in-list uds)])
+      (values (remove-duplicates (append loads (remove* stores (spilled-ids (use-def-flat-uses ud) spill-map))))
+              (remove-duplicates (append stores (spilled-ids (use-def-flat-defs ud) spill-map))))))
 
   ;; 重物化的使用：不从栈槽 reload，而在此处重建
-  (define remat-loads (spilled-ids uses remat-map))
-
-  (define stores-needed (spilled-ids defs spill-map))
+  (define remat-loads
+    (remove-duplicates (append-map (lambda (ud) (spilled-ids (use-def-flat-uses ud) remat-map)) uds)))
 
   (cond
     [(or (not (null? loads-needed)) (not (null? stores-needed)) (not (null? remat-loads)))
-     (rewrite-with-spill ins result assignment coalesced spill-map loads-needed stores-needed abi
+     (rewrite-with-spill bundle result assignment coalesced spill-map loads-needed stores-needed abi
                          spill-strategy neon-spill-map sp-adjustment
                          remat-loads remat-map ctx busy-gpr)]
     [else
-     (define new-ins (substitute-registers ins assignment coalesced abi))
-     (check-register-numbers ins new-ins)
-     (pvector-cons-right result new-ins)]))
+     (for/fold ([r result]) ([ins (in-list bundle)])
+       (define new-ins (substitute-registers ins assignment coalesced abi))
+       (check-register-numbers ins new-ins)
+       (pvector-cons-right r new-ins))]))
 
 ;; 编码对寄存器编号有约束的指令 (grammar/util/reg-constraints.rkt), 替换后再按 MRS 查一次:
 ;; 约束已交给分配器 (interference.rkt collect-encoding-constraints), 溢出临时寄存器
@@ -664,9 +685,10 @@
       (error 'rewrite-function "指令 ~a 分配后为 ~a, 寄存器编号不合编码的约束"
              (ast->string ins) (ast->string new-ins)))))
 
-(define (rewrite-with-spill ins result assignment coalesced spill-map loads-needed stores-needed abi
+(define (rewrite-with-spill bundle result assignment coalesced spill-map loads-needed stores-needed abi
                             spill-strategy neon-spill-map sp-adjustment
                             remat-loads remat-map ctx busy-gpr)
+  (define ins (car bundle))   ; 报错与源位置
   (define source-loc (ast-srcloc ins))
   ;; 临时寄存器池
   ;; GPR: x16, x17 (IP registers, 分配时禁用)
@@ -675,20 +697,21 @@
   ;; 前几轮溢出重写已把本指令的部分操作数换成池中寄存器, 本轮须避开。
   ;; GPR 池用尽时 (如 madd 三个源都溢出) 借用本指令未出现的寄存器: 指令前
   ;; 压栈保存、存回之后弹栈恢复; FPR 池用尽时报错。
-  (define-values (used-gpr used-fpr) (physical-reg-numbers ins))
+  (define-values (used-gpr used-fpr) (bundle-physical-reg-numbers bundle))
   (define-values (assigned-gpr _assigned-fpr)
-    (physical-reg-numbers (substitute-registers ins assignment coalesced abi)))
+    (bundle-physical-reg-numbers
+     (for/list ([i (in-list bundle)]) (substitute-registers i assignment coalesced abi))))
   ;; x16/x17 在本指令前后活着 (用户直接写的物理寄存器) 时不能作临时寄存器
   (define gpr-temps (remove* (append used-gpr busy-gpr) '(16 17)))
   (define fpr-temps (remove* used-fpr (spill-ctx-fpr-temps ctx)))
-  (define pred-temps (remove* (physical-pred-numbers ins) (spill-ctx-pred-temps ctx)))
+  (define pred-temps (remove* (append-map physical-pred-numbers bundle) (spill-ctx-pred-temps ctx)))
   (define borrow-candidates
     (remove* (append used-gpr assigned-gpr '(16 17))
              (append (range 0 16) (range 19 29))))
   (define borrowed '())   ; 按借用顺序
 
   (define (borrow-gpr!)
-    (unless (and (pair? borrow-candidates) (borrowable-ins? ins))
+    (unless (and (pair? borrow-candidates) (andmap borrowable-ins? bundle))
       (error 'rewrite-function
              "指令 ~a 的溢出操作数超过 x16/x17, 且无法借用寄存器 (指令读写 sp 或是分支)"
              (ast->string ins)))
@@ -776,7 +799,7 @@
                        #:unless (memv c taken)
                        #:unless (memv c '(16 17)))
              c)))
-    (unless (or free (and borrow (borrowable-ins? ins)))
+    (unless (or free (and borrow (andmap borrowable-ins? bundle)))
       (error 'rewrite-function "指令 ~a: ~a, 且没有可用的地址寄存器" (ast->string ins) what))
     (define body (make-body (or free borrow)))
     (if borrow
@@ -835,9 +858,11 @@
                                temp-reg-num
                                #f))))
 
-  (define new-ins (substitute-registers ins extended-assignment coalesced abi))
-  (check-register-numbers ins new-ins)
-  (define result-with-ins (pvector-cons-right result-with-loads new-ins))
+  (define result-with-ins
+    (for/fold ([r result-with-loads]) ([i (in-list bundle)])
+      (define new-ins (substitute-registers i extended-assignment coalesced abi))
+      (check-register-numbers i new-ins)
+      (pvector-cons-right r new-ins)))
 
   ;; 存回: 偏移越界时地址要物化进一个 GPR, 不能是仍有值待存回的临时寄存器;
   ;; 都占用时再借一个 (只包住这一条存回)
@@ -901,6 +926,12 @@
   ;; 借用寄存器逆序弹栈
   (for/fold ([r result-with-stores]) ([b (in-list (reverse borrowed))])
     (pvector-cons-right r (make-pop-instruction b source-loc))))
+
+;; 一组指令里直接写出的物理寄存器编号 (GPR FPR)
+(define (bundle-physical-reg-numbers bundle)
+  (for/fold ([g '()] [f '()]) ([i (in-list bundle)])
+    (define-values (g1 f1) (physical-reg-numbers i))
+    (values (remove-duplicates (append g g1)) (remove-duplicates (append f f1)))))
 
 ;; 能否在指令前后压栈/弹栈借用寄存器: 不能是分支 (弹栈执行不到), 不能读写 sp
 (define (borrowable-ins? ins)

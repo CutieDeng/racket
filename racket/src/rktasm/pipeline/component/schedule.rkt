@@ -20,6 +20,7 @@
 (require "../../parser/util/ast.rkt"
          "../../semantic/util/control-flow.rkt"
          "../../semantic/util/use-def.rkt"
+         "../../semantic/util/prefix.rkt"
          "../util/regalloc/types.rkt"
          "../util/sched-model.rkt"
          "../../grammar/util/use-def.rkt"
@@ -78,7 +79,7 @@
          (memq m '(bl))                   ; 裸 bl (未知目标) 保守作屏障
          (memq m STREAMING-MODE-MNEMONICS)
          (ordered-memory-mnemonic? m)     ; 获取/释放/独占访存 (评审 1 R2-4)
-         (eq? m 'movprfx)                 ; 与其后一条须相邻 (split-regions; R2-7)
+         (prefix-instruction? stmt)       ; 与其后一条须相邻 (split-regions; R2-7)
          (and eff (effects-barrier? eff)) ; 系统指令、提示、屏障、异常 (control/*)
          (writes-special-reg? stmt))]
     [else #t]))
@@ -311,7 +312,7 @@
     (if (or after-movprfx? (barrier? s))
         (begin (flush!) (set! regions (cons (cons 'barrier s) regions)))
         (set! cur (cons s cur)))
-    (and (ast-ins? s) (eq? (ast-ins-mnemonic s) 'movprfx)))
+    (prefix-instruction? s))
   (flush!)
   (reverse regions))
 
