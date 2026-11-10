@@ -231,5 +231,48 @@
            (list (parse-result (ast-directive 'label nm '() loc) loc #f #f) r))
          (list r)))))
 
+;; ------------------------------------------------------------
+;; 整数 PC 偏移 (评审 2 V-1, 用户定 "改写成标号")
+;; ------------------------------------------------------------
+;; b #8、cbz x0, #-4、tbz x1, #3, #12、adr x2, #16、ldr x3, #8 (字面量) 的整数是相对本条
+;; 指令的字节偏移, 与 .+N 同: 原先校验过就原样输出, 插入溢出装载后跳错 (本机实测 100/200
+;; 错)。改成 . 加数, 由下面按 .+N 改写成合成标号。ADRP 的整数两个汇编器含义不同 (clang
+;; 按 PC 相对的页, GNU as 按绝对地址), 报错
+(define (pc-offset-position ins)
+  (define m (ast-ins-mnemonic ins))
+  (define ops (ast-ins-operands ins))
+  (define n (length ops))
+  (cond
+    [(memq m '(b bl)) (and (= n 1) 0)]
+    [(eq? m 'bc) (and (= n 1) 0)]
+    [(memq m '(cbz cbnz adr)) (and (= n 2) 1)]
+    [(memq m '(tbz tbnz)) (and (= n 3) 2)]
+    [(regexp-match? #px"^cb[bh]?(gt|ge|hi|hs|eq|ne|lt|le|lo|ls)$" (symbol->string m)) (and (= n 3) 2)]
+    ;; 字面量: 第二个操作数是数 (不是内存操作数)
+    [(memq m '(ldr ldrsw prfm)) (and (= n 2) 1)]
+    [else #f]))
+
+(define (resolve-pc-integers results)
+  (for/list ([r (in-list results)])
+    (define ins (parse-result-instruction r))
+    (define pos (and (ast-ins? ins) (pc-offset-position ins)))
+    (define op (and pos (list-ref (ast-ins-operands ins) pos)))
+    (cond
+      [(not (ast-imm? op)) r]
+      [(not (exact-integer? (ast-imm-value op))) r]
+      [else
+       (define label (ast-label '|.| #f (ast-imm-value op) (ast-imm-loc op)))
+       (struct-copy parse-result r
+                    [instruction (struct-copy ast-ins ins
+                                              [operands (list-set (ast-ins-operands ins) pos label)])])])))
+
+(define (reject-adrp-integers results)
+  (for/list ([r (in-list results)])
+    (define ins (parse-result-instruction r))
+    (if (and (ast-ins? ins) (eq? (ast-ins-mnemonic ins) 'adrp)
+             (= 2 (length (ast-ins-operands ins))) (ast-imm? (cadr (ast-ins-operands ins))))
+        (error-result r "adrp 的整数偏移两个汇编器含义不同 (clang 按 PC 相对的页, GNU as 按绝对地址); 写成标号或符号")
+        r)))
+
 (define (resolve-local-references results)
-  (resolve-relative (resolve-numeric results)))
+  (resolve-relative (resolve-numeric (resolve-pc-integers (reject-adrp-integers results)))))

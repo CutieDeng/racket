@@ -212,10 +212,13 @@
       (if (> (pvector-length spilled) 0) (fpr-spill-temps-needed current-fn alloc-result) 0))
     (define pred-temps-needed
       (if (> (pvector-length spilled) 0) (pred-spill-temps-needed current-fn alloc-result) 0))
-    ;; GPR 溢出 (含重物化) 经 x16/x17 装载存回; ABI 允许分配它们时先禁用再着色
+    ;; 溢出改写用 x16/x17: GPR 溢出 (含重物化) 经它们装载存回, FPR/z/谓词溢出的越界槽地址
+    ;; 与可伸缩区基址也物化在 x16 (rewriter.rkt with-load-addr-gpr; 评审 2 R-6: 原先只看 GPR
+    ;; 溢出, omul 一类可分配 x16/x17 的 ABI 只有 FPR 溢出时, 分到 x16 的值被地址覆盖)。
+    ;; ABI 允许分配它们时先禁用再着色
     (define gpr-temps-needed?
       (and (not gpr-temps?)
-           (for/or ([r (in-pvector spilled)]) (eq? (reg-id-class r) 'gpr))
+           (> (pvector-length spilled) 0)
            (for/or ([n (in-list '(16 17))])
              (reg-allocatable? (abi-config-gpr effective-abi) n))))
 

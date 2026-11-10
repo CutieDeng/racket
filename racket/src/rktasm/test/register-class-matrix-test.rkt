@@ -7,8 +7,10 @@
 ;; 评审 1 的缺陷多是某一类寄存器在某一种情形下没走通 (谓词溢出成 str x16、z 溢出按 q、
 ;; .save pn8 存 x8、CASP 两对同号、MUL .H 的 Vm 超出 V15 ...)。这里每个类 (GPR、
 ;; SIMD/FP、SVE z、谓词) 都过一遍: 寄存器压力下的溢出、编号受约束的组 (成对、连续、
-;; 对齐)、.save/.restore。判据是 clang 收下输出 (clang 拒不连续的列表、未对齐的 SME2
-;; 组、p16 以上、x 寄存器存谓词 ...); GPR/FPR 溢出另有本机运行的对照
+;; 对齐)、.save/.restore。判据: clang 收下输出 (clang 拒不连续的列表、未对齐的 SME2
+;; 组、p16 以上、x 寄存器存谓词 ...), 加上按输出文本查的结构判据 —— 评审 2 S-4: clang 收
+;; casp x4, x5, x4, x5 与 str q16, [x29, #-16], 只看 clang 时 z 按 q 溢出 (fbec410b21) 与
+;; CASP 两对同号都照过, 判据从未起作用。GPR/FPR 溢出另有本机运行的对照
 ;; (test/regalloc-spill-native-test.rkt)。
 
 (require rackunit
@@ -63,6 +65,15 @@
   (append (for/list ([i n]) (load i))
           (for/list ([i n]) (use i))))
 
+;; 溢出槽的存取 (按 x29 寻址) 用该类自己的指令: 出现的、不能出现的
+(define (spill-insns asm)
+  (for/list ([m (in-list (regexp-match* #px"(?mi:^\\s+(str|ldr) (\\w+), \\[x29, #-?\\d+(?:, mul vl)?\\])" asm
+                                        #:match-select values))])
+    (list (cadr m) (string-ref (caddr m) 0) (car m))))
+
+(define spill-kinds
+  (hash "GPR" #\x "SIMD/FP" #\q "SVE z" #\z "谓词" #\p))
+
 (define spill-cases
   (list
    (list "GPR" (apply function "gs"
@@ -108,6 +119,37 @@
                       "  mov z0.s, #0" "  mov z0.s, p.a/m, #1" "  mov z0.s, p.b/m, #2"
                       "  ptrue p0.s" "  st1w {z0.s}, p0, [x2]")))))
 
+;; 组的编号 (clang 不查的那部分)
+(define (reg-nums pat asm)
+  (define m (regexp-match pat asm))
+  (and m (map string->number (cdr m))))
+
+(define (group-structure-check name asm)
+  (cond
+    [(regexp-match? #rx"^GPR" name)
+     ;; CASP <Xs>, <X(s+1)>, <Xt>, <X(t+1)>: 两对各自偶数起、相邻, 两对不同
+     (define ns (reg-nums #px"casp x(\\d+), x(\\d+), x(\\d+), x(\\d+)," asm))
+     (check-not-false ns asm)
+     (match-define (list s s1 t t1) ns)
+     (check-true (and (even? s) (= s1 (add1 s)) (even? t) (= t1 (add1 t))) (format "~a: ~a" name ns))
+     (check-false (= s t) (format "~a: 两对同号 ~a" name ns))]
+    [(regexp-match? #rx"^SIMD" name)
+     (define l (reg-nums #px"ld1 \\{ ?v(\\d+)\\.4s, v(\\d+)\\.4s, v(\\d+)\\.4s ?\\}" asm))
+     (check-not-false l asm)
+     (check-equal? l (list (car l) (modulo (+ 1 (car l)) 32) (modulo (+ 2 (car l)) 32)) name)
+     (define m (reg-nums #px"mul v\\d+\\.8h, v\\d+\\.8h, v(\\d+)\\.h\\[3\\]" asm))
+     (check-true (and m (<= (car m) 15)) (format "~a: MUL .H 的 Vm ~a" name m))]
+    [(regexp-match? #rx"^SVE" name)
+     (define two (reg-nums #px"ld1b \\{ ?z(\\d+)\\.b, z(\\d+)\\.b ?\\}" asm))
+     (define four (reg-nums #px"ld1b \\{ ?z(\\d+)\\.b, z(\\d+)\\.b, z(\\d+)\\.b, z(\\d+)\\.b ?\\}" asm))
+     (check-true (and two (even? (car two)) (= (cadr two) (add1 (car two)))) (format "~a: ~a" name two))
+     (check-true (and four (zero? (modulo (car four) 4))
+                      (equal? four (for/list ([i 4]) (+ (car four) i))))
+                 (format "~a: ~a" name four))]
+    [else
+     (define w (reg-nums #px"whilelo \\{ ?p(\\d+)\\.s, p(\\d+)\\.s ?\\}" asm))
+     (check-true (and w (= (cadr w) (add1 (car w))) (< (cadr w) 16)) (format "~a: ~a" name w))]))
+
 (define save-cases
   (list
    (list ".save 各类各一个" ".save x19, d8, z8, p8" ".restore x19, d8, z8, p8"
@@ -126,12 +168,25 @@
    (test-case "溢出"
      (for ([c (in-list spill-cases)])
        (match-define (list name src) c)
-       (check-true (clang-accepts? (assemble-gnu src)) name)))
+       (define asm (assemble-gnu src))
+       (check-true (clang-accepts? asm) name)
+       ;; 有溢出, 且全部用该类的寄存器存取 (z 用 str z ..., mul vl; 谓词用 str p)
+       (define insns (spill-insns asm))
+       (define kind (hash-ref spill-kinds name))
+       (check-true (for/or ([i (in-list insns)]) (eqv? (cadr i) kind)) (format "~a: 没有 ~a 溢出\n~a" name kind asm))
+       ;; 用户的保存与调用者保存外, 不能出现别的类 (z 按 q 溢出、谓词经 x16)
+       (for ([i (in-list insns)] #:unless (memv (cadr i) (list kind #\x)))
+         (fail (format "~a: 溢出用了 ~a" name (caddr i))))
+       (when (memv kind '(#\z #\p))
+         (for ([i (in-list insns)] #:when (eqv? (cadr i) kind))
+           (check-true (regexp-match? #rx"(?i:mul vl)" (caddr i)) (format "~a: ~a 不按 VL 寻址" name (caddr i)))))))
 
    (test-case "编号受约束的组"
      (for ([c (in-list group-cases)])
        (match-define (list name src) c)
-       (check-true (clang-accepts? (assemble-gnu src)) name)))
+       (define asm (assemble-gnu src))
+       (check-true (clang-accepts? asm) name)
+       (group-structure-check name asm)))
 
    (test-case ".save/.restore"
      (for ([c (in-list save-cases)])

@@ -160,6 +160,23 @@
                                                     (function "  bl g+4"))))
      (check-regexp-match #rx"只能用在函数里" (error-text ".data\nv:\n  .quad .\n")))
 
+   ;; 评审 2 V-1: 整数 PC 偏移改写成标号 (同 .+N); ADRP 的整数两个汇编器含义不同, 报错
+   (test-case "整数 PC 偏移"
+     (define asm (assemble-text (function "  cbz x0, #8" "  add x1, x1, #1" "  adr x2, #0" "  tbz x3, #1, #8"
+                                          "  ldr x4, #-16" "  b.ne #-8")))
+     (check-pred string? asm)
+     (for ([pat (list #px"cbz x0, (\\S+__asmp_at\\d+)" #px"b\\.ne (\\S+__asmp_at\\d+)" #px"adr x2, (\\S+__asmp_at\\d+)"
+                      #px"tbz x3, #1, (\\S+__asmp_at\\d+)" #px"ldr x4, (\\S+__asmp_at\\d+)")])
+       (check-true (regexp-match? pat asm) (format "~a\n~a" pat asm)))
+     (check-true (clang-accepts? asm))
+     (check-regexp-match #rx"adrp 的整数偏移" (error-text (function "  adrp x0, #4096")))
+     (check-regexp-match #rx"目标在函数之外" (error-text (function "  b #4000"))))
+
+   ;; 评审 2 V-12: #+ 只对整数 (原先套到浮点, fmov d0, #+1.0 clang 拒)
+   (test-case "#+ 写法只用于整数"
+     (check-true (validates? "add x0, x1, #+4"))
+     (check-false (validates? "fmov d0, #+1.0")))
+
    ;; 评审 2 F-3: 原先跳过标号与首条指令之间的 .p2align/.save/.quad (.-N 方向报错, 两向不一致)
    (test-case "标号±N: 标号到首条指令之间只许标号"
      (define (err . body) (error-text (apply function body)))
@@ -237,6 +254,26 @@ C
 (define native-tests
   (test-suite
    "本机运行"
+   (test-case "cbz x0, #8 (整数 PC 偏移) 两端之间插了溢出代码"
+     ;; 评审 2 V-1: 整数偏移原先校验过就原样输出, 本机实测 100/200 错
+     (cond
+       [(not (and (eq? (system-type 'os) 'macosx) (eq? (system-type 'arch) 'aarch64) clang))
+        (printf "skip native #8 test\n")]
+       [else
+        (define asm (assemble-text (string-replace skip-source "cbz x0, .+8" "cbz x0, #8") #:apple? #t))
+        (check-pred string? asm)
+        (define dir (make-temporary-file "asmp-symexpr-native-~a" 'directory))
+        (dynamic-wind
+          void
+          (lambda ()
+            (define s (build-path dir "sk.s"))
+            (define c (build-path dir "h.c"))
+            (define exe (build-path dir "h"))
+            (call-with-output-file s (lambda (o) (display asm o)))
+            (call-with-output-file c (lambda (o) (display skip-harness o)))
+            (check-true (system* clang "-O1" (path->string c) (path->string s) "-o" (path->string exe)))
+            (check-true (parameterize ([current-output-port (open-output-nowhere)]) (system* exe))))
+          (lambda () (delete-directory/files dir)))]))
    (test-case ".+8 两端之间插了溢出代码"
      (cond
        [(not (and (eq? (system-type 'os) 'macosx) (eq? (system-type 'arch) 'aarch64) clang))

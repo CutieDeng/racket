@@ -149,8 +149,10 @@
        => (lambda (m)
             (string-append "#x" (cadr m) (caddr m)))]
       [else compact]))
+  ;; 只收精确整数 (评审 2 F-1: string->number 把 2f+8 读成单精度指数 2.0e8, 1e3 读成 1000.0,
+  ;; .quad 2f+8 输出成 .8byte 200000000.0; 浮点由 parse-real-token 读)
   (define n (string->number normalized))
-  (and (integer? n) n))
+  (and (exact-integer? n) n))
 
 (define (gnu-reloc->ast kind text)
   (or (gnu-relocation-kind kind)
@@ -445,7 +447,8 @@
 
 ;; 浮点立即数 #0.5、#-1.25、#1.0e1 (FMOV、SVE FADD/FMUL/FMAX ... #0.5/#1.0/#2.0)
 (define (parse-real-token text)
-  (and (regexp-match? #px"^#?[+-]?[0-9]+\\.[0-9]+(?:[eE][+-]?[0-9]+)?$" text)
+  ;; 整数部分可省 (#.5; 两个汇编器都收)
+  (and (regexp-match? #px"^#?[+-]?[0-9]*\\.[0-9]+(?:[eE][+-]?[0-9]+)?$" text)
        (exact->inexact (string->number (regexp-replace #rx"^#" text "")))))
 
 (define (parse-operand-piece text source line)

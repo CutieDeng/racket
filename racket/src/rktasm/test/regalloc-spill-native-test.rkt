@@ -305,6 +305,75 @@ C
    (string-append* (for/list ([i 14]) (format "  add x.s, x.s, x.v~a\n" i)))
    "  str x.s, [x1]\n  .restore all\n  ret\n.asmp.end_function\n"))
 
+;; 评审 2 R-6: omul 一类 ABI 可分配 x16/x17; 只有 FPR 溢出 (槽在 fp-256 之外, 地址经 x16 物化)
+;; 时原先不禁 x16/x17, 分到 x16 的 GPR 值被地址覆盖 (nv=50, ng=24: 本机实测 1000/24000 错)
+(define (omul-fpr-source nv ng)
+  (define (p fmt . a) (string-append (apply format fmt a) "\n"))
+  (string-append
+   (p ".asmp.function gf_om abi=omul") (p "gf_om:") (p "  .save all") (p "  mov fp, sp")
+   (p "  mov x.p, x1") (p "  mov x.o, x2")
+   (string-append* (for/list ([i ng]) (p "  ldr x.g~a, [x.p, #~a]" i (* 8 i))))
+   (string-append* (for/list ([i nv]) (p "  ldr q.v~a, [x3, #~a]" i (* 16 i))))
+   (p "  add v.s.4s, v.v~a.4s, v.v~a.4s" (- nv 1) (- nv 2))
+   (string-append* (for/list ([i (in-range (- nv 3) -1 -1)])
+                     (string-append (p "  shl v.s.4s, v.s.4s, #1") (p "  add v.s.4s, v.s.4s, v.v~a.4s" i))))
+   (p "  str q.s, [x4]")
+   (string-append* (for/list ([i ng]) (p "  str x.g~a, [x.o, #~a]" i (* 8 i))))
+   (p "  .restore all") (p "  ret") (p ".asmp.end_function")
+   (wrapper "gf_om" all-callee-saved)))
+
+(define (omul-fpr-harness nv ng)
+  (format #<<C
+#include <stdint.h>
+#include <stdio.h>
+#define NV ~a
+#define NG ~a
+void gf(void *x0, const uint64_t *g, uint64_t *go, const uint32_t *in, uint32_t *out);
+int main(void){
+  uint32_t in[NV*4], out[4], want[4]; uint64_t g[NG], go[NG]; uint64_t s=0x9e3779b97f4a7c15ULL; long bad=0;
+  for(int t=0;t<1000;t++){
+    for(int i=0;i<NV*4;i++){ s^=s<<13; s^=s>>7; s^=s<<17; in[i]=(uint32_t)s; }
+    for(int i=0;i<NG;i++){ s^=s<<13; s^=s>>7; s^=s<<17; g[i]=s; }
+    for(int l=0;l<4;l++){ uint32_t a = in[(NV-1)*4+l] + in[(NV-2)*4+l];
+      for(int i=NV-3;i>=0;i--) a = (a<<1) + in[i*4+l]; want[l]=a; }
+    gf(0,g,go,in,out);
+    for(int l=0;l<4;l++) if(out[l]!=want[l]) bad++;
+    for(int i=0;i<NG;i++) if(go[i]!=g[i]) bad++;
+  }
+  printf("bad=%ld\n",bad); return bad!=0;
+}
+
+C
+          nv ng))
+
+;; 评审 2 R-2: CASP 的寄存器对 (组着色) 跨 bl 存活, 原先组着色不看跨调用, 落在被调方改写的
+;; x6/x7 (本机实测 1000/1000 错)
+(define casp-call-source
+  (string-append
+   ".asmp.function g2 abi=aapcs64\ng2:\n"
+   (string-append* (for/list ([i 16]) (format "  mov x~a, #0x5a\n" i)))
+   "  ret\n.asmp.end_function\n"
+   ".asmp.function gf abi=aapcs64 export\ngf:\n  .save all\n  mov fp, sp\n  mov x.p, x0\n  mov x.o, x3\n"
+   "  ldp x.a, x.b, [x.p]\n  mov x.c, x1\n  mov x.d, x2\n  casp x.a, x.b, x.c, x.d, [x.p]\n  bl g2\n"
+   "  stp x.a, x.b, [x.o]\n  .restore all\n  ret\n.asmp.end_function\n"))
+
+(define casp-call-harness #<<C
+#include <stdint.h>
+#include <stdio.h>
+void gf(uint64_t *mem, uint64_t c, uint64_t d, uint64_t *out);
+int main(void){
+  long bad=0;
+  for(int t=0;t<1000;t++){
+    _Alignas(16) uint64_t mem[2]={1000+t,2000+t}, o[2]={0,0};
+    gf(mem, 7, 9, o);
+    if(!(o[0]==1000+(uint64_t)t && o[1]==2000+(uint64_t)t && mem[0]==7 && mem[1]==9)) bad++;
+  }
+  printf("bad=%ld\n",bad); return bad!=0;
+}
+
+C
+  )
+
 (define cases
   (append
    (for/list ([n '(33 40)])
@@ -339,6 +408,8 @@ C
     ;; 分给了虚拟寄存器, 段错误); .alloca 的尾声 mov sp, x29 同样要 x29 不被占用
     (list ".frame 建帧的 GPR 溢出 n=30" (gpr-source 30 #:frame ".frame") (gpr-harness 30))
     (list ".frame 与 .alloca n=24" (gpr-source 24 #:frame ".frame" #:alloca? #t) (gpr-harness 24))
+    (list "omul ABI 只有 FPR 溢出 (越界槽地址经 x16) nv=50 ng=24" (omul-fpr-source 50 24) (omul-fpr-harness 50 24))
+    (list "CASP 的寄存器对跨调用" casp-call-source casp-call-harness)
     ;; 评审 1 R5-9: FPR 溢出槽偏移超出 -256
     (list "FPR 溢出 n=60" (fpr-source 60 "all") (fpr-harness 60))
     ;; 评审 1 R1-11

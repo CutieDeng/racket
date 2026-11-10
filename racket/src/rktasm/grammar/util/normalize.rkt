@@ -73,7 +73,8 @@
 (define (rewrite-spelling s)
   (let* ([s (regexp-replace* #px"#\\s+" s "#")]
          [s (regexp-replace* #px"#([+-])\\s+" s "#\\1")]
-         [s (regexp-replace* #px"#\\+" s "#")]
+         ;; #+4 -> #4 只对整数 (评审 2 V-12: 原先套到浮点, fmov d0, #+1.0 clang 拒)
+         [s (regexp-replace* #px"#\\+(?=(?:0x[0-9a-f]+|[0-9]+)(?![0-9a-z_.]))" s "#")]
          [s (regexp-replace* #px"#0x0+(?![0-9a-z_])" s "#0")]
          ;; 扩展写明 #0 (uxtw #0] 即 uxtw]; SVE ADR/gather 的 MRS 写法省略 0)
          [s (regexp-replace* #px",\\s*([us]xt[wx])\\s+#0\\]" s ", \\1]")]

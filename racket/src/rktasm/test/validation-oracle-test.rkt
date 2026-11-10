@@ -31,6 +31,15 @@
                           #:syntax 'gnu #:validate? #t))
   (zero? (parse-results-error-count p)))
 
+;; 整数 PC 偏移改写成标号 (评审 2 V-1), 目标须是同一函数里的指令: 单行测试函数里 adr xzr, 100
+;; 一类落在函数之外, 按设计报错, 不是校验的误拒
+(define (layout-rejection? line)
+  (define p (parse-string (string-append ".asmp.function f export\n  " line "\n  ret\n.asmp.end_function\n")
+                          #:syntax 'gnu #:validate? #t))
+  (for/or ([r (in-list (parse-results-items p))])
+    (define e (parse-result-parse-error r))
+    (and e (regexp-match? #rx"目标在函数之外" (parse-error-message e)))))
+
 (define rows
   (for/list ([l (in-list (file->lines oracle))]
              #:unless (or (string=? l "") (string-prefix? l "#")))
@@ -40,6 +49,7 @@
   (for/list ([r (in-list rows)]
              #:when (equal? (list-ref r 3) source)
              #:unless (exception? (car r))
+             #:unless (layout-rejection? (car r))
              #:unless (eq? (and (equal? (cadr r) "ok") (member (caddr r) '("ok" "nofeat")) #t)
                            (and (validates? (car r)) #t)))
     (car r)))

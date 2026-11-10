@@ -502,6 +502,15 @@
   (define state-after-groups (assign-group-colors state abi))
   (assign-individual-colors state-after-groups abi))
 
+;; 跨调用存活的值可用的颜色 (单个着色与组着色共用): 有 clobber 信息的只排除被实际改写的
+;; 物理寄存器, 否则只用 callee-saved; 不跨调用的 #f (不限)
+(define (call-safe-colors st reg abi class callee-saved-colors)
+  (define idx (reg-om-ref (allocator-state-reg-index st) reg #f))
+  (and idx (effective-live-across-call? st reg)
+       (let ([cu (effective-clobber-union st reg)])
+         (or (and cu (compute-colors-excluding-phys abi class cu))
+             callee-saved-colors))))
+
 (define (assign-group-colors state abi)
   (define ig (allocator-state-ig state))
   (define groups (ig-get-groups ig))
@@ -545,12 +554,18 @@
     ;; 禁用时颜色 15、16 是 x15、x19; 评审 1 R1-11)
     (define class (reg-id-class (car members)))
     (define nregs (case class [(gpr) 31] [(predicate) 16] [else 32]))
+    ;; 跨调用的成员只能落在调用不改写的寄存器 (评审 2 R-2: 原先组着色不看, CASP 对跨 bl
+    ;; 落在 x6/x7 被被调方改写, 本机实测 1000/1000 错)
+    (define callee-saved-colors (compute-callee-saved-colors abi class))
+    (define member-allowed
+      (for/list ([m (in-list members)]) (call-safe-colors st m abi class callee-saved-colors)))
     (define start-reg
       (for/first ([r (in-range 0 (- nregs (sub1 group-size)))]
                   #:when (zero? (remainder r alignment))
-                  #:when (for/and ([j (in-range group-size)])
+                  #:when (for/and ([j (in-range group-size)] [allowed (in-list member-allowed)])
                            (define c (abi-reg->color abi class (+ r j)))
-                           (and c (< c k) (not (intbits-ref used-colors c)))))
+                           (and c (< c k) (not (intbits-ref used-colors c))
+                                (or (not allowed) (intbits-ref allowed c)))))
         r))
 
     (if start-reg
@@ -591,15 +606,9 @@
     (if (or already-colored? already-spilled?)
         st
         (let* ([idx (reg-om-ref (allocator-state-reg-index st) reg #f)]
-               [is-live-across-call? (and idx (effective-live-across-call? st reg))]
                ;; clobber-aware：跨调用值只排除被实际 clobber 的物理寄存器；
                ;; 无 clobber 信息时退回保守的 callee-saved-only。
-               [allowed-colors
-                (if is-live-across-call?
-                    (let ([cu (effective-clobber-union st reg)])
-                      (or (and cu (compute-colors-excluding-phys abi class cu))
-                          callee-saved-colors))
-                    #f)]
+               [allowed-colors (call-safe-colors st reg abi class callee-saved-colors)]
                [used-colors
                 (for/fold ([used intbits-empty])
                           ([neighbor (in-list (effective-neighbors st reg))])
