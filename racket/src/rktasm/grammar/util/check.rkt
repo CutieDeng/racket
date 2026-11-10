@@ -30,7 +30,8 @@
          sequence-displays)
 
 ;; enc: 编码名 父编码名 encoded-in 字段宽度 固定位 (见 compile.rkt); text 为指令文本
-(define (check-bindings rules enc-id parent encoded-in widths-alist fixed-alist mnemonic binds text)
+(define (check-bindings rules enc-id parent encoded-in widths-alist fixed-alist mnemonic binds text
+                        #:excluded [excluded '()])
   (define widths (make-immutable-hash widths-alist))
   (define fixed (make-immutable-hash fixed-alist))
   (define (fields-of d) (cond [(assoc d encoded-in) => cdr] [else '()]))
@@ -45,7 +46,27 @@
           (memory-index-violations c)
           (assembler-rejected c)
           (register-number-violations c encoded-in)
+          (excluded-violations c excluded)
           (fp-constant-violations c)))
+
+;; 通用寄存器的号: xN/wN 为 N, xzr/wzr 为 31 (sp/wsp 只在 <Xn|SP> 一类位置, 也是 31)
+(define (gpr-number b)
+  (define t (binding-text b))
+  (cond [(member t '("xzr" "wzr" "sp" "wsp")) 31]
+        [(regexp-match #px"^[xw]([0-9]+)$" t) => (lambda (m) (string->number (cadr m)))]
+        [else #f]))
+
+;; ------------------------------------------------------------
+;; 11. 指令 condition 排除的寄存器字段值 (compile.rkt condition-excluded): SVE 标量+标量
+;;     访存 [Xn, Xm] 的 Rm != 31 一类, xzr 写不进去 (评审 2 V-10)
+;; ------------------------------------------------------------
+(define (excluded-violations c excluded)
+  (for*/list ([ex (in-list excluded)]
+              [b (in-list (ctx-binds c))]
+              #:when (equal? ((ctx-fields-of c) (binding-display b)) (list (car ex)))
+              [v (in-value (gpr-number b))]
+              #:when (and v (= v (string->number (cdr ex) 2))))
+    (format "~a 不能是 ~a (编码条件 ~a != '~a')" (binding-display b) (binding-text b) (car ex) (cdr ex))))
 
 ;; ------------------------------------------------------------
 ;; 10. 浮点立即数 (FMOV/FDUP/FCPY 的 imm8; 评审 1 R3-4): ±n/16·2^r, n ∈ [16, 31],
@@ -149,8 +170,13 @@
           (or (and (memq 'tn pair-checks) (same? (car pair) base))
               (and (memq 't2n pair-checks) (same? (cadr pair) base)))
           "写回的基址寄存器也是传送寄存器 (结果不可预测)")
+     ;; wzr 与 wzr/xzr 是同一个寄存器 (stxr wzr, wzr, [x0] clang 拒; 基址 sp 不是)
      (and exclusive-store?
-          (or (ormap (lambda (t) (same? ws t)) transfer) (same? ws base))
+          (or (ormap (lambda (t) (or (same? ws t)
+                                     (and (member (binding-text ws) '("xzr" "wzr"))
+                                          (member (binding-text t) '("xzr" "wzr")))))
+                     transfer)
+              (same? ws base))
           "STXR/STXP 的状态寄存器也是传送或基址寄存器 (结果不可预测)")
      (and mops?
           (let ([rs (filter values (map find '("<Xd>" "<Xs>" "<Xn>")))])
@@ -199,7 +225,7 @@
      ;; 重定位修饰只能在 relocation-positions 列的位置 (评审 1 R1-5: 原先任何整数位置都收)
      (for/or ([b (in-list binds)])
        (and (memq 'reloc (binding-numbers b))
-            (let* ([m (regexp-match #px"^:([a-z0-9_]+):" (binding-text b))]
+            (let* ([m (regexp-match #px"^#?:([a-z0-9_]+):" (binding-text b))]
                    [classes (and m (assoc (string->symbol (cadr m)) relocation-positions))])
               (not (and classes
                         (for/or ([cls (in-list (cdr classes))])
@@ -223,7 +249,9 @@
                 [fb (in-value (hash-ref field-of (binding-display b) #f))]
                 #:when (and fa fb (equal? fa fb) (= (length fa) 1)
                             (regexp-match? #rx"^R[a-z]" (car fa))
-                            (gpr? a) (gpr? b) (num a) (num b) (not (= (num a) (num b))))
+                            ;; xzr/wzr 按 31 (sqdecb xzr, w0: 评审 2 V-10 补 XZR 候选之后)
+                            (gpr? a) (gpr? b) (gpr-number a) (gpr-number b)
+                            (not (= (gpr-number a) (gpr-number b))))
                 #:unless (equal? (binding-text a) (binding-text b)))
       (format "~a 与 ~a 须是同一寄存器: ~a 与 ~a" (binding-display a) (binding-display b)
               (binding-text a) (binding-text b))))))
@@ -467,9 +495,11 @@
   (and (exact-integer? v) (<= lo v hi) (zero? (modulo (- v lo) step))))
 
 (define (range-message b lo hi [step 1])
+  ;; xzr/wzr 没有数 (number-violations 按 31 号查), 显示原文
+  (define v (if (pair? (binding-numbers b)) (car (binding-numbers b)) (binding-text b)))
   (if (= step 1)
-      (format "~a 的值 ~a 超出 [~a, ~a]" (binding-display b) (car (binding-numbers b)) lo hi)
-      (format "~a 的值 ~a 须在 [~a, ~a] 且为 ~a 的倍数" (binding-display b) (car (binding-numbers b)) lo hi step)))
+      (format "~a 的值 ~a 超出 [~a, ~a]" (binding-display b) v lo hi)
+      (format "~a 的值 ~a 须在 [~a, ~a] 且为 ~a 的倍数" (binding-display b) v lo hi step)))
 
 (define bitfield-aliases '("LSL" "LSR" "ASR" "UBFX" "SBFX" "BFXIL" "UBFIZ" "SBFIZ" "BFI" "BFC"))
 
@@ -761,7 +791,12 @@
   (for*/list ([b (in-list (ctx-binds c))]
               [fields (in-value ((ctx-fields-of c) (binding-display b)))]
               #:when (and (pair? fields) (andmap string? fields))
-              [nums (in-value (binding-numbers b))]
+              ;; xzr/wzr 按 31 号查 (LD64B 的 <Xt> 须为 x0-x22 的偶数; 评审 2 V-10 补 XZR 候选之后)
+              [nums (in-value (let ([n (binding-numbers b)])
+                                (if (and (null? n) (member (binding-text b) '("xzr" "wzr"))
+                                         (regexp-match? #rx"^<[WX]" (binding-display b)))
+                                    '(31)
+                                    n)))]
               #:when (and (= (length nums) 1) (exact-integer? (car nums)))
               [v (in-value (car nums))]
               [rule (in-value (value-rule c b fields))]

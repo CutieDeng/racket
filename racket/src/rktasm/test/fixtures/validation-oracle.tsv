@@ -1,0 +1,3952 @@
+# 通用寄存器 31 号 (xzr/wzr) 与 C 组 no-syntax 改拒后的回归行: clang 21.1.8 (llvm-mc -filetype=obj) 与 GNU as 2.42 的判定
+# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10)
+mov xzr, xzr	ok	ok	zr
+adr xzr, 100	ok	ok	zr
+adrp xzr, Symbol	ok	ok	zr
+add wzr, w2, #4096	rej	rej	zr
+add w0, wzr, #4096	rej	rej	zr
+sub wzr, w2, #4096	rej	rej	zr
+sub w0, wzr, #4096	rej	rej	zr
+sub xzr, x3, #2, lsl 12	rej	rej	zr
+sub x1, xzr, #2, lsl 12	rej	rej	zr
+add xzr, x3, #-2, lsl 12	rej	rej	zr
+add x1, xzr, #-2, lsl 12	rej	rej	zr
+subs wzr, w2, #2, lsl 12	ok	ok	zr
+subs w0, wzr, #2, lsl 12	rej	rej	zr
+adds wzr, w2, #-2, lsl 12	ok	ok	zr
+adds w0, wzr, #-2, lsl 12	rej	rej	zr
+subs xzr, x3, #2, lsl 12	ok	ok	zr
+subs x1, xzr, #2, lsl 12	rej	rej	zr
+adds xzr, x3, #-2, lsl 12	ok	ok	zr
+adds x1, xzr, #-2, lsl 12	rej	rej	zr
+cmn xzr, #5	rej	rej	zr
+cmp xzr, #-5	rej	rej	zr
+cmn wzr, #5	rej	rej	zr
+cmp wzr, #-5	rej	rej	zr
+cas xzr, x1, [x2]	ok	ok	zr
+cas x0, xzr, [x2]	ok	ok	zr
+cas x0, x1, [xzr]	rej	rej	zr
+mrs xzr, HCR_EL2	ok	ok	zr
+msr HCR_EL2, xzr	ok	ok	zr
+ldrb wzr, [x3, :lo12:sym]	ok	ok	zr
+ldrb w2, [xzr, :lo12:sym]	rej	rej	zr
+ldrsb wzr, [x7, #:lo12:sym]	ok	ok	zr
+ldrsb w5, [xzr, #:lo12:sym]	rej	rej	zr
+ldrsb xzr, [x13, :lo12:sym]	ok	ok	zr
+ldrsb x11, [xzr, :lo12:sym]	rej	rej	zr
+ldr b17, [xzr, #:lo12:sym]	rej	rej	zr
+ldrh wzr, [x3, #:lo12:sym]	ok	ok	zr
+ldrh w2, [xzr, #:lo12:sym]	rej	rej	zr
+ldrsh wzr, [x7, :lo12:sym]	ok	ok	zr
+ldrsh w5, [xzr, :lo12:sym]	rej	rej	zr
+ldrsh xzr, [x13, #:lo12:sym]	ok	ok	zr
+ldrsh x11, [xzr, #:lo12:sym]	rej	rej	zr
+ldr h17, [xzr, :lo12:sym]	rej	rej	zr
+ldr wzr, [x2, #:lo12:sym]	ok	ok	zr
+ldr w1, [xzr, #:lo12:sym]	rej	rej	zr
+ldrsw xzr, [x4, #:lo12:sym]	ok	ok	zr
+ldrsw x3, [xzr, #:lo12:sym]	rej	rej	zr
+ldr s4, [xzr, :lo12:sym]	rej	rej	zr
+ldr xzr, [x27, :lo12:sym]	ok	ok	zr
+ldr x28, [xzr, :lo12:sym]	rej	rej	zr
+ldr d26, [xzr, :lo12:sym]	rej	rej	zr
+ldr q20, [xzr, #:lo12:sym]	rej	rej	zr
+crc32b wzr, w7, w20	ok	ok	zr
+crc32b w5, wzr, w20	ok	ok	zr
+crc32b w5, w7, wzr	ok	ok	zr
+crc32h wzr, wzr, w30	ok	ok	zr
+crc32h w28, wzr, wzr	ok	ok	zr
+crc32w wzr, w1, w2	ok	ok	zr
+crc32w w0, wzr, w2	ok	ok	zr
+crc32w w0, w1, wzr	ok	ok	zr
+crc32x wzr, w9, x20	ok	ok	zr
+crc32x w7, wzr, x20	ok	ok	zr
+crc32x w7, w9, xzr	ok	ok	zr
+crc32cb wzr, w5, w4	ok	ok	zr
+crc32cb w9, wzr, w4	ok	ok	zr
+crc32cb w9, w5, wzr	ok	ok	zr
+crc32ch wzr, w17, w25	ok	ok	zr
+crc32ch w13, wzr, w25	ok	ok	zr
+crc32ch w13, w17, wzr	ok	ok	zr
+crc32cw wzr, wzr, w5	ok	ok	zr
+crc32cw wzr, w3, wzr	ok	ok	zr
+crc32cx wzr, w16, xzr	ok	ok	zr
+crc32cx w18, wzr, xzr	ok	ok	zr
+str wzr, [sp, #12]	ok	ok	zr
+movz xzr, #:abs_g0:sym	ok	ok	zr
+movk wzr, #:abs_g0_nc:sym	ok	ok	zr
+movk xzr, #:abs_g2_nc:sym	ok	ok	zr
+str wzr, [x8, x9, lsl #2]	ok	ok	zr
+str w9, [xzr, x9, lsl #2]	rej	rej	zr
+str w9, [x8, xzr, lsl #2]	ok	ok	zr
+mov wzr, wzr	ok	ok	zr
+ldr wzr, [x8, x9]	ok	ok	zr
+ldr w10, [xzr, x9]	rej	rej	zr
+ldr w10, [x8, xzr]	ok	ok	zr
+add wzr, w10, w0	ok	ok	zr
+add w0, wzr, w0	ok	ok	zr
+add w0, w10, wzr	ok	ok	zr
+stp xzr, x25, [sp, #-64]!	ok	ok	zr
+stp x26, xzr, [sp, #-64]!	ok	ok	zr
+stp xzr, x23, [sp, #16]	ok	ok	zr
+stp x24, xzr, [sp, #16]	ok	ok	zr
+sub wzr, w8, w9	ok	ok	zr
+sub w8, wzr, w9	ok	ok	zr
+sub w8, w8, wzr	ok	ok	zr
+ldp xzr, x19, [sp, #48]	ok	ok	zr
+ldp x20, xzr, [sp, #48]	ok	ok	zr
+ldp xzr, x25, [sp], #64	ok	ok	zr
+ldp x26, xzr, [sp], #64	ok	ok	zr
+ubfx xzr, x0, #0, #32	ok	ok	zr
+ubfx x10, xzr, #0, #32	ok	ok	zr
+add xzr, x8, w5, sxtw #2	rej	rej	zr
+add x8, xzr, w5, sxtw #2	rej	rej	zr
+add x8, x8, wzr, sxtw #2	ok	ok	zr
+csel xzr,x0,x0,nv	ok	ok	zr
+csel x0,xzr,x0,nv	ok	ok	zr
+csel x0,x0,xzr,nv	ok	ok	zr
+ccmp xzr,x0,#0,nv	ok	ok	zr
+ccmp x0,xzr,#0,nv	ok	ok	zr
+ST4 {v0.8B-v3.8B}, [xzr]	rej	rej	zr
+pacia xzr, x1	ok	ok	zr
+pacia x0, xzr	rej	rej	zr
+casa wzr, w7, [x20]	ok	ok	zr
+casa w5, wzr, [x20]	ok	ok	zr
+casa w5, w7, [xzr]	rej	rej	zr
+casb wzr, w1, [x2]	ok	ok	zr
+casb w0, wzr, [x2]	ok	ok	zr
+casb w0, w1, [xzr]	rej	rej	zr
+casab wzr, w1, [x2]	ok	ok	zr
+casab w0, wzr, [x2]	ok	ok	zr
+casab w0, w1, [xzr]	rej	rej	zr
+caslb wzr, w1, [x2]	ok	ok	zr
+caslb w0, wzr, [x2]	ok	ok	zr
+caslb w0, w1, [xzr]	rej	rej	zr
+casalb wzr, w1, [x2]	ok	ok	zr
+casalb w0, wzr, [x2]	ok	ok	zr
+casalb w0, w1, [xzr]	rej	rej	zr
+cash wzr, w1, [x2]	ok	ok	zr
+cash w0, wzr, [x2]	ok	ok	zr
+cash w0, w1, [xzr]	rej	rej	zr
+casah wzr, w1, [x2]	ok	ok	zr
+casah w0, wzr, [x2]	ok	ok	zr
+casah w0, w1, [xzr]	rej	rej	zr
+caslh wzr, w1, [x2]	ok	ok	zr
+caslh w0, wzr, [x2]	ok	ok	zr
+caslh w0, w1, [xzr]	rej	rej	zr
+casalh wzr, w1, [x2]	ok	ok	zr
+casalh w0, wzr, [x2]	ok	ok	zr
+casalh w0, w1, [xzr]	rej	rej	zr
+cas wzr, w1, [x2]	ok	ok	zr
+cas w0, wzr, [x2]	ok	ok	zr
+cas w0, w1, [xzr]	rej	rej	zr
+casl wzr, w1, [x2]	ok	ok	zr
+casl w0, wzr, [x2]	ok	ok	zr
+casl w0, w1, [xzr]	rej	rej	zr
+casal wzr, w1, [x2]	ok	ok	zr
+casal w0, wzr, [x2]	ok	ok	zr
+casal w0, w1, [xzr]	rej	rej	zr
+casa xzr, x1, [x2]	ok	ok	zr
+casa x0, xzr, [x2]	ok	ok	zr
+casa x0, x1, [xzr]	rej	rej	zr
+casl xzr, x1, [x2]	ok	ok	zr
+casl x0, xzr, [x2]	ok	ok	zr
+casl x0, x1, [xzr]	rej	rej	zr
+casal xzr, x1, [x2]	ok	ok	zr
+casal x0, xzr, [x2]	ok	ok	zr
+casal x0, x1, [xzr]	rej	rej	zr
+ldadda xzr, x1, [x2]	ok	ok	zr
+ldadda x0, xzr, [x2]	ok	ok	zr
+ldadda x0, x1, [xzr]	rej	rej	zr
+ldclrl xzr, x1, [x2]	ok	ok	zr
+ldclrl x0, xzr, [x2]	ok	ok	zr
+ldclrl x0, x1, [xzr]	rej	rej	zr
+ldeoral xzr, x1, [x2]	ok	ok	zr
+ldeoral x0, xzr, [x2]	ok	ok	zr
+ldeoral x0, x1, [xzr]	rej	rej	zr
+ldset xzr, x1, [x2]	ok	ok	zr
+ldset x0, xzr, [x2]	ok	ok	zr
+ldset x0, x1, [xzr]	rej	rej	zr
+ldsmaxa wzr, w1, [x2]	ok	ok	zr
+ldsmaxa w0, wzr, [x2]	ok	ok	zr
+ldsmaxa w0, w1, [xzr]	rej	rej	zr
+ldsminlb wzr, w1, [x2]	ok	ok	zr
+ldsminlb w0, wzr, [x2]	ok	ok	zr
+ldsminlb w0, w1, [xzr]	rej	rej	zr
+ldumaxalh wzr, w1, [x2]	ok	ok	zr
+ldumaxalh w0, wzr, [x2]	ok	ok	zr
+ldumaxalh w0, w1, [xzr]	rej	rej	zr
+ldumin wzr, w1, [x2]	ok	ok	zr
+ldumin w0, wzr, [x2]	ok	ok	zr
+ldumin w0, w1, [xzr]	rej	rej	zr
+ldsminb wzr, w3, [x5]	ok	ok	zr
+ldsminb w2, wzr, [x5]	ok	ok	zr
+ldsminb w2, w3, [xzr]	rej	rej	zr
+stADDlb wzr, [x2]	ok	ok	zr
+stADDlb w0, [xzr]	rej	rej	zr
+stclrlh wzr, [x2]	ok	ok	zr
+stclrlh w0, [xzr]	rej	rej	zr
+steorl wzr, [x2]	ok	ok	zr
+steorl w0, [xzr]	rej	rej	zr
+stsetl xzr, [x2]	ok	ok	zr
+stsetl x0, [xzr]	rej	rej	zr
+stsmaxb wzr, [x2]	ok	ok	zr
+stsmaxb w0, [xzr]	rej	rej	zr
+stsminh wzr, [x2]	ok	ok	zr
+stsminh w0, [xzr]	rej	rej	zr
+stumax wzr, [x2]	ok	ok	zr
+stumax w0, [xzr]	rej	rej	zr
+stumin xzr, [x2]	ok	ok	zr
+stumin x0, [xzr]	rej	rej	zr
+stsminl xzr, [sp]	ok	ok	zr
+swp xzr, x1, [x2]	ok	ok	zr
+swp x0, xzr, [x2]	ok	ok	zr
+swp x0, x1, [xzr]	rej	rej	zr
+swpb wzr, w1, [x2]	ok	ok	zr
+swpb w0, wzr, [x2]	ok	ok	zr
+swpb w0, w1, [xzr]	rej	rej	zr
+swplh wzr, w1, [x2]	ok	ok	zr
+swplh w0, wzr, [x2]	ok	ok	zr
+swplh w0, w1, [xzr]	rej	rej	zr
+swpal xzr, x1, [sp]	ok	ok	zr
+swpal x0, xzr, [sp]	ok	ok	zr
+casp xzr, x1, x2, x3, [x4]	rej	rej	zr
+casp x0, xzr, x2, x3, [x4]	rej	rej	zr
+casp x0, x1, xzr, x3, [x4]	rej	rej	zr
+casp x0, x1, x2, xzr, [x4]	rej	rej	zr
+casp x0, x1, x2, x3, [xzr]	rej	rej	zr
+casp wzr, w1, w2, w3, [x4]	rej	rej	zr
+casp w0, wzr, w2, w3, [x4]	rej	rej	zr
+casp w0, w1, wzr, w3, [x4]	rej	rej	zr
+casp w0, w1, w2, wzr, [x4]	rej	rej	zr
+casp w0, w1, w2, w3, [xzr]	rej	rej	zr
+ldlarb wzr,[x1]	ok	ok	zr
+ldlarb w0,[xzr]	rej	rej	zr
+ldlarh wzr,[x1]	ok	ok	zr
+ldlarh w0,[xzr]	rej	rej	zr
+ldlar wzr,[x1]	ok	ok	zr
+ldlar w0,[xzr]	rej	rej	zr
+ldlar xzr,[x1]	ok	ok	zr
+ldlar x0,[xzr]	rej	rej	zr
+stllrb wzr,[x1]	ok	ok	zr
+stllrb w0,[xzr]	rej	rej	zr
+stllrh wzr,[x1]	ok	ok	zr
+stllrh w0,[xzr]	rej	rej	zr
+stllr wzr,[x1]	ok	ok	zr
+stllr w0,[xzr]	rej	rej	zr
+stllr xzr,[x1]	ok	ok	zr
+stllr x0,[xzr]	rej	rej	zr
+swp wzr, w1, [x2]	ok	ok	zr
+swp w0, wzr, [x2]	ok	ok	zr
+swp w0, w1, [xzr]	rej	rej	zr
+swpa wzr, w1, [x2]	ok	ok	zr
+swpa w0, wzr, [x2]	ok	ok	zr
+swpa w0, w1, [xzr]	rej	rej	zr
+swpl wzr, w1, [x2]	ok	ok	zr
+swpl w0, wzr, [x2]	ok	ok	zr
+swpl w0, w1, [xzr]	rej	rej	zr
+swpal wzr, w1, [x2]	ok	ok	zr
+swpal w0, wzr, [x2]	ok	ok	zr
+swpal w0, w1, [xzr]	rej	rej	zr
+swph wzr, w1, [x2]	ok	ok	zr
+swph w0, wzr, [x2]	ok	ok	zr
+swph w0, w1, [xzr]	rej	rej	zr
+swpab wzr, w1, [x2]	ok	ok	zr
+swpab w0, wzr, [x2]	ok	ok	zr
+swpab w0, w1, [xzr]	rej	rej	zr
+swplb wzr, w1, [x2]	ok	ok	zr
+swplb w0, wzr, [x2]	ok	ok	zr
+swplb w0, w1, [xzr]	rej	rej	zr
+swpalb wzr, w1, [x2]	ok	ok	zr
+swpalb w0, wzr, [x2]	ok	ok	zr
+swpalb w0, w1, [xzr]	rej	rej	zr
+swpah wzr, w1, [x2]	ok	ok	zr
+swpah w0, wzr, [x2]	ok	ok	zr
+swpah w0, w1, [xzr]	rej	rej	zr
+swpalh wzr, w1, [x2]	ok	ok	zr
+swpalh w0, wzr, [x2]	ok	ok	zr
+swpalh w0, w1, [xzr]	rej	rej	zr
+swpa xzr, x1, [x2]	ok	ok	zr
+swpa x0, xzr, [x2]	ok	ok	zr
+swpa x0, x1, [xzr]	rej	rej	zr
+swpl xzr, x1, [x2]	ok	ok	zr
+swpl x0, xzr, [x2]	ok	ok	zr
+swpl x0, x1, [xzr]	rej	rej	zr
+swpal x0, x1, [xzr]	rej	rej	zr
+caspa wzr, w1, w2, w3, [x5]	rej	rej	zr
+caspa w0, wzr, w2, w3, [x5]	rej	rej	zr
+caspa w0, w1, wzr, w3, [x5]	rej	rej	zr
+caspa w0, w1, w2, wzr, [x5]	rej	rej	zr
+caspa w0, w1, w2, w3, [xzr]	rej	rej	zr
+caspa xzr, x1, x2, x3, [x2]	rej	rej	zr
+caspa x0, xzr, x2, x3, [x2]	rej	rej	zr
+caspa x0, x1, xzr, x3, [x2]	rej	rej	zr
+caspa x0, x1, x2, xzr, [x2]	rej	rej	zr
+caspa x0, x1, x2, x3, [xzr]	rej	rej	zr
+caspl wzr, w1, w2, w3, [x5]	rej	rej	zr
+caspl w0, wzr, w2, w3, [x5]	rej	rej	zr
+caspl w0, w1, wzr, w3, [x5]	rej	rej	zr
+caspl w0, w1, w2, wzr, [x5]	rej	rej	zr
+caspl w0, w1, w2, w3, [xzr]	rej	rej	zr
+caspl xzr, x1, x2, x3, [x2]	rej	rej	zr
+caspl x0, xzr, x2, x3, [x2]	rej	rej	zr
+caspl x0, x1, xzr, x3, [x2]	rej	rej	zr
+caspl x0, x1, x2, xzr, [x2]	rej	rej	zr
+caspl x0, x1, x2, x3, [xzr]	rej	rej	zr
+caspal wzr, w1, w2, w3, [x5]	rej	rej	zr
+caspal w0, wzr, w2, w3, [x5]	rej	rej	zr
+caspal w0, w1, wzr, w3, [x5]	rej	rej	zr
+caspal w0, w1, w2, wzr, [x5]	rej	rej	zr
+caspal w0, w1, w2, w3, [xzr]	rej	rej	zr
+caspal xzr, x1, x2, x3, [x2]	rej	rej	zr
+caspal x0, xzr, x2, x3, [x2]	rej	rej	zr
+caspal x0, x1, xzr, x3, [x2]	rej	rej	zr
+caspal x0, x1, x2, xzr, [x2]	rej	rej	zr
+caspal x0, x1, x2, x3, [xzr]	rej	rej	zr
+ldadd wzr, w1, [x2]	ok	ok	zr
+ldadd w0, wzr, [x2]	ok	ok	zr
+ldadd w0, w1, [xzr]	rej	rej	zr
+ldadda wzr, w1, [x2]	ok	ok	zr
+ldadda w0, wzr, [x2]	ok	ok	zr
+ldadda w0, w1, [xzr]	rej	rej	zr
+ldaddl wzr, w1, [x2]	ok	ok	zr
+ldaddl w0, wzr, [x2]	ok	ok	zr
+ldaddl w0, w1, [xzr]	rej	rej	zr
+ldaddal wzr, w1, [x2]	ok	ok	zr
+ldaddal w0, wzr, [x2]	ok	ok	zr
+ldaddal w0, w1, [xzr]	rej	rej	zr
+ldaddb wzr, w1, [x2]	ok	ok	zr
+ldaddb w0, wzr, [x2]	ok	ok	zr
+ldaddb w0, w1, [xzr]	rej	rej	zr
+ldaddh wzr, w1, [x2]	ok	ok	zr
+ldaddh w0, wzr, [x2]	ok	ok	zr
+ldaddh w0, w1, [xzr]	rej	rej	zr
+ldaddab wzr, w1, [x2]	ok	ok	zr
+ldaddab w0, wzr, [x2]	ok	ok	zr
+ldaddab w0, w1, [xzr]	rej	rej	zr
+ldaddlb wzr, w1, [x2]	ok	ok	zr
+ldaddlb w0, wzr, [x2]	ok	ok	zr
+ldaddlb w0, w1, [xzr]	rej	rej	zr
+ldaddalb wzr, w1, [x2]	ok	ok	zr
+ldaddalb w0, wzr, [x2]	ok	ok	zr
+ldaddalb w0, w1, [xzr]	rej	rej	zr
+ldaddah wzr, w1, [x2]	ok	ok	zr
+ldaddah w0, wzr, [x2]	ok	ok	zr
+ldaddah w0, w1, [xzr]	rej	rej	zr
+ldaddlh wzr, w1, [x2]	ok	ok	zr
+ldaddlh w0, wzr, [x2]	ok	ok	zr
+ldaddlh w0, w1, [xzr]	rej	rej	zr
+ldaddalh wzr, w1, [x2]	ok	ok	zr
+ldaddalh w0, wzr, [x2]	ok	ok	zr
+ldaddalh w0, w1, [xzr]	rej	rej	zr
+ldadd xzr, x1, [x2]	ok	ok	zr
+ldadd x0, xzr, [x2]	ok	ok	zr
+ldadd x0, x1, [xzr]	rej	rej	zr
+ldaddl xzr, x1, [x2]	ok	ok	zr
+ldaddl x0, xzr, [x2]	ok	ok	zr
+ldaddl x0, x1, [xzr]	rej	rej	zr
+ldaddal xzr, x1, [x2]	ok	ok	zr
+ldaddal x0, xzr, [x2]	ok	ok	zr
+ldaddal x0, x1, [xzr]	rej	rej	zr
+ldclr wzr, w1, [x2]	ok	ok	zr
+ldclr w0, wzr, [x2]	ok	ok	zr
+ldclr w0, w1, [xzr]	rej	rej	zr
+ldclra wzr, w1, [x2]	ok	ok	zr
+ldclra w0, wzr, [x2]	ok	ok	zr
+ldclra w0, w1, [xzr]	rej	rej	zr
+ldclrl wzr, w1, [x2]	ok	ok	zr
+ldclrl w0, wzr, [x2]	ok	ok	zr
+ldclrl w0, w1, [xzr]	rej	rej	zr
+ldclral wzr, w1, [x2]	ok	ok	zr
+ldclral w0, wzr, [x2]	ok	ok	zr
+ldclral w0, w1, [xzr]	rej	rej	zr
+ldclrb wzr, w1, [x2]	ok	ok	zr
+ldclrb w0, wzr, [x2]	ok	ok	zr
+ldclrb w0, w1, [xzr]	rej	rej	zr
+ldclrh wzr, w1, [x2]	ok	ok	zr
+ldclrh w0, wzr, [x2]	ok	ok	zr
+ldclrh w0, w1, [xzr]	rej	rej	zr
+ldclrab wzr, w1, [x2]	ok	ok	zr
+ldclrab w0, wzr, [x2]	ok	ok	zr
+ldclrab w0, w1, [xzr]	rej	rej	zr
+ldclrlb wzr, w1, [x2]	ok	ok	zr
+ldclrlb w0, wzr, [x2]	ok	ok	zr
+ldclrlb w0, w1, [xzr]	rej	rej	zr
+ldclralb wzr, w1, [x2]	ok	ok	zr
+ldclralb w0, wzr, [x2]	ok	ok	zr
+ldclralb w0, w1, [xzr]	rej	rej	zr
+ldclrah wzr, w1, [x2]	ok	ok	zr
+ldclrah w0, wzr, [x2]	ok	ok	zr
+ldclrah w0, w1, [xzr]	rej	rej	zr
+ldclrlh wzr, w1, [x2]	ok	ok	zr
+ldclrlh w0, wzr, [x2]	ok	ok	zr
+ldclrlh w0, w1, [xzr]	rej	rej	zr
+ldclralh wzr, w1, [x2]	ok	ok	zr
+ldclralh w0, wzr, [x2]	ok	ok	zr
+ldclralh w0, w1, [xzr]	rej	rej	zr
+ldclr xzr, x1, [x2]	ok	ok	zr
+ldclr x0, xzr, [x2]	ok	ok	zr
+ldclr x0, x1, [xzr]	rej	rej	zr
+ldclra xzr, x1, [x2]	ok	ok	zr
+ldclra x0, xzr, [x2]	ok	ok	zr
+ldclra x0, x1, [xzr]	rej	rej	zr
+ldclral xzr, x1, [x2]	ok	ok	zr
+ldclral x0, xzr, [x2]	ok	ok	zr
+ldclral x0, x1, [xzr]	rej	rej	zr
+ldeor wzr, w1, [x2]	ok	ok	zr
+ldeor w0, wzr, [x2]	ok	ok	zr
+ldeor w0, w1, [xzr]	rej	rej	zr
+ldeora wzr, w1, [x2]	ok	ok	zr
+ldeora w0, wzr, [x2]	ok	ok	zr
+ldeora w0, w1, [xzr]	rej	rej	zr
+ldeorl wzr, w1, [x2]	ok	ok	zr
+ldeorl w0, wzr, [x2]	ok	ok	zr
+ldeorl w0, w1, [xzr]	rej	rej	zr
+ldeoral wzr, w1, [x2]	ok	ok	zr
+ldeoral w0, wzr, [x2]	ok	ok	zr
+ldeoral w0, w1, [xzr]	rej	rej	zr
+ldeorb wzr, w1, [x2]	ok	ok	zr
+ldeorb w0, wzr, [x2]	ok	ok	zr
+ldeorb w0, w1, [xzr]	rej	rej	zr
+ldeorh wzr, w1, [x2]	ok	ok	zr
+ldeorh w0, wzr, [x2]	ok	ok	zr
+ldeorh w0, w1, [xzr]	rej	rej	zr
+ldeorab wzr, w1, [x2]	ok	ok	zr
+ldeorab w0, wzr, [x2]	ok	ok	zr
+ldeorab w0, w1, [xzr]	rej	rej	zr
+ldeorlb wzr, w1, [x2]	ok	ok	zr
+ldeorlb w0, wzr, [x2]	ok	ok	zr
+ldeorlb w0, w1, [xzr]	rej	rej	zr
+ldeoralb wzr, w1, [x2]	ok	ok	zr
+ldeoralb w0, wzr, [x2]	ok	ok	zr
+ldeoralb w0, w1, [xzr]	rej	rej	zr
+ldeorah wzr, w1, [x2]	ok	ok	zr
+ldeorah w0, wzr, [x2]	ok	ok	zr
+ldeorah w0, w1, [xzr]	rej	rej	zr
+ldeorlh wzr, w1, [x2]	ok	ok	zr
+ldeorlh w0, wzr, [x2]	ok	ok	zr
+ldeorlh w0, w1, [xzr]	rej	rej	zr
+ldeoralh wzr, w1, [x2]	ok	ok	zr
+ldeoralh w0, wzr, [x2]	ok	ok	zr
+ldeoralh w0, w1, [xzr]	rej	rej	zr
+ldeor xzr, x1, [x2]	ok	ok	zr
+ldeor x0, xzr, [x2]	ok	ok	zr
+ldeor x0, x1, [xzr]	rej	rej	zr
+ldeora xzr, x1, [x2]	ok	ok	zr
+ldeora x0, xzr, [x2]	ok	ok	zr
+ldeora x0, x1, [xzr]	rej	rej	zr
+ldeorl xzr, x1, [x2]	ok	ok	zr
+ldeorl x0, xzr, [x2]	ok	ok	zr
+ldeorl x0, x1, [xzr]	rej	rej	zr
+ldset wzr, w1, [x2]	ok	ok	zr
+ldset w0, wzr, [x2]	ok	ok	zr
+ldset w0, w1, [xzr]	rej	rej	zr
+ldseta wzr, w1, [x2]	ok	ok	zr
+ldseta w0, wzr, [x2]	ok	ok	zr
+ldseta w0, w1, [xzr]	rej	rej	zr
+ldsetl wzr, w1, [x2]	ok	ok	zr
+ldsetl w0, wzr, [x2]	ok	ok	zr
+ldsetl w0, w1, [xzr]	rej	rej	zr
+ldsetal wzr, w1, [x2]	ok	ok	zr
+ldsetal w0, wzr, [x2]	ok	ok	zr
+ldsetal w0, w1, [xzr]	rej	rej	zr
+ldsetb wzr, w1, [x2]	ok	ok	zr
+ldsetb w0, wzr, [x2]	ok	ok	zr
+ldsetb w0, w1, [xzr]	rej	rej	zr
+ldseth wzr, w1, [x2]	ok	ok	zr
+ldseth w0, wzr, [x2]	ok	ok	zr
+ldseth w0, w1, [xzr]	rej	rej	zr
+ldsetab wzr, w1, [x2]	ok	ok	zr
+ldsetab w0, wzr, [x2]	ok	ok	zr
+ldsetab w0, w1, [xzr]	rej	rej	zr
+ldsetlb wzr, w1, [x2]	ok	ok	zr
+ldsetlb w0, wzr, [x2]	ok	ok	zr
+ldsetlb w0, w1, [xzr]	rej	rej	zr
+ldsetalb wzr, w1, [x2]	ok	ok	zr
+ldsetalb w0, wzr, [x2]	ok	ok	zr
+ldsetalb w0, w1, [xzr]	rej	rej	zr
+ldsetah wzr, w1, [x2]	ok	ok	zr
+ldsetah w0, wzr, [x2]	ok	ok	zr
+ldsetah w0, w1, [xzr]	rej	rej	zr
+ldsetlh wzr, w1, [x2]	ok	ok	zr
+ldsetlh w0, wzr, [x2]	ok	ok	zr
+ldsetlh w0, w1, [xzr]	rej	rej	zr
+ldsetalh wzr, w1, [x2]	ok	ok	zr
+ldsetalh w0, wzr, [x2]	ok	ok	zr
+ldsetalh w0, w1, [xzr]	rej	rej	zr
+ldseta xzr, x1, [x2]	ok	ok	zr
+ldseta x0, xzr, [x2]	ok	ok	zr
+ldseta x0, x1, [xzr]	rej	rej	zr
+ldsetl xzr, x1, [x2]	ok	ok	zr
+ldsetl x0, xzr, [x2]	ok	ok	zr
+ldsetl x0, x1, [xzr]	rej	rej	zr
+ldsetal xzr, x1, [x2]	ok	ok	zr
+ldsetal x0, xzr, [x2]	ok	ok	zr
+ldsetal x0, x1, [xzr]	rej	rej	zr
+ldsmax wzr, w1, [x2]	ok	ok	zr
+ldsmax w0, wzr, [x2]	ok	ok	zr
+ldsmax w0, w1, [xzr]	rej	rej	zr
+ldsmaxl wzr, w1, [x2]	ok	ok	zr
+ldsmaxl w0, wzr, [x2]	ok	ok	zr
+ldsmaxl w0, w1, [xzr]	rej	rej	zr
+ldsmaxal wzr, w1, [x2]	ok	ok	zr
+ldsmaxal w0, wzr, [x2]	ok	ok	zr
+ldsmaxal w0, w1, [xzr]	rej	rej	zr
+ldsmaxb wzr, w1, [x2]	ok	ok	zr
+ldsmaxb w0, wzr, [x2]	ok	ok	zr
+ldsmaxb w0, w1, [xzr]	rej	rej	zr
+ldsmaxh wzr, w1, [x2]	ok	ok	zr
+ldsmaxh w0, wzr, [x2]	ok	ok	zr
+ldsmaxh w0, w1, [xzr]	rej	rej	zr
+ldsmaxab wzr, w1, [x2]	ok	ok	zr
+ldsmaxab w0, wzr, [x2]	ok	ok	zr
+ldsmaxab w0, w1, [xzr]	rej	rej	zr
+ldsmaxlb wzr, w1, [x2]	ok	ok	zr
+ldsmaxlb w0, wzr, [x2]	ok	ok	zr
+ldsmaxlb w0, w1, [xzr]	rej	rej	zr
+ldsmaxalb wzr, w1, [x2]	ok	ok	zr
+ldsmaxalb w0, wzr, [x2]	ok	ok	zr
+ldsmaxalb w0, w1, [xzr]	rej	rej	zr
+ldsmaxah wzr, w1, [x2]	ok	ok	zr
+ldsmaxah w0, wzr, [x2]	ok	ok	zr
+ldsmaxah w0, w1, [xzr]	rej	rej	zr
+ldsmaxlh wzr, w1, [x2]	ok	ok	zr
+ldsmaxlh w0, wzr, [x2]	ok	ok	zr
+ldsmaxlh w0, w1, [xzr]	rej	rej	zr
+ldsmaxalh wzr, w1, [x2]	ok	ok	zr
+ldsmaxalh w0, wzr, [x2]	ok	ok	zr
+ldsmaxalh w0, w1, [xzr]	rej	rej	zr
+ldsmax xzr, x1, [x2]	ok	ok	zr
+ldsmax x0, xzr, [x2]	ok	ok	zr
+ldsmax x0, x1, [xzr]	rej	rej	zr
+ldsmaxa xzr, x1, [x2]	ok	ok	zr
+ldsmaxa x0, xzr, [x2]	ok	ok	zr
+ldsmaxa x0, x1, [xzr]	rej	rej	zr
+ldsmaxl xzr, x1, [x2]	ok	ok	zr
+ldsmaxl x0, xzr, [x2]	ok	ok	zr
+ldsmaxl x0, x1, [xzr]	rej	rej	zr
+ldsmaxal xzr, x1, [x2]	ok	ok	zr
+ldsmaxal x0, xzr, [x2]	ok	ok	zr
+ldsmaxal x0, x1, [xzr]	rej	rej	zr
+ldsmin wzr, w1, [x2]	ok	ok	zr
+ldsmin w0, wzr, [x2]	ok	ok	zr
+ldsmin w0, w1, [xzr]	rej	rej	zr
+ldsmina wzr, w1, [x2]	ok	ok	zr
+ldsmina w0, wzr, [x2]	ok	ok	zr
+ldsmina w0, w1, [xzr]	rej	rej	zr
+ldsminl wzr, w1, [x2]	ok	ok	zr
+ldsminl w0, wzr, [x2]	ok	ok	zr
+ldsminl w0, w1, [xzr]	rej	rej	zr
+ldsminal wzr, w1, [x2]	ok	ok	zr
+ldsminal w0, wzr, [x2]	ok	ok	zr
+ldsminal w0, w1, [xzr]	rej	rej	zr
+ldsminh wzr, w1, [x2]	ok	ok	zr
+ldsminh w0, wzr, [x2]	ok	ok	zr
+ldsminh w0, w1, [xzr]	rej	rej	zr
+ldsminab wzr, w1, [x2]	ok	ok	zr
+ldsminab w0, wzr, [x2]	ok	ok	zr
+ldsminab w0, w1, [xzr]	rej	rej	zr
+ldsminalb wzr, w1, [x2]	ok	ok	zr
+ldsminalb w0, wzr, [x2]	ok	ok	zr
+ldsminalb w0, w1, [xzr]	rej	rej	zr
+ldsminah wzr, w1, [x2]	ok	ok	zr
+ldsminah w0, wzr, [x2]	ok	ok	zr
+ldsminah w0, w1, [xzr]	rej	rej	zr
+ldsminlh wzr, w1, [x2]	ok	ok	zr
+ldsminlh w0, wzr, [x2]	ok	ok	zr
+ldsminlh w0, w1, [xzr]	rej	rej	zr
+ldsminalh wzr, w1, [x2]	ok	ok	zr
+ldsminalh w0, wzr, [x2]	ok	ok	zr
+ldsminalh w0, w1, [xzr]	rej	rej	zr
+ldsmin xzr, x1, [x2]	ok	ok	zr
+ldsmin x0, xzr, [x2]	ok	ok	zr
+ldsmin x0, x1, [xzr]	rej	rej	zr
+ldsmina xzr, x1, [x2]	ok	ok	zr
+ldsmina x0, xzr, [x2]	ok	ok	zr
+ldsmina x0, x1, [xzr]	rej	rej	zr
+ldsminl xzr, x1, [x2]	ok	ok	zr
+ldsminl x0, xzr, [x2]	ok	ok	zr
+ldsminl x0, x1, [xzr]	rej	rej	zr
+ldsminal xzr, x1, [x2]	ok	ok	zr
+ldsminal x0, xzr, [x2]	ok	ok	zr
+ldsminal x0, x1, [xzr]	rej	rej	zr
+ldumax wzr, w1, [x2]	ok	ok	zr
+ldumax w0, wzr, [x2]	ok	ok	zr
+ldumax w0, w1, [xzr]	rej	rej	zr
+ldumaxa wzr, w1, [x2]	ok	ok	zr
+ldumaxa w0, wzr, [x2]	ok	ok	zr
+ldumaxa w0, w1, [xzr]	rej	rej	zr
+ldumaxl wzr, w1, [x2]	ok	ok	zr
+ldumaxl w0, wzr, [x2]	ok	ok	zr
+ldumaxl w0, w1, [xzr]	rej	rej	zr
+ldumaxal wzr, w1, [x2]	ok	ok	zr
+ldumaxal w0, wzr, [x2]	ok	ok	zr
+ldumaxal w0, w1, [xzr]	rej	rej	zr
+ldumaxb wzr, w1, [x2]	ok	ok	zr
+ldumaxb w0, wzr, [x2]	ok	ok	zr
+ldumaxb w0, w1, [xzr]	rej	rej	zr
+ldumaxh wzr, w1, [x2]	ok	ok	zr
+ldumaxh w0, wzr, [x2]	ok	ok	zr
+ldumaxh w0, w1, [xzr]	rej	rej	zr
+ldumaxab wzr, w1, [x2]	ok	ok	zr
+ldumaxab w0, wzr, [x2]	ok	ok	zr
+ldumaxab w0, w1, [xzr]	rej	rej	zr
+ldumaxlb wzr, w1, [x2]	ok	ok	zr
+ldumaxlb w0, wzr, [x2]	ok	ok	zr
+ldumaxlb w0, w1, [xzr]	rej	rej	zr
+ldumaxalb wzr, w1, [x2]	ok	ok	zr
+ldumaxalb w0, wzr, [x2]	ok	ok	zr
+ldumaxalb w0, w1, [xzr]	rej	rej	zr
+ldumaxah wzr, w1, [x2]	ok	ok	zr
+ldumaxah w0, wzr, [x2]	ok	ok	zr
+ldumaxah w0, w1, [xzr]	rej	rej	zr
+ldumaxlh wzr, w1, [x2]	ok	ok	zr
+ldumaxlh w0, wzr, [x2]	ok	ok	zr
+ldumaxlh w0, w1, [xzr]	rej	rej	zr
+ldumax xzr, x1, [x2]	ok	ok	zr
+ldumax x0, xzr, [x2]	ok	ok	zr
+ldumax x0, x1, [xzr]	rej	rej	zr
+ldumaxa xzr, x1, [x2]	ok	ok	zr
+ldumaxa x0, xzr, [x2]	ok	ok	zr
+ldumaxa x0, x1, [xzr]	rej	rej	zr
+ldumaxl xzr, x1, [x2]	ok	ok	zr
+ldumaxl x0, xzr, [x2]	ok	ok	zr
+ldumaxl x0, x1, [xzr]	rej	rej	zr
+ldumaxal xzr, x1, [x2]	ok	ok	zr
+ldumaxal x0, xzr, [x2]	ok	ok	zr
+ldumaxal x0, x1, [xzr]	rej	rej	zr
+ldumina wzr, w1, [x2]	ok	ok	zr
+ldumina w0, wzr, [x2]	ok	ok	zr
+ldumina w0, w1, [xzr]	rej	rej	zr
+lduminl wzr, w1, [x2]	ok	ok	zr
+lduminl w0, wzr, [x2]	ok	ok	zr
+lduminl w0, w1, [xzr]	rej	rej	zr
+lduminal wzr, w1, [x2]	ok	ok	zr
+lduminal w0, wzr, [x2]	ok	ok	zr
+lduminal w0, w1, [xzr]	rej	rej	zr
+lduminb wzr, w1, [x2]	ok	ok	zr
+lduminb w0, wzr, [x2]	ok	ok	zr
+lduminb w0, w1, [xzr]	rej	rej	zr
+lduminh wzr, w1, [x2]	ok	ok	zr
+lduminh w0, wzr, [x2]	ok	ok	zr
+lduminh w0, w1, [xzr]	rej	rej	zr
+lduminab wzr, w1, [x2]	ok	ok	zr
+lduminab w0, wzr, [x2]	ok	ok	zr
+lduminab w0, w1, [xzr]	rej	rej	zr
+lduminlb wzr, w1, [x2]	ok	ok	zr
+lduminlb w0, wzr, [x2]	ok	ok	zr
+lduminlb w0, w1, [xzr]	rej	rej	zr
+lduminalb wzr, w1, [x2]	ok	ok	zr
+lduminalb w0, wzr, [x2]	ok	ok	zr
+lduminalb w0, w1, [xzr]	rej	rej	zr
+lduminah wzr, w1, [x2]	ok	ok	zr
+lduminah w0, wzr, [x2]	ok	ok	zr
+lduminah w0, w1, [xzr]	rej	rej	zr
+lduminlh wzr, w1, [x2]	ok	ok	zr
+lduminlh w0, wzr, [x2]	ok	ok	zr
+lduminlh w0, w1, [xzr]	rej	rej	zr
+lduminalh wzr, w1, [x2]	ok	ok	zr
+lduminalh w0, wzr, [x2]	ok	ok	zr
+lduminalh w0, w1, [xzr]	rej	rej	zr
+ldumin xzr, x1, [x2]	ok	ok	zr
+ldumin x0, xzr, [x2]	ok	ok	zr
+ldumin x0, x1, [xzr]	rej	rej	zr
+ldumina xzr, x1, [x2]	ok	ok	zr
+ldumina x0, xzr, [x2]	ok	ok	zr
+ldumina x0, x1, [xzr]	rej	rej	zr
+lduminl xzr, x1, [x2]	ok	ok	zr
+lduminl x0, xzr, [x2]	ok	ok	zr
+lduminl x0, x1, [xzr]	rej	rej	zr
+lduminal xzr, x1, [x2]	ok	ok	zr
+lduminal x0, xzr, [x2]	ok	ok	zr
+lduminal x0, x1, [xzr]	rej	rej	zr
+stadd wzr, [x2]	ok	ok	zr
+stadd w0, [xzr]	rej	rej	zr
+staddl wzr, [x2]	ok	ok	zr
+staddl w0, [xzr]	rej	rej	zr
+staddb wzr, [x2]	ok	ok	zr
+staddb w0, [xzr]	rej	rej	zr
+staddh wzr, [x2]	ok	ok	zr
+staddh w0, [xzr]	rej	rej	zr
+staddlh wzr, [x2]	ok	ok	zr
+staddlh w0, [xzr]	rej	rej	zr
+stadd xzr, [x2]	ok	ok	zr
+staddl xzr, [x2]	ok	ok	zr
+stclr wzr, [x2]	ok	ok	zr
+stclr w0, [xzr]	rej	rej	zr
+stclrl wzr, [x2]	ok	ok	zr
+stclrl w0, [xzr]	rej	rej	zr
+stclrb wzr, [x2]	ok	ok	zr
+stclrb w0, [xzr]	rej	rej	zr
+stclrh wzr, [x2]	ok	ok	zr
+stclrh w0, [xzr]	rej	rej	zr
+stclrlb wzr, [x2]	ok	ok	zr
+stclrlb w0, [xzr]	rej	rej	zr
+stclr xzr, [x2]	ok	ok	zr
+stclrl xzr, [x2]	ok	ok	zr
+steor wzr, [x2]	ok	ok	zr
+steor w0, [xzr]	rej	rej	zr
+steorb wzr, [x2]	ok	ok	zr
+steorb w0, [xzr]	rej	rej	zr
+steorh wzr, [x2]	ok	ok	zr
+steorh w0, [xzr]	rej	rej	zr
+steorlb wzr, [x2]	ok	ok	zr
+steorlb w0, [xzr]	rej	rej	zr
+steorlh wzr, [x2]	ok	ok	zr
+steorlh w0, [xzr]	rej	rej	zr
+steor xzr, [x2]	ok	ok	zr
+steorl xzr, [x2]	ok	ok	zr
+stset wzr, [x2]	ok	ok	zr
+stset w0, [xzr]	rej	rej	zr
+stsetl wzr, [x2]	ok	ok	zr
+stsetb wzr, [x2]	ok	ok	zr
+stsetb w0, [xzr]	rej	rej	zr
+stseth wzr, [x2]	ok	ok	zr
+stseth w0, [xzr]	rej	rej	zr
+stsetlb wzr, [x2]	ok	ok	zr
+stsetlb w0, [xzr]	rej	rej	zr
+stsetlh wzr, [x2]	ok	ok	zr
+stsetlh w0, [xzr]	rej	rej	zr
+stset xzr, [x2]	ok	ok	zr
+stsmax wzr, [x2]	ok	ok	zr
+stsmax w0, [xzr]	rej	rej	zr
+stsmaxl wzr, [x2]	ok	ok	zr
+stsmaxl w0, [xzr]	rej	rej	zr
+stsmaxh wzr, [x2]	ok	ok	zr
+stsmaxh w0, [xzr]	rej	rej	zr
+stsmaxlb wzr, [x2]	ok	ok	zr
+stsmaxlb w0, [xzr]	rej	rej	zr
+stsmaxlh wzr, [x2]	ok	ok	zr
+stsmaxlh w0, [xzr]	rej	rej	zr
+stsmax xzr, [x2]	ok	ok	zr
+stsmaxl xzr, [x2]	ok	ok	zr
+stsmin wzr, [x2]	ok	ok	zr
+stsmin w0, [xzr]	rej	rej	zr
+stsminl wzr, [x2]	ok	ok	zr
+stsminl w0, [xzr]	rej	rej	zr
+stsminb wzr, [x2]	ok	ok	zr
+stsminb w0, [xzr]	rej	rej	zr
+stsminlb wzr, [x2]	ok	ok	zr
+stsminlb w0, [xzr]	rej	rej	zr
+stsminlh wzr, [x2]	ok	ok	zr
+stsminlh w0, [xzr]	rej	rej	zr
+stsmin xzr, [x2]	ok	ok	zr
+stumaxl wzr, [x2]	ok	ok	zr
+stumaxl w0, [xzr]	rej	rej	zr
+stumaxb wzr, [x2]	ok	ok	zr
+stumaxb w0, [xzr]	rej	rej	zr
+stumaxh wzr, [x2]	ok	ok	zr
+stumaxh w0, [xzr]	rej	rej	zr
+stumaxlb wzr, [x2]	ok	ok	zr
+stumaxlb w0, [xzr]	rej	rej	zr
+stumaxlh wzr, [x2]	ok	ok	zr
+stumaxlh w0, [xzr]	rej	rej	zr
+stumax xzr, [x2]	ok	ok	zr
+stumaxl xzr, [x2]	ok	ok	zr
+stumin wzr, [x2]	ok	ok	zr
+stuminl wzr, [x2]	ok	ok	zr
+stuminl w0, [xzr]	rej	rej	zr
+stuminb wzr, [x2]	ok	ok	zr
+stuminb w0, [xzr]	rej	rej	zr
+stuminh wzr, [x2]	ok	ok	zr
+stuminh w0, [xzr]	rej	rej	zr
+at s1e1rp, xzr	ok	ok	zr
+bfc wzr, #1, #5	ok	ok	zr
+dc cvap, xzr	ok	ok	zr
+fjcvtzs wzr, d0	ok	ok	zr
+ldaprb wzr, [x0, #0]	ok	ok	zr
+ldaprb w0, [xzr, #0]	rej	rej	zr
+ldaprh wzr, [x17, #0]	ok	ok	zr
+ldaprh w0, [xzr, #0]	rej	rej	zr
+ldapr wzr, [x1, #0]	ok	ok	zr
+ldapr w0, [xzr, #0]	rej	rej	zr
+ldapr xzr, [x0, #0]	ok	ok	zr
+ldapr x0, [xzr, #0]	rej	rej	zr
+autia xzr, x1	ok	ok	zr
+autia x0, xzr	rej	rej	zr
+pacda xzr, x1	ok	ok	zr
+pacda x0, xzr	rej	rej	zr
+autda xzr, x1	ok	ok	zr
+autda x0, xzr	rej	rej	zr
+pacib xzr, x1	ok	ok	zr
+pacib x0, xzr	rej	rej	zr
+autib xzr, x1	ok	ok	zr
+autib x0, xzr	rej	rej	zr
+pacdb xzr, x1	ok	ok	zr
+pacdb x0, xzr	rej	rej	zr
+autdb xzr, x1	ok	ok	zr
+autdb x0, xzr	rej	rej	zr
+pacga xzr, x1, x2	ok	ok	zr
+pacga x0, xzr, x2	ok	ok	zr
+pacga x0, x1, xzr	rej	rej	zr
+paciza xzr	ok	ok	zr
+autiza xzr	ok	ok	zr
+pacdza xzr	ok	ok	zr
+autdza xzr	ok	ok	zr
+pacizb xzr	ok	ok	zr
+autizb xzr	ok	ok	zr
+pacdzb xzr	ok	ok	zr
+autdzb xzr	ok	ok	zr
+xpaci xzr	ok	ok	zr
+xpacd xzr	ok	ok	zr
+braa xzr, x1	ok	ok	zr
+braa x0, xzr	rej	rej	zr
+brab xzr, x1	ok	ok	zr
+brab x0, xzr	rej	rej	zr
+blraa xzr, x1	ok	ok	zr
+blraa x0, xzr	rej	rej	zr
+blrab xzr, x1	ok	ok	zr
+blrab x0, xzr	rej	rej	zr
+braaz xzr	ok	ok	zr
+brabz xzr	ok	ok	zr
+blraaz xzr	ok	ok	zr
+blrabz xzr	ok	ok	zr
+ldraa xzr, [x1, 4088]	ok	ok	zr
+ldraa x0, [xzr, 4088]	rej	rej	zr
+ldrab xzr, [x1, 4088]	ok	ok	zr
+ldrab x0, [xzr, 4088]	rej	rej	zr
+ldraa xzr, [x1, 4088]!	ok	ok	zr
+ldraa x0, [xzr, 4088]!	rej	rej	zr
+ldrab xzr, [x1, 4088]!	ok	ok	zr
+ldrab x0, [xzr, 4088]!	rej	rej	zr
+setf8 wzr	ok	ok	zr
+setf16 wzr	ok	ok	zr
+rmif xzr, #63, #15	ok	ok	zr
+stlurb wzr, [x11, #255]	ok	ok	zr
+stlurb w2, [xzr, #255]	rej	rej	zr
+ldapurb wzr, [xzr]	rej	rej	zr
+ldapurb wzr, [x12]	ok	ok	zr
+ldapurb w4, [xzr]	rej	rej	zr
+ldapursb wzr, [x15, #255]	ok	ok	zr
+ldapursb w8, [xzr, #255]	rej	rej	zr
+ldapursb xzr, [sp, #0]	ok	ok	zr
+stlurh wzr, [x18]	ok	ok	zr
+stlurh w10, [xzr]	rej	rej	zr
+ldapurh wzr, [x21, #255]	ok	ok	zr
+ldapurh w14, [xzr, #255]	rej	rej	zr
+ldapursh wzr, [sp, #3]	ok	ok	zr
+ldapursh xzr, [x24]	ok	ok	zr
+ldapursh x3, [xzr]	rej	rej	zr
+stlur wzr, [x27, #255]	ok	ok	zr
+stlur w20, [xzr, #255]	rej	rej	zr
+ldapur wzr, [sp, #6]	ok	ok	zr
+ldapursw xzr, [x30]	ok	ok	zr
+ldapursw x6, [xzr]	rej	rej	zr
+stlur xzr, [x2, #255]	ok	ok	zr
+stlur x10, [xzr, #255]	rej	rej	zr
+ldapur xzr, [sp, #9]	ok	ok	zr
+tlbi vae1os, xzr	ok	ok	zr
+irg xzr, x1	rej	rej	zr
+irg x0, xzr	rej	rej	zr
+irg x0, x1, xzr	ok	ok	zr
+addg xzr, x1, #0, #1	rej	rej	zr
+addg x0, xzr, #0, #1	rej	rej	zr
+subg xzr, x1, #0, #1	rej	rej	zr
+subg x0, xzr, #0, #1	rej	rej	zr
+gmi xzr, x1, x2	ok	ok	zr
+gmi x0, xzr, x2	rej	rej	zr
+gmi x0, x1, xzr	ok	ok	zr
+stg xzr, [x1]	rej	rej	zr
+stg x0, [xzr]	rej	rej	zr
+stzg xzr, [x1]	rej	rej	zr
+stzg x0, [xzr]	rej	rej	zr
+stg xzr, [x1, #-4096]!	rej	rej	zr
+stg x0, [xzr, #-4096]!	rej	rej	zr
+stzg xzr, [x1, #-4096]!	rej	rej	zr
+stzg x0, [xzr, #-4096]!	rej	rej	zr
+stg xzr, [x1], #-4096	rej	rej	zr
+stg x0, [xzr], #-4096	rej	rej	zr
+stzg xzr, [x1], #-4096	rej	rej	zr
+stzg x0, [xzr], #-4096	rej	rej	zr
+st2g xzr, [x1]	rej	rej	zr
+st2g x0, [xzr]	rej	rej	zr
+stz2g xzr, [x1]	rej	rej	zr
+stz2g x0, [xzr]	rej	rej	zr
+st2g xzr, [x1, #-4096]!	rej	rej	zr
+st2g x0, [xzr, #-4096]!	rej	rej	zr
+stz2g xzr, [x1, #-4096]!	rej	rej	zr
+stz2g x0, [xzr, #-4096]!	rej	rej	zr
+st2g xzr, [x1], #-4096	rej	rej	zr
+st2g x0, [xzr], #-4096	rej	rej	zr
+stz2g xzr, [x1], #-4096	rej	rej	zr
+stz2g x0, [xzr], #-4096	rej	rej	zr
+stgp xzr, x1, [x2]	ok	ok	zr
+stgp x0, xzr, [x2]	ok	ok	zr
+stgp x0, x1, [xzr]	rej	rej	zr
+stgp xzr, x1, [x2, #-1024]!	ok	ok	zr
+stgp x0, xzr, [x2, #-1024]!	ok	ok	zr
+stgp x0, x1, [xzr, #-1024]!	rej	rej	zr
+stgp xzr, x1, [x2], #-1024	ok	ok	zr
+stgp x0, xzr, [x2], #-1024	ok	ok	zr
+stgp x0, x1, [xzr], #-1024	rej	rej	zr
+subp xzr, x1, x2	ok	ok	zr
+subp x0, xzr, x2	rej	rej	zr
+subp x0, x1, xzr	rej	rej	zr
+subps xzr, x1, x2	ok	ok	zr
+subps x0, xzr, x2	rej	rej	zr
+subps x0, x1, xzr	rej	rej	zr
+cmpp xzr, x1	rej	rej	zr
+cmpp x0, xzr	rej	rej	zr
+ldg xzr, [x4, #4080]	ok	ok	zr
+ldg x3, [xzr, #4080]	rej	rej	zr
+ldgm xzr, [x1]	ok	ok	zr
+ldgm x0, [xzr]	rej	rej	zr
+stgm xzr, [x1]	ok	ok	zr
+stgm x0, [xzr]	rej	rej	zr
+stzgm xzr, [x1]	ok	ok	zr
+stzgm x0, [xzr]	rej	rej	zr
+cfp rctx, xzr	ok	ok	zr
+dvp rctx, xzr	ok	ok	zr
+cpp rctx, xzr	ok	ok	zr
+ld64b xzr, [x13]	rej	rej	zr
+ld64b x0, [xzr]	rej	rej	zr
+st64b xzr, [x13]	rej	rej	zr
+st64b x14, [xzr]	rej	rej	zr
+st64bv xzr, x20, [x13]	ok	ok	zr
+st64bv x1, xzr, [x13]	rej	rej	zr
+st64bv x1, x20, [xzr]	rej	rej	zr
+st64bv0 xzr, x22, [x13]	ok	ok	zr
+st64bv0 x1, xzr, [x13]	rej	rej	zr
+st64bv0 x1, x22, [xzr]	rej	rej	zr
+wfet xzr	ok	ok	zr
+wfit xzr	ok	ok	zr
+cpyfp [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfp [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfp [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfpwn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfpwn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfpwn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfprn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfprn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfprn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfpn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfpn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfpn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfpwt [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfpwt [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfpwt [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfpwtwn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfpwtwn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfpwtwn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfpwtrn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfpwtrn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfpwtrn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfpwtn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfpwtn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfpwtn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfprt [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfprt [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfprt [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfprtwn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfprtwn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfprtwn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfprtrn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfprtrn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfprtrn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfprtn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfprtn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfprtn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfpt [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfpt [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfpt [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfptwn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfptwn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfptwn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfptrn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfptrn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfptrn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfptn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfptn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfptn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfm [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfm [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfm [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfmwn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfmwn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfmwn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfmrn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfmrn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfmrn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfmn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfmn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfmn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfmwt [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfmwt [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfmwt [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfmwtwn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfmwtwn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfmwtwn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfmwtrn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfmwtrn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfmwtrn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfmwtn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfmwtn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfmwtn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfmrt [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfmrt [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfmrt [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfmrtwn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfmrtwn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfmrtwn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfmrtrn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfmrtrn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfmrtrn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfmrtn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfmrtn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfmrtn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfmt [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfmt [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfmt [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfmtwn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfmtwn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfmtwn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfmtrn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfmtrn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfmtrn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfmtn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfmtn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfmtn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfe [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfe [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfe [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfewn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfewn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfewn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfern [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfern [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfern [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfen [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfen [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfen [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfewt [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfewt [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfewt [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfewtwn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfewtwn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfewtwn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfewtrn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfewtrn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfewtrn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfewtn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfewtn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfewtn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfert [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfert [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfert [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfertwn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfertwn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfertwn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfertrn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfertrn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfertrn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfertn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfertn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfertn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfet [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfet [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfet [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfetwn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfetwn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfetwn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfetrn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfetrn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfetrn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyfetn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyfetn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyfetn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyp [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyp [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyp [x0]!, [x1]!, xzr!	ok	rej	zr
+cpypwn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpypwn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpypwn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyprn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyprn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyprn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpypn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpypn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpypn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpypwt [xzr]!, [x1]!, x2!	rej	rej	zr
+cpypwt [x0]!, [xzr]!, x2!	rej	rej	zr
+cpypwt [x0]!, [x1]!, xzr!	ok	rej	zr
+cpypwtwn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpypwtwn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpypwtwn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpypwtrn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpypwtrn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpypwtrn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpypwtn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpypwtn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpypwtn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyprt [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyprt [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyprt [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyprtwn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyprtwn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyprtwn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyprtrn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyprtrn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyprtrn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyprtn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyprtn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyprtn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpypt [xzr]!, [x1]!, x2!	rej	rej	zr
+cpypt [x0]!, [xzr]!, x2!	rej	rej	zr
+cpypt [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyptwn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyptwn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyptwn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyptrn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyptrn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyptrn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyptn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyptn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyptn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpym [xzr]!, [x1]!, x2!	rej	rej	zr
+cpym [x0]!, [xzr]!, x2!	rej	rej	zr
+cpym [x0]!, [x1]!, xzr!	ok	rej	zr
+cpymwn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpymwn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpymwn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpymrn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpymrn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpymrn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpymn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpymn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpymn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpymwt [xzr]!, [x1]!, x2!	rej	rej	zr
+cpymwt [x0]!, [xzr]!, x2!	rej	rej	zr
+cpymwt [x0]!, [x1]!, xzr!	ok	rej	zr
+cpymwtwn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpymwtwn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpymwtwn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpymwtrn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpymwtrn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpymwtrn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpymwtn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpymwtn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpymwtn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpymrt [xzr]!, [x1]!, x2!	rej	rej	zr
+cpymrt [x0]!, [xzr]!, x2!	rej	rej	zr
+cpymrt [x0]!, [x1]!, xzr!	ok	rej	zr
+cpymrtwn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpymrtwn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpymrtwn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpymrtrn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpymrtrn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpymrtrn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpymrtn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpymrtn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpymrtn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpymt [xzr]!, [x1]!, x2!	rej	rej	zr
+cpymt [x0]!, [xzr]!, x2!	rej	rej	zr
+cpymt [x0]!, [x1]!, xzr!	ok	rej	zr
+cpymtwn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpymtwn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpymtwn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpymtrn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpymtrn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpymtrn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpymtn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpymtn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpymtn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpye [xzr]!, [x1]!, x2!	rej	rej	zr
+cpye [x0]!, [xzr]!, x2!	rej	rej	zr
+cpye [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyewn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyewn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyewn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyern [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyern [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyern [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyen [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyen [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyen [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyewt [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyewt [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyewt [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyewtwn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyewtwn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyewtwn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyewtrn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyewtrn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyewtrn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyewtn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyewtn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyewtn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyert [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyert [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyert [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyertwn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyertwn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyertwn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyertrn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyertrn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyertrn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyertn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyertn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyertn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyet [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyet [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyet [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyetwn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyetwn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyetwn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyetrn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyetrn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyetrn [x0]!, [x1]!, xzr!	ok	rej	zr
+cpyetn [xzr]!, [x1]!, x2!	rej	rej	zr
+cpyetn [x0]!, [xzr]!, x2!	rej	rej	zr
+cpyetn [x0]!, [x1]!, xzr!	ok	rej	zr
+setp [xzr]!, x1!, x2	rej	rej	zr
+setp [x0]!, xzr!, x2	ok	rej	zr
+setp [x0]!, x1!, xzr	ok	ok	zr
+setpt [xzr]!, x1!, x2	rej	rej	zr
+setpt [x0]!, xzr!, x2	ok	rej	zr
+setpt [x0]!, x1!, xzr	ok	ok	zr
+setpn [xzr]!, x1!, x2	rej	rej	zr
+setpn [x0]!, xzr!, x2	ok	rej	zr
+setpn [x0]!, x1!, xzr	ok	ok	zr
+setptn [xzr]!, x1!, x2	rej	rej	zr
+setptn [x0]!, xzr!, x2	ok	rej	zr
+setptn [x0]!, x1!, xzr	ok	ok	zr
+setm [xzr]!, x1!, x2	rej	rej	zr
+setm [x0]!, xzr!, x2	ok	rej	zr
+setm [x0]!, x1!, xzr	ok	ok	zr
+setmt [xzr]!, x1!, x2	rej	rej	zr
+setmt [x0]!, xzr!, x2	ok	rej	zr
+setmt [x0]!, x1!, xzr	ok	ok	zr
+setmn [xzr]!, x1!, x2	rej	rej	zr
+setmn [x0]!, xzr!, x2	ok	rej	zr
+setmn [x0]!, x1!, xzr	ok	ok	zr
+setmtn [xzr]!, x1!, x2	rej	rej	zr
+setmtn [x0]!, xzr!, x2	ok	rej	zr
+setmtn [x0]!, x1!, xzr	ok	ok	zr
+sete [xzr]!, x1!, x2	rej	rej	zr
+sete [x0]!, xzr!, x2	ok	rej	zr
+sete [x0]!, x1!, xzr	ok	ok	zr
+setet [xzr]!, x1!, x2	rej	rej	zr
+setet [x0]!, xzr!, x2	ok	rej	zr
+setet [x0]!, x1!, xzr	ok	ok	zr
+seten [xzr]!, x1!, x2	rej	rej	zr
+seten [x0]!, xzr!, x2	ok	rej	zr
+seten [x0]!, x1!, xzr	ok	ok	zr
+setetn [xzr]!, x1!, x2	rej	rej	zr
+setetn [x0]!, xzr!, x2	ok	rej	zr
+setetn [x0]!, x1!, xzr	ok	ok	zr
+setgp [xzr]!, x1!, x2	rej	rej	zr
+setgp [x0]!, xzr!, x2	ok	rej	zr
+setgp [x0]!, x1!, xzr	ok	ok	zr
+setgpt [xzr]!, x1!, x2	rej	rej	zr
+setgpt [x0]!, xzr!, x2	ok	rej	zr
+setgpt [x0]!, x1!, xzr	ok	ok	zr
+setgpn [xzr]!, x1!, x2	rej	rej	zr
+setgpn [x0]!, xzr!, x2	ok	rej	zr
+setgpn [x0]!, x1!, xzr	ok	ok	zr
+setgptn [xzr]!, x1!, x2	rej	rej	zr
+setgptn [x0]!, xzr!, x2	ok	rej	zr
+setgptn [x0]!, x1!, xzr	ok	ok	zr
+setgm [xzr]!, x1!, x2	rej	rej	zr
+setgm [x0]!, xzr!, x2	ok	rej	zr
+setgm [x0]!, x1!, xzr	ok	ok	zr
+setgmt [xzr]!, x1!, x2	rej	rej	zr
+setgmt [x0]!, xzr!, x2	ok	rej	zr
+setgmt [x0]!, x1!, xzr	ok	ok	zr
+setgmn [xzr]!, x1!, x2	rej	rej	zr
+setgmn [x0]!, xzr!, x2	ok	rej	zr
+setgmn [x0]!, x1!, xzr	ok	ok	zr
+setgmtn [xzr]!, x1!, x2	rej	rej	zr
+setgmtn [x0]!, xzr!, x2	ok	rej	zr
+setgmtn [x0]!, x1!, xzr	ok	ok	zr
+setge [xzr]!, x1!, x2	rej	rej	zr
+setge [x0]!, xzr!, x2	ok	rej	zr
+setge [x0]!, x1!, xzr	ok	ok	zr
+setget [xzr]!, x1!, x2	rej	rej	zr
+setget [x0]!, xzr!, x2	ok	rej	zr
+setget [x0]!, x1!, xzr	ok	ok	zr
+setgen [xzr]!, x1!, x2	rej	rej	zr
+setgen [x0]!, xzr!, x2	ok	rej	zr
+setgen [x0]!, x1!, xzr	ok	ok	zr
+setgetn [xzr]!, x1!, x2	rej	rej	zr
+setgetn [x0]!, xzr!, x2	ok	rej	zr
+setgetn [x0]!, x1!, xzr	ok	ok	zr
+abs xzr, x1	ok	ok	zr
+abs x0, xzr	ok	ok	zr
+abs wzr, w1	ok	ok	zr
+abs w0, wzr	ok	ok	zr
+cnt xzr, x1	ok	ok	zr
+cnt x0, xzr	ok	ok	zr
+cnt wzr, w1	ok	ok	zr
+cnt w0, wzr	ok	ok	zr
+ctz xzr, x1	ok	ok	zr
+ctz x0, xzr	ok	ok	zr
+ctz wzr, w1	ok	ok	zr
+ctz w0, wzr	ok	ok	zr
+smax xzr, x2, x3	ok	ok	zr
+smax x1, xzr, x3	ok	ok	zr
+smax x1, x2, xzr	ok	ok	zr
+smax xzr, x2, #3	ok	ok	zr
+smax x1, xzr, #3	ok	ok	zr
+smax wzr, w2, w3	ok	ok	zr
+smax w1, wzr, w3	ok	ok	zr
+smax w1, w2, wzr	ok	ok	zr
+smax wzr, w2, #3	ok	ok	zr
+smax w1, wzr, #3	ok	ok	zr
+smin xzr, x2, x3	ok	ok	zr
+smin x1, xzr, x3	ok	ok	zr
+smin x1, x2, xzr	ok	ok	zr
+smin xzr, x2, #3	ok	ok	zr
+smin x1, xzr, #3	ok	ok	zr
+smin wzr, w2, w3	ok	ok	zr
+smin w1, wzr, w3	ok	ok	zr
+smin w1, w2, wzr	ok	ok	zr
+smin wzr, w2, #3	ok	ok	zr
+smin w1, wzr, #3	ok	ok	zr
+umax xzr, x2, x3	ok	ok	zr
+umax x1, xzr, x3	ok	ok	zr
+umax x1, x2, xzr	ok	ok	zr
+umax xzr, x2, #3	ok	ok	zr
+umax x1, xzr, #3	ok	ok	zr
+umax wzr, w2, w3	ok	ok	zr
+umax w1, wzr, w3	ok	ok	zr
+umax w1, w2, wzr	ok	ok	zr
+umax wzr, w2, #3	ok	ok	zr
+umax w1, wzr, #3	ok	ok	zr
+umin xzr, x2, x3	ok	ok	zr
+umin x1, xzr, x3	ok	ok	zr
+umin x1, x2, xzr	ok	ok	zr
+umin xzr, x2, #3	ok	ok	zr
+umin x1, xzr, #3	ok	ok	zr
+umin wzr, w2, w3	ok	ok	zr
+umin w1, wzr, w3	ok	ok	zr
+umin w1, w2, wzr	ok	ok	zr
+umin wzr, w2, #3	ok	ok	zr
+umin w1, wzr, #3	ok	ok	zr
+trcit xzr	ok	ok	zr
+stilp wzr, w0, [x16, #-8]!	ok	ok	zr
+stilp w24, wzr, [x16, #-8]!	ok	ok	zr
+stilp w24, w0, [xzr, #-8]!	rej	rej	zr
+stilp xzr, x1, [x17, -16]!	ok	ok	zr
+stilp x25, xzr, [x17, -16]!	ok	ok	zr
+stilp x25, x1, [xzr, -16]!	rej	rej	zr
+stilp wzr, w2, [x18]	ok	ok	zr
+stilp w26, wzr, [x18]	ok	ok	zr
+stilp w26, w2, [xzr]	rej	rej	zr
+stilp xzr, x3, [sp]	ok	ok	zr
+stilp x27, xzr, [sp]	ok	ok	zr
+ldiapp wzr, w4, [x20], #8	ok	ok	zr
+ldiapp w28, wzr, [x20], #8	ok	ok	zr
+ldiapp w28, w4, [xzr], #8	rej	rej	zr
+ldiapp xzr, x5, [x21], #16	ok	ok	zr
+ldiapp x29, xzr, [x21], #16	ok	ok	zr
+ldiapp x29, x5, [xzr], #16	rej	rej	zr
+ldiapp wzr, w6, [sp]	ok	ok	zr
+ldiapp w30, wzr, [sp]	ok	ok	zr
+ldiapp xzr, xzr, [x23]	ok	ok	zr
+ldiapp xzr, x7, [xzr]	rej	rej	zr
+stlr wzr, [x15, #-4]!	ok	ok	zr
+stlr w3, [xzr, #-4]!	rej	rej	zr
+stlr xzr, [x15, #-8]!	ok	ok	zr
+stlr x3, [xzr, #-8]!	rej	rej	zr
+ldapr wzr, [sp], #4	ok	ok	zr
+ldapr w3, [xzr], 4	rej	rej	zr
+ldapr xzr, [x15], #8	ok	ok	zr
+ldapr x3, [xzr], #8	rej	rej	zr
+stlur b3, [xzr, #-1]	rej	rej	zr
+stlur h3, [xzr, #2]	rej	rej	zr
+stlur s3, [xzr, #-3]	rej	rej	zr
+stlur q3, [xzr, #-5]	rej	rej	zr
+ldapur b3, [xzr, #6]	rej	rej	zr
+ldapur h3, [xzr, #-7]	rej	rej	zr
+ldapur s3, [xzr, #8]	rej	rej	zr
+ldapur d3, [xzr, #-9]	rej	rej	zr
+stl1 { v3.d }[0], [xzr]	rej	rej	zr
+ldap1 { v3.d }[1], [xzr]	rej	rej	zr
+prfm pldslckeep, [xzr]	rej	rej	zr
+prfm pldslckeep, [xzr, x5]	rej	rej	zr
+prfm pldslckeep, [x3, xzr]	ok	ok	zr
+cosp rctx, xzr	ok	ok	zr
+sys #3, c7, c3, #6, xzr	ok	ok	zr
+rcwcas xzr, x1, [x4]	ok	ok	zr
+rcwcas x0, xzr, [x4]	ok	ok	zr
+rcwcas x0, x1, [xzr]	rej	rej	zr
+rcwcasa xzr, x1, [x4]	ok	ok	zr
+rcwcasa x0, xzr, [x4]	ok	ok	zr
+rcwcasa x0, x1, [xzr]	rej	rej	zr
+rcwcasal xzr, x1, [x4]	ok	ok	zr
+rcwcasal x0, xzr, [x4]	ok	ok	zr
+rcwcasal x0, x1, [xzr]	rej	rej	zr
+rcwcasl xzr, x1, [x4]	ok	ok	zr
+rcwcasl x0, xzr, [x4]	ok	ok	zr
+rcwcasl x0, x1, [xzr]	rej	rej	zr
+rcwscas xzr, x1, [x4]	ok	ok	zr
+rcwscas x0, xzr, [x4]	ok	ok	zr
+rcwscas x0, x1, [xzr]	rej	rej	zr
+rcwscasa xzr, x1, [x4]	ok	ok	zr
+rcwscasa x0, xzr, [x4]	ok	ok	zr
+rcwscasa x0, x1, [xzr]	rej	rej	zr
+rcwscasal xzr, x1, [x4]	ok	ok	zr
+rcwscasal x0, xzr, [x4]	ok	ok	zr
+rcwscasal x0, x1, [xzr]	rej	rej	zr
+rcwscasl xzr, x1, [x4]	ok	ok	zr
+rcwscasl x0, xzr, [x4]	ok	ok	zr
+rcwscasl x0, x1, [xzr]	rej	rej	zr
+rcwcasp xzr, x1, x6, x7, [x4]	rej	rej	zr
+rcwcasp x0, xzr, x6, x7, [x4]	rej	rej	zr
+rcwcasp x0, x1, xzr, x7, [x4]	rej	rej	zr
+rcwcasp x0, x1, x6, xzr, [x4]	rej	rej	zr
+rcwcasp x0, x1, x6, x7, [xzr]	rej	rej	zr
+rcwcaspa xzr, x1, x6, x7, [x4]	rej	rej	zr
+rcwcaspa x0, xzr, x6, x7, [x4]	rej	rej	zr
+rcwcaspa x0, x1, xzr, x7, [x4]	rej	rej	zr
+rcwcaspa x0, x1, x6, xzr, [x4]	rej	rej	zr
+rcwcaspa x0, x1, x6, x7, [xzr]	rej	rej	zr
+rcwcaspal xzr, x1, x6, x7, [x4]	rej	rej	zr
+rcwcaspal x0, xzr, x6, x7, [x4]	rej	rej	zr
+rcwcaspal x0, x1, xzr, x7, [x4]	rej	rej	zr
+rcwcaspal x0, x1, x6, xzr, [x4]	rej	rej	zr
+rcwcaspal x0, x1, x6, x7, [xzr]	rej	rej	zr
+rcwcaspl xzr, x1, x6, x7, [x4]	rej	rej	zr
+rcwcaspl x0, xzr, x6, x7, [x4]	rej	rej	zr
+rcwcaspl x0, x1, xzr, x7, [x4]	rej	rej	zr
+rcwcaspl x0, x1, x6, xzr, [x4]	rej	rej	zr
+rcwcaspl x0, x1, x6, x7, [xzr]	rej	rej	zr
+rcwscasp xzr, x1, x6, x7, [x4]	rej	rej	zr
+rcwscasp x0, xzr, x6, x7, [x4]	rej	rej	zr
+rcwscasp x0, x1, xzr, x7, [x4]	rej	rej	zr
+rcwscasp x0, x1, x6, xzr, [x4]	rej	rej	zr
+rcwscasp x0, x1, x6, x7, [xzr]	rej	rej	zr
+rcwscaspa xzr, x1, x6, x7, [x4]	rej	rej	zr
+rcwscaspa x0, xzr, x6, x7, [x4]	rej	rej	zr
+rcwscaspa x0, x1, xzr, x7, [x4]	rej	rej	zr
+rcwscaspa x0, x1, x6, xzr, [x4]	rej	rej	zr
+rcwscaspa x0, x1, x6, x7, [xzr]	rej	rej	zr
+rcwscaspal xzr, x1, x6, x7, [x4]	rej	rej	zr
+rcwscaspal x0, xzr, x6, x7, [x4]	rej	rej	zr
+rcwscaspal x0, x1, xzr, x7, [x4]	rej	rej	zr
+rcwscaspal x0, x1, x6, xzr, [x4]	rej	rej	zr
+rcwscaspal x0, x1, x6, x7, [xzr]	rej	rej	zr
+rcwscaspl xzr, x1, x6, x7, [x4]	rej	rej	zr
+rcwscaspl x0, xzr, x6, x7, [x4]	rej	rej	zr
+rcwscaspl x0, x1, xzr, x7, [x4]	rej	rej	zr
+rcwscaspl x0, x1, x6, xzr, [x4]	rej	rej	zr
+rcwscaspl x0, x1, x6, x7, [xzr]	rej	rej	zr
+rcwclr xzr, x1, [x4]	ok	ok	zr
+rcwclr x0, xzr, [x4]	ok	ok	zr
+rcwclr x0, x1, [xzr]	rej	rej	zr
+rcwclra xzr, x1, [x4]	ok	ok	zr
+rcwclra x0, xzr, [x4]	ok	ok	zr
+rcwclra x0, x1, [xzr]	rej	rej	zr
+rcwclral xzr, x1, [x4]	ok	ok	zr
+rcwclral x0, xzr, [x4]	ok	ok	zr
+rcwclral x0, x1, [xzr]	rej	rej	zr
+rcwclrl xzr, x1, [x4]	ok	ok	zr
+rcwclrl x0, xzr, [x4]	ok	ok	zr
+rcwclrl x0, x1, [xzr]	rej	rej	zr
+rcwsclr xzr, x1, [x4]	ok	ok	zr
+rcwsclr x0, xzr, [x4]	ok	ok	zr
+rcwsclr x0, x1, [xzr]	rej	rej	zr
+rcwsclra xzr, x1, [x4]	ok	ok	zr
+rcwsclra x0, xzr, [x4]	ok	ok	zr
+rcwsclra x0, x1, [xzr]	rej	rej	zr
+rcwsclral xzr, x1, [x4]	ok	ok	zr
+rcwsclral x0, xzr, [x4]	ok	ok	zr
+rcwsclral x0, x1, [xzr]	rej	rej	zr
+rcwsclrl xzr, x1, [x4]	ok	ok	zr
+rcwsclrl x0, xzr, [x4]	ok	ok	zr
+rcwsclrl x0, x1, [xzr]	rej	rej	zr
+rcwclrp xzr, x0, [x4]	rej	ok	zr
+rcwclrp x1, xzr, [x4]	rej	ok	zr
+rcwclrp x1, x0, [xzr]	rej	rej	zr
+rcwclrpa xzr, x0, [x4]	rej	ok	zr
+rcwclrpa x1, xzr, [x4]	rej	ok	zr
+rcwclrpa x1, x0, [xzr]	rej	rej	zr
+rcwclrpal xzr, x0, [x4]	rej	ok	zr
+rcwclrpal x1, xzr, [x4]	rej	ok	zr
+rcwclrpal x1, x0, [xzr]	rej	rej	zr
+rcwclrpl xzr, x0, [x4]	rej	ok	zr
+rcwclrpl x1, xzr, [x4]	rej	ok	zr
+rcwclrpl x1, x0, [xzr]	rej	rej	zr
+rcwsclrp xzr, x0, [x4]	rej	ok	zr
+rcwsclrp x1, xzr, [x4]	rej	ok	zr
+rcwsclrp x1, x0, [xzr]	rej	rej	zr
+rcwsclrpa xzr, x0, [x4]	rej	ok	zr
+rcwsclrpa x1, xzr, [x4]	rej	ok	zr
+rcwsclrpa x1, x0, [xzr]	rej	rej	zr
+rcwsclrpal xzr, x0, [x4]	rej	ok	zr
+rcwsclrpal x1, xzr, [x4]	rej	ok	zr
+rcwsclrpal x1, x0, [xzr]	rej	rej	zr
+rcwsclrpl xzr, x0, [x4]	rej	ok	zr
+rcwsclrpl x1, xzr, [x4]	rej	ok	zr
+rcwsclrpl x1, x0, [xzr]	rej	rej	zr
+rcwset xzr, x1, [x4]	ok	ok	zr
+rcwset x0, xzr, [x4]	ok	ok	zr
+rcwset x0, x1, [xzr]	rej	rej	zr
+rcwseta xzr, x1, [x4]	ok	ok	zr
+rcwseta x0, xzr, [x4]	ok	ok	zr
+rcwseta x0, x1, [xzr]	rej	rej	zr
+rcwsetal xzr, x1, [x4]	ok	ok	zr
+rcwsetal x0, xzr, [x4]	ok	ok	zr
+rcwsetal x0, x1, [xzr]	rej	rej	zr
+rcwsetl xzr, x1, [x4]	ok	ok	zr
+rcwsetl x0, xzr, [x4]	ok	ok	zr
+rcwsetl x0, x1, [xzr]	rej	rej	zr
+rcwsset xzr, x1, [x4]	ok	ok	zr
+rcwsset x0, xzr, [x4]	ok	ok	zr
+rcwsset x0, x1, [xzr]	rej	rej	zr
+rcwsseta xzr, x1, [x4]	ok	ok	zr
+rcwsseta x0, xzr, [x4]	ok	ok	zr
+rcwsseta x0, x1, [xzr]	rej	rej	zr
+rcwssetal xzr, x1, [x4]	ok	ok	zr
+rcwssetal x0, xzr, [x4]	ok	ok	zr
+rcwssetal x0, x1, [xzr]	rej	rej	zr
+rcwssetl xzr, x1, [x4]	ok	ok	zr
+rcwssetl x0, xzr, [x4]	ok	ok	zr
+rcwssetl x0, x1, [xzr]	rej	rej	zr
+rcwsetp xzr, x0, [x4]	rej	ok	zr
+rcwsetp x1, xzr, [x4]	rej	ok	zr
+rcwsetp x1, x0, [xzr]	rej	rej	zr
+rcwsetpa xzr, x0, [x4]	rej	ok	zr
+rcwsetpa x1, xzr, [x4]	rej	ok	zr
+rcwsetpa x1, x0, [xzr]	rej	rej	zr
+rcwsetpal xzr, x0, [x4]	rej	ok	zr
+rcwsetpal x1, xzr, [x4]	rej	ok	zr
+rcwsetpal x1, x0, [xzr]	rej	rej	zr
+rcwsetpl xzr, x0, [x4]	rej	ok	zr
+rcwsetpl x1, xzr, [x4]	rej	ok	zr
+rcwsetpl x1, x0, [xzr]	rej	rej	zr
+rcwssetp xzr, x0, [x4]	rej	ok	zr
+rcwssetp x1, xzr, [x4]	rej	ok	zr
+rcwssetp x1, x0, [xzr]	rej	rej	zr
+rcwssetpa xzr, x0, [x4]	rej	ok	zr
+rcwssetpa x1, xzr, [x4]	rej	ok	zr
+rcwssetpa x1, x0, [xzr]	rej	rej	zr
+rcwssetpal xzr, x0, [x4]	rej	ok	zr
+rcwssetpal x1, xzr, [x4]	rej	ok	zr
+rcwssetpal x1, x0, [xzr]	rej	rej	zr
+rcwssetpl xzr, x0, [x4]	rej	ok	zr
+rcwssetpl x1, xzr, [x4]	rej	ok	zr
+rcwssetpl x1, x0, [xzr]	rej	rej	zr
+rcwswp xzr, x1, [x4]	ok	ok	zr
+rcwswp x0, xzr, [x4]	ok	ok	zr
+rcwswp x0, x1, [xzr]	rej	rej	zr
+rcwswpa xzr, x1, [x4]	ok	ok	zr
+rcwswpa x0, xzr, [x4]	ok	ok	zr
+rcwswpa x0, x1, [xzr]	rej	rej	zr
+rcwswpal xzr, x1, [x4]	ok	ok	zr
+rcwswpal x0, xzr, [x4]	ok	ok	zr
+rcwswpal x0, x1, [xzr]	rej	rej	zr
+rcwswpl xzr, x1, [x4]	ok	ok	zr
+rcwswpl x0, xzr, [x4]	ok	ok	zr
+rcwswpl x0, x1, [xzr]	rej	rej	zr
+rcwsswp xzr, x1, [x4]	ok	ok	zr
+rcwsswp x0, xzr, [x4]	ok	ok	zr
+rcwsswp x0, x1, [xzr]	rej	rej	zr
+rcwsswpa xzr, x1, [x4]	ok	ok	zr
+rcwsswpa x0, xzr, [x4]	ok	ok	zr
+rcwsswpa x0, x1, [xzr]	rej	rej	zr
+rcwsswpal xzr, x1, [x4]	ok	ok	zr
+rcwsswpal x0, xzr, [x4]	ok	ok	zr
+rcwsswpal x0, x1, [xzr]	rej	rej	zr
+rcwsswpl xzr, x1, [x4]	ok	ok	zr
+rcwsswpl x0, xzr, [x4]	ok	ok	zr
+rcwsswpl x0, x1, [xzr]	rej	rej	zr
+rcwswpp xzr, x0, [x4]	rej	ok	zr
+rcwswpp x1, xzr, [x4]	rej	ok	zr
+rcwswpp x1, x0, [xzr]	rej	rej	zr
+rcwswppa xzr, x0, [x4]	rej	ok	zr
+rcwswppa x1, xzr, [x4]	rej	ok	zr
+rcwswppa x1, x0, [xzr]	rej	rej	zr
+rcwswppal xzr, x0, [x4]	rej	ok	zr
+rcwswppal x1, xzr, [x4]	rej	ok	zr
+rcwswppal x1, x0, [xzr]	rej	rej	zr
+rcwswppl xzr, x0, [x4]	rej	ok	zr
+rcwswppl x1, xzr, [x4]	rej	ok	zr
+rcwswppl x1, x0, [xzr]	rej	rej	zr
+rcwsswpp xzr, x0, [x4]	rej	ok	zr
+rcwsswpp x1, xzr, [x4]	rej	ok	zr
+rcwsswpp x1, x0, [xzr]	rej	rej	zr
+rcwsswppa xzr, x0, [x4]	rej	ok	zr
+rcwsswppa x1, xzr, [x4]	rej	ok	zr
+rcwsswppa x1, x0, [xzr]	rej	rej	zr
+rcwsswppal xzr, x0, [x4]	rej	ok	zr
+rcwsswppal x1, xzr, [x4]	rej	ok	zr
+rcwsswppal x1, x0, [xzr]	rej	rej	zr
+rcwsswppl xzr, x0, [x4]	rej	ok	zr
+rcwsswppl x1, xzr, [x4]	rej	ok	zr
+rcwsswppl x1, x0, [xzr]	rej	rej	zr
+mrrs xzr, x1, TTBR0_EL1	rej	rej	zr
+mrrs x0, xzr, TTBR0_EL1	rej	rej	zr
+msrr TTBR0_EL1, xzr, x1	rej	rej	zr
+msrr TTBR0_EL1, x0, xzr	rej	rej	zr
+chkfeat xzr	rej	rej	zr
+gcsss1 xzr	ok	ok	zr
+gcsss2 xzr	ok	ok	zr
+gcspushm xzr	ok	ok	zr
+gcspopm xzr	ok	ok	zr
+gcsstr xzr, [x27]	ok	ok	zr
+gcsstr x26, [xzr]	rej	rej	zr
+gcssttr xzr, [x27]	ok	ok	zr
+gcssttr x26, [xzr]	rej	rej	zr
+ldclrp xzr, x2, [x11]	rej	rej	zr
+ldclrp x1, xzr, [x11]	rej	rej	zr
+ldclrp x1, x2, [xzr]	rej	rej	zr
+ldclrpa xzr, x2, [x11]	rej	rej	zr
+ldclrpa x1, xzr, [x11]	rej	rej	zr
+ldclrpa x1, x2, [xzr]	rej	rej	zr
+ldclrpal xzr, x2, [x11]	rej	rej	zr
+ldclrpal x1, xzr, [x11]	rej	rej	zr
+ldclrpal x1, x2, [xzr]	rej	rej	zr
+ldclrpl xzr, x2, [x11]	rej	rej	zr
+ldclrpl x1, xzr, [x11]	rej	rej	zr
+ldclrpl x1, x2, [xzr]	rej	rej	zr
+ldsetp xzr, x2, [x11]	rej	rej	zr
+ldsetp x1, xzr, [x11]	rej	rej	zr
+ldsetp x1, x2, [xzr]	rej	rej	zr
+ldsetpa xzr, x2, [x11]	rej	rej	zr
+ldsetpa x1, xzr, [x11]	rej	rej	zr
+ldsetpa x1, x2, [xzr]	rej	rej	zr
+ldsetpal xzr, x2, [x11]	rej	rej	zr
+ldsetpal x1, xzr, [x11]	rej	rej	zr
+ldsetpal x1, x2, [xzr]	rej	rej	zr
+ldsetpl xzr, x2, [x11]	rej	rej	zr
+ldsetpl x1, xzr, [x11]	rej	rej	zr
+ldsetpl x1, x2, [xzr]	rej	rej	zr
+swpp xzr, x2, [x11]	rej	rej	zr
+swpp x1, xzr, [x11]	rej	rej	zr
+swpp x1, x2, [xzr]	rej	rej	zr
+swppa xzr, x2, [x11]	rej	rej	zr
+swppa x1, xzr, [x11]	rej	rej	zr
+swppa x1, x2, [xzr]	rej	rej	zr
+swppal xzr, x2, [x11]	rej	rej	zr
+swppal x1, xzr, [x11]	rej	rej	zr
+swppal x1, x2, [xzr]	rej	rej	zr
+swppl xzr, x2, [x11]	rej	rej	zr
+swppl x1, xzr, [x11]	rej	rej	zr
+swppl x1, x2, [xzr]	rej	rej	zr
+tlbip IPAS2E1, xzr, x5	rej	rej	zr
+tlbip IPAS2E1, x4, xzr	rej	rej	zr
+ldaddab w3, wzr, [xzr]	rej	rej	zr
+ldaddah w5, wzr, [xzr]	rej	rej	zr
+ldadda w7, wzr, [xzr]	rej	rej	zr
+ldaddalb w3, wzr, [xzr]	rej	rej	zr
+ldaddalh w5, wzr, [xzr]	rej	rej	zr
+ldaddal w7, wzr, [xzr]	rej	rej	zr
+ldclrab w3, wzr, [xzr]	rej	rej	zr
+ldclrah w5, wzr, [xzr]	rej	rej	zr
+ldclra w7, wzr, [xzr]	rej	rej	zr
+ldclralb w3, wzr, [xzr]	rej	rej	zr
+ldclralh w5, wzr, [xzr]	rej	rej	zr
+ldclral w7, wzr, [xzr]	rej	rej	zr
+ldeorab w3, wzr, [xzr]	rej	rej	zr
+ldeorah w5, wzr, [xzr]	rej	rej	zr
+ldeora w7, wzr, [xzr]	rej	rej	zr
+ldeoralb w3, wzr, [xzr]	rej	rej	zr
+ldeoralh w5, wzr, [xzr]	rej	rej	zr
+ldeoral w7, wzr, [xzr]	rej	rej	zr
+ldsetab w3, wzr, [xzr]	rej	rej	zr
+ldsetah w5, wzr, [xzr]	rej	rej	zr
+ldseta w7, wzr, [xzr]	rej	rej	zr
+ldsetalb w3, wzr, [xzr]	rej	rej	zr
+ldsetalh w5, wzr, [xzr]	rej	rej	zr
+ldsetal w7, wzr, [xzr]	rej	rej	zr
+ldsmaxab w3, wzr, [xzr]	rej	rej	zr
+ldsmaxah w5, wzr, [xzr]	rej	rej	zr
+ldsmaxa w7, wzr, [xzr]	rej	rej	zr
+ldsmaxalb w3, wzr, [xzr]	rej	rej	zr
+ldsmaxalh w5, wzr, [xzr]	rej	rej	zr
+ldsmaxal w7, wzr, [xzr]	rej	rej	zr
+ldsminab w3, wzr, [xzr]	rej	rej	zr
+ldsminah w5, wzr, [xzr]	rej	rej	zr
+ldsmina w7, wzr, [xzr]	rej	rej	zr
+ldsminalb w3, wzr, [xzr]	rej	rej	zr
+ldsminalh w5, wzr, [xzr]	rej	rej	zr
+ldsminal w7, wzr, [xzr]	rej	rej	zr
+ldumaxab w3, wzr, [xzr]	rej	rej	zr
+ldumaxah w5, wzr, [xzr]	rej	rej	zr
+ldumaxa w7, wzr, [xzr]	rej	rej	zr
+ldumaxalb w3, wzr, [xzr]	rej	rej	zr
+ldumaxalh w5, wzr, [xzr]	rej	rej	zr
+ldumaxal w7, wzr, [xzr]	rej	rej	zr
+lduminab w3, wzr, [xzr]	rej	rej	zr
+lduminah w5, wzr, [xzr]	rej	rej	zr
+ldumina w7, wzr, [xzr]	rej	rej	zr
+lduminalb w3, wzr, [xzr]	rej	rej	zr
+lduminalh w5, wzr, [xzr]	rej	rej	zr
+lduminal w7, wzr, [xzr]	rej	rej	zr
+swpab w3, wzr, [xzr]	rej	rej	zr
+swpah w5, wzr, [xzr]	rej	rej	zr
+swpa w7, wzr, [xzr]	rej	rej	zr
+swpalb w3, wzr, [xzr]	rej	rej	zr
+swpalh w5, wzr, [xzr]	rej	rej	zr
+swpal w7, wzr, [xzr]	rej	rej	zr
+casab w3, wzr, [xzr]	rej	rej	zr
+casah w5, wzr, [xzr]	rej	rej	zr
+casa w7, wzr, [xzr]	rej	rej	zr
+casalb w3, wzr, [xzr]	rej	rej	zr
+casalh w5, wzr, [xzr]	rej	rej	zr
+casal w7, wzr, [xzr]	rej	rej	zr
+str q0, [xzr, #8]	rej	rej	zr
+str xzr, [x22, #12]	ok	ok	zr
+str x5, [xzr, #12]	rej	rej	zr
+movn xzr, #:abs_g0:sym	ok	ok	zr
+add x20, sp, wzr, uxth	ok	ok	zr
+add x20, x3, xzr, uxtx	ok	ok	zr
+add wzr, w5, w7, uxtb	rej	rej	zr
+add w2, wzr, w7, uxtb	rej	rej	zr
+add w2, w5, wzr, uxtb	ok	ok	zr
+sub xzr, x4, w5, uxtb #2	rej	rej	zr
+sub x2, xzr, w5, uxtb #2	rej	rej	zr
+sub x2, x4, wzr, uxtb #2	ok	ok	zr
+sub x20, sp, wzr, uxth #4	ok	ok	zr
+sub x20, x3, xzr, uxtx #0	ok	ok	zr
+sub wzr, w5, w7, uxtb	rej	rej	zr
+sub w2, wzr, w7, uxtb	rej	rej	zr
+sub w2, w5, wzr, uxtb	ok	ok	zr
+adds xzr, x4, w5, uxtb #2	ok	ok	zr
+adds x2, xzr, w5, uxtb #2	rej	rej	zr
+adds x2, x4, wzr, uxtb #2	ok	ok	zr
+adds x20, sp, wzr, uxth #4	ok	ok	zr
+adds x20, x3, xzr, uxtx #0	ok	ok	zr
+adds wzr, w5, w7, uxtb	ok	ok	zr
+adds w2, wzr, w7, uxtb	rej	rej	zr
+adds w2, w5, wzr, uxtb	ok	ok	zr
+subs xzr, x4, w5, uxtb #2	ok	ok	zr
+subs x2, xzr, w5, uxtb #2	rej	rej	zr
+subs x2, x4, wzr, uxtb #2	ok	ok	zr
+subs x20, sp, wzr, uxth #4	ok	ok	zr
+subs x20, x3, xzr, uxtx #0	ok	ok	zr
+subs wzr, w5, w7, uxtb	ok	ok	zr
+subs w2, wzr, w7, uxtb	rej	rej	zr
+subs w2, w5, wzr, uxtb	ok	ok	zr
+cmp x4, wzr, uxtb #2	ok	ok	zr
+cmp x3, xzr, uxtx #0	ok	ok	zr
+cmn x4, wzr, uxtb #2	ok	ok	zr
+cmn x3, xzr, uxtx #0	ok	ok	zr
+add xzr, x5, x7	ok	ok	zr
+add x3, xzr, x7	ok	ok	zr
+add x3, x5, xzr	ok	ok	zr
+adds wzr, w5, w7	ok	ok	zr
+adds w3, wzr, w7	ok	ok	zr
+adds w3, w5, wzr	ok	ok	zr
+adds xzr, x5, x7	ok	ok	zr
+adds x3, xzr, x7	ok	ok	zr
+adds x3, x5, xzr	ok	ok	zr
+sub xzr, x5, x7	ok	ok	zr
+sub x3, xzr, x7	ok	ok	zr
+sub x3, x5, xzr	ok	ok	zr
+subs wzr, w5, w7	ok	ok	zr
+subs w3, wzr, w7	ok	ok	zr
+subs w3, w5, wzr	ok	ok	zr
+subs xzr, x5, x7	ok	ok	zr
+subs x3, xzr, x7	ok	ok	zr
+subs x3, x5, xzr	ok	ok	zr
+neg wzr, w30	ok	ok	zr
+neg w29, wzr	ok	ok	zr
+neg xzr, x30	ok	ok	zr
+neg x29, xzr	ok	ok	zr
+negs wzr, w30	ok	ok	zr
+negs w29, wzr	ok	ok	zr
+negs xzr, x30	ok	ok	zr
+negs x29, xzr	ok	ok	zr
+adc wzr, w27, w25	ok	ok	zr
+adc w29, wzr, w25	ok	ok	zr
+adc w29, w27, wzr	ok	ok	zr
+adc xzr, x27, x25	ok	ok	zr
+adc x29, xzr, x25	ok	ok	zr
+adc x29, x27, xzr	ok	ok	zr
+adcs wzr, w27, w25	ok	ok	zr
+adcs w29, wzr, w25	ok	ok	zr
+adcs w29, w27, wzr	ok	ok	zr
+adcs xzr, x27, x25	ok	ok	zr
+adcs x29, xzr, x25	ok	ok	zr
+adcs x29, x27, xzr	ok	ok	zr
+sbc wzr, w27, w25	ok	ok	zr
+sbc w29, wzr, w25	ok	ok	zr
+sbc w29, w27, wzr	ok	ok	zr
+sbc xzr, x27, x25	ok	ok	zr
+sbc x29, xzr, x25	ok	ok	zr
+sbc x29, x27, xzr	ok	ok	zr
+sbcs wzr, w27, w25	ok	ok	zr
+sbcs w29, wzr, w25	ok	ok	zr
+sbcs w29, w27, wzr	ok	ok	zr
+sbcs xzr, x27, x25	ok	ok	zr
+sbcs x29, xzr, x25	ok	ok	zr
+sbcs x29, x27, xzr	ok	ok	zr
+ngc wzr, w12	ok	ok	zr
+ngc w3, wzr	ok	ok	zr
+ngc xzr, x30	ok	ok	zr
+ngc x29, xzr	ok	ok	zr
+ngcs wzr, w12	ok	ok	zr
+ngcs w3, wzr	ok	ok	zr
+ngcs xzr, x30	ok	ok	zr
+ngcs x29, xzr	ok	ok	zr
+sbfm xzr, x2, #3, #4	ok	ok	zr
+sbfm x1, xzr, #3, #4	ok	ok	zr
+sbfm wzr, w9, #0, #0	ok	ok	zr
+sbfm w12, wzr, #0, #0	ok	ok	zr
+ubfm xzr, x5, #12, #10	ok	ok	zr
+ubfm x4, xzr, #12, #10	ok	ok	zr
+bfm xzr, x5, #12, #10	ok	ok	zr
+bfm x4, xzr, #12, #10	ok	ok	zr
+sxtb wzr, w2	ok	ok	zr
+sxtb w1, wzr	ok	ok	zr
+sxth wzr, w10	ok	ok	zr
+sxth w9, wzr	ok	ok	zr
+sxth xzr, w1	ok	ok	zr
+sxtw xzr, w30	ok	ok	zr
+sxtw x3, wzr	ok	ok	zr
+uxtb wzr, w2	ok	ok	zr
+uxtb w1, wzr	ok	ok	zr
+uxth wzr, w10	ok	ok	zr
+uxth w9, wzr	ok	ok	zr
+uxth xzr, w1	ok	ok	zr
+asr wzr, w2, #0	ok	ok	zr
+asr w3, wzr, #0	ok	ok	zr
+asr xzr, x21, #63	ok	ok	zr
+asr x20, xzr, #63	ok	ok	zr
+lsr wzr, w2, #0	ok	ok	zr
+lsr w3, wzr, #0	ok	ok	zr
+lsr xzr, x21, #63	ok	ok	zr
+lsr x20, xzr, #63	ok	ok	zr
+lsl wzr, w2, #0	ok	ok	zr
+lsl w3, wzr, #0	ok	ok	zr
+lsl xzr, x21, #63	ok	ok	zr
+lsl x20, xzr, #63	ok	ok	zr
+sbfiz wzr, w10, #0, #1	ok	ok	zr
+sbfiz w9, wzr, #0, #1	ok	ok	zr
+sbfiz xzr, x3, #63, #1	ok	ok	zr
+sbfiz x2, xzr, #63, #1	ok	ok	zr
+sbfx wzr, w10, #0, #1	ok	ok	zr
+sbfx w9, wzr, #0, #1	ok	ok	zr
+sbfx xzr, x3, #63, #1	ok	ok	zr
+sbfx x2, xzr, #63, #1	ok	ok	zr
+bfi wzr, w10, #0, #1	ok	ok	zr
+bfi w9, wzr, #0, #1	ok	ok	zr
+bfi xzr, x3, #63, #1	ok	ok	zr
+bfi x2, xzr, #63, #1	ok	ok	zr
+bfxil wzr, w10, #0, #1	ok	ok	zr
+bfxil w9, wzr, #0, #1	ok	ok	zr
+bfxil xzr, x3, #63, #1	ok	ok	zr
+bfxil x2, xzr, #63, #1	ok	ok	zr
+ubfiz wzr, w10, #0, #1	ok	ok	zr
+ubfiz w9, wzr, #0, #1	ok	ok	zr
+ubfiz xzr, x3, #63, #1	ok	ok	zr
+ubfiz x2, xzr, #63, #1	ok	ok	zr
+ubfx wzr, w10, #0, #1	ok	ok	zr
+ubfx w9, wzr, #0, #1	ok	ok	zr
+bfc xzr, #5, #9	ok	ok	zr
+cbz wzr, lbl	ok	ok	zr
+cbz xzr, lbl	ok	ok	zr
+cbnz xzr, lbl	ok	ok	zr
+ccmp wzr, #31, #0, eq	ok	ok	zr
+ccmp xzr, #31, #0, le	ok	ok	zr
+ccmn wzr, #31, #0, eq	ok	ok	zr
+ccmn xzr, #31, #0, le	ok	ok	zr
+ccmp wzr, wzr, #0, eq	ok	ok	zr
+ccmp w3, wzr, #15, hs	ok	ok	zr
+ccmn wzr, wzr, #0, eq	ok	ok	zr
+ccmn w3, wzr, #15, hs	ok	ok	zr
+ccmn xzr, xzr, #0, le	ok	ok	zr
+ccmn x3, xzr, #15, gt	ok	ok	zr
+csel wzr, w0, w19, ne	ok	ok	zr
+csel w1, wzr, w19, ne	ok	ok	zr
+csel w1, w0, wzr, ne	ok	ok	zr
+csinc wzr, w0, w19, ne	ok	ok	zr
+csinc w1, wzr, w19, ne	ok	ok	zr
+csinc w1, w0, wzr, ne	ok	ok	zr
+csinc xzr, x23, x29, lt	ok	ok	zr
+csinc x19, xzr, x29, lt	ok	ok	zr
+csinc x19, x23, xzr, lt	ok	ok	zr
+csinv wzr, w0, w19, ne	ok	ok	zr
+csinv w1, wzr, w19, ne	ok	ok	zr
+csinv w1, w0, wzr, ne	ok	ok	zr
+csinv xzr, x23, x29, lt	ok	ok	zr
+csinv x19, xzr, x29, lt	ok	ok	zr
+csinv x19, x23, xzr, lt	ok	ok	zr
+csneg wzr, w0, w19, ne	ok	ok	zr
+csneg w1, wzr, w19, ne	ok	ok	zr
+csneg w1, w0, wzr, ne	ok	ok	zr
+csneg xzr, x23, x29, lt	ok	ok	zr
+csneg x19, xzr, x29, lt	ok	ok	zr
+csneg x19, x23, xzr, lt	ok	ok	zr
+cset wzr, eq	ok	ok	zr
+cset xzr, pl	ok	ok	zr
+csetm wzr, ne	ok	ok	zr
+csetm xzr, ge	ok	ok	zr
+cinc wzr, w5, gt	ok	ok	zr
+cinc w3, wzr, gt	ok	ok	zr
+cinc xzr, x5, gt	ok	ok	zr
+cinc x3, xzr, gt	ok	ok	zr
+cinv wzr, w5, gt	ok	ok	zr
+cinv w3, wzr, gt	ok	ok	zr
+cinv xzr, x5, gt	ok	ok	zr
+cinv x3, xzr, gt	ok	ok	zr
+cneg wzr, w5, gt	ok	ok	zr
+cneg w3, wzr, gt	ok	ok	zr
+cneg xzr, x5, gt	ok	ok	zr
+cneg x3, xzr, gt	ok	ok	zr
+rbit wzr, w7	ok	ok	zr
+rbit w0, wzr	ok	ok	zr
+rbit xzr, x3	ok	ok	zr
+rbit x18, xzr	ok	ok	zr
+rev16 wzr, w1	ok	ok	zr
+rev16 w17, wzr	ok	ok	zr
+rev16 xzr, x2	ok	ok	zr
+rev16 x5, xzr	ok	ok	zr
+rev wzr, w0	ok	ok	zr
+rev w18, wzr	ok	ok	zr
+rev32 xzr, x1	ok	ok	zr
+rev32 x20, xzr	ok	ok	zr
+rev xzr, x2	ok	ok	zr
+rev x22, xzr	ok	ok	zr
+clz wzr, w3	ok	ok	zr
+clz w24, wzr	ok	ok	zr
+clz xzr, x4	ok	ok	zr
+clz x26, xzr	ok	ok	zr
+cls wzr, w5	ok	ok	zr
+cls w3, wzr	ok	ok	zr
+cls xzr, x5	ok	ok	zr
+cls x20, xzr	ok	ok	zr
+rev64 xzr, x12	ok	ok	zr
+rev64 x13, xzr	ok	ok	zr
+udiv wzr, w7, w10	ok	ok	zr
+udiv w0, wzr, w10	ok	ok	zr
+udiv w0, w7, wzr	ok	ok	zr
+udiv xzr, x22, x4	ok	ok	zr
+udiv x9, xzr, x4	ok	ok	zr
+udiv x9, x22, xzr	ok	ok	zr
+sdiv wzr, w21, w0	ok	ok	zr
+sdiv w12, wzr, w0	ok	ok	zr
+sdiv w12, w21, wzr	ok	ok	zr
+sdiv xzr, x2, x1	ok	ok	zr
+sdiv x13, xzr, x1	ok	ok	zr
+sdiv x13, x2, xzr	ok	ok	zr
+lslv wzr, w12, w13	ok	ok	zr
+lslv w11, wzr, w13	ok	ok	zr
+lslv w11, w12, wzr	ok	ok	zr
+lslv xzr, x15, x16	ok	ok	zr
+lslv x14, xzr, x16	ok	ok	zr
+lslv x14, x15, xzr	ok	ok	zr
+lsrv wzr, w18, w19	ok	ok	zr
+lsrv w17, wzr, w19	ok	ok	zr
+lsrv w17, w18, wzr	ok	ok	zr
+lsrv xzr, x21, x22	ok	ok	zr
+lsrv x20, xzr, x22	ok	ok	zr
+lsrv x20, x21, xzr	ok	ok	zr
+asrv wzr, w24, w25	ok	ok	zr
+asrv w23, wzr, w25	ok	ok	zr
+asrv w23, w24, wzr	ok	ok	zr
+asrv xzr, x27, x28	ok	ok	zr
+asrv x26, xzr, x28	ok	ok	zr
+asrv x26, x27, xzr	ok	ok	zr
+rorv wzr, w1, w2	ok	ok	zr
+rorv w0, wzr, w2	ok	ok	zr
+rorv w0, w1, wzr	ok	ok	zr
+rorv xzr, x4, x5	ok	ok	zr
+rorv x3, xzr, x5	ok	ok	zr
+rorv x3, x4, xzr	ok	ok	zr
+lsl w6, w7, wzr	ok	ok	zr
+lsl x9, x10, xzr	ok	ok	zr
+lsr w12, w13, wzr	ok	ok	zr
+lsr x15, x16, xzr	ok	ok	zr
+asr w18, w19, wzr	ok	ok	zr
+asr x21, x22, xzr	ok	ok	zr
+ror wzr, w25, w26	ok	ok	zr
+ror w24, wzr, w26	ok	ok	zr
+ror w24, w25, wzr	ok	ok	zr
+ror xzr, x28, x29	ok	ok	zr
+ror x27, xzr, x29	ok	ok	zr
+ror x27, x28, xzr	ok	ok	zr
+madd wzr, w3, w7, w4	ok	ok	zr
+madd w1, wzr, w7, w4	ok	ok	zr
+madd w1, w3, wzr, w4	ok	ok	zr
+madd w1, w3, w7, wzr	ok	ok	zr
+madd xzr, x3, x7, x4	ok	ok	zr
+madd x1, xzr, x7, x4	ok	ok	zr
+madd x1, x3, xzr, x4	ok	ok	zr
+madd x1, x3, x7, xzr	ok	ok	zr
+msub wzr, w3, w7, w4	ok	ok	zr
+msub w1, wzr, w7, w4	ok	ok	zr
+msub w1, w3, wzr, w4	ok	ok	zr
+msub w1, w3, w7, wzr	ok	ok	zr
+msub xzr, x3, x7, x4	ok	ok	zr
+msub x1, xzr, x7, x4	ok	ok	zr
+msub x1, x3, xzr, x4	ok	ok	zr
+msub x1, x3, x7, xzr	ok	ok	zr
+smaddl xzr, w5, w2, x9	ok	ok	zr
+smaddl x3, wzr, w2, x9	ok	ok	zr
+smaddl x3, w5, wzr, x9	ok	ok	zr
+smaddl x3, w5, w2, xzr	ok	ok	zr
+smaddl xzr, wzr, w11, x12	ok	ok	zr
+smaddl xzr, w10, w11, xzr	ok	ok	zr
+smsubl xzr, w5, w2, x9	ok	ok	zr
+smsubl x3, wzr, w2, x9	ok	ok	zr
+smsubl x3, w5, wzr, x9	ok	ok	zr
+smsubl x3, w5, w2, xzr	ok	ok	zr
+smsubl xzr, wzr, w11, x12	ok	ok	zr
+smsubl xzr, w10, w11, xzr	ok	ok	zr
+umaddl xzr, w5, w2, x9	ok	ok	zr
+umaddl x3, wzr, w2, x9	ok	ok	zr
+umaddl x3, w5, wzr, x9	ok	ok	zr
+umaddl x3, w5, w2, xzr	ok	ok	zr
+umaddl xzr, wzr, w11, x12	ok	ok	zr
+umaddl xzr, w10, w11, xzr	ok	ok	zr
+umsubl xzr, w5, w2, x9	ok	ok	zr
+umsubl x3, wzr, w2, x9	ok	ok	zr
+umsubl x3, w5, wzr, x9	ok	ok	zr
+umsubl x3, w5, w2, xzr	ok	ok	zr
+umsubl xzr, wzr, w11, x12	ok	ok	zr
+umsubl xzr, w10, w11, xzr	ok	ok	zr
+smulh xzr, x29, x28	ok	ok	zr
+smulh x30, xzr, x28	ok	ok	zr
+smulh x30, x29, xzr	ok	ok	zr
+umulh xzr, x29, x28	ok	ok	zr
+umulh x30, xzr, x28	ok	ok	zr
+umulh x30, x29, xzr	ok	ok	zr
+mul wzr, w4, w5	ok	ok	zr
+mul w3, wzr, w5	ok	ok	zr
+mul w3, w4, wzr	ok	ok	zr
+mul xzr, x13, x14	ok	ok	zr
+mul x12, xzr, x14	ok	ok	zr
+mul x12, x13, xzr	ok	ok	zr
+mneg wzr, w22, w23	ok	ok	zr
+mneg w21, wzr, w23	ok	ok	zr
+mneg w21, w22, wzr	ok	ok	zr
+smull xzr, w13, w17	ok	ok	zr
+smull x11, wzr, w17	ok	ok	zr
+smull x11, w13, wzr	ok	ok	zr
+umull xzr, w13, w17	ok	ok	zr
+umull x11, wzr, w17	ok	ok	zr
+umull x11, w13, wzr	ok	ok	zr
+smnegl xzr, w13, w17	ok	ok	zr
+smnegl x11, wzr, w17	ok	ok	zr
+smnegl x11, w13, wzr	ok	ok	zr
+umnegl xzr, w13, w17	ok	ok	zr
+umnegl x11, wzr, w17	ok	ok	zr
+umnegl x11, w13, wzr	ok	ok	zr
+extr wzr, w5, w7, #0	ok	ok	zr
+extr w3, wzr, w7, #0	ok	ok	zr
+extr w3, w5, wzr, #0	ok	ok	zr
+extr xzr, x5, x7, #15	ok	ok	zr
+extr x3, xzr, x7, #15	ok	ok	zr
+extr x3, x5, xzr, #15	ok	ok	zr
+fcvtzs wzr, s5, #1	ok	ok	zr
+fcvtzs xzr, s5, #1	ok	ok	zr
+fcvtzs wzr, d5, #1	ok	ok	zr
+fcvtzs xzr, d5, #1	ok	ok	zr
+fcvtzu wzr, s5, #1	ok	ok	zr
+fcvtzu xzr, s5, #1	ok	ok	zr
+fcvtzu wzr, d5, #1	ok	ok	zr
+fcvtzu xzr, d5, #1	ok	ok	zr
+scvtf s23, wzr, #1	ok	ok	zr
+scvtf s23, xzr, #1	ok	ok	zr
+scvtf d23, wzr, #1	ok	ok	zr
+scvtf d23, xzr, #1	ok	ok	zr
+ucvtf s23, wzr, #1	ok	ok	zr
+ucvtf s23, xzr, #1	ok	ok	zr
+ucvtf d23, wzr, #1	ok	ok	zr
+ucvtf d23, xzr, #1	ok	ok	zr
+fcvtns wzr, s31	ok	ok	zr
+fcvtnu xzr, s0	ok	ok	zr
+fcvtps xzr, s20	ok	ok	zr
+fcvtpu wzr, s23	ok	ok	zr
+fcvtpu xzr, s3	ok	ok	zr
+fcvtms wzr, s3	ok	ok	zr
+fcvtms xzr, s5	ok	ok	zr
+fcvtmu wzr, s7	ok	ok	zr
+fcvtmu xzr, s9	ok	ok	zr
+fcvtzs wzr, s11	ok	ok	zr
+fcvtzs xzr, s13	ok	ok	zr
+fcvtzu wzr, s15	ok	ok	zr
+fcvtzu xzr, s16	ok	ok	zr
+scvtf s17, wzr	ok	ok	zr
+scvtf s19, xzr	ok	ok	zr
+ucvtf s21, wzr	ok	ok	zr
+fcvtas wzr, s26	ok	ok	zr
+fcvtas xzr, s28	ok	ok	zr
+fcvtau wzr, s30	ok	ok	zr
+fcvtns wzr, d31	ok	ok	zr
+fcvtnu xzr, d0	ok	ok	zr
+fcvtps xzr, d20	ok	ok	zr
+fcvtpu wzr, d23	ok	ok	zr
+fcvtpu xzr, d3	ok	ok	zr
+fcvtms wzr, d3	ok	ok	zr
+fcvtms xzr, d5	ok	ok	zr
+fcvtmu wzr, d7	ok	ok	zr
+fcvtmu xzr, d9	ok	ok	zr
+fcvtzs wzr, d11	ok	ok	zr
+fcvtzs xzr, d13	ok	ok	zr
+fcvtzu wzr, d15	ok	ok	zr
+fcvtzu xzr, d16	ok	ok	zr
+scvtf d17, wzr	ok	ok	zr
+scvtf d19, xzr	ok	ok	zr
+ucvtf d21, wzr	ok	ok	zr
+ucvtf d23, xzr	ok	ok	zr
+fcvtas wzr, d26	ok	ok	zr
+fcvtas xzr, d28	ok	ok	zr
+fcvtau wzr, d30	ok	ok	zr
+fmov wzr, s9	ok	ok	zr
+fmov s9, wzr	ok	ok	zr
+fmov xzr, d31	ok	ok	zr
+fmov d1, xzr	ok	ok	zr
+fmov xzr, v12.d[1]	ok	ok	zr
+fmov v1.d[1], xzr	ok	ok	zr
+ldr wzr, here	ok	ok	zr
+ldr xzr, there	ok	ok	zr
+stxrb wzr, w2, [x3, #0]	ok	ok	zr
+stxrb w1, wzr, [x3, #0]	ok	ok	zr
+stxrb w1, w2, [xzr, #0]	rej	rej	zr
+stxrh wzr, w3, [x4]	ok	ok	zr
+stxrh w2, wzr, [x4]	ok	ok	zr
+stxrh w2, w3, [xzr]	rej	rej	zr
+stxr wzr, wzr, [sp]	rej	ok	zr
+stxr wzr, x6, [x7]	ok	ok	zr
+stxr w5, xzr, [x7]	ok	ok	zr
+stxr w5, x6, [xzr]	rej	rej	zr
+ldxrb wzr, [x9]	ok	ok	zr
+ldxrb w7, [xzr]	rej	rej	zr
+ldxrh wzr, [xzr]	rej	rej	zr
+ldxr wzr, [sp]	ok	ok	zr
+ldxr xzr, [x11]	ok	ok	zr
+ldxr x10, [xzr]	rej	rej	zr
+stxp wzr, w12, w13, [x14]	ok	ok	zr
+stxp w11, wzr, w13, [x14]	ok	ok	zr
+stxp w11, w12, wzr, [x14]	ok	ok	zr
+stxp w11, w12, w13, [xzr]	rej	rej	zr
+stxp wzr, xzr, x14, [x15]	rej	ok	zr
+stxp wzr, x23, xzr, [x15]	rej	ok	zr
+stxp wzr, x23, x14, [xzr]	rej	rej	zr
+ldxp wzr, wzr, [sp]	ok	ok	zr
+ldxp xzr, x14, [x15]	ok	ok	zr
+ldxp x13, xzr, [x15]	ok	ok	zr
+ldxp x13, x14, [xzr]	rej	rej	zr
+stlxrb wzr, w15, [x16]	ok	ok	zr
+stlxrb w14, wzr, [x16]	ok	ok	zr
+stlxrb w14, w15, [xzr]	rej	rej	zr
+stlxrh wzr, w16, [x17,#0]	ok	ok	zr
+stlxrh w15, wzr, [x17,#0]	ok	ok	zr
+stlxrh w15, w16, [xzr,#0]	rej	rej	zr
+stlxr wzr, wzr, [sp]	rej	ok	zr
+stlxr wzr, x19, [x20]	ok	ok	zr
+stlxr w18, xzr, [x20]	ok	ok	zr
+stlxr w18, x19, [xzr]	rej	rej	zr
+ldaxrb wzr, [x21]	ok	ok	zr
+ldaxrb w19, [xzr]	rej	rej	zr
+ldaxrh wzr, [sp]	ok	ok	zr
+ldaxr wzr, [xzr]	rej	rej	zr
+ldaxr xzr, [x23]	ok	ok	zr
+ldaxr x21, [xzr]	rej	rej	zr
+stlxp wzr, wzr, w23, [x24]	rej	ok	zr
+stlxp wzr, w22, wzr, [x24]	rej	ok	zr
+stlxp wzr, w22, w23, [xzr]	rej	rej	zr
+stlxp wzr, x26, x27, [sp]	ok	ok	zr
+stlxp w25, xzr, x27, [sp]	ok	ok	zr
+stlxp w25, x26, xzr, [sp]	ok	ok	zr
+ldaxp wzr, wzr, [sp]	ok	ok	zr
+ldaxp xzr, x28, [x30]	ok	ok	zr
+ldaxp x27, xzr, [x30]	ok	ok	zr
+ldaxp x27, x28, [xzr]	rej	rej	zr
+stlrb wzr, [sp]	ok	ok	zr
+stlrh wzr, [x0]	ok	ok	zr
+stlrh w28, [xzr]	rej	rej	zr
+stlr wzr, [xzr]	rej	rej	zr
+stlr xzr, [x2]	ok	ok	zr
+stlr x30, [xzr]	rej	rej	zr
+ldarb wzr, [sp]	ok	ok	zr
+ldarh wzr, [x0]	ok	ok	zr
+ldarh w30, [xzr]	rej	rej	zr
+ldar wzr, [xzr]	rej	rej	zr
+ldar xzr, [x2]	ok	ok	zr
+ldar x1, [xzr]	rej	rej	zr
+sturb wzr, [sp, #0]	ok	ok	zr
+sturh wzr, [xzr, #255]	rej	rej	zr
+stur wzr, [x0, #-256]	ok	ok	zr
+stur w16, [xzr, #-256]	rej	rej	zr
+stur xzr, [x14, #1]	ok	ok	zr
+stur x28, [xzr, #1]	rej	rej	zr
+ldurb wzr, [x20, #255]	ok	ok	zr
+ldurb w1, [xzr, #255]	rej	rej	zr
+ldurh wzr, [x1, #255]	ok	ok	zr
+ldurh w20, [xzr, #255]	rej	rej	zr
+ldur wzr, [sp, #255]	ok	ok	zr
+ldur xzr, [xzr, #255]	rej	rej	zr
+ldursb xzr, [x7, #-256]	ok	ok	zr
+ldursb x9, [xzr, #-256]	rej	rej	zr
+ldursh xzr, [x19, #-256]	ok	ok	zr
+ldursh x17, [xzr, #-256]	rej	rej	zr
+ldursw xzr, [x15, #-256]	ok	ok	zr
+ldursw x20, [xzr, #-256]	rej	rej	zr
+ldursb wzr, [x1, #-256]	ok	ok	zr
+ldursb w19, [xzr, #-256]	rej	rej	zr
+ldursh wzr, [x21, #-256]	ok	ok	zr
+ldursh w15, [xzr, #-256]	rej	rej	zr
+stur h12, [xzr, #-1]	rej	rej	zr
+stur s15, [xzr, #255]	rej	rej	zr
+stur d31, [xzr, #25]	rej	rej	zr
+stur q9, [xzr]	rej	rej	zr
+ldur h5, [xzr, #-256]	rej	rej	zr
+ldur s7, [xzr, #-1]	rej	rej	zr
+ldur d11, [xzr, #4]	rej	rej	zr
+ldur q13, [xzr, #2]	rej	rej	zr
+str w20, [xzr, #16380]	rej	rej	zr
+strh wzr, [x10, #14]	ok	ok	zr
+strh w20, [xzr, #14]	rej	rej	zr
+strb wzr, [x3, #4095]	ok	ok	zr
+strb w23, [xzr, #4095]	rej	rej	zr
+strb wzr, [xzr]	rej	rej	zr
+ldrb wzr, [sp, x5]	ok	ok	zr
+ldrb w3, [sp, xzr]	ok	ok	zr
+ldrb w9, [x27, xzr, lsl #0]	ok	ok	zr
+ldrsb wzr, [x30, x7]	ok	ok	zr
+ldrsb w10, [xzr, x7]	rej	rej	zr
+ldrsb w10, [x30, xzr]	ok	ok	zr
+ldrb wzr, [x29, x3, sxtx]	ok	ok	zr
+ldrb w11, [xzr, x3, sxtx]	rej	rej	zr
+ldrb w11, [x29, xzr, sxtx]	ok	ok	zr
+strb wzr, [x28, xzr, sxtx #0]	ok	ok	zr
+strb w12, [xzr, xzr, sxtx #0]	rej	rej	zr
+ldrb w14, [x26, wzr, uxtw]	ok	ok	zr
+ldrsb wzr, [x25, w7, uxtw #0]	ok	ok	zr
+ldrsb w15, [xzr, w7, uxtw #0]	rej	rej	zr
+ldrsb w15, [x25, wzr, uxtw #0]	ok	ok	zr
+ldrsb xzr, [x22, w10, sxtw #0]	ok	ok	zr
+ldrsb x18, [xzr, w10, sxtw #0]	rej	rej	zr
+ldrsb x18, [x22, wzr, sxtw #0]	ok	ok	zr
+ldrsh wzr, [sp, x5]	ok	ok	zr
+ldrsh w3, [sp, xzr]	ok	ok	zr
+ldrsh w9, [x27, xzr, lsl #0]	ok	ok	zr
+ldrh wzr, [x30, x7, lsl #1]	ok	ok	zr
+ldrh w10, [xzr, x7, lsl #1]	rej	rej	zr
+ldrh w10, [x30, xzr, lsl #1]	ok	ok	zr
+strh wzr, [x29, x3, sxtx]	ok	ok	zr
+strh w11, [xzr, x3, sxtx]	rej	rej	zr
+strh w11, [x29, xzr, sxtx]	ok	ok	zr
+ldrsh xzr, [x27, x5, sxtx #1]	ok	ok	zr
+ldrsh x13, [xzr, x5, sxtx #1]	rej	rej	zr
+ldrsh x13, [x27, xzr, sxtx #1]	ok	ok	zr
+ldrh w14, [x26, wzr, uxtw]	ok	ok	zr
+ldrsh w16, [x24, wzr, uxtw #1]	ok	ok	zr
+ldr s9, [xzr, x6, lsl #0]	rej	rej	zr
+ldr s9, [x27, xzr, lsl #0]	ok	ok	zr
+str s12, [xzr, xzr, sxtx #0]	rej	rej	zr
+str w14, [x26, wzr, uxtw]	ok	ok	zr
+ldr w15, [x25, wzr, uxtw #0]	ok	ok	zr
+ldrsw xzr, [x23, w9, sxtw]	ok	ok	zr
+ldrsw x17, [xzr, w9, sxtw]	rej	rej	zr
+ldrsw x17, [x23, wzr, sxtw]	ok	ok	zr
+ldr xzr, [sp, x5]	ok	ok	zr
+ldr x3, [sp, xzr]	ok	ok	zr
+str xzr, [x27, x6, lsl #0]	ok	ok	zr
+str x9, [xzr, x6, lsl #0]	rej	rej	zr
+str x9, [x27, xzr, lsl #0]	ok	ok	zr
+ldr d10, [xzr, x7, lsl #3]	rej	rej	zr
+ldr d10, [x30, xzr, lsl #3]	ok	ok	zr
+ldr x13, [x27, xzr, sxtx #3]	ok	ok	zr
+prfm pldl1keep, [x26, wzr, uxtw]	ok	ok	zr
+ldr x15, [x25, wzr, uxtw #0]	ok	ok	zr
+str d19, [xzr, wzr, sxtw #3]	rej	rej	zr
+ldr q3, [sp, xzr]	ok	ok	zr
+ldr q9, [x27, xzr, lsl #0]	ok	ok	zr
+str q11, [xzr, x3, sxtx]	rej	rej	zr
+str q11, [x29, xzr, sxtx]	ok	ok	zr
+ldr q14, [x26, wzr, uxtw]	ok	ok	zr
+str q18, [x22, wzr, sxtw #0]	ok	ok	zr
+strb wzr, [x2], #255	ok	ok	zr
+strb w9, [xzr], #255	rej	rej	zr
+strh wzr, [x2], #255	ok	ok	zr
+strh w9, [xzr], #255	rej	rej	zr
+str wzr, [sp], #255	ok	ok	zr
+str w20, [xzr], #1	rej	rej	zr
+str xzr, [xzr], #255	rej	rej	zr
+str x2, [xzr], #1	rej	rej	zr
+ldrb wzr, [x2], #255	ok	ok	zr
+ldrb w9, [xzr], #255	rej	rej	zr
+ldrh wzr, [x2], #255	ok	ok	zr
+ldrh w9, [xzr], #255	rej	rej	zr
+ldr wzr, [sp], #255	ok	ok	zr
+ldr w20, [xzr], #1	rej	rej	zr
+ldr xzr, [xzr], #255	rej	rej	zr
+ldr x2, [xzr], #1	rej	rej	zr
+ldrsb xzr, [xzr], #255	rej	rej	zr
+ldrsb x2, [xzr], #1	rej	rej	zr
+ldrsh xzr, [xzr], #255	rej	rej	zr
+ldrsh x2, [xzr], #1	rej	rej	zr
+ldrsw xzr, [xzr], #255	rej	rej	zr
+ldrsw x2, [xzr], #1	rej	rej	zr
+ldrsb wzr, [xzr], #255	rej	rej	zr
+ldrsb wzr, [x3], #1	ok	ok	zr
+ldrsb w2, [xzr], #1	rej	rej	zr
+ldrsh wzr, [xzr], #255	rej	rej	zr
+ldrsh wzr, [x3], #1	ok	ok	zr
+ldrsh w2, [xzr], #1	rej	rej	zr
+str b0, [xzr], #255	rej	rej	zr
+str h10, [xzr], #255	rej	rej	zr
+str s20, [xzr], #255	rej	rej	zr
+str d20, [xzr], #255	rej	rej	zr
+ldr b0, [xzr], #255	rej	rej	zr
+ldr h10, [xzr], #255	rej	rej	zr
+ldr s20, [xzr], #255	rej	rej	zr
+ldr d20, [xzr], #255	rej	rej	zr
+ldr q20, [xzr], #255	rej	rej	zr
+str q10, [xzr], #255	rej	rej	zr
+ldr xzr, [x4, #0]!	ok	ok	zr
+ldr x3, [xzr, #0]!	rej	rej	zr
+strb wzr, [x2, #255]!	ok	ok	zr
+strb w9, [xzr, #255]!	rej	rej	zr
+strh wzr, [x2, #255]!	ok	ok	zr
+strh w9, [xzr, #255]!	rej	rej	zr
+str wzr, [sp, #255]!	ok	ok	zr
+str w20, [xzr, #1]!	rej	rej	zr
+str xzr, [xzr, #255]!	rej	rej	zr
+str x2, [xzr, #1]!	rej	rej	zr
+ldrb wzr, [x2, #255]!	ok	ok	zr
+ldrb w9, [xzr, #255]!	rej	rej	zr
+ldrh wzr, [x2, #255]!	ok	ok	zr
+ldrh w9, [xzr, #255]!	rej	rej	zr
+ldr wzr, [sp, #255]!	ok	ok	zr
+ldr w20, [xzr, #1]!	rej	rej	zr
+ldrsb xzr, [xzr, #255]!	rej	rej	zr
+ldrsb x2, [xzr, #1]!	rej	rej	zr
+ldrsh xzr, [xzr, #255]!	rej	rej	zr
+ldrsh x2, [xzr, #1]!	rej	rej	zr
+ldrsw xzr, [xzr, #255]!	rej	rej	zr
+ldrsw x2, [xzr, #1]!	rej	rej	zr
+ldrsb wzr, [xzr, #255]!	rej	rej	zr
+ldrsb wzr, [x3, #1]!	ok	ok	zr
+ldrsb w2, [xzr, #1]!	rej	rej	zr
+ldrsh wzr, [xzr, #255]!	rej	rej	zr
+ldrsh wzr, [x3, #1]!	ok	ok	zr
+ldrsh w2, [xzr, #1]!	rej	rej	zr
+str b0, [xzr, #255]!	rej	rej	zr
+str h10, [xzr, #255]!	rej	rej	zr
+str s20, [xzr, #255]!	rej	rej	zr
+str d20, [xzr, #255]!	rej	rej	zr
+ldr b0, [xzr, #255]!	rej	rej	zr
+ldr h10, [xzr, #255]!	rej	rej	zr
+ldr s20, [xzr, #255]!	rej	rej	zr
+ldr d20, [xzr, #255]!	rej	rej	zr
+ldr q20, [xzr, #255]!	rej	rej	zr
+str q10, [xzr, #255]!	rej	rej	zr
+sttrb wzr, [sp, #0]	ok	ok	zr
+sttrh wzr, [xzr, #255]	rej	rej	zr
+sttr wzr, [x0, #-256]	ok	ok	zr
+sttr w16, [xzr, #-256]	rej	rej	zr
+sttr xzr, [x14, #1]	ok	ok	zr
+sttr x28, [xzr, #1]	rej	rej	zr
+ldtrb wzr, [x20, #255]	ok	ok	zr
+ldtrb w1, [xzr, #255]	rej	rej	zr
+ldtrh wzr, [x1, #255]	ok	ok	zr
+ldtrh w20, [xzr, #255]	rej	rej	zr
+ldtr wzr, [sp, #255]	ok	ok	zr
+ldtr xzr, [xzr, #255]	rej	rej	zr
+ldtrsb xzr, [x7, #-256]	ok	ok	zr
+ldtrsb x9, [xzr, #-256]	rej	rej	zr
+ldtrsh xzr, [x19, #-256]	ok	ok	zr
+ldtrsh x17, [xzr, #-256]	rej	rej	zr
+ldtrsw xzr, [x15, #-256]	ok	ok	zr
+ldtrsw x20, [xzr, #-256]	rej	rej	zr
+ldtrsb wzr, [x1, #-256]	ok	ok	zr
+ldtrsb w19, [xzr, #-256]	rej	rej	zr
+ldtrsh wzr, [x21, #-256]	ok	ok	zr
+ldtrsh w15, [xzr, #-256]	rej	rej	zr
+ldp wzr, w5, [sp]	ok	ok	zr
+ldp w3, wzr, [sp]	ok	ok	zr
+stp wzr, wzr, [sp, #252]	ok	ok	zr
+ldpsw xzr, x10, [sp, #4]	ok	ok	zr
+ldpsw x9, xzr, [sp, #4]	ok	ok	zr
+ldpsw x9, x10, [xzr, #-256]	rej	rej	zr
+ldp x21, x29, [xzr, #504]	rej	rej	zr
+ldp s1, s2, [xzr, #44]	rej	rej	zr
+stp d3, d5, [xzr, #504]	rej	rej	zr
+ldp d2, d3, [xzr, #-8]	rej	rej	zr
+ldp q23, q29, [xzr, #-1024]	rej	rej	zr
+ldp wzr, w5, [sp], #0	ok	ok	zr
+ldp w3, wzr, [sp], #0	ok	ok	zr
+stp wzr, wzr, [sp], #252	ok	ok	zr
+ldpsw xzr, x10, [sp], #4	ok	ok	zr
+ldpsw x9, xzr, [sp], #4	ok	ok	zr
+ldpsw x9, x10, [xzr], #-256	rej	rej	zr
+ldp x21, x29, [xzr], #504	rej	rej	zr
+ldp s1, s2, [xzr], #44	rej	rej	zr
+stp d3, d5, [xzr], #504	rej	rej	zr
+ldp d2, d3, [xzr], #-8	rej	rej	zr
+ldp q23, q29, [xzr], #-1024	rej	rej	zr
+ldp wzr, w5, [sp, #0]!	ok	ok	zr
+ldp w3, wzr, [sp, #0]!	ok	ok	zr
+stp wzr, wzr, [sp, #252]!	ok	ok	zr
+ldpsw xzr, x10, [sp, #4]!	ok	ok	zr
+ldpsw x9, xzr, [sp, #4]!	ok	ok	zr
+ldpsw x9, x10, [xzr, #-256]!	rej	rej	zr
+ldp xzr, x29, [x2, #504]!	ok	ok	zr
+ldp x21, xzr, [x2, #504]!	ok	ok	zr
+ldp x21, x29, [xzr, #504]!	rej	rej	zr
+ldp s1, s2, [xzr, #44]!	rej	rej	zr
+stp d3, d5, [xzr, #504]!	rej	rej	zr
+ldp d2, d3, [xzr, #-8]!	rej	rej	zr
+ldp q23, q29, [xzr, #-1024]!	rej	rej	zr
+ldnp wzr, w5, [sp]	ok	ok	zr
+ldnp w3, wzr, [sp]	ok	ok	zr
+stnp wzr, wzr, [sp, #252]	ok	ok	zr
+ldnp xzr, x29, [x2, #504]	ok	ok	zr
+ldnp x21, xzr, [x2, #504]	ok	ok	zr
+ldnp x21, x29, [xzr, #504]	rej	rej	zr
+ldnp s1, s2, [xzr, #44]	rej	rej	zr
+stnp d3, d5, [xzr, #504]	rej	rej	zr
+ldnp d2, d3, [xzr, #-8]	rej	rej	zr
+ldnp q23, q29, [xzr, #-1024]	rej	rej	zr
+orr wzr, w9, #0xffff0000	rej	rej	zr
+orr w3, wzr, #0xffff0000	ok	ok	zr
+and wzr, w15, #0x80008000	rej	rej	zr
+and w14, wzr, #0x80008000	ok	ok	zr
+eor wzr, w6, #0xe0e0e0e0	rej	rej	zr
+eor w3, wzr, #0xe0e0e0e0	ok	ok	zr
+ands wzr, wzr, #0xcccccccc	ok	ok	zr
+ands w19, wzr, #0x33333333	ok	ok	zr
+tst wzr, #0xaaaaaaaa	ok	ok	zr
+eor xzr, x5, #0xffffffffc000000	rej	rej	zr
+eor x3, xzr, #0xffffffffc000000	ok	ok	zr
+and xzr, x10, #0x00007fffffffffff	rej	rej	zr
+and x9, xzr, #0x00007fffffffffff	ok	ok	zr
+orr xzr, x12, #0x8000000000000fff	rej	rej	zr
+orr x11, xzr, #0x8000000000000fff	ok	ok	zr
+ands xzr, xzr, #0xcccccccccccccccc	ok	ok	zr
+ands x19, xzr, #0x3333333333333333	ok	ok	zr
+tst xzr, #0xaaaaaaaaaaaaaaaa	ok	ok	zr
+and wzr, w23, w21	ok	ok	zr
+and w12, wzr, w21	ok	ok	zr
+and w12, w23, wzr	ok	ok	zr
+and xzr, x5, x7, lsl #63	ok	ok	zr
+and x3, xzr, x7, lsl #63	ok	ok	zr
+and x3, x5, xzr, lsl #63	ok	ok	zr
+bic xzr, x20, x14, lsl #47	ok	ok	zr
+bic x13, xzr, x14, lsl #47	ok	ok	zr
+bic x13, x20, xzr, lsl #47	ok	ok	zr
+bic wzr, w7, w9	ok	ok	zr
+bic w2, wzr, w9	ok	ok	zr
+bic w2, w7, wzr	ok	ok	zr
+orr wzr, w7, w0, asr #31	ok	ok	zr
+orr w2, wzr, w0, asr #31	ok	ok	zr
+orr w2, w7, wzr, asr #31	ok	ok	zr
+orr xzr, x9, x10, lsl #12	ok	ok	zr
+orr x8, xzr, x10, lsl #12	ok	ok	zr
+orr x8, x9, xzr, lsl #12	ok	ok	zr
+orn xzr, x5, x7, asr #0	ok	ok	zr
+orn x3, xzr, x7, asr #0	ok	ok	zr
+orn x3, x5, xzr, asr #0	ok	ok	zr
+orn wzr, w5, w29	ok	ok	zr
+orn w2, wzr, w29	ok	ok	zr
+orn w2, w5, wzr	ok	ok	zr
+ands wzr, wzr, w9, lsl #1	ok	ok	zr
+ands w7, wzr, wzr, lsl #1	ok	ok	zr
+ands xzr, x5, x20, ror #63	ok	ok	zr
+ands x3, xzr, x20, ror #63	ok	ok	zr
+ands x3, x5, xzr, ror #63	ok	ok	zr
+bics wzr, w5, w7, lsl #0	ok	ok	zr
+bics w3, wzr, w7, lsl #0	ok	ok	zr
+bics w3, w5, wzr, lsl #0	ok	ok	zr
+bics xzr, xzr, x3, lsl #1	ok	ok	zr
+bics x3, xzr, xzr, lsl #1	ok	ok	zr
+tst w3, wzr, lsl #31	ok	ok	zr
+tst x2, xzr, asr #0	ok	ok	zr
+mov x3, xzr	ok	ok	zr
+mov w3, wzr	ok	ok	zr
+movz wzr, #65535, lsl #0	ok	ok	zr
+movn wzr, #1234, lsl #0	ok	ok	zr
+sysl xzr, #7, c5, c9, #7	ok	ok	zr
+ic ivau, xzr	ok	ok	zr
+tbz xzr, #0, somewhere	ok	ok	zr
+tbnz xzr, #45, nowhere	ok	ok	zr
+tbnz wzr, #2, there	ok	ok	zr
+tbz wzr, #12, anywhere	ok	ok	zr
+br xzr	ok	ok	zr
+ret xzr	ok	ok	zr
+crc32h w3, w5, wzr	ok	ok	zr
+crc32cw w11, w13, wzr	ok	ok	zr
+crc32cx w19, w23, xzr	ok	ok	zr
+ldrsw xzr, some_label	ok	ok	zr
+ins v2.b[2], wzr	ok	ok	zr
+ins v1.d[1], xzr	ok	ok	zr
+smov wzr, v0.b[15]	ok	ok	zr
+smov xzr, v0.b[15]	ok	ok	zr
+umov wzr, v0.b[15]	ok	ok	zr
+umov xzr, v18.d[1]	ok	ok	zr
+dup v1.8b, wzr	ok	ok	zr
+dup v5.2d, xzr	ok	ok	zr
+st1 { v0.16b }, [xzr]	rej	rej	zr
+st1 { v0.16b, v1.16b }, [xzr]	rej	rej	zr
+st1 { v0.16b, v1.16b, v2.16b }, [xzr]	rej	rej	zr
+st1 { v0.16b, v1.16b, v2.16b, v3.16b }, [xzr]	rej	rej	zr
+st2 { v0.16b, v1.16b }, [xzr]	rej	rej	zr
+st3 { v0.16b, v1.16b, v2.16b }, [xzr]	rej	rej	zr
+ld1 { v0.16b }, [xzr]	rej	rej	zr
+ld1 { v0.16b, v1.16b }, [xzr]	rej	rej	zr
+ld1 { v0.16b, v1.16b, v2.16b }, [xzr]	rej	rej	zr
+ld1 { v0.16b, v1.16b, v2.16b, v3.16b }, [xzr]	rej	rej	zr
+ld2 { v0.16b, v1.16b }, [xzr]	rej	rej	zr
+ld3 { v0.16b, v1.16b, v2.16b }, [xzr]	rej	rej	zr
+ld4 { v0.16b, v1.16b, v2.16b, v3.16b }, [xzr]	rej	rej	zr
+ld1r { v0.16b }, [xzr]	rej	rej	zr
+ld2r { v0.16b, v1.16b }, [xzr]	rej	rej	zr
+ld3r { v0.16b, v1.16b, v2.16b }, [xzr]	rej	rej	zr
+ld4r { v0.16b, v1.16b, v2.16b, v3.16b }, [xzr]	rej	rej	zr
+ld1 { v0.b }[9], [xzr]	rej	rej	zr
+ld1 { v15.h }[7], [xzr]	rej	rej	zr
+ld1 { v0.d }[1], [xzr]	rej	rej	zr
+ld2 { v0.b, v1.b }[9], [xzr]	rej	rej	zr
+ld2 { v15.h, v16.h }[7], [xzr]	rej	rej	zr
+ld2 { v0.d, v1.d }[1], [xzr]	rej	rej	zr
+ld3 { v0.b, v1.b, v2.b }[9], [xzr]	rej	rej	zr
+ld3 { v15.h, v16.h, v17.h }[7], [xzr]	rej	rej	zr
+ld3 { v0.d, v1.d, v2.d }[1], [xzr]	rej	rej	zr
+ld4 { v0.b, v1.b, v2.b, v3.b }[9], [xzr]	rej	rej	zr
+ld4 { v15.h, v16.h, v17.h, v18.h }[7], [xzr]	rej	rej	zr
+ld4 { v0.d, v1.d, v2.d, v3.d }[1], [xzr]	rej	rej	zr
+st1 { v0.b }[9], [xzr]	rej	rej	zr
+st1 { v15.h }[7], [xzr]	rej	rej	zr
+st1 { v0.d }[1], [xzr]	rej	rej	zr
+st2 { v0.b, v1.b }[9], [xzr]	rej	rej	zr
+st2 { v15.h, v16.h }[7], [xzr]	rej	rej	zr
+st2 { v0.d, v1.d }[1], [xzr]	rej	rej	zr
+st3 { v0.b, v1.b, v2.b }[9], [xzr]	rej	rej	zr
+st3 { v15.h, v16.h, v17.h }[7], [xzr]	rej	rej	zr
+st3 { v0.d, v1.d, v2.d }[1], [xzr]	rej	rej	zr
+st4 { v0.b, v1.b, v2.b, v3.b }[9], [xzr]	rej	rej	zr
+st4 { v15.h, v16.h, v17.h, v18.h }[7], [xzr]	rej	rej	zr
+st4 { v0.d, v1.d, v2.d, v3.d }[1], [xzr]	rej	rej	zr
+ld1r { v0.16b }, [xzr], #1	rej	rej	zr
+ld1r { v0.8b }, [xzr], x0	rej	rej	zr
+ld1r { v0.8b }, [x0], xzr	ok	rej	zr
+ld2r { v0.16b, v1.16b }, [xzr], #2	rej	rej	zr
+ld2r { v0.8b, v1.8b }, [xzr], x6	rej	rej	zr
+ld2r { v0.8b, v1.8b }, [x0], xzr	ok	rej	zr
+ld3r { v0.16b, v1.16b, v2.16b }, [xzr], x9	rej	rej	zr
+ld3r { v0.16b, v1.16b, v2.16b }, [x0], xzr	ok	rej	zr
+ld3r { v0.8b, v1.8b, v2.8b }, [xzr], #3	rej	rej	zr
+ld4r { v0.16b, v1.16b, v2.16b, v3.16b }, [xzr], #4	rej	rej	zr
+ld4r { v0.8b, v1.8b, v2.8b, v3.8b }, [xzr], x5	rej	rej	zr
+ld4r { v0.8b, v1.8b, v2.8b, v3.8b }, [x0], xzr	ok	rej	zr
+ld1 { v0.b }[9], [xzr], #1	rej	rej	zr
+ld1 { v15.h }[7], [xzr], x9	rej	rej	zr
+ld1 { v15.h }[7], [x15], xzr	ok	rej	zr
+ld1 { v31.s }[3], [sp], xzr	ok	rej	zr
+ld1 { v0.d }[1], [xzr], #8	rej	rej	zr
+ld2 { v0.b, v1.b }[9], [xzr], x3	rej	rej	zr
+ld2 { v0.b, v1.b }[9], [x0], xzr	ok	rej	zr
+ld2 { v15.h, v16.h }[7], [xzr], #4	rej	rej	zr
+ld2 { v0.d, v1.d }[1], [xzr], x0	rej	rej	zr
+ld2 { v0.d, v1.d }[1], [x0], xzr	ok	rej	zr
+ld3 { v0.b, v1.b, v2.b }[9], [xzr], #3	rej	rej	zr
+ld3 { v15.h, v16.h, v17.h }[7], [xzr], #6	rej	rej	zr
+ld3 { v31.s, v0.s, v1.s }[3], [sp], xzr	ok	rej	zr
+ld3 { v0.d, v1.d, v2.d }[1], [xzr], x6	rej	rej	zr
+ld3 { v0.d, v1.d, v2.d }[1], [x0], xzr	ok	rej	zr
+ld4 { v0.b, v1.b, v2.b, v3.b }[9], [xzr], x5	rej	rej	zr
+ld4 { v0.b, v1.b, v2.b, v3.b }[9], [x0], xzr	ok	rej	zr
+ld4 { v15.h, v16.h, v17.h, v18.h }[7], [xzr], x7	rej	rej	zr
+ld4 { v15.h, v16.h, v17.h, v18.h }[7], [x15], xzr	ok	rej	zr
+ld4 { v0.d, v1.d, v2.d, v3.d }[1], [xzr], #32	rej	rej	zr
+st1 { v0.b }[9], [xzr], #1	rej	rej	zr
+st1 { v15.h }[7], [xzr], x9	rej	rej	zr
+st1 { v15.h }[7], [x15], xzr	ok	rej	zr
+st1 { v31.s }[3], [sp], xzr	ok	rej	zr
+st1 { v0.d }[1], [xzr], #8	rej	rej	zr
+st2 { v0.b, v1.b }[9], [xzr], x3	rej	rej	zr
+st2 { v0.b, v1.b }[9], [x0], xzr	ok	rej	zr
+st2 { v15.h, v16.h }[7], [xzr], #4	rej	rej	zr
+st2 { v0.d, v1.d }[1], [xzr], x0	rej	rej	zr
+st2 { v0.d, v1.d }[1], [x0], xzr	ok	rej	zr
+st3 { v0.b, v1.b, v2.b }[9], [xzr], #3	rej	rej	zr
+st3 { v15.h, v16.h, v17.h }[7], [xzr], #6	rej	rej	zr
+st3 { v31.s, v0.s, v1.s }[3], [sp], xzr	ok	rej	zr
+st3 { v0.d, v1.d, v2.d }[1], [xzr], x6	rej	rej	zr
+st3 { v0.d, v1.d, v2.d }[1], [x0], xzr	ok	rej	zr
+st4 { v0.b, v1.b, v2.b, v3.b }[9], [xzr], x5	rej	rej	zr
+st4 { v0.b, v1.b, v2.b, v3.b }[9], [x0], xzr	ok	rej	zr
+st4 { v15.h, v16.h, v17.h, v18.h }[7], [xzr], x7	rej	rej	zr
+st4 { v15.h, v16.h, v17.h, v18.h }[7], [x15], xzr	ok	rej	zr
+st4 { v0.d, v1.d, v2.d, v3.d }[1], [xzr], #32	rej	rej	zr
+ld1 { v0.16b }, [xzr], x1	rej	rej	zr
+ld1 { v0.16b }, [x0], xzr	ok	rej	zr
+ld1 { v0.2d }, [xzr], #16	rej	rej	zr
+ld1 { v0.16b, v1.16b }, [xzr], x1	rej	rej	zr
+ld1 { v0.16b, v1.16b }, [x0], xzr	ok	rej	zr
+ld1 { v0.2d, v1.2d }, [xzr], #32	rej	rej	zr
+ld1 { v0.16b, v1.16b, v2.16b }, [xzr], x1	rej	rej	zr
+ld1 { v0.16b, v1.16b, v2.16b }, [x0], xzr	ok	rej	zr
+ld1 { v0.2d, v1.2d, v2.2d }, [xzr], #48	rej	rej	zr
+ld1 { v0.16b, v1.16b, v2.16b, v3.16b }, [xzr], x1	rej	rej	zr
+ld1 { v0.16b, v1.16b, v2.16b, v3.16b }, [x0], xzr	ok	rej	zr
+ld1 { v0.2d, v1.2d, v2.2d, v3.2d }, [xzr], #64	rej	rej	zr
+ld2 { v0.16b, v1.16b }, [xzr], x1	rej	rej	zr
+ld2 { v0.16b, v1.16b }, [x0], xzr	ok	rej	zr
+ld2 { v0.2d, v1.2d }, [xzr], #32	rej	rej	zr
+ld3 { v0.16b, v1.16b, v2.16b }, [xzr], x1	rej	rej	zr
+ld3 { v0.16b, v1.16b, v2.16b }, [x0], xzr	ok	rej	zr
+ld3 { v0.2d, v1.2d, v2.2d }, [xzr], #48	rej	rej	zr
+ld4 { v0.16b, v1.16b, v2.16b, v3.16b }, [xzr], x1	rej	rej	zr
+ld4 { v0.16b, v1.16b, v2.16b, v3.16b }, [x0], xzr	ok	rej	zr
+ld4 { v0.2d, v1.2d, v2.2d, v3.2d }, [xzr], #64	rej	rej	zr
+st1 { v0.16b }, [xzr], x1	rej	rej	zr
+st1 { v0.16b }, [x0], xzr	ok	rej	zr
+st1 { v0.2d }, [xzr], #16	rej	rej	zr
+st1 { v0.16b, v1.16b }, [xzr], x1	rej	rej	zr
+st1 { v0.16b, v1.16b }, [x0], xzr	ok	rej	zr
+st1 { v0.2d, v1.2d }, [xzr], #32	rej	rej	zr
+st1 { v0.16b, v1.16b, v2.16b }, [xzr], x1	rej	rej	zr
+st1 { v0.16b, v1.16b, v2.16b }, [x0], xzr	ok	rej	zr
+st1 { v0.2d, v1.2d, v2.2d }, [xzr], #48	rej	rej	zr
+st1 { v0.16b, v1.16b, v2.16b, v3.16b }, [xzr], x1	rej	rej	zr
+st1 { v0.16b, v1.16b, v2.16b, v3.16b }, [x0], xzr	ok	rej	zr
+st1 { v0.2d, v1.2d, v2.2d, v3.2d }, [xzr], #64	rej	rej	zr
+st2 { v0.16b, v1.16b }, [xzr], x1	rej	rej	zr
+st2 { v0.16b, v1.16b }, [x0], xzr	ok	rej	zr
+st2 { v0.2d, v1.2d }, [xzr], #32	rej	rej	zr
+st3 { v0.16b, v1.16b, v2.16b }, [xzr], x1	rej	rej	zr
+st3 { v0.16b, v1.16b, v2.16b }, [x0], xzr	ok	rej	zr
+st3 { v0.2d, v1.2d, v2.2d }, [xzr], #48	rej	rej	zr
+st4 { v0.16b, v1.16b, v2.16b, v3.16b }, [xzr], x1	rej	rej	zr
+st4 { v0.16b, v1.16b, v2.16b, v3.16b }, [x0], xzr	ok	rej	zr
+st4 { v0.2d, v1.2d, v2.2d, v3.2d }, [xzr], #64	rej	rej	zr
+ldr b0, [xzr, x1]	rej	rej	zr
+ldr b0, [x0, xzr]	ok	ok	zr
+ldr h0, [xzr, x1]	rej	rej	zr
+ldr h0, [x0, xzr]	ok	ok	zr
+ldr b0, [xzr, w1, sxtw]	rej	rej	zr
+ldr b0, [x0, wzr, sxtw]	ok	ok	zr
+ldr h0, [x0, wzr, sxtw]	ok	ok	zr
+ldr s0, [x0, wzr, sxtw]	ok	ok	zr
+ldr d0, [x0, wzr, sxtw]	ok	ok	zr
+stnp s0, s1, [xzr, #16]	rej	rej	zr
+stnp q0, q1, [xzr, #16]	rej	rej	zr
+stp s0, s1, [xzr, #16]	rej	rej	zr
+stp q0, q1, [xzr, #16]	rej	rej	zr
+stp s0, s1, [xzr], #16	rej	rej	zr
+stp q0, q1, [xzr], #16	rej	rej	zr
+stp s0, s1, [xzr, #16]!	rej	rej	zr
+stp q0, q1, [xzr, #16]!	rej	rej	zr
+str b0, [xzr, #16]	rej	rej	zr
+str h0, [xzr, #16]	rej	rej	zr
+str s0, [xzr, #16]	rej	rej	zr
+str d0, [xzr, #16]	rej	rej	zr
+str b0, [xzr, x1]	rej	rej	zr
+str b0, [x0, xzr]	ok	ok	zr
+str h0, [xzr, x1]	rej	rej	zr
+str h0, [x0, xzr]	ok	ok	zr
+str s0, [x0, xzr]	ok	ok	zr
+str d0, [x0, xzr]	ok	ok	zr
+str b0, [xzr, w1, sxtw]	rej	rej	zr
+str b0, [x0, wzr, sxtw]	ok	ok	zr
+str h0, [x0, wzr, sxtw]	ok	ok	zr
+str s0, [x0, wzr, sxtw]	ok	ok	zr
+str d0, [x0, wzr, sxtw]	ok	ok	zr
+rprfm #0, xzr, [x0]	ok	ok	zr
+rprfm #0, x0, [xzr]	rej	rej	zr
+blr xzr	ok	ok	zr
+add za.s[wzr, 0, vgx2], {z0.s, z1.s}	rej	rej	zr
+add za.s[wzr, 0, vgx2], {z0.s, z1.s}, z0.s	rej	rej	zr
+add za.s[wzr, 0, vgx2], {z0.s, z1.s}, {z0.s, z1.s}	rej	rej	zr
+add za.s[wzr, 0, vgx4], {z0.s - z3.s}	rej	rej	zr
+add za.s[wzr, 0, vgx4], {z0.s - z3.s}, z0.s	rej	rej	zr
+add za.s[wzr, 0, vgx4], {z0.s-z3.s}, {z0.s-z3.s}	rej	rej	zr
+bfdot za.s[wzr, 0, vgx2], {z0.h, z1.h}, z0.h	rej	rej	zr
+bfdot za.s[wzr, 0, vgx2], {z0.h, z1.h}, z0.h[0]	rej	rej	zr
+bfdot za.s[wzr, 0, vgx2], {z0.h, z1.h}, {z0.h, z1.h}	rej	rej	zr
+bfdot za.s[wzr, 0, vgx4], {z0.h - z3.h}, z0.h	rej	rej	zr
+bfdot za.s[wzr, 0, vgx4], {z0.h - z3.h}, z0.h[0]	rej	rej	zr
+bfdot za.s[wzr, 0, vgx4], {z0.h - z3.h}, {z0.h - z3.h}	rej	rej	zr
+bfmlal za.s[wzr, 0:1], z0.h, z0.h	rej	rej	zr
+bfmlal za.s[wzr, 0:1], z0.h, z0.h[0]	rej	rej	zr
+bfmlal za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, z0.h	rej	rej	zr
+bfmlal za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, z0.h[0]	rej	rej	zr
+bfmlal za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, {z0.h, z1.h}	rej	rej	zr
+bfmlal za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, z0.h	rej	rej	zr
+bfmlal za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, z0.h[0]	rej	rej	zr
+bfmlal za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, {z0.h - z3.h}	rej	rej	zr
+bfmlsl za.s[wzr, 0:1], z0.h, z0.h	rej	rej	zr
+bfmlsl za.s[wzr, 0:1], z0.h, z0.h[0]	rej	rej	zr
+bfmlsl za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, z0.h	rej	rej	zr
+bfmlsl za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, z0.h[0]	rej	rej	zr
+bfmlsl za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, {z0.h, z1.h}	rej	rej	zr
+bfmlsl za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, z0.h	rej	rej	zr
+bfmlsl za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, z0.h[0]	rej	rej	zr
+bfmlsl za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, {z0.h - z3.h}	rej	rej	zr
+bfvdot za.s[wzr, 0, vgx2], {z0.h, z1.h}, z0.h[0]	rej	rej	zr
+fadd za.d[wzr, 0, vgx2], {z0.d, z1.d}	rej	rej	zr
+fadd za.d[wzr, 0, vgx4], {z0.d - z3.d}	rej	rej	zr
+fdot za.s[wzr, 0, vgx2], {z0.h, z1.h}, z0.h	rej	rej	zr
+fdot za.s[wzr, 0, vgx2], {z0.h, z1.h}, z0.h[0]	rej	rej	zr
+fdot za.s[wzr, 0, vgx2], {z0.h, z1.h}, {z0.h, z1.h}	rej	rej	zr
+fdot za.s[wzr, 0, vgx4], {z0.h - z3.h}, z0.h	rej	rej	zr
+fdot za.s[wzr, 0, vgx4], {z0.h - z3.h}, z0.h[0]	rej	rej	zr
+fdot za.s[wzr, 0, vgx4], {z0.h - z3.h}, {z0.h - z3.h}	rej	rej	zr
+fmla za.d[wzr, 0, vgx2], {z0.d, z1.d}, z0.d	rej	rej	zr
+fmla za.d[wzr, 0, vgx2], {z0.d, z1.d}, z0.d[0]	rej	rej	zr
+fmla za.d[wzr, 0, vgx2], {z0.d, z1.d}, {z0.d, z1.d}	rej	rej	zr
+fmla za.s[wzr, 0, vgx2], {z0.s, z1.s}, z0.s[0]	rej	rej	zr
+fmla za.d[wzr, 0, vgx4], {z0.d - z3.d}, z0.d	rej	rej	zr
+fmla za.d[wzr, 0, vgx4], {z0.d - z3.d}, z0.d[0]	rej	rej	zr
+fmla za.d[wzr, 0, vgx4], {z0.d - z3.d}, {z0.d - z3.d}	rej	rej	zr
+fmla za.s[wzr, 0, vgx4], {z0.s - z3.s}, z0.s[0]	rej	rej	zr
+fmlal za.s[wzr, 0:1], z0.h, z0.h	rej	rej	zr
+fmlal za.s[wzr, 0:1], z0.h, z0.h[0]	rej	rej	zr
+fmlal za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, z0.h	rej	rej	zr
+fmlal za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, z0.h[0]	rej	rej	zr
+fmlal za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, {z0.h, z1.h}	rej	rej	zr
+fmlal za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, z0.h	rej	rej	zr
+fmlal za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, z0.h[0]	rej	rej	zr
+fmlal za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, {z0.h - z3.h}	rej	rej	zr
+fmls za.d[wzr, 0, vgx2], {z0.d, z1.d}, z0.d	rej	rej	zr
+fmls za.d[wzr, 0, vgx2], {z0.d, z1.d}, z0.d[0]	rej	rej	zr
+fmls za.d[wzr, 0, vgx2], {z0.d, z1.d}, {z0.d, z1.d}	rej	rej	zr
+fmls za.s[wzr, 0, vgx2], {z0.s, z1.s}, z0.s[0]	rej	rej	zr
+fmls za.d[wzr, 0, vgx4], {z0.d - z3.d}, z0.d	rej	rej	zr
+fmls za.d[wzr, 0, vgx4], {z0.d - z3.d}, z0.d[0]	rej	rej	zr
+fmls za.d[wzr, 0, vgx4], {z0.d - z3.d}, {z0.d - z3.d}	rej	rej	zr
+fmls za.s[wzr, 0, vgx4], {z0.s - z3.s}, z0.s[0]	rej	rej	zr
+fmlsl za.s[wzr, 0:1], z0.h, z0.h	rej	rej	zr
+fmlsl za.s[wzr, 0:1], z0.h, z0.h[0]	rej	rej	zr
+fmlsl za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, z0.h	rej	rej	zr
+fmlsl za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, z0.h[0]	rej	rej	zr
+fmlsl za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, {z0.h, z1.h}	rej	rej	zr
+fmlsl za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, z0.h	rej	rej	zr
+fmlsl za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, z0.h[0]	rej	rej	zr
+fmlsl za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, {z0.h - z3.h}	rej	rej	zr
+fsub za.d[wzr, 0, vgx2], {z0.d, z1.d}	rej	rej	zr
+fsub za.d[wzr, 0, vgx4], {z0.d - z3.d}	rej	rej	zr
+fvdot za.s[wzr, 0, vgx2], {z0.h, z1.h}, z0.h[0]	rej	rej	zr
+ld1b {z0.b, z8.b}, pn8/z, [xzr, x0]	rej	rej	zr
+ld1b {z0.b, z8.b}, pn8/z, [x0, xzr]	ok	ok	zr
+ld1b {z0.b, z8.b}, pn8/z, [xzr]	rej	rej	zr
+ld1b {z0.b, z4.b, z8.b, z12.b}, pn8/z, [xzr, x0]	rej	rej	zr
+ld1b {z0.b, z4.b, z8.b, z12.b}, pn8/z, [x0, xzr]	ok	ok	zr
+ld1b {z0.b, z4.b, z8.b, z12.b}, pn8/z, [xzr]	rej	rej	zr
+ld1d {z0.d, z8.d}, pn8/z, [xzr, x0, lsl #3]	rej	rej	zr
+ld1d {z0.d, z8.d}, pn8/z, [x0, xzr, lsl #3]	ok	ok	zr
+ld1d {z0.d, z8.d}, pn8/z, [xzr]	rej	rej	zr
+ld1d {z0.d, z4.d, z8.d, z12.d}, pn8/z, [xzr, x0, lsl #3]	rej	rej	zr
+ld1d {z0.d, z4.d, z8.d, z12.d}, pn8/z, [x0, xzr, lsl #3]	ok	ok	zr
+ld1d {z0.d, z4.d, z8.d, z12.d}, pn8/z, [xzr]	rej	rej	zr
+ld1h {z0.h, z8.h}, pn8/z, [xzr, x0, lsl #1]	rej	rej	zr
+ld1h {z0.h, z8.h}, pn8/z, [x0, xzr, lsl #1]	ok	ok	zr
+ld1h {z0.h, z8.h}, pn8/z, [xzr]	rej	rej	zr
+ld1h {z0.h, z4.h, z8.h, z12.h}, pn8/z, [xzr, x0, lsl #1]	rej	rej	zr
+ld1h {z0.h, z4.h, z8.h, z12.h}, pn8/z, [x0, xzr, lsl #1]	ok	ok	zr
+ld1h {z0.h, z4.h, z8.h, z12.h}, pn8/z, [xzr]	rej	rej	zr
+ld1w {z0.s, z8.s}, pn8/z, [xzr, x0, lsl #2]	rej	rej	zr
+ld1w {z0.s, z8.s}, pn8/z, [x0, xzr, lsl #2]	ok	ok	zr
+ld1w {z0.s, z8.s}, pn8/z, [xzr]	rej	rej	zr
+ld1w {z0.s, z4.s, z8.s, z12.s}, pn8/z, [xzr, x0, lsl #2]	rej	rej	zr
+ld1w {z0.s, z4.s, z8.s, z12.s}, pn8/z, [x0, xzr, lsl #2]	ok	ok	zr
+ld1w {z0.s, z4.s, z8.s, z12.s}, pn8/z, [xzr]	rej	rej	zr
+ldnt1b {z0.b, z8.b}, pn8/z, [xzr, x0]	rej	rej	zr
+ldnt1b {z0.b, z8.b}, pn8/z, [x0, xzr]	ok	ok	zr
+ldnt1b {z0.b, z8.b}, pn8/z, [xzr]	rej	rej	zr
+ldnt1b {z0.b, z4.b, z8.b, z12.b}, pn8/z, [xzr, x0]	rej	rej	zr
+ldnt1b {z0.b, z4.b, z8.b, z12.b}, pn8/z, [x0, xzr]	ok	ok	zr
+ldnt1b {z0.b, z4.b, z8.b, z12.b}, pn8/z, [xzr]	rej	rej	zr
+ldnt1d {z0.d, z8.d}, pn8/z, [xzr, x0, lsl #3]	rej	rej	zr
+ldnt1d {z0.d, z8.d}, pn8/z, [x0, xzr, lsl #3]	ok	ok	zr
+ldnt1d {z0.d, z8.d}, pn8/z, [xzr]	rej	rej	zr
+ldnt1d {z0.d, z4.d, z8.d, z12.d}, pn8/z, [xzr, x0, lsl #3]	rej	rej	zr
+ldnt1d {z0.d, z4.d, z8.d, z12.d}, pn8/z, [x0, xzr, lsl #3]	ok	ok	zr
+ldnt1d {z0.d, z4.d, z8.d, z12.d}, pn8/z, [xzr]	rej	rej	zr
+ldnt1h {z0.h, z8.h}, pn8/z, [xzr, x0, lsl #1]	rej	rej	zr
+ldnt1h {z0.h, z8.h}, pn8/z, [x0, xzr, lsl #1]	ok	ok	zr
+ldnt1h {z0.h, z8.h}, pn8/z, [xzr]	rej	rej	zr
+ldnt1h {z0.h, z4.h, z8.h, z12.h}, pn8/z, [xzr, x0, lsl #1]	rej	rej	zr
+ldnt1h {z0.h, z4.h, z8.h, z12.h}, pn8/z, [x0, xzr, lsl #1]	ok	ok	zr
+ldnt1h {z0.h, z4.h, z8.h, z12.h}, pn8/z, [xzr]	rej	rej	zr
+ldnt1w {z0.s, z8.s}, pn8/z, [xzr, x0, lsl #2]	rej	rej	zr
+ldnt1w {z0.s, z8.s}, pn8/z, [x0, xzr, lsl #2]	ok	ok	zr
+ldnt1w {z0.s, z8.s}, pn8/z, [xzr]	rej	rej	zr
+ldnt1w {z0.s, z4.s, z8.s, z12.s}, pn8/z, [xzr, x0, lsl #2]	rej	rej	zr
+ldnt1w {z0.s, z4.s, z8.s, z12.s}, pn8/z, [x0, xzr, lsl #2]	ok	ok	zr
+ldnt1w {z0.s, z4.s, z8.s, z12.s}, pn8/z, [xzr]	rej	rej	zr
+ldr zt0, [xzr]	rej	rej	zr
+mova {z0.h, z1.h}, za0h.h[wzr, 0:1]	rej	rej	zr
+mov {z0.h, z1.h}, za0h.h[wzr, 0:1]	rej	rej	zr
+mova za0h.h[wzr, 0:1], {z0.h, z1.h}	rej	rej	zr
+mov za0h.h[wzr, 0:1], {z0.h, z1.h}	rej	rej	zr
+mova {z0.s, z1.s}, za0h.s[wzr, 0:1]	rej	rej	zr
+mov {z0.s, z1.s}, za0h.s[wzr, 0:1]	rej	rej	zr
+mova za0h.s[wzr, 0:1], {z0.s, z1.s}	rej	rej	zr
+mov za0h.s[wzr, 0:1], {z0.s, z1.s}	rej	rej	zr
+mova {z0.d, z1.d}, za0h.d[wzr, 0:1]	rej	rej	zr
+mov {z0.d, z1.d}, za0h.d[wzr, 0:1]	rej	rej	zr
+mova {z0.d, z1.d}, za.d[wzr, 0, vgx2]	rej	rej	zr
+mov {z0.d, z1.d}, za.d[wzr, 0, vgx2]	rej	rej	zr
+mova za0h.d[wzr, 0:1], {z0.d, z1.d}	rej	rej	zr
+mov za0h.d[wzr, 0:1], {z0.d, z1.d}	rej	rej	zr
+mova za.d[wzr, 0, vgx2], {z0.d, z1.d}	rej	rej	zr
+mov za.d[wzr, 0, vgx2], {z0.d, z1.d}	rej	rej	zr
+mova {z0.b, z1.b}, za0h.b[wzr, 0:1]	rej	rej	zr
+mov {z0.b, z1.b}, za0h.b[wzr, 0:1]	rej	rej	zr
+mova za0h.b[wzr, 0:1], {z0.b, z1.b}	rej	rej	zr
+mov za0h.b[wzr, 0:1], {z0.b, z1.b}	rej	rej	zr
+mova {z0.h - z3.h}, za0h.h[wzr, 0:3]	rej	rej	zr
+mov {z0.h - z3.h}, za0h.h[wzr, 0:3]	rej	rej	zr
+mova za0h.h[wzr, 0:3], {z0.h - z3.h}	rej	rej	zr
+mov za0h.h[wzr, 0:3], {z0.h - z3.h}	rej	rej	zr
+mova {z0.s - z3.s}, za0h.s[wzr, 0:3]	rej	rej	zr
+mov {z0.s - z3.s}, za0h.s[wzr, 0:3]	rej	rej	zr
+mova za0h.s[wzr, 0:3], {z0.s - z3.s}	rej	rej	zr
+mov za0h.s[wzr, 0:3], {z0.s - z3.s}	rej	rej	zr
+mova {z0.d - z3.d}, za0h.d[wzr, 0:3]	rej	rej	zr
+mov {z0.d - z3.d}, za0h.d[wzr, 0:3]	rej	rej	zr
+mova {z0.d - z3.d}, za.d[wzr, 0, vgx4]	rej	rej	zr
+mov {z0.d - z3.d}, za.d[wzr, 0, vgx4]	rej	rej	zr
+mova za0h.d[wzr, 0:3], {z0.d - z3.d}	rej	rej	zr
+mov za0h.d[wzr, 0:3], {z0.d - z3.d}	rej	rej	zr
+mova za.d[wzr, 0, vgx4], {z0.d - z3.d}	rej	rej	zr
+mov za.d[wzr, 0, vgx4], {z0.d - z3.d}	rej	rej	zr
+mova {z0.b - z3.b}, za0h.b[wzr, 0:3]	rej	rej	zr
+mov {z0.b - z3.b}, za0h.b[wzr, 0:3]	rej	rej	zr
+mova za0h.b[wzr, 0:3], {z0.b - z3.b}	rej	rej	zr
+mov za0h.b[wzr, 0:3], {z0.b - z3.b}	rej	rej	zr
+movt xzr, zt0[0]	ok	ok	zr
+movt zt0[0], xzr	ok	ok	zr
+sdot za.s[wzr, 0, vgx2], {z0.h, z1.h}, z0.h	rej	rej	zr
+sdot za.s[wzr, 0, vgx2], {z0.h, z1.h}, z0.h[0]	rej	rej	zr
+sdot za.s[wzr, 0, vgx2], {z0.h, z1.h}, {z0.h, z1.h}	rej	rej	zr
+sdot za.s[wzr, 0, vgx2], {z0.b, z1.b}, z0.b	rej	rej	zr
+sdot za.s[wzr, 0, vgx2], {z0.b, z1.b}, z0.b[0]	rej	rej	zr
+sdot za.s[wzr, 0, vgx2], {z0.b, z1.b}, {z0.b, z1.b}	rej	rej	zr
+sdot za.d[wzr, 0, vgx2], {z0.h, z1.h}, z0.h[0]	rej	rej	zr
+sdot za.s[wzr, 0, vgx4], {z0.h - z3.h}, z0.h	rej	rej	zr
+sdot za.s[wzr, 0, vgx4], {z0.h - z3.h}, z0.h[0]	rej	rej	zr
+sdot za.s[wzr, 0, vgx4], {z0.h - z3.h}, {z0.h - z3.h}	rej	rej	zr
+sdot za.s[wzr, 0, vgx4], {z0.b - z3.b}, z0.b	rej	rej	zr
+sdot za.s[wzr, 0, vgx4], {z0.b - z3.b}, z0.b[0]	rej	rej	zr
+sdot za.s[wzr, 0, vgx4], {z0.b - z3.b}, {z0.b - z3.b}	rej	rej	zr
+sdot za.d[wzr, 0, vgx4], {z0.h - z3.h}, z0.h[0]	rej	rej	zr
+smlal za.s[wzr, 0:1], z0.h, z0.h	rej	rej	zr
+smlal za.s[wzr, 0:1], z0.h, z0.h[0]	rej	rej	zr
+smlal za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, z0.h	rej	rej	zr
+smlal za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, z0.h[0]	rej	rej	zr
+smlal za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, {z0.h, z1.h}	rej	rej	zr
+smlal za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, z0.h	rej	rej	zr
+smlal za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, z0.h[0]	rej	rej	zr
+smlal za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, {z0.h - z3.h}	rej	rej	zr
+smlall za.s[wzr, 0:3], z0.b, z0.b	rej	rej	zr
+smlall za.s[wzr, 0:3], z0.b, z0.b[0]	rej	rej	zr
+smlall za.d[wzr, 0:3], z0.h, z0.h[0]	rej	rej	zr
+smlall za.s[wzr, 0:3, vgx2], {z0.b, z1.b}, z0.b	rej	rej	zr
+smlall za.s[wzr, 0:3, vgx2], {z0.b, z1.b}, z0.b[0]	rej	rej	zr
+smlall za.s[wzr, 0:3, vgx2], {z0.b, z1.b}, {z0.b, z1.b}	rej	rej	zr
+smlall za.d[wzr, 0:3, vgx2], {z0.h, z1.h}, z0.h[0]	rej	rej	zr
+smlall za.s[wzr, 0:3, vgx4], {z0.b - z3.b}, z0.b	rej	rej	zr
+smlall za.s[wzr, 0:3, vgx4], {z0.b - z3.b}, z0.b[0]	rej	rej	zr
+smlall za.s[wzr, 0:3, vgx4], {z0.b - z3.b}, {z0.b - z3.b}	rej	rej	zr
+smlall za.d[wzr, 0:3, vgx4], {z0.h - z3.h}, z0.h[0]	rej	rej	zr
+smlsl za.s[wzr, 0:1], z0.h, z0.h	rej	rej	zr
+smlsl za.s[wzr, 0:1], z0.h, z0.h[0]	rej	rej	zr
+smlsl za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, z0.h	rej	rej	zr
+smlsl za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, z0.h[0]	rej	rej	zr
+smlsl za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, {z0.h, z1.h}	rej	rej	zr
+smlsl za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, z0.h	rej	rej	zr
+smlsl za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, z0.h[0]	rej	rej	zr
+smlsl za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, {z0.h - z3.h}	rej	rej	zr
+smlsll za.s[wzr, 0:3], z0.b, z0.b	rej	rej	zr
+smlsll za.s[wzr, 0:3], z0.b, z0.b[0]	rej	rej	zr
+smlsll za.d[wzr, 0:3], z0.h, z0.h[0]	rej	rej	zr
+smlsll za.s[wzr, 0:3, vgx2], {z0.b, z1.b}, z0.b	rej	rej	zr
+smlsll za.s[wzr, 0:3, vgx2], {z0.b, z1.b}, z0.b[0]	rej	rej	zr
+smlsll za.s[wzr, 0:3, vgx2], {z0.b, z1.b}, {z0.b, z1.b}	rej	rej	zr
+smlsll za.d[wzr, 0:3, vgx2], {z0.h, z1.h}, z0.h[0]	rej	rej	zr
+smlsll za.s[wzr, 0:3, vgx4], {z0.b - z3.b}, z0.b	rej	rej	zr
+smlsll za.s[wzr, 0:3, vgx4], {z0.b - z3.b}, z0.b[0]	rej	rej	zr
+smlsll za.s[wzr, 0:3, vgx4], {z0.b - z3.b}, {z0.b - z3.b}	rej	rej	zr
+smlsll za.d[wzr, 0:3, vgx4], {z0.h - z3.h}, z0.h[0]	rej	rej	zr
+st1b {z0.b, z8.b}, pn8, [xzr, x0]	rej	rej	zr
+st1b {z0.b, z8.b}, pn8, [x0, xzr]	ok	ok	zr
+st1b {z0.b, z8.b}, pn8, [xzr]	rej	rej	zr
+st1b {z0.b, z4.b, z8.b, z12.b}, pn8, [xzr, x0]	rej	rej	zr
+st1b {z0.b, z4.b, z8.b, z12.b}, pn8, [x0, xzr]	ok	ok	zr
+st1b {z0.b, z4.b, z8.b, z12.b}, pn8, [xzr]	rej	rej	zr
+st1d {z0.d, z8.d}, pn8, [xzr, x0, lsl #3]	rej	rej	zr
+st1d {z0.d, z8.d}, pn8, [x0, xzr, lsl #3]	ok	ok	zr
+st1d {z0.d, z8.d}, pn8, [xzr]	rej	rej	zr
+st1d {z0.d, z4.d, z8.d, z12.d}, pn8, [xzr, x0, lsl #3]	rej	rej	zr
+st1d {z0.d, z4.d, z8.d, z12.d}, pn8, [x0, xzr, lsl #3]	ok	ok	zr
+st1d {z0.d, z4.d, z8.d, z12.d}, pn8, [xzr]	rej	rej	zr
+st1h {z0.h, z8.h}, pn8, [xzr, x0, lsl #1]	rej	rej	zr
+st1h {z0.h, z8.h}, pn8, [x0, xzr, lsl #1]	ok	ok	zr
+st1h {z0.h, z8.h}, pn8, [xzr]	rej	rej	zr
+st1h {z0.h, z4.h, z8.h, z12.h}, pn8, [xzr, x0, lsl #1]	rej	rej	zr
+st1h {z0.h, z4.h, z8.h, z12.h}, pn8, [x0, xzr, lsl #1]	ok	ok	zr
+st1h {z0.h, z4.h, z8.h, z12.h}, pn8, [xzr]	rej	rej	zr
+st1w {z0.s, z8.s}, pn8, [xzr, x0, lsl #2]	rej	rej	zr
+st1w {z0.s, z8.s}, pn8, [x0, xzr, lsl #2]	ok	ok	zr
+st1w {z0.s, z8.s}, pn8, [xzr]	rej	rej	zr
+st1w {z0.s, z4.s, z8.s, z12.s}, pn8, [xzr, x0, lsl #2]	rej	rej	zr
+st1w {z0.s, z4.s, z8.s, z12.s}, pn8, [x0, xzr, lsl #2]	ok	ok	zr
+st1w {z0.s, z4.s, z8.s, z12.s}, pn8, [xzr]	rej	rej	zr
+stnt1b {z0.b, z8.b}, pn8, [xzr, x0]	rej	rej	zr
+stnt1b {z0.b, z8.b}, pn8, [x0, xzr]	ok	ok	zr
+stnt1b {z0.b, z8.b}, pn8, [xzr]	rej	rej	zr
+stnt1b {z0.b, z4.b, z8.b, z12.b}, pn8, [xzr, x0]	rej	rej	zr
+stnt1b {z0.b, z4.b, z8.b, z12.b}, pn8, [x0, xzr]	ok	ok	zr
+stnt1b {z0.b, z4.b, z8.b, z12.b}, pn8, [xzr]	rej	rej	zr
+stnt1d {z0.d, z8.d}, pn8, [xzr, x0, lsl #3]	rej	rej	zr
+stnt1d {z0.d, z8.d}, pn8, [x0, xzr, lsl #3]	ok	ok	zr
+stnt1d {z0.d, z8.d}, pn8, [xzr]	rej	rej	zr
+stnt1d {z0.d, z4.d, z8.d, z12.d}, pn8, [xzr, x0, lsl #3]	rej	rej	zr
+stnt1d {z0.d, z4.d, z8.d, z12.d}, pn8, [x0, xzr, lsl #3]	ok	ok	zr
+stnt1d {z0.d, z4.d, z8.d, z12.d}, pn8, [xzr]	rej	rej	zr
+stnt1h {z0.h, z8.h}, pn8, [xzr, x0, lsl #1]	rej	rej	zr
+stnt1h {z0.h, z8.h}, pn8, [x0, xzr, lsl #1]	ok	ok	zr
+stnt1h {z0.h, z8.h}, pn8, [xzr]	rej	rej	zr
+stnt1h {z0.h, z4.h, z8.h, z12.h}, pn8, [xzr, x0, lsl #1]	rej	rej	zr
+stnt1h {z0.h, z4.h, z8.h, z12.h}, pn8, [x0, xzr, lsl #1]	ok	ok	zr
+stnt1h {z0.h, z4.h, z8.h, z12.h}, pn8, [xzr]	rej	rej	zr
+stnt1w {z0.s, z8.s}, pn8, [xzr, x0, lsl #2]	rej	rej	zr
+stnt1w {z0.s, z8.s}, pn8, [x0, xzr, lsl #2]	ok	ok	zr
+stnt1w {z0.s, z8.s}, pn8, [xzr]	rej	rej	zr
+stnt1w {z0.s, z4.s, z8.s, z12.s}, pn8, [xzr, x0, lsl #2]	rej	rej	zr
+stnt1w {z0.s, z4.s, z8.s, z12.s}, pn8, [x0, xzr, lsl #2]	ok	ok	zr
+stnt1w {z0.s, z4.s, z8.s, z12.s}, pn8, [xzr]	rej	rej	zr
+str zt0, [xzr]	rej	rej	zr
+sub za.s[wzr, 0, vgx2], {z0.s, z1.s}	rej	rej	zr
+sub za.s[wzr, 0, vgx2], {z0.s, z1.s}, z0.s	rej	rej	zr
+sub za.s[wzr, 0, vgx2], {z0.s, z1.s}, {z0.s, z1.s}	rej	rej	zr
+sub za.s[wzr, 0, vgx4], {z0.s - z3.s}	rej	rej	zr
+sub za.s[wzr, 0, vgx4], {z0.s - z3.s}, z0.s	rej	rej	zr
+sub za.s[wzr, 0, vgx4], {z0.s - z3.s}, {z0.s - z3.s}	rej	rej	zr
+sudot za.s[wzr, 0, vgx2], {z0.b, z1.b}, z0.b	rej	rej	zr
+sudot za.s[wzr, 0, vgx2], {z0.b, z1.b}, z0.b[0]	rej	rej	zr
+sudot za.s[wzr, 0, vgx4], {z0.b - z3.b}, z0.b	rej	rej	zr
+sudot za.s[wzr, 0, vgx4], {z0.b - z3.b}, z0.b[0]	rej	rej	zr
+sumlall za.s[wzr, 0:3], z0.b, z0.b[0]	rej	rej	zr
+sumlall za.s[wzr, 0:3, vgx2], {z0.b, z1.b}, z0.b	rej	rej	zr
+sumlall za.s[wzr, 0:3, vgx2], {z0.b, z1.b}, z0.b[0]	rej	rej	zr
+sumlall za.s[wzr, 0:3, vgx4], {z0.b - z3.b}, z0.b	rej	rej	zr
+sumlall za.s[wzr, 0:3, vgx4], {z0.b - z3.b}, z0.b[0]	rej	rej	zr
+suvdot za.s[wzr, 0, vgx4], {z0.b - z3.b}, z0.b[0]	rej	rej	zr
+svdot za.s[wzr, 0, vgx2], {z0.h, z1.h}, z0.h[0]	rej	rej	zr
+svdot za.s[wzr, 0, vgx4], {z0.b - z3.b}, z0.b[0]	rej	rej	zr
+svdot za.d[wzr, 0, vgx4], {z0.h - z3.h}, z0.h[0]	rej	rej	zr
+udot za.s[wzr, 0, vgx2], {z0.h, z1.h}, z0.h	rej	rej	zr
+udot za.s[wzr, 0, vgx2], {z0.h, z1.h}, z0.h[0]	rej	rej	zr
+udot za.s[wzr, 0, vgx2], {z0.h, z1.h}, {z0.h, z1.h}	rej	rej	zr
+udot za.s[wzr, 0, vgx2], {z0.b, z1.b}, z0.b[0]	rej	rej	zr
+udot za.d[wzr, 0, vgx2], {z0.h, z1.h}, z0.h[0]	rej	rej	zr
+udot za.s[wzr, 0, vgx4], {z0.h - z3.h}, z0.h	rej	rej	zr
+udot za.s[wzr, 0, vgx4], {z0.h - z3.h}, z0.h[0]	rej	rej	zr
+udot za.s[wzr, 0, vgx4], {z0.h - z3.h}, {z0.h - z3.h}	rej	rej	zr
+udot za.s[wzr, 0, vgx4], {z0.b - z3.b}, z0.b[0]	rej	rej	zr
+udot za.d[wzr, 0, vgx4], {z0.h - z3.h}, z0.h[0]	rej	rej	zr
+udot za.s[wzr, 0, vgx2], {z0.b, z1.b}, z0.b	rej	rej	zr
+udot za.s[wzr, 0, vgx2], {z0.b, z1.b}, {z0.b, z1.b}	rej	rej	zr
+udot za.s[wzr, 0, vgx4], {z0.b - z3.b}, z0.b	rej	rej	zr
+udot za.s[wzr, 0, vgx4], {z0.b - z3.b}, {z0.b - z3.b}	rej	rej	zr
+umlal za.s[wzr, 0:1], z0.h, z0.h	rej	rej	zr
+umlal za.s[wzr, 0:1], z0.h, z0.h[0]	rej	rej	zr
+umlal za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, z0.h	rej	rej	zr
+umlal za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, z0.h[0]	rej	rej	zr
+umlal za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, {z0.h, z1.h}	rej	rej	zr
+umlal za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, z0.h	rej	rej	zr
+umlal za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, z0.h[0]	rej	rej	zr
+umlal za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, {z0.h - z3.h}	rej	rej	zr
+umlall za.s[wzr, 0:3], z0.b, z0.b	rej	rej	zr
+umlall za.s[wzr, 0:3], z0.b, z0.b[0]	rej	rej	zr
+umlall za.d[wzr, 0:3], z0.h, z0.h[0]	rej	rej	zr
+umlall za.s[wzr, 0:3, vgx2], {z0.b, z1.b}, z0.b	rej	rej	zr
+umlall za.s[wzr, 0:3, vgx2], {z0.b, z1.b}, z0.b[0]	rej	rej	zr
+umlall za.s[wzr, 0:3, vgx2], {z0.b, z1.b}, {z0.b, z1.b}	rej	rej	zr
+umlall za.d[wzr, 0:3, vgx2], {z0.h, z1.h}, z0.h[0]	rej	rej	zr
+umlall za.s[wzr, 0:3, vgx4], {z0.b - z3.b}, z0.b	rej	rej	zr
+umlall za.s[wzr, 0:3, vgx4], {z0.b - z3.b}, z0.b[0]	rej	rej	zr
+umlall za.s[wzr, 0:3, vgx4], {z0.b - z3.b}, {z0.b - z3.b}	rej	rej	zr
+umlall za.d[wzr, 0:3, vgx4], {z0.h - z3.h}, z0.h[0]	rej	rej	zr
+umlsl za.s[wzr, 0:1], z0.h, z0.h	rej	rej	zr
+umlsl za.s[wzr, 0:1], z0.h, z0.h[0]	rej	rej	zr
+umlsl za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, z0.h	rej	rej	zr
+umlsl za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, z0.h[0]	rej	rej	zr
+umlsl za.s[wzr, 0:1, vgx2], {z0.h, z1.h}, {z0.h, z1.h}	rej	rej	zr
+umlsl za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, z0.h	rej	rej	zr
+umlsl za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, z0.h[0]	rej	rej	zr
+umlsl za.s[wzr, 0:1, vgx4], {z0.h - z3.h}, {z0.h - z3.h}	rej	rej	zr
+umlsll za.s[wzr, 0:3], z0.b, z0.b	rej	rej	zr
+umlsll za.s[wzr, 0:3], z0.b, z0.b[0]	rej	rej	zr
+umlsll za.d[wzr, 0:3], z0.h, z0.h[0]	rej	rej	zr
+umlsll za.s[wzr, 0:3, vgx2], {z0.b, z1.b}, z0.b	rej	rej	zr
+umlsll za.s[wzr, 0:3, vgx2], {z0.b, z1.b}, z0.b[0]	rej	rej	zr
+umlsll za.s[wzr, 0:3, vgx2], {z0.b, z1.b}, {z0.b, z1.b}	rej	rej	zr
+umlsll za.d[wzr, 0:3, vgx2], {z0.h, z1.h}, z0.h[0]	rej	rej	zr
+umlsll za.s[wzr, 0:3, vgx4], {z0.b - z3.b}, z0.b	rej	rej	zr
+umlsll za.s[wzr, 0:3, vgx4], {z0.b - z3.b}, z0.b[0]	rej	rej	zr
+umlsll za.s[wzr, 0:3, vgx4], {z0.b - z3.b}, {z0.b - z3.b}	rej	rej	zr
+umlsll za.d[wzr, 0:3, vgx4], {z0.h - z3.h}, z0.h[0]	rej	rej	zr
+usdot za.s[wzr, 0, vgx2], {z0.b, z1.b}, z0.b	rej	rej	zr
+usdot za.s[wzr, 0, vgx2], {z0.b, z1.b}, z0.b[0]	rej	rej	zr
+usdot za.s[wzr, 0, vgx2], {z0.b, z1.b}, {z0.b, z1.b}	rej	rej	zr
+usdot za.s[wzr, 0, vgx4], {z0.b - z3.b}, z0.b	rej	rej	zr
+usdot za.s[wzr, 0, vgx4], {z0.b - z3.b}, z0.b[0]	rej	rej	zr
+usdot za.s[wzr, 0, vgx4], {z0.b - z3.b}, {z0.b - z3.b}	rej	rej	zr
+usmlall za.s[wzr, 0:3], z0.b, z0.b	rej	rej	zr
+usmlall za.s[wzr, 0:3], z0.b, z0.b[0]	rej	rej	zr
+usmlall za.s[wzr, 0:3, vgx2], {z0.b, z1.b}, z0.b	rej	rej	zr
+usmlall za.s[wzr, 0:3, vgx2], {z0.b, z1.b}, z0.b[0]	rej	rej	zr
+usmlall za.s[wzr, 0:3, vgx2], {z0.b, z1.b}, {z0.b, z1.b}	rej	rej	zr
+usmlall za.s[wzr, 0:3, vgx4], {z0.b - z3.b}, z0.b	rej	rej	zr
+usmlall za.s[wzr, 0:3, vgx4], {z0.b - z3.b}, z0.b[0]	rej	rej	zr
+usmlall za.s[wzr, 0:3, vgx4], {z0.b - z3.b}, {z0.b - z3.b}	rej	rej	zr
+usvdot za.s[wzr, 0, vgx4], {z0.b - z3.b}, z0.b[0]	rej	rej	zr
+uvdot za.s[wzr, 0, vgx2], {z0.h, z1.h}, z0.h[0]	rej	rej	zr
+uvdot za.s[wzr, 0, vgx4], {z0.b - z3.b}, z0.b[0]	rej	rej	zr
+uvdot za.d[wzr, 0, vgx4], {z0.h - z3.h}, z0.h[0]	rej	rej	zr
+addpl xzr, x21, #0	rej	rej	zr
+addpl x21, xzr, #0	rej	rej	zr
+addvl xzr, x21, #0	rej	rej	zr
+addvl x21, xzr, #0	rej	rej	zr
+clasta xzr, p7, x0, z31.d	rej	rej	zr
+clasta x0, p7, xzr, z31.d	rej	rej	zr
+clasta wzr, p7, w0, z31.b	rej	rej	zr
+clasta w0, p7, wzr, z31.b	rej	rej	zr
+clastb xzr, p7, x0, z31.d	rej	rej	zr
+clastb x0, p7, xzr, z31.d	rej	rej	zr
+clastb wzr, p7, w0, z31.b	rej	rej	zr
+clastb w0, p7, wzr, z31.b	rej	rej	zr
+cntb xzr	ok	ok	zr
+cntd xzr	ok	ok	zr
+cnth xzr	ok	ok	zr
+cntp xzr, p15, p0.b	ok	ok	zr
+cntw xzr	ok	ok	zr
+cpy z0.b, p0/m, wzr	rej	rej	zr
+cpy z0.d, p0/m, xzr	rej	rej	zr
+ctermeq wzr, wzr	ok	ok	zr
+ctermeq xzr, xzr	ok	ok	zr
+ctermne wzr, wzr	ok	ok	zr
+ctermne xzr, xzr	ok	ok	zr
+decb xzr	ok	ok	zr
+decd xzr	ok	ok	zr
+dech xzr	ok	ok	zr
+decp xzr, p0.b	ok	ok	zr
+decw xzr	ok	ok	zr
+dup z0.b, wzr	rej	rej	zr
+dup z0.d, xzr	rej	rej	zr
+incb xzr	ok	ok	zr
+incd xzr	ok	ok	zr
+inch xzr	ok	ok	zr
+incp xzr, p0.b	ok	ok	zr
+incw xzr	ok	ok	zr
+index z21.d, xzr, x21	ok	ok	zr
+index z21.d, x10, xzr	ok	ok	zr
+index z23.d, xzr, #8	ok	ok	zr
+index z23.d, #13, xzr	ok	ok	zr
+index z23.b, #13, wzr	ok	ok	zr
+index z23.b, wzr, #8	ok	ok	zr
+index z21.b, wzr, w21	ok	ok	zr
+index z21.b, w10, wzr	ok	ok	zr
+insr z0.b, wzr	ok	ok	zr
+insr z0.d, xzr	ok	ok	zr
+lasta xzr, p7, z31.d	ok	ok	zr
+lasta wzr, p7, z31.b	ok	ok	zr
+lastb xzr, p7, z31.d	ok	ok	zr
+lastb wzr, p7, z31.b	ok	ok	zr
+ld1b { z0.s }, p0/z, [xzr, z0.s, uxtw]	rej	rej	zr
+ld1b { z21.d }, p5/z, [xzr, z21.d, uxtw]	rej	rej	zr
+ld1b { z0.b }, p0/z, [xzr]	rej	rej	zr
+ld1b { z0.h }, p0/z, [xzr]	rej	rej	zr
+ld1b { z0.s }, p0/z, [xzr]	rej	rej	zr
+ld1b { z0.d }, p0/z, [xzr]	rej	rej	zr
+ld1b { z0.b }, p0/z, [sp, xzr]	rej	rej	zr
+ld1b { z0.b }, p0/z, [x0, xzr]	rej	rej	zr
+ld1b { z5.h }, p3/z, [xzr, x16]	rej	rej	zr
+ld1b { z5.h }, p3/z, [x17, xzr]	rej	rej	zr
+ld1b { z21.s }, p5/z, [xzr, x21]	rej	rej	zr
+ld1b { z21.s }, p5/z, [x10, xzr]	rej	rej	zr
+ld1b { z23.d }, p3/z, [xzr, x8]	rej	rej	zr
+ld1b { z23.d }, p3/z, [x13, xzr]	rej	rej	zr
+ld1d { z23.d }, p3/z, [xzr, z8.d, lsl #3]	rej	rej	zr
+ld1d { z21.d }, p5/z, [xzr, z21.d, uxtw]	rej	rej	zr
+ld1d { z0.d }, p0/z, [xzr, z0.d, uxtw #3]	rej	rej	zr
+ld1d { z0.d }, p0/z, [xzr]	rej	rej	zr
+ld1d { z23.d }, p3/z, [sp, xzr, lsl #3]	rej	rej	zr
+ld1d { z23.d }, p3/z, [x13, xzr, lsl #3]	rej	rej	zr
+ld1h { z0.s }, p0/z, [xzr, z0.s, uxtw]	rej	rej	zr
+ld1h { z23.d }, p3/z, [xzr, z8.d, lsl #1]	rej	rej	zr
+ld1h { z21.d }, p5/z, [xzr, z21.d, uxtw]	rej	rej	zr
+ld1h { z0.d }, p0/z, [xzr, z0.d, uxtw #1]	rej	rej	zr
+ld1h { z0.h }, p0/z, [xzr]	rej	rej	zr
+ld1h { z0.s }, p0/z, [xzr]	rej	rej	zr
+ld1h { z0.d }, p0/z, [xzr]	rej	rej	zr
+ld1h { z5.h }, p3/z, [sp, xzr, lsl #1]	rej	rej	zr
+ld1h { z5.h }, p3/z, [x17, xzr, lsl #1]	rej	rej	zr
+ld1h { z21.s }, p5/z, [xzr, x21, lsl #1]	rej	rej	zr
+ld1h { z21.s }, p5/z, [x10, xzr, lsl #1]	rej	rej	zr
+ld1h { z23.d }, p3/z, [xzr, x8, lsl #1]	rej	rej	zr
+ld1h { z23.d }, p3/z, [x13, xzr, lsl #1]	rej	rej	zr
+ld1rb { z0.b }, p0/z, [xzr]	rej	rej	zr
+ld1rb { z0.h }, p0/z, [xzr]	rej	rej	zr
+ld1rb { z0.s }, p0/z, [xzr]	rej	rej	zr
+ld1rb { z0.d }, p0/z, [xzr]	rej	rej	zr
+ld1rd { z0.d }, p0/z, [xzr]	rej	rej	zr
+ld1rh { z0.h }, p0/z, [xzr]	rej	rej	zr
+ld1rh { z0.s }, p0/z, [xzr]	rej	rej	zr
+ld1rh { z0.d }, p0/z, [xzr]	rej	rej	zr
+ld1rqb { z21.b }, p5/z, [xzr, #112]	rej	rej	zr
+ld1rqb { z0.b }, p0/z, [xzr, x0]	rej	rej	zr
+ld1rqb { z0.b }, p0/z, [x0, xzr]	rej	rej	zr
+ld1rqd { z23.d }, p3/z, [xzr, #112]	rej	rej	zr
+ld1rqd { z0.d }, p0/z, [xzr, x0, lsl #3]	rej	rej	zr
+ld1rqd { z0.d }, p0/z, [x0, xzr, lsl #3]	rej	rej	zr
+ld1rqh { z23.h }, p3/z, [xzr, #112]	rej	rej	zr
+ld1rqh { z0.h }, p0/z, [xzr, x0, lsl #1]	rej	rej	zr
+ld1rqh { z0.h }, p0/z, [x0, xzr, lsl #1]	rej	rej	zr
+ld1rqw { z23.s }, p3/z, [xzr, #112]	rej	rej	zr
+ld1rqw { z0.s }, p0/z, [xzr, x0, lsl #2]	rej	rej	zr
+ld1rqw { z0.s }, p0/z, [x0, xzr, lsl #2]	rej	rej	zr
+ld1rsb { z0.h }, p0/z, [xzr]	rej	rej	zr
+ld1rsb { z0.s }, p0/z, [xzr]	rej	rej	zr
+ld1rsb { z0.d }, p0/z, [xzr]	rej	rej	zr
+ld1rsh { z0.s }, p0/z, [xzr]	rej	rej	zr
+ld1rsh { z0.d }, p0/z, [xzr]	rej	rej	zr
+ld1rsw { z0.d }, p0/z, [xzr]	rej	rej	zr
+ld1rw { z0.s }, p0/z, [xzr]	rej	rej	zr
+ld1rw { z0.d }, p0/z, [xzr]	rej	rej	zr
+ld1sb { z0.s }, p0/z, [xzr, z0.s, sxtw]	rej	rej	zr
+ld1sb { z21.d }, p5/z, [xzr, z21.d, uxtw]	rej	rej	zr
+ld1sb { z0.h }, p0/z, [xzr]	rej	rej	zr
+ld1sb { z0.s }, p0/z, [xzr]	rej	rej	zr
+ld1sb { z0.d }, p0/z, [xzr]	rej	rej	zr
+ld1sb { z0.h }, p0/z, [sp, xzr]	rej	rej	zr
+ld1sb { z0.h }, p0/z, [x0, xzr]	rej	rej	zr
+ld1sb { z21.s }, p5/z, [xzr, x21]	rej	rej	zr
+ld1sb { z21.s }, p5/z, [x10, xzr]	rej	rej	zr
+ld1sb { z23.d }, p3/z, [xzr, x8]	rej	rej	zr
+ld1sb { z23.d }, p3/z, [x13, xzr]	rej	rej	zr
+ld1sh { z0.s }, p0/z, [xzr, z0.s, uxtw]	rej	rej	zr
+ld1sh { z23.d }, p3/z, [xzr, z8.d, lsl #1]	rej	rej	zr
+ld1sh { z21.d }, p5/z, [xzr, z21.d, uxtw]	rej	rej	zr
+ld1sh { z0.d }, p0/z, [xzr, z0.d, uxtw #1]	rej	rej	zr
+ld1sh { z0.s }, p0/z, [xzr]	rej	rej	zr
+ld1sh { z0.d }, p0/z, [xzr]	rej	rej	zr
+ld1sh { z21.s }, p5/z, [sp, xzr, lsl #1]	rej	rej	zr
+ld1sh { z21.s }, p5/z, [x10, xzr, lsl #1]	rej	rej	zr
+ld1sh { z23.d }, p3/z, [xzr, x8, lsl #1]	rej	rej	zr
+ld1sh { z23.d }, p3/z, [x13, xzr, lsl #1]	rej	rej	zr
+ld1sw { z23.d }, p3/z, [xzr, z8.d, lsl #2]	rej	rej	zr
+ld1sw { z21.d }, p5/z, [xzr, z21.d, uxtw]	rej	rej	zr
+ld1sw { z0.d }, p0/z, [xzr, z0.d, uxtw #2]	rej	rej	zr
+ld1sw { z0.d }, p0/z, [xzr]	rej	rej	zr
+ld1sw { z23.d }, p3/z, [sp, xzr, lsl #2]	rej	rej	zr
+ld1sw { z23.d }, p3/z, [x13, xzr, lsl #2]	rej	rej	zr
+ld1w { z0.s }, p0/z, [xzr, z0.s, uxtw]	rej	rej	zr
+ld1w { z23.d }, p3/z, [xzr, z8.d, lsl #2]	rej	rej	zr
+ld1w { z21.d }, p5/z, [xzr, z21.d, uxtw]	rej	rej	zr
+ld1w { z0.d }, p0/z, [xzr, z0.d, uxtw #2]	rej	rej	zr
+ld1w { z0.s }, p0/z, [xzr]	rej	rej	zr
+ld1w { z0.d }, p0/z, [xzr]	rej	rej	zr
+ld1w { z21.s }, p5/z, [sp, xzr, lsl #2]	rej	rej	zr
+ld1w { z21.s }, p5/z, [x10, xzr, lsl #2]	rej	rej	zr
+ld1w { z23.d }, p3/z, [xzr, x8, lsl #2]	rej	rej	zr
+ld1w { z23.d }, p3/z, [x13, xzr, lsl #2]	rej	rej	zr
+ld2b { z21.b, z22.b }, p5/z, [xzr, #10, mul vl]	rej	rej	zr
+ld2b { z0.b, z1.b }, p0/z, [xzr, x0]	rej	rej	zr
+ld2b { z0.b, z1.b }, p0/z, [x0, xzr]	rej	rej	zr
+ld2d { z21.d, z22.d }, p5/z, [xzr, #10, mul vl]	rej	rej	zr
+ld2d { z0.d, z1.d }, p0/z, [xzr, x0, lsl #3]	rej	rej	zr
+ld2d { z0.d, z1.d }, p0/z, [x0, xzr, lsl #3]	rej	rej	zr
+ld2h { z21.h, z22.h }, p5/z, [xzr, #10, mul vl]	rej	rej	zr
+ld2h { z0.h, z1.h }, p0/z, [xzr, x0, lsl #1]	rej	rej	zr
+ld2h { z0.h, z1.h }, p0/z, [x0, xzr, lsl #1]	rej	rej	zr
+ld2w { z21.s, z22.s }, p5/z, [xzr, #10, mul vl]	rej	rej	zr
+ld2w { z0.s, z1.s }, p0/z, [xzr, x0, lsl #2]	rej	rej	zr
+ld2w { z0.s, z1.s }, p0/z, [x0, xzr, lsl #2]	rej	rej	zr
+ld3b { z21.b, z22.b, z23.b }, p5/z, [xzr, #15, mul vl]	rej	rej	zr
+ld3b { z0.b, z1.b, z2.b }, p0/z, [xzr, x0]	rej	rej	zr
+ld3b { z0.b, z1.b, z2.b }, p0/z, [x0, xzr]	rej	rej	zr
+ld3d { z21.d, z22.d, z23.d }, p5/z, [xzr, #15, mul vl]	rej	rej	zr
+ld3d { z0.d, z1.d, z2.d }, p0/z, [xzr, x0, lsl #3]	rej	rej	zr
+ld3d { z0.d, z1.d, z2.d }, p0/z, [x0, xzr, lsl #3]	rej	rej	zr
+ld3h { z21.h, z22.h, z23.h }, p5/z, [xzr, #15, mul vl]	rej	rej	zr
+ld3h { z0.h, z1.h, z2.h }, p0/z, [xzr, x0, lsl #1]	rej	rej	zr
+ld3h { z0.h, z1.h, z2.h }, p0/z, [x0, xzr, lsl #1]	rej	rej	zr
+ld3w { z21.s, z22.s, z23.s }, p5/z, [xzr, #15, mul vl]	rej	rej	zr
+ld3w { z0.s, z1.s, z2.s }, p0/z, [xzr, x0, lsl #2]	rej	rej	zr
+ld3w { z0.s, z1.s, z2.s }, p0/z, [x0, xzr, lsl #2]	rej	rej	zr
+ld4b { z21.b, z22.b, z23.b, z24.b }, p5/z, [xzr, #20, mul vl]	rej	rej	zr
+ld4b { z0.b, z1.b, z2.b, z3.b }, p0/z, [xzr, x0]	rej	rej	zr
+ld4b { z0.b, z1.b, z2.b, z3.b }, p0/z, [x0, xzr]	rej	rej	zr
+ld4d { z21.d, z22.d, z23.d, z24.d }, p5/z, [xzr, #20, mul vl]	rej	rej	zr
+ld4d { z0.d, z1.d, z2.d, z3.d }, p0/z, [xzr, x0, lsl #3]	rej	rej	zr
+ld4d { z0.d, z1.d, z2.d, z3.d }, p0/z, [x0, xzr, lsl #3]	rej	rej	zr
+ld4h { z21.h, z22.h, z23.h, z24.h }, p5/z, [xzr, #20, mul vl]	rej	rej	zr
+ld4h { z0.h, z1.h, z2.h, z3.h }, p0/z, [xzr, x0, lsl #1]	rej	rej	zr
+ld4h { z0.h, z1.h, z2.h, z3.h }, p0/z, [x0, xzr, lsl #1]	rej	rej	zr
+ld4w { z21.s, z22.s, z23.s, z24.s }, p5/z, [xzr, #20, mul vl]	rej	rej	zr
+ld4w { z0.s, z1.s, z2.s, z3.s }, p0/z, [xzr, x0, lsl #2]	rej	rej	zr
+ld4w { z0.s, z1.s, z2.s, z3.s }, p0/z, [x0, xzr, lsl #2]	rej	rej	zr
+ldff1b { z0.h }, p0/z, [xzr, x0]	rej	rej	zr
+ldff1b { z0.h }, p0/z, [x0, xzr]	ok	ok	zr
+ldff1b { z0.s }, p0/z, [xzr, x0]	rej	rej	zr
+ldff1b { z0.s }, p0/z, [x0, xzr]	ok	ok	zr
+ldff1b { z0.d }, p0/z, [xzr, x0]	rej	rej	zr
+ldff1b { z0.d }, p0/z, [x0, xzr]	ok	ok	zr
+ldff1b { z0.s }, p0/z, [xzr, z0.s, uxtw]	rej	rej	zr
+ldff1b { z21.d }, p5/z, [xzr, z21.d, uxtw]	rej	rej	zr
+ldff1d { z0.d }, p0/z, [xzr, x0, lsl #3]	rej	rej	zr
+ldff1d { z0.d }, p0/z, [x0, xzr, lsl #3]	ok	ok	zr
+ldff1d { z23.d }, p3/z, [xzr, z8.d, lsl #3]	rej	rej	zr
+ldff1d { z21.d }, p5/z, [xzr, z21.d, uxtw]	rej	rej	zr
+ldff1d { z0.d }, p0/z, [xzr, z0.d, uxtw #3]	rej	rej	zr
+ldff1h { z0.h }, p0/z, [xzr, x0, lsl #1]	rej	rej	zr
+ldff1h { z0.h }, p0/z, [x0, xzr, lsl #1]	ok	ok	zr
+ldff1h { z0.s }, p0/z, [xzr, x0, lsl #1]	rej	rej	zr
+ldff1h { z0.s }, p0/z, [x0, xzr, lsl #1]	ok	ok	zr
+ldff1h { z0.d }, p0/z, [xzr, x0, lsl #1]	rej	rej	zr
+ldff1h { z0.d }, p0/z, [x0, xzr, lsl #1]	ok	ok	zr
+ldff1h { z0.s }, p0/z, [xzr, z0.s, uxtw]	rej	rej	zr
+ldff1h { z23.d }, p3/z, [xzr, z8.d, lsl #1]	rej	rej	zr
+ldff1h { z21.d }, p5/z, [xzr, z21.d, uxtw]	rej	rej	zr
+ldff1h { z0.d }, p0/z, [xzr, z0.d, uxtw #1]	rej	rej	zr
+ldff1sb { z0.h }, p0/z, [xzr, x0]	rej	rej	zr
+ldff1sb { z0.h }, p0/z, [x0, xzr]	ok	ok	zr
+ldff1sb { z0.s }, p0/z, [xzr, x0]	rej	rej	zr
+ldff1sb { z0.s }, p0/z, [x0, xzr]	ok	ok	zr
+ldff1sb { z0.d }, p0/z, [xzr, x0]	rej	rej	zr
+ldff1sb { z0.d }, p0/z, [x0, xzr]	ok	ok	zr
+ldff1sb { z0.s }, p0/z, [xzr, z0.s, uxtw]	rej	rej	zr
+ldff1sb { z21.d }, p5/z, [xzr, z21.d, uxtw]	rej	rej	zr
+ldff1sh { z0.s }, p0/z, [xzr, x0, lsl #1]	rej	rej	zr
+ldff1sh { z0.s }, p0/z, [x0, xzr, lsl #1]	ok	ok	zr
+ldff1sh { z0.d }, p0/z, [xzr, x0, lsl #1]	rej	rej	zr
+ldff1sh { z0.d }, p0/z, [x0, xzr, lsl #1]	ok	ok	zr
+ldff1sh { z0.s }, p0/z, [xzr, z0.s, uxtw]	rej	rej	zr
+ldff1sh { z23.d }, p3/z, [xzr, z8.d, lsl #1]	rej	rej	zr
+ldff1sh { z21.d }, p5/z, [xzr, z21.d, uxtw]	rej	rej	zr
+ldff1sh { z0.d }, p0/z, [xzr, z0.d, uxtw #1]	rej	rej	zr
+ldff1sw { z0.d }, p0/z, [xzr, x0, lsl #2]	rej	rej	zr
+ldff1sw { z0.d }, p0/z, [x0, xzr, lsl #2]	ok	ok	zr
+ldff1sw { z23.d }, p3/z, [xzr, z8.d, lsl #2]	rej	rej	zr
+ldff1sw { z21.d }, p5/z, [xzr, z21.d, uxtw]	rej	rej	zr
+ldff1sw { z0.d }, p0/z, [xzr, z0.d, uxtw #2]	rej	rej	zr
+ldff1w { z0.s }, p0/z, [xzr, x0, lsl #2]	rej	rej	zr
+ldff1w { z0.s }, p0/z, [x0, xzr, lsl #2]	ok	ok	zr
+ldff1w { z0.d }, p0/z, [xzr, x0, lsl #2]	rej	rej	zr
+ldff1w { z0.d }, p0/z, [x0, xzr, lsl #2]	ok	ok	zr
+ldff1w { z0.s }, p0/z, [xzr, z0.s, uxtw]	rej	rej	zr
+ldff1w { z23.d }, p3/z, [xzr, z8.d, lsl #2]	rej	rej	zr
+ldff1w { z21.d }, p5/z, [xzr, z21.d, uxtw]	rej	rej	zr
+ldff1w { z0.d }, p0/z, [xzr, z0.d, uxtw #2]	rej	rej	zr
+ldnf1b { z21.d }, p5/z, [xzr, #5, mul vl]	rej	rej	zr
+ldnf1b { z0.b }, p0/z, [xzr]	rej	rej	zr
+ldnf1b { z0.h }, p0/z, [xzr]	rej	rej	zr
+ldnf1b { z0.s }, p0/z, [xzr]	rej	rej	zr
+ldnf1d { z21.d }, p5/z, [xzr, #5, mul vl]	rej	rej	zr
+ldnf1h { z21.d }, p5/z, [xzr, #5, mul vl]	rej	rej	zr
+ldnf1h { z0.h }, p0/z, [xzr]	rej	rej	zr
+ldnf1h { z0.s }, p0/z, [xzr]	rej	rej	zr
+ldnf1sb { z21.d }, p5/z, [xzr, #5, mul vl]	rej	rej	zr
+ldnf1sb { z0.h }, p0/z, [xzr]	rej	rej	zr
+ldnf1sb { z0.s }, p0/z, [xzr]	rej	rej	zr
+ldnf1sh { z21.d }, p5/z, [xzr, #5, mul vl]	rej	rej	zr
+ldnf1sh { z0.s }, p0/z, [xzr]	rej	rej	zr
+ldnf1sw { z21.d }, p5/z, [xzr, #5, mul vl]	rej	rej	zr
+ldnf1w { z21.d }, p5/z, [xzr, #5, mul vl]	rej	rej	zr
+ldnf1w { z0.s }, p0/z, [xzr]	rej	rej	zr
+ldnt1b { z0.b }, p0/z, [xzr, x0]	rej	rej	zr
+ldnt1b { z0.b }, p0/z, [x0, xzr]	rej	rej	zr
+ldnt1b { z0.b }, p0/z, [xzr]	rej	rej	zr
+ldnt1d { z0.d }, p0/z, [xzr, x0, lsl #3]	rej	rej	zr
+ldnt1d { z0.d }, p0/z, [x0, xzr, lsl #3]	rej	rej	zr
+ldnt1d { z0.d }, p0/z, [xzr]	rej	rej	zr
+ldnt1h { z0.h }, p0/z, [xzr, x0, lsl #1]	rej	rej	zr
+ldnt1h { z0.h }, p0/z, [x0, xzr, lsl #1]	rej	rej	zr
+ldnt1h { z0.h }, p0/z, [xzr]	rej	rej	zr
+ldnt1w { z0.s }, p0/z, [xzr, x0, lsl #2]	rej	rej	zr
+ldnt1w { z0.s }, p0/z, [x0, xzr, lsl #2]	rej	rej	zr
+ldnt1w { z0.s }, p0/z, [xzr]	rej	rej	zr
+ldr z0, [xzr]	rej	rej	zr
+ldr p0, [xzr]	rej	rej	zr
+ld1rob { z0.b }, p1/z, [xzr, #224]	rej	rej	zr
+ld1roh { z0.h }, p1/z, [xzr, #224]	rej	rej	zr
+ld1row { z0.s }, p1/z, [xzr, #224]	rej	rej	zr
+ld1rod { z0.d }, p1/z, [xzr, #224]	rej	rej	zr
+ld1rob { z0.b }, p1/z, [xzr, x3, lsl #0]	rej	rej	zr
+ld1rob { z0.b }, p1/z, [x2, xzr, lsl #0]	rej	rej	zr
+ld1roh { z0.h }, p1/z, [xzr, x3, lsl #1]	rej	rej	zr
+ld1roh { z0.h }, p1/z, [x2, xzr, lsl #1]	rej	rej	zr
+ld1row { z0.s }, p1/z, [xzr, x3, lsl #2]	rej	rej	zr
+ld1row { z0.s }, p1/z, [x2, xzr, lsl #2]	rej	rej	zr
+ld1rod { z0.d }, p1/z, [xzr, x3, lsl #3]	rej	rej	zr
+ld1rod { z0.d }, p1/z, [x2, xzr, lsl #3]	rej	rej	zr
+mov z0.b, wzr	rej	rej	zr
+mov z0.d, xzr	rej	rej	zr
+mov z0.b, p0/m, wzr	rej	rej	zr
+mov z0.d, p0/m, xzr	rej	rej	zr
+prfb pldl1keep, p0, [xzr, z0.d]	rej	rej	zr
+prfb pldl1keep, p0, [xzr, z0.s, uxtw]	rej	rej	zr
+prfb pldl1keep, p0, [xzr, z0.d, uxtw]	rej	rej	zr
+prfb #0, p0, [xzr]	rej	rej	zr
+prfd pldl1keep, p0, [xzr, z0.d, lsl #3]	rej	rej	zr
+prfd pldl1keep, p0, [xzr, z0.s, uxtw #3]	rej	rej	zr
+prfd pldl1keep, p0, [xzr, z0.d, uxtw #3]	rej	rej	zr
+prfd #0, p0, [xzr]	rej	rej	zr
+prfh pldl1keep, p0, [xzr, z0.d, lsl #1]	rej	rej	zr
+prfh pldl3strm, p5, [xzr, z21.s, uxtw #1]	rej	rej	zr
+prfh pldl3strm, p5, [xzr, z21.d, uxtw #1]	rej	rej	zr
+prfh #0, p0, [xzr]	rej	rej	zr
+prfw #7, p3, [xzr, z8.d, uxtw #2]	rej	rej	zr
+prfw pldl3strm, p5, [xzr, z21.d, lsl #2]	rej	rej	zr
+prfw pldl1keep, p0, [xzr, z0.s, uxtw #2]	rej	rej	zr
+prfw #0, p0, [xzr]	rej	rej	zr
+rdvl xzr, #0	ok	ok	zr
+sqdecb xzr	ok	ok	zr
+sqdecb xzr, w0	rej	rej	zr
+sqdecb x0, wzr	rej	rej	zr
+sqdecd xzr	ok	ok	zr
+sqdecd xzr, w0	rej	rej	zr
+sqdecd x0, wzr	rej	rej	zr
+sqdech xzr	ok	ok	zr
+sqdech xzr, w0	rej	rej	zr
+sqdech x0, wzr	rej	rej	zr
+sqdecp xzr, p0.b	ok	ok	zr
+sqdecw xzr	ok	ok	zr
+sqdecw xzr, w0	rej	rej	zr
+sqdecw x0, wzr	rej	rej	zr
+sqincb xzr	ok	ok	zr
+sqincb xzr, w0	rej	rej	zr
+sqincb x0, wzr	rej	rej	zr
+sqincd xzr	ok	ok	zr
+sqincd xzr, w0	rej	rej	zr
+sqincd x0, wzr	rej	rej	zr
+sqinch xzr	ok	ok	zr
+sqinch xzr, w0	rej	rej	zr
+sqinch x0, wzr	rej	rej	zr
+sqincp xzr, p0.b	ok	ok	zr
+sqincw xzr	ok	ok	zr
+sqincw xzr, w0	rej	rej	zr
+sqincw x0, wzr	rej	rej	zr
+st1b { z0.s }, p0, [xzr, z0.s, uxtw]	rej	rej	zr
+st1b { z0.d }, p0, [xzr, z0.d, uxtw]	rej	rej	zr
+st1b { z0.d }, p0, [xzr, z0.d]	rej	rej	zr
+st1b { z0.b }, p0, [xzr]	rej	rej	zr
+st1b { z0.b }, p0, [xzr, x0]	rej	rej	zr
+st1b { z0.b }, p0, [x0, xzr]	rej	rej	zr
+st1d { z0.d }, p0, [xzr, z0.d, uxtw]	rej	rej	zr
+st1d { z0.d }, p0, [xzr, z0.d, uxtw #3]	rej	rej	zr
+st1d { z0.d }, p0, [xzr, z0.d]	rej	rej	zr
+st1d { z0.d }, p0, [xzr, z0.d, lsl #3]	rej	rej	zr
+st1d { z0.d }, p0, [xzr]	rej	rej	zr
+st1d { z0.d }, p0, [xzr, x0, lsl #3]	rej	rej	zr
+st1d { z0.d }, p0, [x0, xzr, lsl #3]	rej	rej	zr
+st1h { z0.s }, p0, [xzr, z0.s, uxtw]	rej	rej	zr
+st1h { z0.d }, p0, [xzr, z0.d, uxtw]	rej	rej	zr
+st1h { z0.s }, p0, [xzr, z0.s, uxtw #1]	rej	rej	zr
+st1h { z0.d }, p0, [xzr, z0.d, uxtw #1]	rej	rej	zr
+st1h { z0.d }, p0, [xzr, z0.d]	rej	rej	zr
+st1h { z0.d }, p0, [xzr, z0.d, lsl #1]	rej	rej	zr
+st1h { z0.h }, p0, [xzr]	rej	rej	zr
+st1h { z0.h }, p0, [xzr, x0, lsl #1]	rej	rej	zr
+st1h { z0.h }, p0, [x0, xzr, lsl #1]	rej	rej	zr
+st1w { z0.s }, p0, [xzr, z0.s, uxtw]	rej	rej	zr
+st1w { z0.d }, p0, [xzr, z0.d, uxtw]	rej	rej	zr
+st1w { z0.s }, p0, [xzr, z0.s, uxtw #2]	rej	rej	zr
+st1w { z0.d }, p0, [xzr, z0.d, uxtw #2]	rej	rej	zr
+st1w { z0.d }, p0, [xzr, z0.d]	rej	rej	zr
+st1w { z0.d }, p0, [xzr, z0.d, lsl #2]	rej	rej	zr
+st1w { z0.s }, p0, [xzr]	rej	rej	zr
+st1w { z0.s }, p0, [xzr, x0, lsl #2]	rej	rej	zr
+st1w { z0.s }, p0, [x0, xzr, lsl #2]	rej	rej	zr
+st2b { z21.b, z22.b }, p5, [xzr, #10, mul vl]	rej	rej	zr
+st2b { z0.b, z1.b }, p0, [xzr, x0]	rej	rej	zr
+st2b { z0.b, z1.b }, p0, [x0, xzr]	rej	rej	zr
+st2d { z21.d, z22.d }, p5, [xzr, #10, mul vl]	rej	rej	zr
+st2d { z0.d, z1.d }, p0, [xzr, x0, lsl #3]	rej	rej	zr
+st2d { z0.d, z1.d }, p0, [x0, xzr, lsl #3]	rej	rej	zr
+st2h { z21.h, z22.h }, p5, [xzr, #10, mul vl]	rej	rej	zr
+st2h { z0.h, z1.h }, p0, [xzr, x0, lsl #1]	rej	rej	zr
+st2h { z0.h, z1.h }, p0, [x0, xzr, lsl #1]	rej	rej	zr
+st2w { z21.s, z22.s }, p5, [xzr, #10, mul vl]	rej	rej	zr
+st2w { z0.s, z1.s }, p0, [xzr, x0, lsl #2]	rej	rej	zr
+st2w { z0.s, z1.s }, p0, [x0, xzr, lsl #2]	rej	rej	zr
+st3b { z21.b, z22.b, z23.b }, p5, [xzr, #15, mul vl]	rej	rej	zr
+st3b { z0.b, z1.b, z2.b }, p0, [xzr, x0]	rej	rej	zr
+st3b { z0.b, z1.b, z2.b }, p0, [x0, xzr]	rej	rej	zr
+st3d { z21.d, z22.d, z23.d }, p5, [xzr, #15, mul vl]	rej	rej	zr
+st3d { z0.d, z1.d, z2.d }, p0, [xzr, x0, lsl #3]	rej	rej	zr
+st3d { z0.d, z1.d, z2.d }, p0, [x0, xzr, lsl #3]	rej	rej	zr
+st3h { z21.h, z22.h, z23.h }, p5, [xzr, #15, mul vl]	rej	rej	zr
+st3h { z0.h, z1.h, z2.h }, p0, [xzr, x0, lsl #1]	rej	rej	zr
+st3h { z0.h, z1.h, z2.h }, p0, [x0, xzr, lsl #1]	rej	rej	zr
+st3w { z21.s, z22.s, z23.s }, p5, [xzr, #15, mul vl]	rej	rej	zr
+st3w { z0.s, z1.s, z2.s }, p0, [xzr, x0, lsl #2]	rej	rej	zr
+st3w { z0.s, z1.s, z2.s }, p0, [x0, xzr, lsl #2]	rej	rej	zr
+st4b { z21.b, z22.b, z23.b, z24.b }, p5, [xzr, #20, mul vl]	rej	rej	zr
+st4b { z0.b, z1.b, z2.b, z3.b }, p0, [xzr, x0]	rej	rej	zr
+st4b { z0.b, z1.b, z2.b, z3.b }, p0, [x0, xzr]	rej	rej	zr
+st4d { z21.d, z22.d, z23.d, z24.d }, p5, [xzr, #20, mul vl]	rej	rej	zr
+st4d { z0.d, z1.d, z2.d, z3.d }, p0, [xzr, x0, lsl #3]	rej	rej	zr
+st4d { z0.d, z1.d, z2.d, z3.d }, p0, [x0, xzr, lsl #3]	rej	rej	zr
+st4h { z21.h, z22.h, z23.h, z24.h }, p5, [xzr, #20, mul vl]	rej	rej	zr
+st4h { z0.h, z1.h, z2.h, z3.h }, p0, [xzr, x0, lsl #1]	rej	rej	zr
+st4h { z0.h, z1.h, z2.h, z3.h }, p0, [x0, xzr, lsl #1]	rej	rej	zr
+st4w { z21.s, z22.s, z23.s, z24.s }, p5, [xzr, #20, mul vl]	rej	rej	zr
+st4w { z0.s, z1.s, z2.s, z3.s }, p0, [xzr, x0, lsl #2]	rej	rej	zr
+st4w { z0.s, z1.s, z2.s, z3.s }, p0, [x0, xzr, lsl #2]	rej	rej	zr
+stnt1b { z0.b }, p0, [xzr, x0]	rej	rej	zr
+stnt1b { z0.b }, p0, [x0, xzr]	rej	rej	zr
+stnt1b { z0.b }, p0, [xzr]	rej	rej	zr
+stnt1d { z0.d }, p0, [xzr, x0, lsl #3]	rej	rej	zr
+stnt1d { z0.d }, p0, [x0, xzr, lsl #3]	rej	rej	zr
+stnt1d { z0.d }, p0, [xzr]	rej	rej	zr
+stnt1h { z0.h }, p0, [xzr, x0, lsl #1]	rej	rej	zr
+stnt1h { z0.h }, p0, [x0, xzr, lsl #1]	rej	rej	zr
+stnt1h { z0.h }, p0, [xzr]	rej	rej	zr
+stnt1w { z0.s }, p0, [xzr, x0, lsl #2]	rej	rej	zr
+stnt1w { z0.s }, p0, [x0, xzr, lsl #2]	rej	rej	zr
+stnt1w { z0.s }, p0, [xzr]	rej	rej	zr
+str z0, [xzr]	rej	rej	zr
+str p0, [xzr]	rej	rej	zr
+uqdecb xzr	ok	ok	zr
+uqdecb wzr	ok	ok	zr
+uqdecd xzr	ok	ok	zr
+uqdecd wzr	ok	ok	zr
+uqdech xzr	ok	ok	zr
+uqdech wzr	ok	ok	zr
+uqdecp xzr, p0.b	ok	ok	zr
+uqdecw xzr	ok	ok	zr
+uqdecw wzr	ok	ok	zr
+uqincb xzr	ok	ok	zr
+uqincb wzr	ok	ok	zr
+uqincd xzr	ok	ok	zr
+uqincd wzr	ok	ok	zr
+uqinch xzr	ok	ok	zr
+uqinch wzr	ok	ok	zr
+uqincp xzr, p0.b	ok	ok	zr
+uqincw xzr	ok	ok	zr
+uqincw wzr	ok	ok	zr
+whilele p15.b, xzr, xzr	ok	ok	zr
+whilele p15.b, wzr, wzr	ok	ok	zr
+whilelo p15.b, xzr, xzr	ok	ok	zr
+whilelo p15.b, wzr, wzr	ok	ok	zr
+whilels p15.b, xzr, xzr	ok	ok	zr
+whilels p15.b, wzr, wzr	ok	ok	zr
+whilelt p15.b, xzr, xzr	ok	ok	zr
+whilelt p15.b, wzr, wzr	ok	ok	zr
+ldxr w0, [xzr]	rej	rej	zr
+ldxrh wzr, [x1]	ok	ok	zr
+ldxrh w0, [xzr]	rej	rej	zr
+stxr w0, wzr, [x2]	ok	ok	zr
+stxr w0, w1, [xzr]	rej	rej	zr
+ldaxr wzr, [x1]	ok	ok	zr
+ldaxr w0, [xzr]	rej	rej	zr
+ldaxrh w0, [xzr]	rej	rej	zr
+stlxr w0, wzr, [x2]	ok	ok	zr
+stlxr w0, w1, [xzr]	rej	rej	zr
+ldxp w0, wzr, [x2]	ok	ok	zr
+ldxp w0, w1, [xzr]	rej	rej	zr
+stxp wzr, x1, x2, [x3]	ok	ok	zr
+stxp w0, x1, x2, [xzr]	rej	rej	zr
+stlxp w0, x1, x2, [xzr]	rej	rej	zr
+ldar wzr, [x1]	ok	ok	zr
+ldar w0, [xzr]	rej	rej	zr
+ldarb w0, [xzr]	rej	rej	zr
+stlr wzr, [x1]	ok	ok	zr
+stlr w0, [xzr]	rej	rej	zr
+stlrb w0, [xzr]	rej	rej	zr
+stp x0, x1, [xzr]	rej	rej	zr
+stp xzr, x4, [x2], #16	ok	ok	zr
+stp x3, xzr, [x2], #16	ok	ok	zr
+stp x3, x4, [xzr], #16	rej	rej	zr
+ldur x30, [xzr, #4]	rej	rej	zr
+stp x0, x1, [xzr, #-8]!	rej	rej	zr
+ldr w4, [sp, wzr, uxtw #2]	ok	ok	zr
+ldp w0, w1, [xzr]	rej	rej	zr
+stp w0, wzr, [x2]	ok	ok	zr
+stp w0, w1, [xzr]	rej	rej	zr
+ldur w0, [xzr]	rej	rej	zr
+sturb w0, [xzr]	rej	rej	zr
+sturh wzr, [x1]	ok	ok	zr
+sturh w0, [xzr]	rej	rej	zr
+strb wzr, [x1, x2]	ok	ok	zr
+strb w0, [xzr, x2]	rej	rej	zr
+strb w0, [x1, xzr]	ok	ok	zr
+ldrsb x0, [x1, xzr, sxtx #0]	ok	ok	zr
+ldrsb w0, [x1, xzr, sxtx #0]	ok	ok	zr
+ldrsw x0, [x1, xzr, sxtx #2]	ok	ok	zr
+ldp w0, w1, [xzr], #8	rej	rej	zr
+ldp w0, w1, [xzr, #8]!	rej	rej	zr
+stp w0, wzr, [x2], #8	ok	ok	zr
+stp w0, w1, [xzr], #8	rej	rej	zr
+stp w0, wzr, [x2, #8]!	ok	ok	zr
+stp w0, w1, [xzr, #8]!	rej	rej	zr
+prfum pldl1keep, [xzr]	rej	rej	zr
+ld1 { v0.s }[2], [xzr]	rej	rej	zr
+st1 { v0.s }[2], [xzr]	rej	rej	zr
+ld1 { v0.h }[1], [xzr], #2	rej	rej	zr
+ld1 { v0.s }[2], [xzr], #4	rej	rej	zr
+st1 { v0.h }[1], [xzr], #2	rej	rej	zr
+st1 { v0.s }[2], [xzr], #4	rej	rej	zr
+ld1 { v0.b }[0], [xzr], x1	rej	rej	zr
+ld1 { v0.b }[0], [x0], xzr	ok	rej	zr
+ld1 { v0.s }[2], [x0], xzr	ok	rej	zr
+st1 { v0.d }[1], [xzr], x1	rej	rej	zr
+st1 { v0.d }[1], [x0], xzr	ok	rej	zr
+ld3 { v0.s, v1.s, v2.s }[1], [xzr]	rej	rej	zr
+st3 { v0.s, v1.s, v2.s }[2], [xzr]	rej	rej	zr
+ld2 { v0.b, v1.b }[0], [xzr], #2	rej	rej	zr
+ld3 { v0.s, v1.s, v2.s }[1], [xzr], #12	rej	rej	zr
+ld2 { v0.s, v1.s }[1], [xzr], x1	rej	rej	zr
+ld2 { v0.s, v1.s }[1], [x0], xzr	ok	rej	zr
+st2 { v0.b, v1.b }[0], [xzr], #2	rej	rej	zr
+st2 { v0.s, v1.s }[2], [xzr], #8	rej	rej	zr
+st2 { v0.d, v1.d }[1], [xzr], #16	rej	rej	zr
+st3 { v0.s, v1.s, v2.s }[2], [xzr], #12	rej	rej	zr
+st3 { v0.d, v1.d, v2.d }[0], [xzr], #24	rej	rej	zr
+st4 { v0.b, v1.b, v2.b, v3.b }[0], [xzr], #4	rej	rej	zr
+st4 { v0.h, v1.h, v2.h, v3.h }[1], [xzr], #8	rej	rej	zr
+st4 { v0.s, v1.s, v2.s, v3.s }[2], [xzr], #16	rej	rej	zr
+st1 { v0.b }[0], [xzr], x1	rej	rej	zr
+st1 { v0.b }[0], [x0], xzr	ok	rej	zr
+st1 { v0.s }[2], [x0], xzr	ok	rej	zr
+st2 { v0.s, v1.s }[1], [xzr], x1	rej	rej	zr
+st2 { v0.s, v1.s }[1], [x0], xzr	ok	rej	zr
+st3 { v0.b, v1.b, v2.b }[0], [xzr], x1	rej	rej	zr
+st3 { v0.b, v1.b, v2.b }[0], [x0], xzr	ok	rej	zr
+st3 { v0.s, v1.s, v2.s }[1], [x0], xzr	ok	rej	zr
+st4 { v0.s, v1.s, v2.s, v3.s }[1], [xzr], x1	rej	rej	zr
+st4 { v0.s, v1.s, v2.s, v3.s }[1], [x0], xzr	ok	rej	zr
+st4 { v0.d, v1.d, v2.d, v3.d }[0], [xzr], x1	rej	rej	zr
+st4 { v0.d, v1.d, v2.d, v3.d }[0], [x0], xzr	ok	rej	zr
+ld3 { v0.b, v1.b, v2.b }[0], [xzr], x1	rej	rej	zr
+ld3 { v0.b, v1.b, v2.b }[0], [x0], xzr	ok	rej	zr
+ld4 { v0.s, v1.s, v2.s, v3.s }[1], [xzr], x1	rej	rej	zr
+ld4 { v0.s, v1.s, v2.s, v3.s }[1], [x0], xzr	ok	rej	zr
+addspl xzr, x21, #0	rej	rej	zr
+addspl x21, xzr, #0	rej	rej	zr
+addsvl xzr, x21, #0	rej	rej	zr
+addsvl x21, xzr, #0	rej	rej	zr
+ld1b {za0h.b[wzr, 0]}, p0/z, [x0, x0]	rej	rej	zr
+ld1b {za0h.b[w12, 0]}, p0/z, [xzr, x0]	rej	rej	zr
+ld1b {za0h.b[w12, 0]}, p0/z, [x0, xzr]	ok	ok	zr
+ld1d {za0h.d[wzr, 0]}, p0/z, [x0, x0, lsl #3]	rej	rej	zr
+ld1d {za0h.d[w12, 0]}, p0/z, [xzr, x0, lsl #3]	rej	rej	zr
+ld1d {za0h.d[w12, 0]}, p0/z, [x0, xzr, lsl #3]	ok	ok	zr
+ld1h {za0h.h[wzr, 0]}, p0/z, [x0, x0, lsl #1]	rej	rej	zr
+ld1h {za0h.h[w12, 0]}, p0/z, [xzr, x0, lsl #1]	rej	rej	zr
+ld1h {za0h.h[w12, 0]}, p0/z, [x0, xzr, lsl #1]	ok	ok	zr
+ld1q {za0h.q[wzr, 0]}, p0/z, [x0, x0, lsl #4]	rej	rej	zr
+ld1q {za0h.q[w12, 0]}, p0/z, [xzr, x0, lsl #4]	rej	rej	zr
+ld1q {za0h.q[w12, 0]}, p0/z, [x0, xzr, lsl #4]	ok	ok	zr
+ld1w {za0h.s[wzr, 0]}, p0/z, [x0, x0, lsl #2]	rej	rej	zr
+ld1w {za0h.s[w12, 0]}, p0/z, [xzr, x0, lsl #2]	rej	rej	zr
+ld1w {za0h.s[w12, 0]}, p0/z, [x0, xzr, lsl #2]	ok	ok	zr
+ldr za[wzr, 0], [x0]	rej	rej	zr
+ldr za[w12, 0], [xzr]	rej	rej	zr
+mova z0.b, p0/m, za0h.b[wzr, 0]	rej	rej	zr
+mov z0.b, p0/m, za0h.b[wzr, 0]	rej	rej	zr
+mova z0.h, p0/m, za0h.h[wzr, 0]	rej	rej	zr
+mov z0.h, p0/m, za0h.h[wzr, 0]	rej	rej	zr
+mova z0.s, p0/m, za0h.s[wzr, 0]	rej	rej	zr
+mov z0.s, p0/m, za0h.s[wzr, 0]	rej	rej	zr
+mova z0.d, p0/m, za0h.d[wzr, 0]	rej	rej	zr
+mov z0.d, p0/m, za0h.d[wzr, 0]	rej	rej	zr
+mova z0.q, p0/m, za0h.q[wzr, 0]	rej	rej	zr
+mov z0.q, p0/m, za0h.q[wzr, 0]	rej	rej	zr
+mova za0h.b[wzr, 0], p0/m, z0.b	rej	rej	zr
+mov za0h.b[wzr, 0], p0/m, z0.b	rej	rej	zr
+mova za0h.h[wzr, 0], p0/m, z0.h	rej	rej	zr
+mov za0h.h[wzr, 0], p0/m, z0.h	rej	rej	zr
+mova za0h.s[wzr, 0], p0/m, z0.s	rej	rej	zr
+mov za0h.s[wzr, 0], p0/m, z0.s	rej	rej	zr
+mova za0h.d[wzr, 0], p0/m, z0.d	rej	rej	zr
+mov za0h.d[wzr, 0], p0/m, z0.d	rej	rej	zr
+mova za0h.q[wzr, 0], p0/m, z0.q	rej	rej	zr
+mov za0h.q[wzr, 0], p0/m, z0.q	rej	rej	zr
+psel p0, p0, p0.b[wzr, 0]	rej	rej	zr
+rdsvl xzr, #0	ok	ok	zr
+st1b {za0h.b[wzr, 0]}, p0, [x0, x0]	rej	rej	zr
+st1b {za0h.b[w12, 0]}, p0, [xzr, x0]	rej	rej	zr
+st1b {za0h.b[w12, 0]}, p0, [x0, xzr]	ok	ok	zr
+st1d {za0h.d[wzr, 0]}, p0, [x0, x0, lsl #3]	rej	rej	zr
+st1d {za0h.d[w12, 0]}, p0, [xzr, x0, lsl #3]	rej	rej	zr
+st1d {za0h.d[w12, 0]}, p0, [x0, xzr, lsl #3]	ok	ok	zr
+st1h {za0h.h[wzr, 0]}, p0, [x0, x0, lsl #1]	rej	rej	zr
+st1h {za0h.h[w12, 0]}, p0, [xzr, x0, lsl #1]	rej	rej	zr
+st1h {za0h.h[w12, 0]}, p0, [x0, xzr, lsl #1]	ok	ok	zr
+st1q {za0h.q[wzr, 0]}, p0, [x0, x0, lsl #4]	rej	rej	zr
+st1q {za0h.q[w12, 0]}, p0, [xzr, x0, lsl #4]	rej	rej	zr
+st1q {za0h.q[w12, 0]}, p0, [x0, xzr, lsl #4]	ok	ok	zr
+st1w {za0h.s[wzr, 0]}, p0, [x0, x0, lsl #2]	rej	rej	zr
+st1w {za0h.s[w12, 0]}, p0, [xzr, x0, lsl #2]	rej	rej	zr
+st1w {za0h.s[w12, 0]}, p0, [x0, xzr, lsl #2]	ok	ok	zr
+str za[wzr, 0], [x0]	rej	rej	zr
+str za[w12, 0], [xzr]	rej	rej	zr
+ldnt1b { z0.d }, p0/z, [z0.d, xzr]	ok	ok	zr
+ldnt1b { z0.s }, p0/z, [z0.s, xzr]	ok	ok	zr
+ldnt1d { z0.d }, p0/z, [z0.d, xzr]	ok	ok	zr
+ldnt1h { z0.d }, p0/z, [z0.d, xzr]	ok	ok	zr
+ldnt1h { z0.s }, p0/z, [z0.s, xzr]	ok	ok	zr
+ldnt1sb { z0.d }, p0/z, [z0.d, xzr]	ok	ok	zr
+ldnt1sb { z0.s }, p0/z, [z0.s, xzr]	ok	ok	zr
+ldnt1sh { z0.d }, p0/z, [z0.d, xzr]	ok	ok	zr
+ldnt1sh { z0.s }, p0/z, [z0.s, xzr]	ok	ok	zr
+ldnt1sw { z0.d }, p0/z, [z0.d, xzr]	ok	ok	zr
+ldnt1w { z0.d }, p0/z, [z0.d, xzr]	ok	ok	zr
+ldnt1w { z0.s }, p0/z, [z0.s, xzr]	ok	ok	zr
+stnt1b { z0.d }, p0, [z0.d, xzr]	ok	ok	zr
+stnt1b { z0.s }, p0, [z0.s, xzr]	ok	ok	zr
+stnt1d { z0.d }, p0, [z0.d, xzr]	ok	ok	zr
+stnt1h { z0.d }, p0, [z0.d, xzr]	ok	ok	zr
+stnt1h { z0.s }, p0, [z0.s, xzr]	ok	ok	zr
+stnt1w { z0.d }, p0, [z0.d, xzr]	ok	ok	zr
+stnt1w { z0.s }, p0, [z0.s, xzr]	ok	ok	zr
+whilege p15.b, xzr, xzr	ok	ok	zr
+whilege p15.b, wzr, wzr	ok	ok	zr
+whilegt p15.b, xzr, xzr	ok	ok	zr
+whilegt p15.b, wzr, wzr	ok	ok	zr
+whilehi p15.b, xzr, xzr	ok	ok	zr
+whilehi p15.b, wzr, wzr	ok	ok	zr
+whilehs p15.b, xzr, xzr	ok	ok	zr
+whilehs p15.b, wzr, wzr	ok	ok	zr
+whilerw p15.b, xzr, x30	ok	ok	zr
+whilerw p15.b, x30, xzr	ok	ok	zr
+whilewr p15.b, xzr, x30	ok	ok	zr
+whilewr p15.b, x30, xzr	ok	ok	zr
+cntp xzr, pn0.h, vlx2	ok	ok	zr
+ld1b {z0.b-z1.b}, pn8/z, [xzr, x0]	rej	rej	zr
+ld1b {z0.b-z1.b}, pn8/z, [x0, xzr]	ok	ok	zr
+ld1b {z0.b-z1.b}, pn8/z, [xzr]	rej	rej	zr
+ld1b {z0.b-z3.b}, pn8/z, [xzr, x0]	rej	rej	zr
+ld1b {z0.b-z3.b}, pn8/z, [x0, xzr]	ok	ok	zr
+ld1b {z0.b-z3.b}, pn8/z, [xzr]	rej	rej	zr
+ld1d {z0.d-z1.d}, pn8/z, [xzr, x0, lsl #3]	rej	rej	zr
+ld1d {z0.d-z1.d}, pn8/z, [x0, xzr, lsl #3]	ok	ok	zr
+ld1d {z0.d-z1.d}, pn8/z, [xzr]	rej	rej	zr
+ld1d {z0.d-z3.d}, pn8/z, [xzr, x0, lsl #3]	rej	rej	zr
+ld1d {z0.d-z3.d}, pn8/z, [x0, xzr, lsl #3]	ok	ok	zr
+ld1d {z0.d-z3.d}, pn8/z, [xzr]	rej	rej	zr
+ld1h {z0.h-z1.h}, pn8/z, [xzr, x0, lsl #1]	rej	rej	zr
+ld1h {z0.h-z1.h}, pn8/z, [x0, xzr, lsl #1]	ok	ok	zr
+ld1h {z0.h-z1.h}, pn8/z, [xzr]	rej	rej	zr
+ld1h {z0.h-z3.h}, pn8/z, [xzr, x0, lsl #1]	rej	rej	zr
+ld1h {z0.h-z3.h}, pn8/z, [x0, xzr, lsl #1]	ok	ok	zr
+ld1h {z0.h-z3.h}, pn8/z, [xzr]	rej	rej	zr
+ld1w {z0.s-z1.s}, pn8/z, [xzr, x0, lsl #2]	rej	rej	zr
+ld1w {z0.s-z1.s}, pn8/z, [x0, xzr, lsl #2]	ok	ok	zr
+ld1w {z0.s-z1.s}, pn8/z, [xzr]	rej	rej	zr
+ld1w {z0.s-z3.s}, pn8/z, [xzr, x0, lsl #2]	rej	rej	zr
+ld1w {z0.s-z3.s}, pn8/z, [x0, xzr, lsl #2]	ok	ok	zr
+ld1w {z0.s-z3.s}, pn8/z, [xzr]	rej	rej	zr
+ldnt1b {z0.b-z1.b}, pn8/z, [xzr, x0]	rej	rej	zr
+ldnt1b {z0.b-z1.b}, pn8/z, [x0, xzr]	ok	ok	zr
+ldnt1b {z0.b-z1.b}, pn8/z, [xzr]	rej	rej	zr
+ldnt1b {z0.b-z3.b}, pn8/z, [xzr, x0]	rej	rej	zr
+ldnt1b {z0.b-z3.b}, pn8/z, [x0, xzr]	ok	ok	zr
+ldnt1b {z0.b-z3.b}, pn8/z, [xzr]	rej	rej	zr
+ldnt1d {z0.d-z1.d}, pn8/z, [xzr, x0, lsl #3]	rej	rej	zr
+ldnt1d {z0.d-z1.d}, pn8/z, [x0, xzr, lsl #3]	ok	ok	zr
+ldnt1d {z0.d-z1.d}, pn8/z, [xzr]	rej	rej	zr
+ldnt1d {z0.d-z3.d}, pn8/z, [xzr, x0, lsl #3]	rej	rej	zr
+ldnt1d {z0.d-z3.d}, pn8/z, [x0, xzr, lsl #3]	ok	ok	zr
+ldnt1d {z0.d-z3.d}, pn8/z, [xzr]	rej	rej	zr
+ldnt1h {z0.h-z1.h}, pn8/z, [xzr, x0, lsl #1]	rej	rej	zr
+ldnt1h {z0.h-z1.h}, pn8/z, [x0, xzr, lsl #1]	ok	ok	zr
+ldnt1h {z0.h-z1.h}, pn8/z, [xzr]	rej	rej	zr
+ldnt1h {z0.h-z3.h}, pn8/z, [xzr, x0, lsl #1]	rej	rej	zr
+ldnt1h {z0.h-z3.h}, pn8/z, [x0, xzr, lsl #1]	ok	ok	zr
+ldnt1h {z0.h-z3.h}, pn8/z, [xzr]	rej	rej	zr
+ldnt1w {z0.s-z1.s}, pn8/z, [xzr, x0, lsl #2]	rej	rej	zr
+ldnt1w {z0.s-z1.s}, pn8/z, [x0, xzr, lsl #2]	ok	ok	zr
+ldnt1w {z0.s-z1.s}, pn8/z, [xzr]	rej	rej	zr
+ldnt1w {z0.s-z3.s}, pn8/z, [xzr, x0, lsl #2]	rej	rej	zr
+ldnt1w {z0.s-z3.s}, pn8/z, [x0, xzr, lsl #2]	ok	ok	zr
+ldnt1w {z0.s-z3.s}, pn8/z, [xzr]	rej	rej	zr
+st1b {z0.b-z1.b}, pn8, [xzr, x0]	rej	rej	zr
+st1b {z0.b-z1.b}, pn8, [x0, xzr]	ok	ok	zr
+st1b {z0.b-z1.b}, pn8, [xzr]	rej	rej	zr
+st1b {z0.b-z3.b}, pn8, [xzr, x0]	rej	rej	zr
+st1b {z0.b-z3.b}, pn8, [x0, xzr]	ok	ok	zr
+st1b {z0.b-z3.b}, pn8, [xzr]	rej	rej	zr
+st1d {z0.d-z1.d}, pn8, [xzr, x0, lsl #3]	rej	rej	zr
+st1d {z0.d-z1.d}, pn8, [x0, xzr, lsl #3]	ok	ok	zr
+st1d {z0.d-z1.d}, pn8, [xzr]	rej	rej	zr
+st1d {z0.d-z3.d}, pn8, [xzr, x0, lsl #3]	rej	rej	zr
+st1d {z0.d-z3.d}, pn8, [x0, xzr, lsl #3]	ok	ok	zr
+st1d {z0.d-z3.d}, pn8, [xzr]	rej	rej	zr
+st1h {z0.h-z1.h}, pn8, [xzr, x0, lsl #1]	rej	rej	zr
+st1h {z0.h-z1.h}, pn8, [x0, xzr, lsl #1]	ok	ok	zr
+st1h {z0.h-z1.h}, pn8, [xzr]	rej	rej	zr
+st1h {z0.h-z3.h}, pn8, [xzr, x0, lsl #1]	rej	rej	zr
+st1h {z0.h-z3.h}, pn8, [x0, xzr, lsl #1]	ok	ok	zr
+st1h {z0.h-z3.h}, pn8, [xzr]	rej	rej	zr
+st1w {z0.s-z1.s}, pn8, [xzr, x0, lsl #2]	rej	rej	zr
+st1w {z0.s-z1.s}, pn8, [x0, xzr, lsl #2]	ok	ok	zr
+st1w {z0.s-z1.s}, pn8, [xzr]	rej	rej	zr
+st1w {z0.s-z3.s}, pn8, [xzr, x0, lsl #2]	rej	rej	zr
+st1w {z0.s-z3.s}, pn8, [x0, xzr, lsl #2]	ok	ok	zr
+st1w {z0.s-z3.s}, pn8, [xzr]	rej	rej	zr
+stnt1b {z0.b-z1.b}, pn8, [xzr, x0]	rej	rej	zr
+stnt1b {z0.b-z1.b}, pn8, [x0, xzr]	ok	ok	zr
+stnt1b {z0.b-z1.b}, pn8, [xzr]	rej	rej	zr
+stnt1b {z0.b-z3.b}, pn8, [xzr, x0]	rej	rej	zr
+stnt1b {z0.b-z3.b}, pn8, [x0, xzr]	ok	ok	zr
+stnt1b {z0.b-z3.b}, pn8, [xzr]	rej	rej	zr
+stnt1d {z0.d-z1.d}, pn8, [xzr, x0, lsl #3]	rej	rej	zr
+stnt1d {z0.d-z1.d}, pn8, [x0, xzr, lsl #3]	ok	ok	zr
+stnt1d {z0.d-z1.d}, pn8, [xzr]	rej	rej	zr
+stnt1d {z0.d-z3.d}, pn8, [xzr, x0, lsl #3]	rej	rej	zr
+stnt1d {z0.d-z3.d}, pn8, [x0, xzr, lsl #3]	ok	ok	zr
+stnt1d {z0.d-z3.d}, pn8, [xzr]	rej	rej	zr
+stnt1h {z0.h-z1.h}, pn8, [xzr, x0, lsl #1]	rej	rej	zr
+stnt1h {z0.h-z1.h}, pn8, [x0, xzr, lsl #1]	ok	ok	zr
+stnt1h {z0.h-z1.h}, pn8, [xzr]	rej	rej	zr
+stnt1h {z0.h-z3.h}, pn8, [xzr, x0, lsl #1]	rej	rej	zr
+stnt1h {z0.h-z3.h}, pn8, [x0, xzr, lsl #1]	ok	ok	zr
+stnt1h {z0.h-z3.h}, pn8, [xzr]	rej	rej	zr
+stnt1w {z0.s-z1.s}, pn8, [xzr, x0, lsl #2]	rej	rej	zr
+stnt1w {z0.s-z1.s}, pn8, [x0, xzr, lsl #2]	ok	ok	zr
+stnt1w {z0.s-z1.s}, pn8, [xzr]	rej	rej	zr
+stnt1w {z0.s-z3.s}, pn8, [xzr, x0, lsl #2]	rej	rej	zr
+stnt1w {z0.s-z3.s}, pn8, [x0, xzr, lsl #2]	ok	ok	zr
+stnt1w {z0.s-z3.s}, pn8, [xzr]	rej	rej	zr
+whilege pn8.h, xzr, x0, vlx2	ok	ok	zr
+whilege pn8.h, x0, xzr, vlx2	ok	ok	zr
+whilege {p0.h, p1.h}, xzr, x0	ok	ok	zr
+whilege {p0.h, p1.h}, x0, xzr	ok	ok	zr
+whilegt pn8.h, xzr, x0, vlx2	ok	ok	zr
+whilegt pn8.h, x0, xzr, vlx2	ok	ok	zr
+whilegt {p0.h, p1.h}, xzr, x0	ok	ok	zr
+whilegt {p0.h, p1.h}, x0, xzr	ok	ok	zr
+whilehi pn8.h, xzr, x0, vlx2	ok	ok	zr
+whilehi pn8.h, x0, xzr, vlx2	ok	ok	zr
+whilehi {p0.h, p1.h}, xzr, x0	ok	ok	zr
+whilehi {p0.h, p1.h}, x0, xzr	ok	ok	zr
+whilehs pn8.h, xzr, x0, vlx2	ok	ok	zr
+whilehs pn8.h, x0, xzr, vlx2	ok	ok	zr
+whilehs {p0.h, p1.h}, xzr, x0	ok	ok	zr
+whilehs {p0.h, p1.h}, x0, xzr	ok	ok	zr
+whilele pn8.h, xzr, x0, vlx2	ok	ok	zr
+whilele pn8.h, x0, xzr, vlx2	ok	ok	zr
+whilele {p0.h, p1.h}, xzr, x0	ok	ok	zr
+whilele {p0.h, p1.h}, x0, xzr	ok	ok	zr
+whilelo pn8.h, xzr, x0, vlx2	ok	ok	zr
+whilelo pn8.h, x0, xzr, vlx2	ok	ok	zr
+whilelo {p0.h, p1.h}, xzr, x0	ok	ok	zr
+whilelo {p0.h, p1.h}, x0, xzr	ok	ok	zr
+whilels pn8.h, xzr, x0, vlx2	ok	ok	zr
+whilels pn8.h, x0, xzr, vlx2	ok	ok	zr
+whilels {p0.h, p1.h}, xzr, x0	ok	ok	zr
+whilels {p0.h, p1.h}, x0, xzr	ok	ok	zr
+whilelt pn8.h, xzr, x0, vlx2	ok	ok	zr
+whilelt pn8.h, x0, xzr, vlx2	ok	ok	zr
+whilelt {p0.h, p1.h}, xzr, x0	ok	ok	zr
+whilelt {p0.h, p1.h}, x0, xzr	ok	ok	zr
+fsub z0.d, p0/m, z0.d, #1	ok	ok	v10
+fsub z0.d, p0/m, z0.d, #0	rej	rej	v10
+fadd z0.s, p0/m, z0.s, #1	ok	ok	v10
+fmul z0.s, p0/m, z0.s, #2	ok	ok	v10
+fmul z0.s, p0/m, z0.s, #1	rej	rej	v10
+fmax z0.s, p0/m, z0.s, #0	ok	ok	v10
+fmax z0.s, p0/m, z0.s, #1	ok	ok	v10
+fmaxnm z0.h, p0/m, z0.h, #0	ok	ok	v10
+fsubr z0.h, p0/m, z0.h, #1	ok	ok	v10
+fcmeq p0.s, p0/z, z0.s, #0	rej	ok	v10
+fcmeq p0.s, p0/z, z0.s, #0.0	ok	ok	v10
+fadd z0.s, p0/m, z0.s, #0.5	ok	ok	v10
+decp z31.d, p7	ok	ok	v10
+decp z31.d, p7.d	ok	ok	v10
+decp z31.d, p7.s	rej	rej	v10
+incp z0.h, p0	ok	ok	v10
+sqdecp z0.s, p0	ok	ok	v10
+uqincp z0.d, p0	ok	ok	v10
+decp x0, p0	rej	rej	v10
+decp x0, p0.b	ok	ok	v10
+adr z0.d, [z0.d, z0.d, uxtw #0]	ok	ok	v10
+adr z0.d, [z0.d, z0.d, uxtw]	ok	ok	v10
+adr z0.s, [z0.s, z0.s, lsl #0]	ok	ok	v10
+ldr x0, [x1, w2, uxtw #0]	ok	ok	v10
+ldr x0, [x1, w2, sxtw #0]	ok	ok	v10
+ldrb w0, [x1, w2, uxtw #0]	ok	ok	v10
+ld1d {z0.d}, p0/z, [x0, z1.d, uxtw #0]	ok	ok	v10
+ld1d {z0.d}, p0/z, [x0, z1.d, uxtw]	ok	ok	v10
+ld1b {z0.d}, p0/z, [x0, z1.d, sxtw #0]	ok	ok	v10
+prfb pldl1keep, p0, [x0, z0.d, uxtw #0]	ok	ok	v10
+dup z31.d, sp	ok	ok	v10
+dup z31.s, sp	rej	rej	v10
+dup z31.s, wsp	ok	ok	v10
+dup z31.d, wsp	rej	rej	v10
+cpy z31.d, p7/m, sp	ok	ok	v10
+cpy z31.b, p7/m, wsp	ok	ok	v10
+mov z31.d, sp	ok	ok	v10
+mov z31.d, p7/m, sp	ok	ok	v10
+mov z31.h, wsp	ok	ok	v10
+ldr x24, #:got:sym	ok	ok	v10
+ldr w0, #:got:sym	ok	ok	v10
+bic x0, x1, #2	ok	ok	v10
+bic w0, w1, #2	ok	ok	v10
+ldr d22, :got:sym	ok	ok	v10
+msr S0_0_C2_C0_0, x0	ok	ok	v10
+mrs x0, S0_0_C2_C0_0	ok	ok	v10
+cmeq d20, d21, #0x0	ok	ok	v10
+cmge d20, d21, #0x0	ok	ok	v10
+cmgt d20, d21, #0x0	ok	ok	v10
+cmle d20, d21, #0x0	ok	ok	v10
+cmlt d20, d21, #0x0	ok	ok	v10
+fcmeq d20, d21, #0x0	ok	ok	v10
+fcmge d20, d21, #0x0	ok	ok	v10
+fcmgt d20, d21, #0x0	ok	ok	v10
+fcmle d20, d21, #0x0	ok	ok	v10
+fcmlt d20, d21, #0x0	ok	ok	v10
+ld1b {z23.b, z31.b}, pn15/z, [sp, xzr]	ok	ok	v10
+ld1b {z19.b, z23.b, z27.b, z31.b}, pn15/z, [sp, xzr]	ok	ok	v10
+ld1d {z23.d, z31.d}, pn15/z, [sp, xzr, lsl #3]	ok	ok	v10
+ld1d {z19.d, z23.d, z27.d, z31.d}, pn15/z, [sp, xzr, lsl #3]	ok	ok	v10
+ld1h {z23.h, z31.h}, pn15/z, [sp, xzr, lsl #1]	ok	ok	v10
+ld1h {z19.h, z23.h, z27.h, z31.h}, pn15/z, [sp, xzr, lsl #1]	ok	ok	v10
+ld1w {z23.s, z31.s}, pn15/z, [sp, xzr, lsl #2]	ok	ok	v10
+ld1w {z19.s, z23.s, z27.s, z31.s}, pn15/z, [sp, xzr, lsl #2]	ok	ok	v10
+ldnt1b {z23.b, z31.b}, pn15/z, [sp, xzr]	ok	ok	v10
+ldnt1b {z19.b, z23.b, z27.b, z31.b}, pn15/z, [sp, xzr]	ok	ok	v10
+ldnt1d {z23.d, z31.d}, pn15/z, [sp, xzr, lsl #3]	ok	ok	v10
+ldnt1d {z19.d, z23.d, z27.d, z31.d}, pn15/z, [sp, xzr, lsl #3]	ok	ok	v10
+ldnt1h {z23.h, z31.h}, pn15/z, [sp, xzr, lsl #1]	ok	ok	v10
+ldnt1h {z19.h, z23.h, z27.h, z31.h}, pn15/z, [sp, xzr, lsl #1]	ok	ok	v10
+ldnt1w {z23.s, z31.s}, pn15/z, [sp, xzr, lsl #2]	ok	ok	v10
+ldnt1w {z19.s, z23.s, z27.s, z31.s}, pn15/z, [sp, xzr, lsl #2]	ok	ok	v10
+st1b {z23.b, z31.b}, pn15, [sp, xzr]	ok	ok	v10
+st1b {z19.b, z23.b, z27.b, z31.b}, pn15, [sp, xzr]	ok	ok	v10
+st1d {z23.d, z31.d}, pn15, [sp, xzr, lsl #3]	ok	ok	v10
+st1d {z19.d, z23.d, z27.d, z31.d}, pn15, [sp, xzr, lsl #3]	ok	ok	v10
+st1h {z23.h, z31.h}, pn15, [sp, xzr, lsl #1]	ok	ok	v10
+st1h {z19.h, z23.h, z27.h, z31.h}, pn15, [sp, xzr, lsl #1]	ok	ok	v10
+st1w {z23.s, z31.s}, pn15, [sp, xzr, lsl #2]	ok	ok	v10
+st1w {z19.s, z23.s, z27.s, z31.s}, pn15, [sp, xzr, lsl #2]	ok	ok	v10
+stnt1b {z23.b, z31.b}, pn15, [sp, xzr]	ok	ok	v10
+stnt1b {z19.b, z23.b, z27.b, z31.b}, pn15, [sp, xzr]	ok	ok	v10
+stnt1d {z23.d, z31.d}, pn15, [sp, xzr, lsl #3]	ok	ok	v10
+stnt1d {z19.d, z23.d, z27.d, z31.d}, pn15, [sp, xzr, lsl #3]	ok	ok	v10
+stnt1h {z23.h, z31.h}, pn15, [sp, xzr, lsl #1]	ok	ok	v10
+stnt1h {z19.h, z23.h, z27.h, z31.h}, pn15, [sp, xzr, lsl #1]	ok	ok	v10
+stnt1w {z23.s, z31.s}, pn15, [sp, xzr, lsl #2]	ok	ok	v10
+stnt1w {z19.s, z23.s, z27.s, z31.s}, pn15, [sp, xzr, lsl #2]	ok	ok	v10
+adr z0.d, [z0.d, z0.d, sxtw #0]	ok	ok	v10
+decp xzr, p15.b	ok	ok	v10
+decp xzr, p15.h	ok	ok	v10
+decp xzr, p15.s	ok	ok	v10
+decp xzr, p15.d	ok	ok	v10
+decp z31.h, p15	ok	ok	v10
+decp z31.s, p15	ok	ok	v10
+decp z31.d, p15	ok	ok	v10
+fadd z0.h, p0/m, z0.h, #0.500000000000000	ok	ok	v10
+fadd z31.h, p7/m, z31.h, #1.000000000000000	ok	ok	v10
+fmax z0.h, p0/m, z0.h, #0.000000000000000	ok	ok	v10
+fmaxnm z0.h, p0/m, z0.h, #0.000000000000000	ok	ok	v10
+fmaxnm z31.h, p7/m, z31.h, #1.000000000000000	ok	ok	v10
+fmin z0.h, p0/m, z0.h, #0.000000000000000	ok	ok	v10
+fmin z31.h, p7/m, z31.h, #1.000000000000000	ok	ok	v10
+fminnm z0.h, p0/m, z0.h, #0.000000000000000	ok	ok	v10
+fminnm z31.h, p7/m, z31.h, #1.000000000000000	ok	ok	v10
+fmul z0.h, p0/m, z0.h, #0.5000000000000	ok	ok	v10
+fsub z0.h, p0/m, z0.h, #0.500000000000000	ok	ok	v10
+fsub z31.h, p7/m, z31.h, #1.000000000000000	ok	ok	v10
+fsubr z0.h, p0/m, z0.h, #0.500000000000000	ok	ok	v10
+fsubr z31.h, p7/m, z31.h, #1.000000000000000	ok	ok	v10
+incp z31.d, p7	ok	ok	v10
+incp xzr, p15.b	ok	ok	v10
+incp xzr, p15.h	ok	ok	v10
+incp xzr, p15.s	ok	ok	v10
+incp xzr, p15.d	ok	ok	v10
+incp z31.h, p15	ok	ok	v10
+incp z31.s, p15	ok	ok	v10
+incp z31.d, p15	ok	ok	v10
+rdvl xzr, #-1	ok	ok	v10
+sqdecp z0.d, p0	ok	ok	v10
+sqdecp xzr, p15.b, wzr	ok	ok	v10
+sqdecp xzr, p15.h, wzr	ok	ok	v10
+sqdecp xzr, p15.s, wzr	ok	ok	v10
+sqdecp xzr, p15.d, wzr	ok	ok	v10
+sqdecp z0.h, p0	ok	ok	v10
+sqincp z0.d, p0	ok	ok	v10
+sqincp xzr, p15.b, wzr	ok	ok	v10
+sqincp xzr, p15.h, wzr	ok	ok	v10
+sqincp xzr, p15.s, wzr	ok	ok	v10
+sqincp xzr, p15.d, wzr	ok	ok	v10
+sqincp z0.h, p0	ok	ok	v10
+sqincp z0.s, p0	ok	ok	v10
+uqdecp z0.d, p0	ok	ok	v10
+uqdecp wzr, p15.b	ok	ok	v10
+uqdecp wzr, p15.h	ok	ok	v10
+uqdecp wzr, p15.s	ok	ok	v10
+uqdecp wzr, p15.d	ok	ok	v10
+uqdecp z0.h, p0	ok	ok	v10
+uqdecp z0.s, p0	ok	ok	v10
+uqincp wzr, p15.b	ok	ok	v10
+uqincp wzr, p15.h	ok	ok	v10
+uqincp wzr, p15.s	ok	ok	v10
+uqincp wzr, p15.d	ok	ok	v10
+uqincp z0.h, p0	ok	ok	v10
+uqincp z0.s, p0	ok	ok	v10
+rdsvl xzr, #-1	ok	ok	v10
+ld1b {z30.b-z31.b}, pn15/z, [sp, xzr]	ok	ok	v10
+ld1b {z28.b-z31.b}, pn15/z, [sp, xzr]	ok	ok	v10
+ld1d {z30.d-z31.d}, pn15/z, [sp, xzr, lsl #3]	ok	ok	v10
+ld1d {z28.d-z31.d}, pn15/z, [sp, xzr, lsl #3]	ok	ok	v10
+ld1h {z30.h-z31.h}, pn15/z, [sp, xzr, lsl #1]	ok	ok	v10
+ld1h {z28.h-z31.h}, pn15/z, [sp, xzr, lsl #1]	ok	ok	v10
+ld1w {z30.s-z31.s}, pn15/z, [sp, xzr, lsl #2]	ok	ok	v10
+ld1w {z28.s-z31.s}, pn15/z, [sp, xzr, lsl #2]	ok	ok	v10
+ldnt1b {z30.b-z31.b}, pn15/z, [sp, xzr]	ok	ok	v10
+ldnt1b {z28.b-z31.b}, pn15/z, [sp, xzr]	ok	ok	v10
+ldnt1d {z30.d-z31.d}, pn15/z, [sp, xzr, lsl #3]	ok	ok	v10
+ldnt1d {z28.d-z31.d}, pn15/z, [sp, xzr, lsl #3]	ok	ok	v10
+ldnt1h {z30.h-z31.h}, pn15/z, [sp, xzr, lsl #1]	ok	ok	v10
+ldnt1h {z28.h-z31.h}, pn15/z, [sp, xzr, lsl #1]	ok	ok	v10
+ldnt1w {z30.s-z31.s}, pn15/z, [sp, xzr, lsl #2]	ok	ok	v10
+ldnt1w {z28.s-z31.s}, pn15/z, [sp, xzr, lsl #2]	ok	ok	v10
+st1b {z30.b-z31.b}, pn15, [sp, xzr]	ok	ok	v10
+st1b {z28.b-z31.b}, pn15, [sp, xzr]	ok	ok	v10
+st1d {z30.d-z31.d}, pn15, [sp, xzr, lsl #3]	ok	ok	v10
+st1d {z28.d-z31.d}, pn15, [sp, xzr, lsl #3]	ok	ok	v10
+st1h {z30.h-z31.h}, pn15, [sp, xzr, lsl #1]	ok	ok	v10
+st1h {z28.h-z31.h}, pn15, [sp, xzr, lsl #1]	ok	ok	v10
+st1w {z30.s-z31.s}, pn15, [sp, xzr, lsl #2]	ok	ok	v10
+st1w {z28.s-z31.s}, pn15, [sp, xzr, lsl #2]	ok	ok	v10
+stnt1b {z30.b-z31.b}, pn15, [sp, xzr]	ok	ok	v10
+stnt1b {z28.b-z31.b}, pn15, [sp, xzr]	ok	ok	v10
+stnt1d {z30.d-z31.d}, pn15, [sp, xzr, lsl #3]	ok	ok	v10
+stnt1d {z28.d-z31.d}, pn15, [sp, xzr, lsl #3]	ok	ok	v10
+stnt1h {z30.h-z31.h}, pn15, [sp, xzr, lsl #1]	ok	ok	v10
+stnt1h {z28.h-z31.h}, pn15, [sp, xzr, lsl #1]	ok	ok	v10
+stnt1w {z30.s-z31.s}, pn15, [sp, xzr, lsl #2]	ok	ok	v10
+stnt1w {z28.s-z31.s}, pn15, [sp, xzr, lsl #2]	ok	ok	v10
+whilege {p14.h, p15.h}, xzr, xzr	ok	ok	v10
+whilege {p14.s, p15.s}, xzr, xzr	ok	ok	v10
+whilege {p14.d, p15.d}, xzr, xzr	ok	ok	v10
+whilege {p14.b, p15.b}, xzr, xzr	ok	ok	v10
+whilegt {p14.h, p15.h}, xzr, xzr	ok	ok	v10
+whilegt {p14.s, p15.s}, xzr, xzr	ok	ok	v10
+whilegt {p14.d, p15.d}, xzr, xzr	ok	ok	v10
+whilegt {p14.b, p15.b}, xzr, xzr	ok	ok	v10
+whilehi {p14.h, p15.h}, xzr, xzr	ok	ok	v10
+whilehi {p14.s, p15.s}, xzr, xzr	ok	ok	v10
+whilehi {p14.d, p15.d}, xzr, xzr	ok	ok	v10
+whilehi {p14.b, p15.b}, xzr, xzr	ok	ok	v10
+whilehs {p14.h, p15.h}, xzr, xzr	ok	ok	v10
+whilehs {p14.s, p15.s}, xzr, xzr	ok	ok	v10
+whilehs {p14.d, p15.d}, xzr, xzr	ok	ok	v10
+whilehs {p14.b, p15.b}, xzr, xzr	ok	ok	v10
+whilele {p14.h, p15.h}, xzr, xzr	ok	ok	v10
+whilele {p14.s, p15.s}, xzr, xzr	ok	ok	v10
+whilele {p14.d, p15.d}, xzr, xzr	ok	ok	v10
+whilele {p14.b, p15.b}, xzr, xzr	ok	ok	v10
+whilelo {p14.h, p15.h}, xzr, xzr	ok	ok	v10
+whilelo {p14.s, p15.s}, xzr, xzr	ok	ok	v10
+whilelo {p14.d, p15.d}, xzr, xzr	ok	ok	v10
+whilelo {p14.b, p15.b}, xzr, xzr	ok	ok	v10
+whilels {p14.h, p15.h}, xzr, xzr	ok	ok	v10
+whilels {p14.s, p15.s}, xzr, xzr	ok	ok	v10
+whilels {p14.d, p15.d}, xzr, xzr	ok	ok	v10
+whilels {p14.b, p15.b}, xzr, xzr	ok	ok	v10
+whilelt {p14.h, p15.h}, xzr, xzr	ok	ok	v10
+whilelt {p14.s, p15.s}, xzr, xzr	ok	ok	v10
+whilelt {p14.d, p15.d}, xzr, xzr	ok	ok	v10
+whilelt {p14.b, p15.b}, xzr, xzr	ok	ok	v10
+ldr x0, [x1, x2, lsl #0x0]	ok	ok	v10
+uxtw x0, w1	ok	ok	v10
+fcmgt v0.2d, v1.2d, #0x0	ok	ok	v10
+whilelo {p0.s, p1.s}, xzr, x1	ok	ok	v10

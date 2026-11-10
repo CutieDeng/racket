@@ -343,3 +343,20 @@ Apple（评审 2 F-4、F-8）：只看 clang 汇编不够，链接时 ld 才拒�
 
 测试 `test/relocation-oracle-test.rkt` 读两份数据逐行比对，父提交上两项都失败。
 
+## 17. 评审 2 V-10：no-syntax 改拒后的回归（2026-11-10）
+
+C 组把"没有 MRS 写法"的行由回退旧实现改为拒（§12），原先能汇编、两个汇编器都收的 183 行被拒。根因与改法：
+
+- **通用寄存器 31 号**（约 120 行：`rdvl xzr, #-1`、`decp xzr, p15.b`、`whilelo {p14.h, p15.h}, xzr, xzr`、`ld1b {z23.b, z31.b}, pn15/z, [sp, xzr]`）：MRS 的 `<Xd>`、`<Xm>`、`<Wdn>` 一类规则写成 `"X" 数`，只在部分编码另列 XZR 候选。`compile.rkt` 第 5 条改为对所有编码补 XZR/WZR 候选，`<Xn|SP>` 一类（31 号是 SP）、已列 XZR 的、字段不足 5 位的（SME 的 `<Wv>` 选择寄存器）不补。31 号另有含义的由数据排除：MRS 把 "Rm == 11111 是另一种编码" 写在指令 condition 里（`Rm != '11111'`，A64 126 处），编译时提取为编码的 `excluded`，`check.rkt` 第 11 条按寄存器号拒。另外三处原先只看数字、不认 xzr 的检查补上 31 号：LD64B 的 `<Xt>` 偶数且 ≤ x22、STXR/STXP 的状态寄存器与传送寄存器同为 ZR、同一字段的两个 display 须同号（`sqdecb xzr, w0`）。
+- **只用于校验的写法改写**（`normalize.rkt`）：`#0x0` → `#0`（MRS 的 `#0`、`#0.0` 是字面量）；小数去掉尾随的 0（`#0.500000000000000` → `#0.5`）；扩展写明 `#0`（`uxtw #0]` → `uxtw]`）；SVE INCP/DECP 一类 Z 形式的谓词不写元素（`decp z31.d, p7`）补上；SVE 浮点立即数写成整数（`fsub …, #1`）补 `.0`；`dup/cpy/mov z0.d, sp` 写成 MRS 的 `<R><n|SP>` 拼法 `xsp`；`uxtw Xd, Wn` → `ubfm Xd, Xn, #0, #31`、`bic Rd, Rn, #imm` → `and Rd, Rn, #~imm`（`custom-aliases.rktd` 第 1 类，原先靠回退旧实现）。
+- `ldr x24, #:got:sym`：重定位位置检查不认修饰前的 `#`。
+- **保持拒**：`mrs/msr S0_…`、`S1_…`：op0 = 0、1 不在 MRS/MSR 编码里（o0 只给 2、3），clang 编成 0xd5202000 一类 SYS/SYSL 编码。
+
+**对拍**：
+- 183 行修好 181 行，余 2 行为上面保持拒的 `S0_`。
+- 通用寄存器探测：LLVM MC 测试里两个汇编器都收、rktasm 也收的行，逐个通用寄存器操作数换成 xzr/wzr，按（编码, 操作数位置）去重，共 3736 行，覆盖 1934 个编码。clang（`-filetype=obj`）与 GNU as 判定后 rktasm 不一致 0 行。补 XZR 候选后中间一版误收 426 行，按上面的排除与检查降到 0。
+- LLVM MC 语料 43,062 行：与评审时相比不一致 4321 → 4090 行，修好 231 行，新坏 0 行。
+- 测试 `test/validation-oracle-test.rkt`，数据在 `test/fixtures/validation-oracle.tsv`，共 3950 行；父提交上 zr 不一致 167 行、v10 191 行。
+
+**教训**：批量判定脚本把内部异常记作"拒"，`ld64b xzr` 在 `range-message` 里崩溃（取不到数），被当成拒收，与参考工具"恰好一致"。测试改用 `parse-string` 直接跑，崩溃会报错。
+

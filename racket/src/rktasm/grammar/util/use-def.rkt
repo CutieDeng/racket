@@ -61,7 +61,8 @@
                                              (encoding-symbols e) text))]
                  #:when (null? (check-bindings (grammar-rules g) (encoding-id e) (encoding-parent e)
                                                (encoding-encoded-in e) (encoding-widths e)
-                                               (encoding-fixed e) mnemonic binds text)))
+                                               (encoding-fixed e) mnemonic binds text
+                                               #:excluded (encoding-excluded e))))
       (cons e binds)))
   (if hit
       (values (car hit) (cdr hit) spans)

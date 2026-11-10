@@ -56,7 +56,8 @@
   (define compiled-encodings
     (for/list ([e (in-list encodings)])
       (match-define (list node parent group) e)
-      (append (compile-encoding node parent) (list group))))
+      (append (compile-encoding node parent)
+              (list group (condition-excluded (hash-ref (or parent node) 'condition #f))))))
   ;; (编码 . 新增规则)
   (define corrected-encodings (map (correct-encoding compiled-rules access) compiled-encodings))
   (define extra-rules
@@ -85,9 +86,12 @@
 ;; 4. DSB 的 nXS 形式还有 #<imm> 写法 (#16、#20、#24、#28; ARM ARM): 补上
 ;; 6. MRS/MSR/MRRS/MSRR 共用一份 <systemreg>: 按访问分开 (MRS 只收可读的、MSR 只收可写的、
 ;;    MRRS/MSRR 只收 128 位的; clang 拒, GNU as 收; 评审 1 R1-12、R1-13)
-;; 5. 成对的寄存器 (CASP、MRRS/MSRR、SYSP/TLBIP) 写成 ("X" 数): xzr 写不进去 (MRRS x30, xzr、
-;;    SYSP 的 xzr, xzr 两个汇编器都收)。换成另加 XZR/WZR 候选的副本 (原规则别处也用), 成对
-;;    规则由 check.rkt 的序列检查按 31 号查
+;; 5. 通用寄存器写成 ("X" 数)/("W" 数) 的规则 (<Xd>、<Xm>、<Wdn> ...): 31 号是 XZR/WZR, 但 MRS
+;;    只在部分编码另列 XZR 候选, 其余 xzr 写不进去 (rdvl xzr、ld1b {..}, pn8/z, [sp, xzr]、
+;;    whilelo {p0.s, p1.s}, xzr, x1 两个汇编器都收; 评审 2 V-10: C 组 no-syntax 改拒后这些行
+;;    被拒, 原先回退旧实现收下)。换成另加 XZR/WZR 候选的副本 (原规则别处也用); <Xn|SP> 一类
+;;    (31 号是 SP) 与已有 XZR 候选的不加。31 号另有含义的 (后变址的 Xm 一类) 由 check.rkt 拒;
+;;    成对规则 (CASP、MRRS/MSRR、SYSP/TLBIP) 由 check.rkt 的序列检查按 31 号查
 ;; 7. SVE 的 <pattern>、<prfop> 的数值写法是 #<uimm5>/#<uimm4> (ARM ARM; 两个汇编器都收
 ;;    cntb x0, #31), MRS 写成不带 # 的整数: 补可省的 #
 (define fp-constant-encodings
@@ -110,7 +114,7 @@
     [_ r]))
 
 (define ((correct-encoding rules [access #f]) enc)
-  (match-define (list id parent symbols encoded-in widths fixed group) enc)
+  (match-define (list id parent symbols encoded-in widths fixed group excluded) enc)
   (define rule-of (for/hash ([r (in-list rules)]) (values (car r) r)))
   (define (display-of s) (let ([r (hash-ref rule-of s #f)]) (and r (caddr r))))
   ;; 候选为空, 或只由空规则 (Rt_default 一类缺省值) 组成
@@ -143,19 +147,47 @@
                     ['() '()]))
                 (sort (cons '("<imm>" "imm2") encoded-in) string<? #:key car))
         (values symbols2 encoded-in)))
-  (define pair-encoding?
-    (or (regexp-match? #rx"^(CASP|MRRS|MSRR|SYSP)" id) (and parent (regexp-match? #rx"^SYSP" parent))))
   (define new-rules '())
-  (define (zr-copy s)
-    (match (hash-ref rule-of s #f)
+  ;; 31 号是 SP 的位置 (<Xn|SP>、<n|SP>、display 为 #f 而候选里有 SP 的), 与已列 XZR/WZR 候选的
+  (define (literal-alt? a lits)
+    (match a
+      [(list (? symbol? x)) (match (hash-ref rule-of x #f) [(list _ 'rule _ (list (? string? l))) (member l lits)] [_ #f])]
+      [(list (? string? l)) (member l lits)]
+      [_ #f]))
+  (define (keep-as-is? r)
+    (match r
+      [(list _ _ (? string? d) _) #:when (regexp-match? #rx"SP" d) #t]
+      [(list _ 'choice _ alts) (for/or ([a (in-list alts)]) (literal-alt? a '("SP" "WSP" "XZR" "WZR")))]
+      [_ #f]))
+  ;; display 对应字段的总位数 (<Wv> 一类 2 位的选择寄存器写不出 31 号, 不加)
+  (define (field-bits d)
+    (define fs (cond [(and d (assoc d encoded-in)) => cdr] [else #f]))
+    (and fs (for/sum ([f (in-list fs)]) (cond [(assoc f widths) => cdr] [else 0]))))
+  ;; 递归规则 (瓦片列表一类) 处理中再遇到时按原样 (它们不含通用寄存器)
+  (define zr-memo (make-hash))
+  (define (zr-copy s [disp #f])
+    (define key (cons s disp))
+    (cond
+      [(hash-ref zr-memo key #f) => values]
+      [else
+       (hash-set! zr-memo key s)
+       (define r (zr-copy* s disp))
+       (hash-set! zr-memo key r)
+       r]))
+  (define (zr-copy* s disp0)
+    (define rule (hash-ref rule-of s #f))
+    (define disp (or (and rule (caddr rule)) disp0))
+    (match rule
+      [(? keep-as-is?) s]
       [(list _ 'rule d (list (and r (or "X" "W")) 'UInteger))
+       #:when (memv (field-bits disp) '(#f 5))
        (define id* (string->symbol (format "~a/zr" s)))
        (set! new-rules (cons (list id* 'choice d (list (list r 'UInteger) (list (string-append r "ZR"))))
                              new-rules))
        id*]
       [(list _ kind d body)
        #:when (memq kind '(rule choice))
-       (define (walk syms) (for/list ([x (in-list syms)]) (if (symbol? x) (zr-copy x) x)))
+       (define (walk syms) (for/list ([x (in-list syms)]) (if (symbol? x) (zr-copy x disp) x)))
        (define body* (if (eq? kind 'rule) (walk body) (map walk body)))
        (cond
          [(equal? body* body) s]
@@ -164,7 +196,7 @@
           (set! new-rules (cons (list id* kind d body*) new-rules))
           id*])]
       [_ s]))
-  (define symbols4 (if pair-encoding? (for/list ([x (in-list symbols3)]) (if (symbol? x) (zr-copy x) x)) symbols3))
+  (define symbols4 (for/list ([x (in-list symbols3)]) (if (symbol? x) (zr-copy x) x)))
   (define access-kind
     (and access (cond [(regexp-match #rx"^(MRS|MSR|MRRS|MSRR)_(RS|SR)_systemmove" id)
                        => (lambda (m) (string->symbol (string-downcase (cadr m))))]
@@ -193,7 +225,7 @@
           id*])]
       [_ s]))
   (define symbols5 (if access-kind (for/list ([x (in-list symbols4)]) (if (symbol? x) (sysreg-copy x) x)) symbols4))
-  (cons (list id parent symbols5 encoded-in3 widths fixed group) new-rules))
+  (cons (list id parent symbols5 encoded-in3 widths fixed group excluded) new-rules))
 
 ;; <systemreg> 选项的候选 -> 每个具名系统寄存器一个字面量 (大写, 按名排序)
 (define (with-system-registers r names)
@@ -297,6 +329,22 @@
         (sort encoded-in string<? #:key car)
         widths
         fixed))
+
+;; 指令 condition 里 "寄存器字段 != '位串'" (&& 连接; || 之下的不算): 该字段不能取的值。
+;; MRS 把 "Rm == 11111 是另一种编码" 写在这里 (SVE 标量+标量访存、PRF* 一类 126 处; ARM ARM
+;; 同): 31 号写成 xzr 两个汇编器都拒。评审 2 V-10 补通用寄存器的 XZR 候选时随之需要
+(define (condition-excluded c)
+  (match c
+    [(hash-table ('_type "AST.BinaryOp") ('op "&&") ('left l) ('right r) _ ...)
+     (append (condition-excluded l) (condition-excluded r))]
+    [(hash-table ('_type "AST.BinaryOp") ('op "!=") ('left l) ('right r) _ ...)
+     (match* (l r)
+       [((hash-table ('_type "AST.Identifier") ('value (? string? f)) _ ...)
+         (hash-table ('_type "Values.Value") ('value (? string? v)) _ ...))
+        #:when (and (regexp-match? #rx"^R[a-z0-9]*$" f) (regexp-match? #rx"^'[01]+'$" v))
+        (list (cons f (substring v 1 (sub1 (string-length v)))))]
+       [(_ _) '()])]
+    [_ '()]))
 
 ;; condition 里 "字段 == '位串'" 的固定值 (&& 连接); 位串去掉引号
 (define (condition-fields c)

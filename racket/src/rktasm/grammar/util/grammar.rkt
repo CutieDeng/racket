@@ -21,7 +21,8 @@
 ;; index: hash 首字面量 (小写) -> (listof encoding)
 (struct grammar (rules tokens encodings index))
 ;; group: A64 指令组树里的路径 ("ldst/memop" ...; compile.rkt)
-(struct encoding (id parent symbols encoded-in widths fixed group) #:transparent)
+;; excluded: ((寄存器字段 . 不能取的位串) ...), 来自指令 condition 的 "Rm != '11111'" 一类
+(struct encoding (id parent symbols encoded-in widths fixed group excluded) #:transparent)
 
 (define (build-grammar datum)
   (match-define (list 'assembly-grammar

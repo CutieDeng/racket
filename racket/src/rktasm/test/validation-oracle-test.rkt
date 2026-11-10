@@ -1,0 +1,59 @@
+#lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
+
+;; ============================================================
+;; 校验与汇编器的实测判定一致: 通用寄存器 31 号与 C 组 no-syntax 改拒后的回归
+;; ============================================================
+;; 数据 test/fixtures/validation-oracle.tsv, 每行一条输入与 clang 21 (llvm-mc -filetype=obj)、
+;; GNU as 2.42 的判定; rktasm 收 <=> clang 收且 GNU as 收 (GNU as 缺特性的按收)。
+;;   zr   LLVM MC 测试里两个汇编器都收的行, 逐个通用寄存器操作数换成 xzr/wzr (按匹配到的
+;;        编码与操作数位置去重): MRS 只在部分编码列 XZR 候选 (grammar/util/compile.rkt 第 5
+;;        条); 31 号另有含义的由指令 condition 的 "Rm != '11111'" 排除 (check.rkt 第 11 条)
+;;   v10  评审 2 V-10: C 组把没有 MRS 写法的行改拒后, 原先能汇编的 183 行被拒 (bic/uxtw
+;;        别名、#0x0、#0.500000、decp z0.d, p0、dup z0.d, sp、[x0, xzr] ...)
+;; 父提交上 zr 不一致 167 行 (两个汇编器都收、rktasm 拒)、v10 191 行。
+
+(require rackunit
+         rackunit/text-ui
+         racket/runtime-path
+         "../parser/component/frontend.rkt")
+
+(define-runtime-path oracle "fixtures/validation-oracle.tsv")
+
+;; 有意与参考工具不同的 (docs/mrs-grammar-validator.md §12、§17):
+;;   S0_/S1_ 通用系统寄存器名: op0 = 0、1 不在 MRS/MSR 的编码里 (o0 只给 2、3), 两个汇编器
+;;   按 SYS/SYSL 一类编码收
+(define (exception? line)
+  (regexp-match? #px"(?i:^(mrs|msr)\\s.*\\bs[01]_)" line))
+
+(define (validates? line)
+  (define p (parse-string (string-append ".asmp.function f export\n  " line "\n  ret\n.asmp.end_function\n")
+                          #:syntax 'gnu #:validate? #t))
+  (zero? (parse-results-error-count p)))
+
+(define rows
+  (for/list ([l (in-list (file->lines oracle))]
+             #:unless (or (string=? l "") (string-prefix? l "#")))
+    (string-split l "\t")))
+
+(define (mismatches source)
+  (for/list ([r (in-list rows)]
+             #:when (equal? (list-ref r 3) source)
+             #:unless (exception? (car r))
+             #:unless (eq? (and (equal? (cadr r) "ok") (member (caddr r) '("ok" "nofeat")) #t)
+                           (and (validates? (car r)) #t)))
+    (car r)))
+
+(define validation-oracle-tests
+  (test-suite
+   "校验与汇编器的实测判定一致"
+
+   (test-case "通用寄存器写成 xzr/wzr"
+     (check-true (> (length rows) 3500))
+     (check-equal? (mismatches "zr") '()))
+
+   (test-case "C 组 no-syntax 改拒后的回归 (评审 2 V-10)"
+     (check-equal? (mismatches "v10") '()))))
+
+(module+ test
+  (run-tests validation-oracle-tests))

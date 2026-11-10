@@ -43,13 +43,12 @@
      ;; 虚拟寄存器的名字区分大小写 (w.km 与 x.Km 是两个; 解析器同), 先编号再转小写
      (define mnemonic (string-downcase mnemonic0))
      (define operands (string-downcase (rename-virtual-registers operands0 base)))
-     (string-append (rewrite-condition-suffix mnemonic)
-                    (rewrite-fcm-zero mnemonic
-                                      (rewrite-assembler-aliases
-                                       mnemonic
-                                       (rewrite-spelling
-                                        (rewrite-relocations
-                                         (rewrite-lanes (rewrite-synonyms operands)))))))]))
+     (define-values (mnemonic* operands*)
+       (rewrite-assembler-aliases
+        mnemonic
+        (rewrite-spelling (rewrite-relocations (rewrite-lanes (rewrite-synonyms operands))))))
+     (string-append (rewrite-condition-suffix mnemonic*)
+                    (rewrite-fcm-zero mnemonic* operands*))]))
 
 ;; 重定位写成 GNU 的一种写法 (校验只看这一种): Apple 的 sym@pageoff+8 -> :lo12:sym+8、
 ;; sym@page -> sym (ADRP)、sym@gotpage -> :got:sym、sym@gotpageoff -> :got_lo12:sym
@@ -67,27 +66,72 @@
 ;; 两个汇编器都收、MRS 写法没有的拼写 (评审 1 手写批次):
 ;;   # -4、#- 4 -> #-4; #+4 -> #4; lsl#12 -> lsl #12; [ x1 ] -> [x1] ({ v0.16b } 同);
 ;;   内存操作数的 ", lsl #0]" -> "]"
+;; 评审 2 V-10 (C 组 no-syntax 改拒后的回归, 原先回退旧实现收下):
+;;   #0x0 -> #0 (MRS 的 #0、#0.0 是字面量, 十六进制写法匹配不上: cmeq d0, d1, #0x0、
+;;   lsl #0x0]); 小数去掉尾随的 0 (#0.500000 -> #0.5, #1.000 -> #1.0; SVE FADD 一类的
+;;   <const> 是字面量 0.5/1.0), 整数部分省略的补 0 (#.5 -> #0.5)
 (define (rewrite-spelling s)
   (let* ([s (regexp-replace* #px"#\\s+" s "#")]
          [s (regexp-replace* #px"#([+-])\\s+" s "#\\1")]
          [s (regexp-replace* #px"#\\+" s "#")]
+         [s (regexp-replace* #px"#0x0+(?![0-9a-z_])" s "#0")]
+         ;; 扩展写明 #0 (uxtw #0] 即 uxtw]; SVE ADR/gather 的 MRS 写法省略 0)
+         [s (regexp-replace* #px",\\s*([us]xt[wx])\\s+#0\\]" s ", \\1]")]
+         [s (regexp-replace* #px"#(-?)([0-9]*)\\.([0-9]+)(?![0-9a-z_])" s
+                             (lambda (all sign int frac)
+                               (define f (regexp-replace #px"0+$" frac ""))
+                               (string-append "#" sign (if (string=? int "") "0" int) "."
+                                              (if (string=? f "") "0" f))))]
          [s (regexp-replace* #px"\\b(lsl|lsr|asr|ror|msl|mul|[su]xt[bhwx])#" s "\\1 #")]
          [s (regexp-replace* #px"([\\[{])\\s+" s "\\1")]
          [s (regexp-replace* #px"\\s+([\\]}])" s "\\1")]
          [s (regexp-replace* #px",\\s*lsl\\s+#0\\]" s "]")])
     s))
 
-;; 两个汇编器都收、MRS 没有的按助记符的写法, 换成同义的 MRS 写法 (只用于校验):
+;; 两个汇编器都收、MRS 没有的按助记符的写法, 换成同义的 MRS 写法 (只用于校验; 输出照原样,
+;; syntax/data/custom-aliases.rktd 第 1 类)。返回 (values 助记符 操作数):
 ;;   PSEL 的 <Pd>、<Pn> 都写成 pn8 一类 (同一编码): 换成 p8。只换一个 (psel pn8, p9, ...)
 ;;     GNU as 拒, 不换
 ;;   UXTB/UXTH 的目的写成 x (uxtb x0, w1; 结果与 uxtb w0, w1 相同, 高 32 位为 0): 换成 w
+;;   UXTW Xd, Wn -> UBFM Xd, Xn, #0, #31; BIC Rd, Rn, #imm -> AND Rd, Rn, #~imm (按 32/64 位
+;;     取反, 能否编码由 AND 的位掩码检查判定) (评审 2 V-10: C 组 no-syntax 改拒后被拒)
+(define gpr-num "([0-9]+|zr)")
 (define (rewrite-assembler-aliases mnemonic s)
+  (define (same s*) (values mnemonic s*))
   (cond
     [(and (equal? mnemonic "psel") (regexp-match #px"^(\\s*)pn([0-9]+)(\\s*,\\s*)pn([0-9]+)(.*)$" s))
-     => (lambda (m) (string-append (list-ref m 1) "p" (list-ref m 2) (list-ref m 3) "p" (list-ref m 4) (list-ref m 5)))]
+     => (lambda (m) (same (string-append (list-ref m 1) "p" (list-ref m 2) (list-ref m 3) "p" (list-ref m 4) (list-ref m 5))))]
     [(and (member mnemonic '("uxtb" "uxth")) (regexp-match #px"^(\\s*)x([0-9]+|zr)(\\s*,\\s*w.*)$" s))
-     => (lambda (m) (string-append (list-ref m 1) "w" (list-ref m 2) (list-ref m 3)))]
-    [else s]))
+     => (lambda (m) (same (string-append (list-ref m 1) "w" (list-ref m 2) (list-ref m 3))))]
+    [(and (equal? mnemonic "uxtw")
+          (regexp-match (pregexp (string-append "^\\s*x" gpr-num "\\s*,\\s*w" gpr-num "\\s*$")) s))
+     => (lambda (m) (values "ubfm" (format " x~a, x~a, #0, #31" (list-ref m 1) (list-ref m 2))))]
+    [(and (equal? mnemonic "bic")
+          (regexp-match (pregexp (string-append "^\\s*([xw])" gpr-num "\\s*,\\s*([xw])" gpr-num
+                                                "\\s*,\\s*#(-?)(0x[0-9a-f]+|[0-9]+)\\s*$"))
+                        s))
+     => (lambda (m)
+          (match-define (list _ rd d rn n sign digits) m)
+          (define bits (if (equal? rd "x") 64 32))
+          (define v0 (if (string-prefix? digits "0x") (string->number (substring digits 2) 16) (string->number digits)))
+          (define v (if (equal? sign "-") (- v0) v0))
+          (if (and (equal? rd rn) (< (abs v) (expt 2 bits)))
+              (values "and" (format " ~a~a, ~a~a, #~a" rd d rn n
+                                    (bitwise-and (bitwise-not v) (sub1 (expt 2 bits)))))
+              (same s)))]
+    ;; SVE INCP/DECP/SQ*/UQ* 的 Z 形式, 谓词不写元素 (decp z31.d, p7): 补成 Z 的元素
+    [(and (regexp-match? #px"^(sq|uq)?(inc|dec)p$" mnemonic)
+          (regexp-match #px"^(\\s*z[0-9]+\\.([bhsd])\\s*,\\s*p[0-9]+)\\s*$" s))
+     => (lambda (m) (same (string-append (cadr m) "." (caddr m))))]
+    ;; SVE 浮点立即数 (<const> 为 0.0/0.5/1.0/2.0 的字面量) 写成整数 (fsub ..., #1)
+    [(and (member mnemonic '("fadd" "fsub" "fsubr" "fmul" "fmax" "fmin" "fmaxnm" "fminnm"))
+          (regexp-match #px"^(\\s*z.*,\\s*#-?[0-9]+)\\s*$" s))
+     => (lambda (m) (same (string-append (cadr m) ".0")))]
+    ;; DUP/CPY/MOV Z 的通用寄存器源写成 <R><n|SP>: sp 即 R=X 的 31 号, MRS 写法拼出来是 xsp
+    [(and (member mnemonic '("dup" "cpy" "mov"))
+          (regexp-match #px"^(\\s*z.*,\\s*)sp\\s*$" s))
+     => (lambda (m) (same (string-append (cadr m) "xsp")))]
+    [else (same s)]))
 
 ;; AdvSIMD/标量的 FCM<cc> ..., #0 (clang 与 GNU as 都收) -> #0.0; SVE 的与 FCMP/FCMPE 不收 #0
 (define (rewrite-fcm-zero mnemonic s)
