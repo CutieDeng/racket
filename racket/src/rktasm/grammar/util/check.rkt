@@ -23,6 +23,7 @@
          racket/string
          "match.rkt"
          "bits.rkt"
+         "reg-relations.rkt"
          "../../syntax/util/constraint.rkt"
          "../../syntax/util/memory-spec.rkt")
 
@@ -96,21 +97,10 @@
 ;; ------------------------------------------------------------
 ;; - x31/w31 不是寄存器名 (31 号写作 xzr/wzr 或 sp/wsp; GNU as 不收)
 ;; - 写回与状态寄存器的重叠 (ARM ARM CONSTRAINED UNPREDICTABLE; GNU as 都收, 按 clang
-;;   21 逐个编码实测的拒收面, 见 pair-rules): LDR/STR 前/后变址 Rt = Rn; LDRAA/LDRAB
-;;   写回 Rt = Rn; STXR/STXP 的 Ws 等于传送寄存器或 Rn; MOPS 三个寄存器两两不同。
+;;   21 逐个编码实测的拒收面, 见 reg-relations.rkt): LDR/STR 前/后变址 Rt = Rn; LDRAA/
+;;   LDRAB 写回 Rt = Rn; STXR/STXP 的 Ws 等于传送寄存器或 Rn; MOPS 三个寄存器两两不同。
 ;;   LDNP、LDXP/LDAXP、STP 的 Rt = Rt2 与 STGP 写回两个汇编器都收
 ;; - 共用同一个寄存器字段的不同 display 同号 (SQDECP <Xdn>, ..., <Wdn>)
-;; clang 21 拒的成对访存重叠 (逐个编码与寻址实测; LDPSW 后变址与 LDP 前/后变址的
-;; tt 两个汇编器都收)
-(define pair-rules
-  (list (cons #rx"^LDP_(32|64)_ldstpair_off$" '(tt))
-        (cons #rx"^LDP_(32|64)_ldstpair_(pre|post)$" '(tn t2n))
-        (cons #rx"^STP_(32|64)_ldstpair_(pre|post)$" '(tn t2n))
-        (cons #rx"^LDPSW_64_ldstpair_off$" '(tt))
-        (cons #rx"^LDPSW_64_ldstpair_pre$" '(tn t2n))
-        (cons #rx"^LDPSW_64_ldstpair_post$" '(tt))
-        (cons #rx"^LDP_[SDQ]_ldstpair_(off|pre|post)$" '(tt))))
-
 (define (register-number-violations c encoded-in)
   (define binds (ctx-binds c))
   (define id (ctx-enc-id c))
@@ -118,22 +108,6 @@
   (define (num b) (and b (pair? (binding-numbers b)) (car (binding-numbers b))))
   (define (gpr? b) (regexp-match? #rx"^<[WX]" (binding-display b)))
   (define (same? a b) (and a b (num a) (num b) (= (num a) (num b))))
-  (define base (find "<Xn|SP>"))
-  (define transfer (filter (lambda (b) (member (binding-display b) '("<Xt>" "<Wt>" "<Xt1>" "<Xt2>" "<Wt1>" "<Wt2>")))
-                           binds))
-  (define (pair-of prefix)
-    (for*/first ([k (in-list '("X" "W" "S" "D" "Q"))]
-                 [t1 (in-value (find (format "<~at1>" k)))]
-                 [t2 (in-value (find (format "<~at2>" k)))]
-                 #:when (and t1 t2))
-      (list t1 t2)))
-  (define writeback? (regexp-match? #rx"_ldst_imm(pre|post)$|^LDRA[AB]_64W_ldst_pac$" id))
-  ;; 成对访存: tt = Rt 与 Rt2 同号, tn / t2n = Rt / Rt2 与基址同号
-  (define pair-checks
-    (for/first ([r (in-list pair-rules)] #:when (regexp-match? (car r) id)) (cdr r)))
-  (define pair (pair-of #f))
-  (define ws (find "<Ws>"))
-  (define exclusive-store? (and ws (regexp-match? #rx"_ldstexcl[rp]$" id)))
   (define mops? (regexp-match? #rx"_(CPY|SET)_mem(cms|set)$" id))
   (define field-of (make-hash (for/list ([e (in-list encoded-in)]) (cons (car e) (cdr e)))))
   (filter
@@ -161,27 +135,16 @@
                                  (if (equal? (substring bad 0 1) "x") "sp" "wsp"))
                          acc)
                    acc))]))
+    ;; 须为不同寄存器的操作数 (reg-relations.rkt, 与分配器共用); 同一条消息只报一次
+    (remove-duplicates
+     (for/list ([r (in-list (distinct-register-pairs id binds))]
+                #:when (or (same? (car r) (cadr r))
+                           ;; wzr 与 xzr 是同一个寄存器 (stxr wzr, wzr, [x0] clang 拒; 基址 sp 不是)
+                           (and (cadddr r)
+                                (member (binding-text (car r)) '("xzr" "wzr"))
+                                (member (binding-text (cadr r)) '("xzr" "wzr")))))
+       (caddr r)))
     (list
-     (and writeback? (ormap (lambda (t) (same? t base)) transfer)
-          "写回的基址寄存器也是传送寄存器 (结果不可预测)")
-     (and pair-checks pair (memq 'tt pair-checks) (same? (car pair) (cadr pair))
-          "LDP 的两个目的寄存器相同 (结果不可预测)")
-     (and pair-checks pair
-          (or (and (memq 'tn pair-checks) (same? (car pair) base))
-              (and (memq 't2n pair-checks) (same? (cadr pair) base)))
-          "写回的基址寄存器也是传送寄存器 (结果不可预测)")
-     ;; wzr 与 wzr/xzr 是同一个寄存器 (stxr wzr, wzr, [x0] clang 拒; 基址 sp 不是)
-     (and exclusive-store?
-          (or (ormap (lambda (t) (or (same? ws t)
-                                     (and (member (binding-text ws) '("xzr" "wzr"))
-                                          (member (binding-text t) '("xzr" "wzr")))))
-                     transfer)
-              (same? ws base))
-          "STXR/STXP 的状态寄存器也是传送或基址寄存器 (结果不可预测)")
-     (and mops?
-          (let ([rs (filter values (map find '("<Xd>" "<Xs>" "<Xn>")))])
-            (for*/or ([a (in-list rs)] [b (in-list rs)] #:unless (eq? a b)) (same? a b)))
-          "MOPS 的三个寄存器须两两不同")
      ;; IC/TLBI: 按 ARM ARM, IALLU/IALLUIS 与 *ALL* 的 TLBI 操作不带 <Xt>, 其余必须带;
      ;; TLBIP 的操作都带 <Xt1>, <Xt2> (语法写作可选, 两个汇编器都要求)
      (and (equal? id "TLBIP") (not (find "<Xt1>"))

@@ -12,8 +12,11 @@
 ;; register-constraints: grammar × ast-ins -> 约束表, 每项
 ;;   (list 'range reg 可取编号表)          单个虚拟寄存器操作数
 ;;   (list 'group (reg ...) 首个可取编号表) 几个操作数或一个寄存器列表, 取连续编号
+;;   (list 'distinct reg reg)              两个操作数 (至少一个虚拟) 须为不同寄存器
+;;                                         (reg-relations.rkt: 写回基址、STXR 状态、
+;;                                         LDP 目的、MOPS; 评审 2 U-6/V-2)
 ;; reg 为 AST 里的 ast-reg (虚拟)。求法: 其余虚拟寄存器放在不冲突的编号, 逐个试编号,
-;; 按 MRS 匹配与取值检查判定 (instruction-match)。只对 register-number-constrained?
+;; 按 MRS 匹配与取值检查判定 (instruction-match)。只对 register-constrained?
 ;; 的编码求 (字段窄于寄存器堆或有序列), 其余返回空表。
 
 (require racket/list
@@ -23,9 +26,11 @@
          "check.rkt"
          "match.rkt"
          "roles.rkt"
+         "reg-relations.rkt"
          "use-def.rkt")
 
 (provide register-number-constrained?
+         register-constrained?
          register-constraints)
 
 (define (register-class kind) (register-kind-file kind))
@@ -46,6 +51,10 @@
         (and (pair? regs)
              (< (apply + (map free-bits regs))
                 (if (regexp-match? #rx"^P" (car regs)) 4 5))))))
+
+;; 编码对虚拟寄存器有约束: 编号受限, 或有须为不同寄存器的操作数
+(define (register-constrained? e)
+  (or (register-number-constrained? e) (distinct-registers-encoding? (encoding-id e))))
 
 ;; 操作数里的虚拟寄存器单元: (list 'one 操作数位置 reg) 或 (list 'list 操作数位置 (reg ...))
 (define (units ins)
@@ -162,10 +171,29 @@
              #:when (> (length (remove-duplicates (map cdr l))) 1))
     (map cdr (sort (remove-duplicates l) < #:key car))))
 
+;; 绑定所在的操作数里的寄存器: 寄存器操作数本身, 内存操作数的基址 (<Xn|SP>)
+(define (binding-register b spans ins)
+  (for/first ([span (in-list spans)]
+              [op (in-list (ast-ins-operands ins))]
+              #:when (and (>= (binding-start b) (car span)) (<= (binding-end b) (cdr span))))
+    (cond
+      [(ast-reg? op) op]
+      [(and (ast-mem? op) (equal? (binding-display b) "<Xn|SP>") (ast-reg? (ast-mem-base op)))
+       (ast-mem-base op)]
+      [else #f])))
+
+(define (distinct-constraints e binds spans ins)
+  (for*/list ([r (in-list (distinct-register-pairs (encoding-id e) binds))]
+              [a (in-value (binding-register (car r) spans ins))]
+              [b (in-value (binding-register (cadr r) spans ins))]
+              #:when (and a b (or (symbol? (ast-reg-id a)) (symbol? (ast-reg-id b)))))
+    (list 'distinct a b)))
+
 (define (register-constraints g ins)
   (define-values (e binds spans) (instruction-match g ins))
   (cond
-    [(or (not e) (not (register-number-constrained? e))) '()]
+    [(or (not e) (not (register-constrained? e))) '()]
+    [(not (register-number-constrained? e)) (distinct-constraints e binds spans ins)]
     [else
      (define us (units ins))
      (define seq-groups
@@ -174,6 +202,7 @@
          (for/list ([i (in-list idxs)]) (caddr (assv-unit i us 'one)))))
      (define in-seq (apply append seq-groups))
      (append
+      (distinct-constraints e binds spans ins)
       (for/list ([regs (in-list seq-groups)])
         (list 'group regs (allowed-starts g ins regs)))
       (for*/list ([u (in-list us)]

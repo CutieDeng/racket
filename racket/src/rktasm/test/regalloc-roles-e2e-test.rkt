@@ -217,6 +217,43 @@
      (check-false (for/or ([l ls]) (regexp-match? #px"^(ldr|str) q" l)) (string-join ls "\n"))
      (check-true (clang-accepts? asm)))))
 
+;; ============================================================
+;; 同一条指令里须为不同寄存器的操作数 (评审 2 U-6/V-2、V-3)
+;; ============================================================
+;; 源只在本条指令里活着、目的之后不再用时, 原先与状态寄存器、写回的基址、另一个目的分到
+;; 同一个寄存器: stxr w0, x0, [x1]、ldr x1, [x1], #8、ldp x1, x1, [x1] (clang 都拒);
+;; ldp x1, x1, [x1], #16 两个汇编器都收, 但 Rt = Rt2 是 ARM ARM 的 CONSTRAINED
+;; UNPREDICTABLE。
+
+;; (名字 指令 须两两不同的前 k 个寄存器 源 ...): 不写回的 LDP 的基址可以是目的
+(define distinct-cases
+  (list (list "stxr" #px"^stxr " 3 "  add x.v, x1, #1" "  add x.p, x2, #8" "  stxr w.s, x.v, [x.p]" "  mov w0, w.s")
+        (list "stxp" #px"^stxp " 4 "  add x.v, x1, #1" "  add x.u, x1, #2" "  add x.p, x2, #8"
+              "  stxp w.s, x.v, x.u, [x.p]" "  mov w0, w.s")
+        (list "ldr 后变址" #px"^ldr " 2 "  add x.b, x1, #8" "  ldr x.a, [x.b], #8")
+        (list "ldr 前变址" #px"^ldr " 2 "  add x.b, x1, #8" "  ldr x.a, [x.b, #8]!")
+        (list "ldp 后变址" #px"^ldp " 3 "  add x.b, x1, #8" "  ldp x.a, x.c, [x.b], #16")
+        (list "ldp" #px"^ldp " 2 "  add x.b, x1, #8" "  ldp x.a, x.c, [x.b]")))
+
+(define distinct-tests
+  (test-suite
+   "同一条指令里须为不同寄存器的操作数"
+
+   (test-case "状态、写回基址、两个目的分到不同的寄存器"
+     (for ([c (in-list distinct-cases)])
+       (match-define (list name rx k body ...) c)
+       (define asm (assemble-gnu (apply function body)))
+       (define line (findf (lambda (l) (regexp-match? rx l)) (instruction-lines asm)))
+       (define nums (take (regexp-match* #px"\\b[wx]([0-9]+)\\b" line #:match-select cadr) k))
+       (check-equal? (length (remove-duplicates nums)) k (format "~a: ~a" name line))
+       (check-true (clang-accepts? asm) name)))
+
+   (test-case "LD64B 的 Xt 是八个寄存器, 不能是虚拟寄存器"
+     (check-exn #rx"八个寄存器"
+                (lambda ()
+                  (parameterize ([current-error-port (open-output-nowhere)])
+                    (assemble-gnu (function "  add x.k, x1, #1" "  ld64b x.t, [x3]" "  add x0, x.t, x.k"))))))))
+
 (define parse-tests
   (test-suite
    "虚拟寄存器名"
@@ -228,7 +265,9 @@
                     (assemble-gnu (function "  mov x.n, x2" "  cpyfp [x0]!, [x1]!, x.n!"))))))))
 
 (module+ main
-  (void (run-tests roles-e2e-tests) (run-tests sve-spill-tests) (run-tests parse-tests)))
+  (void (run-tests roles-e2e-tests) (run-tests sve-spill-tests) (run-tests distinct-tests)
+        (run-tests parse-tests)))
 
 (module+ test
-  (void (run-tests roles-e2e-tests) (run-tests sve-spill-tests) (run-tests parse-tests)))
+  (void (run-tests roles-e2e-tests) (run-tests sve-spill-tests) (run-tests distinct-tests)
+        (run-tests parse-tests)))

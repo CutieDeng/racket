@@ -372,7 +372,14 @@
 
               ;; 添加 def 和 live 变量之间的干涉（仅限本类）。调用写 x30 已由 lr-clobber
               ;; 按禁用颜色建模 (compute-clobber-union-map), 不再连边: 边只抬高度数,
-              ;; 改变溢出的选择, 不多约束什么
+              ;; 改变溢出的选择, 不多约束什么。
+              ;; 同一条指令定义的寄存器两两干涉, 之后不用的也算 (评审 2 U-6: 原先两个都
+              ;; 不再用时分到同一个, ldp x1, x1, [x1]; LDP/LDXP 的 Rt = Rt2 是 ARM ARM 的
+              ;; CONSTRAINED UNPREDICTABLE, 可取 UNDEFINED)
+              (define live+defs
+                (for/fold ([l live]) ([def-ref (in-list defs)])
+                  (define idx (reg-om-ref (fn-liveness-reg-index liveness) (reg-ref->reg-id def-ref) #f))
+                  (if idx (intbits-set l idx) l)))
               (define g-with-def-interference
                 (for/fold ([g g])
                           ([def-ref (in-list (if (is-call-instruction? ins)
@@ -387,7 +394,7 @@
                         (if (not def-idx)
                             g
                             (for/fold ([g g])
-                                      ([live-idx (in-intbits live)])
+                                      ([live-idx (in-intbits live+defs)])
                               (define live-reg (pvector-ref index-reg live-idx))
                               (if (not (eq? (reg-id-class live-reg) class))
                                   g
@@ -495,8 +502,19 @@
 
 ;; 编码对虚拟寄存器编号的约束 (grammar/util/reg-constraints.rkt, 评审 1 R1-11)。
 ;; 返回 (values 寄存器组表 干涉约束表): 组为 ((成员 reg-id ...) . 对齐); 不可取的编号
-;; 化成该虚拟寄存器 (组为首个成员) 与对应物理寄存器的干涉
+;; 化成该虚拟寄存器 (组为首个成员) 与对应物理寄存器的干涉; 须为不同寄存器的两个操作数
+;; (STXR 的状态与源、写回的基址与传送, 评审 2 U-6) 化成两者的干涉。
+;; LD64B/ST64B/ST64BV/ST64BV0 的 Xt 是 Xt..Xt+7 八个寄存器, 一个虚拟寄存器表示不了
+;; (评审 2 V-3: 原先分到 x0, 活在 x1 的值被 ld64b 改写), 报错
 (define (collect-encoding-constraints fn)
+  (for* ([kv (in-intmap-pairs (asm-function-blocks fn))]
+         [ins (in-pvector (basic-block-instructions (cdr kv)))]
+         #:when (ast-ins? ins))
+    (define pos (register-tuple-operand (ast-ins-mnemonic ins)))
+    (define op (and pos (< pos (length (ast-ins-operands ins))) (list-ref (ast-ins-operands ins) pos)))
+    (when (and op (ast-reg? op) (symbol? (ast-reg-id op)))
+      (error 'regalloc "函数 ~a: ~a 的 Xt 指 Xt..Xt+7 八个寄存器, 须写物理寄存器 (x0-x22 的偶数), 不能是虚拟寄存器"
+             (asm-function-name fn) (ast->string ins))))
   (define (class-size cls) (case cls [(gpr) 31] [(predicate) 16] [else 32]))
   (define (excluded rid allowed)
     (if (reg-id-virtual? rid)
@@ -520,7 +538,9 @@
        ;; check-register-numbers)。给首个成员连不可取起点的边不行: 着色按组内全部
        ;; 成员的邻居取已用颜色, 奇数号全被占, 偶数起的一对也放不下
        (define rids (map ast-reg->reg-id regs))
-       (values (cons (cons rids (alignment starts)) groups) pairs)])))
+       (values (cons (cons rids (alignment starts)) groups) pairs)]
+      [(list 'distinct a b)
+       (values groups (cons (cons (ast-reg->reg-id a) (ast-reg->reg-id b)) pairs))])))
 
 ;; 收集 move 边
 (define (collect-move-edges fn reg-index)

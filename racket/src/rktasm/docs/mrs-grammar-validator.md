@@ -192,7 +192,7 @@ clang 21 在 `luti4 {z0.b-z3.b}, zt0, {z1-z2}`（首寄存器为奇数）上崩�
 | RET（省略 Xn）、RETAA/RETAB/RETA*SPPC(R) | x30（RETA* 另读 sp） | — |
 | ERETAA/ERETAB | sp | — |
 
-LD64B/ST64B/ST64BV/ST64BV0 的 Xt 指 Xt..Xt+7，八个寄存器成组（`group?`）。
+LD64B/ST64B/ST64BV/ST64BV0 的 Xt 指 Xt..Xt+7，八个寄存器成组（`group?`）。Xt 须写物理寄存器：一个虚拟寄存器只代表一个，分配器报错（§20）。
 
 **对照**。LLVM 21.1.8 的 tablegen 指令记录（outs/ins、tied 约束、隐式 Defs/Uses）作离线对照，只作验证、不入库：每编码合成一条（7833 条可比），LLVM 有而 rktasm 没有的读写从 109 个助记符降到 5 个，余下为 LLVM 的调用约定记账（BL/BLR 读 sp、ERETAA 读 LR，不是指令语义）；rktasm 多出的写 0，多出的读 1 类（FMOV 到高半读目的，按 ARM ARM 保留低半，正确）。
 
@@ -235,6 +235,7 @@ LD64B/ST64B/ST64BV/ST64BV0 的 Xt 指 Xt..Xt+7，八个寄存器成组（`group?
 - 分配：编号限制化成与不可取物理寄存器的干涉；组带对齐。组着色改在物理编号上找连续与对齐（原先在颜色上找，x16-x18 禁用时颜色 15、16 是 x15、x19）；组的成员不参与合并（原先合并后的成员颜色别的结点看不到，CASP 的 x.a 与 x.c 分到同一寄存器）。
 - 校验与匹配：替代编号从 0 起不成时，再试 4、8、16 起（与物理寄存器并用时从 0 数会错开对齐）。
 - 重写后，有编号约束的指令再按 MRS 查一次，不合时报错（溢出临时寄存器 v16 起不满足 V0-V15 时）。
+- 须为不同寄存器的两个操作数另给 `'distinct` 约束，见 §20。
 
 **R3-2**：虚拟寄存器名只收字母、数字、下划线；原先 `x.n!` 读成名为 `n!` 的寄存器，写回记号丢失。
 
@@ -380,3 +381,22 @@ C 组把"没有 MRS 写法"的行由回退旧实现改为拒（§12），原先�
 - **F-15**：寄存器列表里元素后缀的大小写不一致（`{v0.S, V1.s}`）报错。clang 拒（"mismatched register size suffix"），GNU as 收。
 - **输出补块**（修 F-6 时发现）：发射器只输出从入口沿控制流可达的块。标号被 `adrp/add :lo12:/adr/ldr` 字面量取地址、控制流却到不了的块被丢掉，引用它的指令指向不存在的标号（clang 报 "assembler local symbol not defined"）。现在入口遍历之后，按块号补出这些被引用的块。
 
+## 20. 评审 2：须为不同寄存器的操作数（U-6/V-2、V-3，2026-11-10）
+
+**缺陷**。§12 R1-9 的重合检查（写回基址与传送、LDP 两个目的、STXR/STXP 状态与传送/基址、MOPS 三个寄存器）只查写出的寄存器号；虚拟寄存器按出现序取替代编号，恒过。源只在本条指令里活着、目的之后不再用时，分配器把它们分到同一个寄存器：
+
+| 源 | 父提交输出 | clang | GNU as |
+|---|---|---|---|
+| `stxr w.s, x.v, [x.p]`（x.v、x.p 之后不用） | `stxr w0, x0, [x1]` | 拒 | 收 |
+| `stxp w.s, x.v, x.u, [x.p]` | `stxp w0, x0, x1, [x2]` | 拒 | 收 |
+| `ldr x.a, [x.b], #8`（都不再用） | `ldr x1, [x1], #8` | 拒 | 收 |
+| `ldp x.a, x.c, [x.b]` | `ldp x1, x1, [x1]` | 拒 | 收 |
+| `ldp x.a, x.c, [x.b], #16` | `ldp x1, x1, [x1], #16` | 拒（基址） | 收 |
+| `ld64b x.t, [x3]`，x.k 活在其后 | `ld64b x0, [x3]`，x.k 在 x1 被改写 | 收 | 收 |
+
+**改法**。
+- `grammar/util/reg-relations.rkt`（纯，新）：重合规则表（原 check.rkt 的 pair-rules 与各条件）收成 `distinct-register-pairs`：编码 × 绑定 → 须为不同寄存器的绑定对与消息。`check.rkt` 对写出的号报错，`reg-constraints.rkt` 对至少一个是虚拟寄存器的对给出 `(list 'distinct reg reg)`（内存操作数取基址），`interference.rkt` 连两者的干涉边（物理寄存器也成为图顶点，排除该颜色）。组件缓存的门槛由 `register-number-constrained?` 改为 `register-constrained?`（编号受限或有互异规则）。
+- 同一条指令定义的寄存器两两干涉，之后不再用的也算（原先只与活出的连边）。LDP 前/后变址、LDNP、LDXP 的 Rt = Rt2 两个汇编器都收，校验不拒；但 ARM ARM 记为 CONSTRAINED UNPREDICTABLE（可取 UNDEFINED），分配器不生成。
+- LD64B/ST64B/ST64BV/ST64BV0 的 Xt 是虚拟寄存器时报错（`collect-encoding-constraints`）。ST64BV/ST64BV0 的状态寄存器落在 Xt..Xt+7 里、LD64B 的基址落在其中两个汇编器都收，不加约束。
+
+**验证**。`test/regalloc-roles-e2e-test.rkt` 的 6 例检查对应寄存器两两不同且 clang 收，另 1 例检查虚拟 Xt 报错；父提交上失败。校验侧 `mrs-grammar-test`、`validation-oracle-test`（3951 行）不变。

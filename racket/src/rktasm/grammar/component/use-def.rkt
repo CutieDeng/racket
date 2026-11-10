@@ -48,12 +48,12 @@
 (define (instruction-encoding/cached ins)
   (car (match/cached ins)))
 
-;; 虚拟寄存器的编号约束 (reg-constraints.rkt)。约束里是 AST 的 ast-reg, 按指令对象缓存;
-;; 编码没有编号约束的直接为空表
+;; 虚拟寄存器的编号与互异约束 (reg-constraints.rkt)。约束里是 AST 的 ast-reg, 按指令对象
+;; 缓存; 编码没有这类约束的直接为空表
 (define constraints-by-instruction (make-weak-hasheq))
 (define (register-constraints/cached ins)
   (define e (instruction-encoding/cached ins))
-  (if (and e (register-number-constrained? e))
+  (if (and e (register-constrained? e))
       (hash-ref! constraints-by-instruction ins
                  (lambda () (register-constraints (current-grammar) ins)))
       '()))
