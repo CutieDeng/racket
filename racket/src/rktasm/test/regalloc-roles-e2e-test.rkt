@@ -141,20 +141,21 @@
      (check-not-false (member "add v2.4s, v3.4s, v4.4s" ls) (string-join ls "\n")))
 
    (test-case "有 save! 时 ret 读 x30: 不保存 x30 的 save! 下虚拟寄存器不分到 x30"
-     ;; 只保存 x19-x28 (不含 x30); 27 个同时活着的 GPR 用满 x0-x15、x19-x28
+     ;; 只保存 x19-x29 (不含 x30); 27 个同时活着的 GPR 用满 x0-x15、x19-x29。x29 要列上: 没有
+     ;; 建帧时它可分配, 显式列表覆盖不了分配结果报错 (评审 2 U-4; 原先列表只到 x28, x29 被改写不保存)
      (define live (for/list ([i (in-range 27)]) (format "x.v~a" i)))
      (define ls (instruction-lines
                  (assemble-gnu
                   (string-append
                    ".asmp.function f export\n"
-                   "  .save x19, x20, x21, x22, x23, x24, x25, x26, x27, x28\n"
+                   "  .save x19, x20, x21, x22, x23, x24, x25, x26, x27, x28, x29\n"
                    (string-append*
                     (for/list ([v (in-list live)] [i (in-naturals)])
                       (format "  ldr ~a, [x0, #~a]\n" v (* 8 i))))
                    (string-append*
                     (for/list ([v (in-list live)] [i (in-naturals)])
                       (format "  str ~a, [x1, #~a]\n" v (* 8 i))))
-                   "  .restore x19, x20, x21, x22, x23, x24, x25, x26, x27, x28\n"
+                   "  .restore x19, x20, x21, x22, x23, x24, x25, x26, x27, x28, x29\n"
                    "  ret\n.asmp.end_function\n"))))
      (check-false (for/or ([l (in-list ls)]) (regexp-match? #px"\\b[xw]30\\b|\\blr\\b" l))
                   (string-join ls "\n")))))

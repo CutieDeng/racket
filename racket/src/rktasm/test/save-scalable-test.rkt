@@ -103,16 +103,18 @@
    (test-case ".frame 之后可以溢出 z: 可伸缩保存区在上, 溢出区在 x29 之下"
      (define asm (assemble-gnu
                   (string-append
-                   ".asmp.function f export\n  .save x29, x30, x19, z8, p4\n  .frame\n  ptrue p.all.d\n  mov x.p, x0\n"
+                   ".asmp.function f export\n  .save x29, x30, x19, z8, z9, z10, z11, z12, z13, z14, z15, p4\n  .frame\n  ptrue p.all.d\n  mov x.p, x0\n"
                    (string-append* (for/list ([i 40]) (format "  ld1d {z.v~a.d}, p.all/z, [x.p]\n  incb x.p\n" i)))
                    "  mov z.s.d, z.v0.d\n"
                    (string-append* (for/list ([i (in-range 1 40)]) (format "  add z.s.d, z.s.d, z.v~a.d\n" i)))
-                   "  st1d {z.s.d}, p.all, [x1]\n  .restore x29, x30, x19, z8, p4\n  ret\n.asmp.end_function\n")))
+                   "  st1d {z.s.d}, p.all, [x1]\n  .restore x29, x30, x19, z8, z9, z10, z11, z12, z13, z14, z15, p4\n  ret\n.asmp.end_function\n")))
      (check-pred string? asm)
      (define ls (lines asm))
      (define (at prefix) (index-where ls (lambda (l) (string-prefix? l prefix))))
-     ;; 可伸缩保存区 (addvl #-2) 在 .frame 之前, 溢出区 (addvl #-N) 紧跟 add x29, sp, #0
-     (check-true (< (at "addvl sp, sp, #-2") (at "add x29, sp, #0")) (string-join ls "\n"))
+     ;; 可伸缩保存区 (第一条 addvl) 在 .frame 之前, 溢出区 (addvl #-N) 紧跟 add x29, sp, #0。
+     ;; 40 个 z 值用到 z9-z15, 它们的低 64 位是 callee-saved 的 d9-d15, 显式列表要列上 (评审 2
+     ;; U-4: 覆盖不了分配结果就报错)
+     (check-true (< (at "addvl sp, sp, #-") (at "add x29, sp, #0")) (string-join ls "\n"))
      (check-true (string-prefix? (list-ref ls (add1 (at "add x29, sp, #0"))) "addvl sp, sp, #-")
                  (string-join ls "\n"))
      (check-true (for/or ([l ls]) (regexp-match? #px"^str z[0-9]+, \\[x29, #-[0-9]+, mul vl\\]$" l)))

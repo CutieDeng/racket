@@ -32,6 +32,7 @@
          "abi-config.rkt"
          "abi-infer.rkt"
          (rename-in "call-clobbers.rkt" [call-clobbers instruction-call-clobbers])
+         "physical-regs.rkt"
          "spill-config.rkt"
          racket/intbits
          racket/omap
@@ -196,6 +197,14 @@
     (if (save-load-config-sve-enabled? config)
         (collect-used-callee-saved fn alloc-result abi 'sve-p)
         '()))
+
+  ;; 显式 .save 列表要覆盖本函数改写的 callee-saved 寄存器 (评审 2 U-4/R-8, 用户定 "覆盖
+  ;; 不了分配结果就报错"; 原先有任意 save! 就按完整 ABI 分配, 列表外的 x19、d8-d15 被改写
+  ;; 而不保存)
+  (let ([missing (explicit-save-missing fn abi contracts)])
+    (unless (null? missing)
+      (error 'save-load "函数 ~a 改写了 callee-saved 寄存器 ~a, 显式 .save 列表没有包含 (写 .save all 或补上)"
+             (asm-function-name fn) (string-join missing ", "))))
 
   ;; 'all' 展开后的寄存器集合
   ;; all-expansion : hash[reg-key → #t]
@@ -749,15 +758,16 @@
 
         ;; 扫描直接使用的物理寄存器
         ;; regs-final : intbits — 所有已使用的 callee-saved 寄存器编号
+        ;; 直接出现的物理寄存器 (physical-regs.rkt: 进寄存器列表、认 z; 评审 2 R-7: 原先只看
+        ;; 顶层与内存操作数, ld1 {v8.2d, v9.2d}、ldr z8 写的 v8-v15 漏存)
         (define regs-final
           (for*/fold ([bs regs-from-alloc])
                      ([kv (in-intmap-pairs (asm-function-blocks fn))]
                       [ins (in-pvector (basic-block-instructions (cdr kv)))]
-                      #:when (ast-ins? ins)
-                      [op (in-list (ast-ins-operands ins))])
-            (define reg-num (extract-physical-callee-saved op class callee-saved))
-            (if reg-num
-                (intbits-set bs reg-num)
+                      [kn (in-list (instruction-physical-regs ins))])
+            (define n (cdr kn))
+            (if (and (eq? (kind->class* (car kn) class) class) (intbits-ref callee-saved n))
+                (intbits-set bs n)
                 bs)))
 
         (define regs-with-calls
@@ -779,23 +789,59 @@
     (intbits-union bs (instruction-call-clobbers ins contracts abi-class
                                                  #:width (and (eq? abi-class 'fpr) width)))))
 
-(define (extract-physical-callee-saved op class callee-saved)
-  (match op
-    [(? ast-reg?)
-     (define kind (ast-reg-kind op))
-     (define id (ast-reg-id op))
-     (define op-class (kind->class kind))
-     (and (eq? op-class class)
-          (integer? id)
-          (intbits-ref callee-saved id)
-          id)]
-    [(? ast-mem?)
-     (define base-reg (extract-physical-callee-saved (ast-mem-base op) class callee-saved))
-     (define offset-reg
-       (and (ast-reg? (ast-mem-offset op))
-            (extract-physical-callee-saved (ast-mem-offset op) class callee-saved)))
-     (or base-reg offset-reg)]
-    [_ #f]))
+;; 显式 .save 列表 (没有 .save all 时) 漏了的、本函数改写的 callee-saved 寄存器名 ("x19" "v8" ...)。
+;; 改写 = 指令的定义 (含 BL 隐式写的 x30) + 调用改写的 + .frame 写的 x29; 只读不算
+;; (透传的上下文寄存器)。fn 是分配之后的 (虚拟寄存器已换成物理)
+(define (explicit-save-missing fn abi contracts)
+  (define saves
+    (for*/list ([kv (in-intmap-pairs (asm-function-blocks fn))]
+                [ins (in-pvector (basic-block-instructions (cdr kv)))]
+                #:when (and (ast-directive? ins) (eq? (ast-directive-kind ins) 'save!)))
+      (define args (ast-directive-args ins))
+      (if (pair? args) (car args) '())))
+  (cond
+    [(or (null? saves) (ormap (lambda (x) (eq? x 'all)) saves)) '()]
+    [else
+     (define listed
+       (for*/fold ([h (hash)]) ([regs (in-list saves)] [r (in-list regs)] #:when (ast-reg? r))
+         (define id (ast-reg-id r))
+         (define n (cond [(exact-integer? id) id] [(eq? id 'fp) 29] [(eq? id 'lr) 30] [else #f]))
+         (if n (hash-set h (cons (register-kind-file (ast-reg-kind r)) n) #t) h)))
+     (define (callee-saved class)
+       (define cfg (abi-get-class-config abi class))
+       (if cfg (reg-callee-saved cfg) intbits-empty))
+     (define written
+       (for*/fold ([h (hash)])
+                  ([kv (in-intmap-pairs (asm-function-blocks fn))]
+                   [ins (in-pvector (basic-block-instructions (cdr kv)))])
+         (cond
+           [(and (ast-directive? ins) (eq? (ast-directive-kind ins) 'frame)) (hash-set h (cons 'gpr 29) #t)]
+           [(ast-ins? ins)
+            (define h1
+              (for/fold ([h h]) ([d (in-list (use-def-flat-defs (extract-use-def ins)))])
+                (define r (reg-ref->reg-id d))
+                (if (and (not (reg-id-virtual? r)) (exact-integer? (reg-id-id r)))
+                    (hash-set h (cons (reg-id-class r) (reg-id-id r)) #t)
+                    h)))
+            (if (call-instruction? ins)
+                (for*/fold ([h h1]) ([c (in-list '(gpr fpr))]
+                                     [n (in-intbits (instruction-call-clobbers ins contracts c))])
+                  (hash-set h (cons c n) #t))
+                h1)]
+           [else h])))
+     (sort
+      (for/list ([k (in-hash-keys written)]
+                 #:when (memq (car k) '(gpr fpr))
+                 #:when (intbits-ref (callee-saved (car k)) (cdr k))
+                 #:unless (hash-ref listed k #f))
+        (format "~a~a" (if (eq? (car k) 'gpr) "x" "v") (cdr k)))
+      string<?)]))
+
+;; 物理寄存器的种类在 collect-used-callee-saved 的 class 下归哪类: 'fpr 收集里 z 也算 (写 z8
+;; 改写 v8); 'sve-z 只算 z
+(define (kind->class* kind class)
+  (define k (kind->class kind))
+  (if (and (eq? class 'fpr) (eq? k 'sve-z)) 'fpr k))
 
 ;; ============================================================
 ;; 代码生成 - 展开 save!/load!

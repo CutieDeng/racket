@@ -17,6 +17,7 @@
          "call-clobbers.rkt"
          "liveness.rkt"
          "sve-spill.rkt"
+         "physical-regs.rkt"
          (only-in "../../../semantic/util/frame-pointer.rkt"
                   fn-entry-frame-pointer? frame-pointer-mov? frame-directive?)
          racket/pvector
@@ -398,18 +399,15 @@
 
 ;; 收集函数中使用的 NEON 寄存器
 (define (collect-used-neon-regs fn)
+  ;; 进寄存器列表、内存操作数, 认 z (physical-regs.rkt; 评审 2 U-8/R-1: 原先只看顶层
+  ;; ast-reg 且种类写死 v q d s h b, ld1 {v16.4s, v17.4s} 之后 v16 被选作溢出临时)
   (define used intbits-empty)
   (fn-for-each-block fn
     (lambda (block)
       (for ([ins (in-pvector (basic-block-instructions block))])
-        (when (ast-ins? ins)
-          (for ([op (in-list (ast-ins-operands ins))])
-            (when (ast-reg? op)
-              (define kind (ast-reg-kind op))
-              (define id (ast-reg-id op))
-              (when (and (memq kind '(v q d s h b))
-                         (number? id))
-                (set! used (intbits-set used id)))))))))
+        (define-values (_gpr fpr) (physical-reg-numbers ins))
+        (for ([n (in-list fpr)])
+          (set! used (intbits-set used n))))))
   used)
 
 ;; 分给虚拟寄存器的 FPR 物理编号
@@ -932,36 +930,7 @@
                  (ast-mem (sp-reg) (ast-imm 16 no-srcloc) 'post #f #f no-srcloc))
            loc))
 
-;; 指令中出现的物理寄存器编号: (values GPR 编号列表 FPR 编号列表)
-(define (physical-reg-numbers ins)
-  (define gpr '())
-  (define fpr '())
-  (define (visit op)
-    (match op
-      [(ast-reg kind (? exact-nonnegative-integer? n) _ _ _ _ _)
-       (case (register-kind-file kind)
-         [(gpr) (set! gpr (cons n gpr))]
-         [(fpr) (set! fpr (cons n fpr))]
-         [(predicate) (void)])]
-      [(? ast-mem?)
-       (visit (ast-mem-base op))
-       (visit (ast-mem-offset op))]
-      [(ast-reglist regs _) (for-each visit regs)]
-      [(ast-form pieces _) (for-each visit (filter ast-reg? pieces))]
-      [_ (void)]))
-  (for-each visit (ast-ins-operands ins))
-  (values gpr fpr))
-
-;; 指令中出现的谓词寄存器编号 (pn8 即 p8)
-(define (physical-pred-numbers ins)
-  (define (visit op)
-    (match op
-      [(ast-reg (or 'p 'pn) (? exact-nonnegative-integer? n) _ _ _ _ _) (list n)]
-      [(? ast-mem?) (append (visit (ast-mem-base op)) (visit (ast-mem-offset op)))]
-      [(ast-reglist regs _) (append-map visit regs)]
-      [(ast-form pieces _) (append-map visit (filter ast-reg? pieces))]
-      [_ '()]))
-  (append-map visit (ast-ins-operands ins)))
+;; physical-reg-numbers / physical-pred-numbers: physical-regs.rkt (单一来源, 评审 2 R-20)
 
 ;; ldr/str 立即数偏移可编码范围: scaled (0..32760, 正) 或 unscaled ldur/stur (-256..255)。
 ;; 大用户栈帧 + FP 相对负偏移 spill 会超出 -256 → 需先把地址算进临时寄存器。

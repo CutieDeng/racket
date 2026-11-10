@@ -469,10 +469,35 @@ int main(void){
 C
   )
 
+;; 评审 2 R-7: .save all 原先只看顶层寄存器操作数, ld1 {v8.2d, v9.2d} 写的 v8/v9 不保存
+;; (调用之后 d8=0x1、d9=0x3)。检查用的 call_vf 设 d8/d9、调用 vf、读回
+(define list-save-source
+  ".asmp.function vf abi=aapcs64 export\nvf:\n  .save all\n  mov fp, sp\n  ld1 {v8.2d, v9.2d}, [x0]\n  st1 {v8.2d, v9.2d}, [x1]\n  .restore all\n  ret\n.asmp.end_function\n")
+
+(define list-save-harness #<<C
+#include <stdint.h>
+#include <stdio.h>
+void vf(const uint64_t *in, uint64_t *out);
+__attribute__((naked)) void call_vf(const uint64_t *in, uint64_t *out, uint64_t *res) {
+  __asm__ volatile("stp x29, x30, [sp, #-32]!\n mov x29, sp\n str x2, [sp, #16]\n stp d8, d9, [sp, #-16]!\n"
+                   "mov x9, #0x1234\n fmov d8, x9\n mov x9, #0x5678\n fmov d9, x9\n bl _vf\n"
+                   "fmov x9, d8\n fmov x10, d9\n ldp d8, d9, [sp], #16\n ldr x2, [sp, #16]\n stp x9, x10, [x2]\n"
+                   "ldp x29, x30, [sp], #32\n ret");
+}
+int main(void){
+  uint64_t in[4]={1,2,3,4}, out[4], res[2]={0,0};
+  call_vf(in, out, res);
+  printf("d8=%#llx d9=%#llx\n",(unsigned long long)res[0],(unsigned long long)res[1]);
+  return !(res[0]==0x1234 && res[1]==0x5678);
+}
+
+C
+  )
+
 (define cases
   (append
    (for/list ([n '(33 40)])
-     (list (format "FPR 溢出 n=~a, .save fp, lr" n) (fpr-source n "fp, lr") (fpr-harness n)))
+     (list (format "FPR 溢出 n=~a, .save all" n) (fpr-source n "all") (fpr-harness n)))
    (list (list "FPR 溢出 n=40, .save all" (fpr-source 40 "all") (fpr-harness 40)))
    (for/list ([c '((30 8) (34 20) (40 12))])
      (list (format "GPR 溢出到 NEON n=~a nv=~a" (car c) (cadr c))
@@ -483,7 +508,7 @@ C
     ;; 评审 1 R5-4: omul 不禁用 x16/x17, 溢出临时寄存器原先与分配的冲突
     (list "omul ABI 下的 GPR 溢出 n=40"
           (string-append (gpr-source 40 #:name "gf_om" #:abi "omul" #:export? #f)
-                         (wrapper "gf_om" all-callee-saved))
+                         (wrapper "gf_om" "all"))
           (gpr-harness 40))
     ;; .save all 的函数调 omul 函数: x19/x20 由被调方随意用, 要保存
     (list ".save all 保存被调方 ABI 不保存的寄存器"
@@ -493,7 +518,7 @@ C
     ;; naked ABI 不分配 x18 (Apple 平台保留)
     (list "naked ABI 的 GPR 溢出 n=40"
           (string-append (gpr-source 40 #:name "gf_nk" #:abi "naked" #:export? #f)
-                         (wrapper "gf_nk" all-callee-saved))
+                         (wrapper "gf_nk" "all"))
           (gpr-harness 40))
     ;; 评审 1 R5-5: 手写序言、没有 .restore 时还回溢出区
     (list "手写序言的 GPR 溢出 n=30" (gpr-source 30 #:manual? #t) (gpr-harness 30))
@@ -508,6 +533,7 @@ C
     (list "q 值与 q 列表跨 AAPCS64 调用 (被调方只保 d8-d15)" fpr-width-source fpr-width-harness)
     (list "d 值跨 naked 被调方" naked-callee-source naked-callee-harness)
     (list "未声明 ABI 的外部被调方按平台 AAPCS64" extern-callee-source extern-callee-harness)
+    (list ".save all 存寄存器列表写的 v8/v9" list-save-source list-save-harness)
     ;; 评审 1 R5-9: FPR 溢出槽偏移超出 -256
     (list "FPR 溢出 n=60" (fpr-source 60 "all") (fpr-harness 60))
     ;; 评审 1 R1-11
@@ -595,7 +621,26 @@ C
         (check-regexp-match #rx"x0 不变 \\(fixed\\), 被调方的契约没有把它也定为不变"
                             (err (string-append
                                   ".asmp.function g abi=aapcs64\ng:\n  ret\n.asmp.end_function\n"
-                                  ".asmp.function m abi=omul\nm:\n  .save all\n  mov fp, sp\n  bl g\n  .restore all\n  ret\n.asmp.end_function\n"))))))))
+                                  ".asmp.function m abi=omul\nm:\n  .save all\n  mov fp, sp\n  bl g\n  .restore all\n  ret\n.asmp.end_function\n"))))))
+
+   ;; 评审 2 U-4/R-8 (用户定 "覆盖不了分配结果就报错"): 原先有任意 .save 就按完整 ABI 分配,
+   ;; .save fp, lr 的函数把值放进 x19-x28、d8-d15 而不保存
+   (test-case "显式 .save 列表覆盖不了分配结果: 报错"
+     (call-with-temp-dir
+      (lambda (dir)
+        (define (err src-text)
+          (define src (build-path dir "u.asm"))
+          (write-text src src-text)
+          (with-handlers ([exn:fail? exn-message])
+            (parameterize ([current-error-port (open-output-nowhere)])
+              (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "u.s")
+                        #:abi-config abi-config-source #:default-abi 'aapcs64))
+            ""))
+        (check-regexp-match #rx"改写了 callee-saved 寄存器 .*x19.*显式 .save 列表没有包含"
+                            (err (gpr-source 26 #:save "fp, lr")))
+        (check-regexp-match #rx"改写了 callee-saved 寄存器 .*v8.*显式 .save 列表没有包含"
+                            (err (fpr-source 40 "fp, lr")))
+        (check-equal? (err (gpr-source 26 #:save all-callee-saved)) ""))))))
 
 (module+ main
   (void (run-tests contract-tests))

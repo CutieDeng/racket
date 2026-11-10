@@ -13,7 +13,8 @@
 ;;   (class num-regs banned preserved)
 ;;
 ;;   num-regs:  寄存器总数
-;;   banned:    位域, 本函数禁止分配 (契约里按 caller-saved 算: x16/x17 溢出临时、x18 平台)
+;;   banned:    位域, 本函数禁止分配; 不对调用方承诺什么 (不在 preserved/fixed 里的按 caller-saved
+;;              算: x16/x17 溢出临时、x18 平台)。与 preserved 可以交叉: 自己不用、返回后不变
 ;;   preserved: 位域, callee-saved (被调方可写, 返回前恢复)
 ;;   fixed:     位域, never-change (被调方全程不写; 调用方的值在被调方里读得到, 上下文透传)
 ;;   saved-width: preserved 保住的位数, 64 / 128 / vl (默认 64; AAPCS64 的 v8-v15 只保 d8-d15)
@@ -82,14 +83,14 @@
   (extends aapcs64)
   (gpr
     (num-regs 31)
-    (banned #x7FFF0000)        ; 只用 x0-x15 (全 caller-saved);禁 x16-x30 以保持 C ABI 一致
-    (preserved #x0)            ; leaf 风格, 无 save/restore
+    (banned #x7FFF0000)        ; 只用 x0-x15;x16/x17 溢出临时、x18 平台、x19-x30 自己不用
+    (preserved #x7FF80000)     ; 对调用方: x19-x30 返回后不变 (靠不碰兑现, 保持 C ABI 一致)
     (args 0 1 2 3 4 5 6 7 8 9 10 11 12 13)   ; x0-x13 参数槽 (14 个, 覆盖 12)
     (return 0 1 2 3))          ; x0-x3 返回值
   (fpr
     (num-regs 32)
-    (banned #xFF00)            ; 禁 v8-v15 (callee-saved);溢出用 v16-v31 (caller-saved)
-    (preserved #x0)
+    (banned #xFF00)            ; v8-v15 自己不用;溢出用 v16-v31 (caller-saved)
+    (preserved #xFF00)         ; 对调用方: 返回后不变 (靠不碰兑现, 同 AAPCS64 只保低 64 位)
     (args 0 1 2 3 4 5 6 7)
     (return 0 1))
   (pred
@@ -112,8 +113,8 @@
     (return 12 13 14 15))
   (fpr
     (num-regs 32)
-    (banned #xFF00)
-    (preserved #x0)
+    (banned #xFF00)            ; v8-v15 自己不用
+    (preserved #xFF00)         ; 对调用方: 返回后不变 (靠不碰兑现)
     (args 0 1 2 3 4 5 6 7)
     (return 0 1))
   (pred
@@ -132,37 +133,37 @@
 (omul2  ; 多 bank 域乘(vreg point_double 用): a=x4-x7, bp=x2, out=x14-x17; x0 不变 (透传)
   (gpr (num-regs 31) (banned #x40000) (fixed #x1) (preserved #x7FE00000)
     (args 4 5 6 7 2 14 15 16 17) (return 14 15 16 17))
-  (fpr (num-regs 32) (banned #xFF00) (preserved #x0) (args 0 1 2 3 4 5 6 7) (return 0 1))
+  (fpr (num-regs 32) (banned #xFF00) (preserved #xFF00) (args 0 1 2 3 4 5 6 7) (return 0 1))
   (pred (num-regs 16) (banned #x0) (preserved #x0) (args 0 1 2 3) (return 0 1 2 3))
   (special-regs (sp 31) (fp 29) (lr 30) (platform 18)))
 (omul   ; 域乘: a=x4-x7,bp=x2,out=x14-x17; x0 输出指针不变 (透传)
   (gpr (num-regs 31) (banned #x40000) (fixed #x1) (preserved #x7FE00000)
     (args 4 5 6 7 3 2 14 15 16 17) (return 14 15 16 17))
-  (fpr (num-regs 32) (banned #xFF00) (preserved #x0) (args 0 1 2 3 4 5 6 7) (return 0 1))
+  (fpr (num-regs 32) (banned #xFF00) (preserved #xFF00) (args 0 1 2 3 4 5 6 7) (return 0 1))
   (pred (num-regs 16) (banned #x0) (preserved #x0) (args 0 1 2 3) (return 0 1 2 3))
   (special-regs (sp 31) (fp 29) (lr 30) (platform 18)))
 (osqr   ; 平方: a=x4-x7,out=x14-x17; x0 输出指针不变 (透传)
   (gpr (num-regs 31) (banned #x40000) (fixed #x1) (preserved #x7FE00000)
     (args 4 5 6 7 14 15 16 17) (return 14 15 16 17))
-  (fpr (num-regs 32) (banned #xFF00) (preserved #x0) (args 0 1 2 3 4 5 6 7) (return 0 1))
+  (fpr (num-regs 32) (banned #xFF00) (preserved #xFF00) (args 0 1 2 3 4 5 6 7) (return 0 1))
   (pred (num-regs 16) (banned #x0) (preserved #x0) (args 0 1 2 3) (return 0 1 2 3))
   (special-regs (sp 31) (fp 29) (lr 30) (platform 18)))
 (oadd   ; 域加: a=x14-x17,b=x8-x11,out=x14-x17,rp=x0; x3-x7 不变 (前向取数透传)
   (gpr (num-regs 31) (banned #x40000) (fixed #xF8) (preserved #x7FE00000)
     (args 14 15 16 17 8 9 10 11 0) (return 14 15 16 17))
-  (fpr (num-regs 32) (banned #xFF00) (preserved #x0) (args 0 1 2 3 4 5 6 7) (return 0 1))
+  (fpr (num-regs 32) (banned #xFF00) (preserved #xFF00) (args 0 1 2 3 4 5 6 7) (return 0 1))
   (pred (num-regs 16) (banned #x0) (preserved #x0) (args 0 1 2 3) (return 0 1 2 3))
   (special-regs (sp 31) (fp 29) (lr 30) (platform 18)))
 (osubp  ; 域减: a=x14-x17,bp=x2,rp=x0; x3-x7 不变 (前向取数透传)
   (gpr (num-regs 31) (banned #x40000) (fixed #xF8) (preserved #x7FE00000)
     (args 14 15 16 17 2 0) (return 14 15 16 17))
-  (fpr (num-regs 32) (banned #xFF00) (preserved #x0) (args 0 1 2 3 4 5 6 7) (return 0 1))
+  (fpr (num-regs 32) (banned #xFF00) (preserved #xFF00) (args 0 1 2 3 4 5 6 7) (return 0 1))
   (pred (num-regs 16) (banned #x0) (preserved #x0) (args 0 1 2 3) (return 0 1 2 3))
   (special-regs (sp 31) (fp 29) (lr 30) (platform 18)))
 (oun    ; div2: a=x14-x17,rp=x0; x3-x7 不变 (前向取数透传)
   (gpr (num-regs 31) (banned #x40000) (fixed #xF8) (preserved #x7FE00000)
     (args 14 15 16 17 0) (return 14 15 16 17))
-  (fpr (num-regs 32) (banned #xFF00) (preserved #x0) (args 0 1 2 3 4 5 6 7) (return 0 1))
+  (fpr (num-regs 32) (banned #xFF00) (preserved #xFF00) (args 0 1 2 3 4 5 6 7) (return 0 1))
   (pred (num-regs 16) (banned #x0) (preserved #x0) (args 0 1 2 3) (return 0 1 2 3))
   (special-regs (sp 31) (fp 29) (lr 30) (platform 18)))
 

@@ -154,7 +154,8 @@
   (list
    (list ".save 各类各一个" ".save x19, d8, z8, p8" ".restore x19, d8, z8, p8"
          '("str x19," "str q8," "str z8," "str p8,") '("ldr x19," "ldr q8," "ldr z8," "ldr p8,"))
-   (list ".save pn8 即 p8" ".save pn9" ".restore pn9" '("str p9,") '("ldr p9,"))))
+   ;; 函数体还写了 x19、d8、z8、p8: 显式列表要覆盖 (评审 2 U-4)
+   (list ".save pn8 即 p8" ".save x19, d8, z8, p8, pn9" ".restore x19, d8, z8, p8, pn9" '("str p9,") '("ldr p9,"))))
 
 (define (save-function save restore)
   (lines ".asmp.function sv export" "sv:" (string-append "  " save)

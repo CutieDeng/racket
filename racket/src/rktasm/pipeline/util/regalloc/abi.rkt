@@ -164,10 +164,8 @@
     (add! "~a: preserved 包含越界寄存器: ~a (num-regs=~a)"
           class-name preserved-oob num-regs))
 
-  (define both (intbits-intersect banned preserved))
-  (unless (intbits-empty? both)
-    (add! "~a: preserved 与 banned 交叉（非法）: ~a"
-          class-name (for/list ([r (in-intbits both)]) r)))
+  ;; preserved 与 banned 可以交叉: preserved 是对调用方的承诺 (返回后不变), banned 是本函数
+  ;; 自己的分配限制; 自己不用、返回后不变的寄存器两者都在 (wideargs 的 x19-x30、omul 的 v8-v15)
 
   (define fixed (reg-class-config-fixed cfg))
   (define fixed-oob (for/list ([r (in-intbits fixed)] #:when (>= r upper)) r))
