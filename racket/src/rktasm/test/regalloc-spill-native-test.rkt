@@ -573,6 +573,44 @@ int main(void){
 C
   )
 
+;; 评审 2 R-15: leaf ABI 的 x29 原先既不禁用也不在 preserved, 当 caller-saved 分配, 没有
+;; .save 时改写调用方的帧指针。n 个值: s = xor ror(a_i, i+1), 再加上全部 a_i
+(define (leaf-source n)
+  (define (p fmt . a) (string-append (apply format fmt a) "\n"))
+  (string-append
+   (p ".asmp.function lf abi=leaf export") (p "lf:") (p "  mov x.p, x0")
+   (string-append* (for/list ([i n]) (p "  ldr x.a~a, [x.p, #~a]" i (* 8 i))))
+   (p "  mov x.s, #0")
+   (string-append* (for/list ([i n]) (p "  eor x.s, x.s, x.a~a, ror #~a" i (add1 i))))
+   (string-append* (for/list ([i n]) (p "  add x.s, x.s, x.a~a" i)))
+   (p "  mov x0, x.s") (p "  ret") (p ".asmp.end_function")))
+
+(define (leaf-harness n)
+  (format #<<C
+#include <stdint.h>
+#include <stdio.h>
+#define N ~a
+uint64_t lf(uint64_t *p);
+/* call_x29(fn, a0, out): *out = fn(a0); 返回 1 表示调用之后 x29 变了 */
+uint64_t call_x29(void *fn, void *a0, uint64_t *out);
+__asm__(".globl _call_x29\n_call_x29:\n stp x29, x30, [sp, #-32]!\n stp x20, x21, [sp, #16]\n mov x29, sp\n"
+        " mov x9, x0\n mov x0, x1\n mov x21, x2\n mov x20, x29\n blr x9\n str x0, [x21]\n"
+        " cmp x29, x20\n cset x0, ne\n ldp x20, x21, [sp, #16]\n ldp x29, x30, [sp], #32\n ret\n");
+static uint64_t ror(uint64_t x, int k){ return (x >> k) | (x << (64 - k)); }
+int main(void){
+  uint64_t v[N], got, want = 0; long bad = 0;
+  for(int t=0;t<100;t++){
+    for(int i=0;i<N;i++) v[i] = (uint64_t)(i+1) * 0x9e3779b97f4a7c15ULL + t;
+    want = 0; for(int i=0;i<N;i++) want ^= ror(v[i], i+1); for(int i=0;i<N;i++) want += v[i];
+    if(call_x29((void*)lf, v, &got)){ fprintf(stderr,"x29 changed\n"); bad++; }
+    if(got != want){ fprintf(stderr,"got %llx want %llx\n",(unsigned long long)got,(unsigned long long)want); bad++; }
+  }
+  printf("bad=%ld\n",bad); return bad!=0;
+}
+
+C
+          n))
+
 (define cases
   (append
    (for/list ([n '(33 40)])
@@ -625,7 +663,8 @@ C
     ;; 评审 1 R1-11
     (list "CASP 用虚拟寄存器" casp-source casp-harness)
     (list "MUL 按 .H 元素 (Vm 为 V0-V15) 用虚拟寄存器" mulh-source mulh-harness)
-    (list "跨调用的值不放在被调方会写的 x16/x17 (omul 调 aapcs64)" (clobber-source 11) (clobber-harness 11)))))
+    (list "跨调用的值不放在被调方会写的 x16/x17 (omul 调 aapcs64)" (clobber-source 11) (clobber-harness 11))
+    (list "leaf ABI 不改 x29 n=17" (leaf-source 17) (leaf-harness 17)))))
 
 (define (native-macos-aarch64?)
   (and (eq? (system-type 'os) 'macosx)
@@ -681,7 +720,8 @@ C
       (lambda (dir)
         (define src (build-path dir "n.asm"))
         (write-text src neon-across-call-source)
-        (check-exn #rx"建立栈帧"
+        ;; 函数里也有 FPR 值溢出时先报那一条 (评审 2 R-18), 同样是没有帧
+        (check-exn #rx"建立栈帧|须先建立帧"
                    (lambda ()
                      (parameterize ([current-error-port (open-output-nowhere)])
                        (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "n.s")
@@ -726,7 +766,24 @@ C
                             (err (gpr-source 26 #:save "fp, lr")))
         (check-regexp-match #rx"改写了 callee-saved 寄存器 .*v8.*显式 .save 列表没有包含"
                             (err (fpr-source 40 "fp, lr")))
-        (check-equal? (err (gpr-source 26 #:save all-callee-saved)) ""))))
+        (check-equal? (err (gpr-source 26 #:save all-callee-saved)) "")
+        ;; 评审 2 R-16: .frame 改写 x29; 原先按分配用的有效 ABI 查, 它把 x29 (帧指针) 移出了
+        ;; preserved, .save x19 + .frame 不报
+        (check-regexp-match #rx"改写了 callee-saved 寄存器 x29, 显式 .save 列表没有包含"
+                            (err ".asmp.function ff abi=aapcs64 export\nff:\n  .save x19\n  .frame\n  mov x19, x0\n  ldr x0, [x19]\n  .restore x19\n  ret\n.asmp.end_function\n")))))
+
+   ;; 评审 2 R-18: 没有帧时 FPR 值溢出没有去处 (NEON 落脚只给 GPR); 原先选了 NEON 策略,
+   ;; 重写时内部错误 match*
+   (test-case "没有帧时 FPR 溢出: 报错"
+     (call-with-temp-dir
+      (lambda (dir)
+        (define src (build-path dir "v.asm"))
+        (write-text src (string-replace (fpr-source 40 "all") "  mov fp, sp\n" ""))
+        (check-exn #rx"FPR 值需要溢出, 须先建立帧"
+                   (lambda ()
+                     (parameterize ([current-error-port (open-output-nowhere)])
+                       (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "v.s")
+                                 #:abi-config abi-config-source #:default-abi 'aapcs64)))))))
 
    ;; 评审 2 U-3/R-10: 拆帧之后的值不能溢出 (槽按 x29 寻址, x29 已恢复成调用方的)
    (test-case "拆帧之后寄存器不够: 报错"

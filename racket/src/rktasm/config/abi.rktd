@@ -47,12 +47,15 @@
     (sp 31) (fp 29) (lr 30) (platform 18)))
 
 ;; 叶函数 - 继承 aapcs64，覆盖部分配置
+;; x29 是调用方的帧指针, 返回后须不变 (评审 2 R-15: 原先不在 preserved, 当 caller-saved
+;; 分配, 没有 .save 时直接改写); x30 不在 preserved: 叶函数不调用, ret 读 x30, 活跃分析
+;; 保住返回地址, 调用方也不依赖调用之后的 x30
 (leaf
   (extends aapcs64)
   (gpr
     (num-regs 31)
     (banned #x70000)
-    (preserved #x1FF80000)))   ; 只保存 x19-x28 (无 x29/x30)
+    (preserved #x3FF80000)))   ; x19-x29
 
 ;; 裸函数 - 完全手动控制
 (naked

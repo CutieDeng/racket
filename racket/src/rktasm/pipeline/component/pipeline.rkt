@@ -301,6 +301,7 @@
        ;; 5. 处理 save!/load! 指令
        (define sl-context (analyze-save-load rewritten-fn alloc-result
                                               #:abi effective-abi
+                                              #:contract-abi abi
                                               #:call-contracts contracts))
 
        ;; 检查是否有 save!/load! (只存 z/谓词时定长区为 0, 可伸缩区不为 0; 原先只看

@@ -120,13 +120,14 @@
      (check-true (for/or ([l ls]) (regexp-match? #px"^str z[0-9]+, \\[x29, #-[0-9]+, mul vl\\]$" l)))
      (check-true (clang-accepts? asm)))
 
+   ;; 中间那条原先是 bl ext: 改写 x30 而列表没有存它 (返回地址丢了), 评审 2 R-16 之后按契约报错
    (test-case "中途的 .restore/.save 只存谓词时可以, 同时存了 GPR 时报错"
-     (define ok (assemble-gnu (function "  .save p8" "  ptrue p8.b" "  .restore p8" "  bl ext"
+     (define ok (assemble-gnu (function "  .save p8" "  ptrue p8.b" "  .restore p8" "  nop"
                                         "  .save p8" "  ptrue p8.s" "  .restore p8")))
      (check-equal? (filter (lambda (l) (regexp-match? #rx"p8, \\[sp" l)) (lines ok))
                    '("str p8, [sp, #0, mul vl]" "ldr p8, [sp, #0, mul vl]"
                      "str p8, [sp, #0, mul vl]" "ldr p8, [sp, #0, mul vl]"))
-     (define bad (assemble-gnu (function "  .save x19, p8" "  ptrue p8.b" "  .restore p8" "  bl ext"
+     (define bad (assemble-gnu (function "  .save x19, p8" "  ptrue p8.b" "  .restore p8" "  nop"
                                          "  .save p8" "  ptrue p8.s" "  .restore x19, p8")))
      (check-match bad (list 'error (regexp #rx"不能恢复 z/谓词"))))
 

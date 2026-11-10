@@ -258,6 +258,12 @@
 
   ;; 统计 GPR spills
   (define num-gpr-spills (count-gpr-spills spilled))
+  ;; FPR 值没有落脚的寄存器 (NEON 落脚只给 GPR), 只能溢出到按 x29 寻址的槽 (评审 2 R-18:
+  ;; 原先选了 NEON 策略, 重写时查不到落脚寄存器, 内部错误 match*)
+  (define num-fpr-spills (- (pvector-length spilled) num-gpr-spills))
+  (when (and (not use-fp?) (positive? num-fpr-spills))
+    (error 'rewrite-function "函数 ~a 的 ~a 个 FPR 值需要溢出, 须先建立帧 (.save 之后 mov fp, sp 或 .frame)"
+           (asm-function-name fn) num-fpr-spills))
 
   ;; 决定 spill 策略
   ;; 1. 优先使用 FP-based 栈 spilling（当 FP 建立且有 SP 调整信息时）

@@ -180,6 +180,7 @@
 ;; → save-load-context
 (define (analyze-save-load fn alloc-result [config default-save-load-config]
                             #:abi [abi arm64-abi]
+                            #:contract-abi [contract-abi abi]
                             #:call-contracts [contracts #f])
   ;; assignment : reg-om[reg-id → color]
   (define assignment (alloc-result-assignment alloc-result))
@@ -202,7 +203,9 @@
   ;; 显式 .save 列表要覆盖本函数改写的 callee-saved 寄存器 (评审 2 U-4/R-8, 用户定 "覆盖
   ;; 不了分配结果就报错"; 原先有任意 save! 就按完整 ABI 分配, 列表外的 x19、d8-d15 被改写
   ;; 而不保存)
-  (let ([missing (explicit-save-missing fn abi contracts)])
+  ;; 按函数声明的契约 (contract-abi), 不按分配用的有效 ABI: 有效 ABI 禁用 x29 (帧指针)、
+  ;; x30 时把它们移出了 preserved
+  (let ([missing (explicit-save-missing fn contract-abi contracts)])
     (unless (null? missing)
       (error 'save-load "函数 ~a 改写了 callee-saved 寄存器 ~a, 显式 .save 列表没有包含 (写 .save all 或补上)"
              (asm-function-name fn) (string-join missing ", "))))
@@ -792,7 +795,9 @@
 
 ;; 显式 .save 列表 (没有 .save all 时) 漏了的、本函数改写的 callee-saved 寄存器名 ("x19" "v8" ...)。
 ;; 改写 = 指令的定义 (含 BL 隐式写的 x30) + 调用改写的 + .frame 写的 x29; 只读不算
-;; (透传的上下文寄存器)。fn 是分配之后的 (虚拟寄存器已换成物理)
+;; (透传的上下文寄存器)。fn 是分配之后的 (虚拟寄存器已换成物理)。
+;; callee-saved 按函数声明的契约 (preserved) 算: 原先用分配的有效 ABI, 有 .frame 时它禁用
+;; x29 并移出 preserved, .save x19 + .frame 改写了调用方的 x29 而不报 (评审 2 R-16)
 (define (explicit-save-missing fn abi contracts)
   (define saves
     (for*/list ([kv (in-intmap-pairs (asm-function-blocks fn))]
@@ -810,7 +815,7 @@
          (if n (hash-set h (cons (register-kind-file (ast-reg-kind r)) n) #t) h)))
      (define (callee-saved class)
        (define cfg (abi-get-class-config abi class))
-       (if cfg (reg-callee-saved cfg) intbits-empty))
+       (if cfg (reg-class-config-preserved cfg) intbits-empty))
      (define written
        (for*/fold ([h (hash)])
                   ([kv (in-intmap-pairs (asm-function-blocks fn))]

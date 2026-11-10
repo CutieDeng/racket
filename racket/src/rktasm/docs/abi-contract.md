@@ -19,6 +19,8 @@
 
 omul/omul2/osqr 的 x0（输出指针）、oadd/osubp/oun 的 x3–x7（前向取数）原先写在 `banned` 里表示"不碰"，现在改为 `fixed`。
 
+`leaf` 的 x29 在 `preserved` 里（R-15：原先不在，按 caller-saved 分配，没有 `.save` 的叶函数直接改写调用方的帧指针）。x30 不在：叶函数不调用，`ret` 读 x30，活跃分析保住返回地址，调用方也不依赖调用之后的 x30。
+
 ## 2. 调用方一侧
 
 - **被调方契约**（`pipeline/util/regalloc/call-clobbers.rkt` 的 `call-contracts`，驱动构造）：
@@ -28,13 +30,14 @@ omul/omul2/osqr 的 x0（输出指针）、oadd/osubp/oun 的 x3–x7（前向�
 
   原先未声明的按调用方自己的 ABI 算（R-14），`.asmp.extern abi=` 也没有进改写集。
 - **改写集**：`num-regs − preserved − fixed`。FPR 值宽于被调方 `saved-width` 时，`preserved` 也算被改写（R-3：q/z 值跨 AAPCS64 调用放在 v8–v15，C 被调方改写高 64 位）。值宽度按函数里出现过的视图求（`value-width.rkt`：b/h/s/d 记 64，v/q 记 128，z 记 `vl`）。
+- **没有帧时的 FPR 溢出**：NEON 落脚只给 GPR，FPR 值只能溢出到按 x29 寻址的槽；没有帧时报"须先建立帧"（R-18：原先内部错误 `match*`）。
 - **跨调用的值**：GPR、FPR、谓词三类都按被调方契约排除被改写的寄存器（R-4：FPR/谓词原先只用本函数的 callee-saved）。单个着色与组着色共用 `call-safe-colors`（R-2）。
 
 ## 3. 本函数一侧
 
 - `fixed` 的寄存器不分配（`reg-allocatable` 排除）。手写指令写了它报错；调用的被调方契约没有把它也定为 `fixed` 也报错，因为只是 callee-saved 不够，被调方执行期间可以改，它再调用的函数读不到透传的值（`contract-check.rkt`）。
 - `.save all` 收集本函数直接出现或分到的 callee-saved 寄存器，加上调用会改写的。直接出现的物理寄存器由 `physical-regs.rkt` 收集：进寄存器列表、内存操作数、form，认 z（R-7：`ld1 {v8.2d, v9.2d}`、`ldr z8` 写的 v8–v15 原先漏存）。被调方保存宽度比本函数窄时，按本函数的宽度算。
-- **显式 `.save` 列表**：要覆盖本函数改写的 callee-saved 寄存器，否则报错（U-4，用户定）。这里的"改写"指指令定义（含 BL 隐式写的 x30）、调用改写的、`.frame` 写的 x29；只读的不算（透传的上下文寄存器）。原先有任意 `.save` 就按完整 ABI 分配，列表外的 x19、d8–d15 被改写而不保存。
+- **显式 `.save` 列表**：要覆盖本函数改写的 callee-saved 寄存器，否则报错（U-4，用户定）。这里的"改写"指指令定义（含 BL 隐式写的 x30）、调用改写的、`.frame` 写的 x29；只读的不算（透传的上下文寄存器）。原先有任意 `.save` 就按完整 ABI 分配，列表外的 x19、d8–d15 被改写而不保存。按函数声明的契约查，不按分配用的有效 ABI：有效 ABI 在 x29 作帧指针时把它禁用并移出 `preserved`，原先 `.save x19` + `.frame` 改写调用方的 x29 而不报（R-16）。
 
 ## 4. 单一来源
 
