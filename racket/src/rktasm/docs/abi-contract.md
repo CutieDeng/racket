@@ -1,0 +1,74 @@
+# ABI 契约：调用改写、保存与透传
+
+评审 2 第 2 步（R-3、R-4、R-7、R-14、R-20、U-4、U-8）。用户定：ABI 契约分 caller-saved、callee-saved、never-change 三类，never-change 是 callee-saved 的上位，用来做上下文寄存器透传；v8–v15 保几位由各 ABI 写明。
+
+## 1. 契约类
+
+每个 ABI、每个寄存器类（gpr / fpr / pred），每个寄存器属于且只属于一类：
+
+| 契约类 | `config/abi.rktd` | 被调方执行期间 | 返回后 | 被调方读得到调用方的值 |
+|---|---|---|---|---|
+| caller-saved | `num-regs` 之内去掉下面两类 | 可写 | 未定义 | 否（参数寄存器除外） |
+| callee-saved | `preserved` | 可写，返回前恢复 | 不变（`saved-width` 位之内） | 否 |
+| never-change | `fixed` | 不写 | 不变（全宽） | 能：上下文透传 |
+
+另有两个属性：
+
+- `saved-width`：`preserved` 保住的位数，取 64、128 或 `vl`（整个 z），默认 64，`extends` 继承。aapcs64 的 fpr 写明 64：AAPCS64 只要求 d8–d15。
+- `banned`：只约束本函数自己的分配，不对调用方承诺。aapcs64 的 x16/x17（溢出临时，链接器中转代码也写）、x18（平台）在契约里按 caller-saved 算。
+
+omul/omul2/osqr 的 x0（输出指针）、oadd/osubp/oun 的 x3–x7（前向取数）原先写在 `banned` 里表示"不碰"，现在改为 `fixed`。
+
+## 2. 调用方一侧
+
+- **被调方契约**（`pipeline/util/regalloc/call-clobbers.rkt` 的 `call-contracts`，驱动构造）：
+  - 构建里的函数取它编译时用的 ABI，即声明的 `abi=`，没有就取默认 ABI；
+  - `.asmp.extern name abi=` 声明的外部符号取声明的；
+  - 其余（外部符号、`blr`/`br` 间接调用）取平台 AAPCS64。
+
+  原先未声明的按调用方自己的 ABI 算（R-14），`.asmp.extern abi=` 也没有进改写集。
+- **改写集**：`num-regs − preserved − fixed`。FPR 值宽于被调方 `saved-width` 时，`preserved` 也算被改写（R-3：q/z 值跨 AAPCS64 调用放在 v8–v15，C 被调方改写高 64 位）。值宽度按函数里出现过的视图求（`value-width.rkt`：b/h/s/d 记 64，v/q 记 128，z 记 `vl`）。
+- **跨调用的值**：GPR、FPR、谓词三类都按被调方契约排除被改写的寄存器（R-4：FPR/谓词原先只用本函数的 callee-saved）。单个着色与组着色共用 `call-safe-colors`（R-2）。
+
+## 3. 本函数一侧
+
+- `fixed` 的寄存器不分配（`reg-allocatable` 排除）。手写指令写了它报错；调用的被调方契约没有把它也定为 `fixed` 也报错，因为只是 callee-saved 不够，被调方执行期间可以改，它再调用的函数读不到透传的值（`contract-check.rkt`）。
+- `.save all` 收集本函数直接出现或分到的 callee-saved 寄存器，加上调用会改写的。直接出现的物理寄存器由 `physical-regs.rkt` 收集：进寄存器列表、内存操作数、form，认 z（R-7：`ld1 {v8.2d, v9.2d}`、`ldr z8` 写的 v8–v15 原先漏存）。被调方保存宽度比本函数窄时，按本函数的宽度算。
+- **显式 `.save` 列表**：要覆盖本函数改写的 callee-saved 寄存器，否则报错（U-4，用户定）。这里的"改写"指指令定义（含 BL 隐式写的 x30）、调用改写的、`.frame` 写的 x29；只读的不算（透传的上下文寄存器）。原先有任意 `.save` 就按完整 ABI 分配，列表外的 x19、d8–d15 被改写而不保存。
+
+## 4. 单一来源
+
+| 事实 | 原先 | 现在 |
+|---|---|---|
+| 调用改写的寄存器 | 干涉、NEON 落脚、`.save all` 三处公式不同 | `call-clobbers.rkt` |
+| 指令里的物理寄存器 | rewriter 的种类表只看顶层；save-load 不进列表 | `physical-regs.rkt` |
+| 跨调用可用颜色 | 单个着色一份，组着色不看 | `call-safe-colors` |
+| 建帧判定 | 干涉、重写、内联三份 | `semantic/util/frame-pointer.rkt` |
+
+## 5. 验证
+
+本机运行（`test/regalloc-spill-native-test.rkt`），父提交上都失败：
+
+- q 值与 q 列表跨 AAPCS64 调用（被调方只存取 d8–d15）：父提交 bad=2000。
+- d 值跨 naked 被调方：父提交 bad=1000。
+- fieldadd 调用方跨未声明的外部调用：父提交崩溃。
+- `.save all` 存寄存器列表写的 v8/v9。
+
+报错用例：omul 函数写 x0、调用 aapcs64 函数；显式 `.save` 列表覆盖不了分配结果。
+
+## 6. ABI 规定的隐式读写（U-2/U-3/U-5）
+
+`pipeline/util/regalloc/abi-reads.rkt`，接在活跃分析的 `regalloc-stmt-use-def` 上：
+
+| 指令 | 隐式读 | 隐式写 |
+|---|---|---|
+| `ret*` | 本函数的返回寄存器；本函数 `.save` 保存、`.restore` 恢复的 callee-saved | — |
+| `bl` | 被调方的参数寄存器 | （改写集见第 2 节） |
+| `blr*` | 平台参数寄存器与 x8（间接返回值地址） | 同上 |
+| 到别的函数的 `b`（尾调用）、`br*` | 被调方（或平台）的参数寄存器、x30、恢复的 callee-saved | — |
+| `svc` | x0–x8（Linux 号在 x8）、x16（Darwin 号在 x16） | x0、x1 |
+| `.save all` / `.restore all` | 保存读、恢复写全部 callee-saved（原先只记 x29/x30） | |
+
+返回与参数寄存器：有签名的函数（`.function … (in: … out: …)`）按形参槽取，in 槽是参数，out 槽是返回，精确；签名取自内联展开之前。没有签名的（`.asmp.function`、普通 GNU 函数、外部符号）按契约 ABI 的 `args`/`return` 取，这是保守取法：不知道参数个数与返回值，就把这些寄存器当作在调用/返回处被读。代价是这些寄存器从最后一次写（或函数入口）到调用/返回之间不能分给虚拟寄存器。例如没有签名的 void 函数里 x0、v0/v1 整段被占；把参数原样透传给尾调用的函数，入口的复制不再能合并（example/046 多 7 条 `mov`）。crypto 内核都有签名，输出不变。
+
+**拆帧**（`teardown-split.rkt`）：恢复了 x29 的 `.restore`（`all` 或列表里有 x29）之后，按 x29 寻址的溢出槽已不在本函数的帧里，callee-saved 也已换回调用方的值。跨过拆帧点的虚拟寄存器在拆帧点前复制一份（`mov v', v`），之后改用 `v'`；拆帧点之后用到的值不能溢出，寄存器不够时报错；值从拆帧点所在的块活出去时报错。原先跨 `.restore all` 的值或者分到 x19（返回调用方的 x19 被改），或者溢出（重新装载读的是调用方的帧）。

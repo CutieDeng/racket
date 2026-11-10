@@ -4,7 +4,11 @@
 ;; pipeline/regalloc/liveness.rkt - 活跃变量分析
 ;; ============================================================
 
-(require "../../../semantic/util/control-flow.rkt"
+(require "abi-reads.rkt"
+         "call-clobbers.rkt"
+         "abi.rkt"
+         racket/list
+         "../../../semantic/util/control-flow.rkt"
          "../../../semantic/util/use-def.rkt"
          "../../../parser/util/ast.rkt"
          "types.rkt"
@@ -35,8 +39,58 @@
 
 (struct fn-liveness
   (reg-index index-reg block-info num-vars
-   lr-tracked?)   ; x30 的隐式读写是否参与 (regalloc-stmt-use-def)
+   lr-tracked?    ; x30 的隐式读写是否参与 (regalloc-stmt-use-def)
+   abi-refs       ; (ins -> (listof operand-ref)) | #f - ABI 规定的隐式读写 (abi-reads.rkt)
+   callee-saved)  ; (listof reg-ref) | #f - .save all / .restore all 读写的
   #:transparent)
+
+;; analyze-liveness 内部算的时候用 (还没有 fn-liveness)
+(struct stmt-ctx (lr-tracked? abi-refs callee-saved))
+
+;; 函数的 ABI 隐式读写 (契约表挂在函数信息 'call-contracts 上, 流水线开始时挂; 没挂的 #f)
+(define (fn-abi-refs fn)
+  (define contracts (fn-get-info fn 'call-contracts #f))
+  (and contracts
+       (let* ([name (asm-function-name fn)]
+              [saved (fn-saved-refs fn)])
+         (lambda (ins)
+           (define base (abi-implicit-refs contracts name (lambda (l) (and (fn-get-id fn l) #t)) ins))
+           ;; 返回时还读本函数 .save 保存、.restore 恢复的 callee-saved (评审 2 U-3: 原先 .restore all
+           ;; 只记写 x29/x30, 恢复之后算的值分到 x19, 返回调用方的 x19 被改)
+           ;; 尾调用 (b 到别的函数、br) 同样: 被调方直接返回到本函数的调用方
+           (if (and (pair? saved)
+                    (or (memq (ast-ins-mnemonic ins) '(ret retaa retab retaasppc retabsppc retaasppcr retabsppcr
+                                                        br braa braaz brab brabz))
+                        (and (eq? (ast-ins-mnemonic ins) 'b) (not (ast-ins-suffix ins))
+                             (let ([ops (ast-ins-operands ins)])
+                               (and (= 1 (length ops)) (ast-label? (car ops))
+                                    (not (fn-get-id fn (ast-label-name (car ops)))))))))
+               (cons (operand-ref 'implicit 'use saved #f) base)
+               base)))))
+
+;; .save all 涉及的 callee-saved (本函数契约的 preserved, 可分配的; GPR 与 FPR): 保存读它们、
+;; 恢复写它们 (原先只记 x29/x30)
+(define (fn-callee-saved-refs fn)
+  (define contracts (fn-get-info fn 'call-contracts #f))
+  (define abi (and contracts (hash-ref (call-contracts-by-name contracts) (asm-function-name fn)
+                                       (call-contracts-platform contracts))))
+  (if abi
+      (append (for/list ([n (in-intbits (reg-callee-saved (abi-config-gpr abi)))]) (reg-ref 'x n 'direct))
+              (for/list ([n (in-intbits (reg-callee-saved (abi-config-fpr abi)))]) (reg-ref 'v n 'direct)))
+      (list (reg-ref 'x 29 'direct) (reg-ref 'x 30 'direct))))
+
+;; 本函数 .save 保存的寄存器 (返回时读): 有 .save all 的为全部 callee-saved, 显式列表的为列表的并
+(define (fn-saved-refs fn)
+  (define lists
+    (for*/list ([kv (in-intmap-pairs (asm-function-blocks fn))]
+                [st (in-pvector (basic-block-instructions (cdr kv)))]
+                #:when (and (ast-directive? st) (eq? (ast-directive-kind st) 'save!)))
+      (define args (ast-directive-args st))
+      (if (pair? args) (car args) '())))
+  (cond
+    [(null? lists) '()]
+    [(memq 'all lists) (fn-callee-saved-refs fn)]
+    [else (append-map (lambda (regs) (append-map (lambda (r) (extract-regs-from-operand r 'use)) regs)) lists)]))
 
 ;; ============================================================
 ;; 语句的寄存器读写
@@ -64,8 +118,21 @@
 (define (regalloc-stmt-use-def stmt lr)
   (cond
     [(ast-ins? stmt)
-     (define ud (extract-use-def stmt))
-     (if (if (fn-liveness? lr) (fn-liveness-lr-tracked? lr) lr)
+     (define abi-refs (cond [(fn-liveness? lr) (fn-liveness-abi-refs lr)]
+                            [(stmt-ctx? lr) (stmt-ctx-abi-refs lr)]
+                            [else #f]))
+     (define ud0 (extract-use-def stmt))
+     ;; ret/bl/svc/尾调用按 ABI 读写的寄存器 (评审 2 U-2/U-5)
+     (define ud (if abi-refs
+                    (let ([extra (abi-refs stmt)])
+                      (if (null? extra)
+                          ud0
+                          (use-def-result (use-def-result-mnemonic ud0)
+                                          (append (use-def-result-operands ud0) extra))))
+                    ud0))
+     (if (cond [(fn-liveness? lr) (fn-liveness-lr-tracked? lr)]
+               [(stmt-ctx? lr) (stmt-ctx-lr-tracked? lr)]
+               [else lr])
          ud
          (drop-implicit-lr ud))]
     [(and (ast-directive? stmt) (memq (ast-directive-kind stmt) '(save! load!)))
@@ -73,7 +140,10 @@
      (define listed (let ([args (ast-directive-args stmt)]) (if (pair? args) (car args) '())))
      (define regs
        (if (eq? listed 'all)
-           (list (reg-ref 'x 29 'direct) (reg-ref 'x 30 'direct))
+           (let ([cs (cond [(fn-liveness? lr) (fn-liveness-callee-saved lr)]
+                           [(stmt-ctx? lr) (stmt-ctx-callee-saved lr)]
+                           [else #f])])
+             (or cs (list (reg-ref 'x 29 'direct) (reg-ref 'x 30 'direct))))
            (append-map (lambda (r) (extract-regs-from-operand r role)) listed)))
      (use-def-result (ast-directive-kind stmt) (list (operand-ref 0 role regs #f)))]
     [else #f]))
@@ -150,7 +220,8 @@
 ;; ============================================================
 
 (define (analyze-liveness fn)
-  (define lr? (fn-has-save-directive? fn))
+  (define lr? (stmt-ctx (fn-has-save-directive? fn) (fn-abi-refs fn)
+                       (and (fn-get-info fn 'call-contracts #f) (fn-callee-saved-refs fn))))
   (define vars (collect-all-variables fn lr?))
   (define num-vars (length vars))
   (define-values (reg-index index-reg) (build-var-index-map vars))
@@ -205,7 +276,8 @@
     (if changed? (iterate new-info) new-info))
 
   (define final-block-info (iterate initial-block-info))
-  (fn-liveness reg-index index-reg final-block-info num-vars lr?))
+  (fn-liveness reg-index index-reg final-block-info num-vars
+               (stmt-ctx-lr-tracked? lr?) (stmt-ctx-abi-refs lr?) (stmt-ctx-callee-saved lr?)))
 
 ;; ============================================================
 ;; 查询函数

@@ -40,7 +40,8 @@
          "../pipeline/component/schedule.rkt"
          "../pipeline/component/regalloc/abi-config.rkt"
          "../pipeline/component/regalloc/abi-infer.rkt"
-         (only-in "../pipeline/util/regalloc/call-clobbers.rkt" call-contracts)
+         (only-in "../pipeline/util/regalloc/call-clobbers.rkt" make-call-contracts)
+         (only-in "../semantic/util/inline.rkt" function-param-slots param-slot-input param-slot-output)
          "../pipeline/util/analysis/perf-report.rkt"
          "../codegen/component/emit.rkt"
          racket/pvector
@@ -740,8 +741,24 @@
   ;; 函数取它编译时用的 ABI; .asmp.extern abi= 声明的外部符号取声明的; 其余平台 AAPCS64
   ;; (评审 2 R-14: 原先未声明的按调用方自己的 ABI 算)
   (define platform-abi (or (get-abi-by-name 'aapcs64) arm64-abi))
+  ;; 有签名 (.function ... (in: ... out: ...)) 的函数: 调用读 in 槽, 返回读 out 槽 (ABI 隐式读,
+  ;; 评审 2 U-2/U-5); 没有签名的按契约 ABI 的 args/return (call-clobbers.rkt)
+  ;; 签名取自内联展开之前的函数 (展开时降低成入参/出参 move, 函数信息里不再带 'function-params)
+  (define pre-inline-fns
+    (for/hasheq ([i (in-range (cfg-function-count cfg/sched))])
+      (define f (cfg-get-function cfg/sched i))
+      (values (asm-function-name f) f)))
+  (define (param-slot-pairs fn sel)
+    (define f (hash-ref pre-inline-fns (asm-function-name fn) fn))
+    (define params (fn-get-info f 'function-params #f))
+    (and params
+         (for*/list ([slot (in-list (function-param-slots params (fn-get-info f 'function-loc #f)
+                                                          (asm-function-info f)))]
+                     [r (in-value (sel slot))]
+                     #:when (and (ast-reg? r) (exact-integer? (ast-reg-id r))))
+           (cons (ast-reg-kind r) (ast-reg-id r)))))
   (define contracts
-    (call-contracts
+    (make-call-contracts
      (for/fold ([h (for/hasheq ([fn (in-list functions*)])
                      (values (asm-function-name fn) (or (resolve-function-abi fn abi-info-map) platform-abi)))])
                ([(name abi-name) (in-hash (cfg-get-info cfg* 'extern-abi-names (hash)))])
@@ -749,7 +766,15 @@
        (unless abi
          (error 'regalloc "外部函数 '~a' 指定的 ABI '~a' 未定义" name abi-name))
        (hash-set h name abi))
-     platform-abi))
+     platform-abi
+     #:arg-reads (for*/hasheq ([fn (in-list functions*)]
+                               [pairs (in-value (param-slot-pairs fn param-slot-input))]
+                               #:when pairs)
+                   (values (asm-function-name fn) pairs))
+     #:return-reads (for*/hasheq ([fn (in-list functions*)]
+                                  [pairs (in-value (param-slot-pairs fn param-slot-output))]
+                                  #:when pairs)
+                      (values (asm-function-name fn) pairs))))
 
   (define results
     (for/list ([fn (in-list output-functions*)])

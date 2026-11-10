@@ -25,12 +25,53 @@
          "abi.rkt")
 
 (provide (struct-out call-contracts)
+         make-call-contracts
          callee-contract
          abi-unpreserved
-         call-clobbers)
+         call-clobbers
+         abi-arg-pairs
+         abi-return-pairs
+         call-contracts-arg-reads
+         call-contracts-return-reads
+         call-contracts-function?)
 
-;; by-name: hasheq 函数名 -> abi-config; platform: 外部与间接调用的 abi-config
-(struct call-contracts (by-name platform))
+;; by-name: hasheq 函数名 -> abi-config; platform: 外部与间接调用的 abi-config;
+;; arg-reads / return-reads: hasheq 函数名 -> ((kind . 编号) ...), 有签名的函数按 in/out 槽
+;; (abi-reads.rkt 用; 没有的按契约 ABI 的 args/return)
+(struct call-contracts (by-name platform arg-reads-table return-reads-table))
+
+(define (make-call-contracts by-name platform #:arg-reads [arg-reads (hasheq)] #:return-reads [return-reads (hasheq)])
+  (call-contracts by-name platform arg-reads return-reads))
+
+;; ABI 的参数 / 返回寄存器 -> ((kind . 编号) ...)
+(define (class-pairs abi class kind sel)
+  (define cfg (abi-get-class-config abi class))
+  (if cfg (for/list ([n (in-list (sel cfg))]) (cons kind n)) '()))
+(define (abi-arg-pairs abi)
+  (append (class-pairs abi 'gpr 'x reg-class-config-arg-regs)
+          (class-pairs abi 'fpr 'v reg-class-config-arg-regs)
+          (class-pairs abi 'predicate 'p reg-class-config-arg-regs)))
+(define (abi-return-pairs abi)
+  (append (class-pairs abi 'gpr 'x reg-class-config-return-regs)
+          (class-pairs abi 'fpr 'v reg-class-config-return-regs)
+          (class-pairs abi 'predicate 'p reg-class-config-return-regs)))
+
+;; 调用 name 时读的寄存器 (name 为 #f: 间接调用); 不认识的按平台 args 加 x8 (间接返回值地址)
+(define (call-contracts-arg-reads c name)
+  (cond
+    [(and name (hash-ref (call-contracts-arg-reads* c) name #f))]
+    [(and name (hash-ref (call-contracts-by-name c) name #f)) => abi-arg-pairs]
+    [else (cons '(x . 8) (abi-arg-pairs (call-contracts-platform c)))]))
+;; 函数 name 返回时读的寄存器
+(define (call-contracts-return-reads c name)
+  (cond
+    [(hash-ref (call-contracts-return-reads* c) name #f)]
+    [(hash-ref (call-contracts-by-name c) name #f) => abi-return-pairs]
+    [else (abi-return-pairs (call-contracts-platform c))]))
+(define (call-contracts-function? c name)
+  (and (hash-ref (call-contracts-by-name c) name #f) #t))
+(define (call-contracts-arg-reads* c) (call-contracts-arg-reads-table c))
+(define (call-contracts-return-reads* c) (call-contracts-return-reads-table c))
 
 ;; 调用指令的被调方契约
 (define (callee-contract contracts ins)

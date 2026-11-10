@@ -202,8 +202,9 @@
    (test-case "谓词按 PL 存取, 不当 GPR"
      (define asm (assemble-gnu (pred-spill-source 20)))
      (define ls (instruction-lines asm))
-     (check-not-false (member "addvl sp, sp, #-1" ls) (string-join ls "\n"))
-     (check-not-false (member "addvl sp, sp, #1" ls))
+     ;; 溢出区按 VL 预留 (个数随压力: 函数没有签名, ret 按 ABI 读 p0-p3, 评审 2 U-2)
+     (check-true (for/or ([l ls]) (regexp-match? #px"^addvl sp, sp, #-[0-9]+$" l)) (string-join ls "\n"))
+     (check-true (for/or ([l ls]) (regexp-match? #px"^addvl sp, sp, #[0-9]+$" l)))
      (check-true (for/or ([l ls]) (regexp-match? #px"^str p[0-7], \\[x29, #-[0-9]+, mul vl\\]$" l)))
      (check-false (for/or ([l ls]) (regexp-match? #px"\\bp(1[6-9]|[2-9][0-9])\\b" l)))
      (check-true (clang-accepts? asm)))

@@ -13,12 +13,13 @@
          "../util/regalloc/abi.rkt"
          "../util/regalloc/spill-config.rkt"
          "../util/regalloc/save-load.rkt"
-         (only-in "../util/regalloc/call-clobbers.rkt" call-contracts)
+         (only-in "../util/regalloc/call-clobbers.rkt" make-call-contracts)
          "../util/regalloc/contract-check.rkt"
          (only-in racket/string string-join)
          (only-in "../util/regalloc/abi-infer.rkt" function-abi-info-declared-abi)
          "../util/regalloc/loop-analysis.rkt"
          "../util/regalloc/remat-split.rkt"
+         "../util/regalloc/teardown-split.rkt"
          "../../semantic/util/control-flow.rkt"
          "../../semantic/util/use-def.rkt"
          "../../semantic/util/validate.rkt"
@@ -153,16 +154,23 @@
   ;; 消除溢出、让基址指针自然驻留 callee-saved。无候选时原样返回。
   (set! fn (split-remat-loads fn))
 
+  ;; 0.6 拆帧 (恢复 x29 的 .restore) 之后的值: 跨过拆帧点的复制一份, 之后用到的不能溢出
+  ;; (teardown-split.rkt; 评审 2 U-3/R-10)
+  (set! fn (split-across-teardown fn))
+  (define no-spill (teardown-tail-vregs fn))
+
   (define abi (pipeline-config-abi config))
   ;; 被调方契约: 驱动给的 (构建里的函数、.asmp.extern abi=、平台 AAPCS64); 没给时按
   ;; abi-info-map 里声明的 ABI, 其余平台 AAPCS64
   (define contracts
     (or (pipeline-config-call-contracts config)
-        (call-contracts (for*/hasheq ([(name info) (in-hash (or abi-info-map (hasheq)))]
-                                      [declared (in-value (function-abi-info-declared-abi info))]
-                                      #:when declared)
-                          (values name declared))
-                        arm64-abi)))
+        (make-call-contracts (for*/hasheq ([(name info) (in-hash (or abi-info-map (hasheq)))]
+                                           [declared (in-value (function-abi-info-declared-abi info))]
+                                           #:when declared)
+                               (values name declared))
+                             arm64-abi)))
+  ;; 活跃分析按它补 ret/bl/svc/尾调用的隐式读写 (liveness.rkt, abi-reads.rkt)
+  (set! fn (fn-set-info fn 'call-contracts contracts))
   ;; 本函数一侧的契约: 手写指令不写 fixed 寄存器, 被调方也不改它们 (contract-check.rkt)
   (let ([bad (fixed-register-violations fn abi contracts)])
     (unless (null? bad)
@@ -208,7 +216,9 @@
     ;; 使用 effective-abi（考虑 save! 声明）
     (define effective-abi (multi-class-ig-effective-abi mig))
     ;; 计算循环感知溢出代价
-    (define cost-map (compute-spill-cost-map current-fn))
+    (define cost-map
+      (for/fold ([m (compute-spill-cost-map current-fn)]) ([r (in-list no-spill)])
+        (reg-om-set m r +inf.0)))
     ;; clobber-aware：跨调用值的实际 clobber 并集 (来自 abi-info-map)
     (define clobber-union-map
       (compute-clobber-union-map current-fn liveness contracts))
@@ -218,6 +228,11 @@
         (allocate-all-registers mig #:abi effective-abi)))
     (define alloc-result (merge-alloc-results multi-result))
     (define spilled (alloc-result-spilled alloc-result))
+    (let ([bad (for/list ([r (in-pvector spilled)] #:when (member r no-spill)) (reg-id-id r))])
+      (unless (null? bad)
+        (error 'run-regalloc-pipeline
+               "函数 ~a: 拆帧 (.restore 恢复 x29) 之后寄存器不够, ~a 要溢出, 但帧已拆、没有溢出槽"
+               (asm-function-name fn) bad)))
     (define current-fn/debug
       (attach-debug-reg-map current-fn alloc-result effective-abi iter))
 

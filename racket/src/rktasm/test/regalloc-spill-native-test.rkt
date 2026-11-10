@@ -494,12 +494,93 @@ int main(void){
 C
   )
 
+;; 评审 2 U-2/U-5/U-3: ABI 规定的隐式读写 (abi-reads.rkt)。原先 ret 不读返回寄存器、bl 不读参数
+;; 寄存器、svc 不读系统调用寄存器、尾调用 b 不读 x30、.restore all 只记写 x29/x30 —— 物理写过的
+;; x0 之后被分给虚拟寄存器 (retval r=105、blarg r=110304、svc 返回 EBADF), 尾调用前 x30 被占
+;; (exit 138), .restore all 之后用的值分到 x19 (across r 错)
+(define retval-source
+  ".asmp.function rv abi=aapcs64 export\nrv:\n  mov x0, x1\n  add x.t, x2, #5\n  eor x2, x2, x.t\n  eor x2, x2, x.t\n  str x.t, [x3]\n  ret\n.asmp.end_function\n")
+(define retval-harness #<<C
+#include <stdint.h>
+#include <stdio.h>
+extern uint64_t rv(uint64_t a, uint64_t b, uint64_t c, uint64_t *p);
+int main(void){ uint64_t m=0; uint64_t r=rv(0, 42, 100, &m); printf("r=%llu m=%llu\n",(unsigned long long)r,(unsigned long long)m); return !(r==42&&m==105); }
+
+C
+  )
+(define blarg-source
+  ".extern ext\n.asmp.function callext abi=aapcs64 export\ncallext:\n  .save all\n  mov fp, sp\n  mov x2, x1\n  mov x1, x0\n  mov x0, #1\n  add x.b, x2, #7\n  eor x2, x2, x.b\n  eor x2, x2, x.b\n  bl ext\n  .restore all\n  ret\n.asmp.end_function\n")
+(define blarg-harness #<<C
+#include <stdio.h>
+#include <stdint.h>
+uint64_t ext(uint64_t a, uint64_t b, uint64_t c){ return a*10000+b*100+c; }
+extern uint64_t callext(uint64_t p, uint64_t n);
+int main(void){ uint64_t r = callext(3, 4); printf("r=%llu\n", (unsigned long long)r); return r!=10304; }
+
+C
+  )
+(define svc-source
+  ".asmp.function wr abi=aapcs64 export\nwr:\n  mov x2, x1\n  mov x1, x0\n  mov x0, #1\n  add x.b, x2, #7\n  eor x2, x2, x.b\n  eor x2, x2, x.b\n  mov x16, #4\n  svc #0x80\n  ret\n.asmp.end_function\n")
+(define svc-harness #<<C
+#include <stdio.h>
+#include <stdint.h>
+extern long wr(const char *p, unsigned long n);
+int main(void){ fflush(stdout); long r = wr("hello\n", 6); return r!=6; }
+
+C
+  )
+(define across-source
+  ".extern helper\n.asmp.function across abi=aapcs64 export\nacross:\n  .save all\n  mov fp, sp\n  add x.r, x0, #5\n  bl helper\n  add x.r, x.r, x0\n  .restore all\n  mov x0, x.r\n  ret\n.asmp.end_function\n")
+(define across-harness #<<C
+#include <stdint.h>
+#include <stdio.h>
+uint64_t helper(void){ return 7; }
+extern uint64_t across(uint64_t);
+int main(void){ uint64_t r=across(100); printf("%llu\n",(unsigned long long)r); return r!=112; }
+
+C
+  )
+;; 尾调用: .restore all 之后 n 个值同时活着, 然后 b sink (x30 是返回地址, x19-x28 已换回调用方
+;; 的值, 都不能占; 帧已拆, 不能溢出)。sink 没有声明参数个数, 尾调用按平台读 x0-x8, 拆帧之后
+;; 只剩 x9-x15: n=6 放得下; n=26 放不下, 报错 (原先 x30 被分给虚拟寄存器, exit 138)
+(define (tail-source n)
+  (string-append
+   ".extern helper, sink\n.asmp.function tailer abi=aapcs64 export\ntailer:\n  .save all\n  mov fp, sp\n  bl helper\n  .restore all\n"
+   (string-append* (for/list ([i n]) (format "  add x.a~a, x0, #~a\n" i (add1 i))))
+   "  mov x.s, #0\n"
+   (string-append* (for/list ([i n]) (format "  eor x.s, x.s, x.a~a, lsl #~a\n" i i)))
+   (string-append* (for/list ([i n]) (format "  add x.s, x.s, x.a~a\n" i)))
+   "  mov x0, x.s\n  b sink\n.asmp.end_function\n"))
+(define tail-harness #<<C
+#include <stdint.h>
+#include <stdio.h>
+uint64_t helper(void){ return 7; }
+uint64_t sink(uint64_t x){ return x*2; }
+extern uint64_t tailer(void);
+uint64_t out[3];
+int main(void){
+  __asm__ volatile(
+    "stp x19, x25, [sp, #-16]!\n mov x19, #0x1919\n mov x25, #0x2525\n bl _tailer\n"
+    "adrp x9, _out@PAGE\n add x9, x9, _out@PAGEOFF\n str x0, [x9]\n str x19, [x9, #8]\n str x25, [x9, #16]\n ldp x19, x25, [sp], #16\n"
+    : : : "x0","x1","x2","x3","x4","x5","x6","x7","x8","x9","x10","x11","x12","x13","x14","x15","x16","x17","x30","memory","cc");
+  uint64_t a[6], s=0; for(int i=0;i<6;i++) a[i]=7+i+1;
+  for(int i=0;i<6;i++) s ^= a[i]<<i;
+  for(int i=0;i<6;i++) s += a[i];
+  printf("r=%llu want %llu\n",(unsigned long long)out[0],(unsigned long long)(s*2));
+  return !(out[0]==s*2 && out[1]==0x1919 && out[2]==0x2525);
+}
+
+C
+  )
+
 (define cases
   (append
    (for/list ([n '(33 40)])
      (list (format "FPR 溢出 n=~a, .save all" n) (fpr-source n "all") (fpr-harness n)))
    (list (list "FPR 溢出 n=40, .save all" (fpr-source 40 "all") (fpr-harness 40)))
-   (for/list ([c '((30 8) (34 20) (40 12))])
+   ;; nv: FPR 值个数。函数没有签名, ret 按 ABI 读 x0、v0/v1 (评审 2 U-2, 保守), GPR 少一个、FPR
+   ;; 少两个: 原先的 (34 20)、(40 12) 改为 (34 18)、(38 10), 仍逼出 NEON 落脚 (v16-v31 共 16 个)
+   (for/list ([c '((30 8) (34 18) (38 10))])
      (list (format "GPR 溢出到 NEON n=~a nv=~a" (car c) (cadr c))
            (neon-source (car c) (cadr c)) (neon-harness (car c) (cadr c))))
    (for/list ([n '(26 30)])
@@ -534,6 +615,11 @@ C
     (list "d 值跨 naked 被调方" naked-callee-source naked-callee-harness)
     (list "未声明 ABI 的外部被调方按平台 AAPCS64" extern-callee-source extern-callee-harness)
     (list ".save all 存寄存器列表写的 v8/v9" list-save-source list-save-harness)
+    (list "ret 读返回寄存器" retval-source retval-harness)
+    (list "bl 读参数寄存器" blarg-source blarg-harness)
+    (list "svc 读系统调用寄存器" svc-source svc-harness)
+    (list ".restore all 之后的值不放 callee-saved" across-source across-harness)
+    (list "尾调用读 x30 与参数寄存器" (tail-source 6) tail-harness)
     ;; 评审 1 R5-9: FPR 溢出槽偏移超出 -256
     (list "FPR 溢出 n=60" (fpr-source 60 "all") (fpr-harness 60))
     ;; 评审 1 R1-11
@@ -640,7 +726,19 @@ C
                             (err (gpr-source 26 #:save "fp, lr")))
         (check-regexp-match #rx"改写了 callee-saved 寄存器 .*v8.*显式 .save 列表没有包含"
                             (err (fpr-source 40 "fp, lr")))
-        (check-equal? (err (gpr-source 26 #:save all-callee-saved)) ""))))))
+        (check-equal? (err (gpr-source 26 #:save all-callee-saved)) ""))))
+
+   ;; 评审 2 U-3/R-10: 拆帧之后的值不能溢出 (槽按 x29 寻址, x29 已恢复成调用方的)
+   (test-case "拆帧之后寄存器不够: 报错"
+     (call-with-temp-dir
+      (lambda (dir)
+        (define src (build-path dir "t.asm"))
+        (write-text src (tail-source 26))
+        (check-exn #rx"拆帧 .*之后寄存器不够"
+                   (lambda ()
+                     (parameterize ([current-error-port (open-output-nowhere)])
+                       (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "t.s")
+                                 #:abi-config abi-config-source #:default-abi 'aapcs64)))))))))
 
 (module+ main
   (void (run-tests contract-tests))

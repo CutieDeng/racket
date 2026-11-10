@@ -24,7 +24,11 @@
 (provide expand-inline-items
          expand-inline-cfg
          cfg->items
-         collect-function-attrs)
+         collect-function-attrs
+         ;; 形参的物理槽 (regalloc 的 ABI 隐式读: ret 读 out 槽, 调用读 in 槽)
+         function-param-slots
+         param-slot-input
+         param-slot-output)
 
 ;; 格式化 srcloc: file:line:col
 (define (format-loc loc)
