@@ -318,3 +318,17 @@ LD64B/ST64B/ST64BV/ST64BV0 的 Xt 指 Xt..Xt+7，八个寄存器成组（`group?
 - GNU 输入 `adrp x0, sym`（不写修饰）在 Apple 输出成 `adrp x0, _sym`，clang 拒（"ADR/ADRP relocations must be GOT relative"）；现在读成 `PAGE`，输出 `_sym@PAGE`。
 
 **对拍**：1573 行合并批次不一致 73→64，解析器表达式的 9 行转为一致；余下的 `b .+8` 是单行测试里目标落在函数外（按设计报错，汇编器不看函数边界）。828 行修饰对拍不一致 1 行：`adrp x0, :pg_hi21:sym` clang 拒、GNU as 收，rktasm 收下并输出成 `adrp x0, sym`（两者都收）。测试 `test/symbol-expression-test.rkt`（9 例，含上述本机运行）。
+
+## 15. SVE 运行时验证（lan-150，2026-11-10）
+
+此前 z/谓词的溢出（§11 R5-8）与 `.save` 的可伸缩区（§13）只查了输出能否汇编（本机无 SVE）。在 lan-150（HiSilicon，实现者 0x48、part 0xd02；SVE，无 SVE2/SME；默认向量长度 256 位；gcc 12.3.1、GNU as 2.41）上运行，C 逐值对照，每例 200 组随机数据，用 `prctl(PR_SVE_SET_VL)` 在 128 与 256 位下各跑一遍：
+
+| 生成器 | z 溢出（40 个 z 同时存活） | 谓词溢出（20 个谓词，Pg 限 p0–p7） | `.save x19, d10, z8, z9, p4, p5` + 溢出 |
+|---|---|---|---|
+| A 组提交（B 组修复前） | VL=128 0 错；VL=256 200/200 错（z 按 q 存取） | 生成失败（内部错误） | 段错误 |
+| B 组提交 | 0 错 | 0 错 | 段错误（GPR 存进可伸缩区） |
+| 当前 | 0 错 | 0 错 | 结果 0 错，6 个被保存寄存器 0 错 |
+
+运行中查出并修了一处：用 `.frame` 建帧的函数不能溢出 z/谓词（溢出改写只认 `mov fp, sp`），见 `cb91419d0c`。
+
+`test/sve-runtime-test.rkt` 把这三例做成测试：只在有 SVE 的 Linux/aarch64 上跑（其余平台跳过），在内核接受的每个向量长度下运行。在 lan-150 上用它自己的 Racket 9.3.5 编译本树并运行此测试：内核接受的向量长度为 128 与 256 位，两者全部 0 错。

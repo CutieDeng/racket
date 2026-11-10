@@ -1,0 +1,215 @@
+#lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
+
+;; ============================================================
+;; SVE 运行时: z/谓词的溢出与 .save/.restore (只在有 SVE 的 Linux/aarch64 上跑)
+;; ============================================================
+;; 评审 1 R5-8 与 D 组: z 原先按 128 位 q 溢出 (VL > 128 时丢高位)、谓词当 GPR 溢出、
+;; .save 存 z/谓词与 GPR 时布局重叠。其余测试只查输出能否汇编; 这里在真 SVE 上运行,
+;; 在内核接受的每个向量长度 (prctl) 下与 C 逐值比较。2026-11-10 在 lan-150 (HiSilicon,
+;; SVE, VL 128/256) 上: A 组提交 z 溢出 VL=256 时 200/200 错、.save 段错误; B 组提交
+;; .save 段错误; 本测试的提交全部 0 错。
+;;
+;;   zsum   40 个 z 值同时存活 (溢出), s = (s << 1) + v_i
+;;   pmask  20 个谓词同时存活 (溢出; 用作 ADD 的 Pg 时只能是 p0-p7)
+;;   sv     .save x29, x30, x19, d10, z8, z9, p4, p5 + .frame, 改写它们, 再做 zsum;
+;;          驱动 (drive) 调用前后比较这 6 个寄存器
+
+(require rackunit
+         rackunit/text-ui
+         racket/runtime-path
+         racket/file
+         racket/system)
+
+(require (only-in "../driver/as.rkt" assemble))   ; in-process 汇编
+(define-runtime-path rktasm-root "..")
+
+(define (sve-linux?)
+  (and (eq? (system-type 'os) 'unix)
+       (eq? (system-type 'arch) 'aarch64)
+       (file-exists? "/proc/cpuinfo")
+       (regexp-match? #px"(?m:^Features\\s*:.*\\bsve\\b)" (file->string "/proc/cpuinfo"))))
+
+(define N 40)
+(define NP 20)
+
+(define (zsum-body)
+  (string-append
+   "  ptrue p.all.d\n  mov x.p, x0\n"
+   (string-append* (for/list ([i N]) (format "  ld1d {z.v~a.d}, p.all/z, [x.p]\n  incb x.p\n" i)))
+   "  mov z.s.d, z.v0.d\n"
+   (string-append* (for/list ([i (in-range 1 N)]) (format "  lsl z.s.d, z.s.d, #1\n  add z.s.d, z.s.d, z.v~a.d\n" i)))
+   "  st1d {z.s.d}, p.all, [x1]\n"))
+
+(define sources
+  (list
+   (cons "zsum" (string-append ".asmp.function zsum abi=aapcs64 export\nzsum:\n  .save all\n  mov fp, sp\n"
+                               (zsum-body) "  .restore all\n  ret\n.asmp.end_function\n"))
+   (cons "pmask" (string-append ".asmp.function pmask abi=aapcs64 export\npmask:\n  .save all\n  mov fp, sp\n"
+                                (string-append* (for/list ([i NP]) (format "  ldr x.c, [x0, #~a]\n  whilelo p.q~a.s, xzr, x.c\n" (* 8 i) i)))
+                                "  ptrue p.all.s\n  mov z.one.s, #1\n  mov z.s.s, #0\n"
+                                (string-append* (for/list ([i NP]) (format "  lsl z.s.s, z.s.s, #1\n  add z.s.s, p.q~a/m, z.s.s, z.one.s\n" i)))
+                                "  st1w {z.s.s}, p.all, [x1]\n  .restore all\n  ret\n.asmp.end_function\n"))
+   (cons "sv" (string-append ".asmp.function sv abi=aapcs64 export\nsv:\n  .save x29, x30, x19, d10, z8, z9, p4, p5\n  .frame\n"
+                             "  mov x19, #0x1234\n  fmov d10, #1.0\n  mov z8.d, #-1\n  mov z9.d, #7\n  pfalse p4.b\n  ptrue p5.s\n"
+                             (zsum-body)
+                             "  .restore x29, x30, x19, d10, z8, z9, p4, p5\n  ret\n.asmp.end_function\n"))))
+
+;; 驱动: 把 x19/d10/z8/z9/p4/p5 设成已知值, 调 sv, 再存出来
+(define drive-s "// void drive(const uint64_t *in, uint64_t *out, const uint8_t *st_in, uint8_t *st_out)
+// 状态区: [0] x19, [8] d10, [16] z8 (VL), z9 (VL), p4 (VL/8), p5 (VL/8)
+// 把 x19/d10/z8/z9/p4/p5 设成已知值, 调 sv, 再把它们存出来 (检查 .save/.restore 保住)
+  .text
+  .globl drive
+  .type drive, %function
+drive:
+  stp x29, x30, [sp, #-64]!
+  mov x29, sp
+  stp x19, x20, [sp, #16]
+  stp d8, d9, [sp, #32]
+  str d10, [sp, #48]
+  mov x20, x3
+  ldr x19, [x2]
+  ldr d10, [x2, #8]
+  add x9, x2, #16
+  ldr z8, [x9]
+  ldr z9, [x9, #1, mul vl]
+  addvl x9, x9, #2
+  ldr p4, [x9]
+  ldr p5, [x9, #1, mul vl]
+  bl sv
+  str x19, [x20]
+  str d10, [x20, #8]
+  add x9, x20, #16
+  str z8, [x9]
+  str z9, [x9, #1, mul vl]
+  addvl x9, x9, #2
+  str p4, [x9]
+  str p5, [x9, #1, mul vl]
+  ldr d10, [sp, #48]
+  ldp d8, d9, [sp, #32]
+  ldp x19, x20, [sp, #16]
+  ldp x29, x30, [sp], #64
+  ret
+  .size drive, .-drive
+")
+
+;; 在内核接受的各个向量长度下跑, 与 C 逐值比较
+(define harness-c "// 在若干向量长度下跑 rktasm 生成的 SVE 代码, 与 C 逐值比较
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/prctl.h>
+#ifndef PR_SVE_SET_VL
+#define PR_SVE_SET_VL 50
+#define PR_SVE_GET_VL 51
+#endif
+#define N 40
+#define NP 20
+#define MAXVL 256
+void zsum(const uint64_t *in, uint64_t *out);
+void pmask(const uint64_t *counts, uint32_t *out);
+void drive(const uint64_t *in, uint64_t *out, const uint8_t *st_in, uint8_t *st_out);
+
+static uint64_t rs = 0x9e3779b97f4a7c15ULL;
+static uint64_t rnd(void) { rs ^= rs << 13; rs ^= rs >> 7; rs ^= rs << 17; return rs; }
+
+static int run(int want_vl, int which) {
+  int got = prctl(PR_SVE_SET_VL, want_vl);
+  if (got < 0) { printf(\"  VL=%d: prctl failed\\n\", want_vl * 8); return -1; }
+  int vl = got & 0xffff;
+  if (vl != want_vl) { printf(\"  VL=%d: kernel gave %d\\n\", want_vl * 8, vl * 8); return -1; }
+  int L = vl / 8, L4 = vl / 4;
+  static uint64_t in[N * MAXVL / 8], out[MAXVL / 8], want[MAXVL / 8];
+  static uint32_t pout[MAXVL / 4], pwant[MAXVL / 4];
+  static uint64_t counts[NP];
+  static uint8_t st_in[16 + 2 * MAXVL + 2 * MAXVL / 8], st_out[sizeof st_in];
+  long bad_z = 0, bad_p = 0, bad_s = 0, bad_st = 0;
+  for (int t = 0; t < 200; t++) {
+    for (int i = 0; i < N * L; i++) in[i] = rnd();
+    for (int j = 0; j < L; j++) {
+      uint64_t s = in[j];
+      for (int i = 1; i < N; i++) s = (s << 1) + in[i * L + j];
+      want[j] = s;
+    }
+    if (which & 1) {
+      memset(out, 0, sizeof out); zsum(in, out);
+      if (memcmp(out, want, L * 8)) bad_z++;
+    }
+    if (which & 2) {
+      for (int i = 0; i < NP; i++) counts[i] = rnd() % (L4 + 1);
+      for (int j = 0; j < L4; j++) {
+        uint32_t s = 0;
+        for (int i = 0; i < NP; i++) s = (s << 1) + (j < (int)counts[i] ? 1 : 0);
+        pwant[j] = s;
+      }
+      memset(pout, 0, sizeof pout); pmask(counts, pout);
+      if (memcmp(pout, pwant, L4 * 4)) bad_p++;
+    }
+    if (which & 4) {
+      int stlen = 16 + 2 * vl + 2 * (vl / 8);
+      for (int i = 0; i < stlen; i++) st_in[i] = (uint8_t)rnd();
+      memset(st_out, 0, sizeof st_out); memset(out, 0, sizeof out);
+      drive(in, out, st_in, st_out);
+      if (memcmp(out, want, L * 8)) bad_s++;
+      if (memcmp(st_out, st_in, stlen)) bad_st++;
+    }
+  }
+  printf(\"  VL=%3d bits:\", vl * 8);
+  if (which & 1) printf(\"  z 溢出 bad=%ld/200\", bad_z);
+  if (which & 2) printf(\"  谓词溢出 bad=%ld/200\", bad_p);
+  if (which & 4) printf(\"  .save 结果 bad=%ld/200  保存的 x19/d10/z8/z9/p4/p5 bad=%ld/200\", bad_s, bad_st);
+  printf(\"\\n\");
+  return (int)(bad_z + bad_p + bad_s + bad_st);
+}
+
+int main(int argc, char **argv) {
+  int which = argc > 1 ? atoi(argv[1]) : 7;
+  int total = 0;
+  for (int vl = 16; vl <= MAXVL; vl *= 2) {
+    int got = prctl(PR_SVE_SET_VL, vl);
+    if (got < 0 || (got & 0xffff) != vl) continue;   /* 硬件不支持这个 VL */
+    int b = run(vl, which); if (b > 0) total += b;
+  }
+  return total != 0;
+}
+")
+
+(define sve-runtime-tests
+  (test-suite
+   "SVE 运行时"
+   (test-case "z/谓词溢出与 .save/.restore, 各向量长度"
+     (cond
+       [(not (sve-linux?)) (printf "skip SVE runtime test (needs Linux/aarch64 with SVE)\n")]
+       [(not (find-executable-path "cc")) (printf "skip SVE runtime test: cc not found\n")]
+       [else
+        (define dir (make-temporary-file "asmp-sve-runtime-~a" 'directory))
+        (dynamic-wind
+          void
+          (lambda ()
+            (define objs
+              (for/list ([s (in-list sources)])
+                (define in (build-path dir (string-append (car s) ".asm")))
+                (define out (build-path dir (string-append (car s) ".s")))
+                (call-with-output-file in (lambda (o) (display (cdr s) o)))
+                (check-equal? (parameterize ([current-directory rktasm-root])
+                                (assemble (path->string in) #:input-syntax 'gnu #:default-abi 'aapcs64
+                                          #:output (path->string out)))
+                              0 (car s))
+                (path->string out)))
+            (define d (build-path dir "drive.S"))
+            (define h (build-path dir "harness.c"))
+            (define exe (build-path dir "t"))
+            (call-with-output-file d (lambda (o) (display drive-s o)))
+            (call-with-output-file h (lambda (o) (display harness-c o)))
+            (check-true (apply system* (find-executable-path "cc") "-O1" "-march=armv8.2-a+sve"
+                               "-o" (path->string exe) (path->string h) (path->string d) objs))
+            (define report (open-output-string))
+            (define ok? (parameterize ([current-output-port report]) (system* exe "7")))
+            (printf "~a" (get-output-string report))
+            (check-true ok? (get-output-string report)))
+          (lambda () (delete-directory/files dir)))]))))
+
+(module+ test
+  (void (run-tests sve-runtime-tests)))
