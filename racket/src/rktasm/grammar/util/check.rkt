@@ -190,16 +190,20 @@
                               [else 4])])
               (and (not (zero? (modulo v step)))
                    (format "PC 偏移 ~a 须为 ~a 的倍数" v step)))))
-     ;; 重定位只能在 ADD 立即数 (:lo12:)、LDR/STR/PRFM 无符号偏移、MOVZ/MOVK/MOVN
-     ;; (:abs_g*:)、<label> 处 (clang 21 实测; 评审 1 R1-5: 原先任何整数位置都收)
+     ;; MOVZ/MOVK/MOVN 的重定位自带移位 (:abs_g1: 即第 16-31 位), 不能再写 lsl (两个
+     ;; 汇编器都拒)
+     (and (is-reloc-mov? id (ctx-parent c))
+          (for/or ([b (in-list binds)]) (memq 'reloc (binding-numbers b)))
+          (for/or ([b (in-list binds)]) (equal? (binding-display b) "<shift>"))
+          "MOVZ/MOVK/MOVN 的重定位修饰自带移位, 不能再写 lsl")
+     ;; 重定位修饰只能在 relocation-positions 列的位置 (评审 1 R1-5: 原先任何整数位置都收)
      (for/or ([b (in-list binds)])
        (and (memq 'reloc (binding-numbers b))
-            (not (or (equal? (binding-display b) "<label>")
-                     (and (regexp-match? #rx"^ADD_(32|64)_addsub_imm$" id)
-                          (regexp-match? #rx"^:lo12:" (binding-text b)))
-                     (regexp-match? #rx"_ldst_pos$" id)
-                     (and (regexp-match? #rx"^MOV[ZKN]_(32|64)_movewide$" id)
-                          (not (regexp-match? #rx"lo12|got|pg_hi21" (binding-text b))))))
+            (let* ([m (regexp-match #px"^:([a-z0-9_]+):" (binding-text b))]
+                   [classes (and m (assoc (string->symbol (cadr m)) relocation-positions))])
+              (not (and classes
+                        (for/or ([cls (in-list (cdr classes))])
+                          (relocation-position? cls (or (ctx-parent c) id) id binds)))))
             (format "~a 处不能写重定位 ~a" (binding-display b) (binding-text b))))
      ;; 通用系统寄存器名 S<op0>_<op1>_C<n>_C<m>_<op2> 的数不能有前导零 (clang 拒)
      (and (memq (ctx-mnemonic c) '(mrs msr mrrs msrr sys sysl))
@@ -272,6 +276,49 @@
                 "clang 不收 cas/casp 的 [Xn, #0]"))))
 
 (struct ctx (rules enc-id parent mnemonic widths fixed fields-of binds text sequences))
+
+;; 重定位修饰 -> 可写的位置 (clang 21 与 GNU as 2.42 都收的, 逐个修饰 × 指令位置对拍;
+;; :pg_hi21: 只是输入写法, 输出时 ADRP 的页重定位不写修饰)
+;;   adrp   ADRP <label>              add    ADD (立即数, 32/64 位, 可 lsl #12)
+;;   ldst   LDR/STR/PRFM 无符号偏移     ldst-noq  同上但不含 Q 寄存器
+;;   movzn-x/movzn-w  MOVZ/MOVN 64/32 位    movk-x/movk-w  MOVK 64/32 位
+;;   ldrlit LDR (字面量) 64 位
+(define relocation-positions
+  (let ([mov-all '(movzn-x movzn-w movk-x movk-w)]
+        [mov-zn '(movzn-x movzn-w)])
+    `((pg_hi21 adrp) (pg_hi21_nc adrp)
+      (lo12 add ldst) (got adrp ldrlit) (got_lo12 ldst) (gotpage_lo15 ldst)
+      (abs_g0 ,@mov-all) (abs_g0_nc ,@mov-all) (abs_g1 ,@mov-all) (abs_g1_nc ,@mov-all)
+      (abs_g0_s ,@mov-zn) (abs_g1_s ,@mov-zn)
+      (abs_g2 movzn-x movk-x) (abs_g2_nc movzn-x movk-x) (abs_g3 movzn-x movk-x) (abs_g2_s movzn-x)
+      (prel_g0 ,@mov-zn) (prel_g1 ,@mov-zn) (prel_g0_nc ,@mov-all) (prel_g1_nc ,@mov-all)
+      (prel_g2 movzn-x) (prel_g3 movzn-x) (prel_g2_nc movzn-x movk-x)
+      (tprel_g2 movzn-x) (tprel_g1 ,@mov-zn) (tprel_g0 ,@mov-zn)
+      (tprel_g1_nc ,@mov-all) (tprel_g0_nc ,@mov-all)
+      (tprel_hi12 add) (tprel_lo12 add ldst-noq) (tprel_lo12_nc add ldst-noq)
+      (dtprel_g2 movzn-x movk-x) (dtprel_g1 ,@mov-all) (dtprel_g1_nc ,@mov-all)
+      (dtprel_g0 ,@mov-all) (dtprel_g0_nc ,@mov-all)
+      (dtprel_hi12 add) (dtprel_lo12 add ldst-noq) (dtprel_lo12_nc add ldst-noq)
+      (gottprel adrp ldrlit) (gottprel_lo12 ldst) (gottprel_g1 ,@mov-all) (gottprel_g0_nc ,@mov-all)
+      (tlsdesc adrp ldrlit) (tlsdesc_lo12 add ldst))))
+
+(define (is-reloc-mov? id parent)
+  (or (regexp-match? #rx"^MOV[ZKN]_(32|64)_movewide$" id)
+      (and parent (regexp-match? #rx"^MOV[ZKN]_(32|64)_movewide$" parent))))
+
+(define (relocation-position? cls base-id id binds)
+  (define (is? rx) (or (regexp-match? rx base-id) (regexp-match? rx id)))
+  (case cls
+    [(adrp) (is? #rx"^ADRP_")]
+    [(add) (is? #rx"^ADD_(32|64)_addsub_imm$")]
+    [(ldst) (is? #rx"_ldst_pos$")]
+    [(ldst-noq) (and (is? #rx"_ldst_pos$")
+                     (not (for/or ([b (in-list binds)]) (equal? (binding-display b) "<Qt>"))))]
+    [(movzn-x) (is? #rx"^MOV[ZN]_64_movewide$")]
+    [(movzn-w) (is? #rx"^MOV[ZN]_32_movewide$")]
+    [(movk-x) (is? #rx"^MOVK_64_movewide$")]
+    [(movk-w) (is? #rx"^MOVK_32_movewide$")]
+    [(ldrlit) (is? #rx"^LDR_64_loadlit$")]))
 
 ;; ------------------------------------------------------------
 ;; 1. 绑定操作数

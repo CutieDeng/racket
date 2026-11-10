@@ -312,7 +312,7 @@
      (if (< value 0) 'negimm 'immediate)]
 
     ;; 标签（用于 mrs/msr 等场景时，具名系统寄存器也走 ast-label）
-    [(ast-label name reloc _)
+    [(ast-label name reloc _ _)
      (cond
        [(and (not reloc) (regexp-match? #rx"^[cC]([0-9]|1[0-5])$" (format "~a" name))) 'sys-creg]
        [(and (not reloc) (label-looks-like-system-reg? name)) 'system-reg]

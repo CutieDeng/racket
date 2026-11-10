@@ -57,8 +57,8 @@
 
 (define (rename-operand op rename-map)
   (match op
-    [(ast-label name reloc loc)
-     (ast-label (rename-symbol name rename-map) reloc loc)]
+    [(ast-label name reloc addend loc)
+     (ast-label (rename-symbol name rename-map) reloc addend loc)]
     [(ast-mem base offset mode shift extend loc)
      (ast-mem (rename-operand base rename-map)
               (and offset (rename-operand offset rename-map))

@@ -23,7 +23,7 @@
 (define (S kind [amt #f]) (ast-shift kind amt no-srcloc))
 (define (E kind [amt #f]) (ast-extend kind amt no-srcloc))
 (define (C code) (ast-cond code no-srcloc))
-(define (L name) (ast-label name #f no-srcloc))
+(define (L name) (ast-label name #f 0 no-srcloc))
 
 ;; 内存构造: ast-mem base offset index-mode shift extend loc
 (define (M base [offset #f] [mode 'offset] [shift #f] [extend #f])

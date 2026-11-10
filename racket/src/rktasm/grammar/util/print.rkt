@@ -105,19 +105,16 @@
   (case (string->symbol (string-downcase (format "~a" c)))
     [(hs) "cs"] [(lo) "cc"] [else (string-downcase (format "~a" c))]))
 
-(define (reloc-text name reloc)
-  (define s (format "~a" name))
-  (cond
-    [(not reloc) s]
-    [(regexp-match? #rx"(?i:off|lo12)" (format "~a" reloc)) (string-append ":lo12:" s)]
-    [else s]))
+;; 重定位按 GNU 写法 (:lo12:sym+8), 与源行的写法同样交给 MRS 匹配与位置检查
+(define (reloc-text name reloc addend)
+  (string-append (gnu-relocation-prefix reloc) (format "~a" name) (addend-suffix addend)))
 
 (define (operand->text op numbering [ranges? #f])
   (string-downcase
    (match op
      [(? ast-reg?) (reg-name op numbering)]
      [(ast-imm v _) (format "#~a" v)]
-     [(ast-label name reloc _) (reloc-text name reloc)]
+     [(ast-label name reloc addend _) (reloc-text name reloc addend)]
      [(ast-name name _) (format "~a" name)]
      [(ast-form pieces _)
       (apply string-append (for/list ([x (in-list pieces)]) (if (string? x) x (reg-name x numbering))))]
@@ -145,7 +142,7 @@
         (match x
           [(? ast-reg?) (reg-name x numbering)]
           [(ast-imm v _) (format "#~a" v)]
-          [(ast-label name reloc _) (reloc-text name reloc)]
+          [(ast-label name reloc addend _) (reloc-text name reloc addend)]
           [_ (format "~a" x)]))
       (define mods
         (string-append

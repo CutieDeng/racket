@@ -1484,7 +1484,7 @@ ASM
        (ast-ins 'add #f
                 (list (ast-reg 'x 0 #f #f #f #f no-srcloc)
                       (ast-reg 'x 0 #f #f #f #f no-srcloc)
-                      (ast-label 'extvar 'PAGEOFF no-srcloc))
+                      (ast-label 'extvar 'PAGEOFF 0 no-srcloc))
                 no-srcloc))
      (check-equal? (parameterize ([current-emit-config default-emit-config])
                      (emit-instruction add-ins))
@@ -1497,7 +1497,7 @@ ASM
      (define adrp-ins
        (ast-ins 'adrp #f
                 (list (ast-reg 'x 0 #f #f #f #f no-srcloc)
-                      (ast-label 'extvar 'PAGE no-srcloc))
+                      (ast-label 'extvar 'PAGE 0 no-srcloc))
                 no-srcloc))
      (check-equal? (parameterize ([current-emit-config default-emit-config])
                      (emit-instruction adrp-ins))

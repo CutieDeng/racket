@@ -124,8 +124,10 @@
 
 (define integer-rx #px"^-?(?:0x[0-9a-f]+|[0-9]+)")
 (define real-rx #px"^-?(?:[0-9]+\\.[0-9]*|[0-9]+)(?:e[-+]?[0-9]+)?")
-(define reloc-rx #px"^:[a-z0-9_]+:[a-z_.$][a-z0-9_.$]*")
-(define label-rx #px"^(?:[0-9]+[fb]\\b|[a-z_.$][a-z0-9_.$]*)(?:[-+](?:0x[0-9a-f]+|[0-9]+))?")
+;; 符号: 标识符或 "带引号的名字"; 可带加数 sym+8、sym - 0x10
+(define symbol-addend-rx "(?:\"[^\"]+\"|[a-z_.$][a-z0-9_.$]*)(?:\\s*[-+]\\s*(?:0x[0-9a-f]+|[0-9]+))?")
+(define reloc-rx (pregexp (string-append "^:[a-z0-9_]+:" symbol-addend-rx)))
+(define label-rx (pregexp (string-append "^(?:[0-9]+[fb]\\b|" symbol-addend-rx ")")))
 
 (define (match-token name rx text pos binds ctx k)
   (define (at rx) (regexp-match rx text pos))

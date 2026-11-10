@@ -12,6 +12,7 @@
          "../util/parser.rkt"
          "../util/gnu-parser.rkt"
          "../util/unroll.rkt"
+         "../util/local-refs.rkt"
          "../../syntax/util/validator.rkt"
          "../../grammar/util/names.rkt"
          "../../grammar/util/store.rkt"
@@ -162,8 +163,10 @@
           (define finish-results
             (for/list ([item (in-list finish-items)])
               (parse-ast-item item validate?)))
+          ;; 数字局部标号、.±N、本函数标号±N 改写成标号 (parser/util/local-refs.rkt)
           (make-parse-results source
-                              (reverse (append (reverse finish-results) acc)))]
+                              (resolve-local-references
+                               (reverse (append (reverse finish-results) acc))))]
          [else
           (define line-text (caar ls))
           (define line-number (cadr (car ls)))

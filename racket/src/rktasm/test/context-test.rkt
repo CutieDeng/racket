@@ -61,7 +61,7 @@
     [(ast-reg kind id gs idx el pm _) (list 'reg kind id gs idx el pm)]
     [(ast-imm v _) (list 'imm v)]
     [(ast-cond c _) (list 'cond c)]
-    [(ast-label n r _) (list 'label n r)]
+    [(ast-label n r _ _) (list 'label n r)]
     [(ast-mem base off im sh ex _)
      (list 'mem (operand-desc base)
            (and off (operand-desc off)) im

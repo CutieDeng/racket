@@ -33,6 +33,13 @@
   reloc-kind/c
   directive-kind/c
 
+  ;; 重定位修饰
+  gnu-relocation-kind
+  elf-only-relocations
+  gnu-relocation-prefix
+  apple-relocation-suffix
+  addend-suffix
+
   ;; 工具函数
   ast->string
   ast-srcloc)
@@ -82,7 +89,58 @@
                           'vs 'vc 'hi 'ls 'ge 'lt 'gt 'le 'al 'nv))
 (define index-mode/c (or/c 'offset 'pre 'post))
 (define pred-mode/c (or/c #f 'm 'z))
-(define reloc-kind/c (or/c #f 'PAGE 'PAGEOFF 'GOTPAGE 'GOTPAGEOFF))
+;; 重定位种类: Mach-O 有对应写法的 4 种用 Apple 的名字; 只有 ELF 有的用 GNU 修饰名
+;; (clang 21 与 GNU as 2.42 都收的, 评审 1 之后补; 各自可用的指令位置见
+;; grammar/util/check.rkt relocation-positions)
+(define elf-only-relocations
+  '(pg_hi21_nc
+    abs_g0 abs_g0_nc abs_g0_s abs_g1 abs_g1_nc abs_g1_s abs_g2 abs_g2_nc abs_g2_s abs_g3
+    prel_g0 prel_g0_nc prel_g1 prel_g1_nc prel_g2 prel_g2_nc prel_g3
+    tprel_g2 tprel_g1 tprel_g1_nc tprel_g0 tprel_g0_nc tprel_hi12 tprel_lo12 tprel_lo12_nc
+    dtprel_g2 dtprel_g1 dtprel_g1_nc dtprel_g0 dtprel_g0_nc dtprel_hi12 dtprel_lo12 dtprel_lo12_nc
+    gottprel gottprel_lo12 gottprel_g1 gottprel_g0_nc tlsdesc tlsdesc_lo12 gotpage_lo15))
+
+(define reloc-kind/c
+  (apply or/c #f 'PAGE 'PAGEOFF 'GOTPAGE 'GOTPAGEOFF elf-only-relocations))
+
+;; GNU 修饰名 (:lo12: 里的 lo12, 不分大小写) -> 重定位种类; 不认识的 #f
+(define (gnu-relocation-kind modifier)
+  (define m (string->symbol (string-downcase modifier)))
+  (case m
+    [(pg_hi21 page) 'PAGE]
+    [(lo12 lo12_nc) 'PAGEOFF]
+    [(got gotpage) 'GOTPAGE]
+    [(got_lo12 got_lo12_nc gotpageoff) 'GOTPAGEOFF]
+    [else (and (memq m elf-only-relocations) m)]))
+
+;; GNU 写法的前缀: :lo12:、:got: ...; PAGE 不写 (GNU as 由 ADRP 推出页重定位, LLVM 不收
+;; ADRP 的 :pg_hi21:)。输出 (codegen/util/emit.rkt) 与 MRS 校验文本 (grammar/util/print.rkt)
+;; 都从这里取
+(define (gnu-relocation-prefix reloc)
+  (case reloc
+    [(#f PAGE) ""]
+    [(PAGEOFF) ":lo12:"]
+    [(GOTPAGE) ":got:"]
+    [(GOTPAGEOFF) ":got_lo12:"]
+    [else (if (memq reloc elf-only-relocations)
+              (format ":~a:" reloc)
+              (raise-argument-error 'gnu-relocation-prefix "reloc-kind/c" reloc))]))
+
+;; Apple (Mach-O) 写法的后缀; 只有 ELF 有的重定位 #f
+(define (apple-relocation-suffix reloc)
+  (case reloc
+    [(#f) ""]
+    [(PAGE) "@PAGE"]
+    [(PAGEOFF) "@PAGEOFF"]
+    [(GOTPAGE) "@GOTPAGE"]
+    [(GOTPAGEOFF) "@GOTPAGEOFF"]
+    [else (and (memq reloc elf-only-relocations) #f)]))
+
+;; 加数: +8、-8, 0 不写
+(define (addend-suffix n)
+  (cond [(> n 0) (format "+~a" n)]
+        [(< n 0) (format "-~a" (- n))]
+        [else ""]))
 (define directive-kind/c
   (or/c 'function 'end-function 'label 'section 'align 'global 'extern
         'ascii 'asciz 'byte 'byte2 'byte4 'byte8 'byte16 'byte32
@@ -106,11 +164,14 @@
 ;; 立即数
 (struct ast-imm (value loc) #:transparent)
 
-;; 标签/符号 (可带 relocation 修饰符)
-;; reloc: #f | 'PAGE | 'PAGEOFF | 'GOTPAGE | 'GOTPAGEOFF
+;; 标签/符号 (可带 relocation 修饰符与加数)
+;; reloc: reloc-kind/c
 ;;   Apple 语法: sym@PAGE / sym@PAGEOFF / sym@GOTPAGE / sym@GOTPAGEOFF
-;;   GNU 语法:   :pg_hi21:sym / :lo12:sym / :got:sym / :got_lo12:sym
-(struct ast-label (name reloc loc) #:transparent)
+;;   GNU 语法:   :pg_hi21:sym / :lo12:sym / :got:sym / :got_lo12:sym, 以及只有 ELF 有的
+;;               :abs_g0:sym、:tprel_lo12:sym ... (elf-only-relocations)
+;; addend: 整数, sym+8 的 8 (由链接器加; 0 为没有)。指向本函数标号的 label+N 与 .+N
+;;   在前端改写成合成标号 (parser/util/local-refs.rkt), 不带加数到后面
+(struct ast-label (name reloc addend loc) #:transparent)
 
 ;; 架构名: 屏障选项、预取操作、SVE 模式、TLBI/DC/IC/AT 操作、BTI 目标、系统寄存器 ...
 ;; (解析器先读成 ast-label, frontend 按 MRS 匹配改写, 见 grammar/util/names.rkt)。
@@ -174,7 +235,7 @@
   (match node
     [(ast-reg _ _ _ _ _ _ loc) loc]
     [(ast-imm _ loc) loc]
-    [(ast-label _ _ loc) loc]
+    [(ast-label _ _ _ loc) loc]
     [(ast-name _ loc) loc]
     [(ast-form _ loc) loc]
     [(ast-shift _ _ loc) loc]
@@ -224,10 +285,9 @@
   (match node
     [(ast-reg _ _ _ _ _ _ _) (ast-reg->string node)]
     [(ast-imm v _) (format "#~a" v)]
-    [(ast-label name reloc _)
-     (if reloc
-         (format "~a@~a" name reloc)
-         (symbol->string name))]
+    [(ast-label name reloc addend _)
+     (string-append (if reloc (format "~a@~a" name reloc) (format "~a" name))
+                    (addend-suffix addend))]
     [(ast-name name _) (format "~a" name)]
     [(ast-form pieces _)
      (apply string-append (for/list ([x (in-list pieces)]) (if (string? x) x (ast-reg->string x))))]

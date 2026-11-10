@@ -21,6 +21,7 @@
          parse-instruction-line
          parse-list-after-directive
          parse-token-list-after-directive
+         parse-name-list-after-directive
          parse-string-list
          canonical-data-directive
          parse-data-values
@@ -152,15 +153,41 @@
   (and (integer? n) n))
 
 (define (gnu-reloc->ast kind text)
-  (case (string->symbol (string-downcase kind))
-    [(pg_hi21 page) 'PAGE]
-    [(lo12 lo12_nc) 'PAGEOFF]
-    [(got gotpage) 'GOTPAGE]
-    [(got_lo12 got_lo12_nc gotpageoff) 'GOTPAGEOFF]
-    [else
-     (error 'gnu-parser
-            "unsupported relocation modifier: ~a (supported: :pg_hi21:, :lo12:, :got:, :got_lo12:)"
-            text)]))
+  (or (gnu-relocation-kind kind)
+      (error 'gnu-parser
+             "unsupported relocation modifier: ~a (supported: :pg_hi21:, :lo12:, :got:, :got_lo12: and the ELF-only ~a)"
+             text
+             (string-join (for/list ([k (in-list elf-only-relocations)]) (format ":~a:" k)) ", "))))
+
+;; 符号表达式: 名字 [±数]。名字为标识符、"带引号的名字"、. (本条指令的位置) 或数字局部
+;; 标号的引用 1f/1b。返回 (values 名字 加数); 名字 '|.| 与 '|1f| 一类由
+;; parser/util/local-refs.rkt 改写成标号。写成名字之外的形式 (math.add-one 一类托管名)
+;; 照旧按 parse-symbol-token 报错
+(define (parse-symbol-expression text)
+  (define t (string-trim text))
+  (define-values (name rest)
+    (cond
+      [(regexp-match #px"^\"([^\"\\\\]+)\"(.*)$" t)
+       => (lambda (m) (values (string->symbol (cadr m)) (caddr m)))]
+      [(regexp-match #px"^([0-9]+[fbFB])(?![A-Za-z0-9_.$])(.*)$" t)
+       => (lambda (m) (values (string->symbol (string-downcase (cadr m))) (caddr m)))]
+      [(regexp-match #px"^\\.(?![A-Za-z0-9_.$])(.*)$" t)
+       => (lambda (m) (values '|.| (cadr m)))]
+      [(regexp-match #px"^([A-Za-z_.$][A-Za-z0-9_.$]*)(.*)$" t)
+       => (lambda (m) (values (cadr m) (caddr m)))]
+      [else (values #f #f)]))
+  (define addend
+    (and rest
+         (match (string-trim rest)
+           ["" 0]
+           [(pregexp #px"^([+-])\\s*(.+)$" (list _ sign num))
+            (define n (parse-number-token num))
+            (and n (not (regexp-match? #px"^[+-]" (string-trim num)))
+                 (if (equal? sign "-") (- n) n))]
+           [_ #f])))
+  (cond
+    [(and name addend) (values (if (string? name) (parse-symbol-token name) name) addend)]
+    [else (values (parse-symbol-token t) 0)]))
 
 (define (parse-label-token text label-loc)
   (define trimmed0 (string-trim text))
@@ -169,21 +196,31 @@
     (if (string-prefix? trimmed0 "#:")
         (substring trimmed0 1)
         trimmed0))
+  (define (label name reloc addend)
+    (when (and reloc (eq? name '|.|))
+      (input-error "重定位修饰不能用于 . (本条指令的位置): ~a" text))
+    (ast-label name reloc addend label-loc))
   (cond
     [(regexp-match #rx"^:([A-Za-z_][A-Za-z0-9_]*):(.+)$" trimmed)
      => (lambda (m)
           (define reloc (gnu-reloc->ast (cadr m) trimmed))
-          (define name (parse-symbol-token (caddr m)))
-          (ast-label name reloc label-loc))]
-    [(regexp-match #rx"^(.+)@(PAGE|PAGEOFF|GOTPAGE|GOTPAGEOFF)$" trimmed)
+          (define-values (name addend) (parse-symbol-expression (caddr m)))
+          (label name reloc addend))]
+    ;; Apple 写法 sym@PAGEOFF, 可带加数 sym@PAGEOFF+8
+    [(regexp-match #px"^(.+)@(GOTPAGEOFF|GOTPAGE|PAGEOFF|PAGE)(\\s*[-+].*)?$" trimmed)
      => (lambda (m)
-          (define name (parse-symbol-token (cadr m)))
-          (ast-label name (string->symbol (caddr m)) label-loc))]
+          (define-values (name addend0) (parse-symbol-expression (cadr m)))
+          (define-values (_n addend1)
+            (if (cadddr m)
+                (parse-symbol-expression (string-append "x" (cadddr m)))
+                (values #f 0)))
+          (label name (string->symbol (caddr m)) (+ addend0 addend1)))]
     [(or (string-prefix? trimmed ":")
          (regexp-match? #rx"@" trimmed))
      (error 'gnu-parser "invalid or unsupported relocation expression: ~a" text)]
     [else
-     (ast-label (parse-symbol-token trimmed) #f label-loc)]))
+     (define-values (name addend) (parse-symbol-expression trimmed))
+     (label name #f addend)]))
 
 (define (split-top-level s #:separator [separator #\,])
   (define parts '())
@@ -504,7 +541,16 @@
   (unless m
     (error 'gnu-parser "invalid instruction: ~a" text))
   (define-values (mnem suffix) (split-mnemonic (string->symbol (string-downcase (cadr m)))))
-  (define operands (parse-operands (or (caddr m) "") source line))
+  (define operands0 (parse-operands (or (caddr m) "") source line))
+  ;; GNU 写法里 ADRP 的裸符号就是页重定位 (adrp x0, sym 即 sym@PAGE): 记成 'PAGE。原先留作
+  ;; 没有重定位, Apple 输出成 adrp x0, _sym, clang 拒 ("ADR/ADRP relocations must be GOT
+  ;; relative")。本函数的标号与 . 一类 (parser/util/local-refs.rkt 改写) 除外
+  (define operands
+    (match* (mnem operands0)
+      [('adrp (list rd (and l (ast-label name #f addend lloc))))
+       #:when (not (or (eq? name '|.|) (regexp-match? #px"^[0-9]+[fb]$" (symbol->string name))))
+       (list rd (ast-label name 'PAGE addend lloc))]
+      [(_ _) operands0]))
   (ast-ins mnem suffix operands (loc source line)))
 
 (define (parse-list-after-directive rest)
@@ -514,6 +560,13 @@
 (define (parse-token-list-after-directive rest)
   (filter (lambda (s) (not (string=? s "")))
           (regexp-split #rx"[ \t,]+" (string-trim rest))))
+
+;; .extern/.globl 的名字表: 名字或 "带引号的名字" (引号里可有空白与逗号)
+(define (parse-name-list-after-directive rest)
+  (for/list ([m (in-list (regexp-match* #px"\"[^\"]+\"|[^ \t,\"]+" (string-trim rest)))])
+    (if (string-prefix? m "\"")
+        (string->symbol (substring m 1 (sub1 (string-length m))))
+        (parse-symbol-token m))))
 
 (define (parse-string-literal text)
   (define trimmed (string-trim text))
@@ -1123,7 +1176,9 @@
 
 (define (parse-label-prefix text source line st)
   (let loop ([remaining (string-trim text)] [items '()] [state st])
-    (define m (regexp-match #rx"^([A-Za-z_.$][A-Za-z0-9_.$]*):(.*)$" remaining))
+    ;; 数字局部标号 1: 2: ... 的名字是 '|1|, 由 parser/util/local-refs.rkt 改成唯一的名字
+    (define m (or (regexp-match #rx"^([A-Za-z_.$][A-Za-z0-9_.$]*):(.*)$" remaining)
+                  (regexp-match #rx"^([0-9]+):(.*)$" remaining)))
     (if (not m)
         (values (reverse items) remaining state)
         (let* ([label (string->symbol (cadr m))]

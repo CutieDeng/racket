@@ -281,7 +281,7 @@ LD64B/ST64B/ST64BV/ST64BV0 的 Xt 指 Xt..Xt+7，八个寄存器成组（`group?
 - 两个汇编器都不认识的 MRS 指令（`gic`/`gsb`/`plbi`/`mlbi`、`sqshrun_z_mz2_`）按 MRS 收。
 - TME 的 `tcancel`/`tstart` MRS 无编码（FEAT_TME 已从 ARM ARM 撤下），拒。
 - `mrs x0, s1_0_c0_c0_0`：op0=1 不在 MRS 编码里（o0 只给 2、3），两个汇编器按 SYSL 编码收；拒。
-- 解析器不收的写法（明确报错，不产生代码）：符号加常数（`sym+4`、`#:lo12:sym+8`）、`.` 表达式（`b .+8`）、带引号的符号名、`:abs_g*:` 与 TLS 一类重定位修饰（只收 `:pg_hi21:`、`:lo12:`、`:got:`、`:got_lo12:`，与 Mach-O 写法一一对应）。
+- 解析器不收的写法：符号加常数、`.` 表达式、带引号的名字、`:abs_g*:` 与 TLS 一类修饰——§14 已支持。
 
 ## 13. 评审 1 D 组：结构、单一来源与随之查出的缺陷（2026-11-08）
 
@@ -305,3 +305,16 @@ LD64B/ST64B/ST64BV/ST64BV0 的 Xt 指 Xt..Xt+7，八个寄存器成组（`group?
 **门禁**（D 组末，gate d1）：crypto/asm 44/44（Apple、ELF，开关 ASMP_SCHED 两种）与 example 38/38 与 B 组提交逐字节相同；`regen.sh check` 只有既有的 keccak/p256 漂移；全套件 784 个测试，1 个既有错误（gnu-writer 的 x86 语料）。
 
 **测试**：`test/register-class-matrix-test.rkt` 让 GPR、SIMD/FP、SVE z、谓词各过一遍寄存器压力下的溢出、编号受约束的组（CASP、连续列表、MUL .H 的 Vm、SME2 对齐、WHILELO 一对）与 `.save/.restore`，以 clang 收下为判据；新增 `test/save-scalable-test.rkt`、`test/register-kind-test.rkt`，`test/regalloc-spill-native-test.rkt` 加 omul 跨调用 x16/x17 的本机对照与无帧 NEON 溢出跨调用的报错。
+
+## 14. 符号表达式（2026-11-10）
+
+§12 列为解析器边界的写法改为支持，用法见 `docs/gnu-frontend-syntax.md`「符号与 relocation」。按值是否依赖本函数的输出布局分两类：
+
+- **不依赖**（由链接器解析）：外部与数据符号的加数（`ast-label` 新增 `addend` 字段）、带引号的名字、只有 ELF 有的 41 种重定位修饰（`parser/util/ast.rkt` 的 `elf-only-relocations`）。每种修饰可写的位置由 828 行对拍（46 种修饰 × 18 种指令位置，clang 21 ELF 与 GNU as 2.42）定成 `grammar/util/check.rkt` 的 `relocation-positions`；`:got_page_lo15:` 两者都不收，不收。带加数的各修饰在代表位置上两者都收。Apple 输出：只有 `@PAGE+N`、`@PAGEOFF+N` 与 `b/bl sym+N` 汇编得过（llvm-mc 实测），其余报错；ELF 才有的修饰报错。立即数位置的修饰后面跟移位时输出写 `#`（`#:tprel_hi12:tv, lsl #12`；不写 clang 拒）；MOVZ/MOVK/MOVN 的修饰再写 `lsl` 两者都拒，校验报错。
+- **依赖**：`.±N`、本函数标号±N、数字局部标号 `1:`/`1f`/`1b`，在前端改写成合成标号（`parser/util/local-refs.rkt`），不做发射后的重定位解析，也不只报警告——两者都会生成错误代码。本机实测：40 个值同时存活、`cbz x0, .+8` 跳过的指令前插了溢出的重新装载；改写成标号的输出 0/200 错，同一输出把目标换回字节偏移 `.+8` 则 100/200 错。
+
+顺带修的两处缺陷：
+- C 组之后 Apple 写法的重定位输入（`sym@PAGEOFF`）被校验拒（MRS 匹配不上 `@`）；现在校验前改写成 GNU 写法。
+- GNU 输入 `adrp x0, sym`（不写修饰）在 Apple 输出成 `adrp x0, _sym`，clang 拒（"ADR/ADRP relocations must be GOT relative"）；现在读成 `PAGE`，输出 `_sym@PAGE`。
+
+**对拍**：1573 行合并批次不一致 73→64，解析器表达式的 9 行转为一致；余下的 `b .+8` 是单行测试里目标落在函数外（按设计报错，汇编器不看函数边界）。828 行修饰对拍不一致 1 行：`adrp x0, :pg_hi21:sym` clang 拒、GNU as 收，rktasm 收下并输出成 `adrp x0, sym`（两者都收）。测试 `test/symbol-expression-test.rkt`（9 例，含上述本机运行）。

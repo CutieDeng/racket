@@ -463,12 +463,40 @@ ldr  x0, [x0, :got_lo12:symbol]
 | `:lo12:sym` / `#:lo12:sym` | `PAGEOFF` | `:lo12:sym` | `_sym@PAGEOFF` |
 | `:got:sym` | `GOTPAGE` | `:got:sym` | `_sym@GOTPAGE` |
 | `:got_lo12:sym` | `GOTPAGEOFF` | `:got_lo12:sym` | `_sym@GOTPAGEOFF` |
+| `adrp x0, sym`（不写修饰） | `PAGE` | `sym` | `_sym@PAGE` |
+
+Apple 写法的输入（`sym@PAGE`、`sym@PAGEOFF`、`sym@GOTPAGE`、`sym@GOTPAGEOFF`）同样收。`adrp x0, sym` 在 GNU 写法里就是页重定位，读成 `PAGE`（原先 Apple 输出成 `adrp x0, _sym`，clang 拒）。
+
+**只有 ELF 有的修饰**：`:pg_hi21_nc:`、`:abs_g0:`…`:abs_g3:`（含 `_nc`、`_s`）、`:prel_g0:`…、`:tprel_*:`、`:dtprel_*:`、`:gottprel*:`、`:tlsdesc*:`、`:gotpage_lo15:`，原样输出到 GNU/ELF；Apple 输出报错（Mach-O 没有对应重定位）。每种修饰只能写在 clang 与 GNU as 都收的位置（ADRP、ADD 立即数、LDR/STR/PRFM 无符号偏移、MOVZ/MOVK/MOVN 的 64/32 位、LDR 字面量，逐个对拍定的表，见 `grammar/util/check.rkt` 的 `relocation-positions`），写错位置时校验报错；MOVZ/MOVK/MOVN 的修饰自带移位，不能再写 `lsl`。
+
+**加数** `sym+8`、`sym - 0x10`、`#:lo12:sym+8`、`sym@PAGEOFF+8`：外部符号与数据标号（函数外定义的）的加数由链接器加，原样输出（含 `.quad tbl+2` 一类数据）。Apple 输出只有 `@PAGE+N`、`@PAGEOFF+N` 与 `b`/`bl sym+N` 汇编得过，其余（`@GOTPAGE+N`、`adr`/LDR 字面量带加数）报错。
+
+**带引号的名字** `"foo bar"`：引用、`.extern`、`.globl` 里都收，输出照样加引号（Apple 为 `"_foo bar"`）。
 
 外部符号可以声明：
 
 ```asm
 .extern puts, hello_msg
 ```
+
+### 依赖本函数布局的写法
+
+rktasm 会改变函数体的布局：寄存器分配插入溢出代码、`.save`/`.restore` 展开、调度在块内重排、发射按深度优先重排基本块并补删跳转。源码里 "往后 8 字节" 到输出里已不是同一处，所以下面的写法在建 CFG 之前改写成（合成）标号，之后的变换都按标号处理（`parser/util/local-refs.rkt`）：
+
+```asm
+  cbz x0, .+8          // 本条往后第 2 条指令
+  add x1, x1, #1
+  adr x2, .            // 本条指令
+  b loop+4             // loop 之后第 1 条指令
+loop:
+  ...
+1:                     // 数字局部标号, 整个文件按源码顺序
+  subs x3, x3, #1
+  b.ne 1b              // 往前最近的 1:
+  cbz x4, 2f           // 往后最近的 2:
+```
+
+条件（不满足时报错，不猜）：加数是 4 的倍数；目标是同一函数里的一条指令；两端之间只有指令与标号（`.save`、`.call` 一类在源码里定不下字节数）。其他函数的标号带加数报错（那段代码同样会被变换）；`.` 只能用在函数里。
 
 ## 当前边界
 

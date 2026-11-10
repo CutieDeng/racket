@@ -13,7 +13,8 @@
          racket/pvector
          "../../pipeline/util/regalloc/types.rkt")
 
-(provide (struct-out emit-config)
+(provide apple-addend-violation
+         (struct-out emit-config)
          default-emit-config
          apple-emit-config
          current-emit-config
@@ -699,23 +700,31 @@
 ;; 操作数输出
 ;; ============================================================
 
-(define (reloc->gnu-prefix reloc)
-  (case reloc
-    ;; GNU AArch64 assemblers infer the page relocation from ADRP's operand.
-    ;; LLVM integrated assembler rejects ":pg_hi21:sym" in that position.
-    [(PAGE) ""]
-    [(PAGEOFF) ":lo12:"]
-    [(GOTPAGE) ":got:"]
-    [(GOTPAGEOFF) ":got_lo12:"]
-    [else (error 'emit-operand "未知 relocation 修饰符: ~a" reloc)]))
+(define (reloc->gnu-prefix reloc) (gnu-relocation-prefix reloc))
 
+;; Apple (Mach-O) 输出里带加数的符号只有 sym@PAGE+N、sym@PAGEOFF+N 与 b/bl sym+N 汇编得过
+;; (clang 21 实测: @GOTPAGE+N 拒、adr/ldr 字面量 sym+N 报 "unknown AArch64 fixup kind");
+;; 其余返回报错文本
+(define (apple-addend-violation mnem operands)
+  (define (labels-of op)
+    (cond [(ast-label? op) (list op)]
+          [(ast-mem? op) (filter ast-label? (list (ast-mem-offset op)))]
+          [else '()]))
+  (for*/first ([op (in-list operands)]
+               [l (in-list (labels-of op))]
+               #:unless (zero? (ast-label-addend l))
+               #:unless (or (memq (ast-label-reloc l) '(PAGE PAGEOFF))
+                            (and (not (ast-label-reloc l)) (memq mnem '(b bl)))))
+    (if (memq (ast-label-reloc l) elf-only-relocations)
+        (format "Mach-O 没有 :~a: 的对应重定位 (只有 ELF 有); 这一行只能输出 GNU/ELF 写法"
+                (ast-label-reloc l))
+        (format "Mach-O 不收 ~a 的 ~a (带加数的符号只有 @PAGE、@PAGEOFF 与 b/bl 可用)"
+                mnem (ast->string l)))))
+
+;; Mach-O 没有对应写法的 (:abs_g0:、:tprel_lo12: ... 只有 ELF 有) 报错
 (define (reloc->apple-suffix reloc)
-  (case reloc
-    [(PAGE) "@PAGE"]
-    [(PAGEOFF) "@PAGEOFF"]
-    [(GOTPAGE) "@GOTPAGE"]
-    [(GOTPAGEOFF) "@GOTPAGEOFF"]
-    [else (error 'emit-operand "未知 relocation 修饰符: ~a" reloc)]))
+  (or (apple-relocation-suffix reloc)
+      (error 'emit "Mach-O 没有 :~a: 的对应重定位 (只有 ELF 有); 这一行只能输出 GNU/ELF 写法" reloc)))
 
 (define (emit-data-value/port value port)
   (cond
@@ -851,7 +860,7 @@
      (port-display port v)]
 
     ;; 标签引用
-    [(ast-label name reloc _)
+    [(ast-label name reloc addend _)
      (case (emit-config-syntax (current-emit-config))
        [(gnu)
         (when reloc
@@ -865,7 +874,8 @@
         (emit-label-name/port name port)
         (when reloc
           (port-write-string port "@")
-          (port-display port reloc))])]
+          (port-display port reloc))])
+     (port-write-string port (addend-suffix addend))]
 
     ;; 架构名 (屏障选项、预取操作 ...): 原样
     [(ast-name name _)

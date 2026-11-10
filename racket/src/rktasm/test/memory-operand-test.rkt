@@ -81,7 +81,7 @@
       (for ([v '(4095 32768 -257 16380)])
         (check-not-false (memory-violation '(x) ldr64 (mem x1 (imm v))) (format "#~a" v))))
     (test-case "重定位标号作偏移"
-      (check-false (memory-violation '(x) ldr64 (mem x1 (ast-label 'sym 'PAGEOFF no-srcloc)))))
+      (check-false (memory-violation '(x) ldr64 (mem x1 (ast-label 'sym 'PAGEOFF 0 no-srcloc)))))
     (test-case "基址: SP 可, XZR 与 W 不可"
       (check-false (memory-violation '(x) ldr64 (mem (reg 'x 'sp) (imm 8))))
       (check-not-false (memory-violation '(x) ldr64 (mem (reg 'x 'zr) (imm 8))))

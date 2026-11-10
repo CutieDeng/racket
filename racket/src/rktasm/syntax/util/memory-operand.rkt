@@ -81,7 +81,7 @@
           (match offset
             [(ast-imm v _) (and (exact-integer? v) (<= lo v hi) (zero? (modulo v step)))]
             ;; :lo12:sym 等重定位: 取值由链接器定
-            [(ast-label _ reloc _) (and reloc #t)]
+            [(ast-label _ reloc _ _) (and reloc #t)]
             [_ #f]))]
     [(list 'imm-vl lo hi)
      (and (not extend)

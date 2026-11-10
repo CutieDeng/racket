@@ -381,7 +381,7 @@
        (mov-ins dst src loc)))
 
 (define (label-ins target loc)
-  (ast-label target #f loc))
+  (ast-label target #f 0 loc))
 
 (define (copy-location-class reg)
   (define kind (ast-reg-kind reg))
@@ -727,8 +727,8 @@
   (match op
     [(? ast-reg? r)
      (rewrite-reg r rename-symbol bindings)]
-    [(ast-label name reloc loc)
-     (ast-label (hash-ref label-map name name) reloc loc)]
+    [(ast-label name reloc addend loc)
+     (ast-label (hash-ref label-map name name) reloc addend loc)]
     [(ast-mem base offset index-mode shift extend loc)
      (ast-mem (rewrite-operand base label-map rename-symbol bindings)
               (and offset (rewrite-operand offset label-map rename-symbol bindings))
@@ -789,7 +789,7 @@
       (define transformed
         (match item
           [(ast-ins 'ret _ _ loc)
-           (list (ast-ins 'b #f (list (ast-label exit-label #f loc)) loc))]
+           (list (ast-ins 'b #f (list (ast-label exit-label #f 0 loc)) loc))]
           [(ast-ins 'eret _ _ loc)
            (raise-inline-error loc "eret 不能用于 (: inline ~a) 的函数体" target)]
           [(ast-ins mnem suffix operands loc)

@@ -15,7 +15,7 @@
 
 (define (reg kind id) (ast-reg kind id #f #f #f #f no-srcloc))
 (define (imm v) (ast-imm v no-srcloc))
-(define (lbl name) (ast-label name #f no-srcloc))
+(define (lbl name) (ast-label name #f 0 no-srcloc))
 (define (make-ins mnem . operands)
   (ast-ins mnem #f operands no-srcloc))
 

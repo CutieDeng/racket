@@ -153,7 +153,7 @@
        (check-equal? (roles (car c)) (cadr c) (car c))))
 
    (test-case "架构名: 寄存器 display 上的标号不改名, 另行报出 (names.rkt)"
-     (define (lbl s) (ast-label s #f no-srcloc))
+     (define (lbl s) (ast-label s #f 0 no-srcloc))
      (define (reg k i) (ast-reg k i #f #f #f #f no-srcloc))
      ;; 解析器绕过: 寄存器位置上的 ast-label
      (define-values (ins bad)

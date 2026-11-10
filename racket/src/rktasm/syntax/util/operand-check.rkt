@@ -114,7 +114,7 @@
     [('element (ast-reglist (cons (ast-reg (or 'v 'z 'p) _ _ _ element _ _) _) _)) (and element (up element))]
     [('keyword (ast-shift kind _ _)) (up kind)]
     [('keyword (ast-extend kind _ _)) (up kind)]
-    [('keyword (ast-label name _ _)) (up name)]
+    [('keyword (ast-label name _ _ _)) (up name)]
     [('keyword (ast-name name _)) (up name)]
     ;; 条件码: HS/LO 是 CS/CC 的同义写法
     [('keyword (ast-cond code _))
@@ -198,7 +198,7 @@
          (match* ((cdr e) op)
            [('sp (ast-reg (or 'x 'w) 'zr _ _ _ _ _)) "不能是零寄存器 (此处寄存器 31 为 SP)"]
            [('zr (ast-reg (or 'x 'w) 'sp _ _ _ _ _)) "不能是 SP (此处寄存器 31 为零寄存器)"]
-           [('imm (ast-label name #f _)) (format "应为立即数, 不是符号 ~a" name)]
+           [('imm (ast-label name #f _ _)) (format "应为立即数, 不是符号 ~a" name)]
            [('lane (ast-reg (or 'v 'z) _ _ #f _ _ _)) "须带元素下标 (如 v1.s@1)"]
            [('whole (ast-reg (or 'v 'z) _ _ (? values) _ _ _)) "不能带元素下标"]
            [((and w (or 'b 'h 's 'd 'q)) (ast-reg (and k (or 'b 'h 's 'd 'q)) _ _ _ _ _ _))

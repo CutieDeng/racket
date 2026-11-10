@@ -99,11 +99,11 @@ ASM
                       #:when
                       (match ins
                         [(ast-directive 'call _ _ _) #t]
-                        [(ast-ins 'bl _ (list (ast-label _ #f _)) _) #t]
+                        [(ast-ins 'bl _ (list (ast-label _ #f 0 _)) _) #t]
                         [_ #f]))
              (match ins
                [(ast-directive 'call target _ _) target]
-               [(ast-ins 'bl _ (list (ast-label target #f _)) _) target])))))
+               [(ast-ins 'bl _ (list (ast-label target #f 0 _)) _) target])))))
 
 (define (function-instructions fn)
   (apply append

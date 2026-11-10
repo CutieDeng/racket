@@ -561,7 +561,7 @@
              ([kv (in-intmap-pairs (asm-function-blocks fn))]
               [ins (in-pvector (basic-block-instructions (cdr kv)))])
     (match ins
-      [(ast-ins 'bl #f (list (ast-label target #f _)) _)
+      [(ast-ins 'bl #f (list (ast-label target #f 0 _)) _)
        (if (symbol? target) (set-add targets target) targets)]
       [_ targets])))
 

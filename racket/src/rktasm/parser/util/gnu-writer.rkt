@@ -74,7 +74,7 @@
   (ast-imm v no-srcloc))
 
 (define (lab name)
-  (ast-label (if (string? name) (string->symbol name) name) #f no-srcloc))
+  (ast-label (if (string? name) (string->symbol name) name) #f 0 no-srcloc))
 
 (define (sh kind [amount #f])
   (unless (memq kind '(lsl lsr asr ror msl))
@@ -209,7 +209,7 @@
   (match x
     [(ast-reg k i g ix e p _) (ast-reg k i g ix e p no-srcloc)]
     [(ast-imm v _) (ast-imm v no-srcloc)]
-    [(ast-label n r _) (ast-label n r no-srcloc)]
+    [(ast-label n r a _) (ast-label n r a no-srcloc)]
     [(ast-name n _) (ast-name n no-srcloc)]
     [(ast-form ps _) (ast-form (for/list ([x (in-list ps)]) (if (string? x) x (ast-strip-loc x))) no-srcloc)]
     [(ast-shift k a _) (ast-shift k a no-srcloc)]
@@ -264,10 +264,10 @@
   (match op
     [(? ast-reg?) (reg->text op)]
     [(ast-imm v _) (string-append "#" (number->string v))]
-    [(ast-label name reloc _)
+    [(ast-label name reloc addend _)
      (when reloc
        (error 'gnu-writer "relocation operands not supported by writer: ~a" name))
-     (symbol->string name)]
+     (string-append (symbol->string name) (addend-suffix addend))]
     [(ast-name name _) (format "~a" name)]
     [(ast-form pieces _)
      (apply string-append (for/list ([x (in-list pieces)]) (if (string? x) x (reg->text x))))]

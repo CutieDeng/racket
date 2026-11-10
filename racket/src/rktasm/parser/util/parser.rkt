@@ -204,7 +204,7 @@
     [match-result
      (define name (string->symbol (cadr match-result)))
      (define reloc (string->symbol (caddr match-result)))
-     (ast-label name reloc loc)]
+     (ast-label name reloc 0 loc)]
     ;; 检查错误的 @ 用法
     [(regexp-match? #rx"@" str)
      (define parts (regexp-match #rx"^(.+)@(.*)$" str))
@@ -214,7 +214,7 @@
                 (caddr parts))
          (error 'parse-label "无效的 @ 语法: ~a" sym))]
     [else
-     (ast-label sym #f loc)]))
+     (ast-label sym #f 0 loc)]))
 
 (define (parse-operand/stx stx)
   (define sexp (syntax->datum stx))

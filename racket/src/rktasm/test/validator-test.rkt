@@ -32,7 +32,7 @@
 
 ;; 辅助: 快速构造其他节点
 (define (imm v) (ast-imm v no-srcloc))
-(define (lbl name) (ast-label name #f no-srcloc))
+(define (lbl name) (ast-label name #f 0 no-srcloc))
 (define (shift-node kind [amount #f]) (ast-shift kind amount no-srcloc))
 
 ;; 提取验证结果中的第一条智能建议文本

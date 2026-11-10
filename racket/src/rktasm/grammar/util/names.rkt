@@ -30,7 +30,7 @@
 (define register-display-rx #px"^<(?:(?:[WXBHSDQVZRP]|PN)[a-z0-9]|[WX]\\()")
 
 (define (bare-label? op)
-  (and (ast-label? op) (not (ast-label-reloc op))))
+  (and (ast-label? op) (not (ast-label-reloc op)) (zero? (ast-label-addend op))))
 
 (define (architectural-names g ins)
   (let-values ([(ins* _) (architectural-names/labels g ins)]) ins*))

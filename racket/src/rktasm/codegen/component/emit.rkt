@@ -218,6 +218,9 @@
 (define (emit-instruction/port ins port)
   (match-define (ast-ins mnem suffix operands ins-loc) ins)
   (define config (current-emit-config))
+  (when (eq? (emit-config-syntax config) 'apple)
+    (define bad (apple-addend-violation mnem operands))
+    (when bad (error 'emit "~a" bad)))
 
   ;; 缩进
   (port-write-string port (emit-config-indent config))
@@ -240,6 +243,12 @@
         (if (or (ast-shift? prev) (ast-extend? prev))
             (port-write-string port " ")    ; 空格: LSL #16
             (port-write-string port ", "))) ; 逗号: w1, #123
+      ;; 立即数位置的 GNU 重定位后面跟移位时写 # (add x0, x0, #:lo12:sym, lsl #12; 不写 #
+      ;; clang 报 invalid operand)
+      (when (and (ast-label? op) (ast-label-reloc op)
+                 (eq? (emit-config-syntax config) 'gnu)
+                 (ormap ast-shift? operands))
+        (port-write-string port "#"))
       (if (sysreg-operand? mnem op operands)
           ;; 具名系统寄存器发射时翻成结构式 Sx_x_Cx_Cx_x(下游汇编器都认,
           ;; 不依赖它是否认识新名字如 CNTVCTSS_EL0);结构式/未知名原样输出
@@ -438,7 +447,7 @@
       (define label (fn-get-label fn target-bbid))
       (when label
         (emit-instruction/port
-         (ast-ins 'b #f (list (ast-label label #f no-srcloc)) no-srcloc)
+         (ast-ins 'b #f (list (ast-label label #f 0 no-srcloc)) no-srcloc)
          port)
         (port-newline port)))
 

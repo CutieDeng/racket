@@ -39,7 +39,7 @@
                  (list (ast-directive 'section name '() (loc source line))))
              (struct-copy gnu-state st [section section]))]
     [(or "globl" "global")
-     (define names (map parse-symbol-token (parse-token-list-after-directive rest)))
+     (define names (parse-name-list-after-directive rest))
      (values (for/list ([name (in-list names)])
                (ast-directive 'global name '() (loc source line)))
              (struct-copy gnu-state st
@@ -47,7 +47,7 @@
                                               ([name (in-list names)])
                                      (set-add s name))]))]
     ["extern"
-     (define names (map parse-symbol-token (parse-token-list-after-directive rest)))
+     (define names (parse-name-list-after-directive rest))
      (values (for/list ([name (in-list names)])
                (ast-directive 'extern name '(func) (loc source line)))
              st)]

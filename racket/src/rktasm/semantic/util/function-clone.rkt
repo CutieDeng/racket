@@ -93,9 +93,9 @@
 
 (define (rewrite-call-target-ins ins old-target new-target)
   (match ins
-    [(ast-ins 'bl suffix (list (ast-label target #f label-loc)) ins-loc)
+    [(ast-ins 'bl suffix (list (ast-label target #f 0 label-loc)) ins-loc)
      (if (eq? target old-target)
-         (ast-ins 'bl suffix (list (ast-label new-target #f label-loc)) ins-loc)
+         (ast-ins 'bl suffix (list (ast-label new-target #f 0 label-loc)) ins-loc)
          ins)]
     [(ast-directive 'call target bindings loc)
      (if (eq? target old-target)

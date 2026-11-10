@@ -1,0 +1,214 @@
+#lang racket/base
+
+;; ============================================================
+;; parser/util/local-refs.rkt - 依赖本函数布局的标号写法, 改写成标号 (纯)
+;; ============================================================
+;;
+;; rktasm 会改变函数体的布局: 寄存器分配插入溢出代码、.save/.restore 展开、调度在块内
+;; 重排、发射按深度优先重排基本块并补删跳转。源码里 "往后 8 字节" 在输出里已不是同一处,
+;; 事后按输出算字节会静默地跳错地方。所以在建 CFG 之前把这些写法改成 (合成) 标号,
+;; 之后的变换都按标号处理:
+;;
+;;   数字局部标号  1: ... b 1b / cbz x0, 1f   (整个文件按源码顺序; 定义改成唯一的名字)
+;;   .±N          b .+8、adr x0, .-4、b .     (本条指令往后/往前 N/4 条指令)
+;;   本函数标号±N  b loop+4                    (标号之后第 N/4 条指令)
+;;
+;; ±N 的条件 (不满足就报错, 不猜): N 是 4 的倍数; 目标是同一函数里的一条指令; 两端之间
+;; 只有指令与标号 (标号占 0 字节; .save、.call 一类在源码里定不下字节数)。
+;; 其他函数的标号带加数报错 (那段代码同样会被变换); 函数外的标号 (数据) 与外部符号的
+;; 加数原样留给链接器。
+;;
+;; resolve-local-references: (listof parse-result) -> (listof parse-result)
+;; 出错的引用换成同一位置的 parse-error ('syntax)。
+
+(require racket/list
+         racket/match
+         "ast.rkt"
+         "frontend.rkt")
+
+(provide resolve-local-references)
+
+(define (numeric-definition? name)
+  (and (symbol? name) (regexp-match? #px"^[0-9]+$" (symbol->string name))))
+
+(define (numeric-reference name)
+  (and (symbol? name)
+       (let ([m (regexp-match #px"^([0-9]+)([fb])$" (symbol->string name))])
+         (and m (cons (cadr m) (string->symbol (caddr m)))))))
+
+(define (label-definition item)
+  (and (ast-directive? item) (eq? (ast-directive-kind item) 'label) (ast-directive-name item)))
+
+;; ins 的操作数 (含内存操作数的偏移、数据指示的参数) 里的标号逐个换成 (f label)
+(define (map-labels f item)
+  (define (op* o)
+    (cond
+      [(ast-label? o) (f o)]
+      [(ast-mem? o) (struct-copy ast-mem o [offset (let ([x (ast-mem-offset o)]) (if (ast-label? x) (f x) x))])]
+      [else o]))
+  (cond
+    [(ast-ins? item) (struct-copy ast-ins item [operands (map op* (ast-ins-operands item))])]
+    [(and (ast-directive? item) (list? (ast-directive-args item)))
+     (struct-copy ast-directive item [args (map op* (ast-directive-args item))])]
+    [else item]))
+
+(define (labels-of item)
+  (define acc '())
+  (map-labels (lambda (l) (set! acc (cons l acc)) l) item)
+  (reverse acc))
+
+(struct ref-error (message))
+
+;; 指示在源码里的写法 (报错用)
+(define (directive-spelling d)
+  (if (ast-directive? d)
+      (case (ast-directive-kind d)
+        [(save!) ".save"]
+        [(load!) ".restore"]
+        [else (format ".~a" (ast-directive-kind d))])
+      "?"))
+
+(define (error-result r message)
+  (parse-result #f (parse-result-srcloc r) #f (parse-error message (parse-result-srcloc r) 'syntax)))
+
+;; ------------------------------------------------------------
+;; 数字局部标号
+;; ------------------------------------------------------------
+
+(define (resolve-numeric results)
+  (define items (map parse-result-instruction results))
+  ;; 定义: 位置 -> 唯一名字; 每个数字的定义位置表
+  (define-values (new-name defs)
+    (for/fold ([new-name (hash)] [defs (hash)])
+              ([item (in-list items)] [i (in-naturals)]
+               #:when (numeric-definition? (label-definition item)))
+      (define n (symbol->string (label-definition item)))
+      (define k (length (hash-ref defs n '())))
+      (values (hash-set new-name i (string->symbol (format "__asmp_n~a_~a" n k)))
+              (hash-update defs n (lambda (l) (append l (list i))) '()))))
+  (for/list ([r (in-list results)] [item (in-list items)] [i (in-naturals)])
+    (cond
+      [(hash-ref new-name i #f)
+       => (lambda (nm) (struct-copy parse-result r [instruction (struct-copy ast-directive item [name nm])]))]
+      [(not item) r]
+      [else
+       (define bad #f)
+       (define item*
+         (map-labels
+          (lambda (l)
+            (match (numeric-reference (ast-label-name l))
+              [#f l]
+              [(cons n dir)
+               (define positions (hash-ref defs n '()))
+               (define target
+                 (if (eq? dir 'f)
+                     (for/first ([p (in-list positions)] #:when (> p i)) p)
+                     (for/last ([p (in-list positions)] #:when (< p i)) p)))
+               (cond
+                 [target (struct-copy ast-label l [name (hash-ref new-name target)])]
+                 [else
+                  (set! bad (format "数字局部标号 ~a~a: ~a没有 ~a:" n dir (if (eq? dir 'f) "往后" "往前") n))
+                  l])]))
+          item))
+       (if bad (error-result r bad) (struct-copy parse-result r [instruction item*]))])))
+
+;; ------------------------------------------------------------
+;; .±N 与本函数标号±N
+;; ------------------------------------------------------------
+
+;; 函数的范围: (list 起始位置 结束位置) 的表 (结束位置为 end-function 的位置或末尾)
+(define (function-ranges items)
+  (let loop ([is items] [i 0] [start #f] [acc '()])
+    (cond
+      [(null? is) (reverse (if start (cons (list start i) acc) acc))]
+      [else
+       (define item (car is))
+       (cond
+         [(and (ast-directive? item) (eq? (ast-directive-kind item) 'function))
+          (loop (cdr is) (add1 i) i (if start (cons (list start i) acc) acc))]
+         [(and (ast-directive? item) (eq? (ast-directive-kind item) 'end-function) start)
+          (loop (cdr is) (add1 i) #f (cons (list start i) acc))]
+         [else (loop (cdr is) (add1 i) start acc)])])))
+
+(define (resolve-relative results)
+  (define items (list->vector (map parse-result-instruction results)))
+  (define n (vector-length items))
+  (define ranges (function-ranges (vector->list items)))
+  (define (range-of i) (for/first ([r (in-list ranges)] #:when (and (< (car r) i) (< i (cadr r)))) r))
+  ;; (函数起点 . 标号) -> 位置; 函数名 -> 函数起点 (函数名即入口, 位置取起点)
+  (define label-pos
+    (for*/fold ([h (hash)]) ([r (in-list ranges)] [i (in-range (car r) (cadr r))])
+      (define name (if (= i (car r))
+                       (ast-directive-name (vector-ref items i))
+                       (label-definition (vector-ref items i))))
+      (if name (hash-set h (cons (car r) name) i) h)))
+  (define (defined-in-some-function? name)
+    (for/or ([r (in-list ranges)]) (hash-ref label-pos (cons (car r) name) #f)))
+  ;; 从位置 from 起 (含) 的第一条指令
+  (define (first-ins-from from end)
+    (for/first ([j (in-range from end)] #:when (ast-ins? (vector-ref items j))) j))
+  ;; base 指令往后 (steps>0) 或往前数 steps 条指令; 途中只许指令与标号
+  (define (walk base steps r)
+    (define dir (if (negative? steps) -1 1))
+    (let loop ([j base] [left (abs steps)])
+      (cond
+        [(zero? left) j]
+        [else
+         (define k (+ j dir))
+         (cond
+           [(or (<= k (car r)) (>= k (cadr r)))
+            (raise (ref-error "目标在函数之外"))]
+           [(ast-ins? (vector-ref items k)) (loop k (sub1 left))]
+           [(label-definition (vector-ref items k)) (loop k left)]
+           [else
+            (raise (ref-error (format "区间里有 ~a, 它的字节数在源码里定不下来"
+                                      (directive-spelling (vector-ref items k)))))])])))
+  ;; 位置 -> 要插在它之前的合成标号
+  (define inserted (make-hasheqv))
+  (define counter 0)
+  (define (label-at j)
+    (or (hash-ref inserted j #f)
+        (begin (set! counter (add1 counter))
+               (let ([nm (string->symbol (format "__asmp_at~a" counter))])
+                 (hash-set! inserted j nm)
+                 nm))))
+  (define (resolve i l)
+    (define name (ast-label-name l))
+    (define addend (ast-label-addend l))
+    (define r (range-of i))
+    (define local-pos (and r (hash-ref label-pos (cons (car r) name) #f)))
+    (cond
+      [(eq? name '|.|)
+       (unless r (raise (ref-error ". (本条指令的位置) 只能用在函数里")))
+       (unless (zero? (modulo addend 4)) (raise (ref-error (format ".~a 不是 4 的倍数" (addend-suffix addend)))))
+       (struct-copy ast-label l [name (label-at (walk i (quotient addend 4) r))] [addend 0])]
+      [(zero? addend) l]
+      [local-pos
+       (unless (zero? (modulo addend 4))
+         (raise (ref-error (format "~a~a: 加数不是 4 的倍数" name (addend-suffix addend)))))
+       (define base (or (first-ins-from local-pos (cadr r))
+                        (raise (ref-error (format "标号 ~a 之后没有指令" name)))))
+       (struct-copy ast-label l [name (label-at (walk base (quotient addend 4) r))] [addend 0])]
+      [(defined-in-some-function? name)
+       (raise (ref-error (format "~a~a: 另一个函数里的位置, 那段代码会被 rktasm 变换, 加数对不上输出"
+                                 name (addend-suffix addend))))]
+      [else l]))
+  (define rewritten
+    (for/list ([r (in-list results)] [i (in-naturals)])
+      (define item (vector-ref items i))
+      (cond
+        [(not item) r]
+        [else
+         (with-handlers ([ref-error? (lambda (e) (error-result r (ref-error-message e)))])
+           (struct-copy parse-result r [instruction (map-labels (lambda (l) (resolve i l)) item)]))])))
+  ;; 插入合成标号
+  (append*
+   (for/list ([r (in-list rewritten)] [i (in-naturals)])
+     (define nm (hash-ref inserted i #f))
+     (if nm
+         (let ([loc (parse-result-srcloc r)])
+           (list (parse-result (ast-directive 'label nm '() loc) loc #f #f) r))
+         (list r)))))
+
+(define (resolve-local-references results)
+  (resolve-relative (resolve-numeric results)))
