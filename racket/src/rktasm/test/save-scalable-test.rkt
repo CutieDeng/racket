@@ -97,6 +97,27 @@
                      "ldr z9, [sp, #1, mul vl]" "ldr z8, [sp, #0, mul vl]" "addvl sp, sp, #3" "ret"))
      (check-true (clang-accepts? asm)))
 
+   ;; .frame 在保存之后建立帧 (add x29, sp, #0), 与 mov fp, sp 一样能放按 x29 寻址的溢出区;
+   ;; 原先只认 mov fp, sp, 要溢出 z/谓词时报 "须先建立帧"。lan-150 (SVE, VL 128/256) 上
+   ;; 跑过同样的写法, 结果与保存的寄存器都对
+   (test-case ".frame 之后可以溢出 z: 可伸缩保存区在上, 溢出区在 x29 之下"
+     (define asm (assemble-gnu
+                  (string-append
+                   ".asmp.function f export\n  .save x29, x30, x19, z8, p4\n  .frame\n  ptrue p.all.d\n  mov x.p, x0\n"
+                   (string-append* (for/list ([i 40]) (format "  ld1d {z.v~a.d}, p.all/z, [x.p]\n  incb x.p\n" i)))
+                   "  mov z.s.d, z.v0.d\n"
+                   (string-append* (for/list ([i (in-range 1 40)]) (format "  add z.s.d, z.s.d, z.v~a.d\n" i)))
+                   "  st1d {z.s.d}, p.all, [x1]\n  .restore x29, x30, x19, z8, p4\n  ret\n.asmp.end_function\n")))
+     (check-pred string? asm)
+     (define ls (lines asm))
+     (define (at prefix) (index-where ls (lambda (l) (string-prefix? l prefix))))
+     ;; 可伸缩保存区 (addvl #-2) 在 .frame 之前, 溢出区 (addvl #-N) 紧跟 add x29, sp, #0
+     (check-true (< (at "addvl sp, sp, #-2") (at "add x29, sp, #0")) (string-join ls "\n"))
+     (check-true (string-prefix? (list-ref ls (add1 (at "add x29, sp, #0"))) "addvl sp, sp, #-")
+                 (string-join ls "\n"))
+     (check-true (for/or ([l ls]) (regexp-match? #px"^str z[0-9]+, \\[x29, #-[0-9]+, mul vl\\]$" l)))
+     (check-true (clang-accepts? asm)))
+
    (test-case "中途的 .restore/.save 只存谓词时可以, 同时存了 GPR 时报错"
      (define ok (assemble-gnu (function "  .save p8" "  ptrue p8.b" "  .restore p8" "  bl ext"
                                         "  .save p8" "  ptrue p8.s" "  .restore p8")))

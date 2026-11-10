@@ -80,10 +80,12 @@
                                 (ast-reg? (ast-mem-base mem))
                                 (eq? (ast-reg-id (ast-mem-base mem)) 'sp))))))))
 
-         ;; 只有在有 save! 或手动序言的情况下才检查 mov fp sp
+         ;; 只有在有 save! 或手动序言的情况下才检查 mov fp sp 或 .frame (保存之后发射
+         ;; add x29, sp, #0; 原先不认, 用 .frame 的函数要溢出 z/谓词时报 "须先建立帧")
          (and (or has-save!? has-manual-prologue?)
               (for/or ([i (in-range (min 10 (pvector-length instructions)))])
                 (define ins (pvector-ref instructions i))
+                (or (frame-directive? ins)
                 (and (ast-ins? ins)
                      (eq? (ast-ins-mnemonic ins) 'mov)
                      (let ([ops (ast-ins-operands ins)])
@@ -96,7 +98,7 @@
                                             (eq? (ast-reg-id dst) 29))
                                        (eq? (ast-reg-id dst) 'fp))
                                    (eq? (ast-reg-id src) 'sp)
-                                   'fp-established))))))))))
+                                   'fp-established)))))))))))
 
 ;; base: 槽位起始偏移 (前几轮已预留的溢出区字节数, 见 rewrite-function)
 (define (compute-spill-slots spilled-regs #:base [base 0])
@@ -564,6 +566,10 @@
                   (equal? (ast-reg-id (car ops)) 'fp))
               (equal? (ast-reg-id (cadr ops)) 'sp)))))
 
+;; .frame: 保存之后建立帧指针 (save-load.rkt 展开成 add x29, sp, #0)
+(define (frame-directive? ins)
+  (and (ast-directive? ins) (eq? (ast-directive-kind ins) 'frame)))
+
 (define (load-directive? ins)
   (and (ast-directive? ins)
        (eq? (ast-directive-kind ins) 'load!)))
@@ -679,6 +685,10 @@
              (values (append-all result* (reserve-instructions (ast-srcloc ins)))
                      #t)
              (values result* inserted-prologue?))]
+        ;; .frame 之后预留溢出区 (同 mov fp, sp 之后)
+        [(and insert-fp-spill-prologue? (not inserted-prologue?) reserve? (frame-directive? ins))
+         (values (append-all (pvector-cons-right result ins) (reserve-instructions (ast-srcloc ins)))
+                 #t)]
         [(and (load-directive? ins)
               (eq? spill-strategy 'fp-stack)
               reserve?
