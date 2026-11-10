@@ -332,3 +332,14 @@ LD64B/ST64B/ST64BV/ST64BV0 的 Xt 指 Xt..Xt+7，八个寄存器成组（`group?
 运行中查出并修了一处：用 `.frame` 建帧的函数不能溢出 z/谓词（溢出改写只认 `mov fp, sp`），见 `cb91419d0c`。
 
 `test/sve-runtime-test.rkt` 把这三例做成测试：只在有 SVE 的 Linux/aarch64 上跑（其余平台跳过），在内核接受的每个向量长度下运行。在 lan-150 上用它自己的 Racket 9.3.5 编译本树并运行此测试：内核接受的向量长度为 128 与 256 位，两者全部 0 错。
+
+## 16. 评审 2：重定位位置按目标文件重新对拍（2026-11-10）
+
+评审 2 V-6：§12 与 §14 的对拍里 clang 用 `llvm-mc` 而没有 `-filetype=obj`，fixup 阶段的错误（"invalid fixup for 8-bit load/store"、"4 byte … relocation is not supported in LP64"）没出现，`:got_lo12:` 一类被当成各宽度都收。C 组缓存 2635 行用 `-filetype=obj` 重判，clang 判定变化 15 行，都是重定位行。
+
+重新生成矩阵：48 种修饰 × 47 个位置的全组合（ADRP/ADR、ADD/ADDS/SUB、21 种 LDR/STR/PRFM 宽度、LDUR、MOVZ/MOVN/MOVK/MOV 各 32/64 位、7 种字面量、B/BL/CBZ），加 PC 相对位置（CBNZ、B.cond、TBZ/TBNZ、ADR）与修饰别名的补测，去重后 2304 行，clang（`-filetype=obj`）与 GNU as 2.42 判定存于 `test/fixtures/relocation-oracle-elf.tsv`。父提交上 rktasm 不一致 195 行：误收 GOT/TLS 的 lo12 用于非 8 字节访问（V-6）、`mov` 别名（V-13）、`:lo12_nc:` 一类两个汇编器都不认识的修饰（V-14）；误拒字面量的 W/S/D/Q/LDRSW/PRFM 与 CBZ/CBNZ/TBZ/TBNZ（V-22）。修后只剩有意的 `adrp x0, :pg_hi21:sym`（GNU as 收、clang 拒，输出不写修饰）。
+
+Apple（评审 2 F-4、F-8）：只看 clang 汇编不够，链接时 ld 才拒。4 种 Mach-O 重定位 × 40 个位置与 7 种加数 × 6 个位置，clang 汇编后与定义符号的 C 目标文件链接，判定存于 `test/fixtures/relocation-oracle-apple.tsv`（182 行）。父提交上不一致 50 行：`@GOTPAGE` 写进字面量 LDR/CBZ/TBZ、`@GOTPAGEOFF` 用于非 `ldr Xt`、`@PAGEOFF` 用于 PRFM、负加数、≥2^23 的加数、LDR 的 `@PAGEOFF+N` 不是访问宽度的倍数。修后只剩有意拒的 `b`/`bl sym@PAGE` 一类 8 行。Apple 的检查仍在输出阶段（`codegen/util/emit.rkt` `apple-relocation-violation`），报错加了源码行号。
+
+测试 `test/relocation-oracle-test.rkt` 读两份数据逐行比对，父提交上两项都失败。
+

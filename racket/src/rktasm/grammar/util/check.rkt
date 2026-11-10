@@ -277,17 +277,21 @@
 
 (struct ctx (rules enc-id parent mnemonic widths fixed fields-of binds text sequences))
 
-;; 重定位修饰 -> 可写的位置 (clang 21 与 GNU as 2.42 都收的, 逐个修饰 × 指令位置对拍;
-;; :pg_hi21: 只是输入写法, 输出时 ADRP 的页重定位不写修饰)
-;;   adrp   ADRP <label>              add    ADD (立即数, 32/64 位, 可 lsl #12)
-;;   ldst   LDR/STR/PRFM 无符号偏移     ldst-noq  同上但不含 Q 寄存器
-;;   movzn-x/movzn-w  MOVZ/MOVN 64/32 位    movk-x/movk-w  MOVK 64/32 位
-;;   ldrlit LDR (字面量) 64 位
+;; 重定位修饰 -> 可写的位置: clang 21 (llvm-mc -filetype=obj, 不生成目标文件看不到 fixup
+;; 错误) 与 GNU as 2.42 都收的, 逐个修饰 × 指令位置 (访存按宽度细分) 对拍定的, 数据在
+;; test/data/relocation-oracle.tsv。评审 2 V-6/V-13/V-22: 原先的表按不生成目标文件的 clang
+;; 定, GOT/TLS 的 lo12 放到了全部宽度; MOV 别名继承了 MOVZ 的位置 (GNU as 拒); 字面量只认
+;; 64 位 LDR。:pg_hi21: 只是输入写法 (GNU as 收、clang 不收), 输出时 ADRP 的页重定位不写修饰
+;;   adrp     ADRP <label>                add      ADD (立即数, 32/64 位, 可 lsl #12)
+;;   ldst     LDR/STR/PRFM 无符号偏移       ldst-noq 同上但不含 Q 寄存器
+;;   ldst8    同上只限 8 字节 (X、D 寄存器与 PRFM)
+;;   lit      PC 相对 19/14 位: LDR/LDRSW/PRFM (字面量)、CBZ/CBNZ、TBZ/TBNZ
+;;   movzn-x/movzn-w  MOVZ/MOVN 64/32 位      movk-x/movk-w  MOVK 64/32 位 (都不含 MOV 别名)
 (define relocation-positions
   (let ([mov-all '(movzn-x movzn-w movk-x movk-w)]
         [mov-zn '(movzn-x movzn-w)])
     `((pg_hi21 adrp) (pg_hi21_nc adrp)
-      (lo12 add ldst) (got adrp ldrlit) (got_lo12 ldst) (gotpage_lo15 ldst)
+      (lo12 add ldst) (got adrp lit) (got_lo12 ldst8) (gotpage_lo15 ldst8)
       (abs_g0 ,@mov-all) (abs_g0_nc ,@mov-all) (abs_g1 ,@mov-all) (abs_g1_nc ,@mov-all)
       (abs_g0_s ,@mov-zn) (abs_g1_s ,@mov-zn)
       (abs_g2 movzn-x movk-x) (abs_g2_nc movzn-x movk-x) (abs_g3 movzn-x movk-x) (abs_g2_s movzn-x)
@@ -299,13 +303,15 @@
       (dtprel_g2 movzn-x movk-x) (dtprel_g1 ,@mov-all) (dtprel_g1_nc ,@mov-all)
       (dtprel_g0 ,@mov-all) (dtprel_g0_nc ,@mov-all)
       (dtprel_hi12 add) (dtprel_lo12 add ldst-noq) (dtprel_lo12_nc add ldst-noq)
-      (gottprel adrp ldrlit) (gottprel_lo12 ldst) (gottprel_g1 ,@mov-all) (gottprel_g0_nc ,@mov-all)
-      (tlsdesc adrp ldrlit) (tlsdesc_lo12 add ldst))))
+      (gottprel adrp lit) (gottprel_lo12 ldst8) (gottprel_g1 ,@mov-all) (gottprel_g0_nc ,@mov-all)
+      (tlsdesc adrp lit) (tlsdesc_lo12 add ldst8))))
 
 (define (is-reloc-mov? id parent)
   (or (regexp-match? #rx"^MOV[ZKN]_(32|64)_movewide$" id)
       (and parent (regexp-match? #rx"^MOV[ZKN]_(32|64)_movewide$" parent))))
 
+;; MOVZ/MOVN/MOVK 只看编码本身 (id): MOV 别名的 base-id 是 MOVZ/MOVN, 但 GNU as 不收
+;; mov x0, #:abs_g0:sym 一类
 (define (relocation-position? cls base-id id binds)
   (define (is? rx) (or (regexp-match? rx base-id) (regexp-match? rx id)))
   (case cls
@@ -314,11 +320,12 @@
     [(ldst) (is? #rx"_ldst_pos$")]
     [(ldst-noq) (and (is? #rx"_ldst_pos$")
                      (not (for/or ([b (in-list binds)]) (equal? (binding-display b) "<Qt>"))))]
-    [(movzn-x) (is? #rx"^MOV[ZN]_64_movewide$")]
-    [(movzn-w) (is? #rx"^MOV[ZN]_32_movewide$")]
-    [(movk-x) (is? #rx"^MOVK_64_movewide$")]
-    [(movk-w) (is? #rx"^MOVK_32_movewide$")]
-    [(ldrlit) (is? #rx"^LDR_64_loadlit$")]))
+    [(ldst8) (is? #rx"^((LDR|STR)_(64|D)|PRFM_P)_ldst_pos$")]
+    [(lit) (is? #rx"^((LDR_(32|64|S|D|Q)|LDRSW_64|PRFM_P)_loadlit|CBN?Z_(32|64)_compbranch|TBN?Z_only_testbranch)$")]
+    [(movzn-x) (regexp-match? #rx"^MOV[ZN]_64_movewide$" id)]
+    [(movzn-w) (regexp-match? #rx"^MOV[ZN]_32_movewide$" id)]
+    [(movk-x) (regexp-match? #rx"^MOVK_64_movewide$" id)]
+    [(movk-w) (regexp-match? #rx"^MOVK_32_movewide$" id)]))
 
 ;; ------------------------------------------------------------
 ;; 1. 绑定操作数

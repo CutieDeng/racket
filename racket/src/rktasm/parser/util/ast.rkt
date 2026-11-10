@@ -103,14 +103,16 @@
 (define reloc-kind/c
   (apply or/c #f 'PAGE 'PAGEOFF 'GOTPAGE 'GOTPAGEOFF elf-only-relocations))
 
-;; GNU 修饰名 (:lo12: 里的 lo12, 不分大小写) -> 重定位种类; 不认识的 #f
+;; GNU 修饰名 (:lo12: 里的 lo12, 不分大小写) -> 重定位种类; 不认识的 #f。
+;; :lo12_nc:、:got_lo12_nc:、:page:、:gotpage:、:gotpageoff: 两个汇编器都不认识 (评审 2 V-14,
+;; 原先当别名收下并改写成 :lo12: 一类)
 (define (gnu-relocation-kind modifier)
   (define m (string->symbol (string-downcase modifier)))
   (case m
-    [(pg_hi21 page) 'PAGE]
-    [(lo12 lo12_nc) 'PAGEOFF]
-    [(got gotpage) 'GOTPAGE]
-    [(got_lo12 got_lo12_nc gotpageoff) 'GOTPAGEOFF]
+    [(pg_hi21) 'PAGE]
+    [(lo12) 'PAGEOFF]
+    [(got) 'GOTPAGE]
+    [(got_lo12) 'GOTPAGEOFF]
     [else (and (memq m elf-only-relocations) m)]))
 
 ;; GNU 写法的前缀: :lo12:、:got: ...; PAGE 不写 (GNU as 由 ADRP 推出页重定位, LLVM 不收

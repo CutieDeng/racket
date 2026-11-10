@@ -52,26 +52,17 @@
                                          (rewrite-lanes (rewrite-synonyms operands)))))))]))
 
 ;; 重定位写成 GNU 的一种写法 (校验只看这一种): Apple 的 sym@pageoff+8 -> :lo12:sym+8、
-;; sym@page -> sym (ADRP)、sym@gotpage -> :got:sym、sym@gotpageoff -> :got_lo12:sym;
-;; 修饰的别名 :lo12_nc: -> :lo12:、:page: -> :pg_hi21:、:gotpage: -> :got:、
-;; :got_lo12_nc:/:gotpageoff: -> :got_lo12: (gnu-parser 读成同一种重定位)
-;; (原先 Apple 写法不改, 评审 1 C 组之后 MRS 匹配不上被拒)
+;; sym@page -> sym (ADRP)、sym@gotpage -> :got:sym、sym@gotpageoff -> :got_lo12:sym
+;; (原先 Apple 写法不改, 评审 1 C 组之后 MRS 匹配不上被拒)。修饰的别名 :lo12_nc: 一类两个
+;; 汇编器都不认识, 不改写 (评审 2 V-14)
 (define (rewrite-relocations s)
-  (let* ([s (regexp-replace* #px"(\"[^\"]+\"|[a-z_.$][a-z0-9_.$]*)@(gotpageoff|gotpage|pageoff|page)\\b" s
-                             (lambda (all sym kind)
-                               (case kind
-                                 [("page") sym]
-                                 [("pageoff") (string-append ":lo12:" sym)]
-                                 [("gotpage") (string-append ":got:" sym)]
-                                 [("gotpageoff") (string-append ":got_lo12:" sym)])))]
-         [s (regexp-replace* #px":(lo12_nc|page|gotpage|got_lo12_nc|gotpageoff):" s
-                             (lambda (all m)
-                               (case m
-                                 [("lo12_nc") ":lo12:"]
-                                 [("page") ":pg_hi21:"]
-                                 [("gotpage") ":got:"]
-                                 [else ":got_lo12:"])))])
-    s))
+  (regexp-replace* #px"(\"[^\"]+\"|[a-z_.$][a-z0-9_.$]*)@(gotpageoff|gotpage|pageoff|page)\\b" s
+                   (lambda (all sym kind)
+                     (case kind
+                       [("page") sym]
+                       [("pageoff") (string-append ":lo12:" sym)]
+                       [("gotpage") (string-append ":got:" sym)]
+                       [("gotpageoff") (string-append ":got_lo12:" sym)]))))
 
 ;; 两个汇编器都收、MRS 写法没有的拼写 (评审 1 手写批次):
 ;;   # -4、#- 4 -> #-4; #+4 -> #4; lsl#12 -> lsl #12; [ x1 ] -> [x1] ({ v0.16b } 同);

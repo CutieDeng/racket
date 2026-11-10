@@ -13,6 +13,7 @@
 
 (require "../util/emit.rkt")   ; 纯定义 (P2b)
 (require "../../parser/util/ast.rkt"
+         (only-in "../../parser/util/frontend.rkt" format-srcloc)
          "../../parser/util/comments.rkt"
          "../../semantic/util/control-flow.rkt"
          "../../semantic/util/branch-info.rkt"
@@ -219,8 +220,8 @@
   (match-define (ast-ins mnem suffix operands ins-loc) ins)
   (define config (current-emit-config))
   (when (eq? (emit-config-syntax config) 'apple)
-    (define bad (apple-addend-violation mnem operands))
-    (when bad (error 'emit "~a" bad)))
+    (define bad (apple-relocation-violation mnem operands))
+    (when bad (error 'emit "~a: ~a" (format-srcloc ins-loc) bad)))
 
   ;; 缩进
   (port-write-string port (emit-config-indent config))

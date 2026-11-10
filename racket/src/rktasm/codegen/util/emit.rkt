@@ -13,7 +13,7 @@
          racket/pvector
          "../../pipeline/util/regalloc/types.rkt")
 
-(provide apple-addend-violation
+(provide apple-relocation-violation
          (struct-out emit-config)
          default-emit-config
          apple-emit-config
@@ -702,24 +702,71 @@
 
 (define (reloc->gnu-prefix reloc) (gnu-relocation-prefix reloc))
 
-;; Apple (Mach-O) 输出里带加数的符号只有 sym@PAGE+N、sym@PAGEOFF+N 与 b/bl sym+N 汇编得过
-;; (clang 21 实测: @GOTPAGE+N 拒、adr/ldr 字面量 sym+N 报 "unknown AArch64 fixup kind");
-;; 其余返回报错文本
-(define (apple-addend-violation mnem operands)
+;; Apple (Mach-O) 输出里重定位的位置与加数: clang 21 汇编且 ld 链接都过的, 逐个对拍定的 (数据
+;; test/data/relocation-oracle-apple.tsv)。grammar/util/check.rkt relocation-positions 按 ELF
+;; (clang 与 GNU as 都收) 定, Mach-O 更窄 (评审 2 F-8, 原先只查加数, 位置不查):
+;;   @PAGE、@GOTPAGE  只用于 ADRP (ELF 的 :got: 还可写在字面量 LDR、CBZ、TBZ: Mach-O clang 拒)
+;;   @PAGEOFF         ADD 只限 64 位且不带 lsl #12; LDR/STR 各宽度; PRFM 不行 (ld 拒)
+;;   @GOTPAGEOFF      只用于 LDR Xt (ld 改写 GOT 装载时只认它: ldr d0 报 "non-LDR instruction")
+;; 加数 (评审 2 F-4: 原先负数照收, clang 汇编得过而 ld 全拒; ≥2^23 clang 报 addend too big):
+;;   @PAGE+N、@PAGEOFF+N 与 b/bl sym+N 的 N 在 [1, 2^23-1]; LDR/STR 的 @PAGEOFF+N 还要是访问
+;;   字节数的倍数 (ld: fixup error arm64_lo12_addend); @GOTPAGE、@GOTPAGEOFF 与其他位置不带加数。
+;; 返回报错文本或 #f
+(define apple-max-addend (sub1 (expt 2 23)))
+
+(define (apple-relocation-violation mnem operands)
   (define (labels-of op)
     (cond [(ast-label? op) (list op)]
           [(ast-mem? op) (filter ast-label? (list (ast-mem-offset op)))]
           [else '()]))
+  (define first-reg (and (pair? operands) (ast-reg? (car operands)) (car operands)))
+  (define (kind) (and first-reg (ast-reg-kind first-reg)))
+  (define mem? (ormap ast-mem? operands))
+  (define (access-bytes)
+    (case mnem
+      [(ldrb strb ldrsb) 1]
+      [(ldrh strh ldrsh) 2]
+      [(ldrsw) 4]
+      [else (case (kind) [(b) 1] [(h) 2] [(w s) 4] [(x d) 8] [(q) 16] [else #f])]))
+  (define (position-violation reloc)
+    (case reloc
+      [(PAGE GOTPAGE)
+       (and (not (eq? mnem 'adrp))
+            (format "Mach-O 的 @~a 只能用于 adrp" reloc))]
+      [(PAGEOFF)
+       (cond [(eq? mnem 'add)
+              (and (or (not (eq? (kind) 'x)) (ormap ast-shift? operands))
+                   "Mach-O 的 @PAGEOFF 用于 add 时只能是 64 位且不带 lsl")]
+             [(eq? mnem 'prfm) "Mach-O 的 @PAGEOFF 不能用于 prfm (ld 拒)"]
+             [else #f])]
+      [(GOTPAGEOFF)
+       (and (not (and (eq? mnem 'ldr) mem? (eq? (kind) 'x)))
+            "Mach-O 的 @GOTPAGEOFF 只能用于 ldr Xt (ld 改写 GOT 装载时只认它)")]
+      [else #f]))
+  (define (addend-violation l)
+    (define n (ast-label-addend l))
+    (define reloc (ast-label-reloc l))
+    (cond
+      [(zero? n) #f]
+      [(not (or (memq reloc '(PAGE PAGEOFF)) (and (not reloc) (memq mnem '(b bl)))))
+       (format "Mach-O 不收 ~a 的 ~a (带加数的符号只有 @PAGE、@PAGEOFF 与 b/bl 可用)"
+               mnem (ast->string l))]
+      [(not (<= 1 n apple-max-addend))
+       (format "Mach-O 的符号加数须在 1 到 ~a 之间 (负数 clang 汇编得过而 ld 拒), 实际 ~a"
+               apple-max-addend n)]
+      [(and (eq? reloc 'PAGEOFF) mem? (access-bytes)
+            (not (zero? (modulo n (access-bytes)))))
+       (format "Mach-O 的 @PAGEOFF+~a 用于 ~a 字节访问, 加数须是 ~a 的倍数" n (access-bytes) (access-bytes))]
+      [else #f]))
   (for*/first ([op (in-list operands)]
                [l (in-list (labels-of op))]
-               #:unless (zero? (ast-label-addend l))
-               #:unless (or (memq (ast-label-reloc l) '(PAGE PAGEOFF))
-                            (and (not (ast-label-reloc l)) (memq mnem '(b bl)))))
-    (if (memq (ast-label-reloc l) elf-only-relocations)
-        (format "Mach-O 没有 :~a: 的对应重定位 (只有 ELF 有); 这一行只能输出 GNU/ELF 写法"
-                (ast-label-reloc l))
-        (format "Mach-O 不收 ~a 的 ~a (带加数的符号只有 @PAGE、@PAGEOFF 与 b/bl 可用)"
-                mnem (ast->string l)))))
+               [bad (in-value
+                     (let ([reloc (ast-label-reloc l)])
+                       (if (memq reloc elf-only-relocations)
+                           (format "Mach-O 没有 :~a: 的对应重定位 (只有 ELF 有); 这一行只能输出 GNU/ELF 写法" reloc)
+                           (or (position-violation reloc) (addend-violation l)))))]
+               #:when bad)
+    bad))
 
 ;; Mach-O 没有对应写法的 (:abs_g0:、:tprel_lo12: ... 只有 ELF 有) 报错
 (define (reloc->apple-suffix reloc)

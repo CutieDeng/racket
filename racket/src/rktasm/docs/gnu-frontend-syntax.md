@@ -465,11 +465,26 @@ ldr  x0, [x0, :got_lo12:symbol]
 | `:got_lo12:sym` | `GOTPAGEOFF` | `:got_lo12:sym` | `_sym@GOTPAGEOFF` |
 | `adrp x0, sym`（不写修饰） | `PAGE` | `sym` | `_sym@PAGE` |
 
-Apple 写法的输入（`sym@PAGE`、`sym@PAGEOFF`、`sym@GOTPAGE`、`sym@GOTPAGEOFF`）同样收。`adrp x0, sym` 在 GNU 写法里就是页重定位，读成 `PAGE`（原先 Apple 输出成 `adrp x0, _sym`，clang 拒）。
+Apple 写法的输入（`sym@PAGE`、`sym@PAGEOFF`、`sym@GOTPAGE`、`sym@GOTPAGEOFF`）同样收。`adrp x0, sym` 在 GNU 写法里就是页重定位，读成 `PAGE`（原先 Apple 输出成 `adrp x0, _sym`，clang 拒）。`:pg_hi21:` 是 GNU as 的写法（clang 不收），收下后输出不写修饰（两者都收）。`:lo12_nc:`、`:got_lo12_nc:`、`:page:`、`:gotpage:`、`:gotpageoff:` 两个汇编器都不认识，报错。
 
-**只有 ELF 有的修饰**：`:pg_hi21_nc:`、`:abs_g0:`…`:abs_g3:`（含 `_nc`、`_s`）、`:prel_g0:`…、`:tprel_*:`、`:dtprel_*:`、`:gottprel*:`、`:tlsdesc*:`、`:gotpage_lo15:`，原样输出到 GNU/ELF；Apple 输出报错（Mach-O 没有对应重定位）。每种修饰只能写在 clang 与 GNU as 都收的位置（ADRP、ADD 立即数、LDR/STR/PRFM 无符号偏移、MOVZ/MOVK/MOVN 的 64/32 位、LDR 字面量，逐个对拍定的表，见 `grammar/util/check.rkt` 的 `relocation-positions`），写错位置时校验报错；MOVZ/MOVK/MOVN 的修饰自带移位，不能再写 `lsl`。
+**只有 ELF 有的修饰**：`:pg_hi21_nc:`、`:abs_g0:`…`:abs_g3:`（含 `_nc`、`_s`）、`:prel_g0:`…、`:tprel_*:`、`:dtprel_*:`、`:gottprel*:`、`:tlsdesc*:`、`:gotpage_lo15:`，原样输出到 GNU/ELF；Apple 输出报错（Mach-O 没有对应重定位）。
 
-**加数** `sym+8`、`sym - 0x10`、`#:lo12:sym+8`、`sym@PAGEOFF+8`：外部符号与数据标号（函数外定义的）的加数由链接器加，原样输出（含 `.quad tbl+2` 一类数据）。Apple 输出只有 `@PAGE+N`、`@PAGEOFF+N` 与 `b`/`bl sym+N` 汇编得过，其余（`@GOTPAGE+N`、`adr`/LDR 字面量带加数）报错。
+**位置**：每种修饰只能写在 clang（`llvm-mc -filetype=obj`，不生成目标文件看不到 fixup 错误）与 GNU as 都收的位置，逐个修饰 × 位置（访存按宽度细分）对拍定的表见 `grammar/util/check.rkt` 的 `relocation-positions`，数据在 `test/fixtures/relocation-oracle-elf.tsv`：
+
+| 修饰 | 位置 |
+|---|---|
+| `:lo12:` | ADD 立即数（32/64 位，可 `lsl #12`）、LDR/STR/PRFM 无符号偏移的各宽度 |
+| `:got:`、`:gottprel:`、`:tlsdesc:` | ADRP；PC 相对的 LDR/LDRSW/PRFM 字面量（各宽度）、CBZ/CBNZ、TBZ/TBNZ |
+| `:got_lo12:`、`:gotpage_lo15:`、`:gottprel_lo12:` | 只限 8 字节访问：X、D 寄存器的 LDR/STR 与 PRFM（W/B/H/S/Q clang 报 fixup 错） |
+| `:tlsdesc_lo12:` | ADD 立即数；8 字节访问 |
+| `:tprel_lo12*:`、`:dtprel_lo12*:` | ADD 立即数；LDR/STR/PRFM 除 Q 之外 |
+| `:abs_g*:`、`:prel_g*:`、`:tprel_g*:` 一类 | MOVZ/MOVN/MOVK（按段数与 `_s`/`_nc` 限 64/32 位）；`mov` 别名不行（GNU as 拒） |
+
+写错位置时校验报错；MOVZ/MOVK/MOVN 的修饰自带移位，不能再写 `lsl`。
+
+**Apple 输出更窄**（clang 汇编且 Xcode ld 链接都过，`test/fixtures/relocation-oracle-apple.tsv`）：`@PAGE`、`@GOTPAGE` 只用于 ADRP；`@PAGEOFF` 用于 ADD 时只能是 64 位且不带 `lsl`，不能用于 PRFM（ld 拒）；`@GOTPAGEOFF` 只用于 `ldr Xt`（ld 改写 GOT 装载只认它）。不满足时 Apple 输出报错（带源码行号）。`b`/`bl` 带 `@PAGE` 一类修饰 Mach-O 的 clang 忽略修饰照收，rktasm 拒。
+
+**加数** `sym+8`、`sym - 0x10`、`#:lo12:sym+8`、`sym@PAGEOFF+8`：外部符号与数据标号（函数外定义的）的加数由链接器加，原样输出（含 `.quad tbl+2` 一类数据）。Apple 输出只有 `@PAGE+N`、`@PAGEOFF+N` 与 `b`/`bl sym+N` 可带加数，N 在 1 到 2^23−1（负数 clang 汇编得过而 ld 全拒；≥2^23 clang 报 addend too big），LDR/STR 的 `@PAGEOFF+N` 的 N 还要是访问字节数的倍数（ld 报 fixup 错）；其余（`@GOTPAGE+N`、`adr`/LDR 字面量带加数）报错。
 
 **带引号的名字** `"foo bar"`：引用、`.extern`、`.globl` 里都收，输出照样加引号（Apple 为 `"_foo bar"`）。
 

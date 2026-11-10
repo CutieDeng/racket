@@ -201,7 +201,7 @@
                     "fmov d0, #0.5" "and x0, x1, #0xff"
                     ;; Apple 写法的重定位输入 (C 组之后一度被拒)
                     "adrp x0, sym@PAGE" "add x0, x0, sym@PAGEOFF" "adrp x1, sym@GOTPAGE"
-                    "ldr x1, [x1, sym@GOTPAGEOFF]" "add x0, x0, #:lo12_nc:sym")])
+                    "ldr x1, [x1, sym@GOTPAGEOFF]")])
        (check-true (validates? l) l)))
 
    (test-case "拒"
@@ -213,6 +213,8 @@
                     "prfw #16, p0, [x0]" "uxtb x0, x1" "ld2d {z0.d, z1.d}, p0/z, [x0, #1, mul vl]"
                     "dup v0.4s, v1.s[4]" "ins v0.s[4], w0" "msr daifset, #16" "fmov d0, #0.1"
                     "fmov z0.s, #0.1" "ptrue p0.s, #32" "chkfeat x0"
+                    ;; 两个汇编器都不认识的修饰 (评审 2 V-14, ceb10f42ba 当 :lo12: 的别名收)
+                    "add x0, x0, #:lo12_nc:sym" "ldr x0, [x0, #:got_lo12_nc:sym]"
                     "ld1 {v0.4s-v1.2d}, [x0]" "and x0, x1, #:lo12:s" "ldr x31, [x0]"
                     "mrrs xzr, x5, ttbr0_el1" "zero {za5.s}" "ldr x0, [x0, #8]!" "ldp x0, x0, [x1]"
                     "stxr w0, x0, [x1]" "cpyp [x0]!, [x0]!, x2!" "mrrs x0, x1, midr_el1"
