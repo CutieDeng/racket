@@ -8,10 +8,11 @@
 ;; z 按 128 位 q 存取 (VL > 128 时丢高位), 谓词当 GPR 存取 (评审 1 R5-8)。
 ;;
 ;; 布局: 定长溢出区 (S 字节, 由 `sub sp, sp, #S` 预留, 位于 [fp-S, fp)) 之下再用
-;; `addvl sp, sp, #-K` 预留 K 个 VL; 记 B = fp - S:
-;;   z 槽 j (0 起):  [B - (j+1)·VL, B - j·VL)      ldr/str z, [Xb, #-(j+1), mul vl]
-;;   p 槽 k (0 起):  z 槽之下, 以 PL = VL/8 为单位    ldr/str p, [Xb, #-(8·nz + k + 1), mul vl]
-;; K = nz + ⌈np/8⌉。立即数范围 [-256, 255] (z 以 VL、p 以 PL 计)。addvl 的立即数范围
+;; `addvl sp, sp, #-K` 预留 K 个 VL; 记 B = fp - S, u = 用户按 [x29, #-k, mul vl] 用的
+;; VL 个数 (评审 2 R-12: 原先不计, 用户的 z 局部量与 z 槽 0 同址):
+;;   z 槽 j (0 起):  [B - (u+j+1)·VL, B - (u+j)·VL)   ldr/str z, [Xb, #-(u+j+1), mul vl]
+;;   p 槽 k (0 起):  z 槽之下, 以 PL = VL/8 为单位       ldr/str p, [Xb, #-(8·(u+nz) + k + 1), mul vl]
+;; K = u + nz + ⌈np/8⌉。立即数范围 [-256, 255] (z 以 VL、p 以 PL 计)。addvl 的立即数范围
 ;; [-32, 31], K 超出时拆成几条 (原先写成一条 addvl sp, sp, #-44, 两个汇编器都拒)。
 
 (require racket/list
@@ -64,12 +65,13 @@
 (define (sve-units nz np)
   (+ nz (quotient (+ np 7) 8)))
 
-;; ldr/str 可伸缩值: op 'ldr | 'str; temp: 临时寄存器号; base: 地址寄存器号 (Xb = fp - S)
-(define (sve-access-instruction op slot temp nz base loc)
+;; ldr/str 可伸缩值: op 'ldr | 'str; temp: 临时寄存器号; base: 地址寄存器号 (Xb = fp - S);
+;; skip: 槽之上用户占用的 VL 个数 (u)
+(define (sve-access-instruction op slot temp nz base loc #:skip [skip 0])
   (define imm
     (case (sve-slot-kind slot)
-      [(z) (- (add1 (sve-slot-index slot)))]
-      [(p) (- (+ (* 8 nz) (sve-slot-index slot) 1))]))
+      [(z) (- (+ skip (sve-slot-index slot) 1))]
+      [(p) (- (+ (* 8 (+ skip nz)) (sve-slot-index slot) 1))]))
   (unless (<= -256 imm)
     (error 'sve-spill "可伸缩溢出槽过多: ~a 槽偏移 ~a 超出 [-256, 255]" (sve-slot-kind slot) imm))
   (ast-ins op #f

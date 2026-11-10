@@ -1,10 +1,21 @@
 #lang racket/base
 
 ;; ============================================================
-;; pipeline/util/regalloc/teardown-split.rkt - 拆帧之后的值 (预分配, 纯)
+;; pipeline/util/regalloc/frame-split.rkt - 建帧之前、拆帧之后的值 (预分配, 纯)
 ;; ============================================================
 ;;
-;; 恢复了 x29 的 load! (.restore all、列表里有 x29/fp) 拆了帧: 之后按 x29 寻址的溢出槽已不在
+;; 溢出槽按 x29 寻址, 只在建帧点 (mov fp, sp 或 .frame) 与拆帧点之间成立。两侧之外的值
+;; 不能溢出, 跨过边界的值在边界处复制一份, 边界内外各用各的虚拟寄存器。
+;;
+;; 建帧点 (评审 2 R-11): 原先建帧点之前的值也可以溢出, 溢出代码按调用方的 x29 寻址,
+;; 写进调用方的帧 (.save all; mov x.p, x0; mov x.o, x1; mov fp, sp 段错误)。
+;;   - 跨过建帧点的虚拟寄存器在建帧点之后复制一份 (mov v', v), 之后 (入口块的其余部分与
+;;     其他块) 改用 v';
+;;   - 建帧点之前出现的虚拟寄存器不能溢出。
+;; 建帧点按 fn-entry-frame-pointer? 的判定 (重写器用它选按 x29 溢出的策略) 取入口块里第一
+;; 条 mov fp, sp 或 .frame。入口块是跳转目标 (有前驱) 时不分割: 建帧点之前的代码会再次执行。
+;;
+;; 拆帧点: 恢复了 x29 的 load! (.restore all、列表里有 x29/fp) 拆了帧: 之后按 x29 寻址的溢出槽已不在
 ;; 本函数的帧里, callee-saved 也已换回调用方的值 (评审 2 U-3/R-10: 原先跨 .restore all 的
 ;; 值分到 x19 返回调用方的 x19; 或者溢出, 重新装载 ldr x16, [x29, #-8] 读调用方的帧)。
 ;;   - 跨过拆帧点的虚拟寄存器在拆帧点之前复制一份 (mov v', v), 之后改用 v': v' 只活在拆帧点
@@ -21,11 +32,15 @@
          "../../../parser/util/ast.rkt"
          "../../../semantic/util/control-flow.rkt"
          "../../../semantic/util/use-def.rkt"
+         (only-in "../../../semantic/util/frame-pointer.rkt"
+                  fn-entry-frame-pointer? frame-pointer-mov? frame-directive?)
          "types.rkt"
          "liveness.rkt"
          "value-width.rkt")
 
-(provide split-across-teardown
+(provide split-across-setup
+         setup-head-vregs
+         split-across-teardown
          teardown-tail-vregs)
 
 ;; 恢复 x29 的 load!
@@ -140,3 +155,81 @@
           (define-values (ds us) (vrefs st))
           (append ds us acc))
         acc)))
+
+;; ------------------------------------------------------------
+;; 建帧点
+;; ------------------------------------------------------------
+
+;; 入口块里建帧点的下标; 不按 x29 溢出 (fn-entry-frame-pointer? 不成立) 或入口块有前驱时 #f
+(define (setup-index fn)
+  (define entry (fn-entry-block fn))
+  (and entry
+       (fn-entry-frame-pointer? fn)
+       (null? (fn-predecessors fn (basic-block-id entry)))
+       (index-where (pvector->list (basic-block-instructions entry))
+                    (lambda (st) (or (frame-pointer-mov? st) (frame-directive? st))))))
+
+(define (split-across-setup fn)
+  (define k (setup-index fn))
+  (cond
+    [(not k) fn]
+    [else
+     (define entry (fn-entry-block fn))
+     (define entry-key (bb-id-val (basic-block-id entry)))
+     (define instrs (pvector->list (basic-block-instructions entry)))
+     (define before (take instrs k))
+     (define setup (list-ref instrs k))
+     (define after (drop instrs (add1 k)))
+     (define before-vregs
+       (remove-duplicates
+        (for*/list ([st (in-list before)]
+                    [r (in-list (let-values ([(ds us) (vrefs st)]) (append ds us)))])
+          r)))
+     ;; 建帧点之后活着的虚拟寄存器: 入口块活出的, 按入口块其余部分向后推
+     (define liveness (analyze-liveness fn))
+     (define index-reg (fn-liveness-index-reg liveness))
+     (define live-out
+       (for*/list ([i (in-intbits (get-live-out liveness (basic-block-id entry)))]
+                   [r (in-value (pvector-ref index-reg i))]
+                   #:when (reg-id-virtual? r))
+         r))
+     (define live-after-setup
+       (for/fold ([live live-out]) ([st (in-list (reverse after))])
+         (define-values (ds us) (vrefs st))
+         (remove-duplicates (append us (remove* ds live)))))
+     (define crossing (filter (lambda (r) (member r live-after-setup)) before-vregs))
+     (cond
+       [(null? crossing) fn]
+       [else
+        (define widths (fn-fpr-value-widths fn))
+        (define renames
+          (for/list ([r (in-list crossing)] [n (in-naturals 1)])
+            (cons r (string->symbol (format "~a$fs~a" (reg-id-id r) n)))))
+        (define (rename-all st)
+          (for/fold ([st st]) ([rn (in-list renames)])
+            (rename-vreg st (reg-id-class (car rn)) (reg-id-id (car rn)) (cdr rn))))
+        (define copies
+          (for/list ([rn (in-list renames)])
+            (copy-ins (reg-id-class (car rn)) (hash-ref widths (reg-id-id (car rn)) #f)
+                      (cdr rn) (reg-id-id (car rn)) (ast-srcloc setup))))
+        (define new-blocks
+          (for/fold ([blocks (asm-function-blocks fn)])
+                    ([kv (in-intmap-pairs (asm-function-blocks fn))])
+            (define block (cdr kv))
+            (define new-instrs
+              (if (equal? (car kv) entry-key)
+                  (append before (list setup) copies (map rename-all after))
+                  (map rename-all (pvector->list (basic-block-instructions block)))))
+            (intmap-set blocks (car kv)
+                        (struct-copy basic-block block [instructions (list->pvector new-instrs)]))))
+        (struct-copy asm-function fn [blocks new-blocks])])]))
+
+;; 建帧点之前出现的虚拟寄存器 (不能溢出)
+(define (setup-head-vregs fn)
+  (define k (setup-index fn))
+  (if k
+      (remove-duplicates
+       (for*/list ([st (in-list (take (pvector->list (basic-block-instructions (fn-entry-block fn))) k))]
+                   [r (in-list (let-values ([(ds us) (vrefs st)]) (append ds us)))])
+         r))
+      '()))

@@ -24,6 +24,9 @@
 ;;   wide     32 个 z 值, w_i = v_i + v_(i+1) 全部活到最后 (movprfx 的目的也溢出)
 ;;   wide 40  溢出区 44 个 VL, 超出 addvl 的立即数 [-32, 31]: 拆成几条 (原先 addvl sp, sp,
 ;;            #-44, 汇编器拒)
+;;
+;; 评审 2 R-12: 用户自己 addvl sp, sp, #-1 并按 [x29, #-1, mul vl] 放一个 z 局部量, 同时 40
+;; 个 z 值溢出; 原先 z 槽 0 与用户局部量同址 (lan-150 上 200/200 错)。
 
 (require rackunit
          rackunit/text-ui
@@ -204,8 +207,47 @@ int main(void){
 C
    ))
 
+(define (user-zlocal-source n)
+  (string-append
+   (p ".asmp.function k export") (p "k:") (p "  .save all") (p "  mov fp, sp")
+   (p "  addvl sp, sp, #-1") (p "  ldr z0, [x2]") (p "  str z0, [x29, #-1, mul vl]")
+   (p "  ptrue p0.d") (p "  mov x.p, x0")
+   (string-append* (for/list ([i n]) (string-append (p "  ld1d {z.v~a.d}, p0/z, [x.p]" i) (p "  incb x.p"))))
+   (p "  mov z.s.d, z.v0.d")
+   (string-append* (for/list ([i (in-range 1 n)]) (string-append (p "  lsl z.s.d, z.s.d, #1") (p "  add z.s.d, z.s.d, z.v~a.d" i))))
+   (p "  st1d {z.s.d}, p0, [x1]")
+   (p "  ldr z0, [x29, #-1, mul vl]") (p "  str z0, [x3]") (p "  addvl sp, sp, #1")
+   (p "  .restore all") (p "  ret") (p ".asmp.end_function")))
+
+(define (user-zlocal-harness n)
+  (string-append
+   "#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\n"
+   (format "#define N ~a\n" n)
+   "extern uint64_t svlb(void);\nextern void call_k(const uint64_t *in, uint64_t *out, const uint64_t *src, uint64_t *dst);\n"
+   wrapper
+   #<<C
+int main(void){
+  int L = (int)(svlb()/8); static uint64_t in[N*32]; uint64_t out[32], src[32], dst[32]; uint64_t s=0x9e3779b97f4a7c15ULL; long bad=0;
+  if(L > 32) return 2;
+  for(int t=0;t<200;t++){
+    for(int i=0;i<N*L;i++){ s^=s<<13; s^=s>>7; s^=s<<17; in[i]=s; }
+    for(int l=0;l<L;l++){ s^=s<<13; s^=s>>7; s^=s<<17; src[l]=s; dst[l]=0; }
+    call_k(in,out,src,dst);
+    for(int l=0;l<L;l++){
+      uint64_t a = in[l]; for(int i=1;i<N;i++) a = (a<<1) + in[i*L+l];
+      if(out[l]!=a) bad++;
+      if(dst[l]!=src[l]){ if(bad<3) fprintf(stderr,"lane %d local %llx want %llx\n",l,(unsigned long long)dst[l],(unsigned long long)src[l]); bad++; }
+    }
+  }
+  printf("lanes=%d bad=%ld/%d\n",L,bad,400*L); return bad!=0;
+}
+
+C
+   ))
+
 (define cases
   (list (list "movprfx z, p/m, z" movprfx-source movprfx-harness)
+        (list "用户 z 局部量与 z 溢出" (user-zlocal-source 40) (user-zlocal-harness 40))
         (list "movprfx 与溢出: chain" (movprfx-spill-source 40 #f) (movprfx-spill-harness 40 #f))
         (list "movprfx 与溢出: wide" (movprfx-spill-source 32 #t) (movprfx-spill-harness 32 #t))
         (list "溢出区 44 个 VL" (movprfx-spill-source 40 #t) (movprfx-spill-harness 40 #t))

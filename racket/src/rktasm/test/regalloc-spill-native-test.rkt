@@ -107,17 +107,27 @@ C
           n nv))
 
 ;; n 个 GPR 值做 3 轮 madd 链 (gen_gpr): 函数 ABI、保存方式、手写序言、FP 相对局部量可选
+;; 评审 2: mid-save? 在循环之后插一段中途的 .save x2 / .restore x2 (R-9; 第三个参数 x2,
+;; gpr-harness #:mid-save?); late-frame? 把建帧放在 mov x.p, x0 / mov x.o, x1 之后 (R-11);
+;; fp-computed? 用 sub x.b, x29, #32 算出的指针在 x29 之下存输出指针, 最后读回来用 (R-12)
 (define (gpr-source n #:name [name "gf"] #:abi [abi "aapcs64"] #:export? [export? #t]
                     #:save [save "all"] #:manual? [manual? #f] #:fp-local? [fp-local? #f]
-                    #:frame [frame "mov fp, sp"] #:alloca? [alloca? #f])
+                    #:frame [frame "mov fp, sp"] #:alloca? [alloca? #f]
+                    #:mid-save? [mid-save? #f] #:late-frame? [late-frame? #f] #:fp-computed? [fp-computed? #f])
   (define (p fmt . a) (string-append (apply format fmt a) "\n"))
+  (define out (if fp-computed? "x.oc" "x.o"))
   (string-append
    (p ".asmp.function ~a abi=~a~a" name abi (if export? " export" "")) (p "~a:" name)
    (if manual?
        (string-append (p "  stp x29, x30, [sp, #-16]!") (p "  mov x29, sp")
                       (string-append* (for/list ([i (in-range 19 29 2)]) (p "  stp x~a, x~a, [sp, #-16]!" i (add1 i)))))
-       (string-append (p "  .save ~a" save) (p "  ~a" frame)))
+       (string-append (p "  .save ~a" save) (if late-frame? "" (p "  ~a" frame))))
    (p "  mov x.p, x0") (p "  mov x.o, x1")
+   (if late-frame? (p "  ~a" frame) "")
+   (if fp-computed?
+       (string-append (p "  sub sp, sp, #32") (p "  sub x.b, x29, #32")
+                      (p "  stp x.o, x.o, [x.b]") (p "  stp x.o, x.o, [x.b, #16]"))
+       "")
    (if alloca? (string-append (p "  mov x9, #64") (p "  .alloca x9") (p "  str x.o, [sp]")) "")
    (if fp-local? (string-append (p "  sub sp, sp, #16") (p "  str x1, [x29, #-8]")) "")
    (string-append* (for/list ([i (in-range 0 n 2)]) (p "  ldp x.a~a, x.a~a, [x.p, #~a]" i (add1 i) (* 8 i))))
@@ -129,7 +139,17 @@ C
        (p "  add x.a~a, x.a~a, x.t, lsl #1" i i))))
    (p "  and x.idx, x.a0, #7") (p "  ldr x.m, [x.p, x.idx, lsl #3]") (p "  eor x.a1, x.a1, x.m")
    (p "  subs x.k, x.k, #1") (p "  b.ne loop")
-   (string-append* (for/list ([i (in-range 0 n 2)]) (p "  stp x.a~a, x.a~a, [x.o, #~a]" i (add1 i) (* 8 i))))
+   (if mid-save?
+       (string-append (p "  .save x2") (p "  mov x2, #77") (p "  add x.a2, x.a2, x2") (p "  .restore x2")
+                      (p "  add x.a3, x.a3, x2"))
+       "")
+   (if fp-computed?
+       (string-append (p "  ldp x.r1, x.r2, [x.b]") (p "  ldp x.r3, x.r4, [x.b, #16]")
+                      (p "  eor x.r5, x.r1, x.r2") (p "  eor x.r3, x.r3, x.r4") (p "  orr x.r5, x.r5, x.r3")
+                      (p "  add x.oc, x.r5, x.r1"))
+       "")
+   (string-append* (for/list ([i (in-range 0 n 2)]) (p "  stp x.a~a, x.a~a, [~a, #~a]" i (add1 i) out (* 8 i))))
+   (if fp-computed? (p "  add sp, sp, #32") "")
    (if fp-local?
        (string-append (p "  ldr x.oo, [x29, #-8]") (p "  ldr x.q, [x.oo]") (p "  str x.q, [x.oo]")
                       (p "  add sp, sp, #16"))
@@ -147,12 +167,13 @@ C
 
 (define all-callee-saved "x19, x20, x21, x22, x23, x24, x25, x26, x27, x28, x29, x30")
 
-(define (gpr-harness n)
+(define (gpr-harness n #:mid-save? [mid-save? #f])
   (format #<<C
 #include <stdint.h>
 #include <stdio.h>
 #define N ~a
-void gf(const uint64_t *in, uint64_t *out);
+#define MID ~a
+void gf(const uint64_t *in, uint64_t *out, uint64_t x2);
 int main(void){
   uint64_t in[N], out[N], a[N]; uint64_t s=0x9e3779b97f4a7c15ULL; long bad=0;
   for(int t=0;t<2000;t++){
@@ -161,14 +182,15 @@ int main(void){
       for(int i=0;i<N;i++){ uint64_t tt = a[(i+1)%N]*a[(i+2)%N] + a[(i+3)%N]; a[i] += tt<<1; }
       uint64_t m = in[a[0]&7]; a[1]^=m;
     }
-    gf(in,out);
+    if(MID){ a[2] += 77; a[3] += 5; }
+    gf(in,out,5);
     for(int i=0;i<N;i++) if(out[i]!=a[i]){ if(bad<3) fprintf(stderr,"t=%d i=%d got %llx want %llx\n",t,i,(unsigned long long)out[i],(unsigned long long)a[i]); bad++; }
   }
   printf("bad=%ld\n",bad); return bad!=0;
 }
 
 C
-          n))
+          n (if mid-save? 1 0)))
 
 ;; CASP 的两对与 MUL 按 .H 元素的 Vm (V0-V15) 用虚拟寄存器, 压力下分配 (评审 1 R1-11)
 (define casp-source
@@ -664,7 +686,15 @@ C
     (list "CASP 用虚拟寄存器" casp-source casp-harness)
     (list "MUL 按 .H 元素 (Vm 为 V0-V15) 用虚拟寄存器" mulh-source mulh-harness)
     (list "跨调用的值不放在被调方会写的 x16/x17 (omul 调 aapcs64)" (clobber-source 11) (clobber-harness 11))
-    (list "leaf ABI 不改 x29 n=17" (leaf-source 17) (leaf-harness 17)))))
+    (list "leaf ABI 不改 x29 n=17" (leaf-source 17) (leaf-harness 17))
+    ;; 评审 2 R-9: 中途的 .save x2/.restore x2 原先存进溢出区、且还回溢出区 (sp 多还一次)
+    (list "中途的 .save/.restore 与溢出 n=30" (gpr-source 30 #:mid-save? #t) (gpr-harness 30 #:mid-save? #t))
+    (list "中途的 .save/.restore 与溢出, .frame n=30" (gpr-source 30 #:mid-save? #t #:frame ".frame")
+          (gpr-harness 30 #:mid-save? #t))
+    ;; 评审 2 R-11: 建帧之前的值原先也溢出, 按调用方的 x29 寻址
+    (list "建帧在两条 mov 之后 n=30" (gpr-source 30 #:late-frame? #t) (gpr-harness 30))
+    ;; 评审 2 R-12: 算出的 x29 之下的指针所指的局部量原先不计入, 与溢出槽重叠
+    (list "x29 之下按算出的指针用局部量 n=30" (gpr-source 30 #:fp-computed? #t) (gpr-harness 30)))))
 
 (define (native-macos-aarch64?)
   (and (eq? (system-type 'os) 'macosx)

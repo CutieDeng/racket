@@ -19,7 +19,7 @@
          (only-in "../util/regalloc/abi-infer.rkt" function-abi-info-declared-abi)
          "../util/regalloc/loop-analysis.rkt"
          "../util/regalloc/remat-split.rkt"
-         "../util/regalloc/teardown-split.rkt"
+         "../util/regalloc/frame-split.rkt"
          "../../semantic/util/control-flow.rkt"
          "../../semantic/util/use-def.rkt"
          "../../semantic/util/validate.rkt"
@@ -154,10 +154,12 @@
   ;; 消除溢出、让基址指针自然驻留 callee-saved。无候选时原样返回。
   (set! fn (split-remat-loads fn))
 
-  ;; 0.6 拆帧 (恢复 x29 的 .restore) 之后的值: 跨过拆帧点的复制一份, 之后用到的不能溢出
-  ;; (teardown-split.rkt; 评审 2 U-3/R-10)
-  (set! fn (split-across-teardown fn))
-  (define no-spill (teardown-tail-vregs fn))
+  ;; 0.6 溢出槽按 x29 寻址, 只在建帧点与拆帧点之间成立: 跨过边界的值复制一份, 建帧之前、
+  ;; 拆帧之后用到的不能溢出 (frame-split.rkt; 评审 2 R-11、U-3/R-10)
+  (set! fn (split-across-teardown (split-across-setup fn)))
+  (define no-spill-head (setup-head-vregs fn))
+  (define no-spill-tail (teardown-tail-vregs fn))
+  (define no-spill (append no-spill-head no-spill-tail))
 
   (define abi (pipeline-config-abi config))
   ;; 被调方契约: 驱动给的 (构建里的函数、.asmp.extern abi=、平台 AAPCS64); 没给时按
@@ -228,10 +230,15 @@
         (allocate-all-registers mig #:abi effective-abi)))
     (define alloc-result (merge-alloc-results multi-result))
     (define spilled (alloc-result-spilled alloc-result))
-    (let ([bad (for/list ([r (in-pvector spilled)] #:when (member r no-spill)) (reg-id-id r))])
+    (let ([bad (for/list ([r (in-pvector spilled)] #:when (member r no-spill-tail)) (reg-id-id r))])
       (unless (null? bad)
         (error 'run-regalloc-pipeline
                "函数 ~a: 拆帧 (.restore 恢复 x29) 之后寄存器不够, ~a 要溢出, 但帧已拆、没有溢出槽"
+               (asm-function-name fn) bad)))
+    (let ([bad (for/list ([r (in-pvector spilled)] #:when (member r no-spill-head)) (reg-id-id r))])
+      (unless (null? bad)
+        (error 'run-regalloc-pipeline
+               "函数 ~a: 建帧 (mov fp, sp / .frame) 之前寄存器不够, ~a 要溢出, 但溢出槽按 x29 寻址, 帧还没建"
                (asm-function-name fn) bad)))
     (define current-fn/debug
       (attach-debug-reg-map current-fn alloc-result effective-abi iter))

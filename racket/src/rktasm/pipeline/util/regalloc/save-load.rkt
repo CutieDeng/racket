@@ -35,6 +35,7 @@
          "physical-regs.rkt"
          "spill-config.rkt"
          (only-in "sve-spill.rkt" sve-adjust-instructions)
+         "save-points.rkt"
          racket/intbits
          racket/omap
          racket/pvector
@@ -97,9 +98,18 @@
 (define (make-imm n)
   (ast-imm n no-srcloc))
 
-;; 构建 [sp, #offset] 寻址
+;; 保存槽的寻址基址: (cons 基址寄存器 偏差), 槽 off 在 [基址, #off + 偏差]。首个 save! 与
+;; 结尾 load! 处 sp 就是保存区底; 中途的 save!/load! 在建帧点之后按 x29 (评审 2 R-9:
+;; 溢出区预留在建帧点之后, 原先按 [sp, #off] 存进了溢出区), 见 mid-slot-base
+(define current-slot-base (make-parameter (cons sp-reg 0)))
+
+;; 构建保存槽寻址 [基址, #offset]; 前/后变址 (分配、释放保存区) 总是 sp
 (define (make-sp-mem offset [mode 'offset])
-  (ast-mem sp-reg (make-imm offset) mode #f #f no-srcloc))
+  (define base+bias (if (memq mode '(pre post)) (cons sp-reg 0) (current-slot-base)))
+  (when (and (eq? mode 'sve-vl) (not (zero? (cdr base+bias))))
+    (error 'save-load "中途的 .save/.restore 存取 z/谓词: 帧指针不在保存区底 (差 ~a 字节), 按 VL 的偏移表示不了"
+           (- (cdr base+bias))))
+  (ast-mem (car base+bias) (make-imm (+ offset (cdr base+bias))) mode #f #f no-srcloc))
 
 ;; 构建指令
 (define (make-ins op operands)
@@ -165,6 +175,7 @@
    resolved-regs      ; hash[(cons bb-id-val ins-idx) → (listof reg-key)] - 已解析的寄存器
    frame?             ; boolean - 函数是否用 .frame 建立帧指针 (x29)
    alloca?            ; boolean - 函数是否用 .alloca 做变长栈分配
+   frame-setup        ; frame-setup-info | #f - 建帧点 (save-points.rkt), 中途的 save!/load! 用
    errors)            ; (listof string)
   #:transparent)
 
@@ -313,41 +324,14 @@
          (let ([sp (car save-points)])
            (cons (first sp) (second sp)))))
 
-  ;; 出口块集合
-  ;; exit-bb-set : hash[bb-val → #t]
-  (define exit-bb-set
-    (for/hash ([blk (in-list (fn-exit-blocks fn))])
-      (values (bb-id-val (basic-block-id blk)) #t)))
-
-  ;; 每个出口块中最后一个 load! 点
-  ;; last-load-per-exit : hash[bb-val → (list bb idx reg-keys)]
-  (define last-load-per-exit
-    (for/fold ([h (hash)])
-              ([lp (in-list load-points)])
-      (define bb-val (first lp))
-      (define idx (second lp))
-      (if (not (hash-ref exit-bb-set bb-val #f))
-          h
-          (let ([old (hash-ref h bb-val #f)])
-            (if (or (not old) (> idx (second old)))
-                (hash-set h bb-val lp)
-                h)))))
-
-  ;; 需要释放栈的 load! 点列表
+  ;; 需要释放栈的 load! (每个出口块里最后一个; 与重写器还回溢出区共用, save-points.rkt)
+  ;; dealloc-load-locs : hash[(cons bb-val idx) → #t]
+  (define dealloc-load-locs (epilogue-load-locs fn))
   ;; dealloc-load-points : (listof (list bb idx reg-keys))
   (define dealloc-load-points
-    (if (positive? (hash-count last-load-per-exit))
-        (hash-values last-load-per-exit)
-        ;; 回退：若 CFG 未识别到出口 load!，至少保证最后一个 load! 释放一次
-        (if (pair? load-points)
-            (list (last load-points))
-            '())))
-
-  ;; 需要释放栈的 load! 位置集合
-  ;; dealloc-load-locs : hash[(cons bb-val idx) → #t]
-  (define dealloc-load-locs
-    (for/hash ([lp (in-list dealloc-load-points)])
-      (values (cons (first lp) (second lp)) #t)))
+    (for/list ([lp (in-list load-points)]
+               #:when (hash-ref dealloc-load-locs (cons (first lp) (second lp)) #f))
+      lp))
 
   ;; 4. 栈平衡检查 (仅警告)
   (define balance-warnings
@@ -358,6 +342,7 @@
                      all-expansion
                      resolved-map
                      frame? alloca?
+                     (frame-setup fn)
                      balance-warnings))
 
 ;; 解析寄存器列表到 reg-key 列表
@@ -873,10 +858,23 @@
       (define new-block
         (expand-block block bb-val slot-table total-size sve-slots
                       first-save load-locs all-expansion resolved-regs
-                      frame? alloca? config))
+                      frame? alloca? (save-load-context-frame-setup context) config))
       (intmap-set blocks bb-val new-block)))
 
   (struct-copy asm-function fn [blocks new-blocks]))
+
+;; 中途 (非首个 save!、非结尾 load!) 位置 (bb-val, i) 的保存槽基址: 建帧点之后按 x29 (x29 =
+;; 保存区底 + 建帧时 sp 的偏移 f, 槽在 [x29, #off - f]); 建帧点之前或没有建帧点时按 sp
+(define (mid-slot-base setup bb-val i ins)
+  (define loc (and setup (frame-setup-info-loc setup)))
+  (cond
+    [(and loc (or (not (equal? bb-val (car loc))) (> i (cdr loc))))
+     (define f (frame-setup-info-sp-offset setup))
+     (unless f
+       (error 'save-load "~a: 中途的 .save/.restore 在建帧之后, 但建帧时 sp 相对保存区底的位置不确定 (首个 .save 与 mov fp, sp / .frame 之间改了 sp)"
+              (format-srcloc (ast-srcloc ins))))
+     (cons fp-reg (- f))]
+    [else (cons sp-reg 0)]))
 
 ;; 寄存器种类 -> 保存的类: z 按 VL 存 (sve-z), 谓词 (p 与 pn) 按 PL 存 (sve-p), 其余同寄存器堆
 ;; (原先 pn 落 else 'gpr, .save pn8 生成 str x8; 评审 1 R3-7)
@@ -898,7 +896,7 @@
 ;; 展开单个基本块
 (define (expand-block block bb-val slot-table total-size sve-slots
                       first-save load-locs all-expansion resolved-regs
-                      frame? alloca? config)
+                      frame? alloca? setup config)
   (define instructions (basic-block-instructions block))
 
   (define new-instructions
@@ -918,7 +916,8 @@
                 (= (car first-save) bb-val)
                 (= (cdr first-save) i)))
 
-         (parameterize ([current-generated-loc (ast-srcloc ins)])
+         (parameterize ([current-generated-loc (ast-srcloc ins)]
+                        [current-slot-base (if is-first? (cons sp-reg 0) (mid-slot-base setup bb-val i ins))])
            (generate-save-code result reg-keys slot-table
                                total-size sve-slots is-first? config))]
 
@@ -940,7 +939,8 @@
                (pvector-cons-right result (make-ins 'mov (list sp-reg fp-reg)))
                result))
 
-         (parameterize ([current-generated-loc (ast-srcloc ins)])
+         (parameterize ([current-generated-loc (ast-srcloc ins)]
+                        [current-slot-base (if should-dealloc? (cons sp-reg 0) (mid-slot-base setup bb-val i ins))])
            (generate-load-code result+ reg-keys slot-table
                                total-size sve-slots should-dealloc? config))]
 

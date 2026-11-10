@@ -18,6 +18,7 @@
          "call-clobbers.rkt"
          "liveness.rkt"
          "sve-spill.rkt"
+         (only-in "save-points.rkt" epilogue-load-locs)
          "physical-regs.rkt"
          (only-in "../../../semantic/util/frame-pointer.rkt"
                   fn-entry-frame-pointer? frame-pointer-mov? frame-directive?)
@@ -176,7 +177,7 @@
 
 ;; 溢出重写的上下文: FPR/谓词溢出临时寄存器 (分配时已禁用, 见 fpr-spill-temps-needed),
 ;; 可伸缩溢出区的基址偏移 S (Xb = fp - S) 与 z 槽个数 (sve-spill.rkt)
-(struct spill-ctx (fpr-temps pred-temps sve-base sve-nz))
+(struct spill-ctx (fpr-temps pred-temps sve-base sve-nz sve-skip))
 
 ;; fpr-temps / pred-temps: FPR、谓词溢出临时寄存器 (分配时已禁用)
 (define (rewrite-function fn alloc-result #:abi [abi arm64-abi] #:call-contracts [contracts #f]
@@ -211,12 +212,24 @@
   ;; 第一轮: 槽位排在用户 FP 相对局部量 ([x29, #-k] 的最深处) 之下 (评审 1 R5-6),
   ;; 这段一并由插入的 `sub sp` 预留
   (define reserved (fn-get-info fn 'fp-spill-reserved #f))
-  (define spill-base (or reserved (user-fp-local-depth fn)))
+  (define user-fixed (user-fp-local-depth fn))
+  (define user-vl (user-fp-scalable-depth fn))
+  (define spill-base (or reserved user-fixed))
   (define spill-slots (compute-spill-slots spilled #:base spill-base))
+  ;; 只有 z/谓词溢出时, 定长区也要盖住用户的定长局部量: 可伸缩槽从 B = fp - S 往下排
   (define spill-stack-size
-    (if (pvector-empty? spill-slots)
-        0
-        (- (compute-frame-size spill-slots) (or reserved 0))))
+    (cond
+      [(not (pvector-empty? spill-slots)) (- (compute-frame-size spill-slots) (or reserved 0))]
+      [(and (> sve-k 0) (not reserved)) spill-base]
+      [else 0]))
+  ;; 用户在 x29 之下的可伸缩局部量 (u 个 VL) 排在可伸缩槽之上; 定长槽 (按字节寻址) 排不到
+  ;; 它之下, 与之并存时报错
+  (when (and (> user-vl 0) (or (not (pvector-empty? spill-slots)) (and (> sve-k 0) (> user-fixed 0))))
+    (error 'rewrite-function
+           "函数 ~a: 用户按 [x29, #-k, mul vl] 用了 x29 之下 ~a 个 VL 的局部量, 与~a并存时溢出槽排不开"
+           (asm-function-name fn) user-vl
+           (if (pvector-empty? spill-slots) "用户 x29 之下的定长局部量" "定长溢出槽")))
+  (define sve-units* (if (> sve-k 0) (+ sve-k user-vl) 0))
 
   ;; 溢出临时寄存器须避开指令前后活着的物理寄存器 (x16/x17 可能是用户直接写的
   ;; 寄存器, 如域乘 ABI 的输出; 评审 1 R5-4)。有溢出或重物化时才算活跃
@@ -302,12 +315,15 @@
       (error 'rewrite-function "函数 ~a: 第二轮溢出出现 SVE z/谓词值 (不支持)"
              (asm-function-name fn))))
   (define frame-reserve? (or (> spill-stack-size 0) (> sve-k 0)))
-  (define ctx (spill-ctx fpr-temp-pool pred-temp-pool spill-stack-size sve-nz))
+  (define ctx (spill-ctx fpr-temp-pool pred-temp-pool spill-stack-size sve-nz user-vl))
 
   ;; 插入的 `sub sp` 在哪里还回: load! 之前; 手写序言 (stp x29, x30, [sp, #-16]!)
   ;; 而没有 load! 时, 在弹出帧记录 (ldp x29, x30, [sp], #n) 之前 (评审 1 R5-5);
   ;; 用户自己 `mov sp, fp` 的块不还。都没有时报错, 不生成 sp 失衡的代码
   (define has-load!? (fn-has-stmt? fn load-directive?))
+  ;; 还回只在结尾 load! 之前 (save-points.rkt, 与 save-load 释放保存区共用; 评审 2 R-9: 原先每个
+  ;; load! 前都还, 中途的 .restore 也还, sp 多还一次)
+  (define epilogue-locs (epilogue-load-locs fn))
   (define release-at-frame-pop? (not has-load!?))
   (when (and (eq? spill-strategy 'fp-stack) frame-reserve?
              (not has-load!?)
@@ -341,7 +357,8 @@
                                         (and liveness (block-busy-gpr block liveness))
                                         #:insert-fp-spill-prologue? insert-fp-spill-prologue?
                                         #:fp-spill-stack-size spill-stack-size
-                                        #:sve-units sve-k))
+                                        #:sve-units sve-units*
+                                        #:epilogue-load? (lambda (k) (hash-ref epilogue-locs (cons bb-key k) #f))))
       (intmap-set blocks bb-key new-block)))
 
   (define rewritten (struct-copy asm-function fn [blocks new-blocks]))
@@ -355,7 +372,9 @@
               [s (in-pvector (basic-block-instructions (cdr kv)))])
     s))
 
-;; 用户代码里 FP 相对负偏移访存的最深处 (按 16 对齐), 即用户把 [fp-k, fp) 当局部量用
+;; 用户在 x29 之下用的定长局部量的深度 (按 16 对齐): [x29, #-k] 访存的最深处, 与用户自己
+;; sub sp, sp, #N 的最大 N 取大 (评审 2 R-12: 原先只看 [x29, #-k], sub x.b, x29, #32 这样
+;; 算出的指针访问的局部量不计, 与溢出槽重叠)。sub sp 在建帧之前时多留 N 字节, 不影响正确性
 (define (user-fp-local-depth fn)
   (define deepest
     (for*/fold ([m 0])
@@ -364,17 +383,48 @@
                 #:when (ast-ins? ins)
                 [op (in-list (ast-ins-operands ins))]
                 #:when (ast-mem? op))
-      (define base (ast-mem-base op))
       (define off (ast-mem-offset op))
-      (if (and (ast-reg? base)
-               (or (and (eq? (ast-reg-kind base) 'x) (eqv? (ast-reg-id base) 29))
-                   (eq? (ast-reg-id base) 'fp))
+      (if (and (fp-base? op) (not (mul-vl? op))
                (ast-imm? off)
                (exact-integer? (ast-imm-value off))
                (negative? (ast-imm-value off)))
           (max m (- (ast-imm-value off)))
           m)))
-  (* 16 (quotient (+ deepest 15) 16)))
+  (define d (max deepest (detect-sp-adjustment fn)))
+  (* 16 (quotient (+ d 15) 16)))
+
+;; 用户在 x29 之下用的可伸缩局部量的 VL 个数: [x29, #-k, mul vl] 的最大 k, 与用户自己
+;; addvl sp, sp, #-K 的最大 K 取大 (评审 2 R-12)
+(define (user-fp-scalable-depth fn)
+  (for*/fold ([m 0])
+             ([kv (in-intmap-pairs (asm-function-blocks fn))]
+              [ins (in-pvector (basic-block-instructions (cdr kv)))]
+              #:when (ast-ins? ins))
+    (define ops (ast-ins-operands ins))
+    (define from-addvl
+      (match (cons (ast-ins-mnemonic ins) ops)
+        [(list 'addvl (? sp-op?) (? sp-op?) (? ast-imm? k))
+         (if (negative? (ast-imm-value k)) (- (ast-imm-value k)) 0)]
+        [_ 0]))
+    (define from-mem
+      (for/fold ([m 0]) ([op (in-list ops)] #:when (and (ast-mem? op) (fp-base? op) (mul-vl? op)))
+        (define off (ast-mem-offset op))
+        (if (and (ast-imm? off) (exact-integer? (ast-imm-value off)) (negative? (ast-imm-value off)))
+            (max m (- (ast-imm-value off)))
+            m)))
+    (max m from-addvl from-mem)))
+
+(define (fp-base? mem)
+  (define base (ast-mem-base mem))
+  (and (ast-reg? base)
+       (or (and (eq? (ast-reg-kind base) 'x) (eqv? (ast-reg-id base) 29))
+           (eq? (ast-reg-id base) 'fp))))
+
+(define (mul-vl? mem)
+  (define sh (ast-mem-shift mem))
+  (and (ast-shift? sh) (eq? (ast-shift-kind sh) '|mul vl|)))
+
+(define (sp-op? r) (and (ast-reg? r) (eq? (ast-reg-id r) 'sp)))
 
 ;; 收集所有被调函数 clobber 的 FPR 寄存器
 ;; intbits 转 list（用于调试输出）
@@ -571,7 +621,8 @@
                         remat-map remat-def-set ctx busy
                         #:insert-fp-spill-prologue? [insert-fp-spill-prologue? #f]
                         #:fp-spill-stack-size [fp-spill-stack-size 0]
-                        #:sve-units [sve-units 0])
+                        #:sve-units [sve-units 0]
+                        #:epilogue-load? [epilogue-load? (lambda (k) #t)])
   ;; 预留: sub sp, sp, #S 之后 addvl sp, sp, #-K; 还回反序
   (define reserve? (or (> fp-spill-stack-size 0) (> sve-units 0)))
   (define (reserve-instructions loc)
@@ -632,6 +683,7 @@
          (values (append-all (pvector-cons-right result ins) (reserve-instructions (ast-srcloc ins)))
                  #t #f)]
         [(and (load-directive? ins)
+              (epilogue-load? k)
               (eq? spill-strategy 'fp-stack)
               reserve?
               (not manual-sp-teardown?))
@@ -818,9 +870,11 @@
   (define sve-base (spill-ctx-sve-base ctx))
   (define (sve-instructions op slot temp addr)
     (if (zero? sve-base)
-        (list (sve-access-instruction op slot temp (spill-ctx-sve-nz ctx) 29 source-loc))
+        (list (sve-access-instruction op slot temp (spill-ctx-sve-nz ctx) 29 source-loc
+                                      #:skip (spill-ctx-sve-skip ctx)))
         (append (make-addr-materialize addr 29 (- sve-base) source-loc)
-                (list (sve-access-instruction op slot temp (spill-ctx-sve-nz ctx) addr source-loc)))))
+                (list (sve-access-instruction op slot temp (spill-ctx-sve-nz ctx) addr source-loc
+                                              #:skip (spill-ctx-sve-skip ctx))))))
 
   (define result-with-loads
     (for/fold ([r result-with-remat])
