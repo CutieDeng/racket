@@ -850,6 +850,7 @@
   (case (emit-config-syntax config)
     [(apple)
      (case (string->symbol raw)
+       [(.text) "__TEXT,__text"]
        [(.rodata) "__TEXT,__const"]
        [(.data) "__DATA,__data"]
        [(.bss) "__DATA,__bss"]
@@ -1133,6 +1134,11 @@
      (port-write-string port (sized-data-directive->asm kind))
      (port-write-string port " ")
      (emit-sized-data-values/port kind args port)
+     #t]
+
+    ;; 只有数的数据/填充指示 (.zero/.space/.skip/.fill/.inst), 原样 (gnu-parser)
+    [(raw)
+     (port-write-string port (car args))
      #t]
 
     ;; save!/load!/weak-mov/reg-interfere - 不直接输出 (由寄存器分配器处理)

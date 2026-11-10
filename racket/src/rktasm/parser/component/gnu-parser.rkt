@@ -27,7 +27,7 @@
   (define rest (string-trim (or (caddr m) "")))
   (match directive
     ["text"
-     (values '() (struct-copy gnu-state st [section 'text]))]
+     (values (text-switch-marker st source line) (struct-copy gnu-state st [section 'text]))]
     ["data"
      (values (list (ast-directive 'section ".data" '() (loc source line)))
              (struct-copy gnu-state st [section 'data]))]
@@ -35,7 +35,7 @@
      (define name (if (string=? rest "") ".text" rest))
      (define section (section-kind name))
      (values (if (eq? section 'text)
-                 '()
+                 (text-switch-marker st source line)
                  (list (ast-directive 'section name '() (loc source line))))
              (struct-copy gnu-state st [section section]))]
     [(or "globl" "global")
@@ -70,6 +70,12 @@
          (values (list (ast-directive 'end-function #f '() (loc source line)))
                  (struct-copy gnu-state st [in-function? #f] [current-function #f]))
          (values '() st))]
+    ["balign"
+     ;; .balign 2^k 即 .p2align k (AArch64 的 .align 也按 2 的幂)
+     (define n (parse-number-token (car (parse-list-after-directive rest))))
+     (unless (and n (exact-positive-integer? n) (= n (expt 2 (sub1 (integer-length n)))))
+       (error 'gnu-parser ".balign needs a power of two: ~a" rest))
+     (parse-directive (format ".p2align ~a" (sub1 (integer-length n))) source line st)]
     [(or "p2align" "align")
      (define n (parse-number-token (car (parse-list-after-directive rest))))
      (unless n
@@ -153,16 +159,43 @@
     [(or "load" "restore" "asmp.load" "asmp.restore")
      (values (list (parse-save-load-directive 'load! rest source line)) st)]
     ["ascii"
+     (check-data-placement st directive)
      (values (list (ast-directive 'ascii #f (parse-string-list rest) (loc source line))) st)]
     ["asciz"
+     (check-data-placement st directive)
      (values (list (ast-directive 'asciz #f (parse-string-list rest) (loc source line))) st)]
     ["byte"
+     (check-data-placement st directive)
      (values (list (ast-directive 'byte #f (parse-data-values 'byte rest source line) (loc source line))) st)]
+    ;; 只有数的数据/填充指示: 原样输出 (函数外; 评审 2 F-17, 原先静默丢掉, 改变数据布局)
+    [(or "zero" "space" "skip" "fill" "inst")
+     (check-data-placement st directive)
+     (unless (regexp-match? #px"^[-+0-9a-fA-Fx,\\s]+$" rest)
+       (error 'gnu-parser ".~a: only integer operands are supported: ~a" directive rest))
+     (values (list (ast-directive 'raw #f (list (string-append "." directive " " rest)) (loc source line))) st)]
     [_
      (define data-kind (canonical-data-directive directive))
-     (if data-kind
-         (values (list (ast-directive data-kind #f (parse-data-values data-kind rest source line) (loc source line))) st)
-         (values '() st))]))
+     (cond
+       [data-kind
+        (check-data-placement st directive)
+        (values (list (ast-directive data-kind #f (parse-data-values data-kind rest source line) (loc source line))) st)]
+       ;; 原先不认识的指示一律静默丢掉 (评审 2 F-16/F-17: .inst、.zero、.cfi_* ...)
+       [else (error 'gnu-parser "unsupported directive: .~a" directive)])]))
+
+;; 函数里切回代码段: 发出 .section .text 记号, CFG 据此结束 "函数中途的数据段区间"
+;; (区间里的数据与标号提到函数外; semantic/util/control-flow.rkt; 评审 2 F-2/F-16)
+(define (text-switch-marker st source line)
+  (if (and (gnu-state-in-function? st) (not (eq? (gnu-state-section st) 'text)))
+      (list (ast-directive 'section ".text" '() (loc source line)))
+      '()))
+
+;; 函数里代码段的数据: rktasm 改变函数体的布局 (溢出代码、块重排、跳转补删), 数据在代码
+;; 中间的位置与字节数都保不住; 原先 CFG 静默丢掉 (评审 2 F-16)。报错, 放到函数外或数据段
+(define (check-data-placement st directive)
+  (when (and (gnu-state-in-function? st) (eq? (gnu-state-section st) 'text))
+    (error 'gnu-parser
+           ".~a inside a function's code is not supported: rktasm rewrites the function body; put the data outside the function or in a data section"
+           directive)))
 
 (define (parse-gnu-line/state line-text source line-number state)
   ;; 尾注释记入侧表（--keep-comments 时 emit 阶段重新附着到指令）
@@ -190,6 +223,10 @@
                    (parse-directive rest source line-number state-after-labels))
                  (values (append label-items directive-items) state-after-directive)]
                 [else
+                 ;; 函数中途切到数据段后的指令 (评审 2 F-16: 会被当成函数体的代码)
+                 (when (and (gnu-state-in-function? state-after-labels)
+                            (not (eq? (gnu-state-section state-after-labels) 'text)))
+                   (error 'gnu-parser "instruction in a data section inside a function: ~a" rest))
                  (values (append label-items
                                  (list (parse-instruction-line rest source line-number)))
                          state-after-labels)]))))))))

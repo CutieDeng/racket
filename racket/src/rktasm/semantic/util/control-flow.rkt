@@ -548,7 +548,7 @@
       cfg))
 
 (define module-directive-kinds
-  '(section align global label ascii asciz byte byte2 byte4 byte8 byte16 byte32))
+  '(section align global label ascii asciz byte byte2 byte4 byte8 byte16 byte32 raw))
 
 (define (module-directive? item)
   (and (ast-directive? item)
@@ -589,13 +589,16 @@
 ;; CFG 构建
 ;; ============================================================
 
+;; hoisting?: 函数中途切到了数据段 (.section .rodata ... 到 gnu-parser 发出的 .section .text
+;; 记号为止): 其间的数据、标号、对齐提到函数外 (模块项), 原先连同段切换一起被丢掉, 引用
+;; 表的 adrp tbl 解析成了后面代码块的标号 (评审 2 F-2/F-16)
 (struct builder
-  (cfg current-fn-id current-fn-name current-fn-attrs current-items next-bb-id)
+  (cfg current-fn-id current-fn-name current-fn-attrs current-items next-bb-id hoisting?)
   #:transparent)
 
 (define (build-cfg items [source 'unknown])
   (define initial-builder
-    (builder (cfg-empty source) #f #f (hash) '() 0))
+    (builder (cfg-empty source) #f #f (hash) '() 0 #f))
 
   (define final-builder
     (for/fold ([b initial-builder])
@@ -627,7 +630,7 @@
            (hash-set attrs/function-loc
                      'function-version
                      (make-source-function-version name attrs/function-loc loc))))
-     (builder new-cfg fn-id name fn-attrs '() (builder-next-bb-id b1))]
+     (builder new-cfg fn-id name fn-attrs '() (builder-next-bb-id b1) #f)]
 
     [(ast-directive 'end-function _ _ _)
      (finalize-current-function b)]
@@ -653,14 +656,28 @@
          cfg**))
      (struct-copy builder b [cfg new-cfg])]
 
+    [(ast-directive 'section name _ _)
+     #:when (builder-current-fn-id b)
+     ;; 模块项里同样切回代码段: 它们在全部函数之后输出, 后面原属代码段的模块项不能落进数据段
+     (if (equal? name ".text")
+         (struct-copy builder b [hoisting? #f]
+                      [cfg (if (builder-hoisting? b) (append-module-item (builder-cfg b) item) (builder-cfg b))])
+         (struct-copy builder b [hoisting? #t] [cfg (append-module-item (builder-cfg b) item)]))]
+
     [_
-     (if (builder-current-fn-id b)
-         (struct-copy builder b
-                      [current-items (cons item (builder-current-items b))])
-         (if (module-directive? item)
-             (struct-copy builder b
-                          [cfg (append-module-item (builder-cfg b) item)])
-             b))]))
+     (cond
+       [(and (builder-current-fn-id b) (builder-hoisting? b))
+        (unless (module-directive? item)
+          (error 'build-cfg "~a: 函数 ~a 中途的数据段里出现 ~a (只能是数据、标号与对齐)"
+                 (ast-srcloc item) (builder-current-fn-name b) item))
+        (struct-copy builder b [cfg (append-module-item (builder-cfg b) item)])]
+       [(builder-current-fn-id b)
+        (struct-copy builder b
+                     [current-items (cons item (builder-current-items b))])]
+       [(module-directive? item)
+        (struct-copy builder b
+                     [cfg (append-module-item (builder-cfg b) item)])]
+       [else b])]))
 
 (define (finalize-current-function b)
   (cond
@@ -693,7 +710,7 @@
      (define new-cfg
        (cfg-record-function-version-group new-cfg0 fn))
 
-     (builder new-cfg #f #f (hash) '() next-bb-id)]))
+     (builder new-cfg #f #f (hash) '() next-bb-id #f)]))
 
 ;; 构建单个函数
 (define (build-single-function fn-id fn-name items start-bb-id)

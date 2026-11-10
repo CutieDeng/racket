@@ -85,9 +85,12 @@
      (check-not-false (member "ldr x4, [x3, :lo12:tbl-8]" (lines gnu)))
      (check-not-false (member "bl ext+8" (lines gnu)))
      (check-true (clang-accepts? gnu))
-     (define apple (assemble-text src #:apple? #t))
+     ;; Apple: 负加数 clang 汇编得过而 ld 拒 (评审 2 F-4), 报错; 其余照样
+     (check-match (assemble-text src #:apple? #t) (list 'error (regexp #rx"加数须在 1 到 8388607 之间")))
+     (define apple (assemble-text (string-replace src "tbl-8" "tbl+8") #:apple? #t))
      (check-not-false (member "adrp x3, _tbl@PAGE+4" (lines apple)))
      (check-not-false (member "add x3, x3, _tbl@PAGEOFF+4" (lines apple)))
+     (check-not-false (member "ldr x4, [x3, _tbl@PAGEOFF+8]" (lines apple)))
      (check-not-false (member "bl _ext+8" (lines apple)))
      (check-true (clang-accepts? apple #:apple? #t)))
 
@@ -155,7 +158,48 @@
      (check-regexp-match #rx"另一个函数里的位置"
                          (error-text (string-append ".asmp.function g export\ng:\n  ret\n.asmp.end_function\n"
                                                     (function "  bl g+4"))))
-     (check-regexp-match #rx"只能用在函数里" (error-text ".data\nv:\n  .quad .\n")))))
+     (check-regexp-match #rx"只能用在函数里" (error-text ".data\nv:\n  .quad .\n")))
+
+   ;; 评审 2 F-3: 原先跳过标号与首条指令之间的 .p2align/.save/.quad (.-N 方向报错, 两向不一致)
+   (test-case "标号±N: 标号到首条指令之间只许标号"
+     (define (err . body) (error-text (apply function body)))
+     (check-regexp-match #rx"loop 与它之后的第一条指令之间有 .align"
+                         (err "  b loop+4" "loop:" "  .p2align 4" "  nop" "  nop"))
+     (check-regexp-match #rx"loop 与它之后的第一条指令之间有 .save"
+                         (err "  b loop+4" "loop:" "  .save x19" "  nop" "  .restore x19"))
+     (check-equal? (err "  b loop+4" "loop:" "inner:" "  nop" "  nop") ""))
+
+   ;; 评审 2 F-2/F-16: GNU 风格函数 (没有 .size 收尾) 中途切到 .rodata 定义表, 原先 tbl 被当成
+   ;; 函数内标号 (tbl+8 改写到代码上), 表连同段切换被 CFG 丢掉, tbl 并到后面代码块的标号
+   (test-case "函数中途的数据段: 表提到函数外, tbl+N 留给链接器"
+     (define gnu (assemble-text data-midway-source))
+     (check-not-false (member "adrp x0, tbl+8" (lines gnu)) gnu)
+     (check-true (regexp-match? #px"(?m:^\\.section \\.rodata\n.*tbl:\n\\.8byte 11, 22\n\\.section \\.text$)" gnu) gnu)
+     (check-false (regexp-match? #rx"__asmp_at" gnu) gnu)
+     (check-true (clang-accepts? gnu))
+     (define apple (assemble-text data-midway-source #:apple? #t))
+     (check-not-false (member "adrp x0, _tbl@PAGE+8" (lines apple)) apple)
+     (check-true (clang-accepts? apple #:apple? #t)))
+
+   ;; 评审 2 F-16/F-17: 函数里代码段的数据与不认识的指示原先静默丢掉
+   (test-case "函数里代码段的数据、不认识的指示: 报错; 只有数的填充指示在函数外原样输出"
+     (define (err . body) (error-text (apply function body)))
+     (check-regexp-match #rx"inside a function's code" (err "  .inst 0xd503201f"))
+     (check-regexp-match #rx"inside a function's code" (err "  .quad 1"))
+     (check-regexp-match #rx"inside a function's code" (err "  .zero 8"))
+     (check-regexp-match #rx"unsupported directive: .cfi_startproc" (err "  .cfi_startproc"))
+     (check-regexp-match #rx"unsupported directive: .weak" (error-text ".weak f\n"))
+     (define gnu (assemble-text (string-append ".data\nbuf:\n  .zero 16\n  .balign 8\n  .fill 2, 4, 7\n.text\n  .inst 0xd503201f\n"
+                                              (function "  adrp x0, buf"))))
+     (check-pred string? gnu)
+     (for ([l (list ".zero 16" ".p2align 3" ".fill 2, 4, 7" ".inst 0xd503201f")])
+       (check-true (regexp-match? (regexp (regexp-quote l)) gnu) l))
+     (check-true (clang-accepts? gnu)))))
+
+(define data-midway-source
+  (string-append ".text\n.globl f\nf:\n  adrp x0, tbl+8\n  add x0, x0, :lo12:tbl+8\n  ldr x0, [x0]\n"
+                 "  cbz x0, 1f\n.section .rodata\ntbl:\n  .quad 11, 22\n.text\n1:\n"
+                 "  add x0, x0, #1\n  add x0, x0, #2\n  add x0, x0, #3\n  ret\n"))
 
 ;; ------------------------------------------------------------
 ;; 本机运行: cbz x0, .+8 两端之间有溢出的重新装载
@@ -211,6 +255,27 @@ C
             (call-with-output-file c (lambda (o) (display skip-harness o)))
             (check-true (system* clang "-O1" (path->string c) (path->string s) "-o" (path->string exe)))
             (check-true (parameterize ([current-output-port (open-output-nowhere)]) (system* exe))))
+          (lambda () (delete-directory/files dir)))]))
+   ;; 评审时 rktasm 输出返回 tbl 位置上的指令编码 0xd65f03c091000c06; clang 直接汇编同源返回 28
+   (test-case "函数中途的数据段: 本机运行"
+     (cond
+       [(not (and (eq? (system-type 'os) 'macosx) (eq? (system-type 'arch) 'aarch64) clang))
+        (printf "skip native data-midway test\n")]
+       [else
+        (define asm (assemble-text data-midway-source #:apple? #t))
+        (check-pred string? asm)
+        (define dir (make-temporary-file "asmp-symexpr-native-~a" 'directory))
+        (dynamic-wind
+          void
+          (lambda ()
+            (define s (build-path dir "f.s"))
+            (define c (build-path dir "h.c"))
+            (define exe (build-path dir "h"))
+            (call-with-output-file s (lambda (o) (display asm o)))
+            (call-with-output-file c
+              (lambda (o) (display "#include <stdint.h>\nuint64_t f(void);\nint main(void){ return f() == 28 ? 0 : 1; }\n" o)))
+            (check-true (system* clang "-O1" (path->string c) (path->string s) "-o" (path->string exe)))
+            (check-true (system* exe)))
           (lambda () (delete-directory/files dir)))]))))
 
 (module+ test

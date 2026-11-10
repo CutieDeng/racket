@@ -1183,10 +1183,14 @@
         (values (reverse items) remaining state)
         (let* ([label (string->symbol (cadr m))]
                [rest (string-trim (caddr m))])
+          ;; 数据段里定义的标号带 '(data): 函数中途切到 .rodata 定义的表不是代码位置,
+          ;; tbl+8 的加数留给链接器 (parser/util/local-refs.rkt; 评审 2 F-2)
           (define-values (new-items new-state)
             (if (function-start-label? label state)
                 (start-function-items label state source line)
-                (values (list (ast-directive 'label label '() (loc source line))) state)))
+                (values (list (ast-directive 'label label (if (eq? (gnu-state-section state) 'text) '() '(data))
+                                             (loc source line)))
+                        state)))
           (loop rest (append (reverse new-items) items) new-state)))))
 
 (define (finish-gnu-state state source line-number)

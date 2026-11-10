@@ -39,6 +39,13 @@
 (define (label-definition item)
   (and (ast-directive? item) (eq? (ast-directive-kind item) 'label) (ast-directive-name item)))
 
+;; 代码位置的标号: 数据段里定义的 (gnu-parser 标 '(data)) 不算 —— 函数中途切到 .rodata
+;; 定义的表, tbl+8 原先被当作函数内标号改写到代码上, 表的地址丢了 (评审 2 F-2)
+(define (code-label-definition item)
+  (and (label-definition item)
+       (not (memq 'data (ast-directive-args item)))
+       (ast-directive-name item)))
+
 ;; ins 的操作数 (含内存操作数的偏移、数据指示的参数) 里的标号逐个换成 (f label)
 (define (map-labels f item)
   (define (op* o)
@@ -65,6 +72,11 @@
       (case (ast-directive-kind d)
         [(save!) ".save"]
         [(load!) ".restore"]
+        [(byte2) ".hword"]
+        [(byte4) ".word"]
+        [(byte8) ".quad"]
+        [(byte16) ".octa"]
+        [(section) (format ".section ~a" (ast-directive-name d))]
         [else (format ".~a" (ast-directive-kind d))])
       "?"))
 
@@ -140,13 +152,21 @@
     (for*/fold ([h (hash)]) ([r (in-list ranges)] [i (in-range (car r) (cadr r))])
       (define name (if (= i (car r))
                        (ast-directive-name (vector-ref items i))
-                       (label-definition (vector-ref items i))))
+                       (code-label-definition (vector-ref items i))))
       (if name (hash-set h (cons (car r) name) i) h)))
   (define (defined-in-some-function? name)
     (for/or ([r (in-list ranges)]) (hash-ref label-pos (cons (car r) name) #f)))
-  ;; 从位置 from 起 (含) 的第一条指令
-  (define (first-ins-from from end)
-    (for/first ([j (in-range from end)] #:when (ast-ins? (vector-ref items j))) j))
+  ;; 标号 (位置 from) 之后的第一条指令; 途中只许标号, 与 walk 同 (评审 2 F-3: 原先跳过
+  ;; .word/.p2align/.save 一类, 它们的字节数在源码里定不下或不随代码变换)
+  (define (first-ins-after-label from r name)
+    (let loop ([j (add1 from)])
+      (cond
+        [(>= j (cadr r)) (raise (ref-error (format "标号 ~a 之后没有指令" name)))]
+        [(ast-ins? (vector-ref items j)) j]
+        [(label-definition (vector-ref items j)) (loop (add1 j))]
+        [else
+         (raise (ref-error (format "~a 与它之后的第一条指令之间有 ~a, 它的字节数在源码里定不下来"
+                                   name (directive-spelling (vector-ref items j)))))])))
   ;; base 指令往后 (steps>0) 或往前数 steps 条指令; 途中只许指令与标号
   (define (walk base steps r)
     (define dir (if (negative? steps) -1 1))
@@ -186,8 +206,9 @@
       [local-pos
        (unless (zero? (modulo addend 4))
          (raise (ref-error (format "~a~a: 加数不是 4 的倍数" name (addend-suffix addend)))))
-       (define base (or (first-ins-from local-pos (cadr r))
-                        (raise (ref-error (format "标号 ~a 之后没有指令" name)))))
+       (define base (if (ast-ins? (vector-ref items local-pos))
+                        local-pos
+                        (first-ins-after-label local-pos r name)))
        (struct-copy ast-label l [name (label-at (walk base (quotient addend 4) r))] [addend 0])]
       [(defined-in-some-function? name)
        (raise (ref-error (format "~a~a: 另一个函数里的位置, 那段代码会被 rktasm 变换, 加数对不上输出"
