@@ -411,6 +411,15 @@
 ;; MRS 把标量形式写成字面量加编号 ('D' <d>), 绑定里只有编号
 (define (element-sizes c) (text-element-sizes (ctx-text c)))
 
+;; SVE 立即数后写出的 LSL 量 (<shift> 绑定), 没写为 #f
+(define (sve-shift-amount c)
+  (for/or ([x (in-list (ctx-binds c))])
+    (and (equal? (binding-display x) "<shift>")
+         (cond [(regexp-match #px"#\\s*(0x[0-9a-f]+|[0-9]+)" (binding-text x))
+                => (lambda (m) (let ([t (cadr m)])
+                                 (if (string-prefix? t "0x") (string->number (substring t 2) 16) (string->number t))))]
+               [else #f]))))
+
 ;; 指令文本里写出的元素大小 (位): 排列后缀与标量寄存器名
 (define (text-element-sizes t)
   (append
@@ -571,29 +580,27 @@
      (define field (for/or ([x (in-list (ctx-binds c))])
                      (and (equal? (binding-display x) "<pstatefield>") (binding-text x))))
      (if (member field '("daifset" "daifclr")) (range 0 15) (range 0 1))]
-    ;; SVE DUP/CPY 立即数 (不写移位): .B 8 位按有/无符号都收; 其余为 [-128, 127] 或 256 的倍数
-    ;; ([-32768, 32512]; .H 另收 [32768, 65535] 按 16 位回绕)
-    ;; .B 不能带非零移位 (dup z0.b, #1, lsl #8 两个汇编器都拒, lsl #0 都收)
-    [(and (equal? d "<imm>") (regexp-match? #rx"^(cpy_z_[op]_i|dup_z_i)_$" (or (ctx-parent c) (ctx-enc-id c)))
-          (for/or ([x (in-list (ctx-binds c))])
-            (and (equal? (binding-display x) "<shift>")
-                 (not (regexp-match? #px"#\\s*(0x)?0+$" (binding-text x)))))
-          (equal? (element-sizes c) '(8)))
-     (lambda (b v) "8 位元素的 DUP/CPY 立即数不能带移位")]
-    [(and (equal? d "<imm>") (regexp-match? #rx"^(cpy_z_[op]_i|dup_z_i)_$" (or (ctx-parent c) (ctx-enc-id c)))
-          (not (for/or ([x (in-list (ctx-binds c))]) (equal? (binding-display x) "<shift>"))))
-     (define es (element-sizes c))
-     (define e (and (pair? es) (apply min es)))
-     (lambda (b v)
-       (define v* (if (and (eqv? e 16) (<= 32768 v 65535)) (- v 65536) v))
-       (and e
-            (not (if (= e 8)
-                     (< -256 v 256)
-                     (or (<= -128 v* 127) (and (zero? (modulo v* 256)) (<= -32768 v* 32512)))))
-            (format "~a 不能编码为 ~a 位元素的 DUP/CPY 立即数" v e)))]
-    [(and alias (member alias '("mov_z_i_" "mov_z_m_")) (member d '("<imm>" "<const>")))
+    ;; SVE DUP/CPY 立即数与 MOV 别名 (constraint.rkt sve-dup-imm?, 单一来源; 评审 2 V-9): 带移位按
+    ;; 移位后的值; MOV 不写移位时另可用 DUPM 的位掩码 (sve-mov-imm?)
+    [(and (member d '("<imm>" "<const>"))
+          (or (regexp-match? #rx"^(cpy_z_[op]_i|dup_z_i)_$" (or (ctx-parent c) (ctx-enc-id c)))
+              (and alias (member alias '("mov_z_i_" "mov_z_m_")))))
      (define e (let ([es (element-sizes c)]) (and (pair? es) (apply min es))))
-     (lambda (b v) (and e (not (sve-mov-imm? v e)) (format "mov 立即数 ~a 不能用 DUP/DUPM 编码" v)))]
+     (define shift (sve-shift-amount c))
+     (define dupm? (and alias (member alias '("mov_z_i_" "mov_z_m_")) (not shift)
+                        (regexp-match? #rx"^dupm_" (or (ctx-parent c) ""))))
+     (lambda (b v)
+       (and e
+            (not (if dupm? (sve-mov-imm? v e) (sve-dup-imm? v shift e)))
+            (format "~a~a 不能编码为 ~a 位元素的 DUP/CPY 立即数" v (if shift (format ", lsl #~a" shift) "") e)))]
+    ;; SVE 整数加减立即数 (constraint.rkt sve-arith-imm?; 评审 2 V-7)
+    [(and (equal? d "<imm>")
+          (regexp-match? #rx"^(add|sub|subr|sqadd|uqadd|sqsub|uqsub)_z_zi_$" (or (ctx-parent c) (ctx-enc-id c))))
+     (define e (let ([es (element-sizes c)]) (and (pair? es) (apply min es))))
+     (define shift (sve-shift-amount c))
+     (lambda (b v)
+       (and e (not (sve-arith-imm? v shift e))
+            (format "~a~a 不能编码为 ~a 位元素的加减立即数" v (if shift (format ", lsl #~a" shift) "") e)))]
     [(and alias (member alias '("bic_z_zi_" "eon_z_zi_" "orn_z_zi_")) (member d '("<imm>" "<const>")))
      (define e (let ([es (element-sizes c)]) (and (pair? es) (apply min es))))
      (lambda (b v) (and e (let ([s (imm->int64 v)]) (not (and s (check-bitmask-imm (bitwise-not s) e))))

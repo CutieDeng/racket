@@ -33,6 +33,8 @@
   logical-imm-encodable?
   gpr-mov-imm?
   sve-mov-imm?
+  sve-dup-imm?
+  sve-arith-imm?
 
   ;; 约束提取
   width-to-reg-range
@@ -275,6 +277,36 @@
              (and (> esize 8) (zero? (modulo sv 256)) (<= -128 (quotient sv 256) 127))
              (and (logical-imm-encodable? u esize)
                   (sve-move-mask-preferred? (replicate-to-64 u esize)))))))
+
+;; SVE DUP/CPY (与 MOV 的 DUP 形式) 的立即数: v 为写出的值, shift 为写出的 LSL 量 (#f 为没写),
+;; 按 GNU as 与 clang 21 实测 (评审 2 V-9: 原先三处各算, 带移位时 DUP/CPY 只按字段原值查、MOV
+;; 不看移位):
+;;   值 = v·2^shift, |值| < 2^esize, 按 esize 位回绕成有符号后为 imm8 或 imm8<<8 (有符号);
+;;   .B 不能带非零移位 (imm8<<8 回绕后为 0)
+;;   —— dup z0.h, #128, lsl #8 即 -32768 收; mov z0.s, #128, lsl #8 拒; dup z0.b, #-200 收 (即 56,
+;;   clang 的报错写 [-128, 255], 实收 [-255, 255]); dup z0.h, #-65536 clang 拒 (GNU as 收)
+(define (sve-dup-imm? v shift esize)
+  (cond
+    [(not (exact-integer? v)) #f]
+    [(and (= esize 8) shift (not (zero? shift))) #f]
+    [else
+     (define value (* v (arithmetic-shift 1 (or shift 0))))
+     (define m (arithmetic-shift 1 esize))
+     (and (< (- m) value m)
+          (let* ([u (bitwise-and value (sub1 m))]
+                 [sv (if (>= u (quotient m 2)) (- u m) u)])
+            (or (<= -128 sv 127)
+                (and (> esize 8) (zero? (modulo sv 256)) (<= -128 (quotient sv 256) 127)))))]))
+
+;; SVE 整数加减立即数 (ADD/SUB/SUBR/SQADD/UQADD/SQSUB/UQSUB): 无符号 imm8, 可带 LSL #8 (.B 不行);
+;; 不写移位时 256 的倍数也收 (sh = 1) (评审 2 V-7: 原先只按字段 [0, 255] 查, add z0.h, z0.h, #256
+;; 误拒, add z0.b, z0.b, #1, lsl #8 误收)
+(define (sve-arith-imm? v shift esize)
+  (cond
+    [(not (exact-integer? v)) #f]
+    [(= esize 8) (and (or (not shift) (zero? shift)) (<= 0 v 255))]
+    [shift (<= 0 v 255)]
+    [else (or (<= 0 v 255) (and (zero? (modulo v 256)) (<= 0 (quotient v 256) 255)))]))
 
 (define (replicate-to-64 u esize)
   (for/fold ([acc 0]) ([_ (in-range (quotient 64 esize))])

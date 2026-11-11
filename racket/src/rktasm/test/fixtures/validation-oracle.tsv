@@ -1,5 +1,5 @@
-# 通用寄存器 31 号 (xzr/wzr) 与 C 组 no-syntax 改拒后的回归行: clang 21.1.8 (llvm-mc -filetype=obj) 与 GNU as 2.42 的判定
-# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10)
+# 通用寄存器 31 号 (xzr/wzr)、C 组 no-syntax 改拒后的回归行与评审 2 V-7/V-9 的探测行: clang 21.1.8 (llvm-mc -filetype=obj) 与 GNU as 2.42 的判定
+# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10; v7: SVE DUP/CPY/MOV 与加减立即数, V-7/V-9)
 mov xzr, xzr	ok	ok	zr
 adr xzr, 100	ok	ok	zr
 adrp xzr, Symbol	ok	ok	zr
@@ -3950,3 +3950,722 @@ ldr x0, [x1, x2, lsl #0x0]	ok	ok	v10
 uxtw x0, w1	ok	ok	v10
 fcmgt v0.2d, v1.2d, #0x0	ok	ok	v10
 whilelo {p0.s, p1.s}, xzr, x1	ok	ok	v10
+add z0.b, z0.b, #1, lsl #8	rej	rej	v7
+add z0.h, z0.h, #256	ok	ok	v7
+add z0.d, z0.d, #65280	ok	ok	v7
+uqsub z0.s, z0.s, #1024	ok	ok	v7
+add z0.h, z0.h, #255, lsl #8	ok	ok	v7
+add z0.h, z0.h, #256, lsl #8	rej	rej	v7
+add z0.h, z0.h, #257	rej	rej	v7
+add z0.b, z0.b, #255	ok	ok	v7
+add z0.b, z0.b, #256	rej	rej	v7
+sub z0.s, z0.s, #0, lsl #8	ok	ok	v7
+mov z0.s, #128, lsl #8	rej	rej	v7
+mov z0.d, #-129, lsl #8	rej	rej	v7
+mov z0.h, #256, lsl #8	rej	rej	v7
+mov z0.h, p0/z, #-129, lsl #8	ok	ok	v7
+dup z0.h, #128, lsl #8	ok	ok	v7
+dup z0.h, #-33024	ok	ok	v7
+dup z0.s, #0xffffff80	ok	ok	v7
+mov z0.s, #0x80	ok	ok	v7
+mov z0.s, #127, lsl #8	ok	ok	v7
+mov z0.b, #255	ok	ok	v7
+mov z0.b, #-128	ok	ok	v7
+mov z0.b, #1, lsl #8	rej	rej	v7
+dup z0.d, #-32768	ok	ok	v7
+dup z0.d, #32512	ok	ok	v7
+dup z0.d, #32768	rej	rej	v7
+mov z0.h, p0/m, #-128, lsl #8	ok	ok	v7
+cpy z0.s, p0/m, #200	rej	rej	v7
+add z0.b, z0.b, #1	ok	ok	v7
+add z0.b, z0.b, #255, lsl #8	rej	rej	v7
+add z0.b, z0.b, #256, lsl #8	rej	rej	v7
+add z0.b, z0.b, #65280	rej	rej	v7
+add z0.b, z0.b, #65280, lsl #8	rej	rej	v7
+add z0.b, z0.b, #-1	rej	ok	v7
+add z0.b, z0.b, #-1, lsl #8	rej	rej	v7
+add z0.h, z0.h, #1	ok	ok	v7
+add z0.h, z0.h, #1, lsl #8	ok	ok	v7
+add z0.h, z0.h, #255	ok	ok	v7
+add z0.h, z0.h, #65280	ok	ok	v7
+add z0.h, z0.h, #65280, lsl #8	rej	rej	v7
+add z0.h, z0.h, #-1	rej	rej	v7
+add z0.h, z0.h, #-1, lsl #8	rej	ok	v7
+add z0.d, z0.d, #1	ok	ok	v7
+add z0.d, z0.d, #1, lsl #8	ok	ok	v7
+add z0.d, z0.d, #255	ok	ok	v7
+add z0.d, z0.d, #255, lsl #8	ok	ok	v7
+add z0.d, z0.d, #256	ok	ok	v7
+add z0.d, z0.d, #256, lsl #8	rej	rej	v7
+add z0.d, z0.d, #65280, lsl #8	rej	rej	v7
+add z0.d, z0.d, #-1	rej	rej	v7
+add z0.d, z0.d, #-1, lsl #8	rej	rej	v7
+sub z0.b, z0.b, #1	ok	ok	v7
+sub z0.b, z0.b, #1, lsl #8	rej	rej	v7
+sub z0.b, z0.b, #255	ok	ok	v7
+sub z0.b, z0.b, #255, lsl #8	rej	rej	v7
+sub z0.b, z0.b, #256	rej	rej	v7
+sub z0.b, z0.b, #256, lsl #8	rej	rej	v7
+sub z0.b, z0.b, #65280	rej	rej	v7
+sub z0.b, z0.b, #65280, lsl #8	rej	rej	v7
+sub z0.b, z0.b, #-1	rej	ok	v7
+sub z0.b, z0.b, #-1, lsl #8	rej	rej	v7
+sub z0.h, z0.h, #1	ok	ok	v7
+sub z0.h, z0.h, #1, lsl #8	ok	ok	v7
+sub z0.h, z0.h, #255	ok	ok	v7
+sub z0.h, z0.h, #255, lsl #8	ok	ok	v7
+sub z0.h, z0.h, #256	ok	ok	v7
+sub z0.h, z0.h, #256, lsl #8	rej	rej	v7
+sub z0.h, z0.h, #65280	ok	ok	v7
+sub z0.h, z0.h, #65280, lsl #8	rej	rej	v7
+sub z0.h, z0.h, #-1	rej	rej	v7
+sub z0.h, z0.h, #-1, lsl #8	rej	ok	v7
+sub z0.d, z0.d, #1	ok	ok	v7
+sub z0.d, z0.d, #1, lsl #8	ok	ok	v7
+sub z0.d, z0.d, #255	ok	ok	v7
+sub z0.d, z0.d, #255, lsl #8	ok	ok	v7
+sub z0.d, z0.d, #256	ok	ok	v7
+sub z0.d, z0.d, #256, lsl #8	rej	rej	v7
+sub z0.d, z0.d, #65280	ok	ok	v7
+sub z0.d, z0.d, #65280, lsl #8	rej	rej	v7
+sub z0.d, z0.d, #-1	rej	rej	v7
+sub z0.d, z0.d, #-1, lsl #8	rej	rej	v7
+subr z0.b, z0.b, #1	ok	ok	v7
+subr z0.b, z0.b, #1, lsl #8	rej	rej	v7
+subr z0.b, z0.b, #255	ok	ok	v7
+subr z0.b, z0.b, #255, lsl #8	rej	rej	v7
+subr z0.b, z0.b, #256	rej	rej	v7
+subr z0.b, z0.b, #256, lsl #8	rej	rej	v7
+subr z0.b, z0.b, #65280	rej	rej	v7
+subr z0.b, z0.b, #65280, lsl #8	rej	rej	v7
+subr z0.b, z0.b, #-1	rej	ok	v7
+subr z0.b, z0.b, #-1, lsl #8	rej	rej	v7
+subr z0.h, z0.h, #1	ok	ok	v7
+subr z0.h, z0.h, #1, lsl #8	ok	ok	v7
+subr z0.h, z0.h, #255	ok	ok	v7
+subr z0.h, z0.h, #255, lsl #8	ok	ok	v7
+subr z0.h, z0.h, #256	ok	ok	v7
+subr z0.h, z0.h, #256, lsl #8	rej	rej	v7
+subr z0.h, z0.h, #65280	ok	ok	v7
+subr z0.h, z0.h, #65280, lsl #8	rej	rej	v7
+subr z0.h, z0.h, #-1	rej	rej	v7
+subr z0.h, z0.h, #-1, lsl #8	rej	ok	v7
+subr z0.d, z0.d, #1	ok	ok	v7
+subr z0.d, z0.d, #1, lsl #8	ok	ok	v7
+subr z0.d, z0.d, #255	ok	ok	v7
+subr z0.d, z0.d, #255, lsl #8	ok	ok	v7
+subr z0.d, z0.d, #256	ok	ok	v7
+subr z0.d, z0.d, #256, lsl #8	rej	rej	v7
+subr z0.d, z0.d, #65280	ok	ok	v7
+subr z0.d, z0.d, #65280, lsl #8	rej	rej	v7
+subr z0.d, z0.d, #-1	rej	rej	v7
+subr z0.d, z0.d, #-1, lsl #8	rej	rej	v7
+sqadd z0.b, z0.b, #1	ok	ok	v7
+sqadd z0.b, z0.b, #1, lsl #8	rej	rej	v7
+sqadd z0.b, z0.b, #255	ok	ok	v7
+sqadd z0.b, z0.b, #255, lsl #8	rej	rej	v7
+sqadd z0.b, z0.b, #256	rej	rej	v7
+sqadd z0.b, z0.b, #256, lsl #8	rej	rej	v7
+sqadd z0.b, z0.b, #65280	rej	rej	v7
+sqadd z0.b, z0.b, #65280, lsl #8	rej	rej	v7
+sqadd z0.b, z0.b, #-1	rej	ok	v7
+sqadd z0.b, z0.b, #-1, lsl #8	rej	rej	v7
+sqadd z0.h, z0.h, #1	ok	ok	v7
+sqadd z0.h, z0.h, #1, lsl #8	ok	ok	v7
+sqadd z0.h, z0.h, #255	ok	ok	v7
+sqadd z0.h, z0.h, #255, lsl #8	ok	ok	v7
+sqadd z0.h, z0.h, #256	ok	ok	v7
+sqadd z0.h, z0.h, #256, lsl #8	rej	rej	v7
+sqadd z0.h, z0.h, #65280	ok	ok	v7
+sqadd z0.h, z0.h, #65280, lsl #8	rej	rej	v7
+sqadd z0.h, z0.h, #-1	rej	rej	v7
+sqadd z0.h, z0.h, #-1, lsl #8	rej	ok	v7
+sqadd z0.d, z0.d, #1	ok	ok	v7
+sqadd z0.d, z0.d, #1, lsl #8	ok	ok	v7
+sqadd z0.d, z0.d, #255	ok	ok	v7
+sqadd z0.d, z0.d, #255, lsl #8	ok	ok	v7
+sqadd z0.d, z0.d, #256	ok	ok	v7
+sqadd z0.d, z0.d, #256, lsl #8	rej	rej	v7
+sqadd z0.d, z0.d, #65280	ok	ok	v7
+sqadd z0.d, z0.d, #65280, lsl #8	rej	rej	v7
+sqadd z0.d, z0.d, #-1	rej	rej	v7
+sqadd z0.d, z0.d, #-1, lsl #8	rej	rej	v7
+uqadd z0.b, z0.b, #1	ok	ok	v7
+uqadd z0.b, z0.b, #1, lsl #8	rej	rej	v7
+uqadd z0.b, z0.b, #255	ok	ok	v7
+uqadd z0.b, z0.b, #255, lsl #8	rej	rej	v7
+uqadd z0.b, z0.b, #256	rej	rej	v7
+uqadd z0.b, z0.b, #256, lsl #8	rej	rej	v7
+uqadd z0.b, z0.b, #65280	rej	rej	v7
+uqadd z0.b, z0.b, #65280, lsl #8	rej	rej	v7
+uqadd z0.b, z0.b, #-1	rej	ok	v7
+uqadd z0.b, z0.b, #-1, lsl #8	rej	rej	v7
+uqadd z0.h, z0.h, #1	ok	ok	v7
+uqadd z0.h, z0.h, #1, lsl #8	ok	ok	v7
+uqadd z0.h, z0.h, #255	ok	ok	v7
+uqadd z0.h, z0.h, #255, lsl #8	ok	ok	v7
+uqadd z0.h, z0.h, #256	ok	ok	v7
+uqadd z0.h, z0.h, #256, lsl #8	rej	rej	v7
+uqadd z0.h, z0.h, #65280	ok	ok	v7
+uqadd z0.h, z0.h, #65280, lsl #8	rej	rej	v7
+uqadd z0.h, z0.h, #-1	rej	rej	v7
+uqadd z0.h, z0.h, #-1, lsl #8	rej	ok	v7
+uqadd z0.d, z0.d, #1	ok	ok	v7
+uqadd z0.d, z0.d, #1, lsl #8	ok	ok	v7
+uqadd z0.d, z0.d, #255	ok	ok	v7
+uqadd z0.d, z0.d, #255, lsl #8	ok	ok	v7
+uqadd z0.d, z0.d, #256	ok	ok	v7
+uqadd z0.d, z0.d, #256, lsl #8	rej	rej	v7
+uqadd z0.d, z0.d, #65280	ok	ok	v7
+uqadd z0.d, z0.d, #65280, lsl #8	rej	rej	v7
+uqadd z0.d, z0.d, #-1	rej	rej	v7
+uqadd z0.d, z0.d, #-1, lsl #8	rej	rej	v7
+sqsub z0.b, z0.b, #1	ok	ok	v7
+sqsub z0.b, z0.b, #1, lsl #8	rej	rej	v7
+sqsub z0.b, z0.b, #255	ok	ok	v7
+sqsub z0.b, z0.b, #255, lsl #8	rej	rej	v7
+sqsub z0.b, z0.b, #256	rej	rej	v7
+sqsub z0.b, z0.b, #256, lsl #8	rej	rej	v7
+sqsub z0.b, z0.b, #65280	rej	rej	v7
+sqsub z0.b, z0.b, #65280, lsl #8	rej	rej	v7
+sqsub z0.b, z0.b, #-1	rej	ok	v7
+sqsub z0.b, z0.b, #-1, lsl #8	rej	rej	v7
+sqsub z0.h, z0.h, #1	ok	ok	v7
+sqsub z0.h, z0.h, #1, lsl #8	ok	ok	v7
+sqsub z0.h, z0.h, #255	ok	ok	v7
+sqsub z0.h, z0.h, #255, lsl #8	ok	ok	v7
+sqsub z0.h, z0.h, #256	ok	ok	v7
+sqsub z0.h, z0.h, #256, lsl #8	rej	rej	v7
+sqsub z0.h, z0.h, #65280	ok	ok	v7
+sqsub z0.h, z0.h, #65280, lsl #8	rej	rej	v7
+sqsub z0.h, z0.h, #-1	rej	rej	v7
+sqsub z0.h, z0.h, #-1, lsl #8	rej	ok	v7
+sqsub z0.d, z0.d, #1	ok	ok	v7
+sqsub z0.d, z0.d, #1, lsl #8	ok	ok	v7
+sqsub z0.d, z0.d, #255	ok	ok	v7
+sqsub z0.d, z0.d, #255, lsl #8	ok	ok	v7
+sqsub z0.d, z0.d, #256	ok	ok	v7
+sqsub z0.d, z0.d, #256, lsl #8	rej	rej	v7
+sqsub z0.d, z0.d, #65280	ok	ok	v7
+sqsub z0.d, z0.d, #65280, lsl #8	rej	rej	v7
+sqsub z0.d, z0.d, #-1	rej	rej	v7
+sqsub z0.d, z0.d, #-1, lsl #8	rej	rej	v7
+uqsub z0.b, z0.b, #1	ok	ok	v7
+uqsub z0.b, z0.b, #1, lsl #8	rej	rej	v7
+uqsub z0.b, z0.b, #255	ok	ok	v7
+uqsub z0.b, z0.b, #255, lsl #8	rej	rej	v7
+uqsub z0.b, z0.b, #256	rej	rej	v7
+uqsub z0.b, z0.b, #256, lsl #8	rej	rej	v7
+uqsub z0.b, z0.b, #65280	rej	rej	v7
+uqsub z0.b, z0.b, #65280, lsl #8	rej	rej	v7
+uqsub z0.b, z0.b, #-1	rej	ok	v7
+uqsub z0.b, z0.b, #-1, lsl #8	rej	rej	v7
+uqsub z0.h, z0.h, #1	ok	ok	v7
+uqsub z0.h, z0.h, #1, lsl #8	ok	ok	v7
+uqsub z0.h, z0.h, #255	ok	ok	v7
+uqsub z0.h, z0.h, #255, lsl #8	ok	ok	v7
+uqsub z0.h, z0.h, #256	ok	ok	v7
+uqsub z0.h, z0.h, #256, lsl #8	rej	rej	v7
+uqsub z0.h, z0.h, #65280	ok	ok	v7
+uqsub z0.h, z0.h, #65280, lsl #8	rej	rej	v7
+uqsub z0.h, z0.h, #-1	rej	rej	v7
+uqsub z0.h, z0.h, #-1, lsl #8	rej	ok	v7
+uqsub z0.d, z0.d, #1	ok	ok	v7
+uqsub z0.d, z0.d, #1, lsl #8	ok	ok	v7
+uqsub z0.d, z0.d, #255	ok	ok	v7
+uqsub z0.d, z0.d, #255, lsl #8	ok	ok	v7
+uqsub z0.d, z0.d, #256	ok	ok	v7
+uqsub z0.d, z0.d, #256, lsl #8	rej	rej	v7
+uqsub z0.d, z0.d, #65280	ok	ok	v7
+uqsub z0.d, z0.d, #65280, lsl #8	rej	rej	v7
+uqsub z0.d, z0.d, #-1	rej	rej	v7
+uqsub z0.d, z0.d, #-1, lsl #8	rej	rej	v7
+add z0.b, z0.b, #1, lsl #0	ok	ok	v7
+add z0.h, z0.h, #1, lsl #0	ok	ok	v7
+add z0.s, z0.s, #1, lsl #0	ok	ok	v7
+add z0.d, z0.d, #1, lsl #0	ok	ok	v7
+dup z0.b, #127	ok	ok	v7
+dup z0.b, #127, lsl #8	rej	rej	v7
+dup z0.b, #-128	ok	ok	v7
+dup z0.b, #-128, lsl #8	rej	rej	v7
+dup z0.b, #-129	ok	ok	v7
+dup z0.b, #-129, lsl #8	rej	rej	v7
+dup z0.b, #255	ok	ok	v7
+dup z0.b, #255, lsl #8	rej	rej	v7
+dup z0.b, #256	rej	rej	v7
+dup z0.b, #256, lsl #8	rej	rej	v7
+dup z0.b, #32512	rej	rej	v7
+dup z0.b, #32512, lsl #8	rej	rej	v7
+dup z0.b, #-33024	rej	rej	v7
+dup z0.b, #-33024, lsl #8	rej	rej	v7
+dup z0.b, #0xffffff80	rej	rej	v7
+dup z0.b, #0xffffff80, lsl #8	rej	rej	v7
+dup z0.b, #0x7f00	rej	rej	v7
+dup z0.b, #0x7f00, lsl #8	rej	rej	v7
+dup z0.h, #127	ok	ok	v7
+dup z0.h, #127, lsl #8	ok	ok	v7
+dup z0.h, #-128	ok	ok	v7
+dup z0.h, #-128, lsl #8	ok	ok	v7
+dup z0.h, #-129	rej	rej	v7
+dup z0.h, #-129, lsl #8	ok	ok	v7
+dup z0.h, #255	rej	rej	v7
+dup z0.h, #255, lsl #8	ok	ok	v7
+dup z0.h, #256	ok	ok	v7
+dup z0.h, #256, lsl #8	rej	rej	v7
+dup z0.h, #32512	ok	ok	v7
+dup z0.h, #32512, lsl #8	rej	rej	v7
+dup z0.h, #-33024, lsl #8	rej	rej	v7
+dup z0.h, #0xffffff80	rej	rej	v7
+dup z0.h, #0xffffff80, lsl #8	rej	rej	v7
+dup z0.h, #0x7f00	ok	ok	v7
+dup z0.h, #0x7f00, lsl #8	rej	rej	v7
+dup z0.s, #127	ok	ok	v7
+dup z0.s, #127, lsl #8	ok	ok	v7
+dup z0.s, #-128	ok	ok	v7
+dup z0.s, #-128, lsl #8	ok	ok	v7
+dup z0.s, #-129	rej	rej	v7
+dup z0.s, #-129, lsl #8	rej	rej	v7
+dup z0.s, #255	rej	rej	v7
+dup z0.s, #255, lsl #8	rej	rej	v7
+dup z0.s, #256	ok	ok	v7
+dup z0.s, #256, lsl #8	rej	rej	v7
+dup z0.s, #32512	ok	ok	v7
+dup z0.s, #32512, lsl #8	rej	rej	v7
+dup z0.s, #-33024	rej	rej	v7
+dup z0.s, #-33024, lsl #8	rej	rej	v7
+dup z0.s, #0xffffff80, lsl #8	rej	rej	v7
+dup z0.s, #0x7f00	ok	ok	v7
+dup z0.s, #0x7f00, lsl #8	rej	rej	v7
+dup z0.d, #127	ok	ok	v7
+dup z0.d, #127, lsl #8	ok	ok	v7
+dup z0.d, #-128	ok	ok	v7
+dup z0.d, #-128, lsl #8	ok	ok	v7
+dup z0.d, #-129	rej	rej	v7
+dup z0.d, #-129, lsl #8	rej	rej	v7
+dup z0.d, #255	rej	rej	v7
+dup z0.d, #255, lsl #8	rej	rej	v7
+dup z0.d, #256	ok	ok	v7
+dup z0.d, #256, lsl #8	rej	rej	v7
+dup z0.d, #32512, lsl #8	rej	rej	v7
+dup z0.d, #-33024	rej	rej	v7
+dup z0.d, #-33024, lsl #8	rej	rej	v7
+dup z0.d, #0xffffff80	rej	rej	v7
+dup z0.d, #0xffffff80, lsl #8	rej	rej	v7
+dup z0.d, #0x7f00	ok	ok	v7
+dup z0.d, #0x7f00, lsl #8	rej	rej	v7
+mov z0.b, #127	ok	ok	v7
+mov z0.b, #127, lsl #8	rej	rej	v7
+mov z0.b, #-128, lsl #8	rej	rej	v7
+mov z0.b, #-129	ok	ok	v7
+mov z0.b, #-129, lsl #8	rej	rej	v7
+mov z0.b, #255, lsl #8	rej	rej	v7
+mov z0.b, #256	rej	rej	v7
+mov z0.b, #256, lsl #8	rej	rej	v7
+mov z0.b, #32512	rej	rej	v7
+mov z0.b, #32512, lsl #8	rej	rej	v7
+mov z0.b, #-33024	rej	rej	v7
+mov z0.b, #-33024, lsl #8	rej	rej	v7
+mov z0.b, #0xffffff80	rej	rej	v7
+mov z0.b, #0xffffff80, lsl #8	rej	rej	v7
+mov z0.b, #0x7f00	rej	rej	v7
+mov z0.b, #0x7f00, lsl #8	rej	rej	v7
+mov z0.h, #127	ok	ok	v7
+mov z0.h, #127, lsl #8	ok	ok	v7
+mov z0.h, #-128	ok	ok	v7
+mov z0.h, #-128, lsl #8	ok	ok	v7
+mov z0.h, #-129	ok	ok	v7
+mov z0.h, #-129, lsl #8	ok	ok	v7
+mov z0.h, #255	ok	ok	v7
+mov z0.h, #255, lsl #8	ok	ok	v7
+mov z0.h, #256	ok	ok	v7
+mov z0.h, #32512	ok	ok	v7
+mov z0.h, #32512, lsl #8	rej	rej	v7
+mov z0.h, #-33024	ok	ok	v7
+mov z0.h, #-33024, lsl #8	rej	rej	v7
+mov z0.h, #0xffffff80	rej	rej	v7
+mov z0.h, #0xffffff80, lsl #8	rej	rej	v7
+mov z0.h, #0x7f00	ok	ok	v7
+mov z0.h, #0x7f00, lsl #8	rej	rej	v7
+mov z0.s, #127	ok	ok	v7
+mov z0.s, #-128	ok	ok	v7
+mov z0.s, #-128, lsl #8	ok	ok	v7
+mov z0.s, #-129	ok	ok	v7
+mov z0.s, #-129, lsl #8	rej	rej	v7
+mov z0.s, #255	ok	ok	v7
+mov z0.s, #255, lsl #8	rej	rej	v7
+mov z0.s, #256	ok	ok	v7
+mov z0.s, #256, lsl #8	rej	rej	v7
+mov z0.s, #32512	ok	ok	v7
+mov z0.s, #32512, lsl #8	rej	rej	v7
+mov z0.s, #-33024	rej	rej	v7
+mov z0.s, #-33024, lsl #8	rej	rej	v7
+mov z0.s, #0xffffff80	ok	ok	v7
+mov z0.s, #0xffffff80, lsl #8	rej	rej	v7
+mov z0.s, #0x7f00	ok	ok	v7
+mov z0.s, #0x7f00, lsl #8	rej	rej	v7
+mov z0.d, #127	ok	ok	v7
+mov z0.d, #127, lsl #8	ok	ok	v7
+mov z0.d, #-128	ok	ok	v7
+mov z0.d, #-128, lsl #8	ok	ok	v7
+mov z0.d, #-129	ok	ok	v7
+mov z0.d, #255	ok	ok	v7
+mov z0.d, #255, lsl #8	rej	rej	v7
+mov z0.d, #256	ok	ok	v7
+mov z0.d, #256, lsl #8	rej	rej	v7
+mov z0.d, #32512	ok	ok	v7
+mov z0.d, #32512, lsl #8	rej	rej	v7
+mov z0.d, #-33024	rej	rej	v7
+mov z0.d, #-33024, lsl #8	rej	rej	v7
+mov z0.d, #0xffffff80	ok	ok	v7
+mov z0.d, #0xffffff80, lsl #8	rej	rej	v7
+mov z0.d, #0x7f00	ok	ok	v7
+mov z0.d, #0x7f00, lsl #8	rej	rej	v7
+mov z0.b, p0/z, #127	ok	ok	v7
+mov z0.b, p0/z, #127, lsl #8	rej	rej	v7
+mov z0.b, p0/z, #-128	ok	ok	v7
+mov z0.b, p0/z, #-128, lsl #8	rej	rej	v7
+mov z0.b, p0/z, #-129	ok	ok	v7
+mov z0.b, p0/z, #-129, lsl #8	rej	rej	v7
+mov z0.b, p0/z, #255	ok	ok	v7
+mov z0.b, p0/z, #255, lsl #8	rej	rej	v7
+mov z0.b, p0/z, #256	rej	rej	v7
+mov z0.b, p0/z, #256, lsl #8	rej	rej	v7
+mov z0.b, p0/z, #32512	rej	rej	v7
+mov z0.b, p0/z, #32512, lsl #8	rej	rej	v7
+mov z0.b, p0/z, #-33024	rej	rej	v7
+mov z0.b, p0/z, #-33024, lsl #8	rej	rej	v7
+mov z0.b, p0/z, #0xffffff80	rej	rej	v7
+mov z0.b, p0/z, #0xffffff80, lsl #8	rej	rej	v7
+mov z0.b, p0/z, #0x7f00	rej	rej	v7
+mov z0.b, p0/z, #0x7f00, lsl #8	rej	rej	v7
+mov z0.h, p0/z, #127	ok	ok	v7
+mov z0.h, p0/z, #127, lsl #8	ok	ok	v7
+mov z0.h, p0/z, #-128	ok	ok	v7
+mov z0.h, p0/z, #-128, lsl #8	ok	ok	v7
+mov z0.h, p0/z, #-129	rej	rej	v7
+mov z0.h, p0/z, #255	rej	rej	v7
+mov z0.h, p0/z, #255, lsl #8	ok	ok	v7
+mov z0.h, p0/z, #256	ok	ok	v7
+mov z0.h, p0/z, #256, lsl #8	rej	rej	v7
+mov z0.h, p0/z, #32512	ok	ok	v7
+mov z0.h, p0/z, #32512, lsl #8	rej	rej	v7
+mov z0.h, p0/z, #-33024	ok	ok	v7
+mov z0.h, p0/z, #-33024, lsl #8	rej	rej	v7
+mov z0.h, p0/z, #0xffffff80	rej	rej	v7
+mov z0.h, p0/z, #0xffffff80, lsl #8	rej	rej	v7
+mov z0.h, p0/z, #0x7f00	ok	ok	v7
+mov z0.h, p0/z, #0x7f00, lsl #8	rej	rej	v7
+mov z0.s, p0/z, #127	ok	ok	v7
+mov z0.s, p0/z, #127, lsl #8	ok	ok	v7
+mov z0.s, p0/z, #-128	ok	ok	v7
+mov z0.s, p0/z, #-128, lsl #8	ok	ok	v7
+mov z0.s, p0/z, #-129	rej	rej	v7
+mov z0.s, p0/z, #-129, lsl #8	rej	rej	v7
+mov z0.s, p0/z, #255	rej	rej	v7
+mov z0.s, p0/z, #255, lsl #8	rej	rej	v7
+mov z0.s, p0/z, #256	ok	ok	v7
+mov z0.s, p0/z, #256, lsl #8	rej	rej	v7
+mov z0.s, p0/z, #32512	ok	ok	v7
+mov z0.s, p0/z, #32512, lsl #8	rej	rej	v7
+mov z0.s, p0/z, #-33024	rej	rej	v7
+mov z0.s, p0/z, #-33024, lsl #8	rej	rej	v7
+mov z0.s, p0/z, #0xffffff80	ok	ok	v7
+mov z0.s, p0/z, #0xffffff80, lsl #8	rej	rej	v7
+mov z0.s, p0/z, #0x7f00	ok	ok	v7
+mov z0.s, p0/z, #0x7f00, lsl #8	rej	rej	v7
+mov z0.d, p0/z, #127	ok	ok	v7
+mov z0.d, p0/z, #127, lsl #8	ok	ok	v7
+mov z0.d, p0/z, #-128	ok	ok	v7
+mov z0.d, p0/z, #-128, lsl #8	ok	ok	v7
+mov z0.d, p0/z, #-129	rej	rej	v7
+mov z0.d, p0/z, #-129, lsl #8	rej	rej	v7
+mov z0.d, p0/z, #255	rej	rej	v7
+mov z0.d, p0/z, #255, lsl #8	rej	rej	v7
+mov z0.d, p0/z, #256	ok	ok	v7
+mov z0.d, p0/z, #256, lsl #8	rej	rej	v7
+mov z0.d, p0/z, #32512	ok	ok	v7
+mov z0.d, p0/z, #32512, lsl #8	rej	rej	v7
+mov z0.d, p0/z, #-33024	rej	rej	v7
+mov z0.d, p0/z, #-33024, lsl #8	rej	rej	v7
+mov z0.d, p0/z, #0xffffff80	rej	rej	v7
+mov z0.d, p0/z, #0xffffff80, lsl #8	rej	rej	v7
+mov z0.d, p0/z, #0x7f00	ok	ok	v7
+mov z0.d, p0/z, #0x7f00, lsl #8	rej	rej	v7
+mov z0.b, p0/m, #127	ok	ok	v7
+mov z0.b, p0/m, #127, lsl #8	rej	rej	v7
+mov z0.b, p0/m, #-128	ok	ok	v7
+mov z0.b, p0/m, #-128, lsl #8	rej	rej	v7
+mov z0.b, p0/m, #-129	ok	ok	v7
+mov z0.b, p0/m, #-129, lsl #8	rej	rej	v7
+mov z0.b, p0/m, #255	ok	ok	v7
+mov z0.b, p0/m, #255, lsl #8	rej	rej	v7
+mov z0.b, p0/m, #256	rej	rej	v7
+mov z0.b, p0/m, #256, lsl #8	rej	rej	v7
+mov z0.b, p0/m, #32512	rej	rej	v7
+mov z0.b, p0/m, #32512, lsl #8	rej	rej	v7
+mov z0.b, p0/m, #-33024	rej	rej	v7
+mov z0.b, p0/m, #-33024, lsl #8	rej	rej	v7
+mov z0.b, p0/m, #0xffffff80	rej	rej	v7
+mov z0.b, p0/m, #0xffffff80, lsl #8	rej	rej	v7
+mov z0.b, p0/m, #0x7f00	rej	rej	v7
+mov z0.b, p0/m, #0x7f00, lsl #8	rej	rej	v7
+mov z0.h, p0/m, #127	ok	ok	v7
+mov z0.h, p0/m, #127, lsl #8	ok	ok	v7
+mov z0.h, p0/m, #-128	ok	ok	v7
+mov z0.h, p0/m, #-129	rej	rej	v7
+mov z0.h, p0/m, #-129, lsl #8	ok	ok	v7
+mov z0.h, p0/m, #255	rej	rej	v7
+mov z0.h, p0/m, #255, lsl #8	ok	ok	v7
+mov z0.h, p0/m, #256	ok	ok	v7
+mov z0.h, p0/m, #256, lsl #8	rej	rej	v7
+mov z0.h, p0/m, #32512	ok	ok	v7
+mov z0.h, p0/m, #32512, lsl #8	rej	rej	v7
+mov z0.h, p0/m, #-33024	ok	ok	v7
+mov z0.h, p0/m, #-33024, lsl #8	rej	rej	v7
+mov z0.h, p0/m, #0xffffff80	rej	rej	v7
+mov z0.h, p0/m, #0xffffff80, lsl #8	rej	rej	v7
+mov z0.h, p0/m, #0x7f00	ok	ok	v7
+mov z0.h, p0/m, #0x7f00, lsl #8	rej	rej	v7
+mov z0.s, p0/m, #127	ok	ok	v7
+mov z0.s, p0/m, #127, lsl #8	ok	ok	v7
+mov z0.s, p0/m, #-128	ok	ok	v7
+mov z0.s, p0/m, #-128, lsl #8	ok	ok	v7
+mov z0.s, p0/m, #-129	rej	rej	v7
+mov z0.s, p0/m, #-129, lsl #8	rej	rej	v7
+mov z0.s, p0/m, #255	rej	rej	v7
+mov z0.s, p0/m, #255, lsl #8	rej	rej	v7
+mov z0.s, p0/m, #256	ok	ok	v7
+mov z0.s, p0/m, #256, lsl #8	rej	rej	v7
+mov z0.s, p0/m, #32512	ok	ok	v7
+mov z0.s, p0/m, #32512, lsl #8	rej	rej	v7
+mov z0.s, p0/m, #-33024	rej	rej	v7
+mov z0.s, p0/m, #-33024, lsl #8	rej	rej	v7
+mov z0.s, p0/m, #0xffffff80	ok	ok	v7
+mov z0.s, p0/m, #0xffffff80, lsl #8	rej	rej	v7
+mov z0.s, p0/m, #0x7f00	ok	ok	v7
+mov z0.s, p0/m, #0x7f00, lsl #8	rej	rej	v7
+mov z0.d, p0/m, #127	ok	ok	v7
+mov z0.d, p0/m, #127, lsl #8	ok	ok	v7
+mov z0.d, p0/m, #-128	ok	ok	v7
+mov z0.d, p0/m, #-128, lsl #8	ok	ok	v7
+mov z0.d, p0/m, #-129	rej	rej	v7
+mov z0.d, p0/m, #-129, lsl #8	rej	rej	v7
+mov z0.d, p0/m, #255	rej	rej	v7
+mov z0.d, p0/m, #255, lsl #8	rej	rej	v7
+mov z0.d, p0/m, #256	ok	ok	v7
+mov z0.d, p0/m, #256, lsl #8	rej	rej	v7
+mov z0.d, p0/m, #32512	ok	ok	v7
+mov z0.d, p0/m, #32512, lsl #8	rej	rej	v7
+mov z0.d, p0/m, #-33024	rej	rej	v7
+mov z0.d, p0/m, #-33024, lsl #8	rej	rej	v7
+mov z0.d, p0/m, #0xffffff80	rej	rej	v7
+mov z0.d, p0/m, #0xffffff80, lsl #8	rej	rej	v7
+mov z0.d, p0/m, #0x7f00	ok	ok	v7
+mov z0.d, p0/m, #0x7f00, lsl #8	rej	rej	v7
+cpy z0.b, p0/z, #127	ok	ok	v7
+cpy z0.b, p0/z, #127, lsl #8	rej	rej	v7
+cpy z0.b, p0/z, #-128	ok	ok	v7
+cpy z0.b, p0/z, #-128, lsl #8	rej	rej	v7
+cpy z0.b, p0/z, #-129	ok	ok	v7
+cpy z0.b, p0/z, #-129, lsl #8	rej	rej	v7
+cpy z0.b, p0/z, #255	ok	ok	v7
+cpy z0.b, p0/z, #255, lsl #8	rej	rej	v7
+cpy z0.b, p0/z, #256	rej	rej	v7
+cpy z0.b, p0/z, #256, lsl #8	rej	rej	v7
+cpy z0.b, p0/z, #32512	rej	rej	v7
+cpy z0.b, p0/z, #32512, lsl #8	rej	rej	v7
+cpy z0.b, p0/z, #-33024	rej	rej	v7
+cpy z0.b, p0/z, #-33024, lsl #8	rej	rej	v7
+cpy z0.b, p0/z, #0xffffff80	rej	rej	v7
+cpy z0.b, p0/z, #0xffffff80, lsl #8	rej	rej	v7
+cpy z0.b, p0/z, #0x7f00	rej	rej	v7
+cpy z0.b, p0/z, #0x7f00, lsl #8	rej	rej	v7
+cpy z0.h, p0/z, #127	ok	ok	v7
+cpy z0.h, p0/z, #127, lsl #8	ok	ok	v7
+cpy z0.h, p0/z, #-128	ok	ok	v7
+cpy z0.h, p0/z, #-128, lsl #8	ok	ok	v7
+cpy z0.h, p0/z, #-129	rej	rej	v7
+cpy z0.h, p0/z, #-129, lsl #8	ok	ok	v7
+cpy z0.h, p0/z, #255	rej	rej	v7
+cpy z0.h, p0/z, #255, lsl #8	ok	ok	v7
+cpy z0.h, p0/z, #256	ok	ok	v7
+cpy z0.h, p0/z, #256, lsl #8	rej	rej	v7
+cpy z0.h, p0/z, #32512	ok	ok	v7
+cpy z0.h, p0/z, #32512, lsl #8	rej	rej	v7
+cpy z0.h, p0/z, #-33024	ok	ok	v7
+cpy z0.h, p0/z, #-33024, lsl #8	rej	rej	v7
+cpy z0.h, p0/z, #0xffffff80	rej	rej	v7
+cpy z0.h, p0/z, #0xffffff80, lsl #8	rej	rej	v7
+cpy z0.h, p0/z, #0x7f00	ok	ok	v7
+cpy z0.h, p0/z, #0x7f00, lsl #8	rej	rej	v7
+cpy z0.s, p0/z, #127	ok	ok	v7
+cpy z0.s, p0/z, #127, lsl #8	ok	ok	v7
+cpy z0.s, p0/z, #-128	ok	ok	v7
+cpy z0.s, p0/z, #-128, lsl #8	ok	ok	v7
+cpy z0.s, p0/z, #-129	rej	rej	v7
+cpy z0.s, p0/z, #-129, lsl #8	rej	rej	v7
+cpy z0.s, p0/z, #255	rej	rej	v7
+cpy z0.s, p0/z, #255, lsl #8	rej	rej	v7
+cpy z0.s, p0/z, #256	ok	ok	v7
+cpy z0.s, p0/z, #256, lsl #8	rej	rej	v7
+cpy z0.s, p0/z, #32512	ok	ok	v7
+cpy z0.s, p0/z, #32512, lsl #8	rej	rej	v7
+cpy z0.s, p0/z, #-33024	rej	rej	v7
+cpy z0.s, p0/z, #-33024, lsl #8	rej	rej	v7
+cpy z0.s, p0/z, #0xffffff80	ok	ok	v7
+cpy z0.s, p0/z, #0xffffff80, lsl #8	rej	rej	v7
+cpy z0.s, p0/z, #0x7f00	ok	ok	v7
+cpy z0.s, p0/z, #0x7f00, lsl #8	rej	rej	v7
+cpy z0.d, p0/z, #127	ok	ok	v7
+cpy z0.d, p0/z, #127, lsl #8	ok	ok	v7
+cpy z0.d, p0/z, #-128	ok	ok	v7
+cpy z0.d, p0/z, #-128, lsl #8	ok	ok	v7
+cpy z0.d, p0/z, #-129	rej	rej	v7
+cpy z0.d, p0/z, #-129, lsl #8	rej	rej	v7
+cpy z0.d, p0/z, #255	rej	rej	v7
+cpy z0.d, p0/z, #255, lsl #8	rej	rej	v7
+cpy z0.d, p0/z, #256	ok	ok	v7
+cpy z0.d, p0/z, #256, lsl #8	rej	rej	v7
+cpy z0.d, p0/z, #32512	ok	ok	v7
+cpy z0.d, p0/z, #32512, lsl #8	rej	rej	v7
+cpy z0.d, p0/z, #-33024	rej	rej	v7
+cpy z0.d, p0/z, #-33024, lsl #8	rej	rej	v7
+cpy z0.d, p0/z, #0xffffff80	rej	rej	v7
+cpy z0.d, p0/z, #0xffffff80, lsl #8	rej	rej	v7
+cpy z0.d, p0/z, #0x7f00	ok	ok	v7
+cpy z0.d, p0/z, #0x7f00, lsl #8	rej	rej	v7
+cpy z0.b, p0/m, #127	ok	ok	v7
+cpy z0.b, p0/m, #127, lsl #8	rej	rej	v7
+cpy z0.b, p0/m, #-128	ok	ok	v7
+cpy z0.b, p0/m, #-128, lsl #8	rej	rej	v7
+cpy z0.b, p0/m, #-129	ok	ok	v7
+cpy z0.b, p0/m, #-129, lsl #8	rej	rej	v7
+cpy z0.b, p0/m, #255	ok	ok	v7
+cpy z0.b, p0/m, #255, lsl #8	rej	rej	v7
+cpy z0.b, p0/m, #256	rej	rej	v7
+cpy z0.b, p0/m, #256, lsl #8	rej	rej	v7
+cpy z0.b, p0/m, #32512	rej	rej	v7
+cpy z0.b, p0/m, #32512, lsl #8	rej	rej	v7
+cpy z0.b, p0/m, #-33024	rej	rej	v7
+cpy z0.b, p0/m, #-33024, lsl #8	rej	rej	v7
+cpy z0.b, p0/m, #0xffffff80	rej	rej	v7
+cpy z0.b, p0/m, #0xffffff80, lsl #8	rej	rej	v7
+cpy z0.b, p0/m, #0x7f00	rej	rej	v7
+cpy z0.b, p0/m, #0x7f00, lsl #8	rej	rej	v7
+cpy z0.h, p0/m, #127	ok	ok	v7
+cpy z0.h, p0/m, #127, lsl #8	ok	ok	v7
+cpy z0.h, p0/m, #-128	ok	ok	v7
+cpy z0.h, p0/m, #-128, lsl #8	ok	ok	v7
+cpy z0.h, p0/m, #-129	rej	rej	v7
+cpy z0.h, p0/m, #-129, lsl #8	ok	ok	v7
+cpy z0.h, p0/m, #255	rej	rej	v7
+cpy z0.h, p0/m, #255, lsl #8	ok	ok	v7
+cpy z0.h, p0/m, #256	ok	ok	v7
+cpy z0.h, p0/m, #256, lsl #8	rej	rej	v7
+cpy z0.h, p0/m, #32512	ok	ok	v7
+cpy z0.h, p0/m, #32512, lsl #8	rej	rej	v7
+cpy z0.h, p0/m, #-33024	ok	ok	v7
+cpy z0.h, p0/m, #-33024, lsl #8	rej	rej	v7
+cpy z0.h, p0/m, #0xffffff80	rej	rej	v7
+cpy z0.h, p0/m, #0xffffff80, lsl #8	rej	rej	v7
+cpy z0.h, p0/m, #0x7f00	ok	ok	v7
+cpy z0.h, p0/m, #0x7f00, lsl #8	rej	rej	v7
+cpy z0.s, p0/m, #127	ok	ok	v7
+cpy z0.s, p0/m, #127, lsl #8	ok	ok	v7
+cpy z0.s, p0/m, #-128	ok	ok	v7
+cpy z0.s, p0/m, #-128, lsl #8	ok	ok	v7
+cpy z0.s, p0/m, #-129	rej	rej	v7
+cpy z0.s, p0/m, #-129, lsl #8	rej	rej	v7
+cpy z0.s, p0/m, #255	rej	rej	v7
+cpy z0.s, p0/m, #255, lsl #8	rej	rej	v7
+cpy z0.s, p0/m, #256	ok	ok	v7
+cpy z0.s, p0/m, #256, lsl #8	rej	rej	v7
+cpy z0.s, p0/m, #32512	ok	ok	v7
+cpy z0.s, p0/m, #32512, lsl #8	rej	rej	v7
+cpy z0.s, p0/m, #-33024	rej	rej	v7
+cpy z0.s, p0/m, #-33024, lsl #8	rej	rej	v7
+cpy z0.s, p0/m, #0xffffff80	ok	ok	v7
+cpy z0.s, p0/m, #0xffffff80, lsl #8	rej	rej	v7
+cpy z0.s, p0/m, #0x7f00	ok	ok	v7
+cpy z0.s, p0/m, #0x7f00, lsl #8	rej	rej	v7
+cpy z0.d, p0/m, #127	ok	ok	v7
+cpy z0.d, p0/m, #127, lsl #8	ok	ok	v7
+cpy z0.d, p0/m, #-128	ok	ok	v7
+cpy z0.d, p0/m, #-128, lsl #8	ok	ok	v7
+cpy z0.d, p0/m, #-129	rej	rej	v7
+cpy z0.d, p0/m, #-129, lsl #8	rej	rej	v7
+cpy z0.d, p0/m, #255	rej	rej	v7
+cpy z0.d, p0/m, #255, lsl #8	rej	rej	v7
+cpy z0.d, p0/m, #256	ok	ok	v7
+cpy z0.d, p0/m, #256, lsl #8	rej	rej	v7
+cpy z0.d, p0/m, #32512	ok	ok	v7
+cpy z0.d, p0/m, #32512, lsl #8	rej	rej	v7
+cpy z0.d, p0/m, #-33024	rej	rej	v7
+cpy z0.d, p0/m, #-33024, lsl #8	rej	rej	v7
+cpy z0.d, p0/m, #0xffffff80	rej	rej	v7
+cpy z0.d, p0/m, #0xffffff80, lsl #8	rej	rej	v7
+cpy z0.d, p0/m, #0x7f00	ok	ok	v7
+cpy z0.d, p0/m, #0x7f00, lsl #8	rej	rej	v7
+dup z0.b, #-200	ok	ok	v7
+dup z0.b, #-255	ok	ok	v7
+dup z0.b, #-256	rej	ok	v7
+cpy z0.b, p0/m, #-255	ok	ok	v7
+cpy z0.b, p0/z, #-256	rej	ok	v7
+mov z0.b, p0/m, #-200	ok	ok	v7
+dup z0.b, #-129, lsl #0	ok	ok	v7
+dup z0.h, #-65536	rej	ok	v7
+cpy z0.h, p0/m, #-65536	rej	ok	v7
+dup z0.h, #-65535	ok	ok	v7
+cpy z0.h, p0/m, #-65535	ok	ok	v7
+dup z0.h, #-65280	ok	ok	v7
+cpy z0.h, p0/m, #-65280	ok	ok	v7
+dup z0.h, #-32769	rej	rej	v7
+cpy z0.h, p0/m, #-32769	rej	rej	v7
+dup z0.h, #-32768	ok	ok	v7
+cpy z0.h, p0/m, #-32768	ok	ok	v7
+dup z0.h, #-32640	rej	rej	v7
+cpy z0.h, p0/m, #-32640	rej	rej	v7
+dup z0.h, #65280	ok	ok	v7
+cpy z0.h, p0/m, #65280	ok	ok	v7
+dup z0.h, #65281	rej	rej	v7
+cpy z0.h, p0/m, #65281	rej	rej	v7
+dup z0.h, #65535	ok	ok	v7
+cpy z0.h, p0/m, #65535	ok	ok	v7
+dup z0.h, #65408	ok	ok	v7
+cpy z0.h, p0/m, #65408	ok	ok	v7
+dup z0.h, #-1	ok	ok	v7
+cpy z0.h, p0/m, #-1	ok	ok	v7
+dup z0.s, #-4294967296	rej	ok	v7
+cpy z0.s, p0/m, #-4294967296	rej	ok	v7
+dup z0.s, #-4294967295	ok	ok	v7
+cpy z0.s, p0/m, #-4294967295	ok	ok	v7
+dup z0.s, #-4294967040	ok	ok	v7
+cpy z0.s, p0/m, #-4294967040	ok	ok	v7
+dup z0.s, #4294967295	ok	ok	v7
+cpy z0.s, p0/m, #4294967295	ok	ok	v7
+dup z0.s, #4294967040	ok	ok	v7
+cpy z0.s, p0/m, #4294967040	ok	ok	v7
+dup z0.s, #4294967168	ok	ok	v7
+cpy z0.s, p0/m, #4294967168	ok	ok	v7
+dup z0.s, #-2147483648	rej	rej	v7
+cpy z0.s, p0/m, #-2147483648	rej	rej	v7
+dup z0.s, #0xffff8000	ok	ok	v7
+cpy z0.s, p0/m, #0xffff8000	ok	ok	v7
+dup z0.s, #0xffffff00	ok	ok	v7
+cpy z0.s, p0/m, #0xffffff00	ok	ok	v7
+dup z0.h, #-255, lsl #8	ok	ok	v7
+dup z0.s, #-255, lsl #8	rej	rej	v7
+dup z0.h, #-256, lsl #8	rej	ok	v7
+dup z0.s, #-256, lsl #8	rej	rej	v7
+mov z0.b, p0/z, #-255	ok	ok	v7
+cpy z0.b, p0/z, #-255	ok	ok	v7
+mov z0.b, #-255	ok	ok	v7
+mov z0.b, p0/z, #-200	ok	ok	v7
+cpy z0.b, p0/z, #-200	ok	ok	v7
+mov z0.b, #-200	ok	ok	v7
+mov z0.b, p0/z, #-256	rej	ok	v7
+mov z0.b, #-256	rej	ok	v7
+dup z0.b, #-1000	rej	rej	v7
+mov z0.b, p0/z, #-1000	rej	rej	v7
+cpy z0.b, p0/z, #-1000	rej	rej	v7
+mov z0.b, #-1000	rej	rej	v7
