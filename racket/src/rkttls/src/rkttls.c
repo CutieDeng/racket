@@ -8,6 +8,7 @@
 #include "rkttls_alloc.h"
 #include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -191,26 +192,39 @@ uint64_t rkttls_records_in(const rkttls *t) { return t->rec_in; }
 uint64_t rkttls_records_out(const rkttls *t) { return t->rec_out; }
 
 // ---------------------------------------------------------------- raw I/O
-static uint64_t g_sends, g_send_eagain, g_recvs, g_recv_eagain, g_recv_bytes, g_send_bytes;
-void rkttls_counters(uint64_t out[6]) { out[0] = g_sends; out[1] = g_send_eagain; out[2] = g_recvs; out[3] = g_recv_eagain; out[4] = g_recv_bytes; out[5] = g_send_bytes; }
+// Process-wide counters, updated from every thread that drives a connection: relaxed atomics
+// (ROADMAP §2 #5). errno is saved right after each system call, before anything else can change it.
+static _Atomic uint64_t g_sends, g_send_eagain, g_recvs, g_recv_eagain, g_recv_bytes, g_send_bytes;
+static void count(_Atomic uint64_t *c, uint64_t v) { atomic_fetch_add_explicit(c, v, memory_order_relaxed); }
+void rkttls_counters(uint64_t out[6]) {
+    _Atomic uint64_t *c[6] = { &g_sends, &g_send_eagain, &g_recvs, &g_recv_eagain, &g_recv_bytes, &g_send_bytes };
+    for (int i = 0; i < 6; i++) out[i] = atomic_load_explicit(c[i], memory_order_relaxed);
+}
+// With MSG_NOSIGNAL a peer that has closed yields EPIPE instead of SIGPIPE killing the process
+// (ROADMAP §2 #6). Where it does not exist the caller has to set SO_NOSIGPIPE or ignore SIGPIPE.
+#ifdef MSG_NOSIGNAL
+#define SEND_FLAGS MSG_NOSIGNAL
+#else
+#define SEND_FLAGS 0
+#endif
 static int flush_out(rkttls *t) {
     while (t->opos < t->ob.n) {
-        ssize_t w = send(t->fd, t->ob.p + t->opos, t->ob.n - t->opos, 0); g_sends++;
-        if (w > 0) { t->opos += (size_t)w; g_send_bytes += (uint64_t)w; continue; }
-        if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) { g_send_eagain++; if (t->opos) { buf_consume(&t->ob, t->opos); t->opos = 0; } return RKTTLS_WANT_WRITE; }
-        if (w < 0 && errno == EINTR) continue;
-        snprintf(t->err, sizeof t->err, "send: %s", strerror(errno)); return RKTTLS_ERROR;
+        ssize_t w = send(t->fd, t->ob.p + t->opos, t->ob.n - t->opos, SEND_FLAGS); int e = errno; count(&g_sends, 1);
+        if (w > 0) { t->opos += (size_t)w; count(&g_send_bytes, (uint64_t)w); continue; }
+        if (w < 0 && (e == EAGAIN || e == EWOULDBLOCK)) { count(&g_send_eagain, 1); if (t->opos) { buf_consume(&t->ob, t->opos); t->opos = 0; } return RKTTLS_WANT_WRITE; }
+        if (w < 0 && e == EINTR) continue;
+        snprintf(t->err, sizeof t->err, "send: %s", strerror(e)); return RKTTLS_ERROR;
     }
     t->ob.n = 0; t->opos = 0; return RKTTLS_OK;
 }
 static int fill_in(rkttls *t) {
-    buf_reserve(&t->rb, 4096);
-    ssize_t r = recv(t->fd, t->rb.p + t->rb.n, t->rb.cap - t->rb.n, 0); g_recvs++;
-    if (r > 0) { t->rb.n += (size_t)r; g_recv_bytes += (uint64_t)r; return RKTTLS_OK; }
+    if (!buf_reserve(&t->rb, 4096)) { if (!t->err[0]) snprintf(t->err, sizeof t->err, "out of memory"); t->state = S_ERROR; return RKTTLS_ERROR; }
+    ssize_t r = recv(t->fd, t->rb.p + t->rb.n, t->rb.cap - t->rb.n, 0); int e = errno; count(&g_recvs, 1);
+    if (r > 0) { t->rb.n += (size_t)r; count(&g_recv_bytes, (uint64_t)r); return RKTTLS_OK; }
     if (r == 0) return RKTTLS_CLOSED;
-    if (errno == EAGAIN || errno == EWOULDBLOCK) { g_recv_eagain++; return RKTTLS_WANT_READ; }
-    if (errno == EINTR) return RKTTLS_WANT_READ;
-    snprintf(t->err, sizeof t->err, "recv: %s", strerror(errno)); return RKTTLS_ERROR;
+    if (e == EAGAIN || e == EWOULDBLOCK) { count(&g_recv_eagain, 1); return RKTTLS_WANT_READ; }
+    if (e == EINTR) return RKTTLS_WANT_READ;
+    snprintf(t->err, sizeof t->err, "recv: %s", strerror(e)); return RKTTLS_ERROR;
 }
 
 // ---------------------------------------------------------------- keys & transcript

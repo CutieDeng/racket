@@ -78,8 +78,8 @@ rkttls 是同一协议在 C 里的**第二份实现**。`TLS-REWRITE-PLAN.md` §
 | 2 | `rkttls.c:156` | `mlkem_sk`（2400 B 私钥）`free` 前不清零 | 私钥残留在已释放堆内存 | 用 `rktcrypto_secure_clear`。**已修复（2026-11-11）**；另外握手完成时清零临时私钥与握手阶段 secret（`clear_handshake_secrets`） |
 | 3 | `rkttls.c:157` | `memset(t,0,...)` 紧接 `free`，可被编译器消除；`dir_t`、握手秘密都在其中 | 同上 | 同上；`rb/pb/hb` 中的明文也清零。**已修复（2026-11-11）**：结构体与各缓冲区释放前 `rktcrypto_secure_clear`，缓冲区扩容改为新块拷贝并清零旧块（不再 `realloc`）；栈上 16 KB 明文缓冲留待 #17 |
 | 4 | `rkttls.c:485` 等 | `rktcrypto_random_bytes` 返回值不检查 | 熵源失败时用未初始化/全零随机数 | 失败即中止握手。**已修复（2026-11-11）**：全部 9 处经 `rand_fill` 检查，服务端区分本地失败（`internal_error`）与对端 key share 错误 |
-| 5 | `rkttls.c:171` | 全局计数器非原子，多线程并发自增 | C11 数据竞争（未定义行为），计数不准 | 改为 per-conn 或 `_Atomic` |
-| 6 | `rkttls.c:175` | `send(..., 0)` | Linux 上 SIGPIPE 终止进程 | Linux 用 `MSG_NOSIGNAL` |
+| 5 | `rkttls.c:171` | 全局计数器非原子，多线程并发自增 | C11 数据竞争（未定义行为），计数不准 | 改为 per-conn 或 `_Atomic`。**已修复（2026-11-11）**：relaxed 原子计数；`make tsantest`（8 线程共享 ctx）修复前 65 次竞争报告、修复后 0；同时系统调用后立即保存 errno（修复前 TSan 打印报告改写 errno，使 3 个连接把 EAGAIN 误判为错误，推断）；`fill_in` 的 `buf_reserve` 返回值改为检查 |
+| 6 | `rkttls.c:175` | `send(..., 0)` | Linux 上 SIGPIPE 终止进程 | Linux 用 `MSG_NOSIGNAL`。**已修复（2026-11-11）**：平台有 `MSG_NOSIGNAL` 时使用（Linux、macOS 均有，macOS 上已验证返回 EPIPE）；`make sigpipetest` 修复前子进程被 SIGPIPE 杀死、修复后返回 `RKTTLS_ERROR` |
 | 7 | `rkttls.c:543` | 客户端不校验 `legacy_session_id_echo` | 违反 RFC 8446 §4.1.3 MUST | 比对，失败 `illegal_parameter`。**已修复（2026-11-11）**；负例 `test/negative.c` |
 | 8 | `rkttls.c:549/582/659` | 三处扩展循环都不拒绝重复扩展 | 违反 §4.2 MUST | 位图去重，`illegal_parameter`。**已修复（2026-11-11）**：ServerHello、EncryptedExtensions、ClientHello 三处去重（超过 64 个扩展报 `decode_error`），扩展块末尾残留字节报 `decode_error`；负例覆盖 SH、CH，EE 未覆盖（加密消息，假对端无法构造） |
 | 9 | `rkttls.c:671` | 服务端不检查 `pre_shared_key` 是 ClientHello 最后一个扩展 | 违反 §4.2.11 MUST，binder 覆盖范围可被构造 | 检查位置。**已修复（2026-11-11）**；负例覆盖 |

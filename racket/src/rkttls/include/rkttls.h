@@ -31,6 +31,7 @@ void    rkttls_free(rkttls *t);                        // closes nothing; caller
 int   rkttls_handshake(rkttls *t);                     // OK | WANT_* | ERROR
 long  rkttls_read(rkttls *t, void *buf, size_t n);     // >0 bytes | CLOSED (close_notify / clean EOF) | WANT_* | ERROR
 long  rkttls_write(rkttls *t, const void *buf, size_t n); // >0 bytes accepted (buffered+flushed as far as possible) | WANT_WRITE | ERROR
+                                                       // sends use MSG_NOSIGNAL where the platform has it: a closed peer gives ERROR, not SIGPIPE
 int   rkttls_flush(rkttls *t);                         // OK when no encrypted output is pending | WANT_WRITE | ERROR
 int   rkttls_shutdown(rkttls *t);                      // queue close_notify and flush; OK | WANT_WRITE | ERROR
 
@@ -46,7 +47,7 @@ uint64_t    rkttls_records_in(const rkttls *t);
 uint64_t    rkttls_records_out(const rkttls *t);
 
 int rkttls_selftest(void);                             // 1 ok: rktcrypto tls13 KATs + unit checks
-void rkttls_counters(uint64_t out[6]);                 // sends, send_eagain, recvs, recv_eagain, recv_bytes, send_bytes (process-wide)
+void rkttls_counters(uint64_t out[6]);                 // sends, send_eagain, recvs, recv_eagain, recv_bytes, send_bytes (process-wide, thread-safe)
 #ifdef __cplusplus
 }
 #endif

@@ -69,7 +69,7 @@ int  rkttls_shutdown(t);  void rkttls_free(t);
 | ECH、证书压缩、GREASE、外部 PSK | Phase 4 可选项 |
 | max_fragment_length | 不做（RFC 8449 已由 record_size_limit 取代） |
 
-ROADMAP §2 的已知缺陷中，#1–#4、#7–#13、#19–#23 已于 2026-11-11 修复；其余 7 项（#5 计数器数据竞争、#6 Linux SIGPIPE、#14 证书数上限、#15 链构建不回溯、#16 票据不绑定 SNI、#17 栈帧、#18 票据缓存键截断）仍未修，修复前不应用于公网流量。
+ROADMAP §2 的已知缺陷中，#1–#13、#19–#23 已于 2026-11-11 修复；其余 5 项（#14 证书数上限、#15 链构建不回溯、#16 票据不绑定 SNI、#17 栈帧、#18 票据缓存键截断）仍未修，修复前不应用于公网流量。
 
 ## 构建与测试
 
@@ -80,6 +80,8 @@ make test       # selftest + loopback，证书取自 test/certs
 make interop    # 需要 OpenSSL 3（默认 /opt/homebrew/opt/openssl@3，可用 OPENSSL= 覆盖）与系统 curl
 make faulttest  # ASan/UBSan 构建，逐次让第 N 次内存分配 / 取随机数失败，要求每次失败都被上报（test/faultinject.c）
 make negtest    # ASan/UBSan 构建，假对端构造畸形握手消息，逐项断言错误与告警码（test/negative.c）
+make tsantest   # ThreadSanitizer 构建，8 线程共享 ctx 并发握手与收发（test/threads.c）
+make sigpipetest # 对端关闭后写入必须返回错误而不是被 SIGPIPE 杀死（test/sigpipe.c）
 ```
 
 ## 实现中确认的事实

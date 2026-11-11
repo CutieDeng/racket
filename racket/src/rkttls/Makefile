@@ -60,9 +60,25 @@ $(B)/negative: test/negative.c $(NEG)/librkttls.a $(RKTC_LIB)
 	$(CC) $(CFLAGS) $(NEGFLAGS) $< $(NEG)/librkttls.a $(RKTC_LIB) -o $@
 negtest: $(B)/negative
 	./$(B)/negative $(CERTS)/server.crt $(CERTS)/server.key $(CERTS)/ca.crt
+# thread safety: a copy of the library built with ThreadSanitizer; see test/threads.c
+TSAN      := $(B)/tsan
+TSANFLAGS := -O1 -fsanitize=thread -fno-omit-frame-pointer
+$(TSAN):
+	mkdir -p $(TSAN)
+$(TSAN)/rkttls.o $(TSAN)/rkttls_x509.o: $(TSAN)/%.o: src/%.c include/rkttls.h src/rkttls_x509.h src/rkttls_alloc.h | $(TSAN)
+	$(CC) $(CFLAGS) $(TSANFLAGS) -c $< -o $@
+$(TSAN)/librkttls.a: $(TSAN)/rkttls.o $(TSAN)/rkttls_x509.o $(B)/rkttls_rec.o
+	ar rcs $@ $^
+$(B)/threads: test/threads.c $(TSAN)/librkttls.a $(RKTC_LIB)
+	$(CC) $(CFLAGS) $(TSANFLAGS) $< $(TSAN)/librkttls.a $(RKTC_LIB) -o $@
+tsantest: $(B)/threads
+	./$(B)/threads $(CERTS)/server.crt $(CERTS)/server.key $(CERTS)/ca.crt 8 20
+# writing after the peer closed must fail, not raise SIGPIPE; see test/sigpipe.c
+sigpipetest: $(B)/sigpipe
+	./$(B)/sigpipe $(CERTS)/server.crt $(CERTS)/server.key $(CERTS)/ca.crt
 interop: all
 	./test/interop.sh
 clean:
 	rm -rf $(B)
 .PRECIOUS: $(B)/%.s
-.PHONY: all test interop faulttest negtest clean
+.PHONY: all test interop faulttest negtest tsantest sigpipetest clean
