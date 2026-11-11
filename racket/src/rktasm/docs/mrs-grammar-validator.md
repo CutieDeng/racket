@@ -267,7 +267,7 @@ LD64B/ST64B/ST64BV/ST64BV0 的 Xt 指 Xt..Xt+7，八个寄存器成组（`group?
 
 **寄存器列表区间**（R1-4）：`{a-b}` 两端须同种类、同元素后缀且 a ≠ b（`normalize.rkt` 与 `gnu-parser.rkt` 都查）。
 
-**系统寄存器**（R1-13）：`gen-sysreg-table.rkt` 展开带下标的族（`pmevcntr<n>_el0`、`amevcntr0<m>_el0`、`brbinf<n>_el1` …），表由 676 个名字增到 1515 个（新增的 551 个按 LLVM 的编码对过，0 不一致）；另生成 `sysreg-access.rktd` 记读写方向。MRS 只收可读的、MSR 只收可写的、MRRS/MSRR 只收 128 位的；通用名 `s<op0>_<op1>_c<n>_c<m>_<op2>` 的前导零拒（clang 拒）。
+**系统寄存器**（R1-13）：`gen-sysreg-table.rkt` 展开带下标的族（`pmevcntr<n>_el0`、`amevcntr0<m>_el0`、`brbinf<n>_el1` …），表由 676 个名字增到 1515 个（新增 839 个，原写 551，评审 2 S-10 指出；2026-11-11 用 llvm-mc 23.1.5 复测全部 1515 个：按名字收 1158 个，编码与表逐个相同、0 不一致，其余 357 个 LLVM 不认这个名字，按通用名 `s<op0>_<op1>_c<n>_c<m>_<op2>` 写时 1515 个都收）；另生成 `sysreg-access.rktd` 记读写方向。MRS 只收可读的、MSR 只收可写的、MRRS/MSRR 只收 128 位的；通用名 `s<op0>_<op1>_c<n>_c<m>_<op2>` 的前导零拒（clang 拒）。
 
 **匹配与解析**：`match.rkt` 的可省空白在字母与字母数字之间不可省；`gnu-parser.rkt` 读 `#-0x10`、`#- 4`、`# -4`、`lsl#12`/`uxtw#2`、二段写法的 `mul`。
 
