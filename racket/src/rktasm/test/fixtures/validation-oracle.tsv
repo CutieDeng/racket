@@ -1,5 +1,5 @@
-# 通用寄存器 31 号 (xzr/wzr)、C 组 no-syntax 改拒后的回归行与评审 2 V-7/V-9/V-16/V-19/V-20/V-21/V-24 、标号取关键字名与整数字面量的探测行: clang 21.1.8 (llvm-mc -filetype=obj) 与 GNU as 2.42 的判定
-# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10; v7: SVE DUP/CPY/MOV 与加减立即数, V-7/V-9; v16: 扩展寄存器形式 lsl 不写量; v24: 名字大小写混写; n1: 标号取条件、移位、扩展名, 标号未定义只看校验; v19: CMPBR 立即数, GNU as 2.42 没有 CMPBR, 2.47 与 clang 一致; v21: ADDPT/SUBPT 的 lsl 量, 判定同 v19; v20: 两个汇编器都收的另一种写法 (SVE 条件别名、beq、SVE 单寄存器不写花括号、fmov z, #0); n2: 0 开头八进制、0b 二进制的整数字面量)
+# 通用寄存器 31 号 (xzr/wzr)、C 组 no-syntax 改拒后的回归行与评审 2 V-7/V-9/V-16/V-19/V-20/V-21/V-23/V-24 、标号取关键字名与整数字面量的探测行: clang 21.1.8 (llvm-mc -filetype=obj) 与 GNU as 2.42 的判定
+# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10; v7: SVE DUP/CPY/MOV 与加减立即数, V-7/V-9; v16: 扩展寄存器形式 lsl 不写量; v24: 名字大小写混写; n1: 标号取条件、移位、扩展名, 标号未定义只看校验; v19: CMPBR 立即数, GNU as 2.42 没有 CMPBR, 2.47 与 clang 一致; v21: ADDPT/SUBPT 的 lsl 量, 判定同 v19; v20: 两个汇编器都收的另一种写法 (SVE 条件别名、beq、SVE 单寄存器不写花括号、fmov z, #0); n2: 0 开头八进制、0b 二进制的整数字面量; v23: 常量表达式与写法细节)
 mov xzr, xzr	ok	ok	zr
 adr xzr, 100	ok	ok	zr
 adrp xzr, Symbol	ok	ok	zr
@@ -6087,3 +6087,53 @@ mov x0, #-010	ok	ok	n2
 add x0, x1, #+010	ok	ok	n2
 sub x0, x1, #- 010	ok	ok	n2
 movk x0, #0xFFFF, lsl #0b10000	ok	ok	n2
+mov x0, #~2	ok	ok	v23
+orr x0, x1, #~2	ok	ok	v23
+and w0, w1, #~0xff	ok	ok	v23
+add x0, x1, #~0	ok	ok	v23
+mov x0, #-~2	ok	ok	v23
+lsl x0, x1, #(31-2)	ok	ok	v23
+add x0, x1, x2, lsl #(31-2)	ok	ok	v23
+add x0, x1, #(4*2)	ok	ok	v23
+mov x0, #(1<<4)	ok	ok	v23
+add x0, x1, x2, lsl# 12	ok	ok	v23
+add x0, x1, #1, lsl# 12	ok	ok	v23
+add x0, x1, #-+4	ok	ok	v23
+add x0, x1, #+-4	ok	ok	v23
+add x0, x1, #--4	ok	ok	v23
+mov z0.d, p0 / z, z1.d	rej	rej	v23
+mov z0.d, p0 /z, z1.d	rej	rej	v23
+mov z0.d, p0/ z, z1.d	rej	rej	v23
+ldr x0, [x1, #8] !	ok	ok	v23
+ldr x0, [x1, #8]!	ok	ok	v23
+mov v0.s [1], w0	ok	ok	v23
+mov v0.s[1], w0	ok	ok	v23
+ins v0.s [1], w0	ok	ok	v23
+ldr x0, [x1, x2, lsl #0x0]	ok	ok	v23
+fcmgt v0.4s, v1.4s, #0x0	ok	ok	v23
+fmov d0, #0.500000000000000	ok	ok	v23
+fadd z0.s, p0/m, z0.s, #.5	ok	ok	v23
+mrs x0, trcextinselr	ok	ok	v23
+mrs x0, trcextinselr0	ok	ok	v23
+mov x0, # 4	ok	ok	v23
+mov x0, #+4	ok	ok	v23
+add x0, x1, #(4)	ok	ok	v23
+mov x0, #0b101	ok	ok	v23
+mov x0, #'a'	ok	ok	v23
+mov x0, #0x10 + 2	ok	ok	v23
+add x0, x1, #2*4	ok	ok	v23
+add w17, w29, w20, lsl #(31-2)	ok	ok	v23
+add x17, x29, x20, asr #(63-5)	ok	ok	v23
+movz x0, #(32 / 2)	ok	ok	v23
+ands w19, w20, #~15	ok	ok	v23
+eor w2, w1, #~3	ok	ok	v23
+ldr x0, [x1, #(-8)]!	ok	ok	v23
+ldr x0, [x1], #(2*8)	ok	ok	v23
+add x0, x1, #(1<<12)	ok	ok	v23
+add x0, x1, #(1<<12), lsl #12	rej	rej	v23
+mov x0, #(1<<16)|1	rej	rej	v23
+mov x0, #1/0	rej	ok	v23
+lsl x0, x1, #(8*8)	rej	rej	v23
+mov w0, #~0	ok	ok	v23
+mov x0, #(0b11 << 2)	ok	ok	v23
+sub sp, sp, #(16*4)	ok	ok	v23

@@ -28,7 +28,9 @@
          racket/string
          (only-in "../../parser/util/ast.rkt" register-kind-file condition-aliases gnu-branch-mnemonic
                   sve-single-list-mnemonic?)
-         (only-in "../../parser/util/integer-literal.rkt" parse-gnu-integer gnu-integer-literal-rx))
+         (only-in "../../parser/util/integer-literal.rkt" parse-gnu-integer gnu-integer-literal-rx)
+         (only-in "../../parser/util/const-expr.rkt" parse-gnu-constant-expression)
+         (only-in "../../parser/util/ast.rkt" sysreg-aliases))
 
 (provide instruction-text
          source-instruction
@@ -77,7 +79,7 @@
      (define-values (mnemonic* operands*)
        (rewrite-assembler-aliases
         mnemonic
-        (rewrite-spelling (rewrite-relocations (rewrite-lanes (rewrite-synonyms (rewrite-integers operands)))))))
+        (rewrite-spelling (rewrite-relocations (rewrite-lanes (rewrite-synonyms (rewrite-expressions (rewrite-integers operands))))))))
      (string-append (rewrite-condition-suffix mnemonic*)
                     (rewrite-fcm-zero mnemonic* operands*))]))
 
@@ -100,6 +102,16 @@
 (define (rewrite-integers s)
   (regexp-replace* gnu-integer-literal-rx s
                    (lambda (all lit) (number->string (parse-gnu-integer lit)))))
+
+;; # 后的常量表达式求值成十进制 (#~2 -> #-3、#(31-2) -> #29、#0x10 + 2 -> #18; 解析器同,
+;; parser/util/const-expr.rkt; 评审 2 V-23)。到逗号、] 或 } 为止; 求不出的 (符号、浮点、重定位) 不动
+(define (rewrite-expressions s)
+  (regexp-replace* #px"#([^,\\]}]+)" s
+                   (lambda (all e)
+                     (define t (string-trim e))
+                     (define v (and (regexp-match? #px"[-+~*/%|&^<>()']" t)
+                                    (parse-gnu-constant-expression t)))
+                     (if v (format "#~a" v) all))))
 
 ;; 两个汇编器都收、MRS 写法没有的拼写 (评审 1 手写批次):
 ;;   # -4、#- 4 -> #-4; #+4 -> #4; lsl#12 -> lsl #12; [ x1 ] -> [x1] ({ v0.16b } 同);
@@ -124,7 +136,10 @@
          [s (regexp-replace* #px"\\b(lsl|lsr|asr|ror|msl|mul|[su]xt[bhwx])#" s "\\1 #")]
          [s (regexp-replace* #px"([\\[{])\\s+" s "\\1")]
          [s (regexp-replace* #px"\\s+([\\]}])" s "\\1")]
-         [s (regexp-replace* #px",\\s*lsl\\s+#0\\]" s "]")])
+         [s (regexp-replace* #px",\\s*lsl\\s+#0\\]" s "]")]
+         ;; 评审 2 V-23: [x1, #8] ! -> [x1, #8]!; v0.s [1] -> v0.s[1] ({v0.s, v1.s} [1] 同)
+         [s (regexp-replace* #px"\\]\\s+!" s "]!")]
+         [s (regexp-replace* #px"(\\.[bhsdq]|\\})\\s+\\[" s "\\1[")])
     s))
 
 ;; 两个汇编器都收、MRS 没有的按助记符的写法, 换成同义的 MRS 写法 (只用于校验; 输出照原样,
@@ -162,6 +177,12 @@
     [(and (regexp-match? #px"^(sq|uq)?(inc|dec)p$" mnemonic)
           (regexp-match #px"^(\\s*z[0-9]+\\.([bhsd])\\s*,\\s*p[0-9]+)\\s*$" s))
      => (lambda (m) (same (string-append (cadr m) "." (caddr m))))]
+    ;; 系统寄存器的旧名 (mrs x0, trcextinselr; 解析器同, ast.rkt sysreg-aliases) -> 新名
+    [(and (member mnemonic '("mrs" "msr"))
+          (for/or ([a (in-list sysreg-aliases)])
+            (and (regexp-match? (pregexp (format "(?<![a-z0-9_])~a(?![a-z0-9_])" (car a))) s) a)))
+     => (lambda (a) (same (regexp-replace (pregexp (format "(?<![a-z0-9_])~a(?![a-z0-9_])" (car a))) s
+                                          (symbol->string (cdr a)))))]
     ;; SVE 连续/聚合存取的单个 Z 寄存器不写花括号 (ld1b z0.b, p0/z, [x0]; 解析器同, ast.rkt): 补上
     [(and (sve-single-list-mnemonic? mnemonic)
           (regexp-match #px"^(\\s*)(z[0-9]+\\.[bhsdq])(\\s*,\\s*p[0-9]+(?:/[zm])?\\s*,.*)$" s))

@@ -178,6 +178,32 @@ ASM
      (for ([line (in-list '("mov x0, #08" "add x0, x1, #019" ".quad 09"))])
        (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\n" line))) 1 line)))
 
+   ;; 常量表达式 (评审 2 V-23): 按 GNU 的优先级求值 (clang 与 GNU as 同), 输出十进制; 原先拒
+   (test-case "constant expressions in immediates"
+     (define dir (make-temporary-file "asmp-cexpr-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o)
+         (display (string-append ".globl f\nf:\n    mov x0, #~2\n    lsl x1, x1, #(31-2)\n"
+                                 "    add x2, x1, x2, lsl #(63 - 5)\n    add x3, x1, x2, lsl# 12\n"
+                                 "    ldr x4, [x1, #(2*8)]\n    mov x5, #1+2<<3\n    mov x6, #-+4\n"
+                                 "    ldr x7, [x1, #8] !\n    mov v0.s [1], w0\n    ret\n"
+                                 ".data\nd:\n    .quad 8|6&3, ~0\n")
+                  o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string out)))
+                   0)
+     (define s (string-downcase (file->string out)))
+     (for ([l (in-list '("mov x0, #-3\n" "lsl x1, x1, #29\n" "add x2, x1, x2, lsl #58\n"
+                         "add x3, x1, x2, lsl #12\n" "ldr x4, [x1, #16]\n" "mov x5, #17\n" "mov x6, #-4\n"
+                         "ldr x7, [x1, #8]!\n" "mov v0.s[1], w0\n" ".8byte 2, -1\n"))])
+       (check-true (string-contains? s l) l))
+     (delete-directory/files dir)
+     ;; 两个汇编器结果不同的 (移位量超出 [0, 63]) 与除数为 0: 报错
+     (for ([line (in-list '("mov x0, #(1<<64)" "mov x0, #1/0"))])
+       (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\n" line))) 1 line)))
+
    ;; 评审 2 V-4: 输入语法默认按扩展名 (.s/.asm 为 GNU, 其余为 S 表达式); 原先默认 S 表达式,
    ;; .asm 不加 --gnu-input 当 S 表达式读
    (test-case "assemble picks the input syntax by extension"

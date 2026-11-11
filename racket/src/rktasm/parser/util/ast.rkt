@@ -45,6 +45,7 @@
   condition-aliases
   gnu-branch-mnemonic
   sve-single-list-mnemonic?
+  sysreg-aliases
 
   ;; 工具函数
   ast->string
@@ -113,6 +114,9 @@
           (define a (assq (string->symbol (caddr x)) condition-aliases))
           (if a (format "~a.~a" (cadr x) (cdr a)) m))]
     [else m]))
+
+;;   系统寄存器的旧名 (MRS 只有新名): TRCEXTINSELR 即 TRCEXTINSELR0 (评审 2 V-23)
+(define sysreg-aliases '((trcextinselr . trcextinselr0)))
 
 ;;   SVE 连续/聚合存取的单个 Z 寄存器不写花括号 (ld1b z0.b, p0/z, [x0]; MRS 只写 {<Zt>.B}): 写成
 ;;   一个寄存器的列表。只对这些助记符 (ld2d z0.d, ... 两者都拒); LD1Q/ST1Q 不写花括号 clang 21 拒

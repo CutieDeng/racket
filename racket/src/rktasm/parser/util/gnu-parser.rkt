@@ -6,6 +6,7 @@
 (require "ast.rkt"
          "parser.rkt"
          "integer-literal.rkt"
+         "const-expr.rkt"
          "comments.rkt"
          racket/string)
 
@@ -144,8 +145,10 @@
   ;; 符号与数之间可有空白 (#- 4、# -4; 评审 1 手写批次: #-0x10、#+4)
   (define compact (regexp-replace #px"^([+-])\\s+" trimmed "\\1"))
   ;; GNU 的整数字面量: 0x 十六进制、0b 二进制、0 开头八进制、其余十进制 (integer-literal.rkt; 原先
-  ;; 按 Racket 的 string->number 读, 010 读成 10、0b101 不收)。浮点由 parse-real-token 读
-  (parse-gnu-integer compact))
+  ;; 按 Racket 的 string->number 读, 010 读成 10、0b101 不收)。浮点由 parse-real-token 读。
+  ;; 不是字面量时按常量表达式求值 (#~2、#(31-2); const-expr.rkt, 评审 2 V-23)
+  (or (parse-gnu-integer compact)
+      (parse-gnu-constant-expression compact)))
 
 (define (gnu-reloc->ast kind text)
   (or (gnu-relocation-kind kind)
@@ -285,9 +288,13 @@
 (define extend-keywords '(uxtb uxth uxtw uxtx sxtb sxth sxtw sxtx))
 (define cond-keywords '(eq ne cs hs cc lo mi pl vs vc hi ls ge lt gt le al nv))
 
-;; "lsl#12"、"uxtw#2" (两个汇编器都收) 与 "lsl #12" 同
+;; 关键字与量: "lsl #12"、"lsl#12"、"lsl# 12"、"lsl #(31 - 2)" (两个汇编器都收; 后两种评审 2 V-23)
+;; 都是 ("lsl" "#...")。关键字后须有空白或 #: "lsl12" GNU as 收、clang 不收
 (define (modifier-pieces text)
-  (regexp-split #rx"[ \t]+" (regexp-replace #px"^([A-Za-z]+)#" (string-trim text) "\\1 #")))
+  (define t (string-trim text))
+  (match (regexp-match #px"^([A-Za-z]+)(?:\\s+|(?=#))(.+)$" t)
+    [(list _ kw rest) (list kw rest)]
+    [_ (list t)]))
 
 (define (parse-shift-or-extend text source line)
   (define pieces (modifier-pieces text))
@@ -578,6 +585,14 @@
       [((? (lambda (s) (sve-single-list-mnemonic? (symbol->string s))))
         (list* (and z (ast-reg 'z _ #f #f (? symbol?) #f zloc)) (and p (ast-reg 'p _ _ _ _ _ _)) rest))
        (list* (ast-reglist (list z) zloc) p rest)]
+      ;; 系统寄存器的旧名 (mrs x0, trcextinselr) -> 新名 (ast.rkt sysreg-aliases)
+      [((or 'mrs 'msr) _)
+       (for/list ([op (in-list operands0)])
+         (match op
+           [(ast-label name #f 0 lloc)
+            (define a (assq (string->symbol (string-downcase (symbol->string name))) sysreg-aliases))
+            (if a (ast-label (cdr a) #f 0 lloc) op)]
+           [_ op]))]
       ;; SVE FMOV 的 #0 (fmov z0.s, #0、fmov z0.h, p0/m, #0) 是 DUP/CPY 的 #0.0 别名 -> #0.0
       [('fmov (list (and z (ast-reg 'z _ _ _ _ _ _)) more ... (ast-imm 0 iloc)))
        (append (cons z more) (list (ast-imm 0.0 iloc)))]
