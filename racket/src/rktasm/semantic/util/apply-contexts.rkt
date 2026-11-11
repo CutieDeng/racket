@@ -31,15 +31,9 @@
 ;; 工具
 ;; ------------------------------------------------------------
 
-;; 物理寄存器所属的分配类 (x/w 共享整型寄存器堆; z 单列, 按 VL 保存)。寄存器堆取自
-;; register-kind-file, 种类之外报错 (原先 else 'other)
-(define (reg-kind->class kind)
-  (define file (register-kind-file kind))
-  (cond
-    [(eq? kind 'z) 'sve-z]
-    [(eq? file 'fpr) 'vec]
-    [(eq? file 'predicate) 'sve-p]
-    [else file]))
+;; 物理寄存器按寄存器堆比较 (register-kind-file): x/w 同一个, b/h/s/d/q/v/z 同一个 (v8 是 z8 的
+;; 低 128 位), p/pn 同一个 (评审 2 S-7: 原先 z 单列为 'sve-z, 字段 v8 与 z8、手写 z8 与字段 v8
+;; 不报占用冲突)
 
 (define (loc->string loc)
   (match loc
@@ -91,12 +85,12 @@
                                        loc-str name field) errs))]
              [else
               ;; 别名检测: 该物理寄存器是否已被本上下文另一字段占用
-              (define key (cons (reg-kind->class (ast-reg-kind reg))
+              (define key (cons (register-kind-file (ast-reg-kind reg))
                                 (ast-reg-id reg)))
               (define clash
                 (for/first ([(f r) (in-hash fm)]
                             #:when (equal? key
-                                           (cons (reg-kind->class (ast-reg-kind r))
+                                           (cons (register-kind-file (ast-reg-kind r))
                                                  (ast-reg-id r))))
                   f))
               (if clash
@@ -137,7 +131,7 @@
            [else (values (hash-set fm field reg) errs)]))])))
 
 (define (same-phys-reg? a b)
-  (and (equal? (reg-kind->class (ast-reg-kind a)) (reg-kind->class (ast-reg-kind b)))
+  (and (equal? (register-kind-file (ast-reg-kind a)) (register-kind-file (ast-reg-kind b)))
        (equal? (ast-reg-id a) (ast-reg-id b))))
 
 ;; ------------------------------------------------------------
@@ -173,7 +167,7 @@
   (match op
     [(ast-reg kind id _ _ _ _ _)
      (if (number? id)
-         (set-add acc (cons (reg-kind->class kind) id))
+         (set-add acc (cons (register-kind-file kind) id))
          acc)]
     [(ast-mem base offset _ _ _ _)
      (define a1 (collect-phys-regs-in-operand base acc))
@@ -187,7 +181,7 @@
 ;; 上下文字段占用的 (class . id) 集合
 (define (field-map->phys-set field-map)
   (for/set ([(field reg) (in-hash field-map)])
-    (cons (reg-kind->class (ast-reg-kind reg)) (ast-reg-id reg))))
+    (cons (register-kind-file (ast-reg-kind reg)) (ast-reg-id reg))))
 
 ;; ------------------------------------------------------------
 ;; L1 (库层级): callee-saved 上下文字段的边界保存校验
@@ -201,7 +195,7 @@
               #:when (and (hash-has-key? registry ctx-name)
                           (eq? (hash-ref scope-registry ctx-name 'library) 'library))
               [(field reg) (in-hash (hash-ref registry ctx-name))]
-              #:when (and (eq? (reg-kind->class (ast-reg-kind reg)) 'gpr)
+              #:when (and (eq? (register-kind-file (ast-reg-kind reg)) 'gpr)
                           (number? (ast-reg-id reg))
                           (<= 19 (ast-reg-id reg) 28)))
     (values (cons 'gpr (ast-reg-id reg)) field)))
@@ -216,7 +210,7 @@
     [(eq? spec 'all) 'all]
     [(list? spec)
      (for/set ([r (in-list spec)] #:when (ast-reg? r))
-       (cons (reg-kind->class (ast-reg-kind r)) (ast-reg-id r)))]
+       (cons (register-kind-file (ast-reg-kind r)) (ast-reg-id r)))]
     [else (set)]))
 
 ;; 合并两个覆盖 ('all 吸收一切)

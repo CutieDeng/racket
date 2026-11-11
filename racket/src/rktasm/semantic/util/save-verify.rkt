@@ -126,8 +126,10 @@
 ;; 全局寄存器集合合法性（非逐点配对）
 ;; ============================================================
 
+;; 按寄存器堆比较: save-load 按寄存器堆存取 (.save w19 存 x19、.save d8 存 q8), x19 与 w19、
+;; d8 与 v8 是同一个寄存器 (评审 2 S-7: 原先按种类比, .save x19 配 .restore w19 报未保存)
 (define (reg-node-key reg)
-  (cons (ast-reg-kind reg) (ast-reg-id reg)))
+  (cons (register-kind-file (ast-reg-kind reg)) (ast-reg-id reg)))
 
 (define (verify-load-regs-covered-by-saves saves loads)
   (cond
