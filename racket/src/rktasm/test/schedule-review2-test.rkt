@@ -139,6 +139,12 @@
                                           "  add x10, x9, #1" "  mul x11, x10, x10" "  str x11, [x4]")))
      (check-equal? (add1 (pos ls "cpyfp")) (pos ls "cpyfm"))
      (check-equal? (add1 (pos ls "cpyfm")) (pos ls "cpyfe")))
+
+   ;; U-15: STZ2G 清零 32 字节, 原先按寄存器当 8 字节, [x1, #16] 的加载提到它之前
+   (test-case "U-15 标签存储按颗粒算访问宽度"
+     (define ls (assemble-sched (function "  ldr x9, [x8]" "  add x9, x9, #1" "  stz2g x9, [x1, #0]"
+                                          "  ldr x2, [x1, #16]" "  mul x2, x2, x2" "  str x2, [x3]")))
+     (check-before ls "stz2g" "ldr x2, [x1, #16]"))
 ))
 
 (module+ test

@@ -133,9 +133,20 @@
                      (not (ast-mem-shift mem)))
                 (list (ast-reg-id base)
                       (and (ast-imm? off) (exact-integer? (ast-imm-value off)) (ast-imm-value off))
-                      (transfer-size (reverse before)))
+                      (or (fixed-access-size (ast-ins-mnemonic stmt))
+                          (transfer-size (reverse before))))
                 #f)]                        ; 变址/回写/MUL VL → 未知
            [else (loop (cdr ops) (cons (car ops) before))]))))
+
+;; 访问的字节数与寄存器操作数无关的 (评审 2 U-15: 原先按寄存器算, STZ2G 当 8 字节, 同基址
+;; +16 的加载提到它之前): 标签存储按颗粒 (STG/STZG 16、ST2G/STZ2G 32); LD64B/ST64B/ST64BV/
+;; ST64BV0 为 64 (Xt..Xt+7)
+(define (fixed-access-size m)
+  (case m
+    [(stg stzg ldg) 16]
+    [(st2g stz2g) 32]
+    [(ld64b st64b st64bv st64bv0) 64]
+    [else #f]))
 
 ;; 寄存器操作数传送的字节数; 不认识的 (z、p、未知排列) 为 #f
 (define (transfer-size ops)
