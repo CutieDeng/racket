@@ -18,6 +18,7 @@
 (require racket/list
          "../../../parser/util/ast.rkt"
          "../../../semantic/util/use-def.rkt"
+         (only-in "../../../semantic/util/branch-info.rkt" return-instruction? call-instruction? indirect-jump?)
          "call-clobbers.rkt")
 
 (provide abi-implicit-refs)
@@ -46,15 +47,16 @@
      (define m (ast-ins-mnemonic ins))
      (define suffix (ast-ins-suffix ins))
      (cond
-       [(memq m '(ret retaa retab retaasppc retabsppc retaasppcr retabsppcr))
+       ;; 返回、调用、间接跳转按分支表判 (branch-info.rkt; 原先各列一份助记符, 评审 2 S-7)
+       [(return-instruction? ins)
         (refs (call-contracts-return-reads contracts fn-name) 'use)]
        [(eq? m 'bl)
         (refs (call-contracts-arg-reads contracts (label-target ins)) 'use)]
-       [(memq m '(blr blraa blraaz blrab blrabz))
+       [(call-instruction? ins)
         (refs (call-contracts-arg-reads contracts #f) 'use)]
        [(and (eq? m 'b) (not suffix) (label-target ins) (not (local-label? (label-target ins))))
         (refs (cons '(x . 30) (call-contracts-arg-reads contracts (label-target ins))) 'use)]
-       [(memq m '(br braa braaz brab brabz))
+       [(indirect-jump? ins)
         (refs (cons '(x . 30) (call-contracts-arg-reads contracts #f)) 'use)]
        [(eq? m 'svc)
         (append (refs svc-reads 'use) (refs svc-writes 'def))]

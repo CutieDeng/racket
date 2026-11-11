@@ -112,7 +112,7 @@
 
     (test-case "分支助记符精确匹配"
       (for ([m '(b bl br blr brb bc ret retaa braaz blrab cbz cbnz tbz tbnz
-                 cbble cbhlo cbeq cbhs)])
+                 cbble cbhlo cbeq cbhs retaasppc retabsppcr eret eretaa)])
         (check-true (branch-mnemonic? m) (symbol->string m))))
 
     (test-case "b 开头的非分支不算分支"

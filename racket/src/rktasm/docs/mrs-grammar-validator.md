@@ -547,3 +547,15 @@ clang 21 与 GNU as 2.42 都收 `ldr Xt|Wt, =<值>`：汇编器把值放进字�
 
 测试：`validation-oracle.tsv` 的 pool（64 行：语料里的 46 行与探测）与参考一致，父提交上误拒 52 行；`gnu-frontend-test.rkt` 汇编一个用常量、表达式、`=tbl+8`、`=1f` 的函数，查输出与 `=1f`/`adr 1f` 同名，Apple 输出 `=tbl+8` 报错，越界与 `ldrsw`/`ldr s0`/重定位修饰报错。端到端另验：Apple 输出（常量，虚拟寄存器）在本机链接运行结果正确；ELF 输出（常量、`=tbl`、`=tbl+8`、`=1f`）在 aarch64 Linux（docker）上 `gcc -no-pie` 链接运行结果正确。
 
+
+## 33. 分支表缺 BC.cond、CB<cc>、PAuth_LR 返回与 ERET（评审 2 S-7 时发现，2026-11-11）
+
+**缺陷**（错误代码）。CFG、活跃分析与终止判定按分支表（`semantic/data/branch-patterns.rktd`，`driver/gen-branch-patterns.rkt` 生成）认分支。表里原先只有 B/BL/BR/BLR/RET、带指针认证的 BRA*/BLRA*/RETAA/RETAB、B.cond、CBZ/CBNZ、TBZ/TBNZ，`get-branch-info` 也只为 `b` 合成 `b.<cond>`。下面这些两个汇编器都收，判成非分支：
+
+- `bc.<cond>`（FEAT_HBC）：`bc.eq L` 当普通指令，块不在这里结束，没有连到 L 的边；L 处用的值在分支之前被当成死的。本机实测：`ldr x.a, [x1]`、`ldr x.c, [x2]`、`cmp`、`bc.eq Lt`、`Lt: add x0, x.a, #7`，两次 ldr 都写 x0，Lt 处读到 x.c；`b.eq` 时 x.a 在 x1。
+- `cb<cc>`、`cbb<cc>`、`cbh<cc>`（FEAT_CMPBR，cc 为 eq ne gt ge hi hs lt le lo ls，30 个）：同上，`cbeq x.c, #0, Lt` 实测同样两次 ldr 都写 x0。
+- `retaasppc`、`retabsppc`、`retaasppcr`、`retabsppcr`（FEAT_PAuth_LR）与 `eret`、`eretaa`、`eretab`：不算返回，不结束块（出口块、返回时的隐式读按 `ret` 一类判）。单出口函数的 `.restore all` 由"认不出出口时取最后一个 load!"兜住，未构造出错误输出。
+
+**修**：生成器补这 55 个模式（CB<cc> 的标签是第三个操作数，条件来源记 `compare`），`get-branch-info` 为 `b` 与 `bc` 合成后缀；`extract-branch-target` 对返回取 x30，只有 `ret Xn` 取 Xn（`retaasppc L`、`retaasppcr Xm` 的操作数是修饰用的标签或寄存器）。原先各写一份助记符的地方改用分支表：活跃分析与 ABI 隐式读（返回、`indirect-jump?`、间接调用），重写器的借用判定、调度的访存纯度判定（`branch-instruction?`），线性落空警告的终止判定（分支表里不是调用的：原先 `blr` 算终止、`retaa`/`cbz`/`tbz` 不算）。use-def 的后备判定 `branch-mnemonic?`（没有 MRS 数据时用）补 PAuth_LR 返回与 eret。
+
+测试（父提交上都失败）：`branch-info-test.rkt` 查这些形式的分类与目标；`regalloc-roles-e2e-test.rkt` 汇编上面的函数，`bc.eq`、`cbeq`、`b.eq` 三种写法下 x.a 与 x.c 不在同一寄存器、Lt 读 x.a 的寄存器；`pedantic-test.rkt` 查 `retaa`、`cbz` 结尾不警告、`blr` 结尾警告；`use-def-test.rkt` 的后备判定。

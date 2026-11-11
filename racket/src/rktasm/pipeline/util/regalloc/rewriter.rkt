@@ -7,7 +7,7 @@
 (require "../../../semantic/util/control-flow.rkt"
          "../../../semantic/util/use-def.rkt"
          "../../../semantic/util/prefix.rkt"
-         (only-in "../../../semantic/util/branch-info.rkt" call-instruction?)
+         (only-in "../../../semantic/util/branch-info.rkt" call-instruction? branch-instruction?)
          (only-in "../../../grammar/util/use-def.rkt" register-constraints/cached instruction-match)
          (only-in "../../../grammar/util/store.rkt" current-grammar)
          "../../../parser/util/ast.rkt"
@@ -989,8 +989,7 @@
 
 ;; 能否在指令前后压栈/弹栈借用寄存器: 不能是分支 (弹栈执行不到), 不能读写 sp
 (define (borrowable-ins? ins)
-  (and (not (branch-mnemonic? (ast-ins-mnemonic ins)))
-       (not (memq (ast-ins-mnemonic ins) '(ret retaa retab eret)))
+  (and (not (branch-instruction? ins))
        (not (for/or ([op (in-list (ast-ins-operands ins))])
               (mentions-sp? op)))))
 

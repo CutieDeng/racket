@@ -10,6 +10,7 @@
          racket/list
          "../../../semantic/util/control-flow.rkt"
          "../../../semantic/util/use-def.rkt"
+         (only-in "../../../semantic/util/branch-info.rkt" return-instruction? indirect-jump?)
          "../../../parser/util/ast.rkt"
          "types.rkt"
          racket/pvector
@@ -59,8 +60,8 @@
            ;; 只记写 x29/x30, 恢复之后算的值分到 x19, 返回调用方的 x19 被改)
            ;; 尾调用 (b 到别的函数、br) 同样: 被调方直接返回到本函数的调用方
            (if (and (pair? saved)
-                    (or (memq (ast-ins-mnemonic ins) '(ret retaa retab retaasppc retabsppc retaasppcr retabsppcr
-                                                        br braa braaz brab brabz))
+                    (or (return-instruction? ins)
+                        (indirect-jump? ins)
                         (and (eq? (ast-ins-mnemonic ins) 'b) (not (ast-ins-suffix ins))
                              (let ([ops (ast-ins-operands ins)])
                                (and (= 1 (length ops)) (ast-label? (car ops))

@@ -98,7 +98,18 @@
                    (b.eq target)
                    (: end-function))))
      (define result (check-linear-fallthrough fn))
-     (check-false result))))
+     (check-false result))
+
+   ;; 评审 2 S-7: 终止指令按分支表判; 原先只列 ret、eret、br、blr、b、b.*: blr 返回后落到下一条
+   ;; 却算终止, retaa、cbz 不算
+   (test-case "终止指令按分支表: retaa、cbz 算, blr 不算"
+     (define (warns? last)
+       (linear-fallthrough-warning?
+        (check-linear-fallthrough
+         (build-test-function `((: function t) (mov x0 1) ,last (: end-function))))))
+     (check-false (warns? '(retaa)))
+     (check-false (warns? '(cbz x0 t)))
+     (check-true (warns? '(blr x1))))))
 
 ;; ============================================================
 ;; 执行

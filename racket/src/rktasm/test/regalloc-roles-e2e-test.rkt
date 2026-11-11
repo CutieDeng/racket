@@ -116,6 +116,20 @@
      (check-equal? (capture ls #px"^ld1d \\{ ?z[0-9]+\\.d ?\\}, p0/z, \\[x0, (z[0-9]+)\\.d") idx)
      (check-not-equal? (capture ls #px"^ld1d \\{ ?(z[0-9]+)\\.d ?\\}, p0/z, \\[x2\\]") idx))
 
+   ;; 评审 2 S-7 之后查到: 分支表原先没有 bc.cond 与 CB<cc>, CFG 不连到 Lt 的边, x.a 在 Lt
+   ;; 的使用看不到, 分配给它的寄存器先给了 x.c (两次 ldr 都写 x0)
+   (test-case "bc.eq、cbeq 的目标处用的值在分支之前不被覆盖"
+     (for ([branch (in-list '("  cmp x.c, #0\n  bc.eq Lt" "  cbeq x.c, #0, Lt" "  cmp x.c, #0\n  b.eq Lt"))])
+       (define ls (instruction-lines
+                   (assemble-gnu (string-append
+                                  ".asmp.function f export\nf:\n"
+                                  "  ldr x.a, [x1]\n  ldr x.c, [x2]\n  add x.c, x.c, #1\n"
+                                  branch "\n  mov x0, x.c\n  ret\nLt:\n  add x0, x.a, #7\n  ret\n"
+                                  ".asmp.end_function\n"))))
+       (define a (capture ls #px"^ldr (x[0-9]+), \\[x1\\]"))
+       (check-not-equal? (capture ls #px"^ldr (x[0-9]+), \\[x2\\]") a branch)
+       (check-equal? (capture ls #px"^add x0, (x[0-9]+), #7") a branch)))
+
    (test-case "gather 的向量基址在 gather 之前不被覆盖"
      (define ls (instruction-lines
                  (assemble-gnu (function "  ld1d {z.base.d}, p0/z, [x1]"

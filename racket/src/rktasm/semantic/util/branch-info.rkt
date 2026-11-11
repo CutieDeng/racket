@@ -20,7 +20,7 @@
    target-type     ; 'direct | 'indirect
    is-call?        ; boolean - 是否保存返回地址
    is-return?      ; boolean - 是否为返回指令
-   condition-src)  ; #f | 'suffix | 'register | 'bit
+   condition-src)  ; #f | 'suffix | 'register | 'bit | 'compare
   #:transparent)
 
 ;; 分支目标信息
@@ -39,7 +39,8 @@
          conditional-branch?
          extract-branch-target
          return-instruction?
-         unconditional-branch?)
+         unconditional-branch?
+         indirect-jump?)
 (struct semantic-branch-info-impl (branch-instruction?
                                    call-instruction?
                                    conditional-branch?
@@ -75,3 +76,13 @@
   ((semantic-branch-info-impl-unconditional-branch?
     (semantic-branch-info-impl-of 'unconditional-branch?))
    a0))
+
+;; 间接跳转 (不是调用、不是返回): br、braa ... 的尾调用。按分支表 (branch-patterns.rktd) 判,
+;; 活跃分析与 ABI 隐式读原先各列一份助记符 (评审 2 S-7)
+(define (indirect-jump? ins)
+  (and (unconditional-branch? ins)
+       (not (call-instruction? ins))
+       (not (return-instruction? ins))
+       (match (extract-branch-target ins)
+         [(target-info 'register _) #t]
+         [_ #f])))

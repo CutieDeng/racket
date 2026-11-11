@@ -54,6 +54,23 @@
      (check-equal? (target '(ret)) '(x 30))
      (check-equal? (target '(ret x30)) '(x 30)))
 
+   ;; 评审 2 S-7 之后查到: 分支表原先没有 BC.cond (FEAT_HBC)、CB<cc> (FEAT_CMPBR)、
+   ;; PAuth_LR 的返回与 ERET, 都判成非分支
+   (test-case "bc.cond、CB<cc>、PAuth_LR 返回与 eret"
+     (check-equal? (classify '(bc.eq done))          '(#t #f #t #t #f #f #f))
+     (check-equal? (target '(bc.eq done)) 'done)
+     (check-equal? (classify '(cbgt x0 1 done))      '(#t #f #t #t #f #f #f))
+     (check-equal? (target '(cbgt x0 1 done)) 'done)
+     (check-equal? (target '(cbbeq w0 w1 done)) 'done)
+     (check-equal? (target '(cbhls w0 w1 done)) 'done)
+     (check-equal? (classify '(retaasppc sign))      '(#t #t #f #f #t #f #t))
+     ;; 操作数是修饰用的标签或寄存器, 返回地址是 x30
+     (check-equal? (target '(retaasppc sign)) '(x 30))
+     (check-equal? (target '(retabsppcr x16)) '(x 30))
+     (check-equal? (classify '(eret))                '(#t #t #f #f #t #f #t))
+     (check-equal? (classify '(eretab))              '(#t #t #f #f #t #f #t))
+     (check-equal? (target '(ret x5)) '(x 5)))
+
    (test-case "非分支指令: 判定为假, 没有目标"
      (check-equal? (classify '(add x0 x1 x2)) '(#f #f #f #f #f #f #f))
      (check-equal? (classify '(mov x0 1))     '(#f #f #f #f #f #f #f))

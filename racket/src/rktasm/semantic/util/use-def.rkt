@@ -211,7 +211,7 @@
 ;; tbx 等当成分支, 目标寄存器的写就丢了
 (define (branch-mnemonic? mnem)
   (regexp-match?
-   #rx"^(b|bl|br|blr|brb|bc|ret|reta[ab]|bra[ab]z?|blra[ab]z?|cbn?z|tbn?z|cb[bh]?(eq|ne|gt|ge|hi|hs|lt|le|lo|ls))$"
+   #rx"^(b|bl|br|blr|brb|bc|ret|reta[ab]|reta[ab]sppcr?|eret(a[ab])?|bra[ab]z?|blra[ab]z?|cbn?z|tbn?z|cb[bh]?(eq|ne|gt|ge|hi|hs|lt|le|lo|ls))$"
    (symbol->string mnem)))
 
 ;; 分析 Load 指令操作数 (处理 pre/post-index)

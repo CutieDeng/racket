@@ -407,7 +407,7 @@
 
 ;; ------------------------------------------------------------
 ;; 以下由 pipeline/component/schedule.rkt 移来的纯定义 (评审 2 S-5)
-(require (only-in "../../semantic/util/branch-info.rkt" call-instruction?)
+(require (only-in "../../semantic/util/branch-info.rkt" call-instruction? branch-instruction?)
          "../../semantic/util/prefix.rkt")
 (provide ins-effects
          ins-memory-class
@@ -542,7 +542,7 @@
              (when (or (not (eq? (ins-memory-class s) 'none))
                        (call-instruction? s)
                        ;; 系统指令、屏障、提示 (分支与返回不改变访存纯度)
-                       (and eff (effects-barrier? eff) (not (branch-mnemonic? m))))
+                       (and eff (effects-barrier? eff) (not (branch-instruction? s))))
                (set! local-pure #f))]
             [else (void)]))))
     (hash-set! pure name local-pure)

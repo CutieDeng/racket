@@ -1367,21 +1367,13 @@
    srcloc)           ; srcloc | #f - 源码位置
   #:transparent)
 
-;; 检查是否是跳转/终止指令
+;; 检查是否是跳转/终止指令: 分支表 (branch-info.rkt) 里不是调用的 (条件分支也算, 有跳转
+;; 可能)。原先列 ret、eret、br、blr、b 与 b.*: blr 返回后落到下一条却算终止, retaa、bc.eq、
+;; cbz、tbz 不算 (评审 2 S-7)
 (define (terminator-instruction? ins)
   (and (ast-ins? ins)
-       (let ([mnem (ast-ins-mnemonic ins)])
-         (or (eq? mnem 'ret)
-             (eq? mnem 'eret)
-             (eq? mnem 'br)
-             (eq? mnem 'blr)
-             ;; 无条件跳转
-             (eq? mnem 'b)
-             ;; 条件分支也算（有跳转可能）
-             (and (symbol? mnem)
-                  (let ([s (symbol->string mnem)])
-                    (and (> (string-length s) 2)
-                         (string=? (substring s 0 2) "b."))))))))
+       (branch-instruction? ins)
+       (not (call-instruction? ins))))
 
 ;; 检查函数是否为"纯线性代码但无终止指令"
 ;; 条件：
