@@ -503,3 +503,15 @@ CMPBR 的别名 CBGE/CBHS 编成 CBGT/CBHI `#<imm>-1`（MRS 的 `<immp1>`），C
 
 `check.rkt` 把所有 `imm3` 字段的 `<amount>` 按扩展寄存器形式的扩展量 0–4 查；ADDPT/SUBPT（`addsub_pt`）的 imm3 是 LSL 0–7，`addpt x0, x1, x2, lsl #7` 误拒。现在 0–4 只用于 `addsub_ext` 的 12 个编码（ADD/ADDS/SUB/SUBS 与 CMN/CMP 别名），ADDPT/SUBPT 按字段 0–7。v21 枚举 57 行（含 SP、XZR，量 0–8）：clang 21 与 GNU as 2.47 逐行一致（GNU as 2.42 没有 CPA，按收）；父提交误拒 19 行。
 
+## 29. 评审 2：两个汇编器都收的另一种写法（V-20，2026-11-11）
+
+下面几种写法 clang 21 与 GNU as（2.42、2.47）都收、编码与规范写法相同，原先校验拒。解析器读进来换成规范写法（后面的 MRS 匹配、use-def、输出按它），校验文本（`normalize.rkt`）同样换；两边共用 `parser/util/ast.rkt` 的表：
+- SVE 的条件别名 none/any/nlast/last/first/nfrst/pmore/plast/tcont/tstop（`condition-aliases`，即 eq/ne/cs/cc/mi/pl/hi/ls/ge/lt）：作操作数（`csel x0, x1, x2, none`、`cset x0, first`、`ccmp … last`、`fcsel`、`cinc`）与 `b.`/`bc.` 后缀（`b.none`）。`ul` clang 拒、`bnone` 一类不写点的两者都拒，不收。标号取这些名字（`b first`）仍是标号，名字照原文（§26 的 `keyword-labels` 改为取源行原文）。
+- 条件分支不写点（`beq`、`bhs` … `ble`，`gnu-branch-mnemonic`）：换成 `b.eq`。`bal`、`bnv` clang 收，GNU as 2.42 与 2.47 都不认识（不是缺特性），不收。
+- SVE 连续/聚合存取的单个 Z 寄存器不写花括号（`ld1b z0.b, p0/z, [x0]`，`sve-single-list-mnemonic?`）：写成一个寄存器的列表。LD1Q/ST1Q 不写花括号 clang 21 拒，除外；多寄存器（`ld2d z0.d, …`）两者都拒。
+- SVE `fmov z0.s, #0`、`fmov z0.h, p0/m, #0`：DUP/CPY 的 `#0.0` 别名，换成 `#0.0`（AdvSIMD 与标量的 `fmov v0.4s, #0`、`fmov d0, #0` GNU as 拒，不换）。
+
+v20：探测 140 行与 LLVM 语料里带花括号的单寄存器存取行去掉花括号 282 行（每个助记符至多 6 行）等，共 407 行，与参考一致；`gnu-frontend-test.rkt` 汇编一个用这些写法的函数，查输出的规范写法，输出交 clang 21 与 GNU as 2.47 都能汇编。父提交上 v20 误拒 356 行。
+
+未做：`ldr x0, =imm` 字面量池（两者都收 X/W 目的；clang 拒 `ldr w0, =0x100000000`、`ldrsw`/`ldr s0` 一类）要新的操作数表示，另做。
+

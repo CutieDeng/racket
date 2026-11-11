@@ -502,6 +502,9 @@
        [(parse-indexed-register trimmed) => list]
        [(member (symbol-ci trimmed) cond-keywords)
         (list (ast-cond (symbol-ci trimmed) (loc source line)))]
+       ;; SVE 的条件别名 (csel x0, x1, x2, none): 同编码的条件码 (ast.rkt condition-aliases)
+       [(assq (symbol-ci trimmed) condition-aliases)
+        => (lambda (a) (list (ast-cond (cdr a) (loc source line))))]
        ;; "a{b" 一类带引号的名字 (评审 2 F-10: 原先含 [ ] { } ! 的读成 ast-form)
        [(regexp-match? #px"^\"[^\"]+\"" trimmed) (list (parse-label-token trimmed (loc source line)))]
        [(form-text? trimmed) (list (parse-form trimmed source line))]
@@ -561,7 +564,8 @@
   (define m (regexp-match #rx"^([^ \t]+)(?:[ \t]+(.*))?$" (string-trim text)))
   (unless m
     (error 'gnu-parser "invalid instruction: ~a" text))
-  (define-values (mnem suffix) (split-mnemonic (string->symbol (string-downcase (cadr m)))))
+  (define-values (mnem suffix)
+    (split-mnemonic (string->symbol (gnu-branch-mnemonic (string-downcase (cadr m))))))
   (define operands0 (parse-operands (or (caddr m) "") source line))
   ;; GNU 写法里 ADRP 的裸符号就是页重定位 (adrp x0, sym 即 sym@PAGE): 记成 'PAGE。原先留作
   ;; 没有重定位, Apple 输出成 adrp x0, _sym, clang 拒 ("ADR/ADRP relocations must be GOT
@@ -572,6 +576,14 @@
       ;; Apple 输出 adrp x0, Lf$__asmp_at1 clang 拒)
       [('adrp (list rd (and l (ast-label name #f addend lloc))))
        (list rd (ast-label name 'PAGE addend lloc))]
+      ;; GNU 写法的另一种拼写换成规范写法 (ast.rkt; 评审 2 V-20), 后面的匹配、use-def 与输出按它:
+      ;; SVE 单个 Z 寄存器不写花括号 -> {z0.b}
+      [((? (lambda (s) (sve-single-list-mnemonic? (symbol->string s))))
+        (list* (and z (ast-reg 'z _ #f #f (? symbol?) #f zloc)) (and p (ast-reg 'p _ _ _ _ _ _)) rest))
+       (list* (ast-reglist (list z) zloc) p rest)]
+      ;; SVE FMOV 的 #0 (fmov z0.s, #0、fmov z0.h, p0/m, #0) 是 DUP/CPY 的 #0.0 别名 -> #0.0
+      [('fmov (list (and z (ast-reg 'z _ _ _ _ _ _)) more ... (ast-imm 0 iloc)))
+       (append (cons z more) (list (ast-imm 0.0 iloc)))]
       [(_ _) operands0]))
   (ast-ins mnem suffix operands (loc source line)))
 

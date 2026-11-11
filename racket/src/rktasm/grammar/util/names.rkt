@@ -101,8 +101,8 @@
            (format "~a~a" (ast-reg-kind op) (ast-reg-id op))))]))
 
 ;; 最后一个操作数是解析器认作条件、移位、扩展的词 (不带量) 且落在 <label> 上: 改成 ast-label。
-;; spelling: 源行里这个操作数的原文 (标号区分大小写, 解析器的关键字已转小写); 没有源行 (S 表达式)
-;; 或原文不是这个词时取关键字本身
+;; spelling: 源行里这个操作数的原文 (标号区分大小写, 解析器的关键字已转小写, SVE 条件别名已换成
+;; 条件码); 没有源行 (S 表达式) 或原文不是一个词时取关键字本身
 (define (keyword-operand-name op)
   (cond
     [(ast-cond? op) (ast-cond-code op)]
@@ -123,7 +123,10 @@
                  (and (equal? (binding-display b) "<label>")
                       (< (binding-start b) (cdr span))
                       (> (binding-end b) (car span)))))
-        (define name (if (and spelling (string-ci=? spelling (symbol->string kw))) spelling (symbol->string kw)))
+        ;; 原文是这个词 (SVE 别名 first 读成 mi, 原文仍是 first)
+        (define name (if (and spelling (regexp-match? #px"^[A-Za-z_.$][A-Za-z0-9_.$]*$" spelling))
+                         spelling
+                         (symbol->string kw)))
         (struct-copy ast-ins ins
                      [operands (append (drop-right ops 1)
                                        (list (ast-label (string->symbol name) #f 0 (ast-srcloc (last ops)))))])]

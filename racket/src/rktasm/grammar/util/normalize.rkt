@@ -26,7 +26,8 @@
 (require racket/list
          racket/match
          racket/string
-         (only-in "../../parser/util/ast.rkt" register-kind-file))
+         (only-in "../../parser/util/ast.rkt" register-kind-file condition-aliases gnu-branch-mnemonic
+                  sve-single-list-mnemonic?))
 
 (provide instruction-text
          source-instruction
@@ -154,6 +155,14 @@
     [(and (regexp-match? #px"^(sq|uq)?(inc|dec)p$" mnemonic)
           (regexp-match #px"^(\\s*z[0-9]+\\.([bhsd])\\s*,\\s*p[0-9]+)\\s*$" s))
      => (lambda (m) (same (string-append (cadr m) "." (caddr m))))]
+    ;; SVE 连续/聚合存取的单个 Z 寄存器不写花括号 (ld1b z0.b, p0/z, [x0]; 解析器同, ast.rkt): 补上
+    [(and (sve-single-list-mnemonic? mnemonic)
+          (regexp-match #px"^(\\s*)(z[0-9]+\\.[bhsdq])(\\s*,\\s*p[0-9]+(?:/[zm])?\\s*,.*)$" s))
+     => (lambda (m) (same (string-append (list-ref m 1) "{" (list-ref m 2) "}" (list-ref m 3))))]
+    ;; SVE FMOV 的 #0 是 DUP/CPY 的 #0.0 别名 (fmov z0.s, #0、fmov z0.h, p0/m, #0; 解析器同)
+    [(and (equal? mnemonic "fmov")
+          (regexp-match #px"^(\\s*z[0-9]+\\.[bhsd]\\s*,(?:\\s*p[0-9]+/m\\s*,)?\\s*#)0\\s*$" s))
+     => (lambda (m) (same (string-append (cadr m) "0.0")))]
     ;; SVE 浮点立即数 (<const> 为 0.0/0.5/1.0/2.0 的字面量) 写成整数 (fsub ..., #1)
     [(and (member mnemonic '("fadd" "fsub" "fsubr" "fmul" "fmax" "fmin" "fmaxnm" "fminnm"))
           (regexp-match #px"^(\\s*z.*,\\s*#-?[0-9]+)\\s*$" s))
@@ -171,13 +180,24 @@
       (regexp-replace #px",\\s*#0$" s ", #0.0")
       s))
 
+;; beq -> b.eq、b.none -> b.eq (解析器同, parser/util/ast.rkt gnu-branch-mnemonic); hs/lo -> cs/cc
 (define (rewrite-condition-suffix m)
-  (regexp-replace #px"\\.(hs|lo)$" m (lambda (all c) (if (equal? c "hs") ".cs" ".cc"))))
+  (regexp-replace #px"\\.(hs|lo)$" (gnu-branch-mnemonic m)
+                  (lambda (all c) (if (equal? c "hs") ".cs" ".cc"))))
+
+;; fp/lr -> x29/x30; 条件 hs/lo -> cs/cc, SVE 别名 none/any ... -> 同编码的条件码 (condition-aliases;
+;; 写在标号位置上的换了也还是标号)
+(define synonym-rx
+  (pregexp (string-append "(?<![a-z0-9_.$])(fp|lr|hs|lo|"
+                          (string-join (map (lambda (a) (symbol->string (car a))) condition-aliases) "|")
+                          ")(?![a-z0-9_.$])")))
 
 (define (rewrite-synonyms s)
-  (regexp-replace* #px"(?<![a-z0-9_.$])(fp|lr|hs|lo)(?![a-z0-9_.$])" s
+  (regexp-replace* synonym-rx s
                    (lambda (all w)
-                     (case w [("fp") "x29"] [("lr") "x30"] [("hs") "cs"] [("lo") "cc"]))))
+                     (case w
+                       [("fp") "x29"] [("lr") "x30"] [("hs") "cs"] [("lo") "cc"]
+                       [else (symbol->string (cdr (assq (string->symbol w) condition-aliases)))]))))
 
 (define (strip-comment s)
   (let loop ([i 0] [in-string? #f])

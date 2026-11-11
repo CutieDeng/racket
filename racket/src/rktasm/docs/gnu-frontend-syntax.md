@@ -449,6 +449,13 @@ ldr w10, [x3, w9, uxtw #2]
 ld1 { z0.B - z3.B }, p0/z, [x0]
 ```
 
+两个汇编器都收、编码相同的另一种写法，读进来换成规范写法，输出按规范写法（docs/mrs-grammar-validator.md §29）：
+
+- 条件分支不写点：`beq L` 输出 `b.eq L`（`bal`、`bnv` GNU as 不认识，报错）。
+- SVE 的条件别名：`b.none`、`csel x0, x1, x2, none`、`cset x0, first` 输出同编码的条件码（none=eq、any=ne、nlast=cs、last=cc、first=mi、nfrst=pl、pmore=hi、plast=ls、tcont=ge、tstop=lt）。
+- SVE 存取的单个 Z 寄存器不写花括号：`ld1b z0.b, p0/z, [x0]` 输出 `ld1b { z0.b }, p0/z, [x0]`（LD1Q/ST1Q 除外，clang 拒）。
+- SVE `fmov z0.s, #0` 输出 `fmov z0.s, #0.0`。
+
 ## 符号与 relocation
 
 GNU 输入中的 relocation 会落到统一的 `ast-label` relocation 字段，再按输出语法生成 GNU 或 Apple 写法。

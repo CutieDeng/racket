@@ -1,5 +1,5 @@
-# 通用寄存器 31 号 (xzr/wzr)、C 组 no-syntax 改拒后的回归行与评审 2 V-7/V-9/V-16/V-19/V-21/V-24 与标号取关键字名的探测行: clang 21.1.8 (llvm-mc -filetype=obj) 与 GNU as 2.42 的判定
-# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10; v7: SVE DUP/CPY/MOV 与加减立即数, V-7/V-9; v16: 扩展寄存器形式 lsl 不写量; v24: 名字大小写混写; n1: 标号取条件、移位、扩展名, 标号未定义只看校验; v19: CMPBR 立即数, GNU as 2.42 没有 CMPBR, 2.47 与 clang 一致; v21: ADDPT/SUBPT 的 lsl 量, 判定同 v19)
+# 通用寄存器 31 号 (xzr/wzr)、C 组 no-syntax 改拒后的回归行与评审 2 V-7/V-9/V-16/V-19/V-20/V-21/V-24 与标号取关键字名的探测行: clang 21.1.8 (llvm-mc -filetype=obj) 与 GNU as 2.42 的判定
+# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10; v7: SVE DUP/CPY/MOV 与加减立即数, V-7/V-9; v16: 扩展寄存器形式 lsl 不写量; v24: 名字大小写混写; n1: 标号取条件、移位、扩展名, 标号未定义只看校验; v19: CMPBR 立即数, GNU as 2.42 没有 CMPBR, 2.47 与 clang 一致; v21: ADDPT/SUBPT 的 lsl 量, 判定同 v19; v20: 两个汇编器都收的另一种写法 (SVE 条件别名、beq、SVE 单寄存器不写花括号、fmov z, #0))
 mov xzr, xzr	ok	ok	zr
 adr xzr, 100	ok	ok	zr
 adrp xzr, Symbol	ok	ok	zr
@@ -5645,3 +5645,410 @@ subpt x3, sp, xzr, lsl #5	ok	nofeat	v21
 subpt x3, sp, xzr, lsl #6	ok	nofeat	v21
 subpt x3, sp, xzr, lsl #7	ok	nofeat	v21
 subpt x3, sp, xzr, lsl #8	rej	nofeat	v21
+b.none L	ok	ok	v20
+b.any L	ok	ok	v20
+b.nlast L	ok	ok	v20
+b.last L	ok	ok	v20
+b.first L	ok	ok	v20
+b.nfrst L	ok	ok	v20
+b.pmore L	ok	ok	v20
+b.plast L	ok	ok	v20
+b.tcont L	ok	ok	v20
+b.tstop L	ok	ok	v20
+b.ul L	rej	ok	v20
+bc.none L	ok	ok	v20
+csel x0, x1, x2, none	ok	ok	v20
+csel x0, x1, x2, first	ok	ok	v20
+csel x0, x1, x2, ul	rej	ok	v20
+cset x0, first	ok	ok	v20
+cset x0, none	ok	ok	v20
+ccmp x0, x1, #0, last	ok	ok	v20
+beq L	ok	ok	v20
+bne L	ok	ok	v20
+bhs L	ok	ok	v20
+blo L	ok	ok	v20
+bcs L	ok	ok	v20
+bcc L	ok	ok	v20
+bmi L	ok	ok	v20
+bgt L	ok	ok	v20
+bal L	ok	rej	v20
+bnv L	ok	rej	v20
+ld1b z0.b, p0/z, [x0]	ok	ok	v20
+ld1b {z0.b}, p0/z, [x0]	ok	ok	v20
+ld1d z0.d, p0/z, [x0, x1, lsl #3]	ok	ok	v20
+st1w z0.s, p0, [x0]	ok	ok	v20
+ld1rqb z0.b, p0/z, [x0]	ok	ok	v20
+ldff1d z0.d, p0/z, [x0, z1.d]	ok	ok	v20
+ld1d z0.d, p0/z, [z1.d]	ok	ok	v20
+ldnt1b z0.b, p0/z, [x0]	ok	ok	v20
+prfb pldl1keep, p0, [x0]	ok	ok	v20
+ld2d z0.d, p0/z, [x0]	rej	rej	v20
+ld1b z0.b, pn8/z, [x0]	rej	rej	v20
+ld1 v0.4s, [x0]	rej	rej	v20
+fmov z0.s, #0	ok	ok	v20
+fmov z0.d, #0	ok	ok	v20
+fmov z0.h, #0.0	ok	ok	v20
+fmov z0.s, p0/m, #0	ok	ok	v20
+fmov z0.s, #0.0	ok	ok	v20
+whilelo pn8.s, xzr, x1, vlx2	ok	ok	v20
+whilelo pn8.s, x0, x1, vlx2	ok	ok	v20
+bpl L	ok	ok	v20
+bvs L	ok	ok	v20
+bvc L	ok	ok	v20
+bhi L	ok	ok	v20
+bls L	ok	ok	v20
+bge L	ok	ok	v20
+blt L	ok	ok	v20
+ble L	ok	ok	v20
+bnone L	rej	nofeat	v20
+bany L	rej	nofeat	v20
+bnlast L	rej	nofeat	v20
+blast L	rej	nofeat	v20
+bfirst L	rej	nofeat	v20
+bnfrst L	rej	nofeat	v20
+bpmore L	rej	nofeat	v20
+bplast L	rej	nofeat	v20
+btcont L	rej	nofeat	v20
+btstop L	rej	nofeat	v20
+cinc x0, x1, none	ok	ok	v20
+fcsel d0, d1, d2, none	ok	ok	v20
+csetm x0, none	ok	ok	v20
+bc.any L	ok	ok	v20
+cinc x0, x1, any	ok	ok	v20
+fcsel d0, d1, d2, any	ok	ok	v20
+csetm x0, any	ok	ok	v20
+bc.first L	ok	ok	v20
+cinc x0, x1, first	ok	ok	v20
+fcsel d0, d1, d2, first	ok	ok	v20
+csetm x0, first	ok	ok	v20
+bc.last L	ok	ok	v20
+cinc x0, x1, last	ok	ok	v20
+fcsel d0, d1, d2, last	ok	ok	v20
+csetm x0, last	ok	ok	v20
+bc.nlast L	ok	ok	v20
+cinc x0, x1, nlast	ok	ok	v20
+fcsel d0, d1, d2, nlast	ok	ok	v20
+csetm x0, nlast	ok	ok	v20
+bc.pmore L	ok	ok	v20
+cinc x0, x1, pmore	ok	ok	v20
+fcsel d0, d1, d2, pmore	ok	ok	v20
+csetm x0, pmore	ok	ok	v20
+bc.tstop L	ok	ok	v20
+cinc x0, x1, tstop	ok	ok	v20
+fcsel d0, d1, d2, tstop	ok	ok	v20
+csetm x0, tstop	ok	ok	v20
+fmov z0.s, #1	ok	ok	v20
+fmov z0.s, #2	ok	ok	v20
+fmov z0.s, #-1	ok	ok	v20
+fmov z0.s, #3	ok	ok	v20
+fmov z0.d, p0/m, #1	ok	ok	v20
+fmov z0.h, p0/m, #0	ok	ok	v20
+fmov v0.4s, #0	rej	rej	v20
+fmov v0.4s, #1	ok	ok	v20
+fmov d0, #0	ok	rej	v20
+fmov s0, #1	ok	ok	v20
+fmov d0, #0.0	ok	rej	v20
+fmov z0.s, #0.5	ok	ok	v20
+ld1b z0.b, p0/z, [x0, #1, mul vl]	ok	ok	v20
+st1d z0.d, p0, [x0, z1.d, lsl #3]	ok	ok	v20
+ld1rb z0.b, p0/z, [x0]	ok	ok	v20
+ldnf1b z0.b, p0/z, [x0]	ok	ok	v20
+ld1rob z0.b, p0/z, [x0]	ok	ok	v20
+ld1q z0.q, p0/z, [z1.d, x0]	rej	nofeat	v20
+st1b z0.b, p0, [x0]	ok	ok	v20
+ld1w z0.s, p0/z, [x0, z1.s, uxtw]	ok	ok	v20
+ld1d z31.d, p7/z, [sp]	ok	ok	v20
+ld1b z0.b, p8/z, [x0]	rej	rej	v20
+ldr z0, [x0]	ok	ok	v20
+ld1b z0.b, p0, [x0]	rej	rej	v20
+ld1b {z0.b, z1.b}, pn8/z, [x0]	ok	ok	v20
+ld1b z0.d, p0/z, [z0.d]	ok	ok	v20
+ld1b z0.s, p0/z, [x0, z0.s, uxtw]	ok	ok	v20
+ld1b z0.s, p0/z, [x0, z0.s, sxtw]	ok	ok	v20
+ld1b z31.d, p7/z, [sp, z31.d]	ok	ok	v20
+ld1b z21.d, p5/z, [x10, z21.d, uxtw]	ok	ok	v20
+ld1b z21.d, p5/z, [x10, z21.d, sxtw]	ok	ok	v20
+ld1d z0.d, p0/z, [z0.d]	ok	ok	v20
+ld1d z31.d, p7/z, [sp, z31.d]	ok	ok	v20
+ld1d z23.d, p3/z, [x13, z8.d, lsl #3]	ok	ok	v20
+ld1d z21.d, p5/z, [x10, z21.d, uxtw]	ok	ok	v20
+ld1d z21.d, p5/z, [x10, z21.d, sxtw]	ok	ok	v20
+ld1d z0.d, p0/z, [x0, z0.d, uxtw #3]	ok	ok	v20
+ld1h z0.d, p0/z, [z0.d]	ok	ok	v20
+ld1h z0.s, p0/z, [x0, z0.s, uxtw]	ok	ok	v20
+ld1h z0.s, p0/z, [x0, z0.s, sxtw]	ok	ok	v20
+ld1h z31.s, p7/z, [sp, z31.s, uxtw #1]	ok	ok	v20
+ld1h z31.s, p7/z, [sp, z31.s, sxtw #1]	ok	ok	v20
+ld1h z31.d, p7/z, [sp, z31.d]	ok	ok	v20
+ld1rb z31.d, p7/z, [sp, #63]	ok	ok	v20
+ld1rb z0.h, p0/z, [x0]	ok	ok	v20
+ld1rb z0.s, p0/z, [x0]	ok	ok	v20
+ld1rb z0.d, p0/z, [x0]	ok	ok	v20
+ld1rb z31.b, p7/z, [sp, #63]	ok	ok	v20
+ld1rd z31.d, p7/z, [sp, #504]	ok	ok	v20
+ld1rd z0.d, p0/z, [x0]	ok	ok	v20
+ld1rh z31.d, p7/z, [sp, #126]	ok	ok	v20
+ld1rh z0.h, p0/z, [x0]	ok	ok	v20
+ld1rh z0.s, p0/z, [x0]	ok	ok	v20
+ld1rh z0.d, p0/z, [x0]	ok	ok	v20
+ld1rh z31.h, p7/z, [sp, #126]	ok	ok	v20
+ld1rh z31.s, p7/z, [sp, #126]	ok	ok	v20
+ld1rqb z21.b, p5/z, [x10, #112]	ok	ok	v20
+ld1rqb z0.b, p0/z, [x0, x0]	ok	ok	v20
+ld1rqb z31.b, p7/z, [sp, #-16]	ok	ok	v20
+ld1rqb z23.b, p3/z, [x13, #-128]	ok	ok	v20
+ld1rqd z23.d, p3/z, [x13, #112]	ok	ok	v20
+ld1rqd z0.d, p0/z, [x0]	ok	ok	v20
+ld1rqd z0.d, p0/z, [x0, x0, lsl #3]	ok	ok	v20
+ld1rqd z31.d, p7/z, [sp, #-16]	ok	ok	v20
+ld1rqd z23.d, p3/z, [x13, #-128]	ok	ok	v20
+ld1rqh z23.h, p3/z, [x13, #112]	ok	ok	v20
+ld1rqh z0.h, p0/z, [x0]	ok	ok	v20
+ld1rqh z0.h, p0/z, [x0, x0, lsl #1]	ok	ok	v20
+ld1rqh z31.h, p7/z, [sp, #-16]	ok	ok	v20
+ld1rqh z23.h, p3/z, [x13, #-128]	ok	ok	v20
+ld1rqw z23.s, p3/z, [x13, #112]	ok	ok	v20
+ld1rqw z0.s, p0/z, [x0]	ok	ok	v20
+ld1rqw z0.s, p0/z, [x0, x0, lsl #2]	ok	ok	v20
+ld1rqw z31.s, p7/z, [sp, #-16]	ok	ok	v20
+ld1rqw z23.s, p3/z, [x13, #-128]	ok	ok	v20
+ld1rsb z31.d, p7/z, [sp, #63]	ok	ok	v20
+ld1rsb z0.h, p0/z, [x0]	ok	ok	v20
+ld1rsb z0.s, p0/z, [x0]	ok	ok	v20
+ld1rsb z0.d, p0/z, [x0]	ok	ok	v20
+ld1rsb z31.h, p7/z, [sp, #63]	ok	ok	v20
+ld1rsb z31.s, p7/z, [sp, #63]	ok	ok	v20
+ld1rsh z31.d, p7/z, [sp, #126]	ok	ok	v20
+ld1rsh z0.s, p0/z, [x0]	ok	ok	v20
+ld1rsh z0.d, p0/z, [x0]	ok	ok	v20
+ld1rsh z31.s, p7/z, [sp, #126]	ok	ok	v20
+ld1rsw z31.d, p7/z, [sp, #252]	ok	ok	v20
+ld1rsw z0.d, p0/z, [x0]	ok	ok	v20
+ld1rw z31.d, p7/z, [sp, #252]	ok	ok	v20
+ld1rw z0.s, p0/z, [x0]	ok	ok	v20
+ld1rw z0.d, p0/z, [x0]	ok	ok	v20
+ld1rw z31.s, p7/z, [sp, #252]	ok	ok	v20
+ld1sb z0.d, p0/z, [z0.d]	ok	ok	v20
+ld1sb z0.s, p0/z, [x0, z0.s, sxtw]	ok	ok	v20
+ld1sb z31.d, p7/z, [sp, z31.d]	ok	ok	v20
+ld1sb z21.d, p5/z, [x10, z21.d, uxtw]	ok	ok	v20
+ld1sb z21.d, p5/z, [x10, z21.d, sxtw]	ok	ok	v20
+ld1sb z31.s, p7/z, [z31.s, #31]	ok	ok	v20
+ld1sh z0.d, p0/z, [z0.d]	ok	ok	v20
+ld1sh z0.s, p0/z, [x0, z0.s, uxtw]	ok	ok	v20
+ld1sh z0.s, p0/z, [x0, z0.s, sxtw]	ok	ok	v20
+ld1sh z31.s, p7/z, [sp, z31.s, uxtw #1]	ok	ok	v20
+ld1sh z31.s, p7/z, [sp, z31.s, sxtw #1]	ok	ok	v20
+ld1sh z31.d, p7/z, [sp, z31.d]	ok	ok	v20
+ld1sw z0.d, p0/z, [z0.d]	ok	ok	v20
+ld1sw z31.d, p7/z, [sp, z31.d]	ok	ok	v20
+ld1sw z23.d, p3/z, [x13, z8.d, lsl #2]	ok	ok	v20
+ld1sw z21.d, p5/z, [x10, z21.d, uxtw]	ok	ok	v20
+ld1sw z21.d, p5/z, [x10, z21.d, sxtw]	ok	ok	v20
+ld1sw z0.d, p0/z, [x0, z0.d, uxtw #2]	ok	ok	v20
+ld1w z0.d, p0/z, [z0.d]	ok	ok	v20
+ld1w z0.s, p0/z, [x0, z0.s, uxtw]	ok	ok	v20
+ld1w z0.s, p0/z, [x0, z0.s, sxtw]	ok	ok	v20
+ld1w z31.s, p7/z, [sp, z31.s, uxtw #2]	ok	ok	v20
+ld1w z31.s, p7/z, [sp, z31.s, sxtw #2]	ok	ok	v20
+ld1w z31.d, p7/z, [sp, z31.d]	ok	ok	v20
+ldff1b z0.d, p0/z, [z0.d]	ok	ok	v20
+ldff1b z31.b, p7/z, [sp]	ok	ok	v20
+ldff1b z31.h, p7/z, [sp]	ok	ok	v20
+ldff1b z31.s, p7/z, [sp]	ok	ok	v20
+ldff1b z31.d, p7/z, [sp]	ok	ok	v20
+ldff1b z31.b, p7/z, [sp, xzr]	ok	ok	v20
+ldff1d z0.d, p0/z, [z0.d]	ok	ok	v20
+ldff1d z31.d, p7/z, [sp]	ok	ok	v20
+ldff1d z31.d, p7/z, [sp, xzr, lsl #3]	ok	ok	v20
+ldff1d z0.d, p0/z, [x0, x0, lsl #3]	ok	ok	v20
+ldff1d z31.d, p7/z, [sp, z31.d]	ok	ok	v20
+ldff1d z23.d, p3/z, [x13, z8.d, lsl #3]	ok	ok	v20
+ldff1h z0.d, p0/z, [z0.d]	ok	ok	v20
+ldff1h z31.h, p7/z, [sp]	ok	ok	v20
+ldff1h z31.s, p7/z, [sp]	ok	ok	v20
+ldff1h z31.d, p7/z, [sp]	ok	ok	v20
+ldff1h z31.h, p7/z, [sp, xzr, lsl #1]	ok	ok	v20
+ldff1h z31.s, p7/z, [sp, xzr, lsl #1]	ok	ok	v20
+ldff1sb z0.d, p0/z, [z0.d]	ok	ok	v20
+ldff1sb z31.h, p7/z, [sp]	ok	ok	v20
+ldff1sb z31.s, p7/z, [sp]	ok	ok	v20
+ldff1sb z31.d, p7/z, [sp]	ok	ok	v20
+ldff1sb z31.h, p7/z, [sp, xzr]	ok	ok	v20
+ldff1sb z31.s, p7/z, [sp, xzr]	ok	ok	v20
+ldff1sh z0.d, p0/z, [z0.d]	ok	ok	v20
+ldff1sh z31.s, p7/z, [sp]	ok	ok	v20
+ldff1sh z31.d, p7/z, [sp]	ok	ok	v20
+ldff1sh z31.s, p7/z, [sp, xzr, lsl #1]	ok	ok	v20
+ldff1sh z31.d, p7/z, [sp, xzr, lsl #1]	ok	ok	v20
+ldff1sh z0.s, p0/z, [x0, x0, lsl #1]	ok	ok	v20
+ldff1sw z0.d, p0/z, [z0.d]	ok	ok	v20
+ldff1sw z31.d, p7/z, [sp]	ok	ok	v20
+ldff1sw z31.d, p7/z, [sp, xzr, lsl #2]	ok	ok	v20
+ldff1sw z0.d, p0/z, [x0, x0, lsl #2]	ok	ok	v20
+ldff1sw z31.d, p7/z, [sp, z31.d]	ok	ok	v20
+ldff1sw z23.d, p3/z, [x13, z8.d, lsl #2]	ok	ok	v20
+ldff1w z0.d, p0/z, [z0.d]	ok	ok	v20
+ldff1w z31.d, p7/z, [sp]	ok	ok	v20
+ldff1w z31.s, p7/z, [sp]	ok	ok	v20
+ldff1w z31.d, p7/z, [sp, xzr, lsl #2]	ok	ok	v20
+ldff1w z31.s, p7/z, [sp, xzr, lsl #2]	ok	ok	v20
+ldff1w z0.s, p0/z, [x0, x0, lsl #2]	ok	ok	v20
+ldnf1b z21.d, p5/z, [x10, #5, mul vl]	ok	ok	v20
+ldnf1b z0.h, p0/z, [x0]	ok	ok	v20
+ldnf1b z0.s, p0/z, [x0]	ok	ok	v20
+ldnf1b z0.d, p0/z, [x0]	ok	ok	v20
+ldnf1b z31.b, p7/z, [sp, #-1, mul vl]	ok	ok	v20
+ldnf1d z21.d, p5/z, [x10, #5, mul vl]	ok	ok	v20
+ldnf1d z0.d, p0/z, [x0]	ok	ok	v20
+ldnf1d z31.d, p7/z, [sp, #-1, mul vl]	ok	ok	v20
+ldnf1h z21.d, p5/z, [x10, #5, mul vl]	ok	ok	v20
+ldnf1h z0.h, p0/z, [x0]	ok	ok	v20
+ldnf1h z0.s, p0/z, [x0]	ok	ok	v20
+ldnf1h z0.d, p0/z, [x0]	ok	ok	v20
+ldnf1h z31.h, p7/z, [sp, #-1, mul vl]	ok	ok	v20
+ldnf1h z21.h, p5/z, [x10, #5, mul vl]	ok	ok	v20
+ldnf1sb z21.d, p5/z, [x10, #5, mul vl]	ok	ok	v20
+ldnf1sb z0.h, p0/z, [x0]	ok	ok	v20
+ldnf1sb z0.s, p0/z, [x0]	ok	ok	v20
+ldnf1sb z0.d, p0/z, [x0]	ok	ok	v20
+ldnf1sb z31.h, p7/z, [sp, #-1, mul vl]	ok	ok	v20
+ldnf1sb z21.h, p5/z, [x10, #5, mul vl]	ok	ok	v20
+ldnf1sh z21.d, p5/z, [x10, #5, mul vl]	ok	ok	v20
+ldnf1sh z0.s, p0/z, [x0]	ok	ok	v20
+ldnf1sh z0.d, p0/z, [x0]	ok	ok	v20
+ldnf1sh z31.s, p7/z, [sp, #-1, mul vl]	ok	ok	v20
+ldnf1sh z21.s, p5/z, [x10, #5, mul vl]	ok	ok	v20
+ldnf1sh z31.d, p7/z, [sp, #-1, mul vl]	ok	ok	v20
+ldnf1sw z21.d, p5/z, [x10, #5, mul vl]	ok	ok	v20
+ldnf1sw z0.d, p0/z, [x0]	ok	ok	v20
+ldnf1sw z31.d, p7/z, [sp, #-1, mul vl]	ok	ok	v20
+ldnf1w z21.d, p5/z, [x10, #5, mul vl]	ok	ok	v20
+ldnf1w z0.s, p0/z, [x0]	ok	ok	v20
+ldnf1w z0.d, p0/z, [x0]	ok	ok	v20
+ldnf1w z31.s, p7/z, [sp, #-1, mul vl]	ok	ok	v20
+ldnf1w z21.s, p5/z, [x10, #5, mul vl]	ok	ok	v20
+ldnf1w z31.d, p7/z, [sp, #-1, mul vl]	ok	ok	v20
+ldnt1b z0.b, p0/z, [x0, x0]	ok	ok	v20
+ldnt1b z23.b, p3/z, [x13, #-8, mul vl]	ok	ok	v20
+ldnt1b z21.b, p5/z, [x10, #7, mul vl]	ok	ok	v20
+ldnt1d z0.d, p0/z, [x0, x0, lsl #3]	ok	ok	v20
+ldnt1d z0.d, p0/z, [x0]	ok	ok	v20
+ldnt1d z23.d, p3/z, [x13, #-8, mul vl]	ok	ok	v20
+ldnt1d z21.d, p5/z, [x10, #7, mul vl]	ok	ok	v20
+ldnt1h z0.h, p0/z, [x0, x0, lsl #1]	ok	ok	v20
+ldnt1h z0.h, p0/z, [x0]	ok	ok	v20
+ldnt1h z23.h, p3/z, [x13, #-8, mul vl]	ok	ok	v20
+ldnt1h z21.h, p5/z, [x10, #7, mul vl]	ok	ok	v20
+ldnt1w z0.s, p0/z, [x0, x0, lsl #2]	ok	ok	v20
+ldnt1w z0.s, p0/z, [x0]	ok	ok	v20
+ldnt1w z23.s, p3/z, [x13, #-8, mul vl]	ok	ok	v20
+ldnt1w z21.s, p5/z, [x10, #7, mul vl]	ok	ok	v20
+ld1rob z0.b, p1/z, [x2, #224]	ok	ok	v20
+ld1roh z0.h, p1/z, [x2, #224]	ok	ok	v20
+ld1row z0.s, p1/z, [x2, #224]	ok	ok	v20
+ld1rod z0.d, p1/z, [x2, #224]	ok	ok	v20
+ld1rob z0.b, p1/z, [x2, #-256]	ok	ok	v20
+ld1roh z0.h, p1/z, [x2, #-256]	ok	ok	v20
+ld1row z0.s, p1/z, [x2, #-256]	ok	ok	v20
+ld1rod z0.d, p1/z, [x2, #-256]	ok	ok	v20
+ld1rob z0.b, p1/z, [x2]	ok	ok	v20
+ld1roh z0.h, p1/z, [x2]	ok	ok	v20
+ld1row z0.s, p1/z, [x2]	ok	ok	v20
+ld1rod z0.d, p1/z, [x2]	ok	ok	v20
+ld1rob z0.b, p1/z, [x2, x3, lsl #0]	ok	ok	v20
+ld1roh z0.h, p1/z, [x2, x3, lsl #1]	ok	ok	v20
+ld1row z0.s, p1/z, [x2, x3, lsl #2]	ok	ok	v20
+ld1rod z0.d, p1/z, [x2, x3, lsl #3]	ok	ok	v20
+st1b z31.d, p7, [z31.d, #31]	ok	ok	v20
+st1b z0.s, p0, [x0, z0.s, uxtw]	ok	ok	v20
+st1b z0.s, p0, [x0, z0.s, sxtw]	ok	ok	v20
+st1b z0.d, p0, [x0, z0.d, uxtw]	ok	ok	v20
+st1b z0.d, p0, [x0, z0.d, sxtw]	ok	ok	v20
+st1b z0.d, p0, [x0, z0.d]	ok	ok	v20
+st1d z31.d, p7, [z31.d, #248]	ok	ok	v20
+st1d z0.d, p0, [x0, z0.d, uxtw]	ok	ok	v20
+st1d z0.d, p0, [x0, z0.d, sxtw]	ok	ok	v20
+st1d z0.d, p0, [x0, z0.d, uxtw #3]	ok	ok	v20
+st1d z0.d, p0, [x0, z0.d, sxtw #3]	ok	ok	v20
+st1d z0.d, p0, [x0, z0.d]	ok	ok	v20
+st1h z31.d, p7, [z31.d, #62]	ok	ok	v20
+st1h z0.s, p0, [x0, z0.s, uxtw]	ok	ok	v20
+st1h z0.s, p0, [x0, z0.s, sxtw]	ok	ok	v20
+st1h z0.d, p0, [x0, z0.d, uxtw]	ok	ok	v20
+st1h z0.d, p0, [x0, z0.d, sxtw]	ok	ok	v20
+st1h z0.s, p0, [x0, z0.s, uxtw #1]	ok	ok	v20
+st1w z31.d, p7, [z31.d, #124]	ok	ok	v20
+st1w z0.s, p0, [x0, z0.s, uxtw]	ok	ok	v20
+st1w z0.s, p0, [x0, z0.s, sxtw]	ok	ok	v20
+st1w z0.d, p0, [x0, z0.d, uxtw]	ok	ok	v20
+st1w z0.d, p0, [x0, z0.d, sxtw]	ok	ok	v20
+st1w z0.s, p0, [x0, z0.s, uxtw #2]	ok	ok	v20
+stnt1b z0.b, p0, [x0, x0]	ok	ok	v20
+stnt1b z0.b, p0, [x0]	ok	ok	v20
+stnt1b z23.b, p3, [x13, #-8, mul vl]	ok	ok	v20
+stnt1b z21.b, p5, [x10, #7, mul vl]	ok	ok	v20
+stnt1d z0.d, p0, [x0, x0, lsl #3]	ok	ok	v20
+stnt1d z0.d, p0, [x0]	ok	ok	v20
+stnt1d z23.d, p3, [x13, #-8, mul vl]	ok	ok	v20
+stnt1d z21.d, p5, [x10, #7, mul vl]	ok	ok	v20
+stnt1h z0.h, p0, [x0, x0, lsl #1]	ok	ok	v20
+stnt1h z0.h, p0, [x0]	ok	ok	v20
+stnt1h z23.h, p3, [x13, #-8, mul vl]	ok	ok	v20
+stnt1h z21.h, p5, [x10, #7, mul vl]	ok	ok	v20
+stnt1w z0.s, p0, [x0, x0, lsl #2]	ok	ok	v20
+stnt1w z0.s, p0, [x0]	ok	ok	v20
+stnt1w z23.s, p3, [x13, #-8, mul vl]	ok	ok	v20
+stnt1w z21.s, p5, [x10, #7, mul vl]	ok	ok	v20
+ldnt1b z0.d, p0/z, [z0.d, x0]	ok	ok	v20
+ldnt1b z0.s, p0/z, [z0.s, x0]	ok	ok	v20
+ldnt1d z0.d, p0/z, [z0.d, x0]	ok	ok	v20
+ldnt1d z0.d, p0/z, [z1.d]	ok	ok	v20
+ldnt1h z0.d, p0/z, [z0.d, x0]	ok	ok	v20
+ldnt1h z0.s, p0/z, [z0.s, x0]	ok	ok	v20
+ldnt1sb z0.d, p0/z, [z0.d, x0]	ok	ok	v20
+ldnt1sb z0.s, p0/z, [z0.s, x0]	ok	ok	v20
+ldnt1sb z0.s, p0/z, [z1.s]	ok	ok	v20
+ldnt1sb z31.s, p7/z, [z31.s, xzr]	ok	ok	v20
+ldnt1sb z31.s, p7/z, [z31.s, x0]	ok	ok	v20
+ldnt1sb z0.d, p0/z, [z1.d]	ok	ok	v20
+ldnt1sh z0.d, p0/z, [z0.d, x0]	ok	ok	v20
+ldnt1sh z0.s, p0/z, [z0.s, x0]	ok	ok	v20
+ldnt1sh z0.s, p0/z, [z1.s]	ok	ok	v20
+ldnt1sh z31.s, p7/z, [z31.s, xzr]	ok	ok	v20
+ldnt1sh z31.s, p7/z, [z31.s, x0]	ok	ok	v20
+ldnt1sh z0.d, p0/z, [z1.d]	ok	ok	v20
+ldnt1sw z0.d, p0/z, [z0.d, x0]	ok	ok	v20
+ldnt1sw z0.d, p0/z, [z1.d]	ok	ok	v20
+ldnt1sw z31.d, p7/z, [z31.d, xzr]	ok	ok	v20
+ldnt1sw z31.d, p7/z, [z31.d, x0]	ok	ok	v20
+ldnt1w z0.d, p0/z, [z0.d, x0]	ok	ok	v20
+ldnt1w z0.s, p0/z, [z0.s, x0]	ok	ok	v20
+stnt1b z0.d, p0, [z0.d, x0]	ok	ok	v20
+stnt1b z0.s, p0, [z0.s, x0]	ok	ok	v20
+stnt1d z0.d, p0, [z0.d, x0]	ok	ok	v20
+stnt1d z0.d, p0, [z1.d]	ok	ok	v20
+stnt1h z0.d, p0, [z0.d, x0]	ok	ok	v20
+stnt1h z0.s, p0, [z0.s, x0]	ok	ok	v20
+stnt1w z0.d, p0, [z0.d, x0]	ok	ok	v20
+stnt1w z0.s, p0, [z0.s, x0]	ok	ok	v20
+ld1q z0.q, p0/z, [z0.d, x0]	rej	nofeat	v20
+ld1q z21.q, p5/z, [z10.d, x21]	rej	nofeat	v20
+ld1q z23.q, p3/z, [z13.d, x8]	rej	nofeat	v20
+ld1q z31.q, p7/z, [z31.d]	rej	nofeat	v20
+st1q z0.q, p0, [z0.d, x0]	rej	nofeat	v20
+st1q z21.q, p5, [z10.d, x21]	rej	nofeat	v20
+st1q z23.q, p3, [z13.d, x8]	rej	nofeat	v20
+st1q z31.q, p7, [z31.d]	rej	nofeat	v20
+csel x0, x1, x2, None	ok	rej	v20
+csel x0, x1, x2, NONE	ok	ok	v20
+b.None L	ok	ok	v20
+b.NONE L	ok	ok	v20
+bEq L	ok	ok	v20
+BEQ L	ok	ok	v20
+cset x0, First	ok	rej	v20
+ld1b Z0.B, P0/Z, [X0]	ok	ok	v20
+fmov Z0.S, #0	ok	ok	v20
+beq first	ok	ok	v20
+cbz x0, first	ok	ok	v20
+b last	ok	ok	v20

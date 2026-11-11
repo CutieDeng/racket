@@ -41,6 +41,11 @@
   apple-relocation-suffix
   addend-suffix
 
+  ;; GNU 写法 (gnu-parser.rkt 与 grammar/util/normalize.rkt 共用)
+  condition-aliases
+  gnu-branch-mnemonic
+  sve-single-list-mnemonic?
+
   ;; 工具函数
   ast->string
   ast-srcloc)
@@ -89,6 +94,31 @@
 (define cond-code/c (or/c 'eq 'ne 'cs 'hs 'cc 'lo 'mi 'pl
                           'vs 'vc 'hi 'ls 'ge 'lt 'gt 'le 'al 'nv))
 (define index-mode/c (or/c 'offset 'pre 'post))
+
+;; GNU 写法里两个汇编器都收、编码相同的另一种写法 (评审 2 V-20; 2026-11-11 用 clang 21、GNU as
+;; 2.42/2.47 实测), 解析器换成规范写法, 校验文本 (normalize.rkt) 同样换:
+;;   SVE 的条件别名: 作操作数 (csel x0, x1, x2, none) 与 b./bc. 后缀 (b.none); 不写点的 bnone 两者都拒
+(define condition-aliases
+  '((none . eq) (any . ne) (nlast . cs) (last . cc) (first . mi) (nfrst . pl)
+    (pmore . hi) (plast . ls) (tcont . ge) (tstop . lt)))
+
+;;   条件分支不写点 (beq L): 换成 b.eq; bal、bnv GNU as 不收, 不换。b./bc. 后缀的 SVE 别名换成
+;;   条件码。m 为小写助记符文本, 返回换过的文本
+(define (gnu-branch-mnemonic m)
+  (cond
+    [(regexp-match #px"^b(eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)$" m)
+     => (lambda (x) (string-append "b." (cadr x)))]
+    [(regexp-match #px"^(b|bc)\\.([a-z]+)$" m)
+     => (lambda (x)
+          (define a (assq (string->symbol (caddr x)) condition-aliases))
+          (if a (format "~a.~a" (cadr x) (cdr a)) m))]
+    [else m]))
+
+;;   SVE 连续/聚合存取的单个 Z 寄存器不写花括号 (ld1b z0.b, p0/z, [x0]; MRS 只写 {<Zt>.B}): 写成
+;;   一个寄存器的列表。只对这些助记符 (ld2d z0.d, ... 两者都拒); LD1Q/ST1Q 不写花括号 clang 21 拒
+(define (sve-single-list-mnemonic? m)
+  (and (regexp-match? #px"^(ld|st)(1|nt1|ff1|nf1)[a-z]*$" m)
+       (not (member m '("ld1q" "st1q")))))
 (define pred-mode/c (or/c #f 'm 'z))
 ;; 重定位种类: Mach-O 有对应写法的 4 种用 Apple 的名字; 只有 ELF 有的用 GNU 修饰名
 ;; (clang 21 与 GNU as 2.42 都收的, 评审 1 之后补; 各自可用的指令位置见
