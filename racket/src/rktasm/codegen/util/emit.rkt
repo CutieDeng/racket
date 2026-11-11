@@ -1291,9 +1291,7 @@
       (format "~a~a" prefix (reg-id-id r))))
 
 (define (debug-internal-reg-id? r)
-  (and (reg-id-virtual? r)
-       (symbol? (reg-id-id r))
-       (regexp-match? #rx"^__asmp_" (symbol->string (reg-id-id r)))))
+  (and (reg-id-virtual? r) (synthetic-name? (reg-id-id r))))
 
 (define (debug-alloc-record-empty? record)
   (define alloc (hash-ref record 'allocation #f))

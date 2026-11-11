@@ -48,6 +48,7 @@
          (only-in "../semantic/util/inline.rkt" function-param-slots param-slot-input param-slot-output)
          "../pipeline/util/analysis/perf-report.rkt"
          "../codegen/component/emit.rkt"
+         (only-in "../codegen/util/emit.rkt" debug-reg-id->name debug-internal-reg-id?)
          racket/pvector
          racket/intmap
          racket/graph
@@ -889,40 +890,10 @@
         (printf ";;     ~a → ~a\n" (car kv) (cdr kv)))))
   (displayln ";; === End Allocation ===\n"))
 
-(define (debug-reg-id->string r)
-  (define prefix
-    (case (reg-id-class r)
-      [(gpr) (if (<= (reg-id-width r) 32) "w" "x")]
-      [(fpr) (case (reg-id-width r)
-               [(8) "b"]
-               [(16) "h"]
-               [(32) "s"]
-               [(64) "d"]
-               [else "q"])]
-      [(predicate) "p"]
-      [else "?"]))
-  (if (reg-id-virtual? r)
-      (format "~a.~a" prefix (reg-id-id r))
-      (format "~a~a" prefix (reg-id-id r))))
-
-(define (debug-internal-reg-id? r)
-  (and (reg-id-virtual? r)
-       (symbol? (reg-id-id r))
-       (regexp-match? #rx"^__asmp_" (symbol->string (reg-id-id r)))))
-
+;; 寄存器名与内部寄存器的判定取 codegen/util/emit.rkt 的 debug-reg-id->name、
+;; debug-internal-reg-id? (原先这里各抄一份; 评审 2 S-7 之后查到)
 (define (debug-phys-reg->string reg id)
-  (case (reg-id-class reg)
-    [(gpr) (format "~a~a" (if (<= (reg-id-width reg) 32) "w" "x") id)]
-    [(fpr) (format "~a~a"
-                   (case (reg-id-width reg)
-                     [(8) "b"]
-                     [(16) "h"]
-                     [(32) "s"]
-                     [(64) "d"]
-                     [else "q"])
-                   id)]
-    [(predicate) (format "p~a" id)]
-    [else (format "?~a" id)]))
+  (debug-reg-id->name (reg-id (reg-id-class reg) (reg-id-width reg) id #f)))
 
 (define (debug-allocation-target->string abi reg color)
   (define class (reg-id-class reg))
@@ -942,7 +913,7 @@
       '()
       (let ([names (debug-view-names record reg)])
         (if (null? names)
-            (list (debug-reg-id->string reg))
+            (list (debug-reg-id->name reg))
             names))))
 
 (define (debug-virtual-assignment-lines record alloc abi)
@@ -966,7 +937,7 @@
      (for/list ([name (in-list (debug-display-names record (car kv)))])
        (format "~a -> ~a"
                name
-               (debug-reg-id->string (cdr kv)))))))
+               (debug-reg-id->name (cdr kv)))))))
 
 (define (debug-spilled-lines record alloc)
   (append*
