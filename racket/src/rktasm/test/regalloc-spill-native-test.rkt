@@ -19,7 +19,9 @@
         (display (file->string abi-config-repo) o)
         (display "\n(x16ok\n  (gpr (num-regs 31) (banned #x40000) (preserved #x7FE00000) (args 0 1 2 3 4 5 6 7) (return 0))\n  (fpr (num-regs 32) (banned #xFF00) (preserved #x0) (args 0 1 2 3 4 5 6 7) (return 0 1))\n  (pred (num-regs 16) (banned #x0) (preserved #x0) (args 0 1 2 3) (return 0 1 2 3))\n  (special-regs (sp 31) (fp 29) (lr 30) (platform 18)))\n" o)
         ;; v8-v15 保 128 位的契约 (评审 2 S-7)
-        (display "\n(wide128\n  (extends aapcs64)\n  (fpr (num-regs 32) (banned #x0) (preserved #xFF00) (saved-width 128)))\n" o)))
+        (display "\n(wide128\n  (extends aapcs64)\n  (fpr (num-regs 32) (banned #x0) (preserved #xFF00) (saved-width 128)))\n" o)
+        ;; v8-v31 都要保住的契约 (评审 2 S-7: 溢出临时寄存器不能取 v16 以上)
+        (display "\n(keephi\n  (gpr (num-regs 31) (banned #x70000) (preserved #x7FF80000) (args 0 1 2 3 4 5 6 7) (return 0))\n  (fpr (num-regs 32) (banned #x0) (preserved #xFFFFFF00) (args 0 1 2 3 4 5 6 7) (return 0 1))\n  (pred (num-regs 16) (banned #x0) (preserved #x0) (args 0 1 2 3) (return 0 1 2 3)))\n" o)))
     f))
 
 ;; ============================================================
@@ -863,6 +865,25 @@ C
                    (lambda ()
                      (parameterize ([current-error-port (open-output-nowhere)])
                        (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "v.s")
+                                 #:abi-config abi-config-source #:default-abi 'aapcs64)))))))
+
+   ;; 评审 2 S-7: FPR 溢出临时寄存器原先固定从 v16-v31 取, 不看契约; keephi 保住 v8-v31,
+   ;; 函数手写帧、没有 .save, 临时寄存器 v16/v17 写了而不保存, 调用方的值被改
+   (test-case "契约保住 v16 以上时溢出临时寄存器不从那里取"
+     (call-with-temp-dir
+      (lambda (dir)
+        (define src (build-path dir "k.asm"))
+        (write-text src (string-append
+                         ".asmp.function h abi=keephi export\nh:\n  stp x29, x30, [sp, #-16]!\n  mov x29, sp\n"
+                         (string-append* (for/list ([i 12]) (format "  ldr d.a~a, [x0, #~a]\n" i (* 8 i))))
+                         "  fadd d.s, d.a0, d.a1\n"
+                         (string-append* (for/list ([i (in-range 2 12)]) (format "  fadd d.s, d.s, d.a~a\n" i)))
+                         (string-append* (for/list ([i 12]) (format "  fmul d.s, d.s, d.a~a\n" i)))
+                         "  fmov d0, d.s\n  ldp x29, x30, [sp], #16\n  ret\n.asmp.end_function\n"))
+        (check-exn #rx"FPR 溢出要 [0-9]+ 个临时寄存器, v16-v31 里本函数没直接写出、契约不要求保住的只有 0 个"
+                   (lambda ()
+                     (parameterize ([current-error-port (open-output-nowhere)])
+                       (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "k.s")
                                  #:abi-config abi-config-source #:default-abi 'aapcs64)))))))
 
    ;; 评审 2 S-7: -v 报的栈帧原先只取最后一轮的溢出槽 (分配成功时为空), 少了预留的溢出区

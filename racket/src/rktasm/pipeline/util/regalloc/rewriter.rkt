@@ -184,7 +184,10 @@
 (struct spill-ctx (fpr-temps pred-temps sve-base sve-nz sve-skip))
 
 ;; fpr-temps / pred-temps: FPR、谓词溢出临时寄存器 (分配时已禁用)
+;; contract-abi: 函数声明的契约 (abi 是分配用的有效 ABI, 没有 .save 时 preserved 已移进 banned);
+;; NEON 落脚不用契约要保住的 FPR
 (define (rewrite-function fn alloc-result #:abi [abi arm64-abi] #:call-contracts [contracts #f]
+                          #:contract-abi [contract-abi abi]
                           #:fpr-temps [fpr-temp-pool '(16 17 18 19 20 21 22 23)]
                           #:pred-temps [pred-temp-pool '(7 6 5 4)])
   (define assignment (alloc-result-assignment alloc-result))
@@ -260,7 +263,8 @@
   (define unavailable-neon
     (intbits-union used-neon-regs call-clobbered-fpr
                    (assigned-fpr-regs assignment abi)
-                   (for/fold ([bs intbits-empty]) ([r (in-list fpr-temp-pool)]) (intbits-set bs r))))
+                   (for/fold ([bs intbits-empty]) ([r (in-list fpr-temp-pool)]) (intbits-set bs r))
+                   (contract-preserved contract-abi 'fpr)))
 
   (define available-neon-spill-regs
     (for/list ([i (in-range 16 32)]  ; v16-v31
@@ -488,9 +492,9 @@
 (define (pred-spill-temps-needed fn alloc-result)
   (spill-temps-needed fn alloc-result 'predicate))
 
-;; 谓词临时寄存器候选: p7 到 p0 中本函数没有直接写出的 (取低号: 作控制谓词的
-;; 字段多为 3 位)
-(define (pred-spill-temp-pool fn)
+;; 谓词临时寄存器候选: p7 到 p0 中本函数没有直接写出、契约不要求保住的 (取低号: 作控制
+;; 谓词的字段多为 3 位)
+(define (pred-spill-temp-pool fn contract-abi)
   (define used
     (remove-duplicates
      (for*/list ([kv (in-intmap-pairs (asm-function-blocks fn))]
@@ -498,7 +502,8 @@
                  #:when (ast-ins? ins)
                  [n (in-list (physical-pred-numbers ins))])
        n)))
-  (for/list ([i (in-range 7 -1 -1)] #:unless (memv i used)) i))
+  (define kept (contract-preserved contract-abi 'predicate))
+  (for/list ([i (in-range 7 -1 -1)] #:unless (memv i used) #:unless (intbits-ref kept i)) i))
 
 (define (spill-temps-needed fn alloc-result class)
   (define coalesced (alloc-result-coalesced alloc-result))
@@ -525,10 +530,18 @@
         (values (max k (length ids))
                 (if (prefix-instruction? ins) ids '())))))
 
-;; 候选: v16-v31 (调用者保存, 不必入栈) 中本函数没有直接写出的
-(define (fpr-spill-temp-pool fn)
+;; 候选: v16-v31 中本函数没有直接写出、契约不要求保住的 (AAPCS64 下 v16-v31 都是调用者
+;; 保存, 不必入栈)。评审 2 S-7: 临时寄存器、NEON 落脚原先不看契约, 契约保住 v16 以上
+;; (或 p0-p7) 而函数没有 .save 时直接改写调用方的值 (有 .save all 时由它存)
+(define (fpr-spill-temp-pool fn contract-abi)
   (define used (collect-used-neon-regs fn))
-  (for/list ([i (in-range 16 32)] #:unless (intbits-ref used i)) i))
+  (define kept (contract-preserved contract-abi 'fpr))
+  (for/list ([i (in-range 16 32)] #:unless (intbits-ref used i) #:unless (intbits-ref kept i)) i))
+
+;; 契约 preserved 的寄存器 (intbits)
+(define (contract-preserved abi class)
+  (define cfg (abi-get-class-config abi class))
+  (if cfg (reg-class-config-preserved cfg) intbits-empty))
 
 ;; 统计 GPR spills
 (define (count-gpr-spills spilled)

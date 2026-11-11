@@ -196,17 +196,17 @@
       [(and gpr-temps-needed? (spill-allowed? spill-cfg))
        (loop current-fn (add1 iter) fpr-temps #t pred-temps)]
       [(and (> pred-temps-needed (length pred-temps)) (spill-allowed? spill-cfg))
-       (define pool (pred-spill-temp-pool current-fn))
+       (define pool (pred-spill-temp-pool current-fn abi))
        (when (< (length pool) pred-temps-needed)
          (error 'run-regalloc-pipeline
-                "函数 ~a 的谓词溢出要 ~a 个临时寄存器, p0-p7 里本函数没直接写出的只有 ~a 个"
+                "函数 ~a 的谓词溢出要 ~a 个临时寄存器, p0-p7 里本函数没直接写出、契约不要求保住的只有 ~a 个"
                 (asm-function-name current-fn) pred-temps-needed (length pool)))
        (loop current-fn (add1 iter) fpr-temps gpr-temps? (take pool pred-temps-needed))]
       [(and (> fpr-temps-needed (length fpr-temps)) (spill-allowed? spill-cfg))
-       (define pool (fpr-spill-temp-pool current-fn))
+       (define pool (fpr-spill-temp-pool current-fn abi))
        (when (< (length pool) fpr-temps-needed)
          (error 'run-regalloc-pipeline
-                "函数 ~a 的 FPR 溢出要 ~a 个临时寄存器, v16-v31 里本函数没直接写出的只有 ~a 个"
+                "函数 ~a 的 FPR 溢出要 ~a 个临时寄存器, v16-v31 里本函数没直接写出、契约不要求保住的只有 ~a 个"
                 (asm-function-name current-fn) fpr-temps-needed (length pool)))
        (loop current-fn (add1 iter) (take pool fpr-temps-needed) gpr-temps? pred-temps)]
       ;; 有溢出
@@ -223,6 +223,7 @@
           (define rewritten-fn (rewrite-function current-fn/debug alloc-result
                                                   #:abi effective-abi
                                                   #:call-contracts contracts
+                                                  #:contract-abi abi
                                                   #:fpr-temps fpr-temps
                                                   #:pred-temps pred-temps))
           (loop rewritten-fn (add1 iter) fpr-temps gpr-temps? pred-temps)])]
@@ -233,6 +234,7 @@
        (define rewritten-fn (rewrite-function current-fn/debug alloc-result
                                                #:abi effective-abi
                                                #:call-contracts contracts
+                                               #:contract-abi abi
                                                #:fpr-temps fpr-temps
                                                #:pred-temps pred-temps))
 
