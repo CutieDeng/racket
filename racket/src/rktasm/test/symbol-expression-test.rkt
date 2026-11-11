@@ -8,6 +8,7 @@
 ;; 标号±N、1f/1b) 在前端改写成标号 (parser/util/local-refs.rkt), 之后的分配、调度、块重排
 ;; 按标号处理。判据: clang (ELF 与 Mach-O) 收下输出; 本机运行 .+8 两端之间插了溢出代码的程序。
 
+(require "support/clang.rkt")   ; clang-accepts? (评审 2 S-6/S-14)
 (require rackunit
          rackunit/text-ui
          racket/runtime-path
@@ -45,19 +46,6 @@
     (string-trim l)))
 
 (define clang (find-executable-path "clang"))
-
-(define (clang-accepts? asm #:apple? [apple? #f])
-  (or (not clang)
-      (let ([dir (make-temporary-file "asmp-symexpr-~a" 'directory)])
-        (dynamic-wind
-          void
-          (lambda ()
-            (define f (build-path dir "t.s"))
-            (call-with-output-file f (lambda (o) (display asm o)))
-            (parameterize ([current-error-port (open-output-nowhere)])
-              (system* clang "-c" (if apple? "--target=arm64-apple-macos11" "--target=aarch64-linux-gnu")
-                       (path->string f) "-o" (path->string (build-path dir "t.o")))))
-          (lambda () (delete-directory/files dir))))))
 
 (define (function . body)
   (string-append ".extern ext\n.asmp.function f export\n" (string-join body "\n") "\n  ret\n.asmp.end_function\n"))

@@ -12,6 +12,7 @@
 ;; 现在可伸缩区在定长区之上 (pipeline/util/regalloc/save-load.rkt generate-save-code)。
 ;; 本机无 SVE, 只查输出与 clang 能否汇编。
 
+(require "support/clang.rkt")   ; clang-accepts? (评审 2 S-6/S-14)
 (require rackunit
          rackunit/text-ui
          racket/runtime-path
@@ -49,20 +50,6 @@
 
 (define (function . body)
   (string-append ".extern ext\n.asmp.function f export\n" (string-join body "\n") "\n  ret\n.asmp.end_function\n"))
-
-(define (clang-accepts? asm)
-  (define clang (find-executable-path "clang"))
-  (or (not clang)
-      (let ([dir (make-temporary-file "asmp-save-sve-~a" 'directory)])
-        (dynamic-wind
-          void
-          (lambda ()
-            (define f (build-path dir "t.s"))
-            (call-with-output-file f (lambda (o) (display asm o)))
-            (parameterize ([current-error-port (open-output-nowhere)])
-              (system* clang "-c" "--target=aarch64-linux-gnu" "-march=armv9-a+sve2"
-                       (path->string f) "-o" (path->string (build-path dir "t.o")))))
-          (lambda () (delete-directory/files dir))))))
 
 (define save-scalable-tests
   (test-suite

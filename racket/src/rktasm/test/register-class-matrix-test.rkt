@@ -13,6 +13,7 @@
 ;; CASP 两对同号都照过, 判据从未起作用。GPR/FPR 溢出另有本机运行的对照
 ;; (test/regalloc-spill-native-test.rkt)。
 
+(require "support/clang.rkt")   ; clang-accepts? (评审 2 S-6/S-14)
 (require rackunit
          rackunit/text-ui
          racket/runtime-path
@@ -38,20 +39,6 @@
       (file->string out-path))
     (lambda () (delete-directory/files dir))))
 
-(define clang (find-executable-path "clang"))
-
-(define (clang-accepts? asm)
-  (or (not clang)
-      (let ([dir (make-temporary-file "asmp-class-matrix-~a" 'directory)])
-        (dynamic-wind
-          void
-          (lambda ()
-            (define f (build-path dir "t.s"))
-            (call-with-output-file f (lambda (o) (display asm o)))
-            (parameterize ([current-error-port (open-output-nowhere)])
-              (system* clang "-c" "--target=aarch64-linux-gnu" "-march=armv9.4-a+sve2+sme2"
-                       (path->string f) "-o" (path->string (build-path dir "t.o")))))
-          (lambda () (delete-directory/files dir))))))
 
 (define (lines . ls) (string-append (string-join ls "\n") "\n"))
 

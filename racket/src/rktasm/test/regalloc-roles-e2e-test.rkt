@@ -10,6 +10,7 @@
 ;; 输出里核对: 被读的寄存器在读之前没有被另一个值覆盖。
 ;; 例子取自评审 1 的复现 (reviews/rktasm-logimm-review-1.md R2-1、R2-2)。
 
+(require "support/clang.rkt")   ; clang-accepts? (评审 2 S-6/S-14)
 (require rackunit
          rackunit/text-ui
          racket/runtime-path
@@ -214,20 +215,6 @@
     (for/list ([i (in-range 1 (sub1 n))])
       (string-append (p "  lsl z.s.d, z.s.d, #1") (p "  add z.s.d, z.s.d, z.w~a.d" i))))
    (p "  st1d {z.s.d}, p0, [x1]") (p "  .restore all") (p "  ret") (p ".asmp.end_function")))
-
-(define (clang-accepts? asm)
-  (define clang (find-executable-path "clang"))
-  (or (not clang)
-      (let ([dir (make-temporary-file "asmp-sve-~a" 'directory)])
-        (dynamic-wind
-          void
-          (lambda ()
-            (define f (build-path dir "t.s"))
-            (call-with-output-file f (lambda (o) (display asm o)))
-            (parameterize ([current-error-port (open-output-nowhere)])
-              (system* clang "-c" "--target=aarch64-linux-gnu" "-march=armv9-a+sve2"
-                       (path->string f) "-o" (path->string (build-path dir "t.o")))))
-          (lambda () (delete-directory/files dir))))))
 
 (define sve-spill-tests
   (test-suite
