@@ -95,19 +95,13 @@
 ;; 分给别的值 (评审 1 R3-9 附带: zip z.a*2.s 一类)。不支持, 报错; 连续的虚拟寄存器写成
 ;; 寄存器列表 {z.a.d, z.b.d}, 分配按列表取连续编号 (grammar/util/reg-constraints.rkt)
 (define (check-virtual-groups fn)
-  (define (regs-of op)
-    (cond
-      [(ast-reg? op) (list op)]
-      [(ast-reglist? op) (ast-reglist-regs op)]
-      [(ast-mem? op) (filter ast-reg? (list (ast-mem-base op) (ast-mem-offset op)))]
-      [else '()]))
   (define errors '())
   (fn-for-each-block fn
     (lambda (block)
       (for* ([ins (in-pvector (basic-block-instructions block))]
              #:when (ast-ins? ins)
              [op (in-list (ast-ins-operands ins))]
-             [r (in-list (regs-of op))]
+             [r (in-list (operand-registers op))]
              #:when (and (symbol? (ast-reg-id r)) (ast-reg-group-size r)))
         (define loc (ast-ins-loc ins))
         (set! errors

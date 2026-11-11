@@ -338,19 +338,13 @@
     (define id (ast-reg-id reg))
     (define class (kind->class kind))
 
+    ;; 列表里只有物理寄存器: 虚拟寄存器在分配之前已由 virtual-saves.rkt 降成复制 (评审 2
+    ;; S-7: 原先这里另按 arm64-abi、宽度 64 把颜色换成寄存器号, 流水线走不到)
     (define phys-id
-      (match id
-        [(? number?) id]
-        [_
-         (define the-reg-id (reg-id class 64 id #t))
-         (define resolved (reg-om-ref coalesced the-reg-id the-reg-id))
-         (define color (reg-om-ref assignment resolved #f))
-         (match color
-           [#f
-            (if (reg-id-physical? resolved)
-                (reg-id-id resolved)
-                (error 'resolve-to-reg-keys "虚拟寄存器未分配: ~a" id))]
-           [c (abi-color->reg arm64-abi class c)])]))
+      (if (number? id)
+          id
+          (error 'resolve-to-reg-keys "~a 里的虚拟寄存器 ~a 应已降成复制 (virtual-saves.rkt)"
+                 (ast->string reg) id)))
 
     (make-reg-key class phys-id)))
 

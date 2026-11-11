@@ -18,20 +18,12 @@
 
 ;; ins -> (listof (cons kind 编号)): 物理寄存器 (编号为非负整数的), kind 为 ast-reg 的种类
 (define (instruction-physical-regs ins)
-  (define acc '())
-  (define (visit op)
-    (match op
-      [(ast-reg kind (? exact-nonnegative-integer? n) _ _ _ _ _)
-       (set! acc (cons (cons kind n) acc))]
-      [(? ast-mem?)
-       (visit (ast-mem-base op))
-       (visit (ast-mem-offset op))]
-      [(ast-reglist regs _) (for-each visit regs)]
-      [(ast-form pieces _) (for-each visit (filter ast-reg? pieces))]
-      [_ (void)]))
-  (when (ast-ins? ins)
-    (for-each visit (ast-ins-operands ins)))
-  (reverse acc))
+  (if (ast-ins? ins)
+      (for*/list ([op (in-list (ast-ins-operands ins))]
+                  [r (in-list (operand-registers op))]
+                  #:when (exact-nonnegative-integer? (ast-reg-id r)))
+        (cons (ast-reg-kind r) (ast-reg-id r)))
+      '()))
 
 ;; 指令中出现的物理寄存器编号: (values GPR 编号列表 FPR 编号列表); FPR 含 v q d s h b z
 (define (physical-reg-numbers ins)

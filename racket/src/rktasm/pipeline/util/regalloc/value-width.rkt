@@ -18,14 +18,6 @@
          fn-fpr-value-widths
          wider-width)
 
-(define (regs-of op)
-  (cond
-    [(ast-reg? op) (list op)]
-    [(ast-reglist? op) (ast-reglist-regs op)]
-    [(ast-mem? op) (filter ast-reg? (list (ast-mem-base op) (ast-mem-offset op)))]
-    [(ast-form? op) (filter ast-reg? (ast-form-pieces op))]
-    [else '()]))
-
 (define (kind-width kind)
   (case kind
     [(b h s d) 64]
@@ -48,7 +40,7 @@
              ([ins (in-list instructions)]
               #:when (ast-ins? ins)
               [op (in-list (ast-ins-operands ins))]
-              [r (in-list (regs-of op))]
+              [r (in-list (operand-registers op))]
               #:when (symbol? (ast-reg-id r))
               [w (in-value (kind-width (ast-reg-kind r)))]
               #:when w)

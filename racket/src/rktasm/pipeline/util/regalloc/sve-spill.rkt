@@ -31,18 +31,11 @@
 
 ;; 函数里以 z 写出的虚拟寄存器名 (同名的 v/q 视图也是这个值)
 (define (scalable-vreg-ids fn-instructions)
-  (define (regs-of op)
-    (cond
-      [(ast-reg? op) (list op)]
-      [(ast-reglist? op) (ast-reglist-regs op)]
-      [(ast-mem? op) (filter ast-reg? (list (ast-mem-base op) (ast-mem-offset op)))]
-      [(ast-form? op) (filter ast-reg? (ast-form-pieces op))]
-      [else '()]))
   (for*/fold ([ids '()] #:result (remove-duplicates ids))
              ([ins (in-list fn-instructions)]
               #:when (ast-ins? ins)
               [op (in-list (ast-ins-operands ins))]
-              [r (in-list (regs-of op))])
+              [r (in-list (operand-registers op))])
     (if (and (eq? (ast-reg-kind r) 'z) (symbol? (ast-reg-id r)))
         (cons (ast-reg-id r) ids)
         ids)))

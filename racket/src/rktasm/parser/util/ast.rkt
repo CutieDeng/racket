@@ -29,6 +29,9 @@
   register-file-kind
   register-file-prefix
 
+  ;; 操作数里的寄存器
+  operand-registers
+
   ;; 契约
   reg-kind/c
   shift-kind/c
@@ -438,3 +441,14 @@
                     (if (null? args) "" (format " ~a" (string-join (map ~a args) " "))))
             (format "(: ~a~a)" kind
                     (if (null? args) "" (format " ~a" (string-join (map ~a args) " ")))))])]))
+
+;; 操作数里出现的寄存器 (ast-reg): 本身、寄存器列表的成员、内存操作数的基址与变址、form
+;; 里的寄存器 (form 里只有物理寄存器, 见 ast-form)。评审 2 S-7: 原先值宽、可伸缩溢出、物理
+;; 寄存器收集、虚拟寄存器组检查各写一份, 后者不看 form
+(define (operand-registers op)
+  (cond
+    [(ast-reg? op) (list op)]
+    [(ast-reglist? op) (filter ast-reg? (ast-reglist-regs op))]
+    [(ast-mem? op) (filter ast-reg? (list (ast-mem-base op) (ast-mem-offset op)))]
+    [(ast-form? op) (filter ast-reg? (ast-form-pieces op))]
+    [else '()]))
