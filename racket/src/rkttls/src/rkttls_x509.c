@@ -40,6 +40,16 @@ OID(OID_ECDSA_SHA384,0x2a,0x86,0x48,0xce,0x3d,0x04,0x03,0x03);
 OID(OID_ECDSA_SHA512,0x2a,0x86,0x48,0xce,0x3d,0x04,0x03,0x04);
 OID(OID_SAN,         0x55,0x1d,0x11);
 OID(OID_BASIC_CONSTRAINTS, 0x55,0x1d,0x13);
+OID(OID_KEY_USAGE,   0x55,0x1d,0x0f);
+OID(OID_EXT_KEY_USAGE, 0x55,0x1d,0x25);
+OID(OID_NAME_CONSTRAINTS, 0x55,0x1d,0x1e);
+OID(OID_SKI,         0x55,0x1d,0x0e);
+OID(OID_AKI,         0x55,0x1d,0x23);
+OID(OID_CERT_POLICIES, 0x55,0x1d,0x20);
+OID(OID_CRL_DP,      0x55,0x1d,0x1f);
+OID(OID_AIA,         0x2b,0x06,0x01,0x05,0x05,0x07,0x01,0x01);
+OID(OID_EKU_SERVER,  0x2b,0x06,0x01,0x05,0x05,0x07,0x03,0x01);
+OID(OID_EKU_ANY,     0x55,0x1d,0x25,0x00);
 OID(OID_SHA256,      0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x02,0x01);
 OID(OID_SHA384,      0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x02,0x02);
 OID(OID_SHA512,      0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x02,0x03);
@@ -94,7 +104,7 @@ static int64_t parse_time(int tag, const uint8_t *p, size_t n) {
 }
 // ---------------------------------------------------------------- certificate
 int x509_parse(x509_cert *c, const uint8_t *der, size_t len) {
-    memset(c, 0, sizeof *c); c->der = der; c->der_len = len;
+    memset(c, 0, sizeof *c); c->der = der; c->der_len = len; c->path_len = -1;
     der_t top = { der, der + len }, cert, tbs, algid; int tag; const uint8_t *cp, *ce;
     if (!der_into(&top, 0x30, &cert)) return 0;
     c->tbs = cert.p;
@@ -142,11 +152,38 @@ int x509_parse(x509_cert *c, const uint8_t *der, size_t len) {
                 der_t ext; if (!der_into(&exts, 0x30, &ext)) return 0;
                 if (!der_tlv(&ext, &tag, &cp, &ce) || tag != 0x06) return 0;
                 const uint8_t *oid = cp; size_t on = (size_t)(ce - cp);
-                if (der_peek(&ext) == 0x01) { if (!der_skip(&ext)) return 0; }   // critical
+                int critical = 0;
+                if (der_peek(&ext) == 0x01) { int t2; const uint8_t *bp, *be; if (!der_tlv(&ext, &t2, &bp, &be)) return 0; critical = be > bp && bp[0] != 0; }
                 if (!der_tlv(&ext, &tag, &cp, &ce) || tag != 0x04) return 0;
                 der_t val = { cp, ce };
                 if (OIDEQ(oid, on, OID_SAN)) { der_t names; if (!der_into(&val, 0x30, &names)) return 0; c->san = names.p; c->san_len = (size_t)(names.end - names.p); }
-                else if (OIDEQ(oid, on, OID_BASIC_CONSTRAINTS)) { der_t bc; if (der_into(&val, 0x30, &bc) && der_peek(&bc) == 0x01) { int t2; const uint8_t *bp, *be; if (der_tlv(&bc, &t2, &bp, &be) && be > bp) c->is_ca = bp[0] != 0; } }
+                else if (OIDEQ(oid, on, OID_BASIC_CONSTRAINTS)) {
+                    der_t bc; int t2; const uint8_t *bp, *be;
+                    if (der_into(&val, 0x30, &bc)) {
+                        if (der_peek(&bc) == 0x01 && der_tlv(&bc, &t2, &bp, &be) && be > bp) c->is_ca = bp[0] != 0;
+                        if (der_peek(&bc) == 0x02 && der_tlv(&bc, &t2, &bp, &be) && be > bp && be - bp <= 2 && !(bp[0] & 0x80))
+                            c->path_len = be - bp == 1 ? bp[0] : bp[0] << 8 | bp[1];
+                    }
+                }
+                else if (OIDEQ(oid, on, OID_KEY_USAGE)) {   // BIT STRING: unused-bits byte, then bits most significant first
+                    int t2; const uint8_t *bp, *be;
+                    if (!der_tlv(&val, &t2, &bp, &be) || t2 != 0x03 || be - bp < 1) return 0;
+                    c->has_ku = 1;
+                    for (int b = 0; b < 16 && 1 + b / 8 < be - bp; b++) if (bp[1 + b / 8] >> (7 - b % 8) & 1) c->ku |= 1u << b;
+                }
+                else if (OIDEQ(oid, on, OID_EXT_KEY_USAGE)) {
+                    der_t seq; if (!der_into(&val, 0x30, &seq)) return 0;
+                    c->has_eku = 1;
+                    while (seq.p < seq.end) {
+                        int t2; const uint8_t *op, *oe; if (!der_tlv(&seq, &t2, &op, &oe) || t2 != 0x06) return 0;
+                        size_t ol = (size_t)(oe - op);
+                        if (OIDEQ(op, ol, OID_EKU_SERVER)) c->eku_server = 1; else if (OIDEQ(op, ol, OID_EKU_ANY)) c->eku_any = 1;
+                    }
+                }
+                else if (OIDEQ(oid, on, OID_NAME_CONSTRAINTS)) { der_t nc; if (!der_into(&val, 0x30, &nc)) return 0; c->nc = nc.p; c->nc_len = (size_t)(nc.end - nc.p); }
+                else if (critical && !OIDEQ(oid, on, OID_SKI) && !OIDEQ(oid, on, OID_AKI) && !OIDEQ(oid, on, OID_CERT_POLICIES)
+                         && !OIDEQ(oid, on, OID_CRL_DP) && !OIDEQ(oid, on, OID_AIA))
+                    c->unknown_critical = 1;   // RFC 5280 §4.2: an unrecognized critical extension makes the certificate unusable
             }
         } else if (!der_skip(&tbs)) return 0;
     }
@@ -211,6 +248,61 @@ static int dns_match(const uint8_t *pat, size_t pn, const char *host) {
         return rest == pn - 1 && strncasecmp((const char *)pat + 1, dot, rest) == 0;
     }
     return pn == hn && strncasecmp((const char *)pat, host, hn) == 0;
+}
+// ---------------------------------------------------------------- name constraints, key size (R6)
+static int ci_eq(const uint8_t *a, const uint8_t *b, size_t n) {
+    for (size_t i = 0; i < n; i++) { int x = a[i], y = b[i]; if (x >= 'A' && x <= 'Z') x += 32; if (y >= 'A' && y <= 'Z') y += 32; if (x != y) return 0; }
+    return 1;
+}
+// RFC 5280 §4.2.1.10: "example.com" covers itself and every subdomain; ".example.com" only subdomains
+static int dns_in_subtree(const uint8_t *name, size_t nl, const uint8_t *base, size_t bl) {
+    if (bl == 0) return 1;
+    if (base[0] == '.') return nl > bl && ci_eq(name + nl - bl, base, bl);
+    if (nl == bl) return ci_eq(name, base, bl);
+    return nl > bl && name[nl - bl - 1] == '.' && ci_eq(name + nl - bl, base, bl);
+}
+static int ip_in_subtree(const uint8_t *ip, size_t il, const uint8_t *base, size_t bl) {   // base = address || mask
+    if (bl != 2 * il) return 0;
+    for (size_t i = 0; i < il; i++) if ((ip[i] & base[il + i]) != (base[i] & base[il + i])) return 0;
+    return 1;
+}
+int x509_name_constraints_ok(const x509_cert *ca, const x509_cert *leaf, char *why, size_t why_len) {
+    if (!ca->nc || !leaf->san) return 1;
+    der_t names = { leaf->san, leaf->san + leaf->san_len }; int tag; const uint8_t *np, *ne;
+    while (names.p < names.end) {
+        if (!der_tlv(&names, &tag, &np, &ne)) { snprintf(why, why_len, "malformed subjectAltName"); return 0; }
+        if (tag != 0x82 && tag != 0x87) continue;   // dNSName, iPAddress
+        size_t nl = (size_t)(ne - np); int permitted_seen = 0, permitted_hit = 0;
+        der_t nc = { ca->nc, ca->nc + ca->nc_len };
+        while (nc.p < nc.end) {
+            int st; const uint8_t *sp, *se;
+            if (!der_tlv(&nc, &st, &sp, &se)) { snprintf(why, why_len, "malformed nameConstraints"); return 0; }
+            if (st != 0xA0 && st != 0xA1) continue;   // [0] permittedSubtrees, [1] excludedSubtrees
+            der_t subtrees = { sp, se };
+            while (subtrees.p < subtrees.end) {
+                der_t gs; int bt; const uint8_t *bp, *be;
+                if (!der_into(&subtrees, 0x30, &gs) || !der_tlv(&gs, &bt, &bp, &be)) { snprintf(why, why_len, "malformed nameConstraints"); return 0; }
+                if (bt != tag) continue;   // a constraint on another name type
+                int in = tag == 0x82 ? dns_in_subtree(np, nl, bp, (size_t)(be - bp)) : ip_in_subtree(np, nl, bp, (size_t)(be - bp));
+                if (st == 0xA1 && in) {
+                    if (tag == 0x82) snprintf(why, why_len, "name constraints exclude %.*s", (int)(nl < 80 ? nl : 80), np); else snprintf(why, why_len, "name constraints exclude an IP address");
+                    return 0;
+                }
+                if (st == 0xA0) { permitted_seen = 1; if (in) permitted_hit = 1; }
+            }
+        }
+        if (permitted_seen && !permitted_hit) {
+            if (tag == 0x82) snprintf(why, why_len, "name %.*s not permitted by name constraints", (int)(nl < 80 ? nl : 80), np); else snprintf(why, why_len, "IP address not permitted by name constraints");
+            return 0;
+        }
+    }
+    return 1;
+}
+int x509_rsa_bits(const x509_cert *c) {
+    if (c->key_type != KEY_RSA || !c->rsa_n_len) return 0;
+    int bits = (int)c->rsa_n_len * 8; uint8_t top = c->rsa_n[0];
+    while (bits > 0 && !(top & 0x80)) { top = (uint8_t)(top << 1); bits--; }
+    return bits;
 }
 int x509_hostname_match(const x509_cert *c, const char *host) {
     if (!host || !c->san) return 0;

@@ -9,6 +9,8 @@
 #   chain-leaf-expired.crt  leafOld (leaf re-issued for 2020-2021), intA
 #   rootS                 RSA root whose self-signature is SHA-1; leafS (localhost) issued by it with SHA-256
 #   leafSha1              localhost leaf issued by rootA with an ECDSA-SHA1 signature
+#   chain-*.crt (R6)      one chain per RFC 5280 check: leaf EKU/keyUsage/critical extension, CA keyUsage,
+#                         pathLen 0 and 1, name constraints permit/exclude, CA EKU, 1024-bit RSA leaf
 #   chain10.crt, chain17.crt   test/certs/server.crt followed by 9 / 16 copies of test/certs/ca.crt
 # usage: mkpki.sh CERTS_DIR OUT_DIR    (OPENSSL overrides the openssl binary)
 set -eu
@@ -40,6 +42,52 @@ cat leafOld.crt intA.crt > chain-leaf-expired.crt
      -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -out rootS.crt
 "$O" x509 -req -in leaf.csr -CA rootS.crt -CAkey rootS.key -CAcreateserial -sha256 -days 3650 -extfile leaf.ext -out leafS.crt
 "$O" x509 -req -in leaf.csr -CA rootA.crt -CAkey rootA.key -CAcreateserial -sha1 -days 3650 -extfile leaf.ext -out leafSha1.crt
+# ---- RFC 5280 policy cases (INTERFACE-REQUIREMENTS R6): each issuing CA has its own key and name
+cp int.key intA.key
+mkca() {    # mkca NAME ISSUER EXTENSIONS: intermediate NAME, its own key, issued by ISSUER
+  key $1; "$O" req -new -key $1.key -subj "/CN=rkttls test $1" -out $1.csr
+  printf "$3" > $1.ext
+  "$O" x509 -req -in $1.csr -CA $2.crt -CAkey $2.key -CAcreateserial -days 3650 -extfile $1.ext -out $1.crt
+}
+mkleaf() {  # mkleaf NAME ISSUER EXTENSIONS [KEY]: a localhost leaf issued by ISSUER
+  "$O" req -new -key ${4:-leaf}.key -subj "/CN=localhost" -out $1.csr
+  printf "$3" > $1.ext
+  "$O" x509 -req -in $1.csr -CA $2.crt -CAkey $2.key -CAcreateserial -days 3650 -extfile $1.ext -out $1.crt
+}
+CA='basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n'
+LEAF='basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n'
+mkleaf leafEkuClient intA 'basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:localhost\nextendedKeyUsage=clientAuth\n'
+mkleaf leafKuKe intA "${LEAF}keyUsage=critical,keyEncipherment\n"
+mkleaf leafCrit intA "${LEAF}1.3.6.1.4.1.55555.1=critical,ASN1:NULL\n"
+mkca intNoKcs rootA 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,digitalSignature\n'
+mkleaf leafNoKcs intNoKcs "$LEAF"
+mkca intPl0 rootA 'basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\n'
+mkca intPl0c intPl0 "$CA"
+mkleaf leafPl0 intPl0c "$LEAF"
+mkca intPl1 rootA 'basicConstraints=critical,CA:TRUE,pathlen:1\nkeyUsage=critical,keyCertSign,cRLSign\n'
+mkca intPl1c intPl1 "$CA"
+mkleaf leafPl1 intPl1c "$LEAF"
+mkca intNc rootA "${CA}nameConstraints=critical,permitted;DNS:example.com\n"
+mkleaf leafNc intNc "$LEAF"
+mkca intNcOk rootA "${CA}nameConstraints=critical,permitted;DNS:localhost\n"
+mkleaf leafNcOk intNcOk "$LEAF"
+mkca intNcX rootA "${CA}nameConstraints=critical,excluded;DNS:localhost\n"
+mkleaf leafNcX intNcX "$LEAF"
+mkca intEkuC rootA "${CA}extendedKeyUsage=clientAuth\n"
+mkleaf leafEkuC intEkuC "$LEAF"
+"$O" genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:1024 -out rsa1024.key
+mkleaf leafRsa1024 intA "$LEAF" rsa1024
+cat leafEkuClient.crt intA.crt > chain-eku-client.crt
+cat leafKuKe.crt intA.crt > chain-ku-ke.crt
+cat leafCrit.crt intA.crt > chain-crit.crt
+cat leafNoKcs.crt intNoKcs.crt > chain-nokcs.crt
+cat leafPl0.crt intPl0c.crt intPl0.crt > chain-pl0.crt
+cat leafPl1.crt intPl1c.crt intPl1.crt > chain-pl1.crt
+cat leafNc.crt intNc.crt > chain-nc.crt
+cat leafNcOk.crt intNcOk.crt > chain-nc-ok.crt
+cat leafNcX.crt intNcX.crt > chain-nc-x.crt
+cat leafEkuC.crt intEkuC.crt > chain-int-eku.crt
+cat leafRsa1024.crt intA.crt > chain-rsa1024.crt
 cp "$CERTS/server.crt" chain10.crt; i=0; while [ $i -lt 9 ]; do cat "$CERTS/ca.crt" >> chain10.crt; i=$((i + 1)); done
 cp "$CERTS/server.crt" chain17.crt; i=0; while [ $i -lt 16 ]; do cat "$CERTS/ca.crt" >> chain17.crt; i=$((i + 1)); done
 touch stamp

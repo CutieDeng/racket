@@ -548,17 +548,50 @@ static int verify_cv(const x509_cert *c, int scheme, const uint8_t *content, siz
 // backtracking when a candidate issuer leads nowhere (issued by an untrusted root, expired, bad
 // signature) instead of committing to the first whose name matches. Paths hold at most
 // MAX_PATH_CERTS certificates below the anchor; at most MAX_PATH_SIG_CHECKS signatures are checked.
-typedef struct { rkttls *t; x509_cert *certs; int n; int64_t now; int sig_budget; } path_search;
+typedef struct {
+    rkttls *t; x509_cert *certs; int n; int64_t now; int sig_budget;
+    const x509_cert *path[MAX_PATH_CERTS];      // path[0] is the leaf
+    int policy_code; char policy_why[160];      // the first path that reached an anchor but failed a check below
+} path_search;
+// RFC 5280 checks that depend on the whole path (INTERFACE-REQUIREMENTS R6), run when a path of `len`
+// certificates reaches `anchor`. last_is_anchor: path[len-1] is itself in the trust store.
+static int path_policy(path_search *ps, int len, const x509_cert *anchor, int last_is_anchor) {
+    const x509_cert *leaf = ps->path[0];
+    int last_int = last_is_anchor ? len - 2 : len - 1;   // path[1..last_int] are intermediates
+    char why[160] = ""; int code = RKTTLS_E_CERT_USAGE;
+    if (leaf->unknown_critical) snprintf(why, sizeof why, "leaf certificate has an unrecognized critical extension");
+    else if (leaf->has_ku && !(leaf->ku & X509_KU_DIGITAL_SIGNATURE)) snprintf(why, sizeof why, "leaf keyUsage lacks digitalSignature");
+    else if (leaf->has_eku && !leaf->eku_server && !leaf->eku_any) snprintf(why, sizeof why, "leaf extKeyUsage lacks serverAuth");
+    for (int i = 0; i < len && !why[0]; i++) {
+        int bits = x509_rsa_bits(ps->path[i]);
+        if (ps->path[i]->key_type == KEY_RSA && bits < 2048) { snprintf(why, sizeof why, "RSA key of %d bits in the chain (minimum 2048)", bits); code = RKTTLS_E_CERT_BAD; }
+    }
+    if (!why[0] && anchor->key_type == KEY_RSA && x509_rsa_bits(anchor) < 2048) { snprintf(why, sizeof why, "trust anchor RSA key shorter than 2048 bits"); code = RKTTLS_E_CERT_BAD; }
+    for (int i = 1; i <= last_int && !why[0]; i++) {
+        const x509_cert *x = ps->path[i];
+        if (x->unknown_critical) snprintf(why, sizeof why, "intermediate certificate has an unrecognized critical extension");
+        else if (x->has_ku && !(x->ku & X509_KU_KEY_CERT_SIGN)) snprintf(why, sizeof why, "intermediate keyUsage lacks keyCertSign");
+        else if (x->has_eku && !x->eku_server && !x->eku_any) snprintf(why, sizeof why, "intermediate extKeyUsage does not allow serverAuth");
+        else if (x->path_len >= 0 && i - 1 > x->path_len) snprintf(why, sizeof why, "path length constraint exceeded");
+    }
+    if (!why[0] && anchor->path_len >= 0 && last_int > anchor->path_len) snprintf(why, sizeof why, "path length constraint of the trust anchor exceeded");
+    for (int i = 1; i <= last_int && !why[0]; i++) x509_name_constraints_ok(ps->path[i], leaf, why, sizeof why);
+    if (!why[0]) x509_name_constraints_ok(anchor, leaf, why, sizeof why);
+    if (!why[0]) return 1;
+    if (!ps->policy_code) { ps->policy_code = code; snprintf(ps->policy_why, sizeof ps->policy_why, "%s", why); }
+    return 0;
+}
 static int path_sig_ok(path_search *ps, const x509_cert *child, const x509_cert *issuer) {
     if (ps->sig_budget <= 0) return 0;
     ps->sig_budget--; return x509_verify_signature(child, issuer);
 }
 static int path_from(path_search *ps, const x509_cert *cur, unsigned used, int len) {   // len: certificates on the path
     rkttls_ctx *c = ps->t->ctx;
-    for (long i = 0; i < c->ntrust; i++) {
+    ps->path[len - 1] = cur;
+    for (long i = 0; i < c->ntrust; i++) {   // a path that reaches an anchor must also pass path_policy, else keep searching
         const x509_cert *a = &c->trust[i].cert;
-        if (a->der_len == cur->der_len && memcmp(a->der, cur->der, a->der_len) == 0) return 1;
-        if (x509_name_eq(a, cur) && path_sig_ok(ps, cur, a)) return 1;
+        if (a->der_len == cur->der_len && memcmp(a->der, cur->der, a->der_len) == 0) { if (path_policy(ps, len, a, 1)) return 1; continue; }
+        if (x509_name_eq(a, cur) && path_sig_ok(ps, cur, a) && path_policy(ps, len, a, 0)) return 1;
     }
     if (len >= MAX_PATH_CERTS) return 0;
     for (int i = 0; i < ps->n; i++) {
@@ -574,8 +607,9 @@ static int verify_chain(rkttls *t, x509_cert *certs, int n) {
     if (!x509_time_valid(&certs[0], now)) { snprintf(t->err, sizeof t->err, "certificate expired or not yet valid"); set_code(t, RKTTLS_E_CERT_EXPIRED); return 0; }
     if (t->sni && !x509_hostname_match(&certs[0], t->sni)) { snprintf(t->err, sizeof t->err, "hostname mismatch"); set_code(t, RKTTLS_E_CERT_HOSTNAME); return 0; }
     if (t->ctx->ntrust == 0) { snprintf(t->err, sizeof t->err, "no trust anchors configured"); set_code(t, RKTTLS_E_CERT_UNTRUSTED); return 0; }
-    path_search ps = { t, certs, n, now, MAX_PATH_SIG_CHECKS };
+    path_search ps = { .t = t, .certs = certs, .n = n, .now = now, .sig_budget = MAX_PATH_SIG_CHECKS };
     if (path_from(&ps, &certs[0], 1u, 1)) return 1;
+    if (ps.policy_code) { snprintf(t->err, sizeof t->err, "%s", ps.policy_why); set_code(t, ps.policy_code); return 0; }
     snprintf(t->err, sizeof t->err, ps.sig_budget > 0 ? "certificate chain not trusted" : "certificate chain not trusted (path search limit reached)");
     set_code(t, RKTTLS_E_CERT_UNTRUSTED);
     return 0;
@@ -782,7 +816,7 @@ static int client_step(rkttls *t) {
             }
             if (n == 0) return fatal(t, A_BAD_CERTIFICATE, "empty certificate list");
             if (t->ctx->verify && !verify_chain(t, certs, n))
-                return fatal(t, t->code == RKTTLS_E_CERT_EXPIRED ? A_CERTIFICATE_EXPIRED : t->code == RKTTLS_E_CERT_HOSTNAME ? A_BAD_CERTIFICATE : A_UNKNOWN_CA, t->err);
+                return fatal(t, t->code == RKTTLS_E_CERT_EXPIRED ? A_CERTIFICATE_EXPIRED : t->code == RKTTLS_E_CERT_UNTRUSTED ? A_UNKNOWN_CA : A_BAD_CERTIFICATE, t->err);
             t->pb.n = 0; buf_put(&t->pb, certs[0].der, certs[0].der_len);   // leaf kept for CertificateVerify (pb is idle during the handshake)
             hs_consume(t, blen, 1); t->state = S_WAIT_CV; break; }
         case S_WAIT_CV: {

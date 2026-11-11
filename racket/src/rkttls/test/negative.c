@@ -513,6 +513,17 @@ int main(int argc, char **argv) {
     path_case("R5  leaf certificate expired", ppath("chain-leaf-expired.crt"), ppath("leaf.key"), ppath("rootA.crt"), "localhost", "expired", RKTTLS_E_CERT_EXPIRED, 45);
     path_case("R3  trust anchor whose self-signature is SHA-1", ppath("leafS.crt"), ppath("leaf.key"), ppath("rootS.crt"), "localhost", NULL, 0, -1);
     path_case("ok  leaf signature with SHA-1 is not accepted", ppath("leafSha1.crt"), ppath("leaf.key"), ppath("rootA.crt"), "localhost", "not trusted", RKTTLS_E_CERT_UNTRUSTED, 48);
+    path_case("R6  leaf extKeyUsage without serverAuth", ppath("chain-eku-client.crt"), ppath("leaf.key"), ppath("rootA.crt"), "localhost", "extKeyUsage lacks serverAuth", RKTTLS_E_CERT_USAGE, 42);
+    path_case("R6  leaf keyUsage without digitalSignature", ppath("chain-ku-ke.crt"), ppath("leaf.key"), ppath("rootA.crt"), "localhost", "lacks digitalSignature", RKTTLS_E_CERT_USAGE, 42);
+    path_case("R6  unrecognized critical extension in the leaf", ppath("chain-crit.crt"), ppath("leaf.key"), ppath("rootA.crt"), "localhost", "unrecognized critical extension", RKTTLS_E_CERT_USAGE, 42);
+    path_case("R6  intermediate keyUsage without keyCertSign", ppath("chain-nokcs.crt"), ppath("leaf.key"), ppath("rootA.crt"), "localhost", "lacks keyCertSign", RKTTLS_E_CERT_USAGE, 42);
+    path_case("R6  pathLen 0 with an intermediate below", ppath("chain-pl0.crt"), ppath("leaf.key"), ppath("rootA.crt"), "localhost", "path length constraint exceeded", RKTTLS_E_CERT_USAGE, 42);
+    path_case("ok  pathLen 1 with an intermediate below", ppath("chain-pl1.crt"), ppath("leaf.key"), ppath("rootA.crt"), "localhost", NULL, 0, -1);
+    path_case("R6  name constraints permit only example.com", ppath("chain-nc.crt"), ppath("leaf.key"), ppath("rootA.crt"), "localhost", "not permitted by name constraints", RKTTLS_E_CERT_USAGE, 42);
+    path_case("ok  name constraints permit localhost", ppath("chain-nc-ok.crt"), ppath("leaf.key"), ppath("rootA.crt"), "localhost", NULL, 0, -1);
+    path_case("R6  name constraints exclude localhost", ppath("chain-nc-x.crt"), ppath("leaf.key"), ppath("rootA.crt"), "localhost", "name constraints exclude localhost", RKTTLS_E_CERT_USAGE, 42);
+    path_case("R6  intermediate extKeyUsage without serverAuth", ppath("chain-int-eku.crt"), ppath("leaf.key"), ppath("rootA.crt"), "localhost", "does not allow serverAuth", RKTTLS_E_CERT_USAGE, 42);
+    path_case("R6  1024-bit RSA leaf", ppath("chain-rsa1024.crt"), ppath("rsa1024.key"), ppath("rootA.crt"), "localhost", "minimum 2048", RKTTLS_E_CERT_BAD, 42);
     path_case("R5  leaf certificate for another name", cpath("server.crt"), cpath("server.key"), cpath("ca.crt"), "wrong.example", "hostname mismatch", RKTTLS_E_CERT_HOSTNAME, 42);
     ticket_sni_cases();
     ticket_cache_key_cases();

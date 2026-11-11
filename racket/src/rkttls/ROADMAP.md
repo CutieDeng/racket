@@ -164,7 +164,7 @@ rkttls 是同一协议在 C 里的**第二份实现**。`TLS-REWRITE-PLAN.md` §
 ### Phase 3 — 证书与 PKI（2 会话）
 
 1. 回溯式链构建：多候选颁发者、交叉签名、AKI/SKI 匹配、深度上限。
-2. RFC 5280 检查：keyUsage、EKU（serverAuth/clientAuth）、basicConstraints 与 pathLen、名称约束、未知 critical 扩展拒绝、全链有效期、签名算法策略（拒绝 SHA-1/MD5，RSA < 2048 位）。逻辑以 `rktcrypto-verify.rkt` 为参照移植，并对同一证书集做两边差分。
+2. RFC 5280 检查：keyUsage、EKU（serverAuth/clientAuth）、basicConstraints 与 pathLen、名称约束、未知 critical 扩展拒绝、全链有效期、签名算法策略（拒绝 SHA-1/MD5，RSA < 2048 位）。逻辑以 `rktcrypto-verify.rkt` 为参照移植，并对同一证书集做两边差分。**大部分已完成（2026-11-11）**，范围与未做项见 INTERFACE-REQUIREMENTS R6；中间证书有效期由路径搜索检查；差分未做。
 3. 算法：Ed25519 证书与签名方案 0x0807（rktcrypto 已有 `rktcrypto_ed25519_*`）、rsaPSS 公钥。
 4. 主机名按 RFC 9525：IPv6 SAN、通配符限制；不做 CN 回退（RFC 9525 要求客户端不再匹配 CN-ID）。
 5. 信任源：PEM 文件、PEM 目录、macOS 钥匙串导出（与 Racket 侧相同做法）、Linux 常见路径；加载报告跳过的证书及原因。

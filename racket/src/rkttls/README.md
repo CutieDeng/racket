@@ -82,7 +82,7 @@ long rkttls_output(t, buf, n);  size_t rkttls_output_pending(t);
 | ECH、证书压缩、GREASE、外部 PSK | Phase 4 可选项 |
 | max_fragment_length | 不做（RFC 8449 已由 record_size_limit 取代） |
 
-ROADMAP §2 列出的 23 项缺陷中，除 #17（`send_record`/`recv_record` 的 16 KB 栈帧）外均已于 2026-11-11 修复，各项都有回归测试。证书校验仍缺 keyUsage/EKU/pathLen/名称约束等 RFC 5280 检查（Phase 3），在此之前不应用于公网流量。
+ROADMAP §2 列出的 23 项缺陷中，除 #17（`send_record`/`recv_record` 的 16 KB 栈帧）外均已于 2026-11-11 修复，各项都有回归测试。证书校验已有 keyUsage/EKU/pathLen/名称约束/critical 扩展/RSA 密钥长度检查（INTERFACE-REQUIREMENTS R6），但尚未经过 fuzz、x509-limbo、BoGo 等系统验证（ROADMAP Phase 5），也没有吊销检查（OCSP），用于公网流量前应先补这些。
 
 ## 构建与测试
 

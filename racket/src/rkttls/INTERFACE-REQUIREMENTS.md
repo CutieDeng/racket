@@ -255,7 +255,7 @@ int rkttls_alert_received(const rkttls *t);   /* 收到的告警描述码，无�
 - 遇到未知的 critical 扩展时拒绝。
 - 拒绝 SHA-1 和 MD5 签名，拒绝小于 2048 位的 RSA 密钥。
 
-**状态（2026-11-11）**：回溯式链构建与证书张数上限已完成（ROADMAP #14、#15），其余各项未做。
+**状态（2026-11-11）**：回溯式链构建与证书张数上限已完成（ROADMAP #14、#15）。RFC 5280 检查已实现（2026-11-11）：每条到达信任锚的路径都要通过 `path_policy`，不通过就回溯换下一条；全部不通过时报第一条的原因。检查项：叶证书 keyUsage 含 digitalSignature、extKeyUsage 含 serverAuth（或 anyExtendedKeyUsage）；中间 CA keyUsage 含 keyCertSign、extKeyUsage 若存在须允许 serverAuth、pathLenConstraint（信任锚的也算）；路径上所有 CA（含信任锚）的 nameConstraints 对叶证书 SAN 中的 dNSName 与 iPAddress 生效；叶证书与中间证书上不认识的 critical 扩展拒绝（认识的：SAN、basicConstraints、keyUsage、extKeyUsage、nameConstraints、SKI、AKI、certificatePolicies、CRL DP、AIA）；路径上和信任锚的 RSA 密钥不足 2048 位拒绝。错误码 `RKTTLS_E_CERT_USAGE`（RSA 密钥过短为 `RKTTLS_E_CERT_BAD`），告警 bad_certificate(42)。SHA-1/MD5 签名本来就不被 `x509_verify_signature` 接受。未做：AKI/SKI 匹配；证书策略（policy）处理；dNSName/iPAddress 以外的名称约束类型（directoryName、rfc822Name、URI）；名称约束只对叶证书检查，不对中间证书的名字检查；与 `rktcrypto-verify.rkt` 的差分与 x509-limbo。验收：`make negtest` 的 R6 用例 11 项（9 项违规各对应一条检查、2 项正向对照：pathLen 1、名称约束允许 localhost），PKI 由 `test/mkpki.sh` 生成；同一组用例链接到上一提交 c1093ca4ef 时这 9 项违规均被接受。
 
 **验收**：
 1. badssl.com 四类异常站点（同 R2）全部被拒绝。

@@ -27,13 +27,23 @@ typedef struct x509_cert {
     const uint8_t *sig; size_t sig_len;
     const uint8_t *san; size_t san_len;           // GeneralNames content (NULL if absent)
     int is_ca;
+    int path_len;                                 // basicConstraints pathLenConstraint, -1 if absent
+    int has_ku; unsigned ku;                      // keyUsage present; bit i = RFC 5280 bit i (X509_KU_*)
+    int has_eku, eku_server, eku_any;             // extKeyUsage present; lists serverAuth / anyExtendedKeyUsage
+    const uint8_t *nc; size_t nc_len;             // nameConstraints: content of the NameConstraints SEQUENCE (NULL if absent)
+    int unknown_critical;                         // a critical extension this parser does not recognize
 } x509_cert;
+enum { X509_KU_DIGITAL_SIGNATURE = 1u << 0, X509_KU_KEY_CERT_SIGN = 1u << 5 };
 
 int  x509_parse(x509_cert *c, const uint8_t *der, size_t len);
 int  x509_verify_signature(const x509_cert *subject, const x509_cert *issuer);   // 1 valid
 int  x509_hostname_match(const x509_cert *c, const char *host);                  // 1 match
 int  x509_time_valid(const x509_cert *c, int64_t now);
 int  x509_name_eq(const x509_cert *a_subject_of, const x509_cert *b_issuer_of); // a.subject == b.issuer
+// 1 when every dNSName and iPAddress in leaf's subjectAltName is allowed by ca's nameConstraints
+// (RFC 5280 §4.2.1.10); 0 with the reason in why. Constraints on other name types are not evaluated.
+int  x509_name_constraints_ok(const x509_cert *ca, const x509_cert *leaf, char *why, size_t why_len);
+int  x509_rsa_bits(const x509_cert *c);                                          // modulus length, 0 if not RSA
 
 typedef struct { uint8_t *der; size_t der_len; x509_cert cert; } cert_entry;
 // all CERTIFICATE blocks in a PEM file; returns count (>=0) or -1. caller frees entries' der + array
