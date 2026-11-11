@@ -15,6 +15,11 @@
  */
 
 #include "system.h"
+
+/* pending cards are kept as one 64-bit mask per segment */
+#if cards_per_segment > 64
+# error "remset.c: more than 64 cards per segment"
+#endif
 #include "region-calc.h"
 
 /* Memory regions, the remembered sets (a component; see

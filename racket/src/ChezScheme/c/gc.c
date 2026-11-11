@@ -4232,8 +4232,8 @@ static void defer_region_edge(thread_gc *tgc, ptr *ppp, int impure, IGEN from_g)
     ptr p = *ppp;
     seginfo *psi = MaybeSegInfo(ptr_get_segment(p));
     fprintf(stderr, "defer_region_edge: slot %p is not in the heap; object %p, tag %d, space %d, region %u, sweep region %u, type word %p\n",
-            (void *)ppp, (void *)p, (int)((uptr)p & 7), psi ? (int)psi->space : -1, psi ? psi->region : 0,
-            SWEEP_REGION_REAL(), ((((uptr)p & 7) == type_typed_object) ? (void *)TYPEFIELD(p) : (void *)0));
+            (void *)ppp, TO_VOIDP(p), (int)((uptr)p & 7), psi ? (int)psi->space : -1, psi ? psi->region : 0,
+            SWEEP_REGION_REAL(), ((((uptr)p & 7) == type_typed_object) ? TO_VOIDP(TYPEFIELD(p)) : (void *)0));
     S_error_abort("defer_region_edge: the slot is not in the heap");
   }
   if (tgc->region_edges_n == tgc->region_edges_cap) {

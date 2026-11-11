@@ -158,6 +158,16 @@ typedef int IFASLCODE;      /* fasl type codes */
 
 /* The inlined implementation of primitives like `weak-pair?`
    rely on the first two fields of `seginfo`: */
+/* On a 32-bit host, gcc and clang align a 64-bit `ptr` of the portable
+   bytecode machine on 4 bytes in a struct, so the union below would line
+   `dirty_bytes` up with `ptr` only for some sets of the fields before it
+   (see the `dirty_bytes` check in "scheme.c"); this aligns it in any case */
+#if defined(PORTABLE_BYTECODE) && (defined(__GNUC__) || defined(__clang__))
+# define PB_DIRTY_BYTES_ALIGN __attribute__((aligned(sizeof(ptr))))
+#else
+# define PB_DIRTY_BYTES_ALIGN
+#endif
+
 typedef struct _seginfo {
   unsigned char space;                      /* space the segment is in */
   unsigned char generation;                 /* generation the segment is in */
@@ -201,7 +211,7 @@ typedef struct _seginfo {
 #endif
   octet dirty_bytes[cards_per_segment];     /* one dirty byte per card */
 #ifdef PORTABLE_BYTECODE
-  };
+  } PB_DIRTY_BYTES_ALIGN;
 #endif
 } seginfo;
 
