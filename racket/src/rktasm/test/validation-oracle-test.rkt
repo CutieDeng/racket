@@ -107,6 +107,9 @@
    (test-case "LDR 的字面量池 (评审 2 V-20)"
      (check-equal? (mismatches "pool") '()))
 
+   (test-case "SYSP 的 <Cm> 按 GNU as 2.42 (评审 2 V-18)"
+     (check-equal? (mismatches "v18") '()))
+
    (test-case "常量表达式与写法细节 (评审 2 V-23)"
      (check-equal? (mismatches "v23") '()))
 

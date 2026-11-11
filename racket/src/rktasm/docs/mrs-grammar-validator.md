@@ -559,3 +559,9 @@ clang 21 与 GNU as 2.42 都收 `ldr Xt|Wt, =<值>`：汇编器把值放进字�
 **修**：生成器补这 55 个模式（CB<cc> 的标签是第三个操作数，条件来源记 `compare`），`get-branch-info` 为 `b` 与 `bc` 合成后缀；`extract-branch-target` 对返回取 x30，只有 `ret Xn` 取 Xn（`retaasppc L`、`retaasppcr Xm` 的操作数是修饰用的标签或寄存器）。原先各写一份助记符的地方改用分支表：活跃分析与 ABI 隐式读（返回、`indirect-jump?`、间接调用），重写器的借用判定、调度的访存纯度判定（`branch-instruction?`），线性落空警告的终止判定（分支表里不是调用的：原先 `blr` 算终止、`retaa`/`cbz`/`tbz` 不算）。use-def 的后备判定 `branch-mnemonic?`（没有 MRS 数据时用）补 PAuth_LR 返回与 eret。
 
 测试（父提交上都失败）：`branch-info-test.rkt` 查这些形式的分类与目标；`regalloc-roles-e2e-test.rkt` 汇编上面的函数，`bc.eq`、`cbeq`、`b.eq` 三种写法下 x.a 与 x.c 不在同一寄存器、Lt 读 x.a 的寄存器；`pedantic-test.rkt` 查 `retaa`、`cbz` 结尾不警告、`blr` 结尾警告；`use-def-test.rkt` 的后备判定。
+
+## 34. SYSP 的 `<Cm>`（评审 2 V-18，2026-11-11）
+
+SYSP 的 `<Cm>` 是 4 位 CRm 字段。clang 21 与 GNU as 2.47 收 c0–c15，GNU as 2.42 只收 c0–c7（"C0 - C7 expected"）；验收按 clang 21 与 GNU as 2.42，rktasm 原先收 c8–c15。`check.rkt` 在已有的 `<Cn>` 规则（c8、c9）旁加 `<Cm>` 规则，报 "SYSP 的 <Cm> 须为 c0 到 c7 (GNU as 2.42)"。
+
+测试：`validation-oracle.tsv` 的 v18（6 行，三方实测）与参考一致，父提交上误收 3 行。

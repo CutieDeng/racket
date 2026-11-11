@@ -216,6 +216,12 @@
           (regexp-match? #px"(?<![a-z0-9_])s[0-9]+_[0-9]+_c[0-9]+_c[0-9]+_[0-9]+(?![a-z0-9_])" (ctx-text c))
           (regexp-match? #px"(?<![a-z0-9_])s(0[0-9]|[0-9]+_0[0-9]|[0-9]+_[0-9]+_c0[0-9]|[0-9]+_[0-9]+_c[0-9]+_c0[0-9]|[0-9]+_[0-9]+_c[0-9]+_c[0-9]+_0[0-9])" (ctx-text c))
           "通用系统寄存器名里的数不能有前导零")
+     ;; SYSP 的 <Cm>: GNU as 2.42 只收 C0-C7 ("C0 - C7 expected"; 2.47 与 clang 21 收 C0-C15;
+     ;; 验收按 clang 21 与 GNU as 2.42, 评审 2 V-18)
+     (let ([cm (find "<Cm>")])
+       (and cm (equal? id "SYSP_CR_syspairinstrs")
+            (not (member (string-downcase (binding-text cm)) '("c0" "c1" "c2" "c3" "c4" "c5" "c6" "c7")))
+            (format "SYSP 的 <Cm> 须为 c0 到 c7 (GNU as 2.42), 实际 ~a" (binding-text cm))))
      ;; SYSP: GNU as 只收 C8、C9 的 <Cn>
      (let ([cn (find "<Cn>")])
        (and cn (equal? id "SYSP_CR_syspairinstrs") (not (member (binding-text cn) '("c8" "c9")))
