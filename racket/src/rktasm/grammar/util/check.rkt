@@ -573,6 +573,11 @@
     ;; DSB nXS 的 #<imm>
     [(and (equal? d "<imm>") (equal? (ctx-enc-id c) "DSB_BOn_barriers"))
      (lambda (b v) (and (not (memv v '(16 20 24 28))) (format "DSB nXS 的 <imm> 须为 16/20/24/28, 实际 ~a" v)))]
+    ;; CMPBR 的别名: CBGE/CBHS 的 <immp1> 编成 CBGT/CBHI #<imm>-1, CBLE/CBLS 的 <imms1> 编成
+    ;; CBLT/CBLO #<imm>+1, 取 [1, 64] 与 [-1, 62] (clang 21 与 GNU as 2.47 实测; 评审 2 V-19: 原先
+    ;; 按字段查成 [0, 63] 与有符号 [-32, 31], cbge x0, #0 误收、#64 误拒)
+    [(and (equal? d "<immp1>") (equal? fields '("imm6"))) (range 1 64)]
+    [(and (equal? d "<imms1>") (equal? fields '("imm6"))) (range -1 62)]
     ;; PRFM 寄存器偏移形式: GNU as 不收 24-31
     [(and (equal? d "<imm5>") (equal? (ctx-enc-id c) "PRFM_P_ldst_regoff")) (range 0 23)]
     ;; MSR <pstatefield>, #<imm>

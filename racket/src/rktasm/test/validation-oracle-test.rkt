@@ -15,6 +15,7 @@
 ;;        的立即数 (移位无规则), 按助记符 × 元素 × 值 × 移位枚举
 ;;   v16  评审 2 V-16: ADD/SUB/CMP/CMN 扩展寄存器形式 lsl 不写量
 ;;   v24  评审 2 V-24: 名字大小写混写 (GNU as 只收全小写或全大写的几类; grammar/util/name-case.rkt)
+;;   v19  评审 2 V-19: CMPBR 立即数 (CBGE/CBHS/CBLE/CBLS 别名的值与字段差 1)
 ;;   n1   标号取条件、移位、扩展名 (V-24 时发现): clang 在 cbz/tbz/ldr 字面量/CMPBR 的标号位置把
 ;;        移位、扩展名读成移位/扩展 (grammar/util/names.rkt keyword-names-at-labels)
 ;; 父提交上 zr 不一致 167 行 (两个汇编器都收、rktasm 拒)、v10 191 行。
@@ -85,6 +86,9 @@
                             "mov x.Lsl, x1" "add x.Sp, x.Eq, #1"))])
        (check-true (validates? line) line))
      (check-false (validates? "prfm Pldl1keep, Pldl1keep")))
+
+   (test-case "CMPBR 立即数 (评审 2 V-19)"
+     (check-equal? (mismatches "v19") '()))
 
    (test-case "标号取条件、移位、扩展名 (评审 2 V-24 时发现)"
      (check-equal? (mismatches "n1") '()))

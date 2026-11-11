@@ -461,7 +461,7 @@ C 组把"没有 MRS 写法"的行由回退旧实现改为拒（§12），原先�
 - `bits.rkt` 的 `rule-name-bits` 把 MRS 的去重后缀 `__10` 当成位串（`Tb_B__10` 当 size=10）；校验因此选错过变体（`sqrshrn_z_mz2_` 而不是 `_b`）。
 - 判定表编码上的误收（不先拒就会编成 `.inst`）：SETG*O 的寄存器互异与不能为 xzr（MOPS 判定补 `_memset_go`）；PLBI 同 TLBI（带 "all" 的不带 Xt，VMALLE1/ALLE1/ALLE2 的 IS/OS 变体可带，FEAT_TLBID）；GIC 都要带 Xt，CDEOI 两种写法各被一方拒、没有两者都收的写法；尺寸写死在编码里的窄化右移（只有 imm 字段）`#0` 不查范围；`autiasppc w0` 一类标号位置的寄存器名（V-5 补 *SPPC）；LD64B/ST64B 的 `[Xn, #0]`（GNU as 收、原样输出 clang 21 拒）。
 
-**仍在第 3 步的**：语料里 llvm 23 与 GNU as 2.47 都拒、rktasm 收的另 30 行不在判定表编码里（SVE 算术立即数 `lsl #8`、MOV 立即数、CMPBR 立即数、`lsl` 不写量）。V-7/V-9、V-16（§25）之后剩 10 行：*SPPC 带标号 6 行（写不成 `.inst`，驱动报错），CMPBR 立即数 4 行（V-19）。
+**仍在第 3 步的**：语料里 llvm 23 与 GNU as 2.47 都拒、rktasm 收的另 30 行不在判定表编码里（SVE 算术立即数 `lsl #8`、MOV 立即数、CMPBR 立即数、`lsl` 不写量）。V-7/V-9、V-16（§25）之后剩 10 行：*SPPC 带标号 6 行（写不成 `.inst`，驱动报错），CMPBR 立即数 4 行（V-19，§27）。
 
 ## 25. 评审 2：校验第 3 步（V-7/V-9、V-16、V-24，2026-11-11）
 
@@ -492,3 +492,9 @@ C 组把"没有 MRS 写法"的行由回退旧实现改为拒（§12），原先�
 `last-operand-start`（源行最后一个操作数的起点）移到 `normalize.rkt`，`name-case.rkt` 与前端共用。
 
 测试：`validation-oracle.tsv` 的 n1（567 行）与参考一致；`gnu-frontend-test.rkt` 汇编一个以 eq/lsl/Uxtw/NE/LSL 作标号的函数，每个标号有定义且有指令引用，clang 拒的 5 种写法报错、另 6 种收。父提交（V-24 之后）上 n1 不一致 172 行（误收 122；误拒 50，读成关键字的混写标号被 V-24 当混写拒），端到端用例汇编失败（`Uxtw` 被当作混写的扩展名拒）；V-24 之前全小写/全大写的输出未定义符号。端到端另验：输出交 clang 21 与 GNU as 2.42 都能汇编。
+
+## 27. 评审 2：CMPBR 立即数（V-19，2026-11-11）
+
+CMPBR 的别名 CBGE/CBHS 编成 CBGT/CBHI `#<imm>-1`（MRS 的 `<immp1>`），CBLE/CBLS 编成 CBLT/CBLO `#<imm>+1`（`<imms1>`）。原先按字段查：`<immp1>` 为 [0, 63]、`<imms1>` 为有符号 [−32, 31]，`cbge x0, #0, L`、`cble x0, #-2, L` 误收，`cbge x0, #64, L`、`cble x0, #62, L` 误拒。现在 `check.rkt` 的取值规则按 [1, 64] 与 [−1, 62]（`cbls x0, #-1, L` 两者都收，即 `cblo x0, #0`）。
+
+测试：`validation-oracle.tsv` 的 v19，十个条件 × W/X × 值 {−2, −1, 0, 1, 2, 62, 63, 64, 65} 共 180 行。GNU as 2.42 没有 CMPBR（按收），判定即 clang 21；GNU as 2.47 与 clang 21 逐行一致。父提交上不一致 16 行（误收 8、误拒 8）。
