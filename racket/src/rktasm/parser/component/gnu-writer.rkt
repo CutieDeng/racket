@@ -18,6 +18,8 @@
 ;; 两空格 (可配), 导出内核用三行 .function 头, 上下文内核用单行头。
 ;; 序列化覆盖面 = 语料实际用到的指示 (.function/.end/.save/.restore/
 ;; .context/.frame/.alloca/标签); 未覆盖的 directive 一律 fail-fast 报错, 不静默吞掉。
+;; 没有签名的函数写成 .asmp.function (写成 .function NAME () 读回是空签名)。合成标号
+;; (__asmp_ 开头: 解析时数字局部标号、.±N、标号±N 换成的) 写不回, 报错 (评审 2 F-12)。
 
 (require "../util/gnu-writer.rkt")   ; 纯定义 (P2b)
 (require racket/match

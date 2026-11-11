@@ -32,6 +32,9 @@
   ;; 操作数里的寄存器
   operand-registers
 
+  ;; rktasm 合成的名字 (__asmp_ 开头)
+  synthetic-name?
+
   ;; 契约
   reg-kind/c
   shift-kind/c
@@ -452,3 +455,8 @@
     [(ast-mem? op) (filter ast-reg? (list (ast-mem-base op) (ast-mem-offset op)))]
     [(ast-form? op) (filter ast-reg? (ast-form-pieces op))]
     [else '()]))
+
+;; rktasm 合成的名字: __asmp_ 开头 (local-refs 的 __asmp_at<k>、__asmp_n<n>_<k> 标号, 内部的虚拟
+;; 寄存器)。用户不能写 (gnu-parser.rkt check-reserved-name), 写不回源码 (gnu-writer.rkt)
+(define (synthetic-name? x)
+  (and (symbol? x) (regexp-match? #rx"^__asmp_" (symbol->string x))))

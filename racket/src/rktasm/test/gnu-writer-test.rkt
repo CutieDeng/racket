@@ -34,6 +34,13 @@
 ;; 样例程序: 覆盖全部构造器面
 ;; ------------------------------------------------------------
 
+;; GNU 文本 -> 剥 loc 的 AST 条目
+(define (gnu-text->items text)
+  (define rs (parse-string text #:source 'gnu-writer-test #:syntax 'gnu))
+  (when (parse-results-has-errors? rs)
+    (error 'gnu-text->items "~a" (format-parse-errors-report rs)))
+  (map ast-strip-loc (filter values (map parse-result-instruction (parse-results-filter-ok rs)))))
+
 (define (sample-program)
   (list
    (doc "gnu-writer 测试样例内核 (非真实算法)"
@@ -169,6 +176,23 @@
                 (lambda ()
                   (gnu-program->string
                    (list (ins 'ret #:suffix 'zz))))))
+
+   ;; 评审 2 F-12 时发现: 没有签名的函数原先写成 .function f export (), 读回是空签名
+   ;; (ret 不再读返回寄存器), 只靠读回比对报 "reparse mismatch"
+   (test-case "没有签名的 .asmp.function 写成 .asmp.function, 回读一致"
+     (define items (gnu-text->items ".asmp.function f export\nf:\n  adrp x0, sym\n  add x0, x0, :lo12:sym\n  ret\n.asmp.end_function\n"))
+     (define text (gnu-program->string items))
+     (check-regexp-match #rx"^\\.asmp\\.function f export\n" text))
+
+   ;; 评审 2 F-12: 数字局部标号、.±N 在解析时换成合成标号, 写不回; 原先写出合成名, 读回时报
+   ;; "保留名", 看不出原因
+   (test-case "fail-fast: 合成标号 (数字局部标号、.) 写不回"
+     (for ([body (in-list '("1:\n  b 1b" "adr x0, ."))])
+       (check-exn #rx"合成标号 __asmp_[a-z0-9_]+ 写不回源码"
+                  (lambda ()
+                    (gnu-program->string
+                     (gnu-text->items (format ".asmp.function f export\nf:\n  ~a\n  ret\n.asmp.end_function\n" body))))
+                  body)))
 
    (test-case "语料往返: rktcrypto asm/ 全部 .asm"
      (cond

@@ -277,6 +277,7 @@
     [(? ast-reg?) (reg->text op)]
     [(ast-imm v _) (string-append "#" (number->string v))]
     [(ast-label name reloc addend _)
+     (check-writable-label name)
      (string-append (gnu-relocation-prefix reloc) (format "~a" name) (addend-suffix addend))]
     [(ast-pool v _) (string-append "=" (if (ast-label? v) (operand->text v) (number->string v)))]
     [(ast-name name _) (format "~a" name)]
@@ -358,6 +359,14 @@
 
 (define supported-function-attrs '(function-params export contexts align))
 
+;; 合成标号写不回: 解析时数字局部标号 (1: / 1b / 1f)、.±N、标号±N 已换成 __asmp_ 开头的
+;; 标号, 原写法丢了; 写出合成名读回时被拒 (保留名)。原先只在读回检查里报 "保留名" (评审 2 F-12)
+(define (check-writable-label name)
+  (when (synthetic-name? name)
+    (error 'gnu-writer
+           "合成标号 ~a 写不回源码 (数字局部标号、.±N、标号±N 在解析时换成了它); 生成器请用具名标号"
+           name)))
+
 (define (directive->lines d indent)
   (match d
     [(ast-directive 'function name attrs _)
@@ -370,11 +379,17 @@
      (define contexts (hash-ref attrs 'contexts '()))
      (define params (hash-ref attrs 'function-params '()))
      (define head (format ".function ~a~a" name (if export? " export" "")))
+     ;; 没有签名 (.asmp.function、普通 GNU 函数) 写成 .asmp.function; 写成 .function NAME ()
+     ;; 读回是空签名, ret 不再读返回寄存器 (docs/abi-contract.md §6; 评审 2 F-12 时发现)
+     (define unsigned? (not (hash-has-key? attrs 'function-params)))
+     (when (and unsigned? (pair? contexts))
+       (error 'gnu-writer "没有签名的函数 ~a 带上下文, writer 不支持 (.function 的签名里写 context)" name))
      (define ctx-part
        (and (not (null? contexts))
             (format "context ~a"
                     (string-join (map symbol->string contexts) " "))))
      (cond
+       [unsigned? (list (format ".asmp.function ~a~a" name (if export? " export" "")))]
        ;; 语料风格 1: 无参数 → 单行 (上下文内核)
        [(null? params)
         (if ctx-part
@@ -389,7 +404,7 @@
        [else
         (list (format "~a ( ~a, ~a )" head ctx-part (params->text params)))])]
     [(ast-directive 'end-function _ _ _) (list ".end")]
-    [(ast-directive 'label name _ _) (list (format "~a:" name))]
+    [(ast-directive 'label name _ _) (check-writable-label name) (list (format "~a:" name))]
     [(ast-directive (and kind (or 'save! 'load!)) _ (list spec _) _)
      (define word (if (eq? kind 'save!) ".save" ".restore"))
      (define arg

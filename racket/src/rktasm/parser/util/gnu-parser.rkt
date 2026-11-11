@@ -196,7 +196,7 @@
 ;; __asmp_ 开头的名字留给 local-refs 的合成标号 (__asmp_at<k>、__asmp_n<n>_<k>): 用户写同名
 ;; 标号时分支目标静默改变 (评审 2 F-9)
 (define (check-reserved-name sym)
-  (when (and (symbol? sym) (regexp-match? #rx"^__asmp_" (symbol->string sym)))
+  (when (synthetic-name? sym)
     (input-error "以 __asmp_ 开头的名字留给 rktasm 的合成标号: ~a" sym)))
 
 (define (parse-label-token text label-loc)
