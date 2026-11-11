@@ -166,12 +166,15 @@ static int run(int want_vl, int which) {
 
 int main(int argc, char **argv) {
   int which = argc > 1 ? atoi(argv[1]) : 7;
-  int total = 0;
+  int total = 0, tested = 0;
   for (int vl = 16; vl <= MAXVL; vl *= 2) {
     int got = prctl(PR_SVE_SET_VL, vl);
     if (got < 0 || (got & 0xffff) != vl) continue;   /* 硬件不支持这个 VL */
+    tested++;
     int b = run(vl, which); if (b > 0) total += b;
   }
+  /* 一个 VL 都没测到也算失败 (评审 2 S-12: 原先空过) */
+  if (tested == 0) { printf(\"  no VL accepted by prctl(PR_SVE_SET_VL)\\n\"); return 1; }
   return total != 0;
 }
 ")
@@ -180,9 +183,15 @@ int main(int argc, char **argv) {
   (test-suite
    "SVE 运行时"
    (test-case "z/谓词溢出与 .save/.restore, 各向量长度"
+     ;; 跑不了时打印 SKIP (评审 2 S-12: 原先在 macOS 上跳过也记作通过, 看不出没跑);
+     ;; 设了 ASMP_REQUIRE_NATIVE 时跑不了算失败 (SVE 机器上用)
+     (define (skip why)
+       (printf "SKIP SVE runtime test (未运行): ~a\n" why)
+       (when (getenv "ASMP_REQUIRE_NATIVE")
+         (fail (format "ASMP_REQUIRE_NATIVE 已设, 但 SVE 运行时测试跑不了: ~a" why))))
      (cond
-       [(not (sve-linux?)) (printf "skip SVE runtime test (needs Linux/aarch64 with SVE)\n")]
-       [(not (find-executable-path "cc")) (printf "skip SVE runtime test: cc not found\n")]
+       [(not (sve-linux?)) (skip "needs Linux/aarch64 with SVE")]
+       [(not (find-executable-path "cc")) (skip "cc not found")]
        [else
         (define dir (make-temporary-file "asmp-sve-runtime-~a" 'directory))
         (dynamic-wind
