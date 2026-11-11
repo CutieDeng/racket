@@ -93,7 +93,8 @@ typedef struct { char host[256]; uint8_t ticket[1024]; size_t tlen; uint8_t psk[
 struct rkttls_ctx {
     int is_server, verify, tickets, pq_eager, alpn_lenient; char *alpn; const char *err;
     cert_slot slots[8]; int nslots;
-    cert_entry *trust; long ntrust;
+    cert_entry *trust; long ntrust, trust_skipped;
+    _Atomic int frozen;   // set by the first rkttls_new: the context is read-only from then on (R3)
     uint8_t ticket_key[16];
     pthread_mutex_t mu; tcache_t cache[64]; int cache_next;
 };
@@ -141,7 +142,7 @@ static int server_scheme(int key_type) {
 int rkttls_ctx_add_cert(rkttls_ctx *c, const char *cert_pem, const char *key_pem) {
     if (c->nslots >= 8) { c->err = "too many certificates"; return 0; }
     cert_slot *s = &c->slots[c->nslots];
-    s->nchain = pem_read_certs(cert_pem, &s->chain);
+    long skipped = 0; s->nchain = pem_read_certs(cert_pem, &s->chain, &skipped);
     if (s->nchain <= 0) { c->err = "cannot read certificate chain"; return 0; }
     if (!priv_key_load(&s->key, key_pem)) { c->err = "cannot read private key"; return 0; }
     s->scheme = server_scheme(s->key.type);
@@ -158,11 +159,35 @@ rkttls_ctx *rkttls_ctx_new_server(const char *cert_pem, const char *key_pem, con
 rkttls_ctx *rkttls_ctx_new_client(const char *ca_pem, int verify, const char *alpn) {
     rkttls_ctx *c = RK_CALLOC(1, sizeof *c); if (!c) return NULL;
     c->verify = verify; c->tickets = 1; pthread_mutex_init(&c->mu, NULL);
-    if (ca_pem) { c->ntrust = pem_read_certs(ca_pem, &c->trust); if (c->ntrust < 0) { c->err = "cannot read CA bundle"; return c; } }
-    if (verify && c->ntrust <= 0) { c->err = "verification requested but no trusted certificates"; return c; }
+    if (ca_pem) { c->ntrust = pem_read_certs(ca_pem, &c->trust, &c->trust_skipped); if (c->ntrust < 0) { c->ntrust = 0; c->err = "cannot read CA bundle"; return c; } }
+    // with ca_pem NULL the anchors may come later from rkttls_ctx_add_trust_*; without any, verification fails closed
+    if (ca_pem && verify && c->ntrust <= 0) { c->err = "verification requested but no trusted certificates"; return c; }
     if (alpn && !(c->alpn = RK_STRDUP(alpn))) c->err = "out of memory";
     return c;
 }
+// ---- trust anchors from memory (INTERFACE-REQUIREMENTS R3)
+static int trust_append(rkttls_ctx *c, cert_entry *e, long n) {   // takes ownership of e[0..n) and of the array
+    cert_entry *na = RK_REALLOC(c->trust, (size_t)(c->ntrust + n) * sizeof *na);
+    if (!na) { cert_entries_free(e, n); c->err = "out of memory"; return 0; }
+    memcpy(na + c->ntrust, e, (size_t)n * sizeof *e); free(e);
+    c->trust = na; c->ntrust += n; return 1;
+}
+long rkttls_ctx_add_trust_pem(rkttls_ctx *c, const char *pem, size_t len) {
+    if (!c || c->err || atomic_load_explicit(&c->frozen, memory_order_relaxed)) return -1;
+    cert_entry *e = NULL; long n = pem_parse_certs(pem, len, &e, &c->trust_skipped);
+    if (n < 0) { c->err = "out of memory"; return -1; }
+    if (n == 0) { free(e); return 0; }
+    return trust_append(c, e, n) ? n : -1;
+}
+int rkttls_ctx_add_trust_der(rkttls_ctx *c, const uint8_t *der, size_t len) {
+    if (!c || c->err || atomic_load_explicit(&c->frozen, memory_order_relaxed)) return -1;
+    cert_entry *e = RK_MALLOC(sizeof *e); if (!e) { c->err = "out of memory"; return -1; }
+    int r = der_cert_entry(der, len, e);
+    if (r <= 0) { free(e); if (r == 0) c->trust_skipped++; else c->err = "out of memory"; return r; }
+    return trust_append(c, e, 1) ? 1 : -1;
+}
+long rkttls_ctx_trust_count(const rkttls_ctx *c) { return c->ntrust; }
+long rkttls_ctx_trust_skipped(const rkttls_ctx *c) { return c->trust_skipped; }
 void rkttls_ctx_set_tickets(rkttls_ctx *c, int e) { c->tickets = e; }
 void rkttls_ctx_set_pq_eager(rkttls_ctx *c, int e) { c->pq_eager = e; }
 void rkttls_ctx_set_alpn_lenient(rkttls_ctx *c, int e) { c->alpn_lenient = e; }
@@ -177,6 +202,7 @@ void rkttls_ctx_free(rkttls_ctx *c) {
 // ---------------------------------------------------------------- connection
 rkttls *rkttls_new(rkttls_ctx *ctx, int fd, const char *sni) {
     if (!ctx || ctx->err) return NULL;
+    atomic_store_explicit(&ctx->frozen, 1, memory_order_relaxed);   // no trust changes once connections exist
     rkttls *t = RK_CALLOC(1, sizeof *t); if (!t) return NULL;
     t->ctx = ctx; t->fd = fd; t->is_server = ctx->is_server;
     t->state = ctx->is_server ? S_WAIT_CH : S_INIT; t->peer_rsl = MAX_PLAIN + 1;
@@ -547,6 +573,7 @@ static int verify_chain(rkttls *t, x509_cert *certs, int n) {
     if (n < 1) return 0;
     if (!x509_time_valid(&certs[0], now)) { snprintf(t->err, sizeof t->err, "certificate expired or not yet valid"); set_code(t, RKTTLS_E_CERT_EXPIRED); return 0; }
     if (t->sni && !x509_hostname_match(&certs[0], t->sni)) { snprintf(t->err, sizeof t->err, "hostname mismatch"); set_code(t, RKTTLS_E_CERT_HOSTNAME); return 0; }
+    if (t->ctx->ntrust == 0) { snprintf(t->err, sizeof t->err, "no trust anchors configured"); set_code(t, RKTTLS_E_CERT_UNTRUSTED); return 0; }
     path_search ps = { t, certs, n, now, MAX_PATH_SIG_CHECKS };
     if (path_from(&ps, &certs[0], 1u, 1)) return 1;
     snprintf(t->err, sizeof t->err, ps.sig_budget > 0 ? "certificate chain not trusted" : "certificate chain not trusted (path search limit reached)");

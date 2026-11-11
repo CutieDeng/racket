@@ -37,7 +37,9 @@ int  x509_name_eq(const x509_cert *a_subject_of, const x509_cert *b_issuer_of); 
 
 typedef struct { uint8_t *der; size_t der_len; x509_cert cert; } cert_entry;
 // all CERTIFICATE blocks in a PEM file; returns count (>=0) or -1. caller frees entries' der + array
-long pem_read_certs(const char *path, cert_entry **out);
+long pem_read_certs(const char *path, cert_entry **out, long *skipped);             // count, or -1 (unreadable / out of memory)
+long pem_parse_certs(const char *pem, size_t len, cert_entry **out, long *skipped); // same, from memory
+int  der_cert_entry(const uint8_t *der, size_t len, cert_entry *e);                 // 1 parsed (der copied) | 0 unparsable | -1 out of memory
 void cert_entries_free(cert_entry *e, long n);
 
 typedef struct { int type; uint8_t ec_priv[66]; size_t ec_len; uint8_t *rsa_pkcs1; size_t rsa_pkcs1_len; } priv_key;

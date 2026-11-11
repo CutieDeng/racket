@@ -7,6 +7,8 @@
 #   chain-cross.crt       leaf, intB, intA: the first candidate issuer leads to the untrusted rootB
 #   chain-expired.crt     leaf, intOld, intA: the first candidate issuer is expired
 #   chain-leaf-expired.crt  leafOld (leaf re-issued for 2020-2021), intA
+#   rootS                 RSA root whose self-signature is SHA-1; leafS (localhost) issued by it with SHA-256
+#   leafSha1              localhost leaf issued by rootA with an ECDSA-SHA1 signature
 #   chain10.crt, chain17.crt   test/certs/server.crt followed by 9 / 16 copies of test/certs/ca.crt
 # usage: mkpki.sh CERTS_DIR OUT_DIR    (OPENSSL overrides the openssl binary)
 set -eu
@@ -33,6 +35,11 @@ cat leaf.crt intOld.crt intA.crt > chain-expired.crt
 "$O" x509 -req -in leaf.csr -CA intA.crt -CAkey int.key -CAcreateserial \
      -not_before 20200101000000Z -not_after 20210101000000Z -extfile leaf.ext -out leafOld.crt
 cat leafOld.crt intA.crt > chain-leaf-expired.crt
+"$O" genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out rootS.key
+"$O" req -x509 -new -key rootS.key -sha1 -subj "/CN=rkttls test rootS (SHA-1 self-signature)" -days 3650 \
+     -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -out rootS.crt
+"$O" x509 -req -in leaf.csr -CA rootS.crt -CAkey rootS.key -CAcreateserial -sha256 -days 3650 -extfile leaf.ext -out leafS.crt
+"$O" x509 -req -in leaf.csr -CA rootA.crt -CAkey rootA.key -CAcreateserial -sha1 -days 3650 -extfile leaf.ext -out leafSha1.crt
 cp "$CERTS/server.crt" chain10.crt; i=0; while [ $i -lt 9 ]; do cat "$CERTS/ca.crt" >> chain10.crt; i=$((i + 1)); done
 cp "$CERTS/server.crt" chain17.crt; i=0; while [ $i -lt 16 ]; do cat "$CERTS/ca.crt" >> chain17.crt; i=$((i + 1)); done
 touch stamp

@@ -175,6 +175,9 @@ long rkttls_ctx_trust_skipped(const rkttls_ctx *ctx);
 
 **验收**：用 Racket 侧加载的系统根证书 DER 列表构造 ctx，连接 openrouter.ai 校验通过；整个过程不写临时文件。
 
+**状态（2026-11-11）**：已实现，接口同草案，另加 `rkttls_ctx_trust_count`；返回值：`add_trust_der` 1/0/-1，`add_trust_pem` 加入张数或 -1（-1 = 第一次 `rkttls_new` 之后被拒绝，或内存不足，后者同时设置 `rkttls_ctx_error`）。`rkttls_ctx_new_client(NULL, 1, ...)` 现在合法，锚点之后再加；一个锚点都没有时握手以 `RKTTLS_E_CERT_UNTRUSTED`（"no trust anchors configured"）失败。文件加载与内存加载共用 `pem_certs`，无法解析的证书计入 `rkttls_ctx_trust_skipped`（ROADMAP §2 末尾那项「静默跳过」的行为缺陷随之解决）。
+验收：`make racketsmoke` 由 Racket 运行 `security find-certificate -a -p` 导出 macOS 系统根证书（242527 字节 PEM，留在内存），经 `rkttls_ctx_add_trust_pem` 交给 rkttls：加入 160 张、跳过 0 张，对 openrouter.ai 校验通过；不写临时文件，rkttls 不读任何文件。验收中发现：证书解析原先遇到不支持的签名算法就整张拒绝，系统 160 张根证书里自签名为 sha1WithRSAEncryption 的 31 张因此被跳过（包括 DigiCert Global Root CA、DigiCert High Assurance EV Root CA、GlobalSign Root CA），链到这些根的站点会校验失败。现在解析不看签名算法，只在验证该证书自身的签名时检查（`x509_verify_signature` 拒绝不支持的算法），锚点的自签名本来就不验证；负例：SHA-1 自签名的根可作锚点，SHA-1 签名的叶证书仍被拒绝。C 侧 `make engtest` 覆盖 PEM、DER、无锚点、跳过计数、首个连接后只读；`make faulttest` 的第三个客户端 ctx 改为从内存加载锚点。
+
 ### R4 关闭语义：区分 close_notify 和传输层 EOF（P0，新增）
 
 **现状**：

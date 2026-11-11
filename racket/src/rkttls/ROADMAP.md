@@ -98,8 +98,9 @@ rkttls 是同一协议在 C 里的**第二份实现**。`TLS-REWRITE-PLAN.md` §
 | 22 | `rkttls.c:351`（v2） | change_cipher_spec 记录任何内容、任何时刻都静默丢弃 | 违反 §5（只能是单字节 0x01，且只在首个 ClientHello 与对端 Finished 之间） | **已修复（2026-11-11）**；负例覆盖 |
 | 23 | `rkttls.c:571`（v2） | 不核对 ServerHello 选的组是否在本端发过份额的组里 | 选了未发份额的组时，用旧私钥算出错误的共享密钥，握手在 Finished 才失败、告警码不对 | **已修复（2026-11-11）**：报 `illegal_parameter` |
 | 24 | `rkttls.c:619`（v2） | 客户端收到 ServerHello 后只切换读方向的握手密钥，写方向到发送 Finished 时才切换 | 校验服务端 flight（证书等）失败时，告警以明文发出；服务端此时只收加密记录，报 `unexpected_message`，读不到失败原因 | **已修复（2026-11-11）**：收到 ServerHello 后发出唯一一条 CCS，并同时切换读写两个方向的握手密钥（与 Go `crypto/tls` 的 `establishHandshakeKeys` 相同）；负例断言服务端收到 48/45/42 |
+| 25 | `rkttls_x509.c:153`（v2） | `x509_parse` 遇到不支持的签名算法（如 sha1WithRSAEncryption）就整张拒绝 | 自签名为 SHA-1 的根证书不能作信任锚：macOS 系统 160 张根中 31 张被跳过（含 DigiCert Global Root CA、GlobalSign Root CA），链到它们的站点校验失败 | **已修复（2026-11-11）**：解析不看签名算法，只在验证该证书自身签名时检查（`x509_verify_signature` 拒绝 `SIG_NONE`），SHA-1 签名仍不被接受；负例两项 |
 
-另有一项行为缺陷：`rkttls_x509.c:251` 读取 CA 包时静默跳过无法解析的证书（例如 Ed25519 根），调用方无从得知信任库被截断。
+另有一项行为缺陷：`rkttls_x509.c:251` 读取 CA 包时静默跳过无法解析的证书（例如 Ed25519 根），调用方无从得知信任库被截断。**已解决（2026-11-11）**：跳过的张数由 `rkttls_ctx_trust_skipped` 报告（INTERFACE-REQUIREMENTS R3）。
 
 **推断**（未逐项验证，缺口是没有对照测试）：RFC 8446 中还有一批 MUST 项未覆盖，包括：未请求的扩展出现在 ServerHello/EncryptedExtensions 时应发 `unsupported_extension`；`key_share` 有 `supported_groups` 中没有的组；缺 `signature_algorithms` 时应发 `missing_extension`；告警码多处用了泛化值。Phase 1 用 tlsfuzzer/BoGo 系统性查出。
 

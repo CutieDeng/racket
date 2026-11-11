@@ -94,7 +94,7 @@ RACKET    ?= racket
 SMOKEHOST ?= openrouter.ai
 SMOKEPATH ?= /api/v1/videos/models
 racketsmoke: $(B)/librkttls.dylib
-	$(RACKET) test/racket-engine.rkt $(B)/librkttls.dylib /etc/ssl/cert.pem $(SMOKEHOST) $(SMOKEPATH)
+	$(RACKET) test/racket-engine.rkt $(B)/librkttls.dylib keychain $(SMOKEHOST) $(SMOKEPATH)
 interop: all
 	./test/interop.sh
 clean:

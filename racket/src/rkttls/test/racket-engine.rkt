@@ -4,21 +4,28 @@
 ;; The ciphertext moves through Racket ports; rkttls does no I/O (INTERFACE-REQUIREMENTS R1 acceptance).
 ;; librkttls.dylib is linked with -undefined dynamic_lookup: its rktcrypto_* references bind to the
 ;; copy inside the running racket executable, the same one collects/openssl uses.
-;; usage: racket racket-engine.rkt LIB.dylib CA-BUNDLE.pem HOST [PATH]
+;; Trust anchors are handed over as bytes (INTERFACE-REQUIREMENTS R3): TRUST is "keychain" (the macOS
+;; system roots, exported by `security find-certificate`) or a PEM file that Racket reads.
+;; usage: racket racket-engine.rkt LIB.dylib TRUST HOST [PATH]
 (require ffi/unsafe
+         racket/file
          racket/port
+         racket/system
          racket/tcp)
 
 (define-values (lib-path ca-path host req-path)
   (let ([v (current-command-line-arguments)])
     (unless (>= (vector-length v) 3)
-      (raise-user-error 'racket-engine "usage: racket racket-engine.rkt LIB.dylib CA-BUNDLE.pem HOST [PATH]"))
+      (raise-user-error 'racket-engine "usage: racket racket-engine.rkt LIB.dylib TRUST HOST [PATH]"))
     (values (vector-ref v 0) (vector-ref v 1) (vector-ref v 2)
             (if (> (vector-length v) 3) (vector-ref v 3) "/"))))
 
 (define lib (ffi-lib lib-path))
 (define-syntax-rule (defc name sym type) (define name (get-ffi-obj 'sym lib type)))
-(defc ctx-new-client  rkttls_ctx_new_client  (_fun _path _int _string -> _pointer))
+(defc ctx-new-client  rkttls_ctx_new_client  (_fun _pointer _int _string -> _pointer))
+(defc add-trust-pem   rkttls_ctx_add_trust_pem (_fun _pointer _bytes _size -> _long))
+(defc trust-count     rkttls_ctx_trust_count (_fun _pointer -> _long))
+(defc trust-skipped   rkttls_ctx_trust_skipped (_fun _pointer -> _long))
 (defc ctx-error       rkttls_ctx_error       (_fun _pointer -> _string))
 (defc ctx-free        rkttls_ctx_free        (_fun _pointer -> _void))
 (defc new-engine      rkttls_new_engine      (_fun _pointer _string -> _pointer))
@@ -36,8 +43,17 @@
 
 (define CLOSED 0) (define OK 1) (define ERROR -1) (define WANT-READ -2) (define WANT-WRITE -3) (define EOF -4)
 
-(define ctx (ctx-new-client ca-path 1 "http/1.1"))
-(when (ctx-error ctx) (raise-user-error 'racket-engine "ctx: ~a" (ctx-error ctx)))
+(define ctx (ctx-new-client #f 1 "http/1.1"))
+(define trust-pem
+  (if (equal? ca-path "keychain")
+      (with-output-to-bytes
+        (lambda ()
+          (system* "/usr/bin/security" "find-certificate" "-a" "-p"
+                   "/System/Library/Keychains/SystemRootCertificates.keychain")))
+      (file->bytes ca-path)))
+(define added (add-trust-pem ctx trust-pem (bytes-length trust-pem)))
+(when (or (ctx-error ctx) (< added 1)) (raise-user-error 'racket-engine "trust: ~a" (or (ctx-error ctx) "no anchors")))
+(printf "trust: ~a anchors from ~a (~a bytes of PEM), ~a skipped\n" (trust-count ctx) ca-path (bytes-length trust-pem) (trust-skipped ctx))
 (define-values (in out) (tcp-connect host 443))
 (define t (new-engine ctx host))
 

@@ -124,14 +124,17 @@ static int connection(rkttls_ctx *sc, rkttls_ctx *cc, int kind) {
     return r;
 }
 
+static char ca_pem[65536]; static size_t ca_pem_len;   // read once by main, outside the hooks
 static int scenario(const char *crt, const char *key, const char *ca) {
     rkttls_ctx *sc = rkttls_ctx_new_server(crt, key, "h1");
     rkttls_ctx *cc = rkttls_ctx_new_client(ca, 1, "h1");
-    rkttls_ctx *cq = rkttls_ctx_new_client(ca, 1, "h1");
+    rkttls_ctx *cq = rkttls_ctx_new_client(NULL, 1, "h1");   // anchors from memory (R3)
+    long cq_added = cq ? rkttls_ctx_add_trust_pem(cq, ca_pem, ca_pem_len) : 0;
     const char *e; int r;
     if ((e = rkttls_ctx_error(sc))) r = note("server ctx", e);
     else if ((e = rkttls_ctx_error(cc))) r = note("client ctx", e);
     else if ((e = rkttls_ctx_error(cq))) r = note("client ctx (hybrid)", e);
+    else if (cq_added != 1) r = note("client trust from memory", "add_trust_pem did not add the anchor");
     else {
         rkttls_ctx_set_pq_eager(cq, 1);
         if ((r = connection(sc, cc, PLAIN)) == V_OK && (r = connection(sc, cc, RESUME)) == V_OK) r = connection(sc, cq, HYBRID);
@@ -150,6 +153,7 @@ static void tally_add(tally_t *t, int *nt, const char *m) {
 int main(int argc, char **argv) {
     if (argc < 4) { fprintf(stderr, "usage: faultinject server.crt server.key ca.crt\n"); return 2; }
     signal(SIGPIPE, SIG_IGN);
+    { FILE *f = fopen(argv[3], "rb"); if (!f) { perror(argv[3]); return 2; } ca_pem_len = fread(ca_pem, 1, sizeof ca_pem, f); fclose(f); }
     fi_kind = K_NONE;
     int r0 = scenario(argv[1], argv[2], argv[3]);
     if (r0 != V_OK) { printf("baseline (no injection) failed: %s: %s\n", rname[r0], last_err); return 1; }

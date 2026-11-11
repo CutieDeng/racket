@@ -150,7 +150,11 @@ int x509_parse(x509_cert *c, const uint8_t *der, size_t len) {
             }
         } else if (!der_skip(&tbs)) return 0;
     }
-    return c->sig_alg != SIG_NONE;
+    // An unsupported signature algorithm (e.g. sha1WithRSAEncryption) does not make the certificate
+    // unusable: it matters only when this certificate's own signature is verified, and
+    // x509_verify_signature rejects SIG_NONE. A trust anchor's self-signature is never checked, so
+    // SHA-1 self-signed roots stay usable as anchors (31 of the 160 macOS system roots are).
+    return 1;
 }
 int x509_name_eq(const x509_cert *a, const x509_cert *b) {
     return a->subject_len == b->issuer_len && memcmp(a->subject, b->issuer, a->subject_len) == 0;
@@ -245,20 +249,34 @@ static uint8_t *pem_next(const char **cur, const char *label_want, size_t *der_l
         *der_len = (size_t)n; return der;
     }
 }
-long pem_read_certs(const char *path, cert_entry **out) {
-    size_t fn; uint8_t *f = read_file(path, &fn); if (!f) return -1;
-    const char *cur = (const char *)f; cert_entry *arr = NULL; long n = 0, cap = 0; int oom = 0;
+// all CERTIFICATE blocks of a NUL-terminated PEM text; unparsable ones are counted in *skipped
+static long pem_certs(const char *text, cert_entry **out, long *skipped) {
+    const char *cur = text; cert_entry *arr = NULL; long n = 0, cap = 0; int oom = 0;
     for (;;) {
         size_t dl; uint8_t *der = pem_next(&cur, "CERTIFICATE", &dl, NULL, 0, &oom); if (!der) break;
         if (n == cap) { long nc = cap ? cap * 2 : 8; cert_entry *na = RK_REALLOC(arr, (size_t)nc * sizeof *arr);
                         if (!na) { free(der); oom = 1; break; } arr = na; cap = nc; }
         arr[n].der = der; arr[n].der_len = dl;
-        if (!x509_parse(&arr[n].cert, der, dl)) { free(der); continue; }   // skip unparsable (e.g. unsupported sig alg) entries
+        if (!x509_parse(&arr[n].cert, der, dl)) { free(der); (*skipped)++; continue; }   // e.g. unsupported key or signature type
         n++;
     }
-    free(f);
     if (oom) { cert_entries_free(arr, n); return -1; }
     *out = arr; return n;
+}
+long pem_read_certs(const char *path, cert_entry **out, long *skipped) {
+    size_t fn; uint8_t *f = read_file(path, &fn); if (!f) return -1;
+    long n = pem_certs((const char *)f, out, skipped); free(f); return n;
+}
+long pem_parse_certs(const char *pem, size_t len, cert_entry **out, long *skipped) {
+    char *text = RK_MALLOC(len + 1); if (!text) return -1;   // the input need not be NUL-terminated
+    memcpy(text, pem, len); text[len] = 0;
+    long n = pem_certs(text, out, skipped); free(text); return n;
+}
+int der_cert_entry(const uint8_t *der, size_t len, cert_entry *e) {
+    uint8_t *copy = RK_MALLOC(len ? len : 1); if (!copy) return -1;
+    memcpy(copy, der, len);
+    if (!x509_parse(&e->cert, copy, len)) { free(copy); return 0; }
+    e->der = copy; e->der_len = len; return 1;
 }
 void cert_entries_free(cert_entry *e, long n) { for (long i = 0; i < n; i++) free(e[i].der); free(e); }
 

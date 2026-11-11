@@ -11,7 +11,7 @@ int main(int argc, char **argv) {
     printf("rktcrypto_tls13_selftest() = %d\n", rktcrypto_tls13_selftest());
     printf("rktcrypto_selftest_core()  = %d\n", rktcrypto_selftest_core());
     CHECK(rkttls_selftest());
-    cert_entry *leaf, *ca; long nl = pem_read_certs(argv[1], &leaf), nc = pem_read_certs(argv[2], &ca);
+    cert_entry *leaf, *ca; long sk = 0, nl = pem_read_certs(argv[1], &leaf, &sk), nc = pem_read_certs(argv[2], &ca, &sk);
     CHECK(nl == 1 && nc == 1);
     if (nl == 1 && nc == 1) {
         CHECK(leaf[0].cert.key_type == KEY_EC_P256 && leaf[0].cert.sig_alg == SIG_ECDSA_SHA256);

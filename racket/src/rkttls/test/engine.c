@@ -5,8 +5,11 @@
 // Cases: full handshake, 4 MiB echo, close_notify vs end of input (R4), ticket resumption, X25519MLKEM768,
 // a record cut short by end of input, input back-pressure (at most two records held), and contract C1
 // (rkttls_write before the handshake completes fails with RKTTLS_E_STATE and sends nothing).
+// R3: trust anchors handed over as PEM or DER bytes, none at all, unparsable ones counted, and the
+// context refusing changes once a connection exists.
 // usage: engine server.crt server.key ca.crt
 #include "rkttls.h"
+#include "rktcrypto.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -80,7 +83,7 @@ int main(int argc, char **argv) {
     rkttls_ctx *sc = rkttls_ctx_new_server(argv[1], argv[2], "h1"), *cc = rkttls_ctx_new_client(argv[3], 1, "h1"), *cq = rkttls_ctx_new_client(argv[3], 1, "h1");
     if (rkttls_ctx_error(sc) || rkttls_ctx_error(cc) || rkttls_ctx_error(cq)) { fprintf(stderr, "ctx error\n"); return 2; }
     rkttls_ctx_set_pq_eager(cq, 1);
-    link_t k; char d[200];
+    link_t k; char d[200]; static char d_[200];
 
     if (!link_open(&k, sc, cc, 1)) result("handshake, one byte per rkttls_input", rkttls_error_string(k.c)[0] ? rkttls_error_string(k.c) : rkttls_error_string(k.s), NULL);
     else {
@@ -158,6 +161,34 @@ int main(int argc, char **argv) {
         result("input back-pressure", total > 0 && total <= 2 * (5 + 16384 + 256) ? NULL : "unbounded input", d);
     }
     link_close(&k);
+
+    // R3: trust anchors from memory
+    {
+        static char pem[65536]; size_t pl = 0; FILE *f = fopen(argv[3], "rb"); if (f) { pl = fread(pem, 1, sizeof pem - 1, f); fclose(f); }
+        static uint8_t der[16384]; intptr_t dl = 0;
+        const char *b = strstr(pem, "-----BEGIN CERTIFICATE-----"), *e = b ? strstr(b, "-----END CERTIFICATE-----") : NULL;
+        if (b && e) { b += strlen("-----BEGIN CERTIFICATE-----"); dl = rktcrypto_base64_decode((const uint8_t *)b, (intptr_t)(e - b), der); }
+        rkttls_ctx *cm = rkttls_ctx_new_client(NULL, 1, "h1"), *cd = rkttls_ctx_new_client(NULL, 1, "h1"), *cn = rkttls_ctx_new_client(NULL, 1, "h1"), *cg = rkttls_ctx_new_client(NULL, 1, NULL);
+        long added = rkttls_ctx_add_trust_pem(cm, pem, pl);
+        if (added != 1 || !link_open(&k, sc, cm, 3000)) result("R3  trust anchor from PEM bytes", added != 1 ? "add_trust_pem did not add one certificate" : rkttls_error_string(k.c), NULL);
+        else result("R3  trust anchor from PEM bytes", NULL, "chain verified");
+        long late = rkttls_ctx_add_trust_pem(cm, pem, pl);
+        result("R3  context read-only after the first connection", late == -1 && rkttls_ctx_trust_count(cm) == 1 ? NULL : "anchor added after rkttls_new", NULL);
+        link_close(&k);
+        int d = dl > 0 ? rkttls_ctx_add_trust_der(cd, der, (size_t)dl) : -2;
+        if (d != 1 || !link_open(&k, sc, cd, 3000)) result("R3  trust anchor from DER bytes", d != 1 ? "add_trust_der failed" : rkttls_error_string(k.c), NULL);
+        else result("R3  trust anchor from DER bytes", NULL, "chain verified");
+        link_close(&k);
+        int ok = link_open(&k, sc, cn, 3000);
+        result("R3  verification with no trust anchor", ok ? "handshake succeeded" : rkttls_error_code(k.c) == RKTTLS_E_CERT_UNTRUSTED ? NULL : "wrong error code", rkttls_error_string(k.c));
+        link_close(&k);
+        static const char bogus[] = "-----BEGIN CERTIFICATE-----\nMIIBAAAA\n-----END CERTIFICATE-----\n";
+        static char mixed[70000]; size_t ml = (size_t)snprintf(mixed, sizeof mixed, "%s%.*s", bogus, (int)pl, pem);
+        long a1 = rkttls_ctx_add_trust_pem(cg, mixed, ml); int a2 = rkttls_ctx_add_trust_der(cg, (const uint8_t *)"\x30\x03\x02\x01\x01", 5);
+        snprintf(d_, sizeof d_, "added %ld, garbage DER %d, count %ld, skipped %ld", a1, a2, rkttls_ctx_trust_count(cg), rkttls_ctx_trust_skipped(cg));
+        result("R3  unparsable certificates skipped and counted", a1 == 1 && a2 == 0 && rkttls_ctx_trust_count(cg) == 1 && rkttls_ctx_trust_skipped(cg) == 2 ? NULL : d_, d_);
+        rkttls_ctx_free(cm); rkttls_ctx_free(cd); rkttls_ctx_free(cn); rkttls_ctx_free(cg);
+    }
 
     result("contract: WANT_READ only with an empty output buffer", contract_violations ? "violated" : NULL, NULL);
     rkttls_ctx_free(sc); rkttls_ctx_free(cc); rkttls_ctx_free(cq);

@@ -511,6 +511,8 @@ int main(int argc, char **argv) {
     path_case("#15 first candidate issuer is expired", ppath("chain-expired.crt"), ppath("leaf.key"), ppath("rootA.crt"), "localhost", NULL, 0, -1);
     path_case("R5  no path to the trusted root", ppath("chain-cross.crt"), ppath("leaf.key"), ppath("rootC.crt"), "localhost", "not trusted", RKTTLS_E_CERT_UNTRUSTED, 48);
     path_case("R5  leaf certificate expired", ppath("chain-leaf-expired.crt"), ppath("leaf.key"), ppath("rootA.crt"), "localhost", "expired", RKTTLS_E_CERT_EXPIRED, 45);
+    path_case("R3  trust anchor whose self-signature is SHA-1", ppath("leafS.crt"), ppath("leaf.key"), ppath("rootS.crt"), "localhost", NULL, 0, -1);
+    path_case("ok  leaf signature with SHA-1 is not accepted", ppath("leafSha1.crt"), ppath("leaf.key"), ppath("rootA.crt"), "localhost", "not trusted", RKTTLS_E_CERT_UNTRUSTED, 48);
     path_case("R5  leaf certificate for another name", cpath("server.crt"), cpath("server.key"), cpath("ca.crt"), "wrong.example", "hostname mismatch", RKTTLS_E_CERT_HOSTNAME, 42);
     ticket_sni_cases();
     ticket_cache_key_cases();

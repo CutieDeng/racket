@@ -16,8 +16,16 @@ typedef struct rkttls rkttls;
 rkttls_ctx *rkttls_ctx_new_server(const char *cert_chain_pem, const char *key_pem, const char *alpn);
 // additional certificate for SNI-based selection (matched against its SAN); 1 ok, 0 error
 int         rkttls_ctx_add_cert(rkttls_ctx *ctx, const char *cert_chain_pem, const char *key_pem);
-// client: trust bundle PEM (NULL + verify=0 -> no verification); alpn = comma-separated list to offer
+// client: ca_bundle_pem = path of a PEM file of trust anchors, or NULL (then add them with rkttls_ctx_add_trust_*;
+// verify=1 without any anchor fails every handshake); alpn = comma-separated list to offer
 rkttls_ctx *rkttls_ctx_new_client(const char *ca_bundle_pem, int verify_peer, const char *alpn);
+// client: trust anchors from memory (INTERFACE-REQUIREMENTS R3), e.g. system roots the caller has loaded.
+// Add them before the first rkttls_new on the context; from then on it is read-only and these return -1.
+// Unparsable certificates (from files or memory) are skipped and counted; out of memory sets rkttls_ctx_error.
+int         rkttls_ctx_add_trust_der(rkttls_ctx *ctx, const uint8_t *der, size_t len);  // 1 added | 0 unparsable | -1 refused or out of memory
+long        rkttls_ctx_add_trust_pem(rkttls_ctx *ctx, const char *pem, size_t len);     // certificates added | -1 refused or out of memory
+long        rkttls_ctx_trust_count(const rkttls_ctx *ctx);
+long        rkttls_ctx_trust_skipped(const rkttls_ctx *ctx);
 void        rkttls_ctx_set_tickets(rkttls_ctx *ctx, int enable);     // server: issue session tickets (default on); client: use cached tickets (default on)
 void        rkttls_ctx_set_pq_eager(rkttls_ctx *ctx, int enable);    // client: send the X25519MLKEM768 key share in the first ClientHello (default: only after HRR)
 void        rkttls_ctx_set_alpn_lenient(rkttls_ctx *ctx, int enable); // server: continue without ALPN when the client's list has no protocol in common

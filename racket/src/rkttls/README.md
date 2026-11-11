@@ -44,6 +44,8 @@ long rkttls_output(t, buf, n);  size_t rkttls_output_pending(t);
 // 出错后：rkttls_error_code(t)（RKTTLS_E_IO / PEER_ALERT / PROTOCOL / HANDSHAKE / ALPN / CERT_* / STATE / RANDOM / NOMEM / INTERNAL），
 //         rkttls_alert_sent(t)、rkttls_alert_received(t)
 // 握手完成前 rkttls_write 返回 RKTTLS_E_STATE，不发出任何应用数据（契约 C1）
+// 信任锚可从内存加入（在第一次 rkttls_new 之前）：rkttls_ctx_add_trust_der / rkttls_ctx_add_trust_pem，
+//   rkttls_ctx_trust_count / rkttls_ctx_trust_skipped；rkttls_ctx_new_client(NULL, 1, alpn) 合法
 ```
 返回码与 `corotine-design/src/tlsx.h` 的 `TLSX_*` 取值相同，可直接互换。
 
