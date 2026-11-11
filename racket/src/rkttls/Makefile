@@ -16,7 +16,7 @@ all: $(LIB) $(B)/selftest $(B)/loopback $(B)/tlscat $(B)/tlsserve
 
 $(B):
 	mkdir -p $(B)
-$(B)/%.o: src/%.c include/rkttls.h src/rkttls_x509.h | $(B)
+$(B)/%.o: src/%.c include/rkttls.h src/rkttls_x509.h src/rkttls_alloc.h | $(B)
 	$(CC) $(CFLAGS) -c $< -o $@
 $(B)/%.s: asm/%.asm | $(B)
 	./rktasm.sh $< $@
@@ -32,9 +32,23 @@ $(RKTC_LIB):
 test: all
 	./$(B)/selftest $(CERTS)/server.crt $(CERTS)/ca.crt $(CERTS)/server.key
 	./$(B)/loopback $(CERTS)/server.crt $(CERTS)/server.key $(CERTS)/ca.crt
+# fault injection: a second copy of the library whose allocation and randomness calls go through
+# the hooks in test/faultinject.c (src/rkttls_alloc.h), with ASan/UBSan; see test/faultinject.c
+FI      := $(B)/fi
+FIFLAGS := -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -DRKTTLS_FAULT_INJECTION
+$(FI):
+	mkdir -p $(FI)
+$(FI)/rkttls.o $(FI)/rkttls_x509.o: $(FI)/%.o: src/%.c include/rkttls.h src/rkttls_x509.h src/rkttls_alloc.h | $(FI)
+	$(CC) $(CFLAGS) $(FIFLAGS) -c $< -o $@
+$(FI)/librkttls.a: $(FI)/rkttls.o $(FI)/rkttls_x509.o $(B)/rkttls_rec.o
+	ar rcs $@ $^
+$(B)/faultinject: test/faultinject.c $(FI)/librkttls.a $(RKTC_LIB)
+	$(CC) $(CFLAGS) $(FIFLAGS) $< $(FI)/librkttls.a $(RKTC_LIB) -o $@
+faulttest: $(B)/faultinject
+	./$(B)/faultinject $(CERTS)/server.crt $(CERTS)/server.key $(CERTS)/ca.crt
 interop: all
 	./test/interop.sh
 clean:
 	rm -rf $(B)
 .PRECIOUS: $(B)/%.s
-.PHONY: all test interop clean
+.PHONY: all test interop faulttest clean

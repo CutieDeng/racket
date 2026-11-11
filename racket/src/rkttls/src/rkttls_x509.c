@@ -1,5 +1,6 @@
 #include "rkttls_x509.h"
 #include "rktcrypto.h"
+#include "rkttls_alloc.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -222,11 +223,14 @@ int x509_hostname_match(const x509_cert *c, const char *host) {
 static uint8_t *read_file(const char *path, size_t *n) {
     FILE *f = fopen(path, "rb"); if (!f) return NULL;
     fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
-    uint8_t *b = malloc((size_t)sz + 1); if (fread(b, 1, (size_t)sz, f) != (size_t)sz) { fclose(f); free(b); return NULL; }
+    if (sz < 0) { fclose(f); return NULL; }
+    uint8_t *b = RK_MALLOC((size_t)sz + 1); if (!b) { fclose(f); return NULL; }
+    if (fread(b, 1, (size_t)sz, f) != (size_t)sz) { fclose(f); free(b); return NULL; }
     fclose(f); b[sz] = 0; *n = (size_t)sz; return b;
 }
 // find next "-----BEGIN <label>-----" ... "-----END"; returns DER (malloc) and advances *cur
-static uint8_t *pem_next(const char **cur, const char *label_want, size_t *der_len, char *label_out, size_t label_cap) {
+// *oom is set when the DER buffer cannot be allocated: NULL then means "out of memory", not "no more blocks"
+static uint8_t *pem_next(const char **cur, const char *label_want, size_t *der_len, char *label_out, size_t label_cap, int *oom) {
     for (;;) {
         const char *b = strstr(*cur, "-----BEGIN "); if (!b) return NULL;
         const char *l0 = b + 11, *l1 = strstr(l0, "-----"); if (!l1) return NULL;
@@ -235,7 +239,7 @@ static uint8_t *pem_next(const char **cur, const char *label_want, size_t *der_l
         const char *e2 = strstr(e + 9, "-----"); *cur = e2 ? e2 + 5 : e + 9;
         if (label_want && (ln != strlen(label_want) || strncmp(l0, label_want, ln))) continue;
         size_t blen = (size_t)(e - (l1 + 5));
-        uint8_t *der = malloc(blen);
+        uint8_t *der = RK_MALLOC(blen ? blen : 1); if (!der) { *oom = 1; return NULL; }
         intptr_t n = rktcrypto_base64_decode((const uint8_t *)(l1 + 5), (intptr_t)blen, der);
         if (n <= 0) { free(der); return NULL; }
         *der_len = (size_t)n; return der;
@@ -243,15 +247,18 @@ static uint8_t *pem_next(const char **cur, const char *label_want, size_t *der_l
 }
 long pem_read_certs(const char *path, cert_entry **out) {
     size_t fn; uint8_t *f = read_file(path, &fn); if (!f) return -1;
-    const char *cur = (const char *)f; cert_entry *arr = NULL; long n = 0, cap = 0;
+    const char *cur = (const char *)f; cert_entry *arr = NULL; long n = 0, cap = 0; int oom = 0;
     for (;;) {
-        size_t dl; uint8_t *der = pem_next(&cur, "CERTIFICATE", &dl, NULL, 0); if (!der) break;
-        if (n == cap) { cap = cap ? cap * 2 : 8; arr = realloc(arr, (size_t)cap * sizeof *arr); }
+        size_t dl; uint8_t *der = pem_next(&cur, "CERTIFICATE", &dl, NULL, 0, &oom); if (!der) break;
+        if (n == cap) { long nc = cap ? cap * 2 : 8; cert_entry *na = RK_REALLOC(arr, (size_t)nc * sizeof *arr);
+                        if (!na) { free(der); oom = 1; break; } arr = na; cap = nc; }
         arr[n].der = der; arr[n].der_len = dl;
         if (!x509_parse(&arr[n].cert, der, dl)) { free(der); continue; }   // skip unparsable (e.g. unsupported sig alg) entries
         n++;
     }
-    free(f); *out = arr; return n;
+    free(f);
+    if (oom) { cert_entries_free(arr, n); return -1; }
+    *out = arr; return n;
 }
 void cert_entries_free(cert_entry *e, long n) { for (long i = 0; i < n; i++) free(e[i].der); free(e); }
 
@@ -279,8 +286,8 @@ static int parse_sec1(priv_key *k, const uint8_t *der, size_t len, const uint8_t
 int priv_key_load(priv_key *k, const char *path) {
     memset(k, 0, sizeof *k);
     size_t fn; uint8_t *f = read_file(path, &fn); if (!f) return 0;
-    const char *cur = (const char *)f; char label[64]; size_t dl; int ok = 0;
-    uint8_t *der = pem_next(&cur, NULL, &dl, label, sizeof label);
+    const char *cur = (const char *)f; char label[64]; size_t dl = 0; int ok = 0, oom = 0;
+    uint8_t *der = pem_next(&cur, NULL, &dl, label, sizeof label, &oom);
     if (der) {
         if (!strcmp(label, "EC PRIVATE KEY")) ok = parse_sec1(k, der, dl, NULL, 0);
         else if (!strcmp(label, "RSA PRIVATE KEY")) { k->type = KEY_RSA; k->rsa_pkcs1 = der; k->rsa_pkcs1_len = dl; der = NULL; ok = 1; }
@@ -291,13 +298,18 @@ int priv_key_load(priv_key *k, const char *path) {
                 if (OIDEQ(aoid, an, OID_EC_PUBKEY) && der_tlv(&alg, &tag, &cp, &ce) && tag == 0x06) { coid = cp; cn = (size_t)(ce - cp); }
                 if (der_tlv(&seq, &tag, &cp, &ce) && tag == 0x04) {
                     if (coid) ok = parse_sec1(k, cp, (size_t)(ce - cp), coid, cn);
-                    else if (OIDEQ(aoid, an, OID_RSA)) { k->type = KEY_RSA; k->rsa_pkcs1_len = (size_t)(ce - cp); k->rsa_pkcs1 = malloc(k->rsa_pkcs1_len); memcpy(k->rsa_pkcs1, cp, k->rsa_pkcs1_len); ok = 1; }
+                    else if (OIDEQ(aoid, an, OID_RSA)) { k->type = KEY_RSA; k->rsa_pkcs1_len = (size_t)(ce - cp); k->rsa_pkcs1 = RK_MALLOC(k->rsa_pkcs1_len); if (k->rsa_pkcs1) { memcpy(k->rsa_pkcs1, cp, k->rsa_pkcs1_len); ok = 1; } }
                 }
             }
         }
     }
-    free(der); free(f);
-    if (!ok) k->type = KEY_NONE;
+    // both the file contents and the DER hold the private key (ROADMAP §2 #2)
+    if (der) { rktcrypto_secure_clear(der, 0, (intptr_t)dl); free(der); }
+    rktcrypto_secure_clear(f, 0, (intptr_t)fn); free(f);
+    if (!ok) { priv_key_free(k); k->type = KEY_NONE; }
     return ok;
 }
-void priv_key_free(priv_key *k) { free(k->rsa_pkcs1); memset(k, 0, sizeof *k); }
+void priv_key_free(priv_key *k) {
+    if (k->rsa_pkcs1) { rktcrypto_secure_clear(k->rsa_pkcs1, 0, (intptr_t)k->rsa_pkcs1_len); free(k->rsa_pkcs1); }
+    rktcrypto_secure_clear((unsigned char *)k, 0, (intptr_t)sizeof *k);   // memset before free can be elided (ROADMAP §2 #3)
+}

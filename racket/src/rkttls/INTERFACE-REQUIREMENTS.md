@@ -249,6 +249,7 @@ int rkttls_alert_received(const rkttls *t);   /* 收到的告警描述码，无�
 
 - **ROADMAP §2 已列缺陷**：#1–#13、#16，原样纳入。
   - 其中 #1（OOM 时堆越界写）、#2 和 #3（私钥及 secret 释放前不清零，或清零被编译器消除）、#4（熵源失败时不检查）在接入 Racket 之前必须修完。
+    **状态（2026-11-11）**：#1–#4 已修复，同时修复同类的 #19（`strdup(sni)` 失败时跳过主机名校验）、#20（x509 分配不检查、私钥残留），见 ROADMAP §2；验证：`make faulttest` 109 次注入全部上报，`make test`、`make interop` 通过。
 - **新增 #18：票据缓存主机名被截断**（已验证）
   - 主机名字段是 `char host[96]`（`src/rkttls.c:72`）。写入用 `snprintf(e->host, sizeof e->host, ...)` 截断，查找用 `strncmp(..., sizeof e->host - 1)` 只比较前 95 字节（`:464-470`）。
   - DNS 名称最长 253 字节。两个前 95 字节相同的主机名会命中同一条缓存，客户端会把 A 的票据提供给 B。再叠加 #16（票据不绑定 SNI），这一点的影响会被放大。

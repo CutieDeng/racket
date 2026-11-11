@@ -69,7 +69,7 @@ int  rkttls_shutdown(t);  void rkttls_free(t);
 | ECH、证书压缩、GREASE、外部 PSK | Phase 4 可选项 |
 | max_fragment_length | 不做（RFC 8449 已由 record_size_limit 取代） |
 
-已知缺陷 17 项（含 OOM 越界写、私钥释放前不清零、Linux SIGPIPE）列在 ROADMAP §2，修复前不应用于公网流量。
+ROADMAP §2 的已知缺陷中，#1–#4（OOM 越界写、私钥与 secret 残留、熵源失败不检查）和 #19、#20 已于 2026-11-11 修复；其余 14 项（含 Linux SIGPIPE、票据不绑定 SNI、链构建不回溯）仍未修，修复前不应用于公网流量。
 
 ## 构建与测试
 
@@ -78,6 +78,7 @@ make            # 默认链接 ../build/cs/c/rktcrypto/librktcrypto.a（本树 R
                 # 未构建 Racket 时可指定其他同版本构建：make RKTC_LIB=/path/to/librktcrypto.a
 make test       # selftest + loopback，证书取自 test/certs
 make interop    # 需要 OpenSSL 3（默认 /opt/homebrew/opt/openssl@3，可用 OPENSSL= 覆盖）与系统 curl
+make faulttest  # ASan/UBSan 构建，逐次让第 N 次内存分配 / 取随机数失败，要求每次失败都被上报（test/faultinject.c）
 ```
 
 ## 实现中确认的事实

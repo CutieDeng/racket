@@ -74,10 +74,10 @@ rkttls 是同一协议在 C 里的**第二份实现**。`TLS-REWRITE-PLAN.md` §
 
 | # | 位置 | 问题 | 后果 | 修复 |
 |---|---|---|---|---|
-| 1 | `rkttls.c:315` | `buf_reserve` 失败不检查，随后 `record_seal` 直接写 `ob.p + ob.n` | OOM 时堆越界写 | 所有 `buf_*` 返回值上传，失败即 `internal_error` |
-| 2 | `rkttls.c:156` | `mlkem_sk`（2400 B 私钥）`free` 前不清零 | 私钥残留在已释放堆内存 | 用 `rktcrypto_secure_clear` |
-| 3 | `rkttls.c:157` | `memset(t,0,...)` 紧接 `free`，可被编译器消除；`dir_t`、握手秘密都在其中 | 同上 | 同上；`rb/pb/hb` 中的明文也清零 |
-| 4 | `rkttls.c:485` 等 | `rktcrypto_random_bytes` 返回值不检查 | 熵源失败时用未初始化/全零随机数 | 失败即中止握手 |
+| 1 | `rkttls.c:315` | `buf_reserve` 失败不检查，随后 `record_seal` 直接写 `ob.p + ob.n` | OOM 时堆越界写 | 所有 `buf_*` 返回值上传，失败即 `internal_error`。**已修复（2026-11-11）**：`buf_t.oom` 粘滞标志，`send_hs`/`send_record`/`recv_record`/握手循环检查；`patch16/24` 越界保护；`make faulttest` 逐次注入分配失败验证 |
+| 2 | `rkttls.c:156` | `mlkem_sk`（2400 B 私钥）`free` 前不清零 | 私钥残留在已释放堆内存 | 用 `rktcrypto_secure_clear`。**已修复（2026-11-11）**；另外握手完成时清零临时私钥与握手阶段 secret（`clear_handshake_secrets`） |
+| 3 | `rkttls.c:157` | `memset(t,0,...)` 紧接 `free`，可被编译器消除；`dir_t`、握手秘密都在其中 | 同上 | 同上；`rb/pb/hb` 中的明文也清零。**已修复（2026-11-11）**：结构体与各缓冲区释放前 `rktcrypto_secure_clear`，缓冲区扩容改为新块拷贝并清零旧块（不再 `realloc`）；栈上 16 KB 明文缓冲留待 #17 |
+| 4 | `rkttls.c:485` 等 | `rktcrypto_random_bytes` 返回值不检查 | 熵源失败时用未初始化/全零随机数 | 失败即中止握手。**已修复（2026-11-11）**：全部 9 处经 `rand_fill` 检查，服务端区分本地失败（`internal_error`）与对端 key share 错误 |
 | 5 | `rkttls.c:171` | 全局计数器非原子，多线程并发自增 | C11 数据竞争（未定义行为），计数不准 | 改为 per-conn 或 `_Atomic` |
 | 6 | `rkttls.c:175` | `send(..., 0)` | Linux 上 SIGPIPE 终止进程 | Linux 用 `MSG_NOSIGNAL` |
 | 7 | `rkttls.c:543` | 客户端不校验 `legacy_session_id_echo` | 违反 RFC 8446 §4.1.3 MUST | 比对，失败 `illegal_parameter` |
@@ -91,6 +91,9 @@ rkttls 是同一协议在 C 里的**第二份实现**。`TLS-REWRITE-PLAN.md` §
 | 15 | `rkttls.c:427` | 链构建取第一个匹配的颁发者，不回溯 | 交叉签名/多候选颁发者时误判不受信任 | 回溯式路径构建（§4 Phase 3） |
 | 16 | `rkttls.c:437` | 票据不绑定 SNI/ALPN/证书 | 多虚拟主机下，一个主机签发的票据可在另一个主机名下恢复（恢复握手不再出示证书） | 票据内写入 SNI 哈希，恢复时比对 |
 | 17 | `rkttls.c:314/355` | `send_record`/`recv_record` 各有约 16.5 KB 栈帧 | 嵌入 64 KB 协程栈时余量不足；每条记录多一次 16 KB `memcpy` | 移到连接内缓冲，原地封装 |
+| 18 | `rkttls.c:72`、`:464-470` | 票据缓存主机名为 `char host[96]`，写入时截断，查找只比较前 95 字节 | 前 95 字节相同的两个主机名共用一条缓存（DNS 名最长 253 字节）；与 #16 叠加 | 缓存键用完整主机名，与 #16 一起修（INTERFACE-REQUIREMENTS R7） |
+| 19 | `rkttls.c:151`（v2） | `strdup(sni)` 失败不检查；`t->sni` 为 NULL 时 `verify_chain` 跳过主机名校验 | 内存不足时主机名校验被绕过 | **已修复（2026-11-11）**：复制失败时 `rkttls_new` 返回 NULL；`calloc`、`strdup(alpn)`、ML-KEM 私钥 `malloc` 同样检查 |
+| 20 | `rkttls_x509.c:225/238/249/294`（v2） | 读 PEM 文件、解码 DER、扩展证书数组、复制 RSA 私钥时 `malloc`/`realloc` 不检查；私钥文件内容和 DER 释放前不清零 | 内存不足时空指针写；私钥残留 | **已修复（2026-11-11）**：失败上报为 ctx 错误；私钥缓冲 `rktcrypto_secure_clear` 后释放 |
 
 另有一项行为缺陷：`rkttls_x509.c:251` 读取 CA 包时静默跳过无法解析的证书（例如 Ed25519 根），调用方无从得知信任库被截断。
 
