@@ -179,8 +179,17 @@ typedef struct _seginfo {
   unsigned char xfer_out : 1;               /* set during GC when an object moved from here to another region */
   unsigned char remset_pending : 1;         /* noted for the remembered sets (see "remset.c") */
   octet min_dirty_byte;                     /* dirty byte for full segment, effectively min(dirty_bytes) */
-  U32 region;                               /* memory region that owns the segment, 0 for none; fits in padding */
+  /* `region` is the memory region that owns the segment, 0 for none.
+     Scheme code reads `list_bits` at offset `ptr_bytes` (see
+     "cmacros.ss"), so where `ptr_bytes` is 8 `region` goes in the
+     padding before it, and elsewhere after it. */
+#if ptr_bytes == 8
+  U32 region;
+#endif
   octet *list_bits;                         /* for `$list-bits-ref` and `$list-bits-set!` */
+#if ptr_bytes != 8
+  U32 region;
+#endif
   uptr number;                              /* the segment number */
 #ifdef PTHREADS
   struct thread_gc *creator;                /* for GC parallelism; might not have an active thread, unless old_space */
