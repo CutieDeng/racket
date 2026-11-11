@@ -1,0 +1,106 @@
+#lang racket
+(require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
+
+;; ============================================================
+;; 调度 (ASMP_SCHED=1) 的依赖: 评审 2 U-10..U-17
+;; ============================================================
+;; 端到端: 汇编 GNU 输入, 看输出指令的先后 (含 .inst 行, 按其注释里的原指令)。原样复现评审
+;; 的探测程序 (scratchpad review2/roles/t); U-10/U-11 另在本机链接运行验证过结果。
+
+(require rackunit
+         rackunit/text-ui
+         racket/runtime-path
+         racket/file
+         "../pipeline/component/schedule.rkt"
+         "../parser/util/ast.rkt"
+         "../parser/component/gnu-parser.rkt"
+         "../pipeline/util/regalloc/types.rkt")
+
+(require (only-in "../driver/as.rkt" assemble))
+(define-runtime-path rktasm-root "..")
+
+(define (assemble-sched src)
+  (define dir (make-temporary-file "asmp-sched-r2-~a" 'directory))
+  (dynamic-wind
+    void
+    (lambda ()
+      (define in-path (build-path dir "in.asm"))
+      (define out-path (build-path dir "out.S"))
+      (call-with-output-file in-path #:exists 'truncate/replace
+        (lambda (o) (display src o)))
+      (define env (environment-variables-copy (current-environment-variables)))
+      (environment-variables-set! env #"ASMP_SCHED" #"1")
+      (define code
+        (parameterize ([current-directory rktasm-root]
+                       [current-environment-variables env]
+                       [current-error-port (open-output-nowhere)])
+          (assemble (path->string in-path)
+                    #:input-syntax 'gnu
+                    #:output (path->string out-path))))
+      (unless (zero? code) (error 'assemble-sched "汇编失败"))
+      (for/list ([l (in-list (file->lines out-path))]
+                 #:when (regexp-match? #px"^\\s+([a-z]|\\.inst)" l))
+        (string-downcase (string-trim l))))
+    (lambda () (delete-directory/files dir))))
+
+(define (function . body)
+  (string-append ".asmp.function f export\n" (string-join body "\n") "\n  ret\n.asmp.end_function\n"))
+
+;; 第一条含 text 的输出行的位置
+(define (pos lines text)
+  (or (index-where lines (lambda (l) (string-contains? l text)))
+      (error 'pos "没有 ~a:\n~a" text (string-join lines "\n"))))
+
+(define-syntax-rule (check-before lines a b)
+  (check-true (< (pos lines a) (pos lines b)) (format "~a 应在 ~a 之前:\n~a" a b (string-join lines "\n"))))
+
+(define (line->ins text)
+  (define-values (items _s)
+    (parse-gnu-line/state text 't 2
+                          (let-values ([(n s) (parse-gnu-line/state ".asmp.function f export" 't 1 (make-gnu-state))]) s)))
+  (findf ast-ins? items))
+
+
+(define NZCV (reg-id 'nzcv 0 'nzcv #f))
+(define review2-schedule-tests
+  (test-suite
+   "调度的依赖 (评审 2 U-10..U-17)"
+
+   ;; U-10: .call 之后的 NZCV 写者原先提到 .call 之前 (运行得 110, 应 111)
+   (test-case "U-10 .call 之后的 NZCV 写者不提前"
+     (define ls (assemble-sched
+                 (string-append
+                  ".function clob (inout: x.v)\nentry:\n  adds x.v, x.v, #0\n  ret\n.end\n"
+                  ".function app export ()\nentry:\n  stp x29, x30, [sp, #-16]!\n  mov x29, sp\n"
+                  "  ldr x9, [x0]\n  ldr x4, [x0, #8]\n  .call clob (\n    x.v=x9\n  )\n"
+                  "  adds x5, x1, x2\n  adc x6, x4, xzr\n  add x0, x6, x9\n"
+                  "  ldp x29, x30, [sp], #16\n  ret\n.end\n")))
+     (check-before ls "bl clob" "adds x5"))
+
+   ;; U-11: .call 之后写物理寄存器的指令原先提到 .call 之前, 被被调方破坏 (运行得 27, 应 1046)
+   (test-case "U-11 .call 写调用方的物理寄存器"
+     (define ls (assemble-sched
+                 (string-append
+                  ".function clob3 (inout: x.v)\nentry:\n  add x.t1, x.v, #1\n  add x.t2, x.v, #2\n"
+                  "  add x.t3, x.v, #3\n  add x.t4, x.v, #4\n  eor x.v, x.t1, x.t2\n  eor x.v, x.v, x.t3\n"
+                  "  eor x.v, x.v, x.t4\n  ret\n.end\n"
+                  ".function app export ()\nentry:\n  stp x29, x30, [sp, #-16]!\n  mov x29, sp\n"
+                  "  ldr x9, [x0]\n  .call clob3 (\n    x.v=x9\n  )\n  mov x3, #42\n  mov x4, #1000\n"
+                  "  add x0, x9, x3\n  add x0, x0, x4\n  ldp x29, x30, [sp], #16\n  ret\n.end\n")))
+     (check-before ls "bl clob3" "mov x3, #42")
+     (check-before ls "bl clob3" "mov x4, #1000"))
+
+   ;; U-10: 标志已死的写者不插到后面的写者与其读者之间 (中间隔一个 .call)
+   (test-case "U-10 真写者保持源序"
+     (define nodes
+       (vector (sched-node 0 (ast-ins 'adds #f '() no-srcloc) '() (list NZCV) 1 'none)
+               (sched-node 1 (ast-directive 'call 'g (hash) no-srcloc) '() '() 1 'none)
+               (sched-node 2 (ast-ins 'cmp #f '() no-srcloc) '() (list NZCV) 1 'none)
+               (sched-node 3 (ast-ins 'cset #f '() no-srcloc) (list NZCV) '() 1 'none)))
+     (define-values (succs preds) (build-region-dag nodes))
+     (check-not-false (member 2 (vector-ref succs 0)) "adds -> cmp")
+     (check-not-false (member 2 (vector-ref succs 1)) ".call -> cmp"))
+))
+
+(module+ test
+  (void (run-tests review2-schedule-tests)))

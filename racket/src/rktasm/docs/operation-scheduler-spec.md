@@ -322,3 +322,12 @@ load 命名、块末回写同名）——调度器重排跨越了这条循环携
 | R2-11 | 后随屏障读标志只认 `b.cond` | 另认 `bc.cond` 与按编码读 NZCV 的屏障 |
 
 另：`writes-special-reg?` 把 v29–v31 的写当成写 FP/LR/SP（作屏障），改为只认 GPR。crypto/asm 在 `ASMP_SCHED=1` 下 44/44、不调度 44/44、example 38/38 与改前逐字节相同，regen.sh check 不变。
+
+### §10.3 评审 2 的调度依赖缺陷（2026-11-11）
+
+`reviews/rktasm-logimm-review-2.md` U-10…U-17，评审的探测程序在改前全部复现（`test/schedule-review2-test.rkt`，改前全部失败）：
+
+| 编号 | 缺陷 | 改法 |
+|---|---|---|
+| U-10 | `.call` 之后的 NZCV 写者提到 `.call` 之前（真写者的 WAW 跳过 clobber 前驱）：`.call clob; adds; adc` 调度后运行得 110（应 111） | 真写者的 WAW 来自上一个真写者与其间全部 clobber；两个 clobber 之间仍无边（域乘可重叠）。于是真写者保持源序，区段内最后一个真写者仍在最后，出口活跃的标志不再依赖紧随的屏障是否读标志（评审所指 `barrier-reads-flags?` 只看紧随屏障的问题由此覆盖） |
+| U-11 | `.call` 节点不写被调方破坏的寄存器：之后的 `mov x3, #42` 提到 `bl clob3` 之前，运行得 27（应 1046） | `.call` 之后可能降成 `bl`（按被调方 ABI 破坏）或内联；调度在构造被调方契约之前，按全写调用方的物理寄存器（x0–x30、v0–v31、p0–p15），对任何 ABI 成立；虚拟寄存器不受影响 |

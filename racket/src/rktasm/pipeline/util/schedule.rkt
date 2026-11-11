@@ -199,6 +199,14 @@
 (define (call-directive? s)
   (and (ast-directive? s) (eq? (ast-directive-kind s) 'call)))
 
+;; .call 之后可能降成 bl (被调方按它的 ABI 破坏寄存器) 或内联: 对调用方的物理寄存器按全写
+;; (评审 2 U-11: 原先只有输出绑定, .call 之后的 mov x3, #42 提到 .call 之前, 被调方破坏)。
+;; 调度在构造被调方契约之前, 按全写对任何 ABI 都成立; 虚拟寄存器不受影响
+(define CALL-CLOBBERED-PHYSICAL
+  (for*/list ([kn (in-list '((x . 31) (v . 32) (p . 16)))]
+              [i (in-range (cdr kn))])
+    (ast-reg->reg-id (ast-reg (car kn) i #f #f #f #f no-srcloc))))
+
 ;; .call: 输入绑定 actual = use；输出绑定 actual = def。
 ;; 不建模 NZCV：托管 .call 到纯域子例程，调用方不跨调用依赖标志 (ABI 标准——
 ;; 调用会 clobber 标志，故良构代码从不跨调用读旧标志)。若把 .call 也算 NZCV-def，
@@ -222,7 +230,7 @@
       (define mode (hash-ref mode-of (formal-key* formal) 'inout)) ; 未知 → 保守 inout
       (when (memq mode '(in inout)) (set! uses (cons rid uses)))
       (when (memq mode '(out inout)) (set! defs (cons rid defs)))))
-  (cons uses defs))
+  (cons uses (remove-duplicates (append defs CALL-CLOBBERED-PHYSICAL))))
 
 ;; ast-reg -> reg-id (虚拟或物理); sp/zr 不算
 (define (areg->reg-id r)
@@ -270,6 +278,8 @@
   ;; NZCV 单独处理 (含 clobber 语义)：last-writer=(cons idx clobber?) 或 #f
   (define nzcv-writer #f)
   (define nzcv-readers '())       ; 自上个 writer 以来的读者 idx
+  (define nzcv-real-writer #f)    ; 上一个真写者 idx
+  (define nzcv-clobbers '())      ; 自上一个真写者以来的 .call clobber idx
   (for ([j (in-range n)])
     (define nd (vector-ref nodes j))
     ;; 一般寄存器 RAW/WAR/WAW (排除 NZCV，NZCV 单独处理)
@@ -284,16 +294,25 @@
       (when d (add-edge/dedup! d j))
       (hash-set! last-def w j)
       (hash-set! uses-since-def w '()))
-    ;; NZCV：读=RAW(依赖 last-writer)；真写=WAR+WAW(跳过 clobber 前驱)；
-    ;; .call=clobber(dead write)=WAR(不能进位链内插) 但不给/受 WAW → 域乘可重叠。
+    ;; NZCV：读=RAW(依赖 last-writer)；真写=WAR+WAW；.call=clobber(dead write)=WAR(不能
+    ;; 进位链内插), 两个 clobber 之间没有边 → 域乘可重叠。真写者的 WAW 来自上一个真写者与
+    ;; 其间全部 clobber (评审 2 U-10: 原先跳过 clobber 前驱, .call 之后的 adds 提到 .call 之前,
+    ;; 读它的 adc 读到 .call 破坏后的标志; 也不连上一个真写者, 标志已死的写者可插到后面的写者
+    ;; 与其读者之间)。于是真写者保持源序, 区段内最后一个真写者仍在最后, 出口活跃的标志不依
+    ;; 赖紧随的屏障是否读标志
     (define nzcv-read? (and (member NZCV (sched-node-uses nd)) #t))
     (define nzcv-write? (and (member NZCV (sched-node-defs nd)) #t))
     (define nzcv-clobber? (call-directive? (sched-node-stmt nd)))
     (when (and nzcv-read? nzcv-writer) (add-edge/dedup! (car nzcv-writer) j)) ; RAW
     (when (or nzcv-write? nzcv-clobber?)
       (for ([r (in-list nzcv-readers)]) (add-edge/dedup! r j))               ; WAR
-      (when (and nzcv-write? nzcv-writer (not (cdr nzcv-writer)))
-        (add-edge/dedup! (car nzcv-writer) j))                                ; WAW (非 clobber)
+      (when nzcv-write?
+        (when nzcv-real-writer (add-edge/dedup! nzcv-real-writer j))          ; WAW
+        (for ([c (in-list nzcv-clobbers)]) (add-edge/dedup! c j))             ; clobber 之后
+        (set! nzcv-real-writer j)
+        (set! nzcv-clobbers '()))
+      (when (and nzcv-clobber? (not nzcv-write?))
+        (set! nzcv-clobbers (cons j nzcv-clobbers)))
       (set! nzcv-writer (cons j nzcv-clobber?))
       (set! nzcv-readers '())
       (set! nzcv-write-idxs (cons j nzcv-write-idxs)))
