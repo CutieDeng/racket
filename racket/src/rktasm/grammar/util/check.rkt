@@ -28,7 +28,11 @@
          "../../syntax/util/memory-spec.rkt")
 
 (provide check-bindings
-         sequence-displays)
+         sequence-displays
+         shift-immediate-fields?
+         shift-immediate?
+         left-shift-mnemonics
+         text-element-sizes)
 
 ;; enc: 编码名 父编码名 encoded-in 字段宽度 固定位 (见 compile.rkt); text 为指令文本
 (define (check-bindings rules enc-id parent encoded-in widths-alist fixed-alist mnemonic binds text
@@ -108,7 +112,7 @@
   (define (num b) (and b (pair? (binding-numbers b)) (car (binding-numbers b))))
   (define (gpr? b) (regexp-match? #rx"^<[WX]" (binding-display b)))
   (define (same? a b) (and a b (num a) (num b) (= (num a) (num b))))
-  (define mops? (regexp-match? #rx"_(CPY|SET)_mem(cms|set)$" id))
+  (define mops? (mops-encoding? id))
   (define field-of (make-hash (for/list ([e (in-list encoded-in)]) (cons (car e) (cdr e)))))
   (filter
    values
@@ -149,13 +153,26 @@
      ;; TLBIP 的操作都带 <Xt1>, <Xt2> (语法写作可选, 两个汇编器都要求)
      (and (equal? id "TLBIP") (not (find "<Xt1>"))
           (format "~a 须带寄存器对" (binding-text (find "<tlbip_op>"))))
-     (let ([op (or (find "<ic_op>") (find "<tlbi_op>"))])
-       (and op (member id '("IC" "TLBI"))
-            (let ([needs? (not (regexp-match? #rx"all" (binding-text op)))]
-                  [has? (and (find "<Xt>") #t)])
-              (cond [(and needs? (not has?)) (format "~a 须带寄存器" (binding-text op))]
-                    [(and (not needs?) has?) (format "~a 不带寄存器" (binding-text op))]
+     ;; PLBI 同 TLBI, 另外 VMALLE1/ALLE1/ALLE2 的 IS/OS (广播) 变体可带 <Xt> (FEAT_TLBID; llvm 23 收,
+     ;; GNU as 2.47 缺该特性) (评审 2 V-11 时按 llvm 23 与 GNU as 2.47 逐个操作实测补: plbi alle2,
+     ;; x0 两者都拒)
+     (let ([op (or (find "<ic_op>") (find "<tlbi_op>") (find "<plbi_op>"))])
+       (and op (member id '("IC" "TLBI" "PLBI"))
+            (let* ([name (binding-text op)]
+                   [needs? (not (regexp-match? #rx"all" name))]
+                   [optional? (and (equal? id "PLBI") (regexp-match? #rx"^(vmalle1|alle1|alle2)(is|os)" name))]
+                   [has? (and (find "<Xt>") #t)])
+              (cond [(and needs? (not has?)) (format "~a 须带寄存器" name)]
+                    [(and (not needs?) has? (not optional?)) (format "~a 不带寄存器" name)]
                     [else #f]))))
+     ;; GIC 的操作都带 <Xt> (gic cdaff 两个新版汇编器都拒); CDEOI 不带时只有 llvm 23 收、带时只有
+     ;; GNU as 2.47 收, 没有两者都收的写法
+     (let ([op (find "<gic_op>")])
+       (and op (equal? id "GIC")
+            (cond [(equal? (binding-text op) "cdeoi")
+                   "GIC CDEOI: llvm 23 不收带寄存器的、GNU as 2.47 不收不带的, 没有两者都收的写法"]
+                  [(not (find "<Xt>")) (format "~a 须带寄存器" (binding-text op))]
+                  [else #f])))
      ;; ZERO {ZAn.<T>}: 瓦片号按元素大小 (B 0, H 0-1, S 0-3, D 0-7)
      (and (equal? id "zero_za_i_")
           (for/or ([m (in-list (regexp-match* #px"za([0-9]+)\\.([bhsd])" (ctx-text c) #:match-select cdr))])
@@ -264,7 +281,11 @@
            ;; CAS/CASP [Xn, #0]
            (and (regexp-match? #rx"^casp?(a|al|l)?[bh]?$" (symbol->string (ctx-mnemonic c)))
                 (regexp-match? #px",\\s*#?0\\s*\\]" (ctx-text c))
-                "clang 不收 cas/casp 的 [Xn, #0]"))))
+                "clang 不收 cas/casp 的 [Xn, #0]")
+           ;; LD64B/ST64B [Xn, #0] (评审 2 V-11 对拍时发现: GNU as 收, 原样输出 clang 21 拒)
+           (and (memq (ctx-mnemonic c) '(ld64b st64b))
+                (regexp-match? #px",\\s*#?0\\s*\\]" (ctx-text c))
+                "clang 不收 ld64b/st64b 的 [Xn, #0]"))))
 
 (struct ctx (rules enc-id parent mnemonic widths fixed fields-of binds text sequences))
 
@@ -388,8 +409,10 @@
 
 ;; 指令里的元素大小: 排列后缀 (.4s, .b) 与标量寄存器 (d0, h1)。取自文本:
 ;; MRS 把标量形式写成字面量加编号 ('D' <d>), 绑定里只有编号
-(define (element-sizes c)
-  (define t (ctx-text c))
+(define (element-sizes c) (text-element-sizes (ctx-text c)))
+
+;; 指令文本里写出的元素大小 (位): 排列后缀与标量寄存器名
+(define (text-element-sizes t)
   (append
    (for/list ([m (in-list (regexp-match* #px"\\.[0-9]*([bhsdq])\\b" t #:match-select cadr))])
      (letter-bits m))
@@ -408,6 +431,18 @@
                  #:when (regexp-match? #rx"^[wx]([0-9]+|zr|sp)$|^w?sp$" (binding-text b)))
        (if (regexp-match? #rx"^w" (binding-text b)) 32 64))]
     [else 64]))
+
+;; 移位量: 字段为 immh:immb 或 tsz/tszh/tszl/tsize 与 imm*; 尺寸写死在编码里的窄化右移只有 imm
+;; 字段 (sqrshrn z0.b, {z0.h, z1.h}, #<const>), 由 display 与助记符认 (评审 2 V-11 时补: 原先
+;; 不查范围, #0 也收)。编码为 左移 esize + 量、右移 2·esize - 量 (encode.rkt)
+(define (shift-immediate? mnemonic d fields)
+  (or (shift-immediate-fields? fields)
+      (and (equal? d "<const>") (regexp-match? #rx"shr" (symbol->string mnemonic)))))
+
+(define (shift-immediate-fields? fields)
+  (or (and (member "immh" fields) #t)
+      (and (ormap (lambda (f) (member f '("tszh" "tszl" "tsz" "tsize"))) fields)
+           (ormap (lambda (f) (regexp-match? #rx"^imm" f)) fields))))
 
 (define left-shift-mnemonics
   '(shl sli sqshl uqshl sqshlu sshll ushll sshll2 ushll2 lsl sshllb sshllt ushllb ushllt))
@@ -564,9 +599,7 @@
      (lambda (b v) (and e (let ([s (imm->int64 v)]) (not (and s (check-bitmask-imm (bitwise-not s) e))))
                         (format "~a 取反后不是 ~a 位逻辑立即数" v e)))]
     ;; 立即数移位量
-    [(or (member "immh" fields)
-         (and (ormap (lambda (f) (member f '("tszh" "tszl" "tsz" "tsize"))) fields)
-              (ormap (lambda (f) (regexp-match? #rx"^imm" f)) fields)))
+    [(shift-immediate? m d fields)
      (define es (element-sizes c))
      (cond
        [(null? es) 'skip]

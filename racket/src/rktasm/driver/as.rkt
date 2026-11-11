@@ -36,6 +36,8 @@
          "../semantic/util/ipa-callconv.rkt"
          (only-in "../semantic/util/memory-effects.rkt" memory-write-summaries)
          (only-in "../semantic/util/symbol-refs.rkt" function-symbol-refs statement-symbol-refs)
+         (only-in "../grammar/component/reference.rkt" reference-inst-word reference-candidate-mnemonic?)
+         (only-in "../parser/util/gnu-writer.rkt" ins->text)
          "../semantic/component/public-abi.rkt"
          "../semantic/component/save-verify.rkt"
          "../pipeline/component/pipeline.rkt"
@@ -79,6 +81,9 @@
 ;; 汇编语法
 (define input-syntax (make-parameter 'auto)) ; 'sexp | 'gnu | 'auto (按扩展名, 评审 2 V-4)
 (define asm-syntax (make-parameter 'gnu))  ; 'gnu | 'apple
+;; 两个参考汇编器 (clang 21、GNU as 2.42) 都不认识的指令 (grammar/component/reference.rkt; 评审 2
+;; V-11, 用户定默认 .inst、可配置): 'inst 写成 .inst 0x<指令字>, 'text 原样输出, 'error 报错
+(define unknown-instructions (make-parameter 'inst))
 (define emit-cfi (make-parameter #f))
 (define skip-redundant-mov (make-parameter #f))  ; 默认保留所有指令
 (define merge-colocated-labels (make-parameter #f))  ; 合并同位置标签
@@ -1061,12 +1066,14 @@
       [(gnu) "//"]
       [else (string (emit-config-comment-char config))]))
 
+  (define-values (results* inst-errors) (lower-reference-unknown results comment-prefix))
+
   (define assembly
     (parameterize ([current-emit-config config])
       (call-with-fresh-debug-file-state
        (lambda ()
       (define function-sections
-        (for/list ([r (in-list results)])
+        (for/list ([r (in-list results*)])
           (define function-asm (emit-function/result r))
           (if (emit-debug-reg-map)
               (string-append (format-debug-reg-map/result r comment-prefix)
@@ -1101,7 +1108,52 @@
   (when (>= (verbose-level) 1)
     (eprintf "  生成: ~a 字节汇编\n" (string-length assembly)))
 
-  (emit-stage-result assembly '()))
+  (emit-stage-result assembly inst-errors))
+
+;; 参考汇编器都不认识的指令: 'inst 时换成 .inst 0x<指令字> (注释里留原指令), 'error 时报错;
+;; 带标号的写不成 .inst, 也报错。只看判定表里编码的助记符 (其余指令不再匹配一次)
+(define (lower-reference-unknown results comment-prefix)
+  (define (lower-one st)
+    (cond
+      [(or (eq? (unknown-instructions) 'text)
+           (not (ast-ins? st))
+           (not (reference-candidate-mnemonic? (ast-ins-mnemonic st))))
+       (values st #f)]
+      [else
+       (define text (with-handlers ([exn:fail? (lambda (e) #f)]) (string-trim (ins->text st ""))))
+       (define r (and text (reference-inst-word text)))
+       (define (where) (format "~a: ~a" (format-srcloc (ast-srcloc st)) text))
+       (match r
+         [#f (values st #f)]
+         [(cons 'ok w)
+          (if (eq? (unknown-instructions) 'error)
+              (values st (format "~a: 两个参考汇编器 (clang 21、GNU as 2.42) 都不认识 (--unknown-instructions error)" (where)))
+              (values (ast-directive 'raw #f
+                                     (list (format "    .inst 0x~a ~a ~a"
+                                                   (string-pad-hex w) comment-prefix text))
+                                     (ast-srcloc st))
+                      #f))]
+         [(cons 'error msg) (values st (format "~a: ~a" (where) msg))])]))
+  (for/fold ([rs '()] [errs '()] #:result (values (reverse rs) (reverse errs)))
+            ([r (in-list results)])
+    (define fn (pipeline-result-function r))
+    (define-values (blocks errs*)
+      (for/fold ([blocks (asm-function-blocks fn)] [errs errs])
+                ([kv (in-intmap-pairs (asm-function-blocks fn))])
+        (define-values (instrs errs2)
+          (for/fold ([acc '()] [errs errs] #:result (values (reverse acc) errs))
+                    ([st (in-pvector (basic-block-instructions (cdr kv)))])
+            (define-values (st* err) (lower-one st))
+            (values (cons st* acc) (if err (cons err errs) errs))))
+        (values (intmap-set blocks (car kv)
+                            (struct-copy basic-block (cdr kv) [instructions (list->pvector instrs)]))
+                errs2)))
+    (values (cons (struct-copy pipeline-result r [function (struct-copy asm-function fn [blocks blocks])]) rs)
+            errs*)))
+
+(define (string-pad-hex w)
+  (define h (number->string w 16))
+  (string-append (make-string (max 0 (- 8 (string-length h))) #\0) h))
 
 (define (format-module-items module-items)
   (string-join
@@ -1247,12 +1299,15 @@
     (run-emit-stage (regalloc-stage-result-results regalloc-result)
                     (regalloc-stage-result-module-items regalloc-result)))
 
+  (for ([e (in-list (emit-stage-result-errors emit-result))])
+    (eprintf "~a\n" e))
+
   ;; 输出
-  (unless (perf-report)
+  (unless (or (perf-report) (pair? (emit-stage-result-errors emit-result)))
     (write-output (emit-stage-result-assembly emit-result)))
 
   ;; 返回状态
-  (if (pvector-empty? all-errors) 0 1))
+  (if (and (pvector-empty? all-errors) (null? (emit-stage-result-errors emit-result))) 0 1))
 
 (define (run-compiler input-file)
   (run-compiler/files (list input-file)))
@@ -1450,6 +1505,13 @@
       "不验证符号名合法性"
       (verify-symbol-names-flag #f)]
 
+     [("--unknown-instructions") mode
+      "两个参考汇编器都不认识的指令: inst (写成 .inst, 默认) | text (原样) | error (报错)"
+      (unknown-instructions
+       (case (string->symbol mode)
+         [(inst text error) (string->symbol mode)]
+         [else (error 'as "无效的 --unknown-instructions: ~a (可选: inst, text, error)" mode)]))]
+
      [("--allow-sp-writes")
       "允许源码中直接写 sp (兼容旧式手写栈代码)"
       (sp-write-policy 'allow)]
@@ -1570,6 +1632,7 @@
  emit-debug-lines
  emit-debug-reg-map
  input-syntax
+ unknown-instructions
  asm-syntax
  emit-cfi
  allow-spill

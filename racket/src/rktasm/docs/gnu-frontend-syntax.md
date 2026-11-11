@@ -15,6 +15,8 @@ racket cli/as.rkt --input-syntax auto -o out.s input.asm
 racket cli/as.rkt --gnu-input --apple -o out.s input.asm
 ```
 
+`--unknown-instructions inst|text|error`：两个参考汇编器（clang 21、GNU as 2.42）都不认识的指令（`syntax/data/reference-unknown.rktd`）默认写成 `.inst 0x<指令字> // 原指令`，`text` 原样输出，`error` 报错；带标号的写不成 `.inst`，报错（评审 2 V-11，见 mrs-grammar-validator.md §24）。
+
 `--gnu` / `--apple` 控制输出语法；`--gnu-input` / `--input-syntax` 控制输入语法。两者是不同概念。输入语法默认按扩展名（`--input-syntax auto`）：`.s`、`.asm` 为 GNU，其余（`.d`）为 S 表达式；原先默认 S 表达式，`.asm` 不加 `--gnu-input` 会被当 S 表达式读（评审 2 V-4）。`assemble` 的 `#:input-syntax` 默认同样是 `'auto`。
 
 如果在 macOS 本机汇编时看到下面这类错误：

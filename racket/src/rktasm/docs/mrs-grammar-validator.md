@@ -442,3 +442,23 @@ C 组把"没有 MRS 写法"的行由回退旧实现改为拒（§12），原先�
 - CLI 与 `assemble` 的输入语法默认改为按扩展名（`'auto`）。
 
 **验证**。`test/validation-oracle-test.rkt` 的 S 表达式用例（上面四条拒、六条合法写法收）、`test/emit-test.rkt` 的组成员输出、`test/gnu-writer-test.rkt` 的组与重定位渲染、`test/gnu-frontend-test.rkt` 的按扩展名选语法，父提交上都失败。改后全套件不变（S 表达式写的测试源都通过 MRS 校验）。
+
+## 24. 评审 2：两个参考汇编器都不认识的指令写成 `.inst`（V-11，2026-11-11）
+
+**缺陷**。§12 只列了 5 项"MRS 收、两个汇编器都不认识"的写法；实际 LLVM 语料里约 400 行、约 45 个助记符（luti6、plbi、addqp、fcvtzsn、setgop、bti r、prfm ir …）被收下并原样输出，clang 21 与 GNU as 2.42 都拒。
+
+**用户定**：输出 `.inst`，可配置，默认 `.inst`；编码器由 MRS 驱动，按 llvm-mc `-show-encoding` 验证。验证工具链按用户定装了更新的版本：llvm 23.1.5（Homebrew，keg-only）与 GNU as 2.47（aarch64-elf-binutils），只用于离线对拍，不是构建依赖。
+
+**判定**（`syntax/data/reference-unknown.rktd`，58 项）：参考汇编器仍是 clang 21 与 GNU as 2.42。对 LLVM 语料逐行（单行单进程，批量时 movprfx 会与下一行配对报错）跑 rktasm 校验、llvm-mc 21 与 23，按匹配到的编码汇总：编码里 clang 21 一条都不收的记 `all`（55 项）；老编码里只有新选项名的记选项名（`bti r`、`dc gbva/zgbva`、`prfm ir`）。MRS/MSR 的新系统寄存器名 rktasm 已写成结构式，不进表。
+
+**编码**（`grammar/util/encode.rkt`）：布局取自 MRS 叶子编码的完整 32 位（`grammar/util/layout.rkt`，`driver/gen-encoding-layout.rkt` 生成 `syntax/data/generated/encoding-layout.rktd`）；字段取值一类一类给出：选项候选规则名里的位串（短于字段时填进 x 位）、元素序号伪位按元素大小（共用字段取最宽的）、寄存器号（PN 减 8 等）、连号序列只由第 1 个成员定（SME2 多向量、跨步列表）、移位量（右移 2·esize − 量、左移 esize + 量）、访存偏移按访问大小缩放（`access-scale`，与校验共用）、预取操作名、可选关键字 NB、省略的寄存器（31，RET 为 30）与访存偏移（0）、MOPS 的 sz（00）、SYS 别名的 Rt（31）。求不出的报错，不猜。
+
+**输出**（`driver/as.rkt`）：代码生成之前，判定表里编码的助记符才去匹配；命中的换成 `.inst 0x<指令字> // 原指令`。`--unknown-instructions inst|text|error`（默认 inst）。带标号的写不成 `.inst`（PC 相对），报错。输出阶段的报错原先没人看，现在报出且不写输出。
+
+**对拍**（`test/encode-oracle-test.rkt`，`test/fixtures/encode-oracle.tsv` 450 行）：判定表编码在语料里的全部行，每行 clang 21 判定、llvm 23 编码、GNU as 2.47 判定（缺特性按收，同验收规则）、期望（inst 353 行逐位等于 llvm 23；text 92 行原样；reject 5 行校验拒）。另测驱动的替换、三种模式、带标号报错。端到端：输出交给 llvm-mc 21 汇编，与 llvm 23 汇编原文逐字节相同。
+
+**对拍时发现并修的**：
+- `bits.rkt` 的 `rule-name-bits` 把 MRS 的去重后缀 `__10` 当成位串（`Tb_B__10` 当 size=10）；校验因此选错过变体（`sqrshrn_z_mz2_` 而不是 `_b`）。
+- 判定表编码上的误收（不先拒就会编成 `.inst`）：SETG*O 的寄存器互异与不能为 xzr（MOPS 判定补 `_memset_go`）；PLBI 同 TLBI（带 "all" 的不带 Xt，VMALLE1/ALLE1/ALLE2 的 IS/OS 变体可带，FEAT_TLBID）；GIC 都要带 Xt，CDEOI 两种写法各被一方拒、没有两者都收的写法；尺寸写死在编码里的窄化右移（只有 imm 字段）`#0` 不查范围；`autiasppc w0` 一类标号位置的寄存器名（V-5 补 *SPPC）；LD64B/ST64B 的 `[Xn, #0]`（GNU as 收、原样输出 clang 21 拒）。
+
+**仍在第 3 步的**：语料里 llvm 23 与 GNU as 2.47 都拒、rktasm 收的另 30 行不在判定表编码里（SVE 算术立即数 `lsl #8`、MOV 立即数、CMPBR 立即数、`lsl` 不写量），属 V-7、V-9 等。

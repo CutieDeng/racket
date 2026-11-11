@@ -71,7 +71,7 @@
         (values (struct-copy ast-ins ins [operands ops*]) bad)])]))
 
 ;; 可能取 <label> 的助记符 (分支、ADR/ADRP、LDR/LDRSW/PRFM 字面量、CMPBR)
-(define label-mnemonic-rx #px"^(b|bc|bl|cbn?z|tbn?z|adrp?|ldr|ldrsw|prfm|cb[a-z]+)$")
+(define label-mnemonic-rx #px"^(b|bc|bl|cbn?z|tbn?z|adrp?|ldr|ldrsw|prfm|cb[a-z]+|aut(ia|ib)sppc|reta[ab]sppc)$")
 
 ;; 落在 <label> 上的寄存器操作数的写法 ("b1" ...)
 (define (register-names-at-labels g ins)

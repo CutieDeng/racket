@@ -26,7 +26,8 @@
          "match.rkt")
 
 (provide distinct-register-pairs
-         distinct-registers-encoding?)
+         distinct-registers-encoding?
+         mops-encoding?)
 
 (define pair-rules
   (list (cons #rx"^LDP_(32|64)_ldstpair_off$" '(tt))
@@ -42,7 +43,9 @@
 (define (writeback-encoding? id) (regexp-match? #rx"_ldst_imm(pre|post)$|^LDRA[AB]_64W_ldst_pac$" id))
 (define (pair-rule id) (for/first ([r (in-list pair-rules)] #:when (regexp-match? (car r) id)) (cdr r)))
 (define (exclusive-encoding? id) (regexp-match? #rx"_ldstexcl[rp]$" id))
-(define (mops-encoding? id) (regexp-match? #rx"_(CPY|SET)_mem(cms|set)$" id))
+;; MOPS: CPY*/SET* 与 SETG*O (FEAT_MOPS_GO, 编码名 _memset_go; 评审 2 V-11 时补: 原先
+;; setgop [x0]!, x0! 同号不报)
+(define (mops-encoding? id) (regexp-match? #rx"_(CPY|SET)_mem(cms|set)$|_memset_go$" id))
 
 ;; 编码可能有须为不同寄存器的操作数 (distinct-register-pairs 可能非空)
 (define (distinct-registers-encoding? id)
