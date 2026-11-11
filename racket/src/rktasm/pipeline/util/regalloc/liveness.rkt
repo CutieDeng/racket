@@ -68,14 +68,15 @@
                (cons (operand-ref 'implicit 'use saved #f) base)
                base)))))
 
-;; .save all 涉及的 callee-saved (本函数契约的 preserved, 可分配的; GPR 与 FPR): 保存读它们、
-;; 恢复写它们 (原先只记 x29/x30)
+;; .save all 涉及的 callee-saved (本函数契约的 preserved, 可分配的; GPR、FPR 与谓词): 保存读
+;; 它们、恢复写它们 (原先只记 x29/x30)。分配之前不知道实际存哪些, 按契约全部算 (保守: 跨
+;; .restore all 的值不落在这些寄存器上); 谓词原先不算, 契约保 p4-p15 时漏 (评审 2 S-7)
 (define (fn-callee-saved-refs fn)
   (define contracts (fn-get-info fn 'call-contracts #f))
   (define abi (and contracts (hash-ref (call-contracts-by-name contracts) (asm-function-name fn)
                                        (call-contracts-platform contracts))))
   (if abi
-      (for*/list ([class (in-list '(gpr fpr))]
+      (for*/list ([class (in-list '(gpr fpr predicate))]
                   [n (in-intbits (reg-callee-saved (abi-get-class-config abi class)))])
         (reg-ref (register-file-kind class) n 'direct))
       (list (reg-ref 'x 29 'direct) (reg-ref 'x 30 'direct))))

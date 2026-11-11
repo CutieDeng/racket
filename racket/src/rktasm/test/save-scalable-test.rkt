@@ -21,7 +21,7 @@
 (define-runtime-path rktasm-root "..")
 
 ;; 汇编; 失败时返回报错文本
-(define (assemble-gnu src)
+(define (assemble-gnu src #:abi-config [abi-config #f])
   (define dir (make-temporary-file "asmp-save-sve-~a" 'directory))
   (dynamic-wind
     void
@@ -35,7 +35,8 @@
         (parameterize ([current-directory rktasm-root]
                        [current-error-port err])
           (with-handlers ([exn:fail? (lambda (e) (display (exn-message e) err) 1)])
-            (assemble (path->string in-path) #:input-syntax 'gnu #:output (path->string out-path)))))
+            (assemble (path->string in-path) #:input-syntax 'gnu #:output (path->string out-path)
+                      #:abi-config abi-config))))
       (if (zero? code)
           (file->string out-path)
           (list 'error (get-output-string err))))
@@ -139,7 +140,39 @@
      (define adj (for/list ([l (lines asm)] #:when (regexp-match? #px"^addvl sp, sp, #" l))
                    (string->number (cadr (regexp-match #px"#(-?[0-9]+)$" l)))))
      (check-equal? adj '(-32 31 1))
-     (check-true (clang-accepts? asm)))))
+     (check-true (clang-accepts? asm)))
+
+   ;; 评审 2 S-7: 契约保整个 z8-z23 (fpr saved-width vl) 与 p4-p15 时, .save all 原先存 q9
+   ;; (VL 大于 128 时 z9 的高位丢)、不存 p5 (谓词只在 save-load-config 开了 SVE 时收, 流水线
+   ;; 不开); 显式列表的检查不查谓词, 列表写 v9 也算存了 z9
+   (test-case "契约保整个 z 与谓词: .save all 存 z 与 p, 显式列表要写 z 与 p"
+     (define abi-file (make-temporary-file "asmp-svepcs-~a.rktd"))
+     (dynamic-wind
+       void
+       (lambda ()
+         (call-with-output-file abi-file #:exists 'truncate/replace
+           (lambda (o)
+             (display (string-append
+                       "(svepcs\n"
+                       "  (gpr (num-regs 31) (banned #x70000) (preserved #x7FF80000) (args 0 1 2 3 4 5 6 7) (return 0))\n"
+                       "  (fpr (num-regs 32) (banned #x0) (preserved #xFFFF00) (saved-width vl) (args 0 1 2 3 4 5 6 7) (return 0 1))\n"
+                       "  (pred (num-regs 16) (banned #x0) (preserved #xFFF0) (args 0 1 2 3) (return 0 1 2 3)))\n")
+                      o)))
+         (define (sve-function save restore)
+           (string-append ".asmp.function f abi=svepcs export\nf:\n"
+                          (format "  .save ~a\n" save)
+                          "  mov z9.d, z0.d\n  ptrue p5.b\n  add z0.d, p5/m, z0.d, z9.d\n"
+                          (format "  .restore ~a\n" restore)
+                          "  ret\n.asmp.end_function\n"))
+         (define all (assemble-gnu (sve-function "all" "all") #:abi-config abi-file))
+         (check-equal? (filter (lambda (l) (regexp-match? #px"^(str|ldr) [zpq]" l)) (lines all))
+                       '("str z9, [sp, #0, mul vl]" "str p5, [sp, #8, mul vl]"
+                         "ldr p5, [sp, #8, mul vl]" "ldr z9, [sp, #0, mul vl]"))
+         (check-true (clang-accepts? all))
+         (check-match (assemble-gnu (sve-function "fp, lr, v9" "fp, lr, v9") #:abi-config abi-file)
+                      (list 'error (regexp #rx"改写了 callee-saved 寄存器 p5, z9, 显式 .save 列表没有包含")))
+         (check-pred string? (assemble-gnu (sve-function "fp, lr, z9, p5" "fp, lr, z9, p5") #:abi-config abi-file)))
+       (lambda () (delete-file abi-file))))))
 
 (module+ test
   (void (run-tests save-scalable-tests)))
