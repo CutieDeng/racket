@@ -35,6 +35,7 @@
          "../semantic/util/apply-contexts.rkt"
          "../semantic/util/ipa-callconv.rkt"
          (only-in "../semantic/util/memory-effects.rkt" memory-write-summaries)
+         (only-in "../semantic/util/symbol-refs.rkt" function-symbol-refs statement-symbol-refs)
          "../semantic/component/public-abi.rkt"
          "../semantic/component/save-verify.rkt"
          "../pipeline/component/pipeline.rkt"
@@ -559,28 +560,23 @@
         (set-union targets (function-inline-targets fn))
         targets)))
 
-(define (function-bl-targets fn)
-  (for*/fold ([targets (set)])
-             ([kv (in-intmap-pairs (asm-function-blocks fn))]
-              [ins (in-pvector (basic-block-instructions (cdr kv)))])
-    (match ins
-      [(ast-ins 'bl #f (list (ast-label target #f 0 _)) _)
-       (if (symbol? target) (set-add targets target) targets)]
-      [_ targets])))
-
-(define (cfg-bl-targets cfg)
-  (for/fold ([targets (set)])
+;; 按符号引用的名字: 只内联的函数之外的函数体与模块级指令里的 (symbol-refs.rkt; 评审 2 F-20:
+;; 原先只看 bl, adrp/adr/b/.quad 引用的被内联函数也被省略, 成了未定义符号)
+(define (cfg-symbol-refs cfg skip?)
+  (for/fold ([refs (for*/set ([st (in-list (cfg-get-info cfg 'module-items '()))]
+                              [name (in-list (statement-symbol-refs st))])
+                     name)])
             ([i (in-range (cfg-function-count cfg))])
     (define fn (cfg-get-function cfg i))
-    (if fn
-        (set-union targets (function-bl-targets fn))
-        targets)))
+    (if (and fn (not (skip? fn)))
+        (set-union refs (list->set (function-symbol-refs fn)))
+        refs)))
 
-(define (omit-inline-selected-function? fn inline-targets bl-targets)
+(define (omit-inline-selected-function? fn inline-targets referenced)
   (define name (asm-function-name fn))
   (and (set-member? inline-targets name)
        (not (fn-get-info fn 'export #f))
-       (not (set-member? bl-targets name))))
+       (not (set-member? referenced name))))
 
 (define (format-ipa-callconv-report-line report)
   (format "~a -> ~a: ~a cost ~a -> ~a cost ~a (save ~a move~a)"
@@ -699,14 +695,26 @@
   (define-values (cfg/sched crit-by-name) (schedule-cfg cfg/ipa))
   (define inline-targets (cfg-inline-targets cfg/sched))
   (define cfg* (expand-inline-cfg cfg/sched))
-  (define bl-targets (cfg-bl-targets cfg*))
+  ;; 只内联的函数 (带签名的 .function): 内联展开之后属性不在了, 从展开之前取
+  (define inline-only-names
+    (for*/set ([i (in-range (cfg-function-count cfg/sched))]
+               [f (in-value (cfg-get-function cfg/sched i))]
+               #:when (and f (inline-only-function? f)))
+      (asm-function-name f)))
   (define functions*
     (for/list ([i (in-range (cfg-function-count cfg*))])
       (cfg-get-function cfg* i)))
+  (define referenced
+    (cfg-symbol-refs cfg* (lambda (fn) (set-member? inline-only-names (asm-function-name fn)))))
+  ;; 只内联的函数没有调用约定、没有入口与返回的搬移, 没有可调用的实体
+  (for ([name (in-set inline-only-names)] #:when (set-member? referenced name))
+    (error 'as "~a 是只用于内联的函数 (.inline-function), 没有可调用的入口, 不能按符号引用 (b、bl、adr、adrp、.quad); 要被引用的写成 .function 或 .asmp.function"
+           name))
   (define output-functions*
     (filter (lambda (fn)
               (and (not (inline-only-function? fn))
-                   (not (omit-inline-selected-function? fn inline-targets bl-targets))))
+                   (not (set-member? inline-only-names (asm-function-name fn)))
+                   (not (omit-inline-selected-function? fn inline-targets referenced))))
             functions*))
 
   ;; 健全性关卡（通用）：拒绝“被用却通篇无定义、又非声明形参”的 GPR 虚拟寄存器

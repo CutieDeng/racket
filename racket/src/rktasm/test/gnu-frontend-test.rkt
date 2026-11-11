@@ -49,6 +49,22 @@
        (emit-function/result (run-pipeline fn default-pipeline-config)))
      "\n\n")))
 
+;; 经 CLI 的解析、CFG、分配三段, 返回输出的函数名
+(define (regalloc-stage-function-names src)
+  (define path (make-temporary-file "asmp-refs-~a.asm"))
+  (call-with-output-file path (lambda (out) (display src out)) #:exists 'truncate)
+  (parameterize ([cli:input-syntax 'gnu]
+                 [abi-config-path abi-config-source]
+                 [default-abi-name 'aapcs64])
+    (reload-abi-config abi-config-source #:force? #t)
+    (define parse-result (cli:run-parse-stage path))
+    (define cfg-result
+      (cli:run-cfg-stage (cli:parse-stage-result-items parse-result) path))
+    (define regalloc-result
+      (cli:run-regalloc-stage (cli:cfg-stage-result-cfg cfg-result)
+                              (cli:cfg-stage-result-functions cfg-result)))
+    (map asm-function-name (cli:regalloc-stage-result-functions regalloc-result))))
+
 (define gnu-frontend-tests
   (test-suite
    "GNU frontend -> shared AST"
@@ -657,6 +673,41 @@ ASM
        (check-equal? (map asm-function-name
                           (cli:regalloc-stage-result-functions regalloc-result))
                      '(app.main))))
+
+   ;; 评审 2 F-20: 原先只看 bl, 被 adrp/adr/b 引用的被内联函数也省略, 成了未定义符号
+   (test-case "CLI keeps an inline-selected .function referenced by adr/adrp/b"
+     (check-equal? (regalloc-stage-function-names #<<ASM
+.function helper (inout: x.v)
+    add x.v, x.v, #1
+    .return
+.end
+.function caller export (in: x.a, out: x.r)
+    mov x.r, x.a
+    .inline helper (x.v=x.r)
+    adrp x1, helper
+    add x1, x1, :lo12:helper
+    adr x2, helper
+    b helper
+.end
+ASM
+                                                  )
+                   '(helper caller)))
+
+   ;; .inline-function 没有调用约定与入口, 被按符号引用时报错 (原先省略, 成了未定义符号)
+   (test-case ".inline-function referenced by symbol is an error"
+     (check-exn #rx"helper 是只用于内联的函数"
+                (lambda ()
+                  (regalloc-stage-function-names #<<ASM
+.inline-function helper (inout: x.v)
+    add x.v, x.v, #1
+.end
+.function caller export (in: x.a, out: x.r)
+    mov x.r, x.a
+    .inline helper (x.v=x.r)
+    adr x2, helper
+.end
+ASM
+                                                 ))))
 
    (test-case ".function can be selected by .inline or .call at the call site"
      (define results

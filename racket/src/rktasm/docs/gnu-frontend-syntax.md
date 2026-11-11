@@ -137,6 +137,8 @@ racket cli/as.rkt --gnu-input --public-c-header asmp_public.h input.asm
 
 `.function` 定义一个带签名的代码块；调用点用 `.inline` 时展开函数体，用 `.call` 时生成 `bl target`。模板体应该优先使用虚拟寄存器表达输入、输出和状态；没有写进签名的虚拟寄存器会被当作 inline 实例内部临时量，每次展开时自动改名，不需要在调用点手动绑定。旧 `.inline-function` 仍可解析为兼容写法，但不再是推荐语法。
 
+没有导出、只被 `.inline` 展开的 `.function` 不单独输出；但只要有指令或数据按符号引用它（`b`、`bl`、`adr`、`adrp`、`:lo12:`、`.quad`），就按函数输出（原先只看 `bl`，被 `adr`/`adrp`/`b` 引用时也省略，目标文件里成了未定义符号；评审 2 F-20）。`.inline-function` 只能展开，没有调用约定与入口，被按符号引用时报错。
+
 ```asm
 .function flush8 (inout: x.out, x.bits, w.count)
 entry:
