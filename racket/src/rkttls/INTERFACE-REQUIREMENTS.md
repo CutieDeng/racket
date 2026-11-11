@@ -108,7 +108,7 @@
 ```c
 rkttls *rkttls_new_engine(rkttls_ctx *ctx, const char *server_name);
 long    rkttls_input(rkttls *t, const void *ct, size_t n);  /* 已消耗的密文字节数 >= 0 | RKTTLS_ERROR */
-int     rkttls_input_eof(rkttls *t);                         /* 通知传输层 EOF */
+void    rkttls_input_eof(rkttls *t);                         /* 通知传输层 EOF */
 size_t  rkttls_output_pending(const rkttls *t);
 long    rkttls_output(rkttls *t, void *buf, size_t n);        /* 取走待发密文，返回字节数 */
 /* rkttls_handshake / rkttls_read / rkttls_write / rkttls_shutdown 签名不变。
@@ -120,6 +120,13 @@ long    rkttls_output(rkttls *t, void *buf, size_t n);        /* 取走待发密
 1. `test/loopback.c` 改用引擎 API，客户端和服务端两端都用内存缓冲驱动，4 MiB 回显加 close_notify 通过。
 2. fd 便利层通过现有 `test/interop.sh` 的 13 组用例。
 3. 用 Racket FFI 驱动引擎 API，完成对 openrouter.ai:443 的握手（ROADMAP Phase 2 的验收项）。
+
+**状态（2026-11-11）**：已实现。
+- 结构：连接对象增加 `engine` 标志；引擎模式下 `flush_out`/`fill_in` 不做 I/O，fd 模式在同一套缓冲区上自己 `send`/`recv`。`rkttls_input` 只拷贝，最多缓存两条记录（`MAX_INPUT_BUFFERED`）。与草案的差异：`rkttls_input_eof` 返回 `void`。
+- 验收 1：用新的 `test/engine.c`（`make engtest`）代替改写 `loopback.c`，原 `loopback.c` 留作 fd 模式回归。两端经内存传输，握手和 64 KiB 回显逐字节投递，4 MiB 回显按 1–20000 字节随机分块，另测 close_notify、会话恢复、X25519MLKEM768、记录中途 EOF、输入背压；每次调用检查「WANT_READ 时输出为空」。9/9 通过。
+- 验收 2：`make interop` 通过（fd 模式），`faulttest`、`negtest`、`tsantest`、`sigpipetest` 同时通过。
+- 验收 3：`test/racket-engine.rkt`（`make racketsmoke`）。`librkttls.dylib` 以 `-undefined dynamic_lookup` 链接，`rktcrypto_*` 解析到 racket 可执行文件内的副本（**已验证**：`ffi-lib #f` 可解析这些符号）。Racket 经 `tcp-connect` 搬运密文，对 openrouter.ai 握手 445 ms（X25519MLKEM768，ALPN `http/1.1`），证书链用 `/etc/ssl/cert.pem` 校验通过，`GET /api/v1/videos/models` 返回 200，32727 字节。
+- 未做：动态库依赖运行中 racket 导出的 rktcrypto，两者版本必须一致（本次未核对 ABI，**推断**一致：rktcrypto 公开头自 2026-10-25 未改）；进入构建图属于 R2。
 
 ### R2 进入 Racket 运行时，以及 Racket 侧端口适配（P0）
 

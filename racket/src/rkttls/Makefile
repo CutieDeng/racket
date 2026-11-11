@@ -80,9 +80,24 @@ tsantest: $(B)/threads
 # writing after the peer closed must fail, not raise SIGPIPE; see test/sigpipe.c
 sigpipetest: $(B)/sigpipe
 	./$(B)/sigpipe $(CERTS)/server.crt $(CERTS)/server.key $(CERTS)/ca.crt
+# engine mode over in-memory wires, with ASan/UBSan (the -DRKTTLS_TESTING copy); see test/engine.c
+$(B)/engine: test/engine.c $(NEG)/librkttls.a $(RKTC_LIB)
+	$(CC) $(CFLAGS) $(NEGFLAGS) $< $(NEG)/librkttls.a $(RKTC_LIB) -o $@
+engtest: $(B)/engine
+	./$(B)/engine $(CERTS)/server.crt $(CERTS)/server.key $(CERTS)/ca.crt
+# shared library for loading into a running Racket: rktcrypto_* resolve against the racket
+# executable, which exports them (collects/openssl/private/rktcrypto-ffi.rkt)
+$(B)/librkttls.dylib: $(OBJS)
+	$(CC) -dynamiclib -undefined dynamic_lookup $(OBJS) -o $@
+# engine mode driven from Racket against a public server (network access); see test/racket-engine.rkt
+RACKET    ?= racket
+SMOKEHOST ?= openrouter.ai
+SMOKEPATH ?= /api/v1/videos/models
+racketsmoke: $(B)/librkttls.dylib
+	$(RACKET) test/racket-engine.rkt $(B)/librkttls.dylib /etc/ssl/cert.pem $(SMOKEHOST) $(SMOKEPATH)
 interop: all
 	./test/interop.sh
 clean:
 	rm -rf $(B)
 .PRECIOUS: $(B)/%.s
-.PHONY: all test interop faulttest negtest tsantest sigpipetest clean
+.PHONY: all test interop faulttest negtest tsantest sigpipetest engtest racketsmoke clean

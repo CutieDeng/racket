@@ -46,6 +46,19 @@ const char *rkttls_sni(const rkttls *t);               // server: name received 
 uint64_t    rkttls_records_in(const rkttls *t);
 uint64_t    rkttls_records_out(const rkttls *t);
 
+// ---- engine mode: no I/O inside the library (INTERFACE-REQUIREMENTS R1)
+// The caller moves ciphertext between the connection and its transport: rkttls_input() hands over
+// bytes received, rkttls_output() takes bytes to send. rkttls_handshake/read/write/shutdown/flush
+// keep their meaning; RKTTLS_WANT_READ means "more input needed" and is returned only while the
+// output buffer is empty, RKTTLS_WANT_WRITE means "output waiting to be taken". A call that returns
+// data or OK may also have queued output: drain rkttls_output_pending() after every call.
+// No function blocks or calls back; rkttls_input only copies, so each call does bounded work.
+rkttls *rkttls_new_engine(rkttls_ctx *ctx, const char *server_name);
+long    rkttls_input(rkttls *t, const void *buf, size_t n);   // bytes taken, 0..n (at most two records are held) | ERROR
+void    rkttls_input_eof(rkttls *t);                          // the transport reached end of file
+size_t  rkttls_output_pending(const rkttls *t);               // ciphertext bytes waiting
+long    rkttls_output(rkttls *t, void *buf, size_t n);        // bytes copied out (0 when nothing waits)
+
 int rkttls_selftest(void);                             // 1 ok: rktcrypto tls13 KATs + unit checks
 void rkttls_counters(uint64_t out[6]);                 // sends, send_eagain, recvs, recv_eagain, recv_bytes, send_bytes (process-wide, thread-safe)
 #ifdef __cplusplus

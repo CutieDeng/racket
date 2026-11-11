@@ -33,6 +33,12 @@ int  rkttls_handshake(t);                           // RKTTLS_OK | WANT_READ | W
 long rkttls_read(t, buf, n);                        // >0 | CLOSED(0) | WANT_* | ERROR
 long rkttls_write(t, buf, n);                       // >0 已接受字节数（先缓冲再尽量发出）| WANT_WRITE | ERROR
 int  rkttls_shutdown(t);  void rkttls_free(t);
+
+// 引擎模式：库内不做 I/O，密文由调用方搬运（WANT_READ 只在输出为空时返回；每次调用后取空输出）
+rkttls *rkttls_new_engine(ctx, server_name);
+long rkttls_input(t, buf, n);                       // 已接收字节数，最多缓存两条记录
+void rkttls_input_eof(t);
+long rkttls_output(t, buf, n);  size_t rkttls_output_pending(t);
 ```
 返回码与 `corotine-design/src/tlsx.h` 的 `TLSX_*` 取值相同，可直接互换。
 
@@ -82,6 +88,8 @@ make faulttest  # ASan/UBSan 构建，逐次让第 N 次内存分配 / 取随机
 make negtest    # ASan/UBSan 构建，假对端构造畸形握手消息，逐项断言错误与告警码（test/negative.c）
 make tsantest   # ThreadSanitizer 构建，8 线程共享 ctx 并发握手与收发（test/threads.c）
 make sigpipetest # 对端关闭后写入必须返回错误而不是被 SIGPIPE 杀死（test/sigpipe.c）
+make engtest    # 引擎模式，两端经内存传输，握手阶段逐字节投递，并检查 WANT_READ/WANT_WRITE 约定（test/engine.c）
+make racketsmoke # 联网：Racket 经 FFI 加载 librkttls.dylib 驱动引擎模式访问 openrouter.ai（test/racket-engine.rkt）
 ```
 
 ## 实现中确认的事实

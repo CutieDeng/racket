@@ -1,0 +1,134 @@
+// engine: two engine-mode endpoints (no sockets) joined by in-memory "wires". Ciphertext is
+// delivered in pseudo-random chunk sizes, and one byte at a time during the handshake, so records
+// and handshake messages are split across rkttls_input calls. Every call is checked against the
+// engine contract: RKTTLS_WANT_READ only while the output buffer is empty (INTERFACE-REQUIREMENTS R1).
+// Cases: full handshake, 4 MiB echo, close_notify, ticket resumption, X25519MLKEM768, a record cut
+// short by end of input, input back-pressure (at most two records held).
+// usage: engine server.crt server.key ca.crt
+#include "rkttls.h"
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int cases, failures, contract_violations;
+static void result(const char *name, const char *why, const char *detail) {
+    cases++;
+    if (why) { failures++; printf("FAIL %s: %s\n", name, why); }
+    else printf("ok   %s%s%s%s\n", name, detail ? " (" : "", detail ? detail : "", detail ? ")" : "");
+}
+static uint32_t rng = 2463534242u;
+static size_t rnd(size_t max) { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return 1 + rng % max; }
+
+typedef struct { uint8_t *p; size_t n, cap; } wire;
+static void wire_from(rkttls *t, wire *w) {   // take everything the endpoint has queued
+    while (rkttls_output_pending(t)) {
+        if (w->n + 65536 > w->cap) { w->cap = (w->n + 65536) * 2; w->p = realloc(w->p, w->cap); }
+        w->n += (size_t)rkttls_output(t, w->p + w->n, 65536);
+    }
+}
+static void wire_to(wire *w, rkttls *t, size_t chunk) {   // hand at most `chunk` bytes to the endpoint
+    size_t k = w->n < chunk ? w->n : chunk; if (!k) return;
+    long taken = rkttls_input(t, w->p, k);
+    if (taken > 0) { memmove(w->p, w->p + taken, w->n - (size_t)taken); w->n -= (size_t)taken; }
+}
+static int check(rkttls *t, int r) { if (r == RKTTLS_WANT_READ && rkttls_output_pending(t)) contract_violations++; return r; }
+
+typedef struct { rkttls *c, *s; wire c2s, s2c; } link_t;
+static void pump(link_t *k, size_t maxchunk) {
+    wire_from(k->c, &k->c2s); wire_from(k->s, &k->s2c);
+    wire_to(&k->c2s, k->s, rnd(maxchunk)); wire_to(&k->s2c, k->c, rnd(maxchunk));
+}
+static int handshake(link_t *k, size_t maxchunk) {
+    for (long i = 0; i < 200000; i++) {
+        int rc = check(k->c, rkttls_handshake(k->c)), rs = check(k->s, rkttls_handshake(k->s));
+        if (rc == RKTTLS_ERROR || rs == RKTTLS_ERROR) return 0;
+        if (rc == RKTTLS_OK && rs == RKTTLS_OK && !k->c2s.n && !k->s2c.n && !rkttls_output_pending(k->c) && !rkttls_output_pending(k->s)) return 1;
+        pump(k, maxchunk);
+    }
+    return 0;
+}
+static int link_open(link_t *k, rkttls_ctx *sc, rkttls_ctx *cc, size_t maxchunk) {
+    memset(k, 0, sizeof *k);
+    k->s = rkttls_new_engine(sc, NULL); k->c = rkttls_new_engine(cc, "localhost");
+    return k->s && k->c && handshake(k, maxchunk);
+}
+static void link_close(link_t *k) { rkttls_free(k->c); rkttls_free(k->s); free(k->c2s.p); free(k->s2c.p); }
+
+// client -> server -> client, n bytes, random chunks up to maxchunk
+static const char *echo(link_t *k, size_t n, size_t maxchunk) {
+    uint8_t *src = malloc(n), *mid = malloc(n), *got = malloc(n); const char *why = NULL;
+    for (size_t i = 0; i < n; i++) src[i] = (uint8_t)(i * 2654435761u >> 13);
+    size_t sent = 0, at_s = 0, echoed = 0, back = 0;
+    for (long i = 0; back < n; i++) {
+        if (i > 10000000) { why = "no progress"; break; }
+        long r;
+        if (sent < n && (r = rkttls_write(k->c, src + sent, n - sent)) > 0) sent += (size_t)r; else if (sent < n && r == RKTTLS_ERROR) { why = "client write failed"; break; }
+        r = check(k->s, (int)rkttls_read(k->s, mid + at_s, n - at_s)); if (r > 0) at_s += (size_t)r; else if (r == RKTTLS_ERROR || r == RKTTLS_CLOSED) { why = "server read failed"; break; }
+        if (echoed < at_s && (r = rkttls_write(k->s, mid + echoed, at_s - echoed)) > 0) echoed += (size_t)r; else if (echoed < at_s && r == RKTTLS_ERROR) { why = "server write failed"; break; }
+        r = check(k->c, (int)rkttls_read(k->c, got + back, n - back)); if (r > 0) back += (size_t)r; else if (r == RKTTLS_ERROR || r == RKTTLS_CLOSED) { why = "client read failed"; break; }
+        pump(k, maxchunk);
+    }
+    if (!why && memcmp(src, got, n)) why = "echoed data differs";
+    free(src); free(mid); free(got);
+    return why;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 4) { fprintf(stderr, "usage: engine server.crt server.key ca.crt\n"); return 2; }
+    rkttls_ctx *sc = rkttls_ctx_new_server(argv[1], argv[2], "h1"), *cc = rkttls_ctx_new_client(argv[3], 1, "h1"), *cq = rkttls_ctx_new_client(argv[3], 1, "h1");
+    if (rkttls_ctx_error(sc) || rkttls_ctx_error(cc) || rkttls_ctx_error(cq)) { fprintf(stderr, "ctx error\n"); return 2; }
+    rkttls_ctx_set_pq_eager(cq, 1);
+    link_t k; char d[200];
+
+    if (!link_open(&k, sc, cc, 1)) result("handshake, one byte per rkttls_input", rkttls_error_string(k.c)[0] ? rkttls_error_string(k.c) : rkttls_error_string(k.s), NULL);
+    else {
+        snprintf(d, sizeof d, "%s, %s, alpn %s", rkttls_cipher_name(k.c), rkttls_group_name(k.c), rkttls_alpn_selected(k.c));
+        result("handshake, one byte per rkttls_input", NULL, d);
+        const char *why = echo(&k, 64 * 1024, 1);
+        result("64 KiB echo, one byte per rkttls_input", why, NULL);
+        why = echo(&k, 4u << 20, 20000);
+        result("4 MiB echo, chunks of 1..20000 bytes", why, NULL);
+        int r = rkttls_shutdown(k.c), closed = 0;
+        for (int i = 0; i < 1000 && !closed; i++) {
+            pump(&k, 1000);
+            uint8_t x[16]; long g = rkttls_read(k.s, x, sizeof x);
+            if (g == RKTTLS_CLOSED) closed = 1; else if (g == RKTTLS_ERROR || g > 0) break;
+        }
+        result("close_notify", r == RKTTLS_ERROR ? "shutdown failed" : closed ? NULL : "server did not see close_notify", NULL);
+    }
+    link_close(&k);
+
+    if (!link_open(&k, sc, cc, 300)) result("resumed handshake", "handshake failed", NULL);
+    else result("resumed handshake", rkttls_resumed(k.c) ? NULL : "did not resume", NULL);
+    link_close(&k);
+
+    if (!link_open(&k, sc, cq, 700)) result("X25519MLKEM768 handshake", "handshake failed", NULL);
+    else result("X25519MLKEM768 handshake", strcmp(rkttls_group_name(k.c), "X25519MLKEM768") ? "other group negotiated" : NULL, NULL);
+    link_close(&k);
+
+    // a record cut short: the server has sent data, the client gets only part of it, then end of input
+    if (!link_open(&k, sc, cc, 5000)) result("end of input inside a record", "handshake failed", NULL);
+    else {
+        uint8_t msg[100] = { 0 }, x[200]; rkttls_write(k.s, msg, sizeof msg); wire_from(k.s, &k.s2c);
+        rkttls_input(k.c, k.s2c.p, 20); rkttls_input_eof(k.c);
+        long g = RKTTLS_WANT_READ; for (int i = 0; i < 10 && g != RKTTLS_ERROR && g != RKTTLS_CLOSED; i++) g = rkttls_read(k.c, x, sizeof x);
+        result("end of input inside a record", g == RKTTLS_ERROR && strstr(rkttls_error_string(k.c), "EOF inside a record") ? NULL : "not reported as an error", rkttls_error_string(k.c));
+    }
+    link_close(&k);
+
+    // back-pressure: with nothing processed, rkttls_input takes at most two records' worth
+    if (!link_open(&k, sc, cc, 5000)) result("input back-pressure", "handshake failed", NULL);
+    else {
+        static uint8_t big[200000]; long total = 0, t;
+        while ((t = rkttls_input(k.c, big, sizeof big)) > 0) total += t;
+        snprintf(d, sizeof d, "%ld bytes taken before processing", total);
+        result("input back-pressure", total > 0 && total <= 2 * (5 + 16384 + 256) ? NULL : "unbounded input", d);
+    }
+    link_close(&k);
+
+    result("contract: WANT_READ only with an empty output buffer", contract_violations ? "violated" : NULL, NULL);
+    rkttls_ctx_free(sc); rkttls_ctx_free(cc); rkttls_ctx_free(cq);
+    printf("engine: %d/%d cases ok\n", cases - failures, cases);
+    return failures ? 1 : 0;
+}

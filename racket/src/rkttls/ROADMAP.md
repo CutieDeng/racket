@@ -148,7 +148,7 @@ rkttls 是同一协议在 C 里的**第二份实现**。`TLS-REWRITE-PLAN.md` §
 
 ### Phase 2 — 库级 API（2 会话）
 
-1. **缓冲区引擎 API**：核心改为"输入密文字节 → 输出密文字节/明文"的无 I/O 状态机（与 BearSSL 引擎、rustls unbuffered API 同一形态）；现有 fd API 作为其上的便利层。这是 Racket FFI、io_uring、QUIC 共同的前提。
+1. **缓冲区引擎 API**：核心改为"输入密文字节 → 输出密文字节/明文"的无 I/O 状态机（与 BearSSL 引擎、rustls unbuffered API 同一形态）；现有 fd API 作为其上的便利层。这是 Racket FFI、io_uring、QUIC 共同的前提。**已完成（2026-11-11）**，见 INTERFACE-REQUIREMENTS R1。
 2. **配置对象**：套件与组的启用和顺序、签名算法、票据开关、各类上限；构建完成后冻结，可跨线程共享。
 3. **回调**：SNI（动态选证书）、ALPN 选择、证书校验（追加策略或替换）、keylog（SSLKEYLOGFILE 格式）、票据密钥提供者。
 4. **错误模型**：数值错误码 + 发送/收到的告警码 + 文本；无全局状态。

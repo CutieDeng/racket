@@ -99,6 +99,7 @@ struct rkttls_ctx {
 };
 struct rkttls {
     rkttls_ctx *ctx; int fd, is_server, state, done, closed, close_sent, cert_requested, hrr, resumed, in_ku;
+    int engine, in_eof;   // engine mode: no fd; the caller moves ciphertext with rkttls_input / rkttls_output
     char *sni; char sni_recv[256];
     int suite, aead, hash; intptr_t hl, kl;
     buf_t rb, ob, pb, hb, tr; size_t opos;
@@ -213,6 +214,7 @@ void rkttls_counters(uint64_t out[6]) {
 #define SEND_FLAGS 0
 #endif
 static int flush_out(rkttls *t) {
+    if (t->engine) return t->opos < t->ob.n ? RKTTLS_WANT_WRITE : RKTTLS_OK;   // output waits for rkttls_output
     while (t->opos < t->ob.n) {
         ssize_t w = send(t->fd, t->ob.p + t->opos, t->ob.n - t->opos, SEND_FLAGS); int e = errno; count(&g_sends, 1);
         if (w > 0) { t->opos += (size_t)w; count(&g_send_bytes, (uint64_t)w); continue; }
@@ -223,6 +225,7 @@ static int flush_out(rkttls *t) {
     t->ob.n = 0; t->opos = 0; return RKTTLS_OK;
 }
 static int fill_in(rkttls *t) {
+    if (t->engine) return t->in_eof ? RKTTLS_CLOSED : RKTTLS_WANT_READ;   // input arrives through rkttls_input
     if (!buf_reserve(&t->rb, 4096)) { if (!t->err[0]) snprintf(t->err, sizeof t->err, "out of memory"); t->state = S_ERROR; return RKTTLS_ERROR; }
     ssize_t r = recv(t->fd, t->rb.p + t->rb.n, t->rb.cap - t->rb.n, 0); int e = errno; count(&g_recvs, 1);
     if (r > 0) { t->rb.n += (size_t)r; count(&g_recv_bytes, (uint64_t)r); return RKTTLS_OK; }
@@ -977,7 +980,8 @@ long rkttls_read(rkttls *t, void *buf, size_t n) {
         int r = recv_record(t);
         if (r == RKTTLS_OK) { if (t->hb.n && (r = process_post_hs(t)) != RKTTLS_OK) return r; if (t->state == S_ERROR) return RKTTLS_ERROR; if (t->ob.n) { r = flush_out(t); if (r == RKTTLS_ERROR) return r; } continue; }
         if (r == RKTTLS_WANT_READ) {
-            if (t->ob.n) { r = flush_out(t); if (r == RKTTLS_ERROR) return r; }
+            // engine mode: WANT_READ only with an empty output buffer, so pending output is reported first
+            if (t->ob.n) { r = flush_out(t); if (r == RKTTLS_ERROR || (t->engine && r == RKTTLS_WANT_WRITE)) return r; }
             r = fill_in(t);
             if (r == RKTTLS_OK) continue;
             if (r == RKTTLS_CLOSED) { if (t->rb.n == 0) { t->closed = 1; return RKTTLS_CLOSED; } snprintf(t->err, sizeof t->err, "EOF inside a record"); return RKTTLS_ERROR; }
@@ -1001,6 +1005,36 @@ int rkttls_shutdown(rkttls *t) {
     if (t->state == S_ERROR) return RKTTLS_ERROR;
     if (!t->close_sent) { t->close_sent = 1; send_alert(t, 1, A_CLOSE_NOTIFY); }
     return flush_out(t);
+}
+
+// ---------------------------------------------------------------- engine mode (INTERFACE-REQUIREMENTS R1)
+// The same connection object without an fd: flush_out and fill_in above do no I/O, and the caller
+// moves ciphertext. rkttls_input only copies (all protocol work happens in handshake/read/write),
+// and buffers at most MAX_INPUT_BUFFERED bytes, so every call does bounded work.
+#define MAX_INPUT_BUFFERED (2 * MAX_REC)
+rkttls *rkttls_new_engine(rkttls_ctx *ctx, const char *sni) {
+    rkttls *t = rkttls_new(ctx, -1, sni);
+    if (t) t->engine = 1;
+    return t;
+}
+long rkttls_input(rkttls *t, const void *buf, size_t n) {
+    if (!t->engine || t->state == S_ERROR) return RKTTLS_ERROR;
+    if (t->in_eof) return 0;
+    size_t room = t->rb.n < MAX_INPUT_BUFFERED ? MAX_INPUT_BUFFERED - t->rb.n : 0, k = n < room ? n : room;
+    if (k == 0) return 0;
+    if (!buf_reserve(&t->rb, k)) return record_nomem(t);
+    memcpy(t->rb.p + t->rb.n, buf, k); t->rb.n += k; count(&g_recv_bytes, k);
+    return (long)k;
+}
+void rkttls_input_eof(rkttls *t) { t->in_eof = 1; }
+size_t rkttls_output_pending(const rkttls *t) { return t->ob.n - t->opos; }
+long rkttls_output(rkttls *t, void *buf, size_t n) {
+    if (!t->engine) return RKTTLS_ERROR;
+    size_t k = t->ob.n - t->opos; if (k > n) k = n;
+    if (k) { memcpy(buf, t->ob.p + t->opos, k); t->opos += k; count(&g_send_bytes, k); }
+    if (t->opos == t->ob.n) t->ob.n = t->opos = 0;
+    else if (t->opos > t->ob.cap / 2) { buf_consume(&t->ob, t->opos); t->opos = 0; }
+    return (long)k;
 }
 
 // ---------------------------------------------------------------- self test
