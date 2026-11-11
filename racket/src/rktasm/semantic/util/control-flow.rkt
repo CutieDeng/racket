@@ -724,7 +724,7 @@
      (define block-starts (compute-block-starts instructions label-positions))
 
      (define-values (g blocks id->label label->id vid->bbid bbid->vid entry next-bb)
-       (create-blocks-with-graph instructions label-positions block-starts start-bb-id))
+       (create-blocks-with-graph fn-name instructions label-positions block-starts start-bb-id))
 
      (define g-connected
        (connect-edges g instructions block-starts bbid->vid label->id))
@@ -784,7 +784,7 @@
 
 ;; 创建块和图
 ;; 返回: (values graph blocks id->label label->id vid->bbid bbid->vid entry next-bb-id)
-(define (create-blocks-with-graph instructions label-positions block-starts start-bb-id)
+(define (create-blocks-with-graph fn-name instructions label-positions block-starts start-bb-id)
   (define n-instructions (pvector-length instructions))
 
   (define pos-to-labels
@@ -792,10 +792,17 @@
               ([(name pos) (in-hash label-positions)])
       (hash-update h pos (lambda (labels) (cons name labels)) '())))
 
+  ;; 块的主标签 (发射时唯一输出的标签, 同位置的其它标签都是它的别名) 取排序后的第一个。
+  ;; 函数名标签排在最后: 它由函数头的函数符号代表, 发射时不再输出 L<func>$<func>,
+  ;; 所以入口处与它同位置的用户标签 (如 `a:` 后的 `b_loop:`) 要作主标签, 否则
+  ;; 对用户标签的引用会落到从不输出的 L<func>$<func> 上
   (define (sort-labels labels)
     (sort labels
           (lambda (a b)
-            (string<? (symbol->string a) (symbol->string b)))))
+            (cond
+              [(eq? a fn-name) #f]
+              [(eq? b fn-name) #t]
+              [else (string<? (symbol->string a) (symbol->string b))]))))
 
   (for/fold ([g graph-empty]
              [blocks intmap-empty]

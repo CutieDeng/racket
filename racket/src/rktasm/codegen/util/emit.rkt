@@ -1109,7 +1109,8 @@
 ;; for a block. This keeps inline-expanded call-site labels branchable.
 (define current-function-label-aliases (make-parameter (hash)))
 
-;; 被合并到函数名的标签集合 (当 merge-colocated-labels? 启用时使用)
+;; 引用时输出函数符号的标签集合: 入口块主标签为函数名时即它, merge-colocated-labels?
+;; 启用时为入口块主标签 (见 codegen/component/emit.rkt)
 (define merged-labels (make-parameter (set)))
 
 ;; 局部标签名到唯一 ID 的映射 (用于处理转换后可能重名的情况)
