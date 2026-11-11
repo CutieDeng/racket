@@ -97,6 +97,12 @@ ASM
      (define cfg (build-cfg items))
      (check-equal? (cfg-get-info cfg 'module-items '()) '()))
 
+   ;; 评审 2 V-5: 寄存器名写在标号位置, 原先输出 cbz x0, b1 而 b1: 改名成 Lf$b1 (未定义符号)
+   (test-case "register names at label positions are rejected"
+     (for ([line (in-list '("cbz x0, b1" "b B1" "adr x1, d2" "tbz x0, #3, h4" "ldr x0, s1"))])
+       (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\n" line))) 1 line))
+     (check-equal? (parse-results-error-count (parse-gnu "f:\n    cbz x0, done\ndone:\n    ret\n")) 0))
+
    (test-case "parse-file accepts GNU source explicitly"
      (define results (parse-file gnu-basic-fixture #:syntax 'gnu #:validate? #t))
      (check-equal? (parse-results-error-count results) 0)

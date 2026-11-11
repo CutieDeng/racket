@@ -225,15 +225,25 @@
      (parse-result item (ast-srcloc item) #f #f)]
     [(ast-ins? item)
      (define-values (ins bad-labels) (architectural-names/labels (current-grammar) item))
-     (if (and validate? (pair? bad-labels))
-         (parse-result ins
-                       (ast-srcloc ins)
-                       #f
-                       (parse-error (format "寄存器位置上是符号 ~a (不是寄存器名)"
-                                            (string-join (map ~a bad-labels) ", "))
-                                    (ast-srcloc ins)
-                                    'validation))
-         (parse-instruction-item ins validate? text))]
+     (define bad-regs (if validate? (register-names-at-labels (current-grammar) ins) '()))
+     (cond
+       [(and validate? (pair? bad-labels))
+        (parse-result ins
+                      (ast-srcloc ins)
+                      #f
+                      (parse-error (format "寄存器位置上是符号 ~a (不是寄存器名)"
+                                           (string-join (map ~a bad-labels) ", "))
+                                   (ast-srcloc ins)
+                                   'validation))]
+       [(pair? bad-regs)
+        (parse-result ins
+                      (ast-srcloc ins)
+                      #f
+                      (parse-error (format "标号位置上是寄存器名 ~a (标号不能取寄存器名; clang 拒)"
+                                           (string-join bad-regs ", "))
+                                   (ast-srcloc ins)
+                                   'validation))]
+       [else (parse-instruction-item ins validate? text)])]
     [else
      (error 'parse-ast-item "期待 AST 指令或元语法指令，得到: ~a" item)]))
 

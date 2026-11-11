@@ -173,7 +173,12 @@
      (define-values (ins3 bad3)
        (architectural-names/labels g (ast-ins 'b #f (list (lbl 'done)) no-srcloc)))
      (check-equal? bad3 '())
-     (check-true (ast-label? (car (ast-ins-operands ins3)))))
+     (check-true (ast-label? (car (ast-ins-operands ins3))))
+     ;; 反过来: <label> 位置上的寄存器 (cbz x0, b1; 评审 2 V-5), 正常的不报
+     (check-equal? (register-names-at-labels g (ast-ins 'cbz #f (list (reg 'x 0) (reg 'b 1)) no-srcloc)) '("b1"))
+     (check-equal? (register-names-at-labels g (ast-ins 'adr #f (list (reg 'x 1) (reg 'd 2)) no-srcloc)) '("d2"))
+     (check-equal? (register-names-at-labels g (ast-ins 'cbz #f (list (reg 'x 0) (lbl 'done)) no-srcloc)) '())
+     (check-equal? (register-names-at-labels g (ast-ins 'add #f (list (reg 'x 0) (reg 'x 1) (reg 'x 2)) no-srcloc)) '()))
 
    (test-case "拒"
      (for ([l (list "add x0, x1, #4096, lsl #12" "and x0, x1, #0" "xtn2 v0.8b, v1.8h"

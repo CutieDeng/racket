@@ -201,6 +201,13 @@
                          "\n"))
          base-msg)]
 
+    ;; 前端在校验之前报的 (寄存器位置上的符号、标号位置上的寄存器名; 没有校验结果。原先落到
+    ;; 下面, 只显示 "未知错误")
+    [err
+     (if ins
+         (format "~a: ~a: ~a" (format-srcloc loc) (ast->string ins) (parse-error-message err))
+         (format "~a: ~a" (format-srcloc loc) (parse-error-message err)))]
+
     [else
      (format "~a: 未知错误" (format-srcloc loc))]))
 
