@@ -49,10 +49,29 @@
 (define current-semantic-branch-info-impl (make-parameter #f))
 (define (semantic-branch-info-impl-of who)
   (or (current-semantic-branch-info-impl)
-      (error who "no implementation installed for semantic/component/branch-info.rkt (require driver/wiring.rkt)")))
-(define (branch-instruction? a0) ((semantic-branch-info-impl-branch-instruction? (semantic-branch-info-impl-of 'branch-instruction?)) a0))
-(define (call-instruction? a0) ((semantic-branch-info-impl-call-instruction? (semantic-branch-info-impl-of 'call-instruction?)) a0))
-(define (conditional-branch? a0) ((semantic-branch-info-impl-conditional-branch? (semantic-branch-info-impl-of 'conditional-branch?)) a0))
-(define (extract-branch-target a0) ((semantic-branch-info-impl-extract-branch-target (semantic-branch-info-impl-of 'extract-branch-target)) a0))
-(define (return-instruction? a0) ((semantic-branch-info-impl-return-instruction? (semantic-branch-info-impl-of 'return-instruction?)) a0))
-(define (unconditional-branch? a0) ((semantic-branch-info-impl-unconditional-branch? (semantic-branch-info-impl-of 'unconditional-branch?)) a0))
+      (error who "no implementation installed for ~a (require driver/wiring.rkt)"
+             "semantic/component/branch-info.rkt")))
+(define (branch-instruction? a0)
+  ((semantic-branch-info-impl-branch-instruction?
+    (semantic-branch-info-impl-of 'branch-instruction?))
+   a0))
+(define (call-instruction? a0)
+  ((semantic-branch-info-impl-call-instruction?
+    (semantic-branch-info-impl-of 'call-instruction?))
+   a0))
+(define (conditional-branch? a0)
+  ((semantic-branch-info-impl-conditional-branch?
+    (semantic-branch-info-impl-of 'conditional-branch?))
+   a0))
+(define (extract-branch-target a0)
+  ((semantic-branch-info-impl-extract-branch-target
+    (semantic-branch-info-impl-of 'extract-branch-target))
+   a0))
+(define (return-instruction? a0)
+  ((semantic-branch-info-impl-return-instruction?
+    (semantic-branch-info-impl-of 'return-instruction?))
+   a0))
+(define (unconditional-branch? a0)
+  ((semantic-branch-info-impl-unconditional-branch?
+    (semantic-branch-info-impl-of 'unconditional-branch?))
+   a0))

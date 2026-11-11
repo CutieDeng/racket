@@ -8,7 +8,7 @@
 ;; target-type: direct | indirect
 ;; condition-source: #f | suffix | register | bit
 ;;
-;; 生成命令: racket semantic/gen-branch-patterns.rkt
+;; 生成命令: racket driver/gen-branch-patterns.rkt
 ;;
 
 ;; 无条件直接跳转

@@ -1274,5 +1274,9 @@
 (define current-parser-gnu-parser-impl (make-parameter #f))
 (define (parser-gnu-parser-impl-of who)
   (or (current-parser-gnu-parser-impl)
-      (error who "no implementation installed for parser/component/gnu-parser.rkt (require driver/wiring.rkt)")))
-(define (parse-gnu-line/state a0 a1 a2 a3) ((parser-gnu-parser-impl-parse-gnu-line/state (parser-gnu-parser-impl-of 'parse-gnu-line/state)) a0 a1 a2 a3))
+      (error who "no implementation installed for ~a (require driver/wiring.rkt)"
+             "parser/component/gnu-parser.rkt")))
+(define (parse-gnu-line/state a0 a1 a2 a3)
+  ((parser-gnu-parser-impl-parse-gnu-line/state
+    (parser-gnu-parser-impl-of 'parse-gnu-line/state))
+   a0 a1 a2 a3))

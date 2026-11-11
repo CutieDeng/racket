@@ -1,7 +1,7 @@
 #lang racket
 
 ;; ============================================================
-;; semantic/control-flow.rkt - 控制流分析 (MultiGraph 版)
+;; semantic/util/control-flow.rkt - 控制流分析 (MultiGraph 版)
 ;; ============================================================
 ;;
 ;; 使用 core 持久化数据结构 (原 vendor cutie-ftree, 已吸收进 core)：

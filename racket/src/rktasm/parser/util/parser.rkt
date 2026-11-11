@@ -560,5 +560,9 @@
 (define current-parser-parser-impl (make-parameter #f))
 (define (parser-parser-impl-of who)
   (or (current-parser-parser-impl)
-      (error who "no implementation installed for parser/component/parser.rkt (require driver/wiring.rkt)")))
-(define (parse-directive/stx a0) ((parser-parser-impl-parse-directive/stx (parser-parser-impl-of 'parse-directive/stx)) a0))
+      (error who "no implementation installed for ~a (require driver/wiring.rkt)"
+             "parser/component/parser.rkt")))
+(define (parse-directive/stx a0)
+  ((parser-parser-impl-parse-directive/stx
+    (parser-parser-impl-of 'parse-directive/stx))
+   a0))

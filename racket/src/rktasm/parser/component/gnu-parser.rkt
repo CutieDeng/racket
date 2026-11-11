@@ -1,12 +1,12 @@
 #lang racket
 
 ;; ============================================================
-;; parser/gnu-parser.rkt - GNU-ish AArch64 frontend
+;; parser/component/gnu-parser.rkt - GNU-ish AArch64 frontend
 ;; ============================================================
 ;;
 ;; This parser is deliberately thin: it accepts traditional assembly syntax
 ;; and lowers it into the existing AST. All semantic checks still flow through
-;; syntax/validator.rkt and the shared CFG/regalloc pipeline.
+;; syntax/component/validator.rkt and the shared CFG/regalloc pipeline.
 
 (require "../util/gnu-parser.rkt")   ; 纯定义 (P2b)
 (require "../util/ast.rkt"

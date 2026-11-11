@@ -36,5 +36,9 @@
 (define current-syntax-loader-impl (make-parameter #f))
 (define (syntax-loader-impl-of who)
   (or (current-syntax-loader-impl)
-      (error who "no implementation installed for syntax/component/extract/loader.rkt (require driver/wiring.rkt)")))
-(define (read-instructions-json a0) ((syntax-loader-impl-read-instructions-json (syntax-loader-impl-of 'read-instructions-json)) a0))
+      (error who "no implementation installed for ~a (require driver/wiring.rkt)"
+             "syntax/component/extract/loader.rkt")))
+(define (read-instructions-json a0)
+  ((syntax-loader-impl-read-instructions-json
+    (syntax-loader-impl-of 'read-instructions-json))
+   a0))

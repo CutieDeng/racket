@@ -6,7 +6,7 @@
          "../syntax/component/alias.rkt")
 
 ;; ============================================================
-;; syntax/alias.rkt 单元测试
+;; syntax/component/alias.rkt 单元测试
 ;; ============================================================
 
 (define alias-tests

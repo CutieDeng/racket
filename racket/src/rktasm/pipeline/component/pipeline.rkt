@@ -1,7 +1,7 @@
 #lang racket
 
 ;; ============================================================
-;; pipeline/pipeline.rkt - 代码变换流水线
+;; pipeline/component/pipeline.rkt - 代码变换流水线
 ;; ============================================================
 
 (require "../util/pipeline.rkt")   ; 纯定义 (P2b)

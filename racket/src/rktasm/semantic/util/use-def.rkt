@@ -432,5 +432,9 @@
 (define current-semantic-use-def-impl (make-parameter #f))
 (define (semantic-use-def-impl-of who)
   (or (current-semantic-use-def-impl)
-      (error who "no implementation installed for semantic/component/use-def.rkt (require driver/wiring.rkt)")))
-(define (extract-use-def a0) ((semantic-use-def-impl-extract-use-def (semantic-use-def-impl-of 'extract-use-def)) a0))
+      (error who "no implementation installed for ~a (require driver/wiring.rkt)"
+             "semantic/component/use-def.rkt")))
+(define (extract-use-def a0)
+  ((semantic-use-def-impl-extract-use-def
+    (semantic-use-def-impl-of 'extract-use-def))
+   a0))

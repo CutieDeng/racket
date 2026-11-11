@@ -1,7 +1,7 @@
 #lang racket
 
 ;; ============================================================
-;; pipeline/regalloc/liveness.rkt - 活跃变量分析
+;; pipeline/util/regalloc/liveness.rkt - 活跃变量分析
 ;; ============================================================
 
 (require "abi-reads.rkt"

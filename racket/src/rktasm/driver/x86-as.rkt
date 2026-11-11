@@ -1,7 +1,7 @@
 #lang racket/base
 (require "wiring-x86.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 ;; rktasm/x86 driver: parse -> validate against the XED-derived spec -> emit GAS Intel .S
-;;   racket as.rkt [-o out.S] [--roundtrip] [--dump-usedef] in.asm
+;;   racket driver/x86-as.rkt [-o out.S] [--roundtrip] [--dump-usedef] in.asm
 ;; --roundtrip assembles the output for x86_64-linux with clang (no execution) and
 ;; checks that llvm-objdump reads back the same mnemonic sequence.
 (require racket/cmdline racket/string racket/list racket/match racket/port racket/system racket/file racket/path

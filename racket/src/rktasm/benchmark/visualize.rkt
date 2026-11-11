@@ -1,6 +1,6 @@
 #lang racket
 
-;; visualize.rkt - SHA1 benchmark visualization
+;; benchmark/visualize.rkt - SHA1 benchmark visualization
 ;; 读取 JSON 结果，输出文本图表
 
 (require json)

@@ -1,7 +1,7 @@
 #lang racket
 
 ;; ============================================================
-;; syntax/memory-operand.rkt - 内存操作数的校验 (纯)
+;; syntax/util/memory-operand.rkt - 内存操作数的校验 (纯)
 ;; ============================================================
 ;;
 ;; 1. template-operands: 解析器把 [Xn, #imm]! 与 [Xn], #imm 各作一个 ast-mem

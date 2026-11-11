@@ -426,8 +426,15 @@
 (define current-pipeline-abi-impl (make-parameter #f))
 (define (pipeline-abi-impl-of who)
   (or (current-pipeline-abi-impl)
-      (error who "no implementation installed for pipeline/component/regalloc/abi.rkt (require driver/wiring.rkt)")))
+      (error who "no implementation installed for ~a (require driver/wiring.rkt)"
+             "pipeline/component/regalloc/abi.rkt")))
 (define (abi->effect a0) ((pipeline-abi-impl-abi->effect (pipeline-abi-impl-of 'abi->effect)) a0))
-(define (abi-color->reg a0 a1 a2) ((pipeline-abi-impl-abi-color->reg (pipeline-abi-impl-of 'abi-color->reg)) a0 a1 a2))
-(define (abi-reg->color a0 a1 a2) ((pipeline-abi-impl-abi-reg->color (pipeline-abi-impl-of 'abi-reg->color)) a0 a1 a2))
+(define (abi-color->reg a0 a1 a2)
+  ((pipeline-abi-impl-abi-color->reg
+    (pipeline-abi-impl-of 'abi-color->reg))
+   a0 a1 a2))
+(define (abi-reg->color a0 a1 a2)
+  ((pipeline-abi-impl-abi-reg->color
+    (pipeline-abi-impl-of 'abi-reg->color))
+   a0 a1 a2))
 (define (abi<=? a0 a1) ((pipeline-abi-impl-abi<=? (pipeline-abi-impl-of 'abi<=?)) a0 a1))

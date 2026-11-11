@@ -1,5 +1,5 @@
 #lang racket/base
-;; x86/macro.rkt — parameterised text macros for the x86 kernel DSL, expanded before the
+;; x86/util/macro.rkt — parameterised text macros for the x86 kernel DSL, expanded before the
 ;; shared .for unrolling (so a macro body may contain .for, and a .for body may invoke a
 ;; macro with ${expr} arguments, which the unroll pass then evaluates).
 ;;

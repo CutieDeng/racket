@@ -12,7 +12,7 @@
   (simplify-path (build-path (syntax-source #'here) 'up 'up)))
 
 ;; ============================================================
-;; syntax/validator.rkt 单元测试
+;; syntax/component/validator.rkt 单元测试
 ;; ============================================================
 
 ;; 辅助: 构造 AST 指令

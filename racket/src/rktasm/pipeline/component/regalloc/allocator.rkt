@@ -3,7 +3,7 @@
 (require "../../util/regalloc/allocator.rkt")   ; 纯定义 (P2b)
 
 ;; ============================================================
-;; pipeline/regalloc/allocator.rkt - 图着色寄存器分配
+;; pipeline/component/regalloc/allocator.rkt - 图着色寄存器分配
 ;; ============================================================
 ;;
 ;; Chaitin-Briggs 算法（适配 class-ig 单类干涉图）

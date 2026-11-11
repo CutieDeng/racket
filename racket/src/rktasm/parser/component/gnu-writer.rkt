@@ -1,7 +1,7 @@
 #lang racket/base
 
 ;; ============================================================
-;; parser/gnu-writer.rkt - gnu-parser 的逆: AST → GNU 前端 .asm 文本
+;; parser/component/gnu-writer.rkt - gnu-parser 的逆: AST → GNU 前端 .asm 文本
 ;; ============================================================
 ;;
 ;; 为内核发射器 (rktcrypto Phase F "生成器 asmp 化") 服务: 发射器用本模块的

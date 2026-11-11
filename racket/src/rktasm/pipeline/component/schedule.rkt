@@ -4,7 +4,7 @@
 (require (only-in "../../semantic/util/branch-info.rkt" call-instruction?))
 
 ;; ============================================================
-;; pipeline/schedule.rkt - 操作级压力感知列表调度器
+;; pipeline/component/schedule.rkt - 操作级压力感知列表调度器
 ;; ============================================================
 ;;
 ;; 规格见 docs/operation-scheduler-spec.md。

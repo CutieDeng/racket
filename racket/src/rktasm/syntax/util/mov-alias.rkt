@@ -1,7 +1,7 @@
 #lang racket
 
 ;; ============================================================
-;; syntax/mov-alias.rkt - mov 立即数别名
+;; syntax/util/mov-alias.rkt - mov 立即数别名
 ;; ============================================================
 ;;
 ;; mov Xd/Wd, #imm 由汇编器在 MOVZ/MOVN/ORR 间选编码, mov Zd.T, #imm 在 DUP/

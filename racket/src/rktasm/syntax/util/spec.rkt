@@ -111,7 +111,8 @@
 (define current-syntax-spec-impl (make-parameter #f))
 (define (syntax-spec-impl-of who)
   (or (current-syntax-spec-impl)
-      (error who "no implementation installed for syntax/component/spec.rkt (require driver/wiring.rkt)")))
+      (error who "no implementation installed for ~a (require driver/wiring.rkt)"
+             "syntax/component/spec.rkt")))
 (define (clear-all-caches!)
   ((syntax-spec-impl-clear-all-caches! (syntax-spec-impl-of 'clear-all-caches!))))
 (define (get-constraint-db)
@@ -127,10 +128,28 @@
 (define (get-operand-table-db)
   ((syntax-spec-impl-get-operand-table-db (syntax-spec-impl-of 'get-operand-table-db))))
 (define (get-spec-db) ((syntax-spec-impl-get-spec-db (syntax-spec-impl-of 'get-spec-db))))
-(define (layer2->layer1/cached a0) ((syntax-spec-impl-layer2->layer1/cached (syntax-spec-impl-of 'layer2->layer1/cached)) a0))
-(define (lookup-by-mnemonic a0) ((syntax-spec-impl-lookup-by-mnemonic (syntax-spec-impl-of 'lookup-by-mnemonic)) a0))
-(define (lookup-encodings a0 a1 a2) ((syntax-spec-impl-lookup-encodings (syntax-spec-impl-of 'lookup-encodings)) a0 a1 a2))
-(define (lookup-layer1-classes a0) ((syntax-spec-impl-lookup-layer1-classes (syntax-spec-impl-of 'lookup-layer1-classes)) a0))
-(define (lookup-layer2-sigs a0 a1) ((syntax-spec-impl-lookup-layer2-sigs (syntax-spec-impl-of 'lookup-layer2-sigs)) a0 a1))
+(define (layer2->layer1/cached a0)
+  ((syntax-spec-impl-layer2->layer1/cached
+    (syntax-spec-impl-of 'layer2->layer1/cached))
+   a0))
+(define (lookup-by-mnemonic a0)
+  ((syntax-spec-impl-lookup-by-mnemonic
+    (syntax-spec-impl-of 'lookup-by-mnemonic))
+   a0))
+(define (lookup-encodings a0 a1 a2)
+  ((syntax-spec-impl-lookup-encodings
+    (syntax-spec-impl-of 'lookup-encodings))
+   a0 a1 a2))
+(define (lookup-layer1-classes a0)
+  ((syntax-spec-impl-lookup-layer1-classes
+    (syntax-spec-impl-of 'lookup-layer1-classes))
+   a0))
+(define (lookup-layer2-sigs a0 a1)
+  ((syntax-spec-impl-lookup-layer2-sigs
+    (syntax-spec-impl-of 'lookup-layer2-sigs))
+   a0 a1))
 (define (preload-all!) ((syntax-spec-impl-preload-all! (syntax-spec-impl-of 'preload-all!))))
-(define (template->layer2/cached a0) ((syntax-spec-impl-template->layer2/cached (syntax-spec-impl-of 'template->layer2/cached)) a0))
+(define (template->layer2/cached a0)
+  ((syntax-spec-impl-template->layer2/cached
+    (syntax-spec-impl-of 'template->layer2/cached))
+   a0))

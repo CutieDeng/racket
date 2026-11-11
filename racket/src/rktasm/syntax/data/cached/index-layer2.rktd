@@ -1,5 +1,5 @@
 ;; Layer2 索引: (mnemonic layer1-class) -> (signatures ...)
-;; 生成命令: racket syntax/gen-cached.rkt
+;; 生成命令: racket driver/gen-cached.rkt
 
 ((swppal c2m) ((gpr-64 gpr-64 memory)))
 ((stfmaxnm c1m) ((simd-scalar memory)))

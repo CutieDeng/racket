@@ -3,7 +3,7 @@
 (require "../../util/regalloc/abi-config.rkt")   ; 纯定义 (P2b)
 
 ;; ============================================================
-;; pipeline/regalloc/abi-config.rkt - ABI 配置加载
+;; pipeline/component/regalloc/abi-config.rkt - ABI 配置加载
 ;; ============================================================
 ;;
 ;; 从配置文件加载 ABI 定义，支持命名 ABI

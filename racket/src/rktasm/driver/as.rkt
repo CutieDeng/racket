@@ -3,7 +3,7 @@
 (require "wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; ============================================================
-;; cli/as.rkt - 完整汇编器 CLI
+;; driver/as.rkt - 完整汇编器 CLI (入口垫片 cli/as.rkt)
 ;; ============================================================
 ;;
 ;; 用法: racket cli/as.rkt [options] <input-file>

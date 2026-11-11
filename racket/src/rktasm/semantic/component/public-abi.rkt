@@ -1,7 +1,7 @@
 #lang racket
 
 ;; ============================================================
-;; semantic/public-abi.rkt - public ABI profile checks
+;; semantic/component/public-abi.rkt - public ABI profile checks
 ;; ============================================================
 ;;
 ;; Public profiles describe what external callers observe. Internal ABI names

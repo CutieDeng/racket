@@ -1,7 +1,7 @@
 #lang racket
 
 ;; ============================================================
-;; pipeline/regalloc/rewriter.rkt - 指令重写
+;; pipeline/util/regalloc/rewriter.rkt - 指令重写
 ;; ============================================================
 
 (require "../../../semantic/util/control-flow.rkt"

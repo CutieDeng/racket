@@ -1,5 +1,5 @@
 ;; asmp 调度器微架构模型：Apple M 近似（默认模型）。
-;; 与 pipeline/sched-model.rkt 的内置 apple-m 逐值一致；改此文件即改调度模型，
+;; 与 pipeline/component/sched-model.rkt 的内置 apple-m 逐值一致；改此文件即改调度模型，
 ;; 或复制为 data/<name>.rktd 后用 --sched-model <name> / ASMP_SCHED_MODEL 选择。
 ;; 延迟单位 = 周期；端口容量 = 每周期该类端口可发射条数。
 ((name . apple-m)

@@ -10,7 +10,7 @@
          "../semantic/component/use-def.rkt")
 
 ;; ============================================================
-;; semantic/use-def.rkt 单元测试
+;; semantic/component/use-def.rkt 单元测试
 ;; ============================================================
 
 (define (reg kind id) (ast-reg kind id #f #f #f #f no-srcloc))

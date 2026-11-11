@@ -181,6 +181,13 @@
 (define current-pipeline-abi-config-impl (make-parameter #f))
 (define (pipeline-abi-config-impl-of who)
   (or (current-pipeline-abi-config-impl)
-      (error who "no implementation installed for pipeline/component/regalloc/abi-config.rkt (require driver/wiring.rkt)")))
-(define (get-abi-by-name a0) ((pipeline-abi-config-impl-get-abi-by-name (pipeline-abi-config-impl-of 'get-abi-by-name)) a0))
-(define (load-abi-config . args) (apply (pipeline-abi-config-impl-load-abi-config (pipeline-abi-config-impl-of 'load-abi-config)) args))
+      (error who "no implementation installed for ~a (require driver/wiring.rkt)"
+             "pipeline/component/regalloc/abi-config.rkt")))
+(define (get-abi-by-name a0)
+  ((pipeline-abi-config-impl-get-abi-by-name
+    (pipeline-abi-config-impl-of 'get-abi-by-name))
+   a0))
+(define (load-abi-config . args)
+  (apply (pipeline-abi-config-impl-load-abi-config
+          (pipeline-abi-config-impl-of 'load-abi-config))
+         args))

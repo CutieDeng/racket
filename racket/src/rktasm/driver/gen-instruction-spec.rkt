@@ -7,7 +7,7 @@
 ;; 从 MRS JSON 提取指令规范 - 唯一的核心数据生成器
 ;; ============================================================
 ;;
-;; 生成: data/generated/instruction-spec.rktd
+;; 生成: syntax/data/generated/instruction-spec.rktd
 
 (require "../syntax/component/extract/loader.rkt"
          "../syntax/util/extract/syntax-variant.rkt"

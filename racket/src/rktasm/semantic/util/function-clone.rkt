@@ -1,7 +1,7 @@
 #lang racket
 
 ;; ============================================================
-;; semantic/function-clone.rkt - CFG-level function clone support
+;; semantic/util/function-clone.rkt - CFG-level function clone support
 ;; ============================================================
 ;;
 ;; A clone is a new concrete function body/linkage symbol that still belongs

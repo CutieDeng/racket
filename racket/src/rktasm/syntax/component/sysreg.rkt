@@ -1,7 +1,7 @@
 #lang racket
 
 ;; ============================================================
-;; sysreg.rkt — 具名 AArch64 系统寄存器表(运行时消费端)
+;; syntax/component/sysreg.rkt — 具名 AArch64 系统寄存器表(运行时消费端)
 ;;
 ;; 加载 data/generated/sysreg-table.rktd(由 driver/gen-sysreg-table.rkt 生成),
 ;; 提供:

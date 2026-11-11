@@ -1,7 +1,7 @@
 #lang racket
 
 ;; ============================================================
-;; syntax/spec-entry.rkt - instruction-spec.rktd 条目的数据模型 (纯)
+;; syntax/util/spec-entry.rkt - instruction-spec.rktd 条目的数据模型 (纯)
 ;; ============================================================
 ;;
 ;; 条目: (enc-id mnemonic template constraints operand-fields operand-table)

@@ -1,7 +1,7 @@
 #lang racket/base
 
 ;; ============================================================
-;; pipeline/sched-model.rkt - 调度器微架构模型（延迟/端口表外置）
+;; pipeline/component/sched-model.rkt - 调度器微架构模型（延迟/端口表外置）
 ;; ============================================================
 ;;
 ;; 兑现 docs/operation-scheduler-spec.md 的承诺：延迟与端口模型不再硬编码

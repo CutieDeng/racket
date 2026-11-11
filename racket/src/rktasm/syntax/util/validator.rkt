@@ -829,7 +829,17 @@
 (define current-syntax-validator-impl (make-parameter #f))
 (define (syntax-validator-impl-of who)
   (or (current-syntax-validator-impl)
-      (error who "no implementation installed for syntax/component/validator.rkt (require driver/wiring.rkt)")))
-(define (mrs-accepts-line? a0) ((syntax-validator-impl-mrs-accepts-line? (syntax-validator-impl-of 'mrs-accepts-line?)) a0))
-(define (validate-instruction a0) ((syntax-validator-impl-validate-instruction (syntax-validator-impl-of 'validate-instruction)) a0))
-(define (validate-instruction/text a0 a1) ((syntax-validator-impl-validate-instruction/text (syntax-validator-impl-of 'validate-instruction/text)) a0 a1))
+      (error who "no implementation installed for ~a (require driver/wiring.rkt)"
+             "syntax/component/validator.rkt")))
+(define (mrs-accepts-line? a0)
+  ((syntax-validator-impl-mrs-accepts-line?
+    (syntax-validator-impl-of 'mrs-accepts-line?))
+   a0))
+(define (validate-instruction a0)
+  ((syntax-validator-impl-validate-instruction
+    (syntax-validator-impl-of 'validate-instruction))
+   a0))
+(define (validate-instruction/text a0 a1)
+  ((syntax-validator-impl-validate-instruction/text
+    (syntax-validator-impl-of 'validate-instruction/text))
+   a0 a1))

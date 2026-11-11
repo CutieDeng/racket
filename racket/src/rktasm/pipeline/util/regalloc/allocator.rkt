@@ -158,16 +158,28 @@
 (define current-pipeline-allocator-impl (make-parameter #f))
 (define (pipeline-allocator-impl-of who)
   (or (current-pipeline-allocator-impl)
-      (error who "no implementation installed for pipeline/component/regalloc/allocator.rkt (require driver/wiring.rkt)")))
+      (error who "no implementation installed for ~a (require driver/wiring.rkt)"
+             "pipeline/component/regalloc/allocator.rkt")))
 ;; 带关键字的转发: 签名与实现相同 (没给的关键字不传, 缺省值只在实现里); 原先
 ;; make-keyword-procedure + keyword-apply 收任意参数, 每次调用多一层 (评审 1 R4-6)
 (define absent (string->uninterned-symbol "absent"))
 (define (allocate-all-registers mig #:abi [abi absent])
-  (define f (pipeline-allocator-impl-allocate-all-registers (pipeline-allocator-impl-of 'allocate-all-registers)))
+  (define f (pipeline-allocator-impl-allocate-all-registers
+                   (pipeline-allocator-impl-of 'allocate-all-registers)))
   (if (eq? abi absent) (f mig) (f mig #:abi abi)))
 (define (allocate-registers ig #:abi [abi absent])
-  (define f (pipeline-allocator-impl-allocate-registers (pipeline-allocator-impl-of 'allocate-registers)))
+  (define f (pipeline-allocator-impl-allocate-registers
+                   (pipeline-allocator-impl-of 'allocate-registers)))
   (if (eq? abi absent) (f ig) (f ig #:abi abi)))
-(define (format-alloc-result a0) ((pipeline-allocator-impl-format-alloc-result (pipeline-allocator-impl-of 'format-alloc-result)) a0))
-(define (format-multi-alloc-result a0) ((pipeline-allocator-impl-format-multi-alloc-result (pipeline-allocator-impl-of 'format-multi-alloc-result)) a0))
-(define (merge-alloc-results a0) ((pipeline-allocator-impl-merge-alloc-results (pipeline-allocator-impl-of 'merge-alloc-results)) a0))
+(define (format-alloc-result a0)
+  ((pipeline-allocator-impl-format-alloc-result
+    (pipeline-allocator-impl-of 'format-alloc-result))
+   a0))
+(define (format-multi-alloc-result a0)
+  ((pipeline-allocator-impl-format-multi-alloc-result
+    (pipeline-allocator-impl-of 'format-multi-alloc-result))
+   a0))
+(define (merge-alloc-results a0)
+  ((pipeline-allocator-impl-merge-alloc-results
+    (pipeline-allocator-impl-of 'merge-alloc-results))
+   a0))

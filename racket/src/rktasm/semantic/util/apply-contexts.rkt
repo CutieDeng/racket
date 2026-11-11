@@ -1,7 +1,7 @@
 #lang racket
 
 ;; ============================================================
-;; semantic/apply-contexts.rkt - .context 替换 pass (M1 保守版)
+;; semantic/util/apply-contexts.rkt - .context 替换 pass (M1 保守版)
 ;; ============================================================
 ;;
 ;; 消费解析阶段产出的扁平 item 列表, 完成三件事:

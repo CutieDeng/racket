@@ -258,7 +258,8 @@
 (define current-parser-frontend-impl (make-parameter #f))
 (define (parser-frontend-impl-of who)
   (or (current-parser-frontend-impl)
-      (error who "no implementation installed for parser/component/frontend.rkt (require driver/wiring.rkt)")))
+      (error who "no implementation installed for ~a (require driver/wiring.rkt)"
+             "parser/component/frontend.rkt")))
 ;; 带关键字的转发: 签名与实现相同 (没给的关键字不传, 缺省值只在实现里); 原先
 ;; make-keyword-procedure + keyword-apply 收任意参数, 每次调用多一层 (评审 1 R4-6)
 (define absent (string->uninterned-symbol "absent"))

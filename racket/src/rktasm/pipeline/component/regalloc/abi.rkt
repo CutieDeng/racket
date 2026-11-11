@@ -3,7 +3,7 @@
 (require "../../util/regalloc/abi.rkt")   ; 纯定义 (P2b)
 
 ;; ============================================================
-;; pipeline/regalloc/abi.rkt - ABI 寄存器配置
+;; pipeline/component/regalloc/abi.rkt - ABI 寄存器配置
 ;; ============================================================
 
 (require racket/intbits)

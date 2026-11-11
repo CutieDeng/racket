@@ -21,8 +21,8 @@
 ;;   - (bitnot N): 第 N 个立即数操作数按 int64 视图取反
 ;;   - (wreg N): 第 N 个 X 寄存器操作数按 W 寄存器使用
 ;; 整条转换写作 (bitfield) 表示位域别名, immr/imms 与范围检查由
-;; syntax/bitfield-alias.rkt 计算; (movimm) 表示 mov 立即数, 可编码性由
-;; syntax/mov-alias.rkt 判定
+;; syntax/util/bitfield-alias.rkt 计算; (movimm) 表示 mov 立即数, 可编码性由
+;; syntax/util/mov-alias.rkt 判定
 ;;
 
 ;; ------------------------------------------------------------

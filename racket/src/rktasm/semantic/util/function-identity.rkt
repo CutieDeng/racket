@@ -1,7 +1,7 @@
 #lang racket
 
 ;; ============================================================
-;; semantic/function-identity.rkt - logical function/version identity
+;; semantic/util/function-identity.rkt - logical function/version identity
 ;; ============================================================
 ;;
 ;; asm-function-name is the concrete linkage symbol emitted for one function

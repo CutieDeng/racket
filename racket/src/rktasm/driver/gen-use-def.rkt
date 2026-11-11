@@ -2,10 +2,10 @@
 #lang racket
 
 ;; ============================================================
-;; gen-use-def.rkt - 从指令规范提取 use/def 模式
+;; driver/gen-use-def.rkt - 从指令规范提取 use/def 模式
 ;; ============================================================
 ;;
-;; 生成: data/use-def-patterns.rktd
+;; 生成: semantic/data/use-def-patterns.rktd
 ;;
 ;; 从约束字段名推导 use/def 语义：
 ;;   Rd, Xd, Wd, Zd, Vd, Pd = def (destination)
@@ -184,7 +184,7 @@
       (fprintf out ";;   Rdn, Zdn = def+use\n")
       (fprintf out ";;   Rt = load→def, store→use, mrs→def, msr→use\n")
       (fprintf out ";;\n")
-      (fprintf out ";; 生成命令: racket semantic/gen-use-def.rkt\n")
+      (fprintf out ";; 生成命令: racket driver/gen-use-def.rkt\n")
       (fprintf out ";;\n\n")
 
       (for ([(mnem pattern) (in-hash db)])

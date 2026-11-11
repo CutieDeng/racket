@@ -128,8 +128,21 @@
 (define current-grammar-use-def-impl (make-parameter #f))
 (define (grammar-use-def-impl-of who)
   (or (current-grammar-use-def-impl)
-      (error who "no implementation installed for grammar/component/use-def.rkt (require driver/wiring.rkt)")))
-(define (instruction-effects/cached a0) ((grammar-use-def-impl-instruction-effects/cached (grammar-use-def-impl-of 'instruction-effects/cached)) a0))
-(define (instruction-roles/cached a0) ((grammar-use-def-impl-instruction-roles/cached (grammar-use-def-impl-of 'instruction-roles/cached)) a0))
-(define (instruction-encoding/cached a0) ((grammar-use-def-impl-instruction-encoding/cached (grammar-use-def-impl-of 'instruction-encoding/cached)) a0))
-(define (register-constraints/cached a0) ((grammar-use-def-impl-register-constraints/cached (grammar-use-def-impl-of 'register-constraints/cached)) a0))
+      (error who "no implementation installed for ~a (require driver/wiring.rkt)"
+             "grammar/component/use-def.rkt")))
+(define (instruction-effects/cached a0)
+  ((grammar-use-def-impl-instruction-effects/cached
+    (grammar-use-def-impl-of 'instruction-effects/cached))
+   a0))
+(define (instruction-roles/cached a0)
+  ((grammar-use-def-impl-instruction-roles/cached
+    (grammar-use-def-impl-of 'instruction-roles/cached))
+   a0))
+(define (instruction-encoding/cached a0)
+  ((grammar-use-def-impl-instruction-encoding/cached
+    (grammar-use-def-impl-of 'instruction-encoding/cached))
+   a0))
+(define (register-constraints/cached a0)
+  ((grammar-use-def-impl-register-constraints/cached
+    (grammar-use-def-impl-of 'register-constraints/cached))
+   a0))

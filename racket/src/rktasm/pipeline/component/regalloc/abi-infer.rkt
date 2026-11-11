@@ -4,7 +4,7 @@
 (require (only-in "../../../semantic/util/branch-info.rkt" call-instruction?))
 
 ;; ============================================================
-;; pipeline/regalloc/abi-infer.rkt - ABI 推断与验证
+;; pipeline/component/regalloc/abi-infer.rkt - ABI 推断与验证
 ;; ============================================================
 ;;
 ;; 功能：

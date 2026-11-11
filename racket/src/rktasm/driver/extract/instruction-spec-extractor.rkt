@@ -144,7 +144,7 @@
       (fprintf out ";;   - Layer1 类别: 从 Layer2 签名通过 layer2->layer1 计算\n")
       (fprintf out ";;\n")
       (fprintf out ";; 生成命令:\n")
-      (fprintf out ";;   racket tool/extract/instruction-spec-extractor.rkt\n")
+      (fprintf out ";;   racket driver/extract/instruction-spec-extractor.rkt\n")
       (fprintf out ";;\n")
       (fprintf out ";; 总条目数: ~a\n" (length specs))
       (fprintf out ";; ============================================================\n\n")

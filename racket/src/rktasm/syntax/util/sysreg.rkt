@@ -25,6 +25,13 @@
 (define current-syntax-sysreg-impl (make-parameter #f))
 (define (syntax-sysreg-impl-of who)
   (or (current-syntax-sysreg-impl)
-      (error who "no implementation installed for syntax/component/sysreg.rkt (require driver/wiring.rkt)")))
-(define (sysreg->structural a0) ((syntax-sysreg-impl-sysreg->structural (syntax-sysreg-impl-of 'sysreg->structural)) a0))
-(define (sysreg-name? a0) ((syntax-sysreg-impl-sysreg-name? (syntax-sysreg-impl-of 'sysreg-name?)) a0))
+      (error who "no implementation installed for ~a (require driver/wiring.rkt)"
+             "syntax/component/sysreg.rkt")))
+(define (sysreg->structural a0)
+  ((syntax-sysreg-impl-sysreg->structural
+    (syntax-sysreg-impl-of 'sysreg->structural))
+   a0))
+(define (sysreg-name? a0)
+  ((syntax-sysreg-impl-sysreg-name?
+    (syntax-sysreg-impl-of 'sysreg-name?))
+   a0))

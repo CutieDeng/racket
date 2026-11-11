@@ -2,7 +2,7 @@
 #lang racket
 (require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
-;; gen-asm.rkt - 从 DSL 生成 SHA1 汇编代码
+;; benchmark/gen-asm.rkt - 从 DSL 生成 SHA1 汇编代码
 
 (require "../parser/component/frontend.rkt"
          "../parser/util/ast.rkt"

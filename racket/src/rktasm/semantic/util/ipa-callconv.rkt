@@ -1,7 +1,7 @@
 #lang racket
 
 ;; ============================================================
-;; semantic/ipa-callconv.rkt - IPA call-convention clones
+;; semantic/util/ipa-callconv.rkt - IPA call-convention clones
 ;; ============================================================
 ;;
 ;; A policy layer may give explicit (caller, callee, abi) selections, or ask

@@ -7,7 +7,7 @@
          "../syntax/util/operand-type.rkt")
 
 ;; ============================================================
-;; syntax/operand-type.rkt 单元测试
+;; syntax/util/operand-type.rkt 单元测试
 ;; ============================================================
 
 (define operand-type-tests
