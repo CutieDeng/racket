@@ -16,6 +16,7 @@
          (only-in "../util/gnu-writer.rkt" ins->text)
          "../../syntax/util/validator.rkt"
          "../../grammar/util/names.rkt"
+         (only-in "../../grammar/util/normalize.rkt" source-instruction last-operand-start)
          "../../grammar/util/store.rkt"
          racket/struct)
 
@@ -225,8 +226,15 @@
      ;; 元语法指令 - 不进行指令级验证
      (parse-result item (ast-srcloc item) #f #f)]
     [(ast-ins? item)
-     (define-values (ins bad-labels) (architectural-names/labels (current-grammar) item))
+     ;; 标号取条件、移位、扩展名 (b lsl): 改回标号, 名字按源行的写法 (grammar/util/names.rkt)
+     (define spelling
+       (match (and text (source-instruction text))
+         [(cons _ ops) (string-trim (substring ops (last-operand-start ops)))]
+         [_ #f]))
+     (define-values (ins bad-labels)
+       (architectural-names/labels (current-grammar) (keyword-labels (current-grammar) item spelling)))
      (define bad-regs (if validate? (register-names-at-labels (current-grammar) ins) '()))
+     (define bad-keyword (and validate? (keyword-names-at-labels ins)))
      (cond
        [(and validate? (pair? bad-labels))
         (parse-result ins
@@ -242,6 +250,14 @@
                       #f
                       (parse-error (format "标号位置上是寄存器名 ~a (标号不能取寄存器名; clang 拒)"
                                            (string-join bad-regs ", "))
+                                   (ast-srcloc ins)
+                                   'validation))]
+       [bad-keyword
+        (parse-result ins
+                      (ast-srcloc ins)
+                      #f
+                      (parse-error (format "标号 ~a 是移位/扩展名: clang 在这个位置把它读成移位/扩展 (拒)"
+                                           bad-keyword)
                                    (ast-srcloc ins)
                                    'validation))]
        [else (parse-instruction-item ins validate? text)])]

@@ -103,6 +103,35 @@ ASM
        (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\n" line))) 1 line))
      (check-equal? (parse-results-error-count (parse-gnu "f:\n    cbz x0, done\ndone:\n    ret\n")) 0))
 
+   ;; 标号取条件、移位、扩展名 (评审 2 V-24 时发现): 解析器读成条件/移位/扩展, 原先输出 b LSL
+   ;; (未定义符号), 定义处的块当不可达删掉。clang 在 cbz/tbz/ldr 字面量/CMPBR 的标号位置把移位、
+   ;; 扩展名读成移位/扩展: 拒
+   (test-case "labels named like conditions, shifts and extends"
+     (define dir (make-temporary-file "asmp-kwlabel-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o)
+         (display (string-append ".globl f\nf:\n    cbz x0, eq\n    b.ne lsl\n    adr x1, Uxtw\n"
+                                 "    tbz x0, #1, NE\n    b.eq LSL\neq:\n    ret\nlsl:\n    ret\n"
+                                 "Uxtw:\n    ret\nNE:\n    ret\nLSL:\n    ret\n")
+                  o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string out)))
+                   0)
+     (define s (file->string out))
+     ;; 每个标号有定义 (按函数改名) 且有指令引用它
+     (for ([n (in-list '("eq" "lsl" "Uxtw" "NE" "LSL"))])
+       (define def (regexp-match (pregexp (string-append "(?m:^([^\\s:]*" (regexp-quote n) "):)")) s))
+       (check-not-false def n)
+       (when def
+         (check-regexp-match (pregexp (string-append "(?m:^\\s+[a-z.]+\\s.*\\b" (regexp-quote (cadr def)) "$)")) s)))
+     (delete-directory/files dir)
+     (for ([line (in-list '("cbz x0, lsl" "tbz x0, #1, uxtw" "ldr x0, Sxtw" "cbz x0, lsl+4" "cbgt x0, #1, MSL"))])
+       (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\nlsl:\n    ret\n" line))) 1 line))
+     (for ([line (in-list '("adr x0, lsl" "prfm pldl1keep, lsl" "b lsl" "cbz x0, eq" "b.eq uxtw" "b.eq Ne"))])
+       (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\nlsl:\n    ret\n" line))) 0 line)))
+
    ;; 评审 2 V-4: 输入语法默认按扩展名 (.s/.asm 为 GNU, 其余为 S 表达式); 原先默认 S 表达式,
    ;; .asm 不加 --gnu-input 当 S 表达式读
    (test-case "assemble picks the input syntax by extension"

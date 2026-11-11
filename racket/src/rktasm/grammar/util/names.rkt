@@ -21,6 +21,11 @@
 ;; 原样, 而 b1: 的定义按标号改名, 引用成了未定义符号 (B1 时整块当不可达删掉)。clang 拒,
 ;; GNU as 收成外部符号的重定位; 按验收规则不收。register-names-at-labels 返回这些寄存器
 ;; 的写法, 由前端报错 (评审 2 V-5)。
+;;
+;; 标号取条件、移位、扩展名 (b lsl、b.eq ne、adr x0, Uxtw; 两个汇编器都当标号): 解析器先读成
+;; ast-cond / ast-shift / ast-extend, 原先照此输出 (b LSL: 未定义符号), 定义处 lsl: 的块当不可达
+;; 删掉 (评审 2 V-24 时发现)。keyword-labels 把落在 <label> 上的改回 ast-label。clang 在一部分位置
+;; 把移位、扩展名读成移位/扩展 (cbz x0, lsl), keyword-names-at-labels 返回这些标号名, 由前端报错。
 
 (require racket/list
          "../../parser/util/ast.rkt"
@@ -29,7 +34,9 @@
 
 (provide architectural-names
          architectural-names/labels
-         register-names-at-labels)
+         register-names-at-labels
+         keyword-labels
+         keyword-names-at-labels)
 
 ;; 寄存器 display: <Xd>、<Wn|WSP>、<Vt2>、<Zda>、<PNg>、<X(t+1)> ...; 不含 ZA 瓦片
 ;; (<ZAda> 裸写时读成标号, 是架构名)。按字段名判不行: PRFM 的 <prfop> 在 Rt 字段
@@ -92,3 +99,50 @@
                                        (< (binding-start b) (cdr span))
                                        (> (binding-end b) (car span))))))
            (format "~a~a" (ast-reg-kind op) (ast-reg-id op))))]))
+
+;; 最后一个操作数是解析器认作条件、移位、扩展的词 (不带量) 且落在 <label> 上: 改成 ast-label。
+;; spelling: 源行里这个操作数的原文 (标号区分大小写, 解析器的关键字已转小写); 没有源行 (S 表达式)
+;; 或原文不是这个词时取关键字本身
+(define (keyword-operand-name op)
+  (cond
+    [(ast-cond? op) (ast-cond-code op)]
+    [(and (ast-shift? op) (not (ast-shift-amount op))) (ast-shift-kind op)]
+    [(and (ast-extend? op) (not (ast-extend-amount op))) (ast-extend-kind op)]
+    [else #f]))
+
+(define (keyword-labels g ins spelling)
+  (define ops (ast-ins-operands ins))
+  (define kw (and (pair? ops) (keyword-operand-name (last ops))))
+  (cond
+    [(not (and kw (regexp-match? label-mnemonic-rx (symbol->string (ast-ins-mnemonic ins))))) ins]
+    [else
+     (define-values (e binds spans) (instruction-match g ins))
+     (define span (and e (last spans)))
+     (cond
+       [(and e (for/or ([b (in-list binds)])
+                 (and (equal? (binding-display b) "<label>")
+                      (< (binding-start b) (cdr span))
+                      (> (binding-end b) (car span)))))
+        (define name (if (and spelling (string-ci=? spelling (symbol->string kw))) spelling (symbol->string kw)))
+        (struct-copy ast-ins ins
+                     [operands (append (drop-right ops 1)
+                                       (list (ast-label (string->symbol name) #f 0 (ast-srcloc (last ops)))))])]
+       [else ins])]))
+
+;; clang 21 在不是第一个操作数的标号位置把移位、扩展名 (不分大小写, 可带加数) 读成移位/扩展:
+;; cbz x0, lsl "expected #imm after shift specifier"、cbz x0, uxtw "expected label or encodable integer
+;; pc offset"; CBZ/CBNZ/TBZ/TBNZ、LDR/LDRSW 字面量、CMPBR 都是。ADR/ADRP/PRFM 与第一个操作数
+;; (b lsl、b.eq uxtw) 当标号; 条件名处处当标号; GNU as 2.42 全当标号 (2026-11-11 实测 595 个程序)。
+;; 按验收规则拒: 返回标号名或 #f
+(define clang-keyword-label-rx #px"^(?i:lsl|lsr|asr|ror|msl|[su]xt[bhwx])$")
+
+(define (keyword-names-at-labels ins)
+  (define ops (ast-ins-operands ins))
+  (define m (symbol->string (ast-ins-mnemonic ins)))
+  (and (>= (length ops) 2)
+       (ast-label? (last ops))
+       (not (ast-label-reloc (last ops)))
+       (regexp-match? label-mnemonic-rx m)
+       (not (member m '("adr" "adrp" "prfm")))
+       (let ([n (format "~a" (ast-label-name (last ops)))])
+         (and (regexp-match? clang-keyword-label-rx n) n))))

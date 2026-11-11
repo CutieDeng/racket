@@ -25,6 +25,8 @@
 ;;
 ;; operand-name-case-mismatch: 助记符 (小写) × 操作数文本 (原样) × last-label? -> 混写的词 | #f
 
+(require (only-in "normalize.rkt" last-operand-start))
+
 (provide operand-name-case-mismatch)
 
 (define register-rx
@@ -51,16 +53,6 @@
 (define (mixed-case? s)
   (and (for/or ([ch (in-string s)]) (char-upper-case? ch))
        (for/or ([ch (in-string s)]) (char-lower-case? ch))))
-
-;; 顶层逗号 (不在 [] {} 内) 分开的最后一个操作数的起点
-(define (last-operand-start s)
-  (for/fold ([depth 0] [start 0] #:result start)
-            ([ch (in-string s)] [i (in-naturals)])
-    (case ch
-      [(#\[ #\{) (values (add1 depth) start)]
-      [(#\] #\}) (values (max 0 (sub1 depth)) start)]
-      [(#\,) (values depth (if (zero? depth) (add1 i) start))]
-      [else (values depth start)])))
 
 (define word-rx #px"(?<![A-Za-z0-9_.$:=@])[A-Za-z_][A-Za-z0-9_]*(?![A-Za-z0-9_$@:]|\\s*[-+])")
 

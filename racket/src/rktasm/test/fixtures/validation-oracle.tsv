@@ -1,5 +1,5 @@
-# 通用寄存器 31 号 (xzr/wzr)、C 组 no-syntax 改拒后的回归行与评审 2 V-7/V-9/V-16/V-24 的探测行: clang 21.1.8 (llvm-mc -filetype=obj) 与 GNU as 2.42 的判定
-# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10; v7: SVE DUP/CPY/MOV 与加减立即数, V-7/V-9; v16: 扩展寄存器形式 lsl 不写量; v24: 名字大小写混写)
+# 通用寄存器 31 号 (xzr/wzr)、C 组 no-syntax 改拒后的回归行与评审 2 V-7/V-9/V-16/V-24 与标号取关键字名的探测行: clang 21.1.8 (llvm-mc -filetype=obj) 与 GNU as 2.42 的判定
+# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10; v7: SVE DUP/CPY/MOV 与加减立即数, V-7/V-9; v16: 扩展寄存器形式 lsl 不写量; v24: 名字大小写混写; n1: 标号取条件、移位、扩展名, 标号未定义只看校验)
 mov xzr, xzr	ok	ok	zr
 adr xzr, 100	ok	ok	zr
 adrp xzr, Symbol	ok	ok	zr
@@ -4841,3 +4841,570 @@ ld1d z0.d, p0/z, [x0, z1.d, Uxtw #3]	ok	rej	v24
 adr z0.d, [z1.d, z2.d, Lsl #1]	ok	rej	v24
 dup z0.s, #1, Lsl #8	ok	rej	v24
 add z0.s, z0.s, #1, Lsl #8	ok	rej	v24
+b lsl	ok	ok	n1
+b LSL	ok	ok	n1
+b Lsl	ok	ok	n1
+bl lsl	ok	ok	n1
+b.eq lsl	ok	ok	n1
+bc.eq lsl	ok	ok	n1
+cbz x0, lsl	rej	ok	n1
+tbz x0, #1, lsl	rej	ok	n1
+adr x0, lsl	ok	ok	n1
+adrp x0, lsl	ok	ok	n1
+ldr x0, lsl	rej	ok	n1
+prfm pldl1keep, lsl	ok	ok	n1
+cbgt x0, #1, lsl	rej	nofeat	n1
+b lsr	ok	ok	n1
+b LSR	ok	ok	n1
+b Lsr	ok	ok	n1
+bl lsr	ok	ok	n1
+b.eq lsr	ok	ok	n1
+bc.eq lsr	ok	ok	n1
+cbz x0, lsr	rej	ok	n1
+tbz x0, #1, lsr	rej	ok	n1
+adr x0, lsr	ok	ok	n1
+adrp x0, lsr	ok	ok	n1
+ldr x0, lsr	rej	ok	n1
+prfm pldl1keep, lsr	ok	ok	n1
+cbgt x0, #1, lsr	rej	nofeat	n1
+b asr	ok	ok	n1
+b ASR	ok	ok	n1
+b Asr	ok	ok	n1
+bl asr	ok	ok	n1
+b.eq asr	ok	ok	n1
+bc.eq asr	ok	ok	n1
+cbz x0, asr	rej	ok	n1
+tbz x0, #1, asr	rej	ok	n1
+adr x0, asr	ok	ok	n1
+adrp x0, asr	ok	ok	n1
+ldr x0, asr	rej	ok	n1
+prfm pldl1keep, asr	ok	ok	n1
+cbgt x0, #1, asr	rej	nofeat	n1
+b ror	ok	ok	n1
+b ROR	ok	ok	n1
+b Ror	ok	ok	n1
+bl ror	ok	ok	n1
+b.eq ror	ok	ok	n1
+bc.eq ror	ok	ok	n1
+cbz x0, ror	rej	ok	n1
+tbz x0, #1, ror	rej	ok	n1
+adr x0, ror	ok	ok	n1
+adrp x0, ror	ok	ok	n1
+ldr x0, ror	rej	ok	n1
+prfm pldl1keep, ror	ok	ok	n1
+cbgt x0, #1, ror	rej	nofeat	n1
+b msl	ok	ok	n1
+b MSL	ok	ok	n1
+b Msl	ok	ok	n1
+bl msl	ok	ok	n1
+b.eq msl	ok	ok	n1
+bc.eq msl	ok	ok	n1
+cbz x0, msl	rej	ok	n1
+tbz x0, #1, msl	rej	ok	n1
+adr x0, msl	ok	ok	n1
+adrp x0, msl	ok	ok	n1
+ldr x0, msl	rej	ok	n1
+prfm pldl1keep, msl	ok	ok	n1
+cbgt x0, #1, msl	rej	nofeat	n1
+b uxtb	ok	ok	n1
+b UXTB	ok	ok	n1
+b Uxtb	ok	ok	n1
+bl uxtb	ok	ok	n1
+b.eq uxtb	ok	ok	n1
+bc.eq uxtb	ok	ok	n1
+cbz x0, uxtb	rej	ok	n1
+tbz x0, #1, uxtb	rej	ok	n1
+adr x0, uxtb	ok	ok	n1
+adrp x0, uxtb	ok	ok	n1
+ldr x0, uxtb	rej	ok	n1
+prfm pldl1keep, uxtb	ok	ok	n1
+cbgt x0, #1, uxtb	rej	nofeat	n1
+b uxth	ok	ok	n1
+b UXTH	ok	ok	n1
+b Uxth	ok	ok	n1
+bl uxth	ok	ok	n1
+b.eq uxth	ok	ok	n1
+bc.eq uxth	ok	ok	n1
+cbz x0, uxth	rej	ok	n1
+tbz x0, #1, uxth	rej	ok	n1
+adr x0, uxth	ok	ok	n1
+adrp x0, uxth	ok	ok	n1
+ldr x0, uxth	rej	ok	n1
+prfm pldl1keep, uxth	ok	ok	n1
+cbgt x0, #1, uxth	rej	nofeat	n1
+b uxtw	ok	ok	n1
+b UXTW	ok	ok	n1
+b Uxtw	ok	ok	n1
+bl uxtw	ok	ok	n1
+b.eq uxtw	ok	ok	n1
+bc.eq uxtw	ok	ok	n1
+cbz x0, uxtw	rej	ok	n1
+tbz x0, #1, uxtw	rej	ok	n1
+adr x0, uxtw	ok	ok	n1
+adrp x0, uxtw	ok	ok	n1
+ldr x0, uxtw	rej	ok	n1
+prfm pldl1keep, uxtw	ok	ok	n1
+cbgt x0, #1, uxtw	rej	nofeat	n1
+b uxtx	ok	ok	n1
+b UXTX	ok	ok	n1
+b Uxtx	ok	ok	n1
+bl uxtx	ok	ok	n1
+b.eq uxtx	ok	ok	n1
+bc.eq uxtx	ok	ok	n1
+cbz x0, uxtx	rej	ok	n1
+tbz x0, #1, uxtx	rej	ok	n1
+adr x0, uxtx	ok	ok	n1
+adrp x0, uxtx	ok	ok	n1
+ldr x0, uxtx	rej	ok	n1
+prfm pldl1keep, uxtx	ok	ok	n1
+cbgt x0, #1, uxtx	rej	nofeat	n1
+b sxtb	ok	ok	n1
+b SXTB	ok	ok	n1
+b Sxtb	ok	ok	n1
+bl sxtb	ok	ok	n1
+b.eq sxtb	ok	ok	n1
+bc.eq sxtb	ok	ok	n1
+cbz x0, sxtb	rej	ok	n1
+tbz x0, #1, sxtb	rej	ok	n1
+adr x0, sxtb	ok	ok	n1
+adrp x0, sxtb	ok	ok	n1
+ldr x0, sxtb	rej	ok	n1
+prfm pldl1keep, sxtb	ok	ok	n1
+cbgt x0, #1, sxtb	rej	nofeat	n1
+b sxth	ok	ok	n1
+b SXTH	ok	ok	n1
+b Sxth	ok	ok	n1
+bl sxth	ok	ok	n1
+b.eq sxth	ok	ok	n1
+bc.eq sxth	ok	ok	n1
+cbz x0, sxth	rej	ok	n1
+tbz x0, #1, sxth	rej	ok	n1
+adr x0, sxth	ok	ok	n1
+adrp x0, sxth	ok	ok	n1
+ldr x0, sxth	rej	ok	n1
+prfm pldl1keep, sxth	ok	ok	n1
+cbgt x0, #1, sxth	rej	nofeat	n1
+b sxtw	ok	ok	n1
+b SXTW	ok	ok	n1
+b Sxtw	ok	ok	n1
+bl sxtw	ok	ok	n1
+b.eq sxtw	ok	ok	n1
+bc.eq sxtw	ok	ok	n1
+cbz x0, sxtw	rej	ok	n1
+tbz x0, #1, sxtw	rej	ok	n1
+adr x0, sxtw	ok	ok	n1
+adrp x0, sxtw	ok	ok	n1
+ldr x0, sxtw	rej	ok	n1
+prfm pldl1keep, sxtw	ok	ok	n1
+cbgt x0, #1, sxtw	rej	nofeat	n1
+b sxtx	ok	ok	n1
+b SXTX	ok	ok	n1
+b Sxtx	ok	ok	n1
+bl sxtx	ok	ok	n1
+b.eq sxtx	ok	ok	n1
+bc.eq sxtx	ok	ok	n1
+cbz x0, sxtx	rej	ok	n1
+tbz x0, #1, sxtx	rej	ok	n1
+adr x0, sxtx	ok	ok	n1
+adrp x0, sxtx	ok	ok	n1
+ldr x0, sxtx	rej	ok	n1
+prfm pldl1keep, sxtx	ok	ok	n1
+cbgt x0, #1, sxtx	rej	nofeat	n1
+b eq	ok	ok	n1
+b EQ	ok	ok	n1
+b Eq	ok	ok	n1
+bl eq	ok	ok	n1
+b.eq eq	ok	ok	n1
+bc.eq eq	ok	ok	n1
+cbz x0, eq	ok	ok	n1
+tbz x0, #1, eq	ok	ok	n1
+adr x0, eq	ok	ok	n1
+adrp x0, eq	ok	ok	n1
+ldr x0, eq	ok	ok	n1
+prfm pldl1keep, eq	ok	ok	n1
+cbgt x0, #1, eq	ok	nofeat	n1
+b ne	ok	ok	n1
+b NE	ok	ok	n1
+b Ne	ok	ok	n1
+bl ne	ok	ok	n1
+b.eq ne	ok	ok	n1
+bc.eq ne	ok	ok	n1
+cbz x0, ne	ok	ok	n1
+tbz x0, #1, ne	ok	ok	n1
+adr x0, ne	ok	ok	n1
+adrp x0, ne	ok	ok	n1
+ldr x0, ne	ok	ok	n1
+prfm pldl1keep, ne	ok	ok	n1
+cbgt x0, #1, ne	ok	nofeat	n1
+b cs	ok	ok	n1
+b CS	ok	ok	n1
+b Cs	ok	ok	n1
+bl cs	ok	ok	n1
+b.eq cs	ok	ok	n1
+bc.eq cs	ok	ok	n1
+cbz x0, cs	ok	ok	n1
+tbz x0, #1, cs	ok	ok	n1
+adr x0, cs	ok	ok	n1
+adrp x0, cs	ok	ok	n1
+ldr x0, cs	ok	ok	n1
+prfm pldl1keep, cs	ok	ok	n1
+cbgt x0, #1, cs	ok	nofeat	n1
+b hs	ok	ok	n1
+b HS	ok	ok	n1
+b Hs	ok	ok	n1
+bl hs	ok	ok	n1
+b.eq hs	ok	ok	n1
+bc.eq hs	ok	ok	n1
+cbz x0, hs	ok	ok	n1
+tbz x0, #1, hs	ok	ok	n1
+adr x0, hs	ok	ok	n1
+adrp x0, hs	ok	ok	n1
+ldr x0, hs	ok	ok	n1
+prfm pldl1keep, hs	ok	ok	n1
+cbgt x0, #1, hs	ok	nofeat	n1
+b cc	ok	ok	n1
+b CC	ok	ok	n1
+b Cc	ok	ok	n1
+bl cc	ok	ok	n1
+b.eq cc	ok	ok	n1
+bc.eq cc	ok	ok	n1
+cbz x0, cc	ok	ok	n1
+tbz x0, #1, cc	ok	ok	n1
+adr x0, cc	ok	ok	n1
+adrp x0, cc	ok	ok	n1
+ldr x0, cc	ok	ok	n1
+prfm pldl1keep, cc	ok	ok	n1
+cbgt x0, #1, cc	ok	nofeat	n1
+b lo	ok	ok	n1
+b LO	ok	ok	n1
+b Lo	ok	ok	n1
+bl lo	ok	ok	n1
+b.eq lo	ok	ok	n1
+bc.eq lo	ok	ok	n1
+cbz x0, lo	ok	ok	n1
+tbz x0, #1, lo	ok	ok	n1
+adr x0, lo	ok	ok	n1
+adrp x0, lo	ok	ok	n1
+ldr x0, lo	ok	ok	n1
+prfm pldl1keep, lo	ok	ok	n1
+cbgt x0, #1, lo	ok	nofeat	n1
+b mi	ok	ok	n1
+b MI	ok	ok	n1
+b Mi	ok	ok	n1
+bl mi	ok	ok	n1
+b.eq mi	ok	ok	n1
+bc.eq mi	ok	ok	n1
+cbz x0, mi	ok	ok	n1
+tbz x0, #1, mi	ok	ok	n1
+adr x0, mi	ok	ok	n1
+adrp x0, mi	ok	ok	n1
+ldr x0, mi	ok	ok	n1
+prfm pldl1keep, mi	ok	ok	n1
+cbgt x0, #1, mi	ok	nofeat	n1
+b pl	ok	ok	n1
+b PL	ok	ok	n1
+b Pl	ok	ok	n1
+bl pl	ok	ok	n1
+b.eq pl	ok	ok	n1
+bc.eq pl	ok	ok	n1
+cbz x0, pl	ok	ok	n1
+tbz x0, #1, pl	ok	ok	n1
+adr x0, pl	ok	ok	n1
+adrp x0, pl	ok	ok	n1
+ldr x0, pl	ok	ok	n1
+prfm pldl1keep, pl	ok	ok	n1
+cbgt x0, #1, pl	ok	nofeat	n1
+b vs	ok	ok	n1
+b VS	ok	ok	n1
+b Vs	ok	ok	n1
+bl vs	ok	ok	n1
+b.eq vs	ok	ok	n1
+bc.eq vs	ok	ok	n1
+cbz x0, vs	ok	ok	n1
+tbz x0, #1, vs	ok	ok	n1
+adr x0, vs	ok	ok	n1
+adrp x0, vs	ok	ok	n1
+ldr x0, vs	ok	ok	n1
+prfm pldl1keep, vs	ok	ok	n1
+cbgt x0, #1, vs	ok	nofeat	n1
+b vc	ok	ok	n1
+b VC	ok	ok	n1
+b Vc	ok	ok	n1
+bl vc	ok	ok	n1
+b.eq vc	ok	ok	n1
+bc.eq vc	ok	ok	n1
+cbz x0, vc	ok	ok	n1
+tbz x0, #1, vc	ok	ok	n1
+adr x0, vc	ok	ok	n1
+adrp x0, vc	ok	ok	n1
+ldr x0, vc	ok	ok	n1
+prfm pldl1keep, vc	ok	ok	n1
+cbgt x0, #1, vc	ok	nofeat	n1
+b hi	ok	ok	n1
+b HI	ok	ok	n1
+b Hi	ok	ok	n1
+bl hi	ok	ok	n1
+b.eq hi	ok	ok	n1
+bc.eq hi	ok	ok	n1
+cbz x0, hi	ok	ok	n1
+tbz x0, #1, hi	ok	ok	n1
+adr x0, hi	ok	ok	n1
+adrp x0, hi	ok	ok	n1
+ldr x0, hi	ok	ok	n1
+prfm pldl1keep, hi	ok	ok	n1
+cbgt x0, #1, hi	ok	nofeat	n1
+b ls	ok	ok	n1
+b LS	ok	ok	n1
+b Ls	ok	ok	n1
+bl ls	ok	ok	n1
+b.eq ls	ok	ok	n1
+bc.eq ls	ok	ok	n1
+cbz x0, ls	ok	ok	n1
+tbz x0, #1, ls	ok	ok	n1
+adr x0, ls	ok	ok	n1
+adrp x0, ls	ok	ok	n1
+ldr x0, ls	ok	ok	n1
+prfm pldl1keep, ls	ok	ok	n1
+cbgt x0, #1, ls	ok	nofeat	n1
+b ge	ok	ok	n1
+b GE	ok	ok	n1
+b Ge	ok	ok	n1
+bl ge	ok	ok	n1
+b.eq ge	ok	ok	n1
+bc.eq ge	ok	ok	n1
+cbz x0, ge	ok	ok	n1
+tbz x0, #1, ge	ok	ok	n1
+adr x0, ge	ok	ok	n1
+adrp x0, ge	ok	ok	n1
+ldr x0, ge	ok	ok	n1
+prfm pldl1keep, ge	ok	ok	n1
+cbgt x0, #1, ge	ok	nofeat	n1
+b lt	ok	ok	n1
+b LT	ok	ok	n1
+b Lt	ok	ok	n1
+bl lt	ok	ok	n1
+b.eq lt	ok	ok	n1
+bc.eq lt	ok	ok	n1
+cbz x0, lt	ok	ok	n1
+tbz x0, #1, lt	ok	ok	n1
+adr x0, lt	ok	ok	n1
+adrp x0, lt	ok	ok	n1
+ldr x0, lt	ok	ok	n1
+prfm pldl1keep, lt	ok	ok	n1
+cbgt x0, #1, lt	ok	nofeat	n1
+b gt	ok	ok	n1
+b GT	ok	ok	n1
+b Gt	ok	ok	n1
+bl gt	ok	ok	n1
+b.eq gt	ok	ok	n1
+bc.eq gt	ok	ok	n1
+cbz x0, gt	ok	ok	n1
+tbz x0, #1, gt	ok	ok	n1
+adr x0, gt	ok	ok	n1
+adrp x0, gt	ok	ok	n1
+ldr x0, gt	ok	ok	n1
+prfm pldl1keep, gt	ok	ok	n1
+cbgt x0, #1, gt	ok	nofeat	n1
+b le	ok	ok	n1
+b LE	ok	ok	n1
+b Le	ok	ok	n1
+bl le	ok	ok	n1
+b.eq le	ok	ok	n1
+bc.eq le	ok	ok	n1
+cbz x0, le	ok	ok	n1
+tbz x0, #1, le	ok	ok	n1
+adr x0, le	ok	ok	n1
+adrp x0, le	ok	ok	n1
+ldr x0, le	ok	ok	n1
+prfm pldl1keep, le	ok	ok	n1
+cbgt x0, #1, le	ok	nofeat	n1
+b al	ok	ok	n1
+b AL	ok	ok	n1
+b Al	ok	ok	n1
+bl al	ok	ok	n1
+b.eq al	ok	ok	n1
+bc.eq al	ok	ok	n1
+cbz x0, al	ok	ok	n1
+tbz x0, #1, al	ok	ok	n1
+adr x0, al	ok	ok	n1
+adrp x0, al	ok	ok	n1
+ldr x0, al	ok	ok	n1
+prfm pldl1keep, al	ok	ok	n1
+cbgt x0, #1, al	ok	nofeat	n1
+b nv	ok	ok	n1
+b NV	ok	ok	n1
+b Nv	ok	ok	n1
+bl nv	ok	ok	n1
+b.eq nv	ok	ok	n1
+bc.eq nv	ok	ok	n1
+cbz x0, nv	ok	ok	n1
+tbz x0, #1, nv	ok	ok	n1
+adr x0, nv	ok	ok	n1
+adrp x0, nv	ok	ok	n1
+ldr x0, nv	ok	ok	n1
+prfm pldl1keep, nv	ok	ok	n1
+cbgt x0, #1, nv	ok	nofeat	n1
+cbnz x0, lsl	rej	ok	n1
+tbnz w0, #1, lsl	rej	ok	n1
+ldrsw x0, lsl	rej	ok	n1
+ldr w0, lsl	rej	ok	n1
+ldr s0, lsl	rej	ok	n1
+ldr d0, lsl	rej	ok	n1
+ldr q0, lsl	rej	ok	n1
+cbgt x0, x1, lsl	rej	nofeat	n1
+cbbgt w0, w1, lsl	rej	nofeat	n1
+cbhgt w0, w1, lsl	rej	nofeat	n1
+cbz w0, lsl	rej	ok	n1
+b.ne lsl	ok	ok	n1
+cbnz x0, LSL	rej	ok	n1
+tbnz w0, #1, LSL	rej	ok	n1
+ldrsw x0, LSL	rej	ok	n1
+ldr w0, LSL	rej	ok	n1
+ldr s0, LSL	rej	ok	n1
+ldr d0, LSL	rej	ok	n1
+ldr q0, LSL	rej	ok	n1
+cbz x0, LSL	rej	ok	n1
+ldr x0, LSL	rej	ok	n1
+cbgt x0, x1, LSL	rej	nofeat	n1
+cbbgt w0, w1, LSL	rej	nofeat	n1
+cbhgt w0, w1, LSL	rej	nofeat	n1
+cbz w0, LSL	rej	ok	n1
+adr x0, LSL	ok	ok	n1
+prfm pldl1keep, LSL	ok	ok	n1
+b.ne LSL	ok	ok	n1
+cbnz x0, Lsl	rej	ok	n1
+tbnz w0, #1, Lsl	rej	ok	n1
+ldrsw x0, Lsl	rej	ok	n1
+ldr w0, Lsl	rej	ok	n1
+ldr s0, Lsl	rej	ok	n1
+ldr d0, Lsl	rej	ok	n1
+ldr q0, Lsl	rej	ok	n1
+cbz x0, Lsl	rej	ok	n1
+ldr x0, Lsl	rej	ok	n1
+cbgt x0, x1, Lsl	rej	nofeat	n1
+cbbgt w0, w1, Lsl	rej	nofeat	n1
+cbhgt w0, w1, Lsl	rej	nofeat	n1
+cbz w0, Lsl	rej	ok	n1
+adr x0, Lsl	ok	ok	n1
+prfm pldl1keep, Lsl	ok	ok	n1
+b.ne Lsl	ok	ok	n1
+cbnz x0, msl	rej	ok	n1
+tbnz w0, #1, msl	rej	ok	n1
+ldrsw x0, msl	rej	ok	n1
+ldr w0, msl	rej	ok	n1
+ldr s0, msl	rej	ok	n1
+ldr d0, msl	rej	ok	n1
+ldr q0, msl	rej	ok	n1
+cbgt x0, x1, msl	rej	nofeat	n1
+cbbgt w0, w1, msl	rej	nofeat	n1
+cbhgt w0, w1, msl	rej	nofeat	n1
+cbz w0, msl	rej	ok	n1
+b.ne msl	ok	ok	n1
+cbnz x0, uxtw	rej	ok	n1
+tbnz w0, #1, uxtw	rej	ok	n1
+ldrsw x0, uxtw	rej	ok	n1
+ldr w0, uxtw	rej	ok	n1
+ldr s0, uxtw	rej	ok	n1
+ldr d0, uxtw	rej	ok	n1
+ldr q0, uxtw	rej	ok	n1
+cbgt x0, x1, uxtw	rej	nofeat	n1
+cbbgt w0, w1, uxtw	rej	nofeat	n1
+cbhgt w0, w1, uxtw	rej	nofeat	n1
+cbz w0, uxtw	rej	ok	n1
+b.ne uxtw	ok	ok	n1
+cbnz x0, UXTW	rej	ok	n1
+tbnz w0, #1, UXTW	rej	ok	n1
+ldrsw x0, UXTW	rej	ok	n1
+ldr w0, UXTW	rej	ok	n1
+ldr s0, UXTW	rej	ok	n1
+ldr d0, UXTW	rej	ok	n1
+ldr q0, UXTW	rej	ok	n1
+cbz x0, UXTW	rej	ok	n1
+ldr x0, UXTW	rej	ok	n1
+cbgt x0, x1, UXTW	rej	nofeat	n1
+cbbgt w0, w1, UXTW	rej	nofeat	n1
+cbhgt w0, w1, UXTW	rej	nofeat	n1
+cbz w0, UXTW	rej	ok	n1
+adr x0, UXTW	ok	ok	n1
+prfm pldl1keep, UXTW	ok	ok	n1
+b.ne UXTW	ok	ok	n1
+cbnz x0, sxtx	rej	ok	n1
+tbnz w0, #1, sxtx	rej	ok	n1
+ldrsw x0, sxtx	rej	ok	n1
+ldr w0, sxtx	rej	ok	n1
+ldr s0, sxtx	rej	ok	n1
+ldr d0, sxtx	rej	ok	n1
+ldr q0, sxtx	rej	ok	n1
+cbgt x0, x1, sxtx	rej	nofeat	n1
+cbbgt w0, w1, sxtx	rej	nofeat	n1
+cbhgt w0, w1, sxtx	rej	nofeat	n1
+cbz w0, sxtx	rej	ok	n1
+b.ne sxtx	ok	ok	n1
+cbnz x0, eq	ok	ok	n1
+tbnz w0, #1, eq	ok	ok	n1
+ldrsw x0, eq	ok	ok	n1
+ldr w0, eq	ok	ok	n1
+ldr s0, eq	ok	ok	n1
+ldr d0, eq	ok	ok	n1
+ldr q0, eq	ok	ok	n1
+cbgt x0, x1, eq	ok	nofeat	n1
+cbbgt w0, w1, eq	ok	nofeat	n1
+cbhgt w0, w1, eq	ok	nofeat	n1
+cbz w0, eq	ok	ok	n1
+b.ne eq	ok	ok	n1
+cbnz x0, EQ	ok	ok	n1
+tbnz w0, #1, EQ	ok	ok	n1
+ldrsw x0, EQ	ok	ok	n1
+ldr w0, EQ	ok	ok	n1
+ldr s0, EQ	ok	ok	n1
+ldr d0, EQ	ok	ok	n1
+ldr q0, EQ	ok	ok	n1
+cbz x0, EQ	ok	ok	n1
+ldr x0, EQ	ok	ok	n1
+cbgt x0, x1, EQ	ok	nofeat	n1
+cbbgt w0, w1, EQ	ok	nofeat	n1
+cbhgt w0, w1, EQ	ok	nofeat	n1
+cbz w0, EQ	ok	ok	n1
+adr x0, EQ	ok	ok	n1
+prfm pldl1keep, EQ	ok	ok	n1
+b.ne EQ	ok	ok	n1
+cbnz x0, Eq	ok	ok	n1
+tbnz w0, #1, Eq	ok	ok	n1
+ldrsw x0, Eq	ok	ok	n1
+ldr w0, Eq	ok	ok	n1
+ldr s0, Eq	ok	ok	n1
+ldr d0, Eq	ok	ok	n1
+ldr q0, Eq	ok	ok	n1
+cbz x0, Eq	ok	ok	n1
+ldr x0, Eq	ok	ok	n1
+cbgt x0, x1, Eq	ok	nofeat	n1
+cbbgt w0, w1, Eq	ok	nofeat	n1
+cbhgt w0, w1, Eq	ok	nofeat	n1
+cbz w0, Eq	ok	ok	n1
+adr x0, Eq	ok	ok	n1
+prfm pldl1keep, Eq	ok	ok	n1
+b.ne Eq	ok	ok	n1
+cbnz x0, al	ok	ok	n1
+tbnz w0, #1, al	ok	ok	n1
+ldrsw x0, al	ok	ok	n1
+ldr w0, al	ok	ok	n1
+ldr s0, al	ok	ok	n1
+ldr d0, al	ok	ok	n1
+ldr q0, al	ok	ok	n1
+cbgt x0, x1, al	ok	nofeat	n1
+cbbgt w0, w1, al	ok	nofeat	n1
+cbhgt w0, w1, al	ok	nofeat	n1
+cbz w0, al	ok	ok	n1
+b.ne al	ok	ok	n1
+cbnz x0, nv	ok	ok	n1
+tbnz w0, #1, nv	ok	ok	n1
+ldrsw x0, nv	ok	ok	n1
+ldr w0, nv	ok	ok	n1
+ldr s0, nv	ok	ok	n1
+ldr d0, nv	ok	ok	n1
+ldr q0, nv	ok	ok	n1
+cbgt x0, x1, nv	ok	nofeat	n1
+cbbgt w0, w1, nv	ok	nofeat	n1
+cbhgt w0, w1, nv	ok	nofeat	n1
+cbz w0, nv	ok	ok	n1
+b.ne nv	ok	ok	n1

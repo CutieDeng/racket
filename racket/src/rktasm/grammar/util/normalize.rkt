@@ -16,6 +16,7 @@
 ;;   以上改写只作用于操作数 (b.eq 的 "b." 不是虚拟寄存器)
 ;;
 ;; source-instruction: 源行 -> (cons 助记符 (小写) 操作数 (原样)), 去掉注释与行首标号; 不是指令时 #f
+;; last-operand-start: 操作数文本 -> 顶层逗号 (不在 [] {} 内) 分开的最后一个操作数的起点
 ;;
 ;; register-list-respellings: 指令文本 -> 寄存器列表换写法的文本 (0-2 个, 不含原文)。
 ;; clang 与 GNU as 对连号的列表两种写法都收 ({z0.h-z1.h} 与 {z0.h, z1.h};
@@ -29,6 +30,7 @@
 
 (provide instruction-text
          source-instruction
+         last-operand-start
          virtual-register-bases
          register-list-respellings
          register-list-case-mismatch)
@@ -54,6 +56,15 @@
     [else
      (match-define (list _ mnemonic operands) (regexp-match #px"^([^\\s]*)(.*)$" body))
      (cons (string-downcase mnemonic) operands)]))
+
+(define (last-operand-start s)
+  (for/fold ([depth 0] [start 0] #:result start)
+            ([ch (in-string s)] [i (in-naturals)])
+    (case ch
+      [(#\[ #\{) (values (add1 depth) start)]
+      [(#\] #\}) (values (max 0 (sub1 depth)) start)]
+      [(#\,) (values depth (if (zero? depth) (add1 i) start))]
+      [else (values depth start)])))
 
 (define (instruction-text line #:base [base 0])
   (match (source-instruction line)

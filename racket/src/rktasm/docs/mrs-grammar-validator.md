@@ -479,4 +479,16 @@ C 组把"没有 MRS 写法"的行由回退旧实现改为拒（§12），原先�
 
 校验文本已转小写，按源行查：`:` `=` `@` `.` 之后、`@` `:` 之前、后跟 +/- 的词（重定位的符号、`=Sym`、`Sym@PAGE`、元素后缀、虚拟寄存器 `x.Name` 的名字、`Sym+8`）不查；最后一个操作数是标号（前端判定，MRS 的 `<label>` 只在最后）时不查最后一个操作数。v24 探测 135 行，父提交误收 51 行；`prfm Pldl1keep, Pldl1keep`（标号 Pldl1keep）原先收、现在拒。
 
-**V-24 时发现（N-1，下一项）**：标号名与条件、移位、扩展名相同（`b lsl`、`b.eq ne`、`adr x0, lsl`）时解析器读成条件/移位/扩展，输出 `b LSL`（未定义符号），目标块当不可达删除；两个汇编器都收这类标号（`cbz x0, uxtw`、`cbz x0, msl` 除外，clang 当扩展/移位拒）。混写的这类标号现在先被 V-24 拒，全小写或全大写的仍是错误代码，待修。
+**V-24 时发现**：标号取条件、移位、扩展名时的错误代码，见 §26。
+
+## 26. 标号取条件、移位、扩展名（评审 2 V-24 时发现，2026-11-11）
+
+**缺陷**（错误代码）。GNU 解析器把与条件码、移位、扩展同名的词一律读成 ast-cond / ast-shift / ast-extend。标号取这类名字时（`b lsl`、`b.eq ne`、`cbz x0, eq`、`adr x0, uxtw`），校验按 MRS 的 `<label>` 通过，输出写成 `b LSL`、`b.eq NE`（关键字的打印写法，未定义符号），定义处 `lsl:` 的块没有引用、当不可达删掉。两个汇编器都把这些名字当标号（下条例外；31 个关键字 × 标号位置 × 大小写，595 个程序实测）。
+
+**修**（`grammar/util/names.rkt` 的 `keyword-labels`，前端调用）：最后一个操作数是不带量的条件/移位/扩展、助记符可取标号、MRS 匹配里它落在 `<label>` 上时，改回 ast-label。名字取源行里这个操作数的原文（标号区分大小写，解析器的关键字已转小写）；S 表达式输入取关键字本身（S 表达式只把全小写的条件码读成 ast-cond，移位、扩展名裸写本来就是标号）。
+
+**clang 的例外**（`keyword-names-at-labels`，前端报错）：标号不是第一个操作数时，clang 21 把移位、扩展名（不分大小写，可带加数）读成移位/扩展：CBZ/CBNZ/TBZ/TBNZ、LDR/LDRSW 字面量（含 S/D/Q 目的）、CMPBR 报 "expected #imm after shift specifier" 或 "expected label or encodable integer pc offset"。ADR/ADRP/PRFM 与第一个操作数（`b lsl`、`b.eq uxtw`）当标号；条件名处处当标号；GNU as 2.42 全当标号。按验收规则拒。
+
+`last-operand-start`（源行最后一个操作数的起点）移到 `normalize.rkt`，`name-case.rkt` 与前端共用。
+
+测试：`validation-oracle.tsv` 的 n1（567 行）与参考一致；`gnu-frontend-test.rkt` 汇编一个以 eq/lsl/Uxtw/NE/LSL 作标号的函数，每个标号有定义且有指令引用，clang 拒的 5 种写法报错、另 6 种收。父提交（V-24 之后）上 n1 不一致 172 行（误收 122；误拒 50，读成关键字的混写标号被 V-24 当混写拒），端到端用例汇编失败（`Uxtw` 被当作混写的扩展名拒）；V-24 之前全小写/全大写的输出未定义符号。端到端另验：输出交 clang 21 与 GNU as 2.42 都能汇编。
