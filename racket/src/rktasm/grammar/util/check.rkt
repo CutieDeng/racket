@@ -646,7 +646,11 @@
     [(equal? fields '("hw"))
      (define vals (if (= ds 32) '(0 16) '(0 16 32 48)))
      (lambda (b v) (and (not (memv v vals)) (format "LSL 量 ~a 应为 ~a" v (string-join (map number->string vals) "/"))))]
-    [(and (equal? fields '("imm3")) (equal? d "<amount>")) (range 0 4)]
+    ;; 扩展寄存器形式的扩展量 0-4; ADDPT/SUBPT 的 imm3 是 LSL 0-7 (clang 21 与 GNU as 2.47; 评审 2
+    ;; V-21: 原先一并按 0-4 查, addpt x0, x1, x2, lsl #7 误拒)
+    [(and (equal? fields '("imm3")) (equal? d "<amount>")
+          (regexp-match? #rx"addsub_ext" (or (ctx-parent c) (ctx-enc-id c))))
+     (range 0 4)]
     [(and (equal? fields '("imm6")) (equal? d "<amount>") (= ds 32)) (range 0 31)]
     [(and (memq m '(addg subg)) (equal? d "<uimm6>")) (range 0 1008 16)]
     ;; 32 位位域/提取的 immr/imms (sf=0, N=0)

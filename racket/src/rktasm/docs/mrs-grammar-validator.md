@@ -498,3 +498,8 @@ C 组把"没有 MRS 写法"的行由回退旧实现改为拒（§12），原先�
 CMPBR 的别名 CBGE/CBHS 编成 CBGT/CBHI `#<imm>-1`（MRS 的 `<immp1>`），CBLE/CBLS 编成 CBLT/CBLO `#<imm>+1`（`<imms1>`）。原先按字段查：`<immp1>` 为 [0, 63]、`<imms1>` 为有符号 [−32, 31]，`cbge x0, #0, L`、`cble x0, #-2, L` 误收，`cbge x0, #64, L`、`cble x0, #62, L` 误拒。现在 `check.rkt` 的取值规则按 [1, 64] 与 [−1, 62]（`cbls x0, #-1, L` 两者都收，即 `cblo x0, #0`）。
 
 测试：`validation-oracle.tsv` 的 v19，十个条件 × W/X × 值 {−2, −1, 0, 1, 2, 62, 63, 64, 65} 共 180 行。GNU as 2.42 没有 CMPBR（按收），判定即 clang 21；GNU as 2.47 与 clang 21 逐行一致。父提交上不一致 16 行（误收 8、误拒 8）。
+
+## 28. 评审 2：ADDPT/SUBPT 的移位量（V-21，2026-11-11）
+
+`check.rkt` 把所有 `imm3` 字段的 `<amount>` 按扩展寄存器形式的扩展量 0–4 查；ADDPT/SUBPT（`addsub_pt`）的 imm3 是 LSL 0–7，`addpt x0, x1, x2, lsl #7` 误拒。现在 0–4 只用于 `addsub_ext` 的 12 个编码（ADD/ADDS/SUB/SUBS 与 CMN/CMP 别名），ADDPT/SUBPT 按字段 0–7。v21 枚举 57 行（含 SP、XZR，量 0–8）：clang 21 与 GNU as 2.47 逐行一致（GNU as 2.42 没有 CPA，按收）；父提交误拒 19 行。
+
