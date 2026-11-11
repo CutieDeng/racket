@@ -100,6 +100,18 @@
      (define-values (succs preds) (build-region-dag nodes))
      (check-not-false (member 2 (vector-ref succs 0)) "adds -> cmp")
      (check-not-false (member 2 (vector-ref succs 1)) ".call -> cmp"))
+
+   ;; U-12: RCWCLR/RCWSET/RCWSWP 在 ldst/memop 组, 原先不算写 NZCV
+   (test-case "U-12 RCW* 写 NZCV"
+     (define ls (assemble-sched (function "  ldr x9, [x5]" "  rcwclr x9, x1, [x2]" "  cset w3, eq"
+                                          "  str w3, [x4]")))
+     (check-before ls "rcwclr" "cset w3"))
+
+   ;; U-16: SETG*O (FEAT_MOPS_GO) 原先不算 MOPS: 写回的 x1! 记成只读
+   (test-case "U-16 SETGO* 写回寄存器"
+     (define ls (assemble-sched (function "  setgop [x0]!, x1!" "  setgom [x0]!, x1!" "  setgoe [x0]!, x1!"
+                                          "  add x5, x1, #1" "  str x5, [x6]")))
+     (check-before ls "setgoe" "add x5, x1"))
 ))
 
 (module+ test

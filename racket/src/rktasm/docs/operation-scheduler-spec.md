@@ -331,3 +331,5 @@ load 命名、块末回写同名）——调度器重排跨越了这条循环携
 |---|---|---|
 | U-10 | `.call` 之后的 NZCV 写者提到 `.call` 之前（真写者的 WAW 跳过 clobber 前驱）：`.call clob; adds; adc` 调度后运行得 110（应 111） | 真写者的 WAW 来自上一个真写者与其间全部 clobber；两个 clobber 之间仍无边（域乘可重叠）。于是真写者保持源序，区段内最后一个真写者仍在最后，出口活跃的标志不再依赖紧随的屏障是否读标志（评审所指 `barrier-reads-flags?` 只看紧随屏障的问题由此覆盖） |
 | U-11 | `.call` 节点不写被调方破坏的寄存器：之后的 `mov x3, #42` 提到 `bl clob3` 之前，运行得 27（应 1046） | `.call` 之后可能降成 `bl`（按被调方 ABI 破坏）或内联；调度在构造被调方契约之前，按全写调用方的物理寄存器（x0–x30、v0–v31、p0–p15），对任何 ABI 成立；虚拟寄存器不受影响 |
+| U-12 | RCWCLR/RCWSET/RCWSWP 及其 S/P/A/L 变体在 `ldst/memop`、`memop_128` 组，NZCV 写只按 `ldst/rcw` 组判，漏：`cset` 排到 `rcwclr` 之前 | 按助记符判 RCW*（`effects.rkt` 的 `rcw?`）；MRS 的 64 个 RCW 编码全部写 NZCV |
+| U-16 | SETGO*（FEAT_MOPS_GO）不算 MOPS：`setgop [x1]!, x2!` 的 x2 记成只读、NZCV 未建模 | `roles.rkt` 的 `mops?` 与 `effects.rkt` 的序言/主体正则补 `o?`；`ldst/memcms|memset` 组的 132 个助记符全部认作 MOPS |

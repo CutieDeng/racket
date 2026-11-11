@@ -69,20 +69,24 @@
 (define read-group-rx
   #rx"^(dpreg/(addsub_carry|condcmp|condsel|rmif|setf)|simd_dp/(floatccmp|floatsel)|sve/sve_cmpgpr/sve_int_cterm)")
 
-;; MOPS 的序言 (CPY*P、SET*P) 写 NZCV、主体与收尾 (*M、*E) 读; FJCVTZS 与 RCW* 写
-;; (ARM ARM; 与 LLVM 21 的 Defs/Uses 一致; 评审 1 R2-5)
+;; MOPS 的序言 (CPY*P、SET*P、SETG*P、SETGO*P) 写 NZCV、主体与收尾 (*M、*E) 读; FJCVTZS 与
+;; RCW* 写 (ARM ARM; 与 LLVM 21 的 Defs/Uses 一致; 评审 1 R2-5)。评审 2 U-12: RCWCLR/RCWSET/
+;; RCWSWP 及其 S/P/A/L 变体在 ldst/memop、memop_128 组, 原先只按 ldst/rcw 组判, 漏; 按助记符判。
+;; U-16: SETGO* (FEAT_MOPS_GO) 原先不算 MOPS
 (define (mops-prologue? e)
   (and (group-match? #rx"^ldst/(memcms|memset)" e)
-       (regexp-match? #rx"^(cpyf?|setg?)p" (encoding-mnemonic e))))
+       (regexp-match? #rx"^(cpyf?|setg?o?)p" (encoding-mnemonic e))))
 (define (mops-body? e)
   (and (group-match? #rx"^ldst/(memcms|memset)" e)
-       (regexp-match? #rx"^(cpyf?|setg?)[me]" (encoding-mnemonic e))))
+       (regexp-match? #rx"^(cpyf?|setg?o?)[me]" (encoding-mnemonic e))))
+(define (rcw? e)
+  (regexp-match? #rx"^rcws?(cas|clr|set|swp)p?(a|l|al)?$" (encoding-mnemonic e)))
 
 (define (nzcv-write? e)
   (or (and (group-match? s-bit-group-rx e) (equal? (fixed e "S") "1"))
       (mops-prologue? e)
       (equal? (encoding-mnemonic e) "fjcvtzs")
-      (group-match? #rx"^ldst/rcw" e)
+      (rcw? e)
       (and (group-match? #rx"^(dpimm/log_imm|dpreg/log_shift)" e) (equal? (fixed e "opc") "11"))
       (group-match? always-write-group-rx e)))
 

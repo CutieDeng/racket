@@ -94,9 +94,9 @@
 (define (cas? mnemonic)
   (regexp-match? #rx"^casp?(a|al|l)?t?[bh]?$|^rcws?casp?" (symbol->string mnemonic)))
 
-;; MOPS: CPYF?{P,M,E}* / SETG?{P,M,E}* (SETF8/SETF16 不是)
+;; MOPS: CPYF?{P,M,E}* / SETG?O?{P,M,E}* (SETF8/SETF16 不是; SETGO* 评审 2 U-16, 原先 x2! 记成只读)
 (define (mops? mnemonic)
-  (regexp-match? #rx"^(cpyf?|setg?)[pme]" (symbol->string mnemonic)))
+  (regexp-match? #rx"^(cpyf?|setg?o?)[pme]" (symbol->string mnemonic)))
 
 (define (pair-atomic? mnemonic)
   (regexp-match? #rx"^(swpp|ldclrp|ldsetp|rcws?(swp|clr|set)p)" (symbol->string mnemonic)))
