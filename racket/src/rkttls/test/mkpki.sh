@@ -6,6 +6,7 @@
 #   leaf                  CN/SAN localhost, issued by the intermediate key
 #   chain-cross.crt       leaf, intB, intA: the first candidate issuer leads to the untrusted rootB
 #   chain-expired.crt     leaf, intOld, intA: the first candidate issuer is expired
+#   chain-leaf-expired.crt  leafOld (leaf re-issued for 2020-2021), intA
 #   chain10.crt, chain17.crt   test/certs/server.crt followed by 9 / 16 copies of test/certs/ca.crt
 # usage: mkpki.sh CERTS_DIR OUT_DIR    (OPENSSL overrides the openssl binary)
 set -eu
@@ -29,6 +30,9 @@ key leaf; "$O" req -new -key leaf.key -subj "/CN=localhost" -out leaf.csr
 "$O" x509 -req -in leaf.csr -CA intA.crt -CAkey int.key -CAcreateserial -days 3650 -extfile leaf.ext -out leaf.crt
 cat leaf.crt intB.crt intA.crt > chain-cross.crt
 cat leaf.crt intOld.crt intA.crt > chain-expired.crt
+"$O" x509 -req -in leaf.csr -CA intA.crt -CAkey int.key -CAcreateserial \
+     -not_before 20200101000000Z -not_after 20210101000000Z -extfile leaf.ext -out leafOld.crt
+cat leafOld.crt intA.crt > chain-leaf-expired.crt
 cp "$CERTS/server.crt" chain10.crt; i=0; while [ $i -lt 9 ]; do cat "$CERTS/ca.crt" >> chain10.crt; i=$((i + 1)); done
 cp "$CERTS/server.crt" chain17.crt; i=0; while [ $i -lt 16 ]; do cat "$CERTS/ca.crt" >> chain17.crt; i=$((i + 1)); done
 touch stamp

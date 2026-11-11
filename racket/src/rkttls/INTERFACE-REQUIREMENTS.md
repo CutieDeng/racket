@@ -203,6 +203,8 @@ int rkttls_peer_close_notify(const rkttls *t);          /* 1 = 收到过 close_n
 1. 服务端直接 `close(fd)`：客户端 `rkttls_read` 返回 `RKTTLS_EOF`。
 2. 服务端先发 close_notify 再关闭：客户端返回 `RKTTLS_CLOSED`。
 
+**状态（2026-11-11）**：已实现。`RKTTLS_EOF = -4`：传输层在记录边界结束且未收到 close_notify；`RKTTLS_CLOSED` 只表示收到 close_notify；`rkttls_peer_close_notify()` 可查询。记录中途结束仍是 `RKTTLS_ERROR`（`RKTTLS_E_IO`）。fd 模式与引擎模式（`rkttls_input_eof`）语义相同。验收用引擎测试完成（`make engtest`：数据之后 EOF → `RKTTLS_EOF`，`peer_close_notify` 为 0；close_notify → `RKTTLS_CLOSED`，`peer_close_notify` 为 1）。兼容性：原来把无 close_notify 的 EOF 当作 `RKTTLS_CLOSED` 的调用方要处理新返回码；`test/tlscat.c` 已改。
+
 ### R5 错误模型（P0，ROADMAP Phase 2.4）
 
 **现状**：
@@ -231,6 +233,9 @@ int rkttls_alert_received(const rkttls *t);   /* 收到的告警描述码，无�
 另外提供宏 `RKTTLS_E_IS_CERT(code)`。HTTP 层据此替换现在 `api.rkt` 里基于文本的正则判断。
 
 **验收**：每个错误码至少有一个触发用例。可复用 badssl 系列和 `interop.sh` 中的三类负向校验。
+
+**状态（2026-11-11）**：已实现，接口同草案，另加 `RKTTLS_E_HANDSHAKE`（无可接受的版本/套件/组/签名算法/key share）与 `RKTTLS_E_CERT_BAD` 的覆盖范围说明。规则：第一个原因保留（分配失败之后的 `internal_error` 告警不会把 `RKTTLS_E_NOMEM` 改成 `RKTTLS_E_INTERNAL`）；未显式指定时按发出的告警推出（`alert_code`）。证书失败的告警按原因区分：过期 `certificate_expired`(45)、主机名 `bad_certificate`(42)、不受信 `unknown_ca`(48)。
+触发用例：`make negtest` 的每个拒绝用例同时断言 `rkttls_error_code` 与 `rkttls_alert_sent`（`RKTTLS_E_PROTOCOL`、`RKTTLS_E_ALPN`），两端用例断言 `RKTTLS_E_PEER_ALERT` 与 `rkttls_alert_received`，证书用例覆盖 `CERT_UNTRUSTED`/`CERT_EXPIRED`/`CERT_HOSTNAME`/`CERT_BAD` 并断言服务端收到的告警；`make faulttest` 要求注入失败的一端报 `RKTTLS_E_NOMEM` 或 `RKTTLS_E_RANDOM`；`make engtest` 覆盖 `RKTTLS_E_IO` 与 `RKTTLS_E_STATE`。未覆盖：`RKTTLS_E_HANDSHAKE`、`RKTTLS_E_CERT_USAGE`（R6 才会产生）、`RKTTLS_E_INTERNAL` 的单独用例。
 
 ### R6 证书校验补齐（P0，ROADMAP Phase 3.1/3.2/3.4；缺陷 #14、#15）
 
@@ -360,6 +365,7 @@ int rktcrypto_quic_hp_mask(int aead_alg, const uint8_t *hp_key, size_t key_len,
   - 在头文件中写明这条契约。
   - 引擎模式下，`rkttls_output` 在握手完成前只会输出握手记录。
   - 加单元测试：握手完成前调用 `rkttls_write`，返回 `E_STATE`；输出缓冲里没有类型为 23（application_data）的记录。
+- **状态（2026-11-11）**：契约已写入 `include/rkttls.h`（`rkttls_write` 声明之前）。`make engtest` 的 C1 用例：握手开始前、发出 ClientHello 之后各调用一次 `rkttls_write`，均返回 `RKTTLS_ERROR`、`RKTTLS_E_STATE`，输出缓冲不变；之后握手与回显照常完成。（加密握手记录的外层类型也是 23，按外层类型判断不可行，改为断言输出缓冲不变。）
 
 ---
 

@@ -33,7 +33,7 @@ enum { SS_ECDSA_P256 = 0x0403, SS_ECDSA_P384 = 0x0503, SS_ECDSA_P521 = 0x0603,
        SS_RSA_PSS_SHA256 = 0x0804, SS_RSA_PSS_SHA384 = 0x0805, SS_RSA_PSS_SHA512 = 0x0806,
        SS_RSA_PKCS1_SHA256 = 0x0401, SS_RSA_PKCS1_SHA384 = 0x0501, SS_RSA_PKCS1_SHA512 = 0x0601 };
 enum { A_CLOSE_NOTIFY = 0, A_UNEXPECTED_MESSAGE = 10, A_BAD_RECORD_MAC = 20, A_RECORD_OVERFLOW = 22, A_HANDSHAKE_FAILURE = 40,
-       A_BAD_CERTIFICATE = 42, A_UNKNOWN_CA = 48, A_DECODE_ERROR = 50, A_DECRYPT_ERROR = 51, A_PROTOCOL_VERSION = 70,
+       A_BAD_CERTIFICATE = 42, A_CERTIFICATE_EXPIRED = 45, A_UNKNOWN_CA = 48, A_DECODE_ERROR = 50, A_DECRYPT_ERROR = 51, A_PROTOCOL_VERSION = 70,
        A_INTERNAL_ERROR = 80, A_ILLEGAL_PARAMETER = 47, A_MISSING_EXTENSION = 109, A_NO_APPLICATION_PROTOCOL = 120 };
 enum { S_INIT, S_WAIT_SH, S_WAIT_EE, S_WAIT_CERT, S_WAIT_CV, S_WAIT_FIN, S_WAIT_CH, S_WAIT_CLIENT_FIN, S_DONE, S_ERROR };
 
@@ -100,6 +100,7 @@ struct rkttls_ctx {
 struct rkttls {
     rkttls_ctx *ctx; int fd, is_server, state, done, closed, close_sent, cert_requested, hrr, resumed, in_ku;
     int engine, in_eof;   // engine mode: no fd; the caller moves ciphertext with rkttls_input / rkttls_output
+    int code, alert_sent, alert_recv, peer_close_notify, eof;   // R5 error model; eof: transport ended at a record boundary
     char *sni; char sni_recv[256];
     int suite, aead, hash; intptr_t hl, kl;
     buf_t rb, ob, pb, hb, tr; size_t opos;
@@ -117,6 +118,10 @@ struct rkttls {
     uint64_t rec_in, rec_out;
 };
 
+// first cause wins: a later, more generic failure (e.g. the internal_error alert that follows an
+// allocation failure) does not replace it; RKTTLS_E_STATE is not sticky
+static void set_code(rkttls *t, int code) { if (!t->code || t->code == RKTTLS_E_STATE) t->code = code; }
+static int rand_t(rkttls *t, void *buf, size_t n);
 static const char *suite_name(int s) { return s == SUITE_AES128 ? "TLS_AES_128_GCM_SHA256" : s == SUITE_AES256 ? "TLS_AES_256_GCM_SHA384" : s == SUITE_CHACHA ? "TLS_CHACHA20_POLY1305_SHA256" : "none"; }
 
 // ---------------------------------------------------------------- ALPN lists ("h2,http/1.1")
@@ -176,6 +181,7 @@ rkttls *rkttls_new(rkttls_ctx *ctx, int fd, const char *sni) {
     t->ctx = ctx; t->fd = fd; t->is_server = ctx->is_server;
     t->state = ctx->is_server ? S_WAIT_CH : S_INIT; t->peer_rsl = MAX_PLAIN + 1;
     // a NULL sni silently skips the hostname check, so a failed copy must fail the connection
+    t->alert_sent = t->alert_recv = -1;
     if (sni && !(t->sni = RK_STRDUP(sni))) { rkttls_free(t); return NULL; }
     if (!buf_reserve(&t->rb, MAX_REC + 64) || !buf_reserve(&t->ob, 2 * MAX_REC)) { rkttls_free(t); return NULL; }
     return t;
@@ -220,19 +226,19 @@ static int flush_out(rkttls *t) {
         if (w > 0) { t->opos += (size_t)w; count(&g_send_bytes, (uint64_t)w); continue; }
         if (w < 0 && (e == EAGAIN || e == EWOULDBLOCK)) { count(&g_send_eagain, 1); if (t->opos) { buf_consume(&t->ob, t->opos); t->opos = 0; } return RKTTLS_WANT_WRITE; }
         if (w < 0 && e == EINTR) continue;
-        snprintf(t->err, sizeof t->err, "send: %s", strerror(e)); return RKTTLS_ERROR;
+        snprintf(t->err, sizeof t->err, "send: %s", strerror(e)); set_code(t, RKTTLS_E_IO); return RKTTLS_ERROR;
     }
     t->ob.n = 0; t->opos = 0; return RKTTLS_OK;
 }
 static int fill_in(rkttls *t) {
-    if (t->engine) return t->in_eof ? RKTTLS_CLOSED : RKTTLS_WANT_READ;   // input arrives through rkttls_input
-    if (!buf_reserve(&t->rb, 4096)) { if (!t->err[0]) snprintf(t->err, sizeof t->err, "out of memory"); t->state = S_ERROR; return RKTTLS_ERROR; }
+    if (t->engine) return t->in_eof ? RKTTLS_EOF : RKTTLS_WANT_READ;   // input arrives through rkttls_input
+    if (!buf_reserve(&t->rb, 4096)) { if (!t->err[0]) snprintf(t->err, sizeof t->err, "out of memory"); set_code(t, RKTTLS_E_NOMEM); t->state = S_ERROR; return RKTTLS_ERROR; }
     ssize_t r = recv(t->fd, t->rb.p + t->rb.n, t->rb.cap - t->rb.n, 0); int e = errno; count(&g_recvs, 1);
     if (r > 0) { t->rb.n += (size_t)r; count(&g_recv_bytes, (uint64_t)r); return RKTTLS_OK; }
-    if (r == 0) return RKTTLS_CLOSED;
+    if (r == 0) return RKTTLS_EOF;   // transport end of file; whether that is clean depends on close_notify (R4)
     if (e == EAGAIN || e == EWOULDBLOCK) { count(&g_recv_eagain, 1); return RKTTLS_WANT_READ; }
     if (e == EINTR) return RKTTLS_WANT_READ;
-    snprintf(t->err, sizeof t->err, "recv: %s", strerror(e)); return RKTTLS_ERROR;
+    snprintf(t->err, sizeof t->err, "recv: %s", strerror(e)); set_code(t, RKTTLS_E_IO); return RKTTLS_ERROR;
 }
 
 // ---------------------------------------------------------------- keys & transcript
@@ -317,14 +323,14 @@ static int gen_share(rkttls *t, int group, buf_t *m) {
     uint8_t pub[MLKEM_PK + 32];
     if (group == GROUP_X25519 && t->reuse_shares) { x25519_pub(t->x25519_priv, pub); buf_put(m, pub, 32); return 1; }
     if (group == GROUP_P256 && t->reuse_shares) { if (!rktcrypto_p256_pubkey(pub, t->p256_priv)) return 0; buf_put(m, pub, 65); return 1; }
-    if (group == GROUP_X25519) { do { if (!rand_fill(t->x25519_priv, 32)) return 0; x25519_pub(t->x25519_priv, pub); } while (!memcmp(pub, (uint8_t[32]){0}, 32)); buf_put(m, pub, 32); return 1; }
-    if (group == GROUP_P256) { do { if (!rand_fill(t->p256_priv, 32)) return 0; } while (!rktcrypto_p256_pubkey(pub, t->p256_priv)); buf_put(m, pub, 65); return 1; }
+    if (group == GROUP_X25519) { do { if (!rand_t(t, t->x25519_priv, 32)) return 0; x25519_pub(t->x25519_priv, pub); } while (!memcmp(pub, (uint8_t[32]){0}, 32)); buf_put(m, pub, 32); return 1; }
+    if (group == GROUP_P256) { do { if (!rand_t(t, t->p256_priv, 32)) return 0; } while (!rktcrypto_p256_pubkey(pub, t->p256_priv)); buf_put(m, pub, 65); return 1; }
     if (group == GROUP_X25519MLKEM768) {
         if (t->reuse_shares && t->mlkem_sk) { memcpy(pub, t->mlkem_sk + MLKEM_SK, MLKEM_PK); x25519_pub(t->hx25519_priv, pub + MLKEM_PK); buf_put(m, pub, MLKEM_PK + 32); return 1; }
-        if (!t->mlkem_sk && !(t->mlkem_sk = RK_MALLOC(MLKEM_SK + MLKEM_PK))) return 0;   // secret key, then public key
+        if (!t->mlkem_sk && !(t->mlkem_sk = RK_MALLOC(MLKEM_SK + MLKEM_PK))) { set_code(t, RKTTLS_E_NOMEM); return 0; }   // secret key, then public key
         if (!rktcrypto_mlkem768_keypair(pub, t->mlkem_sk)) return 0;
         memcpy(t->mlkem_sk + MLKEM_SK, pub, MLKEM_PK);
-        do { if (!rand_fill(t->hx25519_priv, 32)) return 0; x25519_pub(t->hx25519_priv, pub + MLKEM_PK); } while (!memcmp(pub + MLKEM_PK, (uint8_t[32]){0}, 32));
+        do { if (!rand_t(t, t->hx25519_priv, 32)) return 0; x25519_pub(t->hx25519_priv, pub + MLKEM_PK); } while (!memcmp(pub + MLKEM_PK, (uint8_t[32]){0}, 32));
         buf_put(m, pub, MLKEM_PK + 32); return 1;
     }
     return 0;
@@ -352,7 +358,7 @@ static int server_shared(rkttls *t, const uint8_t *peer, size_t plen, buf_t *m, 
     case GROUP_X25519MLKEM768:
         if (plen != MLKEM_PK + 32) return 0;
         if (!rktcrypto_mlkem768_encaps(pub, out, peer)) return 0;
-        do { if (!rand_fill(t->hx25519_priv, 32)) return -1; x25519_pub(t->hx25519_priv, pub + MLKEM_CT); } while (!memcmp(pub + MLKEM_CT, (uint8_t[32]){0}, 32));
+        do { if (!rand_t(t, t->hx25519_priv, 32)) return -1; x25519_pub(t->hx25519_priv, pub + MLKEM_CT); } while (!memcmp(pub + MLKEM_CT, (uint8_t[32]){0}, 32));
         if (!rktcrypto_x25519(out + 32, t->hx25519_priv, peer + MLKEM_PK)) return 0;
         buf_put(m, pub, MLKEM_CT + 32); *olen = 64; return 1;
     }
@@ -369,7 +375,7 @@ static int maybe_key_update(rkttls *t) {
     return key_update_dir(t, &t->wr) ? RKTTLS_OK : RKTTLS_ERROR;
 }
 // no alert from here: send_record is also how alerts go out
-static int record_nomem(rkttls *t) { if (!t->err[0]) snprintf(t->err, sizeof t->err, "out of memory"); t->state = S_ERROR; return RKTTLS_ERROR; }
+static int record_nomem(rkttls *t) { if (!t->err[0]) snprintf(t->err, sizeof t->err, "out of memory"); set_code(t, RKTTLS_E_NOMEM); t->state = S_ERROR; return RKTTLS_ERROR; }
 static int send_record(rkttls *t, int type, const uint8_t *data, size_t n) {
     size_t maxp = t->peer_rsl > 1 && t->peer_rsl - 1 < MAX_PLAIN ? t->peer_rsl - 1 : MAX_PLAIN;
     do {
@@ -391,12 +397,25 @@ static int send_record(rkttls *t, int type, const uint8_t *data, size_t n) {
     return RKTTLS_OK;
 }
 static int send_alert(rkttls *t, int level, int desc) { uint8_t a[2] = { (uint8_t)level, (uint8_t)desc }; return send_record(t, CT_ALERT, a, 2); }
+static int alert_code(int desc) {   // the error code a fatal alert implies unless a more specific one was recorded
+    switch (desc) {
+    case A_INTERNAL_ERROR: return RKTTLS_E_INTERNAL;
+    case A_HANDSHAKE_FAILURE: case A_PROTOCOL_VERSION: return RKTTLS_E_HANDSHAKE;
+    case A_NO_APPLICATION_PROTOCOL: return RKTTLS_E_ALPN;
+    case A_UNKNOWN_CA: return RKTTLS_E_CERT_UNTRUSTED;
+    case A_CERTIFICATE_EXPIRED: return RKTTLS_E_CERT_EXPIRED;
+    case A_BAD_CERTIFICATE: return RKTTLS_E_CERT_BAD;
+    default: return RKTTLS_E_PROTOCOL;
+    }
+}
 static int fatal(rkttls *t, int desc, const char *msg) {
-    if (!t->err[0]) snprintf(t->err, sizeof t->err, "%s", msg);
-    if (t->state != S_ERROR) { t->state = S_ERROR; send_alert(t, 2, desc); flush_out(t); }
+    if (msg != t->err && (!t->err[0] || t->code == RKTTLS_E_STATE)) snprintf(t->err, sizeof t->err, "%s", msg);
+    set_code(t, alert_code(desc));
+    if (t->state != S_ERROR) { t->state = S_ERROR; t->alert_sent = desc; send_alert(t, 2, desc); flush_out(t); }
     return RKTTLS_ERROR;
 }
-static int nomem(rkttls *t) { return fatal(t, A_INTERNAL_ERROR, "out of memory"); }
+static int nomem(rkttls *t) { set_code(t, RKTTLS_E_NOMEM); return fatal(t, A_INTERNAL_ERROR, "out of memory"); }
+static int rand_t(rkttls *t, void *buf, size_t n) { if (rand_fill(buf, n)) return 1; set_code(t, RKTTLS_E_RANDOM); return 0; }
 // extension types seen in one message: RFC 8446 §4.2 forbids a type appearing twice (ROADMAP §2 #8)
 typedef struct { uint16_t t[64]; int n; } extset;
 static int ext_seen(extset *s, unsigned et) {   // 1 duplicate, -1 more than 64 extensions, 0 new
@@ -420,8 +439,9 @@ static void send_ccs(rkttls *t) { uint8_t ccs = 1; send_record(t, CT_CCS, &ccs, 
 // ---------------------------------------------------------------- record receive
 static int on_alert(rkttls *t, const uint8_t *p, size_t n) {
     if (n < 2) return fatal(t, A_DECODE_ERROR, "short alert");
-    if (p[1] == A_CLOSE_NOTIFY) { t->closed = 1; return RKTTLS_CLOSED; }
-    snprintf(t->err, sizeof t->err, "peer alert %d (level %d)", p[1], p[0]); t->state = S_ERROR; return RKTTLS_ERROR;
+    t->alert_recv = p[1];
+    if (p[1] == A_CLOSE_NOTIFY) { t->closed = 1; t->peer_close_notify = 1; return RKTTLS_CLOSED; }
+    snprintf(t->err, sizeof t->err, "peer alert %d (level %d)", p[1], p[0]); set_code(t, RKTTLS_E_PEER_ALERT); t->state = S_ERROR; return RKTTLS_ERROR;
 }
 static int recv_record(rkttls *t) {
     if (t->rb.n < 5) return RKTTLS_WANT_READ;
@@ -525,11 +545,12 @@ static int path_from(path_search *ps, const x509_cert *cur, unsigned used, int l
 static int verify_chain(rkttls *t, x509_cert *certs, int n) {
     int64_t now = (int64_t)time(NULL);
     if (n < 1) return 0;
-    if (!x509_time_valid(&certs[0], now)) { snprintf(t->err, sizeof t->err, "certificate expired or not yet valid"); return 0; }
-    if (t->sni && !x509_hostname_match(&certs[0], t->sni)) { snprintf(t->err, sizeof t->err, "hostname mismatch"); return 0; }
+    if (!x509_time_valid(&certs[0], now)) { snprintf(t->err, sizeof t->err, "certificate expired or not yet valid"); set_code(t, RKTTLS_E_CERT_EXPIRED); return 0; }
+    if (t->sni && !x509_hostname_match(&certs[0], t->sni)) { snprintf(t->err, sizeof t->err, "hostname mismatch"); set_code(t, RKTTLS_E_CERT_HOSTNAME); return 0; }
     path_search ps = { t, certs, n, now, MAX_PATH_SIG_CHECKS };
     if (path_from(&ps, &certs[0], 1u, 1)) return 1;
     snprintf(t->err, sizeof t->err, ps.sig_budget > 0 ? "certificate chain not trusted" : "certificate chain not trusted (path search limit reached)");
+    set_code(t, RKTTLS_E_CERT_UNTRUSTED);
     return 0;
 }
 
@@ -546,7 +567,7 @@ static size_t ticket_make(rkttls *t, uint32_t age_add, const uint8_t *psk, uint8
     for (int i = 3; i >= 0; i--) pt[n++] = (uint8_t)(age_add >> (8 * i));
     for (int i = 3; i >= 0; i--) pt[n++] = (uint8_t)(TICKET_LIFETIME >> (8 * i));
     sni_digest(t, pt + n); n += 32;
-    if (!rand_fill(out, 12)) { rktcrypto_secure_clear(pt, 0, (intptr_t)sizeof pt); return 0; }
+    if (!rand_t(t, out, 12)) { rktcrypto_secure_clear(pt, 0, (intptr_t)sizeof pt); return 0; }
     int ok = rktcrypto_aead_seal(RKTCRYPTO_AEAD_AES128_GCM, t->ctx->ticket_key, 16, out, 12, (const uint8_t *)"rkttls", 0, 6, pt, 0, (intptr_t)n, out, 12);
     rktcrypto_secure_clear(pt, 0, (intptr_t)sizeof pt);   // holds the PSK
     return ok ? 12 + n + 16 : 0;
@@ -563,12 +584,12 @@ static int ticket_open(rkttls *t, const uint8_t *tk, size_t tlen, int *hash, uin
     uint64_t now = (uint64_t)time(NULL); return same_name && now >= created && now - created < life;
 }
 static int send_new_session_ticket(rkttls *t) {
-    uint8_t nonce[8] = { 0 }, psk[48], ticket[1024]; uint32_t age_add; if (!rand_fill(&age_add, 4)) return RKTTLS_ERROR;
+    uint8_t nonce[8] = { 0 }, psk[48], ticket[1024]; uint32_t age_add; if (!rand_t(t, &age_add, 4)) return RKTTLS_ERROR;
     if (!rktcrypto_tls13_expand_label(t->hash, t->res_master, t->hl, (const uint8_t *)"resumption", 10, nonce, 8, psk, t->hl)) return RKTTLS_ERROR;
     size_t tl = ticket_make(t, age_add, psk, ticket); rktcrypto_secure_clear(psk, 0, (intptr_t)sizeof psk); if (!tl) return RKTTLS_ERROR;
     buf_t m = { 0 }; put8(&m, HS_NEW_SESSION_TICKET); size_t L = m.n; put24(&m, 0);
     put32(&m, TICKET_LIFETIME); put32(&m, age_add); put8(&m, 8); buf_put(&m, nonce, 8); put16(&m, (unsigned)tl); buf_put(&m, ticket, tl); put16(&m, 0);
-    patch24(&m, L); if (m.oom) { free(m.p); return RKTTLS_ERROR; } int r = send_record(t, CT_HS, m.p, m.n); free(m.p); return r;
+    patch24(&m, L); if (m.oom) { free(m.p); set_code(t, RKTTLS_E_NOMEM); return RKTTLS_ERROR; } int r = send_record(t, CT_HS, m.p, m.n); free(m.p); return r;
 }
 static void cache_store(rkttls *t, const uint8_t *ticket, size_t tlen, const uint8_t *psk, uint32_t age_add, uint32_t lifetime) {
     rkttls_ctx *c = t->ctx; if (tlen > sizeof c->cache[0].ticket) return;
@@ -594,7 +615,7 @@ static int cache_lookup(rkttls *t, tcache_t *out) {
 // ---------------------------------------------------------------- ClientHello
 static int build_client_hello(rkttls *t, int share_mask) {
     buf_t m = { 0 }; tcache_t tk; int use_psk = t->ctx->tickets && cache_lookup(t, &tk);
-    if (!t->hrr && (!rand_fill(t->client_random, 32) || !rand_fill(t->sid, 32))) return fatal(t, A_INTERNAL_ERROR, "random source failed");
+    if (!t->hrr && (!rand_t(t, t->client_random, 32) || !rand_t(t, t->sid, 32))) return fatal(t, A_INTERNAL_ERROR, "random source failed");
     t->ch_mask = share_mask; if (!t->hrr) t->ch1_mask = share_mask;
     put8(&m, HS_CLIENT_HELLO); size_t L = m.n; put24(&m, 0);
     put16(&m, 0x0303); buf_put(&m, t->client_random, 32); put8(&m, 32); buf_put(&m, t->sid, 32);
@@ -701,7 +722,11 @@ static int client_step(rkttls *t) {
             hs_consume(t, blen, 1);
             derive_handshake(t, shared, slen); rktcrypto_secure_clear(shared, 0, (intptr_t)sizeof shared);
             if (t->hb.n) return fatal(t, A_UNEXPECTED_MESSAGE, KEY_CHANGE_ALIGN);   // ServerHello precedes a key change
-            set_traffic(t, &t->rd, t->s_hs);
+            // both directions switch to the handshake keys now (as Go establishHandshakeKeys does), after the one
+            // middlebox-compatibility CCS: an alert we send while checking the server flight is then encrypted
+            // under the keys the server reads with; it used to go out in plaintext, which the server cannot accept
+            send_ccs(t);
+            set_traffic(t, &t->wr, t->c_hs); set_traffic(t, &t->rd, t->s_hs);
             t->state = S_WAIT_EE; break; }
         case S_WAIT_EE: {
             if (type != HS_ENCRYPTED_EXT) return fatal(t, A_UNEXPECTED_MESSAGE, "expected EncryptedExtensions");
@@ -729,7 +754,8 @@ static int client_step(rkttls *t) {
                 n++; i += cl; ll -= cl; size_t xl = rd16(body + i); i += 2; ll -= 2; if (xl > ll) return fatal(t, A_DECODE_ERROR, "cert ext length"); i += xl; ll -= xl;
             }
             if (n == 0) return fatal(t, A_BAD_CERTIFICATE, "empty certificate list");
-            if (t->ctx->verify && !verify_chain(t, certs, n)) return fatal(t, A_UNKNOWN_CA, t->err);
+            if (t->ctx->verify && !verify_chain(t, certs, n))
+                return fatal(t, t->code == RKTTLS_E_CERT_EXPIRED ? A_CERTIFICATE_EXPIRED : t->code == RKTTLS_E_CERT_HOSTNAME ? A_BAD_CERTIFICATE : A_UNKNOWN_CA, t->err);
             t->pb.n = 0; buf_put(&t->pb, certs[0].der, certs[0].der_len);   // leaf kept for CertificateVerify (pb is idle during the handshake)
             hs_consume(t, blen, 1); t->state = S_WAIT_CV; break; }
         case S_WAIT_CV: {
@@ -738,7 +764,7 @@ static int client_step(rkttls *t) {
             int scheme = (int)rd16(body); size_t sl = rd16(body + 2); if (sl + 4 != blen) return fatal(t, A_DECODE_ERROR, "CV sig length");
             uint8_t content[64 + sizeof CV_CTX_SERVER + 48]; size_t cl = cv_content(t, content);
             x509_cert leaf; if (!x509_parse(&leaf, t->pb.p, t->pb.n)) return fatal(t, A_INTERNAL_ERROR, "leaf reparse");
-            if (!verify_cv(&leaf, scheme, content, cl, body + 4, sl)) return fatal(t, A_DECRYPT_ERROR, "CertificateVerify signature invalid");
+            if (!verify_cv(&leaf, scheme, content, cl, body + 4, sl)) { set_code(t, RKTTLS_E_CERT_BAD); return fatal(t, A_DECRYPT_ERROR, "CertificateVerify signature invalid"); }
             t->pb.n = 0;
             hs_consume(t, blen, 1); t->state = S_WAIT_FIN; break; }
         case S_WAIT_FIN: {
@@ -748,8 +774,6 @@ static int client_step(rkttls *t) {
             hs_consume(t, blen, 1);
             if (t->hb.n) return fatal(t, A_UNEXPECTED_MESSAGE, KEY_CHANGE_ALIGN);   // server Finished precedes a key change
             uint8_t c_ap[48], s_ap[48]; derive_app(t, c_ap, s_ap);
-            send_ccs(t);
-            set_traffic(t, &t->wr, t->c_hs);
             if (t->cert_requested) { buf_t m = { 0 }; put8(&m, HS_CERT); put24(&m, 4); put8(&m, 0); put24(&m, 0); send_hs(t, &m); free(m.p); }
             { buf_t m = { 0 }; uint8_t cvd[48]; finished_verify_data(t, t->c_hs, cvd); put8(&m, HS_FINISHED); put24(&m, (unsigned)t->hl); buf_put(&m, cvd, (size_t)t->hl); send_hs(t, &m); free(m.p); }
             derive_res_master(t);
@@ -876,7 +900,7 @@ static int server_step(rkttls *t) {
             if (t->hb.n) return fatal(t, A_UNEXPECTED_MESSAGE, KEY_CHANGE_ALIGN);   // ClientHello precedes a key change
             // ---- ServerHello
             uint8_t shared[64]; size_t slen;
-            { buf_t m = { 0 }; uint8_t rnd[32]; if (!rand_fill(rnd, 32)) return fatal(t, A_INTERNAL_ERROR, "random source failed");
+            { buf_t m = { 0 }; uint8_t rnd[32]; if (!rand_t(t, rnd, 32)) return fatal(t, A_INTERNAL_ERROR, "random source failed");
               put8(&m, HS_SERVER_HELLO); size_t L = m.n; put24(&m, 0); put16(&m, 0x0303); buf_put(&m, rnd, 32); put8(&m, (unsigned)sl); buf_put(&m, sid_copy, sl);
               put16(&m, (unsigned)suite); put8(&m, 0); size_t E = m.n; put16(&m, 0);
               { size_t x = ext_begin(&m, EXT_SUPPORTED_VERSIONS); put16(&m, 0x0304); patch16(&m, x); }
@@ -939,8 +963,8 @@ int rkttls_handshake(rkttls *t) {
         for (;;) {
             r = recv_record(t);
             if (r == RKTTLS_OK) { if (t->hb.n >= 4 && t->hb.n >= 4 + rd24(t->hb.p + 1)) break; continue; }
-            if (r == RKTTLS_WANT_READ) { r = fill_in(t); if (r == RKTTLS_OK) continue; if (r == RKTTLS_CLOSED) { snprintf(t->err, sizeof t->err, "connection closed during handshake"); t->state = S_ERROR; return RKTTLS_ERROR; } return r; }
-            if (r == RKTTLS_CLOSED) { snprintf(t->err, sizeof t->err, "close_notify during handshake"); t->state = S_ERROR; }
+            if (r == RKTTLS_WANT_READ) { r = fill_in(t); if (r == RKTTLS_OK) continue; if (r == RKTTLS_EOF) { snprintf(t->err, sizeof t->err, "connection closed during handshake"); set_code(t, RKTTLS_E_IO); t->state = S_ERROR; return RKTTLS_ERROR; } return r; }
+            if (r == RKTTLS_CLOSED) { snprintf(t->err, sizeof t->err, "close_notify during handshake"); set_code(t, RKTTLS_E_PEER_ALERT); t->state = S_ERROR; }
             return RKTTLS_ERROR;
         }
     }
@@ -977,6 +1001,7 @@ long rkttls_read(rkttls *t, void *buf, size_t n) {
     for (;;) {
         if (t->pb.n) { size_t k = n < t->pb.n ? n : t->pb.n; memcpy(buf, t->pb.p, k); buf_consume(&t->pb, k); return (long)k; }
         if (t->closed) return RKTTLS_CLOSED;
+        if (t->eof) return RKTTLS_EOF;
         int r = recv_record(t);
         if (r == RKTTLS_OK) { if (t->hb.n && (r = process_post_hs(t)) != RKTTLS_OK) return r; if (t->state == S_ERROR) return RKTTLS_ERROR; if (t->ob.n) { r = flush_out(t); if (r == RKTTLS_ERROR) return r; } continue; }
         if (r == RKTTLS_WANT_READ) {
@@ -984,7 +1009,9 @@ long rkttls_read(rkttls *t, void *buf, size_t n) {
             if (t->ob.n) { r = flush_out(t); if (r == RKTTLS_ERROR || (t->engine && r == RKTTLS_WANT_WRITE)) return r; }
             r = fill_in(t);
             if (r == RKTTLS_OK) continue;
-            if (r == RKTTLS_CLOSED) { if (t->rb.n == 0) { t->closed = 1; return RKTTLS_CLOSED; } snprintf(t->err, sizeof t->err, "EOF inside a record"); return RKTTLS_ERROR; }
+            // R4: end of input at a record boundary without close_notify may be a truncation (RFC 8446 §6.1),
+            // so it is reported as RKTTLS_EOF, distinct from RKTTLS_CLOSED; inside a record it is an error
+            if (r == RKTTLS_EOF) { if (t->rb.n == 0) { t->eof = 1; return RKTTLS_EOF; } snprintf(t->err, sizeof t->err, "EOF inside a record"); set_code(t, RKTTLS_E_IO); t->state = S_ERROR; return RKTTLS_ERROR; }
             return r;
         }
         return r;
@@ -992,7 +1019,10 @@ long rkttls_read(rkttls *t, void *buf, size_t n) {
 }
 long rkttls_write(rkttls *t, const void *buf, size_t n) {
     if (t->state == S_ERROR) return RKTTLS_ERROR;
-    if (!t->done) return RKTTLS_ERROR;
+    if (!t->done) {   // C1: no application data before the handshake completes; the connection stays usable
+        if (!t->code || t->code == RKTTLS_E_STATE) { t->code = RKTTLS_E_STATE; snprintf(t->err, sizeof t->err, "rkttls_write before the handshake completed"); }
+        return RKTTLS_ERROR;
+    }
     if (t->ob.n - t->opos) { int r = flush_out(t); if (r == RKTTLS_ERROR) return r; if (t->ob.n - t->opos > 256 * 1024) return RKTTLS_WANT_WRITE; }
     if (n == 0) return 0;
     size_t chunk = n > MAX_PLAIN ? MAX_PLAIN : n;
@@ -1027,6 +1057,12 @@ long rkttls_input(rkttls *t, const void *buf, size_t n) {
     return (long)k;
 }
 void rkttls_input_eof(rkttls *t) { t->in_eof = 1; }
+
+// ---------------------------------------------------------------- errors (INTERFACE-REQUIREMENTS R5)
+int rkttls_error_code(const rkttls *t) { return t->code; }
+int rkttls_alert_sent(const rkttls *t) { return t->alert_sent; }
+int rkttls_alert_received(const rkttls *t) { return t->alert_recv; }
+int rkttls_peer_close_notify(const rkttls *t) { return t->peer_close_notify; }
 size_t rkttls_output_pending(const rkttls *t) { return t->ob.n - t->opos; }
 long rkttls_output(rkttls *t, void *buf, size_t n) {
     if (!t->engine) return RKTTLS_ERROR;

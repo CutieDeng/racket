@@ -7,7 +7,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-enum { RKTTLS_CLOSED = 0, RKTTLS_OK = 1, RKTTLS_ERROR = -1, RKTTLS_WANT_READ = -2, RKTTLS_WANT_WRITE = -3 };
+enum { RKTTLS_CLOSED = 0, RKTTLS_OK = 1, RKTTLS_ERROR = -1, RKTTLS_WANT_READ = -2, RKTTLS_WANT_WRITE = -3, RKTTLS_EOF = -4 };
 
 typedef struct rkttls_ctx rkttls_ctx;
 typedef struct rkttls rkttls;
@@ -29,7 +29,14 @@ rkttls *rkttls_new(rkttls_ctx *ctx, int fd, const char *server_name /* client: S
 void    rkttls_free(rkttls *t);                        // closes nothing; caller owns the fd
 
 int   rkttls_handshake(rkttls *t);                     // OK | WANT_* | ERROR
-long  rkttls_read(rkttls *t, void *buf, size_t n);     // >0 bytes | CLOSED (close_notify / clean EOF) | WANT_* | ERROR
+long  rkttls_read(rkttls *t, void *buf, size_t n);     // >0 bytes | CLOSED | EOF | WANT_* | ERROR
+                                                       //   CLOSED: the peer sent close_notify (rkttls_peer_close_notify() = 1)
+                                                       //   EOF: the transport ended at a record boundary without close_notify;
+                                                       //        a length-delimited protocol must treat it as a possible truncation
+                                                       //        (RFC 8446 §6.1); inside a record it is ERROR with RKTTLS_E_IO
+// Contract (INTERFACE-REQUIREMENTS C1): no application data leaves before the handshake has completed.
+// rkttls_write fails with RKTTLS_E_STATE until then (the connection stays usable) and there is no 0-RTT,
+// so when a handshake fails, none of the caller's data has been sent.
 long  rkttls_write(rkttls *t, const void *buf, size_t n); // >0 bytes accepted (buffered+flushed as far as possible) | WANT_WRITE | ERROR
                                                        // sends use MSG_NOSIGNAL where the platform has it: a closed peer gives ERROR, not SIGPIPE
 int   rkttls_flush(rkttls *t);                         // OK when no encrypted output is pending | WANT_WRITE | ERROR
@@ -58,6 +65,31 @@ long    rkttls_input(rkttls *t, const void *buf, size_t n);   // bytes taken, 0.
 void    rkttls_input_eof(rkttls *t);                          // the transport reached end of file
 size_t  rkttls_output_pending(const rkttls *t);               // ciphertext bytes waiting
 long    rkttls_output(rkttls *t, void *buf, size_t n);        // bytes copied out (0 when nothing waits)
+
+// ---- errors (INTERFACE-REQUIREMENTS R5): what failed, after a call returned RKTTLS_ERROR. Per connection;
+// the first cause is kept (a following internal_error alert does not replace "out of memory").
+enum {
+    RKTTLS_E_NONE = 0,
+    RKTTLS_E_IO,             // send/recv failed, or the transport ended inside a record or during the handshake
+    RKTTLS_E_PEER_ALERT,     // the peer sent a fatal alert (or close_notify during the handshake): rkttls_alert_received()
+    RKTTLS_E_PROTOCOL,       // the peer broke the protocol; we sent the alert in rkttls_alert_sent()
+    RKTTLS_E_HANDSHAKE,      // no acceptable version, cipher suite, group, signature scheme or key share
+    RKTTLS_E_ALPN,           // no ALPN protocol in common, or the server chose one we did not offer
+    RKTTLS_E_CERT_UNTRUSTED, // no path from the peer's certificate to a trust anchor
+    RKTTLS_E_CERT_EXPIRED,   // the leaf certificate is outside its validity period
+    RKTTLS_E_CERT_HOSTNAME,  // the leaf certificate does not match the server name
+    RKTTLS_E_CERT_USAGE,     // key usage, extended key usage, basic constraints, path length or name constraints
+    RKTTLS_E_CERT_BAD,       // unparsable certificate, empty or oversized list, invalid CertificateVerify signature
+    RKTTLS_E_STATE,          // API misuse such as rkttls_write before the handshake completed; the connection stays usable
+    RKTTLS_E_RANDOM,         // the random generator could not be seeded
+    RKTTLS_E_NOMEM,          // a memory allocation failed
+    RKTTLS_E_INTERNAL        // any other local failure
+};
+#define RKTTLS_E_IS_CERT(c) ((c) >= RKTTLS_E_CERT_UNTRUSTED && (c) <= RKTTLS_E_CERT_BAD)
+int rkttls_error_code(const rkttls *t);        // RKTTLS_E_*; meaningful after RKTTLS_ERROR
+int rkttls_alert_sent(const rkttls *t);        // description of the fatal alert we sent, -1 if none
+int rkttls_alert_received(const rkttls *t);    // description of the last alert received (0 = close_notify), -1 if none
+int rkttls_peer_close_notify(const rkttls *t); // 1 once the peer's close_notify has been received
 
 int rkttls_selftest(void);                             // 1 ok: rktcrypto tls13 KATs + unit checks
 void rkttls_counters(uint64_t out[6]);                 // sends, send_eagain, recvs, recv_eagain, recv_bytes, send_bytes (process-wide, thread-safe)

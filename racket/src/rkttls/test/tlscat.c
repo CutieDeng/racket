@@ -23,7 +23,7 @@ static int one_round(rkttls_ctx *ctx, struct addrinfo *res, const char *sni, int
         long rr = rkttls_read(t, buf, sizeof buf);
         if (rr > 0) { total += (size_t)rr; if (!shown) { fwrite(buf, 1, (size_t)(rr < 300 ? rr : 300), stdout); printf("%s\n", rr > 300 ? "\n..." : ""); shown = 1; } continue; }
         if (rr == RKTTLS_WANT_READ) { struct pollfd p = { fd, POLLIN, 0 }; if (poll(&p, 1, 5000) <= 0) { fprintf(stderr, "timeout\n"); break; } continue; }
-        if (rr == RKTTLS_CLOSED) break;
+        if (rr == RKTTLS_CLOSED || rr == RKTTLS_EOF) { printf("end: %s\n", rr == RKTTLS_CLOSED ? "close_notify" : "transport EOF without close_notify"); break; }
         fprintf(stderr, "read: %s\n", rkttls_error_string(t)); return 1;
     }
     printf("received %zu bytes, records in=%llu out=%llu\n", total, (unsigned long long)rkttls_records_in(t), (unsigned long long)rkttls_records_out(t));

@@ -34,7 +34,7 @@
 (defc group-name      rkttls_group_name      (_fun _pointer -> _string))
 (defc alpn-selected   rkttls_alpn_selected   (_fun _pointer -> _string))
 
-(define CLOSED 0) (define OK 1) (define ERROR -1) (define WANT-READ -2) (define WANT-WRITE -3)
+(define CLOSED 0) (define OK 1) (define ERROR -1) (define WANT-READ -2) (define WANT-WRITE -3) (define EOF -4)
 
 (define ctx (ctx-new-client ca-path 1 "http/1.1"))
 (when (ctx-error ctx) (raise-user-error 'racket-engine "ctx: ~a" (ctx-error ctx)))
@@ -87,7 +87,8 @@
     (cond [(> r 0) (write-bytes buf response 0 r) (loop)]
           [(= r WANT-READ) (feed!) (loop)]
           [(= r WANT-WRITE) (loop)]
-          [(= r CLOSED) "close_notify or end of input"]
+          [(= r CLOSED) "close_notify"]
+          [(= r EOF) "end of input without close_notify"]
           [else (format "error: ~a" (error-string t))])))
 (define body (get-output-bytes response))
 (define status (let ([m (regexp-match #rx#"^[^\r\n]*" body)]) (and m (bytes->string/utf-8 (car m) #\?))))

@@ -97,6 +97,7 @@ rkttls 是同一协议在 C 里的**第二份实现**。`TLS-REWRITE-PLAN.md` §
 | 21 | `rkttls.c:562`（v2） | 只带 cookie、不带 key_share 的 HRR 被当成「请求不支持的组」拒绝；且 ClientHello2 会重新生成 key share | 与发 cookie-only HRR 的服务端无法握手（RFC 8446 §4.1.4 允许） | **已修复（2026-11-11）**：沿用 ClientHello1 的份额与私钥重发；负例覆盖 |
 | 22 | `rkttls.c:351`（v2） | change_cipher_spec 记录任何内容、任何时刻都静默丢弃 | 违反 §5（只能是单字节 0x01，且只在首个 ClientHello 与对端 Finished 之间） | **已修复（2026-11-11）**；负例覆盖 |
 | 23 | `rkttls.c:571`（v2） | 不核对 ServerHello 选的组是否在本端发过份额的组里 | 选了未发份额的组时，用旧私钥算出错误的共享密钥，握手在 Finished 才失败、告警码不对 | **已修复（2026-11-11）**：报 `illegal_parameter` |
+| 24 | `rkttls.c:619`（v2） | 客户端收到 ServerHello 后只切换读方向的握手密钥，写方向到发送 Finished 时才切换 | 校验服务端 flight（证书等）失败时，告警以明文发出；服务端此时只收加密记录，报 `unexpected_message`，读不到失败原因 | **已修复（2026-11-11）**：收到 ServerHello 后发出唯一一条 CCS，并同时切换读写两个方向的握手密钥（与 Go `crypto/tls` 的 `establishHandshakeKeys` 相同）；负例断言服务端收到 48/45/42 |
 
 另有一项行为缺陷：`rkttls_x509.c:251` 读取 CA 包时静默跳过无法解析的证书（例如 Ed25519 根），调用方无从得知信任库被截断。
 
@@ -151,7 +152,7 @@ rkttls 是同一协议在 C 里的**第二份实现**。`TLS-REWRITE-PLAN.md` §
 1. **缓冲区引擎 API**：核心改为"输入密文字节 → 输出密文字节/明文"的无 I/O 状态机（与 BearSSL 引擎、rustls unbuffered API 同一形态）；现有 fd API 作为其上的便利层。这是 Racket FFI、io_uring、QUIC 共同的前提。**已完成（2026-11-11）**，见 INTERFACE-REQUIREMENTS R1。
 2. **配置对象**：套件与组的启用和顺序、签名算法、票据开关、各类上限；构建完成后冻结，可跨线程共享。
 3. **回调**：SNI（动态选证书）、ALPN 选择、证书校验（追加策略或替换）、keylog（SSLKEYLOGFILE 格式）、票据密钥提供者。
-4. **错误模型**：数值错误码 + 发送/收到的告警码 + 文本；无全局状态。
+4. **错误模型**：数值错误码 + 发送/收到的告警码 + 文本；无全局状态。**已完成（2026-11-11）**，见 INTERFACE-REQUIREMENTS R5。
 5. **查询**：对端证书链 DER、协商参数、TLS exporter（RFC 8446 §7.5）、`tls-exporter` 通道绑定（RFC 9266）。
 6. **内存**：可插拔分配器；空闲连接释放读写缓冲（对应 OpenSSL `SSL_MODE_RELEASE_BUFFERS`）；去掉 16 KB 栈帧；写路径原地封装、读路径直接解密到用户缓冲。
 7. **线程契约**写进头文件：ctx 冻结后只读共享，conn 单线程。

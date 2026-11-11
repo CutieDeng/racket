@@ -39,6 +39,11 @@ rkttls *rkttls_new_engine(ctx, server_name);
 long rkttls_input(t, buf, n);                       // 已接收字节数，最多缓存两条记录
 void rkttls_input_eof(t);
 long rkttls_output(t, buf, n);  size_t rkttls_output_pending(t);
+
+// rkttls_read 结束：RKTTLS_CLOSED = 收到 close_notify；RKTTLS_EOF = 传输层结束但没有 close_notify（可能被截断）
+// 出错后：rkttls_error_code(t)（RKTTLS_E_IO / PEER_ALERT / PROTOCOL / HANDSHAKE / ALPN / CERT_* / STATE / RANDOM / NOMEM / INTERNAL），
+//         rkttls_alert_sent(t)、rkttls_alert_received(t)
+// 握手完成前 rkttls_write 返回 RKTTLS_E_STATE，不发出任何应用数据（契约 C1）
 ```
 返回码与 `corotine-design/src/tlsx.h` 的 `TLSX_*` 取值相同，可直接互换。
 

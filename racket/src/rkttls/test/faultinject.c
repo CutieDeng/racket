@@ -45,6 +45,13 @@ static int note(const char *what, const char *msg) {
     snprintf(last_err, sizeof last_err, "%s: %s", what, has ? msg : "(empty message)");
     return has ? V_REPORTED : V_SILENT;
 }
+// a connection-level failure also records both endpoints' error codes: the endpoint where the failure
+// was injected must report RKTTLS_E_NOMEM (allocation) or RKTTLS_E_RANDOM (randomness)
+static int conn_err, conn_code[2];
+static int cnote(const char *what, rkttls *who, rkttls *c, rkttls *s) {
+    conn_err = 1; conn_code[0] = rkttls_error_code(c); conn_code[1] = rkttls_error_code(s);
+    return note(what, rkttls_error_string(who));
+}
 static int fail(int r, const char *what) { snprintf(last_err, sizeof last_err, "%s", what); return r; }
 
 static int mkpair(int fd[2]) {
@@ -63,8 +70,8 @@ static void wait2(int fa, int ra, int fb, int rb) { struct pollfd p[2] = { { fa,
 static int handshake(rkttls *c, int fc, rkttls *s, int fs) {
     for (long i = 0; i < 20000; i++) {
         if (rkttls_handshake_done(c) && rkttls_handshake_done(s)) return V_OK;
-        int rc = rkttls_handshake(c); if (rc == RKTTLS_ERROR) return note("client handshake", rkttls_error_string(c));
-        int rs = rkttls_handshake(s); if (rs == RKTTLS_ERROR) return note("server handshake", rkttls_error_string(s));
+        int rc = rkttls_handshake(c); if (rc == RKTTLS_ERROR) return cnote("client handshake", c, c, s);
+        int rs = rkttls_handshake(s); if (rs == RKTTLS_ERROR) return cnote("server handshake", s, c, s);
         if (rc != RKTTLS_OK && rs != RKTTLS_OK) wait2(fc, rc, fs, rs);
     }
     return fail(V_STALLED, "handshake made no progress");
@@ -79,10 +86,10 @@ static int echo(rkttls *c, int fc, rkttls *s, int fs, size_t n) {
     while (back < n) {
         if (++guard > 200000) { r = fail(V_STALLED, "echo made no progress"); break; }
         int progress = 0; long k;
-        if (sent < n) { k = rkttls_write(c, src + sent, n - sent); if (k > 0) { sent += (size_t)k; progress = 1; } else if (k == RKTTLS_ERROR) { r = note("client write", rkttls_error_string(c)); break; } }
-        k = rkttls_read(s, mid + at_s, n - at_s); if (k > 0) { at_s += (size_t)k; progress = 1; } else if (k == RKTTLS_ERROR || k == RKTTLS_CLOSED) { r = k == RKTTLS_CLOSED ? fail(V_CORRUPT, "server read: unexpected close") : note("server read", rkttls_error_string(s)); break; }
-        if (echoed < at_s) { k = rkttls_write(s, mid + echoed, at_s - echoed); if (k > 0) { echoed += (size_t)k; progress = 1; } else if (k == RKTTLS_ERROR) { r = note("server write", rkttls_error_string(s)); break; } }
-        k = rkttls_read(c, got + back, n - back); if (k > 0) { back += (size_t)k; progress = 1; } else if (k == RKTTLS_ERROR || k == RKTTLS_CLOSED) { r = k == RKTTLS_CLOSED ? fail(V_CORRUPT, "client read: unexpected close") : note("client read", rkttls_error_string(c)); break; }
+        if (sent < n) { k = rkttls_write(c, src + sent, n - sent); if (k > 0) { sent += (size_t)k; progress = 1; } else if (k == RKTTLS_ERROR) { r = cnote("client write", c, c, s); break; } }
+        k = rkttls_read(s, mid + at_s, n - at_s); if (k > 0) { at_s += (size_t)k; progress = 1; } else if (k == RKTTLS_ERROR || k == RKTTLS_CLOSED) { r = k == RKTTLS_CLOSED ? fail(V_CORRUPT, "server read: unexpected close") : cnote("server read", s, c, s); break; }
+        if (echoed < at_s) { k = rkttls_write(s, mid + echoed, at_s - echoed); if (k > 0) { echoed += (size_t)k; progress = 1; } else if (k == RKTTLS_ERROR) { r = cnote("server write", s, c, s); break; } }
+        k = rkttls_read(c, got + back, n - back); if (k > 0) { back += (size_t)k; progress = 1; } else if (k == RKTTLS_ERROR || k == RKTTLS_CLOSED) { r = k == RKTTLS_CLOSED ? fail(V_CORRUPT, "client read: unexpected close") : cnote("client read", c, c, s); break; }
         if (!progress) { struct pollfd p[2] = { { fc, POLLIN | POLLOUT, 0 }, { fs, POLLIN | POLLOUT, 0 } }; poll(p, 2, 50); }
     }
     if (r == V_OK && memcmp(src, got, n)) r = fail(V_CORRUPT, "echoed data differs");
@@ -91,11 +98,11 @@ static int echo(rkttls *c, int fc, rkttls *s, int fs, size_t n) {
 }
 
 static int closing(rkttls *c, rkttls *s, int fs) {
-    int r = rkttls_shutdown(c); if (r == RKTTLS_ERROR) return note("client shutdown", rkttls_error_string(c));
+    int r = rkttls_shutdown(c); if (r == RKTTLS_ERROR) return cnote("client shutdown", c, c, s);
     for (long i = 0; i < 2000; i++) {
         uint8_t x[64]; long k = rkttls_read(s, x, sizeof x);
         if (k == RKTTLS_CLOSED) return V_OK;
-        if (k == RKTTLS_ERROR) return note("server read at close", rkttls_error_string(s));
+        if (k == RKTTLS_ERROR) return cnote("server read at close", s, c, s);
         if (k > 0) return fail(V_CORRUPT, "data after the echo");
         struct pollfd p = { fs, POLLIN, 0 }; poll(&p, 1, 50);
     }
@@ -152,7 +159,7 @@ int main(int argc, char **argv) {
     for (int ki = 0; ki < 2; ki++) {
         tally_t tally[64]; int nt = 0; long reported = 0;
         for (long n = 1; n < 100000; n++) {
-            fi_kind = kinds[ki].kind; fi_target = n; fi_count = 0; fi_injected = 0; last_err[0] = 0;
+            fi_kind = kinds[ki].kind; fi_target = n; fi_count = 0; fi_injected = 0; last_err[0] = 0; conn_err = 0;
             int r = scenario(argv[1], argv[2], argv[3]);
             long calls = fi_count, injected = fi_injected; fi_kind = K_NONE;
             if (!injected) {
@@ -160,7 +167,14 @@ int main(int argc, char **argv) {
                 else { printf("FAIL %s n=%ld: %s without an injected failure: %s\n", kinds[ki].name, n, rname[r], last_err); bad++; }
                 break;
             }
-            if (r == V_REPORTED) { reported++; tally_add(tally, &nt, last_err); continue; }
+            if (r == V_REPORTED) {
+                int want = kinds[ki].kind == K_ALLOC ? RKTTLS_E_NOMEM : RKTTLS_E_RANDOM;
+                if (conn_err && conn_code[0] != want && conn_code[1] != want) {
+                    printf("FAIL %s call #%ld: error codes client %d / server %d, want %d on one side (%s)\n", kinds[ki].name, n, conn_code[0], conn_code[1], want, last_err);
+                    bad++; continue;
+                }
+                reported++; tally_add(tally, &nt, last_err); continue;
+            }
             printf("FAIL %s call #%ld: %s%s%s\n", kinds[ki].name, n, r == V_OK ? "SWALLOWED (scenario completed)" : rname[r], r == V_OK ? "" : ": ", r == V_OK ? "" : last_err);
             bad++;
         }

@@ -2,8 +2,9 @@
 // delivered in pseudo-random chunk sizes, and one byte at a time during the handshake, so records
 // and handshake messages are split across rkttls_input calls. Every call is checked against the
 // engine contract: RKTTLS_WANT_READ only while the output buffer is empty (INTERFACE-REQUIREMENTS R1).
-// Cases: full handshake, 4 MiB echo, close_notify, ticket resumption, X25519MLKEM768, a record cut
-// short by end of input, input back-pressure (at most two records held).
+// Cases: full handshake, 4 MiB echo, close_notify vs end of input (R4), ticket resumption, X25519MLKEM768,
+// a record cut short by end of input, input back-pressure (at most two records held), and contract C1
+// (rkttls_write before the handshake completes fails with RKTTLS_E_STATE and sends nothing).
 // usage: engine server.crt server.key ca.crt
 #include "rkttls.h"
 #include <stdint.h>
@@ -64,9 +65,9 @@ static const char *echo(link_t *k, size_t n, size_t maxchunk) {
         if (i > 10000000) { why = "no progress"; break; }
         long r;
         if (sent < n && (r = rkttls_write(k->c, src + sent, n - sent)) > 0) sent += (size_t)r; else if (sent < n && r == RKTTLS_ERROR) { why = "client write failed"; break; }
-        r = check(k->s, (int)rkttls_read(k->s, mid + at_s, n - at_s)); if (r > 0) at_s += (size_t)r; else if (r == RKTTLS_ERROR || r == RKTTLS_CLOSED) { why = "server read failed"; break; }
+        r = check(k->s, (int)rkttls_read(k->s, mid + at_s, n - at_s)); if (r > 0) at_s += (size_t)r; else if (r == RKTTLS_ERROR || r == RKTTLS_CLOSED || r == RKTTLS_EOF) { why = "server read failed"; break; }
         if (echoed < at_s && (r = rkttls_write(k->s, mid + echoed, at_s - echoed)) > 0) echoed += (size_t)r; else if (echoed < at_s && r == RKTTLS_ERROR) { why = "server write failed"; break; }
-        r = check(k->c, (int)rkttls_read(k->c, got + back, n - back)); if (r > 0) back += (size_t)r; else if (r == RKTTLS_ERROR || r == RKTTLS_CLOSED) { why = "client read failed"; break; }
+        r = check(k->c, (int)rkttls_read(k->c, got + back, n - back)); if (r > 0) back += (size_t)r; else if (r == RKTTLS_ERROR || r == RKTTLS_CLOSED || r == RKTTLS_EOF) { why = "client read failed"; break; }
         pump(k, maxchunk);
     }
     if (!why && memcmp(src, got, n)) why = "echoed data differs";
@@ -95,7 +96,8 @@ int main(int argc, char **argv) {
             uint8_t x[16]; long g = rkttls_read(k.s, x, sizeof x);
             if (g == RKTTLS_CLOSED) closed = 1; else if (g == RKTTLS_ERROR || g > 0) break;
         }
-        result("close_notify", r == RKTTLS_ERROR ? "shutdown failed" : closed ? NULL : "server did not see close_notify", NULL);
+        result("close_notify -> RKTTLS_CLOSED", r == RKTTLS_ERROR ? "shutdown failed" : !closed ? "server did not see close_notify"
+               : rkttls_peer_close_notify(k.s) != 1 || rkttls_alert_received(k.s) != 0 ? "peer_close_notify / alert_received not set" : NULL, NULL);
     }
     link_close(&k);
 
@@ -113,9 +115,39 @@ int main(int argc, char **argv) {
         uint8_t msg[100] = { 0 }, x[200]; rkttls_write(k.s, msg, sizeof msg); wire_from(k.s, &k.s2c);
         rkttls_input(k.c, k.s2c.p, 20); rkttls_input_eof(k.c);
         long g = RKTTLS_WANT_READ; for (int i = 0; i < 10 && g != RKTTLS_ERROR && g != RKTTLS_CLOSED; i++) g = rkttls_read(k.c, x, sizeof x);
-        result("end of input inside a record", g == RKTTLS_ERROR && strstr(rkttls_error_string(k.c), "EOF inside a record") ? NULL : "not reported as an error", rkttls_error_string(k.c));
+        result("end of input inside a record", g == RKTTLS_ERROR && strstr(rkttls_error_string(k.c), "EOF inside a record") && rkttls_error_code(k.c) == RKTTLS_E_IO ? NULL : "not reported as RKTTLS_E_IO", rkttls_error_string(k.c));
     }
     link_close(&k);
+
+    // R4: the transport ends at a record boundary without close_notify
+    if (!link_open(&k, sc, cc, 5000)) result("end of input without close_notify -> RKTTLS_EOF", "handshake failed", NULL);
+    else {
+        uint8_t msg[100] = { 0 }, x[200]; rkttls_write(k.s, msg, sizeof msg); wire_from(k.s, &k.s2c);
+        while (k.s2c.n) wire_to(&k.s2c, k.c, 100000);
+        rkttls_input_eof(k.c);
+        long got = 0, g = 0; for (int i = 0; i < 10 && (g = rkttls_read(k.c, x, sizeof x)) > 0; i++) got += g;
+        result("end of input without close_notify -> RKTTLS_EOF", got == 100 && g == RKTTLS_EOF && !rkttls_peer_close_notify(k.c) ? NULL : "not RKTTLS_EOF after the data", NULL);
+    }
+    link_close(&k);
+
+    // C1: no application data before the handshake completes; the connection stays usable
+    {
+        const char *name = "C1  rkttls_write before and during the handshake";
+        memset(&k, 0, sizeof k);
+        k.s = rkttls_new_engine(sc, NULL); k.c = rkttls_new_engine(cc, "localhost");
+        const char *why = NULL;
+        if (rkttls_write(k.c, "x", 1) != RKTTLS_ERROR || rkttls_error_code(k.c) != RKTTLS_E_STATE || rkttls_output_pending(k.c)) why = "write before the handshake not refused";
+        else if (rkttls_handshake(k.c) != RKTTLS_WANT_WRITE) why = "handshake did not start after the refused write";
+        else {
+            wire_from(k.c, &k.c2s); size_t sent_before = k.c2s.n;
+            if (rkttls_write(k.c, "x", 1) != RKTTLS_ERROR || rkttls_error_code(k.c) != RKTTLS_E_STATE || rkttls_output_pending(k.c)) why = "write during the handshake not refused";
+            else if (!handshake(&k, 1000)) why = "handshake failed after the refused writes";
+            else if ((why = echo(&k, 1000, 1000)) == NULL && k.c2s.n != 0) why = "stray output";
+            (void)sent_before;
+        }
+        result(name, why, why ? NULL : "RKTTLS_E_STATE, nothing queued, handshake and echo then succeed");
+        link_close(&k);
+    }
 
     // back-pressure: with nothing processed, rkttls_input takes at most two records' worth
     if (!link_open(&k, sc, cc, 5000)) result("input back-pressure", "handshake failed", NULL);

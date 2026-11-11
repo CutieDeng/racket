@@ -107,6 +107,9 @@ static void expect_reject(const char *name, rkttls *t, int peer_fd, int r, const
     else if (!recv_rec_skip_ccs(peer_fd)) snprintf(why, sizeof why, "no alert record after \"%s\"", rkttls_error_string(t));
     else if (R.type != 21 || R.n != 2 || R.body[1] != alert)
         snprintf(why, sizeof why, "record type %d alert %d, want alert %d", R.type, R.n == 2 ? R.body[1] : -1, alert);
+    else if (rkttls_alert_sent(t) != alert) snprintf(why, sizeof why, "rkttls_alert_sent %d, want %d", rkttls_alert_sent(t), alert);
+    else if (rkttls_error_code(t) != (alert == A_NO_APPLICATION_PROTOCOL ? RKTTLS_E_ALPN : RKTTLS_E_PROTOCOL))
+        snprintf(why, sizeof why, "rkttls_error_code %d", rkttls_error_code(t));
     char detail[200]; snprintf(detail, sizeof detail, "%s; alert %d", rkttls_error_string(t), alert);
     result(name, why[0] ? why : NULL, detail);
 }
@@ -337,7 +340,7 @@ static long read_all(rkttls *t, int fd, size_t want, rkttls *sender) {
         if (sender) rkttls_flush(sender);
         long r = rkttls_read(t, buf, sizeof buf);
         if (r > 0) { got += (size_t)r; continue; }
-        if (r == RKTTLS_ERROR || r == RKTTLS_CLOSED) return -1;
+        if (r == RKTTLS_ERROR || r == RKTTLS_CLOSED || r == RKTTLS_EOF) return -1;
         wait_fd(fd, POLLIN, 50);
     }
     return (long)got;
@@ -365,6 +368,8 @@ static void e_inner_overflow(const char *name, rkttls *c, int fc, rkttls *s, int
     if (got >= 0) snprintf(why, sizeof why, "server accepted the record");
     else if (!strstr(rkttls_error_string(s), "inner plaintext longer")) snprintf(why, sizeof why, "server error \"%s\"", rkttls_error_string(s));
     else if (read_all(c, fc, 1, NULL) >= 0 || !strstr(rkttls_error_string(c), "peer alert 22")) snprintf(why, sizeof why, "client saw \"%s\", want peer alert 22", rkttls_error_string(c));
+    else if (rkttls_error_code(s) != RKTTLS_E_PROTOCOL || rkttls_alert_sent(s) != 22 || rkttls_error_code(c) != RKTTLS_E_PEER_ALERT || rkttls_alert_received(c) != 22)
+        snprintf(why, sizeof why, "codes: server %d/sent %d, client %d/received %d", rkttls_error_code(s), rkttls_alert_sent(s), rkttls_error_code(c), rkttls_alert_received(c));
     result(name, why[0] ? why : NULL, rkttls_error_string(s));
 }
 static void e_keyupdate_spans(const char *name, rkttls *c, int fc, rkttls *s, int fs) {   // #10 after the handshake
@@ -375,6 +380,8 @@ static void e_keyupdate_spans(const char *name, rkttls *c, int fc, rkttls *s, in
     if (got >= 0) snprintf(why, sizeof why, "server accepted the record");
     else if (!strstr(rkttls_error_string(s), "precedes a key change")) snprintf(why, sizeof why, "server error \"%s\"", rkttls_error_string(s));
     else if (read_all(c, fc, 1, NULL) >= 0 || !strstr(rkttls_error_string(c), "peer alert 10")) snprintf(why, sizeof why, "client saw \"%s\", want peer alert 10", rkttls_error_string(c));
+    else if (rkttls_error_code(s) != RKTTLS_E_PROTOCOL || rkttls_alert_sent(s) != 10 || rkttls_error_code(c) != RKTTLS_E_PEER_ALERT || rkttls_alert_received(c) != 10)
+        snprintf(why, sizeof why, "codes: server %d/sent %d, client %d/received %d", rkttls_error_code(s), rkttls_alert_sent(s), rkttls_error_code(c), rkttls_alert_received(c));
     result(name, why[0] ? why : NULL, rkttls_error_string(s));
 }
 
@@ -397,16 +404,22 @@ static const char *certs_dir, *pki_dir;
 static const char *cpath(const char *file) { static char b[8][512]; static int i; i = (i + 1) % 8; snprintf(b[i], sizeof b[i], "%s/%s", certs_dir, file); return b[i]; }
 static const char *ppath(const char *file) { static char b[8][512]; static int i; i = (i + 1) % 8; snprintf(b[i], sizeof b[i], "%s/%s", pki_dir, file); return b[i]; }
 
-// a handshake between a server presenting `chain` and a client trusting `trust` must end as expected
-static void path_case(const char *name, const char *chain, const char *key, const char *trust, const char *want_err) {
+// a handshake between a server presenting `chain` and a client trusting `trust` must end as expected;
+// on failure the client reports want_code and the server receives want_alert
+static void path_case(const char *name, const char *chain, const char *key, const char *trust, const char *sni,
+                      const char *want_err, int want_code, int want_alert) {
     rkttls_ctx *sc = rkttls_ctx_new_server(chain, key, NULL), *cc = rkttls_ctx_new_client(trust, 1, NULL);
     if (rkttls_ctx_error(sc) || rkttls_ctx_error(cc)) { result(name, rkttls_ctx_error(sc) ? rkttls_ctx_error(sc) : rkttls_ctx_error(cc), NULL); rkttls_ctx_free(sc); rkttls_ctx_free(cc); return; }
-    conn_t k; int ok = conn_open(&k, sc, cc, "localhost");
+    conn_t k; int ok = conn_open(&k, sc, cc, sni);
+    if (!ok && k.s)   // let the server read the client's alert
+        for (int i = 0; i < 100 && rkttls_handshake(k.s) != RKTTLS_ERROR; i++) wait_fd(k.fd[0], POLLIN, 50);
     char why[300] = "", detail[200] = "";
     if (!want_err) { if (!ok) snprintf(why, sizeof why, "handshake failed: %s", rkttls_error_string(k.c)); else snprintf(detail, sizeof detail, "verified"); }
     else if (ok) snprintf(why, sizeof why, "handshake succeeded, want \"%s\"", want_err);
     else if (!strstr(rkttls_error_string(k.c), want_err)) snprintf(why, sizeof why, "client error \"%s\", want \"%s\"", rkttls_error_string(k.c), want_err);
-    else snprintf(detail, sizeof detail, "%s", rkttls_error_string(k.c));
+    else if (rkttls_error_code(k.c) != want_code) snprintf(why, sizeof why, "client error code %d, want %d", rkttls_error_code(k.c), want_code);
+    else if (rkttls_alert_received(k.s) != want_alert) snprintf(why, sizeof why, "server received alert %d, want %d", rkttls_alert_received(k.s), want_alert);
+    else snprintf(detail, sizeof detail, "%s; code %d; server got alert %d", rkttls_error_string(k.c), want_code, want_alert);
     result(name, why[0] ? why : NULL, detail);
     conn_close(&k); rkttls_ctx_free(sc); rkttls_ctx_free(cc);
 }
@@ -492,11 +505,13 @@ int main(int argc, char **argv) {
     engines("#11 inner plaintext of 2^14 + 2 bytes", sc, cc, e_inner_overflow);
     engines("#10 KeyUpdate and more handshake bytes in one record", sc, cc, e_keyupdate_spans);
     printf("-- certificate paths and tickets\n");
-    path_case("ok  peer sends 10 certificates (above the old limit of 8)", ppath("chain10.crt"), cpath("server.key"), cpath("ca.crt"), NULL);
-    path_case("#14 peer sends 17 certificates", ppath("chain17.crt"), cpath("server.key"), cpath("ca.crt"), "longer than 16 certificates");
-    path_case("#15 first candidate issuer chains to an untrusted root", ppath("chain-cross.crt"), ppath("leaf.key"), ppath("rootA.crt"), NULL);
-    path_case("#15 first candidate issuer is expired", ppath("chain-expired.crt"), ppath("leaf.key"), ppath("rootA.crt"), NULL);
-    path_case("ok  no path to the trusted root", ppath("chain-cross.crt"), ppath("leaf.key"), ppath("rootC.crt"), "not trusted");
+    path_case("ok  peer sends 10 certificates (above the old limit of 8)", ppath("chain10.crt"), cpath("server.key"), cpath("ca.crt"), "localhost", NULL, 0, -1);
+    path_case("#14 peer sends 17 certificates", ppath("chain17.crt"), cpath("server.key"), cpath("ca.crt"), "localhost", "longer than 16 certificates", RKTTLS_E_CERT_BAD, 42);
+    path_case("#15 first candidate issuer chains to an untrusted root", ppath("chain-cross.crt"), ppath("leaf.key"), ppath("rootA.crt"), "localhost", NULL, 0, -1);
+    path_case("#15 first candidate issuer is expired", ppath("chain-expired.crt"), ppath("leaf.key"), ppath("rootA.crt"), "localhost", NULL, 0, -1);
+    path_case("R5  no path to the trusted root", ppath("chain-cross.crt"), ppath("leaf.key"), ppath("rootC.crt"), "localhost", "not trusted", RKTTLS_E_CERT_UNTRUSTED, 48);
+    path_case("R5  leaf certificate expired", ppath("chain-leaf-expired.crt"), ppath("leaf.key"), ppath("rootA.crt"), "localhost", "expired", RKTTLS_E_CERT_EXPIRED, 45);
+    path_case("R5  leaf certificate for another name", cpath("server.crt"), cpath("server.key"), cpath("ca.crt"), "wrong.example", "hostname mismatch", RKTTLS_E_CERT_HOSTNAME, 42);
     ticket_sni_cases();
     ticket_cache_key_cases();
 
