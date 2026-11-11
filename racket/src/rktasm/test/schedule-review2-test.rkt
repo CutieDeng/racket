@@ -145,6 +145,12 @@
      (define ls (assemble-sched (function "  ldr x9, [x8]" "  add x9, x9, #1" "  stz2g x9, [x1, #0]"
                                           "  ldr x2, [x1, #16]" "  mul x2, x2, x2" "  str x2, [x3]")))
      (check-before ls "stz2g" "ldr x2, [x1, #16]"))
+
+   ;; U-17: xzr 的号也是 31, 原先 adds xzr / ldadd x1, xzr 当写 SP 的屏障
+   (test-case "U-17 写 xzr 不是屏障"
+     (for ([t (list "adds xzr, x1, x2" "ldadd x1, xzr, [x2]" "cmp x1, x2")])
+       (check-false (barrier? (line->ins t)) t))
+     (check-not-false (barrier? (line->ins "add sp, sp, #16")) "写 sp"))
 ))
 
 (module+ test

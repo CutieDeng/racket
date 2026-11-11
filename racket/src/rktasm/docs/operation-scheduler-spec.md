@@ -336,3 +336,4 @@ load 命名、块末回写同名）——调度器重排跨越了这条循环携
 | U-13 | 获取/释放/独占按助记符正则，漏 LDAP（成对）、LSUI（`ldatxr/stltxr/ldtxr/sttxr`、`ldtadd*`、`swpt*`、`cas*t`）、LSFE（`ldfadd*`、`ldbf*`、`stf*`）：`ldr` 提到 `ldap`/`ldatxr` 之前 | 正则按族写：获取/释放的装载存储、独占（含非特权 T、成对 P、B/H）、原子的 A/L/AL 形式（含 LDT/STT、浮点 LDF/LDBF/STF/STBF、SWPT、CAS…T、RCW*）；MRS 助记符里新正则匹配 286 个，包含原正则的 220 个 |
 | U-14 | MOPS 序言、主体、收尾之间可插无关指令（`cpyfm; mul; cpyfe`） | 序言与主体（`^(cpyf?\|setg?o?)[pm]`）与 movprfx 同作前缀（`semantic/util/prefix.rkt`）：调度、溢出重写、重载拆分不在其与下一条之间插指令；前缀可连成链，溢出重写与重载拆分的 held 由单条改为链（MOPS 的寄存器操作数现在只能写物理寄存器，溢出重写与重载拆分在其间本无指令可插，改成链是为前缀判定扩到 MOPS 后保持一致，行为由 movprfx 的溢出测试覆盖） |
 | U-15 | 访问宽度按寄存器算，STZ2G 当 8 字节：同基址 `+16` 的加载提到它之前 | 与寄存器无关的按助记符：STG/STZG/LDG 16、ST2G/STZ2G 32、LD64B/ST64B/ST64BV/ST64BV0 64（LD64B 一类现在只收 `[Xn]`，偏移未知按保守别名，这一项尚无可观察的差别） |
+| U-17 | xzr 的 reg-id 也是 31，`writes-special-reg?` 把 `adds xzr`、`ldadd x1, xzr` 当写 SP 的屏障（只影响调度质量） | 写 xzr/wzr 不算 |

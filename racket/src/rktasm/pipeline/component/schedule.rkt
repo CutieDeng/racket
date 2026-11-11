@@ -84,10 +84,12 @@
          (writes-special-reg? stmt))]
     [else #t]))
 
-;; 写 sp/fp/lr → 屏障 (栈/帧/返回地址)
+;; 写 sp/fp/lr → 屏障 (栈/帧/返回地址)。xzr/wzr 的 reg-id 也是 31 (types.rkt), 写它不算
+;; (评审 2 U-17: 原先 adds xzr、ldadd x1, xzr 当写 SP 的屏障)
 (define (writes-special-reg? ins)
   (define ud (extract-use-def ins))
-  (for/or ([ref (in-list (use-def-flat-defs ud))])
+  (for/or ([ref (in-list (use-def-flat-defs ud))]
+           #:unless (eq? (reg-ref-id ref) 'zr))
     (define rid (reg-ref->reg-id ref))
     (and (not (reg-id-virtual? rid))
          (eq? (reg-id-class rid) 'gpr)         ; v29-v31 不是 (评审 1 R5-7 同类)
