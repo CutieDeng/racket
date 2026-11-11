@@ -4,6 +4,7 @@
 ;; 组件 require 本文件并再导出
 
 (require "abi.rkt"
+         (only-in "call-clobbers.rkt" abi-unpreserved)
          "abi-config.rkt"
          "types.rkt"
          "../../../semantic/util/control-flow.rkt"
@@ -360,18 +361,15 @@
 
 ;; 将 abi-config 转换为 scratch-reg 的 def 集合
 ;; scratch-reg = 全集 - banned - preserved
+;; 按 ABI 声明的函数 (与外部符号) 可能改写的寄存器 = 调用之后不保住的 (call-clobbers.rkt
+;; abi-unpreserved: num-regs 之内去掉 preserved 与 fixed)。评审 2 S-7: 原先另算一份
+;; "去掉 banned 与 preserved", banned 当成被调方不写 (x16/x17 由跳板改写、x18 在 Linux 上可写),
+;; 声明 preserved 了它们的函数调用这些被调方时不报
 (define (abi-to-scratch-def abi)
-  (define (class-scratch-def cfg)
-    (define num-regs (reg-class-config-num-regs cfg))
-    (define banned (reg-class-config-banned cfg))
-    (define preserved (reg-class-config-preserved cfg))
-    (define all-regs (for/intbits ([i (in-range num-regs)]) i))
-    (intbits-subtract (intbits-subtract all-regs banned) preserved))
-
   (inferred-abi
-    (class-scratch-def (abi-config-gpr abi))
-    (class-scratch-def (abi-config-fpr abi))
-    (class-scratch-def (abi-config-pred abi))))
+    (abi-unpreserved abi 'gpr)
+    (abi-unpreserved abi 'fpr)
+    (abi-unpreserved abi 'predicate)))
 
 ;; ============================================================
 ;; ABI 验证

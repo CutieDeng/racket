@@ -17,7 +17,9 @@
     (call-with-output-file f #:exists 'truncate/replace
       (lambda (o)
         (display (file->string abi-config-repo) o)
-        (display "\n(x16ok\n  (gpr (num-regs 31) (banned #x40000) (preserved #x7FE00000) (args 0 1 2 3 4 5 6 7) (return 0))\n  (fpr (num-regs 32) (banned #xFF00) (preserved #x0) (args 0 1 2 3 4 5 6 7) (return 0 1))\n  (pred (num-regs 16) (banned #x0) (preserved #x0) (args 0 1 2 3) (return 0 1 2 3))\n  (special-regs (sp 31) (fp 29) (lr 30) (platform 18)))\n" o)))
+        (display "\n(x16ok\n  (gpr (num-regs 31) (banned #x40000) (preserved #x7FE00000) (args 0 1 2 3 4 5 6 7) (return 0))\n  (fpr (num-regs 32) (banned #xFF00) (preserved #x0) (args 0 1 2 3 4 5 6 7) (return 0 1))\n  (pred (num-regs 16) (banned #x0) (preserved #x0) (args 0 1 2 3) (return 0 1 2 3))\n  (special-regs (sp 31) (fp 29) (lr 30) (platform 18)))\n" o)
+        ;; v8-v15 保 128 位的契约 (评审 2 S-7)
+        (display "\n(wide128\n  (extends aapcs64)\n  (fpr (num-regs 32) (banned #x0) (preserved #xFF00) (saved-width 128)))\n" o)))
     f))
 
 ;; ============================================================
@@ -839,7 +841,16 @@ C
         ;; 评审 2 R-16: .frame 改写 x29; 原先按分配用的有效 ABI 查, 它把 x29 (帧指针) 移出了
         ;; preserved, .save x19 + .frame 不报
         (check-regexp-match #rx"改写了 callee-saved 寄存器 x29, 显式 .save 列表没有包含"
-                            (err ".asmp.function ff abi=aapcs64 export\nff:\n  .save x19\n  .frame\n  mov x19, x0\n  ldr x0, [x19]\n  .restore x19\n  ret\n.asmp.end_function\n")))))
+                            (err ".asmp.function ff abi=aapcs64 export\nff:\n  .save x19\n  .frame\n  mov x19, x0\n  ldr x0, [x19]\n  .restore x19\n  ret\n.asmp.end_function\n"))
+        ;; 评审 2 S-7: 本函数的契约 (wide128) 保 v8-v15 的 128 位, 调用的 aapcs64 被调方只保
+        ;; 低 64 位; 原先显式列表的检查算调用改写集不带宽度, .save fp, lr 不报, 返回后调用方
+        ;; v8-v15 的高位已被改 (.save all 一直按 128 位算, 存 q8-q15)
+        (define (wide-source save)
+          (format ".asmp.extern g abi=aapcs64\n.asmp.function w abi=wide128 export\nw:\n  .save ~a\n  bl g\n  .restore ~a\n  ret\n.asmp.end_function\n" save save))
+        (check-regexp-match #rx"改写了 callee-saved 寄存器 v10, v11, v12, v13, v14, v15, v8, v9, 显式 .save 列表没有包含"
+                            (err (wide-source "fp, lr")))
+        (check-equal? (err (wide-source "fp, lr, q8, q9, q10, q11, q12, q13, q14, q15")) "")
+        (check-equal? (err (wide-source "all")) ""))))
 
    ;; 评审 2 R-18: 没有帧时 FPR 值溢出没有去处 (NEON 落脚只给 GPR); 原先选了 NEON 策略,
    ;; 重写时内部错误 match*

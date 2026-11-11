@@ -251,14 +251,8 @@
   (define used-neon-regs (collect-used-neon-regs fn))
 
   ;; 本函数里的调用改写的 FPR (call-clobbers.rkt; 原先取被调方推断的 FPR 写集, 推断在
-  ;; 被调方分配之前, 漏了它的虚拟寄存器分到的 v16-v31)
-  (define call-clobbered-fpr
-    (for*/fold ([bs intbits-empty])
-               ([kv (in-intmap-pairs (asm-function-blocks fn))]
-                [ins (in-pvector (basic-block-instructions (cdr kv)))]
-                #:when (and (ast-ins? ins) (call-instruction? ins)))
-      ;; 落脚的是 64 位的 GPR 值 (d 视图)
-      (intbits-union bs (call-clobbers ins contracts 'fpr #:width 64))))
+  ;; 被调方分配之前, 漏了它的虚拟寄存器分到的 v16-v31)。落脚的是 64 位的 GPR 值 (d 视图)
+  (define call-clobbered-fpr (fn-call-clobbers fn contracts 'fpr #:width 64))
 
   ;; NEON scratch 寄存器 (v16-v31): 溢出的 GPR 整个函数都住在这里
   ;; 排除：本函数直接写出的 + 被调函数会 clobber 的 + 分给 FPR 虚拟寄存器的

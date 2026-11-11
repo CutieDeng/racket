@@ -31,7 +31,7 @@
          "abi.rkt"
          "abi-config.rkt"
          "abi-infer.rkt"
-         (rename-in "call-clobbers.rkt" [call-clobbers instruction-call-clobbers])
+         (only-in "call-clobbers.rkt" fn-call-clobbers)
          "physical-regs.rkt"
          "spill-config.rkt"
          (only-in "sve-spill.rkt" sve-adjust-instructions)
@@ -762,21 +762,17 @@
         (define regs-with-calls
           (intbits-union regs-final
                          (intbits-intersect callee-saved
-                                            (call-clobbers fn contracts abi-class
-                                                           (and cfg (reg-class-config-saved-width cfg))))))
+                                            (fn-call-clobbers fn contracts abi-class
+                                                              #:width (class-saved-width cfg abi-class)))))
 
         ;; intbits 自然有序，直接转为升序列表
         (for/list ([i (in-intbits regs-with-calls)])
           i))))
 
-;; 本函数里的调用改写的寄存器 (call-clobbers.rkt: 按被调方契约; width 为本函数要保住的宽度)
-(define (call-clobbers fn contracts abi-class width)
-  (for*/fold ([bs intbits-empty])
-             ([kv (in-intmap-pairs (asm-function-blocks fn))]
-              [ins (in-pvector (basic-block-instructions (cdr kv)))]
-              #:when (and (ast-ins? ins) (call-instruction? ins)))
-    (intbits-union bs (instruction-call-clobbers ins contracts abi-class
-                                                 #:width (and (eq? abi-class 'fpr) width)))))
+;; 本函数要保住的值宽: FPR 取契约的 saved-width (AAPCS64 64, 128 / vl 的契约更宽), 调用
+;; 改写集按它算 (fn-call-clobbers); 其他类按整个寄存器 (#f)
+(define (class-saved-width cfg abi-class)
+  (and cfg (eq? abi-class 'fpr) (reg-class-config-saved-width cfg)))
 
 ;; 显式 .save 列表 (没有 .save all 时) 漏了的、本函数改写的 callee-saved 寄存器名 ("x19" "v8" ...)。
 ;; 改写 = 指令的定义 (含 BL 隐式写的 x30) + 调用改写的 + .frame 写的 x29; 只读不算
@@ -808,20 +804,21 @@
          (cond
            [(and (ast-directive? ins) (eq? (ast-directive-kind ins) 'frame)) (hash-set h (cons 'gpr 29) #t)]
            [(ast-ins? ins)
-            (define h1
-              (for/fold ([h h]) ([d (in-list (use-def-flat-defs (extract-use-def ins)))])
-                (define r (reg-ref->reg-id d))
-                (if (and (not (reg-id-virtual? r)) (exact-integer? (reg-id-id r)))
-                    (hash-set h (cons (reg-id-class r) (reg-id-id r)) #t)
-                    h)))
-            (if (call-instruction? ins)
-                (for*/fold ([h h1]) ([c (in-list '(gpr fpr))]
-                                     [n (in-intbits (instruction-call-clobbers ins contracts c))])
-                  (hash-set h (cons c n) #t))
-                h1)]
+            (for/fold ([h h]) ([d (in-list (use-def-flat-defs (extract-use-def ins)))])
+              (define r (reg-ref->reg-id d))
+              (if (and (not (reg-id-virtual? r)) (exact-integer? (reg-id-id r)))
+                  (hash-set h (cons (reg-id-class r) (reg-id-id r)) #t)
+                  h))]
            [else h])))
+     ;; 调用改写的: 与 .save all 同一个集合 (FPR 按本函数契约的 saved-width; 原先不带宽度)
+     (define written+calls
+       (for*/fold ([h written])
+                  ([c (in-list '(gpr fpr))]
+                   [n (in-intbits (fn-call-clobbers fn contracts c
+                                                    #:width (class-saved-width (abi-get-class-config abi c) c)))])
+         (hash-set h (cons c n) #t)))
      (sort
-      (for/list ([k (in-hash-keys written)]
+      (for/list ([k (in-hash-keys written+calls)]
                  #:when (memq (car k) '(gpr fpr))
                  #:when (intbits-ref (callee-saved (car k)) (cdr k))
                  #:unless (hash-ref listed k #f))

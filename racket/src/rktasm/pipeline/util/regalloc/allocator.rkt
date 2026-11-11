@@ -433,7 +433,7 @@
 ;; 契约与值宽度算; 评审 2 R-4: 原先只有 GPR, FPR/谓词退回本函数的 callee-saved);
 ;; 无映射/空集时返回 #f (退回保守 callee-saved)。
 (define (effective-clobber-union state reg)
-  (define m (and (not (getenv "ASMP_NO_CLOB")) (*clobber-union-map*)))
+  (define m (*clobber-union-map*))
   (and m
        (let ([cu (for/fold ([acc intbits-empty])
                            ([member (in-list (alias-class-members state reg))])

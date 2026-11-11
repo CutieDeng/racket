@@ -37,13 +37,15 @@ omul/omul2/osqr 的 x0（输出指针）、oadd/osubp/oun 的 x3–x7（前向�
 
 - `fixed` 的寄存器不分配（`reg-allocatable` 排除）。手写指令写了它报错；调用的被调方契约没有把它也定为 `fixed` 也报错，因为只是 callee-saved 不够，被调方执行期间可以改，它再调用的函数读不到透传的值（`contract-check.rkt`）。
 - `.save all` 收集本函数直接出现或分到的 callee-saved 寄存器，加上调用会改写的。直接出现的物理寄存器由 `physical-regs.rkt` 收集：进寄存器列表、内存操作数、form，认 z（R-7：`ld1 {v8.2d, v9.2d}`、`ldr z8` 写的 v8–v15 原先漏存）。被调方保存宽度比本函数窄时，按本函数的宽度算。
-- **显式 `.save` 列表**：要覆盖本函数改写的 callee-saved 寄存器，否则报错（U-4，用户定）。这里的"改写"指指令定义（含 BL 隐式写的 x30）、调用改写的、`.frame` 写的 x29；只读的不算（透传的上下文寄存器）。原先有任意 `.save` 就按完整 ABI 分配，列表外的 x19、d8–d15 被改写而不保存。按函数声明的契约查，不按分配用的有效 ABI：有效 ABI 在 x29 作帧指针时把它禁用并移出 `preserved`，原先 `.save x19` + `.frame` 改写调用方的 x29 而不报（R-16）。
+- **显式 `.save` 列表**：要覆盖本函数改写的 callee-saved 寄存器，否则报错（U-4，用户定）。这里的"改写"指指令定义（含 BL 隐式写的 x30）、调用改写的（与 `.save all` 同一个集合，FPR 按本函数契约的 `saved-width`：契约保 128 位、被调方只保 64 位时 v8–v15 也算，S-7）、`.frame` 写的 x29；只读的不算（透传的上下文寄存器）。原先有任意 `.save` 就按完整 ABI 分配，列表外的 x19、d8–d15 被改写而不保存。按函数声明的契约查，不按分配用的有效 ABI：有效 ABI 在 x29 作帧指针时把它禁用并移出 `preserved`，原先 `.save x19` + `.frame` 改写调用方的 x29 而不报（R-16）。
 
 ## 4. 单一来源
 
 | 事实 | 原先 | 现在 |
 |---|---|---|
 | 调用改写的寄存器 | 干涉、NEON 落脚、`.save all` 三处公式不同 | `call-clobbers.rkt` |
+| 函数里各调用改写的并 | `.save all`、显式列表检查（不带宽度）、NEON 落脚各写一遍循环 | `fn-call-clobbers`（S-7） |
+| 按 ABI 声明的被调方改写集（ABI 推断） | 另算"去掉 banned 与 preserved"，banned 当成不写 | `abi-unpreserved`（S-7） |
 | 指令里的物理寄存器 | rewriter 的种类表只看顶层；save-load 不进列表 | `physical-regs.rkt` |
 | 跨调用可用颜色 | 单个着色一份，组着色不看 | `call-safe-colors` |
 | 建帧判定 | 干涉、重写、内联三份 | `semantic/util/frame-pointer.rkt` |
@@ -57,7 +59,7 @@ omul/omul2/osqr 的 x0（输出指针）、oadd/osubp/oun 的 x3–x7（前向�
 - fieldadd 调用方跨未声明的外部调用：父提交崩溃。
 - `.save all` 存寄存器列表写的 v8/v9。
 
-报错用例：omul 函数写 x0、调用 aapcs64 函数；显式 `.save` 列表覆盖不了分配结果。
+报错用例：omul 函数写 x0、调用 aapcs64 函数；显式 `.save` 列表覆盖不了分配结果；契约保 128 位（wide128）的函数显式列表不含 q8–q15 而调用 aapcs64 函数（父提交不报，S-7）。
 
 ## 6. ABI 规定的隐式读写（U-2/U-3/U-5）
 

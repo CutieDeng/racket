@@ -20,8 +20,11 @@
 ;; 这里 (见 interference.rkt lr-clobber)。
 
 (require racket/intbits
+         racket/intmap
+         racket/pvector
          "../../../parser/util/ast.rkt"
          (only-in "../../../semantic/util/branch-info.rkt" call-instruction?)
+         (only-in "../../../semantic/util/control-flow.rkt" asm-function-blocks basic-block-instructions)
          "abi.rkt")
 
 (provide (struct-out call-contracts)
@@ -29,6 +32,7 @@
          callee-contract
          abi-unpreserved
          call-clobbers
+         fn-call-clobbers
          abi-arg-pairs
          abi-return-pairs
          call-contracts-arg-reads
@@ -107,3 +111,14 @@
   (unless (and (ast-ins? ins) (call-instruction? ins))
     (raise-argument-error 'call-clobbers "调用指令" ins))
   (abi-unpreserved (callee-contract contracts ins) class #:width width))
+
+;; 函数 fn 里各调用改写的寄存器的并。.save all 的收集、显式 .save 列表的检查 (save-load.rkt)
+;; 与 GPR 溢出的 NEON 落脚 (rewriter.rkt) 共用; width 是要保住的值宽 (FPR: 本函数契约的
+;; saved-width, 或 NEON 落脚的 64)。评审 2 S-7: 原先三处各写一遍循环, 显式列表的检查不带
+;; 宽度, 本函数要保住 128 位、被调方只保 64 位时 v8-v15 的高位漏报
+(define (fn-call-clobbers fn contracts class #:width [width #f])
+  (for*/fold ([bs intbits-empty])
+             ([kv (in-intmap-pairs (asm-function-blocks fn))]
+              [ins (in-pvector (basic-block-instructions (cdr kv)))]
+              #:when (and (ast-ins? ins) (call-instruction? ins)))
+    (intbits-union bs (call-clobbers ins contracts class #:width width))))

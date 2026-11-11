@@ -154,8 +154,9 @@ point-op 的真正门槛。
   破坏**。fp 未被 clobber 但作为帧基址全程存活，由干涉图自然排除。
 - 验证：P-256 差分 KAT 0/200000；tinyclob 样例中跨调用值落 x4/x5 (被调方保留
   的 caller-saved)、零 callee-saved 保存；asmp 非 native 测试全绿零回归。
-- 开关 `ASMP_NO_CLOB`。新增测试 ABI `tinyclob` (config/abi.rktd, 只 clobber
-  x0-x3) 用于验证机制。
+- 开关 `ASMP_NO_CLOB` 已删 (评审 2 S-7): 关掉改写集后退回本函数的 callee-saved 颜色,
+  不看值宽, q/z 值跨 AAPCS64 调用落进 v8-v15。新增测试 ABI `tinyclob` (config/abi.rktd,
+  只 clobber x0-x3) 用于验证机制。
 
 **对 P-256 的适用**：clobber-aware 帮到"只跨越轻量调用"的值。point-double 里
 中间量 (M,S,Y4…) 仍跨越**重量级域乘** (clobber 全部)，故仍溢出到帧——OpenSSL
