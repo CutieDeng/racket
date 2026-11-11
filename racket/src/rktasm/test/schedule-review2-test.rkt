@@ -112,6 +112,25 @@
      (define ls (assemble-sched (function "  setgop [x0]!, x1!" "  setgom [x0]!, x1!" "  setgoe [x0]!, x1!"
                                           "  add x5, x1, #1" "  str x5, [x6]")))
      (check-before ls "setgoe" "add x5, x1"))
+
+   ;; U-13: LDAP 成对、LSUI 的非特权独占 (LDATXR) 原先不算有序访存
+   (test-case "U-13 获取语义与独占的访存不换序"
+     (define ls (assemble-sched (function "  ldr x9, [x8]" "  ldap x0, x1, [x9]" "  ldr x5, [x6]"
+                                          "  mul x5, x5, x5" "  mul x5, x5, x5" "  str x5, [x7]"
+                                          "  ldatxr x10, [x9]" "  ldr x11, [x12]" "  mul x11, x11, x11"
+                                          "  str x11, [x13]")))
+     (check-before ls "ldap x0, x1" "ldr x5")
+     (check-before ls "ldatxr" "ldr x11"))
+
+   ;; U-13 的正则按族改写时一度漏了 LDAPURS[BHW] 与成对原子 LDCLRP/LDSETP 的 A/L/AL 形式
+   ;; (原正则有): 一并查
+   (test-case "U-13 LDAPURSW 与成对原子 LDCLRPA 不换序"
+     (define ls (assemble-sched (function "  ldr x9, [x8]" "  ldapursw x3, [x9]" "  ldr x5, [x6]"
+                                          "  mul x5, x5, x5" "  mul x5, x5, x5" "  str x5, [x7]"
+                                          "  ldclrpa x0, x1, [x9]" "  ldr x11, [x12]" "  mul x11, x11, x11"
+                                          "  str x11, [x13]")))
+     (check-before ls "ldapursw" "ldr x5")
+     (check-before ls "ldclrpa" "ldr x11"))
 ))
 
 (module+ test

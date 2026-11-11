@@ -70,11 +70,15 @@
     [else #f]))
 
 ;; 有获取/释放语义或独占监视的访存: 不与前后的访存换序 (评审 1 R2-4)。
-;; LDAR/LDAPR/LDAPUR/LDLAR/LDAXR、STLR/STLUR/STLLR/STLXR/STLP/STILP/LDIAPP、LDAP1/STL1、
-;; 独占 LDXR/STXR (含 P、B/H), 原子 LD<op>/ST<op>/SWP/CAS/RCW 的 A/L/AL 形式
+;;   获取/释放: LDAR/LDAPR/LDAPUR/LDLAR、STLR/STLUR/STLLR/STLP/STILP/LDIAPP/LDAPP、LDAP (成对)、
+;;     LDAP1/STL1
+;;   独占 (含非特权 T、成对 P、B/H): LDXR/LDAXR/STXR/STLXR、LDTXR/LDATXR/STTXR/STLTXR
+;;   原子的 A/L/AL 形式: LD<op>/ST<op> (含非特权 LDT<op>/STT<op>, 浮点 LDF<op>/LDBF<op>/
+;;     STF<op>/STBF<op>, LSFE)、SWP/SWPT、CAS/CAST (casalt)、RCW*
+;; 评审 2 U-13: 原先漏 LDAP 成对、LSUI 的非特权独占与原子、LSFE 的浮点原子
 (define (ordered-memory-mnemonic? m)
   (regexp-match?
-   #rx"^(ldar|ldlar|ldapr|ldapur|ldaxr|ldaxp|ldxr|ldxp|stlr|stlur|stllr|stlxr|stlxp|stxr|stxp|stlp|stilp|ldiapp|ldapp|ldap1|stl1)|^(ld(add|clr|eor|set|smax|smin|umax|umin)|st(add|clr|eor|set|smax|smin|umax|umin)|swp|cas|rcws?(cas|clr|set|swp))p?(a|l|al)[bh]?$"
+   #px"^(ldar|ldlar|ldapr|ldapur|stlr|stlur|stllr|stlp|stilp|ldiapp|ldapp|ldap|ldap1|stl1)(s?[bhw])?$|^(ld|st)(a|l)?t?x[rp][bh]?$|^(ld|st)t?(b?f)?(add|clr|eor|set|smax|smin|umax|umin|max|min|maxnm|minnm)p?(a|l|al)[bh]?$|^swpt?p?(a|l|al)t?[bh]?$|^casp?(a|l|al)t?[bh]?$|^rcws?(cas|clr|set|swp)p?(a|l|al)$"
    (symbol->string m)))
 
 ;; 进出流模式 / 开关 ZA (改变向量长度与 ZA 内容) 的助记符: 硬屏障
