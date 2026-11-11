@@ -267,7 +267,10 @@
 
        (define spill-slots (compute-spill-slots spilled))
        (define save-load-size (save-load-context-total-stack-size sl-context))
-       (define frame-size (+ (compute-frame-size spill-slots) save-load-size))
+       ;; 报告的定长栈帧 = 保存区 + 各轮预留的溢出区 (rewriter.rkt 记在 'fp-spill-reserved)。
+       ;; 评审 2 S-7: 原先只取最后一轮的溢出槽, 分配成功时它为空, 报出的只有保存区
+       (define spill-reserved (or (fn-get-info rewritten-fn 'fp-spill-reserved #f) 0))
+       (define frame-size (+ (compute-frame-size spill-slots) spill-reserved save-load-size))
 
        ;; 收集错误
        (define all-errors (save-load-context-errors sl-context))

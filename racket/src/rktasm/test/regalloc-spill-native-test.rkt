@@ -6,7 +6,7 @@
          racket/file
          racket/runtime-path)
 
-(require (only-in "../driver/as.rkt" assemble))   ; in-process 汇编
+(require (only-in "../driver/as.rkt" assemble verbose-level))   ; in-process 汇编
 
 (define-runtime-path abi-config-repo "../config/abi.rktd")
 
@@ -864,6 +864,29 @@ C
                      (parameterize ([current-error-port (open-output-nowhere)])
                        (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "v.s")
                                  #:abi-config abi-config-source #:default-abi 'aapcs64)))))))
+
+   ;; 评审 2 S-7: -v 报的栈帧原先只取最后一轮的溢出槽 (分配成功时为空), 少了预留的溢出区
+   (test-case "-v 报的栈帧含预留的溢出区"
+     (call-with-temp-dir
+      (lambda (dir)
+        (define src (build-path dir "f.asm"))
+        (write-text src (string-append
+                         ".asmp.function sp30 abi=aapcs64 export\nsp30:\n  .save all\n  mov fp, sp\n"
+                         (string-append* (for/list ([i 30]) (format "  ldr x.v~a, [x0, #~a]\n" i (* 8 i))))
+                         "  mov x.acc, #0\n"
+                         (string-append* (for/list ([i 30]) (format "  add x.acc, x.acc, x.v~a\n" i)))
+                         (string-append* (for/list ([i 30]) (format "  eor x.acc, x.acc, x.v~a\n" i)))
+                         "  mov x0, x.acc\n  .restore all\n  ret\n.asmp.end_function\n"))
+        (define err (open-output-string))
+        (parameterize ([verbose-level 1] [current-error-port err] [current-output-port (open-output-nowhere)])
+          (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "f.s")
+                    #:abi-config abi-config-source #:default-abi 'aapcs64))
+        (define asm (file->string (build-path dir "f.s")))
+        (define save-area (string->number (cadr (regexp-match #px"stp x29, x30, \\[sp, #-([0-9]+)\\]!" asm))))
+        (define reserve (string->number (cadr (regexp-match #px"sub sp, sp, #([0-9]+)" asm))))
+        (check-true (> reserve 0))
+        (check-equal? (string->number (cadr (regexp-match #px"栈帧 ([0-9]+) 字节" (get-output-string err))))
+                      (+ save-area reserve)))))
 
    ;; 评审 2 U-3/R-10: 拆帧之后的值不能溢出 (槽按 x29 寻址, x29 已恢复成调用方的)
    (test-case "拆帧之后寄存器不够: 报错"
