@@ -1,5 +1,5 @@
-# 通用寄存器 31 号 (xzr/wzr)、C 组 no-syntax 改拒后的回归行与评审 2 V-7/V-9 的探测行: clang 21.1.8 (llvm-mc -filetype=obj) 与 GNU as 2.42 的判定
-# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10; v7: SVE DUP/CPY/MOV 与加减立即数, V-7/V-9)
+# 通用寄存器 31 号 (xzr/wzr)、C 组 no-syntax 改拒后的回归行与评审 2 V-7/V-9/V-16 的探测行: clang 21.1.8 (llvm-mc -filetype=obj) 与 GNU as 2.42 的判定
+# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10; v7: SVE DUP/CPY/MOV 与加减立即数, V-7/V-9; v16: 扩展寄存器形式 lsl 不写量)
 mov xzr, xzr	ok	ok	zr
 adr xzr, 100	ok	ok	zr
 adrp xzr, Symbol	ok	ok	zr
@@ -4669,3 +4669,40 @@ dup z0.b, #-1000	rej	rej	v7
 mov z0.b, p0/z, #-1000	rej	rej	v7
 cpy z0.b, p0/z, #-1000	rej	rej	v7
 mov z0.b, #-1000	rej	rej	v7
+add x0, x1, x2, lsl	rej	rej	v16
+add x0, sp, x2, lsl	rej	rej	v16
+add x0, sp, x2, lsl #0	ok	ok	v16
+add x0, sp, x2, lsl #2	ok	ok	v16
+add x0, sp, x2, lsl #5	rej	rej	v16
+add x0, x1, x2, lsl #2	ok	ok	v16
+add x0, x1, w2, uxtw	ok	ok	v16
+add x0, sp, x2, uxtx	ok	ok	v16
+add w0, wsp, w2, lsl	rej	rej	v16
+add w0, wsp, w2, lsl #1	ok	ok	v16
+adds x0, sp, x2, lsl	rej	rej	v16
+cmp sp, x2, lsl	rej	rej	v16
+cmp sp, x2, lsl #1	ok	ok	v16
+cmn sp, x1, lsl	rej	rej	v16
+sub sp, sp, x1, lsl	rej	rej	v16
+add x0, x1, w2, lsl #2	rej	rej	v16
+add x0, x1, x2, uxtx	ok	ok	v16
+ldr x0, [x1, x2, lsl]	rej	rej	v16
+ldr x0, [x1, w2, uxtw]	ok	ok	v16
+ld1d {z0.d}, p0/z, [x0, x1, lsl]	rej	rej	v16
+adr z0.d, [z1.d, z2.d, lsl]	rej	rej	v16
+cmp x0, x1, lsl	rej	rej	v16
+mvn x0, x1, lsl	rej	rej	v16
+orr x0, x1, x2, lsl	rej	rej	v16
+neg x0, x1, lsl	rej	rej	v16
+movz x0, #1, lsl	rej	rej	v16
+movi v0.4s, #1, lsl	rej	rej	v16
+mov z0.s, #1, lsl	rej	rej	v16
+add x0, x1, #1, lsl	rej	rej	v16
+cmp x0, #1, lsl	rej	rej	v16
+add z0.s, z0.s, #1, lsl	rej	rej	v16
+ld1d {z0.d}, p0/z, [x0, z1.d, lsl]	rej	rej	v16
+add x0, x1, x2, asr	rej	rej	v16
+add x0, x1, x2, lsr	rej	rej	v16
+orr x0, x1, x2, ror	rej	rej	v16
+add x0, sp, x2, uxtw	rej	ok	v16
+add x0, sp, w2, uxtw #3	ok	ok	v16

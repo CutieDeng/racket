@@ -855,11 +855,19 @@
     msg))
 
 ;; ------------------------------------------------------------
-;; 5. 省略扩展方式
+;; 5. 扩展寄存器形式 (ADD/SUB/CMP/CMN 的 <extend>): 省略扩展方式; LSL 不写移位量
 ;; ------------------------------------------------------------
+;; add x0, sp, x2, lsl 与 add x0, x1, x2, lsl: clang 拒 "expected #imm after shift specifier",
+;; GNU as 拒; 移位寄存器形式要求 #<amount>, 扩展寄存器形式的 {#<amount>} 可省, 原先由后者收下
+;; (评审 2 V-16)。UXTX/SXTX 一类不写量两者都收
 (define (implied-extend-violations c encoded-in)
   (define binds (ctx-binds c))
+  (define (find d) (findf (lambda (b) (equal? (binding-display b) d)) binds))
   (cond
+    [(and (regexp-match? #rx"addsub_ext" (or (ctx-parent c) (ctx-enc-id c)))
+          (find "<extend>") (equal? (binding-text (find "<extend>")) "lsl")
+          (not (find "<amount>")))
+     (list "扩展方式 LSL 须写移位量")]
     [(and (assoc "<extend>" encoded-in)
           (regexp-match? #rx"addsub_ext" (or (ctx-parent c) (ctx-enc-id c)))
           (not (findf (lambda (b) (equal? (binding-display b) "<extend>")) binds)))

@@ -13,6 +13,7 @@
 ;;        别名、#0x0、#0.500000、decp z0.d, p0、dup z0.d, sp、[x0, xzr] ...)
 ;;   v7   评审 2 V-7/V-9: SVE DUP/CPY/MOV 立即数 (三处各算) 与 ADD/SUB/SUBR/SQADD/UQADD/SQSUB/UQSUB
 ;;        的立即数 (移位无规则), 按助记符 × 元素 × 值 × 移位枚举
+;;   v16  评审 2 V-16: ADD/SUB/CMP/CMN 扩展寄存器形式 lsl 不写量
 ;; 父提交上 zr 不一致 167 行 (两个汇编器都收、rktasm 拒)、v10 191 行。
 
 (require rackunit
@@ -69,6 +70,9 @@
 
    (test-case "SVE DUP/CPY/MOV 与加减立即数 (评审 2 V-7/V-9)"
      (check-equal? (mismatches "v7") '()))
+
+   (test-case "扩展寄存器形式 lsl 不写量 (评审 2 V-16)"
+     (check-equal? (mismatches "v16") '()))
 
    ;; 评审 2 V-4 (用户定 A): S 表达式输入写成 GNU 文本再按 MRS 校验; 原先走旧校验器, 下面
    ;; 前四条全收 (两个汇编器都拒)

@@ -461,12 +461,14 @@ C 组把"没有 MRS 写法"的行由回退旧实现改为拒（§12），原先�
 - `bits.rkt` 的 `rule-name-bits` 把 MRS 的去重后缀 `__10` 当成位串（`Tb_B__10` 当 size=10）；校验因此选错过变体（`sqrshrn_z_mz2_` 而不是 `_b`）。
 - 判定表编码上的误收（不先拒就会编成 `.inst`）：SETG*O 的寄存器互异与不能为 xzr（MOPS 判定补 `_memset_go`）；PLBI 同 TLBI（带 "all" 的不带 Xt，VMALLE1/ALLE1/ALLE2 的 IS/OS 变体可带，FEAT_TLBID）；GIC 都要带 Xt，CDEOI 两种写法各被一方拒、没有两者都收的写法；尺寸写死在编码里的窄化右移（只有 imm 字段）`#0` 不查范围；`autiasppc w0` 一类标号位置的寄存器名（V-5 补 *SPPC）；LD64B/ST64B 的 `[Xn, #0]`（GNU as 收、原样输出 clang 21 拒）。
 
-**仍在第 3 步的**：语料里 llvm 23 与 GNU as 2.47 都拒、rktasm 收的另 30 行不在判定表编码里（SVE 算术立即数 `lsl #8`、MOV 立即数、CMPBR 立即数、`lsl` 不写量），属 V-7、V-9 等。
+**仍在第 3 步的**：语料里 llvm 23 与 GNU as 2.47 都拒、rktasm 收的另 30 行不在判定表编码里（SVE 算术立即数 `lsl #8`、MOV 立即数、CMPBR 立即数、`lsl` 不写量）。V-7/V-9、V-16（§25）之后剩 10 行：*SPPC 带标号 6 行（写不成 `.inst`，驱动报错），CMPBR 立即数 4 行（V-19）。
 
-## 25. 评审 2：校验第 3 步（V-7/V-9，2026-11-11）
+## 25. 评审 2：校验第 3 步（V-7/V-9、V-16，2026-11-11）
 
 **V-7/V-9 SVE 立即数**（`syntax/util/constraint.rkt` 的 `sve-dup-imm?`、`sve-arith-imm?`，`check.rkt` 各一条规则）。原先 DUP/CPY/MOV 的立即数三处各算：带移位时 DUP/CPY 只按字段原值查，MOV 别名不看移位；ADD/SUB/SUBR/SQADD/UQADD/SQSUB/UQSUB 的立即数只按字段 [0, 255] 查。按 clang 21 与 GNU as 2.42 实测改为：
 - DUP/CPY（与 MOV 的 DUP/CPY 形式）：值 = v·2^移位，|值| < 2^esize，按 esize 位回绕成有符号后为 imm8 或 imm8<<8（有符号）；.B 不能带非零移位。`dup z0.h, #128, lsl #8`（−32768）收，`mov z0.s, #128, lsl #8` 拒，`dup z0.b, #-200`（即 56；clang 的报错写 [−128, 255]，实收 [−255, 255]）收，`dup z0.h, #-65536` 拒（GNU as 收、clang 拒）。不写移位的 MOV 另可为 DUPM 位掩码（`sve-mov-imm?`）。
 - 加减：.B 不能带非零移位、值 [0, 255]；写了移位时值 [0, 255]；不写移位时 [0, 255]，或 256 的倍数且商在 [0, 255]（`add z0.h, z0.h, #256` 收，`add z0.b, z0.b, #1, lsl #8` 拒）。
 
 `test/fixtures/validation-oracle.tsv` 的 v7：助记符 × 元素 × 值 × 移位枚举 719 行，与参考一致；父提交上不一致 101 行（误收 31、误拒 70）。
+
+**V-16**：ADD/SUB/CMP/CMN 扩展寄存器形式的 `lsl` 不写量（`add x0, sp, x2, lsl`、`add x0, x1, x2, lsl`）两者都拒（clang "expected #imm after shift specifier"）。移位寄存器形式要求 `#<amount>`，扩展寄存器形式的 `{#<amount>}` 可省，原先由后者收下。现在扩展方式 LSL 须写量；UXTX 一类不写量两者都收。v16 探测 37 行，父提交误收 8 行。
