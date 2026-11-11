@@ -131,6 +131,14 @@
                                           "  str x11, [x13]")))
      (check-before ls "ldapursw" "ldr x5")
      (check-before ls "ldclrpa" "ldr x11"))
+
+   ;; U-14: MOPS 序言、主体、收尾之间原先插入无关指令
+   (test-case "U-14 MOPS 三条相邻"
+     (define ls (assemble-sched (function "  ldr x9, [x3]" "  cpyfp [x0]!, [x1]!, x2!"
+                                          "  cpyfm [x0]!, [x1]!, x2!" "  cpyfe [x0]!, [x1]!, x2!"
+                                          "  add x10, x9, #1" "  mul x11, x10, x10" "  str x11, [x4]")))
+     (check-equal? (add1 (pos ls "cpyfp")) (pos ls "cpyfm"))
+     (check-equal? (add1 (pos ls "cpyfm")) (pos ls "cpyfe")))
 ))
 
 (module+ test

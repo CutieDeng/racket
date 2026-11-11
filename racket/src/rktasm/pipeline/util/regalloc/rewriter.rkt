@@ -526,8 +526,9 @@
                                [rid (in-value (let ([r (reg-ref->reg-id ref)]) (reg-om-ref coalesced r r)))]
                                #:when (reg-om-ref spilled rid #f))
                      rid))))
+        ;; 前缀可连成链 (MOPS 三条): 链上的一并计
         (values (max k (length ids))
-                (if (and (null? held) (prefix-instruction? ins)) ids '())))))
+                (if (prefix-instruction? ins) ids '())))))
 
 ;; 候选: v16-v31 (调用者保存, 不必入栈) 中本函数没有直接写出的
 (define (fpr-spill-temp-pool fn)
@@ -640,18 +641,19 @@
   (define-values (rewritten-instructions _ _held)
     (for/fold ([result (pvector-empty)]
                [inserted-prologue? #f]
-               [held #f])   ; movprfx 的下标: 与下一条一起重写 (评审 2 U-7)
+               [held '()])  ; 前缀 (movprfx、MOPS 序言/主体) 的下标, 逆序: 与下一条一起重写
+                            ; (评审 2 U-7、U-14)
               ([ins (in-pvector instructions)]
                [k (in-naturals)])
       (cond
         ;; 重物化：删除构成配方的立即数 def 指令 (值将在使用点重建)
         [(hash-ref remat-def-set ins #f)
          (values result inserted-prologue? held)]
-        ;; movprfx 与下一条之间不能插装载/存回: 先留着, 与下一条一起重写
-        [(and (not held) (prefix-instruction? ins) (< (add1 k) n-instructions)
+        ;; 前缀与下一条之间不能插装载/存回: 先留着, 与下一条一起重写
+        [(and (prefix-instruction? ins) (< (add1 k) n-instructions)
               (let ([next (pvector-ref instructions (add1 k))])
                 (and (ast-ins? next) (not (hash-ref remat-def-set next #f)))))
-         (values result inserted-prologue? k)]
+         (values result inserted-prologue? (cons k held))]
         [(ast-ins? ins)
          ;; 手写序言、没有 load! 时, 弹出帧记录前还回溢出区
          (define result0
@@ -662,36 +664,38 @@
                     (not manual-sp-teardown?))
                (append-all result (release-instructions (ast-srcloc ins)))
                result))
-         (define bundle (if held (list (pvector-ref instructions held) ins) (list ins)))
+         (define bundle (append (for/list ([h (in-list (reverse held))]) (pvector-ref instructions h))
+                                (list ins)))
          (define result*
            (rewrite-instruction bundle result0 assignment coalesced spill-map abi
                                 spill-strategy neon-spill-map sp-adjustment
                                 remat-map ctx
                                 (if busy
                                     (remove-duplicates
-                                     (append (vector-ref busy k) (if held (vector-ref busy held) '())))
+                                     (append (vector-ref busy k)
+                                             (append* (for/list ([h (in-list held)]) (vector-ref busy h)))))
                                     '())))
          (if (and insert-fp-spill-prologue?
                   (not inserted-prologue?)
                   reserve?
                   (frame-pointer-mov? ins))
              (values (append-all result* (reserve-instructions (ast-srcloc ins)))
-                     #t #f)
-             (values result* inserted-prologue? #f))]
+                     #t '())
+             (values result* inserted-prologue? '()))]
         ;; .frame 之后预留溢出区 (同 mov fp, sp 之后)
         [(and insert-fp-spill-prologue? (not inserted-prologue?) reserve? (frame-directive? ins))
          (values (append-all (pvector-cons-right result ins) (reserve-instructions (ast-srcloc ins)))
-                 #t #f)]
+                 #t '())]
         [(and (load-directive? ins)
               (epilogue-load? k)
               (eq? spill-strategy 'fp-stack)
               reserve?
               (not manual-sp-teardown?))
          (values (pvector-cons-right (append-all result (release-instructions (ast-srcloc ins))) ins)
-                 inserted-prologue? #f)]
+                 inserted-prologue? '())]
         [else
          (values (pvector-cons-right result ins)
-                 inserted-prologue? #f)])))
+                 inserted-prologue? '())])))
   (struct-copy basic-block block [instructions rewritten-instructions]))
 
 ;; bundle: 一条指令, 或 movprfx 与其后一条 (评审 2 U-7: 原先溢出的装载插在两条之间,

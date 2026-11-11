@@ -334,3 +334,4 @@ load 命名、块末回写同名）——调度器重排跨越了这条循环携
 | U-12 | RCWCLR/RCWSET/RCWSWP 及其 S/P/A/L 变体在 `ldst/memop`、`memop_128` 组，NZCV 写只按 `ldst/rcw` 组判，漏：`cset` 排到 `rcwclr` 之前 | 按助记符判 RCW*（`effects.rkt` 的 `rcw?`）；MRS 的 64 个 RCW 编码全部写 NZCV |
 | U-16 | SETGO*（FEAT_MOPS_GO）不算 MOPS：`setgop [x1]!, x2!` 的 x2 记成只读、NZCV 未建模 | `roles.rkt` 的 `mops?` 与 `effects.rkt` 的序言/主体正则补 `o?`；`ldst/memcms|memset` 组的 132 个助记符全部认作 MOPS |
 | U-13 | 获取/释放/独占按助记符正则，漏 LDAP（成对）、LSUI（`ldatxr/stltxr/ldtxr/sttxr`、`ldtadd*`、`swpt*`、`cas*t`）、LSFE（`ldfadd*`、`ldbf*`、`stf*`）：`ldr` 提到 `ldap`/`ldatxr` 之前 | 正则按族写：获取/释放的装载存储、独占（含非特权 T、成对 P、B/H）、原子的 A/L/AL 形式（含 LDT/STT、浮点 LDF/LDBF/STF/STBF、SWPT、CAS…T、RCW*）；MRS 助记符里新正则匹配 286 个，包含原正则的 220 个 |
+| U-14 | MOPS 序言、主体、收尾之间可插无关指令（`cpyfm; mul; cpyfe`） | 序言与主体（`^(cpyf?\|setg?o?)[pm]`）与 movprfx 同作前缀（`semantic/util/prefix.rkt`）：调度、溢出重写、重载拆分不在其与下一条之间插指令；前缀可连成链，溢出重写与重载拆分的 held 由单条改为链（MOPS 的寄存器操作数现在只能写物理寄存器，溢出重写与重载拆分在其间本无指令可插，改成链是为前缀判定扩到 MOPS 后保持一致，行为由 movprfx 的溢出测试覆盖） |
