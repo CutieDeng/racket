@@ -154,6 +154,30 @@ ASM
        (check-true (string-contains? s l) l))
      (delete-directory/files dir))
 
+   ;; 整数字面量 (评审 2 V-23 时发现): 0 开头的是八进制、0b 开头二进制 (两个汇编器同); 原先按十进制
+   ;; 读, mov x0, #010 输出 #10、.quad 010 输出 .8byte 10 (两个汇编器都是 8)
+   (test-case "octal and binary integer literals"
+     (define dir (make-temporary-file "asmp-octal-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o)
+         (display (string-append ".globl f\nf:\n    mov x0, #010\n    add x0, x1, #0777\n"
+                                 "    ldr x0, [x1, #010]\n    and x0, x1, #0377\n    mov v0.b[017], w0\n"
+                                 "    mov x3, #0b101\n    ret\n.data\nd:\n    .quad 010\n"
+                                 "    .word 0x10, 010, 0b11\n    .byte 07, 010\n")
+                  o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string out)))
+                   0)
+     (define s (file->string out))
+     (for ([l (in-list '("mov x0, #8\n" "add x0, x1, #511\n" "ldr x0, [x1, #8]\n" "and x0, x1, #255\n"
+                         "mov v0.b[15], w0\n" "mov x3, #5\n" ".8byte 8\n" ".4byte 16, 8, 3\n" ".byte 7, 8\n"))])
+       (check-true (string-contains? s l) l))
+     (delete-directory/files dir)
+     (for ([line (in-list '("mov x0, #08" "add x0, x1, #019" ".quad 09"))])
+       (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\n" line))) 1 line)))
+
    ;; 评审 2 V-4: 输入语法默认按扩展名 (.s/.asm 为 GNU, 其余为 S 表达式); 原先默认 S 表达式,
    ;; .asm 不加 --gnu-input 当 S 表达式读
    (test-case "assemble picks the input syntax by extension"

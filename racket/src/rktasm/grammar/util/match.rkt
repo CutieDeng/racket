@@ -21,7 +21,8 @@
 ;;
 ;; 终结符 (MRS tokens) 按 MRS 给的正则; 在此之上的汇编器写法 (GNU as 与 clang
 ;; 都收) 明列如下, 取值是否合法交给 check.rkt:
-;;   整数    十六进制 0x...、负号 (UInteger 也收, 由字段范围判定)
+;;   整数    十六进制 0x...、二进制 0b...、0 开头八进制 (parser/util/integer-literal.rkt)、负号
+;;           (UInteger 也收, 由字段范围判定)
 ;;   实数    负号
 ;;   立即数  :reloc:symbol (如 :lo12:sym), 取值记为 'reloc
 ;;   <label> 符号名或局部数字标号 (1f / 1b), 可带 +/- 常数
@@ -31,7 +32,8 @@
 
 (require racket/list
          racket/match
-         racket/string)
+         racket/string
+         (only-in "../../parser/util/integer-literal.rkt" parse-gnu-integer))
 
 (provide (struct-out binding)
          match-text
@@ -122,7 +124,7 @@
       [(and (pair? (car b)) (eq? (caar b) 'num)) (loop (cdr b) (cons (cons (cadar b) (caddar b)) acc))]
       [else (loop (cdr b) acc)])))
 
-(define integer-rx #px"^-?(?:0x[0-9a-f]+|[0-9]+)")
+(define integer-rx #px"^-?(?:0x[0-9a-f]+|0b[01]+|[0-9]+)")
 (define real-rx #px"^-?(?:[0-9]+\\.[0-9]*|[0-9]+)(?:e[-+]?[0-9]+)?")
 ;; 符号: 标识符、"带引号的名字" 或数字局部标号的引用 1f/1b (评审 2 F-6: :lo12:1f、1f + 4 两个
 ;; 汇编器都收); 可带加数 sym+8、sym - 0x10
@@ -138,8 +140,9 @@
     [(UInteger SInteger)
      ;; 各种写法都试 (回溯): <label> 处 "1f" 既是整数 1 加 "f" 又是局部标号
      (cond
-       [(at integer-rx)
-        => (lambda (m) (emit (string-length (car m)) (parse-integer (car m))))])
+       ;; 08、09 一类不是整数字面量 (两个汇编器都拒)
+       [(and (at integer-rx) (parse-gnu-integer (car (at integer-rx))))
+        => (lambda (v) (emit (string-length (car (at integer-rx))) v))])
      (cond
        [(at reloc-rx) => (lambda (m) (emit (string-length (car m)) 'reloc))])
      (cond
@@ -160,10 +163,3 @@
      (define m (regexp-match rx text pos))
      (when m (emit (string-length (car m)) #f))]))
 
-(define (parse-integer s)
-  (define neg? (string-prefix? s "-"))
-  (define body (if neg? (substring s 1) s))
-  (define v (if (string-prefix? body "0x")
-                (string->number (substring body 2) 16)
-                (string->number body 10)))
-  (if neg? (- v) v))

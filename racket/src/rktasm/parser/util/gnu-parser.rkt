@@ -5,6 +5,7 @@
 
 (require "ast.rkt"
          "parser.rkt"
+         "integer-literal.rkt"
          "comments.rkt"
          racket/string)
 
@@ -140,19 +141,11 @@
     (if (string-prefix? trimmed0 "#")
         (string-trim (substring trimmed0 1))
         trimmed0))
-  ;; 符号与数之间可有空白 (#- 4、# -4); 十六进制带符号写作 #x-10 (原先拼成 -#x10, 读不出;
-  ;; 评审 1 手写批次: #-0x10、#+4)
+  ;; 符号与数之间可有空白 (#- 4、# -4; 评审 1 手写批次: #-0x10、#+4)
   (define compact (regexp-replace #px"^([+-])\\s+" trimmed "\\1"))
-  (define normalized
-    (cond
-      [(regexp-match #rx"^([+-]?)0[xX]([0-9a-fA-F]+)$" compact)
-       => (lambda (m)
-            (string-append "#x" (cadr m) (caddr m)))]
-      [else compact]))
-  ;; 只收精确整数 (评审 2 F-1: string->number 把 2f+8 读成单精度指数 2.0e8, 1e3 读成 1000.0,
-  ;; .quad 2f+8 输出成 .8byte 200000000.0; 浮点由 parse-real-token 读)
-  (define n (string->number normalized))
-  (and (exact-integer? n) n))
+  ;; GNU 的整数字面量: 0x 十六进制、0b 二进制、0 开头八进制、其余十进制 (integer-literal.rkt; 原先
+  ;; 按 Racket 的 string->number 读, 010 读成 10、0b101 不收)。浮点由 parse-real-token 读
+  (parse-gnu-integer compact))
 
 (define (gnu-reloc->ast kind text)
   (or (gnu-relocation-kind kind)
@@ -430,8 +423,9 @@
   (match (regexp-match #px"^(.+?)\\s*\\[\\s*([0-9]+)\\s*\\]$" text)
     [(list _ head n)
      (define r (try-parse-register (string->symbol (string-trim head))))
-     (and r (not (ast-reg-index r)) (not (ast-reg-group-size r))
-          (struct-copy ast-reg r [index (string->number n)]))]
+     (define i (parse-gnu-integer n))   ; v0.b[010] 即 [8]
+     (and r i (not (ast-reg-index r)) (not (ast-reg-group-size r))
+          (struct-copy ast-reg r [index i]))]
     [_ #f]))
 
 ;; 没有专门结构的操作数 -> ast-form (parser/ast.rkt): 标识符里能读成寄存器的为
@@ -477,7 +471,10 @@
     [(regexp-match #px"^(\\{.*\\})\\s*(?:\\[\\s*([0-9]+)\\s*\\]|@([0-9]+))$" trimmed)
      => (lambda (m)
           (define rl (parse-reglist (cadr m) source line))
-          (define i (string->number (or (caddr m) (cadddr m))))
+          (define i (if (caddr m)
+                        (or (parse-gnu-integer (caddr m))
+                            (error 'gnu-parser "invalid register list index: ~a" text))
+                        (string->number (cadddr m))))
           (list (ast-reglist (for/list ([r (in-list (ast-reglist-regs rl))])
                                (when (ast-reg-index r)
                                  (error 'gnu-parser "register list element already has an index: ~a" text))

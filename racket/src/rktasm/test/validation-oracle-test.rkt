@@ -19,6 +19,8 @@
 ;;   v21  评审 2 V-21: ADDPT/SUBPT 的 lsl 量 0-7 (原先按扩展寄存器的 0-4)
 ;;   v20  评审 2 V-20: 两个汇编器都收的另一种写法 (SVE 条件别名、beq、SVE 单寄存器不写花括号、
 ;;        fmov z0.s, #0; parser/util/ast.rkt)
+;;   n2   整数字面量: 0 开头八进制 (#010 即 8, #08 两者都拒)、0b 二进制 (V-23 时发现;
+;;        parser/util/integer-literal.rkt)
 ;;   n1   标号取条件、移位、扩展名 (V-24 时发现): clang 在 cbz/tbz/ldr 字面量/CMPBR 的标号位置把
 ;;        移位、扩展名读成移位/扩展 (grammar/util/names.rkt keyword-names-at-labels)
 ;; 父提交上 zr 不一致 167 行 (两个汇编器都收、rktasm 拒)、v10 191 行。
@@ -98,6 +100,9 @@
 
    (test-case "两个汇编器都收的另一种写法 (评审 2 V-20)"
      (check-equal? (mismatches "v20") '()))
+
+   (test-case "整数字面量的八进制与二进制 (评审 2 V-23 时发现)"
+     (check-equal? (mismatches "n2") '()))
 
    (test-case "标号取条件、移位、扩展名 (评审 2 V-24 时发现)"
      (check-equal? (mismatches "n1") '()))

@@ -27,7 +27,8 @@
          racket/match
          racket/string
          (only-in "../../parser/util/ast.rkt" register-kind-file condition-aliases gnu-branch-mnemonic
-                  sve-single-list-mnemonic?))
+                  sve-single-list-mnemonic?)
+         (only-in "../../parser/util/integer-literal.rkt" parse-gnu-integer gnu-integer-literal-rx))
 
 (provide instruction-text
          source-instruction
@@ -76,7 +77,7 @@
      (define-values (mnemonic* operands*)
        (rewrite-assembler-aliases
         mnemonic
-        (rewrite-spelling (rewrite-relocations (rewrite-lanes (rewrite-synonyms operands))))))
+        (rewrite-spelling (rewrite-relocations (rewrite-lanes (rewrite-synonyms (rewrite-integers operands)))))))
      (string-append (rewrite-condition-suffix mnemonic*)
                     (rewrite-fcm-zero mnemonic* operands*))]))
 
@@ -93,6 +94,12 @@
                        [("pageoff") (string-append ":lo12:" sym)]
                        [("gotpage") (string-append ":got:" sym)]
                        [("gotpageoff") (string-append ":got_lo12:" sym)]))))
+
+;; 八进制、二进制、十六进制的整数字面量换成十进制 (#010 -> #8、#0b101 -> #5、#0x10 -> #16; 解析器
+;; 同, parser/util/integer-literal.rkt)。08 一类留着, 匹配时不算整数
+(define (rewrite-integers s)
+  (regexp-replace* gnu-integer-literal-rx s
+                   (lambda (all lit) (number->string (parse-gnu-integer lit)))))
 
 ;; 两个汇编器都收、MRS 写法没有的拼写 (评审 1 手写批次):
 ;;   # -4、#- 4 -> #-4; #+4 -> #4; lsl#12 -> lsl #12; [ x1 ] -> [x1] ({ v0.16b } 同);
