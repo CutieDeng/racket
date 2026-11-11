@@ -1,0 +1,372 @@
+# rkttls 接口需求：面向 Racket HTTP 客户端（HTTP/1.1 → HTTP/2 → HTTP/3）
+
+- 状态：v1，2026-11-11。Q1、Q2 已定（按 §4 的建议）；Q3、Q4 未定
+- 基线：分支 `feat/rkttls` `3aa635519b`（rkttls v2）。文中行号均指该提交中的文件。
+- 使用方：Racket HTTP 客户端，即 `ai-video-generate` 项目中 `private/http.rkt` 的 TLS 后端，连接公网（openrouter.ai）。
+- 与 `ROADMAP.md` 的关系：本文只回答「作为 HTTP 客户端的 TLS 后端，还缺哪些接口」。与 ROADMAP 重合的条目标注对应的 Phase 或缺陷编号；不在 ROADMAP 里的条目标为**新增**。
+
+---
+
+## 0. 结论
+
+### 0.1 现有接口能覆盖的部分（已验证，`include/rkttls.h`）
+
+- TLS 1.3 客户端握手、ALPN 提供列表与 `rkttls_alpn_selected` 查询、SNI 与主机名校验、按 SNI 缓存票据并恢复会话、非阻塞 fd 读写。
+- 握手完成前不会发出应用数据：`rkttls_write` 在 `!t->done` 时直接返回 `RKTTLS_ERROR`（`src/rkttls.c:839`）；也没有 0-RTT。因此 HTTP 层可以把「握手完成」作为「请求字节尚未发出」的边界。见 §2 C1。
+- 目标服务端满足 TLS 1.3：openrouter.ai 协商结果为 `TLSv1.3 / CHACHA20-POLY1305`，ALPN 选中 `h2`（2026-11-08 用 curl 实测）。
+
+### 0.2 缺口汇总
+
+优先级定义：
+- **P0**：HTTP/1.1 客户端连公网前必须具备
+- **P1**：HTTP/2 和排障需要
+- **P2**：HTTP/3 需要
+
+| ID | 需求 | 优先级 | ROADMAP 对应 |
+|---|---|---|---|
+| R1 | 缓冲区引擎 API（不做 I/O 的状态机） | P0 | Phase 2.1 |
+| R2 | 进入 Racket 运行时，以及 Racket 侧端口适配 | P0 | Phase 2 验收提到最小 FFI 绑定；构建与端口适配为**新增** |
+| R3 | 从内存加载信任锚（DER/PEM 字节） | P0 | **新增**（Phase 3.5 只列了文件、目录、钥匙串） |
+| R4 | 关闭语义：区分 close_notify 和传输层 EOF | P0 | **新增** |
+| R5 | 错误模型：错误码、告警码、错误分类 | P0 | Phase 2.4 |
+| R6 | 证书校验补齐：回溯式链构建、超过 8 张证书、RFC 5280 检查 | P0 | Phase 3.1/3.2；缺陷 #14、#15 |
+| R7 | 缺陷修复：#1–#13、#16，以及新发现的 #18 | P0 | Phase 1，#18 为**新增** |
+| R8 | 查询与回调：对端证书链、keylog、校验回调 | P1 | Phase 2.3/2.5 |
+| R9 | 配置对象：ALPN 严格程度、票据缓存、上限 | P1 | Phase 2.2；缺陷 #13、#16 |
+| R10 | QUIC-TLS 接口 | P2 | **新增** |
+| R11 | rktcrypto 补充 QUIC header protection 原语 | P2 | **新增**（rktcrypto 侧） |
+| R12 | 平台与构建：Linux、提交生成的 `.S`、导出符号 | P0（随 Racket 发布时）/ P1（仅本机使用时） | Phase 0 |
+
+### 0.3 明确不需要的部分
+
+| 项 | 不需要的原因 |
+|---|---|
+| 0-RTT | 与 ROADMAP D3 一致。HTTP 层的非幂等请求（例如 `POST /videos` 会计费）不能被重放。 |
+| 客户端证书（mTLS） | 目标服务端不要求客户端证书。 |
+| TLS 1.2 | 本项目只连 openrouter.ai，已验证其使用 TLS 1.3。通用 HTTP 客户端是否需要见 §4 Q3。 |
+
+---
+
+## 1. 使用方的约束
+
+**Racket HTTP 客户端对 TLS 层的要求**，来自 `ai-video-generate/private/http.rkt` 和 `api.rkt`：
+
+1. **超时和取消由 Racket 控制**：用 `sync/timeout` 和 custodian 关闭来实现，C 侧不能有无限阻塞的调用。
+2. **失败阶段要能区分**：
+   - 连接阶段（请求字节一个都没发出）
+   - 请求已发出
+   - 读响应阶段
+
+   这直接决定非幂等请求能否重试。依据：`api.rkt` 的 `submit-retryable?`。
+3. **需要关闭语义**：HTTP/1.1 中没有 Content-Length、也不是 chunked 的响应，以连接关闭作为 body 结束（RFC 9112 §6.3）。
+4. **需要可靠的错误分类**：证书错误不重试，传输错误可以重试。目前 `api.rkt` 的 `tls-verify-failure?` 是用正则匹配异常文本 `"certificate|does not match"` 来判断的。
+5. **ALPN**：提供 `h2,http/1.1`。服务端不选时回退到 http/1.1（RFC 7301）。
+
+**Racket 绑定 rktcrypto 的现有方式（已验证，`collects/openssl/private/rktcrypto-ffi.rkt:3-35`）**：
+- Unix 和 macOS 上，`librktcrypto.a` 静态链接进 Racket 可执行文件并导出符号，Racket 用 `(ffi-lib #f)` 解析。
+- Windows 上加载单独的 `librktcrypto.dll`。
+- rkttls 的绑定应当沿用同一方式。
+
+**rkttls 现状中与本文相关的事实（已验证）**：
+
+| 事实 | 位置 |
+|---|---|
+| I/O 直接对 fd 调 `send`/`recv` | `src/rkttls.c:173-190`（`flush_out`、`fill_in`） |
+| CA 信任库只接受文件路径 | `src/rkttls.c:132` → `src/rkttls_x509.c:223,244`（`fopen`） |
+| 传输层 EOF 与 close_notify 返回同一个码 `RKTTLS_CLOSED` | `src/rkttls.c:187`、`:341`、`:831`（`rkttls_read`） |
+| 错误只有文本 | `t->err` 由各处 `snprintf` 写入，例如 `:179`、`:190`、`:418`、`:419`、`:432`、`:342` |
+| 握手完成前调用 `rkttls_write` 返回 ERROR，但不写错误文本 | `src/rkttls.c:839` |
+| 客户端发 32 字节 legacy_session_id，并发送 CCS | `src/rkttls.c:485-487`；`:619`、`:714`、`:741` |
+| 各级流量 secret 只存在连接结构体内，没有导出接口 | `src/rkttls.c:70`（`dir_t`）、`:87` |
+| 票据缓存的主机名字段为 `char host[96]` | `src/rkttls.c:72`、`:464-470` |
+
+---
+
+## 2. 需求明细
+
+每条需求按以下顺序写：现状 → 需求 → 接口草案 → 验收。接口草案只是提议，命名和形态以评审结论为准。
+
+### R1 缓冲区引擎 API（P0，ROADMAP Phase 2.1）
+
+**现状**：
+- `rkttls_new(ctx, fd, sni)` 之后，所有 I/O 都由 C 侧对 fd 直接 `send`/`recv`（`src/rkttls.c:175`、`:185`）。
+- Racket 如果要用 fd 模式，只能用 `unsafe-port->socket` 拿到 fd，由 C 侧绕过 Racket 端口层收发。这样带来三个问题：
+  - 读写缓冲区在 C 侧，Racket 看不到。
+  - 超时只能靠 Racket 对 fd 做就绪等待来实现。
+  - custodian 关闭时，C 侧的缓冲状态无法和 Racket 端口保持一致。
+
+**需求**：
+- 核心改成不做 I/O 的状态机：输入密文字节，输出密文字节或明文。
+- 现有的 fd API 保留，作为建在引擎 API 之上的便利层。
+- 引擎 API 的约束：
+  - 不调用回调，不阻塞。
+  - 单次调用的工作量有上限（最多处理一条握手消息或一条记录），让 Racket 能在两次调用之间响应 break 和超时。
+  - 输入缓冲有上限（单条握手消息的长度上限可配置），对端发来超大消息时报错，不无限增长。
+
+**接口草案**：
+
+```c
+rkttls *rkttls_new_engine(rkttls_ctx *ctx, const char *server_name);
+long    rkttls_input(rkttls *t, const void *ct, size_t n);  /* 已消耗的密文字节数 >= 0 | RKTTLS_ERROR */
+int     rkttls_input_eof(rkttls *t);                         /* 通知传输层 EOF */
+size_t  rkttls_output_pending(const rkttls *t);
+long    rkttls_output(rkttls *t, void *buf, size_t n);        /* 取走待发密文，返回字节数 */
+/* rkttls_handshake / rkttls_read / rkttls_write / rkttls_shutdown 签名不变。
+   引擎模式下：WANT_READ  = 需要调用方继续 rkttls_input；
+              WANT_WRITE = 有待取走的输出（rkttls_output_pending > 0）。 */
+```
+
+**验收**：
+1. `test/loopback.c` 改用引擎 API，客户端和服务端两端都用内存缓冲驱动，4 MiB 回显加 close_notify 通过。
+2. fd 便利层通过现有 `test/interop.sh` 的 13 组用例。
+3. 用 Racket FFI 驱动引擎 API，完成对 openrouter.ai:443 的握手（ROADMAP Phase 2 的验收项）。
+
+### R2 进入 Racket 运行时，以及 Racket 侧端口适配（P0）
+
+**现状**：
+- rkttls 不在 `build.zuo` 的构建图中（README「位置」一节）。
+- 树内除 `racket/src/rkttls` 自身外，没有任何地方引用 rkttls（2026-11-08 `git grep -i rkttls` 结果）。
+
+**需求**：
+1. **构建**：rkttls 进入构建图，和 `librktcrypto.a` 一样静态链接进 Racket 可执行文件并导出 `rkttls_*` 符号，使 `(ffi-lib #f)` 能解析；Windows 走单独的 DLL，探测逻辑与 `rktcrypto-ffi.rkt:28-35` 相同。
+2. **Racket 模块**：
+   - `collects/openssl/private/rkttls-ffi.rkt`：FFI 绑定。
+   - 端口适配层：对外形态与 `ssl-connect` 相同（返回输入端口、输出端口，可查询 ALPN），作为可选择的后端。
+3. **端口适配的实现要求**：
+   - 输入端口的 `read-in` 由一个读线程在 Racket 端口上阻塞读密文，然后调用 `rkttls_input`。
+   - 不要把 peek、progress-evt、commit 委托给内部 pipe。依据：`ai-video-generate/docs/net-http-client-issues.md` 问题 2——`net/http-client` 的 `make-pipe/err` 采用这种委托方式后，`read-bytes-avail!-evt` 在 24576 字节处稳定挂起。
+4. **生命周期**：
+   - 每个 rkttls 对象注册到当前 custodian，custodian 关闭时执行 `rkttls_free`（含清零，见 R7 #2、#3）。
+   - 未显式释放的对象由 will executor 兜底回收。
+5. **线程契约**：一个连接对象只在一个 Racket 线程内使用。
+   - FFI 调用同步执行，不使用 `#:blocking? #t`。依据：README 记录一次握手 0.9 ms。
+   - **推断**：单次 FFI 调用不超过毫秒级，不会长时间占住 Racket 调度。缺少的证据是 ML-KEM 和 RSA 验签在单次调用内的耗时上限实测。
+
+**验收**：
+1. `ai-video-generate` 的 90 个测试切换到 rkttls 后端后全部通过。
+2. badssl.com 的 expired、wrong.host、self-signed、untrusted-root 四类站点全部被拒绝。
+3. custodian 关闭时正在握手的连接：不泄漏内存，不留下未清零的 secret。验证方法：ASan 构建，加上 free 前检查 secret 已清零。
+
+### R3 从内存加载信任锚（P0，新增）
+
+**现状**：
+- `rkttls_ctx_new_client(ca_pem, ...)` 中的 `ca_pem` 是文件路径，经 `pem_read_certs` 调 `fopen` 读取（`src/rkttls.c:132`，`src/rkttls_x509.c:223,244`）。
+- Racket 侧已经能加载系统信任源，得到 DER 列表：macOS 钥匙串，或 `/etc/ssl/certs/ca-certificates.crt`、`/etc/ssl/cert.pem`。见 `rktcrypto-mzssl.rkt` 的 `ssl-default-verify-sources`、`ssl-load-default-verify-sources!`。
+
+**需求**：
+- ctx 可以从内存字节追加信任锚。
+- 解析失败的证书跳过，并能查到被跳过的数量。
+- ctx 构建完成后冻结（与 Phase 2.2 一致）。
+- 平台信任源的发现逻辑留在 Racket 侧，C 侧不重复实现。Phase 3.5 的 C 侧加载器另行决定。
+
+```c
+int  rkttls_ctx_add_trust_der(rkttls_ctx *ctx, const uint8_t *der, size_t len);  /* 1 ok | 0 解析失败 */
+long rkttls_ctx_add_trust_pem(rkttls_ctx *ctx, const char *pem, size_t len);     /* 成功加入的张数；
+                                                                                     跳过的张数用 rkttls_ctx_trust_skipped 查询 */
+long rkttls_ctx_trust_skipped(const rkttls_ctx *ctx);
+```
+
+**验收**：用 Racket 侧加载的系统根证书 DER 列表构造 ctx，连接 openrouter.ai 校验通过；整个过程不写临时文件。
+
+### R4 关闭语义：区分 close_notify 和传输层 EOF（P0，新增）
+
+**现状**：
+- `fill_in` 中 `recv` 返回 0 时得到 `RKTTLS_CLOSED`（`src/rkttls.c:187`）。
+- 在记录边界上遇到 EOF 时，`rkttls_read` 返回 `RKTTLS_CLOSED`（`:831`）。
+- 收到 close_notify 时也返回 `RKTTLS_CLOSED`（`:341`）。
+- 只有 EOF 落在一条记录中间时才报错（`:831`，`"EOF inside a record"`）。
+
+**影响**：
+- HTTP/1.1 中以连接关闭作为 body 结束的响应，攻击者可以在记录边界处截断 TCP 连接，客户端察觉不到。
+- RFC 8446 §6.1 规定 close_notify 正是用来防止截断的。
+- 有 Content-Length 或 chunked 分帧的响应不依赖这一点（HTTP 层自己核对长度），但仍需要拿到这个信息来记录日志。
+
+**需求**：
+- 新增返回码 `RKTTLS_EOF`：传输层 EOF，并且之前没有收到 close_notify。
+- `RKTTLS_CLOSED` 只表示收到了 close_notify。
+- 引擎模式下由 `rkttls_input_eof` 触发同样的语义。
+- 提供查询函数。
+
+```c
+enum { RKTTLS_EOF = -4 };                               /* 新返回码 */
+int rkttls_peer_close_notify(const rkttls *t);          /* 1 = 收到过 close_notify */
+```
+
+**验收**：两个 loopback 用例。
+1. 服务端直接 `close(fd)`：客户端 `rkttls_read` 返回 `RKTTLS_EOF`。
+2. 服务端先发 close_notify 再关闭：客户端返回 `RKTTLS_CLOSED`。
+
+### R5 错误模型（P0，ROADMAP Phase 2.4）
+
+**现状**：
+- 错误只有文本（`t->err`），通过 `rkttls_error_string` 取得。
+- 握手完成前调用 `rkttls_write` 返回 `RKTTLS_ERROR`，但 `t->err` 为空、状态也不是 `S_ERROR`（`src/rkttls.c:839`）。调用方无法区分「用法错误」和「连接已失败」。
+
+**需求**：数值错误码、已发送和已接收的告警码、按类别判断的宏，全部是每连接的状态，没有全局状态。
+
+```c
+int rkttls_error_code(const rkttls *t);       /* RKTTLS_E_* ，无错误为 0 */
+int rkttls_alert_sent(const rkttls *t);       /* 本端发出的致命告警描述码，无则 -1 */
+int rkttls_alert_received(const rkttls *t);   /* 收到的告警描述码，无则 -1 */
+```
+
+| 码 | 含义 | HTTP 层的处理 |
+|---|---|---|
+| `E_IO` | fd 模式下 send/recv 失败 | 按传输错误处理，幂等请求可以重试 |
+| `E_PEER_ALERT` | 收到致命告警 | 按告警码区分 |
+| `E_PROTOCOL` | 本端检测到协议违规并发出告警 | 不重试 |
+| `E_CERT_UNTRUSTED` / `E_CERT_EXPIRED` / `E_CERT_HOSTNAME` / `E_CERT_USAGE` / `E_CERT_PARSE` | 证书校验失败 | 不重试 |
+| `E_ALPN` | ALPN 没有交集 | 不重试 |
+| `E_NO_SHARED_PARAMS` | 没有共同的套件或组 | 不重试 |
+| `E_STATE` | 用法错误，例如握手完成前调用 write | 程序缺陷 |
+| `E_RANDOM` / `E_NOMEM` / `E_INTERNAL` | 本地资源错误 | 连接作废 |
+
+另外提供宏 `RKTTLS_E_IS_CERT(code)`。HTTP 层据此替换现在 `api.rkt` 里基于文本的正则判断。
+
+**验收**：每个错误码至少有一个触发用例。可复用 badssl 系列和 `interop.sh` 中的三类负向校验。
+
+### R6 证书校验补齐（P0，ROADMAP Phase 3.1/3.2/3.4；缺陷 #14、#15）
+
+**现状**：
+- `verify_chain`（`src/rkttls.c:415-432`）检查有效期、主机名，以及链能否连到信任库。构建链时取第一个匹配的颁发者，不回溯（#15）。
+- 客户端只解析对端证书链的前 8 张（#14）。
+- 不检查 keyUsage、EKU、pathLen、名称约束（README「未实现」表）。
+- Racket 侧的 `rktcrypto-verify.rkt`（463 行）已经实现了这些检查。
+
+**需求**：作为 HTTP 客户端连公网，至少要做到以下几项。完整范围以 ROADMAP Phase 3 为准。
+- 回溯式链构建，按 AKI/SKI 匹配，深度上限可配置。
+- 对端证书张数上限可配置，超出上限时返回明确的错误码，不静默忽略。
+- 要求叶子证书的 EKU 包含 serverAuth（叶子没有 EKU 扩展时按 RFC 5280 处理）；检查 basicConstraints 和 pathLen。
+- 遇到未知的 critical 扩展时拒绝。
+- 拒绝 SHA-1 和 MD5 签名，拒绝小于 2048 位的 RSA 密钥。
+
+**验收**：
+1. badssl.com 四类异常站点（同 R2）全部被拒绝。
+2. x509-limbo 子集的通过率公布，未通过的用例逐项列出。
+3. 同一证书集用 `rktcrypto-verify.rkt` 和 rkttls 分别校验，结论没有分歧。
+
+### R7 缺陷修复（P0，ROADMAP Phase 1）
+
+- **ROADMAP §2 已列缺陷**：#1–#13、#16，原样纳入。
+  - 其中 #1（OOM 时堆越界写）、#2 和 #3（私钥及 secret 释放前不清零，或清零被编译器消除）、#4（熵源失败时不检查）在接入 Racket 之前必须修完。
+- **新增 #18：票据缓存主机名被截断**（已验证）
+  - 主机名字段是 `char host[96]`（`src/rkttls.c:72`）。写入用 `snprintf(e->host, sizeof e->host, ...)` 截断，查找用 `strncmp(..., sizeof e->host - 1)` 只比较前 95 字节（`:464-470`）。
+  - DNS 名称最长 253 字节。两个前 95 字节相同的主机名会命中同一条缓存，客户端会把 A 的票据提供给 B。再叠加 #16（票据不绑定 SNI），这一点的影响会被放大。
+  - 修复：缓存键改为完整主机名，或其哈希加完整比较；与 #16 一起修。
+
+### R8 查询与回调（P1，ROADMAP Phase 2.3/2.5）
+
+| 接口 | 用途 |
+|---|---|
+| `rkttls_peer_cert_count(t)`、`rkttls_peer_cert_der(t, i, &len)` | HTTP 层记录日志，做证书 pinning |
+| keylog（SSLKEYLOGFILE 格式）：引擎模式下以「取下一条 keylog 行」的查询形式提供，fd 模式可以是回调 | 用 Wireshark 解密抓包，排查 HTTP/2 和 HTTP/3 问题。secret 目前在 `src/rkttls.c:87` 的结构体内 |
+| 校验策略追加：在内置校验通过之后，再执行调用方给定的谓词（例如固定公钥） | pinning |
+| TLS exporter（RFC 8446 §7.5） | HTTP 用不到，可放到 P2 |
+
+### R9 配置对象（P1，ROADMAP Phase 2.2；缺陷 #13、#16）
+
+- **ALPN 的两个方向**：
+  - 服务端：没有交集时发 `no_application_protocol`（#13）。
+  - 客户端：服务端不选 ALPN 时允许继续，`rkttls_alpn_selected` 返回 `""`，HTTP 层回退到 http/1.1。这一行为要保持，并写进头文件说明。
+- **票据缓存**：容量可配置（现在固定 64 条，`src/rkttls.c:467`），缓存键绑定 (SNI, ALPN)（#16），可以按主机清除。
+- **其余配置项**：套件和组的启用及顺序、单条握手消息长度上限（R1）、对端证书张数上限（R6）、链深度上限。
+
+### R10 QUIC-TLS 接口（P2，新增）
+
+**现状**：
+- 握手消息经过 record 层发送：`send_hs` → `send_record`（`src/rkttls.c:335`、`:309`）。
+- secret 只保存在连接结构体内（`:70`、`:87`）。
+- 客户端发 32 字节 legacy_session_id（`:485-487`），并发送 CCS（`:619`、`:714`、`:741`）。
+- 写方向每 2^24 条记录会主动发起 KeyUpdate（README）。
+- 没有 `quic_transport_parameters` 扩展。
+
+**需求**（依据 RFC 9001）：
+1. 握手消息按加密级别（Initial、Handshake、Application）输入和输出，不经过 TLS record 层（§4.1）。
+2. 每个级别的读写 secret 和所用套件交给调用方（§4.1.4）。
+3. 支持设置和读取 `quic_transport_parameters` 扩展（codepoint 0x39，§8.2）。
+4. QUIC 模式下关闭 middlebox 兼容模式：legacy_session_id 为空，不发 CCS（§8.4）。
+5. QUIC 模式下不发 TLS KeyUpdate 消息，QUIC 有自己的密钥更新机制（§6）。
+6. ALPN 必须协商成功，否则发 `no_application_protocol`（§8.1）。
+7. TLS 告警交给调用方，由调用方转换成 QUIC CONNECTION_CLOSE，错误码为 0x0100 + 告警描述码（§4.8）。
+8. 不做 0-RTT（与 D3 一致）。用 NewSessionTicket 做 1-RTT 会话恢复。
+
+**接口形态（Q1，已定为事件队列）**：有两种成熟做法——
+- 事件队列：Go `crypto/tls` 的 `QUICConn` / `NextEvent`。
+- 回调：BoringSSL 的 `SSL_QUIC_METHOD`。
+
+建议用事件队列：Racket FFI 不需要从 C 回调进 Racket，也和 R1 的「不调用回调」约束一致。
+
+```c
+enum { RKTTLS_LEVEL_INITIAL, RKTTLS_LEVEL_HANDSHAKE, RKTTLS_LEVEL_APPLICATION };
+enum { RKTTLS_QEV_NONE, RKTTLS_QEV_SET_READ_SECRET, RKTTLS_QEV_SET_WRITE_SECRET,
+       RKTTLS_QEV_WRITE_DATA, RKTTLS_QEV_PEER_TRANSPORT_PARAMS, RKTTLS_QEV_HANDSHAKE_DONE };
+typedef struct { int kind, level, suite; const uint8_t *data; size_t len; } rkttls_quic_event;
+
+rkttls *rkttls_new_quic(rkttls_ctx *ctx, const char *server_name);
+int     rkttls_quic_set_transport_params(rkttls *t, const uint8_t *p, size_t n);
+int     rkttls_quic_start(rkttls *t);                                         /* 客户端：生成 ClientHello */
+int     rkttls_quic_input(rkttls *t, int level, const uint8_t *data, size_t n); /* CRYPTO 帧数据 */
+int     rkttls_quic_next_event(rkttls *t, rkttls_quic_event *ev);           /* data 指针在下一次调用前有效 */
+```
+
+**验收**：
+1. QUIC 模式下 ClientHello 的 legacy_session_id 为空、不发 CCS、带 0x39 扩展。用抓包或单元测试检查编码。
+2. 与支持 QUIC 的 TLS 实现做握手层互操作：rkttls QUIC 客户端加一个最小 QUIC 传输层，对接 quic-go 或 ngtcp2。传输层属于 HTTP/3 项目，不属于 rkttls。
+
+### R11 rktcrypto 补充 QUIC header protection 原语（P2，新增）
+
+**现状**：
+- `racket/src/crypto/rktcrypto.h` 只公开了 AEAD（`:141-177`）、HKDF（`:228-233`）、`rktcrypto_tls13_expand_label`（`:239`）。
+- 没有原始的 AES 分组加密函数，也没有原始的 ChaCha20 函数（对该头文件 grep `aes|chacha` 只匹配到 AEAD 常量和随机数相关注释）。
+
+**需求**：RFC 9001 §5.4 的 header protection 需要两种运算：
+- 单个 AES-ECB 分组加密（AES-128/256 套件）。
+- 带 counter 和 nonce 的 ChaCha20 块函数（ChaCha20 套件）。
+
+建议提供窄接口，不对外暴露通用的 ECB：
+
+```c
+int rktcrypto_quic_hp_mask(int aead_alg, const uint8_t *hp_key, size_t key_len,
+                           const uint8_t sample[16], uint8_t mask[5]);
+```
+
+`quic key`、`quic iv`、`quic hp` 的派生用现有的 `rktcrypto_tls13_expand_label` 即可。
+
+**验收**：RFC 9001 Appendix A 的测试向量逐字节一致——A.1 Initial 密钥派生、A.2 客户端 Initial 的包保护与 header protection、A.5 ChaCha20 短包头。
+
+### R12 平台与构建（ROADMAP Phase 0）
+
+- **Linux**：`send` 改用 `MSG_NOSIGNAL`（#6）。
+- **rktasm**：把生成的 `.S` 提交进仓库，只在 regen 时调用 rktasm（ROADMAP §0.1）。
+- **符号导出**：从 Racket 可执行文件导出 `rkttls_*` 符号，与 R2 一起做。
+- **优先级**：只在本机 macOS arm64 上使用时为 P1；要随 Racket 一起发布时为 P0。
+
+### C1 契约：握手完成之前不产生应用数据（现有行为，需要写进头文件并加测试）
+
+- **现有行为（已验证）**：`rkttls_write` 在握手完成前返回错误（`src/rkttls.c:839`），而且不支持 0-RTT。
+- **HTTP 层的依赖**：「`connect` 阶段失败 = 请求字节一个都没发出」这一判断，在 TLS 层就靠这条契约成立。
+- **需求**：
+  - 在头文件中写明这条契约。
+  - 引擎模式下，`rkttls_output` 在握手完成前只会输出握手记录。
+  - 加单元测试：握手完成前调用 `rkttls_write`，返回 `E_STATE`；输出缓冲里没有类型为 23（application_data）的记录。
+
+---
+
+## 3. 建议顺序
+
+| 阶段 | 内容 | 达成后可以做的事 |
+|---|---|---|
+| A | R7（先修 #1–#4）→ R1 → R4、R5、C1 → R3 → R6 → R2（需要时加上 R12） | HTTP/1.1 客户端用 rkttls 后端连公网 |
+| B | R8、R9 | HTTP/2；用 keylog 排障 |
+| C | R11 → R10 | 开始 HTTP/3（QUIC 传输层另行立项） |
+
+---
+
+## 4. 待决事项
+
+| # | 问题 | 选项 | 建议 / 结论 |
+|---|---|---|---|
+| Q1 | QUIC 接口形态 | 事件队列（Go）/ 回调（BoringSSL） | **已定（2026-11-11）**：事件队列，理由见 R10 |
+| Q2 | Racket 侧集成范围 | (a) 只作为 HTTP 客户端的 TLS 后端；(b) 替换 `openssl` 模块里的 TLS 1.3 状态机（ROADMAP D1 选项 b） | **已定（2026-11-11）**：先 (a)。与 `rktcrypto-tls13.rkt` 做差分测试，Phase 5 之后再评估 (b) |
+| Q3 | 是否实现 TLS 1.2（ROADMAP D2） | 做 / 不做 | 本项目不需要（openrouter.ai 已验证使用 1.3）。如果 HTTP 客户端要作为通用库，需要连只支持 1.2 的服务器时必须做 |
+| Q4 | R12 的平台范围 | 只做 macOS arm64 / 加 Linux | 取决于是否随 Racket 一起发布 |
