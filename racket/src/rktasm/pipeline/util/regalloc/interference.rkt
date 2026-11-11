@@ -551,10 +551,9 @@
     (when (and op (ast-reg? op) (symbol? (ast-reg-id op)))
       (error 'regalloc "函数 ~a: ~a 的 Xt 指 Xt..Xt+7 八个寄存器, 须写物理寄存器 (x0-x22 的偶数), 不能是虚拟寄存器"
              (asm-function-name fn) (ast->string ins))))
-  (define (class-size cls) (case cls [(gpr) 31] [(predicate) 16] [else 32]))
   (define (excluded rid allowed)
     (if (reg-id-virtual? rid)
-        (for/list ([n (in-range (class-size (reg-id-class rid)))] #:unless (memv n allowed))
+        (for/list ([n (in-range (register-file-count (reg-id-class rid)))] #:unless (memv n allowed))
           (cons rid (reg-id (reg-id-class rid) (canonical-width (reg-id-class rid)) n #f)))
         '()))
   (define (alignment starts)
@@ -842,19 +841,19 @@
     (define precolored? (reg-id-physical? reg))
     (define color (ig-get-color ig reg))
     (add-line! (format "  ~a~a: [度数=~a]~a -> { ~a }"
-                       (format-reg-id-short reg)
+                       (format-reg-id reg)
                        (if precolored? "*" "")
                        (ig-degree ig reg)
                        (if color (format " 颜色=~a" color) "")
-                       (string-join (map format-reg-id-short neighbors) ", "))))
+                       (string-join (map format-reg-id neighbors) ", "))))
 
   (when (> (pvector-length (class-ig-move-edges ig)) 0)
     (add-line! "")
     (add-line! "Move 边:")
     (for ([edge (in-pvector (class-ig-move-edges ig))])
       (add-line! (format "  ~a <- ~a"
-                         (format-reg-id-short (move-edge-dst edge))
-                         (format-reg-id-short (move-edge-src edge))))))
+                         (format-reg-id (move-edge-dst edge))
+                         (format-reg-id (move-edge-src edge))))))
 
   (string-join (reverse lines) "\n"))
 
@@ -866,13 +865,3 @@
                  (and (mig-pred mig) (format-class-ig (mig-pred mig)))))
    "\n\n"))
 
-(define (format-reg-id-short r)
-  (define prefix
-    (case (reg-id-class r)
-      [(gpr) (if (= (reg-id-width r) 32) "w" "x")]
-      [(fpr) (case (reg-id-width r) [(32) "s"] [(64) "d"] [else "v"])]
-      [(predicate) "p"]
-      [else "?"]))
-  (if (reg-id-virtual? r)
-      (format "~a.~a" prefix (reg-id-id r))
-      (format "~a~a" prefix (reg-id-id r))))

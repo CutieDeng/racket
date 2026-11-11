@@ -45,8 +45,12 @@
   (define current-offset base)
   (for/fold ([slots (pvector-empty)])
             ([reg (in-pvector spilled-regs)])
+    ;; 宽度为规范宽度 (types.rkt canonical-width: gpr 64、fpr 128、谓词 16); 其他宽度不是定长槽
+    ;; (原先 else 8 兜底, 评审 2 S-7)
     (define size (case (reg-id-width reg)
-                   [(8) 1] [(16) 2] [(32) 4] [(64) 8] [(128) 16] [else 8]))
+                   [(8 16 32 64 128) (quotient (reg-id-width reg) 8)]
+                   [else (error 'compute-spill-slots "~a 的宽度 ~a 不能放进定长溢出槽"
+                                reg (reg-id-width reg))]))
     (define aligned-offset (* (quotient (+ current-offset (sub1 size)) size) size))
     (set! current-offset (+ aligned-offset size))
     (pvector-cons-right slots (spill-slot aligned-offset size reg))))
@@ -1045,12 +1049,12 @@
       (spill-slot-offset slot)))
 
 ;; 定长溢出槽里存取用的视图; 谓词 (与 z) 的槽按 VL 计, 走 sve-spill.rkt, 不经这里
-;; (原先谓词落 else 'x, 输出 str x16 一类; 评审 1 R5-8)
+;; (原先谓词落 else 'x, 输出 str x16 一类; 评审 1 R5-8)。reg-id 的宽度恒为规范宽度
+;; (gpr 64、fpr 128), 存取整个寄存器 (原先按 32/64 选 w/s/d 的分支走不到, 评审 2 S-7)
 (define (spill-reg-kind orig-reg)
-  (define width (reg-id-width orig-reg))
   (case (reg-id-class orig-reg)
-    [(gpr) (if (= width 32) 'w 'x)]
-    [(fpr) (case width [(32) 's] [(64) 'd] [else 'q])]
+    [(gpr) 'x]
+    [(fpr) 'q]
     [else (error 'spill-reg-kind "~a 不经定长溢出槽" orig-reg)]))
 
 ;; 为超范围偏移在 addr-tmp (GPR 编号) 内构造有效地址 base±|off|。
@@ -1116,24 +1120,18 @@
                      loc)))]
     [else (error 'make-store-instruction "spill offset ~a out of range for non-GPR" offset)]))
 
-;; NEON spill: GPR -> NEON (fmov d, x)
+;; NEON spill: GPR -> NEON (fmov d, x); GPR 值的 reg-id 宽度恒为 64 (见 spill-reg-kind)
 (define (make-neon-store-instruction temp-reg-num neon-reg-num orig-reg [loc no-srcloc])
-  (define width (reg-id-width orig-reg))
-  (define src-kind (if (= width 32) 'w 'x))
-  (define dst-kind (if (= width 32) 's 'd))
   (ast-ins 'fmov #f
-           (list (ast-reg dst-kind neon-reg-num #f #f #f #f no-srcloc)
-                 (ast-reg src-kind temp-reg-num #f #f #f #f no-srcloc))
+           (list (ast-reg 'd neon-reg-num #f #f #f #f no-srcloc)
+                 (ast-reg 'x temp-reg-num #f #f #f #f no-srcloc))
            loc))
 
 ;; NEON restore: NEON -> GPR (fmov x, d)
 (define (make-neon-load-instruction temp-reg-num neon-reg-num orig-reg [loc no-srcloc])
-  (define width (reg-id-width orig-reg))
-  (define dst-kind (if (= width 32) 'w 'x))
-  (define src-kind (if (= width 32) 's 'd))
   (ast-ins 'fmov #f
-           (list (ast-reg dst-kind temp-reg-num #f #f #f #f no-srcloc)
-                 (ast-reg src-kind neon-reg-num #f #f #f #f no-srcloc))
+           (list (ast-reg 'x temp-reg-num #f #f #f #f no-srcloc)
+                 (ast-reg 'd neon-reg-num #f #f #f #f no-srcloc))
            loc))
 
 ;; ============================================================
@@ -1211,8 +1209,3 @@
   (add-line! (format "栈帧大小: ~a 字节" (compute-frame-size slots)))
   (string-join (reverse lines) "\n"))
 
-(define (format-reg-id r)
-  (define prefix (case (reg-id-class r) [(gpr) "x"] [(fpr) "v"] [else "?"]))
-  (if (reg-id-virtual? r)
-      (format "~a.~a" prefix (reg-id-id r))
-      (format "~a~a" prefix (reg-id-id r))))

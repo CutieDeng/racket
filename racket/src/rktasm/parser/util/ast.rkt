@@ -22,8 +22,12 @@
   (struct-out ast-ins)
   (struct-out ast-directive)
 
-  ;; 寄存器种类所属的寄存器堆
+  ;; 寄存器种类与寄存器堆的事实 (只在这里写)
   register-kind-file
+  register-kind-bytes
+  register-file-count
+  register-file-kind
+  register-file-prefix
 
   ;; 契约
   reg-kind/c
@@ -91,6 +95,39 @@
     [(v q d s h b z) 'fpr]
     [(p pn) 'predicate]
     [else (raise-argument-error 'register-kind-file "(or/c 'x 'w 'v 'q 'd 's 'h 'b 'z 'p 'pn)" kind)]))
+
+;; 寄存器种类 -> 字节数; z、p、pn 随向量长度变, 返回 #f (评审 2 S-7: 原先调度、Mach-O 重定位、
+;; 调试信息各写一份, 后者以 else 8 兜底)
+(define (register-kind-bytes kind)
+  (case kind
+    [(b) 1]
+    [(h) 2]
+    [(w s) 4]
+    [(x d) 8]
+    [(q v) 16]
+    [(z p pn) #f]
+    [else (raise-argument-error 'register-kind-bytes "(or/c 'x 'w 'v 'q 'd 's 'h 'b 'z 'p 'pn)" kind)]))
+
+;; 寄存器堆的寄存器个数: x0-x30 (31 是 sp/zr, 不算)、v0-v31、p0-p15 (原先分配、干涉、
+;; 编号约束、ABI 各写一份)
+(define (register-file-count file)
+  (case file
+    [(gpr) 31]
+    [(fpr) 32]
+    [(predicate) 16]
+    [else (raise-argument-error 'register-file-count "(or/c 'gpr 'fpr 'predicate)" file)]))
+
+;; 寄存器堆 -> 按整个寄存器引用它时用的种类 (x、v、p)
+(define (register-file-kind file)
+  (case file
+    [(gpr) 'x]
+    [(fpr) 'v]
+    [(predicate) 'p]
+    [else (raise-argument-error 'register-file-kind "(or/c 'gpr 'fpr 'predicate)" file)]))
+
+;; 寄存器堆 -> 诊断里寄存器名的前缀 ("x" "v" "p")
+(define (register-file-prefix file)
+  (symbol->string (register-file-kind file)))
 (define shift-kind/c (or/c 'lsl 'lsr 'asr 'ror 'msl))
 (define extend-kind/c (or/c 'uxtb 'uxth 'uxtw 'uxtx 'sxtb 'sxth 'sxtw 'sxtx))
 (define cond-code/c (or/c 'eq 'ne 'cs 'hs 'cc 'lo 'mi 'pl

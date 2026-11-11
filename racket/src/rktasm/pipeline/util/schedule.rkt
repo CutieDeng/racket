@@ -157,8 +157,7 @@
       [el (match (regexp-match #rx"^([0-9]+)([bhsdq])$" el)
             [(list _ n e) (and (element-bytes e) (* (string->number n) (element-bytes e)))]
             [_ #f])]
-      [else (case (ast-reg-kind r)
-              [(x) 8] [(w) 4] [(b) 1] [(h) 2] [(s) 4] [(d) 8] [(q) 16] [else #f])]))
+      [else (register-kind-bytes (ast-reg-kind r))]))
   (define sizes
     (for*/list ([op (in-list ops)]
                 [r (in-list (cond [(ast-reg? op) (list op)]

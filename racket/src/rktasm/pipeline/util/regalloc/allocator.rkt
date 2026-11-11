@@ -23,9 +23,7 @@
          compute-colors-excluding-phys
          is-callee-saved-physical?
          find-consecutive-colors
-         compute-callee-saved-colors
-         format-reg-id
-         format-phys-reg)
+         compute-callee-saved-colors)
          ; 关键路径临界度 (critical-path-aware 溢出)
 
 ;; ============================================================
@@ -126,19 +124,6 @@
                      #:when (intbits-ref caller-saved-regs phys-reg))
           color))
       intbits-empty))
-
-(define (format-reg-id r)
-  (define prefix (case (reg-id-class r) [(gpr) "x"] [(fpr) "v"] [(predicate) "p"] [else "?"]))
-  (if (reg-id-virtual? r)
-      (format "~a.~a" prefix (reg-id-id r))
-      (format "~a~a" prefix (reg-id-id r))))
-
-(define (format-phys-reg class id)
-  (case class
-    [(gpr) (format "x~a" id)]
-    [(fpr) (format "v~a" id)]
-    [(predicate) (format "p~a" id)]
-    [else (format "?~a" id)]))
 
 ;; ------------------------------------------------------------
 ;; 接口 (docs/design-structure.md §5): pipeline/component/regalloc/allocator.rkt 的实现由 driver/wiring.rkt 装上
@@ -676,7 +661,7 @@
     ;; 连续与对齐是物理寄存器编号上的 (颜色与编号之间有禁用寄存器的空隙: x16-x18
     ;; 禁用时颜色 15、16 是 x15、x19; 评审 1 R1-11)
     (define class (reg-id-class (car members)))
-    (define nregs (case class [(gpr) 31] [(predicate) 16] [else 32]))
+    (define nregs (register-file-count class))
     ;; 跨调用的成员只能落在调用不改写的寄存器 (评审 2 R-2: 原先组着色不看, CASP 对跨 bl
     ;; 落在 x6/x7 被被调方改写, 本机实测 1000/1000 错)
     (define callee-saved-colors (compute-callee-saved-colors abi class))

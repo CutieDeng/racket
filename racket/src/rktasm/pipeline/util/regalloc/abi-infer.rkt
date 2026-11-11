@@ -393,22 +393,15 @@
         (let ()
           (define reg-names
             (for/list ([r (in-intbits violations)])
-              (format-reg-name class-name r)))
+              (format-phys-reg class-name r)))
           (list (format "函数 '~a' 声明的 ABI 要求保护 ~a，但函数修改了它们"
                         fn-name (string-join reg-names ", "))))))
 
   (append
    (check-class 'gpr (abi-config-gpr declared-abi) (inferred-abi-gpr-def inferred))
    (check-class 'fpr (abi-config-fpr declared-abi) (inferred-abi-fpr-def inferred))
-   (check-class 'pred (abi-config-pred declared-abi) (inferred-abi-pred-def inferred))))
+   (check-class 'predicate (abi-config-pred declared-abi) (inferred-abi-pred-def inferred))))
 
-;; 格式化寄存器名
-(define (format-reg-name class reg-num)
-  (case class
-    [(gpr) (format "x~a" reg-num)]
-    [(fpr) (format "v~a" reg-num)]
-    [(pred) (format "p~a" reg-num)]
-    [else (format "r~a" reg-num)]))
 
 ;; 查询函数的 ABI 信息
 (define (get-function-abi-info abi-info-map fn-name)

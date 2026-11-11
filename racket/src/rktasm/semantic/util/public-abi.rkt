@@ -214,7 +214,8 @@
        [(w) "uint32_t"]
        [(d) "double"]
        [(s) "float"]
-       [else #f])]))
+       [(v q b h z p pn #f) #f]
+       [else (raise-argument-error 'c-type-for-param "(or/c #f 'x 'w 'v 'q 'd 's 'h 'b 'z 'p 'pn)" kind)])]))
 
 (define (c-ident s)
   (define raw (if (symbol? s) (symbol->string s) (format "~a" s)))

@@ -31,7 +31,8 @@
     [(b h s d) 64]
     [(v q) 128]
     [(z) 'vl]
-    [else #f]))
+    [(x w p pn) #f]
+    [else (raise-argument-error 'kind-width "(or/c 'x 'w 'v 'q 'd 's 'h 'b 'z 'p 'pn)" kind)]))
 
 ;; 两个宽度取宽的 (#f 为未知, 'vl 最宽)
 (define (wider-width a b)

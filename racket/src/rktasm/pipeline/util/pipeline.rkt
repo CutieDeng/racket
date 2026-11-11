@@ -69,14 +69,10 @@
    errors)           ; (listof error) - 分配失败信息
   #:transparent)
 
+;; 调试信息只用它选 u32/u64 类型; 随向量长度变的 (z、p、pn) 记 8 (z 原先记 16、p 落进
+;; else 8, 类型相同)
 (define (debug-ref-byte-size ref)
-  (case (reg-ref-kind ref)
-    [(w s) 4]
-    [(x d) 8]
-    [(b) 1]
-    [(h) 2]
-    [(q v z) 16]
-    [else 8]))
+  (or (register-kind-bytes (reg-ref-kind ref)) 8))
 
 (define (debug-ref-name ref)
   (format "~a.~a" (reg-ref-kind ref) (reg-ref-id ref)))

@@ -75,8 +75,9 @@
   (define abi (and contracts (hash-ref (call-contracts-by-name contracts) (asm-function-name fn)
                                        (call-contracts-platform contracts))))
   (if abi
-      (append (for/list ([n (in-intbits (reg-callee-saved (abi-config-gpr abi)))]) (reg-ref 'x n 'direct))
-              (for/list ([n (in-intbits (reg-callee-saved (abi-config-fpr abi)))]) (reg-ref 'v n 'direct)))
+      (for*/list ([class (in-list '(gpr fpr))]
+                  [n (in-intbits (reg-callee-saved (abi-get-class-config abi class)))])
+        (reg-ref (register-file-kind class) n 'direct))
       (list (reg-ref 'x 29 'direct) (reg-ref 'x 30 'direct))))
 
 ;; 本函数 .save 保存的寄存器 (返回时读): 有 .save all 的为全部 callee-saved, 显式列表的为列表的并
@@ -369,8 +370,3 @@
                  (format-reg-id (pvector-ref (fn-liveness-index-reg liveness) i)))
                ", "))))
 
-(define (format-reg-id r)
-  (define class-str (case (reg-id-class r) [(gpr) "x"] [(fpr) "v"] [(predicate) "p"] [else "?"]))
-  (if (reg-id-virtual? r)
-      (format "~a.~a" (if (eq? (reg-id-width r) 32) "w" class-str) (reg-id-id r))
-      (format "~a~a" (if (eq? (reg-id-width r) 32) "w" class-str) (reg-id-id r))))

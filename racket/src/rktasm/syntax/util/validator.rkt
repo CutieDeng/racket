@@ -110,9 +110,8 @@
     (define reason
       (case (ast-reg-kind op)
         [(q) 'q-arrangement]
-        [(x w) 'gpr-element]
-        [else #f]))
-    (and reason (list i op reason))))
+        [(x w) 'gpr-element]))
+    (list i op reason)))
 
 (define (suggest-v-form reg)
   (define raw (ast->string reg))
@@ -321,18 +320,11 @@
        ;; 只添加带索引的版本，避免重复
        (cons (cons (format "imm~a" (add1 i)) value) result)]
       [(ast-reg kind id _ _ _ _ _)
-       (if (number? id)
-           (cons (cons (reg-kind->field-name kind) id) result)
+       (define field-name (register-kind-field-name kind))
+       (if (and field-name (number? id))
+           (cons (cons field-name id) result)
            result)]
       [_ result])))
-
-(define (reg-kind->field-name kind)
-  (case kind
-    [(x w) "Rn"]
-    [(v) "Vn"]
-    [(z) "Zn"]
-    [(p) "Pn"]
-    [else "Rn"]))
 
 ;; 立即数 ("immN", 第 N 个操作数) 只按位置取约束; 其余 (寄存器编号) 按字段名
 (define (value-constraint constraints positional field-name operands)

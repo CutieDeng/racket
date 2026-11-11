@@ -1,6 +1,8 @@
 #lang racket
 
 (provide
+  register-kind-field-name
+
   ;; 约束类型
   (struct-out reg-range)
   (struct-out imm-range)
@@ -144,6 +146,19 @@
 ;; 谓词模式约束
 ;; modes: 允许的模式列表 (如 '(z m) 或 '(z))
 (struct pred-mode-constraint (modes) #:transparent)
+
+;; 寄存器操作数在约束表里查的字段名, 按种类粗分: GPR "Rn"、定长 FPR "Vn"、z "Zn"、p "Pn";
+;; pn 不查 (#f)。校验 (validator.rkt) 与诊断 (diagnose.rkt) 共用; 原先各写一份, 校验的以
+;; else "Rn" 兜底, 把 b/h/s/d/q 与 pn 按 GPR 查 (评审 2 S-7)。约束表里的 Rn、Vn 都是 0-31,
+;; 改用这一份不改校验结果
+(define (register-kind-field-name kind)
+  (case kind
+    [(x w) "Rn"]
+    [(b h s d q v) "Vn"]
+    [(z) "Zn"]
+    [(p) "Pn"]
+    [(pn) #f]
+    [else (raise-argument-error 'register-kind-field-name "(or/c 'x 'w 'v 'q 'd 's 'h 'b 'z 'p 'pn)" kind)]))
 
 ;; ============================================================
 ;; 约束验证

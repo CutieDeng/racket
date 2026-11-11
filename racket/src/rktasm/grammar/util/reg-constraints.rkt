@@ -33,10 +33,6 @@
          register-constrained?
          register-constraints)
 
-(define (register-class kind) (register-kind-file kind))
-
-(define (class-size cls) (case cls [(gpr) 31] [(predicate) 16] [(fpr) 32]))
-
 ;; 编码的寄存器编号受字段宽度或序列约束
 (define (register-number-constrained? e)
   (define fixed (encoding-fixed e))
@@ -66,7 +62,7 @@
        (cons (list 'list i (ast-reglist-regs op)) acc)]
       [else acc])))
 
-(define (vkey r) (cons (register-class (ast-reg-kind r)) (ast-reg-id r)))
+(define (vkey r) (cons (register-kind-file (ast-reg-kind r)) (ast-reg-id r)))
 
 ;; 把虚拟寄存器按 assign (vkey -> 编号) 换成物理寄存器
 (define (substitute ins assign)
@@ -104,7 +100,7 @@
   (for*/fold ([h (hash)])
              ([op (in-list (ast-ins-operands ins))] [r (in-list (regs op))]
               #:when (exact-integer? (ast-reg-id r)))
-    (hash-update h (register-class (ast-reg-kind r)) (lambda (l) (cons (ast-reg-id r) l)) '())))
+    (hash-update h (register-kind-file (ast-reg-kind r)) (lambda (l) (cons (ast-reg-id r) l)) '())))
 
 ;; fixed: vkey -> 编号 (正在试的单元); 其余虚拟寄存器取不冲突的编号, 寄存器列表
 ;; 取连续的一段
@@ -120,10 +116,10 @@
                #:when (eq? (car u) 'list)
                #:unless (for/or ([r (in-list (caddr u))]) (hash-ref fixed (vkey r) #f)))
       (define regs (caddr u))
-      (define cls (register-class (ast-reg-kind (car regs))))
+      (define cls (register-kind-file (ast-reg-kind (car regs))))
       (define k (length regs))
       (define start
-        (for/first ([n (in-range (- (class-size cls) k -1))]
+        (for/first ([n (in-range (- (register-file-count cls) k -1))]
                     #:when (for/and ([j (in-range k)]) (free? taken cls (+ n j))))
           n))
       (for/fold ([assign assign] [taken taken])
@@ -134,7 +130,7 @@
   (for/fold ([assign assign1] [taken taken1] #:result assign)
             ([k (in-list (all-virtual-keys ins))] #:unless (hash-ref assign1 k #f))
     (define cls (car k))
-    (define n (for/first ([i (in-range (class-size cls))] #:when (free? taken cls i)) i))
+    (define n (for/first ([i (in-range (register-file-count cls))] #:when (free? taken cls i)) i))
     (values (hash-set assign k (or n 0))
             (hash-update taken cls (lambda (l) (cons n l)) '()))))
 
@@ -144,10 +140,10 @@
 
 ;; 寄存器列表或一串操作数 regs 取 n, n+1, ... 时能通过的 n
 (define (allowed-starts g ins regs)
-  (define cls (register-class (ast-reg-kind (car regs))))
+  (define cls (register-kind-file (ast-reg-kind (car regs))))
   (define k (length regs))
-  (for/list ([n (in-range (class-size cls))]
-             #:when (<= (+ n k) (class-size cls))
+  (for/list ([n (in-range (register-file-count cls))]
+             #:when (<= (+ n k) (register-file-count cls))
              #:when (let ([fixed (for/fold ([h (hash)]) ([r (in-list regs)] [j (in-naturals)])
                                    (hash-set h (vkey r) (+ n j)))])
                       ;; 同一虚拟寄存器在列表里出现两次时不能取两个号
@@ -210,7 +206,7 @@
                   [regs (in-value (if (eq? (car u) 'one) (list (caddr u)) (caddr u)))]
                   [ok (in-value (allowed-starts g ins regs))]
                   #:unless (= (length ok)
-                              (- (class-size (register-class (ast-reg-kind (car regs)))) (length regs) -1)))
+                              (- (register-file-count (register-kind-file (ast-reg-kind (car regs)))) (length regs) -1)))
         (if (eq? (car u) 'one)
             (list 'range (car regs) ok)
             (list 'group regs ok))))]))

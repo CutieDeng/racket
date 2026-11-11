@@ -3,7 +3,8 @@
 ;; 由 pipeline/component/regalloc/abi.rkt 拆出的纯定义 (docs/design-structure.md P2b);
 ;; 组件 require 本文件并再导出
 
-(require racket/intbits)
+(require racket/intbits
+         "../../../parser/util/ast.rkt")
 
 (provide (struct-out reg-class-config)
          make-reg-class-config
@@ -361,7 +362,7 @@
 
 (define arm64-gpr-config
   (make-reg-class-config
-    #:num-regs 31               ; x0-x30，x31(sp/zr) 不参与
+    #:num-regs (register-file-count 'gpr)   ; x0-x30，x31(sp/zr) 不参与
     #:banned (intbits 16 17 18)  ; x16/x17 reserved for rewrite temps; x18 平台保留
     #:preserved (bits-range 19 31)  ; x19-x30 callee-saved
     #:arg-regs '(0 1 2 3 4 5 6 7)      ; x0-x7 参数寄存器
@@ -369,7 +370,7 @@
 
 (define arm64-fpr-config
   (make-reg-class-config
-    #:num-regs 32               ; v0-v31
+    #:num-regs (register-file-count 'fpr)   ; v0-v31
     #:banned intbits-empty       ; 无禁用
     #:preserved (bits-range 8 16)   ; v8-v15 callee-saved
     #:arg-regs '(0 1 2 3 4 5 6 7)      ; v0-v7 参数寄存器
@@ -380,7 +381,7 @@
 ;; AAPCS64: 全部 caller-saved (无 preserved)
 (define arm64-pred-config
   (make-reg-class-config
-    #:num-regs 16               ; p0-p15
+    #:num-regs (register-file-count 'predicate)   ; p0-p15
     #:banned intbits-empty       ; 无禁用
     #:preserved intbits-empty    ; 全部 caller-saved
     #:arg-regs '(0 1 2 3)       ; p0-p3 SVE predicate 参数/结果

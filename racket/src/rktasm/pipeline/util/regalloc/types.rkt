@@ -4,7 +4,7 @@
 ;; 组件 require 本文件并再导出
 
 (require "../../../semantic/util/use-def.rkt"
-         (only-in "../../../parser/util/ast.rkt" ast-reg-kind ast-reg-id register-kind-file)
+         (only-in "../../../parser/util/ast.rkt" ast-reg-kind ast-reg-id register-kind-file register-file-prefix)
          racket/omap)
 
 (provide (struct-out reg-id)
@@ -21,6 +21,8 @@
          reg-om->pairs
          in-reg-om
          canonical-width
+         format-phys-reg
+         format-reg-id
          reg-id-compare
          reg-group-compare
          reg<?
@@ -64,6 +66,17 @@
     [(fpr) 128]
     [(predicate) 16]
     [else 64]))
+
+;; 诊断与转储里的寄存器名: 物理 x3、虚拟 x.name; 前缀只看寄存器堆 (x v p, 见 ast.rkt
+;; register-file-prefix)。原先分配、干涉、活跃、重写、ABI 推断、性能报告各写一份, 重写器的
+;; 不认谓词 (打印 "?"), ABI 推断的谓词类叫 'pred (评审 2 S-7)
+(define (format-phys-reg class id)
+  (format "~a~a" (register-file-prefix class) id))
+
+(define (format-reg-id r)
+  (if (reg-id-virtual? r)
+      (format "~a.~a" (register-file-prefix (reg-id-class r)) (reg-id-id r))
+      (format-phys-reg (reg-id-class r) (reg-id-id r))))
 
 ;; ============================================================
 ;; 比较器

@@ -219,6 +219,45 @@
       (check-equal? (pure-defs "(struct x-impl (f)) (define (f) (displayln 1)) (define x-implementation (x-impl f))") '()))
     (lambda () (delete-directory/files dir))))
 
+;; 按寄存器种类分派的 case 不以 else 兜底 (评审 1 D 组: 十几份种类表以 else 兜底, pn 落进 GPR;
+;; 评审 2 S-7: 校验的字段名表 else "Rn"、调试字节数 else 8, 没有机器检查)。种类与寄存器堆的事实
+;; 在 parser/util/ast.rkt (register-kind-file、register-kind-bytes、register-file-*), 别处的种类表
+;; 要么列全 11 个种类, 要么 else 报错。键是名字含 kind 的变量或调用 (kind、(ast-reg-kind r)、
+;; (reg-ref-kind r) 一类); 按元素后缀 (b h s d) 分派的不算
+(define REGISTER-KINDS '(x w v q d s h b z p pn))
+(define (kind-key? k)
+  (define (kind-name? x) (and (symbol? x) (regexp-match? #rx"kind" (symbol->string x))))
+  (or (kind-name? k) (and (pair? k) (kind-name? (car k)))))
+(define (raising? body)
+  (and (pair? body) (pair? (car body)) (memq (caar body) '(error raise raise-argument-error raise-arguments-error))))
+(define (silent-kind-cases forms)
+  (let walk ([x forms])
+    (cond
+      [(and (pair? x) (eq? (car x) 'case) (list? x) (>= (length x) 3) (kind-key? (cadr x)))
+       (define clauses (filter pair? (cddr x)))
+       (define kinds (remove-duplicates
+                      (for*/list ([c (in-list clauses)] #:when (list? (car c)) [d (in-list (car c))] #:when (memq d REGISTER-KINDS)) d)))
+       (define silent-else (for/or ([c (in-list clauses)]) (and (eq? (car c) 'else) (not (raising? (cdr c))))))
+       (append (if (and (>= (length kinds) 2) silent-else (< (length kinds) (length REGISTER-KINDS)))
+                   (list (format "case ~s 只列了 ~a, else 兜底" (cadr x) kinds))
+                   '())
+               (append-map walk (cddr x)))]
+      [(pair? x) (append (walk (car x)) (walk (cdr x)))]
+      [else '()])))
+
+(test-case "register-kind case tables list every kind or raise in else"
+  (check-equal? (for*/list ([f (in-list (module-files))] [v (in-list (silent-kind-cases (read-module-body f)))])
+                  (format "~a: ~a" (rel f) v))
+                '()))
+
+(test-case "the kind-table check reports a silent else and allows the others"
+  (define (reported body) (silent-kind-cases (read (open-input-string (format "(~a)" body)))))
+  (check-equal? (length (reported "(define (f kind) (case kind [(x w) 8] [(d) 4] [else 8]))")) 1)
+  (check-equal? (length (reported "(define (f r) (case (ast-reg-kind r) [(x w) \"Rn\"] [(v) \"Vn\"] [else \"Rn\"]))")) 1)
+  (check-equal? (reported "(define (f kind) (case kind [(x w) 8] [(v q d s h b z p pn) 4] [else 0]))") '())
+  (check-equal? (reported "(define (f kind) (case kind [(x w) 8] [(d) 4] [else (error 'f \"bad\")]))") '())
+  (check-equal? (reported "(define (f e) (case e [(b h) 1] [(s d) 4] [else #f]))") '()))
+
 ;; 模块里的 module+ test 要装配组件才能跑, 而模块不许 require driver/wiring.rkt
 ;; (评审 1 R4-1: 原有 6 个跑不起来); 测试放 test/
 (test-case "no module+ test inside the modules (tests live in test/)"

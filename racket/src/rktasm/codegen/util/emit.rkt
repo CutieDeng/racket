@@ -734,7 +734,7 @@
       [(ldrb strb ldrsb) 1]
       [(ldrh strh ldrsh) 2]
       [(ldrsw) 4]
-      [else (case (kind) [(b) 1] [(h) 2] [(w s) 4] [(x d) 8] [(q) 16] [else #f])]))
+      [else (and (kind) (register-kind-bytes (kind)))]))
   (define (position-violation reloc)
     (case reloc
       [(PAGE GOTPAGE)

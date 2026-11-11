@@ -4,6 +4,7 @@
 ;; 组件 require 本文件并再导出
 
 (require "abi.rkt"
+         "../../../parser/util/ast.rkt"
          racket/intbits
          racket/file
          racket/string)
@@ -91,17 +92,17 @@
     (hash-ref class-configs 'gpr
               (lambda ()
                 (or (and parent-abi (abi-config-gpr parent-abi))
-                    (make-reg-class-config #:num-regs 31)))))
+                    (make-reg-class-config #:num-regs (register-file-count 'gpr))))))
   (define fpr-cfg
     (hash-ref class-configs 'fpr
               (lambda ()
                 (or (and parent-abi (abi-config-fpr parent-abi))
-                    (make-reg-class-config #:num-regs 32)))))
+                    (make-reg-class-config #:num-regs (register-file-count 'fpr))))))
   (define pred-cfg
     (hash-ref class-configs 'pred
               (lambda ()
                 (or (and parent-abi (abi-config-pred parent-abi))
-                    (make-reg-class-config #:num-regs 16)))))
+                    (make-reg-class-config #:num-regs (register-file-count 'predicate))))))
 
   ;; 返回标准 abi-config
   (abi-config gpr-cfg fpr-cfg pred-cfg))

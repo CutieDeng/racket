@@ -52,17 +52,14 @@
   (not (and c name (eq? (hash-ref (call-contracts-memory-writes-table c) name 'any) 'none))))
 
 ;; ABI 的参数 / 返回寄存器 -> ((kind . 编号) ...)
-(define (class-pairs abi class kind sel)
-  (define cfg (abi-get-class-config abi class))
-  (if cfg (for/list ([n (in-list (sel cfg))]) (cons kind n)) '()))
-(define (abi-arg-pairs abi)
-  (append (class-pairs abi 'gpr 'x reg-class-config-arg-regs)
-          (class-pairs abi 'fpr 'v reg-class-config-arg-regs)
-          (class-pairs abi 'predicate 'p reg-class-config-arg-regs)))
-(define (abi-return-pairs abi)
-  (append (class-pairs abi 'gpr 'x reg-class-config-return-regs)
-          (class-pairs abi 'fpr 'v reg-class-config-return-regs)
-          (class-pairs abi 'predicate 'p reg-class-config-return-regs)))
+(define (class-pairs abi sel)
+  (for*/list ([class (in-list '(gpr fpr predicate))]
+              [cfg (in-value (abi-get-class-config abi class))]
+              #:when cfg
+              [n (in-list (sel cfg))])
+    (cons (register-file-kind class) n)))
+(define (abi-arg-pairs abi) (class-pairs abi reg-class-config-arg-regs))
+(define (abi-return-pairs abi) (class-pairs abi reg-class-config-return-regs))
 
 ;; 调用 name 时读的寄存器 (name 为 #f: 间接调用); 不认识的按平台 args 加 x8 (间接返回值地址)
 (define (call-contracts-arg-reads c name)
