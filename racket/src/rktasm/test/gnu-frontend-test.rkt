@@ -237,6 +237,32 @@ ASM
      (for ([line (in-list '("mov x0, #(1<<64)" "mov x0, #1/0"))])
        (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\n" line))) 1 line)))
 
+   ;; 评审 3 F-1: 符号之后的加数整段接在 0 后求值 (sym - 8 + 16 是 sym + 8); 原先第一个 - 当
+   ;; 符号、其后整段当操作数, 数据里静默得 tbl-24, 指令里被拒
+   (test-case "symbol plus constant expression"
+     (define dir (make-temporary-file "asmp-symexpr-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o)
+         (display (string-append ".extern ext\n.globl f\nf:\n    adrp x0, ext - 8 + 16\n"
+                                 "    add x0, x0, :lo12:ext - 8 + 16\n    ldr x1, [x0, :lo12:ext - 4 - 4]\n"
+                                 "    ldr x3, =ext - 8 + 16\n    ldr x4, =ext+-4\n    b ext - (1<<20)\n"
+                                 ".data\ntbl:\n    .quad tbl - 8 + 16, tbl - 4 - 4, tbl + 32 - 4 - 4\n")
+                  o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string out)))
+                   0)
+     (define s (string-downcase (file->string out)))
+     (for ([l (in-list '("adrp x0, ext+8\n" "add x0, x0, :lo12:ext+8\n" "ldr x1, [x0, :lo12:ext-8]\n"
+                         "ldr x3, =ext+8\n" "ldr x4, =ext-4\n" "b ext-1048576\n"
+                         ".8byte tbl+8, tbl-8, tbl+24\n"))])
+       (check-true (string-contains? s l) l))
+     (delete-directory/files dir)
+     ;; 符号与符号的运算两个汇编器都拒
+     (for ([line (in-list '("b ext - other" "b ext*2"))])
+       (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\n" line))) 1 line)))
+
    ;; 评审 2 V-4: 输入语法默认按扩展名 (.s/.asm 为 GNU, 其余为 S 表达式); 原先默认 S 表达式,
    ;; .asm 不加 --gnu-input 当 S 表达式读
    (test-case "assemble picks the input syntax by extension"

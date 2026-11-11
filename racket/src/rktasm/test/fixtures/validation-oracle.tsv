@@ -1,5 +1,5 @@
 # 通用寄存器 31 号 (xzr/wzr)、C 组 no-syntax 改拒后的回归行与评审 2 V-7/V-9/V-16/V-19/V-20/V-21/V-23/V-24 、标号取关键字名与整数字面量的探测行: clang 21.1.8 (llvm-mc -filetype=obj) 与 GNU as 2.42 的判定
-# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10; v7: SVE DUP/CPY/MOV 与加减立即数, V-7/V-9; v16: 扩展寄存器形式 lsl 不写量; v24: 名字大小写混写; n1: 标号取条件、移位、扩展名, 标号未定义只看校验; v19: CMPBR 立即数, GNU as 2.42 没有 CMPBR, 2.47 与 clang 一致; v21: ADDPT/SUBPT 的 lsl 量, 判定同 v19; v20: 两个汇编器都收的另一种写法 (SVE 条件别名、beq、SVE 单寄存器不写花括号、fmov z, #0); n2: 0 开头八进制、0b 二进制的整数字面量; v23: 常量表达式与写法细节; pool: LDR 的字面量池 =<值>, V-20; v18: SYSP 的 <Cm>, GNU as 2.42 只收 C0-C7, 2.47 收 C0-C15)
+# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10; v7: SVE DUP/CPY/MOV 与加减立即数, V-7/V-9; v16: 扩展寄存器形式 lsl 不写量; v24: 名字大小写混写; n1: 标号取条件、移位、扩展名, 标号未定义只看校验; v19: CMPBR 立即数, GNU as 2.42 没有 CMPBR, 2.47 与 clang 一致; v21: ADDPT/SUBPT 的 lsl 量, 判定同 v19; v20: 两个汇编器都收的另一种写法 (SVE 条件别名、beq、SVE 单寄存器不写花括号、fmov z, #0); n2: 0 开头八进制、0b 二进制的整数字面量; v23: 常量表达式与写法细节; pool: LDR 的字面量池 =<值>, V-20; v18: SYSP 的 <Cm>, GNU as 2.42 只收 C0-C7, 2.47 收 C0-C15; f1: 符号加常量表达式, 评审 3 F-1)
 mov xzr, xzr	ok	ok	zr
 adr xzr, 100	ok	ok	zr
 adrp xzr, Symbol	ok	ok	zr
@@ -6207,3 +6207,23 @@ sysp #0, c9, c7, #7, x2, x3	ok	ok	v18
 sysp #0, c8, c8, #0, x0, x1	ok	rej	v18
 sysp #0, c9, c15, #0, x0, x1	ok	rej	v18
 sysp #1, c8, c12, #2, x4, x5	ok	rej	v18
+b ext+8	ok	ok	f1
+b ext + 8	ok	ok	f1
+b ext+0x10	ok	ok	f1
+b ext+(8)	ok	ok	f1
+b ext - 8 + 16	ok	ok	f1
+adrp x0, ext+8	ok	ok	f1
+adrp x0, ext + 8	ok	ok	f1
+add x0, x0, :lo12:ext+8	ok	ok	f1
+add x0, x0, :lo12:ext + 8	ok	ok	f1
+add x0, x0, :lo12:ext - 8 + 16	ok	ok	f1
+ldr x0, [x0, :lo12:ext - 8 + 16]	ok	ok	f1
+ldr x0, =ext - 8 + 16	ok	ok	f1
+ldr x0, =ext+-4	ok	ok	f1
+movz x0, #:abs_g0:ext - 8 + 16	ok	ok	f1
+b ext-(1<<20)	ok	ok	f1
+b ext - (1<<20)	ok	ok	f1
+adrp x0, ext+(4096*2)	ok	ok	f1
+b ext-1	ok	ok	f1
+b ext*2	rej	rej	f1
+b ext - other	rej	rej	f1

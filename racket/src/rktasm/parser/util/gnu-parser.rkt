@@ -177,15 +177,9 @@
       [(regexp-match #px"^([A-Za-z_.$][A-Za-z0-9_.$]*)(.*)$" t)
        => (lambda (m) (values (cadr m) (caddr m)))]
       [else (values #f #f)]))
-  (define addend
-    (and rest
-         (match (string-trim rest)
-           ["" 0]
-           [(pregexp #px"^([+-])\\s*(.+)$" (list _ sign num))
-            (define n (parse-number-token num))
-            (and n (not (regexp-match? #px"^[+-]" (string-trim num)))
-                 (if (equal? sign "-") (- n) n))]
-           [_ #f])))
+  ;; 名字之后的加数按 const-expr.rkt parse-symbol-addend: sym - 8 + 16 是 sym + 8 (评审 3 F-1:
+  ;; 原先把第一个 - 当符号、其后整段当操作数, 得 sym - 24; 同时拒了两个汇编器都收的 sym+-4)
+  (define addend (and rest (parse-symbol-addend rest)))
   (define-values (sym n)
     (cond
       [(and name addend) (values (if (string? name) (parse-symbol-token name) name) addend)]

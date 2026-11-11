@@ -29,7 +29,7 @@
          (only-in "../../parser/util/ast.rkt" register-kind-file condition-aliases gnu-branch-mnemonic
                   sve-single-list-mnemonic?)
          (only-in "../../parser/util/integer-literal.rkt" parse-gnu-integer gnu-integer-literal-rx)
-         (only-in "../../parser/util/const-expr.rkt" parse-gnu-constant-expression)
+         (only-in "../../parser/util/const-expr.rkt" parse-gnu-constant-expression parse-symbol-addend)
          (only-in "../../parser/util/ast.rkt" sysreg-aliases)
          (only-in "literal-pool.rkt" literal-pool-operands))
 
@@ -80,7 +80,7 @@
      (define-values (mnemonic* operands*)
        (rewrite-assembler-aliases
         mnemonic
-        (rewrite-spelling (rewrite-relocations (rewrite-lanes (rewrite-synonyms (rewrite-expressions (rewrite-integers operands))))))))
+        (rewrite-spelling (rewrite-relocations (rewrite-lanes (rewrite-synonyms (rewrite-expressions (rewrite-integers (rewrite-symbol-addends operands)))))))))
      (string-append (rewrite-condition-suffix mnemonic*)
                     (rewrite-fcm-zero mnemonic* operands*))]))
 
@@ -97,6 +97,18 @@
                        [("pageoff") (string-append ":lo12:" sym)]
                        [("gotpage") (string-append ":got:" sym)]
                        [("gotpageoff") (string-append ":got_lo12:" sym)]))))
+
+;; 符号加常量表达式换成一个十进制加数 (sym - 8 + 16 -> sym+8、=ext+-4 -> =ext-4、
+;; :lo12:ext - 8 + 16 -> :lo12:ext+8; 解析器同, parser/util/const-expr.rkt parse-symbol-addend;
+;; 评审 3 F-1: 原先只认一个加数)。名字在操作数开头、[ 或 = 之后, 可带重定位修饰
+(define (rewrite-symbol-addends s)
+  (regexp-replace* #px"((?:^|[,\\[=])\\s*(?:#?:[a-z0-9_]+:)?)([a-z_.$][a-z0-9_.$]*)(\\s*[-+][^,\\]]*)" s
+                   (lambda (all pre name rest)
+                     (define v (parse-symbol-addend rest))
+                     (cond [(not v) all]
+                           [(zero? v) (string-append pre name)]
+                           [(negative? v) (format "~a~a~a" pre name v)]
+                           [else (format "~a~a+~a" pre name v)]))))
 
 ;; 八进制、二进制、十六进制的整数字面量换成十进制 (#010 -> #8、#0b101 -> #5、#0x10 -> #16; 解析器
 ;; 同, parser/util/integer-literal.rkt)。08 一类留着, 匹配时不算整数

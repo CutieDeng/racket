@@ -18,6 +18,7 @@
 ;;   (cons 'error 消息)
 
 (require racket/string
+         racket/match
          "../../parser/util/integer-literal.rkt"
          "../../parser/util/const-expr.rkt")
 
@@ -27,7 +28,12 @@
 ;; MRS 匹配用的标号 (print.rkt 打印 ast-pool 时同)
 (define literal-pool-placeholder "__asmp_pool")
 
-(define symbol-rx #px"^(?:[a-z_.$][a-z0-9_.$]*|[0-9]+[fb]|\\.)(?:\\s*[-+]\\s*(?:0x[0-9a-f]+|0b[01]+|[0-9]+))?$")
+;; 符号 (名字、数字局部标号、.) 加常量表达式 (const-expr.rkt parse-symbol-addend; 评审 3 F-1:
+;; 原先只收一个整数加数, =ext - 8 + 16 拒)
+(define (symbol-value? value)
+  (match (regexp-match #px"^([a-z_.$][a-z0-9_.$]*|[0-9]+[fb]|\\.)(.*)$" value)
+    [(list _ _ rest) (and (parse-symbol-addend rest) #t)]
+    [_ #f]))
 
 (define (literal-pool-operands mnemonic operands)
   (define m (regexp-match #px"^(\\s*)([^,]*?)(\\s*,\\s*)=\\s*(.*?)\\s*$" operands))
@@ -50,6 +56,6 @@
         (if (<= lo n hi)
             (cons 'ok (string-append lead rt sep literal-pool-placeholder))
             (cons 'error (format "=~a 超出 ~a 位寄存器的范围 [~a, ~a] (clang 拒)" value width lo hi)))]
-       [(regexp-match? symbol-rx value)
+       [(symbol-value? value)
         (cons 'ok (string-append lead rt sep literal-pool-placeholder))]
        [else (cons 'error (format "=~a: 不是整数、常量表达式或符号" value))])]))

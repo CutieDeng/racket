@@ -14,12 +14,24 @@
 ;; 除数为 0、比较 (== < ...)、逻辑 (&& || !)、二元 !。符号不在此列 (sym+8 是重定位的加数)。
 ;;
 ;; parse-gnu-constant-expression: 文本 -> 有符号 64 位整数 | #f
+;; parse-symbol-addend: 符号之后的文本 (空, 或以 + - 开头) -> 加数 | #f。整段接在 0 后面求值,
+;; sym - 8 + 16 的加数是 8 (同级左结合; 评审 3 F-1: 原先第一个 - 当符号、其后整段当操作数)
 ;; 整数字面量按 integer-literal.rkt (0x、0b、0 开头八进制); 字符字面量 'c' 为其码 (可打印 ASCII,
 ;; 不含引号与反斜杠)。
 
-(require "integer-literal.rkt")
+(require racket/string
+         "integer-literal.rkt")
 
-(provide parse-gnu-constant-expression)
+(provide parse-gnu-constant-expression
+         parse-symbol-addend)
+
+(define (parse-symbol-addend rest)
+  (define r (string-trim rest))
+  (cond
+    [(string=? r "") 0]
+    [(regexp-match? #px"^[+-]" r) (parse-gnu-constant-expression (string-append "0" r))]
+    [else #f]))
+
 
 (define (wrap64 v)
   (define u (bitwise-and v (sub1 (arithmetic-shift 1 64))))
