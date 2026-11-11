@@ -405,3 +405,181 @@
   (and (ast-ins? s)
        (or (and (memq (ast-ins-mnemonic s) '(b bc)) (ast-ins-suffix s) #t)
            (let ([eff (instruction-effects/cached s)]) (and eff (effects-nzcv-read? eff))))))
+
+;; ------------------------------------------------------------
+;; 以下由 pipeline/component/schedule.rkt 移来的纯定义 (评审 2 S-5)
+(require (only-in "../../semantic/util/branch-info.rkt" call-instruction?)
+         "../../semantic/util/prefix.rkt")
+(provide ins-effects
+         ins-memory-class
+         stmt-mem-class
+         barrier?
+         writes-special-reg?
+         stmt-use-def
+         split-regions
+         compute-pure-callees
+         compute-criticality-map)
+
+;; 指令的访存、屏障与 NZCV: 按 MRS 匹配到的编码 (grammar/util/effects.rkt);
+;; 没有编码匹配 (custom-aliases 等汇编器扩展写法) 时用下面按助记符的表
+(define (ins-effects ins) (instruction-effects/cached ins))
+
+;; 指令的内存类别: 编码的 (effects), 没有编码匹配时按助记符表
+(define (ins-memory-class ins)
+  (define m (ast-ins-mnemonic ins))
+  (define eff (ins-effects ins))
+  (cond [eff (effects-memory eff)]
+        [(memq m LOAD-MNEMONICS) 'load]
+        [(memq m STORE-MNEMONICS) 'store]
+        [else 'none]))
+
+;; 语句的内存类别。纯 .call (被调方无访存) → 'none；否则 (impure/未知) → 'both。
+(define (stmt-mem-class stmt pure-callees)
+  (cond
+    [(call-directive? stmt)
+     (if (hash-ref pure-callees (ast-directive-name stmt) #f) 'none 'both)]
+    [(ast-ins? stmt) (ins-memory-class stmt)]
+    [else 'none]))
+
+;; ------------------------------------------------------------
+;; 硬屏障判定：其两侧不跨越重排
+(define (barrier? stmt)
+  (cond
+    [(call-directive? stmt) #f]           ; .call 可调度
+    [(ast-directive? stmt) #t]            ; 其它 directive (.save/.restore/label...) 屏障
+    [(ast-label? stmt) #t]
+    [(ast-ins? stmt)
+     (define m (ast-ins-mnemonic stmt))
+     (define eff (ins-effects stmt))
+     (or (memq m BRANCH-MNEMONICS)
+         (memq m '(bl))                   ; 裸 bl (未知目标) 保守作屏障
+         (memq m STREAMING-MODE-MNEMONICS)
+         (ordered-memory-mnemonic? m)     ; 获取/释放/独占访存 (评审 1 R2-4)
+         (prefix-instruction? stmt)       ; 与其后一条须相邻 (split-regions; R2-7)
+         (and eff (effects-barrier? eff)) ; 系统指令、提示、屏障、异常 (control/*)
+         (writes-special-reg? stmt))]
+    [else #t]))
+
+;; 写 sp/fp/lr → 屏障 (栈/帧/返回地址)。xzr/wzr 的 reg-id 也是 31 (types.rkt), 写它不算
+;; (评审 2 U-17: 原先 adds xzr、ldadd x1, xzr 当写 SP 的屏障)
+(define (writes-special-reg? ins)
+  (define ud (extract-use-def ins))
+  (for/or ([ref (in-list (use-def-flat-defs ud))]
+           #:unless (eq? (reg-ref-id ref) 'zr))
+    (define rid (reg-ref->reg-id ref))
+    (and (not (reg-id-virtual? rid))
+         (eq? (reg-id-class rid) 'gpr)         ; v29-v31 不是 (评审 1 R5-7 同类)
+         (memv (reg-id-id rid) '(sp 29 30 31 fp lr)))))
+
+;; ------------------------------------------------------------
+;; 计算一条语句的 (uses . defs)，reg-id 列表 (含 NZCV)
+(define (stmt-use-def stmt callee-params)
+  (cond
+    [(call-directive? stmt)
+     ;; 被调方可能用 ZA/ZT0 与 FFR: 保守按读且写 (评审 1 R2-8)
+     (define ud (call-use-def stmt callee-params))
+     (cons (list* ZA-STATE FFR (car ud)) (list* ZA-STATE FFR (cdr ud)))]
+    [(ast-ins? stmt)
+     (define ud (extract-use-def stmt))
+     (define m (ast-ins-mnemonic stmt))
+     (define base-uses (map reg-ref->reg-id (use-def-flat-uses ud)))
+     (define base-defs (map reg-ref->reg-id (use-def-flat-defs ud)))
+     (define eff (ins-effects stmt))
+     (define reads-nzcv? (if eff (effects-nzcv-read? eff) (memq m FLAG-READERS)))
+     (define writes-nzcv? (if eff (effects-nzcv-write? eff) (memq m FLAG-SETTERS)))
+     (define uses0 (if reads-nzcv? (cons NZCV base-uses) base-uses))
+     (define defs0 (if writes-nzcv? (cons NZCV base-defs) base-defs))
+     (define za? (ormap za-operand? (ast-ins-operands stmt)))
+     (define ffr (ffr-effect m))
+     (define uses1 (if za? (cons ZA-STATE uses0) uses0))
+     (define defs1 (if za? (cons ZA-STATE defs0) defs0))
+     (define uses (if (and ffr (car ffr)) (cons FFR uses1) uses1))
+     (define defs (if (and ffr (cdr ffr)) (cons FFR defs1) defs1))
+     (cons uses defs)]
+    [else (cons '() '())]))
+
+;; ============================================================
+;; 区段切分 (基本块 → 屏障分隔的可调度区段)
+;; ============================================================
+;; 返回 (listof (cons 'sched (vectorof stmt)) | (cons 'barrier stmt))，保持原序
+(define (split-regions instrs)
+  (define regions '())
+  (define cur '())
+  (define (flush!)
+    (unless (null? cur)
+      (set! regions (cons (cons 'sched (list->vector (reverse cur))) regions))
+      (set! cur '())))
+  ;; movprfx 后面那条也当屏障: 两条原样相邻 (评审 1 R2-7)
+  (for/fold ([after-movprfx? #f]) ([s (in-pvector instrs)])
+    (if (or after-movprfx? (barrier? s))
+        (begin (flush!) (set! regions (cons (cons 'barrier s) regions)))
+        (set! cur (cons s cur)))
+    (prefix-instruction? s))
+  (flush!)
+  (reverse regions))
+
+;; ============================================================
+;; 主入口
+;; ============================================================
+;; 计算各函数是否"内存纯"(无 load/store、无裸 bl/blr、所调用者全纯)。
+;; 纯函数的 .call 不引内存定序边 → 域乘可自由重排。
+(define (compute-pure-callees functions-omap)
+  (define pure (make-hash))
+  ;; 初值：本体无访存 & 无裸调用
+  (define callees-of (make-hash))
+  (for ([kv (in-intmap-pairs functions-omap)])
+    (define fn (cdr kv))
+    (define name (asm-function-name fn))
+    (define calls '())
+    (define local-pure #t)
+    (fn-for-each-block fn
+      (lambda (block)
+        (for ([s (in-pvector (basic-block-instructions block))])
+          (cond
+            [(call-directive? s) (set! calls (cons (ast-directive-name s) calls))]
+            [(ast-ins? s)
+             (define m (ast-ins-mnemonic s))
+             (define eff (ins-effects s))
+             (when (or (not (eq? (ins-memory-class s) 'none))
+                       (call-instruction? s)
+                       ;; 系统指令、屏障、提示 (分支与返回不改变访存纯度)
+                       (and eff (effects-barrier? eff) (not (branch-mnemonic? m))))
+               (set! local-pure #f))]
+            [else (void)]))))
+    (hash-set! pure name local-pure)
+    (hash-set! callees-of name calls))
+  ;; 不动点：若调用了不纯者 → 不纯
+  (let loop ()
+    (define changed #f)
+    (for ([(name calls) (in-hash callees-of)])
+      (when (hash-ref pure name #f)
+        (for ([c (in-list calls)])
+          (unless (hash-ref pure c #f)     ; 未知目标视为不纯
+            (when (hash-ref pure name #f)
+              (hash-set! pure name #f) (set! changed #t))))))
+    (when changed (loop)))
+  pure)
+
+;; 关键路径感知溢出：对每个虚拟 gpr 算"临界度"= 使用它的节点的最大关键路径高度
+;; (下游延迟加权链长)。临界度高 = 溢出它会给关键路径加 reload 延迟 → 应尽量不溢出。
+;; 利用 asmp 的动态依赖分析 (人手工凭直觉做的事)。返回 hash[reg-id -> number]。
+(define (compute-criticality-map fn callee-params [pure-callees (hash)])
+  (define crit (make-hash))
+  (fn-for-each-block fn
+    (lambda (block)
+      (for ([r (in-list (split-regions (basic-block-instructions block)))]
+            #:when (eq? (car r) 'sched))
+        (define stmts (cdr r))
+        (when (> (vector-length stmts) 1)
+          (define nodes
+            (for/vector ([s (in-vector stmts)] [i (in-naturals)])
+              (define ud (stmt-use-def s callee-params))
+              (sched-node i s (car ud) (cdr ud) (stmt-latency s)
+                          (stmt-mem-class s pure-callees))))
+          (define-values (succs preds) (build-region-dag nodes))
+          (define cp (critical-path-heights nodes succs))
+          (for ([i (in-range (vector-length nodes))])
+            (for ([u (in-list (sched-node-uses (vector-ref nodes i)))])
+              (when (and (reg-id-virtual? u) (eq? (reg-id-class u) 'gpr))
+                (hash-update! crit u (lambda (m) (max m (vector-ref cp i))) 0))))))))
+  crit)

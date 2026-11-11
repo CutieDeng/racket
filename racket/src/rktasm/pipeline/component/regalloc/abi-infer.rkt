@@ -161,58 +161,6 @@
 ;; 第一遍：收集函数局部 def 和调用关系
 ;; ============================================================
 
-;; 收集函数自身指令的 def（不包括调用传递的 def）
-;; fn : asm-function
-;; → (values inferred-abi (listof symbol))
-;;   第一个返回值: 函数局部 def 的寄存器集合
-;;   第二个返回值: 调用目标函数名列表 (去重)
-(define (collect-local-defs fn)
-  ;; gd : intbits — 被 def 的 GPR 编号
-  ;; fd : intbits — 被 def 的 FPR 编号
-  ;; pd : intbits — 被 def 的 Predicate 编号
-  ;; cs : (listof symbol) — 调用目标 (逆序，已去重)
-  (define seen-callees (make-hash))
-  (define-values (gd fd pd cs)
-    (for*/fold ([gd intbits-empty]
-                [fd intbits-empty]
-                [pd intbits-empty]
-                [cs '()])
-               ([kv (in-intmap-pairs (asm-function-blocks fn))]
-                [ins (in-pvector (basic-block-instructions (cdr kv)))]
-                #:when (ast-ins? ins))
-      (define mnem (ast-ins-mnemonic ins))
-      (cond
-        ;; bl/blr 调用：收集被调用函数名
-        [(call-instruction? ins)
-         (define target (get-call-target ins))
-         (define callee
-           (if (and target (symbol? target))
-               target
-               ;; 动态调用无法静态解析目标，按未知调用处理
-               unknown-call-target))
-         (if (hash-ref seen-callees callee #f)
-             (values gd fd pd cs)
-             (begin
-               (hash-set! seen-callees callee #t)
-               (values gd fd pd (cons callee cs))))]
-        ;; 其他指令：收集 def 的物理寄存器
-        [else
-         (define use-def (extract-use-def ins))
-         (define-values (gd2 fd2 pd2)
-           (for/fold ([g gd] [f fd] [p pd])
-                     ([ref (in-list (use-def-flat-defs use-def))])
-             (define-values (class reg-num) (physical-reg-info ref))
-             (if reg-num
-                 (case class
-                   [(gpr) (values (intbits-set g reg-num) f p)]
-                   [(fpr) (values g (intbits-set f reg-num) p)]
-                   [(predicate) (values g f (intbits-set p reg-num))]
-                   [else (values g f p)])
-                 (values g f p))))
-         (values gd2 fd2 pd2 cs)])))
-
-  (values (inferred-abi gd fd pd) cs))
-
 ;; ============================================================
 ;; 主函数
 ;; ============================================================

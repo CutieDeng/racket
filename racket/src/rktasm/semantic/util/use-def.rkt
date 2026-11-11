@@ -438,3 +438,58 @@
   ((semantic-use-def-impl-extract-use-def
     (semantic-use-def-impl-of 'extract-use-def))
    a0))
+
+;; ------------------------------------------------------------
+;; 以下由 semantic/component/use-def.rkt 移来的纯定义 (评审 2 S-5)
+(require "../../grammar/util/use-def.rkt")
+(provide positional-roles
+         complete-use-def
+         extract-use-def/mrs)
+
+(define (positional-roles ins result)
+  (define n (length (ast-ins-operands ins)))
+  (for/list ([r (in-list (use-def-result-operands result))]
+             #:when (and (exact-integer? (operand-ref-index r)) (< (operand-ref-index r) n)))
+    (operand-ref-role r)))
+
+(define (complete-use-def ins result)
+  (match* (ins result)
+    [((ast-ins mnem _ operands _) (use-def-result rmnem refs))
+     (define tuple-pos (register-tuple-operand mnem))
+     (define refs*
+       (if tuple-pos
+           (for/list ([r (in-list refs)])
+             (match r
+               [(operand-ref (== tuple-pos) role (list (reg-ref 'x (? exact-integer? id) pos)) _)
+                (operand-ref tuple-pos role
+                             (for/list ([k (in-range 8)]) (reg-ref 'x (+ id k) pos))
+                             #t)]
+               [_ r]))
+           refs))
+     (define implicit (implicit-operand-refs mnem operands))
+     (if (and (eq? refs* refs) (null? implicit))
+         result
+         (use-def-result rmnem (append refs* implicit)))]
+    [(_ _) result]))
+
+;; 寄存器与寄存器列表操作数按编码的角色; 内存操作数按寻址模式 (前/后变址的基址
+;; 读且写, 变址寄存器只读, 见 memory-operand-refs); 不含寄存器的操作数为 use
+(define (extract-use-def/mrs ins)
+  (match ins
+    [(ast-ins mnem _ operands _)
+     (define roles (instruction-roles/cached ins))
+     (and roles
+          (let loop ([ops operands] [roles roles] [i 0] [acc '()] [extra '()])
+            (cond
+              [(or (null? ops) (null? roles))
+               (use-def-result mnem (append (reverse acc) extra))]
+              [(ast-mem? (car ops))
+               (define-values (ref more) (memory-operand-refs i (car ops)))
+               (loop (cdr ops) (cdr roles) (add1 i) (cons ref acc) (append extra more))]
+              [else
+               (define op (car ops))
+               (define r (or (car roles) 'use))
+               (loop (cdr ops) (cdr roles) (add1 i)
+                     (cons (make-operand-ref i r (extract-regs-from-operand op r) op) acc)
+                     extra)])))]
+    [_ #f]))

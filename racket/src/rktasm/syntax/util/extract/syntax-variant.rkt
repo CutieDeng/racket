@@ -465,3 +465,13 @@
   (for ([(k v) (in-hash groups)])
     (hash-set! groups k (reverse v)))
   groups)
+
+;; ------------------------------------------------------------
+;; 以下由 syntax/component/extract/syntax-variant.rkt 移来的纯定义 (评审 2 S-5)
+(provide build-syntax-variant-db-from-json)
+
+(define (build-syntax-variant-db-from-json json-path)
+  (define json-data (read-instructions-json json-path))
+  (define rules (get-assembly-rules json-data))
+  (define a64 (get-a64-instruction-set json-data))
+  (build-syntax-variant-db rules a64))

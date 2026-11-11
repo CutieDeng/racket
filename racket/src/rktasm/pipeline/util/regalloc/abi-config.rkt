@@ -191,3 +191,58 @@
   (apply (pipeline-abi-config-impl-load-abi-config
           (pipeline-abi-config-impl-of 'load-abi-config))
          args))
+
+;; ------------------------------------------------------------
+;; 以下由 pipeline/component/regalloc/abi-config.rkt 移来的纯定义 (评审 2 S-5)
+(provide parse-abi-props-with-inherit)
+
+;; 解析 ABI 属性（带继承支持）
+(define (parse-abi-props-with-inherit name props raw-hash parsed-hash)
+  ;; 检查是否有 extends
+  (define extends-name
+    (for/first ([p (in-list props)]
+                #:when (and (pair? p) (eq? (car p) 'extends)))
+      (cadr p)))
+
+  ;; 如果有继承，先确保父 ABI 已解析
+  (when (and extends-name (not (hash-has-key? parsed-hash extends-name)))
+    (when (hash-has-key? raw-hash extends-name)
+      (hash-set! parsed-hash extends-name
+                 (parse-abi-props-with-inherit extends-name
+                                               (hash-ref raw-hash extends-name)
+                                               raw-hash parsed-hash))))
+
+  ;; 获取父配置（如果有）
+  (define parent-abi
+    (and extends-name (hash-ref parsed-hash extends-name #f)))
+
+  ;; 解析当前配置
+  (define abi (parse-abi-props props parent-abi))
+  (define errs (abi-invariant-errors abi))
+  (when (pair? errs)
+    (error 'load-abi-config
+           (format "ABI '~a' 定义非法:\n~a"
+                   name
+                   (string-join errs "\n"))))
+
+  ;; extends 的偏序约束：parent ⊑ child（按 scratch-effect）
+  (when parent-abi
+    (define parent-eff (abi->effect parent-abi))
+    (define child-eff (abi->effect abi))
+    (unless (abi-effect<=? parent-eff child-eff)
+    (define gpr-missing
+      (for/list ([r (in-intbits (intbits-subtract (abi-effect-gpr-scratch parent-eff)
+                                                (abi-effect-gpr-scratch child-eff)))])
+        r))
+    (define fpr-missing
+      (for/list ([r (in-intbits (intbits-subtract (abi-effect-fpr-scratch parent-eff)
+                                                (abi-effect-fpr-scratch child-eff)))])
+        r))
+    (define pred-missing
+      (for/list ([r (in-intbits (intbits-subtract (abi-effect-pred-scratch parent-eff)
+                                                (abi-effect-pred-scratch child-eff)))])
+        r))
+    (error 'load-abi-config
+           (format "ABI '~a' extends '~a' 违反 ABI 格约束 (需要 parent ⊑ child)\n  缺失 scratch: gpr=~a fpr=~a pred=~a"
+                   name extends-name gpr-missing fpr-missing pred-missing))))
+  abi)

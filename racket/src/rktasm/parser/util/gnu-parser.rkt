@@ -1280,3 +1280,23 @@
   ((parser-gnu-parser-impl-parse-gnu-line/state
     (parser-gnu-parser-impl-of 'parse-gnu-line/state))
    a0 a1 a2 a3))
+
+;; ------------------------------------------------------------
+;; 以下由 parser/component/gnu-parser.rkt 移来的纯定义 (评审 2 S-5)
+(provide text-switch-marker
+         check-data-placement)
+
+;; 函数里切回代码段: 发出 .section .text 记号, CFG 据此结束 "函数中途的数据段区间"
+;; (区间里的数据与标号提到函数外; semantic/util/control-flow.rkt; 评审 2 F-2/F-16)
+(define (text-switch-marker st source line)
+  (if (and (gnu-state-in-function? st) (not (eq? (gnu-state-section st) 'text)))
+      (list (ast-directive 'section ".text" '() (loc source line)))
+      '()))
+
+;; 函数里代码段的数据: rktasm 改变函数体的布局 (溢出代码、块重排、跳转补删), 数据在代码
+;; 中间的位置与字节数都保不住; 原先 CFG 静默丢掉 (评审 2 F-16)。报错, 放到函数外或数据段
+(define (check-data-placement st directive)
+  (when (and (gnu-state-in-function? st) (eq? (gnu-state-section st) 'text))
+    (error 'gnu-parser
+           ".~a inside a function's code is not supported: rktasm rewrites the function body; put the data outside the function or in a data section"
+           directive)))

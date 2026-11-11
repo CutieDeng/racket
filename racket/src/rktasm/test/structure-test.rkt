@@ -4,7 +4,7 @@
 ;;   (入口垫片 cli/as.rkt 只转发); util 纯; util 只 require util; 组件之间不 require (经
 ;;   接口参数, driver/wiring.rkt 装上; 每个接口参数都装了)。
 
-(require rackunit racket/runtime-path racket/list racket/string racket/path racket/file racket/match
+(require rackunit racket/runtime-path racket/list racket/string racket/path racket/file racket/match racket/set
          "purity-analysis.rkt")
 
 ;; 每个检查收集全部违规后一次比对 (评审 2 S-13: 原先 for 里逐个 check, 第一个违规就停了)
@@ -184,6 +184,39 @@
     (lambda ()
       (check-equal? (for/list ([b (in-list VIOLATING)] #:when (null? (violations b))) b) '())
       (check-equal? (for*/list ([b (in-list ALLOWED)] [v (in-value (violations b))] #:unless (null? v)) v) '()))
+    (lambda () (delete-directory/files dir))))
+
+;; 组件只留不纯的定义 (P2b: 纯的顶层定义属于 util; 评审 2 S-5: 原先不查, 组件里留着 96 个纯定义)。
+;; 不纯 = 直接用到上面规则禁的、被 set! 的模块级变量、或引用这些的 (不动点); 接口的实现实例
+;; (*-implementation, 交给 driver/wiring.rkt 装) 与宏引入的定义除外
+(define (component-pure-definitions f)
+  (define es (analyze-file f))
+  (define imp (impure-names es))
+  (for*/list ([e (in-list es)]
+              #:when (memq (entry-kind e) '(function value))
+              #:when (entry-original? e)
+              #:unless (for/or ([n (in-list (entry-names e))]) (set-member? imp n))
+              [n (in-list (entry-names e))]
+              #:unless (regexp-match? #rx"-implementation$" (symbol->string n)))
+    (format "~a: ~a" (rel f) n)))
+
+(test-case "components hold no pure top-level definitions (they belong in util)"
+  (check-equal? (append* (for*/list ([m (in-list MODULES)] [f (in-list (rkt-files (build-path ROOT m "component")))])
+                           (component-pure-definitions f)))
+                '()))
+
+(test-case "the component check reports a pure helper and keeps impure ones"
+  (define dir (make-temporary-directory "structure-probe-~a"))
+  (define (pure-defs body)
+    (define f (build-path dir (format "c~a.rkt" (equal-hash-code body))))
+    (with-output-to-file f #:exists 'truncate (lambda () (printf "#lang racket/base\n~a\n" body)))
+    (map (lambda (x) (cadr (regexp-match #rx": (.*)$" x))) (component-pure-definitions f)))
+  (dynamic-wind
+    void
+    (lambda ()
+      (check-equal? (pure-defs "(define (f x) (add1 x)) (define (g) (printf \"~a\" (f 1)))") '("f"))
+      (check-equal? (pure-defs "(define n 0) (define (bump) (set! n (add1 n))) (define (h) (+ n 1))") '())
+      (check-equal? (pure-defs "(struct x-impl (f)) (define (f) (displayln 1)) (define x-implementation (x-impl f))") '()))
     (lambda () (delete-directory/files dir))))
 
 ;; 模块里的 module+ test 要装配组件才能跑, 而模块不许 require driver/wiring.rkt

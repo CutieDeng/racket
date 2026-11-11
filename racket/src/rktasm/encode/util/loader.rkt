@@ -60,3 +60,94 @@
 
 (define enforce-32b? (make-parameter #t))
 (define enforce-unique-encode-name? (make-parameter #t))
+
+;; ------------------------------------------------------------
+;; 以下由 encode/component/loader.rkt 移来的纯定义 (评审 2 S-5)
+(provide tags->ordered-map
+         field-len
+         fields->pvector
+         syntax->encode
+         port->encode)
+
+(define (tags->ordered-map tags [stx #f] [enc-stx #f])
+  (cond
+    [(list? tags)
+     (define seen (make-hash))
+     (for/fold ([m (hash)]) ([tag (in-list tags)])
+       (unless (string? tag)
+         (raise-or-error 'file->encode "invalid tag" tag stx enc-stx))
+       (when (hash-ref seen tag #f)
+         (raise-or-error 'file->encode "duplicate tag" tag stx enc-stx))
+       (hash-set! seen tag #t)
+       (hash-set m tag #t))]
+    [else (raise-or-error 'file->encode "invalid tags" tags stx enc-stx)]))
+
+(define (field-len v [stx #f] [enc-stx #f])
+  (match v
+    [(list _ len lo hi)
+       (unless (= len (- hi lo))
+        (raise-or-error 'file->encode "len must equal hi - lo" v stx enc-stx))
+     len]
+    [(list _ len) len]
+    [(cons _ len) len]
+    [_ (raise-or-error 'file->encode "invalid field" v stx enc-stx)]))
+
+(define (fields->pvector fields [fields-stx #f] [enc-stx #f])
+  (define fields-stx-list
+    (and (syntax? fields-stx) (syntax->list fields-stx)))
+  (unless (list? fields)
+    (raise-or-error 'file->encode "invalid fields" fields fields-stx enc-stx))
+  (define seen (make-hash))
+  (define total-bits
+    (for/sum ([e (in-list fields)])
+      (field-len e fields-stx enc-stx)))
+  (when (and (enforce-32b?) (not (= total-bits 32)))
+    (raise-or-error 'file->encode "instruction length must be 32 bits" total-bits fields-stx enc-stx))
+  (define use-stx-list?
+    (and fields-stx-list (= (length fields-stx-list) (length fields))))
+  (define-values (pv _)
+    (if use-stx-list?
+        (for/fold ([acc (pvector-empty)] [hi total-bits])
+                  ([e (in-list fields)]
+                   [e-stx (in-list fields-stx-list)])
+          (define field (syntax->encode-field e-stx hi enc-stx))
+          (define name (encode-field-name field))
+          (when (and name (hash-ref seen name #f))
+            (raise-or-error 'file->encode "duplicate field" name e-stx enc-stx))
+          (when name (hash-set! seen name #t))
+          (values (pvector-cons-right acc field) (encode-field-lo field)))
+        (for/fold ([acc (pvector-empty)] [hi total-bits])
+                  ([e (in-list fields)])
+          (define e-stx (datum->syntax fields-stx e))
+          (define field (syntax->encode-field e-stx hi enc-stx))
+          (define name (encode-field-name field))
+          (when (and name (hash-ref seen name #f))
+            (raise-or-error 'file->encode "duplicate field" name e-stx enc-stx))
+          (when name (hash-set! seen name #t))
+          (values (pvector-cons-right acc field) (encode-field-lo field)))))
+  pv)
+
+(define (syntax->encode form-stx)
+  (define stx-items (syntax->list form-stx))
+  (define stx
+    (if (and stx-items (= (length stx-items) 1))
+        (car stx-items)
+        form-stx))
+  (syntax-case stx ()
+    [(name tags fields)
+     (begin
+       (define name-v (syntax->datum #'name))
+       (unless (string? name-v)
+         (raise-syntax-error 'port->encode "name must be a string" #'name))
+       (define tags-v (unwrap-quote (syntax->datum #'tags)))
+       (define fields-v (unwrap-quote (syntax->datum #'fields)))
+       (encode name-v
+               (tags->ordered-map tags-v #'tags stx)
+               (fields->pvector fields-v #'fields stx)))]
+    [_ (raise-syntax-error 'port->encode "expected (name tags fields)" stx)]))
+
+(define (port->encode in [source (or (object-name in) 'port)])
+  (define stx (read-syntax source in))
+  (when (eof-object? stx)
+    (error 'port->encode "unexpected EOF"))
+  (syntax->encode stx))

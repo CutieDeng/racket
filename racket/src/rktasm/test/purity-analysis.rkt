@@ -23,18 +23,19 @@
 ;;   expression    模块级表达式
 ;; 子模块 (module+ main ...) 按同样规则查; #lang 自动加的 configure-runtime 不查。
 ;;
-;; analyze-file: 路径 -> (listof entry); entry = (vector 名字表 种类 理由表 引用的本模块名字表),
+;; analyze-file: 路径 -> (listof entry); entry = (vector 名字表 种类 理由表 引用的本模块名字表 源码定义?),
 ;;   种类 'function | 'value | 'syntax | 'expr | 'submodule
 ;; impure-names: 条目表 -> 不纯的名字集 (直接有理由的, 被 set! 的, 及引用它们的, 不动点)
 
 (require racket/list racket/set racket/match syntax/modresolve)
 
-(provide analyze-file impure-names entry-names entry-kind entry-reasons entry-refs)
+(provide analyze-file impure-names entry-names entry-kind entry-reasons entry-refs entry-original?)
 
 (define (entry-names e) (vector-ref e 0))
 (define (entry-kind e) (vector-ref e 1))
 (define (entry-reasons e) (vector-ref e 2))
 (define (entry-refs e) (vector-ref e 3))
+(define (entry-original? e) (vector-ref e 4))   ; 源码里写的 (不是宏引入的)
 
 ;; ------------------------------------------------------------
 ;; 参照绑定: 名字在 racket 里的绑定 -> 键 (模块名 . 源名字)
@@ -266,12 +267,12 @@
                        (append rs0 (for/list ([c (in-list (eager-calls rhs))]
                                               #:when (member c returns-mutable free-identifier=?))
                                      (list 'mutable (syntax-e c))))))
-        (list (vector (map syntax-e ids) (if fn? 'function 'value) rs refs))]
-       [(list 'syntax) (list (vector '() 'syntax '() '()))]
+        (list (vector (map syntax-e ids) (if fn? 'function 'value) rs refs (not macro-introduced?)))]
+       [(list 'syntax) (list (vector '() 'syntax '() '() #t))]
        [(list 'decl) '()]
        [(list 'expr f)
         (define-values (rs refs) (walk-expr f module-vars mutable-ctors #:eager? #t))
-        (list (vector '() 'expr (cons (list 'expression) rs) refs))]
+        (list (vector '() 'expr (cons (list 'expression) rs) refs #t))]
        [(list 'submodule name body)
         #:when (eq? (syntax-e name) 'configure-runtime)   ; #lang 自动加的
         '()]
@@ -283,7 +284,7 @@
                              (cdr (syntax->list (car b)))
                              b))))
         (list (vector (list (syntax-e name)) 'submodule
-                      (append* (map entry-reasons inner)) '()))]))))
+                      (append* (map entry-reasons inner)) '() #t))]))))
 
 (define (analyze-file path)
   (define stx (expand-file path))
