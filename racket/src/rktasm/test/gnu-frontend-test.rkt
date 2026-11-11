@@ -399,6 +399,22 @@ ASM
      (check-not-false (regexp-match? #rx"\\.cfi_restore w30" rendered))
      (check-not-false (regexp-match? #rx"\\.cfi_endproc" rendered)))
 
+   ;; 评审 2 S-7: .frame 展开成 add x29, sp, #0, 原先 CFI 不认, .alloca 之后 CFA 仍按 sp 算;
+   ;; 任何 mov xN, sp 都把 CFA 改成 xN, 调用改写 x1 之后回溯读错
+   (test-case "--cfi: .frame sets the CFA on x29 and mov x1, sp leaves it"
+     (define results
+       (parse-gnu (string-append
+                   ".asmp.extern g abi=aapcs64\n.asmp.function f abi=aapcs64 export\nf:\n"
+                   "  .save all\n  .frame\n  .alloca x0\n  mov x1, sp\n  bl g\n  .restore all\n  ret\n"
+                   ".asmp.end_function\n")))
+     (check-equal? (parse-results-error-count results) 0)
+     (define rendered
+       (compile-functions (ok-items results)
+                          (struct-copy emit-config default-emit-config [emit-cfi? #t])))
+     (check-regexp-match #rx"add x29, sp, #0\n\\.cfi_def_cfa w29, 16\n" rendered)
+     (check-false (regexp-match? #rx"\\.cfi_def_cfa w1" rendered))
+     (check-regexp-match #rx"ldp x29, x30, \\[sp\\], #16\n\\.cfi_def_cfa sp, 0\n" rendered))
+
    (test-case "GNU deflate example compiles through .function helpers selected by .inline"
      (define results (parse-file deflate-asm-source #:syntax 'gnu #:validate? #t))
      (check-equal? (parse-results-error-count results) 0)
@@ -768,6 +784,21 @@ ASM
      (check-false
       (regexp-match? #rx"mov x0, x1\n    mov x1, x0\n    ret"
                      rendered)))
+
+   ;; 评审 2 S-7: 入口前缀原先不认 .frame, 形参的入口 move 插在 .frame 之前 (mov x29, sp 之后)
+   (test-case ".function entry moves go after .frame as after mov x29, sp"
+     (define (entry-statements setup)
+       (define results
+         (parse-gnu (format ".function api.one abi=aapcs64 (\n  in: x.a\n)\nentry:\n  .save all\n  ~a\n  add x0, x.a, #1\n  .restore all\n  ret\n.end\n"
+                            setup)))
+       (check-equal? (parse-results-error-count results) 0)
+       (define fn (cfg-get-function-by-name (expand-inline-cfg (build-cfg (ok-items results))) 'api.one))
+       (for/list ([ins (in-pvector (basic-block-instructions (fn-entry-block fn)))]
+                  #:when (or (ast-ins? ins)
+                             (and (ast-directive? ins) (memq (ast-directive-kind ins) '(frame save!)))))
+         (if (ast-ins? ins) (ast-ins-mnemonic ins) (ast-directive-kind ins))))
+     (check-equal? (entry-statements ".frame") '(save! frame mov add ret))
+     (check-equal? (entry-statements "mov x29, sp") '(save! mov mov add ret)))
 
    (test-case ".inline-function remains a compatibility alias"
      (define results

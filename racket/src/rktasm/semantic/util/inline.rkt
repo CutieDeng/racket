@@ -12,7 +12,7 @@
 
 (require "../../parser/util/ast.rkt"
          "control-flow.rkt"
-         (only-in "frame-pointer.rkt" frame-record-push? frame-pointer-mov?)
+         (only-in "frame-pointer.rkt" frame-record-push? frame-pointer-mov? frame-directive?)
          "managed-reg-kinds.rkt"
          "../../pipeline/util/regalloc/abi.rkt"
          "../../pipeline/util/regalloc/abi-config.rkt"
@@ -552,11 +552,15 @@
        (loop tail (cons (car rest) labels))]
       [_ (append (reverse labels) inserted rest)])))
 
+;; 入口前缀: 标签、.save、stp x29, x30, [sp, #-N]!、建帧 (mov x29, sp 或 .frame, 同
+;; frame-pointer.rkt 的判定; 评审 2 S-7: 原先不认 .frame, 形参的入口 move 插在 .frame 之前,
+;; 形参多时 .frame 被挤出入口建帧的 16 条窗口)
 (define (entry-prefix-directive? item)
   (or (and (ast-directive? item)
            (memq (ast-directive-kind item) '(label save!)))
       (frame-record-push? item)
-      (frame-pointer-mov? item)))
+      (frame-pointer-mov? item)
+      (frame-directive? item)))
 
 (define (insert-after-entry-prefix body inserted)
   (let loop ([rest body] [prefix '()])

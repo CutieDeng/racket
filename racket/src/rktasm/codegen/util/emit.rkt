@@ -7,6 +7,7 @@
          "../../parser/util/comments.rkt"
          "../../semantic/util/control-flow.rkt"
          "../../semantic/util/branch-info.rkt"
+         (only-in "../../semantic/util/frame-pointer.rkt" fp-reg?)
          "../../syntax/util/operand-type.rkt"
          "../../syntax/util/sysreg.rkt"
          "../../pipeline/util/pipeline.rkt"
@@ -617,11 +618,16 @@
       [(ast-ins 'add #f (list (? sp-reg?) (? sp-reg?) imm) _)
        (define n (imm-int imm))
        (when n (cfi-update-sp-offset!/port n port))]
-      [(ast-ins 'mov #f (list dst (? sp-reg?)) _)
-       (define dst-num (gpr-reg-num dst))
-       (when dst-num
-         (define state (current-cfi-state))
-         (emit-cfi-def-cfa/port dst-num (- (cfi-state-sp-offset state)) port))]
+      ;; 建帧: mov x29, sp 或 add x29, sp, #n (.frame 展开成 add x29, sp, #0), CFA 改按 x29 算。
+      ;; 别的 mov xN, sp 只是取 sp 的值, 不动 CFA (评审 2 S-7: 原先任何 mov xN, sp 都把 CFA
+      ;; 改成 xN, mov x1, sp 之后调用改写 x1, 回溯读错; .frame 的 add 不认, .alloca 之后
+      ;; CFA 仍按 sp 算)
+      [(ast-ins 'mov #f (list (? fp-reg?) (? sp-reg?)) _)
+       (emit-cfi-def-cfa/port 29 (- (cfi-state-sp-offset (current-cfi-state))) port)]
+      [(ast-ins 'add #f (list (? fp-reg?) (? sp-reg?) imm) _)
+       (define n (imm-int imm))
+       (when n
+         (emit-cfi-def-cfa/port 29 (- (+ (cfi-state-sp-offset (current-cfi-state)) n)) port))]
       [(ast-ins 'stp #f (list r1 r2 mem) _)
        (define off (sp-mem-offset mem))
        (when off
