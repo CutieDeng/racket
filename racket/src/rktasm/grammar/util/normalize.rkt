@@ -15,6 +15,8 @@
 ;;   - 元素下标 v0.s@1 -> v0.s[1]
 ;;   以上改写只作用于操作数 (b.eq 的 "b." 不是虚拟寄存器)
 ;;
+;; source-instruction: 源行 -> (cons 助记符 (小写) 操作数 (原样)), 去掉注释与行首标号; 不是指令时 #f
+;;
 ;; register-list-respellings: 指令文本 -> 寄存器列表换写法的文本 (0-2 个, 不含原文)。
 ;; clang 与 GNU as 对连号的列表两种写法都收 ({z0.h-z1.h} 与 {z0.h, z1.h};
 ;; {v0.4s-v3.4s} 与逗号写法), MRS 语法每个编码只列一种。两种: 区间全部展开成
@@ -26,6 +28,7 @@
          (only-in "../../parser/util/ast.rkt" register-kind-file))
 
 (provide instruction-text
+         source-instruction
          virtual-register-bases
          register-list-respellings
          register-list-case-mismatch)
@@ -43,15 +46,20 @@
 ;; SME2 多向量列表须 2/4 对齐, 与物理寄存器并用时从 0 数可能错开; 评审 1 R1-11)
 (define virtual-register-bases '(0 4 8 16))
 
-(define (instruction-text line #:base [base 0])
+(define (source-instruction line)
   (define body (strip-labels (string-trim (strip-comment line))))
   (cond
     [(string=? body "") #f]
     [(regexp-match? #rx"^\\." body) #f]
     [else
-     (match-define (list _ mnemonic0 operands0) (regexp-match #px"^([^\\s]*)(.*)$" body))
+     (match-define (list _ mnemonic operands) (regexp-match #px"^([^\\s]*)(.*)$" body))
+     (cons (string-downcase mnemonic) operands)]))
+
+(define (instruction-text line #:base [base 0])
+  (match (source-instruction line)
+    [#f #f]
+    [(cons mnemonic operands0)
      ;; 虚拟寄存器的名字区分大小写 (w.km 与 x.Km 是两个; 解析器同), 先编号再转小写
-     (define mnemonic (string-downcase mnemonic0))
      (define operands (string-downcase (rename-virtual-registers operands0 base)))
      (define-values (mnemonic* operands*)
        (rewrite-assembler-aliases

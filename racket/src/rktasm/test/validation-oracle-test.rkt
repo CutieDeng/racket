@@ -14,6 +14,7 @@
 ;;   v7   评审 2 V-7/V-9: SVE DUP/CPY/MOV 立即数 (三处各算) 与 ADD/SUB/SUBR/SQADD/UQADD/SQSUB/UQSUB
 ;;        的立即数 (移位无规则), 按助记符 × 元素 × 值 × 移位枚举
 ;;   v16  评审 2 V-16: ADD/SUB/CMP/CMN 扩展寄存器形式 lsl 不写量
+;;   v24  评审 2 V-24: 名字大小写混写 (GNU as 只收全小写或全大写的几类; grammar/util/name-case.rkt)
 ;; 父提交上 zr 不一致 167 行 (两个汇编器都收、rktasm 拒)、v10 191 行。
 
 (require rackunit
@@ -73,6 +74,15 @@
 
    (test-case "扩展寄存器形式 lsl 不写量 (评审 2 V-16)"
      (check-equal? (mismatches "v16") '()))
+
+   (test-case "名字大小写混写 (评审 2 V-24)"
+     (check-equal? (mismatches "v24") '())
+     ;; 符号的大小写有意义, 不查: 标号、重定位的符号、虚拟寄存器的名字
+     (for ([line (in-list '("adr x0, Ish" "add x0, x0, :lo12:Lsl" "adrp x0, Lsl@PAGE"
+                            "add x0, x0, Lsl@PAGEOFF" "b Lsl+4" "prfm pldl1keep, Pldl1keep"
+                            "mov x.Lsl, x1" "add x.Sp, x.Eq, #1"))])
+       (check-true (validates? line) line))
+     (check-false (validates? "prfm Pldl1keep, Pldl1keep")))
 
    ;; 评审 2 V-4 (用户定 A): S 表达式输入写成 GNU 文本再按 MRS 校验; 原先走旧校验器, 下面
    ;; 前四条全收 (两个汇编器都拒)

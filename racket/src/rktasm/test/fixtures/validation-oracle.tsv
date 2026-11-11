@@ -1,5 +1,5 @@
-# 通用寄存器 31 号 (xzr/wzr)、C 组 no-syntax 改拒后的回归行与评审 2 V-7/V-9/V-16 的探测行: clang 21.1.8 (llvm-mc -filetype=obj) 与 GNU as 2.42 的判定
-# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10; v7: SVE DUP/CPY/MOV 与加减立即数, V-7/V-9; v16: 扩展寄存器形式 lsl 不写量)
+# 通用寄存器 31 号 (xzr/wzr)、C 组 no-syntax 改拒后的回归行与评审 2 V-7/V-9/V-16/V-24 的探测行: clang 21.1.8 (llvm-mc -filetype=obj) 与 GNU as 2.42 的判定
+# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10; v7: SVE DUP/CPY/MOV 与加减立即数, V-7/V-9; v16: 扩展寄存器形式 lsl 不写量; v24: 名字大小写混写)
 mov xzr, xzr	ok	ok	zr
 adr xzr, 100	ok	ok	zr
 adrp xzr, Symbol	ok	ok	zr
@@ -4706,3 +4706,138 @@ add x0, x1, x2, lsr	rej	rej	v16
 orr x0, x1, x2, ror	rej	rej	v16
 add x0, sp, x2, uxtw	rej	ok	v16
 add x0, sp, w2, uxtw #3	ok	ok	v16
+Add x0, x1, x2	ok	ok	v24
+ADD x0, x1, x2	ok	ok	v24
+add X0, x1, x2	ok	ok	v24
+add x0, x1, x2, LSL #3	ok	ok	v24
+add x0, x1, x2, Lsl #3	ok	rej	v24
+add x0, x1, x2, lSl #3	ok	rej	v24
+add x0, x1, w2, Uxtw #2	ok	rej	v24
+add x0, x1, w2, UXTW #2	ok	ok	v24
+b.Eq lbl	ok	ok	v24
+b.EQ lbl	ok	ok	v24
+csel x0, x1, x2, Eq	ok	rej	v24
+ldr x0, [x1, x2, Lsl #3]	ok	rej	v24
+dmb Ish	ok	rej	v24
+dmb ISH	ok	ok	v24
+ld1 {v0.4S}, [x0]	ok	ok	v24
+ld1 {v0.4s}, [X0]	ok	ok	v24
+mov z0.S, #1	ok	ok	v24
+add sp, x5, x7, lsl	rej	rej	v24
+movz x0, #1, Lsl #16	ok	rej	v24
+movz x0, #1, LSL #16	ok	ok	v24
+movi v0.4s, #1, Msl #8	ok	rej	v24
+movi v0.4s, #1, MSL #8	ok	ok	v24
+add x0, x1, #1, Lsl #12	ok	rej	v24
+add x0, x1, x2, Asr #3	ok	rej	v24
+add x0, x1, x2, ASR #3	ok	ok	v24
+ldr x0, [x1, w2, Sxtw #3]	ok	rej	v24
+ldr x0, [x1, w2, SXTW #3]	ok	ok	v24
+ldr x0, [x1, w2, Sxtw]	ok	rej	v24
+ccmp x0, x1, #0, Ne	ok	rej	v24
+ccmp x0, x1, #0, NE	ok	ok	v24
+cset x0, Ne	ok	rej	v24
+cset x0, NE	ok	ok	v24
+cinc x0, x1, Hs	ok	rej	v24
+fcsel d0, d1, d2, Gt	ok	rej	v24
+fcsel d0, d1, d2, GT	ok	ok	v24
+dsb Sy	ok	rej	v24
+dsb SY	ok	ok	v24
+isb Sy	ok	rej	v24
+isb SY	ok	ok	v24
+dmb Oshld	ok	rej	v24
+dsb Oshnxs	ok	rej	v24
+dsb OSHNXS	ok	ok	v24
+prfm Pldl1keep, [x0]	ok	rej	v24
+prfm PLDL1KEEP, [x0]	ok	ok	v24
+prfb Pldl1keep, p0, [x0]	ok	ok	v24
+prfb PLDL1KEEP, p0, [x0]	ok	ok	v24
+bti C	ok	ok	v24
+bti c	ok	ok	v24
+bti JC	ok	ok	v24
+bti Jc	ok	rej	v24
+psb Csync	ok	rej	v24
+psb CSYNC	ok	ok	v24
+tsb Csync	ok	rej	v24
+mrs x0, Tpidr_el0	ok	ok	v24
+mrs x0, TPIDR_EL0	ok	ok	v24
+mrs x0, tpidr_EL0	ok	ok	v24
+msr Daifset, #1	ok	ok	v24
+msr DAIFSET, #1	ok	ok	v24
+msr SPSel, #1	ok	ok	v24
+dc Civac, x0	ok	ok	v24
+dc CIVAC, x0	ok	ok	v24
+ic Iallu	ok	ok	v24
+tlbi Vmalle1	ok	ok	v24
+at S1e1r, x0	ok	ok	v24
+ptrue p0.s, Vl64	ok	ok	v24
+ptrue p0.s, VL64	ok	ok	v24
+ptrue p0.s, Pow2	ok	ok	v24
+cntd x0, All, Mul #2	ok	rej	v24
+cntd x0, ALL, MUL #2	ok	ok	v24
+cntd x0, all, Mul #2	ok	rej	v24
+ld1d z0.d, p0/z, [x0, #1, Mul Vl]	ok	rej	v24
+mov z0.d, p0/M, z1.d	ok	ok	v24
+smstart Sm	ok	ok	v24
+smstart SM	ok	ok	v24
+zero {Za}	ok	rej	v24
+zero {ZA}	ok	ok	v24
+mov X0, Sp	ok	rej	v24
+mov x0, SP	ok	ok	v24
+mov x0, Xzr	ok	rej	v24
+mov x0, XZR	ok	ok	v24
+mov X0, Fp	ok	rej	v24
+add x0, x0, :Lo12:sym	ok	ok	v24
+add x0, x0, :LO12:sym	ok	ok	v24
+gcsb Dsync	rej	rej	v24
+cfp Rctx, x0	ok	ok	v24
+cfp RCTX, x0	ok	ok	v24
+add x0, x1, w2, Uxtw	ok	rej	v24
+add x0, x1, w2, UXTW	ok	ok	v24
+mov v0.S[1], w0	ok	ok	v24
+ldr X0, [X1, X2, LSL #3]	ok	ok	v24
+csel x0, x1, x2, eQ	ok	rej	v24
+csel x0, x1, x2, EQ	ok	ok	v24
+mov w0, Wzr	ok	rej	v24
+mov w0, WZR	ok	ok	v24
+mov x0, Lr	ok	rej	v24
+mov x0, LR	ok	ok	v24
+mov Wsp, w0	ok	rej	v24
+mov x0, Ip0	rej	rej	v24
+psel p0, Pn8, p1.b[w12, 0]	ok	rej	v24
+mov z0.d, Za0h.d[w12, 0]	rej	rej	v24
+mov z0.d, ZA0H.D[w12, 0]	rej	rej	v24
+mov z0.d, za0H.d[w12, 0]	rej	rej	v24
+zero {Za0.s}	ok	rej	v24
+zero {ZA0.S}	ok	ok	v24
+movt Zt0[0], x0	ok	rej	v24
+movt ZT0[0], x0	ok	ok	v24
+fmla za.s[w8, 0, Vgx2], {z0.s, z1.s}, z2.s	ok	ok	v24
+fmla za.s[w8, 0, VGX2], {z0.s, z1.s}, z2.s	ok	ok	v24
+fmla Za.s[w8, 0], {z0.s, z1.s}, z2.s	ok	rej	v24
+rprfm Pldkeep, x0, [x1]	ok	ok	v24
+rprfm PLDKEEP, x0, [x1]	ok	ok	v24
+add x0, x1, x2, Lsl #0	ok	rej	v24
+ld1d z0.d, p0/z, [x0, x1, Lsl #3]	ok	rej	v24
+smstart Za	ok	ok	v24
+smstop SM	ok	ok	v24
+cmp X0, X1	ok	ok	v24
+mov V0.16b, V1.16B	ok	ok	v24
+mov v0.16B, v1.16b	ok	ok	v24
+fmov S0, W1	ok	ok	v24
+ldr Q0, [X0]	ok	ok	v24
+mov Z0.D, Z1.D	ok	ok	v24
+ptrue P0.S	ok	ok	v24
+orr x0, xZr, #1	ok	rej	v24
+prfm Plil1keep, [x0]	ok	rej	v24
+prfm pldl1Keep, [x0]	ok	rej	v24
+csinc x0, x1, x2, Lo	ok	rej	v24
+csinc x0, x1, x2, LO	ok	ok	v24
+csinc x0, x1, x2, Cs	ok	rej	v24
+mov x0, Sp	ok	rej	v24
+ldr x0, [Sp, #8]	ok	rej	v24
+ldr x0, [SP, #8]	ok	ok	v24
+ld1d z0.d, p0/z, [x0, z1.d, Uxtw #3]	ok	rej	v24
+adr z0.d, [z1.d, z2.d, Lsl #1]	ok	rej	v24
+dup z0.s, #1, Lsl #8	ok	rej	v24
+add z0.s, z0.s, #1, Lsl #8	ok	rej	v24

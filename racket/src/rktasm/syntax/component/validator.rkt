@@ -18,6 +18,7 @@
          "../util/memory-operand.rkt"
          "../util/operand-check.rkt"
          "../../grammar/util/normalize.rkt"
+         "../../grammar/util/name-case.rkt"
          "../../grammar/util/validate.rkt"
          "../../grammar/util/store.rkt"
          "../../grammar/util/syntax-text.rkt"
@@ -250,6 +251,12 @@
        (and (or (eq? mode 'compare) (eq? (car mrs) 'no-syntax))
             (validate-instruction ins)))
      (define list-case (register-list-case-mismatch text))
+     (define name-case
+       (let ([parts (source-instruction text)]
+             [ops (ast-ins-operands ins)])
+         (and parts
+              (operand-name-case-mismatch (car parts) (cdr parts)
+                                          (and (pair? ops) (ast-label? (last ops)))))))
      ;; 'mrs: 没有 MRS 编码在语法上匹配的行不收 (评审 1 R1-3/R3-3/R5-10: 原先回退旧实现,
      ;; 旧实现误收 fadd z0.s, p0/m, z0.s, #2.0、ptrue p0.s, #32、chkfeat x0 一类; 语料
      ;; crypto/asm 与 example 没有一条要靠回退)。'compare 仍回退, 供对照
@@ -258,6 +265,9 @@
          [list-case
           (validation-result #f 'layer3 (ast-ins-mnemonic ins) #f '() '()
                              (format "寄存器列表里元素后缀的大小写不一致 (clang 拒): ~a" list-case) '())]
+         [name-case
+          (validation-result #f 'layer3 (ast-ins-mnemonic ins) #f '() '()
+                             (format "~a 大小写混写 (GNU as 只收全小写或全大写)" name-case) '())]
          [(and (eq? (car mrs) 'no-syntax)
                (or (eq? mode 'mrs) (ormap ast-form? (ast-ins-operands ins))))
           (validation-result #f 'layer1 (ast-ins-mnemonic ins) #f '() '()

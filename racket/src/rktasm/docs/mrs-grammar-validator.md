@@ -206,7 +206,7 @@ LD64B/ST64B/ST64BV/ST64BV0 的 Xt 指 Xt..Xt+7，八个寄存器成组（`group?
 
 ## 10.1 大写寄存器（评审 1 R3-1，2026-11-08）
 
-物理寄存器名不分大小写（GNU as 与 LLVM 都认 `X0`、`SP`、`V2.4S`、`P8/M`）；虚拟寄存器名仍区分。`b B1` 这类以寄存器名作标号的写法 clang 拒、GNU as 收（当外部符号的重定位），按验收规则（两者都收）不支持：解析器把它读成寄存器，落在 `<label>` 上时由 names.rkt 的 `register-names-at-labels` 找出、前端报"标号位置上是寄存器名"（评审 2 V-5：原先不报，`cbz x0, b1` 原样输出而 `b1:` 改名成 `Lf$b1`，成了未定义符号；`B1` 时整块当不可达删掉）。反方向，names.rkt 不把落在寄存器 display 上的标号改成架构名，前端报"寄存器位置上是符号"。两类报错原先在 CLI 上只显示"未知错误"（驱动的格式化没有处理没有校验结果的前端报错），一并修正。
+物理寄存器名不分大小写（GNU as 与 LLVM 都认 `X0`、`SP`、`V2.4S`、`P8/M`）；虚拟寄存器名仍区分。多字母的寄存器名混写（`Sp`、`Xzr`、`Za`）GNU as 拒，按验收规则拒（评审 2 V-24，§25）。`b B1` 这类以寄存器名作标号的写法 clang 拒、GNU as 收（当外部符号的重定位），按验收规则（两者都收）不支持：解析器把它读成寄存器，落在 `<label>` 上时由 names.rkt 的 `register-names-at-labels` 找出、前端报"标号位置上是寄存器名"（评审 2 V-5：原先不报，`cbz x0, b1` 原样输出而 `b1:` 改名成 `Lf$b1`，成了未定义符号；`B1` 时整块当不可达删掉）。反方向，names.rkt 不把落在寄存器 display 上的标号改成架构名，前端报"寄存器位置上是符号"。两类报错原先在 CLI 上只显示"未知错误"（驱动的格式化没有处理没有校验结果的前端报错），一并修正。
 
 
 ## 10.2 溢出重写（评审 1 R5-1/2/3，2026-11-08）
@@ -463,7 +463,7 @@ C 组把"没有 MRS 写法"的行由回退旧实现改为拒（§12），原先�
 
 **仍在第 3 步的**：语料里 llvm 23 与 GNU as 2.47 都拒、rktasm 收的另 30 行不在判定表编码里（SVE 算术立即数 `lsl #8`、MOV 立即数、CMPBR 立即数、`lsl` 不写量）。V-7/V-9、V-16（§25）之后剩 10 行：*SPPC 带标号 6 行（写不成 `.inst`，驱动报错），CMPBR 立即数 4 行（V-19）。
 
-## 25. 评审 2：校验第 3 步（V-7/V-9、V-16，2026-11-11）
+## 25. 评审 2：校验第 3 步（V-7/V-9、V-16、V-24，2026-11-11）
 
 **V-7/V-9 SVE 立即数**（`syntax/util/constraint.rkt` 的 `sve-dup-imm?`、`sve-arith-imm?`，`check.rkt` 各一条规则）。原先 DUP/CPY/MOV 的立即数三处各算：带移位时 DUP/CPY 只按字段原值查，MOV 别名不看移位；ADD/SUB/SUBR/SQADD/UQADD/SQSUB/UQSUB 的立即数只按字段 [0, 255] 查。按 clang 21 与 GNU as 2.42 实测改为：
 - DUP/CPY（与 MOV 的 DUP/CPY 形式）：值 = v·2^移位，|值| < 2^esize，按 esize 位回绕成有符号后为 imm8 或 imm8<<8（有符号）；.B 不能带非零移位。`dup z0.h, #128, lsl #8`（−32768）收，`mov z0.s, #128, lsl #8` 拒，`dup z0.b, #-200`（即 56；clang 的报错写 [−128, 255]，实收 [−255, 255]）收，`dup z0.h, #-65536` 拒（GNU as 收、clang 拒）。不写移位的 MOV 另可为 DUPM 位掩码（`sve-mov-imm?`）。
@@ -472,3 +472,11 @@ C 组把"没有 MRS 写法"的行由回退旧实现改为拒（§12），原先�
 `test/fixtures/validation-oracle.tsv` 的 v7：助记符 × 元素 × 值 × 移位枚举 719 行，与参考一致；父提交上不一致 101 行（误收 31、误拒 70）。
 
 **V-16**：ADD/SUB/CMP/CMN 扩展寄存器形式的 `lsl` 不写量（`add x0, sp, x2, lsl`、`add x0, x1, x2, lsl`）两者都拒（clang "expected #imm after shift specifier"）。移位寄存器形式要求 `#<amount>`，扩展寄存器形式的 `{#<amount>}` 可省，原先由后者收下。现在扩展方式 LSL 须写量；UXTX 一类不写量两者都收。v16 探测 37 行，父提交误收 8 行。
+
+**V-24 名字大小写混写**（`grammar/util/name-case.rkt`，`syntax/component/validator.rkt` 调用）：GNU as 查下面几类名字时只认全小写或全大写，clang 不分大小写；按验收规则混写拒。逐类实测（GNU as 2.42；STSHH、SHUH 与 `prfm ir` 用 2.47）：
+- 只认全小写或全大写：寄存器名 sp wsp xzr wzr fp lr ip0 ip1 za zt0 za0–za15（可带 h/v）pn0–pn15；条件（作操作数，csel/ccmp/cset …）；移位/扩展名与 `mul`；DMB/DSB/ISB 的屏障选项；PRFM/PRFUM 的预取操作；BTI 的 `jc`、PSB/TSB 的 `csync`、GCSB 的 `dsync`、STSHH 的 `keep`/`strm`、SHUH 的 `ph`。
+- 不分大小写：系统寄存器、DC/IC/AT/TLBI 操作、MSR 的 PSTATE 字段、SVE 模式（`Vl64`、`Pow2`）、`mul vl` 的 `vl`（`mul Vl` 收、`Mul Vl` 拒）、vgx2/vgx4、`/Z` `/M`、SMSTART/SMSTOP 的 `sm`/`za`、SVE 预取操作（prfb）、RPRFM 操作、重定位名（`:Lo12:`）、元素后缀、助记符与 `b.Eq` 的条件后缀。
+
+校验文本已转小写，按源行查：`:` `=` `@` `.` 之后、`@` `:` 之前、后跟 +/- 的词（重定位的符号、`=Sym`、`Sym@PAGE`、元素后缀、虚拟寄存器 `x.Name` 的名字、`Sym+8`）不查；最后一个操作数是标号（前端判定，MRS 的 `<label>` 只在最后）时不查最后一个操作数。v24 探测 135 行，父提交误收 51 行；`prfm Pldl1keep, Pldl1keep`（标号 Pldl1keep）原先收、现在拒。
+
+**V-24 时发现（N-1，下一项）**：标号名与条件、移位、扩展名相同（`b lsl`、`b.eq ne`、`adr x0, lsl`）时解析器读成条件/移位/扩展，输出 `b LSL`（未定义符号），目标块当不可达删除；两个汇编器都收这类标号（`cbz x0, uxtw`、`cbz x0, msl` 除外，clang 当扩展/移位拒）。混写的这类标号现在先被 V-24 拒，全小写或全大写的仍是错误代码，待修。
