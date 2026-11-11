@@ -8,6 +8,7 @@ CC       := clang
 CFLAGS   := -O2 -g -Wall -Wextra -Wno-unused-parameter -std=c11 -D_DARWIN_C_SOURCE -Iinclude -Isrc -I$(RKTC_INC)
 B        := build
 CERTS    ?= test/certs
+OPENSSL  ?= /opt/homebrew/opt/openssl@3/bin/openssl
 
 LIB  := $(B)/librkttls.a
 OBJS := $(B)/rkttls.o $(B)/rkttls_x509.o $(B)/rkttls_rec.o
@@ -58,8 +59,11 @@ $(NEG)/librkttls.a: $(NEG)/rkttls.o $(NEG)/rkttls_x509.o $(B)/rkttls_rec.o
 	ar rcs $@ $^
 $(B)/negative: test/negative.c $(NEG)/librkttls.a $(RKTC_LIB)
 	$(CC) $(CFLAGS) $(NEGFLAGS) $< $(NEG)/librkttls.a $(RKTC_LIB) -o $@
-negtest: $(B)/negative
-	./$(B)/negative $(CERTS)/server.crt $(CERTS)/server.key $(CERTS)/ca.crt
+# test PKI for the certificate-path cases (cross-signed and expired intermediates, long chains)
+$(B)/pki/stamp: test/mkpki.sh $(CERTS)/server.crt $(CERTS)/ca.crt
+	OPENSSL=$(OPENSSL) sh test/mkpki.sh $(CERTS) $(B)/pki
+negtest: $(B)/negative $(B)/pki/stamp
+	./$(B)/negative $(CERTS) $(B)/pki
 # thread safety: a copy of the library built with ThreadSanitizer; see test/threads.c
 TSAN      := $(B)/tsan
 TSANFLAGS := -O1 -fsanitize=thread -fno-omit-frame-pointer

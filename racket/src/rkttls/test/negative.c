@@ -5,7 +5,8 @@
 //                and reads the endpoint's reply; the alert is checked while it is still unencrypted.
 //   two engines: rkttls on both ends; the test-only rkttls_test_send_raw (-DRKTTLS_TESTING) injects
 //                a record a conforming peer never sends, and the alert is seen as "peer alert N".
-// usage: negative server.crt server.key ca.crt
+//   certificate paths and tickets: two rkttls endpoints over a test PKI from test/mkpki.sh (#14 #15 #16 #18).
+// usage: negative CERTS_DIR PKI_DIR    (CERTS_DIR = test/certs; PKI_DIR = output of test/mkpki.sh)
 #include "rkttls.h"
 #include "rktcrypto.h"
 #include <errno.h>
@@ -21,6 +22,7 @@
 #include <unistd.h>
 
 int rkttls_test_send_raw(rkttls *t, int type, const void *data, size_t n);
+int rkttls_test_cache_alias(rkttls_ctx *c, const char *from, const char *to);
 
 enum { A_UNEXPECTED_MESSAGE = 10, A_RECORD_OVERFLOW = 22, A_ILLEGAL_PARAMETER = 47, A_DECODE_ERROR = 50, A_NO_APPLICATION_PROTOCOL = 120 };
 enum { G_P256 = 0x0017, G_X25519 = 0x001d, G_X448 = 0x001e, G_MLKEM = 0x11ec };
@@ -376,13 +378,91 @@ static void e_keyupdate_spans(const char *name, rkttls *c, int fc, rkttls *s, in
     result(name, why[0] ? why : NULL, rkttls_error_string(s));
 }
 
+// ---------------------------------------------------------------- certificate paths and tickets
+typedef struct { rkttls *c, *s; int fd[2]; } conn_t;
+static int conn_open(conn_t *k, rkttls_ctx *sc, rkttls_ctx *cc, const char *sni) {
+    k->c = k->s = NULL; if (!pair(k->fd)) return 0;
+    k->s = rkttls_new(sc, k->fd[0], NULL); k->c = rkttls_new(cc, k->fd[1], sni);
+    return k->s && k->c && handshake(k->c, k->fd[1], k->s, k->fd[0]);
+}
+static void conn_close(conn_t *k) { rkttls_free(k->c); rkttls_free(k->s); close(k->fd[0]); close(k->fd[1]); }
+// a round trip, so the client also consumes the server's NewSessionTicket
+static int exchange(conn_t *k) {
+    static const uint8_t msg[] = "rkttls-exchange";   // 16 bytes with the NUL
+    if (rkttls_write(k->c, msg, sizeof msg) != (long)sizeof msg || read_all(k->s, k->fd[0], sizeof msg, NULL) != (long)sizeof msg) return 0;
+    if (rkttls_write(k->s, msg, sizeof msg) != (long)sizeof msg) return 0;
+    return read_all(k->c, k->fd[1], sizeof msg, NULL) == (long)sizeof msg;
+}
+static const char *certs_dir, *pki_dir;
+static const char *cpath(const char *file) { static char b[8][512]; static int i; i = (i + 1) % 8; snprintf(b[i], sizeof b[i], "%s/%s", certs_dir, file); return b[i]; }
+static const char *ppath(const char *file) { static char b[8][512]; static int i; i = (i + 1) % 8; snprintf(b[i], sizeof b[i], "%s/%s", pki_dir, file); return b[i]; }
+
+// a handshake between a server presenting `chain` and a client trusting `trust` must end as expected
+static void path_case(const char *name, const char *chain, const char *key, const char *trust, const char *want_err) {
+    rkttls_ctx *sc = rkttls_ctx_new_server(chain, key, NULL), *cc = rkttls_ctx_new_client(trust, 1, NULL);
+    if (rkttls_ctx_error(sc) || rkttls_ctx_error(cc)) { result(name, rkttls_ctx_error(sc) ? rkttls_ctx_error(sc) : rkttls_ctx_error(cc), NULL); rkttls_ctx_free(sc); rkttls_ctx_free(cc); return; }
+    conn_t k; int ok = conn_open(&k, sc, cc, "localhost");
+    char why[300] = "", detail[200] = "";
+    if (!want_err) { if (!ok) snprintf(why, sizeof why, "handshake failed: %s", rkttls_error_string(k.c)); else snprintf(detail, sizeof detail, "verified"); }
+    else if (ok) snprintf(why, sizeof why, "handshake succeeded, want \"%s\"", want_err);
+    else if (!strstr(rkttls_error_string(k.c), want_err)) snprintf(why, sizeof why, "client error \"%s\", want \"%s\"", rkttls_error_string(k.c), want_err);
+    else snprintf(detail, sizeof detail, "%s", rkttls_error_string(k.c));
+    result(name, why[0] ? why : NULL, detail);
+    conn_close(&k); rkttls_ctx_free(sc); rkttls_ctx_free(cc);
+}
+
+// #16: a ticket obtained for localhost, offered by the client for other.test, must not resume
+static void ticket_sni_cases(void) {
+    rkttls_ctx *sc = rkttls_ctx_new_server(cpath("server.crt"), cpath("server.key"), NULL);
+    rkttls_ctx_add_cert(sc, cpath("other.crt"), cpath("other.key"));
+    rkttls_ctx *cc = rkttls_ctx_new_client(cpath("ca.crt"), 1, NULL);
+    conn_t k; const char *n1 = "ok  ticket resumes under its own server name", *n2 = "#16 ticket for localhost offered for other.test";
+    if (!conn_open(&k, sc, cc, "localhost") || !exchange(&k)) { result(n1, "first connection failed", NULL); result(n2, "first connection failed", NULL); conn_close(&k); goto out; }
+    conn_close(&k);
+    if (!rkttls_test_cache_alias(cc, "localhost", "other.test")) { result(n2, "no cached ticket to copy", NULL); goto out; }
+    int ok = conn_open(&k, sc, cc, "other.test");
+    if (!ok) result(n2, rkttls_error_string(k.c), NULL);
+    else result(n2, rkttls_resumed(k.c) ? "resumed under other.test without its certificate" : NULL, "full handshake, other.test certificate verified");
+    conn_close(&k);
+    ok = conn_open(&k, sc, cc, "localhost");
+    result(n1, !ok ? rkttls_error_string(k.c) : !rkttls_resumed(k.c) ? "did not resume" : NULL, "resumed");
+    conn_close(&k);
+out:
+    rkttls_ctx_free(sc); rkttls_ctx_free(cc);
+}
+
+// #18: the cache key used to be the first 95 bytes of the name
+static void ticket_cache_key_cases(void) {
+    char pre95[96], long96[97];
+    memset(pre95, 'a', 59); pre95[59] = '.'; memset(pre95 + 60, 'b', 30); memcpy(pre95 + 90, ".test", 6);   // 95 bytes
+    snprintf(long96, sizeof long96, "%sx", pre95);                                                            // 96 bytes
+    rkttls_ctx *sc = rkttls_ctx_new_server(cpath("server.crt"), cpath("server.key"), NULL);
+    rkttls_ctx *cc = rkttls_ctx_new_client(NULL, 0, NULL);   // no verification: the names need no certificate
+    const char *n1 = "#18 ticket for a 96-byte name not offered to its 95-byte prefix", *n2 = "#18 ticket for a 96-byte name resumes";
+    conn_t k;
+    if (!conn_open(&k, sc, cc, long96) || !exchange(&k)) { result(n1, "first connection failed", NULL); result(n2, "first connection failed", NULL); conn_close(&k); goto out; }
+    conn_close(&k);
+    {   // the 95-byte name, against a fake server that only reads the ClientHello
+        int fd[2]; pair(fd); rkttls *c = rkttls_new(cc, fd[0], pre95); chinfo ci;
+        if (pump(c, fd[0]) != RKTTLS_WANT_READ || !read_client_hello(fd[1], &ci)) result(n1, "no ClientHello", NULL);
+        else result(n1, ci.has_psk ? "pre_shared_key offered under the 95-byte name" : NULL, "no pre_shared_key in the ClientHello");
+        rkttls_free(c); close(fd[0]); close(fd[1]);
+    }
+    int ok = conn_open(&k, sc, cc, long96);
+    result(n2, !ok ? rkttls_error_string(k.c) : !rkttls_resumed(k.c) ? "did not resume" : NULL, "resumed");
+    conn_close(&k);
+out:
+    rkttls_ctx_free(sc); rkttls_ctx_free(cc);
+}
+
 int main(int argc, char **argv) {
-    if (argc < 4) { fprintf(stderr, "usage: negative server.crt server.key ca.crt\n"); return 2; }
+    if (argc < 3) { fprintf(stderr, "usage: negative CERTS_DIR PKI_DIR\n"); return 2; }
+    certs_dir = argv[1]; pki_dir = argv[2];
     signal(SIGPIPE, SIG_IGN);
     { uint8_t priv[32] = { 7 }, base[32] = { 9 }; rktcrypto_x25519(x25519_pub, priv, base); }
-    rkttls_ctx *sc = rkttls_ctx_new_server(argv[1], argv[2], "h1");
-    rkttls_ctx *sl = rkttls_ctx_new_server(argv[1], argv[2], "h1");
-    rkttls_ctx *cc = rkttls_ctx_new_client(argv[3], 1, "h1");
+    rkttls_ctx *sc = rkttls_ctx_new_server(cpath("server.crt"), cpath("server.key"), "h1");
+    rkttls_ctx *sl = rkttls_ctx_new_server(cpath("server.crt"), cpath("server.key"), "h1");
+    rkttls_ctx *cc = rkttls_ctx_new_client(cpath("ca.crt"), 1, "h1");
     if (rkttls_ctx_error(sc) || rkttls_ctx_error(sl) || rkttls_ctx_error(cc)) { fprintf(stderr, "ctx: %s %s %s\n", rkttls_ctx_error(sc), rkttls_ctx_error(sl), rkttls_ctx_error(cc)); return 2; }
     rkttls_ctx_set_alpn_lenient(sl, 1);
 
@@ -411,6 +491,14 @@ int main(int argc, char **argv) {
     engines("ok  inner plaintext of 2^14 + 1 bytes", sc, cc, e_inner_max);
     engines("#11 inner plaintext of 2^14 + 2 bytes", sc, cc, e_inner_overflow);
     engines("#10 KeyUpdate and more handshake bytes in one record", sc, cc, e_keyupdate_spans);
+    printf("-- certificate paths and tickets\n");
+    path_case("ok  peer sends 10 certificates (above the old limit of 8)", ppath("chain10.crt"), cpath("server.key"), cpath("ca.crt"), NULL);
+    path_case("#14 peer sends 17 certificates", ppath("chain17.crt"), cpath("server.key"), cpath("ca.crt"), "longer than 16 certificates");
+    path_case("#15 first candidate issuer chains to an untrusted root", ppath("chain-cross.crt"), ppath("leaf.key"), ppath("rootA.crt"), NULL);
+    path_case("#15 first candidate issuer is expired", ppath("chain-expired.crt"), ppath("leaf.key"), ppath("rootA.crt"), NULL);
+    path_case("ok  no path to the trusted root", ppath("chain-cross.crt"), ppath("leaf.key"), ppath("rootC.crt"), "not trusted");
+    ticket_sni_cases();
+    ticket_cache_key_cases();
 
     rkttls_ctx_free(sc); rkttls_ctx_free(sl); rkttls_ctx_free(cc);
     printf("negative: %d/%d cases ok\n", cases - failures, cases);

@@ -39,6 +39,11 @@ enum { S_INIT, S_WAIT_SH, S_WAIT_EE, S_WAIT_CERT, S_WAIT_CV, S_WAIT_FIN, S_WAIT_
 
 #define MAX_PLAIN 16384
 #define MAX_REC (5 + MAX_PLAIN + 256)
+#define MAX_PEER_CERTS 16        // certificates accepted in the peer Certificate message (ROADMAP §2 #14)
+#define MAX_PATH_CERTS 8         // leaf plus intermediates on a verified path, below the trust anchor
+#define MAX_PATH_SIG_CHECKS 64   // signature verifications per path search: bounds a hostile certificate list
+#define STR_(x) #x
+#define STR(x) STR_(x)
 #define MLKEM_PK RKTCRYPTO_MLKEM768_PUBLICKEYBYTES
 #define MLKEM_SK RKTCRYPTO_MLKEM768_SECRETKEYBYTES
 #define MLKEM_CT RKTCRYPTO_MLKEM768_CIPHERTEXTBYTES
@@ -83,7 +88,7 @@ static double now_s(void) { struct timespec ts; clock_gettime(CLOCK_REALTIME, &t
 
 typedef struct { int active; uint8_t secret[48]; uint8_t key[32]; uint8_t xkey[1024]; intptr_t key_len, xkey_len; uint8_t iv[12]; uint64_t seq; } dir_t;
 typedef struct { cert_entry *chain; long nchain; priv_key key; int scheme; } cert_slot;
-typedef struct { char host[96]; uint8_t ticket[1024]; size_t tlen; uint8_t psk[48]; int hash; uint32_t age_add, lifetime; double recv_time; } tcache_t;
+typedef struct { char host[256]; uint8_t ticket[1024]; size_t tlen; uint8_t psk[48]; int hash; uint32_t age_add, lifetime; double recv_time; } tcache_t;
 
 struct rkttls_ctx {
     int is_server, verify, tickets, pq_eager, alpn_lenient; char *alpn; const char *err;
@@ -490,47 +495,69 @@ static int verify_cv(const x509_cert *c, int scheme, const uint8_t *content, siz
     default: return 0;
     }
 }
+// Certificate path building (ROADMAP §2 #15): depth-first over the certificates the peer sent,
+// backtracking when a candidate issuer leads nowhere (issued by an untrusted root, expired, bad
+// signature) instead of committing to the first whose name matches. Paths hold at most
+// MAX_PATH_CERTS certificates below the anchor; at most MAX_PATH_SIG_CHECKS signatures are checked.
+typedef struct { rkttls *t; x509_cert *certs; int n; int64_t now; int sig_budget; } path_search;
+static int path_sig_ok(path_search *ps, const x509_cert *child, const x509_cert *issuer) {
+    if (ps->sig_budget <= 0) return 0;
+    ps->sig_budget--; return x509_verify_signature(child, issuer);
+}
+static int path_from(path_search *ps, const x509_cert *cur, unsigned used, int len) {   // len: certificates on the path
+    rkttls_ctx *c = ps->t->ctx;
+    for (long i = 0; i < c->ntrust; i++) {
+        const x509_cert *a = &c->trust[i].cert;
+        if (a->der_len == cur->der_len && memcmp(a->der, cur->der, a->der_len) == 0) return 1;
+        if (x509_name_eq(a, cur) && path_sig_ok(ps, cur, a)) return 1;
+    }
+    if (len >= MAX_PATH_CERTS) return 0;
+    for (int i = 0; i < ps->n; i++) {
+        const x509_cert *x = &ps->certs[i];
+        if ((used >> i & 1u) || !x->is_ca || !x509_name_eq(x, cur) || !x509_time_valid(x, ps->now)) continue;
+        if (path_sig_ok(ps, cur, x) && path_from(ps, x, used | 1u << i, len + 1)) return 1;
+    }
+    return 0;
+}
 static int verify_chain(rkttls *t, x509_cert *certs, int n) {
-    rkttls_ctx *c = t->ctx; int64_t now = (int64_t)time(NULL);
+    int64_t now = (int64_t)time(NULL);
     if (n < 1) return 0;
     if (!x509_time_valid(&certs[0], now)) { snprintf(t->err, sizeof t->err, "certificate expired or not yet valid"); return 0; }
     if (t->sni && !x509_hostname_match(&certs[0], t->sni)) { snprintf(t->err, sizeof t->err, "hostname mismatch"); return 0; }
-    x509_cert *cur = &certs[0];
-    for (int depth = 0; depth < 8; depth++) {
-        for (long i = 0; i < c->ntrust; i++) {
-            x509_cert *a = &c->trust[i].cert;
-            if (a->der_len == cur->der_len && memcmp(a->der, cur->der, a->der_len) == 0) return 1;
-            if (x509_name_eq(a, cur) && x509_verify_signature(cur, a)) return 1;
-        }
-        x509_cert *next = NULL;
-        for (int i = 0; i < n; i++) if (&certs[i] != cur && x509_name_eq(&certs[i], cur) && certs[i].is_ca && x509_verify_signature(cur, &certs[i])) { next = &certs[i]; break; }
-        if (!next || !x509_time_valid(next, now)) break;
-        cur = next;
-    }
-    snprintf(t->err, sizeof t->err, "certificate chain not trusted"); return 0;
+    path_search ps = { t, certs, n, now, MAX_PATH_SIG_CHECKS };
+    if (path_from(&ps, &certs[0], 1u, 1)) return 1;
+    snprintf(t->err, sizeof t->err, ps.sig_budget > 0 ? "certificate chain not trusted" : "certificate chain not trusted (path search limit reached)");
+    return 0;
 }
 
 // ---------------------------------------------------------------- session tickets
-// ticket = nonce(12) || AEAD(key=ctx->ticket_key, aad="rkttls", pt = hash(1) psk(hl) created(8) age_add(4) lifetime(4))
+// ticket = nonce(12) || AEAD(key=ctx->ticket_key, aad="rkttls", pt = hash(1) psk(hl) created(8) age_add(4) lifetime(4) sni(32))
+// sni = SHA-256 of the server name the ticket was issued under: a ticket resumes only under that name,
+// since a resumed handshake presents no certificate for the new name (ROADMAP §2 #16)
+static void sni_digest(const rkttls *t, uint8_t out[32]) {
+    rktcrypto_digest_oneshot(RKTCRYPTO_SHA256, (const uint8_t *)t->sni_recv, 0, (intptr_t)strlen(t->sni_recv), out, 0, 32);
+}
 static size_t ticket_make(rkttls *t, uint32_t age_add, const uint8_t *psk, uint8_t *out) {
-    uint8_t pt[1 + 48 + 16]; size_t n = 0; pt[n++] = (uint8_t)t->hash; memcpy(pt + n, psk, (size_t)t->hl); n += (size_t)t->hl;
+    uint8_t pt[1 + 48 + 16 + 32]; size_t n = 0; pt[n++] = (uint8_t)t->hash; memcpy(pt + n, psk, (size_t)t->hl); n += (size_t)t->hl;
     uint64_t created = (uint64_t)time(NULL); for (int i = 7; i >= 0; i--) pt[n++] = (uint8_t)(created >> (8 * i));
     for (int i = 3; i >= 0; i--) pt[n++] = (uint8_t)(age_add >> (8 * i));
     for (int i = 3; i >= 0; i--) pt[n++] = (uint8_t)(TICKET_LIFETIME >> (8 * i));
+    sni_digest(t, pt + n); n += 32;
     if (!rand_fill(out, 12)) { rktcrypto_secure_clear(pt, 0, (intptr_t)sizeof pt); return 0; }
     int ok = rktcrypto_aead_seal(RKTCRYPTO_AEAD_AES128_GCM, t->ctx->ticket_key, 16, out, 12, (const uint8_t *)"rkttls", 0, 6, pt, 0, (intptr_t)n, out, 12);
     rktcrypto_secure_clear(pt, 0, (intptr_t)sizeof pt);   // holds the PSK
     return ok ? 12 + n + 16 : 0;
 }
 static int ticket_open(rkttls *t, const uint8_t *tk, size_t tlen, int *hash, uint8_t *psk, size_t *psklen, uint32_t *age_add) {
-    uint8_t pt[1 + 48 + 16]; if (tlen < 12 + 16 + 1 + 32 + 16 || tlen > 12 + 16 + sizeof pt) return 0;
+    uint8_t pt[1 + 48 + 16 + 32]; if (tlen < 12 + 16 + 1 + 32 + 16 + 32 || tlen > 12 + 16 + sizeof pt) return 0;
     if (!rktcrypto_aead_open(RKTCRYPTO_AEAD_AES128_GCM, t->ctx->ticket_key, 16, tk, 12, (const uint8_t *)"rkttls", 0, 6, tk, 12, (intptr_t)tlen, pt, 0)) return 0;
-    size_t n = tlen - 12 - 16; *hash = pt[0]; intptr_t hl = rktcrypto_digest_size(*hash); if (hl <= 0 || n != 1 + (size_t)hl + 16) { rktcrypto_secure_clear(pt, 0, (intptr_t)sizeof pt); return 0; }
+    size_t n = tlen - 12 - 16; *hash = pt[0]; intptr_t hl = rktcrypto_digest_size(*hash); if (hl <= 0 || n != 1 + (size_t)hl + 16 + 32) { rktcrypto_secure_clear(pt, 0, (intptr_t)sizeof pt); return 0; }
     memcpy(psk, pt + 1, (size_t)hl); *psklen = (size_t)hl;
     uint64_t created = 0; for (int i = 0; i < 8; i++) created = created << 8 | pt[1 + hl + i];
     *age_add = rd32(pt + 1 + hl + 8); uint32_t life = rd32(pt + 1 + hl + 12);
+    uint8_t sd[32]; sni_digest(t, sd); int same_name = memcmp(sd, pt + 1 + hl + 16, 32) == 0;
     rktcrypto_secure_clear(pt, 0, (intptr_t)sizeof pt);
-    uint64_t now = (uint64_t)time(NULL); return now >= created && now - created < life;
+    uint64_t now = (uint64_t)time(NULL); return same_name && now >= created && now - created < life;
 }
 static int send_new_session_ticket(rkttls *t) {
     uint8_t nonce[8] = { 0 }, psk[48], ticket[1024]; uint32_t age_add; if (!rand_fill(&age_add, 4)) return RKTTLS_ERROR;
@@ -543,8 +570,10 @@ static int send_new_session_ticket(rkttls *t) {
 static void cache_store(rkttls *t, const uint8_t *ticket, size_t tlen, const uint8_t *psk, uint32_t age_add, uint32_t lifetime) {
     rkttls_ctx *c = t->ctx; if (tlen > sizeof c->cache[0].ticket) return;
     const char *host = t->sni ? t->sni : "";
+    // keyed by the full name: a truncated key let a ticket for one name be offered to another (ROADMAP §2 #18)
+    if (strlen(host) >= sizeof c->cache[0].host) return;   // longer than any DNS name: not cached
     pthread_mutex_lock(&c->mu);
-    tcache_t *e = NULL; for (int i = 0; i < 64; i++) if (c->cache[i].tlen && !strncmp(c->cache[i].host, host, sizeof e->host - 1)) { e = &c->cache[i]; break; }
+    tcache_t *e = NULL; for (int i = 0; i < 64; i++) if (c->cache[i].tlen && !strcmp(c->cache[i].host, host)) { e = &c->cache[i]; break; }
     if (!e) { e = &c->cache[c->cache_next]; c->cache_next = (c->cache_next + 1) % 64; }
     snprintf(e->host, sizeof e->host, "%s", host); memcpy(e->ticket, ticket, tlen); e->tlen = tlen; memcpy(e->psk, psk, (size_t)t->hl); e->hash = t->hash;
     e->age_add = age_add; e->lifetime = lifetime; e->recv_time = now_s();
@@ -688,8 +717,9 @@ static int client_step(rkttls *t) {
             if (blen < 4) return fatal(t, A_DECODE_ERROR, "Certificate length");
             size_t i = 1 + body[0]; if (i + 3 > blen) return fatal(t, A_DECODE_ERROR, "cert context");
             size_t ll = rd24(body + i); i += 3; if (i + ll != blen) return fatal(t, A_DECODE_ERROR, "cert list length");
-            x509_cert certs[8]; int n = 0;
-            while (ll > 0 && n < 8) {
+            x509_cert certs[MAX_PEER_CERTS]; int n = 0;
+            while (ll > 0) {
+                if (n == MAX_PEER_CERTS) return fatal(t, A_BAD_CERTIFICATE, "peer certificate list longer than " STR(MAX_PEER_CERTS) " certificates");   // #14
                 if (ll < 3) return fatal(t, A_DECODE_ERROR, "cert entry");
                 size_t cl = rd24(body + i); i += 3; ll -= 3; if (cl + 2 > ll) return fatal(t, A_DECODE_ERROR, "cert entry length");
                 if (!x509_parse(&certs[n], body + i, cl)) return fatal(t, A_BAD_CERTIFICATE, "cannot parse certificate");
@@ -998,5 +1028,14 @@ int rkttls_test_send_raw(rkttls *t, int type, const void *data, size_t n) {
     free(inner); if (rl <= 0) return RKTTLS_ERROR;
     t->ob.n += (size_t)rl; t->wr.seq++;
     return flush_out(t);
+}
+// copy the cached ticket of `from` to `to`, so the client offers it under another server name
+int rkttls_test_cache_alias(rkttls_ctx *c, const char *from, const char *to) {
+    int ok = 0; pthread_mutex_lock(&c->mu);
+    for (int i = 0; i < 64; i++) if (c->cache[i].tlen && !strcmp(c->cache[i].host, from)) {
+        tcache_t *e = &c->cache[c->cache_next]; c->cache_next = (c->cache_next + 1) % 64;
+        if (e != &c->cache[i]) { *e = c->cache[i]; snprintf(e->host, sizeof e->host, "%s", to); ok = 1; }
+        break; }
+    pthread_mutex_unlock(&c->mu); return ok;
 }
 #endif

@@ -69,7 +69,7 @@ int  rkttls_shutdown(t);  void rkttls_free(t);
 | ECH、证书压缩、GREASE、外部 PSK | Phase 4 可选项 |
 | max_fragment_length | 不做（RFC 8449 已由 record_size_limit 取代） |
 
-ROADMAP §2 的已知缺陷中，#1–#13、#19–#23 已于 2026-11-11 修复；其余 5 项（#14 证书数上限、#15 链构建不回溯、#16 票据不绑定 SNI、#17 栈帧、#18 票据缓存键截断）仍未修，修复前不应用于公网流量。
+ROADMAP §2 列出的 23 项缺陷中，除 #17（`send_record`/`recv_record` 的 16 KB 栈帧）外均已于 2026-11-11 修复，各项都有回归测试。证书校验仍缺 keyUsage/EKU/pathLen/名称约束等 RFC 5280 检查（Phase 3），在此之前不应用于公网流量。
 
 ## 构建与测试
 
