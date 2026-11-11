@@ -200,8 +200,11 @@
         (printf "  [skip] 语料目录不存在 (设 RKTCRYPTO_ASM_DIR 启用)\n")]
        [else
         (define files
+          ;; x86/ 下是 Intel 语法 (x86 模块), 不是 GNU AArch64 前端的输入; 原先也收进来,
+          ;; 第一个 x86 文件解析报错, 这个用例一直以 1 个 error 结束 (评审 2 S-6 一类: 掩盖新错)
           (sort (for/list ([f (in-directory corpus-dir)]
-                           #:when (regexp-match? #rx"\\.asm$" (path->string f)))
+                           #:when (regexp-match? #rx"\\.asm$" (path->string f))
+                           #:unless (regexp-match? #rx"/x86/" (path->string f)))
                   f)
                 string<? #:key path->string))
         (check-true (pair? files) "语料目录里应有 .asm 文件")
