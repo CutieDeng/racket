@@ -17,7 +17,8 @@
 (require racket/list
          racket/match
          racket/string
-         "../../parser/util/ast.rkt")
+         "../../parser/util/ast.rkt"
+         (only-in "literal-pool.rkt" literal-pool-placeholder))
 
 (provide instruction->text)
 
@@ -115,6 +116,8 @@
      [(? ast-reg?) (reg-name op numbering)]
      [(ast-imm v _) (format "#~a" v)]
      [(ast-label name reloc addend _) (reloc-text name reloc addend)]
+     ;; 字面量池 =<值>: 按 LDR 字面量的 <label> 匹配 (literal-pool.rkt 的占位标号)
+     [(ast-pool _ _) literal-pool-placeholder]
      [(ast-name name _) (format "~a" name)]
      [(ast-form pieces _)
       (apply string-append (for/list ([x (in-list pieces)]) (if (string? x) x (reg-name x numbering))))]

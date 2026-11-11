@@ -19,6 +19,7 @@
          "../util/operand-check.rkt"
          "../../grammar/util/normalize.rkt"
          "../../grammar/util/name-case.rkt"
+         "../../grammar/util/literal-pool.rkt"
          "../../grammar/util/validate.rkt"
          "../../grammar/util/store.rkt"
          "../../grammar/util/syntax-text.rkt"
@@ -251,6 +252,11 @@
        (and (or (eq? mode 'compare) (eq? (car mrs) 'no-syntax))
             (validate-instruction ins)))
      (define list-case (register-list-case-mismatch text))
+     (define pool-error
+       (match (let ([parts (source-instruction text)])
+                (and parts (literal-pool-operands (car parts) (string-downcase (cdr parts)))))
+         [(cons 'error msg) msg]
+         [_ #f]))
      (define name-case
        (let ([parts (source-instruction text)]
              [ops (ast-ins-operands ins)])
@@ -265,6 +271,8 @@
          [list-case
           (validation-result #f 'layer3 (ast-ins-mnemonic ins) #f '() '()
                              (format "寄存器列表里元素后缀的大小写不一致 (clang 拒): ~a" list-case) '())]
+         [pool-error
+          (validation-result #f 'layer3 (ast-ins-mnemonic ins) #f '() '() pool-error '())]
          [name-case
           (validation-result #f 'layer3 (ast-ins-mnemonic ins) #f '() '()
                              (format "~a 大小写混写 (GNU as 只收全小写或全大写)" name-case) '())]

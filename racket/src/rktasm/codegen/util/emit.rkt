@@ -765,15 +765,22 @@
             (not (zero? (modulo n (access-bytes)))))
        (format "Mach-O 的 @PAGEOFF+~a 用于 ~a 字节访问, 加数须是 ~a 的倍数" n (access-bytes) (access-bytes))]
       [else #f]))
-  (for*/first ([op (in-list operands)]
-               [l (in-list (labels-of op))]
-               [bad (in-value
-                     (let ([reloc (ast-label-reloc l)])
-                       (if (memq reloc elf-only-relocations)
-                           (format "Mach-O 没有 :~a: 的对应重定位 (只有 ELF 有); 这一行只能输出 GNU/ELF 写法" reloc)
-                           (or (position-violation reloc) (addend-violation l)))))]
-               #:when bad)
-    bad))
+  (or
+   ;; 字面量池里的符号是代码段里的绝对地址: Mach-O 的 ld 拒 ("Found illegal text-relocations";
+   ;; 2026-11-11 实测), 常量不受影响
+   (for/first ([op (in-list operands)]
+               #:when (and (ast-pool? op) (ast-label? (ast-pool-value op))))
+     (format "Mach-O 的 ld 拒代码段里的绝对地址 (text relocation): ~a; 符号地址改用 adrp + add"
+             (ast->string op)))
+   (for*/first ([op (in-list operands)]
+                [l (in-list (labels-of op))]
+                [bad (in-value
+                      (let ([reloc (ast-label-reloc l)])
+                        (if (memq reloc elf-only-relocations)
+                            (format "Mach-O 没有 :~a: 的对应重定位 (只有 ELF 有); 这一行只能输出 GNU/ELF 写法" reloc)
+                            (or (position-violation reloc) (addend-violation l)))))]
+                #:when bad)
+     bad)))
 
 ;; Mach-O 没有对应写法的 (:abs_g0:、:tprel_lo12: ... 只有 ELF 有) 报错
 (define (reloc->apple-suffix reloc)
@@ -931,6 +938,11 @@
           (port-write-string port "@")
           (port-display port reloc))])
      (port-write-string port (addend-suffix addend))]
+
+    ;; 字面量池 =<值>: 标号照常 (改名、Apple 前缀); 是数据重定位, 不受指令重定位的位置与加数限制
+    [(ast-pool v _)
+     (port-write-string port "=")
+     (if (ast-label? v) (emit-operand/port v port) (port-display port v))]
 
     ;; 架构名 (屏障选项、预取操作 ...): 原样
     [(ast-name name _)
@@ -1200,6 +1212,7 @@
   (for*/list ([op (in-list (ast-ins-operands ins))]
               [l (in-value (cond [(ast-label? op) op]
                                  [(and (ast-mem? op) (ast-label? (ast-mem-offset op))) (ast-mem-offset op)]
+                                 [(and (ast-pool? op) (ast-label? (ast-pool-value op))) (ast-pool-value op)]
                                  [else #f]))]
               #:when l)
     l))

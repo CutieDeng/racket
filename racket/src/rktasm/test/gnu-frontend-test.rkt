@@ -178,6 +178,39 @@ ASM
      (for ([line (in-list '("mov x0, #08" "add x0, x1, #019" ".quad 09"))])
        (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\n" line))) 1 line)))
 
+   ;; LDR 的字面量池 =<值> (评审 2 V-20): 原样输出 (汇编器放进字面量池), 标号照常改名; Mach-O 的 ld
+   ;; 拒代码段里的绝对地址, Apple 输出时 =<符号> 报错
+   (test-case "literal pool loads"
+     (define dir (make-temporary-file "asmp-pool-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define (run apple?)
+       (define out (build-path dir (if apple? "f-apple.s" "f.s")))
+       (define code
+         (with-handlers ([exn:fail? (lambda (e) (exn-message e))])   ; emit 阶段的错误抛出
+          (parameterize ([current-error-port (open-output-nowhere)])
+           (if apple?
+               (cli:assemble (path->string in) #:output (path->string out) #:asm-syntax 'apple)
+               (cli:assemble (path->string in) #:output (path->string out))))))
+       (if (eqv? code 0) (file->string out) code))
+     (call-with-output-file in
+       (lambda (o)
+         (display (string-append ".globl f\nf:\n    ldr x0, =0x1122334455667788\n    ldr w1, =-1\n"
+                                 "    ldr x2, =(3*4)\n    ldr x3, =tbl+8\n    ldr x4, =1f\n    adr x5, 1f\n"
+                                 "1:\n    ret\n.data\ntbl:\n    .quad 5, 7\n")
+                  o)))
+     (define s (run #f))
+     (check-pred string? s)
+     (for ([l (in-list '("ldr x0, =1234605616436508552\n" "ldr w1, =-1\n" "ldr x2, =12\n" "ldr x3, =tbl+8\n"))])
+       (check-true (string-contains? s l) l))
+     (define m (regexp-match #px"ldr x4, =(\\S+)\n\\s*adr x5, (\\S+)\n" s))
+     (check-not-false m)
+     (when m (check-equal? (cadr m) (caddr m)))
+     ;; Apple: =tbl 报错
+     (check-match (run #t) (regexp #rx"text relocation"))
+     (delete-directory/files dir)
+     (for ([line (in-list '("ldr w0, =0x100000000" "ldrsw x0, =1" "ldr s0, =1" "ldr x0, =:lo12:sym"))])
+       (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\n" line))) 1 line)))
+
    ;; 常量表达式 (评审 2 V-23): 按 GNU 的优先级求值 (clang 与 GNU as 同), 输出十进制; 原先拒
    (test-case "constant expressions in immediates"
      (define dir (make-temporary-file "asmp-cexpr-~a" 'directory))

@@ -702,6 +702,8 @@
      (rewrite-reg r rename-symbol bindings)]
     [(ast-label name reloc addend loc)
      (ast-label (hash-ref label-map name name) reloc addend loc)]
+    [(ast-pool (? ast-label? l) loc)
+     (ast-pool (rewrite-operand l label-map rename-symbol bindings) loc)]
     [(ast-mem base offset index-mode shift extend loc)
      (ast-mem (rewrite-operand base label-map rename-symbol bindings)
               (and offset (rewrite-operand offset label-map rename-symbol bindings))

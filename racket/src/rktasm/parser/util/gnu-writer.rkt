@@ -211,6 +211,7 @@
     [(ast-reg k i g ix e p _) (ast-reg k i g ix e p no-srcloc)]
     [(ast-imm v _) (ast-imm v no-srcloc)]
     [(ast-label n r a _) (ast-label n r a no-srcloc)]
+    [(ast-pool v _) (ast-pool (if (ast-label? v) (ast-strip-loc v) v) no-srcloc)]
     [(ast-name n _) (ast-name n no-srcloc)]
     [(ast-form ps _) (ast-form (for/list ([x (in-list ps)]) (if (string? x) x (ast-strip-loc x))) no-srcloc)]
     [(ast-shift k a _) (ast-shift k a no-srcloc)]
@@ -277,6 +278,7 @@
     [(ast-imm v _) (string-append "#" (number->string v))]
     [(ast-label name reloc addend _)
      (string-append (gnu-relocation-prefix reloc) (format "~a" name) (addend-suffix addend))]
+    [(ast-pool v _) (string-append "=" (if (ast-label? v) (operand->text v) (number->string v)))]
     [(ast-name name _) (format "~a" name)]
     [(ast-form pieces _)
      (apply string-append (for/list ([x (in-list pieces)]) (if (string? x) x (reg->text x))))]

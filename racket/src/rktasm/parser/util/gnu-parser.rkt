@@ -474,6 +474,12 @@
     [(string=? trimmed "") '()]
     [(string-prefix? trimmed "[")
      (list (parse-memory trimmed source line))]
+    ;; LDR 的字面量池 =<值> (评审 2 V-20): 整数或常量表达式, 否则按符号 (sym+8、1f、.)
+    [(regexp-match #px"^=\\s*(.+)$" trimmed)
+     => (lambda (m)
+          (define v (cadr m))
+          (define n (parse-number-token v))
+          (list (ast-pool (or n (parse-label-token v (loc source line))) (loc source line))))]
     ;; 寄存器列表的公共下标 {v0.s, v1.s}[1] (rktasm 写法 {v0.s, v1.s}@1): 每个寄存器带下标
     [(regexp-match #px"^(\\{.*\\})\\s*(?:\\[\\s*([0-9]+)\\s*\\]|@([0-9]+))$" trimmed)
      => (lambda (m)

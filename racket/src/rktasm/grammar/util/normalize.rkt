@@ -30,7 +30,8 @@
                   sve-single-list-mnemonic?)
          (only-in "../../parser/util/integer-literal.rkt" parse-gnu-integer gnu-integer-literal-rx)
          (only-in "../../parser/util/const-expr.rkt" parse-gnu-constant-expression)
-         (only-in "../../parser/util/ast.rkt" sysreg-aliases))
+         (only-in "../../parser/util/ast.rkt" sysreg-aliases)
+         (only-in "literal-pool.rkt" literal-pool-operands))
 
 (provide instruction-text
          source-instruction
@@ -177,6 +178,10 @@
     [(and (regexp-match? #px"^(sq|uq)?(inc|dec)p$" mnemonic)
           (regexp-match #px"^(\\s*z[0-9]+\\.([bhsd])\\s*,\\s*p[0-9]+)\\s*$" s))
      => (lambda (m) (same (string-append (cadr m) "." (caddr m))))]
+    ;; LDR 的字面量池 =<值> (literal-pool.rkt): 合法的换成占位标号, 按 LDR 字面量匹配; 不合法的不动
+    ;; (匹配不上, 报错见 validator)
+    [(match (literal-pool-operands mnemonic s) [(cons 'ok t) t] [_ #f])
+     => (lambda (t) (same t))]
     ;; 系统寄存器的旧名 (mrs x0, trcextinselr; 解析器同, ast.rkt sysreg-aliases) -> 新名
     [(and (member mnemonic '("mrs" "msr"))
           (for/or ([a (in-list sysreg-aliases)])

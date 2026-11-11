@@ -52,6 +52,7 @@
     (cond
       [(ast-label? o) (f o)]
       [(ast-mem? o) (struct-copy ast-mem o [offset (let ([x (ast-mem-offset o)]) (if (ast-label? x) (f x) x))])]
+      [(and (ast-pool? o) (ast-label? (ast-pool-value o))) (struct-copy ast-pool o [value (f (ast-pool-value o))])]
       [else o]))
   (cond
     [(ast-ins? item) (struct-copy ast-ins item [operands (map op* (ast-ins-operands item))])]

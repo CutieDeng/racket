@@ -10,6 +10,7 @@
   (struct-out ast-reg)
   (struct-out ast-imm)
   (struct-out ast-label)
+  (struct-out ast-pool)
   (struct-out ast-name)
   (struct-out ast-form)
   (struct-out ast-shift)
@@ -218,6 +219,11 @@
 ;;   在前端改写成合成标号 (parser/util/local-refs.rkt), 不带加数到后面
 (struct ast-label (name reloc addend loc) #:transparent)
 
+;; LDR 的字面量池写法 ldr x0, =<值> (评审 2 V-20): 汇编器把值放进字面量池。value: 精确整数,
+;; 或 ast-label (符号、数字局部标号、. , 可带加数; 不带重定位修饰)。输出 =<值>; 标号照常改名、加
+;; Apple 前缀 (grammar/util/literal-pool.rkt 为校验)
+(struct ast-pool (value loc) #:transparent)
+
 ;; 架构名: 屏障选项、预取操作、SVE 模式、TLBI/DC/IC/AT 操作、BTI 目标、系统寄存器 ...
 ;; (解析器先读成 ast-label, frontend 按 MRS 匹配改写, 见 grammar/util/names.rkt)。
 ;; 输出原样, 不是符号: 不加 Apple 前缀、不参与标号改名
@@ -281,6 +287,7 @@
     [(ast-reg _ _ _ _ _ _ loc) loc]
     [(ast-imm _ loc) loc]
     [(ast-label _ _ _ loc) loc]
+    [(ast-pool _ loc) loc]
     [(ast-name _ loc) loc]
     [(ast-form _ loc) loc]
     [(ast-shift _ _ loc) loc]
@@ -334,6 +341,7 @@
      (string-append (if reloc (format "~a@~a" name reloc) (format "~a" name))
                     (addend-suffix addend))]
     [(ast-name name _) (format "~a" name)]
+    [(ast-pool v _) (format "=~a" (if (ast-label? v) (ast->string v) v))]
     [(ast-form pieces _)
      (apply string-append (for/list ([x (in-list pieces)]) (if (string? x) x (ast-reg->string x))))]
     [(ast-shift kind amount _)

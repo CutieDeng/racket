@@ -22,6 +22,7 @@
 (define (symbols-in x)
   (cond
     [(ast-label? x) (if (symbol? (ast-label-name x)) (list (ast-label-name x)) '())]
+    [(ast-pool? x) (symbols-in (ast-pool-value x))]
     [(ast-mem? x) (append (symbols-in (ast-mem-base x)) (symbols-in (ast-mem-offset x)))]
     [(ast-form? x) (append-map symbols-in (ast-form-pieces x))]
     [(pair? x) (append (symbols-in (car x)) (symbols-in (cdr x)))]

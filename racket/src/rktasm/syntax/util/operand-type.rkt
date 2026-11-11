@@ -317,6 +317,8 @@
        [(and (not reloc) (regexp-match? #rx"^[cC]([0-9]|1[0-5])$" (format "~a" name))) 'sys-creg]
        [(and (not reloc) (label-looks-like-system-reg? name)) 'system-reg]
        [else 'label])]
+    ;; 字面量池 =<值>: 与 LDR 字面量的标号同类
+    [(ast-pool _ _) 'label]
     ;; 架构名: 与不带重定位的标签同类 (屏障/预取名的写法兼容见 label 一类)
     [(ast-name name _)
      (cond

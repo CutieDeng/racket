@@ -440,6 +440,7 @@
     [(ast-name name _) (format "~a" name)]
     [(ast-form _ _) (ast->string op)]
     [(? ast-label?) (ast->string op)]
+    [(? ast-pool?) (ast->string op)]
 
     ;; 移位
     [(ast-shift type amount _)

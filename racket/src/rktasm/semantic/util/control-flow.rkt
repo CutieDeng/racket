@@ -1232,7 +1232,9 @@
 (define (extract-label-refs ins)
   (match ins
     [(ast-ins _ _ operands _)
-     (for/list ([op (in-list operands)]
+     (for*/list ([op0 (in-list operands)]
+                ;; 字面量池 =<标号> 同样引用标号
+                [op (in-value (if (and (ast-pool? op0) (ast-label? (ast-pool-value op0))) (ast-pool-value op0) op0))]
                 #:when (and (ast-label? op)
                             (not (and (not (ast-label-reloc op))
                                       (label-looks-like-system-reg? (ast-label-name op))))))

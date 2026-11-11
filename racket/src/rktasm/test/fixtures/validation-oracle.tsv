@@ -1,5 +1,5 @@
 # 通用寄存器 31 号 (xzr/wzr)、C 组 no-syntax 改拒后的回归行与评审 2 V-7/V-9/V-16/V-19/V-20/V-21/V-23/V-24 、标号取关键字名与整数字面量的探测行: clang 21.1.8 (llvm-mc -filetype=obj) 与 GNU as 2.42 的判定
-# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10; v7: SVE DUP/CPY/MOV 与加减立即数, V-7/V-9; v16: 扩展寄存器形式 lsl 不写量; v24: 名字大小写混写; n1: 标号取条件、移位、扩展名, 标号未定义只看校验; v19: CMPBR 立即数, GNU as 2.42 没有 CMPBR, 2.47 与 clang 一致; v21: ADDPT/SUBPT 的 lsl 量, 判定同 v19; v20: 两个汇编器都收的另一种写法 (SVE 条件别名、beq、SVE 单寄存器不写花括号、fmov z, #0); n2: 0 开头八进制、0b 二进制的整数字面量; v23: 常量表达式与写法细节)
+# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10; v7: SVE DUP/CPY/MOV 与加减立即数, V-7/V-9; v16: 扩展寄存器形式 lsl 不写量; v24: 名字大小写混写; n1: 标号取条件、移位、扩展名, 标号未定义只看校验; v19: CMPBR 立即数, GNU as 2.42 没有 CMPBR, 2.47 与 clang 一致; v21: ADDPT/SUBPT 的 lsl 量, 判定同 v19; v20: 两个汇编器都收的另一种写法 (SVE 条件别名、beq、SVE 单寄存器不写花括号、fmov z, #0); n2: 0 开头八进制、0b 二进制的整数字面量; v23: 常量表达式与写法细节; pool: LDR 的字面量池 =<值>, V-20)
 mov xzr, xzr	ok	ok	zr
 adr xzr, 100	ok	ok	zr
 adrp xzr, Symbol	ok	ok	zr
@@ -6137,3 +6137,67 @@ lsl x0, x1, #(8*8)	rej	rej	v23
 mov w0, #~0	ok	ok	v23
 mov x0, #(0b11 << 2)	ok	ok	v23
 sub sp, sp, #(16*4)	ok	ok	v23
+ldr w0, =symbol	ok	ok	pool
+ldr x1, =symbol	ok	ok	pool
+ldr w2, =1234567890	ok	ok	pool
+ldr x3, =1234567890	ok	ok	pool
+ldr x0, =0x10111	ok	ok	pool
+ldr x0, =0x1234	ok	ok	pool
+ldr w1, =0x4567	ok	ok	pool
+ldr x0, =0x12340000	ok	ok	pool
+ldr w1, =0x45670000	ok	ok	pool
+ldr x0, =0xabc00000000	ok	ok	pool
+ldr x0, =0xbeef000000000000	ok	ok	pool
+ldr w0, =0x10001	ok	ok	pool
+ldr w0, =0x10002	ok	ok	pool
+ldr w0, =0x10003	ok	ok	pool
+ldr w0, =0x10004	ok	ok	pool
+ldr w0, =0x10006	ok	ok	pool
+ldr w0, =0x10007	ok	ok	pool
+ldr w0, =foo	ok	ok	pool
+ldr w0, =f5	ok	ok	pool
+ldr w0, =f12	ok	ok	pool
+ldr w0,=0x3C000	ok	ok	pool
+ldr w0, =0x101	ok	ok	pool
+ldr w0, =bar	ok	ok	pool
+ldr w0, =0x10008	ok	ok	pool
+ldr w0, =baz	ok	ok	pool
+ldr w0, =0x10001+8	ok	ok	pool
+ldr w0, =bar+4	ok	ok	pool
+ldr x0, =0x0102030405060708	ok	ok	pool
+ldr x0, =bar+16	ok	ok	pool
+ldr x0, =0x100000001	ok	ok	pool
+ldr x1, =-0x80000001	ok	ok	pool
+ldr x2, =0x10001	ok	ok	pool
+ldr w0, =0xFFFFFFFF	ok	ok	pool
+ldr w1, =-0x7FFFFFFF	ok	ok	pool
+ldr w0, =-1	ok	ok	pool
+ldr w0, =0x320064	ok	ok	pool
+ldr x1, =0x320064	ok	ok	pool
+ldr x0, =0x7ffffffffffffffe	ok	ok	pool
+ldr x1, =0x7fffffffffffffff	ok	ok	pool
+ldr w0, =0x100000000	rej	ok	pool
+ldr w0, =-0x80000000	ok	ok	pool
+ldr w0, =-0x80000001	rej	ok	pool
+ldr w0, =sym	ok	ok	pool
+ldr w0, =sym+8	ok	ok	pool
+ldr x0, =0xFFFFFFFFFFFFFFFF	ok	ok	pool
+ldr x0, =0x10000000000000000	rej	ok	pool
+ldr x0, =-0x8000000000000000	ok	ok	pool
+ldr x0, =sym-8	ok	ok	pool
+ldr x0, =1f	rej	rej	pool
+ldr x0, =.	ok	ok	pool
+ldr x0, =:lo12:sym	rej	rej	pool
+ldr x0, =sym@PAGE	rej	rej	pool
+ldrsw x0, =1	rej	ok	pool
+ldr x0, = 0x10	ok	ok	pool
+ldr x0, =1b	rej	rej	pool
+ldr x0, =(1+2)	ok	ok	pool
+ldr x0, =0x10001+8	ok	ok	pool
+ldr w0, =~0	ok	ok	pool
+ldr xzr, =1	ok	ok	pool
+ldr x0, =sym+0x10	ok	ok	pool
+ldr x0, =-sym	rej	rej	pool
+ldr s0, =1	rej	ok	pool
+ldr q0, =1	rej	ok	pool
+str x0, =1	rej	rej	pool

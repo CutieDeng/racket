@@ -513,7 +513,7 @@ CMPBR 的别名 CBGE/CBHS 编成 CBGT/CBHI `#<imm>-1`（MRS 的 `<immp1>`），C
 
 v20：探测 140 行与 LLVM 语料里带花括号的单寄存器存取行去掉花括号 282 行（每个助记符至多 6 行）等，共 407 行，与参考一致；`gnu-frontend-test.rkt` 汇编一个用这些写法的函数，查输出的规范写法，输出交 clang 21 与 GNU as 2.47 都能汇编。父提交上 v20 误拒 356 行。
 
-未做：`ldr x0, =imm` 字面量池（两者都收 X/W 目的；clang 拒 `ldr w0, =0x100000000`、`ldrsw`/`ldr s0` 一类）要新的操作数表示，另做。
+`ldr x0, =imm` 字面量池见 §32。
 
 ## 30. 整数字面量的八进制与二进制（评审 2 V-23 时发现，2026-11-11）
 
@@ -534,4 +534,16 @@ v20：探测 140 行与 LLVM 语料里带花括号的单寄存器存取行去掉
 **V-25**：§12 补 `s0_`（与 `s1_` 同因拒）。
 
 测试：`validation-oracle.tsv` 的 v23 共 50 行与参考一致，父提交上误拒 33 行；`gnu-frontend-test.rkt` 汇编一个用这些写法的函数，查输出的值，`#(1<<64)`、`#1/0` 报错。端到端另验：输出交 llvm-mc 21 汇编，与源文件直接交 llvm-mc 21 汇编的 .text、.data 逐字节相同；GNU as 2.42 收输出。
+
+## 32. 评审 2：LDR 的字面量池 `ldr x0, =<值>`（V-20，2026-11-11）
+
+clang 21 与 GNU as 2.42 都收 `ldr Xt|Wt, =<值>`：汇编器把值放进字面量池（段末），写成 PC 相对的 LDR 字面量。原先 rktasm 拒。实测（Mach-O 同 ELF）：值为整数字面量或常量表达式时，Wt 为 [−2^31, 2^32−1]、Xt 为 [−2^63, 2^64−1]（超出 clang 拒 "Immediate too large for register"，GNU as 截断并警告）；符号、数字局部标号、`.`，可带 ± 常数；带重定位修饰的（`=:lo12:sym`、`=sym@PAGE`）两者都拒；`ldrsw`、`ldr s0/q0` 一类 clang 拒。
+
+**表示**：`parser/util/ast.rkt` 新结构 `ast-pool`，值为整数或 `ast-label`。GNU 解析器读 `=<值>`（整数、常量表达式，否则按符号）。输出原样写 `=<值>`，由下游汇编器放字面量池。标号与别的标号引用一样处理：局部标号改名（`local-refs.rkt`；`=1f` 与 `adr …, 1f` 改成同一个名字）、内联改名（`inline.rkt`）、符号引用（`symbol-refs.rkt`）、未定义标号检查（`control-flow.rkt`）、被引用块照常输出（`emit.rkt` 的 `instruction-label-operands`）。MRS 匹配按 LDR 字面量的 `<label>`（`print.rkt` 打印占位标号），use-def 因此为 Rt 定义；访存效应按 LDR 字面量（读）。
+
+**校验**（`grammar/util/literal-pool.rkt`）：`normalize.rkt` 把合法的 `=<值>` 换成占位标号；不合法的由 `validator.rkt` 报具体原因（不是 LDR Xt/Wt、带重定位修饰、超出寄存器宽度、不是整数/表达式/符号）。
+
+**Mach-O**：字面量池里的符号是代码段里的绝对地址，ld 拒（"Found illegal text-relocations"，本机实测）；Apple 输出时 `=<符号>` 报错，提示改用 adrp + add（`emit.rkt` 的 `apple-relocation-violation`），常量不受影响。ELF 的非 PIC 链接收（PIE 下由链接器决定）。
+
+测试：`validation-oracle.tsv` 的 pool（64 行：语料里的 46 行与探测）与参考一致，父提交上误拒 52 行；`gnu-frontend-test.rkt` 汇编一个用常量、表达式、`=tbl+8`、`=1f` 的函数，查输出与 `=1f`/`adr 1f` 同名，Apple 输出 `=tbl+8` 报错，越界与 `ldrsw`/`ldr s0`/重定位修饰报错。端到端另验：Apple 输出（常量，虚拟寄存器）在本机链接运行结果正确；ELF 输出（常量、`=tbl`、`=tbl+8`、`=1f`）在 aarch64 Linux（docker）上 `gcc -no-pie` 链接运行结果正确。
 
