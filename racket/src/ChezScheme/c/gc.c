@@ -155,7 +155,7 @@ static void remset_code_reloc(thread_gc *tgc, ptr co);
 static IBOOL remembered_sweep;
 #else
 # define REMSET_KEPT(ppp, tsi) do { } while (0)
-# define REMSET_MOVED(ppp, pp, tsi) do { } while (0)
+# define REMSET_MOVED(ppp, pp, tsi) do { (void)(pp); } while (0)
 # define remset_record_slot(tgc, ppp) do { } while (0)
 # define remset_note_stack(tgc, k) do { } while (0)
 # define remset_code_reloc(tgc, co) do { } while (0)
