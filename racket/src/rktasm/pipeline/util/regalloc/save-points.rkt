@@ -8,10 +8,13 @@
 ;;   - 哪个 save! 是首个 (分配保存区), 哪些 load! 是结尾 (释放保存区): 函数里第一个
 ;;     save!; 每个出口块里最后一个 load! (认不出出口时取最后一个 load!)。
 ;;     原先只有 save-load 这样判定, 重写器在每个 load! 前都还回溢出区, 中途的 .restore
-;;     也还, sp 多还一次 (评审 2 R-9);
+;;     也还, sp 多还一次 (评审 2 R-9)。两处共用 (epilogue-load-locs);
 ;;   - 建帧点 (mov fp, sp 或 .frame) 在哪、此刻 sp 比保存区底低多少字节: 中途的
 ;;     .save/.restore 在建帧点之后按 x29 寻址 (溢出区预留在建帧点之后, sp 已不在保存
-;;     区底, 原先按 [sp, #off] 存进了溢出区)。
+;;     区底, 原先按 [sp, #off] 存进了溢出区)。只有 save-load 用 (frame-setup): 从首个
+;;     save! 往后、同一块里找, 首个 save! 可以不在入口块。重写器的溢出区预留点另取入口块
+;;     的第一个建帧点 (frame-pointer.rkt entry-frame-setup-index); 首个 save! 在入口块、
+;;     在它之前时两者是同一条 (评审 2 S-7: 原先这里写两处共用建帧点, 重写器实际自己找)。
 ;; 位置为 (cons 块号 下标), 下标是块内语句的序号。
 
 (require racket/list

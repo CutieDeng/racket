@@ -33,7 +33,7 @@
          "../../../semantic/util/control-flow.rkt"
          "../../../semantic/util/use-def.rkt"
          (only-in "../../../semantic/util/frame-pointer.rkt"
-                  fn-entry-frame-pointer? frame-pointer-mov? frame-directive?)
+                  fn-entry-frame-pointer? entry-frame-setup-index)
          "types.rkt"
          "liveness.rkt"
          "value-width.rkt")
@@ -52,6 +52,7 @@
               (or (eq? (car args) 'all)
                   (and (list? (car args))
                        (for/or ([r (in-list (car args))])
+                         ;; 列表按寄存器堆存取, w29 也是恢复 x29
                          (and (ast-reg? r)
                               (or (eq? (ast-reg-id r) 'fp)
                                   (and (memq (ast-reg-kind r) '(x w)) (eqv? (ast-reg-id r) 29)))))))))))
@@ -161,14 +162,14 @@
 ;; 建帧点
 ;; ------------------------------------------------------------
 
-;; 入口块里建帧点的下标; 不按 x29 溢出 (fn-entry-frame-pointer? 不成立) 或入口块有前驱时 #f
+;; 入口块里建帧点的下标 (frame-pointer.rkt entry-frame-setup-index); 不按 x29 溢出
+;; (fn-entry-frame-pointer? 不成立) 或入口块有前驱时 #f
 (define (setup-index fn)
   (define entry (fn-entry-block fn))
   (and entry
        (fn-entry-frame-pointer? fn)
        (null? (fn-predecessors fn (basic-block-id entry)))
-       (index-where (pvector->list (basic-block-instructions entry))
-                    (lambda (st) (or (frame-pointer-mov? st) (frame-directive? st))))))
+       (entry-frame-setup-index fn)))
 
 (define (split-across-setup fn)
   (define k (setup-index fn))

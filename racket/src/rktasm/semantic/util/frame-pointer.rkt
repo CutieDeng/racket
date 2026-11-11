@@ -25,7 +25,8 @@
          frame-pointer-mov?
          frame-directive?
          fn-entry-frame-pointer?
-         fn-frame-pointer-reserved?)
+         fn-frame-pointer-reserved?
+         entry-frame-setup-index)
 
 ;; 入口前缀的窗口: 保存 (save!/stp) 在前 8 条, 建帧 (mov/.frame) 在前 16 条
 (define save-window 8)
@@ -83,6 +84,18 @@
               (for/or ([i (in-range (min frame-window n))])
                 (define ins (pvector-ref instrs i))
                 (or (frame-pointer-mov? ins) (frame-directive? ins)))))))
+
+;; 入口块里建帧点 (第一条 mov x29, sp 或 .frame) 的下标, 没有时 #f。溢出区预留在它之后
+;; (rewriter.rkt), 跨它的虚拟寄存器要拆开 (frame-split.rkt); 原先两处各找一遍 (评审 2 S-7)。
+;; 中途 .save/.restore 的寻址另有 save-points.rkt frame-setup: 从首个 .save 往后找, 首个
+;; .save 可以不在入口块
+(define (entry-frame-setup-index fn)
+  (define entry (fn-entry-block fn))
+  (and entry
+       (for/first ([ins (in-pvector (basic-block-instructions entry))]
+                   [k (in-naturals)]
+                   #:when (or (frame-pointer-mov? ins) (frame-directive? ins)))
+         k)))
 
 (define (fn-frame-pointer-reserved? fn)
   (or (fn-entry-frame-pointer? fn)

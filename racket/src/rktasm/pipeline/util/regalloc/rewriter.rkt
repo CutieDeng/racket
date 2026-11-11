@@ -21,7 +21,7 @@
          (only-in "save-points.rkt" epilogue-load-locs)
          "physical-regs.rkt"
          (only-in "../../../semantic/util/frame-pointer.rkt"
-                  fn-entry-frame-pointer? frame-pointer-mov? frame-directive?)
+                  fn-entry-frame-pointer? entry-frame-setup-index frame-directive? fp-reg? sp-reg?)
          racket/pvector
          racket/intmap
          racket/intbits)
@@ -353,7 +353,8 @@
                                         spill-strategy neon-spill-map sp-adjustment
                                         remat-map remat-def-set ctx
                                         (and liveness (block-busy-gpr block liveness))
-                                        #:insert-fp-spill-prologue? insert-fp-spill-prologue?
+                                        #:frame-setup-index (and insert-fp-spill-prologue?
+                                                                 (entry-frame-setup-index fn))
                                         #:fp-spill-stack-size spill-stack-size
                                         #:sve-units sve-units*
                                         #:epilogue-load? (lambda (k) (hash-ref epilogue-locs (cons bb-key k) #f))))
@@ -401,7 +402,7 @@
     (define ops (ast-ins-operands ins))
     (define from-addvl
       (match (cons (ast-ins-mnemonic ins) ops)
-        [(list 'addvl (? sp-op?) (? sp-op?) (? ast-imm? k))
+        [(list 'addvl (? sp-reg?) (? sp-reg?) (? ast-imm? k))
          (if (negative? (ast-imm-value k)) (- (ast-imm-value k)) 0)]
         [_ 0]))
     (define from-mem
@@ -413,16 +414,12 @@
     (max m from-addvl from-mem)))
 
 (define (fp-base? mem)
-  (define base (ast-mem-base mem))
-  (and (ast-reg? base)
-       (or (and (eq? (ast-reg-kind base) 'x) (eqv? (ast-reg-id base) 29))
-           (eq? (ast-reg-id base) 'fp))))
+  (fp-reg? (ast-mem-base mem)))
 
 (define (mul-vl? mem)
   (define sh (ast-mem-shift mem))
   (and (ast-shift? sh) (eq? (ast-shift-kind sh) '|mul vl|)))
 
-(define (sp-op? r) (and (ast-reg? r) (eq? (ast-reg-id r) 'sp)))
 
 ;; 收集所有被调函数 clobber 的 FPR 寄存器
 ;; intbits 转 list（用于调试输出）
@@ -560,14 +557,11 @@
        (memq (ast-ins-mnemonic ins) '(ldp ldr))
        (let ([ops (ast-ins-operands ins)])
          (and (pair? ops)
-              (ast-reg? (car ops))
-              (or (and (eq? (ast-reg-kind (car ops)) 'x) (eqv? (ast-reg-id (car ops)) 29))
-                  (eq? (ast-reg-id (car ops)) 'fp))
+              (fp-reg? (car ops))
               (let ([mem (last ops)])
                 (and (ast-mem? mem)
                      (eq? (ast-mem-index-mode mem) 'post)
-                     (ast-reg? (ast-mem-base mem))
-                     (eq? (ast-reg-id (ast-mem-base mem)) 'sp)))))))
+                     (sp-reg? (ast-mem-base mem))))))))
 
 (define (fn-has-stmt? fn pred)
   (for*/or ([kv (in-intmap-pairs (asm-function-blocks fn))]
@@ -581,10 +575,8 @@
        (eq? (ast-ins-mnemonic ins) 'mov)
        (let ([ops (ast-ins-operands ins)])
          (and (= (length ops) 2)
-              (ast-reg? (car ops)) (ast-reg? (cadr ops))
-              (equal? (ast-reg-id (car ops)) 'sp)
-              (or (equal? (ast-reg-id (cadr ops)) 29)
-                  (equal? (ast-reg-id (cadr ops)) 'fp))))))
+              (sp-reg? (car ops))
+              (fp-reg? (cadr ops))))))
 
 ;; 每条指令前后 (活跃入 ∪ 活跃出) 的物理 GPR 编号
 (define (block-busy-gpr block liveness)
@@ -618,7 +610,9 @@
 (define (rewrite-block block assignment coalesced spill-map abi release-at-frame-pop?
                         spill-strategy neon-spill-map sp-adjustment
                         remat-map remat-def-set ctx busy
-                        #:insert-fp-spill-prologue? [insert-fp-spill-prologue? #f]
+                        ;; 入口块里建帧点的下标 (frame-pointer.rkt entry-frame-setup-index): 溢出区
+                        ;; 预留在它之后; 不预留时 #f
+                        #:frame-setup-index [setup-k #f]
                         #:fp-spill-stack-size [fp-spill-stack-size 0]
                         #:sve-units [sve-units 0]
                         #:epilogue-load? [epilogue-load? (lambda (k) #t)])
@@ -636,9 +630,8 @@
   (define manual-sp-teardown?
     (for/or ([ins (in-pvector instructions)]) (restore-sp-from-fp-ins? ins)))
   (define n-instructions (pvector-length instructions))
-  (define-values (rewritten-instructions _ _held)
+  (define-values (rewritten-instructions _held)
     (for/fold ([result (pvector-empty)]
-               [inserted-prologue? #f]
                [held '()])  ; 前缀 (movprfx、MOPS 序言/主体) 的下标, 逆序: 与下一条一起重写
                             ; (评审 2 U-7、U-14)
               ([ins (in-pvector instructions)]
@@ -646,12 +639,12 @@
       (cond
         ;; 重物化：删除构成配方的立即数 def 指令 (值将在使用点重建)
         [(hash-ref remat-def-set ins #f)
-         (values result inserted-prologue? held)]
+         (values result held)]
         ;; 前缀与下一条之间不能插装载/存回: 先留着, 与下一条一起重写
         [(and (prefix-instruction? ins) (< (add1 k) n-instructions)
               (let ([next (pvector-ref instructions (add1 k))])
                 (and (ast-ins? next) (not (hash-ref remat-def-set next #f)))))
-         (values result inserted-prologue? (cons k held))]
+         (values result (cons k held))]
         [(ast-ins? ins)
          ;; 手写序言、没有 load! 时, 弹出帧记录前还回溢出区
          (define result0
@@ -673,27 +666,23 @@
                                      (append (vector-ref busy k)
                                              (append* (for/list ([h (in-list held)]) (vector-ref busy h)))))
                                     '())))
-         (if (and insert-fp-spill-prologue?
-                  (not inserted-prologue?)
-                  reserve?
-                  (frame-pointer-mov? ins))
-             (values (append-all result* (reserve-instructions (ast-srcloc ins)))
-                     #t '())
-             (values result* inserted-prologue? '()))]
+         ;; mov fp, sp 之后预留溢出区
+         (if (and reserve? (eqv? k setup-k))
+             (values (append-all result* (reserve-instructions (ast-srcloc ins))) '())
+             (values result* '()))]
         ;; .frame 之后预留溢出区 (同 mov fp, sp 之后)
-        [(and insert-fp-spill-prologue? (not inserted-prologue?) reserve? (frame-directive? ins))
+        [(and reserve? (eqv? k setup-k) (frame-directive? ins))
          (values (append-all (pvector-cons-right result ins) (reserve-instructions (ast-srcloc ins)))
-                 #t '())]
+                 '())]
         [(and (load-directive? ins)
               (epilogue-load? k)
               (eq? spill-strategy 'fp-stack)
               reserve?
               (not manual-sp-teardown?))
          (values (pvector-cons-right (append-all result (release-instructions (ast-srcloc ins))) ins)
-                 inserted-prologue? '())]
+                 '())]
         [else
-         (values (pvector-cons-right result ins)
-                 inserted-prologue? '())])))
+         (values (pvector-cons-right result ins) '())])))
   (struct-copy basic-block block [instructions rewritten-instructions]))
 
 ;; bundle: 一条指令, 或 movprfx 与其后一条 (评审 2 U-7: 原先溢出的装载插在两条之间,

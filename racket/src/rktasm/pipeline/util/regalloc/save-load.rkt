@@ -36,6 +36,7 @@
          "spill-config.rkt"
          (only-in "sve-spill.rkt" sve-adjust-instructions)
          "save-points.rkt"
+         (only-in "../../../semantic/util/frame-pointer.rkt" fp-reg?)
          racket/intbits
          racket/omap
          racket/pvector
@@ -164,7 +165,6 @@
    load-locs          ; hash[(cons bb-id-val ins-idx) → #t] - 需要释放栈的结尾 load! 位置
    all-expansion      ; hash[reg-key → #t] - 'all' 展开后的寄存器集合
    resolved-regs      ; hash[(cons bb-id-val ins-idx) → (listof reg-key)] - 已解析的寄存器
-   frame?             ; boolean - 函数是否用 .frame 建立帧指针 (x29)
    alloca?            ; boolean - 函数是否用 .alloca 做变长栈分配
    frame-setup        ; frame-setup-info | #f - 建帧点 (save-points.rkt), 中途的 save!/load! 用
    errors)            ; (listof string)
@@ -283,19 +283,18 @@
   ;;   .frame [N] : 建立帧指针; N 字节 FP-relative 本地槽保留在 callee-saved 区之上,
   ;;                故 total = cs-total + align16(N)。用户以 [x29, #cs-total + i] 寻址。
   ;;   .alloca    : 变长栈分配, epilogue 前须 `mov sp, x29` 复原。
-  (define-values (frame? frame-local-bytes alloca?)
-    (for*/fold ([fr? #f] [local 0] [al? #f])
+  (define-values (frame-local-bytes alloca?)
+    (for*/fold ([local 0] [al? #f])
                ([kv (in-intmap-pairs (asm-function-blocks fn))]
                 [ins (in-pvector (basic-block-instructions (cdr kv)))]
                 #:when (ast-directive? ins))
       (case (ast-directive-kind ins)
         [(frame)
-         (values #t
-                 (max local (let ([a (ast-directive-args ins)])
+         (values (max local (let ([a (ast-directive-args ins)])
                               (if (pair? a) (first a) 0)))
                  al?)]
-        [(alloca) (values fr? local #t)]
-        [else (values fr? local al?)])))
+        [(alloca) (values local #t)]
+        [else (values local al?)])))
 
   ;; 帧总大小 = callee-saved 区 + 对齐后的 FP-relative 本地保留区
   (define total-size
@@ -328,7 +327,7 @@
                      first-save dealloc-load-locs
                      all-expansion
                      resolved-map
-                     frame? alloca?
+                     alloca?
                      (frame-setup fn)
                      balance-warnings))
 
@@ -544,9 +543,9 @@
 
        ['mov
         (match operands
-          [(list (? is-sp-reg?) (? is-fp-reg?) _ ...) '(mov-sp-fp)]
-          [(list (? is-fp-reg?) (? is-sp-reg?) _ ...) '(mov-fp-sp)]
-          [(list (? is-fp-reg?) _ ...) '(write-fp)]
+          [(list (? is-sp-reg?) (? fp-reg?) _ ...) '(mov-sp-fp)]
+          [(list (? fp-reg?) (? is-sp-reg?) _ ...) '(mov-fp-sp)]
+          [(list (? fp-reg?) _ ...) '(write-fp)]
           [(list (? is-sp-reg?) _ ...) '(write-sp)]
           [_ '(none)])]
 
@@ -577,7 +576,7 @@
        [_
         (match operands
           [(list (? is-sp-reg?) _ ...) '(write-sp)]
-          [(list (? is-fp-reg?) _ ...) '(write-fp)]
+          [(list (? fp-reg?) _ ...) '(write-fp)]
           [_ '(none)])])]
     [_ '(none)]))
 
@@ -590,13 +589,6 @@
          [(or 'sp 31) #t]
          [_ #f])))
 
-;; 判断是否是 FP 寄存器 (x29)
-(define (is-fp-reg? op)
-  (and (ast-reg? op)
-       (match (ast-reg-id op)
-         ['fp #t]
-         [29 (eq? (ast-reg-kind op) 'x)]
-         [_ #f])))
 
 ;; 分配 stack slots
 ;; 返回: (values slot-table total-size sve-slots)
@@ -836,7 +828,6 @@
   (define load-locs (save-load-context-load-locs context))
   (define all-expansion (save-load-context-all-expansion context))
   (define resolved-regs (save-load-context-resolved-regs context))
-  (define frame? (save-load-context-frame? context))
   (define alloca? (save-load-context-alloca? context))
 
   ;; 重写每个基本块
@@ -848,7 +839,7 @@
       (define new-block
         (expand-block block bb-val slot-table total-size sve-slots
                       first-save load-locs all-expansion resolved-regs
-                      frame? alloca? (save-load-context-frame-setup context) config))
+                      alloca? (save-load-context-frame-setup context) config))
       (intmap-set blocks bb-val new-block)))
 
   (struct-copy asm-function fn [blocks new-blocks]))
@@ -886,7 +877,7 @@
 ;; 展开单个基本块
 (define (expand-block block bb-val slot-table total-size sve-slots
                       first-save load-locs all-expansion resolved-regs
-                      frame? alloca? setup config)
+                      alloca? setup config)
   (define instructions (basic-block-instructions block))
 
   (define new-instructions
