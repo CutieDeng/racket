@@ -154,6 +154,72 @@ long    rkttls_output(rkttls *t, void *buf, size_t n);        /* 取走待发密
 2. badssl.com 的 expired、wrong.host、self-signed、untrusted-root 四类站点全部被拒绝。
 3. custodian 关闭时正在握手的连接：不泄漏内存，不留下未清零的 secret。验证方法：ASan 构建，加上 free 前检查 secret 已清零。
 
+**状态（2026-11-11）**：
+
+- **构建（需求 1）**：Unix/macOS 已完成，Windows 未做。
+  - `racket/src/rkttls/build.zuo` 产出 `librkttls.a`，`lib.zuo` 增加 `setup-rkttls`。
+  - `cs/c/build.zuo` 在三处链接 `librkttls.a`：主程序、Windows DLL、`libracketcs.a` 重打包。条件与 `librktcrypto.a` 相同（非 Windows），位置在它之前。
+  - `cs/c/boot.c` 在 `#ifndef WIN32` 下包含 `rkttls.h` 与 `rkttls.inc`。`rkttls.inc` 是 40 条 `Sforeign_symbol`，由 `make inc` 从头文件生成；`make inccheck` 检查它是否过期。
+  - 记录层内核：AArch64/Apple 用提交进仓库的 `src/rkttls_rec_asm.S`（rktasm 输出加目标守卫，`make asmcheck` 与生成器输出逐行比对）；其他目标用 `src/rkttls_rec.c`。构建 Racket 不再调用 rktasm。
+  - **已验证**：
+    - 本树 `make base` 通过，用时 4 分 23 秒。
+    - 新 racket 中 `(ffi-lib #f)` 解析 `rkttls_selftest`，调用返回 1。
+    - rkttls 源文件在 Racket 构建的 `-g -O2 -Wall` 下没有警告。
+    - `make rectest`：汇编内核与 C 版本比对 600002 次，0 处不一致。
+    - `make porttest`：只用 C 内核的库跑 loopback，握手、4 MiB 回显、close_notify 均通过。
+    - 本树产出的 `librktcrypto.a` 成为 Makefile 默认依赖后，全套 C 测试从干净目录重跑通过，UBSan 0 条，TSan 0 条。
+  - Windows：rkttls 不在 Windows 上构建。`rkttls-ffi.rkt` 在 `(ffi-lib #f)` 找不到符号时，读取环境变量 `PLT_RKTTLS_LIB` 指定的动态库。
+
+- **Racket 模块（需求 2）**：
+  - `collects/openssl/private/rkttls-ffi.rkt`：FFI 绑定。
+  - `collects/openssl/rkttls.rkt`：端口适配层，提供：
+    - `rkttls-client-context`：信任源可以是 `'system`、PEM 文件路径、PEM 字节或 DER 字节，都由 Racket 读取后交给 rkttls。
+    - `rkttls-server-context`。
+    - `rkttls-connect`、`rkttls-wrap-client`、`rkttls-wrap-server`，均返回输入端口和输出端口。
+    - `rkttls-abandon-port`：不发 close_notify，供 `net/http-client` 的 `#:ssl?` 列表形式使用。
+    - `rkttls-port-status`：取值 `'close-notify`、`'eof`、`'error`、`'closed-by-application`。
+    - `rkttls-port-info`：ALPN、套件、组、是否复用、错误码与告警。
+    - `exn:fail:rkttls`：`exn:fail:network` 的子类型，带 `code`、`alert-sent`、`alert-received`。
+
+- **实现方式（需求 3）**：
+  - 握手在调用线程完成，失败时抛 `exn:fail:rkttls`。
+  - 握手之后由三个 Racket 线程搬运数据：
+    - 读线程：TCP → `rkttls_input`/`rkttls_read` → 明文管道。
+    - 写线程：明文管道 → `rkttls_write` → 发送队列。
+    - 发送线程：发送队列 → TCP。
+  - 每段"rkttls 调用加取出密文"都在连接锁内执行，密文只进同一个发送队列，因此读线程产生的密文（KeyUpdate 回复、告警）与写线程的不会乱序。
+  - 发送队列不限长，持锁期间不会等网络。写线程在队列超过 256 KiB 时暂停取明文。
+  - 返回给应用的是 `make-pipe` 原生管道端口。没有自定义端口，也没有把 peek、progress-evt、commit 委托给内部 pipe。
+
+- **生命周期（需求 4）**：
+  - 每个连接用 `register-finalizer-and-custodian-shutdown` 注册。custodian 关闭时立即 `rkttls_free`，连接正常结束时由回收线程释放，对象不可达时由 finalizer 兜底。
+  - 所有 rkttls 调用都在原子模式内先确认引擎仍存在再执行，释放也在原子模式内，因此不会出现释放后使用。
+  - ctx 由 finalizer 释放。引擎的回调闭包持有 ctx 记录，ctx 一定晚于引擎释放。
+
+- **与需求 5 的偏差**：一个连接用三个 Racket 线程，而不是一个；FFI 调用仍同步执行，不使用 `#:blocking? #t`。
+
+- **验收**：
+  - `make racketports-net`（`test/racket-ports.rkt`）44 项通过：
+    - 4 MiB 双向同时回显，双向 close_notify。
+    - 同一 ctx 的第二个连接以票据复用。
+    - 对端不发 close_notify 直接断开：输入端 EOF，状态为 `'eof`。
+    - 主机名不符：`cert-hostname`，发出告警 42。
+    - CA 不在信任库：`cert-untrusted`，发出告警 48。
+    - 握手超时 0.3 s。
+    - custodian 在握手中、传输中关闭：引擎立即释放，活跃连接计数回到 0。每个用例的 custodian 关闭后活跃连接计数也为 0。
+    - 与 `openssl` 集合（rktcrypto 后端）的 TLS 1.3 服务端互通。
+    - 经 `net/http-client` GET openrouter.ai `/api/v1/videos/models`，返回 200。
+  - **原验收 1**：已完成。ai-video-generate 的 HTTP 层增加 `current-tls-backend`（`'openssl` 或 `'rkttls`，环境变量 `OVG_TLS_BACKEND`）。
+    - 标准 Racket 9.3.13 上：`raco test tests/` 81 项测试通过，rkttls 用例自动跳过；另 `private/retry.rkt` 的 test 子模块 10 项。
+    - 本树 racket 加 `OVG_TLS_BACKEND=rkttls`：`tests/` 88 项测试通过，其中 7 项经本地 HTTPS（rkttls 服务端）。本树是 base 构建，没有 rackunit 和 `raco test`，因此用 `PLTCOLLECTS` 指向树内 `pkgs/{rackunit-lib,testing-util-lib,compiler-lib}` 并以 `racket -l- compiler/commands/test` 运行，编译产物放在单独的 `PLTCOMPILEDROOTS`。这 7 项覆盖：Content-Length 响应、keep-alive 复用、chunked、以连接关闭定界且以 close_notify 结束的 body、无 close_notify 的截断检出、Content-Length 截断、证书不受信任。
+    - 经该项目 API 层取 `/videos/models`（不带 API key）：33 个模型，630 ms。对照：同一调用换成只信任测试 CA 的 rkttls context，在 connect 阶段失败，错误为 rkttls 的 "certificate chain not trusted"，说明请求确实经过 rkttls。
+  - **原验收 2**：不可行。badssl.com 最高只提供 TLS 1.2：2026-11-11 用 `openssl s_client -tls1_3` 连四个站点均收到告警 40，`-tls1_2` 可以连上。rkttls 只支持 TLS 1.3，拒绝发生在版本协商，不经过证书检查。证书检查改由本地用例（主机名、未信任 CA）和 `make negtest`（过期、路径、R6）覆盖；`make racketports-net` 仍检查四个站点都被拒绝。
+  - **原验收 3**：只完成功能部分。custodian 关闭时立即释放已验证；"不留下未清零的 secret"的 ASan 验证未做。
+
+- **过程中发现**：
+  - Racket CS 缺陷：对已满的 pipe 同步 `write-bytes-avail-evt`，会在 `racket/src/io/port/output-port.rkt:116` 的 `(replace-evt v self-evt)` 处抛契约错误（第二个参数应为过程）。在 Homebrew Racket 9.3.13 与本树上均复现。适配层改为同步端口本身来绕开。
+  - `openssl` 集合的服务端关闭端口时，rkttls 客户端得到的状态是 `'eof`，即没有收到 close_notify。原因未查。
+
 ### R3 从内存加载信任锚（P0，新增）
 
 **现状**：

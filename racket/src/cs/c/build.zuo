@@ -149,6 +149,14 @@
   (define librktcrypto.a (and rktcrypto?
                               (setup-rktcrypto (at-source "../../crypto") rktcrypto-dir config)))
 
+  ;; librkttls (TLS 1.3 on librktcrypto, racket/src/rkttls) is built
+  ;; wherever librktcrypto is; boot.c registers its entry points so that
+  ;; `(ffi-lib #f)` finds them (collects/openssl/private/rkttls-ffi.rkt).
+  (define rkttls? rktcrypto?)
+  (define rkttls-dir (at-dir "rkttls"))
+  (define librkttls.a (and rkttls?
+                           (setup-rkttls (at-source "../../rkttls") rkttls-dir config)))
+
   ;; Unlike librktcrypto, librktrandom builds everywhere: its C is
   ;; portable C99 (no __int128/__attribute__/__builtin_), so it is
   ;; linked in on all platforms, including Windows/MSVC.
@@ -207,6 +215,8 @@
                             (at-dir CS m "lz4/lib/liblz4.a")))
                   '()))
             (list librktio.a)
+            ;; librkttls before librktcrypto: static-library order for linkers that care
+            (if rkttls? (list librkttls.a) '())
             (if rktcrypto? (list librktcrypto.a) '())
             (if rktrandom? (list librktrandom.a) '())
             pbchunk-objs))
@@ -661,6 +671,7 @@
                    (c-compile libracketcsxxx_RAW.dll
                               (append (map target->path boot-objs)
                                       (list libres.o (target->path librktio.a))
+                                      (if rkttls? (list (target->path librkttls.a)) '())
                                       (if rktcrypto? (list (target->path librktcrypto.a)) '())
                                       (if rktrandom? (list (target->path librktrandom.a)) '())
                                       (if msvc?
@@ -690,6 +701,8 @@
        [:target ,boot.o (,(at-source "boot.c")
                          ,(at-source "../../rktio/rktio.inc")
                          ,(at-source "../../crypto/rktcrypto.inc")
+                         ,(at-source "../../rkttls/rkttls.inc")
+                         ,(at-source "../../rkttls/include/rkttls.h")
                          ,(at-source "../../random/rktrandom.inc")
                          ,(at-source "../../start/self_exe.inc")
                          ,(at-source "../../ChezScheme/c/self-exe.c")
@@ -706,6 +719,8 @@
                                                              (at-dir CS m "boot" m)
                                                              (at-source "../../rktio")
                                                              (at-source "../../crypto")
+                                                             (at-source "../../rkttls")
+                                                             (at-source "../../rkttls/include")
                                                              (at-source "../../random")
                                                              rktio-dir)])
                                 config)))]
@@ -1020,6 +1035,8 @@
          (when (equal? (lookup 'LZ4_LIB) "")
            (unpack-lib (at-dir CS m "lz4/lib/liblz4.a")))
          (unpack-lib (target->path librktio.a))
+         (when rkttls?
+           (unpack-lib (target->path librkttls.a)))
          (when rktcrypto?
            (unpack-lib (target->path librktcrypto.a)))
          (when rktrandom?

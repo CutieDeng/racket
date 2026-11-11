@@ -1,8 +1,10 @@
 # rkttls — 基于 rktcrypto 的 TLS 1.3 连接层
 
 > **位置**：自 2026-11-08 起位于 racket 树 `racket/src/rkttls`（与 `crypto`、`rktasm` 平级），开发分支 `feat/rkttls`。
-> 并入前的独立版本原样归档在分支 `backup/rkttls-v2-2026-11-08`。与 rktasm 相同，目前**不在 Racket 构建图中**：
-> 它链接本树 Racket 构建产出的 `librktcrypto.a`，构建时调用本树的 rktasm。
+> 并入前的独立版本原样归档在分支 `backup/rkttls-v2-2026-11-08`。自 2026-11-11 起**在 Racket 构建图中**（`build.zuo`）：
+> `librkttls.a` 与 `librktcrypto.a` 一起静态链接进 Racket（非 Windows），`(ffi-lib #f)` 可解析 `rkttls_*`；
+> Racket 侧端口接口为 `openssl/rkttls`（`collects/openssl/rkttls.rkt`）。本目录的 Makefile 仍可单独构建与测试，
+> 链接本树 Racket 构建产出的 `librktcrypto.a`；只有 `make asmcheck` 需要 rktasm。
 
 把 Racket 分支里 `racket/src/crypto`（rktcrypto，C99 + rktasm 生成的 AArch64 内核）已有的 TLS 1.3 **原语**
 ——密钥调度、流量密钥、Finished、AEAD 记录封/解、X25519、P-256/384/521、ECDSA/RSA-PSS、SHA-2——
@@ -97,6 +99,12 @@ make tsantest   # ThreadSanitizer 构建，8 线程共享 ctx 并发握手与收
 make sigpipetest # 对端关闭后写入必须返回错误而不是被 SIGPIPE 杀死（test/sigpipe.c）
 make engtest    # 引擎模式，两端经内存传输，握手阶段逐字节投递，并检查 WANT_READ/WANT_WRITE 约定（test/engine.c）
 make racketsmoke # 联网：Racket 经 FFI 加载 librkttls.dylib 驱动引擎模式访问 openrouter.ai（test/racket-engine.rkt）
+make rectest    # 记录层汇编内核与 C 版本逐项比对（test/rec.c）
+make porttest   # 只用 C 内核（非 AArch64/Apple 目标的构建方式）的库跑 loopback
+make asmcheck   # src/rkttls_rec_asm.S 与 rktasm 生成结果一致（需要 PATH 上的 racket）
+make inc / inccheck # 由 include/rkttls.h 生成 / 检查 rkttls.inc（boot.c 注册的 FFI 入口）
+make racketports     # 本树 racket 运行 test/racket-ports.rkt：openssl/rkttls 端口适配层
+make racketports-net # 同上，另加 badssl.com 拒绝与经 net/http-client 的公网 GET
 ```
 
 ## 实现中确认的事实

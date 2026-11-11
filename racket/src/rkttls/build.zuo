@@ -1,0 +1,71 @@
+#lang zuo
+(require "../lib.zuo")
+
+(provide-targets targets-at)
+
+;; Builds "librkttls", the TLS 1.3 connection layer on librktcrypto
+;; (see README.md). Like rktcrypto: plain C, no configure step. The
+;; record-layer kernels come from "src/rkttls_rec_asm.S" on AArch64/Apple
+;; and from "src/rkttls_rec.c" elsewhere; each compiles to nothing on
+;; the targets the other covers. Not built for Windows (it needs
+;; rktcrypto, POSIX sockets, and pthreads).
+
+(define (targets-at at-dir [vars (hash)])
+  (define msvc? (eq? 'windows (hash-ref (runtime-env) 'toolchain-type)))
+
+  (define config (let ([Makefile (at-dir "Makefile")])
+                   (if (file-exists? Makefile)
+                       (config-file->hash Makefile vars)
+                       vars)))
+  (define (lookup key) (hash-ref config key #f))
+
+  (define lto (or (lookup 'LTO) (if msvc? "obj" "o")))
+  (define lta (or (lookup 'LTA) (if msvc? "lib" "a")))
+
+  (define headers
+    (list (at-source "include/rkttls.h")
+          (at-source "src/rkttls_x509.h")
+          (at-source "src/rkttls_alloc.h")
+          (at-source "../crypto/rktcrypto.h")))
+
+  (define src-names
+    '("src/rkttls.c"
+      "src/rkttls_x509.c"
+      "src/rkttls_rec.c"
+      "src/rkttls_rec_asm.S"))
+  (define objs
+    (map (lambda (name)
+           (at-dir (path-replace-extension (file-name-from-path name) (~a "." lto))))
+         src-names))
+
+  (define librkttls.a (at-dir (~a "librkttls." lta)))
+
+  (make-targets
+   `([:target default_rkttls (,librkttls.a) ,void]
+
+     [:target ,librkttls.a ,objs
+              ,(lambda (path token)
+                 (c-ar path
+                       objs
+                       (let ([ar (hash-ref config 'STATIC_AR #f)])
+                         (if ar
+                             (hash-set config 'AR (shell-subst ar config))
+                             (shell-subst-value config 'AR)))))]
+
+     ,@(map (lambda (name obj)
+              (let ([src (at-source name)])
+                `[:target ,obj (,src ,@headers)
+                          ,(lambda (path token)
+                             (c-compile obj src (config-include config
+                                                                (at-source "include")
+                                                                (at-source "src")
+                                                                (at-source "../crypto"))))]))
+            src-names
+            objs)
+
+     [:target clean ()
+              ,(lambda (token)
+                 (map rm* objs)
+                 (rm* librkttls.a))]
+
+     [:db-dir ,(at-dir ".")])))

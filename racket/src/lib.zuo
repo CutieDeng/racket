@@ -32,6 +32,7 @@
 
          setup-rktio
          setup-rktcrypto
+         setup-rkttls
          setup-rktrandom
          setup-boot
          racket-version
@@ -357,6 +358,18 @@
      config))
   (find-target (~a "librktcrypto." (if msvc? "lib" (hash-ref config 'LTA "a")))
                crypto-targets))
+
+;; Like rktcrypto: plain C, no configure step; links against librktcrypto.
+(define (setup-rkttls tls-src-dir tls-dir config)
+  (define msvc? (eq? 'windows (hash-ref (runtime-env) 'toolchain-type)))
+  (mkdir-p tls-dir)
+  (define tls-targets
+    ((dynamic-require (build-path tls-src-dir "build.zuo")
+                      'targets-at)
+     (make-at-dir tls-dir)
+     config))
+  (find-target (~a "librkttls." (if msvc? "lib" (hash-ref config 'LTA "a")))
+               tls-targets))
 
 ;; Like rktcrypto: plain C99, no configure step.
 (define (setup-rktrandom random-src-dir random-dir config)

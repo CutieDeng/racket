@@ -11,7 +11,10 @@ CERTS    ?= test/certs
 OPENSSL  ?= /opt/homebrew/opt/openssl@3/bin/openssl
 
 LIB  := $(B)/librkttls.a
-OBJS := $(B)/rkttls.o $(B)/rkttls_x509.o $(B)/rkttls_rec.o
+# record-layer kernels: assembled on AArch64/Apple (rkttls_rec_asm.S), C elsewhere (rkttls_rec.c);
+# each file compiles to nothing on the targets the other one covers
+REC  := $(B)/rkttls_rec.o $(B)/rkttls_rec_asm.o
+OBJS := $(B)/rkttls.o $(B)/rkttls_x509.o $(REC)
 
 all: $(LIB) $(B)/selftest $(B)/loopback $(B)/tlscat $(B)/tlsserve
 
@@ -19,9 +22,7 @@ $(B):
 	mkdir -p $(B)
 $(B)/%.o: src/%.c include/rkttls.h src/rkttls_x509.h src/rkttls_alloc.h | $(B)
 	$(CC) $(CFLAGS) -c $< -o $@
-$(B)/%.s: asm/%.asm | $(B)
-	./rktasm.sh $< $@
-$(B)/%.o: $(B)/%.s
+$(B)/rkttls_rec_asm.o: src/rkttls_rec_asm.S | $(B)
 	$(CC) -c $< -o $@
 $(LIB): $(OBJS)
 	ar rcs $@ $^
@@ -41,7 +42,7 @@ $(FI):
 	mkdir -p $(FI)
 $(FI)/rkttls.o $(FI)/rkttls_x509.o: $(FI)/%.o: src/%.c include/rkttls.h src/rkttls_x509.h src/rkttls_alloc.h | $(FI)
 	$(CC) $(CFLAGS) $(FIFLAGS) -c $< -o $@
-$(FI)/librkttls.a: $(FI)/rkttls.o $(FI)/rkttls_x509.o $(B)/rkttls_rec.o
+$(FI)/librkttls.a: $(FI)/rkttls.o $(FI)/rkttls_x509.o $(REC)
 	ar rcs $@ $^
 $(B)/faultinject: test/faultinject.c $(FI)/librkttls.a $(RKTC_LIB)
 	$(CC) $(CFLAGS) $(FIFLAGS) $< $(FI)/librkttls.a $(RKTC_LIB) -o $@
@@ -55,7 +56,7 @@ $(NEG):
 	mkdir -p $(NEG)
 $(NEG)/rkttls.o $(NEG)/rkttls_x509.o: $(NEG)/%.o: src/%.c include/rkttls.h src/rkttls_x509.h src/rkttls_alloc.h | $(NEG)
 	$(CC) $(CFLAGS) $(NEGFLAGS) -c $< -o $@
-$(NEG)/librkttls.a: $(NEG)/rkttls.o $(NEG)/rkttls_x509.o $(B)/rkttls_rec.o
+$(NEG)/librkttls.a: $(NEG)/rkttls.o $(NEG)/rkttls_x509.o $(REC)
 	ar rcs $@ $^
 $(B)/negative: test/negative.c $(NEG)/librkttls.a $(RKTC_LIB)
 	$(CC) $(CFLAGS) $(NEGFLAGS) $< $(NEG)/librkttls.a $(RKTC_LIB) -o $@
@@ -71,7 +72,7 @@ $(TSAN):
 	mkdir -p $(TSAN)
 $(TSAN)/rkttls.o $(TSAN)/rkttls_x509.o: $(TSAN)/%.o: src/%.c include/rkttls.h src/rkttls_x509.h src/rkttls_alloc.h | $(TSAN)
 	$(CC) $(CFLAGS) $(TSANFLAGS) -c $< -o $@
-$(TSAN)/librkttls.a: $(TSAN)/rkttls.o $(TSAN)/rkttls_x509.o $(B)/rkttls_rec.o
+$(TSAN)/librkttls.a: $(TSAN)/rkttls.o $(TSAN)/rkttls_x509.o $(REC)
 	ar rcs $@ $^
 $(B)/threads: test/threads.c $(TSAN)/librkttls.a $(RKTC_LIB)
 	$(CC) $(CFLAGS) $(TSANFLAGS) $< $(TSAN)/librkttls.a $(RKTC_LIB) -o $@
@@ -95,9 +96,47 @@ SMOKEHOST ?= openrouter.ai
 SMOKEPATH ?= /api/v1/videos/models
 racketsmoke: $(B)/librkttls.dylib
 	$(RACKET) test/racket-engine.rkt $(B)/librkttls.dylib keychain $(SMOKEHOST) $(SMOKEPATH)
+# the assembled kernels against the portable C versions
+$(B)/rec: test/rec.c src/rkttls_rec.c $(B)/rkttls_rec_asm.o
+	$(CC) $(CFLAGS) -DRKTTLS_REC_PORTABLE_NAMES test/rec.c src/rkttls_rec.c $(B)/rkttls_rec_asm.o -o $@
+rectest: $(B)/rec
+	./$(B)/rec
+# the library with the C kernels only (what targets other than AArch64/Apple build), through loopback
+PORT := $(B)/portable
+$(PORT):
+	mkdir -p $(PORT)
+$(PORT)/%.o: src/%.c include/rkttls.h src/rkttls_x509.h src/rkttls_alloc.h | $(PORT)
+	$(CC) $(CFLAGS) -DRKTTLS_REC_C -c $< -o $@
+$(PORT)/librkttls.a: $(PORT)/rkttls.o $(PORT)/rkttls_x509.o $(PORT)/rkttls_rec.o
+	ar rcs $@ $^
+$(PORT)/loopback: test/loopback.c $(PORT)/librkttls.a $(RKTC_LIB)
+	$(CC) $(CFLAGS) $< $(PORT)/librkttls.a $(RKTC_LIB) -o $@
+porttest: $(PORT)/loopback
+	./$(PORT)/loopback $(CERTS)/server.crt $(CERTS)/server.key $(CERTS)/ca.crt
+# src/rkttls_rec_asm.S is the generator output (rktasm, needs racket on PATH) inside a target guard
+asmcheck: | $(B)
+	./rktasm.sh asm/rkttls_rec.asm $(B)/rkttls_rec.s
+	grep -v '^;' $(B)/rkttls_rec.s > $(B)/rec.generated
+	sed -n '/^#if /,/^#endif/p' src/rkttls_rec_asm.S | sed '1d;$$d' > $(B)/rec.committed
+	diff $(B)/rec.generated $(B)/rec.committed
+# rkttls.inc: Sforeign_symbol entries for every function in include/rkttls.h, included by
+# cs/c/boot.c so that (ffi-lib #f) finds them in the racket executable; committed, regenerate after
+# changing the header (`make inccheck` fails when it is stale)
+INCGEN := perl -ne 'print "Sforeign_symbol(\"$$1\", (void *)$$1);\n" if /^[A-Za-z].*?\b(rkttls_[a-z0-9_]+)\s*\(/'
+inc:
+	{ echo '/* Generated from include/rkttls.h by `make inc` in racket/src/rkttls; do not edit */'; $(INCGEN) include/rkttls.h; } > rkttls.inc
+inccheck: | $(B)
+	{ echo '/* Generated from include/rkttls.h by `make inc` in racket/src/rkttls; do not edit */'; $(INCGEN) include/rkttls.h; } > $(B)/rkttls.inc
+	diff $(B)/rkttls.inc rkttls.inc
+# Racket ports over rkttls (collects/openssl/rkttls.rkt), run by the racket built from this tree, which
+# links librkttls in; racketports-net adds badssl.com refusals and an HTTP GET (network access)
+RKT_INTREE ?= $(RKT)/bin/racket
+racketports:
+	$(RKT_INTREE) test/racket-ports.rkt $(CERTS)
+racketports-net:
+	$(RKT_INTREE) test/racket-ports.rkt $(CERTS) --network $(SMOKEHOST) $(SMOKEPATH)
 interop: all
 	./test/interop.sh
 clean:
 	rm -rf $(B)
-.PRECIOUS: $(B)/%.s
-.PHONY: all test interop faulttest negtest tsantest sigpipetest engtest racketsmoke clean
+.PHONY: all test interop faulttest negtest tsantest sigpipetest engtest rectest porttest asmcheck inc inccheck racketsmoke racketports racketports-net clean

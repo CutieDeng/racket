@@ -1,0 +1,552 @@
+#lang racket/base
+
+;; Racket ports over rkttls (racket/src/rkttls), TLS 1.3 in C.
+;;
+;; `rkttls-connect` / `rkttls-wrap-client` run the handshake in the calling
+;; thread and raise `exn:fail:rkttls` when it fails; no application data has
+;; been sent then (rkttls contract C1). Afterwards the connection is a pair of
+;; plain pipe ports moved by three threads:
+;;
+;;   reader:  TCP in -> rkttls_input / rkttls_read -> plaintext pipe -> app input port
+;;   writer:  app output port -> plaintext pipe -> rkttls_write -> wire pipe
+;;   sender:  wire pipe -> TCP out
+;;
+;; Every sequence of rkttls calls plus the copy of its output into the wire
+;; pipe holds the connection's lock, so ciphertext produced by the reader
+;; (KeyUpdate replies, alerts) and by the writer cannot be reordered. The wire
+;; pipe is unbounded so that holding the lock never waits on the network; the
+;; writer stops taking plaintext while more than `wire-limit` bytes are
+;; queued there.
+;;
+;; End of the input port: the peer sent close_notify, or the transport ended
+;; without it, or the connection failed. `rkttls-port-status` tells them apart
+;; ('close-notify, 'eof, 'error); a protocol without its own length framing
+;; must treat 'eof as a possible truncation (RFC 8446 section 6.1).
+;; Closing the output port sends close_notify and then closes the TCP write
+;; side; `rkttls-abandon-port` closes it without either (the TCP connection is
+;; then closed once the input side has ended).
+;;
+;; The C connection is freed when the connection ends, when the custodian that
+;; was current at connect time shuts down (its threads and TCP ports go with
+;; it), or by a finalizer.
+
+(require racket/tcp
+         ffi/unsafe
+         ffi/unsafe/atomic
+         ffi/unsafe/custodian
+         "private/rkttls-ffi.rkt")
+
+(provide rkttls-available?
+         rkttls-client-context
+         rkttls-server-context
+         rkttls-context?
+         rkttls-context-trust-count
+         rkttls-context-trust-skipped
+         rkttls-default-client-context
+         rkttls-connect
+         rkttls-wrap-client
+         rkttls-wrap-server
+         rkttls-abandon-port
+         rkttls-port?
+         rkttls-port-status
+         rkttls-port-info
+         rkttls-system-trust-pem
+         rkttls-live-connection-count
+         (struct-out exn:fail:rkttls))
+
+;; code: an RKTTLS_E_* name ('cert-untrusted, 'peer-alert, 'io, ...) or 'timeout;
+;; alert-sent / alert-received: TLS alert descriptions, #f when none
+(struct exn:fail:rkttls exn:fail:network (code alert-sent alert-received))
+
+(define (raise-tls who code fmt . args)
+  (raise (exn:fail:rkttls (string-append (symbol->string who) ": " (apply format fmt args))
+                          (current-continuation-marks)
+                          code #f #f)))
+
+;; ---- contexts
+
+;; The C context is freed by a finalizer; each connection's engine finalizer
+;; refers to its context record, which keeps the context alive until every
+;; engine made from it has been freed.
+(struct rkttls-context (ptr role))
+
+(define (context-ptr who ctx)
+  (unless (rkttls-context? ctx) (raise-argument-error who "rkttls-context?" ctx))
+  (rkttls-context-ptr ctx))
+
+(define (make-context who ptr role)
+  (unless ptr (raise-tls who 'nomem "cannot create a context"))
+  (define err (rkttls_ctx_error ptr))
+  (when err
+    (rkttls_ctx_free ptr)
+    (raise-tls who 'internal "~a" err))
+  (define ctx (rkttls-context ptr role))
+  (register-finalizer ctx (lambda (c) (rkttls_ctx_free (rkttls-context-ptr c))))
+  ctx)
+
+(define (check-available who)
+  (unless rkttls-available?
+    (raise (exn:fail:unsupported (format "~a: librkttls is not available in this Racket" who)
+                                 (current-continuation-marks)))))
+
+(define (alpn->string who alpn)
+  (unless (and (list? alpn) (andmap string? alpn))
+    (raise-argument-error who "(listof string?)" alpn))
+  (if (null? alpn)
+      #f
+      (apply string-append (car alpn) (map (lambda (p) (string-append "," p)) (cdr alpn)))))
+
+;; System trust anchors as PEM bytes, from the same places as the `openssl`
+;; library's default verify sources: the macOS system roots keychain, or the
+;; first CA bundle file that exists. Cached for ten minutes.
+(define system-trust-cache #f)    ; (cons loaded-at-ms pem) or #f
+(define (rkttls-system-trust-pem)
+  (define now (current-inexact-milliseconds))
+  (cond
+    [(and system-trust-cache (< (- now (car system-trust-cache)) 600000))
+     (cdr system-trust-cache)]
+    [else
+     (define pem
+       (case (system-type 'os*)
+         [(macosx)
+          (define-values (sp out in err)
+            (subprocess #f #f #f "/usr/bin/security" "find-certificate" "-a" "-p"
+                        "/System/Library/Keychains/SystemRootCertificates.keychain"))
+          (close-output-port in)
+          (define drain-err (thread (lambda () (let loop () (unless (eof-object? (read-bytes 4096 err)) (loop))))))
+          (define bs (let ([o (open-output-bytes)])
+                       (let loop ()
+                         (define b (read-bytes 65536 out))
+                         (unless (eof-object? b) (write-bytes b o) (loop)))
+                       (get-output-bytes o)))
+          (thread-wait drain-err)
+          (close-input-port out) (close-input-port err)
+          (subprocess-wait sp)
+          bs]
+         [else
+          (define f (for/first ([p (in-list '("/etc/ssl/certs/ca-certificates.crt"
+                                              "/etc/pki/tls/certs/ca-bundle.crt"
+                                              "/etc/ssl/cert.pem"))]
+                                #:when (file-exists? p))
+                      p))
+          (if f (call-with-input-file f (lambda (i) (read-bytes (file-size f) i))) #"")]))
+     (set! system-trust-cache (cons now pem))
+     pem]))
+
+;; trust: a list of sources, each 'system, a path of a PEM file, (list 'pem bytes)
+;; or (list 'der bytes). Racket reads the files; rkttls is handed bytes.
+(define (rkttls-client-context #:trust [trust '(system)]
+                               #:verify? [verify? #t]
+                               #:alpn [alpn '()]
+                               #:tickets? [tickets? #t])
+  (define who 'rkttls-client-context)
+  (check-available who)
+  (define ctx (make-context who (rkttls_ctx_new_client #f (if verify? 1 0) (alpn->string who alpn)) 'client))
+  (define ptr (rkttls-context-ptr ctx))
+  (define (add-pem! bs)
+    (when (< (rkttls_ctx_add_trust_pem ptr bs (bytes-length bs)) 0)
+      (raise-tls who 'internal "cannot add trust anchors: ~a" (or (rkttls_ctx_error ptr) "refused"))))
+  (when verify?
+    (for ([src (in-list trust)])
+      (cond
+        [(eq? src 'system) (add-pem! (rkttls-system-trust-pem))]
+        [(path-string? src) (add-pem! (call-with-input-file src (lambda (i) (read-bytes (file-size src) i))))]
+        [(and (list? src) (= 2 (length src)) (eq? 'pem (car src)) (bytes? (cadr src))) (add-pem! (cadr src))]
+        [(and (list? src) (= 2 (length src)) (eq? 'der (car src)) (bytes? (cadr src)))
+         (define bs (cadr src))
+         (when (< (rkttls_ctx_add_trust_der ptr bs (bytes-length bs)) 0)
+           (raise-tls who 'internal "cannot add a trust anchor: ~a" (or (rkttls_ctx_error ptr) "refused")))]
+        [else (raise-argument-error who "(listof (or/c 'system path-string? (list/c 'pem bytes?) (list/c 'der bytes?)))" trust)])))
+  (unless tickets? (rkttls_ctx_set_tickets ptr 0))
+  ctx)
+
+(define (rkttls-server-context cert-chain-pem-path key-pem-path #:alpn [alpn '()])
+  (define who 'rkttls-server-context)
+  (check-available who)
+  (make-context who (rkttls_ctx_new_server cert-chain-pem-path key-pem-path (alpn->string who alpn)) 'server))
+
+(define (rkttls-context-trust-count ctx) (rkttls_ctx_trust_count (context-ptr 'rkttls-context-trust-count ctx)))
+(define (rkttls-context-trust-skipped ctx) (rkttls_ctx_trust_skipped (context-ptr 'rkttls-context-trust-skipped ctx)))
+
+;; One shared client context with the system roots and ALPN http/1.1; sharing it
+;; lets connections resume sessions with tickets from earlier ones.
+(define default-client-context #f)
+(define default-lock (make-semaphore 1))
+(define (rkttls-default-client-context)
+  (call-with-semaphore default-lock
+                       (lambda ()
+                         (unless default-client-context
+                           (set! default-client-context (rkttls-client-context #:alpn '("http/1.1"))))
+                         default-client-context)))
+
+;; ---- connections
+
+(define read-limit 65536)     ; plaintext buffered for the application's input port
+(define write-limit 65536)    ; plaintext the application may write ahead of encryption
+(define wire-limit 262144)    ; ciphertext queued for the sender before the writer pauses
+(define chunk 16384)
+
+(struct conn (ctx
+              [engine #:mutable]          ; cpointer, #f once freed
+              lock
+              [status #:mutable]          ; 'open 'close-notify 'eof 'error 'closed-by-application
+              [error #:mutable]           ; message string or #f
+              [code #:mutable]            ; error-code symbol or #f
+              [alert-sent #:mutable]
+              [alert-received #:mutable]
+              [abandoned? #:mutable]
+              [unregister #:mutable]      ; drops the custodian registration, or #f
+              info))                      ; hash from the handshake
+
+(define port->conn (make-weak-hasheq))
+
+;; connections whose engine has not been freed yet (for tests)
+(define live-connections 0)
+(define (rkttls-live-connection-count) live-connections)
+
+(define (locked c thunk) (call-with-semaphore (conn-lock c) thunk))
+
+;; Every rkttls call on a connection runs inside `with-engine`, in atomic mode:
+;; a custodian shutdown frees the engine (also in atomic mode), so it cannot
+;; happen between the check and the call. The body makes FFI calls only, no
+;; port operations; it yields `default` once the engine is gone.
+(define-syntax-rule (with-engine c t default body ...)
+  (begin
+    (start-atomic)
+    (let* ([t (conn-engine c)]
+           [r (if t (let () body ...) default)])
+      (end-atomic)
+      r)))
+
+(define (free-engine!/atomic c)
+  (define t (conn-engine c))
+  (when t
+    (set-conn-engine! c #f)
+    (set! live-connections (sub1 live-connections))
+    (rkttls_free t)))
+
+(define (free-engine! c)
+  (call-as-atomic (lambda () (free-engine!/atomic c)))
+  (define unregister (conn-unregister c))
+  (when unregister
+    (set-conn-unregister! c #f)
+    (unregister c)))
+
+;; move all queued ciphertext out of the engine; `put` receives (bytes start end)
+(define (drain! c buf put)
+  (let loop ()
+    (define k (with-engine c t 0 (rkttls_output t buf (bytes-length buf))))
+    (when (> k 0)
+      (put buf 0 k)
+      (loop))))
+
+(define (record-error! c)
+  (when (eq? (conn-status c) 'open)
+    (set-conn-status! c 'error))
+  (unless (conn-error c)
+    (define v (with-engine c t #f
+                (vector (rkttls_error_string t) (rkttls_error_code t)
+                        (rkttls_alert_sent t) (rkttls_alert_received t))))
+    (cond
+      [v
+       (set-conn-error! c (vector-ref v 0))
+       (set-conn-code! c (error-code->symbol (vector-ref v 1)))
+       (set-conn-alert-sent! c (and (>= (vector-ref v 2) 0) (vector-ref v 2)))
+       (set-conn-alert-received! c (and (>= (vector-ref v 3) 0) (vector-ref v 3)))]
+      [else
+       (set-conn-error! c "the connection was shut down")
+       (set-conn-code! c 'internal)])))
+
+(define (handshake-exn who c host)
+  (exn:fail:rkttls (format "~a: TLS handshake~a failed: ~a" who
+                           (if host (format " with ~a" host) "")
+                           (conn-error c))
+                   (current-continuation-marks)
+                   (conn-code c) (conn-alert-sent c) (conn-alert-received c)))
+
+;; Client side over existing ports. server-name: SNI, certificate name check and
+;; ticket cache key. timeout: seconds for the handshake, or #f.
+(define (rkttls-wrap-client tcp-in tcp-out
+                            #:context [ctx (rkttls-default-client-context)]
+                            #:server-name [server-name #f]
+                            #:timeout [timeout #f]
+                            #:close-on-fail? [close-on-fail? #t])
+  (define who 'rkttls-wrap-client)
+  (check-available who)
+  (define ptr (context-ptr who ctx))
+  (unless (eq? 'client (rkttls-context-role ctx)) (raise-argument-error who "a client context" ctx))
+  (start who ctx (lambda () (rkttls_new_engine ptr server-name)) tcp-in tcp-out server-name timeout close-on-fail?))
+
+(define (rkttls-wrap-server tcp-in tcp-out
+                            #:context ctx
+                            #:timeout [timeout #f]
+                            #:close-on-fail? [close-on-fail? #t])
+  (define who 'rkttls-wrap-server)
+  (check-available who)
+  (define ptr (context-ptr who ctx))
+  (unless (eq? 'server (rkttls-context-role ctx)) (raise-argument-error who "a server context" ctx))
+  (start who ctx (lambda () (rkttls_new_engine ptr #f)) tcp-in tcp-out #f timeout close-on-fail?))
+
+(define (rkttls-connect host port
+                        #:context [ctx (rkttls-default-client-context)]
+                        #:server-name [server-name host]
+                        #:timeout [timeout #f])
+  (check-available 'rkttls-connect)
+  (define-values (in out) (tcp-connect host port))
+  (rkttls-wrap-client in out #:context ctx #:server-name server-name #:timeout timeout))
+
+(define (start who ctx new-engine tcp-in tcp-out host timeout close-on-fail?)
+  (define c (conn ctx #f (make-semaphore 1) 'open #f #f #f #f #f #f (make-hasheq)))
+  ;; the engine is freed when the current custodian shuts down, or when `c` becomes
+  ;; unreachable, or when the connection ends; the callback refers to `ctx`, so the
+  ;; context outlives the engine
+  (call-as-atomic
+   (lambda ()
+     (define t (new-engine))
+     (when t
+       (set-conn-engine! c t)
+       (set! live-connections (add1 live-connections))
+       (register-finalizer-and-custodian-shutdown
+        c (lambda (c) (free-engine!/atomic c) (void ctx))
+        #:custodian-available (lambda (unregister) (set-conn-unregister! c unregister))))))
+  (unless (conn-engine c) (raise-tls who 'nomem "cannot create a connection"))
+  (define obuf (make-bytes chunk))
+  (define ibuf (make-bytes chunk))
+  (define deadline (and timeout (+ (current-inexact-milliseconds) (* 1000 timeout))))
+  (define (where) (if host (format " with ~a" host) ""))
+  (define (fail! e)
+    (when close-on-fail?
+      (close-input-port tcp-in)
+      (with-handlers ([exn:fail? void]) (close-output-port tcp-out)))
+    (free-engine! c)
+    (raise e))
+  (define (put-tcp bs s e) (write-bytes bs tcp-out s e))
+  ;; handshake in this thread; pending = bytes read from TCP that the engine has not taken
+  (define pending
+    (with-handlers ([exn:fail:rkttls? fail!]
+                    [exn:fail:network? (lambda (e)
+                                         (set-conn-status! c 'error)
+                                         (fail! (exn:fail:rkttls (format "~a: TLS handshake~a failed: ~a" who (where) (exn-message e))
+                                                                 (current-continuation-marks) 'io #f #f)))])
+      (let loop ([pending #""])
+        (define r (with-engine c t RKTTLS_ERROR (rkttls_handshake t)))
+        (drain! c obuf put-tcp)
+        (flush-output tcp-out)
+        (cond
+          [(= r RKTTLS_OK) pending]
+          [(= r RKTTLS_WANT_WRITE) (loop pending)]
+          [(= r RKTTLS_WANT_READ)
+           (define more
+             (cond
+               [(positive? (bytes-length pending)) pending]
+               [else
+                (define left (and deadline (/ (max 0 (- deadline (current-inexact-milliseconds))) 1000.0)))
+                (unless (sync/timeout left tcp-in)
+                  (raise (exn:fail:rkttls (format "~a: TLS handshake~a timed out after ~a s" who (where) timeout)
+                                          (current-continuation-marks) 'timeout #f #f)))
+                (define k (read-bytes-avail!* ibuf tcp-in))
+                (cond
+                  [(eof-object? k) (with-engine c t (void) (rkttls_input_eof t)) #""]
+                  [else (subbytes ibuf 0 k)])]))
+           (cond
+             [(zero? (bytes-length more)) (loop more)]
+             [else
+              (define taken (with-engine c t -1 (rkttls_input t more (bytes-length more))))
+              (loop (if (< taken 0) #"" (subbytes more taken)))])]   ; after -1, the next call reports the error
+          [else
+           (record-error! c)
+           (raise (handshake-exn who c host))]))))
+  (define info
+    (with-engine c t #f
+      (list (rkttls_alpn_selected t) (rkttls_cipher_name t) (rkttls_group_name t)
+            (= 1 (rkttls_resumed t)) (= 1 (rkttls_hrr t)))))
+  (when info
+    (for ([k (in-list '(alpn cipher group resumed? hello-retry?))]
+          [v (in-list info)])
+      (hash-set! (conn-info c) k (if (equal? v "") #f v))))
+  (run c tcp-in tcp-out pending))
+
+(define (run c tcp-in tcp-out pending0)
+  (define-values (app-in plain-out) (make-pipe read-limit))
+  (define-values (plain-in app-out) (make-pipe write-limit))
+  (define-values (wire-in wire-out) (make-pipe))
+  (define app-in-closed (port-closed-evt app-in))
+  (define drained (make-semaphore 0))     ; sender -> writer: the wire pipe dropped below wire-limit
+  (define drain-wanted? #f)
+  (define wire-closed? #f)
+  (define abandon-wire? #f)
+  (define (put-wire bs s e) (write-bytes bs wire-out s e))
+  (define (close-wire! abandon?)          ; called with the lock held
+    (unless wire-closed?
+      (set! wire-closed? #t)
+      (set! abandon-wire? abandon?)
+      (close-output-port wire-out)))
+
+  ;; reader: TCP -> engine -> app input port
+  (define reader
+    (thread
+     (lambda ()
+       (define rbuf (make-bytes chunk))
+       (define ibuf (make-bytes chunk))
+       (define obuf (make-bytes chunk))
+       (define (deliver! k)                ; #f when the application closed its input port
+         ;; waits on the port itself, not on `write-bytes-avail-evt`: in Racket CS (through
+         ;; at least 9.3) a write evt on a full pipe raises a contract error in `replace-evt`
+         (let loop ([s 0])
+           (cond
+             [(= s k) #t]
+             [(eq? (sync plain-out app-in-closed) app-in-closed) #f]
+             [else (loop (+ s (or (write-bytes-avail* rbuf plain-out s k) 0)))])))
+       (define (finish! status)
+         (locked c (lambda ()
+                     (when (eq? (conn-status c) 'open) (set-conn-status! c status))
+                     (when (eq? status 'error)
+                       (close-wire! #f))))
+         (close-output-port plain-out)
+         (close-input-port tcp-in))
+       (let loop ([pending pending0])
+         (define r
+           (locked c (lambda ()
+                       (define r (with-engine c t RKTTLS_ERROR (rkttls_read t rbuf chunk)))
+                       (drain! c obuf put-wire)
+                       (when (= r RKTTLS_ERROR) (record-error! c))
+                       r)))
+         (cond
+           [(> r 0) (if (deliver! r) (loop pending) (finish! 'closed-by-application))]
+           [(= r RKTTLS_WANT_WRITE) (loop pending)]
+           [(= r RKTTLS_WANT_READ)
+            (define more
+              (cond
+                [(positive? (bytes-length pending)) pending]
+                [(eq? (sync tcp-in app-in-closed) app-in-closed) #f]
+                [else
+                 (define k (with-handlers ([exn:fail:network? (lambda (e) eof)])
+                             (read-bytes-avail!* ibuf tcp-in)))
+                 (cond
+                   [(eof-object? k) (with-engine c t (void) (rkttls_input_eof t)) #""]
+                   [else (subbytes ibuf 0 k)])]))
+            (cond
+              [(not more) (finish! 'closed-by-application)]
+              [(zero? (bytes-length more)) (loop more)]
+              [else
+               (define taken (locked c (lambda () (with-engine c t -1 (rkttls_input t more (bytes-length more))))))
+               (cond
+                 [(and (= taken 0) (eq? more pending))
+                  ;; the engine wanted input but took none of what is waiting: should not happen
+                  (locked c (lambda ()
+                              (unless (conn-error c)
+                                (set-conn-error! c "rkttls took no input while waiting for input")
+                                (set-conn-code! c 'internal))))
+                  (finish! 'error)]
+                 [else (loop (if (< taken 0) #"" (subbytes more taken)))])])]
+           [(= r RKTTLS_CLOSED) (finish! 'close-notify)]
+           [(= r RKTTLS_EOF) (finish! 'eof)]
+           [else (finish! 'error)])))))
+
+  ;; writer: app output port -> engine -> wire pipe; after a failure it keeps reading
+  ;; and drops the data, so the application's writes do not block
+  (define writer
+    (thread
+     (lambda ()
+       (define wbuf (make-bytes chunk))
+       (define obuf (make-bytes chunk))
+       (let loop ()
+         (let wait ()
+           (when (> (pipe-content-length wire-in) wire-limit)
+             (set! drain-wanted? #t)
+             (when (> (pipe-content-length wire-in) wire-limit)
+               (semaphore-wait drained))
+             (unless wire-closed? (wait))))
+         (define n (read-bytes-avail! wbuf plain-in))
+         (cond
+           [(eof-object? n)
+            (locked c (lambda ()
+                        (cond
+                          [(conn-abandoned? c) (close-wire! #t)]
+                          [else
+                           (unless (or wire-closed? (eq? (conn-status c) 'error))
+                             (with-engine c t (void) (rkttls_shutdown t))
+                             (drain! c obuf put-wire))
+                           (close-wire! #f)])))]
+           [else
+            (locked c (lambda ()
+                        (let write-loop ([s 0])
+                          (unless (or (= s n) wire-closed? (eq? (conn-status c) 'error))
+                            (define w (with-engine c t RKTTLS_ERROR (rkttls_write t (ptr-add wbuf s) (- n s))))
+                            (drain! c obuf put-wire)
+                            (cond
+                              [(> w 0) (write-loop (+ s w))]
+                              [(= w RKTTLS_WANT_WRITE) (write-loop s)]
+                              [else (record-error! c) (close-wire! #f)])))))
+            (loop)])))))
+
+  ;; sender: wire pipe -> TCP
+  (define sender
+    (thread
+     (lambda ()
+       (define sbuf (make-bytes chunk))
+       (define (wake-writer!)
+         (when (and drain-wanted? (<= (pipe-content-length wire-in) wire-limit))
+           (set! drain-wanted? #f)
+           (semaphore-post drained)))
+       (with-handlers ([exn:fail? (lambda (e)
+                                    (locked c (lambda ()
+                                                (when (eq? (conn-status c) 'open) (set-conn-status! c 'error))
+                                                (unless (conn-error c)
+                                                  (set-conn-error! c (exn-message e))
+                                                  (set-conn-code! c 'io))
+                                                (close-wire! #t)))
+                                    (semaphore-post drained)
+                                    (with-handlers ([exn:fail? void]) (tcp-abandon-port tcp-out)))])
+         (let loop ()
+           (define n (read-bytes-avail! sbuf wire-in))
+           (cond
+             [(eof-object? n)
+              (semaphore-post drained)
+              (cond
+                [abandon-wire?
+                 (thread-wait reader)
+                 (tcp-abandon-port tcp-out)]
+                [else (close-output-port tcp-out)])]
+             [else
+              (write-bytes sbuf tcp-out 0 n)
+              (flush-output tcp-out)
+              (wake-writer!)
+              (loop)]))))))
+
+  ;; free the engine once nothing can call into it
+  (thread (lambda ()
+            (thread-wait reader) (thread-wait writer) (thread-wait sender)
+            (free-engine! c)))
+  (hash-set! port->conn app-in c)
+  (hash-set! port->conn app-out c)
+  (values app-in app-out))
+
+(define (port-conn who p)
+  (or (hash-ref port->conn p #f)
+      (raise-argument-error who "rkttls-port?" p)))
+
+(define (rkttls-port? p) (and (hash-ref port->conn p #f) #t))
+
+;; Close the output port without close_notify and without closing the TCP
+;; write side; the connection closes once the input side has ended.
+(define (rkttls-abandon-port p)
+  (define c (port-conn 'rkttls-abandon-port p))
+  (unless (output-port? p) (raise-argument-error 'rkttls-abandon-port "(and/c rkttls-port? output-port?)" p))
+  (set-conn-abandoned?! c #t)
+  (close-output-port p))
+
+;; 'open, 'close-notify (the peer closed properly), 'eof (the transport ended
+;; without close_notify), 'error, or 'closed-by-application (the input port
+;; was closed before the end of the stream)
+(define (rkttls-port-status p)
+  (conn-status (port-conn 'rkttls-port-status p)))
+
+;; handshake results plus the current status and error details
+(define (rkttls-port-info p)
+  (define c (port-conn 'rkttls-port-info p))
+  (for/fold ([h (for/hasheq ([(k v) (in-hash (conn-info c))]) (values k v))])
+            ([k (in-list '(status error code alert-sent alert-received))]
+             [v (in-list (list (conn-status c) (conn-error c) (conn-code c)
+                               (conn-alert-sent c) (conn-alert-received c)))])
+    (hash-set h k v)))
