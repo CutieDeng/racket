@@ -167,7 +167,13 @@
          (fail (format "~a: 溢出用了 ~a" name (caddr i))))
        (when (memv kind '(#\z #\p))
          (for ([i (in-list insns)] #:when (eqv? (cadr i) kind))
-           (check-true (regexp-match? #rx"(?i:mul vl)" (caddr i)) (format "~a: ~a 不按 VL 寻址" name (caddr i)))))))
+           (check-true (regexp-match? #rx"(?i:mul vl)" (caddr i)) (format "~a: ~a 不按 VL 寻址" name (caddr i))))
+         ;; 可伸缩溢出区按 VL 预留、还回 (评审 2 S-15: 原先 regalloc-roles-e2e-test 另有同形状的
+         ;; 两个用例查这些, 这里没查)
+         (check-true (regexp-match? #px"(?m:^\\s+addvl sp, sp, #-[0-9]+$)" asm) (format "~a: 没有 addvl 预留" name))
+         (check-true (regexp-match? #px"(?m:^\\s+addvl sp, sp, #[0-9]+$)" asm) (format "~a: 没有 addvl 还回" name)))
+       (when (eqv? kind #\p)
+         (check-false (regexp-match? #px"\\bp(1[6-9]|[2-9][0-9])\\b" asm) (format "~a: 谓词编号超出 p15" name)))))
 
    (test-case "编号受约束的组"
      (for ([c (in-list group-cases)])

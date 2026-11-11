@@ -179,22 +179,7 @@
 ;; 可伸缩值的溢出 (评审 1 R5-8): z 按 VL、谓词按 PL 存取, 溢出区由 addvl 预留
 ;; ============================================================
 
-(define (pred-spill-source n)
-  (string-append
-   ".asmp.function pv export\npv:\n  .save all\n  mov fp, sp\n"
-   (string-append* (for/list ([i n]) (format "  whilelo p.q~a.s, xzr, x~a\n" i (modulo i 8))))
-   "  ptrue p.acc.s\n"
-   (string-append* (for/list ([i n]) (format "  and p.acc.b, p.acc/z, p.acc.b, p.q~a.b\n" i)))
-   "  ptrue p0.s\n  mov z0.s, #0\n  mov z0.s, p.acc/m, #1\n  st1w {z0.s}, p0, [x0]\n"
-   "  .restore all\n  ret\n.asmp.end_function\n"))
 
-(define (z-spill-source n)
-  (string-append
-   ".asmp.function sv export\nsv:\n  .save all\n  mov fp, sp\n  ptrue p0.d\n"
-   (string-append* (for/list ([i n]) (format "  ld1d {z.v~a.d}, p0/z, [x0, #~a, mul vl]\n" i (modulo i 8))))
-   "  add z.s.d, z.v0.d, z.v1.d\n"
-   (string-append* (for/list ([i (in-range 2 n)]) (format "  add z.s.d, z.s.d, z.v~a.d\n" i)))
-   "  st1d {z.s.d}, p0, [x1]\n  .restore all\n  ret\n.asmp.end_function\n"))
 
 ;; movprfx 与下一条: 溢出的装载/存回不能插在两条之间 (评审 2 U-7)。n 个 z 值, w_i = v_i +
 ;; v_(i+1) 全部活到最后 (movprfx 的源、后一条的源、movprfx 的目的都会溢出), 交替用不带谓词与
@@ -220,23 +205,7 @@
   (test-suite
    "可伸缩值的溢出"
 
-   (test-case "谓词按 PL 存取, 不当 GPR"
-     (define asm (assemble-gnu (pred-spill-source 20)))
-     (define ls (instruction-lines asm))
-     ;; 溢出区按 VL 预留 (个数随压力: 函数没有签名, ret 按 ABI 读 p0-p3, 评审 2 U-2)
-     (check-true (for/or ([l ls]) (regexp-match? #px"^addvl sp, sp, #-[0-9]+$" l)) (string-join ls "\n"))
-     (check-true (for/or ([l ls]) (regexp-match? #px"^addvl sp, sp, #[0-9]+$" l)))
-     (check-true (for/or ([l ls]) (regexp-match? #px"^str p[0-7], \\[x29, #-[0-9]+, mul vl\\]$" l)))
-     (check-false (for/or ([l ls]) (regexp-match? #px"\\bp(1[6-9]|[2-9][0-9])\\b" l)))
-     (check-true (clang-accepts? asm)))
 
-   (test-case "z 按 VL 存取, 不按 q"
-     (define asm (assemble-gnu (z-spill-source 40)))
-     (define ls (instruction-lines asm))
-     (check-true (for/or ([l ls]) (regexp-match? #px"^addvl sp, sp, #-[0-9]+$" l)))
-     (check-true (for/or ([l ls]) (regexp-match? #px"^str z[0-9]+, \\[x29, #-[0-9]+, mul vl\\]$" l)))
-     (check-false (for/or ([l ls]) (regexp-match? #px"^(ldr|str) q" l)) (string-join ls "\n"))
-     (check-true (clang-accepts? asm)))
 
    (test-case "movprfx 与下一条之间不插装载/存回 (评审 2 U-7)"
      (define asm (assemble-gnu (movprfx-spill-source 32)))
