@@ -63,7 +63,20 @@
      (check-equal? (mismatches "zr") '()))
 
    (test-case "C 组 no-syntax 改拒后的回归 (评审 2 V-10)"
-     (check-equal? (mismatches "v10") '()))))
+     (check-equal? (mismatches "v10") '()))
+
+   ;; 评审 2 V-4 (用户定 A): S 表达式输入写成 GNU 文本再按 MRS 校验; 原先走旧校验器, 下面
+   ;; 前四条全收 (两个汇编器都拒)
+   (test-case "S 表达式输入按 MRS 校验"
+     (define (sexp-validates? form)
+       (zero? (parse-results-error-count
+               (parse-string (format "(: function f)\n~a\n(ret)\n(: end-function)\n" form)
+                             #:syntax 'sexp #:validate? #t))))
+     (for ([form (in-list '("(fmov d0 0.1)" "(ldp x0 x0 (x1))" "(stxr w0 x0 (x1))" "(ptrue p0.s 32)"))])
+       (check-false (sexp-validates? form) form))
+     (for ([form (in-list '("(add x0 x1 x2)" "(fmov d0 0.5)" "(ldp x0 x1 (x2))" "(ptrue p0.s)"
+                            "(ld1d (z0*2.d) pn8/z (x0))" "(mov z0*4@2.d z1.d)"))])
+       (check-true (sexp-validates? form) form)))))
 
 (module+ test
   (run-tests validation-oracle-tests))

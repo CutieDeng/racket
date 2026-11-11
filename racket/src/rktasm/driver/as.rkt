@@ -77,7 +77,7 @@
 (define scheduler-only (make-parameter (set)))  ; --sched-only：仅调度指定函数
 
 ;; 汇编语法
-(define input-syntax (make-parameter 'sexp)) ; 'sexp | 'gnu | 'auto
+(define input-syntax (make-parameter 'auto)) ; 'sexp | 'gnu | 'auto (按扩展名, 评审 2 V-4)
 (define asm-syntax (make-parameter 'gnu))  ; 'gnu | 'apple
 (define emit-cfi (make-parameter #f))
 (define skip-redundant-mov (make-parameter #f))  ; 默认保留所有指令
@@ -1363,7 +1363,7 @@
 
      ;; 汇编语法
      [("--input-syntax") syntax
-      "输入语法 (sexp|gnu|auto，默认: sexp)"
+      "输入语法 (sexp|gnu|auto，默认: auto, .s/.asm 为 gnu, 其余为 sexp)"
       (input-syntax (parse-input-syntax syntax))]
 
      [("--gnu-input")
@@ -1514,7 +1514,7 @@
 ;; run-compiler/files 内部多处 (exit …);用 exit-handler 拦成返回码, 不终止调用进程。
 (define (assemble input
                   #:output          [output #f]
-                  #:input-syntax    [in-syn 'sexp]
+                  #:input-syntax    [in-syn 'auto]
                   #:asm-syntax      [asm-syn 'gnu]
                   #:elim?           [elim? #f]
                   #:cfi?            [cfi? #f]

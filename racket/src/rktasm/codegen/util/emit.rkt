@@ -661,7 +661,8 @@
 ;; ============================================================
 
 ;; 直接写入端口版本
-(define (emit-reg/port reg port)
+(define (emit-reg/port reg0 port)
+  (define reg (ast-reg-group-member reg0))
   (match-define (ast-reg kind id group-size index element pred-mode _) reg)
 
   ;; 基础寄存器名

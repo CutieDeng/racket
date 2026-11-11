@@ -81,6 +81,9 @@
                        (ast-mem (ast-reg 'x 0 #f #f #f #f no-srcloc) #f 'offset #f #f no-srcloc))
                  no-srcloc))
       (check-equal? (emit-instruction in-list) "    ld1d { z0.d - z1.d }, pn8/z, [x0]"))
+    ;; 评审 2 F-21: z0*4@2 是组 z0-z3 的第 2 个; 原先输出忽略下标写成 z0, 校验按 z2 查
+    (test-case "组里选一个写成那一个寄存器"
+      (check-equal? (emit-instruction (parse-instruction '(mov z0*4@2.D z1.D))) "    mov z2.D, z1.D"))
     (test-case "虚拟寄存器组在分配前被拒 (分配只给首个寄存器定号)"
       (define cfg (build-cfg (parse-items '((: function g) (: label entry) (ld4 z.vec*4.B p0 (x0)) (ret)))
                              'test))

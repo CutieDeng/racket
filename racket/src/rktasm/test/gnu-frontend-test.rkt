@@ -103,6 +103,18 @@ ASM
        (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\n" line))) 1 line))
      (check-equal? (parse-results-error-count (parse-gnu "f:\n    cbz x0, done\ndone:\n    ret\n")) 0))
 
+   ;; 评审 2 V-4: 输入语法默认按扩展名 (.s/.asm 为 GNU, 其余为 S 表达式); 原先默认 S 表达式,
+   ;; .asm 不加 --gnu-input 当 S 表达式读
+   (test-case "assemble picks the input syntax by extension"
+     (define dir (make-temporary-file "asmp-auto-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (call-with-output-file in (lambda (o) (display ".globl f\nf:\n    add x0, x0, #1\n    ret\n" o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string (build-path dir "f.s"))))
+                   0)
+     (check-regexp-match #rx"add x0, x0, #1" (file->string (build-path dir "f.s")))
+     (delete-directory/files dir))
+
    (test-case "parse-file accepts GNU source explicitly"
      (define results (parse-file gnu-basic-fixture #:syntax 'gnu #:validate? #t))
      (check-equal? (parse-results-error-count results) 0)

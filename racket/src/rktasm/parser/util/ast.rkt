@@ -4,6 +4,7 @@
   ;; 源位置
   (struct-out srcloc)
   no-srcloc
+  ast-reg-group-member
 
   ;; AST 类型
   (struct-out ast-reg)
@@ -139,6 +140,14 @@
     [else (and (memq reloc elf-only-relocations) #f)]))
 
 ;; 加数: +8、-8, 0 不写
+;; 寄存器组里选一个 (S 表达式 z0*4@2: 组 z0-z3 的第 2 个, 即 z2): 物理寄存器换成那一个,
+;; 去掉组宽与下标; 其余原样。输出 (codegen emit.rkt)、GNU 写出 (gnu-writer.rkt) 共用 (评审 2
+;; F-21: 原先输出忽略下标写成 z0, 而校验 (grammar print.rkt) 按 z2 查)
+(define (ast-reg-group-member r)
+  (if (and (ast-reg-group-size r) (ast-reg-index r) (exact-integer? (ast-reg-id r)))
+      (struct-copy ast-reg r [id (+ (ast-reg-id r) (ast-reg-index r))] [group-size #f] [index #f])
+      r))
+
 (define (addend-suffix n)
   (cond [(> n 0) (format "+~a" n)]
         [(< n 0) (format "-~a" (- n))]

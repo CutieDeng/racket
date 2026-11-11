@@ -42,7 +42,8 @@
          ast-strip-loc
          gnu-line->lines
          flatten-lines
-         program-ast-items)
+         program-ast-items
+         ins->text)
 
 
 ;; ============================================================
@@ -238,12 +239,21 @@
 
 ;; 下标写成 v1.s[1] (gnu-parser 读回同一个 AST; 评审 1 R3-10: 原先遇到下标就报错)。
 ;; 寄存器组 (*n) 不是 GNU 写法, 仍报错
-(define (reg->text r)
+;; 组里选一个 (z0*4@2) 写成那一个寄存器; 整组 (z0*4) 写成区间, 由 operand->text 加花括号
+(define (reg->text r0)
+  (define r (ast-reg-group-member r0))
   (match-define (ast-reg kind id group-size index element pred-mode _) r)
-  (when group-size
-    (error 'gnu-writer "register group syntax not supported by writer: ~a" (ast->string r)))
-  (string-append (reg->text/no-index (struct-copy ast-reg r [index #f]))
-                 (if index (format "[~a]" index) "")))
+  (cond
+    [(and group-size (not index) (exact-integer? id))
+     (string-append (reg->text/no-index (struct-copy ast-reg r [group-size #f]))
+                    (if (> group-size 1)
+                        (string-append " - " (reg->text/no-index (struct-copy ast-reg r [id (+ id group-size -1)] [group-size #f] [pred-mode #f])))
+                        ""))]
+    [group-size
+     (error 'gnu-writer "virtual register group not supported by writer: ~a" (ast->string r))]
+    [else
+     (string-append (reg->text/no-index (struct-copy ast-reg r [index #f]))
+                    (if index (format "[~a]" index) ""))]))
 
 (define (reg->text/no-index r)
   (match-define (ast-reg kind id group-size index element pred-mode _) r)
@@ -262,12 +272,11 @@
 
 (define (operand->text op)
   (match op
+    [(ast-reg _ _ (? exact-integer?) #f _ _ _) (format "{ ~a }" (reg->text op))]
     [(? ast-reg?) (reg->text op)]
     [(ast-imm v _) (string-append "#" (number->string v))]
     [(ast-label name reloc addend _)
-     (when reloc
-       (error 'gnu-writer "relocation operands not supported by writer: ~a" name))
-     (string-append (symbol->string name) (addend-suffix addend))]
+     (string-append (gnu-relocation-prefix reloc) (format "~a" name) (addend-suffix addend))]
     [(ast-name name _) (format "~a" name)]
     [(ast-form pieces _)
      (apply string-append (for/list ([x (in-list pieces)]) (if (string? x) x (reg->text x))))]

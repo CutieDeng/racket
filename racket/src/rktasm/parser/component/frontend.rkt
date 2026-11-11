@@ -13,6 +13,7 @@
          "../util/gnu-parser.rkt"
          "../util/unroll.rkt"
          "../util/local-refs.rkt"
+         (only-in "../util/gnu-writer.rkt" ins->text)
          "../../syntax/util/validator.rkt"
          "../../grammar/util/names.rkt"
          "../../grammar/util/store.rkt"
@@ -248,9 +249,21 @@
      (error 'parse-ast-item "期待 AST 指令或元语法指令，得到: ~a" item)]))
 
 ;; 指令: 架构名已按 MRS 匹配改写 (grammar/util/names.rkt)
+;; text 是源行 (GNU 前端); S 表达式输入没有源行, 写成 GNU 文本 (gnu-writer.rkt) 再按 MRS
+;; 校验 (评审 2 V-4, 用户定 A: 原先走旧校验器, (fmov d0 0.1)、(ldp x0 x0 (x1))、
+;; (stxr w0 x0 (x1))、(ptrue p0.s 32) 全收, 两个汇编器都拒)
 (define (parse-instruction-item item validate? text)
+  (define text*
+    (or text
+        (and validate?
+             (with-handlers ([exn:fail? (lambda (e) e)])
+               (ins->text item "")))))
   (define validation
-    (and validate? (validate-instruction/text item text)))
+    (and validate?
+         (if (exn? text*)
+             (validation-result #f 'layer1 (ast-ins-mnemonic item) #f '() '()
+                                (format "写不成 GNU 汇编文本: ~a" (exn-message text*)) '())
+             (validate-instruction/text item text*))))
   (define has-validation-error?
     (and validation (validation-error? validation)))
   (if has-validation-error?

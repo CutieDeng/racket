@@ -26,7 +26,9 @@
          racket/runtime-path
          "../parser/component/gnu-writer.rkt"
          "../parser/component/frontend.rkt"
-         "../parser/util/ast.rkt")
+         "../parser/util/ast.rkt"
+         (only-in "../parser/util/parser.rkt" parse-instruction)
+         (only-in "../parser/util/gnu-writer.rkt" ins->text))
 
 ;; ------------------------------------------------------------
 ;; 样例程序: 覆盖全部构造器面
@@ -135,6 +137,16 @@
      (check-true (string-contains? text "  ins v.a.s[1], w.w") text)
      (check-true (string-contains? text "  mov w.w, v.a.s[3]") text)
      (check-true (string-contains? text "  ld1 { v.a.s, v.b.s }[2], [x.p]") text))
+
+   ;; 评审 2 V-4: S 表达式输入写成 GNU 文本再按 MRS 校验, 写出器要覆盖寄存器组与重定位
+   ;; (原先两者都报错); 组里选一个 (z0*4@2) 写成那一个 (F-21)
+   (test-case "寄存器组与重定位"
+     ;; ins->text 单条渲染 (gnu-program->string 另做读回自检, z0*4@2 规整成 z2 后读回不同)
+     (define (one form) (ins->text (parse-instruction form) ""))
+     (check-equal? (one '(mov z0*4@2.d z1.d)) "mov z2.d, z1.d")
+     (check-equal? (one '(ld4 z0*4.b p0 (x0))) "ld4 { z0.b - z3.b }, p0, [x0]")
+     (check-equal? (one '(ld1d (z0*2.d) pn8/z (x0))) "ld1d { z0.d - z1.d }, pn8/z, [x0]")
+     (check-equal? (one '(add x0 x0 :lo12:sym)) "add x0, x0, :lo12:sym"))
 
    (test-case "fail-fast: 非虚拟形参"
      (check-exn #rx"must be virtual"

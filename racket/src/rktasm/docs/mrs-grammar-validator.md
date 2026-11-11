@@ -428,3 +428,17 @@ C 组把"没有 MRS 写法"的行由回退旧实现改为拒（§12），原先�
 **改法**。`sve-spill.rkt` 的 `sve-adjust-instructions` 按 [-32, 31] 拆成几条（-44 → -32、-12；44 → 31、13），溢出区（rewriter.rkt）与保存区（save-load.rkt）共用。栈平衡检查按条累计 VL 数，不用改。
 
 **验证**。`test/regalloc-roles-e2e-test.rkt`（40 个 z 值）、`test/save-scalable-test.rkt`（30 z + 16 p，`-32 31 1`）检查立即数都在范围内且 clang 收；`test/sve-streaming-native-test.rkt` 在流模式运行 44 个 VL 的溢出区，0/1600 错。父提交上三者都失败。
+
+## 23. 评审 2：S 表达式输入按 MRS 校验（V-4、F-21，2026-11-11）
+
+**缺陷**。S 表达式输入（`.d`，原先也是 CLI 的默认输入）没有源行文本，走旧校验器：`(fmov d0 0.1)`、`(ldp x0 x0 (x1))`、`(stxr w0 x0 (x1))`、`(ptrue p0.s 32)` 全收，两个汇编器都拒；C 组以来对 MRS 校验的修复对这条路径都不起作用。
+
+**用户定 A**：S 表达式输入也纳入"clang ∧ GNU as 都收"的验收，走 MRS 校验。
+
+**改法**。
+- 前端（`parser/component/frontend.rkt`）对没有源行的指令用 `gnu-writer.rkt` 的 `ins->text` 写成 GNU 文本，再走与 GNU 输入相同的 `validate-instruction/text`；写不成文本时报错（不回退旧校验器）。
+- 写出器补齐寄存器组与重定位：整组（`z0*4`）写成区间 `{ z0.b - z3.b }`，组里选一个（`z0*4@2`）写成那一个寄存器；`:lo12:sym` 一类重定位按 GNU 前缀写出（原先两者都报错）。
+- F-21：`z0*4@2.D` 是组 z0–z3 的第 2 个；原先输出（`codegen/util/emit.rkt`）有组宽时忽略下标写成 `z0.D`，而校验（`grammar/util/print.rkt`）按 z2 查。组成员的换算收到 `parser/util/ast.rkt` 的 `ast-reg-group-member`，输出与写出器共用。
+- CLI 与 `assemble` 的输入语法默认改为按扩展名（`'auto`）。
+
+**验证**。`test/validation-oracle-test.rkt` 的 S 表达式用例（上面四条拒、六条合法写法收）、`test/emit-test.rkt` 的组成员输出、`test/gnu-writer-test.rkt` 的组与重定位渲染、`test/gnu-frontend-test.rkt` 的按扩展名选语法，父提交上都失败。改后全套件不变（S 表达式写的测试源都通过 MRS 校验）。
