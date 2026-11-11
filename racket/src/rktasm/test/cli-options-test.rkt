@@ -3,6 +3,7 @@
 ;; 命令行选项的端到端测试: 以子进程运行 cli/as.rkt (与用户的调用相同), 检查退出码与输出
 ;;   --no-spill   寄存器够用时照常汇编; 需要溢出时报「溢出被禁止」, 不是 Racket 内部错误
 ;;   --stop-after regalloc --dump interference   打印各函数的干涉图后退出 0
+;;   函数入口处的标签 (有无 --merge-labels): 输出里引用的局部标签都有定义, clang 能汇编
 
 (require rackunit
          racket/file
@@ -92,3 +93,106 @@
                            #rx"(?m:^;;     x[.]t: [[]度数=1[]] -> { x1 }$)"
                            #rx"(?m:^;; === End Interference ===$)"))])
     (check-true (regexp-match? rx msgs) (format "~a\n~a" rx msgs))))
+
+;; 函数入口处 (紧跟函数名标签) 的用户标签。原先块的主标签按名字取最小, 函数名排在用户标签
+;; 之前时 (a < b_loop、m < m_loop) 主标签是函数名, 引用输出成从不定义的 La$a / Lm$m,
+;; clang 报 "assembler local symbol 'La$a' not defined"; 用户标签排前时 (b_loop < z) 才正常。
+;; 函数里直接引用函数名 (b.ne s) 也落到未定义的 Ls$s 上。
+(define entry-label-source
+  (lines ".text"
+         ;; 函数名排在用户标签前; 向后跳与 adr 都引用入口标签
+         ".asmp.function a abi=naked export"
+         "a:"
+         "b_loop:"
+         "  subs x0, x0, #1"
+         "  b.ne b_loop"
+         "  adr x2, b_loop"
+         "  ret"
+         ".asmp.end_function"
+         ;; 用户标签排在函数名前 (对照)
+         ".asmp.function z abi=naked export"
+         "z:"
+         "b_loop:"
+         "  subs x0, x0, #1"
+         "  b.ne b_loop"
+         "  adr x2, b_loop"
+         "  ret"
+         ".asmp.end_function"
+         ;; 函数名是用户标签的前缀; 入口标签被两处向后跳引用,
+         ;; m_done 既被向前跳 (cbz) 又被向后跳 (b.ne) 引用
+         ".asmp.function m abi=naked export"
+         "m:"
+         "m_loop:"
+         "  cbz x0, m_done"
+         "  subs x0, x0, #1"
+         "  b.ne m_loop"
+         "m_done:"
+         "  subs x1, x1, #1"
+         "  b.hi m_loop"
+         "  b.ne m_done"
+         "  ret"
+         ".asmp.end_function"
+         ;; 入口只有函数名标签, 函数内直接引用函数名
+         ".asmp.function s abi=naked export"
+         "s:"
+         "  subs x0, x0, #1"
+         "  b.ne s"
+         "  adr x2, s"
+         "  ret"
+         ".asmp.end_function"))
+
+;; 指令行里引用的 L 开头局部标签, 不在行首定义 (L...:) 的那些
+(define (undefined-local-labels asm)
+  (define defined
+    (for/set ([m (in-list (regexp-match* #px"(?m:^(L[^:\\s]+):)" asm #:match-select cadr))]) m))
+  (remove-duplicates
+   (for*/list ([line (in-list (string-split asm "\n"))]
+               #:when (regexp-match? #px"^\\s" line)
+               [ref (in-list (regexp-match* #px"\\bL[A-Za-z0-9_$.]+" line))]
+               #:unless (set-member? defined ref))
+     ref)))
+
+;; 在 macOS 上用 clang 汇编 Apple 语法输出 -> (values 成功? 诊断); 没有 clang 时 (values #t "")
+(define (clang-assembles? asm)
+  (define clang (and (eq? (system-type 'os) 'macosx) (find-executable-path "clang")))
+  (cond
+    [(not clang) (values #t "")]
+    [else
+     (define dir (make-temporary-file "rktasm-entry-~a" 'directory))
+     (dynamic-wind
+      void
+      (lambda ()
+        (define s (build-path dir "out.s"))
+        (display-to-file asm s)
+        (define msgs (open-output-string))
+        (define ok?
+          (parameterize ([current-output-port msgs] [current-error-port msgs])
+            (system* clang "-arch" "arm64" "-c" (path->string s)
+                     "-o" (path->string (build-path dir "out.o")))))
+        (values ok? (get-output-string msgs)))
+      (lambda () (delete-directory/files dir)))]))
+
+(for ([merge? (in-list '(#f #t))])
+  (test-case (format "labels at the function entry are defined~a"
+                     (if merge? " (--merge-labels)" ""))
+    (define-values (code msgs asm)
+      (apply run-cli entry-label-source (if merge? '("--merge-labels") '())))
+    (check-equal? code 0 msgs)
+    (check-equal? (undefined-local-labels asm) '() asm)
+    (define-values (ok? diag) (clang-assembles? asm))
+    (check-true ok? diag)
+    ;; 引用函数名本身: 两种模式都输出函数符号
+    (check-true (regexp-match? #rx"b[.]ne _s\n" asm) asm)
+    (check-true (regexp-match? #rx"adr x2, _s\n" asm) asm)
+    ;; 合并: 入口用户标签不输出, 引用改成函数符号; 不合并: 入口用户标签作局部标签输出,
+    ;; 引用指向它。两种模式都与名字顺序无关
+    (for ([fn (in-list '("a" "z" "m"))]
+          [label (in-list '("b_loop" "b_loop" "m_loop"))])
+      (define local (format "L~a$~a" fn label))
+      (define target (if merge? (format "_~a" fn) local))
+      (check-equal? (string-contains? asm (format "\n~a:\n" local)) (not merge?) asm)
+      (check-true (regexp-match? (regexp (format "b[.](ne|hi) ~a\n" (regexp-quote target))) asm)
+                  asm))
+    ;; adr 引用入口标签
+    (check-true (string-contains? asm (if merge? "adr x2, _a\n" "adr x2, La$b_loop\n")) asm)
+    (check-true (string-contains? asm (if merge? "adr x2, _z\n" "adr x2, Lz$b_loop\n")) asm)))

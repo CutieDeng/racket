@@ -270,12 +270,14 @@
       (define bbid (cdr kv))
       (values label (or (fn-get-label fn bbid) label))))
 
-  ;; 计算需要合并的标签 (入口块的局部标签，且不等于函数名)
+  ;; 由函数符号代表的入口块主标签: 不输出 L<func>$<label>, 引用时输出函数符号。
+  ;; 主标签就是函数名时总是如此 (函数头已输出函数符号; 如 `b.ne a` 写在函数 a 里),
+  ;; 其它主标签仅在 --merge-labels 时合并
   (define entry-id (asm-function-entry fn))
   (define entry-label
     (and entry-id (fn-get-label fn entry-id)))
   (define labels-to-merge
-    (if (and merge-labels? entry-label (not (eq? entry-label fn-name)))
+    (if (and entry-label (or merge-labels? (eq? entry-label fn-name)))
         (set entry-label)
         (set)))
 
