@@ -12,6 +12,8 @@
          "../pipeline/component/regalloc/abi-config.rkt"
          "../codegen/component/emit.rkt"
          racket/pvector
+         racket/set
+         (only-in "../grammar/util/grammar.rkt" build-grammar grammar-rules grammar-index encoding-symbols)
          (prefix-in cli: "../driver/as.rkt"))
 
 ;; ============================================================
@@ -24,6 +26,7 @@
 (define-runtime-path deflate-asm-source "../example/013-deflate-fixed-fast.asm")
 (define-runtime-path deflate-chain-asm-source "../example/019-deflate-fixed-chain.asm")
 (define-runtime-path abi-config-source "../config/abi.rktd")
+(define-runtime-path assembly-grammar-source "../syntax/data/generated/assembly-grammar.rktd")
 
 (define (parse-gnu source #:validate? [validate? #t])
   (parse-string source
@@ -262,6 +265,45 @@ ASM
      ;; 符号与符号的运算两个汇编器都拒
      (for ([line (in-list '("b ext - other" "b ext*2"))])
        (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\n" line))) 1 line)))
+
+   ;; 评审 3 V-1/V-4: 浮点常数位置按十进制读 (#010 是 10.0), 不收 0x、0b、表达式 (GNU as 拒,
+   ;; clang 把 #0x1 当 8 位编码); 原先按整数立即数读成八进制, 输出 fmov d0, #8
+   (test-case "FMOV/FDUP/FCPY immediates are decimal"
+     (define dir (make-temporary-file "asmp-fpimm-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o)
+         (display ".globl f\nf:\n    fmov d0, #010\n    fmov v0.4s, #020\n    fmov v1.2d, #-010\n    fmov z0.s, #0x0\n    ret\n" o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string out)))
+                   0)
+     (define s (string-downcase (file->string out)))
+     (for ([l (in-list '("fmov d0, #10\n" "fmov v0.4s, #20\n" "fmov v1.2d, #-10\n" "fmov z0.s, #0.0\n"))])
+       (check-true (string-contains? s l) l))
+     (delete-directory/files dir)
+     (for ([line (in-list '("fmov d0, #0x1" "fmov d0, #(1)" "fmov d0, #0b1"))])
+       (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\n" line))) 1 line)))
+
+   ;; ast.rkt 的 fp-constant-mnemonic? 与 MRS 一致: 操作数含 Real 的助记符
+   (test-case "fp-constant-mnemonic? matches the MRS Real operands"
+     (define g (build-grammar (call-with-input-file assembly-grammar-source read)))
+     (define rules (grammar-rules g))
+     (define (reaches-real? name seen)
+       (define r (hash-ref rules name #f))
+       (and r (not (set-member? seen name))
+            (let walk ([x (caddr r)])
+              (cond [(eq? x 'Real) #t]
+                    [(symbol? x) (and (hash-has-key? rules x) (reaches-real? x (set-add seen name)))]
+                    [(pair? x) (or (walk (car x)) (walk (cdr x)))]
+                    [else #f]))))
+     (define from-mrs
+       (for*/set ([(k encs) (in-hash (grammar-index g))]
+                  [e (in-list encs)]
+                  #:when (for/or ([s (in-list (encoding-symbols e))]) (and (symbol? s) (reaches-real? s (set)))))
+         (string->symbol k)))
+     (check-equal? from-mrs (for/set ([m (in-set from-mrs)] #:when (fp-constant-mnemonic? m)) m))
+     (check-equal? (for/set ([m (in-list '(fmov fdup fcpy))]) m) from-mrs))
 
    ;; 评审 2 V-4: 输入语法默认按扩展名 (.s/.asm 为 GNU, 其余为 S 表达式); 原先默认 S 表达式,
    ;; .asm 不加 --gnu-input 当 S 表达式读

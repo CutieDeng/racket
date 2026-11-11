@@ -30,7 +30,7 @@
                   sve-single-list-mnemonic?)
          (only-in "../../parser/util/integer-literal.rkt" parse-gnu-integer gnu-integer-literal-rx)
          (only-in "../../parser/util/const-expr.rkt" parse-gnu-constant-expression parse-symbol-addend)
-         (only-in "../../parser/util/ast.rkt" sysreg-aliases)
+         (only-in "../../parser/util/ast.rkt" sysreg-aliases fp-constant-mnemonic?)
          (only-in "literal-pool.rkt" literal-pool-operands))
 
 (provide instruction-text
@@ -80,7 +80,7 @@
      (define-values (mnemonic* operands*)
        (rewrite-assembler-aliases
         mnemonic
-        (rewrite-spelling (rewrite-relocations (rewrite-lanes (rewrite-synonyms (rewrite-expressions (rewrite-integers (rewrite-symbol-addends operands)))))))))
+        (rewrite-spelling (rewrite-relocations (rewrite-lanes (rewrite-synonyms (rewrite-expressions (rewrite-integers (rewrite-fp-immediates mnemonic (rewrite-symbol-addends operands))))))))))
      (string-append (rewrite-condition-suffix mnemonic*)
                     (rewrite-fcm-zero mnemonic* operands*))]))
 
@@ -109,6 +109,43 @@
                            [(zero? v) (string-append pre name)]
                            [(negative? v) (format "~a~a~a" pre name v)]
                            [else (format "~a~a+~a" pre name v)]))))
+
+;; 浮点常数位置 (FMOV/FDUP/FCPY 的 #<imm>, SVE FADD/FSUB/FSUBR/FMUL/FMAX/FMIN/FMAXNM/FMINNM 的
+;; #<const>, FCM<cc>/FCMP/FCMPE 与 0 比较的 #0) 的数按十进制读: 0 开头的整数去掉前导 0 (#010 -> #10); 0x、0b 与常量表达式换成匹配
+;; 不上的 #? (两个汇编器都拒, 或只有 clang 收而值不同); 写了 + 的 (clang 拒) 与 -0 (都拒) 同样。
+;; 解析器同 (gnu-parser.rkt
+;; parse-fp-constant-integer; 评审 3 V-1、V-4: 原先先按整数换写, #010 当 8、#0x1 当 1 收下)
+(define sve-fp-constant-mnemonics '("fadd" "fsub" "fsubr" "fmul" "fmax" "fmin" "fmaxnm" "fminnm"))
+(define (rewrite-fp-immediates mnemonic s)
+  ;; 三类写法收的不同 (2026-11-11 clang 21 与 GNU as 2.42 逐类实测 180 行): 写了 + 的只有 FCM
+  ;; 收 (FMOV、SVE <const> clang 拒); 十六进制的 0 FMOV 与 FCM 收, SVE <const> clang 拒
+  (define kind
+    (cond
+      [(fp-constant-mnemonic? (string->symbol mnemonic)) 'fmov]
+      ;; 与 0.0 比较的 #0 (fcmeq v0.4s, v1.4s, #0、fcmp d0, #0.0)
+      [(regexp-match? #px"^fcm(eq|ge|gt|le|lt|ne|uo)$|^fcmpe?$" mnemonic) 'fcm]
+      [(and (member mnemonic sve-fp-constant-mnemonics)
+            (regexp-match? #px"(?<![a-z0-9_.])z[0-9]" s))
+       'sve]
+      [else #f]))
+  (if kind
+      (regexp-replace* #px"#\\s*([^,\\]}]+)" s
+                       (lambda (all e)
+                         (define t (string-trim e))
+                         (cond
+                           [(regexp-match #px"^([+-]?)0*([0-9]+)$" t)
+                            => (lambda (m)
+                                 (define sign (cadr m))
+                                 (define digits (caddr m))
+                                 (cond
+                                   [(and (equal? sign "+") (not (eq? kind 'fcm))) "#?"]
+                                   ;; -0 两个汇编器都拒
+                                   [(and (equal? sign "-") (regexp-match? #px"^0+$" digits)) "#?"]
+                                   [else (string-append "#" (if (equal? sign "+") "" sign) digits)]))]
+                           [(regexp-match? #px"^[+-]?[0-9]*\\.[0-9]+(?:e[+-]?[0-9]+)?$" t) all]
+                           [(and (regexp-match? #px"^0x0+$" t) (memq kind '(fmov fcm))) "#0"]
+                           [else "#?"])))
+      s))
 
 ;; 八进制、二进制、十六进制的整数字面量换成十进制 (#010 -> #8、#0b101 -> #5、#0x10 -> #16; 解析器
 ;; 同, parser/util/integer-literal.rkt)。08 一类留着, 匹配时不算整数

@@ -456,6 +456,22 @@
            [else (loop e (push-text acc1 tok))])])))
   (ast-form pieces (loc source line)))
 
+;; 正在读 FMOV/FDUP/FCPY 的操作数 (立即数是浮点常数; ast.rkt fp-constant-mnemonic?)
+(define fp-constant-immediates? (make-parameter #f))
+
+;; 浮点常数位置的整数写法: 十进制 (0 开头也是十进制, #010 是 10; 评审 3 V-1: 原先按整数立即数
+;; 读成八进制 8, 输出 #8)。0x、0b 与常量表达式报错 (评审 3 V-4: GNU as 都拒, clang 把 #0x1 按
+;; 8 位编码读成 2.125; 原先换成十进制收下)
+(define (parse-fp-constant-integer text)
+  (define t (regexp-replace #rx"^#\\s*" text ""))
+  (cond
+    [(regexp-match? #px"^[+-]?[0-9]+$" t) (string->number (regexp-replace #px"^\\+" t "") 10)]
+    ;; 十六进制的 0 两个汇编器都按 0 收 (fmov z0.s, #0x0)
+    [(regexp-match? #px"^0x0+$" t) 0]
+    [(parse-number-token text)
+     (input-error "浮点立即数写十进制整数或小数, 不写 0x、0b 或表达式 (GNU as 拒, clang 把 #0x.. 当 8 位编码): ~a" text)]
+    [else #f]))
+
 ;; 浮点立即数 #0.5、#-1.25、#1.0e1 (FMOV、SVE FADD/FMUL/FMAX ... #0.5/#1.0/#2.0)
 (define (parse-real-token text)
   ;; 整数部分可省 (#.5; 两个汇编器都收)
@@ -497,7 +513,9 @@
              (parse-reglist trimmed source line)))]
     [(parse-shift-or-extend trimmed source line) => values]
     [else
-     (define n (parse-number-token trimmed))
+     (define n (if (fp-constant-immediates?)
+                   (parse-fp-constant-integer trimmed)
+                   (parse-number-token trimmed)))
      (cond
        [n (list (ast-imm n (loc source line)))]
        [(parse-real-token trimmed) => (lambda (x) (list (ast-imm x (loc source line))))]
@@ -570,7 +588,9 @@
     (error 'gnu-parser "invalid instruction: ~a" text))
   (define-values (mnem suffix)
     (split-mnemonic (string->symbol (gnu-branch-mnemonic (string-downcase (cadr m))))))
-  (define operands0 (parse-operands (or (caddr m) "") source line))
+  (define operands0
+    (parameterize ([fp-constant-immediates? (fp-constant-mnemonic? mnem)])
+      (parse-operands (or (caddr m) "") source line)))
   ;; GNU 写法里 ADRP 的裸符号就是页重定位 (adrp x0, sym 即 sym@PAGE): 记成 'PAGE。原先留作
   ;; 没有重定位, Apple 输出成 adrp x0, _sym, clang 拒 ("ADR/ADRP relocations must be GOT
   ;; relative")。本函数的标号与 . 一类 (parser/util/local-refs.rkt 改写) 除外

@@ -35,6 +35,9 @@
   ;; rktasm 合成的名字 (__asmp_ 开头)
   synthetic-name?
 
+  ;; 立即数是浮点常数的助记符
+  fp-constant-mnemonic?
+
   ;; 契约
   reg-kind/c
   shift-kind/c
@@ -460,3 +463,10 @@
 ;; 寄存器)。用户不能写 (gnu-parser.rkt check-reserved-name), 写不回源码 (gnu-writer.rkt)
 (define (synthetic-name? x)
   (and (symbol? x) (regexp-match? #rx"^__asmp_" (symbol->string x))))
+
+;; 立即数是浮点常数 (MRS 的 Real) 的助记符: FMOV、FDUP、FCPY (2026-11-11 由 assembly-grammar
+;; 求得, test/gnu-frontend-test.rkt 核对)。两个汇编器在这里按十进制读数 (#010 是 10.0), 不收
+;; 0b 与常量表达式, GNU as 不收十六进制 (clang 把 #0x1 当 8 位编码读成 2.125)。整数立即数
+;; 的 0 开头是八进制 (integer-literal.rkt), 这里不是 (评审 3 V-1、V-4)
+(define (fp-constant-mnemonic? m)
+  (and (memq m '(fmov fdup fcpy)) #t))

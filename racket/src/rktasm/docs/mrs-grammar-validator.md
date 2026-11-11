@@ -573,3 +573,13 @@ SYSP 的 `<Cm>` 是 4 位 CRm 字段。clang 21 与 GNU as 2.47 收 c0–c15，G
 **修**：`parser/util/const-expr.rkt` 的 `parse-symbol-addend`：符号之后的文本为空时加数 0，以 `+`/`-` 开头时整段接在 `0` 后面按常量表达式求值（GNU 的优先级与左结合）。解析器的 `parse-symbol-expression`、字面量池的符号判定（`literal-pool.rkt`）与校验文本的 `rewrite-symbol-addends`（`normalize.rkt`，把 `sym - 8 + 16` 换成 `sym+8`）共用它。符号与符号的运算仍拒（两者都拒）。
 
 测试：`validation-oracle.tsv` 的 f1（20 行，三方实测，父提交上误拒 10 行）；`gnu-frontend-test.rkt` 汇编数据与指令两种位置的写法，查输出的加数；端到端另验：输出交 llvm-mc 21 汇编，与源文件直接交 llvm-mc 21 汇编的 .text/.rodata 与全部重定位（类型、加数）逐项相同。
+
+## 36. 浮点常数位置的数（评审 3 V-1、V-4，2026-11-11）
+
+**缺陷**。§30 把 0 开头的整数改按八进制读（9e84c77323），连浮点常数位置也这样读。两个汇编器在浮点常数位置按十进制读：`fmov d0, #010` 是 10.0。rktasm 输出 `fmov d0, #8`（8.0），`fmov v0.4s, #020` 输出 `#16`；本机运行 8 与 16，源文件直接交 clang 得 10 与 20（V-1，错误代码）。另外整数换写（十六进制、二进制、表达式、`#+N`、`#-0`）不看位置，校验收下两个汇编器都拒、或只有 clang 收而值不同的写法：`fmov d0, #0x1` clang 按 8 位编码读成 2.125、GNU as 拒，rktasm 输出 `#1`（V-4）。
+
+**规则**（clang 21 与 GNU as 2.42 逐类实测 180 行，另 45 行零与符号的写法）：FMOV/FDUP/FCPY 的 `#<imm>`（MRS 的 Real）、SVE FADD/FSUB/FSUBR/FMUL/FMAX/FMIN/FMAXNM/FMINNM 的 `#<const>`、FCM<cc>/FCMP/FCMPE 与 0 比较的 `#0` 都按十进制读，0 开头的去掉前导 0；`0b` 与常量表达式都不收；`0x` 只有值为 0 时 FMOV 与 FCM 收（SVE `<const>` clang 拒）；写了 `+` 的只有 FCM 收；`-0` 都不收。
+
+**修**：`parser/util/ast.rkt` 的 `fp-constant-mnemonic?`（FMOV、FDUP、FCPY，即 MRS 里操作数含 Real 的助记符，`gnu-frontend-test.rkt` 与 assembly-grammar 核对）；解析器读这三个助记符的操作数时（`fp-constant-immediates?` 参数）整数按十进制读，`0x`（除 0）、`0b`、表达式报错；校验文本由 `normalize.rkt` 的 `rewrite-fp-immediates` 在整数换写之前按上面的规则处理三类位置，不收的写法换成匹配不上的 `#?`。
+
+测试：`validation-oracle.tsv` 的 fp（208 行，三方实测，父提交上误收 30 行）；`gnu-frontend-test.rkt` 汇编 `fmov d0, #010` 一类查输出 `#10`（父提交 `#8`）、`#0x1`/`#(1)`/`#0b1` 报错，并核对 `fp-constant-mnemonic?` 与 MRS。端到端：评审员的复现程序在本机运行 `f()=10 g()[0]=20`，与 clang 直接汇编源相同。

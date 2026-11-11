@@ -1,5 +1,5 @@
 # 通用寄存器 31 号 (xzr/wzr)、C 组 no-syntax 改拒后的回归行与评审 2 V-7/V-9/V-16/V-19/V-20/V-21/V-23/V-24 、标号取关键字名与整数字面量的探测行: clang 21.1.8 (llvm-mc -filetype=obj) 与 GNU as 2.42 的判定
-# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10; v7: SVE DUP/CPY/MOV 与加减立即数, V-7/V-9; v16: 扩展寄存器形式 lsl 不写量; v24: 名字大小写混写; n1: 标号取条件、移位、扩展名, 标号未定义只看校验; v19: CMPBR 立即数, GNU as 2.42 没有 CMPBR, 2.47 与 clang 一致; v21: ADDPT/SUBPT 的 lsl 量, 判定同 v19; v20: 两个汇编器都收的另一种写法 (SVE 条件别名、beq、SVE 单寄存器不写花括号、fmov z, #0); n2: 0 开头八进制、0b 二进制的整数字面量; v23: 常量表达式与写法细节; pool: LDR 的字面量池 =<值>, V-20; v18: SYSP 的 <Cm>, GNU as 2.42 只收 C0-C7, 2.47 收 C0-C15; f1: 符号加常量表达式, 评审 3 F-1)
+# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10; v7: SVE DUP/CPY/MOV 与加减立即数, V-7/V-9; v16: 扩展寄存器形式 lsl 不写量; v24: 名字大小写混写; n1: 标号取条件、移位、扩展名, 标号未定义只看校验; v19: CMPBR 立即数, GNU as 2.42 没有 CMPBR, 2.47 与 clang 一致; v21: ADDPT/SUBPT 的 lsl 量, 判定同 v19; v20: 两个汇编器都收的另一种写法 (SVE 条件别名、beq、SVE 单寄存器不写花括号、fmov z, #0); n2: 0 开头八进制、0b 二进制的整数字面量; v23: 常量表达式与写法细节; pool: LDR 的字面量池 =<值>, V-20; v18: SYSP 的 <Cm>, GNU as 2.42 只收 C0-C7, 2.47 收 C0-C15; f1: 符号加常量表达式, 评审 3 F-1; fp: 浮点常数位置的写法 (FMOV/FDUP/FCPY、SVE <const>、FCM 与 0 比较), 评审 3 V-1/V-4)
 mov xzr, xzr	ok	ok	zr
 adr xzr, 100	ok	ok	zr
 adrp xzr, Symbol	ok	ok	zr
@@ -6227,3 +6227,211 @@ adrp x0, ext+(4096*2)	ok	ok	f1
 b ext-1	ok	ok	f1
 b ext*2	rej	rej	f1
 b ext - other	rej	rej	f1
+fadd z0.s, p0/m, z0.s, #+1	rej	ok	fp
+fadd z0.s, p0/m, z0.s, #+0	rej	rej	fp
+fadd z0.s, p0/m, z0.s, #0x1	rej	rej	fp
+fadd z0.s, p0/m, z0.s, #0x0	rej	rej	fp
+fadd z0.s, p0/m, z0.s, #01	ok	ok	fp
+fadd z0.s, p0/m, z0.s, #00	rej	rej	fp
+fadd z0.s, p0/m, z0.s, #1	ok	ok	fp
+fadd z0.s, p0/m, z0.s, #0	rej	rej	fp
+fadd z0.s, p0/m, z0.s, #+2	rej	rej	fp
+fadd z0.s, p0/m, z0.s, #02	rej	rej	fp
+fadd z0.s, p0/m, z0.s, #2	rej	rej	fp
+fadd z0.s, p0/m, z0.s, #-1	rej	rej	fp
+fadd z0.s, p0/m, z0.s, #-2	rej	rej	fp
+fadd z0.s, p0/m, z0.s, #+0.5	rej	ok	fp
+fadd z0.s, p0/m, z0.s, #0.5	ok	ok	fp
+fmax z0.s, p0/m, z0.s, #+1	rej	ok	fp
+fmax z0.s, p0/m, z0.s, #+0	rej	ok	fp
+fmax z0.s, p0/m, z0.s, #0x1	rej	rej	fp
+fmax z0.s, p0/m, z0.s, #0x0	rej	ok	fp
+fmax z0.s, p0/m, z0.s, #01	ok	ok	fp
+fmax z0.s, p0/m, z0.s, #00	ok	ok	fp
+fmax z0.s, p0/m, z0.s, #1	ok	ok	fp
+fmax z0.s, p0/m, z0.s, #0	ok	ok	fp
+fmax z0.s, p0/m, z0.s, #+2	rej	rej	fp
+fmax z0.s, p0/m, z0.s, #02	rej	rej	fp
+fmax z0.s, p0/m, z0.s, #2	rej	rej	fp
+fmax z0.s, p0/m, z0.s, #-1	rej	rej	fp
+fmax z0.s, p0/m, z0.s, #-2	rej	rej	fp
+fmax z0.s, p0/m, z0.s, #+0.5	rej	rej	fp
+fmax z0.s, p0/m, z0.s, #0.5	rej	rej	fp
+fmul z0.s, p0/m, z0.s, #+1	rej	rej	fp
+fmul z0.s, p0/m, z0.s, #+0	rej	rej	fp
+fmul z0.s, p0/m, z0.s, #0x1	rej	rej	fp
+fmul z0.s, p0/m, z0.s, #0x0	ok	rej	fp
+fmul z0.s, p0/m, z0.s, #01	rej	rej	fp
+fmul z0.s, p0/m, z0.s, #00	rej	rej	fp
+fmul z0.s, p0/m, z0.s, #1	rej	rej	fp
+fmul z0.s, p0/m, z0.s, #0	rej	rej	fp
+fmul z0.s, p0/m, z0.s, #+2	rej	ok	fp
+fmul z0.s, p0/m, z0.s, #02	ok	ok	fp
+fmul z0.s, p0/m, z0.s, #2	ok	ok	fp
+fmul z0.s, p0/m, z0.s, #-1	rej	rej	fp
+fmul z0.s, p0/m, z0.s, #-2	rej	rej	fp
+fmul z0.s, p0/m, z0.s, #+0.5	rej	ok	fp
+fmul z0.s, p0/m, z0.s, #0.5	ok	ok	fp
+fcmeq v0.4s, v1.4s, #+1	rej	rej	fp
+fcmeq v0.4s, v1.4s, #+0	ok	ok	fp
+fcmeq v0.4s, v1.4s, #0x1	rej	rej	fp
+fcmeq v0.4s, v1.4s, #0x0	ok	ok	fp
+fcmeq v0.4s, v1.4s, #01	rej	rej	fp
+fcmeq v0.4s, v1.4s, #00	ok	ok	fp
+fcmeq v0.4s, v1.4s, #1	rej	rej	fp
+fcmeq v0.4s, v1.4s, #0	ok	ok	fp
+fcmeq v0.4s, v1.4s, #+2	rej	rej	fp
+fcmeq v0.4s, v1.4s, #02	rej	rej	fp
+fcmeq v0.4s, v1.4s, #2	rej	rej	fp
+fcmeq v0.4s, v1.4s, #-1	rej	rej	fp
+fcmeq v0.4s, v1.4s, #-2	rej	rej	fp
+fcmeq v0.4s, v1.4s, #+0.5	rej	rej	fp
+fcmeq v0.4s, v1.4s, #0.5	rej	rej	fp
+fcmgt d0, d1, #+1	rej	rej	fp
+fcmgt d0, d1, #+0	ok	ok	fp
+fcmgt d0, d1, #0x1	rej	rej	fp
+fcmgt d0, d1, #0x0	ok	ok	fp
+fcmgt d0, d1, #01	rej	rej	fp
+fcmgt d0, d1, #00	ok	ok	fp
+fcmgt d0, d1, #1	rej	rej	fp
+fcmgt d0, d1, #0	ok	ok	fp
+fcmgt d0, d1, #+2	rej	rej	fp
+fcmgt d0, d1, #02	rej	rej	fp
+fcmgt d0, d1, #2	rej	rej	fp
+fcmgt d0, d1, #-1	rej	rej	fp
+fcmgt d0, d1, #-2	rej	rej	fp
+fcmgt d0, d1, #+0.5	rej	rej	fp
+fcmgt d0, d1, #0.5	rej	rej	fp
+fcmeq p0.s, p1/z, z0.s, #+1	rej	rej	fp
+fcmeq p0.s, p1/z, z0.s, #+0	rej	ok	fp
+fcmeq p0.s, p1/z, z0.s, #0x1	rej	rej	fp
+fcmeq p0.s, p1/z, z0.s, #0x0	rej	ok	fp
+fcmeq p0.s, p1/z, z0.s, #01	rej	rej	fp
+fcmeq p0.s, p1/z, z0.s, #00	rej	ok	fp
+fcmeq p0.s, p1/z, z0.s, #1	rej	rej	fp
+fcmeq p0.s, p1/z, z0.s, #0	rej	ok	fp
+fcmeq p0.s, p1/z, z0.s, #+2	rej	rej	fp
+fcmeq p0.s, p1/z, z0.s, #02	rej	rej	fp
+fcmeq p0.s, p1/z, z0.s, #2	rej	rej	fp
+fcmeq p0.s, p1/z, z0.s, #-1	rej	rej	fp
+fcmeq p0.s, p1/z, z0.s, #-2	rej	rej	fp
+fcmeq p0.s, p1/z, z0.s, #+0.5	rej	rej	fp
+fcmeq p0.s, p1/z, z0.s, #0.5	rej	rej	fp
+fcmp d0, #+1	rej	rej	fp
+fcmp d0, #+0	rej	ok	fp
+fcmp d0, #0x1	rej	rej	fp
+fcmp d0, #0x0	rej	ok	fp
+fcmp d0, #01	rej	rej	fp
+fcmp d0, #00	rej	ok	fp
+fcmp d0, #1	rej	rej	fp
+fcmp d0, #0	rej	ok	fp
+fcmp d0, #+2	rej	rej	fp
+fcmp d0, #02	rej	rej	fp
+fcmp d0, #2	rej	rej	fp
+fcmp d0, #-1	rej	rej	fp
+fcmp d0, #-2	rej	rej	fp
+fcmp d0, #+0.5	rej	rej	fp
+fcmp d0, #0.5	rej	rej	fp
+fmov z0.s, #+1	rej	ok	fp
+fmov z0.s, #+0	rej	ok	fp
+fmov z0.s, #0x1	ok	rej	fp
+fmov z0.s, #0x0	ok	ok	fp
+fmov z0.s, #01	ok	ok	fp
+fmov z0.s, #00	ok	ok	fp
+fmov z0.s, #1	ok	ok	fp
+fmov z0.s, #0	ok	ok	fp
+fmov z0.s, #+2	rej	ok	fp
+fmov z0.s, #02	ok	ok	fp
+fmov z0.s, #2	ok	ok	fp
+fmov z0.s, #-1	ok	ok	fp
+fmov z0.s, #-2	ok	ok	fp
+fmov z0.s, #+0.5	rej	ok	fp
+fmov z0.s, #0.5	ok	ok	fp
+fmov z0.s, p0/m, #+1	rej	ok	fp
+fmov z0.s, p0/m, #+0	rej	ok	fp
+fmov z0.s, p0/m, #0x1	ok	rej	fp
+fmov z0.s, p0/m, #0x0	ok	ok	fp
+fmov z0.s, p0/m, #01	ok	ok	fp
+fmov z0.s, p0/m, #00	ok	ok	fp
+fmov z0.s, p0/m, #1	ok	ok	fp
+fmov z0.s, p0/m, #0	ok	ok	fp
+fmov z0.s, p0/m, #+2	rej	ok	fp
+fmov z0.s, p0/m, #02	ok	ok	fp
+fmov z0.s, p0/m, #2	ok	ok	fp
+fmov z0.s, p0/m, #-1	ok	ok	fp
+fmov z0.s, p0/m, #-2	ok	ok	fp
+fmov z0.s, p0/m, #+0.5	rej	ok	fp
+fmov z0.s, p0/m, #0.5	ok	ok	fp
+fmov d0, #+1	rej	ok	fp
+fmov d0, #+0	rej	rej	fp
+fmov d0, #0x1	ok	rej	fp
+fmov d0, #0x0	ok	rej	fp
+fmov d0, #01	ok	ok	fp
+fmov d0, #00	ok	rej	fp
+fmov d0, #1	ok	ok	fp
+fmov d0, #0	ok	rej	fp
+fmov d0, #+2	rej	ok	fp
+fmov d0, #02	ok	ok	fp
+fmov d0, #2	ok	ok	fp
+fmov d0, #-1	ok	ok	fp
+fmov d0, #-2	ok	ok	fp
+fmov d0, #+0.5	rej	ok	fp
+fmov d0, #0.5	ok	ok	fp
+fdup z0.s, #+1	rej	ok	fp
+fdup z0.s, #+0	rej	rej	fp
+fdup z0.s, #0x1	ok	rej	fp
+fdup z0.s, #0x0	ok	rej	fp
+fdup z0.s, #01	ok	ok	fp
+fdup z0.s, #00	rej	rej	fp
+fdup z0.s, #1	ok	ok	fp
+fdup z0.s, #0	rej	rej	fp
+fdup z0.s, #+2	rej	ok	fp
+fdup z0.s, #02	ok	ok	fp
+fdup z0.s, #2	ok	ok	fp
+fdup z0.s, #-1	ok	ok	fp
+fdup z0.s, #-2	ok	ok	fp
+fdup z0.s, #+0.5	rej	ok	fp
+fdup z0.s, #0.5	ok	ok	fp
+fcpy z0.s, p0/m, #+1	rej	ok	fp
+fcpy z0.s, p0/m, #+0	rej	rej	fp
+fcpy z0.s, p0/m, #0x1	ok	rej	fp
+fcpy z0.s, p0/m, #0x0	ok	rej	fp
+fcpy z0.s, p0/m, #01	ok	ok	fp
+fcpy z0.s, p0/m, #00	rej	rej	fp
+fcpy z0.s, p0/m, #1	ok	ok	fp
+fcpy z0.s, p0/m, #0	rej	rej	fp
+fcpy z0.s, p0/m, #+2	rej	ok	fp
+fcpy z0.s, p0/m, #02	ok	ok	fp
+fcpy z0.s, p0/m, #2	ok	ok	fp
+fcpy z0.s, p0/m, #-1	ok	ok	fp
+fcpy z0.s, p0/m, #-2	ok	ok	fp
+fcpy z0.s, p0/m, #+0.5	rej	ok	fp
+fcpy z0.s, p0/m, #0.5	ok	ok	fp
+fmov z0.s, #-0	rej	rej	fp
+fmov z0.s, #0.0	ok	ok	fp
+fmov z0.s, #-0.0	rej	rej	fp
+fmov z0.s, p0/m, #-0	rej	rej	fp
+fmov d0, #-0	rej	rej	fp
+fmov d0, #0.0	ok	rej	fp
+fdup z0.s, #-0	rej	rej	fp
+fmov v0.4s, #0	rej	rej	fp
+fadd z0.s, p0/m, z0.s, #-0	rej	rej	fp
+fmax z0.s, p0/m, z0.s, #-0	rej	rej	fp
+fmov d0, #10	ok	ok	fp
+fmov d0, #010	ok	ok	fp
+fmov d0, #10.0	ok	ok	fp
+fmov d0, #(1)	rej	rej	fp
+fmov d0, #0b1	rej	rej	fp
+fmov s0, #017	ok	ok	fp
+fmov v0.4s, #020	ok	ok	fp
+fmov v0.2d, #-010	ok	ok	fp
+fmov z0.d, #010	ok	ok	fp
+fmov z0.d, p0/m, #010	ok	ok	fp
+fsub z0.d, p0/m, z0.d, #1	ok	ok	fp
+fsub z0.d, p0/m, z0.d, #01	ok	ok	fp
+fsub z0.d, p0/m, z0.d, #0x1	rej	rej	fp
+fcmp d0, #0.0	ok	ok	fp
+fcvtzs w0, s0, #010	ok	ok	fp
+scvtf s0, w0, #010	ok	ok	fp
+fmov h0, #010	ok	ok	fp
+fdup z0.s, #010	ok	ok	fp
