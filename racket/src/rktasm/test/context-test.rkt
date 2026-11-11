@@ -188,7 +188,7 @@
                   "  ret\n"
                   ".end\n")))
     (check-true (pair? errs))
-    (check-true (regexp-match? #rx"手写物理寄存器" (car errs))))
+    (check-true (regexp-match? #rx"手写物理寄存器 v8 与上下文字段" (car errs))))
 
   (test-case "import 未声明上下文 -> 报错"
     (define-values (_out errs)

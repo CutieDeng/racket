@@ -322,11 +322,8 @@
   (for/fold ([acc (set)]) ([op (in-list ops)])
     (collect-phys-regs-in-operand op acc)))
 
+;; (寄存器堆 . 编号) -> x8 / v8 / p8 (ast.rkt register-file-prefix; 原先按旧的类名 vec、
+;; sve-z、sve-p 分派, 改按寄存器堆之后 v8 打成 fpr8)
 (define (phys->string p)
-  (match-define (cons class id) p)
-  (case class
-    [(gpr) (format "x~a" id)]
-    [(vec) (format "v~a" id)]
-    [(sve-z) (format "z~a" id)]
-    [(sve-p) (format "p~a" id)]
-    [else (format "~a~a" class id)]))
+  (match-define (cons file id) p)
+  (format "~a~a" (register-file-prefix file) id))
