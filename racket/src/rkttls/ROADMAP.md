@@ -80,13 +80,13 @@ rkttls 是同一协议在 C 里的**第二份实现**。`TLS-REWRITE-PLAN.md` §
 | 4 | `rkttls.c:485` 等 | `rktcrypto_random_bytes` 返回值不检查 | 熵源失败时用未初始化/全零随机数 | 失败即中止握手。**已修复（2026-11-11）**：全部 9 处经 `rand_fill` 检查，服务端区分本地失败（`internal_error`）与对端 key share 错误 |
 | 5 | `rkttls.c:171` | 全局计数器非原子，多线程并发自增 | C11 数据竞争（未定义行为），计数不准 | 改为 per-conn 或 `_Atomic` |
 | 6 | `rkttls.c:175` | `send(..., 0)` | Linux 上 SIGPIPE 终止进程 | Linux 用 `MSG_NOSIGNAL` |
-| 7 | `rkttls.c:543` | 客户端不校验 `legacy_session_id_echo` | 违反 RFC 8446 §4.1.3 MUST | 比对，失败 `illegal_parameter` |
-| 8 | `rkttls.c:549/582/659` | 三处扩展循环都不拒绝重复扩展 | 违反 §4.2 MUST | 位图去重，`illegal_parameter` |
-| 9 | `rkttls.c:671` | 服务端不检查 `pre_shared_key` 是 ClientHello 最后一个扩展 | 违反 §4.2.11 MUST，binder 覆盖范围可被构造 | 检查位置 |
-| 10 | `rkttls.c:194` | 切换密钥时不检查 `hb` 里是否残留未处理的握手字节 | 违反 §5.1 MUST（握手消息不得跨密钥变更） | `set_traffic` 前断言 `hb.n == 0`，否则 `unexpected_message` |
-| 11 | `rkttls.c:360` | 解密后内层明文长度不检查是否 > 2^14+1 | 违反 §5.4（应发 `record_overflow`） | 加检查 |
-| 12 | `rkttls.c:562` | HRR 选择的组若已在 CH1 中提供了份额，未拒绝；CH2 与 CH1 一致性不检查 | 违反 §4.1.4 MUST | 记录 CH1 已发组；服务端比对 CH2 |
-| 13 | `rkttls.c:725` | ALPN 无交集时不发告警 | 违反 RFC 7301 §3.2（应发 `no_application_protocol`） | 加告警，可配置为宽容模式 |
+| 7 | `rkttls.c:543` | 客户端不校验 `legacy_session_id_echo` | 违反 RFC 8446 §4.1.3 MUST | 比对，失败 `illegal_parameter`。**已修复（2026-11-11）**；负例 `test/negative.c` |
+| 8 | `rkttls.c:549/582/659` | 三处扩展循环都不拒绝重复扩展 | 违反 §4.2 MUST | 位图去重，`illegal_parameter`。**已修复（2026-11-11）**：ServerHello、EncryptedExtensions、ClientHello 三处去重（超过 64 个扩展报 `decode_error`），扩展块末尾残留字节报 `decode_error`；负例覆盖 SH、CH，EE 未覆盖（加密消息，假对端无法构造） |
+| 9 | `rkttls.c:671` | 服务端不检查 `pre_shared_key` 是 ClientHello 最后一个扩展 | 违反 §4.2.11 MUST，binder 覆盖范围可被构造 | 检查位置。**已修复（2026-11-11）**；负例覆盖 |
+| 10 | `rkttls.c:194` | 切换密钥时不检查 `hb` 里是否残留未处理的握手字节 | 违反 §5.1 MUST（握手消息不得跨密钥变更） | `set_traffic` 前断言 `hb.n == 0`，否则 `unexpected_message`。**已修复（2026-11-11）**：ClientHello、ServerHello、双方 Finished、KeyUpdate 之后检查；负例覆盖 SH、CH、KeyUpdate |
+| 11 | `rkttls.c:360` | 解密后内层明文长度不检查是否 > 2^14+1 | 违反 §5.4（应发 `record_overflow`） | 加检查。**已修复（2026-11-11）**；同时明文记录（含 CCS）长度上限 2^14；负例覆盖 2^14+1（接受）与 2^14+2（拒绝） |
+| 12 | `rkttls.c:562` | HRR 选择的组若已在 CH1 中提供了份额，未拒绝；CH2 与 CH1 一致性不检查 | 违反 §4.1.4 MUST | 记录 CH1 已发组；服务端比对 CH2。**已修复（2026-11-11）**：客户端拒绝重复请求已发份额的 HRR、不改变 ClientHello 的 HRR、组与 HRR 不一致的 ServerHello；服务端核对 ClientHello2 的 random、session_id、cipher_suites 与 key_share；负例覆盖 |
+| 13 | `rkttls.c:725` | ALPN 无交集时不发告警 | 违反 RFC 7301 §3.2（应发 `no_application_protocol`） | 加告警，可配置为宽容模式。**已修复（2026-11-11）**；`rkttls_ctx_set_alpn_lenient` 开启宽容模式；负例覆盖两种模式 |
 | 14 | `rkttls.c:594` | 客户端只解析前 8 张证书，多余的静默忽略 | 长链（交叉签名）验证失败或行为不明确 | 上限可配，超限明确报错 |
 | 15 | `rkttls.c:427` | 链构建取第一个匹配的颁发者，不回溯 | 交叉签名/多候选颁发者时误判不受信任 | 回溯式路径构建（§4 Phase 3） |
 | 16 | `rkttls.c:437` | 票据不绑定 SNI/ALPN/证书 | 多虚拟主机下，一个主机签发的票据可在另一个主机名下恢复（恢复握手不再出示证书） | 票据内写入 SNI 哈希，恢复时比对 |
@@ -94,6 +94,9 @@ rkttls 是同一协议在 C 里的**第二份实现**。`TLS-REWRITE-PLAN.md` §
 | 18 | `rkttls.c:72`、`:464-470` | 票据缓存主机名为 `char host[96]`，写入时截断，查找只比较前 95 字节 | 前 95 字节相同的两个主机名共用一条缓存（DNS 名最长 253 字节）；与 #16 叠加 | 缓存键用完整主机名，与 #16 一起修（INTERFACE-REQUIREMENTS R7） |
 | 19 | `rkttls.c:151`（v2） | `strdup(sni)` 失败不检查；`t->sni` 为 NULL 时 `verify_chain` 跳过主机名校验 | 内存不足时主机名校验被绕过 | **已修复（2026-11-11）**：复制失败时 `rkttls_new` 返回 NULL；`calloc`、`strdup(alpn)`、ML-KEM 私钥 `malloc` 同样检查 |
 | 20 | `rkttls_x509.c:225/238/249/294`（v2） | 读 PEM 文件、解码 DER、扩展证书数组、复制 RSA 私钥时 `malloc`/`realloc` 不检查；私钥文件内容和 DER 释放前不清零 | 内存不足时空指针写；私钥残留 | **已修复（2026-11-11）**：失败上报为 ctx 错误；私钥缓冲 `rktcrypto_secure_clear` 后释放 |
+| 21 | `rkttls.c:562`（v2） | 只带 cookie、不带 key_share 的 HRR 被当成「请求不支持的组」拒绝；且 ClientHello2 会重新生成 key share | 与发 cookie-only HRR 的服务端无法握手（RFC 8446 §4.1.4 允许） | **已修复（2026-11-11）**：沿用 ClientHello1 的份额与私钥重发；负例覆盖 |
+| 22 | `rkttls.c:351`（v2） | change_cipher_spec 记录任何内容、任何时刻都静默丢弃 | 违反 §5（只能是单字节 0x01，且只在首个 ClientHello 与对端 Finished 之间） | **已修复（2026-11-11）**；负例覆盖 |
+| 23 | `rkttls.c:571`（v2） | 不核对 ServerHello 选的组是否在本端发过份额的组里 | 选了未发份额的组时，用旧私钥算出错误的共享密钥，握手在 Finished 才失败、告警码不对 | **已修复（2026-11-11）**：报 `illegal_parameter` |
 
 另有一项行为缺陷：`rkttls_x509.c:251` 读取 CA 包时静默跳过无法解析的证书（例如 Ed25519 根），调用方无从得知信任库被截断。
 

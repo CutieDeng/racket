@@ -1,0 +1,418 @@
+// negative: feed rkttls non-conforming handshake input and check that each case is rejected with
+// the expected error and alert (ROADMAP §2 #7-#13; Phase 1 item 4). Two kinds of cases:
+//   fake peer:   one end of a socketpair is an rkttls endpoint, the other is this program, which
+//                writes hand-built plaintext records (ClientHello, ServerHello, HelloRetryRequest)
+//                and reads the endpoint's reply; the alert is checked while it is still unencrypted.
+//   two engines: rkttls on both ends; the test-only rkttls_test_send_raw (-DRKTTLS_TESTING) injects
+//                a record a conforming peer never sends, and the alert is seen as "peer alert N".
+// usage: negative server.crt server.key ca.crt
+#include "rkttls.h"
+#include "rktcrypto.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+int rkttls_test_send_raw(rkttls *t, int type, const void *data, size_t n);
+
+enum { A_UNEXPECTED_MESSAGE = 10, A_RECORD_OVERFLOW = 22, A_ILLEGAL_PARAMETER = 47, A_DECODE_ERROR = 50, A_NO_APPLICATION_PROTOCOL = 120 };
+enum { G_P256 = 0x0017, G_X25519 = 0x001d, G_X448 = 0x001e, G_MLKEM = 0x11ec };
+static const uint8_t HRR_RANDOM[32] = { 0xCF,0x21,0xAD,0x74,0xE5,0x9A,0x61,0x11,0xBE,0x1D,0x8C,0x02,0x1E,0x65,0xB8,0x91,
+                                        0xC2,0xA2,0x11,0x16,0x7A,0xBB,0x8C,0x5E,0x07,0x9E,0x09,0xE2,0xC8,0xA8,0x33,0x9C };
+static int cases, failures;
+static uint8_t x25519_pub[32];   // a valid X25519 public key for the fake peer's shares
+
+static void result(const char *name, const char *why, const char *detail) {
+    cases++;
+    if (why) { failures++; printf("FAIL %s: %s\n", name, why); }
+    else printf("ok   %s%s%s%s\n", name, detail ? " (" : "", detail ? detail : "", detail ? ")" : "");
+}
+
+// ---------------------------------------------------------------- byte builder
+typedef struct { uint8_t b[16384]; size_t n; } bb;
+static void b8(bb *x, unsigned v) { x->b[x->n++] = (uint8_t)v; }
+static void b16(bb *x, unsigned v) { b8(x, v >> 8); b8(x, v); }
+static void b24(bb *x, unsigned v) { b8(x, v >> 16); b8(x, v >> 8); b8(x, v); }
+static void bput(bb *x, const void *p, size_t n) { memcpy(x->b + x->n, p, n); x->n += n; }
+static size_t mark16(bb *x) { size_t at = x->n; b16(x, 0); return at; }
+static void fix16(bb *x, size_t at) { size_t v = x->n - at - 2; x->b[at] = (uint8_t)(v >> 8); x->b[at + 1] = (uint8_t)v; }
+static size_t mark24(bb *x) { size_t at = x->n; b24(x, 0); return at; }
+static void fix24(bb *x, size_t at) { size_t v = x->n - at - 3; x->b[at] = (uint8_t)(v >> 16); x->b[at + 1] = (uint8_t)(v >> 8); x->b[at + 2] = (uint8_t)v; }
+static void ext(bb *x, unsigned type, const bb *body) { b16(x, type); b16(x, (unsigned)body->n); bput(x, body->b, body->n); }
+static unsigned rd16(const uint8_t *p) { return (unsigned)p[0] << 8 | p[1]; }
+
+// ---------------------------------------------------------------- sockets and records
+static int pair(int fd[2]) {
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fd)) return 0;
+    for (int i = 0; i < 2; i++) {
+        fcntl(fd[i], F_SETFL, fcntl(fd[i], F_GETFL) | O_NONBLOCK);
+#ifdef SO_NOSIGPIPE
+        int one = 1; setsockopt(fd[i], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+    }
+    return 1;
+}
+static int wait_fd(int fd, short ev, int ms) { struct pollfd p = { fd, ev, 0 }; return poll(&p, 1, ms) > 0; }
+static int send_all(int fd, const uint8_t *p, size_t n) {
+    while (n) {
+        ssize_t w = write(fd, p, n);
+        if (w > 0) { p += w; n -= (size_t)w; continue; }
+        if (w < 0 && errno == EAGAIN && wait_fd(fd, POLLOUT, 1000)) continue;
+        return 0;
+    }
+    return 1;
+}
+static int send_rec(int fd, int type, const uint8_t *body, size_t n) {
+    uint8_t h[5] = { (uint8_t)type, 3, 3, (uint8_t)(n >> 8), (uint8_t)n };
+    return send_all(fd, h, 5) && send_all(fd, body, n);
+}
+static int recv_n(int fd, uint8_t *p, size_t n) {
+    while (n) {
+        ssize_t r = read(fd, p, n);
+        if (r > 0) { p += r; n -= (size_t)r; continue; }
+        if (r < 0 && errno == EAGAIN && wait_fd(fd, POLLIN, 1000)) continue;
+        return 0;
+    }
+    return 1;
+}
+typedef struct { int type; uint8_t body[20000]; size_t n; } rec_t;
+static rec_t R;   // the record most recently read by the fake peer
+static int recv_rec(int fd) {
+    uint8_t h[5]; if (!recv_n(fd, h, 5)) return 0;
+    R.type = h[0]; R.n = (size_t)h[3] << 8 | h[4];
+    return R.n <= sizeof R.body && recv_n(fd, R.body, R.n);
+}
+static int recv_rec_skip_ccs(int fd) { do { if (!recv_rec(fd)) return 0; } while (R.type == 20); return 1; }
+
+// run the rkttls endpoint until it needs input or fails
+static int pump(rkttls *t, int fd) {
+    int r = RKTTLS_WANT_WRITE;
+    for (int k = 0; k < 200 && r == RKTTLS_WANT_WRITE; k++) { r = rkttls_handshake(t); if (r == RKTTLS_WANT_WRITE) wait_fd(fd, POLLOUT, 100); }
+    return r;
+}
+// the endpoint must fail with `msg` in its error string; the fake peer must then read alert `alert`
+static void expect_reject(const char *name, rkttls *t, int peer_fd, int r, const char *msg, int alert) {
+    char why[300] = "";
+    if (r != RKTTLS_ERROR) snprintf(why, sizeof why, "endpoint returned %d, not RKTTLS_ERROR", r);
+    else if (!strstr(rkttls_error_string(t), msg)) snprintf(why, sizeof why, "error \"%s\" lacks \"%s\"", rkttls_error_string(t), msg);
+    else if (!recv_rec_skip_ccs(peer_fd)) snprintf(why, sizeof why, "no alert record after \"%s\"", rkttls_error_string(t));
+    else if (R.type != 21 || R.n != 2 || R.body[1] != alert)
+        snprintf(why, sizeof why, "record type %d alert %d, want alert %d", R.type, R.n == 2 ? R.body[1] : -1, alert);
+    char detail[200]; snprintf(detail, sizeof detail, "%s; alert %d", rkttls_error_string(t), alert);
+    result(name, why[0] ? why : NULL, detail);
+}
+
+// ---------------------------------------------------------------- fake server: ClientHello in, ServerHello out
+typedef struct { uint8_t sid[32]; size_t sid_len; int has_psk; uint8_t cookie[64]; size_t cookie_len; uint8_t ks[4096]; size_t ks_len; } chinfo;
+static int read_client_hello(int fd, chinfo *ci) {
+    if (!recv_rec_skip_ccs(fd) || R.type != 22 || R.n < 4 || R.body[0] != 1) return 0;
+    const uint8_t *p = R.body + 4; size_t i = 2 + 32;
+    memset(ci, 0, sizeof *ci);
+    ci->sid_len = p[i]; memcpy(ci->sid, p + i + 1, ci->sid_len); i += 1 + ci->sid_len;
+    i += 2 + rd16(p + i); i += 1 + p[i];
+    size_t end = i + 2 + rd16(p + i); i += 2;
+    while (i + 4 <= end) {
+        unsigned et = rd16(p + i), ln = rd16(p + i + 2); i += 4;
+        if (et == 41) ci->has_psk = 1;
+        if (et == 44 && ln >= 2 && ln - 2 <= sizeof ci->cookie) { ci->cookie_len = ln - 2; memcpy(ci->cookie, p + i + 2, ci->cookie_len); }
+        if (et == 51 && ln <= sizeof ci->ks) { memcpy(ci->ks, p + i, ln); ci->ks_len = ln; }
+        i += ln;
+    }
+    return 1;
+}
+typedef struct {
+    int hrr, group;                    // HRR: selected group (0 = none); ServerHello: server share group (X25519 only)
+    const uint8_t *sid; size_t sid_len;
+    const uint8_t *cookie; size_t cookie_len;
+    int dup_versions, trailing;        // supported_versions twice; bytes after the extension list
+} shopts;
+static void build_sh(bb *m, const shopts *o) {
+    b8(m, 2); size_t L = mark24(m); b16(m, 0x0303);
+    if (o->hrr) bput(m, HRR_RANDOM, 32); else { uint8_t rnd[32]; rktcrypto_random_bytes(rnd, 0, 32); bput(m, rnd, 32); }
+    b8(m, (unsigned)o->sid_len); bput(m, o->sid, o->sid_len); b16(m, 0x1301); b8(m, 0);
+    size_t E = mark16(m); bb e;
+    e.n = 0; b16(&e, 0x0304); ext(m, 43, &e); if (o->dup_versions) ext(m, 43, &e);
+    if (o->group) { e.n = 0; b16(&e, (unsigned)o->group); if (!o->hrr) { b16(&e, 32); bput(&e, x25519_pub, 32); } ext(m, 51, &e); }
+    if (o->cookie) { e.n = 0; b16(&e, (unsigned)o->cookie_len); bput(&e, o->cookie, o->cookie_len); ext(m, 44, &e); }
+    for (int k = 0; k < o->trailing; k++) b8(m, 0);
+    fix16(m, E); fix24(m, L);
+}
+
+typedef void (*client_fake)(const char *name, rkttls *c, int cfd, int fd);
+static void client_case(const char *name, rkttls_ctx *cc, client_fake fake) {
+    int fd[2]; if (!pair(fd)) { result(name, "socketpair failed", NULL); return; }
+    rkttls *c = rkttls_new(cc, fd[0], "localhost");
+    int r = pump(c, fd[0]);
+    if (r != RKTTLS_WANT_READ) result(name, "client did not send its ClientHello", NULL);
+    else fake(name, c, fd[0], fd[1]);
+    rkttls_free(c); close(fd[0]); close(fd[1]);
+}
+static void sh_reply(int fd, const chinfo *ci, shopts o) { bb m; m.n = 0; if (!o.sid) { o.sid = ci->sid; o.sid_len = ci->sid_len; } build_sh(&m, &o); send_rec(fd, 22, m.b, m.n); }
+
+static void c_sid_echo(const char *name, rkttls *c, int cfd, int fd) {    // #7
+    chinfo ci; read_client_hello(fd, &ci); uint8_t sid[32]; memcpy(sid, ci.sid, 32); sid[0] ^= 1;
+    sh_reply(fd, &ci, (shopts){ .group = G_X25519, .sid = sid, .sid_len = 32 });
+    expect_reject(name, c, fd, pump(c, cfd), "legacy_session_id_echo", A_ILLEGAL_PARAMETER);
+}
+static void c_dup_ext(const char *name, rkttls *c, int cfd, int fd) {     // #8
+    chinfo ci; read_client_hello(fd, &ci); sh_reply(fd, &ci, (shopts){ .group = G_X25519, .dup_versions = 1 });
+    expect_reject(name, c, fd, pump(c, cfd), "duplicate extension", A_ILLEGAL_PARAMETER);
+}
+static void c_trailing(const char *name, rkttls *c, int cfd, int fd) {    // #8, extension block framing
+    chinfo ci; read_client_hello(fd, &ci); sh_reply(fd, &ci, (shopts){ .group = G_X25519, .trailing = 2 });
+    expect_reject(name, c, fd, pump(c, cfd), "trailing bytes", A_DECODE_ERROR);
+}
+static void c_sh_spans_key_change(const char *name, rkttls *c, int cfd, int fd) {   // #10
+    chinfo ci; read_client_hello(fd, &ci);
+    bb m; m.n = 0; shopts o = { .group = G_X25519, .sid = ci.sid, .sid_len = ci.sid_len }; build_sh(&m, &o);
+    b8(&m, 8); b8(&m, 0); b8(&m, 0); b8(&m, 2);   // the start of an EncryptedExtensions header in the same record
+    send_rec(fd, 22, m.b, m.n);
+    expect_reject(name, c, fd, pump(c, cfd), "precedes a key change", A_UNEXPECTED_MESSAGE);
+}
+static void c_hrr_same_group(const char *name, rkttls *c, int cfd, int fd) {   // #12: the client already sent an X25519 share
+    chinfo ci; read_client_hello(fd, &ci); sh_reply(fd, &ci, (shopts){ .hrr = 1, .group = G_X25519 });
+    expect_reject(name, c, fd, pump(c, cfd), "already sent", A_ILLEGAL_PARAMETER);
+}
+static void c_hrr_no_change(const char *name, rkttls *c, int cfd, int fd) {    // §4.1.4: neither key_share nor cookie
+    chinfo ci; read_client_hello(fd, &ci); sh_reply(fd, &ci, (shopts){ .hrr = 1 });
+    expect_reject(name, c, fd, pump(c, cfd), "would not change", A_ILLEGAL_PARAMETER);
+}
+static void c_sh_group_after_hrr(const char *name, rkttls *c, int cfd, int fd) {   // #12, §4.2.8
+    chinfo ci; read_client_hello(fd, &ci); sh_reply(fd, &ci, (shopts){ .hrr = 1, .group = G_MLKEM });
+    if (pump(c, cfd) != RKTTLS_WANT_READ || !read_client_hello(fd, &ci)) { result(name, "no ClientHello2 after HRR", NULL); return; }
+    sh_reply(fd, &ci, (shopts){ .group = G_X25519 });   // HRR asked for X25519MLKEM768
+    expect_reject(name, c, fd, pump(c, cfd), "ServerHello selects a group", A_ILLEGAL_PARAMETER);
+}
+static void c_cookie_hrr(const char *name, rkttls *c, int cfd, int fd) {   // HRR with only a cookie is valid
+    static const uint8_t cookie[] = "rkttls-test-cookie";
+    chinfo ch1, ch2; read_client_hello(fd, &ch1);
+    sh_reply(fd, &ch1, (shopts){ .hrr = 1, .cookie = cookie, .cookie_len = sizeof cookie - 1 });
+    int r = pump(c, cfd);
+    if (r != RKTTLS_WANT_READ || !read_client_hello(fd, &ch2)) { result(name, r == RKTTLS_ERROR ? rkttls_error_string(c) : "no ClientHello2", NULL); return; }
+    if (ch2.cookie_len != sizeof cookie - 1 || memcmp(ch2.cookie, cookie, ch2.cookie_len)) result(name, "ClientHello2 does not echo the cookie", NULL);
+    else if (ch2.ks_len != ch1.ks_len || memcmp(ch2.ks, ch1.ks, ch1.ks_len)) result(name, "ClientHello2 key_share differs from ClientHello1", NULL);
+    else result(name, NULL, "cookie echoed, key_share unchanged");
+}
+static void c_ccs_bad(const char *name, rkttls *c, int cfd, int fd) {   // §5: change_cipher_spec is the single byte 0x01
+    chinfo ci; read_client_hello(fd, &ci); uint8_t two[2] = { 1, 1 }; send_rec(fd, 20, two, 2);
+    expect_reject(name, c, fd, pump(c, cfd), "change_cipher_spec", A_UNEXPECTED_MESSAGE);
+}
+
+// ---------------------------------------------------------------- fake client: ClientHello out
+typedef struct {
+    const uint8_t *random;                  // 32 bytes; NULL = fixed default
+    int ks_x448, ks_x25519, ks_p256;        // key_share entries
+    int gr_p256;                            // supported_groups also lists P-256 (X25519 always)
+    const char *alpn;
+    int dup_versions, psk_not_last, trailing;
+} chopts;
+static const uint8_t CH_RANDOM[32] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32 };
+static const uint8_t CH_SID[32] = { 0xA5 };
+static void build_ch(bb *m, const chopts *o) {
+    b8(m, 1); size_t L = mark24(m); b16(m, 0x0303); bput(m, o->random ? o->random : CH_RANDOM, 32);
+    b8(m, 32); bput(m, CH_SID, 32); b16(m, 6); b16(m, 0x1301); b16(m, 0x1302); b16(m, 0x1303); b8(m, 1); b8(m, 0);
+    size_t E = mark16(m); bb e;
+    e.n = 0; b8(&e, 2); b16(&e, 0x0304); ext(m, 43, &e); if (o->dup_versions) ext(m, 43, &e);
+    e.n = 0; { size_t l = mark16(&e); b16(&e, G_X25519); if (o->gr_p256) b16(&e, G_P256); fix16(&e, l); } ext(m, 10, &e);
+    e.n = 0; { size_t l = mark16(&e); b16(&e, 0x0403); b16(&e, 0x0804); fix16(&e, l); } ext(m, 13, &e);
+    e.n = 0; { size_t l = mark16(&e);
+        if (o->ks_x448) { b16(&e, G_X448); b16(&e, 56); for (int k = 0; k < 56; k++) b8(&e, 0x42); }
+        if (o->ks_x25519) { b16(&e, G_X25519); b16(&e, 32); bput(&e, x25519_pub, 32); }
+        if (o->ks_p256) { b16(&e, G_P256); b16(&e, 65); b8(&e, 4); for (int k = 0; k < 64; k++) b8(&e, 0x11); }
+        fix16(&e, l); } ext(m, 51, &e);
+    e.n = 0; b8(&e, 1); b8(&e, 1); ext(m, 45, &e);
+    if (o->alpn) { e.n = 0; size_t l = mark16(&e); b8(&e, (unsigned)strlen(o->alpn)); bput(&e, o->alpn, strlen(o->alpn)); fix16(&e, l); ext(m, 16, &e); }
+    if (o->psk_not_last) {
+        e.n = 0; size_t il = mark16(&e); b16(&e, 7); bput(&e, "garbage", 7); b16(&e, 0); b16(&e, 0); fix16(&e, il);
+        size_t bl = mark16(&e); b8(&e, 32); for (int k = 0; k < 32; k++) b8(&e, 0); fix16(&e, bl);
+        ext(m, 41, &e);
+        e.n = 0; ext(m, 21, &e);   // padding after pre_shared_key
+    }
+    for (int k = 0; k < o->trailing; k++) b8(m, 0);
+    fix16(m, E); fix24(m, L);
+}
+static void send_ch(int fd, chopts o, const uint8_t *extra, size_t extra_len) {
+    bb m; m.n = 0; build_ch(&m, &o); if (extra) bput(&m, extra, extra_len); send_rec(fd, 22, m.b, m.n);
+}
+
+typedef void (*server_fake)(const char *name, rkttls *s, int sfd, int fd);
+static void server_case(const char *name, rkttls_ctx *sc, server_fake fake) {
+    int fd[2]; if (!pair(fd)) { result(name, "socketpair failed", NULL); return; }
+    rkttls *s = rkttls_new(sc, fd[0], NULL);
+    fake(name, s, fd[0], fd[1]);
+    rkttls_free(s); close(fd[0]); close(fd[1]);
+}
+static void s_dup_ext(const char *name, rkttls *s, int sfd, int fd) {   // #8
+    send_ch(fd, (chopts){ .ks_x25519 = 1, .dup_versions = 1 }, NULL, 0);
+    expect_reject(name, s, fd, pump(s, sfd), "duplicate extension", A_ILLEGAL_PARAMETER);
+}
+static void s_psk_not_last(const char *name, rkttls *s, int sfd, int fd) {   // #9
+    send_ch(fd, (chopts){ .ks_x25519 = 1, .psk_not_last = 1 }, NULL, 0);
+    expect_reject(name, s, fd, pump(s, sfd), "not the last extension", A_ILLEGAL_PARAMETER);
+}
+static void s_trailing(const char *name, rkttls *s, int sfd, int fd) {
+    send_ch(fd, (chopts){ .ks_x25519 = 1, .trailing = 3 }, NULL, 0);
+    expect_reject(name, s, fd, pump(s, sfd), "trailing bytes", A_DECODE_ERROR);
+}
+static void s_ch_spans_key_change(const char *name, rkttls *s, int sfd, int fd) {   // #10
+    static const uint8_t extra[4] = { 20, 0, 0, 32 };   // the start of a Finished header in the ClientHello record
+    send_ch(fd, (chopts){ .ks_x25519 = 1 }, extra, sizeof extra);
+    expect_reject(name, s, fd, pump(s, sfd), "precedes a key change", A_UNEXPECTED_MESSAGE);
+}
+static void s_alpn(const char *name, rkttls *s, int sfd, int fd) {   // #13
+    send_ch(fd, (chopts){ .ks_x25519 = 1, .alpn = "zz" }, NULL, 0);
+    expect_reject(name, s, fd, pump(s, sfd), "no ALPN protocol in common", A_NO_APPLICATION_PROTOCOL);
+}
+static int read_server_hello(int fd, int *is_hrr, unsigned *group) {
+    if (!recv_rec_skip_ccs(fd) || R.type != 22 || R.n < 4 + 38 || R.body[0] != 2) return 0;
+    const uint8_t *p = R.body + 4; *is_hrr = !memcmp(p + 2, HRR_RANDOM, 32); *group = 0;
+    size_t i = 34; i += 1 + p[i]; i += 3; size_t end = i + 2 + rd16(p + i); i += 2;
+    while (i + 4 <= end) { unsigned et = rd16(p + i), ln = rd16(p + i + 2); i += 4; if (et == 51 && ln >= 2) *group = rd16(p + i); i += ln; }
+    return 1;
+}
+static void s_alpn_lenient(const char *name, rkttls *s, int sfd, int fd) {
+    send_ch(fd, (chopts){ .ks_x25519 = 1, .alpn = "zz" }, NULL, 0);
+    int r = pump(s, sfd), hrr; unsigned g;
+    if (r == RKTTLS_ERROR) result(name, rkttls_error_string(s), NULL);
+    else if (!read_server_hello(fd, &hrr, &g) || hrr) result(name, "no ServerHello", NULL);
+    else result(name, NULL, "ServerHello sent without ALPN");
+}
+// ClientHello1 offers only an X448 share: the server must answer with an HRR for X25519
+static int hrr_first(const char *name, rkttls *s, int sfd, int fd) {
+    send_ch(fd, (chopts){ .ks_x448 = 1, .gr_p256 = 1 }, NULL, 0);
+    int r = pump(s, sfd), hrr; unsigned g;
+    if (r != RKTTLS_WANT_READ || !read_server_hello(fd, &hrr, &g) || !hrr || g != G_X25519) {
+        result(name, r == RKTTLS_ERROR ? rkttls_error_string(s) : "no HelloRetryRequest for X25519", NULL); return 0; }
+    return 1;
+}
+static const uint8_t OTHER_RANDOM[32] = { 9 };
+static void s_ch2_random(const char *name, rkttls *s, int sfd, int fd) {   // #12
+    if (!hrr_first(name, s, sfd, fd)) return;
+    send_ch(fd, (chopts){ .ks_x25519 = 1, .gr_p256 = 1, .random = OTHER_RANDOM }, NULL, 0);
+    expect_reject(name, s, fd, pump(s, sfd), "ClientHello2 differs", A_ILLEGAL_PARAMETER);
+}
+static void s_ch2_wrong_share(const char *name, rkttls *s, int sfd, int fd) {   // #12, §4.2.8
+    if (!hrr_first(name, s, sfd, fd)) return;
+    send_ch(fd, (chopts){ .ks_p256 = 1, .gr_p256 = 1 }, NULL, 0);
+    expect_reject(name, s, fd, pump(s, sfd), "not the one HelloRetryRequest asked for", A_ILLEGAL_PARAMETER);
+}
+static void s_ch2_two_shares(const char *name, rkttls *s, int sfd, int fd) {   // #12, §4.2.8
+    if (!hrr_first(name, s, sfd, fd)) return;
+    send_ch(fd, (chopts){ .ks_x25519 = 1, .ks_p256 = 1, .gr_p256 = 1 }, NULL, 0);
+    expect_reject(name, s, fd, pump(s, sfd), "not the one HelloRetryRequest asked for", A_ILLEGAL_PARAMETER);
+}
+static void s_ch2_ok(const char *name, rkttls *s, int sfd, int fd) {
+    if (!hrr_first(name, s, sfd, fd)) return;
+    send_ch(fd, (chopts){ .ks_x25519 = 1, .gr_p256 = 1 }, NULL, 0);
+    int r = pump(s, sfd), hrr; unsigned g;
+    if (r == RKTTLS_ERROR) result(name, rkttls_error_string(s), NULL);
+    else if (!read_server_hello(fd, &hrr, &g) || hrr || g != G_X25519) result(name, "no ServerHello for X25519", NULL);
+    else result(name, NULL, "ServerHello after a conforming ClientHello2");
+}
+
+// ---------------------------------------------------------------- two engines
+static int handshake(rkttls *c, int fc, rkttls *s, int fs) {
+    for (int k = 0; k < 20000; k++) {
+        if (rkttls_handshake_done(c) && rkttls_handshake_done(s)) return 1;
+        int rc = rkttls_handshake(c), rs = rkttls_handshake(s);
+        if (rc == RKTTLS_ERROR || rs == RKTTLS_ERROR) return 0;
+        if (rc != RKTTLS_OK && rs != RKTTLS_OK) { struct pollfd p[2] = { { fc, POLLIN, 0 }, { fs, POLLIN, 0 } }; poll(p, 2, 50); }
+    }
+    return 0;
+}
+// read from `t` until `want` bytes arrived or it fails; returns bytes read, or -1 on failure.
+// `sender` (may be NULL) is flushed on every round: a 16 KB record does not fit a socketpair buffer.
+static long read_all(rkttls *t, int fd, size_t want, rkttls *sender) {
+    static uint8_t buf[65536]; size_t got = 0;
+    for (int k = 0; k < 2000 && got < want; k++) {
+        if (sender) rkttls_flush(sender);
+        long r = rkttls_read(t, buf, sizeof buf);
+        if (r > 0) { got += (size_t)r; continue; }
+        if (r == RKTTLS_ERROR || r == RKTTLS_CLOSED) return -1;
+        wait_fd(fd, POLLIN, 50);
+    }
+    return (long)got;
+}
+typedef void (*engine_case)(const char *name, rkttls *c, int fc, rkttls *s, int fs);
+static void engines(const char *name, rkttls_ctx *sc, rkttls_ctx *cc, engine_case f) {
+    int fd[2]; if (!pair(fd)) { result(name, "socketpair failed", NULL); return; }
+    rkttls *s = rkttls_new(sc, fd[0], NULL), *c = rkttls_new(cc, fd[1], "localhost");
+    if (!handshake(c, fd[1], s, fd[0])) result(name, "handshake failed", rkttls_error_string(c));
+    else f(name, c, fd[1], s, fd[0]);
+    rkttls_free(c); rkttls_free(s); close(fd[0]); close(fd[1]);
+}
+static void e_inner_max(const char *name, rkttls *c, int fc, rkttls *s, int fs) {   // 2^14 + 1 inner bytes: allowed
+    static uint8_t data[16384]; memset(data, 'x', sizeof data);
+    if (rkttls_test_send_raw(c, 23, data, sizeof data) == RKTTLS_ERROR) { result(name, "send failed", NULL); return; }
+    long got = read_all(s, fs, sizeof data, c);
+    if (got != (long)sizeof data) result(name, got < 0 ? rkttls_error_string(s) : "short read", NULL);
+    else result(name, NULL, "16384 bytes in one record accepted");
+}
+static void e_inner_overflow(const char *name, rkttls *c, int fc, rkttls *s, int fs) {   // #11: 2^14 + 2 inner bytes
+    static uint8_t data[16385]; memset(data, 'x', sizeof data);
+    if (rkttls_test_send_raw(c, 23, data, sizeof data) == RKTTLS_ERROR) { result(name, "send failed", NULL); return; }
+    long got = read_all(s, fs, 1, c);
+    char why[300] = "";
+    if (got >= 0) snprintf(why, sizeof why, "server accepted the record");
+    else if (!strstr(rkttls_error_string(s), "inner plaintext longer")) snprintf(why, sizeof why, "server error \"%s\"", rkttls_error_string(s));
+    else if (read_all(c, fc, 1, NULL) >= 0 || !strstr(rkttls_error_string(c), "peer alert 22")) snprintf(why, sizeof why, "client saw \"%s\", want peer alert 22", rkttls_error_string(c));
+    result(name, why[0] ? why : NULL, rkttls_error_string(s));
+}
+static void e_keyupdate_spans(const char *name, rkttls *c, int fc, rkttls *s, int fs) {   // #10 after the handshake
+    static const uint8_t data[9] = { 24, 0, 0, 1, 0, 4, 0, 0, 0 };   // KeyUpdate, then the start of a NewSessionTicket header
+    if (rkttls_test_send_raw(c, 22, data, sizeof data) == RKTTLS_ERROR) { result(name, "send failed", NULL); return; }
+    long got = read_all(s, fs, 1, c);
+    char why[300] = "";
+    if (got >= 0) snprintf(why, sizeof why, "server accepted the record");
+    else if (!strstr(rkttls_error_string(s), "precedes a key change")) snprintf(why, sizeof why, "server error \"%s\"", rkttls_error_string(s));
+    else if (read_all(c, fc, 1, NULL) >= 0 || !strstr(rkttls_error_string(c), "peer alert 10")) snprintf(why, sizeof why, "client saw \"%s\", want peer alert 10", rkttls_error_string(c));
+    result(name, why[0] ? why : NULL, rkttls_error_string(s));
+}
+
+int main(int argc, char **argv) {
+    if (argc < 4) { fprintf(stderr, "usage: negative server.crt server.key ca.crt\n"); return 2; }
+    signal(SIGPIPE, SIG_IGN);
+    { uint8_t priv[32] = { 7 }, base[32] = { 9 }; rktcrypto_x25519(x25519_pub, priv, base); }
+    rkttls_ctx *sc = rkttls_ctx_new_server(argv[1], argv[2], "h1");
+    rkttls_ctx *sl = rkttls_ctx_new_server(argv[1], argv[2], "h1");
+    rkttls_ctx *cc = rkttls_ctx_new_client(argv[3], 1, "h1");
+    if (rkttls_ctx_error(sc) || rkttls_ctx_error(sl) || rkttls_ctx_error(cc)) { fprintf(stderr, "ctx: %s %s %s\n", rkttls_ctx_error(sc), rkttls_ctx_error(sl), rkttls_ctx_error(cc)); return 2; }
+    rkttls_ctx_set_alpn_lenient(sl, 1);
+
+    printf("-- client side (fake server)\n");
+    client_case("#7  ServerHello legacy_session_id_echo differs", cc, c_sid_echo);
+    client_case("#8  ServerHello duplicate supported_versions", cc, c_dup_ext);
+    client_case("#8  ServerHello bytes after the extension list", cc, c_trailing);
+    client_case("#10 ServerHello and more handshake bytes in one record", cc, c_sh_spans_key_change);
+    client_case("#12 HRR names a group whose share was already sent", cc, c_hrr_same_group);
+    client_case("#12 HRR with neither key_share nor cookie", cc, c_hrr_no_change);
+    client_case("#12 ServerHello group differs from the HRR group", cc, c_sh_group_after_hrr);
+    client_case("ok  HRR with only a cookie (ClientHello2 echoes it)", cc, c_cookie_hrr);
+    client_case("§5  change_cipher_spec record of two bytes", cc, c_ccs_bad);
+    printf("-- server side (fake client)\n");
+    server_case("#8  ClientHello duplicate supported_versions", sc, s_dup_ext);
+    server_case("#9  pre_shared_key is not the last extension", sc, s_psk_not_last);
+    server_case("#8  ClientHello bytes after the extension list", sc, s_trailing);
+    server_case("#10 ClientHello and more handshake bytes in one record", sc, s_ch_spans_key_change);
+    server_case("#13 no ALPN protocol in common", sc, s_alpn);
+    server_case("ok  no ALPN protocol in common, lenient server", sl, s_alpn_lenient);
+    server_case("#12 ClientHello2 with a different random", sc, s_ch2_random);
+    server_case("#12 ClientHello2 key share for another group", sc, s_ch2_wrong_share);
+    server_case("#12 ClientHello2 with two key shares", sc, s_ch2_two_shares);
+    server_case("ok  conforming ClientHello2 after HRR", sc, s_ch2_ok);
+    printf("-- two engines (rkttls_test_send_raw)\n");
+    engines("ok  inner plaintext of 2^14 + 1 bytes", sc, cc, e_inner_max);
+    engines("#11 inner plaintext of 2^14 + 2 bytes", sc, cc, e_inner_overflow);
+    engines("#10 KeyUpdate and more handshake bytes in one record", sc, cc, e_keyupdate_spans);
+
+    rkttls_ctx_free(sc); rkttls_ctx_free(sl); rkttls_ctx_free(cc);
+    printf("negative: %d/%d cases ok\n", cases - failures, cases);
+    return failures ? 1 : 0;
+}

@@ -85,7 +85,7 @@ typedef struct { cert_entry *chain; long nchain; priv_key key; int scheme; } cer
 typedef struct { char host[96]; uint8_t ticket[1024]; size_t tlen; uint8_t psk[48]; int hash; uint32_t age_add, lifetime; double recv_time; } tcache_t;
 
 struct rkttls_ctx {
-    int is_server, verify, tickets, pq_eager; char *alpn; const char *err;
+    int is_server, verify, tickets, pq_eager, alpn_lenient; char *alpn; const char *err;
     cert_slot slots[8]; int nslots;
     cert_entry *trust; long ntrust;
     uint8_t ticket_key[16];
@@ -102,6 +102,8 @@ struct rkttls {
     uint8_t x25519_priv[32], hx25519_priv[32], p256_priv[32]; uint8_t *mlkem_sk; int group;   // hx25519: x25519 half of the hybrid share
     int psk_offered, psk_hash; uint8_t psk[48]; size_t psk_len;
     uint8_t cookie[256]; size_t cookie_len;
+    int ch_mask, ch1_mask, hrr_group, reuse_shares;   // key shares in the last / first ClientHello, group named by HRR
+    uint8_t ch1_random[32], ch1_sid[32], ch1_suites_hash[32]; size_t ch1_sid_len;   // server: what ClientHello2 must repeat
     size_t peer_rsl;
     const cert_slot *slot;
     char alpn_sel[64]; char err[160];
@@ -151,6 +153,7 @@ rkttls_ctx *rkttls_ctx_new_client(const char *ca_pem, int verify, const char *al
 }
 void rkttls_ctx_set_tickets(rkttls_ctx *c, int e) { c->tickets = e; }
 void rkttls_ctx_set_pq_eager(rkttls_ctx *c, int e) { c->pq_eager = e; }
+void rkttls_ctx_set_alpn_lenient(rkttls_ctx *c, int e) { c->alpn_lenient = e; }
 const char *rkttls_ctx_error(const rkttls_ctx *c) { return c ? c->err : "null ctx"; }
 void rkttls_ctx_free(rkttls_ctx *c) {
     if (!c) return;
@@ -173,7 +176,7 @@ rkttls *rkttls_new(rkttls_ctx *ctx, int fd, const char *sni) {
 void rkttls_free(rkttls *t) {
     if (!t) return;
     buf_free(&t->rb); buf_free(&t->ob); buf_free(&t->pb); buf_free(&t->hb); buf_free(&t->tr); free(t->sni);
-    if (t->mlkem_sk) { rktcrypto_secure_clear(t->mlkem_sk, 0, MLKEM_SK); free(t->mlkem_sk); }
+    if (t->mlkem_sk) { rktcrypto_secure_clear(t->mlkem_sk, 0, MLKEM_SK + MLKEM_PK); free(t->mlkem_sk); }
     rktcrypto_secure_clear((unsigned char *)t, 0, (intptr_t)sizeof *t); free(t);   // traffic and handshake secrets live in *t
 }
 int rkttls_handshake_done(const rkttls *t) { return t->done; }
@@ -270,7 +273,7 @@ static void clear_handshake_secrets(rkttls *t) {
     rktcrypto_secure_clear(t->x25519_priv, 0, (intptr_t)sizeof t->x25519_priv);
     rktcrypto_secure_clear(t->hx25519_priv, 0, (intptr_t)sizeof t->hx25519_priv);
     rktcrypto_secure_clear(t->p256_priv, 0, (intptr_t)sizeof t->p256_priv);
-    if (t->mlkem_sk) { rktcrypto_secure_clear(t->mlkem_sk, 0, MLKEM_SK); free(t->mlkem_sk); t->mlkem_sk = NULL; }
+    if (t->mlkem_sk) { rktcrypto_secure_clear(t->mlkem_sk, 0, MLKEM_SK + MLKEM_PK); free(t->mlkem_sk); t->mlkem_sk = NULL; }
     rktcrypto_secure_clear(t->hs_secret, 0, (intptr_t)sizeof t->hs_secret);
     rktcrypto_secure_clear(t->c_hs, 0, (intptr_t)sizeof t->c_hs); rktcrypto_secure_clear(t->s_hs, 0, (intptr_t)sizeof t->s_hs);
     rktcrypto_secure_clear(t->c_ap_stash, 0, (intptr_t)sizeof t->c_ap_stash);
@@ -290,11 +293,15 @@ static void x25519_pub(const uint8_t *priv, uint8_t *pub) { static const uint8_t
 // generate our share for `group`, append to `m`
 static int gen_share(rkttls *t, int group, buf_t *m) {
     uint8_t pub[MLKEM_PK + 32];
+    if (group == GROUP_X25519 && t->reuse_shares) { x25519_pub(t->x25519_priv, pub); buf_put(m, pub, 32); return 1; }
+    if (group == GROUP_P256 && t->reuse_shares) { if (!rktcrypto_p256_pubkey(pub, t->p256_priv)) return 0; buf_put(m, pub, 65); return 1; }
     if (group == GROUP_X25519) { do { if (!rand_fill(t->x25519_priv, 32)) return 0; x25519_pub(t->x25519_priv, pub); } while (!memcmp(pub, (uint8_t[32]){0}, 32)); buf_put(m, pub, 32); return 1; }
     if (group == GROUP_P256) { do { if (!rand_fill(t->p256_priv, 32)) return 0; } while (!rktcrypto_p256_pubkey(pub, t->p256_priv)); buf_put(m, pub, 65); return 1; }
     if (group == GROUP_X25519MLKEM768) {
-        if (!t->mlkem_sk && !(t->mlkem_sk = RK_MALLOC(MLKEM_SK))) return 0;
+        if (t->reuse_shares && t->mlkem_sk) { memcpy(pub, t->mlkem_sk + MLKEM_SK, MLKEM_PK); x25519_pub(t->hx25519_priv, pub + MLKEM_PK); buf_put(m, pub, MLKEM_PK + 32); return 1; }
+        if (!t->mlkem_sk && !(t->mlkem_sk = RK_MALLOC(MLKEM_SK + MLKEM_PK))) return 0;   // secret key, then public key
         if (!rktcrypto_mlkem768_keypair(pub, t->mlkem_sk)) return 0;
+        memcpy(t->mlkem_sk + MLKEM_SK, pub, MLKEM_PK);
         do { if (!rand_fill(t->hx25519_priv, 32)) return 0; x25519_pub(t->hx25519_priv, pub + MLKEM_PK); } while (!memcmp(pub + MLKEM_PK, (uint8_t[32]){0}, 32));
         buf_put(m, pub, MLKEM_PK + 32); return 1;
     }
@@ -368,6 +375,18 @@ static int fatal(rkttls *t, int desc, const char *msg) {
     return RKTTLS_ERROR;
 }
 static int nomem(rkttls *t) { return fatal(t, A_INTERNAL_ERROR, "out of memory"); }
+// extension types seen in one message: RFC 8446 §4.2 forbids a type appearing twice (ROADMAP §2 #8)
+typedef struct { uint16_t t[64]; int n; } extset;
+static int ext_seen(extset *s, unsigned et) {   // 1 duplicate, -1 more than 64 extensions, 0 new
+    for (int k = 0; k < s->n; k++) if (s->t[k] == et) return 1;
+    if (s->n == (int)(sizeof s->t / sizeof s->t[0])) return -1;
+    s->t[s->n++] = (uint16_t)et; return 0;
+}
+static int ext_dup_fatal(rkttls *t, int d) { return d > 0 ? fatal(t, A_ILLEGAL_PARAMETER, "duplicate extension") : fatal(t, A_DECODE_ERROR, "too many extensions"); }
+static int group_mask(int g) { return g == GROUP_X25519 ? SH_X25519 : g == GROUP_P256 ? SH_P256 : g == GROUP_X25519MLKEM768 ? SH_MLKEM : 0; }
+static void suites_digest(const uint8_t *s, size_t n, uint8_t out[32]) { rktcrypto_digest_oneshot(RKTCRYPTO_SHA256, s, 0, (intptr_t)n, out, 0, 32); }
+// RFC 8446 §5.1: handshake messages must not span a key change; the message before one must end its record (#10)
+static const char KEY_CHANGE_ALIGN[] = "handshake data after a message that precedes a key change";
 static int conn_oom(const rkttls *t) { return t->rb.oom || t->ob.oom || t->pb.oom || t->hb.oom || t->tr.oom; }
 static int send_hs(rkttls *t, const buf_t *m) {
     if (m->oom) return nomem(t);
@@ -386,16 +405,20 @@ static int recv_record(rkttls *t) {
     if (t->rb.n < 5) return RKTTLS_WANT_READ;
     uint32_t h = rkttls_rec_hdr(t->rb.p); int type = (int)(h >> 16); size_t len = h & 0xffff;
     if (len > MAX_PLAIN + 256) return fatal(t, A_RECORD_OVERFLOW, "record too large");
+    if ((!t->rd.active || type == CT_CCS) && len > MAX_PLAIN) return fatal(t, A_RECORD_OVERFLOW, "plaintext record longer than 2^14 bytes");   // §5.1
     if (t->rb.n < 5 + len) return RKTTLS_WANT_READ;
     const uint8_t *rec = t->rb.p; int r = RKTTLS_OK;
     t->rec_in++;
-    if (type == CT_CCS) { /* middlebox compatibility */ }
+    if (type == CT_CCS) {   // §5: dropped if it is the single byte 0x01 between the first ClientHello and the peer Finished
+        if (len != 1 || rec[5] != 1 || t->done || (t->is_server && t->state == S_WAIT_CH && !t->hrr)) r = fatal(t, A_UNEXPECTED_MESSAGE, "unexpected change_cipher_spec");
+    }
     else if (t->rd.active) {
         if (type != CT_APP) r = fatal(t, A_UNEXPECTED_MESSAGE, "plaintext record after keys");
         else {
             uint8_t inner[MAX_PLAIN + 256]; intptr_t kl; const uint8_t *k = dir_key(&t->rd, &kl);
             intptr_t il = rktcrypto_tls13_record_open(t->aead, k, kl, t->rd.iv, 12, t->rd.seq, rec, (intptr_t)(5 + len), inner);
             if (il < 0) r = fatal(t, A_BAD_RECORD_MAC, "record authentication failed");
+            else if (il > MAX_PLAIN + 1) r = fatal(t, A_RECORD_OVERFLOW, "inner plaintext longer than 2^14 + 1 bytes");   // §5.4 (#11)
             else {
                 t->rd.seq++;
                 long idx = rkttls_inner_strip(inner, (size_t)il);
@@ -526,6 +549,7 @@ static int cache_lookup(rkttls *t, tcache_t *out) {
 static int build_client_hello(rkttls *t, int share_mask) {
     buf_t m = { 0 }; tcache_t tk; int use_psk = t->ctx->tickets && cache_lookup(t, &tk);
     if (!t->hrr && (!rand_fill(t->client_random, 32) || !rand_fill(t->sid, 32))) return fatal(t, A_INTERNAL_ERROR, "random source failed");
+    t->ch_mask = share_mask; if (!t->hrr) t->ch1_mask = share_mask;
     put8(&m, HS_CLIENT_HELLO); size_t L = m.n; put24(&m, 0);
     put16(&m, 0x0303); buf_put(&m, t->client_random, 32); put8(&m, 32); buf_put(&m, t->sid, 32);
     // offer the suite(s) matching a resumable PSK first
@@ -585,14 +609,17 @@ static int client_step(rkttls *t) {
             if (rd16(p) != 0x0303) return fatal(t, A_PROTOCOL_VERSION, "bad legacy version");
             int is_hrr = memcmp(p + 2, HRR_RANDOM, 32) == 0;
             size_t i = 34, sl = p[i++]; if (i + sl + 3 > n) return fatal(t, A_DECODE_ERROR, "bad session id");
+            if (sl != 32 || memcmp(p + i, t->sid, 32)) return fatal(t, A_ILLEGAL_PARAMETER, "legacy_session_id_echo differs from ClientHello");   // §4.1.3 (#7)
             i += sl; int suite = (int)rd16(p + i); i += 2; if (p[i++] != 0) return fatal(t, A_DECODE_ERROR, "compression");
             if (t->hrr && suite != t->suite) return fatal(t, A_ILLEGAL_PARAMETER, "cipher suite changed after HRR");
             if (!choose_suite_params(t, suite)) return fatal(t, A_HANDSHAKE_FAILURE, "unsupported cipher suite");
             if (i + 2 > n) return fatal(t, A_DECODE_ERROR, "missing extensions");
             size_t el = rd16(p + i); i += 2; if (i + el != n) return fatal(t, A_DECODE_ERROR, "extension length");
             int have_ver = 0, psk_sel = -1, group = 0; const uint8_t *peer = NULL; size_t plen = 0; const uint8_t *cookie = NULL; size_t clen = 0;
+            extset seen = { .n = 0 };
             while (el >= 4) {
                 unsigned et = rd16(p + i), ln = rd16(p + i + 2); i += 4; el -= 4; if (ln > el) return fatal(t, A_DECODE_ERROR, "extension overflow");
+                { int d = ext_seen(&seen, et); if (d) return ext_dup_fatal(t, d); }
                 if (et == EXT_SUPPORTED_VERSIONS) { if (ln != 2 || rd16(p + i) != 0x0304) return fatal(t, A_PROTOCOL_VERSION, "not TLS 1.3"); have_ver = 1; }
                 else if (et == EXT_KEY_SHARE) {
                     if (is_hrr) { if (ln != 2) return fatal(t, A_DECODE_ERROR, "HRR key share"); group = (int)rd16(p + i); }
@@ -601,33 +628,45 @@ static int client_step(rkttls *t) {
                 else if (et == EXT_COOKIE) { if (ln < 2 || rd16(p + i) + 2 != ln || ln - 2 > sizeof t->cookie) return fatal(t, A_DECODE_ERROR, "cookie"); cookie = p + i + 2; clen = ln - 2; }
                 i += ln; el -= ln;
             }
+            if (el) return fatal(t, A_DECODE_ERROR, "trailing bytes after the extensions");
             if (!have_ver) return fatal(t, A_PROTOCOL_VERSION, "server did not negotiate TLS 1.3");
             if (is_hrr) {
                 if (t->hrr) return fatal(t, A_UNEXPECTED_MESSAGE, "second HelloRetryRequest");
-                if (!group_supported((unsigned)group)) return fatal(t, A_ILLEGAL_PARAMETER, "HRR requests an unsupported group");
-                t->hrr = 1; if (cookie) { memcpy(t->cookie, cookie, clen); t->cookie_len = clen; }
+                int mask;
+                if (group) {
+                    if (!group_supported((unsigned)group)) return fatal(t, A_ILLEGAL_PARAMETER, "HRR requests an unsupported group");
+                    mask = group_mask(group);
+                    if (mask & t->ch1_mask) return fatal(t, A_ILLEGAL_PARAMETER, "HRR requests a group whose key share was already sent");   // §4.2.8 (#12)
+                } else if (!cookie) return fatal(t, A_ILLEGAL_PARAMETER, "HRR would not change the ClientHello");   // §4.1.4
+                else mask = t->ch1_mask;   // cookie only: ClientHello2 repeats the same key shares
+                t->hrr = 1; t->hrr_group = group; if (cookie) { memcpy(t->cookie, cookie, clen); t->cookie_len = clen; }
                 transcript_hrr_reset(t);                       // tr := message_hash(CH1)
                 hs_consume(t, blen, 1);                        // append HRR
-                int mask = group == GROUP_X25519 ? SH_X25519 : group == GROUP_P256 ? SH_P256 : SH_MLKEM;
-                if ((r = build_client_hello(t, mask)) != RKTTLS_OK) return r;
+                t->reuse_shares = !group;
+                r = build_client_hello(t, mask); t->reuse_shares = 0; if (r != RKTTLS_OK) return r;
                 return flush_out(t) == RKTTLS_ERROR ? RKTTLS_ERROR : RKTTLS_WANT_READ;
             }
             if (psk_sel >= 0) { if (!t->psk_offered || psk_sel != 0 || suite_hash(suite) != t->psk_hash) return fatal(t, A_ILLEGAL_PARAMETER, "bad PSK selection"); t->resumed = 1; }
             if (!peer) return fatal(t, A_MISSING_EXTENSION, "no key share");
+            if (!(group_mask(group) & t->ch_mask)) return fatal(t, A_ILLEGAL_PARAMETER, "ServerHello selects a group we sent no key share for");
+            if (t->hrr_group && group != t->hrr_group) return fatal(t, A_ILLEGAL_PARAMETER, "ServerHello group differs from HelloRetryRequest");   // §4.2.8 (#12)
             t->group = group; uint8_t shared[64]; size_t slen;
             if (!client_shared(t, peer, plen, shared, &slen)) return fatal(t, A_HANDSHAKE_FAILURE, "bad key share");
             hs_consume(t, blen, 1);
             derive_handshake(t, shared, slen); rktcrypto_secure_clear(shared, 0, (intptr_t)sizeof shared);
+            if (t->hb.n) return fatal(t, A_UNEXPECTED_MESSAGE, KEY_CHANGE_ALIGN);   // ServerHello precedes a key change
             set_traffic(t, &t->rd, t->s_hs);
             t->state = S_WAIT_EE; break; }
         case S_WAIT_EE: {
             if (type != HS_ENCRYPTED_EXT) return fatal(t, A_UNEXPECTED_MESSAGE, "expected EncryptedExtensions");
             if (blen < 2 || rd16(body) + 2 != blen) return fatal(t, A_DECODE_ERROR, "EE length");
-            size_t i = 2, el = blen - 2;
+            size_t i = 2, el = blen - 2; extset seen = { .n = 0 };
             while (el >= 4) { unsigned et = rd16(body + i), ln = rd16(body + i + 2); i += 4; el -= 4; if (ln > el) return fatal(t, A_DECODE_ERROR, "EE ext overflow");
+                { int d = ext_seen(&seen, et); if (d) return ext_dup_fatal(t, d); }
                 if (et == EXT_ALPN && ln >= 3) { size_t pl = body[i + 2]; if (pl + 3 > ln || pl >= sizeof t->alpn_sel || !alpn_has(t->ctx->alpn, body + i + 3, pl)) return fatal(t, A_NO_APPLICATION_PROTOCOL, "server chose an ALPN we did not offer"); memcpy(t->alpn_sel, body + i + 3, pl); t->alpn_sel[pl] = 0; }
                 else if (et == EXT_RSL && ln == 2) { size_t v = rd16(body + i); if (v < 64) return fatal(t, A_ILLEGAL_PARAMETER, "record_size_limit"); t->peer_rsl = v < MAX_PLAIN + 1 ? v : MAX_PLAIN + 1; }
                 i += ln; el -= ln; }
+            if (el) return fatal(t, A_DECODE_ERROR, "trailing bytes after the EE extensions");
             hs_consume(t, blen, 1); t->state = t->resumed ? S_WAIT_FIN : S_WAIT_CERT; break; }
         case S_WAIT_CERT: {
             if (type == HS_CERT_REQ) { t->cert_requested = 1; hs_consume(t, blen, 1); break; }
@@ -660,6 +699,7 @@ static int client_step(rkttls *t) {
             uint8_t vd[48]; finished_verify_data(t, t->s_hs, vd);
             if (blen != (size_t)t->hl || !rkttls_ct_eq(vd, body, (size_t)t->hl)) return fatal(t, A_DECRYPT_ERROR, "server Finished mismatch");
             hs_consume(t, blen, 1);
+            if (t->hb.n) return fatal(t, A_UNEXPECTED_MESSAGE, KEY_CHANGE_ALIGN);   // server Finished precedes a key change
             uint8_t c_ap[48], s_ap[48]; derive_app(t, c_ap, s_ap);
             send_ccs(t);
             set_traffic(t, &t->wr, t->c_hs);
@@ -701,12 +741,14 @@ static int server_step(rkttls *t) {
             int have_13 = 0, psk_modes_ok = 0; const uint8_t *shX = NULL, *shP = NULL, *shM = NULL; size_t lX = 0, lP = 0, lM = 0;
             int grp_x = 0, grp_p = 0, grp_m = 0; const uint8_t *sigalgs = NULL; size_t sigalgs_len = 0;
             const uint8_t *alpn = NULL; size_t alpn_len = 0; const uint8_t *pskext = NULL; size_t pskext_len = 0; size_t binders_off = 0;
-            t->sni_recv[0] = 0;
+            t->sni_recv[0] = 0; extset seen = { .n = 0 }; int nshares = 0;
             while (el >= 4) {
                 unsigned et = rd16(p + i), ln = rd16(p + i + 2); i += 4; el -= 4; if (ln > el) return fatal(t, A_DECODE_ERROR, "extension overflow");
+                { int d = ext_seen(&seen, et); if (d) return ext_dup_fatal(t, d); }
+                if (et == EXT_PSK && ln != el) return fatal(t, A_ILLEGAL_PARAMETER, "pre_shared_key is not the last extension");   // §4.2.11 (#9)
                 const uint8_t *e = p + i;
                 if (et == EXT_SUPPORTED_VERSIONS && ln >= 3) { size_t vl = e[0]; for (size_t j = 1; j + 1 < ln && j < vl + 1; j += 2) if (rd16(e + j) == 0x0304) have_13 = 1; }
-                else if (et == EXT_KEY_SHARE && ln >= 2) { size_t kl = rd16(e), j = 2; while (j + 4 <= ln && j + 4 <= kl + 2) { unsigned g = rd16(e + j), gl = rd16(e + j + 2); j += 4; if (j + gl > ln) break;
+                else if (et == EXT_KEY_SHARE && ln >= 2) { size_t kl = rd16(e), j = 2; while (j + 4 <= ln && j + 4 <= kl + 2) { unsigned g = rd16(e + j), gl = rd16(e + j + 2); j += 4; if (j + gl > ln) break; nshares++;
                         if (g == GROUP_X25519 && gl == 32) { shX = e + j; lX = gl; } else if (g == GROUP_P256 && gl == 65) { shP = e + j; lP = gl; } else if (g == GROUP_X25519MLKEM768 && gl == MLKEM_PK + 32) { shM = e + j; lM = gl; } j += gl; } }
                 else if (et == EXT_GROUPS && ln >= 2) { size_t gl = rd16(e); for (size_t j = 2; j + 1 < ln && j < gl + 2; j += 2) { unsigned g = rd16(e + j); if (g == GROUP_X25519) grp_x = 1; else if (g == GROUP_P256) grp_p = 1; else if (g == GROUP_X25519MLKEM768) grp_m = 1; } }
                 else if (et == EXT_SIGALGS && ln >= 2) { sigalgs = e + 2; sigalgs_len = rd16(e); if (sigalgs_len + 2 > ln) sigalgs_len = ln - 2; }
@@ -717,7 +759,15 @@ static int server_step(rkttls *t) {
                 else if (et == EXT_PSK) { pskext = e; pskext_len = ln; if (ln >= 2) { size_t il = rd16(e); if (il + 2 <= ln) binders_off = (size_t)(e + 2 + il - p) + 4; } }
                 i += ln; el -= ln;
             }
+            if (el) return fatal(t, A_DECODE_ERROR, "trailing bytes after the extensions");
             if (!have_13) return fatal(t, A_PROTOCOL_VERSION, "client does not offer TLS 1.3");
+            if (t->hrr) {   // §4.1.2: ClientHello2 repeats ClientHello1 except key_share, cookie, pre_shared_key, padding (#12)
+                uint8_t h[32]; suites_digest(suites, csl, h);
+                if (memcmp(p + 2, t->ch1_random, 32) || sl != t->ch1_sid_len || memcmp(sid, t->ch1_sid, sl) || memcmp(h, t->ch1_suites_hash, 32))
+                    return fatal(t, A_ILLEGAL_PARAMETER, "ClientHello2 differs from ClientHello1");
+                const uint8_t *asked = t->hrr_group == GROUP_X25519 ? shX : t->hrr_group == GROUP_P256 ? shP : shM;
+                if (nshares != 1 || !asked) return fatal(t, A_ILLEGAL_PARAMETER, "ClientHello2 key_share is not the one HelloRetryRequest asked for");   // §4.2.8
+            }
             // ---- PSK resumption attempt (first identity only)
             int suite = 0; t->resumed = 0;
             if (pskext && psk_modes_ok && t->ctx->tickets && pskext_len >= 2 && binders_off) {
@@ -752,7 +802,8 @@ static int server_step(rkttls *t) {
                 if (t->hrr) return fatal(t, A_HANDSHAKE_FAILURE, "no usable key share after HelloRetryRequest");
                 int want = grp_x ? GROUP_X25519 : grp_p ? GROUP_P256 : grp_m ? GROUP_X25519MLKEM768 : 0;
                 if (!want) return fatal(t, A_HANDSHAKE_FAILURE, "no common group");
-                t->hrr = 1; choose_suite_params(t, suite);
+                t->hrr = 1; t->hrr_group = want; memcpy(t->ch1_random, p + 2, 32); memcpy(t->ch1_sid, sid, sl); t->ch1_sid_len = sl;
+                suites_digest(suites, csl, t->ch1_suites_hash); choose_suite_params(t, suite);
                 hs_consume(t, blen, 1); transcript_hrr_reset(t);
                 buf_t m = { 0 }; put8(&m, HS_SERVER_HELLO); size_t L = m.n; put24(&m, 0); put16(&m, 0x0303); buf_put(&m, HRR_RANDOM, 32); put8(&m, (unsigned)sl); buf_put(&m, sid, sl);
                 put16(&m, (unsigned)suite); put8(&m, 0); size_t E = m.n; put16(&m, 0);
@@ -771,8 +822,11 @@ static int server_step(rkttls *t) {
             // ---- ALPN: our preference order
             t->alpn_sel[0] = 0;
             if (alpn && t->ctx->alpn) { const char *op; size_t ol; for (int k = 0; !t->alpn_sel[0] && alpn_nth(t->ctx->alpn, k, &op, &ol); k++) { size_t j = 0; while (j < alpn_len) { size_t pl = alpn[j]; if (j + 1 + pl > alpn_len) break; if (pl == ol && !memcmp(alpn + j + 1, op, pl)) { memcpy(t->alpn_sel, op, ol); t->alpn_sel[ol] = 0; break; } j += 1 + pl; } } }
+            if (alpn && t->ctx->alpn && !t->alpn_sel[0] && !t->ctx->alpn_lenient)
+                return fatal(t, A_NO_APPLICATION_PROTOCOL, "no ALPN protocol in common");   // RFC 7301 §3.2 (#13)
             uint8_t sid_copy[32]; memcpy(sid_copy, sid, sl);
             hs_consume(t, blen, 1);
+            if (t->hb.n) return fatal(t, A_UNEXPECTED_MESSAGE, KEY_CHANGE_ALIGN);   // ClientHello precedes a key change
             // ---- ServerHello
             uint8_t shared[64]; size_t slen;
             { buf_t m = { 0 }; uint8_t rnd[32]; if (!rand_fill(rnd, 32)) return fatal(t, A_INTERNAL_ERROR, "random source failed");
@@ -812,6 +866,7 @@ static int server_step(rkttls *t) {
             uint8_t vd[48]; finished_verify_data(t, t->c_hs, vd);
             if (blen != (size_t)t->hl || !rkttls_ct_eq(vd, body, (size_t)t->hl)) return fatal(t, A_DECRYPT_ERROR, "client Finished mismatch");
             hs_consume(t, blen, 1);
+            if (t->hb.n) return fatal(t, A_UNEXPECTED_MESSAGE, KEY_CHANGE_ALIGN);   // client Finished precedes a key change
             derive_res_master(t);
             set_traffic(t, &t->rd, t->c_ap_stash);
             t->state = S_DONE; t->done = 1; t->tr.n = 0; clear_handshake_secrets(t);
@@ -859,6 +914,7 @@ static int process_post_hs(rkttls *t) {
         } else if (type == HS_KEY_UPDATE) {
             if (blen != 1 || body[0] > 1) return fatal(t, A_DECODE_ERROR, "KeyUpdate");
             int req = body[0]; hs_consume(t, blen, 0);
+            if (t->hb.n) return fatal(t, A_UNEXPECTED_MESSAGE, KEY_CHANGE_ALIGN);   // KeyUpdate precedes a key change
             if (!key_update_dir(t, &t->rd)) return fatal(t, A_INTERNAL_ERROR, "key update");
             if (req) { uint8_t m[5] = { HS_KEY_UPDATE, 0, 0, 1, 0 }; send_record(t, CT_HS, m, 5); if (!key_update_dir(t, &t->wr)) return fatal(t, A_INTERNAL_ERROR, "key update"); }
             continue;
@@ -914,3 +970,19 @@ int rkttls_selftest(void) {
     if (!rktcrypto_mlkem768_keypair(pk, sk) || !rktcrypto_mlkem768_encaps(ct, s1, pk) || !rktcrypto_mlkem768_decaps(s2, ct, sk) || memcmp(s1, s2, 32)) return 0;
     return r == 0 || r == 1;
 }
+
+#ifdef RKTTLS_TESTING
+// test/negative.c only: one record of the given content type whose inner plaintext is exactly
+// n + 1 bytes, sealed under the current write key, without fragmentation or size limits.
+int rkttls_test_send_raw(rkttls *t, int type, const void *data, size_t n) {
+    if (!t->wr.active) return RKTTLS_ERROR;
+    uint8_t *inner = malloc(n + 1); if (!inner) return RKTTLS_ERROR;
+    memcpy(inner, data, n); inner[n] = (uint8_t)type;
+    if (!buf_reserve(&t->ob, 5 + n + 1 + 16)) { free(inner); return record_nomem(t); }
+    intptr_t kl; const uint8_t *k = dir_key(&t->wr, &kl);
+    intptr_t rl = rktcrypto_tls13_record_seal(t->aead, k, kl, t->wr.iv, 12, t->wr.seq, inner, (intptr_t)n + 1, t->ob.p + t->ob.n);
+    free(inner); if (rl <= 0) return RKTTLS_ERROR;
+    t->ob.n += (size_t)rl; t->wr.seq++;
+    return flush_out(t);
+}
+#endif

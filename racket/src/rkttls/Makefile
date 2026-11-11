@@ -46,9 +46,23 @@ $(B)/faultinject: test/faultinject.c $(FI)/librkttls.a $(RKTC_LIB)
 	$(CC) $(CFLAGS) $(FIFLAGS) $< $(FI)/librkttls.a $(RKTC_LIB) -o $@
 faulttest: $(B)/faultinject
 	./$(B)/faultinject $(CERTS)/server.crt $(CERTS)/server.key $(CERTS)/ca.crt
+# negative tests: a copy of the library with the test-only entry points (-DRKTTLS_TESTING),
+# with ASan/UBSan; see test/negative.c
+NEG      := $(B)/neg
+NEGFLAGS := -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -DRKTTLS_TESTING
+$(NEG):
+	mkdir -p $(NEG)
+$(NEG)/rkttls.o $(NEG)/rkttls_x509.o: $(NEG)/%.o: src/%.c include/rkttls.h src/rkttls_x509.h src/rkttls_alloc.h | $(NEG)
+	$(CC) $(CFLAGS) $(NEGFLAGS) -c $< -o $@
+$(NEG)/librkttls.a: $(NEG)/rkttls.o $(NEG)/rkttls_x509.o $(B)/rkttls_rec.o
+	ar rcs $@ $^
+$(B)/negative: test/negative.c $(NEG)/librkttls.a $(RKTC_LIB)
+	$(CC) $(CFLAGS) $(NEGFLAGS) $< $(NEG)/librkttls.a $(RKTC_LIB) -o $@
+negtest: $(B)/negative
+	./$(B)/negative $(CERTS)/server.crt $(CERTS)/server.key $(CERTS)/ca.crt
 interop: all
 	./test/interop.sh
 clean:
 	rm -rf $(B)
 .PRECIOUS: $(B)/%.s
-.PHONY: all test interop faulttest clean
+.PHONY: all test interop faulttest negtest clean

@@ -20,6 +20,8 @@ int         rkttls_ctx_add_cert(rkttls_ctx *ctx, const char *cert_chain_pem, con
 rkttls_ctx *rkttls_ctx_new_client(const char *ca_bundle_pem, int verify_peer, const char *alpn);
 void        rkttls_ctx_set_tickets(rkttls_ctx *ctx, int enable);     // server: issue session tickets (default on); client: use cached tickets (default on)
 void        rkttls_ctx_set_pq_eager(rkttls_ctx *ctx, int enable);    // client: send the X25519MLKEM768 key share in the first ClientHello (default: only after HRR)
+void        rkttls_ctx_set_alpn_lenient(rkttls_ctx *ctx, int enable); // server: continue without ALPN when the client's list has no protocol in common
+                                                                     //   with ours (default off: fail with no_application_protocol, RFC 7301 §3.2)
 void        rkttls_ctx_free(rkttls_ctx *ctx);
 const char *rkttls_ctx_error(const rkttls_ctx *ctx);   // non-NULL after a failed ctx_new (static string)
 
