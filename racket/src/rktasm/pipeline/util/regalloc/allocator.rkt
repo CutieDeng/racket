@@ -4,6 +4,7 @@
 ;; 组件 require 本文件并再导出
 
 (require "../../../semantic/util/control-flow.rkt"
+         "../../../parser/util/keyword-forward.rkt"
          "../../../parser/util/ast.rkt"
          "liveness.rkt"
          "interference.rkt"
@@ -142,17 +143,15 @@
   (or (current-pipeline-allocator-impl)
       (error who "no implementation installed for ~a (require driver/wiring.rkt)"
              "pipeline/component/regalloc/allocator.rkt")))
-;; 带关键字的转发: 签名与实现相同 (没给的关键字不传, 缺省值只在实现里); 原先
-;; make-keyword-procedure + keyword-apply 收任意参数, 每次调用多一层 (评审 1 R4-6)
-(define absent (string->uninterned-symbol "absent"))
+;; 带关键字的转发 (parser/util/keyword-forward.rkt)
 (define (allocate-all-registers mig #:abi [abi absent])
-  (define f (pipeline-allocator-impl-allocate-all-registers
-                   (pipeline-allocator-impl-of 'allocate-all-registers)))
-  (if (eq? abi absent) (f mig) (f mig #:abi abi)))
+  (apply-present-keywords (pipeline-allocator-impl-allocate-all-registers
+                           (pipeline-allocator-impl-of 'allocate-all-registers))
+                          (list mig) '#:abi abi))
 (define (allocate-registers ig #:abi [abi absent])
-  (define f (pipeline-allocator-impl-allocate-registers
-                   (pipeline-allocator-impl-of 'allocate-registers)))
-  (if (eq? abi absent) (f ig) (f ig #:abi abi)))
+  (apply-present-keywords (pipeline-allocator-impl-allocate-registers
+                           (pipeline-allocator-impl-of 'allocate-registers))
+                          (list ig) '#:abi abi))
 (define (format-alloc-result result)
   (define lines '())
   (define (add-line! s) (set! lines (cons s lines)))

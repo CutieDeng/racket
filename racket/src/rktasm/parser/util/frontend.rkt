@@ -4,6 +4,7 @@
 ;; 组件 require 本文件并再导出
 
 (require "ast.rkt"
+         "keyword-forward.rkt"
          "parser.rkt"
          "gnu-parser.rkt"
          "unroll.rkt"
@@ -260,21 +261,10 @@
   (or (current-parser-frontend-impl)
       (error who "no implementation installed for ~a (require driver/wiring.rkt)"
              "parser/component/frontend.rkt")))
-;; 带关键字的转发: 签名与实现相同 (没给的关键字不传, 缺省值只在实现里); 原先
-;; make-keyword-procedure + keyword-apply 收任意参数, 每次调用多一层 (评审 1 R4-6)
-(define absent (string->uninterned-symbol "absent"))
-;; 给出的关键字 (按关键字序, keyword-apply 要求) 与值
-(define (present-keywords . kw+vals)
-  (sort (let loop ([l kw+vals])
-          (cond [(null? l) '()]
-                [(eq? (cadr l) absent) (loop (cddr l))]
-                [else (cons (cons (car l) (cadr l)) (loop (cddr l)))]))
-        keyword<? #:key car))
+;; 带关键字的转发 (keyword-forward.rkt)
 (define (parse-file path #:validate? [validate? absent] #:syntax [syntax-mode absent])
-  (define kvs (present-keywords '#:validate? validate? '#:syntax syntax-mode))
-  (keyword-apply (parser-frontend-impl-parse-file (parser-frontend-impl-of 'parse-file))
-                 (map car kvs) (map cdr kvs) (list path)))
+  (apply-present-keywords (parser-frontend-impl-parse-file (parser-frontend-impl-of 'parse-file))
+                          (list path) '#:validate? validate? '#:syntax syntax-mode))
 (define (parse-string str #:source [source absent] #:validate? [validate? absent] #:syntax [syntax-mode absent])
-  (define kvs (present-keywords '#:source source '#:validate? validate? '#:syntax syntax-mode))
-  (keyword-apply (parser-frontend-impl-parse-string (parser-frontend-impl-of 'parse-string))
-                 (map car kvs) (map cdr kvs) (list str)))
+  (apply-present-keywords (parser-frontend-impl-parse-string (parser-frontend-impl-of 'parse-string))
+                          (list str) '#:source source '#:validate? validate? '#:syntax syntax-mode))

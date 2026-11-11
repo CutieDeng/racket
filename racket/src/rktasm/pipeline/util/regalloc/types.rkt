@@ -4,6 +4,7 @@
 ;; 组件 require 本文件并再导出
 
 (require "../../../semantic/util/use-def.rkt"
+         "../../../parser/util/keyword-forward.rkt"
          (only-in "../../../parser/util/ast.rkt" ast-reg-kind ast-reg-id register-kind-file register-file-prefix)
          racket/omap)
 
@@ -229,9 +230,7 @@
   (or (current-pipeline-types-impl)
       (error who "no implementation installed for ~a (require driver/wiring.rkt)"
              "pipeline/component/regalloc/types.rkt")))
-;; 带关键字的转发: 签名与实现相同 (没给的关键字不传, 缺省值只在实现里); 原先
-;; make-keyword-procedure + keyword-apply 收任意参数, 每次调用多一层 (评审 1 R4-6)
-(define absent (string->uninterned-symbol "absent"))
+;; 带关键字的转发 (parser/util/keyword-forward.rkt)
 (define (make-reg-group members #:alignment [alignment absent])
-  (define f (pipeline-types-impl-make-reg-group (pipeline-types-impl-of 'make-reg-group)))
-  (if (eq? alignment absent) (f members) (f members #:alignment alignment)))
+  (apply-present-keywords (pipeline-types-impl-make-reg-group (pipeline-types-impl-of 'make-reg-group))
+                          (list members) '#:alignment alignment))

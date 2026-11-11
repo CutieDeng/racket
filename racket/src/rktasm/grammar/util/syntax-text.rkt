@@ -14,8 +14,7 @@
          racket/string
          "grammar.rkt")
 
-(provide mnemonic-syntaxes
-         closest-syntaxes)
+(provide closest-syntaxes)
 
 (define (encoding-syntax-text g e)
   (define rules (grammar-rules g))
