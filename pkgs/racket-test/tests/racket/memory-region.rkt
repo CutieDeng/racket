@@ -381,6 +381,29 @@
   (custodian-shutdown-all c))
 
 (let ()
+  ;; near the limit, collections of the region are spaced out: with
+  ;; phantom bytes keeping the region 1/64 of its limit under it, 32 MB
+  ;; of garbage is collected after each 1/16 of the limit of growth
+  ;; (about 16 times), not each time the region reaches the limit
+  ;; again (about 70 times)
+  (define c (make-memory-region-custodian))
+  (custodian-limit-memory c (* 32 MB))
+  (define ph (in-thread c (lambda () (make-phantom-bytes (- (* 32 MB) (quotient MB 2))))))
+  (define receiver (make-log-receiver (current-logger) 'debug 'GC))
+  (in-thread c (lambda () (for ([i 40000]) (make-vector 100 0))))
+  (define n
+    (let loop ([n 0])
+      (define v (sync/timeout 0 receiver))
+      (cond
+        [(not v) n]
+        [(regexp-match? #rx"; region " (vector-ref v 1)) (loop (add1 n))]
+        [else (loop n)])))
+  (check "region-local collections near the limit" (<= 4 n 32))
+  (check "garbage near the limit is not over it" (not (custodian-shut-down? c)))
+  (check "phantom bytes kept" (phantom-bytes? ph))
+  (custodian-shutdown-all c))
+
+(let ()
   ;; a 'suspend limit suspends, and raising it lets the thread go on
   (define parent (make-custodian))
   (define c (parameterize ([current-custodian parent])

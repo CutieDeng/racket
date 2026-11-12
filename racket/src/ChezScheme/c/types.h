@@ -537,6 +537,7 @@ typedef struct region_info {
   uptr phantom_bytes;   /* phantom bytes of the region and its subregions */
   uptr phantom_gen[static_generation+1]; /* the region's own phantom bytes, by generation */
   uptr limit_segments;  /* 0 for no limit */
+  uptr trigger_segments; /* flagged past this count when above the limit (see `region_trigger_after`) */
   U32 parent;           /* 0 for none */
   IBOOL over;           /* `segments` exceeded the limit since the limit was set */
   U64 seq;              /* creation order: a region comes after the regions above it */

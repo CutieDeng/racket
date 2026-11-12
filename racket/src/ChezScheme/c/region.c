@@ -81,6 +81,7 @@ void S_region_release(U32 r) {
   if (ri->limit_segments != 0) {
     S_G.limited_regions -= 1;
     ri->limit_segments = 0;
+    ri->trigger_segments = 0;
   }
   ri->over = 0;
   ri->state = REGION_RELEASED;
@@ -147,7 +148,7 @@ IBOOL S_region_add_phantom(U32 r, IGEN g, iptr n) {
   while (r != 0) {
     region_info *ri = &S_G.regions[r];
     ri->phantom_bytes += n;
-    if ((n > 0) && !S_G.region_collecting && !ri->over && region_count_over(ri, region_used_segments(ri))) {
+    if ((n > 0) && !S_G.region_collecting && !ri->over && region_count_triggered(ri, region_used_segments(ri))) {
       ri->over = 1;
       S_G.regions_over = 1;
       went_over = 1;
@@ -200,7 +201,7 @@ IBOOL S_region_add_segments(U32 r, iptr n) {
   while (r != 0) {
     region_info *ri = &S_G.regions[r];
     ri->segments += n;
-    if ((n > 0) && !S_G.region_collecting && !ri->over && region_count_over(ri, region_used_segments(ri))) {
+    if ((n > 0) && !S_G.region_collecting && !ri->over && region_count_triggered(ri, region_used_segments(ri))) {
       ri->over = 1;
       S_G.regions_over = 1;
       went_over = 1;
@@ -212,15 +213,20 @@ IBOOL S_region_add_segments(U32 r, iptr n) {
 
 /* Sets each region's flag to whether it is over its limit, and
    `S_G.regions_over` to whether any is; after each collection and
-   after limits change */
+   after limits change. A region under its limit gets the count at
+   which allocation flags it next (see `region_trigger_after`). */
 void S_refresh_regions_over(void) {
   U32 r;
   IBOOL any = 0;
   if (S_G.limited_regions != 0) {
     for (r = 1; r < S_G.region_next; r++) {
       region_info *ri = &S_G.regions[r];
-      ri->over = region_count_over(ri, region_used_segments(ri));
+      uptr used = region_used_segments(ri);
+      ri->over = region_count_over(ri, used);
       if (ri->over) any = 1;
+      ri->trigger_segments = ((ri->limit_segments != 0) && !ri->over
+                              ? region_trigger_after(ri->limit_segments, used)
+                              : 0);
     }
   }
   S_G.regions_over = any;
@@ -238,6 +244,7 @@ IBOOL S_set_region_limit(U32 r, uptr bytes) {
   if ((ri->limit_segments == 0) != (limit_segments == 0))
     S_G.limited_regions += ((limit_segments != 0) ? 1 : -1);
   ri->limit_segments = limit_segments;
+  ri->trigger_segments = 0;
   over = ri->over = region_count_over(ri, region_used_segments(ri));
   if (over) S_G.regions_over = 1;
   alloc_mutex_release();

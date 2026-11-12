@@ -54,6 +54,32 @@ static inline IBOOL region_count_over(const region_info *ri, uptr segments) {
   return (ri->limit_segments != 0) && (segments > ri->limit_segments);
 }
 
+/* Whether allocation that brings region r to `segments` segments
+   flags it, which asks for a collection: past its limit, or past
+   `trigger_segments` when that is higher */
+static inline IBOOL region_count_triggered(const region_info *ri, uptr segments) {
+  uptr t = ri->limit_segments;
+  if (t == 0) return 0;
+  if (ri->trigger_segments > t) t = ri->trigger_segments;
+  return segments > t;
+}
+
+/* The count past which allocation flags a region that a collection
+   left with `segments` segments, not over its limit of `limit`: the
+   limit, unless that leaves less than 1/16 of the limit; then the
+   count must grow by that much first. A collection of the region
+   copies everything live in it, so flagging the region each time it
+   reaches the limit again right after a collection would collect it
+   ever more often while its live data approaches the limit. With the
+   step, a collection follows at least 1/16 of the limit of growth,
+   and the live data can be over the limit by at most that much when
+   the collection that finds it runs. 0 stands for the limit. */
+static inline uptr region_trigger_after(uptr limit, uptr segments) {
+  uptr step = limit >> 4;
+  if (step == 0) step = 1;
+  return ((limit - segments) < step) ? (segments + step) : 0;
+}
+
 /* The segments that count toward region r's limit: its segments and,
    in whole segments, its phantom bytes */
 static inline uptr region_used_segments(const region_info *ri) {
