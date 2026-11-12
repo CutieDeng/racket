@@ -24,8 +24,11 @@
          choice-alternative-literals
          choice-alternative-bits)
 
+;; "__<数>" 是 MRS 的去重后缀, 不是位串 (Tb_B__10 不是 size=10; 评审 2 V-11 对拍时发现)
 (define (rule-name-bits rid k)
-  (define toks (string-split (if (symbol? rid) (symbol->string rid) rid) "_"))
+  (define toks
+    (let ([all (string-split (if (symbol? rid) (symbol->string rid) rid) "_" #:trim? #f)])
+      (takef all (lambda (t) (not (string=? t ""))))))
   (define start
     (for/first ([t (in-list (cdr toks))] [j (in-naturals 1)]
                 #:when (regexp-match? #rx"^[01x]+$" t))

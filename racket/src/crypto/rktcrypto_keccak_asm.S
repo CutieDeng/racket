@@ -950,8 +950,9 @@ Lkeccak_absorb9_asm$round:
 
 .globl keccak_absorb21_asm
 .p2align 2
+.type keccak_absorb21_asm, %function
 keccak_absorb21_asm:
-Lkeccak_absorb21_asm$entry:
+.Lkeccak_absorb21_asm$entry:
     stp x29, x30, [sp, #-144]!
     stp q8, q9, [sp, #16]
     stp q10, q11, [sp, #48]
@@ -983,7 +984,7 @@ Lkeccak_absorb21_asm$entry:
     ld1r { v23.2d }, [x0], #8
     ld1r { v22.2d }, [x0], #8
     sub x0, x0, #200
-Lkeccak_absorb21_asm$block:
+.Lkeccak_absorb21_asm$block:
     ld1r { v2.2d }, [x1], #8
     eor v12.16b, v12.16b, v2.16b
     ld1r { v2.2d }, [x1], #8
@@ -1027,7 +1028,7 @@ Lkeccak_absorb21_asm$block:
     ld1r { v2.2d }, [x1], #8
     eor v6.16b, v6.16b, v2.16b
     mov x4, xzr
-Lkeccak_absorb21_asm$round:
+.Lkeccak_absorb21_asm$round:
     eor3 v2.16b, v12.16b, v4.16b, v10.16b
     eor3 v2.16b, v2.16b, v8.16b, v6.16b
     eor3 v16.16b, v11.16b, v3.16b, v9.16b
@@ -1109,9 +1110,9 @@ Lkeccak_absorb21_asm$round:
     eor v12.16b, v12.16b, v2.16b
     add x4, x4, #8
     cmp x4, #192
-    b.lt Lkeccak_absorb21_asm$round
+    b.lt .Lkeccak_absorb21_asm$round
     subs x2, x2, #1
-    b.ne Lkeccak_absorb21_asm$block
+    b.ne .Lkeccak_absorb21_asm$block
     st1 { v12.1d }, [x0], #8
     st1 { v11.1d }, [x0], #8
     st1 { v25.1d }, [x0], #8
@@ -1143,11 +1144,13 @@ Lkeccak_absorb21_asm$round:
     ldp q8, q9, [sp, #16]
     ldp x29, x30, [sp], #144
     ret
+.size keccak_absorb21_asm, .-keccak_absorb21_asm
 
 .globl keccak_absorb18_asm
 .p2align 2
+.type keccak_absorb18_asm, %function
 keccak_absorb18_asm:
-Lkeccak_absorb18_asm$entry:
+.Lkeccak_absorb18_asm$entry:
     stp x29, x30, [sp, #-144]!
     stp q8, q9, [sp, #16]
     stp q10, q11, [sp, #48]
@@ -1179,7 +1182,7 @@ Lkeccak_absorb18_asm$entry:
     ld1r { v23.2d }, [x0], #8
     ld1r { v22.2d }, [x0], #8
     sub x0, x0, #200
-Lkeccak_absorb18_asm$block:
+.Lkeccak_absorb18_asm$block:
     ld1r { v2.2d }, [x1], #8
     eor v12.16b, v12.16b, v2.16b
     ld1r { v2.2d }, [x1], #8
@@ -1217,7 +1220,7 @@ Lkeccak_absorb18_asm$block:
     ld1r { v2.2d }, [x1], #8
     eor v28.16b, v28.16b, v2.16b
     mov x4, xzr
-Lkeccak_absorb18_asm$round:
+.Lkeccak_absorb18_asm$round:
     eor3 v2.16b, v12.16b, v4.16b, v10.16b
     eor3 v2.16b, v2.16b, v8.16b, v6.16b
     eor3 v16.16b, v11.16b, v3.16b, v9.16b
@@ -1299,9 +1302,9 @@ Lkeccak_absorb18_asm$round:
     eor v12.16b, v12.16b, v2.16b
     add x4, x4, #8
     cmp x4, #192
-    b.lt Lkeccak_absorb18_asm$round
+    b.lt .Lkeccak_absorb18_asm$round
     subs x2, x2, #1
-    b.ne Lkeccak_absorb18_asm$block
+    b.ne .Lkeccak_absorb18_asm$block
     st1 { v12.1d }, [x0], #8
     st1 { v11.1d }, [x0], #8
     st1 { v25.1d }, [x0], #8
@@ -1333,11 +1336,13 @@ Lkeccak_absorb18_asm$round:
     ldp q8, q9, [sp, #16]
     ldp x29, x30, [sp], #144
     ret
+.size keccak_absorb18_asm, .-keccak_absorb18_asm
 
 .globl keccak_absorb17_asm
 .p2align 2
+.type keccak_absorb17_asm, %function
 keccak_absorb17_asm:
-Lkeccak_absorb17_asm$entry:
+.Lkeccak_absorb17_asm$entry:
     stp x29, x30, [sp, #-144]!
     stp q8, q9, [sp, #16]
     stp q10, q11, [sp, #48]
@@ -1369,7 +1374,7 @@ Lkeccak_absorb17_asm$entry:
     ld1r { v23.2d }, [x0], #8
     ld1r { v22.2d }, [x0], #8
     sub x0, x0, #200
-Lkeccak_absorb17_asm$block:
+.Lkeccak_absorb17_asm$block:
     ld1r { v2.2d }, [x1], #8
     eor v12.16b, v12.16b, v2.16b
     ld1r { v2.2d }, [x1], #8
@@ -1405,7 +1410,7 @@ Lkeccak_absorb17_asm$block:
     ld1r { v2.2d }, [x1], #8
     eor v7.16b, v7.16b, v2.16b
     mov x4, xzr
-Lkeccak_absorb17_asm$round:
+.Lkeccak_absorb17_asm$round:
     eor3 v2.16b, v12.16b, v4.16b, v10.16b
     eor3 v2.16b, v2.16b, v8.16b, v6.16b
     eor3 v16.16b, v11.16b, v3.16b, v9.16b
@@ -1487,9 +1492,9 @@ Lkeccak_absorb17_asm$round:
     eor v12.16b, v12.16b, v2.16b
     add x4, x4, #8
     cmp x4, #192
-    b.lt Lkeccak_absorb17_asm$round
+    b.lt .Lkeccak_absorb17_asm$round
     subs x2, x2, #1
-    b.ne Lkeccak_absorb17_asm$block
+    b.ne .Lkeccak_absorb17_asm$block
     st1 { v12.1d }, [x0], #8
     st1 { v11.1d }, [x0], #8
     st1 { v25.1d }, [x0], #8
@@ -1521,11 +1526,13 @@ Lkeccak_absorb17_asm$round:
     ldp q8, q9, [sp, #16]
     ldp x29, x30, [sp], #144
     ret
+.size keccak_absorb17_asm, .-keccak_absorb17_asm
 
 .globl keccak_absorb13_asm
 .p2align 2
+.type keccak_absorb13_asm, %function
 keccak_absorb13_asm:
-Lkeccak_absorb13_asm$entry:
+.Lkeccak_absorb13_asm$entry:
     stp x29, x30, [sp, #-144]!
     stp q8, q9, [sp, #16]
     stp q10, q11, [sp, #48]
@@ -1557,7 +1564,7 @@ Lkeccak_absorb13_asm$entry:
     ld1r { v23.2d }, [x0], #8
     ld1r { v22.2d }, [x0], #8
     sub x0, x0, #200
-Lkeccak_absorb13_asm$block:
+.Lkeccak_absorb13_asm$block:
     ld1r { v2.2d }, [x1], #8
     eor v12.16b, v12.16b, v2.16b
     ld1r { v2.2d }, [x1], #8
@@ -1585,7 +1592,7 @@ Lkeccak_absorb13_asm$block:
     ld1r { v2.2d }, [x1], #8
     eor v31.16b, v31.16b, v2.16b
     mov x4, xzr
-Lkeccak_absorb13_asm$round:
+.Lkeccak_absorb13_asm$round:
     eor3 v2.16b, v12.16b, v4.16b, v10.16b
     eor3 v2.16b, v2.16b, v8.16b, v6.16b
     eor3 v16.16b, v11.16b, v3.16b, v9.16b
@@ -1667,9 +1674,9 @@ Lkeccak_absorb13_asm$round:
     eor v12.16b, v12.16b, v2.16b
     add x4, x4, #8
     cmp x4, #192
-    b.lt Lkeccak_absorb13_asm$round
+    b.lt .Lkeccak_absorb13_asm$round
     subs x2, x2, #1
-    b.ne Lkeccak_absorb13_asm$block
+    b.ne .Lkeccak_absorb13_asm$block
     st1 { v12.1d }, [x0], #8
     st1 { v11.1d }, [x0], #8
     st1 { v25.1d }, [x0], #8
@@ -1701,11 +1708,13 @@ Lkeccak_absorb13_asm$round:
     ldp q8, q9, [sp, #16]
     ldp x29, x30, [sp], #144
     ret
+.size keccak_absorb13_asm, .-keccak_absorb13_asm
 
 .globl keccak_absorb9_asm
 .p2align 2
+.type keccak_absorb9_asm, %function
 keccak_absorb9_asm:
-Lkeccak_absorb9_asm$entry:
+.Lkeccak_absorb9_asm$entry:
     stp x29, x30, [sp, #-144]!
     stp q8, q9, [sp, #16]
     stp q10, q11, [sp, #48]
@@ -1737,7 +1746,7 @@ Lkeccak_absorb9_asm$entry:
     ld1r { v23.2d }, [x0], #8
     ld1r { v22.2d }, [x0], #8
     sub x0, x0, #200
-Lkeccak_absorb9_asm$block:
+.Lkeccak_absorb9_asm$block:
     ld1r { v2.2d }, [x1], #8
     eor v12.16b, v12.16b, v2.16b
     ld1r { v2.2d }, [x1], #8
@@ -1757,7 +1766,7 @@ Lkeccak_absorb9_asm$block:
     ld1r { v2.2d }, [x1], #8
     eor v18.16b, v18.16b, v2.16b
     mov x4, xzr
-Lkeccak_absorb9_asm$round:
+.Lkeccak_absorb9_asm$round:
     eor3 v2.16b, v12.16b, v4.16b, v10.16b
     eor3 v2.16b, v2.16b, v8.16b, v6.16b
     eor3 v16.16b, v11.16b, v3.16b, v9.16b
@@ -1839,9 +1848,9 @@ Lkeccak_absorb9_asm$round:
     eor v12.16b, v12.16b, v2.16b
     add x4, x4, #8
     cmp x4, #192
-    b.lt Lkeccak_absorb9_asm$round
+    b.lt .Lkeccak_absorb9_asm$round
     subs x2, x2, #1
-    b.ne Lkeccak_absorb9_asm$block
+    b.ne .Lkeccak_absorb9_asm$block
     st1 { v12.1d }, [x0], #8
     st1 { v11.1d }, [x0], #8
     st1 { v25.1d }, [x0], #8
@@ -1873,5 +1882,6 @@ Lkeccak_absorb9_asm$round:
     ldp q8, q9, [sp, #16]
     ldp x29, x30, [sp], #144
     ret
+.size keccak_absorb9_asm, .-keccak_absorb9_asm
 # endif
 #endif

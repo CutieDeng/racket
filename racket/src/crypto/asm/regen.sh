@@ -6,6 +6,9 @@
 #                                  # 工作树）——证明**当前 rktasm 产物**正确
 #   asm/regen.sh regen <kernel>    # 重生成 .asm 与 .S，并自动门禁刚写下的 .S
 #                                  # （门禁失败 → 非零退出并提示回滚）
+#   asm/regen.sh regen-elf [kernel]  # 只重生成双分支 .S 的 ELF 分支（头部与 Apple 体
+#                                  # 逐字节保留），之后跑 gate-elf
+#   asm/regen.sh gate-elf [kernel] # aarch64-linux 差分门禁（已提交 .S 的 ELF 分支）
 #   asm/regen.sh list              # 列出内核与支持状态
 #
 # check 与 gate 的分工：check 比"已提交 .S 是否可复现"（字节口径），gate 比"当前
@@ -13,7 +16,10 @@
 # 只能由 gate 证明——故信任任何 regen 前先跑 gate。
 #
 # 比较口径：指令体等价——剥离注释行/尾注释/空行/平台 guard 后逐行 diff，
-# 因此 provenance 头与 --keep-comments 注释不影响 check 结果。
+# 因此 provenance 头与 --keep-comments 注释不影响 check 结果。双分支 .S 的 Apple 体与
+# ELF 体都比：Apple 体对 rktasm --apple 直出，ELF 体对 rktasm ELF 直出（加注入的 arch
+# 指令行）。KNOWN_DRIFT 只豁免 Apple 体；ELF 体不一致一律失败（ELF 体随当前 rktasm
+# 再生，用 regen-elf）。
 #
 # 已知漂移（rktasm(原 asmp) 分配器演进，重提交需先过差分门禁，见 ASM-ENHANCEMENT-PLAN.md）:
 #   keccak (性能性漂移, 不可重提交)、p256 (_mont_mul_p256, 中性)
@@ -83,16 +89,18 @@ GATE=(
   "mont_cios|-I..|asm/tests/test_mont_cios.c|rktcrypto_mont_cios_asm.S"
 )
 
-# 选出 APPLE 分支（__aarch64__ && __APPLE__ 均定义），并剥掉所有 cpp 条件指令行。
-# .S 现为双分支包裹（# if defined(__APPLE__) / # else <elf> / # endif）；check 要拿
-# apple 体与 rktasm --apple 直出比对，故须先滤掉 ELF 分支。本仓所有 guard 条件只用
-# defined(__APPLE__)/defined(__aarch64__)（apple 上恒真）与 !defined(__APPLE__)（恒假），
-# 故 cond() 只判有无 !defined 即可，无需完整 cpp。
-select_apple() {
-  awk '
+# 选出一个平台分支，并剥掉所有 cpp 条件指令行。$1=1：APPLE 分支（__aarch64__ 与
+# __APPLE__ 均定义）；$1=0：ELF 分支（__aarch64__ 定义、__APPLE__ 未定义）。$2=文件。
+# .S 现为双分支包裹（# if defined(__APPLE__) / # else <elf> / # endif）；check 拿 apple
+# 体与 rktasm --apple 直出、ELF 体与 rktasm ELF 直出分别比对。本仓所有 guard 条件只用
+# defined(__APPLE__)、!defined(__APPLE__)、defined(__aarch64__)（两个分支上都恒真），
+# 故 cond() 只判这几种写法，无需完整 cpp。
+select_branch() {
+  awk -v apple="$1" '
     function cond(s) {
-      if (s ~ /!defined\(__APPLE__\)/)   return 0;
       if (s ~ /!defined\(__aarch64__\)/) return 0;
+      if (s ~ /!defined\(__APPLE__\)/)   return !apple;
+      if (s ~ /defined\(__APPLE__\)/)    return apple;
       return 1;
     }
     /^[ \t]*#[ \t]*endif/ { d--; next }
@@ -103,17 +111,20 @@ select_apple() {
     /^[ \t]*#[ \t]*(ifdef|ifndef|if)/ { d++; taken[d]=cond($0); done[d]=taken[d];
                             act[d]=(d>1?act[d-1]:1)&&taken[d]; next }
     { if (d==0 || act[d]) print }
-  ' "$1"
+  ' "$2"
 }
 
-# 剥注释/空行/guard 后的指令体（仅 apple 分支）
-body() {
-  select_apple "$1" \
-    | sed -e '/\/\*/,/\*\//d' \
-          -e 's/[[:space:]]*;.*$//' -e 's|[[:space:]]*//.*$||' \
+# 剥注释/空行
+strip_body() {
+  sed -e '/\/\*/,/\*\//d' \
+      -e 's/[[:space:]]*;.*$//' -e 's|[[:space:]]*//.*$||' \
     | grep -v '^[[:space:]]*$' \
     || true
 }
+
+# 剥注释/空行/guard 后的指令体：body 取 apple 分支，elf_body 取 ELF 分支
+body()     { select_branch 1 "$1" | strip_body; }
+elf_body() { select_branch 0 "$1" | strip_body; }
 
 assemble() { # $1..: .asm 源 → stdout 拼接产物体（apple 语法）
   # 源按绝对路径给出; as.rkt 的默认 ABI 配置文件按 rktasm 目录定位, 与 cwd 无关
@@ -220,12 +231,28 @@ do_check() { # $1=kernel row → 0 pass / 1 drift
   fi
   body "$tmp/gen.s" > "$tmp/gen.body"
   body "$out" > "$tmp/committed.body"
+  local rc=0
   if diff -q "$tmp/gen.body" "$tmp/committed.body" >/dev/null; then
-    echo "PASS($k): $out reproducible"; rm -rf "$tmp"; return 0
+    echo "PASS($k): $out reproducible"
   else
     echo "DRIFT($k): $out body differs ($(diff "$tmp/gen.body" "$tmp/committed.body" | grep -c '^[<>]') lines)"
-    rm -rf "$tmp"; return 1
+    rc=1
   fi
+  # 3) 双分支 .S 的 ELF 体 vs rktasm ELF 直出（加 regen 注入的 arch 指令行）。返回 3:
+  #    ELF 体不一致不受 KNOWN_DRIFT 豁免（原先只比 Apple 体，rktasm ELF 输出变了查不出）
+  if [ -n "$srcs" ] && grep -q '^# else$' "$out"; then
+    local arch; arch=$(elf_arch_ext "$k")
+    { if [ -n "$arch" ]; then printf '%s\n' "$arch"; fi; assemble_elf $srcs; } > "$tmp/gen-elf.s"
+    elf_body "$tmp/gen-elf.s" > "$tmp/gen-elf.body"
+    elf_body "$out" > "$tmp/committed-elf.body"
+    if diff -q "$tmp/gen-elf.body" "$tmp/committed-elf.body" >/dev/null; then
+      echo "PASS($k): $out ELF body reproducible"
+    else
+      echo "DRIFT($k): $out ELF body differs ($(diff "$tmp/gen-elf.body" "$tmp/committed-elf.body" | grep -c '^[<>]') lines); asm/regen.sh regen-elf $k"
+      rc=3
+    fi
+  fi
+  rm -rf "$tmp"; return $rc
 }
 
 PERF_TOL=${PERF_TOL:-2}   # 允许的回归百分比（新 vs 已提交）
@@ -368,6 +395,22 @@ do_dualize() { # $1=kernel row
   echo "dualize($k): $out → 双分支（apple 体保留 + ELF 体）"
 }
 
+# 双分支 .S 只重生成 ELF 分支：# else 及之前（provenance 头 + Apple 体）逐字节保留，其后换成
+# 当前 rktasm 的 ELF 直出（加 arch 指令行），格式同 emit_dual。rktasm 的 ELF 输出变了
+# （check 报 ELF body differs）时用；Apple 体不动，KNOWN_DRIFT 内核也可用。
+do_regen_elf() { # $1=kernel row
+  IFS='|' read -r k gen srcs out <<< "$1"
+  [ -n "$srcs" ] || { echo "regen-elf($k): 无 .asm 源，跳过"; return 0; }
+  grep -q '^# else$' "$out" || { echo "regen-elf($k): $out 不是双分支（先 dualize），跳过"; return 0; }
+  local arch; arch=$(elf_arch_ext "$k")
+  { awk '{ print } /^# else$/ { exit }' "$out"
+    if [ -n "$arch" ]; then printf '%s\n' "$arch"; fi
+    assemble_elf $srcs
+    printf '# endif\n#endif\n'; } > "$out.new"
+  mv "$out.new" "$out"
+  echo "regen-elf($k): $out ELF 分支已再生（头部与 Apple 体不变）— 提交前跑 asm/regen.sh gate-elf $k"
+}
+
 # 在 aarch64-linux（容器或本机）编译并运行一个差分 harness，断言 0 mismatch。
 run_elf_harness() { # $1=k $2=cc额外flag $3=harness $4=链接依赖 → 0 通过 /1 失败
   local k=$1 flags=$2 h=$3 deps=$4
@@ -411,6 +454,8 @@ case "$cmd" in
       rc=0; do_check "$row" || rc=$?
       if [ "$rc" -eq 2 ]; then
         echo "  (生成器与已提交 .asm 失配 → 硬失败; KNOWN_DRIFT 只豁免 .S 分配器漂移)"; fail=1
+      elif [ "$rc" -eq 3 ]; then
+        echo "  (ELF 体与 rktasm ELF 直出不一致 → 硬失败; KNOWN_DRIFT 只豁免 Apple 体)"; fail=1
       elif [ "$rc" -ne 0 ]; then
         if [[ "$KNOWN_DRIFT" == *" $k "* ]]; then echo "  (known drift, 不计失败)"; else fail=1; fi
       fi
@@ -476,6 +521,14 @@ case "$cmd" in
       do_dualize "$row"
     done
     exit 0 ;;
+  regen-elf)
+    # 双分支 .S 只重生成 ELF 分支（头部与 Apple 体逐字节保留）。不带内核名则全部。
+    for row in "${TABLE[@]}"; do
+      IFS='|' read -r k _ _ _ <<< "$row"
+      [ -n "$want" ] && [ "$want" != "$k" ] && continue
+      do_regen_elf "$row"
+    done
+    exit 0 ;;
   gate-elf)
     # aarch64-linux 差分门禁：逐 GATE 内核在容器(或本机)编译 ELF 分支 + harness，断言 0 mismatch。
     # 默认用 docker 镜像 $ELF_IMAGE；设 ELF_NATIVE=1 则直接本机跑（真 aarch64-linux CI，无需 Docker）。
@@ -488,5 +541,5 @@ case "$cmd" in
       done
     done
     exit $fail ;;
-  *) echo "用法: regen.sh {check [kernel] | gate [kernel] | regen <kernel> | dualize [kernel] | gate-elf [kernel] | list}"; exit 2 ;;
+  *) echo "用法: regen.sh {check [kernel] | gate [kernel] | regen <kernel> | regen-elf [kernel] | dualize [kernel] | gate-elf [kernel] | list}"; exit 2 ;;
 esac

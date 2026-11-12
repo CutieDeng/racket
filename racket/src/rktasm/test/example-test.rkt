@@ -11,14 +11,8 @@
 
 (require rackunit
          rackunit/text-ui
-         "../parser/component/frontend.rkt"
-         "../parser/util/ast.rkt"
-         "../semantic/util/control-flow.rkt"
-         "../semantic/util/inline.rkt"
-         "../semantic/util/ipa-callconv.rkt"
-         "../pipeline/component/pipeline.rkt"
-         "../pipeline/component/regalloc/abi-config.rkt"
-         "../codegen/component/emit.rkt")
+         racket/file
+         (only-in "../assembler/component/assemble.rkt" assemble))
 
 (define here (path-only (syntax-source #'here)))
 (define repo-dir (simplify-path (build-path here "..")))
@@ -29,61 +23,28 @@
 ;; 编译函数
 ;; ============================================================
 
-;; 编译文件，返回 (values success? error-msg asm-output)
+;; 编译文件，返回 (values success? error-msg asm-output)。走驱动 (driver/as.rkt assemble):
+;; 原先在这里另拼一条流水线 (CFG、IPA、内联、run-pipeline), 少了驱动建的被调方契约表与形参槽
+;; (评审 2 A3 之后按平台 ABI 保守读, 043 编译失败), 测的也不是实际的路径
 (define (compile-file path)
-  (with-handlers ([exn:fail? (lambda (e)
-                               (values #f (exn-message e) #f))])
-    (parameterize ([abi-config-path project-abi-config])
-      (reload-abi-config project-abi-config #:force? #t)
-      (define syntax-mode
-        (if (regexp-match? #rx"\\.(asm|s)$" (path->string path))
-            'gnu
-            'sexp))
-      (define source (file->string path))
-      (define results (parse-string source
-                                    #:source path
-                                    #:syntax syntax-mode))
-
-      ;; 检查解析错误
-      (when (parse-results-has-errors? results)
-        (error 'compile-file "解析错误:\n~a"
-               (format-parse-errors-report results)))
-
-      ;; 提取 AST
-      (define items
-        (for/list ([r (parse-results-items results)]
-                   #:when (parse-result-ok? r))
-          (parse-result-instruction r)))
-
-      ;; 构建 CFG
-      (define cfg0 (build-cfg items))
-      (define hint-selections (collect-callconv-hint-selections cfg0))
-      (define-values (cfg/ipa _summaries)
-        (if (null? hint-selections)
-            (values cfg0 '())
-            (apply-callconv-selections cfg0 hint-selections)))
-      (define cfg (expand-inline-cfg cfg/ipa))
-
-      ;; 对每个函数运行流水线
-      (define compiled-fns
-        (for/list ([i (in-range (cfg-function-count cfg))])
-          (define fn (cfg-get-function cfg i))
-          (run-pipeline fn default-pipeline-config)))
-
-      ;; 检查编译错误
-      (for ([result (in-list compiled-fns)])
-        (unless (null? (pipeline-result-errors result))
-          (error 'compile-file "编译错误:\n~a"
-                 (string-join (pipeline-result-errors result) "\n"))))
-
-      ;; 生成汇编
-      (define asm
-        (string-join
-         (for/list ([result (in-list compiled-fns)])
-           (emit-function/result result))
-         "\n\n"))
-
-      (values #t #f asm))))
+  (define dir (make-temporary-file "asmp-example-~a" 'directory))
+  (dynamic-wind
+    void
+    (lambda ()
+      (define out (build-path dir "out.s"))
+      (define err (open-output-string))
+      (define code
+        (with-handlers ([exn:fail? (lambda (e) (display (exn-message e) err) 1)])
+          (parameterize ([current-error-port err] [current-output-port err])
+            (assemble (path->string path)
+                      #:input-syntax (if (regexp-match? #rx"\\.(asm|s)$" (path->string path)) 'gnu 'sexp)
+                      #:output (path->string out)
+                      #:abi-config project-abi-config
+                      #:default-abi 'aapcs64))))
+      (if (and (eqv? code 0) (file-exists? out))
+          (values #t #f (file->string out))
+          (values #f (get-output-string err) #f)))
+    (lambda () (delete-directory/files dir))))
 
 ;; ============================================================
 ;; 发现 example 文件

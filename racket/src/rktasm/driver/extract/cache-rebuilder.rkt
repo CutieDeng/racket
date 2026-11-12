@@ -344,10 +344,12 @@
     (make-parameter "syntax/data/generated/instruction-spec.rktd"))
   (define cache-dir
     (make-parameter "syntax/data/cached"))
+  ;; alias-signatures/alias-transforms.rktd 已不再生成 (MRS 别名直接生成条目); 只在
+  ;; 显式给出时读
   (define alias-sig-path
-    (make-parameter "syntax/data/alias-signatures.rktd"))
+    (make-parameter #f))
   (define alias-transform-path
-    (make-parameter "syntax/data/alias-transforms.rktd"))
+    (make-parameter #f))
 
   (command-line
    #:program "cache-rebuilder"

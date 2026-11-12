@@ -1,7 +1,7 @@
 #lang racket
 
 ;; ============================================================
-;; semantic/apply-contexts.rkt - .context 替换 pass (M1 保守版)
+;; semantic/util/apply-contexts.rkt - .context 替换 pass (M1 保守版)
 ;; ============================================================
 ;;
 ;; 消费解析阶段产出的扁平 item 列表, 完成三件事:
@@ -31,14 +31,9 @@
 ;; 工具
 ;; ------------------------------------------------------------
 
-;; 物理寄存器所属的分配类 (x/w 共享整型寄存器堆)。
-(define (reg-kind->class kind)
-  (cond
-    [(memq kind '(x w)) 'gpr]
-    [(memq kind '(v q d s h b)) 'vec]
-    [(eq? kind 'z) 'sve-z]
-    [(memq kind '(p pn)) 'sve-p]
-    [else 'other]))
+;; 物理寄存器按寄存器堆比较 (register-kind-file): x/w 同一个, b/h/s/d/q/v/z 同一个 (v8 是 z8 的
+;; 低 128 位), p/pn 同一个 (评审 2 S-7: 原先 z 单列为 'sve-z, 字段 v8 与 z8、手写 z8 与字段 v8
+;; 不报占用冲突)
 
 (define (loc->string loc)
   (match loc
@@ -90,12 +85,12 @@
                                        loc-str name field) errs))]
              [else
               ;; 别名检测: 该物理寄存器是否已被本上下文另一字段占用
-              (define key (cons (reg-kind->class (ast-reg-kind reg))
+              (define key (cons (register-kind-file (ast-reg-kind reg))
                                 (ast-reg-id reg)))
               (define clash
                 (for/first ([(f r) (in-hash fm)]
                             #:when (equal? key
-                                           (cons (reg-kind->class (ast-reg-kind r))
+                                           (cons (register-kind-file (ast-reg-kind r))
                                                  (ast-reg-id r))))
                   f))
               (if clash
@@ -136,7 +131,7 @@
            [else (values (hash-set fm field reg) errs)]))])))
 
 (define (same-phys-reg? a b)
-  (and (equal? (reg-kind->class (ast-reg-kind a)) (reg-kind->class (ast-reg-kind b)))
+  (and (equal? (register-kind-file (ast-reg-kind a)) (register-kind-file (ast-reg-kind b)))
        (equal? (ast-reg-id a) (ast-reg-id b))))
 
 ;; ------------------------------------------------------------
@@ -149,7 +144,7 @@
   (match r
     [(ast-reg kind id _ _ _ _ _)
      (if (and (symbol? id)
-              (memq kind '(x w))
+              (gpr-kind? kind)
               (hash-has-key? field-map id))
          (struct-copy ast-reg r [id (ast-reg-id (hash-ref field-map id))])
          r)]
@@ -172,7 +167,7 @@
   (match op
     [(ast-reg kind id _ _ _ _ _)
      (if (number? id)
-         (set-add acc (cons (reg-kind->class kind) id))
+         (set-add acc (cons (register-kind-file kind) id))
          acc)]
     [(ast-mem base offset _ _ _ _)
      (define a1 (collect-phys-regs-in-operand base acc))
@@ -186,7 +181,7 @@
 ;; 上下文字段占用的 (class . id) 集合
 (define (field-map->phys-set field-map)
   (for/set ([(field reg) (in-hash field-map)])
-    (cons (reg-kind->class (ast-reg-kind reg)) (ast-reg-id reg))))
+    (cons (register-kind-file (ast-reg-kind reg)) (ast-reg-id reg))))
 
 ;; ------------------------------------------------------------
 ;; L1 (库层级): callee-saved 上下文字段的边界保存校验
@@ -200,7 +195,7 @@
               #:when (and (hash-has-key? registry ctx-name)
                           (eq? (hash-ref scope-registry ctx-name 'library) 'library))
               [(field reg) (in-hash (hash-ref registry ctx-name))]
-              #:when (and (eq? (reg-kind->class (ast-reg-kind reg)) 'gpr)
+              #:when (and (eq? (register-kind-file (ast-reg-kind reg)) 'gpr)
                           (number? (ast-reg-id reg))
                           (<= 19 (ast-reg-id reg) 28)))
     (values (cons 'gpr (ast-reg-id reg)) field)))
@@ -215,7 +210,7 @@
     [(eq? spec 'all) 'all]
     [(list? spec)
      (for/set ([r (in-list spec)] #:when (ast-reg? r))
-       (cons (reg-kind->class (ast-reg-kind r)) (ast-reg-id r)))]
+       (cons (register-kind-file (ast-reg-kind r)) (ast-reg-id r)))]
     [else (set)]))
 
 ;; 合并两个覆盖 ('all 吸收一切)
@@ -327,11 +322,8 @@
   (for/fold ([acc (set)]) ([op (in-list ops)])
     (collect-phys-regs-in-operand op acc)))
 
+;; (寄存器堆 . 编号) -> x8 / v8 / p8 (ast.rkt register-file-prefix; 原先按旧的类名 vec、
+;; sve-z、sve-p 分派, 改按寄存器堆之后 v8 打成 fpr8)
 (define (phys->string p)
-  (match-define (cons class id) p)
-  (case class
-    [(gpr) (format "x~a" id)]
-    [(vec) (format "v~a" id)]
-    [(sve-z) (format "z~a" id)]
-    [(sve-p) (format "p~a" id)]
-    [else (format "~a~a" class id)]))
+  (match-define (cons file id) p)
+  (format "~a~a" (register-file-prefix file) id))

@@ -1,20 +1,23 @@
 #lang racket
-
-(require "../util/frontend.rkt")   ; 纯定义 (P2b)
+(require "../util/frontend-core.rkt")   ; 纯定义 (P2b)
 
 ;; ============================================================
-;; parser/frontend.rkt - 前端语法解析层
+;; parser/component/frontend.rkt - 前端语法解析层
 ;; ============================================================
 ;;
 ;; 提供从字符串和文件解析 S-expression / GNU 风格汇编指令的功能，
 ;; 完整保留源码位置信息用于调试。
 
+(require "../util/frontend.rkt")   ; 纯定义 (P2b)
 (require "../util/ast.rkt"
          "../util/parser.rkt"
          "../util/gnu-parser.rkt"
          "../util/unroll.rkt"
+         "../util/local-refs.rkt"
+         (only-in "../util/gnu-writer.rkt" ins->text)
          "../../syntax/util/validator.rkt"
          "../../grammar/util/names.rkt"
+         (only-in "../../grammar/util/normalize.rkt" source-instruction last-operand-start)
          "../../grammar/util/store.rkt"
          racket/struct)
 
@@ -59,35 +62,6 @@
 ;; 字符串解析
 ;; ============================================================
 
-;; 解析单条指令
-(define (parse-instruction-string str [source 'string])
-  (define in (open-input-string str))
-  (port-count-lines! in)
-  (with-handlers
-    ([exn:fail:read?
-      (lambda (e)
-        (parse-result #f
-                      (make-read-error-srcloc e source)
-                      #f
-                      (parse-error (exn-message e)
-                                   (make-read-error-srcloc e source)
-                                   'read)))])
-    (define stx (read-syntax source in))
-    (if (eof-object? stx)
-        (parse-result #f
-                      (srcloc source 1 0 1 0)
-                      #f
-                      (parse-error "空输入" (srcloc source 1 0 1 0) 'read))
-        (parse-single-stx stx #f))))
-
-;; 解析多条指令
-(define (parse-string str
-                      #:source [source 'string]
-                      #:validate? [validate? #f]
-                      #:syntax [syntax-mode 'sexp])
-  (define in (open-input-string str))
-  (parse-port in source #:validate? validate? #:syntax syntax-mode))
-
 ;; ============================================================
 ;; 文件解析
 ;; ============================================================
@@ -98,165 +72,9 @@
     (lambda (in)
       (parse-port in path #:validate? validate? #:syntax syntax-mode))))
 
-;; 从端口解析
-(define (parse-port in source #:validate? [validate? #f] #:syntax [syntax-mode 'sexp])
-  (port-count-lines! in)
-  (case (normalize-input-syntax syntax-mode)
-    [(sexp) (parse-sexpr-port in source #:validate? validate?)]
-    [(gnu) (parse-gnu-port in source #:validate? validate?)]))
-
-(define (normalize-input-syntax syntax-mode)
-  (case syntax-mode
-    [(sexp s-expression lisp) 'sexp]
-    [(gnu gas) 'gnu]
-    [else
-     (error 'parse-port "未知输入语法: ~a (可选: sexp, gnu)" syntax-mode)]))
-
-(define (parse-sexpr-port in source #:validate? [validate? #f])
-  (let loop ([acc '()])
-    (with-handlers
-      ([exn:fail:read?
-        (lambda (e)
-          (define err-result
-            (parse-result #f
-                          (make-read-error-srcloc e source)
-                          #f
-                          (parse-error (exn-message e)
-                                       (make-read-error-srcloc e source)
-                                       'read)))
-          ;; 读取错误后继续尝试读取剩余内容
-          (loop (cons err-result acc)))])
-      (define stx (read-syntax source in))
-      (cond
-        [(eof-object? stx)
-         (make-parse-results source (reverse acc))]
-        [else
-         (define result (parse-single-stx stx validate?))
-         (loop (cons result acc))]))))
-
-(define (parse-gnu-port in source #:validate? [validate? #f])
-  (port-count-lines! in)
-  ;; Read all numbered lines, then expand compile-time `.for` loops (a true
-  ;; no-op for `.for`-free source). Each expanded line keeps its originating
-  ;; source line number for diagnostics.
-  (define raw-lines
-    (let loop ([n 1] [acc '()])
-      (define l (read-line in 'any))
-      (if (eof-object? l) (reverse acc) (loop (add1 n) (cons (list l n #f) acc)))))
-  (define exp-lines-or-err
-    (with-handlers ([exn:fail? (lambda (e) e)]) (expand-for-lines raw-lines source)))
-  (cond
-    [(exn? exp-lines-or-err)
-     (define sl (srcloc source 1 0 1 0))
-     (make-parse-results
-      source
-      (list (parse-result #f sl #f
-                          (parse-error (exn-message exp-lines-or-err) sl 'syntax))))]
-    [else
-     (let loop ([ls exp-lines-or-err]
-                [state (make-gnu-state)]
-                [last-line 1]
-                [acc '()])
-       (cond
-         [(null? ls)
-          (define finish-items (finish-gnu-state state source last-line))
-          (define finish-results
-            (for/list ([item (in-list finish-items)])
-              (parse-ast-item item validate?)))
-          (make-parse-results source
-                              (reverse (append (reverse finish-results) acc)))]
-         [else
-          (define line-text (caar ls))
-          (define line-number (cadr (car ls)))
-          (define line-prov (caddr (car ls)))
-          (define-values (line-results0 next-state)
-            (with-handlers
-              ([exn:fail?
-                (lambda (e)
-                  (values (list (make-line-parse-error source
-                                                       line-number
-                                                       line-text
-                                                       e))
-                          state))])
-              (define-values (items new-state)
-                (parse-gnu-line/state line-text source line-number state))
-              (values (for/list ([item (in-list items)])
-                        (parse-ast-item item validate?))
-                      new-state)))
-          ;; enrich any error with `.for` provenance (iteration + expanded instr)
-          (define line-results
-            (if line-prov
-                (map (lambda (r) (augment-error-prov r line-prov line-number line-text)) line-results0)
-                line-results0))
-          (loop (cdr ls)
-                next-state
-                line-number
-                (append (reverse line-results) acc))]))]))
-
 ;; ============================================================
 ;; 单条指令解析
 ;; ============================================================
-
-(define (parse-single-stx stx validate?)
-  (with-handlers
-    ([exn:fail?
-      (lambda (e)
-        (parse-result #f
-                      (syntax->srcloc stx)
-                      #f
-                      (parse-error (clean-parse-message (exn-message e))
-                                   (syntax->srcloc stx)
-                                   'syntax)))])
-    ;; 判断是指令还是元语法指令
-    (parse-ast-item
-     (if (directive-form? stx)
-         (parse-directive/stx stx)
-         (parse-instruction/stx stx))
-     validate?)))
-
-(define (parse-ast-item item validate?)
-  (cond
-    [(ast-directive? item)
-     ;; 元语法指令 - 不进行指令级验证
-     (parse-result item (ast-srcloc item) #f #f)]
-    [(ast-ins? item)
-     (define-values (ins register-names) (architectural-names (current-grammar) item))
-     (if (pair? register-names)
-         ;; 寄存器位置上的标识符: 解析器没有读成寄存器, use-def 与寄存器分配看不见
-         (parse-result ins (ast-srcloc ins) #f
-                       (parse-error (format "寄存器操作数 ~a 没有读成寄存器" (car register-names))
-                                    (ast-srcloc ins)
-                                    'validation))
-         (parse-instruction-item ins validate?))]
-    [else
-     (error 'parse-ast-item "期待 AST 指令或元语法指令，得到: ~a" item)]))
-
-;; 指令: 架构名已按 MRS 匹配改写 (grammar/util/names.rkt)
-(define (parse-instruction-item item validate?)
-  (define validation
-    (and validate? (validate-instruction/mrs item)))
-  (define has-validation-error?
-    (and validation (validation-error? validation)))
-  (if has-validation-error?
-      (parse-result item
-                    (ast-srcloc item)
-                    validation
-                    (parse-error (validation-result-error-message validation)
-                                 (ast-srcloc item)
-                                 'validation))
-      (parse-result item (ast-srcloc item) validation #f)))
-
-(define (make-line-parse-error source line-number line-text e)
-  (define err-loc (srcloc source line-number 0 #f (string-length line-text)))
-  (define message (clean-parse-message (exn-message e)))
-  (parse-result #f
-                err-loc
-                #f
-                (parse-error (if (mrs-accepts-line? line-text)
-                                 (string-append message " (按 MRS 汇编语法合法; rktasm 的解析器尚不支持此写法)")
-                                 message)
-                             err-loc
-                             'syntax)))
 
 ;; 统一汇报错误 (输出到当前输出端口)
 (define (report-parse-errors results [port (current-output-port)])
@@ -264,7 +82,8 @@
     (displayln (format-parse-errors-report results) port))
   (parse-results-has-errors? results))
 
-;; 接口的实现 (docs/system-design.md §2.2; driver/wiring.rkt 组装); 组件没有配置与状态
+;; 接口的实现 (docs/system-design.md §2.2; driver/wiring.rkt 组装); 组件没有配置与状态。parse-string 的
+;; 实现是 frontend-core 的 parse-string/impl (本模块的 parse-string 是接口的转发函数, 填它会转回自己)
 (provide make-parser-frontend-implementation)
 (define (make-parser-frontend-implementation)
-  (parser-frontend-impl parse-file parse-string))
+  (parser-frontend-impl parse-file parse-string/impl))

@@ -49,7 +49,7 @@
   (ld1sw {z0.D} p0/z [x.roots])
 
   ;; 广播 key → z1
-  ;; .D 元素的 DUP 取 X 寄存器 (完整 64 位 key)
+  ;; .D 元素的 DUP 读整个 X (原先写 w.key, 编码相同; 两个汇编器只收 X, 评审 3 F-19)
   (dup z1.D x.key)
 
   ;; z5 = -1 (sentinel): 用 S 元素填充 0xFFFFFFFF → 每个 D 元素 = -1

@@ -121,8 +121,8 @@
     (when naked
       (check-equal? (abi-get-arg-regs naked 'gpr) '(0 1 2 3 4 5 6 7))
       (check-equal? (abi-get-return-regs naked 'gpr) '(0))
-      ;; naked 没有 preserved，但 x16/x17 仍保留给 rewrite-time scratch。
-      (check-equal? (reg-num-allocatable (abi-config-gpr naked)) 29))))
+      ;; naked 没有 preserved，但 x16/x17 仍保留给 rewrite-time scratch，x18 平台保留。
+      (check-equal? (reg-num-allocatable (abi-config-gpr naked)) 28))))
 
 ;; ============================================================
 ;; 测试特殊寄存器
@@ -145,17 +145,24 @@
     (check-true (abi-well-formed? arm64-abi))
     (check-equal? (abi-invariant-errors arm64-abi) '()))
 
-  (test-case "banned 与 preserved 交叉时报错"
+  ;; 三类契约 (docs/abi-contract.md): 一个寄存器只属于 caller-saved / preserved / fixed 之一;
+  ;; banned 只是本函数的分配限制, 可以与 preserved 交叉 (自己不用、返回后不变)
+  (test-case "fixed 与 preserved 交叉时报错"
     (define bad
       (make-reg-class-config
        #:num-regs 8
-       #:banned (intbits 1)
+       #:fixed (intbits 1)
        #:preserved (intbits 1)))
     (define errs (reg-class-invariant-errors 'gpr bad))
     (check-true (pair? errs))
     (check-true
      (for/or ([e (in-list errs)])
        (regexp-match? #rx"交叉" e))))
+
+  (test-case "banned 与 preserved 可以交叉"
+    (check-equal? (reg-class-invariant-errors
+                   'gpr (make-reg-class-config #:num-regs 8 #:banned (intbits 1) #:preserved (intbits 1)))
+                  '()))
 
   (test-case "参数寄存器不允许越界或 banned"
     (define bad

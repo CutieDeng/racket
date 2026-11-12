@@ -36,8 +36,16 @@
        (lambda (in)
          (for/list ([d (in-port read in)] #:when (pair? d))
            (symbol->string (car d))))))
+   ;; 名字 -> 访问 (sysreg-access.rktd, 与 sysreg-table 同目录)
+   (define access-path (regexp-replace #rx"sysreg-table" (sysreg-path) "sysreg-access"))
+   (define access
+     (call-with-input-file access-path
+       (lambda (in)
+         (for/hash ([d (in-port read in)] #:when (pair? d))
+           (values (string-upcase (symbol->string (car d))) (cdr d))))))
    (define grammar (compile-grammar (call-with-input-file (json-path) read-json)
-                                    #:system-registers system-registers))
+                                    #:system-registers system-registers
+                                    #:system-register-access access))
    (call-with-output-file (output-path)
      (lambda (out)
        (fprintf out ";; assembly-grammar.rktd - MRS 汇编语法 (A64 指令与别名)\n")

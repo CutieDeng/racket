@@ -126,8 +126,10 @@
 ;; 全局寄存器集合合法性（非逐点配对）
 ;; ============================================================
 
+;; 按寄存器堆比较: save-load 按寄存器堆存取 (.save w19 存 x19、.save d8 存 q8), x19 与 w19、
+;; d8 与 v8 是同一个寄存器 (评审 2 S-7: 原先按种类比, .save x19 配 .restore w19 报未保存)
 (define (reg-node-key reg)
-  (cons (ast-reg-kind reg) (ast-reg-id reg)))
+  (cons (register-kind-file (ast-reg-kind reg)) (ast-reg-id reg)))
 
 (define (verify-load-regs-covered-by-saves saves loads)
   (cond
@@ -190,3 +192,71 @@
          verify-save-load)
 (define-interface semantic-save-verify
   (verify-save-load fn))
+
+;; ------------------------------------------------------------
+;; 以下由 semantic/component/save-verify.rkt 移来的纯定义 (评审 3 S-5 规则; 合并 v9.3-dev 时)
+(provide verify-save-load*
+         verify-save-load-impl
+         collect-save-load-points)
+
+;; next-save-id! / next-load-id!: () -> 符号 save<n> / load<n>, 编号在实例里累加
+(define (verify-save-load* fn next-save-id! next-load-id!)
+  ;; 空函数 (无入口块) 直接返回空结果
+  (define entry (asm-function-entry fn))
+  (if (not entry)
+      (save-load-info '() '()
+                      (hasheq)
+                      (hasheq)
+                      '())
+      (verify-save-load-impl fn next-save-id! next-load-id!)))
+
+
+(define (verify-save-load-impl fn next-save-id! next-load-id!)
+  ;; 1. 收集所有 save!/load! 点
+  (define-values (saves loads) (collect-save-load-points fn next-save-id! next-load-id!))
+
+  ;; 2. 边界配对检查（首个是 save!，末个是 load!）
+  (define boundary-errors (verify-boundary-pairing saves loads))
+  ;; 3. 全局寄存器集合合法性（非逐点配对）
+  (define regset-errors (verify-load-regs-covered-by-saves saves loads))
+  (define errors (append boundary-errors regset-errors))
+
+  ;; pairings/depth-at-exit 在边界模式下不使用，保留空结构以维持 API 兼容
+  (save-load-info saves loads (hasheq)
+                  (hasheq)
+                  errors))
+
+
+(define (collect-save-load-points fn next-save-id! next-load-id!)
+  (define saves '())
+  (define loads '())
+
+  (fn-for-each-block fn
+    (lambda (block)
+      (define bb-id (basic-block-id block))
+      (for ([ins (in-pvector (basic-block-instructions block))]
+            [i (in-naturals)])
+        (when (ast-directive? ins)
+          (case (ast-directive-kind ins)
+            [(save!)
+             (define args (ast-directive-args ins))
+             (define sp (save-point
+                         (next-save-id!)
+                         (first args)   ; registers
+                         (second args)  ; size-spec
+                         bb-id
+                         i
+                         (ast-directive-loc ins)))
+             (set! saves (cons sp saves))]
+            [(load!)
+             (define args (ast-directive-args ins))
+             (define lp (load-point
+                         (next-load-id!)
+                         (first args)
+                         (second args)
+                         bb-id
+                         i
+                         (ast-directive-loc ins)))
+             (set! loads (cons lp loads))])))))
+
+  (values (reverse saves) (reverse loads)))

@@ -7,6 +7,8 @@ syntax/data/
 ├── generated/                    # 从 MRS JSON 生成 (driver/ 下的生成器)
 │   ├── instruction-spec.rktd     # 指令规范: 编码、模板、约束 (gen-instruction-spec; syntax/component/spec.rkt 等读)
 │   ├── assembly-grammar.rktd     # MRS 汇编语法 (gen-assembly-grammar; grammar/component/store.rkt 读)
+│   ├── encoding-layout.rktd      # MRS 编码的 32 位布局 (gen-encoding-layout; grammar/component/reference.rkt 读, .inst 用)
+│   ├── sysreg-access.rktd        # 系统寄存器的读写方向 (gen-sysreg-table 写; 生成 assembly-grammar 时读)
 │   └── sysreg-table.rktd         # 具名系统寄存器 (gen-sysreg-table, 读 Registers.json; syntax/component/sysreg.rkt 读)
 │
 ├── cached/                       # 派生数据, 从 instruction-spec.rktd 与 custom-aliases.rktd 重建 (driver/gen-cached.rkt)
@@ -17,6 +19,7 @@ syntax/data/
 │   └── index-alias-transform.rktd # 取值需要变换的别名 (syntax/component/validator.rkt 读)
 │
 ├── custom-aliases.rktd           # 手写: MRS 之外的汇编器写法与取值变换别名 (validator、gen-cached 读)
+├── reference-unknown.rktd        # 手写: clang 21 与 GNU as 2.42 都不认识的编码 (grammar/component/reference.rkt 读; 评审 2 V-11)
 ├── alias-map.rktd                # 只被只有测试使用的 syntax/component/alias.rkt 读
 ├── instruction-aliases.rktd      # 没有读者 (见文末)
 ├── instruction-constraints.rktd  # 没有读者 (见文末)

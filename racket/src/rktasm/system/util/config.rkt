@@ -19,6 +19,7 @@
          raise-config-error
          (struct-out system-config)
          (struct-out grammar-store-config)
+         (struct-out grammar-reference-config)
          (struct-out syntax-spec-config)
          (struct-out syntax-sysreg-config)
          (struct-out syntax-validator-config)
@@ -32,6 +33,7 @@
 
 (struct system-config
   (grammar-store
+   grammar-reference
    syntax-spec
    syntax-sysreg
    syntax-validator
@@ -40,13 +42,18 @@
    pipeline-pipeline
    pipeline-abi-config
    pipeline-allocator
-   pipeline-schedule
-   x86-spec)
+   pipeline-schedule)
   #:transparent)
 
 ;; grammar/component/store.rkt
 (struct grammar-store-config
   (grammar-file)                 ; assembly-grammar.rktd
+  #:transparent)
+
+;; grammar/component/reference.rkt (两个参考汇编器都不认识的指令写成 .inst; 评审 2 V-11)
+(struct grammar-reference-config
+  (table-file                    ; reference-unknown.rktd (判定表)
+   layout-file)                  ; generated/encoding-layout.rktd (MRS 编码的 32 位布局)
   #:transparent)
 
 ;; syntax/component/spec.rkt
@@ -63,8 +70,7 @@
 (struct syntax-validator-config
   (mode                          ; 'mrs | 'legacy | 'compare (docs/mrs-grammar-validator.md); RKTASM_VALIDATOR
    alias-transform-file          ; cached/index-alias-transform.rktd
-   instruction-spec-file         ; generated/instruction-spec.rktd (谓词限定)
-   custom-aliases-file)          ; custom-aliases.rktd
+   instruction-spec-file)        ; generated/instruction-spec.rktd (谓词限定)
   #:transparent)
 
 ;; semantic/component/branch-info.rkt
@@ -112,7 +118,7 @@
    pressure-report?)             ; 打印跨调用活跃数; ASMP_SCHED_PRESSURE
   #:transparent)
 
-;; x86/component/spec.rkt
+;; x86/component/spec.rkt (只由 driver/wiring-x86.rkt 组装, 不在 system-config 里)
 (struct x86-spec-config
   (data-dir)                     ; 含 XED 表
   #:transparent)

@@ -4,10 +4,12 @@
 ;; 组件 require 本文件并再导出
 
 (require "abi.rkt"
+         (only-in "call-clobbers.rkt" abi-unpreserved)
          "abi-config.rkt"
          "types.rkt"
          "../../../semantic/util/control-flow.rkt"
          "../../../semantic/util/use-def.rkt"
+         (only-in "../../../semantic/util/branch-info.rkt" call-instruction?)
          "../../../parser/util/ast.rkt"
          racket/intbits
          racket/pvector
@@ -359,18 +361,15 @@
 
 ;; 将 abi-config 转换为 scratch-reg 的 def 集合
 ;; scratch-reg = 全集 - banned - preserved
+;; 按 ABI 声明的函数 (与外部符号) 可能改写的寄存器 = 调用之后不保住的 (call-clobbers.rkt
+;; abi-unpreserved: num-regs 之内去掉 preserved 与 fixed)。评审 2 S-7: 原先另算一份
+;; "去掉 banned 与 preserved", banned 当成被调方不写 (x16/x17 由跳板改写、x18 在 Linux 上可写),
+;; 声明 preserved 了它们的函数调用这些被调方时不报
 (define (abi-to-scratch-def abi)
-  (define (class-scratch-def cfg)
-    (define num-regs (reg-class-config-num-regs cfg))
-    (define banned (reg-class-config-banned cfg))
-    (define preserved (reg-class-config-preserved cfg))
-    (define all-regs (for/intbits ([i (in-range num-regs)]) i))
-    (intbits-subtract (intbits-subtract all-regs banned) preserved))
-
   (inferred-abi
-    (class-scratch-def (abi-config-gpr abi))
-    (class-scratch-def (abi-config-fpr abi))
-    (class-scratch-def (abi-config-pred abi))))
+    (abi-unpreserved abi 'gpr)
+    (abi-unpreserved abi 'fpr)
+    (abi-unpreserved abi 'predicate)))
 
 ;; ============================================================
 ;; ABI 验证
@@ -392,34 +391,26 @@
         (let ()
           (define reg-names
             (for/list ([r (in-intbits violations)])
-              (format-reg-name class-name r)))
+              (format-phys-reg class-name r)))
           (list (format "函数 '~a' 声明的 ABI 要求保护 ~a，但函数修改了它们"
                         fn-name (string-join reg-names ", "))))))
 
   (append
    (check-class 'gpr (abi-config-gpr declared-abi) (inferred-abi-gpr-def inferred))
    (check-class 'fpr (abi-config-fpr declared-abi) (inferred-abi-fpr-def inferred))
-   (check-class 'pred (abi-config-pred declared-abi) (inferred-abi-pred-def inferred))))
+   (check-class 'predicate (abi-config-pred declared-abi) (inferred-abi-pred-def inferred))))
 
-;; 格式化寄存器名
-(define (format-reg-name class reg-num)
-  (case class
-    [(gpr) (format "x~a" reg-num)]
-    [(fpr) (format "v~a" reg-num)]
-    [(pred) (format "p~a" reg-num)]
-    [else (format "r~a" reg-num)]))
 
 ;; 查询函数的 ABI 信息
 (define (get-function-abi-info abi-info-map fn-name)
   (hash-ref abi-info-map fn-name #f))
 
-;; 判断函数是否为叶子函数（无任何 bl/blr 调用）
-;; 通过检查函数体是否包含 bl/blr 指令来判断
+;; 判断函数是否为叶子函数（无任何调用: BL/BLR/BLRAA ...）
 (define (function-is-leaf? fn)
   (for*/and ([kv (in-intmap-pairs (asm-function-blocks fn))]
              [ins (in-pvector (basic-block-instructions (cdr kv)))]
              #:when (ast-ins? ins))
-    (not (memq (ast-ins-mnemonic ins) '(bl blr)))))
+    (not (call-instruction? ins))))
 
 ;; ------------------------------------------------------------
 ;; 接口 (docs/system-design.md §2): pipeline/component/regalloc/abi-infer.rkt 实现, driver/wiring.rkt 装进系统
@@ -431,3 +422,174 @@
 (define-interface pipeline-abi-infer
   (infer-all-abis cfg)
   (clear-abi-infer-cache!))
+
+;; ------------------------------------------------------------
+;; 以下由 pipeline/component/regalloc/abi-infer.rkt 移来的纯定义 (评审 2 S-5)
+(provide collect-local-defs)
+
+;; 收集函数自身指令的 def（不包括调用传递的 def）
+;; fn : asm-function
+;; → (values inferred-abi (listof symbol))
+;;   第一个返回值: 函数局部 def 的寄存器集合
+;;   第二个返回值: 调用目标函数名列表 (去重)
+(define (collect-local-defs fn)
+  ;; gd : intbits — 被 def 的 GPR 编号
+  ;; fd : intbits — 被 def 的 FPR 编号
+  ;; pd : intbits — 被 def 的 Predicate 编号
+  ;; cs : (listof symbol) — 调用目标 (逆序，已去重)
+  (define seen-callees (make-hash))
+  (define-values (gd fd pd cs)
+    (for*/fold ([gd intbits-empty]
+                [fd intbits-empty]
+                [pd intbits-empty]
+                [cs '()])
+               ([kv (in-intmap-pairs (asm-function-blocks fn))]
+                [ins (in-pvector (basic-block-instructions (cdr kv)))]
+                #:when (ast-ins? ins))
+      (define mnem (ast-ins-mnemonic ins))
+      (cond
+        ;; bl/blr 调用：收集被调用函数名
+        [(call-instruction? ins)
+         (define target (get-call-target ins))
+         (define callee
+           (if (and target (symbol? target))
+               target
+               ;; 动态调用无法静态解析目标，按未知调用处理
+               unknown-call-target))
+         (if (hash-ref seen-callees callee #f)
+             (values gd fd pd cs)
+             (begin
+               (hash-set! seen-callees callee #t)
+               (values gd fd pd (cons callee cs))))]
+        ;; 其他指令：收集 def 的物理寄存器
+        [else
+         (define use-def (extract-use-def ins))
+         (define-values (gd2 fd2 pd2)
+           (for/fold ([g gd] [f fd] [p pd])
+                     ([ref (in-list (use-def-flat-defs use-def))])
+             (define-values (class reg-num) (physical-reg-info ref))
+             (if reg-num
+                 (case class
+                   [(gpr) (values (intbits-set g reg-num) f p)]
+                   [(fpr) (values g (intbits-set f reg-num) p)]
+                   [(predicate) (values g f (intbits-set p reg-num))]
+                   [else (values g f p)])
+                 (values g f p))))
+         (values gd2 fd2 pd2 cs)])))
+
+  (values (inferred-abi gd fd pd) cs))
+
+;; ------------------------------------------------------------
+;; 以下由 pipeline/component/regalloc/abi-infer.rkt 移来的纯定义 (评审 3 S-5 规则; 合并 v9.3-dev 时):
+;; 推断缓存 (实例一份, 组件的构造函数建)
+(provide (struct-out infer-caches))
+(struct infer-caches
+  (prepared             ; key: cfg (eq?), value: infer-prepared
+   fn-local-summary     ; key: 函数规范化指令序列（listof string），value: fn-local-summary
+   prepared-structure   ; key: 程序结构签名，value: infer-prepared
+   result               ; key: infer-prepared(eq?)，value: hash[result-signature -> abi-info-map]
+   next-fn-summary-id)) ; box
+
+;; ------------------------------------------------------------
+;; 以下由 pipeline/component/regalloc/abi-infer.rkt 移来的纯定义 (评审 3 S-5 规则)
+(provide make-infer-caches
+         clear-abi-infer-cache!*
+         intern-fn-local-summary
+         prepare-infer-context)
+
+;; 推断的缓存, 每个实例一份 (make-pipeline-abi-infer-implementation)
+(define (make-infer-caches)
+  (infer-caches (make-weak-hasheq) (make-hash) (make-hash) (make-weak-hasheq) (box 0)))
+
+
+(define (clear-abi-infer-cache!* caches)
+  (hash-clear! (infer-caches-prepared caches))
+  (hash-clear! (infer-caches-fn-local-summary caches))
+  (hash-clear! (infer-caches-prepared-structure caches))
+  (hash-clear! (infer-caches-result caches))
+  (set-box! (infer-caches-next-fn-summary-id caches) 0))
+
+
+(define (intern-fn-local-summary caches summary-key fn)
+  (define cached (hash-ref (infer-caches-fn-local-summary caches) summary-key #f))
+  (if cached
+      cached
+      (let-values ([(local-def callees) (collect-local-defs fn)])
+        (define sid (unbox (infer-caches-next-fn-summary-id caches)))
+        (set-box! (infer-caches-next-fn-summary-id caches) (add1 sid))
+        (define summary (fn-local-summary sid local-def callees))
+        (hash-set! (infer-caches-fn-local-summary caches) summary-key summary)
+        summary)))
+
+
+(define (prepare-infer-context caches cfg)
+  (define cached (hash-ref (infer-caches-prepared caches) cfg #f))
+  (if cached
+      cached
+      (let ()
+        ;; 1) 收集函数名、声明 ABI 名、局部摘要（可跨 CFG 复用）
+        (define n (cfg-function-count cfg))
+        (define names-vec (make-vector n #f))
+        (define declared-abi-names-vec (make-vector n #f))
+        (define summaries-vec (make-vector n #f))
+        (define summary-ids-vec (make-vector n -1))
+        (for ([i (in-range n)])
+          (define fn (cfg-get-function cfg i))
+          (define fn-name (asm-function-name fn))
+          (vector-set! names-vec i fn-name)
+          (vector-set! declared-abi-names-vec i (fn-get-info fn 'abi #f))
+          (define summary-key (function-summary-key fn))
+          (define summary (intern-fn-local-summary caches summary-key fn))
+          (vector-set! summaries-vec i summary)
+          (vector-set! summary-ids-vec i (fn-local-summary-id summary)))
+
+        ;; 2) 尝试按“程序结构签名”复用已准备结果
+        (define extern-key (extern-abi-key cfg))
+        (define structure-key
+          (list
+           extern-key
+           (for/list ([i (in-range n)])
+             (list (vector-ref names-vec i)
+                   (vector-ref declared-abi-names-vec i)
+                   (vector-ref summary-ids-vec i)))))
+        (define structure-cached
+          (hash-ref (infer-caches-prepared-structure caches) structure-key #f))
+        (if structure-cached
+            (begin
+              (hash-set! (infer-caches-prepared caches) cfg structure-cached)
+              structure-cached)
+            (let ()
+              ;; 3) 结构缓存 miss：构建完整预处理结果
+              (define fn->idx (make-hash))
+              (for ([i (in-range n)])
+                (hash-set! fn->idx (vector-ref names-vec i) i))
+
+              (define local-defs-vec
+                (for/vector ([i (in-range n)])
+                  (fn-local-summary-local-def (vector-ref summaries-vec i))))
+              (define raw-callees-vec
+                (for/vector ([i (in-range n)])
+                  (fn-local-summary-callees (vector-ref summaries-vec i))))
+
+              ;; 调用目标预解析（内部函数 -> index，外部函数/unknown 保留 symbol）
+              (define callee-refs-vec
+                (for/vector ([i (in-range n)])
+                  (for/list ([callee (in-list (vector-ref raw-callees-vec i))])
+                    (define maybe-idx (hash-ref fn->idx callee #f))
+                    (if maybe-idx maybe-idx callee))))
+
+              ;; 构建调用图并求 SCC（仅依赖代码结构）
+              (define call-graph (build-call-graph callee-refs-vec))
+              (define sccs (find-sccs call-graph))
+
+              (define prepared
+                (infer-prepared n
+                                names-vec
+                                local-defs-vec
+                                raw-callees-vec
+                                callee-refs-vec
+                                declared-abi-names-vec
+                                sccs))
+              (hash-set! (infer-caches-prepared-structure caches) structure-key prepared)
+              (hash-set! (infer-caches-prepared caches) cfg prepared)
+              prepared)))))

@@ -2,7 +2,7 @@
 (require "../wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
 ;; ============================================================
-;; use-def-extractor.rkt - 从 MRS 数据提取 use/def 模式
+;; driver/extract/use-def-extractor.rkt - 从 MRS 数据提取 use/def 模式
 ;; ============================================================
 ;;
 ;; 从约束字段名推导 use/def 语义：

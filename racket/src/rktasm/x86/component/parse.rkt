@@ -1,6 +1,5 @@
 #lang racket/base
 
-(require "../util/parse.rkt")   ; 纯定义 (P2b)
 ;; Parser for the x86-64 kernel DSL (Intel operand order, GAS Intel syntax).
 ;;
 ;;   ;; comment  // comment  # comment
@@ -23,6 +22,8 @@
 ;;
 ;; Virtual registers: q.name d.name w.name b.name (GPR views), xmm.name ymm.name zmm.name, k.name.
 ;; Memory: [base + index*scale + disp] with optional "size ptr" prefix, or [rip + sym + disp].
+
+(require "../util/parse.rkt")   ; 纯定义 (P2b)
 (require racket/string racket/list racket/match racket/path "../util/spec.rkt" "../../parser/util/unroll.rkt" "../util/macro.rkt")
 (provide parse-file parse-string
          (struct-out fn) (struct-out rodata) (struct-out instr) (struct-out label))

@@ -24,12 +24,6 @@
 ;; Extract from JSON
 ;; ============================================================
 
-(define (build-syntax-variant-db-from-json json-path)
-  (define json-data (read-instructions-json json-path))
-  (define rules (get-assembly-rules json-data))
-  (define a64 (get-a64-instruction-set json-data))
-  (build-syntax-variant-db rules a64))
-
 ;; Save two-layer mapping:
 ;;   1. instruction-variants.rktd: (encoding-id syntax-variant-id)
 ;;   2. variant-class.rktd: (syntax-variant-id syntax-class)

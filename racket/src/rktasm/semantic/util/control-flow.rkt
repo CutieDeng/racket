@@ -1,7 +1,7 @@
 #lang racket
 
 ;; ============================================================
-;; semantic/control-flow.rkt - 控制流分析 (MultiGraph 版)
+;; semantic/util/control-flow.rkt - 控制流分析 (MultiGraph 版)
 ;; ============================================================
 ;;
 ;; 使用 core 持久化数据结构 (原 vendor cutie-ftree, 已吸收进 core)：
@@ -15,6 +15,7 @@
 ;;   - 所有 bb-id 统一封装为 (bb-id val) 类型
 
 (require "../../parser/util/ast.rkt"
+         "../../parser/util/sections.rkt"
          "function-identity.rkt"
          "../../syntax/util/operand-type.rkt"
          (only-in "use-def.rkt"
@@ -548,7 +549,7 @@
       cfg))
 
 (define module-directive-kinds
-  '(section align global label ascii asciz byte byte2 byte4 byte8 byte16 byte32))
+  '(section align global label ascii asciz byte byte2 byte4 byte8 byte16 byte32 raw))
 
 (define (module-directive? item)
   (and (ast-directive? item)
@@ -589,22 +590,28 @@
 ;; CFG 构建
 ;; ============================================================
 
+;; hoisting?: 函数中途切到了数据段 (.section .rodata ... 到 gnu-parser 发出的 .section .text
+;; 记号为止): 其间的数据、标号、对齐提到函数外 (模块项), 原先连同段切换一起被丢掉, 引用
+;; 表的 adrp tbl 解析成了后面代码块的标号 (评审 2 F-2/F-16)
 (struct builder
-  (cfg current-fn-id current-fn-name current-fn-attrs current-items next-bb-id)
+  (cfg current-fn-id current-fn-name current-fn-attrs current-items next-bb-id hoisting?)
   #:transparent)
 
 (define (build-cfg items [source 'unknown])
   (define initial-builder
-    (builder (cfg-empty source) #f #f (hash) '() 0))
+    (builder (cfg-empty source) #f #f (hash) '() 0 #f))
 
+  ;; 最后一个函数也在 parameterize 之内收尾 (它的取地址标号要看全部数据)
   (define final-builder
-    (for/fold ([b initial-builder])
-              ([item (in-list items)]
-               #:when (or (ast-ins? item) (ast-directive? item)))
-      (process-item b item)))
+    (parameterize ([current-data-label-names (data-label-names items)])
+      (finalize-current-function
+       (for/fold ([b initial-builder])
+                 ([item (in-list items)]
+                  #:when (or (ast-ins? item) (ast-directive? item)))
+         (process-item b item)))))
 
   (drop-function-global-module-items
-   (builder-cfg (finalize-current-function final-builder))))
+   (builder-cfg final-builder)))
 
 (define (process-item b item)
   (match item
@@ -621,13 +628,16 @@
                      name))
      (define attrs/function-loc
        (hash-set attrs0 'function-loc loc))
-     (define fn-attrs
+     (define fn-attrs0
        (if (hash-has-key? attrs/function-loc 'function-version)
            attrs/function-loc
            (hash-set attrs/function-loc
                      'function-version
                      (make-source-function-version name attrs/function-loc loc))))
-     (builder new-cfg fn-id name fn-attrs '() (builder-next-bb-id b1))]
+     ;; 函数所在的代码段 (不是默认 .text 时; 评审 3 F-14)
+     (define current-text (cfg-get-info cfg 'current-text-section #f))
+     (define fn-attrs (if current-text (hash-set fn-attrs0 'section current-text) fn-attrs0))
+     (builder new-cfg fn-id name fn-attrs '() (builder-next-bb-id b1) #f)]
 
     [(ast-directive 'end-function _ _ _)
      (finalize-current-function b)]
@@ -653,14 +663,57 @@
          cfg**))
      (struct-copy builder b [cfg new-cfg])]
 
+    [(ast-directive 'section name _ _)
+     #:when (builder-current-fn-id b)
+     ;; 函数中途回到代码段: 只能是函数自己的段 (中途换到另一个代码段不支持; 评审 3 F-14)
+     (when (text-section-name? name)
+       (define own (hash-ref (builder-current-fn-attrs b) 'section ".text"))
+       (unless (equal? (text-section-base name) (text-section-base own))
+         (error 'build-cfg "~a: 函数 ~a 中途换到另一个代码段 ~a (函数在 ~a); 不支持"
+                (srcloc-text (ast-srcloc item)) (builder-current-fn-name b) name (text-section-base own))))
+     ;; 模块项里同样切回代码段: 它们在全部函数之后输出, 后面原属代码段的模块项不能落进数据段
+     (if (text-section-name? name)
+         (struct-copy builder b [hoisting? #f]
+                      [cfg (if (builder-hoisting? b) (append-module-item (builder-cfg b) item) (builder-cfg b))])
+         (struct-copy builder b [hoisting? #t] [cfg (append-module-item (builder-cfg b) item)]))]
+
     [_
-     (if (builder-current-fn-id b)
-         (struct-copy builder b
-                      [current-items (cons item (builder-current-items b))])
-         (if (module-directive? item)
-             (struct-copy builder b
-                          [cfg (append-module-item (builder-cfg b) item)])
-             b))]))
+     (cond
+       [(and (builder-current-fn-id b) (builder-hoisting? b))
+        (unless (module-directive? item)
+          (error 'build-cfg "~a: 函数 ~a 中途的数据段里出现 ~a (只能是数据、标号与对齐)"
+                 (ast-srcloc item) (builder-current-fn-name b) item))
+        (struct-copy builder b [cfg (append-module-item (builder-cfg b) item)])]
+       [(builder-current-fn-id b)
+        (struct-copy builder b
+                     [current-items (cons item (builder-current-items b))])]
+       ;; 函数外换代码段: 记下, 之后开始的函数在这个段里 (评审 3 F-14)
+       [(and (ast-directive? item) (eq? (ast-directive-kind item) 'section)
+             (text-section-name? (ast-directive-name item)))
+        (define cfg (append-module-item (builder-cfg b) item))
+        (define name (ast-directive-name item))
+        (struct-copy builder b
+                     [cfg (if (default-text-section? name)
+                              (cfg-set-info cfg 'current-text-section #f)
+                              (cfg-set-info cfg 'current-text-section name))])]
+       [(module-directive? item)
+        (struct-copy builder b
+                     [cfg (append-module-item (builder-cfg b) item)])]
+       ;; 函数外的函数指示 (.save、.restore、.frame、.alloca、.inline、.call、.clobber 一类) 没有作用:
+       ;; 报错 (评审 3 F-15: 原先静默丢掉)
+       [(ast-directive? item)
+        (error 'build-cfg "~a: ~a 只能写在函数里 (函数外没有作用)"
+               (srcloc-text (ast-srcloc item)) (directive-display-name item))]
+       [else b])]))
+
+(define (srcloc-text l)
+  (if (srcloc? l) (format "~a:~a:~a" (srcloc-source l) (srcloc-line l) (srcloc-column l)) "?"))
+
+(define (directive-display-name d)
+  (case (ast-directive-kind d)
+    [(save!) ".save"]
+    [(load!) ".restore"]
+    [else (format ".~a" (ast-directive-kind d))]))
 
 (define (finalize-current-function b)
   (cond
@@ -693,7 +746,56 @@
      (define new-cfg
        (cfg-record-function-version-group new-cfg0 fn))
 
-     (builder new-cfg #f #f (hash) '() next-bb-id)]))
+     (builder new-cfg #f #f (hash) '() next-bb-id #f)]))
+
+;; ------------------------------------------------------------
+;; 取地址的代码标号与间接跳转 (评审 3 U-2、F-10)
+;; ------------------------------------------------------------
+;; 函数里的标号被数据 (.quad L1、函数中途的表) 或非分支指令 (adr、adrp、add :lo12:、LDR 字面量、
+;; =L) 引用时, 它的地址可能被拿去间接跳转 (br)。原先 br 没有后继: 跳转表的块不可达, 只在那里用
+;; 的值在 br 之前被当成死值 (x.v 与 x.t 分到同一个寄存器); 输出时这些块被删, 表的布局变了,
+;; 数据引用的标号未定义 (评审 3 U-2: 本机运行 r0=4329964833, 应 1001; F-10: 链接报 undefined
+;; reference to L1)。现在:
+;;   - 间接跳转的后继 = 取地址的块, 加上每个取地址的块之后紧接的只有一条直接 b 的块 (分支表
+;;     Ltab: b Lc0; b Lc1 的各项按 Ltab + 4k 取到);
+;;   - 有间接跳转又有取地址的块的函数按源码顺序输出全部块, 不删末尾到下一块的 b
+;;     (fn info 'layout-preserving, emit.rkt);
+;;   - 取地址的块照常输出, 数据里的引用写成函数的局部标号 (fn info 'address-taken-labels)。
+;; 间接跳转到块中间 (adr 加算出的偏移不落在块首) 不在模型里。
+
+;; 全部数据指示 (.byte/.hword/.word/.quad/.octa) 引用的标号名
+(define current-data-label-names (make-parameter (set)))
+
+(define (data-label-names items)
+  (for*/set ([item (in-list items)]
+             #:when (and (ast-directive? item)
+                         (memq (ast-directive-kind item) '(byte byte2 byte4 byte8 byte16 byte32)))
+             [v (in-list (ast-directive-args item))]
+             #:when (ast-label? v))
+    (ast-label-name v)))
+
+;; 指令操作数里的标号 (含内存操作数的偏移与字面量池 =L)
+(define (instruction-label-refs ins)
+  (for*/list ([op (in-list (ast-ins-operands ins))]
+              [l (in-value (cond [(ast-label? op) op]
+                                 [(and (ast-mem? op) (ast-label? (ast-mem-offset op))) (ast-mem-offset op)]
+                                 [(and (ast-pool? op) (ast-label? (ast-pool-value op))) (ast-pool-value op)]
+                                 [else #f]))]
+              #:when l)
+    (ast-label-name l)))
+
+;; 取地址的标号: 本函数定义的、被数据或非分支指令引用的 (函数名除外: 它是函数符号)
+(define (address-taken-labels fn-name instructions label->id)
+  (define from-instructions
+    (for*/set ([ins (in-pvector instructions)]
+               #:when (and (ast-ins? ins) (not (branch-instruction? ins)))
+               [n (in-list (instruction-label-refs ins))])
+      n))
+  (sort (for/list ([n (in-hash-keys label->id)]
+                   #:unless (eq? n fn-name)
+                   #:when (or (set-member? (current-data-label-names) n) (set-member? from-instructions n)))
+          n)
+        symbol<?))
 
 ;; 构建单个函数
 (define (build-single-function fn-id fn-name items start-bb-id)
@@ -726,14 +828,20 @@
      (define-values (g blocks id->label label->id vid->bbid bbid->vid entry next-bb)
        (create-blocks-with-graph fn-name instructions label-positions block-starts start-bb-id))
 
+     (define taken (address-taken-labels fn-name instructions label->id))
+     (define taken-bbids (for/list ([n (in-list taken)]) (bb-id-val (hash-ref label->id n))))
      (define g-connected
-       (connect-edges g instructions block-starts bbid->vid label->id))
+       (connect-edges g instructions block-starts bbid->vid label->id taken-bbids))
+     (define indirect?
+       (for/or ([ins (in-pvector instructions)]) (and (ast-ins? ins) (indirect-jump? ins))))
 
      (values
       (asm-function fn-id fn-name entry g-connected blocks
                     id->label label->id vid->bbid bbid->vid
                     fn-debug-empty
-                    base-info)
+                    (hash-set* base-info
+                               'address-taken-labels taken
+                               'layout-preserving (and indirect? (pair? taken))))
       next-bb)]))
 
 (define (collect-instructions-and-labels items)
@@ -748,7 +856,7 @@
          (values instructions
                  (hash-set label-positions name (pvector-length instructions))
                  max-align)]
-        [(ast-directive 'align #f (list n) _)
+        [(ast-directive 'align #f (list n _ ...) _)
          (values (pvector-cons-right instructions item)
                  label-positions
                  (max max-align n))]  ;; 更新最大对齐
@@ -868,9 +976,32 @@
     (values g* new-blocks new-id->label new-label->id
             new-vid->bbid new-bbid->vid new-entry (add1 next-bb))))
 
-;; 连接边
-(define (connect-edges g instructions block-starts bbid->vid label->id)
+;; 连接边。taken-bbids: 取地址的块 (address-taken-labels), 间接跳转的后继由它们定
+(define (connect-edges g instructions block-starts bbid->vid label->id [taken-bbids '()])
   (define base-bbid (car (intmap-min-entry bbid->vid)))
+  (define n-blocks (length block-starts))
+  (define (block-range i)
+    (values (list-ref block-starts i)
+            (if (< i (sub1 n-blocks)) (list-ref block-starts (add1 i)) (pvector-length instructions))))
+  ;; 只有一条直接 b 的块 (分支表的一项)
+  (define (table-entry? i)
+    (define-values (start end) (block-range i))
+    (and (= (- end start) 1)
+         (let ([ins (pvector-ref instructions start)])
+           (and (ast-ins? ins) (unconditional-branch? ins) (not (indirect-jump? ins))
+                (not (call-instruction? ins)) (not (return-instruction? ins))))))
+  ;; 间接跳转的后继: 取地址的块, 及其后紧接的分支表项
+  (define indirect-successors
+    (remove-duplicates
+     (for*/list ([b (in-list taken-bbids)]
+                 [k (in-list (let loop ([i (- b base-bbid)] [acc '()])
+                               (define acc* (cons i acc))
+                               (if (and (< (add1 i) n-blocks) (table-entry? i))
+                                   (loop (add1 i) acc*)
+                                   (reverse acc*))))]
+                 [vid (in-value (intmap-ref bbid->vid (+ base-bbid k) #f))]
+                 #:when vid)
+       vid)))
 
   (for/fold ([current-g g])
             ([start (in-list block-starts)]
@@ -890,6 +1021,9 @@
        (define successors
          (cond
            [(return-instruction? last-ins) '()]
+
+           ;; 间接跳转 (br x.t): 取地址的块 (评审 3 U-2); 没有取地址的块时是跳出本函数
+           [(indirect-jump? last-ins) indirect-successors]
 
            ;; 调用指令 (bl, blr): 对于函数内 CFG，只考虑 fall-through
            ;; 调用返回后继续执行下一条指令
@@ -1222,7 +1356,9 @@
 (define (extract-label-refs ins)
   (match ins
     [(ast-ins _ _ operands _)
-     (for/list ([op (in-list operands)]
+     (for*/list ([op0 (in-list operands)]
+                ;; 字面量池 =<标号> 同样引用标号
+                [op (in-value (if (and (ast-pool? op0) (ast-label? (ast-pool-value op0))) (ast-pool-value op0) op0))]
                 #:when (and (ast-label? op)
                             (not (and (not (ast-label-reloc op))
                                       (label-looks-like-system-reg? (ast-label-name op))))))
@@ -1355,21 +1491,13 @@
    srcloc)           ; srcloc | #f - 源码位置
   #:transparent)
 
-;; 检查是否是跳转/终止指令
+;; 检查是否是跳转/终止指令: 分支表 (branch-info.rkt) 里不是调用的 (条件分支也算, 有跳转
+;; 可能)。原先列 ret、eret、br、blr、b 与 b.*: blr 返回后落到下一条却算终止, retaa、bc.eq、
+;; cbz、tbz 不算 (评审 2 S-7)
 (define (terminator-instruction? ins)
   (and (ast-ins? ins)
-       (let ([mnem (ast-ins-mnemonic ins)])
-         (or (eq? mnem 'ret)
-             (eq? mnem 'eret)
-             (eq? mnem 'br)
-             (eq? mnem 'blr)
-             ;; 无条件跳转
-             (eq? mnem 'b)
-             ;; 条件分支也算（有跳转可能）
-             (and (symbol? mnem)
-                  (let ([s (symbol->string mnem)])
-                    (and (> (string-length s) 2)
-                         (string=? (substring s 0 2) "b."))))))))
+       (branch-instruction? ins)
+       (not (call-instruction? ins))))
 
 ;; 检查函数是否为"纯线性代码但无终止指令"
 ;; 条件：
@@ -1406,33 +1534,3 @@
                    len
                    last-ins
                    (and (ast-ins? last-ins) (ast-srcloc last-ins))))])])])]))
-
-;; ============================================================
-;; 测试
-;; ============================================================
-
-(module+ test
-  (require "../../parser/util/parser.rkt")
-
-  (displayln "=== CFG 测试 ===\n")
-
-  (define test-items
-    (list
-     (ast-directive 'function 'main '() no-srcloc)
-     (ast-directive 'label 'start '() no-srcloc)
-     (parse-instruction '(mov x0 0))
-     (parse-instruction '(cmp x0 10))
-     (parse-instruction '(b.ge done))
-     (ast-directive 'label 'loop '() no-srcloc)
-     (parse-instruction '(add x0 x0 1))
-     (parse-instruction '(cmp x0 10))
-     (parse-instruction '(b.lt loop))
-     (ast-directive 'label 'done '() no-srcloc)
-     (parse-instruction '(ret))))
-
-  (define cfg (build-cfg test-items 'test))
-
-  (displayln (format-cfg cfg))
-  (displayln "")
-  (displayln "=== DOT ===")
-  (displayln (format-cfg-dot cfg)))

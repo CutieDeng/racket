@@ -13,11 +13,15 @@
 ;;      按 ARM ARM 的规则 (value-rule)
 ;;   4. W/X 寄存器与共用字段的操作数 (元素大小、另一个 <R>、TBZ 位号、扩展方式)
 ;;   5. 扩展寄存器形式省略扩展须有 SP 且为 X
+;;   6. 内存寄存器偏移: Wm 配 UXTW/SXTW, Xm 配 LSL/SXTX 或不写, LSL 须写量
+;;   7. MRS 允许而 clang 不收的写法
 ;;   8. 序列: 同名带序号、共用字段的几个 display (<Zt1>..<Zt4>、<Vt> <Vt2>、
 ;;      <offs1>:<offs4>) 的个数、步长、对齐
-;;   9. 寄存器重叠: 独占存储的状态寄存器、成对加载的两个目标、回写的基址 (ARM ARM
-;;      的 CONSTRAINED UNPREDICTABLE)
-;;  10. SVE 宽立即数 (imm8 + sh): 8 位元素不能写 lsl #8
+;;   9. 寄存器编号: x31/w31 不是寄存器名、成对寄存器以 xzr 开头、ZERO 瓦片号; 须为不同
+;;      寄存器的操作数 (ARM ARM 的 CONSTRAINED UNPREDICTABLE; 规则在 reg-relations.rkt,
+;;      与分配器共用)
+;;  10. 8 位浮点立即数 (FMOV/FDUP/FCPY 的 imm8)
+;;  11. 指令 condition 排除的寄存器字段值
 ;;
 ;; 返回违反消息的列表, 空表为通过。
 
@@ -26,16 +30,20 @@
          racket/string
          "match.rkt"
          "bits.rkt"
+         "reg-relations.rkt"
          "../../syntax/util/constraint.rkt"
          "../../syntax/util/memory-spec.rkt")
 
 (provide check-bindings
-         fp-imm8-encoding?
-         fp-imm8-value
-         sequence-displays)
+         sequence-displays
+         shift-immediate-fields?
+         shift-immediate?
+         left-shift-mnemonics
+         text-element-sizes)
 
 ;; enc: 编码名 父编码名 encoded-in 字段宽度 固定位 指令组 (见 compile.rkt); text 为指令文本
-(define (check-bindings rules enc-id parent encoded-in widths-alist fixed-alist group mnemonic0 binds0 text0)
+(define (check-bindings rules enc-id parent encoded-in widths-alist fixed-alist group mnemonic0 binds0 text0
+                        #:excluded [excluded '()])
   ;; 这里只比较语法 (助记符、寄存器名、关键字、排列后缀; 虚拟寄存器已换成编号,
   ;; 标号只以数值出现), 都不分大小写, 故按小写比较
   (define mnemonic (string->symbol (string-downcase (symbol->string mnemonic0))))
@@ -55,8 +63,198 @@
           (implied-extend-violations c encoded-in)
           (memory-index-violations c)
           (assembler-rejected c)
-          (overlap-violations c)
-          (wide-imm-violations c)))
+          (register-number-violations c encoded-in)
+          (excluded-violations c excluded)
+          (fp-constant-violations c)))
+
+;; 通用寄存器的号: xN/wN 为 N, xzr/wzr 为 31 (sp/wsp 只在 <Xn|SP> 一类位置, 也是 31)
+(define (gpr-number b)
+  (define t (binding-text b))
+  (cond [(member t '("xzr" "wzr" "sp" "wsp")) 31]
+        [(regexp-match #px"^[xw]([0-9]+)$" t) => (lambda (m) (string->number (cadr m)))]
+        [else #f]))
+
+;; ------------------------------------------------------------
+;; 11. 指令 condition 排除的寄存器字段值 (compile.rkt condition-excluded): SVE 标量+标量
+;;     访存 [Xn, Xm] 的 Rm != 31 一类, xzr 写不进去 (评审 2 V-10)
+;; ------------------------------------------------------------
+(define (excluded-violations c excluded)
+  (for*/list ([ex (in-list excluded)]
+              [b (in-list (ctx-binds c))]
+              #:when (equal? ((ctx-fields-of c) (binding-display b)) (list (car ex)))
+              [v (in-value (gpr-number b))]
+              #:when (and v (= v (string->number (cdr ex) 2))))
+    (format "~a 不能是 ~a (编码条件 ~a != '~a')" (binding-display b) (binding-text b) (car ex) (cdr ex))))
+
+;; ------------------------------------------------------------
+;; 10. 浮点立即数 (FMOV/FDUP/FCPY 的 imm8; 评审 1 R3-4): ±n/16·2^r, n ∈ [16, 31],
+;;     r ∈ [-3, 4] (0 不能编码; 两个汇编器都按这个收)。规则体含 Real 的 display 是浮点常数
+;; ------------------------------------------------------------
+(define (fp-constant-binding? c b)
+  (match (hash-ref (ctx-rules c) (binding-rule b) #f)
+    [(list 'rule _ body) (and (memq 'Real body) #t)]
+    [_ #f]))
+
+(define (fp-imm8? v)
+  (and (real? v) (not (zero? v))
+       (let ([a (abs (inexact->exact v))])
+         (for*/or ([n (in-range 16 32)] [r (in-range -3 5)])
+           (= a (* (/ n 16) (expt 2 r)))))))
+
+(define (fp-constant-violations c)
+  (for*/list ([b (in-list (ctx-binds c))]
+              #:when (fp-constant-binding? c b)
+              [nums (in-value (binding-numbers b))]
+              #:when (= (length nums) 1)
+              #:unless (fp-imm8? (car nums)))
+    (format "~a 的值 ~a 不能编码为 8 位浮点立即数" (binding-display b) (binding-text b))))
+
+;; ------------------------------------------------------------
+;; 9. 寄存器编号 (评审 1 R1-6、R1-9、R1-12)
+;; ------------------------------------------------------------
+;; - x31/w31 不是寄存器名 (31 号写作 xzr/wzr 或 sp/wsp; GNU as 不收)
+;; - 写回与状态寄存器的重叠 (ARM ARM CONSTRAINED UNPREDICTABLE; GNU as 都收, 按 clang
+;;   21 逐个编码实测的拒收面, 见 reg-relations.rkt): LDR/STR 前/后变址 Rt = Rn; LDRAA/
+;;   LDRAB 写回 Rt = Rn; STXR/STXP 的 Ws 等于传送寄存器或 Rn; MOPS 三个寄存器两两不同。
+;;   LDNP、LDXP/LDAXP、STP 的 Rt = Rt2 与 STGP 写回两个汇编器都收
+;; - 共用同一个寄存器字段的不同 display 同号 (SQDECP <Xdn>, ..., <Wdn>)
+(define (register-number-violations c encoded-in)
+  (define binds (ctx-binds c))
+  (define id (ctx-enc-id c))
+  (define (find d) (findf (lambda (b) (equal? (binding-display b) d)) binds))
+  (define (num b) (and b (pair? (binding-numbers b)) (car (binding-numbers b))))
+  (define (gpr? b) (regexp-match? #rx"^<[WX]" (binding-display b)))
+  (define (same? a b) (and a b (num a) (num b) (= (num a) (num b))))
+  (define mops? (mops-encoding? id))
+  (define field-of (make-hash (for/list ([e (in-list encoded-in)]) (cons (car e) (cdr e)))))
+  (filter
+   values
+   (append
+    ;; <Xn> 一类直接写名字; <R><n> 一类 (WHILE*、INDEX、CTERM) 是 <R> 的 x/w 加 <n> 的号。
+    ;; 例外: LDFF1* [Xn, Xm] 的 <Xm> 两个汇编器都收 x31 (即 xzr)
+    (let loop ([bs binds] [r #f] [acc '()])
+      (match bs
+        ['() (reverse acc)]
+        [(cons b rest)
+         (define t (binding-text b))
+         (define bad
+           (cond
+             [(and (gpr? b) (regexp-match? #rx"^[wx]31$" t)
+                   (not (and (equal? (binding-display b) "<Xm>") (regexp-match? #rx"^ldff1.*_z_p_br_" id))))
+              t]
+             [(and r (regexp-match? #rx"^<[a-z](\\|SP)?>$" (binding-display b)) (equal? t "31"))
+              (string-append r t)]
+             [else #f]))
+         (loop rest
+               (and (equal? (binding-display b) "<R>") (member t '("x" "w")) t)
+               (if bad
+                   (cons (format "~a 不是寄存器名 (31 号写作 ~azr 或 ~a)" bad (substring bad 0 1)
+                                 (if (equal? (substring bad 0 1) "x") "sp" "wsp"))
+                         acc)
+                   acc))]))
+    ;; 须为不同寄存器的操作数 (reg-relations.rkt, 与分配器共用); 同一条消息只报一次
+    (remove-duplicates
+     (for/list ([r (in-list (distinct-register-pairs id binds))]
+                #:when (or (same? (car r) (cadr r))
+                           ;; wzr 与 xzr 是同一个寄存器 (stxr wzr, wzr, [x0] clang 拒; 基址 sp 不是)
+                           (and (cadddr r)
+                                (member (binding-text (car r)) '("xzr" "wzr"))
+                                (member (binding-text (cadr r)) '("xzr" "wzr")))))
+       (caddr r)))
+    (list
+     ;; IC/TLBI: 按 ARM ARM, IALLU/IALLUIS 与 *ALL* 的 TLBI 操作不带 <Xt>, 其余必须带;
+     ;; TLBIP 的操作都带 <Xt1>, <Xt2> (语法写作可选, 两个汇编器都要求)
+     (and (equal? id "TLBIP") (not (find "<Xt1>"))
+          (format "~a 须带寄存器对" (binding-text (find "<tlbip_op>"))))
+     ;; PLBI 同 TLBI, 另外 VMALLE1/ALLE1/ALLE2 的 IS/OS (广播) 变体可带 <Xt> (FEAT_TLBID; llvm 23 收,
+     ;; GNU as 2.47 缺该特性) (评审 2 V-11 时按 llvm 23 与 GNU as 2.47 逐个操作实测补: plbi alle2,
+     ;; x0 两者都拒)
+     (let ([op (or (find "<ic_op>") (find "<tlbi_op>") (find "<plbi_op>"))])
+       (and op (member id '("IC" "TLBI" "PLBI"))
+            (let* ([name (binding-text op)]
+                   [needs? (not (regexp-match? #rx"all" name))]
+                   [optional? (and (equal? id "PLBI") (regexp-match? #rx"^(vmalle1|alle1|alle2)(is|os)" name))]
+                   [has? (and (find "<Xt>") #t)])
+              (cond [(and needs? (not has?)) (format "~a 须带寄存器" name)]
+                    [(and (not needs?) has? (not optional?)) (format "~a 不带寄存器" name)]
+                    [else #f]))))
+     ;; GIC 的操作都带 <Xt> (gic cdaff 两个新版汇编器都拒); CDEOI 不带时只有 llvm 23 收、带时只有
+     ;; GNU as 2.47 收, 没有两者都收的写法
+     (let ([op (find "<gic_op>")])
+       (and op (equal? id "GIC")
+            (cond [(equal? (binding-text op) "cdeoi")
+                   "GIC CDEOI: llvm 23 不收带寄存器的、GNU as 2.47 不收不带的, 没有两者都收的写法"]
+                  [(not (find "<Xt>")) (format "~a 须带寄存器" (binding-text op))]
+                  [else #f])))
+     ;; ZERO {ZAn.<T>}: 瓦片号按元素大小 (B 0, H 0-1, S 0-3, D 0-7)
+     (and (equal? id "zero_za_i_")
+          (for/or ([m (in-list (regexp-match* #px"za([0-9]+)\\.([bhsd])" (ctx-text c) #:match-select cdr))])
+            (and (>= (string->number (car m))
+                     (case (cadr m) [("b") 1] [("h") 2] [("s") 4] [("d") 8]))
+                 (format "za~a.~a 瓦片号超出范围" (car m) (cadr m)))))
+     ;; MOPS 的寄存器 (SET* 的值 <Xs> 除外)、成对原子 (LDSETP、SWPP、RCW*P ...) 的寄存器
+     ;; 不能是 xzr (GNU as / clang 都拒)
+     (and (or mops? (regexp-match? #rx"^(swpp|ldclrp|ldsetp|rcws?(swp|clr|set)p)" (symbol->string (ctx-mnemonic c))))
+          (for/or ([b (in-list binds)])
+            (and (gpr? b) (member (binding-text b) '("xzr" "wzr"))
+                 (not (and (equal? (binding-display b) "<Xs>") (regexp-match? #rx"_SET_" id)))))
+          "MOPS 与成对原子的寄存器不能是 xzr")
+     ;; 标号写成整数 (PC 偏移): 分支与 LDR 字面量须为 4 的倍数, ADRP 为 4096 的倍数
+     (for/or ([b (in-list binds)])
+       (and (equal? (binding-display b) "<label>")
+            (pair? (binding-numbers b)) (exact-integer? (car (binding-numbers b)))
+            (let ([v (car (binding-numbers b))]
+                  [step (cond [(eq? (ctx-mnemonic c) 'adr) 1]
+                              [(eq? (ctx-mnemonic c) 'adrp) 4096]
+                              [else 4])])
+              (and (not (zero? (modulo v step)))
+                   (format "PC 偏移 ~a 须为 ~a 的倍数" v step)))))
+     ;; MOVZ/MOVK/MOVN 的重定位自带移位 (:abs_g1: 即第 16-31 位), 不能再写 lsl (两个
+     ;; 汇编器都拒)
+     (and (is-reloc-mov? id (ctx-parent c))
+          (for/or ([b (in-list binds)]) (memq 'reloc (binding-numbers b)))
+          (for/or ([b (in-list binds)]) (equal? (binding-display b) "<shift>"))
+          "MOVZ/MOVK/MOVN 的重定位修饰自带移位, 不能再写 lsl")
+     ;; 重定位修饰只能在 relocation-positions 列的位置 (评审 1 R1-5: 原先任何整数位置都收)
+     (for/or ([b (in-list binds)])
+       (and (memq 'reloc (binding-numbers b))
+            (let* ([m (regexp-match #px"^#?:([a-z0-9_]+):" (binding-text b))]
+                   [classes (and m (assoc (string->symbol (cadr m)) relocation-positions))])
+              (not (and classes
+                        (for/or ([cls (in-list (cdr classes))])
+                          (relocation-position? cls (or (ctx-parent c) id) id binds)))))
+            (format "~a 处不能写重定位 ~a" (binding-display b) (binding-text b))))
+     ;; 通用系统寄存器名 S<op0>_<op1>_C<n>_C<m>_<op2> 的数不能有前导零 (clang 拒)
+     (and (memq (ctx-mnemonic c) '(mrs msr mrrs msrr sys sysl))
+          (regexp-match? #px"(?<![a-z0-9_])s[0-9]+_[0-9]+_c[0-9]+_c[0-9]+_[0-9]+(?![a-z0-9_])" (ctx-text c))
+          (regexp-match? #px"(?<![a-z0-9_])s(0[0-9]|[0-9]+_0[0-9]|[0-9]+_[0-9]+_c0[0-9]|[0-9]+_[0-9]+_c[0-9]+_c0[0-9]|[0-9]+_[0-9]+_c[0-9]+_c[0-9]+_0[0-9])" (ctx-text c))
+          "通用系统寄存器名里的数不能有前导零")
+     ;; SYSP 的 <Cm>: GNU as 2.42 只收 C0-C7 ("C0 - C7 expected"; 2.47 与 clang 21 收 C0-C15;
+     ;; 验收按 clang 21 与 GNU as 2.42, 评审 2 V-18)。前导零两者都收 (c07、c007 都是 7; GNU as 按
+     ;; C 的进制读, c08 报错): 原先按字符串比, c07 被拒 (评审 3 V-13)
+     (let ([cm (find "<Cm>")])
+       (and cm (equal? id "SYSP_CR_syspairinstrs")
+            (not (regexp-match? #px"^[cC]0*[0-7]$" (binding-text cm)))
+            (format "SYSP 的 <Cm> 须为 c0 到 c7 (GNU as 2.42), 实际 ~a" (binding-text cm))))
+     ;; SYSP: GNU as 只收 C8、C9 的 <Cn>
+     (let ([cn (find "<Cn>")])
+       (and cn (equal? id "SYSP_CR_syspairinstrs") (not (member (binding-text cn) '("c8" "c9")))
+            (format "SYSP 的 <Cn> 须为 c8 或 c9 (GNU as), 实际 ~a" (binding-text cn)))))
+    ;; 共用同一个寄存器字段 (且不是序列) 的不同 display 同号
+    (for*/list ([a (in-list binds)] [b (in-list binds)]
+                #:when (string<? (binding-display a) (binding-display b))
+                #:unless (hash-ref (ctx-sequences c) (binding-display a) #f)
+                #:unless (hash-ref (ctx-sequences c) (binding-display b) #f)
+                [fa (in-value (hash-ref field-of (binding-display a) #f))]
+                [fb (in-value (hash-ref field-of (binding-display b) #f))]
+                #:when (and fa fb (equal? fa fb) (= (length fa) 1)
+                            (regexp-match? #rx"^R[a-z]" (car fa))
+                            ;; xzr/wzr 按 31 (sqdecb xzr, w0: 评审 2 V-10 补 XZR 候选之后)
+                            (gpr? a) (gpr? b) (gpr-number a) (gpr-number b)
+                            (not (= (gpr-number a) (gpr-number b))))
+                #:unless (equal? (binding-text a) (binding-text b)))
+      (format "~a 与 ~a 须是同一寄存器: ~a 与 ~a" (binding-display a) (binding-display b)
+              (binding-text a) (binding-text b))))))
 
 ;; ------------------------------------------------------------
 ;; 6. 内存寄存器偏移 [Xn, Wm|Xm{, extend {#amount}}]
@@ -103,64 +301,63 @@
            ;; CAS/CASP [Xn, #0]
            (and (regexp-match? #rx"^casp?(a|al|l)?[bh]?$" (symbol->string (ctx-mnemonic c)))
                 (regexp-match? #px",\\s*#?0\\s*\\]" (ctx-text c))
-                "clang 不收 cas/casp 的 [Xn, #0]"))))
-
-;; ------------------------------------------------------------
-;; 9. 寄存器重叠 (ARM ARM 的 CONSTRAINED UNPREDICTABLE)
-;; ------------------------------------------------------------
-;; 按指令组 (encoding-group) 与编码固定位选编码, 条款取自 ARM ARM 各指令的解码伪码:
-;;   独占存储 (ldst/ldstexcl*, L=0): 状态寄存器 Ws 与 Rt/Rt2/Rn 相同
-;;   成对加载 t == t2: ldst/ldstpair_{off,pre,post} (LDP、LDPSW、LDTP, 含 SIMD/FP)、
-;;     ldst/ldstnapair_offs (LDNP)、ldst/ldstexclp (LDXP/LDAXP), 均 L=1; LDIAPP
-;;     (ldst/ldiappstilp, L=1, opc2=000x; 解码同 LDP)
-;;   回写 wback && (t == n || t2 == n) && n != 31, 只比通用寄存器: ldst/ldst_imm{pre,post}、
-;;     ldst/ldstpair_{pre,post} (STGP 除外)、ldst/ldapstl_writeback、ldst/ldst_pac 且
-;;     W=1、ldst/ldiappstilp 且 opc2=0000 (LDIAPP 后变址、STILP 前变址; 解码同 LDP/STP)
-;; STGP (ldstpair, opc=01 VR=0 L=0) 的解码没有回写重叠的条款 (先读 Rt/Rt2, 再写回 Rn),
-;; clang 也收, 不拒。clang 21 收而 ARM ARM 定为不可预测的 (LDXP/LDAXP/LDNP 与通用
-;; 寄存器 LDP 前/后变址、LDPSW 前变址的 Rt == Rt2; LDPSW 后变址的回写重叠) 没有正当
-;; 用途, 一并拒收。SIMD/FP 的 Rt 与 Rn 编号相同不算重叠。
-(define (overlap-violations c)
-  (define group (ctx-group c))
-  (define (fixed f) (hash-ref (ctx-fixed c) f #f))
-  (define (in-group? rx) (regexp-match? rx group))
-  (define (reg field [rx #rx"^<"])
-    (for/or ([b (in-list (ctx-binds c))])
-      (and (equal? ((ctx-fields-of c) (binding-display b)) (list field))
-           (regexp-match? rx (binding-display b))
-           (pair? (binding-numbers b))
-           (car (binding-numbers b)))))
-  (define (gpr field) (reg field #rx"^<[WX]"))
-  (define (same? a b) (and a b (= a b)))
-  (define load? (equal? (fixed "L") "1"))
-  (define stgp? (and (in-group? #rx"^ldst/ldstpair_")
-                     (equal? (fixed "opc") "01") (equal? (fixed "VR") "0") (not load?)))
-  (define ldiapp-stilp? (and (in-group? #rx"^ldst/ldiappstilp$")
-                             (member (fixed "opc2") '("0000" "0001"))))
-  (define s (gpr "Rs"))
-  (define t (gpr "Rt"))
-  (define t2 (gpr "Rt2"))
-  (define n (gpr "Rn"))
-  (define pair-load?
-    (and load?
-         (or (in-group? #rx"^ldst/(ldstpair_(off|pre|post)|ldstnapair_offs|ldstexclp)$")
-             ldiapp-stilp?)))
-  (define writeback?
-    (or (in-group? #rx"^ldst/(ldst_immpre|ldst_immpost|ldapstl_writeback)$")
-        (and (in-group? #rx"^ldst/ldstpair_(pre|post)$") (not stgp?))
-        (and (in-group? #rx"^ldst/ldst_pac$") (equal? (fixed "W") "1"))
-        (and ldiapp-stilp? (equal? (fixed "opc2") "0000"))))
-  (filter values
-          (list
-           (and (in-group? #rx"^ldst/ldstexcl") (not load?)
-                (or (same? s t) (same? s t2) (same? s n))
-                "独占存储的状态寄存器不能与数据或基址寄存器相同")
-           (and pair-load? (same? (reg "Rt") (reg "Rt2"))
-                "成对加载的两个目标寄存器不能相同")
-           (and writeback? (or (same? n t) (same? n t2))
-                "回写的基址寄存器不能与数据寄存器相同"))))
+                "clang 不收 cas/casp 的 [Xn, #0]")
+           ;; LD64B/ST64B [Xn, #0] (评审 2 V-11 对拍时发现: GNU as 收, 原样输出 clang 21 拒)
+           (and (memq (ctx-mnemonic c) '(ld64b st64b))
+                (regexp-match? #px",\\s*#?0\\s*\\]" (ctx-text c))
+                "clang 不收 ld64b/st64b 的 [Xn, #0]"))))
 
 (struct ctx (rules enc-id parent mnemonic widths fixed group fields-of binds text sequences))
+
+;; 重定位修饰 -> 可写的位置: clang 21 (llvm-mc -filetype=obj, 不生成目标文件看不到 fixup
+;; 错误) 与 GNU as 2.42 都收的, 逐个修饰 × 指令位置 (访存按宽度细分) 对拍定的, 数据在
+;; test/data/relocation-oracle.tsv。评审 2 V-6/V-13/V-22: 原先的表按不生成目标文件的 clang
+;; 定, GOT/TLS 的 lo12 放到了全部宽度; MOV 别名继承了 MOVZ 的位置 (GNU as 拒); 字面量只认
+;; 64 位 LDR。:pg_hi21: 只是输入写法 (GNU as 收、clang 不收), 输出时 ADRP 的页重定位不写修饰
+;;   adrp     ADRP <label>                add      ADD (立即数, 32/64 位, 可 lsl #12)
+;;   ldst     LDR/STR/PRFM 无符号偏移       ldst-noq 同上但不含 Q 寄存器
+;;   ldst8    同上只限 8 字节 (X、D 寄存器与 PRFM)
+;;   lit      PC 相对 19/14 位: LDR/LDRSW/PRFM (字面量)、CBZ/CBNZ、TBZ/TBNZ
+;;   movzn-x/movzn-w  MOVZ/MOVN 64/32 位      movk-x/movk-w  MOVK 64/32 位 (都不含 MOV 别名)
+(define relocation-positions
+  (let ([mov-all '(movzn-x movzn-w movk-x movk-w)]
+        [mov-zn '(movzn-x movzn-w)])
+    `((pg_hi21 adrp) (pg_hi21_nc adrp)
+      (lo12 add ldst) (got adrp lit) (got_lo12 ldst8) (gotpage_lo15 ldst8)
+      (abs_g0 ,@mov-all) (abs_g0_nc ,@mov-all) (abs_g1 ,@mov-all) (abs_g1_nc ,@mov-all)
+      (abs_g0_s ,@mov-zn) (abs_g1_s ,@mov-zn)
+      (abs_g2 movzn-x movk-x) (abs_g2_nc movzn-x movk-x) (abs_g3 movzn-x movk-x) (abs_g2_s movzn-x)
+      (prel_g0 ,@mov-zn) (prel_g1 ,@mov-zn) (prel_g0_nc ,@mov-all) (prel_g1_nc ,@mov-all)
+      (prel_g2 movzn-x) (prel_g3 movzn-x) (prel_g2_nc movzn-x movk-x)
+      (tprel_g2 movzn-x) (tprel_g1 ,@mov-zn) (tprel_g0 ,@mov-zn)
+      (tprel_g1_nc ,@mov-all) (tprel_g0_nc ,@mov-all)
+      (tprel_hi12 add) (tprel_lo12 add ldst-noq) (tprel_lo12_nc add ldst-noq)
+      (dtprel_g2 movzn-x movk-x) (dtprel_g1 ,@mov-all) (dtprel_g1_nc ,@mov-all)
+      (dtprel_g0 ,@mov-all) (dtprel_g0_nc ,@mov-all)
+      (dtprel_hi12 add) (dtprel_lo12 add ldst-noq) (dtprel_lo12_nc add ldst-noq)
+      (gottprel adrp lit) (gottprel_lo12 ldst8) (gottprel_g1 ,@mov-all) (gottprel_g0_nc ,@mov-all)
+      (tlsdesc adrp lit) (tlsdesc_lo12 add ldst8))))
+
+(define (is-reloc-mov? id parent)
+  (or (regexp-match? #rx"^MOV[ZKN]_(32|64)_movewide$" id)
+      (and parent (regexp-match? #rx"^MOV[ZKN]_(32|64)_movewide$" parent))))
+
+;; MOVZ/MOVN/MOVK 只看编码本身 (id): MOV 别名的 base-id 是 MOVZ/MOVN, 但 GNU as 不收
+;; mov x0, #:abs_g0:sym 一类
+(define (relocation-position? cls base-id id binds)
+  (define (is? rx) (or (regexp-match? rx base-id) (regexp-match? rx id)))
+  (case cls
+    [(adrp) (is? #rx"^ADRP_")]
+    [(add) (is? #rx"^ADD_(32|64)_addsub_imm$")]
+    [(ldst) (is? #rx"_ldst_pos$")]
+    [(ldst-noq) (and (is? #rx"_ldst_pos$")
+                     (not (for/or ([b (in-list binds)]) (equal? (binding-display b) "<Qt>"))))]
+    [(ldst8) (is? #rx"^((LDR|STR)_(64|D)|PRFM_P)_ldst_pos$")]
+    [(lit) (is? #rx"^((LDR_(32|64|S|D|Q)|LDRSW_64|PRFM_P)_loadlit|CBN?Z_(32|64)_compbranch|TBN?Z_only_testbranch)$")]
+    [(movzn-x) (regexp-match? #rx"^MOV[ZN]_64_movewide$" id)]
+    [(movzn-w) (regexp-match? #rx"^MOV[ZN]_32_movewide$" id)]
+    [(movk-x) (regexp-match? #rx"^MOVK_64_movewide$" id)]
+    [(movk-w) (regexp-match? #rx"^MOVK_32_movewide$" id)]))
 
 ;; ------------------------------------------------------------
 ;; 1. 绑定操作数
@@ -232,8 +429,19 @@
 
 ;; 指令里的元素大小: 排列后缀 (.4s, .b) 与标量寄存器 (d0, h1)。取自文本:
 ;; MRS 把标量形式写成字面量加编号 ('D' <d>), 绑定里只有编号
-(define (element-sizes c)
-  (define t (ctx-text c))
+(define (element-sizes c) (text-element-sizes (ctx-text c)))
+
+;; SVE 立即数后写出的 LSL 量 (<shift> 绑定), 没写为 #f
+(define (sve-shift-amount c)
+  (for/or ([x (in-list (ctx-binds c))])
+    (and (equal? (binding-display x) "<shift>")
+         (cond [(regexp-match #px"#\\s*(0x[0-9a-f]+|[0-9]+)" (binding-text x))
+                => (lambda (m) (let ([t (cadr m)])
+                                 (if (string-prefix? t "0x") (string->number (substring t 2) 16) (string->number t))))]
+               [else #f]))))
+
+;; 指令文本里写出的元素大小 (位): 排列后缀与标量寄存器名
+(define (text-element-sizes t)
   (append
    (for/list ([m (in-list (regexp-match* #px"\\.[0-9]*([bhsdq])\\b" t #:match-select cadr))])
      (letter-bits m))
@@ -253,16 +461,77 @@
        (if (regexp-match? #rx"^w" (binding-text b)) 32 64))]
     [else 64]))
 
+;; 移位量: 字段为 immh:immb 或 tsz/tszh/tszl/tsize 与 imm*; 尺寸写死在编码里的窄化右移只有 imm
+;; 字段 (sqrshrn z0.b, {z0.h, z1.h}, #<const>), 由 display 与助记符认 (评审 2 V-11 时补: 原先
+;; 不查范围, #0 也收)。编码为 左移 esize + 量、右移 2·esize - 量 (encode.rkt)
+(define (shift-immediate? mnemonic d fields)
+  (or (shift-immediate-fields? fields)
+      (and (equal? d "<const>") (regexp-match? #rx"shr" (symbol->string mnemonic)))))
+
+(define (shift-immediate-fields? fields)
+  (or (and (member "immh" fields) #t)
+      (and (ormap (lambda (f) (member f '("tszh" "tszl" "tsz" "tsize"))) fields)
+           (ormap (lambda (f) (regexp-match? #rx"^imm" f)) fields))))
+
 (define left-shift-mnemonics
   '(shl sli sqshl uqshl sqshlu sshll ushll sshll2 ushll2 lsl sshllb sshllt ushllb ushllt))
+
+;; 元素下标的上限: AdvSIMD INS/DUP/UMOV/SMOV (imm5、imm4) 为 16/元素字节 - 1; SVE
+;; DUP (按元素) 为 64/元素字节 - 1 (512 位), DUPQ 为 16/元素字节 - 1; FCMLA (按元素)
+;; 为 向量字节/(2·元素字节) - 1。元素大小取自排列的文本
+(define (lane-index-limit c b fields)
+  (define d (binding-display b))
+  (define id (ctx-enc-id c))
+  (define (arrangement)
+    (for/or ([x (in-list (ctx-binds c))])
+      (and (member (binding-display x) '("<T>" "<Ts>"))
+           (regexp-match #px"^([0-9]*)([bhsdq])$" (binding-text x)))))
+  (define (bytes-of m) (case (caddr m) [("b") 1] [("h") 2] [("s") 4] [("d") 8] [("q") 16]))
+  (define ts
+    (for/or ([x (in-list (ctx-binds c))])
+      (and (equal? (binding-display x) "<Ts>") (regexp-match #px"^([0-9]*)([bhsdq])$" (binding-text x)))))
+  ;; 排列不是绑定 (MOV 别名的 .S 是字面量) 时取文本里下标前的元素后缀
+  (define (text-element)
+    (let ([m (regexp-match #px"\\.([bhsdq])\\[" (ctx-text c))]) (and m (list #f "" (cadr m)))))
+  (cond
+    ;; EXT 的字节下标: 8B 为 0-7 (GNU as; clang 收到 15), 16B 为 0-15
+    [(and (equal? d "<index>") (equal? id "EXT_asimdext_only"))
+     (define m (arrangement))
+     (and m (sub1 (string->number (cadr m))))]
+    [(and (member d '("<index>" "<index1>" "<index2>")) (or (member "imm5" fields) (member "imm4" fields)))
+     (define m (or ts (arrangement) (text-element)))
+     (and m (sub1 (quotient 16 (bytes-of m))))]
+    [(and (equal? d "<imm>") (regexp-match? #rx"^(dup|mov)_z_zi_$" id))
+     (define m (arrangement))
+     (and m (sub1 (quotient 64 (bytes-of m))))]
+    ;; PSEL <Pm>.<T>[<Wv>, <imm>]: B 0-15 ... D 0-1
+    [(and (equal? d "<imm>") (regexp-match? #rx"^psel_" id))
+     (define m (arrangement))
+     (and m (sub1 (quotient 16 (bytes-of m))))]
+    [(and (equal? d "<imm>") (regexp-match? #rx"^dupq_z_zi_$" id))
+     (define m (arrangement))
+     (and m (sub1 (quotient 16 (bytes-of m))))]
+    [(and (equal? d "<index>") (equal? id "FCMLA_advsimd_elt"))
+     (define m (for/or ([x (in-list (ctx-binds c))])
+                 (and (equal? (binding-display x) "<T>")
+                      (regexp-match #px"^([0-9]+)([hs])$" (binding-text x)))))
+     (and m (sub1 (quotient (* (string->number (cadr m)) (bytes-of m)) (* 2 (bytes-of m)))))]
+    [else #f]))
+
+;; 有符号的范围 (lo < 0) 按文字的 int64 视图查: mul z0.h, z0.h, #0xffffffffffffffff 即 #-1,
+;; ldur x0, [x1, #0xfffffffffffffff8] 即 #-8, 两个汇编器都收 (评审 3 V-9: 原先误拒)
+(define (signed-view v lo)
+  (if (< lo 0) (or (imm->int64 v) v) v))
 
 (define (in-range? v lo hi [step 1])
   (and (exact-integer? v) (<= lo v hi) (zero? (modulo (- v lo) step))))
 
 (define (range-message b lo hi [step 1])
+  ;; xzr/wzr 没有数 (number-violations 按 31 号查), 显示原文
+  (define v (if (pair? (binding-numbers b)) (car (binding-numbers b)) (binding-text b)))
   (if (= step 1)
-      (format "~a 的值 ~a 超出 [~a, ~a]" (binding-display b) (car (binding-numbers b)) lo hi)
-      (format "~a 的值 ~a 须在 [~a, ~a] 且为 ~a 的倍数" (binding-display b) (car (binding-numbers b)) lo hi step)))
+      (format "~a 的值 ~a 超出 [~a, ~a]" (binding-display b) v lo hi)
+      (format "~a 的值 ~a 须在 [~a, ~a] 且为 ~a 的倍数" (binding-display b) v lo hi step)))
 
 (define bitfield-aliases '("LSL" "LSR" "ASR" "UBFX" "SBFX" "BFXIL" "UBFIZ" "SBFIZ" "BFI" "BFC"))
 
@@ -274,11 +543,16 @@
   (define parent (or (ctx-parent c) ""))
   (define ds (data-size c))
   (define (range lo hi [step 1])
-    (lambda (b v) (and (not (in-range? v lo hi step)) (range-message b lo hi step))))
+    (lambda (b v) (and (not (in-range? (signed-view v lo) lo hi step))
+                       (range-message b lo hi step))))
   (define width (for/sum ([f (in-list fields)]) (hash-ref (ctx-widths c) f 0)))
   (cond
     ;; 序列成员由 sequence-violations 查
     [(hash-ref (ctx-sequences c) d #f) 'skip]
+    ;; 浮点常数由 fp-constant-violations 查
+    [(fp-constant-binding? c b) 'skip]
+    ;; 元素下标与排列共用字段 (imm5/imm4/tsz): 按元素大小 (评审 1 R1-2)
+    [(lane-index-limit c b fields) => (lambda (hi) (range 0 hi))]
     ;; 寄存器号与字段值不等的 (ARM ARM): 3 位字段的 PN 为 PN8-PN15; 2 位的
     ;; <Ws> 与 PSEL、LDR/STR ZA 的 <Wv> 为 W12-W15, 其余 <Wv> 为 W8-W11; MOP4 的
     ;; <Zn>/<Zm> (3 位) 为 Z0-Z14 / Z16-Z30 的偶数; <Zk> (K:Zk) 为 Z20-Z23、Z28-Z31
@@ -302,13 +576,6 @@
     [(and (equal? fields '("imm2" "tsz")) (equal? d "<imm>"))
      (define es (element-sizes c))
      (if (null? es) 'skip (range 0 (sub1 (quotient 512 (apply min es)))))]
-    ;; MSR (immediate): 立即数在 CRm; ALLINT、PM、SVCRSM/SVCRZA/SVCRSMZA 的 CRm<3:1>
-    ;; 是字段编码的一部分, 立即数只有 CRm<0> (ARM ARM)。MRS 的 <pstatefield> 候选不带位串
-    [(and (equal? (ctx-group c) "control/pstate") (equal? d "<imm>"))
-     (define field (for/first ([x (in-list (ctx-binds c))]
-                               #:when (equal? (binding-display x) "<pstatefield>"))
-                     (binding-text x)))
-     (if (member field '("allint" "pm" "svcrsm" "svcrza" "svcrsmza")) (range 0 1) (range 0 15))]
     ;; 按元素 (AdvSIMD by-element): 下标与 Vm 分字段
     [(element-index-split c)
      => (lambda (split)
@@ -327,36 +594,70 @@
         (lambda (b v) (and (exact-integer? lsb) (not (in-range? v 1 (- w lsb)))
                            (format "width ~a 超出 [1, ~a] (lsb = ~a, ~a 位)" v (- w lsb) lsb w)))]
        [else (range 0 (sub1 w))])]
-    ;; SVE 宽立即数 (§10): MOV (DUP 别名) 不写移位时按下面的 DUP/DUPM 判定
-    [(and (equal? d "<imm>") (equal? fields '("imm8")) (sve-wide-imm-kind c)
-          (not (and (equal? alias "mov_z_i_") (not (wide-imm-shift c)))))
-     (define signed? (eq? (sve-wide-imm-kind c) 'signed))
-     ;; 写 lsl #0 与省略相同 (clang 收 add z0.s, z0.s, #256, lsl #0)
-     (define shifted? (eqv? (wide-imm-shift c) 8))
-     (define e (let ([es (element-sizes c)]) (if (pair? es) (apply min es) 64)))
-     (lambda (b v)
-       (and (not (wide-imm-ok? v e shifted? signed?))
-            (format "SVE 立即数 ~a 不能编码 (~a 8 位数~a)" (binding-text b)
-                    (if signed? "有符号" "无符号")
-                    (cond [shifted? ""] [(= e 8) ", 8 位元素不能移位"] [else ", 或其 256 倍"]))))]
-    ;; MOV 立即数别名: MOVZ/MOVN/ORR 任一可编码 (mov-alias 的判定)
+    ;; MOV 立即数别名: 父编码是 ORR (目的可为 SP) 时只能是逻辑立即数 (mov wsp, #0 两个汇编器
+    ;; 都不收); 其余为 MOVZ/MOVN/ORR 任一可编码 (mov-alias 的判定)
+    [(and (equal? alias "MOV") (regexp-match? #rx"^ORR_" parent) (equal? d "<imm>"))
+     (lambda (b v) (and (not (check-bitmask-imm v ds)) (format "~a 不是 ~a 位逻辑立即数" v ds)))]
     [(and (equal? alias "MOV") (regexp-match? #rx"^(MOVZ|MOVN|ORR)_" parent) (equal? d "<imm>"))
      (lambda (b v) (and (not (gpr-mov-imm? v ds)) (format "mov 立即数 ~a 不能用 MOVZ/MOVN/ORR 编码" v)))]
-    [(and alias (member alias '("mov_z_i_" "mov_z_m_")) (member d '("<imm>" "<const>")))
+    ;; 以下取值规则按 clang 与 GNU as 实测 (评审 1 探测与 R1-12)
+    ;; LD64B/ST64B/ST64BV/ST64BV0 的 <Xt>: x0-x22 的偶数 (Xt..Xt+7)
+    [(and (equal? d "<Xt>") (regexp-match? #rx"^(LD64B|ST64BV?0?)_" (ctx-enc-id c))) (range 0 22 2)]
+    ;; MOVT ZT0[<offs>]: 字节偏移, 8 的倍数
+    [(and (equal? d "<offs>") (regexp-match? #rx"^movt_" (ctx-enc-id c))) (range 0 56 8)]
+    ;; SVE 计数的 MUL #<imm>: imm4 存 <imm> - 1, 取 1-16
+    [(and (equal? d "<imm>") (equal? fields '("imm4")) (regexp-match? #px",\\s*mul\\s+#" (ctx-text c)))
+     (range 1 16)]
+    ;; DSB nXS 的 #<imm>
+    [(and (equal? d "<imm>") (equal? (ctx-enc-id c) "DSB_BOn_barriers"))
+     (lambda (b v) (and (not (memv v '(16 20 24 28))) (format "DSB nXS 的 <imm> 须为 16/20/24/28, 实际 ~a" v)))]
+    ;; CMPBR 的别名: CBGE/CBHS 的 <immp1> 编成 CBGT/CBHI #<imm>-1, CBLE/CBLS 的 <imms1> 编成
+    ;; CBLT/CBLO #<imm>+1, 取 [1, 64] 与 [-1, 62] (clang 21 与 GNU as 2.47 实测; 评审 2 V-19: 原先
+    ;; 按字段查成 [0, 63] 与有符号 [-32, 31], cbge x0, #0 误收、#64 误拒)
+    [(and (equal? d "<immp1>") (equal? fields '("imm6"))) (range 1 64)]
+    [(and (equal? d "<imms1>") (equal? fields '("imm6"))) (range -1 62)]
+    ;; PRFM 寄存器偏移形式: GNU as 不收 24-31
+    [(and (equal? d "<imm5>") (equal? (ctx-enc-id c) "PRFM_P_ldst_regoff")) (range 0 23)]
+    ;; MSR <pstatefield>, #<imm>: 立即数在 CRm, DAIFSet/DAIFClr 取 4 位, 其余 0/1 (ALLINT、PM、
+    ;; SVCR* 的 CRm<3:1> 是字段编码的一部分; SPSel、PAN 等 clang 收 0-15, GNU as 2.42 只收 0/1)
+    [(and (equal? d "<imm>") (equal? (ctx-enc-id c) "MSR_SI_pstate"))
+     (define field (for/or ([x (in-list (ctx-binds c))])
+                     (and (equal? (binding-display x) "<pstatefield>") (binding-text x))))
+     (if (member field '("daifset" "daifclr")) (range 0 15) (range 0 1))]
+    ;; SVE DUP/CPY 立即数与 MOV 别名 (constraint.rkt sve-dup-imm?, 单一来源; 评审 2 V-9): 带移位按
+    ;; 移位后的值; MOV 不写移位时另可用 DUPM 的位掩码 (sve-mov-imm?)
+    [(and (member d '("<imm>" "<const>"))
+          (or (regexp-match? #rx"^(cpy_z_[op]_i|dup_z_i)_$" (or (ctx-parent c) (ctx-enc-id c)))
+              (and alias (member alias '("mov_z_i_" "mov_z_m_")))))
      (define e (let ([es (element-sizes c)]) (and (pair? es) (apply min es))))
-     (lambda (b v) (and e (not (sve-mov-imm? v e)) (format "mov 立即数 ~a 不能用 DUP/DUPM 编码" v)))]
+     (define shift (sve-shift-amount c))
+     (define dupm? (and alias (member alias '("mov_z_i_" "mov_z_m_")) (not shift)
+                        (regexp-match? #rx"^dupm_" (or (ctx-parent c) ""))))
+     (lambda (b v)
+       (and e
+            (not (if dupm? (sve-mov-imm? v e) (sve-dup-imm? v shift e)))
+            (format "~a~a 不能编码为 ~a 位元素的 DUP/CPY 立即数" v (if shift (format ", lsl #~a" shift) "") e)))]
+    ;; SVE 整数加减立即数 (constraint.rkt sve-arith-imm?; 评审 2 V-7)
+    [(and (equal? d "<imm>")
+          (regexp-match? #rx"^(add|sub|subr|sqadd|uqadd|sqsub|uqsub)_z_zi_$" (or (ctx-parent c) (ctx-enc-id c))))
+     (define e (let ([es (element-sizes c)]) (and (pair? es) (apply min es))))
+     (define shift (sve-shift-amount c))
+     (lambda (b v)
+       (and e (not (sve-arith-imm? v shift e))
+            (format "~a~a 不能编码为 ~a 位元素的加减立即数" v (if shift (format ", lsl #~a" shift) "") e)))]
     [(and alias (member alias '("bic_z_zi_" "eon_z_zi_" "orn_z_zi_")) (member d '("<imm>" "<const>")))
      (define e (let ([es (element-sizes c)]) (and (pair? es) (apply min es))))
      (lambda (b v) (and e (let ([s (imm->int64 v)]) (not (and s (check-bitmask-imm (bitwise-not s) e))))
                         (format "~a 取反后不是 ~a 位逻辑立即数" v e)))]
     ;; 立即数移位量
-    [(or (member "immh" fields)
-         (and (ormap (lambda (f) (member f '("tszh" "tszl" "tsz" "tsize"))) fields)
-              (ormap (lambda (f) (regexp-match? #rx"^imm" f)) fields)))
+    [(shift-immediate? m d fields)
      (define es (element-sizes c))
      (cond
        [(null? es) 'skip]
        [(memq m left-shift-mnemonics) (range 0 (sub1 (apply min es)))]
+       ;; 四个寄存器窄化成一个 (SQRSHR z0.b, {z0.s-z3.s}, #<const>): 按源元素 (1-32/1-64;
+       ;; 评审 1 R1-12: 原先取最小元素 1-8)
+       [(regexp-match? #rx"_mz4_$" (ctx-enc-id c)) (range 1 (apply max es))]
        [else (range 1 (apply min es))])]
     ;; 逻辑立即数
     [(and (pair? fields) (andmap (lambda (f) (member f '("N" "immr" "imms"))) fields)
@@ -384,11 +685,23 @@
     [(equal? fields '("hw"))
      (define vals (if (= ds 32) '(0 16) '(0 16 32 48)))
      (lambda (b v) (and (not (memv v vals)) (format "LSL 量 ~a 应为 ~a" v (string-join (map number->string vals) "/"))))]
-    [(and (equal? fields '("imm3")) (equal? d "<amount>")) (range 0 4)]
+    ;; 扩展寄存器形式的扩展量 0-4; ADDPT/SUBPT 的 imm3 是 LSL 0-7 (clang 21 与 GNU as 2.47; 评审 2
+    ;; V-21: 原先一并按 0-4 查, addpt x0, x1, x2, lsl #7 误拒)
+    [(and (equal? fields '("imm3")) (equal? d "<amount>")
+          (regexp-match? #rx"addsub_ext" (or (ctx-parent c) (ctx-enc-id c))))
+     (range 0 4)]
     [(and (equal? fields '("imm6")) (equal? d "<amount>") (= ds 32)) (range 0 31)]
     [(and (memq m '(addg subg)) (equal? d "<uimm6>")) (range 0 1008 16)]
     ;; 32 位位域/提取的 immr/imms (sf=0, N=0)
     [(and (member fields '(("immr") ("imms"))) (equal? (hash-ref (ctx-fixed c) "sf" #f) "0")) (range 0 31)]
+    ;; 多寄存器的 #<imm>, MUL VL: 按寄存器个数 n 缩放 (评审 1 R1-1)
+    [(and (equal? d "<imm>") (regexp-match? #px",\\s*mul\\s+vl" (ctx-text c))
+          (for/or ([x (in-list (ctx-binds c))])
+            (let ([sq (hash-ref (ctx-sequences c) (binding-display x) #f)])
+              (and sq (> (cadr sq) 1) (cadr sq)))))
+     => (lambda (n)
+          (define w (for/sum ([f (in-list fields)]) (free-bits c f)))
+          (range (* n (- (expt 2 (sub1 w)))) (* n (sub1 (expt 2 (sub1 w)))) n))]
     ;; 内存偏移: 按访问大小缩放 (memory-spec.rkt); 无符号缩放偏移也收 [-256, 255]
     [(and (member d '("<pimm>" "<simm>" "<imm>"))
           ;; #imm, MUL VL 是向量长度的倍数, 不按字节缩放
@@ -399,48 +712,10 @@
           (define r (offset-range w (binding-signed? b) scale))
           (define unscaled? (and (equal? fields '("imm12")) (not (eq? m 'prfm))))
           (lambda (b v)
-            (and (not (in-range? v (car r) (cadr r) scale))
+            (and (not (in-range? (signed-view v (car r)) (car r) (cadr r) scale))
                  (not (and unscaled? (in-range? v -256 255)))
                  (range-message b (car r) (cadr r) scale))))]
     [else #f]))
-
-;; ------------------------------------------------------------
-;; 10. SVE 宽立即数 (imm8 + sh)
-;; ------------------------------------------------------------
-;; ADD/SUB/SUBR/SQADD/SQSUB/UQADD/UQSUB (立即数, sve_int_arith_imm0) 的 imm8 无符号,
-;; DUP/CPY (立即数, sve_int_dup_imm、sve_int_dup_imm_pred; 含 MOV 别名) 有符号; 写
-;; <shift> (lsl #8) 时值为 imm8 << 8。ARM ARM: size:sh = 001 (8 位元素且移位) 未定义。
-;; 汇编器 (clang) 对省略 <shift> (或写 lsl #0) 的值: 8 位数, 或 8 位数的 256 倍 (取
-;; sh=1, 8 位元素除外); DUP/CPY 的值先按元素位宽回绕 (dup z0.b, #255 即 -1, dup z0.h, #0xff00 即
-;; -1 << 8)。MRS 只记 imm8 与 sh 两个字段
-(define (sve-wide-imm-kind c)
-  (define g (ctx-group c))
-  (cond [(regexp-match? #rx"/sve_int_arith_imm0$" g) 'unsigned]
-        [(regexp-match? #rx"/sve_int_dup_imm(_pred)?$" g) 'signed]
-        [else #f]))
-
-;; 写出的 <shift> 的量: #f (省略)、0 或 8
-(define (wide-imm-shift c)
-  (for/or ([b (in-list (ctx-binds c))])
-    (and (equal? (binding-display b) "<shift>")
-         (if (regexp-match? #px"#\\s*8$" (binding-text b)) 8 0))))
-
-(define (wide-imm-ok? v e shifted? signed?)
-  (define (in8? x) (if signed? (<= -128 x 127) (<= 0 x 255)))
-  (define (wrap x) (if (and signed? (<= (expt 2 (sub1 e)) x (sub1 (expt 2 e)))) (- x (expt 2 e)) x))
-  (define (shifted-in8? x) (and (zero? (modulo x 256)) (in8? (quotient x 256))))
-  (define s (wrap v))
-  (cond
-    ;; 写 lsl #8: 值为 imm << 8, DUP/CPY 同样按元素位宽回绕 (dup z0.h, #255, lsl #8 即 -1 << 8)
-    [shifted? (if signed? (shifted-in8? (wrap (* v 256))) (in8? v))]
-    [(= e 8) (in8? s)]
-    [else (or (in8? s) (shifted-in8? s))]))
-
-(define (wide-imm-violations c)
-  (define es (element-sizes c))
-  (if (and (sve-wide-imm-kind c) (eqv? (wide-imm-shift c) 8) (pair? es) (= (apply min es) 8))
-      (list "8 位元素的立即数不能写 lsl #8")
-      '()))
 
 ;; AdvSIMD 按元素 (MUL Vd.8H, Vn.8H, Vm.H[i] 一类): <index> 的字段带 size/sz 或与
 ;; 寄存器 (<m>/<Vm>) 共用字段时, 下标为 [0, 128/元素位数 - 1], 下标位数超过它独占的
@@ -504,11 +779,17 @@
 ;;     字段里, v_k = v_1 + k - 1; 基为 16 (MOP4 的 <Zm1>) 或 0
 (define (sequence-violations c)
   (define seqs (ctx-sequences c))
+  ;; xzr/wzr 按 31 号 (评审 1 R1-7: 原先首个为 xzr 时整组不查)
+  (define (number-of b)
+    (cond [(and (pair? (binding-numbers b)) (exact-integer? (car (binding-numbers b)))) (car (binding-numbers b))]
+          [(member (binding-text b) '("xzr" "wzr")) 31]
+          [else #f]))
   (define members
     (for*/list ([b (in-list (ctx-binds c))]
                 [s (in-value (hash-ref seqs (binding-display b) #f))]
-                #:when (and s (pair? (binding-numbers b)) (exact-integer? (car (binding-numbers b)))))
-      (list (caddr s) (car s) (cadr s) (car (binding-numbers b)) b)))
+                [v (in-value (number-of b))]
+                #:when (and s v))
+      (list (caddr s) (car s) (cadr s) v b)))
   (for*/list ([grp (in-list (group-by car members))]
               [first (in-value (findf (lambda (m) (= (cadr m) 1)) grp))]
               #:when first
@@ -526,6 +807,10 @@
                    16 0))
   (define-values (first-ok? first-rule expected)
     (cond
+      [(member (binding-text b1) '("xzr" "wzr"))
+       ;; SYSP/TLBIP 的寄存器对可为 xzr, xzr (Rt = 31: 不带寄存器); 其余成对的首个不能是 xzr
+       (values (memq (ctx-mnemonic c) '(sysp tlbip)) "为偶数号寄存器 (SYSP/TLBIP 另可为 xzr, xzr)"
+               (lambda (k) 31))]
       [(not R)
        (values (and (zero? (modulo v1 n)) (< (quotient v1 n) (expt 2 W)))
                (format "为 ~a 的倍数且不大于 ~a" n (* n (sub1 (expt 2 W))))
@@ -557,14 +842,18 @@
   (for*/list ([b (in-list (ctx-binds c))]
               [fields (in-value ((ctx-fields-of c) (binding-display b)))]
               #:when (and (pair? fields) (andmap string? fields))
-              [nums (in-value (binding-numbers b))]
-              #:when (and (= (length nums) 1) (real? (car nums)))
+              ;; xzr/wzr 按 31 号查 (LD64B 的 <Xt> 须为 x0-x22 的偶数; 评审 2 V-10 补 XZR 候选之后)
+              [nums (in-value (let ([n (binding-numbers b)])
+                                (if (and (null? n) (member (binding-text b) '("xzr" "wzr"))
+                                         (regexp-match? #rx"^<[WX]" (binding-display b)))
+                                    '(31)
+                                    n)))]
+              #:when (and (= (length nums) 1) (exact-integer? (car nums)))
               [v (in-value (car nums))]
               [rule (in-value (value-rule c b fields))]
               #:unless (eq? rule 'skip)
               [msg (in-value
                     (cond
-                      [(fp-imm8-display? c b) (fp-imm8-violation b v)]
                       ;; 实数只有浮点立即数收
                       [(not (exact-integer? v)) (format "~a 须为整数, 实际 ~a" (binding-display b) (binding-text b))]
                       [rule (rule b v)]
@@ -578,41 +867,9 @@
                                [signed? (binding-signed? b)]
                                [lo (if signed? (- (expt 2 (max 0 (sub1 w)))) 0)]
                                [hi (if signed? (sub1 (expt 2 (max 0 (sub1 w)))) (sub1 (expt 2 w)))])
-                          (and (> w 0) (not (<= lo v hi)) (range-message b lo hi)))]))]
+                          (and (> w 0) (not (<= lo (signed-view v lo) hi)) (range-message b lo hi)))]))]
               #:when msg)
     msg))
-
-;; ------------------------------------------------------------
-;; 3a. 8 位浮点立即数 (FMOV 标量/向量、SVE FDUP/FCPY/FMOV)
-;; ------------------------------------------------------------
-;; ARM ARM VFPExpandImm: imm8 = a:b:c:d:efgh 表示 (-1)^a * (1 + efgh/16) * 2^r, r 为
-;; b=0 时 cd+1、b=1 时 cd-3, 即 ±n/16 * 2^r (n 为 16-31, r 为 -3..4); 0 不能表示。
-;; 写法 (clang): 实数与十进制整数是数值 (#1.0、#3), 十六进制是 imm8 原始编码
-;; (#0x70 即 1.0); MRS 只记 imm8 字段。十六进制由 names.rkt 换成它表示的实数
-(define (fp-imm8-encoding? group fixed)
-  (or (equal? group "simd_dp/floatimm")
-      (and (equal? group "simd_dp/asimdimm") (equal? (hash-ref fixed "cmode" #f) "1111"))
-      (regexp-match? #rx"/sve_int_dup_fpimm(_pred)?$" group)))
-
-(define (fp-imm8-display? c b)
-  (and (member (binding-display b) '("<imm>" "<const>"))
-       (fp-imm8-encoding? (ctx-group c) (ctx-fixed c))))
-
-;; imm8 -> 所表示的值 (精确)
-(define (fp-imm8-value n)
-  (define b (bitwise-bit-field n 6 7))
-  (define cd (bitwise-bit-field n 4 6))
-  (* (if (bitwise-bit-set? n 7) -1 1)
-     (+ 1 (/ (bitwise-bit-field n 0 4) 16))
-     (expt 2 (if (= b 0) (add1 cd) (- cd 3)))))
-
-(define (fp-imm8-violation b v)
-  (cond
-    [(regexp-match? #rx"^#?-?0[xX]" (binding-text b))
-     (and (not (and (exact-integer? v) (<= 0 v 255)))
-          (format "十六进制的浮点立即数是 8 位编码, 须在 [0x0, 0xff], 实际 ~a" (binding-text b)))]
-    [(for/or ([n (in-range 256)]) (= (fp-imm8-value n) (inexact->exact v))) #f]
-    [else (format "~a 不能用 8 位浮点立即数表示 (±n/16·2^r, n 为 16-31, r 为 -3..4)" (binding-text b))]))
 
 ;; 字段 f 是否也由某个选项绑定 (如 <T> 的 size/Q) 决定
 (define (shared-with-choice? c f self)
@@ -651,11 +908,19 @@
     msg))
 
 ;; ------------------------------------------------------------
-;; 5. 省略扩展方式
+;; 5. 扩展寄存器形式 (ADD/SUB/CMP/CMN 的 <extend>): 省略扩展方式; LSL 不写移位量
 ;; ------------------------------------------------------------
+;; add x0, sp, x2, lsl 与 add x0, x1, x2, lsl: clang 拒 "expected #imm after shift specifier",
+;; GNU as 拒; 移位寄存器形式要求 #<amount>, 扩展寄存器形式的 {#<amount>} 可省, 原先由后者收下
+;; (评审 2 V-16)。UXTX/SXTX 一类不写量两者都收
 (define (implied-extend-violations c encoded-in)
   (define binds (ctx-binds c))
+  (define (find d) (findf (lambda (b) (equal? (binding-display b) d)) binds))
   (cond
+    [(and (regexp-match? #rx"addsub_ext" (or (ctx-parent c) (ctx-enc-id c)))
+          (find "<extend>") (equal? (binding-text (find "<extend>")) "lsl")
+          (not (find "<amount>")))
+     (list "扩展方式 LSL 须写移位量")]
     [(and (assoc "<extend>" encoded-in)
           (regexp-match? #rx"addsub_ext" (or (ctx-parent c) (ctx-enc-id c)))
           (not (findf (lambda (b) (equal? (binding-display b) "<extend>")) binds)))

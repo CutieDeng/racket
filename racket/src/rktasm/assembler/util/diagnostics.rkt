@@ -70,6 +70,13 @@
                          "\n"))
          base-msg)]
 
+    ;; 前端在校验之前报的 (寄存器位置上的符号、标号位置上的寄存器名; 没有校验结果。原先落到
+    ;; 下面, 只显示 "未知错误"; 评审 2 V-5)
+    [err
+     (if ins
+         (format "~a: ~a: ~a" (format-srcloc loc) (ast->string ins) (parse-error-message err))
+         (format "~a: ~a" (format-srcloc loc) (parse-error-message err)))]
+
     [else
      (format "~a: 未知错误" (format-srcloc loc))]))
 
@@ -141,9 +148,15 @@
           reason))
 
 ;; 函数定义外的指令
-(define (format-outside-function-error item)
-  (format "~a: ~a: 指令在函数定义外"
-          (format-srcloc (ast-srcloc item)) (ast->string item)))
+;; switched-out: 前面换代码段时结束的函数 (名字 . 段项) | #f (stages.rkt; 评审 3 F-14)
+(define (format-outside-function-error item [switched-out #f])
+  (format "~a: ~a: 指令在函数定义外~a"
+          (format-srcloc (ast-srcloc item)) (ast->string item)
+          (if switched-out
+              (format " (函数 ~a 在第 ~a 行换到代码段 ~a 时结束: 函数的代码不能分在两个代码段)"
+                      (car switched-out) (srcloc-line (ast-srcloc (cdr switched-out)))
+                      (ast-directive-name (cdr switched-out)))
+              "")))
 
 ;; 一个阶段的错误汇总 (errors: pvector of string)
 (define (format-errors errors stage)

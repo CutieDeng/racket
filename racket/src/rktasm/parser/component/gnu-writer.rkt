@@ -1,9 +1,7 @@
 #lang racket/base
 
-(require "../util/gnu-writer.rkt")   ; 纯定义 (P2b)
-
 ;; ============================================================
-;; parser/gnu-writer.rkt - gnu-parser 的逆: AST → GNU 前端 .asm 文本
+;; parser/component/gnu-writer.rkt - gnu-parser 的逆: AST → GNU 前端 .asm 文本
 ;; ============================================================
 ;;
 ;; 为内核发射器 (rktcrypto Phase F "生成器 asmp 化") 服务: 发射器用本模块的
@@ -20,7 +18,10 @@
 ;; 两空格 (可配), 导出内核用三行 .function 头, 上下文内核用单行头。
 ;; 序列化覆盖面 = 语料实际用到的指示 (.function/.end/.save/.restore/
 ;; .context/.frame/.alloca/标签); 未覆盖的 directive 一律 fail-fast 报错, 不静默吞掉。
+;; 没有签名的函数写成 .asmp.function (写成 .function NAME () 读回是空签名)。合成标号
+;; (__asmp_ 开头: 解析时数字局部标号、.±N、标号±N 换成的) 写不回, 报错 (评审 2 F-12)。
 
+(require "../util/gnu-writer.rkt")   ; 纯定义 (P2b)
 (require racket/match
          racket/list
          racket/string
@@ -52,49 +53,6 @@
  parse-gnu-file->items
  ast-strip-loc)
 
-;; 回读校验: 序列化文本 → gnu-parser → 与构造的 AST 逐条比对 (忽略 srcloc)。
-;; 纯文本行 (逃生舱 string) 也会被解析并计入回读侧, 因此构造侧无法预期它们;
-;; 含 string 行的程序跳过逐条比对, 只做"可解析"校验。
-(define (check-program lines text)
-  (define results (parse-string text #:source 'gnu-writer #:syntax 'gnu))
-  (when (parse-results-has-errors? results)
-    (error 'gnu-writer
-           "serialized program does not reparse:\n~a"
-           (format-parse-errors-report results)))
-  (define has-raw? (ormap string? lines))
-  (unless has-raw?
-    (define expected (map ast-strip-loc (program-ast-items lines)))
-    (define got
-      (map ast-strip-loc
-           (filter values
-                   (map parse-result-instruction
-                        (parse-results-filter-ok results)))))
-    (unless (= (length expected) (length got))
-      (error 'gnu-writer
-             "reparse item count mismatch: built ~a, reparsed ~a"
-             (length expected) (length got)))
-    (for ([e (in-list expected)]
-          [g (in-list got)]
-          [i (in-naturals)])
-      (unless (equal? e g)
-        (error 'gnu-writer
-               "reparse mismatch at item ~a:\n  built:    ~a\n  reparsed: ~a"
-               i (ast->string e) (ast->string g))))))
-
-(define (gnu-program->string lines0
-                             #:indent [indent "  "]
-                             #:check? [check? #t])
-  (define lines (flatten-lines lines0))
-  (define text
-    (string-append
-     (string-join
-      (append* (for/list ([l (in-list lines)]) (gnu-line->lines l indent)))
-      "\n")
-     "\n"))
-  (when check?
-    (check-program lines text))
-  text)
-
 (define (write-gnu-program path lines
                            #:indent [indent "  "]
                            #:check? [check? #t])
@@ -108,14 +66,3 @@
 ;; 语料解析助手
 ;; ============================================================
 
-;; 解析 .asm 文件为剥 loc 的 AST 条目列表; 解析错误即报。
-;; 用途: 语料往返测试; 迁移期新旧 .asm 的 AST 级对拍。
-(define (parse-gnu-file->items path)
-  (define results (parse-file path #:syntax 'gnu))
-  (when (parse-results-has-errors? results)
-    (error 'gnu-writer "parse errors in ~a:\n~a"
-           path (format-parse-errors-report results)))
-  (map ast-strip-loc
-       (filter values
-               (map parse-result-instruction
-                    (parse-results-filter-ok results)))))

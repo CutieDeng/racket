@@ -3,7 +3,7 @@
 (require "../../util/regalloc/abi-config.rkt")   ; 纯定义 (P2b)
 
 ;; ============================================================
-;; pipeline/regalloc/abi-config.rkt - ABI 配置加载
+;; pipeline/component/regalloc/abi-config.rkt - ABI 配置加载
 ;; ============================================================
 ;;
 ;; 从配置文件加载 ABI 定义，支持命名 ABI
@@ -93,76 +93,10 @@
                   (abi-cache-state path* exists? mtime size parsed-hash))
         parsed-hash)))
 
-;; 解析 ABI 属性（带继承支持）
-(define (parse-abi-props-with-inherit name props raw-hash parsed-hash)
-  ;; 检查是否有 extends
-  (define extends-name
-    (for/first ([p (in-list props)]
-                #:when (and (pair? p) (eq? (car p) 'extends)))
-      (cadr p)))
-
-  ;; 如果有继承，先确保父 ABI 已解析
-  (when (and extends-name (not (hash-has-key? parsed-hash extends-name)))
-    (when (hash-has-key? raw-hash extends-name)
-      (hash-set! parsed-hash extends-name
-                 (parse-abi-props-with-inherit extends-name
-                                               (hash-ref raw-hash extends-name)
-                                               raw-hash parsed-hash))))
-
-  ;; 获取父配置（如果有）
-  (define parent-abi
-    (and extends-name (hash-ref parsed-hash extends-name #f)))
-
-  ;; 解析当前配置
-  (define abi (parse-abi-props props parent-abi))
-  (define errs (abi-invariant-errors abi))
-  (when (pair? errs)
-    (error 'load-abi-config
-           (format "ABI '~a' 定义非法:\n~a"
-                   name
-                   (string-join errs "\n"))))
-
-  ;; extends 的偏序约束：parent ⊑ child（按 scratch-effect）
-  (when parent-abi
-    (define parent-eff (abi->effect parent-abi))
-    (define child-eff (abi->effect abi))
-    (unless (abi-effect<=? parent-eff child-eff)
-    (define gpr-missing
-      (for/list ([r (in-intbits (intbits-subtract (abi-effect-gpr-scratch parent-eff)
-                                                (abi-effect-gpr-scratch child-eff)))])
-        r))
-    (define fpr-missing
-      (for/list ([r (in-intbits (intbits-subtract (abi-effect-fpr-scratch parent-eff)
-                                                (abi-effect-fpr-scratch child-eff)))])
-        r))
-    (define pred-missing
-      (for/list ([r (in-intbits (intbits-subtract (abi-effect-pred-scratch parent-eff)
-                                                (abi-effect-pred-scratch child-eff)))])
-        r))
-    (error 'load-abi-config
-           (format "ABI '~a' extends '~a' 违反 ABI 格约束 (需要 parent ⊑ child)\n  缺失 scratch: gpr=~a fpr=~a pred=~a"
-                   name extends-name gpr-missing fpr-missing pred-missing))))
-  abi)
-
 ;; ============================================================
 ;; 查询
 ;; ============================================================
 
-;; ============================================================
-;; 测试
-;; ============================================================
-
-(module+ test
-  (displayln "=== ABI 配置测试 ===\n")
-
-  (define configs (load-abi-config))
-  (printf "已加载 ~a 个 ABI 配置\n" (hash-count configs))
-
-  (for ([(name cfg) (in-hash configs)])
-    (printf "\n~a:\n" name)
-    (printf "  GPR 可分配: ~a\n" (reg-num-allocatable (abi-config-gpr cfg)))
-    (printf "  FPR 可分配: ~a\n" (reg-num-allocatable (abi-config-fpr cfg)))
-    (printf "  Pred 可分配: ~a\n" (reg-num-allocatable (abi-config-pred cfg)))))
 
 ;; 接口的实现 (docs/system-design.md §2.2; driver/wiring.rkt 组装): 已装载的配置按路径与
 ;; 文件戳缓存, 每个实例一份。本模块导出的 load-abi-config、get-abi-by-name、

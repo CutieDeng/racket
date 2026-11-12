@@ -15,7 +15,9 @@ racket cli/as.rkt --input-syntax auto -o out.s input.asm
 racket cli/as.rkt --gnu-input --apple -o out.s input.asm
 ```
 
-`--gnu` / `--apple` 控制输出语法；`--gnu-input` / `--input-syntax` 控制输入语法。两者是不同概念。
+`--unknown-instructions inst|text|error`：两个参考汇编器（clang 21、GNU as 2.42）都不认识的指令（`syntax/data/reference-unknown.rktd`）默认写成 `.inst 0x<指令字> // 原指令`，`text` 原样输出，`error` 报错；带标号的写不成 `.inst`，报错（评审 2 V-11，见 mrs-grammar-validator.md §24）。
+
+`--gnu` / `--apple` 控制输出语法；`--gnu-input` / `--input-syntax` 控制输入语法。两者是不同概念。输入语法默认按扩展名（`--input-syntax auto`）：`.s`、`.asm` 为 GNU，其余（`.d`）为 S 表达式；原先默认 S 表达式，`.asm` 不加 `--gnu-input` 会被当 S 表达式读（评审 2 V-4）。`assemble` 的 `#:input-syntax` 默认同样是 `'auto`。
 
 如果在 macOS 本机汇编时看到下面这类错误：
 
@@ -136,6 +138,8 @@ racket cli/as.rkt --gnu-input --public-c-header asmp_public.h input.asm
 ## 内联模板
 
 `.function` 定义一个带签名的代码块；调用点用 `.inline` 时展开函数体，用 `.call` 时生成 `bl target`。模板体应该优先使用虚拟寄存器表达输入、输出和状态；没有写进签名的虚拟寄存器会被当作 inline 实例内部临时量，每次展开时自动改名，不需要在调用点手动绑定。旧 `.inline-function` 仍可解析为兼容写法，但不再是推荐语法。
+
+没有导出、只被 `.inline` 展开的 `.function` 不单独输出；但只要有指令或数据按符号引用它（`b`、`bl`、`adr`、`adrp`、`:lo12:`、`.quad`），就按函数输出（原先只看 `bl`，被 `adr`/`adrp`/`b` 引用时也省略，目标文件里成了未定义符号；评审 2 F-20）。`.inline-function` 只能展开，没有调用约定与入口，被按符号引用时报错。
 
 ```asm
 .function flush8 (inout: x.out, x.bits, w.count)
@@ -279,17 +283,16 @@ entry:
 
 较大的 GNU `.asm` 阅读例子可以看 `example/013-deflate-fixed-fast.asm` 和 `example/019-deflate-fixed-chain.asm`：前者展示 fixed-Huffman bit writer 和 `.inline` helper 组织方式，后者在同一框架里加入有界 hash-chain match finder。
 
-建议按下面的顺序阅读示例，逐步建立托管调用模型：
+托管调用的用例在测试里（仓库没有单独的托管调用示例文件；评审 3 S-13：原先这里列的 `example/014`–`018-managed-call-*.asm` 在仓库历史里从未存在）：
 
-| 文件 | 重点 |
+| 用例 | 重点 |
 |------|------|
-| `example/014-managed-call-basic.asm` | 最小 `.function/.call`，只展示 named binding 和局部 label |
-| `example/015-managed-call-hello.asm` | 托管调用如何包住一个真实 C ABI `puts` 调用 |
-| `example/016-managed-call-fpr-neon.asm` | `d` 标量和 `v` 向量参数如何占用 vector/FPR slot |
-| `example/017-managed-call-sve-registers.asm` | SVE `z` 和 predicate `p` 的寄存器传参 MVP |
-| `example/018-managed-call-abi-hint.asm` | 同一个 caller 里按调用点选择不同 ABI clone |
+| `test/gnu-frontend-test.rkt` 的 ".function and .call use named managed signatures" | `.function/.call` 的具名绑定 |
+| `test/gnu-frontend-test.rkt` 的 "deflate public wrapper calls hidden raw kernel through managed .call" | 公开 C 入口经 `.call` 调内部内核 |
+| `test/gnu-frontend-test.rkt` 的 ".call can select a handwritten source variant" | 按 `variant=`/`feature=` 选手写实现 |
+| `test/ipa-callconv-test.rkt` 的 "source .call abi hint becomes an explicit selection" | 同一个 caller 里按调用点选 ABI clone |
 
-这几份示例也刻意暴露当前边界：`.call` 只查找同一次构建图里的 `.function`，所有绑定必须具名，FPR/NEON/SVE/predicate 目前只做寄存器 slot 传递，没有 stack fallback，也还不支持寄存器组、lane/index 形参。
+当前边界：`.call` 只查找同一次构建图里的 `.function`，所有绑定必须具名，FPR/NEON/SVE/predicate 目前只做寄存器 slot 传递，没有 stack fallback，也还不支持寄存器组、lane/index 形参。
 
 ## 寄存器
 
@@ -338,6 +341,8 @@ main:
 
 `.save` / `.restore` 会进入同一套 `save!` / `load!` 管线：源码显式声明保存哪些寄存器，后端自动分配栈槽，并选择 `stp` / `ldp`、pre-index / post-index、栈对齐和释放位置。`.load` 是 `.restore` 的别名；旧 `.asmp.save` / `.asmp.restore` / `.asmp.load` 仍可作为兼容写法解析。
 
+列表里也可以写虚拟寄存器（`.save x.t` … `.restore x.t`：恢复之后 `x.t` 是保存时的值）。它们在分配之前降成复制（`mov x.t$sv, x.t` / `mov x.t, x.t$sv`，`pipeline/util/regalloc/virtual-saves.rkt`），不占保存区的槽，溢出由分配器处理；每个虚拟寄存器一个副本，同一寄存器嵌套保存时内层覆盖外层，与物理寄存器"一个寄存器一个槽"相同。原先虚拟寄存器留在指示里，溢出轮不替换，压力大时迭代到上限报错，压力小时生成错误代码（评审 2 R-19）。
+
 ## 栈指针写入纪律
 
 源码中直接写 `sp` 默认会发出警告，推荐只通过 `.save` / `.restore` 等栈管理 directive 改变栈边界：
@@ -367,6 +372,8 @@ clang -target arm64-apple-macos11 -g -c out.s -o out.o
 clang -target arm64-apple-macos11 out.o -o app
 dsymutil app
 ```
+
+函数不全在 `.text`（`.text.hot` 一类）时，compile unit 的地址范围用 `DW_AT_ranges` 列出各段（见“代码段”）。
 
 inline 模板展开后的指令默认保留模板体自身的源码行号；每次展开块的第一条实际指令会映射到 `.inline ...` 调用行，所以可以在调用行设置断点并停到该次展开的入口。单步进入后，后续指令会回到模板体源码行。当前还不会生成 DWARF inline-call metadata，inline 调试表现为“调用行可断、模板体可单步”。
 
@@ -402,15 +409,22 @@ racket cli/as.rkt --gnu-input -g --cfi --debug-reg-map -o out.s input.asm
 // end asmp debug reg map
 ```
 
-这个映射是给人读的完整分配摘要，会同时列出 allocated、coalesced 和 spilled；DWARF 变量目前只覆盖能解析到物理寄存器的位置。映射注释同样保留源码寄存器视图，所以 `w.name` 不会被显示成 `x.name`；如果源码确实使用了同一个虚拟寄存器的多个视图，会列出多个对应点。
+这个映射是给人读的完整分配摘要，会同时列出 allocated、coalesced 和 spilled；DWARF 变量目前只覆盖能解析到物理寄存器的位置。映射注释同样保留源码寄存器视图，所以 `w.name` 不会被显示成 `x.name`，去向也按视图写（`d.t -> d0`、`z.zz -> z0`；评审 3 F-22：原先去向按寄存器的类与宽度写，FPR 的 d、z 视图都写成 `q0`）；如果源码确实使用了同一个虚拟寄存器的多个视图，会列出多个对应点。
 
-`--cfi` 会生成 `.cfi_startproc` / `.cfi_endproc`，并跟踪常见 AArch64 栈帧操作：`sub/add sp`、`stp/str` 保存 GPR、`ldp/ldr` 恢复 GPR、`mov fp, sp`。配合 `.save` / `.restore` 生成的栈帧，可以让调试器和 profiler 更可靠地做 backtrace：
+`--cfi` 会生成 `.cfi_startproc` / `.cfi_endproc`，并跟踪常见 AArch64 栈帧操作：`sub/add sp`、`stp/str` 保存与 `ldp/ldr` 恢复 x 寄存器和 FPR（d/q 槽、`[sp, #k, mul vl]` 的 z 槽；规则按 DWARF 64+n，描述低 64 位，即 AAPCS64 的 d8–d15；w/s 只存一半，不出规则）、建帧（`mov fp, sp` 与 `.frame` 展开的 `add fp, sp, #n`，此后 CFA 按 x29 算）。别的 `mov xN, sp` 不改 CFA。配合 `.save` / `.restore` 生成的栈帧，可以让调试器和 profiler 更可靠地做 backtrace：
 
 ```bash
 racket cli/as.rkt -g --cfi --gnu-input -o out.s input.asm
 ```
 
 `--dump=ast,cfg,liveness,interference,allocation` 是 asmp 内部诊断输出，用来调 parser、CFG 和寄存器分配；它不是 GDB/LLDB 使用的调试信息。
+
+
+**出口块与 CFA**（评审 3 F-4）：`--cfi` 按发射顺序跟踪 CFA。出口块（`ret`、尾调用、跳出本函数）的尾声改了 CFA 与恢复的寄存器，按布局排在它后面的块（循环体等）仍在帧里：出口块前写 `.cfi_remember_state`、之后写 `.cfi_restore_state`。原先 `bl g` 排在 `ret` 之后时 CFA 已是收帧后的 sp，C++ 异常穿过时 ELF 挂住、Apple 段错误；现在两边都输出 `caught 42`。
+
+**可伸缩的帧**（评审 3 F-5/R-11）：`addvl sp, sp, #k` 让 sp 动 k 个 VL。CFA 或保存位置带 VL 时 `.cfi_def_cfa`、`.cfi_offset` 写不出，改用 `.cfi_escape` 写 DWARF 表达式（`DW_CFA_def_cfa_expression`、`DW_CFA_expression`），VL = 8·VG，VG 是 DWARF 寄存器 46，与 LLVM 对 SVE 帧的写法相同。原先不认 `addvl`：`.save fp, lr, z8` 之后写 `.cfi_def_cfa w29, 16`，实际 CFA = x29 + 16 + VL；lan-150 上 C++ 异常穿过时进程异常退出，现在 VL 128 与 256 下都输出 `caught 42`（`test/sve-runtime-test.rkt`）。展开器要能读 VG：lan-150 的 libgcc（gcc 12.3.1）实测可以；Apple 上非流模式没有 SVE，流模式函数的异常展开未测。
+
+**FPR 的保存**（评审 3 F-16）：原先只给 x/w 的保存出规则，`.save` 存的 d8–d15（`stp q8, q9`、`str z8`）没有，C++ 异常穿过后调用方 d8 里是被调方写的值（本机实测 2，应为 1.5）；`stp w19, w20` 出 w19/w20 的规则且第二个槽按 +8 算。现在 d/q/z 槽出 64+n 的规则，成对存取的第二个槽按寄存器宽度算（q 为 +16），w/s 不出规则。
 
 ## 操作数
 
@@ -420,6 +434,10 @@ racket cli/as.rkt -g --cfi --gnu-input -o out.s input.asm
 mov x0, #42
 add x0, x0, #1
 ```
+
+整数字面量同 GNU as 与 clang：`0x` 开头十六进制、`0b` 开头二进制、其余以 0 开头的为八进制（`#010` 即 8，`#08` 报错）、其余十进制；数据伪指令（`.quad`、`.word`、`.byte`）同。输出一律写成十进制。浮点常数位置不同：FMOV/FDUP/FCPY 的立即数、SVE FADD 一类的 `<const>`、FCM 与 0 比较的 `#0` 按十进制读（`fmov d0, #010` 即 10.0），不收 `0b` 与常量表达式；`0x` 只收 0（FMOV、FCM），`+` 只有 FCM 收，`-0` 都不收（clang 21 与 GNU as 2.42 实测）。
+
+整数常量表达式按 GNU 的优先级求值，输出十进制：`#~2`、`#(31-2)`、`lsl #(63 - 5)`、`[x1, #(2*8)]`、`.quad 1+2<<3`。支持一元 `+ - ~`、二元 `* / % << >> | & ^ + -`、括号与字符字面量 `'a'`；比较、逻辑运算、超出 [0, 63] 的移位量、除数为 0 与带符号的表达式报错（docs/mrs-grammar-validator.md §31）。
 
 移位和扩展：
 
@@ -443,6 +461,15 @@ ldr w10, [x3, w9, uxtw #2]
 ld1 { z0.B - z3.B }, p0/z, [x0]
 ```
 
+两个汇编器都收、编码相同的另一种写法，读进来换成规范写法，输出按规范写法（docs/mrs-grammar-validator.md §29）：
+
+- 条件分支不写点：`beq L` 输出 `b.eq L`（`bal`、`bnv` GNU as 不认识，报错）。
+- SVE 的条件别名：`b.none`、`csel x0, x1, x2, none`、`cset x0, first` 输出同编码的条件码（none=eq、any=ne、nlast=cs、last=cc、first=mi、nfrst=pl、pmore=hi、plast=ls、tcont=ge、tstop=lt）。
+- SVE 存取的单个 Z 寄存器不写花括号：`ld1b z0.b, p0/z, [x0]` 输出 `ld1b { z0.b }, p0/z, [x0]`（LD1Q/ST1Q 除外，clang 拒）。
+- SVE `fmov z0.s, #0` 输出 `fmov z0.s, #0.0`。
+
+LDR 的字面量池 `ldr x0, =<值>`（`<值>` 为整数、常量表达式、符号或局部标号，可带 ± 常数）原样输出，由汇编器放进字面量池；只能用于 LDR Xt/Wt。Mach-O 的 ld 拒代码段里的绝对地址，Apple 输出时 `=<符号>` 报错，符号地址用 `adrp` + `add`（docs/mrs-grammar-validator.md §32）。Apple 输出在用了字面量池的函数之后写 `.ltorg`：输出带 `.subsections_via_symbols`，每个函数是一个 atom，池原先由汇编器放在段尾、归最后一个函数的 atom，`ld -dead_strip` 删掉那个函数或 `-order_file` 重排时装载的是别处的字节（评审 3 F-6）。
+
 ## 符号与 relocation
 
 GNU 输入中的 relocation 会落到统一的 `ast-label` relocation 字段，再按输出语法生成 GNU 或 Apple 写法。
@@ -463,6 +490,34 @@ ldr  x0, [x0, :got_lo12:symbol]
 | `:lo12:sym` / `#:lo12:sym` | `PAGEOFF` | `:lo12:sym` | `_sym@PAGEOFF` |
 | `:got:sym` | `GOTPAGE` | `:got:sym` | `_sym@GOTPAGE` |
 | `:got_lo12:sym` | `GOTPAGEOFF` | `:got_lo12:sym` | `_sym@GOTPAGEOFF` |
+| `adrp x0, sym`（不写修饰） | `PAGE` | `sym` | `_sym@PAGE` |
+
+Apple 写法的输入（`sym@PAGE`、`sym@PAGEOFF`、`sym@GOTPAGE`、`sym@GOTPAGEOFF`）同样收。`adrp x0, sym` 在 GNU 写法里就是页重定位，读成 `PAGE`（原先 Apple 输出成 `adrp x0, _sym`，clang 拒）。`:pg_hi21:` 是 GNU as 的写法（clang 不收），收下后输出不写修饰（两者都收）。`:lo12_nc:`、`:got_lo12_nc:`、`:page:`、`:gotpage:`、`:gotpageoff:` 两个汇编器都不认识，报错。
+
+**只有 ELF 有的修饰**：`:pg_hi21_nc:`、`:abs_g0:`…`:abs_g3:`（含 `_nc`、`_s`）、`:prel_g0:`…、`:tprel_*:`、`:dtprel_*:`、`:gottprel*:`、`:tlsdesc*:`、`:gotpage_lo15:`，原样输出到 GNU/ELF；Apple 输出报错（Mach-O 没有对应重定位）。
+
+**位置**：每种修饰只能写在 clang（`llvm-mc -filetype=obj`，不生成目标文件看不到 fixup 错误）与 GNU as 都收的位置，逐个修饰 × 位置（访存按宽度细分）对拍定的表见 `grammar/util/check.rkt` 的 `relocation-positions`，数据在 `test/fixtures/relocation-oracle-elf.tsv`：
+
+| 修饰 | 位置 |
+|---|---|
+| `:lo12:` | ADD 立即数（32/64 位，可 `lsl #12`）、LDR/STR/PRFM 无符号偏移的各宽度 |
+| `:got:`、`:gottprel:`、`:tlsdesc:` | ADRP；PC 相对的 LDR/LDRSW/PRFM 字面量（各宽度）、CBZ/CBNZ、TBZ/TBNZ |
+| `:got_lo12:`、`:gotpage_lo15:`、`:gottprel_lo12:` | 只限 8 字节访问：X、D 寄存器的 LDR/STR 与 PRFM（W/B/H/S/Q clang 报 fixup 错） |
+| `:tlsdesc_lo12:` | ADD 立即数；8 字节访问 |
+| `:tprel_lo12*:`、`:dtprel_lo12*:` | ADD 立即数；LDR/STR/PRFM 除 Q 之外 |
+| `:abs_g*:`、`:prel_g*:`、`:tprel_g*:` 一类 | MOVZ/MOVN/MOVK（按段数与 `_s`/`_nc` 限 64/32 位）；`mov` 别名不行（GNU as 拒） |
+
+写错位置时校验报错；MOVZ/MOVK/MOVN 的修饰自带移位，不能再写 `lsl`。
+
+**Apple 输出更窄**（clang 汇编且 Xcode ld 链接都过，`test/fixtures/relocation-oracle-apple.tsv`）：`@PAGE`、`@GOTPAGE` 只用于 ADRP；`@PAGEOFF` 用于 ADD 时只能是 64 位且不带 `lsl`，不能用于 PRFM（ld 拒）；`@GOTPAGEOFF` 只用于 `ldr Xt`（ld 改写 GOT 装载只认它）。不满足时 Apple 输出报错（带源码行号）。`b`/`bl` 带 `@PAGE` 一类修饰 Mach-O 的 clang 忽略修饰照收，rktasm 拒。
+
+**加数** `sym+8`、`sym - 0x10`、`#:lo12:sym+8`、`sym@PAGEOFF+8`：外部符号与数据标号（函数外定义的）的加数由链接器加，原样输出（含 `.quad tbl+2` 一类数据）。Apple 输出只有 `@PAGE+N`、`@PAGEOFF+N` 与 `b`/`bl sym+N` 可带加数，N 在 1 到 2^23−1（负数 clang 汇编得过而 ld 全拒；≥2^23 clang 报 addend too big），LDR/STR 的 `@PAGEOFF+N` 的 N 还要是访问字节数的倍数（ld 报 fixup 错）；其余（`@GOTPAGE+N`、`adr`/LDR 字面量带加数）报错。
+
+**带引号的名字** `"foo bar"`：引用、`.extern`、`.globl` 与数据（`.quad "foo bar"+8`、`.word "foo bar"`）里都收，输出照样加引号（Apple 为 `"_foo bar"`）。带引号的 `"."`、`"1f"` 两个汇编器都读成名为 `.`、`1f` 的普通符号，与 rktasm 的 `.`（本条位置）、数字标号同名分不开，报错（评审 3 F-17：原先 `bl "."` 改写成调本条指令，静默调自己；`bl "1f"` 当数字标号；`.quad "foo bar"` 当字符串拒）。
+
+**修饰里的空白**：`:lo12: ext`、`: lo12:ext`、`:lo12 :ext` 两个汇编器都收，读成 `:lo12:ext`（评审 3 F-21：原先第一种校验拒、后两种解析拒）。
+
+**Apple 输出的 PC 相对短跳**：条件分支（`b.cond`、`bc.cond`、CB<cc>）、`cbz`/`cbnz`、`tbz`/`tbnz`、`adr` 与字面量 `ldr`/`ldrsw`/`prfm` 在 Mach-O 没有指向别的符号的重定位，目标只能在本函数里（本函数的标号或函数名本身，同一个 atom）；指向外部符号、本文件另一个函数或数据标号的报错（评审 3 F-12：原先照写，clang 拒 "conditional branch requires assembler-local label"、"unknown AArch64 fixup kind"）。Apple 输出的 ELF 段名按族换成 Mach-O 的段：`.text*` 为 `__TEXT,__text`，`.rodata*` 为 `__TEXT,__const`（`.rodata.cst16,"aM",@progbits,16` 的标志与类型不要），`.data*`、`.bss*` 为 `__DATA,__data`、`__DATA,__bss`；其他 ELF 段名报错（原先原样写出，clang 拒 "unknown section type"）。
 
 外部符号可以声明：
 
@@ -470,7 +525,42 @@ ldr  x0, [x0, :got_lo12:symbol]
 .extern puts, hello_msg
 ```
 
+### 依赖本函数布局的写法
+
+rktasm 会改变函数体的布局：寄存器分配插入溢出代码、`.save`/`.restore` 展开、调度在块内重排、发射按深度优先重排基本块并补删跳转。源码里 "往后 8 字节" 到输出里已不是同一处，所以下面的写法在建 CFG 之前改写成（合成）标号，之后的变换都按标号处理（`parser/util/local-refs.rkt`）：
+
+```asm
+  cbz x0, .+8          // 本条往后第 2 条指令
+  add x1, x1, #1
+  adr x2, .            // 本条指令
+  b loop+4             // loop 之后第 1 条指令
+loop:
+  ...
+1:                     // 数字局部标号, 整个文件按源码顺序
+  subs x3, x3, #1
+  b.ne 1b              // 往前最近的 1:
+  cbz x4, 2f           // 往后最近的 2:
+```
+
+整数写的 PC 偏移（`b #8`、`cbz x0, #-4`、`tbz x1, #3, #12`、`adr x2, #16`、字面量 `ldr x3, #8`）就是相对本条指令的字节偏移，同 `.+N` 改写成合成标号（评审 2 V-1：原先校验过就原样输出，两端之间插入溢出装载后跳错，本机实测 100/200 错）。`adrp` 的整数偏移报错：clang 按 PC 相对的页算，GNU as 按绝对地址算，两个汇编器含义不同。
+
+条件（不满足时报错，不猜）：加数是 4 的倍数；目标是同一函数里的一条指令；两端之间只有指令与标号（`.save`、`.call` 一类在源码里定不下字节数）；`label+N` 的标号与它之后的第一条指令之间也只许标号（`.p2align`、`.save` 一类报错）。数据段里定义的标号（函数中途切到 `.rodata` 一类）不是代码位置，加数留给链接器。其他函数的标号带加数报错（那段代码同样会被变换）；`.` 只能用在函数里。
+
+### 跳转表与取地址的代码标号
+
+函数里的标号被数据（`.quad L1, L2`、函数中途 `.rodata` 里的表）或非分支指令（`adr`、`adrp`、`add :lo12:`、字面量 `ldr`、`=L`）引用时，它的地址可能被拿去间接跳转（`semantic/util/control-flow.rkt`，评审 3 U-2、F-10）：
+
+- `br` 的后继是这些取地址的块，加上每个取地址的块之后紧接的、只有一条直接 `b` 的块（分支表 `Ltab: b Lc0; b Lc1` 的各项按 `Ltab + 4k` 取到）。只在这些块里用的值在 `br` 处是活的。函数里没有取地址的块时 `br` 是跳出本函数（间接尾调用）。
+- 有 `br` 又有取地址的块的函数按源码顺序输出全部块，不重排、不删到下一块的 `b`。
+- 取地址的块照常输出（控制流到不了也输出），数据里的引用写成函数里的输出名（`.8byte .Lf$L1`；Apple 输出 `Lf$L1`）。两个函数都定义了这个标号时报错。
+
+原先 `br` 没有后继：跳转表里用的值与表基址分到同一个寄存器（本机运行 `r0=4329964833`，应 1001）；表项被删或重排；`.quad L1` 原样写 `L1` 而函数里的标号输出成 `Lf$L1`，链接报 undefined reference。跳到块中间（`adr` 加算出的偏移不落在块首）不在模型里。
+
+**函数名**：普通标号写法（`.globl g` / `g:`）的函数体里对自己名字的引用（递归 `bl g`、`b g`、`adr x0, g`、`=g`）写成函数符号（评审 3 V-2：原先当局部标号写成 `Lg$g`，而它从不输出，Apple 输出 clang 报 "assembler local symbol not defined"，ELF 链接失败）。
+
 ## 当前边界
+
+**注释**：`//` 与 `;` 都起行尾注释，字符串字面量里的除外（`parser/util/gnu-parser.rkt` 的 `split-comment`）。这与 Apple 的汇编器一致（LLVM 的 Darwin 目标以 `;` 为注释）；ELF 目标的 GNU as 与 clang 把 `;` 当语句分隔符，一行可以写两条指令（`add x0, x0, #1; ret`），这里不支持：`;` 之后的内容按注释丢掉，第二条指令不会出现在输出里（用户定 "`;` 当注释"，评审 1 记为范围外、评审 2 F-18）。要一行一条。
 
 当前 GNU 前端重点覆盖函数体和常用静态数据，不完整支持完整 GAS 指令伪操作。已支持的基础数据 directive：
 
@@ -494,16 +584,18 @@ label:
 |---|---|
 | `.ascii` | 一个或多个字符串字面量，例如 `.ascii "a", "b"` |
 | `.asciz` | 一个或多个字符串字面量，由目标汇编器追加 NUL |
-| `.byte` | 整数、符号或 relocation 表达式列表；整数范围为 `-128..255` |
+| `.byte` | 整数列表；整数范围为 `-128..255`（符号两个汇编器都拒） |
 | `.byte2` | 整数、符号或 relocation 表达式列表；整数范围为 `-32768..65535` |
 | `.byte4` | 整数、符号或 relocation 表达式列表；整数范围为 `-2147483648..4294967295` |
 | `.byte8` | 整数、符号或 relocation 表达式列表；整数范围为 `-9223372036854775808..18446744073709551615` |
 | `.byte16` | 整数列表 |
 | `.byte32` | 整数列表 |
 
+字符串字面量按字节读（`parser/util/gnu-parser.rkt` 的 `parse-string-literal`），写成两个汇编器都按同样字节读的写法：可打印 ASCII 原样，`\b \f \n \r \t \" \\`，其余字节写成 3 位八进制。收的转义（clang 21 与 GNU as 2.42 都收且字节相同，19 种写法实测）：`\b \f \n \r \t \" \\`、1–3 位八进制（`\1234` 是 `\123` 加 `4`）、`\x` 加十六进制位（取低 8 位）；非 ASCII 字符按 UTF-8 的字节。报错的：`\q`、`\e`、`\a`、`\v`、行尾的 `\`（clang 拒）；八进制不满 3 位就跟着 8 或 9（`\08`：clang 读成 0 加 `8`，GNU as 读成 8）。原先按 Racket 的 `read`/`write` 读写：`"\001"` 输出成 `"\u0001"`（llvm-mc 拒，GNU as 写出 `u0001`），`"caf\303\251"` 输出 7 个字节（应 5 个）（评审 3 F-3）。
+
 `.byteN` 中的 `N` 是编码宽度。`.byte4 1` 表示把整数 `1` 编码成一个 4 字节整数槽位；在常见 AArch64 little-endian 目标上，对应字节是 `01 00 00 00`。`.byte4 0x12345678` 对应 `78 56 34 12`。负数按该宽度的二补码编码。它不是字符串，也不是把后面的参数拆成 4 个 `.byte`。
 
-`.word` 仅作为 GNU 兼容输入别名接受，并会规范化为 `.byte4`；新代码请使用显式宽度。`.byte*` 不接收字符串字面量，字符串数据请使用 `.ascii` / `.asciz`。暂不做完整 GNU 表达式求值，复杂表达式会尽量保留为符号/relocation 或报错。下面这些目前不是稳定接口：
+`.word` 仅作为 GNU 兼容输入别名接受，并会规范化为 `.byte4`；新代码请使用显式宽度。`.byte*` 不接收字符串字面量，字符串数据请使用 `.ascii` / `.asciz`。整数常量表达式求值（见“操作数”），带符号的表达式只收符号加常量表达式（保留为符号/relocation 的加数；符号之后整段接在 0 后按 GNU 的优先级与左结合求值，`tbl - 8 + 16` 即 `tbl+8`），其余报错。下面这些目前不是稳定接口：
 
 函数外的 `.align` / `.p2align` 在 `.text` 中仍作为下一个函数的 pending
 alignment 使用；在 `.data`、`.rodata` 或其它非 text section 中会作为普通
@@ -511,10 +603,50 @@ module directive 输出。Apple 输出会写成 `.p2align N`，因此 8 字节�
 应使用 `.align 3`。
 
 - 输入中的手写 `.cfi_*` 透传；
-- 宏、条件汇编、复杂表达式求值；
+- 宏、条件汇编、带符号的表达式与比较/逻辑运算的求值；
 - 更复杂的 section flag/type 组合。
 
-输入中的手写 `.cfi_*` 仍然不做完整 GAS 兼容解析；新代码请优先使用 `--cfi` 让 asmp 根据托管栈帧生成展开信息。
+输入中的手写 `.cfi_*` 不解析；新代码请优先使用 `--cfi` 让 asmp 根据托管栈帧生成展开信息。
+
+**只有数的填充指示**：`.zero`、`.space`、`.skip`、`.fill`、`.inst`（操作数只能是整数）在函数外原样输出；`.balign 2^k` 读成 `.p2align k`（不是 2 的幂报错）。
+
+**报错而不是丢掉**（评审 2 F-16/F-17，原先都静默丢掉，改变数据布局或丢代码）：
+
+- 不认识的指示（`.cfi_startproc`、`.weak`、`.arch_extension`、`.macro` 一类）：`unsupported directive`。`.arch_extension` 一类请写在包装的 `.S` 里。
+- 函数里代码段的数据（`.quad`、`.word`、`.ascii`、`.inst`、`.zero` …）：rktasm 会改变函数体的布局（溢出代码、块重排、跳转补删），数据在代码中间的位置与字节数都保不住。请放到函数外或数据段。
+- 函数中途切到数据段后的指令（输入写错，报错不附 "按 MRS 汇编语法合法"，评审 3 F-12 时查出原先附上）。
+- 函数外的函数指示（`.save`、`.restore`、`.frame`、`.alloca`、`.inline`、`.call`）：只能写在函数里（评审 3 F-15：原先静默丢掉）。`.clobber` 本来就告警并忽略（见“托管函数调用”）。
+- `.byte` 的符号数据：1 字节的重定位不存在，两个汇编器都拒；符号数据用 `.hword` 到 `.quad`（评审 3 F-17 时查出原先收）。
+
+**代码段**：`.text`、`.text.<后缀>`（`.text.hot`、`.text.unlikely` 一类，可带标志 `.text.hot,"ax",%progbits`）与 Mach-O 写法的 `__TEXT,__text` 是代码段（`parser/util/sections.rkt`；评审 3 F-14：后两者原先当数据段，其中的函数报 "指令在函数定义外"）。
+
+- 函数在开始时所在的代码段里输出：ELF 输出在函数前写 `.section <段名>`、函数后切回 `.text`；Apple 输出的 `.text.*` 都是 `__TEXT,__text`，不换段。
+- 标号开始的函数（GNU 写法，可以没有 `.size`）在换到另一个代码段时结束，下一个函数从新段的标号开始。
+- 函数的代码不能分在两个代码段：`.asmp.function` 中途换到另一个代码段报"中途换到另一个代码段"；标号开始的函数换段后又有函数外的指令（GCC `.cold` 一类的拆分）报"指令在函数定义外"并说明函数在哪一行换段时结束。函数中途的数据段之后回到函数自己的代码段照常（见下文“函数中途的数据段”）。
+- `-g`：有函数不在 `.text` 时，compile unit 用 `DW_AT_low_pc 0` + `DW_AT_ranges`（`.debug_ranges` 列 `.text` 与各函数的地址范围；`.text` 里没有函数时不列它，空段的 `(0, 0)` 与表尾记号相同），否则仍是 `DW_AT_low_pc`/`DW_AT_high_pc`。
+
+**ELF 函数符号**：ELF 输出给每个函数写 `.type f, %function`（函数标号前）与 `.size f, .-f`（`.cfi_endproc` 之后），本函数的标号写成 `.Lf$<标号>`，不进符号表（评审 3 F-20：原先函数符号是 NOTYPE、大小 0，`Lf$<标号>` 作为局部符号进了符号表）。Apple 输出不变（`Lf$<标号>`，Mach-O 的 `L` 前缀本身不进符号表）。
+
+**对齐的填充值与最大跳过量**：`.p2align k, 填充值, 最大跳过量`（填充值可空，`.p2align 4,,2`）与 `.balign 2^k, …` 在数据段与函数里照带；函数外代码段里挂起给下一个函数的对齐只取 k（代码段按 nop 填，函数入口不限跳过量，对齐只会更严）（评审 3 F-8：原先一律只取 k，`.p2align 3, 0xff` 填成 00，`.p2align 4,,2` 不限跳过量，数据的字节位置与段长都变了）。
+
+**多个输入文件**：第二个起的文件的合成标号（数字标号改名的 `__asmp_n…`、`.±N` 的 `__asmp_at…`）加 `_s<序号>` 后缀，模块级数据段里的 `1:` 不再重名（评审 3 F-9：原先每个文件都从 `__asmp_n1_0` 编起，两个文件各有一个时 llvm-mc 报 already defined）。
+
+**函数外的段切换**：数据段之后的 `.text` 产生段项，之后的 `.inst`、标号、数据回到代码段；函数外代码段里的 `.p2align` 先挂起，下一项是函数时作函数的对齐，是别的（局部标号、数据、指令、段切换）时就地输出（评审 3 F-2：原先函数外的 `.text` 不产生段项，`.rodata` 之后的 `.Lstub: .inst …` 落进 `.rodata`，ELF 运行 SIGILL；`.p2align 4; .LK:` 的对齐挪给了下一个函数）。
+
+**函数中途的数据段**：GNU 风格的函数（没有 `.size` 收尾）中途 `.section .rodata` 定义的表、对齐与标号，到切回 `.text` 为止，提到函数外输出（在全部函数之后、各自的段里），表的标号是数据标号，`tbl+8` 的加数原样留给链接器。原先表连同段切换一起被丢掉，`tbl` 解析成了后面代码块的标号。
+
+```asm
+f:
+  adrp x0, tbl+8
+  add  x0, x0, :lo12:tbl+8
+  ...
+.section .rodata
+tbl:
+  .quad 11, 22
+.text
+1:
+  ...
+```
 
 ## Hello World
 

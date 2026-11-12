@@ -1,5 +1,6 @@
 #lang racket
 (require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
+(require "support/native.rkt")   ; 本机测试的共用辅助 (评审 3 S-10)
 
 (require rackunit
          rackunit/text-ui
@@ -484,21 +485,8 @@ int main(void) {
 C
   )
 
-(define (native-macos-aarch64?)
-  (and (eq? (system-type 'os) 'macosx)
-       (eq? (system-type 'arch) 'aarch64)))
 
-(define (run-command exe . args)
-  (define ok? (apply system* exe args))
-  (unless ok?
-    (error 'deflate-native-test "command failed: ~a ~a" exe args)))
 
-(define (call-with-temp-dir proc)
-  (define dir (make-temporary-file "asmp-deflate-native-~a" 'directory))
-  (dynamic-wind
-    void
-    (lambda () (proc dir))
-    (lambda () (delete-directory/files dir))))
 
 (define deflate-native-tests
   (test-suite
@@ -507,13 +495,11 @@ C
    (test-case "fixed hash-chain deflate roundtrips through zlib on macOS arm64"
      (cond
        [(not (native-macos-aarch64?))
-        (printf "skip native deflate roundtrip on ~a/~a\n"
+        (skip-native (format "native deflate roundtrip on ~a/~a"
                 (system-type 'os)
-                (system-type 'arch))
-        (check-true #t)]
+                (system-type 'arch)))]
        [(not (find-executable-path "clang"))
-        (printf "skip native deflate roundtrip: clang not found\n")
-        (check-true #t)]
+        (skip-native (format "native deflate roundtrip: clang not found"))]
        [else
         (call-with-temp-dir
          (lambda (dir)
@@ -541,8 +527,7 @@ C
                         "-lz"
                         "-o"
                         exe-path)
-           (run-command exe-path)
-           (check-true #t)))]))))
+           (check-true (run-command exe-path))))]))))
 
 (module+ main
   (void (run-tests deflate-native-tests)))

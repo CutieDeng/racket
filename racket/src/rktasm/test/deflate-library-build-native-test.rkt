@@ -1,4 +1,5 @@
 #lang racket
+(require "support/native.rkt")   ; 本机测试的共用辅助 (评审 3 S-10)
 
 (require rackunit
          rackunit/text-ui
@@ -512,17 +513,7 @@ int main(void) {
 C
   )
 
-(define (native-macos-aarch64?)
-  (and (eq? (system-type 'os) 'macosx)
-       (eq? (system-type 'arch) 'aarch64)))
 
-(define (run-command exe . args)
-  (define ok? (apply system* exe args))
-  (unless ok?
-    (error 'deflate-library-build-native-test
-           "command failed: ~a ~a"
-           exe
-           args)))
 
 (define (tool-available? name)
   (and (find-executable-path name) #t))

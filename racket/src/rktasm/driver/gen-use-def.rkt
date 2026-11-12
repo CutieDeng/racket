@@ -2,7 +2,7 @@
 #lang racket
 
 ;; ============================================================
-;; gen-use-def.rkt - 从指令规范提取 use/def 模式
+;; driver/gen-use-def.rkt - 从指令规范提取 use/def 模式
 ;; ============================================================
 ;;
 ;; 生成: semantic/data/use-def-patterns.rktd

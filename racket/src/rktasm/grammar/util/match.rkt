@@ -11,7 +11,7 @@
 ;;   (binding display 规则 文本 候选 数值 有符号? 起点 终点)
 ;;     display  规则的 display ("<Xn|SP>", "<imm>", "<T>" ...)
 ;;     规则     规则名 (symbol)
-;;     文本     该规则匹配到的原文 (不转小写)
+;;     文本     该规则匹配到的原文 (小写)
 ;;     候选     选项规则时为选中候选的序号, 否则 #f
 ;;     数值     规则内匹配到的数值记号, 按出现顺序: 整数、实数、'reloc (重定位)、
 ;;              (label 文本) (标号)
@@ -21,20 +21,19 @@
 ;;
 ;; 终结符 (MRS tokens) 按 MRS 给的正则; 在此之上的汇编器写法 (GNU as 与 clang
 ;; 都收) 明列如下, 取值是否合法交给 check.rkt:
-;;   整数    十六进制 0x...、负号 (UInteger 也收, 由字段范围判定); 也收带小数点或
-;;           指数的实数 (MRS 把 FMOV 的浮点立即数写成 SInteger), 不是整数的值由
-;;           check.rkt 判定 (只有浮点立即数收)
-;;   实数    负号; 也收整数与十六进制 (浮点立即数的原始编码, clang 的写法)
+;;   整数    十六进制 0x...、二进制 0b...、0 开头八进制 (parser/util/integer-literal.rkt)、负号
+;;           (UInteger 也收, 由字段范围判定)
+;;   实数    负号
 ;;   立即数  :reloc:symbol (如 :lo12:sym), 取值记为 'reloc
 ;;   <label> 符号名或局部数字标号 (1f / 1b), 可带 +/- 常数
 ;;   SPACE   在文本末尾也算匹配: MRS 在空的可选组前也写 SPACE ('SHUH' SPACE
 ;;           {∅ | PH}), 汇编器收 "shuh"
-;; 字面量、十六进制前缀与数字、指数、重定位说明符不分大小写; 标号与符号名保留原文
-;; (区分大小写)。文本不转小写。
+;; 字面量不分大小写; 文本已小写。
 
 (require racket/list
          racket/match
-         racket/string)
+         racket/string
+         (only-in "../../parser/util/integer-literal.rkt" parse-gnu-integer))
 
 (provide (struct-out binding)
          match-text
@@ -42,8 +41,7 @@
 
 (struct binding (display rule text alternative numbers signed? start end) #:transparent)
 
-;; 一段文本最多取的匹配数
-(define match-limit 16)
+(define match-limit 16)   ; 常量 (docs/system-design-params.md: 不是配置)
 
 ;; rules: hasheq 规则名 -> (list 种类 display 体)
 ;; tokens: hasheq 终结符名 -> 锚定在开头的正则 (由 MRS 的正则编译)
@@ -80,8 +78,9 @@
 (define (match-one rules tokens text sym pos binds ctx k)
   (cond
     [(string? sym)
-     (define end (+ pos (string-length sym)))
-     (when (and (<= end (string-length text)) (string-ci=? (substring text pos end) sym))
+     (define lit (string-downcase sym))
+     (define end (+ pos (string-length lit)))
+     (when (and (<= end (string-length text)) (string=? (substring text pos end) lit))
        (k end binds))]
     [(hash-ref tokens sym #f)
      => (lambda (rx) (match-token sym rx text pos binds ctx k))]
@@ -105,8 +104,16 @@
   (case kind
     [(rule) (match-seq rules tokens text body pos binds ctx* (finish #f))]
     [(choice)
-     (for ([alt (in-list body)] [i (in-naturals)])
+     (for ([alt (in-list body)] [i (in-naturals)]
+           ;; OPT_SPACE 取空时不能把前面的词与后面的字母数字粘成一个 ("lsl12": GNU as 收,
+           ;; clang 不收; "lsl#12"、"lsl 12" 都收; 评审 1 探测)
+           #:unless (and (eq? rid 'OPT_SPACE) (null? alt) (glued? text pos)))
        (match-seq rules tokens text alt pos binds ctx* (finish i)))]))
+
+(define (glued? text pos)
+  (and (> pos 0) (< pos (string-length text))
+       (char-alphabetic? (string-ref text (sub1 pos)))
+       (let ([c (string-ref text pos)]) (or (char-alphabetic? c) (char-numeric? c)))))
 
 ;; 数值记号记作 (num 值 有符号?) 放在 binds 前部 (外层 display 也会收到);
 ;; b 是 base 前面加了若干项, 取其中的 ((值 . 有符号?) ...), 按出现顺序
@@ -117,11 +124,13 @@
       [(and (pair? (car b)) (eq? (caar b) 'num)) (loop (cdr b) (cons (cons (cadar b) (caddar b)) acc))]
       [else (loop (cdr b) acc)])))
 
-(define integer-rx #px"^-?(?:0[xX][0-9a-fA-F]+|[0-9]+)")
-;; 带小数点或指数的实数 (整数由 integer-rx 读)
-(define fraction-rx #px"^-?[0-9]+(?:\\.[0-9]*(?:[eE][-+]?[0-9]+)?|[eE][-+]?[0-9]+)")
-(define reloc-rx #px"^:[a-zA-Z0-9_]+:[a-zA-Z_.$][a-zA-Z0-9_.$]*")
-(define label-rx #px"^(?:[0-9]+[fb]\\b|[a-zA-Z_.$][a-zA-Z0-9_.$]*)(?:[-+](?:0[xX][0-9a-fA-F]+|[0-9]+))?")
+(define integer-rx #px"^-?(?:0x[0-9a-f]+|0b[01]+|[0-9]+)")
+(define real-rx #px"^-?(?:[0-9]+\\.[0-9]*|[0-9]+)(?:e[-+]?[0-9]+)?")
+;; 符号: 标识符、"带引号的名字" 或数字局部标号的引用 1f/1b (评审 2 F-6: :lo12:1f、1f + 4 两个
+;; 汇编器都收); 可带加数 sym+8、sym - 0x10
+(define symbol-addend-rx "(?:\"[^\"]+\"|[a-z_.$][a-z0-9_.$]*|[0-9]+[fb](?![a-z0-9_.$]))(?:\\s*[-+]\\s*(?:0x[0-9a-f]+|[0-9]+))?")
+(define reloc-rx (pregexp (string-append "^:[a-z0-9_]+:" symbol-addend-rx)))
+(define label-rx (pregexp (string-append "^(?:" symbol-addend-rx ")")))
 
 (define (match-token name rx text pos binds ctx k)
   (define (at rx) (regexp-match rx text pos))
@@ -131,10 +140,9 @@
     [(UInteger SInteger)
      ;; 各种写法都试 (回溯): <label> 处 "1f" 既是整数 1 加 "f" 又是局部标号
      (cond
-       [(at integer-rx)
-        => (lambda (m) (emit (string-length (car m)) (parse-integer (car m))))])
-     (cond
-       [(at fraction-rx) => (lambda (m) (emit (string-length (car m)) (string->number (car m) 10)))])
+       ;; 08、09 一类不是整数字面量 (两个汇编器都拒)
+       [(and (at integer-rx) (parse-gnu-integer (car (at integer-rx))))
+        => (lambda (v) (emit (string-length (car (at integer-rx))) v))])
      (cond
        [(at reloc-rx) => (lambda (m) (emit (string-length (car m)) 'reloc))])
      (cond
@@ -143,10 +151,7 @@
      (void)]
     [(Real)
      (cond
-       [(at integer-rx)
-        => (lambda (m) (emit (string-length (car m)) (parse-integer (car m))))])
-     (cond
-       [(at fraction-rx) => (lambda (m) (emit (string-length (car m)) (string->number (car m) 10)))])
+       [(at real-rx) => (lambda (m) (emit (string-length (car m)) (string->number (car m) 10)))])
      (void)]
     [(SPACE)
      (cond
@@ -158,10 +163,3 @@
      (define m (regexp-match rx text pos))
      (when m (emit (string-length (car m)) #f))]))
 
-(define (parse-integer s)
-  (define neg? (string-prefix? s "-"))
-  (define body (if neg? (substring s 1) s))
-  (define v (if (regexp-match? #rx"^0[xX]" body)
-                (string->number (substring body 2) 16)
-                (string->number body 10)))
-  (if neg? (- v) v))

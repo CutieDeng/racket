@@ -107,6 +107,24 @@
     ;; callee-saved x19 不应被默认 scratch 假设覆盖
     (check-false (intbits-ref defs 19)))
 
+  ;; 评审 2 S-7: 被调方改写集原先另算 "num-regs 去掉 banned 与 preserved", banned (x16/x17
+  ;; 跳板临时、x18 平台) 当成被调方不写; 现在与调用改写集 (abi-unpreserved) 同一个
+  (test-case "按 ABI 推断的被调方改写集里有 banned 的 x16/x17/x18"
+    (define cfg
+      (source->cfg "
+(: function dyn_call2)
+(: label entry)
+  (blr x9)
+  (ret)
+(: end-function)
+"))
+    (define info (hash-ref (infer-all-abis cfg) 'dyn_call2 #f))
+    (check-not-false info)
+    (define defs (inferred-abi-gpr-def (function-abi-info-inferred-abi info)))
+    (for ([n (in-list '(16 17 18))])
+      (check-true (intbits-ref defs n) (format "x~a" n)))
+    (check-false (intbits-ref defs 19)))
+
   (test-case "没有 default-abi 时，未知调用按内建 AAPCS64 保守推断"
     (parameterize ([default-abi-name #f])
       (define cfg

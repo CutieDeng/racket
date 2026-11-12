@@ -1,8 +1,7 @@
 #lang racket
 
-(require "../util/sysreg.rkt")   ; 纯定义 (P2b)
 ;; ============================================================
-;; sysreg.rkt — 具名 AArch64 系统寄存器表(运行时消费端)
+;; syntax/component/sysreg.rkt — 具名 AArch64 系统寄存器表(运行时消费端)
 ;;
 ;; 加载节配置给出的 sysreg-table.rktd(由 gen-sysreg-table.rkt 生成;默认
 ;; data/generated/sysreg-table.rktd,driver/wiring.rkt),首次查询时装载,每个实例一份,
@@ -16,6 +15,7 @@
 ;;
 ;; 软断言:表缺失/为空/格式异常/锚点丢失都响亮失败,指引维护者重跑生成器。
 ;; ============================================================
+(require "../util/sysreg.rkt")   ; 纯定义 (P2b): WHO、norm、retired-sysreg-name?、syntax-sysreg-impl
 (require "../../system/util/config.rkt")
 (provide make-syntax-sysreg-implementation)
 
@@ -23,7 +23,7 @@
 (define (load-sysreg-table table-path)
   (let ([h (make-hash)])
     (unless (file-exists? table-path)
-      (error WHO "缺少 ~a——请运行 syntax/gen-sysreg-table.rkt 生成" table-path))
+      (error WHO "缺少 ~a——请运行 racket driver/gen-sysreg-table.rkt 生成" table-path))
     (with-input-from-file table-path
       (lambda ()
         (let loop ()
@@ -33,7 +33,9 @@
               (unless (and (symbol? (car d)) (= 5 (length (cdr d)))
                            (andmap exact-nonnegative-integer? (cdr d)))
                 (error WHO "sysreg-table.rktd 条目格式异常: ~s(应为 (NAME op0 op1 CRn CRm op2))" d))
-              (hash-set! h (symbol->string (car d)) (cdr d)))
+              ;; 退役的名字不收 (syntax/util/sysreg.rkt retired-sysreg-name?; 评审 3 V-12)
+              (unless (retired-sysreg-name? (car d))
+                (hash-set! h (symbol->string (car d)) (cdr d))))
             (loop)))))
     (when (zero? (hash-count h))
       (error WHO "sysreg-table.rktd 为空——生成器可能失败"))
@@ -45,10 +47,9 @@
 ;; 接口的实现 (docs/system-design.md §2.2; driver/wiring.rkt 组装)
 (define (make-syntax-sysreg-implementation cfg)
   (define table-path (syntax-sysreg-config-table-file cfg))
-  (define table #f)
-  (define (the-table)
-    (unless table (set! table (load-sysreg-table table-path)))
-    table)
+  ;; 第一次查询时装载; delay/sync: 多个线程同时第一次查也只装载一次 (评审 1 R4-2)
+  (define table (delay/sync (load-sysreg-table table-path)))
+  (define (the-table) (force table))
 
   (define (sysreg-name? s)
     (hash-has-key? (the-table) (norm s)))

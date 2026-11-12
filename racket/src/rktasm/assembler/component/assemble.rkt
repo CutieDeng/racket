@@ -10,6 +10,7 @@
 ;; 别的模块经已有参数读取的设置 (abi-config-path、default-abi-name、current-source-comments)
 ;; 在这里按 as-options parameterize 装上。组件 (调度模型等) 来自当前系统 (docs/system-design.md)。
 
+(require (only-in "../../parser/util/local-refs.rkt" current-synthetic-scope))
 (require "../util/options.rkt"
          "../util/diagnostics.rkt"
          "../util/stages.rkt"
@@ -50,9 +51,12 @@
 ;; ============================================================
 
 ;; assemble : (or/c path-string (listof path-string)) 关键字… -> 退出码 (0=成功)
+;; #:options: 其余字段的基础 as-options (默认 default-as-options; 测试给 -g、--sched、
+;; --unknown-instructions 一类没有单独关键字的设置), 下面的关键字在它之上覆盖
 (define (assemble input
+                  #:options         [base default-as-options]
                   #:output          [output #f]
-                  #:input-syntax    [in-syn 'sexp]
+                  #:input-syntax    [in-syn 'auto]   ; .s/.asm 为 gnu, 其余为 sexp (评审 2 V-4)
                   #:asm-syntax      [asm-syn 'gnu]
                   #:elim?           [elim? #f]
                   #:cfi?            [cfi? #f]
@@ -60,7 +64,7 @@
                   #:abi-config      [abi-cfg #f]
                   #:default-abi     [def-abi #f])
   (run-assembler (if (list? input) input (list input))
-                 (struct-copy as-options default-as-options
+                 (struct-copy as-options base
                               [output-file output]
                               [input-syntax in-syn]
                               [asm-syntax asm-syn]
@@ -182,10 +186,14 @@
                       (regalloc-stage-result-module-items regalloc-result)
                       opts))
 
-    (unless (as-options-perf-report? opts)
+    ;; 发射阶段的错误 (参考汇编器都不认识的指令, --unknown-instructions) 打到 stderr, 有错时不写输出
+    (for ([e (in-list (emit-stage-result-errors emit-result))])
+      (eprintf "~a\n" e))
+
+    (unless (or (as-options-perf-report? opts) (pair? (emit-stage-result-errors emit-result)))
       (write-output (emit-stage-result-assembly emit-result) opts))
 
-    (if (pvector-empty? all-errors) 0 1)))
+    (if (and (pvector-empty? all-errors) (null? (emit-stage-result-errors emit-result))) 0 1)))
 
 ;; -v 及以上时打印到 stderr
 (define (verbose opts fmt . args)
@@ -223,9 +231,11 @@
     [(null? input-files) no-input-parse-stage-result]
     [(null? (cdr input-files)) (run-parse-stage (car input-files) opts)]
     [else
+     ;; 第二个起的文件的合成标号加后缀 (parser/util/local-refs.rkt; 评审 3 F-9)
      (merge-parse-stage-results
-      (for/list ([input-file (in-list input-files)])
-        (run-parse-stage input-file opts)))]))
+      (for/list ([input-file (in-list input-files)] [i (in-naturals)])
+        (parameterize ([current-synthetic-scope (if (zero? i) "" (format "_s~a" i))])
+          (run-parse-stage input-file opts))))]))
 
 (define (run-cfg-stage items input-file opts)
   (verbose opts "阶段 2: 构建 CFG\n")
@@ -280,9 +290,9 @@
 
 (define (run-emit-stage results module-items opts)
   (verbose opts "阶段 4: 代码生成\n")
-  (define assembly (emit-text results module-items opts))
+  (define-values (assembly errors) (emit-text results module-items opts))
   (verbose opts "  生成: ~a 字节汇编\n" (string-length assembly))
-  (emit-stage-result assembly '()))
+  (emit-stage-result assembly errors))
 
 ;; ============================================================
 ;; --dump (边算边打印)

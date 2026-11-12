@@ -102,7 +102,38 @@
      (check-true
       (ormap (lambda (msg)
                (regexp-match? #rx"末个 save!/load! 指令应为 load!" msg))
-             (save-load-errors info))))))
+             (save-load-errors info))))
+
+   ;; 评审 2 S-7: save-load 按寄存器堆存取 (.save w19 存 x19, .save d8 存 q8); 原先按种类比,
+   ;; 报 "load! 寄存器 w19 未出现在任何 save! 中"
+   (test-case "save!/load! 按寄存器堆配对: save! x19 d8 与 load! w19 v8 相同"
+     (define info
+       (verify-source
+        "
+(: function f)
+(: label entry)
+  (: save! x19 d8)
+  (mov x19 x0)
+  (: load! w19 v8)
+  (ret)
+(: end-function)
+"))
+     (check-equal? (save-load-errors info) '()))
+
+   (test-case "load! 没保存过的寄存器仍报错"
+     (define info
+       (verify-source
+        "
+(: function f)
+(: label entry)
+  (: save! x19 d8)
+  (: load! x20 d9)
+  (ret)
+(: end-function)
+"))
+     (check-equal? (length (filter (lambda (msg) (regexp-match? #rx"未出现在任何 save!" msg))
+                                   (save-load-errors info)))
+                   2))))
 
 (module+ main
   (void (run-tests save-verify-tests)))

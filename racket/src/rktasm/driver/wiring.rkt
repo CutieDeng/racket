@@ -25,9 +25,9 @@
          (only-in "../pipeline/util/regalloc/abi-config.rkt" load-abi-config)
          "../system/util/system.rkt"
          "../system/util/config.rkt"
-         (only-in "../codegen/component/emit.rkt" make-codegen-emit-implementation)
          (only-in "../grammar/component/store.rkt" make-grammar-store-implementation)
          (only-in "../grammar/component/use-def.rkt" make-grammar-use-def-implementation)
+         (only-in "../grammar/component/reference.rkt" make-grammar-reference-implementation)
          (only-in "../parser/component/frontend.rkt" make-parser-frontend-implementation)
          (only-in "../parser/component/gnu-parser.rkt" make-parser-gnu-parser-implementation)
          (only-in "../parser/component/parser.rkt" make-parser-parser-implementation)
@@ -44,8 +44,7 @@
          (only-in "../syntax/component/extract/loader.rkt" make-syntax-loader-implementation)
          (only-in "../syntax/component/spec.rkt" make-syntax-spec-implementation)
          (only-in "../syntax/component/sysreg.rkt" make-syntax-sysreg-implementation)
-         (only-in "../syntax/component/validator.rkt" make-syntax-validator-implementation)
-         (only-in "../x86/component/spec.rkt" make-x86-spec-implementation))
+         (only-in "../syntax/component/validator.rkt" make-syntax-validator-implementation))
 
 (provide default-config
          config-from-environment
@@ -60,7 +59,6 @@
 
 (define-runtime-path syntax-data-dir "../syntax/data")
 (define-runtime-path semantic-data-dir "../semantic/data")
-(define-runtime-path x86-data-dir "../x86/data")
 (define-runtime-path rktasm-dir "..")
 (define-runtime-path abi-config-file "../config/abi.rktd")
 ;; 调度模型的名字解析为 <sched-model-dir>/<name>.rktd (pipeline/component/sched-model.rkt);
@@ -75,12 +73,13 @@
 (define default-config
   (system-config
    (grammar-store-config (build-path syntax-data-dir "generated" "assembly-grammar.rktd"))
+   (grammar-reference-config (build-path syntax-data-dir "reference-unknown.rktd")
+                             (build-path syntax-data-dir "generated" "encoding-layout.rktd"))
    (syntax-spec-config syntax-data-dir)
    (syntax-sysreg-config (build-path syntax-data-dir "generated" "sysreg-table.rktd"))
    (syntax-validator-config 'mrs
                             (build-path syntax-data-dir "cached" "index-alias-transform.rktd")
-                            (build-path syntax-data-dir "generated" "instruction-spec.rktd")
-                            (build-path syntax-data-dir "custom-aliases.rktd"))
+                            (build-path syntax-data-dir "generated" "instruction-spec.rktd"))
    (semantic-branch-info-config (build-path semantic-data-dir "branch-patterns.rktd"))
    (semantic-use-def-config 'mrs (build-path semantic-data-dir "use-def-patterns.rktd"))
    (pipeline-pipeline-config #t '(virtual-name-format cross-class-naming memory-base-width))
@@ -95,8 +94,7 @@
                              24      ; pressure-limit
                              #t      ; mem-disambiguation?
                              #f      ; debug?
-                             #f)     ; pressure-report?
-   (x86-spec-config x86-data-dir)))
+                             #f)))   ; pressure-report?
 
 ;; ============================================================
 ;; 环境变量 (名字与含义同 9a48587076 时组件里的 getenv)
@@ -230,9 +228,9 @@
   (define sys
     (system
      (hasheq
-      'codegen-emit         (make-codegen-emit-implementation)
       'grammar-store        (make-grammar-store-implementation (system-config-grammar-store cfg))
       'grammar-use-def      (make-grammar-use-def-implementation)
+      'grammar-reference    (make-grammar-reference-implementation (system-config-grammar-reference cfg))
       'parser-frontend      (make-parser-frontend-implementation)
       'parser-gnu-parser    (make-parser-gnu-parser-implementation)
       'parser-parser        (make-parser-parser-implementation)
@@ -249,8 +247,8 @@
       'syntax-loader        (make-syntax-loader-implementation)
       'syntax-spec          (make-syntax-spec-implementation (system-config-syntax-spec cfg))
       'syntax-sysreg        (make-syntax-sysreg-implementation (system-config-syntax-sysreg cfg))
-      'syntax-validator     (make-syntax-validator-implementation (system-config-syntax-validator cfg))
-      'x86-spec             (make-x86-spec-implementation (system-config-x86-spec cfg)))))
+      ;; x86-spec 由 driver/wiring-x86.rkt 装 (x86 入口的系统; 评审 1 R4-2)
+      'syntax-validator     (make-syntax-validator-implementation (system-config-syntax-validator cfg)))))
   (define abi-file (pipeline-abi-config-config-file (system-config-pipeline-abi-config cfg)))
   (define model (pipeline-schedule-config-model (system-config-pipeline-schedule cfg)))
   (define problems

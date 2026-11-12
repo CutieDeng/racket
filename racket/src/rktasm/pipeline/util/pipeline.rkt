@@ -39,15 +39,17 @@
   (abi              ; abi-config - ABI 配置
    spill            ; spill-config - 溢出策略
    max-iters        ; integer - 最大迭代次数
-   debug-level)     ; 0=none, 1=summary, 2=detail, 3=trace
+   debug-level      ; 0=none, 1=summary, 2=detail, 3=trace
+   call-contracts)  ; call-contracts | #f - 被调方契约 (regalloc/call-clobbers.rkt)
   #:transparent)
 
 (define (make-pipeline-config
           #:abi [abi arm64-abi]
           #:spill [spill default-spill-config]
           #:max-iters [max-iters 10]
-          #:debug-level [debug-level 0])
-  (pipeline-config abi spill max-iters debug-level))
+          #:debug-level [debug-level 0]
+          #:call-contracts [call-contracts #f])
+  (pipeline-config abi spill max-iters debug-level call-contracts))
 
 (define default-pipeline-config
   (make-pipeline-config))
@@ -68,14 +70,10 @@
    errors)           ; (listof error) - 分配失败信息
   #:transparent)
 
+;; 调试信息只用它选 u32/u64 类型; 随向量长度变的 (z、p、pn) 记 8 (z 原先记 16、p 落进
+;; else 8, 类型相同)
 (define (debug-ref-byte-size ref)
-  (case (reg-ref-kind ref)
-    [(w s) 4]
-    [(x d) 8]
-    [(b) 1]
-    [(h) 2]
-    [(q v z) 16]
-    [else 8]))
+  (or (register-kind-bytes (reg-ref-kind ref)) 8))
 
 (define (debug-ref-name ref)
   (format "~a.~a" (reg-ref-kind ref) (reg-ref-id ref)))
@@ -99,6 +97,54 @@
           [(list _mode (? ast-reg? formal)) (set-add s (ast-reg-id formal))]
           [_ s]))
       (set)))
+
+;; ------------------------------------------------------------
+;; 以下由 pipeline/component/pipeline.rkt 移来的纯定义 (评审 2 S-5)
+(require (only-in "regalloc/call-clobbers.rkt" make-call-contracts)
+         "regalloc/contract-check.rkt"
+         (only-in racket/string string-join)
+         (only-in "regalloc/abi-infer.rkt" function-abi-info-declared-abi)
+         "regalloc/frame-split.rkt"
+         "regalloc/virtual-saves.rkt")
+(provide collect-debug-reg-views
+         attach-debug-reg-map
+         check-no-undefined-gpr-virtuals
+         compute-spill-cost-map)
+
+(define (collect-debug-reg-views fn)
+  (define seen (make-hash))
+  (define views '())
+  (fn-for-each-block
+   fn
+   (lambda (block)
+     (for ([ins (in-pvector (basic-block-instructions block))])
+       (when (ast-ins? ins)
+         (define use-def (extract-use-def ins))
+         (for ([ref (in-list (append (use-def-flat-defs use-def)
+                                     (use-def-flat-uses use-def)))])
+           (define rid (reg-ref->reg-id ref))
+           (when (reg-id-virtual? rid)
+             (define name (debug-ref-name ref))
+             (define key (list rid name))
+             (unless (hash-ref seen key #f)
+               (hash-set! seen key #t)
+               (set! views
+                     (cons (hash 'reg rid
+                                 'name name
+                                 'byte-size (debug-ref-byte-size ref))
+                           views)))))))))
+  (reverse views))
+
+(define (attach-debug-reg-map fn alloc-result effective-abi iter)
+  (define records (fn-get-info fn 'debug-reg-maps '()))
+  (fn-set-info
+   fn
+   'debug-reg-maps
+   (append records
+           (list (hash 'iteration iter
+                       'allocation alloc-result
+                       'effective-abi effective-abi
+                       'views (collect-debug-reg-views fn))))))
 
 ;; `param-syms`：该函数声明形参(in:/out:)的寄存器符号集，由调用方在 function-params
 ;; 尚存时(cfg 阶段捕获的函数)算好传入——因为到 post-inline 时 callconv 已消费它。
@@ -148,3 +194,40 @@
          run-pipeline-with-abi-info)
 (define-interface pipeline-pipeline
   (run-pipeline-with-abi-info fn config abi-info-map))
+
+;; 计算每个寄存器变量的溢出代价
+;; cost(v) = Σ (每个 use/def 点所在 block 的 10^loop_depth)
+;; 返回 reg-om[reg-id -> number]
+(define (compute-spill-cost-map fn)
+  (define depths (compute-loop-depths fn))
+  (define cost-map (make-hash))
+
+  (for ([kv (in-intmap-pairs (asm-function-blocks fn))])
+    (define bb-id-val (car kv))
+    (define block (cdr kv))
+    (define depth (get-loop-depth depths bb-id-val))
+    (define weight (expt 10 depth))
+
+    (for ([ins (in-pvector (basic-block-instructions block))])
+      (when (ast-ins? ins)
+        (define use-def (extract-use-def ins))
+        ;; 为每个 def 和 use 的寄存器累加代价
+        (for ([ref (in-list (append (use-def-flat-defs use-def)
+                                    (use-def-flat-uses use-def)))])
+          (define rid (reg-ref->reg-id ref))
+          (when (reg-id-virtual? rid)
+            (hash-set! cost-map rid
+                       (+ (hash-ref cost-map rid 0) weight)))))))
+
+  ;; 转换为 reg-om
+  (for/fold ([m reg-om-empty])
+            ([(rid cost) (in-hash cost-map)])
+    (reg-om-set m rid cost)))
+
+;; ------------------------------------------------------------
+;; 以下由 pipeline/component/pipeline.rkt 移来的纯定义 (评审 3 S-5 规则; 合并 v9.3-dev 时)
+(provide run-pipeline)
+
+;; 经当前系统的实现 (run-pipeline-with-abi-info 是接口的转发函数, 测试与基准用)
+(define (run-pipeline fn [config default-pipeline-config])
+  (run-pipeline-with-abi-info fn config #f))

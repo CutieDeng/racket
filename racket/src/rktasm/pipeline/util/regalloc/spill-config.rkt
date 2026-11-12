@@ -1,7 +1,7 @@
 #lang racket
 
 ;; ============================================================
-;; pipeline/regalloc/spill-config.rkt - 溢出策略配置
+;; pipeline/util/regalloc/spill-config.rkt - 溢出策略配置
 ;; ============================================================
 
 (provide

@@ -26,11 +26,20 @@
          racket/runtime-path
          "../parser/component/gnu-writer.rkt"
          "../parser/component/frontend.rkt"
-         "../parser/util/ast.rkt")
+         "../parser/util/ast.rkt"
+         (only-in "../parser/util/parser.rkt" parse-instruction)
+         (only-in "../parser/util/gnu-writer.rkt" ins->text))
 
 ;; ------------------------------------------------------------
 ;; 样例程序: 覆盖全部构造器面
 ;; ------------------------------------------------------------
+
+;; GNU 文本 -> 剥 loc 的 AST 条目
+(define (gnu-text->items text)
+  (define rs (parse-string text #:source 'gnu-writer-test #:syntax 'gnu))
+  (when (parse-results-has-errors? rs)
+    (error 'gnu-text->items "~a" (format-parse-errors-report rs)))
+  (map ast-strip-loc (filter values (map parse-result-instruction (parse-results-filter-ok rs)))))
 
 (define (sample-program)
   (list
@@ -120,6 +129,32 @@
      (has? ".function gw_helper (context gw_field)")
      (has? "  add x.a1, x.a0, x.a0, lsl #2"))
 
+   ;; 评审 1 R3-10: 原先遇到任何下标都报错
+   (test-case "下标: v.x.s[1] 与列表的公共下标 { ... }[1], 回读一致"
+     (define (with-index r i) (struct-copy ast-reg r [index i]))
+     (define text
+       (gnu-program->string
+        (list (fn-begin 'gw_lane #:export? #t #:in (list (rx 'p)))
+              (lbl 'entry)
+              (ins 'ins (with-index (rv 'a "s") 1) (rw 'w))
+              (ins 'mov (rw 'w) (with-index (rv 'a "s") 3))
+              (ins 'ld1 (regs (with-index (rv 'a "s") 2) (with-index (rv 'b "s") 2)) (mem (rx 'p)))
+              (ins 'ret)
+              (fn-end))))
+     (check-true (string-contains? text "  ins v.a.s[1], w.w") text)
+     (check-true (string-contains? text "  mov w.w, v.a.s[3]") text)
+     (check-true (string-contains? text "  ld1 { v.a.s, v.b.s }[2], [x.p]") text))
+
+   ;; 评审 2 V-4: S 表达式输入写成 GNU 文本再按 MRS 校验, 写出器要覆盖寄存器组与重定位
+   ;; (原先两者都报错); 组里选一个 (z0*4@2) 写成那一个 (F-21)
+   (test-case "寄存器组与重定位"
+     ;; ins->text 单条渲染 (gnu-program->string 另做读回自检, z0*4@2 规整成 z2 后读回不同)
+     (define (one form) (ins->text (parse-instruction form) ""))
+     (check-equal? (one '(mov z0*4@2.d z1.d)) "mov z2.d, z1.d")
+     (check-equal? (one '(ld4 z0*4.b p0 (x0))) "ld4 { z0.b - z3.b }, p0, [x0]")
+     (check-equal? (one '(ld1d (z0*2.d) pn8/z (x0))) "ld1d { z0.d - z1.d }, pn8/z, [x0]")
+     (check-equal? (one '(add x0 x0 :lo12:sym)) "add x0, x0, :lo12:sym"))
+
    (test-case "fail-fast: 非虚拟形参"
      (check-exn #rx"must be virtual"
                 (lambda () (fn-begin 'f #:in (list (rx 0))))))
@@ -142,14 +177,54 @@
                   (gnu-program->string
                    (list (ins 'ret #:suffix 'zz))))))
 
+   ;; 评审 2 F-12 时发现: 没有签名的函数原先写成 .function f export (), 读回是空签名
+   ;; (ret 不再读返回寄存器), 只靠读回比对报 "reparse mismatch"
+   (test-case "没有签名的 .asmp.function 写成 .asmp.function, 回读一致"
+     (define items (gnu-text->items ".asmp.function f export\nf:\n  adrp x0, sym\n  add x0, x0, :lo12:sym\n  ret\n.asmp.end_function\n"))
+     (define text (gnu-program->string items))
+     (check-regexp-match #rx"^\\.asmp\\.function f export\n" text))
+
+   ;; 评审 2 F-12: 数字局部标号、.±N 在解析时换成合成标号, 写不回; 原先写出合成名, 读回时报
+   ;; "保留名", 看不出原因
+   (test-case "fail-fast: 合成标号 (数字局部标号、.) 写不回"
+     (for ([body (in-list '("1:\n  b 1b" "adr x0, ."))])
+       (check-exn #rx"合成标号 __asmp_[a-z0-9_]+ 写不回源码"
+                  (lambda ()
+                    (gnu-program->string
+                     (gnu-text->items (format ".asmp.function f export\nf:\n  ~a\n  ret\n.asmp.end_function\n" body))))
+                  body)))
+
+;; 评审 3 F-18: 构造器写法回读失败时原先只报 "reparse mismatch" / "count mismatch" / "bad memory offset"
+   (test-case "构造器: 能写的写对 (adrp 裸标号、mem 标号偏移、寄存器名形状的标号、abi=), 写不回的先报"
+     (define (wrap . body)
+       (append (list (fn-begin 'f #:export? #t #:in (list (rx 'a)) #:out (list (rx 'r))) (lbl 'entry))
+               body (list (ins 'ret) (fn-end))))
+     (check-pred string? (gnu-program->string (wrap (ins 'adrp (rx 0) (lab 'tbl)))))
+     (check-pred string? (gnu-program->string (wrap (ins 'ldr (rx 0) (mem (rx 0) (ast-label 'tbl 'PAGEOFF 0 no-srcloc))))))
+     (define t (gnu-program->string (wrap (ins 'bl (lab 'x0)) (lbl 'b1) (ins 'cbz (rx 'a) (lab 'b1)))))
+     (check-regexp-match #rx"bl \"x0\"" t)
+     (check-regexp-match #rx"cbz [^,]+, \"b1\"" t)
+     (define a (gnu-program->string (list (ast-directive 'function 'h (hash 'export #t 'abi 'aapcs64) no-srcloc)
+                                          (lbl 'h) (ins 'ret) (fn-end))))
+     (check-regexp-match #rx"^\\.asmp\\.function h abi=aapcs64 export\n" a)
+     (check-exn #rx"本函数标号带加数 [(]L1[+]4[)]"
+                (lambda () (gnu-program->string (wrap (lbl 'L1) (ins 'nop) (ins 'b (ast-label 'L1 #f 4 no-srcloc))))))
+     (check-exn #rx"用 ast-name 构造"
+                (lambda () (gnu-program->string (wrap (ins 'mrs (rx 'r) (lab 'tpidr_el0))))))
+     (check-exn #rx"本条位置或数字标号"
+                (lambda () (gnu-program->string (wrap (ins 'b (lab '|.|)))))))
+
    (test-case "语料往返: rktcrypto asm/ 全部 .asm"
      (cond
        [(not corpus-dir)
         (printf "  [skip] 语料目录不存在 (设 RKTCRYPTO_ASM_DIR 启用)\n")]
        [else
         (define files
+          ;; x86/ 下是 Intel 语法 (x86 模块), 不是 GNU AArch64 前端的输入; 原先也收进来,
+          ;; 第一个 x86 文件解析报错, 这个用例一直以 1 个 error 结束 (评审 2 S-6 一类: 掩盖新错)
           (sort (for/list ([f (in-directory corpus-dir)]
-                           #:when (regexp-match? #rx"\\.asm$" (path->string f)))
+                           #:when (regexp-match? #rx"\\.asm$" (path->string f))
+                           #:unless (regexp-match? #rx"/x86/" (path->string f)))
                   f)
                 string<? #:key path->string))
         (check-true (pair? files) "语料目录里应有 .asm 文件")

@@ -1,5 +1,5 @@
 #lang racket/base
-;; parser/unroll.rkt — compile-time loop unrolling for the GNU/.asm frontend.
+;; parser/util/unroll.rkt — compile-time loop unrolling for the GNU/.asm frontend.
 ;;
 ;; A pure line-level source-to-source pass that runs BEFORE gnu-parser, so the
 ;; parser / semantic / regalloc layers never see `.for`. It expands:

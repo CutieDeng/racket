@@ -10,7 +10,7 @@
 (define alias-map (load-alias-map alias-map-file))
 
 ;; ============================================================
-;; syntax/alias.rkt 单元测试
+;; syntax/component/alias.rkt 单元测试
 ;; ============================================================
 
 (define alias-tests

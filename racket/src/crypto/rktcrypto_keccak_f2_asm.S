@@ -178,8 +178,9 @@ Lkeccak_f2_asm$round:
 
 .globl keccak_f2_asm
 .p2align 2
+.type keccak_f2_asm, %function
 keccak_f2_asm:
-Lkeccak_f2_asm$entry:
+.Lkeccak_f2_asm$entry:
     stp x29, x30, [sp, #-144]!
     stp q8, q9, [sp, #16]
     stp q10, q11, [sp, #48]
@@ -212,7 +213,7 @@ Lkeccak_f2_asm$entry:
     ld1 { v22.2d }, [x0], #16
     sub x0, x0, #400
     mov x2, xzr
-Lkeccak_f2_asm$round:
+.Lkeccak_f2_asm$round:
     eor3 v2.16b, v12.16b, v4.16b, v10.16b
     eor3 v2.16b, v2.16b, v8.16b, v6.16b
     eor3 v16.16b, v11.16b, v3.16b, v9.16b
@@ -294,7 +295,7 @@ Lkeccak_f2_asm$round:
     eor v12.16b, v12.16b, v2.16b
     add x2, x2, #8
     cmp x2, #192
-    b.lt Lkeccak_f2_asm$round
+    b.lt .Lkeccak_f2_asm$round
     st1 { v12.2d }, [x0], #16
     st1 { v11.2d }, [x0], #16
     st1 { v25.2d }, [x0], #16
@@ -326,5 +327,6 @@ Lkeccak_f2_asm$round:
     ldp q8, q9, [sp, #16]
     ldp x29, x30, [sp], #144
     ret
+.size keccak_f2_asm, .-keccak_f2_asm
 # endif
 #endif

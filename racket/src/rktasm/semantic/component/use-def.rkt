@@ -1,9 +1,7 @@
 #lang racket
 
-(require "../util/use-def.rkt")   ; 纯定义 (P2b)
-
 ;; ============================================================
-;; semantic/use-def.rkt - 指令 Use/Def 语义分析
+;; semantic/component/use-def.rkt - 指令 Use/Def 语义分析
 ;; ============================================================
 ;;
 ;; 分析指令的寄存器使用模式：
@@ -15,6 +13,7 @@
 ;; 数据来源: semantic/data/use-def-patterns.rktd
 ;; 由 driver/gen-use-def.rkt 从 instruction-spec.rktd 的约束字段名生成 (含手工修正, 见该文件头)
 
+(require "../util/use-def.rkt")   ; 纯定义 (P2b)
 (require "../../parser/util/ast.rkt"
          "../../grammar/util/use-def.rkt"
          "../../system/util/config.rkt")
@@ -89,41 +88,25 @@
   (define (lookup-use-def-pattern mnem)
     (hash-ref (get-use-def-db) mnem #f))
 
+  ;; 位置上的引用按角色来源 (节配置的 mode) 求出, 再补上编码之外的寄存器: 寄存器组 (LD64B 等的
+  ;; Xt..Xt+7) 与隐式寄存器 (LR、X16/X17 ...; semantic/util/use-def.rkt complete-use-def)。
+  ;; extract-use-def/mrs 在 util (按编码的角色, 内存操作数按寻址模式)
   (define (extract-use-def ins)
-    (add-64-byte-transfer-registers
-     (case mode
-       [(legacy) (extract-use-def/legacy ins)]
-       [else
-        (define mrs (extract-use-def/mrs ins))
-        (cond
-          [(not mrs) (extract-use-def/legacy ins)]
-          [else
-           (when (eq? mode 'compare)
-             (define legacy (extract-use-def/legacy ins))
-             (unless (equal? (map operand-ref-role (use-def-result-operands legacy))
-                             (map operand-ref-role (use-def-result-operands mrs)))
-               (report-use-def-disagreement ins legacy mrs)))
-           mrs])])))
+    (complete-use-def ins (extract-use-def/explicit ins)))
 
-  ;; 寄存器与寄存器列表操作数按编码的角色; 内存操作数按寻址模式 (前/后变址的基址
-  ;; 读且写); 不含寄存器的操作数为 use
-  (define (extract-use-def/mrs ins)
-    (match ins
-      [(ast-ins mnem _ operands _)
-       (define roles (instruction-roles/cached ins))
-       (and roles
-            (use-def-result
-             mnem
-             (for/list ([op (in-list operands)] [i (in-naturals)] [role (in-list roles)])
-               (cond
-                 [(ast-mem? op)
-                  (define mode (ast-mem-index-mode op))
-                  (define base-role (if (memq mode '(pre post)) 'def+use 'use))
-                  (operand-ref i base-role (extract-regs-from-memory op base-role) #f)]
-                 [else
-                  (define r (or role 'use))
-                  (make-operand-ref i r (extract-regs-from-operand op r) op)]))))]
-      [_ #f]))
+  (define (extract-use-def/explicit ins)
+    (case mode
+      [(legacy) (extract-use-def/legacy ins)]
+      [else
+       (define mrs (extract-use-def/mrs ins))
+       (cond
+         [(not mrs) (extract-use-def/legacy ins)]
+         [else
+          (when (eq? mode 'compare)
+            (define legacy (extract-use-def/legacy ins))
+            (unless (equal? (positional-roles ins legacy) (positional-roles ins mrs))
+              (report-use-def-disagreement ins legacy mrs)))
+          mrs])]))
 
   (define (extract-use-def/legacy ins)
     (match ins

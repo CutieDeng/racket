@@ -7,7 +7,7 @@
          "../syntax/util/operand-type.rkt")
 
 ;; ============================================================
-;; syntax/operand-type.rkt 单元测试
+;; syntax/util/operand-type.rkt 单元测试
 ;; ============================================================
 
 (define operand-type-tests
@@ -283,27 +283,27 @@
                     'immediate))
 
     (test-case "标签"
-      (check-equal? (classify-ast-operand (ast-label "loop" #f no-srcloc))
+      (check-equal? (classify-ast-operand (ast-label "loop" #f 0 no-srcloc))
                     'label))
 
     (test-case "系统寄存器标签（具名）"
-      (check-equal? (classify-ast-operand (ast-label 'DAIF #f no-srcloc))
+      (check-equal? (classify-ast-operand (ast-label 'DAIF #f 0 no-srcloc))
                     'system-reg)
-      (check-equal? (classify-ast-operand (ast-label 'CurrentEL #f no-srcloc))
+      (check-equal? (classify-ast-operand (ast-label 'CurrentEL #f 0 no-srcloc))
                     'system-reg)
-      (check-equal? (classify-ast-operand (ast-label 'TPIDR_EL0 #f no-srcloc))
+      (check-equal? (classify-ast-operand (ast-label 'TPIDR_EL0 #f 0 no-srcloc))
                     'system-reg))
 
     (test-case "系统寄存器标签（编码式）"
-      (check-equal? (classify-ast-operand (ast-label 'S3_3_C14_C0_2 #f no-srcloc))
+      (check-equal? (classify-ast-operand (ast-label 'S3_3_C14_C0_2 #f 0 no-srcloc))
                     'system-reg))
 
     (test-case "系统寄存器标签（名称模式）"
-      (check-equal? (classify-ast-operand (ast-label 'DBGBVR<m>_EL1 #f no-srcloc))
+      (check-equal? (classify-ast-operand (ast-label 'DBGBVR<m>_EL1 #f 0 no-srcloc))
                     'system-reg)
-      (check-equal? (classify-ast-operand (ast-label 'TRCACATR<m> #f no-srcloc))
+      (check-equal? (classify-ast-operand (ast-label 'TRCACATR<m> #f 0 no-srcloc))
                     'system-reg)
-      (check-equal? (classify-ast-operand (ast-label 'S3_<op1>_C<Cn>_C<Cm>_<op2> #f no-srcloc))
+      (check-equal? (classify-ast-operand (ast-label 'S3_<op1>_C<Cn>_C<Cm>_<op2> #f 0 no-srcloc))
                     'system-reg))
 
     (test-case "移位 → keyword"

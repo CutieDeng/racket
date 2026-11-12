@@ -1,9 +1,7 @@
 #lang racket
 
-(require "../util/alias.rkt")   ; 纯定义 (P2b)
-
 ;; ============================================================
-;; syntax/alias.rkt - 指令别名处理
+;; syntax/component/alias.rkt - 指令别名处理
 ;; ============================================================
 ;;
 ;; 处理 ARM64 汇编器别名 (如 mov, cmp, tst 等)
@@ -13,6 +11,8 @@
 ;;   mov Xd, #imm  → movz/movn Xd, #imm
 ;;   cmp Xn, Xm    → subs xzr, Xn, Xm
 ;;   tst Xn, Xm    → ands xzr, Xn, Xm
+
+(require "../util/alias.rkt")   ; 纯定义 (P2b)
 
 (provide
   ;; 数据库 (文件由调用方给: syntax/data/alias-map.rktd, driver/wiring.rkt 的 syntax-data-dir)
@@ -58,10 +58,3 @@
 ;; 查询接口
 ;; ============================================================
 
-;; 检查是否为别名 (alias-map: load-alias-map 的结果, 下同)
-(define (alias? alias-map mnem)
-  (hash-has-key? alias-map mnem))
-
-;; 获取别名的目标指令列表
-(define (get-alias-targets alias-map mnem)
-  (hash-ref alias-map mnem '()))

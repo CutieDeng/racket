@@ -1,7 +1,7 @@
 #lang racket
 
 ;; ============================================================
-;; pipeline/regalloc/remat-split.rkt - 重物化·重载拆分 (预分配 pass)
+;; pipeline/util/regalloc/remat-split.rkt - 重物化·重载拆分 (预分配 pass)
 ;; ============================================================
 ;;
 ;; 把"在顶部一次性从不变地址装载、随后跨多个调用保持存活"的值
@@ -13,14 +13,22 @@
 ;; 策略。对 P-256 point-double：X,Y,Z 从 [in_ptr] 重读，取代跨 7 个域乘
 ;; 调用的寄存器驻留 (后者只会导致 spill store + reload)。
 ;;
-;; 安全条件 (总是正确)：
+;; 安全条件：
 ;;   - 候选 v 恰好一个 def，且 def 是 `ldr v,[base,#imm]` (无回写)；
 ;;   - base 在整个函数中从不被定义 (函数输入指针，值不变)；
+;;   - 装载之后、每个使用之前的任何路径上都不写内存 (memory-stable?; 评审 2 U-9/R-13:
+;;     原先不查, ldr x.v, [x.p]; str x.z, [x.p]; bl g; str x.v, ... 重载读到新值)。写内存
+;;     的判定见 semantic/util/memory-effects.rkt: store、.save、系统调用, 调用按被调方摘要
+;;     (call-contracts 的 memory-writes; 外部与间接调用算写);
 ;;   - v 跨至少一个调用存活 (否则拆分只是徒增指令)。
 
 (require "../../../parser/util/ast.rkt"
          "../../../semantic/util/control-flow.rkt"
+         "../../../semantic/util/prefix.rkt"
          "../../../semantic/util/use-def.rkt"
+         (only-in "../../../semantic/util/branch-info.rkt" call-instruction?)
+         (only-in "../../../semantic/util/memory-effects.rkt" statement-may-write-memory?)
+         (only-in "call-clobbers.rkt" call-contracts-callee-writes?)
          "types.rkt"
          "liveness.rkt"
          racket/pvector
@@ -32,15 +40,8 @@
 ;; ast-reg -> 虚拟 reg-id；非虚拟/非寄存器/sp/zr 返回 #f
 (define (areg->reg-id r)
   (and (ast-reg? r)
-       (let* ([kind (ast-reg-kind r)]
-              [id (ast-reg-id r)]
-              [class (case kind
-                       [(x w) 'gpr]
-                       [(z v d s h b q) 'fpr]
-                       [(p pn) 'predicate]
-                       [else 'gpr])])
-         (and (symbol? id) (not (memq id '(sp zr)))
-              (reg-id class (canonical-width class) id #t)))))
+       (let ([rid (ast-reg->reg-id r)])
+         (and (reg-id-virtual? rid) rid))))
 
 ;; 跨调用存活的虚拟寄存器集合 (reg-om[reg-id -> #t])
 (define (regs-live-across-call fn liveness)
@@ -55,10 +56,10 @@
       (for/fold ([live live0])
                 ([i (in-range (sub1 n) -1 -1)])
         (define ins (pvector-ref instrs i))
+        (define ud (regalloc-stmt-use-def ins liveness))
         (cond
-          [(ast-ins? ins)
-           (define ud (extract-use-def ins))
-           (when (memq (ast-ins-mnemonic ins) '(bl blr))
+          [ud
+           (when (call-instruction? ins)
              (for ([idx (in-intbits live)])
                (define r (pvector-ref index-reg idx))
                (when (reg-id-virtual? r)
@@ -109,25 +110,66 @@
                  (cons (ast-reg-kind dst) mem))]
            [_ #f])))
   ;; 候选来源：跨调用存活的虚拟 gpr
+  (define contracts (fn-get-info fn 'call-contracts #f))
+  (define (callee-writes? name) (call-contracts-callee-writes? contracts name))
   (define recipe (make-hash))       ; v -> (cons kind mem)
   (define remove-def (make-hasheq)) ; def 指令 -> #t
   (for ([kv (in-reg-om across)])
     (define v (car kv))
     (when (and (reg-id-virtual? v) (eq? (reg-id-class v) 'gpr))
       (define r (invariant-load-recipe v))
-      (when r
+      (when (and r (memory-stable? fn (hash-ref def-ins-of v) v callee-writes?))
         (hash-set! recipe v r)
         (hash-set! remove-def (hash-ref def-ins-of v) #t))))
   (if (zero? (hash-count recipe))
       fn
       (transform-fn fn recipe remove-def)))
 
+;; 装载 def-ins (定义 v) 之后、v 的每个使用之前, 任何路径上都不写内存。前向数据流, 每块
+;; 入口状态: 'out (还没经过装载)、'clean、'dirty (经过装载之后写过内存); 汇合取最坏。
+;; 循环里重新经过装载回到 'clean (原程序在那里重新装载)
+(define (memory-stable? fn def-ins v callee-writes?)
+  (define (join a b)
+    (cond [(or (eq? a 'dirty) (eq? b 'dirty)) 'dirty]
+          [(or (eq? a 'clean) (eq? b 'clean)) 'clean]
+          [else 'out]))
+  (define (step state st)
+    (cond
+      [(eq? st def-ins) 'clean]
+      [(and (not (eq? state 'out)) (statement-may-write-memory? st callee-writes?)) 'dirty]
+      [else state]))
+  (define (block-out in block)
+    (for/fold ([s in]) ([st (in-pvector (basic-block-instructions block))]) (step s st)))
+  (define blocks (for/list ([kv (in-intmap-pairs (asm-function-blocks fn))]) (cdr kv)))
+  (define in-states
+    (let loop ([ins (for/hash ([b (in-list blocks)]) (values (bb-id-val (basic-block-id b)) 'out))])
+      (define outs (for/hash ([b (in-list blocks)])
+                     (values (bb-id-val (basic-block-id b)) (block-out (hash-ref ins (bb-id-val (basic-block-id b))) b))))
+      (define next
+        (for/hash ([b (in-list blocks)])
+          (define preds (fn-predecessors fn (basic-block-id b)))
+          (values (bb-id-val (basic-block-id b))
+                  (for/fold ([s 'out]) ([p (in-list preds)] #:when p)
+                    (join s (hash-ref outs (if (bb-id? p) (bb-id-val p) p) 'out))))))
+      (if (equal? next ins) ins (loop next))))
+  (define (uses-v? st)
+    (and (ast-ins? st)
+         (for/or ([u (in-list (use-def-flat-uses (extract-use-def st)))])
+           (equal? (reg-ref->reg-id u) v))))
+  (for/and ([b (in-list blocks)])
+    (let loop ([s (hash-ref in-states (bb-id-val (basic-block-id b)))]
+               [sts (pvector->list (basic-block-instructions b))])
+      (cond
+        [(null? sts) #t]
+        [(and (eq? s 'dirty) (uses-v? (car sts))) #f]
+        [else (loop (step s (car sts)) (cdr sts))]))))
+
 (define (transform-fn fn recipe remove-def)
   (define counter (box 0))
   (define (fresh-sym v)
     (define k (unbox counter))
     (set-box! counter (add1 k))
-    (string->symbol (format "~a$rs~a" (reg-id-id v) k)))
+    (derived-reg-name (reg-id-id v) "rs" k))
   (define new-blocks
     (for/fold ([blocks (asm-function-blocks fn)])
               ([kv (in-intmap-pairs (asm-function-blocks fn))])
@@ -137,12 +179,17 @@
                        (transform-block block recipe remove-def fresh-sym))))
   (struct-copy asm-function fn [blocks new-blocks]))
 
+;; 前缀 (movprfx、MOPS 序言/主体) 与下一条之间不插重载 (评审 2 U-7、U-14): 前缀先留着 (held,
+;; 逆序; MOPS 三条连成链), 下一条的重载插在它们前面
 (define (transform-block block recipe remove-def fresh-sym)
-  (define new-instrs
-    (for/fold ([acc (pvector-empty)])
+  (define-values (new-instrs held)
+    (for/fold ([acc (pvector-empty)] [held '()])
               ([ins (in-pvector (basic-block-instructions block))])
+      (define (emit a x) (pvector-cons-right a x))
+      (define (flush a) (for/fold ([a a]) ([h (in-list (reverse held))]) (emit a h)))
       (cond
-        [(hash-ref remove-def ins #f) acc]   ; 删除原始一次性装载
+        [(hash-ref remove-def ins #f) (values acc held)]   ; 删除原始一次性装载
+        [(prefix-instruction? ins) (values acc (cons ins held))]
         [(ast-ins? ins)
          (define ud (extract-use-def ins))
          (define used-cands
@@ -151,7 +198,7 @@
                        #:when (hash-ref recipe (reg-ref->reg-id u) #f))
               (reg-ref->reg-id u))))
          (cond
-           [(null? used-cands) (pvector-cons-right acc ins)]
+           [(null? used-cands) (values (emit (flush acc) ins) '())]
            [else
             (define sym-map (make-hash))  ; 旧符号 -> 新符号
             (define acc1
@@ -166,9 +213,10 @@
                            (list (ast-reg kind nsym #f #f #f #f (ast-srcloc ins))
                                  mem)
                            (ast-srcloc ins)))))
-            (pvector-cons-right acc1 (subst-ins-ids ins sym-map))])]
-        [else (pvector-cons-right acc ins)])))
-  (struct-copy basic-block block [instructions new-instrs]))
+            (values (emit (flush acc1) (subst-ins-ids ins sym-map)) '())])]
+        [else (values (emit (flush acc) ins) '())])))
+  (struct-copy basic-block block
+               [instructions (for/fold ([a new-instrs]) ([h (in-list (reverse held))]) (pvector-cons-right a h))]))
 
 ;; 把指令中 id 属于 sym-map 的 ast-reg 替换为新符号 (仅使用位置；
 ;; 候选的唯一 def 已删除，故其余出现都是使用)

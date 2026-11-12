@@ -1,11 +1,11 @@
 #lang racket/base
 
-(require "../util/spec.rkt")   ; 纯定义 (P2b)
 ;; x86-64 instruction specification backed by the XED-derived table
 ;; (xed-x86.rktd in the data directory of the section config, default x86/data,
 ;; produced by xed-convert.rkt; loaded on first use, one per instance). Provides form lookup,
 ;; operand matching for Intel-syntax operand lists, and use/def extraction
 ;; (explicit operands, implicit operands, EFLAGS).
+(require "../util/spec.rkt")
 (require racket/list racket/string racket/match
          "../../system/util/config.rkt")
 ;; match-form, spec-forms: forwarders of the interface (x86/util/spec.rkt)

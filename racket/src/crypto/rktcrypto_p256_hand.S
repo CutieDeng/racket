@@ -768,8 +768,9 @@ Lmont_sqrn_p256$sqloop:
 
 
 .p2align 2
+.type p256_mul, %function
 p256_mul:
-Lp256_mul$entry:
+.Lp256_mul$entry:
     ldr x12, [x2, #8]
     ldr x11, [x2, #16]
     ldr x17, [x2, #24]
@@ -893,10 +894,12 @@ Lp256_mul$entry:
     stp x14, x15, [x0]
     stp x16, x17, [x0, #16]
     ret
+.size p256_mul, .-p256_mul
 
 .p2align 2
+.type p256_sqr, %function
 p256_sqr:
-Lp256_sqr$entry:
+.Lp256_sqr$entry:
     mul x15, x5, x4
     umulh x11, x5, x4
     mul x16, x6, x4
@@ -994,10 +997,12 @@ Lp256_sqr$entry:
     stp x14, x15, [x0]
     stp x16, x17, [x0, #16]
     ret
+.size p256_sqr, .-p256_sqr
 
 .p2align 2
+.type p256_add, %function
 p256_add:
-Lp256_add$entry:
+.Lp256_add$entry:
     adds x14, x14, x8
     adcs x15, x15, x9
     adcs x16, x16, x10
@@ -1023,10 +1028,12 @@ Lp256_add$entry:
     str x16, [x0, #16]
     str x17, [x0, #24]
     ret
+.size p256_add, .-p256_add
 
 .p2align 2
+.type p256_sub_from, %function
 p256_sub_from:
-Lp256_sub_from$entry:
+.Lp256_sub_from$entry:
     ldr x10, [x2, #0]
     ldr x9, [x2, #8]
     ldr x8, [x2, #16]
@@ -1054,10 +1061,12 @@ Lp256_sub_from$entry:
     str x16, [x0, #16]
     str x17, [x0, #24]
     ret
+.size p256_sub_from, .-p256_sub_from
 
 .p2align 2
+.type p256_sub_morf, %function
 p256_sub_morf:
-Lp256_sub_morf$entry:
+.Lp256_sub_morf$entry:
     ldr x10, [x2, #0]
     ldr x9, [x2, #8]
     ldr x8, [x2, #16]
@@ -1085,10 +1094,12 @@ Lp256_sub_morf$entry:
     str x16, [x0, #16]
     str x17, [x0, #24]
     ret
+.size p256_sub_morf, .-p256_sub_morf
 
 .p2align 2
+.type p256_div2, %function
 p256_div2:
-Lp256_div2$entry:
+.Lp256_div2$entry:
     and x9, x14, #1
     neg x9, x9
     movn x8, #0
@@ -1114,11 +1125,13 @@ Lp256_div2$entry:
     str x16, [x0, #16]
     str x17, [x0, #24]
     ret
+.size p256_div2, .-p256_div2
 
 .globl jac_double_hw
 .p2align 2
+.type jac_double_hw, %function
 jac_double_hw:
-Ljac_double_hw$entry:
+.Ljac_double_hw$entry:
     stp x29, x30, [sp, #-32]!
     stp x21, x22, [sp, #16]
     sub sp, sp, #128
@@ -1229,11 +1242,13 @@ Ljac_double_hw$entry:
     ldp x21, x22, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
+.size jac_double_hw, .-jac_double_hw
 
 .globl mixed_add_hw
 .p2align 2
+.type mixed_add_hw, %function
 mixed_add_hw:
-Lmixed_add_hw$entry:
+.Lmixed_add_hw$entry:
     stp x29, x30, [sp, #-48]!
     stp x19, x21, [sp, #16]
     str x22, [sp, #32]
@@ -1246,7 +1261,7 @@ Lmixed_add_hw$entry:
     orr x8, x8, x9
     orr x10, x10, x11
     orr x8, x8, x10
-    cbnz x8, Lmixed_add_hw$Lma_main
+    cbnz x8, .Lmixed_add_hw$Lma_main
     ldp x8, x9, [x19, #0]
     stp x8, x9, [x21, #0]
     ldp x8, x9, [x19, #16]
@@ -1259,13 +1274,13 @@ Lmixed_add_hw$entry:
     stp x8, x9, [x21, #64]
     ldp x8, x9, [x19, #80]
     stp x8, x9, [x21, #80]
-Lmixed_add_hw$Lma_epi:
+.Lmixed_add_hw$Lma_epi:
     add sp, sp, #352
     ldp x21, x22, [sp, #24]
     ldr x19, [sp, #16]
     ldp x29, x30, [sp], #48
     ret
-Lmixed_add_hw$Lma_main:
+.Lmixed_add_hw$Lma_main:
     ldp x4, x5, [x22, #64]
     ldp x6, x7, [x22, #80]
     add x0, sp, #0
@@ -1304,13 +1319,13 @@ Lmixed_add_hw$Lma_main:
     orr x10, x10, x11
     orr x12, x12, x13
     orr x10, x10, x12    // H != 0 ?
-    cbnz x10, Lmixed_add_hw$Lma_cont
-    cbnz x8, Lmixed_add_hw$Lma_inf
+    cbnz x10, .Lmixed_add_hw$Lma_cont
+    cbnz x8, .Lmixed_add_hw$Lma_inf
     mov x0, x21
     mov x1, x22
     bl jac_double_hw
-    b Lmixed_add_hw$Lma_epi
-Lmixed_add_hw$Lma_inf:
+    b .Lmixed_add_hw$Lma_epi
+.Lmixed_add_hw$Lma_inf:
     mov x8, #1
     stp x8, xzr, [x21, #0]
     stp xzr, xzr, [x21, #16]
@@ -1318,8 +1333,8 @@ Lmixed_add_hw$Lma_inf:
     stp xzr, xzr, [x21, #48]
     stp xzr, xzr, [x21, #64]
     stp xzr, xzr, [x21, #80]
-    b Lmixed_add_hw$Lma_epi
-Lmixed_add_hw$Lma_cont:
+    b .Lmixed_add_hw$Lma_epi
+.Lmixed_add_hw$Lma_cont:
     add x0, sp, #160
     bl p256_sqr
     mov x4, x14
@@ -1379,18 +1394,20 @@ Lmixed_add_hw$Lma_cont:
     ldp x10, x11, [sp, #272]
     stp x8, x9, [x21, #0]
     stp x10, x11, [x21, #16]
-    b Lmixed_add_hw$Lma_epi
+    b .Lmixed_add_hw$Lma_epi
+.size mixed_add_hw, .-mixed_add_hw
 
 .globl mont_sqrn_p256
 .p2align 2
+.type mont_sqrn_p256, %function
 mont_sqrn_p256:
-Lmont_sqrn_p256$entry:
+.Lmont_sqrn_p256$entry:
     ldr x4, [x1, #0]
     ldr x5, [x1, #8]
     ldr x6, [x1, #16]
     ldr x7, [x1, #24]
     mov x13, x2
-Lmont_sqrn_p256$sqloop:
+.Lmont_sqrn_p256$sqloop:
     mul x15, x5, x4
     umulh x11, x5, x4
     mul x16, x6, x4
@@ -1486,9 +1503,10 @@ Lmont_sqrn_p256$sqloop:
     csel x6, x16, x10, LO
     csel x7, x17, x9, LO
     subs x13, x13, #1
-    b.ne Lmont_sqrn_p256$sqloop
+    b.ne .Lmont_sqrn_p256$sqloop
     stp x4, x5, [x0]
     stp x6, x7, [x0, #16]
     ret
+.size mont_sqrn_p256, .-mont_sqrn_p256
 # endif
 #endif

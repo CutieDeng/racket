@@ -1,5 +1,5 @@
 ;; 别名转换索引: (alias-mnem class sig) -> (target-mnem . transform)
-;; 生成命令: racket syntax/gen-cached.rkt
+;; 生成命令: racket driver/gen-cached.rkt
 
 ((sbfx c4 (gpr-64 gpr-64 immediate immediate)) (sbfm bitfield))
 ((asr c3 (gpr-64 gpr-64 immediate)) (sbfm bitfield))

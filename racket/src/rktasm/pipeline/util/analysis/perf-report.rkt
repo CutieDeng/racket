@@ -1,7 +1,7 @@
 #lang racket
 
 ;; ============================================================
-;; pipeline/analysis/perf-report.rkt - 性能分析报告
+;; pipeline/util/analysis/perf-report.rkt - 性能分析报告
 ;; ============================================================
 ;;
 ;; 编译后输出分析报告：
@@ -79,7 +79,7 @@
 
         (define extra-mem-insns (* use-count 2))
 
-        (define reg-name (format-reg-id* reg))
+        (define reg-name (format-reg-id reg))
         (if (> max-depth 0)
             (fn-emit! (format "  \u26A0 变量 ~a 在循环 (深度 ~a) 中被溢出，估计额外 ~a 条内存指令"
                               reg-name max-depth extra-mem-insns))
@@ -136,8 +136,3 @@
 ;; 需要从 pipeline-result 获取信息
 (require "../pipeline.rkt")
 
-(define (format-reg-id* r)
-  (define prefix (case (reg-id-class r) [(gpr) "x"] [(fpr) "v"] [(predicate) "p"] [else "?"]))
-  (if (reg-id-virtual? r)
-      (format "~a.~a" prefix (reg-id-id r))
-      (format "~a~a" prefix (reg-id-id r))))

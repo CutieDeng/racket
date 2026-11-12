@@ -1,5 +1,6 @@
 #lang racket
 (require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
+(require "support/native.rkt")   ; 本机测试的共用辅助 (评审 3 S-10)
 
 (require rackunit
          rackunit/text-ui
@@ -42,18 +43,16 @@
        (error 'assemble-text "rc ~a: ~a" code (get-output-string msgs)))
      (file->string out))))
 
-(define (native-macos-aarch64?)
-  (and (eq? (system-type 'os) 'macosx)
-       (eq? (system-type 'arch) 'aarch64)
-       (find-executable-path "clang")))
+(define (native-with-clang?)
+  (and (native-macos-aarch64?) (find-executable-path "clang")))
 
 ;; 汇编 sources (GNU 语法) 与 extra-asm (现成的 Apple 汇编), 与 C 驱动程序链接并运行;
 ;; 驱动程序以退出码 0 表示与参考实现全部一致
 (define (run-native-case sources c-source #:extra-asm [extra-asm '()])
   (define asm-texts (map assemble-text sources))
   (cond
-    [(not (native-macos-aarch64?))
-     (printf "skip native spill test on ~a/~a\n" (system-type 'os) (system-type 'arch))]
+    [(not (native-with-clang?))
+     (printf "skip native rewriter test on ~a/~a\n" (system-type 'os) (system-type 'arch))]
     [else
      (call-with-temp-dir
       (lambda (dir)
@@ -126,14 +125,14 @@ int main(void) {
 C
   )
 
-;; 30 个 GPR 值 + acc: GPR 溢出。prefix 在这些值之前执行, init 给 acc 初值
-(define (gpr-press-body prefix init)
+;; 30 个 GPR 值 + acc: GPR 溢出。prefix 在这些值之前执行, init 给 acc 初值; 结果放 result
+(define (gpr-press-body prefix init #:result [result "x0"])
   (list prefix
         (rng 30 (lambda (i) (format "  add x.v~a, x0, #~a" i (add1 i))))
         (rng 30 (lambda (i) (format "  eor x.v~a, x.v~a, x1" i i)))
         init
         (rng 30 (lambda (i) (format "  add x.acc, x.acc, x.v~a" i)))
-        "  mov x0, x.acc"))
+        (format "  mov ~a, x.acc" result)))
 
 ;; acc = init + Σ (a+i+1) ^ b
 (define (gpr-press-c name init-expr)
@@ -161,14 +160,15 @@ C
 (define x16live-source
   (framed "x16live" "aapcs64" (gpr-press-body "  add x16, x1, #99" "  mov x.acc, x16")))
 
-;; omul ABI 允许分配 x16/x17 (config/abi.rktd); 经 C ABI 的包装函数调用
+;; omul ABI 允许分配 x16/x17、x0 不变 (config/abi.rktd), 结果放返回寄存器 x14; 经 C ABI 的
+;; 包装函数调用
 (define omul-source
   (lines ".text"
          ".asmp.function press abi=omul export"
          "press:"
          "  .save all"
          "  mov x29, sp"
-         (gpr-press-body '() "  mov x.acc, #0")
+         (gpr-press-body '() "  mov x.acc, #0" #:result "x14")
          "  .restore all"
          "  ret"
          ".asmp.end_function"))
@@ -182,6 +182,7 @@ _wrap:
     mov x29, sp
     stp x19, x20, [sp, #16]
     bl _press
+    mov x0, x14
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
@@ -527,11 +528,11 @@ C
      (run-native-case (list neon-source) neon-c))
 
    (test-case "无帧指针且跨调用: 报错而非放进会被被调方改写的 FPR"
-     (check-exn #rx"函数 cr: 没有帧指针, x\\.[ab] 溢出到 FPR 后"
+     (check-exn #rx"函数 cr 需要 spill 2 个 GPR 寄存器:\n  - 没有建立栈帧"
                 (lambda () (assemble-text call-without-frame-source))))
 
    (test-case "无帧指针的 FPR 溢出: 报错"
-     (check-exn #rx"函数 fnoframe: 没有帧指针, FPR v\\.f[0-9]+ 无处溢出"
+     (check-exn #rx"函数 fnoframe 的 [0-9]+ 个 FPR 值需要溢出, 须先建立帧"
                 (lambda () (assemble-text fpr-without-frame-source))))
 
    (test-case "madd 的三个源都溢出"
@@ -562,7 +563,7 @@ C
      (run-native-case (list cas-loop-source) cas-loop-c))
 
    (test-case "LL/SC 窗口里同时要用的值放不下: 报错"
-     (check-exn #rx"函数 llsc: x\\.[a-z0-9]+ 无法分配寄存器 \\(溢出代价无穷\\), 它在独占窗口内被引用"
+     (check-exn #rx"函数 llsc: 寄存器不够, [a-z0-9]+ 要溢出, 但它在独占窗口内被引用"
                 (lambda () (assemble-text llsc-pressure-source))))))
 
 (module+ main

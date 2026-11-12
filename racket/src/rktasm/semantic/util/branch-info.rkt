@@ -6,8 +6,7 @@
 (require "../../parser/util/ast.rkt")
 
 (provide (struct-out branch-info)
-         (struct-out target-info)
-         return)
+         (struct-out target-info))
 
 
 ;; ============================================================
@@ -21,7 +20,7 @@
    target-type     ; 'direct | 'indirect
    is-call?        ; boolean - 是否保存返回地址
    is-return?      ; boolean - 是否为返回指令
-   condition-src)  ; #f | 'suffix | 'register | 'bit
+   condition-src)  ; #f | 'suffix | 'register | 'bit | 'compare
   #:transparent)
 
 ;; 分支目标信息
@@ -29,13 +28,6 @@
   (kind            ; 'label | 'register
    value)          ; symbol | ast-reg
   #:transparent)
-
-;; ============================================================
-;; 返回语法支持
-;; ============================================================
-
-(define-syntax-rule (return v)
-  (begin v))
 
 ;; ------------------------------------------------------------
 ;; 接口 (docs/system-design.md §2): semantic/component/branch-info.rkt 实现, driver/wiring.rkt 装进系统
@@ -47,7 +39,9 @@
          conditional-branch?
          extract-branch-target
          return-instruction?
-         unconditional-branch?)
+         unconditional-branch?
+         indirect-jump?
+         tail-call-target)
 (define-interface semantic-branch-info
   (branch-instruction? ins)
   (call-instruction? ins)
@@ -55,3 +49,25 @@
   (extract-branch-target ins)
   (return-instruction? ins)
   (unconditional-branch? ins))
+
+;; 间接跳转 (不是调用、不是返回): br、braa ... 的尾调用。按分支表 (branch-patterns.rktd) 判,
+;; 活跃分析与 ABI 隐式读原先各列一份助记符 (评审 2 S-7)
+(define (indirect-jump? ins)
+  (and (unconditional-branch? ins)
+       (not (call-instruction? ins))
+       (not (return-instruction? ins))
+       (match (extract-branch-target ins)
+         [(target-info 'register _) #t]
+         [_ #f])))
+
+;; 直接尾调用的目标名: 跳转 (不是调用、不是返回; 条件跳转也算) 到 local-label? 不认的标号 (别的
+;; 函数或外部符号) 时返回目标名, 否则 #f。条件尾调用 (b.eq g、cbz x0, g、tbz、CB<cc>、bc.cond)
+;; 取到时同样把控制交给被调方。评审 3 R-6/U-1: 原先 ABI 隐式读、活跃分析、写内存摘要各认一遍,
+;; 都只认不带后缀的 b; 契约检查 (fixed) 不看尾调用 (R-10)
+(define (tail-call-target ins local-label?)
+  (and (branch-instruction? ins)
+       (not (call-instruction? ins))
+       (not (return-instruction? ins))
+       (match (extract-branch-target ins)
+         [(target-info 'label name) (and (not (local-label? name)) name)]
+         [_ #f])))

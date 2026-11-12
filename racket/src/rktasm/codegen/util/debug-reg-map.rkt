@@ -7,6 +7,7 @@
 ;; - --debug-reg-map 的注释块: 每个函数的分配 / 合并 / 溢出, 按分配迭代分段
 
 (require "../../semantic/util/control-flow.rkt"
+         (only-in "../../parser/util/ast.rkt" synthetic-name? derived-reg-name?)
          "../../pipeline/util/pipeline.rkt"
          "../../pipeline/util/regalloc/types.rkt"
          "../../pipeline/util/regalloc/allocator.rkt"
@@ -22,30 +23,18 @@
          debug-alloc-record-empty?
          format-debug-reg-map/result)
 
-;; 寄存器名的前缀: x/w、b/h/s/d/q、p; 其他类 "?"
-(define (debug-reg-prefix r)
-  (case (reg-id-class r)
-    [(gpr) (if (<= (reg-id-width r) 32) "w" "x")]
-    [(fpr) (case (reg-id-width r)
-             [(8) "b"]
-             [(16) "h"]
-             [(32) "s"]
-             [(64) "d"]
-             [else "q"])]
-    [(predicate) "p"]
-    [else "?"]))
-
-;; 虚拟寄存器 "x.name", 物理寄存器 "x3"
+;; reg-id 的宽度恒为类的规范宽度 (types.rkt canonical-width: gpr 64、fpr 128、谓词 16), 名字只看类;
+;; 按视图的名字在 'views 里 (pipeline/util/pipeline.rkt)。名字取 types.rkt 的 format-reg-id (x/v/p)。
+;; 评审 3 S-7(a): 原先按类 × 宽度另写一张前缀表 (8/16/32 位的分支走不到, FPR 名写 q, 与
+;; format-reg-id 的 v 两套)
 (define (debug-reg-id->name r)
-  (if (reg-id-virtual? r)
-      (format "~a.~a" (debug-reg-prefix r) (reg-id-id r))
-      (format "~a~a" (debug-reg-prefix r) (reg-id-id r))))
+  (format-reg-id r))
 
-;; 编译器生成的虚拟寄存器 (__asmp_*) 不出现在调试信息里
+;; 编译器生成的虚拟寄存器 (合成名 __asmp_*) 与分配器的派生副本 (x.t$sv 一类) 不出现在调试信息里
+;; (评审 3 S-7(d): 原先只认 __asmp_ 前缀, -g 输出名为 x.t$sv 的 DWARF 变量)
 (define (debug-internal-reg-id? r)
   (and (reg-id-virtual? r)
-       (symbol? (reg-id-id r))
-       (regexp-match? #rx"^__asmp_" (symbol->string (reg-id-id r)))))
+       (or (synthetic-name? (reg-id-id r)) (derived-reg-name? (reg-id-id r)))))
 
 ;; 没有分配、合并与溢出的记录
 (define (debug-alloc-record-empty? record)
@@ -59,9 +48,9 @@
 ;; --debug-reg-map 注释块
 ;; ============================================================
 
-;; reg 的类与宽度配物理编号 id
+;; reg 的类配物理编号 id
 (define (debug-phys-reg->string reg id)
-  (format "~a~a" (debug-reg-prefix reg) id))
+  (debug-reg-id->name (reg-id (reg-id-class reg) (reg-id-width reg) id #f)))
 
 (define (debug-allocation-target->string abi reg color)
   (define class (reg-id-class reg))
@@ -94,7 +83,16 @@
      (for/list ([name (in-list (debug-display-names record reg))])
        (format "~a -> ~a"
                name
-               (debug-allocation-target->string abi reg color))))))
+               (debug-view-target name abi reg color))))))
+
+;; 分配的去向按视图的写法 (d.t -> d0、z.zz -> z0、w.n -> w0): 映射保留源码视图 (评审 3 F-22:
+;; 原先按寄存器的类与宽度写, FPR 的 d、z 视图都写成 q0)
+(define (debug-view-target name abi reg color)
+  (define phys (abi-color->reg abi (reg-id-class reg) color))
+  (define m (regexp-match #px"^([a-z]+)\\." name))
+  (if (and phys m)
+      (format "~a~a" (cadr m) phys)
+      (debug-allocation-target->string abi reg color)))
 
 (define (debug-coalesced-lines record alloc)
   (append*

@@ -19,7 +19,7 @@
 ;;     读改写 (both): 原子 (memop*)、比较交换 (comswap*)、RCW (rcw*)、MOPS 复制 (CPY*);
 ;;     MOPS 置值 (SET*) 为 store; 其余按助记符: ld* load, st* store (含独占存储,
 ;;     STG 一类标签存储, GCSSTR), prf*/rprfm none, 其他 both
-;;   屏障: control/* (屏障、提示、PSTATE、系统指令、系统寄存器、异常、分支)
+;;   屏障: control/* (屏障、提示、PSTATE、系统指令、系统寄存器、异常、分支) 与 reserved/perm_undef (UDF)
 ;;   NZCV 写: 基本数据处理与 SVE 谓词组里固定位 S=1 的 (ADDS、SUBS、ADCS、CCMP、SUBPS、
 ;;     RMIF、SETF8、ANDS (谓词)、BRKAS、PTRUES、RDFFRS、PTEST、PFIRST ...); 逻辑运算
 ;;     opc=11 (ANDS、BICS); 浮点比较 (FCMP、FCCMP); SVE 整数比较、CTERM、WHILE*
@@ -93,9 +93,17 @@
 (define read-group-rx
   #rx"^(dpreg/(addsub_carry|condcmp|condsel|rmif|setf)|simd_dp/(floatccmp|floatsel)|sve/sve_cmpgpr/sve_int_cterm)")
 
+;; MOPS 的序言 (CPY*P、SET*P、SETG*P、SETGO*P) 写 NZCV、主体与收尾 (*M、*E) 读 (mops-stage 判阶段);
+;; FJCVTZS 与 RCW* 写 (ARM ARM; 与 LLVM 21 的 Defs/Uses 一致; 评审 1 R2-5)。评审 2 U-12: RCWCLR/
+;; RCWSET/RCWSWP 及其 S/P/A/L 变体在 ldst/memop、memop_128 组, 原先只按 ldst/rcw 组判, 漏; 按助记符判
+(define (rcw? e)
+  (regexp-match? #rx"^rcws?(cas|clr|set|swp)p?(a|l|al)?$" (encoding-mnemonic e)))
+
 (define (nzcv-write? e)
   (or (and (group-match? s-bit-group-rx e) (equal? (fixed e "S") "1"))
-      (equal? (mops-stage e) "00")
+      (equal? (mops-stage e) "00")                   ; MOPS 序言 (CPY*P/SET*P)
+      (equal? (encoding-mnemonic e) "fjcvtzs")       ; 评审 1 R2-5
+      (rcw? e)                                       ; RCW* (评审 2 U-12)
       (and (group-match? #rx"^(dpimm/log_imm|dpreg/log_shift)" e) (equal? (fixed e "opc") "11"))
       (group-match? always-write-group-rx e)))
 
@@ -143,7 +151,9 @@
 
 (define (encoding-effects e)
   (effects (memory-class e)
-           (group-match? #rx"^control/" e)
+           ;; reserved/perm_undef (UDF) 一定引发异常, 同为屏障 (LLVM 记 hasSideEffects; 评审 3 U-9:
+           ;; 原先不是, 调度可把它与前后指令换序)
+           (group-match? #rx"^(control/|reserved/perm_undef)" e)
            (or (group-match? read-group-rx e) (and (member (mops-stage e) '("01" "10")) #t))
            (nzcv-write? e)
            (memory-order e)

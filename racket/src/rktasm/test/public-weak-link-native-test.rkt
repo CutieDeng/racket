@@ -1,5 +1,6 @@
 #lang racket
 (require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
+(require "support/native.rkt")   ; 本机测试的共用辅助 (评审 3 S-10)
 
 (require rackunit
          rackunit/text-ui
@@ -52,19 +53,8 @@ C
           expected
           expected))
 
-(define (native-macos-aarch64?)
-  (and (eq? (system-type 'os) 'macosx)
-       (eq? (system-type 'arch) 'aarch64)))
 
-(define (run-command exe . args)
-  (define ok? (apply system* exe args))
-  (unless ok?
-    (error 'public-weak-link-native-test "command failed: ~a ~a" exe args)))
 
-(define (write-text path content)
-  (call-with-output-file path
-    #:exists 'truncate/replace
-    (lambda (out) (display content out))))
 
 (define (compile-asmp source-path asm-path)
   (let ([code (assemble source-path
@@ -84,12 +74,6 @@ C
          asm-paths)
   (run-command exe-path))
 
-(define (call-with-temp-dir proc)
-  (define dir (make-temporary-file "asmp-public-weak-link-~a" 'directory))
-  (dynamic-wind
-    void
-    (lambda () (proc dir))
-    (lambda () (delete-directory/files dir))))
 
 (define public-weak-link-native-tests
   (test-suite
@@ -98,13 +82,11 @@ C
    (test-case "weak exported function links standalone and can be overridden by a strong definition"
      (cond
        [(not (native-macos-aarch64?))
-        (printf "skip native public weak link test on ~a/~a\n"
+        (skip-native (format "native public weak link test on ~a/~a"
                 (system-type 'os)
-                (system-type 'arch))
-        (check-true #t)]
+                (system-type 'arch)))]
        [(not (find-executable-path "clang"))
-        (printf "skip native public weak link test: clang not found\n")
-        (check-true #t)]
+        (skip-native (format "native public weak link test: clang not found"))]
        [else
         (call-with-temp-dir
          (lambda (dir)
@@ -125,10 +107,9 @@ C
            (check-not-false
             (regexp-match? #rx"\\.subsections_via_symbols" weak-asm))
 
-           (link-and-run dir 11 (list weak-asm-path))
-           (link-and-run dir 29 (list weak-asm-path strong-asm-path))
-           (link-and-run dir 29 (list strong-asm-path weak-asm-path))
-           (check-true #t)))]))))
+           (check-true (link-and-run dir 11 (list weak-asm-path)))
+           (check-true (link-and-run dir 29 (list weak-asm-path strong-asm-path)))
+           (check-true (link-and-run dir 29 (list strong-asm-path weak-asm-path)))))]))))
 
 (module+ main
   (void (run-tests public-weak-link-native-tests)))

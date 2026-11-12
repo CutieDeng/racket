@@ -1,7 +1,7 @@
 #lang racket
 
 ;; ============================================================
-;; syntax/mov-alias.rkt - mov 立即数别名
+;; syntax/util/mov-alias.rkt - mov 立即数别名
 ;; ============================================================
 ;;
 ;; mov Xd/Wd, #imm 由汇编器在 MOVZ/MOVN/ORR 间选编码, mov Zd.T, #imm 在 DUP/
@@ -16,6 +16,15 @@
 ;; 返回: (list 'ok target operands) | (list 'error message) | #f (不是 mov 立即数形状)
 (define (mov-imm-rewrite target operands)
   (match operands
+    ;; 目的为 SP/WSP: 只有 ORR (逻辑立即数) 收 SP (MOVZ/MOVN 的 31 号是零寄存器),
+    ;; 交给 orr sp, xzr, #imm 查 (评审 1 R5-11: 原先按 movz 查, 报 "不能是 SP")
+    [(list (and rd (ast-reg (and kind (or 'x 'w)) 'sp #f #f #f #f _)) (and imm (ast-imm v loc)))
+     (define width (if (eq? kind 'w) 32 64))
+     (define u (logical-imm-bits v width))
+     (if (and u (logical-imm-encodable? u width))
+         (list 'ok 'orr (list rd (ast-reg kind 'zr #f #f #f #f loc) imm))
+         (list 'error (format "mov ~a, #~a: 目的为 SP 时只能是逻辑立即数 (orr), ~a 不是 ~a 位逻辑立即数"
+                              (if (eq? kind 'w) "wsp" "sp") (hex v) (hex v) width)))]
     [(list (and rd (ast-reg (and kind (or 'x 'w)) _ #f #f #f #f _)) (ast-imm v loc))
      (define width (if (eq? kind 'w) 32 64))
      (if (gpr-mov-imm? v width)
@@ -34,4 +43,6 @@
     [_ #f]))
 
 (define (hex v)
-  (if (and (exact-integer? v) (< v 0)) (format "-0x~x" (- v)) (format "0x~x" v)))
+  (cond [(not (exact-integer? v)) (format "~a" v)]   ; 浮点 (S 表达式 1e3; 评审 3 V-17)
+        [(< v 0) (format "-0x~x" (- v))]
+        [else (format "0x~x" v)]))

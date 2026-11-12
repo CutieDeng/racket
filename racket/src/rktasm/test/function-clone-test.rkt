@@ -27,11 +27,11 @@
            (for/list ([ins (in-pvector (basic-block-instructions block))]
                       #:when
                       (match ins
-                        [(ast-ins 'bl _ (list (ast-label _ #f _)) _) #t]
+                        [(ast-ins 'bl _ (list (ast-label _ #f 0 _)) _) #t]
                         [(ast-directive 'call _ _ _) #t]
                         [_ #f]))
              (match ins
-               [(ast-ins 'bl _ (list (ast-label target #f _)) _) target]
+               [(ast-ins 'bl _ (list (ast-label target #f 0 _)) _) target]
                [(ast-directive 'call target _ _) target])))))
 
 (define (label-ref-error-count fn cfg)

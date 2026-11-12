@@ -11,12 +11,7 @@
 ;; 有读有写的为 def+use。同一寄存器出现几次 (破坏性操作的 <Zdn> 两次, SQDECD
 ;; 的 <Xdn>/<Wdn> 两个视图) 时, 角色落在第一次, 之后的只读。没有寄存器 display
 ;; 的操作数为 #f。
-;;
-;; register-sequences: 编码要求连号、写在不同操作数里的通用寄存器 (CASP 的 <Xs>,
-;; <X(s+1)> 与 <Xt>, <X(t+1)>; MRRS 的 <Xt>, <Xt+1>): 同名带序号、由同一字段编码
-;; 的 display (check.rkt sequence-displays)。返回 (listof (cons 对齐 (listof 操作数
-;; 下标))), 下标按序号; 首个寄存器号须是个数的倍数 (ARM ARM, check.rkt 第 8 节)。
-;; 寄存器列表 ({<Vt>, <Vt2>}) 在一个操作数里, 不在其中 (use-def 按列表分组)。
+;; 编码要求的连号与对齐 (CASP、MRRS 一类) 由 reg-constraints.rkt 给出 (register-constraints/cached)。
 
 (require racket/list
          racket/match
@@ -25,24 +20,66 @@
          "match.rkt"
          "check.rkt"
          "print.rkt"
+         (only-in "normalize.rkt" virtual-register-bases)
          "roles.rkt")
 
 (provide instruction-roles
          instruction-roles/encoding
-         instruction-match
-         instruction-match-info
-         register-sequences)
+         instruction-match)
 
 ;; 第一个通过检查的 (values 编码 绑定 区间), 或 (values #f #f #f)。寄存器列表
-;; 先按逗号写法匹配, 不成再按区间写法 (print.rkt)
-(define (instruction-match g ins)
-  (define-values (e binds spans) (instruction-match/text g ins #f))
-  (if (or e (not (ormap ast-reglist? (ast-ins-operands ins))))
-      (values e binds spans)
-      (instruction-match/text g ins #t)))
+;; 先按逗号写法匹配, 不成再按区间写法 (print.rkt); 有虚拟寄存器时再按其他替代编号的
+;; 起点试 (normalize.rkt virtual-register-bases)
+;; 内存操作数写明量为 0 的移位/扩展 (st1b … [x0, x1, lsl #0]、[x0, z1.d, uxtw #0]): 两个汇编器都收,
+;; 校验按省略的写法匹配 (normalize.rkt 去掉 ", lsl #0]"); 按 AST 打印的文本照写, SVE/SME 字节访存的
+;; MRS 写法没有 lsl, 匹配不到编码, 角色落到后备、访存类别落成 'none, 调度可任意换序 (评审 3
+;; U-5、U-8)。第一次匹配不到时去掉这些再试; MRS 写明了 lsl #0 的编码 (LDRB 的 S=1) 先匹配上
+(define (strip-zero-memory-shift ins)
+  (define changed? #f)
+  (define (mem* op)
+    (cond
+      [(and (ast-mem? op) (ast-shift? (ast-mem-shift op)) (eqv? (ast-shift-amount (ast-mem-shift op)) 0))
+       (set! changed? #t)
+       (struct-copy ast-mem op [shift #f])]
+      [(and (ast-mem? op) (ast-extend? (ast-mem-extend op)) (eqv? (ast-extend-amount (ast-mem-extend op)) 0))
+       (set! changed? #t)
+       (struct-copy ast-mem op [extend (struct-copy ast-extend (ast-mem-extend op) [amount #f])])]
+      [else op]))
+  (define ops (map mem* (ast-ins-operands ins)))
+  (and changed? (struct-copy ast-ins ins [operands ops])))
 
-(define (instruction-match/text g ins ranges?)
-  (define-values (text spans) (instruction->text ins #:ranges? ranges?))
+(define (instruction-match g ins)
+  (define-values (e binds spans) (instruction-match* g ins))
+  (cond
+    [e (values e binds spans)]
+    [(strip-zero-memory-shift ins) => (lambda (ins*) (instruction-match* g ins*))]
+    [else (values #f #f #f)]))
+
+(define (instruction-match* g ins)
+  (define lists? (ormap ast-reglist? (ast-ins-operands ins)))
+  (define bases (if (has-virtual-register? ins) virtual-register-bases '(0)))
+  (let loop ([bases bases])
+    (cond
+      [(null? bases) (values #f #f #f)]
+      [else
+       (define-values (e binds spans) (instruction-match/text g ins #f (car bases)))
+       (cond
+         [e (values e binds spans)]
+         [lists?
+          (define-values (e2 binds2 spans2) (instruction-match/text g ins #t (car bases)))
+          (if e2 (values e2 binds2 spans2) (loop (cdr bases)))]
+         [else (loop (cdr bases))])])))
+
+(define (has-virtual-register? ins)
+  (for/or ([op (in-list (ast-ins-operands ins))])
+    (cond [(ast-reg? op) (symbol? (ast-reg-id op))]
+          [(ast-reglist? op) (ormap (lambda (r) (symbol? (ast-reg-id r))) (ast-reglist-regs op))]
+          [(ast-mem? op) (for/or ([r (list (ast-mem-base op) (ast-mem-offset op))])
+                           (and (ast-reg? r) (symbol? (ast-reg-id r))))]
+          [else #f])))
+
+(define (instruction-match/text g ins ranges? [base 0])
+  (define-values (text spans) (instruction->text ins #:ranges? ranges? #:base base))
   (define mnemonic (string->symbol (car (regexp-match #px"^[^\\s]*" text))))
   (define hit
     (for*/first ([e (in-list (candidate-encodings g text))]
@@ -50,29 +87,12 @@
                                              (encoding-symbols e) text))]
                  #:when (null? (check-bindings (grammar-rules g) (encoding-id e) (encoding-parent e)
                                                (encoding-encoded-in e) (encoding-widths e)
-                                               (encoding-fixed e) (encoding-group e) mnemonic binds text)))
+                                               (encoding-fixed e) (encoding-group e) mnemonic binds text
+                                               #:excluded (encoding-excluded e))))
       (cons e binds)))
   (if hit
       (values (car hit) (cdr hit) spans)
       (values #f #f #f)))
-
-;; 匹配结果 (编码 绑定 操作数区间) 的连号通用寄存器
-(define (register-sequences e binds spans)
-  (define seqs (if e (sequence-displays (encoding-encoded-in e)) (hash)))
-  (define members                       ; (list 字段 序号 操作数下标 个数)
-    (for*/list ([b (in-list (or binds '()))]
-                [s (in-value (hash-ref seqs (binding-display b) #f))]
-                #:when (and s (regexp-match? #rx"^<[XW]" (binding-display b)))
-                [oi (in-value (for/first ([span (in-list spans)] [i (in-naturals)]
-                                          #:when (and (>= (binding-start b) (car span))
-                                                      (<= (binding-end b) (cdr span))))
-                                i))]
-                #:when oi)
-      (list (caddr s) (car s) oi (cadr s))))
-  (for*/list ([grp (in-list (group-by car members))]
-              [ois (in-value (map caddr (sort grp < #:key cadr)))]
-              #:when (> (length (remove-duplicates ois)) 1))
-    (cons (cadddr (car grp)) ois)))
 
 (define (instruction-roles g ins)
   (define-values (e roles) (instruction-roles/encoding g ins))
@@ -83,22 +103,26 @@
   (define-values (e binds spans) (instruction-match g ins))
   (values e (roles-of e binds spans ins)))
 
-;; (values 编码 角色列表 连号寄存器), 没有匹配时 (values #f #f '())
-(define (instruction-match-info g ins)
-  (define-values (e binds spans) (instruction-match g ins))
-  (values e (roles-of e binds spans ins) (register-sequences e binds spans)))
+;; 合并谓词 (/M): 编码的符号里写死 "/M" (279 个编码), 或者在 <ZM> 里选了 M (MOVPRFX、
+;; BRKA、BRKB 的 Pg/<ZM>, 字段 M; 评审 2 U-1: 原先只查写死的, 这三条的目的按只写算,
+;; 未激活通道的旧值没有活着, 寄存器被别的值占用)。MRS 里产出 M 的选择规则只有 <ZM>。
+(define (merging-predicate? e binds)
+  (or (and (member "/M" (filter string? (encoding-symbols e))) #t)
+      (for/or ([b (in-list binds)])
+        (and (equal? (binding-display b) "<ZM>") (string-ci=? (binding-text b) "M")))))
 
 (define (roles-of e binds spans ins)
   (and e
        (let* ([mnemonic (ast-ins-mnemonic ins)]
               [fixed (make-immutable-hash (encoding-fixed e))]
+              [merging? (merging-predicate? e binds)]
               [roles
                (for/fold ([acc '()] [seen '()] #:result (reverse acc))
                          ([b (in-list binds)])
                  (define fields (cond [(assoc (binding-display b) (encoding-encoded-in e)) => cdr]
                                       [else '()]))
                  (define r (display-role (encoding-id e) (encoding-parent e) mnemonic fixed
-                                         (encoding-symbols e) fields))
+                                         merging? fields))
                  ;; 破坏性字段 (Rdn 的 <Xdn> 与 <Wdn> 两个视图) 按字段算重复; 其余按
                  ;; display (<Vt> 与 <Vt2> 同在 Rt, 但 Vt2 是 Vt+1, 不是同一寄存器)
                  (define reg-field (findf register-field? fields))
@@ -123,8 +147,10 @@
 (provide (struct-out grammar-use-def-impl)
          instruction-effects/cached
          instruction-roles/cached
-         instruction-sequences/cached)
+         instruction-encoding/cached
+         register-constraints/cached)
 (define-interface grammar-use-def
   (instruction-effects/cached ins)
   (instruction-roles/cached ins)
-  (instruction-sequences/cached ins))
+  (instruction-encoding/cached ins)
+  (register-constraints/cached ins))

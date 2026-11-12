@@ -678,8 +678,9 @@ Lmd5_blocks_asm$loop:
 
 .globl md5_blocks_asm
 .p2align 2
+.type md5_blocks_asm, %function
 md5_blocks_asm:
-Lmd5_blocks_asm$entry:
+.Lmd5_blocks_asm$entry:
     stp x29, x30, [sp, #-96]!
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -688,7 +689,7 @@ Lmd5_blocks_asm$entry:
     stp x27, x28, [sp, #80]
     ldp w6, w5, [x0, #0]    // Load MD5 state->A and state->B
     ldp w8, w7, [x0, #8]    // Load MD5 state->C and state->D
-Lmd5_blocks_asm$loop:
+.Lmd5_blocks_asm$loop:
     eor x3, x8, x7    // Begin aux function round 1 F(x,y,z)=(((y^z)&x)^z)
     and x3, x3, x5    // Continue aux function round 1 F(x,y,z)=(((y^z)&x)^z)
     ldp w21, w20, [x1]    // Load 2 words of input data0 M[0],M[1]
@@ -1315,7 +1316,7 @@ Lmd5_blocks_asm$loop:
     stp w6, w5, [x0]    // Store MD5 states A,B
     add x1, x1, #64    // Increment data pointer
     subs w2, w2, #1    // Decrement block counter
-    b.ne Lmd5_blocks_asm$loop
+    b.ne .Lmd5_blocks_asm$loop
     ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
@@ -1323,5 +1324,6 @@ Lmd5_blocks_asm$loop:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #96
     ret
+.size md5_blocks_asm, .-md5_blocks_asm
 # endif
 #endif

@@ -2,7 +2,7 @@
 #lang racket
 (require "../../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
-;; gen-asm.rkt - 从 DSL 生成 SHA1 汇编代码
+;; benchmark/sha1/gen-asm.rkt - 从 DSL 生成 SHA1 汇编代码
 
 (require "../../parser/component/frontend.rkt"
          "../../parser/util/ast.rkt"
@@ -57,8 +57,8 @@
 
 (define (rename-operand op rename-map)
   (match op
-    [(ast-label name reloc loc)
-     (ast-label (rename-symbol name rename-map) reloc loc)]
+    [(ast-label name reloc addend loc)
+     (ast-label (rename-symbol name rename-map) reloc addend loc)]
     [(ast-mem base offset mode shift extend loc)
      (ast-mem (rename-operand base rename-map)
               (and offset (rename-operand offset rename-map))

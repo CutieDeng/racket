@@ -1,7 +1,7 @@
 #lang racket
 (require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
 
-;; 寄存器重叠 (grammar/util/check.rkt §9): GNU 前端 + 校验对每条写法的收/拒。
+;; 寄存器重叠 (grammar/util/reg-relations.rkt, 校验与分配器共用): GNU 前端 + 校验对每条写法的收/拒。
 ;; 拒 = ARM ARM 的 CONSTRAINED UNPREDICTABLE; 注 clang 的为 clang 21 (-mcpu=apple-m4)
 ;; 也拒, 注 ARM 的为 clang 收而 ARM ARM 同样不可预测 (LDIAPP/STILP 为 clang
 ;; -march=armv9.2-a+rcpc3)。
@@ -28,7 +28,10 @@
           ;; 回写的基址与数据相同 (clang); SP 基址、SIMD 数据、无回写不算
           '("ldr x0, [x0], #8" #t) '("ldr x0, [x0, #8]!" #t) '("ldrb w0, [x0], #1" #t)
           '("str x0, [x0], #8" #t) '("ldp x0, x1, [x0], #16" #t) '("stp x0, x1, [x0, #16]!" #t)
-          '("ldraa x0, [x0, #8]!" #t)
+          '("ldraa x0, [x0, #8]!" #t) '("ldpsw x0, x1, [x0], #8" #t) '("ldpsw x1, x0, [x0], #8" #t)  ; ARM
+          ;; LDAPR 后变址、STLR 前变址 (FEAT_LRCPC3; ARM)
+          '("ldapr x0, [x0], #8" #t) '("stlr w0, [x0, #-4]!" #t) '("ldapr x0, [x1], #8" #f) '("stlr w1, [x0, #-4]!" #f)
+          '("ldapr x0, [sp], #8" #f)
           '("ldr x1, [x0, #8]" #f) '("ldr x0, [x0, #8]" #f) '("ldraa x0, [x0, #8]" #f)
           '("ldr x0, [sp], #8" #f) '("ldr q0, [x0], #16" #f) '("ldp x1, x2, [x0], #16" #f)
           ;; STGP 的解码没有回写重叠的条款 (clang 也收); 按指令组选编码前被拒

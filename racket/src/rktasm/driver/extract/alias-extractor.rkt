@@ -2,7 +2,7 @@
 #lang racket
 
 ;; ============================================================
-;; alias-extractor.rkt - 从 MRS JSON 提取指令别名
+;; driver/extract/alias-extractor.rkt - 从 MRS JSON 提取指令别名
 ;; ============================================================
 ;;
 ;; 从 Instructions.json 提取 InstructionAlias 定义
@@ -138,6 +138,7 @@
       (fprintf out ";; ============================================================\n")
       (fprintf out ";;\n")
       (fprintf out ";; 格式: (alias-mnemonic (target-mnemonic ...))\n")
+      (fprintf out ";; 生成命令: racket driver/extract/alias-extractor.rkt\n")
       (fprintf out ";;\n")
       (fprintf out ";; 用于快速判断一个助记符是否为别名以及它可能映射到哪些真实指令\n")
       (fprintf out ";;\n\n")

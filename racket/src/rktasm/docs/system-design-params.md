@@ -51,8 +51,13 @@
 | `validation-ok?` | `syntax/util/alias.rkt` | K | 删除，连同只有它用的 `try-alias-validation`（没有调用者；它以一个参数调用这个参数对象，实际是给参数赋值） |
 | `current-validation-disagreement` | `syntax/component/validator.rkt` | H | 普通函数 `report-validation-disagreement` |
 | `current-use-def-disagreement` | `semantic/component/use-def.rkt` | H | 普通函数 `report-use-def-disagreement` |
+| `current-synthetic-scope` | `parser/util/local-refs.rkt` | P | 合并 fix/rktasm-logical-imm 时加（下同）。保留；`assembler/component/assemble.rkt` 按输入文件设置（第 2 个起为 `_s<i>`），合成标号名带上它，多文件输入的合成名不重名（评审 3 F-9） |
+| `current-data-label-owners` | `codegen/util/emit.rkt` | P | 保留；`assembler/util/stages.rkt` 与本文件输出模块级数据时设置：数据里引用的函数局部标号 → 所在函数（评审 3 F-10） |
+| `current-data-label-names` | `semantic/util/control-flow.rkt` | P | 保留；本文件建控制流图时设置（数据指示引用的标号名） |
+| `fp-constant-immediates?` | `parser/util/gnu-parser.rkt` | P | 保留；本文件读 FMOV/FDUP/FCPY 的操作数时设置（整数按十进制读，`mrs-grammar-validator.md` §36） |
+| `current-slot-base` | `pipeline/util/regalloc/save-load.rkt` | P | 保留；本文件展开 save!/load! 时按位置设置（保存槽的基址 sp 或 x29，评审 2 R-9） |
 
-合计：C 8、R 3、P 15、K 7、H 2。新增的参数只有 `current-system`（`system/util/system.rkt`）。
+合计：C 8、R 3、P 15、K 7、H 2。新增的参数只有 `current-system`（`system/util/system.rkt`）。合并 fix/rktasm-logical-imm（2026-11-13）后另有上表末尾 5 个 P 类，共 P 20。
 
 `abi-config-path` 与 `default-abi-name` 归 R 而不归 C（`system-design.md` §2.4 把「ABI 配置文件」列在 `system-config`）：ABI 配置文件在同一进程里逐次汇编地换（`assemble #:abi-config`，3 个调用者；13 个测试按用例换临时文件），ABI 配置组件按路径与文件戳缓存，ABI 推断的缓存键含这两个值，所以它们是一次汇编的输入，不是组件的配置。
 

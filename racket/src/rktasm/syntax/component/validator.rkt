@@ -1,14 +1,13 @@
 #lang racket
 
-(require "../util/validator.rkt")   ; 纯定义 (P2b)
-
 ;; ============================================================
-;; syntax/validator.rkt - 三层指令验证器 (规范化设计)
+;; syntax/component/validator.rkt - 三层指令验证器 (规范化设计)
 ;; ============================================================
 ;;
 ;; 别名作为一等公民存在于 Layer1/2 索引中
 ;; Layer3 使用别名转换表进行编码查找
 
+(require "../util/validator.rkt")   ; 纯定义 (P2b)
 (require "../../parser/util/ast.rkt"
          "../util/spec.rkt"
          "../util/operand-type.rkt"
@@ -20,15 +19,19 @@
          "../util/operand-check.rkt"
          "../../grammar/util/normalize.rkt"
          "../../grammar/util/print.rkt"
+         (only-in "../util/sysreg.rkt" retired-sysreg-name?)
+         "../../grammar/util/name-case.rkt"
+         "../../grammar/util/literal-pool.rkt"
          "../../grammar/util/validate.rkt"
          "../../grammar/util/store.rkt"
+         "../../grammar/util/syntax-text.rkt"
          "../../system/util/config.rkt")
 
 (provide
-  ;; 主验证函数 (validate-instruction、validate-instruction/mrs、mrs-accepts-line? 是
+  ;; 主验证函数 (validate-instruction、validate-instruction/text、mrs-accepts-line? 是
   ;; 接口的转发函数, 经当前系统)
   validate-instruction
-  validate-instruction/mrs
+  validate-instruction/text
   mrs-accepts-line?
   make-syntax-validator-implementation
 
@@ -60,7 +63,6 @@
 (define (make-syntax-validator-implementation cfg)
   (define alias-transform-path (syntax-validator-config-alias-transform-file cfg))
   (define pred-qualifier-path (syntax-validator-config-instruction-spec-file cfg))
-  (define custom-aliases-path (syntax-validator-config-custom-aliases-file cfg))
   ;; 'mrs | 'legacy | 'compare (syntax/util/validator.rkt 的说明)
   (define mode (syntax-validator-config-mode cfg))
 
@@ -229,26 +231,87 @@
          (let ([t (instruction-text text)])
            (and t (eq? (car (validate-text (current-grammar) t)) 'ok)))))
 
-  ;; 按 mode 校验一条指令。MRS 语法匹配的文本由 grammar/util/print.rkt
-  ;; 从 AST 印出 (与 use-def、names.rkt 同一个翻译: 虚拟寄存器的代号、hs/lo、组写法
-  ;; zN*k.T、元素下标、重定位), GNU 与 S 表达式输入一样
-  (define (validate-instruction/mrs ins)
+  ;; text: 指令所在的源行 (.for 展开后); #f 或不是本指令的文本时用 'legacy
+  (define (validate-instruction/text ins text)
+    (define normalized
+      (and text (not (eq? mode 'legacy))
+           (let ([t (instruction-text text)])
+             (and t (regexp-match? (pregexp (string-append "^" (regexp-quote (symbol->string (ast-ins-mnemonic ins)))))
+                                   t)
+                  t))))
     (cond
-      [(eq? mode 'legacy) (validate-instruction ins)]
+      [(not normalized) (validate-instruction ins)]
       [else
-       (define-values (normalized _spans) (instruction->text ins))
-       (define mrs (validate-text (current-grammar) normalized))
-       (define no-syntax? (eq? (car mrs) 'no-syntax))
-       (define extension? (and no-syntax? (assembler-extension? ins)))
+       ;; 虚拟寄存器的替代编号从 0 起不成 (成对、对齐) 时, 试其他起点 (normalize.rkt)
+       (define mrs0
+         (let ([first (validate-text (current-grammar) normalized)])
+           (if (or (eq? (car first) 'ok) (not (regexp-match? #px"(?<![a-z0-9_.])[xwbhsdqvzp]\\.[a-z_]" (string-downcase text))))
+               first
+               (or (for*/first ([b (in-list (cdr virtual-register-bases))]
+                                [t (in-value (instruction-text text #:base b))]
+                                [r (in-value (and t (validate-text (current-grammar) t)))]
+                                #:when (and r (eq? (car r) 'ok)))
+                     r)
+                   first))))
+       ;; 寄存器组 (GNU 输入的 z0*2.h、z.a*2.h): 源行改写不翻组写法 (原先报无 MRS 语法), 按 AST
+       ;; 印出的文本 (grammar/util/print.rkt, 组写成列表, 虚拟组按组宽对齐取号) 再匹配一次。
+       ;; 虚拟寄存器组在语义检查报不支持 (semantic/util/validate.rkt check-virtual-groups)
+       (define mrs
+         (if (and (eq? (car mrs0) 'no-syntax)
+                  (for/or ([op (in-list (ast-ins-operands ins))])
+                    (and (ast-reg? op) (ast-reg-group-size op) (> (ast-reg-group-size op) 1))))
+             (let-values ([(printed _spans) (instruction->text ins)])
+               (validate-text (current-grammar) printed))
+             mrs0))
        (define legacy
-         (and (or (eq? mode 'compare) extension?)
+         (and (or (eq? mode 'compare) (eq? (car mrs) 'no-syntax))
               (validate-instruction ins)))
-       ;; 没有编码在语法上匹配: 只有所列的汇编器扩展写法取旧实现的判定, 其余报错
+       (define list-case (register-list-case-mismatch text))
+       (define clang-spelling
+         (let ([parts (source-instruction text)])
+           (and parts (clang-rejected-immediate-spelling (car parts) (cdr parts)))))
+       ;; 退役的系统寄存器名 (评审 3 V-12): 语法数据里仍是 <systemreg> 的候选
+       (define retired-sysreg
+         (let ([parts (source-instruction text)])
+           (and parts (member (car parts) '("mrs" "msr" "mrrs" "msrr"))
+                (for/first ([w (in-list (regexp-match* #px"[A-Za-z][A-Za-z0-9_]*" (cdr parts)))]
+                            #:when (retired-sysreg-name? w))
+                  w))))
+       (define pool-error
+         (match (let ([parts (source-instruction text)])
+                  (and parts (literal-pool-operands (car parts) (string-downcase (cdr parts)))))
+           [(cons 'error msg) msg]
+           [_ #f]))
+       (define name-case
+         (let ([parts (source-instruction text)]
+               [ops (ast-ins-operands ins)])
+           (and parts
+                (operand-name-case-mismatch (car parts) (cdr parts)
+                                            (and (pair? ops) (ast-label? (last ops)))))))
+       ;; 'mrs: 没有 MRS 编码在语法上匹配的行不收 (评审 1 R1-3/R3-3/R5-10: 原先回退旧实现,
+       ;; 旧实现误收 fadd z0.s, p0/m, z0.s, #2.0、ptrue p0.s, #32、chkfeat x0 一类; 语料
+       ;; crypto/asm 与 example 没有一条要靠回退)。'compare 仍回退, 供对照
        (define result
-         (if (and no-syntax? (not extension?))
-             (validation-result #f 'layer1 (ast-ins-mnemonic ins) #f '() '()
-                                "没有 MRS 编码在语法上匹配这条指令" '())
-             (mrs->validation-result ins mrs legacy)))
+         (cond
+           [list-case
+            (validation-result #f 'layer3 (ast-ins-mnemonic ins) #f '() '()
+                               (format "寄存器列表里元素后缀的大小写不一致 (clang 拒): ~a" list-case) '())]
+           [pool-error
+            (validation-result #f 'layer3 (ast-ins-mnemonic ins) #f '() '() pool-error '())]
+           [clang-spelling
+            (validation-result #f 'layer3 (ast-ins-mnemonic ins) #f '() '() clang-spelling '())]
+           [retired-sysreg
+            (validation-result #f 'layer3 (ast-ins-mnemonic ins) #f '() '()
+                               (format "~a 是已退役的系统寄存器名 (LLVM 标为 retired; clang 与 GNU as 都拒)" retired-sysreg)
+                               '())]
+           [name-case
+            (validation-result #f 'layer3 (ast-ins-mnemonic ins) #f '() '()
+                               (format "~a 大小写混写 (GNU as 只收全小写或全大写)" name-case) '())]
+           [(and (eq? (car mrs) 'no-syntax)
+                 (or (eq? mode 'mrs) (ormap ast-form? (ast-ins-operands ins))))
+            (validation-result #f 'layer1 (ast-ins-mnemonic ins) #f '() '()
+                               (no-syntax-message normalized text) '())]
+           [else (mrs->validation-result ins mrs legacy)]))
        ;; compare: 判定不一致, 以及只经 'legacy 收下的 (MRS 语法外的写法)
        (when (and legacy (eq? mode 'compare)
                   (if (eq? (car mrs) 'no-syntax)
@@ -256,45 +319,6 @@
                       (not (eq? (validation-ok? legacy) (validation-ok? result)))))
          (report-validation-disagreement normalized legacy mrs))
        result]))
-
-  ;; MRS 语法之外、clang 与 GNU as 都收的汇编器写法, 由旧实现判定; 只有两类:
-  ;;   - custom-aliases.rktd 的键 (助记符、操作数类别、签名): bic 立即数、
-  ;;     uxtb/uxth/uxtw Xd, Wn 等 (MRS 的别名, 如位域别名、mov 立即数, MRS 自己匹配,
-  ;;     到不了这里)
-  ;;   - memory-spec.rkt 的扩展: MRS 只列 [Xn, Xm] 的寄存器偏移也收 [Xn, Xm, LSL #0]
-  ;;     (SVE 字节访存一类)
-  ;; 原先任何没有 MRS 编码匹配的指令都取旧实现的判定 (fcmp s0, #1.0、
-  ;; fcmeq v0.4s, v1.4s, #1 收下并输出)
-
-  (define custom-alias-keys #f)
-
-  (define (get-custom-alias-keys)
-    (unless custom-alias-keys
-      (set! custom-alias-keys
-            (for/set ([d (in-list (file->list custom-aliases-path))])
-              (match-define (list mnem (list class sig) _ _) d)
-              (list mnem class sig))))
-    custom-alias-keys)
-
-  (define (assembler-extension? ins)
-    (define sig (map classify-ast-operand (template-operands (ast-ins-operands ins))))
-    (or (set-member? (get-custom-alias-keys)
-                     (list (ast-ins-mnemonic ins) (layer2->layer1/cached sig) sig))
-        (for/or ([op (in-list (ast-ins-operands ins))])
-          (match op
-            [(ast-mem _ (ast-reg 'x _ _ _ _ _ _) _ (ast-shift 'lsl 0 _) #f _) #t]
-            [_ #f]))))
-
-  (define (mrs->validation-result ins mrs legacy)
-    (define operands (template-operands (ast-ins-operands ins)))
-    (define sig (map classify-ast-operand operands))
-    (define class (layer2->layer1/cached sig))
-    (match mrs
-      [(list 'no-syntax) legacy]
-      [(list 'ok _ ...)
-       (validation-result #t #f (ast-ins-mnemonic ins) class sig '() #f '())]
-      [(list 'invalid msg _ ...)
-       (validation-result #f 'layer3 (ast-ins-mnemonic ins) class sig '() msg '())]))
 
   ;; ============================================================
   ;; 带别名支持的编码查找
@@ -337,15 +361,6 @@
          (remove-duplicates (append-map (lambda (sig) (lookup-encodings mnem class sig)) sigs)))
        (values mnem operands encodings #f)]))
 
-  ;; 按转换后的操作数查找目标指令的编码
-  ;; (负数立即数按 immediate 查编码, 取值交给 Layer3)
-  (define (lookup-transformed-encodings target-mnem transformed-ops)
-    (define transformed-sig
-      (for/list ([op (in-list transformed-ops)])
-        (define t (classify-ast-operand op))
-        (if (eq? t 'negimm) 'immediate t)))
-    (define transformed-class (layer2->layer1/cached transformed-sig))
-    (lookup-encodings target-mnem transformed-class transformed-sig))
 
   ;; ============================================================
   ;; 谓词限定符验证
@@ -377,184 +392,5 @@
                     (loop h))))))
         (make-hash)))
 
-  ;; ============================================================
-  ;; Layer3: 编码约束
-  ;; ============================================================
-  ;; 一个编码的约束有三类: 按编码字段 (constraint-db, 寄存器编号等), 按操作数
-  ;; 位置 (spec 操作数表的 operands, 立即数), 操作数间关系 (操作数表的
-  ;; relations)。依赖元素大小的约束由操作数列表代入 (operand-check.rkt)。
 
-  ;; 编码的全部违规, 按出现顺序:
-  ;;   (list 'value 名称 值 约束)               字段或位置约束 (约束已代入)
-  ;;   (list 'tied 位置0起 字段名 regs-info)    绑定操作数
-  ;;   (list 'message 文本)                      其他关系
-  (define (encoding-violations enc field-values operands)
-    (define enc-id (car enc))
-    (define constraints (hash-ref (get-constraint-db) enc-id (hash)))
-    (define table (hash-ref (get-operand-table-db) enc-id #f))
-    (define positional (if table (car table) (hash)))
-    (define relations (if table (cdr table) '()))
-    (append
-     (for*/list ([pair (in-list field-values)]
-                 [c (in-value (value-constraint constraints positional (car pair) operands))]
-                 #:when (and c (not (validate-constraint c (cdr pair)))))
-       (list 'value (car pair) (cdr pair) c))
-     (filter identity
-             (for/list ([r (in-list relations)]) (relation-violation r operands)))))
-
-  ;; 从整合表提取指令的 ARM 模板，转为 DSL 正例
-  (define (get-usage-examples mnem)
-    (define table (get-integrated-table))
-    (define entry (hash-ref table mnem #f))
-    (cond
-      [(not entry) '()]
-      [(pair? entry)
-       ;; 文件加载格式: (mnem (l1 ((sig) enc ...) ...) ...)
-       (define templates
-         (for*/list ([l1-entry (in-list (cdr entry))]
-                     #:when (pair? l1-entry)
-                     [sig-entry (in-list (cdr l1-entry))]
-                     #:when (and (pair? sig-entry) (pair? (cdr sig-entry)))
-                     [enc (in-value (cadr sig-entry))]  ; 取第一个编码
-                     #:when (and (list? enc) (>= (length enc) 2)))
-           (cadr enc)))  ; 模板是编码的第2个元素
-       (remove-duplicates
-        (map (λ (t) (template->dsl-example mnem t)) templates))]
-      [(hash? entry)
-       ;; 运行时构建格式: hash[l1 -> hash[l2-key -> (listof enc)]]
-       (define templates
-         (for*/list ([(l1 l2-table) (in-hash entry)]
-                     [(l2-key encs) (in-hash l2-table)]
-                     #:when (pair? encs)
-                     [enc (in-value (car encs))]  ; 取第一个编码
-                     #:when (and (list? enc) (>= (length enc) 2)))
-           (cadr enc)))
-       (remove-duplicates
-        (map (λ (t) (template->dsl-example mnem t)) templates))]
-      [else '()]))
-
-  ;; 生成 Layer1 提示
-  (define (layer1-hints mnem actual allowed)
-    (define actual-count (get-pre-count actual))
-    (define allowed-counts (map get-pre-count allowed))
-    (define base-hints
-      (cond
-        [(andmap (λ (c) (> c actual-count)) allowed-counts)
-         (list (hint:operand-count 'too-few))]
-        [(andmap (λ (c) (< c actual-count)) allowed-counts)
-         (list (hint:operand-count 'too-many))]
-        [(and (not (has-memory? actual)) (ormap has-memory? allowed))
-         (list (validation-hint 'memory-required #t))]
-        [(and (has-memory? actual) (not (ormap has-memory? allowed)))
-         (list (validation-hint 'memory-not-allowed #t))]
-        [else '()]))
-    ;; 追加正例提示
-    (define examples (get-usage-examples mnem))
-    (if (pair? examples)
-        (append base-hints (list (validation-hint 'usage-example examples)))
-        base-hints))
-
-  ;; 生成 Layer2 提示
-  (define (layer2-hints mnem operands actual-sig actual-class l2-sigs)
-    (define result '())
-
-    ;; 首先检查智能建议（最有用）
-    (define smart-hint (generate-smart-suggestion mnem operands actual-sig))
-    (when smart-hint
-      (set! result (cons smart-hint result)))
-
-    ;; 检查添加 lsl 0 后是否可行
-    (define suffix-hint (check-suffix-hint mnem actual-sig actual-class))
-    (when suffix-hint
-      (set! result (cons suffix-hint result)))
-
-    ;; 类型不匹配提示 - 只取第一个匹配长度的签名
-    (define same-len-sigs
-      (filter (lambda (s) (= (length s) (length actual-sig))) l2-sigs))
-    (when (pair? same-len-sigs)
-      (define best-sig (select-best-signature actual-sig same-len-sigs))
-      (for ([i (in-naturals)]
-            [act (in-list actual-sig)]
-            [exp (in-list best-sig)]
-            #:unless (operand-type-compatible? act exp))
-        (set! result (cons (hint:type-mismatch (add1 i) exp act) result))))
-
-    ;; 追加正例提示
-    (define examples (get-usage-examples mnem))
-    (when (pair? examples)
-      (set! result (cons (validation-hint 'usage-example examples) result)))
-
-    (reverse result))
-
-  ;; 检查添加 lsl 0 后缀是否能匹配
-  (define (check-suffix-hint mnem actual-sig actual-class)
-    ;; 构造带 lsl 0 的签名
-    (define extended-sig (append actual-sig '(keyword immediate)))
-    (define extended-class (layer2->layer1/cached extended-sig))
-
-    (define l1-classes (lookup-layer1-classes mnem))
-    (cond
-      [(not (member extended-class l1-classes)) #f]
-      [else
-       (define l2-sigs (lookup-layer2-sigs mnem extended-class))
-       (define matching-sig
-         (for/first ([sig (in-list l2-sigs)]
-                     #:when (signature-matches? extended-sig sig))
-           sig))
-       (if matching-sig
-           (hint:suffix '(lsl 0))
-           #f)]))
-
-  ;; ============================================================
-  ;; 相似助记符查找
-  ;; ============================================================
-
-  (define (find-similar-mnemonics-hints mnem)
-    (define mnem-str (string-downcase (symbol->string mnem)))
-    (define all-mnems-set (list->set (hash-keys (get-layer1-index))))
-
-    (define valid-conds '("eq" "ne" "cs" "hs" "cc" "lo" "mi" "pl" "vs" "vc" "hi" "ls" "ge" "lt" "gt" "le" "al" "nv"))
-
-    ;; 条件码建议
-    (define cond-suggestions
-      (let ([dot-pos (string-index-of mnem-str ".")])
-        (if dot-pos
-            (let* ([base (substring mnem-str 0 dot-pos)]
-                   [suffix (substring mnem-str (add1 dot-pos))])
-              (if (set-member? all-mnems-set (string->symbol base))
-                  (for/list ([cond (in-list valid-conds)]
-                             #:when (or (string-prefix? cond suffix)
-                                        (string-prefix? suffix cond)
-                                        (<= (string-edit-distance suffix cond) 1)))
-                    (string->symbol (string-append base "." cond)))
-                  '()))
-            '())))
-
-    ;; 拼写变体
-    (define variants (generate-typo-variants mnem-str))
-    (define matches
-      (remove-duplicates
-       (for/list ([v (in-list variants)]
-                  #:when (set-member? all-mnems-set (string->symbol v)))
-         (string->symbol v))))
-
-    ;; 前缀匹配
-    (define prefix-matches
-      (for/list ([m (in-set all-mnems-set)]
-                 #:when (let ([s (symbol->string m)])
-                          (and (not (member m matches))
-                               (or (string-prefix? s mnem-str)
-                                   (and (> (string-length mnem-str) 2)
-                                        (string-prefix? mnem-str s))))))
-        m))
-
-    (define all-suggestions
-      (append cond-suggestions
-              matches
-              (take prefix-matches (min 3 (length prefix-matches)))))
-
-    (if (pair? all-suggestions)
-        (list (hint:similar-mnemonic (take all-suggestions (min 5 (length all-suggestions)))))
-        '()))
-
-  (syntax-validator-impl mrs-accepts-line? validate-instruction validate-instruction/mrs))
+  (syntax-validator-impl mrs-accepts-line? validate-instruction validate-instruction/text))

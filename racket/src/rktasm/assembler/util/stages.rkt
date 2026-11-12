@@ -24,6 +24,12 @@
          "../../semantic/util/apply-contexts.rkt"
          "../../semantic/util/ipa-callconv.rkt"
          "../../semantic/util/public-abi.rkt"
+         (only-in "../../semantic/util/memory-effects.rkt" memory-write-summaries)
+         (only-in "../../parser/util/sections.rkt" text-section-name?)
+         (only-in "../../parser/util/gnu-writer.rkt" ins->text)
+         (only-in "../../grammar/util/reference.rkt" reference-inst-word reference-candidate-mnemonic?)
+         (only-in "../../semantic/util/symbol-refs.rkt" function-symbol-refs statement-symbol-refs)
+         (only-in "../../pipeline/util/regalloc/call-clobbers.rkt" make-call-contracts)
          "../../semantic/util/save-verify.rkt"
          "../../pipeline/util/pipeline.rkt"
          "../../pipeline/util/schedule.rkt"
@@ -107,25 +113,37 @@
                       '()))
 
 ;; 函数外的指令 -> pvector of 错误消息
+;; 标号开始的函数换到另一个代码段时结束 (gnu-parser switch-to-text-section; 评审 3 F-14), 其后
+;; 函数外的指令多半是同一函数拆到两个代码段 (GCC 的 .cold 一类), 报错时说明。
+;; switched-out: 换代码段时结束的函数 (名字 . 段项) | #f; prev: 上一项
 (define (check-instructions-outside-function items source)
   (for/fold ([errors (pvector-empty)]
              [in-function? #f]
+             [current-name #f]
+             [switched-out #f]
+             [prev #f]
              #:result errors)
             ([item (in-list items)])
     (cond
       ;; 函数开始
       [(and (ast-directive? item)
             (eq? (ast-directive-kind item) 'function))
-       (values errors #t)]
+       (values errors #t (ast-directive-name item) #f item)]
       ;; 函数结束
       [(and (ast-directive? item)
             (eq? (ast-directive-kind item) 'end-function))
-       (values errors #f)]
+       (values errors #f current-name switched-out item)]
+      ;; 紧跟函数结束、同一行的代码段项: 函数在换段时结束
+      [(and (ast-directive? item) (eq? (ast-directive-kind item) 'section)
+            (ast-directive? prev) (eq? (ast-directive-kind prev) 'end-function)
+            (equal? (srcloc-line (ast-srcloc prev)) (srcloc-line (ast-srcloc item)))
+            (text-section-name? (ast-directive-name item)))
+       (values errors in-function? current-name (cons current-name item) item)]
       ;; 非函数内的指令
       [(and (ast-ins? item) (not in-function?))
-       (values (pvector-cons-right errors (format-outside-function-error item))
-               in-function?)]
-      [else (values errors in-function?)])))
+       (values (pvector-cons-right errors (format-outside-function-error item switched-out))
+               in-function? current-name switched-out item)]
+      [else (values errors in-function? current-name switched-out item)])))
 
 ;; 阶段 1.5: .context —— 命名上下文虚拟寄存器 → 物理寄存器替换。在 CFG/regalloc 之前,
 ;; 剥离 .context 声明并对 import 上下文的函数完成替换。-> (values items 错误 pvector)
@@ -289,28 +307,23 @@
         (set-union targets (function-inline-targets fn))
         targets)))
 
-(define (function-bl-targets fn)
-  (for*/fold ([targets (set)])
-             ([kv (in-intmap-pairs (asm-function-blocks fn))]
-              [ins (in-pvector (basic-block-instructions (cdr kv)))])
-    (match ins
-      [(ast-ins 'bl #f (list (ast-label target #f _)) _)
-       (if (symbol? target) (set-add targets target) targets)]
-      [_ targets])))
-
-(define (cfg-bl-targets cfg)
-  (for/fold ([targets (set)])
+;; 按符号引用的名字: 只内联的函数之外的函数体与模块级指令里的 (symbol-refs.rkt; 评审 2 F-20:
+;; 原先只看 bl, adrp/adr/b/.quad 引用的被内联函数也被省略, 成了未定义符号)
+(define (cfg-symbol-refs cfg skip?)
+  (for/fold ([refs (for*/set ([st (in-list (cfg-get-info cfg 'module-items '()))]
+                              [name (in-list (statement-symbol-refs st))])
+                     name)])
             ([i (in-range (cfg-function-count cfg))])
     (define fn (cfg-get-function cfg i))
-    (if fn
-        (set-union targets (function-bl-targets fn))
-        targets)))
+    (if (and fn (not (skip? fn)))
+        (set-union refs (list->set (function-symbol-refs fn)))
+        refs)))
 
-(define (omit-inline-selected-function? fn inline-targets bl-targets)
+(define (omit-inline-selected-function? fn inline-targets referenced)
   (define name (asm-function-name fn))
   (and (set-member? inline-targets name)
        (not (fn-get-info fn 'export #f))
-       (not (set-member? bl-targets name))))
+       (not (set-member? referenced name))))
 
 ;; IPA 调用约定克隆: 源码提示 (.callconv) 加上 --ipa-callconv-candidates 的规划
 ;; -> (values cfg 报告行): 有选择且 (--ipa-callconv-report 或 -v) 时报告行非空
@@ -418,7 +431,8 @@
    functions        ; (listof asm-function) - 要分配并输出的函数
    crit-by-name     ; hash[函数名 -> 临界度表]
    abi-info-map     ; hash[fn-name -> function-abi-info]
-   abi-errors)      ; (listof string) - ABI 推断/验证的警告
+   abi-errors       ; (listof string) - ABI 推断/验证的警告
+   call-contracts)  ; 被调方契约 (pipeline/util/regalloc/call-clobbers.rkt)
   #:transparent)
 
 ;; cfg: IPA 之后; functions: cfg 阶段的函数 (形参表还在)
@@ -429,12 +443,25 @@
   ;; 在 CFG 构建后展开 inline 指令，确保 CFG 阶段可见原始 inline
   (define inline-targets (cfg-inline-targets cfg/sched))
   (define cfg* (expand-inline-cfg cfg/sched))
-  (define bl-targets (cfg-bl-targets cfg*))
+  ;; 只内联的函数 (带签名的 .function): 内联展开之后属性不在了, 从展开之前取
+  (define inline-only-names
+    (for*/set ([i (in-range (cfg-function-count cfg/sched))]
+               [f (in-value (cfg-get-function cfg/sched i))]
+               #:when (and f (inline-only-function? f)))
+      (asm-function-name f)))
+  (define functions* (cfg-functions cfg*))
+  (define referenced
+    (cfg-symbol-refs cfg* (lambda (fn) (set-member? inline-only-names (asm-function-name fn)))))
+  ;; 只内联的函数没有调用约定、没有入口与返回的搬移, 没有可调用的实体
+  (for ([name (in-set inline-only-names)] #:when (set-member? referenced name))
+    (error 'as "~a 是只用于内联的函数 (.inline-function), 没有可调用的入口, 不能按符号引用 (b、bl、adr、adrp、.quad); 要被引用的写成 .function 或 .asmp.function"
+           name))
   (define output-functions
     (filter (lambda (fn)
               (and (not (inline-only-function? fn))
-                   (not (omit-inline-selected-function? fn inline-targets bl-targets))))
-            (cfg-functions cfg*)))
+                   (not (set-member? inline-only-names (asm-function-name fn)))
+                   (not (omit-inline-selected-function? fn inline-targets referenced))))
+            functions*))
 
   ;; 健全性关卡（通用）：拒绝“被用却通篇无定义、又非声明形参”的 GPR 虚拟寄存器
   ;; （无值来源 → 分配器静默错分配 → 运行时段错误）。在此点执行的两个理由：
@@ -461,7 +488,48 @@
               ([(fn-name info) (in-hash abi-info-map)])
       (append errs (function-abi-info-errors info))))
 
-  (allocation-plan cfg* output-functions crit-by-name abi-info-map abi-errors))
+  ;; 被调方契约 (pipeline/util/regalloc/call-clobbers.rkt, docs/abi-contract.md): 构建里的
+  ;; 函数取它编译时用的 ABI; .asmp.extern abi= 声明的外部符号取声明的; 其余平台 AAPCS64
+  ;; (评审 2 R-14: 原先未声明的按调用方自己的 ABI 算)
+  (define platform-abi (or (get-abi-by-name 'aapcs64) arm64-abi))
+  ;; 有签名 (.function ... (in: ... out: ...)) 的函数: 调用读 in 槽, 返回读 out 槽 (ABI 隐式读,
+  ;; 评审 2 U-2/U-5); 没有签名的按契约 ABI 的 args/return (call-clobbers.rkt)
+  ;; 签名取自内联展开之前的函数 (展开时降低成入参/出参 move, 函数信息里不再带 'function-params)
+  (define pre-inline-fns
+    (for/hasheq ([i (in-range (cfg-function-count cfg/sched))])
+      (define f (cfg-get-function cfg/sched i))
+      (values (asm-function-name f) f)))
+  (define (param-slot-pairs fn sel)
+    (define f (hash-ref pre-inline-fns (asm-function-name fn) fn))
+    (define params (fn-get-info f 'function-params #f))
+    (and params
+         (for*/list ([slot (in-list (function-param-slots params (fn-get-info f 'function-loc #f)
+                                                          (asm-function-info f)))]
+                     [r (in-value (sel slot))]
+                     #:when (and (ast-reg? r) (exact-integer? (ast-reg-id r))))
+           (cons (ast-reg-kind r) (ast-reg-id r)))))
+  (define contracts
+    (make-call-contracts
+     (for/fold ([h (for/hasheq ([fn (in-list functions*)])
+                     (values (asm-function-name fn) (or (resolve-function-abi fn abi-info-map) platform-abi)))])
+               ([(name abi-name) (in-hash (cfg-get-info cfg* 'extern-abi-names (hash)))])
+       (define abi (get-abi-by-name abi-name))
+       (unless abi
+         (error 'regalloc "外部函数 '~a' 指定的 ABI '~a' 未定义" name abi-name))
+       (hash-set h name abi))
+     platform-abi
+     #:arg-reads (for*/hasheq ([fn (in-list functions*)]
+                               [pairs (in-value (param-slot-pairs fn param-slot-input))]
+                               #:when pairs)
+                   (values (asm-function-name fn) pairs))
+     #:return-reads (for*/hasheq ([fn (in-list functions*)]
+                                  [pairs (in-value (param-slot-pairs fn param-slot-output))]
+                                  #:when pairs)
+                      (values (asm-function-name fn) pairs))
+     ;; 被调方会不会写内存 (重物化的依赖检查用; 评审 2 U-9)
+     #:memory-writes (memory-write-summaries functions*)))
+
+  (allocation-plan cfg* output-functions crit-by-name abi-info-map abi-errors contracts))
 
 ;; 逐函数分配 -> (listof pipeline-result)
 (define (allocate-functions plan opts)
@@ -471,6 +539,7 @@
     (define abi (or (resolve-function-abi fn abi-info-map) arm64-abi))
     (define config
       (make-pipeline-config
+       #:call-contracts (allocation-plan-call-contracts plan)
        #:abi abi
        #:spill (if (as-options-allow-spill? opts) default-spill-config no-spill-config)
        #:max-iters (as-options-max-regalloc-iters opts)
@@ -509,8 +578,9 @@
    errors)        ; (listof string)
   #:transparent)
 
-;; results: (listof pipeline-result); module-items: 函数外的模块级指令/数据 -> 汇编文本
-(define (emit-text results module-items opts)
+;; results: (listof pipeline-result); module-items: 函数外的模块级指令/数据
+;; -> (values 汇编文本 错误表); 错误是两个参考汇编器都不认识的指令 (--unknown-instructions)
+(define (emit-text results0 module-items opts)
   (define asm-syntax (as-options-asm-syntax opts))
   (define base-config
     (case asm-syntax
@@ -528,7 +598,11 @@
       [(gnu) "//"]
       [else (string (emit-config-comment-char config))]))
 
-  (parameterize ([current-emit-config config])
+  (define-values (results inst-errors)
+    (lower-reference-unknown results0 comment-prefix (as-options-unknown-instructions opts)))
+
+  (define assembly
+   (parameterize ([current-emit-config config])
     (call-with-fresh-debug-file-state
      (lambda ()
        (define function-sections
@@ -539,8 +613,11 @@
                               "\n"
                               function-asm)
                function-asm)))
+       ;; 数据里引用的函数局部标号写成函数里的输出名 (评审 3 F-10)
        (define module-section
-         (format-module-items module-items))
+         (parameterize ([current-data-label-owners
+                         (data-label-owners (map pipeline-result-function results) module-items)])
+           (format-module-items module-items)))
        ;; string-join 只在元素之间放分隔符, 末元素 (.subsections_via_symbols 等)
        ;; 无尾随换行 -> 拼进 C 的 #if/#endif 时会粘成 ".subsections_via_symbols#endif"
        ;; 令汇编器/编译器报 "unterminated conditional directive"。补一个尾随换行,
@@ -563,6 +640,53 @@
                             ""))))
          "\n\n")
         "\n")))))
+  (values assembly inst-errors))
+
+;; 参考汇编器都不认识的指令 (评审 2 V-11; mode 是 --unknown-instructions): 'inst 时换成
+;; .inst 0x<指令字> (注释里留原指令), 'error 时报错, 'text 原样; 带标号的写不成 .inst, 也报错。
+;; 只看判定表里编码的助记符 (其余指令不再匹配一次)
+(define (lower-reference-unknown results comment-prefix mode)
+  (define (lower-one st)
+    (cond
+      [(or (eq? mode 'text)
+           (not (ast-ins? st))
+           (not (reference-candidate-mnemonic? (ast-ins-mnemonic st))))
+       (values st #f)]
+      [else
+       (define text (with-handlers ([exn:fail? (lambda (e) #f)]) (string-trim (ins->text st ""))))
+       (define r (and text (reference-inst-word text)))
+       (define (where) (format "~a: ~a" (format-srcloc (ast-srcloc st)) text))
+       (match r
+         [#f (values st #f)]
+         [(cons 'ok w)
+          (if (eq? mode 'error)
+              (values st (format "~a: 两个参考汇编器 (clang 21、GNU as 2.42) 都不认识 (--unknown-instructions error)" (where)))
+              (values (ast-directive 'raw #f
+                                     (list (format "    .inst 0x~a ~a ~a"
+                                                   (string-pad-hex w) comment-prefix text))
+                                     (ast-srcloc st))
+                      #f))]
+         [(cons 'error msg) (values st (format "~a: ~a" (where) msg))])]))
+  (for/fold ([rs '()] [errs '()] #:result (values (reverse rs) (reverse errs)))
+            ([r (in-list results)])
+    (define fn (pipeline-result-function r))
+    (define-values (blocks errs*)
+      (for/fold ([blocks (asm-function-blocks fn)] [errs errs])
+                ([kv (in-intmap-pairs (asm-function-blocks fn))])
+        (define-values (instrs errs2)
+          (for/fold ([acc '()] [errs errs] #:result (values (reverse acc) errs))
+                    ([st (in-pvector (basic-block-instructions (cdr kv)))])
+            (define-values (st* err) (lower-one st))
+            (values (cons st* acc) (if err (cons err errs) errs))))
+        (values (intmap-set blocks (car kv)
+                            (struct-copy basic-block (cdr kv) [instructions (list->pvector instrs)]))
+                errs2)))
+    (values (cons (struct-copy pipeline-result r [function (struct-copy asm-function fn [blocks blocks])]) rs)
+            errs*)))
+
+(define (string-pad-hex w)
+  (define h (number->string w 16))
+  (string-append (make-string (max 0 (- 8 (string-length h))) #\0) h))
 
 (define (format-module-items module-items)
   (string-join

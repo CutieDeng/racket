@@ -255,5 +255,5 @@
          parse-file
          parse-string)
 (define-interface parser-frontend
-  (parse-file #:kw)
-  (parse-string #:kw))
+  (parse-file path #:validate? #:syntax)
+  (parse-string str #:source #:validate? #:syntax))

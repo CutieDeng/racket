@@ -78,16 +78,16 @@
   ;; 解析器现在不产生这样的 AST; 直接构造 (修复前 MOV X0, #5 读成的样子)。frontend
   ;; 把列表非空报为校验错误
   (define-values (ins bad)
-    (architectural-names (current-grammar)
-                         (ast-ins 'mov #f (list (ast-label 'X0 #f no-srcloc) (ast-imm 5 no-srcloc)) no-srcloc)))
+    (architectural-names/labels (current-grammar)
+                                (ast-ins 'mov #f (list (ast-label 'X0 #f 0 no-srcloc) (ast-imm 5 no-srcloc)) no-srcloc)))
   (check-equal? bad '(X0))
   (check-true (ast-label? (car (ast-ins-operands ins))))
   ;; 名字的 display 仍改为 ast-name (PRFM 的 <prfop> 编在 Rt, 写法是名字)
   (define-values (prfm bad2)
-    (architectural-names (current-grammar)
-                         (ast-ins 'prfm #f (list (ast-label 'PLDL1KEEP #f no-srcloc)
-                                                 (ast-mem (ast-reg 'x 0 #f #f #f #f no-srcloc) #f 'offset #f #f no-srcloc))
-                                  no-srcloc)))
+    (architectural-names/labels (current-grammar)
+                                (ast-ins 'prfm #f (list (ast-label 'PLDL1KEEP #f 0 no-srcloc)
+                                                        (ast-mem (ast-reg 'x 0 #f #f #f #f no-srcloc) #f 'offset #f #f no-srcloc))
+                                         no-srcloc)))
   (check-equal? bad2 '())
   (check-true (ast-name? (car (ast-ins-operands prfm)))))
 

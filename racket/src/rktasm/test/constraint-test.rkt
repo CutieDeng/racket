@@ -6,7 +6,7 @@
          "../syntax/util/constraint.rkt")
 
 ;; ============================================================
-;; syntax/constraint.rkt 单元测试
+;; syntax/util/constraint.rkt 单元测试
 ;; ============================================================
 
 ;; 逻辑立即数对照表: 按 ARM ARM DecodeBitMasks 正向枚举 (N, immr, imms)

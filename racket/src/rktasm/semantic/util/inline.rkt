@@ -1,7 +1,7 @@
 #lang racket
 
 ;; ============================================================
-;; semantic/inline.rkt - (: inline foo) 展开
+;; semantic/util/inline.rkt - (: inline foo) 展开
 ;; ============================================================
 ;;
 ;; 语义:
@@ -12,6 +12,8 @@
 
 (require "../../parser/util/ast.rkt"
          "control-flow.rkt"
+         (only-in "frame-pointer.rkt" frame-record-push? frame-pointer-mov? frame-directive?)
+         "managed-reg-kinds.rkt"
          "../../pipeline/util/regalloc/abi.rkt"
          "../../pipeline/util/regalloc/abi-config.rkt"
          racket/intmap
@@ -22,7 +24,11 @@
 (provide expand-inline-items
          expand-inline-cfg
          cfg->items
-         collect-function-attrs)
+         collect-function-attrs
+         ;; 形参的物理槽 (regalloc 的 ABI 隐式读: ret 读 out 槽, 调用读 in 槽)
+         function-param-slots
+         param-slot-input
+         param-slot-output)
 
 ;; 格式化 srcloc: file:line:col
 (define (format-loc loc)
@@ -95,25 +101,6 @@
                          (symbol? (ast-directive-name item))))
     (define old (ast-directive-name item))
     (values old (rename-symbol old))))
-
-(define (gpr-kind? k)
-  (memq k '(x w)))
-
-(define (scalar-fpr-kind? k)
-  (memq k '(s d)))
-
-(define (vector-fpr-kind? k)
-  (memq k '(v q)))
-
-(define (sve-fpr-kind? k)
-  (eq? k 'z))
-
-(define (predicate-kind? k)
-  (memq k '(p pn)))
-
-(define (fixed-fpr-kind? k)
-  (or (scalar-fpr-kind? k)
-      (vector-fpr-kind? k)))
 
 (define (adapt-bound-reg template actual)
   (define template-kind (ast-reg-kind template))
@@ -399,7 +386,7 @@
        (mov-ins dst src loc)))
 
 (define (label-ins target loc)
-  (ast-label target #f loc))
+  (ast-label target #f 0 loc))
 
 (define (copy-location-class reg)
   (define kind (ast-reg-kind reg))
@@ -495,7 +482,7 @@
        (list (second copy) (first copy)))
      loc))
   (append constraints
-          (parallel-copy-moves copies "__asmp_call_in$" loc)))
+          (parallel-copy-moves copies (string-append synthetic-prefix "call_in$") loc)))
 
 (define (call-slot-outputs slots bindings loc)
   (define copies
@@ -508,7 +495,7 @@
   (define constraints
     (slot-bundle-constraints copies loc))
   (append constraints
-          (parallel-copy-moves copies "__asmp_call_out$" loc)))
+          (parallel-copy-moves copies (string-append synthetic-prefix "call_out$") loc)))
 
 (define (function-entry-livein-constraints slots loc)
   (define input-slots
@@ -546,7 +533,7 @@
        (list (second copy) (first copy)))
      loc))
   (append constraints
-          (parallel-copy-moves copies "__asmp_return$" loc)))
+          (parallel-copy-moves copies (string-append synthetic-prefix "return$") loc)))
 
 (define (function-entry-moves params attrs loc)
   (function-entry-moves-from-slots
@@ -565,43 +552,15 @@
        (loop tail (cons (car rest) labels))]
       [_ (append (reverse labels) inserted rest)])))
 
-(define (entry-sp-reg? reg)
-  (and (ast-reg? reg)
-       (eq? (ast-reg-id reg) 'sp)))
-
-(define (entry-fp-reg? reg)
-  (and (ast-reg? reg)
-       (or (and (eq? (ast-reg-kind reg) 'x)
-                (equal? (ast-reg-id reg) 29))
-           (eq? (ast-reg-id reg) 'fp))))
-
-(define (entry-lr-reg? reg)
-  (and (ast-reg? reg)
-       (or (and (eq? (ast-reg-kind reg) 'x)
-                (equal? (ast-reg-id reg) 30))
-           (eq? (ast-reg-id reg) 'lr))))
-
-(define (entry-frame-save-ins? item)
-  (match item
-    [(ast-ins 'stp _ (list left right (? ast-mem? mem)) _)
-     (and (entry-fp-reg? left)
-          (entry-lr-reg? right)
-          (entry-sp-reg? (ast-mem-base mem))
-          (eq? (ast-mem-index-mode mem) 'pre))]
-    [_ #f]))
-
-(define (entry-frame-pointer-ins? item)
-  (match item
-    [(ast-ins 'mov _ (list dst src) _)
-     (and (entry-fp-reg? dst)
-          (entry-sp-reg? src))]
-    [_ #f]))
-
+;; 入口前缀: 标签、.save、stp x29, x30, [sp, #-N]!、建帧 (mov x29, sp 或 .frame, 同
+;; frame-pointer.rkt 的判定; 评审 2 S-7: 原先不认 .frame, 形参的入口 move 插在 .frame 之前,
+;; 形参多时 .frame 被挤出入口建帧的 16 条窗口)
 (define (entry-prefix-directive? item)
   (or (and (ast-directive? item)
            (memq (ast-directive-kind item) '(label save!)))
-      (entry-frame-save-ins? item)
-      (entry-frame-pointer-ins? item)))
+      (frame-record-push? item)
+      (frame-pointer-mov? item)
+      (frame-directive? item)))
 
 (define (insert-after-entry-prefix body inserted)
   (let loop ([rest body] [prefix '()])
@@ -745,8 +704,10 @@
   (match op
     [(? ast-reg? r)
      (rewrite-reg r rename-symbol bindings)]
-    [(ast-label name reloc loc)
-     (ast-label (hash-ref label-map name name) reloc loc)]
+    [(ast-label name reloc addend loc)
+     (ast-label (hash-ref label-map name name) reloc addend loc)]
+    [(ast-pool (? ast-label? l) loc)
+     (ast-pool (rewrite-operand l label-map rename-symbol bindings) loc)]
     [(ast-mem base offset index-mode shift extend loc)
      (ast-mem (rewrite-operand base label-map rename-symbol bindings)
               (and offset (rewrite-operand offset label-map rename-symbol bindings))
@@ -807,7 +768,7 @@
       (define transformed
         (match item
           [(ast-ins 'ret _ _ loc)
-           (list (ast-ins 'b #f (list (ast-label exit-label #f loc)) loc))]
+           (list (ast-ins 'b #f (list (ast-label exit-label #f 0 loc)) loc))]
           [(ast-ins 'eret _ _ loc)
            (raise-inline-error loc "eret 不能用于 (: inline ~a) 的函数体" target)]
           [(ast-ins mnem suffix operands loc)

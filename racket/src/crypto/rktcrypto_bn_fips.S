@@ -15655,8 +15655,9 @@ Lbn_mul_mont_fips32$entry:
 
 .globl bn_mul_mont_fips32
 .p2align 2
+.type bn_mul_mont_fips32, %function
 bn_mul_mont_fips32:
-Lbn_mul_mont_fips32$entry:
+.Lbn_mul_mont_fips32$entry:
     stp x29, x30, [sp, #-80]!
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -31280,5 +31281,6 @@ Lbn_mul_mont_fips32$entry:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
     ret
+.size bn_mul_mont_fips32, .-bn_mul_mont_fips32
 # endif
 #endif

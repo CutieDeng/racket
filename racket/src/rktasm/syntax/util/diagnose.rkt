@@ -250,7 +250,7 @@
   (match op
     ;; 寄存器 -> 提取寄存器编号
     [(ast-reg kind id _ _ _ _ _)
-     (define field-name (reg-kind->field-name kind))
+     (define field-name (register-kind-field-name kind))
      (if (and field-name id)
          (list (cons field-name id))
          '())]
@@ -270,15 +270,6 @@
           (extract-operand-values index)
           '()))]
     [_ '()]))
-
-;; 寄存器类型到字段名的映射
-(define (reg-kind->field-name kind)
-  (case kind
-    [(x w) "Rn"]
-    [(b h s d q v) "Vn"]
-    [(z) "Zn"]
-    [(p) "Pn"]
-    [else #f]))
 
 ;; 验证操作数约束
 ;; constraints: hash[field-name -> constraint]

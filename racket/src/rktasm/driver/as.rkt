@@ -48,6 +48,10 @@
     [(auto) 'auto]
     [else #f]))
 
+(define (parse-unknown-instructions str)
+  (define sym (string->symbol str))
+  (and (memq sym '(inst text error)) sym))
+
 (define (parse-format str)
   (define sym (string->symbol str))
   (and (memq sym '(text json dot sexp)) sym))
@@ -174,7 +178,7 @@
 
      ;; 汇编语法
      [("--input-syntax") syntax
-      "输入语法 (sexp|gnu|auto，默认: sexp)"
+      "输入语法 (sexp|gnu|auto，默认: auto, .s/.asm 为 gnu, 其余为 sexp)"
       (set-parsed-option! input-syntax "--input-syntax" syntax parse-input-syntax "可选: sexp, gnu, auto")]
 
      [("--gnu-input")
@@ -261,6 +265,11 @@
      [("--no-verify-symbol-names")
       "不验证符号名合法性"
       (set-option! verify-symbol-names? #f)]
+
+     [("--unknown-instructions") mode
+      "两个参考汇编器都不认识的指令: inst (写成 .inst, 默认) | text (原样) | error (报错)"
+      (set-parsed-option! unknown-instructions "--unknown-instructions" mode parse-unknown-instructions
+                          "可选: inst, text, error")]
 
      [("--allow-sp-writes")
       "允许源码中直接写 sp (兼容旧式手写栈代码)"

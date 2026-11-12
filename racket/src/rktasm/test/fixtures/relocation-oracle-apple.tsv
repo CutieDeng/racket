@@ -1,0 +1,184 @@
+# Mach-O 重定位 × 位置与加数: clang 21 (--target=arm64-apple-macos, 符号写 _sym) 汇编, 再与定义 sym 的 C 目标文件链接 (Xcode ld)
+# 列: rktasm 输入行 (符号 sym) \t clang (ok|rej) \t ld (ok|rej|- 未汇编)。评审 2 F-4/F-8 (test/relocation-oracle-test.rkt)
+adrp x0, sym@PAGE	ok	ok
+adr x0, sym@PAGE	rej	-
+add x0, x1, sym@PAGE	rej	-
+add w0, w1, sym@PAGE	rej	-
+add x0, x1, sym@PAGE, lsl #12	rej	-
+ldrb w0, [x1, sym@PAGE]	rej	-
+ldrsb x0, [x1, sym@PAGE]	rej	-
+ldrh w0, [x1, sym@PAGE]	rej	-
+ldrsh x0, [x1, sym@PAGE]	rej	-
+ldrsw x0, [x1, sym@PAGE]	rej	-
+ldr w0, [x1, sym@PAGE]	rej	-
+ldr x0, [x1, sym@PAGE]	rej	-
+ldr b0, [x1, sym@PAGE]	rej	-
+ldr h0, [x1, sym@PAGE]	rej	-
+ldr s0, [x1, sym@PAGE]	rej	-
+ldr d0, [x1, sym@PAGE]	rej	-
+ldr q0, [x1, sym@PAGE]	rej	-
+strb w0, [x1, sym@PAGE]	rej	-
+strh w0, [x1, sym@PAGE]	rej	-
+str w0, [x1, sym@PAGE]	rej	-
+str x0, [x1, sym@PAGE]	rej	-
+str s0, [x1, sym@PAGE]	rej	-
+str d0, [x1, sym@PAGE]	rej	-
+str q0, [x1, sym@PAGE]	rej	-
+prfm pldl1keep, [x1, sym@PAGE]	rej	-
+ldr x0, sym@PAGE	rej	-
+ldr w0, sym@PAGE	rej	-
+ldrsw x0, sym@PAGE	rej	-
+ldr d0, sym@PAGE	rej	-
+ldr q0, sym@PAGE	rej	-
+prfm pldl1keep, sym@PAGE	rej	-
+cbz x0, sym@PAGE	rej	-
+tbz x0, #1, sym@PAGE	rej	-
+b sym@PAGE	ok	ok
+bl sym@PAGE	ok	ok
+adrp x0, sym@PAGEOFF	rej	-
+adr x0, sym@PAGEOFF	rej	-
+add x0, x1, sym@PAGEOFF	ok	ok
+add w0, w1, sym@PAGEOFF	rej	-
+add x0, x1, sym@PAGEOFF, lsl #12	rej	-
+ldrb w0, [x1, sym@PAGEOFF]	ok	ok
+ldrsb x0, [x1, sym@PAGEOFF]	ok	ok
+ldrh w0, [x1, sym@PAGEOFF]	ok	ok
+ldrsh x0, [x1, sym@PAGEOFF]	ok	ok
+ldrsw x0, [x1, sym@PAGEOFF]	ok	ok
+ldr w0, [x1, sym@PAGEOFF]	ok	ok
+ldr x0, [x1, sym@PAGEOFF]	ok	ok
+ldr b0, [x1, sym@PAGEOFF]	ok	ok
+ldr h0, [x1, sym@PAGEOFF]	ok	ok
+ldr s0, [x1, sym@PAGEOFF]	ok	ok
+ldr d0, [x1, sym@PAGEOFF]	ok	ok
+ldr q0, [x1, sym@PAGEOFF]	ok	ok
+strb w0, [x1, sym@PAGEOFF]	ok	ok
+strh w0, [x1, sym@PAGEOFF]	ok	ok
+str w0, [x1, sym@PAGEOFF]	ok	ok
+str x0, [x1, sym@PAGEOFF]	ok	ok
+str s0, [x1, sym@PAGEOFF]	ok	ok
+str d0, [x1, sym@PAGEOFF]	ok	ok
+str q0, [x1, sym@PAGEOFF]	ok	ok
+prfm pldl1keep, [x1, sym@PAGEOFF]	ok	rej
+ldr x0, sym@PAGEOFF	rej	-
+ldr w0, sym@PAGEOFF	rej	-
+ldrsw x0, sym@PAGEOFF	rej	-
+ldr d0, sym@PAGEOFF	rej	-
+ldr q0, sym@PAGEOFF	rej	-
+prfm pldl1keep, sym@PAGEOFF	rej	-
+cbz x0, sym@PAGEOFF	rej	-
+tbz x0, #1, sym@PAGEOFF	rej	-
+b sym@PAGEOFF	ok	ok
+bl sym@PAGEOFF	ok	ok
+adrp x0, sym@GOTPAGE	ok	ok
+adr x0, sym@GOTPAGE	rej	-
+add x0, x1, sym@GOTPAGE	rej	-
+add w0, w1, sym@GOTPAGE	rej	-
+add x0, x1, sym@GOTPAGE, lsl #12	rej	-
+ldrb w0, [x1, sym@GOTPAGE]	rej	-
+ldrsb x0, [x1, sym@GOTPAGE]	rej	-
+ldrh w0, [x1, sym@GOTPAGE]	rej	-
+ldrsh x0, [x1, sym@GOTPAGE]	rej	-
+ldrsw x0, [x1, sym@GOTPAGE]	rej	-
+ldr w0, [x1, sym@GOTPAGE]	rej	-
+ldr x0, [x1, sym@GOTPAGE]	rej	-
+ldr b0, [x1, sym@GOTPAGE]	rej	-
+ldr h0, [x1, sym@GOTPAGE]	rej	-
+ldr s0, [x1, sym@GOTPAGE]	rej	-
+ldr d0, [x1, sym@GOTPAGE]	rej	-
+ldr q0, [x1, sym@GOTPAGE]	rej	-
+strb w0, [x1, sym@GOTPAGE]	rej	-
+strh w0, [x1, sym@GOTPAGE]	rej	-
+str w0, [x1, sym@GOTPAGE]	rej	-
+str x0, [x1, sym@GOTPAGE]	rej	-
+str s0, [x1, sym@GOTPAGE]	rej	-
+str d0, [x1, sym@GOTPAGE]	rej	-
+str q0, [x1, sym@GOTPAGE]	rej	-
+prfm pldl1keep, [x1, sym@GOTPAGE]	rej	-
+ldr x0, sym@GOTPAGE	rej	-
+ldr w0, sym@GOTPAGE	rej	-
+ldrsw x0, sym@GOTPAGE	rej	-
+ldr d0, sym@GOTPAGE	rej	-
+ldr q0, sym@GOTPAGE	rej	-
+prfm pldl1keep, sym@GOTPAGE	rej	-
+cbz x0, sym@GOTPAGE	rej	-
+tbz x0, #1, sym@GOTPAGE	rej	-
+b sym@GOTPAGE	ok	ok
+bl sym@GOTPAGE	ok	ok
+adrp x0, sym@GOTPAGEOFF	rej	-
+adr x0, sym@GOTPAGEOFF	rej	-
+add x0, x1, sym@GOTPAGEOFF	rej	-
+add w0, w1, sym@GOTPAGEOFF	rej	-
+add x0, x1, sym@GOTPAGEOFF, lsl #12	rej	-
+ldrb w0, [x1, sym@GOTPAGEOFF]	ok	rej
+ldrsb x0, [x1, sym@GOTPAGEOFF]	ok	rej
+ldrh w0, [x1, sym@GOTPAGEOFF]	ok	rej
+ldrsh x0, [x1, sym@GOTPAGEOFF]	ok	rej
+ldrsw x0, [x1, sym@GOTPAGEOFF]	ok	rej
+ldr w0, [x1, sym@GOTPAGEOFF]	ok	rej
+ldr x0, [x1, sym@GOTPAGEOFF]	ok	ok
+ldr b0, [x1, sym@GOTPAGEOFF]	ok	rej
+ldr h0, [x1, sym@GOTPAGEOFF]	ok	rej
+ldr s0, [x1, sym@GOTPAGEOFF]	ok	rej
+ldr d0, [x1, sym@GOTPAGEOFF]	ok	rej
+ldr q0, [x1, sym@GOTPAGEOFF]	ok	rej
+strb w0, [x1, sym@GOTPAGEOFF]	ok	rej
+strh w0, [x1, sym@GOTPAGEOFF]	ok	rej
+str w0, [x1, sym@GOTPAGEOFF]	ok	rej
+str x0, [x1, sym@GOTPAGEOFF]	ok	rej
+str s0, [x1, sym@GOTPAGEOFF]	ok	rej
+str d0, [x1, sym@GOTPAGEOFF]	ok	rej
+str q0, [x1, sym@GOTPAGEOFF]	ok	rej
+prfm pldl1keep, [x1, sym@GOTPAGEOFF]	ok	rej
+ldr x0, sym@GOTPAGEOFF	rej	-
+ldr w0, sym@GOTPAGEOFF	rej	-
+ldrsw x0, sym@GOTPAGEOFF	rej	-
+ldr d0, sym@GOTPAGEOFF	rej	-
+ldr q0, sym@GOTPAGEOFF	rej	-
+prfm pldl1keep, sym@GOTPAGEOFF	rej	-
+cbz x0, sym@GOTPAGEOFF	rej	-
+tbz x0, #1, sym@GOTPAGEOFF	rej	-
+b sym@GOTPAGEOFF	ok	ok
+bl sym@GOTPAGEOFF	ok	ok
+adrp x0, sym@PAGE+8	ok	ok
+add x0, x1, sym@PAGEOFF+8	ok	ok
+ldr x0, [x1, sym@PAGEOFF+8]	ok	ok
+b sym+8	ok	ok
+bl sym+8	ok	ok
+adrp x0, sym@GOTPAGE+8	rej	-
+adrp x0, sym@PAGE+4096	ok	ok
+add x0, x1, sym@PAGEOFF+4096	ok	ok
+ldr x0, [x1, sym@PAGEOFF+4096]	ok	ok
+b sym+4096	ok	ok
+bl sym+4096	ok	ok
+adrp x0, sym@GOTPAGE+4096	rej	-
+adrp x0, sym@PAGE+8388600	ok	ok
+add x0, x1, sym@PAGEOFF+8388600	ok	ok
+ldr x0, [x1, sym@PAGEOFF+8388600]	ok	ok
+b sym+8388600	ok	ok
+bl sym+8388600	ok	ok
+adrp x0, sym@GOTPAGE+8388600	rej	-
+adrp x0, sym@PAGE+8388607	ok	ok
+add x0, x1, sym@PAGEOFF+8388607	ok	ok
+ldr x0, [x1, sym@PAGEOFF+8388607]	ok	rej
+b sym+8388607	ok	ok
+bl sym+8388607	ok	ok
+adrp x0, sym@GOTPAGE+8388607	rej	-
+adrp x0, sym@PAGE+8388608	rej	-
+add x0, x1, sym@PAGEOFF+8388608	rej	-
+ldr x0, [x1, sym@PAGEOFF+8388608]	rej	-
+b sym+8388608	rej	-
+bl sym+8388608	rej	-
+adrp x0, sym@GOTPAGE+8388608	rej	-
+adrp x0, sym@PAGE-8	ok	rej
+add x0, x1, sym@PAGEOFF-8	ok	rej
+ldr x0, [x1, sym@PAGEOFF-8]	ok	rej
+b sym-8	ok	rej
+bl sym-8	ok	rej
+adrp x0, sym@GOTPAGE-8	rej	-
+adrp x0, sym@PAGE-4096	ok	rej
+add x0, x1, sym@PAGEOFF-4096	ok	rej
+ldr x0, [x1, sym@PAGEOFF-4096]	ok	rej
+b sym-4096	ok	rej
+bl sym-4096	ok	rej
+adrp x0, sym@GOTPAGE-4096	rej	-

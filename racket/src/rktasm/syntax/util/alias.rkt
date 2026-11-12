@@ -227,3 +227,16 @@
           [else 'x]))
       'x))
 
+;; ------------------------------------------------------------
+;; 以下由 syntax/component/alias.rkt 移来的纯定义 (评审 3 S-5 规则; 合并 v9.3-dev 时)
+(provide alias?
+         get-alias-targets)
+
+;; 检查是否为别名 (alias-map: load-alias-map 的结果, 下同)
+(define (alias? alias-map mnem)
+  (hash-has-key? alias-map mnem))
+
+
+;; 获取别名的目标指令列表
+(define (get-alias-targets alias-map mnem)
+  (hash-ref alias-map mnem '()))

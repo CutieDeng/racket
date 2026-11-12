@@ -10,7 +10,7 @@
 ;;   Rdn, Zdn = def+use
 ;;   Rt = load→def, store→use
 ;;
-;; 生成命令: racket semantic/gen-use-def.rkt
+;; 生成命令: racket driver/gen-use-def.rkt
 ;;
 
 (stp () ("Rt2" "Rn" "Rt") ())

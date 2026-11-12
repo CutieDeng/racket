@@ -68,12 +68,12 @@
   ;; ============================================================
 
   ;; 获取助记符的分支信息
-  ;; 对于 B.cond 形式，需要先合成完整助记符
+  ;; 对于 B.cond / BC.cond 形式，需要先合成完整助记符
   (define (get-branch-info mnem [suffix #f])
     (define db (get-branch-db))
     (cond
-      ;; 尝试合成 mnem.suffix 形式 (如 b.eq)
-      [(and suffix (eq? mnem 'b))
+      ;; 尝试合成 mnem.suffix 形式 (如 b.eq、bc.eq; 原先只认 b, bc.eq 不算分支; 评审 3 N-3)
+      [(and suffix (memq mnem '(b bc)))
        (define full-mnem (string->symbol (format "~a.~a" mnem suffix)))
        (hash-ref db full-mnem #f)]
       ;; 直接查找
@@ -103,22 +103,6 @@
                    [_ #f]))
     (and info (eq? (branch-info-branch-type info) 'conditional)))
 
-  ;; 判断是否为直接跳转
-  (define (direct-branch? ins)
-    (define info (match ins
-                   [(ast-ins mnem suffix _ _)
-                    (get-branch-info mnem suffix)]
-                   [_ #f]))
-    (and info (eq? (branch-info-target-type info) 'direct)))
-
-  ;; 判断是否为间接跳转
-  (define (indirect-branch? ins)
-    (define info (match ins
-                   [(ast-ins mnem suffix _ _)
-                    (get-branch-info mnem suffix)]
-                   [_ #f]))
-    (and info (eq? (branch-info-target-type info) 'indirect)))
-
   ;; 判断是否为调用指令 (保存返回地址)
   (define (call-instruction? ins)
     (define info (match ins
@@ -146,18 +130,17 @@
                    [(ast-ins mnem suffix _ _)
                     (get-branch-info mnem suffix)]
                    [_ #f]))
-    (unless info (return #f))
-
-    (match ins
+    ;; 非分支返回 #f (原先 (unless info (return #f)) 的 return 是 (begin v), 不返回,
+    ;; 往下对 #f 取字段报 contract violation)
+    (match (and info ins)
       [(ast-ins mnem suffix operands _)
        (cond
-         ;; ret 默认使用 x30，但可以指定
+         ;; 返回地址: ret 默认 x30, 可以指定 (ret Xn); 其余返回 (retaa、retaasppc L、retaasppcr Xm、
+         ;; eret ...) 的操作数是修饰用的标签或寄存器, 不是返回地址, 记 x30 (评审 3 N-3)
          [(branch-info-is-return? info)
-          (if (null? operands)
-              (target-info 'register (ast-reg 'x 30 #f #f #f #f no-srcloc))
-              (match (car operands)
-                [(? ast-reg? r) (target-info 'register r)]
-                [_ #f]))]
+          (match (and (eq? mnem 'ret) operands)
+            [(list (? ast-reg? r)) (target-info 'register r)]
+            [_ (target-info 'register (ast-reg 'x 30 #f #f #f #f no-srcloc))])]
 
          ;; 间接跳转 - 目标是寄存器
          [(eq? (branch-info-target-type info) 'indirect)
@@ -175,10 +158,12 @@
               ['register (and (>= (length operands) 2) (second operands))]
               ;; TBZ Rt, #bit, label - 第三个操作数是标签
               ['bit (and (>= (length operands) 3) (third operands))]
+              ;; CB<cc> Rt, Rm|#imm, label - 第三个操作数是标签 (评审 3 N-3)
+              ['compare (and (>= (length operands) 3) (third operands))]
               ;; B/BL label - 第一个操作数是标签
               [#f (and (pair? operands) (car operands))]))
           (match label-operand
-            [(ast-label name _ _) (target-info 'label name)]
+            [(ast-label name _ _ _) (target-info 'label name)]
             [_ #f])]
 
          [else #f])]

@@ -10,12 +10,14 @@
          make-operand-ref
          (struct-out use-def-result)
          gpr-bitfield-dest-role
-         add-64-byte-transfer-registers
          analyze-operands-from-db
          analyze-operands-fallback
          branch-mnemonic?
          extract-regs-from-operand
          extract-regs-from-memory
+         memory-operand-refs
+         implicit-operand-refs
+         register-tuple-operand
          use-def-flat-defs
          use-def-flat-uses
          use-def-has-memory?
@@ -51,19 +53,6 @@
   (mnemonic   ; symbol - 助记符
    operands)  ; (listof operand-ref) - 按操作数组织的引用
   #:transparent)
-
-;; ============================================================
-;; 字段名到寄存器类型映射
-;; ============================================================
-
-;; 从字段名推断寄存器类型
-(define (field-name->reg-kind field)
-  (cond
-    [(regexp-match? #rx"^[XRWS]" field) 'x]  ; X, R, W, S 开头
-    [(regexp-match? #rx"^Z" field) 'z]       ; SVE 寄存器
-    [(regexp-match? #rx"^V" field) 'v]       ; SIMD 寄存器
-    [(regexp-match? #rx"^P" field) 'p]       ; 谓词寄存器
-    [else 'x]))  ; 默认
 
 ;; ============================================================
 ;; 主分析函数
@@ -102,29 +91,10 @@
 
 (define (gpr-operand? op)
   (and (ast-reg? op)
-       (memq (ast-reg-kind op) '(x w))
+       (gpr-kind? (ast-reg-kind op))
        (not (ast-reg-element op))
        (not (ast-reg-index op))
        (not (ast-reg-group-size op))))
-
-;; LD64B/ST64B/ST64BV/ST64BV0 传送 Xt..Xt+7 八个寄存器 (ARM ARM), 写法里只有 Xt
-;; (ST64BV* 的第二个操作数): 物理 Xt 时把 Xt+1..Xt+7 记进这个操作数。虚拟 Xt 表示
-;; 不了连号, 不加 (分配器不支持这种寄存器组)
-(define (add-64-byte-transfer-registers result)
-  (match result
-    [(use-def-result (and mnem (or 'ld64b 'st64b 'st64bv 'st64bv0)) ops)
-     (define xt-index (if (memq mnem '(st64bv st64bv0)) 1 0))
-     (use-def-result
-      mnem
-      (for/list ([op (in-list ops)])
-        (match op
-          [(operand-ref (== xt-index) role (list (reg-ref 'x (? exact-integer? n) pos)) group?)
-           (operand-ref xt-index role
-                        (for/list ([k (in-range 8)] #:when (<= (+ n k) 30))
-                          (reg-ref 'x (+ n k) pos))
-                        group?)]
-          [_ op])))]
-    [_ result]))
 
 ;; 基于数据库模式分析操作数
 ;; db-pattern: (list defs uses def+uses) 其中每个是字段名列表
@@ -234,9 +204,11 @@
 
 ;; 分支助记符 (fallback 用)。须整词匹配: 前缀 b/cb/tb 会把 bfi/bfxil/bfc、
 ;; tbx 等当成分支, 目标寄存器的写就丢了
+;; 与 semantic/data/branch-patterns.rktd 的助记符 (去掉 .cond) 一致, test/use-def-test.rkt 逐项核对
+;; (评审 3 S-7(e): 原先多出 brb, BRB IALL/INJ 是分支记录缓冲的维护指令, 不是分支; drps 随 U-9 加入)
 (define (branch-mnemonic? mnem)
   (regexp-match?
-   #rx"^(b|bl|br|blr|brb|bc|ret|reta[ab]|bra[ab]z?|blra[ab]z?|cbn?z|tbn?z|cb[bh]?(eq|ne|gt|ge|hi|hs|lt|le|lo|ls))$"
+   #rx"^(b|bl|br|blr|bc|ret|reta[ab]|reta[ab]sppcr?|eret(a[ab])?|drps|bra[ab]z?|blra[ab]z?|cbn?z|tbn?z|cb[bh]?(eq|ne|gt|ge|hi|hs|lt|le|lo|ls))$"
    (symbol->string mnem)))
 
 ;; 分析 Load 指令操作数 (处理 pre/post-index)
@@ -267,19 +239,9 @@
 ;; 从操作数提取寄存器引用
 (define (extract-regs-from-operand op role)
   (match op
-    ;; GPR 寄存器
+    ;; 寄存器 (GPR、FPR/SIMD/SVE、谓词; 种类之外由 register-kind-file 报错)
     [(ast-reg kind id _ _ _ _ _)
-     #:when (memq kind '(x w))
-     (list (reg-ref kind id 'direct))]
-
-    ;; FPR 寄存器 (SIMD/FP)
-    [(ast-reg kind id _ _ _ _ _)
-     #:when (memq kind '(v d s h b q z))
-     (list (reg-ref kind id 'direct))]
-
-    ;; 谓词寄存器 (SVE predicate)
-    [(ast-reg kind id _ _ _ _ _)
-     #:when (memq kind '(p pn))
+     (register-kind-file kind)
      (list (reg-ref kind id 'direct))]
 
     ;; 内存操作数
@@ -303,24 +265,82 @@
     [(ast-mem base offset index-mode shift extend _)
      (define result '())
 
-     ;; 基址寄存器
+     ;; 基址寄存器 (SVE gather/scatter 的向量基址 [Zn.D, #imm] 也是)
      (when (ast-reg? base)
        (match base
          [(ast-reg kind id _ _ _ _ _)
-          #:when (memq kind '(x w))
+          #:when (memq kind '(x w z))
           (set! result (cons (reg-ref kind id 'base) result))]
          [_ (void)]))
 
-     ;; 偏移量 (如果是寄存器)
+     ;; 偏移量 (如果是寄存器; SVE 向量变址 [Xn, Zm.D] 也是)
      (when (ast-reg? offset)
        (match offset
          [(ast-reg kind id _ _ _ _ _)
-          #:when (memq kind '(x w))
+          #:when (memq kind '(x w z))
           (set! result (cons (reg-ref kind id 'index) result))]
          [_ (void)]))
 
      (reverse result)]
     [_ '()]))
+
+;; 内存操作数 (第 i 个操作数) 的引用: 前/后变址时基址读且写, 变址寄存器 (后变址的
+;; 寄存器步长 [Xn], Xm 等) 只读, 另成一项放在 extra; 其余情况整个操作数只读。
+;; 返回 (values 位置上的引用 extra 引用表)
+(define (memory-operand-refs i mem)
+  (define regs (extract-regs-from-memory mem 'use))
+  (cond
+    [(memq (ast-mem-index-mode mem) '(pre post))
+     (define base (filter (λ (r) (eq? (reg-ref-position r) 'base)) regs))
+     (define index (filter (λ (r) (not (eq? (reg-ref-position r) 'base))) regs))
+     (values (operand-ref i 'def+use base #f)
+             (if (null? index) '() (list (operand-ref i 'use index #f))))]
+    [else (values (operand-ref i 'use regs #f) '())]))
+
+;; ============================================================
+;; 编码之外读写的寄存器
+;; ============================================================
+;; 依据 ARM ARM 各指令的说明; 与 LLVM 21 AArch64InstrInfo.td 的 Defs/Uses 对照过。
+;; LLVM 给 BL/BLR* 记的 SP 读、给 ERETAA/ERETAB 记的 LR 读不是指令语义 (ERETAA 认证
+;; 的是 ELR_ELx), 不取。返回的引用的 index 为 'implicit。
+
+;; 助记符 -> (listof (list 种类 编号 角色))
+(define implicit-register-table
+  (let ([lr+sp '((x 30 def+use) (x sp use))]   ; 以 SP 为修饰值签名/认证 LR
+        [lr '((x 30 def+use))]                 ; 以 0 为修饰值签名/认证 LR, XPACLRI
+        [x17 '((x 17 def+use) (x 16 use))]     ; *1716: X17 指针, X16 修饰值
+        [x17/15 '((x 17 def+use) (x 16 use) (x 15 use))]
+        [call '((x 30 def))]                   ; 返回地址写入 LR
+        [ret/sp '((x 30 use) (x sp use))])     ; 认证 LR 后返回
+    (hash 'paciasp lr+sp 'pacibsp lr+sp 'autiasp lr+sp 'autibsp lr+sp
+          'paciasppc lr+sp 'pacibsppc lr+sp 'pacnbiasppc lr+sp 'pacnbibsppc lr+sp
+          'autiasppc lr+sp 'autibsppc lr+sp 'autiasppcr lr+sp 'autibsppcr lr+sp
+          'paciaz lr 'pacibz lr 'autiaz lr 'autibz lr 'xpaclri lr
+          'pacia1716 x17 'pacib1716 x17 'autia1716 x17 'autib1716 x17
+          'pacia171615 x17/15 'pacib171615 x17/15 'autia171615 x17/15 'autib171615 x17/15
+          'chkfeat '((x 16 def+use))
+          'bl call 'blr call 'blraa call 'blraaz call 'blrab call 'blrabz call
+          'retaa ret/sp 'retab ret/sp 'retaasppc ret/sp 'retabsppc ret/sp
+          'retaasppcr ret/sp 'retabsppcr ret/sp
+          'eretaa '((x sp use)) 'eretab '((x sp use)))))
+
+(define (implicit-operand-refs mnem operands)
+  (define entries
+    (cond
+      [(hash-ref implicit-register-table mnem #f)]
+      ;; RET 省略 Xn 时为 X30
+      [(and (eq? mnem 'ret) (null? operands)) '((x 30 use))]
+      [else '()]))
+  (for/list ([e (in-list entries)])
+    (operand-ref 'implicit (caddr e) (list (reg-ref (car e) (cadr e) 'direct)) #f)))
+
+;; LD64B/ST64B/ST64BV/ST64BV0 的 Xt 指 Xt..Xt+7 八个连续寄存器 (Xt 须为偶数且
+;; <= 22, 编码只记 Xt)。返回 Xt 所在的操作数位置, 不是这类指令时返回 #f
+(define (register-tuple-operand mnem)
+  (case mnem
+    [(ld64b st64b) 0]
+    [(st64bv st64bv0) 1]
+    [else #f]))
 
 ;; ============================================================
 ;; 辅助查询函数
@@ -407,3 +427,58 @@
          extract-use-def)
 (define-interface semantic-use-def
   (extract-use-def ins))
+
+;; ------------------------------------------------------------
+;; 以下由 semantic/component/use-def.rkt 移来的纯定义 (评审 2 S-5)
+(require "../../grammar/util/use-def.rkt")
+(provide positional-roles
+         complete-use-def
+         extract-use-def/mrs)
+
+(define (positional-roles ins result)
+  (define n (length (ast-ins-operands ins)))
+  (for/list ([r (in-list (use-def-result-operands result))]
+             #:when (and (exact-integer? (operand-ref-index r)) (< (operand-ref-index r) n)))
+    (operand-ref-role r)))
+
+(define (complete-use-def ins result)
+  (match* (ins result)
+    [((ast-ins mnem _ operands _) (use-def-result rmnem refs))
+     (define tuple-pos (register-tuple-operand mnem))
+     (define refs*
+       (if tuple-pos
+           (for/list ([r (in-list refs)])
+             (match r
+               [(operand-ref (== tuple-pos) role (list (reg-ref 'x (? exact-integer? id) pos)) _)
+                (operand-ref tuple-pos role
+                             (for/list ([k (in-range 8)]) (reg-ref 'x (+ id k) pos))
+                             #t)]
+               [_ r]))
+           refs))
+     (define implicit (implicit-operand-refs mnem operands))
+     (if (and (eq? refs* refs) (null? implicit))
+         result
+         (use-def-result rmnem (append refs* implicit)))]
+    [(_ _) result]))
+
+;; 寄存器与寄存器列表操作数按编码的角色; 内存操作数按寻址模式 (前/后变址的基址
+;; 读且写, 变址寄存器只读, 见 memory-operand-refs); 不含寄存器的操作数为 use
+(define (extract-use-def/mrs ins)
+  (match ins
+    [(ast-ins mnem _ operands _)
+     (define roles (instruction-roles/cached ins))
+     (and roles
+          (let loop ([ops operands] [roles roles] [i 0] [acc '()] [extra '()])
+            (cond
+              [(or (null? ops) (null? roles))
+               (use-def-result mnem (append (reverse acc) extra))]
+              [(ast-mem? (car ops))
+               (define-values (ref more) (memory-operand-refs i (car ops)))
+               (loop (cdr ops) (cdr roles) (add1 i) (cons ref acc) (append extra more))]
+              [else
+               (define op (car ops))
+               (define r (or (car roles) 'use))
+               (loop (cdr ops) (cdr roles) (add1 i)
+                     (cons (make-operand-ref i r (extract-regs-from-operand op r) op) acc)
+                     extra)])))]
+    [_ #f]))

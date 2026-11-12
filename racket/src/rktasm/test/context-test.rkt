@@ -61,7 +61,7 @@
     [(ast-reg kind id gs idx el pm _) (list 'reg kind id gs idx el pm)]
     [(ast-imm v _) (list 'imm v)]
     [(ast-cond c _) (list 'cond c)]
-    [(ast-label n r _) (list 'label n r)]
+    [(ast-label n r _ _) (list 'label n r)]
     [(ast-mem base off im sh ex _)
      (list 'mem (operand-desc base)
            (and off (operand-desc off)) im
@@ -170,6 +170,25 @@
       (apply-src ".context bad a0=x4 b0=x4\n"))
     (check-true (pair? errs))
     (check-true (regexp-match? #rx"同一物理寄存器" (car errs))))
+
+  ;; 评审 2 S-7: v8 是 z8 的低 128 位; 原先 z 单列, 这两种占用都不报
+  (test-case "字段别名跨视图 (v8 与 z8 同一寄存器) -> 报错"
+    (define-values (_out errs)
+      (apply-src ".context bad a0=v8 b0=z8\n"))
+    (check-true (pair? errs))
+    (check-true (regexp-match? #rx"同一物理寄存器" (car errs))))
+
+  (test-case "手写 z8 与上下文字段 v8 占用冲突 -> 报错"
+    (define-values (_out errs)
+      (apply-src (string-append
+                  ".context c acc=v8\n"
+                  ".function n (context c) export\n"
+                  "entry:\n"
+                  "  mov z8.d, z0.d\n"
+                  "  ret\n"
+                  ".end\n")))
+    (check-true (pair? errs))
+    (check-true (regexp-match? #rx"手写物理寄存器 v8 与上下文字段" (car errs))))
 
   (test-case "import 未声明上下文 -> 报错"
     (define-values (_out errs)

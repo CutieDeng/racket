@@ -1,7 +1,7 @@
 #lang racket
 
 ;; ============================================================
-;; syntax/bitfield-alias.rkt - UBFM/SBFM/BFM 位域别名
+;; syntax/util/bitfield-alias.rkt - UBFM/SBFM/BFM 位域别名
 ;; ============================================================
 ;;
 ;; lsl/lsr/asr #sh、ubfx/sbfx/bfxil、ubfiz/sbfiz/bfi、bfc 都是 UBFM/SBFM/BFM

@@ -3,7 +3,7 @@
 ;; ============================================================
 ;;
 ;; 格式: (alias-mnemonic (target-mnemonic ...))
-;; 生成: racket syntax/gen-alias-signatures.rkt
+;; 生成命令: racket driver/extract/alias-extractor.rkt
 ;; 数据来源: MRS Instructions.json
 ;;
 

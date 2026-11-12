@@ -204,36 +204,59 @@
 
 接口之前先消掉不必要的依赖：`pipeline/component/regalloc/loop-analysis.rkt` 被判有副作用是因为命名 let 叫 `process`（与进程原语同名），改名后整个文件进 util；`regalloc/types.rkt` 的 `define-omap reg-om` 拆分工具不认，手工移到 util（组件只剩带模块级计数器的 `make-reg-group`）；不用组件自己名字的 require 改到 util（24 处）；`codegen/component/emit.rkt` 与 `perf-report` 不再经 `pipeline.rkt` 的再导出取名字。`syntax/component/main.rkt` 只再导出，改后只 require util，移到 `syntax/util/main.rkt`。
 
-21 个接口（`define-interface` 声明；字段 = 调用方用到的组件自己的名字；节配置见 `system/util/config.rkt`，默认值在 `driver/wiring.rkt`）。2026-11-08（A9）加了后 5 个供 `assembler/` 的阶段计算调用：`codegen-emit`、`pipeline-pipeline`（`check-no-undefined-gpr-virtuals` 是纯的，移到 `pipeline/util/pipeline.rkt`）、`pipeline-abi-infer`、`pipeline-schedule`、`semantic-save-verify`。2026-11-08（system）`pipeline-abi-config` 加 `reload-abi-config`、`pipeline-abi-infer` 加 `clear-abi-infer-cache!`、`x86-spec` 加 `spec-forms`（测试、基准与 `driver/x86-as.rkt` 用，原来直接取组件的模块级函数）。
+21 个接口（`define-interface` 声明；字段 = 调用方用到的组件自己的名字；节配置见 `system/util/config.rkt`，默认值在 `driver/wiring.rkt`）。2026-11-08（A9）加了 5 个供 `assembler/` 的阶段计算调用：`codegen-emit`、`pipeline-pipeline`（`check-no-undefined-gpr-virtuals` 是纯的，移到 `pipeline/util/pipeline.rkt`）、`pipeline-abi-infer`、`pipeline-schedule`、`semantic-save-verify`。2026-11-08（system）`pipeline-abi-config` 加 `reload-abi-config`、`pipeline-abi-infer` 加 `clear-abi-infer-cache!`、`x86-spec` 加 `spec-forms`（测试、基准与 `driver/x86-as.rkt` 用，原来直接取组件的模块级函数）。
+
+合入 fix/rktasm-logical-imm（2026-11-13）后的变化（接口数仍为 21）：
+- 去掉 `codegen-emit`：`emit-function/result` 是纯的，按 §6「组件不留纯定义」定义在 `codegen/util/emit.rkt`，接口没有字段了。
+- 加 `grammar-reference`（评审 2 V-11：两个参考汇编器都不认识的指令写成 `.inst`），节配置是判定表与编码布局两个文件。
+- 纯的字段去掉，定义直接放在接口 util 里：`pipeline-allocator` 的 `format-alloc-result`、`format-multi-alloc-result`、`merge-alloc-results`，`pipeline-schedule` 的 `compute-pure-callees`。`grammar-use-def` 的 `instruction-sequences/cached` 换成 `instruction-encoding/cached` 与 `register-constraints/cached`（序列、编号与 `'distinct` 约束，分配器用）；`syntax-validator` 的 `validate-instruction/mrs` 换成 `validate-instruction/text`（GNU 输入按源行写法校验，`docs/mrs-grammar-validator.md` §1）。
+- `x86-spec` 只由 `driver/wiring-x86.rkt` 组装进 x86 入口的系统，`driver/wiring.rkt` 的系统与 `system-config` 不含它（评审 1 R4-2，`docs/system-design.md` §7）。
 
 | 接口 | 声明（util） | 字段 | 节配置 |
 |---|---|---|---|
-| `codegen-emit` | `codegen/util/emit.rkt` | `emit-function/result` | — |
+| `grammar-reference` | `grammar/util/reference.rkt` | `reference-inst-word`、`reference-candidate-mnemonic?` | 判定表、编码布局文件 |
 | `grammar-store` | `grammar/util/store.rkt` | `current-grammar` | 语法表文件 |
-| `grammar-use-def` | `grammar/util/use-def.rkt` | `instruction-effects/cached`、`instruction-roles/cached`、`instruction-sequences/cached` | — |
+| `grammar-use-def` | `grammar/util/use-def.rkt` | `instruction-effects/cached`、`instruction-roles/cached`、`instruction-encoding/cached`、`register-constraints/cached` | — |
 | `parser-frontend` | `parser/util/frontend.rkt` | `parse-file`、`parse-string` | — |
 | `parser-gnu-parser` | `parser/util/gnu-parser.rkt` | `parse-gnu-line/state` | — |
 | `parser-parser` | `parser/util/parser.rkt` | `parse-directive/stx` | — |
 | `pipeline-pipeline` | `pipeline/util/pipeline.rkt` | `run-pipeline-with-abi-info` | remat 拆分、语义检查项 |
-| `pipeline-abi-config` | `pipeline/util/regalloc/abi-config.rkt` | `get-abi-by-name`、`load-abi-config`、`reload-abi-config` | — |
+| `pipeline-abi-config` | `pipeline/util/regalloc/abi-config.rkt` | `get-abi-by-name`、`load-abi-config`、`reload-abi-config`、`abi-config-file` | 默认 ABI 配置文件 |
 | `pipeline-abi-infer` | `pipeline/util/regalloc/abi-infer.rkt` | `infer-all-abis`、`clear-abi-infer-cache!` | — |
 | `pipeline-abi` | `pipeline/util/regalloc/abi.rkt` | `abi->effect`、`abi-color->reg`、`abi-reg->color`、`abi<=?` | — |
-| `pipeline-allocator` | `pipeline/util/regalloc/allocator.rkt` | `allocate-all-registers`、`allocate-registers`、`format-alloc-result`、`format-multi-alloc-result`、`merge-alloc-results` | 计时输出、clobber 并集、偏置着色、临界度权重 |
+| `pipeline-allocator` | `pipeline/util/regalloc/allocator.rkt` | `allocate-all-registers`、`allocate-registers` | 计时输出、clobber 并集、偏置着色、临界度权重 |
 | `pipeline-types` | `pipeline/util/regalloc/types.rkt` | `make-reg-group` | — |
-| `pipeline-schedule` | `pipeline/util/schedule.rkt` | `schedule-function`、`compute-pure-callees`、`compute-criticality-map` | 调度模型与 9 个开关 |
+| `pipeline-schedule` | `pipeline/util/schedule.rkt` | `schedule-function`、`compute-criticality-map` | 调度模型与 9 个开关 |
 | `semantic-branch-info` | `semantic/util/branch-info.rkt` | `branch-instruction?`、`call-instruction?`、`conditional-branch?`、`extract-branch-target`、`return-instruction?`、`unconditional-branch?` | 模式表文件 |
 | `semantic-save-verify` | `semantic/util/save-verify.rkt` | `verify-save-load` | — |
 | `semantic-use-def` | `semantic/util/use-def.rkt` | `extract-use-def` | 角色来源、模式表文件 |
 | `syntax-loader` | `syntax/util/extract/loader.rkt` | `read-instructions-json` | — |
 | `syntax-spec` | `syntax/util/spec.rkt` | `clear-all-caches!`、`get-constraint-db`、`get-integrated-table`、`get-layer1-index`、`get-layer2-index`、`get-mnemonic-index`、`get-operand-table-db`、`get-spec-db`、`layer2->layer1/cached`、`lookup-by-mnemonic`、`lookup-encodings`、`lookup-layer1-classes`、`lookup-layer2-sigs`、`preload-all!`、`template->layer2/cached` | 数据目录 |
 | `syntax-sysreg` | `syntax/util/sysreg.rkt` | `sysreg->structural`、`sysreg-name?` | 表文件 |
-| `syntax-validator` | `syntax/util/validator.rkt` | `mrs-accepts-line?`、`validate-instruction`、`validate-instruction/mrs` | 校验模式、3 个数据文件 |
-| `x86-spec` | `x86/util/spec.rkt` | `match-form`、`spec-forms` | 数据目录 |
+| `syntax-validator` | `syntax/util/validator.rkt` | `mrs-accepts-line?`、`validate-instruction`、`validate-instruction/text` | 校验模式、2 个数据文件 |
+| `x86-spec` | `x86/util/spec.rkt` | `match-form`、`spec-forms` | 数据目录（`driver/wiring-x86.rkt` 的系统） |
 
-转发函数按字段声明的形状生成：`(f a …)` 直接调用，`(f a … . rest)` 用 `apply`，`(f #:kw)` 用 `make-keyword-procedure` + `keyword-apply`。不实现接口的组件（`pipeline/component/sched-model.rkt`、`syntax/component/variant.rkt`、`syntax/component/alias.rkt`）由调用方给数据位置（wiring 导出 `sched-model-dir`、`syntax-data-dir`）。`driver/wiring.rkt` 由 driver 的入口、测试、基准、`lib/`、`research/` 里用到模块的文件 require，`crypto/asm/gen/gw.rkt` 以 `dynamic-require` 载入。
+转发函数按字段声明的形状生成（`system/util/interface.rkt`）：`(f a …)` 直接调用；`(f a … . rest)` 用 `apply`；`(f a … [o] … #:k …)` 与实现同签名，`a` 必选、`[o]` 可选位置参数、`#:k` 可选关键字，没给的可选参数不传、缺省值只在实现里，传了没声明的关键字在调用处报错（评审 1 R4-6）。v9.3-dev 线的 `(f #:kw)` 用 `make-keyword-procedure` + `keyword-apply` 收任意关键字，传错到实现里才报，合并时去掉，旧写法报语法错误。不实现接口的组件（`pipeline/component/sched-model.rkt`、`syntax/component/variant.rkt`、`syntax/component/alias.rkt`）由调用方给数据位置（wiring 导出 `sched-model-dir`、`syntax-data-dir`）。`driver/wiring.rkt` 由 driver 的入口、测试、基准、`lib/`、`research/` 里用到模块的文件 require，`crypto/asm/gen/gw.rkt` 以 `dynamic-require` 载入；x86 入口与 x86 的测试 require `driver/wiring-x86.rkt`。
 
 代价（已测）：P3 时 `bn_fips32.asm` 汇编 3 次交替，旧中位 1.46 s、新中位 1.51 s（+3%，转发经参数取实现）；系统化之后的数字见 `docs/system-design.md` §5。
 
 ## 6. structure-test
 
-`test/structure-test.rkt`：根目录只有模块、`driver/`、`cli/`（只有垫片）与结构外的目录；模块目录只有 `util/`、`component/`、`data/`（无 .rkt）、`README.md`；util 纯（文本 + 模块体：无 IO、进程、线程、时钟、输出、`define-runtime-path`、模块级可变状态）；util 不 require 组件；组件之间不 require（同一模块内的也算）；每个 `define-interface` 都由 `driver/wiring.rkt` 组装进系统；没有模块 require driver（垫片除外，垫片只有 require / provide / module+）；`driver/`、`cli/` 以外的任何文件（`test/`、`research/`、`lib/`、`benchmark/` 也算）只可 require `driver/wiring.rkt`，不可 require 别的 driver 文件（2026-11-08，A9）。`docs/system-design.md` §3 的四条（2026-11-08，system）：util 与组件不读环境变量；组件不用 `define-runtime-path`；接口只用 `define-interface` 声明（模块文件里没有手写的 `<名>-impl` 结构或接口参数），`current-system` 只由 `driver/wiring.rkt` 设（`system/util/system.rkt` 的 `call-with-system` 除外）；至少一个测试用 `make-system` 组装两个系统并经 `call-with-system` 运行（`test/system-test.rkt`）。
+`test/structure-test.rkt`：根目录只有模块、`driver/`、`cli/`（只有垫片）与结构外的目录；模块目录只有 `util/`、`component/`、`data/`（无 .rkt）、`README.md`；util 纯（按完全展开后的代码判定，见下）；组件只留不纯的定义（纯的顶层定义属于 util，接口实现的构造函数 `make-*-implementation` 除外）；util 不 require 组件；组件之间不 require（同一模块内的也算）；每个 `define-interface` 都由 `driver/wiring.rkt` 组装进系统（`x86-spec` 由 `driver/wiring-x86.rkt`，它只 require `x86/` 与 `system/`）；没有模块 require driver（垫片除外，垫片只有 require / provide / module+）；`driver/`、`cli/` 以外的任何文件（`test/`、`research/`、`lib/`、`benchmark/` 也算）只可 require `driver/wiring.rkt`（x86 的为 `driver/wiring-x86.rkt`），不可 require 别的 driver 文件（2026-11-08，A9）。`docs/system-design.md` §3 的四条（2026-11-08，system）：util 与组件不读环境变量；组件不用 `define-runtime-path`；接口只用 `define-interface` 声明（模块文件里没有手写的 `<名>-impl` 结构或接口参数），`current-system` 只由 `driver/wiring.rkt` 设（`system/util/system.rkt` 的 `call-with-system` 除外）；至少一个测试用 `make-system` 组装两个系统并经 `call-with-system` 运行（`test/system-test.rkt`）。
+
+纯度按完全展开后的代码判定（`test/purity-analysis.rkt`，评审 2 S-3/S-5，2026-11-11）：按绑定（源模块 + 名义名字）认原语，宏与改名都看得见。不纯 = 文件系统、进程、网络、线程与同步、时钟与随机、环境变量写、日志、eval/dynamic-require/load、exit、标准错误；不带端口读写标准输入输出（`with-output-to-string` 的 thunk 里与 `parameterize current-output-port` 之内的不算）；`define-runtime-path`；给模块级变量 `set!`；值定义求值时构造可变数据（含经尾位置返回它的本模块函数，宏提升的常量表不算）；模块级表达式；子模块同样查。组件里一个定义不纯 = 直接有上述之一、被 `set!` 的变量、或引用这些的（不动点）。原先的文本检查对评审列的 33 种违规写法只报出 12 种；组件里原有 90 个纯定义（14 个文件；评审 3 S-11 在父树上复跑本检查，提交说明的 96 是从组件删掉的定义数，另 6 个本检查不判纯：emit-to-port、gnu-program->string、parse-gnu-port、parse-port、parse-sexpr-port、parse-string，与纯定义一起移出），评审 2 S-5 按 P2b 移进 util（同名 util 会成环的 frontend 放 `parser/util/frontend-core.rkt`；经接口导出的纯函数直接定义在接口 util 里，去掉接口字段，`parse-string` 的实现为 `parse-string/impl`）。
+
+评审 3 后补（S-3、S-4、S-5，2026-11-12）：纯度分析另认闭包里 `set!` 的、求值一次的 `let` 变量（`(let ([n 0]) (lambda () (set! n …)))`）；宏引入的定义只放过 `make-struct-type`（带关键字参数的 `define` 提升出的结构类型），原先一律不查可变构造（注释说的 "case 的 lifted 常量表" 实际不存在，`case` 用带引号的不可变表），记忆化宏的 `(make-hash)` 漏报；尾位置经 `let`/内部 `define` 绑定的变量按其右侧；带实参调用参数是赋值（本模块的 `make-parameter` 与 racket 的参数，组件里被赋值的参数是状态）；关键字过程省略的可选端口（展开成 `unsafe-undefined`）按没给端口；`write-byte`、`read-byte`、`port->string`、`flush-output`、`file-or-directory-type`、`resolve-path`、`open-input-output-file`、`call-with-atomic-output-file`、`get-preference`、custodian、future、FFI（按来源模块 `ffi/unsafe`）、`current-print`、`error-display-handler`、`current-thread`；`vector-map`、`vector-append`、`build-string`、`string`、`make-flvector` 一类构造；`delay` 的 thunk 按值定义查；`parameterize` 把 `current-output-port` 设成 `(current-output-port)` 不算换了端口；编译期代码（`begin-for-syntax`、宏体）按 phase 1 查。误报改正：只作 `with-output-to-string` thunk 的本模块函数不算写标准输出；`(apply display (list 1 out))` 按展开后的实参数。评审员的探测 36 条应报（原先漏 32）、6 条应放行（原先误报 2）、组件检查 4 条都进了自测。种类表检查另认键名不含 kind 而列了只能是寄存器种类的名字（x w v pn）、只列一个种类、`cond` 里 `memq`/`eq?` 的写法与没有 else 的 `case`（x86/ 不查）；查出的两处补了报错的 else（`syntax/util/validator.rkt`、`sve-spill.rkt`）。接口参数按读出的形式认（换行写的也查），绝对路径的 require 单独报违规（原先 `build-path` 抛错，两个检查以 ERROR 结束）。
+
+评审 1 后补（R4-1、R4-3）：模块里不许有 `module+ test`（测试要装配组件，而模块不能 require `driver/wiring.rkt`，原有 6 个跑不起来，改写成 test/ 下的断言）；util 的模块体逐个顶层形式读：只许声明与定义，值定义（求值一次）的右侧在 lambda 体之外不许有可变构造（`make-hash`、`vector`、`box`、`mcons`、字符串/字节端口……，含包在 `let` 与 `make-parameter` 初值里的），任何位置不许不带端口写标准输出，不许 `dynamic-require`；组件不许 `dynamic-require` 别的组件。检查本身有用例（R4-3 列的六种写法都要报出）。
+
+## 7. 单一来源的残留（评审 3 S-7，2026-11-12）
+
+| 事实 | 原先 | 现在 |
+|---|---|---|
+| 调试名与字节数 | `emit.rkt` 按类 × 宽度另写两张表（reg-id 宽度恒为类的规范宽度，8/16/32 位分支走不到；FPR 名写 q，与 `format-reg-id` 的 v 两套） | 名字取 `types.rkt` 的 `format-reg-id`，字节数按规范宽度 |
+| 是 GPR 种类 | `(memq k '(x w))` 8 处，`managed-reg-kinds.rkt` 另一份 | `parser/util/ast.rkt` 的 `gpr-kind?`（由 `register-kind-file` 推出），managed-reg-kinds 转出同一绑定 |
+| 建帧点 | 三处三种定义 | 评审 3 R-5/R-4 已合到 `frame-pointer.rkt`、`save-points.rkt` |
+| 合成名 | `"__asmp_"` 字面量 6 处，干涉另有正则；分配器的 `$sv`/`$td`/`$fs`/`$rs` 副本不算内部寄存器，`-g` 输出名为 `x.t$sv` 的 DWARF 变量 | `ast.rkt` 的 `synthetic-prefix`、`synthetic-name`、`derived-reg-name`、`derived-reg-name?`；调试信息与分配映射不列派生副本 |
+| 分支助记符 | `use-def.rkt` 的正则与 `branch-patterns.rktd` 各一份，正则多出 `brb`（不是分支） | 正则去掉 `brb`、加 `drps`；`use-def-test.rkt` 逐项核对与分支表一致 |
+| 溢出用的固定寄存器 | `'(16 17)` 8 处，v16–v31 两处，FPR 临时池缺省值一处 | `pipeline/util/regalloc/spill-registers.rkt` |

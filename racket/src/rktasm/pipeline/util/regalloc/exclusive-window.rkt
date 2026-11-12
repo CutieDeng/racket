@@ -29,9 +29,11 @@
          window-memory-accesses)
 
 ;; 'load | 'store (独占加载/存储) | #f
+;; 不是指令 (save!/load! 一类指示、.call) 时 #f: 干涉图对每条语句都问 (interference.rkt)
 (define (exclusive-access ins)
-  (define eff (instruction-effects/cached ins))
+  (define eff (and (ast-ins? ins) (instruction-effects/cached ins)))
   (cond
+    [(not (ast-ins? ins)) #f]
     [eff (and (effects-exclusive? eff)
               (memq (effects-memory eff) '(load store))
               (effects-memory eff))]

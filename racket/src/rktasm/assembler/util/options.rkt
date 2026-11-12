@@ -68,7 +68,9 @@
    verify-label-refs?         ; 标签引用
    verify-symbol-names?       ; 符号名合法性
    pedantic?                  ; 严格检查 (线性 fall-through)
-   sp-write-policy)           ; 源码直接写 sp: 'allow | 'warn | 'error
+   sp-write-policy            ; 源码直接写 sp: 'allow | 'warn | 'error
+   ;; 两个参考汇编器都不认识的指令 (syntax/data/reference-unknown.rktd; 评审 2 V-11)
+   unknown-instructions)      ; 'inst (写成 .inst) | 'text (原样) | 'error (报错)
   #:transparent)
 
 (define default-as-options
@@ -84,7 +86,7 @@
               #f                   ; keep-comments?
               #f                   ; scheduler-all?
               (set)                ; scheduler-only
-              'sexp                ; input-syntax
+              'auto                ; input-syntax (.s/.asm 为 gnu, 其余为 sexp; 评审 2 V-4)
               'gnu                 ; asm-syntax
               #f                   ; emit-cfi?
               #f                   ; skip-redundant-mov? (默认保留所有指令)
@@ -107,7 +109,8 @@
               #t                   ; verify-label-refs?
               #t                   ; verify-symbol-names?
               #f                   ; pedantic? (默认关闭)
-              'warn))              ; sp-write-policy
+              'warn                ; sp-write-policy
+              'inst))              ; unknown-instructions
 
 ;; ============================================================
 ;; 阶段

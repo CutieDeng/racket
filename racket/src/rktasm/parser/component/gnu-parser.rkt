@@ -1,15 +1,14 @@
 #lang racket
 
-(require "../util/gnu-parser.rkt")   ; 纯定义 (P2b)
-
 ;; ============================================================
-;; parser/gnu-parser.rkt - GNU-ish AArch64 frontend
+;; parser/component/gnu-parser.rkt - GNU-ish AArch64 frontend
 ;; ============================================================
 ;;
 ;; This parser is deliberately thin: it accepts traditional assembly syntax
 ;; and lowers it into the existing AST. All semantic checks still flow through
-;; syntax/validator.rkt and the shared CFG/regalloc pipeline.
+;; syntax/component/validator.rkt and the shared CFG/regalloc pipeline.
 
+(require "../util/gnu-parser.rkt")   ; 纯定义 (P2b)
 (require "../util/ast.rkt"
          "../util/parser.rkt"
          "../util/comments.rkt"
@@ -28,19 +27,18 @@
   (define rest (string-trim (or (caddr m) "")))
   (match directive
     ["text"
-     (values '() (struct-copy gnu-state st [section 'text]))]
+     (switch-to-text-section st source line ".text")]
     ["data"
      (values (list (ast-directive 'section ".data" '() (loc source line)))
              (struct-copy gnu-state st [section 'data]))]
     ["section"
      (define name (if (string=? rest "") ".text" rest))
-     (define section (section-kind name))
-     (values (if (eq? section 'text)
-                 '()
-                 (list (ast-directive 'section name '() (loc source line))))
-             (struct-copy gnu-state st [section section]))]
+     (if (eq? (section-kind name) 'text)
+         (switch-to-text-section st source line name)
+         (values (list (ast-directive 'section name '() (loc source line)))
+                 (struct-copy gnu-state st [section 'data])))]
     [(or "globl" "global")
-     (define names (map parse-symbol-token (parse-token-list-after-directive rest)))
+     (define names (parse-name-list-after-directive rest))
      (values (for/list ([name (in-list names)])
                (ast-directive 'global name '() (loc source line)))
              (struct-copy gnu-state st
@@ -48,7 +46,7 @@
                                               ([name (in-list names)])
                                      (set-add s name))]))]
     ["extern"
-     (define names (map parse-symbol-token (parse-token-list-after-directive rest)))
+     (define names (parse-name-list-after-directive rest))
      (values (for/list ([name (in-list names)])
                (ast-directive 'extern name '(func) (loc source line)))
              st)]
@@ -71,17 +69,38 @@
          (values (list (ast-directive 'end-function #f '() (loc source line)))
                  (struct-copy gnu-state st [in-function? #f] [current-function #f]))
          (values '() st))]
-    [(or "p2align" "align")
+    ["balign"
+     ;; .balign 2^k 即 .p2align k (AArch64 的 .align 也按 2 的幂); 填充值与最大跳过量照带
      (define n (parse-number-token (car (parse-list-after-directive rest))))
+     (unless (and n (exact-positive-integer? n) (= n (expt 2 (sub1 (integer-length n)))))
+       (error 'gnu-parser ".balign needs a power of two: ~a" rest))
+     (define tail (regexp-match #px"^[^,]*(,.*)$" rest))
+     (parse-directive (format ".p2align ~a~a" (sub1 (integer-length n)) (if tail (cadr tail) "")) source line st)]
+    [(or "p2align" "align")
+     ;; .p2align k[, 填充值[, 最大跳过量]] (填充值可空: .p2align 4,,2)。评审 3 F-8: 原先只取 k,
+     ;; .p2align 3, 0xff 填 00、.p2align 4,,2 不限跳过量, 数据段的字节位置与段长都变了
+     (define parts (map string-trim (regexp-split #rx"," rest)))   ; 保留空项 (4,,2)
+     (define n (and (pair? parts) (parse-number-token (car parts))))
      (unless n
        (error 'gnu-parser "invalid alignment: ~a" rest))
+     (define (opt k)
+       (and (> (length parts) k) (not (string=? (list-ref parts k) ""))
+            (or (parse-number-token (list-ref parts k))
+                (error 'gnu-parser "invalid alignment argument: ~a" rest))))
+     (define fill (opt 1))
+     (define max-skip (opt 2))
+     (when (> (length parts) 3)
+       (error 'gnu-parser "invalid alignment: ~a" rest))
+     (define args (if (or fill max-skip) (list n fill max-skip) (list n)))
      (cond
        [(gnu-state-in-function? st)
-        (values (list (ast-directive 'align #f (list n) (loc source line))) st)]
+        (values (list (ast-directive 'align #f args (loc source line))) st)]
+       ;; 函数外代码段: 给下一个函数作对齐属性 (只取 k: 代码段按 nop 填, 函数入口不限跳过量,
+       ;; 对齐只会更严)
        [(eq? (gnu-state-section st) 'text)
         (values '() (struct-copy gnu-state st [pending-align n]))]
        [else
-        (values (list (ast-directive 'align #f (list n) (loc source line))) st)])]
+        (values (list (ast-directive 'align #f args (loc source line))) st)])]
     ["asmp.function"
      (define parts (parse-token-list-after-directive rest))
      (when (null? parts)
@@ -154,18 +173,49 @@
     [(or "load" "restore" "asmp.load" "asmp.restore")
      (values (list (parse-save-load-directive 'load! rest source line)) st)]
     ["ascii"
+     (check-data-placement st directive)
      (values (list (ast-directive 'ascii #f (parse-string-list rest) (loc source line))) st)]
     ["asciz"
+     (check-data-placement st directive)
      (values (list (ast-directive 'asciz #f (parse-string-list rest) (loc source line))) st)]
     ["byte"
+     (check-data-placement st directive)
      (values (list (ast-directive 'byte #f (parse-data-values 'byte rest source line) (loc source line))) st)]
+    ;; 只有数的数据/填充指示: 原样输出 (函数外; 评审 2 F-17, 原先静默丢掉, 改变数据布局)
+    [(or "zero" "space" "skip" "fill" "inst")
+     (check-data-placement st directive)
+     (unless (regexp-match? #px"^[-+0-9a-fA-Fx,\\s]+$" rest)
+       (error 'gnu-parser ".~a: only integer operands are supported: ~a" directive rest))
+     (values (list (ast-directive 'raw #f (list (string-append "." directive " " rest)) (loc source line))) st)]
     [_
      (define data-kind (canonical-data-directive directive))
-     (if data-kind
-         (values (list (ast-directive data-kind #f (parse-data-values data-kind rest source line) (loc source line))) st)
-         (values '() st))]))
+     (cond
+       [data-kind
+        (check-data-placement st directive)
+        (values (list (ast-directive data-kind #f (parse-data-values data-kind rest source line) (loc source line))) st)]
+       ;; 原先不认识的指示一律静默丢掉 (评审 2 F-16/F-17: .inst、.zero、.cfi_* ...)
+       [else (error 'gnu-parser "unsupported directive: .~a" directive)])]))
 
+;; 函数外代码段里的 .p2align 先挂起, 给下一个函数作对齐属性 (.p2align 2; .globl f; f:)。这一行
+;; 产生的是别的 (局部标号 .LK:、数据、指令、段切换) 时就地输出 (评审 3 F-2: 原先一直留给下一个
+;; 函数, .p2align 4; .LK: .word … 的 .LK 丢了 16 字节对齐)
 (define (parse-gnu-line/state line-text source line-number state)
+  (define-values (items state*) (parse-gnu-line/state* line-text source line-number state))
+  (define n (gnu-state-pending-align state*))
+  (cond
+    [(and n
+          (not (gnu-state-in-function? state))
+          (eq? (gnu-state-section state) 'text)
+          (for/or ([it (in-list items)])
+            (or (ast-ins? it)
+                (and (ast-directive? it)
+                     (memq (ast-directive-kind it)
+                           '(label section ascii asciz byte byte2 byte4 byte8 byte16 byte32 raw))))))
+     (values (cons (ast-directive 'align #f (list n) (loc source line-number)) items)
+             (struct-copy gnu-state state* [pending-align #f]))]
+    [else (values items state*)]))
+
+(define (parse-gnu-line/state* line-text source line-number state)
   ;; 尾注释记入侧表（--keep-comments 时 emit 阶段重新附着到指令）
   (let-values ([(_code comment) (split-comment line-text)])
     (when comment
@@ -191,6 +241,13 @@
                    (parse-directive rest source line-number state-after-labels))
                  (values (append label-items directive-items) state-after-directive)]
                 [else
+                 ;; 函数中途切到数据段后的指令 (评审 2 F-16: 会被当成函数体的代码)。输入本身写错,
+                 ;; 报错不附 "按 MRS 汇编语法合法" (原先附上, 读着像解析器不支持)
+                 (when (and (gnu-state-in-function? state-after-labels)
+                            (not (eq? (gnu-state-section state-after-labels) 'text)))
+                   (raise (exn:fail:gnu-input
+                           (format "gnu-parser: instruction in a data section inside a function: ~a" rest)
+                           (current-continuation-marks))))
                  (values (append label-items
                                  (list (parse-instruction-line rest source line-number)))
                          state-after-labels)]))))))))

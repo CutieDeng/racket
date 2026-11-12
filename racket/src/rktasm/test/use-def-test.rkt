@@ -5,6 +5,8 @@
          rackunit/text-ui
          "../parser/util/ast.rkt"
          "../parser/component/gnu-parser.rkt"
+         "../grammar/util/names.rkt"
+         "../grammar/util/store.rkt"
          "../semantic/component/use-def.rkt"
          "../system/util/system.rkt"
          "../system/util/config.rkt")
@@ -21,12 +23,15 @@
   (call-with-system (hash-ref use-def-systems mode) thunk))
 
 ;; ============================================================
-;; semantic/use-def.rkt 单元测试
+;; semantic/component/use-def.rkt 单元测试
 ;; ============================================================
+
+(require racket/runtime-path)
+(define-runtime-path branch-patterns-path "../semantic/data/branch-patterns.rktd")
 
 (define (reg kind id) (ast-reg kind id #f #f #f #f no-srcloc))
 (define (imm v) (ast-imm v no-srcloc))
-(define (lbl name) (ast-label name #f no-srcloc))
+(define (lbl name) (ast-label name #f 0 no-srcloc))
 (define (make-ins mnem . operands)
   (ast-ins mnem #f operands no-srcloc))
 
@@ -74,9 +79,99 @@
     ;; MOPS SETGO*: 地址与长度随操作更新
     ("setgop [x0]!, x1!" (def+use def+use) #f)))
 
+;; 一行 GNU 汇编 -> (defs uses), 各为排好序的 "x1" "z3" "p2" 表 (去重)
+(define (line-defs+uses line)
+  (define-values (nodes _s) (parse-gnu-line/state line "t" 2 gnu-state))
+  (define ud (extract-use-def (architectural-names (current-grammar) (findf ast-ins? nodes))))
+  (define (fmt rs)
+    (sort (remove-duplicates
+           (for/list ([r (in-list rs)])
+             (format "~a~a" (if (memq (reg-ref-kind r) '(x w)) "x" (reg-ref-kind r)) (reg-ref-id r))))
+          string<?))
+  (list (fmt (use-def-flat-defs ud)) (fmt (use-def-flat-uses ud))))
+
 (define use-def-tests
   (test-suite
    "use-def"
+
+   ;; 期望值与 LLVM 21 的 tied 约束/隐式 Defs-Uses 对照过 (docs/mrs-grammar-validator.md §10)
+   (test-suite
+    "按编码的角色: 读改写、内存操作数、隐式寄存器"
+
+    ;; 原 semantic/component/use-def.rkt 里只打印的 module+ test (评审 1 R4-1)
+    (test-case "基本形式"
+      (for ([c (list '("add x0, x1, x2" ("x0") ("x1" "x2"))
+                     '("sub w0, w1, w2" ("x0") ("x1" "x2"))
+                     '("cmp x0, x1" () ("x0" "x1"))
+                     '("ldr x0, [x1]" ("x0") ("x1"))
+                     '("ldr x0, [x1, x2]" ("x0") ("x1" "x2"))
+                     '("ldr x0, [x1, #16]!" ("x0" "x1") ("x1"))
+                     '("str x0, [x1, #16]" () ("x0" "x1"))
+                     '("ldp x0, x1, [x2, #16]" ("x0" "x1") ("x2")))])
+        (check-equal? (line-defs+uses (car c)) (cdr c) (car c))))
+
+    (test-case "目的寄存器也被读"
+      (for ([c (list
+                '("sabal v0.2d, v1.2s, v2.2s" ("v0") ("v0" "v1" "v2"))
+                '("uabal2 v0.2d, v1.4s, v2.4s" ("v0") ("v0" "v1" "v2"))
+                '("suqadd v0.4s, v1.4s" ("v0") ("v0" "v1"))
+                '("orr v0.4s, #1" ("v0") ("v0"))
+                '("bic v0.8h, #1, lsl #8" ("v0") ("v0"))
+                '("addhnt z0.b, z1.h, z2.h" ("z0") ("z0" "z1" "z2"))
+                '("sqxtnt z0.b, z1.h" ("z0") ("z0" "z1"))
+                '("fcvtnt z0.h, p0/m, z1.s" ("z0") ("p0" "z0" "z1"))
+                '("eorbt z0.d, z1.d, z2.d" ("z0") ("z0" "z1" "z2"))
+                '("tbxq z0.d, z1.d, z2.d" ("z0") ("z0" "z1" "z2"))
+                '("sclamp z0.s, z1.s, z2.s" ("z0") ("z0" "z1" "z2"))
+                '("pmov z1, p1.b" ("z1") ("p1" "z1"))
+                '("ldap1 {v0.d}[1], [x1]" ("v0") ("v0" "x1"))
+                '("pacia x0, x1" ("x0") ("x0" "x1"))
+                '("xpaci x0" ("x0") ("x0"))
+                '("ldg x0, [x1]" ("x0") ("x0" "x1")))])
+        (check-equal? (line-defs+uses (car c)) (cdr c) (car c))))
+
+    (test-case "状态、旧值与只读的 Rd"
+      (for ([c (list
+                '("stltxr w0, x1, [x2]" ("x0") ("x1" "x2"))
+                '("rcwclr x0, x1, [x2]" ("x1") ("x0" "x2"))
+                '("st64bv x0, x2, [x1]" ("x0") ("x1" "x2" "x3" "x4" "x5" "x6" "x7" "x8" "x9"))
+                '("ld64b x2, [x1]" ("x2" "x3" "x4" "x5" "x6" "x7" "x8" "x9") ("x1"))
+                '("wfet x3" () ("x3"))
+                ;; 评审 3 U-6: MOVT Xt, ZT0[offs] 写 Xt (原先记成读); 反方向读 Xt
+                '("movt x3, zt0[0]" ("x3") ())
+                '("movt zt0[8], x3" () ("x3")))])
+        (check-equal? (line-defs+uses (car c)) (cdr c) (car c))))
+
+    ;; 评审 3 U-8: 写明 lsl #0 的 SME 字节访存原先匹配不到编码, 后备把切片下标 w12 记成写
+    (test-case "写明量为 0 的移位与省略同角色"
+      (for ([c (list '("ld1b {za0h.b[w12, 0]}, p0/z, [x0, x1, lsl #0]" "ld1b {za0h.b[w12, 0]}, p0/z, [x0, x1]")
+                     '("st1b {z0.b}, p0, [x0, x1, lsl #0]" "st1b {z0.b}, p0, [x0, x1]")
+                     '("ld1b {z0.d}, p0/z, [x0, z1.d, uxtw #0]" "ld1b {z0.d}, p0/z, [x0, z1.d, uxtw]"))])
+        (check-equal? (line-defs+uses (car c)) (line-defs+uses (cadr c)) (car c)))
+      (check-false (member "x12" (car (line-defs+uses "ld1b {za0h.b[w12, 0]}, p0/z, [x0, x1, lsl #0]")))))
+
+    (test-case "内存操作数: 向量基址/变址, 写回只改基址"
+      (for ([c (list
+                '("ld1d {z0.d}, p0/z, [z1.d, #8]" ("z0") ("p0" "z1"))
+                '("st1d {z0.d}, p0, [x1, z2.d, lsl #3]" () ("p0" "x1" "z0" "z2"))
+                '("ldnt1d {z0.d}, p0/z, [z1.d, x2]" ("z0") ("p0" "x2" "z1"))
+                '("ldr x0, [x1], #8" ("x0" "x1") ("x1"))
+                '("ld1 {v0.16b}, [x0], x1" ("v0" "x0") ("x0" "x1")))])
+        (check-equal? (line-defs+uses (car c)) (cdr c) (car c))))
+
+    (test-case "隐式寄存器"
+      (for ([c (list
+                '("paciasp" ("x30") ("x30" "xsp"))
+                '("autibz" ("x30") ("x30"))
+                '("xpaclri" ("x30") ("x30"))
+                '("pacia1716" ("x17") ("x16" "x17"))
+                '("chkfeat x16" ("x16") ("x16"))
+                '("bl f" ("x30") ())
+                '("blraa x1, x2" ("x30") ("x1" "x2"))
+                '("ret" () ("x30"))
+                '("ret x5" () ("x5"))
+                '("retaa" () ("x30" "xsp")))])
+        (check-equal? (line-defs+uses (car c)) (cdr c) (car c)))))
 
    (test-suite
     "目的寄存器读改写与状态寄存器 (按编码; 评审点名的也查 legacy)"
@@ -102,14 +197,25 @@
     "fallback 的分支判定"
 
     (test-case "分支助记符精确匹配"
-      (for ([m '(b bl br blr brb bc ret retaa braaz blrab cbz cbnz tbz tbnz
-                 cbble cbhlo cbeq cbhs)])
+      (for ([m '(b bl br blr bc ret retaa braaz blrab cbz cbnz tbz tbnz
+                 cbble cbhlo cbeq cbhs retaasppc retabsppcr eret eretaa drps)])
         (check-true (branch-mnemonic? m) (symbol->string m))))
 
+    ;; 评审 3 S-7(e): brb (BRB IALL/INJ, 分支记录缓冲的维护) 原先算分支
     (test-case "b 开头的非分支不算分支"
       (for ([m '(bfi bfxil bfc bfm bic bics bsl bif bit bcax bfcvt bfdot brk bti
-                 bswap cbx tbx)])
+                 bswap cbx tbx brb)])
         (check-false (branch-mnemonic? m) (symbol->string m))))
+
+    ;; 正则与分支表 (semantic/data/branch-patterns.rktd) 一致: 表里每个助记符 (去掉 .cond) 都算分支
+    (test-case "分支助记符与分支表一致"
+      (define table
+        (with-input-from-file branch-patterns-path
+          (lambda () (for/list ([d (in-port read)] #:when (pair? d)) (car d)))))
+      (check-true (> (length table) 80))
+      (for ([m (in-list table)])
+        (define base (string->symbol (car (string-split (symbol->string m) "."))))
+        (check-true (branch-mnemonic? base) (symbol->string m))))
 
     (test-case "无数据库条目的 CB<cc> 操作数全为 use"
       (check-equal? (roles (make-ins 'cbble (reg 'w 'a) (reg 'w 'b) (lbl "L")))

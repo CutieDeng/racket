@@ -12,7 +12,7 @@
   (simplify-path (build-path (syntax-source #'here) 'up 'up)))
 
 ;; ============================================================
-;; syntax/validator.rkt 单元测试
+;; syntax/component/validator.rkt 单元测试
 ;; ============================================================
 
 ;; 辅助: 构造 AST 指令
@@ -32,7 +32,7 @@
 
 ;; 辅助: 快速构造其他节点
 (define (imm v) (ast-imm v no-srcloc))
-(define (lbl name) (ast-label name #f no-srcloc))
+(define (lbl name) (ast-label name #f 0 no-srcloc))
 (define (shift-node kind [amount #f]) (ast-shift kind amount no-srcloc))
 
 ;; 提取验证结果中的第一条智能建议文本
@@ -76,6 +76,12 @@
       (define ins (parse-instruction '(add x0 x1 x2)))
       (define result (validate-instruction ins))
       (check-true (validation-ok? result) "add x0, x1, x2 应当通过"))
+
+    ;; 评审 1 R5-11: 目的为 SP 时只有 ORR 的逻辑立即数, 原先按 movz 查报 "不能是 SP"
+    (test-case "mov sp/wsp, #逻辑立即数"
+      (check-true (validation-ok? (validate-instruction (parse-instruction '(mov sp 4096)))))
+      (check-true (validation-ok? (validate-instruction (parse-instruction '(mov wsp 255)))))
+      (check-false (validation-ok? (validate-instruction (parse-instruction '(mov sp 5))))))
 
     (test-case "add w0, w1, w2"
       (define ins (parse-instruction '(add w0 w1 w2)))

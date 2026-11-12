@@ -1,9 +1,7 @@
 #lang racket
 
-(require "../util/spec.rkt")   ; 纯定义 (P2b)
-
 ;; ============================================================
-;; syntax/spec.rkt - 指令规范加载与缓存
+;; syntax/component/spec.rkt - 指令规范加载与缓存
 ;; ============================================================
 ;;
 ;; 多级缓存策略:
@@ -12,6 +10,7 @@
 ;;   Level 2: 内存缓存 (运行时)
 ;;   Level 3: 计算缓存 (Layer2/Layer1 计算结果)
 
+(require "../util/spec.rkt")   ; 纯定义 (P2b)
 (require "../util/operand-type.rkt"
          "../util/class.rkt"
          "../util/constraint.rkt"

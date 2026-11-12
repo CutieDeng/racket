@@ -12,7 +12,12 @@
          "../pipeline/component/regalloc/abi-config.rkt"
          "../codegen/component/emit.rkt"
          racket/pvector
-         (prefix-in cli: "../assembler/component/assemble.rkt"))
+         racket/set
+         (only-in "../grammar/util/grammar.rkt" build-grammar grammar-rules grammar-index encoding-symbols)
+         (prefix-in cli: "../assembler/component/assemble.rkt")
+         (only-in "../codegen/util/emit.rkt" debug-reg-id->name debug-register-byte-size)
+         (only-in "../pipeline/util/regalloc/types.rkt" make-fpr make-gpr make-virtual-fpr)
+         (only-in "support/clang.rkt" clang-accepts?))
 
 ;; ============================================================
 ;; GNU frontend tests
@@ -24,6 +29,7 @@
 (define-runtime-path deflate-asm-source "../example/013-deflate-fixed-fast.asm")
 (define-runtime-path deflate-chain-asm-source "../example/019-deflate-fixed-chain.asm")
 (define-runtime-path abi-config-source "../config/abi.rktd")
+(define-runtime-path assembly-grammar-source "../syntax/data/generated/assembly-grammar.rktd")
 
 (define (parse-gnu source #:validate? [validate? #t])
   (parse-string source
@@ -48,6 +54,23 @@
        (define fn (cfg-get-function cfg i))
        (emit-function/result (run-pipeline fn default-pipeline-config)))
      "\n\n")))
+
+;; 经 CLI 的解析、CFG、分配三段, 返回输出的函数名
+(define (regalloc-stage-function-names src)
+  (define path (make-temporary-file "asmp-refs-~a.asm"))
+  (call-with-output-file path (lambda (out) (display src out)) #:exists 'truncate)
+  (parameterize ([abi-config-path abi-config-source]
+                 [default-abi-name 'aapcs64])
+    (reload-abi-config abi-config-source #:force? #t)
+    (define opts (struct-copy cli:as-options cli:default-as-options [input-syntax 'gnu]))
+    (define parse-result (cli:run-parse-stage path opts))
+    (define cfg-result
+      (cli:run-cfg-stage (cli:parse-stage-result-items parse-result) path opts))
+    (define regalloc-result
+      (cli:run-regalloc-stage (cli:cfg-stage-result-cfg cfg-result)
+                              (cli:cfg-stage-result-functions cfg-result)
+                              opts))
+    (map asm-function-name (cli:regalloc-stage-result-functions regalloc-result))))
 
 (define gnu-frontend-tests
   (test-suite
@@ -80,6 +103,424 @@ ASM
      (check-equal? (ast-directive-kind (last items)) 'end-function)
      (define cfg (build-cfg items))
      (check-equal? (cfg-get-info cfg 'module-items '()) '()))
+
+   ;; 评审 2 V-5: 寄存器名写在标号位置, 原先输出 cbz x0, b1 而 b1: 改名成 Lf$b1 (未定义符号)。
+   ;; 评审 3 V-6 按实测改 (clang 21 与 GNU as 2.42, 25 个名字 × 9 种标号位置): GPR/FPR 名在 ADR/ADRP
+   ;; 之外 clang 拒; ADR/ADRP 的标号取任何寄存器名都收, 其余位置 z/p/pn 收 (原先都拒);
+   ;; zt0、nzcv、vgx2、vg 在 ADR/ADRP 之外 clang 拒 (原先收)
+   (test-case "register names at label positions"
+     (define (errors line name)
+       (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\n~a:\n    ret\n" line name))))
+     (for ([line (in-list '("cbz x0, b1" "b B1" "tbz x0, #3, h4" "ldr x0, s1" "b sp" "b.eq v0.4s"))])
+       (check-equal? (errors line (last (string-split line))) 1 line))
+     (for ([line (in-list '("b zt0" "cbz x0, NZCV" "tbz x0, #1, vgx2" "prfm pldl1keep, vg" "ldr x0, Zt0"))])
+       (check-equal? (errors line (last (string-split line))) 1 line))
+     (for ([line (in-list '("adr x1, d2" "adrp x0, sp" "adr x0, v0.4s" "b z1" "cbz x0, p0.d" "b.eq PN8"
+                            "tbz x0, #1, z0.B" "adr x0, zt0" "adrp x0, nzcv" "b zt1"))])
+       (check-equal? (errors line (last (string-split line))) 0 line))
+     (check-equal? (parse-results-error-count (parse-gnu "f:\n    cbz x0, done\ndone:\n    ret\n")) 0)
+     ;; 改成标号的输出: 与定义同名 (输出时 . 换成 _), clang 收
+     (define dir (make-temporary-file "asmp-reglabel-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o) (display ".globl f\nf:\n    adr x0, x1\n    cbz x0, p0.d\n    b z1\nx1:\n    nop\np0.d:\n    nop\nz1:\n    ret\n" o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string out)))
+                   0)
+     (define text (file->string out))
+     (for ([n (in-list '("x1" "p0_d" "z1"))])
+       (check-true (regexp-match? (pregexp (string-append "(?m:^\\s+[a-z.]+\\s.*Lf\\$" (regexp-quote n) "$)")) text) n)
+       ;; ELF 输出的本函数标号是 .L<函数>$<标号> (评审 3 F-20)
+       (check-true (regexp-match? (pregexp (string-append "(?m:^\\.Lf\\$" (regexp-quote n) ":)")) text) n))
+     (check-true (clang-accepts? text) text)
+     (delete-directory/files dir))
+
+   ;; 标号取条件、移位、扩展名 (评审 2 V-24 时发现): 解析器读成条件/移位/扩展, 原先输出 b LSL
+   ;; (未定义符号), 定义处的块当不可达删掉。clang 在 cbz/tbz/ldr 字面量/CMPBR 的标号位置把移位、
+   ;; 扩展名读成移位/扩展: 拒
+   (test-case "labels named like conditions, shifts and extends"
+     (define dir (make-temporary-file "asmp-kwlabel-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o)
+         (display (string-append ".globl f\nf:\n    cbz x0, eq\n    b.ne lsl\n    adr x1, Uxtw\n"
+                                 "    tbz x0, #1, NE\n    b.eq LSL\neq:\n    ret\nlsl:\n    ret\n"
+                                 "Uxtw:\n    ret\nNE:\n    ret\nLSL:\n    ret\n")
+                  o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string out)))
+                   0)
+     (define s (file->string out))
+     ;; 每个标号有定义 (按函数改名) 且有指令引用它
+     (for ([n (in-list '("eq" "lsl" "Uxtw" "NE" "LSL"))])
+       (define def (regexp-match (pregexp (string-append "(?m:^([^\\s:]*" (regexp-quote n) "):)")) s))
+       (check-not-false def n)
+       (when def
+         (check-regexp-match (pregexp (string-append "(?m:^\\s+[a-z.]+\\s(?:.*[\\s,])?" (regexp-quote (cadr def)) "$)")) s)))
+     (delete-directory/files dir)
+     (for ([line (in-list '("cbz x0, lsl" "tbz x0, #1, uxtw" "ldr x0, Sxtw" "cbz x0, lsl+4" "cbgt x0, #1, MSL"))])
+       (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\nlsl:\n    ret\n" line))) 1 line))
+     (for ([line (in-list '("adr x0, lsl" "prfm pldl1keep, lsl" "b lsl" "cbz x0, eq" "b.eq uxtw" "b.eq Ne"))])
+       (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\nlsl:\n    ret\n" line))) 0 line)))
+
+   ;; 评审 3 V-3: 词与 ± 加数之间有空白 (b.eq lsl + 4): 解析器读成移位/扩展/MUL 与立即数两个
+   ;; 操作数, 原先输出 b.eq LSL #4 (两个汇编器都拒)。现在改回标号加常数; b lsl, 4 (两个源操作数)
+   ;; 与 b lsl #4 仍报错
+   (test-case "labels named like shifts with a spaced addend"
+     (define dir (make-temporary-file "asmp-kwaddend-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o)
+         (display (string-append ".globl f\nf:\n    nop\nlsl:\n    nop\n    b.eq lsl + 4\n    adr x0, uxtw - 4\n"
+                                 "    cbz x0, mul + 4\n    prfm pldl1keep, sxtx + 4\n    b LSL - 8\n    ret\n"
+                                 "mul:\n    nop\nuxtw:\n    nop\nsxtx:\n    nop\nLSL:\n    ret\n")
+                  o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string out)))
+                   0)
+     (define s (file->string out))
+     (check-false (regexp-match? #px"(?i:lsl|mul|uxtw|sxtx) #" s) s)
+     (check-true (clang-accepts? s) s)
+     (delete-directory/files dir)
+     (for ([line (in-list '("b lsl, 4" "b lsl #4"))])
+       (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\nlsl:\n    ret\n" line))) 1 line)))
+
+   ;; 评审 3 V-5: S 表达式里 Racket 的有理数原先输出 #3/2 (两个汇编器都拒), 校验按整数除法得 1
+   ;; 而通过; 偏移 17/2 汇编器得 8。V-17: 浮点数在整数位置 ((mov x0 1e3)) 原先报 format 的内部
+   ;; 异常, 现在报没有编码匹配
+   (test-case "S-expression numbers"
+     (define (report body)
+       (define r (parse-string (format "(: function f (export))\n(: label entry)\n  ~a\n  (ret)\n(: end-function)\n" body)
+                               #:validate? #t))
+       (and (> (parse-results-error-count r) 0) (format-parse-errors-report r)))
+     (for ([body (in-list '("(fmov d0 3/2)" "(add x0 x1 1/2)" "(fmov d0 +inf.0)"))])
+       (check-regexp-match #rx"不是整数或有限的小数" (or (report body) "") body))
+     (for ([body (in-list '("(ldr x0 (x1 17/2))" "(ldr x0 (x1 x2 lsl 3/2))" "(add x0 x1 x2 lsl 3/2)"))])
+       (check-regexp-match #rx"不是整数" (or (report body) "") body))
+     (check-regexp-match #rx"没有 MRS 编码在语法上匹配" (or (report "(mov x0 1e3)") ""))
+     (check-false (regexp-match? #rx"format" (or (report "(mov x0 1e3)") "")))
+     (for ([body (in-list '("(fmov d0 1.5)" "(add x0 x1 x2 lsl 3)" "(ldr x0 (x1 8))"))])
+       (check-false (report body) body)))
+
+   ;; 评审 3 F-11: S 表达式按 gnu-writer 写出的文本校验 (a09193fb6e 起); 标号名 math.add-one 原先
+   ;; 不加引号, GNU 解析器读成 math.add - one, 被拒 (基点收, 输出 bl "math.add-one")
+   (test-case "S-expression labels outside GNU symbol characters"
+     (define r (parse-string (string-append "(: function math.add-one (abi aapcs64))\n(: label entry)\n  (add x0 x0 1)\n  (ret)\n(: end-function)\n"
+                                            "(: function caller (export) (abi aapcs64))\n(: label entry)\n  (: save! all)\n  (mov x29 sp)\n"
+                                            "  (bl math.add-one)\n  (: load! all)\n  (ret)\n(: end-function)\n")
+                             #:validate? #t))
+     (check-equal? (parse-results-error-count r) 0 (format-parse-errors-report r)))
+
+   ;; 评审 3 F-3: 字符串按字节读写。原先按 Racket 的 read/write, "\001" 输出 "\u0001" (llvm-mc 拒,
+   ;; GNU as 写出 u0001), "caf\303\251" 输出 7 个字节
+   (test-case "string literals are bytes"
+     (define (out lit)
+       (define dir (make-temporary-file "asmp-str-~a" 'directory))
+       (define in (build-path dir "f.asm"))
+       (define o (build-path dir "f.s"))
+       (call-with-output-file in (lambda (p) (display (string-append ".data\nd:\n  .ascii " lit "\n.text\n.globl f\nf:\n  ret\n") p)))
+       (define code (parameterize ([current-error-port (open-output-nowhere)])
+                      (cli:assemble (path->string in) #:output (path->string o))))
+       (begin0 (and (eqv? code 0) (cadr (regexp-match #px"\\.ascii (\"[^\n]*\")" (file->string o))))
+               (delete-directory/files dir)))
+     (for ([c (in-list '(("\"\\001\\002\\177\"" "\"\\001\\002\\177\"")
+                         ("\"caf\\303\\251\"" "\"caf\\303\\251\"")
+                         ("\"café\"" "\"caf\\303\\251\"")
+                         ("\"\\0end\"" "\"\\000end\"")
+                         ("\"\\1234\"" "\"S4\"")
+                         ("\"\\x4142\"" "\"B\"")
+                         ("\"\\b\\f\\n\\r\\t\\\"\\\\\"" "\"\\b\\f\\n\\r\\t\\\"\\\\\"")
+                         ("\"\\377\\200\"" "\"\\377\\200\"")))])
+       (check-equal? (out (car c)) (cadr c) (car c)))
+     (for ([lit (in-list '("\"\\08\"" "\"\\q\"" "\"\\e\"" "\"\\v\""))])
+       (check-false (out lit) lit)))
+
+   ;; 评审 3 F-2: 函数外 .rodata 之后切回 .text: 原先不产生段项, 之后的 .Lstub: .inst … 落进 .rodata
+   ;; (ELF 运行 SIGILL); 其前的 .p2align 4 留给下一个函数, .LK 丢了 16 字节对齐
+   (test-case "text after data outside functions"
+     (define dir (make-temporary-file "asmp-text-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o)
+         (display (string-append ".section .rodata\nmsg: .asciz \"hi\"\n.text\n.p2align 2\n.Lstub:\n  .inst 0xd2800540\n  .inst 0xd65f03c0\n"
+                                 ".section .rodata\nm: .byte 1\n.text\n.p2align 4\n.LK:\n  .word 1, 2, 3, 4\n"
+                                 ".p2align 3\n.globl f\n.type f, %function\nf:\n  adr x0, .LK\n  bl .Lstub\n  ret\n")
+                  o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string out)))
+                   0)
+     (define s (file->string out))
+     (check-regexp-match #px"\\.section \\.text\n\\s*\\.p2align 2\n\\.Lstub:\n\\.inst 0xd2800540" s)
+     (check-regexp-match #px"\\.section \\.text\n\\s*\\.p2align 4\n\\.LK:\n" s)
+     (check-regexp-match #px"\\.p2align 3\n\\.type f, %function\nf:" s)
+     (check-true (clang-accepts? s) s)
+     (delete-directory/files dir))
+
+   ;; 评审 3 F-8: .p2align/.balign 的填充值与最大跳过量原先丢掉 (填 00 而不是 ff; .p2align 4,,2 不限
+   ;; 跳过量, 段长 0x15 对 0xd)
+   (test-case "alignment fill and max skip"
+     (define dir (make-temporary-file "asmp-align-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o)
+         (display (string-append ".globl f\nf:\n  ret\n.section .rodata\nm:\n  .byte 1\n  .p2align 3, 0xff\n  .byte 2\n"
+                                 "  .p2align 4,,2\n  .byte 3\n  .balign 4, 0xab\n  .byte 4\n")
+                  o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string out)))
+                   0)
+     (define s (file->string out))
+     (for ([l (in-list '(".p2align 3,255\n" ".p2align 4,,2\n" ".p2align 2,171\n"))])
+       (check-true (string-contains? s l) l))
+     (check-true (clang-accepts? s) s)
+     (delete-directory/files dir))
+
+   ;; 评审 3 F-9: 两个输入文件各有模块级数据段的 1:, 改名原先都是 __asmp_n1_0 (llvm-mc 报 already defined)
+   (test-case "numeric labels of two input files"
+     (define dir (make-temporary-file "asmp-two-~a" 'directory))
+     (define (src name v)
+       (define p (build-path dir (format "~a.asm" name)))
+       (call-with-output-file p
+         (lambda (o)
+           (display (format ".text\n.globl ~a\n~a:\n  adrp x0, 1f\n  add x0, x0, :lo12:1f\n  ldr x0, [x0]\n  ret\n.section .rodata\n.p2align 3\n1:\n  .quad ~a\n.text\n" name name v) o)))
+       (path->string p))
+     (define out (build-path dir "two.s"))
+     (define a (src "fa" 11))
+     (define b (src "fb" 22))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:run-assembler (list a b)
+                                        (struct-copy cli:as-options cli:default-as-options
+                                                     [input-syntax 'gnu] [output-file (path->string out)]
+                                                     [output-stdout? #f])))
+                   0)
+     (define s (file->string out))
+     (define defs (regexp-match* #px"(?m:^(__asmp_n1_0\\S*):)" s #:match-select cadr))
+     (check-equal? (length defs) 2 s)
+     (check-equal? (length (remove-duplicates defs)) 2 s)
+     (check-true (clang-accepts? s) s)
+     (delete-directory/files dir))
+
+   ;; 两个汇编器都收、编码相同的另一种写法 (评审 2 V-20): 读进来换成规范写法, 输出按它; 原先
+   ;; 校验拒。标号 first 是 SVE 条件别名, 仍按标号 (名字照原文)
+   (test-case "GNU spellings with the same encoding are canonicalized"
+     (define dir (make-temporary-file "asmp-spell-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o)
+         (display (string-append ".globl f\nf:\n    cmp x0, #1\n    beq first\n    b.none last\n"
+                                 "    csel x0, x1, x2, none\n    cset x3, first\n    bhs done\n"
+                                 "    ld1b z0.b, p0/z, [x0]\n    fmov z1.s, #0\n    b first\n"
+                                 "last:\n    ret\nfirst:\n    add x0, x0, #1\n    b last\ndone:\n    ret\n")
+                  o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string out)))
+                   0)
+     (define s (string-downcase (file->string out)))
+     (for ([l (in-list '("b.eq .lf$first" "b.eq .lf$last" "csel x0, x1, x2, eq" "cset x3, mi" "b.hs .lf$done"
+                         "ld1b { z0.b }, p0/z, [x0]" "fmov z1.s, #0.0" ".lf$first:"))])
+       (check-true (string-contains? s l) l))
+     (delete-directory/files dir))
+
+   ;; 整数字面量 (评审 2 V-23 时发现): 0 开头的是八进制、0b 开头二进制 (两个汇编器同); 原先按十进制
+   ;; 读, mov x0, #010 输出 #10、.quad 010 输出 .8byte 10 (两个汇编器都是 8)
+   (test-case "octal and binary integer literals"
+     (define dir (make-temporary-file "asmp-octal-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o)
+         (display (string-append ".globl f\nf:\n    mov x0, #010\n    add x0, x1, #0777\n"
+                                 "    ldr x0, [x1, #010]\n    and x0, x1, #0377\n    mov v0.b[017], w0\n"
+                                 "    mov x3, #0b101\n    ret\n.data\nd:\n    .quad 010\n"
+                                 "    .word 0x10, 010, 0b11\n    .byte 07, 010\n")
+                  o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string out)))
+                   0)
+     (define s (file->string out))
+     (for ([l (in-list '("mov x0, #8\n" "add x0, x1, #511\n" "ldr x0, [x1, #8]\n" "and x0, x1, #255\n"
+                         "mov v0.b[15], w0\n" "mov x3, #5\n" ".8byte 8\n" ".4byte 16, 8, 3\n" ".byte 7, 8\n"))])
+       (check-true (string-contains? s l) l))
+     (delete-directory/files dir)
+     (for ([line (in-list '("mov x0, #08" "add x0, x1, #019" ".quad 09"))])
+       (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\n" line))) 1 line)))
+
+   ;; LDR 的字面量池 =<值> (评审 2 V-20): 原样输出 (汇编器放进字面量池), 标号照常改名; Mach-O 的 ld
+   ;; 拒代码段里的绝对地址, Apple 输出时 =<符号> 报错
+   (test-case "literal pool loads"
+     (define dir (make-temporary-file "asmp-pool-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define (run apple?)
+       (define out (build-path dir (if apple? "f-apple.s" "f.s")))
+       (define code
+         (with-handlers ([exn:fail? (lambda (e) (exn-message e))])   ; emit 阶段的错误抛出
+          (parameterize ([current-error-port (open-output-nowhere)])
+           (if apple?
+               (cli:assemble (path->string in) #:output (path->string out) #:asm-syntax 'apple)
+               (cli:assemble (path->string in) #:output (path->string out))))))
+       (if (eqv? code 0) (file->string out) code))
+     (call-with-output-file in
+       (lambda (o)
+         (display (string-append ".extern \"a-b\"\n.globl f\nf:\n    ldr x0, =0x1122334455667788\n    ldr w1, =-1\n"
+                                 "    ldr x2, =(3*4)\n    ldr x3, =tbl+8\n    ldr x4, =1f\n    adr x5, 1f\n"
+                                 "    ldr x6, =\"a-b\" + 4\n    ldr x7, =-0x8000000000000001\n"
+                                 "1:\n    ret\n.data\ntbl:\n    .quad 5, 7\n")
+                  o)))
+     (define s (run #f))
+     (check-pred string? s)
+     ;; 评审 3 V-15: 带引号的符号与 Xt 的回绕值 (两者都收)
+     (for ([l (in-list '("ldr x0, =1234605616436508552\n" "ldr w1, =-1\n" "ldr x2, =12\n" "ldr x3, =tbl+8\n"
+                         "ldr x6, =\"a-b\"+4\n" "ldr x7, =-9223372036854775809\n"))])
+       (check-true (string-contains? s l) l))
+     (define m (regexp-match #px"ldr x4, =(\\S+)\n\\s*adr x5, (\\S+)\n" s))
+     (check-not-false m)
+     (when m (check-equal? (cadr m) (caddr m)))
+     ;; Apple: =tbl 报错
+     (check-match (run #t) (regexp #rx"text relocation"))
+     (delete-directory/files dir)
+     (for ([line (in-list '("ldr w0, =0x100000000" "ldrsw x0, =1" "ldr s0, =1" "ldr x0, =:lo12:sym"))])
+       (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\n" line))) 1 line)))
+
+   ;; 评审 3 F-6: Apple 输出带 .subsections_via_symbols, 每个函数是一个 atom; 字面量池原先由
+   ;; 汇编器放在段尾, 归最后一个函数 g 的 atom, ld -dead_strip 删掉 g、-order_file 把 g 排到 f
+   ;; 之前时 f 装载的是别处的字节。现在 f 之后写 .ltorg
+   (test-case "Apple literal pool stays with its function"
+     (define dir (make-temporary-file "asmp-ltorg-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o)
+         (display (string-append ".globl f\nf:\n    ldr x0, =0x123456789a\n    ret\n"
+                                 ".globl g\ng:\n    mov x0, #3\n    ret\n")
+                  o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string out) #:asm-syntax 'apple))
+                   0)
+     (define s (file->string out))
+     (check-regexp-match #px"_f:\n\\s*ldr x0, =78187493530\n\\s*ret\n\\s*\\.ltorg\n.*_g:" s)
+     (check-false (regexp-match? #px"_g:.*\\.ltorg" s))
+     (define clang (find-executable-path "clang"))
+     (when (and clang (eq? (system-type 'os) 'macosx) (eq? (system-type 'arch) 'aarch64))
+       (define drv (build-path dir "drv.c"))
+       (call-with-output-file drv
+         (lambda (o) (display "#include <stdio.h>\nextern long f(void);\nint main(void){ printf(\"%lx\", f()); return 0; }\n" o)))
+       (call-with-output-file (build-path dir "order.txt") (lambda (o) (display "_g\n_f\n" o)))
+       (for ([flags (in-list (list '() '("-Wl,-dead_strip")
+                                   (list (string-append "-Wl,-order_file," (path->string (build-path dir "order.txt"))))))])
+         (define exe (build-path dir "a.out"))
+         (check-true (apply system* clang "-O1" (path->string drv) (path->string out) "-o" (path->string exe) flags)
+                     (format "link ~a" flags))
+         (check-equal? (with-output-to-string (lambda () (system* exe))) "123456789a" (format "run ~a" flags))))
+     (delete-directory/files dir))
+
+   ;; 常量表达式 (评审 2 V-23): 按 GNU 的优先级求值 (clang 与 GNU as 同), 输出十进制; 原先拒
+   (test-case "constant expressions in immediates"
+     (define dir (make-temporary-file "asmp-cexpr-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o)
+         (display (string-append ".globl f\nf:\n    mov x0, #~2\n    lsl x1, x1, #(31-2)\n"
+                                 "    add x2, x1, x2, lsl #(63 - 5)\n    add x3, x1, x2, lsl# 12\n"
+                                 "    ldr x4, [x1, #(2*8)]\n    mov x5, #1+2<<3\n    mov x6, #-+4\n"
+                                 "    ldr x7, [x1, #8] !\n    mov v0.s [1], w0\n    ret\n"
+                                 ".data\nd:\n    .quad 8|6&3, ~0\n")
+                  o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string out)))
+                   0)
+     (define s (string-downcase (file->string out)))
+     (for ([l (in-list '("mov x0, #-3\n" "lsl x1, x1, #29\n" "add x2, x1, x2, lsl #58\n"
+                         "add x3, x1, x2, lsl #12\n" "ldr x4, [x1, #16]\n" "mov x5, #17\n" "mov x6, #-4\n"
+                         "ldr x7, [x1, #8]!\n" "mov v0.s[1], w0\n" ".8byte 2, -1\n"))])
+       (check-true (string-contains? s l) l))
+     (delete-directory/files dir)
+     ;; 两个汇编器结果不同的 (移位量超出 [0, 63]) 与除数为 0: 报错
+     (for ([line (in-list '("mov x0, #(1<<64)" "mov x0, #1/0"))])
+       (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\n" line))) 1 line)))
+
+   ;; 评审 3 F-1: 符号之后的加数整段接在 0 后求值 (sym - 8 + 16 是 sym + 8); 原先第一个 - 当
+   ;; 符号、其后整段当操作数, 数据里静默得 tbl-24, 指令里被拒
+   (test-case "symbol plus constant expression"
+     (define dir (make-temporary-file "asmp-symexpr-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o)
+         (display (string-append ".extern ext\n.globl f\nf:\n    adrp x0, ext - 8 + 16\n"
+                                 "    add x0, x0, :lo12:ext - 8 + 16\n    ldr x1, [x0, :lo12:ext - 4 - 4]\n"
+                                 "    ldr x3, =ext - 8 + 16\n    ldr x4, =ext+-4\n    b ext - (1<<20)\n"
+                                 ".data\ntbl:\n    .quad tbl - 8 + 16, tbl - 4 - 4, tbl + 32 - 4 - 4\n")
+                  o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string out)))
+                   0)
+     (define s (string-downcase (file->string out)))
+     (for ([l (in-list '("adrp x0, ext+8\n" "add x0, x0, :lo12:ext+8\n" "ldr x1, [x0, :lo12:ext-8]\n"
+                         "ldr x3, =ext+8\n" "ldr x4, =ext-4\n" "b ext-1048576\n"
+                         ".8byte tbl+8, tbl-8, tbl+24\n"))])
+       (check-true (string-contains? s l) l))
+     (delete-directory/files dir)
+     ;; 符号与符号的运算两个汇编器都拒
+     (for ([line (in-list '("b ext - other" "b ext*2"))])
+       (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\n" line))) 1 line)))
+
+   ;; 评审 3 V-1/V-4: 浮点常数位置按十进制读 (#010 是 10.0), 不收 0x、0b、表达式 (GNU as 拒,
+   ;; clang 把 #0x1 当 8 位编码); 原先按整数立即数读成八进制, 输出 fmov d0, #8
+   (test-case "FMOV/FDUP/FCPY immediates are decimal"
+     (define dir (make-temporary-file "asmp-fpimm-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o)
+         (display ".globl f\nf:\n    fmov d0, #010\n    fmov v0.4s, #020\n    fmov v1.2d, #-010\n    fmov z0.s, #0x0\n    ret\n" o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string out)))
+                   0)
+     (define s (string-downcase (file->string out)))
+     (for ([l (in-list '("fmov d0, #10\n" "fmov v0.4s, #20\n" "fmov v1.2d, #-10\n" "fmov z0.s, #0.0\n"))])
+       (check-true (string-contains? s l) l))
+     (delete-directory/files dir)
+     (for ([line (in-list '("fmov d0, #0x1" "fmov d0, #(1)" "fmov d0, #0b1"))])
+       (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\n" line))) 1 line)))
+
+   ;; ast.rkt 的 fp-constant-mnemonic? 与 MRS 一致: 操作数含 Real 的助记符
+   (test-case "fp-constant-mnemonic? matches the MRS Real operands"
+     (define g (build-grammar (call-with-input-file assembly-grammar-source read)))
+     (define rules (grammar-rules g))
+     (define (reaches-real? name seen)
+       (define r (hash-ref rules name #f))
+       (and r (not (set-member? seen name))
+            (let walk ([x (caddr r)])
+              (cond [(eq? x 'Real) #t]
+                    [(symbol? x) (and (hash-has-key? rules x) (reaches-real? x (set-add seen name)))]
+                    [(pair? x) (or (walk (car x)) (walk (cdr x)))]
+                    [else #f]))))
+     (define from-mrs
+       (for*/set ([(k encs) (in-hash (grammar-index g))]
+                  [e (in-list encs)]
+                  #:when (for/or ([s (in-list (encoding-symbols e))]) (and (symbol? s) (reaches-real? s (set)))))
+         (string->symbol k)))
+     (check-equal? from-mrs (for/set ([m (in-set from-mrs)] #:when (fp-constant-mnemonic? m)) m))
+     (check-equal? (for/set ([m (in-list '(fmov fdup fcpy))]) m) from-mrs))
+
+   ;; 评审 2 V-4: 输入语法默认按扩展名 (.s/.asm 为 GNU, 其余为 S 表达式); 原先默认 S 表达式,
+   ;; .asm 不加 --gnu-input 当 S 表达式读
+   (test-case "assemble picks the input syntax by extension"
+     (define dir (make-temporary-file "asmp-auto-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (call-with-output-file in (lambda (o) (display ".globl f\nf:\n    add x0, x0, #1\n    ret\n" o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string (build-path dir "f.s"))))
+                   0)
+     (check-regexp-match #rx"add x0, x0, #1" (file->string (build-path dir "f.s")))
+     (delete-directory/files dir))
 
    (test-case "parse-file accepts GNU source explicitly"
      (define results (parse-file gnu-basic-fixture #:syntax 'gnu #:validate? #t))
@@ -231,6 +672,116 @@ ASM
      (check-not-false (regexp-match? #rx"\\.cfi_restore w29" rendered))
      (check-not-false (regexp-match? #rx"\\.cfi_restore w30" rendered))
      (check-not-false (regexp-match? #rx"\\.cfi_endproc" rendered)))
+
+   ;; 评审 2 S-7: .frame 展开成 add x29, sp, #0, 原先 CFI 不认, .alloca 之后 CFA 仍按 sp 算;
+   ;; 任何 mov xN, sp 都把 CFA 改成 xN, 调用改写 x1 之后回溯读错
+   (test-case "--cfi: .frame sets the CFA on x29 and mov x1, sp leaves it"
+     (define results
+       (parse-gnu (string-append
+                   ".asmp.extern g abi=aapcs64\n.asmp.function f abi=aapcs64 export\nf:\n"
+                   "  .save all\n  .frame\n  .alloca x0\n  mov x1, sp\n  bl g\n  .restore all\n  ret\n"
+                   ".asmp.end_function\n")))
+     (check-equal? (parse-results-error-count results) 0)
+     (define rendered
+       (compile-functions (ok-items results)
+                          (struct-copy emit-config default-emit-config [emit-cfi? #t])))
+     (check-regexp-match #rx"add x29, sp, #0\n\\.cfi_def_cfa w29, 16\n" rendered)
+     (check-false (regexp-match? #rx"\\.cfi_def_cfa w1" rendered))
+     (check-regexp-match #rx"ldp x29, x30, \\[sp\\], #16\n\\.cfi_def_cfa sp, 0\n" rendered))
+
+   ;; 评审 3 F-4: CFI 原先按发射顺序线性跟踪, 循环体 (bl g) 排在 ret 之后时 CFA 已是收帧后的 sp;
+   ;; C++ 异常穿过 f 时 ELF 挂住、Apple 段错误。出口块前后 remember/restore_state
+   (test-case "--cfi: blocks after an epilogue keep the frame's CFA"
+     (define src (string-append ".asmp.extern g abi=aapcs64\n.asmp.function f abi=aapcs64 export\nf:\n"
+                                "  .save all\n  mov fp, sp\n  mov x19, x0\nloop:\n  subs x19, x19, #1\n  b.ne body\n"
+                                "  .restore all\n  ret\nbody:\n  bl g\n  b loop\n.asmp.end_function\n"))
+     (define results (parse-gnu src))
+     (check-equal? (parse-results-error-count results) 0)
+     (define rendered
+       (compile-functions (ok-items results)
+                          (struct-copy emit-config default-emit-config [emit-cfi? #t])))
+     (check-regexp-match #px"\\.cfi_remember_state\n(?:.*\n)*?\\s*ret\n\\.cfi_restore_state\n" rendered)
+     (define clang++ (find-executable-path "clang++"))
+     (when (and clang++ (eq? (system-type 'os) 'macosx) (eq? (system-type 'arch) 'aarch64))
+       (define dir (make-temporary-file "asmp-cfi-~a" 'directory))
+       (define in (build-path dir "f.asm"))
+       (define out (build-path dir "f.s"))
+       (define drv (build-path dir "drv.cc"))
+       (define exe (build-path dir "a.out"))
+       (call-with-output-file in (lambda (o) (display src o)))
+       (call-with-output-file drv
+         (lambda (o) (display "#include <cstdio>\nextern \"C\" long f(long);\nextern \"C\" void g(void) { throw 42; }\nint main() { try { f(3); } catch (int v) { std::printf(\"caught %d\", v); return 0; } return 1; }\n" o)))
+       (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                       (cli:assemble (path->string in) #:output (path->string out) #:asm-syntax 'apple #:cfi? #t
+                                     #:abi-config abi-config-source #:default-abi 'aapcs64))
+                     0)
+       (check-true (system* clang++ "-O1" (path->string drv) (path->string out) "-o" (path->string exe)))
+       (check-equal? (with-output-to-string (lambda () (system* exe))) "caught 42")
+       (delete-directory/files dir)))
+
+   ;; 评审 3 F-5/R-11: .save 带 z 时先 addvl sp, sp, #-1, CFA 带一个 VL。原先 addvl 不认, 写
+   ;; .cfi_def_cfa w29, 16 (实为 x29 + 16 + VL)。现在用 DWARF 表达式: VL = 8·VG (寄存器 46)。
+   ;; 在 SVE 上异常穿过的运行测试在 sve-runtime-test
+   (test-case "--cfi: frames grown by addvl describe the CFA with VG"
+     (define src (string-append ".asmp.extern g abi=aapcs64\n.asmp.function f abi=aapcs64 export\nf:\n"
+                                "  .save fp, lr, z8\n  mov fp, sp\n  bl g\n  .restore fp, lr, z8\n  ret\n"
+                                ".asmp.end_function\n"))
+     (define results (parse-gnu src))
+     (check-equal? (parse-results-error-count results) 0)
+     (define rendered
+       (compile-functions (ok-items results)
+                          (struct-copy emit-config default-emit-config [emit-cfi? #t])))
+     (check-false (regexp-match? #rx"\\.cfi_def_cfa w29, 16\n" rendered))
+     ;; addvl sp, sp, #-1 之后 CFA = sp + 0 + 8·VG
+     (check-regexp-match #rx"addvl sp, sp, #-1\n\\.cfi_escape 0xf, 0x9, 0x8f, 0x0, 0x11, 0x8, 0x92, 0x2e, 0x0, 0x1e, 0x22\n" rendered)
+     ;; mov x29, sp 之后 CFA = x29 + 16 + 8·VG
+     (check-regexp-match #rx"x29, sp[^\n]*\n\\.cfi_escape 0xf, 0x9, 0x8d, 0x10, 0x11, 0x8, 0x92, 0x2e, 0x0, 0x1e, 0x22\n" rendered)
+     ;; x29 存在 CFA - 16 - 8·VG, x30 存在 CFA - 8 - 8·VG
+     (check-regexp-match #rx"\\.cfi_escape 0x10, 0x1d, 0xa, 0x11, 0x70, 0x22, 0x11, 0x78, 0x92, 0x2e, 0x0, 0x1e, 0x22\n" rendered)
+     (check-regexp-match #rx"\\.cfi_escape 0x10, 0x1e, 0xa, 0x11, 0x78, 0x22, 0x11, 0x78, 0x92, 0x2e, 0x0, 0x1e, 0x22\n" rendered)
+     ;; 收帧: addvl sp, sp, #1 之后回到 CFA = sp + 0
+     (check-regexp-match #rx"addvl sp, sp, #1\n\\.cfi_def_cfa sp, 0\n" rendered))
+
+   ;; 评审 3 F-16: 原先只给 x/w 的保存出规则, .save 存的 d8-d15 没有; 异常展开后调用方 d8 里
+   ;; 是被调方写的值。d/q 槽与 z 槽的低 64 位按 DWARF 64+n 出规则, q 对的第二个槽在 +16
+   (test-case "--cfi: saved d8-d15 have rules"
+     (define src (string-append ".asmp.extern g abi=aapcs64\n.asmp.function f abi=aapcs64 export\nf:\n"
+                                "  .save all\n  mov fp, sp\n  fmov d8, d0\n  fmov d9, d1\n  bl g\n"
+                                "  fadd d0, d8, d9\n  .restore all\n  ret\n.asmp.end_function\n"))
+     (define results (parse-gnu src))
+     (check-equal? (parse-results-error-count results) 0)
+     (define rendered
+       (compile-functions (ok-items results)
+                          (struct-copy emit-config default-emit-config [emit-cfi? #t])))
+     (check-regexp-match #rx"stp q8, q9, \\[sp, #16\\]\n\\.cfi_offset 72, -32\n\\.cfi_offset 73, -16\n" rendered)
+     (check-regexp-match #rx"ldp q8, q9, \\[sp, #16\\]\n\\.cfi_restore 72\n\\.cfi_restore 73\n" rendered)
+     ;; z8 的槽: d8 在 CFA - VL
+     (define zsrc (string-append ".asmp.extern g abi=aapcs64\n.asmp.function f abi=aapcs64 export\nf:\n"
+                                 "  .save fp, lr, z8\n  mov fp, sp\n  bl g\n  .restore fp, lr, z8\n  ret\n"
+                                 ".asmp.end_function\n"))
+     (define zrendered
+       (compile-functions (ok-items (parse-gnu zsrc))
+                          (struct-copy emit-config default-emit-config [emit-cfi? #t])))
+     (check-regexp-match #rx"str z8, \\[sp, #0, mul vl\\]\n\\.cfi_escape 0x10, 0x48, 0xa, 0x11, 0x0, 0x22, 0x11, 0x78, 0x92, 0x2e, 0x0, 0x1e, 0x22\n" zrendered)
+     (check-regexp-match #rx"ldr z8, \\[sp, #0, mul vl\\]\n\\.cfi_restore 72\n" zrendered)
+     ;; 本机: C++ 异常穿过 f, main 的 d8 不变 (d8 用内联汇编写入与读出, 不依赖编译器的分配)
+     (define clang++ (find-executable-path "clang++"))
+     (when (and clang++ (eq? (system-type 'os) 'macosx) (eq? (system-type 'arch) 'aarch64))
+       (define dir (make-temporary-file "asmp-cfi-~a" 'directory))
+       (define in (build-path dir "f.asm"))
+       (define out (build-path dir "f.s"))
+       (define drv (build-path dir "drv.cc"))
+       (define exe (build-path dir "a.out"))
+       (call-with-output-file in (lambda (o) (display src o)))
+       (call-with-output-file drv
+         (lambda (o) (display "#include <cstdio>\nextern \"C\" double f(double, double);\nextern \"C\" void g(void) { throw 42; }\nint main() {\n  asm volatile(\"fmov d8, #1.5\" ::: \"d8\");\n  try { f(2.0, 3.0); } catch (int v) { double d; asm volatile(\"fmov %d0, d8\" : \"=w\"(d)); std::printf(\"caught %d d=%g\", v, d); return d != 1.5; }\n  return 1;\n}\n" o)))
+       (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                       (cli:assemble (path->string in) #:output (path->string out) #:asm-syntax 'apple #:cfi? #t
+                                     #:abi-config abi-config-source #:default-abi 'aapcs64))
+                     0)
+       (check-true (system* clang++ "-O1" (path->string drv) (path->string out) "-o" (path->string exe)))
+       (check-equal? (with-output-to-string (lambda () (system* exe))) "caught 42 d=1.5")
+       (delete-directory/files dir)))
 
    (test-case "GNU deflate example compiles through .function helpers selected by .inline"
      (define results (parse-file deflate-asm-source #:syntax 'gnu #:validate? #t))
@@ -456,6 +1007,52 @@ ASM
                                          [emit-cfi? #f]))))
      (check-false (regexp-match? #rx"__asmp_entry_arg" reg-map-rendered)))
 
+   ;; 评审 3 F-22: --debug-reg-map 原先按寄存器的类与宽度写去向, d.t 与 z.zz 都写成 q0 (文档说保留视图)
+   (test-case "--debug-reg-map writes the target in the source view"
+     (define dir (make-temporary-file "asmp-regmap-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o) (display ".function f export (in: x.a, out: x.r)\nentry:\n  fmov d.t, x.a\n  fadd d.t, d.t, d.t\n  fmov x.r, d.t\n  mov z.zz.d, #3\n  ptrue p.pp.d\n  ret\n.end\n" o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string out)
+                                   #:abi-config abi-config-source #:default-abi 'aapcs64
+                                   #:options (struct-copy cli:as-options cli:default-as-options
+                                                          [emit-debug-reg-map? #t])))
+                   0)
+     (define text (file->string out))
+     (check-regexp-match #rx"d[.]t -> d[0-9]+\n" text)
+     (check-regexp-match #rx"z[.]zz -> z[0-9]+\n" text)
+     (check-regexp-match #rx"x[.]a -> x[0-9]+\n" text)
+     (check-false (regexp-match? #rx"-> q[0-9]" text) text)
+     (delete-directory/files dir))
+
+   ;; 评审 3 S-7(a): 调试名原先按类 × 宽度另写一张表, FPR 写 q (format-reg-id 写 v); 字节数按规范宽度
+   (test-case "debug register names and sizes follow format-reg-id and the canonical width"
+     (check-equal? (debug-reg-id->name (make-fpr 3)) "v3")
+     (check-equal? (debug-reg-id->name (make-gpr 5)) "x5")
+     (check-equal? (debug-reg-id->name (make-virtual-fpr 't)) "v.t")
+     (check-equal? (debug-register-byte-size (make-fpr 3)) 16)
+     (check-equal? (debug-register-byte-size (make-gpr 5)) 8))
+
+   ;; 评审 3 S-7(d): 分配器派生的副本 (x.t$sv 一类) 原先不算内部寄存器, -g 输出同名的 DWARF 变量
+   (test-case "-g lists no derived registers"
+     (define dir (make-temporary-file "asmp-derived-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o) (display ".asmp.extern g abi=aapcs64\n.asmp.function f abi=aapcs64 export\nf:\n  .save all\n  mov fp, sp\n  mov x.t, x0\n  .save x.t\n  bl g\n  .restore x.t\n  add x0, x.t, x0\n  .restore all\n  ret\n.asmp.end_function\n" o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string out)
+                                   #:abi-config abi-config-source #:default-abi 'aapcs64
+                                   #:options (struct-copy cli:as-options cli:default-as-options
+                                                          [emit-debug-lines? #t] [emit-debug-reg-map? #t])))
+                   0)
+     (define text (file->string out))
+     (check-true (regexp-match? #rx"[.]asciz \"x[.]t\"" text) text)
+     (check-false (regexp-match? #rx"[$]sv" text) text)
+     (delete-directory/files dir))
+
    (test-case ".function entry ABI moves are inserted after leading save"
      (define results
        (parse-gnu #<<ASM
@@ -604,6 +1201,21 @@ ASM
       (regexp-match? #rx"mov x0, x1\n    mov x1, x0\n    ret"
                      rendered)))
 
+   ;; 评审 2 S-7: 入口前缀原先不认 .frame, 形参的入口 move 插在 .frame 之前 (mov x29, sp 之后)
+   (test-case ".function entry moves go after .frame as after mov x29, sp"
+     (define (entry-statements setup)
+       (define results
+         (parse-gnu (format ".function api.one abi=aapcs64 (\n  in: x.a\n)\nentry:\n  .save all\n  ~a\n  add x0, x.a, #1\n  .restore all\n  ret\n.end\n"
+                            setup)))
+       (check-equal? (parse-results-error-count results) 0)
+       (define fn (cfg-get-function-by-name (expand-inline-cfg (build-cfg (ok-items results))) 'api.one))
+       (for/list ([ins (in-pvector (basic-block-instructions (fn-entry-block fn)))]
+                  #:when (or (ast-ins? ins)
+                             (and (ast-directive? ins) (memq (ast-directive-kind ins) '(frame save!)))))
+         (if (ast-ins? ins) (ast-ins-mnemonic ins) (ast-directive-kind ins))))
+     (check-equal? (entry-statements ".frame") '(save! frame mov add ret))
+     (check-equal? (entry-statements "mov x29, sp") '(save! mov mov add ret)))
+
    (test-case ".inline-function remains a compatibility alias"
      (define results
        (parse-gnu #<<ASM
@@ -661,6 +1273,41 @@ ASM
        (check-equal? (map asm-function-name
                           (cli:regalloc-stage-result-functions regalloc-result))
                      '(app.main))))
+
+   ;; 评审 2 F-20: 原先只看 bl, 被 adrp/adr/b 引用的被内联函数也省略, 成了未定义符号
+   (test-case "CLI keeps an inline-selected .function referenced by adr/adrp/b"
+     (check-equal? (regalloc-stage-function-names #<<ASM
+.function helper (inout: x.v)
+    add x.v, x.v, #1
+    .return
+.end
+.function caller export (in: x.a, out: x.r)
+    mov x.r, x.a
+    .inline helper (x.v=x.r)
+    adrp x1, helper
+    add x1, x1, :lo12:helper
+    adr x2, helper
+    b helper
+.end
+ASM
+                                                  )
+                   '(helper caller)))
+
+   ;; .inline-function 没有调用约定与入口, 被按符号引用时报错 (原先省略, 成了未定义符号)
+   (test-case ".inline-function referenced by symbol is an error"
+     (check-exn #rx"helper 是只用于内联的函数"
+                (lambda ()
+                  (regalloc-stage-function-names #<<ASM
+.inline-function helper (inout: x.v)
+    add x.v, x.v, #1
+.end
+.function caller export (in: x.a, out: x.r)
+    mov x.r, x.a
+    .inline helper (x.v=x.r)
+    adr x2, helper
+.end
+ASM
+                                                 ))))
 
    (test-case ".function can be selected by .inline or .call at the call site"
      (define results
@@ -949,8 +1596,8 @@ ASM
      (define rendered-callee
        (parameterize ([current-emit-config default-emit-config])
          (emit-function/result (run-pipeline callee-fn default-pipeline-config))))
-     (check-not-false (regexp-match? #rx"lib\\.sve:\nLlib_sve\\$entry:\n    " rendered-callee))
-     (check-false (regexp-match? #rx"lib\\.sve:\n    [^\n]+\nLlib_sve\\$entry:" rendered-callee))
+     (check-not-false (regexp-match? #rx"lib\\.sve:\n\\.Llib_sve\\$entry:\n    " rendered-callee))
+     (check-false (regexp-match? #rx"lib\\.sve:\n    [^\n]+\n\\.Llib_sve\\$entry:" rendered-callee))
      (define main-fn (cfg-get-function-by-name cfg 'app.main))
      (check-not-false main-fn)
      (define rendered
@@ -1477,6 +2124,9 @@ ASM
    (test-case "GNU data directives reject ambiguous scalar payloads"
      (check-equal? (parse-results-error-count (parse-gnu ".asciz\n")) 1)
      (check-equal? (parse-results-error-count (parse-gnu ".byte \"x\"\n")) 1)
+     ;; 1 字节的符号数据两个汇编器都拒 (评审 3 F-17 时发现); .quad "x" 是带引号的符号, 收
+     (check-equal? (parse-results-error-count (parse-gnu ".byte data_msg\n")) 1)
+     (check-equal? (parse-results-error-count (parse-gnu ".quad \"x y\"\n")) 0)
      (check-equal? (parse-results-error-count (parse-gnu ".byte 256\n")) 1)
      (check-equal? (parse-results-error-count (parse-gnu ".byte4 0x100000000\n")) 1)
      (check-equal? (parse-results-error-count (parse-gnu ".word 0x100000000\n")) 1)
@@ -1488,7 +2138,7 @@ ASM
        (ast-ins 'add #f
                 (list (ast-reg 'x 0 #f #f #f #f no-srcloc)
                       (ast-reg 'x 0 #f #f #f #f no-srcloc)
-                      (ast-label 'extvar 'PAGEOFF no-srcloc))
+                      (ast-label 'extvar 'PAGEOFF 0 no-srcloc))
                 no-srcloc))
      (check-equal? (parameterize ([current-emit-config default-emit-config])
                      (emit-instruction add-ins))
@@ -1501,7 +2151,7 @@ ASM
      (define adrp-ins
        (ast-ins 'adrp #f
                 (list (ast-reg 'x 0 #f #f #f #f no-srcloc)
-                      (ast-label 'extvar 'PAGE no-srcloc))
+                      (ast-label 'extvar 'PAGE 0 no-srcloc))
                 no-srcloc))
      (check-equal? (parameterize ([current-emit-config default-emit-config])
                      (emit-instruction adrp-ins))
@@ -1524,8 +2174,36 @@ ASM
      (check-equal? (parse-error-kind (parse-result-parse-error (car errors)))
                    'validation))))
 
+;; 评审 1 R3-6、R3-8: pn. 开头的标号与函数名; 写错时的报错说清是哪里错
+(define (error-messages source)
+  (for/list ([r (in-list (parse-results-filter-errors (parse-gnu source)))])
+    (parse-error-message (parse-result-parse-error r))))
+
+(define report-tests
+  (test-suite
+   "报错与 pn. 名字"
+
+   (test-case "pn. 开头的标号与函数名照常是名字 (原先报 pn 寄存器须为物理)"
+     (check-equal? (error-messages ".function pn.helper export ()\nentry:\n  b pn.done\npn.done:\n  ret\n.end\n")
+                   '()))
+
+   (test-case "报错说清错在哪里"
+     (define (one line)
+       (define ms (error-messages (string-append ".asmp.function f export\n  " line "\n  ret\n.asmp.end_function\n")))
+       (check-equal? (length ms) 1 line)
+       (car ms))
+     (check-regexp-match #rx"寄存器区间只能写物理寄存器" (one "ld1 {v.a.4s - v.d.4s}, [x0]"))
+     (check-false (regexp-match? #rx"按 MRS 汇编语法合法" (one "ld1 {v.a.4s - v.d.4s}, [x0]")))
+     (check-regexp-match #rx"括号不配对 \\(缺 }\\)" (one "ld1 {v0.4s, v1.4s, [x0]"))
+     (check-regexp-match #rx"括号不配对 \\(多余的 ]\\)" (one "ld1 {v0.4s, v1.4s}], [x0]"))
+     ;; 没有编码匹配: 附最接近的写法 (该写 ld2 时看得出单通道 ld1 只有一个寄存器)
+     (check-regexp-match #rx"LD1 [{]<Vt>[.]B[}][[]<index>[]]" (one "ld1 {v0.s, v1.s}[1], [x0]"))
+     (check-regexp-match #rx"pn 只能写物理寄存器" (one "ptrue pn.x.b")))))
+
 (module+ main
-  (void (run-tests gnu-frontend-tests)))
+  (void (run-tests gnu-frontend-tests))
+  (void (run-tests report-tests)))
 
 (module+ test
-  (void (run-tests gnu-frontend-tests)))
+  (void (run-tests gnu-frontend-tests))
+  (void (run-tests report-tests)))

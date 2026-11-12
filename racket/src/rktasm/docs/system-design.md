@@ -19,7 +19,7 @@
 
 ### 2.1 `system/` 模块（新，只有 `util/`）
 
-- `system/util/interface.rkt`：`define-interface` 宏。各模块的 util 文件用它声明自己的接口：生成 `<名>-impl` 结构（字段即接口函数）和与字段同名的转发函数。转发函数从**当前系统**取实现：`(system-ref (current-system) '<名>)`。转发按字段声明的形状生成：定长参数直接调用，可变参数 `apply`，带关键字的 `make-keyword-procedure`。没有该实现时报错，指出接口名与"系统未装配"。
+- `system/util/interface.rkt`：`define-interface` 宏。各模块的 util 文件用它声明自己的接口：生成 `<名>-impl` 结构（字段即接口函数）和与字段同名的转发函数。转发函数从**当前系统**取实现：`(system-ref (current-system) '<名>)`。转发按字段声明的形状生成：定长参数直接调用，可变参数 `apply`，可选位置参数与关键字照实现的签名声明、没给的不传（2026-11-13 合并时由 `make-keyword-procedure` 收任意关键字改来，`design-structure.md` §5）。没有该实现时报错，指出接口名与"系统未装配"。
 - `system/util/system.rkt`：`system`（接口名 → 实现的不可变表）、`current-system` 参数、`system-ref`、`call-with-system`（`parameterize`）、`system-replace`（函数式替换一个实现，测试与 A/B 用）。
 - `system/util/config.rkt`：`system-config`，按组件分节的不可变结构；每节一个结构（数据文件路径、策略开关、模型）。不在这里给默认值。
 
@@ -93,3 +93,13 @@
 - 命令行（`driver/as.rkt`）：先建配置，再做事。`config-from-environment`、`options-from-environment`、`make-system` 抛的问题与旗标值的问题（`--stop-after`、`--input-syntax`、`--format`、`--regalloc-debug`、`--max-iters`、`--ipa-callconv-min-savings`、`--sched-model`；`--abi-config` 的文件要存在并在新系统里能装载）收在一起，命令行解析完后每条问题向 stderr 打印一行 `配置错误: <setting>=<value>: <reason>`，以 **2** 退出（0 成功，1 汇编错误），不做任何汇编。`--help` 在解析时打印并以 0 退出，不受环境变量影响。
 - 仍在汇编时才查的设置：`--default-abi`（名字是否在所用的 ABI 配置文件里定义；`nosuchabi` 时报「编译器错误」退出 1）、`-d` 的名字（不认识的忽略）。
 - 测试：`test/config-error-test.rkt`。
+
+## 7. 合入 fix/rktasm-logical-imm（2026-11-13）
+
+两条线的组装层合在一起，取 v9.3-dev 线的系统（§2–§6），以下按本分支改：
+
+- 接口转发（`system/util/interface.rkt`）：字段照实现的签名声明 `(f a … [o] … #:k …)`，没给的可选参数不传，没声明的关键字在调用处报错（评审 1 R4-6）；`(f #:kw)` 报语法错误。接口表与变化见 `design-structure.md` §5。
+- 节配置（`system/util/config.rkt`）：加 `grammar-reference`（判定表、编码布局文件）；`syntax-validator` 去掉 `custom-aliases-file`（校验不再按 custom-aliases 键回退旧实现，`mrs-grammar-validator.md` §1）；`system-config` 去掉 `x86-spec` 节。
+- x86 单独组装（评审 1 R4-2）：`driver/wiring-x86.rkt` 实例化时把只含 `x86-spec` 的系统设为 `current-system` 的值；x86 入口（`driver/x86-as.rkt`）与 x86 的测试 require 它，不 require `driver/wiring.rkt`。structure-test 的「每个 `define-interface` 都被组装」认 `wiring.rkt` 或 `wiring-x86.rkt`，另查 `wiring-x86.rkt` 只 require `x86/` 与 `system/`。
+  - 合并前分析曾建议取 v9.3-dev 的单一系统（x86-spec 装进默认系统），前提是两个入口互不装载对方的模块；实测前提不成立，保留分开。实测（合并树，本机）：`racket driver/x86-as.rkt --help` 装载 rktasm 模块 13 个、5 次中位 0.14 s；同时装载 `driver/wiring.rkt`（单一系统时 x86 入口的情形）117 个、0.40 s。`driver/wiring.rkt` 装载 108 个，其中 `x86/` 下 0 个。
+- 参数附表（`system-design-params.md` §2）加本分支的 5 个 P 类参数。

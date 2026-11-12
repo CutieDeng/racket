@@ -1,7 +1,7 @@
 #lang racket
 
 ;; ============================================================
-;; pipeline/regalloc/interference.rkt - 干涉图（按寄存器类分离）
+;; pipeline/util/regalloc/interference.rkt - 干涉图（按寄存器类分离）
 ;; ============================================================
 ;;
 ;; 分离为 3 张独立干涉图:
@@ -11,13 +11,16 @@
 
 (require "../../../semantic/util/control-flow.rkt"
          "../../../semantic/util/use-def.rkt"
-         (only-in "exclusive-window.rkt" exclusive-access)
-         (only-in "../../../grammar/util/use-def.rkt" instruction-sequences/cached)
+         (only-in "../../../semantic/util/branch-info.rkt" call-instruction?)
+         (only-in "../../../grammar/util/use-def.rkt" register-constraints/cached)
          "../../../parser/util/ast.rkt"
          "liveness.rkt"
          "types.rkt"
          "abi.rkt"
          "abi-infer.rkt"
+         "call-clobbers.rkt"
+         "value-width.rkt"
+         (only-in "../../../semantic/util/frame-pointer.rkt" fn-frame-pointer-reserved?)
          racket/pvector
          racket/intmap
          racket/intbits
@@ -31,12 +34,14 @@
 
   ;; 构建
   build-interference-graphs
+  abi-ban-fpr-regs
+  abi-ban-gpr-regs
+  abi-ban-pred-regs
 
   ;; 跨调用 clobber 并集 (clobber-aware 分配用)
   compute-clobber-union-map
 
   ;; 函数是否建立帧指针 (x29 不参与分配; 溢出改写据此用栈槽)
-  fn-establishes-frame-pointer?
 
   ;; 查询 (class-ig)
   ig-neighbors
@@ -98,92 +103,41 @@
 ;; 构建干涉图
 ;; ============================================================
 
-;; 检查函数是否有 save! 声明
-(define (fn-has-save-directive? fn)
-  (define found #f)
-  (fn-for-each-block fn
-    (lambda (block)
-      (unless found
-        (for ([ins (in-pvector (basic-block-instructions block))])
-          (when (and (ast-directive? ins)
-                     (eq? (ast-directive-kind ins) 'save!))
-            (set! found #t))))))
-  found)
-
-(define (entry-sp-reg? op)
-  (and (ast-reg? op)
-       (equal? (ast-reg-id op) 'sp)))
-
-(define (entry-fp-reg? op)
-  (and (ast-reg? op)
-       (or (and (eq? (ast-reg-kind op) 'x)
-                (equal? (ast-reg-id op) 29))
-           (equal? (ast-reg-id op) 'fp))))
-
-(define (entry-lr-reg? op)
-  (and (ast-reg? op)
-       (or (and (eq? (ast-reg-kind op) 'x)
-                (equal? (ast-reg-id op) 30))
-           (equal? (ast-reg-id op) 'lr))))
-
-(define (entry-save-directive? ins)
-  (and (ast-directive? ins)
-       (eq? (ast-directive-kind ins) 'save!)))
-
-(define (entry-frame-save-ins? ins)
-  (and (ast-ins? ins)
-       (eq? (ast-ins-mnemonic ins) 'stp)
-       (let ([ops (ast-ins-operands ins)])
-         (and (>= (length ops) 3)
-              (entry-fp-reg? (car ops))
-              (entry-lr-reg? (cadr ops))
-              (ast-mem? (caddr ops))
-              (let ([mem (caddr ops)])
-                (and (eq? (ast-mem-index-mode mem) 'pre)
-                     (entry-sp-reg? (ast-mem-base mem))))))))
-
-(define (entry-frame-pointer-ins? ins)
-  (and (ast-ins? ins)
-       (eq? (ast-ins-mnemonic ins) 'mov)
-       (let ([ops (ast-ins-operands ins)])
-         (and (= (length ops) 2)
-              (entry-fp-reg? (car ops))
-              (entry-sp-reg? (cadr ops))))))
-
-(define (fn-establishes-frame-pointer? fn)
-  (define entry-bb (fn-entry-block fn))
-  (and entry-bb
-       (let ([instructions (basic-block-instructions entry-bb)])
-         (define prefix-len (min 8 (pvector-length instructions)))
-         (define has-frame-save?
-           (for/or ([i (in-range prefix-len)])
-             (define ins (pvector-ref instructions i))
-             (or (entry-save-directive? ins)
-                 (entry-frame-save-ins? ins))))
-         (and has-frame-save?
-              (for/or ([i (in-range (min 16 (pvector-length instructions)))])
-                (entry-frame-pointer-ins? (pvector-ref instructions i)))))))
-
 (define (reg-class-ban-reg cfg reg-num)
-  (make-reg-class-config
-   #:num-regs (reg-class-config-num-regs cfg)
-   #:banned (intbits-set (reg-class-config-banned cfg) reg-num)
-   #:preserved (intbits-clear (reg-class-config-preserved cfg) reg-num)
-   #:arg-regs (reg-class-config-arg-regs cfg)
-   #:return-regs (reg-class-config-return-regs cfg)))
+  (struct-copy reg-class-config cfg
+               [banned (intbits-set (reg-class-config-banned cfg) reg-num)]
+               [preserved (intbits-clear (reg-class-config-preserved cfg) reg-num)]))
 
 (define (reg-class-unpreserve-reg cfg reg-num)
-  (make-reg-class-config
-   #:num-regs (reg-class-config-num-regs cfg)
-   #:banned (reg-class-config-banned cfg)
-   #:preserved (intbits-clear (reg-class-config-preserved cfg) reg-num)
-   #:arg-regs (reg-class-config-arg-regs cfg)
-   #:return-regs (reg-class-config-return-regs cfg)))
+  (struct-copy reg-class-config cfg
+               [preserved (intbits-clear (reg-class-config-preserved cfg) reg-num)]))
 
 (define (abi-ban-gpr-reg abi reg-num)
   (abi-config (reg-class-ban-reg (abi-config-gpr abi) reg-num)
               (abi-config-fpr abi)
               (abi-config-pred abi)))
+
+;; 禁用一组 GPR (溢出临时寄存器 x16/x17: 有的 ABI 不禁用它们, 评审 1 R5-4)
+(define (abi-ban-gpr-regs abi reg-nums)
+  (for/fold ([a abi]) ([r (in-list reg-nums)]) (abi-ban-gpr-reg a r)))
+
+;; 禁用一组谓词寄存器 (可伸缩溢出的临时寄存器)
+(define (abi-ban-pred-regs abi reg-nums)
+  (if (null? reg-nums)
+      abi
+      (abi-config (abi-config-gpr abi)
+                  (abi-config-fpr abi)
+                  (for/fold ([cfg (abi-config-pred abi)]) ([r (in-list reg-nums)])
+                    (reg-class-ban-reg cfg r)))))
+
+;; 禁用一组 FPR (溢出临时寄存器, rewriter.rkt fpr-spill-temps-needed)
+(define (abi-ban-fpr-regs abi reg-nums)
+  (if (null? reg-nums)
+      abi
+      (abi-config (abi-config-gpr abi)
+                  (for/fold ([cfg (abi-config-fpr abi)]) ([r (in-list reg-nums)])
+                    (reg-class-ban-reg cfg r))
+                  (abi-config-pred abi))))
 
 (define (abi-unpreserve-gpr-reg abi reg-num)
   (abi-config (reg-class-unpreserve-reg (abi-config-gpr abi) reg-num)
@@ -199,7 +153,11 @@
   ;; 收集显式干涉约束（全局，稍后按类过滤）。约束里可能只出现
   ;; 物理寄存器；这些寄存器也必须成为图顶点，否则 virtual-vs-physical
   ;; 约束不会排除对应颜色。
-  (define all-interference-constraints (collect-interference-constraints fn))
+  ;; 编码对虚拟寄存器编号的约束 (成对、对齐、字段窄于寄存器堆) 也化成寄存器组与
+  ;; 干涉约束 (collect-encoding-constraints)
+  (define-values (encoding-groups encoding-pairs) (collect-encoding-constraints fn))
+  (define all-interference-constraints
+    (append (collect-interference-constraints fn) encoding-pairs))
 
   ;; 分类寄存器
   (define-values (gpr-regs fpr-regs pred-regs)
@@ -249,7 +207,7 @@
   (define all-move-edges (collect-move-edges fn reg-index))
 
   ;; 收集寄存器组（全局）
-  (define all-groups (collect-reg-groups fn reg-index))
+  (define all-groups (collect-reg-groups fn reg-index encoding-groups))
 
   ;; 收集跨调用活跃信息
   (define live-across-call (collect-live-across-call fn liveness index-reg))
@@ -268,7 +226,7 @@
         (abi-unpreserve-gpr-reg effective-abi/base 30)
         (abi-ban-gpr-reg effective-abi/base 30)))
   (define effective-abi
-    (if (fn-establishes-frame-pointer? fn)
+    (if (fn-frame-pointer-reserved? fn)
         (abi-ban-gpr-reg effective-abi/no-lr 29)
         effective-abi/no-lr))
 
@@ -409,15 +367,26 @@
       (for/fold ([g current-g] [live live])
                 ([i (in-range (sub1 n-instructions) -1 -1)])
         (define ins (pvector-ref instructions i))
-        (if (ast-ins? ins)
-            (let* ([use-def (extract-use-def ins)]
-                   [defs (use-def-flat-defs use-def)]
+        (define use-def (regalloc-stmt-use-def ins liveness))
+        (if use-def
+            (let* ([defs (use-def-flat-defs use-def)]
                    [uses (use-def-flat-uses use-def)])
 
-              ;; 添加 def 和 live 变量之间的干涉（仅限本类）
+              ;; 添加 def 和 live 变量之间的干涉（仅限本类）。调用写 x30 已由 lr-clobber
+              ;; 按禁用颜色建模 (compute-clobber-union-map), 不再连边: 边只抬高度数,
+              ;; 改变溢出的选择, 不多约束什么。
+              ;; 同一条指令定义的寄存器两两干涉, 之后不用的也算 (评审 2 U-6: 原先两个都
+              ;; 不再用时分到同一个, ldp x1, x1, [x1]; LDP/LDXP 的 Rt = Rt2 是 ARM ARM 的
+              ;; CONSTRAINED UNPREDICTABLE, 可取 UNDEFINED)
+              (define live+defs
+                (for/fold ([l live]) ([def-ref (in-list defs)])
+                  (define idx (reg-om-ref (fn-liveness-reg-index liveness) (reg-ref->reg-id def-ref) #f))
+                  (if idx (intbits-set l idx) l)))
               (define g-with-def-interference
                 (for/fold ([g g])
-                          ([def-ref (in-list defs)])
+                          ([def-ref (in-list (if (is-call-instruction? ins)
+                                                 (filter (lambda (r) (not (lr-reg-ref? r))) defs)
+                                                 defs))])
                   (define def-id (reg-ref->reg-id def-ref))
                   (if (not (eq? (reg-id-class def-id) class))  ; 跳过非本类
                       g
@@ -425,7 +394,7 @@
                         (if (not def-idx)
                             g
                             (for/fold ([g g])
-                                      ([live-idx (in-intbits live)])
+                                      ([live-idx (in-intbits live+defs)])
                               (define live-reg (pvector-ref index-reg live-idx))
                               (if (not (eq? (reg-id-class live-reg) class))
                                   g
@@ -436,13 +405,12 @@
                                         g
                                         (add-undirected-edge g def-idx live-class-idx))))))))))
 
-              ;; 同一条指令里不能同号的寄存器 (ARM ARM 的 CONSTRAINED UNPREDICTABLE),
-              ;; def 与 live-out 的边管不到: 之后不再用的写不在 live-out 里, 在本指令
-              ;; 死去的读也不在。两个写两两不同号 (LDP/LDXP 的一对、回写的基址与数据、
-              ;; MOPS 的三个寄存器); 独占存储的状态寄存器 (先写) 与本指令的读不同号。
+              ;; 同一条指令的两个写不同号, def 与 live-out 的边管不到: 之后不再用的写
+              ;; 不在 live-out 里。ARM ARM 定为不可预测的其余重合 (独占存储的状态寄存器
+              ;; 与读、回写的基址与数据、MOPS) 是编码的 'distinct 约束 (collect-encoding-
+              ;; constraints, 规则在 grammar/util/reg-relations.rkt, 与校验同一来源)
               (define g-with-same-ins-interference
-                (add-same-instruction-edges g-with-def-interference ins defs uses
-                                            class-reg-index class))
+                (add-same-instruction-edges g-with-def-interference defs class-reg-index class))
 
               ;; 更新活跃集
               (define live-after-def
@@ -464,13 +432,9 @@
 
     block-g))
 
-;; 独占存储 (STXR/STLXR/STXP/STLXP ...): 编码的效果, 没有编码匹配时按助记符
-(define (store-exclusive? ins)
-  (eq? (exclusive-access ins) 'store))
-
-;; 同一条指令的 defs 两两加边; 独占存储再加 def 与各 use 的边。只连本类、不同节点,
-;; 两端都是物理寄存器的不连 (预着色, 本来就不同号)
-(define (add-same-instruction-edges g ins defs uses class-reg-index class)
+;; 同一条指令的 defs 两两加边。只连本类、不同节点, 两端都是物理寄存器的不连 (预着色,
+;; 本来就不同号)
+(define (add-same-instruction-edges g defs class-reg-index class)
   (define (index-of ref)
     (define id (reg-ref->reg-id ref))
     (and (eq? (reg-id-class id) class)
@@ -478,11 +442,7 @@
            (and idx (cons idx (reg-id-physical? id))))))
   (define def-ids (filter values (map index-of defs)))
   (define pairs
-    (append
-     (for*/list ([a (in-list def-ids)] [b (in-list def-ids)] #:when (< (car a) (car b))) (cons a b))
-     (if (and (pair? def-ids) (store-exclusive? ins))
-         (for*/list ([a (in-list def-ids)] [b (in-list (filter values (map index-of uses)))]) (cons a b))
-         '())))
+    (for*/list ([a (in-list def-ids)] [b (in-list def-ids)] #:when (< (car a) (car b))) (cons a b)))
   (for/fold ([g g]) ([p (in-list pairs)])
     (define a (car p))
     (define b (cdr p))
@@ -508,12 +468,11 @@
       (for/fold ([live live])
                 ([i (in-range (sub1 n-instructions) -1 -1)])
         (define ins (pvector-ref instructions i))
-        (if (ast-ins? ins)
-            (let* ([mnem (ast-ins-mnemonic ins)]
-                   [use-def (extract-use-def ins)]
-                   [defs (use-def-flat-defs use-def)]
+        (define use-def (regalloc-stmt-use-def ins liveness))
+        (if use-def
+            (let* ([defs (use-def-flat-defs use-def)]
                    [uses (use-def-flat-uses use-def)]
-                   [is-call? (is-call-instruction? mnem)])
+                   [is-call? (is-call-instruction? ins)])
 
               (when is-call?
                 (for ([live-idx (in-intbits live)])
@@ -537,29 +496,111 @@
 
   (unbox result))
 
-;; 收集寄存器组: 寄存器列表 ({v0.16b, v1.16b}, use-def 的组), 与编码要求连号的
-;; 单个寄存器操作数 (CASP 的 <Xs>, <X(s+1)>; 首号按编码对齐, grammar/util/use-def.rkt
-;; register-sequences)。只收有虚拟寄存器的组
-(define (collect-reg-groups fn reg-index)
-  (define groups (pvector-empty))
-  (define (add! members alignment)
-    (when (for/or ([m (in-list members)]) (reg-id-virtual? m))
-      (set! groups (pvector-cons-right groups (make-reg-group members #:alignment alignment)))))
-  (fn-for-each-block fn
-    (lambda (block)
-      (for ([ins (in-pvector (basic-block-instructions block))])
-        (when (ast-ins? ins)
-          (define use-def (extract-use-def ins))
-          (for ([grp (in-list (use-def-groups use-def))])
-            (define refs (cadr grp))
-            (when (> (length refs) 1)
-              (add! (map reg-ref->reg-id refs) 1)))
-          (define operands (ast-ins-operands ins))
-          (for ([seq (in-list (instruction-sequences/cached ins))])
-            (define ops (for/list ([i (in-list (cdr seq))]) (list-ref operands i)))
-            (when (andmap ast-reg? ops)
-              (add! (map ast-reg->reg-id ops) (car seq))))))))
-  groups)
+;; 收集寄存器组
+;; encoding-groups: ((成员 reg-id ...) . 对齐) 表, 来自编码的约束; 寄存器列表按它取对齐,
+;; 不是寄存器列表的 (CASP 的 <Xs>, <X(s+1)>) 另成组
+;; 同一个虚拟寄存器在几个组里时 (st1 {v.a, v.b}; st1 {v.b, v.c}) 按相对位置并成一组
+;; (merge-overlapping-groups; 评审 2 R-17: 原先各成一组, 后着色的覆盖先着色的颜色, 输出
+;; st1 { v1.16b, v3.16b })
+(define (collect-reg-groups fn reg-index [encoding-groups '()])
+  (define alignment-of (for/hash ([g (in-list encoding-groups)]) (values (car g) (cdr g))))
+  (define raw
+    (for*/fold ([acc '()] #:result (reverse acc))
+               ([kv (in-intmap-pairs (asm-function-blocks fn))]
+                [ins (in-pvector (basic-block-instructions (cdr kv)))]
+                #:when (ast-ins? ins)
+                [grp (in-list (use-def-groups (extract-use-def ins)))]
+                #:when (> (length (cadr grp)) 1))
+      (define members (for/list ([ref (in-list (cadr grp))]) (reg-ref->reg-id ref)))
+      (if (and (for/or ([m (in-list members)]) (reg-id-virtual? m))
+               (not (assoc members acc)))
+          (cons (cons members (hash-ref alignment-of members 1)) acc)
+          acc)))
+  (define all-raw
+    (append raw (for/list ([g (in-list encoding-groups)] #:unless (assoc (car g) raw)) g)))
+  (for/fold ([groups (pvector-empty)])
+            ([g (in-list (merge-overlapping-groups (asm-function-name fn) all-raw))])
+    (pvector-cons-right groups (make-reg-group (car g) #:alignment (cdr g)))))
+
+;; raw: ((成员 ...) . 对齐) 表 -> 合并后的同形表。共享成员的组按成员在各组里的位置对齐
+;; 拼成一组; 同一位置落了两个不同的寄存器、某个寄存器落在两个位置、对齐要求在合并后的
+;; 起点上合不起来时报错 (同一个寄存器不能同时满足)
+(define (merge-overlapping-groups fn-name raw)
+  (define (fail fmt . args)
+    (apply error 'regalloc (string-append "函数 ~a: " fmt) fn-name args))
+  ;; 合并中的组: (vector 成员->位置 hash, ((位置 . 对齐) ...))
+  (define merged
+    (for/fold ([ms '()]) ([g (in-list raw)])
+      (define members (car g))
+      (define-values (hits rest) (partition (lambda (m) (for/or ([r (in-list members)]) (hash-ref (car m) r #f))) ms))
+      ;; 新组放在 0 起, 再把每个相交的组按共享成员的位置差平移进来
+      (define base (cons (for/hash ([r (in-list members)] [i (in-naturals)]) (values r i))
+                         (list (cons 0 (cdr g)))))
+      (define combined
+        (for/fold ([acc base]) ([m (in-list hits)])
+          (define shared (for/first ([(r i) (in-hash (car m))] #:when (hash-ref (car acc) r #f)) r))
+          (define d (- (hash-ref (car acc) shared) (hash-ref (car m) shared)))
+          (define pos
+            (for/fold ([h (car acc)]) ([(r i) (in-hash (car m))])
+              (define p (+ i d))
+              (define old (hash-ref h r #f))
+              (when (and old (not (= old p)))
+                (fail "寄存器 ~a 在几个寄存器列表里的相对位置矛盾" (reg-id-id r)))
+              (hash-set h r p)))
+          (cons pos (append (cdr acc) (for/list ([c (in-list (cdr m))]) (cons (+ (car c) d) (cdr c)))))))
+      (cons combined rest)))
+  (for/list ([m (in-list (reverse merged))])
+    (define lo (apply min (hash-values (car m))))
+    (define by-pos (for/hash ([(r i) (in-hash (car m))]) (values (- i lo) r)))
+    (unless (= (hash-count by-pos) (hash-count (car m)))
+      (fail "寄存器列表 ~a 合并后同一位置有两个寄存器" (map reg-id-id (hash-keys (car m)))))
+    (define members (for/list ([i (in-range (hash-count by-pos))]) (hash-ref by-pos i)))
+    (define alignment (apply max 1 (map cdr (cdr m))))
+    (for ([c (in-list (cdr m))])
+      (unless (zero? (remainder (- (car c) lo) (cdr c)))
+        (fail "寄存器列表 ~a 的对齐要求合不起来" (map reg-id-id members))))
+    (cons members alignment)))
+
+;; 编码对虚拟寄存器编号的约束 (grammar/util/reg-constraints.rkt, 评审 1 R1-11)。
+;; 返回 (values 寄存器组表 干涉约束表): 组为 ((成员 reg-id ...) . 对齐); 不可取的编号
+;; 化成该虚拟寄存器 (组为首个成员) 与对应物理寄存器的干涉; 须为不同寄存器的两个操作数
+;; (STXR 的状态与源、写回的基址与传送, 评审 2 U-6) 化成两者的干涉。
+;; LD64B/ST64B/ST64BV/ST64BV0 的 Xt 是 Xt..Xt+7 八个寄存器, 一个虚拟寄存器表示不了
+;; (评审 2 V-3: 原先分到 x0, 活在 x1 的值被 ld64b 改写), 报错
+(define (collect-encoding-constraints fn)
+  (for* ([kv (in-intmap-pairs (asm-function-blocks fn))]
+         [ins (in-pvector (basic-block-instructions (cdr kv)))]
+         #:when (ast-ins? ins))
+    (define pos (register-tuple-operand (ast-ins-mnemonic ins)))
+    (define op (and pos (< pos (length (ast-ins-operands ins))) (list-ref (ast-ins-operands ins) pos)))
+    (when (and op (ast-reg? op) (symbol? (ast-reg-id op)))
+      (error 'regalloc "函数 ~a: ~a 的 Xt 指 Xt..Xt+7 八个寄存器, 须写物理寄存器 (x0-x22 的偶数), 不能是虚拟寄存器"
+             (asm-function-name fn) (ast->string ins))))
+  (define (excluded rid allowed)
+    (if (reg-id-virtual? rid)
+        (for/list ([n (in-range (register-file-count (reg-id-class rid)))] #:unless (memv n allowed))
+          (cons rid (reg-id (reg-id-class rid) (canonical-width (reg-id-class rid)) n #f)))
+        '()))
+  (define (alignment starts)
+    (cond [(and (pair? starts) (andmap (lambda (n) (zero? (remainder n 4))) starts)) 4]
+          [(and (pair? starts) (andmap even? starts)) 2]
+          [else 1]))
+  (for*/fold ([groups '()] [pairs '()] #:result (values (reverse groups) pairs))
+             ([kv (in-intmap-pairs (asm-function-blocks fn))]
+              [ins (in-pvector (basic-block-instructions (cdr kv)))]
+              #:when (ast-ins? ins)
+              [c (in-list (register-constraints/cached ins))])
+    (match c
+      [(list 'range r allowed)
+       (values groups (append (excluded (ast-reg->reg-id r) allowed) pairs))]
+      [(list 'group regs starts)
+       ;; 组只交对齐; 起点的其他限制 (少见) 由重写后的检查报出 (rewriter.rkt
+       ;; check-register-numbers)。给首个成员连不可取起点的边不行: 着色按组内全部
+       ;; 成员的邻居取已用颜色, 奇数号全被占, 偶数起的一对也放不下
+       (define rids (map ast-reg->reg-id regs))
+       (values (cons (cons rids (alignment starts)) groups) pairs)]
+      [(list 'distinct a b)
+       (values groups (cons (cons (ast-reg->reg-id a) (ast-reg->reg-id b)) pairs))])))
 
 ;; 收集 move 边
 (define (collect-move-edges fn reg-index)
@@ -639,71 +680,33 @@
               current-g))
         current-g)))
 
-;; 从 ast-reg 转换为 reg-id
-(define (ast-reg->reg-id reg)
-  (define kind (ast-reg-kind reg))
-  (define id (ast-reg-id reg))
-  (define class
-    (case kind
-      [(x w) 'gpr]
-      [(z v d s h b q) 'fpr]
-      [(p pn) 'predicate]
-      [else 'gpr]))
-  (define virtual? (symbol? id))
-  (define actual-id
-    (cond
-      [(eq? id 'sp) 31]
-      [(eq? id 'zr) 31]
-      [else id]))
-  (reg-id class (canonical-width class) actual-id virtual?))
-
-(define (is-call-instruction? mnem)
-  (memq mnem '(bl blr)))
+;; 调用: BL、BLR 与带指针认证的 BLRAA/BLRAAZ/BLRAB/BLRABZ (都写 x30、转到被调方)
+(define (is-call-instruction? ins)
+  (and (ast-ins? ins) (call-instruction? ins)))
 
 ;; ============================================================
 ;; 跨调用 clobber 并集 (clobber-aware 分配)
 ;; ============================================================
 ;;
-;; 对每个跨调用存活的虚拟 GPR，计算它跨越的所有调用的"实际 GPR clobber
-;; 集"的并集 (来自 abi-info-map 的 inferred gpr-def，已跨过程传递闭包)。
-;; 分配器据此只把这些寄存器排除在"被实际 clobber 的物理寄存器"之外，而非
-;; 保守地排除全部 caller-saved —— 从而跨越轻量被调方 (保留大部分寄存器) 的
-;; 值可留在 caller-saved 寄存器里，不必进 callee-saved 或溢出。
+;; 对每个跨调用存活的虚拟寄存器 (GPR、FPR、谓词)，计算它跨越的所有调用改写的寄存器的
+;; 并集 (call-clobbers.rkt: 被调方契约不保住的全部, FPR 按值宽度)。
+;; 分配器据此只把这些寄存器排除在外，而非保守地排除全部 caller-saved —— 跨越
+;; 保存更多寄存器的被调方的值可留在本函数的 caller-saved 寄存器里。
 ;;
 ;; 返回 reg-om[reg-id -> phys-gpr-intbits]。
 
-(define (abi-caller-saved-gpr-intbits abi)
-  (define cfg (abi-get-class-config abi 'gpr))
-  (if cfg
-      (intbits-subtract (reg-allocatable cfg) (reg-callee-saved cfg))
-      intbits-empty))
-
-;; 某个调用指令 clobber 的 GPR 集（对调用方可用寄存器而言的 sound 上界）：
-;;   直接 bl 到有声明 ABI 的目标 -> 该 ABI 的 caller-saved (allocatable−preserved)。
-;;     依据 ABI 契约：被调方只会 clobber 自身 caller-saved，preserved 的会保存恢复；
-;;     被调方 banned 的寄存器不在其中: 被调方的分配不用它们 (被调方手写代码直接写它们、
-;;     链接器插入的跳板改写 x16/x17, 都不在这个模型里)。
-;;   无声明 ABI / blr / 未知目标 -> 保守全部 caller-saved (default-clob)。
 ;; lr(x30)：bl/blr 一定会写 lr (返回地址)，故 lr 恒在 clobber 集里，
 ;; 否则跨调用值可能被分配到 x30 而被调用指令本身破坏。
 (define lr-clobber (intbits-set intbits-empty 30))
 
-(define (call-target-clobber-gpr ins abi-info-map default-clob)
-  (match ins
-    [(ast-ins 'bl _ (list (ast-label name _ _)) _)
-     (define info (and abi-info-map (get-function-abi-info abi-info-map name)))
-     (define callee-abi (and info (function-abi-info-declared-abi info)))
-     (intbits-union lr-clobber
-                   (if callee-abi
-                       (let ([cfg (abi-config-gpr callee-abi)])
-                         (intbits-subtract (reg-allocatable cfg) (reg-callee-saved cfg)))
-                       default-clob))]
-    [_ (intbits-union lr-clobber default-clob)]))
+(define (lr-reg-ref? r)
+  (and (gpr-kind? (reg-ref-kind r)) (eqv? (reg-ref-id r) 30)))
 
-(define (compute-clobber-union-map fn liveness abi abi-info-map)
+(define (compute-clobber-union-map fn liveness contracts)
   (define index-reg (fn-liveness-index-reg liveness))
   (define reg-index (fn-liveness-reg-index liveness))
-  (define default-clob (abi-caller-saved-gpr-intbits abi))
+  ;; FPR 值的宽度: 宽于被调方 saved-width 的值连 preserved 也不能放 (评审 2 R-3)
+  (define widths (fn-fpr-value-widths fn))
   (define result (box reg-om-empty))
   (fn-for-each-block fn
     (lambda (block)
@@ -713,20 +716,29 @@
       (for/fold ([live live0])
                 ([i (in-range (sub1 n) -1 -1)])
         (define ins (pvector-ref instrs i))
+        (define ud (regalloc-stmt-use-def ins liveness))
         (cond
-          [(ast-ins? ins)
-           (define mnem (ast-ins-mnemonic ins))
-           (define ud (extract-use-def ins))
-           (when (is-call-instruction? mnem)
-             (define clob (call-target-clobber-gpr ins abi-info-map default-clob))
+          [ud
+           ;; 三类寄存器都按被调方契约 (评审 2 R-4: 原先只有 GPR, FPR/谓词跨调用只用
+           ;; 本函数的 callee-saved, 不看被调方声明的 ABI)
+           (when (is-call-instruction? ins)
              (for ([idx (in-intbits live)])
                (define r (pvector-ref index-reg idx))
-               (when (and (reg-id-virtual? r) (eq? (reg-id-class r) 'gpr))
+               (when (reg-id-virtual? r)
+                 (define class (reg-id-class r))
+                 (define clob
+                   (case class
+                     [(gpr) (intbits-union lr-clobber (call-clobbers ins contracts 'gpr))]
+                     [(fpr) (call-clobbers ins contracts 'fpr
+                                           #:width (hash-ref widths (reg-id-id r) #f))]
+                     ;; 谓词不按 saved-width 查: 契约 preserved 的谓词被调方整存整取 (save-load 的
+                     ;; .save all 存整个 p)。评审 3 R-13: 原先按 'vl 查默认 64 的 saved-width, 被调方
+                     ;; 保住的 p4-p15 在调用方一侧也当被改写, 跨调用的谓词值一律溢出
+                     [(predicate) (call-clobbers ins contracts 'predicate)]
+                     [else intbits-empty]))
                  (set-box! result
                            (reg-om-set (unbox result) r
-                                            (intbits-union
-                                             (reg-om-ref (unbox result) r intbits-empty)
-                                             clob))))))
+                                       (intbits-union (reg-om-ref (unbox result) r intbits-empty) clob))))))
            (define live1
              (for/fold ([l live]) ([d (in-list (use-def-flat-defs ud))])
                (define idx (reg-om-ref reg-index (reg-ref->reg-id d) #f))
@@ -740,7 +752,8 @@
 (define (internal-snapshot-reg-id? rid)
   (and (reg-id-virtual? rid)
        (symbol? (reg-id-id rid))
-       (regexp-match? #rx"^__asmp_.*\\$" (symbol->string (reg-id-id rid)))))
+       (synthetic-name? (reg-id-id rid))
+       (regexp-match? #rx"[$]" (symbol->string (reg-id-id rid)))))
 
 (define (coalescable-move-edge? src-id dst-id)
   (and (eq? (reg-id-class src-id) (reg-id-class dst-id))
@@ -857,19 +870,19 @@
     (define precolored? (reg-id-physical? reg))
     (define color (ig-get-color ig reg))
     (add-line! (format "  ~a~a: [度数=~a]~a -> { ~a }"
-                       (format-reg-id-short reg)
+                       (format-reg-id reg)
                        (if precolored? "*" "")
                        (ig-degree ig reg)
                        (if color (format " 颜色=~a" color) "")
-                       (string-join (map format-reg-id-short neighbors) ", "))))
+                       (string-join (map format-reg-id neighbors) ", "))))
 
   (when (> (pvector-length (class-ig-move-edges ig)) 0)
     (add-line! "")
     (add-line! "Move 边:")
     (for ([edge (in-pvector (class-ig-move-edges ig))])
       (add-line! (format "  ~a <- ~a"
-                         (format-reg-id-short (move-edge-dst edge))
-                         (format-reg-id-short (move-edge-src edge))))))
+                         (format-reg-id (move-edge-dst edge))
+                         (format-reg-id (move-edge-src edge))))))
 
   (string-join (reverse lines) "\n"))
 
@@ -881,13 +894,3 @@
                  (and (mig-pred mig) (format-class-ig (mig-pred mig)))))
    "\n\n"))
 
-(define (format-reg-id-short r)
-  (define prefix
-    (case (reg-id-class r)
-      [(gpr) (if (= (reg-id-width r) 32) "w" "x")]
-      [(fpr) (case (reg-id-width r) [(32) "s"] [(64) "d"] [else "v"])]
-      [(predicate) "p"]
-      [else "?"]))
-  (if (reg-id-virtual? r)
-      (format "~a.~a" prefix (reg-id-id r))
-      (format "~a~a" prefix (reg-id-id r))))

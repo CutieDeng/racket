@@ -42,7 +42,8 @@
          ast-strip-loc
          gnu-line->lines
          flatten-lines
-         program-ast-items)
+         program-ast-items
+         ins->text)
 
 
 ;; ============================================================
@@ -74,7 +75,7 @@
   (ast-imm v no-srcloc))
 
 (define (lab name)
-  (ast-label (if (string? name) (string->symbol name) name) #f no-srcloc))
+  (ast-label (if (string? name) (string->symbol name) name) #f 0 no-srcloc))
 
 (define (sh kind [amount #f])
   (unless (memq kind '(lsl lsr asr ror msl))
@@ -107,7 +108,8 @@
   (cond
     [(not offset) #f]
     [(exact-integer? offset) (ast-imm offset no-srcloc)]
-    [(or (ast-imm? offset) (ast-reg? offset)) offset]
+    ;; 标号偏移 ([x0, :lo12:tbl]; 评审 3 F-18: 原先报 bad memory offset)
+    [(or (ast-imm? offset) (ast-reg? offset) (ast-label? offset)) offset]
     [else (error 'gnu-writer "bad memory offset: ~a" offset)]))
 
 ;; { r1, r2, ... }
@@ -209,7 +211,8 @@
   (match x
     [(ast-reg k i g ix e p _) (ast-reg k i g ix e p no-srcloc)]
     [(ast-imm v _) (ast-imm v no-srcloc)]
-    [(ast-label n r _) (ast-label n r no-srcloc)]
+    [(ast-label n r a _) (ast-label n r a no-srcloc)]
+    [(ast-pool v _) (ast-pool (if (ast-label? v) (ast-strip-loc v) v) no-srcloc)]
     [(ast-name n _) (ast-name n no-srcloc)]
     [(ast-form ps _) (ast-form (for/list ([x (in-list ps)]) (if (string? x) x (ast-strip-loc x))) no-srcloc)]
     [(ast-shift k a _) (ast-shift k a no-srcloc)]
@@ -236,10 +239,26 @@
 ;; 渲染: 操作数
 ;; ============================================================
 
-(define (reg->text r)
+;; 下标写成 v1.s[1] (gnu-parser 读回同一个 AST; 评审 1 R3-10: 原先遇到下标就报错)。
+;; 寄存器组 (*n) 不是 GNU 写法, 仍报错
+;; 组里选一个 (z0*4@2) 写成那一个寄存器; 整组 (z0*4) 写成区间, 由 operand->text 加花括号
+(define (reg->text r0)
+  (define r (ast-reg-group-member r0))
   (match-define (ast-reg kind id group-size index element pred-mode _) r)
-  (when (or group-size index)
-    (error 'gnu-writer "register group syntax not supported by writer: ~a" (ast->string r)))
+  (cond
+    [(and group-size (not index) (exact-integer? id))
+     (string-append (reg->text/no-index (struct-copy ast-reg r [group-size #f]))
+                    (if (> group-size 1)
+                        (string-append " - " (reg->text/no-index (struct-copy ast-reg r [id (+ id group-size -1)] [group-size #f] [pred-mode #f])))
+                        ""))]
+    [group-size
+     (error 'gnu-writer "virtual register group not supported by writer: ~a" (ast->string r))]
+    [else
+     (string-append (reg->text/no-index (struct-copy ast-reg r [index #f]))
+                    (if index (format "[~a]" index) ""))]))
+
+(define (reg->text/no-index r)
+  (match-define (ast-reg kind id group-size index element pred-mode _) r)
   (define prefix (symbol->string kind))
   (define base
     (match id
@@ -255,12 +274,13 @@
 
 (define (operand->text op)
   (match op
+    [(ast-reg _ _ (? exact-integer?) #f _ _ _) (format "{ ~a }" (reg->text op))]
     [(? ast-reg?) (reg->text op)]
     [(ast-imm v _) (string-append "#" (number->string v))]
-    [(ast-label name reloc _)
-     (when reloc
-       (error 'gnu-writer "relocation operands not supported by writer: ~a" name))
-     (symbol->string name)]
+    [(ast-label name reloc addend _)
+     (check-writable-label name)
+     (string-append (gnu-relocation-prefix reloc) (label-name->text name) (addend-suffix addend))]
+    [(ast-pool v _) (string-append "=" (if (ast-label? v) (operand->text v) (number->string v)))]
     [(ast-name name _) (format "~a" name)]
     [(ast-form pieces _)
      (apply string-append (for/list ([x (in-list pieces)]) (if (string? x) x (reg->text x))))]
@@ -289,8 +309,15 @@
                        (reg->text base)
                        (operand->text offset))]
        [else (error 'gnu-writer "unsupported memory index mode: ~a" index-mode)])]
+    ;; 列表的公共下标写在列表后: { v0.s, v1.s }[1]
     [(ast-reglist rs _)
-     (format "{ ~a }" (string-join (map reg->text rs) ", "))]
+     (define idx (and (pair? rs) (ast-reg-index (car rs))
+                      (for/and ([r (in-list rs)]) (equal? (ast-reg-index r) (ast-reg-index (car rs))))
+                      (ast-reg-index (car rs))))
+     (define body (string-join (for/list ([r (in-list rs)])
+                                 (reg->text (if idx (struct-copy ast-reg r [index #f]) r)))
+                               ", "))
+     (if idx (format "{ ~a }[~a]" body idx) (format "{ ~a }" body))]
     [_ (error 'gnu-writer "unsupported operand: ~a" op)]))
 
 ;; ============================================================
@@ -331,7 +358,40 @@
              (format "~a: ~a" m (reg->text r))))
        (loop rest m (cons piece acc))])))
 
-(define supported-function-attrs '(function-params export contexts align))
+(define supported-function-attrs '(function-params export contexts align abi profile))
+
+;; 合成标号写不回: 解析时数字局部标号 (1: / 1b / 1f)、.±N、标号±N 已换成 __asmp_ 开头的
+;; 标号, 原写法丢了; 写出合成名读回时被拒 (保留名)。原先只在读回检查里报 "保留名" (评审 2 F-12)
+;; 操作数里的标号名: GNU 符号字符 ([A-Za-z0-9_.$], 不以数字开头) 之外的加引号, 否则 GNU 解析器
+;; 把 math.add-one 读成表达式 math.add - one (评审 3 F-11: a09193fb6e 起 S 表达式按这段文本校验,
+;; (bl math.add-one) 被拒; 输出一直加引号)
+;; 名字读回会成别的东西时也加引号: 寄存器名 (x0、b1、z3.d)、条件、移位与扩展关键字 (评审 3 F-18:
+;; 原先 bl x0 读回成寄存器, 报 "reparse mismatch")。. 与数字标号形状的名字加引号也分不开 (gnu-parser
+;; 对带引号的 "." "1f" 报错), 写之前报
+(define reserved-label-name-rx
+  (pregexp (string-append "^(?i:(?:[xwbhsdqvz][0-9]+|p[0-9]+|pn[0-9]+|sp|wsp|xzr|wzr|fp|lr)(?:[.].*)?"
+                          "|eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|al|nv"
+                          "|lsl|lsr|asr|ror|msl|[su]xt[bhwx]|mul)$")))
+
+(define (label-name->text name)
+  (define s (format "~a" name))
+  (cond
+    ;; S 表达式的 :lo12:sym 一类: 重定位写在名字里, 前缀原样, 符号照下面的规则
+    [(regexp-match #px"^(:[a-z0-9_]+:)(.+)$" s)
+     => (lambda (m) (string-append (cadr m) (label-name->text (caddr m))))]
+    [(regexp-match? #px"^(?:[.]|[0-9]+[fb]?)$" s)
+     (error 'gnu-writer "标号名 ~a 写成 GNU 文本是本条位置或数字标号 (前端改写成合成标号), 写不回; 生成器请用具名标号" s)]
+    [(regexp-match? reserved-label-name-rx s) (string-append "\"" s "\"")]
+    [(regexp-match? #px"^[A-Za-z_.$][A-Za-z0-9_.$]*$" s) s]
+    [(regexp-match? #rx"[\"\\\n]" s)
+     (error 'gnu-writer "标号名 ~s 含引号、反斜杠或换行, 写不成 GNU 的带引号符号" s)]
+    [else (string-append "\"" s "\"")]))
+
+(define (check-writable-label name)
+  (when (synthetic-name? name)
+    (error 'gnu-writer
+           "合成标号 ~a 写不回源码 (数字局部标号、.±N、标号±N 在解析时换成了它); 生成器请用具名标号"
+           name)))
 
 (define (directive->lines d indent)
   (match d
@@ -344,12 +404,22 @@
      (define export? (hash-ref attrs 'export #f))
      (define contexts (hash-ref attrs 'contexts '()))
      (define params (hash-ref attrs 'function-params '()))
-     (define head (format ".function ~a~a" name (if export? " export" "")))
+     ;; abi=、profile= (评审 3 F-18: 原先报 attribute not supported)
+     (define attr-text
+       (string-append* (for/list ([k (in-list '(abi profile))] #:when (hash-ref attrs k #f))
+                         (format " ~a=~a" k (hash-ref attrs k)))))
+     (define head (format ".function ~a~a~a" name (if export? " export" "") attr-text))
+     ;; 没有签名 (.asmp.function、普通 GNU 函数) 写成 .asmp.function; 写成 .function NAME ()
+     ;; 读回是空签名, ret 不再读返回寄存器 (docs/abi-contract.md §6; 评审 2 F-12 时发现)
+     (define unsigned? (not (hash-has-key? attrs 'function-params)))
+     (when (and unsigned? (pair? contexts))
+       (error 'gnu-writer "没有签名的函数 ~a 带上下文, writer 不支持 (.function 的签名里写 context)" name))
      (define ctx-part
        (and (not (null? contexts))
             (format "context ~a"
                     (string-join (map symbol->string contexts) " "))))
      (cond
+       [unsigned? (list (format ".asmp.function ~a~a~a" name attr-text (if export? " export" "")))]
        ;; 语料风格 1: 无参数 → 单行 (上下文内核)
        [(null? params)
         (if ctx-part
@@ -364,7 +434,7 @@
        [else
         (list (format "~a ( ~a, ~a )" head ctx-part (params->text params)))])]
     [(ast-directive 'end-function _ _ _) (list ".end")]
-    [(ast-directive 'label name _ _) (list (format "~a:" name))]
+    [(ast-directive 'label name _ _) (check-writable-label name) (list (format "~a:" name))]
     [(ast-directive (and kind (or 'save! 'load!)) _ (list spec _) _)
      (define word (if (eq? kind 'save!) ".save" ".restore"))
      (define arg
@@ -417,3 +487,103 @@
 (define (program-ast-items lines)
   (filter (lambda (l) (or (ast-ins? l) (ast-directive? l)))
           lines))
+
+;; ------------------------------------------------------------
+;; 以下由 parser/component/gnu-writer.rkt 移来的纯定义 (评审 2 S-5)
+(provide check-program
+         gnu-program->string
+         parse-gnu-file->items)
+
+;; 回读校验: 序列化文本 → gnu-parser → 与构造的 AST 逐条比对 (忽略 srcloc)。
+;; 纯文本行 (逃生舱 string) 也会被解析并计入回读侧, 因此构造侧无法预期它们;
+;; 含 string 行的程序跳过逐条比对, 只做"可解析"校验。
+(define (check-program lines text)
+  (define results (parse-string text #:source 'gnu-writer #:syntax 'gnu))
+  (when (parse-results-has-errors? results)
+    (error 'gnu-writer
+           "serialized program does not reparse:\n~a"
+           (format-parse-errors-report results)))
+  (define has-raw? (ormap string? lines))
+  (unless has-raw?
+    (define expected (map (lambda (i) (ast-strip-loc (normalize-for-reparse i))) (program-ast-items lines)))
+    (define got
+      (map ast-strip-loc
+           (filter values
+                   (map parse-result-instruction
+                        (parse-results-filter-ok results)))))
+    (unless (= (length expected) (length got))
+      (error 'gnu-writer
+             "reparse item count mismatch: built ~a, reparsed ~a"
+             (length expected) (length got)))
+    (for ([e (in-list expected)]
+          [g (in-list got)]
+          [i (in-naturals)])
+      (unless (equal? e g)
+        (error 'gnu-writer
+               "reparse mismatch at item ~a:\n  built:    ~a\n  reparsed: ~a"
+               i (ast->string e) (ast->string g))))))
+
+;; 写不回的构造在写之前报 (评审 3 F-18: 原先读回比对时报 "reparse item count mismatch" 一类):
+;;   本函数标号带加数 (b L1+4): 前端把它改写成合成标号, 读回多一项
+;;   mrs/msr 的标号操作数: 系统寄存器名读回是另一种操作数
+(define (check-writable-program lines)
+  (let loop ([ls lines] [local '()])
+    (unless (null? ls)
+      (define l (car ls))
+      (match l
+        [(ast-directive 'function _ _ _)
+         ;; 本函数定义的标号 (到 end-function 为止)
+         (define labels
+           (let collect ([r (cdr ls)] [acc '()])
+             (match r
+               ['() acc]
+               [(cons (ast-directive 'end-function _ _ _) _) acc]
+               [(cons (ast-directive 'label n _ _) rest) (collect rest (cons n acc))]
+               [(cons _ rest) (collect rest acc)])))
+         (loop (cdr ls) labels)]
+        [(ast-ins m _ ops _)
+         (for ([op (in-list ops)])
+           (define l* (cond [(ast-label? op) op]
+                            [(and (ast-mem? op) (ast-label? (ast-mem-offset op))) (ast-mem-offset op)]
+                            [else #f]))
+           (when (and l* (not (zero? (ast-label-addend l*))) (memq (ast-label-name l*) local))
+             (error 'gnu-writer "本函数标号带加数 (~a~a~a) 写成 GNU 文本后由前端改写成合成标号, 写不回; 生成器请在目标处另加标号"
+                    (ast-label-name l*) (if (positive? (ast-label-addend l*)) "+" "") (ast-label-addend l*)))
+           (when (and (ast-label? op) (memq m '(mrs msr)))
+             (error 'gnu-writer "~a 的系统寄存器 ~a 用 ast-name 构造, 不是标号 (标号读回成系统寄存器名)" m (ast-label-name op))))
+         (loop (cdr ls) local)]
+        [_ (loop (cdr ls) local)]))))
+
+;; 回读比对前按解析器的规则规整构造的 AST: adrp 的裸标号是页重定位 (gnu-parser.rkt 记成 'PAGE)
+(define (normalize-for-reparse item)
+  (match item
+    [(ast-ins 'adrp sfx (list rd (ast-label name #f addend lloc)) loc)
+     (ast-ins 'adrp sfx (list rd (ast-label name 'PAGE addend lloc)) loc)]
+    [_ item]))
+
+(define (gnu-program->string lines0
+                             #:indent [indent "  "]
+                             #:check? [check? #t])
+  (define lines (flatten-lines lines0))
+  (check-writable-program lines)
+  (define text
+    (string-append
+     (string-join
+      (append* (for/list ([l (in-list lines)]) (gnu-line->lines l indent)))
+      "\n")
+     "\n"))
+  (when check?
+    (check-program lines text))
+  text)
+
+;; 解析 .asm 文件为剥 loc 的 AST 条目列表; 解析错误即报。
+;; 用途: 语料往返测试; 迁移期新旧 .asm 的 AST 级对拍。
+(define (parse-gnu-file->items path)
+  (define results (parse-file path #:syntax 'gnu))
+  (when (parse-results-has-errors? results)
+    (error 'gnu-writer "parse errors in ~a:\n~a"
+           path (format-parse-errors-report results)))
+  (map ast-strip-loc
+       (filter values
+               (map parse-result-instruction
+                    (parse-results-filter-ok results)))))

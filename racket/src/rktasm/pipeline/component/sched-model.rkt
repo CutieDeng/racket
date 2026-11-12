@@ -1,9 +1,7 @@
 #lang racket/base
 
-(require "../util/sched-model.rkt")   ; 纯定义 (P2b)
-
 ;; ============================================================
-;; pipeline/sched-model.rkt - 调度器微架构模型（延迟/端口表外置）
+;; pipeline/component/sched-model.rkt - 调度器微架构模型（延迟/端口表外置）
 ;; ============================================================
 ;;
 ;; 兑现 docs/operation-scheduler-spec.md 的承诺：延迟与端口模型不再硬编码
@@ -27,6 +25,7 @@
 ;; 名字解析为 <模型目录>/<name>.rktd (模型目录由调用方给, 默认 data/, 见
 ;; driver/wiring.rkt 的 sched-model-dir)；含路径分隔符或 .rktd 后缀则按路径读取。
 
+(require "../util/sched-model.rkt")   ; 纯定义 (P2b)
 (require racket/string)
 
 (provide current-sched-model

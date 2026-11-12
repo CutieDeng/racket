@@ -1,5 +1,5 @@
 ;; Layer1 索引: mnemonic -> (layer1-classes ...)
-;; 生成命令: racket syntax/gen-cached.rkt
+;; 生成命令: racket driver/gen-cached.rkt
 
 (stp (c2m c2m1))
 (sunpklo (c2))

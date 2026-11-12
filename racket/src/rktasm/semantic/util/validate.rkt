@@ -1,7 +1,7 @@
 #lang racket
 
 ;; ============================================================
-;; semantic/validate.rkt - 前端语义验证
+;; semantic/util/validate.rkt - 前端语义验证
 ;; ============================================================
 ;;
 ;; 在编译流水线早期执行的语义检查，包括：
@@ -59,10 +59,36 @@
     (set! errors (append errors (check-memory-base-width fn))))
   (when (memq 'abi-declaration checks)
     (set! errors (append errors (check-abi-declaration fn))))
+  (set! errors (append errors (check-virtual-groups fn)))
   ;; 如果有错误，汇总报告
   (unless (null? errors)
     (report-all-errors errors))
   errors)
+
+;; 虚拟寄存器组 (z.vec*4、z.vec*4@2.D): 分配只给组的首个寄存器定号, 组里其余的号可能
+;; 分给别的值 (评审 1 R3-9 附带: zip z.a*2.s 一类)。不支持, 报错; 连续的虚拟寄存器写成
+;; 寄存器列表 {z.a.d, z.b.d}, 分配按列表取连续编号 (grammar/util/reg-constraints.rkt)
+(define (check-virtual-groups fn)
+  (define errors '())
+  (fn-for-each-block fn
+    (lambda (block)
+      (for* ([ins (in-pvector (basic-block-instructions block))]
+             #:when (ast-ins? ins)
+             [op (in-list (ast-ins-operands ins))]
+             [r (in-list (operand-registers op))]
+             #:when (and (symbol? (ast-reg-id r)) (ast-reg-group-size r)))
+        (define loc (ast-ins-loc ins))
+        (set! errors
+              (cons (semantic-error
+                     'virtual-group
+                     (format "~a:~a: 虚拟寄存器组 ~a.~a*~a 不支持 (分配只给首个寄存器定号); 写成寄存器列表 {~a.~a, ~a.<另一个名字>, ...}"
+                             (if (and (srcloc? loc) (srcloc-source loc)) (srcloc-source loc) "<unknown>")
+                             (if (and (srcloc? loc) (srcloc-line loc)) (srcloc-line loc) 0)
+                             (ast-reg-kind r) (ast-reg-id r) (ast-reg-group-size r)
+                             (ast-reg-kind r) (ast-reg-id r) (ast-reg-kind r))
+                     loc)
+                    errors)))))
+  (reverse errors))
 
 ;; 汇总报告所有错误
 (define (report-all-errors errors)
@@ -381,10 +407,8 @@
     ;; 标签
     [(ast-name name _) (format "~a" name)]
     [(ast-form _ _) (ast->string op)]
-    [(ast-label name reloc _)
-     (if reloc
-         (format "~a@~a" name reloc)
-         (symbol->string name))]
+    [(? ast-label?) (ast->string op)]
+    [(? ast-pool?) (ast->string op)]
 
     ;; 移位
     [(ast-shift type amount _)
