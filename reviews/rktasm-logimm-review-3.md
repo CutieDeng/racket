@@ -83,7 +83,7 @@ R-13（谓词跨调用按 'vl 查 saved-width，偏保守）、R-15（显式列�
 
 ## 5. 待决（需用户定）
 
-1. **F-20 ELF 输出补 `.type f, %function` 与 `.size`**：改变全部 ELF 输出（crypto 22 个文件的 ELF A/B 都会变），换来 objdump/perf/调试器正确的函数边界。建议做。
+1. **F-20 ELF 输出补 `.type f, %function` 与 `.size`**：改变全部 ELF 输出（crypto 22 个文件的 ELF A/B 都会变），换来 objdump/perf/调试器正确的函数边界。建议做。（已做，见 §7）
 2. 其余按验收规则与已定事项可以直接修，不需决定。
 
 ## 6. 工具备注
@@ -92,9 +92,9 @@ R-13（谓词跨调用按 'vl 查 saved-width，偏保守）、R-15（显式列�
 - 子代理不能写报告文件，各维度 findings.md 由主持人照返回文本存档。
 - S 维度评审员误写了 `/tmp/claude-moved.txt`，未删。
 
-## 7. 处置（2026-11-12，至 F-18 的提交）
+## 7. 处置（2026-11-12，至 F-14/F-20 的提交）
 
-76 条全部处置；1 条待用户定（F-20），1 条只做了一部分（F-14，余下待用户定）。每个修复提交的说明写了父提交上失败的测试；涉及分配、CFI、SVE 的另在 lan-150（SVE，VL 128/256）跑了 `test/sve-runtime-test.rkt`。
+76 条全部处置。F-20 与 F-14 的余下部分按 §5 的建议做（用户对"做/不做"回复 "cont"）。每个修复提交的说明写了父提交上失败的测试；涉及分配、CFI、SVE 的另在 lan-150（SVE，VL 128/256）跑了 `test/sve-runtime-test.rkt`。
 
 | 编号 | 提交 | 说明 |
 |---|---|---|
@@ -133,7 +133,7 @@ R-13（谓词跨调用按 'vl 查 saved-width，偏保守）、R-15（显式列�
 | S-8、S-9、S-10、S-12 | e48c5ca02c | |
 | S-3、S-4、S-5 | e4c7754bbf | |
 | F-18 | 24afd1a675 | |
+| F-14（余下）、F-20 | c3b952b28e | 函数在开始时所在的代码段输出（ELF 前后换段，Apple 不变）；标号开始的函数换代码段时结束；函数代码跨两个代码段报错；`-g` 时 CU 用 `DW_AT_ranges`。ELF 输出 `.type`/`.size`，本函数标号写成 `.Lf$x`。另查出 gnu-frontend-test、inline-test 各一处反向断言在新输出下恒真，已改 |
+| （随 F-20） | 24a1b87959 | crypto 11 个双分支 `.S` 的 ELF 体再生（`regen.sh check` 只比 Apple 体，查不出 ELF 体失同步）；Apple 体逐字节不变，gate-elf 16/16 0 mismatch |
 
-**未完**：
-- F-20（ELF 输出补 `.type f, %function` 与 `.size`）：改变全部 ELF 输出，待用户定（§5）。
-- F-14：`__TEXT,__text` 已认作代码段；`.text.hot` 一类别的代码段现在在 `.section` 处报不支持。按段输出函数（含 `-g` 的地址范围）未实现，待用户定。
+**未完**：无。
