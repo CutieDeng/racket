@@ -4,21 +4,24 @@
 ;; Local cases use loopback TCP with test/certs; the server side is either rkttls (rkttls-wrap-server)
 ;; or the `openssl` collection (ssl-listen). With --network, also an HTTP GET through net/http-client
 ;; to a public server (SMOKEHOST, SMOKEPATH).
-;; usage: racket racket-ports.rkt CERTS-DIR [--network HOST PATH]
+;; PKI-DIR is the output of test/mkpki.sh (certificates for the R1 case).
+;; usage: racket racket-ports.rkt CERTS-DIR PKI-DIR [--network HOST PATH]
 (require openssl/rkttls
          openssl
          net/http-client
          racket/port
-         racket/tcp)
+         racket/tcp
+         ffi/unsafe/atomic)
 
-(define-values (certs network)
+(define-values (certs pki-dir network)
   (let ([v (current-command-line-arguments)])
-    (unless (>= (vector-length v) 1)
-      (raise-user-error 'racket-ports "usage: racket racket-ports.rkt CERTS-DIR [--network HOST PATH]"))
-    (values (vector-ref v 0)
-            (and (>= (vector-length v) 4) (equal? (vector-ref v 1) "--network")
-                 (cons (vector-ref v 2) (vector-ref v 3))))))
+    (unless (>= (vector-length v) 2)
+      (raise-user-error 'racket-ports "usage: racket racket-ports.rkt CERTS-DIR PKI-DIR [--network HOST PATH]"))
+    (values (path->complete-path (vector-ref v 0)) (path->complete-path (vector-ref v 1))
+            (and (>= (vector-length v) 5) (equal? (vector-ref v 2) "--network")
+                 (cons (vector-ref v 3) (vector-ref v 4))))))
 (define (cert f) (build-path certs f))
+(define (pki f) (build-path pki-dir f))
 
 (define passed 0)
 (define failed 0)
@@ -26,8 +29,13 @@
   (cond [ok? (set! passed (add1 passed)) (printf "  ok   ~a\n" what)]
         [else (set! failed (add1 failed)) (printf "  FAIL ~a ~a\n" what detail)]))
 
-;; each case runs under its own custodian with a time limit
+;; each case runs under its own custodian with a time limit; RACKET_PORTS_ONLY=prefix runs only the cases
+;; whose name starts with it (one case per process, e.g. against an older openssl/rkttls that aborts)
+(define only (getenv "RACKET_PORTS_ONLY"))
 (define (run-case name proc #:limit [limit 30])
+  (when (or (not only) (regexp-match? (regexp (string-append "^" (regexp-quote only))) name))
+    (run-case* name proc limit)))
+(define (run-case* name proc limit)
   (printf "~a\n" name)
   (define cust (make-custodian))
   (define result
@@ -155,6 +163,91 @@
     (unless (or (= n (rkttls-live-connection-count)) (= k 500))
       (sleep 0.01) (loop (add1 k))))
   (= n (rkttls-live-connection-count)))
+
+;; ---- review fixes R1-R4
+(run-case "R1 error message with bytes that are not UTF-8 (from the certificate)"
+  (lambda ()
+    (define sctx8 (rkttls-server-context (pki "leafRawSan.crt") (pki "leaf.key")))
+    (define cctx8 (rkttls-client-context #:trust (list (pki "rootNc8.crt"))))
+    (with-listener
+     (lambda (i o) (with-handlers ([exn:fail? void]) (rkttls-wrap-server i o #:context sctx8)))
+     (lambda (port)
+       (define e (with-handlers ([(lambda (x) #t) values]) (client port #:context cctx8) #f))
+       (check "exn:fail:rkttls with code cert-usage" (and (exn:fail:rkttls? e) (eq? 'cert-usage (exn:fail:rkttls-code e)))
+              (if (exn? e) (exn-message e) e))
+       (check "the bytes ff fe appear as U+FFFD" (and (exn? e) (regexp-match? #rx"\uFFFD" (exn-message e))) (and (exn? e) (exn-message e)))
+       (check "not left in atomic mode" (not (in-atomic-mode?)))
+       (check "other threads run" (sync/timeout 2 (thread void)))))))
+
+(run-case "R2 transport fails with a full send queue: writes are dropped, the connection ends"
+  (lambda ()
+    (define scust (make-custodian))
+    (define ready (make-semaphore 0))
+    (define l (tcp-listen 0 4 #t "127.0.0.1"))
+    (define-values (_a port _b _c) (tcp-addresses l #t))
+    (parameterize ([current-custodian scust])
+      (thread (lambda ()
+                (define-values (i o) (tcp-accept l))
+                (rkttls-wrap-server i o #:context sctx)
+                (semaphore-post ready)
+                (sync never-evt))))   ; never reads: the client's queues fill up
+    (define-values (ci co) (client port))
+    (semaphore-wait ready)
+    (define written 0)
+    (define wt (thread (lambda ()
+                         (with-handlers ([exn:fail? void])
+                           (let loop () (write-bytes (make-bytes 16384 65) co) (set! written (+ written 16384)) (loop))))))
+    (let loop ([last -1]) (sleep 0.3) (unless (= last written) (loop written)))   ; until the writes stall
+    (custodian-shutdown-all scust)   ; the server socket closes with unread data: the client's sends fail
+    (tcp-close l)
+    ;; the sender's write fails (code 'io); the reader may have seen the transport end first (status 'eof)
+    (define (code) (hash-ref (rkttls-port-info ci) 'code))
+    (let loop ([k 0]) (unless (or (eq? 'io (code)) (= k 200)) (sleep 0.05) (loop (add1 k))))
+    (check "the sender's write failed (code 'io)" (eq? 'io (code)) (rkttls-port-info ci))
+    (define w1 written)
+    (sleep 0.5)
+    (check "application writes go on (the data is dropped)" (> written w1) (format "~a bytes after the error" (- written w1)))
+    (kill-thread wt)
+    (close-output-port co)
+    (close-input-port ci)
+    (check "the connection is freed without a custodian shutdown" (await-live 0) (rkttls-live-connection-count))))
+
+(run-case "R3 server context files are read by Racket"
+  (lambda ()
+    (define rel (parameterize ([current-directory certs])
+                  (with-handlers ([exn:fail? exn-message]) (rkttls-server-context "server.crt" "server.key"))))
+    (check "relative paths resolved against current-directory" (rkttls-context? rel) rel)
+    (when (rkttls-context? rel)
+      (with-listener
+       (lambda (i o)
+         (define-values (si so) (rkttls-wrap-server i o #:context rel))
+         (write-bytes #"hi" so) (close-output-port so) (close-input-port si))
+       (lambda (port)
+         (define-values (ci co) (client port))
+         (check "handshake with that context" (equal? #"hi" (port->bytes ci)))
+         (close-output-port co))))
+    (define guard (make-security-guard (current-security-guard)
+                                       (lambda (who p modes) (when (and p (memq 'read modes)) (error who "read denied: ~a" p)))
+                                       void))
+    (define denied (parameterize ([current-security-guard guard])
+                     (with-handlers ([exn:fail? exn-message]) (rkttls-server-context (cert "server.crt") (cert "server.key")) 'created)))
+    (check "a security guard that denies reads stops it" (and (string? denied) (regexp-match? #rx"read denied" denied)) denied)))
+
+(run-case "R4 custodian shutdown ends the application's ports"
+  (lambda ()
+    (with-listener
+     (lambda (i o) (rkttls-wrap-server i o #:context sctx) (sync never-evt))
+     (lambda (port)
+       (define C (make-custodian))
+       (define-values (ci co) (parameterize ([current-custodian C]) (client port)))
+       (define got 'none)
+       (define rd (thread (lambda () (set! got (with-handlers ([exn:fail? exn-message]) (read-bytes 10 ci))))))
+       (sleep 0.2)
+       (custodian-shutdown-all C)
+       (check "a reader outside the custodian gets EOF" (and (sync/timeout 2 rd) (eof-object? got)) got)
+       (check "a writer outside the custodian returns" (sync/timeout 2 (thread (lambda () (write-bytes (make-bytes 200000) co)))))
+       (define info (rkttls-port-info ci))
+       (check "status 'error, code 'shutdown" (and (eq? 'error (hash-ref info 'status)) (eq? 'shutdown (hash-ref info 'code))) info)))))
 
 (run-case "custodian shutdown during the handshake frees the connection"
   (lambda ()

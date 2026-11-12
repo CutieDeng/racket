@@ -216,6 +216,12 @@ long    rkttls_output(rkttls *t, void *buf, size_t n);        /* 取走待发密
   - **原验收 2**：不可行。badssl.com 最高只提供 TLS 1.2：2026-11-11 用 `openssl s_client -tls1_3` 连四个站点均收到告警 40，`-tls1_2` 可以连上。rkttls 只支持 TLS 1.3，拒绝发生在版本协商，不经过证书检查。证书检查改由本地用例（主机名、未信任 CA）和 `make negtest`（过期、路径、R6）覆盖；`make racketports-net` 仍检查四个站点都被拒绝。
   - **原验收 3**：只完成功能部分。custodian 关闭时立即释放已验证；"不留下未清零的 secret"的 ASan 验证未做。
 
+- **审查修复（2026-11-12）**，`make racketports` 的 R1–R4 用例：
+  - R1：错误串可以带对端证书里的非 UTF-8 字节（例如名称约束报错时引用的 SAN）。原来 FFI 用 `_string` 返回它，在 `with-engine` 的原子区内解码失败抛异常，原子模式没有退出，下一次 sync 时进程以 `internal-error` 终止。现在 C 字符串一律以 `_bytes/nul-terminated` 取回，在原子区外按 UTF-8 解码，非法字节换成 U+FFFD；`with-engine` 在异常时先 `end-atomic` 再重抛。
+  - R2：发送线程出错后，原来写线程会在已关闭、无人读取的发送队列上永久等待，应用写入阻塞，连接要等 custodian 关闭才释放。现在队列关闭后不再等待，应用写入被丢弃；应用关闭端口后连接即释放。
+  - R3：`rkttls-server-context` 原来把路径交给 C 的 `fopen`，相对路径按进程工作目录解析，不经过 `current-directory`，也不经过 security guard。现在由 Racket 读文件，经新接口 `rkttls_ctx_new_server_pem` / `rkttls_ctx_add_cert_pem` 交给 rkttls；私钥字节交出后清零，C 侧清零自己的副本。`rkttls.inc` 增至 42 条。
+  - R4：custodian 关闭原来只释放引擎，应用持有的 pipe 端口不属于任何 custodian，读写一直阻塞，状态停在 'open。现在关闭回调同时关掉它们的另一端：读得 EOF，写入被丢弃；状态 'error，错误码 'shutdown。
+  - 契约变化（随 C 侧 P4）：开启校验时 `#:server-name` 必须提供，否则握手以 'cert-hostname 失败、什么都不发；`rkttls-connect` 默认用 host，不受影响。
 - **过程中发现**：
   - Racket CS 缺陷：对已满的 pipe 同步 `write-bytes-avail-evt`，会在 `racket/src/io/port/output-port.rkt:116` 的 `(replace-evt v self-evt)` 处抛契约错误（第二个参数应为过程）。在 Homebrew Racket 9.3.13 与本树上均复现。适配层改为同步端口本身来绕开。
   - `openssl` 集合的服务端关闭端口时，rkttls 客户端得到的状态是 `'eof`，即没有收到 close_notify。原因未查。

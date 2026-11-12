@@ -210,6 +210,26 @@ int main(int argc, char **argv) {
         rkttls_ctx_free(cb); rkttls_ctx_free(ce);
     }
 
+    // R3 (review): a server context from PEM bytes in memory, and a second certificate added from memory
+    {
+        static char chain[65536], key[16384], oc[65536], ok_[16384]; size_t cl = 0, kl = 0, ocl = 0, okl = 0; FILE *f;
+        if ((f = fopen(argv[1], "rb"))) { cl = fread(chain, 1, sizeof chain, f); fclose(f); }
+        if ((f = fopen(argv[2], "rb"))) { kl = fread(key, 1, sizeof key, f); fclose(f); }
+        char other_crt[512], other_key[512]; snprintf(other_crt, sizeof other_crt, "%.*s/other.crt", (int)(strrchr(argv[1], '/') - argv[1]), argv[1]);
+        snprintf(other_key, sizeof other_key, "%.*s/other.key", (int)(strrchr(argv[1], '/') - argv[1]), argv[1]);
+        if ((f = fopen(other_crt, "rb"))) { ocl = fread(oc, 1, sizeof oc, f); fclose(f); }
+        if ((f = fopen(other_key, "rb"))) { okl = fread(ok_, 1, sizeof ok_, f); fclose(f); }
+        rkttls_ctx *sm = rkttls_ctx_new_server_pem(chain, cl, key, kl, "h1");
+        int added = sm && !rkttls_ctx_error(sm) ? rkttls_ctx_add_cert_pem(sm, oc, ocl, ok_, okl) : 0;
+        if (!sm || rkttls_ctx_error(sm) || !added) result("R3  server context from PEM bytes", sm && rkttls_ctx_error(sm) ? rkttls_ctx_error(sm) : "not created", NULL);
+        else if (!link_open(&k, sm, cc, 3000)) result("R3  server context from PEM bytes", rkttls_error_string(k.c), NULL);
+        else result("R3  server context from PEM bytes", NULL, "handshake ok");
+        link_close(&k);
+        rkttls_ctx *sb = rkttls_ctx_new_server_pem(chain, cl, "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n", 58, NULL);
+        result("R3  unusable key in memory refused", sb && rkttls_ctx_error(sb) ? NULL : "accepted", sb ? rkttls_ctx_error(sb) : NULL);
+        rkttls_ctx_free(sm); rkttls_ctx_free(sb);
+    }
+
     // P1 (review): a 255-byte ALPN protocol name works end to end (ASan build: no overflow of the selected name);
     // a 256-byte name, an empty name and an empty list are refused when the context is made
     {

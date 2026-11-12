@@ -16,6 +16,10 @@ typedef struct rkttls rkttls;
 rkttls_ctx *rkttls_ctx_new_server(const char *cert_chain_pem, const char *key_pem, const char *alpn);
 // additional certificate for SNI-based selection (matched against its SAN); 1 ok, 0 error
 int         rkttls_ctx_add_cert(rkttls_ctx *ctx, const char *cert_chain_pem, const char *key_pem);
+// server: the same from memory, PEM bytes that need not be NUL-terminated (the caller reads the files, e.g. so that
+// a Racket security guard and current-directory apply); the key bytes are copied and the copy cleared after parsing
+rkttls_ctx *rkttls_ctx_new_server_pem(const char *chain_pem, size_t chain_len, const char *key_pem, size_t key_len, const char *alpn);
+int         rkttls_ctx_add_cert_pem(rkttls_ctx *ctx, const char *chain_pem, size_t chain_len, const char *key_pem, size_t key_len);
 // alpn (both sides): comma-separated protocol names of 1-255 bytes each (RFC 7301 §3.1); another list, such as
 // "h2,,http/1.1" or a name of 256 bytes, makes the context constructor fail (rkttls_ctx_error)
 // client: ca_bundle_pem = path of a PEM file of trust anchors, or NULL (then add them with rkttls_ctx_add_trust_*;

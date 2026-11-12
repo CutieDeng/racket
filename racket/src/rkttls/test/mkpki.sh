@@ -15,6 +15,8 @@
 #   trust anchors (X1-X3): pinL a self-signed non-CA certificate and leafByPin issued with its key; rootKu a root
 #                         without keyCertSign; rootOld an expired root (2020-2021) above a valid intermediate;
 #                         rootV1 a self-issued X.509 v1 root; leafIp4 / leafIp6 leaves with only an iPAddress SAN
+#   rootNc8, leafRawSan  (racket-ports.rkt R1) a root permitting only DNS:localhost, and a leaf whose SAN also
+#                         holds a dNSName with the bytes ff fe 61 (not UTF-8): the error message carries them
 # usage: mkpki.sh CERTS_DIR OUT_DIR    (OPENSSL overrides the openssl binary)
 set -eu
 O=${OPENSSL:-/opt/homebrew/opt/openssl@3/bin/openssl}
@@ -109,6 +111,10 @@ key rootV1; printf '[req]\ndistinguished_name=dn\nprompt=no\n[dn]\nCN=rkttls tes
 mkleaf leafByV1 rootV1 "$LEAF"
 mkleaf leafIp4 intA 'basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:1.2.3.4\nextendedKeyUsage=serverAuth\n'
 mkleaf leafIp6 intA 'basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:::1\nextendedKeyUsage=serverAuth\n'
+key rootNc8
+"$O" req -x509 -new -key rootNc8.key -subj "/CN=rkttls test rootNc8" -days 3650 -addext basicConstraints=critical,CA:TRUE \
+     -addext keyUsage=critical,keyCertSign,cRLSign -addext 'nameConstraints=critical,permitted;DNS:localhost' -out rootNc8.crt
+mkleaf leafRawSan rootNc8 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n2.5.29.17=DER:301082096c6f63616c686f73748203fffe61\n'
 cat leafByOld.crt intByOld.crt > chain-old-anchor.crt
 cat leafIp4.crt intA.crt > chain-ip4.crt
 cat leafIp6.crt intA.crt > chain-ip6.crt

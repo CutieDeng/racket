@@ -131,10 +131,10 @@ inccheck: | $(B)
 # Racket ports over rkttls (collects/openssl/rkttls.rkt), run by the racket built from this tree, which
 # links librkttls in; racketports-net adds badssl.com refusals and an HTTP GET (network access)
 RKT_INTREE ?= $(RKT)/bin/racket
-racketports:
-	$(RKT_INTREE) test/racket-ports.rkt $(CERTS)
-racketports-net:
-	$(RKT_INTREE) test/racket-ports.rkt $(CERTS) --network $(SMOKEHOST) $(SMOKEPATH)
+racketports: $(B)/pki/stamp
+	$(RKT_INTREE) test/racket-ports.rkt $(CERTS) $(B)/pki
+racketports-net: $(B)/pki/stamp
+	$(RKT_INTREE) test/racket-ports.rkt $(CERTS) $(B)/pki --network $(SMOKEHOST) $(SMOKEPATH)
 interop: all
 	./test/interop.sh
 clean:

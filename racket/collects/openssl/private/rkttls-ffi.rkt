@@ -15,6 +15,11 @@
 ;;
 ;; No call blocks or calls back into Racket, so buffers are passed as byte
 ;; strings (possibly offset with `ptr-add`) without copying.
+;;
+;; C strings come back as byte strings (`_bytes/nul-terminated`, copied), never
+;; decoded here: an error message can carry bytes of the peer's certificate
+;; that are not UTF-8, and these calls run in atomic mode, where an exception
+;; from decoding must not happen. rkttls.rkt decodes them afterwards.
 
 (require ffi/unsafe
          ffi/unsafe/define)
@@ -62,12 +67,14 @@
 ;; ---- contexts
 (define-tls rkttls_ctx_new_client (_fun _path _int _string -> _pointer))
 (define-tls rkttls_ctx_new_server (_fun _path _path _string -> _pointer))
+(define-tls rkttls_ctx_new_server_pem (_fun _bytes _size _bytes _size _string -> _pointer))
+(define-tls rkttls_ctx_add_cert_pem (_fun _pointer _bytes _size _bytes _size -> _int))
 (define-tls rkttls_ctx_add_trust_der (_fun _pointer _bytes _size -> _int))
 (define-tls rkttls_ctx_add_trust_pem (_fun _pointer _bytes _size -> _long))
 (define-tls rkttls_ctx_trust_count (_fun _pointer -> _long))
 (define-tls rkttls_ctx_trust_skipped (_fun _pointer -> _long))
 (define-tls rkttls_ctx_set_tickets (_fun _pointer _int -> _void))
-(define-tls rkttls_ctx_error (_fun _pointer -> _string))
+(define-tls rkttls_ctx_error (_fun _pointer -> _bytes/nul-terminated))
 (define-tls rkttls_ctx_free (_fun _pointer -> _void))
 
 ;; ---- connections (engine mode)
@@ -85,10 +92,10 @@
 ;; ---- state and errors
 (define-tls rkttls_resumed (_fun _pointer -> _int))
 (define-tls rkttls_hrr (_fun _pointer -> _int))
-(define-tls rkttls_error_string (_fun _pointer -> _string))
-(define-tls rkttls_cipher_name (_fun _pointer -> _string))
-(define-tls rkttls_alpn_selected (_fun _pointer -> _string))
-(define-tls rkttls_group_name (_fun _pointer -> _string))
+(define-tls rkttls_error_string (_fun _pointer -> _bytes/nul-terminated))
+(define-tls rkttls_cipher_name (_fun _pointer -> _bytes/nul-terminated))
+(define-tls rkttls_alpn_selected (_fun _pointer -> _bytes/nul-terminated))
+(define-tls rkttls_group_name (_fun _pointer -> _bytes/nul-terminated))
 (define-tls rkttls_error_code (_fun _pointer -> _int))
 (define-tls rkttls_alert_sent (_fun _pointer -> _int))
 (define-tls rkttls_alert_received (_fun _pointer -> _int))

@@ -57,6 +57,7 @@ void cert_entries_free(cert_entry *e, long n);
 
 typedef struct { int type; uint8_t ec_priv[66]; size_t ec_len; uint8_t *rsa_pkcs1; size_t rsa_pkcs1_len; } priv_key;
 int  priv_key_load(priv_key *k, const char *pem_path);
+int  priv_key_parse(priv_key *k, const char *pem, size_t len);   // same, from memory
 void priv_key_free(priv_key *k);
 
 // ECDSA DER <-> fixed r||s

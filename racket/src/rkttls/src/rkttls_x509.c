@@ -405,10 +405,10 @@ static int parse_sec1(priv_key *k, const uint8_t *der, size_t len, const uint8_t
     memset(k->ec_priv, 0, sizeof k->ec_priv); memcpy(k->ec_priv + (want - pl), pk, pl); k->ec_len = want;
     return 1;
 }
-int priv_key_load(priv_key *k, const char *path) {
+// the first private key in a NUL-terminated PEM text; the caller clears and frees the text
+static int priv_key_from_text(priv_key *k, const char *text) {
     memset(k, 0, sizeof *k);
-    size_t fn; uint8_t *f = read_file(path, &fn); if (!f) return 0;
-    const char *cur = (const char *)f; char label[64]; size_t dl = 0; int ok = 0, oom = 0;
+    const char *cur = text; char label[64]; size_t dl = 0; int ok = 0, oom = 0;
     uint8_t *der = pem_next(&cur, NULL, &dl, label, sizeof label, &oom, NULL);
     if (der) {
         if (!strcmp(label, "EC PRIVATE KEY")) ok = parse_sec1(k, der, dl, NULL, 0);
@@ -425,10 +425,24 @@ int priv_key_load(priv_key *k, const char *path) {
             }
         }
     }
-    // both the file contents and the DER hold the private key (ROADMAP §2 #2)
+    // the DER holds the private key (ROADMAP §2 #2); the text is cleared by the caller
     if (der) { rktcrypto_secure_clear(der, 0, (intptr_t)dl); free(der); }
-    rktcrypto_secure_clear(f, 0, (intptr_t)fn); free(f);
     if (!ok) { priv_key_free(k); k->type = KEY_NONE; }
+    return ok;
+}
+int priv_key_load(priv_key *k, const char *path) {
+    memset(k, 0, sizeof *k);
+    size_t fn; uint8_t *f = read_file(path, &fn); if (!f) return 0;
+    int ok = priv_key_from_text(k, (const char *)f);
+    rktcrypto_secure_clear(f, 0, (intptr_t)fn); free(f);   // the file contents hold the private key
+    return ok;
+}
+int priv_key_parse(priv_key *k, const char *pem, size_t len) {
+    memset(k, 0, sizeof *k);
+    char *text = RK_MALLOC(len + 1); if (!text) return 0;   // the input need not be NUL-terminated
+    memcpy(text, pem, len); text[len] = 0;
+    int ok = priv_key_from_text(k, text);
+    rktcrypto_secure_clear((uint8_t *)text, 0, (intptr_t)len + 1); free(text);
     return ok;
 }
 void priv_key_free(priv_key *k) {

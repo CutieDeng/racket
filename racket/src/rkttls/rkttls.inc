@@ -1,6 +1,8 @@
 /* Generated from include/rkttls.h by `make inc` in racket/src/rkttls; do not edit */
 Sforeign_symbol("rkttls_ctx_new_server", (void *)rkttls_ctx_new_server);
 Sforeign_symbol("rkttls_ctx_add_cert", (void *)rkttls_ctx_add_cert);
+Sforeign_symbol("rkttls_ctx_new_server_pem", (void *)rkttls_ctx_new_server_pem);
+Sforeign_symbol("rkttls_ctx_add_cert_pem", (void *)rkttls_ctx_add_cert_pem);
 Sforeign_symbol("rkttls_ctx_new_client", (void *)rkttls_ctx_new_client);
 Sforeign_symbol("rkttls_ctx_add_trust_der", (void *)rkttls_ctx_add_trust_der);
 Sforeign_symbol("rkttls_ctx_add_trust_pem", (void *)rkttls_ctx_add_trust_pem);

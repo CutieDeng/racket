@@ -157,20 +157,38 @@ static int alpn_has(const char *list, const uint8_t *proto, size_t plen) {
 static int server_scheme(int key_type) {
     switch (key_type) { case KEY_EC_P256: return SS_ECDSA_P256; case KEY_EC_P384: return SS_ECDSA_P384; case KEY_EC_P521: return SS_ECDSA_P521; case KEY_RSA: return SS_RSA_PSS_SHA256; default: return 0; }
 }
-int rkttls_ctx_add_cert(rkttls_ctx *c, const char *cert_pem, const char *key_pem) {
+// a certificate chain and its key, from files (paths) or from memory (PEM bytes)
+static int ctx_add_slot(rkttls_ctx *c, const char *chain_path, const char *chain_pem, size_t chain_len,
+                        const char *key_path, const char *key_pem, size_t key_len) {
     if (c->nslots >= 8) { c->err = "too many certificates"; return 0; }
     cert_slot *s = &c->slots[c->nslots];
-    long skipped = 0; s->nchain = pem_read_certs(cert_pem, &s->chain, &skipped);
-    if (s->nchain <= 0) { c->err = "cannot read certificate chain"; return 0; }
-    if (!priv_key_load(&s->key, key_pem)) { c->err = "cannot read private key"; return 0; }
+    long skipped = 0;
+    s->nchain = chain_path ? pem_read_certs(chain_path, &s->chain, &skipped) : pem_parse_certs(chain_pem, chain_len, &s->chain, &skipped);
+    if (s->nchain <= 0) { if (s->nchain == 0) free(s->chain); s->chain = NULL; s->nchain = 0; c->err = "cannot read certificate chain"; return 0; }
+    if (!(key_path ? priv_key_load(&s->key, key_path) : priv_key_parse(&s->key, key_pem, key_len))) {
+        cert_entries_free(s->chain, s->nchain); s->chain = NULL; s->nchain = 0; c->err = "cannot read private key"; return 0; }
     s->scheme = server_scheme(s->key.type);
     c->nslots++; return 1;
 }
-rkttls_ctx *rkttls_ctx_new_server(const char *cert_pem, const char *key_pem, const char *alpn) {
+int rkttls_ctx_add_cert(rkttls_ctx *c, const char *cert_pem, const char *key_pem) { return ctx_add_slot(c, cert_pem, NULL, 0, key_pem, NULL, 0); }
+int rkttls_ctx_add_cert_pem(rkttls_ctx *c, const char *chain_pem, size_t chain_len, const char *key_pem, size_t key_len) {
+    return ctx_add_slot(c, NULL, chain_pem, chain_len, NULL, key_pem, key_len);
+}
+static rkttls_ctx *server_ctx(void) {
     rkttls_ctx *c = RK_CALLOC(1, sizeof *c); if (!c) return NULL;
     c->is_server = 1; c->tickets = 1; pthread_mutex_init(&c->mu, NULL);
-    if (!rand_fill(c->ticket_key, 16)) { c->err = "random source failed"; return c; }
+    if (!rand_fill(c->ticket_key, 16)) c->err = "random source failed";
+    return c;
+}
+rkttls_ctx *rkttls_ctx_new_server(const char *cert_pem, const char *key_pem, const char *alpn) {
+    rkttls_ctx *c = server_ctx(); if (!c || c->err) return c;
     if (!rkttls_ctx_add_cert(c, cert_pem, key_pem)) return c;
+    c->err = ctx_set_alpn(c, alpn);
+    return c;
+}
+rkttls_ctx *rkttls_ctx_new_server_pem(const char *chain_pem, size_t chain_len, const char *key_pem, size_t key_len, const char *alpn) {
+    rkttls_ctx *c = server_ctx(); if (!c || c->err) return c;
+    if (!rkttls_ctx_add_cert_pem(c, chain_pem, chain_len, key_pem, key_len)) return c;
     c->err = ctx_set_alpn(c, alpn);
     return c;
 }
