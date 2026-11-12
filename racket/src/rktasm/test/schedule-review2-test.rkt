@@ -113,6 +113,22 @@
                                           "  add x5, x1, #1" "  str x5, [x6]")))
      (check-before ls "setgoe" "add x5, x1"))
 
+   ;; 评审 3 U-4: 装载原先只依赖最近一个可能别名的存储; 别名不传递, str [x0] 与 str [x0, #16]
+   ;; 之间没有边, ldr [x1] (x1 可能等于 x0) 排到了 str [x0] 之前
+   (test-case "U-4 装载依赖全部可能别名的存储"
+     (define ls (assemble-sched (function "  mul x2, x2, x2" "  mul x2, x2, x2" "  str x2, [x0, #0]"
+                                          "  str x3, [x0, #16]" "  ldr x4, [x1]" "  add x0, x4, #0")))
+     (check-before ls "str x2, [x0" "ldr x4, [x1]"))
+
+   ;; 评审 3 U-5: SVE 字节访存写明 lsl #0 时匹配不到编码, 访存类别原先落成 'none, ldrb 排到
+   ;; st1b 之前 (流模式运行得 16, 应 194481)
+   (test-case "U-5 写明 lsl #0 的 SVE 字节存储不与装载换序"
+     (define ls (assemble-sched (function "  smstart sm" "  ptrue p0.b" "  mov z0.b, #5" "  add z0.b, z0.b, z0.b"
+                                          "  add z0.b, z0.b, z0.b" "  st1b {z0.b}, p0, [x0, x1, lsl #0]"
+                                          "  ldrb w3, [x2]" "  add w3, w3, #1" "  mul w3, w3, w3" "  mul w3, w3, w3"
+                                          "  smstop sm" "  mov x0, x3")))
+     (check-before ls "st1b" "ldrb w3"))
+
    ;; U-13: LDAP 成对、LSUI 的非特权独占 (LDATXR) 原先不算有序访存
    (test-case "U-13 获取语义与独占的访存不换序"
      (define ls (assemble-sched (function "  ldr x9, [x8]" "  ldap x0, x1, [x9]" "  ldr x5, [x6]"

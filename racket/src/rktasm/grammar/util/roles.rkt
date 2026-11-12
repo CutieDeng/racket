@@ -101,6 +101,12 @@
 (define (pair-atomic? mnemonic)
   (regexp-match? #rx"^(swpp|ldclrp|ldsetp|rcws?(swp|clr|set)p)" (symbol->string mnemonic)))
 
+;; Xt 由 ZT0 写入的编码: MOVT <Xt>, ZT0[<offs>] (movt_r_zt_; LLVM 21 的 MOVT_XTI 记 outs Rt)。字段后缀 t
+;; 按 "传输" 判, 这条不是装载也没有 L 位, 原先记成读: 虚拟寄存器写法 movt x.t, zt0[0] 报 "使用却无定义",
+;; 调度把读 x3 的指令排到 movt x3, zt0[0] 之前 (评审 3 U-6)。反方向 MOVT ZT0[<offs>], <Xt> 读 Xt
+(define (gpr-from-table-encoding? id parent)
+  (and (member (or parent id) '("movt_r_zt_")) #t))
+
 ;; id/parent: 编码名与别名的父编码名; fixed: 字段 -> 位串 (hash)
 ;; merging?: 谓词是合并的 (/M), 由调用方按匹配结果给出; fields: 该 display 的字段
 (define (display-role id parent mnemonic fixed merging? fields)
@@ -112,6 +118,7 @@
        (for/fold ([acc #f]) ([f (in-list regs)])
          (combine acc (field-role (field-suffix f) mnemonic fixed))))
      (cond
+       [(and (eq? base 'use) (gpr-from-table-encoding? id parent)) 'def]
        [(and (eq? base 'def) (memq mnemonic read-only-dest-mnemonics)) 'use]
        [(and (eq? base 'def)
              (or (memq mnemonic accumulate-mnemonics)

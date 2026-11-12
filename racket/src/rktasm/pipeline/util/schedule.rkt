@@ -336,14 +336,13 @@
     (define c (sched-node-mem nd))
     (when (or (mem-reads? c) (mem-writes? c))
       (define addr (stmt-mem-addr (sched-node-stmt nd)))
-      ;; load-like 依赖最近的可能别名 store
+      ;; load-like 依赖此前全部可能别名的 store。别名不传递: S0=[x0,#0] 与 S1=[x0,#16] 之间没有边,
+      ;; 只连最近一个 (原先) 时未知地址的装载 [x1] 只依赖 S1, 可以排到 S0 之前 (评审 3 U-4: x1==x0
+      ;; 时 ASMP_SCHED=1 得 1, 应 625)
       (when (mem-reads? c)
-        (let find ([h mem-history])
-          (cond
-            [(null? h) (void)]
-            [(and (caddr (car h)) (mem-may-alias? addr (cadr (car h))))
-             (add-edge/dedup! (car (car h)) j)]   ; 最近别名 store，止
-            [else (find (cdr h))])))
+        (for ([e (in-list mem-history)])
+          (when (and (caddr e) (mem-may-alias? addr (cadr e)))
+            (add-edge/dedup! (car e) j))))
       ;; store-like 依赖此前所有可能别名的内存 op
       (when (mem-writes? c)
         (for ([e (in-list mem-history)])
@@ -430,6 +429,9 @@
   (cond [eff (effects-memory eff)]
         [(memq m LOAD-MNEMONICS) 'load]
         [(memq m STORE-MNEMONICS) 'store]
+        ;; 没有编码匹配、有内存操作数的按读写 (同 memory-effects.rkt 的 "无编码按会写"; 评审 3 U-5:
+        ;; 原先落成 'none, st1b … [x0, x1, lsl #0] 与之后的 ldrb 换了序)
+        [(ormap ast-mem? (ast-ins-operands ins)) 'both]
         [else 'none]))
 
 ;; 语句的内存类别。纯 .call (被调方无访存) → 'none；否则 (impure/未知) → 'both。

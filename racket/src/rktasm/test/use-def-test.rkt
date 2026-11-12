@@ -81,8 +81,19 @@
                 '("rcwclr x0, x1, [x2]" ("x1") ("x0" "x2"))
                 '("st64bv x0, x2, [x1]" ("x0") ("x1" "x2" "x3" "x4" "x5" "x6" "x7" "x8" "x9"))
                 '("ld64b x2, [x1]" ("x2" "x3" "x4" "x5" "x6" "x7" "x8" "x9") ("x1"))
-                '("wfet x3" () ("x3")))])
+                '("wfet x3" () ("x3"))
+                ;; 评审 3 U-6: MOVT Xt, ZT0[offs] 写 Xt (原先记成读); 反方向读 Xt
+                '("movt x3, zt0[0]" ("x3") ())
+                '("movt zt0[8], x3" () ("x3")))])
         (check-equal? (line-defs+uses (car c)) (cdr c) (car c))))
+
+    ;; 评审 3 U-8: 写明 lsl #0 的 SME 字节访存原先匹配不到编码, 后备把切片下标 w12 记成写
+    (test-case "写明量为 0 的移位与省略同角色"
+      (for ([c (list '("ld1b {za0h.b[w12, 0]}, p0/z, [x0, x1, lsl #0]" "ld1b {za0h.b[w12, 0]}, p0/z, [x0, x1]")
+                     '("st1b {z0.b}, p0, [x0, x1, lsl #0]" "st1b {z0.b}, p0, [x0, x1]")
+                     '("ld1b {z0.d}, p0/z, [x0, z1.d, uxtw #0]" "ld1b {z0.d}, p0/z, [x0, z1.d, uxtw]"))])
+        (check-equal? (line-defs+uses (car c)) (line-defs+uses (cadr c)) (car c)))
+      (check-false (member "x12" (car (line-defs+uses "ld1b {za0h.b[w12, 0]}, p0/z, [x0, x1, lsl #0]")))))
 
     (test-case "内存操作数: 向量基址/变址, 写回只改基址"
       (for ([c (list

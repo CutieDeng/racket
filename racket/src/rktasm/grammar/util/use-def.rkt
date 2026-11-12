@@ -29,7 +29,32 @@
 ;; 第一个通过检查的 (values 编码 绑定 区间), 或 (values #f #f #f)。寄存器列表
 ;; 先按逗号写法匹配, 不成再按区间写法 (print.rkt); 有虚拟寄存器时再按其他替代编号的
 ;; 起点试 (normalize.rkt virtual-register-bases)
+;; 内存操作数写明量为 0 的移位/扩展 (st1b … [x0, x1, lsl #0]、[x0, z1.d, uxtw #0]): 两个汇编器都收,
+;; 校验按省略的写法匹配 (normalize.rkt 去掉 ", lsl #0]"); 按 AST 打印的文本照写, SVE/SME 字节访存的
+;; MRS 写法没有 lsl, 匹配不到编码, 角色落到后备、访存类别落成 'none, 调度可任意换序 (评审 3
+;; U-5、U-8)。第一次匹配不到时去掉这些再试; MRS 写明了 lsl #0 的编码 (LDRB 的 S=1) 先匹配上
+(define (strip-zero-memory-shift ins)
+  (define changed? #f)
+  (define (mem* op)
+    (cond
+      [(and (ast-mem? op) (ast-shift? (ast-mem-shift op)) (eqv? (ast-shift-amount (ast-mem-shift op)) 0))
+       (set! changed? #t)
+       (struct-copy ast-mem op [shift #f])]
+      [(and (ast-mem? op) (ast-extend? (ast-mem-extend op)) (eqv? (ast-extend-amount (ast-mem-extend op)) 0))
+       (set! changed? #t)
+       (struct-copy ast-mem op [extend (struct-copy ast-extend (ast-mem-extend op) [amount #f])])]
+      [else op]))
+  (define ops (map mem* (ast-ins-operands ins)))
+  (and changed? (struct-copy ast-ins ins [operands ops])))
+
 (define (instruction-match g ins)
+  (define-values (e binds spans) (instruction-match* g ins))
+  (cond
+    [e (values e binds spans)]
+    [(strip-zero-memory-shift ins) => (lambda (ins*) (instruction-match* g ins*))]
+    [else (values #f #f #f)]))
+
+(define (instruction-match* g ins)
   (define lists? (ormap ast-reglist? (ast-ins-operands ins)))
   (define bases (if (has-virtual-register? ins) virtual-register-bases '(0)))
   (let loop ([bases bases])

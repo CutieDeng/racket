@@ -635,3 +635,11 @@ SYSP 的 `<Cm>` 是 4 位 CRm 字段。clang 21 与 GNU as 2.47 收 c0–c15，G
 
 测试：`gnu-frontend-test.rkt` 的 "register names at label positions"（11 种拒、10 种收；`adr x0, x1`、`cbz x0, p0.d`、`b z1` 汇编后引用与定义同名，clang 收）。端到端：评审员的 lab1（819 个程序）与补测 225 个交两个汇编器判定输入与输出，不一致 0（原先 128 与 154）。
 
+## 41. 评审 3：读写角色的两处遗漏（U-6、U-8，2026-11-12）
+
+**U-6**：`MOVT <Xt>, ZT0[<offs>]`（`movt_r_zt_`）的 Xt 是写（把 ZT0 的 64 位搬进 Xt；LLVM 21 的 MOVT_XTI 记 outs Rt）。字段后缀 t 按"传输"判，这条不是装载、没有 L 位，原先记成读：虚拟寄存器写法 `movt x.t, zt0[0]` 报"使用却无定义"，调度把读 x3 的 `add` 排到 `movt x3, zt0[0]` 之前。`roles.rkt` 对这个编码把 Xt 记成写；反方向 `MOVT ZT0[<offs>], <Xt>` 读 Xt。评审 2 漏掉它，是因为对照样本的偏移不是 8 的倍数，LLVM 报错后被跳过。
+
+**U-8**（与调度的 U-5 同根）：内存操作数写明量为 0 的移位/扩展（`[x0, x1, lsl #0]`、`[x0, z1.d, uxtw #0]`）时，按 AST 打印的匹配文本照写，SVE/SME 字节访存的 MRS 写法没有 lsl，匹配不到编码，角色落到后备：`ld1b {za0h.b[w12, 0]}, p0/z, [x0, x1, lsl #0]` 的切片下标 w12 记成写（不写 `lsl #0` 时是读）。校验按省略的写法匹配（§31），角色与访存效应原先不这样。`grammar/util/use-def.rkt` 的 `instruction-match` 第一次匹配不到时去掉这些再试；MRS 写明了 `lsl #0` 的编码（LDRB 寄存器偏移的 S=1）第一次就匹配上，不受影响。
+
+测试：`use-def-test.rkt`（`movt x3, zt0[0]` 写 x3、`movt zt0[8], x3` 读 x3；三种写明量为 0 的写法与省略同角色）；端到端：`movt x.t, zt0[0]` 的程序汇编通过，`ASMP_SCHED=1` 下 `add x4, x3, #1` 留在 `movt` 之后。
+

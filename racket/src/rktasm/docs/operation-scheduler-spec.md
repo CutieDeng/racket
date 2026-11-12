@@ -261,7 +261,7 @@ emit scheduled
 **默认关闭。** 调度器在含复杂控制流/循环/内联的代码（deflate 示例）上存在
 **未根除的依赖建模盲点**：全非-native 回归中 `dynamic-huffman-reference-test`
 的 5/31 用例功能失配（compressed got≠expected）。已补内存定序边（store 依赖
-此前全部内存 op、load 依赖最近 store、纯 `.call` 免内存边）后由 8 降到 5，但
+此前全部内存 op、load 依赖最近 store〔评审 3 U-4 改为依赖此前全部可能别名的 store，见 §10.4〕、纯 `.call` 免内存边）后由 8 降到 5，但
 仍有残余——观测到的重排看似都作用于独立寄存器，根因待查（疑似某指令
 `extract-use-def` 不完整、或某跨区隐式依赖）。
 
@@ -337,3 +337,15 @@ load 命名、块末回写同名）——调度器重排跨越了这条循环携
 | U-14 | MOPS 序言、主体、收尾之间可插无关指令（`cpyfm; mul; cpyfe`） | 序言与主体（`^(cpyf?\|setg?o?)[pm]`）与 movprfx 同作前缀（`semantic/util/prefix.rkt`）：调度、溢出重写、重载拆分不在其与下一条之间插指令；前缀可连成链，溢出重写与重载拆分的 held 由单条改为链（MOPS 的寄存器操作数现在只能写物理寄存器，溢出重写与重载拆分在其间本无指令可插，改成链是为前缀判定扩到 MOPS 后保持一致，行为由 movprfx 的溢出测试覆盖） |
 | U-15 | 访问宽度按寄存器算，STZ2G 当 8 字节：同基址 `+16` 的加载提到它之前 | 与寄存器无关的按助记符：STG/STZG/LDG 16、ST2G/STZ2G 32、LD64B/ST64B/ST64BV/ST64BV0 64（LD64B 一类现在只收 `[Xn]`，偏移未知按保守别名，这一项尚无可观察的差别） |
 | U-17 | xzr 的 reg-id 也是 31，`writes-special-reg?` 把 `adds xzr`、`ldadd x1, xzr` 当写 SP 的屏障（只影响调度质量） | 写 xzr/wzr 不算 |
+
+### §10.4 评审 3 的调度依赖缺陷与现状（2026-11-12）
+
+`reviews/rktasm-logimm-review-3.md` U-4、U-5、U-7（`test/schedule-review2-test.rkt`，改前失败）：
+
+| 编号 | 缺陷 | 改法 |
+|---|---|---|
+| U-4 | 装载只依赖最近一个可能别名的存储；别名不传递，`str [x0]` 与 `str [x0, #16]` 之间没有边，`ldr [x1]`（x1 可能等于 x0）排到 `str [x0]` 之前：x1 == x0 时得 1（应 625）。本节上文 "load 依赖最近 store" 是当时的设计 | 装载依赖此前全部可能别名的存储 |
+| U-5 | SVE/SME 字节访存写明 `lsl #0`/`uxtw #0`/`sxtw #0`（`st1b … [x0, x1, lsl #0]`，两个汇编器都收）匹配不到 MRS 编码，访存类别按助记符表落成 `'none`：`ldrb` 排到 `st1b` 之前，流模式运行得 16（应 194481） | 匹配不到时去掉量为 0 的移位/扩展再匹配（`grammar/util/use-def.rkt`，角色同此，评审 3 U-8）；仍没有编码、有内存操作数的按读写 |
+
+**U-7 现状**：上文 §10、§10.1 的 "deflate 5/31 失配、根因待查"、"md5 200000/200000 失配" 是当时的状态。评审 1、2 的调度修复之后复测：`dynamic-huffman-reference-test` 在 `ASMP_SCHED=1` 下 31/31（2026-11-12 本树复测）；`md5_blocks.asm` 在 `ASMP_SCHED=1` 下对拍 0/200000、MD5("abc") 正确（评审员在 435bc0f5de 上实测，与不调度相比 1276 行差异）。开关未改：调度仍默认关闭，`ASMP_SCHED_ONLY` / `ASMP_SCHED=1` 开启。
+
