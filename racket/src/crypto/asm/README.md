@@ -107,11 +107,19 @@ asm/regen.sh check           # verify committed .asm/.S reproduce from sources
 asm/regen.sh gate [kernel]   # regen with current asmp to a temp .S and run its
                              # differentials against THAT (working tree untouched)
 asm/regen.sh regen <kernel>  # rewrite .asm + .S, then auto-gate what it wrote
+asm/regen.sh regen-elf [kernel]  # rewrite only the ELF branch of a dual-branch .S
+                             # (header and Apple body kept byte for byte)
+asm/regen.sh gate-elf [kernel]   # aarch64-linux differentials on the ELF branch
 asm/regen.sh list            # kernels and support status
 ```
 
 `check` compares instruction bodies (comments/guards stripped), so the
 `--keep-comments` semantic comments and provenance headers never affect it.
+It compares both branches of a dual-branch `.S`: the Apple body against
+`rktasm --apple`, the ELF body against rktasm's ELF output (plus the injected
+`.arch` line). Known drifts excuse only the Apple body; an ELF body that no
+longer matches fails `check` and is refreshed with `regen-elf`, then gated with
+`gate-elf`.
 `bn_sqr` is the sole kernel without a committed asmp source (honest orphan,
 `SKIP`; see table). `keccak` and `_mont_mul_p256` are known drifts (the asmp
 allocator evolved since those `.S` were committed) — do not re-commit them
