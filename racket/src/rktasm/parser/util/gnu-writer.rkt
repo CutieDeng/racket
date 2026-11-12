@@ -278,7 +278,7 @@
     [(ast-imm v _) (string-append "#" (number->string v))]
     [(ast-label name reloc addend _)
      (check-writable-label name)
-     (string-append (gnu-relocation-prefix reloc) (format "~a" name) (addend-suffix addend))]
+     (string-append (gnu-relocation-prefix reloc) (label-name->text name) (addend-suffix addend))]
     [(ast-pool v _) (string-append "=" (if (ast-label? v) (operand->text v) (number->string v)))]
     [(ast-name name _) (format "~a" name)]
     [(ast-form pieces _)
@@ -361,6 +361,20 @@
 
 ;; 合成标号写不回: 解析时数字局部标号 (1: / 1b / 1f)、.±N、标号±N 已换成 __asmp_ 开头的
 ;; 标号, 原写法丢了; 写出合成名读回时被拒 (保留名)。原先只在读回检查里报 "保留名" (评审 2 F-12)
+;; 操作数里的标号名: GNU 符号字符 ([A-Za-z0-9_.$], 不以数字开头) 之外的加引号, 否则 GNU 解析器
+;; 把 math.add-one 读成表达式 math.add - one (评审 3 F-11: a09193fb6e 起 S 表达式按这段文本校验,
+;; (bl math.add-one) 被拒; 输出一直加引号)
+(define (label-name->text name)
+  (define s (format "~a" name))
+  (cond
+    ;; S 表达式的 :lo12:sym 一类: 重定位写在名字里, 前缀原样, 符号照下面的规则
+    [(regexp-match #px"^(:[a-z0-9_]+:)(.+)$" s)
+     => (lambda (m) (string-append (cadr m) (label-name->text (caddr m))))]
+    [(regexp-match? #px"^[A-Za-z_.$][A-Za-z0-9_.$]*$" s) s]
+    [(regexp-match? #rx"[\"\\\n]" s)
+     (error 'gnu-writer "标号名 ~s 含引号、反斜杠或换行, 写不成 GNU 的带引号符号" s)]
+    [else (string-append "\"" s "\"")]))
+
 (define (check-writable-label name)
   (when (synthetic-name? name)
     (error 'gnu-writer

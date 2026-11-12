@@ -49,8 +49,8 @@
   (ld1sw {z0.D} p0/z [x.roots])
 
   ;; 广播 key → z1
-  ;; NOTE: assembler 写 w.key 但 .D 编码使 CPU 读取完整 64-bit x.key
-  (dup z1.D w.key)
+  ;; .D 元素的 DUP 读整个 X (原先写 w.key, 编码相同; 两个汇编器只收 X, 评审 3 F-19)
+  (dup z1.D x.key)
 
   ;; z5 = -1 (sentinel): 用 S 元素填充 0xFFFFFFFF → 每个 D 元素 = -1
   (mvn w.neg wzr)
@@ -88,7 +88,7 @@
   (b sp_loop)
 
 (: label sp_hit)
-  (lastb w0 p2 z0.D)
+  (lastb x0 p2 z0.D)
   (ret)
 
 (: label sp_miss)
@@ -133,7 +133,7 @@
   (ld1sw {z0.D} p0/z [x.roots])
 
   ;; 广播 key → z1
-  (dup z1.D w.key)
+  (dup z1.D x.key)
 
   ;; z5 = -1 sentinel
   (mvn w.neg wzr)

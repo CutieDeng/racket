@@ -384,11 +384,12 @@
      (format "移位量 ~a: 无法从操作数确定元素大小" value)]
     [_ (format "值 ~a 不满足约束" value)]))
 
-;; 立即数的十六进制显示 (负数保留符号)
+;; 立即数的十六进制显示 (负数保留符号); 不是整数 (S 表达式的 1e3) 原样 (评审 3 V-17: 原先
+;; ~x 收到浮点, 报出 format 的内部异常)
 (define (format-imm-hex value)
-  (if (and (exact-integer? value) (< value 0))
-      (format "-0x~x" (- value))
-      (format "0x~x" value)))
+  (cond [(not (exact-integer? value)) (format "~a" value)]
+        [(< value 0) (format "-0x~x" (- value))]
+        [else (format "0x~x" value)]))
 
 ;; ============================================================
 ;; 结构化提示生成

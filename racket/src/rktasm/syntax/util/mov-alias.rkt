@@ -43,4 +43,6 @@
     [_ #f]))
 
 (define (hex v)
-  (if (and (exact-integer? v) (< v 0)) (format "-0x~x" (- v)) (format "0x~x" v)))
+  (cond [(not (exact-integer? v)) (format "~a" v)]   ; 浮点 (S 表达式 1e3; 评审 3 V-17)
+        [(< v 0) (format "-0x~x" (- v))]
+        [else (format "0x~x" v)]))

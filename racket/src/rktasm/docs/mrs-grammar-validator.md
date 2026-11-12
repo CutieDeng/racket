@@ -591,3 +591,18 @@ SYSP 的 `<Cm>` 是 4 位 CRm 字段。clang 21 与 GNU as 2.47 收 c0–c15，G
 **修**（`keyword-labels`）：助记符可取标号、最后两个操作数是移位/扩展/MUL 与立即数、源行最后一个操作数的原文是"词 空白 ±…"时，改成标号（名字取原文的词）加这个立即数；改后 MRS 匹配里它落在 `<label>` 上才用。`b lsl, 4` 是两个源操作数（最后一个的原文是 `4`），`b lsl #4` 原文不是 `±`，都不改，仍报错。
 
 测试：`gnu-frontend-test.rkt` 汇编 `b.eq lsl + 4`、`adr x0, uxtw - 4`、`cbz x0, mul + 4`、`prfm pldl1keep, sxtx + 4`、`b LSL - 8`，输出不含关键字加 `#`、clang 收；`b lsl, 4` 与 `b lsl #4` 报错。父提交上测试失败。端到端：评审员的 lab2（143 个程序）与 lab3（19 个）交 clang 21 与 GNU as 2.42 判定输入与输出，原先不一致 6 与 11，现在 0 与 1（剩下的 `cntb x0, all, mul 4` 是 V-7：clang 拒、GNU as 收）。
+
+## 38. 评审 3：S 表达式校验文本的数与名字（V-5、V-17、F-11、F-19，2026-11-12）
+
+§23 起 S 表达式输入写成 GNU 文本（`gnu-writer.rkt` 的 `ins->text`）后按 MRS 校验。这段文本有三处写法与 GNU 的读法不一致。
+
+**V-5**（误收，输出两者都拒）：Racket 的有理数原样写成 `#3/2`，校验的整数换写按整数除法得 1 而通过；`(ldr x0 (x1 17/2))` 输出 `[x1, #17/2]`，汇编器得 8。**修**（`parser/util/parser.rkt`）：S 表达式的立即数只收精确整数与有限的浮点数（FMOV 一类的浮点立即数），偏移与移位/扩展量只收精确整数，其余（有理数、复数、`+inf.0`）读入时报错，带源位置。
+
+**V-17(a)**：浮点数写在整数位置（`(mov x0 1e3)`）时，报错文本的十六进制显示（`syntax/util/validator.rkt` 的 `format-imm-hex`、`mov-alias.rkt` 的 `hex`）对浮点数用 `~x`，报出 `format` 的内部异常。**修**：不是整数的原样显示；这类行现在报"没有 MRS 编码在语法上匹配"，与 GNU 输入相同。
+
+**F-11**（误拒，a09193fb6e 引入）：标号名 `math.add-one` 写进文本不加引号，GNU 解析器读成表达式 `math.add - one`，`(bl math.add-one)` 被拒（基点收，输出 `bl "math.add-one"`，两个汇编器都收）。**修**（`gnu-writer.rkt` 的 `label-name->text`）：GNU 符号字符（`[A-Za-z0-9_.$]`，不以数字开头）之外的名字加引号；含引号、反斜杠或换行的报错；名字里带重定位前缀的（S 表达式的 `:lo12:sym`），前缀原样，只看后面的符号。
+
+**F-19**：§23 的"S 表达式写的测试源都通过 MRS 校验"只对 `raco test` 里的源成立。`lib/avl-forest/avl-forest-sve.d` 写 `(dup z1.D w.key)`、`(lastb w0 p2 z0.D)`：`.D` 元素的 DUP、LASTB 只收 X（GNU as 2.42 报 operand mismatch，clang 同样拒），§23 之后被拒，`test/avl-native/run-test.sh` 第一步失败（它原先靠 sed 把输出里的 w 换成 x）。**修**：源改写成 `x.key`、`x0`，编码不变（GNU as 汇编 `dup z1.d, x9` 为 `05e03921`、`lastb x0, p2, z0.d` 为 `05e1a800`，与原先 sed 之后相同）；两个 `.d` 合起来交 rktasm 通过，输出 clang 21 与 GNU as 2.42 都收。
+
+测试：`gnu-frontend-test.rkt` 的 "S-expression numbers"（三种不是整数或有限小数的立即数、三种不是整数的偏移与移位量报错，`(mov x0 1e3)` 报没有编码匹配且不含 `format`，三条合法写法通过）与 "S-expression labels outside GNU symbol characters"（`(bl math.add-one)` 通过）。父提交上都失败。
+

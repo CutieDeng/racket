@@ -159,6 +159,32 @@ ASM
      (for ([line (in-list '("b lsl, 4" "b lsl #4"))])
        (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\nlsl:\n    ret\n" line))) 1 line)))
 
+   ;; 评审 3 V-5: S 表达式里 Racket 的有理数原先输出 #3/2 (两个汇编器都拒), 校验按整数除法得 1
+   ;; 而通过; 偏移 17/2 汇编器得 8。V-17: 浮点数在整数位置 ((mov x0 1e3)) 原先报 format 的内部
+   ;; 异常, 现在报没有编码匹配
+   (test-case "S-expression numbers"
+     (define (report body)
+       (define r (parse-string (format "(: function f (export))\n(: label entry)\n  ~a\n  (ret)\n(: end-function)\n" body)
+                               #:validate? #t))
+       (and (> (parse-results-error-count r) 0) (format-parse-errors-report r)))
+     (for ([body (in-list '("(fmov d0 3/2)" "(add x0 x1 1/2)" "(fmov d0 +inf.0)"))])
+       (check-regexp-match #rx"不是整数或有限的小数" (or (report body) "") body))
+     (for ([body (in-list '("(ldr x0 (x1 17/2))" "(ldr x0 (x1 x2 lsl 3/2))" "(add x0 x1 x2 lsl 3/2)"))])
+       (check-regexp-match #rx"不是整数" (or (report body) "") body))
+     (check-regexp-match #rx"没有 MRS 编码在语法上匹配" (or (report "(mov x0 1e3)") ""))
+     (check-false (regexp-match? #rx"format" (or (report "(mov x0 1e3)") "")))
+     (for ([body (in-list '("(fmov d0 1.5)" "(add x0 x1 x2 lsl 3)" "(ldr x0 (x1 8))"))])
+       (check-false (report body) body)))
+
+   ;; 评审 3 F-11: S 表达式按 gnu-writer 写出的文本校验 (a09193fb6e 起); 标号名 math.add-one 原先
+   ;; 不加引号, GNU 解析器读成 math.add - one, 被拒 (基点收, 输出 bl "math.add-one")
+   (test-case "S-expression labels outside GNU symbol characters"
+     (define r (parse-string (string-append "(: function math.add-one (abi aapcs64))\n(: label entry)\n  (add x0 x0 1)\n  (ret)\n(: end-function)\n"
+                                            "(: function caller (export) (abi aapcs64))\n(: label entry)\n  (: save! all)\n  (mov x29 sp)\n"
+                                            "  (bl math.add-one)\n  (: load! all)\n  (ret)\n(: end-function)\n")
+                             #:validate? #t))
+     (check-equal? (parse-results-error-count r) 0 (format-parse-errors-report r)))
+
    ;; 两个汇编器都收、编码相同的另一种写法 (评审 2 V-20): 读进来换成规范写法, 输出按它; 原先
    ;; 校验拒。标号 first 是 SVE 条件别名, 仍按标号 (名字照原文)
    (test-case "GNU spellings with the same encoding are canonicalized"
