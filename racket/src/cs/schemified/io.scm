@@ -5064,7 +5064,7 @@
                  (assert-pop-lock-level! 'port)
                  (unsafe-end-atomic))
                (if (evt? v_0)
-                 (values #f (replace-evt v_0 self-evt_0))
+                 (values #f (replace-evt v_0 (lambda args_0 self-evt_0)))
                  (if (procedure? v_0)
                    (values #f (|#%app| delayed-poll v_0))
                    (values (list v_0) #f)))))))))))
