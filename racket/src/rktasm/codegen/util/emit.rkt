@@ -1760,6 +1760,13 @@
               (port-write-string port ":")
               (port-newline port)))
 
+          ;; 出口块 (ret、尾调用、跳出本函数): 尾声改了 CFA 与恢复的寄存器, 之后按布局排在它后面的块
+          ;; 仍在帧里。--cfi 时进块前 .cfi_remember_state、出块后 .cfi_restore_state, 本模块记的 CFA
+          ;; 状态同样存回 (评审 3 F-4: 原先线性跟踪, 循环体排在 ret 之后时 bl g 处 CFA = sp, C++
+          ;; 异常穿过时 ELF 挂住、Apple 段错误)
+          (define exit-block? (and (emit-config-emit-cfi? config) (current-cfi-state) (null? succs)))
+          (define saved-cfi (and exit-block? (struct-copy cfi-state (current-cfi-state))))
+          (when exit-block? (emit-cfi-directive/port port "cfi_remember_state"))
           ;; 指令
           (define instructions (basic-block-instructions block))
           (for ([ins (in-pvector instructions)]
@@ -1778,6 +1785,12 @@
               [(ast-directive? ins)
                (when (emit-directive/port ins port)
                  (port-newline port))]))
+          (when exit-block?
+            (emit-cfi-directive/port port "cfi_restore_state")
+            (define st (current-cfi-state))
+            (set-cfi-state-sp-offset! st (cfi-state-sp-offset saved-cfi))
+            (set-cfi-state-cfa-reg! st (cfi-state-cfa-reg saved-cfi))
+            (set-cfi-state-cfa-offset! st (cfi-state-cfa-offset saved-cfi)))
           (values block succs)]))
 
     ;; 按控制流 (深度优先, 落空的后继先) 输出

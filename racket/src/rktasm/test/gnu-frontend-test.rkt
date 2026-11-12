@@ -682,6 +682,36 @@ ASM
      (check-false (regexp-match? #rx"\\.cfi_def_cfa w1" rendered))
      (check-regexp-match #rx"ldp x29, x30, \\[sp\\], #16\n\\.cfi_def_cfa sp, 0\n" rendered))
 
+   ;; 评审 3 F-4: CFI 原先按发射顺序线性跟踪, 循环体 (bl g) 排在 ret 之后时 CFA 已是收帧后的 sp;
+   ;; C++ 异常穿过 f 时 ELF 挂住、Apple 段错误。出口块前后 remember/restore_state
+   (test-case "--cfi: blocks after an epilogue keep the frame's CFA"
+     (define src (string-append ".asmp.extern g abi=aapcs64\n.asmp.function f abi=aapcs64 export\nf:\n"
+                                "  .save all\n  mov fp, sp\n  mov x19, x0\nloop:\n  subs x19, x19, #1\n  b.ne body\n"
+                                "  .restore all\n  ret\nbody:\n  bl g\n  b loop\n.asmp.end_function\n"))
+     (define results (parse-gnu src))
+     (check-equal? (parse-results-error-count results) 0)
+     (define rendered
+       (compile-functions (ok-items results)
+                          (struct-copy emit-config default-emit-config [emit-cfi? #t])))
+     (check-regexp-match #px"\\.cfi_remember_state\n(?:.*\n)*?\\s*ret\n\\.cfi_restore_state\n" rendered)
+     (define clang++ (find-executable-path "clang++"))
+     (when (and clang++ (eq? (system-type 'os) 'macosx) (eq? (system-type 'arch) 'aarch64))
+       (define dir (make-temporary-file "asmp-cfi-~a" 'directory))
+       (define in (build-path dir "f.asm"))
+       (define out (build-path dir "f.s"))
+       (define drv (build-path dir "drv.cc"))
+       (define exe (build-path dir "a.out"))
+       (call-with-output-file in (lambda (o) (display src o)))
+       (call-with-output-file drv
+         (lambda (o) (display "#include <cstdio>\nextern \"C\" long f(long);\nextern \"C\" void g(void) { throw 42; }\nint main() { try { f(3); } catch (int v) { std::printf(\"caught %d\", v); return 0; } return 1; }\n" o)))
+       (check-equal? (parameterize ([current-error-port (open-output-nowhere)] [cli:emit-cfi #t])
+                       (cli:assemble (path->string in) #:output (path->string out) #:asm-syntax 'apple #:cfi? #t
+                                     #:abi-config abi-config-source #:default-abi 'aapcs64))
+                     0)
+       (check-true (system* clang++ "-O1" (path->string drv) (path->string out) "-o" (path->string exe)))
+       (check-equal? (with-output-to-string (lambda () (system* exe))) "caught 42")
+       (delete-directory/files dir)))
+
    (test-case "GNU deflate example compiles through .function helpers selected by .inline"
      (define results (parse-file deflate-asm-source #:syntax 'gnu #:validate? #t))
      (check-equal? (parse-results-error-count results) 0)

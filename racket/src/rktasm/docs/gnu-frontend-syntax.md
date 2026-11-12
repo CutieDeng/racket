@@ -418,6 +418,8 @@ racket cli/as.rkt -g --cfi --gnu-input -o out.s input.asm
 
 `--dump=ast,cfg,liveness,interference,allocation` 是 asmp 内部诊断输出，用来调 parser、CFG 和寄存器分配；它不是 GDB/LLDB 使用的调试信息。
 
+
+**出口块与 CFA**（评审 3 F-4）：`--cfi` 按发射顺序跟踪 CFA。出口块（`ret`、尾调用、跳出本函数）的尾声改了 CFA 与恢复的寄存器，按布局排在它后面的块（循环体等）仍在帧里：出口块前写 `.cfi_remember_state`、之后写 `.cfi_restore_state`。原先 `bl g` 排在 `ret` 之后时 CFA 已是收帧后的 sp，C++ 异常穿过时 ELF 挂住、Apple 段错误；现在两边都输出 `caught 42`。
 ## 操作数
 
 立即数：
