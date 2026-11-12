@@ -188,6 +188,12 @@
                          (error-text (string-append ".asmp.function g export\ng:\n1:\n  ret\n.asmp.end_function\n"
                                                     (function "  b 1b"))))
      (check-equal? (error-text ".text\n1:\n  nop\n") "")
+     ;; 评审 3 F-13: 目标在模块级数据段 (不在任何函数里) 照常引用 (原先也报 "在另一个函数里")
+     (define data-ref (assemble-text (string-append ".section .rodata\n.p2align 3\n1:\n  .quad 42\n.text\n"
+                                                    (function "  adrp x0, 1b" "  ldr x0, [x0, :lo12:1b]"))))
+     (check-pred string? data-ref)
+     (check-true (regexp-match? #px"adrp x0, (__asmp_n1_0)\n\\s*ldr x0, \\[x0, :lo12:__asmp_n1_0\\]" data-ref) data-ref)
+     (check-true (clang-accepts? data-ref))
      ;; F-15: 寄存器列表的元素后缀大小写须一致 (clang 拒 "mismatched register size suffix")
      (check-regexp-match #rx"大小写不一致" (err "  ld2 {v0.S, V1.s}[1], [x0]")))
 

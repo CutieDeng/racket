@@ -91,7 +91,8 @@
 (define (resolve-numeric results)
   (define items (map parse-result-instruction results))
   ;; 指令引用另一个函数里的数字标号: 报错 (评审 2 F-13: 原先报 "未定义的标签 __asmp_n1_0",
-  ;; 合成名泄漏到报错里; 那个函数的代码会被 rktasm 变换)
+  ;; 合成名泄漏到报错里; 那个函数的代码会被 rktasm 变换)。目标在所有函数之外 (模块级的数据段,
+  ;; 1: .quad 42) 时照常引用: 数据不被变换, 两个汇编器都收 (评审 3 F-13: 原先也报 "在另一个函数里")
   (define ranges (function-ranges items))
   (define (range-of i) (for/first ([r (in-list ranges)] #:when (and (< (car r) i) (< i (cadr r)))) r))
   ;; 定义: 位置 -> 唯一名字; 每个数字的定义位置表
@@ -122,7 +123,8 @@
                      (for/first ([p (in-list positions)] #:when (> p i)) p)
                      (for/last ([p (in-list positions)] #:when (< p i)) p)))
                (cond
-                 [(and target (ast-ins? item) (range-of i) (not (equal? (range-of i) (range-of target))))
+                 [(and target (ast-ins? item) (range-of i) (range-of target)
+                       (not (equal? (range-of i) (range-of target))))
                   (set! bad (format "数字局部标号 ~a~a: 目标在另一个函数里" n dir))
                   l]
                  [target (struct-copy ast-label l [name (hash-ref new-name target)])]
