@@ -242,6 +242,10 @@ long rkttls_ctx_trust_skipped(const rkttls_ctx *ctx);
 **验收**：用 Racket 侧加载的系统根证书 DER 列表构造 ctx，连接 openrouter.ai 校验通过；整个过程不写临时文件。
 
 **状态（2026-11-11）**：已实现，接口同草案，另加 `rkttls_ctx_trust_count`；返回值：`add_trust_der` 1/0/-1，`add_trust_pem` 加入张数或 -1（-1 = 第一次 `rkttls_new` 之后被拒绝，或内存不足，后者同时设置 `rkttls_ctx_error`）。`rkttls_ctx_new_client(NULL, 1, ...)` 现在合法，锚点之后再加；一个锚点都没有时握手以 `RKTTLS_E_CERT_UNTRUSTED`（"no trust anchors configured"）失败。文件加载与内存加载共用 `pem_certs`，无法解析的证书计入 `rkttls_ctx_trust_skipped`（ROADMAP §2 末尾那项「静默跳过」的行为缺陷随之解决）。
+
+**审查修复（2026-11-12）**：上面「无法解析的证书计入 skipped、静默跳过已解决」的说法当时不完全成立。PEM 包里某一块 base64 解不开时，`pem_next` 返回 NULL，`pem_certs` 就此停止，后面的证书全部丢弃且不计数；`-----END` 紧跟在 BEGIN 行的 `-----` 之后时长度算成负数，申请约 SIZE_MAX 字节，ctx 被置为 "out of memory"。现在解不开的块计入 skipped 并继续解析下一块（X5），结束标记从 BEGIN 行之后开始找（X6）。
+信任锚规则写进了 `rkttls.h`（X3）：信任库里的每一张证书都可以作为路径终点（同 OpenSSL `X509_V_FLAG_PARTIAL_CHAIN`、Go 的 Roots），但作为颁发者的锚点必须是 CA（basicConstraints cA，或自签发的 v1 证书），keyUsage 若存在须含 keyCertSign，并且在有效期内（X1、X2）；对端发来的证书本身在信任库中（pin）时终止于它，它无须是 CA。
+回归测试：`make negtest` 的 X1–X4 共 16 项，`make engtest` 的 X5、X6。链接到修复前的 ed130ea740 时：X1 两项、X2、X4 的 5 项失败（原来都被接受或 SNI 判断错），X5 失败（加入 1 张、跳过 0 张），X6 在 ASan 下以 `requested allocation size 0xfffffffffffffffb` 中止；X3 两项通过（行为不变，测试固定这条规则）。
 验收：`make racketsmoke` 由 Racket 运行 `security find-certificate -a -p` 导出 macOS 系统根证书（242527 字节 PEM，留在内存），经 `rkttls_ctx_add_trust_pem` 交给 rkttls：加入 160 张、跳过 0 张，对 openrouter.ai 校验通过；不写临时文件，rkttls 不读任何文件。验收中发现：证书解析原先遇到不支持的签名算法就整张拒绝，系统 160 张根证书里自签名为 sha1WithRSAEncryption 的 31 张因此被跳过（包括 DigiCert Global Root CA、DigiCert High Assurance EV Root CA、GlobalSign Root CA），链到这些根的站点会校验失败。现在解析不看签名算法，只在验证该证书自身的签名时检查（`x509_verify_signature` 拒绝不支持的算法），锚点的自签名本来就不验证；负例：SHA-1 自签名的根可作锚点，SHA-1 签名的叶证书仍被拒绝。C 侧 `make engtest` 覆盖 PEM、DER、无锚点、跳过计数、首个连接后只读；`make faulttest` 的第三个客户端 ctx 改为从内存加载锚点。
 
 ### R4 关闭语义：区分 close_notify 和传输层 EOF（P0，新增）
@@ -322,6 +326,10 @@ int rkttls_alert_received(const rkttls *t);   /* 收到的告警描述码，无�
 - 拒绝 SHA-1 和 MD5 签名，拒绝小于 2048 位的 RSA 密钥。
 
 **状态（2026-11-11）**：回溯式链构建与证书张数上限已完成（ROADMAP #14、#15）。RFC 5280 检查已实现（2026-11-11）：每条到达信任锚的路径都要通过 `path_policy`，不通过就回溯换下一条；全部不通过时报第一条的原因。检查项：叶证书 keyUsage 含 digitalSignature、extKeyUsage 含 serverAuth（或 anyExtendedKeyUsage）；中间 CA keyUsage 含 keyCertSign、extKeyUsage 若存在须允许 serverAuth、pathLenConstraint（信任锚的也算）；路径上所有 CA（含信任锚）的 nameConstraints 对叶证书 SAN 中的 dNSName 与 iPAddress 生效；叶证书与中间证书上不认识的 critical 扩展拒绝（认识的：SAN、basicConstraints、keyUsage、extKeyUsage、nameConstraints、SKI、AKI、certificatePolicies、CRL DP、AIA）；路径上和信任锚的 RSA 密钥不足 2048 位拒绝。错误码 `RKTTLS_E_CERT_USAGE`（RSA 密钥过短为 `RKTTLS_E_CERT_BAD`），告警 bad_certificate(42)。SHA-1/MD5 签名本来就不被 `x509_verify_signature` 接受。未做：AKI/SKI 匹配；证书策略（policy）处理；dNSName/iPAddress 以外的名称约束类型（directoryName、rfc822Name、URI）；名称约束只对叶证书检查，不对中间证书的名字检查；与 `rktcrypto-verify.rkt` 的差分与 x509-limbo。验收：`make negtest` 的 R6 用例 11 项（9 项违规各对应一条检查、2 项正向对照：pathLen 1、名称约束允许 localhost），PKI 由 `test/mkpki.sh` 生成；同一组用例链接到上一提交 c1093ca4ef 时这 9 项违规均被接受。
+
+**审查修复（2026-11-12）**：
+- 信任锚当颁发者时原来不检查 CA 身份、keyCertSign 与有效期：pin 一张 CA:FALSE 证书后，持有其私钥者可为任意主机名签发证书并被接受。现在 `anchor_usable` 检查这三项，不满足时报 `RKTTLS_E_CERT_USAGE`（"trust anchor is not a CA" / "trust anchor keyUsage lacks keyCertSign"，告警 42）或 `RKTTLS_E_CERT_EXPIRED`（"trust anchor expired or not yet valid"，告警 45）。`x509_cert` 新增 `version`。
+- 主机名是否为 IP 原来用 `sscanf("%u.%u.%u.%u")` 判断，只看前缀：`1.2.3.4.example.com` 被当作 IP 1.2.3.4 与 iPAddress SAN 比对，也不发 SNI。现在 `x509_ip_literal` 用 `inet_pton` 判断整串（IPv4 与 IPv6），主机名匹配与 SNI 共用；IP 字面量只与同长度的 iPAddress 比对，不发 SNI（RFC 6066 §3）。
 
 **验收**：
 1. badssl.com 四类异常站点（同 R2）全部被拒绝。

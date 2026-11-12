@@ -21,7 +21,15 @@ int         rkttls_ctx_add_cert(rkttls_ctx *ctx, const char *cert_chain_pem, con
 rkttls_ctx *rkttls_ctx_new_client(const char *ca_bundle_pem, int verify_peer, const char *alpn);
 // client: trust anchors from memory (INTERFACE-REQUIREMENTS R3), e.g. system roots the caller has loaded.
 // Add them before the first rkttls_new on the context; from then on it is read-only and these return -1.
-// Unparsable certificates (from files or memory) are skipped and counted; out of memory sets rkttls_ctx_error.
+// Unparsable certificates (from files or memory) are skipped and counted, also PEM blocks whose base64 does not
+// decode; out of memory sets rkttls_ctx_error.
+// Which certificates a trust anchor accepts: every certificate in the trust store ends a path, whether it is a
+// self-signed root or not (like OpenSSL's X509_V_FLAG_PARTIAL_CHAIN, or Go's Roots pool):
+//  - an anchor that issued the last certificate of the path must be a CA (basicConstraints cA, or a self-issued
+//    X.509 v1 certificate), with keyCertSign in its keyUsage if it has one, and valid at the time of the handshake;
+//  - a certificate the peer sent that is itself in the trust store (pinning a server or intermediate certificate)
+//    ends the path there; it must be valid but need not be a CA, and it does not make its key a certificate issuer.
+// The RFC 5280 checks on the path below the anchor (key usage, EKU, pathLen, name constraints) apply either way.
 int         rkttls_ctx_add_trust_der(rkttls_ctx *ctx, const uint8_t *der, size_t len);  // 1 added | 0 unparsable | -1 refused or out of memory
 long        rkttls_ctx_add_trust_pem(rkttls_ctx *ctx, const char *pem, size_t len);     // certificates added | -1 refused or out of memory
 long        rkttls_ctx_trust_count(const rkttls_ctx *ctx);
@@ -33,6 +41,8 @@ void        rkttls_ctx_set_alpn_lenient(rkttls_ctx *ctx, int enable); // server:
 void        rkttls_ctx_free(rkttls_ctx *ctx);
 const char *rkttls_ctx_error(const rkttls_ctx *ctx);   // non-NULL after a failed ctx_new (static string)
 
+// client: server_name is sent as SNI (not when it is an IPv4 or IPv6 literal, RFC 6066 §3), checked against the
+// certificate (a literal against its iPAddress entries, a name against its dNSName entries) and keys the ticket cache
 rkttls *rkttls_new(rkttls_ctx *ctx, int fd, const char *server_name /* client: SNI + hostname check + ticket cache key; NULL ok */);
 void    rkttls_free(rkttls *t);                        // closes nothing; caller owns the fd
 

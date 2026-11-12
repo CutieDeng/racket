@@ -188,6 +188,20 @@ int main(int argc, char **argv) {
         snprintf(d_, sizeof d_, "added %ld, garbage DER %d, count %ld, skipped %ld", a1, a2, rkttls_ctx_trust_count(cg), rkttls_ctx_trust_skipped(cg));
         result("R3  unparsable certificates skipped and counted", a1 == 1 && a2 == 0 && rkttls_ctx_trust_count(cg) == 1 && rkttls_ctx_trust_skipped(cg) == 2 ? NULL : d_, d_);
         rkttls_ctx_free(cm); rkttls_ctx_free(cd); rkttls_ctx_free(cn); rkttls_ctx_free(cg);
+        // X5: a block whose base64 does not decode is skipped and counted, and the blocks after it still load
+        rkttls_ctx *cb = rkttls_ctx_new_client(NULL, 1, NULL), *ce = rkttls_ctx_new_client(NULL, 1, NULL);
+        static const char badb64[] = "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n";
+        static char seq[140000]; size_t sl = (size_t)snprintf(seq, sizeof seq, "%.*s%s%.*s%.*s", (int)pl, pem, badb64, (int)pl, pem, (int)pl, pem);
+        long b1 = rkttls_ctx_add_trust_pem(cb, seq, sl);
+        snprintf(d_, sizeof d_, "added %ld, count %ld, skipped %ld", b1, rkttls_ctx_trust_count(cb), rkttls_ctx_trust_skipped(cb));
+        result("X5  PEM block that does not decode: skipped, counted, later blocks loaded", b1 == 3 && rkttls_ctx_trust_skipped(cb) == 1 ? NULL : d_, d_);
+        // X6: END marker inside the BEGIN line: no huge allocation, no lasting error, the next call still works
+        static const char endin[] = "-----BEGIN CERTIFICATE-----END CERTIFICATE-----\n";
+        long e1 = rkttls_ctx_add_trust_pem(ce, endin, sizeof endin - 1);
+        long e2 = rkttls_ctx_add_trust_pem(ce, pem, pl);
+        snprintf(d_, sizeof d_, "first %ld, then %ld, ctx error %s", e1, e2, rkttls_ctx_error(ce) ? rkttls_ctx_error(ce) : "none");
+        result("X6  END marker inside the BEGIN line", e1 == 0 && e2 == 1 && !rkttls_ctx_error(ce) ? NULL : d_, d_);
+        rkttls_ctx_free(cb); rkttls_ctx_free(ce);
     }
 
     result("contract: WANT_READ only with an empty output buffer", contract_violations ? "violated" : NULL, NULL);

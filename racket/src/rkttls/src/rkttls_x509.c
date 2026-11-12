@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <arpa/inet.h>
 #include <strings.h>
 
 // ---------------------------------------------------------------- DER
@@ -115,7 +116,10 @@ int x509_parse(x509_cert *c, const uint8_t *der, size_t len) {
     if (!der_tlv(&cert, &tag, &cp, &ce) || tag != 0x03 || ce - cp < 2) return 0;
     c->sig = cp + 1; c->sig_len = (size_t)(ce - cp) - 1;
     // TBSCertificate
-    if (der_peek(&tbs) == 0xA0) { if (!der_skip(&tbs)) return 0; }      // version
+    c->version = 1;                                                     // version [0] EXPLICIT INTEGER, default v1
+    if (der_peek(&tbs) == 0xA0) { der_t v; int vt; const uint8_t *vp, *ve;
+        if (!der_into(&tbs, 0xA0, &v) || !der_tlv(&v, &vt, &vp, &ve) || vt != 0x02 || ve - vp != 1 || vp[0] > 2) return 0;
+        c->version = vp[0] + 1; }
     if (!der_skip(&tbs)) return 0;                                      // serial
     if (!der_skip(&tbs)) return 0;                                      // signature algid
     c->issuer = tbs.p; if (!der_tlv(&tbs, &tag, &cp, &ce) || tag != 0x30) return 0; c->issuer_len = (size_t)(ce - c->issuer);
@@ -304,14 +308,21 @@ int x509_rsa_bits(const x509_cert *c) {
     while (bits > 0 && !(top & 0x80)) { top = (uint8_t)(top << 1); bits--; }
     return bits;
 }
+int x509_ip_literal(const char *host, uint8_t out[16]) {   // inet_pton accepts only the complete literal
+    if (!host) return 0;
+    if (inet_pton(AF_INET, host, out) == 1) return 4;
+    if (inet_pton(AF_INET6, host, out) == 1) return 16;
+    return 0;
+}
+// an IP literal is compared with the iPAddress entries of the same length only, a name with the dNSName entries
 int x509_hostname_match(const x509_cert *c, const char *host) {
     if (!host || !c->san) return 0;
-    uint8_t ip4[4]; int is_ip4 = 0; { unsigned a, b, cc, d; if (sscanf(host, "%u.%u.%u.%u", &a, &b, &cc, &d) == 4 && a < 256 && b < 256 && cc < 256 && d < 256) { ip4[0] = a; ip4[1] = b; ip4[2] = cc; ip4[3] = d; is_ip4 = 1; } }
+    uint8_t ip[16]; int iplen = x509_ip_literal(host, ip);
     der_t names = { c->san, c->san + c->san_len }; int tag; const uint8_t *cp, *ce;
     while (names.p < names.end) {
         if (!der_tlv(&names, &tag, &cp, &ce)) return 0;
-        if (tag == 0x82 && !is_ip4 && dns_match(cp, (size_t)(ce - cp), host)) return 1;
-        if (tag == 0x87 && is_ip4 && ce - cp == 4 && memcmp(cp, ip4, 4) == 0) return 1;
+        if (tag == 0x82 && !iplen && dns_match(cp, (size_t)(ce - cp), host)) return 1;
+        if (tag == 0x87 && iplen && ce - cp == iplen && memcmp(cp, ip, (size_t)iplen) == 0) return 1;
     }
     return 0;
 }
@@ -325,19 +336,20 @@ static uint8_t *read_file(const char *path, size_t *n) {
     fclose(f); b[sz] = 0; *n = (size_t)sz; return b;
 }
 // find next "-----BEGIN <label>-----" ... "-----END"; returns DER (malloc) and advances *cur
-// *oom is set when the DER buffer cannot be allocated: NULL then means "out of memory", not "no more blocks"
-static uint8_t *pem_next(const char **cur, const char *label_want, size_t *der_len, char *label_out, size_t label_cap, int *oom) {
+// *oom is set when the DER buffer cannot be allocated: NULL then means "out of memory", not "no more blocks".
+// A block whose body does not decode is counted in *bad and skipped; the search goes on with the next block.
+static uint8_t *pem_next(const char **cur, const char *label_want, size_t *der_len, char *label_out, size_t label_cap, int *oom, long *bad) {
     for (;;) {
         const char *b = strstr(*cur, "-----BEGIN "); if (!b) return NULL;
         const char *l0 = b + 11, *l1 = strstr(l0, "-----"); if (!l1) return NULL;
         size_t ln = (size_t)(l1 - l0); if (label_out) { size_t k = ln < label_cap - 1 ? ln : label_cap - 1; memcpy(label_out, l0, k); label_out[k] = 0; }
-        const char *e = strstr(l1, "-----END "); if (!e) return NULL;
+        const char *e = strstr(l1 + 5, "-----END "); if (!e) return NULL;   // after the BEGIN line, so e >= l1 + 5
         const char *e2 = strstr(e + 9, "-----"); *cur = e2 ? e2 + 5 : e + 9;
         if (label_want && (ln != strlen(label_want) || strncmp(l0, label_want, ln))) continue;
         size_t blen = (size_t)(e - (l1 + 5));
         uint8_t *der = RK_MALLOC(blen ? blen : 1); if (!der) { *oom = 1; return NULL; }
         intptr_t n = rktcrypto_base64_decode((const uint8_t *)(l1 + 5), (intptr_t)blen, der);
-        if (n <= 0) { free(der); return NULL; }
+        if (n <= 0) { free(der); if (bad) (*bad)++; continue; }
         *der_len = (size_t)n; return der;
     }
 }
@@ -345,7 +357,7 @@ static uint8_t *pem_next(const char **cur, const char *label_want, size_t *der_l
 static long pem_certs(const char *text, cert_entry **out, long *skipped) {
     const char *cur = text; cert_entry *arr = NULL; long n = 0, cap = 0; int oom = 0;
     for (;;) {
-        size_t dl; uint8_t *der = pem_next(&cur, "CERTIFICATE", &dl, NULL, 0, &oom); if (!der) break;
+        size_t dl; uint8_t *der = pem_next(&cur, "CERTIFICATE", &dl, NULL, 0, &oom, skipped); if (!der) break;
         if (n == cap) { long nc = cap ? cap * 2 : 8; cert_entry *na = RK_REALLOC(arr, (size_t)nc * sizeof *arr);
                         if (!na) { free(der); oom = 1; break; } arr = na; cap = nc; }
         arr[n].der = der; arr[n].der_len = dl;
@@ -397,7 +409,7 @@ int priv_key_load(priv_key *k, const char *path) {
     memset(k, 0, sizeof *k);
     size_t fn; uint8_t *f = read_file(path, &fn); if (!f) return 0;
     const char *cur = (const char *)f; char label[64]; size_t dl = 0; int ok = 0, oom = 0;
-    uint8_t *der = pem_next(&cur, NULL, &dl, label, sizeof label, &oom);
+    uint8_t *der = pem_next(&cur, NULL, &dl, label, sizeof label, &oom, NULL);
     if (der) {
         if (!strcmp(label, "EC PRIVATE KEY")) ok = parse_sec1(k, der, dl, NULL, 0);
         else if (!strcmp(label, "RSA PRIVATE KEY")) { k->type = KEY_RSA; k->rsa_pkcs1 = der; k->rsa_pkcs1_len = dl; der = NULL; ok = 1; }

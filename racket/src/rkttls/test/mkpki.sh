@@ -12,6 +12,9 @@
 #   chain-*.crt (R6)      one chain per RFC 5280 check: leaf EKU/keyUsage/critical extension, CA keyUsage,
 #                         pathLen 0 and 1, name constraints permit/exclude, CA EKU, 1024-bit RSA leaf
 #   chain10.crt, chain17.crt   test/certs/server.crt followed by 9 / 16 copies of test/certs/ca.crt
+#   trust anchors (X1-X3): pinL a self-signed non-CA certificate and leafByPin issued with its key; rootKu a root
+#                         without keyCertSign; rootOld an expired root (2020-2021) above a valid intermediate;
+#                         rootV1 a self-issued X.509 v1 root; leafIp4 / leafIp6 leaves with only an iPAddress SAN
 # usage: mkpki.sh CERTS_DIR OUT_DIR    (OPENSSL overrides the openssl binary)
 set -eu
 O=${OPENSSL:-/opt/homebrew/opt/openssl@3/bin/openssl}
@@ -88,6 +91,27 @@ cat leafNcOk.crt intNcOk.crt > chain-nc-ok.crt
 cat leafNcX.crt intNcX.crt > chain-nc-x.crt
 cat leafEkuC.crt intEkuC.crt > chain-int-eku.crt
 cat leafRsa1024.crt intA.crt > chain-rsa1024.crt
+# ---- trust anchors and IP literals (review fixes X1-X4)
+key pinL
+"$O" req -x509 -new -key pinL.key -subj "/CN=rkttls test pinned non-CA" -days 3650 \
+     -addext basicConstraints=critical,CA:FALSE -addext keyUsage=critical,digitalSignature -addext subjectAltName=DNS:pinned.test -out pinL.crt
+mkleaf leafByPin pinL "$LEAF"
+key rootKu
+"$O" req -x509 -new -key rootKu.key -subj "/CN=rkttls test rootKu" -days 3650 \
+     -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,digitalSignature -out rootKu.crt
+mkleaf leafByKu rootKu "$LEAF"
+key rootOld; "$O" req -new -key rootOld.key -subj "/CN=rkttls test rootOld" -out rootOld.csr
+"$O" x509 -req -in rootOld.csr -key rootOld.key -not_before 20200101000000Z -not_after 20210101000000Z -extfile ca.ext -out rootOld.crt
+mkca intByOld rootOld "$CA"
+mkleaf leafByOld intByOld "$LEAF"
+key rootV1; printf '[req]\ndistinguished_name=dn\nprompt=no\n[dn]\nCN=rkttls test rootV1\n' > v1.cnf
+"$O" req -x509 -x509v1 -new -config v1.cnf -key rootV1.key -days 3650 -out rootV1.crt
+mkleaf leafByV1 rootV1 "$LEAF"
+mkleaf leafIp4 intA 'basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:1.2.3.4\nextendedKeyUsage=serverAuth\n'
+mkleaf leafIp6 intA 'basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:::1\nextendedKeyUsage=serverAuth\n'
+cat leafByOld.crt intByOld.crt > chain-old-anchor.crt
+cat leafIp4.crt intA.crt > chain-ip4.crt
+cat leafIp6.crt intA.crt > chain-ip6.crt
 cp "$CERTS/server.crt" chain10.crt; i=0; while [ $i -lt 9 ]; do cat "$CERTS/ca.crt" >> chain10.crt; i=$((i + 1)); done
 cp "$CERTS/server.crt" chain17.crt; i=0; while [ $i -lt 16 ]; do cat "$CERTS/ca.crt" >> chain17.crt; i=$((i + 1)); done
 touch stamp

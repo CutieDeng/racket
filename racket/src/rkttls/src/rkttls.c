@@ -553,6 +553,7 @@ typedef struct {
     const x509_cert *path[MAX_PATH_CERTS];      // path[0] is the leaf
     int policy_code; char policy_why[160];      // the first path that reached an anchor but failed a check below
 } path_search;
+static void path_reject(path_search *ps, int code, const char *why);
 // RFC 5280 checks that depend on the whole path (INTERFACE-REQUIREMENTS R6), run when a path of `len`
 // certificates reaches `anchor`. last_is_anchor: path[len-1] is itself in the trust store.
 static int path_policy(path_search *ps, int len, const x509_cert *anchor, int last_is_anchor) {
@@ -578,8 +579,22 @@ static int path_policy(path_search *ps, int len, const x509_cert *anchor, int la
     for (int i = 1; i <= last_int && !why[0]; i++) x509_name_constraints_ok(ps->path[i], leaf, why, sizeof why);
     if (!why[0]) x509_name_constraints_ok(anchor, leaf, why, sizeof why);
     if (!why[0]) return 1;
-    if (!ps->policy_code) { ps->policy_code = code; snprintf(ps->policy_why, sizeof ps->policy_why, "%s", why); }
+    path_reject(ps, code, why);
     return 0;
+}
+static void path_reject(path_search *ps, int code, const char *why) {   // keep the first reason for the report
+    if (!ps->policy_code) { ps->policy_code = code; snprintf(ps->policy_why, sizeof ps->policy_why, "%s", why); }
+}
+// a trust anchor ends a path only while valid; one that issued the last certificate must be able to issue
+// certificates: a CA (basicConstraints cA), or a self-issued v1 certificate (v1 has no extensions), and its
+// keyUsage, if present, must include keyCertSign. A certificate the peer sent that is itself in the trust store
+// (pinning) needs no CA bit (rkttls.h, trust anchors).
+static int anchor_usable(path_search *ps, const x509_cert *a, int as_issuer) {
+    if (!x509_time_valid(a, ps->now)) { path_reject(ps, RKTTLS_E_CERT_EXPIRED, "trust anchor expired or not yet valid"); return 0; }
+    if (!as_issuer) return 1;
+    if (!a->is_ca && !(a->version == 1 && x509_name_eq(a, a))) { path_reject(ps, RKTTLS_E_CERT_USAGE, "trust anchor is not a CA"); return 0; }
+    if (a->has_ku && !(a->ku & X509_KU_KEY_CERT_SIGN)) { path_reject(ps, RKTTLS_E_CERT_USAGE, "trust anchor keyUsage lacks keyCertSign"); return 0; }
+    return 1;
 }
 static int path_sig_ok(path_search *ps, const x509_cert *child, const x509_cert *issuer) {
     if (ps->sig_budget <= 0) return 0;
@@ -590,8 +605,8 @@ static int path_from(path_search *ps, const x509_cert *cur, unsigned used, int l
     ps->path[len - 1] = cur;
     for (long i = 0; i < c->ntrust; i++) {   // a path that reaches an anchor must also pass path_policy, else keep searching
         const x509_cert *a = &c->trust[i].cert;
-        if (a->der_len == cur->der_len && memcmp(a->der, cur->der, a->der_len) == 0) { if (path_policy(ps, len, a, 1)) return 1; continue; }
-        if (x509_name_eq(a, cur) && path_sig_ok(ps, cur, a) && path_policy(ps, len, a, 0)) return 1;
+        if (a->der_len == cur->der_len && memcmp(a->der, cur->der, a->der_len) == 0) { if (anchor_usable(ps, a, 0) && path_policy(ps, len, a, 1)) return 1; continue; }
+        if (x509_name_eq(a, cur) && path_sig_ok(ps, cur, a) && anchor_usable(ps, a, 1) && path_policy(ps, len, a, 0)) return 1;
     }
     if (len >= MAX_PATH_CERTS) return 0;
     for (int i = 0; i < ps->n; i++) {
@@ -686,7 +701,7 @@ static int build_client_hello(rkttls *t, int share_mask) {
     else { put16(&m, SUITE_AES128); put16(&m, SUITE_AES256); put16(&m, SUITE_CHACHA); }
     put8(&m, 1); put8(&m, 0);
     size_t E = m.n; put16(&m, 0);
-    if (t->sni) { unsigned a, b, cc, d; int is_ip = sscanf(t->sni, "%u.%u.%u.%u", &a, &b, &cc, &d) == 4;
+    if (t->sni) { uint8_t ip[16]; int is_ip = x509_ip_literal(t->sni, ip) != 0;   // RFC 6066 §3: no IP literals in SNI
         if (!is_ip) { size_t sl = strlen(t->sni); size_t x = ext_begin(&m, EXT_SNI); put16(&m, (unsigned)(sl + 3)); put8(&m, 0); put16(&m, (unsigned)sl); buf_put(&m, t->sni, sl); patch16(&m, x); } }
     { size_t x = ext_begin(&m, EXT_GROUPS); put16(&m, 6); put16(&m, GROUP_X25519MLKEM768); put16(&m, GROUP_X25519); put16(&m, GROUP_P256); patch16(&m, x); }
     { static const unsigned sa[] = { SS_ECDSA_P256, SS_RSA_PSS_SHA256, SS_RSA_PKCS1_SHA256, SS_ECDSA_P384, SS_RSA_PSS_SHA384, SS_RSA_PKCS1_SHA384, SS_ECDSA_P521, SS_RSA_PSS_SHA512, SS_RSA_PKCS1_SHA512 };

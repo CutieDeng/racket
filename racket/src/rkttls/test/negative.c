@@ -115,7 +115,7 @@ static void expect_reject(const char *name, rkttls *t, int peer_fd, int r, const
 }
 
 // ---------------------------------------------------------------- fake server: ClientHello in, ServerHello out
-typedef struct { uint8_t sid[32]; size_t sid_len; int has_psk; uint8_t cookie[64]; size_t cookie_len; uint8_t ks[4096]; size_t ks_len; } chinfo;
+typedef struct { uint8_t sid[32]; size_t sid_len; int has_psk, has_sni; uint8_t cookie[64]; size_t cookie_len; uint8_t ks[4096]; size_t ks_len; } chinfo;
 static int read_client_hello(int fd, chinfo *ci) {
     if (!recv_rec_skip_ccs(fd) || R.type != 22 || R.n < 4 || R.body[0] != 1) return 0;
     const uint8_t *p = R.body + 4; size_t i = 2 + 32;
@@ -126,6 +126,7 @@ static int read_client_hello(int fd, chinfo *ci) {
     while (i + 4 <= end) {
         unsigned et = rd16(p + i), ln = rd16(p + i + 2); i += 4;
         if (et == 41) ci->has_psk = 1;
+        if (et == 0) ci->has_sni = 1;
         if (et == 44 && ln >= 2 && ln - 2 <= sizeof ci->cookie) { ci->cookie_len = ln - 2; memcpy(ci->cookie, p + i + 2, ci->cookie_len); }
         if (et == 51 && ln <= sizeof ci->ks) { memcpy(ci->ks, p + i, ln); ci->ks_len = ln; }
         i += ln;
@@ -444,6 +445,21 @@ out:
     rkttls_ctx_free(sc); rkttls_ctx_free(cc);
 }
 
+// X4: SNI is sent for a DNS name, also one that begins like an IPv4 address, and not for IP literals (RFC 6066 §3)
+static void sni_cases(void) {
+    static const struct { const char *name; int want_sni; } cs[] = {
+        { "1.2.3.4.example.com", 1 }, { "1.2.3.4abc", 1 }, { "1.2.3.4", 0 }, { "::1", 0 }, { "localhost", 1 } };
+    rkttls_ctx *cc = rkttls_ctx_new_client(NULL, 0, NULL);
+    for (size_t i = 0; i < sizeof cs / sizeof cs[0]; i++) {
+        char name[96]; snprintf(name, sizeof name, "X4  SNI for %s: %s", cs[i].name, cs[i].want_sni ? "sent" : "not sent");
+        int fd[2]; pair(fd); rkttls *c = rkttls_new(cc, fd[0], cs[i].name); chinfo ci;
+        if (pump(c, fd[0]) != RKTTLS_WANT_READ || !read_client_hello(fd[1], &ci)) result(name, "no ClientHello", NULL);
+        else result(name, ci.has_sni != cs[i].want_sni ? (ci.has_sni ? "server_name sent" : "server_name missing") : NULL, NULL);
+        rkttls_free(c); close(fd[0]); close(fd[1]);
+    }
+    rkttls_ctx_free(cc);
+}
+
 // #18: the cache key used to be the first 95 bytes of the name
 static void ticket_cache_key_cases(void) {
     char pre95[96], long96[97];
@@ -527,6 +543,19 @@ int main(int argc, char **argv) {
     path_case("R5  leaf certificate for another name", cpath("server.crt"), cpath("server.key"), cpath("ca.crt"), "wrong.example", "hostname mismatch", RKTTLS_E_CERT_HOSTNAME, 42);
     ticket_sni_cases();
     ticket_cache_key_cases();
+    // review fixes X1-X4: trust anchors (rkttls.h: which certificates a trust anchor accepts) and IP literals
+    path_case("X1  trust anchor that is not a CA issued the leaf", ppath("leafByPin.crt"), ppath("leaf.key"), ppath("pinL.crt"), "localhost", "trust anchor is not a CA", RKTTLS_E_CERT_USAGE, 42);
+    path_case("X1  trust anchor whose keyUsage lacks keyCertSign", ppath("leafByKu.crt"), ppath("leaf.key"), ppath("rootKu.crt"), "localhost", "trust anchor keyUsage lacks keyCertSign", RKTTLS_E_CERT_USAGE, 42);
+    path_case("ok  self-issued X.509 v1 root issued the leaf", ppath("leafByV1.crt"), ppath("leaf.key"), ppath("rootV1.crt"), "localhost", NULL, 0, -1);
+    path_case("X2  expired trust anchor above a valid intermediate", ppath("chain-old-anchor.crt"), ppath("leaf.key"), ppath("rootOld.crt"), "localhost", "trust anchor expired", RKTTLS_E_CERT_EXPIRED, 45);
+    path_case("X3  intermediate CA as the only trust anchor", ppath("leaf.crt"), ppath("leaf.key"), ppath("intA.crt"), "localhost", NULL, 0, -1);
+    path_case("X3  pinned server certificate as the only trust anchor", ppath("leaf.crt"), ppath("leaf.key"), ppath("leaf.crt"), "localhost", NULL, 0, -1);
+    path_case("X4  IPv4 SAN against the name 1.2.3.4.example.com", ppath("chain-ip4.crt"), ppath("leaf.key"), ppath("rootA.crt"), "1.2.3.4.example.com", "hostname mismatch", RKTTLS_E_CERT_HOSTNAME, 42);
+    path_case("X4  IPv4 SAN against the name 1.2.3.4abc", ppath("chain-ip4.crt"), ppath("leaf.key"), ppath("rootA.crt"), "1.2.3.4abc", "hostname mismatch", RKTTLS_E_CERT_HOSTNAME, 42);
+    path_case("ok  IPv4 literal against the IPv4 SAN", ppath("chain-ip4.crt"), ppath("leaf.key"), ppath("rootA.crt"), "1.2.3.4", NULL, 0, -1);
+    path_case("ok  IPv6 literal against the IPv6 SAN", ppath("chain-ip6.crt"), ppath("leaf.key"), ppath("rootA.crt"), "::1", NULL, 0, -1);
+    path_case("X4  IPv6 literal against an IPv4 SAN", ppath("chain-ip4.crt"), ppath("leaf.key"), ppath("rootA.crt"), "::1", "hostname mismatch", RKTTLS_E_CERT_HOSTNAME, 42);
+    sni_cases();
 
     rkttls_ctx_free(sc); rkttls_ctx_free(sl); rkttls_ctx_free(cc);
     printf("negative: %d/%d cases ok\n", cases - failures, cases);

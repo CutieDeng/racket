@@ -26,6 +26,7 @@ typedef struct x509_cert {
     int sig_alg;
     const uint8_t *sig; size_t sig_len;
     const uint8_t *san; size_t san_len;           // GeneralNames content (NULL if absent)
+    int version;                                  // 1, 2 or 3
     int is_ca;
     int path_len;                                 // basicConstraints pathLenConstraint, -1 if absent
     int has_ku; unsigned ku;                      // keyUsage present; bit i = RFC 5280 bit i (X509_KU_*)
@@ -38,6 +39,8 @@ enum { X509_KU_DIGITAL_SIGNATURE = 1u << 0, X509_KU_KEY_CERT_SIGN = 1u << 5 };
 int  x509_parse(x509_cert *c, const uint8_t *der, size_t len);
 int  x509_verify_signature(const x509_cert *subject, const x509_cert *issuer);   // 1 valid
 int  x509_hostname_match(const x509_cert *c, const char *host);                  // 1 match
+// the whole of host is an IPv4 or IPv6 literal: its address into out, return 4 or 16; else 0
+int  x509_ip_literal(const char *host, uint8_t out[16]);
 int  x509_time_valid(const x509_cert *c, int64_t now);
 int  x509_name_eq(const x509_cert *a_subject_of, const x509_cert *b_issuer_of); // a.subject == b.issuer
 // 1 when every dNSName and iPAddress in leaf's subjectAltName is allowed by ca's nameConstraints
