@@ -247,13 +247,16 @@ ASM
        (if (eqv? code 0) (file->string out) code))
      (call-with-output-file in
        (lambda (o)
-         (display (string-append ".globl f\nf:\n    ldr x0, =0x1122334455667788\n    ldr w1, =-1\n"
+         (display (string-append ".extern \"a-b\"\n.globl f\nf:\n    ldr x0, =0x1122334455667788\n    ldr w1, =-1\n"
                                  "    ldr x2, =(3*4)\n    ldr x3, =tbl+8\n    ldr x4, =1f\n    adr x5, 1f\n"
+                                 "    ldr x6, =\"a-b\" + 4\n    ldr x7, =-0x8000000000000001\n"
                                  "1:\n    ret\n.data\ntbl:\n    .quad 5, 7\n")
                   o)))
      (define s (run #f))
      (check-pred string? s)
-     (for ([l (in-list '("ldr x0, =1234605616436508552\n" "ldr w1, =-1\n" "ldr x2, =12\n" "ldr x3, =tbl+8\n"))])
+     ;; 评审 3 V-15: 带引号的符号与 Xt 的回绕值 (两者都收)
+     (for ([l (in-list '("ldr x0, =1234605616436508552\n" "ldr w1, =-1\n" "ldr x2, =12\n" "ldr x3, =tbl+8\n"
+                         "ldr x6, =\"a-b\"+4\n" "ldr x7, =-9223372036854775809\n"))])
        (check-true (string-contains? s l) l))
      (define m (regexp-match #px"ldr x4, =(\\S+)\n\\s*adr x5, (\\S+)\n" s))
      (check-not-false m)

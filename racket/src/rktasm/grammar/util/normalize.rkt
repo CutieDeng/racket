@@ -62,6 +62,46 @@
      (match-define (list _ mnemonic operands) (regexp-match #px"^([^\\s]*)(.*)$" body))
      (cons (string-downcase mnemonic) operands)]))
 
+;; 顶层逗号分开的操作数的 (起点 . 终点)
+(define (operand-spans s)
+  (define-values (spans start _)
+    (for/fold ([spans '()] [start 0] [depth 0])
+              ([ch (in-string s)] [i (in-naturals)])
+      (case ch
+        [(#\[ #\{) (values spans start (add1 depth))]
+        [(#\] #\}) (values spans start (max 0 (sub1 depth)))]
+        [(#\,) (if (zero? depth) (values (cons (cons start i) spans) (add1 i) depth) (values spans start depth))]
+        [else (values spans start depth)])))
+  (reverse (cons (cons start (string-length s)) spans)))
+
+;; 内存操作数 [Xn, #z] 里 z 是 0 的另一种写法 (#0x0、#00、#0b0、#(0)、#+0、#-0、#(1-1)) 的操作数号。
+;; MRS 的 [<Xn|SP>{,#0}] (LDXR、LDAR、STLR、LDAPR、LDAXP、STLXRH 一类) 的 #0 是字面量: GNU as 2.42
+;; 只收写成 #0 或 0 的, clang 21 另收 #0x0、#00、#0b0, 带符号与表达式两者都拒。整数换写把它们都写成
+;; #0 而匹配上 (评审 3 V-11: 15 个助记符 × 11 种写法实测, 误收 56 行)。换写完把这些操作数的 #0 写回
+;; #0x0 (restore-memory-zeros): 整数位置 (LDR 的 #<pimm>) 仍按 0 匹配, 字面量 #0 匹配不上
+(define (memory-zero-operands operands)
+  (for/list ([span (in-list (operand-spans operands))]
+             [i (in-naturals)]
+             #:when (let ([m (regexp-match #px"^\\s*\\[\\s*[a-z0-9_.]+\\s*,\\s*(#?\\s*([^\\],]*?))\\s*\\]\\s*$"
+                                           (substring operands (car span) (cdr span)))])
+                      (and m
+                           (not (regexp-match? #px"^#?0$" (cadr m)))
+                           (eqv? (with-handlers ([exn:fail? (lambda (e) #f)])
+                                   (parse-gnu-constant-expression (string-trim (caddr m))))
+                                 0))))
+    i))
+
+(define (restore-memory-zeros marks s)
+  (if (null? marks)
+      s
+      (let ([spans (operand-spans s)])
+        (apply string-append
+               (for/list ([span (in-list spans)] [i (in-naturals)])
+                 (define piece (substring s (car span) (cdr span)))
+                 (string-append
+                  (if (zero? i) "" ",")
+                  (if (memv i marks) (regexp-replace #px"#?0(\\s*\\]\\s*)$" piece "#0x0\\1") piece)))))))
+
 (define (last-operand-start s)
   (for/fold ([depth 0] [start 0] #:result start)
             ([ch (in-string s)] [i (in-naturals)])
@@ -77,10 +117,13 @@
     [(cons mnemonic operands0)
      ;; 虚拟寄存器的名字区分大小写 (w.km 与 x.Km 是两个; 解析器同), 先编号再转小写
      (define operands (string-downcase (rename-virtual-registers operands0 base)))
+     (define zero-marks (memory-zero-operands operands))
      (define-values (mnemonic* operands*)
        (rewrite-assembler-aliases
         mnemonic
-        (rewrite-spelling (rewrite-relocations (rewrite-lanes (rewrite-synonyms (rewrite-expressions (rewrite-integers (rewrite-fp-immediates mnemonic (rewrite-symbol-addends operands))))))))))
+        (restore-memory-zeros
+         zero-marks
+         (rewrite-spelling (rewrite-relocations (rewrite-lanes (rewrite-synonyms (rewrite-expressions (rewrite-integers (rewrite-fp-immediates mnemonic (rewrite-symbol-addends operands)))))))))))
      (string-append (rewrite-condition-suffix mnemonic*)
                     (rewrite-fcm-zero mnemonic* operands*))]))
 

@@ -26,7 +26,8 @@
 ;;        parser/util/integer-literal.rkt)
 ;;   n1   标号取条件、移位、扩展名 (V-24 时发现): clang 在 cbz/tbz/ldr 字面量/CMPBR 的标号位置把
 ;;        移位、扩展名读成移位/扩展 (grammar/util/names.rkt keyword-names-at-labels)
-;; 父提交上 zr 不一致 167 行 (两个汇编器都收、rktasm 拒)、v10 191 行。
+;; 父提交上 zr 不一致 167 行 (误拒 149: 两个汇编器都收、rktasm 拒; 误收 18: casp … [xzr]、ld64b xzr、
+;; stxr wzr, wzr 一类; 评审 3 V-18 在父提交 067bd79adf 上复跑)、v10 191 行。
 
 (require rackunit
          rackunit/text-ui
@@ -115,6 +116,19 @@
 
    (test-case "SYSP 的 <Cm> 按 GNU as 2.42 (评审 2 V-18)"
      (check-equal? (mismatches "v18") '()))
+
+   ;; 评审 3 V-13: <Cm> 原先按字符串比, c07、c007 (两者都收, 都是 7) 被拒
+   (test-case "SYSP 的 <Cn>、<Cm> 写前导零与大写 (评审 3 V-13)"
+     (check-equal? (mismatches "cm0") '()))
+
+   ;; 评审 3 V-11: 整数换写把 [Xn, #0x0] 一类写成 [Xn, #0], 匹配上 LDXR 一类 [<Xn|SP>{,#0}] 的字面量
+   ;; (GNU as 只收 #0 与 0)
+   (test-case "内存操作数里 0 的各种写法 (评审 3 V-11)"
+     (check-equal? (mismatches "mz0") '()))
+
+   ;; 评审 3 V-15: Xt 的下限原先取 -2^63 (clang 收到 -(2^64-1), 按 64 位回绕), 带引号的符号拒
+   (test-case "字面量池的范围边界与带引号的符号 (评审 3 V-15)"
+     (check-equal? (mismatches "pl3") '()))
 
    (test-case "常量表达式与写法细节 (评审 2 V-23)"
      (check-equal? (mismatches "v23") '()))

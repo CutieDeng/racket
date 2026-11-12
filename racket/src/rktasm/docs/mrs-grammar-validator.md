@@ -477,7 +477,7 @@ C 组把"没有 MRS 写法"的行由回退旧实现改为拒（§12），原先�
 - 只认全小写或全大写：寄存器名 sp wsp xzr wzr fp lr ip0 ip1 za zt0 za0–za15（可带 h/v）pn0–pn15；条件（作操作数，csel/ccmp/cset …）；移位/扩展名与 `mul`；DMB/DSB/ISB 的屏障选项；PRFM/PRFUM 的预取操作；BTI 的 `jc`、PSB/TSB 的 `csync`、GCSB 的 `dsync`、STSHH 的 `keep`/`strm`、SHUH 的 `ph`。
 - 不分大小写：系统寄存器、DC/IC/AT/TLBI 操作、MSR 的 PSTATE 字段、SVE 模式（`Vl64`、`Pow2`）、`mul vl` 的 `vl`（`mul Vl` 收、`Mul Vl` 拒）、vgx2/vgx4、`/Z` `/M`、SMSTART/SMSTOP 的 `sm`/`za`、SVE 预取操作（prfb）、RPRFM 操作、重定位名（`:Lo12:`）、元素后缀、助记符与 `b.Eq` 的条件后缀。
 
-校验文本已转小写，按源行查：`:` `=` `@` `.` 之后、`@` `:` 之前、后跟 +/- 的词（重定位的符号、`=Sym`、`Sym@PAGE`、元素后缀、虚拟寄存器 `x.Name` 的名字、`Sym+8`）不查；最后一个操作数是标号（前端判定，MRS 的 `<label>` 只在最后）时不查最后一个操作数。v24 探测 135 行，父提交误收 51 行；`prfm Pldl1keep, Pldl1keep`（标号 Pldl1keep）原先收、现在拒。
+校验文本已转小写，按源行查：`:` `=` `@` `.` 之后、`@` `:` 之前、后跟 +/- 的词（重定位的符号、`=Sym`、`Sym@PAGE`、元素后缀、虚拟寄存器 `x.Name` 的名字、`Sym+8`）不查；最后一个操作数是标号（前端判定，MRS 的 `<label>` 只在最后）时不查最后一个操作数。v24 探测 135 行，父提交误收 50 行（评审 3 S-14 复跑；提交说明写 51，多算了下面这一行）；另有 `prfm Pldl1keep, Pldl1keep`（标号 Pldl1keep，不在 fixture 里）原先收、现在拒。
 
 **V-24 时发现**：标号取条件、移位、扩展名时的错误代码，见 §26。
 
@@ -547,6 +547,8 @@ clang 21 与 GNU as 2.42 都收 `ldr Xt|Wt, =<值>`：汇编器把值放进字�
 
 测试：`validation-oracle.tsv` 的 pool（64 行：语料里的 46 行与探测）与参考一致，父提交上误拒 52 行；`gnu-frontend-test.rkt` 汇编一个用常量、表达式、`=tbl+8`、`=1f` 的函数，查输出与 `=1f`/`adr 1f` 同名，Apple 输出 `=tbl+8` 报错，越界与 `ldrsw`/`ldr s0`/重定位修饰报错。端到端另验：Apple 输出（常量，虚拟寄存器）在本机链接运行结果正确；ELF 输出（常量、`=tbl`、`=tbl+8`、`=1f`）在 aarch64 Linux（docker）上 `gcc -no-pie` 链接运行结果正确。
 
+**评审 3 V-15**：上面的 Xt 范围不对：clang 21 收 [−(2^64−1), 2^64−1]（小于 −2^63 的按 64 位回绕，±2^64 起报 "literal value out of range for directive"），GNU as 2.42 都收（截断并警告）；Wt 的 [−2^31, 2^32−1] 与 clang 一致。带引号的符号（`="a-b"`、`="quoted sym" - 8`）两者都收，原先拒。现在 Xt 下限取 −(2^64−1)，符号可带引号（输出照样带引号）。`validation-oracle.tsv` 的 pl3（18 行，三方实测）与参考一致，父提交上误拒 7 行；`gnu-frontend-test.rkt` 的字面量池用例加 `.extern "a-b"` 与 `ldr x6, ="a-b" + 4`、`ldr x7, =-0x8000000000000001`，查输出 `="a-b"+4` 与 `=-9223372036854775809`（两个汇编器都收）。带引号的标号定义（`"a-b":`）GNU 解析器仍不收（F-17）。
+
 
 ## 33. 分支表缺 BC.cond、CB<cc>、PAuth_LR 返回与 ERET（评审 2 S-7 时发现，2026-11-11）
 
@@ -565,6 +567,8 @@ clang 21 与 GNU as 2.42 都收 `ldr Xt|Wt, =<值>`：汇编器把值放进字�
 SYSP 的 `<Cm>` 是 4 位 CRm 字段。clang 21 与 GNU as 2.47 收 c0–c15，GNU as 2.42 只收 c0–c7（"C0 - C7 expected"）；验收按 clang 21 与 GNU as 2.42，rktasm 原先收 c8–c15。`check.rkt` 在已有的 `<Cn>` 规则（c8、c9）旁加 `<Cm>` 规则，报 "SYSP 的 <Cm> 须为 c0 到 c7 (GNU as 2.42)"。
 
 测试：`validation-oracle.tsv` 的 v18（6 行，三方实测）与参考一致，父提交上误收 3 行。
+
+**评审 3 V-13**：上面的规则按字符串比，`sysp #0, c8, c07, #0, x0, x1` 被拒；两者都收前导零（`c07`、`c007` 都是 7；GNU as 按 C 的进制读，`c08` 报 "comma expected"）。现在 `<Cm>` 按 `c0*[0-7]`（不分大小写）；`<Cn>` 的 c8、c9 与两者一致（`c08` GNU as 拒）。`validation-oracle.tsv` 的 cm0（12 行，三方实测）与参考一致，父提交上误拒 2 行。
 
 ## 35. 符号加常量表达式（评审 3 F-1，2026-11-11）
 
@@ -605,4 +609,12 @@ SYSP 的 `<Cm>` 是 4 位 CRm 字段。clang 21 与 GNU as 2.47 收 c0–c15，G
 **F-19**：§23 的"S 表达式写的测试源都通过 MRS 校验"只对 `raco test` 里的源成立。`lib/avl-forest/avl-forest-sve.d` 写 `(dup z1.D w.key)`、`(lastb w0 p2 z0.D)`：`.D` 元素的 DUP、LASTB 只收 X（GNU as 2.42 报 operand mismatch，clang 同样拒），§23 之后被拒，`test/avl-native/run-test.sh` 第一步失败（它原先靠 sed 把输出里的 w 换成 x）。**修**：源改写成 `x.key`、`x0`，编码不变（GNU as 汇编 `dup z1.d, x9` 为 `05e03921`、`lastb x0, p2, z0.d` 为 `05e1a800`，与原先 sed 之后相同）；两个 `.d` 合起来交 rktasm 通过，输出 clang 21 与 GNU as 2.42 都收。
 
 测试：`gnu-frontend-test.rkt` 的 "S-expression numbers"（三种不是整数或有限小数的立即数、三种不是整数的偏移与移位量报错，`(mov x0 1e3)` 报没有编码匹配且不含 `format`，三条合法写法通过）与 "S-expression labels outside GNU symbol characters"（`(bl math.add-one)` 通过）。父提交上都失败。
+
+## 39. 内存操作数里 0 的其他写法（评审 3 V-11，2026-11-12）
+
+**缺陷**（误收）。MRS 的 `[<Xn|SP>{,#0}]`（LDXR、LDAR、STLR、LDAPR、LDAPRH、LDAXP、STLXRH 一类）里 `#0` 是字面量。整数换写（`rewrite-integers`、`rewrite-expressions`、§31 的 `#0x0 → #0`）把 `#0x0`、`#00`、`#0b0`、`#(0)`、`#+0`、`#-0`、`#(1-1)` 都写成 `#0` 而匹配上。实测（15 个助记符 × 11 种写法，165 行）：这个位置 GNU as 2.42 只收 `#0` 与 `0`；clang 21 另收 `#0x0`、`#00`、`#0b0`，带符号与表达式两者都拒；普通偏移（LDR、LDP、PRFM 的 `#<imm>`）各种写法两者都收。rktasm 误收 56 行。
+
+**修**（`grammar/util/normalize.rkt`）：换写之前记下形如 `[Xn, #z]`、z 不是 `#0`/`0` 而值为 0 的操作数（`memory-zero-operands`），换写之后把它们的 `#0` 写回 `#0x0`（`restore-memory-zeros`）：整数位置仍按 0 匹配，字面量 `#0` 匹配不上。
+
+测试：`validation-oracle.tsv` 的 mz0（165 行，三方实测）与参考一致，父提交上误收 56 行。
 

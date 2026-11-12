@@ -1,5 +1,5 @@
 # 通用寄存器 31 号 (xzr/wzr)、C 组 no-syntax 改拒后的回归行与评审 2 V-7/V-9/V-16/V-19/V-20/V-21/V-23/V-24 、标号取关键字名与整数字面量的探测行: clang 21.1.8 (llvm-mc -filetype=obj) 与 GNU as 2.42 的判定
-# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10; v7: SVE DUP/CPY/MOV 与加减立即数, V-7/V-9; v16: 扩展寄存器形式 lsl 不写量; v24: 名字大小写混写; n1: 标号取条件、移位、扩展名, 标号未定义只看校验; v19: CMPBR 立即数, GNU as 2.42 没有 CMPBR, 2.47 与 clang 一致; v21: ADDPT/SUBPT 的 lsl 量, 判定同 v19; v20: 两个汇编器都收的另一种写法 (SVE 条件别名、beq、SVE 单寄存器不写花括号、fmov z, #0); n2: 0 开头八进制、0b 二进制的整数字面量; v23: 常量表达式与写法细节; pool: LDR 的字面量池 =<值>, V-20; v18: SYSP 的 <Cm>, GNU as 2.42 只收 C0-C7, 2.47 收 C0-C15; f1: 符号加常量表达式, 评审 3 F-1; fp: 浮点常数位置的写法 (FMOV/FDUP/FCPY、SVE <const>、FCM 与 0 比较), 评审 3 V-1/V-4)
+# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10; v7: SVE DUP/CPY/MOV 与加减立即数, V-7/V-9; v16: 扩展寄存器形式 lsl 不写量; v24: 名字大小写混写; n1: 标号取条件、移位、扩展名, 标号未定义只看校验; v19: CMPBR 立即数, GNU as 2.42 没有 CMPBR, 2.47 与 clang 一致; v21: ADDPT/SUBPT 的 lsl 量, 判定同 v19; v20: 两个汇编器都收的另一种写法 (SVE 条件别名、beq、SVE 单寄存器不写花括号、fmov z, #0); n2: 0 开头八进制、0b 二进制的整数字面量; v23: 常量表达式与写法细节; pool: LDR 的字面量池 =<值>, V-20; v18: SYSP 的 <Cm>, GNU as 2.42 只收 C0-C7, 2.47 收 C0-C15; f1: 符号加常量表达式, 评审 3 F-1; fp: 浮点常数位置的写法 (FMOV/FDUP/FCPY、SVE <const>、FCM 与 0 比较), 评审 3 V-1/V-4; cm0: SYSP 的 <Cn>、<Cm> 写前导零与大写, 评审 3 V-13; mz0: 内存操作数 [Xn, #z] 里 0 的各种写法, 评审 3 V-11; pl3: 字面量池的范围边界与带引号的符号, 评审 3 V-15)
 mov xzr, xzr	ok	ok	zr
 adr xzr, 100	ok	ok	zr
 adrp xzr, Symbol	ok	ok	zr
@@ -6435,3 +6435,198 @@ fcvtzs w0, s0, #010	ok	ok	fp
 scvtf s0, w0, #010	ok	ok	fp
 fmov h0, #010	ok	ok	fp
 fdup z0.s, #010	ok	ok	fp
+sysp #0, c8, c07, #0, x0, x1	ok	ok	cm0
+sysp #0, c8, c007, #0, x0, x1	ok	ok	cm0
+sysp #0, c8, C7, #0, x0, x1	ok	ok	cm0
+sysp #0, c8, c08, #0, x0, x1	ok	rej	cm0
+sysp #0, c8, c8, #0, x0, x1	ok	rej	cm0
+sysp #0, C8, c7, #0, x0, x1	ok	ok	cm0
+sysp #0, c08, c7, #0, x0, x1	ok	rej	cm0
+sysp #0, C9, c0, #0, x0, x1	ok	ok	cm0
+sysp #0, c09, c00, #0, x0, x1	ok	rej	cm0
+sysp #0, c10, c0, #0, x0, x1	ok	rej	cm0
+sysp #0, c7, c0, #0, x0, x1	ok	rej	cm0
+sysp #0, c8, c0, #0, x0, x1	ok	ok	cm0
+ldxr x0, [x1]	ok	ok	mz0
+ldxr x0, [x1, #0]	ok	ok	mz0
+ldxr x0, [x1, #0x0]	ok	rej	mz0
+ldxr x0, [x1, #00]	ok	rej	mz0
+ldxr x0, [x1, #(0)]	rej	rej	mz0
+ldxr x0, [x1, #0b0]	ok	rej	mz0
+ldxr x0, [x1, #+0]	rej	rej	mz0
+ldxr x0, [x1, #-0]	rej	rej	mz0
+ldxr x0, [x1, #0x00]	ok	rej	mz0
+ldxr x0, [x1, #(1-1)]	rej	rej	mz0
+ldxr x0, [x1, 0]	ok	ok	mz0
+ldar x0, [x1]	ok	ok	mz0
+ldar x0, [x1, #0]	ok	ok	mz0
+ldar x0, [x1, #0x0]	ok	rej	mz0
+ldar x0, [x1, #00]	ok	rej	mz0
+ldar x0, [x1, #(0)]	rej	rej	mz0
+ldar x0, [x1, #0b0]	ok	rej	mz0
+ldar x0, [x1, #+0]	rej	rej	mz0
+ldar x0, [x1, #-0]	rej	rej	mz0
+ldar x0, [x1, #0x00]	ok	rej	mz0
+ldar x0, [x1, #(1-1)]	rej	rej	mz0
+ldar x0, [x1, 0]	ok	ok	mz0
+stlr x0, [x1]	ok	ok	mz0
+stlr x0, [x1, #0]	ok	ok	mz0
+stlr x0, [x1, #0x0]	ok	rej	mz0
+stlr x0, [x1, #00]	ok	rej	mz0
+stlr x0, [x1, #(0)]	ok	rej	mz0
+stlr x0, [x1, #0b0]	ok	rej	mz0
+stlr x0, [x1, #+0]	ok	rej	mz0
+stlr x0, [x1, #-0]	ok	rej	mz0
+stlr x0, [x1, #0x00]	ok	rej	mz0
+stlr x0, [x1, #(1-1)]	ok	rej	mz0
+stlr x0, [x1, 0]	ok	ok	mz0
+ldaxp x0, x2, [x1]	ok	ok	mz0
+ldaxp x0, x2, [x1, #0]	ok	ok	mz0
+ldaxp x0, x2, [x1, #0x0]	ok	rej	mz0
+ldaxp x0, x2, [x1, #00]	ok	rej	mz0
+ldaxp x0, x2, [x1, #(0)]	rej	rej	mz0
+ldaxp x0, x2, [x1, #0b0]	ok	rej	mz0
+ldaxp x0, x2, [x1, #+0]	rej	rej	mz0
+ldaxp x0, x2, [x1, #-0]	rej	rej	mz0
+ldaxp x0, x2, [x1, #0x00]	ok	rej	mz0
+ldaxp x0, x2, [x1, #(1-1)]	rej	rej	mz0
+ldaxp x0, x2, [x1, 0]	ok	ok	mz0
+ldapr x0, [x1]	ok	ok	mz0
+ldapr x0, [x1, #0]	ok	ok	mz0
+ldapr x0, [x1, #0x0]	ok	rej	mz0
+ldapr x0, [x1, #00]	ok	rej	mz0
+ldapr x0, [x1, #(0)]	rej	rej	mz0
+ldapr x0, [x1, #0b0]	ok	rej	mz0
+ldapr x0, [x1, #+0]	rej	rej	mz0
+ldapr x0, [x1, #-0]	rej	rej	mz0
+ldapr x0, [x1, #0x00]	ok	rej	mz0
+ldapr x0, [x1, #(1-1)]	rej	rej	mz0
+ldapr x0, [x1, 0]	ok	ok	mz0
+ldaprh w0, [x1]	ok	ok	mz0
+ldaprh w0, [x1, #0]	ok	ok	mz0
+ldaprh w0, [x1, #0x0]	ok	rej	mz0
+ldaprh w0, [x1, #00]	ok	rej	mz0
+ldaprh w0, [x1, #(0)]	rej	rej	mz0
+ldaprh w0, [x1, #0b0]	ok	rej	mz0
+ldaprh w0, [x1, #+0]	rej	rej	mz0
+ldaprh w0, [x1, #-0]	rej	rej	mz0
+ldaprh w0, [x1, #0x00]	ok	rej	mz0
+ldaprh w0, [x1, #(1-1)]	rej	rej	mz0
+ldaprh w0, [x1, 0]	ok	ok	mz0
+stlxrh w3, w0, [x1]	ok	ok	mz0
+stlxrh w3, w0, [x1, #0]	ok	ok	mz0
+stlxrh w3, w0, [x1, #0x0]	ok	rej	mz0
+stlxrh w3, w0, [x1, #00]	ok	rej	mz0
+stlxrh w3, w0, [x1, #(0)]	rej	rej	mz0
+stlxrh w3, w0, [x1, #0b0]	ok	rej	mz0
+stlxrh w3, w0, [x1, #+0]	rej	rej	mz0
+stlxrh w3, w0, [x1, #-0]	rej	rej	mz0
+stlxrh w3, w0, [x1, #0x00]	ok	rej	mz0
+stlxrh w3, w0, [x1, #(1-1)]	rej	rej	mz0
+stlxrh w3, w0, [x1, 0]	ok	ok	mz0
+ldr x0, [x1]	ok	ok	mz0
+ldr x0, [x1, #0]	ok	ok	mz0
+ldr x0, [x1, #0x0]	ok	ok	mz0
+ldr x0, [x1, #00]	ok	ok	mz0
+ldr x0, [x1, #(0)]	ok	ok	mz0
+ldr x0, [x1, #0b0]	ok	ok	mz0
+ldr x0, [x1, #+0]	ok	ok	mz0
+ldr x0, [x1, #-0]	ok	ok	mz0
+ldr x0, [x1, #0x00]	ok	ok	mz0
+ldr x0, [x1, #(1-1)]	ok	ok	mz0
+ldr x0, [x1, 0]	ok	ok	mz0
+ldp x0, x2, [x1]	ok	ok	mz0
+ldp x0, x2, [x1, #0]	ok	ok	mz0
+ldp x0, x2, [x1, #0x0]	ok	ok	mz0
+ldp x0, x2, [x1, #00]	ok	ok	mz0
+ldp x0, x2, [x1, #(0)]	ok	ok	mz0
+ldp x0, x2, [x1, #0b0]	ok	ok	mz0
+ldp x0, x2, [x1, #+0]	ok	ok	mz0
+ldp x0, x2, [x1, #-0]	ok	ok	mz0
+ldp x0, x2, [x1, #0x00]	ok	ok	mz0
+ldp x0, x2, [x1, #(1-1)]	ok	ok	mz0
+ldp x0, x2, [x1, 0]	ok	ok	mz0
+prfm pldl1keep, [x1]	ok	ok	mz0
+prfm pldl1keep, [x1, #0]	ok	ok	mz0
+prfm pldl1keep, [x1, #0x0]	ok	ok	mz0
+prfm pldl1keep, [x1, #00]	ok	ok	mz0
+prfm pldl1keep, [x1, #(0)]	ok	ok	mz0
+prfm pldl1keep, [x1, #0b0]	ok	ok	mz0
+prfm pldl1keep, [x1, #+0]	ok	ok	mz0
+prfm pldl1keep, [x1, #-0]	ok	ok	mz0
+prfm pldl1keep, [x1, #0x00]	ok	ok	mz0
+prfm pldl1keep, [x1, #(1-1)]	ok	ok	mz0
+prfm pldl1keep, [x1, 0]	ok	ok	mz0
+ld1 {v0.16b}, [x1]	ok	ok	mz0
+ld1 {v0.16b}, [x1, #0]	rej	rej	mz0
+ld1 {v0.16b}, [x1, #0x0]	rej	rej	mz0
+ld1 {v0.16b}, [x1, #00]	rej	rej	mz0
+ld1 {v0.16b}, [x1, #(0)]	rej	rej	mz0
+ld1 {v0.16b}, [x1, #0b0]	rej	rej	mz0
+ld1 {v0.16b}, [x1, #+0]	rej	rej	mz0
+ld1 {v0.16b}, [x1, #-0]	rej	rej	mz0
+ld1 {v0.16b}, [x1, #0x00]	rej	rej	mz0
+ld1 {v0.16b}, [x1, #(1-1)]	rej	rej	mz0
+ld1 {v0.16b}, [x1, 0]	rej	rej	mz0
+cas x0, x2, [x1]	ok	ok	mz0
+cas x0, x2, [x1, #0]	rej	ok	mz0
+cas x0, x2, [x1, #0x0]	rej	rej	mz0
+cas x0, x2, [x1, #00]	rej	rej	mz0
+cas x0, x2, [x1, #(0)]	rej	rej	mz0
+cas x0, x2, [x1, #0b0]	rej	rej	mz0
+cas x0, x2, [x1, #+0]	rej	rej	mz0
+cas x0, x2, [x1, #-0]	rej	rej	mz0
+cas x0, x2, [x1, #0x00]	rej	rej	mz0
+cas x0, x2, [x1, #(1-1)]	rej	rej	mz0
+cas x0, x2, [x1, 0]	rej	ok	mz0
+ldadd x0, x2, [x1]	ok	ok	mz0
+ldadd x0, x2, [x1, #0]	rej	ok	mz0
+ldadd x0, x2, [x1, #0x0]	rej	rej	mz0
+ldadd x0, x2, [x1, #00]	rej	rej	mz0
+ldadd x0, x2, [x1, #(0)]	rej	rej	mz0
+ldadd x0, x2, [x1, #0b0]	rej	rej	mz0
+ldadd x0, x2, [x1, #+0]	rej	rej	mz0
+ldadd x0, x2, [x1, #-0]	rej	rej	mz0
+ldadd x0, x2, [x1, #0x00]	rej	rej	mz0
+ldadd x0, x2, [x1, #(1-1)]	rej	rej	mz0
+ldadd x0, x2, [x1, 0]	rej	ok	mz0
+ld64b x0, [x1]	ok	ok	mz0
+ld64b x0, [x1, #0]	rej	ok	mz0
+ld64b x0, [x1, #0x0]	rej	rej	mz0
+ld64b x0, [x1, #00]	rej	rej	mz0
+ld64b x0, [x1, #(0)]	rej	rej	mz0
+ld64b x0, [x1, #0b0]	rej	rej	mz0
+ld64b x0, [x1, #+0]	rej	rej	mz0
+ld64b x0, [x1, #-0]	rej	rej	mz0
+ld64b x0, [x1, #0x00]	rej	rej	mz0
+ld64b x0, [x1, #(1-1)]	rej	rej	mz0
+ld64b x0, [x1, 0]	rej	ok	mz0
+ldr z0, [x1]	ok	ok	mz0
+ldr z0, [x1, #0]	rej	ok	mz0
+ldr z0, [x1, #0x0]	rej	ok	mz0
+ldr z0, [x1, #00]	rej	ok	mz0
+ldr z0, [x1, #(0)]	rej	ok	mz0
+ldr z0, [x1, #0b0]	rej	ok	mz0
+ldr z0, [x1, #+0]	rej	ok	mz0
+ldr z0, [x1, #-0]	rej	ok	mz0
+ldr z0, [x1, #0x00]	rej	ok	mz0
+ldr z0, [x1, #(1-1)]	rej	ok	mz0
+ldr z0, [x1, 0]	rej	ok	mz0
+ldr x0, =-0x8000000000000000	ok	ok	pl3
+ldr x0, =-0x8000000000000001	ok	ok	pl3
+ldr x0, =-0xffffffffffffffff	ok	ok	pl3
+ldr x0, =-0x10000000000000000	rej	ok	pl3
+ldr x0, =0xffffffffffffffff	ok	ok	pl3
+ldr x0, =0x10000000000000000	rej	ok	pl3
+ldr w0, =-0x80000000	ok	ok	pl3
+ldr w0, =-0x80000001	rej	ok	pl3
+ldr w0, =-0xffffffff	rej	ok	pl3
+ldr w0, =-0x100000000	rej	ok	pl3
+ldr w0, =0xffffffff	ok	ok	pl3
+ldr w0, =0x100000000	rej	ok	pl3
+ldr x0, ="quoted sym"	ok	ok	pl3
+ldr x0, ="a-b"	ok	ok	pl3
+ldr x0, ="a-b"+4	ok	ok	pl3
+ldr x0, ="a-b" - 8	ok	ok	pl3
+ldr w0, ="x y"	ok	ok	pl3
+ldr x0, =foo	ok	ok	pl3
