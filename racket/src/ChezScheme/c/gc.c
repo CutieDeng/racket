@@ -1084,8 +1084,24 @@ static void sweep_in_old(thread_gc *tgc, ptr p) {
 
 static void sweep_dirty_object_if_space_new(thread_gc *tgc, ptr p) {
   seginfo *si = SegInfo(ptr_get_segment(p));
-  if (si->space == space_new)
+  if (si->space == space_new) {
+#ifdef ENABLE_REGION_GC
+    if (tgc->region_gc) {
+      /* A region-local collection moves objects of older generations,
+         which an immutable field can refer to, and `sweep_dirty_object`
+         skips those fields (a closure's variables, for example), so the
+         object is swept in full. Its card is never scanned (`space_new`),
+         so a reference to another region is remembered by object. */
+      SET_SWEEP_REGION(SWEEP_REGION_OF(si->region, si->space));
+      SET_SWEEP_OBJECT(p);
+      sweep(tgc, p, si->generation);
+      SET_SWEEP_OBJECT((ptr)0);
+      SET_SWEEP_REGION(REGION_ROOT);
+      return;
+    }
+#endif
     (void)sweep_dirty_object(tgc, p, 0);
+  }
 }
 
 static ptr copy_stack(thread_gc *tgc, ptr old, iptr *length, iptr clength) {

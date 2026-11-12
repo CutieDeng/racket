@@ -264,11 +264,12 @@
 ;; Host closures in an older generation that refer to a region's
 ;; objects through all of their free variables, and a region-local
 ;; collection that moves the objects: every variable refers to the
-;; moved object afterward, also when the closures' segments were marked
-;; in place by a major collection (a locked closure in each segment
-;; makes it so)
+;; moved object afterward, when the closures' segments were marked in
+;; place by a major collection (a locked closure in each segment makes
+;; it so), and when the closures are locked themselves (locked young
+;; objects stay where they were allocated)
 
-(for ([locked '(one-per-segment)])
+(for ([locked '(one-per-segment all)])
   (define collect-region (vm-eval '($primitive $collect-region)))
   (define allocation-region (vm-eval '(foreign-procedure "(cs)allocation_region" () unsigned-32)))
   (define lock (vm-eval 'lock-object))
