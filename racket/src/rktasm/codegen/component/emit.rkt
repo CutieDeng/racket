@@ -44,6 +44,8 @@
   emit-operand        ; ast-node → string
   emit-instruction    ; ast-ins → string
   emit-directive      ; ast-directive → string
+  current-data-label-owners  ; 模块级数据里引用的函数局部标号 -> 函数 (评审 3 F-10)
+  data-label-owners
 
   ;; 函数输出
   emit-function       ; asm-function → string

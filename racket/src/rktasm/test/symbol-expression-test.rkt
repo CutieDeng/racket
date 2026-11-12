@@ -194,6 +194,22 @@
      (check-pred string? data-ref)
      (check-true (regexp-match? #px"adrp x0, (__asmp_n1_0)\n\\s*ldr x0, \\[x0, :lo12:__asmp_n1_0\\]" data-ref) data-ref)
      (check-true (clang-accepts? data-ref))
+     ;; 评审 3 F-10: 模块级数据 .quad L1, L2 / .quad 1b, 2b 引用函数里的标号 (br 跳转表); 原先这些块
+     ;; 被删, 数据原样写 L1 (函数里输出 Lf$L1), 链接报 undefined reference
+     (for ([labels (in-list '(("L1" "L2") ("1" "2")))])
+       (define-values (d1 d2) (apply values labels))
+       (define ref (lambda (d) (if (equal? d "1") "1b" (if (equal? d "2") "2b" d))))
+       (define table (assemble-text (string-append ".text\n.globl f\nf:\n  adrp x1, jt\n  add x1, x1, :lo12:jt\n"
+                                                   "  ldr x1, [x1, x0, lsl #3]\n  br x1\n"
+                                                   d1 ":\n  mov x0, #11\n  ret\n" d2 ":\n  mov x0, #22\n  ret\n"
+                                                   ".section .rodata\n.p2align 3\njt:\n  .quad " (ref d1) ", " (ref d2) "\n")))
+       (check-pred string? table)
+       (define m (regexp-match #px"\\.8byte (\\S+), (\\S+)" table))
+       (check-not-false m table)
+       (when m
+         (for ([n (in-list (cdr m))])
+           (check-true (regexp-match? (pregexp (string-append "(?m:^" (regexp-quote n) ":)")) table) n)))
+       (check-true (clang-accepts? table)))
      ;; F-15: 寄存器列表的元素后缀大小写须一致 (clang 拒 "mismatched register size suffix")
      (check-regexp-match #rx"大小写不一致" (err "  ld2 {v0.S, V1.s}[1], [x0]")))
 

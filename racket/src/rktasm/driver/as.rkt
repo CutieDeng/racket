@@ -1051,8 +1051,11 @@
                              "\n"
                              function-asm)
               function-asm)))
+      ;; 数据里引用的函数局部标号写成函数里的输出名 (评审 3 F-10)
       (define module-section
-        (format-module-items module-items))
+        (parameterize ([current-data-label-owners
+                        (data-label-owners (map pipeline-result-function results*) module-items)])
+          (format-module-items module-items)))
       ;; string-join 只在元素之间放分隔符, 末元素 (.subsections_via_symbols 等)
       ;; 无尾随换行 -> 拼进 C 的 #if/#endif 时会粘成 ".subsections_via_symbols#endif"
       ;; 令汇编器/编译器报 "unterminated conditional directive"。补一个尾随换行,

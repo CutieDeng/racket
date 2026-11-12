@@ -793,11 +793,36 @@
   (or (apple-relocation-suffix reloc)
       (error 'emit "Mach-O 没有 :~a: 的对应重定位 (只有 ELF 有); 这一行只能输出 GNU/ELF 写法" reloc)))
 
+;; 模块级数据 (函数外的段、函数中途提出来的表) 里引用的函数局部标号 -> 所在函数; 两个函数都有
+;; 这个标号时为 'ambiguous (emit-module/port* 设)。评审 3 F-10: .quad L1 引用函数里的 L1:,
+;; 原先原样写 L1, 而函数里的标号输出成 Lf$L1, 链接报 undefined reference
+(define current-data-label-owners (make-parameter (hash)))
+
+;; 输出的函数 fns 里被取地址的局部标号 (control-flow.rkt 记在 'address-taken-labels) -> 所在函数;
+;; 模块级自己定义的标号不算。输出模块级数据时设成 current-data-label-owners
+(define (data-label-owners fns module-items)
+  (define module-labels
+    (for/set ([item (in-list module-items)]
+              #:when (and (ast-directive? item) (eq? (ast-directive-kind item) 'label)))
+      (ast-directive-name item)))
+  (for*/fold ([h (hash)])
+             ([fn (in-list fns)]
+              [n (in-list (fn-get-info fn 'address-taken-labels '()))]
+              #:unless (set-member? module-labels n))
+    (hash-set h n (if (hash-ref h n #f) 'ambiguous fn))))
+
 (define (emit-data-value/port value port)
   (cond
     [(integer? value) (port-display port value)]
     [(string? value) (write value port)]
-    [(ast-label? value) (emit-operand/port value port)]
+    [(ast-label? value)
+     (define owner (and (not (current-function-name))
+                        (hash-ref (current-data-label-owners) (ast-label-name value) #f)))
+     (cond
+       [(eq? owner 'ambiguous)
+        (error 'emit "数据引用的标号 ~a 在两个函数里都有定义, 定不下是哪一个" (ast-label-name value))]
+       [owner (call-with-function-label-context owner (lambda () (emit-operand/port value port)))]
+       [else (emit-operand/port value port)])]
     [else (port-display port value)]))
 
 (define (emit-data-values/port values port)
@@ -884,8 +909,10 @@
   (define canonical-name (hash-ref label-aliases name name))
   ;; 输出基础标签名
   (cond
-    ;; 被合并的标签 -> 输出函数名
-    [(set-member? (merged-labels) canonical-name)
+    ;; 被合并的标签 -> 输出函数名; 函数名本身 (普通标号写法 .globl g / g: 的函数体里 bl g、
+    ;; adr x0, g、=g) 同样是函数符号 (评审 3 V-2: 原先当局部标号写成 Lg$g, 而 Lg$g: 从不输出)
+    [(or (set-member? (merged-labels) canonical-name)
+         (and fn-name (or (eq? name fn-name) (eq? canonical-name fn-name))))
      (define prefix (emit-config-label-prefix (current-emit-config)))
      (emit-asm-symbol/port fn-name port prefix)]
     ;; 函数内的局部标签
@@ -1272,7 +1299,9 @@
          emit-module/port
          emit-module/port*
          emit-module
-         emit-to-port)
+         emit-to-port
+         current-data-label-owners
+         data-label-owners)
 
 (define (debug-reg-id->name r)
   (define prefix
@@ -1492,14 +1521,13 @@
       (call-with-fresh-debug-file-state
        (lambda () (emit-function/port* fn port)))))
 
-(define (emit-function/port* fn port)
+;; 函数的标号上下文: 局部标号集合、标号到所在块的主标号的别名、并进函数名的入口标号、局部标号到
+;; 唯一输出名的映射。输出函数体时设成当前上下文; 数据里引用函数的局部标号时同样用它
+;; (call-with-function-label-context), 两处写出同一个名字
+(define (function-label-context fn)
   (define config (current-emit-config))
-  (define prefix (emit-config-label-prefix config))
   (define fn-name (asm-function-name fn))
   (define merge-labels? (emit-config-merge-colocated-labels? config))
-  (define debug-low-label (asm-symbol-token fn-name prefix))
-  (define debug-high-label (debug-function-end-label fn-name))
-  (debug-register-function!/port fn debug-low-label debug-high-label port)
 
   ;; 收集函数内的所有局部标签
   (define local-labels
@@ -1539,6 +1567,32 @@
             sanitized))
       (values (hash-set ids label unique-name)
               (set-add used-names unique-name))))
+  (values local-labels label-aliases labels-to-merge label-id-map))
+
+(define (call-with-function-label-context fn thunk)
+  (define-values (local-labels label-aliases labels-to-merge label-id-map) (function-label-context fn))
+  (parameterize ([current-function-name (asm-function-name fn)]
+                 [current-function-labels local-labels]
+                 [current-function-label-aliases label-aliases]
+                 [merged-labels labels-to-merge]
+                 [local-label-ids label-id-map])
+    (thunk)))
+
+(define (emit-function/port* fn port)
+  (define config (current-emit-config))
+  (define prefix (emit-config-label-prefix config))
+  (define fn-name (asm-function-name fn))
+  (define merge-labels? (emit-config-merge-colocated-labels? config))
+  (define debug-low-label (asm-symbol-token fn-name prefix))
+  (define debug-high-label (debug-function-end-label fn-name))
+  (debug-register-function!/port fn debug-low-label debug-high-label port)
+
+  (define entry-id (asm-function-entry fn))
+  (define-values (local-labels label-aliases labels-to-merge label-id-map)
+    (function-label-context fn))
+  ;; 有间接跳转又有取地址的块: 按源码顺序输出全部块, 不删末尾到下一块的 b (control-flow.rkt;
+  ;; 评审 3 U-2: 分支表 Ltab: b Lc0; b Lc1 按 Ltab + 4k 取到, 原先各项按控制流重排或删掉)
+  (define layout? (fn-get-info fn 'layout-preserving #f))
 
   ;; 设置当前函数上下文
   (parameterize ([current-function-name fn-name]
@@ -1604,7 +1658,8 @@
                   (target-info-value target)))))
 
     (define (skip-terminal-branch? block succs)
-      (and (= (length succs) 1)
+      (and (not layout?)
+           (= (length succs) 1)
            (not (hash-has-key? visited (bb-id-val (car succs))))
            (let* ([instructions (basic-block-instructions block)]
                   [n (pvector-length instructions)])
@@ -1659,12 +1714,13 @@
          port)
         (port-newline port)))
 
-    ;; BFS 遍历基本块
-    (define (emit-block bb-id)
-      (unless (hash-has-key? visited (bb-id-val bb-id))
-        (hash-set! visited (bb-id-val bb-id) #t)
-        (define block (fn-get-block fn (bb-id-val bb-id)))
-        (when block
+    ;; 一个块的标号与指令 (后继另行处理); 返回块与后继, 块不存在时 #f
+    (define (emit-block-body bb-id)
+      (hash-set! visited (bb-id-val bb-id) #t)
+      (define block (fn-get-block fn (bb-id-val bb-id)))
+      (cond
+        [(not block) (values #f '())]
+        [else
           (define succs (fn-successors fn bb-id))
           (define skip-last-branch? (skip-terminal-branch? block succs))
           ;; 标签
@@ -1696,7 +1752,13 @@
               [(ast-directive? ins)
                (when (emit-directive/port ins port)
                  (port-newline port))]))
+          (values block succs)]))
 
+    ;; 按控制流 (深度优先, 落空的后继先) 输出
+    (define (emit-block bb-id)
+      (unless (hash-has-key? visited (bb-id-val bb-id))
+        (define-values (block succs) (emit-block-body bb-id))
+        (when block
           (define fallthrough (implicit-fallthrough block succs))
           (when (and fallthrough
                      (hash-has-key? visited (bb-id-val fallthrough)))
@@ -1706,24 +1768,41 @@
           (for ([succ (in-list (ordered-successors block succs))])
             (emit-block succ)))))
 
-    ;; 只有非空函数才输出基本块
-    (when entry-id
-      (emit-block entry-id))
-    ;; 控制流到不了、但标号被指令引用的块 (adrp/add :lo12:/adr/ldr 字面量取地址, 或别的
-    ;; 块里的分支) 也输出, 按块号 (源码顺序); 原先只输出从入口可达的块, 引用它们的指令
-    ;; 指向不存在的标号 (评审 2 期间发现: adrp x0, 1f 而 1: 被 b 1f+4 跳过)
-    (define referenced-ids
-      (sort (remove-duplicates
-             (for*/list ([kv (in-intmap-pairs (asm-function-blocks fn))]
-                         [ins (in-pvector (basic-block-instructions (cdr kv)))]
-                         #:when (ast-ins? ins)
-                         [l (in-list (instruction-label-operands ins))]
-                         [id (in-value (fn-get-id fn (ast-label-name l)))]
-                         #:when id)
-               (bb-id-val id)))
-            <))
-    (for ([k (in-list referenced-ids)])
-      (emit-block (bb-id k)))
+    (cond
+      [(not entry-id) (void)]   ; 只有非空函数才输出基本块
+      [layout?
+       ;; 按块号 (源码顺序) 输出全部块, 入口在前; 落空的后继不是下一块时补一条 b
+       (define ids
+         (let ([all (sort (for/list ([kv (in-intmap-pairs (asm-function-blocks fn))]) (car kv)) <)])
+           (cons (bb-id-val entry-id) (remove (bb-id-val entry-id) all))))
+       (for ([k (in-list ids)] [next (in-sequences (in-list (cdr ids)) (in-value #f))])
+         (define-values (block succs) (emit-block-body (bb-id k)))
+         (define fallthrough (and block (implicit-fallthrough block succs)))
+         (when (and fallthrough (not (eqv? (bb-id-val fallthrough) next)))
+           (emit-synthetic-branch-to fallthrough)))]
+      [else
+       (emit-block entry-id)
+       ;; 控制流到不了、但标号被指令或数据引用的块 (adrp/add :lo12:/adr/ldr 字面量取地址、
+       ;; 别的块里的分支、.quad L1) 也输出, 按块号 (源码顺序); 原先只输出从入口可达的块, 引用
+       ;; 它们的指令指向不存在的标号 (评审 2 期间发现: adrp x0, 1f 而 1: 被 b 1f+4 跳过); 数据
+       ;; 引用的原先不算 (评审 3 F-10)
+       (define referenced-ids
+         (sort (remove-duplicates
+                (append
+                 (for*/list ([kv (in-intmap-pairs (asm-function-blocks fn))]
+                             [ins (in-pvector (basic-block-instructions (cdr kv)))]
+                             #:when (ast-ins? ins)
+                             [l (in-list (instruction-label-operands ins))]
+                             [id (in-value (fn-get-id fn (ast-label-name l)))]
+                             #:when id)
+                   (bb-id-val id))
+                 (for*/list ([n (in-list (fn-get-info fn 'address-taken-labels '()))]
+                             [id (in-value (fn-get-id fn n))]
+                             #:when id)
+                   (bb-id-val id))))
+               <))
+       (for ([k (in-list referenced-ids)])
+         (emit-block (bb-id k)))])
 
     ;; Apple: 字面量池 (ldr x0, =imm) 放在本函数之后、下一个符号之前 (.ltorg), 归本函数的
     ;; atom。不写时汇编器把池放在段尾, 有 .subsections_via_symbols 时归最后一个函数的 atom,
@@ -1792,7 +1871,14 @@
       (port-newline port)))
 
   (emit-debug-text-end/port port)
-  (emit-module-items/port (cfg-get-info cfg 'module-items '()) port)
+  (define module-items (cfg-get-info cfg 'module-items '()))
+  (parameterize ([current-data-label-owners
+                  (data-label-owners (for*/list ([i (in-range (cfg-function-count cfg))]
+                                                 [fn (in-value (cfg-get-function cfg i))]
+                                                 #:when (and fn (not (fn-get-info fn 'inline-only #f))))
+                                       fn)
+                                     module-items)])
+    (emit-module-items/port module-items port))
   (emit-debug-dwarf-footer/port port)
   (when (eq? (emit-config-syntax config) 'apple)
     (port-write-string port ".subsections_via_symbols")

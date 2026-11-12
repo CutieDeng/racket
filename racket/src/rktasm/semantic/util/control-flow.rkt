@@ -600,14 +600,17 @@
   (define initial-builder
     (builder (cfg-empty source) #f #f (hash) '() 0 #f))
 
+  ;; 最后一个函数也在 parameterize 之内收尾 (它的取地址标号要看全部数据)
   (define final-builder
-    (for/fold ([b initial-builder])
-              ([item (in-list items)]
-               #:when (or (ast-ins? item) (ast-directive? item)))
-      (process-item b item)))
+    (parameterize ([current-data-label-names (data-label-names items)])
+      (finalize-current-function
+       (for/fold ([b initial-builder])
+                 ([item (in-list items)]
+                  #:when (or (ast-ins? item) (ast-directive? item)))
+         (process-item b item)))))
 
   (drop-function-global-module-items
-   (builder-cfg (finalize-current-function final-builder))))
+   (builder-cfg final-builder)))
 
 (define (process-item b item)
   (match item
@@ -712,6 +715,55 @@
 
      (builder new-cfg #f #f (hash) '() next-bb-id #f)]))
 
+;; ------------------------------------------------------------
+;; 取地址的代码标号与间接跳转 (评审 3 U-2、F-10)
+;; ------------------------------------------------------------
+;; 函数里的标号被数据 (.quad L1、函数中途的表) 或非分支指令 (adr、adrp、add :lo12:、LDR 字面量、
+;; =L) 引用时, 它的地址可能被拿去间接跳转 (br)。原先 br 没有后继: 跳转表的块不可达, 只在那里用
+;; 的值在 br 之前被当成死值 (x.v 与 x.t 分到同一个寄存器); 输出时这些块被删, 表的布局变了,
+;; 数据引用的标号未定义 (评审 3 U-2: 本机运行 r0=4329964833, 应 1001; F-10: 链接报 undefined
+;; reference to L1)。现在:
+;;   - 间接跳转的后继 = 取地址的块, 加上每个取地址的块之后紧接的只有一条直接 b 的块 (分支表
+;;     Ltab: b Lc0; b Lc1 的各项按 Ltab + 4k 取到);
+;;   - 有间接跳转又有取地址的块的函数按源码顺序输出全部块, 不删末尾到下一块的 b
+;;     (fn info 'layout-preserving, emit.rkt);
+;;   - 取地址的块照常输出, 数据里的引用写成函数的局部标号 (fn info 'address-taken-labels)。
+;; 间接跳转到块中间 (adr 加算出的偏移不落在块首) 不在模型里。
+
+;; 全部数据指示 (.byte/.hword/.word/.quad/.octa) 引用的标号名
+(define current-data-label-names (make-parameter (set)))
+
+(define (data-label-names items)
+  (for*/set ([item (in-list items)]
+             #:when (and (ast-directive? item)
+                         (memq (ast-directive-kind item) '(byte byte2 byte4 byte8 byte16 byte32)))
+             [v (in-list (ast-directive-args item))]
+             #:when (ast-label? v))
+    (ast-label-name v)))
+
+;; 指令操作数里的标号 (含内存操作数的偏移与字面量池 =L)
+(define (instruction-label-refs ins)
+  (for*/list ([op (in-list (ast-ins-operands ins))]
+              [l (in-value (cond [(ast-label? op) op]
+                                 [(and (ast-mem? op) (ast-label? (ast-mem-offset op))) (ast-mem-offset op)]
+                                 [(and (ast-pool? op) (ast-label? (ast-pool-value op))) (ast-pool-value op)]
+                                 [else #f]))]
+              #:when l)
+    (ast-label-name l)))
+
+;; 取地址的标号: 本函数定义的、被数据或非分支指令引用的 (函数名除外: 它是函数符号)
+(define (address-taken-labels fn-name instructions label->id)
+  (define from-instructions
+    (for*/set ([ins (in-pvector instructions)]
+               #:when (and (ast-ins? ins) (not (branch-instruction? ins)))
+               [n (in-list (instruction-label-refs ins))])
+      n))
+  (sort (for/list ([n (in-hash-keys label->id)]
+                   #:unless (eq? n fn-name)
+                   #:when (or (set-member? (current-data-label-names) n) (set-member? from-instructions n)))
+          n)
+        symbol<?))
+
 ;; 构建单个函数
 (define (build-single-function fn-id fn-name items start-bb-id)
   (define-values (instructions label-positions max-internal-align)
@@ -743,14 +795,20 @@
      (define-values (g blocks id->label label->id vid->bbid bbid->vid entry next-bb)
        (create-blocks-with-graph instructions label-positions block-starts start-bb-id))
 
+     (define taken (address-taken-labels fn-name instructions label->id))
+     (define taken-bbids (for/list ([n (in-list taken)]) (bb-id-val (hash-ref label->id n))))
      (define g-connected
-       (connect-edges g instructions block-starts bbid->vid label->id))
+       (connect-edges g instructions block-starts bbid->vid label->id taken-bbids))
+     (define indirect?
+       (for/or ([ins (in-pvector instructions)]) (and (ast-ins? ins) (indirect-jump? ins))))
 
      (values
       (asm-function fn-id fn-name entry g-connected blocks
                     id->label label->id vid->bbid bbid->vid
                     fn-debug-empty
-                    base-info)
+                    (hash-set* base-info
+                               'address-taken-labels taken
+                               'layout-preserving (and indirect? (pair? taken))))
       next-bb)]))
 
 (define (collect-instructions-and-labels items)
@@ -878,9 +936,32 @@
     (values g* new-blocks new-id->label new-label->id
             new-vid->bbid new-bbid->vid new-entry (add1 next-bb))))
 
-;; 连接边
-(define (connect-edges g instructions block-starts bbid->vid label->id)
+;; 连接边。taken-bbids: 取地址的块 (address-taken-labels), 间接跳转的后继由它们定
+(define (connect-edges g instructions block-starts bbid->vid label->id [taken-bbids '()])
   (define base-bbid (car (intmap-min-entry bbid->vid)))
+  (define n-blocks (length block-starts))
+  (define (block-range i)
+    (values (list-ref block-starts i)
+            (if (< i (sub1 n-blocks)) (list-ref block-starts (add1 i)) (pvector-length instructions))))
+  ;; 只有一条直接 b 的块 (分支表的一项)
+  (define (table-entry? i)
+    (define-values (start end) (block-range i))
+    (and (= (- end start) 1)
+         (let ([ins (pvector-ref instructions start)])
+           (and (ast-ins? ins) (unconditional-branch? ins) (not (indirect-jump? ins))
+                (not (call-instruction? ins)) (not (return-instruction? ins))))))
+  ;; 间接跳转的后继: 取地址的块, 及其后紧接的分支表项
+  (define indirect-successors
+    (remove-duplicates
+     (for*/list ([b (in-list taken-bbids)]
+                 [k (in-list (let loop ([i (- b base-bbid)] [acc '()])
+                               (define acc* (cons i acc))
+                               (if (and (< (add1 i) n-blocks) (table-entry? i))
+                                   (loop (add1 i) acc*)
+                                   (reverse acc*))))]
+                 [vid (in-value (intmap-ref bbid->vid (+ base-bbid k) #f))]
+                 #:when vid)
+       vid)))
 
   (for/fold ([current-g g])
             ([start (in-list block-starts)]
@@ -900,6 +981,9 @@
        (define successors
          (cond
            [(return-instruction? last-ins) '()]
+
+           ;; 间接跳转 (br x.t): 取地址的块 (评审 3 U-2); 没有取地址的块时是跳出本函数
+           [(indirect-jump? last-ins) indirect-successors]
 
            ;; 调用指令 (bl, blr): 对于函数内 CFG，只考虑 fall-through
            ;; 调用返回后继续执行下一条指令

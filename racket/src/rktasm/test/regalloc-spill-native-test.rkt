@@ -267,6 +267,33 @@ int main(void){ uint64_t r = 0; mf(&r, 0, 100, 1000); printf("r=%llu\n", (unsign
 C
   )
 
+;; 评审 3 U-2: 函数内的分支表 (adr Ltab; add; br)。原先 br 没有后继, 只在表的分支块里用的 x.v
+;; 在 br 之前被当成死值, 与表基址 x.t 分到同一个寄存器; 表项 b Lc0、b Lc1 输出时被删
+(define jump-table-source
+  ".asmp.function f export\nf:\n  ldr x.v, [x1]\n  adr x.t, Ltab\n  add x.t, x.t, x2, lsl #2\n  br x.t\nLtab:\n  b Lc0\n  b Lc1\nLc0:\n  add x0, x.v, #1\n  ret\nLc1:\n  add x0, x.v, #2\n  ret\n.asmp.end_function\n")
+
+(define jump-table-harness #<<C
+#include <stdio.h>
+#include <stdint.h>
+extern uint64_t f(uint64_t a, uint64_t *p, uint64_t idx);
+int main(void){ uint64_t v = 1000; uint64_t r0 = f(0, &v, 0), r1 = f(0, &v, 1);
+  printf("r0=%llu r1=%llu\n", (unsigned long long)r0, (unsigned long long)r1); return !(r0 == 1001 && r1 == 1002); }
+
+C
+  )
+
+;; 评审 3 V-2: 普通标号写法 (.globl fact / fact:) 的递归 bl fact 原先写成 bl Lfact$fact (从不输出)
+(define self-call-source
+  ".text\n.globl fact\nfact:\n    .asmp.save x19, x30\n    mov x19, x0\n    cmp x0, #1\n    b.ls 1f\n    sub x0, x0, #1\n    bl fact\n    mul x0, x0, x19\n    b 2f\n1:\n    mov x0, #1\n2:\n    .asmp.restore x19, x30\n    ret\n")
+
+(define self-call-harness #<<C
+#include <stdio.h>
+long fact(long);
+int main(void){ long r = fact(5); printf("fact(5)=%ld\n", r); return r != 120; }
+
+C
+  )
+
 ;; aapcs64 包装: 被包的函数 (另一个 ABI) 可以改 x19-x28, 包装按 save 保存
 (define (wrapper callee save)
   (format ".asmp.function gf abi=aapcs64 export\ngf:\n  .save ~a\n  mov fp, sp\n  bl ~a\n  .restore ~a\n  ret\n.asmp.end_function\n"
@@ -837,6 +864,8 @@ C
     (list "重物化: 被调方写同一地址" (remat-dep-source 'callee) remat-dep-harness)
     (list "禁用且要保住的寄存器由 .save all 存 (wideargs、omul)" banned-kept-source banned-kept-harness)
     (list "中途的 .save/.restore, 建帧前 sub sp 1024" (mid-save-far-source 1 1024) mid-save-far-harness)
+    (list "函数内的分支表 (br 的后继)" jump-table-source jump-table-harness)
+    (list "普通标号写法的函数递归调用自己" self-call-source self-call-harness)
     ;; 评审 3 R-8: 契约保 x16/x17 时溢出禁用它们并移出有效 ABI 的 preserved, .save all 原先
     ;; 不存, 溢出代码照写
     (list "契约保 x16/x17 的 GPR 溢出 n=32 (p16)" (gpr-source 32 #:abi "p16") (keep16-harness 32))
