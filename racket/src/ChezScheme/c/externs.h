@@ -155,6 +155,7 @@ extern void S_remsets_filter(IBOOL (*keep_card)(uptr card), IBOOL (*keep_object)
 extern void S_remset_release(U32 r, U32 heir);
 extern void S_remset_pend_cards(uptr seg, U64 cards);
 extern void S_remset_pend_object(ptr p);
+extern void S_remset_note_split(ptr k, ptr n);
 extern void S_remset_take_pending(uptr **segs, U64 **cards, uptr *nsegs, ptr **objs, uptr *nobjs);
 extern uptr S_region_remset_cards(U32 r);
 extern uptr S_region_remset_objects(U32 r);

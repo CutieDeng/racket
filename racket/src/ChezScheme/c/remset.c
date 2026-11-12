@@ -44,7 +44,7 @@
 
    This file owns `S_G.remsets`, `S_G.remsets_valid`, the pending
    entries, and the `remset_pending` bit. Called while collecting, by
-   one thread. */
+   one thread, except for `S_remset_note_split`. */
 
 static region_remset *get_remset(U32 r) {
   region_remset *rs;
@@ -350,6 +350,25 @@ void S_remset_pend_cards(uptr seg, U64 cards) {
 
 void S_remset_pend_object(ptr p) {
   add_object(&S_G.remsets_pending, p);
+}
+
+/* `split` in "schsig.c" makes continuation `n` directly in the older
+   generation of continuation `k`, which then links to it, and no
+   collection sweeps either of them until that generation is collected;
+   `n`'s stack can be in another region than `n` (a thread's stack
+   segment can be allocated while another region's thread runs), and so
+   can `n` than `k`, so both are noted the way a collection notes an
+   object that it sweeps. Called outside collections, so it takes the
+   allocation mutex. Nothing is noted while no region exists or the sets
+   are not kept: the collectors then do not keep the noted objects up to
+   date, and the collection that makes the sets valid again sweeps
+   everything. */
+void S_remset_note_split(ptr k, ptr n) {
+  if (!S_G.remsets_valid || !S_regions_exist()) return;
+  alloc_mutex_acquire();
+  add_object(&S_G.remsets_pending, k);
+  add_object(&S_G.remsets_pending, n);
+  alloc_mutex_release();
 }
 
 /* Takes out the pending entries, as roots of a region-local collection,
