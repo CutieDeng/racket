@@ -16,6 +16,7 @@
          "abi.rkt"
          "abi-infer.rkt"
          "call-clobbers.rkt"
+         (only-in "callee-saved.rkt" temp-excluded-preserved)
          "liveness.rkt"
          "sve-spill.rkt"
          (only-in "save-points.rkt" epilogue-load-locs)
@@ -259,12 +260,12 @@
 
   ;; NEON scratch 寄存器 (v16-v31): 溢出的 GPR 整个函数都住在这里
   ;; 排除：本函数直接写出的 + 被调函数会 clobber 的 + 分给 FPR 虚拟寄存器的
-  ;; (替换之后才出现, 评审 1 R5-2) + FPR 溢出临时寄存器
+  ;; (替换之后才出现, 评审 1 R5-2) + FPR 溢出临时寄存器 + 契约要保住而不由 .save all 存的
   (define unavailable-neon
     (intbits-union used-neon-regs call-clobbered-fpr
                    (assigned-fpr-regs assignment abi)
                    (for/fold ([bs intbits-empty]) ([r (in-list fpr-temp-pool)]) (intbits-set bs r))
-                   (contract-preserved contract-abi 'fpr)))
+                   (temp-excluded-preserved fn contract-abi 'fpr)))
 
   (define available-neon-spill-regs
     (for/list ([i (in-range 16 32)]  ; v16-v31
@@ -492,8 +493,8 @@
 (define (pred-spill-temps-needed fn alloc-result)
   (spill-temps-needed fn alloc-result 'predicate))
 
-;; 谓词临时寄存器候选: p7 到 p0 中本函数没有直接写出、契约不要求保住的 (取低号: 作控制
-;; 谓词的字段多为 3 位)
+;; 谓词临时寄存器候选: p7 到 p0 中本函数没有直接写出的 (取低号: 作控制谓词的字段多为 3 位);
+;; 没有 .save all 时去掉契约要保住的 (callee-saved.rkt temp-excluded-preserved)
 (define (pred-spill-temp-pool fn contract-abi)
   (define used
     (remove-duplicates
@@ -502,7 +503,7 @@
                  #:when (ast-ins? ins)
                  [n (in-list (physical-pred-numbers ins))])
        n)))
-  (define kept (contract-preserved contract-abi 'predicate))
+  (define kept (temp-excluded-preserved fn contract-abi 'predicate))
   (for/list ([i (in-range 7 -1 -1)] #:unless (memv i used) #:unless (intbits-ref kept i)) i))
 
 (define (spill-temps-needed fn alloc-result class)
@@ -530,18 +531,15 @@
         (values (max k (length ids))
                 (if (prefix-instruction? ins) ids '())))))
 
-;; 候选: v16-v31 中本函数没有直接写出、契约不要求保住的 (AAPCS64 下 v16-v31 都是调用者
-;; 保存, 不必入栈)。评审 2 S-7: 临时寄存器、NEON 落脚原先不看契约, 契约保住 v16 以上
-;; (或 p0-p7) 而函数没有 .save 时直接改写调用方的值 (有 .save all 时由它存)
+;; 候选: v16-v31 中本函数没有直接写出的 (AAPCS64 下 v16-v31 都是调用者保存, 不必入栈);
+;; 没有 .save all 时去掉契约要保住的。评审 2 S-7: 临时寄存器、NEON 落脚原先不看契约, 契约
+;; 保住 v16 以上 (或 p0-p7) 而函数没有 .save 时直接改写调用方的值。评审 3 R-14: 之后一律去掉
+;; 契约要保住的, 有 .save all (它存溢出代码写的契约寄存器) 时也去掉, keephi 一类保住
+;; v16-v31 的契约下 .save all 加 FPR 溢出被拒
 (define (fpr-spill-temp-pool fn contract-abi)
   (define used (collect-used-neon-regs fn))
-  (define kept (contract-preserved contract-abi 'fpr))
+  (define kept (temp-excluded-preserved fn contract-abi 'fpr))
   (for/list ([i (in-range 16 32)] #:unless (intbits-ref used i) #:unless (intbits-ref kept i)) i))
-
-;; 契约 preserved 的寄存器 (intbits)
-(define (contract-preserved abi class)
-  (define cfg (abi-get-class-config abi class))
-  (if cfg (reg-class-config-preserved cfg) intbits-empty))
 
 ;; 统计 GPR spills
 (define (count-gpr-spills spilled)

@@ -14,6 +14,7 @@
          "../util/regalloc/spill-config.rkt"
          "../util/regalloc/save-load.rkt"
          (only-in "../util/regalloc/call-clobbers.rkt" make-call-contracts)
+         (only-in "../util/regalloc/callee-saved.rkt" spill-temp-clobbers)
          "../util/regalloc/contract-check.rkt"
          (only-in racket/string string-join)
          (only-in "../util/regalloc/abi-infer.rkt" function-abi-info-declared-abi)
@@ -199,14 +200,14 @@
        (define pool (pred-spill-temp-pool current-fn abi))
        (when (< (length pool) pred-temps-needed)
          (error 'run-regalloc-pipeline
-                "函数 ~a 的谓词溢出要 ~a 个临时寄存器, p0-p7 里本函数没直接写出、契约不要求保住的只有 ~a 个"
+                "函数 ~a 的谓词溢出要 ~a 个临时寄存器, p0-p7 里本函数没直接写出的只有 ~a 个 (没有 .save all 时契约要保住的不算)"
                 (asm-function-name current-fn) pred-temps-needed (length pool)))
        (loop current-fn (add1 iter) fpr-temps gpr-temps? (take pool pred-temps-needed))]
       [(and (> fpr-temps-needed (length fpr-temps)) (spill-allowed? spill-cfg))
        (define pool (fpr-spill-temp-pool current-fn abi))
        (when (< (length pool) fpr-temps-needed)
          (error 'run-regalloc-pipeline
-                "函数 ~a 的 FPR 溢出要 ~a 个临时寄存器, v16-v31 里本函数没直接写出、契约不要求保住的只有 ~a 个"
+                "函数 ~a 的 FPR 溢出要 ~a 个临时寄存器, v16-v31 里本函数没直接写出的只有 ~a 个 (没有 .save all 时契约要保住的不算)"
                 (asm-function-name current-fn) fpr-temps-needed (length pool)))
        (loop current-fn (add1 iter) (take pool fpr-temps-needed) gpr-temps? pred-temps)]
       ;; 有溢出
@@ -237,6 +238,13 @@
                                                #:contract-abi abi
                                                #:fpr-temps fpr-temps
                                                #:pred-temps pred-temps))
+
+       ;; 4.5 溢出代码写的 x16/x17 契约要保住时须由 .save 存 (callee-saved.rkt; 评审 3 R-8)
+       (let ([bad (spill-temp-clobbers fn rewritten-fn abi)])
+         (unless (null? bad)
+           (error 'run-regalloc-pipeline
+                  "函数 ~a: 溢出代码用 ~a 作临时寄存器, 契约要保住它们; 写 .save all 或在 .save 列表里列出"
+                  (asm-function-name fn) (string-join bad ", "))))
 
        ;; 5. 处理 save!/load! 指令
        (define sl-context (analyze-save-load rewritten-fn alloc-result

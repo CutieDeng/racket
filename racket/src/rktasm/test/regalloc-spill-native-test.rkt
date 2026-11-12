@@ -21,7 +21,9 @@
         ;; v8-v15 保 128 位的契约 (评审 2 S-7)
         (display "\n(wide128\n  (extends aapcs64)\n  (fpr (num-regs 32) (banned #x0) (preserved #xFF00) (saved-width 128)))\n" o)
         ;; v8-v31 都要保住的契约 (评审 2 S-7: 溢出临时寄存器不能取 v16 以上)
-        (display "\n(keephi\n  (gpr (num-regs 31) (banned #x70000) (preserved #x7FF80000) (args 0 1 2 3 4 5 6 7) (return 0))\n  (fpr (num-regs 32) (banned #x0) (preserved #xFFFFFF00) (args 0 1 2 3 4 5 6 7) (return 0 1))\n  (pred (num-regs 16) (banned #x0) (preserved #x0) (args 0 1 2 3) (return 0 1 2 3)))\n" o)))
+        (display "\n(keephi\n  (gpr (num-regs 31) (banned #x70000) (preserved #x7FF80000) (args 0 1 2 3 4 5 6 7) (return 0))\n  (fpr (num-regs 32) (banned #x0) (preserved #xFFFFFF00) (args 0 1 2 3 4 5 6 7) (return 0 1))\n  (pred (num-regs 16) (banned #x0) (preserved #x0) (args 0 1 2 3) (return 0 1 2 3)))\n" o)
+        ;; x16/x17 要保住且可分配的契约 (评审 3 R-8: 溢出代码用它们作临时寄存器)
+        (display "\n(p16\n  (gpr (num-regs 31) (banned #x40000) (preserved #x7FF30000) (args 0 1 2 3 4 5 6 7) (return 0))\n  (fpr (num-regs 32) (banned #x0) (preserved #xFF00) (args 0 1 2 3 4 5 6 7) (return 0 1))\n  (pred (num-regs 16) (banned #x0) (preserved #x0) (args 0 1 2 3) (return 0 1 2 3)))\n" o)))
     f))
 
 ;; ============================================================
@@ -169,6 +171,79 @@ C
                       (p "  ldp x29, x30, [sp], #16"))
        (p "  .restore ~a" save))
    (p "  ret") (p ".asmp.end_function")))
+
+;; 评审 3 R-7: wideargs 与 omul 的 x19-x30、v8-v15 禁用且要保住 (自己不分配, 对调用方不变)。
+;; .save all 原先按有效 ABI 的可分配 ∩ preserved 收, 不收禁用的: fw 调 naked 的 h (改 x19、
+;; x20、v8)、fo 手写 movi v8 时不存, 返回后调用方的值已变
+(define banned-kept-source
+  (string-append
+   ".asmp.function h abi=naked\nh:\n  mov x19, #0x5a\n  mov x20, #0x5a\n  movi v8.16b, #0x5a\n  ret\n.asmp.end_function\n"
+   ".asmp.function fw abi=wideargs export\nfw:\n  .save all\n  mov fp, sp\n  bl h\n  .restore all\n  ret\n.asmp.end_function\n"
+   ".asmp.function fo abi=omul export\nfo:\n  .save all\n  mov fp, sp\n  movi v8.16b, #0x5a\n  .restore all\n  ret\n.asmp.end_function\n"))
+
+;; 调用前把 x19、x20、d8 设成定值, 返回被改了的个数
+(define banned-kept-harness #<<C
+#include <stdint.h>
+#include <stdio.h>
+void fw(void); void fo(void);
+__attribute__((naked)) uint64_t keep3(void (*f)(void)) {
+  __asm__ volatile("stp x29, x30, [sp, #-48]!\n mov x29, sp\n stp x19, x20, [sp, #16]\n str d8, [sp, #32]\n"
+                   "movz x19, #0x1919\n movz x20, #0x2020\n movz x9, #0x0808\n fmov d8, x9\n blr x0\n"
+                   "mov x0, #0\n movz x9, #0x1919\n cmp x19, x9\n cinc x0, x0, ne\n"
+                   "movz x9, #0x2020\n cmp x20, x9\n cinc x0, x0, ne\n"
+                   "fmov x10, d8\n movz x9, #0x0808\n cmp x10, x9\n cinc x0, x0, ne\n"
+                   "ldp x19, x20, [sp, #16]\n ldr d8, [sp, #32]\n ldp x29, x30, [sp], #48\n ret");
+}
+int main(void){
+  uint64_t a = keep3(fw), b = keep3(fo);
+  printf("fw=%llu fo=%llu\n", (unsigned long long)a, (unsigned long long)b);
+  return (a | b) != 0;
+}
+
+C
+  )
+
+;; 评审 3 R-8: gf 经 call16 调用, call16 调用前把 x16/x17 设成定值, 返回后查
+(define (keep16-harness n)
+  (define wrapper-c
+    (string-append
+     "__attribute__((naked)) uint64_t call16(const uint64_t *in, uint64_t *out, uint64_t x2) {\n"
+     "  __asm__ volatile(\"stp x29, x30, [sp, #-32]!\\n mov x29, sp\\n stp x16, x17, [sp, #16]\\n"
+     " movz x16, #0x1616\\n movz x17, #0x1717\\n bl _gf\\n"
+     " mov x0, #0\\n movz x9, #0x1616\\n cmp x16, x9\\n cinc x0, x0, ne\\n"
+     " movz x9, #0x1717\\n cmp x17, x9\\n cinc x0, x0, ne\\n"
+     " ldp x16, x17, [sp, #16]\\n ldp x29, x30, [sp], #32\\n ret\");\n}\n"))
+  (string-replace
+   (string-replace (gpr-harness n) "int main(void){" (string-append wrapper-c "int main(void){"))
+   "    gf(in,out,5);\n"
+   "    if(call16(in,out,5)){ if(bad<3) fprintf(stderr,\"x16/x17 changed\\n\"); bad++; }\n"))
+
+;; 评审 3 R-14: keephi 保住 v8-v31 (低 64 位); vf 经 keepv 调用, 调用前把 d16-d31 设成定值,
+;; 返回后查
+(define (keephi-fpr-harness n)
+  (define (asm-line str) (string-append " " str "\\n"))
+  (define body
+    (string-append*
+     (append
+      (list (asm-line "stp x29, x30, [sp, #-144]!") (asm-line "mov x29, sp"))
+      (for/list ([i (in-range 0 16 2)])
+        (asm-line (format "stp d~a, d~a, [sp, #~a]" (+ 16 i) (+ 17 i) (+ 16 (* 8 i)))))
+      (for/list ([i 16])
+        (string-append (asm-line (format "movz x9, #~a" (+ #x1600 i))) (asm-line (format "fmov d~a, x9" (+ 16 i)))))
+      (list (asm-line "bl _vf") (asm-line "mov x0, #0"))
+      (for/list ([i 16])
+        (string-append (asm-line (format "fmov x10, d~a" (+ 16 i))) (asm-line (format "movz x9, #~a" (+ #x1600 i)))
+                       (asm-line "cmp x10, x9") (asm-line "cinc x0, x0, ne")))
+      (for/list ([i (in-range 0 16 2)])
+        (asm-line (format "ldp d~a, d~a, [sp, #~a]" (+ 16 i) (+ 17 i) (+ 16 (* 8 i)))))
+      (list (asm-line "ldp x29, x30, [sp], #144") (asm-line "ret")))))
+  (define wrapper-c
+    (string-append "__attribute__((naked)) uint64_t keepv(const uint32_t *in, uint32_t *out) {\n  __asm__ volatile(\""
+                   body "\");\n}\n"))
+  (string-replace
+   (string-replace (fpr-harness n) "int main(void){" (string-append wrapper-c "int main(void){"))
+   "    vf(in,out);\n"
+   "    if(keepv(in,out)){ if(bad<3) fprintf(stderr,\"d16-d31 changed\\n\"); bad++; }\n"))
 
 ;; aapcs64 包装: 被包的函数 (另一个 ABI) 可以改 x19-x28, 包装按 save 保存
 (define (wrapper callee save)
@@ -737,7 +812,15 @@ C
     ;; 评审 2 R-19: .save/.restore 写虚拟寄存器, 原先溢出轮不替换指示, 迭代到上限
     (list ".save/.restore 虚拟寄存器与溢出 n=30" (gpr-source 30 #:vsave? #t) (gpr-harness 30 #:mid-save? 'virt))
     (list "重物化: 装载之后 str 同一地址" (remat-dep-source 'store) remat-dep-harness)
-    (list "重物化: 被调方写同一地址" (remat-dep-source 'callee) remat-dep-harness))))
+    (list "重物化: 被调方写同一地址" (remat-dep-source 'callee) remat-dep-harness)
+    (list "禁用且要保住的寄存器由 .save all 存 (wideargs、omul)" banned-kept-source banned-kept-harness)
+    ;; 评审 3 R-8: 契约保 x16/x17 时溢出禁用它们并移出有效 ABI 的 preserved, .save all 原先
+    ;; 不存, 溢出代码照写
+    (list "契约保 x16/x17 的 GPR 溢出 n=32 (p16)" (gpr-source 32 #:abi "p16") (keep16-harness 32))
+    ;; 评审 3 R-14: 有 .save all 时临时寄存器原先也不从契约要保住的 v16-v31 取, keephi 下报
+    ;; 没有临时寄存器
+    (list "契约保 v16-v31 的 FPR 溢出 n=40 (keephi, .save all)"
+          (string-replace (fpr-source 40 "all") "abi=aapcs64" "abi=keephi") (keephi-fpr-harness 40)))))
 
 (define (native-macos-aarch64?)
   (and (eq? (system-type 'os) 'macosx)
@@ -859,6 +942,27 @@ C
         (check-equal? (err (wide-source "fp, lr, q8, q9, q10, q11, q12, q13, q14, q15")) "")
         (check-equal? (err (wide-source "all")) ""))))
 
+   ;; 评审 3 R-8: 溢出代码用 x16/x17 作临时寄存器; 契约要保住它们而 .save 不存时报错。原先
+   ;; 不报, 调用方的 x16/x17 被改
+   (test-case "契约保 x16/x17、溢出代码写它们而 .save 不存: 报错"
+     (call-with-temp-dir
+      (lambda (dir)
+        (define (err src-text)
+          (define src (build-path dir "p.asm"))
+          (write-text src src-text)
+          (with-handlers ([exn:fail? exn-message])
+            (parameterize ([current-error-port (open-output-nowhere)])
+              (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "p.s")
+                        #:abi-config abi-config-source #:default-abi 'aapcs64))
+            ""))
+        ;; 手写序言, 没有 .save
+        (check-regexp-match #rx"溢出代码用 x16, x17 作临时寄存器, 契约要保住它们"
+                            (err (gpr-source 30 #:abi "p16" #:manual? #t)))
+        ;; 显式列表没列 x16/x17
+        (check-regexp-match #rx"溢出代码用 x16, x17 作临时寄存器, 契约要保住它们"
+                            (err (gpr-source 32 #:abi "p16" #:save all-callee-saved)))
+        (check-equal? (err (gpr-source 32 #:abi "p16" #:save (string-append all-callee-saved ", x16, x17"))) ""))))
+
    ;; 评审 2 R-18: 没有帧时 FPR 值溢出没有去处 (NEON 落脚只给 GPR); 原先选了 NEON 策略,
    ;; 重写时内部错误 match*
    (test-case "没有帧时 FPR 溢出: 报错"
@@ -885,7 +989,7 @@ C
                          (string-append* (for/list ([i (in-range 2 12)]) (format "  fadd d.s, d.s, d.a~a\n" i)))
                          (string-append* (for/list ([i 12]) (format "  fmul d.s, d.s, d.a~a\n" i)))
                          "  fmov d0, d.s\n  ldp x29, x30, [sp], #16\n  ret\n.asmp.end_function\n"))
-        (check-exn #rx"FPR 溢出要 [0-9]+ 个临时寄存器, v16-v31 里本函数没直接写出、契约不要求保住的只有 0 个"
+        (check-exn #rx"FPR 溢出要 [0-9]+ 个临时寄存器, v16-v31 里本函数没直接写出的只有 0 个 \\(没有 .save all 时契约要保住的不算\\)"
                    (lambda ()
                      (parameterize ([current-error-port (open-output-nowhere)])
                        (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "k.s")

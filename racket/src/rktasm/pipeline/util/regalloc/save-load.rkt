@@ -32,6 +32,7 @@
          "abi-config.rkt"
          "abi-infer.rkt"
          (only-in "call-clobbers.rkt" fn-call-clobbers)
+         "callee-saved.rkt"
          "physical-regs.rkt"
          "spill-config.rkt"
          (only-in "sve-spill.rkt" sve-adjust-instructions)
@@ -191,11 +192,14 @@
 
   ;; 收集 'all' 模式需要的 callee-saved 寄存器
   ;; used-callee-saved-* : (listof integer) — 物理寄存器编号
-  (define used-callee-saved-gpr (collect-used-callee-saved fn alloc-result abi 'gpr contracts))
-  (define used-callee-saved-fpr (collect-used-callee-saved fn alloc-result abi 'fpr contracts))
+  (define used-callee-saved-gpr
+    (collect-used-callee-saved fn alloc-result abi 'gpr contracts #:contract-abi contract-abi))
+  (define used-callee-saved-fpr
+    (collect-used-callee-saved fn alloc-result abi 'fpr contracts #:contract-abi contract-abi))
   ;; 谓词按契约的 preserved 收 (AAPCS64 没有); 原先只在 save-load-config 开了 SVE 时收,
   ;; 流水线不开, 契约保 p4-p15 的函数 .save all 不存谓词 (评审 2 S-7)
-  (define used-callee-saved-pred (collect-used-callee-saved fn alloc-result abi 'sve-p contracts))
+  (define used-callee-saved-pred
+    (collect-used-callee-saved fn alloc-result abi 'sve-p contracts #:contract-abi contract-abi))
 
   ;; 显式 .save 列表要覆盖本函数改写的 callee-saved 寄存器 (评审 2 U-4/R-8, 用户定 "覆盖
   ;; 不了分配结果就报错"; 原先有任意 save! 就按完整 ABI 分配, 列表外的 x19、d8-d15 被改写
@@ -661,13 +665,18 @@
 ;; 收集函数中使用的 callee-saved 寄存器
 ;; fn           : asm-function
 ;; alloc-result : alloc-result (含 assignment reg-om)
-;; abi          : abi-config
+;; abi          : abi-config — 分配用的有效 ABI (颜色换寄存器编号)
+;; contract-abi : abi-config — 函数声明的契约: 收它 preserved 里本函数写的 (callee-saved.rkt)。
+;;                原先按有效 ABI 的可分配 ∩ preserved 收, banned 且 preserved 的 (wideargs 的
+;;                x19-x30) 被手写指令或调用改写时不存; 契约保 x16/x17 时溢出禁用它们并移出
+;;                有效 ABI 的 preserved, 溢出代码写了也不存 (评审 3 R-7、R-8)
 ;; class        : 'gpr | 'fpr | 'sve-p (z 按 FPR 收: 写 z8 改写 v8, 存法见 fpr-save-class)
 ;; → (listof integer) — 升序排列的物理寄存器编号
 ;; contracts: 有时, 被调方按其契约不保住而本函数要保存的寄存器也算 (调用会改它们:
 ;; aapcs64 函数 bl 一个 omul 函数, x19/x20 由 omul 随意用; FPR 按本函数的保存宽度, 被调方
 ;; 保得更窄时高位也由本函数保存)
-(define (collect-used-callee-saved fn alloc-result abi class [contracts #f])
+(define (collect-used-callee-saved fn alloc-result abi class [contracts #f]
+                                   #:contract-abi [contract-abi abi])
   ;; assignment : reg-om[reg-id → color]
   (define assignment (alloc-result-assignment alloc-result))
 
@@ -681,9 +690,9 @@
   (define (assignment-class-matches? rid)
     (eq? (reg-id-class rid) abi-class))
 
-  (define cfg (abi-get-class-config abi abi-class))
-  ;; callee-saved : intbits | #f — ABI 定义的 callee-saved 寄存器集合
-  (define callee-saved (and cfg (reg-callee-saved cfg)))
+  (define cfg (abi-get-class-config contract-abi abi-class))
+  ;; callee-saved : intbits | #f — 契约要保住的寄存器
+  (define callee-saved (and cfg (contract-preserved contract-abi abi-class)))
 
   ;; 无 callee-saved 配置则返回空
   (if (not callee-saved)
@@ -746,17 +755,12 @@
   (if (and cfg (eq? (reg-class-config-saved-width cfg) 'vl)) 'sve-z 'fpr))
 
 ;; 显式 .save 列表 (没有 .save all 时) 漏了的、本函数改写的 callee-saved 寄存器名 ("x19" "v8" ...)。
-;; 改写 = 指令的定义 (含 BL 隐式写的 x30) + 调用改写的 + .frame 写的 x29; 只读不算
-;; (透传的上下文寄存器)。fn 是分配之后的 (虚拟寄存器已换成物理)。
+;; 改写 = fn-physical-writes (指令的定义、.frame 写的 x29) + 调用改写的; 只读不算 (透传的上下文
+;; 寄存器)。fn 是分配之后的 (虚拟寄存器已换成物理, 含溢出代码)。
 ;; callee-saved 按函数声明的契约 (preserved) 算: 原先用分配的有效 ABI, 有 .frame 时它禁用
 ;; x29 并移出 preserved, .save x19 + .frame 改写了调用方的 x29 而不报 (评审 2 R-16)
 (define (explicit-save-missing fn abi contracts)
-  (define saves
-    (for*/list ([kv (in-intmap-pairs (asm-function-blocks fn))]
-                [ins (in-pvector (basic-block-instructions (cdr kv)))]
-                #:when (and (ast-directive? ins) (eq? (ast-directive-kind ins) 'save!)))
-      (define args (ast-directive-args ins))
-      (if (pair? args) (car args) '())))
+  (define saves (fn-save-lists fn))
   (cond
     [(or (null? saves) (ormap (lambda (x) (eq? x 'all)) saves)) '()]
     [else
@@ -770,22 +774,7 @@
          (if (and n (or (not (and z-save? (eq? file 'fpr))) (eq? (ast-reg-kind r) 'z)))
              (hash-set h (cons file n) #t)
              h)))
-     (define (callee-saved class)
-       (define cfg (abi-get-class-config abi class))
-       (if cfg (reg-class-config-preserved cfg) intbits-empty))
-     (define written
-       (for*/fold ([h (hash)])
-                  ([kv (in-intmap-pairs (asm-function-blocks fn))]
-                   [ins (in-pvector (basic-block-instructions (cdr kv)))])
-         (cond
-           [(and (ast-directive? ins) (eq? (ast-directive-kind ins) 'frame)) (hash-set h (cons 'gpr 29) #t)]
-           [(ast-ins? ins)
-            (for/fold ([h h]) ([d (in-list (use-def-flat-defs (extract-use-def ins)))])
-              (define r (reg-ref->reg-id d))
-              (if (and (not (reg-id-virtual? r)) (exact-integer? (reg-id-id r)))
-                  (hash-set h (cons (reg-id-class r) (reg-id-id r)) #t)
-                  h))]
-           [else h])))
+     (define written (fn-physical-writes fn))
      ;; 调用改写的: 与 .save all 同一个集合 (FPR 按本函数契约的 saved-width; 原先不带宽度)。
      ;; 三类都查 (原先不查谓词, 契约保 p4-p15 时写了 p5 也不报; 评审 2 S-7)
      (define written+calls
@@ -797,7 +786,7 @@
      (sort
       (for/list ([k (in-hash-keys written+calls)]
                  #:when (memq (car k) '(gpr fpr predicate))
-                 #:when (intbits-ref (callee-saved (car k)) (cdr k))
+                 #:when (intbits-ref (contract-preserved abi (car k)) (cdr k))
                  #:unless (hash-ref listed k #f))
         (if (and z-save? (eq? (car k) 'fpr))
             (format "z~a" (cdr k))

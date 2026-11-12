@@ -6,6 +6,7 @@
 
 (require "abi-reads.rkt"
          "call-clobbers.rkt"
+         (only-in "callee-saved.rkt" contract-preserved fn-save-lists)
          "abi.rkt"
          racket/list
          "../../../semantic/util/control-flow.rkt"
@@ -66,27 +67,23 @@
                (cons (operand-ref 'implicit 'use saved #f) base)
                base)))))
 
-;; .save all 涉及的 callee-saved (本函数契约的 preserved, 可分配的; GPR、FPR 与谓词): 保存读
-;; 它们、恢复写它们 (原先只记 x29/x30)。分配之前不知道实际存哪些, 按契约全部算 (保守: 跨
-;; .restore all 的值不落在这些寄存器上); 谓词原先不算, 契约保 p4-p15 时漏 (评审 2 S-7)
+;; .save all 涉及的 callee-saved (本函数契约的 preserved, 与 .save all 收集同一集合, 见
+;; callee-saved.rkt; GPR、FPR 与谓词): 保存读它们、恢复写它们 (原先只记 x29/x30)。分配之前
+;; 不知道实际存哪些, 按契约全部算 (保守: 跨 .restore all 的值不落在这些寄存器上); 谓词原先
+;; 不算, 契约保 p4-p15 时漏 (评审 2 S-7); 原先只算可分配的 (评审 3 R-16(a))
 (define (fn-callee-saved-refs fn)
   (define contracts (fn-get-info fn 'call-contracts #f))
   (define abi (and contracts (hash-ref (call-contracts-by-name contracts) (asm-function-name fn)
                                        (call-contracts-platform contracts))))
   (if abi
       (for*/list ([class (in-list '(gpr fpr predicate))]
-                  [n (in-intbits (reg-callee-saved (abi-get-class-config abi class)))])
+                  [n (in-intbits (contract-preserved abi class))])
         (reg-ref (register-file-kind class) n 'direct))
       (list (reg-ref 'x 29 'direct) (reg-ref 'x 30 'direct))))
 
 ;; 本函数 .save 保存的寄存器 (返回时读): 有 .save all 的为全部 callee-saved, 显式列表的为列表的并
 (define (fn-saved-refs fn)
-  (define lists
-    (for*/list ([kv (in-intmap-pairs (asm-function-blocks fn))]
-                [st (in-pvector (basic-block-instructions (cdr kv)))]
-                #:when (and (ast-directive? st) (eq? (ast-directive-kind st) 'save!)))
-      (define args (ast-directive-args st))
-      (if (pair? args) (car args) '())))
+  (define lists (fn-save-lists fn))
   (cond
     [(null? lists) '()]
     [(memq 'all lists) (fn-callee-saved-refs fn)]

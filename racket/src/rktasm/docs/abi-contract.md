@@ -36,7 +36,9 @@ omul/omul2/osqr 的 x0（输出指针）、oadd/osubp/oun 的 x3–x7（前向�
 ## 3. 本函数一侧
 
 - `fixed` 的寄存器不分配（`reg-allocatable` 排除）。手写指令写了它报错；调用的被调方契约没有把它也定为 `fixed` 也报错，因为只是 callee-saved 不够，被调方执行期间可以改，它再调用的函数读不到透传的值（`contract-check.rkt`）。
+- **要保住哪些**：按函数声明的契约的 `preserved`，含 `banned` 的（`pipeline/util/regalloc/callee-saved.rkt`）。`banned` 只是本函数不分配，手写指令、被调方、溢出代码照样会写。`.save all` 收集、显式列表检查、活跃分析里 `.save/.restore all` 的读写都用这一个集合。原先三处三种算法（评审 3 R-7、R-16(a)）：`.save all` 按分配用的有效 ABI 的可分配 ∩ `preserved`，显式列表按契约的 `preserved`，活跃分析按契约的可分配 ∩ `preserved`。wideargs 的 x19–x30、omul 一类的 v8–v15 禁用且要保住：`.save all` 的函数调用 naked 被调方、或手写 `movi v8` 时不存，返回后调用方的值已变；显式列表却要求列出它们。
 - `.save all` 收集本函数直接出现或分到的 callee-saved 寄存器，加上调用会改写的。直接出现的物理寄存器由 `physical-regs.rkt` 收集：进寄存器列表、内存操作数、form，认 z（R-7：`ld1 {v8.2d, v9.2d}`、`ldr z8` 写的 v8–v15 原先漏存）。被调方保存宽度比本函数窄时，按本函数的宽度算。FPR 按本函数契约的 `saved-width` 存：`vl`（保整个 z）的存 z（按 VL 的槽），其余存 q；谓词按契约的 `preserved` 收（AAPCS64 没有）。原先一律存 q、谓词只在 save-load 配置开了 SVE 时收（流水线不开），保整个 z 与 p4–p15 的契约下 `.save all` 存 q9、不存 p5（S-7）。
+- **溢出代码写的寄存器**：GPR 溢出临时寄存器 x16/x17（也作越界槽与可伸缩区的地址寄存器）、FPR 与谓词临时寄存器、GPR 溢出的 NEON 落脚都在分配之后写入。有 `.save all` 时它存本函数写的契约寄存器，含溢出代码写的，所以临时寄存器与落脚可以取契约要保住的；没有 `.save all` 时不取（R-14：原先一律不取，keephi 一类保住 v16–v31 的契约下 `.save all` 加 FPR 溢出报没有临时寄存器）。x16/x17 是固定的：契约要保住它们、溢出代码写了、用户代码没写、`.save all` 与显式列表都不存时报错（R-8：原先溢出把 x16/x17 禁用并移出有效 ABI 的 `preserved`，`.save all` 不存，调用方的 x16/x17 被改）。
 - **显式 `.save` 列表**：要覆盖本函数改写的 callee-saved 寄存器，否则报错（U-4，用户定）。这里的"改写"指指令定义（含 BL 隐式写的 x30）、调用改写的（与 `.save all` 同一个集合，FPR 按本函数契约的 `saved-width`：契约保 128 位、被调方只保 64 位时 v8–v15 也算，S-7）、`.frame` 写的 x29；只读的不算（透传的上下文寄存器）。三类都查（原先不查谓词）；契约保整个 z 时，列表里的 FPR 要写成 z 才算（v/q/d 只存 q）。原先有任意 `.save` 就按完整 ABI 分配，列表外的 x19、d8–d15 被改写而不保存。按函数声明的契约查，不按分配用的有效 ABI：有效 ABI 在 x29 作帧指针时把它禁用并移出 `preserved`，原先 `.save x19` + `.frame` 改写调用方的 x29 而不报（R-16）。
 
 ## 4. 单一来源
@@ -49,6 +51,7 @@ omul/omul2/osqr 的 x0（输出指针）、oadd/osubp/oun 的 x3–x7（前向�
 | 指令里的物理寄存器 | rewriter 的种类表只看顶层；save-load 不进列表 | `physical-regs.rkt` |
 | 跨调用可用颜色 | 单个着色一份，组着色不看 | `call-safe-colors` |
 | 建帧判定 | 干涉、重写、内联三份 | `semantic/util/frame-pointer.rkt` |
+| 本函数要保住的寄存器、`.save` 列表 | `.save all`、显式列表、活跃分析三种算法；临时寄存器池另判 | `callee-saved.rkt`（评审 3 R-16(a)） |
 
 ## 5. 验证
 
@@ -60,6 +63,13 @@ omul/omul2/osqr 的 x0（输出指针）、oadd/osubp/oun 的 x3–x7（前向�
 - `.save all` 存寄存器列表写的 v8/v9。
 
 报错用例：omul 函数写 x0、调用 aapcs64 函数；显式 `.save` 列表覆盖不了分配结果；契约保 128 位（wide128）的函数显式列表不含 q8–q15 而调用 aapcs64 函数（父提交不报，S-7）。
+
+评审 3 R-7/R-8/R-14，父提交上都失败：
+
+- wideargs 函数 `.save all` 调 naked 被调方（改 x19、x20、v8），omul 函数 `.save all` 手写 `movi v8`：调用方的 x19、x20、d8 不变。
+- p16（x16/x17 要保住且可分配）32 个值 `.save all`：调用方的 x16/x17 不变，结果与 C 参考一致。
+- keephi 40 个 q 值 `.save all`：父提交报没有临时寄存器；现在结果一致，调用方的 d16–d31 不变。
+- p16 手写序言、显式列表不含 x16/x17 时报"溢出代码用 x16, x17 作临时寄存器"；列表含它们时通过。
 
 ## 6. ABI 规定的隐式读写（U-2/U-3/U-5）
 
