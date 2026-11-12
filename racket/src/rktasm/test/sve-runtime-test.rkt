@@ -195,7 +195,9 @@ int main(int argc, char **argv) {
 ")
 
 ;; 评审 3 F-5/R-11: .save 带 z 时帧里有 VL 个字节, CFA 原先少算 VL, 异常穿过 f 时段错误。
-;; f 改写 x19、x20, 存的 x19 由展开器按 CFI 恢复; main 在每个内核接受的 VL 下抛接一次
+;; f 改写 x19、x20, 存的 x19 由展开器按 CFI 恢复; main 在每个内核接受的 VL 下抛接一次。
+;; F-16: f 改写 z8, 调用方 d8 里的 1.5 要从 z8 槽的低 64 位恢复。d8 用内联汇编写入与读出
+;; (起初用 double 局部量, gcc 12 -O1 把它放在栈上, 不经 d8, 修复前也通过)
 (define cfi-source
   (string-append ".asmp.extern g abi=aapcs64\n.asmp.function f abi=aapcs64 export\nf:\n"
                  "  .save fp, lr, x19, x20, z8\n  mov fp, sp\n  mov x19, #77\n  mov x20, #78\n"
@@ -211,7 +213,11 @@ extern \"C\" void g(void) { throw 42; }
 volatile long seed = 0x1234;
 static int once() {
   long k = seed;
-  try { f(3); } catch (int v) { return v == 42 && k == 0x1234 ? 0 : 1; }
+  asm volatile(\"fmov d8, #1.5\" ::: \"d8\");
+  try { f(3); } catch (int v) {
+    double d; asm volatile(\"fmov %d0, d8\" : \"=w\"(d));
+    return v == 42 && k == 0x1234 && d == 1.5 ? 0 : 1;
+  }
   return 1;
 }
 int main() {

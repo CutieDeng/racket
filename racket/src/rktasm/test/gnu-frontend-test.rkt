@@ -735,6 +735,47 @@ ASM
      ;; 收帧: addvl sp, sp, #1 之后回到 CFA = sp + 0
      (check-regexp-match #rx"addvl sp, sp, #1\n\\.cfi_def_cfa sp, 0\n" rendered))
 
+   ;; 评审 3 F-16: 原先只给 x/w 的保存出规则, .save 存的 d8-d15 没有; 异常展开后调用方 d8 里
+   ;; 是被调方写的值。d/q 槽与 z 槽的低 64 位按 DWARF 64+n 出规则, q 对的第二个槽在 +16
+   (test-case "--cfi: saved d8-d15 have rules"
+     (define src (string-append ".asmp.extern g abi=aapcs64\n.asmp.function f abi=aapcs64 export\nf:\n"
+                                "  .save all\n  mov fp, sp\n  fmov d8, d0\n  fmov d9, d1\n  bl g\n"
+                                "  fadd d0, d8, d9\n  .restore all\n  ret\n.asmp.end_function\n"))
+     (define results (parse-gnu src))
+     (check-equal? (parse-results-error-count results) 0)
+     (define rendered
+       (compile-functions (ok-items results)
+                          (struct-copy emit-config default-emit-config [emit-cfi? #t])))
+     (check-regexp-match #rx"stp q8, q9, \\[sp, #16\\]\n\\.cfi_offset 72, -32\n\\.cfi_offset 73, -16\n" rendered)
+     (check-regexp-match #rx"ldp q8, q9, \\[sp, #16\\]\n\\.cfi_restore 72\n\\.cfi_restore 73\n" rendered)
+     ;; z8 的槽: d8 在 CFA - VL
+     (define zsrc (string-append ".asmp.extern g abi=aapcs64\n.asmp.function f abi=aapcs64 export\nf:\n"
+                                 "  .save fp, lr, z8\n  mov fp, sp\n  bl g\n  .restore fp, lr, z8\n  ret\n"
+                                 ".asmp.end_function\n"))
+     (define zrendered
+       (compile-functions (ok-items (parse-gnu zsrc))
+                          (struct-copy emit-config default-emit-config [emit-cfi? #t])))
+     (check-regexp-match #rx"str z8, \\[sp, #0, mul vl\\]\n\\.cfi_escape 0x10, 0x48, 0xa, 0x11, 0x0, 0x22, 0x11, 0x78, 0x92, 0x2e, 0x0, 0x1e, 0x22\n" zrendered)
+     (check-regexp-match #rx"ldr z8, \\[sp, #0, mul vl\\]\n\\.cfi_restore 72\n" zrendered)
+     ;; 本机: C++ 异常穿过 f, main 的 d8 不变 (d8 用内联汇编写入与读出, 不依赖编译器的分配)
+     (define clang++ (find-executable-path "clang++"))
+     (when (and clang++ (eq? (system-type 'os) 'macosx) (eq? (system-type 'arch) 'aarch64))
+       (define dir (make-temporary-file "asmp-cfi-~a" 'directory))
+       (define in (build-path dir "f.asm"))
+       (define out (build-path dir "f.s"))
+       (define drv (build-path dir "drv.cc"))
+       (define exe (build-path dir "a.out"))
+       (call-with-output-file in (lambda (o) (display src o)))
+       (call-with-output-file drv
+         (lambda (o) (display "#include <cstdio>\nextern \"C\" double f(double, double);\nextern \"C\" void g(void) { throw 42; }\nint main() {\n  asm volatile(\"fmov d8, #1.5\" ::: \"d8\");\n  try { f(2.0, 3.0); } catch (int v) { double d; asm volatile(\"fmov %d0, d8\" : \"=w\"(d)); std::printf(\"caught %d d=%g\", v, d); return d != 1.5; }\n  return 1;\n}\n" o)))
+       (check-equal? (parameterize ([current-error-port (open-output-nowhere)] [cli:emit-cfi #t])
+                       (cli:assemble (path->string in) #:output (path->string out) #:asm-syntax 'apple #:cfi? #t
+                                     #:abi-config abi-config-source #:default-abi 'aapcs64))
+                     0)
+       (check-true (system* clang++ "-O1" (path->string drv) (path->string out) "-o" (path->string exe)))
+       (check-equal? (with-output-to-string (lambda () (system* exe))) "caught 42 d=1.5")
+       (delete-directory/files dir)))
+
    (test-case "GNU deflate example compiles through .function helpers selected by .inline"
      (define results (parse-file deflate-asm-source #:syntax 'gnu #:validate? #t))
      (check-equal? (parse-results-error-count results) 0)

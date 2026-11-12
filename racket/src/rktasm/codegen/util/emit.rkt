@@ -540,7 +540,7 @@
 (define (cfi-reg-name reg)
   (match reg
     ['sp "sp"]
-    [(? number? n) (format "w~a" n)]))
+    [(? number? n) (if (< n 32) (format "w~a" n) (number->string n))]))
 
 (define (emit-cfi-directive/port port directive . args)
   (port-write-string port ".")
@@ -651,13 +651,35 @@
   (define state (current-cfi-state))
   (+ (cfi-state-sp-offset state) slot-offset))
 
+;; 存到栈上能出规则的寄存器的 DWARF 号: x 是 0-30; d/q 是 64 + n (AAPCS64 DWARF 的 v 寄存器
+;; 只描述低 64 位, 展开器从槽的头 8 个字节恢复, q 槽低位在前)。w/s 只存了一半, 不出规则
+;; (原先 stp w19, w20 也出 .cfi_offset w19/w20, 第二个槽还按 +8 算)。评审 3 F-16: 原先只认
+;; x/w, .save 存的 d8-d15 没有规则, 异常展开后调用方的 d8-d15 是被调方写的值
+(define (cfi-dwarf-reg r)
+  (and (ast-reg? r)
+       (number? (ast-reg-id r))
+       (let ([bytes (register-kind-bytes (ast-reg-kind r))])
+         (and bytes
+              (>= bytes 8)
+              (case (register-kind-file (ast-reg-kind r))
+                [(gpr) (ast-reg-id r)]
+                [(fpr) (+ 64 (ast-reg-id r))]
+                [else #f])))))
+
+;; stp/ldp 两个槽的间距 = 寄存器的字节数
+(define (pair-slot-size r)
+  (or (and (ast-reg? r) (register-kind-bytes (ast-reg-kind r))) 8))
+
+(define (z-reg? r)
+  (and (ast-reg? r) (eq? (ast-reg-kind r) 'z) (number? (ast-reg-id r))))
+
 (define (emit-cfi-saved-gpr/port reg slot-offset port)
-  (define n (gpr-reg-num reg))
+  (define n (cfi-dwarf-reg reg))
   (when n
     (emit-cfi-offset/port n (cfi-current-stack-slot-offset slot-offset) port (cfi-state-sp-vl (current-cfi-state)))))
 
 (define (emit-cfi-restore-gpr/port reg port)
-  (define n (gpr-reg-num reg))
+  (define n (cfi-dwarf-reg reg))
   (when n
     (define state (current-cfi-state))
     (when (and state (equal? n (cfi-state-cfa-reg state)))
@@ -694,20 +716,29 @@
        (when k (cfi-update-sp-offset!/port 0 port k))]
       [(ast-ins 'stp #f (list r1 r2 mem) _)
        (define off (sp-mem-offset mem))
+       (define size (pair-slot-size r1))
        (when off
          (case (ast-mem-index-mode mem)
            [(pre)
             (cfi-update-sp-offset!/port off port)
             (emit-cfi-saved-gpr/port r1 0 port)
-            (emit-cfi-saved-gpr/port r2 8 port)]
+            (emit-cfi-saved-gpr/port r2 size port)]
            [(offset)
             (emit-cfi-saved-gpr/port r1 off port)
-            (emit-cfi-saved-gpr/port r2 (+ off 8) port)]
+            (emit-cfi-saved-gpr/port r2 (+ off size) port)]
            [else (void)]))]
       [(ast-ins 'str #f (list r mem) _)
        (define off (sp-mem-offset mem))
-       (when (and off (eq? (ast-mem-index-mode mem) 'offset))
-         (emit-cfi-saved-gpr/port r off port))]
+       (when off
+         (case (ast-mem-index-mode mem)
+           [(offset) (emit-cfi-saved-gpr/port r off port)]
+           ;; str z8, [sp, #k, mul vl]: d8 是 z8 的低 64 位, 在槽的头 8 个字节, 位置 sp + k·VL
+           [(sve-vl)
+            (when (z-reg? r)
+              (define st (current-cfi-state))
+              (emit-cfi-offset/port (+ 64 (ast-reg-id r)) (cfi-state-sp-offset st) port
+                                    (+ (cfi-state-sp-vl st) off)))]
+           [else (void)]))]
       [(ast-ins 'ldp #f (list r1 r2 mem) _)
        (define off (sp-mem-offset mem))
        (when off
@@ -722,8 +753,11 @@
            [else (void)]))]
       [(ast-ins 'ldr #f (list r mem) _)
        (define off (sp-mem-offset mem))
-       (when (and off (eq? (ast-mem-index-mode mem) 'offset))
-         (emit-cfi-restore-gpr/port r port))]
+       (when off
+         (case (ast-mem-index-mode mem)
+           [(offset) (emit-cfi-restore-gpr/port r port)]
+           [(sve-vl) (when (z-reg? r) (emit-cfi-restore/port (+ 64 (ast-reg-id r)) port))]
+           [else (void)]))]
       [_ (void)])))
 
 ;; ============================================================
