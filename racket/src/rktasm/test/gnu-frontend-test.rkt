@@ -14,7 +14,8 @@
          racket/pvector
          racket/set
          (only-in "../grammar/util/grammar.rkt" build-grammar grammar-rules grammar-index encoding-symbols)
-         (prefix-in cli: "../driver/as.rkt"))
+         (prefix-in cli: "../driver/as.rkt")
+         (only-in "support/clang.rkt" clang-accepts?))
 
 ;; ============================================================
 ;; GNU frontend tests
@@ -134,6 +135,29 @@ ASM
        (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\nlsl:\n    ret\n" line))) 1 line))
      (for ([line (in-list '("adr x0, lsl" "prfm pldl1keep, lsl" "b lsl" "cbz x0, eq" "b.eq uxtw" "b.eq Ne"))])
        (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\nlsl:\n    ret\n" line))) 0 line)))
+
+   ;; 评审 3 V-3: 词与 ± 加数之间有空白 (b.eq lsl + 4): 解析器读成移位/扩展/MUL 与立即数两个
+   ;; 操作数, 原先输出 b.eq LSL #4 (两个汇编器都拒)。现在改回标号加常数; b lsl, 4 (两个源操作数)
+   ;; 与 b lsl #4 仍报错
+   (test-case "labels named like shifts with a spaced addend"
+     (define dir (make-temporary-file "asmp-kwaddend-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o)
+         (display (string-append ".globl f\nf:\n    nop\nlsl:\n    nop\n    b.eq lsl + 4\n    adr x0, uxtw - 4\n"
+                                 "    cbz x0, mul + 4\n    prfm pldl1keep, sxtx + 4\n    b LSL - 8\n    ret\n"
+                                 "mul:\n    nop\nuxtw:\n    nop\nsxtx:\n    nop\nLSL:\n    ret\n")
+                  o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string out)))
+                   0)
+     (define s (file->string out))
+     (check-false (regexp-match? #px"(?i:lsl|mul|uxtw|sxtx) #" s) s)
+     (check-true (clang-accepts? s) s)
+     (delete-directory/files dir)
+     (for ([line (in-list '("b lsl, 4" "b lsl #4"))])
+       (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\nlsl:\n    ret\n" line))) 1 line)))
 
    ;; 两个汇编器都收、编码相同的另一种写法 (评审 2 V-20): 读进来换成规范写法, 输出按它; 原先
    ;; 校验拒。标号 first 是 SVE 条件别名, 仍按标号 (名字照原文)

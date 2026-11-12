@@ -583,3 +583,11 @@ SYSP 的 `<Cm>` 是 4 位 CRm 字段。clang 21 与 GNU as 2.47 收 c0–c15，G
 **修**：`parser/util/ast.rkt` 的 `fp-constant-mnemonic?`（FMOV、FDUP、FCPY，即 MRS 里操作数含 Real 的助记符，`gnu-frontend-test.rkt` 与 assembly-grammar 核对）；解析器读这三个助记符的操作数时（`fp-constant-immediates?` 参数）整数按十进制读，`0x`（除 0）、`0b`、表达式报错；校验文本由 `normalize.rkt` 的 `rewrite-fp-immediates` 在整数换写之前按上面的规则处理三类位置，不收的写法换成匹配不上的 `#?`。
 
 测试：`validation-oracle.tsv` 的 fp（208 行，三方实测，父提交上误收 30 行）；`gnu-frontend-test.rkt` 汇编 `fmov d0, #010` 一类查输出 `#10`（父提交 `#8`）、`#0x1`/`#(1)`/`#0b1` 报错，并核对 `fp-constant-mnemonic?` 与 MRS。端到端：评审员的复现程序在本机运行 `f()=10 g()[0]=20`，与 clang 直接汇编源相同。
+
+## 37. 标号取移位、扩展、MUL 名再带加数（评审 3 V-3，2026-11-12）
+
+**缺陷**（误收，输出两者都拒）。词与 `±` 加数之间有空白时（`b lsl + 4`、`b.eq lsl - 4`、`adr x0, mul + 4`、`cbz x0, mul + 4`、`prfm pldl1keep, sxtx + 4`），解析器的 `modifier-pieces` 把这一个源操作数切成"关键字 + 量"，读成移位/扩展/MUL 与立即数两个操作数；§26 的 `keyword-labels` 只改回不带量的关键字，输出写成 `b LSL #4`（两个汇编器都拒）；`prfm` 报"未定义的标签 'pldl1keep'"。不带空白的 `lsl+4` 不切，一直正确。
+
+**修**（`keyword-labels`）：助记符可取标号、最后两个操作数是移位/扩展/MUL 与立即数、源行最后一个操作数的原文是"词 空白 ±…"时，改成标号（名字取原文的词）加这个立即数；改后 MRS 匹配里它落在 `<label>` 上才用。`b lsl, 4` 是两个源操作数（最后一个的原文是 `4`），`b lsl #4` 原文不是 `±`，都不改，仍报错。
+
+测试：`gnu-frontend-test.rkt` 汇编 `b.eq lsl + 4`、`adr x0, uxtw - 4`、`cbz x0, mul + 4`、`prfm pldl1keep, sxtx + 4`、`b LSL - 8`，输出不含关键字加 `#`、clang 收；`b lsl, 4` 与 `b lsl #4` 报错。父提交上测试失败。端到端：评审员的 lab2（143 个程序）与 lab3（19 个）交 clang 21 与 GNU as 2.42 判定输入与输出，原先不一致 6 与 11，现在 0 与 1（剩下的 `cntb x0, all, mul 4` 是 V-7：clang 拒、GNU as 收）。

@@ -113,16 +113,18 @@
 (define (keyword-labels g ins spelling)
   (define ops (ast-ins-operands ins))
   (define kw (and (pair? ops) (keyword-operand-name (last ops))))
+  (define label-mnemonic? (regexp-match? label-mnemonic-rx (symbol->string (ast-ins-mnemonic ins))))
+  (define (last-at-label? e binds spans)
+    (define span (and e (last spans)))
+    (and e (for/or ([b (in-list binds)])
+             (and (equal? (binding-display b) "<label>")
+                  (< (binding-start b) (cdr span))
+                  (> (binding-end b) (car span))))))
   (cond
-    [(not (and kw (regexp-match? label-mnemonic-rx (symbol->string (ast-ins-mnemonic ins))))) ins]
-    [else
+    [(and kw label-mnemonic?)
      (define-values (e binds spans) (instruction-match g ins))
-     (define span (and e (last spans)))
      (cond
-       [(and e (for/or ([b (in-list binds)])
-                 (and (equal? (binding-display b) "<label>")
-                      (< (binding-start b) (cdr span))
-                      (> (binding-end b) (car span)))))
+       [(last-at-label? e binds spans)
         ;; 原文是这个词 (SVE 别名 first 读成 mi, 原文仍是 first)
         (define name (if (and spelling (regexp-match? #px"^[A-Za-z_.$][A-Za-z0-9_.$]*$" spelling))
                          spelling
@@ -130,7 +132,25 @@
         (struct-copy ast-ins ins
                      [operands (append (drop-right ops 1)
                                        (list (ast-label (string->symbol name) #f 0 (ast-srcloc (last ops)))))])]
-       [else ins])]))
+       [else ins])]
+    ;; 词与 ± 加数之间有空白 (b lsl + 4、adr x0, mul - 4; 两个汇编器都当标号加常数): 解析器把
+    ;; 这一个源操作数读成移位/扩展/MUL 与立即数两个操作数, 原先照此输出 b LSL #4 (两者都拒)。
+    ;; 源操作数的原文是 "词 空白 ±..." 且改成标号加数后落在 <label> 上时改回 (评审 3 V-3)。
+    ;; b lsl, 4 是两个源操作数, 原文 "4", 不改
+    [(and label-mnemonic? spelling (>= (length ops) 2)
+          (keyword-operand-name (list-ref ops (- (length ops) 2)))
+          (ast-imm? (last ops))
+          (regexp-match #px"^([A-Za-z]+)\\s+[+-]" spelling))
+     => (lambda (m)
+          (define kw-op (list-ref ops (- (length ops) 2)))
+          (define cand
+            (struct-copy ast-ins ins
+                         [operands (append (drop-right ops 2)
+                                           (list (ast-label (string->symbol (cadr m)) #f (ast-imm-value (last ops))
+                                                            (ast-srcloc kw-op))))]))
+          (define-values (e binds spans) (instruction-match g cand))
+          (if (last-at-label? e binds spans) cand ins))]
+    [else ins]))
 
 ;; clang 21 在不是第一个操作数的标号位置把移位、扩展名 (不分大小写, 可带加数) 读成移位/扩展:
 ;; cbz x0, lsl "expected #imm after shift specifier"、cbz x0, uxtw "expected label or encodable integer
