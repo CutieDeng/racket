@@ -675,21 +675,33 @@
     (let ([len ((unsafe-vector-ref procs 2) v)])
       (cond
         [(and (unsafe-vector-ref procs 5)
-              (unsafe-vector-ref procs 6)
+              (unsafe-vector-ref procs 8)
               (unsafe-fx>= len core-pvector-cursor-min-length))
-         (let ([state (vector 0 ((unsafe-vector-ref procs 5) v #f))])
-           (values
-            (lambda (state) ((unsafe-vector-ref procs 6)
-                             (unsafe-vector-ref state 1)))
-            #f
-            (lambda (state)
-              (unsafe-vector-set! state 0
-                                  (unsafe-fx+ (unsafe-vector-ref state 0) 1))
-              state)
-            state
-            (lambda (state) (unsafe-fx< (unsafe-vector-ref state 0) len))
-            #f
-            #f))]
+         ;; a cursor stands on an element and `value+next` reads it
+         ;; and moves on, returning the cursor or #f past the end; the
+         ;; state holds the element read ahead and the moved cursor
+         (let ([value+next (unsafe-vector-ref procs 8)])
+           (define (read-ahead! state cursor)
+             (if cursor
+                 (let-values ([(value next) (value+next cursor)])
+                   (unsafe-vector-set! state 1 value)
+                   (unsafe-vector-set! state 2 next))
+                 (begin
+                   (unsafe-vector-set! state 1 #f)
+                   (unsafe-vector-set! state 2 #f)))
+             state)
+           (let ([state (read-ahead! (vector 0 #f #f) ((unsafe-vector-ref procs 5) v #f))])
+             (values
+              (lambda (state) (unsafe-vector-ref state 1))
+              #f
+              (lambda (state)
+                (unsafe-vector-set! state 0
+                                    (unsafe-fx+ (unsafe-vector-ref state 0) 1))
+                (read-ahead! state (unsafe-vector-ref state 2)))
+              state
+              (lambda (state) (unsafe-fx< (unsafe-vector-ref state 0) len))
+              #f
+              #f)))]
         [else
          (values
           (lambda (index) ((unsafe-vector-ref procs 3) v index))

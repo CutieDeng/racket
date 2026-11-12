@@ -2868,26 +2868,45 @@
   (lambda (v_0 procs_0)
     (let ((len_0 (|#%app| (unsafe-vector-ref procs_0 2) v_0)))
       (if (if (unsafe-vector-ref procs_0 5)
-            (if (unsafe-vector-ref procs_0 6) (unsafe-fx>= len_0 32768) #f)
+            (if (unsafe-vector-ref procs_0 8) (unsafe-fx>= len_0 32768) #f)
             #f)
-        (let ((state_0
-               (vector 0 (|#%app| (unsafe-vector-ref procs_0 5) v_0 #f))))
-          (values
-           (lambda (state_1)
-             (let ((app_0 (unsafe-vector-ref procs_0 6)))
-               (|#%app| app_0 (unsafe-vector-ref state_1 1))))
-           #f
-           (lambda (state_1)
-             (begin
-               (unsafe-vector-set!
-                state_1
-                0
-                (unsafe-fx+ (unsafe-vector-ref state_1 0) 1))
-               state_1))
-           state_0
-           (lambda (state_1) (unsafe-fx< (unsafe-vector-ref state_1 0) len_0))
-           #f
-           #f))
+        (let ((value+next_0 (unsafe-vector-ref procs_0 8)))
+          (let ((read-ahead!_0
+                 (|#%name|
+                  read-ahead!
+                  (lambda (state_0 cursor_0)
+                    (begin
+                      (if cursor_0
+                        (call-with-values
+                         (lambda () (|#%app| value+next_0 cursor_0))
+                         (lambda (value_0 next_0)
+                           (begin
+                             (unsafe-vector-set! state_0 1 value_0)
+                             (unsafe-vector-set! state_0 2 next_0))))
+                        (begin
+                          (unsafe-vector-set! state_0 1 #f)
+                          (unsafe-vector-set! state_0 2 #f)))
+                      state_0)))))
+            (let ((app_0 (vector 0 #f #f)))
+              (let ((state_0
+                     (read-ahead!_0
+                      app_0
+                      (|#%app| (unsafe-vector-ref procs_0 5) v_0 #f))))
+                (values
+                 (lambda (state_1) (unsafe-vector-ref state_1 1))
+                 #f
+                 (lambda (state_1)
+                   (begin
+                     (unsafe-vector-set!
+                      state_1
+                      0
+                      (unsafe-fx+ (unsafe-vector-ref state_1 0) 1))
+                     (read-ahead!_0 state_1 (unsafe-vector-ref state_1 2))))
+                 state_0
+                 (lambda (state_1)
+                   (unsafe-fx< (unsafe-vector-ref state_1 0) len_0))
+                 #f
+                 #f)))))
         (values
          (lambda (index_0) (|#%app| (unsafe-vector-ref procs_0 3) v_0 index_0))
          #f
