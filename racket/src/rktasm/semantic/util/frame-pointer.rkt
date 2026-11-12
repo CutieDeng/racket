@@ -18,6 +18,7 @@
 ;; 它的值 (exit 138)
 
 (require racket/pvector
+         (only-in racket/list last)
          "../../parser/util/ast.rkt"
          "control-flow.rkt")
 
@@ -25,6 +26,7 @@
          fp-reg?
          lr-reg?
          frame-record-push?
+         frame-record-pop?
          frame-pointer-mov?
          frame-directive?
          fn-entry-frame-pointer?
@@ -55,6 +57,18 @@
               (ast-mem? (caddr ops))
               (eq? (ast-mem-index-mode (caddr ops)) 'pre)
               (sp-reg? (ast-mem-base (caddr ops)))))))
+
+;; ldp x29, x30, [sp], #N (ldr x29, [sp], #N): 弹出帧记录, 之后 x29 是调用方的
+(define (frame-record-pop? ins)
+  (and (ast-ins? ins)
+       (memq (ast-ins-mnemonic ins) '(ldp ldr))
+       (let ([ops (ast-ins-operands ins)])
+         (and (pair? ops)
+              (fp-reg? (car ops))
+              (let ([mem (last ops)])
+                (and (ast-mem? mem)
+                     (eq? (ast-mem-index-mode mem) 'post)
+                     (sp-reg? (ast-mem-base mem))))))))
 
 ;; mov x29, sp
 (define (frame-pointer-mov? ins)

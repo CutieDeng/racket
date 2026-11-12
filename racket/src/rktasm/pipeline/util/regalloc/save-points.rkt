@@ -6,7 +6,10 @@
 ;;
 ;; save-load.rkt 展开 .save/.restore、rewriter.rkt 预留与还回溢出区都要知道:
 ;;   - 哪个 save! 是首个 (分配保存区), 哪些 load! 是结尾 (释放保存区): 函数里第一个
-;;     save!; 每个出口块里最后一个 load! (认不出出口时取最后一个 load!)。
+;;     save!; 之后 (本块其后与后继块) 再到不了别的 load! 的 load! (都到得了时, 如全在循环里,
+;;     取最后一个 load!)。评审 3 R-4: 原先取每个出口块里最后一个 load!, 出口块里没有时只取全函数
+;;     最后一个; 两条路径各自 .restore all 再汇到共用的 ret 块时, 第一条路径的被当成中途恢复,
+;;     不释放保存区, 返回时 sp 少加 (exit 139)。
 ;;     原先只有 save-load 这样判定, 重写器在每个 load! 前都还回溢出区, 中途的 .restore
 ;;     也还, sp 多还一次 (评审 2 R-9)。两处共用 (epilogue-load-locs);
 ;;   - 建帧点 (mov fp, sp 或 .frame) 在哪、此刻 sp 比保存区底低多少字节: 中途的
@@ -48,16 +51,24 @@
 ;; 结尾 load! 的位置集合: hash (cons 块号 下标) -> #t
 (define (epilogue-load-locs fn)
   (define loads (directive-locs fn 'load!))
-  (define exits
-    (for/hash ([b (in-list (fn-exit-blocks fn))])
-      (values (bb-id-val (basic-block-id b)) #t)))
-  (define last-per-exit
-    (for/fold ([h (hash)]) ([l (in-list loads)] #:when (hash-ref exits (car l) #f))
-      (define old (hash-ref h (car l) #f))
-      (if (or (not old) (> (cdr l) (cdr old))) (hash-set h (car l) l) h)))
+  (define load-blocks (for/hash ([l (in-list loads)]) (values (car l) #t)))
+  ;; 从 b 的后继出发 (含经回边回到 b) 能不能到含 load! 的块
+  (define (load-reachable-after? b)
+    (let loop ([work (map bb-id-val (fn-successors fn (bb-id b)))] [seen (hash)])
+      (cond
+        [(null? work) #f]
+        [(hash-ref seen (car work) #f) (loop (cdr work) seen)]
+        [(hash-ref load-blocks (car work) #f) #t]
+        [else (loop (append (cdr work) (map bb-id-val (fn-successors fn (bb-id (car work)))))
+                    (hash-set seen (car work) #t))])))
+  (define final
+    (for/list ([l (in-list loads)]
+               #:unless (for/or ([m (in-list loads)]) (and (equal? (car m) (car l)) (> (cdr m) (cdr l))))
+               #:unless (load-reachable-after? (car l)))
+      l))
   (define chosen
     (cond
-      [(positive? (hash-count last-per-exit)) (hash-values last-per-exit)]
+      [(pair? final) final]
       [(pair? loads) (list (last loads))]
       [else '()]))
   (for/hash ([l (in-list chosen)]) (values l #t)))

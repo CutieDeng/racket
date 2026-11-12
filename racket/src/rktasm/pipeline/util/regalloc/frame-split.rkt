@@ -22,7 +22,11 @@
 ;;     到使用之间, 放 caller-saved; 原来的 v 只活到拆帧点之前, 照常放 callee-saved 或溢出;
 ;;   - 拆帧点之后用到的虚拟寄存器 (含 v' 与之后新定义的) 不能溢出: 返回它们的集合, 流水线
 ;;     溢出代价设为最大, 分配后仍被溢出则报错;
-;;   - 值从拆帧点所在的块活出去 (之后的使用在别的块) 报错: 拆帧点之后不再分割。
+;;   - 值从拆帧点所在的块活出去 (之后的使用在别的块) 报错: 拆帧点之后不再分割。评审 3 R-1:
+;;     原先只在拆帧块里拆帧点之后也引用了它时才报, 只在后继块里用的值不报、不进不溢出的集合,
+;;     照常溢出, 在后继块里按已换回调用方值的 x29 装载 (exit 139)。
+;; 手写尾声弹出帧记录 (ldp x29, x30, [sp], #N) 同样是拆帧点 (评审 3 R-2: 原先只认 .restore, 之后的
+;; 值照常溢出, 按调用方的 x29 装载)。
 
 (require racket/list
          racket/match
@@ -33,7 +37,7 @@
          "../../../semantic/util/control-flow.rkt"
          "../../../semantic/util/use-def.rkt"
          (only-in "../../../semantic/util/frame-pointer.rkt"
-                  fn-entry-frame-pointer? entry-frame-setup-index)
+                  fn-entry-frame-pointer? entry-frame-setup-index frame-record-pop?)
          "types.rkt"
          "liveness.rkt"
          "value-width.rkt")
@@ -43,6 +47,10 @@
          setup-head-vregs
          split-across-teardown
          teardown-tail-vregs)
+
+;; 拆帧点: 恢复 x29 的 load!, 或手写尾声弹出帧记录
+(define (teardown-point? st)
+  (or (teardown-load? st) (frame-record-pop? st)))
 
 ;; 恢复 x29 的 load!
 (define (teardown-load? st)
@@ -105,7 +113,7 @@
               ([kv (in-intmap-pairs (asm-function-blocks fn))])
       (define block (cdr kv))
       (define instrs (pvector->list (basic-block-instructions block)))
-      (define k (index-where instrs teardown-load?))
+      (define k (index-where instrs teardown-point?))
       (cond
         [(not k) blocks]
         [else
@@ -126,10 +134,7 @@
          (define index-reg (fn-liveness-index-reg liveness))
          (for ([i (in-intbits out-idx)])
            (define r (pvector-ref index-reg i))
-           (when (and (reg-id-virtual? r)
-                      (for/or ([st (in-list after)])
-                        (define-values (ds us) (vrefs st))
-                        (or (member r ds) (member r us))))
+           (when (reg-id-virtual? r)
              (error 'split-across-teardown
                     "函数 ~a: 虚拟寄存器 ~a 在拆帧 (.restore 恢复 x29) 之后活出了基本块; 拆帧之后的值须在同一块里用完"
                     (asm-function-name fn) (reg-id-id r))))
@@ -138,7 +143,7 @@
              (set! counter (add1 counter))
              (define new (string->symbol (format "~a$td~a" (reg-id-id r) counter)))
              (values (cons (copy-ins (reg-id-class r) (hash-ref widths (reg-id-id r) #f) new (reg-id-id r)
-                                     (ast-directive-loc td))
+                                     (ast-srcloc td))
                            copies)
                      (map (lambda (st) (rename-vreg st (reg-id-class r) (reg-id-id r) new)) after))))
          (intmap-set blocks (car kv)
@@ -151,7 +156,7 @@
   (for*/fold ([acc '()] #:result (remove-duplicates acc))
              ([kv (in-intmap-pairs (asm-function-blocks fn))])
     (define instrs (pvector->list (basic-block-instructions (cdr kv))))
-    (define k (index-where instrs teardown-load?))
+    (define k (index-where instrs teardown-point?))
     (if k
         (for/fold ([acc acc]) ([st (in-list (drop instrs (add1 k)))])
           (define-values (ds us) (vrefs st))

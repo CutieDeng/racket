@@ -22,7 +22,8 @@
          (only-in "save-points.rkt" epilogue-load-locs)
          "physical-regs.rkt"
          (only-in "../../../semantic/util/frame-pointer.rkt"
-                  fn-entry-frame-pointer? entry-frame-setup-index frame-directive? fp-reg? sp-reg?)
+                  fn-entry-frame-pointer? entry-frame-setup-index frame-directive? fp-reg? sp-reg?
+                  frame-record-pop?)
          racket/pvector
          racket/intmap
          racket/intbits)
@@ -578,17 +579,6 @@
        (eq? (ast-directive-kind ins) 'load!)))
 
 ;; 弹出帧记录: ldp x29, x30, [sp], #n (或 ldr x29, [sp], #n)
-(define (frame-record-pop? ins)
-  (and (ast-ins? ins)
-       (memq (ast-ins-mnemonic ins) '(ldp ldr))
-       (let ([ops (ast-ins-operands ins)])
-         (and (pair? ops)
-              (fp-reg? (car ops))
-              (let ([mem (last ops)])
-                (and (ast-mem? mem)
-                     (eq? (ast-mem-index-mode mem) 'post)
-                     (sp-reg? (ast-mem-base mem))))))))
-
 (define (fn-has-stmt? fn pred)
   (for*/or ([kv (in-intmap-pairs (asm-function-blocks fn))]
             [s (in-pvector (basic-block-instructions (cdr kv)))])

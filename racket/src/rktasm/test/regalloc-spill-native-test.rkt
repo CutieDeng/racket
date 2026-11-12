@@ -362,6 +362,60 @@ C
    "    gf(in,out,5);\n"
    "    if(callk(in,out,5)){ if(bad<3) fprintf(stderr,\"x19-x28 changed\\n\"); bad++; }\n"))
 
+;; 评审 3 R-4: 两条路径各自 .restore all 再汇到共用的 ret 块。原先结尾 load! 按 "出口块里最后一个"
+;; 判, ret 块里没有 load!, 只取全函数最后一个: 第一条路径的 .restore all 不释放保存区, 返回时 sp
+;; 少加 (exit 139)
+(define two-restores-source
+  ".extern g\n.asmp.function f abi=aapcs64 export\nf:\n  .save all\n  mov fp, sp\n  mov x.p, x0\n  bl g\n  cbz x.p, La\n  add x.r, x.p, #1\n  mov x0, x.r\n  .restore all\n  b Lret\nLa:\n  mov x0, #100\n  .restore all\nLret:\n  ret\n.asmp.end_function\n")
+
+(define two-restores-harness #<<C
+#include <stdint.h>
+#include <stdio.h>
+uint64_t f(uint64_t); void g(void){}
+int main(void){ long bad = 0;
+  for (int i = 0; i < 1000; i++) { if (f(5) != 6) bad++; if (f(0) != 100) bad++; }
+  printf("bad=%ld\n", bad); return bad != 0; }
+
+C
+  )
+
+;; 评审 3 R-2: 手写尾声 ldp x29, x30, [sp], #16 之后还用 x.keep。原先拆帧点只认 .restore, x.keep 照常
+;; 溢出, 弹栈之后按调用方的 x29 装载 (exit 139)
+(define (hand-epilogue-source)
+  (define (p fmt . a) (string-append (apply format fmt a) "\n"))
+  (string-append
+   (p ".asmp.function gf abi=aapcs64 export") (p "gf:")
+   (p "  stp x29, x30, [sp, #-16]!") (p "  mov x29, sp") (p "  mov x.p, x0") (p "  mov x.o, x1")
+   (string-append* (for/list ([i (in-range 0 20 2)]) (p "  ldp x.a~a, x.a~a, [x.p, #~a]" i (add1 i) (* 8 i))))
+   (p "  ldr x.keep, [x.p, #160]") (p "  mov x.k, #3") (p "loop:")
+   (string-append*
+    (for/list ([i 20])
+      (string-append (p "  madd x.t, x.a~a, x.a~a, x.a~a" (modulo (+ i 1) 20) (modulo (+ i 2) 20) (modulo (+ i 3) 20))
+                     (p "  add x.a~a, x.a~a, x.t, lsl #1" i i))))
+   (p "  subs x.k, x.k, #1") (p "  b.ne loop")
+   (string-append* (for/list ([i (in-range 0 20 2)]) (p "  stp x.a~a, x.a~a, [x.o, #~a]" i (add1 i) (* 8 i))))
+   (p "  ldp x29, x30, [sp], #16") (p "  str x.keep, [x.o, #160]") (p "  ret") (p ".asmp.end_function")))
+
+(define hand-epilogue-harness #<<C
+#include <stdint.h>
+#include <stdio.h>
+#define N 20
+void gf(const uint64_t *in, uint64_t *out);
+int main(void){
+  uint64_t in[N+1], out[N+1], a[N]; uint64_t s=0x9e3779b97f4a7c15ULL; long bad=0;
+  for(int t=0;t<2000;t++){
+    for(int i=0;i<=N;i++){ s^=s<<13; s^=s>>7; s^=s<<17; in[i]=s; if(i<N) a[i]=s; }
+    for(int k=0;k<3;k++) for(int i=0;i<N;i++){ uint64_t tt = a[(i+1)%N]*a[(i+2)%N] + a[(i+3)%N]; a[i] += tt<<1; }
+    out[N]=0; gf(in,out);
+    for(int i=0;i<N;i++) if(out[i]!=a[i]) bad++;
+    if(out[N]!=in[N]) bad++;
+  }
+  printf("bad=%ld/%d\n",bad,2000*(N+1)); return bad!=0;
+}
+
+C
+  )
+
 ;; aapcs64 包装: 被包的函数 (另一个 ABI) 可以改 x19-x28, 包装按 save 保存
 (define (wrapper callee save)
   (format ".asmp.function gf abi=aapcs64 export\ngf:\n  .save ~a\n  mov fp, sp\n  bl ~a\n  .restore ~a\n  ret\n.asmp.end_function\n"
@@ -937,6 +991,8 @@ C
     (list ".save all 之前 9 条语句, .alloca" (late-save-source) late-save-harness)
     ;; 评审 3 R-3: 手写帧记录之后 .save all, 溢出区原先在 .restore all 之前还回, 恢复错位
     (list "手写帧记录之后 .save all, 溢出 n=26" (gpr-source 26 #:frame-record? #t) (keep-callee-harness 26))
+    (list "两条路径各自 .restore all 再汇到 ret" two-restores-source two-restores-harness)
+    (list "手写尾声弹出帧记录之后用值, 溢出 n=20" (hand-epilogue-source) hand-epilogue-harness)
     ;; 评审 3 R-15: 手写帧记录之后显式列出 x19-x28, 原先要求把 x29、x30 也列上
     (list "手写帧记录之后显式 .save x19-x28, 溢出 n=26"
           (gpr-source 26 #:frame-record? #t #:save "x19, x20, x21, x22, x23, x24, x25, x26, x27, x28")
@@ -1089,6 +1145,21 @@ C
         (check-regexp-match #rx"溢出代码用 x16, x17 作临时寄存器, 契约要保住它们"
                             (err (gpr-source 32 #:abi "p16" #:save all-callee-saved)))
         (check-equal? (err (gpr-source 32 #:abi "p16" #:save (string-append all-callee-saved ", x16, x17"))) ""))))
+
+   ;; 评审 3 R-1: 拆帧之后的值活出拆帧块 (只在后继块里用) 时报错; 原先只在拆帧块里也引用了它时
+   ;; 才报, 只在后继块里用的值照常溢出, 按调用方的 x29 装载
+   (test-case "拆帧之后的值只在后继块里用: 报错"
+     (call-with-temp-dir
+      (lambda (dir)
+        (define src (build-path dir "t.asm"))
+        (write-text src (string-append ".asmp.function gf abi=aapcs64 export\ngf:\n  .save all\n  mov fp, sp\n"
+                                       "  mov x.o, x1\n  ldr x.keep, [x0]\n  .restore all\n  cbnz x2, Lalt\n  ret\n"
+                                       "Lalt:\n  str x.keep, [x.o]\n  ret\n.asmp.end_function\n"))
+        (check-exn #rx"keep 在拆帧 .*之后活出了基本块"
+                   (lambda ()
+                     (parameterize ([current-error-port (open-output-nowhere)])
+                       (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "t.s")
+                                 #:abi-config abi-config-source #:default-abi 'aapcs64)))))))
 
    ;; 评审 3 R-9: 中途的 .save 的槽连单条 str 的偏移范围也超出时报错 (原先照写, 汇编器拒)
    (test-case "中途的 .save 槽超出 str 的偏移范围: 报错"
