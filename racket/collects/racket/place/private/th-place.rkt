@@ -1,5 +1,6 @@
 #lang racket/base
 (require (prefix-in pl- '#%place)
+         (only-in '#%kernel core-pvector? core-pvector->list)
          '#%boot
          (only-in '#%paramz parameterization-key)
          '#%place-struct
@@ -174,6 +175,12 @@
        o]
       [(cpointer? o) o]
       [(tcp-listener? o) o]
+      [(core-pvector? o)
+       ;; a pvector is passed as itself, which is sound only when every
+       ;; element could be passed without copying
+       (if (pvector-direct? o)
+           o
+           (raise-mismatch-error 'place-channel-put "cannot transmit a message containing value: " o))]
       [(and (struct? o)
             (prefab-struct-key o))
        =>
@@ -208,6 +215,27 @@
   (or (TH-place? pl)
       (TH-place-channel? pl)))
 
+;; A pvector travels as itself, so it is allowed only when every element
+;; could be passed directly, that is, without being copied; this is the
+;; same rule the CS runtime applies to pvectors in place messages
+(define (pvector-direct? pv)
+  (define (direct? o)
+    (cond
+      [(or (number? o) (char? o) (boolean? o) (null? o) (void? o) (symbol? o) (keyword? o)) #t]
+      [(or (string? o) (bytes? o)) (immutable? o)]
+      [(pair? o) (and (direct? (car o)) (direct? (cdr o)))]
+      [(box? o) (and (immutable? o) (not (impersonator? o)) (direct? (unbox o)))]
+      [(vector? o) (and (immutable? o) (not (impersonator? o))
+                        (for/and ([e (in-vector o)]) (direct? e)))]
+      [(hash? o) (and (immutable? o) (not (impersonator? o))
+                      (for/and ([(k v) (in-hash o)]) (and (direct? k) (direct? v))))]
+      [(core-pvector? o) (and (not (impersonator? o))
+                              (for/and ([e (in-list (core-pvector->list o))]) (direct? e)))]
+      [(struct? o) (and (prefab-struct-key o)
+                        (for/and ([e (in-list (cdr (vector->list (struct->vector o))))]) (direct? e)))]
+      [else #f]))
+  (direct? pv))
+
 (define (th-place-message-allowed? x)
   (define (dcw o)
     (cond
@@ -219,6 +247,7 @@
       [(vector? o)
        (for/fold ([nh #t]) ([i (in-vector o)])
         (and nh (dcw i)))]
+      [(core-pvector? o) (pvector-direct? o)]
       [(hash? o)
        (for/fold ([nh #t]) ([p (in-hash-pairs o)])
          (and nh (dcw (car p)) (dcw (cdr p))))]

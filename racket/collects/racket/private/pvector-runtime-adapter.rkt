@@ -3,6 +3,7 @@
 (require racket/match
          racket/vector
          racket/unsafe/ops
+         (only-in '#%linklet primitive-table)
          (only-in "for.rkt"
                   define-sequence-syntax
                   range-sequence->exact-integer-range-info
@@ -247,9 +248,110 @@
   (and core-available?
        (procedure? core-pvector-install-struct-property!)))
 
+;; Raw literal output walks a pvector's structure.  The CS runtime
+;; provides a native emitter; a runtime without one, such as BC, still
+;; exposes the `#%pvector-structure` table that `racket/fasl` uses, and
+;; the same raw definitions are emitted from it here.  The literal
+;; state is the vector made by `make-pvector-literal-state`: a value
+;; map, a node map, an inner-tree map, the next id, and the reversed
+;; definition list.
+(define pvector-structure (primitive-table '#%pvector-structure))
+(define (pvector-structure-ref key)
+  (and pvector-structure (hash-ref pvector-structure key #f)))
+(define pvector-deep-middle (pvector-structure-ref 'pvector-deep-middle))
+(define pvector-deep-edge-length (pvector-structure-ref 'pvector-deep-edge-length))
+(define pvector-deep-edge-ref (pvector-structure-ref 'pvector-deep-edge-ref))
+(define pvector-node? (pvector-structure-ref 'pvector-node?))
+(define pvector-node-kind (pvector-structure-ref 'pvector-node-kind))
+(define pvector-node-children (pvector-structure-ref 'pvector-node-children))
+
+(define structure-literal-emit-available?
+  (and core-available?
+       (procedure? core-pvector-ref)
+       (procedure? pvector-deep-middle)
+       (procedure? pvector-deep-edge-length)
+       (procedure? pvector-deep-edge-ref)
+       (procedure? pvector-node?)
+       (procedure? pvector-node-kind)
+       (procedure? pvector-node-children)))
+
+(define (structure-literal-emit! pv state)
+  (define value-map (vector-ref state 0))
+  (define node-map (vector-ref state 1))
+  (define tree-map (vector-ref state 2))
+  (define measures (make-hasheq))
+  (define (emit-def! val)
+    (define id (vector-ref state 3))
+    (vector-set! state 3 (add1 id))
+    (vector-set! state 4 (cons (list id val) (vector-ref state 4)))
+    id)
+  (define (node-children node)
+    (call-with-values (lambda () (pvector-node-children node)) list))
+  (define (leaf-node? node) (>= (pvector-node-kind node) 4))
+  (define (node-measure node)
+    (or (hash-ref measures node #f)
+        (let ([m (if (leaf-node? node)
+                     (length (node-children node))
+                     (for/sum ([c (in-list (node-children node))]) (node-measure c)))])
+          (hash-set! measures node m)
+          m)))
+  (define (emit-node! node)
+    (or (hash-ref node-map node #f)
+        (let* ([children (node-children node)]
+               [id (if (leaf-node? node)
+                       (emit-def! (list* 'Node/val (length children) children))
+                       (emit-def! (list* 'Node (node-measure node) (map emit-node! children))))])
+          (hash-set! node-map node id)
+          id)))
+  (define (edge-items ft prefix?)
+    (for/list ([i (in-range (pvector-deep-edge-length ft prefix?))])
+      (pvector-deep-edge-ref ft prefix? i)))
+  (define (emit-digit/val! ft prefix?)
+    (define items (edge-items ft prefix?))
+    (emit-def! (list* 'Digit/val (length items) items)))
+  (define (emit-node-digit! ft prefix?)
+    (define nodes (edge-items ft prefix?))
+    (emit-def! (list* 'Digit
+                      (for/sum ([n (in-list nodes)]) (node-measure n))
+                      (map emit-node! nodes))))
+  (define (emit-inner! ft)
+    (cond
+      [(not ft) 'Empty]
+      [(hash-ref tree-map ft #f) => values]
+      [else
+       (define id
+         (if (pvector-node? ft)
+             (emit-def! (list 'Single (emit-node! ft)))
+             (let* ([left-id (emit-node-digit! ft #t)]
+                    [right-id (emit-node-digit! ft #f)]
+                    [inner-id (emit-inner! (pvector-deep-middle ft))])
+               (emit-def! (list 'Deep (core-pvector-length ft) left-id right-id inner-id)))))
+       (hash-set! tree-map ft id)
+       id]))
+  (cond
+    [(core-pvector-empty? pv) 'Empty]
+    [(hash-ref value-map pv #f) => values]
+    [else
+     (define len (core-pvector-length pv))
+     (define id
+       (if (= len 1)
+           (emit-def! (list 'Single/val (core-pvector-ref pv 0)))
+           (let* ([left-id (emit-digit/val! pv #t)]
+                  [right-id (emit-digit/val! pv #f)]
+                  [inner-id (emit-inner! (pvector-deep-middle pv))])
+             (emit-def! (list 'Deep/val len left-id right-id inner-id)))))
+     (hash-set! value-map pv id)
+     id]))
+
+(define core-literal-emit!
+  (cond
+    [(procedure? core-pvector-literal-emit!) core-pvector-literal-emit!]
+    [structure-literal-emit-available? structure-literal-emit!]
+    [else #f]))
+
 (define core-literal-available?
   (and core-available?
-       (procedure? core-pvector-literal-emit!)
+       (procedure? core-literal-emit!)
        (procedure? core-pvector-literal->pvector)))
 
 (define (pvector-runtime-adapter-core-available?)
@@ -287,7 +389,7 @@
   (unless core-literal-available?
     (error 'pvector-literal-emit!
            "native pvector literal output is not available"))
-  (core-pvector-literal-emit! pv state))
+  (core-literal-emit! pv state))
 
 (define (pvector-literal->pvector datum)
   (unless core-literal-available?

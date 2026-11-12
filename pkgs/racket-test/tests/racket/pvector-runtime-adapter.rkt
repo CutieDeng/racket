@@ -132,9 +132,12 @@
   (when (and (core-backend?)
              (eq? (hash-ref stats 'representation #f) 'large-finger))
     (check-equal? (hash-ref stats 'payload-vectors #f) 0)
-    (check-equal? (hash-ref stats 'digit-storage #f) 'inline)
-    (check-equal? (hash-ref stats 'inline-digits #f) 2)
-    (check-equal? (hash-ref stats 'digit-vectors #f) 0)
+    ;; the CS core keeps its digits inline in the Deep record; the BC
+    ;; core keeps them in two digit objects
+    (define storage (hash-ref stats 'digit-storage #f))
+    (check-not-false (memq storage '(inline objects)))
+    (check-equal? (hash-ref stats 'inline-digits #f) (if (eq? storage 'inline) 2 0))
+    (check-equal? (hash-ref stats 'digit-vectors #f) (if (eq? storage 'inline) 0 2))
     (check-true (<= 1 (hash-ref stats 'prefix-length 0) 4))
     (check-true (<= 1 (hash-ref stats 'suffix-length 0) 4))
     (when (positive? (hash-ref stats 'middle-measure 0))
@@ -168,6 +171,9 @@
   (define core-pvector-cursor-next
     (and (kernel-procedure? 'core-pvector-cursor-next)
          (kernel-value 'core-pvector-cursor-next)))
+  (define core-pvector-cursor-value+next
+    (and (kernel-procedure? 'core-pvector-cursor-value+next)
+         (kernel-value 'core-pvector-cursor-value+next)))
   (define kernel-core-backend
     (hash-ref (core-pvector-shape-stats (core-pvector-empty)) 'backend #f))
 
@@ -222,17 +228,20 @@
   (collect-garbage)
   (check-core-model (core-list->pvector (range 33)) (range 33))
   (when (eq? kernel-core-backend 'bc-native)
-    (define (check-place-send-rejects v)
+    ;; a pvector of immutable elements travels in a place message: as
+    ;; itself through the thread-based place layer, and as a copy of
+    ;; its elements through OS-level places
+    (define (check-place-send-round-trips v)
       (when (place-enabled?)
         (define p
           (place ch
             (define value (place-channel-get ch))
-            (place-channel-put ch (format "~s" value))))
+            (place-channel-put ch ((dynamic-require ''#%kernel 'core-pvector->list) value))))
         (dynamic-wind
           void
           (lambda ()
-            (check-exn #rx"cannot transmit a message containing value"
-                       (lambda () (place-channel-put p v))))
+            (place-channel-put p v)
+            (check-equal? (place-channel-get p) (core-pvector->list v)))
           (lambda () (place-kill p)))))
     (let ([a (core-list->pvector '(a b (c)))]
           [b (core-list->pvector '(a b (c)))]
@@ -244,17 +253,21 @@
       (check-equal? (equal-hash-code a) (equal-hash-code b))
       (check-equal? (equal-secondary-hash-code a)
                     (equal-secondary-hash-code b))
-      (check-equal? (format "~s" a) "#<pvector:3>")
-      (check-equal? (format "~s" (core-pvector-empty)) "#<pvector:0>")
+      ;; the runtime prints a core pvector in the readable literal form
+      (check-equal? (format "~s" a) "#pvector(a b (c))")
+      (check-equal? (format "~s" (core-pvector-empty)) "#pvector()")
+      (check-equal? (format "~a" a) "(pvector a b (c))")
+      (check-equal? (format "~v" a) "(pvector 'a 'b '(c))")
       (check-exn #rx"expected: serializable\\?"
                  (lambda () (serialize a)))
       (check-exn #rx"expected: serializable\\?"
                  (lambda () (serialize (core-pvector-empty))))
-      (check-false (place-message-allowed? a))
-      (check-false (place-message-allowed? (vector a)))
-      (check-false (place-message-allowed? (core-pvector-empty)))
-      (check-place-send-rejects a)
-      (check-place-send-rejects (core-pvector-empty)))
+      (check-true (place-message-allowed? a))
+      (check-true (place-message-allowed? (vector a)))
+      (check-true (place-message-allowed? (core-pvector-empty)))
+      (check-false (place-message-allowed? (core-list->pvector (list (vector 1)))))
+      (check-place-send-round-trips a)
+      (check-place-send-round-trips (core-pvector-empty)))
     (check-true (procedure? core-pvector-cursor-start))
     (check-true (procedure? core-pvector-cursor-next))
     (check-false (vector? (core-pvector-cursor-start (core-pvector-empty) #f)))
@@ -264,24 +277,28 @@
                   (vector (core-pvector-empty) #f #f #f #f #f #f #f #f))))
     (check-exn #rx"pvector cursor\\?"
                (lambda () (core-pvector-cursor-next 'not-a-cursor)))
+    ;; a cursor stands on an element: `value+next` reads it and moves on,
+    ;; returning the moved cursor or #f past the end
+    (define (cursor-take! cursor n)
+      (let loop ([cursor cursor] [n n] [acc '()])
+        (if (or (zero? n) (not cursor))
+            (values (reverse acc) cursor)
+            (let-values ([(v next) (core-pvector-cursor-value+next cursor)])
+              (loop next (sub1 n) (cons v acc))))))
     (define (cursor->list pv reverse?)
       (define len (core-pvector-length pv))
-      (define cursor (core-pvector-cursor-start pv reverse?))
-      (for/list ([i (in-range len)])
-        (core-pvector-cursor-next cursor)))
+      (define-values (elems rest) (cursor-take! (core-pvector-cursor-start pv reverse?) len))
+      elems)
     (define (check-cursor-survives-gc xs reverse?)
       (define expected (if reverse? (reverse xs) xs))
       (define pv (core-list->pvector xs))
       (define cursor (core-pvector-cursor-start pv reverse?))
       (define prefix-count 37)
-      (define prefix
-        (for/list ([i (in-range prefix-count)])
-          (core-pvector-cursor-next cursor)))
+      (define-values (prefix cursor-after-prefix) (cursor-take! cursor prefix-count))
       (collect-garbage)
       (collect-garbage)
-      (define suffix
-        (for/list ([i (in-range (- (length expected) prefix-count))])
-          (core-pvector-cursor-next cursor)))
+      (define-values (suffix cursor-after-suffix)
+        (cursor-take! cursor-after-prefix (- (length expected) prefix-count)))
       (check-equal? (append prefix suffix) expected))
     (for ([xs (in-list (list null
                              '(a)

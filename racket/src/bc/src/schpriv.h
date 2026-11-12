@@ -1403,6 +1403,10 @@ int scheme_stx_list_length(Scheme_Object *list);
 int scheme_stx_proper_list_length(Scheme_Object *list);
 
 Scheme_Object *scheme_resolve_placeholders(Scheme_Object *obj);
+/* a table placeholder of this kind resolves to a pvector of its list */
+#define SCHEME_PVECTOR_PLACEHOLDER_KIND 4
+Scheme_Object *scheme_list_to_pvector(Scheme_Object *list);
+Scheme_Object *scheme_vector_to_pvector(Scheme_Object *vec);
 
 #define SCHEME_STX_VAL(s) ((Scheme_Stx *)s)->val
 
@@ -3859,6 +3863,10 @@ Scheme_Object *scheme_checked_byte_string_set(int argc, Scheme_Object *argv[]);
 Scheme_Object *scheme_vector_length(Scheme_Object *v);
 Scheme_Object *scheme_vector_star_length(Scheme_Object *v);
 Scheme_Object *scheme_pvector_length(Scheme_Object *v);
+Scheme_Object *scheme_pvector_to_vector(Scheme_Object *pv);
+Scheme_Object *scheme_pvector_to_compact_items(Scheme_Object *pv);
+Scheme_Object *scheme_pvector_from_compact_items(Scheme_Object *items);
+extern Scheme_Object *scheme_pvector_custom_writer;
 extern Scheme_Object *scheme_pvector_empty;
 Scheme_Object *scheme_pvector_ref(Scheme_Object *pv, Scheme_Object *index);
 Scheme_Object *scheme_pvector_view_left(Scheme_Object *pv);
