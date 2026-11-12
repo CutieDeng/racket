@@ -186,6 +186,17 @@ static void close_parked_cursor(parked_cursor *e, ISPC s, IGEN g) {
   e->base_loc = (ptr)0;
 }
 
+/* Makes parked area `e` the current bump area for space s and
+   generation g; the current one is already parked or closed off */
+static void resume_parked_cursor(thread_gc *tgc, parked_cursor *e, ISPC s, IGEN g) {
+  tgc->base_loc[g][s] = e->base_loc;
+  tgc->next_loc[g][s] = e->next_loc;
+  tgc->sweep_loc[g][s] = e->next_loc;
+  tgc->bytes_left[g][s] = e->bytes_left;
+  if (g == tgc->orig_g) tgc->orig_next_loc[s] = e->orig_next_loc;
+  e->base_loc = (ptr)0;
+}
+
 /* Makes region r's bump area current for space s and generation g. The
    current area is parked, so that objects of interleaved regions (as
    when a collection copies two regions' lists node by node) share
@@ -232,14 +243,9 @@ void S_switch_cursor_region(thread_gc *tgc, U32 r, ISPC s, IGEN g) {
   }
 
   e = &pcs->by_region[r];
-  if (e->base_loc) {
-    tgc->base_loc[g][s] = e->base_loc;
-    tgc->next_loc[g][s] = e->next_loc;
-    tgc->sweep_loc[g][s] = e->next_loc;
-    tgc->bytes_left[g][s] = e->bytes_left;
-    if (g == tgc->orig_g) tgc->orig_next_loc[s] = e->orig_next_loc;
-    e->base_loc = (ptr)0;
-  } else {
+  if (e->base_loc)
+    resume_parked_cursor(tgc, e, s, g);
+  else {
     tgc->base_loc[g][s] = (ptr)0;
     tgc->bytes_left[g][s] = 0;
     tgc->next_loc[g][s] = (ptr)0;
@@ -390,8 +396,16 @@ void S_parked_forget_released(ptr tc) {
       U32 c = tgc->cursor_region[g][s];
       parked_cursors *pcs = tgc->gc_parked[g][s];
       if (S_region_is_released(c)) {
+        U32 h = S_region_heir(c);
         if (tgc->base_loc[g][s]) S_close_off_thread_local_segment(tc, s, g);
-        tgc->cursor_region[g][s] = S_region_heir(c);
+        tgc->cursor_region[g][s] = h;
+        /* the heir's parked area becomes current: a region's area is
+           current or parked, never both, and the dirty sweep in "gc.c"
+           takes the end of a region's area from the current area when
+           the cursor names the region, so an empty current area must
+           mean that the region has no area */
+        if ((pcs != NULL) && (h < pcs->cap) && pcs->by_region[h].base_loc)
+          resume_parked_cursor(tgc, &pcs->by_region[h], s, g);
       }
       if (pcs != NULL) {
         U32 i, j;
