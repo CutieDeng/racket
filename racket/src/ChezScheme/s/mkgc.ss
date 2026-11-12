@@ -291,14 +291,16 @@
                  space-pure])])]))
        (define len : uptr (code-closure-length code))
        (size (size_closure len))
-       (when-mark
-        (case-space
-         [space-pure
-          (mark one-bit counting-root)
-          (count countof-closure)]
-         [else
-          (mark counting-root)
-          (count countof-closure)]))
+       (case-mode
+        [(mark)
+         ;; Every word gets a mark bit, also in space-pure, where one
+         ;; bit would do without memory regions: a region's remembered
+         ;; card can make a space-pure card dirty, and the dirty sweep
+         ;; of a marked segment visits only the words that have a bit
+         ;; (see `sweep_dirty` in "gc.c")
+         (mark counting-root)
+         (count countof-closure)]
+        [else])
        (cond
          [(and-purity-sensitive-mode
            (& (code-type code) (<< code-flag-mutable-closure code-flags-offset)))

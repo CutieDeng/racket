@@ -261,6 +261,49 @@
              (equal? (unique-name g) n)))))
 
 ;; ----------------------------------------
+;; Host closures in an older generation that refer to a region's
+;; objects through all of their free variables, and a region-local
+;; collection that moves the objects: every variable refers to the
+;; moved object afterward, also when the closures' segments were marked
+;; in place by a major collection (a locked closure in each segment
+;; makes it so)
+
+(for ([locked '(one-per-segment)])
+  (define collect-region (vm-eval '($primitive $collect-region)))
+  (define allocation-region (vm-eval '(foreign-procedure "(cs)allocation_region" () unsigned-32)))
+  (define lock (vm-eval 'lock-object))
+  (define unlock (vm-eval 'unlock-object))
+  (define c (make-memory-region-custodian))
+  (custodian-limit-memory c (* 1024 MB))
+  (define r (call-with-memory-region c allocation-region))
+  (define n 20000)
+  (define xs (call-with-memory-region c (lambda () (for/vector ([i n]) (vector i)))))
+  (define (x i) (vector-ref xs (modulo i n)))
+  (define ks
+    (for/list ([i n])
+      (let ([x0 (x i)] [x1 (x (+ i 1))] [x2 (x (+ i 2))] [x3 (x (+ i 3))]
+            [x4 (x (+ i 4))] [x5 (x (+ i 5))] [x6 (x (+ i 6))] [x7 (x (+ i 7))])
+        (lambda (j)
+          (case j [(0) x0] [(1) x1] [(2) x2] [(3) x3] [(4) x4] [(5) x5] [(6) x6] [else x7])))))
+  (define (locked? i) (or (eq? locked 'all) (zero? (modulo i 50))))
+  (when (eq? locked 'all)
+    (for ([k (in-list ks)]) (lock k)))
+  (collect-garbage)
+  (when (eq? locked 'one-per-segment)
+    (for ([k (in-list ks)] [i (in-naturals)] #:when (locked? i)) (lock k)))
+  (for ([i 2]) (collect-garbage))
+  (check "region-local collection of moved region objects" (collect-region r))
+  (check (format "every free variable refers to the moved object, ~a locked" locked)
+         (for/and ([k (in-list ks)] [i (in-naturals)])
+           (for/and ([j 8]) (eq? (k j) (x (+ i j))))))
+  (for ([k (in-list ks)] [i (in-naturals)] #:when (locked? i)) (unlock k))
+  (gc!)
+  (check (format "the objects after a major collection, ~a locked" locked)
+         (for/and ([k (in-list ks)] [i (in-naturals)])
+           (for/and ([j 8]) (eqv? (vector-ref (k j) 0) (modulo (+ i j) n)))))
+  (custodian-shutdown-all c))
+
+;; ----------------------------------------
 ;; Futures and parallel threads allocate in the region of their
 ;; custodian, whether a future runs in a worker or when touched
 
