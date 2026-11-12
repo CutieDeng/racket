@@ -28,6 +28,7 @@
 ;; 把移位、扩展名读成移位/扩展 (cbz x0, lsl), keyword-names-at-labels 返回这些标号名, 由前端报错。
 
 (require racket/list
+         racket/match
          "../../parser/util/ast.rkt"
          "match.rkt"
          "use-def.rkt")
@@ -35,8 +36,10 @@
 (provide architectural-names
          architectural-names/labels
          register-names-at-labels
+         register-labels
          keyword-labels
-         keyword-names-at-labels)
+         keyword-names-at-labels
+         reserved-names-at-labels)
 
 ;; 寄存器 display: <Xd>、<Wn|WSP>、<Vt2>、<Zda>、<PNg>、<X(t+1)> ...; 不含 ZA 瓦片
 ;; (<ZAda> 裸写时读成标号, 是架构名)。按字段名判不行: PRFM 的 <prfop> 在 Rt 字段
@@ -80,6 +83,39 @@
 ;; 可能取 <label> 的助记符 (分支、ADR/ADRP、LDR/LDRSW/PRFM 字面量、CMPBR)
 (define label-mnemonic-rx #px"^(b|bc|bl|cbn?z|tbn?z|adrp?|ldr|ldrsw|prfm|cb[a-z]+|aut(ia|ib)sppc|reta[ab]sppc)$")
 
+;; 寄存器在报错里的写法 (sp、wsp、xzr; 原先一律 "种类+号", sp 写成 "xsp")
+(define (register-spelling op)
+  (match (ast-reg-id op)
+    ['sp (if (eq? (ast-reg-kind op) 'x) "sp" "wsp")]
+    ['zr (if (eq? (ast-reg-kind op) 'x) "xzr" "wzr")]
+    [id (format "~a~a" (ast-reg-kind op) id)]))
+
+;; 寄存器名落在 <label> 上 (b z1、adr x0, x1; 标号叫这个名字), 两个汇编器当标号的: 改成 ast-label。
+;; 实测 (clang 21 与 GNU as 2.42, 25 个名字 × 9 种标号位置, 2026-11-12): ADR/ADRP 的标号取任何
+;; 寄存器名都收; 其余位置 SVE 的 z/p/pn (可带元素后缀、大写) 收, GPR/FPR 名 clang 拒 (由
+;; register-names-at-labels 报)。名字取源行的写法 (spelling); 没有源行 (S 表达式) 时不改。
+;; 评审 3 V-6: 原先这些都报 "标号不能取寄存器名; clang 拒"
+(define (register-labels g ins spelling)
+  (define ops (ast-ins-operands ins))
+  (define m (symbol->string (ast-ins-mnemonic ins)))
+  (cond
+    [(not (and spelling (pair? ops) (ast-reg? (last ops))
+               (regexp-match? label-mnemonic-rx m)
+               (or (member m '("adr" "adrp")) (memq (ast-reg-kind (last ops)) '(z p pn)))
+               (regexp-match? #px"^[A-Za-z_.$][A-Za-z0-9_.$]*$" spelling)))
+     ins]
+    [else
+     (define-values (e binds spans) (instruction-match g ins))
+     (define span (and e (last spans)))
+     (if (and e (for/or ([b (in-list binds)])
+                  (and (equal? (binding-display b) "<label>")
+                       (< (binding-start b) (cdr span))
+                       (> (binding-end b) (car span)))))
+         (struct-copy ast-ins ins
+                      [operands (append (drop-right ops 1)
+                                        (list (ast-label (string->symbol spelling) #f 0 (ast-srcloc ins))))])
+         ins)]))
+
 ;; 落在 <label> 上的寄存器操作数的写法 ("b1" ...)
 (define (register-names-at-labels g ins)
   (define ops (ast-ins-operands ins))
@@ -98,7 +134,7 @@
                                   (and (equal? (binding-display b) "<label>")
                                        (< (binding-start b) (cdr span))
                                        (> (binding-end b) (car span))))))
-           (format "~a~a" (ast-reg-kind op) (ast-reg-id op))))]))
+           (register-spelling op)))]))
 
 ;; 最后一个操作数是解析器认作条件、移位、扩展的词 (不带量) 且落在 <label> 上: 改成 ast-label。
 ;; spelling: 源行里这个操作数的原文 (标号区分大小写, 解析器的关键字已转小写, SVE 条件别名已换成
@@ -169,3 +205,19 @@
        (not (member m '("adr" "adrp" "prfm")))
        (let ([n (format "~a" (ast-label-name (last ops)))])
          (and (regexp-match? clang-keyword-label-rx n) n))))
+
+;; ZT0、NZCV、VGx2/VGx4、VG 作标号名 (不分大小写): ADR/ADRP 之外 clang 21 拒 ("expected label or
+;; encodable integer pc offset" 一类), GNU as 2.42 收; 第一个操作数 (b zt0) 也拒。按验收规则拒:
+;; 返回标号名或 #f (评审 3 V-6: 原先收, 改名后输出两者都能汇编)
+(define clang-reserved-label-rx #px"^(?i:zt0|nzcv|vgx[24]|vg)$")
+
+(define (reserved-names-at-labels ins)
+  (define ops (ast-ins-operands ins))
+  (define m (symbol->string (ast-ins-mnemonic ins)))
+  (and (pair? ops)
+       (ast-label? (last ops))
+       (not (ast-label-reloc (last ops)))
+       (regexp-match? label-mnemonic-rx m)
+       (not (member m '("adr" "adrp")))
+       (let ([n (format "~a" (ast-label-name (last ops)))])
+         (and (regexp-match? clang-reserved-label-rx n) n))))

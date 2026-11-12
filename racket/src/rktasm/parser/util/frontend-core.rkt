@@ -176,9 +176,11 @@
          [(cons _ ops) (string-trim (substring ops (last-operand-start ops)))]
          [_ #f]))
      (define-values (ins bad-labels)
-       (architectural-names/labels (current-grammar) (keyword-labels (current-grammar) item spelling)))
+       (architectural-names/labels (current-grammar)
+                                   (register-labels (current-grammar) (keyword-labels (current-grammar) item spelling) spelling)))
      (define bad-regs (if validate? (register-names-at-labels (current-grammar) ins) '()))
      (define bad-keyword (and validate? (keyword-names-at-labels ins)))
+     (define bad-reserved (and validate? (reserved-names-at-labels ins)))
      (cond
        [(and validate? (pair? bad-labels))
         (parse-result ins
@@ -202,6 +204,13 @@
                       #f
                       (parse-error (format "标号 ~a 是移位/扩展名: clang 在这个位置把它读成移位/扩展 (拒)"
                                            bad-keyword)
+                                   (ast-srcloc ins)
+                                   'validation))]
+       [bad-reserved
+        (parse-result ins
+                      (ast-srcloc ins)
+                      #f
+                      (parse-error (format "标号 ~a: clang 在 ADR/ADRP 之外的标号位置不收这个名字 (拒)" bad-reserved)
                                    (ast-srcloc ins)
                                    'validation))]
        [else (parse-instruction-item ins validate? text)])]

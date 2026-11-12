@@ -101,11 +101,36 @@ ASM
      (define cfg (build-cfg items))
      (check-equal? (cfg-get-info cfg 'module-items '()) '()))
 
-   ;; 评审 2 V-5: 寄存器名写在标号位置, 原先输出 cbz x0, b1 而 b1: 改名成 Lf$b1 (未定义符号)
-   (test-case "register names at label positions are rejected"
-     (for ([line (in-list '("cbz x0, b1" "b B1" "adr x1, d2" "tbz x0, #3, h4" "ldr x0, s1"))])
-       (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\n" line))) 1 line))
-     (check-equal? (parse-results-error-count (parse-gnu "f:\n    cbz x0, done\ndone:\n    ret\n")) 0))
+   ;; 评审 2 V-5: 寄存器名写在标号位置, 原先输出 cbz x0, b1 而 b1: 改名成 Lf$b1 (未定义符号)。
+   ;; 评审 3 V-6 按实测改 (clang 21 与 GNU as 2.42, 25 个名字 × 9 种标号位置): GPR/FPR 名在 ADR/ADRP
+   ;; 之外 clang 拒; ADR/ADRP 的标号取任何寄存器名都收, 其余位置 z/p/pn 收 (原先都拒);
+   ;; zt0、nzcv、vgx2、vg 在 ADR/ADRP 之外 clang 拒 (原先收)
+   (test-case "register names at label positions"
+     (define (errors line name)
+       (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\n~a:\n    ret\n" line name))))
+     (for ([line (in-list '("cbz x0, b1" "b B1" "tbz x0, #3, h4" "ldr x0, s1" "b sp" "b.eq v0.4s"))])
+       (check-equal? (errors line (last (string-split line))) 1 line))
+     (for ([line (in-list '("b zt0" "cbz x0, NZCV" "tbz x0, #1, vgx2" "prfm pldl1keep, vg" "ldr x0, Zt0"))])
+       (check-equal? (errors line (last (string-split line))) 1 line))
+     (for ([line (in-list '("adr x1, d2" "adrp x0, sp" "adr x0, v0.4s" "b z1" "cbz x0, p0.d" "b.eq PN8"
+                            "tbz x0, #1, z0.B" "adr x0, zt0" "adrp x0, nzcv" "b zt1"))])
+       (check-equal? (errors line (last (string-split line))) 0 line))
+     (check-equal? (parse-results-error-count (parse-gnu "f:\n    cbz x0, done\ndone:\n    ret\n")) 0)
+     ;; 改成标号的输出: 与定义同名 (输出时 . 换成 _), clang 收
+     (define dir (make-temporary-file "asmp-reglabel-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o) (display ".globl f\nf:\n    adr x0, x1\n    cbz x0, p0.d\n    b z1\nx1:\n    nop\np0.d:\n    nop\nz1:\n    ret\n" o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string out)))
+                   0)
+     (define text (file->string out))
+     (for ([n (in-list '("x1" "p0_d" "z1"))])
+       (check-true (regexp-match? (pregexp (string-append "(?m:^\\s+[a-z.]+\\s.*Lf\\$" (regexp-quote n) "$)")) text) n)
+       (check-true (regexp-match? (pregexp (string-append "(?m:^Lf\\$" (regexp-quote n) ":)")) text) n))
+     (check-true (clang-accepts? text) text)
+     (delete-directory/files dir))
 
    ;; 标号取条件、移位、扩展名 (评审 2 V-24 时发现): 解析器读成条件/移位/扩展, 原先输出 b LSL
    ;; (未定义符号), 定义处的块当不可达删掉。clang 在 cbz/tbz/ldr 字面量/CMPBR 的标号位置把移位、

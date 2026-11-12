@@ -618,3 +618,20 @@ SYSP 的 `<Cm>` 是 4 位 CRm 字段。clang 21 与 GNU as 2.47 收 c0–c15，G
 
 测试：`validation-oracle.tsv` 的 mz0（165 行，三方实测）与参考一致，父提交上误收 56 行。
 
+## 40. 标号位置上的寄存器名（评审 3 V-6，2026-11-12）
+
+评审 2 V-5（1efa4f2783）对落在 `<label>` 上的寄存器名一律报"标号不能取寄存器名; clang 拒"。实测（clang 21 与 GNU as 2.42；评审员 819 个程序，另补 25 个名字 × 9 种标号位置 225 个，名字都有定义）：
+
+| 名字 | ADR/ADRP | 其余标号位置（B、B.cond、CBZ、TBZ、CB<cc>、LDR/PRFM 字面量） |
+|---|---|---|
+| GPR/FPR 名（x0、sp、wsp、xzr、v0.4s、d2 …） | 两者都收 | clang 拒 |
+| SVE z/p/pn（z1、p0.d、PN8、z0.B …） | 两者都收 | 两者都收 |
+| zt0、nzcv、vgx2、vgx4、vg（不分大小写） | 两者都收 | clang 拒 |
+| zt1、za0h | 两者都收 | 两者都收 |
+
+原先前两行的"两者都收"都被拒（98 个程序），第三行的 clang 拒被收（30 个程序，改名后输出能汇编）；报错把 sp 写成 "xsp"。
+
+**修**（`grammar/util/names.rkt`，前端调用）：`register-labels` 把落在 `<label>` 上、两者都当标号的寄存器（ADR/ADRP 的任何寄存器，其余位置的 z/p/pn）改成 ast-label，名字取源行的写法（输出时 `.` 照常换成 `_`，定义与引用一致）；`register-names-at-labels` 只剩 ADR/ADRP 之外的 GPR/FPR 名，报错写 sp、wsp、xzr；`reserved-names-at-labels` 对 ADR/ADRP 之外的 zt0、nzcv、vgx2、vgx4、vg 报错。
+
+测试：`gnu-frontend-test.rkt` 的 "register names at label positions"（11 种拒、10 种收；`adr x0, x1`、`cbz x0, p0.d`、`b z1` 汇编后引用与定义同名，clang 收）。端到端：评审员的 lab1（819 个程序）与补测 225 个交两个汇编器判定输入与输出，不一致 0（原先 128 与 154）。
+
