@@ -438,7 +438,7 @@
        (define (deliver! k)                ; #f when the application closed its input port
          ;; waits on the port itself, not on `write-bytes-avail-evt`: in Racket CS releases
          ;; through at least 9.3 a write evt on a full pipe raises a contract error in
-         ;; `replace-evt` (fixed in this tree by ed130ea740; kept for unfixed releases)
+         ;; `replace-evt` (fixed in this tree by 87c265d720; kept for unfixed releases)
          (let loop ([s 0])
            (cond
              [(= s k) #t]
