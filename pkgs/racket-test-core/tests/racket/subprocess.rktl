@@ -575,7 +575,13 @@
                    (close-input-port o)
                    (close-input-port e)
                    r)
-                 (printf "~a ~a\n" (probe #f) (probe #t)))))
+                 ;; the reset case ten times: the signal is sent as soon as
+                 ;; `subprocess` returns, and on Linux it often reaches the
+                 ;; child before the child has set its dispositions
+                 (printf "~a ~a\n" (probe #f)
+                         (if (for/and ([k (in-range 10)]) (eq? 'dead (probe #t)))
+                             'dead
+                             'alive)))))
     (define-values (sp o i e)
       (subprocess #f #f #f "/bin/sh" "-c" "trap '' INT; exec \"$0\" -e \"$1\"" self script))
     (test "alive dead" read-line o)
