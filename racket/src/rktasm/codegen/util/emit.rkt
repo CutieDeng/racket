@@ -814,7 +814,8 @@
 (define (emit-data-value/port value port)
   (cond
     [(integer? value) (port-display port value)]
-    [(string? value) (write value port)]
+    [(bytes? value) (emit-gnu-bytes-literal/port value port)]
+    [(string? value) (emit-gnu-bytes-literal/port (string->bytes/utf-8 value) port)]
     [(ast-label? value)
      (define owner (and (not (current-function-name))
                         (hash-ref (current-data-label-owners) (ast-label-name value) #f)))
@@ -824,6 +825,24 @@
        [owner (call-with-function-label-context owner (lambda () (emit-operand/port value port)))]
        [else (emit-operand/port value port)])]
     [else (port-display port value)]))
+
+;; 字节串写成两个汇编器都按同样字节读的字符串字面量 (gnu-parser.rkt parse-string-literal):
+;; 可打印的 ASCII 原样 (" 与 \ 转义), \b \f \n \r \t, 其余 3 位八进制 (评审 3 F-3: 原先按 Racket
+;; 的 write 写, U+0001 写成 "\u0001")
+(define (emit-gnu-bytes-literal/port bs port)
+  (port-write-string port "\"")
+  (for ([b (in-bytes bs)])
+    (port-write-string
+     port
+     (case b
+       [(34) "\\\""]
+       [(92) "\\\\"]
+       [(8) "\\b"] [(12) "\\f"] [(10) "\\n"] [(13) "\\r"] [(9) "\\t"]
+       [else (if (<= 32 b 126)
+                 (string (integer->char b))
+                 (string-append "\\" (let ([o (number->string b 8)])
+                                       (string-append (make-string (- 3 (string-length o)) #\0) o))))])))
+  (port-write-string port "\""))
 
 (define (emit-data-values/port values port)
   (for ([value (in-list values)]

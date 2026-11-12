@@ -210,6 +210,30 @@ ASM
                              #:validate? #t))
      (check-equal? (parse-results-error-count r) 0 (format-parse-errors-report r)))
 
+   ;; 评审 3 F-3: 字符串按字节读写。原先按 Racket 的 read/write, "\001" 输出 "\u0001" (llvm-mc 拒,
+   ;; GNU as 写出 u0001), "caf\303\251" 输出 7 个字节
+   (test-case "string literals are bytes"
+     (define (out lit)
+       (define dir (make-temporary-file "asmp-str-~a" 'directory))
+       (define in (build-path dir "f.asm"))
+       (define o (build-path dir "f.s"))
+       (call-with-output-file in (lambda (p) (display (string-append ".data\nd:\n  .ascii " lit "\n.text\n.globl f\nf:\n  ret\n") p)))
+       (define code (parameterize ([current-error-port (open-output-nowhere)])
+                      (cli:assemble (path->string in) #:output (path->string o))))
+       (begin0 (and (eqv? code 0) (cadr (regexp-match #px"\\.ascii (\"[^\n]*\")" (file->string o))))
+               (delete-directory/files dir)))
+     (for ([c (in-list '(("\"\\001\\002\\177\"" "\"\\001\\002\\177\"")
+                         ("\"caf\\303\\251\"" "\"caf\\303\\251\"")
+                         ("\"café\"" "\"caf\\303\\251\"")
+                         ("\"\\0end\"" "\"\\000end\"")
+                         ("\"\\1234\"" "\"S4\"")
+                         ("\"\\x4142\"" "\"B\"")
+                         ("\"\\b\\f\\n\\r\\t\\\"\\\\\"" "\"\\b\\f\\n\\r\\t\\\"\\\\\"")
+                         ("\"\\377\\200\"" "\"\\377\\200\"")))])
+       (check-equal? (out (car c)) (cadr c) (car c)))
+     (for ([lit (in-list '("\"\\08\"" "\"\\q\"" "\"\\e\"" "\"\\v\""))])
+       (check-false (out lit) lit)))
+
    ;; 两个汇编器都收、编码相同的另一种写法 (评审 2 V-20): 读进来换成规范写法, 输出按它; 原先
    ;; 校验拒。标号 first 是 SVE 条件别名, 仍按标号 (名字照原文)
    (test-case "GNU spellings with the same encoding are canonicalized"

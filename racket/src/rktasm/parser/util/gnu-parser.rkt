@@ -634,19 +634,58 @@
         (string->symbol (substring m 1 (sub1 (string-length m))))
         (parse-symbol-token m))))
 
+
+;; GNU 字符串字面量 -> 字节串 (评审 3 F-3: 原先按 Racket 的 read 读, "\001" 读成 U+0001 再按
+;; Racket 的 write 写成 "\u0001" (llvm-mc 拒, GNU as 写出 "u0001"), "caf\303\251" 读成两个字符
+;; 再按 UTF-8 写成 4 个字节)。clang 21 与 GNU as 2.42 实测 (19 种写法) 都收且字节相同的:
+;;   \b \f \n \r \t \" \\; 1-3 位八进制 (\1234 是 \123 加 "4"); \x 加十六进制位 (取低 8 位,
+;;   \x4142 是 0x42); 其余字符按 UTF-8 的字节 (含原样的 tab)
+;; 报错的: \q \e \a \v 与行尾的 \ (clang 拒); 八进制后紧跟 8/9 且不满 3 位 (\08: clang 读成 0 与
+;; "8", GNU as 读成 8)
 (define (parse-string-literal text)
   (define trimmed (string-trim text))
-  (unless (and (string-prefix? trimmed "\"")
+  (unless (and (>= (string-length trimmed) 2)
+               (string-prefix? trimmed "\"")
                (string-suffix? trimmed "\""))
     (error 'gnu-parser "expected string literal: ~a" text))
-  (with-handlers
-    ([exn:fail?
-      (lambda (_)
-        (error 'gnu-parser "invalid string literal: ~a" text))])
-    (define value (read (open-input-string trimmed)))
-    (unless (string? value)
-      (error 'gnu-parser "expected string literal: ~a" text))
-    value))
+  (define body (substring trimmed 1 (sub1 (string-length trimmed))))
+  (define n (string-length body))
+  (define (bad why) (error 'gnu-parser "字符串 ~a: ~a" trimmed why))
+  (define (octal? c) (and (char<=? #\0 c) (char<=? c #\7)))
+  (define (hex-value c)
+    (cond [(char<=? #\0 c #\9) (- (char->integer c) 48)]
+          [(char<=? #\a (char-downcase c) #\f) (+ 10 (- (char->integer (char-downcase c)) 97))]
+          [else #f]))
+  (define out (open-output-bytes))
+  (let loop ([i 0])
+    (when (< i n)
+      (define c (string-ref body i))
+      (cond
+        [(char=? c #\") (bad "中间的 \" 没有转义")]
+        [(char=? c #\newline) (bad "字符串里有换行")]
+        [(not (char=? c #\\))
+         (write-string (string c) out)
+         (loop (add1 i))]
+        [(= (add1 i) n) (bad "结尾的 \\ 没有转义的字符")]
+        [else
+         (define e (string-ref body (add1 i)))
+         (cond
+           [(assv e '((#\b . 8) (#\f . 12) (#\n . 10) (#\r . 13) (#\t . 9) (#\" . 34) (#\\ . 92)))
+            => (lambda (p) (write-byte (cdr p) out) (loop (+ i 2)))]
+           [(octal? e)
+            (define end (let scan ([j (add1 i)]) (if (and (< j n) (< (- j i) 4) (octal? (string-ref body j))) (scan (add1 j)) j)))
+            (when (and (< (- end i) 4) (< end n) (memv (string-ref body end) '(#\8 #\9)))
+              (bad (format "\\~a 之后是 ~a: clang 读成八进制加 \"~a\", GNU as 读成十进制, 两者不同"
+                           (substring body (add1 i) end) (string-ref body end) (string-ref body end))))
+            (write-byte (bitwise-and (string->number (substring body (add1 i) end) 8) 255) out)
+            (loop end)]
+           [(char=? e #\x)
+            (define end (let scan ([j (+ i 2)]) (if (and (< j n) (hex-value (string-ref body j))) (scan (add1 j)) j)))
+            (when (= end (+ i 2)) (bad "\\x 之后没有十六进制位"))
+            (write-byte (bitwise-and (string->number (substring body (+ i 2) end) 16) 255) out)
+            (loop end)]
+           [else (bad (format "转义 \\~a: clang 拒 (GNU as 当 ~a)" e e))])])))
+  (get-output-bytes out))
 
 (define (parse-string-list rest)
   (define parts (split-top-level rest))
