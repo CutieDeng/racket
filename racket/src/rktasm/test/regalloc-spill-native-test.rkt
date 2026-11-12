@@ -820,7 +820,12 @@ C
         (check-regexp-match #rx"x0 不变 \\(fixed\\), 被调方的契约没有把它也定为不变"
                             (err (string-append
                                   ".asmp.function g abi=aapcs64\ng:\n  ret\n.asmp.end_function\n"
-                                  ".asmp.function m abi=omul\nm:\n  .save all\n  mov fp, sp\n  bl g\n  .restore all\n  ret\n.asmp.end_function\n"))))))
+                                  ".asmp.function m abi=omul\nm:\n  .save all\n  mov fp, sp\n  bl g\n  .restore all\n  ret\n.asmp.end_function\n")))
+        ;; 评审 3 R-10: 尾调用同样 (原先只看 bl, omul 函数 b 到 aapcs64 函数不报)
+        (check-regexp-match #rx"x0 不变 \\(fixed\\), 被调方的契约没有把它也定为不变"
+                            (err (string-append
+                                  ".asmp.function h abi=aapcs64\nh:\n  mov x0, #5\n  ret\n.asmp.end_function\n"
+                                  ".asmp.function om abi=omul\nom:\n  b h\n.asmp.end_function\n"))))))
 
    ;; 评审 2 U-4/R-8 (用户定 "覆盖不了分配结果就报错"): 原先有任意 .save 就按完整 ABI 分配,
    ;; .save fp, lr 的函数把值放进 x19-x28、d8-d15 而不保存

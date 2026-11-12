@@ -21,7 +21,7 @@
          racket/intmap
          "../../parser/util/ast.rkt"
          "control-flow.rkt"
-         (only-in "branch-info.rkt" call-instruction?)
+         (only-in "branch-info.rkt" call-instruction? indirect-jump? tail-call-target)
          (only-in "../../grammar/util/use-def.rkt" instruction-effects/cached)
          (only-in "../../grammar/util/effects.rkt" effects-memory))
 
@@ -64,20 +64,20 @@
   (let loop ([summary (for/hasheq ([f (in-list functions)]) (values (asm-function-name f) 'none))])
     (define (callee-writes? name)
       (not (and name (eq? (hash-ref summary name 'any) 'none))))
-    ;; 尾调用: b 到构建里的函数计入它的摘要; br* (间接尾调用、跳转表) 算写
-    (define (tail-writes? st)
+    ;; 尾调用 (含条件尾调用; branch-info.rkt tail-call-target) 计入被调方的摘要, 构建外的按
+    ;; "可写任意内存" (用户定); br* (间接尾调用、跳转表) 算写。评审 3 R-6: 原先只认不带后缀的
+    ;; b、且不计构建外的被调方
+    (define (tail-writes? f st)
       (and (ast-ins? st)
-           (case (ast-ins-mnemonic st)
-             [(br braa braaz brab brabz) #t]
-             [(b) (let ([t (call-target st)])
-                    (and t (not (ast-ins-suffix st)) (hash-has-key? summary t) (callee-writes? t)))]
-             [else #f])))
+           (or (indirect-jump? st)
+               (let ([t (tail-call-target st (lambda (l) (and (fn-get-id f l) #t)))])
+                 (and t (callee-writes? t))))))
     (define next
       (for/hasheq ([f (in-list functions)])
         (values (asm-function-name f)
                 (if (for*/or ([kv (in-intmap-pairs (asm-function-blocks f))]
                               [st (in-pvector (basic-block-instructions (cdr kv)))])
-                      (or (statement-may-write-memory? st callee-writes?) (tail-writes? st)))
+                      (or (statement-may-write-memory? st callee-writes?) (tail-writes? f st)))
                     'any
                     'none))))
     (if (equal? next summary) summary (loop next))))

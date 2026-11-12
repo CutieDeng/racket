@@ -70,9 +70,11 @@ omul/omul2/osqr 的 x0（输出指针）、oadd/osubp/oun 的 x3–x7（前向�
 | `ret*` | 本函数的返回寄存器；本函数 `.save` 保存、`.restore` 恢复的 callee-saved | — |
 | `bl` | 被调方的参数寄存器 | （改写集见第 2 节） |
 | `blr*` | 平台参数寄存器与 x8（间接返回值地址） | 同上 |
-| 到别的函数的 `b`（尾调用）、`br*` | 被调方（或平台）的参数寄存器、x30、恢复的 callee-saved | — |
+| 尾调用：到别的函数或外部符号的跳转（`b`，以及条件的 `b.cond`、`bc.cond`、`cbz`/`cbnz`、`tbz`/`tbnz`、`CB<cc>`，取到时同样把控制交给被调方）、`br*` | 被调方（或平台）的参数寄存器、x30、恢复的 callee-saved | — |
 | `svc` | x0–x8（Linux 号在 x8）、x16（Darwin 号在 x16） | x0、x1 |
 | `.save all` / `.restore all` | 保存读、恢复写全部 callee-saved（原先只记 x29/x30） | |
+
+尾调用的判定只有一处（`semantic/util/branch-info.rkt` 的 `tail-call-target`），隐式读、`.restore` 恢复的寄存器的读、写内存摘要（构建外的被调方按可写任意内存）、fixed 寄存器的被调方检查共用。评审 3 R-6/U-1、R-10：原先只认不带后缀的 `b`，条件尾调用不读参数寄存器（ELF 运行 `cf(5)=21`，应 110），fixed 检查不看尾调用。
 
 返回与参数寄存器：有签名的函数（`.function … (in: … out: …)`）按形参槽取，in 槽是参数，out 槽是返回，精确；签名取自内联展开之前。没有签名的（`.asmp.function`、普通 GNU 函数、外部符号）按契约 ABI 的 `args`/`return` 取，这是保守取法：不知道参数个数与返回值，就把这些寄存器当作在调用/返回处被读。代价是这些寄存器从最后一次写（或函数入口）到调用/返回之间不能分给虚拟寄存器。例如没有签名的 void 函数里 x0、v0/v1 整段被占；把参数原样透传给尾调用的函数，入口的复制不再能合并（example/046 多 7 条 `mov`）。crypto 内核都有签名，输出不变。
 

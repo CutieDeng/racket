@@ -18,7 +18,8 @@
 (require racket/list
          "../../../parser/util/ast.rkt"
          "../../../semantic/util/use-def.rkt"
-         (only-in "../../../semantic/util/branch-info.rkt" return-instruction? call-instruction? indirect-jump?)
+         (only-in "../../../semantic/util/branch-info.rkt" return-instruction? call-instruction? indirect-jump?
+                  tail-call-target)
          "call-clobbers.rkt")
 
 (provide abi-implicit-refs)
@@ -54,8 +55,9 @@
         (refs (call-contracts-arg-reads contracts (label-target ins)) 'use)]
        [(call-instruction? ins)
         (refs (call-contracts-arg-reads contracts #f) 'use)]
-       [(and (eq? m 'b) (not suffix) (label-target ins) (not (local-label? (label-target ins))))
-        (refs (cons '(x . 30) (call-contracts-arg-reads contracts (label-target ins))) 'use)]
+       ;; 尾调用 (含条件尾调用; branch-info.rkt tail-call-target)
+       [(tail-call-target ins local-label?)
+        => (lambda (t) (refs (cons '(x . 30) (call-contracts-arg-reads contracts t)) 'use))]
        [(indirect-jump? ins)
         (refs (cons '(x . 30) (call-contracts-arg-reads contracts #f)) 'use)]
        [(eq? m 'svc)

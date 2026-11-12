@@ -10,7 +10,7 @@
          racket/list
          "../../../semantic/util/control-flow.rkt"
          "../../../semantic/util/use-def.rkt"
-         (only-in "../../../semantic/util/branch-info.rkt" return-instruction? indirect-jump?)
+         (only-in "../../../semantic/util/branch-info.rkt" return-instruction? indirect-jump? tail-call-target)
          "../../../parser/util/ast.rkt"
          "types.rkt"
          racket/pvector
@@ -62,10 +62,7 @@
            (if (and (pair? saved)
                     (or (return-instruction? ins)
                         (indirect-jump? ins)
-                        (and (eq? (ast-ins-mnemonic ins) 'b) (not (ast-ins-suffix ins))
-                             (let ([ops (ast-ins-operands ins)])
-                               (and (= 1 (length ops)) (ast-label? (car ops))
-                                    (not (fn-get-id fn (ast-label-name (car ops)))))))))
+                        (tail-call-target ins (lambda (l) (and (fn-get-id fn l) #t)))))
                (cons (operand-ref 'implicit 'use saved #f) base)
                base)))))
 

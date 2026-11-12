@@ -30,6 +30,7 @@
 (provide (struct-out call-contracts)
          make-call-contracts
          callee-contract
+         contract-of
          abi-unpreserved
          call-clobbers
          fn-call-clobbers
@@ -85,10 +86,13 @@
 ;; 调用指令的被调方契约
 (define (callee-contract contracts ins)
   (define ops (ast-ins-operands ins))
-  (define target (and (pair? ops) (ast-label? (car ops)) (ast-label-name (car ops))))
+  (contract-of contracts (and (pair? ops) (ast-label? (car ops)) (ast-label-name (car ops)))))
+
+;; 名字为 name 的被调方的契约 (name 为 #f: 间接调用, 取平台)
+(define (contract-of contracts name)
   (cond
     [(not contracts) arm64-abi]
-    [(and target (hash-ref (call-contracts-by-name contracts) target #f))]
+    [(and name (hash-ref (call-contracts-by-name contracts) name #f))]
     [else (call-contracts-platform contracts)]))
 
 ;; ABI 在 class 上调用之后不保住的寄存器: num-regs 之内去掉 preserved 与 fixed; 宽度

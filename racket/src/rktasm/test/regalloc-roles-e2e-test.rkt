@@ -131,6 +131,33 @@
        (check-not-equal? (capture ls #px"^ldr (x[0-9]+), \\[x2\\]") a branch)
        (check-equal? (capture ls #px"^add x0, (x[0-9]+), #7") a branch)))
 
+   ;; 评审 3 R-6/U-1: 条件尾调用 (取到时控制交给 ext) 原先不算尾调用, 不读参数寄存器, 已设好的
+   ;; x0 被 ldr 的值占用 (ELF 运行 taken=1001, 应 43)
+   (test-case "条件尾调用读被调方的参数寄存器"
+     (for ([br (in-list '("cmp x1, #0\n  b.eq ext" "cmp x1, #0\n  bc.eq ext" "cbz x1, ext" "cbnz x1, ext"
+                          "tbz x1, #3, ext" "cbeq x1, #0, ext" "cmp x1, #0\n  b.al ext"))])
+       (define ls (instruction-lines
+                   (assemble-gnu (string-append
+                                  ".asmp.extern ext abi=aapcs64\n.asmp.function f export\nf:\n"
+                                  "  mov x0, #42\n  ldr x.t, [x2]\n  " br "\n  add x0, x.t, #1\n  ret\n"
+                                  ".asmp.end_function\n"))))
+       (check-not-equal? (capture ls #px"^ldr (x[0-9]+), \\[x2\\]") "x0" br)))
+
+   ;; 评审 3 R-6: 只经条件尾调用写内存的函数原先记为不写内存, 重物化把调用之前的装载挪到调用之后
+   (test-case "条件尾调用计入写内存的摘要"
+     (define ls (instruction-lines
+                 (assemble-gnu (string-append
+                                ".asmp.function w abi=aapcs64\nw:\n  mov x9, #77\n  str x9, [x0]\n  ret\n.asmp.end_function\n"
+                                ".asmp.function g abi=aapcs64\ng:\n  cbnz x1, w\n  ret\n.asmp.end_function\n"
+                                ".asmp.function top abi=aapcs64 export\ntop:\n  .save all\n  mov fp, sp\n"
+                                "  mov x.p, x0\n  mov x.o, x2\n  ldr x.v, [x.p]\n"
+                                "  mov x0, x.p\n  mov x1, #1\n  bl g\n  mov x0, x.p\n  mov x1, #0\n  bl g\n"
+                                "  str x.v, [x.o]\n  .restore all\n  ret\n.asmp.end_function\n"))))
+     (define (index-of rx) (for/first ([l (in-list ls)] [i (in-naturals)] #:when (regexp-match? rx l)) i))
+     (define first-bl (index-of #px"^bl g$"))
+     (check-not-false first-bl)
+     (check-true (< (index-of #px"^ldr x[0-9]+, \\[x[0-9]+\\]$") first-bl) (string-join ls "\n")))
+
    (test-case "gather 的向量基址在 gather 之前不被覆盖"
      (define ls (instruction-lines
                  (assemble-gnu (function "  ld1d {z.base.d}, p0/z, [x1]"

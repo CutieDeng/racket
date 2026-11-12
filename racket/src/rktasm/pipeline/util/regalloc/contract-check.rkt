@@ -19,7 +19,7 @@
          "../../../parser/util/ast.rkt"
          "../../../semantic/util/control-flow.rkt"
          "../../../semantic/util/use-def.rkt"
-         (only-in "../../../semantic/util/branch-info.rkt" call-instruction?)
+         (only-in "../../../semantic/util/branch-info.rkt" call-instruction? tail-call-target)
          "types.rkt"
          "abi.rkt"
          "call-clobbers.rkt")
@@ -54,10 +54,11 @@
                                        (srcloc->string* loc) (asm-function-name fn)
                                        (reg-name (reg-id-class r) (reg-id-id r)))
                                out))))
-           ;; 调用改写
-           (when (call-instruction? ins)
+           ;; 调用与尾调用改写 (评审 3 R-10: 原先不看尾调用, omul 函数 b 到 aapcs64 函数不报)
+           (define tail (tail-call-target ins (lambda (l) (and (fn-get-id fn l) #t))))
+           (when (or (call-instruction? ins) tail)
              (for ([c (in-list classes)])
-               (define callee-cfg (abi-get-class-config (callee-contract contracts ins) c))
+               (define callee-cfg (abi-get-class-config (if tail (contract-of contracts tail) (callee-contract contracts ins)) c))
                (define bad (intbits-subtract (hash-ref fixed-of c)
                                              (if callee-cfg (reg-class-config-fixed callee-cfg) intbits-empty)))
                (unless (intbits-empty? bad)
