@@ -42,6 +42,7 @@
 (eret unconditional indirect #f #t #f)
 (eretaa unconditional indirect #f #t #f)
 (eretab unconditional indirect #f #t #f)
+(drps unconditional indirect #f #t #f)
 
 ;; 条件跳转 - B.cond
 (b.eq conditional direct #f #f suffix)

@@ -14,7 +14,7 @@
 
 另有两个属性：
 
-- `saved-width`：`preserved` 保住的位数，取 64、128 或 `vl`（整个 z），默认 64，`extends` 继承。aapcs64 的 fpr 写明 64：AAPCS64 只要求 d8–d15。
+- `saved-width`：`preserved` 保住的位数，取 64、128 或 `vl`（整个 z），默认 64，`extends` 继承。aapcs64 的 fpr 写明 64：AAPCS64 只要求 d8–d15。只用于 FPR：GPR 只有 64 位；`preserved` 的谓词由被调方整存整取（`.save all` 存整个 p），调用方一侧也按整个保住算（评审 3 R-13：原先按宽度 `vl` 去查谓词的 saved-width（默认 64），被调方保住的 p4–p15 也当被改写，跨调用的谓词值一律溢出）。
 - `banned`：只约束本函数自己的分配，不对调用方承诺。aapcs64 的 x16/x17（溢出临时，链接器中转代码也写）、x18（平台）在契约里按 caller-saved 算。
 
 omul/omul2/osqr 的 x0（输出指针）、oadd/osubp/oun 的 x3–x7（前向取数）原先写在 `banned` 里表示"不碰"，现在改为 `fixed`。
@@ -48,6 +48,7 @@ omul/omul2/osqr 的 x0（输出指针）、oadd/osubp/oun 的 x3–x7（前向�
 | 调用改写的寄存器 | 干涉、NEON 落脚、`.save all` 三处公式不同 | `call-clobbers.rkt` |
 | 函数里各调用改写的并 | `.save all`、显式列表检查（不带宽度）、NEON 落脚各写一遍循环 | `fn-call-clobbers`（S-7） |
 | 按 ABI 声明的被调方改写集（ABI 推断） | 另算"去掉 banned 与 preserved"，banned 当成不写 | `abi-unpreserved`（S-7） |
+| `extends` 的格约束（parent 的改写集 ⊆ child 的） | 按"可分配 − preserved"，banned 当不改写：child 只多禁用一个寄存器也报"缺失 scratch" | `abi.rkt` 的 `reg-unpreserved`，与 `abi-unpreserved` 同一个集合（评审 3 S-6） |
 | 指令里的物理寄存器 | rewriter 的种类表只看顶层；save-load 不进列表 | `physical-regs.rkt` |
 | 跨调用可用颜色 | 单个着色一份，组着色不看 | `call-safe-colors` |
 | 建帧判定 | 干涉、重写、内联三份 | `semantic/util/frame-pointer.rkt`（评审 3 R-5：入口建帧原先要求 `.save` 在入口块前 8 条、`mov fp, sp` 在前 16 条，保留 x29 只另认 `.frame`；现在入口块里建帧点之前有保存即可，任何位置建帧都保留 x29） |

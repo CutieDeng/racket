@@ -10,6 +10,7 @@
          make-reg-class-config
          reg-allocatable
          reg-caller-saved
+         reg-unpreserved
          reg-callee-saved
          reg-allocatable?
          saved-width-covers?
@@ -101,6 +102,15 @@
 (define (reg-caller-saved cfg)
   (intbits-subtract (reg-allocatable cfg)
                    (reg-class-config-preserved cfg)))
+
+;; 契约的调用改写集: num-regs 之内去掉 preserved 与 fixed (banned 不算保住: 只约束本函数自己的
+;; 分配, 不对调用方承诺; docs/abi-contract.md §1)。extends 的格约束与调用改写 (call-clobbers.rkt
+;; abi-unpreserved) 共用 (评审 3 S-6: 格约束原先用 "可分配 − preserved", banned 当不改写,
+;; (nox9 (extends aapcs64) (gpr (banned #x70200) ...)) 报 "缺失 scratch: gpr=(9)")
+(define (reg-unpreserved cfg)
+  (intbits-subtract (bits-range 0 (reg-class-config-num-regs cfg))
+                    (intbits-union (reg-class-config-preserved cfg)
+                                   (reg-class-config-fixed cfg))))
 
 (define (reg-callee-saved cfg)
   (intbits-intersect (reg-allocatable cfg)
@@ -234,7 +244,7 @@
 ;; ============================================================
 ;;
 ;; 定义:
-;;   effect(abi) = 每类寄存器的 scratch 集（允许 clobber 的物理寄存器）
+;;   effect(abi) = 每类寄存器的 scratch 集（调用改写的物理寄存器: reg-unpreserved, num − preserved − fixed）
 ;;   a ⊑ b  <=>  effect(a) ⊆ effect(b)  (b 的 clobber 至少和 a 一样宽)
 ;;
 ;; 该偏序是分量逐位集合偏序，天然构成格:
@@ -248,9 +258,9 @@
   #:transparent)
 
 (define (compute-abi-effect abi)
-  (abi-effect (reg-caller-saved (abi-config-gpr abi))
-              (reg-caller-saved (abi-config-fpr abi))
-              (reg-caller-saved (abi-config-pred abi))))
+  (abi-effect (reg-unpreserved (abi-config-gpr abi))
+              (reg-unpreserved (abi-config-fpr abi))
+              (reg-unpreserved (abi-config-pred abi))))
 
 (define (abi-effect<=? a b)
   (and (intbits-subset? (abi-effect-gpr-scratch a) (abi-effect-gpr-scratch b))

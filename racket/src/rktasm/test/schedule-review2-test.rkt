@@ -166,7 +166,9 @@
    (test-case "U-17 写 xzr 不是屏障"
      (for ([t (list "adds xzr, x1, x2" "ldadd x1, xzr, [x2]" "cmp x1, x2")])
        (check-false (barrier? (line->ins t)) t))
-     (check-not-false (barrier? (line->ins "add sp, sp, #16")) "写 sp"))
+     (check-not-false (barrier? (line->ins "add sp, sp, #16")) "写 sp")
+     ;; 评审 3 U-9: udf 一定引发异常 (LLVM hasSideEffects), 原先不是屏障
+     (check-not-false (barrier? (line->ins "udf #0")) "udf"))
 ))
 
 (module+ test

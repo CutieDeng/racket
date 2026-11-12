@@ -99,6 +99,27 @@
                    (reload-abi-config #:force? #t))))
     (delete-file tmp))
 
+  ;; 评审 3 S-6: 格约束原先用 "可分配 − preserved" (banned 当不改写), child 只多禁用一个寄存器也报
+  ;; "缺失 scratch"; banned 不对调用方承诺, 改写集按契约 (num − preserved − fixed)
+  (test-case "extends 时 child 多禁用寄存器不违反格约束"
+    (define tmp (make-temporary-file "abi-banned-~a.rktd"))
+    (call-with-output-file tmp
+      (lambda (out)
+        (displayln "(parent" out)
+        (displayln "  (gpr (num-regs 8) (banned #x0) (preserved #x80))" out)
+        (displayln "  (fpr (num-regs 8) (banned #x0) (preserved #x0))" out)
+        (displayln "  (pred (num-regs 8) (banned #x0) (preserved #x0)))" out)
+        (displayln "" out)
+        (displayln "(child" out)
+        (displayln "  (extends parent)" out)
+        (displayln "  (gpr (num-regs 8) (banned #x2) (preserved #x80))" out)
+        (displayln "  (fpr (num-regs 8) (banned #x0) (preserved #x0))" out)
+        (displayln "  (pred (num-regs 8) (banned #x0) (preserved #x0)))" out))
+      #:exists 'truncate/replace)
+    (parameterize ([abi-config-path tmp])
+      (check-not-exn (lambda () (reload-abi-config #:force? #t))))
+    (delete-file tmp))
+
   (test-case "合法 extends 不报错"
     ;; child 扩展 scratch（满足 parent <= child）
     (define tmp (make-temporary-file "abi-valid-~a.rktd"))

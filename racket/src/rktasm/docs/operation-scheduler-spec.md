@@ -258,6 +258,8 @@ emit scheduled
 
 ## 10. 已知正确性问题与 opt-in 安全门（重要）
 
+（本节与 §10.1 记的是 2026-07 的状态；deflate 5/31 与 md5 的失配在评审 1、2 的调度修复之后已不复现，现状见 §10.4。评审 3 U-7）
+
 **默认关闭。** 调度器在含复杂控制流/循环/内联的代码（deflate 示例）上存在
 **未根除的依赖建模盲点**：全非-native 回归中 `dynamic-huffman-reference-test`
 的 5/31 用例功能失配（compressed got≠expected）。已补内存定序边（store 依赖

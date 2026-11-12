@@ -52,6 +52,8 @@
     (eret    unconditional indirect #f #t #f)
     (eretaa  unconditional indirect #f #t #f)
     (eretab  unconditional indirect #f #t #f)
+    ;; 调试状态的返回 (LLVM 记 isReturn/isBarrier; 评审 3 U-9: 原先不在表里, 当普通指令落到下一条)
+    (drps    unconditional indirect #f #t #f)
 
     ;; 条件跳转 - B.cond (suffix 条件码)
     (b.eq    conditional direct #f #f suffix)
@@ -168,7 +170,7 @@
           ("无条件间接跳转" br blr ret)
           ("带指针认证的跳转" braa brab blraa blrab braaz brabz blraaz blrabz retaa retab)
           ("带 PC 修饰的指针认证返回 (FEAT_PAuth_LR)" retaasppc retabsppc retaasppcr retabsppcr)
-          ("异常返回" eret eretaa eretab)
+          ("异常返回" eret eretaa eretab drps)
           ("条件跳转 - B.cond" b.eq b.ne b.cs b.hs b.cc b.lo b.mi b.pl b.vs b.vc b.hi b.ls b.ge b.lt b.gt b.le b.al b.nv)
           ("条件跳转 - BC.cond (FEAT_HBC)" bc.eq bc.ne bc.cs bc.hs bc.cc bc.lo bc.mi bc.pl bc.vs bc.vc bc.hi bc.ls bc.ge bc.lt bc.gt bc.le bc.al bc.nv)
           ("比较跳转 - CBZ/CBNZ" cbz cbnz)

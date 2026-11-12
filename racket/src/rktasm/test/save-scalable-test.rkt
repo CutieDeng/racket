@@ -158,7 +158,17 @@
          (check-true (clang-accepts? all))
          (check-match (assemble-gnu (sve-function "fp, lr, v9" "fp, lr, v9") #:abi-config abi-file)
                       (list 'error (regexp #rx"改写了 callee-saved 寄存器 p5, z9, 显式 .save 列表没有包含")))
-         (check-pred string? (assemble-gnu (sve-function "fp, lr, z9, p5" "fp, lr, z9, p5") #:abi-config abi-file)))
+         (check-pred string? (assemble-gnu (sve-function "fp, lr, z9, p5" "fp, lr, z9, p5") #:abi-config abi-file))
+         ;; 评审 3 R-13: 跨 svepcs 调用的谓词值原先按宽度 vl 查默认 64 的 saved-width, 当被改写, 溢出到
+         ;; [x29, #-1, mul vl]; 被调方保住 p4-p15, 现在分到其中之一, 由 .save all 整存
+         (define across (assemble-gnu (string-append ".asmp.extern g abi=svepcs\n.asmp.function f abi=svepcs export\nf:\n"
+                                                     "  .save all\n  mov fp, sp\n  ptrue p.k.s\n  bl g\n"
+                                                     "  mov z0.s, p.k/m, #1\n  .restore all\n  ret\n.asmp.end_function\n")
+                                      #:abi-config abi-file))
+         (check-pred string? across)
+         (check-false (regexp-match? #rx"str p[0-9]+, \\[x29" across) across)
+         (check-true (regexp-match? #rx"ptrue p([4-9]|1[0-5])[.]s" across) across)
+         (check-true (clang-accepts? across)))
        (lambda () (delete-file abi-file))))))
 
 (module+ test

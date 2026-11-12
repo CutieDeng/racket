@@ -706,7 +706,10 @@
                      [(gpr) (intbits-union lr-clobber (call-clobbers ins contracts 'gpr))]
                      [(fpr) (call-clobbers ins contracts 'fpr
                                            #:width (hash-ref widths (reg-id-id r) #f))]
-                     [(predicate) (call-clobbers ins contracts 'predicate #:width 'vl)]
+                     ;; 谓词不按 saved-width 查: 契约 preserved 的谓词被调方整存整取 (save-load 的
+                     ;; .save all 存整个 p)。评审 3 R-13: 原先按 'vl 查默认 64 的 saved-width, 被调方
+                     ;; 保住的 p4-p15 在调用方一侧也当被改写, 跨调用的谓词值一律溢出
+                     [(predicate) (call-clobbers ins contracts 'predicate)]
                      [else intbits-empty]))
                  (set-box! result
                            (reg-om-set (unbox result) r

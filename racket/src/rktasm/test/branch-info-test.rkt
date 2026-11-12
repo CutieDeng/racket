@@ -69,6 +69,8 @@
      (check-equal? (target '(retabsppcr x16)) '(x 30))
      (check-equal? (classify '(eret))                '(#t #t #f #f #t #f #t))
      (check-equal? (classify '(eretab))              '(#t #t #f #f #t #f #t))
+     ;; 评审 3 U-9: drps (调试状态返回) 原先不在表里
+     (check-equal? (classify '(drps))                '(#t #t #f #f #t #f #t))
      (check-equal? (target '(ret x5)) '(x 5)))
 
    (test-case "非分支指令: 判定为假, 没有目标"

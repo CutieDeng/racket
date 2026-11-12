@@ -102,13 +102,12 @@
   (cond
     [(not cfg) intbits-empty]
     [else
-     (define all (for/fold ([bs intbits-empty]) ([i (in-range (reg-class-config-num-regs cfg))])
-                   (intbits-set bs i)))
-     (define kept
-       (if (saved-width-covers? cfg width)
-           (intbits-union (reg-class-config-preserved cfg) (reg-class-config-fixed cfg))
-           (reg-class-config-fixed cfg)))
-     (intbits-subtract all kept)]))
+     (cond
+       [(saved-width-covers? cfg width) (reg-unpreserved cfg)]
+       [else
+        (define all (for/fold ([bs intbits-empty]) ([i (in-range (reg-class-config-num-regs cfg))])
+                      (intbits-set bs i)))
+        (intbits-subtract all (reg-class-config-fixed cfg))])]))
 
 ;; ins: 调用指令; contracts: call-contracts (#f 时一律按平台 AAPCS64)
 (define (call-clobbers ins contracts class #:width [width #f])
