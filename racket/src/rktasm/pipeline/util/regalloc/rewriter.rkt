@@ -636,11 +636,11 @@
   ;; 预留: sub sp, sp, #S 之后 addvl sp, sp, #-K; 还回反序
   (define reserve? (or (> fp-spill-stack-size 0) (> sve-units 0)))
   (define (reserve-instructions loc)
-    (append (if (> fp-spill-stack-size 0) (list (make-sp-adjust-instruction 'sub fp-spill-stack-size loc)) '())
+    (append (sp-adjust-instructions 'sub fp-spill-stack-size loc)
             (sve-adjust-instructions (- sve-units) loc)))
   (define (release-instructions loc)
     (append (sve-adjust-instructions sve-units loc)
-            (if (> fp-spill-stack-size 0) (list (make-sp-adjust-instruction 'add fp-spill-stack-size loc)) '())))
+            (sp-adjust-instructions 'add fp-spill-stack-size loc)))
   (define (append-all r l) (for/fold ([r r]) ([i (in-list l)]) (pvector-cons-right r i)))
   (define instructions (basic-block-instructions block))
   ;; 用户函数若自行 `mov sp, fp` 拆帧, 跳过 rewriter 的反预留 add。

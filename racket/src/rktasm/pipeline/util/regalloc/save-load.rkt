@@ -35,7 +35,7 @@
          "callee-saved.rkt"
          "physical-regs.rkt"
          "spill-config.rkt"
-         (only-in "sve-spill.rkt" sve-adjust-instructions)
+         (only-in "sve-spill.rkt" sve-adjust-instructions sp-adjust-instructions)
          "save-points.rkt"
          (only-in "../../../semantic/util/frame-pointer.rkt" fp-reg? frame-record-push?)
          racket/intbits
@@ -991,8 +991,7 @@
   ;; 4. 定长区: 若已折叠到 pre-index，不再单独生成 sub
   (define result-after-alloc
     (if (and is-first? (> total-size 0) (not folded?))
-        (pvector-cons-right result-after-sve
-          (make-ins 'sub (list sp-reg sp-reg (make-imm total-size))))
+        (pvector-append-list result-after-sve (sp-adjust-instructions 'sub total-size (current-generated-loc)))
         result-after-sve))
 
   ;; 5. 追加 GPR/FPR 保存指令
@@ -1132,10 +1131,13 @@
 
   ;; 4. 生成 GPR 加载
   ;; 检查是否可以使用 post-index：需要有偏移为 0 的 ldp
+  ;; 后变址 ldp x29, x30, [sp], #total 只在 total ≤ 504 时可编码 (评审 3 F-7: 原先帧 512 字节时
+  ;; 照写 [sp], #512, 两个汇编器都拒; 前变址的 [sp, #-512]! 可以)
   (define can-use-post-index?
     (and is-last?
          use-paired?
          (> total-size 0)
+         (stp-pre-index-imm-encodable? 'x total-size)
          ;; 检查是否有连续的两个最低偏移寄存器
          (let ()
            (define sorted
@@ -1156,8 +1158,7 @@
   ;; 5. 如果需要释放但没用 post-index，手动释放
   (define result-after-fixed
     (if (and is-last? (> total-size 0) (not can-use-post-index?))
-        (pvector-cons-right result-after-gpr
-          (make-ins 'add (list sp-reg sp-reg (make-imm total-size))))
+        (pvector-append-list result-after-gpr (sp-adjust-instructions 'add total-size (current-generated-loc)))
         result-after-gpr))
 
   ;; 6. z/谓词 (此刻 sp 是可伸缩区底), 最后一个 load! 释放可伸缩区

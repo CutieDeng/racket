@@ -24,7 +24,8 @@
          sve-slot-assignment
          sve-units
          sve-access-instruction
-         sve-adjust-instructions)
+         sve-adjust-instructions
+         sp-adjust-instructions)
 
 ;; kind: 'z | 'p; index: 槽序号
 (struct sve-slot (kind index) #:transparent)
@@ -83,3 +84,18 @@
       [else
        (define k (max -32 (min 31 n)))
        (loop (- n k) (cons (ast-ins 'addvl #f (list sp sp (ast-imm k no-srcloc)) loc) acc))])))
+
+;; sub/add sp, sp, #n 的指令表: n ≤ 4095 一条; n < 2^24 拆成 #hi, lsl #12 与 #lo (ADD/SUB 立即数只有
+;; 12 位, 可左移 12); 更大报错。评审 3 F-7: 原先照写 sub sp, sp, #8240, 两个汇编器都拒
+(define (sp-adjust-instructions op n loc)
+  (define (sp) (ast-reg 'x 'sp #f #f #f #f no-srcloc))
+  (cond
+    [(zero? n) '()]
+    [(<= n 4095) (list (ast-ins op #f (list (sp) (sp) (ast-imm n no-srcloc)) loc))]
+    [(< n (arithmetic-shift 1 24))
+     (define hi (arithmetic-shift n -12))
+     (define lo (bitwise-and n 4095))
+     (append (list (ast-ins op #f (list (sp) (sp) (ast-imm hi no-srcloc) (ast-shift 'lsl #f no-srcloc) (ast-imm 12 no-srcloc)) loc))
+             (if (zero? lo) '() (list (ast-ins op #f (list (sp) (sp) (ast-imm lo no-srcloc)) loc))))]
+    [else (error 'sp-adjust "栈上要调整 ~a 字节, 超出 sub/add sp 立即数 (#imm12, lsl #12) 能表示的 2^24" n)]))
+

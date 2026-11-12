@@ -416,6 +416,19 @@ int main(void){
 C
   )
 
+;; 评审 3 F-7: .frame 480 的保存区 512 字节, 原先尾声折成 ldp x29, x30, [sp], #512 (后变址只到 504);
+;; .frame 8208 原先写 sub sp, sp, #8240 (立即数只有 12 位)。两个汇编器都拒
+(define (big-frame-source n)
+  (format ".extern g\n.asmp.function f abi=aapcs64 export\nf:\n  .save all\n  .frame ~a\n  mov x19, x0\n  bl g\n  add x0, x0, x19\n  .restore all\n  ret\n.asmp.end_function\n" n))
+
+(define big-frame-harness #<<C
+#include <stdio.h>
+long f(long); long g(void) { return 5; }
+int main(void){ long bad = 0; for (int i = 0; i < 100; i++) if (f(i) != i + 5) bad++; printf("bad=%ld\n", bad); return bad != 0; }
+
+C
+  )
+
 ;; aapcs64 包装: 被包的函数 (另一个 ABI) 可以改 x19-x28, 包装按 save 保存
 (define (wrapper callee save)
   (format ".asmp.function gf abi=aapcs64 export\ngf:\n  .save ~a\n  mov fp, sp\n  bl ~a\n  .restore ~a\n  ret\n.asmp.end_function\n"
@@ -993,6 +1006,8 @@ C
     (list "手写帧记录之后 .save all, 溢出 n=26" (gpr-source 26 #:frame-record? #t) (keep-callee-harness 26))
     (list "两条路径各自 .restore all 再汇到 ret" two-restores-source two-restores-harness)
     (list "手写尾声弹出帧记录之后用值, 溢出 n=20" (hand-epilogue-source) hand-epilogue-harness)
+    (list ".frame 480 (保存区 512 字节)" (big-frame-source 480) big-frame-harness)
+    (list ".frame 8208" (big-frame-source 8208) big-frame-harness)
     ;; 评审 3 R-15: 手写帧记录之后显式列出 x19-x28, 原先要求把 x29、x30 也列上
     (list "手写帧记录之后显式 .save x19-x28, 溢出 n=26"
           (gpr-source 26 #:frame-record? #t #:save "x19, x20, x21, x22, x23, x24, x25, x26, x27, x28")
