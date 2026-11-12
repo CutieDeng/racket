@@ -24,6 +24,7 @@
 #ifdef RKTIO_SYSTEM_UNIX
 static void reliably_copy_or_move_fd(int src_fd, int target_fd, int move);
 static void close_non_standard_fd(int fd);
+static void child_signal_dispositions(int flags);
 # ifdef RKTIO_HAS_CLOEXEC
 static void disable_fd_cloexec(int fd);
 #  ifdef RKTIO_USE_PTHREADS
@@ -1664,18 +1665,11 @@ rktio_process_result_t *rktio_process(rktio_t *rktio,
 
       /* First thing: the dispositions the child will `exec` with, then
          an empty mask, so a signal that arrived while blocked acts as
-         it will after `exec` (see the comment before `fork`): the
-         original dispositions, then the SIG_DFL resets that were asked
-         for, which must win over an inherited SIG_IGN */
+         it will after `exec` (see the comment before `fork`, and
+         `child_signal_dispositions` for the SIG_DFL resets) */
       {
         sigset_t empty_sigs;
-        rktio_restore_modified_signal_dispositions();
-        if (flags & RKTIO_PROCESS_RESET_SIGINT)
-          signal(SIGINT, SIG_DFL);
-        if (flags & RKTIO_PROCESS_RESET_SIGQUIT)
-          signal(SIGQUIT, SIG_DFL);
-        if (flags & RKTIO_PROCESS_RESET_SIGHUP)
-          signal(SIGHUP, SIG_DFL);
+        child_signal_dispositions(flags);
         sigemptyset(&empty_sigs);
         sigprocmask(SIG_SETMASK, &empty_sigs, NULL);
       }
@@ -1798,17 +1792,15 @@ rktio_process_result_t *rktio_process(rktio_t *rktio,
         rktio_close_fds_after_fork(close_after_len, 0, 1, 2);
       }
 
-      rktio_restore_modified_signal_handlers();
-
-      /* Resetting to the default disposition must happen after
-         restoring modified handlers, since restoring may reinstate an
-         inherited SIG_IGN: */
-      if (flags & RKTIO_PROCESS_RESET_SIGINT)
-        signal(SIGINT, SIG_DFL);
-      if (flags & RKTIO_PROCESS_RESET_SIGQUIT)
-        signal(SIGQUIT, SIG_DFL);
-      if (flags & RKTIO_PROCESS_RESET_SIGHUP)
-        signal(SIGHUP, SIG_DFL);
+      /* Again, as right after `fork` (the mask is empty already); a
+         reset signal must not pass through SIG_IGN here either, where
+         one arriving would be discarded */
+      {
+        sigset_t empty_sigs;
+        child_signal_dispositions(flags);
+        sigemptyset(&empty_sigs);
+        sigprocmask(SIG_SETMASK, &empty_sigs, NULL);
+      }
 
       /* Set real CWD: */
       if (!rktio_set_current_directory(rktio, current_directory)) {
@@ -1929,6 +1921,29 @@ static void reliably_copy_or_move_fd(int src_fd, int target_fd, int move)
       rktio_reliably_close(src_fd);
     }
   }
+}
+
+/* In a new child, before `exec`: the dispositions it will `exec` with.
+   A signal that `flags` asks to reset gets SIG_DFL directly, without
+   first getting back its original disposition: when that is an
+   inherited SIG_IGN, setting it discards the signal if one is pending
+   (POSIX: blocked or not), such as a SIGINT the parent sent as soon as
+   `fork` returned, and setting SIG_DFL afterwards does not bring it
+   back. */
+static void child_signal_dispositions(int flags)
+{
+  int reset[3], n = 0, i;
+
+  if (flags & RKTIO_PROCESS_RESET_SIGINT)
+    reset[n++] = SIGINT;
+  if (flags & RKTIO_PROCESS_RESET_SIGQUIT)
+    reset[n++] = SIGQUIT;
+  if (flags & RKTIO_PROCESS_RESET_SIGHUP)
+    reset[n++] = SIGHUP;
+
+  rktio_restore_modified_signal_dispositions_except(reset, n);
+  for (i = 0; i < n; i++)
+    signal(reset[i], SIG_DFL);
 }
 
 static void close_non_standard_fd(int fd)

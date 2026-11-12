@@ -147,21 +147,23 @@ void rktio_will_modify_os_signal_handler(int sig_id) {
 
 #ifdef RKTIO_SYSTEM_UNIX
 /* called in a child process after `fork`: original dispositions only,
-   the signal mask is left as it is */
-void rktio_restore_modified_signal_dispositions() {
+   except for the `n` signals in `skip`, which are left alone; the
+   signal mask is left as it is */
+void rktio_restore_modified_signal_dispositions_except(const int *skip, int n) {
   signal_handler_saved_disposition *saved;
 
-  for (saved = saved_dispositions; saved; saved = saved->next)
-    sigaction(saved->sig_id, &saved->sa, NULL);
+  for (saved = saved_dispositions; saved; saved = saved->next) {
+    int i;
+    for (i = 0; i < n; i++)
+      if (skip[i] == saved->sig_id)
+        break;
+    if (i == n)
+      sigaction(saved->sig_id, &saved->sa, NULL);
+  }
 }
 
-/* called in a child process after `fork` */
-void rktio_restore_modified_signal_handlers() {
-  sigset_t set;
-
-  rktio_restore_modified_signal_dispositions();
-
-  sigemptyset(&set);
-  sigprocmask(SIG_SETMASK, &set, NULL);
+void rktio_restore_modified_signal_dispositions() {
+  rktio_restore_modified_signal_dispositions_except(NULL, 0);
 }
+
 #endif
