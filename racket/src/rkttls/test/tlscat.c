@@ -11,7 +11,10 @@
 #include <sys/socket.h>
 static int one_round(rkttls_ctx *ctx, struct addrinfo *res, const char *sni, int show) {
     int fd = socket(AF_INET, SOCK_STREAM, 0); if (connect(fd, res->ai_addr, res->ai_addrlen) < 0) { perror("connect"); return 1; }
-    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK); int one = 1; setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+#ifdef SO_NOSIGPIPE   // macOS; elsewhere the library sends with MSG_NOSIGNAL
+    int one = 1; setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
     rkttls *t = rkttls_new(ctx, fd, sni);
     int r; while ((r = rkttls_handshake(t)) != RKTTLS_OK) { if (r == RKTTLS_ERROR) { fprintf(stderr, "handshake: %s\n", rkttls_error_string(t)); return 1; } struct pollfd p = { fd, r == RKTTLS_WANT_WRITE ? POLLOUT : POLLIN, 0 }; poll(&p, 1, 5000); }
     printf("handshake ok: suite=%s group=%s alpn=%s hrr=%d resumed=%d\n", rkttls_cipher_name(t), rkttls_group_name(t), rkttls_alpn_selected(t), rkttls_hrr(t), rkttls_resumed(t));

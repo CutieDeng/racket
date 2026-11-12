@@ -215,6 +215,10 @@ long    rkttls_output(rkttls *t, void *buf, size_t n);        /* 取走待发密
     - 经该项目 API 层取 `/videos/models`（不带 API key）：33 个模型，630 ms。对照：同一调用换成只信任测试 CA 的 rkttls context，在 connect 阶段失败，错误为 rkttls 的 "certificate chain not trusted"，说明请求确实经过 rkttls。
   - **原验收 2**：不可行。badssl.com 最高只提供 TLS 1.2：2026-11-11 用 `openssl s_client -tls1_3` 连四个站点均收到告警 40，`-tls1_2` 可以连上。rkttls 只支持 TLS 1.3，拒绝发生在版本协商，不经过证书检查。证书检查改由本地用例（主机名、未信任 CA）和 `make negtest`（过期、路径、R6）覆盖；`make racketports-net` 仍检查四个站点都被拒绝。
   - **原验收 3**：只完成功能部分。custodian 关闭时立即释放已验证；"不留下未清零的 secret"的 ASan 验证未做。
+  - **Linux（2026-11-12，lan-11：Fedora 41 x86-64，gcc 14.3.1）**：在临时克隆里把 feat/rkttls 以 `--no-ff` 合并进 v9.3-dev，合并树与 macOS 上 `git merge-tree` 的结果相同（9cfb9acf03）。
+    - 已验证：`make base` 通过（4 分钟）；`(ffi-lib #f)` 下 `rkttls_selftest` 返回 1；`racket-ports.rkt` 本地用例 51/51，系统信任从 Fedora 的 CA 包加载 148 张、跳过 0 张；core 测试 port.rktl（含 write-evt 回归测试）、portlib、sync、thread 全过。
+    - rkttls 的 C 测试用 gcc 跑（主机没装 sanitizer 运行库，命令行关掉 sanitizer）：all、test、engtest 25/25、negtest 64/64、faulttest、tsantest、sigpipetest、porttest、inccheck 通过，rectest 报告跳过。
+    - 第一次在 Linux 上跑时暴露的问题都已修复：`rkttls_x509.c` 有 7 处 gcc `-Wmisleading-indentation` 告警（同一行上 `if (...) return 0;` 后接无条件语句，只是写法问题），已拆行，gcc 编译 0 告警；`loopback.c`、`tlscat.c`、`tlsserve.c` 直接用了 macOS 才有的 `SO_NOSIGPIPE`，已加 `#ifdef`；`rec.c` 在没有汇编内核的目标上改为报告跳过；Makefile 去掉 `CC := clang`，`-std=c11` 改为 `-std=gnu11`（glibc 下 c11 隐藏 `clock_gettime`、`strdup`）。
 
 - **审查修复（2026-11-12）**，`make racketports` 的 R1–R4 用例：
   - R1：错误串可以带对端证书里的非 UTF-8 字节（例如名称约束报错时引用的 SAN）。原来 FFI 用 `_string` 返回它，在 `with-engine` 的原子区内解码失败抛异常，原子模式没有退出，下一次 sync 时进程以 `internal-error` 终止。现在 C 字符串一律以 `_bytes/nul-terminated` 取回，在原子区外按 UTF-8 解码，非法字节换成 U+FFFD；`with-engine` 在异常时先 `end-atomic` 再重抛。

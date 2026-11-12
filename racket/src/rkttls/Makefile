@@ -4,8 +4,7 @@
 RKT      ?= $(abspath ../..)
 RKTC_INC ?= $(RKT)/src/crypto
 RKTC_LIB ?= $(RKT)/src/build/cs/c/rktcrypto/librktcrypto.a
-CC       := clang
-CFLAGS   := -O2 -g -Wall -Wextra -Wno-unused-parameter -std=c11 -D_DARWIN_C_SOURCE -Iinclude -Isrc -I$(RKTC_INC)
+CFLAGS   := -O2 -g -Wall -Wextra -Wno-unused-parameter -std=gnu11 -D_DARWIN_C_SOURCE -Iinclude -Isrc -I$(RKTC_INC)
 B        := build
 CERTS    ?= test/certs
 OPENSSL  ?= /opt/homebrew/opt/openssl@3/bin/openssl

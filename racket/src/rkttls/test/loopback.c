@@ -30,7 +30,10 @@ int main(int argc, char **argv) {
     struct sockaddr_in sa = { 0 }; sa.sin_family = AF_INET; sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK); sa.sin_port = 0;
     bind(lfd, (struct sockaddr *)&sa, sizeof sa); listen(lfd, 8); socklen_t sl = sizeof sa; getsockname(lfd, (struct sockaddr *)&sa, &sl);
     int cfd = socket(AF_INET, SOCK_STREAM, 0); connect(cfd, (struct sockaddr *)&sa, sizeof sa); int sfd = accept(lfd, NULL, NULL);
-    nb(cfd); nb(sfd); setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one); setsockopt(sfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+    nb(cfd); nb(sfd);
+#ifdef SO_NOSIGPIPE   // macOS; elsewhere the library sends with MSG_NOSIGNAL
+    setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one); setsockopt(sfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
     rkttls *s = rkttls_new(sc, sfd, NULL), *c = rkttls_new(cc, cfd, "localhost");
     double t0 = now();
     if (drive_hs(c, cfd, s, sfd)) return 1;

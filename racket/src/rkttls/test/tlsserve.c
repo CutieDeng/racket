@@ -20,7 +20,10 @@ int main(int argc, char **argv) {
     fprintf(stderr, "tlsserve listening on %s\n", argv[1]);
     for (int k = 0; k < count; k++) {
         int fd = accept(lfd, NULL, NULL); if (fd < 0) continue;
-        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK); setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+#ifdef SO_NOSIGPIPE   // macOS; elsewhere the library sends with MSG_NOSIGNAL
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
         rkttls *t = rkttls_new(ctx, fd, NULL); int r, ok = 1;
         while ((r = rkttls_handshake(t)) != RKTTLS_OK) { if (r == RKTTLS_ERROR) { fprintf(stderr, "conn %d handshake: %s\n", k, rkttls_error_string(t)); ok = 0; break; } struct pollfd p = { fd, r == RKTTLS_WANT_WRITE ? POLLOUT : POLLIN, 0 }; if (poll(&p, 1, 5000) <= 0) { fprintf(stderr, "conn %d: handshake timeout\n", k); ok = 0; break; } }
         if (ok) {

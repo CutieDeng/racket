@@ -19,7 +19,8 @@ int der_tlv(der_t *d, int *tag, const uint8_t **cp, const uint8_t **ce) {
 }
 int der_into(der_t *d, int wanttag, der_t *sub) {
     int tag; const uint8_t *cp, *ce; if (!der_tlv(d, &tag, &cp, &ce)) return 0;
-    if (wanttag >= 0 && tag != wanttag) return 0; sub->p = cp; sub->end = ce; return 1;
+    if (wanttag >= 0 && tag != wanttag) return 0;
+    sub->p = cp; sub->end = ce; return 1;
 }
 int der_skip(der_t *d) { int tag; const uint8_t *cp, *ce; return der_tlv(d, &tag, &cp, &ce); }
 int der_peek(const der_t *d) { return d->p < d->end ? *d->p : -1; }
@@ -124,14 +125,17 @@ int x509_parse(x509_cert *c, const uint8_t *der, size_t len) {
     if (!der_skip(&tbs)) return 0;                                      // signature algid
     c->issuer = tbs.p; if (!der_tlv(&tbs, &tag, &cp, &ce) || tag != 0x30) return 0; c->issuer_len = (size_t)(ce - c->issuer);
     { der_t v; if (!der_into(&tbs, 0x30, &v)) return 0;                 // validity
-      if (!der_tlv(&v, &tag, &cp, &ce)) return 0; c->not_before = parse_time(tag, cp, (size_t)(ce - cp));
-      if (!der_tlv(&v, &tag, &cp, &ce)) return 0; c->not_after = parse_time(tag, cp, (size_t)(ce - cp)); }
+      if (!der_tlv(&v, &tag, &cp, &ce)) return 0;
+      c->not_before = parse_time(tag, cp, (size_t)(ce - cp));
+      if (!der_tlv(&v, &tag, &cp, &ce)) return 0;
+      c->not_after = parse_time(tag, cp, (size_t)(ce - cp)); }
     c->subject = tbs.p; if (!der_tlv(&tbs, &tag, &cp, &ce) || tag != 0x30) return 0; c->subject_len = (size_t)(ce - c->subject);
     { der_t spki, alg; if (!der_into(&tbs, 0x30, &spki) || !der_into(&spki, 0x30, &alg)) return 0;
       if (!der_tlv(&alg, &tag, &cp, &ce) || tag != 0x06) return 0;
       size_t n = (size_t)(ce - cp);
       if (OIDEQ(cp, n, OID_EC_PUBKEY)) {
-          if (!der_tlv(&alg, &tag, &cp, &ce) || tag != 0x06) return 0; n = (size_t)(ce - cp);
+          if (!der_tlv(&alg, &tag, &cp, &ce) || tag != 0x06) return 0;
+          n = (size_t)(ce - cp);
           if (OIDEQ(cp, n, OID_P256)) c->key_type = KEY_EC_P256; else if (OIDEQ(cp, n, OID_P384)) c->key_type = KEY_EC_P384;
           else if (OIDEQ(cp, n, OID_P521)) c->key_type = KEY_EC_P521; else return 0;
           if (!der_tlv(&spki, &tag, &cp, &ce) || tag != 0x03 || ce - cp < 2) return 0;
@@ -143,8 +147,10 @@ int x509_parse(x509_cert *c, const uint8_t *der, size_t len) {
           if (!der_tlv(&spki, &tag, &cp, &ce) || tag != 0x03 || ce - cp < 2) return 0;
           der_t bits = { cp + 1, ce }, rk;
           if (!der_into(&bits, 0x30, &rk)) return 0;
-          if (!der_tlv(&rk, &tag, &cp, &ce) || tag != 0x02) return 0; c->rsa_n = cp; c->rsa_n_len = (size_t)(ce - cp); trim_int(&c->rsa_n, &c->rsa_n_len);
-          if (!der_tlv(&rk, &tag, &cp, &ce) || tag != 0x02) return 0; c->rsa_e = cp; c->rsa_e_len = (size_t)(ce - cp); trim_int(&c->rsa_e, &c->rsa_e_len);
+          if (!der_tlv(&rk, &tag, &cp, &ce) || tag != 0x02) return 0;
+          c->rsa_n = cp; c->rsa_n_len = (size_t)(ce - cp); trim_int(&c->rsa_n, &c->rsa_n_len);
+          if (!der_tlv(&rk, &tag, &cp, &ce) || tag != 0x02) return 0;
+          c->rsa_e = cp; c->rsa_e_len = (size_t)(ce - cp); trim_int(&c->rsa_e, &c->rsa_e_len);
       } else return 0;
     }
     // optional issuerUniqueID [1], subjectUniqueID [2], extensions [3]
@@ -393,7 +399,8 @@ static int parse_sec1(priv_key *k, const uint8_t *der, size_t len, const uint8_t
     size_t pl = (size_t)(ce - cp); const uint8_t *pk = cp;
     if (!curve_oid && der_peek(&seq) == 0xA0) {                             // [0] parameters { OID }
         der_t ps; if (!der_into(&seq, 0xA0, &ps)) return 0;
-        if (!der_tlv(&ps, &tag, &cp, &ce) || tag != 0x06) return 0; curve_oid = cp; curve_oid_len = (size_t)(ce - cp);
+        if (!der_tlv(&ps, &tag, &cp, &ce) || tag != 0x06) return 0;
+        curve_oid = cp; curve_oid_len = (size_t)(ce - cp);
     }
     if (!curve_oid) return 0;
     size_t want;

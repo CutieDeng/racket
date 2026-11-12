@@ -105,6 +105,10 @@ make asmcheck   # src/rkttls_rec_asm.S 与 rktasm 生成结果一致（需要 PA
 make inc / inccheck # 由 include/rkttls.h 生成 / 检查 rkttls.inc（boot.c 注册的 FFI 入口）
 make racketports     # 本树 racket 运行 test/racket-ports.rkt：openssl/rkttls 端口适配层
 make racketports-net # 同上，另加 badssl.com 拒绝与经 net/http-client 的公网 GET
+# Linux（gcc）：默认 CC=cc、-std=gnu11 即可。若没装 libasan/libubsan/libtsan，用
+#   make NEGFLAGS=-DRKTTLS_TESTING FIFLAGS=-DRKTTLS_FAULT_INJECTION TSANFLAGS= negtest faulttest engtest tsantest
+# 关掉 sanitizer 跑功能部分；rectest 在没有汇编内核的目标上报告跳过；asmcheck 只适用于 AArch64/Apple。
+# mkpki.sh 需要 OpenSSL 3.4 以上（x509 -not_before/-not_after）。
 ```
 
 ## 实现中确认的事实

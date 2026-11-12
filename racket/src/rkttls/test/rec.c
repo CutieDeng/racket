@@ -11,6 +11,7 @@ int      rkttls_ct_eq_portable(const void *a, const void *b, size_t n);
 long     rkttls_inner_strip_portable(const uint8_t *inner, size_t n);
 uint32_t rkttls_rec_hdr_portable(const uint8_t *p);
 
+#if defined(__aarch64__) && defined(__APPLE__)
 int main(void) {
     uint8_t a[300], b[300]; long fails = 0, checks = 0;
     srand(12345);
@@ -33,3 +34,6 @@ int main(void) {
     printf("rec: %ld checks, %ld mismatches\n", checks, fails);
     return fails != 0;
 }
+#else
+int main(void) { printf("rec: skipped, no assembled kernels on this target (src/rkttls_rec.c is used)\n"); return 0; }
+#endif
