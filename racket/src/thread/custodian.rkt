@@ -544,8 +544,13 @@
   (unlock-custodians)
   lst)
 
-(define (custodian-memory-accounting-available?)
-  #t)
+;; `kind`: #f for per-custodian accounting, 'region for memory regions
+;; (`make-memory-region-custodian`); other kinds are not available
+(define/who (custodian-memory-accounting-available? [kind #f])
+  (check who (lambda (v) (or (not v) (symbol? v))) #:contract "(or/c #f symbol?)" kind)
+  (case kind
+    [(#f region) #t]
+    [else #f]))
 
 (define/who (custodian-require-memory limit-cust need-amt stop-cust)
   (check who custodian? limit-cust)

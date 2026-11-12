@@ -465,6 +465,18 @@
   (check "ordinary custodian" (exact-nonnegative-integer? (current-memory-use c)))
   (check "data intact" (= (length data) 1024)))
 
+;; ----------------------------------------
+;; Feature detection
+
+(check "accounting available" (custodian-memory-accounting-available?))
+(check "accounting available, #f" (custodian-memory-accounting-available? #f))
+(check "regions available" (custodian-memory-accounting-available? 'region))
+(check "unknown kind" (not (custodian-memory-accounting-available? 'no-such-kind)))
+(check "kind contract"
+       (with-handlers ([exn:fail:contract? (lambda (e) #t)])
+         (custodian-memory-accounting-available? "region")
+         #f))
+
 (when (positive? errors)
   (error 'memory-region "~a failures" errors))
 (printf "memory-region: all tests passed\n")

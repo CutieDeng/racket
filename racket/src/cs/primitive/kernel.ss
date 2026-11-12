@@ -398,7 +398,7 @@
   [custodian-limit-evt (known-procedure/no-prompt 6)]
   [custodian-limit-memory (known-procedure/no-prompt 28)]
   [custodian-managed-list (known-procedure/no-prompt 4)]
-  [custodian-memory-accounting-available? (known-procedure/no-prompt 1)]
+  [custodian-memory-accounting-available? (known-procedure/no-prompt 3)]
   [custodian-memory-limits (known-procedure/no-prompt 2)]
   [custodian-require-memory (known-procedure/no-prompt 8)]
   [custodian-resume-all (known-procedure/no-prompt 2)]

@@ -188,13 +188,30 @@ If @racket[cust] has been shut down, the result is @racket['()]. If
 down, then it cannot be a subordinate of @racket[super].}
 
 
-@defproc[(custodian-memory-accounting-available?) boolean?]{
+@defproc[(custodian-memory-accounting-available? [kind (or/c #f symbol?) #f]) boolean?]{
 
 @margin-note{Memory accounting is normally available, but not in
 the @tech{CGC} implementation.}
 
-Returns @racket[#t] if Racket is compiled with support for
-per-custodian memory accounting, @racket[#f] otherwise.}
+Returns @racket[#t] if Racket is compiled with support for the
+@racket[kind] of memory accounting, @racket[#f] otherwise:
+
+@itemlist[
+
+ @item{@racket[#f] --- per-custodian memory accounting, as for
+       @racket[custodian-limit-memory].}
+
+ @item{@racket['region] --- @tech{memory regions} (see
+       @racket[make-memory-region-custodian] and
+       @racket[call-with-memory-region]), which are available in the
+       @tech{CS} implementation.}
+
+]
+
+The result is @racket[#f] for any other symbol, so that a program can
+test for a kind of accounting that a later version may add.
+
+@history[#:changed "9.3.17" @elem{Added the optional @racket[kind] argument.}]}
 
 
 @defproc[(custodian-require-memory [limit-cust custodian?]
