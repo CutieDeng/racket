@@ -139,6 +139,9 @@
      (define (err . body) (error-text (apply function body)))
      (check-regexp-match #rx"不是 4 的倍数" (err "  b .+6"))
      (check-regexp-match #rx"区间里有 .save" (err "  cbz x0, .+12" "  .save x19" "  add x1, x1, #1" "  .restore x19"))
+     ;; 评审 3 V-17(b): 区间里是报错的行 (函数代码里的 .inst) 时原先写 "区间里有 ?"
+     (check-regexp-match #rx"区间里有 一行报错的内容" (err "  b .+8" "  .inst 0xd503201f" "  nop"))
+     (check-false (regexp-match? #rx"区间里有 \\?" (err "  b .+8" "  .inst 0xd503201f" "  nop")))
      (check-regexp-match #rx"目标在函数之外" (err "  b .+400"))
      (check-regexp-match #rx"往后没有 3:" (err "  b 3f"))
      (check-regexp-match #rx"往前没有 4:" (err "  b 4b"))

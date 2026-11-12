@@ -18,6 +18,7 @@
          "../util/memory-operand.rkt"
          "../util/operand-check.rkt"
          "../../grammar/util/normalize.rkt"
+         (only-in "../util/sysreg.rkt" retired-sysreg-name?)
          "../../grammar/util/name-case.rkt"
          "../../grammar/util/literal-pool.rkt"
          "../../grammar/util/validate.rkt"
@@ -249,6 +250,13 @@
      (define clang-spelling
        (let ([parts (source-instruction text)])
          (and parts (clang-rejected-immediate-spelling (car parts) (cdr parts)))))
+     ;; 退役的系统寄存器名 (评审 3 V-12): 语法数据里仍是 <systemreg> 的候选
+     (define retired-sysreg
+       (let ([parts (source-instruction text)])
+         (and parts (member (car parts) '("mrs" "msr" "mrrs" "msrr"))
+              (for/first ([w (in-list (regexp-match* #px"[A-Za-z][A-Za-z0-9_]*" (cdr parts)))]
+                          #:when (retired-sysreg-name? w))
+                w))))
      (define pool-error
        (match (let ([parts (source-instruction text)])
                 (and parts (literal-pool-operands (car parts) (string-downcase (cdr parts)))))
@@ -272,6 +280,10 @@
           (validation-result #f 'layer3 (ast-ins-mnemonic ins) #f '() '() pool-error '())]
          [clang-spelling
           (validation-result #f 'layer3 (ast-ins-mnemonic ins) #f '() '() clang-spelling '())]
+         [retired-sysreg
+          (validation-result #f 'layer3 (ast-ins-mnemonic ins) #f '() '()
+                             (format "~a 是已退役的系统寄存器名 (LLVM 标为 retired; clang 与 GNU as 都拒)" retired-sysreg)
+                             '())]
          [name-case
           (validation-result #f 'layer3 (ast-ins-mnemonic ins) #f '() '()
                              (format "~a 大小写混写 (GNU as 只收全小写或全大写)" name-case) '())]

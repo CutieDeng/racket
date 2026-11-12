@@ -405,6 +405,19 @@
             (and (regexp-match? (pregexp (format "(?<![a-z0-9_])~a(?![a-z0-9_])" (car a))) s) a)))
      => (lambda (a) (same (regexp-replace (pregexp (format "(?<![a-z0-9_])~a(?![a-z0-9_])" (car a))) s
                                           (symbol->string (cdr a)))))]
+;; SVE TBL 的单表不写花括号 (tbl z0.b, z1.b, z2.b; 两个汇编器都收, MRS 只列 {<Zn>.<T>}; 评审 3 V-10)
+    [(and (equal? mnemonic "tbl")
+          (regexp-match #px"^(\\s*z[0-9]+\\.[bhsd]\\s*,\\s*)(z[0-9]+\\.[bhsd])(\\s*,\\s*z[0-9]+\\.[bhsd]\\s*)$" s))
+     => (lambda (m) (same (string-append (list-ref m 1) "{" (list-ref m 2) "}" (list-ref m 3))))]
+    ;; 谓词计数寄存器 PN 写作谓词 P 的位置 (两个汇编器都收, 同一编码; 评审 3 V-10): LDR/STR 的 <Pt>
+    ;; (ldr pn8, [x0])、MOV <Pd>.B, <Pn>.B 两个都是 pn (mov pn8.b, pn9.b)、PFALSE <Pd>.B。只混用一个
+    ;; 的 (mov p0.b, pn1.b) GNU as 拒, 不换
+    [(and (member mnemonic '("ldr" "str")) (regexp-match #px"^(\\s*)pn([0-9]+)(\\s*,\\s*\\[.*)$" s))
+     => (lambda (m) (same (string-append (list-ref m 1) "p" (list-ref m 2) (list-ref m 3))))]
+    [(and (equal? mnemonic "mov") (regexp-match #px"^(\\s*)pn([0-9]+)\\.b(\\s*,\\s*)pn([0-9]+)\\.b\\s*$" s))
+     => (lambda (m) (same (string-append (list-ref m 1) "p" (list-ref m 2) ".b" (list-ref m 3) "p" (list-ref m 4) ".b")))]
+    [(and (equal? mnemonic "pfalse") (regexp-match #px"^(\\s*)pn([0-9]+)\\.b\\s*$" s))
+     => (lambda (m) (same (string-append (list-ref m 1) "p" (list-ref m 2) ".b")))]
     ;; SVE 连续/聚合存取的单个 Z 寄存器不写花括号 (ld1b z0.b, p0/z, [x0]; 解析器同, ast.rkt): 补上
     [(and (sve-single-list-mnemonic? mnemonic)
           (regexp-match #px"^(\\s*)(z[0-9]+\\.[bhsdq])(\\s*,\\s*p[0-9]+(?:/[zm])?\\s*,.*)$" s))

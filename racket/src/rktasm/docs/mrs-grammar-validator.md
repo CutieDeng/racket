@@ -662,3 +662,13 @@ SYSP 的 `<Cm>` 是 4 位 CRm 字段。clang 21 与 GNU as 2.47 收 c0–c15，G
 **V-16 常量表达式的位置**（`normalize.rkt` 的 `rewrite-expressions`、`const-expr.rkt`、解析器的下标）：不写 `#` 的操作数与内存偏移（`add x0, x1, 2*4`、`[x1, (8)]`）、下标（`v0.s[1+1]`、`{v0.s}[1+1]`）、`#[1+2]`（`[ ]` 与 `( )` 同为括号）、字符转义（`#'\n'` 一类按 C，其余 `'\c'` 取 c：`'\0'` 为 48，两者相同）两者都收、原先拒。屏障与预取的第一个操作数不写 `#` 时 clang 只收整数开头的（`dsb (3)`、`prfm ~(-4), [x0]` 拒，`dsb 1+2` 收），不换写。
 
 测试：`validation-oracle.tsv` 的 sh3、i64、fp2、ex3（共 1061 行）；`symbol-expression-test.rkt` 查新收写法的输出值。
+
+## 43. 评审 3：SVE TBL 单表、PN 写作 P、退役的系统寄存器名、报错文本（V-10、V-12、V-17，2026-11-12）
+
+**V-10**（`normalize.rkt` 的 `rewrite-assembler-aliases`）：两个汇编器都收、MRS 没有的写法换成同义的 MRS 写法：SVE `tbl z0.b, z1.b, z2.b`（单表不写花括号，.b/.h/.s/.d）；谓词计数寄存器写在谓词的位置——`ldr/str pn8, [x0{, #k, mul vl}]`、`mov pn8.b, pn9.b`（两个都是 pn）、`pfalse pn15.b`。只混用一个的（`mov p0.b, pn1.b`、`and p0.b, p0/z, pn1.b, p2.b`）GNU as 拒，不换。
+
+**V-12**：MRS 的 Registers.json 列着、LLVM 标为退役的 19 个名字（`mpamvidcr_el2`、`mpamvidsr_el2/el3`、`tpmin0/1_el0/1/12/2`、`tpmax0/1_el0/1/12/2`）clang 21/23 与 GNU as 2.42/2.47 都拒，原先查表翻成结构式收下。生成数据（sysreg-table、sysreg-access、assembly-grammar）仍含它们，消费端排除：`syntax/util/sysreg.rkt` 的 `retired-sysreg-name?`，sysreg 组件载表时跳过，校验对 MRS/MSR/MRRS/MSRR 报错。
+
+**V-17**：(a) 见 §38；(b) 整数 PC 偏移的区间里有报错的行（函数代码里的 `.inst`）时原先报"区间里有 ?"，现在写"一行报错的内容"；(c)–(f) 随 V-3、V-6、V-15 已改（`b lsl+(2*2)` 报未定义的标签 lsl，不再出现合成名；寄存器名写 sp、wsp；`ldr x0, =2^64` clang 拒、GNU as 截断并警告，报错写的 "clang 拒" 属实）。
+
+测试：`validation-oracle.tsv` 的 tb3、rs3（56 行）；`symbol-expression-test.rkt` 查 (b) 的报错。

@@ -68,19 +68,22 @@
 
 (struct ref-error (message))
 
-;; 指示在源码里的写法 (报错用)
+;; 区间里的项在源码里的写法 (报错用)。解析失败的行 (函数代码里的 .inst 一类) 项为 #f, 它本身
+;; 另有报错 (评审 3 V-17(b): 原先一律写成 "?")
 (define (directive-spelling d)
-  (if (ast-directive? d)
-      (case (ast-directive-kind d)
-        [(save!) ".save"]
-        [(load!) ".restore"]
-        [(byte2) ".hword"]
-        [(byte4) ".word"]
-        [(byte8) ".quad"]
-        [(byte16) ".octa"]
-        [(section) (format ".section ~a" (ast-directive-name d))]
-        [else (format ".~a" (ast-directive-kind d))])
-      "?"))
+  (cond
+    [(ast-directive? d)
+     (case (ast-directive-kind d)
+       [(save!) ".save"]
+       [(load!) ".restore"]
+       [(byte2) ".hword"]
+       [(byte4) ".word"]
+       [(byte8) ".quad"]
+       [(byte16) ".octa"]
+       [(section) (format ".section ~a" (ast-directive-name d))]
+       [else (format ".~a" (ast-directive-kind d))])]
+    [(not d) "一行报错的内容 (见该行的报错)"]
+    [else (format "~a" d)]))
 
 (define (error-result r message)
   (parse-result #f (parse-result-srcloc r) #f (parse-error message (parse-result-srcloc r) 'syntax)))

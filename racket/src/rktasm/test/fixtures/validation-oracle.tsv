@@ -1,5 +1,5 @@
 # 通用寄存器 31 号 (xzr/wzr)、C 组 no-syntax 改拒后的回归行与评审 2 V-7/V-9/V-16/V-19/V-20/V-21/V-23/V-24 、标号取关键字名与整数字面量的探测行: clang 21.1.8 (llvm-mc -filetype=obj) 与 GNU as 2.42 的判定
-# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10; v7: SVE DUP/CPY/MOV 与加减立即数, V-7/V-9; v16: 扩展寄存器形式 lsl 不写量; v24: 名字大小写混写; n1: 标号取条件、移位、扩展名, 标号未定义只看校验; v19: CMPBR 立即数, GNU as 2.42 没有 CMPBR, 2.47 与 clang 一致; v21: ADDPT/SUBPT 的 lsl 量, 判定同 v19; v20: 两个汇编器都收的另一种写法 (SVE 条件别名、beq、SVE 单寄存器不写花括号、fmov z, #0); n2: 0 开头八进制、0b 二进制的整数字面量; v23: 常量表达式与写法细节; pool: LDR 的字面量池 =<值>, V-20; v18: SYSP 的 <Cm>, GNU as 2.42 只收 C0-C7, 2.47 收 C0-C15; f1: 符号加常量表达式, 评审 3 F-1; fp: 浮点常数位置的写法 (FMOV/FDUP/FCPY、SVE <const>、FCM 与 0 比较), 评审 3 V-1/V-4; cm0: SYSP 的 <Cn>、<Cm> 写前导零与大写, 评审 3 V-13; mz0: 内存操作数 [Xn, #z] 里 0 的各种写法, 评审 3 V-11; pl3: 字面量池的范围边界与带引号的符号, 评审 3 V-15; sh3: 立即数后的移位量、DSB nXS、MUL 量与无 # 的写法, 评审 3 V-7; i64: 64 位补码写的负数与 SVE 加减 lsl #0, 评审 3 V-8/V-9; fp2: 浮点立即数的指数、无 #、尾随 0、舍入与负零, 评审 3 V-14; ex3: 无 # 的常量表达式、下标表达式、#[ ]、字符转义, 评审 3 V-16)
+# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10; v7: SVE DUP/CPY/MOV 与加减立即数, V-7/V-9; v16: 扩展寄存器形式 lsl 不写量; v24: 名字大小写混写; n1: 标号取条件、移位、扩展名, 标号未定义只看校验; v19: CMPBR 立即数, GNU as 2.42 没有 CMPBR, 2.47 与 clang 一致; v21: ADDPT/SUBPT 的 lsl 量, 判定同 v19; v20: 两个汇编器都收的另一种写法 (SVE 条件别名、beq、SVE 单寄存器不写花括号、fmov z, #0); n2: 0 开头八进制、0b 二进制的整数字面量; v23: 常量表达式与写法细节; pool: LDR 的字面量池 =<值>, V-20; v18: SYSP 的 <Cm>, GNU as 2.42 只收 C0-C7, 2.47 收 C0-C15; f1: 符号加常量表达式, 评审 3 F-1; fp: 浮点常数位置的写法 (FMOV/FDUP/FCPY、SVE <const>、FCM 与 0 比较), 评审 3 V-1/V-4; cm0: SYSP 的 <Cn>、<Cm> 写前导零与大写, 评审 3 V-13; mz0: 内存操作数 [Xn, #z] 里 0 的各种写法, 评审 3 V-11; pl3: 字面量池的范围边界与带引号的符号, 评审 3 V-15; sh3: 立即数后的移位量、DSB nXS、MUL 量与无 # 的写法, 评审 3 V-7; i64: 64 位补码写的负数与 SVE 加减 lsl #0, 评审 3 V-8/V-9; fp2: 浮点立即数的指数、无 #、尾随 0、舍入与负零, 评审 3 V-14; ex3: 无 # 的常量表达式、下标表达式、#[ ]、字符转义, 评审 3 V-16; tb3: SVE TBL 单表不写花括号与 PN 写作 P 的位置, 评审 3 V-10; rs3: LLVM 标为退役的系统寄存器名, 评审 3 V-12)
 mov xzr, xzr	ok	ok	zr
 adr xzr, 100	ok	ok	zr
 adrp xzr, Symbol	ok	ok	zr
@@ -7691,3 +7691,59 @@ ldnt1b {z0.b}, p0/z, [x0, (0), mul vl]	ok	ok	ex3
 ldnt1b {z0.b}, p0/z, [x0, 3, mul vl]	ok	ok	ex3
 ldnt1b {z0.b}, p0/z, [x0, #(3), mul vl]	ok	ok	ex3
 ldnt1b {z0.b}, p0/z, [x0, #1+2, mul vl]	ok	ok	ex3
+tbl z0.b, z1.b, z2.b	ok	ok	tb3
+tbl z0.h, z1.h, z2.h	ok	ok	tb3
+tbl z0.s, z1.s, z2.s	ok	ok	tb3
+tbl z0.d, z1.d, z2.d	ok	ok	tb3
+tbl z0.b, {z1.b}, z2.b	ok	ok	tb3
+tbl z0.b, {z1.b, z2.b}, z3.b	ok	ok	tb3
+tbx z0.b, z1.b, z2.b	ok	ok	tb3
+tbl v0.16b, v1.16b, v2.16b	rej	rej	tb3
+tbl v0.16b, {v1.16b}, v2.16b	ok	ok	tb3
+ldr pn0, [x0]	ok	ok	tb3
+ldr pn8, [x0]	ok	ok	tb3
+str pn0, [x0]	ok	ok	tb3
+str pn15, [x0, #1, mul vl]	ok	ok	tb3
+ldr pn8, [x0, #-2, mul vl]	ok	ok	tb3
+mov pn0.b, pn0.b	ok	ok	tb3
+mov pn8.b, pn9.b	ok	ok	tb3
+mov p0.b, pn1.b	ok	rej	tb3
+mov pn0.b, p1.b	ok	rej	tb3
+pfalse pn15.b	ok	ok	tb3
+pfalse pn0.b	ok	ok	tb3
+pfalse p0.b	ok	ok	tb3
+ptrue pn8.b	ok	ok	tb3
+ptrue pn0.b	rej	rej	tb3
+and p0.b, p0/z, pn1.b, p2.b	ok	rej	tb3
+not pn0.b, p0/z, p1.b	rej	rej	tb3
+pfirst pn0.b, p0, pn0.b	rej	rej	tb3
+mov pn0.b, p0/z, p1.b	rej	rej	tb3
+ld1b {z0.b}, pn8/z, [x0]	rej	rej	tb3
+ld1b {z0.b}, pn0/z, [x0]	rej	rej	tb3
+whilelo pn8.b, x0, x1, vlx2	ok	ok	tb3
+sel pn0.b, p0, p1.b, p2.b	ok	rej	tb3
+orr pn0.b, p0/z, p1.b, p1.b	ok	rej	tb3
+mrs x0, mpamvidcr_el2	rej	rej	rs3
+mrs x0, mpamvidsr_el2	rej	rej	rs3
+mrs x0, mpamvidsr_el3	rej	rej	rs3
+mrs x0, tpmin0_el0	rej	rej	rs3
+mrs x0, tpmax0_el0	rej	rej	rs3
+mrs x0, tpmin1_el0	rej	rej	rs3
+mrs x0, tpmax1_el0	rej	rej	rs3
+mrs x0, tpmin0_el1	rej	rej	rs3
+mrs x0, tpmax0_el1	rej	rej	rs3
+mrs x0, tpmin1_el1	rej	rej	rs3
+mrs x0, tpmax1_el1	rej	rej	rs3
+mrs x0, tpmin0_el2	rej	rej	rs3
+mrs x0, tpmax0_el2	rej	rej	rs3
+mrs x0, tpmin1_el2	rej	rej	rs3
+mrs x0, tpmax1_el2	rej	rej	rs3
+mrs x0, tpmin0_el12	rej	rej	rs3
+mrs x0, tpmax0_el12	rej	rej	rs3
+mrs x0, tpmin1_el12	rej	rej	rs3
+mrs x0, tpmax1_el12	rej	rej	rs3
+mrs x0, tpidr_el0	ok	ok	rs3
+msr tpidr_el0, x0	ok	ok	rs3
+mrs x0, TPMIN0_EL0	rej	rej	rs3
+msr tpmax1_el2, x0	rej	rej	rs3
+mrs x0, mpamidr_el1	ok	ok	rs3

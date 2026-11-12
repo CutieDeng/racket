@@ -35,6 +35,10 @@
 ;;        (clang 向零, GNU as 就近) 与负零 (parser/util/real-literal.rkt)
 ;;   ex3  评审 3 V-16: 无 # 的常量表达式 ([x1, 2*4]、add x0, x1, (8))、下标 (v0.s[1+1])、#[1+2]、
 ;;        字符转义 #'\n'; 屏障与预取的第一个操作数不写 # 时 clang 只收整数开头的 (dsb (3) 拒)
+;;   tb3  评审 3 V-10: tbl z0.b, z1.b, z2.b (单表不写花括号)、ldr/str pn8、mov pn8.b, pn9.b、pfalse pn15.b
+;;        两个汇编器都收 (只混用一个 pn 的 GNU as 拒)
+;;   rs3  评审 3 V-12: LLVM 标为退役的 19 个系统寄存器名 (mpamvidcr_el2、tpmin0_el0 ...), clang 与 GNU as
+;;        都拒 (syntax/util/sysreg.rkt retired-sysreg-name?)
 ;; 父提交上 zr 不一致 167 行 (误拒 149: 两个汇编器都收、rktasm 拒; 误收 18: casp … [xzr]、ld64b xzr、
 ;; stxr wzr, wzr 一类; 评审 3 V-18 在父提交 067bd79adf 上复跑)、v10 191 行。
 
@@ -159,6 +163,12 @@
 
    (test-case "无 # 与下标里的常量表达式 (评审 3 V-16)"
      (check-equal? (mismatches "ex3") '()))
+
+   (test-case "SVE TBL 单表与 PN 写作 P 的位置 (评审 3 V-10)"
+     (check-equal? (mismatches "tb3") '()))
+
+   (test-case "退役的系统寄存器名 (评审 3 V-12)"
+     (check-equal? (mismatches "rs3") '()))
 
    ;; 评审 2 V-4 (用户定 A): S 表达式输入写成 GNU 文本再按 MRS 校验; 原先走旧校验器, 下面
    ;; 前四条全收 (两个汇编器都拒)
