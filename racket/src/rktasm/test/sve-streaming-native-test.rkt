@@ -245,6 +245,45 @@ int main(void){
 C
    ))
 
+;; 评审 3 R-12: z 值与谓词同时溢出。谓词槽原先排在全部 z 槽之下 (偏移以 PL 计, -(8·nz + k + 1)),
+;; 32 个 z 加 1 个谓词时 -257 越界报错; 现在谓词排在 z 槽之上。nz 个 z 值与 np 个谓词都活到最后:
+;; p_j = v_j > (j mod 16) - 8, r = Σ_i (p_(i mod np) 处 v_i)
+(define (mixed-spill-source nz np)
+  (string-append
+   (p ".asmp.function k export") (p "k:") (p "  .save all") (p "  mov fp, sp")
+   (p "  ptrue p0.s") (p "  mov x.a, x0")
+   (string-append* (for/list ([i nz]) (string-append (p "  ld1w {z.v~a.s}, p0/z, [x.a]" i) (p "  incb x.a"))))
+   (string-append* (for/list ([j np]) (p "  cmpgt p.c~a.s, p0/z, z.v~a.s, #~a" j j (- (modulo j 16) 8))))
+   (p "  mov z.r.s, #0")
+   (string-append* (for/list ([i nz]) (p "  add z.r.s, p.c~a/m, z.r.s, z.v~a.s" (modulo i np) i)))
+   (p "  st1w {z.r.s}, p0, [x1]")
+   (p "  .restore all") (p "  ret") (p ".asmp.end_function")))
+
+(define (mixed-spill-harness nz np)
+  (string-append
+   "#include <stdint.h>\n#include <stdio.h>\n"
+   (format "#define NZ ~a\n#define NP ~a\n" nz np)
+   "extern uint64_t svlb(void);\nextern void call_k(const int32_t *in, int32_t *out);\n"
+   wrapper
+   #<<C
+int main(void){
+  int L = (int)(svlb()/4); static int32_t in[NZ*64]; int32_t out[64]; uint64_t s=0x9e3779b97f4a7c15ULL; long bad=0;
+  if(L > 64) return 2;
+  for(int t=0;t<200;t++){
+    for(int i=0;i<NZ*L;i++){ s^=s<<13; s^=s>>7; s^=s<<17; in[i]=(int32_t)((s>>17)%201) - 100; }
+    call_k(in,out);
+    for(int l=0;l<L;l++){
+      uint32_t r = 0;
+      for(int i=0;i<NZ;i++){ int j = i % NP; if(in[j*L+l] > (j%16) - 8) r += (uint32_t)in[i*L+l]; }
+      if((uint32_t)out[l]!=r){ if(bad<3) fprintf(stderr,"lane %d got %x want %x\n",l,(uint32_t)out[l],r); bad++; }
+    }
+  }
+  printf("lanes=%d bad=%ld/%d\n",L,bad,200*L); return bad!=0;
+}
+
+C
+   ))
+
 (define cases
   (list (list "movprfx z, p/m, z" movprfx-source movprfx-harness)
         (list "用户 z 局部量与 z 溢出" (user-zlocal-source 40) (user-zlocal-harness 40))
@@ -252,7 +291,8 @@ C
         (list "movprfx 与溢出: wide" (movprfx-spill-source 32 #t) (movprfx-spill-harness 32 #t))
         (list "溢出区 44 个 VL" (movprfx-spill-source 40 #t) (movprfx-spill-harness 40 #t))
         (list "brka p, p/m, p" (brk-source "brka") (brk-harness #t))
-        (list "brkb p, p/m, p" (brk-source "brkb") (brk-harness #f))))
+        (list "brkb p, p/m, p" (brk-source "brkb") (brk-harness #f))
+        (list "z 值与谓词同时溢出 nz=72 np=18" (mixed-spill-source 72 18) (mixed-spill-harness 72 18))))
 
 (define (write-text path content)
   (call-with-output-file path #:exists 'truncate/replace

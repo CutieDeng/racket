@@ -183,7 +183,7 @@
 
 ;; 溢出重写的上下文: FPR/谓词溢出临时寄存器 (分配时已禁用, 见 fpr-spill-temps-needed),
 ;; 可伸缩溢出区的基址偏移 S (Xb = fp - S) 与 z 槽个数 (sve-spill.rkt)
-(struct spill-ctx (fpr-temps pred-temps sve-base sve-nz sve-skip))
+(struct spill-ctx (fpr-temps pred-temps sve-base sve-np sve-skip))
 
 ;; fpr-temps / pred-temps: FPR、谓词溢出临时寄存器 (分配时已禁用)
 ;; contract-abi: 函数声明的契约 (abi 是分配用的有效 ABI, 没有 .save 时 preserved 已移进 banned);
@@ -319,7 +319,7 @@
       (error 'rewrite-function "函数 ~a: 第二轮溢出出现 SVE z/谓词值 (不支持)"
              (asm-function-name fn))))
   (define frame-reserve? (or (> spill-stack-size 0) (> sve-k 0)))
-  (define ctx (spill-ctx fpr-temp-pool pred-temp-pool spill-stack-size sve-nz user-vl))
+  (define ctx (spill-ctx fpr-temp-pool pred-temp-pool spill-stack-size sve-np user-vl))
 
   ;; 插入的 `sub sp` 在哪里还回: load! 之前; 手写序言 (stp x29, x30, [sp, #-16]!)
   ;; 而没有 load! 时, 在弹出帧记录 (ldp x29, x30, [sp], #n) 之前 (评审 1 R5-5);
@@ -883,10 +883,10 @@
   (define sve-base (spill-ctx-sve-base ctx))
   (define (sve-instructions op slot temp addr)
     (if (zero? sve-base)
-        (list (sve-access-instruction op slot temp (spill-ctx-sve-nz ctx) 29 source-loc
+        (list (sve-access-instruction op slot temp (spill-ctx-sve-np ctx) 29 source-loc
                                       #:skip (spill-ctx-sve-skip ctx)))
         (append (make-addr-materialize addr 29 (- sve-base) source-loc)
-                (list (sve-access-instruction op slot temp (spill-ctx-sve-nz ctx) addr source-loc
+                (list (sve-access-instruction op slot temp (spill-ctx-sve-np ctx) addr source-loc
                                               #:skip (spill-ctx-sve-skip ctx))))))
 
   (define result-with-loads
