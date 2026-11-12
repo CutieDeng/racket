@@ -12,8 +12,11 @@
 ;;
 ;;   zsum   40 个 z 值同时存活 (溢出), s = (s << 1) + v_i
 ;;   pmask  20 个谓词同时存活 (溢出; 用作 ADD 的 Pg 时只能是 p0-p7)
-;;   sv     .save x29, x30, x19, d10, z8, z9, p4, p5 + .frame, 改写它们, 再做 zsum;
-;;          驱动 (drive) 调用前后比较这 6 个寄存器
+;;   sv     .save x29, x30, x19, d10-d15, z8, z9, p4, p5 + .frame, 改写它们, 再做 zsum;
+;;          驱动 (drive) 调用前后比较 x19、d10-d15、z8、z9、p4、p5。
+;;          原列表只有 d10: zsum 的 40 个 z 值分到 z11-z15, d11-d15 被改写而不保存, 驱动不查
+;;          它们, 显示 0 错; 9991dd161b (显式列表要覆盖改写的 callee-saved) 起 sv 被拒, 本测试
+;;          只在 SVE 机器上跑, 评审 3 修复期间在 lan-150 上才发现
 
 (require rackunit
          rackunit/text-ui
@@ -50,28 +53,35 @@
                                 "  ptrue p.all.s\n  mov z.one.s, #1\n  mov z.s.s, #0\n"
                                 (string-append* (for/list ([i NP]) (format "  lsl z.s.s, z.s.s, #1\n  add z.s.s, p.q~a/m, z.s.s, z.one.s\n" i)))
                                 "  st1w {z.s.s}, p.all, [x1]\n  .restore all\n  ret\n.asmp.end_function\n"))
-   (cons "sv" (string-append ".asmp.function sv abi=aapcs64 export\nsv:\n  .save x29, x30, x19, d10, z8, z9, p4, p5\n  .frame\n"
+   (cons "sv" (string-append ".asmp.function sv abi=aapcs64 export\nsv:\n"
+                             "  .save x29, x30, x19, d10, d11, d12, d13, d14, d15, z8, z9, p4, p5\n  .frame\n"
                              "  mov x19, #0x1234\n  fmov d10, #1.0\n  mov z8.d, #-1\n  mov z9.d, #7\n  pfalse p4.b\n  ptrue p5.s\n"
+                             (string-append* (for/list ([i (in-range 11 16)]) (format "  fmov d~a, #2.0\n" i)))
                              (zsum-body)
-                             "  .restore x29, x30, x19, d10, z8, z9, p4, p5\n  ret\n.asmp.end_function\n"))))
+                             "  .restore x29, x30, x19, d10, d11, d12, d13, d14, d15, z8, z9, p4, p5\n  ret\n"
+                             ".asmp.end_function\n"))))
 
-;; 驱动: 把 x19/d10/z8/z9/p4/p5 设成已知值, 调 sv, 再存出来
+;; 驱动: 把 x19/d10-d15/z8/z9/p4/p5 设成已知值, 调 sv, 再存出来
 (define drive-s "// void drive(const uint64_t *in, uint64_t *out, const uint8_t *st_in, uint8_t *st_out)
-// 状态区: [0] x19, [8] d10, [16] z8 (VL), z9 (VL), p4 (VL/8), p5 (VL/8)
-// 把 x19/d10/z8/z9/p4/p5 设成已知值, 调 sv, 再把它们存出来 (检查 .save/.restore 保住)
+// 状态区: [0] x19, [8] d10-d15, [56] z8 (VL), z9 (VL), p4 (VL/8), p5 (VL/8)
+// 把 x19/d10-d15/z8/z9/p4/p5 设成已知值, 调 sv, 再把它们存出来 (检查 .save/.restore 保住)
   .text
   .globl drive
   .type drive, %function
 drive:
-  stp x29, x30, [sp, #-64]!
+  stp x29, x30, [sp, #-96]!
   mov x29, sp
   stp x19, x20, [sp, #16]
   stp d8, d9, [sp, #32]
-  str d10, [sp, #48]
+  stp d10, d11, [sp, #48]
+  stp d12, d13, [sp, #64]
+  stp d14, d15, [sp, #80]
   mov x20, x3
   ldr x19, [x2]
-  ldr d10, [x2, #8]
-  add x9, x2, #16
+  ldp d10, d11, [x2, #8]
+  ldp d12, d13, [x2, #24]
+  ldp d14, d15, [x2, #40]
+  add x9, x2, #56
   ldr z8, [x9]
   ldr z9, [x9, #1, mul vl]
   addvl x9, x9, #2
@@ -79,17 +89,21 @@ drive:
   ldr p5, [x9, #1, mul vl]
   bl sv
   str x19, [x20]
-  str d10, [x20, #8]
-  add x9, x20, #16
+  stp d10, d11, [x20, #8]
+  stp d12, d13, [x20, #24]
+  stp d14, d15, [x20, #40]
+  add x9, x20, #56
   str z8, [x9]
   str z9, [x9, #1, mul vl]
   addvl x9, x9, #2
   str p4, [x9]
   str p5, [x9, #1, mul vl]
-  ldr d10, [sp, #48]
+  ldp d14, d15, [sp, #80]
+  ldp d12, d13, [sp, #64]
+  ldp d10, d11, [sp, #48]
   ldp d8, d9, [sp, #32]
   ldp x19, x20, [sp, #16]
-  ldp x29, x30, [sp], #64
+  ldp x29, x30, [sp], #96
   ret
   .size drive, .-drive
 ")
@@ -124,7 +138,7 @@ static int run(int want_vl, int which) {
   static uint64_t in[N * MAXVL / 8], out[MAXVL / 8], want[MAXVL / 8];
   static uint32_t pout[MAXVL / 4], pwant[MAXVL / 4];
   static uint64_t counts[NP];
-  static uint8_t st_in[16 + 2 * MAXVL + 2 * MAXVL / 8], st_out[sizeof st_in];
+  static uint8_t st_in[56 + 2 * MAXVL + 2 * MAXVL / 8], st_out[sizeof st_in];
   long bad_z = 0, bad_p = 0, bad_s = 0, bad_st = 0;
   for (int t = 0; t < 200; t++) {
     for (int i = 0; i < N * L; i++) in[i] = rnd();
@@ -148,7 +162,7 @@ static int run(int want_vl, int which) {
       if (memcmp(pout, pwant, L4 * 4)) bad_p++;
     }
     if (which & 4) {
-      int stlen = 16 + 2 * vl + 2 * (vl / 8);
+      int stlen = 56 + 2 * vl + 2 * (vl / 8);
       for (int i = 0; i < stlen; i++) st_in[i] = (uint8_t)rnd();
       memset(st_out, 0, sizeof st_out); memset(out, 0, sizeof out);
       drive(in, out, st_in, st_out);
@@ -159,7 +173,7 @@ static int run(int want_vl, int which) {
   printf(\"  VL=%3d bits:\", vl * 8);
   if (which & 1) printf(\"  z 溢出 bad=%ld/200\", bad_z);
   if (which & 2) printf(\"  谓词溢出 bad=%ld/200\", bad_p);
-  if (which & 4) printf(\"  .save 结果 bad=%ld/200  保存的 x19/d10/z8/z9/p4/p5 bad=%ld/200\", bad_s, bad_st);
+  if (which & 4) printf(\"  .save 结果 bad=%ld/200  保存的 x19/d10-d15/z8/z9/p4/p5 bad=%ld/200\", bad_s, bad_st);
   printf(\"\\n\");
   return (int)(bad_z + bad_p + bad_s + bad_st);
 }
