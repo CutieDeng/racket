@@ -1725,10 +1725,25 @@
     (for ([k (in-list referenced-ids)])
       (emit-block (bb-id k)))
 
+    ;; Apple: 字面量池 (ldr x0, =imm) 放在本函数之后、下一个符号之前 (.ltorg), 归本函数的
+    ;; atom。不写时汇编器把池放在段尾, 有 .subsections_via_symbols 时归最后一个函数的 atom,
+    ;; ld -dead_strip、-order_file 把它与本函数分开, 装载的是别处的字节 (评审 3 F-6)
+    (when (and (eq? (emit-config-syntax config) 'apple) (fn-uses-literal-pool? fn))
+      (port-write-string port "    .ltorg")
+      (port-newline port))
+
     (when (emit-config-emit-cfi? config)
       (port-write-string port ".cfi_endproc")
       (port-newline port))
     (emit-debug-text-label/port debug-high-label port)))
+
+;; 函数里有没有字面量池操作数 (=imm、=sym)
+(define (fn-uses-literal-pool? fn)
+  (for*/or ([kv (in-intmap-pairs (asm-function-blocks fn))]
+            [ins (in-pvector (basic-block-instructions (cdr kv)))]
+            #:when (ast-ins? ins)
+            [op (in-list (ast-ins-operands ins))])
+    (ast-pool? op)))
 
 ;; 返回字符串版本 (兼容)
 (define (emit-function fn)

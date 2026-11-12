@@ -214,6 +214,38 @@ ASM
      (for ([line (in-list '("ldr w0, =0x100000000" "ldrsw x0, =1" "ldr s0, =1" "ldr x0, =:lo12:sym"))])
        (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\n" line))) 1 line)))
 
+   ;; 评审 3 F-6: Apple 输出带 .subsections_via_symbols, 每个函数是一个 atom; 字面量池原先由
+   ;; 汇编器放在段尾, 归最后一个函数 g 的 atom, ld -dead_strip 删掉 g、-order_file 把 g 排到 f
+   ;; 之前时 f 装载的是别处的字节。现在 f 之后写 .ltorg
+   (test-case "Apple literal pool stays with its function"
+     (define dir (make-temporary-file "asmp-ltorg-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o)
+         (display (string-append ".globl f\nf:\n    ldr x0, =0x123456789a\n    ret\n"
+                                 ".globl g\ng:\n    mov x0, #3\n    ret\n")
+                  o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string out) #:asm-syntax 'apple))
+                   0)
+     (define s (file->string out))
+     (check-regexp-match #px"_f:\n\\s*ldr x0, =78187493530\n\\s*ret\n\\s*\\.ltorg\n.*_g:" s)
+     (check-false (regexp-match? #px"_g:.*\\.ltorg" s))
+     (define clang (find-executable-path "clang"))
+     (when (and clang (eq? (system-type 'os) 'macosx) (eq? (system-type 'arch) 'aarch64))
+       (define drv (build-path dir "drv.c"))
+       (call-with-output-file drv
+         (lambda (o) (display "#include <stdio.h>\nextern long f(void);\nint main(void){ printf(\"%lx\", f()); return 0; }\n" o)))
+       (call-with-output-file (build-path dir "order.txt") (lambda (o) (display "_g\n_f\n" o)))
+       (for ([flags (in-list (list '() '("-Wl,-dead_strip")
+                                   (list (string-append "-Wl,-order_file," (path->string (build-path dir "order.txt"))))))])
+         (define exe (build-path dir "a.out"))
+         (check-true (apply system* clang "-O1" (path->string drv) (path->string out) "-o" (path->string exe) flags)
+                     (format "link ~a" flags))
+         (check-equal? (with-output-to-string (lambda () (system* exe))) "123456789a" (format "run ~a" flags))))
+     (delete-directory/files dir))
+
    ;; 常量表达式 (评审 2 V-23): 按 GNU 的优先级求值 (clang 与 GNU as 同), 输出十进制; 原先拒
    (test-case "constant expressions in immediates"
      (define dir (make-temporary-file "asmp-cexpr-~a" 'directory))

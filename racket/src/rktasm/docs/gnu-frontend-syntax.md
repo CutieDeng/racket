@@ -460,7 +460,7 @@ ld1 { z0.B - z3.B }, p0/z, [x0]
 - SVE 存取的单个 Z 寄存器不写花括号：`ld1b z0.b, p0/z, [x0]` 输出 `ld1b { z0.b }, p0/z, [x0]`（LD1Q/ST1Q 除外，clang 拒）。
 - SVE `fmov z0.s, #0` 输出 `fmov z0.s, #0.0`。
 
-LDR 的字面量池 `ldr x0, =<值>`（`<值>` 为整数、常量表达式、符号或局部标号，可带 ± 常数）原样输出，由汇编器放进字面量池；只能用于 LDR Xt/Wt。Mach-O 的 ld 拒代码段里的绝对地址，Apple 输出时 `=<符号>` 报错，符号地址用 `adrp` + `add`（docs/mrs-grammar-validator.md §32）。
+LDR 的字面量池 `ldr x0, =<值>`（`<值>` 为整数、常量表达式、符号或局部标号，可带 ± 常数）原样输出，由汇编器放进字面量池；只能用于 LDR Xt/Wt。Mach-O 的 ld 拒代码段里的绝对地址，Apple 输出时 `=<符号>` 报错，符号地址用 `adrp` + `add`（docs/mrs-grammar-validator.md §32）。Apple 输出在用了字面量池的函数之后写 `.ltorg`：输出带 `.subsections_via_symbols`，每个函数是一个 atom，池原先由汇编器放在段尾、归最后一个函数的 atom，`ld -dead_strip` 删掉那个函数或 `-order_file` 重排时装载的是别处的字节（评审 3 F-6）。
 
 ## 符号与 relocation
 
