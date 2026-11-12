@@ -341,6 +341,16 @@ int rkttls_alert_received(const rkttls *t);   /* 收到的告警描述码，无�
 - **ROADMAP §2 已列缺陷**：#1–#13、#16，原样纳入。
   - 其中 #1（OOM 时堆越界写）、#2 和 #3（私钥及 secret 释放前不清零，或清零被编译器消除）、#4（熵源失败时不检查）在接入 Racket 之前必须修完。
     **状态（2026-11-11）**：#1–#4 已修复，同时修复同类的 #19（`strdup(sni)` 失败时跳过主机名校验）、#20（x509 分配不检查、私钥残留），见 ROADMAP §2；验证：`make faulttest` 109 次注入全部上报，`make test`、`make interop` 通过。
+
+    **更正与审查修复（2026-11-12）**：
+    - 「109 次注入全部上报」不成立。faulttest 只要求某一端报错；有 3 次注入（第 37、58、81 次分配，客户端发送 Certificate/Finished 的缓冲）失败后，被注入的客户端仍从 `rkttls_handshake` 返回 OK，随后 `rkttls_write` 照常加密发送，违反 C1，报错的只是收到 internal_error 告警的服务端。原因是 `send_hs` 的返回值没有检查，状态被改回 S_DONE。
+    - 修复（P2）：所有握手消息与 CCS 的发送都检查返回值（`send_hs_free`），失败即结束握手；记录加密失败改走 `fatal`，此前只返回 ERROR，不设状态也不设错误码。faulttest 新增不变量：`rkttls_handshake` 返回 OK 的一端不得已记录错误码。用旧库验证：上述 3 次注入被判为 CORRUPT。
+    - 同批审查修复：
+      - P1：服务端 ALPN 越界写。`alpn_sel` 原为 64 字节，本端配置的协议名 ≥64 字节且客户端提供同名协议时，`memcpy` 写出缓冲；用旧库验证，ASan 报 heap-buffer-overflow，WRITE of size 255。现在 ctx 构造时拒绝空项和超过 255 字节的项（RFC 7301 §3.1），`alpn_sel` 扩到 256 字节。
+      - P3：服务端原来总是在 EncryptedExtensions 里回应 record_size_limit，违反 RFC 8446 §4.2 MUST NOT。现在只在 ClientHello 带了它时回应。用 OpenSSL 3.6 s_client（不发该扩展）连旧库和新库的 tlsserve：旧库 EE 含 type 28，新库 EE 为空。
+      - P4：开启校验但 server_name 为 NULL 时，原来只校验证书链、不校验主机名。现在第一次 `rkttls_handshake` 就以 `RKTTLS_E_CERT_HOSTNAME` 失败，什么都不发；用旧库验证，旧库照常发出 248 字节的 ClientHello。
+      - P5：`rkttls_selftest` 原来把 `rktcrypto_tls13_selftest` 返回 1（第 1 步 early secret KAT 失败）当作通过，现在只接受 0。测试经 `RKTTLS_TESTING` 下可替换的函数指针完成。
+    - 回归测试：`make engtest` P1、P4、P5，`make negtest` P3，`make faulttest` P2。
     #5、#6（`make tsantest`、`make sigpipetest`）、#14–#16、#18 也已修复，§2 中只剩 #17 未修。#7–#13 与同类的 #21–#23 也已修复：`make negtest` 22 项负例全部通过（同一组负例在修复前的代码上只有 3 项通过，均为正向对照或边界值用例）。
 - **新增 #18：票据缓存主机名被截断**（已验证）
   - 主机名字段是 `char host[96]`（`src/rkttls.c:72`）。写入用 `snprintf(e->host, sizeof e->host, ...)` 截断到 95 字节；写入前找旧条目用 `strncmp(..., sizeof e->host - 1)` 只比较前 95 字节，而 `cache_lookup` 用 `strcmp` 比较完整名字（`:464-470`）。

@@ -78,6 +78,12 @@ static const char *echo(link_t *k, size_t n, size_t maxchunk) {
     return why;
 }
 
+// P5: stand-ins for rktcrypto_tls13_selftest (0 = pass, else the failing step)
+extern int (*rkttls_test_tls13_selftest)(void);
+static int st_pass(void) { return 0; }
+static int st_step1(void) { return 1; }
+static int st_step12(void) { return 12; }
+
 int main(int argc, char **argv) {
     if (argc < 4) { fprintf(stderr, "usage: engine server.crt server.key ca.crt\n"); return 2; }
     rkttls_ctx *sc = rkttls_ctx_new_server(argv[1], argv[2], "h1"), *cc = rkttls_ctx_new_client(argv[3], 1, "h1"), *cq = rkttls_ctx_new_client(argv[3], 1, "h1");
@@ -202,6 +208,49 @@ int main(int argc, char **argv) {
         snprintf(d_, sizeof d_, "first %ld, then %ld, ctx error %s", e1, e2, rkttls_ctx_error(ce) ? rkttls_ctx_error(ce) : "none");
         result("X6  END marker inside the BEGIN line", e1 == 0 && e2 == 1 && !rkttls_ctx_error(ce) ? NULL : d_, d_);
         rkttls_ctx_free(cb); rkttls_ctx_free(ce);
+    }
+
+    // P1 (review): a 255-byte ALPN protocol name works end to end (ASan build: no overflow of the selected name);
+    // a 256-byte name, an empty name and an empty list are refused when the context is made
+    {
+        static char a255[256], a256[257]; memset(a255, 'p', 255); memset(a256, 'q', 256);
+        rkttls_ctx *s1 = rkttls_ctx_new_server(argv[1], argv[2], a255), *c1 = rkttls_ctx_new_client(argv[3], 1, a255);
+        if (rkttls_ctx_error(s1) || rkttls_ctx_error(c1)) result("P1  255-byte ALPN name", rkttls_ctx_error(s1) ? rkttls_ctx_error(s1) : rkttls_ctx_error(c1), NULL);
+        else if (!link_open(&k, s1, c1, 3000)) result("P1  255-byte ALPN name", rkttls_error_string(k.c), NULL);
+        else result("P1  255-byte ALPN name", strcmp(rkttls_alpn_selected(k.c), a255) || strcmp(rkttls_alpn_selected(k.s), a255) ? "selected name differs" : NULL, "selected on both ends");
+        link_close(&k);
+        static const char *bad[] = { a256, "h2,,http/1.1", "", ",h2" };
+        int refused = 0; char why[160] = "";
+        for (int i = 0; i < 4; i++) {
+            rkttls_ctx *sb = rkttls_ctx_new_server(argv[1], argv[2], bad[i]), *cb = rkttls_ctx_new_client(NULL, 0, bad[i]);
+            if (rkttls_ctx_error(sb) && rkttls_ctx_error(cb)) refused++; else if (!why[0]) snprintf(why, sizeof why, "list %d accepted", i);
+            rkttls_ctx_free(sb); rkttls_ctx_free(cb);
+        }
+        result("P1  invalid ALPN lists refused by both constructors", refused == 4 ? NULL : why, NULL);
+        rkttls_ctx_free(s1); rkttls_ctx_free(c1);
+    }
+
+    // P4 (review): verification without a server name fails before anything is sent; without verification it proceeds
+    {
+        rkttls_ctx *cv = rkttls_ctx_new_client(argv[3], 1, NULL), *cnv = rkttls_ctx_new_client(NULL, 0, NULL);
+        rkttls *t = rkttls_new_engine(cv, NULL); int r = rkttls_handshake(t);
+        snprintf(d_, sizeof d_, "rc %d, code %d, %zu bytes queued: %s", r, rkttls_error_code(t), rkttls_output_pending(t), rkttls_error_string(t));
+        result("P4  verification with no server name", r == RKTTLS_ERROR && rkttls_error_code(t) == RKTTLS_E_CERT_HOSTNAME && rkttls_output_pending(t) == 0 ? NULL : d_, d_);
+        rkttls_free(t);
+        t = rkttls_new_engine(cnv, NULL); r = rkttls_handshake(t);
+        result("ok  no verification, no server name: ClientHello sent", r == RKTTLS_WANT_WRITE && rkttls_output_pending(t) > 0 ? NULL : "no ClientHello", NULL);
+        rkttls_free(t); rkttls_ctx_free(cv); rkttls_ctx_free(cnv);
+    }
+
+    // P5 (review): rkttls_selftest fails when any step of rktcrypto_tls13_selftest fails (it returns the step number)
+    {
+        int (*orig)(void) = rkttls_test_tls13_selftest; int verdict[3];
+        rkttls_test_tls13_selftest = st_pass; verdict[0] = rkttls_selftest();
+        rkttls_test_tls13_selftest = st_step1; verdict[1] = rkttls_selftest();
+        rkttls_test_tls13_selftest = st_step12; verdict[2] = rkttls_selftest();
+        rkttls_test_tls13_selftest = orig;
+        snprintf(d_, sizeof d_, "pass -> %d, step 1 fails -> %d, step 12 fails -> %d", verdict[0], verdict[1], verdict[2]);
+        result("P5  selftest verdict follows the tls13 selftest", verdict[0] == 1 && verdict[1] == 0 && verdict[2] == 0 ? NULL : d_, d_);
     }
 
     result("contract: WANT_READ only with an empty output buffer", contract_violations ? "violated" : NULL, NULL);

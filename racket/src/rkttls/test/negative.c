@@ -23,6 +23,8 @@
 
 int rkttls_test_send_raw(rkttls *t, int type, const void *data, size_t n);
 int rkttls_test_cache_alias(rkttls_ctx *c, const char *from, const char *to);
+void rkttls_test_client_no_rsl(rkttls_ctx *c, int on);
+int rkttls_test_ee_ext_seen(const rkttls *t, int ext);
 
 enum { A_UNEXPECTED_MESSAGE = 10, A_RECORD_OVERFLOW = 22, A_ILLEGAL_PARAMETER = 47, A_DECODE_ERROR = 50, A_NO_APPLICATION_PROTOCOL = 120 };
 enum { G_P256 = 0x0017, G_X25519 = 0x001d, G_X448 = 0x001e, G_MLKEM = 0x11ec };
@@ -445,6 +447,20 @@ out:
     rkttls_ctx_free(sc); rkttls_ctx_free(cc);
 }
 
+// P3 (review): the server answers record_size_limit (28) only when the ClientHello carried it (RFC 8446 §4.2)
+static void rsl_cases(void) {
+    for (int no_rsl = 1; no_rsl >= 0; no_rsl--) {
+        const char *name = no_rsl ? "P3  no record_size_limit in EE when the client sent none" : "ok  record_size_limit in EE when the client sent it";
+        rkttls_ctx *sc = rkttls_ctx_new_server(cpath("server.crt"), cpath("server.key"), NULL), *cc = rkttls_ctx_new_client(cpath("ca.crt"), 1, NULL);
+        rkttls_test_client_no_rsl(cc, no_rsl);
+        conn_t k;
+        if (!conn_open(&k, sc, cc, "localhost")) result(name, rkttls_error_string(k.c), NULL);
+        else { int seen = rkttls_test_ee_ext_seen(k.c, 28);
+               result(name, seen == !no_rsl ? NULL : seen ? "server sent record_size_limit unrequested" : "server did not answer record_size_limit", NULL); }
+        conn_close(&k); rkttls_ctx_free(sc); rkttls_ctx_free(cc);
+    }
+}
+
 // X4: SNI is sent for a DNS name, also one that begins like an IPv4 address, and not for IP literals (RFC 6066 §3)
 static void sni_cases(void) {
     static const struct { const char *name; int want_sni; } cs[] = {
@@ -556,6 +572,7 @@ int main(int argc, char **argv) {
     path_case("ok  IPv6 literal against the IPv6 SAN", ppath("chain-ip6.crt"), ppath("leaf.key"), ppath("rootA.crt"), "::1", NULL, 0, -1);
     path_case("X4  IPv6 literal against an IPv4 SAN", ppath("chain-ip4.crt"), ppath("leaf.key"), ppath("rootA.crt"), "::1", "hostname mismatch", RKTTLS_E_CERT_HOSTNAME, 42);
     sni_cases();
+    rsl_cases();
 
     rkttls_ctx_free(sc); rkttls_ctx_free(sl); rkttls_ctx_free(cc);
     printf("negative: %d/%d cases ok\n", cases - failures, cases);

@@ -70,8 +70,12 @@ static void wait2(int fa, int ra, int fb, int rb) { struct pollfd p[2] = { { fa,
 static int handshake(rkttls *c, int fc, rkttls *s, int fs) {
     for (long i = 0; i < 20000; i++) {
         if (rkttls_handshake_done(c) && rkttls_handshake_done(s)) return V_OK;
+        // P2 (review): a handshake call that returns OK must not have recorded an error (the endpoint where the
+        // allocation failed has to report it itself, not only the peer through the alert)
         int rc = rkttls_handshake(c); if (rc == RKTTLS_ERROR) return cnote("client handshake", c, c, s);
+        if (rc == RKTTLS_OK && rkttls_error_code(c)) return fail(V_CORRUPT, "client handshake returned OK after an error");
         int rs = rkttls_handshake(s); if (rs == RKTTLS_ERROR) return cnote("server handshake", s, c, s);
+        if (rs == RKTTLS_OK && rkttls_error_code(s)) return fail(V_CORRUPT, "server handshake returned OK after an error");
         if (rc != RKTTLS_OK && rs != RKTTLS_OK) wait2(fc, rc, fs, rs);
     }
     return fail(V_STALLED, "handshake made no progress");

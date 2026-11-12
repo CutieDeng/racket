@@ -16,6 +16,8 @@ typedef struct rkttls rkttls;
 rkttls_ctx *rkttls_ctx_new_server(const char *cert_chain_pem, const char *key_pem, const char *alpn);
 // additional certificate for SNI-based selection (matched against its SAN); 1 ok, 0 error
 int         rkttls_ctx_add_cert(rkttls_ctx *ctx, const char *cert_chain_pem, const char *key_pem);
+// alpn (both sides): comma-separated protocol names of 1-255 bytes each (RFC 7301 §3.1); another list, such as
+// "h2,,http/1.1" or a name of 256 bytes, makes the context constructor fail (rkttls_ctx_error)
 // client: ca_bundle_pem = path of a PEM file of trust anchors, or NULL (then add them with rkttls_ctx_add_trust_*;
 // verify=1 without any anchor fails every handshake); alpn = comma-separated list to offer
 rkttls_ctx *rkttls_ctx_new_client(const char *ca_bundle_pem, int verify_peer, const char *alpn);
@@ -41,7 +43,9 @@ void        rkttls_ctx_set_alpn_lenient(rkttls_ctx *ctx, int enable); // server:
 void        rkttls_ctx_free(rkttls_ctx *ctx);
 const char *rkttls_ctx_error(const rkttls_ctx *ctx);   // non-NULL after a failed ctx_new (static string)
 
-// client: server_name is sent as SNI (not when it is an IPv4 or IPv6 literal, RFC 6066 §3), checked against the
+// client: with verification on (verify_peer = 1), server_name is required: with NULL the first rkttls_handshake
+// fails with RKTTLS_E_CERT_HOSTNAME before anything is sent, since there would be no name to check the certificate
+// against. server_name is sent as SNI (not when it is an IPv4 or IPv6 literal, RFC 6066 §3), checked against the
 // certificate (a literal against its iPAddress entries, a name against its dNSName entries) and keys the ticket cache
 rkttls *rkttls_new(rkttls_ctx *ctx, int fd, const char *server_name /* client: SNI + hostname check + ticket cache key; NULL ok */);
 void    rkttls_free(rkttls *t);                        // closes nothing; caller owns the fd
