@@ -998,6 +998,24 @@ ASM
           (cli:run-emit-stage (list pipeline-result)))))
      (check-false (regexp-match? #rx"__asmp_entry_arg" reg-map-rendered)))
 
+   ;; 评审 3 F-22: --debug-reg-map 原先按寄存器的类与宽度写去向, d.t 与 z.zz 都写成 q0 (文档说保留视图)
+   (test-case "--debug-reg-map writes the target in the source view"
+     (define dir (make-temporary-file "asmp-regmap-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o) (display ".function f export (in: x.a, out: x.r)\nentry:\n  fmov d.t, x.a\n  fadd d.t, d.t, d.t\n  fmov x.r, d.t\n  mov z.zz.d, #3\n  ptrue p.pp.d\n  ret\n.end\n" o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)] [cli:emit-debug-reg-map #t])
+                     (cli:assemble (path->string in) #:output (path->string out)
+                                   #:abi-config abi-config-source #:default-abi 'aapcs64))
+                   0)
+     (define text (file->string out))
+     (check-regexp-match #rx"d[.]t -> d[0-9]+\n" text)
+     (check-regexp-match #rx"z[.]zz -> z[0-9]+\n" text)
+     (check-regexp-match #rx"x[.]a -> x[0-9]+\n" text)
+     (check-false (regexp-match? #rx"-> q[0-9]" text) text)
+     (delete-directory/files dir))
+
    (test-case ".function entry ABI moves are inserted after leading save"
      (define results
        (parse-gnu #<<ASM
@@ -2068,6 +2086,9 @@ ASM
    (test-case "GNU data directives reject ambiguous scalar payloads"
      (check-equal? (parse-results-error-count (parse-gnu ".asciz\n")) 1)
      (check-equal? (parse-results-error-count (parse-gnu ".byte \"x\"\n")) 1)
+     ;; 1 字节的符号数据两个汇编器都拒 (评审 3 F-17 时发现); .quad "x" 是带引号的符号, 收
+     (check-equal? (parse-results-error-count (parse-gnu ".byte data_msg\n")) 1)
+     (check-equal? (parse-results-error-count (parse-gnu ".quad \"x y\"\n")) 0)
      (check-equal? (parse-results-error-count (parse-gnu ".byte 256\n")) 1)
      (check-equal? (parse-results-error-count (parse-gnu ".byte4 0x100000000\n")) 1)
      (check-equal? (parse-results-error-count (parse-gnu ".word 0x100000000\n")) 1)

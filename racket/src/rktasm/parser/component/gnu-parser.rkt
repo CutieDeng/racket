@@ -33,6 +33,11 @@
              (struct-copy gnu-state st [section 'data]))]
     ["section"
      (define name (if (string=? rest "") ".text" rest))
+     ;; 评审 3 F-14: 原先当数据段, 其中的函数报 "指令在函数定义外"
+     (when (other-text-section? name)
+       (raise (exn:fail:gnu-input
+               (format "gnu-parser: .section ~a: rktasm 输出的函数都在 .text, 不支持把代码放进别的代码段; 去掉这个 .section 或改用 .text" name)
+               (current-continuation-marks))))
      (define section (section-kind name))
      (values (if (eq? section 'text)
                  (text-switch-marker st source line)
@@ -242,10 +247,13 @@
                    (parse-directive rest source line-number state-after-labels))
                  (values (append label-items directive-items) state-after-directive)]
                 [else
-                 ;; 函数中途切到数据段后的指令 (评审 2 F-16: 会被当成函数体的代码)
+                 ;; 函数中途切到数据段后的指令 (评审 2 F-16: 会被当成函数体的代码)。输入本身写错,
+                 ;; 报错不附 "按 MRS 汇编语法合法" (原先附上, 读着像解析器不支持)
                  (when (and (gnu-state-in-function? state-after-labels)
                             (not (eq? (gnu-state-section state-after-labels) 'text)))
-                   (error 'gnu-parser "instruction in a data section inside a function: ~a" rest))
+                   (raise (exn:fail:gnu-input
+                           (format "gnu-parser: instruction in a data section inside a function: ~a" rest)
+                           (current-continuation-marks))))
                  (values (append label-items
                                  (list (parse-instruction-line rest source line-number)))
                          state-after-labels)]))))))))

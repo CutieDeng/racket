@@ -886,6 +886,29 @@
                 #:when bad)
      bad)))
 
+;; Mach-O 的条件分支 (b.cond、bc.cond、CB<cc>)、cbz/cbnz、tbz/tbnz、adr 与字面量 ldr/ldrsw/prfm 没有
+;; 指向别的符号的重定位: 目标只能在本函数里 (本函数的标号或函数名本身, 同一个 atom)。clang 拒:
+;; "conditional branch requires assembler-local label" (b.eq ext、cbz x0, ext、本文件另一个函数 g)、
+;; "unknown AArch64 fixup kind" (adr x0, ext、ldr x0, ext、数据段的 msg)。评审 3 F-12: 原先不查,
+;; Apple 输出交 clang 才报。返回报错文本或 #f
+(define (apple-local-target-violation mnem suffix operands)
+  (define local-only?
+    (or (and (memq mnem '(b bc)) suffix)
+        (memq mnem '(cbz cbnz tbz tbnz adr))
+        (regexp-match? #px"^cb[bh]?(eq|ne|gt|ge|lt|le|hi|hs|lo|ls)$" (symbol->string mnem))
+        (memq mnem '(ldr ldrsw prfm))))
+  (and local-only?
+       (for/first ([l (in-list operands)]
+                   #:when (and (ast-label? l) (not (ast-label-reloc l)))
+                   #:unless (let* ([name (ast-label-name l)]
+                                   [canonical (hash-ref (current-function-label-aliases) name name)])
+                              (or (set-member? (current-function-labels) name)
+                                  (set-member? (merged-labels) canonical)
+                                  (eq? name (current-function-name))
+                                  (eq? canonical (current-function-name)))))
+         (format "Mach-O 的 ~a~a 只能指向本函数里的位置 (没有指向别的符号的重定位, clang 拒); ~a 在本函数之外, 改用 b、bl 或 adrp + add"
+                 mnem (if suffix (format ".~a" suffix) "") (ast->string l)))))
+
 ;; Mach-O 没有对应写法的 (:abs_g0:、:tprel_lo12: ... 只有 ELF 有) 报错
 (define (reloc->apple-suffix reloc)
   (or (apple-relocation-suffix reloc)
@@ -1007,16 +1030,23 @@
          (error 'emit-directive ".~a supports integer values only" kind)))
      (emit-data-values/port values port)]))
 
+;; Apple 输出的段名: ELF 写法 (. 开头) 按名字的族换成 Mach-O 的段 (.rodata.cst16 与 .rodata 同为
+;; __TEXT,__const, 标志与类型不要); 不认识的 ELF 段名报错 (评审 3 F-12: 原先原样写出
+;; .section .rodata.cst16,"aM",@progbits,16, clang 拒 "unknown section type")。Mach-O 写法原样
 (define (section-name-for-config name config)
   (define raw (format "~a" name))
   (case (emit-config-syntax config)
     [(apple)
-     (case (string->symbol raw)
-       [(.text) "__TEXT,__text"]
-       [(.rodata) "__TEXT,__const"]
-       [(.data) "__DATA,__data"]
-       [(.bss) "__DATA,__bss"]
-       [else raw])]
+     (cond
+       [(not (string-prefix? raw ".")) raw]
+       [else
+        (define base (string-trim (car (string-split raw ","))))
+        (match (regexp-match #px"^\\.(text|rodata|data|bss)(?:\\.[^\\s]*)?$" base)
+          [(list _ "text") "__TEXT,__text"]
+          [(list _ "rodata") "__TEXT,__const"]
+          [(list _ "data") "__DATA,__data"]
+          [(list _ "bss") "__DATA,__bss"]
+          [_ (error 'emit "Apple (Mach-O) 输出不认 ELF 段名 ~a; 写 Mach-O 的段名 (__TEXT,__const、__DATA,__data 一类)" raw)])])]
     [else raw]))
 
 (define (emit-label-name/port name port)
@@ -1584,7 +1614,8 @@
   (match-define (ast-ins mnem suffix operands ins-loc) ins)
   (define config (current-emit-config))
   (when (eq? (emit-config-syntax config) 'apple)
-    (define bad (apple-relocation-violation mnem operands))
+    (define bad (or (apple-relocation-violation mnem operands)
+                    (apple-local-target-violation mnem suffix operands)))
     (when bad (error 'emit "~a: ~a" (format-srcloc ins-loc) bad)))
 
   ;; 缩进

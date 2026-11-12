@@ -680,7 +680,21 @@
        [(module-directive? item)
         (struct-copy builder b
                      [cfg (append-module-item (builder-cfg b) item)])]
+       ;; 函数外的函数指示 (.save、.restore、.frame、.alloca、.inline、.call、.clobber 一类) 没有作用:
+       ;; 报错 (评审 3 F-15: 原先静默丢掉)
+       [(ast-directive? item)
+        (error 'build-cfg "~a: ~a 只能写在函数里 (函数外没有作用)"
+               (srcloc-text (ast-srcloc item)) (directive-display-name item))]
        [else b])]))
+
+(define (srcloc-text l)
+  (if (srcloc? l) (format "~a:~a:~a" (srcloc-source l) (srcloc-line l) (srcloc-column l)) "?"))
+
+(define (directive-display-name d)
+  (case (ast-directive-kind d)
+    [(save!) ".save"]
+    [(load!) ".restore"]
+    [else (format ".~a" (ast-directive-kind d))]))
 
 (define (finalize-current-function b)
   (cond

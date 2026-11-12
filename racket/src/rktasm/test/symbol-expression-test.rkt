@@ -230,6 +230,58 @@
                          (err "  b loop+4" "loop:" "  .save x19" "  nop" "  .restore x19"))
      (check-equal? (err "  b loop+4" "loop:" "inner:" "  nop" "  nop") ""))
 
+;; 评审 3 F-12: Mach-O 的条件分支、cbz/tbz、adr、字面量 ldr 没有指向别的符号的重定位, 只能指向
+   ;; 本函数 (同一个 atom); 原先照写, clang 拒。ELF 段名原样写出, clang 拒
+   (test-case "Apple: 条件分支、cbz、adr、字面量 ldr 只能指向本函数; ELF 段名"
+     (for ([body (list "  b.eq ext" "  cbz x0, ext" "  tbz x0, #1, ext" "  adr x0, ext" "  ldr x0, ext" "  b.ne g")])
+       (define r (assemble-text (string-append ".asmp.function g export\ng:\n  ret\n.asmp.end_function\n" (function body))
+                                #:apple? #t))
+       (check-true (and (pair? r) (regexp-match? #rx"只能指向本函数里的位置" (cadr r))) body))
+     ;; 本函数的标号与函数名本身收
+     (define ok (assemble-text (function "loop:" "  subs x0, x0, #1" "  b.ne loop" "  cbnz x0, f" "  adr x1, loop")
+                               #:apple? #t))
+     (check-pred string? ok)
+     (check-true (clang-accepts? ok #:apple? #t))
+     ;; ELF 段名按族换成 Mach-O 的段, 不认识的报错
+     (define sec (assemble-text (string-append ".section .rodata.cst16,\"aM\",@progbits,16\n.p2align 4\nc16:\n  .quad 1, 2\n.text\n"
+                                               (function "  adrp x0, c16" "  ldr q0, [x0, :lo12:c16]"))
+                                #:apple? #t))
+     (check-pred string? sec)
+     (check-true (regexp-match? #rx"[.]section __TEXT,__const" sec) sec)
+     (check-true (clang-accepts? sec #:apple? #t))
+     (define bad (assemble-text (string-append ".section .init_array,\"aw\"\n  .quad 0\n.text\n" (function "  nop")) #:apple? #t))
+     (check-true (and (pair? bad) (regexp-match? #rx"不认 ELF 段名" (cadr bad))) (format "~s" bad)))
+
+   ;; 评审 3 F-14、F-15、F-17、F-21 与数据段里指令的报错
+   (test-case "代码段名、函数外的函数指示、带引号的名字、修饰里的空白"
+     (define (err-of src) (let ([r (assemble-text src)]) (if (pair? r) (cadr r) "")))
+     ;; F-14: __TEXT,__text 是代码段 (原先当数据段, 函数报 "指令在函数定义外"); .text.hot 报不支持
+     (define gnu-fn ".globl f\n.type f, %function\nf:\n  mov x0, #42\n  ret\n.size f, .-f\n")
+     (check-pred string? (assemble-text (string-append ".section __TEXT,__text\n" gnu-fn)))
+     (check-regexp-match #rx"不支持把代码放进别的代码段" (err-of (string-append ".section .text.hot,\"ax\",%progbits\n" gnu-fn)))
+     ;; F-15: 函数外的 .save、.frame 一类原先静默丢掉
+     (for ([d (list ".save all" ".restore all" ".frame 16")])
+       (check-regexp-match #rx"只能写在函数里" (err-of (string-append d "\n" (function "  nop"))) d))
+     ;; F-17: 带引号的 "." 与 "1f" 是普通符号名 (两个汇编器都这样读), 原先 bl "." 静默调本条指令
+     (check-regexp-match #rx"普通符号" (error-text (function "  bl \".\"")))
+     (check-regexp-match #rx"普通符号" (error-text (function "  bl \"1f\"")))
+     (define q (assemble-text (string-append ".extern \"foo bar\"\n.section .rodata\np:\n  .quad \"foo bar\"+8\n  .word \"foo bar\"\n.text\n"
+                                             (function "  bl \"foo bar\""))))
+     (check-pred string? q)
+     (check-true (regexp-match? #rx"[.]8byte \"foo bar\"[+]8" q) q)
+     (check-true (clang-accepts? q))
+     ;; F-21: 修饰里的空白 (两个汇编器都收), 原先 :lo12: ext 校验拒、: lo12:ext 解析拒
+     (for ([l (list "  add x0, x0, :lo12: ext" "  add x0, x0, : lo12:ext" "  ldr x0, [x0, :lo12 :ext]" "  movz x0, #:abs_g1: ext")])
+       (define asm (assemble-text (function l)))
+       (check-pred string? asm l)
+       (when (string? asm)
+         (check-true (regexp-match? #rx":(lo12|abs_g1):ext" asm) asm)
+         (check-true (clang-accepts? asm) l)))
+     ;; 函数里切到数据段后的指令: 输入写错, 报错不附 "按 MRS 汇编语法合法" (原先附上)
+     (define e (error-text (string-append ".globl f\n.type f, %function\nf:\n  nop\n.section .rodata\n  add x0, x0, #1\n")))
+     (check-regexp-match #rx"instruction in a data section" e)
+     (check-false (regexp-match? #rx"按 MRS" e) e))
+
    ;; 评审 2 F-2/F-16: GNU 风格函数 (没有 .size 收尾) 中途切到 .rodata 定义表, 原先 tbl 被当成
    ;; 函数内标号 (tbl+8 改写到代码上), 表连同段切换被 CFG 丢掉, tbl 并到后面代码块的标号
    (test-case "函数中途的数据段: 表提到函数外, tbl+N 留给链接器"

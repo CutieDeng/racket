@@ -929,7 +929,16 @@
      (for/list ([name (in-list (debug-display-names record reg))])
        (format "~a -> ~a"
                name
-               (debug-allocation-target->string abi reg color))))))
+               (debug-view-target name abi reg color))))))
+
+;; 分配的去向按视图的写法 (d.t -> d0、z.zz -> z0、w.n -> w0): 文档说映射保留源码视图 (评审 3 F-22:
+;; 原先按寄存器的类与宽度写, FPR 的 d、z 视图都写成 q0)
+(define (debug-view-target name abi reg color)
+  (define phys (abi-color->reg abi (reg-id-class reg) color))
+  (define m (regexp-match #px"^([a-z]+)\\." name))
+  (if (and phys m)
+      (format "~a~a" (cadr m) phys)
+      (debug-allocation-target->string abi reg color)))
 
 (define (debug-coalesced-lines record alloc)
   (append*

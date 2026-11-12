@@ -117,8 +117,12 @@
   (match (source-instruction line)
     [#f #f]
     [(cons mnemonic operands0)
-     ;; 虚拟寄存器的名字区分大小写 (w.km 与 x.Km 是两个; 解析器同), 先编号再转小写
-     (define operands (string-downcase (rename-virtual-registers operands0 base)))
+     ;; 虚拟寄存器的名字区分大小写 (w.km 与 x.Km 是两个; 解析器同), 先编号再转小写。重定位修饰里的
+     ;; 空白去掉 (:lo12: ext -> :lo12:ext; 解析器同, 评审 3 F-21)
+     (define operands
+       (regexp-replace* #px":\\s*([a-z_][a-z0-9_]*)\\s*:\\s*"
+                        (string-downcase (rename-virtual-registers operands0 base))
+                        ":\\1:"))
      (define zero-marks (memory-zero-operands operands))
      (define-values (mnemonic* operands*)
        (rewrite-assembler-aliases

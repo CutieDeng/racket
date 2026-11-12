@@ -408,7 +408,7 @@ racket cli/as.rkt --gnu-input -g --cfi --debug-reg-map -o out.s input.asm
 // end asmp debug reg map
 ```
 
-这个映射是给人读的完整分配摘要，会同时列出 allocated、coalesced 和 spilled；DWARF 变量目前只覆盖能解析到物理寄存器的位置。映射注释同样保留源码寄存器视图，所以 `w.name` 不会被显示成 `x.name`；如果源码确实使用了同一个虚拟寄存器的多个视图，会列出多个对应点。
+这个映射是给人读的完整分配摘要，会同时列出 allocated、coalesced 和 spilled；DWARF 变量目前只覆盖能解析到物理寄存器的位置。映射注释同样保留源码寄存器视图，所以 `w.name` 不会被显示成 `x.name`，去向也按视图写（`d.t -> d0`、`z.zz -> z0`；评审 3 F-22：原先去向按寄存器的类与宽度写，FPR 的 d、z 视图都写成 `q0`）；如果源码确实使用了同一个虚拟寄存器的多个视图，会列出多个对应点。
 
 `--cfi` 会生成 `.cfi_startproc` / `.cfi_endproc`，并跟踪常见 AArch64 栈帧操作：`sub/add sp`、`stp/str` 保存与 `ldp/ldr` 恢复 x 寄存器和 FPR（d/q 槽、`[sp, #k, mul vl]` 的 z 槽；规则按 DWARF 64+n，描述低 64 位，即 AAPCS64 的 d8–d15；w/s 只存一半，不出规则）、建帧（`mov fp, sp` 与 `.frame` 展开的 `add fp, sp, #n`，此后 CFA 按 x29 算）。别的 `mov xN, sp` 不改 CFA。配合 `.save` / `.restore` 生成的栈帧，可以让调试器和 profiler 更可靠地做 backtrace：
 
@@ -512,7 +512,11 @@ Apple 写法的输入（`sym@PAGE`、`sym@PAGEOFF`、`sym@GOTPAGE`、`sym@GOTPAG
 
 **加数** `sym+8`、`sym - 0x10`、`#:lo12:sym+8`、`sym@PAGEOFF+8`：外部符号与数据标号（函数外定义的）的加数由链接器加，原样输出（含 `.quad tbl+2` 一类数据）。Apple 输出只有 `@PAGE+N`、`@PAGEOFF+N` 与 `b`/`bl sym+N` 可带加数，N 在 1 到 2^23−1（负数 clang 汇编得过而 ld 全拒；≥2^23 clang 报 addend too big），LDR/STR 的 `@PAGEOFF+N` 的 N 还要是访问字节数的倍数（ld 报 fixup 错）；其余（`@GOTPAGE+N`、`adr`/LDR 字面量带加数）报错。
 
-**带引号的名字** `"foo bar"`：引用、`.extern`、`.globl` 里都收，输出照样加引号（Apple 为 `"_foo bar"`）。
+**带引号的名字** `"foo bar"`：引用、`.extern`、`.globl` 与数据（`.quad "foo bar"+8`、`.word "foo bar"`）里都收，输出照样加引号（Apple 为 `"_foo bar"`）。带引号的 `"."`、`"1f"` 两个汇编器都读成名为 `.`、`1f` 的普通符号，与 rktasm 的 `.`（本条位置）、数字标号同名分不开，报错（评审 3 F-17：原先 `bl "."` 改写成调本条指令，静默调自己；`bl "1f"` 当数字标号；`.quad "foo bar"` 当字符串拒）。
+
+**修饰里的空白**：`:lo12: ext`、`: lo12:ext`、`:lo12 :ext` 两个汇编器都收，读成 `:lo12:ext`（评审 3 F-21：原先第一种校验拒、后两种解析拒）。
+
+**Apple 输出的 PC 相对短跳**：条件分支（`b.cond`、`bc.cond`、CB<cc>）、`cbz`/`cbnz`、`tbz`/`tbnz`、`adr` 与字面量 `ldr`/`ldrsw`/`prfm` 在 Mach-O 没有指向别的符号的重定位，目标只能在本函数里（本函数的标号或函数名本身，同一个 atom）；指向外部符号、本文件另一个函数或数据标号的报错（评审 3 F-12：原先照写，clang 拒 "conditional branch requires assembler-local label"、"unknown AArch64 fixup kind"）。Apple 输出的 ELF 段名按族换成 Mach-O 的段：`.text*` 为 `__TEXT,__text`，`.rodata*` 为 `__TEXT,__const`（`.rodata.cst16,"aM",@progbits,16` 的标志与类型不要），`.data*`、`.bss*` 为 `__DATA,__data`、`__DATA,__bss`；其他 ELF 段名报错（原先原样写出，clang 拒 "unknown section type"）。
 
 外部符号可以声明：
 
@@ -579,7 +583,7 @@ label:
 |---|---|
 | `.ascii` | 一个或多个字符串字面量，例如 `.ascii "a", "b"` |
 | `.asciz` | 一个或多个字符串字面量，由目标汇编器追加 NUL |
-| `.byte` | 整数、符号或 relocation 表达式列表；整数范围为 `-128..255` |
+| `.byte` | 整数列表；整数范围为 `-128..255`（符号两个汇编器都拒） |
 | `.byte2` | 整数、符号或 relocation 表达式列表；整数范围为 `-32768..65535` |
 | `.byte4` | 整数、符号或 relocation 表达式列表；整数范围为 `-2147483648..4294967295` |
 | `.byte8` | 整数、符号或 relocation 表达式列表；整数范围为 `-9223372036854775808..18446744073709551615` |
@@ -609,7 +613,11 @@ module directive 输出。Apple 输出会写成 `.p2align N`，因此 8 字节�
 
 - 不认识的指示（`.cfi_startproc`、`.weak`、`.arch_extension`、`.macro` 一类）：`unsupported directive`。`.arch_extension` 一类请写在包装的 `.S` 里。
 - 函数里代码段的数据（`.quad`、`.word`、`.ascii`、`.inst`、`.zero` …）：rktasm 会改变函数体的布局（溢出代码、块重排、跳转补删），数据在代码中间的位置与字节数都保不住。请放到函数外或数据段。
-- 函数中途切到数据段后的指令。
+- 函数中途切到数据段后的指令（输入写错，报错不附 "按 MRS 汇编语法合法"，评审 3 F-12 时查出原先附上）。
+- 函数外的函数指示（`.save`、`.restore`、`.frame`、`.alloca`、`.inline`、`.call`）：只能写在函数里（评审 3 F-15：原先静默丢掉）。`.clobber` 本来就告警并忽略（见“托管函数调用”）。
+- `.byte` 的符号数据：1 字节的重定位不存在，两个汇编器都拒；符号数据用 `.hword` 到 `.quad`（评审 3 F-17 时查出原先收）。
+
+**代码段**：`.text` 与 Mach-O 写法的 `__TEXT,__text` 是代码段（评审 3 F-14：后者原先当数据段，其中的函数报 "指令在函数定义外"）。`.text.hot`、`.text.unlikely` 一类别的代码段不支持：rktasm 输出的函数都在 `.text`，`.section .text.hot` 处报错（原先同样当数据段，报 "指令在函数定义外"）。按段输出函数（含 `-g` 的地址范围）尚未实现。
 
 **对齐的填充值与最大跳过量**：`.p2align k, 填充值, 最大跳过量`（填充值可空，`.p2align 4,,2`）与 `.balign 2^k, …` 在数据段与函数里照带；函数外代码段里挂起给下一个函数的对齐只取 k（代码段按 nop 填，函数入口不限跳过量，对齐只会更严）（评审 3 F-8：原先一律只取 k，`.p2align 3, 0xff` 填成 00，`.p2align 4,,2` 不限跳过量，数据的字节位置与段长都变了）。
 

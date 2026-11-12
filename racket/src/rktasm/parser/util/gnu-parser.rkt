@@ -29,6 +29,7 @@
          canonical-data-directive
          parse-data-values
          section-kind
+         other-text-section?
          parse-asmp-attrs
          asmp-extern-args
          parse-inline-call
@@ -166,8 +167,14 @@
   (define t (string-trim text))
   (define-values (name rest)
     (cond
+      ;; 带引号的是普通符号名: "." 是名为 . 的符号, "1f" 是名为 1f 的符号 (两个汇编器都这样读,
+      ;; 输出 R_AARCH64_CALL26 .)。rktasm 里 . 与 1f 另有含义 (本条位置、数字标号), 名字相同就
+      ;; 分不开: 报错 (评审 3 F-17: 原先 bl "." 改写成调本条指令, 静默调自己; bl "1f" 当数字标号)
       [(regexp-match #px"^\"([^\"\\\\]+)\"(.*)$" t)
-       => (lambda (m) (values (string->symbol (cadr m)) (caddr m)))]
+       => (lambda (m)
+            (when (regexp-match? #px"^(?:\\.|[0-9]+[fb]?)$" (cadr m))
+              (input-error "带引号的 \"~a\" 是名为 ~a 的普通符号, 与 rktasm 的 . / 数字标号同名, 不收" (cadr m) (cadr m)))
+            (values (string->symbol (cadr m)) (caddr m)))]
       [(regexp-match #px"^([0-9]+[fb])(?![A-Za-z0-9_.$])(.*)$" t)
        => (lambda (m) (values (string->symbol (cadr m)) (caddr m)))]
       ;; 1F/1B 两个汇编器都拒 (评审 2 F-6: 原先转小写收下)
@@ -197,10 +204,14 @@
 (define (parse-label-token text label-loc)
   (define trimmed0 (string-trim text))
   ;; GAS commonly allows #:lo12:sym in immediate-looking operand positions.
+  ;; 修饰里可有空白 (:lo12: ext、: lo12:ext、:lo12 :ext 两个汇编器都收; 评审 3 F-21: 原先前一种
+  ;; 校验拒、后两种解析拒)
   (define trimmed
-    (if (string-prefix? trimmed0 "#:")
-        (substring trimmed0 1)
-        trimmed0))
+    (regexp-replace #px"^:\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*:\\s*"
+                    (if (string-prefix? trimmed0 "#:")
+                        (substring trimmed0 1)
+                        trimmed0)
+                    ":\\1:"))
   (define (label name reloc addend)
     (when (and reloc (eq? name '|.|))
       (input-error "重定位修饰不能用于 . (本条指令的位置): ~a" text))
@@ -715,8 +726,10 @@
     [(byte32) 32]
     [else (error 'gnu-parser "unknown data directive: ~a" kind)]))
 
+;; 符号数据 2-8 字节 (ELF 有 ABS16/32/64; .byte sym 两个汇编器都拒: clang "1-byte data relocations
+;; not supported", GNU as "cannot represent BFD_RELOC_8"; 评审 3 F-17 时发现, 原先收)
 (define (symbol-data-width-supported? kind)
-  (<= (data-directive-width kind) 8))
+  (<= 2 (data-directive-width kind) 8))
 
 (define (data-integer-range-ok? kind n)
   (define bits (* 8 (data-directive-width kind)))
@@ -724,8 +737,10 @@
 
 (define (parse-data-value kind text source line)
   (define trimmed (string-trim text))
+  ;; .quad "foo bar" 是带引号的符号名 (两个汇编器都输出 R_AARCH64_ABS64 foo bar; 评审 3 F-17:
+  ;; 原先当字符串拒); 名字里有引号或反斜杠的仍拒
   (when (and (string-prefix? trimmed "\"")
-             (string-suffix? trimmed "\""))
+             (not (regexp-match? #px"^\"[^\"\\\\]+\"(?:\\s*[-+].*)?$" trimmed)))
     (error 'gnu-parser ".~a expects integers or label expressions; use .ascii/.asciz for strings" kind))
   (define n (parse-number-token trimmed))
   (cond
@@ -735,7 +750,7 @@
      n]
     [else
      (unless (symbol-data-width-supported? kind)
-       (error 'gnu-parser ".~a supports integer values only; symbolic data is supported up to .byte8" kind))
+       (error 'gnu-parser ".~a supports integer values only; symbolic data needs 2 to 8 bytes (.hword to .quad)" kind))
      (define l (parse-label-token trimmed (loc source line)))
      ;; .quad :lo12:sym、.quad sym@PAGE 两个汇编器都拒 (评审 2 F-5: 原先 @PAGE 被去掉成 sym)
      (when (ast-label-reloc l)
@@ -749,11 +764,19 @@
   (map (lambda (part) (parse-data-value kind part source line))
        parts))
 
+;; 段名 -> 'text | 'data。Mach-O 的 __TEXT,__text 与 .text 同为代码段 (评审 3 F-14: 原先当数据段,
+;; 其中的函数报 "指令在函数定义外")。.text.hot 一类其他代码段由 .section 处报不支持
 (define (section-kind name)
   (define s (string-downcase (format "~a" name)))
   (cond
     [(regexp-match? #rx"(^|[ \t,])\\.text($|[ \t,])" s) 'text]
+    [(regexp-match? #px"^\\s*__text\\s*,\\s*__text\\s*(,|$)" s) 'text]
     [else 'data]))
+
+;; .text 之外的代码段 (.text.hot、.text.unlikely 一类): rktasm 的函数都输出在 .text, 放进别的代码段
+;; 要按段记下函数并分段输出 (含 -g 的地址范围), 尚未实现
+(define (other-text-section? name)
+  (regexp-match? #px"^\\s*\\.text\\.[^\\s,]+" (string-downcase (format "~a" name))))
 
 (define (parse-asmp-attrs parts)
   (for/hash ([part (in-list parts)])
