@@ -291,6 +291,7 @@
                   'set-immediate-allocation-check-proc! (lambda (proc) (void))
                   'make-memory-region (lambda (parent) 0)
                   'memory-region-bytes (lambda (r) 0)
+                  'memory-region-ended! (lambda (r) (void))
                   'set-allocation-region! (lambda (r) (void))
                   'set-memory-region-limit! (lambda (r n) (void))
                   'set-region-limit-callback! (lambda (proc) (void))

@@ -22,7 +22,19 @@
                                        ;; major collection; a major one follows if it
                                        ;; stays over
                                        (collect/report* #f over)
-                                       (collect/report r)))
+                                       ;; The regions of custodians that were shut down
+                                       ;; are collected, each with generation 0, which
+                                       ;; frees their segments that nothing refers to
+                                       ;; (see `memory-region-ended!`); `ended` keeps
+                                       ;; their handles until all are collected
+                                       (let ([ended (if (or r startup-gc-mode?)
+                                                        '()
+                                                        (take-ended-regions!))])
+                                         (if (null? ended)
+                                             (collect/report r)
+                                             (for-each (lambda (h)
+                                                         (collect/report* #f (memory-region-id h)))
+                                                       ended)))))
                                  (when (and accounting-collection-requested?
                                             ;; not in the startup window, which
                                             ;; collects only generation 0

@@ -1330,6 +1330,8 @@
   (hash-ref (primitive-table '|#%engine|) 'make-memory-region #f))
 (define host:memory-region-bytes
   (hash-ref (primitive-table '|#%engine|) 'memory-region-bytes #f))
+(define host:memory-region-ended!
+  (hash-ref (primitive-table '|#%engine|) 'memory-region-ended! #f))
 (define host:set-allocation-region!
   (hash-ref (primitive-table '|#%engine|) 'set-allocation-region! #f))
 (define host:set-memory-region-limit!
@@ -6202,6 +6204,12 @@
                                           (|#%app| host:disable-interrupts)
                                           (remove-limit-custodian! c31_0)
                                           (set-custodian-limits! c31_0 null)
+                                          (if (custodian-own-memory-region?
+                                               c31_0)
+                                            (|#%app|
+                                             host:memory-region-ended!
+                                             (custodian-memory-region c31_0))
+                                            (void))
                                           (set-custodian-memory-region!
                                            c31_0
                                            0)

@@ -511,6 +511,34 @@
   (check "phantom limit reason" (eq? (custodian-shutdown-reason c) 'memory)))
 
 ;; ----------------------------------------
+;; Shutting down a custodian with its own region gets the region
+;; collected by the next collection: its data in older generations goes
+;; away without a major collection
+
+(let ()
+  (define c (make-memory-region-custodian))
+  (custodian-limit-memory c (* 1024 MB))
+  (define ready (make-semaphore))
+  ;; `t` stays reachable, so that the data lives until the shutdown (a
+  ;; thread blocked on `never-evt` is otherwise unreachable)
+  (define t (parameterize ([current-custodian c])
+              (thread (lambda ()
+                        (define data (allocate-kb (* 48 1024)))
+                        (semaphore-post ready)
+                        (sync never-evt)
+                        data))))
+  (semaphore-wait ready)
+  (gc!) ; the data is in the oldest generation now
+  (define before (current-memory-use))
+  (custodian-shutdown-all c)
+  ;; the collection is requested; let it happen
+  (for ([i 10]) (sync/timeout 0.01 never-evt))
+  (define after (current-memory-use))
+  (check "ended region's data is freed without a major collection"
+         (> (- before after) (* 30 MB)))
+  (check "thread ended" (thread-dead? t)))
+
+;; ----------------------------------------
 ;; Feature detection
 
 (check "accounting available" (custodian-memory-accounting-available?))

@@ -47,6 +47,29 @@
       (region-release (memory-region-id r))
       (poll-region-guardian))))
 
+;; Regions whose custodian was shut down: the next collection collects
+;; each, which frees their segments that nothing refers to, instead of
+;; waiting for a major collection (see the collect-request handler in
+;; "memory.ss"). The list holds the handles, which keeps their numbers
+;; from being released and reused meanwhile. Any thread may add.
+(define ended-regions (box '()))
+(define fire-collector (foreign-procedure "(cs)fire_collector" () void))
+(define (memory-region-ended! r)
+  (unless (eqv? r 0)
+    (let loop ()
+      (let ([l (unbox ended-regions)])
+        (unless (#%box-cas! ended-regions l (cons r l))
+          (loop))))
+    (fire-collector)))
+;; In the collect-request handler: the ended regions' handles, oldest
+;; first; the caller keeps them until it has collected all of them
+(define (take-ended-regions!)
+  (let loop ()
+    (let ([l (unbox ended-regions)])
+      (if (#%box-cas! ended-regions l '())
+          (reverse l)
+          (loop)))))
+
 ;; The region table's flags, for the collect-request handler
 (define regions-over? (foreign-procedure "(cs)regions_over" () boolean))
 (define refresh-regions-over! (foreign-procedure "(cs)refresh_regions_over" () void))

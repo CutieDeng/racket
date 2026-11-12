@@ -453,6 +453,11 @@
     (host:disable-interrupts)
     (remove-limit-custodian! c)
     (set-custodian-limits! c null)
+    ;; The next collection collects the custodian's own region, which
+    ;; frees what nothing refers to any more without waiting for a major
+    ;; collection
+    (when (custodian-own-memory-region? c)
+      (host:memory-region-ended! (custodian-memory-region c)))
     ;; Forget the region, so that it can be released once its threads
     ;; and subcustodians are gone; its remaining objects then count
     ;; toward the region above it

@@ -672,6 +672,7 @@
           set-immediate-allocation-check-proc!    ; not exported to Racket
           make-memory-region                      ; not exported to Racket
           memory-region-bytes                     ; not exported to Racket
+          memory-region-ended!                    ; not exported to Racket
           set-allocation-region!                  ; not exported to Racket
           set-memory-region-limit!                ; not exported to Racket
           set-region-limit-callback!              ; not exported to Racket

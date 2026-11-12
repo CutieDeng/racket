@@ -75,6 +75,7 @@
         set-immediate-allocation-check-proc!
         [make-memory-region host:make-memory-region]
         [memory-region-bytes host:memory-region-bytes]
+        [memory-region-ended! host:memory-region-ended!]
         [set-allocation-region! host:set-allocation-region!]
         [set-memory-region-limit! host:set-memory-region-limit!]
         set-region-limit-callback!

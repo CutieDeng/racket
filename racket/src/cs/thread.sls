@@ -35,6 +35,7 @@
                   [set-immediate-allocation-check-proc! rumble:set-immediate-allocation-check-proc!]
                   [make-memory-region rumble:make-memory-region]
                   [memory-region-bytes rumble:memory-region-bytes]
+                  [memory-region-ended! rumble:memory-region-ended!]
                   [set-allocation-region! rumble:set-allocation-region!]
                   [set-memory-region-limit! rumble:set-memory-region-limit!]
                   [set-region-limit-callback! rumble:set-region-limit-callback!]
@@ -240,6 +241,7 @@
         'set-immediate-allocation-check-proc! rumble:set-immediate-allocation-check-proc!
         'make-memory-region rumble:make-memory-region
         'memory-region-bytes rumble:memory-region-bytes
+        'memory-region-ended! rumble:memory-region-ended!
         'set-allocation-region! rumble:set-allocation-region!
         'set-memory-region-limit! rumble:set-memory-region-limit!
         'set-region-limit-callback! rumble:set-region-limit-callback!
