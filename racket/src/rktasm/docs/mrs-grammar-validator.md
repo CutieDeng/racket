@@ -453,7 +453,7 @@ C 组把"没有 MRS 写法"的行由回退旧实现改为拒（§12），原先�
 
 **编码**（`grammar/util/encode.rkt`）：布局取自 MRS 叶子编码的完整 32 位（`grammar/util/layout.rkt`，`driver/gen-encoding-layout.rkt` 生成 `syntax/data/generated/encoding-layout.rktd`）；字段取值一类一类给出：选项候选规则名里的位串（短于字段时填进 x 位）、元素序号伪位按元素大小（共用字段取最宽的）、寄存器号（PN 减 8 等）、连号序列只由第 1 个成员定（SME2 多向量、跨步列表）、移位量（右移 2·esize − 量、左移 esize + 量）、访存偏移按访问大小缩放（`access-scale`，与校验共用）、预取操作名、可选关键字 NB、省略的寄存器（31，RET 为 30）与访存偏移（0）、MOPS 的 sz（00）、SYS 别名的 Rt（31）。求不出的报错，不猜。
 
-**输出**（`driver/as.rkt`）：代码生成之前，判定表里编码的助记符才去匹配；命中的换成 `.inst 0x<指令字> // 原指令`。`--unknown-instructions inst|text|error`（默认 inst）。带标号的写不成 `.inst`（PC 相对），报错。输出阶段的报错原先没人看，现在报出且不写输出。
+**输出**（`driver/as.rkt`）：代码生成之前，判定表里编码的助记符才去匹配（判定表与助记符集合第一次用时载入，不到 3 ms；布局表 4349 项、592 KB，到第一条候选指令才读，本机约 115 ms。评审 3 S-2：原先每次汇编都一起读，固定多 0.1 s；改后交错 5 轮，tiny 输入 0.830×、mont_mul_op16 0.904×、p256_hand 0.862×，A/A 0.994–1.017，输出逐字节相同）；命中的换成 `.inst 0x<指令字> // 原指令`。`--unknown-instructions inst|text|error`（默认 inst）。带标号的写不成 `.inst`（PC 相对），报错。输出阶段的报错原先没人看，现在报出且不写输出。
 
 **对拍**（`test/encode-oracle-test.rkt`，`test/fixtures/encode-oracle.tsv` 450 行）：判定表编码在语料里的全部行，每行 clang 21 判定、llvm 23 编码、GNU as 2.47 判定（缺特性按收，同验收规则）、期望（inst 353 行逐位等于 llvm 23；text 92 行原样；reject 5 行校验拒）。另测驱动的替换、三种模式、带标号报错。端到端：输出交给 llvm-mc 21 汇编，与 llvm 23 汇编原文逐字节相同。
 
