@@ -82,6 +82,7 @@ omul/omul2/osqr 的 x0（输出指针）、oadd/osubp/oun 的 x3–x7（前向�
 | `blr*` | 平台参数寄存器与 x8（间接返回值地址） | 同上 |
 | 尾调用：到别的函数或外部符号的跳转（`b`，以及条件的 `b.cond`、`bc.cond`、`cbz`/`cbnz`、`tbz`/`tbnz`、`CB<cc>`，取到时同样把控制交给被调方）、`br*` | 被调方（或平台）的参数寄存器、x30、恢复的 callee-saved | — |
 | `svc` | x0–x8（Linux 号在 x8）、x16（Darwin 号在 x16） | x0、x1 |
+| `smc`/`hvc` | x0–x17（SMCCC：v1.0 参数 x0–x7，v1.2 到 x17） | x0–x17（v1.0 返回后 x4–x17 不确定；评审 3 U-3：原先不读不写，设好的 x0/x1 被覆盖） |
 | `.save all` / `.restore all` | 保存读、恢复写全部 callee-saved（原先只记 x29/x30） | |
 
 尾调用的判定只有一处（`semantic/util/branch-info.rkt` 的 `tail-call-target`），隐式读、`.restore` 恢复的寄存器的读、写内存摘要（构建外的被调方按可写任意内存）、fixed 寄存器的被调方检查共用。评审 3 R-6/U-1、R-10：原先只认不带后缀的 `b`，条件尾调用不读参数寄存器（ELF 运行 `cf(5)=21`，应 110），fixed 检查不看尾调用。

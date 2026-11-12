@@ -13,6 +13,9 @@
 ;;   b 到函数名    尾调用: 被调方的参数寄存器, 加 x30 (返回地址传给被调方)
 ;;   br/braa*      间接尾调用 (或跳转表): 平台 args、x8、x30
 ;;   svc           读 x0-x8 (Linux 号在 x8)、x16 (Darwin 号在 x16); 写 x0、x1 (Darwin 返回 x0/x1)
+;;   smc/hvc       SMCCC (SMC64/HVC64): 读、写 x0-x17 (v1.0 参数 x0-x7、返回后 x4-x17 不确定;
+;;                 v1.2 参数与结果到 x17)。评审 3 U-3: 原先只有 svc (评审 2 U-2), 设好的 x0/x1 被
+;;                 虚拟寄存器覆盖
 ;; 表在驱动里按全部函数建好 (call-contracts 的 arg-reads/ret-reads), 这里只查。
 
 (require racket/list
@@ -26,6 +29,7 @@
 
 (define svc-reads '((x . 0) (x . 1) (x . 2) (x . 3) (x . 4) (x . 5) (x . 6) (x . 7) (x . 8) (x . 16)))
 (define svc-writes '((x . 0) (x . 1)))
+(define smccc-regs (for/list ([i (in-range 18)]) (cons 'x i)))
 
 (define (refs pairs role)
   (if (null? pairs)
@@ -62,4 +66,6 @@
         (refs (cons '(x . 30) (call-contracts-arg-reads contracts #f)) 'use)]
        [(eq? m 'svc)
         (append (refs svc-reads 'use) (refs svc-writes 'def))]
+       [(memq m '(smc hvc))
+        (append (refs smccc-regs 'use) (refs smccc-regs 'def))]
        [else '()])]))

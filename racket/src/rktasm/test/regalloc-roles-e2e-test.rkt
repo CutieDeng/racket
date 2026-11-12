@@ -143,6 +143,19 @@
                                   ".asmp.end_function\n"))))
        (check-not-equal? (capture ls #px"^ldr (x[0-9]+), \\[x2\\]") "x0" br)))
 
+   ;; 评审 3 U-3: smc/hvc 原先不读 SMCCC 参数、不写结果寄存器 (评审 2 U-2 只修了 svc): mov x0/x1
+   ;; 之后的装载分到 x0/x1, 跨 smc 的值放在 x0-x17
+   (test-case "smc/hvc 按 SMCCC 读写 x0-x17"
+     (for ([m (in-list '("smc #0" "hvc #0"))])
+       (define ls (instruction-lines
+                   (assemble-gnu (string-append
+                                  ".asmp.function f export\nf:\n  .save all\n  mov fp, sp\n"
+                                  "  mov x0, #0x40\n  mov x1, #7\n  ldr x.t, [x2]\n  ldr x.u, [x3]\n  " m "\n"
+                                  "  add x0, x.t, x.u\n  .restore all\n  ret\n.asmp.end_function\n"))))
+       (for ([rx (list #px"^ldr (x[0-9]+), \\[x2\\]$" #px"^ldr (x[0-9]+), \\[x3\\]$")])
+         (define r (capture ls rx))
+         (check-true (and r (>= (string->number (substring r 1)) 18)) (format "~a: ~a" m (string-join ls "\n"))))))
+
    ;; 评审 3 R-6: 只经条件尾调用写内存的函数原先记为不写内存, 重物化把调用之前的装载挪到调用之后
    (test-case "条件尾调用计入写内存的摘要"
      (define ls (instruction-lines
