@@ -255,10 +255,11 @@
    ;; 评审 3 F-14、F-15、F-17、F-21 与数据段里指令的报错
    (test-case "代码段名、函数外的函数指示、带引号的名字、修饰里的空白"
      (define (err-of src) (let ([r (assemble-text src)]) (if (pair? r) (cadr r) "")))
-     ;; F-14: __TEXT,__text 是代码段 (原先当数据段, 函数报 "指令在函数定义外"); .text.hot 报不支持
+     ;; F-14: __TEXT,__text 与 .text.hot 是代码段 (原先当数据段, 函数报 "指令在函数定义外"); 按段输出见
+     ;; text-section-test.rkt
      (define gnu-fn ".globl f\n.type f, %function\nf:\n  mov x0, #42\n  ret\n.size f, .-f\n")
      (check-pred string? (assemble-text (string-append ".section __TEXT,__text\n" gnu-fn)))
-     (check-regexp-match #rx"不支持把代码放进别的代码段" (err-of (string-append ".section .text.hot,\"ax\",%progbits\n" gnu-fn)))
+     (check-pred string? (assemble-text (string-append ".section .text.hot,\"ax\",%progbits\n" gnu-fn)))
      ;; F-15: 函数外的 .save、.frame 一类原先静默丢掉
      (for ([d (list ".save all" ".restore all" ".frame 16")])
        (check-regexp-match #rx"只能写在函数里" (err-of (string-append d "\n" (function "  nop"))) d))

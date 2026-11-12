@@ -8,6 +8,7 @@
          "integer-literal.rkt"
          "const-expr.rkt"
          "real-literal.rkt"
+         "sections.rkt"
          "comments.rkt"
          racket/string)
 
@@ -29,7 +30,6 @@
          canonical-data-directive
          parse-data-values
          section-kind
-         other-text-section?
          parse-asmp-attrs
          asmp-extern-args
          parse-inline-call
@@ -56,11 +56,13 @@
    section
    pending-inline-function
    pending-function
-   pending-call)
+   pending-call
+   text-section     ; 当前代码段的名字 (默认 ".text"; 评审 3 F-14)
+   label-function)  ; 由标号开始的 (GNU 写法) 函数名; 与 current-function 相同时当前函数是它
   #:transparent)
 
 (define (make-gnu-state)
-  (gnu-state #f #f (set) (set) #f 'text #f #f #f))
+  (gnu-state #f #f (set) (set) #f 'text #f #f #f ".text" #f))
 
 (define (loc source line [column 0] [span 0])
   (srcloc source line column #f span))
@@ -764,19 +766,9 @@
   (map (lambda (part) (parse-data-value kind part source line))
        parts))
 
-;; 段名 -> 'text | 'data。Mach-O 的 __TEXT,__text 与 .text 同为代码段 (评审 3 F-14: 原先当数据段,
-;; 其中的函数报 "指令在函数定义外")。.text.hot 一类其他代码段由 .section 处报不支持
+;; 段名 -> 'text | 'data (代码段的判定见 sections.rkt)
 (define (section-kind name)
-  (define s (string-downcase (format "~a" name)))
-  (cond
-    [(regexp-match? #rx"(^|[ \t,])\\.text($|[ \t,])" s) 'text]
-    [(regexp-match? #px"^\\s*__text\\s*,\\s*__text\\s*(,|$)" s) 'text]
-    [else 'data]))
-
-;; .text 之外的代码段 (.text.hot、.text.unlikely 一类): rktasm 的函数都输出在 .text, 放进别的代码段
-;; 要按段记下函数并分段输出 (含 -g 的地址范围), 尚未实现
-(define (other-text-section? name)
-  (regexp-match? #px"^\\s*\\.text\\.[^\\s,]+" (string-downcase (format "~a" name))))
+  (if (text-section-name? name) 'text 'data))
 
 (define (parse-asmp-attrs parts)
   (for/hash ([part (in-list parts)])
@@ -1265,6 +1257,7 @@
           (struct-copy gnu-state st
                        [in-function? #t]
                        [current-function label]
+                       [label-function label]
                        [pending-align #f])))
 
 ;; .frame [N]  -> (ast-directive 'frame #f (list local-bytes) loc)
@@ -1361,7 +1354,7 @@
 
 ;; ------------------------------------------------------------
 ;; 以下由 parser/component/gnu-parser.rkt 移来的纯定义 (评审 2 S-5)
-(provide text-switch-marker
+(provide switch-to-text-section
          check-data-placement)
 
 ;; 函数里切回代码段: 发出 .section .text 记号, CFG 据此结束 "函数中途的数据段区间"
@@ -1369,10 +1362,26 @@
 ;; 切回代码段: 当前不在代码段时产生段项。函数外同样要: 模块项按顺序在全部函数之后输出,
 ;; 不产生段项时其后的 .inst、标号、数据留在前一个数据段 (评审 3 F-2: 原先只在函数里产生,
 ;; .rodata 之后的 .text; .Lstub: .inst … 落进 .rodata, ELF 运行 SIGILL)
-(define (text-switch-marker st source line)
-  (if (not (eq? (gnu-state-section st) 'text))
-      (list (ast-directive 'section ".text" '() (loc source line)))
-      '()))
+;; 切到代码段 name: 从数据段切回, 或换到另一个代码段 (.text -> .text.hot) 时产生段项 (评审 3 F-14:
+;; 原先代码段之间不产生段项, 段名一律当 .text)。换到另一个代码段时, 标号开始的函数 (GNU 写法, 可以
+;; 没有 .size) 在此结束: 函数的代码不跨代码段, 下一个函数从新段的标号开始。.asmp.function 一类显式
+;; 函数不在此结束, 中途换段由 CFG 报不支持。返回 (values 项 新状态)
+(define (switch-to-text-section st source line name)
+  (define other-text?
+    (not (equal? (text-section-base name) (text-section-base (gnu-state-text-section st)))))
+  (define marker
+    (if (or (not (eq? (gnu-state-section st) 'text)) other-text?)
+        (list (ast-directive 'section (if (default-text-section? name) ".text" name) '() (loc source line)))
+        '()))
+  (define close-label-function?
+    (and other-text?
+         (gnu-state-in-function? st)
+         (eq? (gnu-state-label-function st) (gnu-state-current-function st))))
+  (define st* (struct-copy gnu-state st [section 'text] [text-section name]))
+  (if close-label-function?
+      (values (cons (ast-directive 'end-function #f '() (loc source line)) marker)
+              (struct-copy gnu-state st* [in-function? #f] [current-function #f]))
+      (values marker st*)))
 
 ;; 函数里代码段的数据: rktasm 改变函数体的布局 (溢出代码、块重排、跳转补删), 数据在代码
 ;; 中间的位置与字节数都保不住; 原先 CFG 静默丢掉 (评审 2 F-16)。报错, 放到函数外或数据段

@@ -15,6 +15,7 @@
 ;;   - 所有 bb-id 统一封装为 (bb-id val) 类型
 
 (require "../../parser/util/ast.rkt"
+         "../../parser/util/sections.rkt"
          "function-identity.rkt"
          "../../syntax/util/operand-type.rkt"
          (only-in "use-def.rkt"
@@ -627,12 +628,15 @@
                      name))
      (define attrs/function-loc
        (hash-set attrs0 'function-loc loc))
-     (define fn-attrs
+     (define fn-attrs0
        (if (hash-has-key? attrs/function-loc 'function-version)
            attrs/function-loc
            (hash-set attrs/function-loc
                      'function-version
                      (make-source-function-version name attrs/function-loc loc))))
+     ;; 函数所在的代码段 (不是默认 .text 时; 评审 3 F-14)
+     (define current-text (cfg-get-info cfg 'current-text-section #f))
+     (define fn-attrs (if current-text (hash-set fn-attrs0 'section current-text) fn-attrs0))
      (builder new-cfg fn-id name fn-attrs '() (builder-next-bb-id b1) #f)]
 
     [(ast-directive 'end-function _ _ _)
@@ -661,8 +665,14 @@
 
     [(ast-directive 'section name _ _)
      #:when (builder-current-fn-id b)
+     ;; 函数中途回到代码段: 只能是函数自己的段 (中途换到另一个代码段不支持; 评审 3 F-14)
+     (when (text-section-name? name)
+       (define own (hash-ref (builder-current-fn-attrs b) 'section ".text"))
+       (unless (equal? (text-section-base name) (text-section-base own))
+         (error 'build-cfg "~a: 函数 ~a 中途换到另一个代码段 ~a (函数在 ~a); 不支持"
+                (srcloc-text (ast-srcloc item)) (builder-current-fn-name b) name (text-section-base own))))
      ;; 模块项里同样切回代码段: 它们在全部函数之后输出, 后面原属代码段的模块项不能落进数据段
-     (if (equal? name ".text")
+     (if (text-section-name? name)
          (struct-copy builder b [hoisting? #f]
                       [cfg (if (builder-hoisting? b) (append-module-item (builder-cfg b) item) (builder-cfg b))])
          (struct-copy builder b [hoisting? #t] [cfg (append-module-item (builder-cfg b) item)]))]
@@ -677,6 +687,15 @@
        [(builder-current-fn-id b)
         (struct-copy builder b
                      [current-items (cons item (builder-current-items b))])]
+       ;; 函数外换代码段: 记下, 之后开始的函数在这个段里 (评审 3 F-14)
+       [(and (ast-directive? item) (eq? (ast-directive-kind item) 'section)
+             (text-section-name? (ast-directive-name item)))
+        (define cfg (append-module-item (builder-cfg b) item))
+        (define name (ast-directive-name item))
+        (struct-copy builder b
+                     [cfg (if (default-text-section? name)
+                              (cfg-set-info cfg 'current-text-section #f)
+                              (cfg-set-info cfg 'current-text-section name))])]
        [(module-directive? item)
         (struct-copy builder b
                      [cfg (append-module-item (builder-cfg b) item)])]

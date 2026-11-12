@@ -130,7 +130,8 @@ ASM
      (define text (file->string out))
      (for ([n (in-list '("x1" "p0_d" "z1"))])
        (check-true (regexp-match? (pregexp (string-append "(?m:^\\s+[a-z.]+\\s.*Lf\\$" (regexp-quote n) "$)")) text) n)
-       (check-true (regexp-match? (pregexp (string-append "(?m:^Lf\\$" (regexp-quote n) ":)")) text) n))
+       ;; ELF 输出的本函数标号是 .L<函数>$<标号> (评审 3 F-20)
+       (check-true (regexp-match? (pregexp (string-append "(?m:^\\.Lf\\$" (regexp-quote n) ":)")) text) n))
      (check-true (clang-accepts? text) text)
      (delete-directory/files dir))
 
@@ -156,7 +157,7 @@ ASM
        (define def (regexp-match (pregexp (string-append "(?m:^([^\\s:]*" (regexp-quote n) "):)")) s))
        (check-not-false def n)
        (when def
-         (check-regexp-match (pregexp (string-append "(?m:^\\s+[a-z.]+\\s.*\\b" (regexp-quote (cadr def)) "$)")) s)))
+         (check-regexp-match (pregexp (string-append "(?m:^\\s+[a-z.]+\\s(?:.*[\\s,])?" (regexp-quote (cadr def)) "$)")) s)))
      (delete-directory/files dir)
      (for ([line (in-list '("cbz x0, lsl" "tbz x0, #1, uxtw" "ldr x0, Sxtw" "cbz x0, lsl+4" "cbgt x0, #1, MSL"))])
        (check-equal? (parse-results-error-count (parse-gnu (format "f:\n    ~a\n    ret\nlsl:\n    ret\n" line))) 1 line))
@@ -254,7 +255,7 @@ ASM
      (define s (file->string out))
      (check-regexp-match #px"\\.section \\.text\n\\s*\\.p2align 2\n\\.Lstub:\n\\.inst 0xd2800540" s)
      (check-regexp-match #px"\\.section \\.text\n\\s*\\.p2align 4\n\\.LK:\n" s)
-     (check-regexp-match #px"\\.p2align 3\nf:" s)
+     (check-regexp-match #px"\\.p2align 3\n\\.type f, %function\nf:" s)
      (check-true (clang-accepts? s) s)
      (delete-directory/files dir))
 
@@ -318,8 +319,8 @@ ASM
                      (cli:assemble (path->string in) #:output (path->string out)))
                    0)
      (define s (string-downcase (file->string out)))
-     (for ([l (in-list '("b.eq lf$first" "b.eq lf$last" "csel x0, x1, x2, eq" "cset x3, mi" "b.hs lf$done"
-                         "ld1b { z0.b }, p0/z, [x0]" "fmov z1.s, #0.0" "lf$first:"))])
+     (for ([l (in-list '("b.eq .lf$first" "b.eq .lf$last" "csel x0, x1, x2, eq" "cset x3, mi" "b.hs .lf$done"
+                         "ld1b { z0.b }, p0/z, [x0]" "fmov z1.s, #0.0" ".lf$first:"))])
        (check-true (string-contains? s l) l))
      (delete-directory/files dir))
 
@@ -1584,8 +1585,8 @@ ASM
      (define rendered-callee
        (parameterize ([current-emit-config default-emit-config])
          (emit-function/result (run-pipeline callee-fn default-pipeline-config))))
-     (check-not-false (regexp-match? #rx"lib\\.sve:\nLlib_sve\\$entry:\n    " rendered-callee))
-     (check-false (regexp-match? #rx"lib\\.sve:\n    [^\n]+\nLlib_sve\\$entry:" rendered-callee))
+     (check-not-false (regexp-match? #rx"lib\\.sve:\n\\.Llib_sve\\$entry:\n    " rendered-callee))
+     (check-false (regexp-match? #rx"lib\\.sve:\n    [^\n]+\n\\.Llib_sve\\$entry:" rendered-callee))
      (define main-fn (cfg-get-function-by-name cfg 'app.main))
      (check-not-false main-fn)
      (define rendered

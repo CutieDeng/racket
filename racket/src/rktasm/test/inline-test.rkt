@@ -156,7 +156,7 @@
 ")
     (define asm (compile-to-asm source))
     ;; 应该生成内联后的局部标签（格式是 inl_caller_callee）
-    (check-pred (lambda (s) (asm-contains? s "Lcaller\\$inl_caller_callee")) asm
+    (check-pred (lambda (s) (asm-contains? s "\\.Lcaller\\$inl_caller_callee")) asm
                 "应生成带有前缀的内联标签"))
 
   (test-case "末尾 ret 的 inline 出口跳转可省略"
@@ -176,9 +176,9 @@
 ")
     (define asm (compile-to-asm source))
     ;; callee 末尾 ret 的出口标签紧随其后时，可以直接 fall through。
-    (check-pred (lambda (s) (asm-not-contains? s "b Lcaller\\$inl_caller_callee_1__exit")) asm
+    (check-pred (lambda (s) (asm-not-contains? s "b \\.Lcaller\\$inl_caller_callee_1__exit")) asm
                 "末尾 ret 不应生成跳到下一标签的空跳转")
-    (check-pred (lambda (s) (asm-contains? s "Lcaller\\$inl_caller_callee_1__exit:")) asm
+    (check-pred (lambda (s) (asm-contains? s "\\.Lcaller\\$inl_caller_callee_1__exit:")) asm
                 "inline 出口标签仍应保留"))
 
   (test-case "branch to label colocated with inline call"
@@ -236,7 +236,7 @@
     (check-pred
      (lambda (s)
        (regexp-match?
-        #rx"Lcaller\\$inl_caller_callee_[0-9]+__three:\n    mov x[0-9]+, #3\n    b Lcaller\\$inl_caller_callee_[0-9]+__done"
+        #rx"\\.Lcaller\\$inl_caller_callee_[0-9]+__three:\n    mov x[0-9]+, #3\n    b \\.Lcaller\\$inl_caller_callee_[0-9]+__done"
         s))
      asm
      "冷分支不能因 inline 块重排而落入 caller 后续块"))
@@ -266,7 +266,7 @@
     (check-pred
      (lambda (s)
        (regexp-match?
-        #rx"Lcaller\\$inl_caller_callee_[0-9]+__good:\n    mov x1, #1\n    b Lcaller\\$inl_caller_callee_[0-9]+__done"
+        #rx"\\.Lcaller\\$inl_caller_callee_[0-9]+__good:\n    mov x1, #1\n    b \\.Lcaller\\$inl_caller_callee_[0-9]+__done"
         s))
      asm
      "隐式 fallthrough 若被块布局打散，必须补成显式跳转")))

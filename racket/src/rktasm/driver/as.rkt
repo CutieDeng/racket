@@ -50,6 +50,7 @@
          "../codegen/component/emit.rkt"
          (only-in "../codegen/util/emit.rkt" debug-reg-id->name debug-internal-reg-id?)
          (only-in "../parser/util/local-refs.rkt" current-synthetic-scope)
+         (only-in "../parser/util/sections.rkt" text-section-name?)
          racket/pvector
          racket/intmap
          racket/graph
@@ -359,20 +360,33 @@
 
 ;; 检查函数外的指令
 ;; 返回 pvector of 错误消息
+;; 标号开始的函数换到另一个代码段时结束 (gnu-parser switch-to-text-section; 评审 3 F-14), 其后
+;; 函数外的指令多半是同一函数拆到两个代码段 (GCC 的 .cold 一类), 报错时说明
 (define (check-instructions-outside-function items source)
   (define errors (box (pvector-empty)))
   (define in-function? #f)
+  (define current-name #f)
+  (define switched-out #f)   ; 换代码段时结束的函数: (名字 . 段项)
+  (define prev #f)
 
   (for ([item (in-list items)])
     (cond
       ;; 函数开始
       [(and (ast-directive? item)
             (eq? (ast-directive-kind item) 'function))
-       (set! in-function? #t)]
+       (set! in-function? #t)
+       (set! current-name (ast-directive-name item))
+       (set! switched-out #f)]
       ;; 函数结束
       [(and (ast-directive? item)
             (eq? (ast-directive-kind item) 'end-function))
        (set! in-function? #f)]
+      ;; 紧跟函数结束、同一行的代码段项: 函数在换段时结束
+      [(and (ast-directive? item) (eq? (ast-directive-kind item) 'section)
+            (ast-directive? prev) (eq? (ast-directive-kind prev) 'end-function)
+            (equal? (srcloc-line (ast-srcloc prev)) (srcloc-line (ast-srcloc item)))
+            (text-section-name? (ast-directive-name item)))
+       (set! switched-out (cons current-name item))]
       ;; 非函数内的指令
       [(and (ast-ins? item) (not in-function?))
        (define loc (ast-srcloc item))
@@ -380,8 +394,14 @@
        (set-box! errors
                  (pvector-cons-right
                   (unbox errors)
-                  (format "~a: ~a: 指令在函数定义外"
-                          loc-str (ast->string item))))]))
+                  (format "~a: ~a: 指令在函数定义外~a"
+                          loc-str (ast->string item)
+                          (if switched-out
+                              (format " (函数 ~a 在第 ~a 行换到代码段 ~a 时结束: 函数的代码不能分在两个代码段)"
+                                      (car switched-out) (srcloc-line (ast-srcloc (cdr switched-out)))
+                                      (ast-directive-name (cdr switched-out)))
+                              ""))))])
+    (set! prev item))
 
   (unbox errors))
 

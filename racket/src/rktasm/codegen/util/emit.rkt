@@ -5,6 +5,7 @@
 
 (require "../../parser/util/ast.rkt"
          "../../parser/util/comments.rkt"
+         (only-in "../../parser/util/sections.rkt" default-text-section?)
          "../../semantic/util/control-flow.rkt"
          "../../semantic/util/branch-info.rkt"
          (only-in "../../semantic/util/frame-pointer.rkt" fp-reg?)
@@ -128,12 +129,13 @@
   #:transparent)
 
 (struct debug-file-state
-  (source->id next-id last-loc functions)
+  (source->id next-id last-loc functions
+   other-ranges)   ; 默认 .text 之外的函数: (低标号 . 高标号), CU 的地址范围要列它们 (评审 3 F-14)
   #:mutable
   #:transparent)
 
 (define (make-debug-file-state)
-  (debug-file-state (make-hash) 1 #f '()))
+  (debug-file-state (make-hash) 1 #f '() '()))
 
 (define current-debug-file-state (make-parameter #f))
 
@@ -417,17 +419,24 @@
             (list (debug-function "asmp_text" text-begin text-end '()))
             registered)))
 
+    ;; 有函数在别的代码段 (.text.hot 一类) 时, CU 的地址不是一段: DW_AT_low_pc 0 + DW_AT_ranges,
+    ;; .debug_ranges 列 .text 与那些函数 (DWARF 4 §2.17.3; 评审 3 F-14)
+    (define other-ranges (reverse (debug-file-state-other-ranges state)))
+    (define ranges-label (string-append (debug-label-base) "_ranges"))
     (port-newline port)
     (emit-debug-section/port "debug_abbrev" port)
     (emit-dwarf-abbrev/port
      1 17 #t
-     (list (cons 37 8)    ; DW_AT_producer, DW_FORM_string
-           (cons 19 5)    ; DW_AT_language, DW_FORM_data2
-           (cons 3 8)     ; DW_AT_name, DW_FORM_string
-           (cons 27 8)    ; DW_AT_comp_dir, DW_FORM_string
-           (cons 16 23)   ; DW_AT_stmt_list, DW_FORM_sec_offset
-           (cons 17 1)    ; DW_AT_low_pc, DW_FORM_addr
-           (cons 18 1))   ; DW_AT_high_pc, DW_FORM_addr
+     (append
+      (list (cons 37 8)    ; DW_AT_producer, DW_FORM_string
+            (cons 19 5)    ; DW_AT_language, DW_FORM_data2
+            (cons 3 8)     ; DW_AT_name, DW_FORM_string
+            (cons 27 8)    ; DW_AT_comp_dir, DW_FORM_string
+            (cons 16 23)   ; DW_AT_stmt_list, DW_FORM_sec_offset
+            (cons 17 1))   ; DW_AT_low_pc, DW_FORM_addr
+      (if (null? other-ranges)
+          (list (cons 18 1))     ; DW_AT_high_pc, DW_FORM_addr
+          (list (cons 85 23))))  ; DW_AT_ranges, DW_FORM_sec_offset
      port)
     (emit-dwarf-abbrev/port
      2 36 #f
@@ -470,8 +479,15 @@
     (emit-asm-string-directive/port ".asciz" primary-source port)
     (emit-asm-string-directive/port ".asciz" comp-dir port)
     (emit-asm-directive/port ".long" 0 port)
-    (emit-asm-directive/port ".quad" text-begin port)
-    (emit-asm-directive/port ".quad" text-end port)
+    (cond
+      [(null? other-ranges)
+       (emit-asm-directive/port ".quad" text-begin port)
+       (emit-asm-directive/port ".quad" text-end port)]
+      [else
+       (emit-asm-directive/port ".quad" 0 port)
+       (port-write-string port ".long ")
+       (port-write-string port ranges-label)
+       (port-newline port)])
 
     (emit-asm-label/port u64-type port)
     (emit-asm-directive/port ".byte" 2 port)
@@ -499,7 +515,20 @@
         (emit-debug-exprloc-reg/port (debug-variable-dwarf-reg var) port))
       (emit-asm-directive/port ".byte" 0 port))
     (emit-asm-directive/port ".byte" 0 port)
-    (emit-asm-label/port info-end port)))
+    (emit-asm-label/port info-end port)
+    (unless (null? other-ranges)
+      (emit-debug-section/port "debug_ranges" port)
+      (emit-asm-label/port ranges-label port)
+      ;; .text 里没有函数时不列 .text: 空段的 (0, 0) 在目标文件里与表尾记号相同, 读的人截断列表
+      (define text-has-functions?
+        (> (length (debug-file-state-functions state)) (length other-ranges)))
+      (for ([r (in-list (if text-has-functions?
+                            (cons (cons text-begin text-end) other-ranges)
+                            other-ranges))])
+        (emit-asm-directive/port ".quad" (car r) port)
+        (emit-asm-directive/port ".quad" (cdr r) port))
+      (emit-asm-directive/port ".quad" 0 port)
+      (emit-asm-directive/port ".quad" 0 port))))
 
 (define (emit-debug-dwarf-footer)
   (define out (open-output-string))
@@ -1392,7 +1421,10 @@
   (define ids (local-label-ids))
   ;; 从预计算的映射中获取唯一标签名
   (define unique-label (hash-ref ids label-name (sanitize-symbol label-name)))
-  (format "L~a$~a" sanitized-fn unique-label))
+;; ELF 的汇编器局部标号以 .L 开头 (L 开头的是普通局部符号, 进符号表, objdump/perf 按它把函数
+  ;; 切成多段; 评审 3 F-20); Mach-O 的是 L
+  (format "~aL~a$~a" (if (eq? (emit-config-syntax (current-emit-config)) 'apple) "" ".")
+          sanitized-fn unique-label))
 
 ;; 指令操作数里的标号 (含内存操作数的偏移)
 (define (instruction-label-operands ins)
@@ -1758,10 +1790,29 @@
       (emit-symbol-binding/port fn-name binding port prefix config)
       (emit-symbol-visibility/port fn-name visibility port prefix config))
 
+    ;; 函数在默认 .text 之外的代码段 (.text.hot 一类): ELF 在函数前换段, 函数后切回 .text。Apple 的
+    ;; .text.* 都是 __TEXT,__text (section-name-for-config), 不换 (评审 3 F-14: 原先函数总在 .text)
+    (define fn-section (fn-get-info fn 'section #f))
+    (define own-section?
+      (and fn-section (not (eq? (emit-config-syntax config) 'apple)) (not (default-text-section? fn-section))))
+    (when own-section?
+      (port-write-string port ".section ")
+      (port-write-string port (section-name-for-config fn-section config))
+      (port-newline port))
+
     ;; 对齐指令 (使用函数属性或默认值)
     (port-write-string port ".p2align ")
     (port-display port fn-align)
     (port-newline port)
+
+    ;; ELF: 函数符号的类型与大小 (评审 3 F-20: 原先没有, f 是 NOTYPE、大小 0, 调试器与 perf 拿不到
+    ;; 函数边界)。Mach-O 没有 .type/.size
+    (define elf? (not (eq? (emit-config-syntax config) 'apple)))
+    (when elf?
+      (port-write-string port ".type ")
+      (emit-asm-symbol/port fn-name port prefix)
+      (port-write-string port ", %function")
+      (port-newline port))
 
     (emit-asm-symbol/port fn-name port prefix)
     (port-write-string port ":")
@@ -1971,7 +2022,20 @@
     (when (emit-config-emit-cfi? config)
       (port-write-string port ".cfi_endproc")
       (port-newline port))
-    (emit-debug-text-label/port debug-high-label port)))
+    (when elf?
+      (port-write-string port ".size ")
+      (emit-asm-symbol/port fn-name port prefix)
+      (port-write-string port ", .-")
+      (emit-asm-symbol/port fn-name port prefix)
+      (port-newline port))
+    (emit-debug-text-label/port debug-high-label port)
+    (when own-section?
+      (define state (current-debug-file-state))
+      (when (and state (emit-config-emit-debug-info? config))
+        (set-debug-file-state-other-ranges! state (cons (cons debug-low-label debug-high-label)
+                                                        (debug-file-state-other-ranges state))))
+      (port-write-string port ".text")
+      (port-newline port))))
 
 ;; 函数里有没有字面量池操作数 (=imm、=sym)
 (define (fn-uses-literal-pool? fn)

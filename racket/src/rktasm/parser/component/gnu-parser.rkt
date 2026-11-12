@@ -27,22 +27,16 @@
   (define rest (string-trim (or (caddr m) "")))
   (match directive
     ["text"
-     (values (text-switch-marker st source line) (struct-copy gnu-state st [section 'text]))]
+     (switch-to-text-section st source line ".text")]
     ["data"
      (values (list (ast-directive 'section ".data" '() (loc source line)))
              (struct-copy gnu-state st [section 'data]))]
     ["section"
      (define name (if (string=? rest "") ".text" rest))
-     ;; 评审 3 F-14: 原先当数据段, 其中的函数报 "指令在函数定义外"
-     (when (other-text-section? name)
-       (raise (exn:fail:gnu-input
-               (format "gnu-parser: .section ~a: rktasm 输出的函数都在 .text, 不支持把代码放进别的代码段; 去掉这个 .section 或改用 .text" name)
-               (current-continuation-marks))))
-     (define section (section-kind name))
-     (values (if (eq? section 'text)
-                 (text-switch-marker st source line)
-                 (list (ast-directive 'section name '() (loc source line))))
-             (struct-copy gnu-state st [section section]))]
+     (if (eq? (section-kind name) 'text)
+         (switch-to-text-section st source line name)
+         (values (list (ast-directive 'section name '() (loc source line)))
+                 (struct-copy gnu-state st [section 'data])))]
     [(or "globl" "global")
      (define names (parse-name-list-after-directive rest))
      (values (for/list ([name (in-list names)])
