@@ -3361,8 +3361,9 @@ Lbn_mul_mont_op16$entry:
 
 .globl bn_mul_mont_op16
 .p2align 2
+.type bn_mul_mont_op16, %function
 bn_mul_mont_op16:
-Lbn_mul_mont_op16$entry:
+.Lbn_mul_mont_op16$entry:
     stp x29, x30, [sp, #-96]!
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -6692,5 +6693,6 @@ Lbn_mul_mont_op16$entry:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #96
     ret
+.size bn_mul_mont_op16, .-bn_mul_mont_op16
 # endif
 #endif

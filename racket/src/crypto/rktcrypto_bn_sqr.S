@@ -684,8 +684,9 @@ Lbn_sqr_mont_8w$Lzero:
 
 .globl bn_sqr_mont_8w
 .p2align 4
+.type bn_sqr_mont_8w, %function
 bn_sqr_mont_8w:
-Lbn_sqr_mont_8w$entry:
+.Lbn_sqr_mont_8w$entry:
     mov x5, x4    // num (words)
     mov x4, x3    // n0p
     mov x3, x2    // np
@@ -706,13 +707,13 @@ Lbn_sqr_mont_8w$entry:
     ubfm x5, x5, #61, #60    // lsl x5,x5,#3  (num words -> bytes)
     ldr x4, [x4]    // *n0
     sub x27, x5, #64
-Lbn_sqr_mont_8w$Lzero_start:
+.Lbn_sqr_mont_8w$Lzero_start:
     stp xzr, xzr, [x2, #64]
     stp xzr, xzr, [x2, #80]
     stp xzr, xzr, [x2, #96]
     stp xzr, xzr, [x2, #112]
     add x2, x2, #128
-    cbnz x27, Lbn_sqr_mont_8w$Lzero
+    cbnz x27, .Lbn_sqr_mont_8w$Lzero
     add x3, x1, x5    // ap_end = &a[num]
     add x1, x1, #64    // ap += 8
     mov x19, xzr
@@ -725,7 +726,7 @@ Lbn_sqr_mont_8w$Lzero_start:
     mov x26, xzr
     mov x2, sp    // tp
     str x4, [x29, #112]    // offload n0
-Lbn_sqr_mont_8w$Louter_loop:
+.Lbn_sqr_mont_8w$Louter_loop:
     mul x14, x7, x6
     mul x15, x8, x6
     mul x16, x9, x6
@@ -851,7 +852,7 @@ Lbn_sqr_mont_8w$Louter_loop:
     sub x14, x3, x5    // rewinded ap = &a[0]
     adc x25, xzr, xzr
     add x25, x25, x17
-    cbz x27, Lbn_sqr_mont_8w$Louter_break
+    cbz x27, .Lbn_sqr_mont_8w$Louter_break
     mov x4, x6    // n0 <- a[0]
     ldp x6, x7, [x2, #0]
     ldp x8, x9, [x2, #16]
@@ -872,7 +873,7 @@ Lbn_sqr_mont_8w$Louter_loop:
     ldp x12, x13, [x1, #48]
     add x1, x1, #64
     movn x27, #63
-Lbn_sqr_mont_8w$Lsqr_mul:
+.Lbn_sqr_mont_8w$Lsqr_mul:
     mul x14, x6, x4
     adc x28, xzr, xzr
     mul x15, x7, x4
@@ -910,9 +911,9 @@ Lbn_sqr_mont_8w$Lsqr_mul:
     adcs x24, x25, x15
     adcs x25, x26, x16
     adcs x26, x28, x17
-    cbnz x27, Lbn_sqr_mont_8w$Lsqr_mul
+    cbnz x27, .Lbn_sqr_mont_8w$Lsqr_mul
     cmp x1, x3
-    b.eq Lbn_sqr_mont_8w$Lsqr_break
+    b.eq .Lbn_sqr_mont_8w$Lsqr_break
     ldp x6, x7, [x2, #0]
     ldp x8, x9, [x2, #16]
     ldp x10, x11, [x2, #32]
@@ -932,8 +933,8 @@ Lbn_sqr_mont_8w$Lsqr_mul:
     adcs x26, x26, x13
     ldp x12, x13, [x1, #48]
     add x1, x1, #64
-    b Lbn_sqr_mont_8w$Lsqr_mul
-Lbn_sqr_mont_8w$Lsqr_break:
+    b .Lbn_sqr_mont_8w$Lsqr_mul
+.Lbn_sqr_mont_8w$Lsqr_break:
     ldp x6, x7, [x0, #0]
     add x1, x0, #64
     ldp x8, x9, [x0, #16]
@@ -941,7 +942,7 @@ Lbn_sqr_mont_8w$Lsqr_break:
     ldp x10, x11, [x0, #32]
     sub x15, x2, x14
     ldp x12, x13, [x0, #48]
-    cbz x14, Lbn_sqr_mont_8w$Louter_loop
+    cbz x14, .Lbn_sqr_mont_8w$Louter_loop
     stp x19, x20, [x2, #0]
     ldp x19, x20, [x15, #0]
     stp x21, x22, [x2, #16]
@@ -951,8 +952,8 @@ Lbn_sqr_mont_8w$Lsqr_break:
     stp x25, x26, [x2, #48]
     mov x2, x15
     ldp x25, x26, [x15, #48]
-    b Lbn_sqr_mont_8w$Louter_loop
-Lbn_sqr_mont_8w$Louter_break:
+    b .Lbn_sqr_mont_8w$Louter_loop
+.Lbn_sqr_mont_8w$Louter_break:
     ldp x7, x9, [x14, #0]    // a[0],a[1]
     ldp x15, x16, [sp, #8]    // t[1],t[2]
     ldp x11, x13, [x14, #16]    // a[2],a[3]
@@ -970,7 +971,7 @@ Lbn_sqr_mont_8w$Louter_break:
     adds x20, x7, x15, LSL #1
     extr x15, x16, x15, #63
     sub x27, x5, #32
-Lbn_sqr_mont_8w$Lshift_n_add:
+.Lbn_sqr_mont_8w$Lshift_n_add:
     adcs x21, x8, x15
     extr x16, x17, x16, #63
     sub x27, x27, #32
@@ -1007,7 +1008,7 @@ Lbn_sqr_mont_8w$Lshift_n_add:
     adcs x20, x7, x14
     ldp x17, x14, [x2, #24]
     extr x15, x16, x15, #63
-    cbnz x27, Lbn_sqr_mont_8w$Lshift_n_add
+    cbnz x27, .Lbn_sqr_mont_8w$Lshift_n_add
     ldp x1, x4, [x29, #104]    // np, n0
     adcs x21, x8, x15
     extr x16, x17, x16, #63
@@ -1043,7 +1044,7 @@ Lbn_sqr_mont_8w$Lshift_n_add:
     mov x30, xzr    // topmost
     mov x2, sp
     mov x27, #8
-Lbn_sqr_mont_8w$Lreduction:
+.Lbn_sqr_mont_8w$Lreduction:
     mul x15, x7, x28
     sub x27, x27, #1
     mul x16, x8, x28
@@ -1079,7 +1080,7 @@ Lbn_sqr_mont_8w$Lreduction:
     adcs x24, x24, x15
     adcs x25, x25, x16
     adc x26, x26, x17
-    cbnz x27, Lbn_sqr_mont_8w$Lreduction
+    cbnz x27, .Lbn_sqr_mont_8w$Lreduction
     ldp x14, x15, [x2, #0]
     ldp x16, x17, [x2, #16]
     mov x0, x2    // window ptr
@@ -1094,7 +1095,7 @@ Lbn_sqr_mont_8w$Lreduction:
     adcs x24, x24, x15
     adcs x25, x25, x16
     adcs x26, x26, x17
-    cbz x27, Lbn_sqr_mont_8w$Lpost8
+    cbz x27, .Lbn_sqr_mont_8w$Lpost8
     ldur x4, [x2, #-64]
     ldp x6, x7, [x1, #0]
     ldp x8, x9, [x1, #16]
@@ -1102,7 +1103,7 @@ Lbn_sqr_mont_8w$Lreduction:
     movn x27, #63
     ldp x12, x13, [x1, #48]
     add x1, x1, #64
-Lbn_sqr_mont_8w$Lsqr8x_tail:
+.Lbn_sqr_mont_8w$Lsqr8x_tail:
     mul x14, x6, x4
     adc x28, xzr, xzr
     mul x15, x7, x4
@@ -1140,14 +1141,14 @@ Lbn_sqr_mont_8w$Lsqr8x_tail:
     adcs x24, x25, x15
     adcs x25, x26, x16
     adcs x26, x28, x17
-    cbnz x27, Lbn_sqr_mont_8w$Lsqr8x_tail
+    cbnz x27, .Lbn_sqr_mont_8w$Lsqr8x_tail
     ldp x6, x7, [x2, #0]
     sub x27, x3, x1    // done?
     sub x16, x3, x5    // rewinded np
     ldp x8, x9, [x2, #16]
     ldp x10, x11, [x2, #32]
     ldp x12, x13, [x2, #48]
-    cbz x27, Lbn_sqr_mont_8w$Ltail_break
+    cbz x27, .Lbn_sqr_mont_8w$Ltail_break
     ldur x4, [x0, #-64]
     adds x19, x19, x6
     adcs x20, x20, x7
@@ -1163,8 +1164,8 @@ Lbn_sqr_mont_8w$Lsqr8x_tail:
     adcs x26, x26, x13
     ldp x12, x13, [x1, #48]
     add x1, x1, #64
-    b Lbn_sqr_mont_8w$Lsqr8x_tail
-Lbn_sqr_mont_8w$Ltail_break:
+    b .Lbn_sqr_mont_8w$Lsqr8x_tail
+.Lbn_sqr_mont_8w$Ltail_break:
     ldr x4, [x29, #112]    // n0
     add x27, x2, #64
     subs xzr, x30, #1    // move topmost carry to C
@@ -1194,14 +1195,14 @@ Lbn_sqr_mont_8w$Ltail_break:
     mov x2, x0    // slide window
     ldp x25, x26, [x0, #48]
     mov x27, #8
-    b.ne Lbn_sqr_mont_8w$Lreduction
+    b.ne .Lbn_sqr_mont_8w$Lreduction
     ldr x0, [x29, #96]    // rp
     add x2, x2, #64
     subs x14, x19, x6
     sbcs x15, x20, x7
     sub x27, x5, #64
     mov x3, x0    // rp copy (ap_end)
-Lbn_sqr_mont_8w$Lsqr8x_sub:
+.Lbn_sqr_mont_8w$Lsqr8x_sub:
     sbcs x16, x21, x8
     ldp x6, x7, [x1, #0]
     sbcs x17, x22, x9
@@ -1226,7 +1227,7 @@ Lbn_sqr_mont_8w$Lsqr8x_sub:
     stp x16, x17, [x0, #48]
     add x0, x0, #64
     sbcs x15, x20, x7
-    cbnz x27, Lbn_sqr_mont_8w$Lsqr8x_sub
+    cbnz x27, .Lbn_sqr_mont_8w$Lsqr8x_sub
     sbcs x16, x21, x8
     mov x2, sp
     add x1, sp, x5
@@ -1246,7 +1247,7 @@ Lbn_sqr_mont_8w$Lsqr8x_sub:
     stp x14, x15, [x0, #32]
     stp x16, x17, [x0, #48]
     sub x27, x5, #32
-Lbn_sqr_mont_8w$Lcond_copy:
+.Lbn_sqr_mont_8w$Lcond_copy:
     sub x27, x27, #32
     csel x14, x19, x6, LO
     stp xzr, xzr, [x2, #0]
@@ -1265,7 +1266,7 @@ Lbn_sqr_mont_8w$Lcond_copy:
     add x3, x3, #32
     stp xzr, xzr, [x1, #-32]
     stp xzr, xzr, [x1, #-16]
-    cbnz x27, Lbn_sqr_mont_8w$Lcond_copy
+    cbnz x27, .Lbn_sqr_mont_8w$Lcond_copy
     csel x14, x19, x6, LO
     stp xzr, xzr, [x2, #0]
     csel x15, x20, x7, LO
@@ -1274,7 +1275,7 @@ Lbn_sqr_mont_8w$Lcond_copy:
     csel x17, x22, x9, LO
     stp x14, x15, [x3, #0]
     stp x16, x17, [x3, #16]
-Lbn_sqr_mont_8w$Ldone:
+.Lbn_sqr_mont_8w$Ldone:
     mov sp, x29
     ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
@@ -1283,7 +1284,7 @@ Lbn_sqr_mont_8w$Ldone:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #128
     ret
-Lbn_sqr_mont_8w$Lpost8:
+.Lbn_sqr_mont_8w$Lpost8:
     adc x28, xzr, xzr
     ldr x30, [x29, #8]
     subs x6, x19, x6
@@ -1316,13 +1317,14 @@ Lbn_sqr_mont_8w$Lpost8:
     csel x13, x26, x13, LO
     stp x10, x11, [x1, #32]
     stp x12, x13, [x1, #48]
-    b Lbn_sqr_mont_8w$Ldone
-Lbn_sqr_mont_8w$Lzero:
+    b .Lbn_sqr_mont_8w$Ldone
+.Lbn_sqr_mont_8w$Lzero:
     sub x27, x27, #64
     stp xzr, xzr, [x2, #0]
     stp xzr, xzr, [x2, #16]
     stp xzr, xzr, [x2, #32]
     stp xzr, xzr, [x2, #48]
-    b Lbn_sqr_mont_8w$Lzero_start
+    b .Lbn_sqr_mont_8w$Lzero_start
+.size bn_sqr_mont_8w, .-bn_sqr_mont_8w
 # endif
 #endif

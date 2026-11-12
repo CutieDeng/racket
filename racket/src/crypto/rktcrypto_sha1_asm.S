@@ -153,8 +153,9 @@ Lsha1_blocks_asm$loop:
 
 .globl sha1_blocks_asm
 .p2align 2
+.type sha1_blocks_asm, %function
 sha1_blocks_asm:
-Lsha1_blocks_asm$entry:
+.Lsha1_blocks_asm$entry:
     movz w3, #31129
     movk w3, #23170, LSL #16
     dup v19.4s, w3
@@ -169,7 +170,7 @@ Lsha1_blocks_asm$entry:
     dup v16.4s, w3
     ld1 { v5.4s }, [x0]
     ldr s22, [x0, #16]
-Lsha1_blocks_asm$loop:
+.Lsha1_blocks_asm$loop:
     ld1 { v0.4s, v1.4s, v2.4s, v3.4s }, [x1], #64
     subs x2, x2, #1
     rev32 v0.16b, v0.16b
@@ -271,9 +272,10 @@ Lsha1_blocks_asm$loop:
     sha1p q5, s20, v6.4s
     add v22.4s, v22.4s, v21.4s
     add v5.4s, v5.4s, v4.4s
-    b.ne Lsha1_blocks_asm$loop
+    b.ne .Lsha1_blocks_asm$loop
     st1 { v5.4s }, [x0]
     str s22, [x0, #16]
     ret
+.size sha1_blocks_asm, .-sha1_blocks_asm
 # endif
 #endif

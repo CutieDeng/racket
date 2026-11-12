@@ -127,22 +127,23 @@ Lmont_cios_asm$done:
 
 .globl mont_cios_asm
 .p2align 2
+.type mont_cios_asm, %function
 mont_cios_asm:
-Lmont_cios_asm$entry:
+.Lmont_cios_asm$entry:
     stp x29, x30, [sp, #-16]!
     add x9, x5, #1    // nl+1 (last t index)
     mov x12, #0
-Lmont_cios_asm$zloop:
+.Lmont_cios_asm$zloop:
     str xzr, [x6, x12, LSL #3]
     add x12, x12, #1
     cmp x12, x9
-    b.le Lmont_cios_asm$zloop
+    b.le .Lmont_cios_asm$zloop
     mov x13, #0
-Lmont_cios_asm$outer:
+.Lmont_cios_asm$outer:
     ldr x14, [x2, x13, LSL #3]    // b[i]
     mov x8, #0
     mov x12, #0
-Lmont_cios_asm$mac:
+.Lmont_cios_asm$mac:
     ldr x10, [x1, x12, LSL #3]
     ldr x7, [x6, x12, LSL #3]
     mul x11, x10, x14
@@ -154,7 +155,7 @@ Lmont_cios_asm$mac:
     str x11, [x6, x12, LSL #3]
     add x12, x12, #1
     cmp x12, x5
-    b.lt Lmont_cios_asm$mac
+    b.lt .Lmont_cios_asm$mac
     ldr x7, [x6, x5, LSL #3]
     adds x7, x7, x8
     str x7, [x6, x5, LSL #3]
@@ -168,7 +169,7 @@ Lmont_cios_asm$mac:
     adds x11, x11, x7    // low is 0 by construction; produces carry
     adc x14, x14, xzr
     mov x12, #1
-Lmont_cios_asm$red:
+.Lmont_cios_asm$red:
     ldr x10, [x3, x12, LSL #3]
     ldr x7, [x6, x12, LSL #3]
     mul x11, x8, x10
@@ -181,7 +182,7 @@ Lmont_cios_asm$red:
     str x11, [x6, x7, LSL #3]
     add x12, x12, #1
     cmp x12, x5
-    b.lt Lmont_cios_asm$red
+    b.lt .Lmont_cios_asm$red
     ldr x7, [x6, x5, LSL #3]
     adds x7, x7, x14
     sub x8, x5, #1
@@ -192,10 +193,10 @@ Lmont_cios_asm$red:
     str x7, [x6, x5, LSL #3]
     add x13, x13, #1
     cmp x13, x5
-    b.lt Lmont_cios_asm$outer
+    b.lt .Lmont_cios_asm$outer
     mov x12, #0
     mov x2, #0
-Lmont_cios_asm$sub1:
+.Lmont_cios_asm$sub1:
     ldr x7, [x6, x12, LSL #3]
     ldr x10, [x3, x12, LSL #3]
     subs x1, x7, x10
@@ -206,20 +207,21 @@ Lmont_cios_asm$sub1:
     str x1, [x0, x12, LSL #3]
     add x12, x12, #1
     cmp x12, x5
-    b.lt Lmont_cios_asm$sub1
+    b.lt .Lmont_cios_asm$sub1
     ldr x7, [x6, x5, LSL #3]
     cmp x7, #0
     csel x2, xzr, x2, NE    // t[nl]!=0 -> bor=0 (keep tmp); else keep bor
-    cbz x2, Lmont_cios_asm$done
+    cbz x2, .Lmont_cios_asm$done
     mov x12, #0
-Lmont_cios_asm$cpy:
+.Lmont_cios_asm$cpy:
     ldr x7, [x6, x12, LSL #3]
     str x7, [x0, x12, LSL #3]
     add x12, x12, #1
     cmp x12, x5
-    b.lt Lmont_cios_asm$cpy
-Lmont_cios_asm$done:
+    b.lt .Lmont_cios_asm$cpy
+.Lmont_cios_asm$done:
     ldp x29, x30, [sp], #16
     ret
+.size mont_cios_asm, .-mont_cios_asm
 # endif
 #endif
