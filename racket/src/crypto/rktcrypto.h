@@ -333,6 +333,32 @@ RKTCRYPTO_EXTERN_NOERR int rktcrypto_dh_derive(const unsigned char *p, intptr_t 
                                                const unsigned char *peer, intptr_t peerlen,
                                                unsigned char *out);
 
+/*************************************************/
+/* Block-cipher modes used by collects/openssl through the in-process FFI:
+   AES-CBC (TLS 1.2 CBC cipher suites, encrypted PKCS#8 keys, PKCS#12
+   PBES2) and the legacy 3DES-CBC and RC2-CBC (PKCS#12 PBE). Declared here
+   as well as in rktcrypto_cipher.h, for the same reason as the
+   Diffie-Hellman entry points above: without an entry in the keep table
+   (rktcrypto.inc) the linker drops the archive members that define them,
+   and the in-process lookup fails where the executable does not take the
+   whole archive (Linux; the macOS framework is linked with -all_load). */
+
+RKTCRYPTO_EXTERN_NOERR void rktcrypto_aes_cbc_encrypt(const unsigned char *key, intptr_t keylen,
+                                                      const unsigned char *iv,
+                                                      const unsigned char *in, unsigned char *out,
+                                                      intptr_t len);
+RKTCRYPTO_EXTERN_NOERR void rktcrypto_aes_cbc_decrypt(const unsigned char *key, intptr_t keylen,
+                                                      const unsigned char *iv,
+                                                      const unsigned char *in, unsigned char *out,
+                                                      intptr_t len);
+RKTCRYPTO_EXTERN_NOERR void rktcrypto_des3_cbc(const unsigned char *key, const unsigned char *iv,
+                                               const unsigned char *in, unsigned char *out,
+                                               intptr_t nblk, int encrypt);
+RKTCRYPTO_EXTERN_NOERR void rktcrypto_rc2_cbc(const unsigned char *key, intptr_t keylen, intptr_t effbits,
+                                              const unsigned char *iv,
+                                              const unsigned char *in, unsigned char *out,
+                                              intptr_t nblk, int encrypt);
+
 /* X25519 key exchange (RFC 7748)                */
 
 RKTCRYPTO_EXTERN_NOERR int rktcrypto_x25519(unsigned char *out,

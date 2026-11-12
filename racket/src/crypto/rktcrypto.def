@@ -44,6 +44,10 @@ rktcrypto_ffdhe_keygen
 rktcrypto_ffdhe_derive
 rktcrypto_dh_keygen
 rktcrypto_dh_derive
+rktcrypto_aes_cbc_encrypt
+rktcrypto_aes_cbc_decrypt
+rktcrypto_des3_cbc
+rktcrypto_rc2_cbc
 rktcrypto_x25519
 rktcrypto_x448
 rktcrypto_x448_pubkey
