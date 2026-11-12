@@ -1,5 +1,6 @@
 #lang racket
 (require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
+(require "support/native.rkt")   ; 本机测试的共用辅助 (评审 3 S-10)
 
 (require rackunit
          rackunit/text-ui
@@ -2941,24 +2942,13 @@ int main(void) {
 C
   )
 
-(define (run-command exe . args)
-  (define ok? (apply system* exe args))
-  (unless ok?
-    (error 'dynamic-huffman-reference-test "command failed: ~a ~a" exe args)))
 
-(define (call-with-temp-dir proc)
-  (define dir (make-temporary-file "asmp-dynamic-huffman-reference-~a" 'directory))
-  (dynamic-wind
-    void
-    (lambda () (proc dir))
-    (lambda () (delete-directory/files dir))))
 
 (define (check-zlib-roundtrip name input [encoder dynamic-litonly-raw-deflate])
   (define clang (find-executable-path "clang"))
   (cond
     [(not clang)
-     (printf "skip dynamic Huffman reference ~a: clang not found\n" name)
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman reference ~a: clang not found" name))]
     [else
      (call-with-temp-dir
       (lambda (dir)
@@ -2977,11 +2967,9 @@ C
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (printf "skip dynamic Huffman asmp ~a: clang not found\n" name)
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman asmp ~a: clang not found" name))]
     [(not racket-exe)
-     (printf "skip dynamic Huffman asmp ~a: racket not found\n" name)
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman asmp ~a: racket not found" name))]
     [else
      (call-with-temp-dir
       (lambda (dir)
@@ -3012,11 +3000,9 @@ C
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (printf "skip dynamic Huffman litfreq helper: clang not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman litfreq helper: clang not found"))]
     [(not racket-exe)
-     (printf "skip dynamic Huffman litfreq helper: racket not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman litfreq helper: racket not found"))]
     [else
      (call-with-temp-dir
       (lambda (dir)
@@ -3038,19 +3024,16 @@ C
           #:exists 'truncate/replace
           (lambda (out) (display litfreq-harness-source out)))
         (run-command clang harness-path asm-path "-I" dir "-o" exe-path)
-        (run-command exe-path)
-        (check-true #t)))]))
+        (check-true (run-command exe-path))))]))
 
 (define (check-asmp-lz77-freq)
   (define clang (find-executable-path "clang"))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (printf "skip dynamic Huffman LZ77 frequency helper: clang not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman LZ77 frequency helper: clang not found"))]
     [(not racket-exe)
-     (printf "skip dynamic Huffman LZ77 frequency helper: racket not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman LZ77 frequency helper: racket not found"))]
     [else
      (call-with-temp-dir
       (lambda (dir)
@@ -3069,19 +3052,16 @@ C
           #:exists 'truncate/replace
           (lambda (out) (display (asmp-lz77-freq-harness-source) out)))
         (run-command clang harness-path asm-path "-o" exe-path)
-        (run-command exe-path)
-        (check-true #t)))]))
+        (check-true (run-command exe-path))))]))
 
 (define (check-asmp-litlen)
   (define clang (find-executable-path "clang"))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (printf "skip dynamic Huffman litlen helper: clang not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman litlen helper: clang not found"))]
     [(not racket-exe)
-     (printf "skip dynamic Huffman litlen helper: racket not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman litlen helper: racket not found"))]
     [else
      (call-with-temp-dir
       (lambda (dir)
@@ -3109,19 +3089,16 @@ C
           #:exists 'truncate/replace
           (lambda (out) (display litlen-harness-source out)))
         (run-command clang harness-path litfreq-asm-path litlen-asm-path "-o" exe-path)
-        (run-command exe-path)
-        (check-true #t)))]))
+        (check-true (run-command exe-path))))]))
 
 (define (check-asmp-litlen-huffman)
   (define clang (find-executable-path "clang"))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (printf "skip dynamic Huffman litlen huffman helper: clang not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman litlen huffman helper: clang not found"))]
     [(not racket-exe)
-     (printf "skip dynamic Huffman litlen huffman helper: racket not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman litlen huffman helper: racket not found"))]
     [else
      (call-with-temp-dir
       (lambda (dir)
@@ -3140,19 +3117,16 @@ C
           #:exists 'truncate/replace
           (lambda (out) (display (litlen-huffman-harness-source) out)))
         (run-command clang harness-path litlen-huffman-asm-path "-o" exe-path)
-        (run-command exe-path)
-        (check-true #t)))]))
+        (check-true (run-command exe-path))))]))
 
 (define (check-asmp-distlen-huffman)
   (define clang (find-executable-path "clang"))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (printf "skip dynamic Huffman distlen huffman helper: clang not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman distlen huffman helper: clang not found"))]
     [(not racket-exe)
-     (printf "skip dynamic Huffman distlen huffman helper: racket not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman distlen huffman helper: racket not found"))]
     [else
      (call-with-temp-dir
       (lambda (dir)
@@ -3185,19 +3159,16 @@ C
                      distlen-huffman-asm-path
                      "-o"
                      exe-path)
-        (run-command exe-path)
-        (check-true #t)))]))
+        (check-true (run-command exe-path))))]))
 
 (define (check-asmp-canonical)
   (define clang (find-executable-path "clang"))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (printf "skip dynamic Huffman canonical helper: clang not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman canonical helper: clang not found"))]
     [(not racket-exe)
-     (printf "skip dynamic Huffman canonical helper: racket not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman canonical helper: racket not found"))]
     [else
      (call-with-temp-dir
       (lambda (dir)
@@ -3250,19 +3221,16 @@ C
                      reverse-asm-path
                      "-o"
                      exe-path)
-        (run-command exe-path)
-        (check-true #t)))]))
+        (check-true (run-command exe-path))))]))
 
 (define (check-asmp-balanced name input)
   (define clang (find-executable-path "clang"))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (printf "skip dynamic Huffman balanced helper ~a: clang not found\n" name)
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman balanced helper ~a: clang not found" name))]
     [(not racket-exe)
-     (printf "skip dynamic Huffman balanced helper ~a: racket not found\n" name)
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman balanced helper ~a: racket not found" name))]
     [else
      (call-with-temp-dir
       (lambda (dir)
@@ -3335,11 +3303,9 @@ C
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (printf "skip dynamic Huffman compact balanced helper ~a: clang not found\n" name)
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman compact balanced helper ~a: clang not found" name))]
     [(not racket-exe)
-     (printf "skip dynamic Huffman compact balanced helper ~a: racket not found\n" name)
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman compact balanced helper ~a: racket not found" name))]
     [else
      (call-with-temp-dir
       (lambda (dir)
@@ -3443,11 +3409,9 @@ C
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (printf "skip dynamic Huffman compact trimmed helper ~a: clang not found\n" name)
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman compact trimmed helper ~a: clang not found" name))]
     [(not racket-exe)
-     (printf "skip dynamic Huffman compact trimmed helper ~a: racket not found\n" name)
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman compact trimmed helper ~a: racket not found" name))]
     [else
      (call-with-temp-dir
       (lambda (dir)
@@ -3561,11 +3525,9 @@ C
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (printf "skip dynamic Huffman compact huffman helper ~a: clang not found\n" name)
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman compact huffman helper ~a: clang not found" name))]
     [(not racket-exe)
-     (printf "skip dynamic Huffman compact huffman helper ~a: racket not found\n" name)
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman compact huffman helper ~a: racket not found" name))]
     [else
      (call-with-temp-dir
       (lambda (dir)
@@ -3679,11 +3641,9 @@ C
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (printf "skip dynamic Huffman compact dual huffman helper ~a: clang not found\n" name)
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman compact dual huffman helper ~a: clang not found" name))]
     [(not racket-exe)
-     (printf "skip dynamic Huffman compact dual huffman helper ~a: racket not found\n" name)
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman compact dual huffman helper ~a: racket not found" name))]
     [else
      (call-with-temp-dir
       (lambda (dir)
@@ -3797,11 +3757,9 @@ C
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (printf "skip dynamic Huffman LZ77 huffman helper ~a: clang not found\n" name)
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman LZ77 huffman helper ~a: clang not found" name))]
     [(not racket-exe)
-     (printf "skip dynamic Huffman LZ77 huffman helper ~a: racket not found\n" name)
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman LZ77 huffman helper ~a: racket not found" name))]
     [else
      (call-with-temp-dir
       (lambda (dir)
@@ -3925,11 +3883,9 @@ C
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (printf "skip dynamic Huffman code-length RLE helper: clang not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman code-length RLE helper: clang not found"))]
     [(not racket-exe)
-     (printf "skip dynamic Huffman code-length RLE helper: racket not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman code-length RLE helper: racket not found"))]
     [else
      (call-with-temp-dir
       (lambda (dir)
@@ -3948,19 +3904,16 @@ C
           #:exists 'truncate/replace
           (lambda (out) (display (asmp-code-length-rle-harness-source) out)))
         (run-command clang harness-path rle-asm-path "-o" exe-path)
-        (run-command exe-path)
-        (check-true #t)))]))
+        (check-true (run-command exe-path))))]))
 
 (define (check-asmp-blfreq)
   (define clang (find-executable-path "clang"))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (printf "skip dynamic Huffman bit-length frequency helper: clang not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman bit-length frequency helper: clang not found"))]
     [(not racket-exe)
-     (printf "skip dynamic Huffman bit-length frequency helper: racket not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman bit-length frequency helper: racket not found"))]
     [else
      (call-with-temp-dir
       (lambda (dir)
@@ -3979,19 +3932,16 @@ C
           #:exists 'truncate/replace
           (lambda (out) (display (asmp-blfreq-harness-source) out)))
         (run-command clang harness-path blfreq-asm-path "-o" exe-path)
-        (run-command exe-path)
-        (check-true #t)))]))
+        (check-true (run-command exe-path))))]))
 
 (define (check-asmp-bllen)
   (define clang (find-executable-path "clang"))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (printf "skip dynamic Huffman bit-length length helper: clang not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman bit-length length helper: clang not found"))]
     [(not racket-exe)
-     (printf "skip dynamic Huffman bit-length length helper: racket not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman bit-length length helper: racket not found"))]
     [else
      (call-with-temp-dir
       (lambda (dir)
@@ -4010,19 +3960,16 @@ C
           #:exists 'truncate/replace
           (lambda (out) (display (asmp-bllen-harness-source) out)))
         (run-command clang harness-path bllen-asm-path "-o" exe-path)
-        (run-command exe-path)
-        (check-true #t)))]))
+        (check-true (run-command exe-path))))]))
 
 (define (check-asmp-bllen-huffman)
   (define clang (find-executable-path "clang"))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (printf "skip dynamic Huffman bit-length Huffman helper: clang not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman bit-length Huffman helper: clang not found"))]
     [(not racket-exe)
-     (printf "skip dynamic Huffman bit-length Huffman helper: racket not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman bit-length Huffman helper: racket not found"))]
     [else
      (call-with-temp-dir
       (lambda (dir)
@@ -4041,19 +3988,16 @@ C
           #:exists 'truncate/replace
           (lambda (out) (display (asmp-bllen-huffman-harness-source) out)))
         (run-command clang harness-path bllen-huffman-asm-path "-o" exe-path)
-        (run-command exe-path)
-        (check-true #t)))]))
+        (check-true (run-command exe-path))))]))
 
 (define (check-asmp-blcodes)
   (define clang (find-executable-path "clang"))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (printf "skip dynamic Huffman bit-length code count helper: clang not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman bit-length code count helper: clang not found"))]
     [(not racket-exe)
-     (printf "skip dynamic Huffman bit-length code count helper: racket not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman bit-length code count helper: racket not found"))]
     [else
      (call-with-temp-dir
       (lambda (dir)
@@ -4072,19 +4016,16 @@ C
           #:exists 'truncate/replace
           (lambda (out) (display (asmp-blcodes-harness-source) out)))
         (run-command clang harness-path blcodes-asm-path "-o" exe-path)
-        (run-command exe-path)
-        (check-true #t)))]))
+        (check-true (run-command exe-path))))]))
 
 (define (check-asmp-code-counts)
   (define clang (find-executable-path "clang"))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (printf "skip dynamic Huffman HLIT/HDIST count helper: clang not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman HLIT/HDIST count helper: clang not found"))]
     [(not racket-exe)
-     (printf "skip dynamic Huffman HLIT/HDIST count helper: racket not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman HLIT/HDIST count helper: racket not found"))]
     [else
      (call-with-temp-dir
       (lambda (dir)
@@ -4103,19 +4044,16 @@ C
           #:exists 'truncate/replace
           (lambda (out) (display (asmp-code-counts-harness-source) out)))
         (run-command clang harness-path code-counts-asm-path "-o" exe-path)
-        (run-command exe-path)
-        (check-true #t)))]))
+        (check-true (run-command exe-path))))]))
 
 (define (check-asmp-compact-header)
   (define clang (find-executable-path "clang"))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (printf "skip dynamic Huffman compact header helper: clang not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman compact header helper: clang not found"))]
     [(not racket-exe)
-     (printf "skip dynamic Huffman compact header helper: racket not found\n")
-     (check-true #t)]
+     (skip-native (format "dynamic Huffman compact header helper: racket not found"))]
     [else
      (call-with-temp-dir
       (lambda (dir)
@@ -4134,8 +4072,7 @@ C
           #:exists 'truncate/replace
           (lambda (out) (display (asmp-compact-header-harness-source) out)))
         (run-command clang harness-path header-asm-path "-o" exe-path)
-        (run-command exe-path)
-        (check-true #t)))]))
+        (check-true (run-command exe-path))))]))
 
 (define dynamic-huffman-reference-tests
   (test-suite

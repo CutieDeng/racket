@@ -1,5 +1,6 @@
 #lang racket
 (require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
+(require "support/native.rkt")   ; 本机测试的共用辅助 (评审 3 S-10)
 
 (require rackunit
          rackunit/text-ui
@@ -170,10 +171,8 @@ ASM
 ASM
   )
 
-(define (native-macos-aarch64?)
-  (and (eq? (system-type 'os) 'macosx)
-       (eq? (system-type 'arch) 'aarch64)
-       (find-executable-path "clang")))
+(define (native-with-clang?)
+  (and (native-macos-aarch64?) (find-executable-path "clang")))
 
 ;; 按给定溢出集合重写一次, 跑完余下流水线, 与 C 参考比对 20000 组输入
 (define (run-native-case source spill-names c-decl c-call c-want)
@@ -188,7 +187,7 @@ ASM
     (parameterize ([current-emit-config apple-emit-config])
       (emit-function/result result)))
   (cond
-    [(not (native-macos-aarch64?))
+    [(not (native-with-clang?))
      (printf "skip native rewriter test on ~a/~a\n" (system-type 'os) (system-type 'arch))]
     [else
      (define dir (make-temporary-file "asmp-rewriter-~a" 'directory))

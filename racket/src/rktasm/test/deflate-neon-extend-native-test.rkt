@@ -1,5 +1,6 @@
 #lang racket
 (require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
+(require "support/native.rkt")   ; 本机测试的共用辅助 (评审 3 S-10)
 
 (require rackunit
          rackunit/text-ui
@@ -249,14 +250,7 @@ int main(void) {
 C
   )
 
-(define (native-macos-aarch64?)
-  (and (eq? (system-type 'os) 'macosx)
-       (eq? (system-type 'arch) 'aarch64)))
 
-(define (run-command exe . args)
-  (define ok? (apply system* exe args))
-  (unless ok?
-    (error 'deflate-neon-extend-native-test "command failed: ~a ~a" exe args)))
 
 (define (check-logical-fixed-call-lowered asm-path)
   (define asm (file->string asm-path))
@@ -288,12 +282,6 @@ C
    (regexp-match? #rx"b[ \t]+_?asmp_deflate_raw_auto_neon_extend" asm)
    "stable auto entry should tail-branch to the NEON-extend wrapper"))
 
-(define (call-with-temp-dir proc)
-  (define dir (make-temporary-file "asmp-deflate-neon-extend-native-~a" 'directory))
-  (dynamic-wind
-    void
-    (lambda () (proc dir))
-    (lambda () (delete-directory/files dir))))
 
 (define neon-extend-native-tests
   (test-suite
@@ -302,13 +290,11 @@ C
    (test-case "neon-extend hash-chain deflate roundtrips through zlib on macOS arm64"
      (cond
        [(not (native-macos-aarch64?))
-        (printf "skip native neon-extend deflate roundtrip on ~a/~a\n"
+        (skip-native (format "native neon-extend deflate roundtrip on ~a/~a"
                 (system-type 'os)
-                (system-type 'arch))
-        (check-true #t)]
+                (system-type 'arch)))]
        [(not (find-executable-path "clang"))
-        (printf "skip native neon-extend deflate roundtrip: clang not found\n")
-        (check-true #t)]
+        (skip-native (format "native neon-extend deflate roundtrip: clang not found"))]
        [else
         (call-with-temp-dir
          (lambda (dir)
@@ -351,8 +337,7 @@ C
                         "-lz"
                         "-o"
                         dispatch-exe-path)
-           (run-command dispatch-exe-path)
-           (check-true #t)))]))))
+           (check-true (run-command dispatch-exe-path))))]))))
 
 (module+ main
   (void (run-tests neon-extend-native-tests)))

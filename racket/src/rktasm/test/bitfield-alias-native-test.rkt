@@ -1,5 +1,6 @@
 #lang racket
 (require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
+(require "support/native.rkt")   ; 本机测试的共用辅助 (评审 3 S-10)
 
 (require rackunit
          rackunit/text-ui
@@ -123,13 +124,7 @@ int main(void) {
 C
           movk-pressure))
 
-(define (native-macos-aarch64?)
-  (and (eq? (system-type 'os) 'macosx)
-       (eq? (system-type 'arch) 'aarch64)))
 
-(define (write-text path content)
-  (call-with-output-file path #:exists 'truncate/replace
-    (lambda (out) (display content out))))
 
 (define (assemble-to src out sched?)
   (define env (environment-variables-copy (current-environment-variables)))
@@ -138,9 +133,6 @@ C
     (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output out
               #:elim? #t #:abi-config abi-config-source #:default-abi 'aapcs64)))
 
-(define (call-with-temp-dir proc)
-  (define dir (make-temporary-file "asmp-bitfield-alias-~a" 'directory))
-  (dynamic-wind void (lambda () (proc dir)) (lambda () (delete-directory/files dir))))
 
 (define bitfield-alias-native-tests
   (test-suite
@@ -149,12 +141,10 @@ C
    (test-case "不调度与 ASMP_SCHED=1 的产物都与 C 参考一致"
      (cond
        [(not (native-macos-aarch64?))
-        (printf "skip native bitfield alias test on ~a/~a\n"
-                (system-type 'os) (system-type 'arch))
-        (check-true #t)]
+        (skip-native (format "native bitfield alias test on ~a/~a"
+                (system-type 'os) (system-type 'arch)))]
        [(not (find-executable-path "clang"))
-        (printf "skip native bitfield alias test: clang not found\n")
-        (check-true #t)]
+        (skip-native (format "native bitfield alias test: clang not found"))]
        [else
         (call-with-temp-dir
          (lambda (dir)
@@ -173,8 +163,7 @@ C
    (test-case "movk: Rd 旧值跨寄存器压力存活"
      (cond
        [(not (and (native-macos-aarch64?) (find-executable-path "clang")))
-        (printf "skip native movk test\n")
-        (check-true #t)]
+        (skip-native (format "native movk test"))]
        [else
         (call-with-temp-dir
          (lambda (dir)

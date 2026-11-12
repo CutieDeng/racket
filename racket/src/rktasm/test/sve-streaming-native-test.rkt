@@ -1,5 +1,6 @@
 #lang racket
 (require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
+(require "support/native.rkt")   ; 本机测试的共用辅助 (评审 3 S-10)
 
 ;; ============================================================
 ;; SVE 流模式运行: 合并谓词的目的是读+写 (只在有 SME 的 macOS/aarch64 上跑)
@@ -294,9 +295,6 @@ C
         (list "brkb p, p/m, p" (brk-source "brkb") (brk-harness #f))
         (list "z 值与谓词同时溢出 nz=72 np=18" (mixed-spill-source 72 18) (mixed-spill-harness 72 18))))
 
-(define (write-text path content)
-  (call-with-output-file path #:exists 'truncate/replace
-    (lambda (out) (display content out))))
 
 (define streaming-tests
   (test-suite
@@ -304,11 +302,9 @@ C
    (test-case "产物与 C 参考一致"
      (cond
        [(not (sme-macos?))
-        (printf "skip SVE streaming test on ~a/~a (needs macOS with FEAT_SME)\n" (system-type 'os) (system-type 'arch))
-        (check-true #t)]
+        (skip-native (format "SVE streaming test on ~a/~a (needs macOS with FEAT_SME)" (system-type 'os) (system-type 'arch)))]
        [(not (find-executable-path "clang"))
-        (printf "skip SVE streaming test: clang not found\n")
-        (check-true #t)]
+        (skip-native (format "SVE streaming test: clang not found"))]
        [else
         (define dir (make-temporary-file "asmp-sve-streaming-~a" 'directory))
         (dynamic-wind

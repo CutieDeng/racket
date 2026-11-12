@@ -11,6 +11,7 @@
 ;; 例子取自评审 1 的复现 (reviews/rktasm-logimm-review-1.md R2-1、R2-2)。
 
 (require "support/clang.rkt")   ; clang-accepts? (评审 2 S-6/S-14)
+(require "support/native.rkt")  ; 本机运行 (评审 3 S-9)
 (require rackunit
          rackunit/text-ui
          racket/runtime-path
@@ -19,7 +20,7 @@
 (require (only-in "../driver/as.rkt" assemble))   ; in-process 汇编
 (define-runtime-path rktasm-root "..")
 
-(define (assemble-gnu src)
+(define (assemble-gnu src #:apple? [apple? #f])
   (define dir (make-temporary-file "asmp-roles-~a" 'directory))
   (dynamic-wind
     void
@@ -31,7 +32,7 @@
       (define code
         (parameterize ([current-directory rktasm-root])
           (assemble (path->string in-path)
-                    #:input-syntax 'gnu #:default-abi 'aapcs64
+                    #:input-syntax 'gnu #:default-abi 'aapcs64 #:asm-syntax (if apple? 'apple 'gnu)
                     #:output (path->string out-path))))
       (unless (zero? code) (error 'assemble-gnu "汇编失败"))
       (file->string out-path))
@@ -341,7 +342,42 @@
         (string-append* (for/list ([i (in-range 2 34)]) (format "  add v.s.4s, v.s.4s, v.v~a.4s\n" i)))
         "  str q.s, [x4]\n  .restore all\n  ret\n.asmp.end_function\n"))
      (define asm (assemble-gnu src))
-     (check-true (clang-accepts? asm)))
+     (check-true (clang-accepts? asm))
+     ;; 评审 3 S-9: 原先只查 clang 收。本机运行: .save 之后改写的值存到 x2, .restore 之后的原值存到 x3
+     (cond
+       [(not (and (native-macos-aarch64?) (find-executable-path "clang")))
+        (skip-native "FPR 虚拟寄存器 .save/.restore 的本机运行 (需 macOS/aarch64 与 clang)")]
+       [else
+        (call-with-temp-dir
+         (lambda (dir)
+           (define s-path (build-path dir "vs.s"))
+           (define c-path (build-path dir "h.c"))
+           (define exe (build-path dir "h"))
+           (write-text s-path (assemble-gnu src #:apple? #t))
+           (write-text c-path #<<C
+#include <stdint.h>
+#include <stdio.h>
+extern void vs(const uint32_t *v, const uint32_t *t, uint32_t *o2, uint32_t *o3, uint32_t *o4);
+int main(void) {
+  static uint32_t v[34 * 4];
+  uint32_t t[4] = {1, 2, 3, 0x7fffffff}, o2[4], o3[4], o4[4];
+  for (int i = 0; i < 34 * 4; i++) v[i] = (uint32_t)i * 2654435761u;
+  vs(v, t, o2, o3, o4);
+  int bad = 0;
+  for (int l = 0; l < 4; l++) {
+    uint32_t s = 0;
+    for (int i = 0; i < 34; i++) s += v[i * 4 + l];
+    if (o2[l] != t[l] + t[l] || o3[l] != t[l] || o4[l] != s) bad++;
+  }
+  printf("bad=%d", bad);
+  return bad != 0;
+}
+
+C
+                       )
+           (check-true (run-command (find-executable-path "clang") "-O1" (path->string c-path) (path->string s-path)
+                                    "-o" (path->string exe)))
+           (check-equal? (with-output-to-string (lambda () (system* exe))) "bad=0")))]))
 
    (test-case "LD64B 的 Xt 是八个寄存器, 不能是虚拟寄存器"
      (check-exn #rx"八个寄存器"

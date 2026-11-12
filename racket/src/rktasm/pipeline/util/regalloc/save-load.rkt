@@ -46,6 +46,7 @@
 (provide
   ;; 数据结构
   (struct-out save-load-context)
+  resolve-to-reg-keys   ; 测试用 (评审 3 S-12)
 
   ;; 分析
   analyze-save-load

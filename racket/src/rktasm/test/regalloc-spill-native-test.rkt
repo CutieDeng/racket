@@ -1,5 +1,6 @@
 #lang racket
 (require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
+(require "support/native.rkt")   ; 本机测试的共用辅助 (评审 3 S-10)
 
 (require rackunit
          rackunit/text-ui
@@ -1020,17 +1021,8 @@ C
     (list "契约保 v16-v31 的 FPR 溢出 n=40 (keephi, .save all)"
           (string-replace (fpr-source 40 "all") "abi=aapcs64" "abi=keephi") (keephi-fpr-harness 40)))))
 
-(define (native-macos-aarch64?)
-  (and (eq? (system-type 'os) 'macosx)
-       (eq? (system-type 'arch) 'aarch64)))
 
-(define (write-text path content)
-  (call-with-output-file path #:exists 'truncate/replace
-    (lambda (out) (display content out))))
 
-(define (call-with-temp-dir proc)
-  (define dir (make-temporary-file "asmp-spill-native-~a" 'directory))
-  (dynamic-wind void (lambda () (proc dir)) (lambda () (delete-directory/files dir))))
 
 (define spill-native-tests
   (test-suite
@@ -1039,11 +1031,9 @@ C
    (test-case "产物与 C 参考一致"
      (cond
        [(not (native-macos-aarch64?))
-        (printf "skip native spill test on ~a/~a\n" (system-type 'os) (system-type 'arch))
-        (check-true #t)]
+        (skip-native (format "native spill test on ~a/~a" (system-type 'os) (system-type 'arch)))]
        [(not (find-executable-path "clang"))
-        (printf "skip native spill test: clang not found\n")
-        (check-true #t)]
+        (skip-native (format "native spill test: clang not found"))]
        [else
         (call-with-temp-dir
          (lambda (dir)
