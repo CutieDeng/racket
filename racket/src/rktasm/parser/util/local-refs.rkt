@@ -26,7 +26,8 @@
          "ast.rkt"
          "frontend.rkt")
 
-(provide resolve-local-references)
+(provide resolve-local-references
+         current-synthetic-scope)
 
 (define (numeric-definition? name)
   (and (symbol? name) (regexp-match? #px"^[0-9]+$" (symbol->string name))))
@@ -102,7 +103,7 @@
                #:when (numeric-definition? (label-definition item)))
       (define n (symbol->string (label-definition item)))
       (define k (length (hash-ref defs n '())))
-      (values (hash-set new-name i (string->symbol (format "__asmp_n~a_~a" n k)))
+      (values (hash-set new-name i (string->symbol (format "__asmp_n~a_~a~a" n k (current-synthetic-scope))))
               (hash-update defs n (lambda (l) (append l (list i))) '()))))
   (for/list ([r (in-list results)] [item (in-list items)] [i (in-naturals)])
     (cond
@@ -199,7 +200,7 @@
   (define (label-at j)
     (or (hash-ref inserted j #f)
         (begin (set! counter (add1 counter))
-               (let ([nm (string->symbol (format "__asmp_at~a" counter))])
+               (let ([nm (string->symbol (format "__asmp_at~a~a" counter (current-synthetic-scope)))])
                  (hash-set! inserted j nm)
                  nm))))
   (define (resolve i l)
@@ -283,6 +284,11 @@
              (= 2 (length (ast-ins-operands ins))) (ast-imm? (cadr (ast-ins-operands ins))))
         (error-result r "adrp 的整数偏移两个汇编器含义不同 (clang 按 PC 相对的页, GNU as 按绝对地址); 写成标号或符号")
         r)))
+
+;; 合成标号名的后缀: 驱动对第二个起的每个输入文件设成 "_s<序号>"。数字标号按文件编号, 模块级数据段
+;; 的 1: 改名后是模块级符号, 两个文件各有一个时原先都叫 __asmp_n1_0 (评审 3 F-9: llvm-mc 报
+;; already defined)。第一个文件不加, 单文件输出不变
+(define current-synthetic-scope (make-parameter ""))
 
 (define (resolve-local-references results)
   (resolve-relative (resolve-numeric (resolve-pc-integers (reject-adrp-integers results)))))

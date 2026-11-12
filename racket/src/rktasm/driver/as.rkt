@@ -49,6 +49,7 @@
          "../pipeline/util/analysis/perf-report.rkt"
          "../codegen/component/emit.rkt"
          (only-in "../codegen/util/emit.rkt" debug-reg-id->name debug-internal-reg-id?)
+         (only-in "../parser/util/local-refs.rkt" current-synthetic-scope)
          racket/pvector
          racket/intmap
          racket/graph
@@ -344,9 +345,11 @@
     [(null? (cdr input-files))
      (run-parse-stage (car input-files))]
     [else
+     ;; 第二个起的文件的合成标号加后缀 (parser/util/local-refs.rkt; 评审 3 F-9)
      (define results
-       (for/list ([input-file (in-list input-files)])
-         (run-parse-stage input-file)))
+       (for/list ([input-file (in-list input-files)] [i (in-naturals)])
+         (parameterize ([current-synthetic-scope (if (zero? i) "" (format "_s~a" i))])
+           (run-parse-stage input-file))))
      (parse-stage-result
       (apply append (map parse-stage-result-items results))
       (for/fold ([errs (pvector-empty)])

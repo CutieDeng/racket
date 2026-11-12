@@ -439,7 +439,7 @@
        [('end-function #f _) "(: end-function)"]
        [('label n _) (format "(: label ~a)" n)]
        [('section n _) (format "(: section ~a)" n)]
-       [('align #f (list n)) (format "(: align ~a)" n)]
+       [('align #f (list n _ ...)) (format "(: align ~a)" n)]
        [('global n _) (format "(: global ~a)" n)]
        [(_ n args)
         (if n

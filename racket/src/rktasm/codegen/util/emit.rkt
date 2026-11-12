@@ -1184,6 +1184,13 @@
      (port-write-string port (emit-config-indent config))
      (port-write-string port ".p2align ")
      (port-display port (car args))
+     ;; 填充值与最大跳过量 (gnu-parser; 评审 3 F-8): .p2align 3,255 / .p2align 4,,2
+     (when (pair? (cdr args))
+       (port-write-string port ",")
+       (when (cadr args) (port-display port (cadr args)))
+       (when (caddr args)
+         (port-write-string port ",")
+         (port-display port (caddr args))))
      ;; ARM64 nop = 0xd503201f，汇编器在代码段默认会用 nop 填充
      #t]
 

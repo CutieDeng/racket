@@ -256,6 +256,49 @@ ASM
      (check-true (clang-accepts? s) s)
      (delete-directory/files dir))
 
+   ;; 评审 3 F-8: .p2align/.balign 的填充值与最大跳过量原先丢掉 (填 00 而不是 ff; .p2align 4,,2 不限
+   ;; 跳过量, 段长 0x15 对 0xd)
+   (test-case "alignment fill and max skip"
+     (define dir (make-temporary-file "asmp-align-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o)
+         (display (string-append ".globl f\nf:\n  ret\n.section .rodata\nm:\n  .byte 1\n  .p2align 3, 0xff\n  .byte 2\n"
+                                 "  .p2align 4,,2\n  .byte 3\n  .balign 4, 0xab\n  .byte 4\n")
+                  o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string out)))
+                   0)
+     (define s (file->string out))
+     (for ([l (in-list '(".p2align 3,255\n" ".p2align 4,,2\n" ".p2align 2,171\n"))])
+       (check-true (string-contains? s l) l))
+     (check-true (clang-accepts? s) s)
+     (delete-directory/files dir))
+
+   ;; 评审 3 F-9: 两个输入文件各有模块级数据段的 1:, 改名原先都是 __asmp_n1_0 (llvm-mc 报 already defined)
+   (test-case "numeric labels of two input files"
+     (define dir (make-temporary-file "asmp-two-~a" 'directory))
+     (define (src name v)
+       (define p (build-path dir (format "~a.asm" name)))
+       (call-with-output-file p
+         (lambda (o)
+           (display (format ".text\n.globl ~a\n~a:\n  adrp x0, 1f\n  add x0, x0, :lo12:1f\n  ldr x0, [x0]\n  ret\n.section .rodata\n.p2align 3\n1:\n  .quad ~a\n.text\n" name name v) o)))
+       (path->string p))
+     (define out (build-path dir "two.s"))
+     (define a (src "fa" 11))
+     (define b (src "fb" 22))
+     (check-equal? (parameterize ([cli:input-syntax 'gnu] [cli:output-file (path->string out)] [cli:output-stdout #f]
+                                  [current-error-port (open-output-nowhere)])
+                     (cli:run-compiler/files (list a b)))
+                   0)
+     (define s (file->string out))
+     (define defs (regexp-match* #px"(?m:^(__asmp_n1_0\\S*):)" s #:match-select cadr))
+     (check-equal? (length defs) 2 s)
+     (check-equal? (length (remove-duplicates defs)) 2 s)
+     (check-true (clang-accepts? s) s)
+     (delete-directory/files dir))
+
    ;; 两个汇编器都收、编码相同的另一种写法 (评审 2 V-20): 读进来换成规范写法, 输出按它; 原先
    ;; 校验拒。标号 first 是 SVE 条件别名, 仍按标号 (名字照原文)
    (test-case "GNU spellings with the same encoding are canonicalized"

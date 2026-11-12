@@ -823,7 +823,7 @@
          (values instructions
                  (hash-set label-positions name (pvector-length instructions))
                  max-align)]
-        [(ast-directive 'align #f (list n) _)
+        [(ast-directive 'align #f (list n _ ...) _)
          (values (pvector-cons-right instructions item)
                  label-positions
                  (max max-align n))]  ;; 更新最大对齐

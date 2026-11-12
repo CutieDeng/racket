@@ -71,22 +71,37 @@
                  (struct-copy gnu-state st [in-function? #f] [current-function #f]))
          (values '() st))]
     ["balign"
-     ;; .balign 2^k 即 .p2align k (AArch64 的 .align 也按 2 的幂)
+     ;; .balign 2^k 即 .p2align k (AArch64 的 .align 也按 2 的幂); 填充值与最大跳过量照带
      (define n (parse-number-token (car (parse-list-after-directive rest))))
      (unless (and n (exact-positive-integer? n) (= n (expt 2 (sub1 (integer-length n)))))
        (error 'gnu-parser ".balign needs a power of two: ~a" rest))
-     (parse-directive (format ".p2align ~a" (sub1 (integer-length n))) source line st)]
+     (define tail (regexp-match #px"^[^,]*(,.*)$" rest))
+     (parse-directive (format ".p2align ~a~a" (sub1 (integer-length n)) (if tail (cadr tail) "")) source line st)]
     [(or "p2align" "align")
-     (define n (parse-number-token (car (parse-list-after-directive rest))))
+     ;; .p2align k[, 填充值[, 最大跳过量]] (填充值可空: .p2align 4,,2)。评审 3 F-8: 原先只取 k,
+     ;; .p2align 3, 0xff 填 00、.p2align 4,,2 不限跳过量, 数据段的字节位置与段长都变了
+     (define parts (map string-trim (regexp-split #rx"," rest)))   ; 保留空项 (4,,2)
+     (define n (and (pair? parts) (parse-number-token (car parts))))
      (unless n
        (error 'gnu-parser "invalid alignment: ~a" rest))
+     (define (opt k)
+       (and (> (length parts) k) (not (string=? (list-ref parts k) ""))
+            (or (parse-number-token (list-ref parts k))
+                (error 'gnu-parser "invalid alignment argument: ~a" rest))))
+     (define fill (opt 1))
+     (define max-skip (opt 2))
+     (when (> (length parts) 3)
+       (error 'gnu-parser "invalid alignment: ~a" rest))
+     (define args (if (or fill max-skip) (list n fill max-skip) (list n)))
      (cond
        [(gnu-state-in-function? st)
-        (values (list (ast-directive 'align #f (list n) (loc source line))) st)]
+        (values (list (ast-directive 'align #f args (loc source line))) st)]
+       ;; 函数外代码段: 给下一个函数作对齐属性 (只取 k: 代码段按 nop 填, 函数入口不限跳过量,
+       ;; 对齐只会更严)
        [(eq? (gnu-state-section st) 'text)
         (values '() (struct-copy gnu-state st [pending-align n]))]
        [else
-        (values (list (ast-directive 'align #f (list n) (loc source line))) st)])]
+        (values (list (ast-directive 'align #f args (loc source line))) st)])]
     ["asmp.function"
      (define parts (parse-token-list-after-directive rest))
      (when (null? parts)
