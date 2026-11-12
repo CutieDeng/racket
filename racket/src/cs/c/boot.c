@@ -15,6 +15,7 @@
    missing foreign entries and degrades the crypto/TLS surface. */
 #ifndef WIN32
 # include "rktcrypto.h"
+# include "rkttls.h"
 #endif
 #include "rktrandom.h"
 
@@ -134,6 +135,7 @@ static void init_foreign(void)
 # include "rktio.inc"
 #ifndef WIN32
 # include "rktcrypto.inc"
+# include "rkttls.inc"
 #endif
 # include "rktrandom.inc"
 }

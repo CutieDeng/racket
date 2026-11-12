@@ -1,0 +1,124 @@
+// rkttls.h -- TLS 1.3 (RFC 8446) connection layer on top of librktcrypto.
+// Non-blocking, single-threaded friendly: every call returns RKTTLS_WANT_READ /
+// RKTTLS_WANT_WRITE when the socket would block; call again when ready.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+enum { RKTTLS_CLOSED = 0, RKTTLS_OK = 1, RKTTLS_ERROR = -1, RKTTLS_WANT_READ = -2, RKTTLS_WANT_WRITE = -3, RKTTLS_EOF = -4 };
+
+typedef struct rkttls_ctx rkttls_ctx;
+typedef struct rkttls rkttls;
+
+// server: default certificate chain (leaf first) + private key; alpn = comma-separated list in server preference order (or NULL)
+rkttls_ctx *rkttls_ctx_new_server(const char *cert_chain_pem, const char *key_pem, const char *alpn);
+// additional certificate for SNI-based selection (matched against its SAN); 1 ok, 0 error
+int         rkttls_ctx_add_cert(rkttls_ctx *ctx, const char *cert_chain_pem, const char *key_pem);
+// server: the same from memory, PEM bytes that need not be NUL-terminated (the caller reads the files, e.g. so that
+// a Racket security guard and current-directory apply); the key bytes are copied and the copy cleared after parsing
+rkttls_ctx *rkttls_ctx_new_server_pem(const char *chain_pem, size_t chain_len, const char *key_pem, size_t key_len, const char *alpn);
+int         rkttls_ctx_add_cert_pem(rkttls_ctx *ctx, const char *chain_pem, size_t chain_len, const char *key_pem, size_t key_len);
+// alpn (both sides): comma-separated protocol names of 1-255 bytes each (RFC 7301 §3.1); another list, such as
+// "h2,,http/1.1" or a name of 256 bytes, makes the context constructor fail (rkttls_ctx_error)
+// client: ca_bundle_pem = path of a PEM file of trust anchors, or NULL (then add them with rkttls_ctx_add_trust_*;
+// verify=1 without any anchor fails every handshake); alpn = comma-separated list to offer
+rkttls_ctx *rkttls_ctx_new_client(const char *ca_bundle_pem, int verify_peer, const char *alpn);
+// client: trust anchors from memory (INTERFACE-REQUIREMENTS R3), e.g. system roots the caller has loaded.
+// Add them before the first rkttls_new on the context; from then on it is read-only and these return -1.
+// Unparsable certificates (from files or memory) are skipped and counted, also PEM blocks whose base64 does not
+// decode; out of memory sets rkttls_ctx_error.
+// Which certificates a trust anchor accepts: every certificate in the trust store ends a path, whether it is a
+// self-signed root or not (like OpenSSL's X509_V_FLAG_PARTIAL_CHAIN, or Go's Roots pool):
+//  - an anchor that issued the last certificate of the path must be a CA (basicConstraints cA, or a self-issued
+//    X.509 v1 certificate), with keyCertSign in its keyUsage if it has one, and valid at the time of the handshake;
+//  - a certificate the peer sent that is itself in the trust store (pinning a server or intermediate certificate)
+//    ends the path there; it must be valid but need not be a CA, and it does not make its key a certificate issuer.
+// The RFC 5280 checks on the path below the anchor (key usage, EKU, pathLen, name constraints) apply either way.
+int         rkttls_ctx_add_trust_der(rkttls_ctx *ctx, const uint8_t *der, size_t len);  // 1 added | 0 unparsable | -1 refused or out of memory
+long        rkttls_ctx_add_trust_pem(rkttls_ctx *ctx, const char *pem, size_t len);     // certificates added | -1 refused or out of memory
+long        rkttls_ctx_trust_count(const rkttls_ctx *ctx);
+long        rkttls_ctx_trust_skipped(const rkttls_ctx *ctx);
+void        rkttls_ctx_set_tickets(rkttls_ctx *ctx, int enable);     // server: issue session tickets (default on); client: use cached tickets (default on)
+void        rkttls_ctx_set_pq_eager(rkttls_ctx *ctx, int enable);    // client: send the X25519MLKEM768 key share in the first ClientHello (default: only after HRR)
+void        rkttls_ctx_set_alpn_lenient(rkttls_ctx *ctx, int enable); // server: continue without ALPN when the client's list has no protocol in common
+                                                                     //   with ours (default off: fail with no_application_protocol, RFC 7301 §3.2)
+void        rkttls_ctx_free(rkttls_ctx *ctx);
+const char *rkttls_ctx_error(const rkttls_ctx *ctx);   // non-NULL after a failed ctx_new (static string)
+
+// client: with verification on (verify_peer = 1), server_name is required: with NULL the first rkttls_handshake
+// fails with RKTTLS_E_CERT_HOSTNAME before anything is sent, since there would be no name to check the certificate
+// against. server_name is sent as SNI (not when it is an IPv4 or IPv6 literal, RFC 6066 §3), checked against the
+// certificate (a literal against its iPAddress entries, a name against its dNSName entries) and keys the ticket cache
+rkttls *rkttls_new(rkttls_ctx *ctx, int fd, const char *server_name /* client: SNI + hostname check + ticket cache key; NULL ok */);
+void    rkttls_free(rkttls *t);                        // closes nothing; caller owns the fd
+
+int   rkttls_handshake(rkttls *t);                     // OK | WANT_* | ERROR
+long  rkttls_read(rkttls *t, void *buf, size_t n);     // >0 bytes | CLOSED | EOF | WANT_* | ERROR
+                                                       //   CLOSED: the peer sent close_notify (rkttls_peer_close_notify() = 1)
+                                                       //   EOF: the transport ended at a record boundary without close_notify;
+                                                       //        a length-delimited protocol must treat it as a possible truncation
+                                                       //        (RFC 8446 §6.1); inside a record it is ERROR with RKTTLS_E_IO
+// Contract (INTERFACE-REQUIREMENTS C1): no application data leaves before the handshake has completed.
+// rkttls_write fails with RKTTLS_E_STATE until then (the connection stays usable) and there is no 0-RTT,
+// so when a handshake fails, none of the caller's data has been sent.
+long  rkttls_write(rkttls *t, const void *buf, size_t n); // >0 bytes accepted (buffered+flushed as far as possible) | WANT_WRITE | ERROR
+                                                       // sends use MSG_NOSIGNAL where the platform has it: a closed peer gives ERROR, not SIGPIPE
+int   rkttls_flush(rkttls *t);                         // OK when no encrypted output is pending | WANT_WRITE | ERROR
+int   rkttls_shutdown(rkttls *t);                      // queue close_notify and flush; OK | WANT_WRITE | ERROR
+
+int         rkttls_handshake_done(const rkttls *t);
+int         rkttls_resumed(const rkttls *t);           // 1 if the handshake used a PSK (session ticket)
+int         rkttls_hrr(const rkttls *t);               // 1 if a HelloRetryRequest happened
+const char *rkttls_error_string(const rkttls *t);
+const char *rkttls_cipher_name(const rkttls *t);
+const char *rkttls_alpn_selected(const rkttls *t);     // "" if none
+const char *rkttls_group_name(const rkttls *t);
+const char *rkttls_sni(const rkttls *t);               // server: name received (or "")
+uint64_t    rkttls_records_in(const rkttls *t);
+uint64_t    rkttls_records_out(const rkttls *t);
+
+// ---- engine mode: no I/O inside the library (INTERFACE-REQUIREMENTS R1)
+// The caller moves ciphertext between the connection and its transport: rkttls_input() hands over
+// bytes received, rkttls_output() takes bytes to send. rkttls_handshake/read/write/shutdown/flush
+// keep their meaning; RKTTLS_WANT_READ means "more input needed" and is returned only while the
+// output buffer is empty, RKTTLS_WANT_WRITE means "output waiting to be taken". A call that returns
+// data or OK may also have queued output: drain rkttls_output_pending() after every call.
+// No function blocks or calls back; rkttls_input only copies, so each call does bounded work.
+rkttls *rkttls_new_engine(rkttls_ctx *ctx, const char *server_name);
+long    rkttls_input(rkttls *t, const void *buf, size_t n);   // bytes taken, 0..n (at most two records are held) | ERROR
+void    rkttls_input_eof(rkttls *t);                          // the transport reached end of file
+size_t  rkttls_output_pending(const rkttls *t);               // ciphertext bytes waiting
+long    rkttls_output(rkttls *t, void *buf, size_t n);        // bytes copied out (0 when nothing waits)
+
+// ---- errors (INTERFACE-REQUIREMENTS R5): what failed, after a call returned RKTTLS_ERROR. Per connection;
+// the first cause is kept (a following internal_error alert does not replace "out of memory").
+enum {
+    RKTTLS_E_NONE = 0,
+    RKTTLS_E_IO,             // send/recv failed, or the transport ended inside a record or during the handshake
+    RKTTLS_E_PEER_ALERT,     // the peer sent a fatal alert (or close_notify during the handshake): rkttls_alert_received()
+    RKTTLS_E_PROTOCOL,       // the peer broke the protocol; we sent the alert in rkttls_alert_sent()
+    RKTTLS_E_HANDSHAKE,      // no acceptable version, cipher suite, group, signature scheme or key share
+    RKTTLS_E_ALPN,           // no ALPN protocol in common, or the server chose one we did not offer
+    RKTTLS_E_CERT_UNTRUSTED, // no path from the peer's certificate to a trust anchor
+    RKTTLS_E_CERT_EXPIRED,   // the leaf certificate is outside its validity period
+    RKTTLS_E_CERT_HOSTNAME,  // the leaf certificate does not match the server name
+    RKTTLS_E_CERT_USAGE,     // key usage, extended key usage, basic constraints, path length or name constraints
+    RKTTLS_E_CERT_BAD,       // unparsable certificate, empty or oversized list, invalid CertificateVerify signature
+    RKTTLS_E_STATE,          // API misuse such as rkttls_write before the handshake completed; the connection stays usable
+    RKTTLS_E_RANDOM,         // the random generator could not be seeded
+    RKTTLS_E_NOMEM,          // a memory allocation failed
+    RKTTLS_E_INTERNAL        // any other local failure
+};
+#define RKTTLS_E_IS_CERT(c) ((c) >= RKTTLS_E_CERT_UNTRUSTED && (c) <= RKTTLS_E_CERT_BAD)
+int rkttls_error_code(const rkttls *t);        // RKTTLS_E_*; meaningful after RKTTLS_ERROR
+int rkttls_alert_sent(const rkttls *t);        // description of the fatal alert we sent, -1 if none
+int rkttls_alert_received(const rkttls *t);    // description of the last alert received (0 = close_notify), -1 if none
+int rkttls_peer_close_notify(const rkttls *t); // 1 once the peer's close_notify has been received
+
+int rkttls_selftest(void);                             // 1 ok: rktcrypto tls13 KATs + unit checks
+void rkttls_counters(uint64_t out[6]);                 // sends, send_eagain, recvs, recv_eagain, recv_bytes, send_bytes (process-wide, thread-safe)
+#ifdef __cplusplus
+}
+#endif

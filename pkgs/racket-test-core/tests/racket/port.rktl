@@ -554,6 +554,30 @@
     (err/rt-test/once (sync (write-bytes-avail-evt #"hello" stdin-out))
                       exn:fail:filesystem?)))
 
+;; `write-bytes-avail-evt` on a core pipe or fd port that cannot accept
+;; bytes yet: not ready while full, then writes once room appears
+(let-values ([(i o) (make-pipe 1)])
+  (write-byte 65 o)
+  (test #f sync/timeout 0.1 (write-bytes-avail-evt #"x" o))
+  (thread (lambda () (sleep 0.1) (read-byte i)))
+  (test 1 sync (write-bytes-avail-evt #"xy" o))
+  (test #"x" read-bytes 1 i))
+(let ()
+  (define-values (sp stdout-in stdin-out stderr-in)
+    (subprocess #f #f #f (find-exe) "-e" "(sync never-evt)"))
+  (file-stream-buffer-mode stdin-out 'none)
+  (define chunk (make-bytes 4096 65))
+  (let loop ([zeros 0])
+    (define n (or (write-bytes-avail* chunk stdin-out) 0))
+    (cond
+      [(positive? n) (loop 0)]
+      [(< zeros 3) (sleep 0.05) (loop (add1 zeros))]))
+  (test #f sync/timeout 0.1 (write-bytes-avail-evt #"x" stdin-out))
+  (subprocess-kill sp #t)
+  (close-output-port stdin-out)
+  (close-input-port stdout-in)
+  (close-input-port stderr-in))
+
 ;; A part that accumulates bytes as characters in a list,
 ;;  but not in a thread-safe way:
 (define accum-list null)
