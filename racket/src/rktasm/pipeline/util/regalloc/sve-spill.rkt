@@ -67,7 +67,9 @@
   (define imm
     (case (sve-slot-kind slot)
       [(z) (- (+ skip (quotient (+ np 7) 8) (sve-slot-index slot) 1))]
-      [(p) (- (+ (* 8 skip) (sve-slot-index slot) 1))]))
+      [(p) (- (+ (* 8 skip) (sve-slot-index slot) 1))]
+      ;; 可伸缩槽只有 z 与 p (评审 3 S-4: 原先没有 else)
+      [else (error 'sve-access-instruction "可伸缩槽的种类 ~a 不是 z 或 p" (sve-slot-kind slot))]))
   (unless (<= -256 imm)
     (error 'sve-spill "可伸缩溢出槽过多: ~a 槽偏移 ~a 超出 [-256, 255]" (sve-slot-kind slot) imm))
   (ast-ins op #f

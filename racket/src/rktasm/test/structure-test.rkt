@@ -25,8 +25,16 @@
   (define dir (let-values ([(d _n _x) (split-path f)]) d))
   (remove-duplicates
    (for/list ([s (regexp-match* #px"\"([A-Za-z0-9/._-]+\\.rkt)\"" (strip-comments (file->string f)) #:match-select cadr)]
+              ;; 绝对路径另由 "no module requires an absolute path" 报 (评审 3 S-5: 原先 build-path 抛错,
+              ;; 两个检查以 ERROR 结束、不报违规)
+              #:unless (absolute-path? s)
               #:when (file-exists? (build-path dir s)))
      (rel (build-path dir s)))))
+
+;; 文件里 require 的绝对路径 ((file "/...") 一类)
+(define (absolute-requires f)
+  (for/list ([s (regexp-match* #px"\"(/[^\"]+\\.rkt)\"" (strip-comments (file->string f)) #:match-select cadr)])
+    s))
 (define (layer p) (cond [(regexp-match #rx"^[a-z0-9-]+/(util|component)/" p) => cadr] [else #f]))
 
 ;; 去掉字符串字面量以外的注释 (; 到行尾); 字符串里的 ; 不算
@@ -77,14 +85,38 @@
                   (format "~a requires ~a (go through its interface)" (rel f) t))
                 '()))
 
+;; 接口参数按读出的形式认 (define current-X-impl (make-parameter ...)), 换行写的同样查 (评审 3 S-5:
+;; 原先按一行写法的正则找, 换行写的不受检查、没装也不报)
+(define (interface-parameters forms)
+  (for/list ([d (in-list forms)]
+             #:when (match d
+                      [(list 'define (? symbol? name) (list 'make-parameter _ ...))
+                       (regexp-match? #px"^current-.+-impl$" (symbol->string name))]
+                      [_ #f]))
+    (symbol->string (cadr d))))
+
 (test-case "every interface parameter defined in a util is installed by driver/wiring.rkt or driver/wiring-x86.rkt"
   (define wiring (string-append (strip-comments (file->string (build-path ROOT "driver" "wiring.rkt")))
                                 (strip-comments (file->string (build-path ROOT "driver" "wiring-x86.rkt")))))
+  (check-true (> (length (for*/list ([f (in-list (module-files))] #:when (equal? (layer (rel f)) "util")
+                                     [p (in-list (interface-parameters (read-module-body f)))])
+                           p))
+                 10))
   (check-equal? (for*/list ([f (in-list (module-files))] #:when (equal? (layer (rel f)) "util")
-                            [p (in-list (regexp-match* #px"\\(define (current-[A-Za-z0-9-]+-impl) \\(make-parameter #f\\)\\)"
-                                                       (file->string f) #:match-select cadr))]
+                            [p (in-list (interface-parameters (read-module-body f)))]
                             #:unless (regexp-match? (pregexp (string-append "\\(" (regexp-quote p) " ")) wiring))
                   (format "~a (~a) is not installed by driver/wiring.rkt or driver/wiring-x86.rkt" p (rel f)))
+                '()))
+
+(test-case "the interface-parameter check reads forms, not lines"
+  (define (params text) (interface-parameters (read (open-input-string (format "(~a)" text)))))
+  (check-equal? (params "(define current-a-impl (make-parameter #f))") '("current-a-impl"))
+  (check-equal? (params "(define current-b-impl\n  (make-parameter #f))") '("current-b-impl"))
+  (check-equal? (params "(define current-c (make-parameter #f))") '()))
+
+(test-case "no module requires an absolute path"
+  (check-equal? (for*/list ([f (in-list (module-files))] [a (in-list (absolute-requires f))])
+                  (format "~a requires ~a" (rel f) a))
                 '()))
 
 ;; x86 的入口与 AArch64 的组件互不装载 (评审 1 R4-2)
@@ -158,7 +190,46 @@
     "(define (f) (eval 1))"
     "(define (f) (printf \"x\"))"
     "(define (f [out (current-output-port)]) (display 1 out))"
-    "(require racket/runtime-path) (define-runtime-path here \".\")"))
+    "(require racket/runtime-path) (define-runtime-path here \".\")"
+    ;; 评审 3 S-3: 闭包里 set! 的状态、宏引入的可变表、经 let/内部 define 返回 make-hash、给参数赋值、
+    ;; 不带端口的 write-byte/read-byte/port->string/flush-output、文件系统/custodian/future/FFI/输出
+    ;; 处理器、vector-map 一类构造、编译期 IO (评审员的探测 36 条, 原先漏 32 条)
+    "(define next-id! (let ([n 0]) (lambda () (set! n (add1 n)) n)))"
+    "(define get (let ([c #f]) (lambda () (unless c (set! c (list 1))) c)))"
+    "(define (mk) (let ([h (make-hash)]) h)) (define t (mk))"
+    "(define (mk) (define h (make-hash)) h) (define t (mk))"
+    "(define-syntax-rule (define-memo (f x) body) (begin (define tbl (make-hash)) (define (f x) (hash-ref! tbl x (lambda () body))))) (define-memo (sq x) (* x x))"
+    "(define p (make-parameter #f)) (define (f v) (p v))"
+    "(require racket/vector) (define v (vector-map add1 #(1 2)))"
+    "(require racket/vector) (define v (vector-append #(1) #(2)))"
+    "(define s (build-string 3 (lambda (i) #\\a)))"
+    "(define s (string #\\a #\\b))"
+    "(require racket/flonum) (define v (make-flvector 3))"
+    "(define (f) (write-byte 65))"
+    "(define (f) (read-byte))"
+    "(require racket/port) (define (f) (port->string))"
+    "(define (f) (flush-output))"
+    "(require racket/port) (define (f in) (copy-port in (current-output-port)))"
+    "(require (for-syntax racket/base)) (begin-for-syntax (displayln 1))"
+    "(require (for-syntax racket/base)) (define-syntax (m stx) (with-input-from-file \"x\" read) #'1)"
+    "(define (f) (current-directory \"/\"))"
+    "(define (f) (parameterize ([current-output-port (current-output-port)]) (displayln 1)))"
+    "(define (f) (custodian-shutdown-all (current-custodian)))"
+    "(require racket/future) (define (f) (touch (future (lambda () 1))))"
+    "(require ffi/unsafe) (define (f) (ffi-lib #f))"
+    "(define (f) (file-or-directory-type \"x\"))"
+    "(define (f) (resolve-path \"x\"))"
+    "(define (f) (open-input-output-file \"x\"))"
+    "(require racket/file) (define (f) (get-preference 'x))"
+    "(require racket/file) (define (f) (call-with-atomic-output-file \"x\" void))"
+    "(define (f) (current-command-line-arguments (vector)))"
+    "(define (f) ((current-print) 1))"
+    "(define (f e) ((error-display-handler) \"x\" e))"
+    "(define v (vector-immutable 1)) (define w (make-vector 1)) (define (f) (vector-set! w 0 1))"
+    "(define p (make-parameter (make-hash)))"
+    "(require racket/promise) (define t (delay (make-hash)))"
+    "(define c (make-thread-cell 0)) (define (f) (thread-cell-set! c 1))"
+    "(define (f) (current-thread))"))
 (define ALLOWED
   '("(define (f) (make-hash))"
     "(define (g x out) (displayln x out))"
@@ -171,7 +242,15 @@
     "(define (f) (getenv \"HOME\"))"
     "(define (f s) (read-line (open-input-string s)))"
     "(struct p (x) #:transparent) (define q (p 1))"
-    "(define (f x) (case x [(a b c d e f g h i j k l m n o p q) 1] [else 2]))"))
+    "(define (f x) (case x [(a b c d e f g h i j k l m n o p q) 1] [else 2]))"
+    ;; 评审 3 S-3 的误报 (只作 with-output-to-string thunk 的函数、apply 带端口) 与几种允许的写法
+    "(require racket/port) (define (g) (displayln 1)) (define (f) (with-output-to-string g))"
+    "(define s (string-append \"a\" \"b\"))"
+    "(define s (format \"~a\" 1))"
+    "(define (f out) (apply display (list 1 out)))"
+    "(define (f out) (fprintf out \"x\"))"
+    "#| (displayln 1) |# (define x 1)"
+    "(define (f k #:x [x 1]) (list k x)) (define (g) (f 1))"))
 
 (test-case "the util purity check reports the patterns of review 1 R4-3 and review 2 S-3, and allows the others"
   (define dir (make-temporary-directory "structure-probe-~a"))
@@ -205,6 +284,25 @@
                            (component-pure-definitions f)))
                 '()))
 
+;; 评审 3 S-3: 闭包里的计数器、记忆化宏的表、被赋值的参数原先判为纯 ("应移到 util")
+(test-case "the component check judges closure state, memo tables and assigned parameters impure"
+  (define dir (make-temporary-directory "structure-comp-~a"))
+  (define (pure-in body)
+    (define f (build-path dir (format "c~a.rkt" (equal-hash-code body))))
+    (with-output-to-file f #:exists 'truncate (lambda () (printf "#lang racket/base\n~a\n" body)))
+    (component-pure-definitions f))
+  (dynamic-wind
+    void
+    (lambda ()
+      (for ([b (in-list '("(define-syntax-rule (define-memo (f x) body) (begin (define tbl (make-hash)) (define (f x) (hash-ref! tbl x (lambda () body))))) (define-memo (sq x) (* x x))"
+                          "(define next-id! (let ([n 0]) (lambda () (set! n (add1 n)) n)))"
+                          "(define tbl (make-hash)) (define (put! k v) (hash-set! tbl k v)) (define (get k) (hash-ref tbl k #f))"
+                          "(define p (make-parameter #f)) (define (f v) (p v))"))])
+        (check-equal? (pure-in b) '() b))
+      ;; 纯的仍报出
+      (check-equal? (length (pure-in "(define (sq x) (* x x))")) 1))
+    (lambda () (delete-directory/files dir))))
+
 (test-case "the component check reports a pure helper and keeps impure ones"
   (define dir (make-temporary-directory "structure-probe-~a"))
   (define (pure-defs body)
@@ -230,23 +328,55 @@
   (or (kind-name? k) (and (pair? k) (kind-name? (car k)))))
 (define (raising? body)
   (and (pair? body) (pair? (car body)) (memq (caar body) '(error raise raise-argument-error raise-arguments-error))))
+;; 评审 3 S-4: 原先只认键名含 kind、列了至少 2 个种类、带静默 else 的 case。另认: 键名不含 kind 但列了
+;; 只能是寄存器种类的名字 (x w v pn; b h s d q 也是元素大小, z 与 m 是谓词的清零与合并, 单列它们的不算); 只列 1 个种类; cond 里
+;; (memq k '(...))/(eq? k 'x) 的写法; 没有 else 的 case (别的种类落空成 void)
+(define REGISTER-ONLY-KINDS '(x w v pn))
+(define (kind-dispatch? key kinds)
+  (or (kind-key? key) (ormap (lambda (k) (memq k REGISTER-ONLY-KINDS)) kinds)))
+(define (cond-test-kinds test)
+  (match test
+    [(list (or 'memq 'memv 'member) key (list 'quote (? list? ds))) (values key ds)]
+    [(list (or 'eq? 'eqv? 'equal?) key (list 'quote (? symbol? d))) (values key (list d))]
+    [_ (values #f '())]))
 (define (silent-kind-cases forms)
+  (define (report what key kinds clauses)
+    (define has-else (for/or ([c (in-list clauses)]) (eq? (car c) 'else)))
+    (define silent-else (for/or ([c (in-list clauses)]) (and (eq? (car c) 'else) (not (raising? (cdr c))))))
+    (if (and (pair? kinds) (kind-dispatch? key kinds) (< (length kinds) (length REGISTER-KINDS))
+             (or silent-else (not has-else)))
+        (list (format "~a ~s 只列了 ~a, ~a" what key kinds (if has-else "else 兜底" "没有 else")))
+        '()))
   (let walk ([x forms])
     (cond
-      [(and (pair? x) (eq? (car x) 'case) (list? x) (>= (length x) 3) (kind-key? (cadr x)))
+      [(and (pair? x) (eq? (car x) 'case) (list? x) (>= (length x) 3))
        (define clauses (filter pair? (cddr x)))
        (define kinds (remove-duplicates
                       (for*/list ([c (in-list clauses)] #:when (list? (car c)) [d (in-list (car c))] #:when (memq d REGISTER-KINDS)) d)))
-       (define silent-else (for/or ([c (in-list clauses)]) (and (eq? (car c) 'else) (not (raising? (cdr c))))))
-       (append (if (and (>= (length kinds) 2) silent-else (< (length kinds) (length REGISTER-KINDS)))
-                   (list (format "case ~s 只列了 ~a, else 兜底" (cadr x) kinds))
+       (append (report "case" (cadr x) kinds clauses) (append-map walk (cddr x)))]
+      [(and (pair? x) (eq? (car x) 'cond) (list? x))
+       (define clauses (filter pair? (cdr x)))
+       (define-values (key kinds)
+         (for/fold ([key #f] [kinds '()]) ([c (in-list clauses)] #:unless (eq? (car c) 'else))
+           (define-values (k ds) (cond-test-kinds (car c)))
+           (values (or key k) (append kinds (filter (lambda (d) (memq d REGISTER-KINDS)) ds)))))
+       ;; cond 只在每个非 else 子句都按同一个键查种类时算种类表
+       (define all-kind-tests?
+         (for/and ([c (in-list clauses)] #:unless (eq? (car c) 'else))
+           (define-values (k ds) (cond-test-kinds (car c)))
+           (and k (equal? k key) (pair? ds))))
+       (append (if (and key all-kind-tests? (>= (length clauses) 2))
+                   (report "cond" key (remove-duplicates kinds) clauses)
                    '())
-               (append-map walk (cddr x)))]
+               (append-map walk (cdr x)))]
       [(pair? x) (append (walk (car x)) (walk (cdr x)))]
       [else '()])))
 
 (test-case "register-kind case tables list every kind or raise in else"
-  (check-equal? (for*/list ([f (in-list (module-files))] [v (in-list (silent-kind-cases (read-module-body f)))])
+  ;; x86/ 的 b/w/d/q 是 x86 的寄存器视图, 不是 AArch64 的种类
+  (check-equal? (for*/list ([f (in-list (module-files))]
+                            #:unless (regexp-match? #rx"^x86/" (rel f))
+                            [v (in-list (silent-kind-cases (read-module-body f)))])
                   (format "~a: ~a" (rel f) v))
                 '()))
 
@@ -256,7 +386,14 @@
   (check-equal? (length (reported "(define (f r) (case (ast-reg-kind r) [(x w) \"Rn\"] [(v) \"Vn\"] [else \"Rn\"]))")) 1)
   (check-equal? (reported "(define (f kind) (case kind [(x w) 8] [(v q d s h b z p pn) 4] [else 0]))") '())
   (check-equal? (reported "(define (f kind) (case kind [(x w) 8] [(d) 4] [else (error 'f \"bad\")]))") '())
-  (check-equal? (reported "(define (f e) (case e [(b h) 1] [(s d) 4] [else #f]))") '()))
+  (check-equal? (reported "(define (f e) (case e [(b h) 1] [(s d) 4] [else #f]))") '())
+  ;; 评审 3 S-4 的四种写法
+  (check-equal? (length (reported "(define (f k) (case k [(x w) 8] [(v) 16] [else 0]))")) 1)
+  (check-equal? (length (reported "(define (f kind) (case kind [(x) 8] [else 0]))")) 1)
+  (check-equal? (length (reported "(define (f kind) (cond [(memq kind '(x w)) 8] [(eq? kind 'v) 16] [else 0]))")) 1)
+  (check-equal? (length (reported "(define (f kind) (case kind [(x w) 8] [(v q) 16]))")) 1)
+  (check-equal? (reported "(define (f kind) (cond [(memq kind '(x w)) 8] [else (error 'f \"bad\")]))") '())
+  (check-equal? (reported "(define (f k) (cond [(memq k '(x w)) 8] [(zero? k) 1] [else 0]))") '()))
 
 ;; 模块里的 module+ test 要装配组件才能跑, 而模块不许 require driver/wiring.rkt
 ;; (评审 1 R4-1: 原有 6 个跑不起来); 测试放 test/

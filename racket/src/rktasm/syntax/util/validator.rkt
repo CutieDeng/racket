@@ -110,7 +110,9 @@
     (define reason
       (case (ast-reg-kind op)
         [(q) 'q-arrangement]
-        [(x w) 'gpr-element]))
+        [(x w) 'gpr-element]
+        ;; 上面的 memq 只放过 q x w (评审 3 S-4: 原先没有 else, 别的种类落空成 void)
+        [else (error 'find-invalid-reg-element "不该到这里: ~a" (ast-reg-kind op))]))
     (list i op reason)))
 
 (define (suggest-v-form reg)
