@@ -286,17 +286,23 @@
                  e env)
        (generate (multiple-return "") `(begin . ,r) env)
        (runstack-sync! runstack)
-       (out-open "if (~a_count != 1)" vals-id)
-       (return ret runstack #:can-omit? #t
-               (format "scheme_values(~a_count, (Scheme_Object **)~a)" vals-id (runstack-ref runstack vals-id #:values-ok? #t)))
        (cond
-         [(return-can-omit-single? ret)
-          (out-close!)]
+         [(return-can-omit? ret)
+          ;; the result is dropped, so neither branch would emit a
+          ;; statement; an `if` with two empty branches is not C
+          (void)]
          [else
-          (out-close+open "else")
-          (return ret runstack #:can-omit? #t #:can-pre-pop? #t
-                  (runstack-ref runstack vals-id))
-          (out-close!)])
+          (out-open "if (~a_count != 1)" vals-id)
+          (return ret runstack #:can-omit? #t
+                  (format "scheme_values(~a_count, (Scheme_Object **)~a)" vals-id (runstack-ref runstack vals-id #:values-ok? #t)))
+          (cond
+            [(return-can-omit-single? ret)
+             (out-close!)]
+            [else
+             (out-close+open "else")
+             (return ret runstack #:can-omit? #t #:can-pre-pop? #t
+                     (runstack-ref runstack vals-id))
+             (out-close!)])])
        (runstack-pop! runstack)
        (out-close "}")]
       [`(if ,orig-tst ,thn ,els)
@@ -433,7 +439,15 @@
          (out "Scheme_Object *~a;" target))
        (generate (format "~a =" target) rhs env)
        (unless top?
-         (when (ref? ref) (ref-use! ref state))
+         ;; The assignment is a use of the variable after `rhs`, so a
+         ;; reference to the variable inside `rhs` (as when a `letrec`
+         ;; lowered to `set!` binds a self-recursive closure) must not
+         ;; count as its last use, which would clear the variable's
+         ;; slot before the assignment writes through it.  A plain
+         ;; symbol target is registered as an implicit use.
+         (if (ref? ref)
+             (ref-use! ref state)
+             (ref-implicit-use! (unref ref) state))
          (out "SCHEME_UNBOX_VARIABLE_LHS(~a) = ~a;"
               (runstack-ref runstack (unref ref) #:ref (and (ref? ref) ref))
               target)

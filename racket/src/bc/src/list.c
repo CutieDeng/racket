@@ -176,6 +176,7 @@ static Scheme_Object *make_hasheq_placeholder(int argc, Scheme_Object *argv[]);
 static Scheme_Object *make_hasheqv_placeholder(int argc, Scheme_Object *argv[]);
 static Scheme_Object *make_hashalw_placeholder(int argc, Scheme_Object *argv[]);
 static Scheme_Object *table_placeholder_p(int argc, Scheme_Object *argv[]);
+static Scheme_Object *core_intmap_literal_to_intmap(int argc, Scheme_Object *argv[]);
 
 static Scheme_Object *unsafe_cons_list (int argc, Scheme_Object *argv[]);
 static Scheme_Object *unsafe_car (int argc, Scheme_Object *argv[]);
@@ -936,6 +937,11 @@ scheme_init_list (Scheme_Startup_Env *env)
 			     scheme_make_folding_prim(placeholder_p,
 						      "placeholder?",
 						      1, 1, 1),
+			     env);
+  scheme_addto_prim_instance("core-intmap-literal->intmap",
+			     scheme_make_immed_prim(core_intmap_literal_to_intmap,
+						    "core-intmap-literal->intmap",
+						    1, 1),
 			     env);
   scheme_addto_prim_instance("make-hash-placeholder",
 			     scheme_make_prim_w_arity(make_hash_placeholder,
