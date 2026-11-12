@@ -1341,8 +1341,11 @@
 
 ;; 函数里切回代码段: 发出 .section .text 记号, CFG 据此结束 "函数中途的数据段区间"
 ;; (区间里的数据与标号提到函数外; semantic/util/control-flow.rkt; 评审 2 F-2/F-16)
+;; 切回代码段: 当前不在代码段时产生段项。函数外同样要: 模块项按顺序在全部函数之后输出,
+;; 不产生段项时其后的 .inst、标号、数据留在前一个数据段 (评审 3 F-2: 原先只在函数里产生,
+;; .rodata 之后的 .text; .Lstub: .inst … 落进 .rodata, ELF 运行 SIGILL)
 (define (text-switch-marker st source line)
-  (if (and (gnu-state-in-function? st) (not (eq? (gnu-state-section st) 'text)))
+  (if (not (eq? (gnu-state-section st) 'text))
       (list (ast-directive 'section ".text" '() (loc source line)))
       '()))
 

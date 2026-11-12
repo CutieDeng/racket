@@ -182,7 +182,26 @@
        ;; 原先不认识的指示一律静默丢掉 (评审 2 F-16/F-17: .inst、.zero、.cfi_* ...)
        [else (error 'gnu-parser "unsupported directive: .~a" directive)])]))
 
+;; 函数外代码段里的 .p2align 先挂起, 给下一个函数作对齐属性 (.p2align 2; .globl f; f:)。这一行
+;; 产生的是别的 (局部标号 .LK:、数据、指令、段切换) 时就地输出 (评审 3 F-2: 原先一直留给下一个
+;; 函数, .p2align 4; .LK: .word … 的 .LK 丢了 16 字节对齐)
 (define (parse-gnu-line/state line-text source line-number state)
+  (define-values (items state*) (parse-gnu-line/state* line-text source line-number state))
+  (define n (gnu-state-pending-align state*))
+  (cond
+    [(and n
+          (not (gnu-state-in-function? state))
+          (eq? (gnu-state-section state) 'text)
+          (for/or ([it (in-list items)])
+            (or (ast-ins? it)
+                (and (ast-directive? it)
+                     (memq (ast-directive-kind it)
+                           '(label section ascii asciz byte byte2 byte4 byte8 byte16 byte32 raw))))))
+     (values (cons (ast-directive 'align #f (list n) (loc source line-number)) items)
+             (struct-copy gnu-state state* [pending-align #f]))]
+    [else (values items state*)]))
+
+(define (parse-gnu-line/state* line-text source line-number state)
   ;; 尾注释记入侧表（--keep-comments 时 emit 阶段重新附着到指令）
   (let-values ([(_code comment) (split-comment line-text)])
     (when comment

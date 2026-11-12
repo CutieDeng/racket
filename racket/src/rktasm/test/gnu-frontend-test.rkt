@@ -234,6 +234,28 @@ ASM
      (for ([lit (in-list '("\"\\08\"" "\"\\q\"" "\"\\e\"" "\"\\v\""))])
        (check-false (out lit) lit)))
 
+   ;; 评审 3 F-2: 函数外 .rodata 之后切回 .text: 原先不产生段项, 之后的 .Lstub: .inst … 落进 .rodata
+   ;; (ELF 运行 SIGILL); 其前的 .p2align 4 留给下一个函数, .LK 丢了 16 字节对齐
+   (test-case "text after data outside functions"
+     (define dir (make-temporary-file "asmp-text-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o)
+         (display (string-append ".section .rodata\nmsg: .asciz \"hi\"\n.text\n.p2align 2\n.Lstub:\n  .inst 0xd2800540\n  .inst 0xd65f03c0\n"
+                                 ".section .rodata\nm: .byte 1\n.text\n.p2align 4\n.LK:\n  .word 1, 2, 3, 4\n"
+                                 ".p2align 3\n.globl f\n.type f, %function\nf:\n  adr x0, .LK\n  bl .Lstub\n  ret\n")
+                  o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                     (cli:assemble (path->string in) #:output (path->string out)))
+                   0)
+     (define s (file->string out))
+     (check-regexp-match #px"\\.section \\.text\n\\s*\\.p2align 2\n\\.Lstub:\n\\.inst 0xd2800540" s)
+     (check-regexp-match #px"\\.section \\.text\n\\s*\\.p2align 4\n\\.LK:\n" s)
+     (check-regexp-match #px"\\.p2align 3\nf:" s)
+     (check-true (clang-accepts? s) s)
+     (delete-directory/files dir))
+
    ;; 两个汇编器都收、编码相同的另一种写法 (评审 2 V-20): 读进来换成规范写法, 输出按它; 原先
    ;; 校验拒。标号 first 是 SVE 条件别名, 仍按标号 (名字照原文)
    (test-case "GNU spellings with the same encoding are canonicalized"
