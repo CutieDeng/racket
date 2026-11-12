@@ -838,6 +838,22 @@
 
 ;; 中途 (非首个 save!、非结尾 load!) 位置 (bb-val, i) 的保存槽基址: 建帧点之后按 x29 (x29 =
 ;; 保存区底 + 建帧时 sp 的偏移 f, 槽在 [x29, #off - f]); 建帧点之前或没有建帧点时按 sp
+;; 尾声从帧指针复原 sp 到保存区底: 建帧时 sp 在保存区底之下 -f 字节 (.save 与建帧点之间的
+;; sub sp, 含帧记录之上的溢出区, spill-layout.rkt), 复原为 x29 + (-f); 不知道或为 0 时
+;; mov sp, x29 (合并 v9.3-dev 时: 原先一律 mov sp, x29, .save 与 .frame 之间有 sub sp 时
+;; 复原错位)
+(define (sp-from-fp setup)
+  (define f (and setup (frame-setup-info-sp-offset setup)))
+  (define n (if f (- f) 0))
+  (cond
+    [(<= n 0) (list (make-ins 'mov (list sp-reg fp-reg)))]
+    [(<= n 4095) (list (make-ins 'add (list sp-reg fp-reg (make-imm n))))]
+    [else
+     (define lo (bitwise-and n 4095))
+     (append (list (make-ins 'add (list sp-reg fp-reg (make-imm (arithmetic-shift n -12))
+                                        (ast-shift 'lsl #f no-srcloc) (make-imm 12))))
+             (if (zero? lo) '() (list (make-ins 'add (list sp-reg sp-reg (make-imm lo))))))]))
+
 (define (mid-slot-base setup bb-val i ins)
   (define loc (and setup (frame-setup-info-loc setup)))
   (cond
@@ -905,11 +921,11 @@
            (hash-ref load-locs (cons bb-val i) #f))
 
          ;; 变长栈分配 (.alloca) 后 sp 是动态的; 在释放栈的 epilogue load! 前
-         ;; 用 `mov sp, x29` 从帧指针复原 sp, 使后续 sp-relative 复原/后索引
+         ;; 从帧指针复原 sp 到保存区底, 使后续 sp-relative 复原/后索引
          ;; 释放 (ldp x29,x30,[sp],#N) 恢复到进入时的 sp。
          (define result+
            (if (and should-dealloc? alloca?)
-               (pvector-cons-right result (make-ins 'mov (list sp-reg fp-reg)))
+               (for/fold ([r result]) ([i (in-list (sp-from-fp setup))]) (pvector-cons-right r i))
                result))
 
          (parameterize ([current-generated-loc (ast-srcloc ins)]

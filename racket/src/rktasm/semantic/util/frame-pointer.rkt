@@ -29,6 +29,7 @@
          frame-record-pop?
          frame-pointer-mov?
          frame-directive?
+         save-directive?
          fn-entry-frame-pointer?
          fn-frame-pointer-reserved?
          entry-frame-setup-index)

@@ -26,7 +26,8 @@
          racket/intmap
          "../../../parser/util/ast.rkt"
          "../../../semantic/util/control-flow.rkt"
-         (only-in "../../../semantic/util/frame-pointer.rkt" frame-pointer-mov? frame-directive?))
+         (only-in "../../../semantic/util/frame-pointer.rkt" frame-pointer-mov? frame-directive?)
+         (only-in "spill-layout.rkt" sp-delta))
 
 (provide first-save-loc
          epilogue-load-locs
@@ -93,18 +94,9 @@
                  (frame-setup-info (cons (car fs) i) off)]
                 [else (loop rest (add1 i) (and off (sp-step st off)))])])))))
 
-;; 语句对 sp 偏移的影响: 立即数的 sub/add sp, sp 改变; 其他写 sp 的 (addvl、寄存器
-;; 加减、mov sp) 使偏移未知 (#f); 不写 sp 的不变
+;; 语句对 sp 偏移的影响 (spill-layout.rkt sp-delta): 立即数的 sub/add sp, sp (含 #n, lsl #12) 与
+;; 立即数的前/后变址改变; 其他写 sp 的 (addvl、寄存器加减、mov sp) 使偏移未知 (#f); 不写 sp 的
+;; 不变。溢出区在帧记录之上时它的 sub sp 在首个 .save 与建帧点之间, 算进偏移 (合并 v9.3-dev 时)
 (define (sp-step st off)
-  (define (sp? r) (and (ast-reg? r) (eq? (ast-reg-id r) 'sp)))
-  (cond
-    [(not (ast-ins? st)) off]
-    [else
-     (match (cons (ast-ins-mnemonic st) (ast-ins-operands st))
-       [(list 'sub (? sp?) (? sp?) (? ast-imm? n)) (- off (ast-imm-value n))]
-       [(list 'add (? sp?) (? sp?) (? ast-imm? n)) (+ off (ast-imm-value n))]
-       [(list _ (? sp?) _ ...) #f]
-       [_ (if (for/or ([op (in-list (ast-ins-operands st))])
-                (and (ast-mem? op) (sp? (ast-mem-base op)) (memq (ast-mem-index-mode op) '(pre post))))
-              #f
-              off)])]))
+  (define x (sp-delta st))
+  (and off x (+ off x)))

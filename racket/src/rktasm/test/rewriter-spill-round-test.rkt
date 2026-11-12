@@ -34,6 +34,32 @@
       (parse-result-instruction r)))
   (cfg-get-function (build-cfg items) 0))
 
+;; GNU 语法的源码
+(define (gnu-source->first-function source)
+  (define results (parse-string source #:syntax 'gnu #:validate? #t))
+  (when (parse-results-has-errors? results)
+    (error 'gnu-source->first-function "parse errors:\n~a" (format-parse-errors-report results)))
+  (cfg-get-function (build-cfg (for/list ([r (in-list (parse-results-items results))]
+                                          #:when (parse-result-ok? r))
+                                 (parse-result-instruction r)))
+                    0))
+
+;; 建帧前的用户区 [sp, #16] 建帧后按 sp 存取: 溢出区放在帧记录之上 (spill-layout.rkt)
+(define gcc-two-source #<<ASM
+.asmp.function two_gcc abi=aapcs64 export
+two_gcc:
+  stp x29, x30, [sp, #-32]!
+  mov x29, sp
+  str x1, [sp, #16]
+  mov x.a, x0
+  mov x.b, x1
+  add x0, x.a, x.b
+  ldp x29, x30, [sp], #32
+  ret
+.asmp.end_function
+ASM
+  )
+
 (define (spill-round fn . names)
   (rewrite-function fn (alloc-result reg-om-empty
                                      (for/pvector ([n (in-list names)]) (make-virtual-gpr n))
@@ -91,6 +117,17 @@ ASM
      (check-equal? (sp-adjust-total fn2 'add) 32)
      (for ([off (in-list stores)])
        (check-true (<= -32 off -8) (format "offset ~a" off))))
+
+   (test-case "帧记录之上的溢出区: 第二轮预留在第一轮之上, 第一轮的槽不动"
+     (define fn1 (spill-round (gnu-source->first-function gcc-two-source) 'a))
+     (define fn2 (spill-round fn1 'b))
+     ;; 槽从 x29 + 32 (帧记录压栈的 32 字节之上) 起: 第一轮 a 在 32, 第二轮 b 在 48
+     (check-equal? (remove-duplicates (fp-offsets fn1 'str)) '(32))
+     (check-equal? (sort (remove-duplicates (fp-offsets fn2 'str)) <) '(32 48))
+     ;; 两轮的 sub sp 都在帧记录压栈之前, 还回都在弹出之后
+     (define texts (map ast->string (instructions fn2)))
+     (check-equal? (take texts 3) '("(sub sp sp #16)" "(sub sp sp #16)" "(stp x29 x30 (sp #-32 !))") (format "~a" texts))
+     (check-equal? (take-right texts 4) '("(ldp x29 x30 (sp #32) post)" "(add sp sp #16)" "(add sp sp #16)" "(ret)") (format "~a" texts)))
 
    (test-case "第二轮的临时寄存器避开第一轮已占用的 x16"
      (define fn2 (spill-round (spill-round (source->first-function two-operand-source) 'a) 'b))

@@ -22,7 +22,7 @@
   (dynamic-wind void (lambda () (proc dir)) (lambda () (delete-directory/files dir))))
 
 ;; GNU 语法源码 → Apple 汇编文本; 失败时抛出 exn:fail (消息含汇编器的输出)
-(define (assemble-text source)
+(define (assemble-text source #:cfi? [cfi? #f])
   (call-with-temp-dir
    (lambda (dir)
      (define in (build-path dir "in.asm"))
@@ -38,6 +38,7 @@
                                      [input-syntax 'gnu]
                                      [asm-syntax 'apple]
                                      [abi-config abi-config]
+                                     [emit-cfi? cfi?]
                                      [sp-write-policy 'allow]))))
      (unless (zero? code)
        (error 'assemble-text "rc ~a: ~a" code (get-output-string msgs)))
@@ -189,6 +190,36 @@ _wrap:
 
 S
   )
+
+;; 建帧前分配的用户区, 建帧后按 sp 存取 (合并 v9.3-dev 时查出, V1: 溢出区插在建帧点之后,
+;; 建帧后按 sp 算的地址下移溢出区的大小, [sp, #16] 落进溢出区, 本机 2000/2000 错)。溢出区现在
+;; 放在建帧前分配的区域之上 (pipeline/util/regalloc/spill-layout.rkt)
+(define gcc-frame-source
+  (lines ".text" ".asmp.function gcc32 abi=aapcs64 export" "gcc32:"
+         "  stp x29, x30, [sp, #-32]!" "  mov x29, sp" "  str x1, [sp, #16]"
+         (gpr-press-body '() "  ldr x.acc, [sp, #16]")
+         "  ldp x29, x30, [sp], #32" "  ret" ".asmp.end_function"))
+(define save-sub-source
+  (lines ".text" ".asmp.function savesub abi=aapcs64 export" "savesub:"
+         "  .save all" "  sub sp, sp, #16" "  mov x29, sp" "  str x1, [sp, #8]"
+         (gpr-press-body '() "  ldr x.acc, [sp, #8]")
+         "  add sp, sp, #16" "  .restore all" "  ret" ".asmp.end_function"))
+;; 同上加 .alloca: 尾声从 x29 复原 sp 要越过用户区与溢出区 (原先 mov sp, x29)。.alloca 之后 sp
+;; 是动态的, add sp, sp, #16 只为 .save/.restore 之间的静态平衡检查, 由尾声的复原覆盖
+(define save-sub-alloca-source
+  (lines ".text" ".asmp.function salloca abi=aapcs64 export" "salloca:"
+         "  .save all" "  sub sp, sp, #16" "  .frame" "  str x1, [sp, #8]"
+         "  mov x9, #64" "  .alloca x9" "  str x1, [sp]"
+         (gpr-press-body '() "  ldr x.acc, [x29, #8]")
+         "  add sp, sp, #16" "  .restore all" "  ret" ".asmp.end_function"))
+;; 两种位置都错位: 建帧后按 sp 存取建帧前的用户区 (溢出区不能在建帧点之后), 又按 x29 读帧记录
+;; 之上的栈传参数 (溢出区不能在帧记录之上)
+(define stack-arg-source
+  (lines ".text" ".asmp.function sarg abi=aapcs64 export" "sarg:"
+         "  stp x29, x30, [sp, #-32]!" "  mov x29, sp" "  str x1, [sp, #16]" "  ldr x2, [x29, #32]"
+         (gpr-press-body '() "  ldr x.acc, [sp, #16]")
+         "  add x.acc, x.acc, x2"
+         "  ldp x29, x30, [sp], #32" "  ret" ".asmp.end_function"))
 
 ;; 用户在 FP 之下自建本地区 (sub sp), 分别以 FP 相对、SP 相对寻址; 溢出区不得与之重叠
 (define (user-frame-source name store load)
@@ -517,6 +548,33 @@ C
 
    (test-case "溢出区不与用户 SP 相对的本地区重叠"
      (run-native-case (list sp-local-source) (gpr-press-c "sploc" "b")))
+
+   (test-case "建帧前分配的用户区按 sp 存取: 溢出区放在帧记录之上"
+     (run-native-case (list gcc-frame-source) (gpr-press-c "gcc32" "b")))
+
+   (test-case "建帧前分配的用户区按 sp 存取: 溢出区放在 .save 与用户区之间"
+     (run-native-case (list save-sub-source) (gpr-press-c "savesub" "b")))
+
+   (test-case "同上加 .alloca: 尾声从 x29 复原 sp 越过用户区与溢出区"
+     (run-native-case (list save-sub-alloca-source) (gpr-press-c "salloca" "b")))
+
+   (test-case "建帧前的用户区按 sp 存取且按 x29 读栈传参数: 报错"
+     (check-exn #rx"函数 sarg 要溢出, 溢出区无处可放"
+                (lambda () (assemble-text stack-arg-source))))
+
+   ;; 预留在帧记录压栈之前: CFA 偏移先是预留量 S, 压栈后 S + 32, 建帧后按 x29, 弹出帧记录后
+   ;; 回到 sp + S, 还回后 0
+   (test-case "帧记录之上的溢出区: CFA 先算预留量再算压栈"
+     (define asm (assemble-text gcc-frame-source #:cfi? #t))
+     (define ls (map string-trim (string-split asm "\n")))
+     (define s (string->number (cadr (or (for/or ([l (in-list ls)]) (regexp-match #px"^sub sp, sp, #([0-9]+)$" l))
+                                         '(#f "0")))))
+     (check-true (positive? s) asm)
+     (check-equal? (filter (lambda (l) (regexp-match? #rx"^\\.cfi_def_cfa" l)) ls)
+                   (list ".cfi_def_cfa sp, 0" (format ".cfi_def_cfa_offset ~a" s)
+                         (format ".cfi_def_cfa_offset ~a" (+ s 32)) (format ".cfi_def_cfa w29, ~a" (+ s 32))
+                         (format ".cfi_def_cfa sp, ~a" s) ".cfi_def_cfa_offset 0")
+                   asm))
 
    (test-case "帧指针建立之前定义的值不溢出"
      (define asm (assemble-text early-def-source))
