@@ -74,7 +74,7 @@
 (define component-files '("region.c" "remset.c" "parking.c"))
 
 (define driver-functions
-  '("S_set_allocation_region" "S_region_limit"
+  '("S_set_allocation_region" "S_region_limit" "S_region_stats"
     "S_regions_before_collection" "S_regions_after_collection"))
 
 (define driver-call-rx

@@ -70,6 +70,18 @@
           (reverse l)
           (loop)))))
 
+;; For `dump-memory-stats`: a list of (id . #(parent bytes phantom-bytes
+;; limit remembered-cards remembered-objects)), one for each live region
+(define region-stats (foreign-procedure "(cs)region_stats" (unsigned-32) scheme-object))
+(define region-high-water (foreign-procedure "(cs)region_high_water" () unsigned-32))
+(define (memory-region-stats)
+  (let ([n (region-high-water)])
+    (let loop ([r 1])
+      (cond
+        [(>= r n) '()]
+        [(region-stats r) => (lambda (v) (cons (cons r v) (loop (add1 r))))]
+        [else (loop (add1 r))]))))
+
 ;; The region table's flags, for the collect-request handler
 (define regions-over? (foreign-procedure "(cs)regions_over" () boolean))
 (define refresh-regions-over! (foreign-procedure "(cs)refresh_regions_over" () void))

@@ -222,6 +222,7 @@ void S_prim_init(void) {
     Sforeign_symbol("(cs)regions_live", (void *)S_regions_live);
     Sforeign_symbol("(cs)region_high_water", (void *)S_region_high_water);
     Sforeign_symbol("(cs)region_bytes", (void *)S_region_bytes);
+    Sforeign_symbol("(cs)region_stats", (void *)S_region_stats);
     Sforeign_symbol("(cs)set_region_limit", (void *)S_region_limit);
     Sforeign_symbol("(cs)refresh_regions_over", (void *)S_refresh_regions_over);
     Sforeign_symbol("(cs)regions_over", (void *)S_regions_over);

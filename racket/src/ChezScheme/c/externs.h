@@ -124,6 +124,10 @@ extern U32 S_region_capacity(void);
 extern uptr S_region_bytes(U32 r);
 extern IBOOL S_region_add_phantom(U32 r, IGEN g, iptr n);
 extern uptr S_regions_phantom_take(IGEN g, U32 top);
+extern U32 S_region_parent(U32 r);
+extern uptr S_region_segment_bytes(U32 r);
+extern uptr S_region_phantom_bytes(U32 r);
+extern uptr S_region_limit_bytes(U32 r);
 extern void S_regions_set_collecting(IBOOL on);
 extern IBOOL S_regions_collecting(void);
 extern IBOOL S_region_add_segments(U32 r, iptr n);
@@ -182,6 +186,7 @@ extern IBOOL S_parked_area(thread_gc *tgc, IGEN g, ISPC s, U32 *i, ptr *base, pt
 /* region-driver.c (memory regions: the driver) */
 extern void S_set_allocation_region(U32 r);
 extern void S_region_limit(U32 r, uptr bytes);
+extern ptr S_region_stats(U32 r);
 extern void S_regions_before_collection(void);
 extern void S_regions_after_collection(ptr tc);
 

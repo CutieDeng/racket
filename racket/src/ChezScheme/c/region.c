@@ -116,6 +116,14 @@ uptr S_region_bytes(U32 r) {
   return (S_G.regions[r].segments * bytes_per_segment) + S_G.regions[r].phantom_bytes;
 }
 
+/* For reports (see `S_region_stats`): region r's parent, the bytes of the
+   segments and the phantom bytes of r and its subregions, and r's limit
+   in bytes (0 for none); r must be live */
+U32 S_region_parent(U32 r) { return S_G.regions[r].parent; }
+uptr S_region_segment_bytes(U32 r) { return S_G.regions[r].segments * bytes_per_segment; }
+uptr S_region_phantom_bytes(U32 r) { return S_G.regions[r].phantom_bytes; }
+uptr S_region_limit_bytes(U32 r) { return S_G.regions[r].limit_segments * bytes_per_segment; }
+
 /* Counts n phantom bytes (negative when they go away) in generation g
    for region r, and in the totals of r and the regions above it. Like
    `S_region_add_segments`, it flags a region that goes over its limit

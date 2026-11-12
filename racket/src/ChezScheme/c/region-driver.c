@@ -32,6 +32,23 @@ void S_set_allocation_region(U32 r) {
   S_maybe_fire_collector(THREAD_GC(tc));
 }
 
+/* (cs)region_stats, for `dump-memory-stats`: #f when region r is not
+   live, and otherwise a vector of its parent, the bytes of its segments
+   and its phantom bytes (both including its subregions'), its limit in
+   bytes (0 for none), and the cards and objects in its remembered set */
+ptr S_region_stats(U32 r) {
+  ptr v;
+  if ((r == 0) || !S_region_is_live(r)) return Sfalse;
+  v = S_vector(6);
+  INITVECTIT(v, 0) = Sunsigned(S_region_parent(r));
+  INITVECTIT(v, 1) = Sunsigned(S_region_segment_bytes(r));
+  INITVECTIT(v, 2) = Sunsigned(S_region_phantom_bytes(r));
+  INITVECTIT(v, 3) = Sunsigned(S_region_limit_bytes(r));
+  INITVECTIT(v, 4) = Sunsigned(S_region_remset_cards(r));
+  INITVECTIT(v, 5) = Sunsigned(S_region_remset_objects(r));
+  return v;
+}
+
 /* (cs)set_region_limit: a region that is over its new limit requests a
    collection right away */
 void S_region_limit(U32 r, uptr bytes) {

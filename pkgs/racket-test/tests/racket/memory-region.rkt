@@ -539,6 +539,58 @@
   (check "thread ended" (thread-dead? t)))
 
 ;; ----------------------------------------
+;; Reports: `dump-memory-stats` lists the regions, and the GC log names
+;; the region of a region-local collection
+
+(let ()
+  (define collect-region (vm-eval '($primitive $collect-region)))
+  (define allocation-region (vm-eval '(foreign-procedure "(cs)allocation_region" () unsigned-32)))
+  (define c (make-memory-region-custodian))
+  (custodian-limit-memory c (* 1024 MB))
+  (define data (in-thread c (lambda () (allocate-kb 1024))))
+  (define r (call-with-memory-region c allocation-region))
+  ;; `dump-memory-stats` writes to the process's error output, so it runs
+  ;; in another process
+  (define dump
+    (let-values ([(p out in err)
+                  (subprocess #f #f #f (find-system-path 'exec-file)
+                              "-l" "racket/base" "-e"
+                              (string-append
+                               "(define c (make-memory-region-custodian))"
+                               "(custodian-limit-memory c 100000000)"
+                               "(define v (call-with-memory-region c (lambda () (make-vector 100000 0))))"
+                               "(dump-memory-stats)"
+                               "(void (vector-length v))"))])
+      (close-output-port in)
+      (define s (let ([o (open-output-string)])
+                  (let loop ()
+                    (define b (read-bytes 4096 err))
+                    (unless (eof-object? b)
+                      (write-bytes b o)
+                      (loop)))
+                  (get-output-string o)))
+      (close-input-port out)
+      (close-input-port err)
+      (subprocess-wait p)
+      s))
+  (check "dump lists regions" (regexp-match? #rx"Begin Memory Regions" dump))
+  (check "dump lists a region with a limit"
+         (regexp-match? #px"\n [0-9]+ +0 +[0-9,]+ +[0-9,]+ +100,0[0-9,]+ " dump))
+  (check "data intact" (= (length data) 1024))
+  ;; the collection after the shutdown is region-local, through the
+  ;; collect-request handler, which logs it
+  (define receiver (make-log-receiver (current-logger) 'debug 'GC))
+  (custodian-shutdown-all c)
+  (for ([i 10]) (sync/timeout 0.01 never-evt))
+  (check "GC log names the region"
+         (let loop ()
+           (define v (sync/timeout 0 receiver))
+           (cond
+             [(not v) #f]
+             [(regexp-match? (pregexp (format "; region ~a " r)) (vector-ref v 1)) #t]
+             [else (loop)]))))
+
+;; ----------------------------------------
 ;; Feature detection
 
 (check "accounting available" (custodian-memory-accounting-available?))

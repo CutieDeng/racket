@@ -72,11 +72,13 @@
 (define (set-garbage-collect-notify! proc)
   (set! garbage-collect-notify proc))
 
+;; `region-info` is #f, or the region that a region-local collection
+;; collected and its bytes afterward, as a pair
 (define garbage-collect-notify
   (lambda (gen pre-allocated pre-allocated+overhead pre-time re-cpu-time
                post-allocated post-allocated+overhead
                proper-post-time proper-post-cpu-time
-               post-time post-cpu-time)
+               post-time post-cpu-time region-info)
     (void)))
 
 ;; #f or a procedure that accepts a CPSed `compute-size-increments` to be
@@ -270,12 +272,14 @@
                    0]
                   [else req-gen])])
       (run-collect-callbacks car)
-      (let ([maybe-finish-accounting
+      (let* ([collected-region #f]
+             [maybe-finish-accounting
              (cond
                [region
                 ;; Region-local collection, or a minor one if declined
-                (unless (#%$collect-region region)
-                  (collect 0 1 1))
+                (if (#%$collect-region region)
+                    (set! collected-region region)
+                    (collect 0 1 1))
                 #f]
                [(and reachable-size-increments-callback
                      (fx= gen (collect-maximum-generation)))
@@ -360,7 +364,9 @@
           (garbage-collect-notify gen
                                   pre-allocated pre-allocated+overhead pre-time pre-cpu-time
                                   post-allocated post-allocated+overhead post-time post-cpu-time
-                                  (current-inexact-milliseconds) (cpu-time)))
+                                  (current-inexact-milliseconds) (cpu-time)
+                                  (and collected-region
+                                       (cons collected-region (region-bytes collected-region)))))
         (when (and (= req-gen (collect-maximum-generation))
                    (currently-in-engine?))
           ;; This `set-timer` doesn't necessarily penalize the right thread,
@@ -615,7 +621,32 @@
                                                      (apply + (map (get-bytes #f) counts))
                                                      (apply + (map (get-count #t) counts))
                                                      (apply + (map (get-bytes #t) counts))))
-        (#%fprintf (current-error-port) "End RacketCS\n"))
+        (#%fprintf (current-error-port) "End RacketCS\n")
+        ;; Memory regions (see "memory-region.ss"): bytes and phantom
+        ;; bytes include subregions'; a limit of 0 is none
+        (let ([regions (memory-region-stats)])
+          (unless (null? regions)
+            (#%fprintf (current-error-port) "Begin Memory Regions\n")
+            (#%fprintf (current-error-port)
+                       (layout " " 1 "region" 8 "parent" 8
+                               (pad "bytes" size-width) size-width
+                               (pad "phantom" size-width) size-width
+                               (pad "limit" size-width) size-width
+                               (pad "cards" count-width) count-width
+                               (pad "objects" count-width) count-width))
+            (for-each (lambda (e)
+                        (let ([v (cdr e)])
+                          (#%fprintf (current-error-port)
+                                     (layout " " 1
+                                             (number->string (car e)) 8
+                                             (number->string (#%vector-ref v 0)) 8
+                                             (#%vector-ref v 1) size-width
+                                             (#%vector-ref v 2) size-width
+                                             (#%vector-ref v 3) size-width
+                                             (#%vector-ref v 4) count-width
+                                             (#%vector-ref v 5) count-width))))
+                      regions)
+            (#%fprintf (current-error-port) "End Memory Regions\n"))))
       (when backtrace-predicate
         (when (and use-prev? (not prev-stats-objects))
           (set! prev-stats-objects (make-weak-eq-hashtable)))
