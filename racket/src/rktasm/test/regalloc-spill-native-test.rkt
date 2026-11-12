@@ -121,15 +121,18 @@ C
                     #:save [save "all"] #:manual? [manual? #f] #:fp-local? [fp-local? #f]
                     #:frame [frame "mov fp, sp"] #:alloca? [alloca? #f]
                     #:mid-save? [mid-save? #f] #:late-frame? [late-frame? #f] #:fp-computed? [fp-computed? #f]
-                    #:vsave? [vsave? #f])
+                    #:vsave? [vsave? #f] #:frame-record? [frame-record? #f])
   (define (p fmt . a) (string-append (apply format fmt a) "\n"))
   (define out (if fp-computed? "x.oc" "x.o"))
   (string-append
    (p ".asmp.function ~a abi=~a~a" name abi (if export? " export" "")) (p "~a:" name)
-   (if manual?
-       (string-append (p "  stp x29, x30, [sp, #-16]!") (p "  mov x29, sp")
-                      (string-append* (for/list ([i (in-range 19 29 2)]) (p "  stp x~a, x~a, [sp, #-16]!" i (add1 i)))))
-       (string-append (p "  .save ~a" save) (if late-frame? "" (p "  ~a" frame))))
+   (cond
+     [manual?
+      (string-append (p "  stp x29, x30, [sp, #-16]!") (p "  mov x29, sp")
+                     (string-append* (for/list ([i (in-range 19 29 2)]) (p "  stp x~a, x~a, [sp, #-16]!" i (add1 i)))))]
+     ;; 手写帧记录之后再 .save (评审 3 R-3/R-15)
+     [frame-record? (string-append (p "  stp x29, x30, [sp, #-16]!") (p "  mov x29, sp") (p "  .save ~a" save))]
+     [else (string-append (p "  .save ~a" save) (if late-frame? "" (p "  ~a" frame)))])
    (p "  mov x.p, x0") (p "  mov x.o, x1")
    (if late-frame? (p "  ~a" frame) "")
    (if fp-computed?
@@ -166,10 +169,12 @@ C
        (string-append (p "  ldr x.oo, [x29, #-8]") (p "  ldr x.q, [x.oo]") (p "  str x.q, [x.oo]")
                       (p "  add sp, sp, #16"))
        "")
-   (if manual?
-       (string-append (string-append* (for/list ([i (in-range 27 18 -2)]) (p "  ldp x~a, x~a, [sp], #16" i (add1 i))))
-                      (p "  ldp x29, x30, [sp], #16"))
-       (p "  .restore ~a" save))
+   (cond
+     [manual?
+      (string-append (string-append* (for/list ([i (in-range 27 18 -2)]) (p "  ldp x~a, x~a, [sp], #16" i (add1 i))))
+                     (p "  ldp x29, x30, [sp], #16"))]
+     [frame-record? (string-append (p "  .restore ~a" save) (p "  ldp x29, x30, [sp], #16"))]
+     [else (p "  .restore ~a" save)])
    (p "  ret") (p ".asmp.end_function")))
 
 ;; 评审 3 R-7: wideargs 与 omul 的 x19-x30、v8-v15 禁用且要保住 (自己不分配, 对调用方不变)。
@@ -293,6 +298,69 @@ int main(void){ long r = fact(5); printf("fact(5)=%ld\n", r); return r != 120; }
 
 C
   )
+
+;; 评审 3 R-5: .save all 之前 9 条语句 (入口建帧原先要求 .save 在入口块前 8 条、mov fp, sp 在前
+;; 16 条), x29 分给了虚拟寄存器, .alloca 的尾声 mov sp, x29 读到它的值 (exit 138)
+(define (late-save-source)
+  (define (p fmt . a) (string-append (apply format fmt a) "\n"))
+  (string-append
+   (p ".asmp.function gf abi=aapcs64 export") (p "gf:")
+   (string-append* (for/list ([i 9]) (p "  add x.c~a, x0, #~a" i i)))
+   (p "  .save all") (p "  mov fp, sp") (p "  mov x.p, x0") (p "  mov x.o, x1")
+   (p "  mov x9, #64") (p "  .alloca x9") (p "  str x.o, [sp]")
+   (string-append* (for/list ([i (in-range 0 20 2)]) (p "  ldp x.a~a, x.a~a, [x.p, #~a]" i (add1 i) (* 8 i))))
+   (string-append* (for/list ([i 9]) (p "  add x.a0, x.a0, x.c~a" i)))
+   (p "  mov x.k, #3") (p "loop:")
+   (string-append*
+    (for/list ([i 20])
+      (string-append (p "  madd x.t, x.a~a, x.a~a, x.a~a" (modulo (+ i 1) 20) (modulo (+ i 2) 20) (modulo (+ i 3) 20))
+                     (p "  add x.a~a, x.a~a, x.t, lsl #1" i i))))
+   (p "  subs x.k, x.k, #1") (p "  b.ne loop") (p "  ldr x.o2, [sp]")
+   (string-append* (for/list ([i (in-range 0 20 2)]) (p "  stp x.a~a, x.a~a, [x.o2, #~a]" i (add1 i) (* 8 i))))
+   (p "  .restore all") (p "  ret") (p ".asmp.end_function")))
+
+(define late-save-harness #<<C
+#include <stdint.h>
+#include <stdio.h>
+#define N 20
+void gf(const uint64_t *in, uint64_t *out);
+int main(void){
+  uint64_t in[N], out[N], a[N]; uint64_t s=0x9e3779b97f4a7c15ULL; long bad=0;
+  for(int t=0;t<2000;t++){
+    for(int i=0;i<N;i++){ s^=s<<13; s^=s>>7; s^=s<<17; in[i]=s; a[i]=s; }
+    for(int i=0;i<9;i++) a[0] += (uint64_t)in + i;
+    for(int k=0;k<3;k++) for(int i=0;i<N;i++){ uint64_t tt = a[(i+1)%N]*a[(i+2)%N] + a[(i+3)%N]; a[i] += tt<<1; }
+    gf(in,out);
+    for(int i=0;i<N;i++) if(out[i]!=a[i]) bad++;
+  }
+  printf("bad=%ld/%d\n",bad,2000*N); return bad!=0;
+}
+
+C
+  )
+
+;; 评审 3 R-3/R-15: gf 经 callk 调用, callk 调用前把 x19-x28 设成定值, 返回后查 (gpr-harness 不查)
+(define (keep-callee-harness n)
+  (define (asm-line str) (string-append " " str "\\n"))
+  (define body
+    (string-append*
+     (append
+      (list (asm-line "stp x29, x30, [sp, #-96]!") (asm-line "mov x29, sp"))
+      (for/list ([i (in-range 19 29 2)]) (asm-line (format "stp x~a, x~a, [sp, #~a]" i (add1 i) (+ 16 (* 8 (- i 19))))))
+      (for/list ([i (in-range 19 29)]) (asm-line (format "movz x~a, #~a" i (+ #x1900 i))))
+      (list (asm-line "bl _gf") (asm-line "mov x0, #0"))
+      (for/list ([i (in-range 19 29)])
+        (string-append (asm-line (format "movz x9, #~a" (+ #x1900 i))) (asm-line (format "cmp x~a, x9" i))
+                       (asm-line "cinc x0, x0, ne")))
+      (for/list ([i (in-range 19 29 2)]) (asm-line (format "ldp x~a, x~a, [sp, #~a]" i (add1 i) (+ 16 (* 8 (- i 19))))))
+      (list (asm-line "ldp x29, x30, [sp], #96") (asm-line "ret")))))
+  (define wrapper-c
+    (string-append "__attribute__((naked)) uint64_t callk(const uint64_t *in, uint64_t *out, uint64_t x2) {\n  __asm__ volatile(\""
+                   body "\");\n}\n"))
+  (string-replace
+   (string-replace (gpr-harness n) "int main(void){" (string-append wrapper-c "int main(void){"))
+   "    gf(in,out,5);\n"
+   "    if(callk(in,out,5)){ if(bad<3) fprintf(stderr,\"x19-x28 changed\\n\"); bad++; }\n"))
 
 ;; aapcs64 包装: 被包的函数 (另一个 ABI) 可以改 x19-x28, 包装按 save 保存
 (define (wrapper callee save)
@@ -866,6 +934,13 @@ C
     (list "中途的 .save/.restore, 建帧前 sub sp 1024" (mid-save-far-source 1 1024) mid-save-far-harness)
     (list "函数内的分支表 (br 的后继)" jump-table-source jump-table-harness)
     (list "普通标号写法的函数递归调用自己" self-call-source self-call-harness)
+    (list ".save all 之前 9 条语句, .alloca" (late-save-source) late-save-harness)
+    ;; 评审 3 R-3: 手写帧记录之后 .save all, 溢出区原先在 .restore all 之前还回, 恢复错位
+    (list "手写帧记录之后 .save all, 溢出 n=26" (gpr-source 26 #:frame-record? #t) (keep-callee-harness 26))
+    ;; 评审 3 R-15: 手写帧记录之后显式列出 x19-x28, 原先要求把 x29、x30 也列上
+    (list "手写帧记录之后显式 .save x19-x28, 溢出 n=26"
+          (gpr-source 26 #:frame-record? #t #:save "x19, x20, x21, x22, x23, x24, x25, x26, x27, x28")
+          (keep-callee-harness 26))
     ;; 评审 3 R-8: 契约保 x16/x17 时溢出禁用它们并移出有效 ABI 的 preserved, .save all 原先
     ;; 不存, 溢出代码照写
     (list "契约保 x16/x17 的 GPR 溢出 n=32 (p16)" (gpr-source 32 #:abi "p16") (keep16-harness 32))

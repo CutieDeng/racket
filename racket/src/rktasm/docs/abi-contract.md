@@ -39,7 +39,7 @@ omul/omul2/osqr 的 x0（输出指针）、oadd/osubp/oun 的 x3–x7（前向�
 - **要保住哪些**：按函数声明的契约的 `preserved`，含 `banned` 的（`pipeline/util/regalloc/callee-saved.rkt`）。`banned` 只是本函数不分配，手写指令、被调方、溢出代码照样会写。`.save all` 收集、显式列表检查、活跃分析里 `.save/.restore all` 的读写都用这一个集合。原先三处三种算法（评审 3 R-7、R-16(a)）：`.save all` 按分配用的有效 ABI 的可分配 ∩ `preserved`，显式列表按契约的 `preserved`，活跃分析按契约的可分配 ∩ `preserved`。wideargs 的 x19–x30、omul 一类的 v8–v15 禁用且要保住：`.save all` 的函数调用 naked 被调方、或手写 `movi v8` 时不存，返回后调用方的值已变；显式列表却要求列出它们。
 - `.save all` 收集本函数直接出现或分到的 callee-saved 寄存器，加上调用会改写的。直接出现的物理寄存器由 `physical-regs.rkt` 收集：进寄存器列表、内存操作数、form，认 z（R-7：`ld1 {v8.2d, v9.2d}`、`ldr z8` 写的 v8–v15 原先漏存）。被调方保存宽度比本函数窄时，按本函数的宽度算。FPR 按本函数契约的 `saved-width` 存：`vl`（保整个 z）的存 z（按 VL 的槽），其余存 q；谓词按契约的 `preserved` 收（AAPCS64 没有）。原先一律存 q、谓词只在 save-load 配置开了 SVE 时收（流水线不开），保整个 z 与 p4–p15 的契约下 `.save all` 存 q9、不存 p5（S-7）。
 - **溢出代码写的寄存器**：GPR 溢出临时寄存器 x16/x17（也作越界槽与可伸缩区的地址寄存器）、FPR 与谓词临时寄存器、GPR 溢出的 NEON 落脚都在分配之后写入。有 `.save all` 时它存本函数写的契约寄存器，含溢出代码写的，所以临时寄存器与落脚可以取契约要保住的；没有 `.save all` 时不取（R-14：原先一律不取，keephi 一类保住 v16–v31 的契约下 `.save all` 加 FPR 溢出报没有临时寄存器）。x16/x17 是固定的：契约要保住它们、溢出代码写了、用户代码没写、`.save all` 与显式列表都不存时报错（R-8：原先溢出把 x16/x17 禁用并移出有效 ABI 的 `preserved`，`.save all` 不存，调用方的 x16/x17 被改）。
-- **显式 `.save` 列表**：要覆盖本函数改写的 callee-saved 寄存器，否则报错（U-4，用户定）。这里的"改写"指指令定义（含 BL 隐式写的 x30）、调用改写的（与 `.save all` 同一个集合，FPR 按本函数契约的 `saved-width`：契约保 128 位、被调方只保 64 位时 v8–v15 也算，S-7）、`.frame` 写的 x29；只读的不算（透传的上下文寄存器）。三类都查（原先不查谓词）；契约保整个 z 时，列表里的 FPR 要写成 z 才算（v/q/d 只存 q）。原先有任意 `.save` 就按完整 ABI 分配，列表外的 x19、d8–d15 被改写而不保存。按函数声明的契约查，不按分配用的有效 ABI：有效 ABI 在 x29 作帧指针时把它禁用并移出 `preserved`，原先 `.save x19` + `.frame` 改写调用方的 x29 而不报（R-16）。
+- **显式 `.save` 列表**：要覆盖本函数改写的 callee-saved 寄存器，否则报错（U-4，用户定）。这里的"改写"指指令定义（含 BL 隐式写的 x30）、调用改写的（与 `.save all` 同一个集合，FPR 按本函数契约的 `saved-width`：契约保 128 位、被调方只保 64 位时 v8–v15 也算，S-7）、`.frame` 写的 x29；只读的不算（透传的上下文寄存器）。三类都查（原先不查谓词）；契约保整个 z 时，列表里的 FPR 要写成 z 才算（v/q/d 只存 q）。原先有任意 `.save` 就按完整 ABI 分配，列表外的 x19、d8–d15 被改写而不保存。按函数声明的契约查，不按分配用的有效 ABI：有效 ABI 在 x29 作帧指针时把它禁用并移出 `preserved`，原先 `.save x19` + `.frame` 改写调用方的 x29 而不报（R-16）。函数自己压帧记录（`stp x29, x30, [sp, #-N]!`）时 x29、x30 由它保存与恢复，不算漏列（评审 3 R-15：原先要求把它们也列进 `.save`，列了就存两次）。
 
 ## 4. 单一来源
 
@@ -50,7 +50,7 @@ omul/omul2/osqr 的 x0（输出指针）、oadd/osubp/oun 的 x3–x7（前向�
 | 按 ABI 声明的被调方改写集（ABI 推断） | 另算"去掉 banned 与 preserved"，banned 当成不写 | `abi-unpreserved`（S-7） |
 | 指令里的物理寄存器 | rewriter 的种类表只看顶层；save-load 不进列表 | `physical-regs.rkt` |
 | 跨调用可用颜色 | 单个着色一份，组着色不看 | `call-safe-colors` |
-| 建帧判定 | 干涉、重写、内联三份 | `semantic/util/frame-pointer.rkt` |
+| 建帧判定 | 干涉、重写、内联三份 | `semantic/util/frame-pointer.rkt`（评审 3 R-5：入口建帧原先要求 `.save` 在入口块前 8 条、`mov fp, sp` 在前 16 条，保留 x29 只另认 `.frame`；现在入口块里建帧点之前有保存即可，任何位置建帧都保留 x29） |
 | 本函数要保住的寄存器、`.save` 列表 | `.save all`、显式列表、活跃分析三种算法；临时寄存器池另判 | `callee-saved.rkt`（评审 3 R-16(a)） |
 
 ## 5. 验证
@@ -95,7 +95,7 @@ omul/omul2/osqr 的 x0（输出指针）、oadd/osubp/oun 的 x3–x7（前向�
 
 ## 7. 溢出区与帧边界（R-9/R-11/R-12）
 
-溢出槽按 x29 寻址，溢出区在建帧点（`mov fp, sp` 或 `.frame`）之后预留（`sub sp, sp, #S`，可伸缩部分 `addvl`），在结尾 `.restore` 之前还回。
+溢出槽按 x29 寻址，溢出区在建帧点（`mov fp, sp` 或 `.frame`）之后预留（`sub sp, sp, #S`，可伸缩部分 `addvl`）。首个 `.save` 在建帧点之前时（`.save all; mov fp, sp`）保存区在溢出区之上，在结尾 `.restore` 之前还回；建帧点在首个 `.save` 之前时（手写帧记录 `stp x29, x30, [sp, #-16]!; mov x29, sp` 之后 `.save`）溢出区在保存区之上，在结尾 `.restore` 之后还回（评审 3 R-3：原先一律在 `.restore` 之前还回，`.restore` 的 `[sp, #off]` 错位 32 字节，读回的 x19–x28 是溢出槽里的值，200/200 错）。
 
 - **建帧点之前**（R-11，`frame-split.rkt`）：原先建帧点之前的值也可以溢出，溢出代码按调用方的 x29 寻址，写进调用方的帧（`.save all; mov x.p, x0; mov x.o, x1; mov fp, sp` 段错误）。现在与拆帧对称：跨过建帧点的值在建帧点之后复制一份，之后改用副本；建帧点之前出现的值不能溢出，寄存器不够时报错。入口块是跳转目标时不分割。
 - **中途的 `.save`/`.restore`**（R-9，`save-points.rkt`）：结尾 `load!`（每个出口块里最后一个）由一个函数判定，save-load 释放保存区、重写器还回溢出区共用。原先重写器在每个 `load!` 前都还回溢出区，中途的 `.restore` 也还，sp 多还一次；中途的保存按 `[sp, #off]` 存取，而 sp 已在溢出区之下，存进了溢出区。现在中途的 `.save`/`.restore` 在建帧点之后按 `[x29, #off − f]` 存取（f 为建帧时 sp 相对保存区底的偏移，首个 `.save` 与建帧点在同一块、其间只有立即数的 `sub/add sp` 时才知道，否则报错）；建帧点之前、没有建帧点时仍按 sp。建帧前用户 `sub sp` 大时 `off − f` 超出 stp/ldp 的范围（x 为 [−512, 504]），拆成两条 str/ldr（无符号偏移至多 4095 个槽宽，或 [−256, 255]）；单条也超出时报错（评审 3 R-9：原先照写 `stp x2, x3, [x29, #1040]`，两个汇编器都拒）。

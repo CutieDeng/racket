@@ -37,7 +37,7 @@
          "spill-config.rkt"
          (only-in "sve-spill.rkt" sve-adjust-instructions)
          "save-points.rkt"
-         (only-in "../../../semantic/util/frame-pointer.rkt" fp-reg?)
+         (only-in "../../../semantic/util/frame-pointer.rkt" fp-reg? frame-record-push?)
          racket/intbits
          racket/omap
          racket/pvector
@@ -766,8 +766,16 @@
     [else
      ;; 契约保整个 z (saved-width vl) 时, 列表里的 FPR 要写 z 才存整个 z (v/q/d 存 q)
      (define z-save? (eq? (fpr-save-class abi) 'sve-z))
+     ;; 手写帧记录 (stp x29, x30, [sp, #-N]! ... ldp x29, x30, [sp], #N): x29、x30 由它保存与恢复,
+     ;; 之间的 mov x29, sp 与弹栈的写不算漏存 (评审 3 R-15: 原先要求把 x29、x30 也列进 .save, 列了
+     ;; 就存两次)
+     (define frame-record?
+       (for*/or ([kv (in-intmap-pairs (asm-function-blocks fn))]
+                 [ins (in-pvector (basic-block-instructions (cdr kv)))])
+         (frame-record-push? ins)))
      (define listed
-       (for*/fold ([h (hash)]) ([regs (in-list saves)] [r (in-list regs)] #:when (ast-reg? r))
+       (for*/fold ([h (if frame-record? (hash (cons 'gpr 29) #t (cons 'gpr 30) #t) (hash))])
+                  ([regs (in-list saves)] [r (in-list regs)] #:when (ast-reg? r))
          (define id (ast-reg-id r))
          (define n (cond [(exact-integer? id) id] [(eq? id 'fp) 29] [(eq? id 'lr) 30] [else #f]))
          (define file (register-kind-file (ast-reg-kind r)))

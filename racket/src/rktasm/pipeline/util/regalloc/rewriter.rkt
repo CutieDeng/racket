@@ -328,6 +328,17 @@
   ;; load! 前都还, 中途的 .restore 也还, sp 多还一次)
   (define epilogue-locs (epilogue-load-locs fn))
   (define release-at-frame-pop? (not has-load!?))
+  ;; 溢出区预留在建帧点之后。首个 .save 在建帧点之前 (.save all; mov fp, sp) 时保存区在溢出区之上,
+  ;; 先还溢出区再恢复; 建帧点在首个 .save 之前 (手写帧记录 stp x29, x30 ...; mov x29, sp 之后
+  ;; .save) 时溢出区在保存区之上, 恢复完再还 (评审 3 R-3: 原先一律先还, .restore 的 [sp, #off]
+  ;; 错位, 读回的 x19-x28 是溢出槽里的值)
+  (define release-after-load?
+    (let* ([entry (fn-entry-block fn)]
+           [setup-k (entry-frame-setup-index fn)]
+           [first-save (and entry (for/first ([ins (in-pvector (basic-block-instructions entry))] [k (in-naturals)]
+                                              #:when (save-directive? ins))
+                                    k))])
+      (and setup-k (or (not first-save) (> first-save setup-k)))))
   (when (and (eq? spill-strategy 'fp-stack) frame-reserve?
              (not has-load!?)
              (not (fn-has-stmt? fn frame-record-pop?))
@@ -362,7 +373,8 @@
                                                                  (entry-frame-setup-index fn))
                                         #:fp-spill-stack-size spill-stack-size
                                         #:sve-units sve-units*
-                                        #:epilogue-load? (lambda (k) (hash-ref epilogue-locs (cons bb-key k) #f))))
+                                        #:epilogue-load? (lambda (k) (hash-ref epilogue-locs (cons bb-key k) #f))
+                                        #:release-after-load? release-after-load?))
       (intmap-set blocks bb-key new-block)))
 
   (define rewritten (struct-copy asm-function fn [blocks new-blocks]))
@@ -558,6 +570,9 @@
     (set! neon-idx (add1 neon-idx))
     (reg-om-set m reg neon-reg)))
 
+(define (save-directive? ins)
+  (and (ast-directive? ins) (eq? (ast-directive-kind ins) 'save!)))
+
 (define (load-directive? ins)
   (and (ast-directive? ins)
        (eq? (ast-directive-kind ins) 'load!)))
@@ -626,7 +641,8 @@
                         #:frame-setup-index [setup-k #f]
                         #:fp-spill-stack-size [fp-spill-stack-size 0]
                         #:sve-units [sve-units 0]
-                        #:epilogue-load? [epilogue-load? (lambda (k) #t)])
+                        #:epilogue-load? [epilogue-load? (lambda (k) #t)]
+                        #:release-after-load? [release-after-load? #f])
   ;; 预留: sub sp, sp, #S 之后 addvl sp, sp, #-K; 还回反序
   (define reserve? (or (> fp-spill-stack-size 0) (> sve-units 0)))
   (define (reserve-instructions loc)
@@ -690,7 +706,9 @@
               (eq? spill-strategy 'fp-stack)
               reserve?
               (not manual-sp-teardown?))
-         (values (pvector-cons-right (append-all result (release-instructions (ast-srcloc ins))) ins)
+         (values (if release-after-load?
+                     (append-all (pvector-cons-right result ins) (release-instructions (ast-srcloc ins)))
+                     (pvector-cons-right (append-all result (release-instructions (ast-srcloc ins))) ins))
                  '())]
         [else
          (values (pvector-cons-right result ins) '())])))
