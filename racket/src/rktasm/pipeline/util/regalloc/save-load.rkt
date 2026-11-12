@@ -1000,7 +1000,7 @@
        (ast-imm? (ast-mem-offset mem))
        (= (ast-imm-value (ast-mem-offset mem)) 0)))
 
-;; stp pre-index 立即数可编码性检查
+;; stp/ldp 立即数可编码性检查 (前变址、后变址与带符号偏移同一范围)
 ;; x 寄存器对:  imm ∈ [-512, 504], 步长 8
 ;; q 寄存器对:  imm ∈ [-1024, 1008], 步长 16
 (define (stp-pre-index-imm-encodable? reg-kind imm)
@@ -1031,6 +1031,32 @@
               (loop (add1 i) n))]
          [_ (loop (add1 i) n)])])))
 
+;; 存取保存槽的指令 (op: 'str | 'ldr): 两个寄存器 (槽相邻, 低地址在前) 用 stp/ldp; 最终偏移
+;; (槽偏移 + 基址偏差, make-sp-mem) 超出 stp/ldp 的范围时拆成两条 str/ldr。单条的偏移要在
+;; str/ldr 的无符号偏移 (按槽宽对齐, 至多 4095 个槽宽) 或 stur/ldur 的 [-256, 255] 之内, 否则
+;; 报错。中途的 .save/.restore 按 x29 寻址, 建帧前用户 sub sp 大时偏移大 (评审 3 R-9: 原先照写
+;; stp x2, x3, [x29, #1040], 两个汇编器都拒)
+(define (slot-access-instructions op kind regs off)
+  (define size (if (eq? kind 'q) 16 8))
+  (define (final-offset o) (ast-imm-value (ast-mem-offset (make-sp-mem o))))
+  (define (single r o)
+    (define imm (final-offset o))
+    (unless (or (<= -256 imm 255)
+                (and (<= 0 imm (* 4095 size)) (zero? (modulo imm size))))
+      (error 'save-load "~a: .save/.restore 的槽在 [~a, #~a], 超出 ~a 的偏移范围"
+             (format-srcloc (current-generated-loc))
+             (if (is-sp-reg? (car (current-slot-base))) "sp" "x29") imm op))
+    (make-ins op (list r (make-sp-mem o))))
+  (match regs
+    [(list r1 r2)
+     (if (stp-pre-index-imm-encodable? kind (final-offset off))
+         (list (make-ins (if (eq? op 'str) 'stp 'ldp) (list r1 r2 (make-sp-mem off))))
+         (list (single r1 off) (single r2 (+ off size))))]
+    [(list r) (list (single r off))]))
+
+(define (pvector-append-list pv lst)
+  (for/fold ([r pv]) ([i (in-list lst)]) (pvector-cons-right r i)))
+
 ;; 生成成对存储指令
 (define (generate-store-pairs result keys slot-table kind use-paired?)
   ;; 按偏移排序
@@ -1053,20 +1079,14 @@
        (define reg2 (make-phys-reg kind (reg-key-num k2)))
        (if (= off2 (+ off1 slot-size))
            ;; 连续，可以用 stp
-           (loop rest
-                 (pvector-cons-right res
-                   (make-ins 'stp (list reg1 reg2 (make-sp-mem off1)))))
+           (loop rest (pvector-append-list res (slot-access-instructions 'str kind (list reg1 reg2) off1)))
            ;; 不连续，单独存储 k1
-           (loop (cons k2 rest)
-                 (pvector-cons-right res
-                   (make-ins 'str (list reg1 (make-sp-mem off1))))))]
+           (loop (cons k2 rest) (pvector-append-list res (slot-access-instructions 'str kind (list reg1) off1))))]
       [(cons k rest)
        (define slot (regkey-om-ref slot-table k #f))
        (define off (slot-info-offset slot))
        (define reg (make-phys-reg kind (reg-key-num k)))
-       (loop rest
-             (pvector-cons-right res
-               (make-ins 'str (list reg (make-sp-mem off)))))])))
+       (loop rest (pvector-append-list res (slot-access-instructions 'str kind (list reg) off)))])))
 
 ;; 生成 SVE 存储
 (define (generate-sve-stores result keys slot-table kind)
@@ -1199,12 +1219,10 @@
         [(list 'ldp k1 k2 off)
          (define reg1 (make-phys-reg kind (reg-key-num k1)))
          (define reg2 (make-phys-reg kind (reg-key-num k2)))
-         (pvector-cons-right res
-           (make-ins 'ldp (list reg1 reg2 (make-sp-mem off))))]
+         (pvector-append-list res (slot-access-instructions 'ldr kind (list reg1 reg2) off))]
         [(list 'ldr k off)
          (define reg (make-phys-reg kind (reg-key-num k)))
-         (pvector-cons-right res
-           (make-ins 'ldr (list reg (make-sp-mem off))))])))
+         (pvector-append-list res (slot-access-instructions 'ldr kind (list reg) off))])))
 
   ;; 最后生成 post-index ldp（如果有）
   (match post-index-pair

@@ -245,6 +245,28 @@ C
    "    vf(in,out);\n"
    "    if(keepv(in,out)){ if(bad<3) fprintf(stderr,\"d16-d31 changed\\n\"); bad++; }\n"))
 
+;; 评审 3 R-9: 建帧前用户 sub sp 大, 中途的 .save x2, x3 按 [x29, #off - f] 存取, 偏移超出
+;; stp/ldp 的范围 (原先照写 stp x2, x3, [x29, #1040], 汇编器拒)。k 条 sub sp, sp, #step
+(define (mid-save-far-source k step)
+  (define (p fmt . a) (string-append (apply format fmt a) "\n"))
+  (string-append
+   (p ".asmp.function mf abi=aapcs64 export") (p "mf:") (p "  .save all")
+   (string-append* (for/list ([_ k]) (p "  sub sp, sp, #~a" step)))
+   (p "  mov fp, sp") (p "  mov x.p, x0")
+   (p "  .save x2, x3") (p "  mov x2, #5") (p "  mov x3, #6") (p "  add x.s, x2, x3") (p "  .restore x2, x3")
+   (p "  add x.s, x.s, x2") (p "  add x.s, x.s, x3") (p "  str x.s, [x.p]")
+   (string-append* (for/list ([_ k]) (p "  add sp, sp, #~a" step)))
+   (p "  .restore all") (p "  ret") (p ".asmp.end_function")))
+
+(define mid-save-far-harness #<<C
+#include <stdint.h>
+#include <stdio.h>
+void mf(uint64_t *p, uint64_t x1, uint64_t x2, uint64_t x3);
+int main(void){ uint64_t r = 0; mf(&r, 0, 100, 1000); printf("r=%llu\n", (unsigned long long)r); return r != 1111; }
+
+C
+  )
+
 ;; aapcs64 包装: 被包的函数 (另一个 ABI) 可以改 x19-x28, 包装按 save 保存
 (define (wrapper callee save)
   (format ".asmp.function gf abi=aapcs64 export\ngf:\n  .save ~a\n  mov fp, sp\n  bl ~a\n  .restore ~a\n  ret\n.asmp.end_function\n"
@@ -814,6 +836,7 @@ C
     (list "重物化: 装载之后 str 同一地址" (remat-dep-source 'store) remat-dep-harness)
     (list "重物化: 被调方写同一地址" (remat-dep-source 'callee) remat-dep-harness)
     (list "禁用且要保住的寄存器由 .save all 存 (wideargs、omul)" banned-kept-source banned-kept-harness)
+    (list "中途的 .save/.restore, 建帧前 sub sp 1024" (mid-save-far-source 1 1024) mid-save-far-harness)
     ;; 评审 3 R-8: 契约保 x16/x17 时溢出禁用它们并移出有效 ABI 的 preserved, .save all 原先
     ;; 不存, 溢出代码照写
     (list "契约保 x16/x17 的 GPR 溢出 n=32 (p16)" (gpr-source 32 #:abi "p16") (keep16-harness 32))
@@ -962,6 +985,18 @@ C
         (check-regexp-match #rx"溢出代码用 x16, x17 作临时寄存器, 契约要保住它们"
                             (err (gpr-source 32 #:abi "p16" #:save all-callee-saved)))
         (check-equal? (err (gpr-source 32 #:abi "p16" #:save (string-append all-callee-saved ", x16, x17"))) ""))))
+
+   ;; 评审 3 R-9: 中途的 .save 的槽连单条 str 的偏移范围也超出时报错 (原先照写, 汇编器拒)
+   (test-case "中途的 .save 槽超出 str 的偏移范围: 报错"
+     (call-with-temp-dir
+      (lambda (dir)
+        (define src (build-path dir "m.asm"))
+        (write-text src (mid-save-far-source 9 4080))
+        (check-exn #rx"槽在 \\[x29, #36736\\], 超出 str 的偏移范围"
+                   (lambda ()
+                     (parameterize ([current-error-port (open-output-nowhere)])
+                       (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "m.s")
+                                 #:abi-config abi-config-source #:default-abi 'aapcs64)))))))
 
    ;; 评审 2 R-18: 没有帧时 FPR 值溢出没有去处 (NEON 落脚只给 GPR); 原先选了 NEON 策略,
    ;; 重写时内部错误 match*
