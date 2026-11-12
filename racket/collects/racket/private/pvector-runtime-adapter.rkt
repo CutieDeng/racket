@@ -476,6 +476,14 @@
                (loop (cdr l) (cons (car l) acc))))])))
 
 (define (list->pvector lst)
+  ;; the fixed-arity clauses hand five or more elements to `pvector`,
+  ;; which is the runtime's variadic constructor; without one, that
+  ;; `pvector` is a case-lambda whose rest clause comes back here
+  (if core-pvector-args
+      (list->pvector/match lst)
+      (list->pvector/backend lst)))
+
+(define (list->pvector/match lst)
   (match lst
     ['() (pvector-empty)]
     [(list a) (pvector a)]
