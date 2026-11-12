@@ -7,6 +7,7 @@
          "parser.rkt"
          "integer-literal.rkt"
          "const-expr.rkt"
+         "real-literal.rkt"
          "comments.rkt"
          racket/string)
 
@@ -421,10 +422,11 @@
 
 ;; GNU 的元素下标 reg[n] (rktasm 写法 reg@n): 寄存器带下标
 (define (parse-indexed-register text)
-  (match (regexp-match #px"^(.+?)\\s*\\[\\s*([0-9]+)\\s*\\]$" text)
+  (match (regexp-match #px"^(.+?)\\s*\\[\\s*([^],#]+?)\\s*\\]$" text)
     [(list _ head n)
      (define r (try-parse-register (string->symbol (string-trim head))))
-     (define i (parse-gnu-integer n))   ; v0.b[010] 即 [8]
+     ;; v0.b[010] 即 [8]; 下标可写常量表达式 (v0.s[1+1]; 评审 3 V-16)
+     (define i (or (parse-gnu-integer n) (parse-gnu-constant-expression n)))
      (and r i (not (ast-reg-index r)) (not (ast-reg-group-size r))
           (struct-copy ast-reg r [index i]))]
     [_ #f]))
@@ -472,11 +474,10 @@
      (input-error "浮点立即数写十进制整数或小数, 不写 0x、0b 或表达式 (GNU as 拒, clang 把 #0x.. 当 8 位编码): ~a" text)]
     [else #f]))
 
-;; 浮点立即数 #0.5、#-1.25、#1.0e1 (FMOV、SVE FADD/FMUL/FMAX ... #0.5/#1.0/#2.0)
+;; 浮点立即数 #0.5、#-1.25、#1.0e1、#1e1、#.5 (FMOV、SVE FADD/FMUL/FMAX ... #0.5/#1.0/#2.0);
+;; 写法见 real-literal.rkt (评审 3 V-14: 原先只认带 . 且有小数位的, #00.5 也收)
 (define (parse-real-token text)
-  ;; 整数部分可省 (#.5; 两个汇编器都收)
-  (and (regexp-match? #px"^#?[+-]?[0-9]*\\.[0-9]+(?:[eE][+-]?[0-9]+)?$" text)
-       (exact->inexact (string->number (regexp-replace #rx"^#" text "")))))
+  (gnu-real-literal-value (regexp-replace #rx"^#\\s*" text "")))
 
 (define (parse-operand-piece text source line)
   (define trimmed (string-trim text))
@@ -491,11 +492,12 @@
           (define n (parse-number-token v))
           (list (ast-pool (or n (parse-label-token v (loc source line))) (loc source line))))]
     ;; 寄存器列表的公共下标 {v0.s, v1.s}[1] (rktasm 写法 {v0.s, v1.s}@1): 每个寄存器带下标
-    [(regexp-match #px"^(\\{.*\\})\\s*(?:\\[\\s*([0-9]+)\\s*\\]|@([0-9]+))$" trimmed)
+    [(regexp-match #px"^(\\{.*\\})\\s*(?:\\[\\s*([^],#]+?)\\s*\\]|@([0-9]+))$" trimmed)
      => (lambda (m)
           (define rl (parse-reglist (cadr m) source line))
           (define i (if (caddr m)
                         (or (parse-gnu-integer (caddr m))
+                            (parse-gnu-constant-expression (caddr m))   ; {v0.s}[1+1] (评审 3 V-16)
                             (error 'gnu-parser "invalid register list index: ~a" text))
                         (string->number (cadddr m))))
           (list (ast-reglist (for/list ([r (in-list (ast-reglist-regs rl))])

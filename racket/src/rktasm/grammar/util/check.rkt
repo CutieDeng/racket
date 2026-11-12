@@ -505,6 +505,11 @@
      (and m (sub1 (quotient (* (string->number (cadr m)) (bytes-of m)) (* 2 (bytes-of m)))))]
     [else #f]))
 
+;; 有符号的范围 (lo < 0) 按文字的 int64 视图查: mul z0.h, z0.h, #0xffffffffffffffff 即 #-1,
+;; ldur x0, [x1, #0xfffffffffffffff8] 即 #-8, 两个汇编器都收 (评审 3 V-9: 原先误拒)
+(define (signed-view v lo)
+  (if (< lo 0) (or (imm->int64 v) v) v))
+
 (define (in-range? v lo hi [step 1])
   (and (exact-integer? v) (<= lo v hi) (zero? (modulo (- v lo) step))))
 
@@ -525,7 +530,8 @@
   (define parent (or (ctx-parent c) ""))
   (define ds (data-size c))
   (define (range lo hi [step 1])
-    (lambda (b v) (and (not (in-range? v lo hi step)) (range-message b lo hi step))))
+    (lambda (b v) (and (not (in-range? (signed-view v lo) lo hi step))
+                       (range-message b lo hi step))))
   (define width (for/sum ([f (in-list fields)]) (hash-ref (ctx-widths c) f 0)))
   (cond
     ;; 序列成员由 sequence-violations 查
@@ -680,7 +686,7 @@
           (define r (offset-range w (binding-signed? b) scale))
           (define unscaled? (and (equal? fields '("imm12")) (not (eq? m 'prfm))))
           (lambda (b v)
-            (and (not (in-range? v (car r) (cadr r) scale))
+            (and (not (in-range? (signed-view v (car r)) (car r) (cadr r) scale))
                  (not (and unscaled? (in-range? v -256 255)))
                  (range-message b (car r) (cadr r) scale))))]
     [else #f]))
@@ -830,7 +836,7 @@
                                [signed? (binding-signed? b)]
                                [lo (if signed? (- (expt 2 (max 0 (sub1 w)))) 0)]
                                [hi (if signed? (sub1 (expt 2 (max 0 (sub1 w)))) (sub1 (expt 2 w)))])
-                          (and (> w 0) (not (<= lo v hi)) (range-message b lo hi)))))]
+                          (and (> w 0) (not (<= lo (signed-view v lo) hi)) (range-message b lo hi)))))]
               #:when msg)
     msg))
 

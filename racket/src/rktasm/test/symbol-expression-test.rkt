@@ -356,6 +356,38 @@ C
             (check-true (system* exe)))
           (lambda () (delete-directory/files dir)))]))))
 
+;; 评审 3 V-14/V-16: 新收的写法按 clang 与 GNU as 的值输出 (2026-11-12 逐行比过 llvm-mc 21 的编码,
+;; 1100 余行 0 处不同)
+(define (rendered-instruction line)
+  (define text (assemble-text (string-append ".asmp.function f export\nf:\n  " line "\n  ret\n.asmp.end_function\n")))
+  (and (string? text)
+       (for/first ([l (in-list (string-split text "\n"))]
+                   #:when (regexp-match? #px"^\\s+[a-z]" l)
+                   #:unless (regexp-match? #px"^\\s+(ret|\\.)" l))
+         (string-trim l))))
+
+(define value-tests
+  (test-suite
+   "新收写法的取值 (评审 3 V-14/V-16)"
+   (test-case "下标、#[ ]、字符转义、无 # 的表达式、浮点指数"
+     (for ([c (in-list '(("mov v0.s[1+1], w0" #rx"v0\\.s\\[2\\]")
+                         ("ld1 {v0.s}[1+1], [x0]" #rx"\\[2\\]")
+                         ("mov x0, #[1+2]" #rx"#3$")
+                         ("mov x0, #[2]*3" #rx"#6$")
+                         ("mov x0, #'\\n'" #rx"#10$")
+                         ("mov x0, #'\\0'" #rx"#48$")
+                         ("ldr x0, [x1, 2*4]" #rx"\\[x1, #8\\]")
+                         ("add x0, x1, (8)" #rx"#8$")
+                         ("adds w0, w2, 0-2, lsl 12" #px"(?i:#-2, lsl #12)$")
+                         ("fmov d0, #1e1" #rx"#10\\.0$")
+                         ("fmov d0, #.5e1" #rx"#5\\.0$")
+                         ("fmov d0, #0.5000000000000000000000001" #rx"#0\\.5$")
+                         ("dup z0.b, #0xffffffffffffffff" #rx"#-1$|#0xffffffffffffffff$|#18446744073709551615$")))])
+       (define out (rendered-instruction (car c)))
+       (check-not-false out (car c))
+       (when out (check-regexp-match (cadr c) out (car c)))))))
+
 (module+ test
+  (run-tests value-tests)
   (void (run-tests symbol-expression-tests))
   (void (run-tests native-tests)))

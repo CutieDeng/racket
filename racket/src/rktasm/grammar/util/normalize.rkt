@@ -30,6 +30,7 @@
                   sve-single-list-mnemonic?)
          (only-in "../../parser/util/integer-literal.rkt" parse-gnu-integer gnu-integer-literal-rx)
          (only-in "../../parser/util/const-expr.rkt" parse-gnu-constant-expression parse-symbol-addend)
+         (only-in "../../parser/util/real-literal.rkt" gnu-real-literal-exact)
          (only-in "../../parser/util/ast.rkt" sysreg-aliases fp-constant-mnemonic?)
          (only-in "literal-pool.rkt" literal-pool-operands))
 
@@ -38,7 +39,8 @@
          last-operand-start
          virtual-register-bases
          register-list-respellings
-         register-list-case-mismatch)
+         register-list-case-mismatch
+         clang-rejected-immediate-spelling)
 
 ;; 寄存器列表里元素后缀的大小写不一致 ({v0.S, V1.s}: clang 拒 "mismatched register size
 ;; suffix", GNU as 收; 评审 2 F-15)。instruction-text 转小写后看不出, 按源行查; 返回列表文本或 #f
@@ -123,7 +125,7 @@
         mnemonic
         (restore-memory-zeros
          zero-marks
-         (rewrite-spelling (rewrite-relocations (rewrite-lanes (rewrite-synonyms (rewrite-expressions (rewrite-integers (rewrite-fp-immediates mnemonic (rewrite-symbol-addends operands)))))))))))
+         (rewrite-spelling (rewrite-relocations (rewrite-lanes (rewrite-synonyms (rewrite-expressions mnemonic (rewrite-integers (rewrite-fp-immediates mnemonic (rewrite-symbol-addends operands)))))))))))
      (string-append (rewrite-condition-suffix mnemonic*)
                     (rewrite-fcm-zero mnemonic* operands*))]))
 
@@ -154,10 +156,16 @@
                            [else (format "~a~a+~a" pre name v)]))))
 
 ;; 浮点常数位置 (FMOV/FDUP/FCPY 的 #<imm>, SVE FADD/FSUB/FSUBR/FMUL/FMAX/FMIN/FMAXNM/FMINNM 的
-;; #<const>, FCM<cc>/FCMP/FCMPE 与 0 比较的 #0) 的数按十进制读: 0 开头的整数去掉前导 0 (#010 -> #10); 0x、0b 与常量表达式换成匹配
+;; #<const>, FCM<cc>/FCMP/FCMPE 与 0 比较的 #0; 都是最后一个操作数) 的数按十进制读: 0 开头的整数去掉前导 0 (#010 -> #10); 0x、0b 与常量表达式换成匹配
 ;; 不上的 #? (两个汇编器都拒, 或只有 clang 收而值不同); 写了 + 的 (clang 拒) 与 -0 (都拒) 同样。
 ;; 解析器同 (gnu-parser.rkt
-;; parse-fp-constant-integer; 评审 3 V-1、V-4: 原先先按整数换写, #010 当 8、#0x1 当 1 收下)
+;; parse-fp-constant-integer; 评审 3 V-1、V-4: 原先先按整数换写, #010 当 8、#0x1 当 1 收下)。
+;; 小数按 parser/util/real-literal.rkt 读成精确值, 写成 #<十进制> (#1e1 -> #10.0、0.000 -> #0.0、
+;; #5e-1 -> #0.5); 写了 + 的只有 FCM 收 (#+0.0), 负零与 FCM 的负数都拒; 像数而读不成的 (00.5、0e0)
+;; 写成 #?。舍入: clang 向零取 double (FMOV 再查能否编码; SVE <const> 要求精确), GNU as 就近取;
+;; 就近取的值比原值大 (#0.4999999999999999999999999 就近为 0.5, 向零不能编码) 两者不会都收, 写成
+;; #?; SVE <const> 不精确的 (#0.5000000000000000000000001) 也写成 #? (clang 拒, GNU as 收)。不写 # 的同样换写 (两个汇编器都收: fmax z0.h, p0/m, z0.h, 0.000、fcmeq v0.4s, v1.4s, 0、
+;; fmov z0.s, 0)。评审 3 V-14: 原先只看 # 之后、只认带 . 且有小数位的
 (define sve-fp-constant-mnemonics '("fadd" "fsub" "fsubr" "fmul" "fmax" "fmin" "fmaxnm" "fminnm"))
 (define (rewrite-fp-immediates mnemonic s)
   ;; 三类写法收的不同 (2026-11-11 clang 21 与 GNU as 2.42 逐类实测 180 行): 写了 + 的只有 FCM
@@ -171,24 +179,39 @@
             (regexp-match? #px"(?<![a-z0-9_.])z[0-9]" s))
        'sve]
       [else #f]))
-  (if kind
-      (regexp-replace* #px"#\\s*([^,\\]}]+)" s
-                       (lambda (all e)
-                         (define t (string-trim e))
-                         (cond
-                           [(regexp-match #px"^([+-]?)0*([0-9]+)$" t)
-                            => (lambda (m)
-                                 (define sign (cadr m))
-                                 (define digits (caddr m))
-                                 (cond
-                                   [(and (equal? sign "+") (not (eq? kind 'fcm))) "#?"]
-                                   ;; -0 两个汇编器都拒
-                                   [(and (equal? sign "-") (regexp-match? #px"^0+$" digits)) "#?"]
-                                   [else (string-append "#" (if (equal? sign "+") "" sign) digits)]))]
-                           [(regexp-match? #px"^[+-]?[0-9]*\\.[0-9]+(?:e[+-]?[0-9]+)?$" t) all]
-                           [(and (regexp-match? #px"^0x0+$" t) (memq kind '(fmov fcm))) "#0"]
-                           [else "#?"])))
-      s))
+  (cond
+    [(not kind) s]
+    [else
+     (define start (last-operand-start s))
+     (define t (string-trim (substring s start)))
+     (define hash? (string-prefix? t "#"))
+     (define body (string-trim (if hash? (substring t 1) t)))
+     (define text
+       (cond
+         [(regexp-match #px"^([+-]?)0*([0-9]+)$" body)
+          => (lambda (m)
+               (define sign (cadr m))
+               (define digits (caddr m))
+               (cond
+                 [(and (equal? sign "+") (not (eq? kind 'fcm))) "#?"]
+                 ;; -0 两个汇编器都拒
+                 [(and (equal? sign "-") (regexp-match? #px"^0+$" digits)) "#?"]
+                 [else (string-append "#" (if (equal? sign "+") "" sign) digits)]))]
+         [(and (regexp-match? #px"^0x0+$" body) (memq kind '(fmov fcm))) "#0"]
+         [(gnu-real-literal-exact body)
+          => (lambda (e)
+               (define d (exact->inexact e))
+               (cond
+                 [(and (string-prefix? body "+") (not (eq? kind 'fcm))) "#?"]
+                 [(and (string-prefix? body "-") (or (eq? kind 'fcm) (zero? e))) "#?"]
+                 [(or (memv d (quote (+inf.0 -inf.0))) (> (abs (inexact->exact d)) (abs e))) "#?"]
+                 [(and (eq? kind 'sve) (not (= (inexact->exact d) e))) "#?"]
+                 [(integer? d) (format "#~a.0" (inexact->exact d))]
+                 [else (format "#~a" d)]))]
+         ;; 带 # 的其余写法, 与不带 # 而像数的 (00.5、0e0、(1)、0x40)
+         [(or hash? (regexp-match? #px"^[-+0-9.(~']" body)) "#?"]
+         [else #f]))
+     (if text (string-append (substring s 0 start) " " text) s)]))
 
 ;; 八进制、二进制、十六进制的整数字面量换成十进制 (#010 -> #8、#0b101 -> #5、#0x10 -> #16; 解析器
 ;; 同, parser/util/integer-literal.rkt)。08 一类留着, 匹配时不算整数
@@ -196,15 +219,116 @@
   (regexp-replace* gnu-integer-literal-rx s
                    (lambda (all lit) (number->string (parse-gnu-integer lit)))))
 
-;; # 后的常量表达式求值成十进制 (#~2 -> #-3、#(31-2) -> #29、#0x10 + 2 -> #18; 解析器同,
-;; parser/util/const-expr.rkt; 评审 2 V-23)。到逗号、] 或 } 为止; 求不出的 (符号、浮点、重定位) 不动
-(define (rewrite-expressions s)
-  (regexp-replace* #px"#([^,\\]}]+)" s
-                   (lambda (all e)
-                     (define t (string-trim e))
-                     (define v (and (regexp-match? #px"[-+~*/%|&^<>()']" t)
-                                    (parse-gnu-constant-expression t)))
-                     (if v (format "#~a" v) all))))
+;; 常量表达式求值成十进制 (解析器同, parser/util/const-expr.rkt):
+;;   # 之后的 (#~2 -> #-3、#(31-2) -> #29、#0x10 + 2 -> #18; 评审 2 V-23), [ ] 也是括号 (#[2]*3 -> #6);
+;;   不写 # 的: 操作数或内存偏移以数字、( 或 ~ 开头的 (add x0, x1, 2*4 -> #8、[x1, (8)] -> [x1, #8]),
+;;   与下标 (v0.s[1+1]、{v0.s}[1+1] -> [2])。评审 3 V-16: 原先只认 # 之后的, 且到第一个 ] 为止,
+;;   这些写法两个汇编器都收、rktasm 拒。
+;; 表达式到顶层的逗号或不配对的 ) ] } 为止; 求不出的 (符号、浮点、重定位) 不动。不写 # 的只在顶层
+;; 操作数与内存操作数 (操作数开头的 [) 里认, 寄存器列表与 ZA 切片 (za0h.s[w12, 0]) 里不认。
+;; 屏障与预取的第一个操作数 (选项名或立即数) 不写 # 时 clang 只收整数开头的: dsb (3)、
+;; prfm ~(-4), [x0] 拒, dsb 1+2 收 (2026-11-12 实测), 这里不换写
+(define expression-operator-rx #px"[-+~*/%|&^<>()\\[\\]']")
+
+(define (expression-value t)
+  (define tt (string-trim t))
+  (and (regexp-match? expression-operator-rx tt) (parse-gnu-constant-expression tt)))
+
+(define (expression-end s i)
+  (define n (string-length s))
+  (let loop ([j i] [depth 0])
+    (cond
+      [(>= j n) n]
+      [else
+       (define c (string-ref s j))
+       (cond
+         [(char=? c #\') (loop (+ j (if (and (< (add1 j) n) (char=? (string-ref s (add1 j)) #\\)) 4 3)) depth)]
+         [(memv c '(#\( #\[)) (loop (add1 j) (add1 depth))]
+         [(memv c '(#\) #\])) (if (zero? depth) j (loop (add1 j) (sub1 depth)))]
+         [(memv c '(#\} #\,)) (if (zero? depth) j (loop (add1 j) depth))]
+         [else (loop (add1 j) depth)])])))
+
+(define option-operand-mnemonics '("dsb" "dmb" "isb" "prfm" "prfum" "prfb" "prfh" "prfw" "prfd"))
+
+(define (rewrite-expressions mnemonic s)
+  (define n (string-length s))
+  (define out (open-output-string))
+  (define option-first? (member mnemonic option-operand-mnemonics))
+  ;; stack: 每层 [ { 是否为内存操作数 (操作数开头的 [); start?: 是否在操作数 (或内存操作数里逗号之后) 的开头;
+  ;; first?: 是否还在第一个操作数里
+  (let loop ([i 0] [stack '()] [start? #t] [first? #t])
+    (define (expression-at from)
+      (define e (expression-end s from))
+      (define v (expression-value (substring s from e)))
+      (cond
+        [v (write-string (format "#~a" v) out) (loop e stack #f first?)]
+        [else (write-char (string-ref s i) out) (loop (add1 i) stack #f first?)]))
+    (cond
+      [(>= i n) (void)]
+      [else
+       (define c (string-ref s i))
+       (cond
+         [(char-whitespace? c) (write-char c out) (loop (add1 i) stack start? first?)]
+         [(char=? c #\#) (expression-at (add1 i))]
+         [(and start? (or (null? stack) (car stack))
+               (or (char-numeric? c)
+                   (and (memv c '(#\( #\~)) (not (and option-first? first? (null? stack))))))
+          (expression-at i)]
+         [(char=? c #\[) (write-char c out) (loop (add1 i) (cons (and start? (or (null? stack) (car stack))) stack) #t first?)]
+         [(char=? c #\{) (write-char c out) (loop (add1 i) (cons #f stack) #t first?)]
+         [(memv c '(#\] #\})) (write-char c out) (loop (add1 i) (if (pair? stack) (cdr stack) '()) #f first?)]
+         [(char=? c #\,) (write-char c out) (loop (add1 i) stack #t (and first? (pair? stack)))]
+         [else (write-char c out) (loop (add1 i) stack #f first?)])]))
+  (regexp-replace* #px"(\\.[bhsdq]|\\})\\[([^\\],]+)\\]" (get-output-string out)
+                   (lambda (all head inner)
+                     (define v (expression-value inner))
+                     (if v (format "~a[~a]" head v) all))))
+
+;; clang 拒、GNU as 收的立即数写法 (评审 3 V-7; llvm-mc 21 与 GNU as 2.42 实测, 规则对照 LLVM
+;; AArch64AsmParser)。operands 为源操作数 (换写之前); 返回报错文本或 #f:
+;;   1. 带可选移位的立即数 (ADD/SUB/ADDS/SUBS/CMP/CMN 的 #imm; SVE 加减、DUP/CPY/MOV 的 #imm;
+;;      tryParseImmWithOptionalShift): lsl 之后只收一个整数 (lsl #12、lsl 12、lsl #0xc),
+;;      lsl #(12)、lsl #6*2、lsl #+12 拒 ("only 'lsl #+N' valid after immediate"); 不写 # 的立即数
+;;      须以数字开头 (-2, lsl #12 拒, 0-2, lsl 12 收)。MOVZ/MOVK/MOVN、MOVI 的移位另读, 收表达式
+;;   2. DSB 的值大于 15 (nXS 形式, #16/#20/#24/#28) 时只收一个整数: dsb #(0x10) 拒, dsb #0x10 收
+;;      (值大于 15 时 LLVM 只退回一个记号给 nXS 形式重读)
+;;   3. SVE 计数的 mul 要写 #: cntb x0, all, mul 4、mul (4) 拒 (mul #4、mul #(2*2) 收)
+;; 原先这些都收下 (输出写成字面量, 两个汇编器都收), 不符合"两个汇编器都收"的验收规则
+(define shifted-immediate-mnemonics
+  '("add" "adds" "sub" "subs" "cmp" "cmn" "subr" "sqadd" "uqadd" "sqsub" "uqsub" "dup" "cpy" "mov"))
+
+(define (single-integer-token? t)
+  (regexp-match? #px"^(?:0x[0-9a-f]+|0b[01]+|[0-9]+)$" t))
+
+(define (clang-rejected-immediate-spelling mnemonic operands)
+  (define ops (for/list ([sp (in-list (operand-spans operands))])
+                (string-trim (string-downcase (substring operands (car sp) (cdr sp))))))
+  (define (immediate-text? t) (regexp-match? #px"^[#0-9+~('-]" t))
+  (or
+   (and (member mnemonic shifted-immediate-mnemonics)
+        (pair? ops)
+        (for/or ([prev (in-list ops)] [op (in-list (cdr ops))])
+          (match (regexp-match #px"^lsl(?:\\s+|(?=#))#?\\s*(.*)$" op)
+            [(list _ amount)
+             #:when (immediate-text? prev)
+             (cond
+               [(not (regexp-match? #px"^[#0-9]" prev))
+                (format "立即数后接移位时, 不写 # 的立即数须以数字开头 (clang 拒): ~a, ~a" prev op)]
+               [(not (single-integer-token? (string-trim amount)))
+                (format "立即数后的 LSL 量只能写一个整数 (clang 拒): ~a" op)]
+               [else #f])]
+            [_ #f])))
+   (and (equal? mnemonic "dsb")
+        (= (length ops) 1)
+        (regexp-match? #px"^[#0-9]" (car ops))
+        (let* ([e (string-trim (regexp-replace #px"^#" (car ops) ""))]
+               [v (or (parse-gnu-integer e) (parse-gnu-constant-expression e))])
+          (and v (> v 15) (not (single-integer-token? e))
+               (format "DSB 的值大于 15 (nXS 形式) 时只能写一个整数 (clang 拒): ~a" (car ops)))))
+   (for/or ([op (in-list ops)])
+     ;; mul 之后是数、( 或 ~ 才是量; mul + 4 是名为 mul 的标号加 4 (评审 3 V-3)
+     (and (regexp-match? #px"^mul\\s+[0-9(~]" op)
+          (format "MUL 的量要写 # (clang 拒): ~a" op)))))
 
 ;; 两个汇编器都收、MRS 写法没有的拼写 (评审 1 手写批次):
 ;;   # -4、#- 4 -> #-4; #+4 -> #4; lsl#12 -> lsl #12; [ x1 ] -> [x1] ({ v0.16b } 同);
@@ -219,8 +343,9 @@
          ;; #+4 -> #4 只对整数 (评审 2 V-12: 原先套到浮点, fmov d0, #+1.0 clang 拒)
          [s (regexp-replace* #px"#\\+(?=(?:0x[0-9a-f]+|[0-9]+)(?![0-9a-z_.]))" s "#")]
          [s (regexp-replace* #px"#0x0+(?![0-9a-z_])" s "#0")]
-         ;; 扩展写明 #0 (uxtw #0] 即 uxtw]; SVE ADR/gather 的 MRS 写法省略 0)
-         [s (regexp-replace* #px",\\s*([us]xt[wx])\\s+#0\\]" s ", \\1]")]
+         ;; 扩展写明 #0 (uxtw #0] 即 uxtw]; SVE ADR/gather 的 MRS 写法省略 0)。不写 # 的 0 同样
+         ;; (ldrb w0, [x1, w2, sxtw 0]; 评审 3 V-7 写法变异: 两者都收、原先拒)
+         [s (regexp-replace* #px",\\s*([us]xt[wx])\\s+#?0\\]" s ", \\1]")]
          [s (regexp-replace* #px"#(-?)([0-9]*)\\.([0-9]+)(?![0-9a-z_])" s
                              (lambda (all sign int frac)
                                (define f (regexp-replace #px"0+$" frac ""))
@@ -229,7 +354,7 @@
          [s (regexp-replace* #px"\\b(lsl|lsr|asr|ror|msl|mul|[su]xt[bhwx])#" s "\\1 #")]
          [s (regexp-replace* #px"([\\[{])\\s+" s "\\1")]
          [s (regexp-replace* #px"\\s+([\\]}])" s "\\1")]
-         [s (regexp-replace* #px",\\s*lsl\\s+#0\\]" s "]")]
+         [s (regexp-replace* #px",\\s*lsl\\s+#?0\\]" s "]")]
          ;; 评审 2 V-23: [x1, #8] ! -> [x1, #8]!; v0.s [1] -> v0.s[1] ({v0.s, v1.s} [1] 同)
          [s (regexp-replace* #px"\\]\\s+!" s "]!")]
          [s (regexp-replace* #px"(\\.[bhsdq]|\\})\\s+\\[" s "\\1[")])
@@ -255,7 +380,7 @@
      => (lambda (m) (values "ubfm" (format " x~a, x~a, #0, #31" (list-ref m 1) (list-ref m 2))))]
     [(and (equal? mnemonic "bic")
           (regexp-match (pregexp (string-append "^\\s*([xw])" gpr-num "\\s*,\\s*([xw])" gpr-num
-                                                "\\s*,\\s*#(-?)(0x[0-9a-f]+|[0-9]+)\\s*$"))
+                                                "\\s*,\\s*#?(-?)(0x[0-9a-f]+|[0-9]+)\\s*$"))
                         s))
      => (lambda (m)
           (match-define (list _ rd d rn n sign digits) m)

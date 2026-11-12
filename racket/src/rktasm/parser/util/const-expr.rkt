@@ -17,7 +17,9 @@
 ;; parse-symbol-addend: 符号之后的文本 (空, 或以 + - 开头) -> 加数 | #f。整段接在 0 后面求值,
 ;; sym - 8 + 16 的加数是 8 (同级左结合; 评审 3 F-1: 原先第一个 - 当符号、其后整段当操作数)
 ;; 整数字面量按 integer-literal.rkt (0x、0b、0 开头八进制); 字符字面量 'c' 为其码 (可打印 ASCII,
-;; 不含引号与反斜杠)。
+;; 不含引号与反斜杠)。转义 '\c': \n \t \b \f \r 按 C, 其余取 c 本身 ('\0' 为 48、'\a' 为 97、'\\' 为
+;; 92); [ ] 与 ( ) 同为括号 (#[1+2] 为 3)。两者 clang 21 与 GNU as 2.42 实测相同 (评审 3 V-16: 原先
+;; 都不收); '\x41'、'\101' 两者都拒。
 
 (require racket/string
          "integer-literal.rkt")
@@ -46,13 +48,20 @@
        (define c (string-ref s i))
        (cond
          [(char-whitespace? c) (loop (add1 i) acc)]
-         [(char=? c #\() (loop (add1 i) (cons 'lp acc))]
-         [(char=? c #\)) (loop (add1 i) (cons 'rp acc))]
+         [(memv c '(#\( #\[)) (loop (add1 i) (cons 'lp acc))]
+         [(memv c '(#\) #\])) (loop (add1 i) (cons 'rp acc))]
          [(regexp-match #px"^(<<|>>)" s i) => (lambda (m) (loop (+ i 2) (cons (string->symbol (car m)) acc)))]
          [(memv c '(#\+ #\- #\~ #\* #\/ #\% #\| #\& #\^))
           (loop (add1 i) (cons (string->symbol (string c)) acc))]
          [(regexp-match #px"^'([ !#-&(-\\[\\]-~])'" s i)
           => (lambda (m) (loop (+ i 3) (cons (char->integer (string-ref (cadr m) 0)) acc)))]
+         [(regexp-match #px"^'\\\\([ -~])'" s i)
+          => (lambda (m)
+               (define e (string-ref (cadr m) 0))
+               (loop (+ i 4) (cons (case e
+                                     [(#\n) 10] [(#\t) 9] [(#\b) 8] [(#\f) 12] [(#\r) 13]
+                                     [else (char->integer e)])
+                                   acc)))]
          [(regexp-match #px"^[0-9][0-9a-zA-Z]*" s i)
           => (lambda (m)
                (define v (parse-gnu-integer (car m)))

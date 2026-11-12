@@ -26,6 +26,15 @@
 ;;        parser/util/integer-literal.rkt)
 ;;   n1   标号取条件、移位、扩展名 (V-24 时发现): clang 在 cbz/tbz/ldr 字面量/CMPBR 的标号位置把
 ;;        移位、扩展名读成移位/扩展 (grammar/util/names.rkt keyword-names-at-labels)
+;;   sh3  评审 3 V-7: clang 拒、GNU as 收的立即数写法 (#1, lsl #(12)、-2, lsl #12、dsb #(0x10)、
+;;        cntb x0, all, mul 4) 与两者都收的 (bic w0, w1, 2、ldrb w0, [x1, x2, lsl 0]、
+;;        adds w0, w2, 0-2, lsl 12; grammar/util/normalize.rkt clang-rejected-immediate-spelling)
+;;   i64  评审 3 V-8/V-9: 有符号位置按 64 位补码读 (dup z0.b, #0xffffffffffffffff、ldur x0, [x1,
+;;        #0xfffffffffffffff8]), SVE 加减立即数写 lsl #0 时 256 的倍数
+;;   fp2  评审 3 V-14: 浮点立即数 #1e1、#1.、#.5e1、无 # 与尾随 0; #00.5、#0e0 clang 拒; 舍入
+;;        (clang 向零, GNU as 就近) 与负零 (parser/util/real-literal.rkt)
+;;   ex3  评审 3 V-16: 无 # 的常量表达式 ([x1, 2*4]、add x0, x1, (8))、下标 (v0.s[1+1])、#[1+2]、
+;;        字符转义 #'\n'; 屏障与预取的第一个操作数不写 # 时 clang 只收整数开头的 (dsb (3) 拒)
 ;; 父提交上 zr 不一致 167 行 (误拒 149: 两个汇编器都收、rktasm 拒; 误收 18: casp … [xzr]、ld64b xzr、
 ;; stxr wzr, wzr 一类; 评审 3 V-18 在父提交 067bd79adf 上复跑)、v10 191 行。
 
@@ -138,6 +147,18 @@
 
    (test-case "标号取条件、移位、扩展名 (评审 2 V-24 时发现)"
      (check-equal? (mismatches "n1") '()))
+
+   (test-case "立即数后的移位量与 clang 拒的写法 (评审 3 V-7)"
+     (check-equal? (mismatches "sh3") '()))
+
+   (test-case "64 位补码写的负数与 lsl #0 (评审 3 V-8/V-9)"
+     (check-equal? (mismatches "i64") '()))
+
+   (test-case "浮点立即数的写法、舍入与负零 (评审 3 V-14)"
+     (check-equal? (mismatches "fp2") '()))
+
+   (test-case "无 # 与下标里的常量表达式 (评审 3 V-16)"
+     (check-equal? (mismatches "ex3") '()))
 
    ;; 评审 2 V-4 (用户定 A): S 表达式输入写成 GNU 文本再按 MRS 校验; 原先走旧校验器, 下面
    ;; 前四条全收 (两个汇编器都拒)

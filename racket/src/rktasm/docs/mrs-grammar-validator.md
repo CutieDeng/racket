@@ -467,7 +467,7 @@ C 组把"没有 MRS 写法"的行由回退旧实现改为拒（§12），原先�
 
 **V-7/V-9 SVE 立即数**（`syntax/util/constraint.rkt` 的 `sve-dup-imm?`、`sve-arith-imm?`，`check.rkt` 各一条规则）。原先 DUP/CPY/MOV 的立即数三处各算：带移位时 DUP/CPY 只按字段原值查，MOV 别名不看移位；ADD/SUB/SUBR/SQADD/UQADD/SQSUB/UQSUB 的立即数只按字段 [0, 255] 查。按 clang 21 与 GNU as 2.42 实测改为：
 - DUP/CPY（与 MOV 的 DUP/CPY 形式）：值 = v·2^移位，|值| < 2^esize，按 esize 位回绕成有符号后为 imm8 或 imm8<<8（有符号）；.B 不能带非零移位。`dup z0.h, #128, lsl #8`（−32768）收，`mov z0.s, #128, lsl #8` 拒，`dup z0.b, #-200`（即 56；clang 的报错写 [−128, 255]，实收 [−255, 255]）收，`dup z0.h, #-65536` 拒（GNU as 收、clang 拒）。不写移位的 MOV 另可为 DUPM 位掩码（`sve-mov-imm?`）。
-- 加减：.B 不能带非零移位、值 [0, 255]；写了移位时值 [0, 255]；不写移位时 [0, 255]，或 256 的倍数且商在 [0, 255]（`add z0.h, z0.h, #256` 收，`add z0.b, z0.b, #1, lsl #8` 拒）。
+- 加减：.B 不能带非零移位、值 [0, 255]；写了 `lsl #8` 时值 [0, 255]；不写移位或写 `lsl #0` 时 [0, 255]，或 256 的倍数且商在 [0, 255]（`add z0.h, z0.h, #256` 收，`add z0.b, z0.b, #1, lsl #8` 拒；`lsl #0` 的一句是评审 3 V-8 改的，见 §42）。
 
 `test/fixtures/validation-oracle.tsv` 的 v7：助记符 × 元素 × 值 × 移位枚举 719 行，与参考一致；父提交上不一致 101 行（误收 31、误拒 70）。
 
@@ -643,3 +643,22 @@ SYSP 的 `<Cm>` 是 4 位 CRm 字段。clang 21 与 GNU as 2.47 收 c0–c15，G
 
 测试：`use-def-test.rkt`（`movt x3, zt0[0]` 写 x3、`movt zt0[8], x3` 读 x3；三种写明量为 0 的写法与省略同角色）；端到端：`movt x.t, zt0[0]` 的程序汇编通过，`ASMP_SCHED=1` 下 `add x4, x3, #1` 留在 `movt` 之后。
 
+## 42. 评审 3：立即数的写法（V-7、V-8、V-9、V-14、V-16，2026-11-12）
+
+验收仍是"clang 21 与 GNU as 2.42 都收"。逐类对拍（llvm-mc 21 `-filetype=obj`、GNU as 2.42）后按下面的规则改；收下的行另把 rktasm 的输出交 llvm-mc 21 编码，与输入行直接编码比较（1100 余行，0 处不同）；评审员的 LLVM 语料 43062 行判定与父提交逐行相同。
+
+**V-7 clang 拒、GNU as 收的写法**（`normalize.rkt` 的 `clang-rejected-immediate-spelling`，校验报明确的错；规则对照 LLVM AArch64AsmParser）：
+- 带可选移位的立即数（ADD/SUB/ADDS/SUBS/CMP/CMN 的 `#imm`、SVE 加减与 DUP/CPY/MOV 的 `#imm`）：`lsl` 之后只收一个整数（`lsl #12`、`lsl 12`、`lsl #0xc`），`lsl #(12)`、`lsl #6*2`、`lsl #+12` 拒（"only 'lsl #+N' valid after immediate"）；不写 `#` 的立即数须以数字开头（`-2, lsl #12` 拒，`0-2, lsl 12` 收）。§31 的 "`lsl #(63 - 5)` 两者都收" 只对移位寄存器形式成立；MOVZ/MOVK/MOVN、MOVI 的移位另读，收表达式。
+- DSB 的值大于 15（nXS 形式）时只收一个整数：`dsb #(0x10)` 拒，`dsb #0x10` 收（值大于 15 时 LLVM 只退回一个记号给 nXS 形式重读）。
+- SVE 计数的 `mul` 要写 `#`：`cntb x0, all, mul 4` 拒。
+- 写法变异另查出两者都收、原先拒的：字节访存与扩展的 0 量不写 `#`（`ldrb w0, [x1, x2, lsl 0]`、`[x1, w2, sxtw 0]`）、BIC 立即数不写 `#`（`bic w0, w1, 2`）。
+
+**V-8**：SVE 加减立即数写 `lsl #0` 时与不写同规则（256 的倍数收），见 §25。
+
+**V-9 64 位补码写的负数**（`check.rkt` 的 `signed-view`、`constraint.rkt`）：有符号的范围（下界 < 0）、SVE DUP/CPY、ADD/SUB 立即数按字面量的 int64 视图查：`dup z0.b, #0xffffffffffffffff`、`mul z0.h, z0.h, #0xffffffffffffffff`、`ldur x0, [x1, #0xfffffffffffffff8]`、`cmp w0, #0xffffffffffffffff` 两者都收（即 −1、−8）。≥ 2^64 的仍拒。
+
+**V-14 浮点立即数**（`parser/util/real-literal.rkt`，解析器与校验共用）：clang 按 LLVM AsmLexer 读，以 0 开头且其后不是 `.` 的走八进制整数，所以收 `#1e1`、`#1.`、`#.5e1`、`#1.e+1`，拒 `#00.5`、`#01e1`、`#0e0`（原先收 `#00.5`，拒前几种）。校验文本把浮点常数位置（最后一个操作数，带不带 `#`）的数写成 `#<十进制>`：无 `#` 与尾随 0（`fmax z0.h, p0/m, z0.h, 0.000`、`fcmeq v0.4s, v1.4s, 0`、`fmov z0.s, 0`）两者都收；FCM 收 `+0.0`。舍入：clang 向零取 double（FMOV 再查能否编码，SVE `<const>` 要求精确），GNU as 就近取；就近取的值比原值大的（`#0.4999999999999999999999999`，原先也收）与 SVE `<const>` 不精确的（`#0.5000000000000000000000001`）拒；负零都拒。
+
+**V-16 常量表达式的位置**（`normalize.rkt` 的 `rewrite-expressions`、`const-expr.rkt`、解析器的下标）：不写 `#` 的操作数与内存偏移（`add x0, x1, 2*4`、`[x1, (8)]`）、下标（`v0.s[1+1]`、`{v0.s}[1+1]`）、`#[1+2]`（`[ ]` 与 `( )` 同为括号）、字符转义（`#'\n'` 一类按 C，其余 `'\c'` 取 c：`'\0'` 为 48，两者相同）两者都收、原先拒。屏障与预取的第一个操作数不写 `#` 时 clang 只收整数开头的（`dsb (3)`、`prfm ~(-4), [x0]` 拒，`dsb 1+2` 收），不换写。
+
+测试：`validation-oracle.tsv` 的 sh3、i64、fp2、ex3（共 1061 行）；`symbol-expression-test.rkt` 查新收写法的输出值。

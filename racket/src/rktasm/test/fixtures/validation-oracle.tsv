@@ -1,5 +1,5 @@
 # 通用寄存器 31 号 (xzr/wzr)、C 组 no-syntax 改拒后的回归行与评审 2 V-7/V-9/V-16/V-19/V-20/V-21/V-23/V-24 、标号取关键字名与整数字面量的探测行: clang 21.1.8 (llvm-mc -filetype=obj) 与 GNU as 2.42 的判定
-# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10; v7: SVE DUP/CPY/MOV 与加减立即数, V-7/V-9; v16: 扩展寄存器形式 lsl 不写量; v24: 名字大小写混写; n1: 标号取条件、移位、扩展名, 标号未定义只看校验; v19: CMPBR 立即数, GNU as 2.42 没有 CMPBR, 2.47 与 clang 一致; v21: ADDPT/SUBPT 的 lsl 量, 判定同 v19; v20: 两个汇编器都收的另一种写法 (SVE 条件别名、beq、SVE 单寄存器不写花括号、fmov z, #0); n2: 0 开头八进制、0b 二进制的整数字面量; v23: 常量表达式与写法细节; pool: LDR 的字面量池 =<值>, V-20; v18: SYSP 的 <Cm>, GNU as 2.42 只收 C0-C7, 2.47 收 C0-C15; f1: 符号加常量表达式, 评审 3 F-1; fp: 浮点常数位置的写法 (FMOV/FDUP/FCPY、SVE <const>、FCM 与 0 比较), 评审 3 V-1/V-4; cm0: SYSP 的 <Cn>、<Cm> 写前导零与大写, 评审 3 V-13; mz0: 内存操作数 [Xn, #z] 里 0 的各种写法, 评审 3 V-11; pl3: 字面量池的范围边界与带引号的符号, 评审 3 V-15)
+# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej|nofeat: GNU as 2.42 缺特性) \t 来源 (zr: LLVM MC 测试里两者都收的行逐个 GPR 换成 xzr/wzr; v10: 评审 2 V-10; v7: SVE DUP/CPY/MOV 与加减立即数, V-7/V-9; v16: 扩展寄存器形式 lsl 不写量; v24: 名字大小写混写; n1: 标号取条件、移位、扩展名, 标号未定义只看校验; v19: CMPBR 立即数, GNU as 2.42 没有 CMPBR, 2.47 与 clang 一致; v21: ADDPT/SUBPT 的 lsl 量, 判定同 v19; v20: 两个汇编器都收的另一种写法 (SVE 条件别名、beq、SVE 单寄存器不写花括号、fmov z, #0); n2: 0 开头八进制、0b 二进制的整数字面量; v23: 常量表达式与写法细节; pool: LDR 的字面量池 =<值>, V-20; v18: SYSP 的 <Cm>, GNU as 2.42 只收 C0-C7, 2.47 收 C0-C15; f1: 符号加常量表达式, 评审 3 F-1; fp: 浮点常数位置的写法 (FMOV/FDUP/FCPY、SVE <const>、FCM 与 0 比较), 评审 3 V-1/V-4; cm0: SYSP 的 <Cn>、<Cm> 写前导零与大写, 评审 3 V-13; mz0: 内存操作数 [Xn, #z] 里 0 的各种写法, 评审 3 V-11; pl3: 字面量池的范围边界与带引号的符号, 评审 3 V-15; sh3: 立即数后的移位量、DSB nXS、MUL 量与无 # 的写法, 评审 3 V-7; i64: 64 位补码写的负数与 SVE 加减 lsl #0, 评审 3 V-8/V-9; fp2: 浮点立即数的指数、无 #、尾随 0、舍入与负零, 评审 3 V-14; ex3: 无 # 的常量表达式、下标表达式、#[ ]、字符转义, 评审 3 V-16)
 mov xzr, xzr	ok	ok	zr
 adr xzr, 100	ok	ok	zr
 adrp xzr, Symbol	ok	ok	zr
@@ -6630,3 +6630,1064 @@ ldr x0, ="a-b"+4	ok	ok	pl3
 ldr x0, ="a-b" - 8	ok	ok	pl3
 ldr w0, ="x y"	ok	ok	pl3
 ldr x0, =foo	ok	ok	pl3
+adds w0, w2, -2, lsl 12	rej	ok	sh3
+fminnm z0.h, p0/m, z0.h, 0.000000000000000	ok	ok	sh3
+sqincd x0, all, mul 1	rej	ok	sh3
+uqdecd x0, all, mul 1	rej	ok	sh3
+uqincb x0, all, mul 1	rej	ok	sh3
+uqadd z31.d, z31.d, #65280, lsl #0	ok	ok	sh3
+ldapr w0, [x1, #0x0]	ok	rej	sh3
+decd x0, all, mul 1	rej	ok	sh3
+dech x0, all, mul 1	rej	ok	sh3
+fmax z0.h, p0/m, z0.h, 0.000000000000000	ok	ok	sh3
+sqincb x0, all, mul 1	rej	ok	sh3
+ldaprh w0, [x17, #0x0]	ok	rej	sh3
+incb x0, all, mul 1	rej	ok	sh3
+uqincw x0, all, mul 1	rej	ok	sh3
+subr z31.d, z31.d, #65280, lsl #0	ok	ok	sh3
+sqdech x0, all, mul 1	rej	ok	sh3
+fmin z0.h, p0/m, z0.h, 0.000000000000000	ok	ok	sh3
+cnth x0, all, mul 1	rej	ok	sh3
+incw z0.s, all, mul 1	rej	ok	sh3
+cntd x0, all, mul 1	rej	ok	sh3
+sqdecd x0, all, mul 1	rej	ok	sh3
+stlxrh w15, w16, [x17,#0x0]	ok	rej	sh3
+sqdecw x0, all, mul 1	rej	ok	sh3
+strb w12, [x28, xzr, sxtx 0]	ok	ok	sh3
+bic w0, w1, 2	ok	ok	sh3
+uqincd x0, all, mul 1	rej	ok	sh3
+add x0, x1, #1, lsl #(6*2)	rej	ok	sh3
+add x0, x1, #1, lsl #6*2	rej	ok	sh3
+dsb #(16)	rej	ok	sh3
+dsb #(4*4)	rej	ok	sh3
+movk x0, #1, lsl #(8*2)	ok	ok	sh3
+movz x0, #1, lsl #(16)	ok	ok	sh3
+movi v0.4s, #1, lsl #(8)	ok	ok	sh3
+movi v0.4s, #1, msl #(8)	ok	ok	sh3
+mov z0.h, #1, lsl #(8)	rej	ok	sh3
+add z0.h, z0.h, #1, lsl #(8)	rej	ok	sh3
+movk x0, #1, lsl #8+8	ok	ok	sh3
+add x0, x1, #1, lsl #12	ok	ok	sh3
+add x0, x1, #1, lsl 12	ok	ok	sh3
+add x0, x1, 1, lsl 12	ok	ok	sh3
+add x0, x1, 1, lsl #12	ok	ok	sh3
+adds w0, w2, #-2, lsl #12	ok	ok	sh3
+adds w0, w2, -2, lsl #12	rej	ok	sh3
+adds w0, w2, #-2, lsl 12	ok	ok	sh3
+add x0, x1, #(1), lsl #12	ok	ok	sh3
+add x0, x1, #1, lsl #(12)	rej	ok	sh3
+add x0, x1, x2, lsl #(6*2)	ok	ok	sh3
+add x0, x1, x2, lsl (6*2)	rej	ok	sh3
+add x0, x1, x2, lsl 12	ok	ok	sh3
+mov z0.h, #1, lsl #8	ok	ok	sh3
+mov z0.h, #1, lsl 8	ok	ok	sh3
+mov z0.h, 1, lsl 8	ok	ok	sh3
+dup z0.h, #1, lsl #(8)	rej	ok	sh3
+add z0.h, z0.h, #1, lsl 8	ok	ok	sh3
+dsb #16	ok	ok	sh3
+dsb 16	ok	ok	sh3
+dmb #(15)	ok	ok	sh3
+isb #(15)	ok	ok	sh3
+clrex #(15)	ok	ok	sh3
+hint #(30)	ok	ok	sh3
+hint #30	ok	ok	sh3
+brk #(1)	ok	ok	sh3
+svc #(1)	ok	ok	sh3
+cntb x0, all, mul #4	ok	ok	sh3
+cntb x0, all, mul 4	rej	ok	sh3
+cntb x0, all, mul #(4)	ok	ok	sh3
+cntb x0, all, mul #1	ok	ok	sh3
+incd x0, all, mul #1	ok	ok	sh3
+incw z0.s, all, mul #1	ok	ok	sh3
+cntb x0, pow2, mul #16	ok	ok	sh3
+strb w12, [x28, xzr, sxtx #0]	ok	ok	sh3
+strb w12, [x28, x2, sxtx 0]	ok	ok	sh3
+strb w12, [x28, x2, lsl 0]	ok	ok	sh3
+strb w12, [x28, x2, lsl #0]	ok	ok	sh3
+ldr x0, [x1, x2, lsl 3]	ok	ok	sh3
+ldr x0, [x1, w2, sxtw 3]	ok	ok	sh3
+bic x0, x1, 0xff	ok	ok	sh3
+and w0, w1, 2	ok	ok	sh3
+orr w0, w1, 2	ok	ok	sh3
+eor x0, x1, 0xff	ok	ok	sh3
+tst w0, 2	ok	ok	sh3
+ands w0, w1, 2	ok	ok	sh3
+bics w0, w1, 2	ok	rej	sh3
+mov w0, 2	ok	ok	sh3
+movz w0, 2	ok	ok	sh3
+movz w0, 2, lsl 16	ok	ok	sh3
+movz w0, #1, lsl #(16)	ok	ok	sh3
+movk x0, #1, lsl #(16)	ok	ok	sh3
+movz x0, 1, lsl 16	ok	ok	sh3
+movn x0, #1, lsl #(16)	ok	ok	sh3
+mov w0, #1, lsl #(16)	rej	rej	sh3
+add x0, x1, -2	ok	ok	sh3
+add x0, x1, #-2	ok	ok	sh3
+sub x0, x1, -2, lsl #12	rej	ok	sh3
+cmp x0, -2, lsl 12	rej	ok	sh3
+cmp x0, #-2, lsl #12	ok	ok	sh3
+adds w0, w2, -(2), lsl #12	rej	ok	sh3
+adds w0, w2, 0-2, lsl 12	ok	ok	sh3
+adds w0, w2, 2, lsl 12	ok	ok	sh3
+adds w0, w2, #(-2), lsl #12	ok	ok	sh3
+add z0.h, z0.h, #(1), lsl #8	ok	ok	sh3
+mov z0.h, #(1), lsl #8	ok	ok	sh3
+mov z0.h, -1, lsl 8	rej	ok	sh3
+dup z0.h, -1, lsl 8	rej	ok	sh3
+add x0, x1, #(1), lsl #(0)	rej	ok	sh3
+add x0, x1, #1, lsl #0	ok	ok	sh3
+add x0, x1, #1, lsl #+12	rej	ok	sh3
+dsb #(15)	ok	ok	sh3
+dsb #(0x10)	rej	ok	sh3
+dsb (16)	rej	ok	sh3
+dsb #15	ok	ok	sh3
+dsb #(1+2)	ok	ok	sh3
+dsb sy	ok	ok	sh3
+dsb nxs, #16	rej	rej	sh3
+dsb oshnxs	ok	ok	sh3
+dmb #(0x10)	rej	rej	sh3
+cntb x0, all, mul (4)	rej	ok	sh3
+cntb x0, mul #4	rej	rej	sh3
+cntb x0, #3, mul 4	rej	ok	sh3
+incb x0, all, mul 2	rej	ok	sh3
+sqincb x0, w0, all, mul 1	rej	ok	sh3
+cntb x0, all, mul #(2*2)	ok	ok	sh3
+incw z0.s, all, mul (2)	rej	ok	sh3
+movi v0.4s, #1, lsl 8	ok	ok	sh3
+orr v0.4s, #1, lsl #(8)	ok	ok	sh3
+movi v0.4s, #1, msl 8	ok	ok	sh3
+bic v0.4s, #1, lsl #(8)	ok	ok	sh3
+ldr x0, [x1, x2, lsl (3)]	rej	ok	sh3
+ldr x0, [x1, x2, lsl #(3)]	ok	ok	sh3
+strb w12, [x28, x2, uxtw 0]	rej	rej	sh3
+ldrb w0, [x1, x2, lsl 0]	ok	ok	sh3
+ldrb w0, [x1, w2, sxtw 0]	ok	ok	sh3
+ldrb w0, [x1, w2, sxtw]	ok	ok	sh3
+strh w0, [x1, x2, lsl 1]	ok	ok	sh3
+ldrh w0, [x1, w2, uxtw 1]	ok	ok	sh3
+ldr b0, [x1, x2, lsl 0]	ok	ok	sh3
+ldr q0, [x1, x2, lsl 4]	ok	ok	sh3
+prfm pldl1keep, [x1, x2, lsl 3]	ok	ok	sh3
+add x0, x1, w2, sxtw 2	ok	ok	sh3
+add x0, x1, w2, sxtw (2)	rej	ok	sh3
+add x0, x1, w2, sxtw #(2)	ok	ok	sh3
+bic w0, w1, 0x2	ok	ok	sh3
+bic w0, w1, (2)	ok	ok	sh3
+orn w0, w1, 2	ok	rej	sh3
+eon x0, x1, 0xff	ok	rej	sh3
+bic z0.s, z0.s, 2	ok	ok	sh3
+and z0.s, z0.s, 2	ok	ok	sh3
+orr z0.s, z0.s, 0xff	ok	ok	sh3
+dup z0.b, #0, lsl #0	ok	ok	i64
+mov z0.b, p0/m, #0, lsl #0	ok	ok	i64
+dup z0.h, #0, lsl #0	ok	ok	i64
+mov z0.h, p0/m, #0, lsl #0	ok	ok	i64
+dup z0.s, #0, lsl #0	ok	ok	i64
+mov z0.s, p0/m, #0, lsl #0	ok	ok	i64
+dup z0.d, #0, lsl #0	ok	ok	i64
+mov z0.d, p0/m, #0, lsl #0	ok	ok	i64
+dup z0.b, #1, lsl #0	ok	ok	i64
+mov z0.b, p0/m, #1, lsl #0	ok	ok	i64
+dup z0.h, #1, lsl #0	ok	ok	i64
+mov z0.h, p0/m, #1, lsl #0	ok	ok	i64
+dup z0.s, #1, lsl #0	ok	ok	i64
+mov z0.s, p0/m, #1, lsl #0	ok	ok	i64
+dup z0.d, #1, lsl #0	ok	ok	i64
+mov z0.d, p0/m, #1, lsl #0	ok	ok	i64
+dup z0.b, #127, lsl #0	ok	ok	i64
+mov z0.b, p0/m, #127, lsl #0	ok	ok	i64
+dup z0.h, #127, lsl #0	ok	ok	i64
+mov z0.h, p0/m, #127, lsl #0	ok	ok	i64
+dup z0.s, #127, lsl #0	ok	ok	i64
+mov z0.s, p0/m, #127, lsl #0	ok	ok	i64
+dup z0.d, #127, lsl #0	ok	ok	i64
+mov z0.d, p0/m, #127, lsl #0	ok	ok	i64
+dup z0.b, #128, lsl #0	ok	ok	i64
+mov z0.b, p0/m, #128, lsl #0	ok	ok	i64
+dup z0.h, #128, lsl #0	rej	rej	i64
+mov z0.h, p0/m, #128, lsl #0	rej	rej	i64
+dup z0.s, #128, lsl #0	rej	rej	i64
+mov z0.s, p0/m, #128, lsl #0	rej	rej	i64
+dup z0.d, #128, lsl #0	rej	rej	i64
+mov z0.d, p0/m, #128, lsl #0	rej	rej	i64
+dup z0.b, #255, lsl #0	ok	ok	i64
+mov z0.b, p0/m, #255, lsl #0	ok	ok	i64
+dup z0.h, #255, lsl #0	rej	rej	i64
+mov z0.h, p0/m, #255, lsl #0	rej	rej	i64
+dup z0.s, #255, lsl #0	rej	rej	i64
+mov z0.s, p0/m, #255, lsl #0	rej	rej	i64
+dup z0.d, #255, lsl #0	rej	rej	i64
+mov z0.d, p0/m, #255, lsl #0	rej	rej	i64
+dup z0.b, #256, lsl #0	rej	rej	i64
+mov z0.b, p0/m, #256, lsl #0	rej	rej	i64
+dup z0.h, #256, lsl #0	ok	ok	i64
+mov z0.h, p0/m, #256, lsl #0	ok	ok	i64
+dup z0.s, #256, lsl #0	ok	ok	i64
+mov z0.s, p0/m, #256, lsl #0	ok	ok	i64
+dup z0.d, #256, lsl #0	ok	ok	i64
+mov z0.d, p0/m, #256, lsl #0	ok	ok	i64
+dup z0.b, #-1, lsl #0	ok	ok	i64
+mov z0.b, p0/m, #-1, lsl #0	ok	ok	i64
+dup z0.h, #-1, lsl #0	ok	ok	i64
+mov z0.h, p0/m, #-1, lsl #0	ok	ok	i64
+dup z0.s, #-1, lsl #0	ok	ok	i64
+mov z0.s, p0/m, #-1, lsl #0	ok	ok	i64
+dup z0.d, #-1, lsl #0	ok	ok	i64
+mov z0.d, p0/m, #-1, lsl #0	ok	ok	i64
+dup z0.b, #-128, lsl #0	ok	ok	i64
+mov z0.b, p0/m, #-128, lsl #0	ok	ok	i64
+dup z0.h, #-128, lsl #0	ok	ok	i64
+mov z0.h, p0/m, #-128, lsl #0	ok	ok	i64
+dup z0.s, #-128, lsl #0	ok	ok	i64
+mov z0.s, p0/m, #-128, lsl #0	ok	ok	i64
+dup z0.d, #-128, lsl #0	ok	ok	i64
+mov z0.d, p0/m, #-128, lsl #0	ok	ok	i64
+mov z0.b, p0/m, #-129, lsl #0	ok	ok	i64
+dup z0.h, #-129, lsl #0	rej	rej	i64
+mov z0.h, p0/m, #-129, lsl #0	rej	rej	i64
+dup z0.s, #-129, lsl #0	rej	rej	i64
+mov z0.s, p0/m, #-129, lsl #0	rej	rej	i64
+dup z0.d, #-129, lsl #0	rej	rej	i64
+mov z0.d, p0/m, #-129, lsl #0	rej	rej	i64
+dup z0.b, #-256, lsl #0	rej	ok	i64
+mov z0.b, p0/m, #-256, lsl #0	rej	ok	i64
+dup z0.h, #-256, lsl #0	ok	ok	i64
+mov z0.h, p0/m, #-256, lsl #0	ok	ok	i64
+dup z0.s, #-256, lsl #0	ok	ok	i64
+mov z0.s, p0/m, #-256, lsl #0	ok	ok	i64
+dup z0.d, #-256, lsl #0	ok	ok	i64
+mov z0.d, p0/m, #-256, lsl #0	ok	ok	i64
+dup z0.b, #-255, lsl #0	ok	ok	i64
+mov z0.b, p0/m, #-255, lsl #0	ok	ok	i64
+dup z0.h, #-255, lsl #0	rej	rej	i64
+mov z0.h, p0/m, #-255, lsl #0	rej	rej	i64
+dup z0.s, #-255, lsl #0	rej	rej	i64
+mov z0.s, p0/m, #-255, lsl #0	rej	rej	i64
+dup z0.d, #-255, lsl #0	rej	rej	i64
+mov z0.d, p0/m, #-255, lsl #0	rej	rej	i64
+dup z0.b, #0x7f00, lsl #0	rej	rej	i64
+mov z0.b, p0/m, #0x7f00, lsl #0	rej	rej	i64
+dup z0.h, #0x7f00, lsl #0	ok	ok	i64
+mov z0.h, p0/m, #0x7f00, lsl #0	ok	ok	i64
+dup z0.s, #0x7f00, lsl #0	ok	ok	i64
+mov z0.s, p0/m, #0x7f00, lsl #0	ok	ok	i64
+dup z0.d, #0x7f00, lsl #0	ok	ok	i64
+mov z0.d, p0/m, #0x7f00, lsl #0	ok	ok	i64
+dup z0.b, #0xff00, lsl #0	rej	rej	i64
+mov z0.b, p0/m, #0xff00, lsl #0	rej	rej	i64
+dup z0.h, #0xff00, lsl #0	ok	ok	i64
+mov z0.h, p0/m, #0xff00, lsl #0	ok	ok	i64
+dup z0.s, #0xff00, lsl #0	rej	rej	i64
+mov z0.s, p0/m, #0xff00, lsl #0	rej	rej	i64
+dup z0.d, #0xff00, lsl #0	rej	rej	i64
+mov z0.d, p0/m, #0xff00, lsl #0	rej	rej	i64
+dup z0.b, #0x8000, lsl #0	rej	rej	i64
+mov z0.b, p0/m, #0x8000, lsl #0	rej	rej	i64
+dup z0.h, #0x8000, lsl #0	ok	ok	i64
+mov z0.h, p0/m, #0x8000, lsl #0	ok	ok	i64
+dup z0.s, #0x8000, lsl #0	rej	rej	i64
+mov z0.s, p0/m, #0x8000, lsl #0	rej	rej	i64
+dup z0.d, #0x8000, lsl #0	rej	rej	i64
+mov z0.d, p0/m, #0x8000, lsl #0	rej	rej	i64
+dup z0.b, #-32768, lsl #0	rej	rej	i64
+mov z0.b, p0/m, #-32768, lsl #0	rej	rej	i64
+dup z0.h, #-32768, lsl #0	ok	ok	i64
+mov z0.h, p0/m, #-32768, lsl #0	ok	ok	i64
+dup z0.s, #-32768, lsl #0	ok	ok	i64
+mov z0.s, p0/m, #-32768, lsl #0	ok	ok	i64
+dup z0.d, #-32768, lsl #0	ok	ok	i64
+mov z0.d, p0/m, #-32768, lsl #0	ok	ok	i64
+dup z0.b, #-32769, lsl #0	rej	rej	i64
+mov z0.b, p0/m, #-32769, lsl #0	rej	rej	i64
+dup z0.h, #-32769, lsl #0	rej	rej	i64
+mov z0.h, p0/m, #-32769, lsl #0	rej	rej	i64
+dup z0.s, #-32769, lsl #0	rej	rej	i64
+mov z0.s, p0/m, #-32769, lsl #0	rej	rej	i64
+dup z0.d, #-32769, lsl #0	rej	rej	i64
+mov z0.d, p0/m, #-32769, lsl #0	rej	rej	i64
+dup z0.b, #32767, lsl #0	rej	rej	i64
+mov z0.b, p0/m, #32767, lsl #0	rej	rej	i64
+dup z0.h, #32767, lsl #0	rej	rej	i64
+mov z0.h, p0/m, #32767, lsl #0	rej	rej	i64
+dup z0.s, #32767, lsl #0	rej	rej	i64
+mov z0.s, p0/m, #32767, lsl #0	rej	rej	i64
+dup z0.d, #32767, lsl #0	rej	rej	i64
+mov z0.d, p0/m, #32767, lsl #0	rej	rej	i64
+dup z0.b, #65280, lsl #0	rej	rej	i64
+mov z0.b, p0/m, #65280, lsl #0	rej	rej	i64
+dup z0.h, #65280, lsl #0	ok	ok	i64
+mov z0.h, p0/m, #65280, lsl #0	ok	ok	i64
+dup z0.s, #65280, lsl #0	rej	rej	i64
+mov z0.s, p0/m, #65280, lsl #0	rej	rej	i64
+dup z0.d, #65280, lsl #0	rej	rej	i64
+mov z0.d, p0/m, #65280, lsl #0	rej	rej	i64
+dup z0.b, #65535, lsl #0	rej	rej	i64
+mov z0.b, p0/m, #65535, lsl #0	rej	rej	i64
+dup z0.h, #65535, lsl #0	ok	ok	i64
+mov z0.h, p0/m, #65535, lsl #0	ok	ok	i64
+dup z0.s, #65535, lsl #0	rej	rej	i64
+mov z0.s, p0/m, #65535, lsl #0	rej	rej	i64
+dup z0.d, #65535, lsl #0	rej	rej	i64
+mov z0.d, p0/m, #65535, lsl #0	rej	rej	i64
+dup z0.b, #65536, lsl #0	rej	rej	i64
+mov z0.b, p0/m, #65536, lsl #0	rej	rej	i64
+dup z0.h, #65536, lsl #0	rej	rej	i64
+mov z0.h, p0/m, #65536, lsl #0	rej	rej	i64
+dup z0.s, #65536, lsl #0	rej	rej	i64
+mov z0.s, p0/m, #65536, lsl #0	rej	rej	i64
+dup z0.d, #65536, lsl #0	rej	rej	i64
+mov z0.d, p0/m, #65536, lsl #0	rej	rej	i64
+dup z0.b, #-65536, lsl #0	rej	rej	i64
+mov z0.b, p0/m, #-65536, lsl #0	rej	rej	i64
+dup z0.h, #-65536, lsl #0	rej	ok	i64
+mov z0.h, p0/m, #-65536, lsl #0	rej	ok	i64
+dup z0.s, #-65536, lsl #0	rej	rej	i64
+mov z0.s, p0/m, #-65536, lsl #0	rej	rej	i64
+dup z0.d, #-65536, lsl #0	rej	rej	i64
+mov z0.d, p0/m, #-65536, lsl #0	rej	rej	i64
+dup z0.b, #0xffff, lsl #0	rej	rej	i64
+mov z0.b, p0/m, #0xffff, lsl #0	rej	rej	i64
+dup z0.h, #0xffff, lsl #0	ok	ok	i64
+mov z0.h, p0/m, #0xffff, lsl #0	ok	ok	i64
+dup z0.s, #0xffff, lsl #0	rej	rej	i64
+mov z0.s, p0/m, #0xffff, lsl #0	rej	rej	i64
+dup z0.d, #0xffff, lsl #0	rej	rej	i64
+mov z0.d, p0/m, #0xffff, lsl #0	rej	rej	i64
+dup z0.b, #0xffffff00, lsl #0	rej	rej	i64
+mov z0.b, p0/m, #0xffffff00, lsl #0	rej	rej	i64
+dup z0.h, #0xffffff00, lsl #0	rej	rej	i64
+mov z0.h, p0/m, #0xffffff00, lsl #0	rej	rej	i64
+dup z0.s, #0xffffff00, lsl #0	ok	ok	i64
+mov z0.s, p0/m, #0xffffff00, lsl #0	ok	ok	i64
+dup z0.d, #0xffffff00, lsl #0	rej	rej	i64
+mov z0.d, p0/m, #0xffffff00, lsl #0	rej	rej	i64
+dup z0.b, #0xffffff80, lsl #0	rej	rej	i64
+mov z0.b, p0/m, #0xffffff80, lsl #0	rej	rej	i64
+dup z0.h, #0xffffff80, lsl #0	rej	rej	i64
+mov z0.h, p0/m, #0xffffff80, lsl #0	rej	rej	i64
+dup z0.s, #0xffffff80, lsl #0	ok	ok	i64
+mov z0.s, p0/m, #0xffffff80, lsl #0	ok	ok	i64
+dup z0.d, #0xffffff80, lsl #0	rej	rej	i64
+mov z0.d, p0/m, #0xffffff80, lsl #0	rej	rej	i64
+dup z0.b, #0x7fffffff, lsl #0	rej	rej	i64
+mov z0.b, p0/m, #0x7fffffff, lsl #0	rej	rej	i64
+dup z0.h, #0x7fffffff, lsl #0	rej	rej	i64
+mov z0.h, p0/m, #0x7fffffff, lsl #0	rej	rej	i64
+dup z0.s, #0x7fffffff, lsl #0	rej	rej	i64
+mov z0.s, p0/m, #0x7fffffff, lsl #0	rej	rej	i64
+dup z0.d, #0x7fffffff, lsl #0	rej	rej	i64
+mov z0.d, p0/m, #0x7fffffff, lsl #0	rej	rej	i64
+dup z0.b, #0xffffffffffffff00	rej	ok	i64
+mov z0.b, p0/m, #0xffffffffffffff00	rej	ok	i64
+dup z0.h, #0xffffffffffffff00	ok	ok	i64
+mov z0.h, p0/m, #0xffffffffffffff00	ok	ok	i64
+dup z0.s, #0xffffffffffffff00	ok	ok	i64
+mov z0.s, p0/m, #0xffffffffffffff00	ok	ok	i64
+dup z0.d, #0xffffffffffffff00	ok	ok	i64
+mov z0.d, p0/m, #0xffffffffffffff00	ok	ok	i64
+dup z0.b, #0xffffffffffffff00, lsl #0	rej	ok	i64
+mov z0.b, p0/m, #0xffffffffffffff00, lsl #0	rej	ok	i64
+dup z0.h, #0xffffffffffffff00, lsl #0	ok	ok	i64
+mov z0.h, p0/m, #0xffffffffffffff00, lsl #0	ok	ok	i64
+dup z0.s, #0xffffffffffffff00, lsl #0	ok	ok	i64
+mov z0.s, p0/m, #0xffffffffffffff00, lsl #0	ok	ok	i64
+dup z0.d, #0xffffffffffffff00, lsl #0	ok	ok	i64
+mov z0.d, p0/m, #0xffffffffffffff00, lsl #0	ok	ok	i64
+dup z0.b, #0xffffffffffffff00, lsl #8	rej	rej	i64
+mov z0.b, p0/m, #0xffffffffffffff00, lsl #8	rej	rej	i64
+dup z0.h, #0xffffffffffffff00, lsl #8	rej	ok	i64
+mov z0.h, p0/m, #0xffffffffffffff00, lsl #8	rej	ok	i64
+dup z0.s, #0xffffffffffffff00, lsl #8	rej	rej	i64
+mov z0.s, p0/m, #0xffffffffffffff00, lsl #8	rej	rej	i64
+dup z0.d, #0xffffffffffffff00, lsl #8	rej	rej	i64
+mov z0.d, p0/m, #0xffffffffffffff00, lsl #8	rej	rej	i64
+dup z0.b, #0xffffffffffffff00, LSL #8	rej	rej	i64
+mov z0.b, p0/m, #0xffffffffffffff00, LSL #8	rej	rej	i64
+dup z0.h, #0xffffffffffffff00, LSL #8	rej	ok	i64
+mov z0.h, p0/m, #0xffffffffffffff00, LSL #8	rej	ok	i64
+dup z0.s, #0xffffffffffffff00, LSL #8	rej	rej	i64
+mov z0.s, p0/m, #0xffffffffffffff00, LSL #8	rej	rej	i64
+dup z0.d, #0xffffffffffffff00, LSL #8	rej	rej	i64
+mov z0.d, p0/m, #0xffffffffffffff00, LSL #8	rej	rej	i64
+dup z0.b, #-0x8000, lsl #0	rej	rej	i64
+mov z0.b, p0/m, #-0x8000, lsl #0	rej	rej	i64
+dup z0.h, #-0x8000, lsl #0	ok	ok	i64
+mov z0.h, p0/m, #-0x8000, lsl #0	ok	ok	i64
+dup z0.s, #-0x8000, lsl #0	ok	ok	i64
+mov z0.s, p0/m, #-0x8000, lsl #0	ok	ok	i64
+dup z0.d, #-0x8000, lsl #0	ok	ok	i64
+mov z0.d, p0/m, #-0x8000, lsl #0	ok	ok	i64
+dup z0.b, #0x100, lsl #0	rej	rej	i64
+mov z0.b, p0/m, #0x100, lsl #0	rej	rej	i64
+dup z0.h, #0x100, lsl #0	ok	ok	i64
+mov z0.h, p0/m, #0x100, lsl #0	ok	ok	i64
+dup z0.s, #0x100, lsl #0	ok	ok	i64
+mov z0.s, p0/m, #0x100, lsl #0	ok	ok	i64
+dup z0.d, #0x100, lsl #0	ok	ok	i64
+mov z0.d, p0/m, #0x100, lsl #0	ok	ok	i64
+dup z0.b, #0x1ff, lsl #0	rej	rej	i64
+mov z0.b, p0/m, #0x1ff, lsl #0	rej	rej	i64
+dup z0.h, #0x1ff, lsl #0	rej	rej	i64
+mov z0.h, p0/m, #0x1ff, lsl #0	rej	rej	i64
+dup z0.s, #0x1ff, lsl #0	rej	rej	i64
+mov z0.s, p0/m, #0x1ff, lsl #0	rej	rej	i64
+dup z0.d, #0x1ff, lsl #0	rej	rej	i64
+mov z0.d, p0/m, #0x1ff, lsl #0	rej	rej	i64
+dup z0.b, #(1<<8), lsl #0	rej	rej	i64
+mov z0.b, p0/m, #(1<<8), lsl #0	rej	rej	i64
+dup z0.h, #(1<<8), lsl #0	ok	ok	i64
+mov z0.h, p0/m, #(1<<8), lsl #0	ok	ok	i64
+dup z0.s, #(1<<8), lsl #0	ok	ok	i64
+mov z0.s, p0/m, #(1<<8), lsl #0	ok	ok	i64
+dup z0.d, #(1<<8), lsl #0	ok	ok	i64
+mov z0.d, p0/m, #(1<<8), lsl #0	ok	ok	i64
+dup z0.b, #(255<<8), lsl #0	rej	rej	i64
+mov z0.b, p0/m, #(255<<8), lsl #0	rej	rej	i64
+dup z0.h, #(255<<8), lsl #0	ok	ok	i64
+mov z0.h, p0/m, #(255<<8), lsl #0	ok	ok	i64
+dup z0.s, #(255<<8), lsl #0	rej	rej	i64
+mov z0.s, p0/m, #(255<<8), lsl #0	rej	rej	i64
+dup z0.d, #(255<<8), lsl #0	rej	rej	i64
+mov z0.d, p0/m, #(255<<8), lsl #0	rej	rej	i64
+dup z0.b, #~0, lsl #0	ok	ok	i64
+mov z0.b, p0/m, #~0, lsl #0	ok	ok	i64
+dup z0.h, #~0, lsl #0	ok	ok	i64
+mov z0.h, p0/m, #~0, lsl #0	ok	ok	i64
+dup z0.s, #~0, lsl #0	ok	ok	i64
+mov z0.s, p0/m, #~0, lsl #0	ok	ok	i64
+dup z0.d, #~0, lsl #0	ok	ok	i64
+mov z0.d, p0/m, #~0, lsl #0	ok	ok	i64
+dup z0.b, #~255, lsl #0	rej	ok	i64
+mov z0.b, p0/m, #~255, lsl #0	rej	ok	i64
+dup z0.h, #~255, lsl #0	ok	ok	i64
+mov z0.h, p0/m, #~255, lsl #0	ok	ok	i64
+dup z0.s, #~255, lsl #0	ok	ok	i64
+mov z0.s, p0/m, #~255, lsl #0	ok	ok	i64
+dup z0.d, #~255, lsl #0	ok	ok	i64
+mov z0.d, p0/m, #~255, lsl #0	ok	ok	i64
+dup z0.b, #0377, lsl #0	ok	ok	i64
+mov z0.b, p0/m, #0377, lsl #0	ok	ok	i64
+dup z0.h, #0377, lsl #0	rej	rej	i64
+mov z0.h, p0/m, #0377, lsl #0	rej	rej	i64
+dup z0.s, #0377, lsl #0	rej	rej	i64
+mov z0.s, p0/m, #0377, lsl #0	rej	rej	i64
+dup z0.d, #0377, lsl #0	rej	rej	i64
+mov z0.d, p0/m, #0377, lsl #0	rej	rej	i64
+dup z0.b, #0b11111111, lsl #0	ok	ok	i64
+mov z0.b, p0/m, #0b11111111, lsl #0	ok	ok	i64
+dup z0.h, #0b11111111, lsl #0	rej	rej	i64
+mov z0.h, p0/m, #0b11111111, lsl #0	rej	rej	i64
+dup z0.s, #0b11111111, lsl #0	rej	rej	i64
+mov z0.s, p0/m, #0b11111111, lsl #0	rej	rej	i64
+dup z0.d, #0b11111111, lsl #0	rej	rej	i64
+mov z0.d, p0/m, #0b11111111, lsl #0	rej	rej	i64
+dup z0.b, #0xffffffffffffff80	ok	ok	i64
+dup z0.b, #0xffffffffffffffff	ok	ok	i64
+dup z0.h, #0xffffffffffff8000	ok	ok	i64
+dup z0.d, #0xffffffffffff8000	ok	ok	i64
+mov z0.h, #0xffffffffffffff00	ok	ok	i64
+mov z0.s, #0xffffffffffffff00	ok	ok	i64
+mov z0.b, #0xffffffffffffffff	ok	ok	i64
+mov z0.h, p0/z, #0xffffffffffffff00	ok	ok	i64
+cpy z0.h, p0/m, #0xffffffffffffff00	ok	ok	i64
+add z0.h, z0.h, #0xffffffffffffff00	rej	ok	i64
+mul z0.h, z0.h, #0xffffffffffffffff	ok	ok	i64
+smax z0.h, z0.h, #0xffffffffffffffff	ok	ok	i64
+mov w0, #0xffffffffffffffff	ok	ok	i64
+mov w0, #0xffffffff80000000	ok	ok	i64
+movz w0, #0xffffffffffffffff	rej	rej	i64
+movn w0, #0xffffffffffffffff	rej	rej	i64
+movk w0, #0xffffffffffffffff	rej	rej	i64
+and w0, w1, #0xffffffffffffff00	ok	ok	i64
+orr w0, wzr, #0xffffffffffff00ff	ok	ok	i64
+tst w0, #0xffffffffffffff00	ok	ok	i64
+cmp w0, #0xffffffffffffffff	ok	ok	i64
+mov x0, #0x10000000000000000	rej	rej	i64
+mov x0, #-0x8000000000000001	ok	ok	i64
+movi v0.2d, #0xffffffffffffffff	ok	ok	i64
+movi d0, #0xff00ff00ff00ff00	ok	ok	i64
+uqadd z31.d, z31.d, #255, lsl #0	ok	ok	i64
+uqadd z31.d, z31.d, #256, lsl #0	ok	ok	i64
+uqadd z31.d, z31.d, #512, lsl #0	ok	ok	i64
+uqadd z31.d, z31.d, #257, lsl #0	rej	rej	i64
+add z0.h, z0.h, #256, lsl #0	ok	ok	i64
+add z0.b, z0.b, #256, lsl #0	rej	rej	i64
+add z0.s, z0.s, #0xff00, lsl #0	ok	ok	i64
+sub z0.d, z0.d, #65280, LSL #0	ok	ok	i64
+mov z0.s, #0x7f00, lsl #0	ok	ok	i64
+cpy z0.h, p0/m, #512, lsl #0	ok	ok	i64
+add x0, x1, #4096, lsl #0	ok	rej	i64
+movz x0, #65536, lsl #0	rej	rej	i64
+ldur x0, [x1, #0xfffffffffffffff8]	ok	ok	i64
+ldr x0, [x1, #0xfffffffffffffff8]!	ok	ok	i64
+ldr x0, [x1], #0xfffffffffffffff8	ok	ok	i64
+ldp x0, x1, [x2, #0xfffffffffffffff0]	ok	ok	i64
+stp x0, x1, [sp, #0xfffffffffffffff0]!	ok	ok	i64
+ld1d {z0.d}, p0/z, [x0, #0xffffffffffffffff, mul vl]	ok	ok	i64
+ldr z0, [x0, #0xffffffffffffffff, mul vl]	ok	ok	i64
+ldr p0, [x0, #0xffffffffffffffff, mul vl]	ok	ok	i64
+addvl x0, x1, #0xffffffffffffffff	ok	ok	i64
+addpl x0, x1, #0xffffffffffffffff	ok	ok	i64
+rdvl x0, #0xffffffffffffffff	ok	ok	i64
+cmpgt p0.s, p1/z, z0.s, #0xffffffffffffffff	ok	ok	i64
+cmpgt p0.s, p1/z, z0.s, #0xfffffffffffffff0	ok	ok	i64
+cmpgt p0.s, p1/z, z0.s, #0xffffffffffffffef	rej	rej	i64
+index z0.s, #0xffffffffffffffff, #1	ok	ok	i64
+index z0.s, w0, #0xffffffffffffffff	ok	ok	i64
+mov z0.d, #0xffffffffffffffff	ok	ok	i64
+mov z0.b, #0xffffffffffffff7f	ok	ok	i64
+dup z0.b, #0xffffffffffffff7f	ok	ok	i64
+smin z0.s, z0.s, #0xffffffffffffff80	ok	ok	i64
+smin z0.s, z0.s, #0xffffffffffffff7f	rej	rej	i64
+mul z0.s, z0.s, #0xffffffffffffff80	ok	ok	i64
+add x0, x1, #0xffffffffffffffff	ok	ok	i64
+add w0, w1, #0xffffffffffffffff	ok	ok	i64
+sub x0, x1, #0xfffffffffffff000	ok	ok	i64
+cmp x0, #0xfffffffffffff000	ok	ok	i64
+cmn w0, #0xffffffffffffffff	ok	ok	i64
+adds x0, x1, #0xffffffffffffffff	ok	ok	i64
+mov x0, #0xffffffffffffffff	ok	ok	i64
+ldraa x0, [x1, #0xfffffffffffffff8]	ok	ok	i64
+ldapur x0, [x1, #0xffffffffffffffff]	ok	ok	i64
+stg x0, [x1, #0xfffffffffffffff0]	ok	ok	i64
+addg x0, x1, #0xfffffffffffffff0, #1	rej	rej	i64
+ld1rqb {z0.b}, p0/z, [x0, #0xfffffffffffffff0]	ok	ok	i64
+prfb pldl1keep, p0, [x0, #0xffffffffffffffff, mul vl]	ok	ok	i64
+ldnt1b {z0.b}, p0/z, [x0, #0xffffffffffffffff, mul vl]	ok	ok	i64
+ext z0.b, z0.b, z1.b, #0xffffffffffffffff	rej	rej	i64
+dup z0.h, #0x10000000000000000	rej	rej	i64
+mul z0.h, z0.h, #0x10000000000000000	rej	rej	i64
+cmp w0, #0x10000000000000000	rej	rej	i64
+ldur x0, [x1, #0x10000000000000000]	rej	rej	i64
+fmov s0, #1e1	ok	ok	fp2
+fmov d0, #1e1	ok	ok	fp2
+fmov d0, #1.0e1	ok	ok	fp2
+fmov d0, #1E1	ok	ok	fp2
+fmov d0, #2.5e-1	ok	ok	fp2
+fmov d0, #2.5E-1	ok	ok	fp2
+fmov d0, #1e+1	ok	ok	fp2
+fmov d0, #-1e1	ok	ok	fp2
+fmov d0, #+1e1	rej	ok	fp2
+fmov v0.4s, #1e1	ok	ok	fp2
+fmov v0.2d, #-2.5e-1	ok	ok	fp2
+fmov h0, #1e0	ok	ok	fp2
+fmov s0, 1e1	ok	ok	fp2
+fmov s0, 1.5	ok	ok	fp2
+fmov s0, 1.500	ok	ok	fp2
+fmov z0.d, #1e0	ok	ok	fp2
+fmov z0.s, #0.0e0	ok	ok	fp2
+fmov z0.s, p0/m, #1e0	ok	ok	fp2
+fdup z0.s, #1e0	ok	ok	fp2
+fsub z0.d, p0/m, z0.d, #0.5e0	ok	ok	fp2
+fsubr z0.d, p0/m, z0.d, #1.0e0	ok	ok	fp2
+fadd z0.s, p0/m, z0.s, #5e-1	ok	ok	fp2
+fmul z0.s, p0/m, z0.s, #2e0	ok	ok	fp2
+fmul z0.s, p0/m, z0.s, #0.5e0	ok	ok	fp2
+fmax z0.h, p0/m, z0.h, 1.000	ok	ok	fp2
+fmax z0.h, p0/m, z0.h, 0.0	ok	ok	fp2
+fmax z0.h, p0/m, z0.h, 1.0	ok	ok	fp2
+fmaxnm z0.h, p0/m, z0.h, 0.00000	ok	ok	fp2
+fminnm z0.h, p0/m, z0.h, 1.0000	ok	ok	fp2
+fmin z0.d, p0/m, z0.d, 0e0	rej	ok	fp2
+fadd z0.s, p0/m, z0.s, 0.5	ok	ok	fp2
+fadd z0.s, p0/m, z0.s, 1	ok	ok	fp2
+fcmeq d0, d1, #0.0e0	ok	ok	fp2
+fcmeq v0.4s, v1.4s, #0e0	rej	ok	fp2
+fcmp s0, #0.0e0	ok	ok	fp2
+fcmp s0, #0e0	rej	ok	fp2
+fcmp s0, 0.0	ok	ok	fp2
+fcmp s0, 0.000	ok	ok	fp2
+fcmeq z0.s, p0/z, z1.s, #0.0e0	rej	rej	fp2
+fmov d0, #0.125e1	ok	ok	fp2
+fmov d0, #3.1e0	rej	rej	fp2
+fmov d0, #1.e1	ok	ok	fp2
+fmov d0, #.5e1	ok	ok	fp2
+fmov d0, #1.	ok	ok	fp2
+fmov d0, #1.e+1	ok	ok	fp2
+fmov d0, #1e01	ok	ok	fp2
+fmov d0, #01e1	rej	ok	fp2
+fmov d0, #00.5	rej	ok	fp2
+fmov d0, #1.5E+0	ok	ok	fp2
+fmov d0, -1e1	ok	ok	fp2
+fmov d0, #-.5	ok	ok	fp2
+fmov d0, #0.5e+1	ok	ok	fp2
+fmov d0, #5e-1	ok	ok	fp2
+fmov d0, #10e-1	ok	ok	fp2
+fmov s0, 1	ok	ok	fp2
+fmov s0, -2	ok	ok	fp2
+fmov s0, 0x40	ok	rej	fp2
+fmov s0, #0x40	ok	rej	fp2
+fadd z0.s, p0/m, z0.s, 0.5e0	ok	ok	fp2
+fadd z0.s, p0/m, z0.s, 5e-1	ok	ok	fp2
+fmul z0.s, p0/m, z0.s, 2	ok	ok	fp2
+fmul z0.s, p0/m, z0.s, 2.	ok	ok	fp2
+fmax z0.s, p0/m, z0.s, 0	ok	ok	fp2
+fcmp s0, 0	rej	ok	fp2
+fcmp s0, #0	rej	ok	fp2
+fcmp s0, 0e0	rej	ok	fp2
+fcmp s0, 0.0e0	ok	ok	fp2
+fcmeq v0.4s, v1.4s, 0	ok	ok	fp2
+fcmeq v0.4s, v1.4s, 0.0	ok	ok	fp2
+fcmeq v0.4s, v1.4s, #0.0e0	ok	ok	fp2
+fcmeq v0.4s, v1.4s, #+0.0	ok	ok	fp2
+fcmeq v0.4s, v1.4s, +0.0	ok	ok	fp2
+fmov z0.s, 0.0	ok	ok	fp2
+fmov z0.s, 0	ok	ok	fp2
+fmov z0.s, #0.00	ok	ok	fp2
+fmov z0.s, #1.000	ok	ok	fp2
+fmov z0.s, 1.0e0	ok	ok	fp2
+fmov z0.d, p0/m, 2e0	ok	ok	fp2
+fdup z0.d, 2e0	ok	ok	fp2
+fmov v0.4s, 1e1	ok	ok	fp2
+fmov v0.4s, #1.0000	ok	ok	fp2
+fmov d0, #0.5000000000000000000000001	ok	ok	fp2
+fmov d0, #0.4999999999999999999999999	rej	ok	fp2
+fmov s0, #0.5000000000000000000000001	ok	ok	fp2
+fmov d0, #-0.0	rej	rej	fp2
+fmov s0, #-0.0	rej	rej	fp2
+fmov v0.4s, #0.5000000000000000000000001	ok	ok	fp2
+fmov z0.s, #0.5000000000000000000000001	ok	ok	fp2
+fcmeq v0.4s, v1.4s, #0.0000000000000000000000001	rej	rej	fp2
+fcmeq v0.4s, v1.4s, #-0.0	rej	rej	fp2
+fcmp d0, #-0.0	rej	rej	fp2
+fcmp d0, #0.0000000000000000000000000	ok	ok	fp2
+fadd z0.s, p0/m, z0.s, #0.50000000000000000000000000	ok	ok	fp2
+fadd z0.s, p0/m, z0.s, #5000000000000000000000000e-25	ok	ok	fp2
+fmul z0.s, p0/m, z0.s, #2.0e0000000000	ok	ok	fp2
+fmov d0, #1.25e00	ok	ok	fp2
+fmov d0, #0.125	ok	ok	fp2
+fmov d0, #31.0	ok	ok	fp2
+fmov d0, #0.1328125	ok	ok	fp2
+fmov d0, #1e-1	rej	rej	fp2
+mov x0, #'\n'	ok	ok	ex3
+mov x0, #'\t'	ok	ok	ex3
+mov x0, #'\b'	ok	ok	ex3
+mov x0, #'\f'	ok	ok	ex3
+mov x0, #'\r'	ok	ok	ex3
+mov x0, #'\\'	ok	ok	ex3
+mov x0, #'\''	ok	ok	ex3
+mov x0, #'\"'	ok	ok	ex3
+mov x0, #'\0'	ok	ok	ex3
+mov x0, #'\a'	ok	ok	ex3
+mov x0, #'\x41'	rej	rej	ex3
+mov x0, #'\101'	rej	rej	ex3
+mov x0, #[1]	ok	ok	ex3
+mov x0, #[1+2]	ok	ok	ex3
+mov x0, #[2]*3	ok	ok	ex3
+mov x0, #([1]+2)	ok	ok	ex3
+add x0, x1, [4]	rej	ok	ex3
+mov v0.s[1+1], w0	ok	ok	ex3
+ld1 {v0.s}[1+1], [x0]	ok	ok	ex3
+ldr x0, [x1, 2*4]	ok	ok	ex3
+ldr x0, [x1, (8)]	ok	ok	ex3
+add x0, x1, 2*4	ok	ok	ex3
+add x0, x1, (8)	ok	ok	ex3
+mov x0, (5)	ok	ok	ex3
+mov x0, 2+3	ok	ok	ex3
+dsb (3)	rej	ok	ex3
+dsb 1+2	ok	ok	ex3
+dsb ~(-4)	rej	ok	ex3
+dsb (1)	rej	ok	ex3
+dsb 3	ok	ok	ex3
+dmb (3)	rej	ok	ex3
+dmb 1+2	ok	ok	ex3
+dmb ~(-4)	rej	ok	ex3
+dmb (1)	rej	ok	ex3
+dmb 3	ok	ok	ex3
+isb (3)	rej	ok	ex3
+isb 1+2	ok	ok	ex3
+isb ~(-4)	rej	ok	ex3
+isb (1)	rej	ok	ex3
+isb 3	ok	ok	ex3
+clrex (3)	ok	ok	ex3
+clrex 1+2	ok	ok	ex3
+clrex ~(-4)	ok	ok	ex3
+clrex (1)	ok	ok	ex3
+clrex 3	ok	ok	ex3
+hint (3)	ok	ok	ex3
+hint 1+2	ok	ok	ex3
+hint ~(-4)	ok	ok	ex3
+hint (1)	ok	ok	ex3
+hint 3	ok	ok	ex3
+brk (3)	ok	ok	ex3
+brk 1+2	ok	ok	ex3
+brk ~(-4)	ok	ok	ex3
+brk (1)	ok	ok	ex3
+brk 3	ok	ok	ex3
+svc (3)	ok	ok	ex3
+svc 1+2	ok	ok	ex3
+svc ~(-4)	ok	ok	ex3
+svc (1)	ok	ok	ex3
+svc 3	ok	ok	ex3
+hvc (3)	ok	ok	ex3
+hvc 1+2	ok	ok	ex3
+hvc ~(-4)	ok	ok	ex3
+hvc (1)	ok	ok	ex3
+hvc 3	ok	ok	ex3
+smc (3)	ok	ok	ex3
+smc 1+2	ok	ok	ex3
+smc ~(-4)	ok	ok	ex3
+smc (1)	ok	ok	ex3
+smc 3	ok	ok	ex3
+hlt (3)	ok	ok	ex3
+hlt 1+2	ok	ok	ex3
+hlt ~(-4)	ok	ok	ex3
+hlt (1)	ok	ok	ex3
+hlt 3	ok	ok	ex3
+udf (3)	ok	ok	ex3
+udf 1+2	ok	ok	ex3
+udf ~(-4)	ok	ok	ex3
+udf (1)	ok	ok	ex3
+udf 3	ok	ok	ex3
+msr daifset, (3)	ok	ok	ex3
+msr daifset, 1+2	ok	ok	ex3
+msr daifset, ~(-4)	ok	ok	ex3
+msr daifset, (1)	ok	ok	ex3
+msr daifset, 3	ok	ok	ex3
+tbz x0, (3), .	ok	ok	ex3
+tbz x0, 1+2, .	ok	ok	ex3
+tbz x0, ~(-4), .	ok	ok	ex3
+tbz x0, (1), .	ok	ok	ex3
+tbz x0, 3, .	ok	ok	ex3
+tbnz w0, (3), .	ok	ok	ex3
+tbnz w0, 1+2, .	ok	ok	ex3
+tbnz w0, ~(-4), .	ok	ok	ex3
+tbnz w0, (1), .	ok	ok	ex3
+tbnz w0, 3, .	ok	ok	ex3
+ext v0.16b, v1.16b, v2.16b, (3)	ok	ok	ex3
+ext v0.16b, v1.16b, v2.16b, 1+2	ok	ok	ex3
+ext v0.16b, v1.16b, v2.16b, ~(-4)	ok	ok	ex3
+ext v0.16b, v1.16b, v2.16b, (1)	ok	ok	ex3
+ext v0.16b, v1.16b, v2.16b, 3	ok	ok	ex3
+ext z0.b, z0.b, z1.b, (3)	ok	ok	ex3
+ext z0.b, z0.b, z1.b, 1+2	ok	ok	ex3
+ext z0.b, z0.b, z1.b, ~(-4)	ok	ok	ex3
+ext z0.b, z0.b, z1.b, (1)	ok	ok	ex3
+ext z0.b, z0.b, z1.b, 3	ok	ok	ex3
+mov x0, (3)	ok	ok	ex3
+mov x0, 1+2	ok	ok	ex3
+mov x0, ~(-4)	ok	ok	ex3
+mov x0, (1)	ok	ok	ex3
+mov x0, 3	ok	ok	ex3
+movz x0, (3)	ok	ok	ex3
+movz x0, 1+2	ok	ok	ex3
+movz x0, ~(-4)	ok	ok	ex3
+movz x0, (1)	ok	ok	ex3
+movz x0, 3	ok	ok	ex3
+movk x0, (3), lsl 16	ok	ok	ex3
+movk x0, 1+2, lsl 16	ok	ok	ex3
+movk x0, ~(-4), lsl 16	ok	ok	ex3
+movk x0, (1), lsl 16	ok	ok	ex3
+movk x0, 3, lsl 16	ok	ok	ex3
+add x0, x1, (3)	ok	ok	ex3
+add x0, x1, 1+2	ok	ok	ex3
+add x0, x1, ~(-4)	ok	ok	ex3
+add x0, x1, (1)	ok	ok	ex3
+add x0, x1, 3	ok	ok	ex3
+cmp x0, (3)	ok	ok	ex3
+cmp x0, 1+2	ok	ok	ex3
+cmp x0, ~(-4)	ok	ok	ex3
+cmp x0, (1)	ok	ok	ex3
+cmp x0, 3	ok	ok	ex3
+and x0, x1, (3)	ok	ok	ex3
+and x0, x1, 1+2	ok	ok	ex3
+and x0, x1, ~(-4)	ok	ok	ex3
+and x0, x1, (1)	ok	ok	ex3
+and x0, x1, 3	ok	ok	ex3
+ubfx x0, x1, (3), 4	ok	ok	ex3
+ubfx x0, x1, 1+2, 4	ok	ok	ex3
+ubfx x0, x1, ~(-4), 4	ok	ok	ex3
+ubfx x0, x1, (1), 4	ok	ok	ex3
+ubfx x0, x1, 3, 4	ok	ok	ex3
+lsl x0, x1, (3)	ok	ok	ex3
+lsl x0, x1, 1+2	ok	ok	ex3
+lsl x0, x1, ~(-4)	ok	ok	ex3
+lsl x0, x1, (1)	ok	ok	ex3
+lsl x0, x1, 3	ok	ok	ex3
+ror x0, x1, (3)	ok	ok	ex3
+ror x0, x1, 1+2	ok	ok	ex3
+ror x0, x1, ~(-4)	ok	ok	ex3
+ror x0, x1, (1)	ok	ok	ex3
+ror x0, x1, 3	ok	ok	ex3
+extr x0, x1, x2, (3)	ok	ok	ex3
+extr x0, x1, x2, 1+2	ok	ok	ex3
+extr x0, x1, x2, ~(-4)	ok	ok	ex3
+extr x0, x1, x2, (1)	ok	ok	ex3
+extr x0, x1, x2, 3	ok	ok	ex3
+ccmp x0, (3), 4, eq	ok	ok	ex3
+ccmp x0, 1+2, 4, eq	ok	ok	ex3
+ccmp x0, ~(-4), 4, eq	ok	ok	ex3
+ccmp x0, (1), 4, eq	ok	ok	ex3
+ccmp x0, 3, 4, eq	ok	ok	ex3
+ccmp x0, 1, (3), eq	ok	ok	ex3
+ccmp x0, 1, 1+2, eq	ok	ok	ex3
+ccmp x0, 1, ~(-4), eq	ok	ok	ex3
+ccmp x0, 1, (1), eq	ok	ok	ex3
+ccmp x0, 1, 3, eq	ok	ok	ex3
+ldr x0, [x1, (3)]	ok	ok	ex3
+ldr x0, [x1, 1+2]	ok	ok	ex3
+ldr x0, [x1, ~(-4)]	ok	ok	ex3
+ldr x0, [x1, (1)]	ok	ok	ex3
+ldr x0, [x1, 3]	ok	ok	ex3
+ldr x0, [x1, (3)]!	ok	ok	ex3
+ldr x0, [x1, 1+2]!	ok	ok	ex3
+ldr x0, [x1, ~(-4)]!	ok	ok	ex3
+ldr x0, [x1, (1)]!	ok	ok	ex3
+ldr x0, [x1, 3]!	ok	ok	ex3
+ldr x0, [x1], (3)	ok	ok	ex3
+ldr x0, [x1], 1+2	ok	ok	ex3
+ldr x0, [x1], ~(-4)	ok	ok	ex3
+ldr x0, [x1], (1)	ok	ok	ex3
+ldr x0, [x1], 3	ok	ok	ex3
+ldp x0, x1, [x2, (3)]	rej	rej	ex3
+ldp x0, x1, [x2, 1+2]	rej	rej	ex3
+ldp x0, x1, [x2, ~(-4)]	rej	rej	ex3
+ldp x0, x1, [x2, (1)]	rej	rej	ex3
+ldp x0, x1, [x2, 3]	rej	rej	ex3
+ld1d {z0.d}, p0/z, [x0, (3), mul vl]	ok	ok	ex3
+ld1d {z0.d}, p0/z, [x0, 1+2, mul vl]	ok	ok	ex3
+ld1d {z0.d}, p0/z, [x0, ~(-4), mul vl]	ok	ok	ex3
+ld1d {z0.d}, p0/z, [x0, (1), mul vl]	ok	ok	ex3
+ld1d {z0.d}, p0/z, [x0, 3, mul vl]	ok	ok	ex3
+prfm (3), [x0]	rej	ok	ex3
+prfm 1+2, [x0]	ok	ok	ex3
+prfm ~(-4), [x0]	rej	ok	ex3
+prfm (1), [x0]	rej	ok	ex3
+prfm 3, [x0]	ok	ok	ex3
+sys (3), c7, c5, 0	ok	ok	ex3
+sys 1+2, c7, c5, 0	ok	ok	ex3
+sys ~(-4), c7, c5, 0	ok	ok	ex3
+sys (1), c7, c5, 0	ok	ok	ex3
+sys 3, c7, c5, 0	ok	ok	ex3
+mov v0.s[(3)], w0	ok	ok	ex3
+mov v0.s[1+2], w0	ok	ok	ex3
+mov v0.s[~(-4)], w0	ok	ok	ex3
+mov v0.s[(1)], w0	ok	ok	ex3
+mov v0.s[3], w0	ok	ok	ex3
+ins v0.s[(3)], w0	ok	ok	ex3
+ins v0.s[1+2], w0	ok	ok	ex3
+ins v0.s[~(-4)], w0	ok	ok	ex3
+ins v0.s[(1)], w0	ok	ok	ex3
+ins v0.s[3], w0	ok	ok	ex3
+dup v0.4s, v1.s[(3)]	ok	ok	ex3
+dup v0.4s, v1.s[1+2]	ok	ok	ex3
+dup v0.4s, v1.s[~(-4)]	ok	ok	ex3
+dup v0.4s, v1.s[(1)]	ok	ok	ex3
+dup v0.4s, v1.s[3]	ok	ok	ex3
+sqrshrn v0.8b, v1.8h, (3)	ok	ok	ex3
+sqrshrn v0.8b, v1.8h, 1+2	ok	ok	ex3
+sqrshrn v0.8b, v1.8h, ~(-4)	ok	ok	ex3
+sqrshrn v0.8b, v1.8h, (1)	ok	ok	ex3
+sqrshrn v0.8b, v1.8h, 3	ok	ok	ex3
+shl v0.4s, v1.4s, (3)	ok	ok	ex3
+shl v0.4s, v1.4s, 1+2	ok	ok	ex3
+shl v0.4s, v1.4s, ~(-4)	ok	ok	ex3
+shl v0.4s, v1.4s, (1)	ok	ok	ex3
+shl v0.4s, v1.4s, 3	ok	ok	ex3
+movi v0.4s, (3)	ok	ok	ex3
+movi v0.4s, 1+2	ok	ok	ex3
+movi v0.4s, ~(-4)	ok	ok	ex3
+movi v0.4s, (1)	ok	ok	ex3
+movi v0.4s, 3	ok	ok	ex3
+movi v0.4s, 1, lsl (3)	rej	rej	ex3
+movi v0.4s, 1, lsl 1+2	rej	rej	ex3
+movi v0.4s, 1, lsl ~(-4)	rej	rej	ex3
+movi v0.4s, 1, lsl (1)	rej	rej	ex3
+movi v0.4s, 1, lsl 3	rej	rej	ex3
+fmov s0, (3)	rej	rej	ex3
+fmov s0, 1+2	rej	rej	ex3
+fmov s0, ~(-4)	rej	rej	ex3
+fmov s0, (1)	rej	rej	ex3
+fmov s0, 3	ok	ok	ex3
+index z0.s, (3), 1	ok	ok	ex3
+index z0.s, 1+2, 1	ok	ok	ex3
+index z0.s, ~(-4), 1	ok	ok	ex3
+index z0.s, (1), 1	ok	ok	ex3
+index z0.s, 3, 1	ok	ok	ex3
+cmpgt p0.s, p1/z, z0.s, (3)	ok	ok	ex3
+cmpgt p0.s, p1/z, z0.s, 1+2	ok	ok	ex3
+cmpgt p0.s, p1/z, z0.s, ~(-4)	ok	ok	ex3
+cmpgt p0.s, p1/z, z0.s, (1)	ok	ok	ex3
+cmpgt p0.s, p1/z, z0.s, 3	ok	ok	ex3
+mul z0.h, z0.h, (3)	ok	ok	ex3
+mul z0.h, z0.h, 1+2	ok	ok	ex3
+mul z0.h, z0.h, ~(-4)	ok	ok	ex3
+mul z0.h, z0.h, (1)	ok	ok	ex3
+mul z0.h, z0.h, 3	ok	ok	ex3
+dup z0.h, (3)	ok	ok	ex3
+dup z0.h, 1+2	ok	ok	ex3
+dup z0.h, ~(-4)	ok	ok	ex3
+dup z0.h, (1)	ok	ok	ex3
+dup z0.h, 3	ok	ok	ex3
+add z0.h, z0.h, (3)	ok	ok	ex3
+add z0.h, z0.h, 1+2	ok	ok	ex3
+add z0.h, z0.h, ~(-4)	ok	ok	ex3
+add z0.h, z0.h, (1)	ok	ok	ex3
+add z0.h, z0.h, 3	ok	ok	ex3
+cntb x0, all, mul #(3)	ok	ok	ex3
+cntb x0, all, mul #1+2	ok	ok	ex3
+cntb x0, all, mul #~(-4)	ok	ok	ex3
+cntb x0, all, mul #(1)	ok	ok	ex3
+cntb x0, all, mul #3	ok	ok	ex3
+addvl x0, x1, (3)	ok	ok	ex3
+addvl x0, x1, 1+2	ok	ok	ex3
+addvl x0, x1, ~(-4)	ok	ok	ex3
+addvl x0, x1, (1)	ok	ok	ex3
+addvl x0, x1, 3	ok	ok	ex3
+rdvl x0, (3)	ok	ok	ex3
+rdvl x0, 1+2	ok	ok	ex3
+rdvl x0, ~(-4)	ok	ok	ex3
+rdvl x0, (1)	ok	ok	ex3
+rdvl x0, 3	ok	ok	ex3
+stg x0, [x1, (3)]	rej	rej	ex3
+stg x0, [x1, 1+2]	rej	rej	ex3
+stg x0, [x1, ~(-4)]	rej	rej	ex3
+stg x0, [x1, (1)]	rej	rej	ex3
+stg x0, [x1, 3]	rej	rej	ex3
+addg x0, x1, (3), 1	rej	rej	ex3
+addg x0, x1, 1+2, 1	rej	rej	ex3
+addg x0, x1, ~(-4), 1	rej	rej	ex3
+addg x0, x1, (1), 1	rej	rej	ex3
+addg x0, x1, 3, 1	rej	rej	ex3
+ptrue p0.s, (3)	ok	ok	ex3
+ptrue p0.s, 1+2	ok	ok	ex3
+ptrue p0.s, ~(-4)	ok	ok	ex3
+ptrue p0.s, (0)	ok	ok	ex3
+ptrue p0.s, 3	ok	ok	ex3
+ptrue p0.s, #(3)	ok	ok	ex3
+ptrue p0.s, #1+2	ok	ok	ex3
+ptrues p0.s, (3)	ok	ok	ex3
+ptrues p0.s, 1+2	ok	ok	ex3
+ptrues p0.s, ~(-4)	ok	ok	ex3
+ptrues p0.s, (0)	ok	ok	ex3
+ptrues p0.s, 3	ok	ok	ex3
+ptrues p0.s, #(3)	ok	ok	ex3
+ptrues p0.s, #1+2	ok	ok	ex3
+cntb x0, (3)	ok	ok	ex3
+cntb x0, 1+2	ok	ok	ex3
+cntb x0, ~(-4)	ok	ok	ex3
+cntb x0, (0)	ok	ok	ex3
+cntb x0, 3	ok	ok	ex3
+cntb x0, #(3)	ok	ok	ex3
+cntb x0, #1+2	ok	ok	ex3
+incb x0, (3)	ok	ok	ex3
+incb x0, 1+2	ok	ok	ex3
+incb x0, ~(-4)	ok	ok	ex3
+incb x0, (0)	ok	ok	ex3
+incb x0, 3	ok	ok	ex3
+incb x0, #(3)	ok	ok	ex3
+incb x0, #1+2	ok	ok	ex3
+sqincw x0, w0, (3)	ok	ok	ex3
+sqincw x0, w0, 1+2	ok	ok	ex3
+sqincw x0, w0, ~(-4)	ok	ok	ex3
+sqincw x0, w0, (0)	ok	ok	ex3
+sqincw x0, w0, 3	ok	ok	ex3
+sqincw x0, w0, #(3)	ok	ok	ex3
+sqincw x0, w0, #1+2	ok	ok	ex3
+incw z0.s, (3)	ok	ok	ex3
+incw z0.s, 1+2	ok	ok	ex3
+incw z0.s, ~(-4)	ok	ok	ex3
+incw z0.s, (0)	ok	ok	ex3
+incw z0.s, 3	ok	ok	ex3
+incw z0.s, #(3)	ok	ok	ex3
+incw z0.s, #1+2	ok	ok	ex3
+prfb (3), p0, [x0]	rej	ok	ex3
+prfb 1+2, p0, [x0]	ok	ok	ex3
+prfb ~(-4), p0, [x0]	rej	ok	ex3
+prfb (0), p0, [x0]	rej	ok	ex3
+prfb 3, p0, [x0]	ok	ok	ex3
+prfb #(3), p0, [x0]	ok	ok	ex3
+prfb #1+2, p0, [x0]	ok	ok	ex3
+prfd (3), p0, [x0, #1, mul vl]	rej	ok	ex3
+prfd 1+2, p0, [x0, #1, mul vl]	ok	ok	ex3
+prfd ~(-4), p0, [x0, #1, mul vl]	rej	ok	ex3
+prfd (0), p0, [x0, #1, mul vl]	rej	ok	ex3
+prfd 3, p0, [x0, #1, mul vl]	ok	ok	ex3
+prfd #(3), p0, [x0, #1, mul vl]	ok	ok	ex3
+prfd #1+2, p0, [x0, #1, mul vl]	ok	ok	ex3
+prfum (3), [x0, #1]	rej	ok	ex3
+prfum 1+2, [x0, #1]	ok	ok	ex3
+prfum ~(-4), [x0, #1]	rej	ok	ex3
+prfum (0), [x0, #1]	rej	ok	ex3
+prfum 3, [x0, #1]	ok	ok	ex3
+prfum #(3), [x0, #1]	ok	ok	ex3
+prfum #1+2, [x0, #1]	ok	ok	ex3
+prfm (3), [x0, x1]	rej	ok	ex3
+prfm 1+2, [x0, x1]	ok	ok	ex3
+prfm ~(-4), [x0, x1]	rej	ok	ex3
+prfm (0), [x0, x1]	rej	ok	ex3
+prfm 3, [x0, x1]	ok	ok	ex3
+prfm #(3), [x0, x1]	ok	ok	ex3
+prfm #1+2, [x0, x1]	ok	ok	ex3
+prfm (3), .	rej	ok	ex3
+prfm 1+2, .	ok	ok	ex3
+prfm ~(-4), .	rej	ok	ex3
+prfm (0), .	rej	ok	ex3
+prfm 3, .	ok	ok	ex3
+prfm #(3), .	ok	ok	ex3
+prfm #1+2, .	ok	ok	ex3
+dsb (0)	rej	ok	ex3
+dsb #(3)	ok	ok	ex3
+dsb #1+2	ok	ok	ex3
+tlbi vae1, x0	ok	ok	ex3
+sys (3), c7, c5, #0	ok	ok	ex3
+sys 1+2, c7, c5, #0	ok	ok	ex3
+sys ~(-4), c7, c5, #0	ok	ok	ex3
+sys (0), c7, c5, #0	ok	ok	ex3
+sys 3, c7, c5, #0	ok	ok	ex3
+sys #(3), c7, c5, #0	ok	ok	ex3
+sys #1+2, c7, c5, #0	ok	ok	ex3
+sysl x0, (3), c7, c5, #0	ok	ok	ex3
+sysl x0, 1+2, c7, c5, #0	ok	ok	ex3
+sysl x0, ~(-4), c7, c5, #0	ok	ok	ex3
+sysl x0, (0), c7, c5, #0	ok	ok	ex3
+sysl x0, 3, c7, c5, #0	ok	ok	ex3
+sysl x0, #(3), c7, c5, #0	ok	ok	ex3
+sysl x0, #1+2, c7, c5, #0	ok	ok	ex3
+msr (3), x0	rej	rej	ex3
+msr 1+2, x0	rej	rej	ex3
+msr ~(-4), x0	rej	rej	ex3
+msr (0), x0	rej	rej	ex3
+msr 3, x0	rej	rej	ex3
+msr #(3), x0	rej	rej	ex3
+msr #1+2, x0	rej	rej	ex3
+bti (3)	rej	rej	ex3
+bti 1+2	rej	rej	ex3
+bti ~(-4)	rej	rej	ex3
+bti (0)	rej	rej	ex3
+bti 3	rej	rej	ex3
+bti #(3)	rej	rej	ex3
+bti #1+2	rej	rej	ex3
+hint (0)	ok	ok	ex3
+hint #(3)	ok	ok	ex3
+hint #1+2	ok	ok	ex3
+dmb (0)	rej	ok	ex3
+dmb #(3)	ok	ok	ex3
+dmb #1+2	ok	ok	ex3
+isb (0)	rej	ok	ex3
+isb #(3)	ok	ok	ex3
+isb #1+2	ok	ok	ex3
+tsb (3)	rej	rej	ex3
+tsb 1+2	rej	rej	ex3
+tsb ~(-4)	rej	rej	ex3
+tsb (0)	rej	rej	ex3
+tsb 3	rej	rej	ex3
+tsb #(3)	rej	rej	ex3
+tsb #1+2	rej	rej	ex3
+ldr x0, [x1, (0)]	ok	ok	ex3
+ldr x0, [x1, #(3)]	ok	ok	ex3
+ldr x0, [x1, #1+2]	ok	ok	ex3
+st2g x0, [x1, (3)]	rej	rej	ex3
+st2g x0, [x1, 1+2]	rej	rej	ex3
+st2g x0, [x1, ~(-4)]	rej	rej	ex3
+st2g x0, [x1, (0)]	ok	ok	ex3
+st2g x0, [x1, 3]	rej	rej	ex3
+st2g x0, [x1, #(3)]	rej	rej	ex3
+st2g x0, [x1, #1+2]	rej	rej	ex3
+ldnt1b {z0.b}, p0/z, [x0, (3), mul vl]	ok	ok	ex3
+ldnt1b {z0.b}, p0/z, [x0, 1+2, mul vl]	ok	ok	ex3
+ldnt1b {z0.b}, p0/z, [x0, ~(-4), mul vl]	ok	ok	ex3
+ldnt1b {z0.b}, p0/z, [x0, (0), mul vl]	ok	ok	ex3
+ldnt1b {z0.b}, p0/z, [x0, 3, mul vl]	ok	ok	ex3
+ldnt1b {z0.b}, p0/z, [x0, #(3), mul vl]	ok	ok	ex3
+ldnt1b {z0.b}, p0/z, [x0, #1+2, mul vl]	ok	ok	ex3

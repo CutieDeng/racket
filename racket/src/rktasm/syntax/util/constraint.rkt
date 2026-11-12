@@ -186,10 +186,12 @@
      (check-pred-mode value modes)]
     [_ #t]))  ; 未知约束类型，默认通过
 
-;; ADD/SUB 立即数
+;; ADD/SUB 立即数 (文字取 int64 视图: cmp w0, #0xffffffffffffffff 即 #-1, 两个汇编器都收;
+;; 评审 3 V-9)
 (define (check-addsub-imm value shifted?)
-  (and (exact-integer? value)
-       (let ([v (abs value)])
+  (define s (imm->int64 value))
+  (and s
+       (let ([v (abs s)])
          (or (<= v 4095)
              (and (not shifted?)
                   (zero? (bitwise-and v 4095))
@@ -300,9 +302,11 @@
 ;;   .B 不能带非零移位 (imm8<<8 回绕后为 0)
 ;;   —— dup z0.h, #128, lsl #8 即 -32768 收; mov z0.s, #128, lsl #8 拒; dup z0.b, #-200 收 (即 56,
 ;;   clang 的报错写 [-128, 255], 实收 [-255, 255]); dup z0.h, #-65536 clang 拒 (GNU as 收)
-(define (sve-dup-imm? v shift esize)
+;; 文字取 int64 视图 (dup z0.b, #0xffffffffffffffff 即 #-1; 评审 3 V-9)
+(define (sve-dup-imm? v0 shift esize)
+  (define v (imm->int64 v0))
   (cond
-    [(not (exact-integer? v)) #f]
+    [(not v) #f]
     [(and (= esize 8) shift (not (zero? shift))) #f]
     [else
      (define value (* v (arithmetic-shift 1 (or shift 0))))
@@ -314,13 +318,14 @@
                 (and (> esize 8) (zero? (modulo sv 256)) (<= -128 (quotient sv 256) 127)))))]))
 
 ;; SVE 整数加减立即数 (ADD/SUB/SUBR/SQADD/UQADD/SQSUB/UQSUB): 无符号 imm8, 可带 LSL #8 (.B 不行);
-;; 不写移位时 256 的倍数也收 (sh = 1) (评审 2 V-7: 原先只按字段 [0, 255] 查, add z0.h, z0.h, #256
-;; 误拒, add z0.b, z0.b, #1, lsl #8 误收)
+;; 不写移位或写 LSL #0 时 256 的倍数也收 (sh = 1) (评审 2 V-7: 原先只按字段 [0, 255] 查, add z0.h,
+;; z0.h, #256 误拒, add z0.b, z0.b, #1, lsl #8 误收; 评审 3 V-8: 写了 LSL #0 时原先按 [0, 255] 查,
+;; uqadd z31.d, z31.d, #65280, lsl #0 误拒, 两个汇编器都收)
 (define (sve-arith-imm? v shift esize)
   (cond
     [(not (exact-integer? v)) #f]
     [(= esize 8) (and (or (not shift) (zero? shift)) (<= 0 v 255))]
-    [shift (<= 0 v 255)]
+    [(and shift (not (zero? shift))) (<= 0 v 255)]
     [else (or (<= 0 v 255) (and (zero? (modulo v 256)) (<= 0 (quotient v 256) 255)))]))
 
 (define (replicate-to-64 u esize)
