@@ -141,13 +141,15 @@
   (parameterize ([current-debug-file-state (make-debug-file-state)])
     (thunk)))
 
+;; sp = CFA + sp-offset + sp-vl·VL (字节与 VL 两部分, addvl 改后者);
+;; CFA = cfa-reg + cfa-offset + cfa-vl·VL
 (struct cfi-state
-  (sp-offset cfa-reg cfa-offset)
+  (sp-offset cfa-reg cfa-offset sp-vl cfa-vl)
   #:mutable
   #:transparent)
 
 (define (make-cfi-state)
-  (cfi-state 0 #f 0))
+  (cfi-state 0 #f 0 0 0))
 
 (define current-cfi-state (make-parameter #f))
 
@@ -551,25 +553,79 @@
     (port-display port arg))
   (port-newline port))
 
-(define (emit-cfi-def-cfa/port reg offset port)
+;; ------------------------------------------------------------
+;; 可伸缩的帧 (addvl sp, sp, #k; 评审 3 F-5/R-11): CFA 或保存位置带 k·VL 时, .cfi_def_cfa /
+;; .cfi_offset 表示不了, 写 DWARF 表达式 (.cfi_escape), VL = 8·VG, VG 是 DWARF 寄存器 46 (AAPCS64
+;; DWARF; 与 LLVM 对 SVE 帧的写法同)。原先 addvl 不认: .save fp, lr, z8 之后写 .cfi_def_cfa w29, 16,
+;; 实际 CFA = x29 + 16 + VL, 异常穿过时段错误 (lan-150)
+(define (sleb128 n)
+  (let loop ([n n] [acc '()])
+    (define b (bitwise-and n #x7f))
+    (define rest (arithmetic-shift n -7))
+    (if (or (and (zero? rest) (zero? (bitwise-and b #x40)))
+            (and (= rest -1) (not (zero? (bitwise-and b #x40)))))
+        (reverse (cons b acc))
+        (loop rest (cons (bitwise-ior b #x80) acc)))))
+
+(define (uleb128 n)
+  (let loop ([n n] [acc '()])
+    (define b (bitwise-and n #x7f))
+    (define rest (arithmetic-shift n -7))
+    (if (zero? rest)
+        (reverse (cons b acc))
+        (loop rest (cons (bitwise-ior b #x80) acc)))))
+
+;; 栈上加 vl·VL 字节: DW_OP_consts 8·vl; DW_OP_bregx 46 0 (VG); DW_OP_mul; DW_OP_plus
+(define (vl-term-bytes vl)
+  (append (list #x11) (sleb128 (* 8 vl)) (list #x92 46 0 #x1e #x22)))
+
+(define (dwarf-reg-number reg)
+  (match reg ['sp 31] [(? number? n) n]))
+
+(define (emit-cfi-escape/port port bytes)
+  (port-write-string port ".cfi_escape ")
+  (port-write-string port (string-join (for/list ([b (in-list bytes)]) (format "0x~a" (number->string b 16))) ", "))
+  (port-newline port))
+
+;; CFA = reg + offset + vl·VL
+(define (emit-cfa-rule/port reg offset vl port)
+  (if (zero? vl)
+      (emit-cfi-directive/port port "cfi_def_cfa" (cfi-reg-name reg) offset)
+      (let ([expr (append (list (+ #x70 (dwarf-reg-number reg))) (sleb128 offset) (vl-term-bytes vl))])
+        ;; DW_CFA_def_cfa_expression
+        (emit-cfi-escape/port port (append (list #x0f) (uleb128 (length expr)) expr)))))
+
+(define (emit-cfi-def-cfa/port reg offset port [vl 0])
   (define state (current-cfi-state))
   (when (and state
              (not (and (equal? reg (cfi-state-cfa-reg state))
-                       (= offset (cfi-state-cfa-offset state)))))
+                       (= offset (cfi-state-cfa-offset state))
+                       (= vl (cfi-state-cfa-vl state)))))
     (set-cfi-state-cfa-reg! state reg)
     (set-cfi-state-cfa-offset! state offset)
-    (emit-cfi-directive/port port "cfi_def_cfa" (cfi-reg-name reg) offset)))
+    (set-cfi-state-cfa-vl! state vl)
+    (emit-cfa-rule/port reg offset vl port)))
 
-(define (emit-cfi-def-cfa-offset/port offset port)
+;; sp 动了 (字节或 VL), CFA 按 sp 算时重写规则; 不带 VL 时用短的 .cfi_def_cfa_offset
+(define (emit-cfi-def-cfa-offset/port offset port [vl 0])
   (define state (current-cfi-state))
   (when (and state
              (eq? (cfi-state-cfa-reg state) 'sp)
-             (not (= offset (cfi-state-cfa-offset state))))
+             (not (and (= offset (cfi-state-cfa-offset state)) (= vl (cfi-state-cfa-vl state)))))
+    (define was-vl (cfi-state-cfa-vl state))
     (set-cfi-state-cfa-offset! state offset)
-    (emit-cfi-directive/port port "cfi_def_cfa_offset" offset)))
+    (set-cfi-state-cfa-vl! state vl)
+    (if (and (zero? vl) (zero? was-vl))
+        (emit-cfi-directive/port port "cfi_def_cfa_offset" offset)
+        (emit-cfa-rule/port 'sp offset vl port))))
 
-(define (emit-cfi-offset/port reg offset port)
-  (emit-cfi-directive/port port "cfi_offset" (cfi-reg-name reg) offset))
+;; reg 存在 CFA + offset + vl·VL
+(define (emit-cfi-offset/port reg offset port [vl 0])
+  (if (zero? vl)
+      (emit-cfi-directive/port port "cfi_offset" (cfi-reg-name reg) offset)
+      (let ([expr (append (list #x11) (sleb128 offset) (list #x22) (vl-term-bytes vl))])
+        ;; DW_CFA_expression reg: 表达式求值时栈上先有 CFA
+        (emit-cfi-escape/port port (append (list #x10) (uleb128 (dwarf-reg-number reg)) (uleb128 (length expr)) expr)))))
 
 (define (emit-cfi-restore/port reg port)
   (emit-cfi-directive/port port "cfi_restore" (cfi-reg-name reg)))
@@ -582,12 +638,14 @@
        (sp-reg? (ast-mem-base mem))
        (imm-int (ast-mem-offset mem))))
 
-(define (cfi-update-sp-offset!/port delta port)
+(define (cfi-update-sp-offset!/port delta port [delta-vl 0])
   (define state (current-cfi-state))
   (when state
     (define new-offset (+ (cfi-state-sp-offset state) delta))
+    (define new-vl (+ (cfi-state-sp-vl state) delta-vl))
     (set-cfi-state-sp-offset! state new-offset)
-    (emit-cfi-def-cfa-offset/port (- new-offset) port)))
+    (set-cfi-state-sp-vl! state new-vl)
+    (emit-cfi-def-cfa-offset/port (- new-offset) port (- new-vl))))
 
 (define (cfi-current-stack-slot-offset slot-offset)
   (define state (current-cfi-state))
@@ -596,14 +654,14 @@
 (define (emit-cfi-saved-gpr/port reg slot-offset port)
   (define n (gpr-reg-num reg))
   (when n
-    (emit-cfi-offset/port n (cfi-current-stack-slot-offset slot-offset) port)))
+    (emit-cfi-offset/port n (cfi-current-stack-slot-offset slot-offset) port (cfi-state-sp-vl (current-cfi-state)))))
 
 (define (emit-cfi-restore-gpr/port reg port)
   (define n (gpr-reg-num reg))
   (when n
     (define state (current-cfi-state))
     (when (and state (equal? n (cfi-state-cfa-reg state)))
-      (emit-cfi-def-cfa/port 'sp (- (cfi-state-sp-offset state)) port))
+      (emit-cfi-def-cfa/port 'sp (- (cfi-state-sp-offset state)) port (- (cfi-state-sp-vl state))))
     (emit-cfi-restore/port n port)))
 
 (define (emit-cfi-after-ins/port ins port)
@@ -623,11 +681,17 @@
       ;; 改成 xN, mov x1, sp 之后调用改写 x1, 回溯读错; .frame 的 add 不认, .alloca 之后
       ;; CFA 仍按 sp 算)
       [(ast-ins 'mov #f (list (? fp-reg?) (? sp-reg?)) _)
-       (emit-cfi-def-cfa/port 29 (- (cfi-state-sp-offset (current-cfi-state))) port)]
+       (emit-cfi-def-cfa/port 29 (- (cfi-state-sp-offset (current-cfi-state))) port
+                              (- (cfi-state-sp-vl (current-cfi-state))))]
       [(ast-ins 'add #f (list (? fp-reg?) (? sp-reg?) imm) _)
        (define n (imm-int imm))
        (when n
-         (emit-cfi-def-cfa/port 29 (- (+ (cfi-state-sp-offset (current-cfi-state)) n)) port))]
+         (emit-cfi-def-cfa/port 29 (- (+ (cfi-state-sp-offset (current-cfi-state)) n)) port
+                                (- (cfi-state-sp-vl (current-cfi-state)))))]
+      ;; addvl sp, sp, #k: sp 动 k 个 VL
+      [(ast-ins 'addvl #f (list (? sp-reg?) (? sp-reg?) imm) _)
+       (define k (imm-int imm))
+       (when k (cfi-update-sp-offset!/port 0 port k))]
       [(ast-ins 'stp #f (list r1 r2 mem) _)
        (define off (sp-mem-offset mem))
        (when off
@@ -1790,7 +1854,9 @@
             (define st (current-cfi-state))
             (set-cfi-state-sp-offset! st (cfi-state-sp-offset saved-cfi))
             (set-cfi-state-cfa-reg! st (cfi-state-cfa-reg saved-cfi))
-            (set-cfi-state-cfa-offset! st (cfi-state-cfa-offset saved-cfi)))
+            (set-cfi-state-cfa-offset! st (cfi-state-cfa-offset saved-cfi))
+            (set-cfi-state-sp-vl! st (cfi-state-sp-vl saved-cfi))
+            (set-cfi-state-cfa-vl! st (cfi-state-cfa-vl saved-cfi)))
           (values block succs)]))
 
     ;; 按控制流 (深度优先, 落空的后继先) 输出

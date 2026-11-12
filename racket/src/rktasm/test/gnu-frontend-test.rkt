@@ -712,6 +712,29 @@ ASM
        (check-equal? (with-output-to-string (lambda () (system* exe))) "caught 42")
        (delete-directory/files dir)))
 
+   ;; 评审 3 F-5/R-11: .save 带 z 时先 addvl sp, sp, #-1, CFA 带一个 VL。原先 addvl 不认, 写
+   ;; .cfi_def_cfa w29, 16 (实为 x29 + 16 + VL)。现在用 DWARF 表达式: VL = 8·VG (寄存器 46)。
+   ;; 在 SVE 上异常穿过的运行测试在 sve-runtime-test
+   (test-case "--cfi: frames grown by addvl describe the CFA with VG"
+     (define src (string-append ".asmp.extern g abi=aapcs64\n.asmp.function f abi=aapcs64 export\nf:\n"
+                                "  .save fp, lr, z8\n  mov fp, sp\n  bl g\n  .restore fp, lr, z8\n  ret\n"
+                                ".asmp.end_function\n"))
+     (define results (parse-gnu src))
+     (check-equal? (parse-results-error-count results) 0)
+     (define rendered
+       (compile-functions (ok-items results)
+                          (struct-copy emit-config default-emit-config [emit-cfi? #t])))
+     (check-false (regexp-match? #rx"\\.cfi_def_cfa w29, 16\n" rendered))
+     ;; addvl sp, sp, #-1 之后 CFA = sp + 0 + 8·VG
+     (check-regexp-match #rx"addvl sp, sp, #-1\n\\.cfi_escape 0xf, 0x9, 0x8f, 0x0, 0x11, 0x8, 0x92, 0x2e, 0x0, 0x1e, 0x22\n" rendered)
+     ;; mov x29, sp 之后 CFA = x29 + 16 + 8·VG
+     (check-regexp-match #rx"x29, sp[^\n]*\n\\.cfi_escape 0xf, 0x9, 0x8d, 0x10, 0x11, 0x8, 0x92, 0x2e, 0x0, 0x1e, 0x22\n" rendered)
+     ;; x29 存在 CFA - 16 - 8·VG, x30 存在 CFA - 8 - 8·VG
+     (check-regexp-match #rx"\\.cfi_escape 0x10, 0x1d, 0xa, 0x11, 0x70, 0x22, 0x11, 0x78, 0x92, 0x2e, 0x0, 0x1e, 0x22\n" rendered)
+     (check-regexp-match #rx"\\.cfi_escape 0x10, 0x1e, 0xa, 0x11, 0x78, 0x22, 0x11, 0x78, 0x92, 0x2e, 0x0, 0x1e, 0x22\n" rendered)
+     ;; 收帧: addvl sp, sp, #1 之后回到 CFA = sp + 0
+     (check-regexp-match #rx"addvl sp, sp, #1\n\\.cfi_def_cfa sp, 0\n" rendered))
+
    (test-case "GNU deflate example compiles through .function helpers selected by .inline"
      (define results (parse-file deflate-asm-source #:syntax 'gnu #:validate? #t))
      (check-equal? (parse-results-error-count results) 0)

@@ -17,6 +17,7 @@
 ;;          原列表只有 d10: zsum 的 40 个 z 值分到 z11-z15, d11-d15 被改写而不保存, 驱动不查
 ;;          它们, 显示 0 错; 9991dd161b (显式列表要覆盖改写的 callee-saved) 起 sv 被拒, 本测试
 ;;          只在 SVE 机器上跑, 评审 3 修复期间在 lan-150 上才发现
+;;   cfi    (评审 3 F-5/R-11) --cfi 输出的帧带 z8 保存 (addvl), C++ 异常从 g 穿过 f 到 main
 
 (require rackunit
          rackunit/text-ui
@@ -193,16 +194,50 @@ int main(int argc, char **argv) {
 }
 ")
 
+;; 评审 3 F-5/R-11: .save 带 z 时帧里有 VL 个字节, CFA 原先少算 VL, 异常穿过 f 时段错误。
+;; f 改写 x19、x20, 存的 x19 由展开器按 CFI 恢复; main 在每个内核接受的 VL 下抛接一次
+(define cfi-source
+  (string-append ".asmp.extern g abi=aapcs64\n.asmp.function f abi=aapcs64 export\nf:\n"
+                 "  .save fp, lr, x19, x20, z8\n  mov fp, sp\n  mov x19, #77\n  mov x20, #78\n"
+                 "  mov z8.d, #-1\n  bl g\n  .restore fp, lr, x19, x20, z8\n  ret\n.asmp.end_function\n"))
+
+(define cfi-driver "#include <cstdio>
+#include <sys/prctl.h>
+#ifndef PR_SVE_SET_VL
+#define PR_SVE_SET_VL 50
+#endif
+extern \"C\" long f(long);
+extern \"C\" void g(void) { throw 42; }
+volatile long seed = 0x1234;
+static int once() {
+  long k = seed;
+  try { f(3); } catch (int v) { return v == 42 && k == 0x1234 ? 0 : 1; }
+  return 1;
+}
+int main() {
+  int tested = 0, bad = 0;
+  for (int vl = 16; vl <= 256; vl *= 2) {
+    int got = prctl(PR_SVE_SET_VL, vl);
+    if (got < 0 || (got & 0xffff) != vl) continue;
+    tested++;
+    int b = once(); bad += b;
+    std::printf(\"  VL=%3d bits: %s\\n\", vl * 8, b ? \"bad\" : \"caught 42\");
+  }
+  return tested == 0 || bad != 0;
+}
+")
+
+;; 跑不了时打印 SKIP (评审 2 S-12: 原先在 macOS 上跳过也记作通过, 看不出没跑);
+;; 设了 ASMP_REQUIRE_NATIVE 时跑不了算失败 (SVE 机器上用)
+(define (skip why)
+  (printf "SKIP SVE runtime test (未运行): ~a\n" why)
+  (when (getenv "ASMP_REQUIRE_NATIVE")
+    (fail (format "ASMP_REQUIRE_NATIVE 已设, 但 SVE 运行时测试跑不了: ~a" why))))
+
 (define sve-runtime-tests
   (test-suite
    "SVE 运行时"
    (test-case "z/谓词溢出与 .save/.restore, 各向量长度"
-     ;; 跑不了时打印 SKIP (评审 2 S-12: 原先在 macOS 上跳过也记作通过, 看不出没跑);
-     ;; 设了 ASMP_REQUIRE_NATIVE 时跑不了算失败 (SVE 机器上用)
-     (define (skip why)
-       (printf "SKIP SVE runtime test (未运行): ~a\n" why)
-       (when (getenv "ASMP_REQUIRE_NATIVE")
-         (fail (format "ASMP_REQUIRE_NATIVE 已设, 但 SVE 运行时测试跑不了: ~a" why))))
      (cond
        [(not (sve-linux?)) (skip "needs Linux/aarch64 with SVE")]
        [(not (find-executable-path "cc")) (skip "cc not found")]
@@ -230,6 +265,33 @@ int main(int argc, char **argv) {
                                "-o" (path->string exe) (path->string h) (path->string d) objs))
             (define report (open-output-string))
             (define ok? (parameterize ([current-output-port report]) (system* exe "7")))
+            (printf "~a" (get-output-string report))
+            (check-true ok? (get-output-string report)))
+          (lambda () (delete-directory/files dir)))]))
+
+   (test-case "--cfi: C++ 异常穿过带 z 保存的帧, 各向量长度"
+     (cond
+       [(not (sve-linux?)) (skip "needs Linux/aarch64 with SVE")]
+       [(not (find-executable-path "c++")) (skip "c++ not found")]
+       [else
+        (define dir (make-temporary-file "asmp-sve-cfi-~a" 'directory))
+        (dynamic-wind
+          void
+          (lambda ()
+            (define in (build-path dir "f.asm"))
+            (define out (build-path dir "f.s"))
+            (define drv (build-path dir "drv.cc"))
+            (define exe (build-path dir "t"))
+            (call-with-output-file in (lambda (o) (display cfi-source o)))
+            (call-with-output-file drv (lambda (o) (display cfi-driver o)))
+            (check-equal? (parameterize ([current-directory rktasm-root])
+                            (assemble (path->string in) #:input-syntax 'gnu #:default-abi 'aapcs64 #:cfi? #t
+                                      #:output (path->string out)))
+                          0)
+            (check-true (system* (find-executable-path "c++") "-O1" "-march=armv8.2-a+sve"
+                                 "-o" (path->string exe) (path->string drv) (path->string out)))
+            (define report (open-output-string))
+            (define ok? (parameterize ([current-output-port report]) (system* exe)))
             (printf "~a" (get-output-string report))
             (check-true ok? (get-output-string report)))
           (lambda () (delete-directory/files dir)))]))))

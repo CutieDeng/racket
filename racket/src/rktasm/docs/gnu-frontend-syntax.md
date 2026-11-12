@@ -420,6 +420,9 @@ racket cli/as.rkt -g --cfi --gnu-input -o out.s input.asm
 
 
 **出口块与 CFA**（评审 3 F-4）：`--cfi` 按发射顺序跟踪 CFA。出口块（`ret`、尾调用、跳出本函数）的尾声改了 CFA 与恢复的寄存器，按布局排在它后面的块（循环体等）仍在帧里：出口块前写 `.cfi_remember_state`、之后写 `.cfi_restore_state`。原先 `bl g` 排在 `ret` 之后时 CFA 已是收帧后的 sp，C++ 异常穿过时 ELF 挂住、Apple 段错误；现在两边都输出 `caught 42`。
+
+**可伸缩的帧**（评审 3 F-5/R-11）：`addvl sp, sp, #k` 让 sp 动 k 个 VL。CFA 或保存位置带 VL 时 `.cfi_def_cfa`、`.cfi_offset` 写不出，改用 `.cfi_escape` 写 DWARF 表达式（`DW_CFA_def_cfa_expression`、`DW_CFA_expression`），VL = 8·VG，VG 是 DWARF 寄存器 46，与 LLVM 对 SVE 帧的写法相同。原先不认 `addvl`：`.save fp, lr, z8` 之后写 `.cfi_def_cfa w29, 16`，实际 CFA = x29 + 16 + VL；lan-150 上 C++ 异常穿过时进程异常退出，现在 VL 128 与 256 下都输出 `caught 42`（`test/sve-runtime-test.rkt`）。展开器要能读 VG：lan-150 的 libgcc（gcc 12.3.1）实测可以；Apple 上非流模式没有 SVE，流模式函数的异常展开未测。
+
 ## 操作数
 
 立即数：
