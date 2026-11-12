@@ -108,7 +108,8 @@
   (cond
     [(not offset) #f]
     [(exact-integer? offset) (ast-imm offset no-srcloc)]
-    [(or (ast-imm? offset) (ast-reg? offset)) offset]
+    ;; 标号偏移 ([x0, :lo12:tbl]; 评审 3 F-18: 原先报 bad memory offset)
+    [(or (ast-imm? offset) (ast-reg? offset) (ast-label? offset)) offset]
     [else (error 'gnu-writer "bad memory offset: ~a" offset)]))
 
 ;; { r1, r2, ... }
@@ -357,19 +358,30 @@
              (format "~a: ~a" m (reg->text r))))
        (loop rest m (cons piece acc))])))
 
-(define supported-function-attrs '(function-params export contexts align))
+(define supported-function-attrs '(function-params export contexts align abi profile))
 
 ;; 合成标号写不回: 解析时数字局部标号 (1: / 1b / 1f)、.±N、标号±N 已换成 __asmp_ 开头的
 ;; 标号, 原写法丢了; 写出合成名读回时被拒 (保留名)。原先只在读回检查里报 "保留名" (评审 2 F-12)
 ;; 操作数里的标号名: GNU 符号字符 ([A-Za-z0-9_.$], 不以数字开头) 之外的加引号, 否则 GNU 解析器
 ;; 把 math.add-one 读成表达式 math.add - one (评审 3 F-11: a09193fb6e 起 S 表达式按这段文本校验,
 ;; (bl math.add-one) 被拒; 输出一直加引号)
+;; 名字读回会成别的东西时也加引号: 寄存器名 (x0、b1、z3.d)、条件、移位与扩展关键字 (评审 3 F-18:
+;; 原先 bl x0 读回成寄存器, 报 "reparse mismatch")。. 与数字标号形状的名字加引号也分不开 (gnu-parser
+;; 对带引号的 "." "1f" 报错), 写之前报
+(define reserved-label-name-rx
+  (pregexp (string-append "^(?i:(?:[xwbhsdqvz][0-9]+|p[0-9]+|pn[0-9]+|sp|wsp|xzr|wzr|fp|lr)(?:[.].*)?"
+                          "|eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|al|nv"
+                          "|lsl|lsr|asr|ror|msl|[su]xt[bhwx]|mul)$")))
+
 (define (label-name->text name)
   (define s (format "~a" name))
   (cond
     ;; S 表达式的 :lo12:sym 一类: 重定位写在名字里, 前缀原样, 符号照下面的规则
     [(regexp-match #px"^(:[a-z0-9_]+:)(.+)$" s)
      => (lambda (m) (string-append (cadr m) (label-name->text (caddr m))))]
+    [(regexp-match? #px"^(?:[.]|[0-9]+[fb]?)$" s)
+     (error 'gnu-writer "标号名 ~a 写成 GNU 文本是本条位置或数字标号 (前端改写成合成标号), 写不回; 生成器请用具名标号" s)]
+    [(regexp-match? reserved-label-name-rx s) (string-append "\"" s "\"")]
     [(regexp-match? #px"^[A-Za-z_.$][A-Za-z0-9_.$]*$" s) s]
     [(regexp-match? #rx"[\"\\\n]" s)
      (error 'gnu-writer "标号名 ~s 含引号、反斜杠或换行, 写不成 GNU 的带引号符号" s)]
@@ -392,7 +404,11 @@
      (define export? (hash-ref attrs 'export #f))
      (define contexts (hash-ref attrs 'contexts '()))
      (define params (hash-ref attrs 'function-params '()))
-     (define head (format ".function ~a~a" name (if export? " export" "")))
+     ;; abi=、profile= (评审 3 F-18: 原先报 attribute not supported)
+     (define attr-text
+       (string-append* (for/list ([k (in-list '(abi profile))] #:when (hash-ref attrs k #f))
+                         (format " ~a=~a" k (hash-ref attrs k)))))
+     (define head (format ".function ~a~a~a" name (if export? " export" "") attr-text))
      ;; 没有签名 (.asmp.function、普通 GNU 函数) 写成 .asmp.function; 写成 .function NAME ()
      ;; 读回是空签名, ret 不再读返回寄存器 (docs/abi-contract.md §6; 评审 2 F-12 时发现)
      (define unsigned? (not (hash-has-key? attrs 'function-params)))
@@ -403,7 +419,7 @@
             (format "context ~a"
                     (string-join (map symbol->string contexts) " "))))
      (cond
-       [unsigned? (list (format ".asmp.function ~a~a" name (if export? " export" "")))]
+       [unsigned? (list (format ".asmp.function ~a~a~a" name attr-text (if export? " export" "")))]
        ;; 语料风格 1: 无参数 → 单行 (上下文内核)
        [(null? params)
         (if ctx-part
@@ -489,7 +505,7 @@
            (format-parse-errors-report results)))
   (define has-raw? (ormap string? lines))
   (unless has-raw?
-    (define expected (map ast-strip-loc (program-ast-items lines)))
+    (define expected (map (lambda (i) (ast-strip-loc (normalize-for-reparse i))) (program-ast-items lines)))
     (define got
       (map ast-strip-loc
            (filter values
@@ -507,10 +523,49 @@
                "reparse mismatch at item ~a:\n  built:    ~a\n  reparsed: ~a"
                i (ast->string e) (ast->string g))))))
 
+;; 写不回的构造在写之前报 (评审 3 F-18: 原先读回比对时报 "reparse item count mismatch" 一类):
+;;   本函数标号带加数 (b L1+4): 前端把它改写成合成标号, 读回多一项
+;;   mrs/msr 的标号操作数: 系统寄存器名读回是另一种操作数
+(define (check-writable-program lines)
+  (let loop ([ls lines] [local '()])
+    (unless (null? ls)
+      (define l (car ls))
+      (match l
+        [(ast-directive 'function _ _ _)
+         ;; 本函数定义的标号 (到 end-function 为止)
+         (define labels
+           (let collect ([r (cdr ls)] [acc '()])
+             (match r
+               ['() acc]
+               [(cons (ast-directive 'end-function _ _ _) _) acc]
+               [(cons (ast-directive 'label n _ _) rest) (collect rest (cons n acc))]
+               [(cons _ rest) (collect rest acc)])))
+         (loop (cdr ls) labels)]
+        [(ast-ins m _ ops _)
+         (for ([op (in-list ops)])
+           (define l* (cond [(ast-label? op) op]
+                            [(and (ast-mem? op) (ast-label? (ast-mem-offset op))) (ast-mem-offset op)]
+                            [else #f]))
+           (when (and l* (not (zero? (ast-label-addend l*))) (memq (ast-label-name l*) local))
+             (error 'gnu-writer "本函数标号带加数 (~a~a~a) 写成 GNU 文本后由前端改写成合成标号, 写不回; 生成器请在目标处另加标号"
+                    (ast-label-name l*) (if (positive? (ast-label-addend l*)) "+" "") (ast-label-addend l*)))
+           (when (and (ast-label? op) (memq m '(mrs msr)))
+             (error 'gnu-writer "~a 的系统寄存器 ~a 用 ast-name 构造, 不是标号 (标号读回成系统寄存器名)" m (ast-label-name op))))
+         (loop (cdr ls) local)]
+        [_ (loop (cdr ls) local)]))))
+
+;; 回读比对前按解析器的规则规整构造的 AST: adrp 的裸标号是页重定位 (gnu-parser.rkt 记成 'PAGE)
+(define (normalize-for-reparse item)
+  (match item
+    [(ast-ins 'adrp sfx (list rd (ast-label name #f addend lloc)) loc)
+     (ast-ins 'adrp sfx (list rd (ast-label name 'PAGE addend lloc)) loc)]
+    [_ item]))
+
 (define (gnu-program->string lines0
                              #:indent [indent "  "]
                              #:check? [check? #t])
   (define lines (flatten-lines lines0))
+  (check-writable-program lines)
   (define text
     (string-append
      (string-join

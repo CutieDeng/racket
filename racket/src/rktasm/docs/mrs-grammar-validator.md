@@ -672,3 +672,7 @@ SYSP 的 `<Cm>` 是 4 位 CRm 字段。clang 21 与 GNU as 2.47 收 c0–c15，G
 **V-17**：(a) 见 §38；(b) 整数 PC 偏移的区间里有报错的行（函数代码里的 `.inst`）时原先报"区间里有 ?"，现在写"一行报错的内容"；(c)–(f) 随 V-3、V-6、V-15 已改（`b lsl+(2*2)` 报未定义的标签 lsl，不再出现合成名；寄存器名写 sp、wsp；`ldr x0, =2^64` clang 拒、GNU as 截断并警告，报错写的 "clang 拒" 属实）。
 
 测试：`validation-oracle.tsv` 的 tb3、rs3（56 行）；`symbol-expression-test.rkt` 查 (b) 的报错。
+
+## 44. 评审 3：gnu-writer 构造器回读失败时的报错（F-18，2026-11-12）
+
+`parser/util/gnu-writer.rkt` 原先遇到写出读不回的构造只在回读比对时报笼统的 "reparse mismatch"、"reparse item count mismatch" 或 "bad memory offset"。现在能写的写对：adrp 的裸标号回读比对时按页重定位看（与 gnu-parser 的规则相同）；`mem` 收标号偏移（`[x0, :lo12:tbl]`）；名字读回会成别的东西的加引号——寄存器名形状（`x0`、`b1`、`z3.d`）、条件、移位与扩展关键字（`bl "x0"`）；`.function`/`.asmp.function` 写出 `abi=`、`profile=`。写不回的在写之前报明确的错：本函数标号带加数（`b L1+4`，前端改写成合成标号）、`.` 与数字标号形状的名字（带引号也分不开，F-17）、mrs/msr 的标号操作数（系统寄存器名要用 `ast-name`）。测试：`test/gnu-writer-test.rkt`。

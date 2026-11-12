@@ -194,6 +194,26 @@
                      (gnu-text->items (format ".asmp.function f export\nf:\n  ~a\n  ret\n.asmp.end_function\n" body))))
                   body)))
 
+;; 评审 3 F-18: 构造器写法回读失败时原先只报 "reparse mismatch" / "count mismatch" / "bad memory offset"
+   (test-case "构造器: 能写的写对 (adrp 裸标号、mem 标号偏移、寄存器名形状的标号、abi=), 写不回的先报"
+     (define (wrap . body)
+       (append (list (fn-begin 'f #:export? #t #:in (list (rx 'a)) #:out (list (rx 'r))) (lbl 'entry))
+               body (list (ins 'ret) (fn-end))))
+     (check-pred string? (gnu-program->string (wrap (ins 'adrp (rx 0) (lab 'tbl)))))
+     (check-pred string? (gnu-program->string (wrap (ins 'ldr (rx 0) (mem (rx 0) (ast-label 'tbl 'PAGEOFF 0 no-srcloc))))))
+     (define t (gnu-program->string (wrap (ins 'bl (lab 'x0)) (lbl 'b1) (ins 'cbz (rx 'a) (lab 'b1)))))
+     (check-regexp-match #rx"bl \"x0\"" t)
+     (check-regexp-match #rx"cbz [^,]+, \"b1\"" t)
+     (define a (gnu-program->string (list (ast-directive 'function 'h (hash 'export #t 'abi 'aapcs64) no-srcloc)
+                                          (lbl 'h) (ins 'ret) (fn-end))))
+     (check-regexp-match #rx"^\\.asmp\\.function h abi=aapcs64 export\n" a)
+     (check-exn #rx"本函数标号带加数 [(]L1[+]4[)]"
+                (lambda () (gnu-program->string (wrap (lbl 'L1) (ins 'nop) (ins 'b (ast-label 'L1 #f 4 no-srcloc))))))
+     (check-exn #rx"用 ast-name 构造"
+                (lambda () (gnu-program->string (wrap (ins 'mrs (rx 'r) (lab 'tpidr_el0))))))
+     (check-exn #rx"本条位置或数字标号"
+                (lambda () (gnu-program->string (wrap (ins 'b (lab '|.|)))))))
+
    (test-case "语料往返: rktcrypto asm/ 全部 .asm"
      (cond
        [(not corpus-dir)
