@@ -8,22 +8,77 @@
                              ;; Handler is called in an unspecified thread with
                              ;; all other threads paused (at some point where interrupts
                              ;; were enabled) and with interrupts disabled
-                             (let ([r (unbox collect-request)])
-                               (set-box! collect-request #f)
-                               (collect/report r)
-                               ;; weak/ephemeron swisstables sweep lazily
-                               ;; when they observe an epoch change
-                               (swisstable-note-gc!)))))
+                             (if (not (place-registers-ready?))
+                               (set! declined-collections (fx+ declined-collections 1))
+                               (let ([r (unbox collect-request)])
+                                 (set-box! collect-request #f)
+                                 (let ([over (and (not r)
+                                                  (not startup-gc-mode?)
+                                                  (regions-over?)
+                                                  (first-region-over))])
+                                   (if (and over (fx> over 0))
+                                       ;; A region is over its limit: first try collecting
+                                       ;; it with generation 0, which is cheaper than a
+                                       ;; major collection; a major one follows if it
+                                       ;; stays over
+                                       (collect/report* #f over)
+                                       ;; The regions of custodians that were shut down
+                                       ;; are collected, each with generation 0, which
+                                       ;; frees their segments that nothing refers to
+                                       ;; (see `memory-region-ended!`); `ended` keeps
+                                       ;; their handles until all are collected
+                                       (let ([ended (if (or r startup-gc-mode?)
+                                                        '()
+                                                        (take-ended-regions!))])
+                                         (if (null? ended)
+                                             (collect/report r)
+                                             (for-each (lambda (h)
+                                                         (collect/report* #f (memory-region-id h)))
+                                                       ended)))))
+                                 (when (and accounting-collection-requested?
+                                            ;; not in the startup window, which
+                                            ;; collects only generation 0
+                                            (not startup-gc-mode?))
+                                   ;; Growth seen by that collection reached the
+                                   ;; accounting trigger: check limits right away
+                                   (set! accounting-collection-requested? #f)
+                                   (collect/report (collect-maximum-generation)))
+                                 (when (and region-collection-requested?
+                                            ;; as for accounting, above
+                                            (not startup-gc-mode?))
+                                   ;; A region is over its limit after a minor
+                                   ;; collection: check it after a major one
+                                   (set! region-collection-requested? #f)
+                                   (collect/report (collect-maximum-generation)))
+                                 ;; weak/ephemeron swisstables sweep lazily
+                                 ;; when they observe an epoch change
+                                 (swisstable-note-gc!))))))
+
+;; A new thread starts with all virtual registers, including the place
+;; registers, set to 0, and it sets them as it starts (see `fork-pthread`
+;; and `fork-place`). A collection requested in the meantime can reach
+;; the handler in that thread, where the callbacks of a collection would
+;; use the place's variables through those registers, so the handler
+;; does not collect there: an allocation trip requests the collection
+;; again later, and `collect-garbage` asks again right away when it sees
+;; that the count of declined requests changed.
+(define declined-collections 0)
+(define (place-registers-ready?)
+  (let ([r (place-registers)])
+    (and (#%vector? r)
+         (not (eqv? 0 (#%vector-ref r LOCAL_TABLE-INDEX))))))
 
 ;; Notification can be called in any Chez Scheme thread
 (define (set-garbage-collect-notify! proc)
   (set! garbage-collect-notify proc))
 
+;; `region-info` is #f, or the region that a region-local collection
+;; collected and its bytes afterward, as a pair
 (define garbage-collect-notify
   (lambda (gen pre-allocated pre-allocated+overhead pre-time re-cpu-time
                post-allocated post-allocated+overhead
                proper-post-time proper-post-cpu-time
-               post-time post-cpu-time)
+               post-time post-cpu-time region-info)
     (void)))
 
 ;; #f or a procedure that accepts a CPSed `compute-size-increments` to be
@@ -34,6 +89,52 @@
 
 (define (set-reachable-size-increments-callback! proc)
   (set! reachable-size-increments-callback proc))
+
+;; #f or a number of bytes: when memory use has grown by that much since
+;; the last accounting collection (a major collection that checks
+;; custodian memory limits), a major collection follows right after the
+;; collection that sees the growth. The growth counted is the sum of the
+;; increases of memory use from the end of one collection to the end of
+;; the next, so that a collection that frees older data does not hide
+;; growth before it, and garbage allocated since the last collection does
+;; not count; a check is therefore not repeated at every collection when
+;; use stays just below a limit while garbage is allocated. Growth in an
+;; interval that also frees older data is reduced by what is freed,
+;; which can delay a check by up to the allocation in that interval. A
+;; major collection is otherwise scheduled relative to the size of the
+;; whole heap (see `trigger-major-gc-allocated`), so a limit that is
+;; small compared to the heap could be exceeded by any amount before it
+;; is checked. The thread layer sets the value from the armed 'suspend
+;; limits after each accounting collection ('replace), when a custodian
+;; with one comes to be accounted for ('lower), and to #f when no
+;; custodian is. PLT_ACCOUNTING_TRIGGER=off disables this, for
+;; comparisons. The value is in a box, so that places that arm limits at
+;; the same time each lower it with a compare-and-set. The thread layer's
+;; budget allows for one collection trip (8 MB) of growth not yet seen;
+;; with several places or pthreads allocating at once, more can be
+;; unseen, which the bound on use at a check does not cover (adding it
+;; to the growth would make every collection a check whenever use is
+;; within that much of a limit).
+(define accounting-trigger (box #f))
+(define accounting-trigger-enabled?
+  (not (equal? (getenv "PLT_ACCOUNTING_TRIGGER") "off")))
+(define growth-since-accounting 0)
+(define allocated-after-last 0) ; memory use at the end of the last collection
+(define accounting-collection-requested? #f)
+(define (set-accounting-trigger! n mode)
+  (when accounting-trigger-enabled?
+    (cond
+     [(eq? mode 'lower)
+      (when n
+        (let loop ()
+          (let ([old (unbox accounting-trigger)])
+            (unless (and old (<= old n))
+              (unless (#%box-cas! accounting-trigger old n)
+                (loop))))))]
+     [else (set-box! accounting-trigger n)])))
+(define (accounting-trigger-reached?)
+  (let ([n (unbox accounting-trigger)])
+    (and n (>= growth-since-accounting n))))
 
 (define allocating-places 1)
 (define (collect-trip-for-allocating-places! delta)
@@ -118,7 +219,11 @@
          (set! startup-finish-target #f)]
         [else (raise-argument-error 'set-startup-gc-mode! "(or/c 'none 'major 'static)" finish)])])]))
 
-(define (collect/report g)
+(define (collect/report g) (collect/report* g #f))
+
+;; `region` is #f or the number of a region to collect with
+;; generation 0 (see "memory-region.ss")
+(define (collect/report* g region)
   ;; If you get "$collect-rendezvous: cannot return to the collect-request-handler", then
   ;; probably something here is trying to raise an exception. To get more information try
   ;; uncommenting the exception-handler line below, and then move its last close parenthesis
@@ -135,14 +240,21 @@
           (set! gc-counter 1)
           (set! gc-counter (add1 this-counter))))
     (let* ([req-gen (cond
+                      [region 0]
                       [(and startup-gc-mode? (not g))
                        ;; Startup window: generation 0 only, survivors to generation 1
                        0]
                       [(and (not g)
                             (or (>= pre-allocated trigger-major-gc-allocated)
                                 (>= pre-allocated+overhead trigger-major-gc-allocated+overhead)
-                                (>= non-full-gc-counter 10000)))
-                       ;; Force a major collection if memory use has doubled
+                                (>= non-full-gc-counter 10000)
+                                (accounting-trigger-reached?)
+                                ;; A region went over its limit; a minor
+                                ;; collection would leave its garbage in
+                                ;; older generations
+                                (regions-over?)))
+                       ;; Force a major collection if memory use has doubled,
+                       ;; or if it has grown enough to check memory limits
                        (collect-maximum-generation)]
                       [else
                        ;; Find the minor generation implied by the counter
@@ -160,8 +272,15 @@
                    0]
                   [else req-gen])])
       (run-collect-callbacks car)
-      (let ([maybe-finish-accounting
+      (let* ([collected-region #f]
+             [maybe-finish-accounting
              (cond
+               [region
+                ;; Region-local collection, or a minor one if declined
+                (if (#%$collect-region region)
+                    (set! collected-region region)
+                    (collect 0 1 1))
+                #f]
                [(and reachable-size-increments-callback
                      (fx= gen (collect-maximum-generation)))
                 ;; Collect with a fused `collect-size-increments`
@@ -197,7 +316,8 @@
                 (collect gen 1 (fx+ gen 1))
                 #f])])
         (when (fx= gen (collect-maximum-generation))
-          (set! request-incremental? #f))
+          (set! request-incremental? #f)
+          (set! region-collection-requested? #f))
         (let ([post-allocated (bytes-allocated)]
               [post-allocated+overhead (current-memory-bytes)]
               [post-time (current-inexact-milliseconds)]
@@ -220,16 +340,33 @@
                            (+ n (inexact->exact (floor (* (sqrt (max 0 n)) GC-TRIGGER-FACTOR)))))])
               (set! trigger-major-gc-allocated (scale (- post-allocated (bytes-finalized))))
               (set! trigger-major-gc-allocated+overhead (scale post-allocated+overhead))))
+          (set! growth-since-accounting
+                (if maybe-finish-accounting
+                    0
+                    (+ growth-since-accounting (max 0 (- post-allocated allocated-after-last)))))
+          (set! allocated-after-last post-allocated)
           (update-eq-hash-code-table-size!)
           (update-struct-procs-table-sizes!)
           (poll-foreign-guardian)
+          (poll-region-guardian)
           (when maybe-finish-accounting
             (maybe-finish-accounting))
+          (when (regions-over?)
+            (cond
+              [(fx= gen (collect-maximum-generation))
+               (region-limit-callback)
+               (refresh-regions-over!)]
+              [(not (= req-gen (collect-maximum-generation)))
+               ;; Not when a major collection was requested but deferred
+               ;; to the main thread, which will check then
+               (set! region-collection-requested? #t)]))
           (run-collect-callbacks cdr)
           (garbage-collect-notify gen
                                   pre-allocated pre-allocated+overhead pre-time pre-cpu-time
                                   post-allocated post-allocated+overhead post-time post-cpu-time
-                                  (current-inexact-milliseconds) (cpu-time)))
+                                  (current-inexact-milliseconds) (cpu-time)
+                                  (and collected-region
+                                       (cons collected-region (region-bytes collected-region)))))
         (when (and (= req-gen (collect-maximum-generation))
                    (currently-in-engine?))
           ;; This `set-timer` doesn't necessarily penalize the right thread,
@@ -240,6 +377,11 @@
            (set! non-full-gc-counter 0)]
           [else
            (set! non-full-gc-counter (add1 non-full-gc-counter))])
+        (when (and (not (= req-gen (collect-maximum-generation)))
+                   (accounting-trigger-reached?))
+          ;; Not when a major collection was requested but deferred to
+          ;; the main thread, which will account then
+          (set! accounting-collection-requested? #t))
         (void)))))
 
 (define collect-garbage
@@ -262,7 +404,13 @@
           (let ([current-req (unbox collect-request)])
             (unless (#%box-cas! collect-request current-req (max req (or current-req 0)))
               (loop))))
-        (collect-rendezvous))])]))
+        (let retry ()
+          (let ([declined declined-collections])
+            (collect-rendezvous)
+            ;; the handler ran in a thread that is still starting, so the
+            ;; request is still there
+            (unless (eqv? declined declined-collections)
+              (retry)))))])]))
 
 (define current-memory-use
   (case-lambda
@@ -278,6 +426,21 @@
 
 (define custodian-memory-use (lambda (mode all) all))
 (define (set-custodian-memory-use-proc! proc) (set! custodian-memory-use proc))
+;; Memory regions (see "region-gc.design.md" and
+;; "region-gc.architecture.md" at the top of the Racket tree; the
+;; regions themselves are in "memory-region.ss"). This file is the
+;; driver of their collections: a region with a limit is flagged when
+;; acquiring a segment takes it over the limit, and the segment's thread
+;; requests a collection. That request first collects the region and its
+;; subregions with generation 0 (`$collect-region`), which leaves the
+;; rest of the heap alone; if the region stays over, a major collection
+;; follows in the same request, and afterward `region-limit-callback`
+;; checks the limits (see the collect-request handler and
+;; `collect/report*`). After each collection, `poll-region-guardian`
+;; releases the regions whose handles are unreachable.
+(define region-collection-requested? #f)
+(define region-limit-callback void)
+(define (set-region-limit-callback! proc) (set! region-limit-callback proc))
 
 (define immediate-allocation-check (lambda (n) (void)))
 (define (set-immediate-allocation-check-proc! proc) (set! immediate-allocation-check proc))
@@ -295,7 +458,13 @@
       ;; Watch out for radiply growing memory use that isn't captured
       ;; fast enough by regularly scheduled event checking because it's
       ;; allocated in large chunks
-      (when (>= (bytes-allocated 0) trigger-major-gc-allocated)
+      (when (let ([allocated-0 (bytes-allocated 0)])
+              (or (>= allocated-0 trigger-major-gc-allocated)
+                  ;; generation 0 holds what was allocated since the last
+                  ;; collection, which is the growth not seen yet
+                  (let ([n (unbox accounting-trigger)])
+                    (and n
+                         (>= (+ growth-since-accounting allocated-0) n)))))
         (when (eqv? (place-thread-category) PLACE-MAIN-THREAD)
           (set-timer 1))))))
 
@@ -452,7 +621,32 @@
                                                      (apply + (map (get-bytes #f) counts))
                                                      (apply + (map (get-count #t) counts))
                                                      (apply + (map (get-bytes #t) counts))))
-        (#%fprintf (current-error-port) "End RacketCS\n"))
+        (#%fprintf (current-error-port) "End RacketCS\n")
+        ;; Memory regions (see "memory-region.ss"): bytes and phantom
+        ;; bytes include subregions'; a limit of 0 is none
+        (let ([regions (memory-region-stats)])
+          (unless (null? regions)
+            (#%fprintf (current-error-port) "Begin Memory Regions\n")
+            (#%fprintf (current-error-port)
+                       (layout " " 1 "region" 8 "parent" 8
+                               (pad "bytes" size-width) size-width
+                               (pad "phantom" size-width) size-width
+                               (pad "limit" size-width) size-width
+                               (pad "cards" count-width) count-width
+                               (pad "objects" count-width) count-width))
+            (for-each (lambda (e)
+                        (let ([v (cdr e)])
+                          (#%fprintf (current-error-port)
+                                     (layout " " 1
+                                             (number->string (car e)) 8
+                                             (number->string (#%vector-ref v 0)) 8
+                                             (#%vector-ref v 1) size-width
+                                             (#%vector-ref v 2) size-width
+                                             (#%vector-ref v 3) size-width
+                                             (#%vector-ref v 4) count-width
+                                             (#%vector-ref v 5) count-width))))
+                      regions)
+            (#%fprintf (current-error-port) "End Memory Regions\n"))))
       (when backtrace-predicate
         (when (and use-prev? (not prev-stats-objects))
           (set! prev-stats-objects (make-weak-eq-hashtable)))

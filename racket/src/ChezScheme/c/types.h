@@ -90,10 +90,28 @@ typedef int IFASLCODE;      /* fasl type codes */
     (x) = T(TYPE(X, t));                                   \
   } while(0)
 
-#define find_room(tc, s, g, t, n, x) find_gc_room_T(THREAD_GC(tc), s, g, t, n, ALREADY_PTR, x)
-#define find_gc_room(tgc, s, g, t, n, x) find_gc_room_T(tgc, s, g, t, n, ALREADY_PTR, x)
-#define find_room_voidp(tc, s, g, n, x) find_gc_room_T(THREAD_GC(tc), s, g, type_untyped, n, TO_VOIDP, x)
-#define find_gc_room_voidp(tgc, s, g, n, x) find_gc_room_T(tgc, s, g, type_untyped, n, TO_VOIDP, x)
+/* allocation in memory region r: a thread's bump area for space s and
+   generation g is in one region at a time (`cursor_region`), so the
+   area is switched when an object goes to another region */
+#define find_gc_room_rgn_T(tgc, r, s, g, t, n, T, x) do {  \
+    thread_gc *TGCR = tgc;                                  \
+    U32 RR = r;                                             \
+    if (TGCR->cursor_region[g][s] != RR) S_switch_cursor_region(TGCR, RR, s, g); \
+    find_gc_room_T(TGCR, s, g, t, n, T, x);                 \
+  } while(0)
+
+/* the mutator allocates in the thread's region; a collection's own
+   objects (other than copies) are in region 0 */
+#define find_room(tc, s, g, t, n, x) find_gc_room_rgn_T(THREAD_GC(tc), THREAD_GC(tc)->find_region, s, g, t, n, ALREADY_PTR, x)
+#define find_gc_room(tgc, s, g, t, n, x) find_gc_room_rgn_T(tgc, 0, s, g, t, n, ALREADY_PTR, x)
+#define find_gc_room_rgn(tgc, r, s, g, t, n, x) find_gc_room_rgn_T(tgc, r, s, g, t, n, ALREADY_PTR, x)
+#define find_room_voidp(tc, s, g, n, x) find_gc_room_rgn_T(THREAD_GC(tc), THREAD_GC(tc)->find_region, s, g, type_untyped, n, TO_VOIDP, x)
+/* memory in an older generation that only C refers to (list bits,
+   symbol-table buckets) is in region 0: a region-local collection
+   frees a region's segments of older generations, and nothing would
+   copy such memory out of them */
+#define find_room_voidp_untraced(tc, s, g, n, x) find_gc_room_rgn_T(THREAD_GC(tc), 0, s, g, type_untyped, n, TO_VOIDP, x)
+#define find_gc_room_voidp(tgc, s, g, n, x) find_gc_room_rgn_T(tgc, 0, s, g, type_untyped, n, TO_VOIDP, x)
 
 /* new-space inline allocation --- no mutex required */
 /* Like `find_room`, but always `space_new` and generation 0,
@@ -140,6 +158,16 @@ typedef int IFASLCODE;      /* fasl type codes */
 
 /* The inlined implementation of primitives like `weak-pair?`
    rely on the first two fields of `seginfo`: */
+/* On a 32-bit host, gcc and clang align a 64-bit `ptr` of the portable
+   bytecode machine on 4 bytes in a struct, so the union below would line
+   `dirty_bytes` up with `ptr` only for some sets of the fields before it
+   (see the `dirty_bytes` check in "scheme.c"); this aligns it in any case */
+#if defined(PORTABLE_BYTECODE) && (defined(__GNUC__) || defined(__clang__))
+# define PB_DIRTY_BYTES_ALIGN __attribute__((aligned(sizeof(ptr))))
+#else
+# define PB_DIRTY_BYTES_ALIGN
+#endif
+
 typedef struct _seginfo {
   unsigned char space;                      /* space the segment is in */
   unsigned char generation;                 /* generation the segment is in */
@@ -148,8 +176,20 @@ typedef struct _seginfo {
   unsigned char sorted : 1;                 /* sorted indicator */
   unsigned char has_triggers : 1;           /* set if trigger_ephemerons or trigger_guardians is set */
   unsigned char must_mark : 2;              /* a form of locking, where 3 counts as "infinite" */
+  unsigned char xfer_out : 1;               /* set during GC when an object moved from here to another region */
+  unsigned char remset_pending : 1;         /* noted for the remembered sets (see "remset.c") */
   octet min_dirty_byte;                     /* dirty byte for full segment, effectively min(dirty_bytes) */
+  /* `region` is the memory region that owns the segment, 0 for none.
+     Scheme code reads `list_bits` at offset `ptr_bytes` (see
+     "cmacros.ss"), so where `ptr_bytes` is 8 `region` goes in the
+     padding before it, and elsewhere after it. */
+#if ptr_bytes == 8
+  U32 region;
+#endif
   octet *list_bits;                         /* for `$list-bits-ref` and `$list-bits-set!` */
+#if ptr_bytes != 8
+  U32 region;
+#endif
   uptr number;                              /* the segment number */
 #ifdef PTHREADS
   struct thread_gc *creator;                /* for GC parallelism; might not have an active thread, unless old_space */
@@ -180,7 +220,7 @@ typedef struct _seginfo {
 #endif
   octet dirty_bytes[cards_per_segment];     /* one dirty byte per card */
 #ifdef PORTABLE_BYTECODE
-  };
+  } PB_DIRTY_BYTES_ALIGN;
 #endif
 } seginfo;
 
@@ -478,6 +518,77 @@ typedef struct young_ref_entry {
   IGEN youngest;
 } young_ref_entry;
 
+/* A memory region (see `S_region_new`). Regions form a tree, and a
+   region's count includes its subregions, so that a limit covers a
+   subtree. */
+/* A region's remembered set (see "region-gc.design.md", §16.3): cards
+   outside the region, in generation 1 or older, that may hold pointers
+   to the region's objects, and objects whose fields cannot be scanned by
+   card (continuations, code) that may */
+typedef struct region_remset {
+  uptr *cards;           /* open addressing; 0 is empty */
+  uptr cards_cap, cards_n;
+  ptr *objects;          /* updated or dropped by each collection */
+  uptr objects_cap, objects_n;
+} region_remset;
+
+typedef struct region_info {
+  uptr segments;        /* segments of the region and its subregions */
+  uptr phantom_bytes;   /* phantom bytes of the region and its subregions */
+  uptr phantom_gen[static_generation+1]; /* the region's own phantom bytes, by generation */
+  uptr limit_segments;  /* 0 for no limit */
+  uptr trigger_segments; /* flagged past this count when above the limit (see `region_trigger_after`) */
+  U32 parent;           /* 0 for none */
+  IBOOL over;           /* `segments` exceeded the limit since the limit was set */
+  U64 seq;              /* creation order: a region comes after the regions above it */
+  U32 next_free;        /* the next free region, while free (see `S_free_released_regions`) */
+  unsigned char state;  /* one of the following */
+} region_info;
+
+/* Region numbers are reused: a region is live from `S_region_new`,
+   released by `S_region_release` once nothing outside the heap refers
+   to its number, and free from the end of the next collection */
+#define REGION_FREE 0
+#define REGION_LIVE 1
+#define REGION_RELEASED 2
+
+/* Bump areas set aside while other regions' objects are allocated in
+   the same space and generation (see `S_switch_cursor_region`), one
+   table per space and generation, indexed by region; an entry is
+   parked when its `base_loc` is not 0. `ids` lists the regions whose
+   entries may be parked. During a collection, `ranges` holds the
+   unswept start/end pairs of parked areas. */
+typedef struct parked_cursor {
+  ptr base_loc, next_loc;
+  iptr bytes_left;
+  ptr orig_next_loc;   /* `orig_next_loc` of "gc.c" for the area, or 0 */
+  IBOOL listed;        /* in `ids` */
+} parked_cursor;
+
+typedef struct parked_cursors {
+  parked_cursor *by_region;
+  U32 *ids;
+  U32 cap, n;
+  ptr *ranges;
+  uptr nranges, ranges_cap;
+} parked_cursors;
+
+/* an edge to an object in another region, deferred during a major
+   collection (see `REGION_EDGE` in "gc.c") */
+typedef struct region_edge {
+  ptr *ppp;
+  U32 region;   /* the referrer's region */
+  IBOOL impure;
+  IGEN from_g;  /* the referrer's generation, for an impure edge */
+} region_edge;
+
+/* an allocation area of the mutator set aside the same way (see
+   `S_set_allocation_region`); parked when `ap` is not 0 */
+typedef struct parked_area {
+  ptr ap, real_eap;
+  IBOOL listed;
+} parked_area;
+
 typedef struct thread_gc {
   ptr tc;
 
@@ -526,6 +637,35 @@ typedef struct thread_gc {
   ptr *fasl_log;
   iptr fasl_log_n;
   iptr fasl_log_cap;
+
+  /* memory regions, after the fields that every collection uses, which
+     keep their layout: `alloc_region` is where the thread allocates;
+     `find_region` is the region of segments that it acquires, which is
+     `alloc_region` except while collecting */
+  U32 alloc_region;
+  U32 find_region;
+  U32 cursor_region[static_generation+1][max_real_space+1]; /* region of each bump area */
+  parked_cursors *gc_parked[static_generation+1][max_real_space+1]; /* NULL until a first park */
+  IGEN orig_g; /* generation whose bump areas have `orig_next_loc`s */
+  parked_area *parked_areas; /* indexed by region, `parked_areas_cap` entries */
+  U32 *parked_area_ids;
+  U32 parked_areas_cap, parked_areas_n;
+
+  /* remembered sets (see `REMSET_KEPT` in "gc.c"): the object whose
+     fields are swept when they cannot be scanned by card, or 0 */
+  ptr sweep_object;
+  IBOOL sweep_object_recorded; /* `sweep_object` is in the set of `sweep_object_region` */
+  U32 sweep_object_region;
+
+  /* the region that a region-local collection collects, or 0 */
+  U32 region_gc;
+
+  /* region transfer in a major collection (see `REGION_EDGE` in "gc.c") */
+  IBOOL region_defer;
+  U32 sweep_region, region_round;
+  U32 defer_from; /* the sweep region without its kept bit while edges are deferred, else 0 */
+  region_edge *region_edges;
+  uptr region_edges_n, region_edges_cap;
 } thread_gc;
 
 #define THREAD_GC(tc) ((thread_gc *)TO_VOIDP(GCDATA(tc)))

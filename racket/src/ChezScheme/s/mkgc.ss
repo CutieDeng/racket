@@ -166,7 +166,9 @@
    [pair
     (case-space
      [(< space-weakpair)
-      (space space-impure)
+      (space (cond
+               [(and-counts (is_counting_root si _)) space-count-impure]
+               [else space-impure]))
       (try-double-pair trace pair-car
                        trace pair-cdr
                        countof-pair)]
@@ -289,14 +291,16 @@
                  space-pure])])]))
        (define len : uptr (code-closure-length code))
        (size (size_closure len))
-       (when-mark
-        (case-space
-         [space-pure
-          (mark one-bit counting-root)
-          (count countof-closure)]
-         [else
-          (mark counting-root)
-          (count countof-closure)]))
+       (case-mode
+        [(mark)
+         ;; Every word gets a mark bit, also in space-pure, where one
+         ;; bit would do without memory regions: a region's remembered
+         ;; card can make a space-pure card dirty, and the dirty sweep
+         ;; of a marked segment visits only the words that have a bit
+         ;; (see `sweep_dirty` in "gc.c")
+         (mark counting-root)
+         (count countof-closure)]
+        [else])
        (cond
          [(and-purity-sensitive-mode
            (& (code-type code) (<< code-flag-mutable-closure code-flags-offset)))
@@ -388,6 +392,7 @@
       ;; if not, vectors will need their own space
       (space
        (cond
+         [(and-counts (is_counting_root si _)) space-count-impure]
          [(& (cast uptr _tf_) vector_immutable_flag)
           (cond
            [_backreferences?_ space-pure-typed-object]
@@ -398,7 +403,7 @@
            [else space-impure])]))
       (define len : uptr (Svector_length _))
       (size (size_vector len))
-      (mark)
+      (mark counting-root)
       (copy-type vector-type)
       (trace-ptrs vector-data len)
       (pad (when (== (& len 1) 0)
@@ -410,11 +415,12 @@
       ;; if not, stencil vectors will need their own space
       (space
        (cond
+        [(and-counts (is_counting_root si _)) space-count-impure]
         [_backreferences?_ space-impure-typed-object]
         [else space-impure]))
       (define len : uptr (Sstencil_vector_length _))
       (size (size_stencil_vector len))
-      (mark within-segment) ; see assertion
+      (mark within-segment counting-root) ; see assertion
       (assert-stencil-vector-size)
       (copy-type stencil-vector-type)
       (trace-ptrs stencil-vector-data len)
@@ -495,6 +501,7 @@
      [box
       (space
        (cond
+         [(and-counts (is_counting_root si _)) space-count-impure]
          [(== (box-type _) type-immutable-box)
           (cond
            [_backreferences?_ space-pure-typed-object]
@@ -504,7 +511,7 @@
             [_backreferences?_ space-impure-typed-object]
             [else space-impure])]))
       (size size-box)
-      (mark)
+      (mark counting-root)
       (copy-type box-type)
       (trace box-ref)
       (count countof-box)]
@@ -590,7 +597,7 @@
                [(and-counts (is_counting_root si _)) space-count-pure]
                [else space-pure-typed-object]))
       (size size-thread)
-      (mark one-bit)
+      (mark one-bit counting-root)
       (case-mode
        [self-test]
        [else
@@ -622,6 +629,8 @@
          (set! (array-ref (array-ref S_G.bytesof _tg_) countof-phantom)
                +=
                (phantom-length _))
+         ;; and for the object's memory region (see "gc.c")
+         (REGION_PHANTOM_COUNT si _tg_ (phantom-length _))
          (GC_MUTEX_RELEASE))]
        [measure (set! measure_total += (phantom-length _))]
        [else])])]))
@@ -653,12 +662,16 @@
     (define qsi : seginfo* NULL)
     (cond
       [(&& (!= cdr_p _)
+           (&& (! (and-counts (is_counting_root si _)))
            (&& (== (TYPEBITS cdr_p) type_pair)
                (&& (== (ptr_get_segment cdr_p) (ptr_get_segment _))
+                   ;; a counting-root cdr is copied on its own, into a
+                   ;; counting space (same segment, so same `si`)
+                   (&& (! (and-counts (is_counting_root si cdr_p)))
                    (&& (!= (FWDMARKER cdr_p) forward_marker)
                        ;; Checking `marked_mask`, in
                        ;; case the cdr pair is locked
-                       (! (-> si marked_mask))))))
+                       (! (-> si marked_mask))))))))
        (size size-pair 2)
        (define new_cdr_p : ptr (cast ptr (+ (cast uptr _copy_) size_pair)))
        (set! (pair-car _copy_) (pair-car _))
@@ -678,7 +691,7 @@
        (count count-pair)])]
    [else
     (size size-pair)
-    (mark)
+    (mark counting-root)
     (assert (= (constant size-pair) (constant byte-alignment)))
     (do-car pair-car)
     (do-cdr pair-cdr)
@@ -934,11 +947,7 @@
               (when (!= (rtd-counts-timestamp counts) (array-ref S_G.gctimestamp 0))
                 (S_fixup_counts counts))])
            (set! (rtd-counts-data counts _tg_) (+ (rtd-counts-data counts _tg_) 1))))
-       ;; Copies size that we may have already gathered, but needed for counting from roots:
-       (case-mode
-        [(copy)
-         (when (== p_spc space-count-impure) (set! count_root_bytes += p_sz))]
-        [else])
+       ;; A copy into a counting space sets its size aside (see `size` in copy mode)
        (count countof-record)]
       [off]))]
    [else]))
@@ -1167,7 +1176,7 @@
                       (mark_untyped_data_object _tgc_ t n t_si)])]
                   [else
                    (let* ([oldt : ptr t])
-                     (find_gc_room _tgc_ space_data from_g type-untyped n t)
+                     (find_gc_room_rgn _tgc_ (-> t_si region) space_data from_g type-untyped n t)
                      (memcpy_aligned (TO_VOIDP t) (TO_VOIDP oldt) n))])]
                [else
                 (RECORD_REMOTE t_si)])))
@@ -1736,9 +1745,16 @@
                        (unless (lookup 'space-ready? config #f)
                          (error 'generate "size before space"))
                        (hashtable-set! (lookup 'used config) 'p_sz #t)
+                       ;; the copy stays in the region of the original, except
+                       ;; when a major collection moves it (`COPY_REGION` in "gc.c")
                        (code (format "~a, ~a, p_sz, new_p);"
-                                     "find_gc_room(tgc, p_spc, tg"
+                                     "find_gc_room_rgn(tgc, COPY_REGION(si), p_spc, tg"
                                      (as-c 'type (lookup 'basetype config)))
+                             ;; A counting root reached before its turn is copied into a
+                             ;; counting space; its size is set aside until its turn, so
+                             ;; it is not charged to the root that reached it
+                             (and (lookup 'counts? config #f)
+                                  "if ((p_spc == space_count_pure) || (p_spc == space_count_impure)) count_root_bytes += p_sz;")
                              (statements (let ([extra (lookup 'copy-extra config #f)])
                                            (if extra
                                                (cons `(copy ,extra) (cdr l))
@@ -2292,8 +2308,12 @@
             (cond
               [(and (memq 'counting-root flags)
                     (lookup 'counts? config #f))
+               ;; A counting root reached before its turn is swept on its
+               ;; turn, and its size is set aside until then, as for a copy
                (code "if (!is_counting_root(si, p))"
-                     (code-block push))]
+                     (code-block push)
+                     "else"
+                     (code-block "count_root_bytes += p_sz;"))]
               [else push]))]))))
 
   (define (field-expression field config arg protect?)

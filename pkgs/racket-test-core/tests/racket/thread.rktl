@@ -201,6 +201,469 @@
   (test #f weak-box-value b)
   (test #f weak-box-value bb))
 
+;; Data that is reachable only through the continuation marks of a
+;; running thread is charged to that thread's custodian, even when a
+;; major GC happens while the thread is running
+(unless (eq? 'cgc (system-type 'gc))
+  (define (check-charged-through-marks in-marks)
+    (define c (make-custodian))
+    (custodian-limit-memory c (* 32 1024 1024) c)
+    (define t (parameterize ([current-custodian c])
+                (thread
+                 (lambda ()
+                   (in-marks
+                    (lambda (get)
+                      ;; at most 300 MB, in case the limit is not noticed
+                      (let loop ([n 0])
+                        (when (< n 3000)
+                          (define b (get))
+                          (set-box! b (cons (make-bytes 100000) (unbox b)))
+                          (loop (add1 n))))))))))
+    (sync t)
+    (test #t custodian-shut-down? c))
+  (check-charged-through-marks
+   (lambda (body)
+     (with-continuation-mark 'charged-through-marks (box '())
+       (body (lambda () (continuation-mark-set-first #f 'charged-through-marks))))))
+  (let ([p (make-parameter #f)])
+    (check-charged-through-marks
+     (lambda (body)
+       (parameterize ([p (box '())])
+         (body p))))))
+
+;; Shutdown reasons
+(when (eq? 'chez-scheme (system-type 'vm))
+  (define c (make-custodian))
+  (define sub-c (make-custodian c))
+  (test #f custodian-shutdown-reason c)
+  (custodian-shutdown-all c)
+  (test 'explicit custodian-shutdown-reason c)
+  (test 'parent custodian-shutdown-reason sub-c)
+  (custodian-shutdown-all c)
+  (test 'explicit custodian-shutdown-reason c)
+  (err/rt-test (custodian-shutdown-reason 'no) exn:fail:contract?)
+  (define mem-c (make-custodian))
+  (define mem-sub-c (make-custodian mem-c))
+  (custodian-limit-memory mem-c (* 10 1024 1024) mem-c)
+  (sync (parameterize ([current-custodian mem-c])
+          (thread (lambda ()
+                    (let loop ([acc '()] [n 0])
+                      (when (< n 3000)
+                        (loop (cons (make-bytes 100000) acc) (add1 n))))))))
+  (test 'memory custodian-shutdown-reason mem-c)
+  (test 'parent custodian-shutdown-reason mem-sub-c))
+
+;; Memory limits as records: query, replace, re-arm, access rule
+(when (eq? 'chez-scheme (system-type 'vm))
+  (define MB (* 1024 1024))
+  (define c (make-custodian))
+  (define stop1 (make-custodian))
+  (define stop2 (make-custodian))
+  ;; a custodian box becomes ready when its custodian is shut down
+  (define stop1-box (make-custodian-box stop1 #t))
+  (define stop2-box (make-custodian-box stop2 #t))
+  (test '() custodian-memory-limits c)
+  (custodian-limit-memory c (* 1000 MB))
+  (test (list (list (* 1000 MB) 'shutdown c #t)) custodian-memory-limits c)
+  ;; replace the limit that stops `c`, add one that stops `stop1`
+  (custodian-set-memory-limit! c (* 900 MB))
+  (custodian-set-memory-limit! c (* 10 MB) 'shutdown stop1)
+  (test (list (list (* 10 MB) 'shutdown stop1 #t)
+              (list (* 900 MB) 'shutdown c #t))
+        custodian-memory-limits c)
+  ;; only a strict ancestor of `c` can change its limits
+  (err/rt-test (parameterize ([current-custodian c])
+                 (custodian-set-memory-limit! c (* 2000 MB)))
+               exn:fail:contract?)
+  (err/rt-test (custodian-set-memory-limit! c (* 10 MB) 'stop) exn:fail:contract?)
+  (err/rt-test (custodian-limit-memory c (* 10 MB) c 'stop) exn:fail:contract?)
+  ;; the 10 MB limit triggers once and stays listed, disarmed
+  (define t (parameterize ([current-custodian c])
+              (thread (lambda ()
+                        (let loop ([acc '()] [n 0])
+                          (if (< n 3000)
+                              (loop (cons (make-bytes 100000) acc) (add1 n))
+                              (sync never-evt)))))))
+  (sync stop1-box)
+  (test 'memory custodian-shutdown-reason stop1)
+  (test #f custodian-shut-down? c)
+  (test (list (list (* 10 MB) 'shutdown stop1 #f)
+              (list (* 900 MB) 'shutdown c #t))
+        custodian-memory-limits c)
+  ;; re-arming under a new stop custodian triggers again
+  (custodian-set-memory-limit! c (* 20 MB) 'shutdown stop2)
+  (collect-garbage)
+  (sync/timeout 10 stop2-box)
+  (test 'memory custodian-shutdown-reason stop2)
+  ;; removing a limit
+  (custodian-set-memory-limit! c #f 'shutdown stop2)
+  (test (list (list (* 10 MB) 'shutdown stop1 #f)
+              (list (* 900 MB) 'shutdown c #t))
+        custodian-memory-limits c)
+  (custodian-shutdown-all c))
+
+;; Accounting roots: data reachable from a custodian box, or from a value
+;; registered with `custodian-account-root!`, is charged to the custodian
+;; even when the host also refers to it
+(when (eq? 'chez-scheme (system-type 'vm))
+  (define (check-charged register!)
+    (define c (make-custodian))
+    (custodian-limit-memory c (* 32 1024 1024) c)
+    (define store (register! c (box '())))
+    (sync (parameterize ([current-custodian c])
+            (thread (lambda ()
+                      (let loop ([n 0])
+                        (when (< n 3000)
+                          (define b (store))
+                          (when b
+                            (set-box! b (cons (make-bytes 100000) (unbox b))))
+                          (loop (add1 n))))))))
+    (test #t custodian-shut-down? c))
+  (check-charged (lambda (c b)
+                   (define cb (make-custodian-box c b))
+                   (lambda () (custodian-box-value cb))))
+  (check-charged (lambda (c b)
+                   (custodian-account-root! c b)
+                   (lambda () b)))
+  ;; also when the host keeps `v`, whatever kind of value it is
+  (for ([make (list box (lambda (v) (cons v #f)) vector (lambda (v) (lambda () v)))]
+        [get (list unbox car (lambda (v) (vector-ref v 0)) (lambda (v) (v)))])
+    (define c (make-custodian))
+    (custodian-limit-memory c (* 4000 1024 1024) c) ; keeps accounting on
+    (define v (make (for/list ([i (in-range 300)]) (make-bytes 100000))))
+    (custodian-account-root! c v)
+    (collect-garbage)
+    (test #t >= (current-memory-use c) (* 25 1024 1024))
+    (void (get v))
+    (custodian-shutdown-all c))
+  (let ([c (make-custodian)])
+    (custodian-shutdown-all c)
+    (err/rt-test (custodian-account-root! c 'x) exn:fail:contract?)))
+
+;; Suspending and resuming all threads of a custodian
+(when (eq? 'chez-scheme (system-type 'vm))
+  (define c (make-custodian))
+  (define sub-c (make-custodian c))
+  (define counts (make-vector 4 0))
+  (define (spinner i)
+    (lambda ()
+      (let loop ()
+        (vector-set! counts i (add1 (vector-ref counts i)))
+        (sleep 0.001)
+        (loop))))
+  (define (stays-still? i)
+    (define n (vector-ref counts i))
+    (sleep 0.05)
+    (= n (vector-ref counts i)))
+  (define t1 (parameterize ([current-custodian c]) (thread (spinner 1))))
+  (define t2 (parameterize ([current-custodian sub-c]) (thread (spinner 2))))
+  (sleep 0.02)
+  (test #f custodian-suspended? c)
+  (custodian-suspend-all c)
+  (custodian-suspend-all c) ; idempotent
+  (test #t custodian-suspended? c)
+  (test #t custodian-suspended? sub-c)
+  (test #f thread-running? t1)
+  (test #f thread-running? t2)
+  (test #f thread-dead? t1)
+  (test #t stays-still? 1)
+  (test #t stays-still? 2)
+  ;; a thread created under a suspended custodian starts suspended
+  (define t3 (parameterize ([current-custodian sub-c]) (thread (spinner 3))))
+  (test #f thread-running? t3)
+  (test #t stays-still? 3)
+  ;; `thread-resume` does not undo a custodian's suspension
+  (thread-resume t1)
+  (test #f thread-running? t1)
+  ;; resuming requires a strict superior; suspending requires a manager
+  (err/rt-test (parameterize ([current-custodian c]) (custodian-resume-all c))
+               exn:fail:contract?)
+  (err/rt-test (parameterize ([current-custodian sub-c]) (custodian-suspend-all c))
+               exn:fail:contract?)
+  (err/rt-test (custodian-suspend-all 'no) exn:fail:contract?)
+  ;; `custodian-resume-all` does not undo `thread-suspend`
+  (thread-suspend t2)
+  (custodian-resume-all c)
+  (test #f custodian-suspended? c)
+  (test #t thread-running? t1)
+  (test #f thread-running? t2)
+  (test #t thread-running? t3)
+  (test #f stays-still? 1)
+  (thread-resume t2)
+  (test #t thread-running? t2)
+  ;; suspending a subordinate stops only its threads
+  (custodian-suspend-all sub-c)
+  (test #t thread-running? t1)
+  (test #f thread-running? t2)
+  (test #f custodian-suspended? c)
+  ;; a thread that also has an unsuspended custodian keeps running
+  (define other-c (make-custodian))
+  (thread-resume t2 other-c)
+  (test #t thread-running? t2)
+  (test #f thread-running? t3)
+  ;; suspend and resume events report the custodian's suspension
+  (define s-evt (thread-suspend-evt t1))
+  (custodian-suspend-all c)
+  (test t1 sync/timeout 1 s-evt)
+  (define r-evt (thread-resume-evt t1))
+  (custodian-resume-all c)
+  (test t1 sync/timeout 1 r-evt)
+  (custodian-resume-all sub-c)
+  ;; killing threads and shutting down a suspended custodian
+  (custodian-suspend-all c)
+  (kill-thread t1)
+  (test #t thread-dead? t1)
+  (custodian-shutdown-all c)
+  (test #t thread-dead? t3)
+  (test #f thread-dead? t2) ; still managed by `other-c`
+  (custodian-shutdown-all other-c)
+  (test #t thread-dead? t2)
+  (test #f custodian-suspended? (make-custodian)))
+
+;; A thread can suspend its own custodian; it continues when resumed
+(when (eq? 'chez-scheme (system-type 'vm))
+  (define c (make-custodian))
+  (define done (make-semaphore))
+  (define t (parameterize ([current-custodian c])
+              (thread (lambda ()
+                        (custodian-suspend-all c)
+                        (semaphore-post done)))))
+  (test #f sync/timeout 0.1 done)
+  (test #f thread-running? t)
+  (custodian-resume-all c)
+  (test done sync/timeout 5 done)
+  (custodian-shutdown-all c))
+
+;; Parallel threads are suspended with their custodian
+(when (and (eq? 'chez-scheme (system-type 'vm))
+           ((dynamic-require 'racket/future 'futures-enabled?)))
+  (define c (make-custodian))
+  (define b (box 0))
+  (define t (parameterize ([current-custodian c])
+              (thread #:pool 'own
+                      (lambda ()
+                        (let loop ()
+                          (set-box! b (add1 (unbox b)))
+                          (loop))))))
+  (sleep 0.05)
+  (custodian-suspend-all c)
+  (sleep 0.05)
+  (define n (unbox b))
+  (sleep 0.05)
+  (test n unbox b)
+  (custodian-resume-all c)
+  (sleep 0.05)
+  (test #t > (unbox b) n)
+  (custodian-shutdown-all c))
+
+;; A parallel thread is stopped even when most of its time is spent in
+;; uninterruptible regions (a timeout in a region checks again when the
+;; region ends; otherwise, a loop whose period divides the engine's
+;; ticks is never stopped)
+(when (and (eq? 'chez-scheme (system-type 'vm))
+           ((dynamic-require 'racket/future 'futures-enabled?)))
+  (define start-uninterruptible (dynamic-require 'ffi/unsafe/atomic 'start-uninterruptible))
+  (define end-uninterruptible (dynamic-require 'ffi/unsafe/atomic 'end-uninterruptible))
+  (for* ([k (in-range 1 10)]
+         [how '(kill suspend)])
+    (define b (box 0))
+    (define t (thread #:pool 'own
+                      (lambda ()
+                        (let loop ()
+                          (start-uninterruptible)
+                          (let iloop ([i k]) (unless (eqv? i 0) (iloop (sub1 i))))
+                          (end-uninterruptible)
+                          (set-box! b (add1 (unbox b)))
+                          (loop)))))
+    (sleep 0.02)
+    (if (eq? how 'kill)
+        (kill-thread t)
+        (thread-suspend t))
+    (define n (unbox b))
+    (sleep 0.02)
+    (test (list k how n) list k how (unbox b))
+    (kill-thread t)))
+
+;; A parallel thread that polls its custodian is stopped by every way of
+;; stopping it, including a shutdown of the custodian that it polls
+(when (and (eq? 'chez-scheme (system-type 'vm))
+           ((dynamic-require 'racket/future 'futures-enabled?)))
+  (for* ([poll (list custodian-suspended? custodian-shutdown-reason custodian-memory-limits)]
+         [how '(suspend-all thread-suspend kill shutdown)])
+    (define c (make-custodian))
+    (define b (box 0))
+    (define t (parameterize ([current-custodian c])
+                (thread #:pool 'own
+                        (lambda ()
+                          (let loop ()
+                            (poll c)
+                            (set-box! b (add1 (unbox b)))
+                            (loop))))))
+    (sleep 0.02)
+    (case how
+      [(suspend-all) (custodian-suspend-all c)]
+      [(thread-suspend) (thread-suspend t)]
+      [(kill) (kill-thread t)]
+      [(shutdown) (custodian-shutdown-all c)])
+    (define n (unbox b))
+    (sleep 0.02)
+    (test (list (object-name poll) how n) list (object-name poll) how (unbox b))
+    (custodian-shutdown-all c)))
+
+;; Suspending and resuming the custodian while its parallel threads are
+;; being created runs each thread once (not twice)
+(when (and (eq? 'chez-scheme (system-type 'vm))
+           ((dynamic-require 'racket/future 'futures-enabled?)))
+  (define N 2000)
+  (define pool (make-parallel-thread-pool 1))
+  (define c (make-custodian))
+  (define toggler (thread (lambda ()
+                            (let loop ()
+                              (custodian-suspend-all c)
+                              (custodian-resume-all c)
+                              (loop)))))
+  (define runs (make-vector N 0))
+  (define ths (for/list ([i (in-range N)])
+                (parameterize ([current-custodian c])
+                  (thread #:pool pool
+                          (lambda ()
+                            (let loop ()
+                              (define old (vector-ref runs i))
+                              (unless (vector-cas! runs i old (add1 old))
+                                (loop))))))))
+  (kill-thread toggler)
+  (custodian-resume-all c)
+  (test 0 'unfinished (for/sum ([t (in-list ths)])
+                        (if (sync/timeout 5 (thread-dead-evt t)) 0 1)))
+  (test 0 'ran-twice (for/sum ([v (in-vector runs)]) (if (> v 1) 1 0)))
+  (custodian-shutdown-all c)
+  (parallel-thread-pool-close pool))
+
+;; A parallel thread whose body finishes while it is suspended
+;; terminates when it is resumed
+(when (and (eq? 'chez-scheme (system-type 'vm))
+           ((dynamic-require 'racket/future 'futures-enabled?)))
+  (define pool (make-parallel-thread-pool 2))
+  (for* ([how '(thread custodian)]
+         [r (in-range 50)])
+    (define c (make-custodian))
+    (define k (random 200000))
+    (define t (parameterize ([current-custodian c])
+                (thread #:pool pool (lambda () (let loop ([i 0]) (when (< i k) (loop (add1 i))))))))
+    (let loop ([i 0]) (when (< i (random 20000)) (loop (add1 i))))
+    (if (eq? how 'thread) (thread-suspend t) (custodian-suspend-all c))
+    (sleep 0.001)
+    (if (eq? how 'thread) (thread-resume t) (custodian-resume-all c))
+    (test (list how r #t) list how r (and (sync/timeout 5 (thread-dead-evt t)) #t))
+    (custodian-shutdown-all c))
+  (parallel-thread-pool-close pool))
+
+;; A parallel thread with its own pool under a shut-down custodian is an
+;; error that leaves no pool behind (each pool has an OS thread)
+(when (and (eq? 'chez-scheme (system-type 'vm))
+           ((dynamic-require 'racket/future 'futures-enabled?)))
+  (define c (make-custodian))
+  (custodian-shutdown-all c)
+  (for ([i (in-range 3)])
+    (err/rt-test (parameterize ([current-custodian c])
+                   (thread #:pool 'own void))
+                 exn:fail:contract?)))
+
+;; Limit events without a memory trigger
+(when (eq? 'chez-scheme (system-type 'vm))
+  (define c (make-custodian))
+  (test #f sync/timeout 0 (custodian-limit-evt c))
+  (custodian-limit-memory c (* 1000 1024 1024) c 'suspend)
+  (test (list (list (* 1000 1024 1024) 'suspend c #t)) custodian-memory-limits c)
+  (custodian-shutdown-all c)
+  ;; no trigger recorded, so still not ready after a shutdown
+  (test #f sync/timeout 0 (custodian-limit-evt c)))
+
+;; Limits and suspension: what limited code can see and register, and
+;; what a suspended custodian keeps
+(when (eq? 'chez-scheme (system-type 'vm))
+  (define MB (* 1024 1024))
+  ;; a stop custodian is reported only to code that manages it, so code
+  ;; under `c` cannot obtain `host` and lift its own limit with it
+  (let* ([host (make-custodian)]
+         [c (make-custodian host)])
+    (custodian-limit-memory c (* 1000 MB) host 'suspend)
+    (test (list (list (* 1000 MB) 'suspend host #t)) custodian-memory-limits c)
+    (test (list (list (* 1000 MB) 'suspend #f #t))
+          'hidden-stop
+          (parameterize ([current-custodian c])
+            (custodian-memory-limits c)))
+    (custodian-shutdown-all host))
+  ;; a custodian or place is not an accounting root (it would be walked
+  ;; as a subordinate again, or form a cycle)
+  (let ([c (make-custodian)])
+    (err/rt-test (custodian-account-root! c c) exn:fail:contract?)
+    (err/rt-test (custodian-account-root! c (current-custodian)) exn:fail:contract?)
+    (err/rt-test (custodian-account-root! c (make-custodian)) exn:fail:contract?)
+    (custodian-shutdown-all c))
+  ;; a suspended thread that is reachable only through its suspended
+  ;; custodian is still there when the custodian is resumed
+  (let ([c (make-custodian)]
+        [ch (make-channel)]
+        [go (make-semaphore)])
+    (parameterize ([current-custodian c])
+      (thread (lambda () (semaphore-wait go) (channel-put ch 'done))))
+    (sleep 0.01)
+    (custodian-suspend-all c)
+    (semaphore-post go)
+    (collect-garbage)
+    (collect-garbage)
+    (custodian-resume-all c)
+    (test 'done sync/timeout 5 ch)
+    (custodian-shutdown-all c))
+  ;; a thread whose only unsuspended custodian is shut down is suspended
+  (let* ([c1 (make-custodian)]
+         [c2 (make-custodian)]
+         [t (parameterize ([current-custodian c1])
+              (thread (lambda () (let loop () (sleep 0.001) (loop)))))])
+    (thread-resume t c2)
+    (custodian-suspend-all c1)
+    (test #t thread-running? t)
+    (custodian-shutdown-all c2)
+    (test #f thread-running? t)
+    (custodian-resume-all c1)
+    (test #t thread-running? t)
+    (custodian-shutdown-all c1))
+  ;; resuming a custodian does not resume a thread that was suspended
+  ;; with `thread-suspend`, even one that is resumed along with a thread
+  ;; of that custodian
+  (let* ([c (make-custodian)]
+         [t (parameterize ([current-custodian c])
+              (thread (lambda () (sync never-evt))))]
+         [b (thread (lambda () (let loop () (sleep 0.001) (loop))))])
+    (thread-resume b t)
+    (thread-suspend b)
+    (custodian-suspend-all c)
+    (custodian-resume-all c)
+    (test #t thread-running? t)
+    (test #f thread-running? b)
+    (thread-resume b)
+    (test #t thread-running? b)
+    (kill-thread b)
+    (custodian-shutdown-all c))
+  ;; a shut-down custodian is not suspended
+  (let ([c (make-custodian)])
+    (custodian-suspend-all c)
+    (test #t custodian-suspended? c)
+    (custodian-shutdown-all c)
+    (test #f custodian-suspended? c))
+  ;; a custodian whose limits were removed is not retained for them
+  (let ([wb (let ([c (make-custodian)])
+              (custodian-limit-memory c (* 1000 MB) c 'suspend)
+              (parameterize ([current-custodian c])
+                (thread (lambda () (sync never-evt))))
+              (custodian-set-memory-limit! c #f 'suspend)
+              (custodian-shutdown-all c)
+              (make-weak-box c))])
+    (collect-garbage)
+    (collect-garbage)
+    (test #f weak-box-value wb)))
+
 (test #t custodian? cm)
 (test #f custodian? 1)
 (arity-test custodian? 1 1)

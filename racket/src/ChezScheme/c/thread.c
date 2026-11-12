@@ -76,8 +76,14 @@ ptr S_create_thread_object(const char *who, ptr p_tc) {
     if (free_thread_gcs) {
       tgc = free_thread_gcs;
       free_thread_gcs = tgc->next;
-    } else
+    } else {
       tgc = malloc(sizeof(thread_gc));
+      if (tgc != NULL) {
+        S_parking_init_thread(tgc, 1);
+        tgc->region_edges = NULL;
+        tgc->region_edges_cap = 0;
+      }
+    }
 
     if (tc == (ptr)0)
       S_error(who, "unable to malloc thread data structure");
@@ -106,6 +112,8 @@ ptr S_create_thread_object(const char *who, ptr p_tc) {
       tgc->dirty_segments[i] = NULL;
     tgc->queued_fire = 0;
     tgc->preserve_ownership = 0;
+    S_parking_init_thread(tgc, 0);
+    tgc->region_edges_n = 0;
     tgc->fasl_gen = 0;
     tgc->fasl_gen_mask = (uptr)-1;
     tgc->fasl_log = NULL;
@@ -276,6 +284,9 @@ static IBOOL destroy_thread(ptr tc) {
           for (s = 0; s <= max_real_space; s++)
             if (tgc->next_loc[g][s])
               S_close_off_thread_local_segment(tc, s, g);
+        S_drop_parked_areas(tgc);
+        for (g = 0; g <= static_generation; g++)
+          S_close_parked_cursors(tgc, g);
       }
       S_thread_end_code_write(tc, static_generation, 0, NULL, 0);
 

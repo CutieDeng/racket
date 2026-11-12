@@ -30,8 +30,15 @@
                   [set-ctl-c-handler! rumble:set-ctl-c-handler!]
                   [set-break-enabled-transition-hook! rumble:set-break-enabled-transition-hook!]
                   [set-reachable-size-increments-callback! rumble:set-reachable-size-increments-callback!]
+                  [set-accounting-trigger! rumble:set-accounting-trigger!]
                   [set-custodian-memory-use-proc! rumble:set-custodian-memory-use-proc!]
                   [set-immediate-allocation-check-proc! rumble:set-immediate-allocation-check-proc!]
+                  [make-memory-region rumble:make-memory-region]
+                  [memory-region-bytes rumble:memory-region-bytes]
+                  [memory-region-ended! rumble:memory-region-ended!]
+                  [set-allocation-region! rumble:set-allocation-region!]
+                  [set-memory-region-limit! rumble:set-memory-region-limit!]
+                  [set-region-limit-callback! rumble:set-region-limit-callback!]
                   [continuation-current-primitive rumble:continuation-current-primitive]))
 
   (include "place-register.ss")
@@ -229,8 +236,15 @@
         'set-break-enabled-transition-hook! rumble:set-break-enabled-transition-hook!
         'continuation-marks rumble:continuation-marks
         'set-reachable-size-increments-callback! rumble:set-reachable-size-increments-callback!
+        'set-accounting-trigger! rumble:set-accounting-trigger!
         'set-custodian-memory-use-proc! rumble:set-custodian-memory-use-proc!
         'set-immediate-allocation-check-proc! rumble:set-immediate-allocation-check-proc!
+        'make-memory-region rumble:make-memory-region
+        'memory-region-bytes rumble:memory-region-bytes
+        'memory-region-ended! rumble:memory-region-ended!
+        'set-allocation-region! rumble:set-allocation-region!
+        'set-memory-region-limit! rumble:set-memory-region-limit!
+        'set-region-limit-callback! rumble:set-region-limit-callback!
         'exn:break/non-engine exn:break
         'exn:break:hang-up/non-engine exn:break:hang-up
         'exn:break:terminate/non-engine exn:break:terminate

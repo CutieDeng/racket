@@ -905,6 +905,20 @@
                      (let ([next (trip g)] [limit (trip (fx+ g 1))])
                        (if (< next limit) next (- limit 1)))))
                g gmintarget gmaxtarget count-roots max-gen?))))))
+    ;; Region-local collection (see "region-gc.design.md" in the Racket
+    ;; tree): generation 0 into generations 1 through the maximum, also
+    ;; collecting the older segments of region `r` and its subregions,
+    ;; which stay in their generations; #f when the collector declines
+    ;; (when the remembered sets are not valid)
+    (set! $collect-region
+      (let ([set-collect-region (foreign-procedure "(cs)set_collect_region" (unsigned-32) boolean)])
+        (lambda (r)
+          (unless (and (fixnum? r) (fx> r 0))
+            ($oops '$collect-region "invalid region ~s" r))
+          (and (set-collect-region r)
+               (begin
+                 (collect2 0 1 (collect-maximum-generation) #f)
+                 #t)))))
     (case-lambda
       [() (collect0)]
       [(g)

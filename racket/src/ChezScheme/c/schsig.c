@@ -81,6 +81,10 @@ static void split(ptr k, ptr *s) {
     CONTLENGTH(k) = CONTCLENGTH(k) = n;
     CONTSTACK(k) = TO_PTR(s);
     *s = TO_PTR(DOUNDERFLOW);
+
+  /* the new continuation is in an older generation without having been
+     swept by a collection, which memory regions need (see "remset.c") */
+    if (si->generation != 0) S_remset_note_split(k, CONTLINK(k));
 }
 
 /* We may come in to S_split_and_resize with a multi-shot continuation whose

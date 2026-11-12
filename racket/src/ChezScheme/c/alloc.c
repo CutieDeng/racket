@@ -267,7 +267,12 @@ ptr S_find_more_gc_room(thread_gc *tgc, ISPC s, IGEN g, iptr n, ptr old) {
  /* block requests to minimize fragmentation and improve cache locality */
   if (s == space_code && nsegs < 16) nsegs = 16;
 
-  seg = S_find_segments(tgc, s, g, nsegs);
+  /* the new segments are in the region of this bump area */
+  {
+    U32 saved_region = S_swap_find_region(tgc, tgc->cursor_region[g][s]);
+    seg = S_find_segments(tgc, s, g, nsegs);
+    (void)S_swap_find_region(tgc, saved_region);
+  }
   new = build_ptr(seg, 0);
 
   new_bytes = nsegs * bytes_per_segment;
@@ -606,7 +611,7 @@ void S_list_bits_set(ptr p, iptr bits) {
     if (si->generation == 0)
       newspace_find_room_voidp(tc, ptr_align(segment_bitmap_bytes), list_bits);
     else
-      find_room_voidp(tc, space_data, si->generation, ptr_align(segment_bitmap_bytes), list_bits);
+      find_room_voidp_untraced(tc, space_data, si->generation, ptr_align(segment_bitmap_bytes), list_bits);
 
     memset(list_bits, 0, segment_bitmap_bytes);
 
@@ -1178,6 +1183,15 @@ void S_phantom_bytevector_adjust(ptr ph, uptr new_sz) {
   S_G.bytesof[g][countof_phantom] += (new_sz - old_sz);
   S_adjustmembytes(new_sz - old_sz);
   PHANTOMLEN(ph) = new_sz;
+
+  /* the bytes count toward the object's memory region, and a region that
+     goes over its limit requests a collection, as for a segment */
+  if (si->region != 0) {
+    alloc_mutex_acquire();
+    if (S_region_add_phantom(si->region, g, (iptr)(new_sz - old_sz)))
+      THREAD_GC(tc)->queued_fire = 1;
+    alloc_mutex_release();
+  }
 
   maybe_queue_fire_collector(THREAD_GC(tc));
 

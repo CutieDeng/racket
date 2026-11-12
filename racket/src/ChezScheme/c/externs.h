@@ -114,6 +114,84 @@ extern ptr S_box2(ptr ref, IBOOL immobile);
 extern ptr S_phantom_bytevector(uptr sz);
 extern void S_phantom_bytevector_adjust(ptr ph, uptr new_sz);
 
+/* region.c (memory regions: the region table) */
+extern U32 S_region_new(U32 parent);
+extern void S_region_release(U32 r);
+extern IBOOL S_region_is_live(U32 r);
+extern IBOOL S_regions_exist(void);
+extern IBOOL S_regions_have_segments(void);
+extern IBOOL S_regions_limited(void);
+extern U32 S_region_capacity(void);
+extern uptr S_region_bytes(U32 r);
+extern IBOOL S_region_add_phantom(U32 r, IGEN g, iptr n);
+extern uptr S_regions_phantom_take(IGEN g, U32 top);
+extern U32 S_region_parent(U32 r);
+extern uptr S_region_segment_bytes(U32 r);
+extern uptr S_region_phantom_bytes(U32 r);
+extern uptr S_region_limit_bytes(U32 r);
+extern void S_regions_set_collecting(IBOOL on);
+extern IBOOL S_regions_collecting(void);
+extern IBOOL S_region_add_segments(U32 r, iptr n);
+extern void S_refresh_regions_over(void);
+extern IBOOL S_set_region_limit(U32 r, uptr bytes);
+extern IBOOL S_regions_over(void);
+extern U32 S_first_region_over(void);
+extern IBOOL S_region_in_subtree(U32 r, U32 top);
+extern IBOOL S_region_created_before(U32 a, U32 b);
+extern IBOOL S_set_collect_region(U32 r);
+extern U32 S_collect_region_request(void);
+extern void S_set_region_collect(IBOOL on);
+extern void S_set_region_transfer(IBOOL on);
+extern IBOOL S_region_transfer_enabled(void);
+extern U32 S_regions_begin_free(void);
+extern IBOOL S_region_is_released(U32 r);
+extern U32 S_region_heir(U32 r);
+extern U32 S_released_region_after(U32 r);
+extern void S_regions_end_free(void);
+extern U32 S_regions_live(void);
+extern U32 S_region_high_water(void);
+
+/* remset.c (memory regions: remembered sets) */
+extern void S_remset_add_card(U32 r, uptr card);
+extern void S_remset_add_object(U32 r, ptr p);
+extern void S_remsets_clear(void);
+extern void S_remsets_set_valid(IBOOL valid);
+extern IBOOL S_remsets_valid(void);
+extern void S_remset_take_subtree(U32 top, uptr **cards, uptr *ncards, ptr **objs, uptr *nobjs);
+extern void S_remsets_filter(IBOOL (*keep_card)(uptr card), IBOOL (*keep_object)(ptr p), IBOOL older, IBOOL into_gen0);
+extern void S_remset_release(U32 r, U32 heir);
+extern void S_remset_pend_cards(uptr seg, U64 cards);
+extern void S_remset_pend_object(ptr p);
+extern void S_remset_note_split(ptr k, ptr n);
+extern void S_remset_take_pending(uptr **segs, U64 **cards, uptr *nsegs, ptr **objs, uptr *nobjs);
+extern uptr S_region_remset_cards(U32 r);
+extern uptr S_region_remset_objects(U32 r);
+
+/* parking.c (memory regions: parked areas) */
+extern void S_switch_allocation_region(ptr tc, U32 r);
+extern U32 S_allocation_region(void);
+extern void S_parking_collection_mode(IBOOL collecting);
+extern void S_drop_parked_areas(thread_gc *tgc);
+extern void S_switch_cursor_region(thread_gc *tgc, U32 r, ISPC s, IGEN g);
+extern void S_close_parked_cursors(thread_gc *tgc, IGEN g);
+extern void S_close_parked_region(thread_gc *tgc, U32 r);
+extern void S_prepare_parked_cursors(thread_gc *tgc, IGEN max_cg, IGEN max_tg);
+extern ptr S_parked_dirty_bound(thread_gc *tgc, IGEN g, ISPC s, U32 r);
+extern uptr S_parked_cursor_bytes(thread_gc *tgc, IGEN g);
+extern void S_parked_forget_released(ptr tc);
+extern void S_parking_forget_regions(ptr tc);
+extern U32 S_swap_find_region(thread_gc *tgc, U32 r);
+extern void S_parking_init_thread(thread_gc *tgc, IBOOL fresh);
+extern IBOOL S_parked_take_range(thread_gc *tgc, IGEN g, ISPC s, ptr *sl, ptr *nl);
+extern IBOOL S_parked_area(thread_gc *tgc, IGEN g, ISPC s, U32 *i, ptr *base, ptr *next);
+
+/* region-driver.c (memory regions: the driver) */
+extern void S_set_allocation_region(U32 r);
+extern void S_region_limit(U32 r, uptr bytes);
+extern ptr S_region_stats(U32 r);
+extern void S_regions_before_collection(void);
+extern void S_regions_after_collection(ptr tc);
+
 /* fasl.c */
 extern void S_fasl_init(void);
 extern ptr S_fasl_read(INT fd, IFASLCODE situation, ptr path, ptr externals);
@@ -185,14 +263,20 @@ extern ptr S_unregister_guardian(ptr tconc);
 extern void S_compact_heap(void);
 extern void S_check_heap(IBOOL aftergc, IGEN target_gen);
 
-/* gc-011.c */
+/* gc-011.c, gc-011r.c */
 extern void S_gc_011(ptr tc);
+extern void S_gc_011r(ptr tc);
+extern void S_gc_011a(ptr tc);
 
 /* gc-par.c */
 extern ptr S_gc_par(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);
 
-/* gc-ocd.c */
+/* gc-ocd.c, gc-ocdr.c */
 extern ptr S_gc_ocd(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);
+extern ptr S_gc_ocdr(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);
+extern ptr S_gc_ocdl(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);
+extern ptr S_gc_ocda(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);
+extern ptr S_gc_ocdt(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);
 
 /* gc-oce.c */
 extern ptr S_gc_oce(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);
@@ -410,6 +494,7 @@ extern uptr S_maxmembytes(void);
 extern void S_resetmaxmembytes(void);
 extern void S_adjustmembytes(iptr amt);
 extern void S_move_to_chunk_list(chunkinfo *chunk, chunkinfo **pchunk_list);
+extern void S_segments_to_heirs(void);
 extern void S_thread_start_code_write(ptr tc, IGEN maxg, IBOOL current, void *hint, uptr hint_len);
 extern void S_thread_end_code_write(ptr tc, IGEN maxg, IBOOL current, void *hint, uptr hint_len);
 

@@ -122,7 +122,17 @@
          custodian-memory-accounting-available?
          custodian-require-memory
          custodian-limit-memory
+         custodian-set-memory-limit!
+         custodian-memory-limits
+         custodian-account-root!
          custodian-shut-down?
+         custodian-shutdown-reason
+         make-memory-region-custodian
+         call-with-memory-region
+         custodian-suspend-all
+         custodian-resume-all
+         custodian-suspended?
+         custodian-limit-evt
          custodian-shutdown-root-at-exit
 
          make-will-executor

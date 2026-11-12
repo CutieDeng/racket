@@ -40,7 +40,8 @@
 (struct parallel* (pool               ; futures scheduler that manages the future, #f implies `(current-scheduler)`
                    [thread #:mutable] ; a Racket thread or or 'stop termination request
                    [stop? #:mutable]
-                   cells))            ; thread cells
+                   cells              ; thread cells
+                   [committed? #:mutable])) ; #f until the future has a place in its pool
 
 (define (future-stop? f)
   (define p (future*-parallel f))

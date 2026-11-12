@@ -136,6 +136,18 @@
   (set! thread-swap-count (add1 thread-swap-count))
   (run-callbacks-in-engine e callbacks t leftover-ticks))
 
+;; A thread allocates in its memory region (see
+;; `make-memory-region-custodian`) while its engine runs; the scheduler
+;; allocates in no region. Threads without a region cost a field check.
+(define-syntax-rule (enter-memory-region t)
+  (let ([r (thread-memory-region t)])
+    (unless (eqv? r 0)
+      (host:set-allocation-region! r))))
+
+(define-syntax-rule (leave-memory-region t)
+  (unless (eqv? (thread-memory-region t) 0)
+    (host:set-allocation-region! 0)))
+
 (define (clear-sched-info! t)
   (define sched-info (thread-sched-info t))  
   (when sched-info
@@ -153,10 +165,12 @@
   (assert-no-end-atomic-callbacks)
   (let loop ([e e] [prefix check-break-prefix])
     (end-implicit-atomic-mode)
+    (enter-memory-region t)
     (e
      TICKS
      prefix
      (lambda (e results remaining-ticks)
+       (leave-memory-region t)
        (start-implicit-atomic-mode)
        (cond
          [(not e)
@@ -260,6 +274,7 @@
      (define done? #f)
      (let loop ([e e] [callbacks callbacks])
        (end-implicit-atomic-mode)
+       (enter-memory-region t)
        (e
         TICKS
         (if (pair? callbacks)
@@ -272,6 +287,7 @@
             ;; still running callbacks, so no new prefix
             void)
         (lambda (e result remaining)
+          (leave-memory-region t)
           (start-implicit-atomic-mode)
           (unless e
             (internal-error "thread ended while it should run callbacks atomically"))

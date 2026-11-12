@@ -409,14 +409,21 @@ Returns information about memory use:
        When Racket is compiled without support for memory accounting,
        the estimate is the same as when @racket[mode] is @racket[#f]
        (i.e., all memory) for any individual custodian. See also
-       @racket[custodian-memory-accounting-available?].}
+       @racket[custodian-memory-accounting-available?].
+
+       If @racket[mode] is a custodian with its own @tech{memory
+       region} (see @racket[make-memory-region-custodian]), the result
+       is instead the memory in its region and the regions of its
+       subordinates, which is current without a collection.}
 
 ]
 
 See also @racket[vector-set-performance-stats!].
 
 @history[#:changed "6.6.0.3" @elem{Added @racket['cumulative] mode.}
-         #:changed "8.10.0.3" @elem{Added @racket['peak] mode.}]}
+         #:changed "8.10.0.3" @elem{Added @racket['peak] mode.}
+         #:changed "9.3.16" @elem{Added the result for a custodian with
+                                  a memory region.}]}
 
 
 @defproc[(dump-memory-stats [v any/c] ...) any]{
@@ -458,7 +465,15 @@ Creates a @tech{phantom byte string} that is treated by the Racket
 memory manager as being @racket[k] bytes in size. For a large enough
 @racket[k], the @exnraise[exn:fail:out-of-memory]---either because the
 size is implausibly large, or because a memory limit has been
-installed with @racket[custodian-limit-memory].}
+installed with @racket[custodian-limit-memory].
+
+In a @tech{memory region}, the size counts toward the region where the
+phantom byte string was created (see
+@racket[make-memory-region-custodian]), including for the region's
+memory limits, and it follows the phantom byte string if a major
+collection moves it to another region.
+
+@history[#:changed "9.3.17" @elem{Counted toward memory regions.}]}
 
 
 @defproc[(set-phantom-bytes! [phantom-bstr phantom-bytes?]

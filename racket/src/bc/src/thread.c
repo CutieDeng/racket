@@ -610,7 +610,7 @@ void scheme_init_thread(Scheme_Startup_Env *env)
 
   ADD_PRIM_W_ARITY("custodian-require-memory"              , custodian_require_mem, 3, 3, env);
   ADD_PRIM_W_ARITY("custodian-limit-memory"                , custodian_limit_mem  , 2, 3, env);
-  ADD_PRIM_W_ARITY("custodian-memory-accounting-available?", custodian_can_mem    , 0, 0, env);
+  ADD_PRIM_W_ARITY("custodian-memory-accounting-available?", custodian_can_mem    , 0, 1, env);
 
   ADD_FOLDING_PRIM("memory-order-acquire", memory_order, 0, 0, 1, env);
   ADD_FOLDING_PRIM("memory-order-release", memory_order, 0, 0, 1, env);
@@ -1018,6 +1018,12 @@ static Scheme_Object *custodian_limit_mem(int argc, Scheme_Object *args[])
 
 static Scheme_Object *custodian_can_mem(int argc, Scheme_Object *args[])
 {
+  if (argc > 0) {
+    if (SCHEME_SYMBOLP(args[0]))
+      return scheme_false; /* no kind of accounting beyond per-custodian, such as 'region */
+    if (!SCHEME_FALSEP(args[0]))
+      scheme_wrong_contract("custodian-memory-accounting-available?", "(or/c #f symbol?)", 0, argc, args);
+  }
 #ifdef MZ_PRECISE_GC
   return (GC_accouting_enabled() ? scheme_true : scheme_false);
 #else

@@ -193,6 +193,11 @@
      (call-with-values (lambda ()
                          (call-with-continuation-prompt
                           (lambda ()
+                            ;; The engine's first prefix is in uninterruptible mode, so
+                            ;; it schedules `expire-future-engine`; drop that, because
+                            ;; stopping here would capture the call of `thunk` (an older
+                            ;; continuation) and nest it in each suspend
+                            (flush-end-atomic-callbacks!)
                             (end-uninterruptible) ; balances start in `run-future-in-worker`
                             (thunk))
                           future-start-prompt-tag
@@ -374,6 +379,12 @@
           no-results-on-abort-handler)))
      (define me-f (create-future thunk-in-prompt #f #f))
      (define-values (th cells)
+       ;; an own pool is closed if its thread cannot be created (for
+       ;; example, because the custodian is shut down)
+       (with-handlers* ([(lambda (e) (eq? pool-in 'own))
+                         (lambda (e)
+                           (atomically (do-parallel-thread-pool-close pool))
+                           (raise e))])
        (do-make-thread who
                        #:name (object-name thunk)
                        #:break-enabled-cell parallel-break-disabled-cell
@@ -387,8 +398,8 @@
                             (lambda () (touch-blocked me-f))
                             future-start-prompt-tag
                             (lambda args
-                              (loop)))))))
-     (set-future*-parallel! me-f (parallel* pool th #f cells))
+                              (loop))))))))
+     (set-future*-parallel! me-f (parallel* pool th #f cells #f))
      (define departure-box (box pool))
      (thread-init-kill-callback! th (lambda ()
                                       (future-external-stop me-f)
@@ -401,8 +412,23 @@
      ;; if the thread becomes unreachable, need an explicit termination
      ;; to exit the pool (which will maybe cause the pool to be shut down)
      (host:will-register parallel-thread-will-executor departure-box parallel-thread-unreachable)
-     ;; this is the step (internally atomic) that commits the thread to running:
-     (schedule-future! me-f #:check-pool-open? #t)
+     ;; this is the step that commits the thread to running (raising if
+     ;; the pool is closed); the future is not runnable yet
+     (commit-future-to-pool! me-f)
+     ;; Make it runnable unless the thread is suspended, for example
+     ;; because it was created under a suspended custodian, in which case
+     ;; resuming the thread schedules it; a suspend and resume before the
+     ;; commit did not schedule it, since it was not committed. Doing this
+     ;; in one atomic step keeps the future from being scheduled twice.
+     (atomically
+      (define p (future*-parallel me-f))
+      (thread-update-custodian-pause! th)
+      (set-parallel*-committed?! p #t)
+      (cond
+        [(thread-suspended? th)
+         (set-parallel*-stop?! p #t)]
+        [else
+         (schedule-future! me-f)]))
      th]))
 
 ;; called in scheduler thread
@@ -423,7 +449,7 @@
               (let ([pool (create-parallel-thread-pool 'call-in-future 1 +inf.0 #f #f)])
                 (set! fsemaphore-wait-poll pool)
                 pool))))
-       (set-future*-parallel! me-f (parallel* pool #f #f #f))
+       (set-future*-parallel! me-f (parallel* pool #f #f #f #t))
        me-f]
       [else (would-be-future thunk)]))
   (dynamic-wind
@@ -672,6 +698,10 @@
        (set-future*-suspend-timestamp! me-f timestamp))
      (when reschedule?
        (schedule-future! me-f))
+     (unless (in-racket-thread?)
+       ;; drop an `expire-future-engine` callback, which would only
+       ;; stop the engine on the way out
+       (flush-end-atomic-callbacks!))
      ;; Release lock and go out of atomic mode:
      (lock-release (future*-lock me-f))
      (when touching-f
@@ -770,13 +800,17 @@
                (eq? 'future (thread-interrupt-callback th)))
        (case (future*-state f)
          [(#f)
-          (schedule-future! f)]
-         [(blocked)
-          (assert th)
+          ;; not before the future is committed to its pool, which
+          ;; schedules it then (see `thread/parallel`)
+          (when (parallel*-committed? (future*-parallel f))
+            (schedule-future! f))]
+         [(blocked done)
           ;; the future may have queued a reschedule already, or maybe it
-          ;; skipped the reschedule due to `paralle*-stop?` being set;
-          ;; clear the interrupt callback so the thread can be rescheduled
-          (set-thread-interrupt-callback! th #f)]))
+          ;; skipped the reschedule due to `paralle*-stop?` being set,
+          ;; including when it finished while stopped; clear the interrupt
+          ;; callback so the thread can be rescheduled
+          (when th
+            (set-thread-interrupt-callback! th #f))]))
      (lock-release (future*-lock f))]
     [else
      ;; used by `call-in-future` on a would-be future
@@ -869,6 +903,26 @@
       (future*-next f)
        (and (not (future*-kind f))
             (eq? f (scheduler-futures-head (future-scheduler f))))))
+
+;; in a Racket thread, before a parallel thread's future is first
+;; scheduled: takes its place in the pool, or raises if the pool is closed
+(define (commit-future-to-pool! f)
+  (start-uninterruptible)
+  (define s (future-scheduler f))
+  (define pool (parallel*-pool (future*-parallel f)))
+  (host:mutex-acquire (scheduler-mutex s))
+  (define capacity (sub1 (parallel-thread-pool-capacity pool)))
+  (cond
+    [(capacity . >= . 0)
+     (set-parallel-thread-pool-capacity! pool capacity)
+     (set-parallel-thread-pool-swimmers! pool (add1 (parallel-thread-pool-swimmers pool)))
+     (host:mutex-release (scheduler-mutex s))
+     (end-uninterruptible)]
+    [else
+     (set-future*-state! f 'failed)
+     (host:mutex-release (scheduler-mutex s))
+     (end-uninterruptible)
+     (raise-arguments-error 'thread "the parallel thread pool has been closed")]))
 
 ;; called in any pthread
 ;; holding the lock for f or a unique reference to f
@@ -1059,6 +1113,12 @@
 (define (run-future-in-worker f w s)
   (current-future f)
   (set-box! (worker-current-future-box w) f)
+  ;; The future allocates in the memory region of its custodian or
+  ;; parallel thread (see `make-memory-region-custodian`), and the
+  ;; worker in no region
+  (define memory-region (future-memory-region f))
+  (unless (eqv? memory-region 0)
+    (host:set-allocation-region! memory-region))
   ;; If we didn't need to check custodians, could be just
   ;;   (call-with-continuation-prompt
   ;;     (lambda () (run-future f))
@@ -1084,57 +1144,89 @@
      (let loop ([e e])
        (e TICKS
           (lambda ()
-            (when (not-atomic-mode?)
-              ;; Check in for termination request
-              (define-values (exit? shut-down?)
-                (cond
-                  [(worker-pinged? w)
-                   (host:mutex-acquire (scheduler-mutex s))
-                   (define exit? (eq? (worker-state w) 'exit-request))
-                   (define shut-down? (custodian-shut-down?/other-pthread* (future*-custodian f)))
-                   (worker-check-in w)
-                   (host:mutex-release (scheduler-mutex s))
-                   (values exit? shut-down?)]
-                  [else (values #f #f)]))
-              (when (or exit?
-                        shut-down?
-                        (future-stop? f))
-                (lock-acquire (future*-lock f))
-                (future-maybe-notify-stop f)
-                (set-future*-state! f #f)
-                (on-transition-to-unfinished)
-                (future-suspend))
-              (when (eq? (scheduler-round-robin s) 'round)
-                (check-for-break)
-                (host:mutex-acquire (scheduler-mutex s))
-                (define others? (and (scheduler-futures-head s)
-                                     (zero? (scheduler-capacity s))))
-                (host:mutex-release (scheduler-mutex s))
-                (when others?
-                  (lock-acquire (future*-lock f))
-                  (future-maybe-notify-stop f)
-                  (define stop? (future-stop? f))
-                  (set-future*-state! f #f)
-                  (future-suspend
-                   #:reschedule? (not stop?)
-                   #:reschedule (lambda ()
-                                  (set-engine-thread-cell-state! #f)
-                                  (unsafe-abort-current-continuation/no-wind future-scheduler-prompt-tag (void))))
-                  (void)))))
+            (cond
+              [(not-atomic-mode?)
+               ;; not on the way out of `finish!` or `future-suspend`
+               (when (eq? (future*-state f) 'running)
+                 (check-in-running-future f w s))]
+              [else
+               ;; Expired in an uninterruptible region: check when the
+               ;; region ends, or else a loop whose period divides `TICKS`
+               ;; can expire in the region every time and never be stopped
+               (add-end-atomic-callback! expire-future-engine)]))
           (lambda (e results leftover-ticks)
             (cond
               [e (loop e)]
               [else
                ;; Done --- completed or suspended (e.g., blocked)
+               (flush-end-atomic-callbacks!)
                (when (future*-parallel f)
                  (when (increment-place-parallel-count! -1)
                    (wakeup-this-place)))
                (done (void))]))))))
+  (unless (eqv? memory-region 0)
+    (host:set-allocation-region! 0))
   (log-future 'end-work (future*-id f))
   (current-future 'worker)
   (set-box! (worker-current-future-box w) #f)
   (when (scheduler-round-robin s)
     (set-scheduler-round-robin! s 'round)))
+
+;; A parallel thread's future has no custodian; its thread has the region
+(define (future-memory-region f)
+  (define c (future*-custodian f))
+  (cond
+    [c (custodian-memory-region c)]
+    [else
+     (define p (future*-parallel f))
+     (define th (and p (parallel*-thread p)))
+     (if (thread? th)
+         (thread-memory-region th)
+         0)]))
+
+;; in a future pthread, as an end-atomic callback
+(define (expire-future-engine)
+  (when (future*? (current-future))
+    (engine-timeout)))
+
+;; in a future pthread, as the prefix of the engine running `f`
+(define (check-in-running-future f w s)
+  ;; Check in for termination request
+  (define-values (exit? shut-down?)
+    (cond
+      [(worker-pinged? w)
+       (host:mutex-acquire (scheduler-mutex s))
+       (define exit? (eq? (worker-state w) 'exit-request))
+       (define shut-down? (custodian-shut-down?/other-pthread* (future*-custodian f)))
+       (worker-check-in w)
+       (host:mutex-release (scheduler-mutex s))
+       (values exit? shut-down?)]
+      [else (values #f #f)]))
+  (when (or exit?
+            shut-down?
+            (future-stop? f))
+    (lock-acquire (future*-lock f))
+    (future-maybe-notify-stop f)
+    (set-future*-state! f #f)
+    (on-transition-to-unfinished)
+    (future-suspend))
+  (when (eq? (scheduler-round-robin s) 'round)
+    (check-for-break)
+    (host:mutex-acquire (scheduler-mutex s))
+    (define others? (and (scheduler-futures-head s)
+                         (zero? (scheduler-capacity s))))
+    (host:mutex-release (scheduler-mutex s))
+    (when others?
+      (lock-acquire (future*-lock f))
+      (future-maybe-notify-stop f)
+      (define stop? (future-stop? f))
+      (set-future*-state! f #f)
+      (future-suspend
+       #:reschedule? (not stop?)
+       #:reschedule (lambda ()
+                      (set-engine-thread-cell-state! #f)
+                      (unsafe-abort-current-continuation/no-wind future-scheduler-prompt-tag (void))))
+      (void))))
 
 ;; in atomic mode
 (define (scheduler-sync-for-shutdown s request)
@@ -1200,19 +1292,33 @@
 
 ;; ----------------------------------------
 
-;; called in a GCing pthread with all other pthreads stopped
+;; called in a GCing pthread with all other pthreads stopped: maps a
+;; custodian to the pthreads running its futures and to its futures that
+;; wait in the scheduler's queue (whose continuations the queue would
+;; otherwise reach first, for the place's root custodian)
 (define (scheduler-add-thread-custodian-mapping! s ht)
+  (define (future-custodian f)
+    (or (future*-custodian f)
+        (let ([p (future*-parallel f)])
+          (and p
+               (let ([th (parallel*-thread p)])
+                 (and (thread? th)
+                      (thread-representative-custodian th)))))))
+  (define (add! c v)
+    (hash-set! ht c (cons v (hash-ref ht c null))))
   (when s
     (for ([w (in-list (scheduler-workers s))])
       (define f (unbox (worker-current-future-box w)))
       (when f
-        (define c (or (future*-custodian f)
-                      (let ([th (parallel*-thread (future*-parallel f))])
-                        (and th
-                             (thread-representative-custodian th)))))
+        (define c (future-custodian f))
         (when c
-          (hash-set! ht c (cons (worker-pthread w)
-                                (hash-ref ht c null))))))))
+          (add! c (worker-pthread w)))))
+    (let loop ([f (scheduler-futures-head s)])
+      (when f
+        (define c (future-custodian f))
+        (when c
+          (add! c f))
+        (loop (future*-next f))))))
 
 ;; ----------------------------------------
 

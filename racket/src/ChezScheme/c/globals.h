@@ -114,6 +114,28 @@ EXTERN struct S_G_struct {
     seginfo *occupied_segments[static_generation+1][max_real_space+1];
     uptr number_of_nonstatic_segments;
     uptr number_of_empty_segments;
+    /* memory regions (index 0 unused) */
+    region_info *regions;
+    U32 region_capacity;
+    U32 region_next; /* above every region in use */
+    U32 region_free; /* first free region, 0 for none */
+    U32 regions_live; /* regions that are not free */
+    U64 region_seq; /* regions created so far */
+    IBOOL regions_released; /* some region is released but not free yet */
+    IBOOL regions_over; /* some region's `over` is set */
+    U32 limited_regions; /* regions with a limit */
+    IBOOL region_transfer; /* major collections move objects between regions (see "gc.c") */
+    region_remset **remsets; /* by region; NULL until a first entry (see "remset.c") */
+    U32 remsets_cap;
+    IBOOL remsets_valid; /* every collection since the last full one kept remembered sets */
+    IBOOL remsets_gen0; /* objects remembered since the last filter may be in generation 0 */
+    region_remset remsets_pending; /* cards and objects noted by collections that defer the sets */
+    uptr *pending_segments; /* segments with cards noted by those collections (see "remset.c") */
+    U64 *pending_cards;     /* the noted cards of each, as a mask */
+    uptr pending_segments_n, pending_segments_cap;
+    U32 collect_region; /* for the next collection, a region to collect (see "gc.c") */
+    IBOOL region_collect_off; /* region-local collection is turned off */
+    IBOOL region_collecting; /* while a collection runs (see `S_switch_cursor_region`) */
 
   /* alloc.c */
     ptr *protected[max_protected];

@@ -17,6 +17,7 @@
 #include "system.h"
 
 #define GCENTRY S_gc_ocd_entry
+#define NO_REGIONS /* see "gc-ocdr.c" */
 #include "gc.c"
 
 ptr S_gc_ocd(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots) {

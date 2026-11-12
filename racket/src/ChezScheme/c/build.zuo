@@ -80,7 +80,8 @@
   (define kernel-src-files
     (add-windows
      (list "statics.c" "segment.c" "alloc.c" "symbol.c" "intern.c"
-           "gcwrapper.c" "gc-011.c" "gc-par.c" "gc-ocd.c" "gc-oce.c"
+           "region.c" "remset.c" "parking.c" "region-driver.c"
+           "gcwrapper.c" "gc-011.c" "gc-011r.c" "gc-par.c" "gc-ocd.c" "gc-ocdr.c" "gc-ocdl.c" "gc-011a.c" "gc-ocda.c" "gc-ocdt.c" "gc-oce.c"
            "number.c" "schsig.c" "io.c" "new-io.c" "print.c" "fasl.c" "vfasl.c"
            "stats.c" "foreign.c" "prim.c" "prim5.c" "flushcache.c"
            "schlib.c" "thread.c" "expeditor.c" "scheme.c" "compress-io.c"
@@ -117,7 +118,7 @@
   (define kernel-hdrs
     (append
      (map at-source
-          (list "system.h" "types.h" "version.h" "globals.h" "externs.h" "segment.h"
+          (list "system.h" "types.h" "version.h" "globals.h" "externs.h" "segment.h" "region-calc.h"
                 "atomic.h" "thread.h" "sort.h" "compress-io.h"
                 "nocurses.h"))
      (list c-config-file)
@@ -400,7 +401,13 @@
 
      [:depend ,(at-dir (.c->.o "scheme.c")) (,(at-source "itest.c"))]
      [:depend ,(at-dir (.c->.o "gc-011.c")) (,@gc-wrap ,(at-mach "gc-ocd.inc"))]
+     [:depend ,(at-dir (.c->.o "gc-011r.c")) (,@gc-wrap ,(at-mach "gc-ocd.inc"))]
      [:depend ,(at-dir (.c->.o "gc-ocd.c")) (,@gc-wrap ,(at-mach "gc-ocd.inc"))]
+     [:depend ,(at-dir (.c->.o "gc-ocdr.c")) (,@gc-wrap ,(at-mach "gc-ocd.inc"))]
+     [:depend ,(at-dir (.c->.o "gc-ocdl.c")) (,@gc-wrap ,(at-mach "gc-ocd.inc"))]
+     [:depend ,(at-dir (.c->.o "gc-011a.c")) (,@gc-wrap ,(at-mach "gc-ocd.inc"))]
+     [:depend ,(at-dir (.c->.o "gc-ocda.c")) (,@gc-wrap ,(at-mach "gc-ocd.inc"))]
+     [:depend ,(at-dir (.c->.o "gc-ocdt.c")) (,@gc-wrap ,(at-mach "gc-ocd.inc"))]
      [:depend ,(at-dir (.c->.o "gc-oce.c")) (,@gc-wrap ,(at-mach "gc-oce.inc"))]
      [:depend ,(at-dir (.c->.o "gc-par.c")) (,@gc-wrap ,(at-mach "gc-par.inc"))]
      [:depend ,(at-dir (.c->.o "gcwrapper.c")) (,(at-mach "heapcheck.inc"))]

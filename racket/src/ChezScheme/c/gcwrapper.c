@@ -33,6 +33,7 @@ void S_gc_init(void) {
   S_checkheap_errors = 0; /* count of errors detected by checkheap */
   checkheap_noisy = 0; /* 0 for error output only; 1 for more noisy output */
   S_G.prcgeneration = static_generation;
+  S_set_region_transfer(1);
 
   if (S_checkheap) {
     printf(checkheap_noisy ? "NB: check_heap is enabled and noisy\n" : "NB: check_heap_is_enabled\n");
@@ -238,6 +239,22 @@ static IBOOL memqp(ptr x, ptr ls) {
   }
 }
 
+/* A pair for the locked or unlocked list of generation g. The lists
+   are the runtime's, so a pair in an older generation is in region 0:
+   a region-local collection does not see these lists (see
+   "region-gc.design.md"); in generation 0, which every collection
+   collects, the pair stays in the thread's region. */
+static ptr lock_list_cons(ptr tc, IGEN g, ptr x, ptr ls) {
+  thread_gc *tgc = THREAD_GC(tc);
+  U32 saved_region;
+  ptr p;
+  if (g == 0) return S_cons_in(tc, space_new, 0, x, ls);
+  saved_region = S_swap_find_region(tgc, 0);
+  p = S_cons_in(tc, space_impure, g, x, ls);
+  (void)S_swap_find_region(tgc, saved_region);
+  return p;
+}
+
 static IBOOL remove_first_nomorep(ptr x, ptr *pls, IBOOL look) {
   ptr ls;
 
@@ -309,7 +326,7 @@ void Slock_object(ptr x) {
         S_G.must_mark_gen0 = 1;
     }
    /* add x to locked list. remove from unlocked list */
-    S_G.locked_objects[g] = S_cons_in(tc, (g == 0 ? space_new : space_impure), g, x, S_G.locked_objects[g]);
+    S_G.locked_objects[g] = lock_list_cons(tc, g, x, S_G.locked_objects[g]);
     if (S_G.enable_object_counts) {
       if (g != 0) S_G.countof[g][countof_pair] += 1;
     }
@@ -332,7 +349,7 @@ void Sunlock_object(ptr x) {
    /* remove first occurrence of x from locked list. if there are no
       others, add x to unlocked list */
     if (remove_first_nomorep(x, &S_G.locked_objects[g], (si->space == space_new) && (si->generation > 0))) {
-      S_G.unlocked_objects[g] = S_cons_in(tc, (g == 0 ? space_new : space_impure), g, x, S_G.unlocked_objects[g]);
+      S_G.unlocked_objects[g] = lock_list_cons(tc, g, x, S_G.unlocked_objects[g]);
       if (S_G.enable_object_counts) {
         if (g != 0) S_G.countof[g][countof_pair] += 1;
       }
@@ -1343,7 +1360,26 @@ ptr S_do_gc(IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots) {
   return result;
 }
 
+static ptr gc_dispatch(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots);
+
+/* memory regions take steps around each collection (see
+   "region-driver.c") */
 ptr S_gc(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots) {
+  ptr r;
+  S_regions_before_collection();
+  r = gc_dispatch(tc, max_cg, min_tg, max_tg, count_roots);
+  S_regions_after_collection(tc);
+  return r;
+}
+
+/* The common collectors have variants that skip region checks, used
+   while no region has a segment, which includes while no region exists
+   (see "region.c" and `S_regions_before_collection`); the counting and
+   parallel collectors always check */
+#define REGIONS_EXIST() (S_regions_exist() && S_regions_have_segments())
+#define REGIONS_NEED_REMSETS() S_regions_limited()
+
+static ptr gc_dispatch(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots) {
   if (min_tg == static_generation
       || S_G.enable_object_counts || S_G.enable_object_backreferences
       || (count_roots != Sfalse)) {
@@ -1358,9 +1394,28 @@ ptr S_gc(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots) {
 #endif
   } else if (max_cg == 0 && min_tg == 1 && max_tg == 1
            && !S_G.must_mark_gen0 && S_G.locked_objects[0] == Snil
-           && (S_G.min_mark_gen > 0)) {
-    S_gc_011(tc);
+           && (S_G.min_mark_gen > 0) && (S_collect_region_request() == 0)) {
+    if (!REGIONS_EXIST()) S_gc_011(tc);
+    else if (REGIONS_NEED_REMSETS()) S_gc_011r(tc);
+    else S_gc_011a(tc);
     return Svoid;
+  } else if (REGIONS_EXIST()) {
+    /* a major or region-local collection keeps the remembered sets
+       right away, and a major one moves objects between regions; the
+       others defer the sets. While no region has a limit, no collection
+       keeps the sets; a region-local collection is requested only while
+       they are valid (see `S_set_collect_region`), which can still be
+       the case just after the last limit is removed. */
+    if (S_collect_region_request() != 0)
+      return S_gc_ocdr(tc, max_cg, min_tg, max_tg, Sfalse);
+    else if (max_cg == S_G.max_nonstatic_generation)
+      return (REGIONS_NEED_REMSETS()
+              ? S_gc_ocdr(tc, max_cg, min_tg, max_tg, Sfalse)
+              : S_gc_ocdt(tc, max_cg, min_tg, max_tg, Sfalse));
+    else
+      return (REGIONS_NEED_REMSETS()
+              ? S_gc_ocdl(tc, max_cg, min_tg, max_tg, Sfalse)
+              : S_gc_ocda(tc, max_cg, min_tg, max_tg, Sfalse));
   } else {
     return S_gc_ocd(tc, max_cg, min_tg, max_tg, Sfalse);
   }

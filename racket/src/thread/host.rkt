@@ -70,8 +70,15 @@
         [unsafe-make-weak-hasheq host:unsafe-make-weak-hasheq]
 
         set-reachable-size-increments-callback!
+        set-accounting-trigger!
         set-custodian-memory-use-proc!
         set-immediate-allocation-check-proc!
+        [make-memory-region host:make-memory-region]
+        [memory-region-bytes host:memory-region-bytes]
+        [memory-region-ended! host:memory-region-ended!]
+        [set-allocation-region! host:set-allocation-region!]
+        [set-memory-region-limit! host:set-memory-region-limit!]
+        set-region-limit-callback!
 
         ;; Just `exn:break`, etc., but the host may need
         ;; to distinguish breaks raised by the thread

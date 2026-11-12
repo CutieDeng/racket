@@ -711,7 +711,7 @@
        ;; This function can be called in any Chez Scheme thread
        (lambda (gen pre-allocated pre-allocated+overhead pre-time pre-cpu-time
                     post-allocated post-allocated+overhead proper-post-time proper-post-cpu-time
-                    post-time post-cpu-time)
+                    post-time post-cpu-time region-info)
          (let ([minor? (< gen (collect-maximum-generation))])
            (if minor?
                (set! minor-gcs (add1 minor-gcs))
@@ -728,14 +728,19 @@
                                     (if (fx>= proper 99)
                                         ""
                                         (string-append "[" (number->string (fx- 100 proper)) "%]")))])
-                 (let ([msg (chez:format "GC: 0:~a~a @ ~a(~a); free ~a(~a) ~ams~a @ ~a"
+                 (let ([msg (chez:format "GC: 0:~a~a @ ~a(~a); free ~a(~a) ~ams~a @ ~a~a"
                                          (if minor? "min" "MAJ") gen
                                          (K "" pre-allocated) (K "+" (- pre-allocated+overhead pre-allocated))
                                          (K "" delta) (K "+" (- (- pre-allocated+overhead post-allocated+overhead)
                                                                 delta))
                                          (- post-cpu-time pre-cpu-time)
                                          account-str
-                                         pre-cpu-time)]
+                                         pre-cpu-time
+                                         ;; a region-local collection: the region, and its
+                                         ;; size afterward
+                                         (if region-info
+                                             (chez:format "; region ~a ~a" (car region-info) (K "" (cdr region-info)))
+                                             ""))]
                        [data (make-gc-info (if minor? 'minor 'major) pre-allocated pre-allocated+overhead 0
                                            post-allocated post-allocated+overhead
                                            pre-cpu-time post-cpu-time

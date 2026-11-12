@@ -130,7 +130,7 @@
      (lambda (result)
        ;; Place is done, so save the result and alert anyone waiting on
        ;; the place
-       (do-custodian-shutdown-all orig-cust)
+       (do-custodian-shutdown-all orig-cust #f 'parent)
        (for ([proc (in-list (place-post-shutdown new-place))])
          (proc))
        (kill-future-schedulers)
