@@ -359,12 +359,12 @@ void S_remset_pend_object(ptr p) {
    segment can be allocated while another region's thread runs), and so
    can `n` than `k`, so both are noted the way a collection notes an
    object that it sweeps. Called outside collections, so it takes the
-   allocation mutex. Nothing is noted while no region exists or the sets
-   are not kept: the collectors then do not keep the noted objects up to
+   allocation mutex. Nothing is noted while no region has a segment or
+   the sets are not kept: the collectors then do not keep the noted objects up to
    date, and the collection that makes the sets valid again sweeps
    everything. */
 void S_remset_note_split(ptr k, ptr n) {
-  if (!S_G.remsets_valid || !S_regions_exist()) return;
+  if (!S_G.remsets_valid || !S_regions_have_segments()) return;
   alloc_mutex_acquire();
   add_object(&S_G.remsets_pending, k);
   add_object(&S_G.remsets_pending, n);

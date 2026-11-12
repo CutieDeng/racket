@@ -116,6 +116,17 @@ uptr S_region_bytes(U32 r) {
   return (S_G.regions[r].segments * bytes_per_segment) + S_G.regions[r].phantom_bytes;
 }
 
+/* Whether some region, live or released, has a segment: while none has,
+   no object is in a region, and collections skip region checks (see
+   `gc_dispatch` in "gcwrapper.c") */
+IBOOL S_regions_have_segments(void) {
+  U32 r;
+  for (r = 1; r < S_G.region_next; r++)
+    if ((S_G.regions[r].state != REGION_FREE) && (S_G.regions[r].segments != 0))
+      return 1;
+  return 0;
+}
+
 /* For reports (see `S_region_stats`): region r's parent, the bytes of the
    segments and the phantom bytes of r and its subregions, and r's limit
    in bytes (0 for none); r must be live */

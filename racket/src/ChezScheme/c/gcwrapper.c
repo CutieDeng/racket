@@ -1373,9 +1373,10 @@ ptr S_gc(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots) {
 }
 
 /* The common collectors have variants that skip region checks, used
-   while no region exists (see "region.c"); the counting and parallel
-   collectors always check */
-#define REGIONS_EXIST() S_regions_exist()
+   while no region has a segment, which includes while no region exists
+   (see "region.c" and `S_regions_before_collection`); the counting and
+   parallel collectors always check */
+#define REGIONS_EXIST() (S_regions_exist() && S_regions_have_segments())
 #define REGIONS_NEED_REMSETS() S_regions_limited()
 
 static ptr gc_dispatch(ptr tc, IGEN max_cg, IGEN min_tg, IGEN max_tg, ptr count_roots) {

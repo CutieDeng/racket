@@ -591,6 +591,32 @@
              [else (loop)]))))
 
 ;; ----------------------------------------
+;; While regions exist but none has a segment, collections skip region
+;; checks; once a region acquires segments again, it is collected as
+;; before
+
+(let ()
+  (define collect-region (vm-eval '($primitive $collect-region)))
+  (define allocation-region (vm-eval '(foreign-procedure "(cs)allocation_region" () unsigned-32)))
+  (define c (make-memory-region-custodian))
+  (custodian-limit-memory c (* 1024 MB))
+  (gc!)
+  (define host (for/list ([i 100000]) (cons i (number->string i))))
+  (for ([i 20]) (make-vector 100000 0))
+  (gc!)
+  (check "host data while the region is empty"
+         (for/and ([p (in-list host)] [i (in-naturals)])
+           (and (= (car p) i) (equal? (cdr p) (number->string i)))))
+  (define data (in-thread c (lambda () (allocate-kb 1024))))
+  (define r (call-with-memory-region c allocation-region))
+  (check "region-local collection after the region was empty" (collect-region r))
+  (gc!)
+  (check "region data after the region was empty"
+         (for/and ([v (in-list data)] [i (in-naturals)]) (eqv? (vector-ref v 0) i)))
+  (check "region counts its data" (>= (current-memory-use c) (* 1024 vector-kb 1024)))
+  (custodian-shutdown-all c))
+
+;; ----------------------------------------
 ;; Feature detection
 
 (check "accounting available" (custodian-memory-accounting-available?))

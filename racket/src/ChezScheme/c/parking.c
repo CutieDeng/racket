@@ -383,6 +383,27 @@ uptr S_parked_cursor_bytes(thread_gc *tgc, IGEN g) {
   return sz;
 }
 
+/* While no region has a segment, the collectors skip region checks (see
+   `S_regions_before_collection`), so thread `tc` keeps no region state
+   for them: parked bump areas are closed off, and every cursor names
+   region 0. A current area of another region cannot exist then, since
+   it would be in a segment of that region, but one is closed off, too.
+   Called while the other threads are stopped, inside a code-write
+   window, since an area can be in code memory. */
+void S_parking_forget_regions(ptr tc) {
+  thread_gc *tgc = THREAD_GC(tc);
+  IGEN g; ISPC s;
+  for (g = 0; g <= static_generation; g++) {
+    S_close_parked_cursors(tgc, g);
+    for (s = 0; s <= max_real_space; s++) {
+      if (tgc->cursor_region[g][s] != 0) {
+        if (tgc->base_loc[g][s]) S_close_off_thread_local_segment(tc, s, g);
+        tgc->cursor_region[g][s] = 0;
+      }
+    }
+  }
+}
+
 /* Thread `tc` forgets the released regions (see "region.c"): it closes
    off its current and parked bump areas in them, and a region field
    that names one names its heir instead. Called while the other

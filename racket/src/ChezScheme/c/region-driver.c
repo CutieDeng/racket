@@ -59,7 +59,28 @@ void S_region_limit(U32 r, uptr bytes) {
   }
 }
 
+/* Before a collection, while the other threads are stopped. While
+   regions exist but none has a segment, no object is in a region, and
+   the collector skips region checks (see `gc_dispatch` in
+   "gcwrapper.c"), which keeps no remembered sets, parked areas, or
+   cursors of regions: those are emptied first. The empty sets are
+   valid, since nothing can refer to a region until one acquires a
+   segment again; the collection after that checks regions, and its
+   dirty sweep covers the references that the mutator made to the new
+   objects meanwhile. */
 void S_regions_before_collection(void) {
+  if (S_regions_exist() && !S_regions_have_segments()) {
+    ptr tc = get_thread_context();
+    ptr ls;
+    S_remsets_clear();
+    S_remsets_set_valid(1);
+    /* closing a bump area writes an end marker, which may be in code
+       memory */
+    S_thread_start_code_write(tc, static_generation, 0, NULL, 0);
+    for (ls = S_threads; ls != Snil; ls = Scdr(ls))
+      S_parking_forget_regions((ptr)THREADTC(Scar(ls)));
+    S_thread_end_code_write(tc, static_generation, 0, NULL, 0);
+  }
   S_parking_collection_mode(1);
   S_regions_set_collecting(1);
 }
