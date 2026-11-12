@@ -2212,8 +2212,8 @@
                     core-pvector->vector
                     core-unsafe-pvector-ref
                     core-pvector-set
-                    core-unsafe-pvector-view-left
-                    core-unsafe-pvector-view-right
+                    core-unsafe-pvector-first
+                    core-unsafe-pvector-last
                     core-pvector-cons-left
                     core-pvector-cons-right
                     core-pvector-pop-left

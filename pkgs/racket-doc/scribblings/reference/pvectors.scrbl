@@ -27,6 +27,7 @@ messages without conversion or copying can itself be sent as a place
 message, and it is passed without copying; see
 @racket[place-message-allowed?].
 
+A pvector is represented as a 2-3 finger tree with size measures.
 Unless otherwise specified, operations on a pvector of length
 @math{N} take @math{O(log N)} time. Constructing a pvector from all of
 its elements, converting all of its elements, or iterating through all
@@ -294,7 +295,8 @@ non-empty.
 )]{
 
 Returns a pvector like @racket[pv], but with @racket[v] added at the
-left or right end. The original pvector is unchanged.
+left or right end. The original pvector is unchanged. Each operation
+takes amortized @math{O(1)} time.
 
 @examples[
 #:eval pvector-eval
@@ -309,6 +311,7 @@ left or right end. The original pvector is unchanged.
 
 Returns two values: the removed element and the remaining pvector after
 removing from the left or right end. The pvector must be non-empty.
+Each operation takes amortized @math{O(1)} time.
 
 @examples[
 #:eval pvector-eval
@@ -323,7 +326,9 @@ removing from the left or right end. The pvector must be non-empty.
 @defproc[(pvector-append [pv pvector?] [other-pv pvector?]) pvector?]{
 
 Returns a pvector containing the elements of @racket[pv] followed by
-the elements of @racket[other-pv].
+the elements of @racket[other-pv]. This operation takes
+@math{O(log(min(N, M)))} time for pvectors of @math{N} and @math{M}
+elements.
 
 @examples[
 #:eval pvector-eval
@@ -677,7 +682,15 @@ Empty
 
 The @racket[/val] variants contain pvector element values directly.
 The other variants contain ids for previously emitted structure
-definitions. A raw input literal may opt into forward references with
+definitions. The definitions describe a 2-3 finger tree: a
+@racket[Node] has two or three children that are all nodes of one
+level (a @racket[Node/val] holds elements and has level 1), a
+@racket[Digit] holds one to four nodes of one level, and a
+@racket[Deep] or @racket[Deep/val] has two digits whose items are at
+one level and an inner tree, itself @racket[Empty], a @racket[Single]
+node, or a @racket[Deep], whose nodes are one level above the digits.
+A raw literal that breaks these invariants is rejected by
+@racket[literal-datum->pvector] and by the reader. A raw input literal may opt into forward references with
 the shape @racket[(list root-id-or-Empty (list '#:allow-forward-refs defs))],
 where @racket[defs] contains the same definition entries but the ids
 need only be dense and unique. The forward-reference extension is for

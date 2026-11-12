@@ -1,12 +1,18 @@
-;; Fixed-measure persistent vector core candidate.
+;; Persistent vector core: a size-measured 2-3 finger tree in the
+;; shape of Hinze and Paterson's "Finger trees: a simple general-purpose
+;; data structure".
 ;;
-;; This version is the no-chunk baseline described in
-;; `pvector-runtime-native-design.md`: values do not maintain chunk leaves,
-;; chunk-index vectors, ref caches, or flat payload vectors. The shape follows
-;; the standard finger-tree split: empty, single, and deep values with
-;; prefix/suffix digits and a size-measured node2/node3 middle tree.
+;; A tree at level L holds items: elements when L is 0, level-L nodes
+;; otherwise.  Its three forms are
+;;   Empty   -- the empty record at level 0, #f at deeper levels;
+;;   Single  -- an inline record at level 0, the bare node otherwise;
+;;   Deep    -- a large-finger record with one to four items in each
+;;              edge digit and a level-(L+1) tree as its middle.
+;; A level-L node has two or three level-(L-1) children (elements when
+;; L is 1), all at the same level, and caches the number of elements
+;; below it as its measure.  Every operation takes the level, so one
+;; body of code serves the element level and the node levels.
 
-(define core-pvector-inline-max 1)
 (define core-pvector-digit-max 4)
 
 (define-record-type core-pvector-empty-record
@@ -23,13 +29,13 @@
   [nongenerative #{core-pvector-inline cutie-pvector-runtime-native-2}]
   [sealed #t])
 
-;; The measure (element count) and level (tree depth) of a node share one
-;; fixnum field: (measure << 6) | level.  A level-L node has measure >= 2^L,
-;; and the measure is capped by the fixnum width (checked where lengths grow), so the
-;; level fits in 6 bits and the packed value peaks at 2^60-64+63, within the
-;; 60-bit fixnum range.  This layout is mirrored by the hand-coded
-;; `$apply-pvector` entry in "cpnanopass.ss": field 0 is the packed word and
-;; the children start at field 1.
+;; The measure (element count) and level (height) of a node share one
+;; fixnum field: (measure << 6) | level.  A level-L node has measure
+;; >= 2^L, and the measure is capped by the fixnum width (checked where
+;; lengths grow), so the level fits in 6 bits and the packed value
+;; peaks at 2^60-64+63, within the 60-bit fixnum range.  This layout is
+;; mirrored by the hand-coded `$apply-pvector` entry in "cpnanopass.ss":
+;; field 0 is the packed word and the children start at field 1.
 (define-record-type (core-pvector-node2 %make-core-pvector-node2-packed core-pvector-node2?)
   [fields (immutable packed)
           (immutable a)
@@ -51,12 +57,9 @@
 (define core-pvector-max-length (- (fxsll 1 (fx- (fixnum-width) 7)) 1))
 
 (define (core-pvector-node-pack measure level)
-  ;; the level is a height upper bound whose only precise use is
-  ;; distinguishing leaf nodes (level 1) from interior nodes, so it
-  ;; saturates at the six-bit field's maximum; without the clamp, the
-  ;; max-plus-one level of a long enough linking chain (about sixty
-  ;; edge overflows of consing, or as many appends) overflows into the
-  ;; low bit of the measure, which silently corrupts indexing
+  ;; the level is exact: a node's children all sit one level below
+  ;; it, so the level never exceeds log2 of the measure bound and the
+  ;; clamp is only a guard against a corrupt input
   (fxior (fxsll measure 6) (fxmin level 63)))
 
 (define (make-core-pvector-node2 measure level a b)
@@ -65,6 +68,12 @@
 (define (make-core-pvector-node3 measure level a b c)
   (%make-core-pvector-node3-packed (core-pvector-node-pack measure level) a b c))
 
+;; A Deep tree: `length` is the measure (element count) of the whole
+;; tree, the digits are inline in p0..p3 and s0..s3 with their lengths
+;; alongside, and `middle` is the tree one level up (#f when empty, a
+;; bare node when Single, a large-finger record when Deep).  The same
+;; record type is used at every level; the hand-coded `$apply-pvector`
+;; entry reads fields 0 to 11 by position.
 (define-record-type (core-pvector-large-finger
                      %make-core-pvector-large-finger
                      core-pvector-large-finger?)
@@ -80,8 +89,13 @@
           (immutable s1)
           (immutable s2)
           (immutable s3)]
-  [nongenerative #{core-pvector-large-finger cutie-pvector-runtime-native-7-inline-digits}]
+  [nongenerative #{core-pvector-large-finger cutie-pvector-finger-tree-deep-1}]
   [sealed #t])
+
+(define (make-core-pvector-large-finger/inline
+         len prefix-len middle suffix-len p0 p1 p2 p3 s0 s1 s2 s3)
+  (%make-core-pvector-large-finger
+   len prefix-len middle suffix-len p0 p1 p2 p3 s0 s1 s2 s3))
 
 (define-record-type core-pvector-cursor
   [fields (mutable value)
@@ -89,13 +103,16 @@
   [nongenerative #{core-pvector-cursor cutie-pvector-runtime-native-cursor-1}]
   [sealed #t])
 
+;; a digit frame walks one edge digit of a Deep tree at `level`: its
+;; items are elements at level 0 and nodes to descend into otherwise
 (define-record-type core-pvector-cursor-digit-frame
   [fields (immutable pv)
           (immutable prefix?)
           (mutable index)
           (immutable end)
-          (immutable step)]
-  [nongenerative #{core-pvector-cursor-digit-frame cutie-pvector-runtime-native-cursor-4-inline-digits}]
+          (immutable step)
+          (immutable level)]
+  [nongenerative #{core-pvector-cursor-digit-frame cutie-pvector-finger-tree-cursor-digit-1}]
   [sealed #t])
 
 (define-record-type core-pvector-cursor-node-frame
@@ -137,10 +154,6 @@
   (core-pvector-length/unchecked
    (core-check-pvector 'pvector-length pv)))
 
-(define (make-core-pvector-large-finger/inline
-         len prefix-len middle suffix-len p0 p1 p2 p3 s0 s1 s2 s3)
-  (%make-core-pvector-large-finger
-   len prefix-len middle suffix-len p0 p1 p2 p3 s0 s1 s2 s3))
 
 (define (make-core-pvector-large-finger len prefix middle suffix)
   (let ([prefix-len (#%vector-length prefix)]
@@ -234,320 +247,6 @@
   (if prefix?
       (core-pvector-large-finger-prefix-ref pv index)
       (core-pvector-large-finger-suffix-ref pv index)))
-
-(define (core-pvector-large-finger-prefix->list-all pv len acc)
-  (cond
-   [(fx= len 0) acc]
-   [(fx= len 1)
-    (cons (core-pvector-large-finger-p0 pv) acc)]
-   [(fx= len 2)
-    (cons (core-pvector-large-finger-p0 pv)
-          (cons (core-pvector-large-finger-p1 pv) acc))]
-   [(fx= len 3)
-    (cons (core-pvector-large-finger-p0 pv)
-          (cons (core-pvector-large-finger-p1 pv)
-                (cons (core-pvector-large-finger-p2 pv) acc)))]
-   [else
-    (cons (core-pvector-large-finger-p0 pv)
-          (cons (core-pvector-large-finger-p1 pv)
-                (cons (core-pvector-large-finger-p2 pv)
-                      (cons (core-pvector-large-finger-p3 pv) acc))))]))
-
-(define (core-pvector-large-finger-suffix->list-all pv len acc)
-  (cond
-   [(fx= len 0) acc]
-   [(fx= len 1)
-    (cons (core-pvector-large-finger-s0 pv) acc)]
-   [(fx= len 2)
-    (cons (core-pvector-large-finger-s0 pv)
-          (cons (core-pvector-large-finger-s1 pv) acc))]
-   [(fx= len 3)
-    (cons (core-pvector-large-finger-s0 pv)
-          (cons (core-pvector-large-finger-s1 pv)
-                (cons (core-pvector-large-finger-s2 pv) acc)))]
-   [else
-    (cons (core-pvector-large-finger-s0 pv)
-          (cons (core-pvector-large-finger-s1 pv)
-                (cons (core-pvector-large-finger-s2 pv)
-                      (cons (core-pvector-large-finger-s3 pv) acc))))]))
-
-(define (core-pvector-large-finger-prefix-fill-all! dest offset pv len)
-  (cond
-   [(fx= len 0) offset]
-   [(fx= len 1)
-    (#3%vector-set! dest offset (core-pvector-large-finger-p0 pv))
-    (fx+ offset 1)]
-   [(fx= len 2)
-    (#3%vector-set! dest offset (core-pvector-large-finger-p0 pv))
-    (#3%vector-set! dest (fx+ offset 1) (core-pvector-large-finger-p1 pv))
-    (fx+ offset 2)]
-   [(fx= len 3)
-    (#3%vector-set! dest offset (core-pvector-large-finger-p0 pv))
-    (#3%vector-set! dest (fx+ offset 1) (core-pvector-large-finger-p1 pv))
-    (#3%vector-set! dest (fx+ offset 2) (core-pvector-large-finger-p2 pv))
-    (fx+ offset 3)]
-   [else
-    (#3%vector-set! dest offset (core-pvector-large-finger-p0 pv))
-    (#3%vector-set! dest (fx+ offset 1) (core-pvector-large-finger-p1 pv))
-    (#3%vector-set! dest (fx+ offset 2) (core-pvector-large-finger-p2 pv))
-    (#3%vector-set! dest (fx+ offset 3) (core-pvector-large-finger-p3 pv))
-    (fx+ offset 4)]))
-
-(define (core-pvector-large-finger-suffix-fill-all! dest offset pv len)
-  (cond
-   [(fx= len 0) offset]
-   [(fx= len 1)
-    (#3%vector-set! dest offset (core-pvector-large-finger-s0 pv))
-    (fx+ offset 1)]
-   [(fx= len 2)
-    (#3%vector-set! dest offset (core-pvector-large-finger-s0 pv))
-    (#3%vector-set! dest (fx+ offset 1) (core-pvector-large-finger-s1 pv))
-    (fx+ offset 2)]
-   [(fx= len 3)
-    (#3%vector-set! dest offset (core-pvector-large-finger-s0 pv))
-    (#3%vector-set! dest (fx+ offset 1) (core-pvector-large-finger-s1 pv))
-    (#3%vector-set! dest (fx+ offset 2) (core-pvector-large-finger-s2 pv))
-    (fx+ offset 3)]
-   [else
-    (#3%vector-set! dest offset (core-pvector-large-finger-s0 pv))
-    (#3%vector-set! dest (fx+ offset 1) (core-pvector-large-finger-s1 pv))
-    (#3%vector-set! dest (fx+ offset 2) (core-pvector-large-finger-s2 pv))
-    (#3%vector-set! dest (fx+ offset 3) (core-pvector-large-finger-s3 pv))
-    (fx+ offset 4)]))
-
-(define (core-pvector-large-finger-prefix-map-all! dest offset pv len proc)
-  (cond
-   [(fx= len 0) offset]
-   [(fx= len 1)
-    (#3%vector-set! dest offset (proc (core-pvector-large-finger-p0 pv)))
-    (fx+ offset 1)]
-   [(fx= len 2)
-    (#3%vector-set! dest offset (proc (core-pvector-large-finger-p0 pv)))
-    (#3%vector-set! dest (fx+ offset 1) (proc (core-pvector-large-finger-p1 pv)))
-    (fx+ offset 2)]
-   [(fx= len 3)
-    (#3%vector-set! dest offset (proc (core-pvector-large-finger-p0 pv)))
-    (#3%vector-set! dest (fx+ offset 1) (proc (core-pvector-large-finger-p1 pv)))
-    (#3%vector-set! dest (fx+ offset 2) (proc (core-pvector-large-finger-p2 pv)))
-    (fx+ offset 3)]
-   [else
-    (#3%vector-set! dest offset (proc (core-pvector-large-finger-p0 pv)))
-    (#3%vector-set! dest (fx+ offset 1) (proc (core-pvector-large-finger-p1 pv)))
-    (#3%vector-set! dest (fx+ offset 2) (proc (core-pvector-large-finger-p2 pv)))
-    (#3%vector-set! dest (fx+ offset 3) (proc (core-pvector-large-finger-p3 pv)))
-    (fx+ offset 4)]))
-
-(define (core-pvector-large-finger-suffix-map-all! dest offset pv len proc)
-  (cond
-   [(fx= len 0) offset]
-   [(fx= len 1)
-    (#3%vector-set! dest offset (proc (core-pvector-large-finger-s0 pv)))
-    (fx+ offset 1)]
-   [(fx= len 2)
-    (#3%vector-set! dest offset (proc (core-pvector-large-finger-s0 pv)))
-    (#3%vector-set! dest (fx+ offset 1) (proc (core-pvector-large-finger-s1 pv)))
-    (fx+ offset 2)]
-   [(fx= len 3)
-    (#3%vector-set! dest offset (proc (core-pvector-large-finger-s0 pv)))
-    (#3%vector-set! dest (fx+ offset 1) (proc (core-pvector-large-finger-s1 pv)))
-    (#3%vector-set! dest (fx+ offset 2) (proc (core-pvector-large-finger-s2 pv)))
-    (fx+ offset 3)]
-   [else
-    (#3%vector-set! dest offset (proc (core-pvector-large-finger-s0 pv)))
-    (#3%vector-set! dest (fx+ offset 1) (proc (core-pvector-large-finger-s1 pv)))
-    (#3%vector-set! dest (fx+ offset 2) (proc (core-pvector-large-finger-s2 pv)))
-    (#3%vector-set! dest (fx+ offset 3) (proc (core-pvector-large-finger-s3 pv)))
-    (fx+ offset 4)]))
-
-(define (core-pvector-large-finger-prefix-for-each-all pv len proc)
-  (cond
-   [(fx= len 0) (void)]
-   [(fx= len 1)
-    (proc (core-pvector-large-finger-p0 pv))]
-   [(fx= len 2)
-    (proc (core-pvector-large-finger-p0 pv))
-    (proc (core-pvector-large-finger-p1 pv))]
-   [(fx= len 3)
-    (proc (core-pvector-large-finger-p0 pv))
-    (proc (core-pvector-large-finger-p1 pv))
-    (proc (core-pvector-large-finger-p2 pv))]
-   [else
-    (proc (core-pvector-large-finger-p0 pv))
-    (proc (core-pvector-large-finger-p1 pv))
-    (proc (core-pvector-large-finger-p2 pv))
-    (proc (core-pvector-large-finger-p3 pv))]))
-
-(define (core-pvector-large-finger-suffix-for-each-all pv len proc)
-  (cond
-   [(fx= len 0) (void)]
-   [(fx= len 1)
-    (proc (core-pvector-large-finger-s0 pv))]
-   [(fx= len 2)
-    (proc (core-pvector-large-finger-s0 pv))
-    (proc (core-pvector-large-finger-s1 pv))]
-   [(fx= len 3)
-    (proc (core-pvector-large-finger-s0 pv))
-    (proc (core-pvector-large-finger-s1 pv))
-    (proc (core-pvector-large-finger-s2 pv))]
-   [else
-    (proc (core-pvector-large-finger-s0 pv))
-    (proc (core-pvector-large-finger-s1 pv))
-    (proc (core-pvector-large-finger-s2 pv))
-    (proc (core-pvector-large-finger-s3 pv))]))
-
-(define (core-pvector-large-finger-prefix-fold-left-all pv len acc proc)
-  (cond
-   [(fx= len 0) acc]
-   [(fx= len 1)
-    (proc acc (core-pvector-large-finger-p0 pv))]
-   [(fx= len 2)
-    (let ([acc (proc acc (core-pvector-large-finger-p0 pv))])
-      (proc acc (core-pvector-large-finger-p1 pv)))]
-   [(fx= len 3)
-    (let* ([acc (proc acc (core-pvector-large-finger-p0 pv))]
-           [acc (proc acc (core-pvector-large-finger-p1 pv))])
-      (proc acc (core-pvector-large-finger-p2 pv)))]
-   [else
-    (let* ([acc (proc acc (core-pvector-large-finger-p0 pv))]
-           [acc (proc acc (core-pvector-large-finger-p1 pv))]
-           [acc (proc acc (core-pvector-large-finger-p2 pv))])
-      (proc acc (core-pvector-large-finger-p3 pv)))]))
-
-(define (core-pvector-large-finger-suffix-fold-left-all pv len acc proc)
-  (cond
-   [(fx= len 0) acc]
-   [(fx= len 1)
-    (proc acc (core-pvector-large-finger-s0 pv))]
-   [(fx= len 2)
-    (let ([acc (proc acc (core-pvector-large-finger-s0 pv))])
-      (proc acc (core-pvector-large-finger-s1 pv)))]
-   [(fx= len 3)
-    (let* ([acc (proc acc (core-pvector-large-finger-s0 pv))]
-           [acc (proc acc (core-pvector-large-finger-s1 pv))])
-      (proc acc (core-pvector-large-finger-s2 pv)))]
-   [else
-    (let* ([acc (proc acc (core-pvector-large-finger-s0 pv))]
-           [acc (proc acc (core-pvector-large-finger-s1 pv))]
-           [acc (proc acc (core-pvector-large-finger-s2 pv))])
-      (proc acc (core-pvector-large-finger-s3 pv)))]))
-
-(define (core-pvector-large-finger-edge-copy-range/immutable
-         pv prefix? start end)
-  (let ([len (fx- end start)])
-    (cond
-     [(fx= len 0)
-      (inline:vector-immutable)]
-     [(fx= len 1)
-      (core-immutable-vector1
-       (core-pvector-large-finger-edge-ref pv prefix? start))]
-     [(fx= len 2)
-      (core-immutable-vector2
-       (core-pvector-large-finger-edge-ref pv prefix? start)
-       (core-pvector-large-finger-edge-ref pv prefix? (fx+ start 1)))]
-     [(fx= len 3)
-      (core-immutable-vector3
-       (core-pvector-large-finger-edge-ref pv prefix? start)
-       (core-pvector-large-finger-edge-ref pv prefix? (fx+ start 1))
-       (core-pvector-large-finger-edge-ref pv prefix? (fx+ start 2)))]
-     [else
-      (core-immutable-vector4
-       (core-pvector-large-finger-edge-ref pv prefix? start)
-       (core-pvector-large-finger-edge-ref pv prefix? (fx+ start 1))
-       (core-pvector-large-finger-edge-ref pv prefix? (fx+ start 2))
-       (core-pvector-large-finger-edge-ref pv prefix? (fx+ start 3)))])))
-
-(define (core-pvector-large-finger-edge-fill-range!
-         dest dest-offset pv prefix? start end)
-  (let loop ([i start] [offset dest-offset])
-    (if (fx= i end)
-        offset
-        (begin
-          (#3%vector-set!
-           dest
-           offset
-           (core-pvector-large-finger-edge-ref pv prefix? i))
-          (loop (fx+ i 1) (fx+ offset 1))))))
-
-(define (core-pvector-large-finger-edge-map-range!
-         dest dest-offset pv prefix? start end proc)
-  (let loop ([i start] [offset dest-offset])
-    (if (fx= i end)
-        offset
-        (begin
-          (#3%vector-set!
-           dest
-           offset
-           (proc (core-pvector-large-finger-edge-ref pv prefix? i)))
-          (loop (fx+ i 1) (fx+ offset 1))))))
-
-(define (core-pvector-large-finger-edge-segment-fill-range!
-         dest offset pv prefix? start end segment-start segment-end)
-  (let ([copy-start (fxmax start segment-start)]
-        [copy-end (fxmin end segment-end)])
-    (if (fx< copy-start copy-end)
-        (core-pvector-large-finger-edge-fill-range!
-         dest
-         offset
-         pv
-         prefix?
-         (fx- copy-start segment-start)
-         (fx- copy-end segment-start))
-        offset)))
-
-(define (core-pvector-large-finger-edge-segment-map-range!
-         dest offset pv prefix? start end segment-start segment-end proc)
-  (let ([map-start (fxmax start segment-start)]
-        [map-end (fxmin end segment-end)])
-    (if (fx< map-start map-end)
-        (core-pvector-large-finger-edge-map-range!
-         dest
-         offset
-         pv
-         prefix?
-         (fx- map-start segment-start)
-         (fx- map-end segment-start)
-         proc)
-        offset)))
-
-(define (core-pvector-large-finger-edge-for-each-range
-         pv prefix? start end proc)
-  (let loop ([i start])
-    (unless (fx= i end)
-      (proc (core-pvector-large-finger-edge-ref pv prefix? i))
-      (loop (fx+ i 1)))))
-
-(define (core-pvector-large-finger-edge-segment-for-each-range
-         pv prefix? start end segment-start segment-end proc)
-  (let ([visit-start (fxmax start segment-start)]
-        [visit-end (fxmin end segment-end)])
-    (when (fx< visit-start visit-end)
-      (core-pvector-large-finger-edge-for-each-range
-       pv
-       prefix?
-       (fx- visit-start segment-start)
-       (fx- visit-end segment-start)
-       proc))))
-
-(define (core-pvector-large-finger-edge->list-range
-         pv prefix? start end acc)
-  (let loop ([i (fx- end 1)] [acc acc])
-    (if (fx< i start)
-        acc
-        (loop (fx- i 1)
-              (cons (core-pvector-large-finger-edge-ref pv prefix? i) acc)))))
-
-(define (core-pvector-large-finger-edge-segment->list-range
-         pv prefix? start end segment-start segment-end acc)
-  (let ([copy-start (fxmax start segment-start)]
-        [copy-end (fxmin end segment-end)])
-    (if (fx< copy-start copy-end)
-        (core-pvector-large-finger-edge->list-range
-         pv
-         prefix?
-         (fx- copy-start segment-start)
-         (fx- copy-end segment-start)
-         acc)
-        acc)))
 
 (define (core-pvector-large-finger-with-prefix-vector pv len prefix middle)
   (let ([prefix-len (#%vector-length prefix)]
@@ -654,59 +353,6 @@
 
 (define (core-vector-copy/immutable vec)
   (core-vector-copy-range/immutable vec 0 (#%vector-length vec)))
-
-(define (core-pvector-range->immutable-vector/known-length pv len start end)
-  (let ([range-len (fx- end start)])
-    (cond
-     [(fx= range-len 0)
-      (inline:vector-immutable)]
-     [(fx= range-len 1)
-      (core-immutable-vector1
-       (core-pvector-ref-edge/unchecked pv len start))]
-     [(fx= range-len 2)
-      (if (core-pvector-large-finger? pv)
-          (core-pvector-large-finger-range->immutable-vector-short/known-length
-           pv
-           len
-           start
-           range-len)
-          (core-immutable-vector2
-           (core-pvector-ref-start-edge/unchecked pv len start)
-           (core-pvector-ref-end-edge/unchecked pv len (fx+ start 1))))]
-     [(fx= range-len 3)
-      (if (core-pvector-large-finger? pv)
-          (core-pvector-large-finger-range->immutable-vector-short/known-length
-           pv
-           len
-           start
-           range-len)
-          (core-immutable-vector3
-           (core-pvector-ref-start-edge/unchecked pv len start)
-           (core-pvector-ref/unchecked/known-length pv len (fx+ start 1))
-           (core-pvector-ref-end-edge/unchecked pv len (fx+ start 2))))]
-     [(fx= range-len 4)
-      (if (core-pvector-large-finger? pv)
-          (core-pvector-large-finger-range->immutable-vector-short/known-length
-           pv
-           len
-           start
-           range-len)
-          (core-immutable-vector4
-           (core-pvector-ref-start-edge/unchecked pv len start)
-           (core-pvector-ref/unchecked/known-length pv len (fx+ start 1))
-           (core-pvector-ref/unchecked/known-length pv len (fx+ start 2))
-           (core-pvector-ref-end-edge/unchecked pv len (fx+ start 3))))]
-     [else
-      (let ([vec (make-vector range-len)])
-        (core-pvector-fill-range!/known-length vec 0 pv len start end)
-        (#3%vector->immutable-vector vec))])))
-
-(define (core-pvector-range->immutable-vector pv start end)
-  (core-pvector-range->immutable-vector/known-length
-   pv
-   (core-pvector-length pv)
-   start
-   end))
 
 (define (core-vector-set/immutable vec len index value)
   (cond
@@ -818,35 +464,11 @@
         len
         (loop (cdr lst) (fx+ len 1)))))
 
-(define (core-reverse-list->vector lst)
-  (let* ([len (core-list-length lst)]
-         [vec (make-vector len)])
-    (let loop ([lst lst] [i (fx- len 1)])
-      (unless (null? lst)
-        (#3%vector-set! vec i (car lst))
-        (loop (cdr lst) (fx- i 1))))
-    vec))
-
 (define (core-make-leaf-node2 a b)
   (make-core-pvector-node2 2 1 a b))
 
 (define (core-make-leaf-node3 a b c)
   (make-core-pvector-node3 3 1 a b c))
-
-(define (core-pvector-node-leaf-slice/aligned node start end)
-  (let ([slice-len (fx- end start)])
-    (cond
-     [(fx< slice-len 2) #f]
-     [(core-pvector-node2? node) node]
-     [(fx= slice-len 3) node]
-     [(fx= start 0)
-      (core-make-leaf-node2
-       (core-pvector-node3-a node)
-       (core-pvector-node3-b node))]
-     [else
-      (core-make-leaf-node2
-       (core-pvector-node3-b node)
-       (core-pvector-node3-c node))])))
 
 (define (core-make-node2 node-level a b)
   (if (fx= node-level 1)
@@ -899,246 +521,6 @@
    b
    c))
 
-;; Balanced concatenation of two node trees, preserving element order
-;; (a's leaves before b's).  Linking two trees of very different
-;; heights directly would make the taller side's spine grow by one per
-;; link -- the consing and appending growth paths did exactly that,
-;; which made read depth linear in the number of grafts.  Instead the
-;; shorter tree sinks along the taller tree's spine to a node of its
-;; own height and is inserted there with two-three carrying, so the
-;; result's depth stays within one of the taller input's.
-;; merge-right: level(a) >= level(b); returns one or two balanced
-;; nodes no taller than a (the second value is #f when one suffices).
-(define (core-pvector-node-merge-right a b)
-  (let ([la (core-pvector-node-level a)]
-        [lb (core-pvector-node-level b)])
-   (cond
-    [(fx= la lb) (values a b)]
-    ;; descending the spine can reach a child shorter than b (shapes
-    ;; produced by slicing are not height-sorted), so sink it into
-    ;; b's left spine instead of pairing trees of different heights
-    [(fx< la lb) (core-pvector-node-merge-left a b)]
-    [else
-      (if (core-pvector-node2? a)
-          (let-values ([(r1 r2) (core-pvector-node-merge-right
-                                 (core-pvector-node2-b a) b)])
-            (if r2
-                (values (core-pvector-node-link3
-                         (core-pvector-node2-a a) r1 r2)
-                        #f)
-                (values (core-pvector-node-link2
-                         (core-pvector-node2-a a) r1)
-                        #f)))
-          (let-values ([(r1 r2) (core-pvector-node-merge-right
-                                 (core-pvector-node3-c a) b)])
-            (if r2
-                (values (core-pvector-node-link2
-                         (core-pvector-node3-a a) (core-pvector-node3-b a))
-                        (core-pvector-node-link2 r1 r2))
-                (values (core-pvector-node-link3
-                         (core-pvector-node3-a a) (core-pvector-node3-b a) r1)
-                        #f))))])))
-
-(define (core-pvector-node-merge-left a b)
-  (let ([la (core-pvector-node-level a)]
-        [lb (core-pvector-node-level b)])
-   (cond
-    [(fx= la lb) (values a b)]
-    [(fx> la lb) (core-pvector-node-merge-right a b)]
-    [else
-      (if (core-pvector-node2? b)
-          (let-values ([(r1 r2) (core-pvector-node-merge-left
-                                 a (core-pvector-node2-a b))])
-            (if r2
-                (values (core-pvector-node-link3
-                         r1 r2 (core-pvector-node2-b b))
-                        #f)
-                (values (core-pvector-node-link2
-                         r1 (core-pvector-node2-b b))
-                        #f)))
-          (let-values ([(r1 r2) (core-pvector-node-merge-left
-                                 a (core-pvector-node3-a b))])
-            (if r2
-                (values (core-pvector-node-link2 r1 r2)
-                        (core-pvector-node-link2
-                         (core-pvector-node3-b b) (core-pvector-node3-c b)))
-                (values (core-pvector-node-link3
-                         r1 (core-pvector-node3-b b) (core-pvector-node3-c b))
-                        #f))))])))
-
-;; In-place tree insertion: navigate by measure to the leaf position
-;; and carry two-three splits upward, so repeated middle insertion
-;; keeps the depth logarithmic (splitting a tree and concatenating
-;; the halves back would raise the depth by one per round instead).
-;; Returns one or two nodes (the second is #f when one suffices).
-(define (core-pvector-node-insert-at node index value)
-  (if (fx= (core-pvector-node-level node) 1)
-      (if (core-pvector-node2? node)
-          (let ([a (core-pvector-node2-a node)]
-                [b (core-pvector-node2-b node)])
-            (cond
-             [(fx= index 0) (values (core-make-leaf-node3 value a b) #f)]
-             [(fx= index 1) (values (core-make-leaf-node3 a value b) #f)]
-             [else (values (core-make-leaf-node3 a b value) #f)]))
-          (let ([a (core-pvector-node3-a node)]
-                [b (core-pvector-node3-b node)]
-                [c (core-pvector-node3-c node)])
-            (cond
-             [(fx= index 0)
-              (values (core-make-leaf-node2 value a)
-                      (core-make-leaf-node2 b c))]
-             [(fx= index 1)
-              (values (core-make-leaf-node2 a value)
-                      (core-make-leaf-node2 b c))]
-             [(fx= index 2)
-              (values (core-make-leaf-node2 a b)
-                      (core-make-leaf-node2 value c))]
-             [else
-              (values (core-make-leaf-node2 a b)
-                      (core-make-leaf-node2 c value))])))
-      (if (core-pvector-node2? node)
-          (let* ([a (core-pvector-node2-a node)]
-                 [b (core-pvector-node2-b node)]
-                 [am (core-pvector-node-measure a)])
-            (if (fx< index am)
-                (let-values ([(r1 r2) (core-pvector-node-insert-at a index value)])
-                  (if r2
-                      (values (core-pvector-node-link3 r1 r2 b) #f)
-                      (values (core-pvector-node-link2 r1 b) #f)))
-                (let-values ([(r1 r2) (core-pvector-node-insert-at b (fx- index am) value)])
-                  (if r2
-                      (values (core-pvector-node-link3 a r1 r2) #f)
-                      (values (core-pvector-node-link2 a r1) #f)))))
-          (let* ([a (core-pvector-node3-a node)]
-                 [b (core-pvector-node3-b node)]
-                 [c (core-pvector-node3-c node)]
-                 [am (core-pvector-node-measure a)]
-                 [bm (core-pvector-node-measure b)])
-            (cond
-             [(fx< index am)
-              (let-values ([(r1 r2) (core-pvector-node-insert-at a index value)])
-                (if r2
-                    (values (core-pvector-node-link2 r1 r2)
-                            (core-pvector-node-link2 b c))
-                    (values (core-pvector-node-link3 r1 b c) #f)))]
-             [(fx< index (fx+ am bm))
-              (let-values ([(r1 r2) (core-pvector-node-insert-at b (fx- index am) value)])
-                (if r2
-                    (values (core-pvector-node-link2 a r1)
-                            (core-pvector-node-link2 r2 c))
-                    (values (core-pvector-node-link3 a r1 c) #f)))]
-             [else
-              (let-values ([(r1 r2) (core-pvector-node-insert-at c (fx- index (fx+ am bm)) value)])
-                (if r2
-                    (values (core-pvector-node-link2 a b)
-                            (core-pvector-node-link2 r1 r2))
-                    (values (core-pvector-node-link3 a b r1) #f)))])))))
-
-;; Pop the rightmost leaf node off a tree: returns the remaining
-;; tree (#f when the popped leaf was the whole tree) and the leaf
-;; node (level one, holding two or three elements).  The remainder is
-;; rebuilt with balanced concatenation, so repeated popping keeps the
-;; tree balanced -- the previous fallback sliced the whole pvector,
-;; whose bulk-built trees have saturated spines that made the next
-;; overflow split all the way up, one level per growth/pop cycle.
-(define (core-pvector-node-pop-right node)
-  (if (fx= (core-pvector-node-level node) 1)
-      (values #f node)
-      (if (core-pvector-node2? node)
-          (let-values ([(rest leaf) (core-pvector-node-pop-right
-                                     (core-pvector-node2-b node))])
-            (if rest
-                (values (core-pvector-node-concat
-                         (core-pvector-node2-a node) rest)
-                        leaf)
-                (values (core-pvector-node2-a node) leaf)))
-          (let-values ([(rest leaf) (core-pvector-node-pop-right
-                                     (core-pvector-node3-c node))])
-            (if rest
-                (values (core-pvector-node-concat
-                         (core-pvector-node-link2
-                          (core-pvector-node3-a node)
-                          (core-pvector-node3-b node))
-                         rest)
-                        leaf)
-                (values (core-pvector-node-link2
-                         (core-pvector-node3-a node)
-                         (core-pvector-node3-b node))
-                        leaf))))))
-
-(define (core-pvector-node-pop-left node)
-  (if (fx= (core-pvector-node-level node) 1)
-      (values #f node)
-      (if (core-pvector-node2? node)
-          (let-values ([(rest leaf) (core-pvector-node-pop-left
-                                     (core-pvector-node2-a node))])
-            (if rest
-                (values (core-pvector-node-concat
-                         rest (core-pvector-node2-b node))
-                        leaf)
-                (values (core-pvector-node2-b node) leaf)))
-          (let-values ([(rest leaf) (core-pvector-node-pop-left
-                                     (core-pvector-node3-a node))])
-            (if rest
-                (values (core-pvector-node-concat
-                         rest
-                         (core-pvector-node-link2
-                          (core-pvector-node3-b node)
-                          (core-pvector-node3-c node)))
-                        leaf)
-                (values (core-pvector-node-link2
-                         (core-pvector-node3-b node)
-                         (core-pvector-node3-c node))
-                        leaf))))))
-
-;; a leaf node's two or three elements as an immutable vector,
-;; for reloading a finger edge
-(define (core-pvector-leaf-node->vector leaf)
-  (if (core-pvector-node2? leaf)
-      (core-immutable-vector2 (core-pvector-node2-a leaf)
-                              (core-pvector-node2-b leaf))
-      (core-immutable-vector3 (core-pvector-node3-a leaf)
-                              (core-pvector-node3-b leaf)
-                              (core-pvector-node3-c leaf))))
-
-(define (core-pvector-node-concat a b)
-  (let-values ([(r1 r2)
-                (if (fx>= (core-pvector-node-level a)
-                          (core-pvector-node-level b))
-                    (core-pvector-node-merge-right a b)
-                    (core-pvector-node-merge-left a b))])
-    (if r2
-        (core-pvector-node-link2 r1 r2)
-        r1)))
-
-(define (core-pvector-node-vector-max-level nodes)
-  (let ([len (#%vector-length nodes)])
-    (let loop ([i 0] [max-level 1])
-      (if (fx= i len)
-          max-level
-          (loop (fx+ i 1)
-                (fxmax max-level
-                       (core-pvector-node-level (#3%vector-ref nodes i))))))))
-
-(define (core-build-node-tree/nodes reversed-nodes)
-  (cond
-   [(null? reversed-nodes) #f]
-   [(null? (cdr reversed-nodes)) (car reversed-nodes)]
-   [(null? (cddr reversed-nodes))
-    (core-pvector-node-link2
-     (cadr reversed-nodes)
-     (car reversed-nodes))]
-   [(null? (cdddr reversed-nodes))
-    (core-pvector-node-link3
-     (caddr reversed-nodes)
-     (cadr reversed-nodes)
-     (car reversed-nodes))]
-   [else
-    (let ([nodes (core-reverse-list->vector reversed-nodes)])
-      (core-build-node-tree/level
-       nodes
-       (fx+ (core-pvector-node-vector-max-level nodes) 1)))]))
-
 (define (core-pvector-node-ref node index)
   (let ([level (core-pvector-node-level node)])
     (if (fx= level 1)
@@ -1183,191 +565,6 @@
      [(fx= remaining 4) (fx+ count 2)]
      [else (loop (fx- remaining 3) (fx+ count 1))])))
 
-(define (core-build-next-node-level entries node-level)
-  (let* ([entry-count (#%vector-length entries)]
-         [nodes (make-vector (core-next-node-count entry-count))])
-    (let loop ([entry-index 0] [node-index 0])
-      (let ([remaining (fx- entry-count entry-index)])
-        (cond
-         [(fx= remaining 0)
-          nodes]
-         [(fx= remaining 1)
-          (#3%vector-set!
-           nodes
-           node-index
-           (#3%vector-ref entries entry-index))
-          nodes]
-         [(fx= remaining 2)
-          (#3%vector-set!
-           nodes
-           node-index
-           (core-make-node2 node-level
-                            (#3%vector-ref entries entry-index)
-                            (#3%vector-ref entries (fx+ entry-index 1))))
-          nodes]
-         [(fx= remaining 3)
-          (#3%vector-set!
-           nodes
-           node-index
-           (core-make-node3 node-level
-                            (#3%vector-ref entries entry-index)
-                            (#3%vector-ref entries (fx+ entry-index 1))
-                            (#3%vector-ref entries (fx+ entry-index 2))))
-          nodes]
-         [(fx= remaining 4)
-          (#3%vector-set!
-           nodes
-           node-index
-           (core-make-node2 node-level
-                            (#3%vector-ref entries entry-index)
-                            (#3%vector-ref entries (fx+ entry-index 1))))
-          (#3%vector-set!
-           nodes
-           (fx+ node-index 1)
-           (core-make-node2 node-level
-                            (#3%vector-ref entries (fx+ entry-index 2))
-                            (#3%vector-ref entries (fx+ entry-index 3))))
-          nodes]
-         [else
-          (#3%vector-set!
-           nodes
-           node-index
-           (core-make-node3 node-level
-                            (#3%vector-ref entries entry-index)
-                            (#3%vector-ref entries (fx+ entry-index 1))
-                            (#3%vector-ref entries (fx+ entry-index 2))))
-          (loop (fx+ entry-index 3) (fx+ node-index 1))])))))
-
-(define (core-build-node-tree/reversed-level reversed-entries node-level)
-  (cond
-   [(null? reversed-entries) #f]
-   [(null? (cdr reversed-entries)) (car reversed-entries)]
-   [(null? (cddr reversed-entries))
-    (core-make-node2
-     node-level
-     (cadr reversed-entries)
-     (car reversed-entries))]
-   [(null? (cdddr reversed-entries))
-    (core-make-node3
-     node-level
-     (caddr reversed-entries)
-     (cadr reversed-entries)
-     (car reversed-entries))]
-   [else
-    (core-build-node-tree/level
-     (core-reverse-list->vector reversed-entries)
-     node-level)]))
-
-(define (core-build-node-tree/level entries node-level)
-  (let loop ([entries entries] [node-level node-level])
-    (let ([entry-count (#%vector-length entries)])
-      (cond
-       [(fx= entry-count 0) #f]
-       [(fx= entry-count 1) (#3%vector-ref entries 0)]
-       [else
-        (loop (core-build-next-node-level entries node-level)
-              (fx+ node-level 1))]))))
-
-(define (core-build-node-tree entries)
-  (core-build-node-tree/level entries 1))
-
-(define (core-pvector-full-digit->node digit)
-  (make-core-pvector-node2
-   4
-   2
-   (core-make-leaf-node2
-    (#3%vector-ref digit 0)
-    (#3%vector-ref digit 1))
-   (core-make-leaf-node2
-    (#3%vector-ref digit 2)
-    (#3%vector-ref digit 3))))
-
-(define (core-pvector-large-finger-full-edge->node pv prefix?)
-  (make-core-pvector-node2
-   4
-   2
-   (core-make-leaf-node2
-    (core-pvector-large-finger-edge-ref pv prefix? 0)
-    (core-pvector-large-finger-edge-ref pv prefix? 1))
-   (core-make-leaf-node2
-    (core-pvector-large-finger-edge-ref pv prefix? 2)
-    (core-pvector-large-finger-edge-ref pv prefix? 3))))
-
-(define (core-pvector-node-slice-child-piece entry entry-start start end pieces)
-  (let* ([entry-measure (core-pvector-node-measure entry)]
-         [entry-end (fx+ entry-start entry-measure)]
-         [copy-start (fxmax start entry-start)]
-         [copy-end (fxmin end entry-end)])
-    (if (fx< copy-start copy-end)
-        (if (and (fx= copy-start entry-start)
-                 (fx= copy-end entry-end))
-            (values (cons entry pieces) #f)
-            (let ([slice
-                   (core-pvector-node-slice/aligned
-                    entry
-                    (fx- copy-start entry-start)
-                    (fx- copy-end entry-start))])
-              (if slice
-                  (values (cons slice pieces) #f)
-                  (values pieces #t))))
-        (values pieces #f))))
-
-(define (core-pvector-node-slice-child-piece/continue entry entry-start start end pieces failed?)
-  (if failed?
-      (values pieces failed?)
-      (core-pvector-node-slice-child-piece entry entry-start start end pieces)))
-
-(define (core-pvector-node-slice-child-finish pieces failed?)
-  (and (not failed?)
-       (core-build-node-tree/reversed-level pieces 2)))
-
-(define (core-pvector-node-slice/aligned node start end)
-  (let ([node-measure (core-pvector-node-measure node)])
-    (cond
-     [(fx= start end) #f]
-     [(and (fx= start 0) (fx= end node-measure)) node]
-     [else
-      (let ([level (core-pvector-node-level node)])
-        (if (fx= level 1)
-            (core-pvector-node-leaf-slice/aligned node start end)
-            (if (core-pvector-node2? node)
-                (let* ([a (core-pvector-node2-a node)]
-                       [a-measure (core-pvector-node-measure a)])
-                  (let-values ([(pieces failed?)
-                                (core-pvector-node-slice-child-piece
-                                 a 0 start end '())])
-                    (let-values ([(pieces failed?)
-                                  (core-pvector-node-slice-child-piece/continue
-                                   (core-pvector-node2-b node)
-                                   a-measure
-                                   start
-                                   end
-                                   pieces
-                                   failed?)])
-                      (core-pvector-node-slice-child-finish pieces failed?))))
-                (let* ([a (core-pvector-node3-a node)]
-                       [b (core-pvector-node3-b node)]
-                       [a-measure (core-pvector-node-measure a)]
-                       [b-start a-measure]
-                       [c-start (fx+ a-measure (core-pvector-node-measure b))])
-                  (let-values ([(pieces failed?)
-                                (core-pvector-node-slice-child-piece
-                                 a 0 start end '())])
-                    (let-values ([(pieces failed?)
-                                  (core-pvector-node-slice-child-piece/continue
-                                   b b-start start end pieces failed?)])
-                      (let-values ([(pieces failed?)
-                                    (core-pvector-node-slice-child-piece/continue
-                                     (core-pvector-node3-c node)
-                                     c-start
-                                     start
-                                     end
-                                     pieces
-                                     failed?)])
-                        (core-pvector-node-slice-child-finish
-                         pieces
-                         failed?))))))))])))
-
 (define (core-pvector-deep-edge-lengths len)
   (if (fx<= len (fx* 2 core-pvector-digit-max))
       (let ([prefix-len (fxquotient len 2)])
@@ -1378,27 +575,862 @@
          [(fx= remainder 2) (values 3 2)]
          [else (values 3 3)]))))
 
+;; ----------------------------------------
+;; Finger tree core.  Items at level 0 are elements; at level L >= 1
+;; they are level-L nodes.  The tree forms are described at the top of
+;; this file.
+
+(define (core-item-measure item level)
+  (if (fx= level 0) 1 (core-pvector-node-measure item)))
+
+(define (core-ft-node2 a b level)
+  (if (fx= level 0)
+      (core-make-leaf-node2 a b)
+      (core-pvector-node-link2 a b)))
+
+(define (core-ft-node3 a b c level)
+  (if (fx= level 0)
+      (core-make-leaf-node3 a b c)
+      (core-pvector-node-link3 a b c)))
+
+(define (core-ft-node? v)
+  (or (core-pvector-node2? v) (core-pvector-node3? v)))
+
+(define (core-ft-empty? ft)
+  (or (not ft) (core-pvector-empty-record? ft)))
+
+(define (core-ft-single? ft)
+  (or (core-pvector-inline? ft) (core-ft-node? ft)))
+
+(define (core-ft-single-item ft)
+  (if (core-pvector-inline? ft) (core-pvector-inline-e0 ft) ft))
+
+(define (core-ft-make-empty level)
+  (if (fx= level 0) empty-core-pvector #f))
+
+(define (core-ft-make-single item level)
+  (if (fx= level 0) (core-make-single-pvector item) item))
+
+(define (core-ft-measure ft)
+  (cond
+   [(not ft) 0]
+   [(core-pvector-large-finger? ft) (core-pvector-large-finger-length ft)]
+   [(core-ft-node? ft) (core-pvector-node-measure ft)]
+   [(core-pvector-inline? ft) 1]
+   [else 0]))
+
+;; the level of the items of a non-empty tree whose items are nodes
+(define (core-ft-item-level ft)
+  (if (core-pvector-large-finger? ft)
+      (core-pvector-node-level (core-pvector-large-finger-p0 ft))
+      (core-pvector-node-level ft)))
+
+(define (core-ft-list-ref lst index)
+  (cond
+   [(null? lst) #f]
+   [(fx= index 0) (car lst)]
+   [else (core-ft-list-ref (cdr lst) (fx- index 1))]))
+
+(define (core-ft-items-measure items level)
+  (let loop ([items items] [m 0])
+    (if (null? items)
+        m
+        (loop (cdr items) (fx+ m (core-item-measure (car items) level))))))
+
+(define (core-ft-digit-measure pv prefix? level)
+  (let ([len (core-pvector-large-finger-edge-length pv prefix?)])
+    (if (fx= level 0)
+        len
+        (let loop ([i 0] [m 0])
+          (if (fx= i len)
+              m
+              (loop (fx+ i 1)
+                    (fx+ m (core-pvector-node-measure
+                            (core-pvector-large-finger-edge-ref pv prefix? i)))))))))
+
+;; Deep constructors from pieces: a digit given as a list of one to
+;; four items, with the other digit copied from an existing Deep.
+(define (core-ft-deep/prefix-list len items middle pv)
+  (make-core-pvector-large-finger/inline
+   len
+   (core-list-length items)
+   middle
+   (core-pvector-large-finger-suffix-length pv)
+   (core-ft-list-ref items 0)
+   (core-ft-list-ref items 1)
+   (core-ft-list-ref items 2)
+   (core-ft-list-ref items 3)
+   (core-pvector-large-finger-s0 pv)
+   (core-pvector-large-finger-s1 pv)
+   (core-pvector-large-finger-s2 pv)
+   (core-pvector-large-finger-s3 pv)))
+
+(define (core-ft-deep/suffix-list len pv middle items)
+  (make-core-pvector-large-finger/inline
+   len
+   (core-pvector-large-finger-prefix-length pv)
+   middle
+   (core-list-length items)
+   (core-pvector-large-finger-p0 pv)
+   (core-pvector-large-finger-p1 pv)
+   (core-pvector-large-finger-p2 pv)
+   (core-pvector-large-finger-p3 pv)
+   (core-ft-list-ref items 0)
+   (core-ft-list-ref items 1)
+   (core-ft-list-ref items 2)
+   (core-ft-list-ref items 3)))
+
+;; a node's children become a digit
+(define (core-ft-deep/prefix-node len node middle pv)
+  (if (core-pvector-node2? node)
+      (make-core-pvector-large-finger/inline
+       len 2 middle (core-pvector-large-finger-suffix-length pv)
+       (core-pvector-node2-a node) (core-pvector-node2-b node) #f #f
+       (core-pvector-large-finger-s0 pv) (core-pvector-large-finger-s1 pv)
+       (core-pvector-large-finger-s2 pv) (core-pvector-large-finger-s3 pv))
+      (make-core-pvector-large-finger/inline
+       len 3 middle (core-pvector-large-finger-suffix-length pv)
+       (core-pvector-node3-a node) (core-pvector-node3-b node) (core-pvector-node3-c node) #f
+       (core-pvector-large-finger-s0 pv) (core-pvector-large-finger-s1 pv)
+       (core-pvector-large-finger-s2 pv) (core-pvector-large-finger-s3 pv))))
+
+(define (core-ft-deep/suffix-node len pv middle node)
+  (if (core-pvector-node2? node)
+      (make-core-pvector-large-finger/inline
+       len (core-pvector-large-finger-prefix-length pv) middle 2
+       (core-pvector-large-finger-p0 pv) (core-pvector-large-finger-p1 pv)
+       (core-pvector-large-finger-p2 pv) (core-pvector-large-finger-p3 pv)
+       (core-pvector-node2-a node) (core-pvector-node2-b node) #f #f)
+      (make-core-pvector-large-finger/inline
+       len (core-pvector-large-finger-prefix-length pv) middle 3
+       (core-pvector-large-finger-p0 pv) (core-pvector-large-finger-p1 pv)
+       (core-pvector-large-finger-p2 pv) (core-pvector-large-finger-p3 pv)
+       (core-pvector-node3-a node) (core-pvector-node3-b node) (core-pvector-node3-c node) #f)))
+
+;; one edge digit of `pv` (one to four items) as a tree of measure `len`
+(define (core-ft-from-edge pv prefix? len level)
+  (let ([n (core-pvector-large-finger-edge-length pv prefix?)])
+    (cond
+     [(fx= n 1)
+      (core-ft-make-single (core-pvector-large-finger-edge-ref pv prefix? 0) level)]
+     [(fx= n 2)
+      (make-core-pvector-large-finger/inline
+       len 1 #f 1
+       (core-pvector-large-finger-edge-ref pv prefix? 0) #f #f #f
+       (core-pvector-large-finger-edge-ref pv prefix? 1) #f #f #f)]
+     [(fx= n 3)
+      (make-core-pvector-large-finger/inline
+       len 1 #f 2
+       (core-pvector-large-finger-edge-ref pv prefix? 0) #f #f #f
+       (core-pvector-large-finger-edge-ref pv prefix? 1)
+       (core-pvector-large-finger-edge-ref pv prefix? 2) #f #f)]
+     [else
+      (make-core-pvector-large-finger/inline
+       len 2 #f 2
+       (core-pvector-large-finger-edge-ref pv prefix? 0)
+       (core-pvector-large-finger-edge-ref pv prefix? 1) #f #f
+       (core-pvector-large-finger-edge-ref pv prefix? 2)
+       (core-pvector-large-finger-edge-ref pv prefix? 3) #f #f)])))
+
+;; a list of up to eight items as a tree
+(define (core-ft-from-list items level)
+  (let ([n (core-list-length items)])
+    (cond
+     [(fx= n 0) (core-ft-make-empty level)]
+     [(fx= n 1) (core-ft-make-single (car items) level)]
+     [else
+      (let* ([len (core-ft-items-measure items level)]
+             [plen (fxquotient n 2)]
+             [suffix (list-tail items plen)])
+        (make-core-pvector-large-finger/inline
+         len plen #f (fx- n plen)
+         (core-ft-list-ref items 0)
+         (if (fx> plen 1) (core-ft-list-ref items 1) #f)
+         (if (fx> plen 2) (core-ft-list-ref items 2) #f)
+         (if (fx> plen 3) (core-ft-list-ref items 3) #f)
+         (core-ft-list-ref suffix 0)
+         (core-ft-list-ref suffix 1)
+         (core-ft-list-ref suffix 2)
+         (core-ft-list-ref suffix 3)))])))
+
+;; ---- cons at either end
+
+(define (core-ft-cons-left ft item level)
+  (cond
+   [(core-ft-empty? ft) (core-ft-make-single item level)]
+   [(core-ft-single? ft)
+    (let ([a (core-ft-single-item ft)])
+      (make-core-pvector-large-finger/inline
+       (fx+ (core-item-measure item level) (core-item-measure a level))
+       1 #f 1
+       item #f #f #f
+       a #f #f #f))]
+   [else
+    (let* ([plen (core-pvector-large-finger-prefix-length ft)]
+           [len (fx+ (core-pvector-large-finger-length ft)
+                     (core-item-measure item level))]
+           [p0 (core-pvector-large-finger-p0 ft)]
+           [p1 (core-pvector-large-finger-p1 ft)]
+           [p2 (core-pvector-large-finger-p2 ft)])
+      (if (fx< plen core-pvector-digit-max)
+          (make-core-pvector-large-finger/inline
+           len (fx+ plen 1)
+           (core-pvector-large-finger-middle ft)
+           (core-pvector-large-finger-suffix-length ft)
+           item p0 (if (fx> plen 1) p1 #f) (if (fx> plen 2) p2 #f)
+           (core-pvector-large-finger-s0 ft) (core-pvector-large-finger-s1 ft)
+           (core-pvector-large-finger-s2 ft) (core-pvector-large-finger-s3 ft))
+          ;; a full digit [a b c d] becomes [item a] with a node of
+          ;; [b c d] pushed onto the middle
+          (make-core-pvector-large-finger/inline
+           len 2
+           (core-ft-cons-left (core-pvector-large-finger-middle ft)
+                              (core-ft-node3 p1 p2 (core-pvector-large-finger-p3 ft) level)
+                              (fx+ level 1))
+           (core-pvector-large-finger-suffix-length ft)
+           item p0 #f #f
+           (core-pvector-large-finger-s0 ft) (core-pvector-large-finger-s1 ft)
+           (core-pvector-large-finger-s2 ft) (core-pvector-large-finger-s3 ft))))]))
+
+(define (core-ft-cons-right ft item level)
+  (cond
+   [(core-ft-empty? ft) (core-ft-make-single item level)]
+   [(core-ft-single? ft)
+    (let ([a (core-ft-single-item ft)])
+      (make-core-pvector-large-finger/inline
+       (fx+ (core-item-measure a level) (core-item-measure item level))
+       1 #f 1
+       a #f #f #f
+       item #f #f #f))]
+   [else
+    (let* ([slen (core-pvector-large-finger-suffix-length ft)]
+           [len (fx+ (core-pvector-large-finger-length ft)
+                     (core-item-measure item level))]
+           [s0 (core-pvector-large-finger-s0 ft)]
+           [s1 (core-pvector-large-finger-s1 ft)]
+           [s2 (core-pvector-large-finger-s2 ft)]
+           [s3 (core-pvector-large-finger-s3 ft)])
+      (cond
+       [(fx= slen 1)
+        (make-core-pvector-large-finger/inline
+         len (core-pvector-large-finger-prefix-length ft)
+         (core-pvector-large-finger-middle ft) 2
+         (core-pvector-large-finger-p0 ft) (core-pvector-large-finger-p1 ft)
+         (core-pvector-large-finger-p2 ft) (core-pvector-large-finger-p3 ft)
+         s0 item #f #f)]
+       [(fx= slen 2)
+        (make-core-pvector-large-finger/inline
+         len (core-pvector-large-finger-prefix-length ft)
+         (core-pvector-large-finger-middle ft) 3
+         (core-pvector-large-finger-p0 ft) (core-pvector-large-finger-p1 ft)
+         (core-pvector-large-finger-p2 ft) (core-pvector-large-finger-p3 ft)
+         s0 s1 item #f)]
+       [(fx= slen 3)
+        (make-core-pvector-large-finger/inline
+         len (core-pvector-large-finger-prefix-length ft)
+         (core-pvector-large-finger-middle ft) 4
+         (core-pvector-large-finger-p0 ft) (core-pvector-large-finger-p1 ft)
+         (core-pvector-large-finger-p2 ft) (core-pvector-large-finger-p3 ft)
+         s0 s1 s2 item)]
+       [else
+        ;; a full digit [a b c d] becomes [d item] with a node of
+        ;; [a b c] pushed onto the middle
+        (make-core-pvector-large-finger/inline
+         len (core-pvector-large-finger-prefix-length ft)
+         (core-ft-cons-right (core-pvector-large-finger-middle ft)
+                             (core-ft-node3 s0 s1 s2 level)
+                             (fx+ level 1))
+         2
+         (core-pvector-large-finger-p0 ft) (core-pvector-large-finger-p1 ft)
+         (core-pvector-large-finger-p2 ft) (core-pvector-large-finger-p3 ft)
+         s3 item #f #f)]))]))
+
+(define (core-ft-cons-list-left items ft level)
+  (if (null? items)
+      ft
+      (core-ft-cons-left (core-ft-cons-list-left (cdr items) ft level)
+                         (car items)
+                         level)))
+
+(define (core-ft-cons-list-right ft items level)
+  (if (null? items)
+      ft
+      (core-ft-cons-list-right (core-ft-cons-right ft (car items) level)
+                               (cdr items)
+                               level)))
+
+;; ---- views: remove the item at either end of a non-empty tree
+
+(define (core-ft-view-left ft level)
+  (cond
+   [(core-ft-single? ft)
+    (values (core-ft-single-item ft) (core-ft-make-empty level))]
+   [else
+    (let* ([plen (core-pvector-large-finger-prefix-length ft)]
+           [a (core-pvector-large-finger-p0 ft)]
+           [len (fx- (core-pvector-large-finger-length ft)
+                     (core-item-measure a level))])
+      (if (fx> plen 1)
+          (values a
+                  (make-core-pvector-large-finger/inline
+                   len (fx- plen 1)
+                   (core-pvector-large-finger-middle ft)
+                   (core-pvector-large-finger-suffix-length ft)
+                   (core-pvector-large-finger-p1 ft)
+                   (if (fx> plen 2) (core-pvector-large-finger-p2 ft) #f)
+                   (if (fx> plen 3) (core-pvector-large-finger-p3 ft) #f)
+                   #f
+                   (core-pvector-large-finger-s0 ft) (core-pvector-large-finger-s1 ft)
+                   (core-pvector-large-finger-s2 ft) (core-pvector-large-finger-s3 ft)))
+          (let ([middle (core-pvector-large-finger-middle ft)])
+            (if (core-ft-empty? middle)
+                (values a (core-ft-from-edge ft #f len level))
+                ;; reload the prefix from the middle's first node
+                (let-values ([(node middle) (core-ft-view-left middle (fx+ level 1))])
+                  (values a (core-ft-deep/prefix-node len node middle ft)))))))]))
+
+(define (core-ft-view-right ft level)
+  (cond
+   [(core-ft-single? ft)
+    (values (core-ft-make-empty level) (core-ft-single-item ft))]
+   [else
+    (let* ([slen (core-pvector-large-finger-suffix-length ft)]
+           [a (core-pvector-large-finger-suffix-ref ft (fx- slen 1))]
+           [len (fx- (core-pvector-large-finger-length ft)
+                     (core-item-measure a level))])
+      (if (fx> slen 1)
+          (values (make-core-pvector-large-finger/inline
+                   len (core-pvector-large-finger-prefix-length ft)
+                   (core-pvector-large-finger-middle ft)
+                   (fx- slen 1)
+                   (core-pvector-large-finger-p0 ft) (core-pvector-large-finger-p1 ft)
+                   (core-pvector-large-finger-p2 ft) (core-pvector-large-finger-p3 ft)
+                   (core-pvector-large-finger-s0 ft)
+                   (if (fx> slen 2) (core-pvector-large-finger-s1 ft) #f)
+                   (if (fx> slen 3) (core-pvector-large-finger-s2 ft) #f)
+                   #f)
+                  a)
+          (let ([middle (core-pvector-large-finger-middle ft)])
+            (if (core-ft-empty? middle)
+                (values (core-ft-from-edge ft #t len level) a)
+                (let-values ([(middle node) (core-ft-view-right middle (fx+ level 1))])
+                  (values (core-ft-deep/suffix-node len ft middle node) a))))))]))
+
+;; deepL/deepR: a Deep from a possibly empty prefix (suffix) list, a
+;; middle, and the other digit of `pv`; `len` is the result's measure
+(define (core-ft-deep-l items middle pv len level)
+  (cond
+   [(pair? items) (core-ft-deep/prefix-list len items middle pv)]
+   [(core-ft-empty? middle) (core-ft-from-edge pv #f len level)]
+   [else
+    (let-values ([(node middle) (core-ft-view-left middle (fx+ level 1))])
+      (core-ft-deep/prefix-node len node middle pv))]))
+
+(define (core-ft-deep-r pv middle items len level)
+  (cond
+   [(pair? items) (core-ft-deep/suffix-list len pv middle items)]
+   [(core-ft-empty? middle) (core-ft-from-edge pv #t len level)]
+   [else
+    (let-values ([(middle node) (core-ft-view-right middle (fx+ level 1))])
+      (core-ft-deep/suffix-node len pv middle node))]))
+
+;; ---- concatenation
+
+;; The two to twelve items between two Deep trees being concatenated --
+;; the left suffix digit, the carried items, and the right prefix
+;; digit -- grouped into nodes one level up, read in place rather than
+;; through an intermediate list: n items become 3,3,...,3 nodes with a
+;; final 2 or 2,2 when n is not a multiple of three.
+(define (core-ft-app3-nodes ft1 items ft2 level)
+  (let* ([slen (core-pvector-large-finger-suffix-length ft1)]
+         [k (core-list-length items)]
+         [sk (fx+ slen k)]
+         [n (fx+ sk (core-pvector-large-finger-prefix-length ft2))])
+    (define (item i)
+      (cond
+       [(fx< i slen) (core-pvector-large-finger-suffix-ref ft1 i)]
+       [(fx< i sk) (core-ft-list-ref items (fx- i slen))]
+       [else (core-pvector-large-finger-prefix-ref ft2 (fx- i sk))]))
+    (let loop ([i 0])
+      (let ([remaining (fx- n i)])
+        (cond
+         [(fx= remaining 2)
+          (list (core-ft-node2 (item i) (item (fx+ i 1)) level))]
+         [(fx= remaining 3)
+          (list (core-ft-node3 (item i) (item (fx+ i 1)) (item (fx+ i 2)) level))]
+         [(fx= remaining 4)
+          (list (core-ft-node2 (item i) (item (fx+ i 1)) level)
+                (core-ft-node2 (item (fx+ i 2)) (item (fx+ i 3)) level))]
+         [else
+          (cons (core-ft-node3 (item i) (item (fx+ i 1)) (item (fx+ i 2)) level)
+                (loop (fx+ i 3)))])))))
+
+;; the elements of ft1, then the items, then the elements of ft2
+(define (core-ft-app3 ft1 items ft2 level)
+  (cond
+   [(core-ft-empty? ft1) (core-ft-cons-list-left items ft2 level)]
+   [(core-ft-empty? ft2) (core-ft-cons-list-right ft1 items level)]
+   [(core-ft-single? ft1)
+    (core-ft-cons-left (core-ft-cons-list-left items ft2 level)
+                       (core-ft-single-item ft1)
+                       level)]
+   [(core-ft-single? ft2)
+    (core-ft-cons-right (core-ft-cons-list-right ft1 items level)
+                        (core-ft-single-item ft2)
+                        level)]
+   [else
+    (make-core-pvector-large-finger/inline
+     (fx+ (core-pvector-large-finger-length ft1)
+          (fx+ (core-ft-items-measure items level)
+               (core-pvector-large-finger-length ft2)))
+     (core-pvector-large-finger-prefix-length ft1)
+     (core-ft-app3 (core-pvector-large-finger-middle ft1)
+                   (core-ft-app3-nodes ft1 items ft2 level)
+                   (core-pvector-large-finger-middle ft2)
+                   (fx+ level 1))
+     (core-pvector-large-finger-suffix-length ft2)
+     (core-pvector-large-finger-p0 ft1) (core-pvector-large-finger-p1 ft1)
+     (core-pvector-large-finger-p2 ft1) (core-pvector-large-finger-p3 ft1)
+     (core-pvector-large-finger-s0 ft2) (core-pvector-large-finger-s1 ft2)
+     (core-pvector-large-finger-s2 ft2) (core-pvector-large-finger-s3 ft2))]))
+
+(define (core-ft-append ft1 ft2 level)
+  (core-ft-app3 ft1 '() ft2 level))
+
+;; ---- splitting by element index
+
+;; the digit's items around the one holding `index`: the offset within
+;; that item, the items before it, the item, and the items after it
+(define (core-ft-split-digit pv prefix? index level)
+  (let ([n (core-pvector-large-finger-edge-length pv prefix?)])
+    (let loop ([i 0] [index index] [before '()])
+      (let* ([item (core-pvector-large-finger-edge-ref pv prefix? i)]
+             [m (core-item-measure item level)])
+        (if (or (fx< index m) (fx= (fx+ i 1) n))
+            (values index
+                    (reverse before)
+                    item
+                    (let after ([j (fx+ i 1)])
+                      (if (fx= j n)
+                          '()
+                          (cons (core-pvector-large-finger-edge-ref pv prefix? j)
+                                (after (fx+ j 1))))))
+            (loop (fx+ i 1) (fx- index m) (cons item before)))))))
+
+;; the children of a node around the one holding `index`; the children
+;; are items at `level`
+(define (core-ft-split-node node index level)
+  (let* ([a (if (core-pvector-node2? node) (core-pvector-node2-a node) (core-pvector-node3-a node))]
+         [b (if (core-pvector-node2? node) (core-pvector-node2-b node) (core-pvector-node3-b node))]
+         [am (core-item-measure a level)])
+    (cond
+     [(fx< index am) (values index '() a (if (core-pvector-node2? node) (list b) (list b (core-pvector-node3-c node))))]
+     [(core-pvector-node2? node) (values (fx- index am) (list a) b '())]
+     [else
+      (let* ([index (fx- index am)]
+             [bm (core-item-measure b level)])
+        (if (fx< index bm)
+            (values index (list a) b (list (core-pvector-node3-c node)))
+            (values (fx- index bm) (list a b) (core-pvector-node3-c node) '())))])))
+
+;; the tree split around the item holding element `index`: the items
+;; before it, the item, the index within the item, and the items after
+;; it; the tree is non-empty and the index is within its measure
+(define (core-ft-split ft index level)
+  (cond
+   [(core-ft-single? ft)
+    (values (core-ft-make-empty level) (core-ft-single-item ft) index (core-ft-make-empty level))]
+   [else
+    (let* ([len (core-pvector-large-finger-length ft)]
+           [pm (core-ft-digit-measure ft #t level)])
+      (cond
+       [(fx< index pm)
+        (let-values ([(sub before item after) (core-ft-split-digit ft #t index level)])
+          (values (core-ft-from-list before level)
+                  item
+                  sub
+                  (core-ft-deep-l after
+                                  (core-pvector-large-finger-middle ft)
+                                  ft
+                                  (fx- len (fx+ (core-ft-items-measure before level)
+                                                (core-item-measure item level)))
+                                  level)))]
+       [else
+        (let* ([index (fx- index pm)]
+               [middle (core-pvector-large-finger-middle ft)]
+               [mm (core-ft-measure middle)])
+          (cond
+           [(fx< index mm)
+            (let-values ([(ml node sub mr) (core-ft-split middle index (fx+ level 1))])
+              (let-values ([(sub before item after) (core-ft-split-node node sub level)])
+                (values (core-ft-deep-r ft ml before
+                                        (fx+ pm (fx+ (core-ft-measure ml)
+                                                     (core-ft-items-measure before level)))
+                                        level)
+                        item
+                        sub
+                        (core-ft-deep-l after mr ft
+                                        (fx+ (core-ft-items-measure after level)
+                                             (fx+ (core-ft-measure mr)
+                                                  (core-ft-digit-measure ft #f level)))
+                                        level))))]
+           [else
+            (let-values ([(sub before item after) (core-ft-split-digit ft #f (fx- index mm) level)])
+              (values (core-ft-deep-r ft middle before
+                                      (fx+ pm (fx+ mm (core-ft-items-measure before level)))
+                                      level)
+                      item
+                      sub
+                      (core-ft-from-list after level)))]))]))]))
+
+;; ---- indexed access at node levels (level >= 1; items are nodes)
+
+;; Indexing at a node level walks the digits with each item's measure
+;; read once; the digit slots are unrolled so that no per-item slot
+;; dispatch is paid.
+(define (core-ft-ref-suffix ft index)
+  (let* ([s0 (core-pvector-large-finger-s0 ft)]
+         [m (core-pvector-node-measure s0)])
+    (if (fx< index m)
+        (core-pvector-node-ref s0 index)
+        (let* ([index (fx- index m)]
+               [s1 (core-pvector-large-finger-s1 ft)]
+               [m (core-pvector-node-measure s1)])
+          (if (fx< index m)
+              (core-pvector-node-ref s1 index)
+              (let* ([index (fx- index m)]
+                     [s2 (core-pvector-large-finger-s2 ft)]
+                     [m (core-pvector-node-measure s2)])
+                (if (fx< index m)
+                    (core-pvector-node-ref s2 index)
+                    (core-pvector-node-ref (core-pvector-large-finger-s3 ft)
+                                           (fx- index m)))))))))
+
+(define (core-ft-ref-middle ft index level)
+  (let* ([middle (core-pvector-large-finger-middle ft)]
+         [mm (core-ft-measure middle)])
+    (if (fx< index mm)
+        (core-ft-ref middle index (fx+ level 1))
+        (core-ft-ref-suffix ft (fx- index mm)))))
+
+(define (core-ft-ref ft index level)
+  (if (core-pvector-large-finger? ft)
+      (let* ([plen (core-pvector-large-finger-prefix-length ft)]
+             [p0 (core-pvector-large-finger-p0 ft)]
+             [m (core-pvector-node-measure p0)])
+        (if (fx< index m)
+            (core-pvector-node-ref p0 index)
+            (let ([index (fx- index m)])
+              (if (fx= plen 1)
+                  (core-ft-ref-middle ft index level)
+                  (let* ([p1 (core-pvector-large-finger-p1 ft)]
+                         [m (core-pvector-node-measure p1)])
+                    (if (fx< index m)
+                        (core-pvector-node-ref p1 index)
+                        (let ([index (fx- index m)])
+                          (if (fx= plen 2)
+                              (core-ft-ref-middle ft index level)
+                              (let* ([p2 (core-pvector-large-finger-p2 ft)]
+                                     [m (core-pvector-node-measure p2)])
+                                (if (fx< index m)
+                                    (core-pvector-node-ref p2 index)
+                                    (let ([index (fx- index m)])
+                                      (if (fx= plen 3)
+                                          (core-ft-ref-middle ft index level)
+                                          (let* ([p3 (core-pvector-large-finger-p3 ft)]
+                                                 [m (core-pvector-node-measure p3)])
+                                            (if (fx< index m)
+                                                (core-pvector-node-ref p3 index)
+                                                (core-ft-ref-middle ft (fx- index m) level)))))))))))))))
+      (core-pvector-node-ref ft index)))
+
+(define (core-ft-digit-set pv prefix? index value len)
+  (let loop ([i 0] [index index])
+    (let* ([item (core-pvector-large-finger-edge-ref pv prefix? i)]
+           [m (core-pvector-node-measure item)])
+      (if (fx< index m)
+          (let ([item (core-pvector-node-set item index value)]
+                [elen (core-pvector-large-finger-edge-length pv prefix?)])
+            (if prefix?
+                (core-pvector-large-finger-with-prefix-vector
+                 pv len
+                 (core-vector-set/immutable (core-pvector-large-finger-prefix pv) elen i item)
+                 (core-pvector-large-finger-middle pv))
+                (core-pvector-large-finger-with-suffix-vector
+                 pv len
+                 (core-pvector-large-finger-middle pv)
+                 (core-vector-set/immutable (core-pvector-large-finger-suffix pv) elen i item))))
+          (loop (fx+ i 1) (fx- index m))))))
+
+(define (core-ft-set ft index value level)
+  (if (core-pvector-large-finger? ft)
+      (let ([pm (core-ft-digit-measure ft #t level)]
+            [len (core-pvector-large-finger-length ft)])
+        (if (fx< index pm)
+            (core-ft-digit-set ft #t index value len)
+            (let* ([index (fx- index pm)]
+                   [middle (core-pvector-large-finger-middle ft)]
+                   [mm (core-ft-measure middle)])
+              (if (fx< index mm)
+                  (core-pvector-large-finger-with-middle
+                   ft len
+                   (core-ft-set middle index value (fx+ level 1)))
+                  (core-ft-digit-set ft #f (fx- index mm) value len)))))
+      (core-pvector-node-set ft index value)))
+
+;; ---- traversal
+;; `f` receives the accumulator, an item, and the item's level; items
+;; arrive in element order (or reverse element order).
+
+(define (core-ft-fold-edge pv prefix? acc f level)
+  (let ([n (core-pvector-large-finger-edge-length pv prefix?)])
+    (let loop ([i 0] [acc acc])
+      (if (fx= i n)
+          acc
+          (loop (fx+ i 1)
+                (f acc (core-pvector-large-finger-edge-ref pv prefix? i) level))))))
+
+(define (core-ft-fold-edge/reverse pv prefix? acc f level)
+  (let loop ([i (fx- (core-pvector-large-finger-edge-length pv prefix?) 1)] [acc acc])
+    (if (fx< i 0)
+        acc
+        (loop (fx- i 1)
+              (f acc (core-pvector-large-finger-edge-ref pv prefix? i) level)))))
+
+(define (core-ft-fold-items ft acc f level)
+  (cond
+   [(core-ft-empty? ft) acc]
+   [(core-ft-single? ft) (f acc (core-ft-single-item ft) level)]
+   [else
+    (let* ([acc (core-ft-fold-edge ft #t acc f level)]
+           [acc (core-ft-fold-items (core-pvector-large-finger-middle ft) acc f (fx+ level 1))])
+      (core-ft-fold-edge ft #f acc f level))]))
+
+(define (core-ft-fold-items/reverse ft acc f level)
+  (cond
+   [(core-ft-empty? ft) acc]
+   [(core-ft-single? ft) (f acc (core-ft-single-item ft) level)]
+   [else
+    (let* ([acc (core-ft-fold-edge/reverse ft #f acc f level)]
+           [acc (core-ft-fold-items/reverse (core-pvector-large-finger-middle ft) acc f (fx+ level 1))])
+      (core-ft-fold-edge/reverse ft #t acc f level))]))
+
+;; Range traversal in absolute element coordinates: `base` is the
+;; position of the tree's first element, and `f` receives the
+;; accumulator, an item overlapping [start, end), the item's absolute
+;; start, and its level.
+
+(define (core-ft-fold-edge-range pv prefix? base start end acc f level)
+  (let ([n (core-pvector-large-finger-edge-length pv prefix?)])
+    (let loop ([i 0] [pos base] [acc acc])
+      (if (or (fx= i n) (fx>= pos end))
+          acc
+          (let* ([item (core-pvector-large-finger-edge-ref pv prefix? i)]
+                 [m (core-item-measure item level)]
+                 [next (fx+ pos m)])
+            (loop (fx+ i 1)
+                  next
+                  (if (fx> next start) (f acc item pos level) acc)))))))
+
+(define (core-ft-fold-edge-range/reverse pv prefix? end-pos start end acc f level)
+  ;; `end-pos` is the absolute end of the digit
+  (let loop ([i (fx- (core-pvector-large-finger-edge-length pv prefix?) 1)] [pos end-pos] [acc acc])
+    (if (or (fx< i 0) (fx<= pos start))
+        acc
+        (let* ([item (core-pvector-large-finger-edge-ref pv prefix? i)]
+               [m (core-item-measure item level)]
+               [item-start (fx- pos m)])
+          (loop (fx- i 1)
+                item-start
+                (if (fx< item-start end) (f acc item item-start level) acc))))))
+
+(define (core-ft-fold-items-range ft base start end acc f level)
+  (cond
+   [(core-ft-empty? ft) acc]
+   [(core-ft-single? ft)
+    (let ([item (core-ft-single-item ft)])
+      (if (and (fx< base end) (fx> (fx+ base (core-item-measure item level)) start))
+          (f acc item base level)
+          acc))]
+   [else
+    (let* ([acc (core-ft-fold-edge-range ft #t base start end acc f level)]
+           [pm (core-ft-digit-measure ft #t level)]
+           [middle (core-pvector-large-finger-middle ft)]
+           [mbase (fx+ base pm)]
+           [sbase (fx+ mbase (core-ft-measure middle))]
+           [acc (if (and (fx< mbase end) (fx> sbase start))
+                    (core-ft-fold-items-range middle mbase start end acc f (fx+ level 1))
+                    acc)])
+      (if (fx< sbase end)
+          (core-ft-fold-edge-range ft #f sbase start end acc f level)
+          acc))]))
+
+(define (core-ft-fold-items-range/reverse ft base start end acc f level)
+  (cond
+   [(core-ft-empty? ft) acc]
+   [(core-ft-single? ft)
+    (let ([item (core-ft-single-item ft)])
+      (if (and (fx< base end) (fx> (fx+ base (core-item-measure item level)) start))
+          (f acc item base level)
+          acc))]
+   [else
+    (let* ([pm (core-ft-digit-measure ft #t level)]
+           [middle (core-pvector-large-finger-middle ft)]
+           [mbase (fx+ base pm)]
+           [sbase (fx+ mbase (core-ft-measure middle))]
+           [total (fx+ base (core-pvector-large-finger-length ft))]
+           [acc (if (fx< sbase end)
+                    (core-ft-fold-edge-range/reverse ft #f total start end acc f level)
+                    acc)]
+           [acc (if (and (fx< mbase end) (fx> sbase start))
+                    (core-ft-fold-items-range/reverse middle mbase start end acc f (fx+ level 1))
+                    acc)])
+      (if (fx> mbase start)
+          (core-ft-fold-edge-range/reverse ft #t mbase start end acc f level)
+          acc))]))
+
+;; ---- shape-preserving map and mirror reversal
+
+(define (core-item-map item proc level)
+  (if (fx= level 0) (proc item) (core-pvector-node-map-all item proc)))
+
+(define (core-ft-map-all ft proc level)
+  (cond
+   [(core-ft-empty? ft) ft]
+   [(core-ft-single? ft)
+    (core-ft-make-single (core-item-map (core-ft-single-item ft) proc level) level)]
+   [else
+    ;; the explicit let* sequencing keeps the procedure's call order
+    ;; left-to-right, which is observable and guaranteed
+    (let* ([plen (core-pvector-large-finger-prefix-length ft)]
+           [slen (core-pvector-large-finger-suffix-length ft)]
+           [p0 (core-item-map (core-pvector-large-finger-p0 ft) proc level)]
+           [p1 (if (fx> plen 1) (core-item-map (core-pvector-large-finger-p1 ft) proc level) #f)]
+           [p2 (if (fx> plen 2) (core-item-map (core-pvector-large-finger-p2 ft) proc level) #f)]
+           [p3 (if (fx> plen 3) (core-item-map (core-pvector-large-finger-p3 ft) proc level) #f)]
+           [middle (core-ft-map-all (core-pvector-large-finger-middle ft) proc (fx+ level 1))]
+           [s0 (core-item-map (core-pvector-large-finger-s0 ft) proc level)]
+           [s1 (if (fx> slen 1) (core-item-map (core-pvector-large-finger-s1 ft) proc level) #f)]
+           [s2 (if (fx> slen 2) (core-item-map (core-pvector-large-finger-s2 ft) proc level) #f)]
+           [s3 (if (fx> slen 3) (core-item-map (core-pvector-large-finger-s3 ft) proc level) #f)])
+      (%make-core-pvector-large-finger
+       (core-pvector-large-finger-length ft) plen middle slen
+       p0 p1 p2 p3 s0 s1 s2 s3))]))
+
+(define (core-item-reverse item level)
+  (if (fx= level 0) item (core-pvector-node-reverse-all item)))
+
+(define (core-ft-reverse ft level)
+  (cond
+   [(core-ft-empty? ft) ft]
+   [(core-ft-single? ft)
+    (core-ft-make-single (core-item-reverse (core-ft-single-item ft) level) level)]
+   [else
+    (let* ([plen (core-pvector-large-finger-prefix-length ft)]
+           [slen (core-pvector-large-finger-suffix-length ft)]
+           ;; new prefix = suffix reversed; new suffix = prefix reversed
+           [rev-s (lambda (i)
+                    (if (fx< i slen)
+                        (core-item-reverse
+                         (core-pvector-large-finger-suffix-ref ft (fx- slen (fx+ i 1)))
+                         level)
+                        #f))]
+           [rev-p (lambda (i)
+                    (if (fx< i plen)
+                        (core-item-reverse
+                         (core-pvector-large-finger-prefix-ref ft (fx- plen (fx+ i 1)))
+                         level)
+                        #f))])
+      (%make-core-pvector-large-finger
+       (core-pvector-large-finger-length ft) slen
+       (core-ft-reverse (core-pvector-large-finger-middle ft) (fx+ level 1))
+       plen
+       (rev-s 0) (rev-s 1) (rev-s 2) (rev-s 3)
+       (rev-p 0) (rev-p 1) (rev-p 2) (rev-p 3)))]))
+
+;; ---- bulk construction from a vector of items
+
+(define (core-vector-items-measure vec start end level)
+  (if (fx= level 0)
+      (fx- end start)
+      (let loop ([i start] [m 0])
+        (if (fx= i end)
+            m
+            (loop (fx+ i 1) (fx+ m (core-pvector-node-measure (#3%vector-ref vec i))))))))
+
+;; the items in vec[start, end) grouped into nodes of level `node-level`
+(define (core-build-next-node-level/range entries start end node-level)
+  (let* ([entry-count (fx- end start)]
+         [nodes (make-vector (core-next-node-count entry-count))])
+    (let loop ([entry-index start] [node-index 0])
+      (let ([remaining (fx- end entry-index)])
+        (cond
+         [(fx= remaining 0)
+          nodes]
+         [(fx= remaining 1)
+          (#3%vector-set! nodes node-index (#3%vector-ref entries entry-index))
+          nodes]
+         [(fx= remaining 2)
+          (#3%vector-set!
+           nodes node-index
+           (core-make-node2 node-level
+                            (#3%vector-ref entries entry-index)
+                            (#3%vector-ref entries (fx+ entry-index 1))))
+          nodes]
+         [(fx= remaining 3)
+          (#3%vector-set!
+           nodes node-index
+           (core-make-node3 node-level
+                            (#3%vector-ref entries entry-index)
+                            (#3%vector-ref entries (fx+ entry-index 1))
+                            (#3%vector-ref entries (fx+ entry-index 2))))
+          nodes]
+         [(fx= remaining 4)
+          (#3%vector-set!
+           nodes node-index
+           (core-make-node2 node-level
+                            (#3%vector-ref entries entry-index)
+                            (#3%vector-ref entries (fx+ entry-index 1))))
+          (#3%vector-set!
+           nodes (fx+ node-index 1)
+           (core-make-node2 node-level
+                            (#3%vector-ref entries (fx+ entry-index 2))
+                            (#3%vector-ref entries (fx+ entry-index 3))))
+          nodes]
+         [else
+          (#3%vector-set!
+           nodes node-index
+           (core-make-node3 node-level
+                            (#3%vector-ref entries entry-index)
+                            (#3%vector-ref entries (fx+ entry-index 1))
+                            (#3%vector-ref entries (fx+ entry-index 2))))
+          (loop (fx+ entry-index 3) (fx+ node-index 1))])))))
+
+;; a tree over the items in vec[start, end) at `level`, two or more of
+;; them, with total measure `total`
+(define (core-build-ft/vector vec start end total level)
+  (let ([count (fx- end start)])
+    (let-values ([(plen slen) (core-pvector-deep-edge-lengths count)])
+      (if (fx<= count (fx* 2 core-pvector-digit-max))
+          (make-core-pvector-large-finger/from-vector-ranges
+           total vec start plen #f (fx- end slen) slen)
+          (let* ([mid-start (fx+ start plen)]
+                 [mid-end (fx- end slen)]
+                 [mid-total (fx- total
+                                 (fx+ (core-vector-items-measure vec start mid-start level)
+                                      (core-vector-items-measure vec mid-end end level)))]
+                 [nodes (core-build-next-node-level/range vec mid-start mid-end (fx+ level 1))]
+                 [node-count (#%vector-length nodes)]
+                 [middle (if (fx= node-count 1)
+                             (#3%vector-ref nodes 0)
+                             (core-build-ft/vector nodes 0 node-count mid-total (fx+ level 1)))])
+            (make-core-pvector-large-finger/from-vector-ranges
+             total vec start plen middle mid-end slen))))))
+
 (define (core-vector->large-finger vec len)
-  (let-values ([(prefix-len suffix-len)
-                (core-pvector-deep-edge-lengths len)])
-    (let* ([suffix-start (fx- len suffix-len)]
-           [middle-len (fx- suffix-start prefix-len)]
-           [middle
-            (if (fx= middle-len 0)
-                #f
-                (core-build-node-tree
-                 (core-vector-copy-range
-                  vec
-                  prefix-len
-                  suffix-start)))])
-      (make-core-pvector-large-finger/from-vector-ranges
-       len
-       vec
-       0
-       prefix-len
-       middle
-       suffix-start
-       suffix-len))))
+  (core-build-ft/vector vec 0 len len 0))
+
+;; ---- the element level
 
 (define (core-pvector-large-finger-ref/known-length pv len index)
   (let ([prefix-len (core-pvector-large-finger-prefix-length pv)])
@@ -1407,242 +1439,20 @@
         (let* ([suffix-len (core-pvector-large-finger-suffix-length pv)]
                [suffix-start (fx- len suffix-len)])
           (if (fx< index suffix-start)
-              (core-pvector-node-ref
-               (core-pvector-large-finger-middle pv)
-               (fx- index prefix-len))
-              (core-pvector-large-finger-suffix-ref
-               pv
-               (fx- index suffix-start)))))))
-
-(define (core-pvector-large-finger-ref/known-pieces
-         prefix prefix-len middle suffix suffix-start index)
-  (if (fx< index prefix-len)
-      (#3%vector-ref prefix index)
-      (if (fx< index suffix-start)
-          (core-pvector-node-ref middle (fx- index prefix-len))
-          (#3%vector-ref suffix (fx- index suffix-start)))))
-
-(define (core-pvector-large-finger-range->immutable-vector-short/known-length
-         pv len start range-len)
-  (cond
-   [(fx= range-len 2)
-    (core-immutable-vector2
-     (core-pvector-large-finger-ref/known-length pv len start)
-     (core-pvector-large-finger-ref/known-length pv len (fx+ start 1)))]
-   [(fx= range-len 3)
-    (core-immutable-vector3
-     (core-pvector-large-finger-ref/known-length pv len start)
-     (core-pvector-large-finger-ref/known-length pv len (fx+ start 1))
-     (core-pvector-large-finger-ref/known-length pv len (fx+ start 2)))]
-   [else
-    (core-immutable-vector4
-     (core-pvector-large-finger-ref/known-length pv len start)
-     (core-pvector-large-finger-ref/known-length pv len (fx+ start 1))
-     (core-pvector-large-finger-ref/known-length pv len (fx+ start 2))
-     (core-pvector-large-finger-ref/known-length pv len (fx+ start 3)))]))
-
-(define (core-pvector-short-copy-from-vector vec offset new-len)
-  (cond
-   [(fx= new-len 2)
-    (core-make-deep2-pvector
-     (#3%vector-ref vec offset)
-     (#3%vector-ref vec (fx+ offset 1)))]
-   [(fx= new-len 3)
-    (core-make-deep3-pvector
-     (#3%vector-ref vec offset)
-     (#3%vector-ref vec (fx+ offset 1))
-     (#3%vector-ref vec (fx+ offset 2)))]
-   [else
-    (core-make-deep4-pvector
-     (#3%vector-ref vec offset)
-     (#3%vector-ref vec (fx+ offset 1))
-     (#3%vector-ref vec (fx+ offset 2))
-     (#3%vector-ref vec (fx+ offset 3)))]))
-
-(define (core-pvector-short-copy-from-known-pieces
-         prefix prefix-len middle suffix suffix-start start new-len)
-  (cond
-   [(fx= new-len 2)
-    (core-make-deep2-pvector
-     (core-pvector-large-finger-ref/known-pieces
-      prefix prefix-len middle suffix suffix-start start)
-     (core-pvector-large-finger-ref/known-pieces
-      prefix prefix-len middle suffix suffix-start (fx+ start 1)))]
-   [(fx= new-len 3)
-    (core-make-deep3-pvector
-     (core-pvector-large-finger-ref/known-pieces
-      prefix prefix-len middle suffix suffix-start start)
-     (core-pvector-large-finger-ref/known-pieces
-      prefix prefix-len middle suffix suffix-start (fx+ start 1))
-     (core-pvector-large-finger-ref/known-pieces
-      prefix prefix-len middle suffix suffix-start (fx+ start 2)))]
-   [else
-    (core-make-deep4-pvector
-     (core-pvector-large-finger-ref/known-pieces
-      prefix prefix-len middle suffix suffix-start start)
-     (core-pvector-large-finger-ref/known-pieces
-      prefix prefix-len middle suffix suffix-start (fx+ start 1))
-     (core-pvector-large-finger-ref/known-pieces
-      prefix prefix-len middle suffix suffix-start (fx+ start 2))
-     (core-pvector-large-finger-ref/known-pieces
-      prefix prefix-len middle suffix suffix-start (fx+ start 3)))]))
-
-(define (core-pvector-large-finger-copy-short/known-length pv len start new-len)
-  (cond
-   [(fx= new-len 2)
-    (core-make-deep2-pvector
-     (core-pvector-large-finger-ref/known-length pv len start)
-     (core-pvector-large-finger-ref/known-length pv len (fx+ start 1)))]
-   [(fx= new-len 3)
-    (core-make-deep3-pvector
-     (core-pvector-large-finger-ref/known-length pv len start)
-     (core-pvector-large-finger-ref/known-length pv len (fx+ start 1))
-     (core-pvector-large-finger-ref/known-length pv len (fx+ start 2)))]
-   [else
-    (core-make-deep4-pvector
-     (core-pvector-large-finger-ref/known-length pv len start)
-     (core-pvector-large-finger-ref/known-length pv len (fx+ start 1))
-     (core-pvector-large-finger-ref/known-length pv len (fx+ start 2))
-     (core-pvector-large-finger-ref/known-length pv len (fx+ start 3)))]))
-
-(define (core-pvector-large-finger-edge-range->immutable-vector
-         pv len prefix-len suffix-len middle-end start end)
-  (cond
-   [(fx<= end prefix-len)
-    (if (and (fx= start 0) (fx= end prefix-len))
-        (core-pvector-large-finger-prefix pv)
-        (core-pvector-large-finger-edge-copy-range/immutable
-         pv #t start end))]
-   [(fx>= start middle-end)
-    (let ([suffix-start (fx- start middle-end)]
-          [suffix-end (fx- end middle-end)])
-      (if (and (fx= suffix-start 0) (fx= suffix-end suffix-len))
-          (core-pvector-large-finger-suffix pv)
-          (core-pvector-large-finger-edge-copy-range/immutable
-           pv
-           #f
-           suffix-start
-           suffix-end)))]
-   [else
-    (core-pvector-range->immutable-vector/known-length pv len start end)]))
-
-(define (core-pvector-large-finger-copy/known-length pv len start end)
-  (let* ([new-len (fx- end start)]
-         [middle (core-pvector-large-finger-middle pv)]
-         [prefix-len (core-pvector-large-finger-prefix-length pv)]
-         [suffix-len (core-pvector-large-finger-suffix-length pv)]
-         [middle-start prefix-len]
-         [middle-end (fx- len suffix-len)])
-    (and (fx> new-len core-pvector-inline-max)
-         (let ([min-prefix-len
-                (fxmax 1
-                       (if (fx< start middle-start)
-                           (fx- middle-start start)
-                           0))]
-               [min-suffix-len
-                (fxmax 1
-                       (if (fx> end middle-end)
-                           (fx- end middle-end)
-                           0))])
-           (let prefix-loop ([edge-prefix-len min-prefix-len])
-             (and (fx<= edge-prefix-len core-pvector-digit-max)
-                  (let suffix-loop ([edge-suffix-len min-suffix-len])
-                    (cond
-                     [(fx> edge-suffix-len core-pvector-digit-max)
-                      (prefix-loop (fx+ edge-prefix-len 1))]
-                     [else
-                      (let ([middle-copy-start (fx+ start edge-prefix-len)]
-                            [middle-copy-end (fx- end edge-suffix-len)])
-                        (if (and (fx>= middle-copy-start middle-start)
-                                 (fx<= middle-copy-end middle-end)
-                                 (fx< middle-copy-start middle-copy-end))
-                            (let ([new-middle
-                                   (core-pvector-node-slice/aligned
-                                    middle
-                                    (fx- middle-copy-start middle-start)
-                                    (fx- middle-copy-end middle-start))])
-                              (if new-middle
-                                  (make-core-pvector-large-finger
-                                   new-len
-                                   (core-pvector-large-finger-edge-range->immutable-vector
-                                   pv
-                                   len
-                                   prefix-len
-                                   suffix-len
-                                   middle-end
-                                   start
-                                    middle-copy-start)
-                                   new-middle
-                                   (core-pvector-large-finger-edge-range->immutable-vector
-                                   pv
-                                   len
-                                   prefix-len
-                                   suffix-len
-                                   middle-end
-                                   middle-copy-end
-                                    end))
-                                  (suffix-loop (fx+ edge-suffix-len 1))))
-                            (suffix-loop (fx+ edge-suffix-len 1))))]))))))))
+              (core-ft-ref (core-pvector-large-finger-middle pv) (fx- index prefix-len) 1)
+              (core-pvector-large-finger-suffix-ref pv (fx- index suffix-start)))))))
 
 (define (core-pvector-large-finger-cons-left/known-length pv len value)
-  (let* ([prefix-len (core-pvector-large-finger-prefix-length pv)]
-         [new-len (fx+ len 1)])
-    (if (fx< prefix-len core-pvector-digit-max)
-        (core-pvector-large-finger-with-prefix-vector
-         pv
-         new-len
-         (core-vector-insert/immutable
-          (core-pvector-large-finger-prefix pv)
-          prefix-len
-          0
-          value)
-         (core-pvector-large-finger-middle pv))
-        (let* ([bridge (core-pvector-large-finger-full-edge->node pv #t)]
-               [old-middle (core-pvector-large-finger-middle pv)]
-               [middle (if old-middle
-                           (core-pvector-node-concat bridge old-middle)
-                           bridge)])
-          (core-pvector-large-finger-with-prefix-vector
-           pv
-           new-len
-           (core-immutable-vector1 value)
-           middle)))))
+  (core-ft-cons-left pv value 0))
 
 (define (core-pvector-large-finger-cons-left pv value)
-  (core-pvector-large-finger-cons-left/known-length
-   pv
-   (core-pvector-large-finger-length pv)
-   value))
+  (core-ft-cons-left pv value 0))
 
 (define (core-pvector-large-finger-cons-right/known-length pv len value)
-  (let* ([suffix-len (core-pvector-large-finger-suffix-length pv)]
-         [new-len (fx+ len 1)])
-    (if (fx< suffix-len core-pvector-digit-max)
-        (core-pvector-large-finger-with-suffix-vector
-         pv
-         new-len
-         (core-pvector-large-finger-middle pv)
-         (core-vector-insert/immutable
-          (core-pvector-large-finger-suffix pv)
-          suffix-len
-          suffix-len
-          value))
-        (let* ([bridge (core-pvector-large-finger-full-edge->node pv #f)]
-               [old-middle (core-pvector-large-finger-middle pv)]
-               [middle (if old-middle
-                           (core-pvector-node-concat old-middle bridge)
-                           bridge)])
-          (core-pvector-large-finger-with-suffix-vector
-           pv
-           new-len
-           middle
-           (core-immutable-vector1 value))))))
+  (core-ft-cons-right pv value 0))
 
 (define (core-pvector-large-finger-cons-right pv value)
-  (core-pvector-large-finger-cons-right/known-length
-   pv
-   (core-pvector-large-finger-length pv)
-   value))
+  (core-ft-cons-right pv value 0))
 
 (define (core-pvector-node-set node index value)
   (let ([level (core-pvector-node-level node)])
@@ -1728,564 +1538,12 @@
                       value))))
               (let* ([middle (core-pvector-large-finger-middle pv)]
                      [middle-index (fx- index prefix-len)])
-                (if (eq? (core-pvector-node-ref middle middle-index) value)
+                (if (eq? (core-ft-ref middle middle-index 1) value)
                     pv
                     (core-pvector-large-finger-with-middle
                      pv
                      len
-                     (core-pvector-node-set middle middle-index value)))))))))
-
-(define (core-pvector-insert-by-copy/unchecked pv len index value)
-  (let ([left (core-pvector-cons-right/known-length
-               (core-pvector-copy/unchecked pv len 0 index)
-               index
-               value)]
-        [right (core-pvector-copy/unchecked pv len index len)])
-    (core-pvector-append/known-length
-     left
-     (fx+ index 1)
-     right
-     (fx- len index))))
-
-(define (core-pvector-delete-by-copy/unchecked pv len index)
-  (core-pvector-append/known-length
-   (core-pvector-copy/unchecked pv len 0 index)
-   index
-   (core-pvector-copy/unchecked pv len (fx+ index 1) len)
-   (fx- len (fx+ index 1))))
-
-(define (core-pvector-large-finger-insert/known-length pv len index value)
-  (let* ([prefix-len (core-pvector-large-finger-prefix-length pv)]
-         [new-len (fx+ len 1)])
-    (if (and (fx<= index prefix-len)
-             (fx< prefix-len core-pvector-digit-max))
-        (core-pvector-large-finger-with-prefix-vector
-         pv
-         new-len
-         (core-vector-insert/immutable
-          (core-pvector-large-finger-prefix pv)
-          prefix-len
-          index
-          value)
-         (core-pvector-large-finger-middle pv))
-        (let* ([suffix-len (core-pvector-large-finger-suffix-length pv)]
-               [suffix-start (fx- len suffix-len)])
-          (if (and (fx>= index suffix-start)
-                   (fx< suffix-len core-pvector-digit-max))
-              (core-pvector-large-finger-with-suffix-vector
-               pv
-               new-len
-               (core-pvector-large-finger-middle pv)
-               (core-vector-insert/immutable
-                (core-pvector-large-finger-suffix pv)
-                suffix-len
-                (fx- index suffix-start)
-                value))
-              (let* ([middle (core-pvector-large-finger-middle pv)]
-                     [middle-start prefix-len]
-                     [middle-len (if middle (core-pvector-node-measure middle) 0)])
-                (if (and middle
-                         (fx>= index middle-start)
-                         (fx<= index (fx+ middle-start middle-len)))
-                    ;; in-place middle insertion keeps the depth
-                    ;; logarithmic under repeated inserts
-                    (let-values ([(r1 r2) (core-pvector-node-insert-at
-                                           middle (fx- index middle-start) value)])
-                      (core-pvector-large-finger-with-middle
-                       pv new-len
-                       (if r2 (core-pvector-node-link2 r1 r2) r1)))
-                    (core-pvector-insert-by-copy/unchecked pv len index value))))))))
-
-(define (core-pvector-large-finger-delete/known-length pv len index)
-  (let* ([new-len (fx- len 1)]
-         [prefix-len (core-pvector-large-finger-prefix-length pv)])
-    (cond
-     [(fx< index prefix-len)
-      (if (fx> prefix-len 1)
-           (core-pvector-large-finger-with-prefix-vector
-            pv
-            new-len
-            (core-vector-remove/immutable
-             (core-pvector-large-finger-prefix pv)
-             prefix-len
-             index)
-            (core-pvector-large-finger-middle pv))
-          (core-pvector-delete-by-copy/unchecked pv len index))]
-     [else
-      (let* ([suffix-len (core-pvector-large-finger-suffix-length pv)]
-             [suffix-start (fx- len suffix-len)])
-        (if (and (fx>= index suffix-start)
-                 (fx> suffix-len 1))
-            (core-pvector-large-finger-with-suffix-vector
-             pv
-             new-len
-             (core-pvector-large-finger-middle pv)
-             (core-vector-remove/immutable
-              (core-pvector-large-finger-suffix pv)
-              suffix-len
-              (fx- index suffix-start)))
-            (core-pvector-delete-by-copy/unchecked pv len index)))])))
-
-(define (core-pvector-large-finger-delete-edge-view+rest/known-length pv len index)
-  (let* ([new-len (fx- len 1)]
-         [prefix-len (core-pvector-large-finger-prefix-length pv)])
-    (cond
-     [(fx< index prefix-len)
-      (if (fx> prefix-len 1)
-          (values
-           (core-pvector-large-finger-prefix-ref pv index)
-           (core-pvector-large-finger-with-prefix-vector
-            pv
-            new-len
-            (core-vector-remove/immutable
-             (core-pvector-large-finger-prefix pv)
-             prefix-len
-             index)
-            (core-pvector-large-finger-middle pv)))
-          (values #f #f))]
-     [else
-      (let* ([suffix-len (core-pvector-large-finger-suffix-length pv)]
-             [suffix-start (fx- len suffix-len)])
-        (if (and (fx>= index suffix-start)
-                 (fx> suffix-len 1))
-            (let ([suffix-index (fx- index suffix-start)])
-              (values
-               (core-pvector-large-finger-suffix-ref pv suffix-index)
-               (core-pvector-large-finger-with-suffix-vector
-                pv
-                new-len
-                (core-pvector-large-finger-middle pv)
-                (core-vector-remove/immutable
-                 (core-pvector-large-finger-suffix pv)
-                 suffix-len
-                 suffix-index))))
-            (values #f #f)))])))
-
-(define (core-pvector-large-finger-split-edge/known-length pv len index)
-  (let* ([prefix (core-pvector-large-finger-prefix pv)]
-         [prefix-len (#%vector-length prefix)])
-    (cond
-     [(and (fx< index prefix-len)
-           (fx< (fx+ index 1) prefix-len))
-      (let ([middle (core-pvector-large-finger-middle pv)]
-            [suffix (core-pvector-large-finger-suffix pv)])
-        (values
-         (if (fx= index 1)
-             (core-make-single-pvector (#3%vector-ref prefix 0))
-             (core-pvector-short-copy-from-vector prefix 0 index))
-         (#3%vector-ref prefix index)
-         (make-core-pvector-large-finger
-          (fx- len (fx+ index 1))
-          (core-vector-copy-range/immutable prefix (fx+ index 1) prefix-len)
-          middle
-          suffix)
-         #t))]
-     [else
-      (let* ([suffix (core-pvector-large-finger-suffix pv)]
-             [suffix-len (#%vector-length suffix)]
-             [suffix-start (fx- len suffix-len)])
-        (if (and (fx>= index suffix-start)
-                 (fx> (fx- index suffix-start) 0))
-            (let ([suffix-index (fx- index suffix-start)]
-                  [middle (core-pvector-large-finger-middle pv)])
-              (values
-               (make-core-pvector-large-finger
-                index
-                prefix
-                middle
-                (core-vector-copy-range/immutable suffix 0 suffix-index))
-               (#3%vector-ref suffix suffix-index)
-               (let* ([right-offset (fx+ suffix-index 1)]
-                      [right-len (fx- suffix-len right-offset)])
-                 (if (fx= right-len 1)
-                     (core-make-single-pvector
-                      (#3%vector-ref suffix right-offset))
-                     (core-pvector-short-copy-from-vector
-                      suffix
-                      right-offset
-                      right-len)))
-               #t))
-            (values #f #f #f #f)))])))
-
-(define (core-pvector-large-finger-split-at-edge/known-length pv len pos)
-  (let* ([prefix (core-pvector-large-finger-prefix pv)]
-         [prefix-len (#%vector-length prefix)])
-    (cond
-     [(and (fx> pos 1)
-           (fx< pos prefix-len))
-      (let ([right-len (fx- len pos)]
-            [middle (core-pvector-large-finger-middle pv)]
-            [suffix (core-pvector-large-finger-suffix pv)])
-        (values
-         (core-pvector-short-copy-from-vector prefix 0 pos)
-         (if (fx<= right-len core-pvector-digit-max)
-             (let* ([suffix-len (#%vector-length suffix)]
-                    [suffix-start (fx- len suffix-len)])
-               (core-pvector-short-copy-from-known-pieces
-                prefix
-                prefix-len
-                middle
-                suffix
-                suffix-start
-                pos
-                right-len))
-             (make-core-pvector-large-finger
-              right-len
-              (core-vector-copy-range/immutable prefix pos prefix-len)
-              middle
-              suffix))
-         #t))]
-     [else
-      (let* ([suffix (core-pvector-large-finger-suffix pv)]
-             [suffix-len (#%vector-length suffix)]
-             [suffix-start (fx- len suffix-len)])
-        (if (and (fx> pos suffix-start)
-                 (fx< pos (fx- len 1)))
-            (let* ([suffix-index (fx- pos suffix-start)]
-                   [left-len pos]
-                   [right-len (fx- len pos)]
-                   [middle (core-pvector-large-finger-middle pv)])
-              (values
-               (if (fx<= left-len core-pvector-digit-max)
-                   (core-pvector-short-copy-from-known-pieces
-                    prefix
-                    prefix-len
-                    middle
-                    suffix
-                    suffix-start
-                    0
-                    left-len)
-                   (make-core-pvector-large-finger
-                    left-len
-                    prefix
-                    middle
-                    (core-vector-copy-range/immutable suffix 0 suffix-index)))
-               (core-pvector-short-copy-from-vector suffix suffix-index right-len)
-               #t))
-            (values #f #f #f)))])))
-
-(define (core-pvector-large-finger-pop-left-rest/known-length pv len)
-  (let ([prefix-len (core-pvector-large-finger-prefix-length pv)])
-    (and (fx> prefix-len 1)
-         (core-pvector-large-finger-with-prefix-vector
-          pv
-          (fx- len 1)
-          (core-vector-remove/immutable
-           (core-pvector-large-finger-prefix pv)
-           prefix-len
-           0)
-          (core-pvector-large-finger-middle pv)))))
-
-(define (core-pvector-large-finger-pop-left-rest/direct pv)
-  (core-pvector-large-finger-pop-left-rest/known-length
-   pv
-   (core-pvector-large-finger-length pv)))
-
-(define (core-pvector-large-finger-pop-left-view+rest/known-length pv len)
-  (let* ([prefix-len (core-pvector-large-finger-prefix-length pv)]
-         [value (core-pvector-large-finger-p0 pv)])
-    (values value
-            (and (fx> prefix-len 1)
-                 (core-pvector-large-finger-with-prefix-vector
-                  pv
-                  (fx- len 1)
-                  (core-vector-remove/immutable
-                   (core-pvector-large-finger-prefix pv)
-                   prefix-len
-                   0)
-                  (core-pvector-large-finger-middle pv))))))
-
-(define (core-pvector-large-finger-pop-right-rest/known-length pv len)
-  (let ([suffix-len (core-pvector-large-finger-suffix-length pv)])
-    (and (fx> suffix-len 1)
-         (core-pvector-large-finger-with-suffix-vector
-          pv
-          (fx- len 1)
-          (core-pvector-large-finger-middle pv)
-          (core-vector-remove/immutable
-           (core-pvector-large-finger-suffix pv)
-           suffix-len
-           (fx- suffix-len 1))))))
-
-(define (core-pvector-large-finger-pop-right-rest/direct pv)
-  (core-pvector-large-finger-pop-right-rest/known-length
-   pv
-   (core-pvector-large-finger-length pv)))
-
-(define (core-pvector-large-finger-pop-right-view+rest/known-length pv len)
-  (let* ([suffix-len (core-pvector-large-finger-suffix-length pv)]
-         [value (core-pvector-large-finger-suffix-ref pv (fx- suffix-len 1))])
-    (values value
-            (and (fx> suffix-len 1)
-                 (core-pvector-large-finger-with-suffix-vector
-                  pv
-                  (fx- len 1)
-                  (core-pvector-large-finger-middle pv)
-                  (core-vector-remove/immutable
-                   (core-pvector-large-finger-suffix pv)
-                   suffix-len
-                   (fx- suffix-len 1)))))))
-
-(define (core-pvector-large-finger-trim-left-edge/known-length pv len count)
-  (let ([prefix-len (core-pvector-large-finger-prefix-length pv)])
-    (and (fx> count 0)
-         (fx< count prefix-len)
-         (core-pvector-large-finger-with-prefix-vector
-          pv
-          (fx- len count)
-          (core-pvector-large-finger-edge-copy-range/immutable pv #t count prefix-len)
-          (core-pvector-large-finger-middle pv)))))
-
-(define (core-pvector-large-finger-trim-right-edge/known-length pv len count)
-  (let ([suffix-len (core-pvector-large-finger-suffix-length pv)])
-    (and (fx> count 0)
-         (fx< count suffix-len)
-         (core-pvector-large-finger-with-suffix-vector
-          pv
-          (fx- len count)
-          (core-pvector-large-finger-middle pv)
-          (core-pvector-large-finger-edge-copy-range/immutable
-           pv
-           #f
-           0
-           (fx- suffix-len count))))))
-
-(define (core-pvector-large-finger-append-right left left-len right right-len)
-  (let* ([suffix-len (core-pvector-large-finger-suffix-length left)]
-         [new-suffix-len (fx+ suffix-len right-len)])
-    (cond
-     [(fx<= new-suffix-len core-pvector-digit-max)
-      (core-pvector-large-finger-with-suffix-vector
-       left
-       (fx+ left-len right-len)
-       (core-pvector-large-finger-middle left)
-       (core-vector-insert/immutable
-        (core-pvector-large-finger-suffix left)
-        suffix-len
-        suffix-len
-        (core-pvector-inline-e0 right)))]
-     [else
-      (let* ([bridge (core-pvector-large-finger-full-edge->node left #f)]
-             [old-middle (core-pvector-large-finger-middle left)]
-             [middle (if old-middle
-                         (core-pvector-node-concat old-middle bridge)
-                         bridge)])
-        (core-pvector-large-finger-with-suffix-vector
-         left
-         (fx+ left-len right-len)
-         middle
-         (core-pvector-single->immutable-vector right)))])))
-
-(define (core-pvector-large-finger-append-left left left-len right right-len)
-  (let* ([prefix-len (core-pvector-large-finger-prefix-length right)]
-         [new-prefix-len (fx+ left-len prefix-len)])
-    (cond
-     [(fx<= new-prefix-len core-pvector-digit-max)
-      (core-pvector-large-finger-with-prefix-vector
-       right
-       (fx+ left-len right-len)
-       (core-vector-insert/immutable
-        (core-pvector-large-finger-prefix right)
-        prefix-len
-        0
-        (core-pvector-inline-e0 left))
-       (core-pvector-large-finger-middle right))]
-     [else
-      (let* ([bridge (core-pvector-large-finger-full-edge->node right #t)]
-             [old-middle (core-pvector-large-finger-middle right)]
-             [middle (if old-middle
-                         (core-pvector-node-concat bridge old-middle)
-                         bridge)])
-        (core-pvector-large-finger-with-prefix-vector
-         right
-         (fx+ left-len right-len)
-         (core-pvector-single->immutable-vector left)
-         middle))])))
-
-(define (core-pvector-full-digits-bridge-node left-suffix right-prefix)
-  (make-core-pvector-node3
-   8
-   2
-   (core-make-leaf-node3
-    (#3%vector-ref left-suffix 0)
-    (#3%vector-ref left-suffix 1)
-    (#3%vector-ref left-suffix 2))
-   (core-make-leaf-node3
-    (#3%vector-ref left-suffix 3)
-    (#3%vector-ref right-prefix 0)
-    (#3%vector-ref right-prefix 1))
-   (core-make-leaf-node2
-    (#3%vector-ref right-prefix 2)
-    (#3%vector-ref right-prefix 3))))
-
-(define (core-pvector-digit-bridge-node left-suffix right-prefix)
-  (let* ([left-len (#%vector-length left-suffix)]
-         [right-len (#%vector-length right-prefix)])
-    (cond
-     [(and (fx= left-len core-pvector-digit-max)
-           (fx= right-len core-pvector-digit-max))
-      (core-pvector-full-digits-bridge-node left-suffix right-prefix)]
-     [(fx= left-len 1)
-      (let ([l0 (#3%vector-ref left-suffix 0)]
-            [r0 (#3%vector-ref right-prefix 0)])
-        (cond
-         [(fx= right-len 1)
-          (core-make-leaf-node2 l0 r0)]
-         [(fx= right-len 2)
-          (core-make-leaf-node3
-           l0
-           r0
-           (#3%vector-ref right-prefix 1))]
-         [(fx= right-len 3)
-          (make-core-pvector-node2
-           4
-           2
-           (core-make-leaf-node2 l0 r0)
-           (core-make-leaf-node2
-            (#3%vector-ref right-prefix 1)
-            (#3%vector-ref right-prefix 2)))]
-         [else
-          (make-core-pvector-node2
-           5
-           2
-           (core-make-leaf-node3
-            l0
-            r0
-            (#3%vector-ref right-prefix 1))
-           (core-make-leaf-node2
-            (#3%vector-ref right-prefix 2)
-            (#3%vector-ref right-prefix 3)))]))]
-     [(fx= left-len 2)
-      (let ([l0 (#3%vector-ref left-suffix 0)]
-            [l1 (#3%vector-ref left-suffix 1)]
-            [r0 (#3%vector-ref right-prefix 0)])
-        (cond
-         [(fx= right-len 1)
-          (core-make-leaf-node3 l0 l1 r0)]
-         [(fx= right-len 2)
-          (make-core-pvector-node2
-           4
-           2
-           (core-make-leaf-node2 l0 l1)
-           (core-make-leaf-node2
-            r0
-            (#3%vector-ref right-prefix 1)))]
-         [(fx= right-len 3)
-          (make-core-pvector-node2
-           5
-           2
-           (core-make-leaf-node3 l0 l1 r0)
-           (core-make-leaf-node2
-            (#3%vector-ref right-prefix 1)
-            (#3%vector-ref right-prefix 2)))]
-         [else
-          (make-core-pvector-node2
-           6
-           2
-           (core-make-leaf-node3 l0 l1 r0)
-           (core-make-leaf-node3
-            (#3%vector-ref right-prefix 1)
-            (#3%vector-ref right-prefix 2)
-            (#3%vector-ref right-prefix 3)))]))]
-     [(fx= left-len 3)
-      (let ([l0 (#3%vector-ref left-suffix 0)]
-            [l1 (#3%vector-ref left-suffix 1)]
-            [l2 (#3%vector-ref left-suffix 2)]
-            [r0 (#3%vector-ref right-prefix 0)])
-        (cond
-         [(fx= right-len 1)
-          (make-core-pvector-node2
-           4
-           2
-           (core-make-leaf-node2 l0 l1)
-           (core-make-leaf-node2 l2 r0))]
-         [(fx= right-len 2)
-          (make-core-pvector-node2
-           5
-           2
-           (core-make-leaf-node3 l0 l1 l2)
-           (core-make-leaf-node2
-            r0
-            (#3%vector-ref right-prefix 1)))]
-         [(fx= right-len 3)
-          (make-core-pvector-node2
-           6
-           2
-           (core-make-leaf-node3 l0 l1 l2)
-           (core-make-leaf-node3
-            r0
-            (#3%vector-ref right-prefix 1)
-            (#3%vector-ref right-prefix 2)))]
-         [else
-          (make-core-pvector-node3
-           7
-           2
-           (core-make-leaf-node3 l0 l1 l2)
-           (core-make-leaf-node2
-            r0
-            (#3%vector-ref right-prefix 1))
-           (core-make-leaf-node2
-            (#3%vector-ref right-prefix 2)
-            (#3%vector-ref right-prefix 3)))]))]
-     [else
-      (let ([l0 (#3%vector-ref left-suffix 0)]
-            [l1 (#3%vector-ref left-suffix 1)]
-            [l2 (#3%vector-ref left-suffix 2)]
-            [l3 (#3%vector-ref left-suffix 3)]
-            [r0 (#3%vector-ref right-prefix 0)])
-        (cond
-         [(fx= right-len 1)
-          (make-core-pvector-node2
-           5
-           2
-           (core-make-leaf-node3 l0 l1 l2)
-           (core-make-leaf-node2 l3 r0))]
-         [(fx= right-len 2)
-          (make-core-pvector-node2
-           6
-           2
-           (core-make-leaf-node3 l0 l1 l2)
-           (core-make-leaf-node3
-            l3
-            r0
-            (#3%vector-ref right-prefix 1)))]
-         [else
-          (make-core-pvector-node3
-           7
-           2
-           (core-make-leaf-node3 l0 l1 l2)
-           (core-make-leaf-node2 l3 r0)
-           (core-make-leaf-node2
-            (#3%vector-ref right-prefix 1)
-            (#3%vector-ref right-prefix 2)))]))])))
-
-(define (core-pvector-large-finger-append/known-length left left-len right right-len)
-  (let* ([left-suffix (core-pvector-large-finger-suffix left)]
-         [right-prefix (core-pvector-large-finger-prefix right)]
-         [left-middle (core-pvector-large-finger-middle left)]
-         [right-middle (core-pvector-large-finger-middle right)]
-         [bridge (core-pvector-digit-bridge-node left-suffix right-prefix)]
-         [middle (if left-middle
-                     (if right-middle
-                         (core-pvector-node-concat
-                          (core-pvector-node-concat left-middle bridge)
-                          right-middle)
-                         (core-pvector-node-concat left-middle bridge))
-                     (if right-middle
-                         (core-pvector-node-concat bridge right-middle)
-                         bridge))])
-    (make-core-pvector-large-finger
-     (fx+ left-len right-len)
-     (core-pvector-large-finger-prefix left)
-     middle
-     (core-pvector-large-finger-suffix right))))
-
-(define (core-pvector-large-finger-append left right)
-  (core-pvector-large-finger-append/known-length
-   left
-   (core-pvector-large-finger-length left)
-   right
-   (core-pvector-large-finger-length right)))
+                     (core-ft-set middle middle-index value 1)))))))))
 
 (define (core-pvector-node-count node)
   (let ([level (core-pvector-node-level node)])
@@ -2327,14 +1585,6 @@
                            (core-pvector-node3-count
                             (core-pvector-node3-c node)))))))))
 
-(define (core-vector->inline vec len)
-  (make-core-pvector-inline
-   len
-   (if (fx< 0 len) (#3%vector-ref vec 0) #f)
-   (if (fx< 1 len) (#3%vector-ref vec 1) #f)
-   (if (fx< 2 len) (#3%vector-ref vec 2) #f)
-   (if (fx< 3 len) (#3%vector-ref vec 3) #f)))
-
 (define (core-make-single-pvector value)
   (make-core-pvector-inline 1 value #f #f #f))
 
@@ -2349,9 +1599,6 @@
 
 (define (core-immutable-vector4 a b c d)
   (inline:vector-immutable a b c d))
-
-(define (core-pvector-single->immutable-vector pv)
-  (core-immutable-vector1 (core-pvector-inline-e0 pv)))
 
 (define (core-make-deep2-pvector left-value right-value)
   (make-core-pvector-large-finger/inline
@@ -2507,47 +1754,6 @@
     (core-pvector-large-finger-ref/known-length pv len index)]
    [else
     (error 'pvector-ref "index out of bounds")]))
-
-(define (core-vector-fill-range! dest dest-offset src start end)
-  (let loop ([i start] [offset dest-offset])
-    (if (fx= i end)
-        offset
-        (begin
-          (#3%vector-set! dest offset (#3%vector-ref src i))
-          (loop (fx+ i 1) (fx+ offset 1))))))
-
-(define (core-vector-map-range! dest dest-offset src start end proc)
-  (let loop ([i start] [offset dest-offset])
-    (if (fx= i end)
-        offset
-        (begin
-          (#3%vector-set! dest offset (proc (#3%vector-ref src i)))
-          (loop (fx+ i 1) (fx+ offset 1))))))
-
-(define (core-vector-segment-fill-range! dest offset src start end segment-start segment-end)
-  (let ([copy-start (fxmax start segment-start)]
-        [copy-end (fxmin end segment-end)])
-    (if (fx< copy-start copy-end)
-        (core-vector-fill-range!
-         dest
-         offset
-         src
-         (fx- copy-start segment-start)
-         (fx- copy-end segment-start))
-        offset)))
-
-(define (core-vector-segment-map-range! dest offset src start end segment-start segment-end proc)
-  (let ([map-start (fxmax start segment-start)]
-        [map-end (fxmin end segment-end)])
-    (if (fx< map-start map-end)
-        (core-vector-map-range!
-         dest
-         offset
-         src
-         (fx- map-start segment-start)
-         (fx- map-end segment-start)
-         proc)
-        offset)))
 
 (define (core-pvector-node-leaf-fill-range! dest offset node start end)
   (if (core-pvector-node2? node)
@@ -2870,174 +2076,24 @@
                    dest offset (core-pvector-node3-c node) c-start start end proc)))))))
 
 (define (core-pvector-large-finger-fill-range!/known-length dest dest-offset pv len start end)
-  (let ([prefix-len (core-pvector-large-finger-prefix-length pv)])
-    (cond
-     [(fx= start end) dest-offset]
-     [(fx<= end prefix-len)
-      (core-pvector-large-finger-edge-fill-range!
-       dest dest-offset pv #t start end)]
-     [else
-      (let* ([suffix-len (core-pvector-large-finger-suffix-length pv)]
-             [middle-start prefix-len]
-             [suffix-start (fx- len suffix-len)])
-        (cond
-         [(and (fx= start 0)
-               (fx= end len))
-          (let ([offset (core-pvector-large-finger-prefix-fill-all!
-                         dest dest-offset pv prefix-len)])
-            (core-pvector-large-finger-suffix-fill-all!
-             dest
-             (if (fx= suffix-start prefix-len)
-                 offset
-                 (core-pvector-node-fill-all!
-                  dest
-                  offset
-                  (core-pvector-large-finger-middle pv)))
-             pv
-             suffix-len))]
-         [(fx>= start suffix-start)
-          (core-pvector-large-finger-edge-fill-range!
-           dest
-           dest-offset
-           pv
-           #f
-           (fx- start suffix-start)
-           (fx- end suffix-start))]
-         [(and (fx>= start middle-start)
-               (fx<= end suffix-start))
-          (core-pvector-node-fill-range!
-           dest
-           dest-offset
-           (core-pvector-large-finger-middle pv)
-           (fx- start middle-start)
-           (fx- end middle-start))]
-         [else
-          (let* ([offset (core-pvector-large-finger-edge-segment-fill-range!
-                          dest
-                          dest-offset
-                          pv
-                          #t
-                          start
-                          end
-                          0
-                          prefix-len)]
-                 [copy-start (fxmax start middle-start)]
-                 [copy-end (fxmin end suffix-start)]
-                 [offset (if (fx< copy-start copy-end)
-                             (core-pvector-node-fill-range!
-                              dest
-                              offset
-                              (core-pvector-large-finger-middle pv)
-                              (fx- copy-start middle-start)
-                              (fx- copy-end middle-start))
-                             offset)])
-            (core-pvector-large-finger-edge-segment-fill-range!
-             dest
-             offset
-             pv
-             #f
-             start
-             end
-             suffix-start
-             len))]))])))
-
-(define (core-pvector-large-finger-fill-range! dest dest-offset pv start end)
-  (core-pvector-large-finger-fill-range!/known-length
-   dest
-   dest-offset
-   pv
-   (core-pvector-large-finger-length pv)
-   start
-   end))
-
-(define (core-pvector-large-finger-map-range!/known-length dest dest-offset pv len start end proc)
-  (let ([prefix-len (core-pvector-large-finger-prefix-length pv)])
-    (cond
-     [(fx= start end) dest-offset]
-     [(fx<= end prefix-len)
-      (core-pvector-large-finger-edge-map-range!
-       dest dest-offset pv #t start end proc)]
-     [else
-      (let* ([suffix-len (core-pvector-large-finger-suffix-length pv)]
-             [middle-start prefix-len]
-             [suffix-start (fx- len suffix-len)])
-        (cond
-         [(and (fx= start 0)
-               (fx= end len))
-          (let ([offset (core-pvector-large-finger-prefix-map-all!
-                         dest dest-offset pv prefix-len proc)])
-            (core-pvector-large-finger-suffix-map-all!
-             dest
-             (if (fx= suffix-start prefix-len)
-                 offset
-                 (core-pvector-node-map-all!
-                  dest
-                  offset
-                  (core-pvector-large-finger-middle pv)
-                  proc))
-             pv
-             suffix-len
-             proc))]
-         [(fx>= start suffix-start)
-          (core-pvector-large-finger-edge-map-range!
-           dest
-           dest-offset
-           pv
-           #f
-           (fx- start suffix-start)
-           (fx- end suffix-start)
-           proc)]
-         [(and (fx>= start middle-start)
-               (fx<= end suffix-start))
-          (core-pvector-node-map-range!
-           dest
-           dest-offset
-           (core-pvector-large-finger-middle pv)
-           (fx- start middle-start)
-           (fx- end middle-start)
-           proc)]
-         [else
-          (let* ([offset (core-pvector-large-finger-edge-segment-map-range!
-                          dest
-                          dest-offset
-                          pv
-                          #t
-                          start
-                          end
-                          0
-                          prefix-len
-                          proc)]
-                 [map-start (fxmax start middle-start)]
-                 [map-end (fxmin end suffix-start)]
-                 [offset (if (fx< map-start map-end)
-                             (core-pvector-node-map-range!
-                              dest
-                              offset
-                              (core-pvector-large-finger-middle pv)
-                              (fx- map-start middle-start)
-                              (fx- map-end middle-start)
-                              proc)
-                             offset)])
-            (core-pvector-large-finger-edge-segment-map-range!
-             dest
-             offset
-             pv
-             #f
-             start
-             end
-             suffix-start
-             len
-             proc))]))])))
-
-(define (core-pvector-large-finger-map-range! dest dest-offset pv start end proc)
-  (core-pvector-large-finger-map-range!/known-length
-   dest
-   dest-offset
-   pv
-   (core-pvector-large-finger-length pv)
-   start
-   end
-   proc))
+  (cond
+   [(fx= start end) dest-offset]
+   [(and (fx= start 0) (fx= end len))
+    (core-ft-fold-items
+     pv dest-offset
+     (lambda (offset item level)
+       (if (fx= level 0)
+           (begin (#3%vector-set! dest offset item) (fx+ offset 1))
+           (core-pvector-node-fill-all! dest offset item)))
+     0)]
+   [else
+    (core-ft-fold-items-range
+     pv 0 start end dest-offset
+     (lambda (offset item item-start level)
+       (if (fx= level 0)
+           (begin (#3%vector-set! dest offset item) (fx+ offset 1))
+           (core-pvector-node-fill-entry! dest offset item item-start start end)))
+     0)]))
 
 (define (core-pvector-fill-range!/known-length vec offset pv len start end)
   (cond
@@ -3053,85 +2109,6 @@
    [(core-pvector-large-finger? pv)
     (core-pvector-large-finger-fill-range!/known-length vec offset pv len start end)]
    [else offset]))
-
-(define (core-pvector-fill-range! vec offset pv start end)
-  (cond
-   [(fx= start end)
-    offset]
-   [(core-pvector-inline? pv)
-    (let loop ([i start] [offset offset])
-      (if (fx= i end)
-          offset
-          (begin
-            (#3%vector-set! vec offset (core-pvector-inline-ref pv i))
-            (loop (fx+ i 1) (fx+ offset 1)))))]
-   [(core-pvector-large-finger? pv)
-    (core-pvector-large-finger-fill-range! vec offset pv start end)]
-   [else offset]))
-
-(define (core-pvector-map-range!/known-length vec offset pv len start end proc)
-  (cond
-   [(fx= start end)
-    offset]
-   [(core-pvector-inline? pv)
-    (let loop ([i start] [offset offset])
-      (if (fx= i end)
-          offset
-          (begin
-            (#3%vector-set! vec offset (proc (core-pvector-inline-ref pv i)))
-            (loop (fx+ i 1) (fx+ offset 1)))))]
-   [(core-pvector-large-finger? pv)
-    (core-pvector-large-finger-map-range!/known-length vec offset pv len start end proc)]
-   [else offset]))
-
-(define (core-pvector-map-range! vec offset pv start end proc)
-  (cond
-   [(fx= start end)
-    offset]
-   [(core-pvector-inline? pv)
-    (let loop ([i start] [offset offset])
-      (if (fx= i end)
-          offset
-          (begin
-            (#3%vector-set! vec offset (proc (core-pvector-inline-ref pv i)))
-            (loop (fx+ i 1) (fx+ offset 1)))))]
-   [(core-pvector-large-finger? pv)
-    (core-pvector-large-finger-map-range! vec offset pv start end proc)]
-   [else offset]))
-
-(define (core-vector-for-each-range vec start end proc)
-  (let loop ([i start])
-    (unless (fx= i end)
-      (proc (#3%vector-ref vec i))
-      (loop (fx+ i 1)))))
-
-(define (core-vector->list-range vec start end acc)
-  (let loop ([i (fx- end 1)] [acc acc])
-    (if (fx< i start)
-        acc
-        (loop (fx- i 1)
-              (cons (#3%vector-ref vec i) acc)))))
-
-(define (core-vector-segment-for-each-range vec start end segment-start segment-end proc)
-  (let ([visit-start (fxmax start segment-start)]
-        [visit-end (fxmin end segment-end)])
-    (when (fx< visit-start visit-end)
-      (core-vector-for-each-range
-       vec
-       (fx- visit-start segment-start)
-       (fx- visit-end segment-start)
-       proc))))
-
-(define (core-vector-segment->list-range vec start end segment-start segment-end acc)
-  (let ([copy-start (fxmax start segment-start)]
-        [copy-end (fxmin end segment-end)])
-    (if (fx< copy-start copy-end)
-        (core-vector->list-range
-         vec
-         (fx- copy-start segment-start)
-         (fx- copy-end segment-start)
-         acc)
-        acc)))
 
 (define (core-pvector-node-for-each-entry entry entry-start start end proc)
   (let* ([entry-measure (core-pvector-node-measure entry)]
@@ -3206,75 +2183,28 @@
                   (core-pvector-node->list-entry a 0 start end acc)))))))
 
 (define (core-pvector-large-finger-for-each-range/known-length pv len start end proc)
-  (let ([prefix-len (core-pvector-large-finger-prefix-length pv)])
-    (cond
-     [(fx= start end) (void)]
-     [(fx<= end prefix-len)
-      (core-pvector-large-finger-edge-for-each-range pv #t start end proc)]
-     [else
-      (let* ([suffix-len (core-pvector-large-finger-suffix-length pv)]
-             [middle-start prefix-len]
-             [suffix-start (fx- len suffix-len)])
-        (cond
-         [(and (fx= start 0)
-               (fx= end len))
-          (core-pvector-large-finger-prefix-for-each-all pv prefix-len proc)
-          (unless (fx= suffix-start prefix-len)
-            (core-pvector-node-for-each-all
-             (core-pvector-large-finger-middle pv)
-             proc))
-          (core-pvector-large-finger-suffix-for-each-all pv suffix-len proc)]
-         [(fx>= start suffix-start)
-          (core-pvector-large-finger-edge-for-each-range
-           pv
-           #f
-           (fx- start suffix-start)
-           (fx- end suffix-start)
-           proc)]
-         [(and (fx>= start middle-start)
-               (fx<= end suffix-start))
-          (core-pvector-node-for-each-range
-           (core-pvector-large-finger-middle pv)
-           (fx- start middle-start)
-           (fx- end middle-start)
-           proc)]
-         [else
-          (core-pvector-large-finger-edge-segment-for-each-range
-           pv #t start end 0 prefix-len proc)
-          (let ([visit-start (fxmax start middle-start)]
-                [visit-end (fxmin end suffix-start)])
-            (when (fx< visit-start visit-end)
-              (core-pvector-node-for-each-range
-               (core-pvector-large-finger-middle pv)
-               (fx- visit-start middle-start)
-               (fx- visit-end middle-start)
-               proc)))
-          (core-pvector-large-finger-edge-segment-for-each-range
-           pv
-           #f
-           start
-           end
-           suffix-start
-           len
-           proc)]))])))
-
-(define (core-pvector-large-finger-for-each-range pv start end proc)
-  (core-pvector-large-finger-for-each-range/known-length
-   pv
-   (core-pvector-large-finger-length pv)
-   start
-   end
-   proc))
-
-(define (core-pvector-large-finger-edge-fold-left-range
-         pv prefix? start end acc proc)
-  (let loop ([i start] [acc acc])
-    (if (fx= i end)
-        acc
-        (loop (fx+ i 1)
-              (proc acc
-                    (core-pvector-large-finger-edge-ref
-                     pv prefix? i))))))
+  (cond
+   [(fx= start end) (void)]
+   [(and (fx= start 0) (fx= end len))
+    (core-ft-fold-items
+     pv #f
+     (lambda (acc item level)
+       (if (fx= level 0)
+           (proc item)
+           (core-pvector-node-for-each-all item proc))
+       #f)
+     0)
+    (void)]
+   [else
+    (core-ft-fold-items-range
+     pv 0 start end #f
+     (lambda (acc item item-start level)
+       (if (fx= level 0)
+           (proc item)
+           (core-pvector-node-for-each-entry item item-start start end proc))
+       #f)
+     0)
+    (void)]))
 
 (define (core-pvector-node-leaf-fold-left-all node acc proc)
   (if (core-pvector-node2? node)
@@ -3314,85 +2244,33 @@
                proc))))))
 
 (define (core-pvector-large-finger-fold-left-all/known-length pv len acc proc)
-  (let* ([prefix-len (core-pvector-large-finger-prefix-length pv)]
-         [acc (core-pvector-large-finger-prefix-fold-left-all
-               pv prefix-len acc proc)]
-         [suffix-len (core-pvector-large-finger-suffix-length pv)]
-         [suffix-start (fx- len suffix-len)]
-         [acc (if (fx= suffix-start prefix-len)
-                  acc
-                  (core-pvector-node-fold-left-all
-                   (core-pvector-large-finger-middle pv)
-                   acc
-                   proc))])
-    (core-pvector-large-finger-suffix-fold-left-all
-     pv suffix-len acc proc)))
+  (core-ft-fold-items
+   pv acc
+   (lambda (acc item level)
+     (if (fx= level 0)
+         (proc acc item)
+         (core-pvector-node-fold-left-all item acc proc)))
+   0))
 
 (define (core-pvector-large-finger->list-range/known-length pv len start end acc)
-  (let ([prefix-len (core-pvector-large-finger-prefix-length pv)])
-    (cond
-     [(fx= start end) acc]
-     [(fx<= end prefix-len)
-      (core-pvector-large-finger-edge->list-range pv #t start end acc)]
-     [else
-      (let* ([suffix-len (core-pvector-large-finger-suffix-length pv)]
-             [middle-start prefix-len]
-             [suffix-start (fx- len suffix-len)])
-        (cond
-         [(and (fx= start 0)
-               (fx= end len))
-          (core-pvector-large-finger-prefix->list-all
-           pv
-           prefix-len
-           (let ([acc (core-pvector-large-finger-suffix->list-all
-                       pv suffix-len acc)])
-             (if (fx= suffix-start prefix-len)
-                 acc
-                 (core-pvector-node->list-all
-                  (core-pvector-large-finger-middle pv)
-                  acc))))]
-         [(fx>= start suffix-start)
-          (core-pvector-large-finger-edge->list-range
-           pv
-           #f
-           (fx- start suffix-start)
-           (fx- end suffix-start)
-           acc)]
-         [(and (fx>= start middle-start)
-               (fx<= end suffix-start))
-          (core-pvector-node->list-range
-           (core-pvector-large-finger-middle pv)
-           (fx- start middle-start)
-           (fx- end middle-start)
-           acc)]
-         [else
-          (let* ([acc (core-pvector-large-finger-edge-segment->list-range
-                       pv
-                       #f
-                       start
-                       end
-                       suffix-start
-                       len
-                       acc)]
-                 [copy-start (fxmax start middle-start)]
-                 [copy-end (fxmin end suffix-start)]
-                 [acc (if (fx< copy-start copy-end)
-                          (core-pvector-node->list-range
-                           (core-pvector-large-finger-middle pv)
-                           (fx- copy-start middle-start)
-                           (fx- copy-end middle-start)
-                           acc)
-                          acc)])
-            (core-pvector-large-finger-edge-segment->list-range
-             pv #t start end 0 prefix-len acc))]))])))
-
-(define (core-pvector-large-finger->list-range pv start end acc)
-  (core-pvector-large-finger->list-range/known-length
-   pv
-   (core-pvector-large-finger-length pv)
-   start
-   end
-   acc))
+  (cond
+   [(fx= start end) acc]
+   [(and (fx= start 0) (fx= end len))
+    (core-ft-fold-items/reverse
+     pv acc
+     (lambda (acc item level)
+       (if (fx= level 0)
+           (cons item acc)
+           (core-pvector-node->list-all item acc)))
+     0)]
+   [else
+    (core-ft-fold-items-range/reverse
+     pv 0 start end acc
+     (lambda (acc item item-start level)
+       (if (fx= level 0)
+           (cons item acc)
+           (core-pvector-node->list-entry item item-start start end acc)))
+     0)]))
 
 (define (core-pvector-for-each-range/known-length pv len start end proc)
   (cond
@@ -3406,18 +2284,6 @@
     (core-pvector-large-finger-for-each-range/known-length pv len start end proc)]
    [else (void)]))
 
-(define (core-pvector-for-each-range pv start end proc)
-  (cond
-   [(fx= start end) (void)]
-   [(core-pvector-inline? pv)
-    (let loop ([i start])
-      (unless (fx= i end)
-        (proc (core-pvector-inline-ref pv i))
-        (loop (fx+ i 1))))]
-   [(core-pvector-large-finger? pv)
-    (core-pvector-large-finger-for-each-range pv start end proc)]
-   [else (void)]))
-
 (define (core-pvector->list-range/known-length pv len start end acc)
   (cond
    [(fx= start end) acc]
@@ -3429,19 +2295,6 @@
                 (cons (core-pvector-inline-ref pv i) acc))))]
    [(core-pvector-large-finger? pv)
     (core-pvector-large-finger->list-range/known-length pv len start end acc)]
-   [else acc]))
-
-(define (core-pvector->list-range pv start end acc)
-  (cond
-   [(fx= start end) acc]
-   [(core-pvector-inline? pv)
-    (let loop ([i (fx- end 1)] [acc acc])
-      (if (fx< i start)
-          acc
-          (loop (fx- i 1)
-                (cons (core-pvector-inline-ref pv i) acc))))]
-   [(core-pvector-large-finger? pv)
-    (core-pvector-large-finger->list-range pv start end acc)]
    [else acc]))
 
 (define (core-check-index who pv index)
@@ -3505,16 +2358,6 @@
    [(fx= index (fx- len 1)) (core-pvector-view-right pv)]
    [else (core-pvector-ref/unchecked/known-length pv len index)]))
 
-(define (core-pvector-ref-start-edge/unchecked pv len index)
-  (if (fx= index 0)
-      (core-pvector-view-left pv)
-      (core-pvector-ref/unchecked/known-length pv len index)))
-
-(define (core-pvector-ref-end-edge/unchecked pv len index)
-  (if (fx= index (fx- len 1))
-      (core-pvector-view-right pv)
-      (core-pvector-ref/unchecked/known-length pv len index)))
-
 (define core-unsafe-pvector-length core-pvector-length/unchecked)
 (define core-unsafe-pvector-ref core-pvector-ref/unchecked)
 ;; Each primitive is its own procedure so that its `object-name` is the
@@ -3543,17 +2386,17 @@
         (make-core-pvector-cursor-node-frame node #t (fx- arity 1) -1 -1)
         (make-core-pvector-cursor-node-frame node #f 0 arity 1))))
 
-(define (core-pvector-push-digit-cursor-frame pv prefix? reverse? stack)
+(define (core-pvector-push-digit-cursor-frame pv prefix? reverse? stack level)
   (let ([len (if prefix?
                  (core-pvector-large-finger-prefix-length pv)
                  (core-pvector-large-finger-suffix-length pv))])
     (cond
      [(fx= len 0) stack]
      [reverse?
-      (cons (make-core-pvector-cursor-digit-frame pv prefix? (fx- len 1) -1 -1)
+      (cons (make-core-pvector-cursor-digit-frame pv prefix? (fx- len 1) -1 -1 level)
             stack)]
      [else
-      (cons (make-core-pvector-cursor-digit-frame pv prefix? 0 len 1)
+      (cons (make-core-pvector-cursor-digit-frame pv prefix? 0 len 1 level)
             stack)])))
 
 (define (core-pvector-push-node-cursor-frame node reverse? stack)
@@ -3602,25 +2445,39 @@
        reverse?
        stack)))]))
 
-(define (core-pvector-push-large-finger-cursor-frames pv reverse? stack)
+;; frames for a tree at `level`: the empty tree adds nothing, a Single
+;; node adds a node frame, and a Deep adds its digits around its middle
+(define (core-pvector-push-ft-cursor-frames ft reverse? stack level)
+  (cond
+   [(core-ft-empty? ft) stack]
+   [(core-pvector-large-finger? ft)
+    (core-pvector-push-large-finger-cursor-frames ft reverse? stack level)]
+   [else
+    (core-pvector-push-node-cursor-frame ft reverse? stack)]))
+
+(define (core-pvector-push-large-finger-cursor-frames pv reverse? stack level)
   (let ([middle (core-pvector-large-finger-middle pv)])
     (if reverse?
         (core-pvector-push-digit-cursor-frame
          pv
          #f
          reverse?
-         (core-pvector-push-node-cursor-frame
+         (core-pvector-push-ft-cursor-frames
           middle
           reverse?
-          (core-pvector-push-digit-cursor-frame pv #t reverse? stack)))
+          (core-pvector-push-digit-cursor-frame pv #t reverse? stack level)
+          (fx+ level 1))
+         level)
         (core-pvector-push-digit-cursor-frame
          pv
          #t
          reverse?
-         (core-pvector-push-node-cursor-frame
+         (core-pvector-push-ft-cursor-frames
           middle
           reverse?
-          (core-pvector-push-digit-cursor-frame pv #f reverse? stack))))))
+          (core-pvector-push-digit-cursor-frame pv #f reverse? stack level)
+          (fx+ level 1))
+         level))))
 
 (define (core-pvector-cursor-pop! cursor rest)
   (core-pvector-cursor-stack-set! cursor rest)
@@ -3630,21 +2487,35 @@
   (let ([index (core-pvector-cursor-digit-frame-index frame)])
     (if (fx= index (core-pvector-cursor-digit-frame-end frame))
         (core-pvector-cursor-pop! cursor rest)
-        (let ([next-index
-               (fx+ index (core-pvector-cursor-digit-frame-step frame))])
-          (core-pvector-cursor-value-set!
-           cursor
-           (if (core-pvector-cursor-digit-frame-prefix? frame)
-               (core-pvector-large-finger-prefix-ref
-                (core-pvector-cursor-digit-frame-pv frame)
-                index)
-               (core-pvector-large-finger-suffix-ref
-                (core-pvector-cursor-digit-frame-pv frame)
-                index)))
-          (if (fx= next-index (core-pvector-cursor-digit-frame-end frame))
-              (core-pvector-cursor-stack-set! cursor rest)
-              (core-pvector-cursor-digit-frame-index-set! frame next-index))
-          cursor))))
+        (let* ([next-index
+                (fx+ index (core-pvector-cursor-digit-frame-step frame))]
+               [item
+                (if (core-pvector-cursor-digit-frame-prefix? frame)
+                    (core-pvector-large-finger-prefix-ref
+                     (core-pvector-cursor-digit-frame-pv frame)
+                     index)
+                    (core-pvector-large-finger-suffix-ref
+                     (core-pvector-cursor-digit-frame-pv frame)
+                     index))]
+               [rest (if (fx= next-index (core-pvector-cursor-digit-frame-end frame))
+                         rest
+                         (begin
+                           (core-pvector-cursor-digit-frame-index-set! frame next-index)
+                           (cons frame rest)))])
+          (if (fx= (core-pvector-cursor-digit-frame-level frame) 0)
+              (begin
+                (core-pvector-cursor-value-set! cursor item)
+                (core-pvector-cursor-stack-set! cursor rest)
+                cursor)
+              ;; the item is a node: descend into it
+              (begin
+                (core-pvector-cursor-stack-set!
+                 cursor
+                 (core-pvector-push-node-cursor-frame
+                  item
+                  (fx< (core-pvector-cursor-digit-frame-step frame) 0)
+                  rest))
+                (core-pvector-cursor-advance! cursor)))))))
 
 (define (core-pvector-cursor-node-leaf-next! cursor frame rest)
   (let ([index (core-pvector-cursor-node-frame-index frame)])
@@ -3701,7 +2572,7 @@
     (core-pvector-cursor-advance!
      (make-core-pvector-cursor
       #f
-      (core-pvector-push-large-finger-cursor-frames pv reverse? '())))]))
+      (core-pvector-push-large-finger-cursor-frames pv reverse? '() 0)))]))
 
 (define (core-pvector-cursor-next cursor)
   (core-pvector-cursor-advance! cursor))
@@ -3710,10 +2581,6 @@
   (let ([value (core-pvector-cursor-value cursor)])
     (values value
             (core-pvector-cursor-next cursor))))
-
-(define (core-pvector-fill-vector! vec offset pv)
-  (let ([len (core-pvector-length pv)])
-    (core-pvector-fill-range!/known-length vec offset pv len 0 len)))
 
 (define (core-pvector->vector pv)
   (let ([len (core-pvector-length/unchecked
@@ -3824,71 +2691,15 @@
 
 (define (core-pvector-pop-left pv)
   (let ([len (core-check-index 'pvector-pop-left pv 0)])
-    (cond
-     [(fx= len 1)
-      (values (core-pvector-view-left pv) empty-core-pvector)]
-     [(fx= len 2)
-      (values (core-pvector-view-left pv)
-              (core-make-single-pvector (core-pvector-view-right pv)))]
-     [(core-pvector-large-finger? pv)
-      (let-values ([(value direct)
-                    (core-pvector-large-finger-pop-left-view+rest/known-length
-                     pv
-                     len)])
-        (values value
-                (or direct
-                    (let ([middle (core-pvector-large-finger-middle pv)])
-                      (if middle
-                          (let-values ([(rest leaf)
-                                        (core-pvector-node-pop-left middle)])
-                            (core-pvector-large-finger-with-prefix-vector
-                             pv
-                             (fx- len 1)
-                             (core-pvector-leaf-node->vector leaf)
-                             rest))
-                          (core-pvector-copy/unchecked pv len 1 len))))))]
-     [else
-      (values (core-pvector-view-left pv)
-              (core-pvector-copy/unchecked pv len 1 len))])))
+    (core-ft-view-left pv 0)))
 
 (define (core-pvector-pop-right pv)
   (let ([len (core-pvector-length/unchecked
               (core-check-pvector 'pvector-pop-right pv))])
     (when (fx= len 0)
       (error 'pvector-pop-right "empty pvector"))
-    (cond
-     [(fx= len 1)
-      (values (core-pvector-view-right pv) empty-core-pvector)]
-     [(fx= len 2)
-      (values (core-pvector-view-right pv)
-              (core-make-single-pvector (core-pvector-view-left pv)))]
-     [(core-pvector-large-finger? pv)
-      (let-values ([(value direct)
-                    (core-pvector-large-finger-pop-right-view+rest/known-length
-                     pv
-                     len)])
-        (values value
-                (or direct
-                    (let ([middle (core-pvector-large-finger-middle pv)])
-                      (if middle
-                          ;; reload the suffix from the middle's
-                          ;; rightmost leaf, keeping the tree balanced
-                          (let-values ([(rest leaf)
-                                        (core-pvector-node-pop-right middle)])
-                            (core-pvector-large-finger-with-suffix-vector
-                             pv
-                             (fx- len 1)
-                             rest
-                             (core-pvector-leaf-node->vector leaf)))
-                          (core-pvector-copy/unchecked pv len 0 (fx- len 1)))))))]
-     [else
-      (values (core-pvector-view-right pv)
-              (core-pvector-copy/unchecked pv len 0 (fx- len 1)))])))
-
-(define (core-pvector-small-append left right)
-  (core-make-deep2-pvector
-   (core-pvector-inline-e0 left)
-   (core-pvector-inline-e0 right)))
+    (let-values ([(rest value) (core-ft-view-right pv 0)])
+      (values value rest))))
 
 (define (core-pvector-append/known-length left left-len right right-len)
   ;; the packed node word caps the measure (see core-pvector-max-length);
@@ -3902,16 +2713,7 @@
   (cond
    [(fx= left-len 0) right]
    [(fx= right-len 0) left]
-   [(and (core-pvector-large-finger? left)
-         (core-pvector-large-finger? right))
-    (core-pvector-large-finger-append/known-length
-     left left-len right right-len)]
-   [(core-pvector-large-finger? left)
-    (core-pvector-large-finger-append-right left left-len right right-len)]
-   [(core-pvector-large-finger? right)
-    (core-pvector-large-finger-append-left left left-len right right-len)]
-   [else
-    (core-pvector-small-append left right)]))
+   [else (core-ft-append left right 0)]))
 
 (define (core-pvector-append left right)
   (let ([left-len (core-pvector-length/unchecked
@@ -3920,63 +2722,25 @@
                     (core-check-pvector 'pvector-append right))])
     (core-pvector-append/known-length left left-len right right-len)))
 
+;; the elements before index `pos` (0 < pos < len)
+(define (core-pvector-take/unchecked pv pos)
+  (let-values ([(left item sub right) (core-ft-split pv pos 0)])
+    left))
+
+;; the elements from index `pos` on (0 < pos < len)
+(define (core-pvector-drop/unchecked pv pos)
+  (let-values ([(left item sub right) (core-ft-split pv pos 0)])
+    (core-ft-cons-left right item 0)))
+
 (define (core-pvector-copy/unchecked pv len start end)
   (cond
    [(fx= start end) empty-core-pvector]
    [(and (fx= start 0) (fx= end len)) pv]
+   [(fx= start 0) (core-pvector-take/unchecked pv end)]
+   [(fx= end len) (core-pvector-drop/unchecked pv start)]
    [else
-    (let ([new-len (fx- end start)])
-      (cond
-       [(fx= new-len 1)
-        (core-make-single-pvector
-         (core-pvector-ref-edge/unchecked pv len start))]
-       [(fx= new-len 2)
-        (if (core-pvector-large-finger? pv)
-            (core-pvector-large-finger-copy-short/known-length
-             pv len start new-len)
-            (core-make-deep2-pvector
-             (core-pvector-ref-start-edge/unchecked pv len start)
-             (core-pvector-ref-end-edge/unchecked pv len (fx+ start 1))))]
-       [(fx= new-len 3)
-        (if (core-pvector-large-finger? pv)
-            (core-pvector-large-finger-copy-short/known-length
-             pv len start new-len)
-            (core-make-deep3-pvector
-             (core-pvector-ref-start-edge/unchecked pv len start)
-             (core-pvector-ref/unchecked/known-length pv len (fx+ start 1))
-             (core-pvector-ref-end-edge/unchecked pv len (fx+ start 2))))]
-       [(fx= new-len 4)
-        (if (core-pvector-large-finger? pv)
-            (core-pvector-large-finger-copy-short/known-length
-             pv len start new-len)
-            (core-make-deep4-pvector
-             (core-pvector-ref-start-edge/unchecked pv len start)
-             (core-pvector-ref/unchecked/known-length pv len (fx+ start 1))
-             (core-pvector-ref/unchecked/known-length pv len (fx+ start 2))
-             (core-pvector-ref-end-edge/unchecked pv len (fx+ start 3))))]
-	       [else
-	        (let ([direct (if (core-pvector-large-finger? pv)
-	                          (or (and (fx= end len)
-	                                   (core-pvector-large-finger-trim-left-edge/known-length
-	                                    pv
-	                                    len
-	                                    start))
-	                              (and (fx= start 0)
-	                                   (core-pvector-large-finger-trim-right-edge/known-length
-	                                    pv
-	                                    len
-	                                    (fx- len end)))
-	                              (core-pvector-large-finger-copy/known-length
-	                               pv
-	                               len
-	                               start
-                               end))
-                          #f)])
-          (if direct
-              direct
-              (let ([vec (make-vector new-len)])
-                (core-pvector-fill-range!/known-length vec 0 pv len start end)
-                (core-vector->pvector/no-copy vec))))]))]))
+    (core-pvector-take/unchecked (core-pvector-drop/unchecked pv start)
+                                 (fx- end start))]))
 
 (define (core-pvector-copy pv start end)
   (let ([len (core-pvector-length/unchecked
@@ -3987,157 +2751,57 @@
       (error 'pvector-copy "starting index is greater than ending index"))
     (core-pvector-copy/unchecked pv len start end)))
 
-(define (core-pvector-split-at-left-edge/known-length pv len)
-  (if (core-pvector-large-finger? pv)
-      (let-values ([(value direct)
-                    (core-pvector-large-finger-pop-left-view+rest/known-length
-                     pv
-                     len)])
-        (values (core-make-single-pvector value)
-                (or direct
-                    (core-pvector-copy/unchecked pv len 1 len))))
-      (values (core-make-single-pvector (core-pvector-view-left pv))
-              (core-pvector-copy/unchecked pv len 1 len))))
-
-(define (core-pvector-split-at-right-edge/known-length pv len)
-  (if (core-pvector-large-finger? pv)
-      (let-values ([(value direct)
-                    (core-pvector-large-finger-pop-right-view+rest/known-length
-                     pv
-                     len)])
-        (values (or direct
-                    (core-pvector-copy/unchecked pv len 0 (fx- len 1)))
-                (core-make-single-pvector value)))
-      (values (core-pvector-copy/unchecked pv len 0 (fx- len 1))
-              (core-make-single-pvector (core-pvector-view-right pv)))))
-
 (define (core-pvector-take pv pos)
   (let ([len (core-check-end-index 'pvector-take pv pos)])
     (cond
      [(fx= pos 0) empty-core-pvector]
      [(fx= pos len) pv]
-     [else (core-pvector-copy/unchecked pv len 0 pos)])))
+     [else (core-pvector-take/unchecked pv pos)])))
 
 (define (core-pvector-drop pv pos)
   (let ([len (core-check-end-index 'pvector-drop pv pos)])
     (cond
      [(fx= pos 0) pv]
      [(fx= pos len) empty-core-pvector]
-     [else (core-pvector-copy/unchecked pv len pos len)])))
+     [else (core-pvector-drop/unchecked pv pos)])))
 
 (define (core-pvector-take-right pv pos)
   (let ([len (core-check-end-index 'pvector-take-right pv pos)])
     (cond
      [(fx= pos 0) empty-core-pvector]
      [(fx= pos len) pv]
-     [else (core-pvector-copy/unchecked pv len (fx- len pos) len)])))
+     [else (core-pvector-drop/unchecked pv (fx- len pos))])))
 
 (define (core-pvector-drop-right pv pos)
   (let ([len (core-check-end-index 'pvector-drop-right pv pos)])
     (cond
      [(fx= pos 0) pv]
      [(fx= pos len) empty-core-pvector]
-     [else (core-pvector-copy/unchecked pv len 0 (fx- len pos))])))
+     [else (core-pvector-take/unchecked pv (fx- len pos))])))
 
 (define (core-pvector-split-at pv pos)
   (let ([len (core-check-end-index 'pvector-split-at pv pos)])
     (cond
-     [(fx= pos 0)
-      (values empty-core-pvector pv)]
-     [(fx= pos len)
-      (values pv empty-core-pvector)]
-     [(fx= pos 1)
-      (core-pvector-split-at-left-edge/known-length pv len)]
-     [(fx= pos (fx- len 1))
-      (core-pvector-split-at-right-edge/known-length pv len)]
+     [(fx= pos 0) (values empty-core-pvector pv)]
+     [(fx= pos len) (values pv empty-core-pvector)]
      [else
-      (if (core-pvector-large-finger? pv)
-          (let-values ([(left right direct?)
-                        (core-pvector-large-finger-split-at-edge/known-length
-                         pv
-                         len
-                         pos)])
-            (if direct?
-                (values left right)
-                (values (core-pvector-copy/unchecked pv len 0 pos)
-                        (core-pvector-copy/unchecked pv len pos len))))
-          (values (core-pvector-copy/unchecked pv len 0 pos)
-                  (core-pvector-copy/unchecked pv len pos len)))])))
+      (let-values ([(left item sub right) (core-ft-split pv pos 0)])
+        (values left (core-ft-cons-left right item 0)))])))
 
+;; the last `pos` elements, then the elements before them
 (define (core-pvector-split-at-right pv pos)
   (let ([len (core-check-end-index 'pvector-split-at-right pv pos)])
     (cond
-     [(fx= pos 0)
-      (values empty-core-pvector pv)]
-     [(fx= pos len)
-      (values pv empty-core-pvector)]
-     [(fx= pos 1)
-      (let-values ([(left right)
-                    (core-pvector-split-at-right-edge/known-length pv len)])
-        (values right left))]
-     [(fx= pos (fx- len 1))
-      (let-values ([(left right)
-                    (core-pvector-split-at-left-edge/known-length pv len)])
-        (values right left))]
+     [(fx= pos 0) (values empty-core-pvector pv)]
+     [(fx= pos len) (values pv empty-core-pvector)]
      [else
-      (let ([split-pos (fx- len pos)])
-        (if (core-pvector-large-finger? pv)
-            (let-values ([(left right direct?)
-                          (core-pvector-large-finger-split-at-edge/known-length
-                           pv
-                           len
-                           split-pos)])
-              (if direct?
-                  (values right left)
-                  (values (core-pvector-copy/unchecked pv len split-pos len)
-                          (core-pvector-copy/unchecked pv len 0 split-pos))))
-            (values (core-pvector-copy/unchecked pv len split-pos len)
-                    (core-pvector-copy/unchecked pv len 0 split-pos))))])))
+      (let-values ([(left item sub right) (core-ft-split pv (fx- len pos) 0)])
+        (values (core-ft-cons-left right item 0) left))])))
 
 (define (core-pvector-split pv index)
   (let ([len (core-check-index 'pvector-split pv index)])
-    (cond
-     [(fx= index 0)
-      (if (core-pvector-large-finger? pv)
-          (let-values ([(value direct)
-                        (core-pvector-large-finger-pop-left-view+rest/known-length
-                         pv
-                         len)])
-            (values empty-core-pvector
-                    value
-                    (or direct
-                        (core-pvector-copy/unchecked pv len 1 len))))
-          (values empty-core-pvector
-                  (core-pvector-view-left pv)
-                  (core-pvector-copy/unchecked pv len 1 len)))]
-     [(fx= index (fx- len 1))
-      (if (core-pvector-large-finger? pv)
-          (let-values ([(value direct)
-                        (core-pvector-large-finger-pop-right-view+rest/known-length
-                         pv
-                         len)])
-            (values (or direct
-                        (core-pvector-copy/unchecked pv len 0 index))
-                    value
-                    empty-core-pvector))
-          (values (core-pvector-copy/unchecked pv len 0 index)
-                  (core-pvector-view-right pv)
-                  empty-core-pvector))]
-     [else
-      (if (core-pvector-large-finger? pv)
-          (let-values ([(left value right direct?)
-                        (core-pvector-large-finger-split-edge/known-length
-                         pv
-                         len
-                         index)])
-            (if direct?
-                (values left value right)
-                (values (core-pvector-copy/unchecked pv len 0 index)
-                        (core-pvector-ref/unchecked/known-length pv len index)
-                        (core-pvector-copy/unchecked pv len (fx+ index 1) len))))
-          (values (core-pvector-copy/unchecked pv len 0 index)
-                  (core-pvector-ref/unchecked/known-length pv len index)
-                  (core-pvector-copy/unchecked pv len (fx+ index 1) len)))])))
+    (let-values ([(left item sub right) (core-ft-split pv index 0)])
+      (values left item right))))
 
 (define (core-pvector-insert pv index value)
   (let ([len (core-check-end-index 'pvector-insert pv index)])
@@ -4146,47 +2810,57 @@
      [(fx= index 0) (core-pvector-cons-left/known-length pv len value)]
      [(fx= index len) (core-pvector-cons-right/known-length pv len value)]
      [else
-      (core-pvector-large-finger-insert/known-length pv len index value)])))
+      ;; strictly inside a Deep: a digit with room takes the element
+      ;; in place; otherwise split and rejoin
+      (let* ([plen (core-pvector-large-finger-prefix-length pv)]
+             [slen (core-pvector-large-finger-suffix-length pv)]
+             [suffix-start (fx- len slen)])
+        (cond
+         [(and (fx<= index plen) (fx< plen core-pvector-digit-max))
+          (core-pvector-large-finger-with-prefix-vector
+           pv (fx+ len 1)
+           (core-vector-insert/immutable (core-pvector-large-finger-prefix pv) plen index value)
+           (core-pvector-large-finger-middle pv))]
+         [(and (fx>= index suffix-start) (fx< slen core-pvector-digit-max))
+          (core-pvector-large-finger-with-suffix-vector
+           pv (fx+ len 1)
+           (core-pvector-large-finger-middle pv)
+           (core-vector-insert/immutable (core-pvector-large-finger-suffix pv) slen
+                                         (fx- index suffix-start) value))]
+         [else
+          (let-values ([(left item sub right) (core-ft-split pv index 0)])
+            (core-ft-append (core-ft-cons-right left value 0)
+                            (core-ft-cons-left right item 0)
+                            0))]))])))
 
 (define (core-pvector-delete pv index)
   (let ([len (core-check-index 'pvector-delete pv index)])
     (cond
-     [(fx= len 1)
-      (values empty-core-pvector (core-pvector-view-left pv))]
-     [(fx= len 2)
-      (if (fx= index 0)
-          (values (core-make-single-pvector (core-pvector-view-right pv))
-                  (core-pvector-view-left pv))
-          (values (core-make-single-pvector (core-pvector-view-left pv))
-                  (core-pvector-view-right pv)))]
-     [(fx= index 0)
-      (let-values ([(deleted direct)
-                    (core-pvector-large-finger-pop-left-view+rest/known-length
-                     pv
-                     len)])
-        (values (or direct
-                    (core-pvector-copy/unchecked pv len 1 len))
-                deleted))]
-     [(fx= index (fx- len 1))
-      (let-values ([(deleted direct)
-                    (core-pvector-large-finger-pop-right-view+rest/known-length
-                     pv
-                     len)])
-       (values (or direct
-                    (core-pvector-copy/unchecked pv len 0 index))
-                deleted))]
+     [(core-pvector-inline? pv)
+      (values empty-core-pvector (core-pvector-inline-e0 pv))]
      [else
-      (let-values ([(deleted direct)
-                    (core-pvector-large-finger-delete-edge-view+rest/known-length
-                     pv
-                     len
-                     index)])
-	        (if direct
-	            (values direct deleted)
-	            (let ([deleted (core-pvector-ref/unchecked/known-length pv len index)])
-	              (values
-	               (core-pvector-delete-by-copy/unchecked pv len index)
-	               deleted))))])))
+      ;; an element in a digit of two or more leaves the digit in place;
+      ;; otherwise split around it and rejoin
+      (let* ([plen (core-pvector-large-finger-prefix-length pv)]
+             [slen (core-pvector-large-finger-suffix-length pv)]
+             [suffix-start (fx- len slen)])
+        (cond
+         [(and (fx< index plen) (fx> plen 1))
+          (values (core-pvector-large-finger-with-prefix-vector
+                   pv (fx- len 1)
+                   (core-vector-remove/immutable (core-pvector-large-finger-prefix pv) plen index)
+                   (core-pvector-large-finger-middle pv))
+                  (core-pvector-large-finger-prefix-ref pv index))]
+         [(and (fx>= index suffix-start) (fx> slen 1))
+          (values (core-pvector-large-finger-with-suffix-vector
+                   pv (fx- len 1)
+                   (core-pvector-large-finger-middle pv)
+                   (core-vector-remove/immutable (core-pvector-large-finger-suffix pv) slen
+                                                 (fx- index suffix-start)))
+                  (core-pvector-large-finger-suffix-ref pv (fx- index suffix-start)))]
+         [else
+          (let-values ([(left item sub right) (core-ft-split pv index 0)])
+            (values (core-ft-append left right 0) item))]))])))
 
 ;; Shape-preserving map: rebuild the node tree directly, copying each
 ;; node's packed measure/level word verbatim (a map changes no measures),
@@ -4218,24 +2892,7 @@
                (core-pvector-node3-packed node) a b c))))))
 
 (define (core-pvector-large-finger-map-all pv proc)
-  (let* ([len (core-pvector-large-finger-length pv)]
-         [prefix-len (core-pvector-large-finger-prefix-length pv)]
-         [suffix-len (core-pvector-large-finger-suffix-length pv)]
-         [p0 (if (fx< 0 prefix-len) (proc (core-pvector-large-finger-p0 pv)) #f)]
-         [p1 (if (fx< 1 prefix-len) (proc (core-pvector-large-finger-p1 pv)) #f)]
-         [p2 (if (fx< 2 prefix-len) (proc (core-pvector-large-finger-p2 pv)) #f)]
-         [p3 (if (fx< 3 prefix-len) (proc (core-pvector-large-finger-p3 pv)) #f)]
-         [middle (let ([m (core-pvector-large-finger-middle pv)])
-                   (if (fx= len (fx+ prefix-len suffix-len))
-                       m
-                       (core-pvector-node-map-all m proc)))]
-         [s0 (if (fx< 0 suffix-len) (proc (core-pvector-large-finger-s0 pv)) #f)]
-         [s1 (if (fx< 1 suffix-len) (proc (core-pvector-large-finger-s1 pv)) #f)]
-         [s2 (if (fx< 2 suffix-len) (proc (core-pvector-large-finger-s2 pv)) #f)]
-         [s3 (if (fx< 3 suffix-len) (proc (core-pvector-large-finger-s3 pv)) #f)])
-    (%make-core-pvector-large-finger
-     len prefix-len middle suffix-len
-     p0 p1 p2 p3 s0 s1 s2 s3)))
+  (core-ft-map-all pv proc 0))
 
 ;; Mirror reversal: every node carries its own measure, so a node
 ;; reverses by reallocating with the same packed word and the children
@@ -4271,27 +2928,7 @@
     (cond
      [(core-pvector-empty-record? pv) pv]
      [(core-pvector-inline? pv) pv]
-     [else
-      (let* ([len (core-pvector-large-finger-length pv)]
-             [plen (core-pvector-large-finger-prefix-length pv)]
-             [slen (core-pvector-large-finger-suffix-length pv)]
-             [middle (let ([m (core-pvector-large-finger-middle pv)])
-                       (if (fx= len (fx+ plen slen))
-                           m
-                           (core-pvector-node-reverse-all m)))]
-             ;; new prefix = suffix reversed; new suffix = prefix reversed
-             [rev-s (lambda (i)
-                      (if (fx< i slen)
-                          (core-pvector-large-finger-suffix-ref pv (fx- slen (fx+ i 1)))
-                          #f))]
-             [rev-p (lambda (i)
-                      (if (fx< i plen)
-                          (core-pvector-large-finger-prefix-ref pv (fx- plen (fx+ i 1)))
-                          #f))])
-        (%make-core-pvector-large-finger
-         len slen middle plen
-         (rev-s 0) (rev-s 1) (rev-s 2) (rev-s 3)
-         (rev-p 0) (rev-p 1) (rev-p 2) (rev-p 3)))])))
+     [else (core-ft-reverse pv 0)])))
 
 (define (core-pvector-map pv proc)
   (unless (procedure? proc)
@@ -4504,7 +3141,8 @@
 ;; entry writes the elements straight into the argument registers and frame
 ;; slots, so no intermediate list is built.  It needs the 2-child node
 ;; descriptor to walk the middle tree, since it cannot name the record type
-;; itself.
+;; itself, and it recognizes a nested Deep middle by the record type of
+;; `pv`.
 (define pvector-apply*
   (if (#%$apply-entries-available?)
       (lambda (who p args m pv)
@@ -4535,6 +3173,7 @@
               (#%$apply p n (append args l)))
             (raise-argument-error who "pvector?" pv)))))
 
+
 (define core-pvector-apply
   (case-lambda
    [(p pv) (pvector-apply* 'pvector-apply p '() 0 pv)]
@@ -4548,11 +3187,6 @@
           (pvector-apply* 'pvector-apply p (reverse acc) m (car l))
           (loop (cdr l) (fx+ m 1) (cons (car l) acc))))]))
 
-;; Wrapper closure for `procedure->pvector-rest`: hand-coded code collects
-;; the arguments of a call into a fresh vector and calls the wrapped
-;; procedure with the pvector built from that vector, so no intermediate
-;; list is built.  Only for plain Chez procedures; returns #f otherwise,
-;; and the caller falls back to a Scheme-level variadic wrapper.
 (define core-procedure->pvector-rest
   (if (#%$apply-entries-available?)
       (lambda (proc)
@@ -4662,22 +3296,19 @@
      (if (fx< 2 len) (core-pvector-large-finger-edge-ref pv prefix? 2) #f)
      (if (fx< 3 len) (core-pvector-large-finger-edge-ref pv prefix? 3) #f))))
 
-(define (core-pvector-literal-emit-node-digit1! state a)
-  (let ([a-id (core-pvector-literal-emit-node! state a)])
+;; a digit of nodes: (Digit measure node-id ...)
+(define (core-pvector-literal-emit-node-digit! state pv prefix?)
+  (let* ([n (core-pvector-large-finger-edge-length pv prefix?)]
+         [ids (let loop ([i 0])
+                (if (fx= i n)
+                    '()
+                    (let ([id (core-pvector-literal-emit-node!
+                               state
+                               (core-pvector-large-finger-edge-ref pv prefix? i))])
+                      (cons id (loop (fx+ i 1))))))])
     (core-pvector-literal-emit-def!
      state
-     (list 'Digit (core-pvector-node-measure a) a-id))))
-
-(define (core-pvector-literal-emit-node-digit2! state a b)
-  (let ([a-id (core-pvector-literal-emit-node! state a)]
-        [b-id (core-pvector-literal-emit-node! state b)])
-    (core-pvector-literal-emit-def!
-     state
-     (list 'Digit
-           (fx+ (core-pvector-node-measure a)
-                (core-pvector-node-measure b))
-           a-id
-           b-id))))
+     (cons 'Digit (cons (core-ft-digit-measure pv prefix? 1) ids)))))
 
 (define (core-pvector-literal-emit-node/uncached! state node)
   (let ([measure (core-pvector-node-measure node)])
@@ -4730,46 +3361,36 @@
           (hash-set! node-map node id)
           id))))
 
-(define (core-pvector-literal-emit-node-tree! state node)
-  (if node
-      (let* ([tree-map (core-pvector-literal-node-tree-map state)]
-             [cached (hash-ref tree-map node #f)])
-        (if cached
-            cached
-            (let ([id
-                   (if (fx= (core-pvector-node-level node) 1)
-                       (let ([node-id
-                              (core-pvector-literal-emit-node! state node)])
-                         (core-pvector-literal-emit-def!
-                          state
-                          (list 'Single node-id)))
-                       (let* ([left-id
-                               (if (core-pvector-node2? node)
-                                   (core-pvector-literal-emit-node-digit1!
-                                    state
-                                    (core-pvector-node2-a node))
-                                   (core-pvector-literal-emit-node-digit1!
-                                    state
-                                    (core-pvector-node3-a node)))]
-                              [right-id
-                               (if (core-pvector-node2? node)
-                                   (core-pvector-literal-emit-node-digit1!
-                                    state
-                                    (core-pvector-node2-b node))
-                                   (core-pvector-literal-emit-node-digit2!
-                                    state
-                                    (core-pvector-node3-b node)
-                                    (core-pvector-node3-c node)))])
-                         (core-pvector-literal-emit-def!
-                          state
-                          (list 'Deep
-                                (core-pvector-node-measure node)
-                                left-id
-                                right-id
-                                'Empty))))])
-              (hash-set! tree-map node id)
-              id)))
-      'Empty))
+;; the middle of a Deep: Empty, (Single node-id), or a nested
+;; (Deep measure left-digit-id right-digit-id inner-id); an inner tree
+;; shared among pvectors (as after appending) is emitted once
+(define (core-pvector-literal-emit-inner! state ft)
+  (cond
+   [(not ft) 'Empty]
+   [else
+    (let* ([tree-map (core-pvector-literal-node-tree-map state)]
+           [cached (hash-ref tree-map ft #f)])
+      (or cached
+          (let ([id
+                 (if (core-pvector-large-finger? ft)
+                     (let* ([left-id (core-pvector-literal-emit-node-digit! state ft #t)]
+                            [right-id (core-pvector-literal-emit-node-digit! state ft #f)]
+                            [inner-id (core-pvector-literal-emit-inner!
+                                       state
+                                       (core-pvector-large-finger-middle ft))])
+                       (core-pvector-literal-emit-def!
+                        state
+                        (list 'Deep
+                              (core-pvector-large-finger-length ft)
+                              left-id
+                              right-id
+                              inner-id)))
+                     (let ([node-id (core-pvector-literal-emit-node! state ft)])
+                       (core-pvector-literal-emit-def!
+                        state
+                        (list 'Single node-id))))])
+            (hash-set! tree-map ft id)
+            id)))]))
 
 (define (core-pvector-literal-emit! pv state)
   (let ([pv (core-check-pvector 'pvector->literal-datum pv)])
@@ -4798,7 +3419,7 @@
                               pv
                               #f)]
                             [inner-id
-                             (core-pvector-literal-emit-node-tree!
+                             (core-pvector-literal-emit-inner!
                               state
                               (core-pvector-large-finger-middle pv))])
                        (core-pvector-literal-emit-def!
@@ -4825,8 +3446,12 @@
   (or (core-pvector-node2? v)
       (core-pvector-node3? v)))
 
+;; a large-finger record whose digits hold nodes is an inner tree, which
+;; is valid only as a middle; one whose digits hold elements is a pvector
 (define (core-pvector-literal-object-kind v)
   (cond
+   [(core-pvector-large-finger? v)
+    (if (core-ft-node? (core-pvector-large-finger-p0 v)) 'inner 'pvector)]
    [(core-pvector? v) 'pvector]
    [(core-pvector-literal-node? v) 'node]
    [(and (pair? v) (eq? (car v) 'Digit/val)) 'digit/val]
@@ -4858,6 +3483,12 @@
   (and (keyword? v)
        (string=? (keyword->string v) "allow-forward-refs")))
 
+;; `expected-kind` is a kind symbol or a list of acceptable kinds
+(define (core-pvector-literal-kind-ok? kind expected-kind)
+  (if (pair? expected-kind)
+      (and (memq kind expected-kind) #t)
+      (eq? kind expected-kind)))
+
 (define (core-pvector-literal-ref table limit id expected-kind)
   (unless (and (core-pvector-literal-id? id)
                (fx< id limit))
@@ -4868,7 +3499,7 @@
        "reference id is not defined before use: ~s"
        id))
     (let ([kind (core-pvector-literal-object-kind v)])
-      (unless (eq? kind expected-kind)
+      (unless (core-pvector-literal-kind-ok? kind expected-kind)
         (core-pvector-literal-error
          "reference id ~a has kind ~s, expected ~s"
          id
@@ -4885,10 +3516,12 @@
 (define (core-pvector-literal-digit-ref table limit id)
   (core-pvector-literal-ref table limit id 'digit))
 
+(define core-pvector-literal-inner-kinds '(node inner))
+
 (define (core-pvector-literal-inner-ref table limit id)
   (cond
    [(eq? id 'Empty) #f]
-   [else (core-pvector-literal-node-ref table limit id)]))
+   [else (core-pvector-literal-ref table limit id core-pvector-literal-inner-kinds)]))
 
 (define (core-pvector-literal-pvector-ref table limit id)
   (cond
@@ -4951,13 +3584,36 @@
      (core-pvector-literal-list-ref/fill right-values 2)
      (core-pvector-literal-list-ref/fill right-values 3))))
 
+;; The finger-tree invariants are checked as a literal is rebuilt: a
+;; node's children all sit at one level, a digit's nodes all sit at one
+;; level, and a Deep's middle holds nodes one level above its digits.
+;; A literal that breaks them, as one written by a runtime whose middle
+;; was a single unbalanced tree, is rejected rather than reshaped.
+
+(define (core-pvector-literal-items-level variant nodes)
+  (let ([level (core-pvector-node-level (car nodes))])
+    (let loop ([rest (cdr nodes)])
+      (unless (null? rest)
+        (unless (fx= (core-pvector-node-level (car rest)) level)
+          (core-pvector-literal-error
+           "~a holds nodes at different levels: ~a and ~a"
+           variant
+           level
+           (core-pvector-node-level (car rest))))
+        (loop (cdr rest))))
+    level))
+
+(define (core-pvector-literal-check-inner variant inner level)
+  (when inner
+    (let ([inner-level (core-ft-item-level inner)])
+      (unless (fx= inner-level (fx+ level 1))
+        (core-pvector-literal-error
+         "~a middle holds level-~a nodes, expected level ~a"
+         variant
+         inner-level
+         (fx+ level 1))))))
+
 (define (core-pvector-literal-build-node variant size nodes)
-  ;; child nodes may sit at different levels: a node's level is an
-  ;; upper bound on its height, and the runtime's own link
-  ;; constructors combine children with the maximum child level plus
-  ;; one (see core-pvector-node-link2/link3), which appending relies
-  ;; on, so rebuild literal nodes the same way instead of requiring
-  ;; uniform child levels
   (let ([len (core-list-length nodes)])
     (core-pvector-literal-check-node-arity variant len)
     (core-pvector-literal-check-size
@@ -4965,6 +3621,7 @@
      size
      (core-pvector-literal-node-list-measure nodes))
     (core-check-pvector-measure 'pvector-literal->pvector size)
+    (core-pvector-literal-items-level variant nodes)
     (cond
      [(fx= len 2)
       (core-pvector-node-link2 (car nodes) (cadr nodes))]
@@ -5032,6 +3689,7 @@
           'Digit
           size
           (core-pvector-literal-node-list-measure nodes))
+         (core-pvector-literal-items-level 'Digit nodes)
          (cons 'Digit nodes))]
       [(Node)
        (unless (pair? args)
@@ -5059,12 +3717,11 @@
               [right (digit/val-ref (caddr args))]
               [inner (inner-ref (cadddr args))]
               [expected (fx+ (core-pvector-literal-digit-length left)
-                             (fx+ (if inner
-                                      (core-pvector-node-measure inner)
-                                      0)
+                             (fx+ (core-ft-measure inner)
                                   (core-pvector-literal-digit-length right)))])
          (core-pvector-literal-check-size 'Deep/val size expected)
          (core-check-pvector-measure 'pvector-literal->pvector size)
+         (core-pvector-literal-check-inner 'Deep/val inner 0)
          (core-pvector-literal-make-large size left inner right))]
       [(Deep)
        (unless (and (pair? args)
@@ -5078,13 +3735,16 @@
               [left (digit-ref (cadr args))]
               [right (digit-ref (caddr args))]
               [inner (inner-ref (cadddr args))]
-              [nodes (append (cdr left)
-                             (if inner (list inner) '())
-                             (cdr right))]
-              [expected (core-pvector-literal-node-list-measure nodes)])
+              [level (core-pvector-literal-items-level
+                      'Deep
+                      (append (cdr left) (cdr right)))]
+              [expected (fx+ (core-pvector-literal-digit-measure left)
+                             (fx+ (core-ft-measure inner)
+                                  (core-pvector-literal-digit-measure right)))])
          (core-pvector-literal-check-size 'Deep size expected)
          (core-check-pvector-measure 'pvector-literal->pvector size)
-         (core-build-node-tree/nodes (reverse nodes)))]
+         (core-pvector-literal-check-inner 'Deep inner level)
+         (core-pvector-literal-make-large size left inner right))]
       [else
        (core-pvector-literal-error
         "unknown definition variant: ~s"
@@ -5124,7 +3784,7 @@
     [(done)
      (let ([v (#3%vector-ref value-table id)])
        (let ([kind (core-pvector-literal-object-kind v)])
-         (unless (eq? kind expected-kind)
+         (unless (core-pvector-literal-kind-ok? kind expected-kind)
            (core-pvector-literal-error
             "reference id ~a has kind ~s, expected ~s"
             id
@@ -5155,7 +3815,7 @@
          (#3%vector-set! value-table id v)
          (#3%vector-set! state id 'done)
          (let ([kind (core-pvector-literal-object-kind v)])
-           (unless (eq? kind expected-kind)
+           (unless (core-pvector-literal-kind-ok? kind expected-kind)
              (core-pvector-literal-error
               "reference id ~a has kind ~s, expected ~s"
               id
@@ -5168,7 +3828,7 @@
    [(eq? id 'Empty) #f]
    [else
     (core-pvector-literal-forward-ref
-     raw-table value-table state limit id 'node)]))
+     raw-table value-table state limit id core-pvector-literal-inner-kinds)]))
 
 (define (core-pvector-literal-forward-pvector-ref raw-table value-table state limit id)
   (cond
@@ -5323,11 +3983,82 @@
     (raise-arguments-error who "pvector too large" "length" measure))
   measure)
 
+(define (core-check-pvector-edge-vector who v)
+  (unless (and (#%vector? v)
+               (fx>= (#%vector-length v) 1)
+               (fx<= (#%vector-length v) core-pvector-digit-max))
+    (raise-argument-error who "(and/c vector? (lambda (v) (<= 1 (vector-length v) 4)))" v))
+  v)
+
+;; the common level of a digit vector's items: 0 for elements, else
+;; the level of its nodes, which must all agree
+(define (core-pvector-edge-vector-level who vec)
+  (let* ([len (#%vector-length vec)]
+         [first (#3%vector-ref vec 0)])
+    (if (core-ft-node? first)
+        (let ([level (core-pvector-node-level first)])
+          (let loop ([i 1])
+            (unless (fx= i len)
+              (let ([v (#3%vector-ref vec i)])
+                (unless (and (core-ft-node? v)
+                             (fx= (core-pvector-node-level v) level))
+                  (raise-arguments-error who "digit nodes must be at one level"
+                                         "digit" vec)))
+              (loop (fx+ i 1))))
+          level)
+        (begin
+          (let loop ([i 1])
+            (unless (fx= i len)
+              (when (core-ft-node? (#3%vector-ref vec i))
+                (raise-arguments-error who "a node cannot be an element"
+                                       "digit" vec))
+              (loop (fx+ i 1))))
+          0))))
+
+(define (core-make-pvector-deep prefix middle suffix)
+  (core-check-pvector-edge-vector 'make-pvector-deep prefix)
+  (core-check-pvector-edge-vector 'make-pvector-deep suffix)
+  (let ([level (core-pvector-edge-vector-level 'make-pvector-deep prefix)])
+    (unless (fx= level (core-pvector-edge-vector-level 'make-pvector-deep suffix))
+      (raise-arguments-error 'make-pvector-deep "edge digits must hold items at one level"
+                             "prefix" prefix
+                             "suffix" suffix))
+    (unless (or (not middle)
+                (and (or (core-ft-node? middle)
+                         (and (core-pvector-large-finger? middle)
+                              (core-ft-node? (core-pvector-large-finger-p0 middle))))
+                     (fx= (core-ft-item-level middle) (fx+ level 1))))
+      (raise-arguments-error 'make-pvector-deep
+                             "middle must be #f or a tree of nodes one level above the digits"
+                             "middle" middle
+                             "digit level" level))
+    (make-core-pvector-large-finger
+     (core-check-pvector-measure
+      'make-pvector-deep
+      (fx+ (core-vector-items-measure prefix 0 (#%vector-length prefix) level)
+           (fx+ (core-ft-measure middle)
+                (core-vector-items-measure suffix 0 (#%vector-length suffix) level))))
+     prefix
+     middle
+     suffix)))
+
+
+;; a link node's children must be nodes at one level, as the finger
+;; tree keeps them; the measure is bounded before packing
+(define (core-check-pvector-link-children who a b c)
+  (let ([la (core-pvector-node-level a)]
+        [lb (core-pvector-node-level b)])
+    (unless (and (fx= la lb)
+                 (or (not c) (fx= la (core-pvector-node-level c))))
+      (raise-arguments-error who "child nodes must be at one level"
+                             "children" (if c (list a b c) (list a b))))))
+
 (define core-make-pvector-link-node
   (case-lambda
    [(a b)
     (let ([a (core-check-pvector-node 'make-pvector-link-node a)]
           [b (core-check-pvector-node 'make-pvector-link-node b)])
+      (core-check-pvector-link-children 'make-pvector-link-node a b #f)
       (core-check-pvector-measure
        'make-pvector-link-node
        (fx+ (core-pvector-node-measure a) (core-pvector-node-measure b)))
@@ -5336,34 +4067,12 @@
     (let ([a (core-check-pvector-node 'make-pvector-link-node a)]
           [b (core-check-pvector-node 'make-pvector-link-node b)]
           [c (core-check-pvector-node 'make-pvector-link-node c)])
+      (core-check-pvector-link-children 'make-pvector-link-node a b c)
       (core-check-pvector-measure
        'make-pvector-link-node
        (fx+ (core-pvector-node-measure a)
             (fx+ (core-pvector-node-measure b) (core-pvector-node-measure c))))
       (core-pvector-node-link3 a b c))]))
-
-(define (core-check-pvector-edge-vector who v)
-  (unless (and (#%vector? v)
-               (fx>= (#%vector-length v) 1)
-               (fx<= (#%vector-length v) core-pvector-digit-max))
-    (raise-argument-error who "(and/c vector? (lambda (v) (<= 1 (vector-length v) 4)))" v))
-  v)
-
-(define (core-make-pvector-deep prefix middle suffix)
-  (core-check-pvector-edge-vector 'make-pvector-deep prefix)
-  (core-check-pvector-edge-vector 'make-pvector-deep suffix)
-  (unless (or (not middle) (core-pvector-literal-node? middle))
-    (raise-argument-error 'make-pvector-deep "(or/c #f pvector-node?)" middle))
-  (make-core-pvector-large-finger
-   (core-check-pvector-measure
-    'make-pvector-deep
-    (fx+ (#%vector-length prefix)
-         (fx+ (if middle (core-pvector-node-measure middle) 0)
-              (#%vector-length suffix))))
-   prefix
-   middle
-   suffix))
-
 ;; Registered as the `#%pvector-structure` primitive table, through
 ;; which `racket/fasl` takes a pvector apart and rebuilds it.  A host
 ;; without the table cannot write pvectors and decodes them flattened.
@@ -5381,6 +4090,20 @@
           'make-pvector-leaf-node core-make-pvector-leaf-node
           'make-pvector-link-node core-make-pvector-link-node
           'make-pvector-deep core-make-pvector-deep))
+
+(define (core-ft-depth ft)
+  (cond
+   [(core-ft-empty? ft) 0]
+   [(core-pvector-large-finger? ft)
+    (fx+ 1 (core-ft-depth (core-pvector-large-finger-middle ft)))]
+   [else 1]))
+
+(define (core-ft-count-nodes pv count)
+  (core-ft-fold-items
+   pv 0
+   (lambda (acc item level)
+     (if (fx= level 0) acc (fx+ acc (count item))))
+   0))
 
 (define (core-pvector-shape-stats pv)
   (let ([h (make-hasheq)]
@@ -5410,15 +4133,11 @@
               (core-pvector-large-finger-prefix-length pv))
         (put! 'suffix-length
               (core-pvector-large-finger-suffix-length pv))
-        (put! 'middle-measure
-              (if middle (core-pvector-node-measure middle) 0))
-        (put! 'finger-depth
-              (if middle (core-pvector-node-level middle) 0))
-        (put! 'finger-nodes
-              (if middle (core-pvector-node-count middle) 0))
-        (put! 'node2
-              (if middle (core-pvector-node2-count middle) 0))
-        (put! 'node3
-              (if middle (core-pvector-node3-count middle) 0))
+        (put! 'middle-measure (core-ft-measure middle))
+        ;; the number of tree levels, counting the element level
+        (put! 'finger-depth (core-ft-depth pv))
+        (put! 'finger-nodes (core-ft-count-nodes pv core-pvector-node-count))
+        (put! 'node2 (core-ft-count-nodes pv core-pvector-node2-count))
+        (put! 'node3 (core-ft-count-nodes pv core-pvector-node3-count))
         (put! 'payload-vectors 0))])
     h))
