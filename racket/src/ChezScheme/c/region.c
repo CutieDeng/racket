@@ -109,10 +109,55 @@ U32 S_region_capacity(void) {
   return S_G.region_capacity;
 }
 
-/* Bytes in the segments of region r and its subregions */
+/* Bytes in the segments of region r and its subregions, and their
+   phantom bytes */
 uptr S_region_bytes(U32 r) {
   if (!S_region_is_live(r)) return 0;
-  return S_G.regions[r].segments * bytes_per_segment;
+  return (S_G.regions[r].segments * bytes_per_segment) + S_G.regions[r].phantom_bytes;
+}
+
+/* Counts n phantom bytes (negative when they go away) in generation g
+   for region r, and in the totals of r and the regions above it. Like
+   `S_region_add_segments`, it flags a region that goes over its limit
+   outside a collection and says so. Called with the allocation mutex
+   held or while collecting. */
+IBOOL S_region_add_phantom(U32 r, IGEN g, iptr n) {
+  IBOOL went_over = 0;
+  if (r == 0) return 0;
+  S_G.regions[r].phantom_gen[g] += n;
+  while (r != 0) {
+    region_info *ri = &S_G.regions[r];
+    ri->phantom_bytes += n;
+    if ((n > 0) && !S_G.region_collecting && !ri->over && region_count_over(ri, region_used_segments(ri))) {
+      ri->over = 1;
+      S_G.regions_over = 1;
+      went_over = 1;
+    }
+    r = ri->parent;
+  }
+  return went_over;
+}
+
+/* At the start of a collection that copies or marks the phantom
+   objects of generation g in region `top` and its subregions (all
+   regions when `top` is 0): takes out their phantom bytes, which the
+   collection counts again for the objects that survive, and returns
+   how many bytes that was */
+uptr S_regions_phantom_take(IGEN g, U32 top) {
+  U32 r;
+  uptr total = 0;
+  for (r = 1; r < S_G.region_next; r++) {
+    region_info *ri = &S_G.regions[r];
+    uptr n = ri->phantom_gen[g];
+    if ((n != 0) && ((top == 0) || region_in_subtree(S_G.regions, r, top))) {
+      U32 a;
+      ri->phantom_gen[g] = 0;
+      for (a = r; a != 0; a = S_G.regions[a].parent)
+        S_G.regions[a].phantom_bytes -= n;
+      total += n;
+    }
+  }
+  return total;
 }
 
 /* Collections set this, since a region's count during a collection
@@ -136,7 +181,7 @@ IBOOL S_region_add_segments(U32 r, iptr n) {
   while (r != 0) {
     region_info *ri = &S_G.regions[r];
     ri->segments += n;
-    if ((n > 0) && !S_G.region_collecting && !ri->over && region_count_over(ri, ri->segments)) {
+    if ((n > 0) && !S_G.region_collecting && !ri->over && region_count_over(ri, region_used_segments(ri))) {
       ri->over = 1;
       S_G.regions_over = 1;
       went_over = 1;
@@ -155,7 +200,7 @@ void S_refresh_regions_over(void) {
   if (S_G.limited_regions != 0) {
     for (r = 1; r < S_G.region_next; r++) {
       region_info *ri = &S_G.regions[r];
-      ri->over = region_count_over(ri, ri->segments);
+      ri->over = region_count_over(ri, region_used_segments(ri));
       if (ri->over) any = 1;
     }
   }
@@ -174,7 +219,7 @@ IBOOL S_set_region_limit(U32 r, uptr bytes) {
   if ((ri->limit_segments == 0) != (limit_segments == 0))
     S_G.limited_regions += ((limit_segments != 0) ? 1 : -1);
   ri->limit_segments = limit_segments;
-  over = ri->over = region_count_over(ri, ri->segments);
+  over = ri->over = region_count_over(ri, region_used_segments(ri));
   if (over) S_G.regions_over = 1;
   alloc_mutex_release();
   return over;
@@ -280,6 +325,14 @@ void S_regions_end_free(void) {
   for (r = 1; r < S_G.region_next; r++) {
     region_info *ri = &S_G.regions[r];
     if (ri->state == REGION_RELEASED) {
+      /* the heir takes the region's phantom objects with its segments;
+         its total already counts them, as for segments */
+      U32 h = ri->next_free;
+      if (h != 0) {
+        IGEN g;
+        for (g = 0; g <= static_generation; g++)
+          S_G.regions[h].phantom_gen[g] += ri->phantom_gen[g];
+      }
       memset(ri, 0, sizeof(region_info)); /* REGION_FREE */
       ri->next_free = S_G.region_free;
       S_G.region_free = r;

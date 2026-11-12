@@ -534,6 +534,8 @@ typedef struct region_remset {
 
 typedef struct region_info {
   uptr segments;        /* segments of the region and its subregions */
+  uptr phantom_bytes;   /* phantom bytes of the region and its subregions */
+  uptr phantom_gen[static_generation+1]; /* the region's own phantom bytes, by generation */
   uptr limit_segments;  /* 0 for no limit */
   U32 parent;           /* 0 for none */
   IBOOL over;           /* `segments` exceeded the limit since the limit was set */

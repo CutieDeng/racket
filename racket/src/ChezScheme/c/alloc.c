@@ -1184,6 +1184,15 @@ void S_phantom_bytevector_adjust(ptr ph, uptr new_sz) {
   S_adjustmembytes(new_sz - old_sz);
   PHANTOMLEN(ph) = new_sz;
 
+  /* the bytes count toward the object's memory region, and a region that
+     goes over its limit requests a collection, as for a segment */
+  if (si->region != 0) {
+    alloc_mutex_acquire();
+    if (S_region_add_phantom(si->region, g, (iptr)(new_sz - old_sz)))
+      THREAD_GC(tc)->queued_fire = 1;
+    alloc_mutex_release();
+  }
+
   maybe_queue_fire_collector(THREAD_GC(tc));
 
   tc_mutex_release();

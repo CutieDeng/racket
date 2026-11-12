@@ -466,6 +466,51 @@
   (check "data intact" (= (length data) 1024)))
 
 ;; ----------------------------------------
+;; Phantom bytes count toward the region where they were created, for
+;; its limits too, and only once across region-local collections
+
+(let ()
+  (define collect-region (vm-eval '($primitive $collect-region)))
+  (define allocation-region (vm-eval '(foreign-procedure "(cs)allocation_region" () unsigned-32)))
+  (define c (make-memory-region-custodian))
+  (custodian-limit-memory c (* 1024 MB))
+  (define before (current-memory-use c))
+  (define ph (in-thread c (lambda () (make-phantom-bytes (* 64 MB)))))
+  (define with (current-memory-use c))
+  (check "phantom bytes count in the region" (>= (- with before) (* 64 MB)))
+  (check "phantom bytes counted once" (< (- with before) (* 65 MB)))
+  (gc!)
+  (check "phantom bytes survive a collection in the region"
+         (>= (current-memory-use c) (* 64 MB)))
+  (define r (call-with-memory-region c allocation-region))
+  (define total0 (current-memory-use))
+  (for ([i 5]) (collect-region r))
+  (check "region-local collections do not count phantom bytes again"
+         (< (- (current-memory-use) total0) (* 32 MB)))
+  (check "phantom bytes still in the region" (>= (current-memory-use c) (* 64 MB)))
+  (set-phantom-bytes! ph 0)
+  (check "phantom bytes shrink" (< (current-memory-use c) (* 8 MB)))
+  (set-phantom-bytes! ph (* 64 MB))
+  (set! ph #f)
+  (gc!)
+  (check "dead phantom bytes go away" (< (current-memory-use c) (* 8 MB)))
+  (custodian-shutdown-all c))
+
+(let ()
+  (define c (make-memory-region-custodian))
+  (custodian-limit-memory c (* 20 MB))
+  ;; each one is below the limit, which an allocation alone reaching it
+  ;; would raise out-of-memory for; together they are over
+  (define t (parameterize ([current-custodian c])
+              (thread (lambda ()
+                        (define phs (for/list ([i 3]) (make-phantom-bytes (* 8 MB))))
+                        (sync never-evt)
+                        phs))))
+  (sync/timeout 5 (thread-dead-evt t))
+  (check "phantom bytes reach the limit" (custodian-shut-down? c))
+  (check "phantom limit reason" (eq? (custodian-shutdown-reason c) 'memory)))
+
+;; ----------------------------------------
 ;; Feature detection
 
 (check "accounting available" (custodian-memory-accounting-available?))

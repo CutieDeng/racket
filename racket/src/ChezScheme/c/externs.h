@@ -122,6 +122,8 @@ extern IBOOL S_regions_exist(void);
 extern IBOOL S_regions_limited(void);
 extern U32 S_region_capacity(void);
 extern uptr S_region_bytes(U32 r);
+extern IBOOL S_region_add_phantom(U32 r, IGEN g, iptr n);
+extern uptr S_regions_phantom_take(IGEN g, U32 top);
 extern void S_regions_set_collecting(IBOOL on);
 extern IBOOL S_regions_collecting(void);
 extern IBOOL S_region_add_segments(U32 r, iptr n);

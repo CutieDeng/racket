@@ -627,6 +627,8 @@
          (set! (array-ref (array-ref S_G.bytesof _tg_) countof-phantom)
                +=
                (phantom-length _))
+         ;; and for the object's memory region (see "gc.c")
+         (REGION_PHANTOM_COUNT si _tg_ (phantom-length _))
          (GC_MUTEX_RELEASE))]
        [measure (set! measure_total += (phantom-length _))]
        [else])])]))

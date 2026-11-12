@@ -54,6 +54,12 @@ static inline IBOOL region_count_over(const region_info *ri, uptr segments) {
   return (ri->limit_segments != 0) && (segments > ri->limit_segments);
 }
 
+/* The segments that count toward region r's limit: its segments and,
+   in whole segments, its phantom bytes */
+static inline uptr region_used_segments(const region_info *ri) {
+  return ri->segments + (ri->phantom_bytes + bytes_per_segment - 1) / bytes_per_segment;
+}
+
 /* Among regions 1 to n-1, one that is live and over its limit while no
    region above it is, the one created first if there are several; 0
    if there is none */

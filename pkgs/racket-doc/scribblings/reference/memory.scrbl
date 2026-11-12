@@ -465,7 +465,15 @@ Creates a @tech{phantom byte string} that is treated by the Racket
 memory manager as being @racket[k] bytes in size. For a large enough
 @racket[k], the @exnraise[exn:fail:out-of-memory]---either because the
 size is implausibly large, or because a memory limit has been
-installed with @racket[custodian-limit-memory].}
+installed with @racket[custodian-limit-memory].
+
+In a @tech{memory region}, the size counts toward the region where the
+phantom byte string was created (see
+@racket[make-memory-region-custodian]), including for the region's
+memory limits, and it follows the phantom byte string if a major
+collection moves it to another region.
+
+@history[#:changed "9.3.17" @elem{Counted toward memory regions.}]}
 
 
 @defproc[(set-phantom-bytes! [phantom-bstr phantom-bytes?]

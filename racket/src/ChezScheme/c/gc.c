@@ -271,6 +271,18 @@ static IGEN copy_across_regions(thread_gc *tgc, ptr p, seginfo *si, ptr *dest, i
 # define copy_across_regions(tgc, p, si, dest, impure, from_g) copy(tgc, p, si, dest)
 #endif
 
+/* A phantom object's bytes count toward the region of the object, which
+   is the region of segment `si` for a copy (see `COPY_REGION`) and for
+   a mark; the generated code calls this where it counts the bytes for
+   generation `tg`, with the GC mutex held */
+#ifndef NO_REGIONS
+# define REGION_PHANTOM_COUNT(si, tg, n) do {                           \
+    if ((si)->region != 0) (void)S_region_add_phantom((si)->region, tg, n); \
+  } while (0)
+#else
+# define REGION_PHANTOM_COUNT(si, tg, n) do { } while (0)
+#endif
+
 /* 
    GC Implementation
    -----------------
@@ -1365,7 +1377,21 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
     for (g = 0; g <= MAX_CG; g++) {
       pre_phantom_bytes += S_G.bytesof[g][countof_phantom];
       S_G.bytesof[g][countof_phantom] = 0;
+#ifndef NO_REGIONS
+      (void)S_regions_phantom_take(g, 0);
+#endif
     }
+#ifdef ENABLE_REGION_GC
+    if (tgc->region_gc) {
+      /* the phantom objects of the region's older segments are copied or
+         marked, too, and counted again then */
+      for (g = 1; g <= S_G.max_nonstatic_generation; g++) {
+        uptr n = S_regions_phantom_take(g, tgc->region_gc);
+        S_G.bytesof[g][countof_phantom] -= n;
+        pre_phantom_bytes += n;
+      }
+    }
+#endif
     for (g = MIN_TG; g <= MAX_TG; g++) {
       pre_phantom_bytes += S_G.bytesof[g][countof_phantom];
     }
