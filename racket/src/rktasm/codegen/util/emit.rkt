@@ -528,7 +528,7 @@
 
 (define (gpr-reg-num r)
   (and (ast-reg? r)
-       (memq (ast-reg-kind r) '(x w))
+       (gpr-kind? (ast-reg-kind r))
        (number? (ast-reg-id r))
        (ast-reg-id r)))
 
@@ -1457,24 +1457,16 @@
          current-data-label-owners
          data-label-owners)
 
+;; reg-id 的宽度恒为类的规范宽度 (types.rkt canonical-width: gpr 64、fpr 128、谓词 16), 名字与字节数
+;; 只看类; 按视图的名字与字节数在 'views 里 (pipeline/util/pipeline.rkt)。名字取 types.rkt 的
+;; format-reg-id (x/v/p)。评审 3 S-7(a): 原先按类 × 宽度另写两张表 (8/16/32 位的分支走不到, FPR 名
+;; 写 q, 与 format-reg-id 的 v 两套)
 (define (debug-reg-id->name r)
-  (define prefix
-    (case (reg-id-class r)
-      [(gpr) (if (<= (reg-id-width r) 32) "w" "x")]
-      [(fpr) (case (reg-id-width r)
-               [(8) "b"]
-               [(16) "h"]
-               [(32) "s"]
-               [(64) "d"]
-               [else "q"])]
-      [(predicate) "p"]
-      [else "?"]))
-  (if (reg-id-virtual? r)
-      (format "~a.~a" prefix (reg-id-id r))
-      (format "~a~a" prefix (reg-id-id r))))
+  (format-reg-id r))
 
 (define (debug-internal-reg-id? r)
-  (and (reg-id-virtual? r) (synthetic-name? (reg-id-id r))))
+  (and (reg-id-virtual? r)
+       (or (synthetic-name? (reg-id-id r)) (derived-reg-name? (reg-id-id r)))))
 
 (define (debug-alloc-record-empty? record)
   (define alloc (hash-ref record 'allocation #f))
@@ -1498,15 +1490,10 @@
        => (lambda (next) (loop next (set-add seen r)))]
       [else r])))
 
+;; 规范宽度的字节数 (gpr 8、fpr 16; 谓词没有 DWARF 基本类型)
 (define (debug-register-byte-size reg)
   (case (reg-id-class reg)
-    [(gpr) (if (<= (reg-id-width reg) 32) 4 8)]
-    [(fpr) (case (reg-id-width reg)
-             [(8) 1]
-             [(16) 2]
-             [(32) 4]
-             [(64) 8]
-             [else 16])]
+    [(gpr fpr) (quotient (reg-id-width reg) 8)]
     [else #f]))
 
 (define (debug-dwarf-reg-number reg phys)

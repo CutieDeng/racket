@@ -18,6 +18,7 @@
          "../../../semantic/util/control-flow.rkt"
          "../../../semantic/util/use-def.rkt"
          "types.rkt"
+         "spill-registers.rkt"
          "abi.rkt")
 
 (provide contract-preserved
@@ -87,7 +88,7 @@
      (define user (fn-physical-writes user-fn))
      (define final (fn-physical-writes final-fn))
      (define kept (contract-preserved abi 'gpr))
-     (for/list ([n (in-list '(16 17))]
+     (for/list ([n (in-list gpr-spill-temps)]
                 #:when (intbits-ref kept n)
                 #:when (hash-ref final (cons 'gpr n) #f)
                 #:unless (hash-ref user (cons 'gpr n) #f)

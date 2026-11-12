@@ -34,12 +34,18 @@
 
   ;; rktasm 合成的名字 (__asmp_ 开头)
   synthetic-name?
+  synthetic-prefix
+  synthetic-name
+  derived-reg-name
+  derived-reg-name?
 
   ;; 立即数是浮点常数的助记符
   fp-constant-mnemonic?
 
   ;; 契约
   reg-kind/c
+  register-kinds
+  gpr-kind?
   shift-kind/c
   extend-kind/c
   cond-code/c
@@ -93,11 +99,18 @@
 ;; 契约定义
 ;; ============================================================
 
-(define reg-kind/c (or/c 'x 'w 'z 'v 'p 'pn 'b 'h 's 'd 'q))
+;; 全部寄存器种类 (reg-kind/c 与 gpr-kind? 从这里取)
+(define register-kinds '(x w z v p pn b h s d q))
+(define reg-kind/c (apply or/c register-kinds))
 
 ;; 寄存器种类 -> 所属的寄存器堆: 'gpr (x w)、'fpr (v q d s h b z; z 的低 128 位即 v)、
 ;; 'predicate (p pn)。各处 (分配、调度、重写、保存、校验) 都从这里取; 种类之外的值报错
 ;; (评审 1 D 组: 原先十几处各写一份并以 else 兜底, pn 落进 GPR, .save pn8 生成 str x8)
+;; 种类是否为通用寄存器 (register-kind-file 为 'gpr: x、w)。判 GPR 种类都用它 (评审 3 S-7(b):
+;; 原先 (memq k '(x w)) 写在 8 处, semantic/util/managed-reg-kinds.rkt 另有一份)
+(define (gpr-kind? k)
+  (and (memq k register-kinds) (eq? (register-kind-file k) 'gpr)))
+
 (define (register-kind-file kind)
   (case kind
     [(x w) 'gpr]
@@ -459,10 +472,23 @@
     [(ast-form? op) (filter ast-reg? (ast-form-pieces op))]
     [else '()]))
 
-;; rktasm 合成的名字: __asmp_ 开头 (local-refs 的 __asmp_at<k>、__asmp_n<n>_<k> 标号, 内部的虚拟
-;; 寄存器)。用户不能写 (gnu-parser.rkt check-reserved-name), 写不回源码 (gnu-writer.rkt)
+;; rktasm 合成的名字: __asmp_ 开头 (local-refs 的 __asmp_at<k>、__asmp_n<n>_<k> 标号, 内联的并行复制
+;; 与字面量池占位等内部的名字)。用户不能写 (gnu-parser.rkt check-reserved-name), 写不回源码
+;; (gnu-writer.rkt)。前缀只在这里写 (评审 3 S-7(d): 原先 "__asmp_" 字面量 6 处, 干涉另有正则)
+(define synthetic-prefix "__asmp_")
 (define (synthetic-name? x)
-  (and (symbol? x) (regexp-match? #rx"^__asmp_" (symbol->string x))))
+  (and (symbol? x) (string-prefix? (symbol->string x) synthetic-prefix)))
+;; (synthetic-name "at~a" 3) -> '__asmp_at3
+(define (synthetic-name fmt . args)
+  (string->symbol (string-append synthetic-prefix (apply format fmt args))))
+
+;; 分配器从用户的虚拟寄存器派生的副本: <名字>$<标记><序号> (virtual-saves 的 $sv、frame-split 的
+;; $td/$fs、remat-split 的 $rs)。用户的名字不含 $。调试信息与分配映射不列它们 (评审 3 S-7(d):
+;; 原先不算内部寄存器, -g 输出名为 x.t$sv 的 DWARF 变量)
+(define (derived-reg-name base tag [n ""])
+  (string->symbol (format "~a$~a~a" base tag n)))
+(define (derived-reg-name? x)
+  (and (symbol? x) (regexp-match? #px"[$](sv|td|fs|rs)[0-9]*$" (symbol->string x))))
 
 ;; 立即数是浮点常数 (MRS 的 Real) 的助记符: FMOV、FDUP、FCPY (2026-11-11 由 assembly-grammar
 ;; 求得, test/gnu-frontend-test.rkt 核对)。两个汇编器在这里按十进制读数 (#010 是 10.0), 不收

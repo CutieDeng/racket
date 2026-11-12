@@ -172,7 +172,7 @@
   (define (fresh-sym v)
     (define k (unbox counter))
     (set-box! counter (add1 k))
-    (string->symbol (format "~a$rs~a" (reg-id-id v) k)))
+    (derived-reg-name (reg-id-id v) "rs" k))
   (define new-blocks
     (for/fold ([blocks (asm-function-blocks fn)])
               ([kv (in-intmap-pairs (asm-function-blocks fn))])

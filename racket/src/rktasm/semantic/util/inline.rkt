@@ -482,7 +482,7 @@
        (list (second copy) (first copy)))
      loc))
   (append constraints
-          (parallel-copy-moves copies "__asmp_call_in$" loc)))
+          (parallel-copy-moves copies (string-append synthetic-prefix "call_in$") loc)))
 
 (define (call-slot-outputs slots bindings loc)
   (define copies
@@ -495,7 +495,7 @@
   (define constraints
     (slot-bundle-constraints copies loc))
   (append constraints
-          (parallel-copy-moves copies "__asmp_call_out$" loc)))
+          (parallel-copy-moves copies (string-append synthetic-prefix "call_out$") loc)))
 
 (define (function-entry-livein-constraints slots loc)
   (define input-slots
@@ -533,7 +533,7 @@
        (list (second copy) (first copy)))
      loc))
   (append constraints
-          (parallel-copy-moves copies "__asmp_return$" loc)))
+          (parallel-copy-moves copies (string-append synthetic-prefix "return$") loc)))
 
 (define (function-entry-moves params attrs loc)
   (function-entry-moves-from-slots

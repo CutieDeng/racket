@@ -15,6 +15,8 @@
          racket/set
          (only-in "../grammar/util/grammar.rkt" build-grammar grammar-rules grammar-index encoding-symbols)
          (prefix-in cli: "../driver/as.rkt")
+         (only-in "../codegen/util/emit.rkt" debug-reg-id->name debug-register-byte-size)
+         (only-in "../pipeline/util/regalloc/types.rkt" make-fpr make-gpr make-virtual-fpr)
          (only-in "support/clang.rkt" clang-accepts?))
 
 ;; ============================================================
@@ -1014,6 +1016,30 @@ ASM
      (check-regexp-match #rx"z[.]zz -> z[0-9]+\n" text)
      (check-regexp-match #rx"x[.]a -> x[0-9]+\n" text)
      (check-false (regexp-match? #rx"-> q[0-9]" text) text)
+     (delete-directory/files dir))
+
+   ;; 评审 3 S-7(a): 调试名原先按类 × 宽度另写一张表, FPR 写 q (format-reg-id 写 v); 字节数按规范宽度
+   (test-case "debug register names and sizes follow format-reg-id and the canonical width"
+     (check-equal? (debug-reg-id->name (make-fpr 3)) "v3")
+     (check-equal? (debug-reg-id->name (make-gpr 5)) "x5")
+     (check-equal? (debug-reg-id->name (make-virtual-fpr 't)) "v.t")
+     (check-equal? (debug-register-byte-size (make-fpr 3)) 16)
+     (check-equal? (debug-register-byte-size (make-gpr 5)) 8))
+
+   ;; 评审 3 S-7(d): 分配器派生的副本 (x.t$sv 一类) 原先不算内部寄存器, -g 输出同名的 DWARF 变量
+   (test-case "-g lists no derived registers"
+     (define dir (make-temporary-file "asmp-derived-~a" 'directory))
+     (define in (build-path dir "f.asm"))
+     (define out (build-path dir "f.s"))
+     (call-with-output-file in
+       (lambda (o) (display ".asmp.extern g abi=aapcs64\n.asmp.function f abi=aapcs64 export\nf:\n  .save all\n  mov fp, sp\n  mov x.t, x0\n  .save x.t\n  bl g\n  .restore x.t\n  add x0, x.t, x0\n  .restore all\n  ret\n.asmp.end_function\n" o)))
+     (check-equal? (parameterize ([current-error-port (open-output-nowhere)] [cli:emit-debug-lines #t] [cli:emit-debug-reg-map #t])
+                     (cli:assemble (path->string in) #:output (path->string out)
+                                   #:abi-config abi-config-source #:default-abi 'aapcs64))
+                   0)
+     (define text (file->string out))
+     (check-true (regexp-match? #rx"[.]asciz \"x[.]t\"" text) text)
+     (check-false (regexp-match? #rx"[$]sv" text) text)
      (delete-directory/files dir))
 
    (test-case ".function entry ABI moves are inserted after leading save"

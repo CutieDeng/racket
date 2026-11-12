@@ -20,6 +20,7 @@
 ;;   (cons 'error 消息)
 
 (require racket/string
+         (only-in "../../parser/util/ast.rkt" synthetic-prefix)
          racket/match
          "../../parser/util/integer-literal.rkt"
          "../../parser/util/const-expr.rkt")
@@ -28,7 +29,7 @@
          literal-pool-placeholder)
 
 ;; MRS 匹配用的标号 (print.rkt 打印 ast-pool 时同)
-(define literal-pool-placeholder "__asmp_pool")
+(define literal-pool-placeholder (string-append synthetic-prefix "pool"))
 
 ;; 符号 (名字、数字局部标号、.) 加常量表达式 (const-expr.rkt parse-symbol-addend; 评审 3 F-1:
 ;; 原先只收一个整数加数, =ext - 8 + 16 拒)

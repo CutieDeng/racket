@@ -27,7 +27,7 @@
 
 (define (virtual-reg? r) (and (ast-reg? r) (symbol? (ast-reg-id r))))
 
-(define (save-name id) (string->symbol (format "~a$sv" id)))
+(define (save-name id) (derived-reg-name id "sv"))
 
 (define (lower-virtual-saves fn)
   (define widths (fn-fpr-value-widths fn))

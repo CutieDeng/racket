@@ -5,6 +5,7 @@
 ;; ============================================================
 
 (require "../../../semantic/util/control-flow.rkt"
+         "spill-registers.rkt"
          "../../../semantic/util/use-def.rkt"
          "../../../semantic/util/prefix.rkt"
          (only-in "../../../semantic/util/branch-info.rkt" call-instruction? branch-instruction?)
@@ -190,7 +191,7 @@
 ;; NEON 落脚不用契约要保住的 FPR
 (define (rewrite-function fn alloc-result #:abi [abi arm64-abi] #:call-contracts [contracts #f]
                           #:contract-abi [contract-abi abi]
-                          #:fpr-temps [fpr-temp-pool '(16 17 18 19 20 21 22 23)]
+                          #:fpr-temps [fpr-temp-pool default-fpr-temps]
                           #:pred-temps [pred-temp-pool '(7 6 5 4)])
   (define assignment (alloc-result-assignment alloc-result))
   (define spilled-all (alloc-result-spilled alloc-result))
@@ -269,7 +270,7 @@
                    (temp-excluded-preserved fn contract-abi 'fpr)))
 
   (define available-neon-spill-regs
-    (for/list ([i (in-range 16 32)]  ; v16-v31
+    (for/list ([i (in-list high-fprs)]
                #:unless (intbits-ref unavailable-neon i))
       i))
 
@@ -552,7 +553,7 @@
 (define (fpr-spill-temp-pool fn contract-abi)
   (define used (collect-used-neon-regs fn))
   (define kept (temp-excluded-preserved fn contract-abi 'fpr))
-  (for/list ([i (in-range 16 32)] #:unless (intbits-ref used i) #:unless (intbits-ref kept i)) i))
+  (for/list ([i (in-list high-fprs)] #:unless (intbits-ref used i) #:unless (intbits-ref kept i)) i))
 
 ;; 统计 GPR spills
 (define (count-gpr-spills spilled)
@@ -773,11 +774,11 @@
     (bundle-physical-reg-numbers
      (for/list ([i (in-list bundle)]) (substitute-registers i assignment coalesced abi))))
   ;; x16/x17 在本指令前后活着 (用户直接写的物理寄存器) 时不能作临时寄存器
-  (define gpr-temps (remove* (append used-gpr busy-gpr) '(16 17)))
+  (define gpr-temps (remove* (append used-gpr busy-gpr) gpr-spill-temps))
   (define fpr-temps (remove* used-fpr (spill-ctx-fpr-temps ctx)))
   (define pred-temps (remove* (append-map physical-pred-numbers bundle) (spill-ctx-pred-temps ctx)))
   (define borrow-candidates
-    (remove* (append used-gpr assigned-gpr '(16 17))
+    (remove* (append used-gpr assigned-gpr gpr-spill-temps)
              (append (range 0 16) (range 19 29))))
   (define borrowed '())   ; 按借用顺序
 
@@ -856,7 +857,7 @@
   (define (with-load-addr-gpr what make-body)
     (define taken (for/list ([kv (in-reg-om temp-map)] #:when (eq? (reg-id-class (car kv)) 'gpr))
                     (cdr kv)))
-    (define free (for/first ([t (in-list '(16 17))]
+    (define free (for/first ([t (in-list gpr-spill-temps)]
                              #:unless (memv t used-gpr)
                              #:unless (memv t busy-gpr)
                              #:unless (memv t assigned-gpr)
@@ -868,7 +869,7 @@
                        #:unless (memv c used-gpr)
                        #:unless (memv c assigned-gpr)
                        #:unless (memv c taken)
-                       #:unless (memv c '(16 17)))
+                       #:unless (memv c gpr-spill-temps))
              c)))
     (unless (or free (and borrow (andmap borrowable-ins? bundle)))
       (error 'rewrite-function "指令 ~a: ~a, 且没有可用的地址寄存器" (ast->string ins) what))
@@ -947,7 +948,7 @@
     (remove-duplicates
      (append (for/list ([kv (in-reg-om temp-map)] #:when (eq? (reg-id-class (car kv)) 'gpr))
                (cdr kv))
-             '(16 17))))
+             gpr-spill-temps)))
   (define-values (result-with-stores _pending)
     (for/fold ([r result-with-ins]
                [pending store-gpr-temps])

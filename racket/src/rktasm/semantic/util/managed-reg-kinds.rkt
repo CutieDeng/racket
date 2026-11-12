@@ -15,8 +15,8 @@
          predicate-kind?
          fixed-fpr-kind?)
 
-(define (gpr-kind? k)
-  (memq k '(x w)))
+;; gpr-kind? 取 parser/util/ast.rkt 的 (评审 3 S-7(b))
+(require (only-in "../../parser/util/ast.rkt" gpr-kind?))
 
 (define (scalar-fpr-kind? k)
   (memq k '(s d)))

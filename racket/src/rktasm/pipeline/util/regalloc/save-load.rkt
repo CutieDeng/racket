@@ -582,7 +582,7 @@
 ;; 只认 GPR: v31/z31 作目的不是写 sp (评审 1 R5-7)
 (define (is-sp-reg? op)
   (and (ast-reg? op)
-       (memq (ast-reg-kind op) '(x w))
+       (gpr-kind? (ast-reg-kind op))
        (match (ast-reg-id op)
          [(or 'sp 31) #t]
          [_ #f])))

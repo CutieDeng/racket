@@ -1289,7 +1289,7 @@
   (when (null? parts)
     (error 'gnu-parser "~a:~a: .alloca 需要一个寄存器操作数" source line))
   (define reg (parse-reg (car parts) source line))
-  (unless (and (memq (ast-reg-kind reg) '(x w)) (number? (ast-reg-id reg)))
+  (unless (and (gpr-kind? (ast-reg-kind reg)) (number? (ast-reg-id reg)))
     (error 'gnu-parser "~a:~a: .alloca 操作数须为物理 GPR, 得: ~a" source line (car parts)))
   (define shift
     (cond

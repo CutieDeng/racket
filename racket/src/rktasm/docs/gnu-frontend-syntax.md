@@ -283,17 +283,16 @@ entry:
 
 较大的 GNU `.asm` 阅读例子可以看 `example/013-deflate-fixed-fast.asm` 和 `example/019-deflate-fixed-chain.asm`：前者展示 fixed-Huffman bit writer 和 `.inline` helper 组织方式，后者在同一框架里加入有界 hash-chain match finder。
 
-建议按下面的顺序阅读示例，逐步建立托管调用模型：
+托管调用的用例在测试里（仓库没有单独的托管调用示例文件；评审 3 S-13：原先这里列的 `example/014`–`018-managed-call-*.asm` 在仓库历史里从未存在）：
 
-| 文件 | 重点 |
+| 用例 | 重点 |
 |------|------|
-| `example/014-managed-call-basic.asm` | 最小 `.function/.call`，只展示 named binding 和局部 label |
-| `example/015-managed-call-hello.asm` | 托管调用如何包住一个真实 C ABI `puts` 调用 |
-| `example/016-managed-call-fpr-neon.asm` | `d` 标量和 `v` 向量参数如何占用 vector/FPR slot |
-| `example/017-managed-call-sve-registers.asm` | SVE `z` 和 predicate `p` 的寄存器传参 MVP |
-| `example/018-managed-call-abi-hint.asm` | 同一个 caller 里按调用点选择不同 ABI clone |
+| `test/gnu-frontend-test.rkt` 的 ".function and .call use named managed signatures" | `.function/.call` 的具名绑定 |
+| `test/gnu-frontend-test.rkt` 的 "deflate public wrapper calls hidden raw kernel through managed .call" | 公开 C 入口经 `.call` 调内部内核 |
+| `test/gnu-frontend-test.rkt` 的 ".call can select a handwritten source variant" | 按 `variant=`/`feature=` 选手写实现 |
+| `test/ipa-callconv-test.rkt` 的 "source .call abi hint becomes an explicit selection" | 同一个 caller 里按调用点选 ABI clone |
 
-这几份示例也刻意暴露当前边界：`.call` 只查找同一次构建图里的 `.function`，所有绑定必须具名，FPR/NEON/SVE/predicate 目前只做寄存器 slot 传递，没有 stack fallback，也还不支持寄存器组、lane/index 形参。
+当前边界：`.call` 只查找同一次构建图里的 `.function`，所有绑定必须具名，FPR/NEON/SVE/predicate 目前只做寄存器 slot 传递，没有 stack fallback，也还不支持寄存器组、lane/index 形参。
 
 ## 寄存器
 

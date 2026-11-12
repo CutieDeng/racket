@@ -96,7 +96,7 @@
 
 (define (gpr-operand? op)
   (and (ast-reg? op)
-       (memq (ast-reg-kind op) '(x w))
+       (gpr-kind? (ast-reg-kind op))
        (not (ast-reg-element op))
        (not (ast-reg-index op))
        (not (ast-reg-group-size op))))
@@ -209,9 +209,11 @@
 
 ;; 分支助记符 (fallback 用)。须整词匹配: 前缀 b/cb/tb 会把 bfi/bfxil/bfc、
 ;; tbx 等当成分支, 目标寄存器的写就丢了
+;; 与 semantic/data/branch-patterns.rktd 的助记符 (去掉 .cond) 一致, test/use-def-test.rkt 逐项核对
+;; (评审 3 S-7(e): 原先多出 brb, BRB IALL/INJ 是分支记录缓冲的维护指令, 不是分支; drps 随 U-9 加入)
 (define (branch-mnemonic? mnem)
   (regexp-match?
-   #rx"^(b|bl|br|blr|brb|bc|ret|reta[ab]|reta[ab]sppcr?|eret(a[ab])?|bra[ab]z?|blra[ab]z?|cbn?z|tbn?z|cb[bh]?(eq|ne|gt|ge|hi|hs|lt|le|lo|ls))$"
+   #rx"^(b|bl|br|blr|bc|ret|reta[ab]|reta[ab]sppcr?|eret(a[ab])?|drps|bra[ab]z?|blra[ab]z?|cbn?z|tbn?z|cb[bh]?(eq|ne|gt|ge|hi|hs|lt|le|lo|ls))$"
    (symbol->string mnem)))
 
 ;; 分析 Load 指令操作数 (处理 pre/post-index)

@@ -13,6 +13,9 @@
 ;; semantic/component/use-def.rkt 单元测试
 ;; ============================================================
 
+(require racket/runtime-path)
+(define-runtime-path branch-patterns-path "../semantic/data/branch-patterns.rktd")
+
 (define (reg kind id) (ast-reg kind id #f #f #f #f no-srcloc))
 (define (imm v) (ast-imm v no-srcloc))
 (define (lbl name) (ast-label name #f 0 no-srcloc))
@@ -122,14 +125,25 @@
     "fallback 的分支判定"
 
     (test-case "分支助记符精确匹配"
-      (for ([m '(b bl br blr brb bc ret retaa braaz blrab cbz cbnz tbz tbnz
-                 cbble cbhlo cbeq cbhs retaasppc retabsppcr eret eretaa)])
+      (for ([m '(b bl br blr bc ret retaa braaz blrab cbz cbnz tbz tbnz
+                 cbble cbhlo cbeq cbhs retaasppc retabsppcr eret eretaa drps)])
         (check-true (branch-mnemonic? m) (symbol->string m))))
 
+    ;; 评审 3 S-7(e): brb (BRB IALL/INJ, 分支记录缓冲的维护) 原先算分支
     (test-case "b 开头的非分支不算分支"
       (for ([m '(bfi bfxil bfc bfm bic bics bsl bif bit bcax bfcvt bfdot brk bti
-                 bswap cbx tbx)])
+                 bswap cbx tbx brb)])
         (check-false (branch-mnemonic? m) (symbol->string m))))
+
+    ;; 正则与分支表 (semantic/data/branch-patterns.rktd) 一致: 表里每个助记符 (去掉 .cond) 都算分支
+    (test-case "分支助记符与分支表一致"
+      (define table
+        (with-input-from-file branch-patterns-path
+          (lambda () (for/list ([d (in-port read)] #:when (pair? d)) (car d)))))
+      (check-true (> (length table) 80))
+      (for ([m (in-list table)])
+        (define base (string->symbol (car (string-split (symbol->string m) "."))))
+        (check-true (branch-mnemonic? base) (symbol->string m))))
 
     (test-case "无数据库条目的 CB<cc> 操作数全为 use"
       (check-equal? (roles (make-ins 'cbble (reg 'w 'a) (reg 'w 'b) (lbl "L")))

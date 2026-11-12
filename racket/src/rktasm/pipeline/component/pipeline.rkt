@@ -6,6 +6,7 @@
 
 (require "../util/pipeline.rkt")   ; 纯定义 (P2b)
 (require "../util/regalloc/types.rkt"
+         "../util/regalloc/spill-registers.rkt"
          "../util/regalloc/liveness.rkt"
          "../util/regalloc/interference.rkt"
          "../util/regalloc/allocator.rkt"
@@ -134,7 +135,7 @@
     (define mig (build-interference-graphs
                  current-fn liveness
                  #:abi (abi-ban-pred-regs
-                        (abi-ban-fpr-regs (if gpr-temps? (abi-ban-gpr-regs abi '(16 17)) abi)
+                        (abi-ban-fpr-regs (if gpr-temps? (abi-ban-gpr-regs abi gpr-spill-temps) abi)
                                           fpr-temps)
                         pred-temps)))
     (when (>= debug-level 2)
@@ -190,7 +191,7 @@
     (define gpr-temps-needed?
       (and (not gpr-temps?)
            (> (pvector-length spilled) 0)
-           (for/or ([n (in-list '(16 17))])
+           (for/or ([n (in-list gpr-spill-temps)])
              (reg-allocatable? (abi-config-gpr effective-abi) n))))
 
     (cond

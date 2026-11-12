@@ -230,3 +230,14 @@
 纯度按完全展开后的代码判定（`test/purity-analysis.rkt`，评审 2 S-3/S-5，2026-11-11）：按绑定（源模块 + 名义名字）认原语，宏与改名都看得见。不纯 = 文件系统、进程、网络、线程与同步、时钟与随机、环境变量写、日志、eval/dynamic-require/load、exit、标准错误；不带端口读写标准输入输出（`with-output-to-string` 的 thunk 里与 `parameterize current-output-port` 之内的不算）；`define-runtime-path`；给模块级变量 `set!`；值定义求值时构造可变数据（含经尾位置返回它的本模块函数，宏提升的常量表不算）；模块级表达式；子模块同样查。组件里一个定义不纯 = 直接有上述之一、被 `set!` 的变量、或引用这些的（不动点）。原先的文本检查对评审列的 33 种违规写法只报出 12 种；组件里原有 90 个纯定义（14 个文件；评审 3 S-11 在父树上复跑本检查，提交说明的 96 是从组件删掉的定义数，另 6 个本检查不判纯：emit-to-port、gnu-program->string、parse-gnu-port、parse-port、parse-sexpr-port、parse-string，与纯定义一起移出），评审 2 S-5 按 P2b 移进 util（同名 util 会成环的 frontend 放 `parser/util/frontend-core.rkt`；经接口导出的纯函数直接定义在接口 util 里，去掉接口字段，`parse-string` 的实现为 `parse-string/impl`）。
 
 评审 1 后补（R4-1、R4-3）：模块里不许有 `module+ test`（测试要装配组件，而模块不能 require `driver/wiring.rkt`，原有 6 个跑不起来，改写成 test/ 下的断言）；util 的模块体逐个顶层形式读：只许声明与定义，值定义（求值一次）的右侧在 lambda 体之外不许有可变构造（`make-hash`、`vector`、`box`、`mcons`、字符串/字节端口……，含包在 `let` 与 `make-parameter` 初值里的），任何位置不许不带端口写标准输出，不许 `dynamic-require`；组件不许 `dynamic-require` 别的组件。检查本身有用例（R4-3 列的六种写法都要报出）。
+
+## 7. 单一来源的残留（评审 3 S-7，2026-11-12）
+
+| 事实 | 原先 | 现在 |
+|---|---|---|
+| 调试名与字节数 | `emit.rkt` 按类 × 宽度另写两张表（reg-id 宽度恒为类的规范宽度，8/16/32 位分支走不到；FPR 名写 q，与 `format-reg-id` 的 v 两套） | 名字取 `types.rkt` 的 `format-reg-id`，字节数按规范宽度 |
+| 是 GPR 种类 | `(memq k '(x w))` 8 处，`managed-reg-kinds.rkt` 另一份 | `parser/util/ast.rkt` 的 `gpr-kind?`（由 `register-kind-file` 推出），managed-reg-kinds 转出同一绑定 |
+| 建帧点 | 三处三种定义 | 评审 3 R-5/R-4 已合到 `frame-pointer.rkt`、`save-points.rkt` |
+| 合成名 | `"__asmp_"` 字面量 6 处，干涉另有正则；分配器的 `$sv`/`$td`/`$fs`/`$rs` 副本不算内部寄存器，`-g` 输出名为 `x.t$sv` 的 DWARF 变量 | `ast.rkt` 的 `synthetic-prefix`、`synthetic-name`、`derived-reg-name`、`derived-reg-name?`；调试信息与分配映射不列派生副本 |
+| 分支助记符 | `use-def.rkt` 的正则与 `branch-patterns.rktd` 各一份，正则多出 `brb`（不是分支） | 正则去掉 `brb`、加 `drps`；`use-def-test.rkt` 逐项核对与分支表一致 |
+| 溢出用的固定寄存器 | `'(16 17)` 8 处，v16–v31 两处，FPR 临时池缺省值一处 | `pipeline/util/regalloc/spill-registers.rkt` |

@@ -675,7 +675,7 @@
 (define lr-clobber (intbits-set intbits-empty 30))
 
 (define (lr-reg-ref? r)
-  (and (memq (reg-ref-kind r) '(x w)) (eqv? (reg-ref-id r) 30)))
+  (and (gpr-kind? (reg-ref-kind r)) (eqv? (reg-ref-id r) 30)))
 
 (define (compute-clobber-union-map fn liveness contracts)
   (define index-reg (fn-liveness-index-reg liveness))
@@ -727,7 +727,8 @@
 (define (internal-snapshot-reg-id? rid)
   (and (reg-id-virtual? rid)
        (symbol? (reg-id-id rid))
-       (regexp-match? #rx"^__asmp_.*\\$" (symbol->string (reg-id-id rid)))))
+       (synthetic-name? (reg-id-id rid))
+       (regexp-match? #rx"[$]" (symbol->string (reg-id-id rid)))))
 
 (define (coalescable-move-edge? src-id dst-id)
   (and (eq? (reg-id-class src-id) (reg-id-class dst-id))

@@ -63,7 +63,7 @@
                          ;; 列表按寄存器堆存取, w29 也是恢复 x29
                          (and (ast-reg? r)
                               (or (eq? (ast-reg-id r) 'fp)
-                                  (and (memq (ast-reg-kind r) '(x w)) (eqv? (ast-reg-id r) 29)))))))))))
+                                  (and (gpr-kind? (ast-reg-kind r)) (eqv? (ast-reg-id r) 29)))))))))))
 
 ;; 语句里虚拟寄存器的 (类 . 名) 引用: defs uses
 (define (vrefs st)
@@ -141,7 +141,7 @@
          (define-values (copies after*)
            (for/fold ([copies '()] [after after]) ([r (in-list live-in-after)])
              (set! counter (add1 counter))
-             (define new (string->symbol (format "~a$td~a" (reg-id-id r) counter)))
+             (define new (derived-reg-name (reg-id-id r) "td" counter))
              (values (cons (copy-ins (reg-id-class r) (hash-ref widths (reg-id-id r) #f) new (reg-id-id r)
                                      (ast-srcloc td))
                            copies)
@@ -211,7 +211,7 @@
         (define widths (fn-fpr-value-widths fn))
         (define renames
           (for/list ([r (in-list crossing)] [n (in-naturals 1)])
-            (cons r (string->symbol (format "~a$fs~a" (reg-id-id r) n)))))
+            (cons r (derived-reg-name (reg-id-id r) "fs" n))))
         (define (rename-all st)
           (for/fold ([st st]) ([rn (in-list renames)])
             (rename-vreg st (reg-id-class (car rn)) (reg-id-id (car rn)) (cdr rn))))

@@ -106,7 +106,7 @@
                #:when (numeric-definition? (label-definition item)))
       (define n (symbol->string (label-definition item)))
       (define k (length (hash-ref defs n '())))
-      (values (hash-set new-name i (string->symbol (format "__asmp_n~a_~a~a" n k (current-synthetic-scope))))
+      (values (hash-set new-name i (synthetic-name "n~a_~a~a" n k (current-synthetic-scope)))
               (hash-update defs n (lambda (l) (append l (list i))) '()))))
   (for/list ([r (in-list results)] [item (in-list items)] [i (in-naturals)])
     (cond
@@ -203,7 +203,7 @@
   (define (label-at j)
     (or (hash-ref inserted j #f)
         (begin (set! counter (add1 counter))
-               (let ([nm (string->symbol (format "__asmp_at~a~a" counter (current-synthetic-scope)))])
+               (let ([nm (synthetic-name "at~a~a" counter (current-synthetic-scope))])
                  (hash-set! inserted j nm)
                  nm))))
   (define (resolve i l)

@@ -144,7 +144,7 @@
   (match r
     [(ast-reg kind id _ _ _ _ _)
      (if (and (symbol? id)
-              (memq kind '(x w))
+              (gpr-kind? kind)
               (hash-has-key? field-map id))
          (struct-copy ast-reg r [id (ast-reg-id (hash-ref field-map id))])
          r)]
