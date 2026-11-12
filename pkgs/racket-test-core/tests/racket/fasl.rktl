@@ -135,6 +135,23 @@
   (check-pvector-shape-round-trip (pvector-append (list->pvector (build-list n values))
                                                   (for/fold ([pv (pvector)]) ([i (in-range n)])
                                                     (pvector-cons-right pv i)))))
+;; a stream from a runtime whose middle was a single node tree (a link
+;; node under a pvector whose digits hold elements) decodes to a pvector
+;; of the same elements: twelve elements with a three-element prefix, a
+;; level-2 node over a three-leaf and a two-leaf node, and a four-element
+;; suffix
+(let ([legacy (bytes-append #"racket/fasl:"
+                            (bytes 0 21 45 12 27 110 111 112
+                                   46 2 46 7 113 114 115 46 6 116 117
+                                   118 119 120 121))])
+  (test (list->pvector (build-list 12 values)) fasl->s-exp legacy)
+  (test #t pvector? (fasl->s-exp legacy)))
+;; a node whose children sit at different levels is rejected
+(let ([bad (bytes-append #"racket/fasl:"
+                         (bytes 0 27 45 14 27 110 111 112
+                                46 2 46 7 113 114 115 46 2 46 6 116 117 46 6 118 119
+                                120 121 122 123))])
+  (err/rt-test (fasl->s-exp bad) exn:fail? #rx"one level"))
 ;; shared subtrees are written once: slices and self-appends add only
 ;; their spines to the encoding
 (let* ([big (list->pvector (build-list 20000 values))]
