@@ -105,6 +105,6 @@
 | Q5 | `conn`：先握手、流、关闭，再密钥更新、CID、Retry、版本协商、无状态重置、路径验证与迁移、0-RTT、ECN、PLPMTUD | 引擎对引擎测试（Q5a 握手、流、关闭 2026-11-13 完成：`conn-test.rkt` 12 项，10 个注入错误全部测出；Q5b 密钥更新、CID、Retry、版本协商、无状态重置、NEW_TOKEN 完成：再加 11 项；Q5c 路径验证与迁移、preferred_address、0-RTT、ECN、PLPMTUD、先到的包暂存 2026-11-14 完成：共 40 项，Q5b/Q5c 注入错误除一处外全部测出，见各提交说明） |
 | Q6 | `udp`、`endpoint`、端口 API | 回环测试（2026-11-14 完成：`udp-test.rkt` 6 项、`endpoint-test.rkt` 9 项，C 侧 `make udptest` 40 项） |
 | Q7 | 互通 | OpenSSL QUIC、公网服务器（2026-11-14：`interop/openssl.rkt` 8/8 通过，含 s_client 对本服务端、Retry、本客户端对 OpenSSL 服务端 API 的回显与密钥更新；`interop/public.rkt` 在本机受代理 fake-IP 影响 UDP 443 不通，OpenSSL 客户端同样不通，待在 lan-11 上跑） |
-| Q8 | `structure-test`、文档、Linux（lan-11）验证 | 全部测试；之后合入 |
+| Q8 | `structure-test`、文档、Linux（lan-11）验证 | 全部测试；之后合入（2026-11-14：`structure-test.rkt` 5 项，3 种注入的违规均测出） |
 
 规模（推断，按行数）：Q0 C 约 400、Racket 约 150；Q1 约 800；Q2 约 400；Q3 约 600；Q4 约 700；Q5 约 2500；Q6 约 900；Q7 约 700（含 C 小服务端）；测试约 3000。
