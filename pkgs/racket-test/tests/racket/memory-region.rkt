@@ -7,6 +7,21 @@
 (require racket/future
          ffi/unsafe/vm)
 
+;; The memory-region and pausing custodian primitives exist only in
+;; the CS implementation; they are looked up dynamically so that this
+;; module compiles on every implementation, and each test below runs
+;; only where regions are available. The definitions stay at module
+;; level, as the tests depend on where their data is reachable from.
+(define regions? (custodian-memory-accounting-available? 'region))
+(define-syntax-rule (define-cs-primitives id ...)
+  (define-values (id ...)
+    (values (dynamic-require ''#%kernel 'id
+                             (lambda () (lambda args (error 'id "not available on this implementation"))))
+            ...)))
+(define-cs-primitives make-memory-region-custodian call-with-memory-region
+  custodian-limit-evt custodian-resume-all custodian-set-memory-limit!
+  custodian-shutdown-reason custodian-suspended?)
+
 (define MB (* 1024 1024))
 (define errors 0)
 
@@ -36,6 +51,7 @@
 ;; A thread's allocation is counted in its custodian's region, and the
 ;; count follows the live data across collections
 
+(when regions?
 (let ()
   (define c (make-memory-region-custodian))
   (check "fresh region is empty" (< (current-memory-use c) MB))
@@ -53,12 +69,13 @@
   (set! data #f)
   (gc!)
   (check "dropped data leaves its region" (< (current-memory-use c) MB))
-  (custodian-shutdown-all c))
+  (custodian-shutdown-all c)))
 
 ;; ----------------------------------------
 ;; Subordinate custodians share the region, unless they have their own,
 ;; which counts toward the parent's total
 
+(when regions?
 (let ()
   (define c (make-memory-region-custodian))
   (define sub (make-custodian c))
@@ -74,12 +91,13 @@
   (check "parent counts both" (and (>= c-use (+ d1-bytes d2-bytes))
                                    (< c-use (* 1.1 (+ d1-bytes d2-bytes)))))
   (check "data intact" (and (= (length d1) 4096) (= (length d2) 2048)))
-  (custodian-shutdown-all c))
+  (custodian-shutdown-all c)))
 
 ;; ----------------------------------------
 ;; Threads of several regions that take turns on the scheduler each get
 ;; their own allocation counted
 
+(when regions?
 (let ()
   (define cs (for/list ([i 4]) (make-memory-region-custodian)))
   (define results (make-vector 4 #f))
@@ -99,13 +117,14 @@
     (check (format "interleaved region ~a" j)
            (and (>= use pair-bytes) (< use (* 1.2 pair-bytes))))
     (check "list intact" (= (length (vector-ref results j)) 100000)))
-  (for-each custodian-shutdown-all cs))
+  (for-each custodian-shutdown-all cs)))
 
 ;; ----------------------------------------
 ;; Data that only the current thread's running stack keeps stays where
 ;; it was allocated: a running stack is a root, and roots do not claim
 ;; objects
 
+(when regions?
 (let ()
   (define c (make-memory-region-custodian))
   (define data (in-thread c (lambda () (allocate-kb 4096))))
@@ -113,7 +132,7 @@
   (check "data kept by others stays in the region"
          (>= (current-memory-use c) (* 4096 vector-kb 1024)))
   (check "data intact" (= (length data) 4096))
-  (custodian-shutdown-all c))
+  (custodian-shutdown-all c)))
 
 ;; ----------------------------------------
 ;; A major collection moves an object that is reachable only through
@@ -140,14 +159,16 @@
 
 (define host-box (box #f))
 
+(when regions?
 (let ()
   (define c (make-memory-region-custodian))
   (define data-bytes (* 8192 vector-kb 1024))
   (hold-in c (allocate-kb 8192))
   (gc!)
   (check "host data kept by a region moves to it" (>= (current-memory-use c) data-bytes))
-  (custodian-shutdown-all c))
+  (custodian-shutdown-all c)))
 
+(when regions?
 (let ()
   (define c (make-memory-region-custodian))
   (set-box! host-box (in-thread c (lambda () (allocate-kb 8192))))
@@ -156,8 +177,9 @@
   (check "region data kept by the host stays" (>= (current-memory-use c) (* 8192 vector-kb 1024)))
   (check "kept data intact" (= (length (unbox host-box)) 8192))
   (set-box! host-box #f)
-  (custodian-shutdown-all c))
+  (custodian-shutdown-all c)))
 
+(when regions?
 (let ()
   (define c (make-memory-region-custodian))
   (define d (in-thread c (lambda () (allocate-kb 8192))))
@@ -167,8 +189,9 @@
   (gc!)
   (check "data kept by its region and the host stays" (>= (current-memory-use c) (* 8192 vector-kb 1024)))
   (set-box! host-box #f)
-  (custodian-shutdown-all c))
+  (custodian-shutdown-all c)))
 
+(when regions?
 (let ()
   ;; data of one region kept only by another region moves there
   (define b (make-memory-region-custodian))
@@ -180,8 +203,9 @@
   (check "region data kept only by another region moves to it" (>= (current-memory-use b) (* 8192 vector-kb 1024)))
   (check "and leaves its region" (< (current-memory-use c) MB))
   (custodian-shutdown-all b)
-  (custodian-shutdown-all c))
+  (custodian-shutdown-all c)))
 
+(when regions?
 (let ()
   (define b (make-memory-region-custodian))
   (define c (make-memory-region-custodian))
@@ -193,7 +217,7 @@
   (check "the earlier region takes shared data" (>= (current-memory-use b) (* 8192 vector-kb 1024)))
   (check "the later region does not" (< (current-memory-use c) MB))
   (custodian-shutdown-all b)
-  (custodian-shutdown-all c))
+  (custodian-shutdown-all c)))
 
 ;; ----------------------------------------
 ;; Code compiled in a region that refers, through its relocations, to
@@ -201,6 +225,7 @@
 ;; those references through a copy in C memory, so it must not defer
 ;; them to a later round of a transfer
 
+(when regions?
 (let ()
   (struct pt (x y))
   (define ns (make-base-namespace))
@@ -218,7 +243,7 @@
   (check "code refers to host structures" (intact?))
   (for ([i 4]) (collect-garbage))
   (check "code still refers to host structures after majors" (intact?))
-  (custodian-shutdown-all c))
+  (custodian-shutdown-all c)))
 
 ;; ----------------------------------------
 ;; Memory that only C refers to, allocated by code running in a region
@@ -229,6 +254,7 @@
 ;; that it does not reach, since collections keep the remembered sets
 ;; that a region-local collection needs only while a region has one.
 
+(when regions?
 (let ()
   (define collect-region (vm-eval '($primitive $collect-region)))
   (define allocation-region (vm-eval '(foreign-procedure "(cs)allocation_region" () unsigned-32)))
@@ -258,7 +284,7 @@
            (for/and ([l (in-list host)]) (list? l)))
     (check "gensym names after a region-local collection"
            (for/and ([g (in-vector gs)] [n (in-vector names)])
-             (equal? (unique-name g) n)))))
+             (equal? (unique-name g) n))))))
 
 ;; ----------------------------------------
 ;; Host closures in an older generation that refer to a region's
@@ -269,6 +295,7 @@
 ;; it so), and when the closures are locked themselves (locked young
 ;; objects stay where they were allocated)
 
+(when regions?
 (for ([locked '(one-per-segment all)])
   (define collect-region (vm-eval '($primitive $collect-region)))
   (define allocation-region (vm-eval '(foreign-procedure "(cs)allocation_region" () unsigned-32)))
@@ -302,12 +329,13 @@
   (check (format "the objects after a major collection, ~a locked" locked)
          (for/and ([k (in-list ks)] [i (in-naturals)])
            (for/and ([j 8]) (eqv? (vector-ref (k j) 0) (modulo (+ i j) n)))))
-  (custodian-shutdown-all c))
+  (custodian-shutdown-all c)))
 
 ;; ----------------------------------------
 ;; Futures and parallel threads allocate in the region of their
 ;; custodian, whether a future runs in a worker or when touched
 
+(when regions?
 (let ()
   (define c (make-memory-region-custodian))
   (define v (in-thread c (lambda ()
@@ -315,8 +343,9 @@
   (gc!)
   (check "future's allocation counted" (>= (current-memory-use c) (* 1024 1024 word-bytes)))
   (check "future's result" (= (vector-length v) (* 1024 1024)))
-  (custodian-shutdown-all c))
+  (custodian-shutdown-all c)))
 
+(when regions?
 (let ()
   (define c (make-memory-region-custodian))
   (define result #f)
@@ -327,7 +356,7 @@
   (check "parallel thread's allocation counted"
          (>= (current-memory-use c) (* 4096 vector-kb 1024)))
   (check "parallel thread's result" (= (length result) 4096))
-  (custodian-shutdown-all c))
+  (custodian-shutdown-all c)))
 
 ;; ----------------------------------------
 ;; Limits on a custodian with its own region are checked against the
@@ -358,6 +387,7 @@
     (run-until-stopped c (lambda () (set! kept (cons (make-vector 128 0) kept))) 1000000))
   (values c steps t))
 
+(when regions?
 (let ()
   (define-values (c steps t) (shutdown-run))
   (define kept-bytes (* steps vector-kb 1024))
@@ -368,8 +398,9 @@
   (check "limit reached" (>= kept-bytes (* 18 MB)))
   (check "limit overshoot" (< kept-bytes (* 21 MB)))
   (define-values (c2 steps2 t2) (shutdown-run))
-  (check "limit point repeats" (< (abs (- steps steps2)) (quotient MB 1024))))
+  (check "limit point repeats" (< (abs (- steps steps2)) (quotient MB 1024)))))
 
+(when regions?
 (let ()
   ;; garbage does not reach the limit, since the triggered collection is major
   (define c (make-memory-region-custodian))
@@ -378,8 +409,9 @@
     (run-until-stopped c (lambda () (make-vector (* 16 1024) 0)) 3000)) ; 3000 x 128 KB
   (check "garbage is not over the limit" (not (custodian-shut-down? c)))
   (check "garbage run completes" (= steps 3000))
-  (custodian-shutdown-all c))
+  (custodian-shutdown-all c)))
 
+(when regions?
 (let ()
   ;; near the limit, collections of the region are spaced out: with
   ;; phantom bytes keeping the region 1/64 of its limit under it, 32 MB
@@ -401,8 +433,9 @@
   (check "region-local collections near the limit" (<= 4 n 32))
   (check "garbage near the limit is not over it" (not (custodian-shut-down? c)))
   (check "phantom bytes kept" (phantom-bytes? ph))
-  (custodian-shutdown-all c))
+  (custodian-shutdown-all c)))
 
+(when regions?
 (let ()
   ;; a 'suspend limit suspends, and raising it lets the thread go on
   (define parent (make-custodian))
@@ -421,8 +454,9 @@
   (sync/timeout 30 t)
   (check "resumed thread finishes" (thread-dead? t))
   (check "resumed custodian is not shut down" (not (custodian-shut-down? c)))
-  (custodian-shutdown-all parent))
+  (custodian-shutdown-all parent)))
 
+(when regions?
 (let ()
   ;; a subregion counts toward the parent region's limit
   (define c (make-memory-region-custodian))
@@ -433,11 +467,12 @@
     (run-until-stopped sub (lambda () (set! kept (cons (make-vector 128 0) kept))) 1000000))
   (check "subregion reaches parent's limit" (custodian-shut-down? c))
   (check "subregion shut down with parent" (custodian-shut-down? sub))
-  (check "subregion limit point" (< (* steps vector-kb 1024) (* 21 MB))))
+  (check "subregion limit point" (< (* steps vector-kb 1024) (* 21 MB)))))
 
 ;; ----------------------------------------
 ;; `call-with-memory-region` directs the current thread's allocation
 
+(when regions?
 (let ()
   (define c (make-memory-region-custodian))
   (define before (current-memory-use c))
@@ -468,13 +503,14 @@
   (check "not managed" (eq? err 'denied))
   (check "data intact" (and (= (length data) 4096) (= (length more) 4096) (= (length more2) 4096)))
   (custodian-shutdown-all c)
-  (custodian-shutdown-all sibling))
+  (custodian-shutdown-all sibling)))
 
 ;; ----------------------------------------
 ;; A region ends once its custodian is shut down or unreachable and its
 ;; threads have ended; what is still reachable counts toward the region
 ;; above it, and region numbers are reused
 
+(when regions?
 (let ()
   (define live-regions (vm-eval '(foreign-procedure "(cs)regions_live" () unsigned-32)))
   (define high-water (vm-eval '(foreign-procedure "(cs)region_high_water" () unsigned-32)))
@@ -521,21 +557,23 @@
   (semaphore-post go)
   (thread-wait t)
   (gc!)
-  (check "region ends with the thread" (= (live-regions) live0)))
+  (check "region ends with the thread" (= (live-regions) live0))))
 
 ;; ----------------------------------------
 ;; Ordinary custodians are not affected
 
+(when regions?
 (let ()
   (define c (make-custodian))
   (define data (in-thread c (lambda () (allocate-kb 1024))))
   (check "ordinary custodian" (exact-nonnegative-integer? (current-memory-use c)))
-  (check "data intact" (= (length data) 1024)))
+  (check "data intact" (= (length data) 1024))))
 
 ;; ----------------------------------------
 ;; Phantom bytes count toward the region where they were created, for
 ;; its limits too, and only once across region-local collections
 
+(when regions?
 (let ()
   (define collect-region (vm-eval '($primitive $collect-region)))
   (define allocation-region (vm-eval '(foreign-procedure "(cs)allocation_region" () unsigned-32)))
@@ -561,8 +599,9 @@
   (set! ph #f)
   (gc!)
   (check "dead phantom bytes go away" (< (current-memory-use c) (* 8 MB)))
-  (custodian-shutdown-all c))
+  (custodian-shutdown-all c)))
 
+(when regions?
 (let ()
   (define c (make-memory-region-custodian))
   (custodian-limit-memory c (* 20 MB))
@@ -575,13 +614,14 @@
                         phs))))
   (sync/timeout 5 (thread-dead-evt t))
   (check "phantom bytes reach the limit" (custodian-shut-down? c))
-  (check "phantom limit reason" (eq? (custodian-shutdown-reason c) 'memory)))
+  (check "phantom limit reason" (eq? (custodian-shutdown-reason c) 'memory))))
 
 ;; ----------------------------------------
 ;; Shutting down a custodian with its own region gets the region
 ;; collected by the next collection: its data in older generations goes
 ;; away without a major collection
 
+(when regions?
 (let ()
   (define c (make-memory-region-custodian))
   (custodian-limit-memory c (* 1024 MB))
@@ -603,12 +643,13 @@
   (define after (current-memory-use))
   (check "ended region's data is freed without a major collection"
          (> (- before after) (* 30 MB)))
-  (check "thread ended" (thread-dead? t)))
+  (check "thread ended" (thread-dead? t))))
 
 ;; ----------------------------------------
 ;; Reports: `dump-memory-stats` lists the regions, and the GC log names
 ;; the region of a region-local collection
 
+(when regions?
 (let ()
   (define collect-region (vm-eval '($primitive $collect-region)))
   (define allocation-region (vm-eval '(foreign-procedure "(cs)allocation_region" () unsigned-32)))
@@ -655,13 +696,14 @@
            (cond
              [(not v) #f]
              [(regexp-match? (pregexp (format "; region ~a " r)) (vector-ref v 1)) #t]
-             [else (loop)]))))
+             [else (loop)])))))
 
 ;; ----------------------------------------
 ;; While regions exist but none has a segment, collections skip region
 ;; checks; once a region acquires segments again, it is collected as
 ;; before
 
+(when regions?
 (let ()
   (define collect-region (vm-eval '($primitive $collect-region)))
   (define allocation-region (vm-eval '(foreign-procedure "(cs)allocation_region" () unsigned-32)))
@@ -681,20 +723,29 @@
   (check "region data after the region was empty"
          (for/and ([v (in-list data)] [i (in-naturals)]) (eqv? (vector-ref v 0) i)))
   (check "region counts its data" (>= (current-memory-use c) (* 1024 vector-kb 1024)))
-  (custodian-shutdown-all c))
+  (custodian-shutdown-all c)))
 
 ;; ----------------------------------------
 ;; Feature detection
 
-(check "accounting available" (custodian-memory-accounting-available?))
-(check "accounting available, #f" (custodian-memory-accounting-available? #f))
-(check "regions available" (custodian-memory-accounting-available? 'region))
-(check "unknown kind" (not (custodian-memory-accounting-available? 'no-such-kind)))
+(when regions?
+(check "accounting available" (custodian-memory-accounting-available?)))
+(when regions?
+(check "accounting available, #f" (custodian-memory-accounting-available? #f)))
+(when regions?
+(check "regions available" (custodian-memory-accounting-available? 'region)))
+(when regions?
+(check "unknown kind" (not (custodian-memory-accounting-available? 'no-such-kind))))
+(when regions?
 (check "kind contract"
        (with-handlers ([exn:fail:contract? (lambda (e) #t)])
          (custodian-memory-accounting-available? "region")
-         #f))
+         #f)))
 
+(when regions?
 (when (positive? errors)
-  (error 'memory-region "~a failures" errors))
-(printf "memory-region: all tests passed\n")
+  (error 'memory-region "~a failures" errors)))
+(when regions?
+(printf "memory-region: all tests passed\n"))
+(unless regions?
+  (printf "memory-region: skipped, no memory regions on ~a\n" (system-type 'vm)))

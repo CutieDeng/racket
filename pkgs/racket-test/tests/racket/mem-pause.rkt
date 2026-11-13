@@ -17,6 +17,23 @@
          racket/string
          racket/place)
 
+;; The memory-region and pausing custodian primitives exist only in
+;; the CS implementation; they are looked up dynamically so that this
+;; module compiles on every implementation, and the tests run where
+;; the primitives are present.
+(define pausing? (and (dynamic-require ''#%kernel 'custodian-limit-evt (lambda () #f)) #t))
+(define-syntax-rule (define-cs-primitives id ...)
+  (define-values (id ...)
+    (values (dynamic-require ''#%kernel 'id
+                             (lambda () (lambda args (error 'id "not available on this implementation"))))
+            ...)))
+(define-cs-primitives custodian-account-root! custodian-limit-evt custodian-memory-limits
+  custodian-resume-all custodian-set-memory-limit! custodian-shutdown-reason
+  custodian-suspend-all custodian-suspended?)
+
+(define (skip!)
+  (printf "mem-pause: skipped, no pausing custodians on ~a\n" (system-type 'vm)))
+
 (define MB (* 1024 1024))
 (define SAFETY (* 1200 MB))
 (define MAX-S 20)
@@ -336,6 +353,7 @@
   (define args (vector->list (current-command-line-arguments)))
   (printf "Racket ~a [~a], ~a\n" (version) (system-type 'vm) (system-type 'machine))
   (cond
+    [(not pausing?) (skip!)]
     [(member "--e8" args)
      => (lambda (l) (e8-distribution (string->number (cadr l))))]
     [(member "--r4-bench" args) (r4-bench)]
@@ -356,6 +374,8 @@
   (require rackunit
            ffi/unsafe/atomic
            compiler/find-exe)
+  (unless pausing? (skip!))
+  (when pausing?
 
   (define (wait-until pred [max-s MAX-S])
     (define deadline (+ (current-inexact-milliseconds) (* 1000 max-s)))
@@ -731,3 +751,4 @@
                    (charges (lambda () (list (cons (make-bytes (* 8 MB)) '())))
                             (lambda (roots) (cons 1 (car roots))))
                    (* 8 MB))))
+  )
