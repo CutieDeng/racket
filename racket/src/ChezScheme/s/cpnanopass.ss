@@ -6294,6 +6294,10 @@
             ;; record-type descriptor of a 2-child node; the middle tree is
             ;; walked here, so the descriptor has to be supplied rather than
             ;; embedded, because it is created after this code is generated.
+            ;; The middle is a finger tree: empty, a node, or a Deep record
+            ;; of the same type as `pv` whose digits hold nodes and whose
+            ;; middle is a tree again, so the walk recognizes a Deep by
+            ;; comparing its type with the type of `pv`.
             ;;
             ;; The first `asm-arg-reg-cnt` values belong in registers, so they
             ;; are staged just past the frame arguments and moved into the
@@ -6307,7 +6311,9 @@
                   [stage-end (list-ref arg-registers 0)]
                   [stack-ptr (list-ref arg-registers 1)]
                   [node (list-ref arg-registers 2)]
-                  [walk-stack-words 128])
+                  ;; each Deep level leaves at most four pending suffix
+                  ;; items and each node level two pending children
+                  [walk-stack-words 512])
               (define fld
                 (lambda (i)
                   (fx+ (constant record-data-disp) (fx* (constant ptr-bytes) i))))
@@ -6329,6 +6335,18 @@
                     (%seq
                       (set! ,(%mref ,stack-ptr 0) ,(%mref ,node ,(fld i)))
                       (set! ,stack-ptr ,(%inline + ,stack-ptr ,(%constant ptr-bytes)))))))
+              ;; push a Deep's digit items in reverse, so that the first
+              ;; item comes off the walk stack first
+              (define push-digit-reversed
+                (lambda (count-field first-field)
+                  (with-output-language (L13.5 Effect)
+                    (%seq
+                      (set! ,%ts ,(%mref ,node ,(fld count-field)))
+                      (set! ,%ts ,(%inline sra ,%ts ,(%constant fixnum-offset)))
+                      (if ,(%inline > ,%ts (immediate 3)) ,(push (fx+ first-field 3)) (nop))
+                      (if ,(%inline > ,%ts (immediate 2)) ,(push (fx+ first-field 2)) (nop))
+                      (if ,(%inline > ,%ts (immediate 1)) ,(push (fx+ first-field 1)) (nop))
+                      ,(push first-field)))))
               ;; %ts holds the digit count; the digits are consecutive fields
               (define emit-digits
                 (lambda (count-field first-field)
@@ -6363,31 +6381,45 @@
                     (label ,Lnode)
                     (set! ,stack-ptr ,(%inline - ,stack-ptr ,(%constant ptr-bytes)))
                     (set! ,node ,(%mref ,stack-ptr 0))
-                    ;; field 0 is the packed (measure<<6)|level fixnum; masking
-                    ;; with the fixnum-encoded 63 leaves the fixnum-encoded
-                    ;; level.  %td is the emit destination pointer, so the
-                    ;; scratch here is %ts, which caches the node descriptor;
-                    ;; each branch reloads it from its thread-context slot
-                    ;; before the descriptor comparison.
-                    (set! ,%ts ,(%mref ,node ,(fld 0)))
-                    (set! ,%ts ,(%inline logand ,%ts (immediate ,(fix 63))))
-                    (if ,(%inline eq? ,%ts (immediate ,(fix 1)))
-                        ;; a level-1 node's children are elements
+                    ;; an inner Deep has the record type of `pv`: push its
+                    ;; suffix items, its middle unless empty (#f), and its
+                    ;; prefix items, in reverse
+                    (set! ,%ts ,(%mref ,node ,(constant typed-object-type-disp)))
+                    (if ,(%inline eq? ,(%mref ,%xp ,(constant typed-object-type-disp)) ,%ts)
                         ,(%seq
-                           (set! ,%ts ,(ref-reg %ac1))
-                           ,(emit-field node 1)
-                           ,(emit-field node 2)
-                           (if ,(is-node2)
+                           ,(push-digit-reversed 3 8)
+                           (set! ,%ts ,(%mref ,node ,(fld 2)))
+                           (if ,(%inline eq? ,%ts ,(%constant sfalse))
                                (nop)
-                               ,(emit-field node 3)))
-                        ;; otherwise they are nodes: push them in reverse
+                               ,(push 2))
+                           ,(push-digit-reversed 1 4))
+                        ;; a node: field 0 is the packed (measure<<6)|level
+                        ;; fixnum; masking with the fixnum-encoded 63 leaves
+                        ;; the fixnum-encoded level.  %td is the emit
+                        ;; destination pointer, so the scratch here is %ts,
+                        ;; which caches the node descriptor; each branch
+                        ;; reloads it from its thread-context slot before the
+                        ;; descriptor comparison.
                         ,(%seq
-                           (set! ,%ts ,(ref-reg %ac1))
-                           (if ,(is-node2)
-                               (nop)
-                               ,(push 3))
-                           ,(push 2)
-                           ,(push 1)))
+                           (set! ,%ts ,(%mref ,node ,(fld 0)))
+                           (set! ,%ts ,(%inline logand ,%ts (immediate ,(fix 63))))
+                           (if ,(%inline eq? ,%ts (immediate ,(fix 1)))
+                               ;; a level-1 node's children are elements
+                               ,(%seq
+                                  (set! ,%ts ,(ref-reg %ac1))
+                                  ,(emit-field node 1)
+                                  ,(emit-field node 2)
+                                  (if ,(is-node2)
+                                      (nop)
+                                      ,(emit-field node 3)))
+                               ;; otherwise they are nodes: push them in reverse
+                               ,(%seq
+                                  (set! ,%ts ,(ref-reg %ac1))
+                                  (if ,(is-node2)
+                                      (nop)
+                                      ,(push 3))
+                                  ,(push 2)
+                                  ,(push 1)))))
                     (if ,(%inline eq? ,stack-ptr ,stage-end)
                         (nop)
                         (goto ,Lnode)))))

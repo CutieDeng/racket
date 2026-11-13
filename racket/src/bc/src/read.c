@@ -1086,6 +1086,19 @@ static Scheme_Object *resolve_references(Scheme_Object *obj,
       scheme_hash_set(dht, obj, result);
     }
   } else if (SAME_TYPE(SCHEME_TYPE(obj), scheme_table_placeholder_type)
+             && (SCHEME_PINT_VAL(obj) == SCHEME_PVECTOR_PLACEHOLDER_KIND)) {
+    /* a `#pvector` literal with graph references: pvectors are
+       immutable, so the elements are resolved first and the pvector
+       is built from them; a reference back to the pvector itself
+       cannot be tied and resolves through its elements */
+    Scheme_Object *lst;
+
+    lst = SCHEME_IPTR_VAL(obj);
+    lst = resolve_references(lst, top, dht, tht, self_contained_ht,
+                             clone, tail_depth + 1);
+    result = scheme_list_to_pvector(lst);
+    scheme_hash_set(dht, obj, result);
+  } else if (SAME_TYPE(SCHEME_TYPE(obj), scheme_table_placeholder_type)
              || SCHEME_HASHTRP(obj)
              || (clone && SCHEME_NP_CHAPERONEP(obj) 
                  && (SCHEME_HASHTP(SCHEME_CHAPERONE_VAL(obj))
@@ -2805,6 +2818,22 @@ static Scheme_Object *read_compact(CPort *port, int use_stack)
         SCHEME_SET_IMMUTABLE(vec);
 
 	return vec;
+      }
+      break;
+    case CPT_PVECTOR:
+      {
+	Scheme_Object *vec;
+	unsigned int i;
+
+	l = read_compact_number(port);
+	vec = scheme_make_vector(l, NULL);
+
+	for (i = 0; i < l; i++) {
+	  v = read_compact(port, 0);
+	  SCHEME_VEC_ELS(vec)[i] = v;
+	}
+
+	return scheme_pvector_from_compact_items(vec);
       }
       break;
     case CPT_HASH_TABLE:

@@ -1652,9 +1652,15 @@ DEEP_BOX1_L:
       RETURN;
       break;
 
-      /* --------- vector ----------- */
+      /* --------- vector, and pvector as a sequence of elements ----------- */
+      /* a pvector is walked like a vector of its elements -- it is
+         immutable, so a copy is rebuilt from the copied elements */
+    case scheme_pvector_type:
     case scheme_vector_type:
-      size = SCHEME_VEC_SIZE(so);
+      if (SCHEME_PVECTORP(so))
+        size = SCHEME_PVECTOR_LENGTH(so);
+      else
+        size = SCHEME_VEC_SIZE(so);
 
       if ((mode == mzPDC_COPY) || (mode == mzPDC_UNCOPY) || (mode == mzPDC_DIRECT_UNCOPY))
         vec = scheme_make_vector(size, 0);
@@ -1671,7 +1677,10 @@ DEEP_BOX1_L:
       IFS_PUSH(scheme_make_integer(i));
       
       if (i < size) {
-        SET_R0(SCHEME_VEC_ELS(so)[i]);
+        if (SCHEME_PVECTORP(so))
+          SET_R0(scheme_unsafe_pvector_ref(so, scheme_make_integer(i)));
+        else
+          SET_R0(SCHEME_VEC_ELS(so)[i]);
         GOTO_NEXT_CONT(DEEP_DO, DEEP_VEC1);
       }
       else {
@@ -1690,7 +1699,10 @@ DEEP_VEC1_L:
       i++;
       if (i < size) {
         IFS_SET(0, scheme_make_integer(i));
-        SET_R0(SCHEME_VEC_ELS(so)[i]);
+        if (SCHEME_PVECTORP(so))
+          SET_R0(scheme_unsafe_pvector_ref(so, scheme_make_integer(i)));
+        else
+          SET_R0(SCHEME_VEC_ELS(so)[i]);
         GOTO_NEXT_CONT(DEEP_DO, DEEP_VEC1);
       }
       else {
@@ -1703,7 +1715,12 @@ DEEP_VEC2:
       so   = IFS_POP;
       vec  = IFS_POP;
 
-      if (set_mode) {
+      if (SCHEME_PVECTORP(so)) {
+        if (set_mode)
+          new_so = scheme_vector_to_pvector(vec);
+        else
+          new_so = so;
+      } else if (set_mode) {
         SCHEME_SET_IMMUTABLE(vec);
         new_so = vec;
       } else

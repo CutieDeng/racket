@@ -162,14 +162,17 @@
   out)
 
 ;; A pvector is encoded structurally: a single's element, or a deep
-;; pvector's edge digits and middle node tree, where a node is encoded
-;; by its arity and a leaf node holds elements.  A decoded pvector has
-;; the node tree of the original, and an interior subtree shared among
-;; pvectors (as after `pvector-take` or `pvector-append`) is written
-;; once within a stream through the graph-definition mechanism.  Nodes are internal
-;; objects that never appear as values: the writer reaches them only
-;; through this traversal, and the reader accepts them only as a
-;; middle or as a node's child.
+;; pvector's edge digits and middle.  The middle is empty, a node, or
+;; a deep tree of its own whose digits hold nodes and whose middle
+;; holds nodes one level up again, as in a finger tree; a node is
+;; encoded by its arity, and a leaf node holds elements.  A decoded
+;; pvector has the tree of the original, and an interior subtree
+;; shared among pvectors (as after `pvector-take` or `pvector-append`)
+;; is written once within a stream through the graph-definition
+;; mechanism.  Nodes and inner trees are internal objects that never
+;; appear as values: the writer reaches them only through this
+;; traversal, and the reader accepts them only as a middle, as a
+;; node's child, or as a digit item of an inner tree.
 
 (define (pvector-node-for-each-child v proc)
   (call-with-values (lambda () (pvector-node-children v))
@@ -183,12 +186,48 @@
     [(eqv? len 0) (void)]
     [(eqv? len 1) (on-element (core-unsafe-pvector-first v))]
     [else
+     ;; the digits of an inner tree hold nodes
+     (define on-item (if (pvector-inner-deep? v) on-node on-element))
      (for ([j (in-range (pvector-deep-edge-length v #t))])
-       (on-element (pvector-deep-edge-ref v #t j)))
+       (on-item (pvector-deep-edge-ref v #t j)))
      (define middle (pvector-deep-middle v))
      (when middle (on-node middle))
      (for ([j (in-range (pvector-deep-edge-length v #f))])
-       (on-element (pvector-deep-edge-ref v #f j)))]))
+       (on-item (pvector-deep-edge-ref v #f j)))]))
+
+;; a deep tree whose digits hold nodes is the middle of an enclosing
+;; pvector rather than a pvector in its own right
+(define (pvector-inner-deep? v)
+  (and (core-pvector? v)
+       ((core-pvector-length v) . >= . 2)
+       (pvector-node? (pvector-deep-edge-ref v #t 0))))
+
+;; the elements below a node, for streams written by a runtime whose
+;; middle was a single node tree of any height
+;; Flattens a legacy node tree into its elements, in order, or returns
+;; #f as soon as more than `limit` elements turn up; a stream can share
+;; one node under many parents, so the element count is not bounded by
+;; the stream length and must be bounded by the declared pvector length
+(define (pvector-node->elements v limit)
+  ;; `acc` holds the elements seen so far in reverse; `count` is its length
+  (define (walk v acc count)
+    (call-with-values
+     (lambda () (pvector-node-children v))
+     (lambda children
+       (cond
+         [(fx>= (pvector-node-kind v) 4)
+          (define new-count (fx+ count (length children)))
+          (and (new-count . <= . limit)
+               (cons (append (reverse children) acc) new-count))]
+         [else
+          (let child-loop ([children children] [acc acc] [count count])
+            (cond
+              [(null? children) (cons acc count)]
+              [else
+               (define r (walk (car children) acc count))
+               (and r (child-loop (cdr children) (car r) (cdr r)))]))]))))
+  (define r (walk v '() 0))
+  (and r (reverse (car r))))
 
 ;; ----------------------------------------
 
@@ -222,6 +261,12 @@
   ;; `external-lift?`.
   (define (pre-visit-node v)
     (cond
+      [(core-pvector? v)
+       ;; an inner tree as a middle
+       (define c (hash-ref shared v 0))
+       (hash-set! shared v (add1 c))
+       (when (zero? c)
+         (pvector-for-each-part v pre-visit pre-visit-node))]
       [(fx>= (pvector-node-kind v) 4)
        (pvector-node-for-each-child v pre-visit)]
       [else
@@ -446,7 +491,10 @@
           [(and pvector-structure-available? (core-pvector? v))
            ;; the length, then for a deep pvector a shape byte (edge
            ;; digit lengths, and whether there is a middle), the prefix
-           ;; elements, the middle node, and the suffix elements
+           ;; items, the middle, and the suffix items; the items of an
+           ;; inner tree are nodes, and a middle is a node or an inner
+           ;; tree, each written through `loop` so that a shared one is
+           ;; defined once
            (write-byte fasl-pvector-type o)
            (define len (core-pvector-length v))
            (write-fasl-integer len o)
@@ -555,6 +603,13 @@
   ;; positions in `shared` that hold pvector nodes, which are valid
   ;; only inside a pvector; allocated at the first node definition
   (define node-position? #f)
+  ;; the declared length of the pvector being read, which bounds the
+  ;; size of anything flattened within it when the structure table is
+  ;; absent.  Like `node-position?`, this mutable variable is defined
+  ;; before the mutually recursive reader procedures: a non-procedure
+  ;; definition among them splits their letrec group, and the BC
+  ;; startup image then needs `unbox/check-undefined`, which BC lacks.
+  (define flat-limit #f)
 
   (unless (and (vector? external-lifts)
                ((vector-length external-lifts) . <= . shared-count))
@@ -653,33 +708,7 @@
       (define len (read-fasl-integer i))
       (for/fxvector #:length len ([j (in-range len)])
         (read-fasl-integer i))]
-     [(fasl-pvector-type)
-      (define len (read-fasl-integer i))
-      (cond
-        [(eqv? len 0) (core-pvector-empty)]
-        [(eqv? len 1) (core-make-single-pvector (loop))]
-        [else
-         (define shape (read-byte/no-eof i))
-         (unless (shape . < . 32)
-           (read-error "bad pvector shape"))
-         (define prefix-len (add1 (bitwise-and (arithmetic-shift shape -2) 3)))
-         (define suffix-len (add1 (bitwise-and shape 3)))
-         (define prefix (for/vector #:length prefix-len ([j (in-range prefix-len)])
-                          (loop)))
-         (define middle (and (bitwise-bit-set? shape 4) (read-node)))
-         (define suffix (for/vector #:length suffix-len ([j (in-range suffix-len)])
-                          (loop)))
-         (define pv
-           (if pvector-structure-available?
-               (make-pvector-deep prefix middle suffix)
-               ;; flattening fallback: a node stands for its elements
-               (core-fresh-vector->pvector
-                (vector-concat (if middle
-                                   (list prefix middle suffix)
-                                   (list prefix suffix))))))
-         (unless (eqv? len (core-pvector-length pv))
-           (read-error "pvector length mismatch"))
-         pv])]
+     [(fasl-pvector-type) (read-pvector #f)]
      [(fasl-pvector-node-type)
       (read-error "pvector node outside a pvector")]
      [(fasl-box-type) (box (loop))]
@@ -734,16 +763,78 @@
          (+ (- type fasl-small-integer-start) fasl-lowest-small-integer)]
         [else
          (read-error "unrecognized fasl tag" "tag" type)])]))
-  ;; A node is valid only as a pvector's middle or as a node's child,
-  ;; so it is read through this function, which also accepts the
-  ;; graph wrappers for a shared node
-  (define (read-node)
+  ;; A deep pvector; when it is read as a middle (`inner?`), its
+  ;; digits hold nodes.  Without the structure table, the result is a
+  ;; vector of the elements for an inner tree and a flat pvector
+  ;; otherwise.
+  (define (read-pvector inner?)
+    (define len (read-fasl-integer i))
+    (define saved-limit flat-limit)
+    (when (and inner? saved-limit (len . > . saved-limit))
+      (read-error "pvector length mismatch"))
+    (set! flat-limit len)
+    (define pv (read-pvector-body inner? len))
+    (set! flat-limit saved-limit)
+    pv)
+  (define (read-pvector-body inner? len)
+    (cond
+      [(and inner? (len . < . 2))
+       (read-error "bad inner pvector length" "length" len)]
+      [(eqv? len 0) (core-pvector-empty)]
+      [(eqv? len 1) (core-make-single-pvector (loop))]
+      [else
+       (define shape (read-byte/no-eof i))
+       (unless (shape . < . 32)
+         (read-error "bad pvector shape"))
+       (define prefix-len (add1 (bitwise-and (arithmetic-shift shape -2) 3)))
+       (define suffix-len (add1 (bitwise-and shape 3)))
+       (define read-item (if inner? read-node loop))
+       (define prefix (for/vector #:length prefix-len ([j (in-range prefix-len)])
+                        (read-item)))
+       (define middle (and (bitwise-bit-set? shape 4) (read-structure #t)))
+       (define suffix (for/vector #:length suffix-len ([j (in-range suffix-len)])
+                        (read-item)))
+       (define (flat parts)
+         (if inner?
+             (vector-concat parts)
+             (core-fresh-vector->pvector (vector-concat parts))))
+       (define pv
+         (cond
+           [(not pvector-structure-available?)
+            ;; flattening fallback: a node or inner tree stands for its elements
+            (flat (if middle (list prefix middle suffix) (list prefix suffix)))]
+           [(and (not inner?)
+                 middle
+                 (pvector-node? middle)
+                 ((pvector-node-kind middle) . < . 4))
+            ;; a stream from a runtime whose middle was a single node
+            ;; tree of any height: the elements are kept, not the shape;
+            ;; the walk stops once the declared length is exceeded
+            (define elements (pvector-node->elements middle len))
+            (unless elements
+              (read-error "pvector length mismatch"))
+            (flat (list prefix (list->vector elements) suffix))]
+           [else
+            (make-pvector-deep prefix middle suffix)]))
+       (unless (eqv? len (if (vector? pv) (vector-length pv) (core-pvector-length pv)))
+         (read-error "pvector length mismatch"))
+       pv]))
+  ;; A node or inner tree is valid only as a pvector's middle, as a
+  ;; node's child, or as a digit item of an inner tree, so it is read
+  ;; through this function, which also accepts the graph wrappers for
+  ;; a shared one; an inner tree is accepted only where `allow-deep?`
+  (define (read-node) (read-structure #f))
+  (define (read-structure allow-deep?)
     (define type (read-byte/no-eof i))
+    (define (check v)
+      (when (and (not allow-deep?) (core-pvector? v))
+        (read-error "expected a pvector node"))
+      v)
     (constant-case
      type
      [(fasl-graph-def-type)
       (define pos (read-fasl-integer i))
-      (define v (read-node))
+      (define v (check (read-structure allow-deep?)))
       (unless (pos . < . shared-count)
         (read-error "bad graph index"))
       (vector-set! shared pos v)
@@ -757,7 +848,11 @@
         (read-error "bad graph index"))
       (unless (and node-position? (vector-ref node-position? pos))
         (read-error "expected a pvector node"))
-      (vector-ref shared pos)]
+      (check (vector-ref shared pos))]
+     [(fasl-pvector-type)
+      (unless allow-deep?
+        (read-error "expected a pvector node"))
+      (read-pvector #t)]
      [(fasl-pvector-node-type)
       (define kind (read-byte/no-eof i))
       (cond
@@ -769,13 +864,19 @@
            [(3) (make-pvector-link-node (read-node) (read-node) (read-node))]
            [else (read-error "bad pvector node kind" "kind" kind)])]
         [else
-         ;; flattening fallback: a node stands for its elements
-         (case kind
-           [(6) (vector (loop) (loop))]
-           [(7) (vector (loop) (loop) (loop))]
-           [(2) (vector-concat (list (read-node) (read-node)))]
-           [(3) (vector-concat (list (read-node) (read-node) (read-node)))]
-           [else (read-error "bad pvector node kind" "kind" kind)])])]
+         ;; flattening fallback: a node stands for its elements, and a
+         ;; shared node may stand under many parents, so the flattened
+         ;; size is bounded by the enclosing pvector's declared length
+         (define v
+           (case kind
+             [(6) (vector (loop) (loop))]
+             [(7) (vector (loop) (loop) (loop))]
+             [(2) (vector-concat (list (read-node) (read-node)))]
+             [(3) (vector-concat (list (read-node) (read-node) (read-node)))]
+             [else (read-error "bad pvector node kind" "kind" kind)]))
+         (when (and flat-limit ((vector-length v) . > . flat-limit))
+           (read-error "pvector length mismatch"))
+         v])]
      [else
       (read-error "expected a pvector node" "tag" type)]))
   (loop))

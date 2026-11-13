@@ -1395,14 +1395,6 @@
   ;; readable #pvector literal (checked by round-trip, not by its internal
   ;; shape) and `display`/`print` use the compact forms.
   (cond
-    [(bc-native-public-pvector?)
-     ;; BC's native printer shows the opaque form
-     (check-equal? (format "~s" pv) "#<pvector:3>")
-     (check-equal? (format "~a" (pvector "x" "y")) "#<pvector:2>")
-     (check-equal? (format "~s" (pvector "x" "y")) "#<pvector:2>")
-     (check-equal? (format "~v" (pvector "x" "y")) "#<pvector:2>")
-     (check-equal? (format "~s" (list->pvector (range 40)))
-                   "#<pvector:40>")]
     [(raw-core-public-pvector? pv)
      (let ()
         (check-regexp-match #rx"^#pvector[(]" (format "~s" pv))
@@ -2123,20 +2115,25 @@
 
 (test-case "place message boundary"
   ;; a pvector of immutable values is passed directly, without
-  ;; copying; the support lives in the CS thread layer, so BC refuses
+  ;; copying, by the CS thread layer and by the thread-based place
+  ;; layer; BC with OS-level places copies it like a vector, so the
+  ;; identity and refusal checks apply only where messages are passed
+  ;; directly
   (define pv (pvector 'a "b" 3))
-  (unless (eq? (system-type 'vm) 'chez-scheme)
-    (check-false (place-message-allowed? pv)))
-  (when (eq? (system-type 'vm) 'chez-scheme)
+  (define direct? (or (eq? (system-type 'vm) 'chez-scheme)
+                      (not (place-enabled?))))
   (check-true (place-message-allowed? pv))
   (define-values (in out) (place-channel))
   (place-channel-put in pv)
-  (check-eq? pv (place-channel-get out))
-  ;; a pvector with an element that would need conversion is refused
-  (define mutable-pv (pvector (string-copy "b")))
-  (check-false (place-message-allowed? mutable-pv))
-  (check-exn #rx"(cannot transmit|place-message-allowed\\?)"
-             (lambda () (place-channel-put in mutable-pv)))))
+  (define received (place-channel-get out))
+  (check-equal? received pv)
+  (when direct?
+    (check-eq? pv received)
+    ;; a pvector with an element that would need conversion is refused
+    (define mutable-pv (pvector (string-copy "b")))
+    (check-false (place-message-allowed? mutable-pv))
+    (check-exn #rx"(cannot transmit|place-message-allowed\\?)"
+               (lambda () (place-channel-put in mutable-pv)))))
 
 (test-case "default racket language bindings"
   (for ([module-path (in-list '(racket racket/init))])
@@ -2212,8 +2209,8 @@
                     core-pvector->vector
                     core-unsafe-pvector-ref
                     core-pvector-set
-                    core-unsafe-pvector-view-left
-                    core-unsafe-pvector-view-right
+                    core-unsafe-pvector-first
+                    core-unsafe-pvector-last
                     core-pvector-cons-left
                     core-pvector-cons-right
                     core-pvector-pop-left

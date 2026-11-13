@@ -119,6 +119,10 @@ static void print_fxvector(Scheme_Object *vec, int notdisplay, int compact,
                            Scheme_Marshal_Tables *mt,
                            PrintParams *pp,
                            int as_prefab);
+static void print_pvector(Scheme_Object *pv, int notdisplay, int compact,
+                          Scheme_Hash_Table *ht,
+                          Scheme_Marshal_Tables *mt,
+                          PrintParams *pp);
 static void print_char(Scheme_Object *chobj, int notdisplay, PrintParams *pp);
 static char *print_to_string(Scheme_Object *obj, intptr_t * volatile len, int write,
 			     Scheme_Object *port, intptr_t maxl, 
@@ -127,9 +131,14 @@ static char *print_to_string(Scheme_Object *obj, intptr_t * volatile len, int wr
 static void custom_write_struct(Scheme_Object *s, Scheme_Hash_Table *ht, 
                                 Scheme_Marshal_Tables *mt,
 				PrintParams *pp, int notdisplay);
+static void custom_write_with(Scheme_Object *s, Scheme_Object *v, Scheme_Hash_Table *ht,
+                              Scheme_Marshal_Tables *mt,
+                              PrintParams *orig_pp, int notdisplay);
 
 static int writable_struct_subs(Scheme_Object *s, int for_write, PrintParams *pp,
                                 int mode, Scheme_Hash_Table *ht, int *counter);
+static int writable_subs_with(Scheme_Object *s, Scheme_Object *v, int for_write, PrintParams *pp,
+                              int mode, Scheme_Hash_Table *ht, int *counter);
 
 #define SUBS_CHECK_CYCLES 1
 #define SUBS_SETUP_GRAPH  2
@@ -157,6 +166,7 @@ static Scheme_Object *srcloc_path_to_string(Scheme_Object *p);
    (SCHEME_PAIRP(obj) \
     || SCHEME_MUTABLE_PAIRP(obj) \
     || SCHEME_CHAPERONE_VECTORP(obj) \
+    || SCHEME_PVECTORP(obj) \
     || SCHEME_FLVECTORP(obj) \
     || SCHEME_FXVECTORP(obj) \
     || SCHEME_STENCIL_VECTORP(obj) \
@@ -523,6 +533,7 @@ static int check_cycles(Scheme_Object *obj, int for_write, Scheme_Hash_Table *ht
       || SCHEME_MUTABLE_PAIRP(obj)
       || (pp->print_box && SCHEME_CHAPERONE_BOXP(obj))
       || SCHEME_CHAPERONE_VECTORP(obj)
+      || SCHEME_PVECTORP(obj)
       || SCHEME_FLVECTORP(obj)
       || SCHEME_FXVECTORP(obj)
       || SCHEME_STENCIL_VECTORP(obj)
@@ -581,6 +592,29 @@ static int check_cycles(Scheme_Object *obj, int for_write, Scheme_Hash_Table *ht
       res |= res2;
       if ((for_write < 3) && (res & CHECK_CHECK_HAS_CYCLE))
 	return res;
+    }
+  } else if (SCHEME_PVECTORP(obj)) {
+    /* a pvector prints as a constructor application in `print`
+       mode, so it always escapes qq printing; the sub-objects are
+       those its installed writer prints, or else all its elements */
+    if (scheme_pvector_custom_writer) {
+      res = writable_subs_with(obj, scheme_pvector_custom_writer, for_write, pp,
+                               SUBS_CHECK_CYCLES, ht, NULL);
+      if (for_write >= 3)
+        res |= CHECK_CHECK_HAS_UNQUOTE;
+    } else {
+      intptr_t i, len;
+      Scheme_Object *vec;
+
+      vec = scheme_pvector_to_vector(obj);
+      len = SCHEME_VEC_SIZE(vec);
+      res = (for_write >= 3) ? CHECK_CHECK_HAS_UNQUOTE : 0;
+      for (i = 0; i < len; i++) {
+        res2 = check_cycles(SCHEME_VEC_ELS(vec)[i], for_write, ht, pp);
+        res |= res2;
+        if ((for_write < 3) && (res & CHECK_CHECK_HAS_CYCLE))
+          return res;
+      }
     }
   } else if (SCHEME_FLVECTORP(obj) 
              || SCHEME_FXVECTORP(obj)) {
@@ -769,6 +803,23 @@ static int check_cycles_fast(Scheme_Object *obj, PrintParams *pp, int *fast_chec
 	break;
     }
     obj->type = t;
+  } else if (SCHEME_PVECTORP(obj)) {
+    /* the elements are copied out first, since the walk below marks
+       objects by negating their type tag */
+    intptr_t i, len;
+    Scheme_Object *vec;
+
+    if ((write >= 3) || scheme_pvector_custom_writer)
+      return -1; /* needs unquote, or the installed writer decides the sub-objects */
+    vec = scheme_pvector_to_vector(obj);
+    obj->type = -t;
+    len = SCHEME_VEC_SIZE(vec);
+    for (i = 0; i < len; i++) {
+      cycle = check_cycles_fast(SCHEME_VEC_ELS(vec)[i], pp, fast_checker_counter, write);
+      if (cycle)
+	break;
+    }
+    obj->type = t;
   } else if (SCHEME_STENCIL_VECTORP(obj)) {
     Scheme_Stencil_Vector *sv = (Scheme_Stencil_Vector *)obj;
     int i, len;
@@ -920,6 +971,20 @@ static void setup_graph_table(Scheme_Object *obj, int for_write, Scheme_Hash_Tab
       else
         v = scheme_chaperone_vector_ref(obj, i);
       setup_graph_table(v, for_write, ht, counter, pp);
+    }
+  } else if (SCHEME_PVECTORP(obj)) {
+    intptr_t i, len;
+    Scheme_Object *vec;
+
+    if (pp && scheme_pvector_custom_writer) {
+      (void)writable_subs_with(obj, scheme_pvector_custom_writer, for_write, pp,
+                               SUBS_SETUP_GRAPH, ht, counter);
+    } else {
+      vec = scheme_pvector_to_vector(obj);
+      len = SCHEME_VEC_SIZE(vec);
+      for (i = 0; i < len; i++) {
+        setup_graph_table(SCHEME_VEC_ELS(vec)[i], for_write, ht, counter, pp);
+      }
     }
   } else if (SCHEME_STENCIL_VECTORP(obj)) {
     Scheme_Stencil_Vector *sv = (Scheme_Stencil_Vector *)obj;
@@ -1748,6 +1813,57 @@ static void print_named(Scheme_Object *obj, const char *kind,
   print_utf8_string(pp, ">", 0, 1);
 }
 
+/* A pvector prints like the CS runtime's custom writer: in `write`
+   mode as the readable literal #pvector(elem ...), escaping to the
+   expanded literal #pvector((elem ...) #f) when two elements would
+   read back as a literal shape; in `display` mode as (pvector elem
+   ...); and in `print` mode as the constructor application (pvector
+   elem ...), never quoted, with the elements printed at depth 0. */
+static void print_pvector(Scheme_Object *pv, int notdisplay, int compact,
+                          Scheme_Hash_Table *ht,
+                          Scheme_Marshal_Tables *mt,
+                          PrintParams *pp)
+{
+  Scheme_Object *vec, *e0, *e1, *lst;
+  intptr_t i, len;
+  int sub_notdisplay;
+
+  vec = scheme_pvector_to_vector(pv);
+  len = SCHEME_VEC_SIZE(vec);
+
+  if (!notdisplay || (notdisplay >= 3)) {
+    print_utf8_string(pp, "(pvector", 0, 8);
+    sub_notdisplay = notdisplay ? 3 : 0;
+    for (i = 0; i < len; i++) {
+      print_utf8_string(pp, " ", 0, 1);
+      print(SCHEME_VEC_ELS(vec)[i], sub_notdisplay, compact, ht, mt, pp);
+    }
+    print_utf8_string(pp, ")", 0, 1);
+    return;
+  }
+
+  if (len == 2) {
+    e0 = SCHEME_VEC_ELS(vec)[0];
+    e1 = SCHEME_VEC_ELS(vec)[1];
+    if (((scheme_proper_list_length(e0) >= 0) && SCHEME_FALSEP(e1))
+        || (SCHEME_SYMBOLP(e0) && (scheme_proper_list_length(e1) >= 0))) {
+      lst = scheme_make_pair(e0, scheme_make_pair(e1, scheme_null));
+      print_utf8_string(pp, "#pvector(", 0, 9);
+      print(lst, notdisplay, compact, ht, mt, pp);
+      print_utf8_string(pp, " #f)", 0, 4);
+      return;
+    }
+  }
+
+  print_utf8_string(pp, "#pvector(", 0, 9);
+  for (i = 0; i < len; i++) {
+    if (i)
+      print_utf8_string(pp, " ", 0, 1);
+    print(SCHEME_VEC_ELS(vec)[i], notdisplay, compact, ht, mt, pp);
+  }
+  print_utf8_string(pp, ")", 0, 1);
+}
+
 static int to_quoted(Scheme_Object *obj, PrintParams *pp, int notdisplay)
 {
   if (notdisplay == 3) {
@@ -1851,6 +1967,10 @@ print(Scheme_Object *obj, int notdisplay, int compact, Scheme_Hash_Table *ht,
 	if (compact) {
           if (SCHEME_CHAPERONE_STRUCTP(obj) && scheme_is_location(obj)) {
             /* special case: srcloc is handled through symtab */
+          } else if (SCHEME_PVECTORP(obj)) {
+            /* a pvector has its own compact form below, and the
+               escape reader would not understand its printed form;
+               each occurrence of a shared pvector is written out */
           } else  {
             print_escaped(pp, notdisplay, obj, ht, mt, 0);
             return 1;
@@ -2071,6 +2191,30 @@ print(Scheme_Object *obj, int notdisplay, int compact, Scheme_Hash_Table *ht,
     {
       notdisplay = to_quoted(obj, pp, notdisplay);
       print_vector(obj, notdisplay, compact, ht, mt, pp, 0);
+      closed = 1;
+    }
+  else if (SCHEME_PVECTORP(obj))
+    {
+      /* the writer installed by racket/pvector prints every form,
+         including the structural literal for a long pvector; before
+         it is installed, the built-in forms below are used */
+      if (compact) {
+        /* in compiled code: the tag, the item count, and the shape
+           items (see scheme_pvector_to_compact_items) */
+        Scheme_Object *vec;
+        intptr_t i, len;
+
+        vec = scheme_pvector_to_compact_items(obj);
+        len = SCHEME_VEC_SIZE(vec);
+        print_compact(pp, CPT_PVECTOR);
+        print_compact_number(pp, len);
+        for (i = 0; i < len; i++) {
+          print(SCHEME_VEC_ELS(vec)[i], notdisplay, compact, ht, mt, pp);
+        }
+      } else if (scheme_pvector_custom_writer)
+        custom_write_with(obj, scheme_pvector_custom_writer, ht, mt, pp, notdisplay);
+      else
+        print_pvector(obj, notdisplay, compact, ht, mt, pp);
       closed = 1;
     }
   else if (SCHEME_FLVECTORP(obj))
@@ -3986,21 +4130,14 @@ static Scheme_Object *callback_write(void *_p, int argc, Scheme_Object **argv)
 }
 
 /* the `mode` argument determines a callback; result is useful for `SUBS_CHECK_CYCLES` mode */
-static int writable_struct_subs(Scheme_Object *s, int for_write, PrintParams *pp,
-                                int mode, Scheme_Hash_Table *ht, int *counter)
+/* runs the custom writer `v` on `s` against a port that only records
+   the sub-objects written, for the cycle-check or graph-setup pass */
+static int writable_subs_with(Scheme_Object *s, Scheme_Object *v, int for_write, PrintParams *pp,
+                              int mode, Scheme_Hash_Table *ht, int *counter)
 {
-  Scheme_Object *v, *o, *a[3], *cb, *pr;
+  Scheme_Object *o, *a[3], *cb, *pr;
   Scheme_Object *d_callback_proc, *w_callback_proc, *p_callback_proc;
   Scheme_Output_Port *op;
-  
-  if (for_write >= 3) {
-    Scheme_Object *kind;
-    kind = scheme_print_attribute_ref(s);
-    if (kind && !strcmp(SCHEME_SYM_VAL(kind), "always"))
-      for_write = 4; /* sub parts are always in quoted mode */
-  }
-
-  v = scheme_is_writable_struct(s);
 
   o = scheme_make_null_output_port(pp->print_port
 				   && ((Scheme_Output_Port *)pp->print_port)->write_special_fun);
@@ -4044,6 +4181,22 @@ static int writable_struct_subs(Scheme_Object *s, int for_write, PrintParams *pp
   scheme_close_output_port(o);
   
   return SCHEME_INT_VAL(SCHEME_VEC_ELS(cb)[3]);
+}
+
+static int writable_struct_subs(Scheme_Object *s, int for_write, PrintParams *pp,
+                                int mode, Scheme_Hash_Table *ht, int *counter)
+{
+  Scheme_Object *v;
+
+  if (for_write >= 3) {
+    Scheme_Object *kind;
+    kind = scheme_print_attribute_ref(s);
+    if (kind && !strcmp(SCHEME_SYM_VAL(kind), "always"))
+      for_write = 4; /* sub parts are always in quoted mode */
+  }
+
+  v = scheme_is_writable_struct(s);
+  return writable_subs_with(s, v, for_write, pp, mode, ht, counter);
 }
 
 static void flush_from_byte_port(Scheme_Object *orig_port, PrintParams *pp)
@@ -4171,16 +4324,16 @@ static Scheme_Object *custom_print_recur(void *_vec, int argc, Scheme_Object **a
   return custom_recur(2, _vec, argc, argv);
 }
 
-static void custom_write_struct(Scheme_Object *s, Scheme_Hash_Table *ht, 
-				Scheme_Marshal_Tables *mt,
-				PrintParams *orig_pp, int notdisplay)
+/* prints `s` by applying the custom writer `v` to it, a redirecting
+   port, and the mode, as prop:custom-write specifies */
+static void custom_write_with(Scheme_Object *s, Scheme_Object *v, Scheme_Hash_Table *ht,
+                              Scheme_Marshal_Tables *mt,
+                              PrintParams *orig_pp, int notdisplay)
 {
-  Scheme_Object *v, *a[3], *o, *vec, *orig_port;
+  Scheme_Object *a[3], *o, *vec, *orig_port;
   Scheme_Output_Port *op;
   Scheme_Object *recur_write, *recur_display, *recur_print;
   PrintParams *pp;
-
-  v = scheme_is_writable_struct(s);
 
   /* In case orig_pp is on the stack: */
   pp = copy_print_params(orig_pp);
@@ -4242,6 +4395,16 @@ static void custom_write_struct(Scheme_Object *s, Scheme_Hash_Table *ht,
   /* This must go last, because it might escape: */
   if (!orig_pp->print_port)
     flush_from_byte_port(SCHEME_VEC_ELS(vec)[4], orig_pp);
+}
+
+static void custom_write_struct(Scheme_Object *s, Scheme_Hash_Table *ht, 
+				Scheme_Marshal_Tables *mt,
+				PrintParams *orig_pp, int notdisplay)
+{
+  Scheme_Object *v;
+
+  v = scheme_is_writable_struct(s);
+  custom_write_with(s, v, ht, mt, orig_pp, notdisplay);
 }
 
 static Scheme_Object *srcloc_path_to_string(Scheme_Object *p)

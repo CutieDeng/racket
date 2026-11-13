@@ -205,14 +205,111 @@
        (not (ormap leaf-node2-def? defs
             ) ; end ormap
        ) ; end not
-       (not (ormap (lambda (def
-                            ) ; end def
-                     (single-internal-node-def? defs def
-                     ) ; end single-internal-node-def?
-                   ) ; end lambda
-                   defs
-            ) ; end ormap
+       (literal-levels-ok? datum
+       ) ; end literal-levels-ok?
+  ) ; end and
+) ; end define
+
+;; the finger-tree invariants of a raw literal: a node's children and a
+;; digit's nodes sit at one level, and a Deep's inner tree holds nodes
+;; one level above its digits; returns the level of the root
+(define (literal-levels-ok? datum
+                            ) ; end literal-levels-ok? args
+  (define table (make-hasheqv
+                ) ; end make-hasheqv
+  ) ; end define
+  (for ([def (in-list (literal-defs datum
+                      ) ; end literal-defs
+             ) ; end in-list
+        ] ; end def
+       ) ; end for clauses
+    (hash-set! table (def-id def
+                     ) ; end def-id
+               (def-val def
+               ) ; end def-val
+    ) ; end hash-set!
+  ) ; end for
+  (define (uniform ids
+                   ) ; end uniform args
+    (define levels (map level-of ids
+                   ) ; end map
+    ) ; end define
+    (and (pair? levels
+         ) ; end pair?
+         (andmap (lambda (l
+                         ) ; end l
+                   (equal? l (car levels
+                             ) ; end car
+                   ) ; end equal?
+                 ) ; end lambda
+                 levels
+         ) ; end andmap
+         (car levels
+         ) ; end car
+    ) ; end and
+  ) ; end define
+  (define (level-of id
+                    ) ; end level-of args
+    (match (hash-ref table id
+           ) ; end hash-ref
+      [`(Single/val ,_) 0
+      ]
+      [`(Digit/val ,_ ,_ ...) 0
+      ]
+      [`(Node/val ,_ ,_ ...) 1
+      ]
+      [`(Single ,node-id) (level-of node-id
+                          ) ; end level-of
+      ]
+      [`(Digit ,_ ,node-ids ...) (uniform node-ids
+                                 ) ; end uniform
+      ]
+      [`(Node ,_ ,node-ids ...)
+       (let ([l (uniform node-ids
+                ) ; end uniform
+             ] ; end l
+            ) ; end bindings
+         (and l (add1 l
+                ) ; end add1
+         ) ; end and
+       ) ; end let
+      ]
+      [`(,(or 'Deep 'Deep/val) ,_ ,left ,right ,inner)
+       (let ([l (level-of left
+                ) ; end level-of
+             ] ; end l
+             [r (level-of right
+                ) ; end level-of
+             ] ; end r
+            ) ; end bindings
+         (and l
+              (equal? l r
+              ) ; end equal?
+              (or (eq? inner 'Empty
+                  ) ; end eq?
+                  (equal? (level-of inner
+                          ) ; end level-of
+                          (add1 l
+                          ) ; end add1
+                  ) ; end equal?
+              ) ; end or
+              l
+         ) ; end and
+       ) ; end let
+      ]
+      [_ #f
+      ]
+    ) ; end match
+  ) ; end define
+  (and (not (eq? (literal-root datum
+                 ) ; end literal-root
+                 'Empty
+            ) ; end eq?
        ) ; end not
+       (level-of (literal-root datum
+                 ) ; end literal-root
+       ) ; end level-of
+       #t
   ) ; end and
 ) ; end define
 
@@ -1963,7 +2060,8 @@
     ) ; end let back
   ) ; end let o
 ) ; end let big
-;; the raw literal form round-trips appended (level-mixed) structures
+;; the raw literal form round-trips appended structures, whose inner
+;; trees are shared between the halves
 (test #t pvector? (literal-datum->pvector
                    (pvector->literal-datum
                     (for/fold ([pv (pvector 0 1)]) ([i 8]) (pvector-append pv pv))
@@ -2187,62 +2285,140 @@
 ) ; end for
 
 ;; the raw literal parser bounds measures like the fasl constructors: a
-;; chain of shared nodes whose measure doubles at each level is accepted
-;; below the maximum length and rejected once it exceeds it
+;; nested tree whose shared nodes double in measure at each level is
+;; accepted below the maximum length and rejected once it exceeds it.
+;; Node id i has level i+1 and measure 2^(i+1); the inner trees nest
+;; one Deep per level, innermost first, so that each definition refers
+;; only to earlier ids; the total length is 3 * 2^(k+1) - 2.
 (define (doubling-literal k
                           ) ; end doubling-literal args
-  (list (+ k 3
-        ) ; end +
-        (append (list (list 0 '(Node/val 2 1 1)
+  (define nodes
+    (cons (list 0 '(Node/val 2 1 1)
+          ) ; end list
+          (for/list ([i (in-range 1 (+ k 1
+                                     ) ; end +
+                        ) ; end in-range
+                     ] ; end i
+                    ) ; end for clauses
+            (list i (list 'Node (expt 2 (+ i 1
+                                         ) ; end +
+                                ) ; end expt
+                          (- i 1
+                          ) ; end -
+                          (- i 1
+                          ) ; end -
+                    ) ; end list
+            ) ; end list
+          ) ; end for/list
+    ) ; end cons
+  ) ; end define
+  ;; id k+1 is the innermost tree: a Single over the level-(k+1) node
+  (define single (list (+ k 1
+                       ) ; end +
+                       (list 'Single k
+                       ) ; end list
+                 ) ; end list
+  ) ; end define
+  ;; then for levels k down to 1: two digits over node (L-1) and a Deep,
+  ;; three ids per level starting at k+2
+  (define-values (deeps inner-id inner-size)
+    (for/fold ([defs '()
+               ] ; end defs
+               [inner-id (+ k 1
+                         ) ; end +
+               ] ; end inner-id
+               [inner-size (expt 2 (+ k 1
+                                   ) ; end +
+                           ) ; end expt
+               ] ; end inner-size
+              ) ; end accumulators
+              ([level (in-range k 0 -1
+                      ) ; end in-range
+               ] ; end level
+              ) ; end for clauses
+      (define base (+ (+ k 2
+                      ) ; end +
+                      (* 3 (- k level
+                           ) ; end -
+                      ) ; end *
+                   ) ; end +
+      ) ; end define
+      (define digit-measure (expt 2 level
+                            ) ; end expt
+      ) ; end define
+      (define size (+ (* 2 digit-measure
+                      ) ; end *
+                      inner-size
+                   ) ; end +
+      ) ; end define
+      (values (append defs
+                      (list (list base (list 'Digit digit-measure (- level 1
+                                                                  ) ; end -
+                                             ) ; end list
+                            ) ; end list
+                            (list (+ base 1
+                                  ) ; end +
+                                  (list 'Digit digit-measure (- level 1
+                                                             ) ; end -
+                                  ) ; end list
+                            ) ; end list
+                            (list (+ base 2
+                                  ) ; end +
+                                  (list 'Deep size base (+ base 1
+                                                       ) ; end +
+                                        inner-id
+                                  ) ; end list
+                            ) ; end list
                       ) ; end list
+              ) ; end append
+              (+ base 2
+              ) ; end +
+              size
+      ) ; end values
+    ) ; end for/fold
+  ) ; end define-values
+  (define root (+ inner-id 3
+               ) ; end +
+  ) ; end define
+  (list root
+        (append nodes
+                (list single
                 ) ; end list
-                (for/list ([i (in-range 1 (+ k 1
-                                           ) ; end +
-                              ) ; end in-range
-                           ] ; end i
-                          ) ; end for clauses
-                  (list i (list 'Node (expt 2 (+ i 1
-                                               ) ; end +
-                                      ) ; end expt
-                                (- i 1
-                                ) ; end -
-                                (- i 1
-                                ) ; end -
-                          ) ; end list
-                  ) ; end list
-                ) ; end for/list
-                (list (list (+ k 1
+                deeps
+                (list (list (+ inner-id 1
                             ) ; end +
                             '(Digit/val 1 0)
                       ) ; end list
-                      (list (+ k 2
+                      (list (+ inner-id 2
                             ) ; end +
                             '(Digit/val 1 0)
                       ) ; end list
-                      (list (+ k 3
-                            ) ; end +
-                            (list 'Deep/val (+ 2 (expt 2 (+ k 1
-                                                         ) ; end +
-                                                 ) ; end expt
+                      (list root
+                            (list 'Deep/val (+ 2 inner-size
                                             ) ; end +
-                                  (+ k 1
+                                  (+ inner-id 1
                                   ) ; end +
-                                  (+ k 2
+                                  (+ inner-id 2
                                   ) ; end +
-                                  k
+                                  inner-id
                             ) ; end list
                       ) ; end list
                 ) ; end list
         ) ; end append
   ) ; end list
 ) ; end define
-(test (+ 2 (expt 2 11
-          ) ; end expt
-      ) ; end +
+(test (- (* 3 (expt 2 11
+              ) ; end expt
+         ) ; end *
+         2
+      ) ; end -
       pvector-length
       (literal-datum->pvector (doubling-literal 10
                               ) ; end doubling-literal
       ) ; end literal-datum->pvector
+) ; end test
+(test #t literal-levels-ok? (doubling-literal 10
+                            ) ; end doubling-literal
 ) ; end test
 (err/rt-test (literal-datum->pvector (doubling-literal 57
                                      ) ; end doubling-literal
@@ -2250,5 +2426,67 @@
              exn:fail?
              #rx"too large"
 ) ; end err/rt-test
+
+;; the raw literal form is structure-preserving through nested middles:
+;; a consed pvector emits nested Deep definitions and reads back to the
+;; same datum
+(let* ([pv (for/fold ([p (pvector)]) ([i 1000])
+             (pvector-cons-right p i)
+           ) ; end for/fold
+       ] ; end pv
+       [datum (pvector->literal-datum pv
+              ) ; end pvector->literal-datum
+       ] ; end datum
+      ) ; end bindings
+  (test #t literal-levels-ok? datum)
+  (test #t < 1 (length (filter (lambda (def
+                                        ) ; end def
+                                 (eq? (car (def-val def
+                                           ) ; end def-val
+                                      ) ; end car
+                                      'Deep
+                                 ) ; end eq?
+                               ) ; end lambda
+                               (literal-defs datum
+                               ) ; end literal-defs
+                       ) ; end filter
+               ) ; end length
+  ) ; end test
+  (test pv literal-datum->pvector datum)
+  (test datum pvector->literal-datum (literal-datum->pvector datum
+                                     ) ; end literal-datum->pvector
+  ) ; end test
+) ; end let*
+
+;; a raw literal that breaks the finger-tree level invariants is rejected
+(err/rt-test (literal-datum->pvector
+              '(5 ((0 (Node/val 2 a b)) (1 (Node 4 0 0)) (2 (Node 6 0 1))
+                   (3 (Digit/val 1 x)) (4 (Digit/val 1 y)) (5 (Deep/val 8 3 4 2))))
+             ) ; end literal-datum->pvector
+             exn:fail? #rx"different levels"
+) ; end err/rt-test
+(err/rt-test (literal-datum->pvector
+              '(4 ((0 (Node/val 2 a b)) (1 (Node 4 0 0)) (2 (Digit/val 1 x))
+                   (3 (Digit/val 1 y)) (4 (Deep/val 6 2 3 1))))
+             ) ; end literal-datum->pvector
+             exn:fail? #rx"level"
+) ; end err/rt-test
+(err/rt-test (literal-datum->pvector
+              '(5 ((0 (Node/val 2 a b)) (1 (Node 4 0 0)) (2 (Digit 6 0 1))
+                   (3 (Digit 2 0)) (4 (Deep 8 2 3 Empty)) (5 (Deep/val 10 6 7 4))
+                   (6 (Digit/val 1 x)) (7 (Digit/val 1 y))))
+             ) ; end literal-datum->pvector
+             exn:fail? #rx"different levels"
+) ; end err/rt-test
+
+;; applying through a pvector whose middle is a nested tree
+(let ([pv (for/fold ([p (pvector)]) ([i 1000])
+            (pvector-cons-left p i)
+          ) ; end for/fold
+      ] ; end pv
+     ) ; end bindings
+  (test (pvector->list pv) pvector-apply list pv)
+  (test (apply + (pvector->list pv)) pvector-apply + 0 pv)
+) ; end let
 
 (report-errs)
