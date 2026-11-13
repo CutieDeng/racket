@@ -1680,11 +1680,15 @@
 ;; public entry points (`core-sek-*`): argument checks report the public
 ;; racket/sek names; the adapter adds nothing on top of these
 
-(define (sek-check-sek who s)
-  (unless (core-sek? s) (raise-argument-error who "sek?" s)))
+;; argument checks are macros: as procedures they were not inlined, and
+;; the call spilled the root pointer to the stack on every operation
+(define (sek-check-sek-fail who s) (raise-argument-error who "sek?" s))
+(define-syntax sek-check-sek
+  (syntax-rules () [(_ who s) (let ([s* s]) (unless (core-sek? s*) (sek-check-sek-fail who s*)))]))
 
-(define (sek-check-esek who e)
-  (unless (core-mutable-sek? e) (raise-argument-error who "mutable-sek?" e)))
+(define (sek-check-esek-fail who e) (raise-argument-error who "mutable-sek?" e))
+(define-syntax sek-check-esek
+  (syntax-rules () [(_ who e) (let ([e* e]) (unless (core-mutable-sek? e*) (sek-check-esek-fail who e*)))]))
 
 (define (sek-index-fail who s n i)
   (if (exact-nonnegative-integer? i)
@@ -1702,15 +1706,20 @@
                              "sek" s)
       (raise-argument-error who "exact-nonnegative-integer?" i)))
 
-(define (sek-check-index who s n i)
-  (unless (and (fixnum? i) (fx>= i 0) (fx< i n)) (sek-index-fail who s n i)))
+(define-syntax sek-check-index
+  (syntax-rules ()
+    [(_ who s n i) (let ([n* n] [i* i])
+                     (unless (and (fixnum? i*) (fx>= i* 0) (fx< i* n*)) (sek-index-fail who s n* i*)))]))
 
-(define (sek-check-bound who s n i)
-  (unless (and (fixnum? i) (fx>= i 0) (fx<= i n)) (sek-bound-fail who s n i)))
+(define-syntax sek-check-bound
+  (syntax-rules ()
+    [(_ who s n i) (let ([n* n] [i* i])
+                     (unless (and (fixnum? i*) (fx>= i* 0) (fx<= i* n*)) (sek-bound-fail who s n* i*)))]))
 
-(define (sek-check-nonempty who s)
-  (when (eq? (core-sek-root s) sek-the-empty)
-    (raise-arguments-error who "sek is empty" "sek" s)))
+(define (sek-check-nonempty-fail who s) (raise-arguments-error who "sek is empty" "sek" s))
+(define-syntax sek-check-nonempty
+  (syntax-rules ()
+    [(_ who s) (let ([s* s]) (when (eq? (core-sek-root s*) sek-the-empty) (sek-check-nonempty-fail who s*)))]))
 
 ;; --- persistent ---
 
@@ -1883,9 +1892,10 @@
     (raise-argument-error 'mutable-sek-set! "exact-nonnegative-integer?" i))
   (sek-esek-set! 'mutable-sek-set! e i x))
 
-(define (sek-check-enonempty who e)
-  (when (sek-esek-empty? e)
-    (raise-arguments-error who "mutable-sek is empty" "mutable-sek" e)))
+(define (sek-check-enonempty-fail who e) (raise-arguments-error who "mutable-sek is empty" "mutable-sek" e))
+(define-syntax sek-check-enonempty
+  (syntax-rules ()
+    [(_ who e) (let ([e* e]) (when (sek-esek-empty? e*) (sek-check-enonempty-fail who e*)))]))
 
 (define (core-mutable-sek-first e)
   (sek-check-esek 'mutable-sek-first e)
