@@ -403,12 +403,12 @@
 ;; that this library still works without them, without pausing
 (define-values (custodian-limit-evt* custodian-set-memory-limit!*
                 custodian-suspend-all* custodian-resume-all*
-                custodian-shutdown-reason*
+                custodian-shutdown-reason* custodian-memory-limits*
                 make-memory-region-custodian*)
   (let ([get (lambda (name) (dynamic-require ''#%kernel name (lambda () #f)))])
     (values (get 'custodian-limit-evt) (get 'custodian-set-memory-limit!)
             (get 'custodian-suspend-all) (get 'custodian-resume-all)
-            (get 'custodian-shutdown-reason)
+            (get 'custodian-shutdown-reason) (get 'custodian-memory-limits)
             ;; starting with version 9.3.16
             (get 'make-memory-region-custodian))))
 (define pausing-available? (and custodian-limit-evt* #t))
@@ -711,7 +711,7 @@
           (with-handlers ([(lambda (e) #t) (lambda (e) #t)])
             (call-as-atomic ; no trigger is acted on in between
              (lambda ()
-               (define fired? (for/or ([l (in-list (custodian-memory-limits cust))])
+               (define fired? (for/or ([l (in-list (custodian-memory-limits* cust))])
                                 (not (cadddr l))))
                (unless fired?
                  (custodian-set-memory-limit!* cust current-mem-limit 'shutdown))
