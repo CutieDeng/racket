@@ -263,7 +263,7 @@
 ;; ---------------------------------------------------------------------------
 ;; 裸 support 工具
 
-;; 复制一侧成独占向量: 容量已是 LEAF-CAP 时整块 vector*-copy 并清掉 view 外的槽 (head 不变);
+;; 复制一侧成独占向量: 容量已是 LEAF-CAP 时整块 vector*-copy (head 不变, view 外的槽不清, 同 fresh-from);
 ;; 否则 (空侧 NO-DATA) 新建 LEAF-CAP 向量, head 归 0。返回 (values data head)
 (define (copy-raw data head size
         ) ; end copy-raw
@@ -272,31 +272,9 @@
                  ) ; end unsafe-vector*-length
                  LEAF-CAP
      ) ; end unsafe-fx=
-     (define v (vector*-copy data
-               ) ; end vector*-copy
-     ) ; end define
-     (let loop ([q size
-                ] ; end q
-               ) ; end form
-       (when (unsafe-fx< q LEAF-CAP
-             ) ; end unsafe-fx<
-         (define j (unsafe-fx+ head q
-                   ) ; end unsafe-fx+
-         ) ; end define
-         (unsafe-vector*-set! v (if (unsafe-fx>= j LEAF-CAP
-                                    ) ; end unsafe-fx>=
-                                    (unsafe-fx- j LEAF-CAP
-                                    ) ; end unsafe-fx-
-                                    j
-                                ) ; end if
-                              #f
-         ) ; end unsafe-vector*-set!
-         (loop (unsafe-fx+ q 1
-               ) ; end unsafe-fx+
-         ) ; end loop
-       ) ; end when
-     ) ; end let
-     (values v head
+     (values (vector*-copy data
+             ) ; end vector*-copy
+             head
      ) ; end values
     ] ; end clause
     [else

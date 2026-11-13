@@ -16,6 +16,7 @@
 
 (require racket/fixnum
          racket/unsafe/ops
+         racket/performance-hint
          (only-in racket/private/for prop:sequence prop:stream
          ) ; end only-in
          racket/private/serialize-structs
@@ -70,8 +71,8 @@
           ) ; end write-string
     ] ; end else
   ) ; end case
-  (root-for-each (sek-root s
-                 ) ; end sek-root
+  (root-for-each (sek-struct-root s
+                 ) ; end sek-struct-root
                  (lambda (x
                          ) ; end x
                    (write-string " " port
@@ -176,8 +177,8 @@
 
 (define (sek-hash s recur
         ) ; end sek-hash
-  (root-fold (sek-root s
-             ) ; end sek-root
+  (root-fold (sek-struct-root s
+             ) ; end sek-struct-root
              (lambda (x acc
                      ) ; end x
                (fx+/wraparound (fx*/wraparound acc 31
@@ -295,17 +296,40 @@
                   ) ; end sek-struct
 ) ; end define
 
-(define (check-sek who s
-        ) ; end check-sek
+(define-syntax-rule (check-sek who s
+                    ) ; end check-sek
   (unless (sek? s
           ) ; end sek?
     (raise-argument-error who "sek?" s
     ) ; end raise-argument-error
   ) ; end unless
+) ; end define-syntax-rule
+
+(define (index-fail who s n i
+        ) ; end index-fail
+  (if (exact-nonnegative-integer? i
+      ) ; end exact-nonnegative-integer?
+      (raise-range-error who "sek" "" i s 0 (fx- n 1
+                                            ) ; end fx-
+      ) ; end raise-range-error
+      (raise-argument-error who "exact-nonnegative-integer?" i
+      ) ; end raise-argument-error
+  ) ; end if
 ) ; end define
 
-(define (check-index who s n i
-        ) ; end check-index
+(define (bound-fail who s n i
+        ) ; end bound-fail
+  (if (exact-nonnegative-integer? i
+      ) ; end exact-nonnegative-integer?
+      (raise-range-error who "sek" "" i s 0 n
+      ) ; end raise-range-error
+      (raise-argument-error who "exact-nonnegative-integer?" i
+      ) ; end raise-argument-error
+  ) ; end if
+) ; end define
+
+(define-syntax-rule (check-index who s n i
+                    ) ; end check-index
   (unless (and (fixnum? i
                ) ; end fixnum?
                (fx>= i 0
@@ -313,20 +337,13 @@
                (fx< i n
                ) ; end fx<
           ) ; end and
-    (if (exact-nonnegative-integer? i
-        ) ; end exact-nonnegative-integer?
-        (raise-range-error who "sek" "" i s 0 (fx- n 1
-                                              ) ; end fx-
-        ) ; end raise-range-error
-        (raise-argument-error who "exact-nonnegative-integer?" i
-        ) ; end raise-argument-error
-    ) ; end if
+    (index-fail who s n i
+    ) ; end index-fail
   ) ; end unless
-) ; end define
+) ; end define-syntax-rule
 
-(define (check-bound who s n i
-        ) ; end check-bound
-  ; 0 ≤ i ≤ n
+(define-syntax-rule (check-bound who s n i
+                    ) ; end check-bound
   (unless (and (fixnum? i
                ) ; end fixnum?
                (fx>= i 0
@@ -334,15 +351,10 @@
                (fx<= i n
                ) ; end fx<=
           ) ; end and
-    (if (exact-nonnegative-integer? i
-        ) ; end exact-nonnegative-integer?
-        (raise-range-error who "sek" "" i s 0 n
-        ) ; end raise-range-error
-        (raise-argument-error who "exact-nonnegative-integer?" i
-        ) ; end raise-argument-error
-    ) ; end if
+    (bound-fail who s n i
+    ) ; end bound-fail
   ) ; end unless
-) ; end define
+) ; end define-syntax-rule
 
 (define (check-nonempty who s
         ) ; end check-nonempty
@@ -364,8 +376,8 @@
         ) ; end sek-empty?
   (check-sek 'sek-empty? s
   ) ; end check-sek
-  (the-empty? (sek-root s
-              ) ; end sek-root
+  (the-empty? (sek-struct-root s
+              ) ; end sek-struct-root
   ) ; end the-empty?
 ) ; end define
 
@@ -373,18 +385,71 @@
         ) ; end sek-length
   (check-sek 'sek-length s
   ) ; end check-sek
-  (root-length (sek-root s
-               ) ; end sek-root
+  (root-length (sek-struct-root s
+               ) ; end sek-struct-root
   ) ; end root-length
 ) ; end define
 
-(define (sek-ref s i
-        ) ; end sek-ref
-  (check-sek 'sek-ref s
-  ) ; end check-sek
-  (define r (sek-root s
-            ) ; end sek-root
+;; ref 的两端快路径留在公开层并鼓励内联: 短序列与两端访问不进树、不跨模块调用
+(begin-encourage-inline
+  (define (sek-ref s i
+          ) ; end sek-ref
+    (check-sek 'sek-ref s
+    ) ; end check-sek
+    (define r (sek-struct-root s
+              ) ; end sek-struct-root
+    ) ; end define
+    (cond
+      [(level? r
+       ) ; end level?
+       (check-index 'sek-ref s (level-weight r
+                               ) ; end level-weight
+                    i
+       ) ; end check-index
+       (define f (level-front r
+                 ) ; end level-front
+       ) ; end define
+       (define wf (chunk-weight f
+                  ) ; end chunk-weight
+       ) ; end define
+       (if (fx< i wf
+           ) ; end fx<
+           (chunk-ref f i
+           ) ; end chunk-ref
+           (level-ref/slow r i wf
+           ) ; end level-ref/slow
+       ) ; end if
+      ] ; end clause
+      [else (root-ref/small r i s
+            ) ; end root-ref/small
+      ] ; end else
+    ) ; end cond
   ) ; end define
+) ; end begin-encourage-inline
+
+(define (level-ref/slow r i wf
+        ) ; end level-ref/slow
+  (define wm (tree-weight (level-middle r
+                          ) ; end level-middle
+             ) ; end tree-weight
+  ) ; end define
+  (define i* (fx- i wf
+             ) ; end fx-
+  ) ; end define
+  (if (fx< i* wm
+      ) ; end fx<
+      (tree-ref r i 0
+      ) ; end tree-ref
+      (chunk-ref (level-back r
+                 ) ; end level-back
+                 (fx- i* wm
+                 ) ; end fx-
+      ) ; end chunk-ref
+  ) ; end if
+) ; end define
+
+(define (root-ref/small r i s
+        ) ; end root-ref/small
   (cond
     [(vector? r
      ) ; end vector?
@@ -395,18 +460,8 @@
      (vector*-ref r i
      ) ; end vector*-ref
     ] ; end clause
-    [(the-empty? r
-     ) ; end the-empty?
-     (check-index 'sek-ref s 0 i
-     ) ; end check-index
-    ] ; end clause
-    [else
-     (check-index 'sek-ref s (level-weight r
-                             ) ; end level-weight
-                  i
-     ) ; end check-index
-     (tree-ref r i 0
-     ) ; end tree-ref
+    [else (check-index 'sek-ref s 0 i
+          ) ; end check-index
     ] ; end else
   ) ; end cond
 ) ; end define
@@ -415,13 +470,13 @@
         ) ; end sek-set
   (check-sek 'sek-set s
   ) ; end check-sek
-  (check-index 'sek-set s (root-length (sek-root s
-                                       ) ; end sek-root
+  (check-index 'sek-set s (root-length (sek-struct-root s
+                                       ) ; end sek-struct-root
                           ) ; end root-length
                i
   ) ; end check-index
-  (sek-struct (root-set (sek-root s
-                        ) ; end sek-root
+  (sek-struct (root-set (sek-struct-root s
+                        ) ; end sek-struct-root
                         i x
               ) ; end root-set
   ) ; end sek-struct
@@ -431,10 +486,15 @@
         ) ; end sek-first
   (check-sek 'sek-first s
   ) ; end check-sek
-  (check-nonempty 'sek-first s
-  ) ; end check-nonempty
-  (root-first (sek-root s
-              ) ; end sek-root
+  (define r (sek-struct-root s
+            ) ; end sek-struct-root
+  ) ; end define
+  (when (the-empty? r
+        ) ; end the-empty?
+    (raise-arguments-error 'sek-first "sek is empty" "sek" s
+    ) ; end raise-arguments-error
+  ) ; end when
+  (root-first r
   ) ; end root-first
 ) ; end define
 
@@ -442,10 +502,15 @@
         ) ; end sek-last
   (check-sek 'sek-last s
   ) ; end check-sek
-  (check-nonempty 'sek-last s
-  ) ; end check-nonempty
-  (root-last (sek-root s
-             ) ; end sek-root
+  (define r (sek-struct-root s
+            ) ; end sek-struct-root
+  ) ; end define
+  (when (the-empty? r
+        ) ; end the-empty?
+    (raise-arguments-error 'sek-last "sek is empty" "sek" s
+    ) ; end raise-arguments-error
+  ) ; end when
+  (root-last r
   ) ; end root-last
 ) ; end define
 
@@ -453,15 +518,20 @@
         ) ; end sek-rest
   (check-sek 'sek-rest s
   ) ; end check-sek
-  (check-nonempty 'sek-rest s
-  ) ; end check-nonempty
-  (define-values (x r
+  (define r (sek-struct-root s
+            ) ; end sek-struct-root
+  ) ; end define
+  (when (the-empty? r
+        ) ; end the-empty?
+    (raise-arguments-error 'sek-rest "sek is empty" "sek" s
+    ) ; end raise-arguments-error
+  ) ; end when
+  (define-values (x r*
                  ) ; end x
-    (root-pop-front (sek-root s
-                    ) ; end sek-root
+    (root-pop-front r
     ) ; end root-pop-front
   ) ; end define-values
-  (wrap r
+  (wrap r*
   ) ; end wrap
 ) ; end define
 
@@ -469,8 +539,8 @@
         ) ; end sek-push-front
   (check-sek 'sek-push-front s
   ) ; end check-sek
-  (sek-struct (root-push-front (sek-root s
-                               ) ; end sek-root
+  (sek-struct (root-push-front (sek-struct-root s
+                               ) ; end sek-struct-root
                                x
               ) ; end root-push-front
   ) ; end sek-struct
@@ -480,8 +550,8 @@
         ) ; end sek-push-back
   (check-sek 'sek-push-back s
   ) ; end check-sek
-  (sek-struct (root-push-back (sek-root s
-                              ) ; end sek-root
+  (sek-struct (root-push-back (sek-struct-root s
+                              ) ; end sek-struct-root
                               x
               ) ; end root-push-back
   ) ; end sek-struct
@@ -491,15 +561,20 @@
         ) ; end sek-pop-front
   (check-sek 'sek-pop-front s
   ) ; end check-sek
-  (check-nonempty 'sek-pop-front s
-  ) ; end check-nonempty
-  (define-values (x r
+  (define r (sek-struct-root s
+            ) ; end sek-struct-root
+  ) ; end define
+  (when (the-empty? r
+        ) ; end the-empty?
+    (raise-arguments-error 'sek-pop-front "sek is empty" "sek" s
+    ) ; end raise-arguments-error
+  ) ; end when
+  (define-values (x r*
                  ) ; end x
-    (root-pop-front (sek-root s
-                    ) ; end sek-root
+    (root-pop-front r
     ) ; end root-pop-front
   ) ; end define-values
-  (values x (wrap r
+  (values x (wrap r*
             ) ; end wrap
   ) ; end values
 ) ; end define
@@ -508,15 +583,20 @@
         ) ; end sek-pop-back
   (check-sek 'sek-pop-back s
   ) ; end check-sek
-  (check-nonempty 'sek-pop-back s
-  ) ; end check-nonempty
-  (define-values (x r
+  (define r (sek-struct-root s
+            ) ; end sek-struct-root
+  ) ; end define
+  (when (the-empty? r
+        ) ; end the-empty?
+    (raise-arguments-error 'sek-pop-back "sek is empty" "sek" s
+    ) ; end raise-arguments-error
+  ) ; end when
+  (define-values (x r*
                  ) ; end x
-    (root-pop-back (sek-root s
-                   ) ; end sek-root
+    (root-pop-back r
     ) ; end root-pop-back
   ) ; end define-values
-  (values x (wrap r
+  (values x (wrap r*
             ) ; end wrap
   ) ; end values
 ) ; end define
@@ -582,15 +662,15 @@
         ) ; end sek-split
   (check-sek 'sek-split s
   ) ; end check-sek
-  (check-bound 'sek-split s (root-length (sek-root s
-                                         ) ; end sek-root
+  (check-bound 'sek-split s (root-length (sek-struct-root s
+                                         ) ; end sek-struct-root
                             ) ; end root-length
                i
   ) ; end check-bound
   (define-values (a b
                  ) ; end a
-    (root-split (sek-root s
-                ) ; end sek-root
+    (root-split (sek-struct-root s
+                ) ; end sek-struct-root
                 i
     ) ; end root-split
   ) ; end define-values
@@ -605,13 +685,13 @@
         ) ; end sek-take
   (check-sek 'sek-take s
   ) ; end check-sek
-  (check-bound 'sek-take s (root-length (sek-root s
-                                        ) ; end sek-root
+  (check-bound 'sek-take s (root-length (sek-struct-root s
+                                        ) ; end sek-struct-root
                            ) ; end root-length
                i
   ) ; end check-bound
-  (wrap (root-sublist (sek-root s
-                      ) ; end sek-root
+  (wrap (root-sublist (sek-struct-root s
+                      ) ; end sek-struct-root
                       0 i
         ) ; end root-sublist
   ) ; end wrap
@@ -621,15 +701,15 @@
         ) ; end sek-drop
   (check-sek 'sek-drop s
   ) ; end check-sek
-  (check-bound 'sek-drop s (root-length (sek-root s
-                                        ) ; end sek-root
+  (check-bound 'sek-drop s (root-length (sek-struct-root s
+                                        ) ; end sek-struct-root
                            ) ; end root-length
                i
   ) ; end check-bound
-  (wrap (root-sublist (sek-root s
-                      ) ; end sek-root
-                      i (root-length (sek-root s
-                                     ) ; end sek-root
+  (wrap (root-sublist (sek-struct-root s
+                      ) ; end sek-struct-root
+                      i (root-length (sek-struct-root s
+                                     ) ; end sek-struct-root
                         ) ; end root-length
         ) ; end root-sublist
   ) ; end wrap
@@ -639,8 +719,8 @@
         ) ; end sek-sublist
   (check-sek 'sek-sublist s
   ) ; end check-sek
-  (define n (root-length (sek-root s
-                         ) ; end sek-root
+  (define n (root-length (sek-struct-root s
+                         ) ; end sek-struct-root
             ) ; end root-length
   ) ; end define
   (check-bound 'sek-sublist s n start
@@ -653,8 +733,8 @@
                            "starting index" start "ending index" end
     ) ; end raise-arguments-error
   ) ; end unless
-  (wrap (root-sublist (sek-root s
-                      ) ; end sek-root
+  (wrap (root-sublist (sek-struct-root s
+                      ) ; end sek-struct-root
                       start end
         ) ; end root-sublist
   ) ; end wrap
@@ -664,14 +744,14 @@
         ) ; end sek-insert
   (check-sek 'sek-insert s
   ) ; end check-sek
-  (define n (root-length (sek-root s
-                         ) ; end sek-root
+  (define n (root-length (sek-struct-root s
+                         ) ; end sek-struct-root
             ) ; end root-length
   ) ; end define
   (check-bound 'sek-insert s n i
   ) ; end check-bound
-  (define r (sek-root s
-            ) ; end sek-root
+  (define r (sek-struct-root s
+            ) ; end sek-struct-root
   ) ; end define
   (cond
     [(fx= i 0
@@ -705,14 +785,14 @@
         ) ; end sek-delete
   (check-sek 'sek-delete s
   ) ; end check-sek
-  (define n (root-length (sek-root s
-                         ) ; end sek-root
+  (define n (root-length (sek-struct-root s
+                         ) ; end sek-struct-root
             ) ; end root-length
   ) ; end define
   (check-index 'sek-delete s n i
   ) ; end check-index
-  (define r (sek-root s
-            ) ; end sek-root
+  (define r (sek-struct-root s
+            ) ; end sek-struct-root
   ) ; end define
   (cond
     [(fx= i 0
@@ -773,8 +853,8 @@
     (raise-argument-error 'sek-for-each "(procedure-arity-includes/c 1)" proc
     ) ; end raise-argument-error
   ) ; end unless
-  (root-for-each (sek-root s
-                 ) ; end sek-root
+  (root-for-each (sek-struct-root s
+                 ) ; end sek-struct-root
                  proc
   ) ; end root-for-each
 ) ; end define
@@ -791,8 +871,8 @@
     (raise-argument-error 'sek-fold "(procedure-arity-includes/c 2)" proc
     ) ; end raise-argument-error
   ) ; end unless
-  (root-fold (sek-root s
-             ) ; end sek-root
+  (root-fold (sek-struct-root s
+             ) ; end sek-struct-root
              proc init
   ) ; end root-fold
 ) ; end define
@@ -812,8 +892,8 @@
   (define e (make-esek
             ) ; end make-esek
   ) ; end define
-  (root-for-each (sek-root s
-                 ) ; end sek-root
+  (root-for-each (sek-struct-root s
+                 ) ; end sek-struct-root
                  (lambda (x
                          ) ; end x
                    (esek-push-back! e (proc x
@@ -841,8 +921,8 @@
   (define e (make-esek
             ) ; end make-esek
   ) ; end define
-  (root-for-each (sek-root s
-                 ) ; end sek-root
+  (root-for-each (sek-struct-root s
+                 ) ; end sek-struct-root
                  (lambda (x
                          ) ; end x
                    (when (pred x
@@ -864,8 +944,8 @@
   (define e (make-esek
             ) ; end make-esek
   ) ; end define
-  (root-for-each (sek-root s
-                 ) ; end sek-root
+  (root-for-each (sek-struct-root s
+                 ) ; end sek-struct-root
                  (lambda (x
                          ) ; end x
                    (esek-push-front! e x
@@ -894,8 +974,8 @@
   (check-sek 'sek-index-of s
   ) ; end check-sek
   (let/ec k
-    (root-fold (sek-root s
-               ) ; end sek-root
+    (root-fold (sek-struct-root s
+               ) ; end sek-struct-root
                (lambda (y i
                        ) ; end y
                  (if (eql? x y
@@ -931,8 +1011,8 @@
         ) ; end sek->list
   (check-sek 'sek->list s
   ) ; end check-sek
-  (root->list (sek-root s
-              ) ; end sek-root
+  (root->list (sek-struct-root s
+              ) ; end sek-struct-root
   ) ; end root->list
 ) ; end define
 
@@ -969,8 +1049,8 @@
         ) ; end sek->vector
   (check-sek 'sek->vector s
   ) ; end check-sek
-  (root->vector (sek-root s
-                ) ; end sek-root
+  (root->vector (sek-struct-root s
+                ) ; end sek-struct-root
   ) ; end root->vector
 ) ; end define
 
@@ -1016,8 +1096,8 @@
         ) ; end sek->mutable-sek
   (check-sek 'sek->mutable-sek s
   ) ; end check-sek
-  (root->esek (sek-root s
-              ) ; end sek-root
+  (root->esek (sek-struct-root s
+              ) ; end sek-struct-root
   ) ; end root->esek
 ) ; end define
 
@@ -1045,8 +1125,8 @@
         ) ; end in-sek/proc
   (check-sek 'in-sek s
   ) ; end check-sek
-  (cursor-sequence (root-cursor (sek-root s
-                                ) ; end sek-root
+  (cursor-sequence (root-cursor (sek-struct-root s
+                                ) ; end sek-struct-root
                    ) ; end root-cursor
   ) ; end cursor-sequence
 ) ; end define
@@ -1193,8 +1273,8 @@
 
 (define (sek-cursor s
         ) ; end sek-cursor
-  (root-cursor (sek-root s
-               ) ; end sek-root
+  (root-cursor (sek-struct-root s
+               ) ; end sek-struct-root
   ) ; end root-cursor
 ) ; end define
 
@@ -1261,14 +1341,14 @@
 (define mutable-sek? esek?
 ) ; end define
 
-(define (check-esek who e
-        ) ; end check-esek
+(define-syntax-rule (check-esek who e
+                    ) ; end check-esek
   (unless (esek? e
           ) ; end esek?
     (raise-argument-error who "mutable-sek?" e
     ) ; end raise-argument-error
   ) ; end unless
-) ; end define
+) ; end define-syntax-rule
 
 (define (check-eindex who e n i
         ) ; end check-eindex

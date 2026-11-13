@@ -293,12 +293,16 @@
           ) ; end chunk-full?
     (unsafe-fx= (chunk-vsize c
                 ) ; end chunk-vsize
-                (depth-cap d
-                ) ; end depth-cap
+                (if (unsafe-fx= d 0
+                    ) ; end unsafe-fx=
+                    LEAF-CAP NODE-CAP
+                ) ; end if
     ) ; end unsafe-fx=
   ) ; end define
 ) ; end begin-encourage-inline
 
+;; 跨模块内联的前提是函数体自包含 (不再调用本模块的其他函数), 所以 slot 与 chunk-ref
+;; 各自展开 wrap+ 的逻辑, 不互相调用。
 (begin-encourage-inline
   (define (slot c i
           ) ; end slot
@@ -322,27 +326,62 @@
   ;; 前提: 0 ≤ i < vsize (内部调用方保证)
   (define (chunk-ref c i
           ) ; end chunk-ref
-    (unsafe-vector*-ref (chunk-data c
-                        ) ; end chunk-data
-                        (slot c i
-                        ) ; end slot
+    (define d (chunk-data c
+              ) ; end chunk-data
+    ) ; end define
+    (define j (unsafe-fx+ (chunk-vhead c
+                          ) ; end chunk-vhead
+                          i
+              ) ; end unsafe-fx+
+    ) ; end define
+    (define cap (unsafe-vector*-length d
+                ) ; end unsafe-vector*-length
+    ) ; end define
+    (unsafe-vector*-ref d (if (unsafe-fx>= j cap
+                              ) ; end unsafe-fx>=
+                              (unsafe-fx- j cap
+                              ) ; end unsafe-fx-
+                              j
+                          ) ; end if
     ) ; end unsafe-vector*-ref
   ) ; end define
 ) ; end begin-encourage-inline
 
-(define (chunk-first c
-        ) ; end chunk-first
-  (chunk-ref c 0
-  ) ; end chunk-ref
-) ; end define
-(define (chunk-last c
-        ) ; end chunk-last
-  (chunk-ref c (fx- (chunk-vsize c
-                    ) ; end chunk-vsize
-                    1
-               ) ; end fx-
-  ) ; end chunk-ref
-) ; end define
+(begin-encourage-inline
+  (define (chunk-first c
+          ) ; end chunk-first
+    (unsafe-vector*-ref (chunk-data c
+                        ) ; end chunk-data
+                        (chunk-vhead c
+                        ) ; end chunk-vhead
+    ) ; end unsafe-vector*-ref
+  ) ; end define
+  (define (chunk-last c
+          ) ; end chunk-last
+    (define d (chunk-data c
+              ) ; end chunk-data
+    ) ; end define
+    (define j (unsafe-fx+ (chunk-vhead c
+                          ) ; end chunk-vhead
+                          (unsafe-fx- (chunk-vsize c
+                                      ) ; end chunk-vsize
+                                      1
+                          ) ; end unsafe-fx-
+              ) ; end unsafe-fx+
+    ) ; end define
+    (define cap (unsafe-vector*-length d
+                ) ; end unsafe-vector*-length
+    ) ; end define
+    (unsafe-vector*-ref d (if (unsafe-fx>= j cap
+                              ) ; end unsafe-fx>=
+                              (unsafe-fx- j cap
+                              ) ; end unsafe-fx-
+                              j
+                          ) ; end if
+    ) ; end unsafe-vector*-ref
+  ) ; end define
+) ; end begin-encourage-inline
+
 
 ;; 把 (data, h, n, cap) 环形区间的 n 个槽复制到 dest 的 [at, at+n)
 (define (copy-view! data h n cap dest at
@@ -380,6 +419,9 @@
 ;; 复制成独占新块: 容量相同时整块 vector*-copy (memcpy, 比 make-vector+copy 快 ~40%),
 ;; 保持 head 不变, 再把 view 之外的槽清成 #f (不保留已弹出元素); 容量不同 (哑块) 时
 ;; 退回 make-vector + 分段复制, head 归 0。
+;; 复制成独占新块: 容量相同时整块 vector*-copy (memcpy), 保持 head 不变; 容量不同 (哑块) 时
+;; 退回 make-vector + 分段复制, head 归 0。view 之外的槽不清: 它们引用的值本来就被原
+;; support 留着 (持久 pop 只收缩 view), 清槽每次要多写 cap-n 个字。
 (define (fresh-from c d id
         ) ; end fresh-from
   (define n (chunk-vsize c
@@ -399,32 +441,10 @@
                  ) ; end unsafe-vector*-length
                  cap
      ) ; end unsafe-fx=
-     (define data* (vector*-copy data
-                   ) ; end vector*-copy
-     ) ; end define
-     (let loop ([q n
-                ] ; end q
-               ) ; end form
-       (when (unsafe-fx< q cap
-             ) ; end unsafe-fx<
-         (define j (unsafe-fx+ h q
-                   ) ; end unsafe-fx+
-         ) ; end define
-         (unsafe-vector*-set! data* (if (unsafe-fx>= j cap
-                                        ) ; end unsafe-fx>=
-                                        (unsafe-fx- j cap
-                                        ) ; end unsafe-fx-
-                                        j
-                                    ) ; end if
-                              #f
-         ) ; end unsafe-vector*-set!
-         (loop (unsafe-fx+ q 1
-               ) ; end unsafe-fx+
-         ) ; end loop
-       ) ; end when
-     ) ; end let
-     (make-chunk (support data* (pack h n
-                                ) ; end pack
+     (make-chunk (support (vector*-copy data
+                          ) ; end vector*-copy
+                          (pack h n
+                          ) ; end pack
                  ) ; end support
                  h n (own id
                      ) ; end own
@@ -1085,21 +1105,55 @@
      c
     ] ; end clause
     [else
-     (define c* (fresh-from c d id
-                ) ; end fresh-from
+     (define data (chunk-data c
+                  ) ; end chunk-data
      ) ; end define
-     (unsafe-vector*-set! (chunk-data c*
-                          ) ; end chunk-data
-                          (slot c* i
-                          ) ; end slot
-                          x
-     ) ; end unsafe-vector*-set!
-     (set-chunk-weight! c* (unsafe-fx+ (chunk-weight c
-                                       ) ; end chunk-weight
-                                       dw
-                           ) ; end unsafe-fx+
-     ) ; end set-chunk-weight!
-     c*
+     (define n (chunk-vsize c
+               ) ; end chunk-vsize
+     ) ; end define
+     (define h (chunk-vhead c
+               ) ; end chunk-vhead
+     ) ; end define
+     (cond
+       [(unsafe-fx= (unsafe-vector*-length data
+                    ) ; end unsafe-vector*-length
+                    (depth-cap d
+                    ) ; end depth-cap
+        ) ; end unsafe-fx=
+        ;; 复制+写入一个原语完成 (view 外的槽不清, 同 fresh-from)
+        (make-chunk (support (unsafe-vector*-set/copy data (slot c i
+                                                           ) ; end slot
+                                                      x
+                             ) ; end unsafe-vector*-set/copy
+                             (pack h n
+                             ) ; end pack
+                    ) ; end support
+                    h n (own id
+                        ) ; end own
+                    (unsafe-fx+ (chunk-weight c
+                                ) ; end chunk-weight
+                                dw
+                    ) ; end unsafe-fx+
+        ) ; end make-chunk
+       ] ; end clause
+       [else
+        (define c* (fresh-from c d id
+                   ) ; end fresh-from
+        ) ; end define
+        (unsafe-vector*-set! (chunk-data c*
+                             ) ; end chunk-data
+                             (slot c* i
+                             ) ; end slot
+                             x
+        ) ; end unsafe-vector*-set!
+        (set-chunk-weight! c* (unsafe-fx+ (chunk-weight c
+                                          ) ; end chunk-weight
+                                          dw
+                              ) ; end unsafe-fx+
+        ) ; end set-chunk-weight!
+        c*
+       ] ; end else
+     ) ; end cond
     ] ; end else
   ) ; end cond
 ) ; end define
@@ -1345,6 +1399,8 @@
 ) ; end define
 
 ;; 新独占块 = a 的条目 ++ b 的条目 (前提: 总数 ≤ 容量)
+;; 新独占块 = a 的条目 ++ b 的条目 (前提: 总数 ≤ 容量)。a 的 view 从槽 0 连续且容量相同时,
+;; 整块 vector*-copy 起步 (省掉 make-vector 的填充), 再接上 b。
 (define (chunk-append id a b d
         ) ; end chunk-append
   (define na (chunk-vsize a
@@ -1353,19 +1409,56 @@
   (define nb (chunk-vsize b
              ) ; end chunk-vsize
   ) ; end define
-  (define data (make-vector (depth-cap d
-                            ) ; end depth-cap
-                            #f
-               ) ; end make-vector
+  (define cap (depth-cap d
+              ) ; end depth-cap
   ) ; end define
-  (copy-view! (chunk-data a
-              ) ; end chunk-data
-              (chunk-vhead a
-              ) ; end chunk-vhead
-              na (chunk-cap a
-                 ) ; end chunk-cap
-              data 0
-  ) ; end copy-view!
+  (define adata (chunk-data a
+                ) ; end chunk-data
+  ) ; end define
+  (define data
+    (cond
+      [(and (unsafe-fx= (chunk-vhead a
+                        ) ; end chunk-vhead
+                        0
+            ) ; end unsafe-fx=
+            (unsafe-fx= (unsafe-vector*-length adata
+                        ) ; end unsafe-vector*-length
+                        cap
+            ) ; end unsafe-fx=
+       ) ; end and
+       (define v (vector*-copy adata
+                 ) ; end vector*-copy
+       ) ; end define
+       ;; a 的 view 之外、b 要占的位置之后的槽清掉
+       (let loop ([q (unsafe-fx+ na nb
+                     ) ; end unsafe-fx+
+                  ] ; end q
+                 ) ; end form
+         (when (unsafe-fx< q cap
+               ) ; end unsafe-fx<
+           (unsafe-vector*-set! v q #f
+           ) ; end unsafe-vector*-set!
+           (loop (unsafe-fx+ q 1
+                 ) ; end unsafe-fx+
+           ) ; end loop
+         ) ; end when
+       ) ; end let
+       v
+      ] ; end clause
+      [else
+       (define v (make-vector cap #f
+                 ) ; end make-vector
+       ) ; end define
+       (copy-view! adata (chunk-vhead a
+                         ) ; end chunk-vhead
+                   na (unsafe-vector*-length adata
+                      ) ; end unsafe-vector*-length
+                   v 0
+       ) ; end copy-view!
+       v
+      ] ; end else
+    ) ; end cond
+  ) ; end define
   (copy-view! (chunk-data b
               ) ; end chunk-data
               (chunk-vhead b
@@ -1374,19 +1467,19 @@
                  ) ; end chunk-cap
               data na
   ) ; end copy-view!
-  (make-chunk (support data (pack 0 (fx+ na nb
-                                    ) ; end fx+
+  (make-chunk (support data (pack 0 (unsafe-fx+ na nb
+                                    ) ; end unsafe-fx+
                             ) ; end pack
               ) ; end support
-              0 (fx+ na nb
-                ) ; end fx+
+              0 (unsafe-fx+ na nb
+                ) ; end unsafe-fx+
               (own id
               ) ; end own
-              (fx+ (chunk-weight a
-                   ) ; end chunk-weight
-                   (chunk-weight b
-                   ) ; end chunk-weight
-              ) ; end fx+
+              (unsafe-fx+ (chunk-weight a
+                          ) ; end chunk-weight
+                          (chunk-weight b
+                          ) ; end chunk-weight
+              ) ; end unsafe-fx+
   ) ; end make-chunk
 ) ; end define
 
