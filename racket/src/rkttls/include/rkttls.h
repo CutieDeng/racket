@@ -34,7 +34,9 @@ rkttls_ctx *rkttls_ctx_new_client(const char *ca_bundle_pem, int verify_peer, co
 //  - an anchor that issued the last certificate of the path must be a CA (basicConstraints cA, or a self-issued
 //    X.509 v1 certificate), with keyCertSign in its keyUsage if it has one, and valid at the time of the handshake;
 //  - a certificate the peer sent that is itself in the trust store (pinning a server or intermediate certificate)
-//    ends the path there; it must be valid but need not be a CA, and it does not make its key a certificate issuer.
+//    ends the path there and must be valid. As the leaf it need not be a CA, and it does not make its key a
+//    certificate issuer; above the leaf it issued the certificate below it, so the rule above applies (a server
+//    that sends the anchor in its chain gets the same checks as one that does not).
 // The RFC 5280 checks on the path below the anchor (key usage, EKU, pathLen, name constraints) apply either way.
 int         rkttls_ctx_add_trust_der(rkttls_ctx *ctx, const uint8_t *der, size_t len);  // 1 added | 0 unparsable | -1 refused or out of memory
 long        rkttls_ctx_add_trust_pem(rkttls_ctx *ctx, const char *pem, size_t len);     // certificates added | -1 refused or out of memory
@@ -51,7 +53,7 @@ const char *rkttls_ctx_error(const rkttls_ctx *ctx);   // non-NULL after a faile
 // fails with RKTTLS_E_CERT_HOSTNAME before anything is sent, since there would be no name to check the certificate
 // against. server_name is sent as SNI (not when it is an IPv4 or IPv6 literal, RFC 6066 §3), checked against the
 // certificate (a literal against its iPAddress entries, a name against its dNSName entries) and keys the ticket cache
-rkttls *rkttls_new(rkttls_ctx *ctx, int fd, const char *server_name /* client: SNI + hostname check + ticket cache key; NULL ok */);
+rkttls *rkttls_new(rkttls_ctx *ctx, int fd, const char *server_name /* client: SNI + hostname check + ticket cache key; server: unused, pass NULL */);
 void    rkttls_free(rkttls *t);                        // closes nothing; caller owns the fd
 
 int   rkttls_handshake(rkttls *t);                     // OK | WANT_* | ERROR
@@ -102,8 +104,8 @@ enum {
     RKTTLS_E_HANDSHAKE,      // no acceptable version, cipher suite, group, signature scheme or key share
     RKTTLS_E_ALPN,           // no ALPN protocol in common, or the server chose one we did not offer
     RKTTLS_E_CERT_UNTRUSTED, // no path from the peer's certificate to a trust anchor
-    RKTTLS_E_CERT_EXPIRED,   // the leaf certificate is outside its validity period
-    RKTTLS_E_CERT_HOSTNAME,  // the leaf certificate does not match the server name
+    RKTTLS_E_CERT_EXPIRED,   // the leaf certificate, or the trust anchor that ends the path, is outside its validity period
+    RKTTLS_E_CERT_HOSTNAME,  // the leaf certificate does not match the server name, or verification is on and no server name was given
     RKTTLS_E_CERT_USAGE,     // key usage, extended key usage, basic constraints, path length or name constraints
     RKTTLS_E_CERT_BAD,       // unparsable certificate, empty or oversized list, invalid CertificateVerify signature
     RKTTLS_E_STATE,          // API misuse such as rkttls_write before the handshake completed; the connection stays usable
