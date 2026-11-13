@@ -297,7 +297,6 @@
   (set-space-loss-time! s #f)
   (define largest (space-largest-acked s))
   (define delay (loss-delay r))
-  (define lost-send-time (- now delay))
   (define log (space-log s))
   (define end (sent-log-end log))
   (define lost
@@ -307,7 +306,10 @@
         [(vector-ref (sent-log-packets log) i)
          => (lambda (p)
               (cond
-                [(or (<= (sent-packet-time p) lost-send-time)
+                ;; time_sent <= now - loss_delay, written as the loss time itself is computed: with
+                ;; flonums, (t + d) - d can come out below t, and a packet whose loss time is `now`
+                ;; would never be declared lost
+                [(or (<= (+ (sent-packet-time p) delay) now)
                      (>= largest (+ (sent-packet-pn p) PACKET-THRESHOLD)))
                  (loop (add1 i) (cons (sent-log-remove-at! log i) acc))]
                 [else

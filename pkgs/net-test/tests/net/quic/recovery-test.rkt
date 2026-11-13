@@ -305,6 +305,24 @@
   (check-equal? (list (recovery-smoothed-rtt r) (recovery-rttvar r) (recovery-congestion-window r) (recovery-ecn-state r))
                 (list 333 333/2 12000 'testing)))
 
+;; with flonum times a timeout at the loss detection timer always makes progress: the RFC's
+;; "time_sent <= now - loss_delay" against "loss_time = time_sent + loss_delay" can disagree by one
+;; rounding, and the timer then stays at `now` for ever
+(test-case "flonum times: a timeout at the timer always makes progress"
+  (random-seed 77)
+  (for ([round 500])
+    (define r (confirmed-client))
+    (define t0 (* 1000 (random)))
+    (send! r 'app 0 t0)
+    (define t1 (+ t0 (* 50 (random))))
+    (send! r 'app 1 t1)
+    (ack! r 'app '((1 . 1)) (+ t1 (* 100 (random))))
+    (define t (loss-detection-timer r))
+    (when t
+      (define-values (lost probe) (on-loss-detection-timeout! r t))
+      (check-true (or (pair? lost) (and probe #t)) (format "no progress at ~a" t))
+      (check-not-equal? (loss-detection-timer r) t))))
+
 ;; random sends, ACKs and timeouts in all three spaces; checked against a model: every packet is
 ;; acknowledged, lost or discarded at most once, bytes in flight is the sum of what is left, and the
 ;; timer is set whenever ack-eliciting packets are in flight
