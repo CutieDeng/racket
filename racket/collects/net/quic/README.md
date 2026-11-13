@@ -1,0 +1,96 @@
+# net/quic：QUIC 传输层（RFC 9000 / 9001 / 9002）
+
+2026-11-13 起草。HTTP/3 计划的阶段 1：QUIC 传输层加 Racket 侧绑定；阶段 2 QPACK，阶段 3 HTTP/3。TLS 用 rkttls 的 QUIC 模式（`racket/src/rkttls/INTERFACE-REQUIREMENTS.md` R10），包保护用 rktcrypto（R11）。分支 `feat/rkttls-quic`，功能完整之后再合入 v9.3-dev（用户 2026-11-13）。
+
+## 0. 范围（用户 2026-11-13 定：核心加 0-RTT、ECN、迁移）
+
+做：
+
+| 方面 | 内容 | 依据 |
+|---|---|---|
+| 角色 | 客户端与服务端 | |
+| 握手 | Initial / Handshake / 1-RTT 三个包号空间，CRYPTO 帧，经 rkttls QUIC 模式；HANDSHAKE_DONE；丢弃 Initial / Handshake 密钥的时机 | RFC 9001 §4 |
+| 0-RTT | 客户端用票据发 0-RTT 包；服务端接受或拒绝；客户端保存服务端的 transport parameters 以检查 0-RTT 兼容；被拒时把 0-RTT 数据改在 1-RTT 重发；服务端的重放限制（票据单次使用） | RFC 9001 §4.6、RFC 9000 §7.4.1、RFC 8446 §8 |
+| 包 | 长包头 / 短包头、包号编码与解码、合并包（coalescing）、填充到 1200 字节 | RFC 9000 §12、§17、附录 A |
+| 版本 | v1；客户端处理版本协商包，服务端对未知版本发版本协商包 | RFC 9000 §6 |
+| 地址验证 | 服务端三倍放大限制；Retry（服务端可发，客户端处理，含完整性标签）；NEW_TOKEN 令牌签发与校验 | RFC 9000 §8、RFC 9001 §5.8 |
+| 连接 ID | 多个 CID、NEW_CONNECTION_ID / RETIRE_CONNECTION_ID、active_connection_id_limit、无状态重置（发送与识别） | RFC 9000 §5.1、§10.3 |
+| 路径与迁移 | PATH_CHALLENGE / PATH_RESPONSE；服务端处理 NAT 重绑定；客户端主动迁移（换本地端口），迁移后重置拥塞状态与 RTT；客户端使用 preferred_address | RFC 9000 §8.2、§9 |
+| 流 | 双向、单向，客户端与服务端发起；发送与接收状态机；STREAM / RESET_STREAM / STOP_SENDING；乱序重组 | RFC 9000 §2、§3 |
+| 流控 | 流级与连接级（MAX_DATA、MAX_STREAM_DATA、MAX_STREAMS、*_BLOCKED） | RFC 9000 §4 |
+| 确认 | ACK 帧（区间、ack delay、ECN 计数）、max_ack_delay、立即确认的条件 | RFC 9000 §13.2 |
+| 恢复 | RTT 估计、按包号与按时间判丢、PTO、持续拥塞、NewReno、发送节奏（pacing） | RFC 9002 |
+| ECN | 发 ECT(0)、读收到包的 ECN 标记、ACK_ECN 计数、ECN 验证（失败则停用）、拥塞控制对 CE 的反应 | RFC 9000 §13.4、RFC 9002 §7.1 |
+| 包大小 | IPv4 设不分片（DF）；从 1200 起，用 PLPMTUD 探测更大的包（失败退回） | RFC 9000 §14 |
+| 密钥更新 | 1-RTT 的密钥更新（发起与响应，Key Phase 位），AEAD 使用次数上限 | RFC 9001 §6 |
+| 关闭 | 空闲超时、CONNECTION_CLOSE（传输层与应用层）、closing 与 draining 状态 | RFC 9000 §10 |
+| transport parameters | 全部 RFC 9000 §18.2 的参数，含 preferred_address（客户端使用；服务端可配置后发送） | RFC 9000 §18 |
+
+不做：QUIC v2（RFC 9369）、DATAGRAM 扩展（RFC 9221）、多路径、GSO/GRO 等内核批量收发。
+
+## 1. 结构（三层，用户的标准化三层设计）
+
+库只有两层；拼装在应用里：
+
+| 层 | 是什么 | 本库里 |
+|---|---|---|
+| util（计算层） | 纯数据与函数：不碰文件、进程、网络、线程、时钟、随机数、FFI、日志，没有模块级可变状态，不读环境变量；可以有函数内的局部可变（每个连接自己的可变状态结构由函数创建、经参数传递） | 编解码、包保护的计算、恢复与拥塞控制、流与流控、连接引擎 |
+| component（组件层） | 有状态、有生命周期、碰外界：FFI、UDP 收发、线程、计时、时钟、随机数 | rktcrypto 与 rkttls 的包装、UDP 套接字、端点（线程与计时器、端口适配） |
+| driver（驱动层） | 拼装组件、驱动生命周期；只在应用里 | 本库没有；应用（如 ai-video-generate）与测试自己拼装 |
+
+接口：调用方需要的一组操作，在 util 里声明成过程组成的结构；组件导出构造函数，返回这个结构；用的一方把它当显式参数接收。没有全局注册表。组件之间不互相 require，只经接口值；util 不 require 组件。配置是显式的结构，缺省值是常量。
+
+```racket
+;; crypto/util/interface.rkt
+(struct quic-crypto (hkdf-extract expand-label aead-seal aead-open hp-mask random-bytes))
+;; crypto/component/rktcrypto.rkt
+(make-rktcrypto-quic-crypto)                  ; -> quic-crypto，内部经 FFI 调 rktcrypto
+;; 应用（驱动）
+(define ep (make-quic-endpoint config #:crypto (make-rktcrypto-quic-crypto)
+                                      #:tls (make-rkttls-quic-tls tls-context)
+                                      #:udp (make-ffi-quic-udp)))
+```
+
+模块：
+
+| 模块 | util | component |
+|---|---|---|
+| `wire` | 变长整数、包头与包号、帧、transport parameters 的编解码 | — |
+| `crypto` | 接口 `quic-crypto`；Initial 密钥、按 secret 求包密钥、密钥更新、包保护与去保护、Retry 完整性、令牌加解密的计算 | `rktcrypto`：FFI（rktcrypto 的 HKDF、AEAD、`rktcrypto_quic_hp_mask`、随机数） |
+| `tls` | 接口 `quic-tls`（rkttls 事件队列的操作） | `rkttls`：FFI（`rkttls_new_quic` 等，绑定加在 `openssl/private/rkttls-ffi.rkt`） |
+| `recovery` | RTT、判丢、PTO、NewReno、ECN 反应、pacing；时间是参数 | — |
+| `stream` | 流状态机、重组缓冲、发送缓冲、流控 | — |
+| `conn` | 连接引擎（不做 I/O）：收一个 UDP 数据报、取下一个要发的数据报、下一次超时时刻、超时处理、流操作、关闭；时间与随机字节经参数与接口进来 | — |
+| `udp` | 接口 `quic-udp`（发送带 ECN 标记、接收带 ECN 标记与对端地址、本地地址、关闭） | `ffi`：FFI 套接字（`socket`、`sendmsg`/`recvmsg` 带控制消息、DF 与 ECN 选项、`getaddrinfo`），等待用 `unsafe-fd->evt`。`racket/udp` 设置不了 DF 与 TOS |
+| `endpoint` | 配置结构、API 的数据类型 | 端点：线程、计时器、时钟；客户端连接、服务端监听与接受；按 CID 分派；流的 Racket 端口适配 |
+
+机器检查：`structure-test`（测试目录）检查目录只含 `util/`、`component/`、`README.md`；util 纯（按完全展开后的代码看引用的绑定）；util 不 require 组件；组件之间不 require；库内没有驱动；util 与组件不读环境变量。
+
+## 2. 先决条件（C）
+
+1. rkttls QUIC 模式的 0-RTT（R10 当时定为不做）：票据里的 early_data 扩展（QUIC 下 max_early_data_size 为 0xffffffff）；客户端用票据时发 early_data 扩展、交出 client_early_traffic_secret（级别 1）；服务端接受时在 EncryptedExtensions 回 early_data、交出读 0-RTT 的 secret；拒绝的结果交给调用方；不用 EndOfEarlyData（QUIC）。0-RTT 的 transport parameters 兼容检查归 QUIC 层。验收：quictest 与 quicinterop（OpenSSL 的 `SSL_set_quic_tls_early_data_enabled`）。
+2. Racket 侧的 FFI 绑定：rkttls 的 QUIC 接口（事件结构用 `define-cstruct`）。
+
+## 3. 测试
+
+- util 的单元测试：RFC 9000 附录 A（变长整数、包号）、RFC 9001 附录 A（经 `crypto` util 走一遍）、帧与 transport parameters 往返、恢复与流控的场景（时间是参数，结果确定）。
+- 引擎对引擎（不经网络）：客户端与服务端的连接引擎互发数据报，中间可控地丢包、乱序、重复、延迟（固定种子）：数据完整、握手与关闭、密钥更新、Retry、版本协商、无状态重置、迁移、0-RTT（接受与拒绝）、ECN（含路径把标记清掉时停用）。
+- 端点经本机回环 UDP。
+- 互通（用户定）：OpenSSL 3.6 的 QUIC（`openssl s_client -quic` 对本库服务端；本库客户端对一个用 OpenSSL 服务端 API 写的小程序）；公网 h3 服务器（cloudflare-quic.com、quic.nginx.org、www.google.com）：完成握手、读到服务端 HTTP/3 控制流上的 SETTINGS（不需要 HTTP/3 实现）。
+- `structure-test`。
+
+## 4. 阶段
+
+| 阶段 | 内容 | 验收 |
+|---|---|---|
+| Q0 | 先决条件 1、2 | C 测试；FFI 绑定在 Racket 里走一次握手 |
+| Q1 | `wire` | 附录 A 向量、往返 |
+| Q2 | `crypto`、`tls` 的接口与组件；包保护 util | RFC 9001 附录 A 经 util |
+| Q3 | `recovery` | 场景测试 |
+| Q4 | `stream` | 场景与随机测试 |
+| Q5 | `conn`：先握手、流、关闭，再密钥更新、CID、Retry、版本协商、无状态重置、路径验证与迁移、0-RTT、ECN、PLPMTUD | 引擎对引擎测试 |
+| Q6 | `udp`、`endpoint`、端口 API | 回环测试 |
+| Q7 | 互通 | OpenSSL QUIC、公网服务器 |
+| Q8 | `structure-test`、文档、Linux（lan-11）验证 | 全部测试；之后合入 |
+
+规模（推断，按行数）：Q0 C 约 400、Racket 约 150；Q1 约 800；Q2 约 400；Q3 约 600；Q4 约 700；Q5 约 2500；Q6 约 900；Q7 约 700（含 C 小服务端）；测试约 3000。
