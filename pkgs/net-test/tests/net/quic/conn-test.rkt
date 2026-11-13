@@ -18,7 +18,8 @@
          net/quic/tls/component/rkttls
          net/quic/recovery/util/recovery
          net/quic/conn/util/config
-         net/quic/conn/util/conn)
+         net/quic/conn/util/conn
+         net/quic/conn/util/stateless)
 
 (define-runtime-path certs "certs")
 (define (cert f) (build-path certs f))
@@ -36,14 +37,17 @@
              [c->s #:mutable] [s->c #:mutable]          ; bytes sent each way
              [drop-c->s? #:mutable] [drop-s->c? #:mutable]
              [client-events #:mutable] [server-events #:mutable]
-             [server-at #:mutable] [odcid #:mutable] [cscid #:mutable]))   ; when and from what the server was made
+             [server-at #:mutable] [odcid #:mutable] [cscid #:mutable]   ; when and from what the server was made
+             [retry? #:mutable]         ; the server endpoint answers a first Initial without a token with Retry
+             [server-gone? #:mutable]   ; the server lost its state: it answers 1-RTT packets with a stateless reset
+             [new-token #:mutable]))    ; a NEW_TOKEN for the server to send
 
 (define (make-sim #:client-config [cc default-quic-config] #:server-config [sc default-quic-config]
                   #:client-tls [ctls (client-tls)] #:server-tls [stls server-tls]
                   #:delay [delay 20] #:loss [loss 0] #:dup [dup 0] #:reorder [reorder 0])
   (define c (make-client-conn #:config cc #:crypto crypto #:tls ctls #:server-name "localhost"
                               #:address 'server #:now 0))
-  (sim 0 c #f '() delay loss dup reorder sc stls 0 0 #f #f '() '() #f #f #f))
+  (sim 0 c #f '() delay loss dup reorder sc stls 0 0 #f #f '() '() #f #f #f #f #f #f))
 
 (define (send-all! s who)
   (define conn (if (eq? who 'client) (sim-client s) (sim-server s)))
@@ -63,22 +67,41 @@
           (when (< (random) (sim-dup s)) (enqueue! (random (sim-delay s)))))
         (loop)))))
 
+(define reset-key (make-bytes 32 7))
+(define token-key (make-bytes 16 3))
+(define client-address #"client:4433")
+
+(define (to-client! s bs)
+  (set-sim-queue! s (cons (list (+ (sim-now s) (sim-delay s)) 'client bs #f) (sim-queue s))))
+
 (define (deliver! s to bs ecn)
   (define now (sim-now s))
   (cond
     [(eq? to 'client) (conn-receive! (sim-client s) bs now #:ecn ecn)]
+    [(sim-server-gone? s)
+     (when (zero? (bitwise-and (bytes-ref bs 0) #x80))
+       (define r (stateless-reset-datagram crypto reset-key (subbytes bs 1 9) (bytes-length bs)))
+       (when r (to-client! s r)))]
     [(sim-server s) (conn-receive! (sim-server s) bs now #:ecn ecn)]
     [else
      (define-values (dcid scid token) (initial-packet-info bs))
-     (when (and dcid (>= (bytes-length bs) 1200))
+     (define checked (and dcid (check-token crypto token-key client-address token now)))
+     (cond
+       [(and dcid (sim-retry? s) (not checked))
+        (to-client! s (retry-datagram crypto token-key client-address dcid scid (make-bytes 8 #xee) now))]
+       [(and dcid (>= (bytes-length bs) 1200))
+       (define retry-odcid (and checked (eq? (car checked) 'retry) (cadr checked)))
        (define srv (make-server-conn #:config (sim-server-config s) #:crypto crypto #:tls (sim-server-tls s)
-                                     #:original-dcid dcid #:client-scid scid #:address 'client #:now now
-                                     #:reset-key (make-bytes 32 7)))
+                                     #:original-dcid (or retry-odcid dcid) #:client-scid scid #:address 'client #:now now
+                                     #:reset-key reset-key
+                                     #:retry-scid (and retry-odcid dcid)
+                                     #:validated? (and checked #t)
+                                     #:new-token (sim-new-token s)))
        (set-sim-server! s srv)
        (set-sim-server-at! s now)
        (set-sim-odcid! s dcid)
        (set-sim-cscid! s scid)
-       (conn-receive! srv bs now #:ecn ecn))]))
+       (conn-receive! srv bs now #:ecn ecn)])]))
 
 (define (collect-events! s)
   (set-sim-client-events! s (append (sim-client-events s) (conn-take-events! (sim-client s))))
@@ -110,7 +133,7 @@
                 (list* (conn-next-timeout (sim-client s) now)
                        (and (sim-server s) (conn-next-timeout (sim-server s) now))
                        (map car (sim-queue s)))))
-      (unless (null? times)
+      (unless (or (null? times) (> (apply min times) until))   ; nothing due before `until`: stop there
         (set-sim-now! s (max now (apply min times)))
         (define due (sort (filter (lambda (d) (<= (car d) (sim-now s))) (sim-queue s)) < #:key car))
         (set-sim-queue! s (filter (lambda (d) (> (car d) (sim-now s))) (sim-queue s)))
@@ -216,7 +239,7 @@
   (random-seed 5)
   (define s (make-sim))
   ;; one client datagram reaches the server, nothing after it
-  (run! s #:until 1 #:done? (lambda (s) (sim-server s)))
+  (run! s #:until 100 #:done? (lambda (s) (sim-server s)))
   (send-all! s 'client)
   (set-sim-drop-c->s?! s #t)
   (run! s #:until 20000)
@@ -301,7 +324,7 @@
 (define (server-after-first-datagram seed)
   (random-seed seed)
   (define s (make-sim))
-  (run! s #:until 1 #:done? (lambda (s) (sim-server s)))
+  (run! s #:until 100 #:done? (lambda (s) (sim-server s)))
   s)
 
 (test-case "packet checks: frame types per packet type, reserved bits, destination connection ID"
@@ -345,3 +368,226 @@
         (if (eq? st 'fin) (set! fin? #t) (when (positive? (bytes-length bs)) (loop))))))
   (run! s #:until 20000 #:app app #:done? (lambda (s) (= (bytes-length got) (bytes-length big))))
   (check-equal? got big))
+
+;; ---- phase Q5b
+
+(test-case "key update: started by either side, data intact, one at a time (RFC 9001 6)"
+  (random-seed 20)
+  (define s (make-sim))
+  (run! s #:done? established?)
+  (define c (sim-client s))
+  (define srv (sim-server s))
+  (echo-test s #:streams 1 #:size 5000)
+  (check-equal? (list (conn-key-phase c) (conn-key-phase srv)) '(0 0))
+  (conn-update-keys! c)
+  (check-exn exn:fail:contract? (lambda () (conn-update-keys! c)) "not before the first update is acknowledged")
+  (echo-test s #:streams 1 #:size 20000)
+  (check-equal? (list (conn-key-phase c) (conn-key-phase srv)) '(1 1) "the server answered")
+  (conn-update-keys! srv)
+  (echo-test s #:streams 1 #:size 20000)
+  (check-equal? (list (conn-key-phase c) (conn-key-phase srv)) '(0 0))
+  (check-equal? (list (conn-state c) (conn-state srv)) '(established established)))
+
+(test-case "key update with loss and reordering"
+  (random-seed 21)
+  (define s (make-sim #:loss 0.1 #:reorder 0.3))
+  (run! s #:done? established?)
+  (for ([i 3])
+    (echo-test s #:streams 1 #:size 30000)
+    (conn-update-keys! (if (even? i) (sim-client s) (sim-server s))))
+  (echo-test s #:streams 2 #:size 30000)
+  (check-equal? (conn-key-phase (sim-client s)) (conn-key-phase (sim-server s))))
+
+(test-case "connection IDs: issued after the handshake, retired on request (RFC 9000 5.1)"
+  (random-seed 22)
+  (define s (make-sim))
+  (run! s #:done? established?)
+  (run! s #:until (+ (sim-now s) 200))
+  (define (added evs) (for/list ([e evs] #:when (eq? (car e) 'cid-added)) (cadr e)))
+  (define (retired evs) (for/list ([e evs] #:when (eq? (car e) 'cid-retired)) (cadr e)))
+  (check-equal? (length (added (sim-server-events s))) 3 "up to the peer's limit of 4, with the first")
+  (check-equal? (length (added (sim-client-events s))) 3)
+  (check-equal? (length (conn-routing-cids (sim-server s))) 4)
+  (define old (conn-routing-cids (sim-server s)))
+  (conn-retire-all-cids! (sim-server s))
+  (echo-test s #:streams 1 #:size 3000)
+  (run! s #:until (+ (sim-now s) 500))
+  (check-equal? (sort (map bytes->list (retired (sim-server-events s))) (lambda (a b) (string<? (format "~a" a) (format "~a" b))))
+                (sort (map bytes->list old) (lambda (a b) (string<? (format "~a" a) (format "~a" b))))
+                "the client retired every old one")
+  (check-equal? (length (conn-routing-cids (sim-server s))) 4)
+  (for ([cid (conn-routing-cids (sim-server s))]) (check-false (member cid old)))
+  (echo-test s #:streams 1 #:size 3000))
+
+(test-case "stateless reset: the client drains (RFC 9000 10.3)"
+  (random-seed 23)
+  (define s (make-sim))
+  (run! s #:done? established?)
+  (set-sim-server-gone?! s #t)
+  (define c (sim-client s))
+  (define id (conn-open-stream! c))
+  (conn-write! c id #"hello")
+  (run! s #:until (+ (sim-now s) 2000) #:done? (lambda (s) (eq? 'draining (conn-state (sim-client s)))))
+  (check-equal? (conn-state c) 'draining)
+  (check-not-false (member '(closed #f "stateless reset" stateless-reset) (sim-client-events s)))
+  ;; garbage of the same size is not taken for a reset
+  (define s2 (make-sim))
+  (run! s2 #:done? established?)
+  (conn-receive! (sim-client s2) (bytes-append (bytes #x45) (make-bytes 40 1)) (sim-now s2))
+  (check-equal? (conn-state (sim-client s2)) 'established))
+
+(test-case "Retry: the client starts again with the token, the server's address check is done"
+  (random-seed 24)
+  (define s (make-sim))
+  (set-sim-retry?! s #t)
+  (run! s #:until 5000 #:done? established?)
+  (check-true (established? s))
+  (check-not-false (member '(retry) (sim-client-events s)))
+  (echo-test s #:streams 1 #:size 50000))
+
+(test-case "a Retry with a bad integrity tag or a second Retry is ignored"
+  (random-seed 25)
+  (define s (make-sim))
+  (define c (sim-client s))
+  (define-values (ch a e) (conn-next-datagram! c 0))
+  (define-values (dcid scid token) (initial-packet-info ch))
+  (define good (retry-datagram crypto token-key client-address dcid scid (make-bytes 8 1) 0))
+  (define bad (bytes-copy good))
+  (bytes-set! bad (sub1 (bytes-length bad)) (bitwise-xor 1 (bytes-ref bad (sub1 (bytes-length bad)))))
+  (conn-receive! c bad 10)
+  (check-equal? (conn-take-events! c) '())
+  (conn-receive! c good 10)
+  (check-equal? (conn-take-events! c) '((retry)))
+  ;; the ClientHello goes again at once, with the token, to the server's new connection ID
+  (define-values (again a2 e2) (conn-next-datagram! c 10))
+  (check-not-false again)
+  (define-values (dcid2 scid2 token2) (initial-packet-info again))
+  (check-equal? dcid2 (make-bytes 8 1))
+  (check-true (positive? (bytes-length token2)))
+  (conn-receive! c (retry-datagram crypto token-key client-address dcid scid (make-bytes 8 2) 0) 10)
+  (check-equal? (conn-take-events! c) '() "one Retry only"))
+
+(test-case "version negotiation: the client gives up when v1 is not offered (RFC 9000 6.2)"
+  (random-seed 26)
+  (define s (make-sim))
+  (define c (sim-client s))
+  (define-values (ch a e) (conn-next-datagram! c 0))
+  (define-values (dcid scid token) (initial-packet-info ch))
+  (conn-receive! c (version-negotiation-datagram crypto dcid scid) 10)
+  (check-equal? (conn-state c) 'handshake "a list with v1 is ignored")
+  (conn-receive! c (build-version-negotiation scid dcid (list #xff00001d #x6b3343cf)) 10)
+  (check-equal? (conn-state c) 'closed)
+  (check-equal? (car (conn-error c)) 'version-negotiation))
+
+(test-case "NEW_TOKEN: the server hands out a token the client can bring back"
+  (random-seed 27)
+  (define s (make-sim))
+  (set-sim-new-token! s (make-new-token crypto token-key client-address 0))
+  (run! s #:done? established?)
+  (run! s #:until (+ (sim-now s) 200))
+  (define ev (findf (lambda (e) (eq? (car e) 'new-token)) (sim-client-events s)))
+  (check-not-false ev)
+  (check-equal? (check-token crypto token-key client-address (cadr ev) 1000) '(new-token))
+  (check-false (check-token crypto token-key #"other:1" (cadr ev) 1000) "bound to the address")
+  ;; a later connection with the token skips the address check
+  (define s2 (make-sim #:client-tls (client-tls)))
+  (define c2 (make-client-conn #:crypto crypto #:tls (client-tls) #:server-name "localhost" #:address 'server #:now 0
+                               #:token (cadr ev)))
+  (define-values (ch a e) (conn-next-datagram! c2 0))
+  (define-values (dcid scid token) (initial-packet-info ch))
+  (check-equal? token (cadr ev)))
+
+(test-case "endpoint helpers (conn/util/stateless.rkt)"
+  (define odcid (make-bytes 8 5))
+  (define rd (retry-datagram crypto token-key client-address odcid (make-bytes 8 6) (make-bytes 8 7) 1000))
+  (define-values (h next) (parse-packet rd 0 (bytes-length rd) #:short-dcid-length 8))
+  (check-true (retry? h))
+  (check-true (retry-integrity-ok? crypto odcid rd h))
+  (check-equal? (check-token crypto token-key client-address (retry-token h) 5000) (list 'retry odcid))
+  (check-false (check-token crypto token-key client-address (retry-token h) 20000) "expired")
+  (check-false (check-token crypto token-key client-address #"" 5000))
+  (check-false (check-token crypto token-key client-address (make-bytes 40 1) 5000))
+  (define vn (version-negotiation-datagram crypto (make-bytes 8 1) (make-bytes 4 2)))
+  (define-values (vh vnext) (parse-packet vn 0 (bytes-length vn) #:short-dcid-length 8))
+  (check-equal? (version-negotiation-dcid vh) (make-bytes 4 2))
+  (check-equal? (car (version-negotiation-versions vh)) 1)
+  (check-equal? (bitwise-and (cadr (version-negotiation-versions vh)) #x0f0f0f0f) #x0a0a0a0a)
+  (define r (stateless-reset-datagram crypto reset-key (make-bytes 8 9) 60))
+  (check-equal? (bytes-length r) 43)
+  (check-equal? (bitwise-and (bytes-ref r 0) #xc0) #x40)
+  (check-equal? (subbytes r 27) (stateless-reset-token crypto reset-key (make-bytes 8 9)))
+  (check-equal? (bytes-length (stateless-reset-datagram crypto reset-key (make-bytes 8 9) 30)) 29 "smaller than what caused it")
+  (check-false (stateless-reset-datagram crypto reset-key (make-bytes 8 9) 21)))
+
+;; client TLS that also hands the test its 1-RTT write secret, to forge client packets
+(define (capturing-tls tls box)
+  (quic-tls (quic-tls-role tls)
+            (make-keyword-procedure
+             (lambda (kws kw-args)
+               (define ss (keyword-apply (quic-tls-new-session tls) kws kw-args '()))
+               (tls-session (tls-session-start ss) (tls-session-input ss)
+                            (lambda ()
+                              (define e ((tls-session-next-event ss)))
+                              (when (and e (eq? (tls-event-kind e) 'write-secret) (eq? (tls-event-level e) '1rtt))
+                                (set-box! box (packet-keys-from-secret crypto (suite-by-id (tls-event-suite e)) (tls-event-data e))))
+                              e)
+                            (tls-session-set-session-data ss) (tls-session-info ss) (tls-session-close ss))))))
+
+;; a 1-RTT packet from the client to `dcid`, protected with the client's first 1-RTT keys
+(define (forged-1rtt keys dcid frames #:pn [pn 100000])
+  (define-values (h off) (build-short-header dcid pn 4))
+  (protect-packet crypto keys h off pn (bytes-append (frames->bytes frames) (make-bytes 30 0))))
+
+(define (established-with-keys seed)
+  (random-seed seed)
+  (define secret (box #f))
+  (define s (make-sim #:client-tls (capturing-tls (client-tls) secret)))
+  (run! s #:done? established?)
+  (run! s #:until (+ (sim-now s) 200))
+  (values s (unbox secret)))
+
+(test-case "the peer's connection ID frames that break the rules (RFC 9000 19.15, 19.16)"
+  (define-values (s keys) (established-with-keys 30))
+  (define srv (sim-server s))
+  (conn-receive! srv (forged-1rtt keys (conn-local-cid srv)
+                                  (for/list ([i 4]) (new-connection-id (+ 10 i) 0 (make-bytes 8 (+ 100 i)) (make-bytes 16 i))))
+                 (sim-now s))
+  (check-equal? (conn-error srv) (list 'transport CONNECTION_ID_LIMIT_ERROR (caddr (conn-error srv))) "more than active_connection_id_limit")
+  (define-values (s2 keys2) (established-with-keys 31))
+  (define srv2 (sim-server s2))
+  (conn-receive! srv2 (forged-1rtt keys2 (conn-local-cid srv2) (list (retire-connection-id 0))) (sim-now s2))
+  (check-equal? (cadr (conn-error srv2)) PROTOCOL_VIOLATION "retires the connection ID the packet was sent to")
+  (define-values (s3 keys3) (established-with-keys 32))
+  (define srv3 (sim-server s3))
+  (conn-receive! srv3 (forged-1rtt keys3 (conn-local-cid srv3) (list (ping))) (sim-now s3))
+  (check-equal? (conn-state srv3) 'established "a forged PING is just a PING"))
+
+(test-case "key update: a late packet of the old phase opens; the next update waits for an ACK of the new phase"
+  (random-seed 33)
+  (define s (make-sim))
+  (run! s #:done? established?)
+  (echo-test s #:streams 1 #:size 1000)
+  (define c (sim-client s))
+  (define srv (sim-server s))
+  (define t (sim-now s))
+  (define (packet! text)
+    (define id (conn-open-stream! c))
+    (conn-write! c id text)
+    (define-values (p x y) (conn-next-datagram! c t))
+    (values id p))
+  (define-values (a1 pa1) (packet! #"old phase 1"))
+  (define-values (a2 pa2) (packet! #"old phase 2"))
+  (conn-update-keys! c)
+  ;; an ACK that covers only a packet of the old phase
+  (conn-receive! srv pa1 (+ t 20))
+  (define-values (ack x y) (conn-next-datagram! srv (+ t 50)))
+  (conn-receive! c ack (+ t 70))
+  (check-exn exn:fail:contract? (lambda () (conn-update-keys! c)) "no packet of the new phase acknowledged yet")
+  ;; a packet of the new phase, then a late one of the old phase
+  (define-values (b pb) (packet! #"new phase"))
+  (conn-receive! srv pb (+ t 80))
+  (conn-receive! srv pa2 (+ t 81))
+  (for ([id (list a1 a2 b)] [want (list #"old phase 1" #"old phase 2" #"new phase")])
+    (define-values (got st) (conn-read! srv id 100))
+    (check-equal? got want))
+  (check-equal? (conn-key-phase srv) 1 "the server answered the update"))

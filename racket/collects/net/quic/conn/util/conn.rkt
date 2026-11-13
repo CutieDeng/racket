@@ -10,8 +10,10 @@
 ;; averages do not grow into exact rationals with huge denominators); randomness, cryptography and
 ;; TLS come in through the quic-crypto and quic-tls interfaces. One conn per connection, changed in place.
 ;;
-;; Events: (list 'handshake-complete), (list 'closed code reason who) with who 'local, 'peer or
-;; 'idle, (list 'new-token token), and the stream events of stream/util/streams.rkt.
+;; Events: (list 'handshake-complete), (list 'closed code reason who) with who 'local, 'peer,
+;; 'idle or 'stateless-reset, (list 'new-token token), (list 'retry), (list 'cid-added cid) and
+;; (list 'cid-retired cid) (the connection IDs to route to this connection), and the stream events
+;; of stream/util/streams.rkt.
 
 (require racket/list
          "config.rkt"
@@ -55,7 +57,11 @@
          conn-send-buffered
          conn-tls-info
          conn-recovery
-         conn-streams)
+         conn-streams
+         conn-routing-cids
+         conn-update-keys!
+         conn-retire-all-cids!
+         conn-key-phase)
 
 ;; ---- state
 
@@ -86,7 +92,16 @@
               close-frame close-deadline close-pending? error
               events
               app-pending               ; frames for the next 1-RTT packets
-              peer-address)
+              peer-address
+              initial-dcid              ; DCID of the client's Initial packets (their keys)
+              local-cids next-local-seq ; (vector seq cid reset-token) issued to the peer, active
+              peer-cids peer-cid-seq retire-prior-to   ; (vector seq cid reset-token-or-#f) from the peer
+              key-phase read-phase      ; 1-RTT key phase bits we send and accept (RFC 9001 §6)
+              next-read-keys prev-read-keys prev-read-deadline
+              phase-first-sent-pn update-allowed? phase-first-recv-pn
+              protected-count auth-failures
+              new-token                 ; server: NEW_TOKEN to send once the handshake completes
+              local-retire-prior-to)    ; issued connection IDs below this sequence number are going
   #:mutable)
 
 (define (rand c n) ((quic-crypto-random-bytes (conn-crypto c)) n))
@@ -106,7 +121,7 @@
 
 ;; ---- creation
 
-(define (new-conn role config crypto local-cid peer-cid odcid first-peer-scid addr reset-key)
+(define (new-conn role config crypto local-cid peer-cid odcid first-peer-scid addr reset-key initial-dcid)
   (define tp (quic-config-params config))
   (conn role config crypto #f
         'handshake #f #f
@@ -119,7 +134,14 @@
         #f #f
         0 0 (eq? role 'client)
         #f #f #f #f
-        '() '() addr))
+        '() '() addr
+        initial-dcid
+        (list (vector 0 local-cid (and (eq? role 'server) reset-key (stateless-reset-token crypto reset-key local-cid)))) 1
+        (list (vector 0 peer-cid #f)) 0 0
+        0 0 #f #f #f
+        0 #f 0
+        0 0
+        #f 0))
 
 (define (install-initial-keys! c dcid)
   (define-values (ck sk) (initial-keys (conn-crypto c) dcid))
@@ -151,7 +173,7 @@
   (define now (fl now0))
   (define r (quic-crypto-random-bytes crypto))
   (define dcid (r 8))   ; RFC 9000 §7.2: at least 8 bytes
-  (define c (new-conn 'client config crypto (r (quic-config-cid-length config)) dcid dcid #f address #f))
+  (define c (new-conn 'client config crypto (r (quic-config-cid-length config)) dcid dcid #f address #f dcid))
   (set-conn-token! c token)
   (install-initial-keys! c dcid)
   (start-tls! c tls server-name now)
@@ -160,14 +182,20 @@
 
 ;; A server connection for a client's first Initial packet, whose fields the endpoint read with
 ;; initial-packet-info; then the endpoint passes the datagram to conn-receive!. reset-key: the
-;; endpoint's static key for stateless reset tokens.
+;; endpoint's static key for stateless reset tokens. After a Retry (conn/util/stateless.rkt):
+;; original-dcid from the token, retry-scid the DCID of this Initial. validated?: the client's token
+;; proved its address. new-token: a token to send in NEW_TOKEN once the handshake completes.
 (define (make-server-conn #:config [config default-quic-config] #:crypto crypto #:tls tls
                           #:original-dcid odcid #:client-scid client-scid #:address address #:now now0
-                          #:reset-key [reset-key #f])
+                          #:reset-key [reset-key #f] #:retry-scid [rscid #f] #:validated? [validated? #f]
+                          #:new-token [new-token #f])
   (define now (fl now0))
   (define c (new-conn 'server config crypto ((quic-crypto-random-bytes crypto) (quic-config-cid-length config))
-                      client-scid odcid client-scid address reset-key))
-  (install-initial-keys! c odcid)
+                      client-scid odcid client-scid address reset-key (or rscid odcid)))
+  (set-conn-retry-scid! c rscid)
+  (set-conn-address-validated?! c (or validated? (and rscid #t)))
+  (set-conn-new-token! c new-token)
+  (install-initial-keys! c (or rscid odcid))
   (start-tls! c tls #f now)
   (reset-idle! c now)
   c)
@@ -220,6 +248,9 @@
     (unless (equal? (transport-params-retry-scid tp) (conn-retry-scid c))
       (tp-error "retry_source_connection_id does not match")))
   (set-conn-peer-params! c tp)
+  (when (client? c)
+    (for ([e (in-list (conn-peer-cids c))] #:when (= 0 (vector-ref e 0)))
+      (vector-set! e 2 (transport-params-stateless-reset-token tp))))
   (streams-set-peer-params! (conn-streams c) tp)
   (set-peer-max-ack-delay! (conn-recovery c) (transport-params-max-ack-delay tp))
   (reset-idle! c now))
@@ -228,6 +259,8 @@
   (set-conn-complete?! c #t)
   (when (eq? (conn-state c) 'handshake) (set-conn-state! c 'established))
   (push-event! c (list 'handshake-complete))
+  (issue-cids! c)
+  (when (conn-new-token c) (queue-app-frame! c (new-token (conn-new-token c))))
   (unless (client? c)
     ;; RFC 9001 §4.1.2: the server's handshake is confirmed when it completes
     (confirm! c now)
@@ -274,15 +307,25 @@
     [(closing) (set-conn-close-pending?! c #t)]
     [else
      (set-conn-bytes-received! c (+ (conn-bytes-received c) (bytes-length bs)))
-     (with-handlers ([exn:fail:quic? (lambda (e) (local-error! c e now))])
-       (let loop ([start 0] [dcid #f])
-         (when (and (< start (bytes-length bs)) (memq (conn-state c) '(handshake established)))
-           (define-values (h next)
-             (with-handlers ([exn:fail:quic? (lambda (e) (values #f (bytes-length bs)))])   ; malformed: drop the rest
-               (parse-packet bs start (bytes-length bs) #:short-dcid-length (bytes-length (conn-local-cid c)))))
-           (when h
-             (define d (receive-packet! c bs start next h dcid now ecn))
-             (loop next (or dcid d))))))
+     (define processed?
+       (with-handlers ([exn:fail:quic? (lambda (e) (local-error! c e now) #t)])
+         (let loop ([start 0] [dcid #f])
+           (cond
+             [(and (< start (bytes-length bs)) (memq (conn-state c) '(handshake established)))
+              (define-values (h next)
+                (with-handlers ([exn:fail:quic? (lambda (e) (values #f (bytes-length bs)))])   ; malformed: drop the rest
+                  (parse-packet bs start (bytes-length bs) #:short-dcid-length (bytes-length (conn-local-cid c)))))
+              (if h
+                  (let ([d (receive-packet! c bs start next h dcid now ecn)])
+                    (loop next (or dcid d)))
+                  dcid)]
+             [else dcid]))))
+     (when (and (not processed?) (stateless-reset? c bs))
+       ;; RFC 9000 §10.3.1: the peer lost the connection; drain without sending
+       (set-conn-state! c 'draining)
+       (set-conn-close-deadline! c (closing-period c now))
+       (set-conn-error! c (list 'stateless-reset))
+       (push-event! c (list 'closed #f "stateless reset" 'stateless-reset)))
      (set-amplification-limited! (conn-recovery c) (amplification-limited? c) now)]))
 
 ;; Returns the packet's DCID when it was processed (later packets of the datagram must carry the
@@ -290,7 +333,8 @@
 (define (receive-packet! c bs start end h first-dcid now ecn)
   (cond
     [(version-negotiation? h) (on-version-negotiation! c h now) #f]
-    [(or (retry? h) (unsupported-version? h)) #f]
+    [(retry? h) (on-retry! c bs h now) #f]
+    [(unsupported-version? h) #f]
     [else
      (define long? (long-header? h))
      (define dcid (if long? (long-header-dcid h) (short-header-dcid h)))
@@ -312,23 +356,183 @@
           [(not first) #f]
           [else
            (define pn (decode-packet-number (or (pspace-largest-recv sp) -1) truncated (* 8 pn-len)))
-           (define payload (open-payload crypto keys bs start pn-offset end first pn-len pn))
+           (define-values (open-keys new-phase?)
+             (if (eq? type '1rtt) (keys-for-phase c first pn now) (values keys #f)))
+           (define payload (open-payload crypto open-keys bs start pn-offset end first pn-len pn))
            (cond
-             [(not payload) #f]
+             [(not payload)
+              (when (eq? type '1rtt) (count-auth-failure! c open-keys))
+              #f]
              [else
+              (when new-phase? (rotate-read-keys! c pn now))
               (when (and long? (client? c) (eq? type 'initial) (not (conn-first-peer-scid c)))
                 ;; §7.2: the client continues with the server's connection ID
                 (set-conn-first-peer-scid! c (long-header-scid h))
-                (set-conn-peer-cid! c (long-header-scid h)))
-              (process-packet! c sp type first pn payload now ecn)
+                (set-peer-cid0! c (long-header-scid h)))
+              (process-packet! c sp type first pn payload now ecn dcid)
               dcid])])])]))
 
-(define (dcid-ours? c dcid type)
-  (or (equal? dcid (conn-local-cid c))
-      ;; the client's Initial and 0-RTT packets carry the DCID it chose until it hears from us
-      (and (not (client? c)) (memq type '(initial 0rtt)) (equal? dcid (conn-original-dcid c)))))
+;; ---- 1-RTT key phases (RFC 9001 §6)
 
-(define (process-packet! c sp type first pn payload now ecn)
+;; the keys for a 1-RTT packet by its Key Phase bit; new-phase?: they are the next generation
+(define (keys-for-phase c first pn now)
+  (define app (conn-app c))
+  (when (and (conn-prev-read-keys c) (> now (conn-prev-read-deadline c))) (set-conn-prev-read-keys! c #f))
+  (define phase (if (bitwise-bit-set? first 2) 1 0))
+  (cond
+    [(= phase (conn-read-phase c)) (values (pspace-read-keys app) #f)]
+    [(and (conn-prev-read-keys c) (< pn (conn-phase-first-recv-pn c))) (values (conn-prev-read-keys c) #f)]
+    [else
+     (unless (conn-next-read-keys c)
+       (set-conn-next-read-keys! c (next-generation-keys (conn-crypto c) (pspace-read-keys app))))
+     (values (conn-next-read-keys c) #t)]))
+
+;; a packet opened with the next keys: they become current; the old ones stay for 3 PTO for late
+;; packets (§6.5); an update the peer started is answered with ours (§6.2)
+(define (rotate-read-keys! c pn now)
+  (define app (conn-app c))
+  (set-conn-prev-read-keys! c (pspace-read-keys app))
+  (set-conn-prev-read-deadline! c (+ now (* 3 (pto-duration (conn-recovery c)))))
+  (set-pspace-read-keys! app (conn-next-read-keys c))
+  (set-conn-next-read-keys! c #f)
+  (set-conn-read-phase! c (- 1 (conn-read-phase c)))
+  (set-conn-phase-first-recv-pn! c pn)
+  (unless (= (conn-key-phase c) (conn-read-phase c)) (update-write-keys! c)))
+
+(define (update-write-keys! c)
+  (define app (conn-app c))
+  (set-pspace-write-keys! app (next-generation-keys (conn-crypto c) (pspace-write-keys app)))
+  (set-conn-key-phase! c (- 1 (conn-key-phase c)))
+  (set-conn-phase-first-sent-pn! c (pspace-next-pn app))
+  (set-conn-update-allowed?! c #f)
+  (set-conn-protected-count! c 0))
+
+;; Starts a key update. Allowed once the handshake is confirmed and a packet sent with the current
+;; keys has been acknowledged (§6.1).
+(define (conn-update-keys! c)
+  (unless (and (conn-confirmed? c) (conn-update-allowed? c) (pspace-write-keys (conn-app c)))
+    (raise-arguments-error 'conn-update-keys! "not allowed now: handshake not confirmed, or the last update not acknowledged"))
+  (update-write-keys! c))
+
+;; §6.6: packets that fail authentication, counted against the integrity limit
+(define (count-auth-failure! c keys)
+  (set-conn-auth-failures! c (add1 (conn-auth-failures c)))
+  (when (and keys (>= (conn-auth-failures c) (cipher-suite-integrity-limit (packet-keys-suite keys))))
+    (raise-quic-error AEAD_LIMIT_REACHED #f "~a packets failed authentication" (conn-auth-failures c))))
+
+;; ---- connection IDs (RFC 9000 §5.1)
+
+(define LOCAL-CID-CAP 4)   ; connection IDs issued at a time, at most the peer's limit
+
+(define (set-peer-cid0! c cid)
+  (set-conn-peer-cid! c cid)
+  (for ([e (in-list (conn-peer-cids c))] #:when (= 0 (vector-ref e 0))) (vector-set! e 1 cid)))
+
+(define (reset-token-for c cid)
+  (if (conn-reset-key c) (stateless-reset-token (conn-crypto c) (conn-reset-key c) cid) (rand c 16)))
+
+;; the connection IDs an endpoint routes to this connection
+(define (conn-routing-cids c)
+  (append (map (lambda (e) (vector-ref e 1)) (conn-local-cids c))
+          (if (and (not (client? c)) (not (conn-confirmed? c))) (list (conn-initial-dcid c)) '())))
+
+(define (issue-cids! c)
+  (when (and (conn-complete? c) (conn-peer-params c))
+    (define want (min LOCAL-CID-CAP (transport-params-active-connection-id-limit (conn-peer-params c))))
+    (define rpt (conn-local-retire-prior-to c))
+    (let loop ()
+      (when (< (for/sum ([e (in-list (conn-local-cids c))]) (if (>= (vector-ref e 0) rpt) 1 0)) want)
+        (define cid (rand c (quic-config-cid-length (conn-config c))))
+        (define seq (conn-next-local-seq c))
+        (define tok (reset-token-for c cid))
+        (set-conn-next-local-seq! c (add1 seq))
+        (set-conn-local-cids! c (append (conn-local-cids c) (list (vector seq cid tok))))
+        (queue-app-frame! c (new-connection-id seq rpt cid tok))
+        (push-event! c (list 'cid-added cid))
+        (loop)))))
+
+;; Asks the peer to stop using every connection ID issued so far (new ones go out with Retire Prior
+;; To past them, §5.1.2); they leave as the peer retires them.
+(define (conn-retire-all-cids! c)
+  (unless (conn-complete? c) (raise-arguments-error 'conn-retire-all-cids! "handshake not complete"))
+  (set-conn-local-retire-prior-to! c (conn-next-local-seq c))
+  (issue-cids! c))
+
+(define (cid-error fmt . args) (apply raise-quic-error PROTOCOL_VIOLATION #x18 fmt args))
+
+(define (on-new-cid! c f)
+  (when (zero? (bytes-length (conn-peer-cid c)))
+    (cid-error "NEW_CONNECTION_ID from a peer that uses zero-length connection IDs"))
+  (define seq (new-connection-id-seq f))
+  (define cid (new-connection-id-cid f))
+  (define tok (new-connection-id-reset-token f))
+  (define same-seq (findf (lambda (e) (= (vector-ref e 0) seq)) (conn-peer-cids c)))
+  (define same-cid (findf (lambda (e) (equal? (vector-ref e 1) cid)) (conn-peer-cids c)))
+  (cond
+    [same-seq
+     (unless (and (equal? (vector-ref same-seq 1) cid) (equal? (vector-ref same-seq 2) tok))
+       (cid-error "sequence number ~a sent again with another connection ID" seq))]
+    [same-cid (cid-error "a connection ID sent again with sequence number ~a" seq)]
+    [(< seq (conn-retire-prior-to c)) (queue-app-frame! c (retire-connection-id seq))]
+    [else (set-conn-peer-cids! c (append (conn-peer-cids c) (list (vector seq cid tok))))])
+  (define rpt (new-connection-id-retire-prior-to f))
+  (when (> rpt (conn-retire-prior-to c))
+    (set-conn-retire-prior-to! c rpt)
+    (define-values (gone keep) (partition (lambda (e) (< (vector-ref e 0) rpt)) (conn-peer-cids c)))
+    (set-conn-peer-cids! c keep)
+    (for ([e (in-list gone)]) (queue-app-frame! c (retire-connection-id (vector-ref e 0))))
+    (when (and (< (conn-peer-cid-seq c) rpt) (pair? keep))
+      (define e (argmin (lambda (e) (vector-ref e 0)) keep))
+      (set-conn-peer-cid! c (vector-ref e 1))
+      (set-conn-peer-cid-seq! c (vector-ref e 0))))
+  (define limit (transport-params-active-connection-id-limit (quic-config-params (conn-config c))))
+  (when (> (length (conn-peer-cids c)) limit)
+    (raise-quic-error CONNECTION_ID_LIMIT_ERROR #x18 "~a connection IDs from the peer, limit ~a" (length (conn-peer-cids c)) limit)))
+
+;; dcid: the Destination Connection ID of the packet that carried the frame
+(define (on-retire-cid! c f dcid)
+  (define seq (retire-connection-id-seq f))
+  (when (>= seq (conn-next-local-seq c))
+    (cid-error "RETIRE_CONNECTION_ID for sequence number ~a, never issued" seq))
+  (define e (findf (lambda (e) (= (vector-ref e 0) seq)) (conn-local-cids c)))
+  (when e
+    (when (equal? (vector-ref e 1) dcid)
+      (raise-quic-error PROTOCOL_VIOLATION #x19 "RETIRE_CONNECTION_ID for the connection ID it was sent to"))
+    (set-conn-local-cids! c (remq e (conn-local-cids c)))
+    (push-event! c (list 'cid-retired (vector-ref e 1)))
+    (issue-cids! c)))
+
+;; RFC 9000 §10.3.1: a datagram that is not a packet of ours and ends with a token the peer issued
+(define (stateless-reset? c bs)
+  (and (>= (bytes-length bs) 21)
+       (let ([tail (subbytes bs (- (bytes-length bs) 16))])
+         (for/fold ([hit? #f]) ([e (in-list (conn-peer-cids c))])
+           (define tok (vector-ref e 2))
+           (or (and tok (bytes=?/constant-time tok tail)) hit?)))))
+
+;; ---- Retry (RFC 9000 §17.2.5.2): the client starts again with the server's connection ID and token
+(define (on-retry! c bs h now)
+  (when (and (client? c) (not (conn-first-peer-scid c)) (not (conn-retry-scid c))
+             (positive? (bytes-length (retry-token h)))
+             (equal? (retry-dcid h) (conn-local-cid c))
+             (retry-integrity-ok? (conn-crypto c) (conn-original-dcid c) bs h))
+    (define scid (retry-scid h))
+    (set-conn-retry-scid! c scid)
+    (set-peer-cid0! c scid)
+    (set-conn-token! c (retry-token h))
+    (set-conn-initial-dcid! c scid)
+    (install-initial-keys! c scid)
+    (send-buffer-requeue-unacked! (pspace-crypto-out (conn-initial c)))
+    (recovery-discard-space! (conn-recovery c) 'initial now)
+    (for ([p (in-list (discard-0rtt! (conn-recovery c) now))]) (packet-lost! c p))
+    (push-event! c (list 'retry))))
+
+(define (dcid-ours? c dcid type)
+  (or (for/or ([e (in-list (conn-local-cids c))]) (equal? dcid (vector-ref e 1)))
+      ;; the client's Initial and 0-RTT packets carry the DCID it chose until it hears from us
+      (and (not (client? c)) (memq type '(initial 0rtt)) (equal? dcid (conn-initial-dcid c)))))
+
+(define (process-packet! c sp type first pn payload now ecn dcid)
   (unless (zero? (bitwise-and first (if (eq? type '1rtt) #x18 #x0c)))
     (raise-quic-error PROTOCOL_VIOLATION #f "reserved bits set"))
   (unless (ranges-contains? (pspace-received sp) pn)
@@ -337,7 +541,7 @@
       (unless (frame-allowed-in? f type)
         (raise-quic-error PROTOCOL_VIOLATION (frame-type-of f) "frame type 0x~x not allowed in ~a packets" (frame-type-of f) type)))
     (for ([f (in-list frames)] #:when (memq (conn-state c) '(handshake established)))
-      (handle-frame! c sp type f now))
+      (handle-frame! c sp type f now dcid))
     (record-received! c sp pn (ormap ack-eliciting? frames) now ecn)
     (set-conn-eliciting-since-recv?! c #f)
     (reset-idle! c now)
@@ -384,7 +588,7 @@
 
 ;; ---- frames
 
-(define (handle-frame! c sp type f now)
+(define (handle-frame! c sp type f now dcid)
   (cond
     [(or (padding? f) (ping? f)) (void)]
     [(ack? f) (on-ack! c sp f now)]
@@ -397,7 +601,9 @@
      (confirm! c now)]
     [(connection-close? f) (enter-draining! c f now)]
     [(path-challenge? f) (queue-app-frame! c (path-response (path-challenge-data f)))]
-    [(or (path-response? f) (new-connection-id? f) (retire-connection-id? f)) (void)]
+    [(new-connection-id? f) (on-new-cid! c f)]
+    [(retire-connection-id? f) (on-retire-cid! c f dcid)]
+    [(path-response? f) (void)]
     [else (streams-handle-frame! (conn-streams c) f)]))
 
 (define (on-ack! c sp f now)
@@ -409,6 +615,8 @@
   (define largest (cdr (car (ack-ranges f))))
   (when (or (not (pspace-largest-acked sp)) (> largest (pspace-largest-acked sp)))
     (set-pspace-largest-acked! sp largest))
+  (when (and (eq? (pspace-name sp) 'app) (>= largest (conn-phase-first-sent-pn c)))
+    (set-conn-update-allowed?! c #t))
   (for ([p (in-list acked)]) (packet-acked! c p))
   (for ([p (in-list lost)]) (packet-lost! c p)))
 
@@ -429,7 +637,10 @@
       [(crypto-frame? f)
        (unless (pspace-discarded? sp)
          (send-buffer-on-lost! (pspace-crypto-out sp) (crypto-frame-offset f) (bytes-length (crypto-frame-data f)) #f))]
-      [(or (handshake-done? f) (new-token? f)) (queue-app-frame! c f)]
+      [(or (handshake-done? f) (new-token? f) (retire-connection-id? f)) (queue-app-frame! c f)]
+      [(new-connection-id? f)
+       (when (for/or ([e (in-list (conn-local-cids c))]) (= (vector-ref e 0) (new-connection-id-seq f)))
+         (queue-app-frame! c f))]
       [(or (ack? f) (padding? f) (ping? f) (connection-close? f) (path-challenge? f) (path-response? f)) (void)]
       [else (streams-on-frame-lost! (conn-streams c) f)])))
 
@@ -632,10 +843,11 @@
     (define payload (frames->bytes frames))
     (define-values (header pn-offset)
       (if (eq? type '1rtt)
-          (build-short-header (conn-peer-cid c) pn pn-len)
+          (build-short-header (conn-peer-cid c) pn pn-len #:key-phase (conn-key-phase c))
           (build-long-header type (conn-peer-cid c) (conn-local-cid c) pn pn-len (+ (bytes-length payload) TAG)
                              #:token (if (eq? type 'initial) (conn-token c) #""))))
     (define pkt (protect-packet (conn-crypto c) keys header pn-offset pn payload))
+    (when (eq? type '1rtt) (count-protected! c keys now))
     (write-bytes pkt out)
     (define eliciting? (ormap ack-eliciting? frames))
     (on-packet-sent! (conn-recovery c) (pspace-name sp) pn now (bytes-length pkt)
@@ -660,6 +872,17 @@
   (when (and (client? c) (for/or ([p (in-list packets)]) (eq? (cadr p) 'handshake)))
     (discard-space! c 'initial now))
   bs)
+
+;; RFC 9001 §6.6: before the confidentiality limit, update the keys; when that is not possible,
+;; the connection stops
+(define (count-protected! c keys now)
+  (set-conn-protected-count! c (add1 (conn-protected-count c)))
+  (define limit (cipher-suite-confidentiality-limit (packet-keys-suite keys)))
+  (cond
+    [(and (>= (conn-protected-count c) (- limit (quotient limit 16))) (conn-confirmed? c) (conn-update-allowed? c))
+     (update-write-keys! c)]
+    [(>= (conn-protected-count c) limit)
+     (local-error! c (exn:fail:quic "confidentiality limit reached" (current-continuation-marks) AEAD_LIMIT_REACHED #f) now)]))
 
 ;; CONNECTION_CLOSE in every space the peer may be able to read (RFC 9000 §10.2.3)
 (define (close-datagram c now)
@@ -687,7 +910,7 @@
        (define payload (frames->bytes frames))
        (define-values (header pn-offset)
          (if (eq? type '1rtt)
-             (build-short-header (conn-peer-cid c) pn pn-len)
+             (build-short-header (conn-peer-cid c) pn pn-len #:key-phase (conn-key-phase c))
              (build-long-header type (conn-peer-cid c) (conn-local-cid c) pn pn-len (+ (bytes-length payload) TAG)
                                 #:token (if (eq? type 'initial) (conn-token c) #""))))
        (write-bytes (protect-packet (conn-crypto c) keys header pn-offset pn payload) out))
