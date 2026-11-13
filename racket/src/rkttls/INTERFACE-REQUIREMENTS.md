@@ -449,6 +449,18 @@ int rktcrypto_quic_hp_mask(int aead_alg, const uint8_t *hp_key, size_t key_len,
 
 **验收**：RFC 9001 Appendix A 的测试向量逐字节一致——A.1 Initial 密钥派生、A.2 客户端 Initial 的包保护与 header protection、A.5 ChaCha20 短包头。
 
+**状态（2026-11-13）**：已实现，接口同草案，参数类型按 rktcrypto.h 的惯例改为 `const unsigned char *` 与 `intptr_t`（公开头文件不用数组参数）：
+
+```c
+int rktcrypto_quic_hp_mask(int aead_alg, const unsigned char *hp_key, intptr_t key_len,
+                           const unsigned char *sample, unsigned char *mask);   /* sample 16 字节，mask 5 字节 */
+```
+
+- AES-128-GCM、AES-256-GCM、AES-128-CCM：对 sample 做一次 AES 分组加密（`rktcrypto_aes_expand_key` + `rktcrypto_aes_enc_block`，arm64、x86 与可移植实现都有），取前 5 字节；ChaCha20-Poly1305：counter 为 sample[0..3]（小端），nonce 为 sample[4..15]，取 `rktcrypto_chacha20_block` 输出的前 5 字节。key_len 不是该 AEAD 的密钥长度、或为其他算法时返回 0。轮密钥与密钥流块用后清零。
+- 实现放在 `rktcrypto_aead.c`：它已经同时包含 rktcrypto.h 与内部的 rktcrypto_cipher.h；放进 rktcrypto_tls13.c 需要加包含 rktcrypto_cipher.h，gcc 15 会因两个头文件对同一批函数一个写数组参数、一个写指针参数而多报 5 条 `-Warray-parameter`。
+- `rktcrypto.inc`、`rktcrypto.def` 各加 1 条（parse.rkt 重新生成）；Racket 侧绑定 `quic-hp-mask`（collects/openssl/private/rktcrypto-ffi.rkt），供 QUIC 传输层使用。
+- 验收：`src/crypto/tests/test-quic-rfc9001.rkt`，29 项检查全部通过。向量用脚本从 RFC 原文提取。覆盖 A.1 全部密钥；A.2 与 A.3 的 sample、mask、受保护的包头与完整的受保护包（1200 字节与 135 字节）；A.4 Retry 完整性标签（RFC 9001 §5.8 的固定密钥与 nonce）；A.5 的 key、iv、hp、ku、nonce、mask 与 21 字节的完整包；以及错误密钥长度、非 QUIC 套件被拒绝。
+
 ### R12 平台与构建（ROADMAP Phase 0）
 
 - **Linux**：`send` 改用 `MSG_NOSIGNAL`（#6）。
