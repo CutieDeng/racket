@@ -16,6 +16,7 @@
          send-buffer-next!
          send-buffer-on-acked!
          send-buffer-on-lost!
+         send-buffer-requeue-unacked!
          send-buffer-written
          send-buffer-next-offset
          send-buffer-buffered
@@ -117,6 +118,11 @@
   (define lo (max offset (send-buffer-base b)))
   (for ([g (in-list (ranges-gaps (send-buffer-acked b) lo (+ offset len)))])
     (set-send-buffer-retransmit! b (ranges-add (send-buffer-retransmit b) (car g) (cdr g)))))
+
+;; everything sent and not acknowledged goes again (a probe timeout of a CRYPTO stream, RFC 9002 6.2.4)
+(define (send-buffer-requeue-unacked! b)
+  (send-buffer-on-lost! b (send-buffer-base b) (- (send-buffer-next b) (send-buffer-base b))
+                        (memq (send-buffer-fin b) '(sent))))
 
 (define (send-buffer-next-offset b) (send-buffer-next b))
 ;; bytes held: written and not acknowledged

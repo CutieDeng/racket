@@ -90,7 +90,7 @@
 | Q2 | `crypto`、`tls` 的接口与组件；包保护 util | RFC 9001 附录 A 经 util（2026-11-13 完成：`crypto-test.rkt` 12 项、`tls-test.rkt` 5 项；9 个注入错误全部测出） |
 | Q3 | `recovery` | 场景测试（2026-11-13 完成：`recovery-test.rkt` 14 项；17 个注入错误全部测出） |
 | Q4 | `stream` | 场景与随机测试（2026-11-13 完成：`stream-test.rkt` 9 项；20 个注入错误全部测出） |
-| Q5 | `conn`：先握手、流、关闭，再密钥更新、CID、Retry、版本协商、无状态重置、路径验证与迁移、0-RTT、ECN、PLPMTUD | 引擎对引擎测试 |
+| Q5 | `conn`：先握手、流、关闭，再密钥更新、CID、Retry、版本协商、无状态重置、路径验证与迁移、0-RTT、ECN、PLPMTUD | 引擎对引擎测试（Q5a 握手、流、关闭 2026-11-13 完成：`conn-test.rkt` 12 项；10 个注入错误全部测出） |
 | Q6 | `udp`、`endpoint`、端口 API | 回环测试 |
 | Q7 | 互通 | OpenSSL QUIC、公网服务器 |
 | Q8 | `structure-test`、文档、Linux（lan-11）验证 | 全部测试；之后合入 |

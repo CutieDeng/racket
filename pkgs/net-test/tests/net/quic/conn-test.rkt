@@ -1,0 +1,347 @@
+#lang racket/base
+;; net/quic conn (conn/util/conn.rkt): a client and a server connection engine passing datagrams
+;; through a simulated network (one-way delay, loss, reordering, duplication; fixed seed) on a
+;; simulated clock. TLS is rkttls and cryptography rktcrypto (the components), with the test
+;; certificates of tls-test.rkt.
+
+(require rackunit
+         racket/list
+         racket/runtime-path
+         openssl/rkttls
+         net/quic/wire/util/error
+         net/quic/wire/util/transport-params
+         net/quic/wire/util/packet
+         net/quic/wire/util/frame
+         net/quic/crypto/util/protection
+         net/quic/crypto/component/rktcrypto
+         net/quic/tls/util/interface
+         net/quic/tls/component/rkttls
+         net/quic/recovery/util/recovery
+         net/quic/conn/util/config
+         net/quic/conn/util/conn)
+
+(define-runtime-path certs "certs")
+(define (cert f) (build-path certs f))
+
+(define crypto (make-rktcrypto-quic-crypto))
+(define server-tls (make-rkttls-quic-tls (rkttls-server-context (cert "server.crt") (cert "server.key") #:alpn '("h3"))))
+(define (client-tls) (make-rkttls-quic-tls (rkttls-client-context #:trust (list (cert "ca.crt")) #:alpn '("h3"))))
+
+;; ---- the simulated network
+
+(struct sim ([now #:mutable] client [server #:mutable]
+             [queue #:mutable]               ; (list deliver-at to bytes ecn), to: 'client or 'server
+             delay loss dup reorder
+             server-config server-tls
+             [c->s #:mutable] [s->c #:mutable]          ; bytes sent each way
+             [drop-c->s? #:mutable] [drop-s->c? #:mutable]
+             [client-events #:mutable] [server-events #:mutable]
+             [server-at #:mutable] [odcid #:mutable] [cscid #:mutable]))   ; when and from what the server was made
+
+(define (make-sim #:client-config [cc default-quic-config] #:server-config [sc default-quic-config]
+                  #:client-tls [ctls (client-tls)] #:server-tls [stls server-tls]
+                  #:delay [delay 20] #:loss [loss 0] #:dup [dup 0] #:reorder [reorder 0])
+  (define c (make-client-conn #:config cc #:crypto crypto #:tls ctls #:server-name "localhost"
+                              #:address 'server #:now 0))
+  (sim 0 c #f '() delay loss dup reorder sc stls 0 0 #f #f '() '() #f #f #f))
+
+(define (send-all! s who)
+  (define conn (if (eq? who 'client) (sim-client s) (sim-server s)))
+  (when conn
+    (let loop ()
+      (define-values (bs addr ecn) (conn-next-datagram! conn (sim-now s)))
+      (when bs
+        (if (eq? who 'client)
+            (set-sim-c->s! s (+ (sim-c->s s) (bytes-length bs)))
+            (set-sim-s->c! s (+ (sim-s->c s) (bytes-length bs))))
+        (define to (if (eq? who 'client) 'server 'client))
+        (unless (or (< (random) (sim-loss s))
+                    (if (eq? to 'server) (sim-drop-c->s? s) (sim-drop-s->c? s)))
+          (define (enqueue! extra)
+            (set-sim-queue! s (cons (list (+ (sim-now s) (sim-delay s) extra) to bs ecn) (sim-queue s))))
+          (enqueue! (if (< (random) (sim-reorder s)) (random (* 2 (sim-delay s))) 0))
+          (when (< (random) (sim-dup s)) (enqueue! (random (sim-delay s)))))
+        (loop)))))
+
+(define (deliver! s to bs ecn)
+  (define now (sim-now s))
+  (cond
+    [(eq? to 'client) (conn-receive! (sim-client s) bs now #:ecn ecn)]
+    [(sim-server s) (conn-receive! (sim-server s) bs now #:ecn ecn)]
+    [else
+     (define-values (dcid scid token) (initial-packet-info bs))
+     (when (and dcid (>= (bytes-length bs) 1200))
+       (define srv (make-server-conn #:config (sim-server-config s) #:crypto crypto #:tls (sim-server-tls s)
+                                     #:original-dcid dcid #:client-scid scid #:address 'client #:now now
+                                     #:reset-key (make-bytes 32 7)))
+       (set-sim-server! s srv)
+       (set-sim-server-at! s now)
+       (set-sim-odcid! s dcid)
+       (set-sim-cscid! s scid)
+       (conn-receive! srv bs now #:ecn ecn))]))
+
+(define (collect-events! s)
+  (set-sim-client-events! s (append (sim-client-events s) (conn-take-events! (sim-client s))))
+  (when (sim-server s)
+    (set-sim-server-events! s (append (sim-server-events s) (conn-take-events! (sim-server s))))))
+
+;; Runs until (done? s) or the clock passes `until`. app: called after every step to play the
+;; applications (read, write).
+(define (run! s #:until [until 60000] #:done? [done? (lambda (s) #f)] #:app [app void])
+  (define steps 0)
+  (let loop ()
+    (set! steps (add1 steps))
+    (when (> steps 100000)
+      (error 'run! "no progress: 100000 steps, clock at ~a; next timeouts: client ~a server ~a; loss timers ~a ~a"
+             (sim-now s) (conn-next-timeout (sim-client s) (sim-now s))
+             (and (sim-server s) (conn-next-timeout (sim-server s) (sim-now s)))
+             (loss-detection-timer (conn-recovery (sim-client s)))
+             (and (sim-server s) (loss-detection-timer (conn-recovery (sim-server s))))))
+    (send-all! s 'client)
+    (send-all! s 'server)
+    (collect-events! s)
+    (app s)
+    (send-all! s 'client)
+    (send-all! s 'server)
+    (unless (or (done? s) (> (sim-now s) until))
+      (define now (sim-now s))
+      (define times
+        (filter values
+                (list* (conn-next-timeout (sim-client s) now)
+                       (and (sim-server s) (conn-next-timeout (sim-server s) now))
+                       (map car (sim-queue s)))))
+      (unless (null? times)
+        (set-sim-now! s (max now (apply min times)))
+        (define due (sort (filter (lambda (d) (<= (car d) (sim-now s))) (sim-queue s)) < #:key car))
+        (set-sim-queue! s (filter (lambda (d) (> (car d) (sim-now s))) (sim-queue s)))
+        (for ([d (in-list due)]) (deliver! s (cadr d) (caddr d) (cadddr d)))
+        (for ([conn (list (sim-client s) (sim-server s))] #:when conn)
+          (define t (conn-next-timeout conn (sim-now s)))
+          (when (and t (<= t (sim-now s))) (conn-handle-timeout! conn (sim-now s))))
+        (loop)))))
+
+(define (established? s)
+  (and (sim-server s) (conn-handshake-confirmed? (sim-client s)) (conn-handshake-confirmed? (sim-server s))))
+
+(define (has-event? evs kind) (for/or ([e evs]) (eq? (car e) kind)))
+
+;; ---- tests
+
+(define (tls-alpn c) (tls-info-alpn (conn-tls-info c)))
+
+(test-case "handshake"
+  (random-seed 1)
+  (define s (make-sim))
+  (run! s #:done? established?)
+  (check-true (established? s))
+  (check-true (has-event? (sim-client-events s) 'handshake-complete))
+  (check-true (has-event? (sim-server-events s) 'handshake-complete))
+  (check-equal? (conn-state (sim-client s)) 'established)
+  (check-equal? (tls-alpn (sim-client s)) "h3")
+  ;; one round trip for the client to finish, plus the HANDSHAKE_DONE
+  (check-true (<= (sim-now s) 100) (format "confirmed at ~a ms" (sim-now s))))
+
+
+;; client sends `size` bytes on each of n streams; the server echoes each back
+(define (echo-test s #:streams [n 3] #:size [size 50000] #:until [until 120000])
+  (define sent (make-hasheqv))
+  (define got (make-hasheqv))
+  (define echoed (make-hasheqv))
+  (define opened 0)
+  (define (app s)
+    (define c (sim-client s))
+    (define srv (sim-server s))
+    (when (and (conn-handshake-complete? c) (< opened n))
+      (define id (conn-open-stream! c))
+      (when id
+        (set! opened (add1 opened))
+        (define data (apply bytes (for/list ([i size]) (random 256))))
+        (hash-set! sent id data)
+        (conn-write! c id data)
+        (conn-finish! c id)))
+    (when srv
+      (for ([ev (in-list (sim-server-events s))] #:when (memq (car ev) '(readable)))
+        (define id (cadr ev))
+        (let loop ()
+          (define-values (bs status) (conn-read! srv id 65536))
+          (hash-set! got id (bytes-append (hash-ref got id #"") bs))
+          (cond
+            [(eq? status 'fin)
+             (unless (hash-ref echoed id #f)
+               (hash-set! echoed id #t)
+               (conn-write! srv id (hash-ref got id))
+               (conn-finish! srv id))]
+            [(positive? (bytes-length bs)) (loop)])))
+      (set-sim-server-events! s (filter (lambda (e) (not (eq? (car e) 'readable))) (sim-server-events s))))
+    (for ([ev (in-list (sim-client-events s))] #:when (memq (car ev) '(readable)))
+      (define id (cadr ev))
+      (let loop ()
+        (define-values (bs status) (conn-read! c id 65536))
+        (hash-set! got (- -1 id) (bytes-append (hash-ref got (- -1 id) #"") bs))
+        (when (and (eq? status 'open) (positive? (bytes-length bs))) (loop))
+        (when (eq? status 'fin) (hash-set! echoed (- -1 id) #t))))
+    (set-sim-client-events! s (filter (lambda (e) (not (eq? (car e) 'readable))) (sim-client-events s))))
+  (run! s #:until until #:app app
+        #:done? (lambda (s) (and (= opened n) (for/and ([id (in-hash-keys sent)]) (hash-ref echoed (- -1 id) #f)))))
+  (for ([(id data) (in-hash sent)])
+    (check-equal? (hash-ref got id #f) data (format "server got stream ~a" id))
+    (check-equal? (hash-ref got (- -1 id) #f) data (format "client got stream ~a back" id))))
+
+(test-case "streams echoed, no loss"
+  (random-seed 2)
+  (define s (make-sim))
+  (echo-test s)
+  (check-true (< (sim-now s) 2000) (format "done at ~a ms" (sim-now s))))
+
+(test-case "streams echoed with 10% loss, reordering and duplicates"
+  (random-seed 3)
+  (define s (make-sim #:loss 0.1 #:reorder 0.2 #:dup 0.05))
+  (echo-test s #:streams 4 #:size 40000)
+  (check-true (established? s)))
+
+(test-case "the handshake recovers from lost first flights"
+  (random-seed 4)
+  (define s (make-sim))
+  ;; the client's first two datagrams are lost
+  (set-sim-drop-c->s?! s #t)
+  (run! s #:until 2000 #:done? (lambda (s) (> (sim-c->s s) 2400)))
+  (set-sim-drop-c->s?! s #f)
+  (run! s #:until 10000 #:done? established?)
+  (check-true (established? s) (format "at ~a ms" (sim-now s)))
+  ;; the probe carried the ClientHello again (RFC 9002 6.2.4), so the server could answer at once:
+  ;; confirmed within 1.5 round trips of the server hearing from the client
+  (check-true (<= (- (sim-now s) (sim-server-at s)) 60) (format "~a ms after the server heard the client" (- (sim-now s) (sim-server-at s)))))
+
+(test-case "the server's anti-amplification limit (RFC 9000 8.1)"
+  (random-seed 5)
+  (define s (make-sim))
+  ;; one client datagram reaches the server, nothing after it
+  (run! s #:until 1 #:done? (lambda (s) (sim-server s)))
+  (send-all! s 'client)
+  (set-sim-drop-c->s?! s #t)
+  (run! s #:until 20000)
+  (check-not-false (sim-server s))
+  ;; it sends until less than one datagram of the allowance is left
+  (check-true (< (* 2 1200) (sim-s->c s) (add1 (* 3 1200))) (format "server sent ~a bytes for 1200 received" (sim-s->c s))))
+
+(test-case "idle timeout"
+  (random-seed 6)
+  (define p (make-transport-params #:max-idle-timeout 5000 #:initial-max-data 100000
+                                   #:initial-max-stream-data-bidi-local 50000 #:initial-max-stream-data-bidi-remote 50000
+                                   #:initial-max-streams-bidi 10))
+  (define cfg (make-quic-config #:params p))
+  (define s (make-sim #:client-config cfg #:server-config cfg))
+  (run! s #:done? established?)
+  (define t0 (sim-now s))
+  (set-sim-drop-c->s?! s #t)
+  (set-sim-drop-s->c?! s #t)
+  (run! s #:until 60000 #:done? (lambda (s) (and (eq? 'closed (conn-state (sim-client s))) (eq? 'closed (conn-state (sim-server s))))))
+  (check-equal? (conn-state (sim-client s)) 'closed)
+  (check-equal? (conn-error (sim-client s)) '(idle))
+  (check-true (<= 5000 (- (sim-now s) t0) 7000) (format "closed ~a ms after the last packet" (- (sim-now s) t0))))
+
+(test-case "closing: CONNECTION_CLOSE, closing and draining periods"
+  (random-seed 7)
+  (define s (make-sim))
+  (run! s #:done? established?)
+  (conn-close! (sim-client s) 7 "bye" (sim-now s))
+  (run! s #:until 30000 #:done? (lambda (s) (and (eq? 'closed (conn-state (sim-client s))) (eq? 'closed (conn-state (sim-server s))))))
+  (check-equal? (conn-error (sim-server s)) '(application 7 #"bye"))
+  (check-not-false (member '(closed 7 #"bye" peer) (sim-server-events s)))
+  (check-not-false (member '(closed 7 "bye" local) (sim-client-events s)))
+  (check-equal? (conn-state (sim-client s)) 'closed)
+  (check-equal? (conn-state (sim-server s)) 'closed))
+
+(test-case "a TLS failure closes with CRYPTO_ERROR + alert"
+  (random-seed 8)
+  (define other (make-rkttls-quic-tls (rkttls-server-context (cert "server.crt") (cert "server.key") #:alpn '("hq-interop"))))
+  (define s (make-sim #:server-tls other))
+  (run! s #:until 5000 #:done? (lambda (s) (has-event? (sim-client-events s) 'closed)))
+  (define ev (findf (lambda (e) (eq? (car e) 'closed)) (sim-client-events s)))
+  (check-equal? (list (cadr ev) (cadddr ev)) (list (crypto-error-code 120) 'peer)))
+
+(test-case "garbage is ignored"
+  (random-seed 9)
+  (define s (make-sim))
+  (run! s #:done? established?)
+  (define srv (sim-server s))
+  (conn-receive! srv (make-bytes 50 #x41) (sim-now s))
+  (conn-receive! srv (bytes-append (bytes #x40) (conn-local-cid srv) (make-bytes 40 0)) (sim-now s))
+  (conn-receive! srv #"" (sim-now s))
+  (check-equal? (conn-state srv) 'established)
+  (echo-test s #:streams 1 #:size 1000))
+
+(test-case "the client acknowledges an Initial packet at once (RFC 9000 13.2.1)"
+  (random-seed 10)
+  (define s (make-sim))
+  (define c (sim-client s))
+  (define-values (ch a e) (conn-next-datagram! c 0))
+  (define-values (dcid scid token) (initial-packet-info ch))
+  (define srv (make-server-conn #:crypto crypto #:tls server-tls #:original-dcid dcid #:client-scid scid
+                                #:address 'client #:now 0))
+  (conn-receive! srv ch 20)
+  (define-values (flight a2 e2) (conn-next-datagram! srv 20))
+  ;; only the server's Initial packet reaches the client
+  (define-values (h next) (parse-packet flight 0 (bytes-length flight) #:short-dcid-length 8))
+  (check-equal? (long-header-type h) 'initial)
+  (conn-receive! c (subbytes flight 0 next) 40)
+  (define-values (reply a3 e3) (conn-next-datagram! c 40))
+  (check-not-false reply "an ACK goes at once, though there is nothing else to send")
+  (check-true (and reply (>= (bytes-length reply) 1200)) "padded: it carries an Initial packet"))
+
+;; a client Initial forged with the Initial keys (derived from the DCID, which is public)
+(define (forged-initial s frames #:pn [pn 1000] #:bits [bits 0] #:dcid [dcid (sim-odcid s)])
+  (define-values (ck sk) (initial-keys crypto (sim-odcid s)))
+  (define p0 (frames->bytes frames))
+  (define payload (bytes-append p0 (make-bytes (- 1180 (bytes-length p0)) 0)))   ; datagram >= 1200
+  (define-values (h off) (build-long-header 'initial dcid (sim-cscid s) pn 2 (+ (bytes-length payload) 16)))
+  (bytes-set! h 0 (bitwise-ior (bytes-ref h 0) bits))
+  (protect-packet crypto ck h off pn payload))
+
+(define (server-after-first-datagram seed)
+  (random-seed seed)
+  (define s (make-sim))
+  (run! s #:until 1 #:done? (lambda (s) (sim-server s)))
+  s)
+
+(test-case "packet checks: frame types per packet type, reserved bits, destination connection ID"
+  (define s1 (server-after-first-datagram 11))
+  (conn-receive! (sim-server s1) (forged-initial s1 (list (stream-frame 0 0 #"x" #f))) (sim-now s1))
+  (check-equal? (conn-state (sim-server s1)) 'closing "STREAM in an Initial packet")
+  (check-equal? (cadr (conn-error (sim-server s1))) PROTOCOL_VIOLATION)
+  (define s2 (server-after-first-datagram 12))
+  (conn-receive! (sim-server s2) (forged-initial s2 (list (ping)) #:bits #x04) (sim-now s2))
+  (check-equal? (conn-state (sim-server s2)) 'closing "a reserved bit set")
+  (check-equal? (cadr (conn-error (sim-server s2))) PROTOCOL_VIOLATION)
+  (define s3 (server-after-first-datagram 13))
+  (conn-receive! (sim-server s3) (forged-initial s3 (list (stream-frame 0 0 #"x" #f)) #:dcid (make-bytes 8 9)) (sim-now s3))
+  (check-equal? (conn-state (sim-server s3)) 'handshake "another DCID: not for this connection, dropped")
+  (define s4 (server-after-first-datagram 14))
+  (conn-receive! (sim-server s4) (forged-initial s4 (list (ping))) (sim-now s4))
+  (check-equal? (conn-state (sim-server s4)) 'handshake "a valid forged PING is just a PING"))
+
+(test-case "a validated address lifts the anti-amplification limit"
+  (random-seed 15)
+  (define s (make-sim))
+  (define big (make-bytes 200000 42))
+  (define got #"")
+  (define id #f)
+  (define fin? #f)
+  (define (app s)
+    (define c (sim-client s))
+    (when (and (conn-handshake-complete? c) (not id))
+      (set! id (conn-open-stream! c))
+      (when id (conn-write! c id #"GET") (conn-finish! c id)))
+    (define srv (sim-server s))
+    (when srv
+      (for ([ev (sim-server-events s)] #:when (eq? (car ev) 'readable))
+        (define-values (bs st) (conn-read! srv (cadr ev) 100))
+        (when (eq? st 'fin) (conn-write! srv (cadr ev) big) (conn-finish! srv (cadr ev))))
+      (set-sim-server-events! s '()))
+    (when (and id (not fin?))
+      (let loop ()
+        (define-values (bs st) (conn-read! c id 65536))
+        (set! got (bytes-append got bs))
+        (if (eq? st 'fin) (set! fin? #t) (when (positive? (bytes-length bs)) (loop))))))
+  (run! s #:until 20000 #:app app #:done? (lambda (s) (= (bytes-length got) (bytes-length big))))
+  (check-equal? got big))
