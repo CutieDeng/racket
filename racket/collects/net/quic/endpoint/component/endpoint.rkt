@@ -409,11 +409,15 @@
      (cond
        [done? eof]
        [else
+        ;; what arrived before the connection closed is still delivered; after that, the error
         (define-values (data status)
           (with-conn qc (lambda ()
-                          (if (memq (conn-state c) '(closing draining closed))
+                          (define-values (d st)
+                            (with-handlers ([exn:fail:contract? (lambda (e) (values #"" 'open))])   ; stream already gone
+                              (conn-read! c id (bytes-length buf))))
+                          (if (and (eq? st 'open) (zero? (bytes-length d)) (memq (conn-state c) '(closing draining closed)))
                               (values #"" 'gone)
-                              (conn-read! c id (bytes-length buf))))))
+                              (values d st)))))
         (define n (bytes-length data))
         (bytes-copy! buf 0 data)
         (cond

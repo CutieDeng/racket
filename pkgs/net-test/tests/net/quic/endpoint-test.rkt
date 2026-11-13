@@ -131,6 +131,26 @@
      (quic-endpoint-close cl)
      (quic-endpoint-close srv))
 
+   (test-case "data that arrived before the peer closed is still read"
+     (define srv (make-quic-endpoint #:udp udp #:crypto crypto #:tls server-tls #:server? #t #:ip lo4))
+     (thread (lambda ()
+               (define qc (quic-accept srv))
+               (define-values (in out) (quic-connection-accept-stream qc))
+               (read-bytes 3 in)
+               (write-bytes #"last words" out)
+               (flush-output out)
+               (sleep 0.1)
+               (quic-connection-close qc 0 "bye")))
+     (define cl (client))
+     (define qc (with-timeout 10 (quic-connect cl "127.0.0.1" (udp-address-port (quic-endpoint-local-address srv)) #:server-name "localhost")))
+     (define-values (in out) (quic-connection-open-stream qc))
+     (write-bytes #"req" out) (flush-output out)
+     (with-timeout 10 (quic-connection-wait qc))
+     (check-equal? (read-bytes 10 in) #"last words")
+     (check-exn exn:fail:network? (lambda () (read-bytes 1 in)) "then the closed connection")
+     (quic-endpoint-close cl)
+     (quic-endpoint-close srv))
+
    (test-case "Retry before the handshake"
      (define srv (echo-server #:retry? #t))
      (define cl (client))
