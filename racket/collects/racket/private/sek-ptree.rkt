@@ -743,6 +743,8 @@
 ) ; end define
 
 ;; 二路分裂: t1 权重 i
+;; 二路分裂 (顶层, d=0): t1 权重 i。下标所在的叶块直接切成两个 view, 下标处的元素留在
+;; 右半 (参考实现的 keep 方式), 不再做"三路 + push-front" —— 那一步要复制一个叶块。
 (define (tree-split id t i d
         ) ; end tree-split
   (cond
@@ -758,16 +760,83 @@
      ) ; end values
     ] ; end clause
     [else
-     (define-values (t1 e t2
-                    ) ; end t1
-       (tree-split3 id t i d
-       ) ; end tree-split3
-     ) ; end define-values
-     (values t1 (tree-push-front id t2 e (item-weight e d
-                                         ) ; end item-weight
-                                 d
-                ) ; end tree-push-front
-     ) ; end values
+     (define f (level-front t
+               ) ; end level-front
+     ) ; end define
+     (define m (level-middle t
+               ) ; end level-middle
+     ) ; end define
+     (define b (level-back t
+               ) ; end level-back
+     ) ; end define
+     (define wf (chunk-weight f
+                ) ; end chunk-weight
+     ) ; end define
+     (define wm (tree-weight m
+                ) ; end tree-weight
+     ) ; end define
+     (cond
+       [(fx< i wf
+        ) ; end fx<
+        (define-values (c1 c2
+                       ) ; end c1
+          (chunk-split2 f i
+          ) ; end chunk-split2
+        ) ; end define-values
+        (values (mk-level c1 the-empty empty-chunk
+                ) ; end mk-level
+                (populate-front id (mk-level c2 m b
+                                   ) ; end mk-level
+                                d
+                ) ; end populate-front
+        ) ; end values
+       ] ; end clause
+       [(fx>= i (fx+ wf wm
+                ) ; end fx+
+        ) ; end fx>=
+        (define-values (c1 c2
+                       ) ; end c1
+          (chunk-split2 b (fx- i (fx+ wf wm
+                                 ) ; end fx+
+                          ) ; end fx-
+          ) ; end chunk-split2
+        ) ; end define-values
+        (values (populate-back id (mk-level f m c1
+                                  ) ; end mk-level
+                               d
+                ) ; end populate-back
+                (mk-level c2 the-empty empty-chunk
+                ) ; end mk-level
+        ) ; end values
+       ] ; end clause
+       [else
+        (define-values (m1 c m2
+                       ) ; end m1
+          (tree-split3 id m (fx- i wf
+                            ) ; end fx-
+                       (fx+ d 1
+                       ) ; end fx+
+          ) ; end tree-split3
+        ) ; end define-values
+        (define-values (c1 c2
+                       ) ; end c1
+          (chunk-split2 c (fx- i (fx+ wf (tree-weight m1
+                                         ) ; end tree-weight
+                                 ) ; end fx+
+                          ) ; end fx-
+          ) ; end chunk-split2
+        ) ; end define-values
+        (values (populate-back id (mk-level f m1 c1
+                                  ) ; end mk-level
+                               d
+                ) ; end populate-back
+                (populate-front id (mk-level c2 m2 b
+                                   ) ; end mk-level
+                                d
+                ) ; end populate-front
+        ) ; end values
+       ] ; end else
+     ) ; end cond
     ] ; end else
   ) ; end cond
 ) ; end define

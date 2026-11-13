@@ -38,7 +38,7 @@
          chunk-set
          chunk-singleton chunk-of-list chunk-of-items chunk-copy chunk-from-vector
          chunk-locate chunk-descend chunk-descend-set
-         chunk-split3 chunk-append chunk-fuse-list
+         chunk-split3 chunk-split2 chunk-append chunk-fuse-list
          chunk-for-each chunk-fold chunk->list
          chunk-segments
          chunk-check
@@ -1272,6 +1272,7 @@
 ) ; end define
 
 ;; 三路分裂: 权重下标 i 所在条目 e, 其前的条目 c1, 其后的条目 c2
+;; 三路分裂: 权重下标 i 所在条目 e, 其前的条目 c1, 其后的条目 c2
 (define (chunk-split3 c i d
         ) ; end chunk-split3
   (define n (chunk-vsize c
@@ -1325,6 +1326,22 @@
      ) ; end values
     ] ; end else
   ) ; end cond
+) ; end define
+
+;; 二路分裂 (仅深度 0): [0, i) 与 [i, n), 两个共享 support 的 view, 不复制
+(define (chunk-split2 c i
+        ) ; end chunk-split2
+  (define n (chunk-vsize c
+            ) ; end chunk-vsize
+  ) ; end define
+  (values (chunk-view c 0 i i
+          ) ; end chunk-view
+          (chunk-view c i (fx- n i
+                          ) ; end fx-
+                      (fx- n i
+                      ) ; end fx-
+          ) ; end chunk-view
+  ) ; end values
 ) ; end define
 
 ;; 新独占块 = a 的条目 ++ b 的条目 (前提: 总数 ≤ 容量)
