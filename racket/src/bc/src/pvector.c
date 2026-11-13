@@ -4313,18 +4313,18 @@ scheme_init_pvector(Scheme_Startup_Env *env)
                                                             | SCHEME_PRIM_PRODUCES_BOOL);
   scheme_addto_prim_instance("core-pvector?", p, env);
 
-  p = scheme_make_immed_prim(core_pvector_empty_prim, "pvector-empty", 0, 0);
+  p = scheme_make_immed_prim(core_pvector_empty_prim, "core-pvector-empty", 0, 0);
   SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_NARY_INLINED
                                                             | SCHEME_PRIM_IS_OMITABLE);
   scheme_addto_prim_instance("core-pvector-empty", p, env);
 
-  p = scheme_make_folding_prim(core_pvector_empty_p, "pvector-empty?", 1, 1, 1);
+  p = scheme_make_folding_prim(core_pvector_empty_p, "core-pvector-empty?", 1, 1, 1);
   SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_UNARY_INLINED
                                                             | SCHEME_PRIM_IS_OMITABLE
                                                             | SCHEME_PRIM_PRODUCES_BOOL);
   scheme_addto_prim_instance("core-pvector-empty?", p, env);
 
-  p = scheme_make_folding_prim(core_pvector_length_prim, "pvector-length", 1, 1, 1);
+  p = scheme_make_folding_prim(core_pvector_length_prim, "core-pvector-length", 1, 1, 1);
   SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_UNARY_INLINED
                                                             | SCHEME_PRIM_PRODUCES_FIXNUM);
   scheme_addto_prim_instance("core-pvector-length", p, env);
