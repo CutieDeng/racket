@@ -8,7 +8,8 @@
          racket/set
          racket/fasl
          ffi/unsafe/vm
-         "private/opaque.rkt")
+         "private/opaque.rkt"
+         "private/pvector-compact.rkt")
 
 (provide zo-parse)
 (provide (all-from-out compiler/zo-structs))
@@ -299,7 +300,8 @@
     [45 apply-values]
     [46 other-form]
     [47 srcloc]
-    [48 74 small-number]
+    [48 pvector]
+    [49 74 small-number]
     [74 92 small-symbol]
     [92 ,(+ 92 small-list-max) small-proper-list]
     [,(+ 92 small-list-max) 192 small-list]
@@ -472,6 +474,12 @@
                  (read-compact cp)
                  (read-compact cp)
                  (read-compact cp))]
+        [(pvector)
+         ;; the item count, then the shape items (see "private/pvector-compact.rkt")
+         (let ([n (read-compact-number cp)])
+           (compact-items->pvector
+            (for/vector #:length n ([i (in-range n)])
+              (read-compact cp))))]
         [(small-number)
          (let ([l (- ch cpt-start)])
            l)]

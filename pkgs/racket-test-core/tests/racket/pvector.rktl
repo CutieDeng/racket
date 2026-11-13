@@ -2290,6 +2290,26 @@
 ;; Node id i has level i+1 and measure 2^(i+1); the inner trees nest
 ;; one Deep per level, innermost first, so that each definition refers
 ;; only to earlier ids; the total length is 3 * 2^(k+1) - 2.
+;; the BC bytecode tools (compiler/zo-parse, compiler/zo-marshal) read
+;; and write the pvector literal tag of compiled code, keeping the shape
+(unless (eq? 'chez-scheme (system-type 'vm))
+  (define zo-parse (dynamic-require 'compiler/zo-parse 'zo-parse))
+  (define zo-marshal (dynamic-require 'compiler/zo-marshal 'zo-marshal))
+  (for ([pv (list (pvector)
+                  (pvector 'one)
+                  (pvector 1 "two" 'three)
+                  (for/fold ([pv (pvector)]) ([i 300]) (pvector-cons-right pv i)))])
+    (define o (open-output-bytes))
+    (parameterize ([current-namespace (make-base-namespace)])
+      (write (compile (list 'quote pv)) o))
+    (define parsed (zo-parse (open-input-bytes (get-output-bytes o))))
+    (define back
+      (parameterize ([current-namespace (make-base-namespace)]
+                     [read-accept-compiled #t])
+        (eval (read (open-input-bytes (zo-marshal parsed))))))
+    (test pv values back)
+    (test (raw:pvector-shape-stats pv) raw:pvector-shape-stats back)))
+
 (define (doubling-literal k
                           ) ; end doubling-literal args
   (define nodes
