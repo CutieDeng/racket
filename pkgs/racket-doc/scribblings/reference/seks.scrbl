@@ -1,6 +1,7 @@
 #lang scribble/doc
 @(require "mz.rkt"
           (for-label racket/sek
+                     racket/mutable-treelist
                      racket/serialize
                      racket/stream))
 
@@ -66,7 +67,11 @@ An immutable or mutable sek can be used as a single-valued
 and @racket[in-mutable-sek]. An immutable sek can also be used as a
 @tech{stream}. Two immutable seks are @racket[equal?] when they have
 @racket[equal?] elements in the same order, and the same holds for two
-mutable seks. Immutable seks are serializable when their elements are
+mutable seks. An immutable sek is @tech{serializable} (see
+@racketmodname[racket/serialize]) when its elements are serializable;
+the serialized form records only the elements, it is the same on every
+Racket runtime, and it is decoded by the deserializer in
+@racket[(submod racket/sek deserialize)]. A mutable sek is not
 serializable.
 
 Immutable seks are safe to share between threads. Pushing onto a
@@ -76,6 +81,46 @@ concurrent pushes onto the same immutable sek from several threads are
 safe. A mutable sek is not thread-safe: concurrent operations on the
 same mutable sek must be synchronized by the program, as for any other
 mutable data structure.
+
+Because seks share chunks, an element can remain reachable from a sek
+after it has been removed from that sek:
+
+@itemlist[
+
+ @item{Popping from a mutable sek clears the vacated slot only when the
+       chunk at that end is owned exclusively by the mutable sek. After
+       @racket[mutable-sek-snapshot] or @racket[sek->mutable-sek], the
+       chunk at each end is shared, and a popped element stays
+       reachable through the shared chunk until the next write to that
+       end of the mutable sek copies the chunk.}
+
+ @item{An immutable sek used as a FIFO queue, through
+       @racket[sek-push-back] and @racket[sek-pop-front], keeps
+       already-popped elements reachable in the chunks that successive
+       versions share. The retained storage is bounded by a small
+       multiple of the live size (4 to 6 times, measured). A
+       @tech{mutable sek} used as a queue retains nothing that has been
+       popped from it.}
+
+ @item{@racket[sek-split] and @racket[mutable-sek-split!] produce views
+       that share chunks with the original sequence, as in the
+       underlying design @cite["Chargueraud26"]. Discarding one half of
+       a split therefore does not release its storage until the kept
+       half has copied or consumed the shared chunks; splitting a
+       2000-element sequence and dropping one half keeps 96% of the
+       dropped half reachable (measured). Use @racket[sek->vector] or
+       @racket[sek->list] on the kept half when the discarded half must
+       be released promptly.}
+
+]
+
+On Racket CS, the operations of @racketmodname[racket/sek] are
+implemented in the runtime kernel; on other Racket runtimes, the same
+operations are provided by a pure-Racket implementation with the same
+observable behavior. Setting the @envvar{PLT_SEK_FALLBACK} environment
+variable to a non-empty value before @racketmodname[racket/sek] is
+instantiated forces the pure-Racket implementation on Racket CS as
+well, which is intended for testing.
 
 @note-lib[racket/sek #:use-sources (racket/sek)]
 
@@ -206,20 +251,29 @@ the length of @racket[s].
 @deftogether[(
 @defproc[(sek-take [s sek?] [n exact-nonnegative-integer?]) sek?]
 @defproc[(sek-drop [s sek?] [n exact-nonnegative-integer?]) sek?]
+@defproc[(sek-take-right [s sek?] [n exact-nonnegative-integer?]) sek?]
+@defproc[(sek-drop-right [s sek?] [n exact-nonnegative-integer?]) sek?]
 @defproc[(sek-sublist [s sek?]
                       [start exact-nonnegative-integer?]
                       [end exact-nonnegative-integer?])
          sek?]
 )]{
 
-Returns the first @racket[n] elements of @racket[s], all but the first
-@racket[n] elements, or the elements from index @racket[start]
-(inclusive) to index @racket[end] (exclusive).
+Returns a sek like @racket[s] but with only the first @racket[n]
+elements, without the first @racket[n] elements, with only the last
+@racket[n] elements, without the last @racket[n] elements, or with
+only the elements from index @racket[start] (inclusive) to index
+@racket[end] (exclusive), respectively. The @exnraise[exn:fail:contract]
+if @racket[n] is greater than the length of @racket[s], or if
+@racket[start] is greater than @racket[end] or @racket[end] is greater
+than the length of @racket[s].
 
 @examples[
 #:eval sek-eval
 (sek-take (sek 1 2 3 4) 3)
 (sek-drop (sek 1 2 3 4) 3)
+(sek-take-right (sek 1 2 3 4) 3)
+(sek-drop-right (sek 1 2 3 4) 3)
 (sek-sublist (sek 1 2 3 4) 1 3)
 ]}
 
@@ -266,9 +320,50 @@ starting from @racket[init].
          (or/c exact-nonnegative-integer? #f)]
 )]{
 
-Searches @racket[s] for an element that is @racket[eql?] to
-@racket[v], returning whether one exists or the index of the first
-one.}
+Checks each element of @racket[s] with @racket[eql?] and @racket[v]
+(with @racket[v] the second argument) until the result is a true
+value. The procedure @racket[sek-member?] then returns @racket[#t],
+and @racket[sek-index-of] returns the index of that element. If no
+such element is found, the result is @racket[#f]. The @racket[eql?]
+argument must be a procedure that accepts two arguments. For a
+constant-time @racket[eql?], these operations take @math{O(N)} time.
+
+@examples[
+#:eval sek-eval
+(define items (sek 1 "a" 'apple))
+(sek-member? items "a")
+(sek-member? items 1.0 =)
+(sek-index-of items 'apple)
+(sek-index-of items 'unicorn)
+]}
+
+@defproc[(sek-find [s sek?] [pred (any/c . -> . any/c)]) any/c]{
+
+Checks each element of @racket[s] with @racket[pred] until the result
+is a true value, and then returns that element. If no such element is
+found, the result is @racket[#f]. For a constant-time @racket[pred],
+this operation takes @math{O(N)} time.
+
+@examples[
+#:eval sek-eval
+(sek-find (sek 1 "a" 'apple) string?)
+(sek-find (sek 1 "a" 'apple) vector?)
+]}
+
+@defproc[(sek-sort [s sek?]
+                   [less-than? (any/c any/c . -> . any/c)]
+                   [#:key key (or/c #f (any/c . -> . any/c)) #f]
+                   [#:cache-keys? cache-keys? boolean? #f])
+         sek?]{
+
+Like @racket[sort], but operates on a @tech{sek} to produce a sorted
+sek. Sorting takes @math{O(N log N)} time.
+
+@examples[
+#:eval sek-eval
+(sek-sort (sek "x" "a" "q") string<?)
+(sek-sort (sek 3 1 2) < #:key -)
+]}
 
 @deftogether[(
 @defproc[(list->sek [lst list?]) sek?]
@@ -318,11 +413,18 @@ Returns @racket[#t] if @racket[v] is a @tech{mutable sek},
 
 @deftogether[(
 @defproc[(mutable-sek [v any/c] ...) mutable-sek?]
-@defproc[(make-mutable-sek [n exact-nonnegative-integer?] [v any/c 0]) mutable-sek?]
+@defproc[(make-mutable-sek [n exact-nonnegative-integer?] [v any/c #f]) mutable-sek?]
 )]{
 
 Returns a fresh mutable sek whose elements are the @racket[v]s in
-order, or @racket[n] copies of @racket[v].}
+order, or @racket[n] copies of @racket[v].
+
+@examples[
+#:eval sek-eval
+(mutable-sek 1 2 3)
+(make-mutable-sek 3)
+(make-mutable-sek 2 'x)
+]}
 
 @deftogether[(
 @defproc[(mutable-sek-empty? [m mutable-sek?]) boolean?]
@@ -351,8 +453,13 @@ further updates to the same chunk are in place.}
 
 Adds @racket[v] at the front or back of @racket[m], or removes and
 returns the first or last element of @racket[m], which must be
-non-empty. A popped slot is cleared, so a mutable sek does not retain
-elements that have been removed from it.
+non-empty. When the chunk at that end is owned exclusively by
+@racket[m], the popped slot is cleared, so the removed element is no
+longer reachable from @racket[m]; when the chunk is shared with a
+snapshot or with the immutable sek that @racket[m] was created from,
+the element stays reachable through the shared chunk until the next
+write to that end of @racket[m]; see the discussion of memory
+behavior in @secref["sek"].
 
 @examples[
 #:eval sek-eval
@@ -371,8 +478,10 @@ q
 Moves all elements of @racket[src] to the end of @racket[m], leaving
 @racket[src] empty. Emptying @racket[src] is what makes the move
 sound: afterwards, no chunk can be updated in place through both
-@racket[m] and @racket[src]. Appending @racket[m] to itself has no
-effect.
+@racket[m] and @racket[src]. When @racket[src] and @racket[m] are the
+same mutable sek, a copy of its elements is appended instead, so the
+sequence is doubled, consistent with
+@racket[mutable-treelist-append!].
 
 @examples[
 #:eval sek-eval
@@ -380,6 +489,8 @@ effect.
 (define b (mutable-sek 3 4))
 (mutable-sek-append! a b)
 (values a b)
+(mutable-sek-append! a a)
+a
 ]}
 
 @defproc[(mutable-sek-split! [m mutable-sek?] [pos exact-nonnegative-integer?]) mutable-sek?]{
