@@ -382,15 +382,33 @@
         ) ; end sek-ref
   (check-sek 'sek-ref s
   ) ; end check-sek
-  (check-index 'sek-ref s (root-length (sek-root s
-                                       ) ; end sek-root
-                          ) ; end root-length
-               i
-  ) ; end check-index
-  (root-ref (sek-root s
+  (define r (sek-root s
             ) ; end sek-root
-            i
-  ) ; end root-ref
+  ) ; end define
+  (cond
+    [(vector? r
+     ) ; end vector?
+     (check-index 'sek-ref s (vector*-length r
+                             ) ; end vector*-length
+                  i
+     ) ; end check-index
+     (vector*-ref r i
+     ) ; end vector*-ref
+    ] ; end clause
+    [(the-empty? r
+     ) ; end the-empty?
+     (check-index 'sek-ref s 0 i
+     ) ; end check-index
+    ] ; end clause
+    [else
+     (check-index 'sek-ref s (level-weight r
+                             ) ; end level-weight
+                  i
+     ) ; end check-index
+     (tree-ref r i 0
+     ) ; end tree-ref
+    ] ; end else
+  ) ; end cond
 ) ; end define
 
 (define (sek-set s i x

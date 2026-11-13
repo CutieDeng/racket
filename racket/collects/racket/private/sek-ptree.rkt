@@ -227,6 +227,9 @@
   (define b (level-back t
             ) ; end level-back
   ) ; end define
+  (define wt (level-weight t
+             ) ; end level-weight
+  ) ; end define
   (cond
     [(chunk-empty? f
      ) ; end chunk-empty?
@@ -236,8 +239,15 @@
        (chunk-pop-front id b d
        ) ; end chunk-pop-front
      ) ; end define-values
-     (values x (mk-level f m b*
-               ) ; end mk-level
+     (define w* (unsafe-fx- wt (item-weight x d
+                               ) ; end item-weight
+                ) ; end unsafe-fx-
+     ) ; end define
+     (values x (if (unsafe-fx= w* 0
+                   ) ; end unsafe-fx=
+                   the-empty (level w* f m b*
+                             ) ; end level
+               ) ; end if
      ) ; end values
     ] ; end clause
     [else
@@ -246,7 +256,16 @@
        (chunk-pop-front id f d
        ) ; end chunk-pop-front
      ) ; end define-values
+     (define w* (unsafe-fx- wt (item-weight x d
+                               ) ; end item-weight
+                ) ; end unsafe-fx-
+     ) ; end define
      (cond
+       [(unsafe-fx= w* 0
+        ) ; end unsafe-fx=
+        (values x the-empty
+        ) ; end values
+       ] ; end clause
        [(and (chunk-empty? f*
              ) ; end chunk-empty?
              (not (the-empty? m
@@ -255,17 +274,17 @@
         ) ; end and
         (define-values (f** m*
                        ) ; end f**
-          (tree-pop-front id m (fx+ d 1
-                               ) ; end fx+
+          (tree-pop-front id m (unsafe-fx+ d 1
+                               ) ; end unsafe-fx+
           ) ; end tree-pop-front
         ) ; end define-values
-        (values x (mk-level f** m* b
-                  ) ; end mk-level
+        (values x (level w* f** m* b
+                  ) ; end level
         ) ; end values
        ] ; end clause
        [else
-        (values x (mk-level f* m b
-                  ) ; end mk-level
+        (values x (level w* f* m b
+                  ) ; end level
         ) ; end values
        ] ; end else
      ) ; end cond
@@ -284,6 +303,9 @@
   (define b (level-back t
             ) ; end level-back
   ) ; end define
+  (define wt (level-weight t
+             ) ; end level-weight
+  ) ; end define
   (cond
     [(chunk-empty? b
      ) ; end chunk-empty?
@@ -292,8 +314,15 @@
        (chunk-pop-back id f d
        ) ; end chunk-pop-back
      ) ; end define-values
-     (values x (mk-level f* m b
-               ) ; end mk-level
+     (define w* (unsafe-fx- wt (item-weight x d
+                               ) ; end item-weight
+                ) ; end unsafe-fx-
+     ) ; end define
+     (values x (if (unsafe-fx= w* 0
+                   ) ; end unsafe-fx=
+                   the-empty (level w* f* m b
+                             ) ; end level
+               ) ; end if
      ) ; end values
     ] ; end clause
     [else
@@ -302,7 +331,16 @@
        (chunk-pop-back id b d
        ) ; end chunk-pop-back
      ) ; end define-values
+     (define w* (unsafe-fx- wt (item-weight x d
+                               ) ; end item-weight
+                ) ; end unsafe-fx-
+     ) ; end define
      (cond
+       [(unsafe-fx= w* 0
+        ) ; end unsafe-fx=
+        (values x the-empty
+        ) ; end values
+       ] ; end clause
        [(and (chunk-empty? b*
              ) ; end chunk-empty?
              (not (the-empty? m
@@ -311,17 +349,17 @@
         ) ; end and
         (define-values (b** m*
                        ) ; end b**
-          (tree-pop-back id m (fx+ d 1
-                              ) ; end fx+
+          (tree-pop-back id m (unsafe-fx+ d 1
+                              ) ; end unsafe-fx+
           ) ; end tree-pop-back
         ) ; end define-values
-        (values x (mk-level f m* b**
-                  ) ; end mk-level
+        (values x (level w* f m* b**
+                  ) ; end level
         ) ; end values
        ] ; end clause
        [else
-        (values x (mk-level f m b*
-                  ) ; end mk-level
+        (values x (level w* f m b*
+                  ) ; end level
         ) ; end values
        ] ; end else
      ) ; end cond
@@ -499,42 +537,50 @@
 
 (define (tree-ref t i d
         ) ; end tree-ref
-  (define f (level-front t
-            ) ; end level-front
-  ) ; end define
-  (define wf (chunk-weight f
-             ) ; end chunk-weight
-  ) ; end define
-  (cond
-    [(fx< i wf
-     ) ; end fx<
-     (chunk-descend f i d
-     ) ; end chunk-descend
-    ] ; end clause
-    [else
-     (define m (level-middle t
-               ) ; end level-middle
-     ) ; end define
-     (define i* (fx- i wf
-                ) ; end fx-
-     ) ; end define
-     (define wm (tree-weight m
-                ) ; end tree-weight
-     ) ; end define
-     (if (fx< i* wm
-         ) ; end fx<
-         (tree-ref m i* (fx+ d 1
-                        ) ; end fx+
-         ) ; end tree-ref
-         (chunk-descend (level-back t
-                        ) ; end level-back
-                        (fx- i* wm
-                        ) ; end fx-
-                        d
-         ) ; end chunk-descend
-     ) ; end if
-    ] ; end else
-  ) ; end cond
+  (let loop ([t t
+             ] ; end t
+             [i i
+             ] ; end i
+             [d d
+             ] ; end d
+            ) ; end form
+    (define f (level-front t
+              ) ; end level-front
+    ) ; end define
+    (define wf (chunk-weight f
+               ) ; end chunk-weight
+    ) ; end define
+    (cond
+      [(unsafe-fx< i wf
+       ) ; end unsafe-fx<
+       (chunk-descend f i d
+       ) ; end chunk-descend
+      ] ; end clause
+      [else
+       (define m (level-middle t
+                 ) ; end level-middle
+       ) ; end define
+       (define i* (unsafe-fx- i wf
+                  ) ; end unsafe-fx-
+       ) ; end define
+       (define wm (tree-weight m
+                  ) ; end tree-weight
+       ) ; end define
+       (if (unsafe-fx< i* wm
+           ) ; end unsafe-fx<
+           (loop m i* (unsafe-fx+ d 1
+                      ) ; end unsafe-fx+
+           ) ; end loop
+           (chunk-descend (level-back t
+                          ) ; end level-back
+                          (unsafe-fx- i* wm
+                          ) ; end unsafe-fx-
+                          d
+           ) ; end chunk-descend
+       ) ; end if
+      ] ; end else
+    ) ; end cond
+  ) ; end let
 ) ; end define
 
 (define (tree-set id t i x d
@@ -1246,6 +1292,7 @@
 
 
 ;; 遍历 (原子顺序): 走分段游标, 段内是无分配的紧循环, 不为每层造闭包
+;; 遍历 (原子顺序): 走分段游标, 段内是无分配的紧循环, 不为每层造闭包
 (define (tree-for-each t d proc
         ) ; end tree-for-each
   (let loop ([cur (list (vector 'tree t d
@@ -1262,13 +1309,13 @@
       (let seg ([i s
                 ] ; end i
                ) ; end form
-        (when (fx< i e
-              ) ; end fx<
-          (proc (vector*-ref v i
-                ) ; end vector*-ref
+        (when (unsafe-fx< i e
+              ) ; end unsafe-fx<
+          (proc (unsafe-vector*-ref v i
+                ) ; end unsafe-vector*-ref
           ) ; end proc
-          (seg (fx+ i 1
-               ) ; end fx+
+          (seg (unsafe-fx+ i 1
+               ) ; end unsafe-fx+
           ) ; end seg
         ) ; end when
       ) ; end let
@@ -1301,12 +1348,12 @@
                         [acc acc
                         ] ; end acc
                        ) ; end form
-                (if (fx< i e
-                    ) ; end fx<
-                    (seg (fx+ i 1
-                         ) ; end fx+
-                         (proc (vector*-ref v i
-                               ) ; end vector*-ref
+                (if (unsafe-fx< i e
+                    ) ; end unsafe-fx<
+                    (seg (unsafe-fx+ i 1
+                         ) ; end unsafe-fx+
+                         (proc (unsafe-vector*-ref v i
+                               ) ; end unsafe-vector*-ref
                                acc
                          ) ; end proc
                     ) ; end seg
@@ -1956,13 +2003,13 @@
       (let seg ([i s
                 ] ; end i
                ) ; end form
-        (when (fx< i e
-              ) ; end fx<
-          (proc (vector*-ref v i
-                ) ; end vector*-ref
+        (when (unsafe-fx< i e
+              ) ; end unsafe-fx<
+          (proc (unsafe-vector*-ref v i
+                ) ; end unsafe-vector*-ref
           ) ; end proc
-          (seg (fx+ i 1
-               ) ; end fx+
+          (seg (unsafe-fx+ i 1
+               ) ; end unsafe-fx+
           ) ; end seg
         ) ; end when
       ) ; end let
@@ -1992,12 +2039,12 @@
                         [acc acc
                         ] ; end acc
                        ) ; end form
-                (if (fx< i e
-                    ) ; end fx<
-                    (seg (fx+ i 1
-                         ) ; end fx+
-                         (proc (vector*-ref v i
-                               ) ; end vector*-ref
+                (if (unsafe-fx< i e
+                    ) ; end unsafe-fx<
+                    (seg (unsafe-fx+ i 1
+                         ) ; end unsafe-fx+
+                         (proc (unsafe-vector*-ref v i
+                               ) ; end unsafe-vector*-ref
                                acc
                          ) ; end proc
                     ) ; end seg
