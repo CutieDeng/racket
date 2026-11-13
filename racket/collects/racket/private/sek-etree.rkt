@@ -2,18 +2,25 @@
 
 ;; racket/private/sek-etree — 组件层: 短暂 (ephemeral) Sek 序列 (论文 §3.6)
 ;;
-;; 字段: owner, front, ifront, middle, iback, back。
-;;   front/back: 顶层块 (深度 0); ifront/iback: 内块, 恒为空或满;
-;;   middle: 深度 1 的持久树 (条目 = 深度 0 的块)。
-;; 元素顺序: front ; ifront ; middle ; iback ; back。
-;; 顶层无不变量 (1): front 可为空而 middle 非空, pop 时再补。
+;; 顶层 front/back 是裸 support: (data 向量, head, size) 直接放在记录字段里, 没有
+;; chunk 记录、没有 owner 比较 (论文: "the front and back chunks at the top level
+;; are uniquely owned by the ephemeral sequence")。shared? 位做惰性写时复制:
+;; snapshot / edit 之后 data 向量与持久树共享, 置位; 之后第一次写 (push/set!) 先
+;; 复制成新的 LEAF-CAP 向量再写, pop 只收缩本地 head/size 不碰 data。
+;; 空的一侧用长度 0 的共享向量表示, 第一次 push 时分配。
 ;;
-;; 生命周期 (owner 纪律): snapshot / split! / append! (被吞并方) / copy 之后
-;; 相关序列换新 owner, 保证"owner 不等于当前 id 的块都已没有活的独占者"。
+;;   字段: owner | fdata fhead fsize fshared? fsupport | ifront | middle | iback | bdata bhead bsize bshared? bsupport
+;;   顺序: front ; ifront ; middle ; iback ; back
+;;   ifront/iback 是 chunk 记录, 恒为空或满; 只有满块才压入 middle (保证不变量 3)。
+;;
+;; 生命周期 (owner 纪律): snapshot / split! / append! (被吞并方) / copy 之后换新 owner。
 ;; 本结构不保证线程安全 (与论文一致)。
 
 (require racket/fixnum
          racket/unsafe/ops
+         racket/performance-hint
+         (only-in racket/vector vector*-copy
+         ) ; end only-in
          (only-in racket/private/for prop:sequence
          ) ; end only-in
          "sek-chunk.rkt"
@@ -38,6 +45,10 @@
          esek-check
          esek-print
 ) ; end provide
+
+(define NO-DATA (vector
+                ) ; end vector
+) ; end define
 
 ;; ---------------------------------------------------------------------------
 
@@ -174,19 +185,12 @@
   ) ; end esek-fold
 ) ; end define
 
-(struct mutable-sek ([owner #:mutable
-                     ] ; end owner
-                     [front #:mutable
-                     ] ; end front
-                     [ifront #:mutable
-                     ] ; end ifront
-                     [middle #:mutable
-                     ] ; end middle
-                     [iback #:mutable
-                     ] ; end iback
-                     [back #:mutable
-                     ] ; end back
-                    ) ; end form
+(struct mutable-sek (owner
+                     fdata fhead fsize fshared? fsupport
+                     ifront middle iback
+                     bdata bhead bsize bshared? bsupport
+                    ) ; end owner
+  #:mutable
   #:authentic #:sealed
   #:property prop:custom-print-quotable 'never
   #:property prop:custom-write esek-print
@@ -209,15 +213,16 @@
         ) ; end make-esek
   (mutable-sek (make-owner
                ) ; end make-owner
-               empty-chunk empty-chunk the-empty empty-chunk empty-chunk
+               NO-DATA 0 0 #t #f
+               empty-chunk the-empty empty-chunk
+               NO-DATA 0 0 #t #f
   ) ; end mutable-sek
 ) ; end define
 
 (define (esek-length e
         ) ; end esek-length
-  (fx+ (chunk-weight (mutable-sek-front e
-                     ) ; end mutable-sek-front
-       ) ; end chunk-weight
+  (fx+ (mutable-sek-fsize e
+       ) ; end mutable-sek-fsize
        (fx+ (chunk-weight (mutable-sek-ifront e
                           ) ; end mutable-sek-ifront
             ) ; end chunk-weight
@@ -227,9 +232,8 @@
                  (fx+ (chunk-weight (mutable-sek-iback e
                                     ) ; end mutable-sek-iback
                       ) ; end chunk-weight
-                      (chunk-weight (mutable-sek-back e
-                                    ) ; end mutable-sek-back
-                      ) ; end chunk-weight
+                      (mutable-sek-bsize e
+                      ) ; end mutable-sek-bsize
                  ) ; end fx+
             ) ; end fx+
        ) ; end fx+
@@ -238,12 +242,12 @@
 
 (define (esek-empty? e
         ) ; end esek-empty?
-  (and (chunk-empty? (mutable-sek-front e
-                     ) ; end mutable-sek-front
-       ) ; end chunk-empty?
-       (chunk-empty? (mutable-sek-back e
-                     ) ; end mutable-sek-back
-       ) ; end chunk-empty?
+  (and (fx= 0 (mutable-sek-fsize e
+              ) ; end mutable-sek-fsize
+       ) ; end fx=
+       (fx= 0 (mutable-sek-bsize e
+              ) ; end mutable-sek-bsize
+       ) ; end fx=
        (chunk-empty? (mutable-sek-ifront e
                      ) ; end mutable-sek-ifront
        ) ; end chunk-empty?
@@ -257,28 +261,498 @@
 ) ; end define
 
 ;; ---------------------------------------------------------------------------
+;; 裸 support 工具
+
+;; 复制一侧成独占向量: 容量已是 LEAF-CAP 时整块 vector*-copy 并清掉 view 外的槽 (head 不变);
+;; 否则 (空侧 NO-DATA) 新建 LEAF-CAP 向量, head 归 0。返回 (values data head)
+(define (copy-raw data head size
+        ) ; end copy-raw
+  (cond
+    [(unsafe-fx= (unsafe-vector*-length data
+                 ) ; end unsafe-vector*-length
+                 LEAF-CAP
+     ) ; end unsafe-fx=
+     (define v (vector*-copy data
+               ) ; end vector*-copy
+     ) ; end define
+     (let loop ([q size
+                ] ; end q
+               ) ; end form
+       (when (unsafe-fx< q LEAF-CAP
+             ) ; end unsafe-fx<
+         (define j (unsafe-fx+ head q
+                   ) ; end unsafe-fx+
+         ) ; end define
+         (unsafe-vector*-set! v (if (unsafe-fx>= j LEAF-CAP
+                                    ) ; end unsafe-fx>=
+                                    (unsafe-fx- j LEAF-CAP
+                                    ) ; end unsafe-fx-
+                                    j
+                                ) ; end if
+                              #f
+         ) ; end unsafe-vector*-set!
+         (loop (unsafe-fx+ q 1
+               ) ; end unsafe-fx+
+         ) ; end loop
+       ) ; end when
+     ) ; end let
+     (values v head
+     ) ; end values
+    ] ; end clause
+    [else
+     (define v (make-vector LEAF-CAP #f
+               ) ; end make-vector
+     ) ; end define
+     (copy-view! data head size (unsafe-vector*-length data
+                                ) ; end unsafe-vector*-length
+                 v 0
+     ) ; end copy-view!
+     (values v 0
+     ) ; end values
+    ] ; end else
+  ) ; end cond
+) ; end define
+
+;; 写之前保证 front/back 独占
+(define (own-front! e
+        ) ; end own-front!
+  (when (mutable-sek-fshared? e
+        ) ; end mutable-sek-fshared?
+    (define-values (v h
+                   ) ; end v
+      (copy-raw (mutable-sek-fdata e
+                ) ; end mutable-sek-fdata
+                (mutable-sek-fhead e
+                ) ; end mutable-sek-fhead
+                (mutable-sek-fsize e
+                ) ; end mutable-sek-fsize
+      ) ; end copy-raw
+    ) ; end define-values
+    (set-mutable-sek-fdata! e v
+    ) ; end set-mutable-sek-fdata!
+    (set-mutable-sek-fhead! e h
+    ) ; end set-mutable-sek-fhead!
+    (set-mutable-sek-fshared?! e #f
+    ) ; end set-mutable-sek-fshared?!
+    (set-mutable-sek-fsupport! e #f
+    ) ; end set-mutable-sek-fsupport!
+  ) ; end when
+) ; end define
+
+(define (own-back! e
+        ) ; end own-back!
+  (when (mutable-sek-bshared? e
+        ) ; end mutable-sek-bshared?
+    (define-values (v h
+                   ) ; end v
+      (copy-raw (mutable-sek-bdata e
+                ) ; end mutable-sek-bdata
+                (mutable-sek-bhead e
+                ) ; end mutable-sek-bhead
+                (mutable-sek-bsize e
+                ) ; end mutable-sek-bsize
+      ) ; end copy-raw
+    ) ; end define-values
+    (set-mutable-sek-bdata! e v
+    ) ; end set-mutable-sek-bdata!
+    (set-mutable-sek-bhead! e h
+    ) ; end set-mutable-sek-bhead!
+    (set-mutable-sek-bshared?! e #f
+    ) ; end set-mutable-sek-bshared?!
+    (set-mutable-sek-bsupport! e #f
+    ) ; end set-mutable-sek-bsupport!
+  ) ; end when
+) ; end define
+
+;; 共享侧的单调认领 (论文 §3.3): 成功则槽已属于本侧, 可直接写
+(define (claim-back! e
+        ) ; end claim-back!
+  (define s (mutable-sek-bsupport e
+            ) ; end mutable-sek-bsupport
+  ) ; end define
+  (define data (mutable-sek-bdata e
+               ) ; end mutable-sek-bdata
+  ) ; end define
+  (define cap (unsafe-vector*-length data
+              ) ; end unsafe-vector*-length
+  ) ; end define
+  (define h (mutable-sek-bhead e
+            ) ; end mutable-sek-bhead
+  ) ; end define
+  (define n (mutable-sek-bsize e
+            ) ; end mutable-sek-bsize
+  ) ; end define
+  (and s
+       (unsafe-fx> cap 0
+       ) ; end unsafe-fx>
+       (let ([r (support-range s
+                ) ; end support-range
+             ] ; end r
+            ) ; end form
+         (define rh (range-head r
+                    ) ; end range-head
+         ) ; end define
+         (define rn (range-size r
+                    ) ; end range-size
+         ) ; end define
+         (and (unsafe-fx< rn cap
+              ) ; end unsafe-fx<
+              (unsafe-fx= (wrap+ (unsafe-fx+ h n
+                                 ) ; end unsafe-fx+
+                                 cap
+                          ) ; end wrap+
+                          (wrap+ (unsafe-fx+ rh rn
+                                 ) ; end unsafe-fx+
+                                 cap
+                          ) ; end wrap+
+              ) ; end unsafe-fx=
+              (unsafe-struct*-cas! s 1 r (pack rh (unsafe-fx+ rn 1
+                                                  ) ; end unsafe-fx+
+                                         ) ; end pack
+              ) ; end unsafe-struct*-cas!
+         ) ; end and
+       ) ; end let
+  ) ; end and
+) ; end define
+
+;; 返回认领到的新 head, 或 #f
+(define (claim-front! e
+        ) ; end claim-front!
+  (define s (mutable-sek-fsupport e
+            ) ; end mutable-sek-fsupport
+  ) ; end define
+  (define data (mutable-sek-fdata e
+               ) ; end mutable-sek-fdata
+  ) ; end define
+  (define cap (unsafe-vector*-length data
+              ) ; end unsafe-vector*-length
+  ) ; end define
+  (define h (mutable-sek-fhead e
+            ) ; end mutable-sek-fhead
+  ) ; end define
+  (and s
+       (unsafe-fx> cap 0
+       ) ; end unsafe-fx>
+       (let ([r (support-range s
+                ) ; end support-range
+             ] ; end r
+            ) ; end form
+         (define rh (range-head r
+                    ) ; end range-head
+         ) ; end define
+         (define rn (range-size r
+                    ) ; end range-size
+         ) ; end define
+         (and (unsafe-fx< rn cap
+              ) ; end unsafe-fx<
+              (unsafe-fx= h rh
+              ) ; end unsafe-fx=
+              (let ([h* (wrap- (unsafe-fx- rh 1
+                               ) ; end unsafe-fx-
+                               cap
+                        ) ; end wrap-
+                    ] ; end h*
+                   ) ; end form
+                (and (unsafe-struct*-cas! s 1 r (pack h* (unsafe-fx+ rn 1
+                                                         ) ; end unsafe-fx+
+                                                ) ; end pack
+                     ) ; end unsafe-struct*-cas!
+                     h*
+                ) ; end and
+              ) ; end let
+         ) ; end and
+       ) ; end let
+  ) ; end and
+) ; end define
+
+;; 把一侧包装成 chunk 记录 (共享时 owner 为 none); 包装后该侧视为共享
+(define (wrap-front e
+        ) ; end wrap-front
+  (define n (mutable-sek-fsize e
+            ) ; end mutable-sek-fsize
+  ) ; end define
+  (cond
+    [(fx= n 0
+     ) ; end fx=
+     empty-chunk
+    ] ; end clause
+    [else
+     (define data (mutable-sek-fdata e
+                  ) ; end mutable-sek-fdata
+     ) ; end define
+     (define h (mutable-sek-fhead e
+               ) ; end mutable-sek-fhead
+     ) ; end define
+     (cond
+       [(mutable-sek-fshared? e
+        ) ; end mutable-sek-fshared?
+        ;; 同一 data 只能有一个 support 管辖 range, 复用
+        (make-chunk (mutable-sek-fsupport e
+                    ) ; end mutable-sek-fsupport
+                    h n none n
+        ) ; end make-chunk
+       ] ; end clause
+       [else
+        (define s (support data (pack h n
+                                ) ; end pack
+                  ) ; end support
+        ) ; end define
+        (set-mutable-sek-fshared?! e #t
+        ) ; end set-mutable-sek-fshared?!
+        (set-mutable-sek-fsupport! e s
+        ) ; end set-mutable-sek-fsupport!
+        (make-chunk s h n (mutable-sek-owner e
+                          ) ; end mutable-sek-owner
+                    n
+        ) ; end make-chunk
+       ] ; end else
+     ) ; end cond
+    ] ; end else
+  ) ; end cond
+) ; end define
+
+(define (wrap-back e
+        ) ; end wrap-back
+  (define n (mutable-sek-bsize e
+            ) ; end mutable-sek-bsize
+  ) ; end define
+  (cond
+    [(fx= n 0
+     ) ; end fx=
+     empty-chunk
+    ] ; end clause
+    [else
+     (define data (mutable-sek-bdata e
+                  ) ; end mutable-sek-bdata
+     ) ; end define
+     (define h (mutable-sek-bhead e
+               ) ; end mutable-sek-bhead
+     ) ; end define
+     (cond
+       [(mutable-sek-bshared? e
+        ) ; end mutable-sek-bshared?
+        (make-chunk (mutable-sek-bsupport e
+                    ) ; end mutable-sek-bsupport
+                    h n none n
+        ) ; end make-chunk
+       ] ; end clause
+       [else
+        (define s (support data (pack h n
+                                ) ; end pack
+                  ) ; end support
+        ) ; end define
+        (set-mutable-sek-bshared?! e #t
+        ) ; end set-mutable-sek-bshared?!
+        (set-mutable-sek-bsupport! e s
+        ) ; end set-mutable-sek-bsupport!
+        (make-chunk s h n (mutable-sek-owner e
+                          ) ; end mutable-sek-owner
+                    n
+        ) ; end make-chunk
+       ] ; end else
+     ) ; end cond
+    ] ; end else
+  ) ; end cond
+) ; end define
+
+;; 用一个 chunk 记录装入一侧 (chunk 归当前 owner 独占时 data 可直接写)
+(define (adopt-front! e c
+        ) ; end adopt-front!
+  (set-mutable-sek-fdata! e (chunk-data c
+                            ) ; end chunk-data
+  ) ; end set-mutable-sek-fdata!
+  (set-mutable-sek-fhead! e (chunk-vhead c
+                            ) ; end chunk-vhead
+  ) ; end set-mutable-sek-fhead!
+  (set-mutable-sek-fsize! e (chunk-vsize c
+                            ) ; end chunk-vsize
+  ) ; end set-mutable-sek-fsize!
+  (define shared? (not (eq? (chunk-owner c
+                            ) ; end chunk-owner
+                            (mutable-sek-owner e
+                            ) ; end mutable-sek-owner
+                       ) ; end eq?
+                  ) ; end not
+  ) ; end define
+  (set-mutable-sek-fshared?! e shared?
+  ) ; end set-mutable-sek-fshared?!
+  (set-mutable-sek-fsupport! e (and shared? (chunk-support c
+                                            ) ; end chunk-support
+                               ) ; end and
+  ) ; end set-mutable-sek-fsupport!
+) ; end define
+
+(define (adopt-back! e c
+        ) ; end adopt-back!
+  (set-mutable-sek-bdata! e (chunk-data c
+                            ) ; end chunk-data
+  ) ; end set-mutable-sek-bdata!
+  (set-mutable-sek-bhead! e (chunk-vhead c
+                            ) ; end chunk-vhead
+  ) ; end set-mutable-sek-bhead!
+  (set-mutable-sek-bsize! e (chunk-vsize c
+                            ) ; end chunk-vsize
+  ) ; end set-mutable-sek-bsize!
+  (define shared? (not (eq? (chunk-owner c
+                            ) ; end chunk-owner
+                            (mutable-sek-owner e
+                            ) ; end mutable-sek-owner
+                       ) ; end eq?
+                  ) ; end not
+  ) ; end define
+  (set-mutable-sek-bshared?! e shared?
+  ) ; end set-mutable-sek-bshared?!
+  (set-mutable-sek-bsupport! e (and shared? (chunk-support c
+                                            ) ; end chunk-support
+                               ) ; end and
+  ) ; end set-mutable-sek-bsupport!
+) ; end define
+
+;; 装入一个已经进了持久树的 chunk: 无论 owner, 一律视为共享
+(define (adopt-shared-front! e c
+        ) ; end adopt-shared-front!
+  (set-mutable-sek-fdata! e (chunk-data c
+                            ) ; end chunk-data
+  ) ; end set-mutable-sek-fdata!
+  (set-mutable-sek-fhead! e (chunk-vhead c
+                            ) ; end chunk-vhead
+  ) ; end set-mutable-sek-fhead!
+  (set-mutable-sek-fsize! e (chunk-vsize c
+                            ) ; end chunk-vsize
+  ) ; end set-mutable-sek-fsize!
+  (set-mutable-sek-fshared?! e #t
+  ) ; end set-mutable-sek-fshared?!
+  (set-mutable-sek-fsupport! e (chunk-support c
+                               ) ; end chunk-support
+  ) ; end set-mutable-sek-fsupport!
+) ; end define
+
+(define (adopt-shared-back! e c
+        ) ; end adopt-shared-back!
+  (set-mutable-sek-bdata! e (chunk-data c
+                            ) ; end chunk-data
+  ) ; end set-mutable-sek-bdata!
+  (set-mutable-sek-bhead! e (chunk-vhead c
+                            ) ; end chunk-vhead
+  ) ; end set-mutable-sek-bhead!
+  (set-mutable-sek-bsize! e (chunk-vsize c
+                            ) ; end chunk-vsize
+  ) ; end set-mutable-sek-bsize!
+  (set-mutable-sek-bshared?! e #t
+  ) ; end set-mutable-sek-bshared?!
+  (set-mutable-sek-bsupport! e (chunk-support c
+                               ) ; end chunk-support
+  ) ; end set-mutable-sek-bsupport!
+) ; end define
+
+(define (clear-front! e
+        ) ; end clear-front!
+  (set-mutable-sek-fdata! e NO-DATA
+  ) ; end set-mutable-sek-fdata!
+  (set-mutable-sek-fhead! e 0
+  ) ; end set-mutable-sek-fhead!
+  (set-mutable-sek-fsize! e 0
+  ) ; end set-mutable-sek-fsize!
+  (set-mutable-sek-fshared?! e #t
+  ) ; end set-mutable-sek-fshared?!
+  (set-mutable-sek-fsupport! e #f
+  ) ; end set-mutable-sek-fsupport!
+) ; end define
+
+(define (clear-back! e
+        ) ; end clear-back!
+  (set-mutable-sek-bdata! e NO-DATA
+  ) ; end set-mutable-sek-bdata!
+  (set-mutable-sek-bhead! e 0
+  ) ; end set-mutable-sek-bhead!
+  (set-mutable-sek-bsize! e 0
+  ) ; end set-mutable-sek-bsize!
+  (set-mutable-sek-bshared?! e #t
+  ) ; end set-mutable-sek-bshared?!
+  (set-mutable-sek-bsupport! e #f
+  ) ; end set-mutable-sek-bsupport!
+) ; end define
+
+;; ---------------------------------------------------------------------------
 ;; push
 
 (define (esek-push-front! e x
         ) ; end esek-push-front!
-  (define id (mutable-sek-owner e
-             ) ; end mutable-sek-owner
-  ) ; end define
-  (define f (mutable-sek-front e
-            ) ; end mutable-sek-front
+  (define n (mutable-sek-fsize e
+            ) ; end mutable-sek-fsize
   ) ; end define
   (cond
-    [(not (chunk-full? f 0
-          ) ; end chunk-full?
-     ) ; end not
-     (define f* (chunk-push-front id f x 1 0
-                ) ; end chunk-push-front
-     ) ; end define
-     (unless (eq? f f*
-             ) ; end eq?
-       (set-mutable-sek-front! e f*
-       ) ; end set-mutable-sek-front!
-     ) ; end unless
+    [(unsafe-fx< n LEAF-CAP
+     ) ; end unsafe-fx<
+     (cond
+       [(not (mutable-sek-fshared? e
+             ) ; end mutable-sek-fshared?
+        ) ; end not
+        (define data (mutable-sek-fdata e
+                     ) ; end mutable-sek-fdata
+        ) ; end define
+        (define h0 (unsafe-fx- (mutable-sek-fhead e
+                               ) ; end mutable-sek-fhead
+                               1
+                   ) ; end unsafe-fx-
+        ) ; end define
+        (define h (if (unsafe-fx< h0 0
+                      ) ; end unsafe-fx<
+                      (unsafe-fx+ h0 LEAF-CAP
+                      ) ; end unsafe-fx+
+                      h0
+                  ) ; end if
+        ) ; end define
+        (unsafe-vector*-set! data h x
+        ) ; end unsafe-vector*-set!
+        (set-mutable-sek-fhead! e h
+        ) ; end set-mutable-sek-fhead!
+        (set-mutable-sek-fsize! e (unsafe-fx+ n 1
+                                  ) ; end unsafe-fx+
+        ) ; end set-mutable-sek-fsize!
+       ] ; end clause
+       [(claim-front! e
+        ) ; end claim-front!
+        => (lambda (h
+                   ) ; end h
+             (unsafe-vector*-set! (mutable-sek-fdata e
+                                  ) ; end mutable-sek-fdata
+                                  h x
+             ) ; end unsafe-vector*-set!
+             (set-mutable-sek-fhead! e h
+             ) ; end set-mutable-sek-fhead!
+             (set-mutable-sek-fsize! e (unsafe-fx+ n 1
+                                       ) ; end unsafe-fx+
+             ) ; end set-mutable-sek-fsize!
+           ) ; end lambda
+       ] ; end clause
+       [else
+        (own-front! e
+        ) ; end own-front!
+        (define data (mutable-sek-fdata e
+                     ) ; end mutable-sek-fdata
+        ) ; end define
+        (define h0 (unsafe-fx- (mutable-sek-fhead e
+                               ) ; end mutable-sek-fhead
+                               1
+                   ) ; end unsafe-fx-
+        ) ; end define
+        (define h (if (unsafe-fx< h0 0
+                      ) ; end unsafe-fx<
+                      (unsafe-fx+ h0 LEAF-CAP
+                      ) ; end unsafe-fx+
+                      h0
+                  ) ; end if
+        ) ; end define
+        (unsafe-vector*-set! data h x
+        ) ; end unsafe-vector*-set!
+        (set-mutable-sek-fhead! e h
+        ) ; end set-mutable-sek-fhead!
+        (set-mutable-sek-fsize! e (unsafe-fx+ n 1
+                                  ) ; end unsafe-fx+
+        ) ; end set-mutable-sek-fsize!
+       ] ; end else
+     ) ; end cond
     ] ; end clause
     [else
      (define i (mutable-sek-ifront e
@@ -287,43 +761,97 @@
      (unless (chunk-empty? i
              ) ; end chunk-empty?
        (set-mutable-sek-middle!
-        e (tree-push-front id (mutable-sek-middle e
-                              ) ; end mutable-sek-middle
+        e (tree-push-front (mutable-sek-owner e
+                           ) ; end mutable-sek-owner
+                           (mutable-sek-middle e
+                           ) ; end mutable-sek-middle
                            i (chunk-weight i
                              ) ; end chunk-weight
                            1
           ) ; end tree-push-front
        ) ; end set-mutable-sek-middle!
      ) ; end unless
-     (set-mutable-sek-ifront! e f
+     (set-mutable-sek-ifront! e (wrap-front e
+                                ) ; end wrap-front
      ) ; end set-mutable-sek-ifront!
-     (set-mutable-sek-front! e (chunk-singleton id x 1 0
-                               ) ; end chunk-singleton
-     ) ; end set-mutable-sek-front!
+     (define data (make-vector LEAF-CAP #f
+                  ) ; end make-vector
+     ) ; end define
+     (unsafe-vector*-set! data (unsafe-fx- LEAF-CAP 1
+                               ) ; end unsafe-fx-
+                          x
+     ) ; end unsafe-vector*-set!
+     (set-mutable-sek-fdata! e data
+     ) ; end set-mutable-sek-fdata!
+     (set-mutable-sek-fhead! e (unsafe-fx- LEAF-CAP 1
+                               ) ; end unsafe-fx-
+     ) ; end set-mutable-sek-fhead!
+     (set-mutable-sek-fsize! e 1
+     ) ; end set-mutable-sek-fsize!
+     (set-mutable-sek-fshared?! e #f
+     ) ; end set-mutable-sek-fshared?!
     ] ; end else
   ) ; end cond
 ) ; end define
 
 (define (esek-push-back! e x
         ) ; end esek-push-back!
-  (define id (mutable-sek-owner e
-             ) ; end mutable-sek-owner
-  ) ; end define
-  (define b (mutable-sek-back e
-            ) ; end mutable-sek-back
+  (define n (mutable-sek-bsize e
+            ) ; end mutable-sek-bsize
   ) ; end define
   (cond
-    [(not (chunk-full? b 0
-          ) ; end chunk-full?
-     ) ; end not
-     (define b* (chunk-push-back id b x 1 0
-                ) ; end chunk-push-back
-     ) ; end define
-     (unless (eq? b b*
-             ) ; end eq?
-       (set-mutable-sek-back! e b*
-       ) ; end set-mutable-sek-back!
-     ) ; end unless
+    [(unsafe-fx< n LEAF-CAP
+     ) ; end unsafe-fx<
+     (cond
+       [(not (mutable-sek-bshared? e
+             ) ; end mutable-sek-bshared?
+        ) ; end not
+        (define data (mutable-sek-bdata e
+                     ) ; end mutable-sek-bdata
+        ) ; end define
+        (define j (unsafe-fx+ (mutable-sek-bhead e
+                              ) ; end mutable-sek-bhead
+                              n
+                  ) ; end unsafe-fx+
+        ) ; end define
+        (unsafe-vector*-set! data (if (unsafe-fx>= j LEAF-CAP
+                                      ) ; end unsafe-fx>=
+                                      (unsafe-fx- j LEAF-CAP
+                                      ) ; end unsafe-fx-
+                                      j
+                                  ) ; end if
+                             x
+        ) ; end unsafe-vector*-set!
+        (set-mutable-sek-bsize! e (unsafe-fx+ n 1
+                                  ) ; end unsafe-fx+
+        ) ; end set-mutable-sek-bsize!
+       ] ; end clause
+       [(claim-back! e
+        ) ; end claim-back!
+        (raw-set! (mutable-sek-bdata e
+                  ) ; end mutable-sek-bdata
+                  (mutable-sek-bhead e
+                  ) ; end mutable-sek-bhead
+                  n x
+        ) ; end raw-set!
+        (set-mutable-sek-bsize! e (unsafe-fx+ n 1
+                                  ) ; end unsafe-fx+
+        ) ; end set-mutable-sek-bsize!
+       ] ; end clause
+       [else
+        (own-back! e
+        ) ; end own-back!
+        (raw-set! (mutable-sek-bdata e
+                  ) ; end mutable-sek-bdata
+                  (mutable-sek-bhead e
+                  ) ; end mutable-sek-bhead
+                  n x
+        ) ; end raw-set!
+        (set-mutable-sek-bsize! e (unsafe-fx+ n 1
+                                  ) ; end unsafe-fx+
+        ) ; end set-mutable-sek-bsize!
+       ] ; end else
+     ) ; end cond
     ] ; end clause
     [else
      (define i (mutable-sek-iback e
@@ -332,19 +860,32 @@
      (unless (chunk-empty? i
              ) ; end chunk-empty?
        (set-mutable-sek-middle!
-        e (tree-push-back id (mutable-sek-middle e
-                             ) ; end mutable-sek-middle
+        e (tree-push-back (mutable-sek-owner e
+                          ) ; end mutable-sek-owner
+                          (mutable-sek-middle e
+                          ) ; end mutable-sek-middle
                           i (chunk-weight i
                             ) ; end chunk-weight
                           1
           ) ; end tree-push-back
        ) ; end set-mutable-sek-middle!
      ) ; end unless
-     (set-mutable-sek-iback! e b
+     (set-mutable-sek-iback! e (wrap-back e
+                               ) ; end wrap-back
      ) ; end set-mutable-sek-iback!
-     (set-mutable-sek-back! e (chunk-singleton id x 1 0
-                              ) ; end chunk-singleton
-     ) ; end set-mutable-sek-back!
+     (define data (make-vector LEAF-CAP #f
+                  ) ; end make-vector
+     ) ; end define
+     (unsafe-vector*-set! data 0 x
+     ) ; end unsafe-vector*-set!
+     (set-mutable-sek-bdata! e data
+     ) ; end set-mutable-sek-bdata!
+     (set-mutable-sek-bhead! e 0
+     ) ; end set-mutable-sek-bhead!
+     (set-mutable-sek-bsize! e 1
+     ) ; end set-mutable-sek-bsize!
+     (set-mutable-sek-bshared?! e #f
+     ) ; end set-mutable-sek-bshared?!
     ] ; end else
   ) ; end cond
 ) ; end define
@@ -355,20 +896,17 @@
 ;; 保证 front 非空 (若序列非空)
 (define (refill-front! e
         ) ; end refill-front!
-  (when (chunk-empty? (mutable-sek-front e
-                      ) ; end mutable-sek-front
-        ) ; end chunk-empty?
-    (define id (mutable-sek-owner e
-               ) ; end mutable-sek-owner
-    ) ; end define
+  (when (fx= 0 (mutable-sek-fsize e
+               ) ; end mutable-sek-fsize
+        ) ; end fx=
     (cond
       [(not (chunk-empty? (mutable-sek-ifront e
                           ) ; end mutable-sek-ifront
             ) ; end chunk-empty?
        ) ; end not
-       (set-mutable-sek-front! e (mutable-sek-ifront e
-                                 ) ; end mutable-sek-ifront
-       ) ; end set-mutable-sek-front!
+       (adopt-front! e (mutable-sek-ifront e
+                       ) ; end mutable-sek-ifront
+       ) ; end adopt-front!
        (set-mutable-sek-ifront! e empty-chunk
        ) ; end set-mutable-sek-ifront!
       ] ; end clause
@@ -378,32 +916,46 @@
        ) ; end not
        (define-values (c m
                       ) ; end c
-         (tree-pop-front id (mutable-sek-middle e
-                            ) ; end mutable-sek-middle
+         (tree-pop-front (mutable-sek-owner e
+                         ) ; end mutable-sek-owner
+                         (mutable-sek-middle e
+                         ) ; end mutable-sek-middle
                          1
          ) ; end tree-pop-front
        ) ; end define-values
-       (set-mutable-sek-front! e c
-       ) ; end set-mutable-sek-front!
        (set-mutable-sek-middle! e m
        ) ; end set-mutable-sek-middle!
+       (adopt-front! e c
+       ) ; end adopt-front!
       ] ; end clause
       [(not (chunk-empty? (mutable-sek-iback e
                           ) ; end mutable-sek-iback
             ) ; end chunk-empty?
        ) ; end not
-       (set-mutable-sek-front! e (mutable-sek-iback e
-                                 ) ; end mutable-sek-iback
-       ) ; end set-mutable-sek-front!
+       (adopt-front! e (mutable-sek-iback e
+                       ) ; end mutable-sek-iback
+       ) ; end adopt-front!
        (set-mutable-sek-iback! e empty-chunk
        ) ; end set-mutable-sek-iback!
       ] ; end clause
       [else
-       (set-mutable-sek-front! e (mutable-sek-back e
-                                 ) ; end mutable-sek-back
-       ) ; end set-mutable-sek-front!
-       (set-mutable-sek-back! e empty-chunk
-       ) ; end set-mutable-sek-back!
+       (set-mutable-sek-fdata! e (mutable-sek-bdata e
+                                 ) ; end mutable-sek-bdata
+       ) ; end set-mutable-sek-fdata!
+       (set-mutable-sek-fhead! e (mutable-sek-bhead e
+                                 ) ; end mutable-sek-bhead
+       ) ; end set-mutable-sek-fhead!
+       (set-mutable-sek-fsize! e (mutable-sek-bsize e
+                                 ) ; end mutable-sek-bsize
+       ) ; end set-mutable-sek-fsize!
+       (set-mutable-sek-fshared?! e (mutable-sek-bshared? e
+                                    ) ; end mutable-sek-bshared?
+       ) ; end set-mutable-sek-fshared?!
+       (set-mutable-sek-fsupport! e (mutable-sek-bsupport e
+                                    ) ; end mutable-sek-bsupport
+       ) ; end set-mutable-sek-fsupport!
+       (clear-back! e
+       ) ; end clear-back!
       ] ; end else
     ) ; end cond
   ) ; end when
@@ -411,20 +963,17 @@
 
 (define (refill-back! e
         ) ; end refill-back!
-  (when (chunk-empty? (mutable-sek-back e
-                      ) ; end mutable-sek-back
-        ) ; end chunk-empty?
-    (define id (mutable-sek-owner e
-               ) ; end mutable-sek-owner
-    ) ; end define
+  (when (fx= 0 (mutable-sek-bsize e
+               ) ; end mutable-sek-bsize
+        ) ; end fx=
     (cond
       [(not (chunk-empty? (mutable-sek-iback e
                           ) ; end mutable-sek-iback
             ) ; end chunk-empty?
        ) ; end not
-       (set-mutable-sek-back! e (mutable-sek-iback e
-                                ) ; end mutable-sek-iback
-       ) ; end set-mutable-sek-back!
+       (adopt-back! e (mutable-sek-iback e
+                      ) ; end mutable-sek-iback
+       ) ; end adopt-back!
        (set-mutable-sek-iback! e empty-chunk
        ) ; end set-mutable-sek-iback!
       ] ; end clause
@@ -434,32 +983,46 @@
        ) ; end not
        (define-values (c m
                       ) ; end c
-         (tree-pop-back id (mutable-sek-middle e
-                           ) ; end mutable-sek-middle
+         (tree-pop-back (mutable-sek-owner e
+                        ) ; end mutable-sek-owner
+                        (mutable-sek-middle e
+                        ) ; end mutable-sek-middle
                         1
          ) ; end tree-pop-back
        ) ; end define-values
-       (set-mutable-sek-back! e c
-       ) ; end set-mutable-sek-back!
        (set-mutable-sek-middle! e m
        ) ; end set-mutable-sek-middle!
+       (adopt-back! e c
+       ) ; end adopt-back!
       ] ; end clause
       [(not (chunk-empty? (mutable-sek-ifront e
                           ) ; end mutable-sek-ifront
             ) ; end chunk-empty?
        ) ; end not
-       (set-mutable-sek-back! e (mutable-sek-ifront e
-                                ) ; end mutable-sek-ifront
-       ) ; end set-mutable-sek-back!
+       (adopt-back! e (mutable-sek-ifront e
+                      ) ; end mutable-sek-ifront
+       ) ; end adopt-back!
        (set-mutable-sek-ifront! e empty-chunk
        ) ; end set-mutable-sek-ifront!
       ] ; end clause
       [else
-       (set-mutable-sek-back! e (mutable-sek-front e
-                                ) ; end mutable-sek-front
-       ) ; end set-mutable-sek-back!
-       (set-mutable-sek-front! e empty-chunk
-       ) ; end set-mutable-sek-front!
+       (set-mutable-sek-bdata! e (mutable-sek-fdata e
+                                 ) ; end mutable-sek-fdata
+       ) ; end set-mutable-sek-bdata!
+       (set-mutable-sek-bhead! e (mutable-sek-fhead e
+                                 ) ; end mutable-sek-fhead
+       ) ; end set-mutable-sek-bhead!
+       (set-mutable-sek-bsize! e (mutable-sek-fsize e
+                                 ) ; end mutable-sek-fsize
+       ) ; end set-mutable-sek-bsize!
+       (set-mutable-sek-bshared?! e (mutable-sek-fshared? e
+                                    ) ; end mutable-sek-fshared?
+       ) ; end set-mutable-sek-bshared?!
+       (set-mutable-sek-bsupport! e (mutable-sek-fsupport e
+                                    ) ; end mutable-sek-fsupport
+       ) ; end set-mutable-sek-bsupport!
+       (clear-front! e
+       ) ; end clear-front!
       ] ; end else
     ) ; end cond
   ) ; end when
@@ -467,126 +1030,192 @@
 
 (define (esek-pop-front! e
         ) ; end esek-pop-front!
-  (define f (mutable-sek-front e
-            ) ; end mutable-sek-front
+  (when (fx= 0 (mutable-sek-fsize e
+               ) ; end mutable-sek-fsize
+        ) ; end fx=
+    (refill-front! e
+    ) ; end refill-front!
+  ) ; end when
+  (define data (mutable-sek-fdata e
+               ) ; end mutable-sek-fdata
   ) ; end define
-  (cond
-    [(not (chunk-empty? f
-          ) ; end chunk-empty?
-     ) ; end not
-     (define-values (x f*
-                    ) ; end x
-       (chunk-pop-front (mutable-sek-owner e
-                        ) ; end mutable-sek-owner
-                        f 0
-       ) ; end chunk-pop-front
-     ) ; end define-values
-     (unless (eq? f f*
-             ) ; end eq?
-       (set-mutable-sek-front! e f*
-       ) ; end set-mutable-sek-front!
-     ) ; end unless
-     x
-    ] ; end clause
-    [else
-     (refill-front! e
-     ) ; end refill-front!
-     (define-values (x f*
-                    ) ; end x
-       (chunk-pop-front (mutable-sek-owner e
-                        ) ; end mutable-sek-owner
-                        (mutable-sek-front e
-                        ) ; end mutable-sek-front
-                        0
-       ) ; end chunk-pop-front
-     ) ; end define-values
-     (set-mutable-sek-front! e f*
-     ) ; end set-mutable-sek-front!
-     x
-    ] ; end else
-  ) ; end cond
+  (define h (mutable-sek-fhead e
+            ) ; end mutable-sek-fhead
+  ) ; end define
+  (define n (mutable-sek-fsize e
+            ) ; end mutable-sek-fsize
+  ) ; end define
+  (define x (unsafe-vector*-ref data h
+            ) ; end unsafe-vector*-ref
+  ) ; end define
+  (unless (mutable-sek-fshared? e
+          ) ; end mutable-sek-fshared?
+    (unsafe-vector*-set! data h #f
+    ) ; end unsafe-vector*-set!
+  ) ; end unless
+  (define h1 (unsafe-fx+ h 1
+             ) ; end unsafe-fx+
+  ) ; end define
+  (set-mutable-sek-fhead! e (if (unsafe-fx>= h1 (unsafe-vector*-length data
+                                                ) ; end unsafe-vector*-length
+                                ) ; end unsafe-fx>=
+                                0 h1
+                            ) ; end if
+  ) ; end set-mutable-sek-fhead!
+  (set-mutable-sek-fsize! e (unsafe-fx- n 1
+                            ) ; end unsafe-fx-
+  ) ; end set-mutable-sek-fsize!
+  x
 ) ; end define
 
 (define (esek-pop-back! e
         ) ; end esek-pop-back!
-  (define b (mutable-sek-back e
-            ) ; end mutable-sek-back
+  (when (fx= 0 (mutable-sek-bsize e
+               ) ; end mutable-sek-bsize
+        ) ; end fx=
+    (refill-back! e
+    ) ; end refill-back!
+  ) ; end when
+  (define data (mutable-sek-bdata e
+               ) ; end mutable-sek-bdata
   ) ; end define
-  (cond
-    [(not (chunk-empty? b
-          ) ; end chunk-empty?
-     ) ; end not
-     (define-values (x b*
-                    ) ; end x
-       (chunk-pop-back (mutable-sek-owner e
-                       ) ; end mutable-sek-owner
-                       b 0
-       ) ; end chunk-pop-back
-     ) ; end define-values
-     (unless (eq? b b*
-             ) ; end eq?
-       (set-mutable-sek-back! e b*
-       ) ; end set-mutable-sek-back!
-     ) ; end unless
-     x
-    ] ; end clause
-    [else
-     (refill-back! e
-     ) ; end refill-back!
-     (define-values (x b*
-                    ) ; end x
-       (chunk-pop-back (mutable-sek-owner e
-                       ) ; end mutable-sek-owner
-                       (mutable-sek-back e
-                       ) ; end mutable-sek-back
-                       0
-       ) ; end chunk-pop-back
-     ) ; end define-values
-     (set-mutable-sek-back! e b*
-     ) ; end set-mutable-sek-back!
-     x
-    ] ; end else
-  ) ; end cond
+  (define h (mutable-sek-bhead e
+            ) ; end mutable-sek-bhead
+  ) ; end define
+  (define n (mutable-sek-bsize e
+            ) ; end mutable-sek-bsize
+  ) ; end define
+  (define j (unsafe-fx+ h (unsafe-fx- n 1
+                          ) ; end unsafe-fx-
+            ) ; end unsafe-fx+
+  ) ; end define
+  (define cap (unsafe-vector*-length data
+              ) ; end unsafe-vector*-length
+  ) ; end define
+  (define i (if (unsafe-fx>= j cap
+                ) ; end unsafe-fx>=
+                (unsafe-fx- j cap
+                ) ; end unsafe-fx-
+                j
+            ) ; end if
+  ) ; end define
+  (define x (unsafe-vector*-ref data i
+            ) ; end unsafe-vector*-ref
+  ) ; end define
+  (unless (mutable-sek-bshared? e
+          ) ; end mutable-sek-bshared?
+    (unsafe-vector*-set! data i #f
+    ) ; end unsafe-vector*-set!
+  ) ; end unless
+  (set-mutable-sek-bsize! e (unsafe-fx- n 1
+                            ) ; end unsafe-fx-
+  ) ; end set-mutable-sek-bsize!
+  x
 ) ; end define
 
 (define (esek-first e
         ) ; end esek-first
-  (refill-front! e
-  ) ; end refill-front!
-  (chunk-first (mutable-sek-front e
-               ) ; end mutable-sek-front
-  ) ; end chunk-first
+  (when (fx= 0 (mutable-sek-fsize e
+               ) ; end mutable-sek-fsize
+        ) ; end fx=
+    (refill-front! e
+    ) ; end refill-front!
+  ) ; end when
+  (unsafe-vector*-ref (mutable-sek-fdata e
+                      ) ; end mutable-sek-fdata
+                      (mutable-sek-fhead e
+                      ) ; end mutable-sek-fhead
+  ) ; end unsafe-vector*-ref
 ) ; end define
 
 (define (esek-last e
         ) ; end esek-last
-  (refill-back! e
-  ) ; end refill-back!
-  (chunk-last (mutable-sek-back e
-              ) ; end mutable-sek-back
-  ) ; end chunk-last
+  (when (fx= 0 (mutable-sek-bsize e
+               ) ; end mutable-sek-bsize
+        ) ; end fx=
+    (refill-back! e
+    ) ; end refill-back!
+  ) ; end when
+  (define data (mutable-sek-bdata e
+               ) ; end mutable-sek-bdata
+  ) ; end define
+  (define j (unsafe-fx+ (mutable-sek-bhead e
+                        ) ; end mutable-sek-bhead
+                        (unsafe-fx- (mutable-sek-bsize e
+                                    ) ; end mutable-sek-bsize
+                                    1
+                        ) ; end unsafe-fx-
+            ) ; end unsafe-fx+
+  ) ; end define
+  (define cap (unsafe-vector*-length data
+              ) ; end unsafe-vector*-length
+  ) ; end define
+  (unsafe-vector*-ref data (if (unsafe-fx>= j cap
+                               ) ; end unsafe-fx>=
+                               (unsafe-fx- j cap
+                               ) ; end unsafe-fx-
+                               j
+                           ) ; end if
+  ) ; end unsafe-vector*-ref
 ) ; end define
 
 ;; ---------------------------------------------------------------------------
 ;; ref / set!
 
+(begin-encourage-inline
+  (define (raw-ref data h i
+          ) ; end raw-ref
+    (define j (unsafe-fx+ h i
+              ) ; end unsafe-fx+
+    ) ; end define
+    (define cap (unsafe-vector*-length data
+                ) ; end unsafe-vector*-length
+    ) ; end define
+    (unsafe-vector*-ref data (if (unsafe-fx>= j cap
+                                 ) ; end unsafe-fx>=
+                                 (unsafe-fx- j cap
+                                 ) ; end unsafe-fx-
+                                 j
+                             ) ; end if
+    ) ; end unsafe-vector*-ref
+  ) ; end define
+  (define (raw-set! data h i x
+          ) ; end raw-set!
+    (define j (unsafe-fx+ h i
+              ) ; end unsafe-fx+
+    ) ; end define
+    (define cap (unsafe-vector*-length data
+                ) ; end unsafe-vector*-length
+    ) ; end define
+    (unsafe-vector*-set! data (if (unsafe-fx>= j cap
+                                  ) ; end unsafe-fx>=
+                                  (unsafe-fx- j cap
+                                  ) ; end unsafe-fx-
+                                  j
+                              ) ; end if
+                         x
+    ) ; end unsafe-vector*-set!
+  ) ; end define
+) ; end begin-encourage-inline
+
 (define (esek-ref e i
         ) ; end esek-ref
-  (define f (mutable-sek-front e
-            ) ; end mutable-sek-front
-  ) ; end define
-  (define wf (chunk-weight f
-             ) ; end chunk-weight
+  (define wf (mutable-sek-fsize e
+             ) ; end mutable-sek-fsize
   ) ; end define
   (cond
-    [(fx< i wf
-     ) ; end fx<
-     (chunk-ref f i
-     ) ; end chunk-ref
+    [(unsafe-fx< i wf
+     ) ; end unsafe-fx<
+     (raw-ref (mutable-sek-fdata e
+              ) ; end mutable-sek-fdata
+              (mutable-sek-fhead e
+              ) ; end mutable-sek-fhead
+              i
+     ) ; end raw-ref
     ] ; end clause
     [else
-     (define i1 (fx- i wf
-                ) ; end fx-
+     (define i1 (unsafe-fx- i wf
+                ) ; end unsafe-fx-
      ) ; end define
      (define fi (mutable-sek-ifront e
                 ) ; end mutable-sek-ifront
@@ -595,14 +1224,14 @@
                  ) ; end chunk-weight
      ) ; end define
      (cond
-       [(fx< i1 wfi
-        ) ; end fx<
+       [(unsafe-fx< i1 wfi
+        ) ; end unsafe-fx<
         (chunk-ref fi i1
         ) ; end chunk-ref
        ] ; end clause
        [else
-        (define i2 (fx- i1 wfi
-                   ) ; end fx-
+        (define i2 (unsafe-fx- i1 wfi
+                   ) ; end unsafe-fx-
         ) ; end define
         (define m (mutable-sek-middle e
                   ) ; end mutable-sek-middle
@@ -611,14 +1240,14 @@
                    ) ; end tree-weight
         ) ; end define
         (cond
-          [(fx< i2 wm
-           ) ; end fx<
+          [(unsafe-fx< i2 wm
+           ) ; end unsafe-fx<
            (tree-ref m i2 1
            ) ; end tree-ref
           ] ; end clause
           [else
-           (define i3 (fx- i2 wm
-                      ) ; end fx-
+           (define i3 (unsafe-fx- i2 wm
+                      ) ; end unsafe-fx-
            ) ; end define
            (define bi (mutable-sek-iback e
                       ) ; end mutable-sek-iback
@@ -626,15 +1255,17 @@
            (define wbi (chunk-weight bi
                        ) ; end chunk-weight
            ) ; end define
-           (if (fx< i3 wbi
-               ) ; end fx<
+           (if (unsafe-fx< i3 wbi
+               ) ; end unsafe-fx<
                (chunk-ref bi i3
                ) ; end chunk-ref
-               (chunk-ref (mutable-sek-back e
-                          ) ; end mutable-sek-back
-                          (fx- i3 wbi
-                          ) ; end fx-
-               ) ; end chunk-ref
+               (raw-ref (mutable-sek-bdata e
+                        ) ; end mutable-sek-bdata
+                        (mutable-sek-bhead e
+                        ) ; end mutable-sek-bhead
+                        (unsafe-fx- i3 wbi
+                        ) ; end unsafe-fx-
+               ) ; end raw-ref
            ) ; end if
           ] ; end else
         ) ; end cond
@@ -646,25 +1277,27 @@
 
 (define (esek-set! e i x
         ) ; end esek-set!
-  (define id (mutable-sek-owner e
-             ) ; end mutable-sek-owner
-  ) ; end define
-  (define f (mutable-sek-front e
-            ) ; end mutable-sek-front
-  ) ; end define
-  (define wf (chunk-weight f
-             ) ; end chunk-weight
+  (define wf (mutable-sek-fsize e
+             ) ; end mutable-sek-fsize
   ) ; end define
   (cond
-    [(fx< i wf
-     ) ; end fx<
-     (set-mutable-sek-front! e (chunk-set id f i x 0
-                               ) ; end chunk-set
-     ) ; end set-mutable-sek-front!
+    [(unsafe-fx< i wf
+     ) ; end unsafe-fx<
+     (own-front! e
+     ) ; end own-front!
+     (raw-set! (mutable-sek-fdata e
+               ) ; end mutable-sek-fdata
+               (mutable-sek-fhead e
+               ) ; end mutable-sek-fhead
+               i x
+     ) ; end raw-set!
     ] ; end clause
     [else
-     (define i1 (fx- i wf
-                ) ; end fx-
+     (define id (mutable-sek-owner e
+                ) ; end mutable-sek-owner
+     ) ; end define
+     (define i1 (unsafe-fx- i wf
+                ) ; end unsafe-fx-
      ) ; end define
      (define fi (mutable-sek-ifront e
                 ) ; end mutable-sek-ifront
@@ -673,15 +1306,15 @@
                  ) ; end chunk-weight
      ) ; end define
      (cond
-       [(fx< i1 wfi
-        ) ; end fx<
+       [(unsafe-fx< i1 wfi
+        ) ; end unsafe-fx<
         (set-mutable-sek-ifront! e (chunk-set id fi i1 x 0
                                    ) ; end chunk-set
         ) ; end set-mutable-sek-ifront!
        ] ; end clause
        [else
-        (define i2 (fx- i1 wfi
-                   ) ; end fx-
+        (define i2 (unsafe-fx- i1 wfi
+                   ) ; end unsafe-fx-
         ) ; end define
         (define m (mutable-sek-middle e
                   ) ; end mutable-sek-middle
@@ -690,15 +1323,15 @@
                    ) ; end tree-weight
         ) ; end define
         (cond
-          [(fx< i2 wm
-           ) ; end fx<
+          [(unsafe-fx< i2 wm
+           ) ; end unsafe-fx<
            (set-mutable-sek-middle! e (tree-set id m i2 x 1
                                       ) ; end tree-set
            ) ; end set-mutable-sek-middle!
           ] ; end clause
           [else
-           (define i3 (fx- i2 wm
-                      ) ; end fx-
+           (define i3 (unsafe-fx- i2 wm
+                      ) ; end unsafe-fx-
            ) ; end define
            (define bi (mutable-sek-iback e
                       ) ; end mutable-sek-iback
@@ -706,20 +1339,26 @@
            (define wbi (chunk-weight bi
                        ) ; end chunk-weight
            ) ; end define
-           (if (fx< i3 wbi
-               ) ; end fx<
-               (set-mutable-sek-iback! e (chunk-set id bi i3 x 0
-                                         ) ; end chunk-set
-               ) ; end set-mutable-sek-iback!
-               (set-mutable-sek-back!
-                e (chunk-set id (mutable-sek-back e
-                                ) ; end mutable-sek-back
-                             (fx- i3 wbi
-                             ) ; end fx-
-                             x 0
-                  ) ; end chunk-set
-               ) ; end set-mutable-sek-back!
-           ) ; end if
+           (cond
+             [(unsafe-fx< i3 wbi
+              ) ; end unsafe-fx<
+              (set-mutable-sek-iback! e (chunk-set id bi i3 x 0
+                                        ) ; end chunk-set
+              ) ; end set-mutable-sek-iback!
+             ] ; end clause
+             [else
+              (own-back! e
+              ) ; end own-back!
+              (raw-set! (mutable-sek-bdata e
+                        ) ; end mutable-sek-bdata
+                        (mutable-sek-bhead e
+                        ) ; end mutable-sek-bhead
+                        (unsafe-fx- i3 wbi
+                        ) ; end unsafe-fx-
+                        x
+              ) ; end raw-set!
+             ] ; end else
+           ) ; end cond
           ] ; end else
         ) ; end cond
        ] ; end else
@@ -736,19 +1375,21 @@
   (set-mutable-sek-owner! e (make-owner
                             ) ; end make-owner
   ) ; end set-mutable-sek-owner!
-  (set-mutable-sek-front! e empty-chunk
-  ) ; end set-mutable-sek-front!
+  (clear-front! e
+  ) ; end clear-front!
   (set-mutable-sek-ifront! e empty-chunk
   ) ; end set-mutable-sek-ifront!
   (set-mutable-sek-middle! e the-empty
   ) ; end set-mutable-sek-middle!
   (set-mutable-sek-iback! e empty-chunk
   ) ; end set-mutable-sek-iback!
-  (set-mutable-sek-back! e empty-chunk
-  ) ; end set-mutable-sek-back!
+  (clear-back! e
+  ) ; end clear-back!
 ) ; end define
 
-;; 把内块压入 middle, 返回满足层不变量的深度 0 树 (不改 owner)
+;; 把内块压入 middle、两侧包装成 chunk, 返回满足层不变量的深度 0 树 (owner 不变),
+;; 并把 e 的状态同步成这棵树 (populate 可能原地改了 e 独占的块, 所以必须回写);
+;; 之后两侧视为共享 (惰性写时复制 / 单调认领)。
 (define (esek->tree e
         ) ; end esek->tree
   (define id (mutable-sek-owner e
@@ -783,41 +1424,53 @@
   ) ; end set-mutable-sek-ifront!
   (set-mutable-sek-iback! e empty-chunk
   ) ; end set-mutable-sek-iback!
-  (set-mutable-sek-middle! e m2
-  ) ; end set-mutable-sek-middle!
-  (define t (level (fx+ (chunk-weight (mutable-sek-front e
-                                      ) ; end mutable-sek-front
-                        ) ; end chunk-weight
-                        (fx+ (tree-weight m2
-                             ) ; end tree-weight
-                             (chunk-weight (mutable-sek-back e
-                                           ) ; end mutable-sek-back
-                             ) ; end chunk-weight
-                        ) ; end fx+
-                   ) ; end fx+
-                   (mutable-sek-front e
-                   ) ; end mutable-sek-front
-                   m2 (mutable-sek-back e
-                      ) ; end mutable-sek-back
-            ) ; end level
+  (define f (wrap-front e
+            ) ; end wrap-front
   ) ; end define
-  (if (fx= 0 (level-weight t
-             ) ; end level-weight
-      ) ; end fx=
-      the-empty
-      (populate-back id (populate-front id t 0
-                        ) ; end populate-front
-                     0
-      ) ; end populate-back
-  ) ; end if
+  (define b (wrap-back e
+            ) ; end wrap-back
+  ) ; end define
+  (define w (fx+ (chunk-weight f
+                 ) ; end chunk-weight
+                 (fx+ (tree-weight m2
+                      ) ; end tree-weight
+                      (chunk-weight b
+                      ) ; end chunk-weight
+                 ) ; end fx+
+            ) ; end fx+
+  ) ; end define
+  (cond
+    [(fx= 0 w
+     ) ; end fx=
+     (set-mutable-sek-middle! e the-empty
+     ) ; end set-mutable-sek-middle!
+     the-empty
+    ] ; end clause
+    [else
+     (define t0 (level w f m2 b
+                ) ; end level
+     ) ; end define
+     (define t (populate-back id (populate-front id t0 0
+                                 ) ; end populate-front
+                              0
+               ) ; end populate-back
+     ) ; end define
+     ;; populate 没动 (常见): e 的两侧已由 wrap 标成共享、middle 就是 m2, 不必回写
+     (if (eq? t t0
+         ) ; end eq?
+         (set-mutable-sek-middle! e m2
+         ) ; end set-mutable-sek-middle!
+         (sync-from-tree! e t
+         ) ; end sync-from-tree!
+     ) ; end if
+     t
+    ] ; end else
+  ) ; end cond
 ) ; end define
 
-;; 用树装回 (新 owner)
-(define (tree->esek! e t
-        ) ; end tree->esek!
-  (set-mutable-sek-owner! e (make-owner
-                            ) ; end make-owner
-  ) ; end set-mutable-sek-owner!
+;; e 的五段 := 树 t 的三段 (两侧共享)
+(define (sync-from-tree! e t
+        ) ; end sync-from-tree!
   (set-mutable-sek-ifront! e empty-chunk
   ) ; end set-mutable-sek-ifront!
   (set-mutable-sek-iback! e empty-chunk
@@ -825,28 +1478,38 @@
   (cond
     [(the-empty? t
      ) ; end the-empty?
-     (set-mutable-sek-front! e empty-chunk
-     ) ; end set-mutable-sek-front!
+     (clear-front! e
+     ) ; end clear-front!
      (set-mutable-sek-middle! e the-empty
      ) ; end set-mutable-sek-middle!
-     (set-mutable-sek-back! e empty-chunk
-     ) ; end set-mutable-sek-back!
+     (clear-back! e
+     ) ; end clear-back!
     ] ; end clause
     [else
-     (set-mutable-sek-front! e (level-front t
-                               ) ; end level-front
-     ) ; end set-mutable-sek-front!
+     (adopt-shared-front! e (level-front t
+                            ) ; end level-front
+     ) ; end adopt-shared-front!
      (set-mutable-sek-middle! e (level-middle t
                                 ) ; end level-middle
      ) ; end set-mutable-sek-middle!
-     (set-mutable-sek-back! e (level-back t
-                              ) ; end level-back
-     ) ; end set-mutable-sek-back!
+     (adopt-shared-back! e (level-back t
+                           ) ; end level-back
+     ) ; end adopt-shared-back!
     ] ; end else
   ) ; end cond
 ) ; end define
 
-;; snapshot: O(1) (长序列); e 换新 owner
+;; 用树装回 (新 owner); 两侧共享
+(define (tree->esek! e t
+        ) ; end tree->esek!
+  (set-mutable-sek-owner! e (make-owner
+                            ) ; end make-owner
+  ) ; end set-mutable-sek-owner!
+  (sync-from-tree! e t
+  ) ; end sync-from-tree!
+) ; end define
+
+;; snapshot: O(1); e 换新 owner, 两侧惰性复制
 (define (esek-snapshot e
         ) ; end esek-snapshot
   (define t (esek->tree e
@@ -862,25 +1525,46 @@
 ;; edit: 共享全部块, 新 owner; 首次写时复制
 (define (root->esek r
         ) ; end root->esek
-  (define e (make-esek
-            ) ; end make-esek
-  ) ; end define
   (define t (root->level r
             ) ; end root->level
   ) ; end define
-  (unless (the-empty? t
-          ) ; end the-empty?
-    (set-mutable-sek-front! e (level-front t
-                              ) ; end level-front
-    ) ; end set-mutable-sek-front!
-    (set-mutable-sek-middle! e (level-middle t
-                               ) ; end level-middle
-    ) ; end set-mutable-sek-middle!
-    (set-mutable-sek-back! e (level-back t
-                             ) ; end level-back
-    ) ; end set-mutable-sek-back!
-  ) ; end unless
-  e
+  (cond
+    [(the-empty? t
+     ) ; end the-empty?
+     (make-esek
+     ) ; end make-esek
+    ] ; end clause
+    [else
+     (define f (level-front t
+               ) ; end level-front
+     ) ; end define
+     (define b (level-back t
+               ) ; end level-back
+     ) ; end define
+     (mutable-sek (make-owner
+                  ) ; end make-owner
+                  (chunk-data f
+                  ) ; end chunk-data
+                  (chunk-vhead f
+                  ) ; end chunk-vhead
+                  (chunk-vsize f
+                  ) ; end chunk-vsize
+                  #t (chunk-support f
+                     ) ; end chunk-support
+                  empty-chunk (level-middle t
+                              ) ; end level-middle
+                  empty-chunk
+                  (chunk-data b
+                  ) ; end chunk-data
+                  (chunk-vhead b
+                  ) ; end chunk-vhead
+                  (chunk-vsize b
+                  ) ; end chunk-vsize
+                  #t (chunk-support b
+                     ) ; end chunk-support
+     ) ; end mutable-sek
+    ] ; end else
+  ) ; end cond
 ) ; end define
 
 (define (esek-copy e
@@ -903,38 +1587,15 @@
     ) ; end define
     (esek-clear! src
     ) ; end esek-clear!
-    (define t (tree-concat (mutable-sek-owner dst
-                           ) ; end mutable-sek-owner
-                           t1 t2 0
+    (define id (mutable-sek-owner dst
+               ) ; end mutable-sek-owner
+    ) ; end define
+    (define t (tree-concat id t1 t2 0
               ) ; end tree-concat
     ) ; end define
-    ;; dst 的 owner 不变: t2 中的块 owner 已死 (src 已换), dst 独占的块仍独占
-    (set-mutable-sek-ifront! dst empty-chunk
-    ) ; end set-mutable-sek-ifront!
-    (set-mutable-sek-iback! dst empty-chunk
-    ) ; end set-mutable-sek-iback!
-    (cond
-      [(the-empty? t
-       ) ; end the-empty?
-       (set-mutable-sek-front! dst empty-chunk
-       ) ; end set-mutable-sek-front!
-       (set-mutable-sek-middle! dst the-empty
-       ) ; end set-mutable-sek-middle!
-       (set-mutable-sek-back! dst empty-chunk
-       ) ; end set-mutable-sek-back!
-      ] ; end clause
-      [else
-       (set-mutable-sek-front! dst (level-front t
-                                   ) ; end level-front
-       ) ; end set-mutable-sek-front!
-       (set-mutable-sek-middle! dst (level-middle t
-                                    ) ; end level-middle
-       ) ; end set-mutable-sek-middle!
-       (set-mutable-sek-back! dst (level-back t
-                                  ) ; end level-back
-       ) ; end set-mutable-sek-back!
-      ] ; end else
-    ) ; end cond
+    ;; dst 的 owner 不变: t2 中的块 owner 已死, dst 独占的块仍独占; 两侧按共享装入
+    (sync-from-tree! dst t
+    ) ; end sync-from-tree!
   ) ; end unless
 ) ; end define
 
@@ -964,12 +1625,78 @@
 ;; ---------------------------------------------------------------------------
 ;; 遍历
 
+(define (raw-for-each data h n proc
+        ) ; end raw-for-each
+  (define cap (unsafe-vector*-length data
+              ) ; end unsafe-vector*-length
+  ) ; end define
+  (let loop ([q 0
+             ] ; end q
+            ) ; end form
+    (when (unsafe-fx< q n
+          ) ; end unsafe-fx<
+      (define j (unsafe-fx+ h q
+                ) ; end unsafe-fx+
+      ) ; end define
+      (proc (unsafe-vector*-ref data (if (unsafe-fx>= j cap
+                                         ) ; end unsafe-fx>=
+                                         (unsafe-fx- j cap
+                                         ) ; end unsafe-fx-
+                                         j
+                                     ) ; end if
+            ) ; end unsafe-vector*-ref
+      ) ; end proc
+      (loop (unsafe-fx+ q 1
+            ) ; end unsafe-fx+
+      ) ; end loop
+    ) ; end when
+  ) ; end let
+) ; end define
+
+(define (raw-fold data h n proc acc
+        ) ; end raw-fold
+  (define cap (unsafe-vector*-length data
+              ) ; end unsafe-vector*-length
+  ) ; end define
+  (let loop ([q 0
+             ] ; end q
+             [acc acc
+             ] ; end acc
+            ) ; end form
+    (if (unsafe-fx< q n
+        ) ; end unsafe-fx<
+        (let ([j (unsafe-fx+ h q
+                 ) ; end unsafe-fx+
+              ] ; end j
+             ) ; end form
+          (loop (unsafe-fx+ q 1
+                ) ; end unsafe-fx+
+                (proc (unsafe-vector*-ref data (if (unsafe-fx>= j cap
+                                                   ) ; end unsafe-fx>=
+                                                   (unsafe-fx- j cap
+                                                   ) ; end unsafe-fx-
+                                                   j
+                                               ) ; end if
+                      ) ; end unsafe-vector*-ref
+                      acc
+                ) ; end proc
+          ) ; end loop
+        ) ; end let
+        acc
+    ) ; end if
+  ) ; end let
+) ; end define
+
 (define (esek-for-each e proc
         ) ; end esek-for-each
-  (chunk-for-each (mutable-sek-front e
-                  ) ; end mutable-sek-front
-                  proc
-  ) ; end chunk-for-each
+  (raw-for-each (mutable-sek-fdata e
+                ) ; end mutable-sek-fdata
+                (mutable-sek-fhead e
+                ) ; end mutable-sek-fhead
+                (mutable-sek-fsize e
+                ) ; end mutable-sek-fsize
+                proc
+  ) ; end raw-for-each
   (chunk-for-each (mutable-sek-ifront e
                   ) ; end mutable-sek-ifront
                   proc
@@ -982,18 +1709,26 @@
                   ) ; end mutable-sek-iback
                   proc
   ) ; end chunk-for-each
-  (chunk-for-each (mutable-sek-back e
-                  ) ; end mutable-sek-back
-                  proc
-  ) ; end chunk-for-each
+  (raw-for-each (mutable-sek-bdata e
+                ) ; end mutable-sek-bdata
+                (mutable-sek-bhead e
+                ) ; end mutable-sek-bhead
+                (mutable-sek-bsize e
+                ) ; end mutable-sek-bsize
+                proc
+  ) ; end raw-for-each
 ) ; end define
 
 (define (esek-fold e proc acc
         ) ; end esek-fold
-  (let* ([acc (chunk-fold (mutable-sek-front e
-                          ) ; end mutable-sek-front
-                          proc acc
-              ) ; end chunk-fold
+  (let* ([acc (raw-fold (mutable-sek-fdata e
+                        ) ; end mutable-sek-fdata
+                        (mutable-sek-fhead e
+                        ) ; end mutable-sek-fhead
+                        (mutable-sek-fsize e
+                        ) ; end mutable-sek-fsize
+                        proc acc
+              ) ; end raw-fold
          ] ; end acc
          [acc (chunk-fold (mutable-sek-ifront e
                           ) ; end mutable-sek-ifront
@@ -1011,10 +1746,14 @@
               ) ; end chunk-fold
          ] ; end acc
         ) ; end form
-    (chunk-fold (mutable-sek-back e
-                ) ; end mutable-sek-back
-                proc acc
-    ) ; end chunk-fold
+    (raw-fold (mutable-sek-bdata e
+              ) ; end mutable-sek-bdata
+              (mutable-sek-bhead e
+              ) ; end mutable-sek-bhead
+              (mutable-sek-bsize e
+              ) ; end mutable-sek-bsize
+              proc acc
+    ) ; end raw-fold
   ) ; end let*
 ) ; end define
 
@@ -1045,6 +1784,36 @@
 ) ; end define
 
 ;; 分段游标 (与 root-cursor 同协议)
+(define (raw-segs data h n
+        ) ; end raw-segs
+  (define cap (unsafe-vector*-length data
+              ) ; end unsafe-vector*-length
+  ) ; end define
+  (cond
+    [(fx= n 0
+     ) ; end fx=
+     '()
+    ] ; end clause
+    [(fx<= (fx+ h n
+           ) ; end fx+
+           cap
+     ) ; end fx<=
+     (list (vector 'seg data h (fx+ h n
+                               ) ; end fx+
+           ) ; end vector
+     ) ; end list
+    ] ; end clause
+    [else (list (vector 'seg data h cap
+                ) ; end vector
+                (vector 'seg data 0 (fx- n (fx- cap h
+                                           ) ; end fx-
+                                    ) ; end fx-
+                ) ; end vector
+          ) ; end list
+    ] ; end else
+  ) ; end cond
+) ; end define
+
 (define (esek-cursor e
         ) ; end esek-cursor
   (define (segs c
@@ -1063,9 +1832,13 @@
                         ) ; end chunk-segments
     ) ; end map
   ) ; end define
-  (append (segs (mutable-sek-front e
-                ) ; end mutable-sek-front
-          ) ; end segs
+  (append (raw-segs (mutable-sek-fdata e
+                    ) ; end mutable-sek-fdata
+                    (mutable-sek-fhead e
+                    ) ; end mutable-sek-fhead
+                    (mutable-sek-fsize e
+                    ) ; end mutable-sek-fsize
+          ) ; end raw-segs
           (segs (mutable-sek-ifront e
                 ) ; end mutable-sek-ifront
           ) ; end segs
@@ -1077,9 +1850,13 @@
           (segs (mutable-sek-iback e
                 ) ; end mutable-sek-iback
           ) ; end segs
-          (segs (mutable-sek-back e
-                ) ; end mutable-sek-back
-          ) ; end segs
+          (raw-segs (mutable-sek-bdata e
+                    ) ; end mutable-sek-bdata
+                    (mutable-sek-bhead e
+                    ) ; end mutable-sek-bhead
+                    (mutable-sek-bsize e
+                    ) ; end mutable-sek-bsize
+          ) ; end raw-segs
   ) ; end append
 ) ; end define
 
@@ -1153,14 +1930,49 @@
   (define id (mutable-sek-owner e
              ) ; end mutable-sek-owner
   ) ; end define
-  (chunk-check (mutable-sek-front e
-               ) ; end mutable-sek-front
-               0 who id
-  ) ; end chunk-check
-  (chunk-check (mutable-sek-back e
-               ) ; end mutable-sek-back
-               0 who id
-  ) ; end chunk-check
+  (define (check-raw data h n shared?
+          ) ; end check-raw
+    (define cap (vector-length data
+                ) ; end vector-length
+    ) ; end define
+    (unless (fx<= n cap
+            ) ; end fx<=
+      (error who "raw side larger than its vector: ~a > ~a" n cap
+      ) ; end error
+    ) ; end unless
+    (unless (or (fx= n 0
+                ) ; end fx=
+                (fx< h cap
+                ) ; end fx<
+            ) ; end or
+      (error who "raw head out of range"
+      ) ; end error
+    ) ; end unless
+    (unless (or shared? (fx= cap LEAF-CAP
+                        ) ; end fx=
+            ) ; end or
+      (error who "owned raw side must have LEAF-CAP slots"
+      ) ; end error
+    ) ; end unless
+  ) ; end define
+  (check-raw (mutable-sek-fdata e
+             ) ; end mutable-sek-fdata
+             (mutable-sek-fhead e
+             ) ; end mutable-sek-fhead
+             (mutable-sek-fsize e
+             ) ; end mutable-sek-fsize
+             (mutable-sek-fshared? e
+             ) ; end mutable-sek-fshared?
+  ) ; end check-raw
+  (check-raw (mutable-sek-bdata e
+             ) ; end mutable-sek-bdata
+             (mutable-sek-bhead e
+             ) ; end mutable-sek-bhead
+             (mutable-sek-bsize e
+             ) ; end mutable-sek-bsize
+             (mutable-sek-bshared? e
+             ) ; end mutable-sek-bshared?
+  ) ; end check-raw
   (for-each (lambda (c
                     ) ; end c
               (chunk-check c 0 who id
