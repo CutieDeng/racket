@@ -131,7 +131,7 @@ static Scheme_Object *rr_init(int argc, Scheme_Object **argv)
 {
   int gen, r;
   unsigned char *state, *seed;
-  intptr_t seed_start, seq;
+  intptr_t seed_start, seq, seed_len;
 
   gen = checked_gen("rktrandom_init", argc, argv, 0);
   state = checked_state("rktrandom_init", argc, argv, 1, gen);
@@ -141,9 +141,18 @@ static Scheme_Object *rr_init(int argc, Scheme_Object **argv)
   }
   seed_start = checked_intptr("rktrandom_init", argc, argv, 3);
   seq = checked_intptr("rktrandom_init", argc, argv, 4);
-  if ((seed_start < 0) || (seed_start + 32 > SCHEME_BYTE_STRLEN_VAL(argv[2]))) {
+  seed_len = SCHEME_BYTE_STRLEN_VAL(argv[2]);
+  if (seed_len < 32) {
+    scheme_contract_error("rktrandom_init", "seed byte string is shorter than 32 bytes",
+                          "seed", 1, argv[2],
+                          NULL);
+    return NULL;
+  }
+  /* `seed_len - 32 >= 0` here, and the subtraction cannot overflow
+     where `seed_start + 32` could */
+  if ((seed_start < 0) || (seed_start > seed_len - 32)) {
     scheme_out_of_range("rktrandom_init", "seed byte string", "starting ", argv[3], argv[2],
-                        0, SCHEME_BYTE_STRLEN_VAL(argv[2]) - 32);
+                        0, seed_len - 32);
     return NULL;
   }
   seed = (unsigned char *)SCHEME_BYTE_STR_VAL(argv[2]);
@@ -259,7 +268,11 @@ static Scheme_Object *rr_available_p(int argc, Scheme_Object **argv)
 static Scheme_Object *do_refill(const char *who, rr_fill_proc proc, int argc, Scheme_Object **argv)
 {
   int gen;
-  unsigned char *state, *buf;
+  unsigned char *state;
+  /* `buf` points into the flvector, not at its start, and nothing
+     between its assignment and the fill can trigger a GC, so the
+     GC must not try to fix it up */
+  GC_CAN_IGNORE unsigned char *buf;
   intptr_t n;
 
   gen = checked_gen(who, argc, argv, 0);

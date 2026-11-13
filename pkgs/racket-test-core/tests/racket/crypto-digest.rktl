@@ -248,4 +248,21 @@
 (err/rt-test (hmac-bytes 'shake128 #"k" #"d") exn:fail:contract?)
 (err/rt-test (let ([h (make-hmac 'sha256 #"k")]) (hmac-final! h) (hmac-final! h)) exn:fail?)
 
+;; Kernel primitives: an out-len near the fixnum limit must be reported as
+;; out of range, not wrap around the start+len check and write past `out`
+(when (crypto-primitives-available?)
+  (let ([huge (sub1 (expt 2 62))]
+        [k:oneshot! (dynamic-require ''#%kernel 'crypto-digest-oneshot!)]
+        [k:final! (dynamic-require ''#%kernel 'crypto-digest-final!)]
+        [k:init! (dynamic-require ''#%kernel 'crypto-digest-init!)]
+        [k:ctx-size (dynamic-require ''#%kernel 'crypto-digest-ctx-size)]
+        [k:size (dynamic-require ''#%kernel 'crypto-digest-size)])
+    (err/rt-test (k:oneshot! 'shake128 #"" 0 0 (make-bytes 100) 1 huge) exn:fail:contract?)
+    (err/rt-test (let ([ctx (make-bytes (k:ctx-size 'shake128))])
+                   (k:init! 'shake128 ctx)
+                   (k:final! 'shake128 ctx (make-bytes 100) 1 huge))
+                 exn:fail:contract?)
+    ;; an uninterned symbol is not an algorithm name
+    (err/rt-test (k:size (string->uninterned-symbol "sha256")) exn:fail:contract?)))
+
 (report-errs)

@@ -201,7 +201,7 @@ static int digest_alg_id(const char *who, int argc, Scheme_Object **argv, int po
   Scheme_Object *alg = argv[pos];
   const char *s;
 
-  if (SCHEME_SYMBOLP(alg)) {
+  if (SCHEME_SYMBOLP(alg) && !SCHEME_SYM_WEIRDP(alg)) {
     s = SCHEME_SYM_VAL(alg);
     if (!strcmp(s, "sha224")) return RKTCRYPTO_SHA224;
     if (!strcmp(s, "sha256")) return RKTCRYPTO_SHA256;
@@ -349,9 +349,13 @@ static void check_out_range(const char *who, int argc, Scheme_Object **argv, int
   n = checked_nonneg(who, argc, argv, lpos);
   if ((start < 0) || (start > len))
     scheme_out_of_range(who, "byte string", "starting ", argv[spos], argv[bpos], 0, len);
-  if ((n < 0) || (start + n > len)) {
+  /* `start <= len` holds here, so `len - start` cannot overflow, while
+     `start + n` could for a huge `n` */
+  if (n < 0)
+    scheme_out_of_range(who, "byte string", "ending ", argv[lpos], argv[bpos], start, len);
+  if (n > len - start) {
     Scheme_Object *end_obj;
-    end_obj = scheme_make_integer_value((n < 0) ? -1 : start + n);
+    end_obj = scheme_make_integer_value(start + n);
     scheme_out_of_range(who, "byte string", "ending ", end_obj, argv[bpos], start, len);
   }
   *_start = start;
@@ -379,9 +383,11 @@ static Scheme_Object *crypto_digest_final_bang(int argc, Scheme_Object **argv)
   out_len = len - out_start;
   if (argc > 4) {
     out_len = checked_nonneg(who, argc, argv, 4);
-    if ((out_len < 0) || (out_start + out_len > len)) {
+    if (out_len < 0)
+      scheme_out_of_range(who, "byte string", "ending ", argv[4], argv[2], out_start, len);
+    if (out_len > len - out_start) {
       Scheme_Object *end_obj;
-      end_obj = scheme_make_integer_value((out_len < 0) ? -1 : out_start + out_len);
+      end_obj = scheme_make_integer_value(out_start + out_len);
       scheme_out_of_range(who, "byte string", "ending ", end_obj, argv[2], out_start, len);
     }
   }
@@ -420,7 +426,7 @@ static int aead_alg_id(const char *who, int argc, Scheme_Object **argv, int pos)
   Scheme_Object *alg = argv[pos];
   const char *s;
 
-  if (SCHEME_SYMBOLP(alg)) {
+  if (SCHEME_SYMBOLP(alg) && !SCHEME_SYM_WEIRDP(alg)) {
     s = SCHEME_SYM_VAL(alg);
     if (!strcmp(s, "chacha20-poly1305")) return RKTCRYPTO_AEAD_CHACHA20_POLY1305;
     if (!strcmp(s, "xchacha20-poly1305")) return RKTCRYPTO_AEAD_XCHACHA20_POLY1305;
@@ -765,8 +771,8 @@ static Scheme_Object *crypto_ed25519_sign(int argc, Scheme_Object **argv)
   Scheme_Object *sig;
   unsigned char *seed, *msg, *sigp;
 
-  len = checked_ed25519_private(who, argc, argv, 0);
   check_bytes(who, argc, argv, 1);
+  len = checked_ed25519_private(who, argc, argv, 0);
   sig = fresh_bytes(64);
   seed = bytes_ptr(argv[0]);
   msg = bytes_ptr(argv[1]);
@@ -998,9 +1004,14 @@ static Scheme_Object *crypto_mldsa65_verify(int argc, Scheme_Object **argv)
 #ifdef RKTCRYPTO_UNAVAILABLE
 # define CRYPTO_PRIM(name, proc, mina, maxa) \
   scheme_addto_prim_instance(name, scheme_make_prim_w_arity(unavailable, name, mina, maxa), env)
+# define CRYPTO_PRIM2(name, proc, mina, maxa, minr, maxr) \
+  scheme_addto_prim_instance(name, scheme_make_prim_w_arity2(unavailable, name, mina, maxa, minr, maxr), env)
 #else
 # define CRYPTO_PRIM(name, proc, mina, maxa) \
   scheme_addto_prim_instance(name, scheme_make_prim_w_arity(proc, name, mina, maxa), env)
+/* for primitives that return more than one value (`minr`..`maxr` results) */
+# define CRYPTO_PRIM2(name, proc, mina, maxa, minr, maxr) \
+  scheme_addto_prim_instance(name, scheme_make_prim_w_arity2(proc, name, mina, maxa, minr, maxr), env)
 #endif
 
 /* registered after every other kernel primitive, so the positions of
@@ -1045,10 +1056,10 @@ void scheme_init_crypto(Scheme_Startup_Env *env)
   CRYPTO_PRIM("crypto-p256-ecdh", crypto_p256_ecdh, 2, 2);
   CRYPTO_PRIM("crypto-p256-ecdsa-sign", crypto_p256_ecdsa_sign, 2, 2);
   CRYPTO_PRIM("crypto-p256-ecdsa-verify", crypto_p256_ecdsa_verify, 3, 3);
-  CRYPTO_PRIM("crypto-mlkem768-keypair", crypto_mlkem768_keypair, 0, 0);
+  CRYPTO_PRIM2("crypto-mlkem768-keypair", crypto_mlkem768_keypair, 0, 0, 2, 2);
   CRYPTO_PRIM("crypto-mlkem768-encaps", crypto_mlkem768_encaps, 1, 1);
   CRYPTO_PRIM("crypto-mlkem768-decaps", crypto_mlkem768_decaps, 2, 2);
-  CRYPTO_PRIM("crypto-mldsa65-keypair", crypto_mldsa65_keypair, 0, 0);
+  CRYPTO_PRIM2("crypto-mldsa65-keypair", crypto_mldsa65_keypair, 0, 0, 2, 2);
   CRYPTO_PRIM("crypto-mldsa65-sign", crypto_mldsa65_sign, 2, 2);
   CRYPTO_PRIM("crypto-mldsa65-verify", crypto_mldsa65_verify, 3, 3);
 }
