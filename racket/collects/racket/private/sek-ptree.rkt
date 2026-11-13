@@ -15,6 +15,8 @@
 
 (require racket/fixnum
          racket/unsafe/ops
+         (only-in racket/vector vector*-copy vector*-append
+         ) ; end only-in
          "sek-chunk.rkt"
 ) ; end require
 
@@ -1700,44 +1702,12 @@
   ) ; end cond
 ) ; end define
 
-(define (vector-insert v i x
-        ) ; end vector-insert
-  (define n (vector*-length v
-            ) ; end vector*-length
-  ) ; end define
-  (define v* (make-vector (fx+ n 1
-                          ) ; end fx+
-                          x
-             ) ; end make-vector
-  ) ; end define
-  (vector-copy! v* 0 v 0 i
-  ) ; end vector-copy!
-  (vector-copy! v* (fx+ i 1
-                   ) ; end fx+
-                v i n
-  ) ; end vector-copy!
-  v*
-) ; end define
 
-(define (vector-remove v i
-        ) ; end vector-remove
-  (define n (vector*-length v
-            ) ; end vector*-length
-  ) ; end define
-  (define v* (make-vector (fx- n 1
-                          ) ; end fx-
-                          #f
-             ) ; end make-vector
-  ) ; end define
-  (vector-copy! v* 0 v 0 i
-  ) ; end vector-copy!
-  (vector-copy! v* i v (fx+ i 1
-                       ) ; end fx+
-                n
-  ) ; end vector-copy!
-  v*
-) ; end define
 
+
+
+;; 短向量 (≤ SHORT-MAX) 的 push/pop/set 用 vector*-append / vector*-copy / set/copy
+;; 这些单原语 (memcpy), 比 make-vector + vector-copy! 快 2-3 倍
 (define (root-push-front r x
         ) ; end root-push-front
   (cond
@@ -1752,8 +1722,10 @@
               ) ; end vector*-length
               SHORT-MAX
          ) ; end fx<
-         (vector-insert r 0 x
-         ) ; end vector-insert
+         (vector*-append (vector x
+                         ) ; end vector
+                         r
+         ) ; end vector*-append
          (tree-push-front #f (short->level r
                              ) ; end short->level
                           x 1 0
@@ -1776,13 +1748,13 @@
     ] ; end clause
     [(vector? r
      ) ; end vector?
-     (define n (vector*-length r
-               ) ; end vector*-length
-     ) ; end define
-     (if (fx< n SHORT-MAX
+     (if (fx< (vector*-length r
+              ) ; end vector*-length
+              SHORT-MAX
          ) ; end fx<
-         (vector-insert r n x
-         ) ; end vector-insert
+         (vector*-append r (vector x
+                           ) ; end vector
+         ) ; end vector*-append
          (tree-push-back #f (short->level r
                             ) ; end short->level
                          x 1 0
@@ -1796,18 +1768,21 @@
 ) ; end define
 
 ;; 前提: 非空
+;; 前提: 非空
 (define (root-pop-front r
         ) ; end root-pop-front
   (cond
     [(vector? r
      ) ; end vector?
+     (define n (vector*-length r
+               ) ; end vector*-length
+     ) ; end define
      (values (vector*-ref r 0
              ) ; end vector*-ref
-             (if (fx= 1 (vector*-length r
-                        ) ; end vector*-length
+             (if (fx= 1 n
                  ) ; end fx=
-                 the-empty (vector-remove r 0
-                           ) ; end vector-remove
+                 the-empty (vector*-copy r 1 n
+                           ) ; end vector*-copy
              ) ; end if
      ) ; end values
     ] ; end clause
@@ -1837,9 +1812,9 @@
              ) ; end vector*-ref
              (if (fx= 1 n
                  ) ; end fx=
-                 the-empty (vector-remove r (fx- n 1
-                                            ) ; end fx-
-                           ) ; end vector-remove
+                 the-empty (vector*-copy r 0 (fx- n 1
+                                             ) ; end fx-
+                           ) ; end vector*-copy
              ) ; end if
      ) ; end values
     ] ; end clause
@@ -1897,12 +1872,8 @@
   (cond
     [(vector? r
      ) ; end vector?
-     (define v (vector-copy r
-               ) ; end vector-copy
-     ) ; end define
-     (vector*-set! v i x
-     ) ; end vector*-set!
-     v
+     (unsafe-vector*-set/copy r i x
+     ) ; end unsafe-vector*-set/copy
     ] ; end clause
     [else (tree-set #f r i x 0
           ) ; end tree-set
@@ -1912,27 +1883,14 @@
 
 (define (vector-copy v
         ) ; end vector-copy
-  (define n (vector*-length v
-            ) ; end vector*-length
-  ) ; end define
-  (define v* (make-vector n #f
-             ) ; end make-vector
-  ) ; end define
-  (vector-copy! v* 0 v
-  ) ; end vector-copy!
-  v*
+  (vector*-copy v
+  ) ; end vector*-copy
 ) ; end define
 
 (define (subvector v s e
         ) ; end subvector
-  (define v* (make-vector (fx- e s
-                          ) ; end fx-
-                          #f
-             ) ; end make-vector
-  ) ; end define
-  (vector-copy! v* 0 v s e
-  ) ; end vector-copy!
-  v*
+  (vector*-copy v s e
+  ) ; end vector*-copy
 ) ; end define
 
 ;; → (values 左 右), 左长 i

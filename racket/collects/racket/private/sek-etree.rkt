@@ -37,6 +37,10 @@
          esek-pop-front! esek-pop-back!
          esek-first esek-last
          esek-ref esek-set! esek-ref/checked esek-set!/checked
+         ;; 供公开层内联两端快路径
+         mutable-sek-fdata mutable-sek-fhead mutable-sek-fsize
+         mutable-sek-bdata mutable-sek-bhead mutable-sek-bsize
+         mutable-sek-ifront mutable-sek-middle mutable-sek-iback
          esek-clear!
          esek-append! esek-split!
          esek-snapshot root->esek esek-copy
@@ -1588,12 +1592,27 @@
   ) ; end set-mutable-sek-ifront!
   (set-mutable-sek-iback! e empty-chunk
   ) ; end set-mutable-sek-iback!
-  (define f (wrap-front e
-            ) ; end wrap-front
+  (define f0 (wrap-front e
+             ) ; end wrap-front
   ) ; end define
-  (define b (wrap-back e
-            ) ; end wrap-back
+  (define b0 (wrap-back e
+             ) ; end wrap-back
   ) ; end define
+  ;; 只有 back 有元素 (push-back 建起来再 snapshot 的常见形态) 时把它放到 front:
+  ;; 两种都是合法的层, 放 front 让随机 ref 少判断一次
+  (define-values (f b
+                 ) ; end f
+    (if (and (chunk-empty? f0
+             ) ; end chunk-empty?
+             (the-empty? m2
+             ) ; end the-empty?
+        ) ; end and
+        (values b0 f0
+        ) ; end values
+        (values f0 b0
+        ) ; end values
+    ) ; end if
+  ) ; end define-values
   (define w (fx+ (chunk-weight f
                  ) ; end chunk-weight
                  (fx+ (tree-weight m2
