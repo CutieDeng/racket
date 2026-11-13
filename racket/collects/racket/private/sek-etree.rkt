@@ -187,7 +187,7 @@
                      [back #:mutable
                      ] ; end back
                     ) ; end form
-  #:authentic
+  #:authentic #:sealed
   #:property prop:custom-print-quotable 'never
   #:property prop:custom-write esek-print
   #:property prop:equal+hash (list esek-equal?
@@ -238,9 +238,22 @@
 
 (define (esek-empty? e
         ) ; end esek-empty?
-  (fx= 0 (esek-length e
-         ) ; end esek-length
-  ) ; end fx=
+  (and (chunk-empty? (mutable-sek-front e
+                     ) ; end mutable-sek-front
+       ) ; end chunk-empty?
+       (chunk-empty? (mutable-sek-back e
+                     ) ; end mutable-sek-back
+       ) ; end chunk-empty?
+       (chunk-empty? (mutable-sek-ifront e
+                     ) ; end mutable-sek-ifront
+       ) ; end chunk-empty?
+       (chunk-empty? (mutable-sek-iback e
+                     ) ; end mutable-sek-iback
+       ) ; end chunk-empty?
+       (the-empty? (mutable-sek-middle e
+                   ) ; end mutable-sek-middle
+       ) ; end the-empty?
+  ) ; end and
 ) ; end define
 
 ;; ---------------------------------------------------------------------------
@@ -258,9 +271,14 @@
     [(not (chunk-full? f 0
           ) ; end chunk-full?
      ) ; end not
-     (set-mutable-sek-front! e (chunk-push-front id f x 1 0
-                               ) ; end chunk-push-front
-     ) ; end set-mutable-sek-front!
+     (define f* (chunk-push-front id f x 1 0
+                ) ; end chunk-push-front
+     ) ; end define
+     (unless (eq? f f*
+             ) ; end eq?
+       (set-mutable-sek-front! e f*
+       ) ; end set-mutable-sek-front!
+     ) ; end unless
     ] ; end clause
     [else
      (define i (mutable-sek-ifront e
@@ -298,9 +316,14 @@
     [(not (chunk-full? b 0
           ) ; end chunk-full?
      ) ; end not
-     (set-mutable-sek-back! e (chunk-push-back id b x 1 0
-                              ) ; end chunk-push-back
-     ) ; end set-mutable-sek-back!
+     (define b* (chunk-push-back id b x 1 0
+                ) ; end chunk-push-back
+     ) ; end define
+     (unless (eq? b b*
+             ) ; end eq?
+       (set-mutable-sek-back! e b*
+       ) ; end set-mutable-sek-back!
+     ) ; end unless
     ] ; end clause
     [else
      (define i (mutable-sek-iback e
@@ -444,38 +467,86 @@
 
 (define (esek-pop-front! e
         ) ; end esek-pop-front!
-  (refill-front! e
-  ) ; end refill-front!
-  (define-values (x f
-                 ) ; end x
-    (chunk-pop-front (mutable-sek-owner e
-                     ) ; end mutable-sek-owner
-                     (mutable-sek-front e
-                     ) ; end mutable-sek-front
-                     0
-    ) ; end chunk-pop-front
-  ) ; end define-values
-  (set-mutable-sek-front! e f
-  ) ; end set-mutable-sek-front!
-  x
+  (define f (mutable-sek-front e
+            ) ; end mutable-sek-front
+  ) ; end define
+  (cond
+    [(not (chunk-empty? f
+          ) ; end chunk-empty?
+     ) ; end not
+     (define-values (x f*
+                    ) ; end x
+       (chunk-pop-front (mutable-sek-owner e
+                        ) ; end mutable-sek-owner
+                        f 0
+       ) ; end chunk-pop-front
+     ) ; end define-values
+     (unless (eq? f f*
+             ) ; end eq?
+       (set-mutable-sek-front! e f*
+       ) ; end set-mutable-sek-front!
+     ) ; end unless
+     x
+    ] ; end clause
+    [else
+     (refill-front! e
+     ) ; end refill-front!
+     (define-values (x f*
+                    ) ; end x
+       (chunk-pop-front (mutable-sek-owner e
+                        ) ; end mutable-sek-owner
+                        (mutable-sek-front e
+                        ) ; end mutable-sek-front
+                        0
+       ) ; end chunk-pop-front
+     ) ; end define-values
+     (set-mutable-sek-front! e f*
+     ) ; end set-mutable-sek-front!
+     x
+    ] ; end else
+  ) ; end cond
 ) ; end define
 
 (define (esek-pop-back! e
         ) ; end esek-pop-back!
-  (refill-back! e
-  ) ; end refill-back!
-  (define-values (x b
-                 ) ; end x
-    (chunk-pop-back (mutable-sek-owner e
-                    ) ; end mutable-sek-owner
-                    (mutable-sek-back e
-                    ) ; end mutable-sek-back
-                    0
-    ) ; end chunk-pop-back
-  ) ; end define-values
-  (set-mutable-sek-back! e b
-  ) ; end set-mutable-sek-back!
-  x
+  (define b (mutable-sek-back e
+            ) ; end mutable-sek-back
+  ) ; end define
+  (cond
+    [(not (chunk-empty? b
+          ) ; end chunk-empty?
+     ) ; end not
+     (define-values (x b*
+                    ) ; end x
+       (chunk-pop-back (mutable-sek-owner e
+                       ) ; end mutable-sek-owner
+                       b 0
+       ) ; end chunk-pop-back
+     ) ; end define-values
+     (unless (eq? b b*
+             ) ; end eq?
+       (set-mutable-sek-back! e b*
+       ) ; end set-mutable-sek-back!
+     ) ; end unless
+     x
+    ] ; end clause
+    [else
+     (refill-back! e
+     ) ; end refill-back!
+     (define-values (x b*
+                    ) ; end x
+       (chunk-pop-back (mutable-sek-owner e
+                       ) ; end mutable-sek-owner
+                       (mutable-sek-back e
+                       ) ; end mutable-sek-back
+                       0
+       ) ; end chunk-pop-back
+     ) ; end define-values
+     (set-mutable-sek-back! e b*
+     ) ; end set-mutable-sek-back!
+     x
+    ] ; end else
+  ) ; end cond
 ) ; end define
 
 (define (esek-first e

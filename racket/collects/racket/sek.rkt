@@ -193,7 +193,7 @@
 
 (struct sek-struct (root
                    ) ; end root
-  #:authentic
+  #:authentic #:sealed
   #:reflection-name 'sek
   #:property prop:custom-print-quotable 'never
   #:property prop:custom-write sek-print

@@ -62,7 +62,7 @@
 
 (struct level (weight front middle back
               ) ; end weight
-  #:authentic
+  #:authentic #:sealed
 ) ; end struct
 
 (define (tree-weight t

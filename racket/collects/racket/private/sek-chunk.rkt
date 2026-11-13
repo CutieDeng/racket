@@ -54,13 +54,15 @@
 (define SHORT-MAX 32
 ) ; end define
 
-(define (depth-cap d
-        ) ; end depth-cap
-  (if (fx= d 0
-      ) ; end fx=
-      LEAF-CAP NODE-CAP
-  ) ; end if
-) ; end define
+(begin-encourage-inline
+  (define (depth-cap d
+          ) ; end depth-cap
+    (if (unsafe-fx= d 0
+        ) ; end unsafe-fx=
+        LEAF-CAP NODE-CAP
+    ) ; end if
+  ) ; end define
+) ; end begin-encourage-inline
 
 ;; MAXW[d]: 深度 d 的块中一个条目的最大权重 = LEAF-CAP * NODE-CAP^(d-1)
 (define MAXW
@@ -171,45 +173,53 @@
 (struct support (data [range #:mutable
                       ] ; end range
                 ) ; end data
-  #:authentic
+  #:authentic #:sealed
 ) ; end struct
 
-(define (pack head size
-        ) ; end pack
-  (fxior (fxlshift head 16
-         ) ; end fxlshift
-         size
-  ) ; end fxior
-) ; end define
-(define (range-head r
-        ) ; end range-head
-  (fxrshift r 16
-  ) ; end fxrshift
-) ; end define
-(define (range-size r
-        ) ; end range-size
-  (fxand r #xFFFF
-  ) ; end fxand
-) ; end define
+(begin-encourage-inline
+  (define (pack head size
+          ) ; end pack
+    (unsafe-fxior (unsafe-fxlshift head 16
+                  ) ; end unsafe-fxlshift
+                  size
+    ) ; end unsafe-fxior
+  ) ; end define
+  (define (range-head r
+          ) ; end range-head
+    (unsafe-fxrshift r 16
+    ) ; end unsafe-fxrshift
+  ) ; end define
+  (define (range-size r
+          ) ; end range-size
+    (unsafe-fxand r #xFFFF
+    ) ; end unsafe-fxand
+  ) ; end define
+) ; end begin-encourage-inline
 
-(define (wrap+ i cap
-        ) ; end wrap+
-  (if (fx>= i cap
-      ) ; end fx>=
-      (fx- i cap
-      ) ; end fx-
-      i
-  ) ; end if
-) ; end define
-(define (wrap- i cap
-        ) ; end wrap-
-  (if (fx< i 0
-      ) ; end fx<
-      (fx+ i cap
-      ) ; end fx+
-      i
-  ) ; end if
-) ; end define
+
+
+(begin-encourage-inline
+  (define (wrap+ i cap
+          ) ; end wrap+
+    (if (unsafe-fx>= i cap
+        ) ; end unsafe-fx>=
+        (unsafe-fx- i cap
+        ) ; end unsafe-fx-
+        i
+    ) ; end if
+  ) ; end define
+) ; end begin-encourage-inline
+(begin-encourage-inline
+  (define (wrap- i cap
+          ) ; end wrap-
+    (if (unsafe-fx< i 0
+        ) ; end unsafe-fx<
+        (unsafe-fx+ i cap
+        ) ; end unsafe-fx+
+        i
+    ) ; end if
+  ) ; end define
+) ; end begin-encourage-inline
 
 ;; ---------------------------------------------------------------------------
 ;; chunk
@@ -222,7 +232,7 @@
                        owner [weight #:mutable
                              ] ; end weight
               ) ; end support
-  #:authentic
+  #:authentic #:sealed
 ) ; end struct
 
 (define (make-chunk s vhead vsize owner weight
@@ -241,40 +251,50 @@
                     ) ; end make-chunk
 ) ; end define
 
-(define (item-weight x d
-        ) ; end item-weight
-  (if (fx= d 0
-      ) ; end fx=
-      1 (chunk-weight x
-        ) ; end chunk-weight
-  ) ; end if
-) ; end define
+(begin-encourage-inline
+  (define (item-weight x d
+          ) ; end item-weight
+    (if (unsafe-fx= d 0
+        ) ; end unsafe-fx=
+        1 (chunk-weight x
+          ) ; end chunk-weight
+    ) ; end if
+  ) ; end define
+) ; end begin-encourage-inline
 
-(define (chunk-cap c
-        ) ; end chunk-cap
-  (vector*-length (chunk-data c
-                  ) ; end chunk-data
-  ) ; end vector*-length
-) ; end define
-(define (chunk-empty? c
-        ) ; end chunk-empty?
-  (fx= 0 (chunk-vsize c
-         ) ; end chunk-vsize
-  ) ; end fx=
-) ; end define
-(define (chunk-length c
-        ) ; end chunk-length
-  (chunk-vsize c
-  ) ; end chunk-vsize
-) ; end define
-(define (chunk-full? c d
-        ) ; end chunk-full?
-  (fx= (chunk-vsize c
-       ) ; end chunk-vsize
-       (depth-cap d
-       ) ; end depth-cap
-  ) ; end fx=
-) ; end define
+(begin-encourage-inline
+  (define (chunk-cap c
+          ) ; end chunk-cap
+    (unsafe-vector*-length (chunk-data c
+                           ) ; end chunk-data
+    ) ; end unsafe-vector*-length
+  ) ; end define
+) ; end begin-encourage-inline
+(begin-encourage-inline
+  (define (chunk-empty? c
+          ) ; end chunk-empty?
+    (unsafe-fx= 0 (chunk-vsize c
+                  ) ; end chunk-vsize
+    ) ; end unsafe-fx=
+  ) ; end define
+) ; end begin-encourage-inline
+(begin-encourage-inline
+  (define (chunk-length c
+          ) ; end chunk-length
+    (chunk-vsize c
+    ) ; end chunk-vsize
+  ) ; end define
+) ; end begin-encourage-inline
+(begin-encourage-inline
+  (define (chunk-full? c d
+          ) ; end chunk-full?
+    (unsafe-fx= (chunk-vsize c
+                ) ; end chunk-vsize
+                (depth-cap d
+                ) ; end depth-cap
+    ) ; end unsafe-fx=
+  ) ; end define
+) ; end begin-encourage-inline
 
 (begin-encourage-inline
   (define (slot c i
@@ -476,266 +496,310 @@
 ;; push
 
 ;; 前提: 块未满 (调用方保证)
-(define (chunk-push-back id c x w d
-        ) ; end chunk-push-back
-  (cond
-    [(eq? (chunk-owner c
-          ) ; end chunk-owner
-          id
-     ) ; end eq?
-     (define s (chunk-support c
-               ) ; end chunk-support
-     ) ; end define
-     (define data (support-data s
-                  ) ; end support-data
-     ) ; end define
-     (define cap (vector*-length data
-                 ) ; end vector*-length
-     ) ; end define
-     (define h (chunk-vhead c
-               ) ; end chunk-vhead
-     ) ; end define
-     (define n (chunk-vsize c
-               ) ; end chunk-vsize
-     ) ; end define
-     (vector*-set! data (wrap+ (fx+ h n
-                               ) ; end fx+
-                               cap
-                        ) ; end wrap+
-                   x
-     ) ; end vector*-set!
-     (set-support-range! s (pack h (fx+ n 1
-                                   ) ; end fx+
-                           ) ; end pack
-     ) ; end set-support-range!
-     (set-chunk-vsize! c (fx+ n 1
-                         ) ; end fx+
-     ) ; end set-chunk-vsize!
-     (set-chunk-weight! c (fx+ (chunk-weight c
-                               ) ; end chunk-weight
-                               w
-                          ) ; end fx+
-     ) ; end set-chunk-weight!
-     c
-    ] ; end clause
-    [else
-     (define s (chunk-support c
-               ) ; end chunk-support
-     ) ; end define
-     (define data (support-data s
-                  ) ; end support-data
-     ) ; end define
-     (define cap (vector*-length data
-                 ) ; end vector*-length
-     ) ; end define
-     (define h (chunk-vhead c
-               ) ; end chunk-vhead
-     ) ; end define
-     (define n (chunk-vsize c
-               ) ; end chunk-vsize
-     ) ; end define
-     (let retry ()
-       (define r (support-range s
-                 ) ; end support-range
-       ) ; end define
-       (define rh (range-head r
-                  ) ; end range-head
-       ) ; end define
-       (define rn (range-size r
-                  ) ; end range-size
-       ) ; end define
-       (cond
-         [(and (fx< rn cap
-               ) ; end fx<
-               (fx= (wrap+ (fx+ h n
-                           ) ; end fx+
-                           cap
-                    ) ; end wrap+
-                    (wrap+ (fx+ rh rn
-                           ) ; end fx+
-                           cap
-                    ) ; end wrap+
-               ) ; end fx=
-          ) ; end and
-          ;; 单调更新: 先 CAS 认领槽, 再写
-          (cond
-            [(unsafe-struct*-cas! s 1 r (pack rh (fx+ rn 1
-                                                 ) ; end fx+
-                                        ) ; end pack
-             ) ; end unsafe-struct*-cas!
-             (vector*-set! data (wrap+ (fx+ h n
-                                       ) ; end fx+
-                                       cap
-                                ) ; end wrap+
-                           x
-             ) ; end vector*-set!
-             (make-chunk s h (fx+ n 1
-                             ) ; end fx+
-                         none (fx+ (chunk-weight c
-                                   ) ; end chunk-weight
-                                   w
-                              ) ; end fx+
-             ) ; end make-chunk
-            ] ; end clause
-            [else (retry
-                  ) ; end retry
-            ] ; end else
-          ) ; end cond
-         ] ; end clause
-         [else
-          (define c* (fresh-from c d id 0 1
-                     ) ; end fresh-from
-          ) ; end define
-          (vector*-set! (chunk-data c*
-                        ) ; end chunk-data
-                        n x
-          ) ; end vector*-set!
-          (set-chunk-weight! c* (fx+ (chunk-weight c
+(begin-encourage-inline
+  (define (chunk-push-back id c x w d
+          ) ; end chunk-push-back
+    (if (eq? (chunk-owner c
+             ) ; end chunk-owner
+             id
+        ) ; end eq?
+        (owned-push-back! c x w
+        ) ; end owned-push-back!
+        (persistent-push-back id c x w d
+        ) ; end persistent-push-back
+    ) ; end if
+  ) ; end define
+) ; end begin-encourage-inline
+
+;; 独占块原地追加 (调用方保证未满)
+(begin-encourage-inline
+  (define (owned-push-back! c x w
+          ) ; end owned-push-back!
+    (define s (chunk-support c
+              ) ; end chunk-support
+    ) ; end define
+    (define data (chunk-data c
+                 ) ; end chunk-data
+    ) ; end define
+    (define cap (unsafe-vector*-length data
+                ) ; end unsafe-vector*-length
+    ) ; end define
+    (define h (chunk-vhead c
+              ) ; end chunk-vhead
+    ) ; end define
+    (define n (chunk-vsize c
+              ) ; end chunk-vsize
+    ) ; end define
+    (define j (unsafe-fx+ h n
+              ) ; end unsafe-fx+
+    ) ; end define
+    (unsafe-vector*-set! data (if (unsafe-fx>= j cap
+                                  ) ; end unsafe-fx>=
+                                  (unsafe-fx- j cap
+                                  ) ; end unsafe-fx-
+                                  j
+                              ) ; end if
+                         x
+    ) ; end unsafe-vector*-set!
+    (set-support-range! s (pack h (unsafe-fx+ n 1
+                                  ) ; end unsafe-fx+
+                          ) ; end pack
+    ) ; end set-support-range!
+    (set-chunk-vsize! c (unsafe-fx+ n 1
+                        ) ; end unsafe-fx+
+    ) ; end set-chunk-vsize!
+    (set-chunk-weight! c (unsafe-fx+ (chunk-weight c
                                      ) ; end chunk-weight
                                      w
-                                ) ; end fx+
-          ) ; end set-chunk-weight!
-          c*
+                         ) ; end unsafe-fx+
+    ) ; end set-chunk-weight!
+    c
+  ) ; end define
+) ; end begin-encourage-inline
+
+;; 共享块: 对齐则 CAS 认领后单调写入, 否则复制
+(define (persistent-push-back id c x w d
+        ) ; end persistent-push-back
+  (define s (chunk-support c
+            ) ; end chunk-support
+  ) ; end define
+  (define data (chunk-data c
+               ) ; end chunk-data
+  ) ; end define
+  (define cap (unsafe-vector*-length data
+              ) ; end unsafe-vector*-length
+  ) ; end define
+  (define h (chunk-vhead c
+            ) ; end chunk-vhead
+  ) ; end define
+  (define n (chunk-vsize c
+            ) ; end chunk-vsize
+  ) ; end define
+  (define back (wrap+ (unsafe-fx+ h n
+                      ) ; end unsafe-fx+
+                      cap
+               ) ; end wrap+
+  ) ; end define
+  (let retry ()
+    (define r (support-range s
+              ) ; end support-range
+    ) ; end define
+    (define rh (range-head r
+               ) ; end range-head
+    ) ; end define
+    (define rn (range-size r
+               ) ; end range-size
+    ) ; end define
+    (cond
+      [(and (unsafe-fx< rn cap
+            ) ; end unsafe-fx<
+            (unsafe-fx= back (wrap+ (unsafe-fx+ rh rn
+                                    ) ; end unsafe-fx+
+                                    cap
+                             ) ; end wrap+
+            ) ; end unsafe-fx=
+       ) ; end and
+       (cond
+         [(unsafe-struct*-cas! s 1 r (pack rh (unsafe-fx+ rn 1
+                                              ) ; end unsafe-fx+
+                                     ) ; end pack
+          ) ; end unsafe-struct*-cas!
+          (unsafe-vector*-set! data back x
+          ) ; end unsafe-vector*-set!
+          (make-chunk s h (unsafe-fx+ n 1
+                          ) ; end unsafe-fx+
+                      none (unsafe-fx+ (chunk-weight c
+                                       ) ; end chunk-weight
+                                       w
+                           ) ; end unsafe-fx+
+          ) ; end make-chunk
+         ] ; end clause
+         [else (retry
+               ) ; end retry
          ] ; end else
        ) ; end cond
-     ) ; end let
-    ] ; end else
-  ) ; end cond
+      ] ; end clause
+      [else
+       (define c* (fresh-from c d id 0 1
+                  ) ; end fresh-from
+       ) ; end define
+       (unsafe-vector*-set! (chunk-data c*
+                            ) ; end chunk-data
+                            n x
+       ) ; end unsafe-vector*-set!
+       (set-chunk-weight! c* (unsafe-fx+ (chunk-weight c
+                                         ) ; end chunk-weight
+                                         w
+                             ) ; end unsafe-fx+
+       ) ; end set-chunk-weight!
+       c*
+      ] ; end else
+    ) ; end cond
+  ) ; end let
 ) ; end define
 
-(define (chunk-push-front id c x w d
-        ) ; end chunk-push-front
-  (cond
-    [(eq? (chunk-owner c
-          ) ; end chunk-owner
-          id
-     ) ; end eq?
-     (define s (chunk-support c
-               ) ; end chunk-support
-     ) ; end define
-     (define data (support-data s
-                  ) ; end support-data
-     ) ; end define
-     (define cap (vector*-length data
-                 ) ; end vector*-length
-     ) ; end define
-     (define h (wrap- (fx- (chunk-vhead c
+(begin-encourage-inline
+  (define (chunk-push-front id c x w d
+          ) ; end chunk-push-front
+    (if (eq? (chunk-owner c
+             ) ; end chunk-owner
+             id
+        ) ; end eq?
+        (owned-push-front! c x w
+        ) ; end owned-push-front!
+        (persistent-push-front id c x w d
+        ) ; end persistent-push-front
+    ) ; end if
+  ) ; end define
+) ; end begin-encourage-inline
+
+(begin-encourage-inline
+  (define (owned-push-front! c x w
+          ) ; end owned-push-front!
+    (define s (chunk-support c
+              ) ; end chunk-support
+    ) ; end define
+    (define data (chunk-data c
+                 ) ; end chunk-data
+    ) ; end define
+    (define cap (unsafe-vector*-length data
+                ) ; end unsafe-vector*-length
+    ) ; end define
+    (define h0 (unsafe-fx- (chunk-vhead c
                            ) ; end chunk-vhead
                            1
-                      ) ; end fx-
-                      cap
-               ) ; end wrap-
-     ) ; end define
-     (define n (chunk-vsize c
-               ) ; end chunk-vsize
-     ) ; end define
-     (vector*-set! data h x
-     ) ; end vector*-set!
-     (set-support-range! s (pack h (fx+ n 1
-                                   ) ; end fx+
-                           ) ; end pack
-     ) ; end set-support-range!
-     (set-chunk-vhead! c h
-     ) ; end set-chunk-vhead!
-     (set-chunk-vsize! c (fx+ n 1
-                         ) ; end fx+
-     ) ; end set-chunk-vsize!
-     (set-chunk-weight! c (fx+ (chunk-weight c
-                               ) ; end chunk-weight
-                               w
-                          ) ; end fx+
-     ) ; end set-chunk-weight!
-     c
-    ] ; end clause
-    [else
-     (define s (chunk-support c
-               ) ; end chunk-support
-     ) ; end define
-     (define data (support-data s
-                  ) ; end support-data
-     ) ; end define
-     (define cap (vector*-length data
-                 ) ; end vector*-length
-     ) ; end define
-     (define h (chunk-vhead c
-               ) ; end chunk-vhead
-     ) ; end define
-     (define n (chunk-vsize c
-               ) ; end chunk-vsize
-     ) ; end define
-     (let retry ()
-       (define r (support-range s
-                 ) ; end support-range
-       ) ; end define
-       (define rh (range-head r
-                  ) ; end range-head
-       ) ; end define
-       (define rn (range-size r
-                  ) ; end range-size
-       ) ; end define
-       (cond
-         [(and (fx< rn cap
-               ) ; end fx<
-               (fx= h rh
-               ) ; end fx=
-          ) ; end and
-          (define h* (wrap- (fx- rh 1
-                            ) ; end fx-
-                            cap
-                     ) ; end wrap-
-          ) ; end define
-          (cond
-            [(unsafe-struct*-cas! s 1 r (pack h* (fx+ rn 1
-                                                 ) ; end fx+
-                                        ) ; end pack
-             ) ; end unsafe-struct*-cas!
-             (vector*-set! data h* x
-             ) ; end vector*-set!
-             (make-chunk s h* (fx+ n 1
-                              ) ; end fx+
-                         none (fx+ (chunk-weight c
-                                   ) ; end chunk-weight
-                                   w
-                              ) ; end fx+
-             ) ; end make-chunk
-            ] ; end clause
-            [else (retry
-                  ) ; end retry
-            ] ; end else
-          ) ; end cond
-         ] ; end clause
-         [else
-          (define c* (fresh-from c d id 1 0
-                     ) ; end fresh-from
-          ) ; end define
-          (vector*-set! (chunk-data c*
-                        ) ; end chunk-data
-                        0 x
-          ) ; end vector*-set!
-          (set-chunk-weight! c* (fx+ (chunk-weight c
+               ) ; end unsafe-fx-
+    ) ; end define
+    (define h (if (unsafe-fx< h0 0
+                  ) ; end unsafe-fx<
+                  (unsafe-fx+ h0 cap
+                  ) ; end unsafe-fx+
+                  h0
+              ) ; end if
+    ) ; end define
+    (define n (chunk-vsize c
+              ) ; end chunk-vsize
+    ) ; end define
+    (unsafe-vector*-set! data h x
+    ) ; end unsafe-vector*-set!
+    (set-support-range! s (pack h (unsafe-fx+ n 1
+                                  ) ; end unsafe-fx+
+                          ) ; end pack
+    ) ; end set-support-range!
+    (set-chunk-vhead! c h
+    ) ; end set-chunk-vhead!
+    (set-chunk-vsize! c (unsafe-fx+ n 1
+                        ) ; end unsafe-fx+
+    ) ; end set-chunk-vsize!
+    (set-chunk-weight! c (unsafe-fx+ (chunk-weight c
                                      ) ; end chunk-weight
                                      w
-                                ) ; end fx+
-          ) ; end set-chunk-weight!
-          c*
+                         ) ; end unsafe-fx+
+    ) ; end set-chunk-weight!
+    c
+  ) ; end define
+) ; end begin-encourage-inline
+
+(define (persistent-push-front id c x w d
+        ) ; end persistent-push-front
+  (define s (chunk-support c
+            ) ; end chunk-support
+  ) ; end define
+  (define data (chunk-data c
+               ) ; end chunk-data
+  ) ; end define
+  (define cap (unsafe-vector*-length data
+              ) ; end unsafe-vector*-length
+  ) ; end define
+  (define h (chunk-vhead c
+            ) ; end chunk-vhead
+  ) ; end define
+  (define n (chunk-vsize c
+            ) ; end chunk-vsize
+  ) ; end define
+  (let retry ()
+    (define r (support-range s
+              ) ; end support-range
+    ) ; end define
+    (define rh (range-head r
+               ) ; end range-head
+    ) ; end define
+    (define rn (range-size r
+               ) ; end range-size
+    ) ; end define
+    (cond
+      [(and (unsafe-fx< rn cap
+            ) ; end unsafe-fx<
+            (unsafe-fx= h rh
+            ) ; end unsafe-fx=
+       ) ; end and
+       (define h* (wrap- (unsafe-fx- rh 1
+                         ) ; end unsafe-fx-
+                         cap
+                  ) ; end wrap-
+       ) ; end define
+       (cond
+         [(unsafe-struct*-cas! s 1 r (pack h* (unsafe-fx+ rn 1
+                                              ) ; end unsafe-fx+
+                                     ) ; end pack
+          ) ; end unsafe-struct*-cas!
+          (unsafe-vector*-set! data h* x
+          ) ; end unsafe-vector*-set!
+          (make-chunk s h* (unsafe-fx+ n 1
+                           ) ; end unsafe-fx+
+                      none (unsafe-fx+ (chunk-weight c
+                                       ) ; end chunk-weight
+                                       w
+                           ) ; end unsafe-fx+
+          ) ; end make-chunk
+         ] ; end clause
+         [else (retry
+               ) ; end retry
          ] ; end else
        ) ; end cond
-     ) ; end let
-    ] ; end else
-  ) ; end cond
+      ] ; end clause
+      [else
+       (define c* (fresh-from c d id 1 0
+                  ) ; end fresh-from
+       ) ; end define
+       (unsafe-vector*-set! (chunk-data c*
+                            ) ; end chunk-data
+                            0 x
+       ) ; end unsafe-vector*-set!
+       (set-chunk-weight! c* (unsafe-fx+ (chunk-weight c
+                                         ) ; end chunk-weight
+                                         w
+                             ) ; end unsafe-fx+
+       ) ; end set-chunk-weight!
+       c*
+      ] ; end else
+    ) ; end cond
+  ) ; end let
 ) ; end define
 
 ;; ---------------------------------------------------------------------------
 ;; pop  → (values x c')
 ;; 前提: 块非空
 
-(define (chunk-pop-front id c d
-        ) ; end chunk-pop-front
+(begin-encourage-inline
+  (define (chunk-pop-front id c d
+          ) ; end chunk-pop-front
+    (if (eq? (chunk-owner c
+             ) ; end chunk-owner
+             id
+        ) ; end eq?
+        (owned-pop-front! c d
+        ) ; end owned-pop-front!
+        (persistent-pop-front c d
+        ) ; end persistent-pop-front
+    ) ; end if
+  ) ; end define
+) ; end begin-encourage-inline
+
+(define (owned-pop-front! c d
+        ) ; end owned-pop-front!
   (define data (chunk-data c
                ) ; end chunk-data
-  ) ; end define
-  (define cap (vector*-length data
-              ) ; end vector*-length
   ) ; end define
   (define h (chunk-vhead c
             ) ; end chunk-vhead
@@ -743,75 +807,42 @@
   (define n (chunk-vsize c
             ) ; end chunk-vsize
   ) ; end define
-  (define x (vector*-ref data h
-            ) ; end vector*-ref
+  (define x (unsafe-vector*-ref data h
+            ) ; end unsafe-vector*-ref
   ) ; end define
-  (define w (item-weight x d
-            ) ; end item-weight
+  (unsafe-vector*-set! data h #f
+  ) ; end unsafe-vector*-set!
+  (define h* (wrap+ (unsafe-fx+ h 1
+                    ) ; end unsafe-fx+
+                    (unsafe-vector*-length data
+                    ) ; end unsafe-vector*-length
+             ) ; end wrap+
   ) ; end define
-  (cond
-    [(eq? (chunk-owner c
-          ) ; end chunk-owner
-          id
-     ) ; end eq?
-     (vector*-set! data h #f
-     ) ; end vector*-set!
-     (define h* (wrap+ (fx+ h 1
-                       ) ; end fx+
-                       cap
-                ) ; end wrap+
-     ) ; end define
-     (set-support-range! (chunk-support c
-                         ) ; end chunk-support
-                         (pack h* (fx- n 1
-                                  ) ; end fx-
-                         ) ; end pack
-     ) ; end set-support-range!
-     (set-chunk-vhead! c h*
-     ) ; end set-chunk-vhead!
-     (set-chunk-vsize! c (fx- n 1
-                         ) ; end fx-
-     ) ; end set-chunk-vsize!
-     (set-chunk-weight! c (fx- (chunk-weight c
-                               ) ; end chunk-weight
-                               w
-                          ) ; end fx-
-     ) ; end set-chunk-weight!
-     (values x c
-     ) ; end values
-    ] ; end clause
-    [(fx= n 1
-     ) ; end fx=
-     (values x empty-chunk
-     ) ; end values
-    ] ; end clause
-    [else
-     (values x (make-chunk (chunk-support c
-                           ) ; end chunk-support
-                           (wrap+ (fx+ h 1
-                                  ) ; end fx+
-                                  cap
-                           ) ; end wrap+
-                           (fx- n 1
-                           ) ; end fx-
-                           none
-                           (fx- (chunk-weight c
-                                ) ; end chunk-weight
-                                w
-                           ) ; end fx-
-               ) ; end make-chunk
-     ) ; end values
-    ] ; end else
-  ) ; end cond
+  (set-support-range! (chunk-support c
+                      ) ; end chunk-support
+                      (pack h* (unsafe-fx- n 1
+                               ) ; end unsafe-fx-
+                      ) ; end pack
+  ) ; end set-support-range!
+  (set-chunk-vhead! c h*
+  ) ; end set-chunk-vhead!
+  (set-chunk-vsize! c (unsafe-fx- n 1
+                      ) ; end unsafe-fx-
+  ) ; end set-chunk-vsize!
+  (set-chunk-weight! c (unsafe-fx- (chunk-weight c
+                                   ) ; end chunk-weight
+                                   (item-weight x d
+                                   ) ; end item-weight
+                       ) ; end unsafe-fx-
+  ) ; end set-chunk-weight!
+  (values x c
+  ) ; end values
 ) ; end define
 
-(define (chunk-pop-back id c d
-        ) ; end chunk-pop-back
+(define (persistent-pop-front c d
+        ) ; end persistent-pop-front
   (define data (chunk-data c
                ) ; end chunk-data
-  ) ; end define
-  (define cap (vector*-length data
-              ) ; end vector*-length
   ) ; end define
   (define h (chunk-vhead c
             ) ; end chunk-vhead
@@ -819,61 +850,126 @@
   (define n (chunk-vsize c
             ) ; end chunk-vsize
   ) ; end define
-  (define i (wrap+ (fx+ h (fx- n 1
-                          ) ; end fx-
-                   ) ; end fx+
-                   cap
+  (define x (unsafe-vector*-ref data h
+            ) ; end unsafe-vector*-ref
+  ) ; end define
+  (if (unsafe-fx= n 1
+      ) ; end unsafe-fx=
+      (values x empty-chunk
+      ) ; end values
+      (values x (make-chunk (chunk-support c
+                            ) ; end chunk-support
+                            (wrap+ (unsafe-fx+ h 1
+                                   ) ; end unsafe-fx+
+                                   (unsafe-vector*-length data
+                                   ) ; end unsafe-vector*-length
+                            ) ; end wrap+
+                            (unsafe-fx- n 1
+                            ) ; end unsafe-fx-
+                            none
+                            (unsafe-fx- (chunk-weight c
+                                        ) ; end chunk-weight
+                                        (item-weight x d
+                                        ) ; end item-weight
+                            ) ; end unsafe-fx-
+                ) ; end make-chunk
+      ) ; end values
+  ) ; end if
+) ; end define
+
+(begin-encourage-inline
+  (define (chunk-pop-back id c d
+          ) ; end chunk-pop-back
+    (if (eq? (chunk-owner c
+             ) ; end chunk-owner
+             id
+        ) ; end eq?
+        (owned-pop-back! c d
+        ) ; end owned-pop-back!
+        (persistent-pop-back c d
+        ) ; end persistent-pop-back
+    ) ; end if
+  ) ; end define
+) ; end begin-encourage-inline
+
+(define (owned-pop-back! c d
+        ) ; end owned-pop-back!
+  (define data (chunk-data c
+               ) ; end chunk-data
+  ) ; end define
+  (define h (chunk-vhead c
+            ) ; end chunk-vhead
+  ) ; end define
+  (define n (chunk-vsize c
+            ) ; end chunk-vsize
+  ) ; end define
+  (define i (wrap+ (unsafe-fx+ h (unsafe-fx- n 1
+                                 ) ; end unsafe-fx-
+                   ) ; end unsafe-fx+
+                   (unsafe-vector*-length data
+                   ) ; end unsafe-vector*-length
             ) ; end wrap+
   ) ; end define
-  (define x (vector*-ref data i
-            ) ; end vector*-ref
+  (define x (unsafe-vector*-ref data i
+            ) ; end unsafe-vector*-ref
   ) ; end define
-  (define w (item-weight x d
-            ) ; end item-weight
+  (unsafe-vector*-set! data i #f
+  ) ; end unsafe-vector*-set!
+  (set-support-range! (chunk-support c
+                      ) ; end chunk-support
+                      (pack h (unsafe-fx- n 1
+                              ) ; end unsafe-fx-
+                      ) ; end pack
+  ) ; end set-support-range!
+  (set-chunk-vsize! c (unsafe-fx- n 1
+                      ) ; end unsafe-fx-
+  ) ; end set-chunk-vsize!
+  (set-chunk-weight! c (unsafe-fx- (chunk-weight c
+                                   ) ; end chunk-weight
+                                   (item-weight x d
+                                   ) ; end item-weight
+                       ) ; end unsafe-fx-
+  ) ; end set-chunk-weight!
+  (values x c
+  ) ; end values
+) ; end define
+
+(define (persistent-pop-back c d
+        ) ; end persistent-pop-back
+  (define data (chunk-data c
+               ) ; end chunk-data
   ) ; end define
-  (cond
-    [(eq? (chunk-owner c
-          ) ; end chunk-owner
-          id
-     ) ; end eq?
-     (vector*-set! data i #f
-     ) ; end vector*-set!
-     (set-support-range! (chunk-support c
-                         ) ; end chunk-support
-                         (pack h (fx- n 1
-                                 ) ; end fx-
-                         ) ; end pack
-     ) ; end set-support-range!
-     (set-chunk-vsize! c (fx- n 1
-                         ) ; end fx-
-     ) ; end set-chunk-vsize!
-     (set-chunk-weight! c (fx- (chunk-weight c
-                               ) ; end chunk-weight
-                               w
-                          ) ; end fx-
-     ) ; end set-chunk-weight!
-     (values x c
-     ) ; end values
-    ] ; end clause
-    [(fx= n 1
-     ) ; end fx=
-     (values x empty-chunk
-     ) ; end values
-    ] ; end clause
-    [else
-     (values x (make-chunk (chunk-support c
-                           ) ; end chunk-support
-                           h (fx- n 1
-                             ) ; end fx-
-                           none
-                           (fx- (chunk-weight c
-                                ) ; end chunk-weight
-                                w
-                           ) ; end fx-
-               ) ; end make-chunk
-     ) ; end values
-    ] ; end else
-  ) ; end cond
+  (define h (chunk-vhead c
+            ) ; end chunk-vhead
+  ) ; end define
+  (define n (chunk-vsize c
+            ) ; end chunk-vsize
+  ) ; end define
+  (define x (unsafe-vector*-ref data (wrap+ (unsafe-fx+ h (unsafe-fx- n 1
+                                                          ) ; end unsafe-fx-
+                                            ) ; end unsafe-fx+
+                                            (unsafe-vector*-length data
+                                            ) ; end unsafe-vector*-length
+                                     ) ; end wrap+
+            ) ; end unsafe-vector*-ref
+  ) ; end define
+  (if (unsafe-fx= n 1
+      ) ; end unsafe-fx=
+      (values x empty-chunk
+      ) ; end values
+      (values x (make-chunk (chunk-support c
+                            ) ; end chunk-support
+                            h (unsafe-fx- n 1
+                              ) ; end unsafe-fx-
+                            none
+                            (unsafe-fx- (chunk-weight c
+                                        ) ; end chunk-weight
+                                        (item-weight x d
+                                        ) ; end item-weight
+                            ) ; end unsafe-fx-
+                ) ; end make-chunk
+      ) ; end values
+  ) ; end if
 ) ; end define
 
 ;; ---------------------------------------------------------------------------
@@ -884,44 +980,93 @@
   (define old (chunk-ref c i
               ) ; end chunk-ref
   ) ; end define
-  (define dw (fx- (item-weight x d
-                  ) ; end item-weight
-                  (item-weight old d
-                  ) ; end item-weight
-             ) ; end fx-
+  (define dw (unsafe-fx- (item-weight x d
+                         ) ; end item-weight
+                         (item-weight old d
+                         ) ; end item-weight
+             ) ; end unsafe-fx-
   ) ; end define
   (cond
     [(eq? (chunk-owner c
           ) ; end chunk-owner
           id
      ) ; end eq?
-     (vector*-set! (chunk-data c
-                   ) ; end chunk-data
-                   (slot c i
-                   ) ; end slot
-                   x
-     ) ; end vector*-set!
-     (set-chunk-weight! c (fx+ (chunk-weight c
-                               ) ; end chunk-weight
-                               dw
-                          ) ; end fx+
+     (unsafe-vector*-set! (chunk-data c
+                          ) ; end chunk-data
+                          (slot c i
+                          ) ; end slot
+                          x
+     ) ; end unsafe-vector*-set!
+     (set-chunk-weight! c (unsafe-fx+ (chunk-weight c
+                                      ) ; end chunk-weight
+                                      dw
+                          ) ; end unsafe-fx+
      ) ; end set-chunk-weight!
      c
     ] ; end clause
+    ;; 写回同一值: 不复制 (参考实现 set_shared 的同一性快路径)
+    [(and (eq? x old
+          ) ; end eq?
+          (unsafe-fx= dw 0
+          ) ; end unsafe-fx=
+     ) ; end and
+     c
+    ] ; end clause
     [else
-     (define c* (fresh-from c d id 0 0
-                ) ; end fresh-from
+     (define n (chunk-vsize c
+               ) ; end chunk-vsize
      ) ; end define
-     (vector*-set! (chunk-data c*
-                   ) ; end chunk-data
-                   i x
-     ) ; end vector*-set!
-     (set-chunk-weight! c* (fx+ (chunk-weight c
+     (define h (chunk-vhead c
+               ) ; end chunk-vhead
+     ) ; end define
+     (define data (chunk-data c
+                  ) ; end chunk-data
+     ) ; end define
+     (define cap (unsafe-vector*-length data
+                 ) ; end unsafe-vector*-length
+     ) ; end define
+     (cond
+       [(and (unsafe-fx<= (unsafe-fx+ h n
+                          ) ; end unsafe-fx+
+                          cap
+             ) ; end unsafe-fx<=
+             (unsafe-fx= cap (depth-cap d
+                             ) ; end depth-cap
+             ) ; end unsafe-fx=
+        ) ; end and
+        ;; view 连续且容量正确: 一次复制+写入, 保持 head
+        (define data* (unsafe-vector*-set/copy data (unsafe-fx+ h i
+                                                    ) ; end unsafe-fx+
+                                               x
+                      ) ; end unsafe-vector*-set/copy
+        ) ; end define
+        (make-chunk (support data* (pack h n
+                                   ) ; end pack
+                    ) ; end support
+                    h n (own id
+                        ) ; end own
+                    (unsafe-fx+ (chunk-weight c
                                 ) ; end chunk-weight
                                 dw
-                           ) ; end fx+
-     ) ; end set-chunk-weight!
-     c*
+                    ) ; end unsafe-fx+
+        ) ; end make-chunk
+       ] ; end clause
+       [else
+        (define c* (fresh-from c d id 0 0
+                   ) ; end fresh-from
+        ) ; end define
+        (unsafe-vector*-set! (chunk-data c*
+                             ) ; end chunk-data
+                             i x
+        ) ; end unsafe-vector*-set!
+        (set-chunk-weight! c* (unsafe-fx+ (chunk-weight c
+                                          ) ; end chunk-weight
+                                          dw
+                              ) ; end unsafe-fx+
+        ) ; end set-chunk-weight!
+        c*
+       ] ; end else
+     ) ; end cond
     ] ; end else
   ) ; end cond
 ) ; end define
