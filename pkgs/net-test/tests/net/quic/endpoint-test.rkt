@@ -16,6 +16,7 @@
          net/quic/recovery/util/recovery
          net/quic/conn/util/config
          net/quic/conn/util/conn
+         net/quic/stream/util/streams
          net/quic/endpoint/component/endpoint)
 
 (define-runtime-path certs "certs")
@@ -95,6 +96,40 @@
                  (for/list ([d datas] [i (in-naturals)])
                    (thread (lambda () (vector-set! results i (echo qc d)))))))
      (for ([d datas] [i (in-naturals)]) (check-equal? (vector-ref results i) d (format "stream ~a" i)))
+     (quic-endpoint-close cl)
+     (quic-endpoint-close srv))
+
+   (test-case "streams leave the endpoint's table when they are done"
+     (define srv (echo-server))
+     (define cl (client))
+     (define qc (with-timeout 10 (quic-connect cl "127.0.0.1" (udp-address-port (quic-endpoint-local-address srv)) #:server-name "localhost")))
+     (with-timeout 60 (for ([i 200]) (unless (equal? (echo qc (bytes i)) (bytes i)) (error 'echo "stream ~a" i))))
+     ;; the last FIN and its acknowledgment
+     (sleep 0.3)
+     (check-equal? (quic-connection-stream-count qc) 0 "endpoint")
+     (check-equal? (quic-endpoint-call cl (lambda () (streams-count (conn-streams (quic-connection-engine qc))))) 0 "engine")
+     (quic-endpoint-close cl)
+     (quic-endpoint-close srv))
+
+   (test-case "a reset stream: every later read raises, none waits"
+     (define srv (make-quic-endpoint #:udp udp #:crypto crypto #:tls server-tls #:server? #t #:ip lo4))
+     (thread (lambda ()
+               (define qc (quic-accept srv))
+               (define-values (in out) (quic-connection-accept-stream qc))
+               (read-bytes 1 in)
+               (define id (string->number (cadr (regexp-match #rx"quic-stream-([0-9]+)" (format "~a" (object-name out))))))
+               (quic-endpoint-call srv (lambda () (conn-reset-stream! (quic-connection-engine qc) id 7)))))
+     (define cl (client))
+     (define qc (with-timeout 10 (quic-connect cl "127.0.0.1" (udp-address-port (quic-endpoint-local-address srv)) #:server-name "localhost")))
+     (define-values (in out) (quic-connection-open-stream qc))
+     ;; our direction finished and acknowledged, so reading the reset ends the stream in the engine
+     (write-bytes #"x" out) (close-output-port out)
+     (sleep 0.3)
+     (check-exn #rx"reset by the peer \\(code 7\\)" (lambda () (with-timeout 10 (read-bytes 1 in))))
+     ;; the endpoint thread handles the engine's stream-closed event after the read
+     (check-equal? (let loop ([n 40]) (define k (quic-connection-stream-count qc)) (if (or (zero? k) (zero? n)) k (begin (sleep 0.05) (loop (sub1 n)))))
+                   0 "the stream is gone")
+     (check-exn #rx"reset by the peer" (lambda () (with-timeout 10 (read-bytes 1 in))) "again, not a wait")
      (quic-endpoint-close cl)
      (quic-endpoint-close srv))
 

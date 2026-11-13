@@ -36,6 +36,7 @@
          quic-connection-tls-info
          quic-connection-migrate
          quic-connection-engine
+         quic-connection-stream-count
          quic-endpoint-call)
 
 (define-logger quic)
@@ -60,7 +61,7 @@
                     handshake                       ; semaphore posted once, when the handshake completes or fails
                     [done? #:mutable]               ; handshake complete or failed
                     closed                          ; semaphore posted when the connection is closed
-                    streams                         ; id -> stream-state
+                    streams                         ; id -> stream-state, for streams the engine still has
                     incoming                        ; peer streams not yet accepted: (list in out) in a channel
                     [stream-wait #:mutable])        ; semaphore posted when more streams may be opened
   #:authentic)
@@ -257,8 +258,17 @@
     (semaphore-post (stream-state-writable s)))
   (semaphore-post (connection-stream-wait qc)))
 
-(define (stream-of qc id)
+(define (new-stream-state! qc id)
   (hash-ref! (connection-streams qc) id (lambda () (stream-state id (make-semaphore 0) (make-semaphore 0)))))
+
+;; events for a stream already forgotten (or never handed to the application) are dropped
+(define (post-stream! qc id get)
+  (define s (hash-ref (connection-streams qc) id #f))
+  (when s (semaphore-post (get s))))
+
+;; streams the endpoint keeps state for (they leave once both directions are done)
+(define (quic-connection-stream-count qc)
+  (with-conn qc (lambda () (hash-count (connection-streams qc)))))
 
 (define (process-events! ep qc)
   (define c (connection-conn qc))
@@ -277,8 +287,14 @@
        (define id (cadr ev))
        (define ports (stream-ports qc id))
        (thread (lambda () (channel-put (connection-incoming qc) ports)))]
-      [(readable reset) (semaphore-post (stream-state-readable (stream-of qc (cadr ev))))]
-      [(writable stop-sending) (semaphore-post (stream-state-writable (stream-of qc (cadr ev))))]
+      [(readable reset) (post-stream! qc (cadr ev) stream-state-readable)]
+      [(writable stop-sending) (post-stream! qc (cadr ev) stream-state-writable)]
+      [(stream-closed)
+       (define s (hash-ref (connection-streams qc) (cadr ev) #f))
+       (when s
+         (hash-remove! (connection-streams qc) (cadr ev))
+         (semaphore-post (stream-state-readable s))
+         (semaphore-post (stream-state-writable s)))]
       [(streams-available) (semaphore-post (connection-stream-wait qc))]
       [else (void)])))
 
@@ -388,7 +404,7 @@
 ;; (list in out) for stream id: in #f when we only send on it, out #f when we only receive
 (define (stream-ports qc id)
   (define c (connection-conn qc))
-  (define s (stream-of qc id))
+  (define s (new-stream-state! qc id))
   (define local? (eq? (stream-id-server-bit id) (eq? 'server (conn-role c))))
   (define uni? (bitwise-bit-set? id 1))
   (list (and (or (not uni?) (not local?)) (make-stream-input qc s))
@@ -403,17 +419,20 @@
   (define id (stream-state-id s))
   (define c (connection-conn qc))
   (define done? #f)
+  (define reset-error #f)   ; the reset, raised again on later reads
   (make-input-port
    (format "quic-stream-~a" id)
    (lambda (buf)
      (cond
+       [reset-error (raise reset-error)]
        [done? eof]
        [else
         ;; what arrived before the connection closed is still delivered; after that, the error
         (define-values (data status)
           (with-conn qc (lambda ()
                           (define-values (d st)
-                            (with-handlers ([exn:fail:contract? (lambda (e) (values #"" 'open))])   ; stream already gone
+                            ;; the engine forgets a stream once both directions are done: nothing more to read
+                            (with-handlers ([exn:fail:contract? (lambda (e) (values #"" 'fin))])
                               (conn-read! c id (bytes-length buf))))
                           (if (and (eq? st 'open) (zero? (bytes-length d)) (memq (conn-state c) '(closing draining closed)))
                               (values #"" 'gone)
@@ -421,7 +440,10 @@
         (define n (bytes-length data))
         (bytes-copy! buf 0 data)
         (cond
-          [(pair? status) (stream-error 'read qc "stream ~a reset by the peer (code ~a)" id (cadr status))]
+          [(pair? status)
+           (set! reset-error (exn:fail:network (format "read: stream ~a reset by the peer (code ~a)" id (cadr status))
+                                               (current-continuation-marks)))
+           (raise reset-error)]
           [(eq? status 'gone)
            (stream-error 'read qc "connection closed: ~s" (with-conn qc (lambda () (conn-error c))))]
           [(and (eq? status 'fin) (zero? n)) (set! done? #t) eof]
