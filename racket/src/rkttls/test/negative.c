@@ -563,6 +563,8 @@ int main(int argc, char **argv) {
     path_case("X1  trust anchor that is not a CA issued the leaf", ppath("leafByPin.crt"), ppath("leaf.key"), ppath("pinL.crt"), "localhost", "trust anchor is not a CA", RKTTLS_E_CERT_USAGE, 42);
     path_case("X1  trust anchor whose keyUsage lacks keyCertSign", ppath("leafByKu.crt"), ppath("leaf.key"), ppath("rootKu.crt"), "localhost", "trust anchor keyUsage lacks keyCertSign", RKTTLS_E_CERT_USAGE, 42);
     path_case("ok  self-issued X.509 v1 root issued the leaf", ppath("leafByV1.crt"), ppath("leaf.key"), ppath("rootV1.crt"), "localhost", NULL, 0, -1);
+    path_case("X1  server sends the anchor whose keyUsage lacks keyCertSign", ppath("chain-ku-root.crt"), ppath("leaf.key"), ppath("rootKu.crt"), "localhost", "trust anchor keyUsage lacks keyCertSign", RKTTLS_E_CERT_USAGE, 42);
+    path_case("ok  server sends the root that is the trust anchor", ppath("chain-root.crt"), ppath("leaf.key"), ppath("rootA.crt"), "localhost", NULL, 0, -1);
     path_case("X2  expired trust anchor above a valid intermediate", ppath("chain-old-anchor.crt"), ppath("leaf.key"), ppath("rootOld.crt"), "localhost", "trust anchor expired", RKTTLS_E_CERT_EXPIRED, 45);
     path_case("X3  intermediate CA as the only trust anchor", ppath("leaf.crt"), ppath("leaf.key"), ppath("intA.crt"), "localhost", NULL, 0, -1);
     path_case("X3  pinned server certificate as the only trust anchor", ppath("leaf.crt"), ppath("leaf.key"), ppath("leaf.crt"), "localhost", NULL, 0, -1);

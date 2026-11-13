@@ -14,7 +14,8 @@
 #   chain10.crt, chain17.crt   test/certs/server.crt followed by 9 / 16 copies of test/certs/ca.crt
 #   trust anchors (X1-X3): pinL a self-signed non-CA certificate and leafByPin issued with its key; rootKu a root
 #                         without keyCertSign; rootOld an expired root (2020-2021) above a valid intermediate;
-#                         rootV1 a self-issued X.509 v1 root; leafIp4 / leafIp6 leaves with only an iPAddress SAN
+#                         rootV1 a self-issued X.509 v1 root; leafIp4 / leafIp6 leaves with only an iPAddress SAN;
+#                         chain-ku-root.crt leafByKu, rootKu and chain-root.crt leaf, intA, rootA: the server sends the anchor
 #   rootNc8, leafRawSan  (racket-ports.rkt R1) a root permitting only DNS:localhost, and a leaf whose SAN also
 #                         holds a dNSName with the bytes ff fe 61 (not UTF-8): the error message carries them
 # usage: mkpki.sh CERTS_DIR OUT_DIR    (OPENSSL overrides the openssl binary)
@@ -116,6 +117,8 @@ key rootNc8
      -addext keyUsage=critical,keyCertSign,cRLSign -addext 'nameConstraints=critical,permitted;DNS:localhost' -out rootNc8.crt
 mkleaf leafRawSan rootNc8 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n2.5.29.17=DER:301082096c6f63616c686f73748203fffe61\n'
 cat leafByOld.crt intByOld.crt > chain-old-anchor.crt
+cat leafByKu.crt rootKu.crt > chain-ku-root.crt
+cat leaf.crt intA.crt rootA.crt > chain-root.crt
 cat leafIp4.crt intA.crt > chain-ip4.crt
 cat leafIp6.crt intA.crt > chain-ip6.crt
 cp "$CERTS/server.crt" chain10.crt; i=0; while [ $i -lt 9 ]; do cat "$CERTS/ca.crt" >> chain10.crt; i=$((i + 1)); done

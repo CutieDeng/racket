@@ -629,8 +629,8 @@ static void path_reject(path_search *ps, int code, const char *why) {   // keep 
 }
 // a trust anchor ends a path only while valid; one that issued the last certificate must be able to issue
 // certificates: a CA (basicConstraints cA), or a self-issued v1 certificate (v1 has no extensions), and its
-// keyUsage, if present, must include keyCertSign. A certificate the peer sent that is itself in the trust store
-// (pinning) needs no CA bit (rkttls.h, trust anchors).
+// keyUsage, if present, must include keyCertSign, also when the peer sent the anchor in its chain. Only a leaf
+// that is itself in the trust store (pinning) needs no CA bit (rkttls.h, trust anchors).
 static int anchor_usable(path_search *ps, const x509_cert *a, int as_issuer) {
     if (!x509_time_valid(a, ps->now)) { path_reject(ps, RKTTLS_E_CERT_EXPIRED, "trust anchor expired or not yet valid"); return 0; }
     if (!as_issuer) return 1;
@@ -647,7 +647,8 @@ static int path_from(path_search *ps, const x509_cert *cur, unsigned used, int l
     ps->path[len - 1] = cur;
     for (long i = 0; i < c->ntrust; i++) {   // a path that reaches an anchor must also pass path_policy, else keep searching
         const x509_cert *a = &c->trust[i].cert;
-        if (a->der_len == cur->der_len && memcmp(a->der, cur->der, a->der_len) == 0) { if (anchor_usable(ps, a, 0) && path_policy(ps, len, a, 1)) return 1; continue; }
+        // the peer sent the anchor itself: past the leaf it issued path[len-2], so it must be able to issue
+        if (a->der_len == cur->der_len && memcmp(a->der, cur->der, a->der_len) == 0) { if (anchor_usable(ps, a, len > 1) && path_policy(ps, len, a, 1)) return 1; continue; }
         if (x509_name_eq(a, cur) && path_sig_ok(ps, cur, a) && anchor_usable(ps, a, 1) && path_policy(ps, len, a, 0)) return 1;
     }
     if (len >= MAX_PATH_CERTS) return 0;
