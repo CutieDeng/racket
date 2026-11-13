@@ -45,6 +45,9 @@
          root-check
          ;; 分段游标
          root-cursor cursor-next
+         ;; 转发 sek-chunk 的块层名字给驱动层 (sek-fallback 的 ref 内联路径), 使驱动层
+         ;; 只依赖本模块、不直接依赖 sek-chunk; 访问器是无检查宏, 字段序号只在 sek-chunk 一处
+         MAXW-SHIFT chunk-locate chunk-empty? chunk-data chunk-vhead chunk-vsize chunk-weight
 ) ; end provide
 
 ;; ---------------------------------------------------------------------------

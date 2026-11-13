@@ -914,6 +914,9 @@
      ) ; end set-mutable-sek-fsize!
      (set-mutable-sek-fshared?! e #f
      ) ; end set-mutable-sek-fshared?!
+     ;; 新向量独占: 不再保留 wrap-front 给旧向量建的 support
+     (set-mutable-sek-fsupport! e #f
+     ) ; end set-mutable-sek-fsupport!
     ] ; end else
   ) ; end cond
 ) ; end define
@@ -1010,6 +1013,9 @@
      ) ; end set-mutable-sek-bsize!
      (set-mutable-sek-bshared?! e #f
      ) ; end set-mutable-sek-bshared?!
+     ;; 新向量独占: 不再保留 wrap-back 给旧向量建的 support
+     (set-mutable-sek-bsupport! e #f
+     ) ; end set-mutable-sek-bsupport!
     ] ; end else
   ) ; end cond
 ) ; end define
@@ -1075,8 +1081,12 @@
        (set-mutable-sek-fshared?! e (mutable-sek-bshared? e
                                     ) ; end mutable-sek-bshared?
        ) ; end set-mutable-sek-fshared?!
-       (set-mutable-sek-fsupport! e (mutable-sek-bsupport e
-                                    ) ; end mutable-sek-bsupport
+       ;; 独占侧不带 support
+       (set-mutable-sek-fsupport! e (and (mutable-sek-bshared? e
+                                         ) ; end mutable-sek-bshared?
+                                         (mutable-sek-bsupport e
+                                         ) ; end mutable-sek-bsupport
+                                    ) ; end and
        ) ; end set-mutable-sek-fsupport!
        (clear-back! e
        ) ; end clear-back!
@@ -1142,8 +1152,12 @@
        (set-mutable-sek-bshared?! e (mutable-sek-fshared? e
                                     ) ; end mutable-sek-fshared?
        ) ; end set-mutable-sek-bshared?!
-       (set-mutable-sek-bsupport! e (mutable-sek-fsupport e
-                                    ) ; end mutable-sek-fsupport
+       ;; 独占侧不带 support
+       (set-mutable-sek-bsupport! e (and (mutable-sek-fshared? e
+                                         ) ; end mutable-sek-fshared?
+                                         (mutable-sek-fsupport e
+                                         ) ; end mutable-sek-fsupport
+                                    ) ; end and
        ) ; end set-mutable-sek-bsupport!
        (clear-front! e
        ) ; end clear-front!
@@ -1758,28 +1772,45 @@
 ) ; end define
 
 ;; dst := dst ; src, src 清空换 owner
+;; dst := dst ; src, src 清空换 owner。dst eq? src 时追加自身的一份副本 (长度加倍):
+;; 先换 owner 使 dst 的每个块都成为共享块, 再把树与自身拼接 (与内核 sek-esek-append! 一致)
 (define (esek-append! dst src
         ) ; end esek-append!
-  (unless (eq? dst src
-          ) ; end eq?
-    (define t1 (esek->tree dst
+  (cond
+    [(eq? dst src
+     ) ; end eq?
+     (define t (esek->tree dst
                ) ; end esek->tree
-    ) ; end define
-    (define t2 (esek->tree src
-               ) ; end esek->tree
-    ) ; end define
-    (esek-clear! src
-    ) ; end esek-clear!
-    (define id (mutable-sek-owner dst
-               ) ; end mutable-sek-owner
-    ) ; end define
-    (define t (tree-concat id t1 t2 0
-              ) ; end tree-concat
-    ) ; end define
-    ;; dst 的 owner 不变: t2 中的块 owner 已死, dst 独占的块仍独占; 两侧按共享装入
-    (sync-from-tree! dst t
-    ) ; end sync-from-tree!
-  ) ; end unless
+     ) ; end define
+     (set-mutable-sek-owner! dst (make-owner
+                                 ) ; end make-owner
+     ) ; end set-mutable-sek-owner!
+     (sync-from-tree! dst (tree-concat (mutable-sek-owner dst
+                                       ) ; end mutable-sek-owner
+                                       t t 0
+                          ) ; end tree-concat
+     ) ; end sync-from-tree!
+    ] ; end clause
+    [else
+     (define t1 (esek->tree dst
+                ) ; end esek->tree
+     ) ; end define
+     (define t2 (esek->tree src
+                ) ; end esek->tree
+     ) ; end define
+     (esek-clear! src
+     ) ; end esek-clear!
+     (define id (mutable-sek-owner dst
+                ) ; end mutable-sek-owner
+     ) ; end define
+     (define t (tree-concat id t1 t2 0
+               ) ; end tree-concat
+     ) ; end define
+     ;; dst 的 owner 不变: t2 中的块 owner 已死, dst 独占的块仍独占; 两侧按共享装入
+     (sync-from-tree! dst t
+     ) ; end sync-from-tree!
+    ] ; end else
+  ) ; end cond
 ) ; end define
 
 ;; e := e[0, i), 返回新序列 e[i, n); 两者都换新 owner
@@ -2112,7 +2143,7 @@
   (define id (mutable-sek-owner e
              ) ; end mutable-sek-owner
   ) ; end define
-  (define (check-raw data h n shared?
+  (define (check-raw data h n shared? support
           ) ; end check-raw
     (define cap (vector-length data
                 ) ; end vector-length
@@ -2136,6 +2167,14 @@
       (error who "owned raw side must have LEAF-CAP slots"
       ) ; end error
     ) ; end unless
+    ;; 独占侧不得保留 support 记录 (否则旧 support 及其向量一直可达)
+    (when (and (not shared?
+               ) ; end not
+               support
+          ) ; end and
+      (error who "owned raw side must not keep a support record"
+      ) ; end error
+    ) ; end when
   ) ; end define
   (check-raw (mutable-sek-fdata e
              ) ; end mutable-sek-fdata
@@ -2145,6 +2184,8 @@
              ) ; end mutable-sek-fsize
              (mutable-sek-fshared? e
              ) ; end mutable-sek-fshared?
+             (mutable-sek-fsupport e
+             ) ; end mutable-sek-fsupport
   ) ; end check-raw
   (check-raw (mutable-sek-bdata e
              ) ; end mutable-sek-bdata
@@ -2154,6 +2195,8 @@
              ) ; end mutable-sek-bsize
              (mutable-sek-bshared? e
              ) ; end mutable-sek-bshared?
+             (mutable-sek-bsupport e
+             ) ; end mutable-sek-bsupport
   ) ; end check-raw
   (for-each (lambda (c
                     ) ; end c

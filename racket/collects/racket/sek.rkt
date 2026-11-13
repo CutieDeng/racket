@@ -17,6 +17,8 @@
 
 (require racket/fixnum
          racket/unsafe/ops
+         (only-in racket/private/serialize-structs make-deserialize-info
+         ) ; end only-in
          "private/sek-runtime-adapter.rkt"
          (for-syntax racket/base
                      syntax/for-body
@@ -27,9 +29,10 @@
          sek-ref sek-set sek-first sek-last sek-rest
          sek-push-front sek-push-back sek-pop-front sek-pop-back
          sek-append sek-split sek-take sek-drop sek-sublist
+         sek-take-right sek-drop-right
          sek-insert sek-delete
          sek-map sek-for-each sek-fold sek-filter sek-reverse
-         sek-member? sek-index-of
+         sek-member? sek-index-of sek-find sek-sort
          list->sek sek->list vector->sek sek->vector sequence->sek
          in-sek for/sek for*/sek
          sek->mutable-sek mutable-sek-snapshot mutable-sek-copy
@@ -50,6 +53,31 @@
 (module+ internals
   (provide sek-runtime-adapter-backend sek-check mutable-sek-check
   ) ; end provide
+) ; end module+
+
+;; 序列化: 两个后端都把 sek 写成 (vector 元素向量), 反序列化入口统一在这里, 序列化形式
+;; 不含后端私有模块路径, 所以一个后端写出的数据另一个后端可以读入
+(module+ deserialize
+  (provide deserialize-sek
+  ) ; end provide
+  (define deserialize-sek
+    (make-deserialize-info (lambda (vec
+                                   ) ; end vec
+                             (if (vector? vec
+                                 ) ; end vector?
+                                 (vector->sek vec
+                                 ) ; end vector->sek
+                                 (error 'sek "invalid deserialization"
+                                 ) ; end error
+                             ) ; end if
+                           ) ; end lambda
+                           (lambda () (error 'deserialize-sek "cannot have cycles"
+                                      ) ; end error
+                           ) ; end lambda
+    ) ; end make-deserialize-info
+  ) ; end define
+  (module declare-preserve-for-embedding racket/kernel
+  ) ; end module
 ) ; end module+
 
 ;; 快路径: 按段遍历, 段内零分配; 游标起点由后端提供 (带参数检查)

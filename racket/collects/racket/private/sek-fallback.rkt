@@ -21,7 +21,9 @@
          (only-in racket/private/for prop:sequence prop:stream
          ) ; end only-in
          racket/private/serialize-structs
-         "sek-chunk.rkt"
+         (only-in racket/private/sort vector-sort!
+         ) ; end only-in
+         ;; 驱动层只依赖组件层/计算层的 sek-ptree 与 sek-etree; 块层名字经 sek-ptree 转发
          "sek-ptree.rkt"
          "sek-etree.rkt"
 ) ; end require
@@ -30,9 +32,10 @@
          sek-ref sek-set sek-first sek-last sek-rest
          sek-push-front sek-push-back sek-pop-front sek-pop-back
          sek-append sek-split sek-take sek-drop sek-sublist
+         sek-take-right sek-drop-right
          sek-insert sek-delete
          sek-map sek-for-each sek-fold sek-filter sek-reverse
-         sek-member? sek-index-of
+         sek-member? sek-index-of sek-find sek-sort
          list->sek sek->list vector->sek sek->vector sequence->sek
          sek-cursor-start sek-cursor-next in-sek/proc
          sek->mutable-sek mutable-sek-snapshot mutable-sek-copy
@@ -48,6 +51,8 @@
          sequence->mutable-sek
          mutable-sek-cursor-start in-mutable-sek/proc
          sek-struct? sek-struct sek-root
+         ;; 测试用的不变量校验
+         sek-check mutable-sek-check
 ) ; end provide
 
 ;; ===========================================================================
@@ -231,13 +236,12 @@
                                  ) ; end sek->vector
                          ) ; end vector
                        ) ; end lambda
+                       ;; 反序列化入口统一在 racket/sek 的 deserialize 子模块: 序列化形式
+                       ;; 不含后端私有模块路径, 一个后端写出的数据另一个后端可以读入
                        (cons 'deserialize-sek
-                             (module-path-index-join '(submod "." deserialize
+                             (module-path-index-join '(submod racket/sek deserialize
                                                       ) ; end submod
-                                                     (variable-reference->module-path-index
-                                                      (#%variable-reference
-                                                      ) ; end %variable-reference
-                                                     ) ; end variable-reference->module-path-index
+                                                     #f
                              ) ; end module-path-index-join
                        ) ; end cons
                        #f
@@ -248,29 +252,6 @@
                        ) ; end or
   ) ; end make-serialize-info
 ) ; end struct
-
-(module+ deserialize
-  (provide deserialize-sek
-  ) ; end provide
-  (define deserialize-sek
-    (make-deserialize-info (lambda (vec
-                                   ) ; end vec
-                             (if (vector? vec
-                                 ) ; end vector?
-                                 (vector->sek vec
-                                 ) ; end vector->sek
-                                 (error 'sek "invalid deserialization"
-                                 ) ; end error
-                             ) ; end if
-                           ) ; end lambda
-                           (lambda () (error "should not get here; cycles not supported"
-                                      ) ; end error
-                           ) ; end lambda
-    ) ; end make-deserialize-info
-  ) ; end define
-  (module declare-preserve-for-embedding racket/kernel
-  ) ; end module
-) ; end module+
 
 (define sek? sek-struct?
 ) ; end define
@@ -370,6 +351,20 @@
   ) ; end when
 ) ; end define
 
+(define (check-proc who proc arity
+        ) ; end check-proc
+  (unless (and (procedure? proc
+               ) ; end procedure?
+               (procedure-arity-includes? proc arity
+               ) ; end procedure-arity-includes?
+          ) ; end and
+    (raise-argument-error who (format "(procedure-arity-includes/c ~a)" arity
+                              ) ; end format
+                          proc
+    ) ; end raise-argument-error
+  ) ; end unless
+) ; end define
+
 (define (sek . xs
         ) ; end sek
   (wrap (list->root xs
@@ -395,68 +390,14 @@
   ) ; end root-length
 ) ; end define
 
-;; ref 的两端快路径留在公开层并鼓励内联: 短序列与两端访问不进树、不跨模块调用
 ;; ---- ref 的计算层路径在本模块内联展开 ----------------------------------------
 ;; 分层是抽象的: 下面几个函数在逻辑上属于计算层 (与 sek-ptree 的 tree-ref、sek-chunk 的
 ;; chunk-descend / chunk-ref 等价), 之所以抄在驱动层文件里, 是因为 schemify 不把它们跨
 ;; 模块内联 (实测 chunk-ref 调用 1.6 ns, 内联 0.7 ns), 而随机 ref 每层都要走一次。
-;; 名字里的 "/inlined-here" 标明这一点; 改 sek-chunk/sek-ptree 的对应逻辑时要同步改这里。
-
-;; chunk-ref 的内联版: 环形 view 中第 i 个条目
-;; chunk-descend 的内联版: 深度 d 的块 c 中第 i 个原子 (packed 用移位, 否则线性定位)
-
-
-;; tree-ref 的内联版: 深度 0 的层 t 中第 i 个原子 (0 ≤ i < weight)
-
-
-;; ---- ref 的计算层路径在本模块内联展开 ----------------------------------------
-;; 分层是抽象的: 下面几个函数在逻辑上属于计算层 (与 sek-ptree 的 tree-ref、sek-chunk 的
-;; chunk-descend / chunk-ref 等价), 抄在驱动层文件里是为了随机 ref 每层少一次跨模块调用;
-;; 并且字段读取用 unsafe-struct*-ref (省掉每次访问的记录类型检查): 进入前 check-sek 已
-;; 证明 s 是 sek, 根之下的每个值都由构造保证类型。字段序号与 sek-chunk / sek-ptree 的
-;; struct 定义一致 (chunk: support data vhead vsize owner weight; level: weight front
-;; middle back), 改结构定义时要同步改这里。名字里的 "/inlined-here" 标明这一点。
-
-(define-syntax-rule (chunk-data c
-                    ) ; end chunk-data
-  (unsafe-struct*-ref c 1
-  ) ; end unsafe-struct*-ref
-) ; end define-syntax-rule
-(define-syntax-rule (chunk-vhead c
-                    ) ; end chunk-vhead
-  (unsafe-struct*-ref c 2
-  ) ; end unsafe-struct*-ref
-) ; end define-syntax-rule
-(define-syntax-rule (chunk-vsize c
-                    ) ; end chunk-vsize
-  (unsafe-struct*-ref c 3
-  ) ; end unsafe-struct*-ref
-) ; end define-syntax-rule
-(define-syntax-rule (chunk-weight c
-                    ) ; end chunk-weight
-  (unsafe-struct*-ref c 5
-  ) ; end unsafe-struct*-ref
-) ; end define-syntax-rule
-(define-syntax-rule (level-weight t
-                    ) ; end level-weight
-  (unsafe-struct*-ref t 0
-  ) ; end unsafe-struct*-ref
-) ; end define-syntax-rule
-(define-syntax-rule (level-front t
-                    ) ; end level-front
-  (unsafe-struct*-ref t 1
-  ) ; end unsafe-struct*-ref
-) ; end define-syntax-rule
-(define-syntax-rule (level-middle t
-                    ) ; end level-middle
-  (unsafe-struct*-ref t 2
-  ) ; end unsafe-struct*-ref
-) ; end define-syntax-rule
-(define-syntax-rule (level-back t
-                    ) ; end level-back
-  (unsafe-struct*-ref t 3
-  ) ; end unsafe-struct*-ref
-) ; end define-syntax-rule
+;; 字段读取用的 chunk-data / chunk-vhead / chunk-vsize / chunk-weight 与 level-* 是
+;; sek-chunk / sek-ptree 导出的无检查访问宏 (本模块经 sek-ptree 取得, 不直接依赖 sek-chunk,
+;; 也不抄字段序号): 进入前 check-sek 已证明 s 是 sek, 根之下的每个值都由构造保证类型。
+;; 名字里的 "/inlined-here" 标明这一点; 改 sek-chunk / sek-ptree 的对应逻辑时要同步改这里。
 
 ;; chunk-ref 的内联版: 环形 view 中第 i 个条目
 (define-syntax-rule (chunk-ref/inlined-here c i
@@ -541,7 +482,6 @@
   ) ; end let
 ) ; end define
 
-;; tree-ref 的内联版: 深度 0 的层 t 中第 i 个原子 (0 ≤ i < weight)
 ;; tree-ref 的内联版: 深度 0 的层 t 中第 i 个原子 (0 ≤ i < weight)。
 ;; middle 为空 (短序列、栈) 时只在两端块之间二选一, 少走一层判断。
 (define (tree-ref/inlined-here t i
@@ -891,6 +831,55 @@
   ) ; end wrap
 ) ; end define
 
+(define (sek-take-right s i
+        ) ; end sek-take-right
+  (check-sek 'sek-take-right s
+  ) ; end check-sek
+  (define n (root-length (sek-root/unchecked s
+                         ) ; end sek-root/unchecked
+            ) ; end root-length
+  ) ; end define
+  (check-bound 'sek-take-right s n i
+  ) ; end check-bound
+  (wrap (root-sublist (sek-root/unchecked s
+                      ) ; end sek-root/unchecked
+                      (fx- n i
+                      ) ; end fx-
+                      n
+        ) ; end root-sublist
+  ) ; end wrap
+) ; end define
+
+(define (sek-drop-right s i
+        ) ; end sek-drop-right
+  (check-sek 'sek-drop-right s
+  ) ; end check-sek
+  (define n (root-length (sek-root/unchecked s
+                         ) ; end sek-root/unchecked
+            ) ; end root-length
+  ) ; end define
+  (check-bound 'sek-drop-right s n i
+  ) ; end check-bound
+  (wrap (root-sublist (sek-root/unchecked s
+                      ) ; end sek-root/unchecked
+                      0 (fx- n i
+                        ) ; end fx-
+        ) ; end root-sublist
+  ) ; end wrap
+) ; end define
+
+;; 与 treelist-sublist 同一套检查与措辞: 起点在 [0, n], 终点在 [start, n]
+(define (sublist-fail who s n i at-least what
+        ) ; end sublist-fail
+  (if (exact-nonnegative-integer? i
+      ) ; end exact-nonnegative-integer?
+      (raise-range-error who "sek" what i s at-least n
+      ) ; end raise-range-error
+      (raise-argument-error who "exact-nonnegative-integer?" i
+      ) ; end raise-argument-error
+  ) ; end if
+) ; end define
+
 (define (sek-sublist s start end
         ) ; end sek-sublist
   (check-sek 'sek-sublist s
@@ -899,15 +888,25 @@
                          ) ; end sek-root/unchecked
             ) ; end root-length
   ) ; end define
-  (check-bound 'sek-sublist s n start
-  ) ; end check-bound
-  (check-bound 'sek-sublist s n end
-  ) ; end check-bound
-  (unless (fx<= start end
-          ) ; end fx<=
-    (raise-arguments-error 'sek-sublist "starting index is greater than ending index"
-                           "starting index" start "ending index" end
-    ) ; end raise-arguments-error
+  (unless (and (fixnum? start
+               ) ; end fixnum?
+               (fx>= start 0
+               ) ; end fx>=
+               (fx<= start n
+               ) ; end fx<=
+          ) ; end and
+    (sublist-fail 'sek-sublist s n start 0 "starting "
+    ) ; end sublist-fail
+  ) ; end unless
+  (unless (and (fixnum? end
+               ) ; end fixnum?
+               (fx>= end start
+               ) ; end fx>=
+               (fx<= end n
+               ) ; end fx<=
+          ) ; end and
+    (sublist-fail 'sek-sublist s n end start "ending "
+    ) ; end sublist-fail
   ) ; end unless
   (wrap (root-sublist (sek-root/unchecked s
                       ) ; end sek-root/unchecked
@@ -1138,6 +1137,8 @@
         ) ; end sek-member?
   (check-sek 'sek-member? s
   ) ; end check-sek
+  (check-proc 'sek-member? eql? 2
+  ) ; end check-proc
   (and (sek-index-of s x eql?
        ) ; end sek-index-of
        #t
@@ -1149,6 +1150,8 @@
         ) ; end sek-index-of
   (check-sek 'sek-index-of s
   ) ; end check-sek
+  (check-proc 'sek-index-of eql? 2
+  ) ; end check-proc
   (let/ec k
     (root-fold (sek-root/unchecked s
                ) ; end sek-root/unchecked
@@ -1166,6 +1169,94 @@
     ) ; end root-fold
     #f
   ) ; end let/ec
+) ; end define
+
+;; 第一个满足 pred 的元素, 没有则 #f; 按段遍历, 命中即停 (不经续延)
+(define (sek-find s pred
+        ) ; end sek-find
+  (check-sek 'sek-find s
+  ) ; end check-sek
+  (check-proc 'sek-find pred 1
+  ) ; end check-proc
+  (let loop ([cur (root-cursor (sek-root/unchecked s
+                               ) ; end sek-root/unchecked
+                  ) ; end root-cursor
+             ] ; end cur
+            ) ; end form
+    (define-values (v start end cur*
+                   ) ; end v
+      (cursor-next cur
+      ) ; end cursor-next
+    ) ; end define-values
+    (and v
+         (let seg ([i start
+                   ] ; end i
+                  ) ; end form
+           (if (fx< i end
+               ) ; end fx<
+               (let ([x (unsafe-vector*-ref v i
+                        ) ; end unsafe-vector*-ref
+                     ] ; end x
+                    ) ; end form
+                 (if (pred x
+                     ) ; end pred
+                     x (seg (fx+ i 1
+                            ) ; end fx+
+                       ) ; end seg
+                 ) ; end if
+               ) ; end let
+               (loop cur*
+               ) ; end loop
+           ) ; end if
+         ) ; end let
+    ) ; end and
+  ) ; end let
+) ; end define
+
+;; 与 treelist-sort 同一套关键字语义与检查
+(define (check-sort-arguments who less-than? get-key
+        ) ; end check-sort-arguments
+  (check-proc who less-than? 2
+  ) ; end check-proc
+  (unless (or (not get-key
+              ) ; end not
+              (and (procedure? get-key
+                   ) ; end procedure?
+                   (procedure-arity-includes? get-key 1
+                   ) ; end procedure-arity-includes?
+              ) ; end and
+          ) ; end or
+    (raise-argument-error who "(procedure-arity-includes/c 1)" get-key
+    ) ; end raise-argument-error
+  ) ; end unless
+) ; end define
+
+;; 经向量排序: root->vector 返回新向量, 原地排好再建根 (vector->root 也复制, 不与之共享)
+(define (sek-sort s less-than? #:key [get-key #f
+                                     ] ; end get-key
+                  #:cache-keys? [cache-keys? #f
+                                ] ; end cache-keys?
+        ) ; end sek-sort
+  (check-sek 'sek-sort s
+  ) ; end check-sek
+  (check-sort-arguments 'sek-sort less-than? get-key
+  ) ; end check-sort-arguments
+  (define vec (root->vector (sek-root/unchecked s
+                            ) ; end sek-root/unchecked
+              ) ; end root->vector
+  ) ; end define
+  (when (fx> (vector*-length vec
+             ) ; end vector*-length
+             1
+        ) ; end fx>
+    (vector-sort! vec less-than? 0 (vector*-length vec
+                                   ) ; end vector*-length
+                  get-key cache-keys?
+    ) ; end vector-sort!
+  ) ; end when
+  (wrap (vector->root vec
+        ) ; end vector->root
+  ) ; end wrap
 ) ; end define
 
 ;; ---------------------------------------------------------------------------
@@ -1249,8 +1340,8 @@
     ] ; end clause
     [(mutable-sek? seq
      ) ; end mutable-sek?
-     (wrap (esek-snapshot (esek-copy seq
-                          ) ; end esek-copy
+     ;; 快照即可 (O(1), 之后 seq 的写走写时复制); 不必先 copy
+     (wrap (esek-snapshot seq
            ) ; end esek-snapshot
      ) ; end wrap
     ] ; end clause
@@ -1463,7 +1554,7 @@
   e
 ) ; end define
 
-(define (make-mutable-sek n [v 0
+(define (make-mutable-sek n [v #f
                             ] ; end v
         ) ; end make-mutable-sek
   (unless (exact-nonnegative-integer? n
@@ -1515,8 +1606,11 @@
                (fx>= i 0
                ) ; end fx>=
           ) ; end and
-    (raise-argument-error 'mutable-sek-ref "exact-nonnegative-integer?" i
-    ) ; end raise-argument-error
+    ;; 大整数下标报越界, 负数/非整数报参数错 (与 sek-ref / 内核一致)
+    (check-eindex 'mutable-sek-ref e (esek-length e
+                                     ) ; end esek-length
+                  i
+    ) ; end check-eindex
   ) ; end unless
   (define wf (mutable-sek-fsize e
              ) ; end mutable-sek-fsize
@@ -1598,8 +1692,10 @@
                (fx>= i 0
                ) ; end fx>=
           ) ; end and
-    (raise-argument-error 'mutable-sek-set! "exact-nonnegative-integer?" i
-    ) ; end raise-argument-error
+    (check-eindex 'mutable-sek-set! e (esek-length e
+                                      ) ; end esek-length
+                  i
+    ) ; end check-eindex
   ) ; end unless
   (esek-set!/checked 'mutable-sek-set! e i x
   ) ; end esek-set!/checked
@@ -1837,4 +1933,25 @@
   ) ; end check-esek
   (esek-cursor e
   ) ; end esek-cursor
+) ; end define
+
+;; ---------------------------------------------------------------------------
+;; 测试用的不变量校验 (适配器在 pure-Racket 后端下绑定到这里; 内核后端用 core-*-check)
+
+(define (sek-check s who
+        ) ; end sek-check
+  (check-sek who s
+  ) ; end check-sek
+  (root-check (sek-root/unchecked s
+              ) ; end sek-root/unchecked
+              who
+  ) ; end root-check
+) ; end define
+
+(define (mutable-sek-check e who
+        ) ; end mutable-sek-check
+  (check-esek who e
+  ) ; end check-esek
+  (esek-check e who
+  ) ; end esek-check
 ) ; end define
