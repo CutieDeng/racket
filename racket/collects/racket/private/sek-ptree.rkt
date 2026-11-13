@@ -419,8 +419,9 @@
   ) ; end if
 ) ; end define
 
-;; 替换首/末条目 (O(K), 不递归)
-;; 替换首/末条目 (O(K), 不递归); 条目没变 (同一性快路径) 时连层记录也不重建
+;; 替换首/末条目 (O(K), 不递归); 条目没变时连层记录也不重建。
+;; 判据是"块同一且 weight 没变": 独占块原地替换时 chunk-set 返回同一块,
+;; 但其 weight 可能已变 (深度 ≥1 的条目被换成不同 weight 的块), 层 weight 必须跟着重算
 (define (update-front id t e d
         ) ; end update-front
   (define f (level-front t
@@ -435,21 +436,35 @@
   (cond
     [(chunk-empty? f
      ) ; end chunk-empty?
+     (define w0 (chunk-weight b
+                ) ; end chunk-weight
+     ) ; end define
      (define b* (chunk-set id b 0 e d
                 ) ; end chunk-set
      ) ; end define
-     (if (eq? b b*
-         ) ; end eq?
+     (if (and (eq? b b*
+              ) ; end eq?
+              (fx= w0 (chunk-weight b*
+                      ) ; end chunk-weight
+              ) ; end fx=
+         ) ; end and
          t (mk-level f m b*
            ) ; end mk-level
      ) ; end if
     ] ; end clause
     [else
+     (define w0 (chunk-weight f
+                ) ; end chunk-weight
+     ) ; end define
      (define f* (chunk-set id f 0 e d
                 ) ; end chunk-set
      ) ; end define
-     (if (eq? f f*
-         ) ; end eq?
+     (if (and (eq? f f*
+              ) ; end eq?
+              (fx= w0 (chunk-weight f*
+                      ) ; end chunk-weight
+              ) ; end fx=
+         ) ; end and
          t (mk-level f* m b
            ) ; end mk-level
      ) ; end if
@@ -471,6 +486,9 @@
   (cond
     [(chunk-empty? b
      ) ; end chunk-empty?
+     (define w0 (chunk-weight f
+                ) ; end chunk-weight
+     ) ; end define
      (define f* (chunk-set id f (fx- (chunk-length f
                                      ) ; end chunk-length
                                      1
@@ -478,13 +496,20 @@
                            e d
                 ) ; end chunk-set
      ) ; end define
-     (if (eq? f f*
-         ) ; end eq?
+     (if (and (eq? f f*
+              ) ; end eq?
+              (fx= w0 (chunk-weight f*
+                      ) ; end chunk-weight
+              ) ; end fx=
+         ) ; end and
          t (mk-level f* m b
            ) ; end mk-level
      ) ; end if
     ] ; end clause
     [else
+     (define w0 (chunk-weight b
+                ) ; end chunk-weight
+     ) ; end define
      (define b* (chunk-set id b (fx- (chunk-length b
                                      ) ; end chunk-length
                                      1
@@ -492,8 +517,12 @@
                            e d
                 ) ; end chunk-set
      ) ; end define
-     (if (eq? b b*
-         ) ; end eq?
+     (if (and (eq? b b*
+              ) ; end eq?
+              (fx= w0 (chunk-weight b*
+                      ) ; end chunk-weight
+              ) ; end fx=
+         ) ; end and
          t (mk-level f m b*
            ) ; end mk-level
      ) ; end if
