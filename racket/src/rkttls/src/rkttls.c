@@ -24,8 +24,8 @@ uint32_t rkttls_rec_hdr(const uint8_t *p);
 enum { CT_CCS = 20, CT_ALERT = 21, CT_HS = 22, CT_APP = 23 };
 enum { HS_CLIENT_HELLO = 1, HS_SERVER_HELLO = 2, HS_NEW_SESSION_TICKET = 4, HS_ENCRYPTED_EXT = 8, HS_CERT = 11,
        HS_CERT_REQ = 13, HS_CERT_VERIFY = 15, HS_FINISHED = 20, HS_KEY_UPDATE = 24, HS_MESSAGE_HASH = 254 };
-enum { EXT_SNI = 0, EXT_GROUPS = 10, EXT_SIGALGS = 13, EXT_ALPN = 16, EXT_RSL = 28, EXT_PSK = 41,
-       EXT_SUPPORTED_VERSIONS = 43, EXT_COOKIE = 44, EXT_PSK_MODES = 45, EXT_KEY_SHARE = 51 };
+enum { EXT_SNI = 0, EXT_GROUPS = 10, EXT_SIGALGS = 13, EXT_ALPN = 16, EXT_RSL = 28, EXT_PSK = 41, EXT_EARLY_DATA = 42,
+       EXT_SUPPORTED_VERSIONS = 43, EXT_COOKIE = 44, EXT_PSK_MODES = 45, EXT_KEY_SHARE = 51, EXT_QUIC_TP = 57 };
 enum { GROUP_X25519 = 0x001d, GROUP_P256 = 0x0017, GROUP_X25519MLKEM768 = 0x11EC };
 enum { SH_X25519 = 1, SH_P256 = 2, SH_MLKEM = 4 };
 enum { SUITE_AES128 = 0x1301, SUITE_AES256 = 0x1302, SUITE_CHACHA = 0x1303 };
@@ -34,7 +34,7 @@ enum { SS_ECDSA_P256 = 0x0403, SS_ECDSA_P384 = 0x0503, SS_ECDSA_P521 = 0x0603,
        SS_RSA_PKCS1_SHA256 = 0x0401, SS_RSA_PKCS1_SHA384 = 0x0501, SS_RSA_PKCS1_SHA512 = 0x0601 };
 enum { A_CLOSE_NOTIFY = 0, A_UNEXPECTED_MESSAGE = 10, A_BAD_RECORD_MAC = 20, A_RECORD_OVERFLOW = 22, A_HANDSHAKE_FAILURE = 40,
        A_BAD_CERTIFICATE = 42, A_CERTIFICATE_EXPIRED = 45, A_UNKNOWN_CA = 48, A_DECODE_ERROR = 50, A_DECRYPT_ERROR = 51, A_PROTOCOL_VERSION = 70,
-       A_INTERNAL_ERROR = 80, A_ILLEGAL_PARAMETER = 47, A_MISSING_EXTENSION = 109, A_NO_APPLICATION_PROTOCOL = 120 };
+       A_INTERNAL_ERROR = 80, A_ILLEGAL_PARAMETER = 47, A_MISSING_EXTENSION = 109, A_UNSUPPORTED_EXTENSION = 110, A_NO_APPLICATION_PROTOCOL = 120 };
 enum { S_INIT, S_WAIT_SH, S_WAIT_EE, S_WAIT_CERT, S_WAIT_CV, S_WAIT_FIN, S_WAIT_CH, S_WAIT_CLIENT_FIN, S_DONE, S_ERROR };
 
 #define MAX_PLAIN 16384
@@ -49,6 +49,11 @@ enum { S_INIT, S_WAIT_SH, S_WAIT_EE, S_WAIT_CERT, S_WAIT_CV, S_WAIT_FIN, S_WAIT_
 #define MLKEM_CT RKTCRYPTO_MLKEM768_CIPHERTEXTBYTES
 #define TICKET_LIFETIME 7200u
 #define KU_RECORD_LIMIT (1ull << 24)
+#define MAX_QUIC_TP 4096           // our quic_transport_parameters (R10)
+#define MAX_QUIC_HB (1u << 21)     // handshake bytes held from rkttls_quic_input before they form messages
+#define MAX_SESSION_DATA 1024      // QUIC: caller's data kept with a ticket (the server's transport parameters)
+#define EARLY_AGE_WINDOW_MS 10000  // QUIC 0-RTT: client's ticket age within this of the server's (RFC 8446 §8.3)
+#define REPLAY_SLOTS 256           // QUIC 0-RTT: tickets whose 0-RTT was accepted lately (single use, RFC 8446 §8.1)
 static const uint8_t HRR_RANDOM[32] = { 0xCF,0x21,0xAD,0x74,0xE5,0x9A,0x61,0x11,0xBE,0x1D,0x8C,0x02,0x1E,0x65,0xB8,0x91,
                                         0xC2,0xA2,0x11,0x16,0x7A,0xBB,0x8C,0x5E,0x07,0x9E,0x09,0xE2,0xC8,0xA8,0x33,0x9C };
 
@@ -88,7 +93,9 @@ static double now_s(void) { struct timespec ts; clock_gettime(CLOCK_REALTIME, &t
 
 typedef struct { int active; uint8_t secret[48]; uint8_t key[32]; uint8_t xkey[1024]; intptr_t key_len, xkey_len; uint8_t iv[12]; uint64_t seq; } dir_t;
 typedef struct { cert_entry *chain; long nchain; priv_key key; int scheme; } cert_slot;
-typedef struct { char host[256]; uint8_t ticket[1024]; size_t tlen; uint8_t psk[48]; int hash; uint32_t age_add, lifetime; double recv_time; } tcache_t;
+typedef struct { char host[256]; int quic; uint8_t ticket[1024]; size_t tlen; uint8_t psk[48]; int hash; uint32_t age_add, lifetime; double recv_time;
+                 int suite, early; uint8_t sdata[MAX_SESSION_DATA]; size_t sdata_len; } tcache_t;   // quic: issued on a QUIC connection; early: 0-RTT allowed
+typedef struct { int kind, level, suite; uint8_t *data; size_t len; } qev_t;   // a queued QUIC event (R10)
 
 struct rkttls_ctx {
     int is_server, verify, tickets, pq_eager, alpn_lenient; char *alpn; const char *err;
@@ -98,6 +105,7 @@ struct rkttls_ctx {
     _Atomic int frozen;   // set by the first rkttls_new: the context is read-only from then on (R3)
     uint8_t ticket_key[16];
     pthread_mutex_t mu; tcache_t cache[64]; int cache_next;
+    struct { uint8_t id[12]; double at; } replay[REPLAY_SLOTS]; int replay_next;   // under mu
 };
 struct rkttls {
     rkttls_ctx *ctx; int fd, is_server, state, done, closed, close_sent, cert_requested, hrr, resumed, in_ku;
@@ -119,6 +127,14 @@ struct rkttls {
     const cert_slot *slot;
     char alpn_sel[256]; char err[160];   // alpn_sel: a protocol name of up to 255 bytes, NUL-terminated
     uint64_t rec_in, rec_out;
+    // QUIC mode (R10): no record layer; handshake bytes and secrets go through the event queue q_ev
+    int quic, q_rlevel, q_wlevel, q_oom, q_tp_sent;   // q_rlevel / q_wlevel: levels of incoming / outgoing handshake bytes
+    uint8_t *q_tp; size_t q_tp_len;                    // our quic_transport_parameters
+    qev_t *q_ev; size_t q_nev, q_cap, q_head;          // events q_ev[q_head..q_nev) not yet returned
+    uint8_t *q_last; size_t q_last_len;                // data of the event returned last, freed at the next call
+    int q_early, q_early_offered, q_early_accepted, early_suite;   // 0-RTT: enabled; client offered; accepted; suite of the PSK
+    uint8_t *q_sdata; size_t q_sdata_len;              // client: kept with tickets received on this connection
+    uint8_t q_ectx[32];                                // server: SHA-256 of the 0-RTT context, in tickets and compared on 0-RTT
 };
 
 // first cause wins: a later, more generic failure (e.g. the internal_error alert that follows an
@@ -251,6 +267,9 @@ rkttls *rkttls_new(rkttls_ctx *ctx, int fd, const char *sni) {
 void rkttls_free(rkttls *t) {
     if (!t) return;
     buf_free(&t->rb); buf_free(&t->ob); buf_free(&t->pb); buf_free(&t->hb); buf_free(&t->tr); free(t->sni);
+    for (size_t i = t->q_head; i < t->q_nev; i++) if (t->q_ev[i].data) { rktcrypto_secure_clear(t->q_ev[i].data, 0, (intptr_t)t->q_ev[i].len); free(t->q_ev[i].data); }
+    free(t->q_ev); free(t->q_tp); free(t->q_sdata);
+    if (t->q_last) { rktcrypto_secure_clear(t->q_last, 0, (intptr_t)t->q_last_len); free(t->q_last); }
     if (t->mlkem_sk) { rktcrypto_secure_clear(t->mlkem_sk, 0, MLKEM_SK + MLKEM_PK); free(t->mlkem_sk); }
     rktcrypto_secure_clear((unsigned char *)t, 0, (intptr_t)sizeof *t); free(t);   // traffic and handshake secrets live in *t
 }
@@ -282,6 +301,7 @@ void rkttls_counters(uint64_t out[6]) {
 #define SEND_FLAGS 0
 #endif
 static int flush_out(rkttls *t) {
+    if (t->quic) return RKTTLS_OK;   // QUIC: output goes through the event queue
     if (t->engine) return t->opos < t->ob.n ? RKTTLS_WANT_WRITE : RKTTLS_OK;   // output waits for rkttls_output
     while (t->opos < t->ob.n) {
         ssize_t w = send(t->fd, t->ob.p + t->opos, t->ob.n - t->opos, SEND_FLAGS); int e = errno; count(&g_sends, 1);
@@ -311,6 +331,35 @@ static void set_traffic(rkttls *t, dir_t *d, const uint8_t *secret) {
     intptr_t xs = rktcrypto_aead_expanded_key_size(t->aead);
     if (xs > 0 && xs <= (intptr_t)sizeof d->xkey && rktcrypto_aead_expand_key(t->aead, d->key, t->kl, d->xkey, xs)) d->xkey_len = xs; else d->xkey_len = 0;
     d->seq = 0; d->active = 1;
+}
+// ---- QUIC event queue (R10). WRITE_DATA for the level of the last queued, not yet returned event is
+// appended to it. A failed allocation sets q_oom, reported as out of memory by the caller.
+static int quic_queue(rkttls *t, int kind, int level, int suite, const uint8_t *data, size_t len) {
+    if (t->q_oom) return 0;
+    if (kind == RKTTLS_QEV_WRITE_DATA && t->q_nev > t->q_head) {
+        qev_t *e = &t->q_ev[t->q_nev - 1];
+        if (e->kind == kind && e->level == level) {
+            uint8_t *np = RK_MALLOC(e->len + len); if (!np) { t->q_oom = 1; return 0; }
+            memcpy(np, e->data, e->len); memcpy(np + e->len, data, len);
+            rktcrypto_secure_clear(e->data, 0, (intptr_t)e->len); free(e->data); e->data = np; e->len += len;
+            return 1;
+        }
+    }
+    if (t->q_nev == t->q_cap) {
+        size_t nc = t->q_cap ? 2 * t->q_cap : 8; qev_t *na = RK_REALLOC(t->q_ev, nc * sizeof *na);
+        if (!na) { t->q_oom = 1; return 0; }
+        t->q_ev = na; t->q_cap = nc;
+    }
+    uint8_t *copy = NULL;
+    if (len) { if (!(copy = RK_MALLOC(len))) { t->q_oom = 1; return 0; } memcpy(copy, data, len); }
+    t->q_ev[t->q_nev++] = (qev_t){ kind, level, suite, copy, len };
+    return 1;
+}
+// Start using a traffic secret: the record keys of one direction, or in QUIC mode an event for the caller.
+static void install_secret(rkttls *t, int write, int level, const uint8_t *secret) {
+    if (!t->quic) { set_traffic(t, write ? &t->wr : &t->rd, secret); return; }
+    quic_queue(t, write ? RKTTLS_QEV_SET_WRITE_SECRET : RKTTLS_QEV_SET_READ_SECRET, level, t->suite, secret, (size_t)t->hl);
+    if (write) t->q_wlevel = level; else t->q_rlevel = level;
 }
 static const uint8_t *dir_key(const dir_t *d, intptr_t *len) { if (d->xkey_len) { *len = d->xkey_len; return d->xkey; } *len = d->key_len; return d->key; }
 static void thash(rkttls *t, uint8_t *out) { rktcrypto_tls13_transcript_hash(t->hash, t->tr.p, 0, (intptr_t)t->tr.n, out); }
@@ -440,6 +489,9 @@ static int maybe_key_update(rkttls *t) {
 // no alert from here: send_record is also how alerts go out
 static int record_nomem(rkttls *t) { if (!t->err[0]) snprintf(t->err, sizeof t->err, "out of memory"); set_code(t, RKTTLS_E_NOMEM); t->state = S_ERROR; return RKTTLS_ERROR; }
 static int send_record(rkttls *t, int type, const uint8_t *data, size_t n) {
+    // QUIC: handshake bytes become WRITE_DATA at the current write level; no alert or change_cipher_spec
+    // records are sent (RFC 9001 4.8, 8.4): the caller reports rkttls_alert_sent in CONNECTION_CLOSE
+    if (t->quic) { if (type == CT_HS && !quic_queue(t, RKTTLS_QEV_WRITE_DATA, t->q_wlevel, 0, data, n)) return record_nomem(t); return RKTTLS_OK; }
     size_t maxp = t->peer_rsl > 1 && t->peer_rsl - 1 < MAX_PLAIN ? t->peer_rsl - 1 : MAX_PLAIN;
     do {
         size_t chunk = n > maxp ? maxp : n;
@@ -491,7 +543,7 @@ static int group_mask(int g) { return g == GROUP_X25519 ? SH_X25519 : g == GROUP
 static void suites_digest(const uint8_t *s, size_t n, uint8_t out[32]) { rktcrypto_digest_oneshot(RKTCRYPTO_SHA256, s, 0, (intptr_t)n, out, 0, 32); }
 // RFC 8446 §5.1: handshake messages must not span a key change; the message before one must end its record (#10)
 static const char KEY_CHANGE_ALIGN[] = "handshake data after a message that precedes a key change";
-static int conn_oom(const rkttls *t) { return t->rb.oom || t->ob.oom || t->pb.oom || t->hb.oom || t->tr.oom; }
+static int conn_oom(const rkttls *t) { return t->rb.oom || t->ob.oom || t->pb.oom || t->hb.oom || t->tr.oom || t->q_oom; }
 static int send_hs(rkttls *t, const buf_t *m) {
     if (m->oom) return nomem(t);
     buf_put(&t->tr, m->p, m->n); if (t->tr.oom) return nomem(t);
@@ -502,7 +554,7 @@ static int send_hs_free(rkttls *t, buf_t *m) {
     int r = send_hs(t, m); free(m->p); m->p = NULL;
     return r == RKTTLS_ERROR || t->state == S_ERROR ? RKTTLS_ERROR : r;
 }
-static int send_ccs(rkttls *t) { uint8_t ccs = 1; int r = send_record(t, CT_CCS, &ccs, 1); return r == RKTTLS_ERROR || t->state == S_ERROR ? RKTTLS_ERROR : r; }
+static int send_ccs(rkttls *t) { if (t->quic) return RKTTLS_OK; uint8_t ccs = 1; int r = send_record(t, CT_CCS, &ccs, 1); return r == RKTTLS_ERROR || t->state == S_ERROR ? RKTTLS_ERROR : r; }
 
 // ---------------------------------------------------------------- record receive
 static int on_alert(rkttls *t, const uint8_t *p, size_t n) {
@@ -677,55 +729,85 @@ static int verify_chain(rkttls *t, x509_cert *certs, int n) {
 // ticket = nonce(12) || AEAD(key=ctx->ticket_key, aad="rkttls", pt = hash(1) psk(hl) created(8) age_add(4) lifetime(4) sni(32))
 // sni = SHA-256 of the server name the ticket was issued under: a ticket resumes only under that name,
 // since a resumed handshake presents no certificate for the new name (ROADMAP §2 #16)
+// QUIC (R10): the digest also covers the transport, so a ticket issued on a QUIC connection does not
+// resume TLS over TCP and the other way round
 static void sni_digest(const rkttls *t, uint8_t out[32]) {
-    rktcrypto_digest_oneshot(RKTCRYPTO_SHA256, (const uint8_t *)t->sni_recv, 0, (intptr_t)strlen(t->sni_recv), out, 0, 32);
+    uint8_t in[sizeof t->sni_recv + 5]; size_t n = strlen(t->sni_recv); memcpy(in, t->sni_recv, n);
+    if (t->quic) { memcpy(in + n, "\0quic", 5); n += 5; }
+    rktcrypto_digest_oneshot(RKTCRYPTO_SHA256, in, 0, (intptr_t)n, out, 0, 32);
 }
+// ticket plaintext: hash(1) psk(hl) created(8) age_add(4) lifetime(4) sni(32) suite(2) early(1) early_ctx(32)
+#define TICKET_PT_MAX (1 + 48 + 16 + 32 + 2 + 1 + 32)
 static size_t ticket_make(rkttls *t, uint32_t age_add, const uint8_t *psk, uint8_t *out) {
-    uint8_t pt[1 + 48 + 16 + 32]; size_t n = 0; pt[n++] = (uint8_t)t->hash; memcpy(pt + n, psk, (size_t)t->hl); n += (size_t)t->hl;
+    uint8_t pt[TICKET_PT_MAX]; size_t n = 0; pt[n++] = (uint8_t)t->hash; memcpy(pt + n, psk, (size_t)t->hl); n += (size_t)t->hl;
     uint64_t created = (uint64_t)time(NULL); for (int i = 7; i >= 0; i--) pt[n++] = (uint8_t)(created >> (8 * i));
     for (int i = 3; i >= 0; i--) pt[n++] = (uint8_t)(age_add >> (8 * i));
     for (int i = 3; i >= 0; i--) pt[n++] = (uint8_t)(TICKET_LIFETIME >> (8 * i));
     sni_digest(t, pt + n); n += 32;
+    pt[n++] = (uint8_t)(t->suite >> 8); pt[n++] = (uint8_t)t->suite;
+    pt[n++] = (uint8_t)(t->quic && t->q_early); memcpy(pt + n, t->q_ectx, 32); n += 32;
     if (!rand_t(t, out, 12)) { rktcrypto_secure_clear(pt, 0, (intptr_t)sizeof pt); return 0; }
     int ok = rktcrypto_aead_seal(RKTCRYPTO_AEAD_AES128_GCM, t->ctx->ticket_key, 16, out, 12, (const uint8_t *)"rkttls", 0, 6, pt, 0, (intptr_t)n, out, 12);
     rktcrypto_secure_clear(pt, 0, (intptr_t)sizeof pt);   // holds the PSK
     return ok ? 12 + n + 16 : 0;
 }
-static int ticket_open(rkttls *t, const uint8_t *tk, size_t tlen, int *hash, uint8_t *psk, size_t *psklen, uint32_t *age_add) {
-    uint8_t pt[1 + 48 + 16 + 32]; if (tlen < 12 + 16 + 1 + 32 + 16 + 32 || tlen > 12 + 16 + sizeof pt) return 0;
+typedef struct { int suite, early; uint8_t ectx[32]; uint64_t created; } ticket_info;
+static int ticket_open(rkttls *t, const uint8_t *tk, size_t tlen, int *hash, uint8_t *psk, size_t *psklen, uint32_t *age_add, ticket_info *ti) {
+    uint8_t pt[TICKET_PT_MAX]; if (tlen < 12 + 16 + 1 + 32 + 16 + 32 + 35 || tlen > 12 + 16 + sizeof pt) return 0;
     if (!rktcrypto_aead_open(RKTCRYPTO_AEAD_AES128_GCM, t->ctx->ticket_key, 16, tk, 12, (const uint8_t *)"rkttls", 0, 6, tk, 12, (intptr_t)tlen, pt, 0)) return 0;
-    size_t n = tlen - 12 - 16; *hash = pt[0]; intptr_t hl = rktcrypto_digest_size(*hash); if (hl <= 0 || n != 1 + (size_t)hl + 16 + 32) { rktcrypto_secure_clear(pt, 0, (intptr_t)sizeof pt); return 0; }
+    size_t n = tlen - 12 - 16; *hash = pt[0]; intptr_t hl = rktcrypto_digest_size(*hash); if (hl <= 0 || n != 1 + (size_t)hl + 16 + 32 + 35) { rktcrypto_secure_clear(pt, 0, (intptr_t)sizeof pt); return 0; }
     memcpy(psk, pt + 1, (size_t)hl); *psklen = (size_t)hl;
     uint64_t created = 0; for (int i = 0; i < 8; i++) created = created << 8 | pt[1 + hl + i];
     *age_add = rd32(pt + 1 + hl + 8); uint32_t life = rd32(pt + 1 + hl + 12);
     uint8_t sd[32]; sni_digest(t, sd); int same_name = memcmp(sd, pt + 1 + hl + 16, 32) == 0;
+    const uint8_t *x = pt + 1 + hl + 16 + 32;
+    ti->suite = (int)rd16(x); ti->early = x[2]; memcpy(ti->ectx, x + 3, 32); ti->created = created;
     rktcrypto_secure_clear(pt, 0, (intptr_t)sizeof pt);
     uint64_t now = (uint64_t)time(NULL); return same_name && now >= created && now - created < life;
+}
+// QUIC 0-RTT anti-replay: 1 when this ticket (its random nonce) had no accepted 0-RTT within the age window,
+// and records it; a full table refuses rather than forgets one that may still be replayed
+static int replay_check_and_record(rkttls_ctx *c, const uint8_t id[12]) {
+    double now = now_s(); int ok = 1, slot = -1;
+    pthread_mutex_lock(&c->mu);
+    for (int i = 0; i < REPLAY_SLOTS; i++) {
+        int live = c->replay[i].at > 0 && now - c->replay[i].at < TICKET_LIFETIME;
+        if (live && !memcmp(c->replay[i].id, id, 12)) { ok = 0; break; }
+        if (!live && slot < 0) slot = i;
+    }
+    if (ok && slot < 0) ok = 0;
+    if (ok) { memcpy(c->replay[slot].id, id, 12); c->replay[slot].at = now; }
+    pthread_mutex_unlock(&c->mu);
+    return ok;
 }
 static int send_new_session_ticket(rkttls *t) {
     uint8_t nonce[8] = { 0 }, psk[48], ticket[1024]; uint32_t age_add; if (!rand_t(t, &age_add, 4)) return RKTTLS_ERROR;
     if (!rktcrypto_tls13_expand_label(t->hash, t->res_master, t->hl, (const uint8_t *)"resumption", 10, nonce, 8, psk, t->hl)) return RKTTLS_ERROR;
     size_t tl = ticket_make(t, age_add, psk, ticket); rktcrypto_secure_clear(psk, 0, (intptr_t)sizeof psk); if (!tl) return RKTTLS_ERROR;
     buf_t m = { 0 }; put8(&m, HS_NEW_SESSION_TICKET); size_t L = m.n; put24(&m, 0);
-    put32(&m, TICKET_LIFETIME); put32(&m, age_add); put8(&m, 8); buf_put(&m, nonce, 8); put16(&m, (unsigned)tl); buf_put(&m, ticket, tl); put16(&m, 0);
+    put32(&m, TICKET_LIFETIME); put32(&m, age_add); put8(&m, 8); buf_put(&m, nonce, 8); put16(&m, (unsigned)tl); buf_put(&m, ticket, tl);
+    if (t->quic && t->q_early) { put16(&m, 8); put16(&m, EXT_EARLY_DATA); put16(&m, 4); put32(&m, 0xffffffffu); }   // RFC 9001 4.6.1
+    else put16(&m, 0);
     patch24(&m, L); if (m.oom) { free(m.p); set_code(t, RKTTLS_E_NOMEM); return RKTTLS_ERROR; } int r = send_record(t, CT_HS, m.p, m.n); free(m.p); return r;
 }
-static void cache_store(rkttls *t, const uint8_t *ticket, size_t tlen, const uint8_t *psk, uint32_t age_add, uint32_t lifetime) {
+static void cache_store(rkttls *t, const uint8_t *ticket, size_t tlen, const uint8_t *psk, uint32_t age_add, uint32_t lifetime, int early) {
     rkttls_ctx *c = t->ctx; if (tlen > sizeof c->cache[0].ticket) return;
     const char *host = t->sni ? t->sni : "";
     // keyed by the full name: a truncated key let a ticket for one name be offered to another (ROADMAP §2 #18)
     if (strlen(host) >= sizeof c->cache[0].host) return;   // longer than any DNS name: not cached
     pthread_mutex_lock(&c->mu);
-    tcache_t *e = NULL; for (int i = 0; i < 64; i++) if (c->cache[i].tlen && !strcmp(c->cache[i].host, host)) { e = &c->cache[i]; break; }
+    tcache_t *e = NULL; for (int i = 0; i < 64; i++) if (c->cache[i].tlen && c->cache[i].quic == t->quic && !strcmp(c->cache[i].host, host)) { e = &c->cache[i]; break; }
     if (!e) { e = &c->cache[c->cache_next]; c->cache_next = (c->cache_next + 1) % 64; }
-    snprintf(e->host, sizeof e->host, "%s", host); memcpy(e->ticket, ticket, tlen); e->tlen = tlen; memcpy(e->psk, psk, (size_t)t->hl); e->hash = t->hash;
+    snprintf(e->host, sizeof e->host, "%s", host); e->quic = t->quic; memcpy(e->ticket, ticket, tlen); e->tlen = tlen; memcpy(e->psk, psk, (size_t)t->hl); e->hash = t->hash;
     e->age_add = age_add; e->lifetime = lifetime; e->recv_time = now_s();
+    e->suite = t->suite; e->early = early && t->quic;
+    e->sdata_len = t->q_sdata && t->q_sdata_len <= sizeof e->sdata ? t->q_sdata_len : 0; if (e->sdata_len) memcpy(e->sdata, t->q_sdata, e->sdata_len);
     pthread_mutex_unlock(&c->mu);
 }
 static int cache_lookup(rkttls *t, tcache_t *out) {
     rkttls_ctx *c = t->ctx; const char *host = t->sni ? t->sni : ""; int found = 0;
     pthread_mutex_lock(&c->mu);
-    for (int i = 0; i < 64; i++) if (c->cache[i].tlen && !strcmp(c->cache[i].host, host)) {
+    for (int i = 0; i < 64; i++) if (c->cache[i].tlen && c->cache[i].quic == t->quic && !strcmp(c->cache[i].host, host)) {
         if (now_s() - c->cache[i].recv_time < c->cache[i].lifetime) { *out = c->cache[i]; found = 1; } else c->cache[i].tlen = 0;
         break; }
     pthread_mutex_unlock(&c->mu); return found;
@@ -737,7 +819,8 @@ static int build_client_hello(rkttls *t, int share_mask) {
     if (!t->hrr && (!rand_t(t, t->client_random, 32) || !rand_t(t, t->sid, 32))) return fatal(t, A_INTERNAL_ERROR, "random source failed");
     t->ch_mask = share_mask; if (!t->hrr) t->ch1_mask = share_mask;
     put8(&m, HS_CLIENT_HELLO); size_t L = m.n; put24(&m, 0);
-    put16(&m, 0x0303); buf_put(&m, t->client_random, 32); put8(&m, 32); buf_put(&m, t->sid, 32);
+    put16(&m, 0x0303); buf_put(&m, t->client_random, 32);
+    if (t->quic) put8(&m, 0); else { put8(&m, 32); buf_put(&m, t->sid, 32); }   // QUIC: no middlebox compatibility (RFC 9001 8.4)
     // offer the suite(s) matching a resumable PSK first
     put16(&m, 6);
     if (use_psk && tk.hash == RKTCRYPTO_SHA384) { put16(&m, SUITE_AES256); put16(&m, SUITE_AES128); put16(&m, SUITE_CHACHA); }
@@ -750,8 +833,9 @@ static int build_client_hello(rkttls *t, int share_mask) {
     { static const unsigned sa[] = { SS_ECDSA_P256, SS_RSA_PSS_SHA256, SS_RSA_PKCS1_SHA256, SS_ECDSA_P384, SS_RSA_PSS_SHA384, SS_RSA_PKCS1_SHA384, SS_ECDSA_P521, SS_RSA_PSS_SHA512, SS_RSA_PKCS1_SHA512 };
       unsigned ns = sizeof sa / sizeof sa[0]; size_t x = ext_begin(&m, EXT_SIGALGS); put16(&m, 2 * ns); for (unsigned i = 0; i < ns; i++) put16(&m, sa[i]); patch16(&m, x); }
     { size_t x = ext_begin(&m, EXT_SUPPORTED_VERSIONS); put8(&m, 2); put16(&m, 0x0304); patch16(&m, x); }
-    if (!t->ctx->test_no_rsl) { size_t x = ext_begin(&m, EXT_RSL); put16(&m, MAX_PLAIN + 1); patch16(&m, x); }
+    if (!t->ctx->test_no_rsl && !t->quic) { size_t x = ext_begin(&m, EXT_RSL); put16(&m, MAX_PLAIN + 1); patch16(&m, x); }
     if (t->ctx->alpn) { size_t x = ext_begin(&m, EXT_ALPN); size_t ll = m.n; put16(&m, 0); const char *p; size_t l; for (int i = 0; alpn_nth(t->ctx->alpn, i, &p, &l); i++) { put8(&m, (unsigned)l); buf_put(&m, p, l); } patch16(&m, ll); patch16(&m, x); }
+    if (t->quic) { size_t x = ext_begin(&m, EXT_QUIC_TP); buf_put(&m, t->q_tp, t->q_tp_len); patch16(&m, x); t->q_tp_sent = 1; }
     if (t->cookie_len) { size_t x = ext_begin(&m, EXT_COOKIE); put16(&m, (unsigned)t->cookie_len); buf_put(&m, t->cookie, t->cookie_len); patch16(&m, x); }
     { size_t x = ext_begin(&m, EXT_KEY_SHARE); size_t ll = m.n; put16(&m, 0);
       if (share_mask & SH_MLKEM) { put16(&m, GROUP_X25519MLKEM768); size_t kl = m.n; put16(&m, 0); if (!gen_share(t, GROUP_X25519MLKEM768, &m)) { free(m.p); return fatal(t, A_INTERNAL_ERROR, "ML-KEM keygen failed"); } patch16(&m, kl); }
@@ -759,9 +843,12 @@ static int build_client_hello(rkttls *t, int share_mask) {
       if (share_mask & SH_P256) { put16(&m, GROUP_P256); put16(&m, 65); if (!gen_share(t, GROUP_P256, &m)) { free(m.p); return fatal(t, A_INTERNAL_ERROR, "random source failed"); } }
       patch16(&m, ll); patch16(&m, x); }
     size_t binders_at = 0; intptr_t bhl = 0;
+    // QUIC 0-RTT (RFC 9001 4.6.1): only in the first ClientHello, with a ticket that allows it
+    int early = use_psk && t->quic && t->q_early && tk.early && !t->hrr;
     if (use_psk) {
         bhl = rktcrypto_digest_size(tk.hash);
         { size_t x = ext_begin(&m, EXT_PSK_MODES); put8(&m, 1); put8(&m, 1); patch16(&m, x); }
+        if (early) { size_t x = ext_begin(&m, EXT_EARLY_DATA); patch16(&m, x); }
         uint32_t obf = (uint32_t)((now_s() - tk.recv_time) * 1000.0) + tk.age_add;
         size_t x = ext_begin(&m, EXT_PSK); size_t il = m.n; put16(&m, 0); put16(&m, (unsigned)tk.tlen); buf_put(&m, tk.ticket, tk.tlen); put32(&m, obf); patch16(&m, il);
         binders_at = m.n; put16(&m, (unsigned)(bhl + 1)); put8(&m, (unsigned)bhl); for (intptr_t i = 0; i < bhl; i++) put8(&m, 0);
@@ -776,7 +863,19 @@ static int build_client_hello(rkttls *t, int share_mask) {
         uint8_t th[48], b[48]; rktcrypto_tls13_transcript_hash(tk.hash, tmp.p, 0, (intptr_t)tmp.n, th); free(tmp.p);
         psk_binder(tk.hash, tk.psk, (size_t)bhl, th, b); memcpy(m.p + binders_at + 3, b, (size_t)bhl);
     }
-    return send_hs_free(t, &m);
+    int r = send_hs_free(t, &m);
+    if (r == RKTTLS_ERROR || !early) return r;
+    // client_early_traffic_secret = Derive-Secret(early secret of the PSK, "c e traffic", ClientHello) (RFC 8446 §7.1)
+    uint8_t es[48], th[48], cets[48];
+    derive_early(tk.hash, tk.psk, (size_t)bhl, es);
+    rktcrypto_tls13_transcript_hash(tk.hash, t->tr.p, 0, (intptr_t)t->tr.n, th);
+    rktcrypto_tls13_derive_secret(tk.hash, es, (const uint8_t *)"c e traffic", 11, th, cets);
+    t->q_early_offered = 1; t->early_suite = tk.suite;
+    quic_queue(t, RKTTLS_QEV_EARLY_DATA, RKTTLS_LEVEL_EARLY, tk.suite, tk.sdata, tk.sdata_len);
+    quic_queue(t, RKTTLS_QEV_SET_WRITE_SECRET, RKTTLS_LEVEL_EARLY, tk.suite, cets, (size_t)bhl);
+    rktcrypto_secure_clear(es, 0, (intptr_t)sizeof es); rktcrypto_secure_clear(cets, 0, (intptr_t)sizeof cets);
+    rktcrypto_secure_clear(tk.psk, 0, (intptr_t)sizeof tk.psk);
+    return r;
 }
 
 // ---------------------------------------------------------------- client state machine
@@ -788,6 +887,9 @@ static int client_step(rkttls *t) {
     }
     if (t->state == S_INIT) { if ((r = build_client_hello(t, SH_X25519 | SH_P256 | (t->ctx->pq_eager ? SH_MLKEM : 0))) != RKTTLS_OK) return r; t->state = S_WAIT_SH; }
     for (;;) {
+        // a failed allocation while handling the previous message (transcript, saved leaf, queued event)
+        // is reported before the next message uses that data: one input can hold a whole flight (QUIC)
+        if (conn_oom(t)) return nomem(t);
         int hp = hs_peek(t, &type, &body, &blen);
         if (hp < 0) return fatal(t, A_DECODE_ERROR, "handshake message too long");
         if (hp == 0) return RKTTLS_WANT_READ;
@@ -799,7 +901,8 @@ static int client_step(rkttls *t) {
             if (rd16(p) != 0x0303) return fatal(t, A_PROTOCOL_VERSION, "bad legacy version");
             int is_hrr = memcmp(p + 2, HRR_RANDOM, 32) == 0;
             size_t i = 34, sl = p[i++]; if (i + sl + 3 > n) return fatal(t, A_DECODE_ERROR, "bad session id");
-            if (sl != 32 || memcmp(p + i, t->sid, 32)) return fatal(t, A_ILLEGAL_PARAMETER, "legacy_session_id_echo differs from ClientHello");   // §4.1.3 (#7)
+            size_t sid_len = t->quic ? 0 : 32;
+            if (sl != sid_len || memcmp(p + i, t->sid, sid_len)) return fatal(t, A_ILLEGAL_PARAMETER, "legacy_session_id_echo differs from ClientHello");   // §4.1.3 (#7)
             i += sl; int suite = (int)rd16(p + i); i += 2; if (p[i++] != 0) return fatal(t, A_DECODE_ERROR, "compression");
             if (t->hrr && suite != t->suite) return fatal(t, A_ILLEGAL_PARAMETER, "cipher suite changed after HRR");
             if (!choose_suite_params(t, suite)) return fatal(t, A_HANDSHAKE_FAILURE, "unsupported cipher suite");
@@ -830,6 +933,8 @@ static int client_step(rkttls *t) {
                 } else if (!cookie) return fatal(t, A_ILLEGAL_PARAMETER, "HRR would not change the ClientHello");   // §4.1.4
                 else mask = t->ch1_mask;   // cookie only: ClientHello2 repeats the same key shares
                 t->hrr = 1; t->hrr_group = group; if (cookie) { memcpy(t->cookie, cookie, clen); t->cookie_len = clen; }
+                if (t->q_early_offered) {   // the second ClientHello carries no early_data: 0-RTT is rejected
+                    t->q_early_offered = 0; quic_queue(t, RKTTLS_QEV_EARLY_DATA_REJECTED, RKTTLS_LEVEL_EARLY, 0, NULL, 0); }
                 transcript_hrr_reset(t);                       // tr := message_hash(CH1)
                 hs_consume(t, blen, 1);                        // append HRR
                 t->reuse_shares = !group;
@@ -849,19 +954,31 @@ static int client_step(rkttls *t) {
             // middlebox-compatibility CCS: an alert we send while checking the server flight is then encrypted
             // under the keys the server reads with; it used to go out in plaintext, which the server cannot accept
             if (send_ccs(t) == RKTTLS_ERROR) return RKTTLS_ERROR;
-            set_traffic(t, &t->wr, t->c_hs); set_traffic(t, &t->rd, t->s_hs);
+            install_secret(t, 1, RKTTLS_LEVEL_HANDSHAKE, t->c_hs); install_secret(t, 0, RKTTLS_LEVEL_HANDSHAKE, t->s_hs);
             t->state = S_WAIT_EE; break; }
         case S_WAIT_EE: {
             if (type != HS_ENCRYPTED_EXT) return fatal(t, A_UNEXPECTED_MESSAGE, "expected EncryptedExtensions");
             if (blen < 2 || rd16(body) + 2 != blen) return fatal(t, A_DECODE_ERROR, "EE length");
-            size_t i = 2, el = blen - 2; extset seen = { .n = 0 };
+            size_t i = 2, el = blen - 2; extset seen = { .n = 0 }; int have_tp = 0;
             while (el >= 4) { unsigned et = rd16(body + i), ln = rd16(body + i + 2); i += 4; el -= 4; if (ln > el) return fatal(t, A_DECODE_ERROR, "EE ext overflow");
                 { int d = ext_seen(&seen, et); if (d) return ext_dup_fatal(t, d); }
                 if (et < 64) t->ee_exts |= (uint64_t)1 << et;
                 if (et == EXT_ALPN && ln >= 3) { size_t pl = body[i + 2]; if (pl + 3 > ln || pl >= sizeof t->alpn_sel || !alpn_has(t->ctx->alpn, body + i + 3, pl)) return fatal(t, A_NO_APPLICATION_PROTOCOL, "server chose an ALPN we did not offer"); memcpy(t->alpn_sel, body + i + 3, pl); t->alpn_sel[pl] = 0; }
                 else if (et == EXT_RSL && ln == 2) { size_t v = rd16(body + i); if (v < 64) return fatal(t, A_ILLEGAL_PARAMETER, "record_size_limit"); t->peer_rsl = v < MAX_PLAIN + 1 ? v : MAX_PLAIN + 1; }
+                else if (et == EXT_QUIC_TP) {   // RFC 9001 8.2: only in QUIC; outside QUIC an implementation that knows it refuses it
+                    if (!t->quic) return fatal(t, A_UNSUPPORTED_EXTENSION, "quic_transport_parameters outside QUIC");
+                    if (!quic_queue(t, RKTTLS_QEV_PEER_TRANSPORT_PARAMS, RKTTLS_LEVEL_HANDSHAKE, 0, body + i, ln)) return nomem(t);
+                    have_tp = 1; }
+                else if (et == EXT_EARLY_DATA) {   // the server accepts 0-RTT (RFC 8446 §4.2.10)
+                    if (!t->q_early_offered) return fatal(t, A_UNSUPPORTED_EXTENSION, "early_data accepted but not offered");
+                    if (ln != 0) return fatal(t, A_DECODE_ERROR, "early_data in EncryptedExtensions is not empty");
+                    t->q_early_accepted = 1; }
                 i += ln; el -= ln; }
             if (el) return fatal(t, A_DECODE_ERROR, "trailing bytes after the EE extensions");
+            if (t->quic && !have_tp) return fatal(t, A_MISSING_EXTENSION, "server sent no quic_transport_parameters");   // RFC 9001 8.2
+            if (t->quic && !t->alpn_sel[0]) return fatal(t, A_NO_APPLICATION_PROTOCOL, "server selected no ALPN protocol (required in QUIC)");   // 8.1
+            if (t->q_early_accepted && (!t->resumed || t->suite != t->early_suite)) return fatal(t, A_ILLEGAL_PARAMETER, "0-RTT accepted without the ticket's PSK and cipher suite");
+            if (t->q_early_offered && !quic_queue(t, t->q_early_accepted ? RKTTLS_QEV_EARLY_DATA_ACCEPTED : RKTTLS_QEV_EARLY_DATA_REJECTED, RKTTLS_LEVEL_EARLY, t->early_suite, NULL, 0)) return nomem(t);
             hs_consume(t, blen, 1); t->state = t->resumed ? S_WAIT_FIN : S_WAIT_CERT; break; }
         case S_WAIT_CERT: {
             if (type == HS_CERT_REQ) { t->cert_requested = 1; hs_consume(t, blen, 1); break; }
@@ -901,9 +1018,10 @@ static int client_step(rkttls *t) {
             if (t->cert_requested) { buf_t m = { 0 }; put8(&m, HS_CERT); put24(&m, 4); put8(&m, 0); put24(&m, 0); if (send_hs_free(t, &m) == RKTTLS_ERROR) return RKTTLS_ERROR; }
             { buf_t m = { 0 }; uint8_t cvd[48]; finished_verify_data(t, t->c_hs, cvd); put8(&m, HS_FINISHED); put24(&m, (unsigned)t->hl); buf_put(&m, cvd, (size_t)t->hl); if (send_hs_free(t, &m) == RKTTLS_ERROR) return RKTTLS_ERROR; }
             derive_res_master(t);
-            set_traffic(t, &t->wr, c_ap); set_traffic(t, &t->rd, s_ap);
+            install_secret(t, 1, RKTTLS_LEVEL_APPLICATION, c_ap); install_secret(t, 0, RKTTLS_LEVEL_APPLICATION, s_ap);
             rktcrypto_secure_clear(c_ap, 0, (intptr_t)sizeof c_ap); rktcrypto_secure_clear(s_ap, 0, (intptr_t)sizeof s_ap);
             t->state = S_DONE; t->done = 1; t->tr.n = 0; clear_handshake_secrets(t);
+            if (t->quic) quic_queue(t, RKTTLS_QEV_HANDSHAKE_DONE, RKTTLS_LEVEL_APPLICATION, 0, NULL, 0);
             return flush_out(t); }
         default: return fatal(t, A_INTERNAL_ERROR, "bad client state");
         }
@@ -919,6 +1037,7 @@ static const cert_slot *select_slot(rkttls *t) {
 static int server_step(rkttls *t) {
     int type; const uint8_t *body; size_t blen;
     for (;;) {
+        if (conn_oom(t)) return nomem(t);   // as in client_step
         int hp = hs_peek(t, &type, &body, &blen);
         if (hp < 0) return fatal(t, A_DECODE_ERROR, "handshake message too long");
         if (hp == 0) return RKTTLS_WANT_READ;
@@ -937,6 +1056,7 @@ static int server_step(rkttls *t) {
             int grp_x = 0, grp_p = 0, grp_m = 0; const uint8_t *sigalgs = NULL; size_t sigalgs_len = 0;
             const uint8_t *alpn = NULL; size_t alpn_len = 0; const uint8_t *pskext = NULL; size_t pskext_len = 0; size_t binders_off = 0;
             t->sni_recv[0] = 0; extset seen = { .n = 0 }; int nshares = 0;
+            const uint8_t *peer_tp = NULL; size_t peer_tp_len = 0; int have_tp = 0, have_early = 0;
             while (el >= 4) {
                 unsigned et = rd16(p + i), ln = rd16(p + i + 2); i += 4; el -= 4; if (ln > el) return fatal(t, A_DECODE_ERROR, "extension overflow");
                 { int d = ext_seen(&seen, et); if (d) return ext_dup_fatal(t, d); }
@@ -952,10 +1072,16 @@ static int server_step(rkttls *t) {
                 else if (et == EXT_RSL && ln == 2) { size_t v = rd16(e); if (v < 64) return fatal(t, A_ILLEGAL_PARAMETER, "record_size_limit"); t->peer_rsl = v < MAX_PLAIN + 1 ? v : MAX_PLAIN + 1; t->peer_sent_rsl = 1; }
                 else if (et == EXT_PSK_MODES && ln >= 2) { size_t ml = e[0]; for (size_t j = 1; j < ln && j < ml + 1; j++) if (e[j] == 1) psk_modes_ok = 1; }
                 else if (et == EXT_PSK) { pskext = e; pskext_len = ln; if (ln >= 2) { size_t il = rd16(e); if (il + 2 <= ln) binders_off = (size_t)(e + 2 + il - p) + 4; } }
+                else if (et == EXT_QUIC_TP) {   // RFC 9001 8.2: only in QUIC; outside QUIC an implementation that knows it refuses it
+                    if (!t->quic) return fatal(t, A_UNSUPPORTED_EXTENSION, "quic_transport_parameters outside QUIC");
+                    peer_tp = e; peer_tp_len = ln; have_tp = 1; }
+                else if (et == EXT_EARLY_DATA && t->quic) have_early = 1;   // TLS over TCP: no 0-RTT, the extension is ignored
                 i += ln; el -= ln;
             }
             if (el) return fatal(t, A_DECODE_ERROR, "trailing bytes after the extensions");
             if (!have_13) return fatal(t, A_PROTOCOL_VERSION, "client does not offer TLS 1.3");
+            if (t->quic && sl) return fatal(t, A_ILLEGAL_PARAMETER, "legacy_session_id in a QUIC ClientHello");   // RFC 9001 8.4
+            if (t->quic && !have_tp) return fatal(t, A_MISSING_EXTENSION, "client sent no quic_transport_parameters");   // 8.2
             if (t->hrr) {   // §4.1.2: ClientHello2 repeats ClientHello1 except key_share, cookie, pre_shared_key, padding (#12)
                 uint8_t h[32]; suites_digest(suites, csl, h);
                 if (memcmp(p + 2, t->ch1_random, 32) || sl != t->ch1_sid_len || memcmp(sid, t->ch1_sid, sl) || memcmp(h, t->ch1_suites_hash, 32))
@@ -965,11 +1091,12 @@ static int server_step(rkttls *t) {
             }
             // ---- PSK resumption attempt (first identity only)
             int suite = 0; t->resumed = 0;
+            ticket_info psk_ti = { 0 }; uint32_t psk_obf = 0, psk_age_add = 0; const uint8_t *psk_tid = NULL;   // the accepted ticket, for 0-RTT
             if (pskext && psk_modes_ok && t->ctx->tickets && pskext_len >= 2 && binders_off) {
                 size_t il = rd16(pskext); const uint8_t *id = pskext + 2;
                 if (il >= 6) { size_t tl = rd16(id); if (tl + 6 <= il) {
                     int th_alg; uint8_t psk[48]; size_t psklen; uint32_t age_add;
-                    if (ticket_open(t, id + 2, tl, &th_alg, psk, &psklen, &age_add)) {
+                    if (ticket_open(t, id + 2, tl, &th_alg, psk, &psklen, &age_add, &psk_ti)) {
                         // a suite with the ticket's hash, in our preference order
                         static const int pref[] = { SUITE_AES128, SUITE_CHACHA, SUITE_AES256 };
                         for (int k = 0; k < 3 && !suite; k++) if (suite_hash(pref[k]) == th_alg) for (size_t j = 0; j < csl; j += 2) if ((int)rd16(suites + j) == pref[k]) { suite = pref[k]; break; }
@@ -981,7 +1108,8 @@ static int server_step(rkttls *t) {
                                 if (tmp.oom) { free(tmp.p); rktcrypto_secure_clear(psk, 0, (intptr_t)sizeof psk); return nomem(t); }
                                 uint8_t th[48], b[48]; rktcrypto_tls13_transcript_hash(th_alg, tmp.p, 0, (intptr_t)tmp.n, th); free(tmp.p);
                                 psk_binder(th_alg, psk, psklen, th, b);
-                                if (rkttls_ct_eq(b, bl + 3, (size_t)hl)) { memcpy(t->psk, psk, psklen); t->psk_len = psklen; t->resumed = 1; }
+                                if (rkttls_ct_eq(b, bl + 3, (size_t)hl)) { memcpy(t->psk, psk, psklen); t->psk_len = psklen; t->resumed = 1;
+                                    psk_obf = rd32(id + 2 + tl); psk_age_add = age_add; psk_tid = id + 2; }
                                 else suite = 0;
                             } else suite = 0;
                         }
@@ -1010,6 +1138,15 @@ static int server_step(rkttls *t) {
             }
             if (t->hrr && suite != t->suite) return fatal(t, A_ILLEGAL_PARAMETER, "cipher suite changed in ClientHello2");
             choose_suite_params(t, suite); t->group = group;
+            // ---- QUIC 0-RTT: accepted only with 0-RTT on, a ticket that allows it under the same 0-RTT context and suite,
+            // a ticket age within the window, and a ticket whose 0-RTT was not accepted before (RFC 8446 §8, RFC 9001 4.6)
+            int early_ok = 0;
+            if (have_early && t->resumed && t->q_early && psk_ti.early && psk_tid && !t->hrr && psk_ti.suite == suite && !memcmp(psk_ti.ectx, t->q_ectx, 32)) {
+                int64_t expected_ms = (int64_t)((uint64_t)time(NULL) - psk_ti.created) * 1000, client_ms = (int64_t)(uint32_t)(psk_obf - psk_age_add);
+                int64_t d = client_ms - expected_ms;
+                early_ok = d <= EARLY_AGE_WINDOW_MS && d >= -EARLY_AGE_WINDOW_MS && replay_check_and_record(t->ctx, psk_tid);
+            }
+            t->q_early_accepted = early_ok;
             // ---- certificate slot and signature scheme (full handshake only)
             t->slot = select_slot(t);
             if (!t->resumed) { int ok = 0; for (size_t j = 0; j + 1 < sigalgs_len; j += 2) if ((int)rd16(sigalgs + j) == t->slot->scheme) ok = 1;
@@ -1019,8 +1156,19 @@ static int server_step(rkttls *t) {
             if (alpn && t->ctx->alpn) { const char *op; size_t ol; for (int k = 0; !t->alpn_sel[0] && alpn_nth(t->ctx->alpn, k, &op, &ol); k++) { size_t j = 0; while (j < alpn_len) { size_t pl = alpn[j]; if (j + 1 + pl > alpn_len) break; if (pl == ol && !memcmp(alpn + j + 1, op, pl)) { memcpy(t->alpn_sel, op, ol); t->alpn_sel[ol] = 0; break; } j += 1 + pl; } } }
             if (alpn && t->ctx->alpn && !t->alpn_sel[0] && !t->ctx->alpn_lenient)
                 return fatal(t, A_NO_APPLICATION_PROTOCOL, "no ALPN protocol in common");   // RFC 7301 §3.2 (#13)
+            if (t->quic && !t->alpn_sel[0]) return fatal(t, A_NO_APPLICATION_PROTOCOL, "no ALPN protocol agreed (required in QUIC)");   // RFC 9001 8.1
+            if (t->quic && !t->q_tp) return fatal(t, A_INTERNAL_ERROR, "QUIC transport parameters not set");
             uint8_t sid_copy[32]; memcpy(sid_copy, sid, sl);
+            if (t->quic && !quic_queue(t, RKTTLS_QEV_PEER_TRANSPORT_PARAMS, RKTTLS_LEVEL_INITIAL, 0, peer_tp, peer_tp_len)) return nomem(t);
             hs_consume(t, blen, 1);
+            if (early_ok) {   // client_early_traffic_secret over the ClientHello just added to the transcript
+                uint8_t es[48], th[48], cets[48];
+                derive_early(t->hash, t->psk, t->psk_len, es); thash(t, th);
+                rktcrypto_tls13_derive_secret(t->hash, es, (const uint8_t *)"c e traffic", 11, th, cets);
+                quic_queue(t, RKTTLS_QEV_SET_READ_SECRET, RKTTLS_LEVEL_EARLY, suite, cets, (size_t)t->hl);
+                quic_queue(t, RKTTLS_QEV_EARLY_DATA_ACCEPTED, RKTTLS_LEVEL_EARLY, suite, NULL, 0);
+                rktcrypto_secure_clear(es, 0, (intptr_t)sizeof es); rktcrypto_secure_clear(cets, 0, (intptr_t)sizeof cets);
+            } else if (have_early) quic_queue(t, RKTTLS_QEV_EARLY_DATA_REJECTED, RKTTLS_LEVEL_EARLY, suite, NULL, 0);
             if (t->hb.n) return fatal(t, A_UNEXPECTED_MESSAGE, KEY_CHANGE_ALIGN);   // ClientHello precedes a key change
             // ---- ServerHello
             uint8_t shared[64]; size_t slen;
@@ -1036,11 +1184,13 @@ static int server_step(rkttls *t) {
               patch16(&m, E); patch24(&m, L); if (send_hs_free(t, &m) == RKTTLS_ERROR) return RKTTLS_ERROR; }
             derive_handshake(t, shared, slen); rktcrypto_secure_clear(shared, 0, (intptr_t)sizeof shared);
             if (send_ccs(t) == RKTTLS_ERROR) return RKTTLS_ERROR;
-            set_traffic(t, &t->wr, t->s_hs); set_traffic(t, &t->rd, t->c_hs);
+            install_secret(t, 1, RKTTLS_LEVEL_HANDSHAKE, t->s_hs); install_secret(t, 0, RKTTLS_LEVEL_HANDSHAKE, t->c_hs);
             // ---- EncryptedExtensions
             { buf_t m = { 0 }; put8(&m, HS_ENCRYPTED_EXT); size_t L = m.n; put24(&m, 0); size_t E = m.n; put16(&m, 0);
               if (t->alpn_sel[0]) { size_t al = strlen(t->alpn_sel); size_t x = ext_begin(&m, EXT_ALPN); put16(&m, (unsigned)(al + 1)); put8(&m, (unsigned)al); buf_put(&m, t->alpn_sel, al); patch16(&m, x); }
-              if (t->peer_sent_rsl) { size_t x = ext_begin(&m, EXT_RSL); put16(&m, MAX_PLAIN + 1); patch16(&m, x); }
+              if (t->peer_sent_rsl && !t->quic) { size_t x = ext_begin(&m, EXT_RSL); put16(&m, MAX_PLAIN + 1); patch16(&m, x); }
+              if (t->quic) { size_t x = ext_begin(&m, EXT_QUIC_TP); buf_put(&m, t->q_tp, t->q_tp_len); patch16(&m, x); t->q_tp_sent = 1; }
+              if (early_ok) { size_t x = ext_begin(&m, EXT_EARLY_DATA); patch16(&m, x); }
               patch16(&m, E); patch24(&m, L); if (send_hs_free(t, &m) == RKTTLS_ERROR) return RKTTLS_ERROR; }
             if (!t->resumed) {
                 { buf_t m = { 0 }; put8(&m, HS_CERT); size_t L = m.n; put24(&m, 0); put8(&m, 0); size_t LL = m.n; put24(&m, 0);
@@ -1051,7 +1201,7 @@ static int server_step(rkttls *t) {
                   buf_t m = { 0 }; put8(&m, HS_CERT_VERIFY); put24(&m, (unsigned)(4 + sn)); put16(&m, (unsigned)t->slot->scheme); put16(&m, (unsigned)sn); buf_put(&m, sig, sn); if (send_hs_free(t, &m) == RKTTLS_ERROR) return RKTTLS_ERROR; }
             }
             { buf_t m = { 0 }; uint8_t vd[48]; finished_verify_data(t, t->s_hs, vd); put8(&m, HS_FINISHED); put24(&m, (unsigned)t->hl); buf_put(&m, vd, (size_t)t->hl); if (send_hs_free(t, &m) == RKTTLS_ERROR) return RKTTLS_ERROR; }
-            { uint8_t s_ap[48]; derive_app(t, t->c_ap_stash, s_ap); set_traffic(t, &t->wr, s_ap); rktcrypto_secure_clear(s_ap, 0, (intptr_t)sizeof s_ap); }
+            { uint8_t s_ap[48]; derive_app(t, t->c_ap_stash, s_ap); install_secret(t, 1, RKTTLS_LEVEL_APPLICATION, s_ap); rktcrypto_secure_clear(s_ap, 0, (intptr_t)sizeof s_ap); }
             t->state = S_WAIT_CLIENT_FIN;
             { int r = flush_out(t); if (r == RKTTLS_ERROR) return r; }
             break; }
@@ -1063,8 +1213,9 @@ static int server_step(rkttls *t) {
             hs_consume(t, blen, 1);
             if (t->hb.n) return fatal(t, A_UNEXPECTED_MESSAGE, KEY_CHANGE_ALIGN);   // client Finished precedes a key change
             derive_res_master(t);
-            set_traffic(t, &t->rd, t->c_ap_stash);
+            install_secret(t, 0, RKTTLS_LEVEL_APPLICATION, t->c_ap_stash);
             t->state = S_DONE; t->done = 1; t->tr.n = 0; clear_handshake_secrets(t);
+            if (t->quic) quic_queue(t, RKTTLS_QEV_HANDSHAKE_DONE, RKTTLS_LEVEL_APPLICATION, 0, NULL, 0);
             if (t->ctx->tickets && send_new_session_ticket(t) != RKTTLS_OK) return fatal(t, A_INTERNAL_ERROR, "ticket");
             return flush_out(t); }
         default: return fatal(t, A_INTERNAL_ERROR, "bad server state");
@@ -1072,7 +1223,13 @@ static int server_step(rkttls *t) {
     }
 }
 
+// the record-layer calls on a QUIC connection: misuse, the connection stays usable
+static int quic_only_misuse(rkttls *t, const char *who) {
+    if (!t->code || t->code == RKTTLS_E_STATE) { t->code = RKTTLS_E_STATE; snprintf(t->err, sizeof t->err, "%s on a QUIC connection", who); }
+    return RKTTLS_ERROR;
+}
 int rkttls_handshake(rkttls *t) {
+    if (t->quic) return quic_only_misuse(t, "rkttls_handshake");
     if (t->state == S_ERROR) return RKTTLS_ERROR;
     if (t->done) return flush_out(t);
     for (;;) {
@@ -1098,15 +1255,25 @@ int rkttls_handshake(rkttls *t) {
 static int process_post_hs(rkttls *t) {
     int type; const uint8_t *body; size_t blen;
     for (;;) {
+        if (conn_oom(t)) return nomem(t);   // as in client_step
         int hp = hs_peek(t, &type, &body, &blen); if (hp < 0) return fatal(t, A_DECODE_ERROR, "post-handshake message too long"); if (hp == 0) return RKTTLS_OK;
         if (type == HS_NEW_SESSION_TICKET) {
             if (!t->is_server && t->ctx->tickets && blen >= 13) {
                 uint32_t life = rd32(body), age_add = rd32(body + 4); size_t nl = body[8];
                 if (9 + nl + 2 <= blen) { const uint8_t *nonce = body + 9; size_t tl = rd16(body + 9 + nl); const uint8_t *tk = body + 11 + nl;
-                    if (11 + nl + tl <= blen && tl > 0) { uint8_t psk[48];
-                        if (rktcrypto_tls13_expand_label(t->hash, t->res_master, t->hl, (const uint8_t *)"resumption", 10, nonce, (intptr_t)nl, psk, t->hl)) cache_store(t, tk, tl, psk, age_add, life > 604800 ? 604800 : life); } }
+                    if (11 + nl + tl <= blen && tl > 0) { uint8_t psk[48]; int early = 0;
+                        size_t x = 11 + nl + tl;   // extensions: early_data allows 0-RTT; in QUIC its value must be 0xffffffff (RFC 9001 4.6.1)
+                        if (x + 2 <= blen) { size_t el = rd16(body + x), i = x + 2; if (i + el > blen) return fatal(t, A_DECODE_ERROR, "NewSessionTicket extensions");
+                            while (i + 4 <= x + 2 + el) { unsigned et = rd16(body + i), ln = rd16(body + i + 2); i += 4; if (i + ln > x + 2 + el) return fatal(t, A_DECODE_ERROR, "NewSessionTicket extension");
+                                if (et == EXT_EARLY_DATA) { if (ln != 4) return fatal(t, A_DECODE_ERROR, "early_data in NewSessionTicket");
+                                    if (t->quic && rd32(body + i) != 0xffffffffu) return fatal(t, A_ILLEGAL_PARAMETER, "QUIC ticket with max_early_data_size other than 0xffffffff");
+                                    early = 1; }
+                                i += ln; } }
+                        if (rktcrypto_tls13_expand_label(t->hash, t->res_master, t->hl, (const uint8_t *)"resumption", 10, nonce, (intptr_t)nl, psk, t->hl)) cache_store(t, tk, tl, psk, age_add, life > 604800 ? 604800 : life, early);
+                        rktcrypto_secure_clear(psk, 0, (intptr_t)sizeof psk); } }
             }
         } else if (type == HS_KEY_UPDATE) {
+            if (t->quic) return fatal(t, A_UNEXPECTED_MESSAGE, "TLS KeyUpdate on a QUIC connection");   // RFC 9001 6
             if (blen != 1 || body[0] > 1) return fatal(t, A_DECODE_ERROR, "KeyUpdate");
             int req = body[0]; hs_consume(t, blen, 0);
             if (t->hb.n) return fatal(t, A_UNEXPECTED_MESSAGE, KEY_CHANGE_ALIGN);   // KeyUpdate precedes a key change
@@ -1120,6 +1287,7 @@ static int process_post_hs(rkttls *t) {
 
 // ---------------------------------------------------------------- application data
 long rkttls_read(rkttls *t, void *buf, size_t n) {
+    if (t->quic) return quic_only_misuse(t, "rkttls_read");
     if (t->state == S_ERROR) return RKTTLS_ERROR;
     if (!t->done) { int r = rkttls_handshake(t); if (r != RKTTLS_OK) return r; }
     for (;;) {
@@ -1142,6 +1310,7 @@ long rkttls_read(rkttls *t, void *buf, size_t n) {
     }
 }
 long rkttls_write(rkttls *t, const void *buf, size_t n) {
+    if (t->quic) return quic_only_misuse(t, "rkttls_write");
     if (t->state == S_ERROR) return RKTTLS_ERROR;
     if (!t->done) {   // C1: no application data before the handshake completes; the connection stays usable
         if (!t->code || t->code == RKTTLS_E_STATE) { t->code = RKTTLS_E_STATE; snprintf(t->err, sizeof t->err, "rkttls_write before the handshake completed"); }
@@ -1156,6 +1325,7 @@ long rkttls_write(rkttls *t, const void *buf, size_t n) {
 }
 int rkttls_flush(rkttls *t) { return flush_out(t); }
 int rkttls_shutdown(rkttls *t) {
+    if (t->quic) return quic_only_misuse(t, "rkttls_shutdown");
     if (t->state == S_ERROR) return RKTTLS_ERROR;
     if (!t->close_sent) { t->close_sent = 1; send_alert(t, 1, A_CLOSE_NOTIFY); }
     return flush_out(t);
@@ -1172,6 +1342,7 @@ rkttls *rkttls_new_engine(rkttls_ctx *ctx, const char *sni) {
     return t;
 }
 long rkttls_input(rkttls *t, const void *buf, size_t n) {
+    if (t->quic) return quic_only_misuse(t, "rkttls_input");
     if (!t->engine || t->state == S_ERROR) return RKTTLS_ERROR;
     if (t->in_eof) return 0;
     size_t room = t->rb.n < MAX_INPUT_BUFFERED ? MAX_INPUT_BUFFERED - t->rb.n : 0, k = n < room ? n : room;
@@ -1189,6 +1360,7 @@ int rkttls_alert_received(const rkttls *t) { return t->alert_recv; }
 int rkttls_peer_close_notify(const rkttls *t) { return t->peer_close_notify; }
 size_t rkttls_output_pending(const rkttls *t) { return t->ob.n - t->opos; }
 long rkttls_output(rkttls *t, void *buf, size_t n) {
+    if (t->quic) return quic_only_misuse(t, "rkttls_output");
     if (!t->engine) return RKTTLS_ERROR;
     size_t k = t->ob.n - t->opos; if (k > n) k = n;
     if (k) { memcpy(buf, t->ob.p + t->opos, k); t->opos += k; count(&g_send_bytes, k); }
@@ -1204,6 +1376,91 @@ int (*rkttls_test_tls13_selftest)(void) = rktcrypto_tls13_selftest;   // test/en
 #else
 # define TLS13_SELFTEST() rktcrypto_tls13_selftest()
 #endif
+// ---------------------------------------------------------------- QUIC mode (INTERFACE-REQUIREMENTS R10)
+// The handshake state machines above run unchanged; in QUIC mode send_record queues handshake bytes as
+// WRITE_DATA at q_wlevel, install_secret queues the secrets, and rkttls_quic_input feeds hb directly.
+rkttls *rkttls_new_quic(rkttls_ctx *ctx, const char *sni) {
+    if (!ctx || !ctx->alpn) return NULL;   // RFC 9001 8.1: QUIC needs ALPN
+    rkttls *t = rkttls_new(ctx, -1, sni); if (!t) return NULL;
+    t->quic = 1; t->engine = 1; t->q_rlevel = t->q_wlevel = RKTTLS_LEVEL_INITIAL;
+    buf_free(&t->rb); buf_free(&t->ob);   // no records
+    return t;
+}
+int rkttls_quic_set_transport_params(rkttls *t, const uint8_t *p, size_t n) {
+    if (!t->quic) return quic_only_misuse(t, "rkttls_quic_set_transport_params on a non-QUIC connection");
+    if (t->q_tp_sent || n > MAX_QUIC_TP) {
+        if (!t->code || t->code == RKTTLS_E_STATE) { t->code = RKTTLS_E_STATE; snprintf(t->err, sizeof t->err, t->q_tp_sent ? "transport parameters already sent" : "transport parameters longer than " STR(MAX_QUIC_TP) " bytes"); }
+        return RKTTLS_ERROR;
+    }
+    uint8_t *copy = RK_MALLOC(n ? n : 1); if (!copy) { set_code(t, RKTTLS_E_NOMEM); snprintf(t->err, sizeof t->err, "out of memory"); return RKTTLS_ERROR; }
+    memcpy(copy, p, n); free(t->q_tp); t->q_tp = copy; t->q_tp_len = n;
+    return RKTTLS_OK;
+}
+// run the state machine on what hb holds; RKTTLS_OK unless it failed
+static int quic_run(rkttls *t) {
+    int r = t->done ? process_post_hs(t) : t->is_server ? server_step(t) : client_step(t);
+    if (r != RKTTLS_ERROR && t->state == S_ERROR) return RKTTLS_ERROR;
+    if (r != RKTTLS_ERROR && conn_oom(t)) return nomem(t);
+    if (r == RKTTLS_ERROR) return r;
+    if (t->done && t->hb.n) return process_post_hs(t) == RKTTLS_ERROR ? RKTTLS_ERROR : RKTTLS_OK;
+    return RKTTLS_OK;
+}
+int rkttls_quic_start(rkttls *t) {
+    if (!t->quic) return quic_only_misuse(t, "rkttls_quic_start on a non-QUIC connection");
+    if (t->state == S_ERROR) return RKTTLS_ERROR;
+    if (t->is_server) return RKTTLS_OK;
+    if (t->state != S_INIT || !t->q_tp) {
+        if (!t->code || t->code == RKTTLS_E_STATE) { t->code = RKTTLS_E_STATE; snprintf(t->err, sizeof t->err, t->q_tp ? "rkttls_quic_start called twice" : "QUIC transport parameters not set"); }
+        return RKTTLS_ERROR;
+    }
+    return quic_run(t);
+}
+int rkttls_quic_input(rkttls *t, int level, const uint8_t *data, size_t n) {
+    if (!t->quic) return quic_only_misuse(t, "rkttls_quic_input on a non-QUIC connection");
+    if (t->state == S_ERROR) return RKTTLS_ERROR;
+    if (!t->is_server && t->state == S_INIT) {
+        if (!t->code || t->code == RKTTLS_E_STATE) { t->code = RKTTLS_E_STATE; snprintf(t->err, sizeof t->err, "rkttls_quic_input before rkttls_quic_start"); }
+        return RKTTLS_ERROR;
+    }
+    // RFC 9001 4.1.3: handshake data must arrive at the level the handshake is at
+    if (level != t->q_rlevel) return fatal(t, A_UNEXPECTED_MESSAGE, "handshake data at the wrong encryption level");
+    if (n > MAX_QUIC_HB - t->hb.n) return fatal(t, A_DECODE_ERROR, "handshake message too long");
+    buf_put(&t->hb, data, n); if (t->hb.oom) return nomem(t);
+    return quic_run(t);
+}
+// 0-RTT (RFC 9001 4.6): client offers it with a ticket that allows it; server accepts it and issues tickets allowing it
+int rkttls_quic_set_early_data(rkttls *t, int enable) {
+    if (!t->quic) return quic_only_misuse(t, "rkttls_quic_set_early_data on a non-QUIC connection");
+    if (t->is_server ? t->state != S_WAIT_CH || t->hrr : t->state != S_INIT) {
+        if (!t->code || t->code == RKTTLS_E_STATE) { t->code = RKTTLS_E_STATE; snprintf(t->err, sizeof t->err, "rkttls_quic_set_early_data after the handshake started"); }
+        return RKTTLS_ERROR;
+    }
+    t->q_early = enable != 0; return RKTTLS_OK;
+}
+int rkttls_quic_set_session_data(rkttls *t, const uint8_t *p, size_t n) {
+    if (!t->quic || t->is_server) return quic_only_misuse(t, "rkttls_quic_set_session_data outside a QUIC client");
+    if (n > MAX_SESSION_DATA) { if (!t->code || t->code == RKTTLS_E_STATE) { t->code = RKTTLS_E_STATE; snprintf(t->err, sizeof t->err, "session data longer than " STR(MAX_SESSION_DATA) " bytes"); } return RKTTLS_ERROR; }
+    uint8_t *copy = RK_MALLOC(n ? n : 1); if (!copy) { set_code(t, RKTTLS_E_NOMEM); snprintf(t->err, sizeof t->err, "out of memory"); return RKTTLS_ERROR; }
+    memcpy(copy, p, n); free(t->q_sdata); t->q_sdata = copy; t->q_sdata_len = n;
+    return RKTTLS_OK;
+}
+int rkttls_quic_set_early_data_context(rkttls *t, const uint8_t *p, size_t n) {
+    if (!t->quic || !t->is_server) return quic_only_misuse(t, "rkttls_quic_set_early_data_context outside a QUIC server");
+    rktcrypto_digest_oneshot(RKTCRYPTO_SHA256, p, 0, (intptr_t)n, t->q_ectx, 0, 32);
+    return RKTTLS_OK;
+}
+
+int rkttls_quic_next_event(rkttls *t, rkttls_quic_event *ev) {
+    if (t->q_last) { rktcrypto_secure_clear(t->q_last, 0, (intptr_t)t->q_last_len); free(t->q_last); t->q_last = NULL; t->q_last_len = 0; }
+    memset(ev, 0, sizeof *ev);
+    if (t->q_head >= t->q_nev) { t->q_head = t->q_nev = 0; return 0; }
+    qev_t *e = &t->q_ev[t->q_head++];
+    ev->kind = e->kind; ev->level = e->level; ev->suite = e->suite; ev->data = e->data; ev->len = e->len;
+    t->q_last = e->data; t->q_last_len = e->len; e->data = NULL;
+    if (t->q_head == t->q_nev) t->q_head = t->q_nev = 0;
+    return 1;
+}
+
 int rkttls_selftest(void) {
     int r = TLS13_SELFTEST();   // 0 = all steps passed, else the number of the failing step
     uint8_t a[16] = { 1 }, b[16] = { 1 }; if (!rkttls_ct_eq(a, b, 16)) return 0; b[15] = 2; if (rkttls_ct_eq(a, b, 16)) return 0;

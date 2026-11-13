@@ -311,6 +311,21 @@ RKTCRYPTO_EXTERN_NOERR int rktcrypto_tls13_selftest(void);
    pass, else a nonzero step index. */
 
 /*************************************************/
+/* QUIC packet protection (RFC 9001)             */
+
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_quic_hp_mask(int aead_alg, const unsigned char *hp_key, intptr_t key_len,
+                                                  const unsigned char *sample, unsigned char *mask);
+/* Header-protection mask (RFC 9001 5.4): 5 mask bytes from a 16-byte sample.
+   For AES-128-GCM, AES-256-GCM and AES-128-CCM the first 5 bytes of
+   AES-ECB(hp_key, sample); for ChaCha20-Poly1305 the first 5 bytes of the
+   ChaCha20 keystream with counter = sample[0..3] (little endian) and nonce =
+   sample[4..15]. key_len must be the AEAD's key size. Returns 1, or 0 on
+   another algorithm or a wrong key size.
+   The packet keys ("quic key", "quic iv", "quic hp", "quic ku") come from
+   rktcrypto_tls13_expand_label; the payload is protected with
+   rktcrypto_aead_seal / rktcrypto_aead_open. */
+
+/*************************************************/
 /* Finite-field Diffie-Hellman (RFC 7919 named groups and explicit (p, g)),
    used by the TLS engine in collects/openssl through the in-process FFI.
    Declared here as well as in rktcrypto_ffc.h so that the generated keep

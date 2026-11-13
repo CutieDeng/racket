@@ -39,6 +39,7 @@ rktcrypto_tls13_record_nonce
 rktcrypto_tls13_record_seal
 rktcrypto_tls13_record_open
 rktcrypto_tls13_selftest
+rktcrypto_quic_hp_mask
 rktcrypto_ffdhe_size
 rktcrypto_ffdhe_keygen
 rktcrypto_ffdhe_derive

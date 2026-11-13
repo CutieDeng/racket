@@ -118,6 +118,8 @@
 (define-rkt rktcrypto_aead_open
   (_fun _int _bytes _intptr _bytes _intptr
         _bytes _intptr _intptr _bytes _intptr _intptr _bytes _intptr -> _int))
+(define-rkt rktcrypto_quic_hp_mask
+  (_fun _int _bytes _intptr _bytes _bytes -> _int))
 
 ;; ---- key exchange ----
 (define-rkt rktcrypto_x25519 (_fun _bytes _bytes _bytes -> _int))
@@ -275,6 +277,14 @@
                                     pt 0 (bytes-length pt)
                                     out 0))
        out))
+
+;; QUIC header-protection mask (RFC 9001 5.4): 5 bytes from a 16-byte sample,
+;; or #f for another AEAD or a wrong key size.
+(define (quic-hp-mask aead hp-key sample)
+  (define mask (make-bytes 5))
+  (and (= (bytes-length sample) 16)
+       (eqv? 1 (rktcrypto_quic_hp_mask aead hp-key (bytes-length hp-key) sample mask))
+       mask))
 
 (define (aead-open aead key nonce aad ct+tag)
   (define tag (rktcrypto_aead_tag_size aead))

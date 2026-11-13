@@ -368,3 +368,34 @@ int rktcrypto_aead_open(int alg,
     default: return 0;
   }
 }
+
+/* QUIC header protection (RFC 9001 5.4.3, 5.4.4): 5 mask bytes from the
+   16-byte sample. AES suites encrypt the sample as one block; ChaCha20 takes
+   the sample as counter (4 bytes, little endian) and nonce (12 bytes). */
+int rktcrypto_quic_hp_mask(int aead_alg, const unsigned char *hp_key, intptr_t key_len,
+                           const unsigned char *sample, unsigned char *mask)
+{
+  unsigned char block[64];
+  switch (aead_alg) {
+  case RKTCRYPTO_AEAD_AES128_GCM: case RKTCRYPTO_AEAD_AES256_GCM: case RKTCRYPTO_AEAD_AES128_CCM: {
+    unsigned char rk[240]; int nr;
+    if (key_len != rktcrypto_aead_key_size(aead_alg)) return 0;
+    nr = rktcrypto_aes_expand_key(hp_key, key_len, rk);
+    rktcrypto_aes_enc_block(rk, nr, sample, block);
+    rktcrypto_secure_clear(rk, 0, (intptr_t)sizeof rk);
+    break;
+  }
+  case RKTCRYPTO_AEAD_CHACHA20_POLY1305: {
+    uint32_t counter = (uint32_t)sample[0] | (uint32_t)sample[1] << 8
+                       | (uint32_t)sample[2] << 16 | (uint32_t)sample[3] << 24;
+    if (key_len != 32) return 0;
+    rktcrypto_chacha20_block(hp_key, sample + 4, counter, block);
+    break;
+  }
+  default:
+    return 0;
+  }
+  memcpy(mask, block, 5);
+  rktcrypto_secure_clear(block, 0, (intptr_t)sizeof block);
+  return 1;
+}

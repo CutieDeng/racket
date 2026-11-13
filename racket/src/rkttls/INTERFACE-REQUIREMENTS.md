@@ -428,6 +428,37 @@ int     rkttls_quic_next_event(rkttls *t, rkttls_quic_event *ev);           /* d
 1. QUIC 模式下 ClientHello 的 legacy_session_id 为空、不发 CCS、带 0x39 扩展。用抓包或单元测试检查编码。
 2. 与支持 QUIC 的 TLS 实现做握手层互操作：rkttls QUIC 客户端加一个最小 QUIC 传输层，对接 quic-go 或 ngtcp2。传输层属于 HTTP/3 项目，不属于 rkttls。
 
+**状态（2026-11-13）**：已实现，客户端与服务端都有，分支 `feat/rkttls-quic`。接口同草案，补充如下：
+- 级别编号与 QUIC、BoringSSL、OpenSSL 一致：`RKTTLS_LEVEL_INITIAL` 0、`RKTTLS_LEVEL_HANDSHAKE` 2、`RKTTLS_LEVEL_APPLICATION` 3（1 是 0-RTT，不用）。
+- `rkttls_quic_input` 把数据接到握手缓冲后直接推进状态机，返回 OK 或 ERROR；`rkttls_quic_next_event` 返回 1（填好事件）或 0（队列空），事件数据在下一次调用或 `rkttls_free` 之前有效。同一级别相邻的 WRITE_DATA 合并成一个事件。
+- 服务端在 `rkttls_quic_start` 处什么都不做；transport parameters 须在 ClientHello 到达前设好。`rkttls_new_quic` 要求上下文有 ALPN。
+
+实现：握手状态机不分叉。QUIC 模式下 `send_record` 把握手字节作为当前写级别的 WRITE_DATA 入队，告警和 change_cipher_spec 不发；原来安装记录层密钥的四处改为 `install_secret`，QUIC 模式下改为发 SET_READ_SECRET / SET_WRITE_SECRET 事件并切换级别；`rkttls_quic_input` 检查数据的级别等于当前读级别（RFC 9001 §4.1.3），否则 unexpected_message。需求逐条：
+1. 握手消息按级别进出，不经记录层。
+2. 每个级别的读写 secret 与套件经事件交出（Initial 级别由 QUIC 自己从连接 ID 派生，不经 TLS）。
+3. 0x39 扩展：客户端在 ClientHello、服务端在 EncryptedExtensions 发出，对端的经 PEER_TRANSPORT_PARAMS 事件交出；对端没发时 missing_extension（§8.2）。TLS over TCP 的连接收到 0x39 时 unsupported_extension（§8.2 对「支持该扩展的实现」的要求）。
+4. legacy_session_id 为空、不发 CCS；服务端收到非空 legacy_session_id 时 illegal_parameter（§8.4 要求 PROTOCOL_VIOLATION，本接口只能给出 TLS 告警，由调用方映射）。QUIC 模式不发 record_size_limit。
+5. 不发 TLS KeyUpdate；收到时 unexpected_message（§6）。
+6. 必须协商出 ALPN，否则 no_application_protocol，`alpn_lenient` 也不例外（§8.1）。
+7. 不发告警；出错后 `rkttls_alert_sent()` 即调用方应放进 CONNECTION_CLOSE（0x0100 + 告警）的值。
+8. 不做 0-RTT；NewSessionTicket 在 Application 级别收发，用于 1-RTT 恢复。QUIC 与 TLS over TCP 的票据互不使用：客户端缓存按传输区分，服务端把传输计入票据里的 SNI 摘要。
+记录层接口（`rkttls_handshake/read/write/shutdown/input/output`）对 QUIC 连接返回 ERROR，错误码 RKTTLS_E_STATE，连接仍可用。
+
+验收（macOS arm64，ASan/UBSan 构建）：
+- `make quictest`（test/quic.c）13 项：两端各级别的读写 secret 两两相等、transport parameters 双向、ClientHello 编码（session id 为空、带 0x39、无 record_size_limit）、整段输入与逐字节输入、QUIC 会话恢复、QUIC 与 TCP 票据不互用，以及上面各条失败路径与 API 误用。用两处故意的改错（客户端握手级别读写 secret 对调；照发 32 字节 session id）各让 3 项与 6 项失败，确认测试能检出。
+- `make quicinterop`（test/quic-openssl.c）对 OpenSSL 3.6.3 的第三方 QUIC TLS 接口（`SSL_set_quic_tls_cbs`）9 项全过：rkttls 客户端对 OpenSSL 服务端的三个套件、OpenSSL 只接受 X25519MLKEM768 时的 HelloRetryRequest、用 OpenSSL 的票据恢复；OpenSSL 客户端对 rkttls 服务端的证书校验、用 rkttls 的票据恢复、只带 P-384 key share 时 rkttls 发 HelloRetryRequest。每项比较双方各级别的 secret 与 transport parameters。OpenSSL 低于 3.5 时程序报告跳过。
+- `make faulttest` 加入两次 QUIC 握手（完整与恢复）：165 次分配失败、42 次随机数失败全部如实报告。它查出一处缺陷：处理 Certificate 时保存叶证书的分配失败没有立即检查，同一次调用里接着处理 CertificateVerify，报成 internal_error（"leaf reparse"）而不是内存不足。QUIC 一次输入整组握手消息时触发；TLS 下对端把多条握手消息放进同一条记录时同样会触发（推断）。现在 client_step、server_step、process_post_hs 在处理每条消息前检查分配失败。
+
+未做（当时）：Racket 侧的 QUIC 绑定、0-RTT；作为 QUIC 客户端连真实服务器需要 QUIC 传输层，属于 HTTP/3 项目。
+
+**0-RTT 与 Racket 绑定（2026-11-13，HTTP/3 阶段 1 的 Q0，`collects/net/quic/README.md` §2）**：用户把 0-RTT 列入阶段 1 的范围，需求 8 改为支持 0-RTT。
+- 接口：`rkttls_quic_set_early_data`（握手前开启；服务端签发的票据随之允许 0-RTT）、`rkttls_quic_set_session_data`（客户端：随本连接收到的票据保存的数据，即服务端的 transport parameters，RFC 9000 §7.4.1 要求 0-RTT 遵守它们）、`rkttls_quic_set_early_data_context`（服务端：0-RTT 所依赖的设置，取 SHA-256 存进票据，对不上就拒绝）；级别 1（`RKTTLS_LEVEL_EARLY`）；事件 `EARLY_DATA`（客户端发起 0-RTT，交回随票据保存的数据）、`EARLY_DATA_ACCEPTED`、`EARLY_DATA_REJECTED`。
+- 票据：NewSessionTicket 带 early_data，值为 0xffffffff（RFC 9001 §4.6.1；客户端收到其他值时 illegal_parameter）；票据明文加入套件、是否允许 0-RTT、0-RTT 上下文摘要。客户端缓存保存套件、是否允许与会话数据。
+- 客户端：只在第一个 ClientHello、用允许 0-RTT 的票据时发 early_data；client_early_traffic_secret 按 RFC 8446 §7.1 从票据 PSK 的 early secret 与 ClientHello 求出，以 SET_WRITE_SECRET（级别 1）交出；EncryptedExtensions 带 early_data 即被接受（同时检查确实用了该 PSK 与套件），否则拒绝；遇到 HelloRetryRequest 一律拒绝。
+- 服务端接受的条件：开启 0-RTT、票据允许、同一 0-RTT 上下文与套件、不在 HelloRetryRequest 之后、客户端报告的票据年龄与服务端的相差不超过 10 秒（RFC 8446 §8.3）、该票据的 0-RTT 没被接受过（上下文里 256 格的表，按票据随机 nonce 记录，有效期内表满时拒绝而不是覆盖，RFC 8446 §8.1 的单次使用）。
+- 验收：`make quictest` 加 6 项（接受；服务端关闭、上下文不同时拒绝；同上下文接受；同一个 ClientHello 重放，第二次拒绝；max_early_data_size 不是 0xffffffff 的 QUIC 票据报错），共 19 项；`make quicinterop` 加 4 项，两个方向的 0-RTT 都被 OpenSSL 3.6.3 接受、双方级别 1 的 secret 相同（OpenSSL 一侧 `SSL_set_quic_tls_early_data_enabled` 须在 `SSL_set_quic_tls_cbs`、客户端还须在 `SSL_set_session` 之后调用，否则返回 0），共 13 项；`make faulttest` 的 QUIC 场景开启 0-RTT，第二次握手实际走 0-RTT：170 次分配失败、42 次随机数失败全部如实报告。
+- Racket 绑定：`collects/openssl/private/rkttls-ffi.rkt` 加 QUIC 的 8 个函数、级别与事件常量、`_rkttls_quic_event` 结构。`make racketquic`（test/racket-quic.rkt）在 Racket 里驱动两个连接的握手与 0-RTT，比较各级别的 secret 与 transport parameters：10 项全过。
+
 ### R11 rktcrypto 补充 QUIC header protection 原语（P2，新增）
 
 **现状**：
@@ -448,6 +479,18 @@ int rktcrypto_quic_hp_mask(int aead_alg, const uint8_t *hp_key, size_t key_len,
 `quic key`、`quic iv`、`quic hp` 的派生用现有的 `rktcrypto_tls13_expand_label` 即可。
 
 **验收**：RFC 9001 Appendix A 的测试向量逐字节一致——A.1 Initial 密钥派生、A.2 客户端 Initial 的包保护与 header protection、A.5 ChaCha20 短包头。
+
+**状态（2026-11-13）**：已实现，接口同草案，参数类型按 rktcrypto.h 的惯例改为 `const unsigned char *` 与 `intptr_t`（公开头文件不用数组参数）：
+
+```c
+int rktcrypto_quic_hp_mask(int aead_alg, const unsigned char *hp_key, intptr_t key_len,
+                           const unsigned char *sample, unsigned char *mask);   /* sample 16 字节，mask 5 字节 */
+```
+
+- AES-128-GCM、AES-256-GCM、AES-128-CCM：对 sample 做一次 AES 分组加密（`rktcrypto_aes_expand_key` + `rktcrypto_aes_enc_block`，arm64、x86 与可移植实现都有），取前 5 字节；ChaCha20-Poly1305：counter 为 sample[0..3]（小端），nonce 为 sample[4..15]，取 `rktcrypto_chacha20_block` 输出的前 5 字节。key_len 不是该 AEAD 的密钥长度、或为其他算法时返回 0。轮密钥与密钥流块用后清零。
+- 实现放在 `rktcrypto_aead.c`：它已经同时包含 rktcrypto.h 与内部的 rktcrypto_cipher.h；放进 rktcrypto_tls13.c 需要加包含 rktcrypto_cipher.h，gcc 15 会因两个头文件对同一批函数一个写数组参数、一个写指针参数而多报 5 条 `-Warray-parameter`。
+- `rktcrypto.inc`、`rktcrypto.def` 各加 1 条（parse.rkt 重新生成）；Racket 侧绑定 `quic-hp-mask`（collects/openssl/private/rktcrypto-ffi.rkt），供 QUIC 传输层使用。
+- 验收：`src/crypto/tests/test-quic-rfc9001.rkt`，29 项检查全部通过。向量用脚本从 RFC 原文提取。覆盖 A.1 全部密钥；A.2 与 A.3 的 sample、mask、受保护的包头与完整的受保护包（1200 字节与 135 字节）；A.4 Retry 完整性标签（RFC 9001 §5.8 的固定密钥与 nonce）；A.5 的 key、iv、hp、ku、nonce、mask 与 21 字节的完整包；以及错误密钥长度、非 QUIC 套件被拒绝。
 
 ### R12 平台与构建（ROADMAP Phase 0）
 

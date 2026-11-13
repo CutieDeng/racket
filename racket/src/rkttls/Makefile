@@ -13,7 +13,7 @@ LIB  := $(B)/librkttls.a
 # record-layer kernels: assembled on AArch64/Apple (rkttls_rec_asm.S), C elsewhere (rkttls_rec.c);
 # each file compiles to nothing on the targets the other one covers
 REC  := $(B)/rkttls_rec.o $(B)/rkttls_rec_asm.o
-OBJS := $(B)/rkttls.o $(B)/rkttls_x509.o $(REC)
+OBJS := $(B)/rkttls.o $(B)/rkttls_x509.o $(B)/rkttls_udp.o $(REC)
 
 all: $(LIB) $(B)/selftest $(B)/loopback $(B)/tlscat $(B)/tlsserve
 
@@ -53,9 +53,9 @@ NEG      := $(B)/neg
 NEGFLAGS := -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -DRKTTLS_TESTING
 $(NEG):
 	mkdir -p $(NEG)
-$(NEG)/rkttls.o $(NEG)/rkttls_x509.o: $(NEG)/%.o: src/%.c include/rkttls.h src/rkttls_x509.h src/rkttls_alloc.h | $(NEG)
+$(NEG)/rkttls.o $(NEG)/rkttls_x509.o $(NEG)/rkttls_udp.o: $(NEG)/%.o: src/%.c include/rkttls.h src/rkttls_x509.h src/rkttls_alloc.h | $(NEG)
 	$(CC) $(CFLAGS) $(NEGFLAGS) -c $< -o $@
-$(NEG)/librkttls.a: $(NEG)/rkttls.o $(NEG)/rkttls_x509.o $(REC)
+$(NEG)/librkttls.a: $(NEG)/rkttls.o $(NEG)/rkttls_x509.o $(NEG)/rkttls_udp.o $(REC)
 	ar rcs $@ $^
 $(B)/negative: test/negative.c $(NEG)/librkttls.a $(RKTC_LIB)
 	$(CC) $(CFLAGS) $(NEGFLAGS) $< $(NEG)/librkttls.a $(RKTC_LIB) -o $@
@@ -85,6 +85,24 @@ $(B)/engine: test/engine.c $(NEG)/librkttls.a $(RKTC_LIB)
 	$(CC) $(CFLAGS) $(NEGFLAGS) $< $(NEG)/librkttls.a $(RKTC_LIB) -o $@
 engtest: $(B)/engine
 	./$(B)/engine $(CERTS)/server.crt $(CERTS)/server.key $(CERTS)/ca.crt
+
+# UDP sockets for QUIC (src/rkttls_udp.c) over loopback, with ASan/UBSan; see test/udp.c
+$(B)/udp: test/udp.c $(NEG)/librkttls.a $(RKTC_LIB)
+	$(CC) $(CFLAGS) $(NEGFLAGS) $< $(NEG)/librkttls.a $(RKTC_LIB) -o $@
+udptest: $(B)/udp
+	$(B)/udp
+# QUIC mode (R10) between two endpoints over in-memory CRYPTO streams, with ASan/UBSan; see test/quic.c
+$(B)/quic: test/quic.c $(NEG)/librkttls.a $(RKTC_LIB)
+	$(CC) $(CFLAGS) $(NEGFLAGS) $< $(NEG)/librkttls.a $(RKTC_LIB) -o $@
+quictest: $(B)/quic
+	./$(B)/quic $(CERTS)/server.crt $(CERTS)/server.key $(CERTS)/ca.crt
+# QUIC mode against OpenSSL's TLS for third-party QUIC stacks (SSL_set_quic_tls_cbs, OpenSSL >= 3.5;
+# with an older OpenSSL the program reports a skip); OSSL_PREFIX is the OpenSSL install with include/ and lib/
+OSSL_PREFIX ?= $(patsubst %/bin/openssl,%,$(OPENSSL))
+$(B)/quic-openssl: test/quic-openssl.c $(NEG)/librkttls.a $(RKTC_LIB)
+	$(CC) $(CFLAGS) $(NEGFLAGS) -I$(OSSL_PREFIX)/include $< $(NEG)/librkttls.a $(RKTC_LIB) -L$(OSSL_PREFIX)/lib -lssl -lcrypto -o $@
+quicinterop: $(B)/quic-openssl
+	DYLD_LIBRARY_PATH=$(OSSL_PREFIX)/lib LD_LIBRARY_PATH=$(OSSL_PREFIX)/lib ./$(B)/quic-openssl $(CERTS)/server.crt $(CERTS)/server.key $(CERTS)/ca.crt
 # shared library for loading into a running Racket: rktcrypto_* resolve against the racket
 # executable, which exports them (collects/openssl/private/rktcrypto-ffi.rkt)
 $(B)/librkttls.dylib: $(OBJS)
@@ -132,10 +150,13 @@ inccheck: | $(B)
 RKT_INTREE ?= $(RKT)/bin/racket
 racketports: $(B)/pki/stamp
 	$(RKT_INTREE) test/racket-ports.rkt $(CERTS) $(B)/pki
+# QUIC mode (R10) through the Racket FFI bindings (collects/openssl/private/rkttls-ffi.rkt); see test/racket-quic.rkt
+racketquic:
+	$(RKT_INTREE) test/racket-quic.rkt $(CERTS)
 racketports-net: $(B)/pki/stamp
 	$(RKT_INTREE) test/racket-ports.rkt $(CERTS) $(B)/pki --network $(SMOKEHOST) $(SMOKEPATH)
 interop: all
 	./test/interop.sh
 clean:
 	rm -rf $(B)
-.PHONY: all test interop faulttest negtest tsantest sigpipetest engtest rectest porttest asmcheck inc inccheck racketsmoke racketports racketports-net clean
+.PHONY: all test interop faulttest negtest tsantest sigpipetest engtest quictest quicinterop racketquic udptest rectest porttest asmcheck inc inccheck racketsmoke racketports racketports-net clean

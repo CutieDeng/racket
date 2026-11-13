@@ -69,9 +69,10 @@
 
 ;; ---- contexts
 
-;; The C context is freed by a finalizer; each connection's engine finalizer
-;; refers to its context record, which keeps the context alive until every
-;; engine made from it has been freed.
+;; The C context is freed by a finalizer. A connection keeps its context record
+;; in a field (conn-ctx), so the context lives as long as the connection is
+;; reachable; when both become unreachable together their finalizers may run in
+;; either order, which is safe because rkttls_free does not touch the context.
 (struct rkttls-context (ptr role))
 
 (define (context-ptr who ctx)
@@ -342,8 +343,7 @@
 (define (start who ctx new-engine tcp-in tcp-out host timeout close-on-fail?)
   (define c (conn ctx #f (make-semaphore 1) 'open #f #f #f #f #f #f #f (make-hasheq)))
   ;; the engine is freed when the current custodian shuts down, or when `c` becomes
-  ;; unreachable, or when the connection ends; the callback refers to `ctx`, so the
-  ;; context outlives the engine
+  ;; unreachable, or when the connection ends; `c` holds `ctx` (see "contexts" above)
   (call-as-atomic
    (lambda ()
      (define t (new-engine))
@@ -351,7 +351,7 @@
        (set-conn-engine! c t)
        (set! live-connections (add1 live-connections))
        (register-finalizer-and-custodian-shutdown
-        c (lambda (c) (free-engine!/atomic c) (close-app-ends!/atomic c) (void ctx))
+        c (lambda (c) (free-engine!/atomic c) (close-app-ends!/atomic c))
         #:custodian-available (lambda (unregister) (set-conn-unregister! c unregister))))))
   (unless (conn-engine c) (raise-tls who 'nomem "cannot create a connection"))
   (define obuf (make-bytes chunk))
@@ -602,3 +602,8 @@
              [v (in-list (list (conn-status c) (conn-error c) (conn-code c)
                                (conn-alert-sent c) (conn-alert-received c)))])
     (hash-set h k v)))
+
+;; For net/quic's rkttls component, which makes QUIC-mode connections from an rkttls-context: the C
+;; context behind it. A connection must keep the rkttls-context reachable while it lives.
+(module+ quic
+  (provide rkttls-context-ptr rkttls-context-role))
