@@ -218,6 +218,12 @@
 (define missing-default (gensym 'missing
                         ) ; end gensym
 ) ; end define
+;; A value that `intmap-ref` returns, rather than raises, for an absent
+;; key: the operations below probe for a key with it. (Passing
+;; `missing-default` itself would select `intmap-ref`'s raising case.)
+(define absent-probe (gensym 'absent
+                     ) ; end gensym
+) ; end define
 (define delta 5
 ) ; end define
 (define ratio 2
@@ -643,10 +649,10 @@
   ) ; end check-intmap
   (check-key 'intmap-update k
   ) ; end check-key
-  (define old (intmap-ref m k missing-default
+  (define old (intmap-ref m k absent-probe
               ) ; end intmap-ref
   ) ; end define
-  (if (eq? old missing-default
+  (if (eq? old absent-probe
       ) ; end eq?
       (intmap-set m k (produced-value absent #f #f
                       ) ; end produced-value
@@ -663,10 +669,10 @@
   ) ; end check-intmap
   (check-key 'intmap-replace k
   ) ; end check-key
-  (define old (intmap-ref m k missing-default
+  (define old (intmap-ref m k absent-probe
               ) ; end intmap-ref
   ) ; end define
-  (if (eq? old missing-default
+  (if (eq? old absent-probe
       ) ; end eq?
       (values m #f
       ) ; end values
@@ -683,10 +689,10 @@
   ) ; end check-intmap
   (check-key 'intmap-set/absent k
   ) ; end check-key
-  (define old (intmap-ref m k missing-default
+  (define old (intmap-ref m k absent-probe
               ) ; end intmap-ref
   ) ; end define
-  (if (eq? old missing-default
+  (if (eq? old absent-probe
       ) ; end eq?
       (values (intmap-set m k v
               ) ; end intmap-set
@@ -703,10 +709,10 @@
   ) ; end check-intmap
   (check-key who k
   ) ; end check-key
-  (define old (intmap-ref m k missing-default
+  (define old (intmap-ref m k absent-probe
               ) ; end intmap-ref
   ) ; end define
-  (if (and (not (eq? old missing-default
+  (if (and (not (eq? old absent-probe
                ) ; end eq?
            ) ; end not
            (same? expected old
@@ -870,10 +876,10 @@
   ) ; end check-intmap
   (check-key who k
   ) ; end check-key
-  (define old (intmap-ref m k missing-default
+  (define old (intmap-ref m k absent-probe
               ) ; end intmap-ref
   ) ; end define
-  (if (and (not (eq? old missing-default
+  (if (and (not (eq? old absent-probe
                ) ; end eq?
            ) ; end not
            (same? expected old
