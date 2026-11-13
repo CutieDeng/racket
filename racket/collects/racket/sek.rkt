@@ -391,66 +391,220 @@
 ) ; end define
 
 ;; ref 的两端快路径留在公开层并鼓励内联: 短序列与两端访问不进树、不跨模块调用
-(begin-encourage-inline
-  (define (sek-ref s i
-          ) ; end sek-ref
-    (check-sek 'sek-ref s
-    ) ; end check-sek
-    (define r (sek-struct-root s
-              ) ; end sek-struct-root
-    ) ; end define
+;; ---- ref 的计算层路径在本模块内联展开 ----------------------------------------
+;; 分层是抽象的: 下面几个函数在逻辑上属于计算层 (与 sek-ptree 的 tree-ref、sek-chunk 的
+;; chunk-descend / chunk-ref 等价), 之所以抄在驱动层文件里, 是因为 schemify 不把它们跨
+;; 模块内联 (实测 chunk-ref 调用 1.6 ns, 内联 0.7 ns), 而随机 ref 每层都要走一次。
+;; 名字里的 "/inlined-here" 标明这一点; 改 sek-chunk/sek-ptree 的对应逻辑时要同步改这里。
+
+;; chunk-ref 的内联版: 环形 view 中第 i 个条目
+;; chunk-descend 的内联版: 深度 d 的块 c 中第 i 个原子 (packed 用移位, 否则线性定位)
+
+
+;; tree-ref 的内联版: 深度 0 的层 t 中第 i 个原子 (0 ≤ i < weight)
+
+
+;; ---- ref 的计算层路径在本模块内联展开 ----------------------------------------
+;; 分层是抽象的: 下面几个函数在逻辑上属于计算层 (与 sek-ptree 的 tree-ref、sek-chunk 的
+;; chunk-descend / chunk-ref 等价), 抄在驱动层文件里是为了随机 ref 每层少一次跨模块调用;
+;; 并且字段读取用 unsafe-struct*-ref (省掉每次访问的记录类型检查): 进入前 check-sek 已
+;; 证明 s 是 sek, 根之下的每个值都由构造保证类型。字段序号与 sek-chunk / sek-ptree 的
+;; struct 定义一致 (chunk: support data vhead vsize owner weight; level: weight front
+;; middle back), 改结构定义时要同步改这里。名字里的 "/inlined-here" 标明这一点。
+
+(define-syntax-rule (chunk-data c
+                    ) ; end chunk-data
+  (unsafe-struct*-ref c 1
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (chunk-vhead c
+                    ) ; end chunk-vhead
+  (unsafe-struct*-ref c 2
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (chunk-vsize c
+                    ) ; end chunk-vsize
+  (unsafe-struct*-ref c 3
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (chunk-weight c
+                    ) ; end chunk-weight
+  (unsafe-struct*-ref c 5
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (level-weight t
+                    ) ; end level-weight
+  (unsafe-struct*-ref t 0
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (level-front t
+                    ) ; end level-front
+  (unsafe-struct*-ref t 1
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (level-middle t
+                    ) ; end level-middle
+  (unsafe-struct*-ref t 2
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (level-back t
+                    ) ; end level-back
+  (unsafe-struct*-ref t 3
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+
+;; chunk-ref 的内联版: 环形 view 中第 i 个条目
+(define-syntax-rule (chunk-ref/inlined-here c i
+                    ) ; end chunk-ref/inlined-here
+  (let* ([d (chunk-data c
+            ) ; end chunk-data
+         ] ; end d
+         [j (unsafe-fx+ (chunk-vhead c
+                        ) ; end chunk-vhead
+                        i
+            ) ; end unsafe-fx+
+         ] ; end j
+         [cap (unsafe-vector*-length d
+              ) ; end unsafe-vector*-length
+         ] ; end cap
+        ) ; end form
+    (unsafe-vector*-ref d (if (unsafe-fx>= j cap
+                              ) ; end unsafe-fx>=
+                              (unsafe-fx- j cap
+                              ) ; end unsafe-fx-
+                              j
+                          ) ; end if
+    ) ; end unsafe-vector*-ref
+  ) ; end let*
+) ; end define-syntax-rule
+
+;; chunk-descend 的内联版: 深度 d 的块 c 中第 i 个原子 (packed 用移位, 否则线性定位)
+(define (chunk-descend/inlined-here c i d
+        ) ; end chunk-descend/inlined-here
+  (let loop ([c c
+             ] ; end c
+             [i i
+             ] ; end i
+             [d d
+             ] ; end d
+            ) ; end form
     (cond
-      [(level? r
-       ) ; end level?
-       (check-index 'sek-ref s (level-weight r
-                               ) ; end level-weight
-                    i
-       ) ; end check-index
-       (define f (level-front r
-                 ) ; end level-front
-       ) ; end define
-       (define wf (chunk-weight f
-                  ) ; end chunk-weight
-       ) ; end define
-       (if (fx< i wf
-           ) ; end fx<
-           (chunk-ref f i
-           ) ; end chunk-ref
-           (level-ref/slow r i wf
-           ) ; end level-ref/slow
-       ) ; end if
+      [(unsafe-fx= d 0
+       ) ; end unsafe-fx=
+       (chunk-ref/inlined-here c i
+       ) ; end chunk-ref/inlined-here
       ] ; end clause
-      [else (root-ref/small r i s
-            ) ; end root-ref/small
+      [else
+       (define sh (unsafe-vector*-ref MAXW-SHIFT d
+                  ) ; end unsafe-vector*-ref
+       ) ; end define
+       (cond
+         [(unsafe-fx= (chunk-weight c
+                      ) ; end chunk-weight
+                      (unsafe-fxlshift (chunk-vsize c
+                                       ) ; end chunk-vsize
+                                       sh
+                      ) ; end unsafe-fxlshift
+          ) ; end unsafe-fx=
+          (loop (chunk-ref/inlined-here c (unsafe-fxrshift i sh
+                                          ) ; end unsafe-fxrshift
+                ) ; end chunk-ref/inlined-here
+                (unsafe-fxand i (unsafe-fx- (unsafe-fxlshift 1 sh
+                                            ) ; end unsafe-fxlshift
+                                            1
+                                ) ; end unsafe-fx-
+                ) ; end unsafe-fxand
+                (unsafe-fx- d 1
+                ) ; end unsafe-fx-
+          ) ; end loop
+         ] ; end clause
+         [else
+          (define-values (q j
+                         ) ; end q
+            (chunk-locate c i d
+            ) ; end chunk-locate
+          ) ; end define-values
+          (loop (chunk-ref/inlined-here c q
+                ) ; end chunk-ref/inlined-here
+            j (unsafe-fx- d 1
+              ) ; end unsafe-fx-
+          ) ; end loop
+         ] ; end else
+       ) ; end cond
       ] ; end else
     ) ; end cond
-  ) ; end define
-) ; end begin-encourage-inline
-
-(define (level-ref/slow r i wf
-        ) ; end level-ref/slow
-  (define wm (tree-weight (level-middle r
-                          ) ; end level-middle
-             ) ; end tree-weight
-  ) ; end define
-  (define i* (fx- i wf
-             ) ; end fx-
-  ) ; end define
-  (if (fx< i* wm
-      ) ; end fx<
-      (tree-ref r i 0
-      ) ; end tree-ref
-      (chunk-ref (level-back r
-                 ) ; end level-back
-                 (fx- i* wm
-                 ) ; end fx-
-      ) ; end chunk-ref
-  ) ; end if
+  ) ; end let
 ) ; end define
 
-(define (root-ref/small r i s
-        ) ; end root-ref/small
+;; tree-ref 的内联版: 深度 0 的层 t 中第 i 个原子 (0 ≤ i < weight)
+(define (tree-ref/inlined-here t i
+        ) ; end tree-ref/inlined-here
+  (let loop ([t t
+             ] ; end t
+             [i i
+             ] ; end i
+             [d 0
+             ] ; end d
+            ) ; end form
+    (define f (level-front t
+              ) ; end level-front
+    ) ; end define
+    (define wf (chunk-weight f
+               ) ; end chunk-weight
+    ) ; end define
+    (cond
+      [(unsafe-fx< i wf
+       ) ; end unsafe-fx<
+       (chunk-descend/inlined-here f i d
+       ) ; end chunk-descend/inlined-here
+      ] ; end clause
+      [else
+       (define m (level-middle t
+                 ) ; end level-middle
+       ) ; end define
+       (define i* (unsafe-fx- i wf
+                  ) ; end unsafe-fx-
+       ) ; end define
+       (define wm (if (the-empty? m
+                      ) ; end the-empty?
+                      0 (level-weight m
+                        ) ; end level-weight
+                  ) ; end if
+       ) ; end define
+       (if (unsafe-fx< i* wm
+           ) ; end unsafe-fx<
+           (loop m i* (unsafe-fx+ d 1
+                      ) ; end unsafe-fx+
+           ) ; end loop
+           (chunk-descend/inlined-here (level-back t
+                                       ) ; end level-back
+                                       (unsafe-fx- i* wm
+                                       ) ; end unsafe-fx-
+                                       d
+           ) ; end chunk-descend/inlined-here
+       ) ; end if
+      ] ; end else
+    ) ; end cond
+  ) ; end let
+) ; end define
+
+(define (sek-ref s i
+        ) ; end sek-ref
+  (check-sek 'sek-ref s
+  ) ; end check-sek
+  (define r (sek-struct-root s
+            ) ; end sek-struct-root
+  ) ; end define
   (cond
+    [(level? r
+     ) ; end level?
+     (check-index 'sek-ref s (level-weight r
+                             ) ; end level-weight
+                  i
+     ) ; end check-index
+     (tree-ref/inlined-here r i
+     ) ; end tree-ref/inlined-here
+    ] ; end clause
     [(vector? r
      ) ; end vector?
      (check-index 'sek-ref s (vector*-length r
@@ -465,6 +619,10 @@
     ] ; end else
   ) ; end cond
 ) ; end define
+
+
+
+
 
 (define (sek-set s i x
         ) ; end sek-set

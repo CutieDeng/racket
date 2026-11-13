@@ -19,8 +19,7 @@
 ) ; end require
 
 (provide the-empty the-empty?
-         (struct-out level
-         ) ; end struct-out
+         level level? level-weight level-front level-middle level-back
          tree-weight tree-empty?
          tree-push-front tree-push-back
          tree-pop-front tree-pop-back
@@ -60,10 +59,31 @@
   ) ; end eq?
 ) ; end define
 
-(struct level (weight front middle back
-              ) ; end weight
+;; 字段访问走无检查宏 (理由见 sek-chunk.rkt 的 support 定义处)
+(struct level (%weight %front %middle %back
+              ) ; end %weight
   #:authentic #:sealed
 ) ; end struct
+(define-syntax-rule (level-weight t
+                    ) ; end level-weight
+  (unsafe-struct*-ref t 0
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (level-front t
+                    ) ; end level-front
+  (unsafe-struct*-ref t 1
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (level-middle t
+                    ) ; end level-middle
+  (unsafe-struct*-ref t 2
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (level-back t
+                    ) ; end level-back
+  (unsafe-struct*-ref t 3
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
 
 (define (tree-weight t
         ) ; end tree-weight

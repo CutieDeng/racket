@@ -185,11 +185,11 @@
   ) ; end esek-fold
 ) ; end define
 
-(struct mutable-sek (owner
-                     fdata fhead fsize fshared? fsupport
-                     ifront middle iback
-                     bdata bhead bsize bshared? bsupport
-                    ) ; end owner
+(struct mutable-sek (%owner
+                     %fdata %fhead %fsize %fshared? %fsupport
+                     %ifront %middle %iback
+                     %bdata %bhead %bsize %bshared? %bsupport
+                    ) ; end %owner
   #:mutable
   #:authentic #:sealed
   #:property prop:custom-print-quotable 'never
@@ -208,6 +208,148 @@
                              ) ; end esek-sequence
                            ) ; end lambda
 ) ; end struct
+
+;; 字段访问走无检查宏 (理由见 sek-chunk.rkt 的 support 定义处); 序号 = 字段定义顺序
+(define-syntax-rule (mutable-sek-owner e
+                    ) ; end mutable-sek-owner
+  (unsafe-struct*-ref e 0
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (set-mutable-sek-owner! e v
+                    ) ; end set-mutable-sek-owner!
+  (unsafe-struct*-set! e 0 v
+  ) ; end unsafe-struct*-set!
+) ; end define-syntax-rule
+(define-syntax-rule (mutable-sek-fdata e
+                    ) ; end mutable-sek-fdata
+  (unsafe-struct*-ref e 1
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (set-mutable-sek-fdata! e v
+                    ) ; end set-mutable-sek-fdata!
+  (unsafe-struct*-set! e 1 v
+  ) ; end unsafe-struct*-set!
+) ; end define-syntax-rule
+(define-syntax-rule (mutable-sek-fhead e
+                    ) ; end mutable-sek-fhead
+  (unsafe-struct*-ref e 2
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (set-mutable-sek-fhead! e v
+                    ) ; end set-mutable-sek-fhead!
+  (unsafe-struct*-set! e 2 v
+  ) ; end unsafe-struct*-set!
+) ; end define-syntax-rule
+(define-syntax-rule (mutable-sek-fsize e
+                    ) ; end mutable-sek-fsize
+  (unsafe-struct*-ref e 3
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (set-mutable-sek-fsize! e v
+                    ) ; end set-mutable-sek-fsize!
+  (unsafe-struct*-set! e 3 v
+  ) ; end unsafe-struct*-set!
+) ; end define-syntax-rule
+(define-syntax-rule (mutable-sek-fshared? e
+                    ) ; end mutable-sek-fshared?
+  (unsafe-struct*-ref e 4
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (set-mutable-sek-fshared?! e v
+                    ) ; end set-mutable-sek-fshared?!
+  (unsafe-struct*-set! e 4 v
+  ) ; end unsafe-struct*-set!
+) ; end define-syntax-rule
+(define-syntax-rule (mutable-sek-fsupport e
+                    ) ; end mutable-sek-fsupport
+  (unsafe-struct*-ref e 5
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (set-mutable-sek-fsupport! e v
+                    ) ; end set-mutable-sek-fsupport!
+  (unsafe-struct*-set! e 5 v
+  ) ; end unsafe-struct*-set!
+) ; end define-syntax-rule
+(define-syntax-rule (mutable-sek-ifront e
+                    ) ; end mutable-sek-ifront
+  (unsafe-struct*-ref e 6
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (set-mutable-sek-ifront! e v
+                    ) ; end set-mutable-sek-ifront!
+  (unsafe-struct*-set! e 6 v
+  ) ; end unsafe-struct*-set!
+) ; end define-syntax-rule
+(define-syntax-rule (mutable-sek-middle e
+                    ) ; end mutable-sek-middle
+  (unsafe-struct*-ref e 7
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (set-mutable-sek-middle! e v
+                    ) ; end set-mutable-sek-middle!
+  (unsafe-struct*-set! e 7 v
+  ) ; end unsafe-struct*-set!
+) ; end define-syntax-rule
+(define-syntax-rule (mutable-sek-iback e
+                    ) ; end mutable-sek-iback
+  (unsafe-struct*-ref e 8
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (set-mutable-sek-iback! e v
+                    ) ; end set-mutable-sek-iback!
+  (unsafe-struct*-set! e 8 v
+  ) ; end unsafe-struct*-set!
+) ; end define-syntax-rule
+(define-syntax-rule (mutable-sek-bdata e
+                    ) ; end mutable-sek-bdata
+  (unsafe-struct*-ref e 9
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (set-mutable-sek-bdata! e v
+                    ) ; end set-mutable-sek-bdata!
+  (unsafe-struct*-set! e 9 v
+  ) ; end unsafe-struct*-set!
+) ; end define-syntax-rule
+(define-syntax-rule (mutable-sek-bhead e
+                    ) ; end mutable-sek-bhead
+  (unsafe-struct*-ref e 10
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (set-mutable-sek-bhead! e v
+                    ) ; end set-mutable-sek-bhead!
+  (unsafe-struct*-set! e 10 v
+  ) ; end unsafe-struct*-set!
+) ; end define-syntax-rule
+(define-syntax-rule (mutable-sek-bsize e
+                    ) ; end mutable-sek-bsize
+  (unsafe-struct*-ref e 11
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (set-mutable-sek-bsize! e v
+                    ) ; end set-mutable-sek-bsize!
+  (unsafe-struct*-set! e 11 v
+  ) ; end unsafe-struct*-set!
+) ; end define-syntax-rule
+(define-syntax-rule (mutable-sek-bshared? e
+                    ) ; end mutable-sek-bshared?
+  (unsafe-struct*-ref e 12
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (set-mutable-sek-bshared?! e v
+                    ) ; end set-mutable-sek-bshared?!
+  (unsafe-struct*-set! e 12 v
+  ) ; end unsafe-struct*-set!
+) ; end define-syntax-rule
+(define-syntax-rule (mutable-sek-bsupport e
+                    ) ; end mutable-sek-bsupport
+  (unsafe-struct*-ref e 13
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (set-mutable-sek-bsupport! e v
+                    ) ; end set-mutable-sek-bsupport!
+  (unsafe-struct*-set! e 13 v
+  ) ; end unsafe-struct*-set!
+) ; end define-syntax-rule
 
 (define (make-esek
         ) ; end make-esek

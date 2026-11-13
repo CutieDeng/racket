@@ -23,13 +23,12 @@
          ) ; end only-in
 ) ; end require
 
-(provide LEAF-CAP NODE-CAP SHORT-MAX
+(provide LEAF-CAP NODE-CAP SHORT-MAX MAXW-SHIFT
          depth-cap depth-maxw item-weight
          make-owner none
-         (struct-out support
-         ) ; end struct-out
-         (struct-out chunk
-         ) ; end struct-out
+         support support? support-data support-range set-support-range!
+         chunk chunk? chunk-support chunk-data chunk-vhead chunk-vsize chunk-owner chunk-weight
+         set-chunk-vhead! set-chunk-vsize! set-chunk-weight!
          empty-chunk
          chunk-cap chunk-empty? chunk-full? chunk-length
          chunk-ref chunk-first chunk-last
@@ -173,11 +172,29 @@
 ;; ---------------------------------------------------------------------------
 ;; support: 环形缓冲; range = head<<16 | size
 
-(struct support (data [range #:mutable
-                      ] ; end range
-                ) ; end data
+;; 字段访问一律走无检查的 unsafe-struct*-ref / unsafe-struct*-set! (下同):
+;; 公开入口已检查过参数类型, 结构内部每个字段只会由构造放入声明类型的值, 每次访问再做
+;; 记录类型检查是纯开销 (实测随机 ref 省一半时间)。字段序号 = 定义顺序, 改字段须同步改宏。
+(struct support (%data [%range #:mutable
+                       ] ; end %range
+                ) ; end %data
   #:authentic #:sealed
 ) ; end struct
+(define-syntax-rule (support-data s
+                    ) ; end support-data
+  (unsafe-struct*-ref s 0
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (support-range s
+                    ) ; end support-range
+  (unsafe-struct*-ref s 1
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (set-support-range! s v
+                    ) ; end set-support-range!
+  (unsafe-struct*-set! s 1 v
+  ) ; end unsafe-struct*-set!
+) ; end define-syntax-rule
 
 (begin-encourage-inline
   (define (pack head size
@@ -228,15 +245,61 @@
 ;; chunk
 
 ;; data 字段缓存 support 的向量 (support 的 data 不变), 省一次间接访问
-(struct chunk (support data [vhead #:mutable
-                            ] ; end vhead
-                       [vsize #:mutable
-                       ] ; end vsize
-                       owner [weight #:mutable
-                             ] ; end weight
-              ) ; end support
+;; data 字段缓存 support 的向量 (support 的 data 不变), 省一次间接访问
+(struct chunk (%support %data [%vhead #:mutable
+                              ] ; end %vhead
+                        [%vsize #:mutable
+                        ] ; end %vsize
+                        %owner [%weight #:mutable
+                               ] ; end %weight
+              ) ; end %support
   #:authentic #:sealed
 ) ; end struct
+(define-syntax-rule (chunk-support c
+                    ) ; end chunk-support
+  (unsafe-struct*-ref c 0
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (chunk-data c
+                    ) ; end chunk-data
+  (unsafe-struct*-ref c 1
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (chunk-vhead c
+                    ) ; end chunk-vhead
+  (unsafe-struct*-ref c 2
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (chunk-vsize c
+                    ) ; end chunk-vsize
+  (unsafe-struct*-ref c 3
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (chunk-owner c
+                    ) ; end chunk-owner
+  (unsafe-struct*-ref c 4
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (chunk-weight c
+                    ) ; end chunk-weight
+  (unsafe-struct*-ref c 5
+  ) ; end unsafe-struct*-ref
+) ; end define-syntax-rule
+(define-syntax-rule (set-chunk-vhead! c v
+                    ) ; end set-chunk-vhead!
+  (unsafe-struct*-set! c 2 v
+  ) ; end unsafe-struct*-set!
+) ; end define-syntax-rule
+(define-syntax-rule (set-chunk-vsize! c v
+                    ) ; end set-chunk-vsize!
+  (unsafe-struct*-set! c 3 v
+  ) ; end unsafe-struct*-set!
+) ; end define-syntax-rule
+(define-syntax-rule (set-chunk-weight! c v
+                    ) ; end set-chunk-weight!
+  (unsafe-struct*-set! c 5 v
+  ) ; end unsafe-struct*-set!
+) ; end define-syntax-rule
 
 (define (make-chunk s vhead vsize owner weight
         ) ; end make-chunk
