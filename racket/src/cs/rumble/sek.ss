@@ -94,19 +94,34 @@
 
 ;; the public persistent value: root is sek-the-empty, a short vector
 ;; (1..sek-short-max elements) or a depth-0 level
-(define-record-type (core-sek make-core-sek core-sek?)
-  (fields (immutable root))
+;; the record type is named sek so that struct->vector and error messages
+;; show the public name; the accessors keep the core- prefix
+(define-record-type (sek make-core-sek sek?)
+  (fields (immutable root core-sek-root))
   (nongenerative #{core-sek cutie-sek-root-1})
   (sealed #t))
+(define core-sek? sek?)
 
 ;; the public mutable value (paper, section 3.6, with raw ends)
-(define-record-type (core-mutable-sek make-core-mutable-sek* core-mutable-sek?)
-  (fields (mutable owner)
-          (mutable fdata) (mutable fhead) (mutable fsize) (mutable fshared?) (mutable fsupport)
-          (mutable ifront) (mutable middle) (mutable iback)
-          (mutable bdata) (mutable bhead) (mutable bsize) (mutable bshared?) (mutable bsupport))
+(define-record-type (mutable-sek make-core-mutable-sek* mutable-sek?)
+  (fields
+          (mutable owner core-mutable-sek-owner core-mutable-sek-owner-set!)
+          (mutable fdata core-mutable-sek-fdata core-mutable-sek-fdata-set!)
+          (mutable fhead core-mutable-sek-fhead core-mutable-sek-fhead-set!)
+          (mutable fsize core-mutable-sek-fsize core-mutable-sek-fsize-set!)
+          (mutable fshared? core-mutable-sek-fshared? core-mutable-sek-fshared?-set!)
+          (mutable fsupport core-mutable-sek-fsupport core-mutable-sek-fsupport-set!)
+          (mutable ifront core-mutable-sek-ifront core-mutable-sek-ifront-set!)
+          (mutable middle core-mutable-sek-middle core-mutable-sek-middle-set!)
+          (mutable iback core-mutable-sek-iback core-mutable-sek-iback-set!)
+          (mutable bdata core-mutable-sek-bdata core-mutable-sek-bdata-set!)
+          (mutable bhead core-mutable-sek-bhead core-mutable-sek-bhead-set!)
+          (mutable bsize core-mutable-sek-bsize core-mutable-sek-bsize-set!)
+          (mutable bshared? core-mutable-sek-bshared? core-mutable-sek-bshared?-set!)
+          (mutable bsupport core-mutable-sek-bsupport core-mutable-sek-bsupport-set!))
   (nongenerative #{core-mutable-sek cutie-sek-mutable-1})
   (sealed #t))
+(define core-mutable-sek? mutable-sek?)
 
 (define core-sek-empty (make-core-sek sek-the-empty))
 
@@ -1500,11 +1515,12 @@
     (#%vector-set! data (if (fx>= j cap) (fx- j cap) j) x)))
 
 ;; i is a nonnegative fixnum; range failure reported by the caller's who
+;; i failed the index test: a non-index gets the contract message, an
+;; index gets the range message (same split as sek-index-fail)
 (define (sek-esek-range-fail who e i)
-  (raise-arguments-error who "index is out of range"
-                         "index" i
-                         "valid range" (string-append "[0, " (number->string (fx- (sek-esek-length e) 1)) "]")
-                         "mutable-sek" e))
+  (if (exact-nonnegative-integer? i)
+      (raise-range-error who "mutable-sek" "" i e 0 (fx- (sek-esek-length e) 1))
+      (raise-argument-error who "exact-nonnegative-integer?" i)))
 
 (define (sek-esek-ref who e i)
   (let ([wf (core-mutable-sek-fsize e)])
@@ -1638,11 +1654,18 @@
                                  (sek-chunk-data b) (sek-chunk-vhead b) (sek-chunk-vsize b) #t (sek-chunk-support b)))])))
 
 (define (sek-esek-append! dst src)
-  (unless (eq? dst src)
-    (let* ([t1 (sek-esek->tree dst)]
-           [t2 (sek-esek->tree src)])
-      (sek-esek-clear! src)
-      (sek-sync-from-tree! dst (sek-tree-concat (core-mutable-sek-owner dst) t1 t2 0)))))
+  (cond
+    [(eq? dst src)
+     ;; append a copy of itself: give up ownership first so that the two
+     ;; occurrences of every chunk are shared, then concatenate
+     (let ([t (sek-esek->tree dst)])
+       (core-mutable-sek-owner-set! dst (make-sek-owner))
+       (sek-sync-from-tree! dst (sek-tree-concat (core-mutable-sek-owner dst) t t 0)))]
+    [else
+     (let* ([t1 (sek-esek->tree dst)]
+            [t2 (sek-esek->tree src)])
+       (sek-esek-clear! src)
+       (sek-sync-from-tree! dst (sek-tree-concat (core-mutable-sek-owner dst) t1 t2 0)))]))
 
 (define (sek-esek-split! e i)
   (let ([t (sek-esek->tree e)])
@@ -1690,20 +1713,18 @@
 (define-syntax sek-check-esek
   (syntax-rules () [(_ who e) (let ([e* e]) (unless (core-mutable-sek? e*) (sek-check-esek-fail who e*)))]))
 
+(define (sek-check-proc-fail who p) (raise-argument-error who "procedure?" p))
+(define-syntax sek-check-proc
+  (syntax-rules () [(_ who p) (let ([p* p]) (unless (procedure? p*) (sek-check-proc-fail who p*)))]))
+
 (define (sek-index-fail who s n i)
   (if (exact-nonnegative-integer? i)
-      (raise-arguments-error who "index is out of range"
-                             "index" i
-                             "valid range" (string-append "[0, " (number->string (fx- n 1)) "]")
-                             "sek" s)
+      (raise-range-error who "sek" "" i s 0 (fx- n 1))
       (raise-argument-error who "exact-nonnegative-integer?" i)))
 
 (define (sek-bound-fail who s n i)
   (if (exact-nonnegative-integer? i)
-      (raise-arguments-error who "index is out of range"
-                             "index" i
-                             "valid range" (string-append "[0, " (number->string n) "]")
-                             "sek" s)
+      (raise-range-error who "sek" "" i s 0 n)
       (raise-argument-error who "exact-nonnegative-integer?" i)))
 
 (define-syntax sek-check-index
@@ -1723,15 +1744,15 @@
 
 ;; --- persistent ---
 
-(define (core-sek-length s)
+(define (sek-length s)
   (sek-check-sek 'sek-length s)
   (sek-root-length (core-sek-root s)))
 
-(define (core-sek-empty? s)
+(define (sek-empty? s)
   (sek-check-sek 'sek-empty? s)
   (eq? (core-sek-root s) sek-the-empty))
 
-(define (core-sek-ref s i)
+(define (sek-ref s i)
   (sek-check-sek 'sek-ref s)
   (let ([r (core-sek-root s)])
     (cond
@@ -1743,72 +1764,79 @@
        (#%vector-ref r i)]
       [else (sek-check-index 'sek-ref s 0 i)])))
 
-(define (core-sek-set s i x)
+(define (sek-set s i x)
   (sek-check-sek 'sek-set s)
   (let ([r (core-sek-root s)])
     (sek-check-index 'sek-set s (sek-root-length r) i)
     (make-core-sek (sek-root-set r i x))))
 
-(define (core-sek-first s)
+(define (sek-first s)
   (sek-check-sek 'sek-first s)
   (sek-check-nonempty 'sek-first s)
   (sek-root-first (core-sek-root s)))
 
-(define (core-sek-last s)
+(define (sek-last s)
   (sek-check-sek 'sek-last s)
   (sek-check-nonempty 'sek-last s)
   (sek-root-last (core-sek-root s)))
 
-(define (core-sek-rest s)
+(define (sek-rest s)
   (sek-check-sek 'sek-rest s)
   (sek-check-nonempty 'sek-rest s)
   (let-values ([(x r) (sek-root-pop-front (core-sek-root s))])
     (sek-wrap r)))
 
-(define (core-sek-push-front s x)
+(define (sek-push-front s x)
   (sek-check-sek 'sek-push-front s)
   (make-core-sek (sek-root-push-front (core-sek-root s) x)))
 
-(define (core-sek-push-back s x)
+(define (sek-push-back s x)
   (sek-check-sek 'sek-push-back s)
   (make-core-sek (sek-root-push-back (core-sek-root s) x)))
 
-(define (core-sek-pop-front s)
+(define (sek-pop-front s)
   (sek-check-sek 'sek-pop-front s)
   (sek-check-nonempty 'sek-pop-front s)
   (let-values ([(x r) (sek-root-pop-front (core-sek-root s))])
     (values x (sek-wrap r))))
 
-(define (core-sek-pop-back s)
+(define (sek-pop-back s)
   (sek-check-sek 'sek-pop-back s)
   (sek-check-nonempty 'sek-pop-back s)
   (let-values ([(x r) (sek-root-pop-back (core-sek-root s))])
     (values x (sek-wrap r))))
 
-(define (core-sek-append2 a b)
+(define (sek-append a b)
   (sek-check-sek 'sek-append a)
   (sek-check-sek 'sek-append b)
   (sek-wrap (sek-root-concat (core-sek-root a) (core-sek-root b))))
 
-(define (core-sek-split s i)
+(define (sek-split s i)
   (sek-check-sek 'sek-split s)
   (let ([r (core-sek-root s)])
     (sek-check-bound 'sek-split s (sek-root-length r) i)
     (let-values ([(a b) (sek-root-split r i)])
       (values (sek-wrap a) (sek-wrap b)))))
 
-(define (core-sek-sublist who s start end)
+;; who is sek-sublist, or sek-take / sek-drop (start = 0 / end = n), whose
+;; single index is reported without a starting/ending prefix like
+;; treelist-take and treelist-drop
+(define (sek-sublist who s start end)
   (sek-check-sek who s)
   (let* ([r (core-sek-root s)]
-         [n (sek-root-length r)])
-    (sek-check-bound who s n start)
-    (sek-check-bound who s n end)
-    (unless (fx<= start end)
-      (raise-arguments-error who "starting index is greater than ending index"
-                             "starting index" start "ending index" end))
+         [n (sek-root-length r)]
+         [sublist? (eq? who 'sek-sublist)])
+    (unless (and (fixnum? start) (fx>= start 0) (fx<= start n))
+      (if (exact-nonnegative-integer? start)
+          (raise-range-error who "sek" (if sublist? "starting " "") start s 0 n)
+          (raise-argument-error who "exact-nonnegative-integer?" start)))
+    (unless (and (fixnum? end) (fx>= end start) (fx<= end n))
+      (if (exact-nonnegative-integer? end)
+          (raise-range-error who "sek" (if sublist? "ending " "") end s start n)
+          (raise-argument-error who "exact-nonnegative-integer?" end)))
     (sek-wrap (sek-root-sublist r start end))))
 
-(define (core-sek-insert s i x)
+(define (sek-insert s i x)
   (sek-check-sek 'sek-insert s)
   (let* ([r (core-sek-root s)]
          [n (sek-root-length r)])
@@ -1820,7 +1848,7 @@
        (let-values ([(a b) (sek-root-split r i)])
          (make-core-sek (sek-root-concat (sek-root-push-back a x) b)))])))
 
-(define (core-sek-delete s i)
+(define (sek-delete s i)
   (sek-check-sek 'sek-delete s)
   (let* ([r (core-sek-root s)]
          [n (sek-root-length r)])
@@ -1833,28 +1861,31 @@
          (let-values ([(x b*) (sek-root-pop-front b)])
            (sek-wrap (sek-root-concat a b*))))])))
 
-(define (core-list->sek lst)
+(define (list->sek lst)
   (unless (list? lst) (raise-argument-error 'list->sek "list?" lst))
   (sek-wrap (sek-list->root lst)))
 
 ;; v must be a plain (non-impersonated) vector; the adapter copies otherwise
-(define (core-vector->sek v)
+(define (vector->sek v)
+  (unless (#%vector? v) (raise-argument-error 'vector->sek "vector?" v))
   (sek-wrap (sek-vector->root v 0 (#%vector-length v))))
 
-(define (core-sek->vector s)
+(define (sek->vector s)
   (sek-check-sek 'sek->vector s)
   (sek-root->vector (core-sek-root s)))
 
-(define (core-sek->list s)
+(define (sek->list s)
   (sek-check-sek 'sek->list s)
   (sek-root->list (core-sek-root s)))
 
-(define (core-sek-for-each s proc)
+(define (sek-for-each s proc)
   (sek-check-sek 'sek-for-each s)
+  (sek-check-proc 'sek-for-each proc)
   (sek-cursor-for-each (sek-root-cursor (core-sek-root s)) proc))
 
-(define (core-sek-fold s proc init)
+(define (sek-fold s proc init)
   (sek-check-sek 'sek-fold s)
+  (sek-check-proc 'sek-fold proc)
   (sek-cursor-fold (sek-root-cursor (core-sek-root s)) proc init))
 
 ;; cursors: start gives a cursor; next gives (values data start end cursor') or #f
@@ -1862,34 +1893,40 @@
   (sek-check-sek 'in-sek s)
   (sek-root-cursor (core-sek-root s)))
 
-(define (core-sek-cursor-next cur) (sek-cursor-next cur))
+;; a cursor is a list of frame vectors from core-sek-cursor-start; the
+;; frames themselves are trusted, only the outer shape is checked
+(define (core-sek-cursor-next cur)
+  (unless (or (null? cur) (and (pair? cur) (#%vector? (car cur))))
+    (raise-argument-error 'sek-cursor-next "sek-cursor?" cur))
+  (sek-cursor-next cur))
 
-(define (core-sek-check s who)
+(define (sek-check s who)
+  (sek-check-sek who s)
   (sek-root-check (core-sek-root s) who #f))
 
 ;; --- mutable ---
 
-(define (core-mutable-sek-length e)
+(define (mutable-sek-length e)
   (sek-check-esek 'mutable-sek-length e)
   (sek-esek-length e))
 
-(define (core-mutable-sek-empty? e)
+(define (mutable-sek-empty? e)
   (sek-check-esek 'mutable-sek-empty? e)
   (sek-esek-empty? e))
 
-(define (core-mutable-sek-ref e i)
+(define (mutable-sek-ref e i)
   (sek-check-esek 'mutable-sek-ref e)
   (unless (and (fixnum? i) (fx>= i 0))
-    (raise-argument-error 'mutable-sek-ref "exact-nonnegative-integer?" i))
+    (sek-esek-range-fail 'mutable-sek-ref e i))
   (let ([wf (core-mutable-sek-fsize e)])
     (if (fx< i wf)
         (sek-raw-ref (core-mutable-sek-fdata e) (core-mutable-sek-fhead e) i)
         (sek-esek-ref 'mutable-sek-ref e i))))
 
-(define (core-mutable-sek-set! e i x)
+(define (mutable-sek-set! e i x)
   (sek-check-esek 'mutable-sek-set! e)
   (unless (and (fixnum? i) (fx>= i 0))
-    (raise-argument-error 'mutable-sek-set! "exact-nonnegative-integer?" i))
+    (sek-esek-range-fail 'mutable-sek-set! e i))
   (sek-esek-set! 'mutable-sek-set! e i x))
 
 (define (sek-check-enonempty-fail who e) (raise-arguments-error who "mutable-sek is empty" "mutable-sek" e))
@@ -1897,102 +1934,149 @@
   (syntax-rules ()
     [(_ who e) (let ([e* e]) (when (sek-esek-empty? e*) (sek-check-enonempty-fail who e*)))]))
 
-(define (core-mutable-sek-first e)
+(define (mutable-sek-first e)
   (sek-check-esek 'mutable-sek-first e)
   (sek-check-enonempty 'mutable-sek-first e)
   (sek-esek-first e))
 
-(define (core-mutable-sek-last e)
+(define (mutable-sek-last e)
   (sek-check-esek 'mutable-sek-last e)
   (sek-check-enonempty 'mutable-sek-last e)
   (sek-esek-last e))
 
-(define (core-mutable-sek-push-front! e x)
+(define (mutable-sek-push-front! e x)
   (sek-check-esek 'mutable-sek-push-front! e)
   (sek-esek-push-front! e x))
 
-(define (core-mutable-sek-push-back! e x)
+(define (mutable-sek-push-back! e x)
   (sek-check-esek 'mutable-sek-push-back! e)
   (sek-esek-push-back! e x))
 
-(define (core-mutable-sek-pop-front! e)
+(define (mutable-sek-pop-front! e)
   (sek-check-esek 'mutable-sek-pop-front! e)
   (sek-check-enonempty 'mutable-sek-pop-front! e)
   (sek-esek-pop-front! e))
 
-(define (core-mutable-sek-pop-back! e)
+(define (mutable-sek-pop-back! e)
   (sek-check-esek 'mutable-sek-pop-back! e)
   (sek-check-enonempty 'mutable-sek-pop-back! e)
   (sek-esek-pop-back! e))
 
-(define (core-mutable-sek-append! dst src)
+(define (mutable-sek-append! dst src)
   (sek-check-esek 'mutable-sek-append! dst)
   (sek-check-esek 'mutable-sek-append! src)
   (sek-esek-append! dst src))
 
-(define (core-mutable-sek-split! e i)
+(define (mutable-sek-split! e i)
   (sek-check-esek 'mutable-sek-split! e)
   (let ([n (sek-esek-length e)])
     (unless (and (fixnum? i) (fx>= i 0) (fx<= i n))
       (if (exact-nonnegative-integer? i)
-          (raise-arguments-error 'mutable-sek-split! "index is out of range"
-                                 "index" i
-                                 "valid range" (string-append "[0, " (number->string n) "]")
-                                 "mutable-sek" e)
+          (raise-range-error 'mutable-sek-split! "mutable-sek" "" i e 0 n)
           (raise-argument-error 'mutable-sek-split! "exact-nonnegative-integer?" i)))
     (sek-esek-split! e i)))
 
-(define (core-mutable-sek-clear! e)
+(define (mutable-sek-clear! e)
   (sek-check-esek 'mutable-sek-clear! e)
   (sek-esek-clear! e))
 
-(define (core-mutable-sek-snapshot e)
+(define (mutable-sek-snapshot e)
   (sek-check-esek 'mutable-sek-snapshot e)
   (sek-wrap (sek-esek-snapshot e)))
 
-(define (core-sek->mutable-sek s)
+(define (sek->mutable-sek s)
   (sek-check-sek 'sek->mutable-sek s)
   (sek-root->esek (core-sek-root s)))
 
-(define (core-mutable-sek-copy e)
+(define (mutable-sek-copy e)
   (sek-check-esek 'mutable-sek-copy e)
   (sek-root->esek (sek-esek-snapshot e)))
 
-(define (core-mutable-sek-for-each e proc)
+(define (mutable-sek-for-each e proc)
   (sek-check-esek 'mutable-sek-for-each e)
+  (sek-check-proc 'mutable-sek-for-each proc)
   (sek-cursor-for-each (sek-esek-cursor e) proc))
 
-(define (core-mutable-sek-fold e proc init)
+(define (mutable-sek-fold e proc init)
   (sek-check-esek 'mutable-sek-fold e)
+  (sek-check-proc 'mutable-sek-fold proc)
   (sek-cursor-fold (sek-esek-cursor e) proc init))
 
 (define (core-mutable-sek-cursor-start e)
   (sek-check-esek 'in-mutable-sek e)
   (sek-esek-cursor e))
 
-(define (core-mutable-sek->vector e)
+(define (mutable-sek->vector e)
   (sek-check-esek 'mutable-sek->vector e)
   (let ([v (#%make-vector (sek-esek-length e) #f)])
     (sek-cursor-fold (sek-esek-cursor e) (lambda (x i) (#%vector-set! v i x) (fx+ i 1)) 0)
     v))
 
-(define (core-mutable-sek->list e)
+(define (mutable-sek->list e)
   (sek-check-esek 'mutable-sek->list e)
   (reverse (sek-cursor-fold (sek-esek-cursor e) cons '())))
 
-(define (core-mutable-sek-check e who)
+(define (mutable-sek-check e who)
+  (sek-check-esek who e)
   (sek-esek-check e who))
 
 ;; struct properties for printing, equality, sequences, serialization are
 ;; supplied by racket/sek and installed on the two public record types
 (define (core-sek-install-struct-property! prop value)
-  (let ([rtd (record-type-descriptor core-sek)])
+  (let ([rtd (record-type-descriptor sek)])
     (unless (struct-property-ref prop rtd #f)
       (struct-property-set! prop rtd value)))
   (void))
 
 (define (core-mutable-sek-install-struct-property! prop value)
-  (let ([rtd (record-type-descriptor core-mutable-sek)])
+  (let ([rtd (record-type-descriptor mutable-sek)])
     (unless (struct-property-ref prop rtd #f)
       (struct-property-set! prop rtd value)))
   (void))
+
+;; the kernel exports the core- names; the procedures are defined under
+;; their public names so that object-name and arity errors show those
+(define core-sek-length sek-length)
+(define core-sek-empty? sek-empty?)
+(define core-sek-ref sek-ref)
+(define core-sek-set sek-set)
+(define core-sek-first sek-first)
+(define core-sek-last sek-last)
+(define core-sek-rest sek-rest)
+(define core-sek-push-front sek-push-front)
+(define core-sek-push-back sek-push-back)
+(define core-sek-pop-front sek-pop-front)
+(define core-sek-pop-back sek-pop-back)
+(define core-sek-append2 sek-append)
+(define core-sek-split sek-split)
+(define core-sek-sublist sek-sublist)
+(define core-sek-insert sek-insert)
+(define core-sek-delete sek-delete)
+(define core-list->sek list->sek)
+(define core-vector->sek vector->sek)
+(define core-sek->vector sek->vector)
+(define core-sek->list sek->list)
+(define core-sek-for-each sek-for-each)
+(define core-sek-fold sek-fold)
+(define core-sek-check sek-check)
+(define core-mutable-sek-length mutable-sek-length)
+(define core-mutable-sek-empty? mutable-sek-empty?)
+(define core-mutable-sek-ref mutable-sek-ref)
+(define core-mutable-sek-set! mutable-sek-set!)
+(define core-mutable-sek-first mutable-sek-first)
+(define core-mutable-sek-last mutable-sek-last)
+(define core-mutable-sek-push-front! mutable-sek-push-front!)
+(define core-mutable-sek-push-back! mutable-sek-push-back!)
+(define core-mutable-sek-pop-front! mutable-sek-pop-front!)
+(define core-mutable-sek-pop-back! mutable-sek-pop-back!)
+(define core-mutable-sek-append! mutable-sek-append!)
+(define core-mutable-sek-split! mutable-sek-split!)
+(define core-mutable-sek-clear! mutable-sek-clear!)
+(define core-mutable-sek-snapshot mutable-sek-snapshot)
+(define core-sek->mutable-sek sek->mutable-sek)
+(define core-mutable-sek-copy mutable-sek-copy)
+(define core-mutable-sek-for-each mutable-sek-for-each)
+(define core-mutable-sek-fold mutable-sek-fold)
+(define core-mutable-sek->vector mutable-sek->vector)
+(define core-mutable-sek->list mutable-sek->list)
+(define core-mutable-sek-check mutable-sek-check)
