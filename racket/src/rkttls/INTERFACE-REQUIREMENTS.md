@@ -428,6 +428,29 @@ int     rkttls_quic_next_event(rkttls *t, rkttls_quic_event *ev);           /* d
 1. QUIC 模式下 ClientHello 的 legacy_session_id 为空、不发 CCS、带 0x39 扩展。用抓包或单元测试检查编码。
 2. 与支持 QUIC 的 TLS 实现做握手层互操作：rkttls QUIC 客户端加一个最小 QUIC 传输层，对接 quic-go 或 ngtcp2。传输层属于 HTTP/3 项目，不属于 rkttls。
 
+**状态（2026-11-13）**：已实现，客户端与服务端都有，分支 `feat/rkttls-quic`。接口同草案，补充如下：
+- 级别编号与 QUIC、BoringSSL、OpenSSL 一致：`RKTTLS_LEVEL_INITIAL` 0、`RKTTLS_LEVEL_HANDSHAKE` 2、`RKTTLS_LEVEL_APPLICATION` 3（1 是 0-RTT，不用）。
+- `rkttls_quic_input` 把数据接到握手缓冲后直接推进状态机，返回 OK 或 ERROR；`rkttls_quic_next_event` 返回 1（填好事件）或 0（队列空），事件数据在下一次调用或 `rkttls_free` 之前有效。同一级别相邻的 WRITE_DATA 合并成一个事件。
+- 服务端在 `rkttls_quic_start` 处什么都不做；transport parameters 须在 ClientHello 到达前设好。`rkttls_new_quic` 要求上下文有 ALPN。
+
+实现：握手状态机不分叉。QUIC 模式下 `send_record` 把握手字节作为当前写级别的 WRITE_DATA 入队，告警和 change_cipher_spec 不发；原来安装记录层密钥的四处改为 `install_secret`，QUIC 模式下改为发 SET_READ_SECRET / SET_WRITE_SECRET 事件并切换级别；`rkttls_quic_input` 检查数据的级别等于当前读级别（RFC 9001 §4.1.3），否则 unexpected_message。需求逐条：
+1. 握手消息按级别进出，不经记录层。
+2. 每个级别的读写 secret 与套件经事件交出（Initial 级别由 QUIC 自己从连接 ID 派生，不经 TLS）。
+3. 0x39 扩展：客户端在 ClientHello、服务端在 EncryptedExtensions 发出，对端的经 PEER_TRANSPORT_PARAMS 事件交出；对端没发时 missing_extension（§8.2）。TLS over TCP 的连接收到 0x39 时 unsupported_extension（§8.2 对「支持该扩展的实现」的要求）。
+4. legacy_session_id 为空、不发 CCS；服务端收到非空 legacy_session_id 时 illegal_parameter（§8.4 要求 PROTOCOL_VIOLATION，本接口只能给出 TLS 告警，由调用方映射）。QUIC 模式不发 record_size_limit。
+5. 不发 TLS KeyUpdate；收到时 unexpected_message（§6）。
+6. 必须协商出 ALPN，否则 no_application_protocol，`alpn_lenient` 也不例外（§8.1）。
+7. 不发告警；出错后 `rkttls_alert_sent()` 即调用方应放进 CONNECTION_CLOSE（0x0100 + 告警）的值。
+8. 不做 0-RTT；NewSessionTicket 在 Application 级别收发，用于 1-RTT 恢复。QUIC 与 TLS over TCP 的票据互不使用：客户端缓存按传输区分，服务端把传输计入票据里的 SNI 摘要。
+记录层接口（`rkttls_handshake/read/write/shutdown/input/output`）对 QUIC 连接返回 ERROR，错误码 RKTTLS_E_STATE，连接仍可用。
+
+验收（macOS arm64，ASan/UBSan 构建）：
+- `make quictest`（test/quic.c）13 项：两端各级别的读写 secret 两两相等、transport parameters 双向、ClientHello 编码（session id 为空、带 0x39、无 record_size_limit）、整段输入与逐字节输入、QUIC 会话恢复、QUIC 与 TCP 票据不互用，以及上面各条失败路径与 API 误用。用两处故意的改错（客户端握手级别读写 secret 对调；照发 32 字节 session id）各让 3 项与 6 项失败，确认测试能检出。
+- `make quicinterop`（test/quic-openssl.c）对 OpenSSL 3.6.3 的第三方 QUIC TLS 接口（`SSL_set_quic_tls_cbs`）9 项全过：rkttls 客户端对 OpenSSL 服务端的三个套件、OpenSSL 只接受 X25519MLKEM768 时的 HelloRetryRequest、用 OpenSSL 的票据恢复；OpenSSL 客户端对 rkttls 服务端的证书校验、用 rkttls 的票据恢复、只带 P-384 key share 时 rkttls 发 HelloRetryRequest。每项比较双方各级别的 secret 与 transport parameters。OpenSSL 低于 3.5 时程序报告跳过。
+- `make faulttest` 加入两次 QUIC 握手（完整与恢复）：165 次分配失败、42 次随机数失败全部如实报告。它查出一处缺陷：处理 Certificate 时保存叶证书的分配失败没有立即检查，同一次调用里接着处理 CertificateVerify，报成 internal_error（"leaf reparse"）而不是内存不足。QUIC 一次输入整组握手消息时触发；TLS 下对端把多条握手消息放进同一条记录时同样会触发（推断）。现在 client_step、server_step、process_post_hs 在处理每条消息前检查分配失败。
+
+未做：Racket 侧的 QUIC 绑定（HTTP/3 的 QUIC 传输层需要时再加）；0-RTT；作为 QUIC 客户端连真实服务器需要 QUIC 传输层，属于 HTTP/3 项目。
+
 ### R11 rktcrypto 补充 QUIC header protection 原语（P2，新增）
 
 **现状**：

@@ -85,6 +85,19 @@ $(B)/engine: test/engine.c $(NEG)/librkttls.a $(RKTC_LIB)
 	$(CC) $(CFLAGS) $(NEGFLAGS) $< $(NEG)/librkttls.a $(RKTC_LIB) -o $@
 engtest: $(B)/engine
 	./$(B)/engine $(CERTS)/server.crt $(CERTS)/server.key $(CERTS)/ca.crt
+
+# QUIC mode (R10) between two endpoints over in-memory CRYPTO streams, with ASan/UBSan; see test/quic.c
+$(B)/quic: test/quic.c $(NEG)/librkttls.a $(RKTC_LIB)
+	$(CC) $(CFLAGS) $(NEGFLAGS) $< $(NEG)/librkttls.a $(RKTC_LIB) -o $@
+quictest: $(B)/quic
+	./$(B)/quic $(CERTS)/server.crt $(CERTS)/server.key $(CERTS)/ca.crt
+# QUIC mode against OpenSSL's TLS for third-party QUIC stacks (SSL_set_quic_tls_cbs, OpenSSL >= 3.5;
+# with an older OpenSSL the program reports a skip); OSSL_PREFIX is the OpenSSL install with include/ and lib/
+OSSL_PREFIX ?= $(patsubst %/bin/openssl,%,$(OPENSSL))
+$(B)/quic-openssl: test/quic-openssl.c $(NEG)/librkttls.a $(RKTC_LIB)
+	$(CC) $(CFLAGS) $(NEGFLAGS) -I$(OSSL_PREFIX)/include $< $(NEG)/librkttls.a $(RKTC_LIB) -L$(OSSL_PREFIX)/lib -lssl -lcrypto -o $@
+quicinterop: $(B)/quic-openssl
+	DYLD_LIBRARY_PATH=$(OSSL_PREFIX)/lib LD_LIBRARY_PATH=$(OSSL_PREFIX)/lib ./$(B)/quic-openssl $(CERTS)/server.crt $(CERTS)/server.key $(CERTS)/ca.crt
 # shared library for loading into a running Racket: rktcrypto_* resolve against the racket
 # executable, which exports them (collects/openssl/private/rktcrypto-ffi.rkt)
 $(B)/librkttls.dylib: $(OBJS)
@@ -138,4 +151,4 @@ interop: all
 	./test/interop.sh
 clean:
 	rm -rf $(B)
-.PHONY: all test interop faulttest negtest tsantest sigpipetest engtest rectest porttest asmcheck inc inccheck racketsmoke racketports racketports-net clean
+.PHONY: all test interop faulttest negtest tsantest sigpipetest engtest quictest quicinterop rectest porttest asmcheck inc inccheck racketsmoke racketports racketports-net clean

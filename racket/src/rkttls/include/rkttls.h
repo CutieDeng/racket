@@ -94,6 +94,37 @@ void    rkttls_input_eof(rkttls *t);                          // the transport r
 size_t  rkttls_output_pending(const rkttls *t);               // ciphertext bytes waiting
 long    rkttls_output(rkttls *t, void *buf, size_t n);        // bytes copied out (0 when nothing waits)
 
+// ---- QUIC mode (RFC 9001; INTERFACE-REQUIREMENTS R10). TLS 1.3 without the record layer: handshake
+// bytes go in and out per encryption level (QUIC CRYPTO frames), and the traffic secrets are handed
+// to the caller, which protects QUIC packets itself (rktcrypto_quic_hp_mask, rktcrypto_aead_*).
+// Interface: an event queue (as Go crypto/tls QUICConn), so no call blocks or calls back.
+//  - The context must have ALPN; the handshake fails with no_application_protocol unless one is
+//    agreed (RFC 9001 8.1), also with rkttls_ctx_set_alpn_lenient.
+//  - Both sides must set transport parameters before the handshake (client: before
+//    rkttls_quic_start; server: before the ClientHello arrives). The peer's arrive as an event;
+//    a peer that sends none fails the handshake with missing_extension (8.2). Their content is
+//    the caller's business.
+//  - No middlebox compatibility: legacy_session_id is empty, no change_cipher_spec (8.4); no
+//    record_size_limit; no 0-RTT. A TLS KeyUpdate message is an error (6): QUIC updates keys itself.
+//  - No alerts are sent. After RKTTLS_ERROR, rkttls_alert_sent() is the alert to report as a QUIC
+//    CONNECTION_CLOSE with error code 0x0100 + alert (4.8); rkttls_error_code/string as usual.
+//  - Session tickets (NewSessionTicket at the application level) resume later QUIC connections of
+//    the same context; tickets from QUIC and from TLS over TCP are not used for each other.
+//  - rkttls_handshake/read/write/shutdown/input/output fail with RKTTLS_E_STATE on a QUIC connection.
+enum { RKTTLS_LEVEL_INITIAL = 0, RKTTLS_LEVEL_HANDSHAKE = 2, RKTTLS_LEVEL_APPLICATION = 3 };   // QUIC encryption levels; 1 (0-RTT) unused
+enum { RKTTLS_QEV_NONE = 0,
+       RKTTLS_QEV_SET_READ_SECRET,       // level, suite, data = secret (32 or 48 bytes): decrypt packets of that level from now on
+       RKTTLS_QEV_SET_WRITE_SECRET,      // level, suite, data = secret: encrypt packets of that level from now on
+       RKTTLS_QEV_WRITE_DATA,            // level, data = handshake bytes to send in CRYPTO frames of that level
+       RKTTLS_QEV_PEER_TRANSPORT_PARAMS, // data = the peer's quic_transport_parameters extension body
+       RKTTLS_QEV_HANDSHAKE_DONE };      // the handshake completed (client: after its Finished; server: after the client's)
+typedef struct { int kind, level, suite; const uint8_t *data; size_t len; } rkttls_quic_event;   // suite: 0x1301..0x1303
+rkttls *rkttls_new_quic(rkttls_ctx *ctx, const char *server_name);              // NULL if out of memory or the context has no ALPN
+int     rkttls_quic_set_transport_params(rkttls *t, const uint8_t *p, size_t n); // OK | ERROR (n > 4096, already sent, out of memory)
+int     rkttls_quic_start(rkttls *t);                                            // client: queue the ClientHello; server: no-op. OK | ERROR
+int     rkttls_quic_input(rkttls *t, int level, const uint8_t *data, size_t n);  // CRYPTO frame data of `level`, in order; runs the handshake. OK | ERROR
+int     rkttls_quic_next_event(rkttls *t, rkttls_quic_event *ev);                // 1 = *ev filled, 0 = queue empty; ev->data valid until the next call or rkttls_free
+
 // ---- errors (INTERFACE-REQUIREMENTS R5): what failed, after a call returned RKTTLS_ERROR. Per connection;
 // the first cause is kept (a following internal_error alert does not replace "out of memory").
 enum {

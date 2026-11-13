@@ -6,7 +6,8 @@
 // For each kind K in {alloc, random} and n = 1, 2, ...: the n-th call of kind K fails and one
 // scenario runs: server and client contexts from PEM files (ALPN "h1"); a full handshake over a
 // socketpair, 64 KiB echoed, close_notify; a second connection resuming from the cached ticket;
-// a third connection whose client sends the X25519MLKEM768 share in its first ClientHello.
+// a third connection whose client sends the X25519MLKEM768 share in its first ClientHello; then two
+// QUIC-mode handshakes (R10) through the event queues in memory, the second resuming from the first.
 // Verdict per run:
 //   nothing injected, scenario ok          -> n is past the last call of kind K: K is done
 //   injected, an API reported it           -> ok (NULL object, ctx error, RKTTLS_ERROR + message)
@@ -128,6 +129,37 @@ static int connection(rkttls_ctx *sc, rkttls_ctx *cc, int kind) {
     return r;
 }
 
+// QUIC mode (R10): each WRITE_DATA event goes straight to the other endpoint at its level
+static int quic_connection(rkttls_ctx *sc, rkttls_ctx *cc, int kind) {
+    static const uint8_t tp[] = { 0x01, 0x02, 0x40, 0x64 };
+    rkttls *s = rkttls_new_quic(sc, NULL), *c = rkttls_new_quic(cc, "localhost"); int r = V_OK;
+    if (!s || !c) r = note("rkttls_new_quic", "returned NULL");
+    else if (rkttls_quic_set_transport_params(c, tp, sizeof tp) != RKTTLS_OK) r = cnote("QUIC client transport parameters", c, c, s);
+    else if (rkttls_quic_set_transport_params(s, tp, sizeof tp) != RKTTLS_OK) r = cnote("QUIC server transport parameters", s, c, s);
+    else if (rkttls_quic_start(c) != RKTTLS_OK) r = cnote("QUIC client start", c, c, s);
+    else {
+        int done[2] = { 0, 0 };
+        for (int round = 0; r == V_OK && round < 64; round++) {
+            int moved = 0; rkttls_quic_event ev;
+            for (int side = 0; side < 2 && r == V_OK; side++) {   // 0: client -> server, 1: server -> client
+                rkttls *from = side ? s : c, *to = side ? c : s;
+                while (r == V_OK && rkttls_quic_next_event(from, &ev)) {
+                    if (ev.kind == RKTTLS_QEV_HANDSHAKE_DONE) { done[side] = 1; moved = 1; }
+                    else if (ev.kind == RKTTLS_QEV_WRITE_DATA) {
+                        moved = 1;
+                        if (rkttls_quic_input(to, ev.level, ev.data, ev.len) != RKTTLS_OK) r = cnote(side ? "QUIC client handshake" : "QUIC server handshake", to, c, s);
+                    }
+                }
+            }
+            if (!moved) break;
+        }
+        if (r == V_OK && !(done[0] && done[1])) r = fail(V_STALLED, "QUIC handshake made no progress");
+        else if (r == V_OK && kind == RESUME && !rkttls_resumed(c)) r = fail(V_CORRUPT, "second QUIC connection did not resume");
+    }
+    rkttls_free(c); rkttls_free(s);
+    return r;
+}
+
 static char ca_pem[65536]; static size_t ca_pem_len;   // read once by main, outside the hooks
 static int scenario(const char *crt, const char *key, const char *ca) {
     rkttls_ctx *sc = rkttls_ctx_new_server(crt, key, "h1");
@@ -141,7 +173,9 @@ static int scenario(const char *crt, const char *key, const char *ca) {
     else if (cq_added != 1) r = note("client trust from memory", "add_trust_pem did not add the anchor");
     else {
         rkttls_ctx_set_pq_eager(cq, 1);
-        if ((r = connection(sc, cc, PLAIN)) == V_OK && (r = connection(sc, cc, RESUME)) == V_OK) r = connection(sc, cq, HYBRID);
+        if ((r = connection(sc, cc, PLAIN)) == V_OK && (r = connection(sc, cc, RESUME)) == V_OK && (r = connection(sc, cq, HYBRID)) == V_OK
+            && (r = quic_connection(sc, cc, PLAIN)) == V_OK)
+            r = quic_connection(sc, cc, RESUME);
     }
     rkttls_ctx_free(sc); rkttls_ctx_free(cc); rkttls_ctx_free(cq);
     return r;
@@ -161,7 +195,7 @@ int main(int argc, char **argv) {
     fi_kind = K_NONE;
     int r0 = scenario(argv[1], argv[2], argv[3]);
     if (r0 != V_OK) { printf("baseline (no injection) failed: %s: %s\n", rname[r0], last_err); return 1; }
-    printf("baseline: 3 connections ok (full, resumed, X25519MLKEM768)\n");
+    printf("baseline: 5 connections ok (full, resumed, X25519MLKEM768; QUIC full, QUIC resumed)\n");
     int bad = 0;
     static const struct { int kind; const char *name; } kinds[] = { { K_ALLOC, "allocation" }, { K_RANDOM, "randomness" } };
     for (int ki = 0; ki < 2; ki++) {
