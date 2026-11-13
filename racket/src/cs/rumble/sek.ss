@@ -40,12 +40,16 @@
 
 ;; maxw-shift[d] = log2 of the largest weight of one item in a depth-d chunk
 (define sek-maxw-shift
-  (let ([v (make-vector 64 0)])
+  (let ([v (#%make-vector 64 0)])
     (let loop ([d 1] [sh sek-leaf-shift])
       (when (fx< d 64)
-        (vector-set! v d sh)
+        (#%vector-set! v d sh)
         (loop (fx+ d 1) (fx+ sh sek-node-shift))))
     v))
+
+;; Vector operations are the #% Chez primitives: inside rumble the plain
+;; names are Racket's impersonator-aware wrappers, and every chunk access
+;; would pay for that check (pvector.ss does the same).
 
 ;; ---------------------------------------------------------------------
 ;; records
@@ -128,10 +132,10 @@
 (define (sek-chunk-ref c i)
   (let* ([d (sek-chunk-data c)]
          [j (fx+ (sek-chunk-vhead c) i)]
-         [cap (vector-length d)])
-    (vector-ref d (if (fx>= j cap) (fx- j cap) j))))
+         [cap (#%vector-length d)])
+    (#%vector-ref d (if (fx>= j cap) (fx- j cap) j))))
 
-(define (sek-chunk-first c) (vector-ref (sek-chunk-data c) (sek-chunk-vhead c)))
+(define (sek-chunk-first c) (#%vector-ref (sek-chunk-data c) (sek-chunk-vhead c)))
 (define (sek-chunk-last c) (sek-chunk-ref c (fx- (sek-chunk-vsize c) 1)))
 
 ;; copy n slots of the circular region (data, h) into dest at `at`
@@ -153,50 +157,50 @@
         [data (sek-chunk-data c)]
         [cap (sek-depth-cap d)])
     (cond
-      [(fx= (vector-length data) cap)
+      [(fx= (#%vector-length data) cap)
        (let ([data* (vector-copy data)])
          (make-sek-chunk (make-sek-support data* (sek-pack h n)) data* h n (sek-own id)
                          (sek-chunk-weight c)))]
       [else
-       (let ([data* (make-vector cap #f)])
-         (sek-copy-view! data h n (vector-length data) data* 0)
+       (let ([data* (#%make-vector cap #f)])
+         (sek-copy-view! data h n (#%vector-length data) data* 0)
          (make-sek-chunk (make-sek-support data* (sek-pack 0 n)) data* 0 n (sek-own id)
                          (sek-chunk-weight c)))])))
 
 (define (sek-chunk-singleton id x w d)
-  (let ([data (make-vector (sek-depth-cap d) #f)])
-    (vector-set! data 0 x)
+  (let ([data (#%make-vector (sek-depth-cap d) #f)])
+    (#%vector-set! data 0 x)
     (make-sek-chunk (make-sek-support data (sek-pack 0 1)) data 0 1 (sek-own id) w)))
 
 ;; fresh chunk from items[s, e) (items of depth d)
 (define (sek-chunk-of-items id items s e d)
   (let* ([n (fx- e s)]
-         [data (make-vector (sek-depth-cap d) #f)])
+         [data (#%make-vector (sek-depth-cap d) #f)])
     (vector-copy! data 0 items s e)
     (let ([w (if (fx= d 0)
                  n
                  (let loop ([i s] [w 0])
-                   (if (fx< i e) (loop (fx+ i 1) (fx+ w (sek-chunk-weight (vector-ref items i)))) w)))])
+                   (if (fx< i e) (loop (fx+ i 1) (fx+ w (sek-chunk-weight (#%vector-ref items i)))) w)))])
       (make-sek-chunk (make-sek-support data (sek-pack 0 n)) data 0 n (sek-own id) w))))
 
 (define (sek-chunk-of-list id items w d)
-  (let ([data (make-vector (sek-depth-cap d) #f)])
+  (let ([data (#%make-vector (sek-depth-cap d) #f)])
     (let loop ([items items] [i 0])
       (cond
         [(null? items)
          (make-sek-chunk (make-sek-support data (sek-pack 0 i)) data 0 i (sek-own id) w)]
-        [else (vector-set! data i (car items)) (loop (cdr items) (fx+ i 1))]))))
+        [else (#%vector-set! data i (car items)) (loop (cdr items) (fx+ i 1))]))))
 
 ;; --- push ---
 
 (define (sek-owned-push-back! c x w)
   (let* ([s (sek-chunk-support c)]
          [data (sek-chunk-data c)]
-         [cap (vector-length data)]
+         [cap (#%vector-length data)]
          [h (sek-chunk-vhead c)]
          [n (sek-chunk-vsize c)]
          [j (fx+ h n)])
-    (vector-set! data (if (fx>= j cap) (fx- j cap) j) x)
+    (#%vector-set! data (if (fx>= j cap) (fx- j cap) j) x)
     (sek-support-range-set! s (sek-pack h (fx+ n 1)))
     (sek-chunk-vsize-set! c (fx+ n 1))
     (sek-chunk-weight-set! c (fx+ (sek-chunk-weight c) w))
@@ -205,11 +209,11 @@
 (define (sek-owned-push-front! c x w)
   (let* ([s (sek-chunk-support c)]
          [data (sek-chunk-data c)]
-         [cap (vector-length data)]
+         [cap (#%vector-length data)]
          [h0 (fx- (sek-chunk-vhead c) 1)]
          [h (if (fx< h0 0) (fx+ h0 cap) h0)]
          [n (sek-chunk-vsize c)])
-    (vector-set! data h x)
+    (#%vector-set! data h x)
     (sek-support-range-set! s (sek-pack h (fx+ n 1)))
     (sek-chunk-vhead-set! c h)
     (sek-chunk-vsize-set! c (fx+ n 1))
@@ -220,7 +224,7 @@
 (define (sek-persistent-push-back id c x w d)
   (let* ([s (sek-chunk-support c)]
          [data (sek-chunk-data c)]
-         [cap (vector-length data)]
+         [cap (#%vector-length data)]
          [h (sek-chunk-vhead c)]
          [n (sek-chunk-vsize c)]
          [back (sek-wrap+ (fx+ h n) cap)])
@@ -232,7 +236,7 @@
           [(and (fx< rn cap) (fx= back (sek-wrap+ (fx+ rh rn) cap)))
            (cond
              [(#3%$record-cas! s 1 r (sek-pack rh (fx+ rn 1)))
-              (vector-set! data back x)
+              (#%vector-set! data back x)
               (make-sek-chunk s data h (fx+ n 1) sek-none (fx+ (sek-chunk-weight c) w))]
              [else (retry)])]
           [else (sek-owned-push-back! (sek-fresh-from c d id) x w)])))))
@@ -240,7 +244,7 @@
 (define (sek-persistent-push-front id c x w d)
   (let* ([s (sek-chunk-support c)]
          [data (sek-chunk-data c)]
-         [cap (vector-length data)]
+         [cap (#%vector-length data)]
          [h (sek-chunk-vhead c)]
          [n (sek-chunk-vsize c)])
     (let retry ()
@@ -252,7 +256,7 @@
            (let ([h* (sek-wrap- (fx- rh 1) cap)])
              (cond
                [(#3%$record-cas! s 1 r (sek-pack h* (fx+ rn 1)))
-                (vector-set! data h* x)
+                (#%vector-set! data h* x)
                 (make-sek-chunk s data h* (fx+ n 1) sek-none (fx+ (sek-chunk-weight c) w))]
                [else (retry)]))]
           [else (sek-owned-push-front! (sek-fresh-from c d id) x w)])))))
@@ -273,11 +277,11 @@
   (let* ([data (sek-chunk-data c)]
          [h (sek-chunk-vhead c)]
          [n (sek-chunk-vsize c)]
-         [x (vector-ref data h)])
+         [x (#%vector-ref data h)])
     (cond
       [(eq? (sek-chunk-owner c) id)
-       (vector-set! data h #f)
-       (let ([h* (sek-wrap+ (fx+ h 1) (vector-length data))])
+       (#%vector-set! data h #f)
+       (let ([h* (sek-wrap+ (fx+ h 1) (#%vector-length data))])
          (sek-support-range-set! (sek-chunk-support c) (sek-pack h* (fx- n 1)))
          (sek-chunk-vhead-set! c h*)
          (sek-chunk-vsize-set! c (fx- n 1))
@@ -294,10 +298,10 @@
          [h (sek-chunk-vhead c)]
          [n (sek-chunk-vsize c)]
          [i (sek-wrap+ (fx+ h (fx- n 1)) (sek-depth-cap d))]
-         [x (vector-ref data i)])
+         [x (#%vector-ref data i)])
     (cond
       [(eq? (sek-chunk-owner c) id)
-       (vector-set! data i #f)
+       (#%vector-set! data i #f)
        (sek-support-range-set! (sek-chunk-support c) (sek-pack h (fx- n 1)))
        (sek-chunk-vsize-set! c (fx- n 1))
        (sek-chunk-weight-set! c (fx- (sek-chunk-weight c) (sek-item-weight x d)))
@@ -316,8 +320,8 @@
       [(eq? (sek-chunk-owner c) id)
        (let* ([data (sek-chunk-data c)]
               [j (fx+ (sek-chunk-vhead c) i)]
-              [cap (vector-length data)])
-         (vector-set! data (if (fx>= j cap) (fx- j cap) j) x))
+              [cap (#%vector-length data)])
+         (#%vector-set! data (if (fx>= j cap) (fx- j cap) j) x))
        (sek-chunk-weight-set! c (fx+ (sek-chunk-weight c) dw))
        c]
       ;; writing back the same value: nothing to copy (reference's set_shared)
@@ -326,7 +330,7 @@
        (let* ([data (sek-chunk-data c)]
               [n (sek-chunk-vsize c)]
               [h (sek-chunk-vhead c)]
-              [cap (vector-length data)])
+              [cap (#%vector-length data)])
          (cond
            [(fx= cap (sek-depth-cap d))
             (let* ([j (fx+ h i)]
@@ -337,8 +341,8 @@
             (let* ([c* (sek-fresh-from c d id)]
                    [d* (sek-chunk-data c*)]
                    [j (fx+ (sek-chunk-vhead c*) i)]
-                   [cap* (vector-length d*)])
-              (vector-set! d* (if (fx>= j cap*) (fx- j cap*) j) x)
+                   [cap* (#%vector-length d*)])
+              (#%vector-set! d* (if (fx>= j cap*) (fx- j cap*) j) x)
               (sek-chunk-weight-set! c* (fx+ (sek-chunk-weight c) dw))
               c*)]))])))
 
@@ -346,7 +350,7 @@
 
 (define (sek-chunk-locate c i d)
   (let ([n (sek-chunk-vsize c)]
-        [sh (vector-ref sek-maxw-shift d)])
+        [sh (#%vector-ref sek-maxw-shift d)])
     (cond
       [(fx= (sek-chunk-weight c) (fxsll n sh))
        (values (fxsrl i sh) (fxand i (fx- (fxsll 1 sh) 1)))]
@@ -363,7 +367,7 @@
     (cond
       [(fx= d 0) (sek-chunk-ref c i)]
       [else
-       (let ([sh (vector-ref sek-maxw-shift d)])
+       (let ([sh (#%vector-ref sek-maxw-shift d)])
          (cond
            [(fx= (sek-chunk-weight c) (fxsll (sek-chunk-vsize c) sh))
             (loop (sek-chunk-ref c (fxsrl i sh)) (fxand i (fx- (fxsll 1 sh) 1)) (fx- d 1))]
@@ -420,16 +424,16 @@
          [cap (sek-depth-cap d)]
          [adata (sek-chunk-data a)]
          [data (cond
-                 [(and (fx= (sek-chunk-vhead a) 0) (fx= (vector-length adata) cap))
+                 [(and (fx= (sek-chunk-vhead a) 0) (fx= (#%vector-length adata) cap))
                   (let ([v (vector-copy adata)])
                     (let loop ([q (fx+ na nb)])
-                      (when (fx< q cap) (vector-set! v q #f) (loop (fx+ q 1))))
+                      (when (fx< q cap) (#%vector-set! v q #f) (loop (fx+ q 1))))
                     v)]
                  [else
-                  (let ([v (make-vector cap #f)])
-                    (sek-copy-view! adata (sek-chunk-vhead a) na (vector-length adata) v 0)
+                  (let ([v (#%make-vector cap #f)])
+                    (sek-copy-view! adata (sek-chunk-vhead a) na (#%vector-length adata) v 0)
                     v)])])
-    (sek-copy-view! (sek-chunk-data b) (sek-chunk-vhead b) nb (vector-length (sek-chunk-data b)) data na)
+    (sek-copy-view! (sek-chunk-data b) (sek-chunk-vhead b) nb (#%vector-length (sek-chunk-data b)) data na)
     (make-sek-chunk (make-sek-support data (sek-pack 0 (fx+ na nb))) data 0 (fx+ na nb) (sek-own id)
                     (fx+ (sek-chunk-weight a) (sek-chunk-weight b)))))
 
@@ -461,7 +465,7 @@
 
 ;; 1 or 2 contiguous segments (vector 'seg data start end) of the view
 (define (sek-raw-segments data h n)
-  (let ([cap (vector-length data)])
+  (let ([cap (#%vector-length data)])
     (cond
       [(fx= n 0) '()]
       [(fx<= (fx+ h n) cap) (list (vector 'seg data h (fx+ h n)))]
@@ -613,6 +617,13 @@
             (sek-mk-level (sek-level-front t) m* b*))]
          [else t]))]))
 
+;; leaf chunks (d = 0) are indexed here without the call into
+;; sek-chunk-descend, which matters for short sequences
+(define-syntax sek-descend
+  (syntax-rules ()
+    [(_ c i d) (let ([c* c] [i* i] [d* d])
+                 (if (fx= d* 0) (sek-chunk-ref c* i*) (sek-chunk-descend c* i* d*)))]))
+
 (define (sek-tree-ref t i d)
   (let loop ([t t] [i i] [d d])
     (let* ([f (sek-level-front t)]
@@ -621,15 +632,15 @@
       (cond
         [(eq? m sek-the-empty)
          (if (fx< i wf)
-             (sek-chunk-descend f i d)
-             (sek-chunk-descend (sek-level-back t) (fx- i wf) d))]
-        [(fx< i wf) (sek-chunk-descend f i d)]
+             (sek-descend f i d)
+             (sek-descend (sek-level-back t) (fx- i wf) d))]
+        [(fx< i wf) (sek-descend f i d)]
         [else
          (let ([i* (fx- i wf)]
                [wm (sek-level-weight m)])
            (if (fx< i* wm)
                (loop m i* (fx+ d 1))
-               (sek-chunk-descend (sek-level-back t) (fx- i* wm) d)))]))))
+               (sek-descend (sek-level-back t) (fx- i* wm) d)))]))))
 
 (define (sek-tree-set id t i x d)
   (let* ([f (sek-level-front t)]
@@ -852,10 +863,10 @@
     [(null? todo) (values #f 0 0 '())]
     [else
      (let ([top (car todo)] [rest (cdr todo)])
-       (case (vector-ref top 0)
-         [(seg) (values (vector-ref top 1) (vector-ref top 2) (vector-ref top 3) rest)]
+       (case (#%vector-ref top 0)
+         [(seg) (values (#%vector-ref top 1) (#%vector-ref top 2) (#%vector-ref top 3) rest)]
          [(chunk)
-          (let ([c (vector-ref top 1)] [i (vector-ref top 2)] [d (vector-ref top 3)])
+          (let ([c (#%vector-ref top 1)] [i (#%vector-ref top 2)] [d (#%vector-ref top 3)])
             (cond
               [(fx= i (sek-chunk-length c)) (sek-cursor-next rest)]
               [else
@@ -863,7 +874,7 @@
                 (sek-push-chunk (sek-chunk-ref c i) (fx- d 1)
                                 (cons (vector 'chunk c (fx+ i 1) d) rest)))]))]
          [else
-          (let ([t (vector-ref top 1)] [d (vector-ref top 2)])
+          (let ([t (#%vector-ref top 1)] [d (#%vector-ref top 2)])
             (cond
               [(eq? t sek-the-empty) (sek-cursor-next rest)]
               [else
@@ -878,7 +889,7 @@
       (when v
         (let seg ([i s])
           (when (fx< i e)
-            (proc (vector-ref v i))
+            (proc (#%vector-ref v i))
             (seg (fx+ i 1))))
         (loop cur*)))))
 
@@ -887,7 +898,7 @@
     (let-values ([(v s e cur*) (sek-cursor-next cur)])
       (if v
           (loop cur* (let seg ([i s] [acc acc])
-                       (if (fx< i e) (seg (fx+ i 1) (proc (vector-ref v i) acc)) acc)))
+                       (if (fx< i e) (seg (fx+ i 1) (proc (#%vector-ref v i) acc)) acc)))
           acc))))
 
 ;; fold over the items of t (one level down from atoms), for the checker
@@ -903,7 +914,7 @@
 
 (define (sek-chunk-check c d who id)
   (let ([n (sek-chunk-vsize c)]
-        [cap (vector-length (sek-chunk-data c))])
+        [cap (#%vector-length (sek-chunk-data c))])
     (unless (or (eq? c sek-empty-chunk) (fx= cap (sek-depth-cap d)))
       (error who "chunk capacity differs from the depth capacity"))
     (unless (fx<= n cap) (error who "view larger than capacity"))
@@ -956,38 +967,38 @@
 (define (sek-root-length r)
   (cond
     [(eq? r sek-the-empty) 0]
-    [(vector? r) (vector-length r)]
+    [(#%vector? r) (#%vector-length r)]
     [else (sek-level-weight r)]))
 
 (define (sek-chunk-from-vector id v start end w d)
   (let* ([n (fx- end start)]
-         [data (make-vector (sek-depth-cap d) #f)])
+         [data (#%make-vector (sek-depth-cap d) #f)])
     (vector-copy! data 0 v start end)
     (make-sek-chunk (make-sek-support data (sek-pack 0 n)) data 0 n (sek-own id) w)))
 
 (define (sek-short->level v)
-  (let ([n (vector-length v)])
+  (let ([n (#%vector-length v)])
     (make-sek-level n (sek-chunk-from-vector sek-none v 0 n n 0) sek-the-empty sek-empty-chunk)))
 
-(define (sek-root->level r) (if (vector? r) (sek-short->level r) r))
+(define (sek-root->level r) (if (#%vector? r) (sek-short->level r) r))
 
 (define (sek-level->short t)
-  (let ([v (make-vector (sek-level-weight t) #f)])
-    (sek-tree-fold t 0 (lambda (x i) (vector-set! v i x) (fx+ i 1)) 0)
+  (let ([v (#%make-vector (sek-level-weight t) #f)])
+    (sek-tree-fold t 0 (lambda (x i) (#%vector-set! v i x) (fx+ i 1)) 0)
     v))
 
 (define (sek-root-normalize t)
   (cond
     [(eq? t sek-the-empty) t]
-    [(vector? t) (if (fx= 0 (vector-length t)) sek-the-empty t)]
+    [(#%vector? t) (if (fx= 0 (#%vector-length t)) sek-the-empty t)]
     [(fx<= (sek-level-weight t) sek-short-max) (sek-level->short t)]
     [else t]))
 
 (define (sek-root-push-front r x)
   (cond
     [(eq? r sek-the-empty) (vector x)]
-    [(vector? r)
-     (if (fx< (vector-length r) sek-short-max)
+    [(#%vector? r)
+     (if (fx< (#%vector-length r) sek-short-max)
          (vector-append (vector x) r)
          (sek-tree-push-front #f (sek-short->level r) x 1 0))]
     [else (sek-tree-push-front #f r x 1 0)]))
@@ -995,8 +1006,8 @@
 (define (sek-root-push-back r x)
   (cond
     [(eq? r sek-the-empty) (vector x)]
-    [(vector? r)
-     (if (fx< (vector-length r) sek-short-max)
+    [(#%vector? r)
+     (if (fx< (#%vector-length r) sek-short-max)
          (vector-append r (vector x))
          (sek-tree-push-back #f (sek-short->level r) x 1 0))]
     [else (sek-tree-push-back #f r x 1 0)]))
@@ -1004,27 +1015,27 @@
 ;; nonempty root
 (define (sek-root-pop-front r)
   (cond
-    [(vector? r)
-     (let ([n (vector-length r)])
-       (values (vector-ref r 0) (if (fx= 1 n) sek-the-empty (vector-copy r 1 n))))]
+    [(#%vector? r)
+     (let ([n (#%vector-length r)])
+       (values (#%vector-ref r 0) (if (fx= 1 n) sek-the-empty (vector-copy r 1 n))))]
     [else
      (let-values ([(x t) (sek-tree-pop-front #f r 0)])
        (values x (sek-root-normalize t)))]))
 
 (define (sek-root-pop-back r)
   (cond
-    [(vector? r)
-     (let ([n (vector-length r)])
-       (values (vector-ref r (fx- n 1)) (if (fx= 1 n) sek-the-empty (vector-copy r 0 (fx- n 1)))))]
+    [(#%vector? r)
+     (let ([n (#%vector-length r)])
+       (values (#%vector-ref r (fx- n 1)) (if (fx= 1 n) sek-the-empty (vector-copy r 0 (fx- n 1)))))]
     [else
      (let-values ([(x t) (sek-tree-pop-back #f r 0)])
        (values x (sek-root-normalize t)))]))
 
-(define (sek-root-first r) (if (vector? r) (vector-ref r 0) (sek-tree-first r)))
-(define (sek-root-last r) (if (vector? r) (vector-ref r (fx- (vector-length r) 1)) (sek-tree-last r)))
+(define (sek-root-first r) (if (#%vector? r) (#%vector-ref r 0) (sek-tree-first r)))
+(define (sek-root-last r) (if (#%vector? r) (#%vector-ref r (fx- (#%vector-length r) 1)) (sek-tree-last r)))
 
 (define (sek-root-set r i x)
-  (if (vector? r)
+  (if (#%vector? r)
       (#3%vector-set/copy r i x)
       (sek-tree-set #f r i x 0)))
 
@@ -1032,8 +1043,8 @@
 (define (sek-root-split r i)
   (cond
     [(eq? r sek-the-empty) (values r r)]
-    [(vector? r)
-     (let ([n (vector-length r)])
+    [(#%vector? r)
+     (let ([n (#%vector-length r)])
        (values (if (fx= i 0) sek-the-empty (vector-copy r 0 i))
                (if (fx= i n) sek-the-empty (vector-copy r i n))))]
     [else
@@ -1044,8 +1055,8 @@
   (cond
     [(eq? r1 sek-the-empty) r2]
     [(eq? r2 sek-the-empty) r1]
-    [(and (vector? r1) (vector? r2)
-          (fx<= (fx+ (vector-length r1) (vector-length r2)) sek-short-max))
+    [(and (#%vector? r1) (#%vector? r2)
+          (fx<= (fx+ (#%vector-length r1) (#%vector-length r2)) sek-short-max))
      (vector-append r1 r2)]
     [else (sek-tree-concat #f (sek-root->level r1) (sek-root->level r2) 0)]))
 
@@ -1055,7 +1066,7 @@
     (cond
       [(and (fx= s 0) (fx= e n)) r]
       [(fx= s e) sek-the-empty]
-      [(vector? r) (vector-copy r s e)]
+      [(#%vector? r) (vector-copy r s e)]
       [else
        (let*-values ([(left rest) (if (fx= s 0) (values sek-the-empty r) (sek-tree-split #f r s 0))]
                      [(mid right) (if (fx= e n) (values rest sek-the-empty) (sek-tree-split #f rest (fx- e s) 0))])
@@ -1064,7 +1075,7 @@
 (define (sek-root-cursor r)
   (cond
     [(eq? r sek-the-empty) '()]
-    [(vector? r) (list (vector 'seg r 0 (vector-length r)))]
+    [(#%vector? r) (list (vector 'seg r 0 (#%vector-length r)))]
     [else (list (vector 'tree r 0))]))
 
 (define (sek-cursor-for-each cur proc)
@@ -1073,7 +1084,7 @@
       (when v
         (let seg ([i s])
           (when (fx< i e)
-            (proc (vector-ref v i))
+            (proc (#%vector-ref v i))
             (seg (fx+ i 1))))
         (loop cur*)))))
 
@@ -1082,15 +1093,15 @@
     (let-values ([(v s e cur*) (sek-cursor-next cur)])
       (if v
           (loop cur* (let seg ([i s] [acc acc])
-                       (if (fx< i e) (seg (fx+ i 1) (proc (vector-ref v i) acc)) acc)))
+                       (if (fx< i e) (seg (fx+ i 1) (proc (#%vector-ref v i) acc)) acc)))
           acc))))
 
 (define (sek-root->vector r)
   (cond
-    [(vector? r) (vector-copy r)]
+    [(#%vector? r) (vector-copy r)]
     [else
-     (let ([v (make-vector (sek-root-length r) #f)])
-       (sek-cursor-fold (sek-root-cursor r) (lambda (x i) (vector-set! v i x) (fx+ i 1)) 0)
+     (let ([v (#%make-vector (sek-root-length r) #f)])
+       (sek-cursor-fold (sek-root-cursor r) (lambda (x i) (#%vector-set! v i x) (fx+ i 1)) 0)
        v)]))
 
 (define (sek-root->list r)
@@ -1098,22 +1109,22 @@
 
 ;; bulk build, bottom-up: leaves copied from v, then grouped 16 at a time
 (define (sek-build-level id items w d)
-  (let ([k (vector-length items)])
+  (let ([k (#%vector-length items)])
     (cond
-      [(fx= k 1) (make-sek-level w (vector-ref items 0) sek-the-empty sek-empty-chunk)]
+      [(fx= k 1) (make-sek-level w (#%vector-ref items 0) sek-the-empty sek-empty-chunk)]
       [else
-       (let* ([f (vector-ref items 0)]
-              [b (vector-ref items (fx- k 1))]
+       (let* ([f (#%vector-ref items 0)]
+              [b (#%vector-ref items (fx- k 1))]
               [inner (fx- k 2)]
               [m (cond
                    [(fx= inner 0) sek-the-empty]
                    [else
                     (let* ([groups (fxquotient (fx+ inner (fx- sek-node-cap 1)) sek-node-cap)]
-                           [nodes (make-vector groups #f)])
+                           [nodes (#%make-vector groups #f)])
                       (let loop ([g 0])
                         (when (fx< g groups)
                           (let ([s (fx+ 1 (fx* g sek-node-cap))])
-                            (vector-set! nodes g
+                            (#%vector-set! nodes g
                                          (sek-chunk-of-items id items s (fxmin (fx- k 1) (fx+ s sek-node-cap)) (fx+ d 1))))
                           (loop (fx+ g 1))))
                       (sek-build-level id nodes (fx- w (fx+ (sek-chunk-weight f) (sek-chunk-weight b))) (fx+ d 1)))])])
@@ -1127,11 +1138,11 @@
       [else
        (let* ([id (make-sek-owner)]
               [nleaves (fxquotient (fx+ n (fx- sek-leaf-cap 1)) sek-leaf-cap)]
-              [leaves (make-vector nleaves #f)])
+              [leaves (#%make-vector nleaves #f)])
          (let loop ([k 0])
            (when (fx< k nleaves)
              (let ([s (fx+ start (fx* k sek-leaf-cap))])
-               (vector-set! leaves k (sek-chunk-of-items id v s (fxmin end (fx+ s sek-leaf-cap)) 0)))
+               (#%vector-set! leaves k (sek-chunk-of-items id v s (fxmin end (fx+ s sek-leaf-cap)) 0)))
              (loop (fx+ k 1))))
          (sek-build-level id leaves n 0))])))
 
@@ -1143,23 +1154,23 @@
       [else
        (let* ([id (make-sek-owner)]
               [nleaves (fxquotient (fx+ n (fx- sek-leaf-cap 1)) sek-leaf-cap)]
-              [leaves (make-vector nleaves #f)])
+              [leaves (#%make-vector nleaves #f)])
          (let loop ([lst lst] [k 0] [left n])
            (when (fx< k nleaves)
              (let* ([m (fxmin left sek-leaf-cap)]
-                    [data (make-vector sek-leaf-cap #f)]
+                    [data (#%make-vector sek-leaf-cap #f)]
                     [rest (let fill ([lst lst] [i 0])
                             (if (fx< i m)
-                                (begin (vector-set! data i (car lst)) (fill (cdr lst) (fx+ i 1)))
+                                (begin (#%vector-set! data i (car lst)) (fill (cdr lst) (fx+ i 1)))
                                 lst))])
-               (vector-set! leaves k (make-sek-chunk (make-sek-support data (sek-pack 0 m)) data 0 m id m))
+               (#%vector-set! leaves k (make-sek-chunk (make-sek-support data (sek-pack 0 m)) data 0 m id m))
                (loop rest (fx+ k 1) (fx- left m)))))
          (sek-build-level id leaves n 0))])))
 
 (define (sek-root-check r who id)
   (cond
-    [(vector? r)
-     (unless (and (fx>= (vector-length r) 1) (fx<= (vector-length r) sek-short-max))
+    [(#%vector? r)
+     (unless (and (fx>= (#%vector-length r) 1) (fx<= (#%vector-length r) sek-short-max))
        (error who "short vector of bad length"))
      #t]
     [else (sek-tree-check r 0 who id)]))
@@ -1192,10 +1203,10 @@
 ;; copy one end into an owned vector: (values data head)
 (define (sek-copy-raw data head size)
   (cond
-    [(fx= (vector-length data) sek-leaf-cap) (values (vector-copy data) head)]
+    [(fx= (#%vector-length data) sek-leaf-cap) (values (vector-copy data) head)]
     [else
-     (let ([v (make-vector sek-leaf-cap #f)])
-       (sek-copy-view! data head size (vector-length data) v 0)
+     (let ([v (#%make-vector sek-leaf-cap #f)])
+       (sek-copy-view! data head size (#%vector-length data) v 0)
        (values v 0))]))
 
 (define (sek-own-front! e)
@@ -1219,7 +1230,7 @@
   (let ([s (core-mutable-sek-bsupport e)]
         [data (core-mutable-sek-bdata e)])
     (and s
-         (let ([cap (vector-length data)]
+         (let ([cap (#%vector-length data)]
                [h (core-mutable-sek-bhead e)]
                [n (core-mutable-sek-bsize e)])
            (and (fx> cap 0)
@@ -1235,7 +1246,7 @@
   (let ([s (core-mutable-sek-fsupport e)]
         [data (core-mutable-sek-fdata e)])
     (and s
-         (let ([cap (vector-length data)]
+         (let ([cap (#%vector-length data)]
                [h (core-mutable-sek-fhead e)])
            (and (fx> cap 0)
                 (let* ([r (sek-support-range s)]
@@ -1335,12 +1346,12 @@
           (let* ([data (core-mutable-sek-fdata e)]
                  [h0 (fx- (core-mutable-sek-fhead e) 1)]
                  [h (if (fx< h0 0) (fx+ h0 sek-leaf-cap) h0)])
-            (vector-set! data h x)
+            (#%vector-set! data h x)
             (core-mutable-sek-fhead-set! e h)
             (core-mutable-sek-fsize-set! e (fx+ n 1)))]
          [(sek-claim-front! e)
           => (lambda (h)
-               (vector-set! (core-mutable-sek-fdata e) h x)
+               (#%vector-set! (core-mutable-sek-fdata e) h x)
                (core-mutable-sek-fhead-set! e h)
                (core-mutable-sek-fsize-set! e (fx+ n 1)))]
          [else
@@ -1348,7 +1359,7 @@
           (let* ([data (core-mutable-sek-fdata e)]
                  [h0 (fx- (core-mutable-sek-fhead e) 1)]
                  [h (if (fx< h0 0) (fx+ h0 sek-leaf-cap) h0)])
-            (vector-set! data h x)
+            (#%vector-set! data h x)
             (core-mutable-sek-fhead-set! e h)
             (core-mutable-sek-fsize-set! e (fx+ n 1)))])]
       [else
@@ -1357,8 +1368,8 @@
            (core-mutable-sek-middle-set!
             e (sek-tree-push-front (core-mutable-sek-owner e) (core-mutable-sek-middle e) i (sek-chunk-weight i) 1)))
          (core-mutable-sek-ifront-set! e (sek-wrap-front e))
-         (let ([data (make-vector sek-leaf-cap #f)])
-           (vector-set! data (fx- sek-leaf-cap 1) x)
+         (let ([data (#%make-vector sek-leaf-cap #f)])
+           (#%vector-set! data (fx- sek-leaf-cap 1) x)
            (core-mutable-sek-fdata-set! e data)
            (core-mutable-sek-fhead-set! e (fx- sek-leaf-cap 1))
            (core-mutable-sek-fsize-set! e 1)
@@ -1373,19 +1384,19 @@
          [(not (core-mutable-sek-bshared? e))
           (let* ([data (core-mutable-sek-bdata e)]
                  [j (fx+ (core-mutable-sek-bhead e) n)])
-            (vector-set! data (if (fx>= j sek-leaf-cap) (fx- j sek-leaf-cap) j) x)
+            (#%vector-set! data (if (fx>= j sek-leaf-cap) (fx- j sek-leaf-cap) j) x)
             (core-mutable-sek-bsize-set! e (fx+ n 1)))]
          [(sek-claim-back! e)
           (let* ([data (core-mutable-sek-bdata e)]
                  [j (fx+ (core-mutable-sek-bhead e) n)]
-                 [cap (vector-length data)])
-            (vector-set! data (if (fx>= j cap) (fx- j cap) j) x)
+                 [cap (#%vector-length data)])
+            (#%vector-set! data (if (fx>= j cap) (fx- j cap) j) x)
             (core-mutable-sek-bsize-set! e (fx+ n 1)))]
          [else
           (sek-own-back! e)
           (let* ([data (core-mutable-sek-bdata e)]
                  [j (fx+ (core-mutable-sek-bhead e) n)])
-            (vector-set! data (if (fx>= j sek-leaf-cap) (fx- j sek-leaf-cap) j) x)
+            (#%vector-set! data (if (fx>= j sek-leaf-cap) (fx- j sek-leaf-cap) j) x)
             (core-mutable-sek-bsize-set! e (fx+ n 1)))])]
       [else
        (let ([i (core-mutable-sek-iback e)])
@@ -1393,8 +1404,8 @@
            (core-mutable-sek-middle-set!
             e (sek-tree-push-back (core-mutable-sek-owner e) (core-mutable-sek-middle e) i (sek-chunk-weight i) 1)))
          (core-mutable-sek-iback-set! e (sek-wrap-back e))
-         (let ([data (make-vector sek-leaf-cap #f)])
-           (vector-set! data 0 x)
+         (let ([data (#%make-vector sek-leaf-cap #f)])
+           (#%vector-set! data 0 x)
            (core-mutable-sek-bdata-set! e data)
            (core-mutable-sek-bhead-set! e 0)
            (core-mutable-sek-bsize-set! e 1)
@@ -1449,10 +1460,10 @@
   (let* ([data (core-mutable-sek-fdata e)]
          [h (core-mutable-sek-fhead e)]
          [n (core-mutable-sek-fsize e)]
-         [x (vector-ref data h)])
-    (unless (core-mutable-sek-fshared? e) (vector-set! data h #f))
+         [x (#%vector-ref data h)])
+    (unless (core-mutable-sek-fshared? e) (#%vector-set! data h #f))
     (let ([h1 (fx+ h 1)])
-      (core-mutable-sek-fhead-set! e (if (fx>= h1 (vector-length data)) 0 h1)))
+      (core-mutable-sek-fhead-set! e (if (fx>= h1 (#%vector-length data)) 0 h1)))
     (core-mutable-sek-fsize-set! e (fx- n 1))
     x))
 
@@ -1462,31 +1473,31 @@
          [h (core-mutable-sek-bhead e)]
          [n (core-mutable-sek-bsize e)]
          [j (fx+ h (fx- n 1))]
-         [cap (vector-length data)]
+         [cap (#%vector-length data)]
          [i (if (fx>= j cap) (fx- j cap) j)]
-         [x (vector-ref data i)])
-    (unless (core-mutable-sek-bshared? e) (vector-set! data i #f))
+         [x (#%vector-ref data i)])
+    (unless (core-mutable-sek-bshared? e) (#%vector-set! data i #f))
     (core-mutable-sek-bsize-set! e (fx- n 1))
     x))
 
 (define (sek-esek-first e)
   (when (fx= 0 (core-mutable-sek-fsize e)) (sek-refill-front! e))
-  (vector-ref (core-mutable-sek-fdata e) (core-mutable-sek-fhead e)))
+  (#%vector-ref (core-mutable-sek-fdata e) (core-mutable-sek-fhead e)))
 
 (define (sek-esek-last e)
   (when (fx= 0 (core-mutable-sek-bsize e)) (sek-refill-back! e))
   (let* ([data (core-mutable-sek-bdata e)]
          [j (fx+ (core-mutable-sek-bhead e) (fx- (core-mutable-sek-bsize e) 1))]
-         [cap (vector-length data)])
-    (vector-ref data (if (fx>= j cap) (fx- j cap) j))))
+         [cap (#%vector-length data)])
+    (#%vector-ref data (if (fx>= j cap) (fx- j cap) j))))
 
 (define (sek-raw-ref data h i)
-  (let* ([j (fx+ h i)] [cap (vector-length data)])
-    (vector-ref data (if (fx>= j cap) (fx- j cap) j))))
+  (let* ([j (fx+ h i)] [cap (#%vector-length data)])
+    (#%vector-ref data (if (fx>= j cap) (fx- j cap) j))))
 
 (define (sek-raw-set! data h i x)
-  (let* ([j (fx+ h i)] [cap (vector-length data)])
-    (vector-set! data (if (fx>= j cap) (fx- j cap) j) x)))
+  (let* ([j (fx+ h i)] [cap (#%vector-length data)])
+    (#%vector-set! data (if (fx>= j cap) (fx- j cap) j) x)))
 
 ;; i is a nonnegative fixnum; range failure reported by the caller's who
 (define (sek-esek-range-fail who e i)
@@ -1651,7 +1662,7 @@
 (define (sek-esek-check e who)
   (let ([id (core-mutable-sek-owner e)])
     (define (check-raw data h n shared?)
-      (let ([cap (vector-length data)])
+      (let ([cap (#%vector-length data)])
         (unless (fx<= n cap) (error who "raw side larger than its vector"))
         (unless (or (fx= n 0) (fx< h cap)) (error who "raw head out of range"))
         (unless (or shared? (fx= cap sek-leaf-cap)) (error who "owned raw side must have leaf-cap slots"))))
@@ -1718,9 +1729,9 @@
       [(sek-level? r)
        (sek-check-index 'sek-ref s (sek-level-weight r) i)
        (sek-tree-ref r i 0)]
-      [(vector? r)
-       (sek-check-index 'sek-ref s (vector-length r) i)
-       (vector-ref r i)]
+      [(#%vector? r)
+       (sek-check-index 'sek-ref s (#%vector-length r) i)
+       (#%vector-ref r i)]
       [else (sek-check-index 'sek-ref s 0 i)])))
 
 (define (core-sek-set s i x)
@@ -1819,7 +1830,7 @@
 
 ;; v must be a plain (non-impersonated) vector; the adapter copies otherwise
 (define (core-vector->sek v)
-  (sek-wrap (sek-vector->root v 0 (vector-length v))))
+  (sek-wrap (sek-vector->root v 0 (#%vector-length v))))
 
 (define (core-sek->vector s)
   (sek-check-sek 'sek->vector s)
@@ -1951,8 +1962,8 @@
 
 (define (core-mutable-sek->vector e)
   (sek-check-esek 'mutable-sek->vector e)
-  (let ([v (make-vector (sek-esek-length e) #f)])
-    (sek-cursor-fold (sek-esek-cursor e) (lambda (x i) (vector-set! v i x) (fx+ i 1)) 0)
+  (let ([v (#%make-vector (sek-esek-length e) #f)])
+    (sek-cursor-fold (sek-esek-cursor e) (lambda (x i) (#%vector-set! v i x) (fx+ i 1)) 0)
     v))
 
 (define (core-mutable-sek->list e)
