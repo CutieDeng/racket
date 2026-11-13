@@ -420,6 +420,7 @@
 ) ; end define
 
 ;; 替换首/末条目 (O(K), 不递归)
+;; 替换首/末条目 (O(K), 不递归); 条目没变 (同一性快路径) 时连层记录也不重建
 (define (update-front id t e d
         ) ; end update-front
   (define f (level-front t
@@ -431,16 +432,29 @@
   (define b (level-back t
             ) ; end level-back
   ) ; end define
-  (if (chunk-empty? f
-      ) ; end chunk-empty?
-      (mk-level f m (chunk-set id b 0 e d
-                    ) ; end chunk-set
-      ) ; end mk-level
-      (mk-level (chunk-set id f 0 e d
+  (cond
+    [(chunk-empty? f
+     ) ; end chunk-empty?
+     (define b* (chunk-set id b 0 e d
                 ) ; end chunk-set
-                m b
-      ) ; end mk-level
-  ) ; end if
+     ) ; end define
+     (if (eq? b b*
+         ) ; end eq?
+         t (mk-level f m b*
+           ) ; end mk-level
+     ) ; end if
+    ] ; end clause
+    [else
+     (define f* (chunk-set id f 0 e d
+                ) ; end chunk-set
+     ) ; end define
+     (if (eq? f f*
+         ) ; end eq?
+         t (mk-level f* m b
+           ) ; end mk-level
+     ) ; end if
+    ] ; end else
+  ) ; end cond
 ) ; end define
 
 (define (update-back id t e d
@@ -454,24 +468,37 @@
   (define b (level-back t
             ) ; end level-back
   ) ; end define
-  (if (chunk-empty? b
-      ) ; end chunk-empty?
-      (mk-level (chunk-set id f (fx- (chunk-length f
+  (cond
+    [(chunk-empty? b
+     ) ; end chunk-empty?
+     (define f* (chunk-set id f (fx- (chunk-length f
                                      ) ; end chunk-length
                                      1
                                 ) ; end fx-
                            e d
                 ) ; end chunk-set
-                m b
-      ) ; end mk-level
-      (mk-level f m (chunk-set id b (fx- (chunk-length b
-                                         ) ; end chunk-length
-                                         1
-                                    ) ; end fx-
-                               e d
-                    ) ; end chunk-set
-      ) ; end mk-level
-  ) ; end if
+     ) ; end define
+     (if (eq? f f*
+         ) ; end eq?
+         t (mk-level f* m b
+           ) ; end mk-level
+     ) ; end if
+    ] ; end clause
+    [else
+     (define b* (chunk-set id b (fx- (chunk-length b
+                                     ) ; end chunk-length
+                                     1
+                                ) ; end fx-
+                           e d
+                ) ; end chunk-set
+     ) ; end define
+     (if (eq? b b*
+         ) ; end eq?
+         t (mk-level f m b*
+           ) ; end mk-level
+     ) ; end if
+    ] ; end else
+  ) ; end cond
 ) ; end define
 
 ;; ---------------------------------------------------------------------------
@@ -957,6 +984,8 @@
 
 ;; merge: 深度 d 的树 m1、m2 (条目 = 深度 d-1 的块) 与 ≤4 个非空块的列表 L,
 ;; 返回表示 m1 ; L ; m2 且满足密度不变量的树
+;; merge: 深度 d 的树 m1、m2 (条目 = 深度 d-1 的块) 与 ≤4 个非空块的列表 L,
+;; 返回表示 m1 ; L ; m2 且满足密度不变量的树
 (define (merge id m1 L m2 d
         ) ; end merge
   (define dd (fx- d 1
@@ -1021,46 +1050,125 @@
      (define q (tree-first m2
                ) ; end tree-first
      ) ; end define
-     (define R (chunk-fuse-list id (cons p (append L (list q
-                                                     ) ; end list
-                                           ) ; end append
-                                   ) ; end cons
-                                dd
-               ) ; end chunk-fuse-list
-     ) ; end define
-     (define m1* (update-back id m1 (car R
-                                    ) ; end car
-                              d
-                 ) ; end update-back
+     (define cap (depth-cap dd
+                 ) ; end depth-cap
      ) ; end define
      (cond
-       [(null? (cdr R
-               ) ; end cdr
-        ) ; end null?
-        ;; j = 1: q 被吸收进 m1 的末条目
-        (define-values (_q m2*
-                       ) ; end _q
-          (tree-pop-front id m2 d
-          ) ; end tree-pop-front
-        ) ; end define-values
-        (merge-levels id m1* '() m2* d
+       ;; 常见情形: p、q 与 L 两端都融合不动 (块都接近满), 跳过 fuse/update 直接下沉 L
+       [(and (pair? L
+             ) ; end pair?
+             (fx> (fx+ (chunk-length p
+                       ) ; end chunk-length
+                       (chunk-length (car L
+                                     ) ; end car
+                       ) ; end chunk-length
+                  ) ; end fx+
+                  cap
+             ) ; end fx>
+             (no-fusion? L cap
+             ) ; end no-fusion?
+             (fx> (fx+ (chunk-length (last-of L
+                                     ) ; end last-of
+                       ) ; end chunk-length
+                       (chunk-length q
+                       ) ; end chunk-length
+                  ) ; end fx+
+                  cap
+             ) ; end fx>
+        ) ; end and
+        (merge-levels id m1 L m2 d
         ) ; end merge-levels
        ] ; end clause
        [else
-        (define-values (mid last
-                       ) ; end mid
-          (split-last (cdr R
-                      ) ; end cdr
-          ) ; end split-last
-        ) ; end define-values
-        (merge-levels id m1* mid (update-front id m2 last d
-                                 ) ; end update-front
-                      d
-        ) ; end merge-levels
+        (define R (chunk-fuse-list id (cons p (append L (list q
+                                                        ) ; end list
+                                              ) ; end append
+                                      ) ; end cons
+                                   dd
+                  ) ; end chunk-fuse-list
+        ) ; end define
+        (define m1* (update-back id m1 (car R
+                                       ) ; end car
+                                 d
+                    ) ; end update-back
+        ) ; end define
+        (cond
+          [(null? (cdr R
+                  ) ; end cdr
+           ) ; end null?
+           ;; j = 1: q 被吸收进 m1 的末条目
+           (define-values (_q m2*
+                          ) ; end _q
+             (tree-pop-front id m2 d
+             ) ; end tree-pop-front
+           ) ; end define-values
+           (merge-levels id m1* '() m2* d
+           ) ; end merge-levels
+          ] ; end clause
+          [else
+           (define-values (mid last
+                          ) ; end mid
+             (split-last (cdr R
+                         ) ; end cdr
+             ) ; end split-last
+           ) ; end define-values
+           (merge-levels id m1* mid (update-front id m2 last d
+                                    ) ; end update-front
+                         d
+           ) ; end merge-levels
+          ] ; end else
+        ) ; end cond
        ] ; end else
      ) ; end cond
     ] ; end else
   ) ; end cond
+) ; end define
+
+;; 相邻两块之和都 > cap (不会被融合)
+(define (no-fusion? L cap
+        ) ; end no-fusion?
+  (let loop ([L L
+             ] ; end L
+            ) ; end form
+    (cond
+      [(or (null? L
+           ) ; end null?
+           (null? (cdr L
+                  ) ; end cdr
+           ) ; end null?
+       ) ; end or
+       #t
+      ] ; end clause
+      [(fx> (fx+ (chunk-length (car L
+                               ) ; end car
+                 ) ; end chunk-length
+                 (chunk-length (cadr L
+                               ) ; end cadr
+                 ) ; end chunk-length
+            ) ; end fx+
+            cap
+       ) ; end fx>
+       (loop (cdr L
+             ) ; end cdr
+       ) ; end loop
+      ] ; end clause
+      [else #f
+      ] ; end else
+    ) ; end cond
+  ) ; end let
+) ; end define
+
+(define (last-of L
+        ) ; end last-of
+  (if (null? (cdr L
+             ) ; end cdr
+      ) ; end null?
+      (car L
+      ) ; end car
+      (last-of (cdr L
+               ) ; end cdr
+      ) ; end last-of
+  ) ; end if
 ) ; end define
 
 ;; m1 非空; L' (≤4 个条目) 要插在 m1 与 m2 之间

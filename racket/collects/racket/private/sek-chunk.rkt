@@ -996,38 +996,39 @@
 
 (define (persistent-pop-front c d
         ) ; end persistent-pop-front
-  (define data (chunk-data c
-               ) ; end chunk-data
-  ) ; end define
   (define h (chunk-vhead c
             ) ; end chunk-vhead
   ) ; end define
   (define n (chunk-vsize c
             ) ; end chunk-vsize
   ) ; end define
-  (define x (unsafe-vector*-ref data h
+  (define x (unsafe-vector*-ref (chunk-data c
+                                ) ; end chunk-data
+                                h
             ) ; end unsafe-vector*-ref
   ) ; end define
   (if (unsafe-fx= n 1
       ) ; end unsafe-fx=
       (values x empty-chunk
       ) ; end values
-      (values x (make-chunk (chunk-support c
-                            ) ; end chunk-support
-                            (wrap+ (unsafe-fx+ h 1
-                                   ) ; end unsafe-fx+
-                                   (unsafe-vector*-length data
-                                   ) ; end unsafe-vector*-length
-                            ) ; end wrap+
-                            (unsafe-fx- n 1
-                            ) ; end unsafe-fx-
-                            none
-                            (unsafe-fx- (chunk-weight c
-                                        ) ; end chunk-weight
-                                        (item-weight x d
-                                        ) ; end item-weight
-                            ) ; end unsafe-fx-
-                ) ; end make-chunk
+      (values x (chunk (chunk-support c
+                       ) ; end chunk-support
+                       (chunk-data c
+                       ) ; end chunk-data
+                       (wrap+ (unsafe-fx+ h 1
+                              ) ; end unsafe-fx+
+                              (depth-cap d
+                              ) ; end depth-cap
+                       ) ; end wrap+
+                       (unsafe-fx- n 1
+                       ) ; end unsafe-fx-
+                       none
+                       (unsafe-fx- (chunk-weight c
+                                   ) ; end chunk-weight
+                                   (item-weight x d
+                                   ) ; end item-weight
+                       ) ; end unsafe-fx-
+                ) ; end chunk
       ) ; end values
   ) ; end if
 ) ; end define
@@ -1091,38 +1092,39 @@
 
 (define (persistent-pop-back c d
         ) ; end persistent-pop-back
-  (define data (chunk-data c
-               ) ; end chunk-data
-  ) ; end define
   (define h (chunk-vhead c
             ) ; end chunk-vhead
   ) ; end define
   (define n (chunk-vsize c
             ) ; end chunk-vsize
   ) ; end define
-  (define x (unsafe-vector*-ref data (wrap+ (unsafe-fx+ h (unsafe-fx- n 1
-                                                          ) ; end unsafe-fx-
-                                            ) ; end unsafe-fx+
-                                            (unsafe-vector*-length data
-                                            ) ; end unsafe-vector*-length
-                                     ) ; end wrap+
+  (define x (unsafe-vector*-ref (chunk-data c
+                                ) ; end chunk-data
+                                (wrap+ (unsafe-fx+ h (unsafe-fx- n 1
+                                                     ) ; end unsafe-fx-
+                                       ) ; end unsafe-fx+
+                                       (depth-cap d
+                                       ) ; end depth-cap
+                                ) ; end wrap+
             ) ; end unsafe-vector*-ref
   ) ; end define
   (if (unsafe-fx= n 1
       ) ; end unsafe-fx=
       (values x empty-chunk
       ) ; end values
-      (values x (make-chunk (chunk-support c
-                            ) ; end chunk-support
-                            h (unsafe-fx- n 1
-                              ) ; end unsafe-fx-
-                            none
-                            (unsafe-fx- (chunk-weight c
-                                        ) ; end chunk-weight
-                                        (item-weight x d
-                                        ) ; end item-weight
-                            ) ; end unsafe-fx-
-                ) ; end make-chunk
+      (values x (chunk (chunk-support c
+                       ) ; end chunk-support
+                       (chunk-data c
+                       ) ; end chunk-data
+                       h (unsafe-fx- n 1
+                         ) ; end unsafe-fx-
+                       none
+                       (unsafe-fx- (chunk-weight c
+                                   ) ; end chunk-weight
+                                   (item-weight x d
+                                   ) ; end item-weight
+                       ) ; end unsafe-fx-
+                ) ; end chunk
       ) ; end values
   ) ; end if
 ) ; end define
@@ -1369,25 +1371,31 @@
 ;; 分裂 / 拼接
 
 ;; 共享 support 的 view (start, len 为条目计数)
-(define (chunk-view c start len w
+;; 共享 support 的 view (start, len 为条目计数)。只读 chunk 记录本身: 容量取 depth-cap,
+;; data 指针从记录的缓存字段拿, 不碰 support 记录也不碰 data 向量 (大序列随机 split 时
+;; 那两个对象几乎必然缓存不命中, 实测 1e6 时 split 的一半时间花在这里)。
+(define (chunk-view c start len w d
         ) ; end chunk-view
   (if (fx= len 0
       ) ; end fx=
       empty-chunk
-      (make-chunk (chunk-support c
-                  ) ; end chunk-support
-                  (wrap+ (fx+ (chunk-vhead c
-                              ) ; end chunk-vhead
-                              start
-                         ) ; end fx+
-                         (chunk-cap c
-                         ) ; end chunk-cap
-                  ) ; end wrap+
-                  len none w
-      ) ; end make-chunk
+      (chunk (chunk-support c
+             ) ; end chunk-support
+             (chunk-data c
+             ) ; end chunk-data
+             (wrap+ (fx+ (chunk-vhead c
+                         ) ; end chunk-vhead
+                         start
+                    ) ; end fx+
+                    (depth-cap d
+                    ) ; end depth-cap
+             ) ; end wrap+
+             len none w
+      ) ; end chunk
   ) ; end if
 ) ; end define
 
+;; 三路分裂: 权重下标 i 所在条目 e, 其前的条目 c1, 其后的条目 c2
 ;; 三路分裂: 权重下标 i 所在条目 e, 其前的条目 c1, 其后的条目 c2
 ;; 三路分裂: 权重下标 i 所在条目 e, 其前的条目 c1, 其后的条目 c2
 (define (chunk-split3 c i d
@@ -1398,7 +1406,7 @@
   (cond
     [(fx= d 0
      ) ; end fx=
-     (values (chunk-view c 0 i i
+     (values (chunk-view c 0 i i d
              ) ; end chunk-view
              (chunk-ref c i
              ) ; end chunk-ref
@@ -1410,6 +1418,7 @@
                          (fx- n (fx+ i 1
                                 ) ; end fx+
                          ) ; end fx-
+                         d
              ) ; end chunk-view
      ) ; end values
     ] ; end clause
@@ -1425,7 +1434,7 @@
      (define w1 (fx- i j
                 ) ; end fx-
      ) ; end define
-     (values (chunk-view c 0 q w1
+     (values (chunk-view c 0 q w1 d
              ) ; end chunk-view
              e
              (chunk-view c (fx+ q 1
@@ -1439,6 +1448,7 @@
                                       ) ; end chunk-weight
                               ) ; end fx+
                          ) ; end fx-
+                         d
              ) ; end chunk-view
      ) ; end values
     ] ; end else
@@ -1446,17 +1456,22 @@
 ) ; end define
 
 ;; 二路分裂 (仅深度 0): [0, i) 与 [i, n), 两个共享 support 的 view, 不复制
+
+
+;; 二路分裂 (仅深度 0): [0, i) 与 [i, n), 两个共享 support 的 view, 不复制
+;; 二路分裂 (仅深度 0): [0, i) 与 [i, n), 两个共享 support 的 view, 不复制
 (define (chunk-split2 c i
         ) ; end chunk-split2
   (define n (chunk-vsize c
             ) ; end chunk-vsize
   ) ; end define
-  (values (chunk-view c 0 i i
+  (values (chunk-view c 0 i i 0
           ) ; end chunk-view
           (chunk-view c i (fx- n i
                           ) ; end fx-
                       (fx- n i
                       ) ; end fx-
+                      0
           ) ; end chunk-view
   ) ; end values
 ) ; end define
