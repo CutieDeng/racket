@@ -87,7 +87,7 @@
 |---|---|---|
 | Q0 | 先决条件 1、2 | C 测试；FFI 绑定在 Racket 里走一次握手 |
 | Q1 | `wire` | 附录 A 向量、往返（2026-11-13 完成：`pkgs/net-test/tests/net/quic/wire-test.rkt` 15 项） |
-| Q2 | `crypto`、`tls` 的接口与组件；包保护 util | RFC 9001 附录 A 经 util |
+| Q2 | `crypto`、`tls` 的接口与组件；包保护 util | RFC 9001 附录 A 经 util（2026-11-13 完成：`crypto-test.rkt` 12 项、`tls-test.rkt` 5 项；9 个注入错误全部测出） |
 | Q3 | `recovery` | 场景测试 |
 | Q4 | `stream` | 场景与随机测试 |
 | Q5 | `conn`：先握手、流、关闭，再密钥更新、CID、Retry、版本协商、无状态重置、路径验证与迁移、0-RTT、ECN、PLPMTUD | 引擎对引擎测试 |

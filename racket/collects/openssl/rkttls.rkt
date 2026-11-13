@@ -602,3 +602,8 @@
              [v (in-list (list (conn-status c) (conn-error c) (conn-code c)
                                (conn-alert-sent c) (conn-alert-received c)))])
     (hash-set h k v)))
+
+;; For net/quic's rkttls component, which makes QUIC-mode connections from an rkttls-context: the C
+;; context behind it. A connection must keep the rkttls-context reachable while it lives.
+(module+ quic
+  (provide rkttls-context-ptr rkttls-context-role))
