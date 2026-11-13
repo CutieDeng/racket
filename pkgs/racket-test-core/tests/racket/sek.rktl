@@ -1035,12 +1035,14 @@
 ;; ---------------------------------------------------------------------------
 ;; 大规模: 深树 + 不变量校验
 
+(printf "sek backend: ~a\n" (sek-runtime-adapter-backend
+                            ) ; end sek-runtime-adapter-backend
+) ; end printf
+
 (define (check-sek who s lst
         ) ; end check-sek
-  (root-check (sek-root s
-              ) ; end sek-root
-              who
-  ) ; end root-check
+  (sek-check s who
+  ) ; end sek-check
   (test #t (lambda () (equal? (sek->list s
                               ) ; end sek->list
                               lst
@@ -1055,8 +1057,8 @@
 
 (define (check-msek who e lst
         ) ; end check-msek
-  (esek-check e who
-  ) ; end esek-check
+  (mutable-sek-check e who
+  ) ; end mutable-sek-check
   (test #t (lambda () (equal? (mutable-sek->list e
                               ) ; end mutable-sek->list
                               lst
@@ -1322,8 +1324,8 @@
                                ) ; end -
     ) ; end mutable-sek-push-front!
   ) ; end for
-  (esek-check e 'queue2
-  ) ; end esek-check
+  (mutable-sek-check e 'queue2
+  ) ; end mutable-sek-check
   (test 7000 mutable-sek-length e
   ) ; end test
   (test -1999 mutable-sek-first e
