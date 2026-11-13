@@ -4,6 +4,8 @@
 #   asm/regen.sh check [kernel]    # 校验已提交产物可从已提交源复现（不写文件）
 #   asm/regen.sh gate  [kernel]    # 用当前 rktasm 再生到临时文件并跑差分门禁（不写
 #                                  # 工作树）——证明**当前 rktasm 产物**正确
+#   asm/regen.sh gate-sched [kernel] # 同 gate，但加 --sched（操作级调度）再生：证明调度后的
+#                                  # 产物正确；不比性能（已提交 .S 不调度）
 #   asm/regen.sh regen <kernel>    # 重生成 .asm 与 .S，并自动门禁刚写下的 .S
 #                                  # （门禁失败 → 非零退出并提示回滚）
 #   asm/regen.sh regen-elf [kernel]  # 只重生成双分支 .S 的 ELF 分支（头部与 Apple 体
@@ -466,9 +468,14 @@ case "$cmd" in
       RKTASM="$RKTASM" "$RACKET" asm/gen/sched-cost.rkt --check || fail=1
     fi
     exit $fail ;;
-  gate)
+  gate|gate-sched)
     # 门禁"当前 asmp 从已提交 .asm 再生"的产物（不写工作树）。
     # KNOWN_DRIFT 内核的正确性只能由此证明——check 对它们只报漂移。
+    # gate-sched：再生时加 --sched，门禁调度后的产物（2026-11-13：合入 v9.3-dev 后 --sched 产物
+    # 与两边都不同，原先没有门禁跑过它）；不比性能
+    if [ "$cmd" = gate-sched ]; then
+      RKTASM_FLAGS="$RKTASM_FLAGS --sched"; RKTASM_ELF_FLAGS="$RKTASM_ELF_FLAGS --sched"
+    fi
     fail=0
     for row in "${TABLE[@]}"; do
       IFS='|' read -r k _ _ out <<< "$row"
@@ -479,7 +486,7 @@ case "$cmd" in
       do_gate "$row" "$tmpS"; rc=$?
       [ $rc -eq 1 ] && fail=1
       # 正确性过了才谈性能（交织 A/B vs 已提交 .S）
-      if [ $rc -eq 0 ]; then do_perf "$row" "$out" "$tmpS"; [ $? -eq 1 ] && fail=1; fi
+      if [ $rc -eq 0 ] && [ "$cmd" = gate ]; then do_perf "$row" "$out" "$tmpS"; [ $? -eq 1 ] && fail=1; fi
       set -e
       rm -f "$tmpS"
     done
