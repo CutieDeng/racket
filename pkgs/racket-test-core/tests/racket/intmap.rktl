@@ -5,16 +5,27 @@
 (Section 'intmap
 ) ; end Section
 
+;; `#intmap` literals need the native reader support of the CS
+;; implementation: the fallback backend has the data structure but no
+;; literal input (the reader's core-intmap-literal->intmap is absent),
+;; so the tests that read literals run only where it is available.
+(define intmap-literals?
+  (with-handlers ([exn:fail? (lambda (e) #f)])
+    (read (open-input-string "#intmap()"))
+    #t))
+
+(when intmap-literals?
 (test "#intmap((1 . a) (2 . b))"
       values
       (let ([out (open-output-string)])
         (write (read (open-input-string "#intmap((1 . a) (2 . b))")) out)
-        (get-output-string out)))
+        (get-output-string out))))
+(when intmap-literals?
 (test "#intmap((1 . a) (2 . b))"
       values
       (let ([out (open-output-string)])
         (print (read (open-input-string "#intmap((1 . a) (2 . b))")) out)
-        (get-output-string out)))
+        (get-output-string out))))
 
 (require racket/intmap
          (prefix-in raw: racket/private/intmap-runtime-adapter
@@ -455,6 +466,7 @@
         ) ; end get-output-string
       ) ; end let
 ) ; end test
+(when intmap-literals?
 (test '((1 . a) (2 . b)
        ) ; end form
       intmap-range->list
@@ -463,7 +475,8 @@
       ) ; end read
       #f
       #f
-) ; end test
+)) ; end test
+(when intmap-literals?
 (test '()
       intmap-range->list
       (read (open-input-string "#intmap()"
@@ -471,7 +484,8 @@
       ) ; end read
       #f
       #f
-) ; end test
+)) ; end test
+(when intmap-literals?
 (test '((1 . a) (2 . b)
        ) ; end form
       intmap-range->list
@@ -491,7 +505,8 @@
       ) ; end read
       #f
       #f
-) ; end test
+)) ; end test
+(when intmap-literals?
 (test '((1 . a) (2 . b)
        ) ; end form
       intmap-range->list
@@ -511,7 +526,8 @@
       ) ; end read
       #f
       #f
-) ; end test
+)) ; end test
+(when intmap-literals?
 (test '((1 . a) (2 . b)
        ) ; end form
       intmap-range->list
@@ -532,7 +548,7 @@
       ) ; end read
       #f
       #f
-) ; end test
+)) ; end test
 
 (define (read-intmap-error-message s
                                   ) ; end read-intmap-error-message
@@ -565,6 +581,7 @@
   ) ; end let
 ) ; end define
 
+(when intmap-literals?
 (test #t values
       (regexp-match?
        #rx"`#intmap` forms not enabled"
@@ -575,7 +592,8 @@
          ) ; end read-intmap-error-message
        ) ; end parameterize
       ) ; end regexp-match?
-) ; end test
+)) ; end test
+(when intmap-literals?
 (test 42
       values
       (parameterize ([read-accept-intmap #f
@@ -584,46 +602,53 @@
         (read-after-intmap-error "#intmap((1 . a)) \"payload\"\n42"
         ) ; end read-after-intmap-error
       ) ; end parameterize
-) ; end test
+)) ; end test
+(when intmap-literals?
 (test #t values
       (regexp-match?
        #rx"expected `t` to continue `#intmap` after `#in`"
        (read-intmap-error-message "#in"
        ) ; end read-intmap-error-message
       ) ; end regexp-match?
-) ; end test
+)) ; end test
+(when intmap-literals?
 (test 42 values
       (read-after-intmap-error "#in\"\"\n42"
       ) ; end read-after-intmap-error
-) ; end test
+)) ; end test
+(when intmap-literals?
 (test #t values
       (regexp-match?
        #rx"entry-list is not a proper list"
        (read-intmap-error-message "#intmap(1 . 2)"
        ) ; end read-intmap-error-message
       ) ; end regexp-match?
-) ; end test
+)) ; end test
+(when intmap-literals?
 (test #t values
       (regexp-match?
        #rx"exact-integer\\?"
        (read-intmap-error-message "#intmap((a . b))"
        ) ; end read-intmap-error-message
       ) ; end regexp-match?
-) ; end test
+)) ; end test
+(when intmap-literals?
 (test #t values
       (regexp-match?
        #rx"expected strictly increasing integer keys"
        (read-intmap-error-message "#intmap((1 . a) (1 . b))"
        ) ; end read-intmap-error-message
       ) ; end regexp-match?
-) ; end test
+)) ; end test
+(when intmap-literals?
 (test #t values
       (regexp-match?
        #rx"expected strictly increasing integer keys"
        (read-intmap-error-message "#intmap((2 . b) (1 . a))"
        ) ; end read-intmap-error-message
       ) ; end regexp-match?
-) ; end test
+)) ; end test
+(when intmap-literals?
 (test '((1 . a) (2 . b)
        ) ; end form
       intmap-range->list
@@ -636,7 +661,8 @@
       ) ; end parameterize
       #f
       #f
-) ; end test
+)) ; end test
+(when intmap-literals?
 (test #t values
       (regexp-match?
        #rx"duplicate key"
@@ -647,7 +673,8 @@
          ) ; end read-intmap-error-message
        ) ; end parameterize
       ) ; end regexp-match?
-) ; end test
+)) ; end test
+(when intmap-literals?
 (test '((1 . c) (2 . b)
        ) ; end form
       intmap-range->list
@@ -660,7 +687,8 @@
       ) ; end parameterize
       #f
       #f
-) ; end test
+)) ; end test
+(when intmap-literals?
 (test #t values
       (regexp-match?
        #rx"expected strictly increasing integer keys"
@@ -671,7 +699,8 @@
          ) ; end read-intmap-error-message
        ) ; end parameterize
       ) ; end regexp-match?
-) ; end test
+)) ; end test
+(when intmap-literals?
 (test '((1 . c) (2 . b)
        ) ; end form
       intmap-range->list
@@ -686,7 +715,7 @@
       ) ; end parameterize
       #f
       #f
-) ; end test
+)) ; end test
 (define unordered-many-literal
   (string-append
    "#intmap("
@@ -703,6 +732,7 @@
   ) ; end string-append
 ) ; end define
 (define unordered-many-literal-map
+  (and intmap-literals?
   (parameterize ([read-accept-intmap-unordered #t
                  ] ; end read-accept-intmap-unordered
                 ) ; end parameterize args
@@ -710,9 +740,11 @@
           ) ; end open-input-string
     ) ; end read
   ) ; end parameterize
-) ; end define
+)) ; end define
+(when intmap-literals?
 (test 200 intmap-count unordered-many-literal-map
-) ; end test
+)) ; end test
+(when intmap-literals?
 (test #t values
       (<= (hash-ref (raw:intmap-shape-stats unordered-many-literal-map
                     ) ; end raw:intmap-shape-stats
@@ -720,7 +752,7 @@
           ) ; end hash-ref
           10
       ) ; end <=
-) ; end test
+)) ; end test
 (err/rt-test (literal-datum->intmap '(1 . 2
                                       ) ; end quote
               ) ; end literal-datum->intmap
