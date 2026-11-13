@@ -142,6 +142,22 @@ int     rkttls_quic_set_early_data(rkttls *t, int enable);                      
 int     rkttls_quic_set_session_data(rkttls *t, const uint8_t *p, size_t n);     // client: kept with tickets this connection receives (n <= 1024). OK | ERROR
 int     rkttls_quic_set_early_data_context(rkttls *t, const uint8_t *p, size_t n); // server: 0-RTT needs the same context as the ticket. OK | ERROR
 
+// ---- UDP for QUIC (src/rkttls_udp.c; used by collects/net/quic): datagram sockets with ECN marks and
+// the don't-fragment bit, which Racket's udp ports cannot set (RFC 9000 13.4, 14). family: 4 or 6;
+// ip: 4 or 16 bytes. Sockets are non-blocking and close-on-exec; IPv6 sockets are IPv6-only; IPv4
+// sockets set DF (Linux IP_PMTUDISC_PROBE, macOS IP_DONTFRAG), IPv6 ones IPV6_DONTFRAG. Errors are
+// -errno; RKTTLS_UDP_AGAIN when a call would block. No call blocks except rkttls_udp_resolve.
+#define RKTTLS_UDP_AGAIN (-100000)
+int         rkttls_udp_open(int family, const uint8_t *ip, int port);              // bound socket, or error
+int         rkttls_udp_local(int fd, uint8_t *ip, int *port);                       // family of the bound address, or error
+int         rkttls_udp_set_ecn(int fd, int family, int ecn);                        // ECN codepoint of what is sent from now on: 0 not ECT, 1 ECT(1), 2 ECT(0), 3 CE
+long        rkttls_udp_send(int fd, int family, const uint8_t *ip, int port, const uint8_t *data, size_t n);   // bytes sent, or error
+long        rkttls_udp_recv(int fd, uint8_t *data, size_t cap, uint8_t *ip, int *family, int *port, int *ecn); // bytes, or error (-EMSGSIZE: longer than cap, dropped); ip: 16 bytes of room
+int         rkttls_udp_close(int fd);
+int         rkttls_udp_resolve(const char *host, int port, int family, uint8_t *ip, int *out_family); // getaddrinfo (blocks); family 0: either. 0, or an EAI_ code
+const char *rkttls_udp_strerror(long code);
+const char *rkttls_udp_resolve_strerror(int code);
+
 // ---- errors (INTERFACE-REQUIREMENTS R5): what failed, after a call returned RKTTLS_ERROR. Per connection;
 // the first cause is kept (a following internal_error alert does not replace "out of memory").
 enum {
