@@ -66,6 +66,18 @@
 
 机器检查：`structure-test`（测试目录）检查目录只含 `util/`、`component/`、`README.md`；util 纯（按完全展开后的代码看引用的绑定）；util 不 require 组件；组件之间不 require；库内没有驱动；util 与组件不读环境变量。
 
+### 应用接口（Q6，`endpoint/component/endpoint.rkt`）
+
+```racket
+(define ep (make-quic-endpoint #:udp (make-ffi-quic-udp) #:crypto (make-rktcrypto-quic-crypto)
+                               #:tls (make-rkttls-quic-tls (rkttls-client-context #:alpn '("h3")))))
+(define qc (quic-connect ep "example.com" 443))          ; 等握手完成
+(define-values (in out) (quic-connection-open-stream qc))  ; 流就是 Racket 端口；关闭 out 即发 FIN
+;; 服务端：(make-quic-endpoint ... #:server? #t #:port 4433)，(quic-accept ep)，(quic-connection-accept-stream qc)
+```
+
+另有 `quic-connection-close`、`quic-connection-wait`、`quic-connection-migrate`（客户端换本地端口）、`quic-endpoint-close`、`quic-endpoint-abandon`（不发 CONNECTION_CLOSE 直接停，测试无状态重置用）。
+
 ## 2. 先决条件（C）
 
 1. rkttls QUIC 模式的 0-RTT（R10 当时定为不做）：票据里的 early_data 扩展（QUIC 下 max_early_data_size 为 0xffffffff）；客户端用票据时发 early_data 扩展、交出 client_early_traffic_secret（级别 1）；服务端接受时在 EncryptedExtensions 回 early_data、交出读 0-RTT 的 secret；拒绝的结果交给调用方；不用 EndOfEarlyData（QUIC）。0-RTT 的 transport parameters 兼容检查归 QUIC 层。验收：quictest 与 quicinterop（OpenSSL 的 `SSL_set_quic_tls_early_data_enabled`）。
@@ -91,7 +103,7 @@
 | Q3 | `recovery` | 场景测试（2026-11-13 完成：`recovery-test.rkt` 14 项；17 个注入错误全部测出） |
 | Q4 | `stream` | 场景与随机测试（2026-11-13 完成：`stream-test.rkt` 9 项；20 个注入错误全部测出） |
 | Q5 | `conn`：先握手、流、关闭，再密钥更新、CID、Retry、版本协商、无状态重置、路径验证与迁移、0-RTT、ECN、PLPMTUD | 引擎对引擎测试（Q5a 握手、流、关闭 2026-11-13 完成：`conn-test.rkt` 12 项，10 个注入错误全部测出；Q5b 密钥更新、CID、Retry、版本协商、无状态重置、NEW_TOKEN 完成：再加 11 项；Q5c 路径验证与迁移、preferred_address、0-RTT、ECN、PLPMTUD、先到的包暂存 2026-11-14 完成：共 40 项，Q5b/Q5c 注入错误除一处外全部测出，见各提交说明） |
-| Q6 | `udp`、`endpoint`、端口 API | 回环测试 |
+| Q6 | `udp`、`endpoint`、端口 API | 回环测试（2026-11-14 完成：`udp-test.rkt` 6 项、`endpoint-test.rkt` 9 项，C 侧 `make udptest` 40 项） |
 | Q7 | 互通 | OpenSSL QUIC、公网服务器 |
 | Q8 | `structure-test`、文档、Linux（lan-11）验证 | 全部测试；之后合入 |
 

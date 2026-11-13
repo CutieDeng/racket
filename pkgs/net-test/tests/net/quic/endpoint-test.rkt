@@ -1,0 +1,185 @@
+#lang racket/base
+;; net/quic endpoint (endpoint/component/endpoint.rkt) over loopback UDP with the real components
+;; (FFI sockets, rktcrypto, rkttls): streams as ports both ways, IPv4 and IPv6, unidirectional
+;; streams, many streams at once, closing, Retry, a server that lost its state (stateless reset),
+;; client migration to a new port, ECN and path MTU on loopback. Needs the racket built from this
+;; tree; skipped elsewhere.
+
+(require rackunit
+         racket/port
+         racket/runtime-path
+         openssl/rkttls
+         net/quic/udp/util/interface
+         net/quic/udp/component/ffi
+         net/quic/crypto/component/rktcrypto
+         net/quic/tls/component/rkttls
+         net/quic/recovery/util/recovery
+         net/quic/conn/util/config
+         net/quic/conn/util/conn
+         net/quic/endpoint/component/endpoint)
+
+(define-runtime-path certs "certs")
+(define (cert f) (build-path certs f))
+
+(define-syntax-rule (with-timeout secs body ...)
+  (let ([ch (make-channel)])
+    (define t (thread (lambda () (channel-put ch (with-handlers ([(lambda (e) #t) (lambda (e) (list 'exn e))]) (list 'ok (let () body ...)))))))
+    (define r (sync/timeout secs ch))
+    (cond
+      [(not r) (kill-thread t) (error 'with-timeout "no result in ~a s" secs)]
+      [(eq? (car r) 'exn) (raise (cadr r))]
+      [else (cadr r)])))
+
+(cond
+  [(not ffi-udp-available?) (printf "endpoint-test: skipped (no UDP functions in this Racket)\n")]
+  [else
+   (define udp (make-ffi-quic-udp))
+   (define crypto (make-rktcrypto-quic-crypto))
+   (define server-tls (make-rkttls-quic-tls (rkttls-server-context (cert "server.crt") (cert "server.key") #:alpn '("h3"))))
+   (define (client-tls) (make-rkttls-quic-tls (rkttls-client-context #:trust (list (cert "ca.crt")) #:alpn '("h3"))))
+   (define lo4 (bytes 127 0 0 1))
+   (define lo6 (bytes-append (make-bytes 15 0) (bytes 1)))
+
+   ;; a server that echoes every bidirectional stream back
+   (define (echo-server #:family [family 4] #:retry? [retry? #f] #:config [config default-quic-config] #:reset-key [rk #f] #:port [port 0])
+     (define ep (make-quic-endpoint #:udp udp #:crypto crypto #:tls server-tls #:server? #t #:retry? retry?
+                                    #:family family #:ip (if (= family 4) lo4 lo6) #:port port #:config config
+                                    #:reset-key rk))
+     (thread (lambda ()
+               (let loop ()
+                 (define qc (quic-accept ep))
+                 (thread (lambda ()
+                           (let streams ()
+                             (define-values (in out)
+                               (with-handlers ([exn:fail:network? (lambda (e) (values #f #f))]) (quic-connection-accept-stream qc)))
+                             (when in
+                               (thread (lambda ()
+                                         (when out
+                                           (copy-port in out)
+                                           (close-output-port out))))
+                               (streams)))))
+                 (loop))))
+     ep)
+
+   (define (client #:family [family 4] #:config [config default-quic-config] #:tls [tls (client-tls)])
+     (make-quic-endpoint #:udp udp #:crypto crypto #:tls tls #:family family #:ip (if (= family 4) lo4 lo6) #:config config))
+
+   (define (echo qc data)
+     (define-values (in out) (quic-connection-open-stream qc))
+     (define writer (thread (lambda () (write-bytes data out) (close-output-port out))))
+     (begin0 (port->bytes in) (thread-wait writer)))
+
+   (define (random-data n) (apply bytes (for/list ([i n]) (random 256))))
+
+   (for ([family '(4 6)])
+     (test-case (format "IPv~a: a stream echoed through ports" family)
+       (define srv (echo-server #:family family))
+       (define cl (client #:family family))
+       (define port (udp-address-port (quic-endpoint-local-address srv)))
+       (define qc (with-timeout 10 (quic-connect cl (if (= family 4) "127.0.0.1" "::1") port #:server-name "localhost")))
+       (check-equal? (vector-ref (struct->vector (quic-connection-tls-info qc)) 1) "h3")
+       (define data (random-data 300000))
+       (check-equal? (with-timeout 30 (echo qc data)) data)
+       (quic-connection-close qc)
+       (quic-endpoint-close cl)
+       (quic-endpoint-close srv)))
+
+   (test-case "many streams at once"
+     (define srv (echo-server))
+     (define cl (client))
+     (define qc (with-timeout 10 (quic-connect cl "127.0.0.1" (udp-address-port (quic-endpoint-local-address srv)) #:server-name "localhost")))
+     (define datas (for/list ([i 20]) (random-data (+ 1000 (* i 5000)))))
+     (define results (make-vector 20 #f))
+     (with-timeout 60
+       (for-each thread-wait
+                 (for/list ([d datas] [i (in-naturals)])
+                   (thread (lambda () (vector-set! results i (echo qc d)))))))
+     (for ([d datas] [i (in-naturals)]) (check-equal? (vector-ref results i) d (format "stream ~a" i)))
+     (quic-endpoint-close cl)
+     (quic-endpoint-close srv))
+
+   (test-case "a unidirectional stream from the server"
+     (define srv (make-quic-endpoint #:udp udp #:crypto crypto #:tls server-tls #:server? #t #:ip lo4))
+     (thread (lambda ()
+               (define qc (quic-accept srv))
+               (define-values (in out) (quic-connection-open-stream qc #:bidi? #f))
+               (check-false in)
+               (write-bytes #"pushed" out)
+               (close-output-port out)))
+     (define cl (client))
+     (define qc (with-timeout 10 (quic-connect cl "127.0.0.1" (udp-address-port (quic-endpoint-local-address srv)) #:server-name "localhost")))
+     (define-values (in out) (apply values (with-timeout 10 (call-with-values (lambda () (quic-connection-accept-stream qc)) list))))
+     (check-false out)
+     (check-equal? (with-timeout 10 (port->bytes in)) #"pushed")
+     (quic-endpoint-close cl)
+     (quic-endpoint-close srv))
+
+   (test-case "closing: the peer's ports fail, the connection ends"
+     (define srv (make-quic-endpoint #:udp udp #:crypto crypto #:tls server-tls #:server? #t #:ip lo4))
+     (define server-side (make-channel))
+     (thread (lambda () (channel-put server-side (quic-accept srv))))
+     (define cl (client))
+     (define qc (with-timeout 10 (quic-connect cl "127.0.0.1" (udp-address-port (quic-endpoint-local-address srv)) #:server-name "localhost")))
+     (define sqc (with-timeout 10 (channel-get server-side)))
+     (define-values (in out) (quic-connection-open-stream qc))
+     (write-bytes #"x" out) (flush-output out)
+     (quic-connection-close sqc 42 "server done")
+     (with-timeout 10 (quic-connection-wait qc))
+     (check-equal? (quic-connection-error qc) '(application 42 #"server done"))
+     (check-exn exn:fail:network? (lambda () (with-timeout 10 (read-bytes 1 in))))
+     (check-exn exn:fail:network? (lambda () (quic-connection-open-stream qc)))
+     (quic-endpoint-close cl)
+     (quic-endpoint-close srv))
+
+   (test-case "Retry before the handshake"
+     (define srv (echo-server #:retry? #t))
+     (define cl (client))
+     (define qc (with-timeout 10 (quic-connect cl "127.0.0.1" (udp-address-port (quic-endpoint-local-address srv)) #:server-name "localhost")))
+     (check-equal? (with-timeout 10 (echo qc #"after retry")) #"after retry")
+     (quic-endpoint-close cl)
+     (quic-endpoint-close srv))
+
+   (test-case "a server that lost its state answers with a stateless reset"
+     (define key (make-bytes 32 9))
+     (define srv (echo-server #:reset-key key))
+     (define port (udp-address-port (quic-endpoint-local-address srv)))
+     (define cl (client))
+     (define qc (with-timeout 10 (quic-connect cl "127.0.0.1" port #:server-name "localhost")))
+     (check-equal? (with-timeout 10 (echo qc #"one")) #"one")
+     ;; the server goes away without a word, and a new one with the same key takes its port
+     (quic-endpoint-abandon srv)
+     (define srv2 (echo-server #:reset-key key #:port port))
+     (define-values (in out) (quic-connection-open-stream qc))
+     (write-bytes #"two" out) (flush-output out)
+     (with-timeout 10 (quic-connection-wait qc))
+     (check-equal? (quic-connection-error qc) '(stateless-reset))
+     (quic-endpoint-close cl)
+     (quic-endpoint-close srv2))
+
+   (test-case "client migration to a new local port"
+     (define srv (echo-server))
+     (define cl (client))
+     (define qc (with-timeout 10 (quic-connect cl "127.0.0.1" (udp-address-port (quic-endpoint-local-address srv)) #:server-name "localhost")))
+     (check-equal? (with-timeout 10 (echo qc #"before")) #"before")
+     (define new-local (quic-connection-migrate qc))
+     (check-not-equal? (udp-address-port new-local) (udp-address-port (quic-endpoint-local-address cl)))
+     (define t0 (current-inexact-milliseconds))
+     (check-equal? (with-timeout 10 (echo qc (make-bytes 100000 7))) (make-bytes 100000 7))
+     ;; on the new path at once (falling back to the old one after a failed validation takes 3 s)
+     (check-true (< (- (current-inexact-milliseconds) t0) 1000))
+     (define p (quic-endpoint-call cl (lambda () (conn-peer-address (quic-connection-engine qc)))))
+     (check-equal? (vector-ref (struct->vector p) 1) 1 "the connection uses the endpoint's second socket")
+     (quic-endpoint-close cl)
+     (quic-endpoint-close srv))
+
+   (test-case "ECN and path MTU on loopback"
+     (define srv (echo-server))
+     (define cl (client))
+     (define qc (with-timeout 10 (quic-connect cl "127.0.0.1" (udp-address-port (quic-endpoint-local-address srv)) #:server-name "localhost")))
+     (with-timeout 30 (echo qc (random-data 200000)))
+     (sleep 0.5)
+     (define r (quic-endpoint-call cl (lambda () (conn-recovery (quic-connection-engine qc)))))
+     (check-equal? (recovery-ecn-state r) 'capable "loopback keeps the marks")
+     (check-equal? (recovery-max-datagram-size r) 1452 "loopback carries the configured maximum")
+     (quic-endpoint-close cl)
+     (quic-endpoint-close srv))])
