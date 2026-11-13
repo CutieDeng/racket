@@ -1124,27 +1124,63 @@
 ) ; end define
 
 ;; 取深度 d 的块 c 中第 i 个原子
+;; 取深度 d 的块 c 中第 i 个原子。packed 情形内联 (移位定位), 避免每层一次多值返回;
+;; 只有非 packed 块才走 chunk-locate 的线性扫描。
 (define (chunk-descend c i d
         ) ; end chunk-descend
-  (cond
-    [(fx= d 0
-     ) ; end fx=
-     (chunk-ref c i
-     ) ; end chunk-ref
-    ] ; end clause
-    [else
-     (define-values (q j
-                    ) ; end q
-       (chunk-locate c i d
-       ) ; end chunk-locate
-     ) ; end define-values
-     (chunk-descend (chunk-ref c q
-                    ) ; end chunk-ref
-                    j (fx- d 1
-                      ) ; end fx-
-     ) ; end chunk-descend
-    ] ; end else
-  ) ; end cond
+  (let loop ([c c
+             ] ; end c
+             [i i
+             ] ; end i
+             [d d
+             ] ; end d
+            ) ; end form
+    (cond
+      [(unsafe-fx= d 0
+       ) ; end unsafe-fx=
+       (chunk-ref c i
+       ) ; end chunk-ref
+      ] ; end clause
+      [else
+       (define sh (unsafe-vector*-ref MAXW-SHIFT d
+                  ) ; end unsafe-vector*-ref
+       ) ; end define
+       (cond
+         [(unsafe-fx= (chunk-weight c
+                      ) ; end chunk-weight
+                      (unsafe-fxlshift (chunk-vsize c
+                                       ) ; end chunk-vsize
+                                       sh
+                      ) ; end unsafe-fxlshift
+          ) ; end unsafe-fx=
+          (loop (chunk-ref c (unsafe-fxrshift i sh
+                             ) ; end unsafe-fxrshift
+                ) ; end chunk-ref
+                (unsafe-fxand i (unsafe-fx- (unsafe-fxlshift 1 sh
+                                            ) ; end unsafe-fxlshift
+                                            1
+                                ) ; end unsafe-fx-
+                ) ; end unsafe-fxand
+                (unsafe-fx- d 1
+                ) ; end unsafe-fx-
+          ) ; end loop
+         ] ; end clause
+         [else
+          (define-values (q j
+                         ) ; end q
+            (chunk-locate c i d
+            ) ; end chunk-locate
+          ) ; end define-values
+          (loop (chunk-ref c q
+                ) ; end chunk-ref
+            j (unsafe-fx- d 1
+              ) ; end unsafe-fx-
+          ) ; end loop
+         ] ; end else
+       ) ; end cond
+      ] ; end else
+    ) ; end cond
+  ) ; end let
 ) ; end define
 
 ;; 把第 i 个原子替换为 x; 权重不变。原地成功时返回同一块 (eq?)。
