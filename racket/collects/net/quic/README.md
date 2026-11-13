@@ -86,7 +86,7 @@
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | Q0 | 先决条件 1、2 | C 测试；FFI 绑定在 Racket 里走一次握手 |
-| Q1 | `wire` | 附录 A 向量、往返 |
+| Q1 | `wire` | 附录 A 向量、往返（2026-11-13 完成：`pkgs/net-test/tests/net/quic/wire-test.rkt` 15 项） |
 | Q2 | `crypto`、`tls` 的接口与组件；包保护 util | RFC 9001 附录 A 经 util |
 | Q3 | `recovery` | 场景测试 |
 | Q4 | `stream` | 场景与随机测试 |
