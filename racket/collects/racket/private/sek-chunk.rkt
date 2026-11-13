@@ -36,7 +36,7 @@
          chunk-push-front chunk-push-back
          chunk-pop-front chunk-pop-back
          chunk-set
-         chunk-singleton chunk-of-list chunk-copy chunk-from-vector
+         chunk-singleton chunk-of-list chunk-of-items chunk-copy chunk-from-vector
          chunk-locate chunk-descend chunk-descend-set
          chunk-split3 chunk-append chunk-fuse-list
          chunk-for-each chunk-fold chunk->list
@@ -499,6 +499,7 @@
 ) ; end define
 
 ;; items: 条目列表 (长度 ≤ 容量), w: 总权重
+;; items: 条目列表 (长度 ≤ 容量), w: 总权重
 (define (chunk-of-list id items w d
         ) ; end chunk-of-list
   (define data (make-vector (depth-cap d
@@ -528,6 +529,51 @@
         ] ; end else
       ) ; end cond
     ) ; end let
+  ) ; end define
+  (make-chunk (support data (pack 0 n
+                            ) ; end pack
+              ) ; end support
+              0 n (own id
+                  ) ; end own
+              w
+  ) ; end make-chunk
+) ; end define
+
+;; 新独占块 = 向量 items 的 [s, e) 段 (深度 d 的条目, 条目数 ≤ 容量), 权重现算
+(define (chunk-of-items id items s e d
+        ) ; end chunk-of-items
+  (define n (fx- e s
+            ) ; end fx-
+  ) ; end define
+  (define data (make-vector (depth-cap d
+                            ) ; end depth-cap
+                            #f
+               ) ; end make-vector
+  ) ; end define
+  (vector-copy! data 0 items s e
+  ) ; end vector-copy!
+  (define w
+    (if (fx= d 0
+        ) ; end fx=
+        n
+        (let loop ([i s
+                   ] ; end i
+                   [w 0
+                   ] ; end w
+                  ) ; end form
+          (if (fx< i e
+              ) ; end fx<
+              (loop (fx+ i 1
+                    ) ; end fx+
+                (fx+ w (chunk-weight (vector*-ref items i
+                                     ) ; end vector*-ref
+                       ) ; end chunk-weight
+                ) ; end fx+
+              ) ; end loop
+              w
+          ) ; end if
+        ) ; end let
+    ) ; end if
   ) ; end define
   (make-chunk (support data (pack 0 n
                             ) ; end pack

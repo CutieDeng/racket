@@ -36,7 +36,7 @@
          esek-push-front! esek-push-back!
          esek-pop-front! esek-pop-back!
          esek-first esek-last
-         esek-ref esek-set!
+         esek-ref esek-set! esek-ref/checked esek-set!/checked
          esek-clear!
          esek-append! esek-split!
          esek-snapshot root->esek esek-copy
@@ -1198,8 +1198,18 @@
   ) ; end define
 ) ; end begin-encourage-inline
 
-(define (esek-ref e i
-        ) ; end esek-ref
+;; 越界时才算长度报错 (正常路径不多走一遍五段权重); i 已是非负 fixnum
+(define (range-fail who e i
+        ) ; end range-fail
+  (raise-range-error who "mutable-sek" "" i e 0 (fx- (esek-length e
+                                                     ) ; end esek-length
+                                                     1
+                                                ) ; end fx-
+  ) ; end raise-range-error
+) ; end define
+
+(define (esek-ref/checked who e i
+        ) ; end esek-ref/checked
   (define wf (mutable-sek-fsize e
              ) ; end mutable-sek-fsize
   ) ; end define
@@ -1255,18 +1265,30 @@
            (define wbi (chunk-weight bi
                        ) ; end chunk-weight
            ) ; end define
-           (if (unsafe-fx< i3 wbi
-               ) ; end unsafe-fx<
-               (chunk-ref bi i3
-               ) ; end chunk-ref
-               (raw-ref (mutable-sek-bdata e
-                        ) ; end mutable-sek-bdata
-                        (mutable-sek-bhead e
-                        ) ; end mutable-sek-bhead
-                        (unsafe-fx- i3 wbi
-                        ) ; end unsafe-fx-
-               ) ; end raw-ref
-           ) ; end if
+           (cond
+             [(unsafe-fx< i3 wbi
+              ) ; end unsafe-fx<
+              (chunk-ref bi i3
+              ) ; end chunk-ref
+             ] ; end clause
+             [else
+              (define i4 (unsafe-fx- i3 wbi
+                         ) ; end unsafe-fx-
+              ) ; end define
+              (if (unsafe-fx< i4 (mutable-sek-bsize e
+                                 ) ; end mutable-sek-bsize
+                  ) ; end unsafe-fx<
+                  (raw-ref (mutable-sek-bdata e
+                           ) ; end mutable-sek-bdata
+                           (mutable-sek-bhead e
+                           ) ; end mutable-sek-bhead
+                           i4
+                  ) ; end raw-ref
+                  (range-fail who e i
+                  ) ; end range-fail
+              ) ; end if
+             ] ; end else
+           ) ; end cond
           ] ; end else
         ) ; end cond
        ] ; end else
@@ -1275,8 +1297,14 @@
   ) ; end cond
 ) ; end define
 
-(define (esek-set! e i x
-        ) ; end esek-set!
+(define (esek-ref e i
+        ) ; end esek-ref
+  (esek-ref/checked 'mutable-sek-ref e i
+  ) ; end esek-ref/checked
+) ; end define
+
+(define (esek-set!/checked who e i x
+        ) ; end esek-set!/checked
   (define wf (mutable-sek-fsize e
              ) ; end mutable-sek-fsize
   ) ; end define
@@ -1347,16 +1375,26 @@
               ) ; end set-mutable-sek-iback!
              ] ; end clause
              [else
-              (own-back! e
-              ) ; end own-back!
-              (raw-set! (mutable-sek-bdata e
-                        ) ; end mutable-sek-bdata
-                        (mutable-sek-bhead e
-                        ) ; end mutable-sek-bhead
-                        (unsafe-fx- i3 wbi
-                        ) ; end unsafe-fx-
-                        x
-              ) ; end raw-set!
+              (define i4 (unsafe-fx- i3 wbi
+                         ) ; end unsafe-fx-
+              ) ; end define
+              (cond
+                [(unsafe-fx< i4 (mutable-sek-bsize e
+                                ) ; end mutable-sek-bsize
+                 ) ; end unsafe-fx<
+                 (own-back! e
+                 ) ; end own-back!
+                 (raw-set! (mutable-sek-bdata e
+                           ) ; end mutable-sek-bdata
+                           (mutable-sek-bhead e
+                           ) ; end mutable-sek-bhead
+                           i4 x
+                 ) ; end raw-set!
+                ] ; end clause
+                [else (range-fail who e i
+                      ) ; end range-fail
+                ] ; end else
+              ) ; end cond
              ] ; end else
            ) ; end cond
           ] ; end else
@@ -1365,6 +1403,12 @@
      ) ; end cond
     ] ; end else
   ) ; end cond
+) ; end define
+
+(define (esek-set! e i x
+        ) ; end esek-set!
+  (esek-set!/checked 'mutable-sek-set! e i x
+  ) ; end esek-set!/checked
 ) ; end define
 
 ;; ---------------------------------------------------------------------------
@@ -1689,72 +1733,71 @@
 
 (define (esek-for-each e proc
         ) ; end esek-for-each
-  (raw-for-each (mutable-sek-fdata e
-                ) ; end mutable-sek-fdata
-                (mutable-sek-fhead e
-                ) ; end mutable-sek-fhead
-                (mutable-sek-fsize e
-                ) ; end mutable-sek-fsize
-                proc
-  ) ; end raw-for-each
-  (chunk-for-each (mutable-sek-ifront e
-                  ) ; end mutable-sek-ifront
-                  proc
-  ) ; end chunk-for-each
-  (tree-for-each (mutable-sek-middle e
-                 ) ; end mutable-sek-middle
-                 1 proc
-  ) ; end tree-for-each
-  (chunk-for-each (mutable-sek-iback e
-                  ) ; end mutable-sek-iback
-                  proc
-  ) ; end chunk-for-each
-  (raw-for-each (mutable-sek-bdata e
-                ) ; end mutable-sek-bdata
-                (mutable-sek-bhead e
-                ) ; end mutable-sek-bhead
-                (mutable-sek-bsize e
-                ) ; end mutable-sek-bsize
-                proc
-  ) ; end raw-for-each
+  (let loop ([cur (esek-cursor e
+                  ) ; end esek-cursor
+             ] ; end cur
+            ) ; end form
+    (define-values (v s end cur*
+                   ) ; end v
+      (cursor-next cur
+      ) ; end cursor-next
+    ) ; end define-values
+    (when v
+      (let seg ([i s
+                ] ; end i
+               ) ; end form
+        (when (fx< i end
+              ) ; end fx<
+          (proc (vector*-ref v i
+                ) ; end vector*-ref
+          ) ; end proc
+          (seg (fx+ i 1
+               ) ; end fx+
+          ) ; end seg
+        ) ; end when
+      ) ; end let
+      (loop cur*
+      ) ; end loop
+    ) ; end when
+  ) ; end let
 ) ; end define
 
 (define (esek-fold e proc acc
         ) ; end esek-fold
-  (let* ([acc (raw-fold (mutable-sek-fdata e
-                        ) ; end mutable-sek-fdata
-                        (mutable-sek-fhead e
-                        ) ; end mutable-sek-fhead
-                        (mutable-sek-fsize e
-                        ) ; end mutable-sek-fsize
-                        proc acc
-              ) ; end raw-fold
-         ] ; end acc
-         [acc (chunk-fold (mutable-sek-ifront e
-                          ) ; end mutable-sek-ifront
-                          proc acc
-              ) ; end chunk-fold
-         ] ; end acc
-         [acc (tree-fold (mutable-sek-middle e
-                         ) ; end mutable-sek-middle
-                         1 proc acc
-              ) ; end tree-fold
-         ] ; end acc
-         [acc (chunk-fold (mutable-sek-iback e
-                          ) ; end mutable-sek-iback
-                          proc acc
-              ) ; end chunk-fold
-         ] ; end acc
-        ) ; end form
-    (raw-fold (mutable-sek-bdata e
-              ) ; end mutable-sek-bdata
-              (mutable-sek-bhead e
-              ) ; end mutable-sek-bhead
-              (mutable-sek-bsize e
-              ) ; end mutable-sek-bsize
-              proc acc
-    ) ; end raw-fold
-  ) ; end let*
+  (let loop ([cur (esek-cursor e
+                  ) ; end esek-cursor
+             ] ; end cur
+             [acc acc
+             ] ; end acc
+            ) ; end form
+    (define-values (v s end cur*
+                   ) ; end v
+      (cursor-next cur
+      ) ; end cursor-next
+    ) ; end define-values
+    (if v
+        (loop cur*
+              (let seg ([i s
+                        ] ; end i
+                        [acc acc
+                        ] ; end acc
+                       ) ; end form
+                (if (fx< i end
+                    ) ; end fx<
+                    (seg (fx+ i 1
+                         ) ; end fx+
+                         (proc (vector*-ref v i
+                               ) ; end vector*-ref
+                               acc
+                         ) ; end proc
+                    ) ; end seg
+                    acc
+                ) ; end if
+              ) ; end let
+        ) ; end loop
+        acc
+    ) ; end if
+  ) ; end let
 ) ; end define
 
 (define (esek->list e

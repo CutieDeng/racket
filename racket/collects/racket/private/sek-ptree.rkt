@@ -1243,88 +1243,80 @@
 ;; ---------------------------------------------------------------------------
 ;; 遍历 (原子顺序)
 
-(define (chunk-for-each-atoms c d proc
-        ) ; end chunk-for-each-atoms
-  (if (fx= d 0
-      ) ; end fx=
-      (chunk-for-each c proc
-      ) ; end chunk-for-each
-      (chunk-for-each c (lambda (sub
-                                ) ; end sub
-                          (chunk-for-each-atoms sub (fx- d 1
-                                                    ) ; end fx-
-                                                proc
-                          ) ; end chunk-for-each-atoms
-                        ) ; end lambda
-      ) ; end chunk-for-each
-  ) ; end if
-) ; end define
 
+
+;; 遍历 (原子顺序): 走分段游标, 段内是无分配的紧循环, 不为每层造闭包
 (define (tree-for-each t d proc
         ) ; end tree-for-each
-  (unless (the-empty? t
-          ) ; end the-empty?
-    (chunk-for-each-atoms (level-front t
-                          ) ; end level-front
-                          d proc
-    ) ; end chunk-for-each-atoms
-    (tree-for-each (level-middle t
-                   ) ; end level-middle
-                   (fx+ d 1
-                   ) ; end fx+
-                   proc
-    ) ; end tree-for-each
-    (chunk-for-each-atoms (level-back t
-                          ) ; end level-back
-                          d proc
-    ) ; end chunk-for-each-atoms
-  ) ; end unless
+  (let loop ([cur (list (vector 'tree t d
+                        ) ; end vector
+                  ) ; end list
+             ] ; end cur
+            ) ; end form
+    (define-values (v s e cur*
+                   ) ; end v
+      (cursor-next cur
+      ) ; end cursor-next
+    ) ; end define-values
+    (when v
+      (let seg ([i s
+                ] ; end i
+               ) ; end form
+        (when (fx< i e
+              ) ; end fx<
+          (proc (vector*-ref v i
+                ) ; end vector*-ref
+          ) ; end proc
+          (seg (fx+ i 1
+               ) ; end fx+
+          ) ; end seg
+        ) ; end when
+      ) ; end let
+      (loop cur*
+      ) ; end loop
+    ) ; end when
+  ) ; end let
 ) ; end define
 
-(define (chunk-fold-atoms c d proc acc
-        ) ; end chunk-fold-atoms
-  (if (fx= d 0
-      ) ; end fx=
-      (chunk-fold c proc acc
-      ) ; end chunk-fold
-      (chunk-fold c (lambda (sub acc
-                            ) ; end sub
-                      (chunk-fold-atoms sub (fx- d 1
-                                            ) ; end fx-
-                                        proc acc
-                      ) ; end chunk-fold-atoms
-                    ) ; end lambda
-                  acc
-      ) ; end chunk-fold
-  ) ; end if
-) ; end define
+
 
 (define (tree-fold t d proc acc
         ) ; end tree-fold
-  (cond
-    [(the-empty? t
-     ) ; end the-empty?
-     acc
-    ] ; end clause
-    [else
-     (define a1 (chunk-fold-atoms (level-front t
-                                  ) ; end level-front
-                                  d proc acc
-                ) ; end chunk-fold-atoms
-     ) ; end define
-     (define a2 (tree-fold (level-middle t
-                           ) ; end level-middle
-                           (fx+ d 1
-                           ) ; end fx+
-                           proc a1
-                ) ; end tree-fold
-     ) ; end define
-     (chunk-fold-atoms (level-back t
-                       ) ; end level-back
-                       d proc a2
-     ) ; end chunk-fold-atoms
-    ] ; end else
-  ) ; end cond
+  (let loop ([cur (list (vector 'tree t d
+                        ) ; end vector
+                  ) ; end list
+             ] ; end cur
+             [acc acc
+             ] ; end acc
+            ) ; end form
+    (define-values (v s e cur*
+                   ) ; end v
+      (cursor-next cur
+      ) ; end cursor-next
+    ) ; end define-values
+    (if v
+        (loop cur*
+              (let seg ([i s
+                        ] ; end i
+                        [acc acc
+                        ] ; end acc
+                       ) ; end form
+                (if (fx< i e
+                    ) ; end fx<
+                    (seg (fx+ i 1
+                         ) ; end fx+
+                         (proc (vector*-ref v i
+                               ) ; end vector*-ref
+                               acc
+                         ) ; end proc
+                    ) ; end seg
+                    acc
+                ) ; end if
+              ) ; end let
+        ) ; end loop
+        acc
+    ) ; end if
+  ) ; end let
 ) ; end define
 
 (define (tree->list t
@@ -1951,67 +1943,71 @@
 
 (define (root-for-each r proc
         ) ; end root-for-each
-  (cond
-    [(the-empty? r
-     ) ; end the-empty?
-     (void
-     ) ; end void
-    ] ; end clause
-    [(vector? r
-     ) ; end vector?
-     (let loop ([i 0
+  (let loop ([cur (root-cursor r
+                  ) ; end root-cursor
+             ] ; end cur
+            ) ; end form
+    (define-values (v s e cur*
+                   ) ; end v
+      (cursor-next cur
+      ) ; end cursor-next
+    ) ; end define-values
+    (when v
+      (let seg ([i s
                 ] ; end i
                ) ; end form
-       (when (fx< i (vector*-length r
-                    ) ; end vector*-length
-             ) ; end fx<
-         (proc (vector*-ref r i
-               ) ; end vector*-ref
-         ) ; end proc
-         (loop (fx+ i 1
+        (when (fx< i e
+              ) ; end fx<
+          (proc (vector*-ref v i
+                ) ; end vector*-ref
+          ) ; end proc
+          (seg (fx+ i 1
                ) ; end fx+
-         ) ; end loop
-       ) ; end when
-     ) ; end let
-    ] ; end clause
-    [else (tree-for-each r 0 proc
-          ) ; end tree-for-each
-    ] ; end else
-  ) ; end cond
+          ) ; end seg
+        ) ; end when
+      ) ; end let
+      (loop cur*
+      ) ; end loop
+    ) ; end when
+  ) ; end let
 ) ; end define
 
 (define (root-fold r proc acc
         ) ; end root-fold
-  (cond
-    [(the-empty? r
-     ) ; end the-empty?
-     acc
-    ] ; end clause
-    [(vector? r
-     ) ; end vector?
-     (let loop ([i 0
-                ] ; end i
-                [acc acc
-                ] ; end acc
-               ) ; end form
-       (if (fx< i (vector*-length r
-                  ) ; end vector*-length
-           ) ; end fx<
-           (loop (fx+ i 1
-                 ) ; end fx+
-             (proc (vector*-ref r i
-                   ) ; end vector*-ref
-                   acc
-             ) ; end proc
-           ) ; end loop
-           acc
-       ) ; end if
-     ) ; end let
-    ] ; end clause
-    [else (tree-fold r 0 proc acc
-          ) ; end tree-fold
-    ] ; end else
-  ) ; end cond
+  (let loop ([cur (root-cursor r
+                  ) ; end root-cursor
+             ] ; end cur
+             [acc acc
+             ] ; end acc
+            ) ; end form
+    (define-values (v s e cur*
+                   ) ; end v
+      (cursor-next cur
+      ) ; end cursor-next
+    ) ; end define-values
+    (if v
+        (loop cur*
+              (let seg ([i s
+                        ] ; end i
+                        [acc acc
+                        ] ; end acc
+                       ) ; end form
+                (if (fx< i e
+                    ) ; end fx<
+                    (seg (fx+ i 1
+                         ) ; end fx+
+                         (proc (vector*-ref v i
+                               ) ; end vector*-ref
+                               acc
+                         ) ; end proc
+                    ) ; end seg
+                    acc
+                ) ; end if
+              ) ; end let
+        ) ; end loop
+        acc
+    ) ; end if
+  ) ; end let
 ) ; end define
 
 (define (root->list r
@@ -2050,6 +2046,8 @@
 ) ; end define
 
 ;; 批量构建: 满块直接装, O(n)
+;; 批量构建, 自底向上: 叶块直接从 v 复制, 再把块逐层 16 个一组装成上层块, 不走 push。
+;; 每层: 第一组做 front、最后一组做 back、中间各组 (都是满块, 满足密度不变量) 递归成 middle。
 (define (vector->root v [start 0
                         ] ; end start
                       [end (vector*-length v
@@ -2073,80 +2071,193 @@
      (define id (make-owner
                 ) ; end make-owner
      ) ; end define
-     (define (leaf s e
-             ) ; end leaf
-       (chunk-from-vector id v s e (fx- e s
-                                   ) ; end fx-
-                          0
-       ) ; end chunk-from-vector
-     ) ; end define
-     (define nchunks (fxquotient (fx+ n (fx- LEAF-CAP 1
+     (define nleaves (fxquotient (fx+ n (fx- LEAF-CAP 1
                                         ) ; end fx-
                                  ) ; end fx+
                                  LEAF-CAP
                      ) ; end fxquotient
      ) ; end define
-     (cond
-       [(fx= nchunks 1
-        ) ; end fx=
-        (level n (leaf start end
-                 ) ; end leaf
-               the-empty empty-chunk
-        ) ; end level
-       ] ; end clause
-       [else
-        (define f (leaf start (fx+ start LEAF-CAP
-                              ) ; end fx+
-                  ) ; end leaf
-        ) ; end define
-        (define b (leaf (fx+ start (fx* (fx- nchunks 1
-                                        ) ; end fx-
-                                        LEAF-CAP
-                                   ) ; end fx*
-                        ) ; end fx+
-                        end
-                  ) ; end leaf
-        ) ; end define
-        (define m
-          (let loop ([k 1
-                     ] ; end k
-                     [m the-empty
-                     ] ; end m
-                    ) ; end form
-            (if (fx< k (fx- nchunks 1
-                       ) ; end fx-
-                ) ; end fx<
-                (let ([s (fx+ start (fx* k LEAF-CAP
-                                    ) ; end fx*
-                         ) ; end fx+
-                      ] ; end s
-                     ) ; end form
-                  (loop (fx+ k 1
-                        ) ; end fx+
-                        (tree-push-back id m (leaf s (fx+ s LEAF-CAP
-                                                     ) ; end fx+
-                                             ) ; end leaf
-                                        LEAF-CAP 1
-                        ) ; end tree-push-back
-                  ) ; end loop
-                ) ; end let
-                m
-            ) ; end if
-          ) ; end let
-        ) ; end define
-        (level n f m b
-        ) ; end level
-       ] ; end else
-     ) ; end cond
+     (define leaves
+       (build-vector nleaves
+                     (lambda (k
+                             ) ; end k
+                       (define s (fx+ start (fx* k LEAF-CAP
+                                            ) ; end fx*
+                                 ) ; end fx+
+                       ) ; end define
+                       (chunk-of-items id v s (fxmin end (fx+ s LEAF-CAP
+                                                         ) ; end fx+
+                                              ) ; end fxmin
+                                       0
+                       ) ; end chunk-of-items
+                     ) ; end lambda
+       ) ; end build-vector
+     ) ; end define
+     (build-level id leaves n 0
+     ) ; end build-level
     ] ; end else
   ) ; end cond
 ) ; end define
 
+;; items: 深度 d 的块向量 (非空), w: 它们的总权重 → 深度 d 的树
+(define (build-level id items w d
+        ) ; end build-level
+  (define k (vector*-length items
+            ) ; end vector*-length
+  ) ; end define
+  (cond
+    [(fx= k 1
+     ) ; end fx=
+     (level w (vector*-ref items 0
+              ) ; end vector*-ref
+            the-empty empty-chunk
+     ) ; end level
+    ] ; end clause
+    [else
+     (define f (vector*-ref items 0
+               ) ; end vector*-ref
+     ) ; end define
+     (define b (vector*-ref items (fx- k 1
+                                  ) ; end fx-
+               ) ; end vector*-ref
+     ) ; end define
+     (define inner (fx- k 2
+                   ) ; end fx-
+     ) ; end define
+      ; 中间条目数
+     (define m
+       (cond
+         [(fx= inner 0
+          ) ; end fx=
+          the-empty
+         ] ; end clause
+         [else
+          (define groups (fxquotient (fx+ inner (fx- NODE-CAP 1
+                                                ) ; end fx-
+                                     ) ; end fx+
+                                     NODE-CAP
+                         ) ; end fxquotient
+          ) ; end define
+          (define nodes
+            (build-vector groups
+                          (lambda (g
+                                  ) ; end g
+                            (define s (fx+ 1 (fx* g NODE-CAP
+                                             ) ; end fx*
+                                      ) ; end fx+
+                            ) ; end define
+                            (chunk-of-items id items s (fxmin (fx- k 1
+                                                              ) ; end fx-
+                                                              (fx+ s NODE-CAP
+                                                              ) ; end fx+
+                                                       ) ; end fxmin
+                                            (fx+ d 1
+                                            ) ; end fx+
+                            ) ; end chunk-of-items
+                          ) ; end lambda
+            ) ; end build-vector
+          ) ; end define
+          (build-level id nodes
+                       (fx- w (fx+ (chunk-weight f
+                                   ) ; end chunk-weight
+                                   (chunk-weight b
+                                   ) ; end chunk-weight
+                              ) ; end fx+
+                       ) ; end fx-
+                       (fx+ d 1
+                       ) ; end fx+
+          ) ; end build-level
+         ] ; end else
+       ) ; end cond
+     ) ; end define
+     (level w f m b
+     ) ; end level
+    ] ; end else
+  ) ; end cond
+) ; end define
+
+;; 直接从列表装叶块 (不经过 list->vector), 再自底向上建树
 (define (list->root lst
         ) ; end list->root
-  (vector->root (list->vector lst
-                ) ; end list->vector
-  ) ; end vector->root
+  (define n (length lst
+            ) ; end length
+  ) ; end define
+  (cond
+    [(fx= n 0
+     ) ; end fx=
+     the-empty
+    ] ; end clause
+    [(fx<= n SHORT-MAX
+     ) ; end fx<=
+     (list->vector lst
+     ) ; end list->vector
+    ] ; end clause
+    [else
+     (define id (make-owner
+                ) ; end make-owner
+     ) ; end define
+     (define nleaves (fxquotient (fx+ n (fx- LEAF-CAP 1
+                                        ) ; end fx-
+                                 ) ; end fx+
+                                 LEAF-CAP
+                     ) ; end fxquotient
+     ) ; end define
+     (define leaves (make-vector nleaves #f
+                    ) ; end make-vector
+     ) ; end define
+     (let loop ([lst lst
+                ] ; end lst
+                [k 0
+                ] ; end k
+                [left n
+                ] ; end left
+               ) ; end form
+       (when (fx< k nleaves
+             ) ; end fx<
+         (define m (fxmin left LEAF-CAP
+                   ) ; end fxmin
+         ) ; end define
+         (define data (make-vector LEAF-CAP #f
+                      ) ; end make-vector
+         ) ; end define
+         (define rest
+           (let fill ([lst lst
+                      ] ; end lst
+                      [i 0
+                      ] ; end i
+                     ) ; end form
+             (if (fx< i m
+                 ) ; end fx<
+                 (begin (vector*-set! data i (car lst
+                                             ) ; end car
+                        ) ; end vector*-set!
+                   (fill (cdr lst
+                         ) ; end cdr
+                         (fx+ i 1
+                         ) ; end fx+
+                   ) ; end fill
+                 ) ; end begin
+                 lst
+             ) ; end if
+           ) ; end let
+         ) ; end define
+         (vector*-set! leaves k (make-chunk (support data (pack 0 m
+                                                          ) ; end pack
+                                            ) ; end support
+                                            0 m id m
+                                ) ; end make-chunk
+         ) ; end vector*-set!
+         (loop rest (fx+ k 1
+                    ) ; end fx+
+           (fx- left m
+           ) ; end fx-
+         ) ; end loop
+       ) ; end when
+     ) ; end let
+     (build-level id leaves n 0
+     ) ; end build-level
+    ] ; end else
+  ) ; end cond
 ) ; end define
 
 (define (root-check r who [id #f

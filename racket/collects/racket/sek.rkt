@@ -1360,24 +1360,32 @@
         ) ; end mutable-sek-ref
   (check-esek 'mutable-sek-ref e
   ) ; end check-esek
-  (check-eindex 'mutable-sek-ref e (esek-length e
-                                   ) ; end esek-length
-                i
-  ) ; end check-eindex
-  (esek-ref e i
-  ) ; end esek-ref
+  (unless (and (fixnum? i
+               ) ; end fixnum?
+               (fx>= i 0
+               ) ; end fx>=
+          ) ; end and
+    (raise-argument-error 'mutable-sek-ref "exact-nonnegative-integer?" i
+    ) ; end raise-argument-error
+  ) ; end unless
+  (esek-ref/checked 'mutable-sek-ref e i
+  ) ; end esek-ref/checked
 ) ; end define
 
 (define (mutable-sek-set! e i x
         ) ; end mutable-sek-set!
   (check-esek 'mutable-sek-set! e
   ) ; end check-esek
-  (check-eindex 'mutable-sek-set! e (esek-length e
-                                    ) ; end esek-length
-                i
-  ) ; end check-eindex
-  (esek-set! e i x
-  ) ; end esek-set!
+  (unless (and (fixnum? i
+               ) ; end fixnum?
+               (fx>= i 0
+               ) ; end fx>=
+          ) ; end and
+    (raise-argument-error 'mutable-sek-set! "exact-nonnegative-integer?" i
+    ) ; end raise-argument-error
+  ) ; end unless
+  (esek-set!/checked 'mutable-sek-set! e i x
+  ) ; end esek-set!/checked
 ) ; end define
 
 (define (mutable-sek-first e
