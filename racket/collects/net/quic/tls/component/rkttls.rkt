@@ -46,23 +46,25 @@
               (new-session ctx server-name tp early? early-context))))
 
 ;; the connection's state; t is #f once freed (close, custodian shutdown, or finalization)
-;; unregister: drops the custodian registration, or #f
-(struct state ([t #:mutable] event [unregister #:mutable]))
+;; unregister: drops the custodian registration, or #f. ctx: the rkttls-context, held here so the C
+;; context stays alive as long as the connection is reachable (a reference such as `(void ctx)` in the
+;; finalizer would not do: the compiler drops it, and the closure no longer holds ctx).
+(struct state ([t #:mutable] event [unregister #:mutable] ctx))
 
 (define (new-session ctx server-name tp early? early-context)
   (define who 'new-session)
   (unless (bytes? tp) (raise-argument-error who "bytes?" tp))
   (define client? (eq? 'client (rkttls-context-role ctx)))
-  (define st (state #f (make-rkttls_quic_event 0 0 0 #f 0) #f))
-  ;; freed when the current custodian shuts down or when `st` becomes unreachable; the callback refers
-  ;; to `ctx`, so the C context outlives the connection
+  (define st (state #f (make-rkttls_quic_event 0 0 0 #f 0) #f ctx))
+  ;; freed when the current custodian shuts down or when `st` becomes unreachable (rkttls_free does
+  ;; not touch the context, so the order of the two finalizers does not matter)
   (call-as-atomic
    (lambda ()
      (define t (rkttls_new_quic (rkttls-context-ptr ctx) (and client? server-name)))
      (when t
        (set-state-t! st t)
        (register-finalizer-and-custodian-shutdown
-        st (lambda (st) (free!/atomic st) (void ctx))
+        st (lambda (st) (free!/atomic st))
         #:custodian-available (lambda (unregister) (set-state-unregister! st unregister))))))
   (unless (state-t st) (raise-quic-error INTERNAL_ERROR #f "TLS: cannot create a QUIC connection (out of memory, or no ALPN)"))
   (define (call who f) ; f: t -> result, run atomically against a concurrent free

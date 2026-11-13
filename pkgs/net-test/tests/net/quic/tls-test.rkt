@@ -140,6 +140,18 @@
   (check-equal? (exn:fail:quic-code e2) (crypto-error-code 48))
   (check-regexp-match #rx"TLS: " (exn-message e2)))
 
+(test-case "the C context lives as long as a session made from it"
+  ;; nothing but the session refers to the client context; collections and finalizers run before
+  ;; the handshake (a context freed early made the client reject the server's ALPN)
+  (define c (side ((quic-tls-new-session (client-tls)) #:server-name "localhost" #:transport-params client-tp) '() #f))
+  (for ([i 4]) (collect-garbage) (sleep 0.05))
+  (define s (side ((quic-tls-new-session stls) #:transport-params server-tp) '() #f))
+  ((tls-session-start (side-s c)))
+  (pump! c s)
+  (check-equal? (length (events-of c 'handshake-done)) 1)
+  (check-equal? (tls-info-alpn ((tls-session-info (side-s c)))) "h3")
+  ((tls-session-close (side-s c))) ((tls-session-close (side-s s))))
+
 (test-case "argument checks"
   (check-exn exn:fail:contract? (lambda () (make-rkttls-quic-tls 'nope)))
   (define s ((quic-tls-new-session stls) #:transport-params server-tp))
