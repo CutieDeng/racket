@@ -226,6 +226,7 @@ long    rkttls_output(rkttls *t, void *buf, size_t n);        /* 取走待发密
   - R3：`rkttls-server-context` 原来把路径交给 C 的 `fopen`，相对路径按进程工作目录解析，不经过 `current-directory`，也不经过 security guard。现在由 Racket 读文件，经新接口 `rkttls_ctx_new_server_pem` / `rkttls_ctx_add_cert_pem` 交给 rkttls；私钥字节交出后清零，C 侧清零自己的副本。`rkttls.inc` 增至 42 条。
   - R4：custodian 关闭原来只释放引擎，应用持有的 pipe 端口不属于任何 custodian，读写一直阻塞，状态停在 'open。现在关闭回调同时关掉它们的另一端：读得 EOF，写入被丢弃；状态 'error，错误码 'shutdown。
   - 契约变化（随 C 侧 P4）：开启校验时 `#:server-name` 必须提供，否则握手以 'cert-hostname 失败、什么都不发；`rkttls-connect` 默认用 host，不受影响。
+- **审计修复（2026-11-13）**：应用关闭或 abandon 输出端口后，发送队列已关闭，但读线程仍可能让引擎产生输出（坏记录引出的告警、KeyUpdate 的应答）。原来这些输出写进已关闭的 pipe，读线程因异常退出，应用读端永久阻塞，状态停在 'open；`net/http-client` 以 `#:close? #t` 读 body 之前会 abandon 输出端口。现在发送队列关闭后引擎的输出被丢弃，读线程照常记录错误并结束应用读端。回归测试：`make racketports` 的用例「output port closed, then a record the engine answers」，close 与 abandon 两种情形共 5 项检查；未修复时其中 4 项失败。
 - **过程中发现**：
   - Racket CS 缺陷：对已满的 pipe 同步 `write-bytes-avail-evt`，会在 `racket/src/io/port/output-port.rkt:116` 的 `(replace-evt v self-evt)` 处抛契约错误（第二个参数应为过程）。在 Homebrew Racket 9.3.13 与本树上均复现。适配层改为同步端口本身来绕开。
   - `openssl` 集合的服务端关闭端口时，rkttls 客户端得到的状态是 `'eof`，即没有收到 close_notify。原因未查。

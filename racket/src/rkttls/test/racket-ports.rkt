@@ -249,6 +249,34 @@
        (define info (rkttls-port-info ci))
        (check "status 'error, code 'shutdown" (and (eq? 'error (hash-ref info 'status)) (eq? 'shutdown (hash-ref info 'code))) info)))))
 
+;; after the application closed or abandoned its output port the wire pipe is closed, but the reader can
+;; still make the engine produce output (an alert for a bad record, a KeyUpdate answer); that output must
+;; be dropped, not written into the closed pipe, which used to kill the reader and leave reads blocked
+(run-case "output port closed, then a record the engine answers: the input port still ends"
+  (lambda ()
+    (for ([how (in-list '(close abandon))])
+      (define-values (s-in c-out) (make-pipe))   ; client -> server
+      (define-values (c-in s-out) (make-pipe))   ; server -> client
+      (define srv (make-channel))
+      (thread (lambda () (channel-put srv (call-with-values (lambda () (rkttls-wrap-server s-in s-out #:context sctx)) list))))
+      (define-values (ci co) (rkttls-wrap-client c-in c-out #:context cctx #:server-name "localhost"))
+      (define si (car (channel-get srv)))
+      (case how
+        ;; the writer sends close_notify and closes the wire under the connection lock, so once the
+        ;; server has read it, the reader's next drain sees the closed wire
+        [(close) (close-output-port co)
+                 (check "close: the server reads close_notify" (eof-object? (sync/timeout 3 (read-bytes-evt 1 si))))]
+        ;; nothing is sent; the writer closes the wire as soon as it sees the port closed
+        [(abandon) (rkttls-abandon-port co) (sleep 0.3)])
+      ;; an application_data record with a bad tag: the client's engine queues a bad_record_mac alert
+      (write-bytes (bytes-append (bytes 23 3 3 0 32) (make-bytes 32 7)) s-out)
+      (define got 'none)
+      (define rd (thread (lambda () (set! got (with-handlers ([exn:fail? exn-message]) (read-bytes 1 ci))))))
+      (check (format "~a: the application's input port ends" how) (and (sync/timeout 3 rd) (eof-object? got)) got)
+      (define info (rkttls-port-info ci))
+      (check (format "~a: status 'error, alert 20 (bad_record_mac) generated" how)
+             (and (eq? 'error (hash-ref info 'status)) (eqv? 20 (hash-ref info 'alert-sent))) info))))
+
 (run-case "custodian shutdown during the handshake frees the connection"
   (lambda ()
     (define inner (make-custodian))

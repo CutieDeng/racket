@@ -421,7 +421,12 @@
   (define drain-wanted? #f)
   (define wire-closed? #f)
   (define abandon-wire? #f)
-  (define (put-wire bs s e) (write-bytes bs wire-out s e))
+  ;; called with the lock held; once the wire is closed (the application closed or abandoned its
+  ;; output port, or the connection failed) the engine's output is dropped: the reader can still
+  ;; produce some, such as the alert for a bad record or the answer to a KeyUpdate
+  (define (put-wire bs s e)
+    (unless wire-closed?
+      (write-bytes bs wire-out s e)))
   (define (close-wire! abandon?)          ; called with the lock held
     (unless wire-closed?
       (set! wire-closed? #t)
