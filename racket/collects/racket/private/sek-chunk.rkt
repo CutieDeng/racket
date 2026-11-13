@@ -1,0 +1,1444 @@
+#lang racket/base
+
+;; racket/private/sek-chunk — 计算层: Sek 的块 (chunk)
+;;
+;; 一个块 = support (定容环形缓冲, 可被多个块共享) + view (support 上的一段区间)
+;;        + owner (独占标记) + weight (块内条目的原子元素总数)。
+;;
+;; 三种原地更新路径 (论文 §3.3):
+;;   - 独占 (owner eq? 当前 id): 直接改 support/view;
+;;   - 单调: 共享块在 view 端与 support 端对齐且有空槽时, 用 CAS 认领 range 后写槽;
+;;   - 其他: 复制到新 support, 新块归当前 id 独占。
+;;
+;; 深度约定: 深度 d 的块装"深度 d-1 的块", d=0 装原子; 条目权重 d=0 为 1,
+;; 否则为子块 weight。容量 d=0 为 LEAF-CAP, 否则 NODE-CAP。
+;;
+;; 本模块无模块级可变状态 (empty-chunk 是只读哑块: 容量 0 的 support, 任何
+;; push 都走复制路径, 不会写到它上面)。
+
+(require racket/fixnum
+         racket/unsafe/ops
+         racket/performance-hint
+) ; end require
+
+(provide LEAF-CAP NODE-CAP SHORT-MAX
+         depth-cap depth-maxw item-weight
+         make-owner none
+         (struct-out support
+         ) ; end struct-out
+         (struct-out chunk
+         ) ; end struct-out
+         empty-chunk
+         chunk-cap chunk-empty? chunk-full? chunk-length
+         chunk-ref chunk-first chunk-last
+         chunk-push-front chunk-push-back
+         chunk-pop-front chunk-pop-back
+         chunk-set
+         chunk-singleton chunk-of-list chunk-copy chunk-from-vector
+         chunk-locate chunk-descend chunk-descend-set
+         chunk-split3 chunk-append chunk-fuse-list
+         chunk-for-each chunk-fold chunk->list
+         chunk-segments
+         chunk-check
+) ; end provide
+
+;; ---------------------------------------------------------------------------
+;; 参数
+
+;; 2026-11-13 本机实测 (ref/set/push 于 1e4、1e6): 128/16 (论文默认) 在
+;; {128/16, 64/16, 32/32, 64/32, 128/32} 中各项最优或持平, 故采用。
+(define LEAF-CAP 128
+) ; end define
+(define NODE-CAP 16
+) ; end define
+(define SHORT-MAX 32
+) ; end define
+
+(define (depth-cap d
+        ) ; end depth-cap
+  (if (fx= d 0
+      ) ; end fx=
+      LEAF-CAP NODE-CAP
+  ) ; end if
+) ; end define
+
+;; MAXW[d]: 深度 d 的块中一个条目的最大权重 = LEAF-CAP * NODE-CAP^(d-1)
+(define MAXW
+  (let ([v (make-vector 64 (most-positive-fixnum
+                           ) ; end most-positive-fixnum
+           ) ; end make-vector
+        ] ; end v
+       ) ; end form
+    (vector-set! v 0 1
+    ) ; end vector-set!
+    (let loop ([d 1
+               ] ; end d
+               [w LEAF-CAP
+               ] ; end w
+              ) ; end form
+      (when (and (fx< d 64
+                 ) ; end fx<
+                 (fixnum? w
+                 ) ; end fixnum?
+            ) ; end and
+        (vector-set! v d w
+        ) ; end vector-set!
+        (loop (fx+ d 1
+              ) ; end fx+
+          (* w NODE-CAP
+          ) ; end *
+        ) ; end loop
+      ) ; end when
+    ) ; end let
+    v
+  ) ; end let
+) ; end define
+
+(define (depth-maxw d
+        ) ; end depth-maxw
+  (vector*-ref MAXW d
+  ) ; end vector*-ref
+) ; end define
+
+;; 容量为 2 的幂: packed 定位用移位代替除法。MAXW-SHIFT[d] = log2 MAXW[d]
+(define LEAF-SHIFT (sub1 (integer-length LEAF-CAP
+                         ) ; end integer-length
+                   ) ; end sub1
+) ; end define
+(define NODE-SHIFT (sub1 (integer-length NODE-CAP
+                         ) ; end integer-length
+                   ) ; end sub1
+) ; end define
+(unless (and (fx= LEAF-CAP (fxlshift 1 LEAF-SHIFT
+                           ) ; end fxlshift
+             ) ; end fx=
+             (fx= NODE-CAP (fxlshift 1 NODE-SHIFT
+                           ) ; end fxlshift
+             ) ; end fx=
+        ) ; end and
+  (error 'sek "chunk capacities must be powers of two"
+  ) ; end error
+) ; end unless
+(define MAXW-SHIFT
+  (let ([v (make-vector 64 0
+           ) ; end make-vector
+        ] ; end v
+       ) ; end form
+    (let loop ([d 1
+               ] ; end d
+               [sh LEAF-SHIFT
+               ] ; end sh
+              ) ; end form
+      (when (fx< d 64
+            ) ; end fx<
+        (vector-set! v d sh
+        ) ; end vector-set!
+        (loop (fx+ d 1
+              ) ; end fx+
+          (fx+ sh NODE-SHIFT
+          ) ; end fx+
+        ) ; end loop
+      ) ; end when
+    ) ; end let
+    v
+  ) ; end let
+) ; end define
+
+;; ---------------------------------------------------------------------------
+;; owner
+
+(struct owner ()
+) ; end struct
+(define (make-owner
+        ) ; end make-owner
+  (owner
+  ) ; end owner
+) ; end define
+(define none (owner
+             ) ; end owner
+) ; end define
+
+;; 调用方 id 为 #f (持久模式) 时, 新块记为 none (永不被认作独占)
+(define (own id
+        ) ; end own
+  (or id none
+  ) ; end or
+) ; end define
+
+;; ---------------------------------------------------------------------------
+;; support: 环形缓冲; range = head<<16 | size
+
+(struct support (data [range #:mutable
+                      ] ; end range
+                ) ; end data
+  #:authentic
+) ; end struct
+
+(define (pack head size
+        ) ; end pack
+  (fxior (fxlshift head 16
+         ) ; end fxlshift
+         size
+  ) ; end fxior
+) ; end define
+(define (range-head r
+        ) ; end range-head
+  (fxrshift r 16
+  ) ; end fxrshift
+) ; end define
+(define (range-size r
+        ) ; end range-size
+  (fxand r #xFFFF
+  ) ; end fxand
+) ; end define
+
+(define (wrap+ i cap
+        ) ; end wrap+
+  (if (fx>= i cap
+      ) ; end fx>=
+      (fx- i cap
+      ) ; end fx-
+      i
+  ) ; end if
+) ; end define
+(define (wrap- i cap
+        ) ; end wrap-
+  (if (fx< i 0
+      ) ; end fx<
+      (fx+ i cap
+      ) ; end fx+
+      i
+  ) ; end if
+) ; end define
+
+;; ---------------------------------------------------------------------------
+;; chunk
+
+;; data 字段缓存 support 的向量 (support 的 data 不变), 省一次间接访问
+(struct chunk (support data [vhead #:mutable
+                            ] ; end vhead
+                       [vsize #:mutable
+                       ] ; end vsize
+                       owner [weight #:mutable
+                             ] ; end weight
+              ) ; end support
+  #:authentic
+) ; end struct
+
+(define (make-chunk s vhead vsize owner weight
+        ) ; end make-chunk
+  (chunk s (support-data s
+           ) ; end support-data
+         vhead vsize owner weight
+  ) ; end chunk
+) ; end define
+
+(define empty-chunk (make-chunk (support (vector
+                                         ) ; end vector
+                                         0
+                                ) ; end support
+                                0 0 none 0
+                    ) ; end make-chunk
+) ; end define
+
+(define (item-weight x d
+        ) ; end item-weight
+  (if (fx= d 0
+      ) ; end fx=
+      1 (chunk-weight x
+        ) ; end chunk-weight
+  ) ; end if
+) ; end define
+
+(define (chunk-cap c
+        ) ; end chunk-cap
+  (vector*-length (chunk-data c
+                  ) ; end chunk-data
+  ) ; end vector*-length
+) ; end define
+(define (chunk-empty? c
+        ) ; end chunk-empty?
+  (fx= 0 (chunk-vsize c
+         ) ; end chunk-vsize
+  ) ; end fx=
+) ; end define
+(define (chunk-length c
+        ) ; end chunk-length
+  (chunk-vsize c
+  ) ; end chunk-vsize
+) ; end define
+(define (chunk-full? c d
+        ) ; end chunk-full?
+  (fx= (chunk-vsize c
+       ) ; end chunk-vsize
+       (depth-cap d
+       ) ; end depth-cap
+  ) ; end fx=
+) ; end define
+
+(begin-encourage-inline
+  (define (slot c i
+          ) ; end slot
+    (define j (unsafe-fx+ (chunk-vhead c
+                          ) ; end chunk-vhead
+                          i
+              ) ; end unsafe-fx+
+    ) ; end define
+    (define cap (unsafe-vector*-length (chunk-data c
+                                       ) ; end chunk-data
+                ) ; end unsafe-vector*-length
+    ) ; end define
+    (if (unsafe-fx>= j cap
+        ) ; end unsafe-fx>=
+        (unsafe-fx- j cap
+        ) ; end unsafe-fx-
+        j
+    ) ; end if
+  ) ; end define
+
+  ;; 前提: 0 ≤ i < vsize (内部调用方保证)
+  (define (chunk-ref c i
+          ) ; end chunk-ref
+    (unsafe-vector*-ref (chunk-data c
+                        ) ; end chunk-data
+                        (slot c i
+                        ) ; end slot
+    ) ; end unsafe-vector*-ref
+  ) ; end define
+) ; end begin-encourage-inline
+
+(define (chunk-first c
+        ) ; end chunk-first
+  (chunk-ref c 0
+  ) ; end chunk-ref
+) ; end define
+(define (chunk-last c
+        ) ; end chunk-last
+  (chunk-ref c (fx- (chunk-vsize c
+                    ) ; end chunk-vsize
+                    1
+               ) ; end fx-
+  ) ; end chunk-ref
+) ; end define
+
+;; 把 (data, h, n, cap) 环形区间的 n 个槽复制到 dest 的 [at, at+n)
+(define (copy-view! data h n cap dest at
+        ) ; end copy-view!
+  (cond
+    [(fx= n 0
+     ) ; end fx=
+     (void
+     ) ; end void
+    ] ; end clause
+    [(fx<= (fx+ h n
+           ) ; end fx+
+           cap
+     ) ; end fx<=
+     (vector-copy! dest at data h (fx+ h n
+                                  ) ; end fx+
+     ) ; end vector-copy!
+    ] ; end clause
+    [else
+     (define k (fx- cap h
+               ) ; end fx-
+     ) ; end define
+     (vector-copy! dest at data h cap
+     ) ; end vector-copy!
+     (vector-copy! dest (fx+ at k
+                        ) ; end fx+
+                   data 0 (fx- n k
+                          ) ; end fx-
+     ) ; end vector-copy!
+    ] ; end else
+  ) ; end cond
+) ; end define
+
+;; 新建独占块, 容量 (depth-cap d), 内容 = c 的 view (前置 extra-front 个空位)
+(define (fresh-from c d id extra-front extra-back
+        ) ; end fresh-from
+  (define n (chunk-vsize c
+            ) ; end chunk-vsize
+  ) ; end define
+  (define data* (make-vector (depth-cap d
+                             ) ; end depth-cap
+                             #f
+                ) ; end make-vector
+  ) ; end define
+  (copy-view! (chunk-data c
+              ) ; end chunk-data
+              (chunk-vhead c
+              ) ; end chunk-vhead
+              n (chunk-cap c
+                ) ; end chunk-cap
+              data* extra-front
+  ) ; end copy-view!
+  (define n* (fx+ n (fx+ extra-front extra-back
+                    ) ; end fx+
+             ) ; end fx+
+  ) ; end define
+  (make-chunk (support data* (pack 0 n*
+                             ) ; end pack
+              ) ; end support
+              0 n* (own id
+                   ) ; end own
+              (chunk-weight c
+              ) ; end chunk-weight
+  ) ; end make-chunk
+) ; end define
+
+(define (chunk-copy id c d
+        ) ; end chunk-copy
+  (fresh-from c d id 0 0
+  ) ; end fresh-from
+) ; end define
+
+(define (chunk-singleton id x w d
+        ) ; end chunk-singleton
+  (define data (make-vector (depth-cap d
+                            ) ; end depth-cap
+                            #f
+               ) ; end make-vector
+  ) ; end define
+  (vector*-set! data 0 x
+  ) ; end vector*-set!
+  (make-chunk (support data (pack 0 1
+                            ) ; end pack
+              ) ; end support
+              0 1 (own id
+                  ) ; end own
+              w
+  ) ; end make-chunk
+) ; end define
+
+;; 新独占块 = v[start, end) 的复制 (条目数 ≤ 容量), w: 总权重
+(define (chunk-from-vector id v start end w d
+        ) ; end chunk-from-vector
+  (define n (fx- end start
+            ) ; end fx-
+  ) ; end define
+  (define data (make-vector (depth-cap d
+                            ) ; end depth-cap
+                            #f
+               ) ; end make-vector
+  ) ; end define
+  (vector-copy! data 0 v start end
+  ) ; end vector-copy!
+  (make-chunk (support data (pack 0 n
+                            ) ; end pack
+              ) ; end support
+              0 n (own id
+                  ) ; end own
+              w
+  ) ; end make-chunk
+) ; end define
+
+;; items: 条目列表 (长度 ≤ 容量), w: 总权重
+(define (chunk-of-list id items w d
+        ) ; end chunk-of-list
+  (define data (make-vector (depth-cap d
+                            ) ; end depth-cap
+                            #f
+               ) ; end make-vector
+  ) ; end define
+  (define n
+    (let loop ([items items
+               ] ; end items
+               [i 0
+               ] ; end i
+              ) ; end form
+      (cond
+        [(null? items
+         ) ; end null?
+         i
+        ] ; end clause
+        [else (vector*-set! data i (car items
+                                   ) ; end car
+              ) ; end vector*-set!
+              (loop (cdr items
+                    ) ; end cdr
+                (fx+ i 1
+                ) ; end fx+
+              ) ; end loop
+        ] ; end else
+      ) ; end cond
+    ) ; end let
+  ) ; end define
+  (make-chunk (support data (pack 0 n
+                            ) ; end pack
+              ) ; end support
+              0 n (own id
+                  ) ; end own
+              w
+  ) ; end make-chunk
+) ; end define
+
+;; ---------------------------------------------------------------------------
+;; push
+
+;; 前提: 块未满 (调用方保证)
+(define (chunk-push-back id c x w d
+        ) ; end chunk-push-back
+  (cond
+    [(eq? (chunk-owner c
+          ) ; end chunk-owner
+          id
+     ) ; end eq?
+     (define s (chunk-support c
+               ) ; end chunk-support
+     ) ; end define
+     (define data (support-data s
+                  ) ; end support-data
+     ) ; end define
+     (define cap (vector*-length data
+                 ) ; end vector*-length
+     ) ; end define
+     (define h (chunk-vhead c
+               ) ; end chunk-vhead
+     ) ; end define
+     (define n (chunk-vsize c
+               ) ; end chunk-vsize
+     ) ; end define
+     (vector*-set! data (wrap+ (fx+ h n
+                               ) ; end fx+
+                               cap
+                        ) ; end wrap+
+                   x
+     ) ; end vector*-set!
+     (set-support-range! s (pack h (fx+ n 1
+                                   ) ; end fx+
+                           ) ; end pack
+     ) ; end set-support-range!
+     (set-chunk-vsize! c (fx+ n 1
+                         ) ; end fx+
+     ) ; end set-chunk-vsize!
+     (set-chunk-weight! c (fx+ (chunk-weight c
+                               ) ; end chunk-weight
+                               w
+                          ) ; end fx+
+     ) ; end set-chunk-weight!
+     c
+    ] ; end clause
+    [else
+     (define s (chunk-support c
+               ) ; end chunk-support
+     ) ; end define
+     (define data (support-data s
+                  ) ; end support-data
+     ) ; end define
+     (define cap (vector*-length data
+                 ) ; end vector*-length
+     ) ; end define
+     (define h (chunk-vhead c
+               ) ; end chunk-vhead
+     ) ; end define
+     (define n (chunk-vsize c
+               ) ; end chunk-vsize
+     ) ; end define
+     (let retry ()
+       (define r (support-range s
+                 ) ; end support-range
+       ) ; end define
+       (define rh (range-head r
+                  ) ; end range-head
+       ) ; end define
+       (define rn (range-size r
+                  ) ; end range-size
+       ) ; end define
+       (cond
+         [(and (fx< rn cap
+               ) ; end fx<
+               (fx= (wrap+ (fx+ h n
+                           ) ; end fx+
+                           cap
+                    ) ; end wrap+
+                    (wrap+ (fx+ rh rn
+                           ) ; end fx+
+                           cap
+                    ) ; end wrap+
+               ) ; end fx=
+          ) ; end and
+          ;; 单调更新: 先 CAS 认领槽, 再写
+          (cond
+            [(unsafe-struct*-cas! s 1 r (pack rh (fx+ rn 1
+                                                 ) ; end fx+
+                                        ) ; end pack
+             ) ; end unsafe-struct*-cas!
+             (vector*-set! data (wrap+ (fx+ h n
+                                       ) ; end fx+
+                                       cap
+                                ) ; end wrap+
+                           x
+             ) ; end vector*-set!
+             (make-chunk s h (fx+ n 1
+                             ) ; end fx+
+                         none (fx+ (chunk-weight c
+                                   ) ; end chunk-weight
+                                   w
+                              ) ; end fx+
+             ) ; end make-chunk
+            ] ; end clause
+            [else (retry
+                  ) ; end retry
+            ] ; end else
+          ) ; end cond
+         ] ; end clause
+         [else
+          (define c* (fresh-from c d id 0 1
+                     ) ; end fresh-from
+          ) ; end define
+          (vector*-set! (chunk-data c*
+                        ) ; end chunk-data
+                        n x
+          ) ; end vector*-set!
+          (set-chunk-weight! c* (fx+ (chunk-weight c
+                                     ) ; end chunk-weight
+                                     w
+                                ) ; end fx+
+          ) ; end set-chunk-weight!
+          c*
+         ] ; end else
+       ) ; end cond
+     ) ; end let
+    ] ; end else
+  ) ; end cond
+) ; end define
+
+(define (chunk-push-front id c x w d
+        ) ; end chunk-push-front
+  (cond
+    [(eq? (chunk-owner c
+          ) ; end chunk-owner
+          id
+     ) ; end eq?
+     (define s (chunk-support c
+               ) ; end chunk-support
+     ) ; end define
+     (define data (support-data s
+                  ) ; end support-data
+     ) ; end define
+     (define cap (vector*-length data
+                 ) ; end vector*-length
+     ) ; end define
+     (define h (wrap- (fx- (chunk-vhead c
+                           ) ; end chunk-vhead
+                           1
+                      ) ; end fx-
+                      cap
+               ) ; end wrap-
+     ) ; end define
+     (define n (chunk-vsize c
+               ) ; end chunk-vsize
+     ) ; end define
+     (vector*-set! data h x
+     ) ; end vector*-set!
+     (set-support-range! s (pack h (fx+ n 1
+                                   ) ; end fx+
+                           ) ; end pack
+     ) ; end set-support-range!
+     (set-chunk-vhead! c h
+     ) ; end set-chunk-vhead!
+     (set-chunk-vsize! c (fx+ n 1
+                         ) ; end fx+
+     ) ; end set-chunk-vsize!
+     (set-chunk-weight! c (fx+ (chunk-weight c
+                               ) ; end chunk-weight
+                               w
+                          ) ; end fx+
+     ) ; end set-chunk-weight!
+     c
+    ] ; end clause
+    [else
+     (define s (chunk-support c
+               ) ; end chunk-support
+     ) ; end define
+     (define data (support-data s
+                  ) ; end support-data
+     ) ; end define
+     (define cap (vector*-length data
+                 ) ; end vector*-length
+     ) ; end define
+     (define h (chunk-vhead c
+               ) ; end chunk-vhead
+     ) ; end define
+     (define n (chunk-vsize c
+               ) ; end chunk-vsize
+     ) ; end define
+     (let retry ()
+       (define r (support-range s
+                 ) ; end support-range
+       ) ; end define
+       (define rh (range-head r
+                  ) ; end range-head
+       ) ; end define
+       (define rn (range-size r
+                  ) ; end range-size
+       ) ; end define
+       (cond
+         [(and (fx< rn cap
+               ) ; end fx<
+               (fx= h rh
+               ) ; end fx=
+          ) ; end and
+          (define h* (wrap- (fx- rh 1
+                            ) ; end fx-
+                            cap
+                     ) ; end wrap-
+          ) ; end define
+          (cond
+            [(unsafe-struct*-cas! s 1 r (pack h* (fx+ rn 1
+                                                 ) ; end fx+
+                                        ) ; end pack
+             ) ; end unsafe-struct*-cas!
+             (vector*-set! data h* x
+             ) ; end vector*-set!
+             (make-chunk s h* (fx+ n 1
+                              ) ; end fx+
+                         none (fx+ (chunk-weight c
+                                   ) ; end chunk-weight
+                                   w
+                              ) ; end fx+
+             ) ; end make-chunk
+            ] ; end clause
+            [else (retry
+                  ) ; end retry
+            ] ; end else
+          ) ; end cond
+         ] ; end clause
+         [else
+          (define c* (fresh-from c d id 1 0
+                     ) ; end fresh-from
+          ) ; end define
+          (vector*-set! (chunk-data c*
+                        ) ; end chunk-data
+                        0 x
+          ) ; end vector*-set!
+          (set-chunk-weight! c* (fx+ (chunk-weight c
+                                     ) ; end chunk-weight
+                                     w
+                                ) ; end fx+
+          ) ; end set-chunk-weight!
+          c*
+         ] ; end else
+       ) ; end cond
+     ) ; end let
+    ] ; end else
+  ) ; end cond
+) ; end define
+
+;; ---------------------------------------------------------------------------
+;; pop  → (values x c')
+;; 前提: 块非空
+
+(define (chunk-pop-front id c d
+        ) ; end chunk-pop-front
+  (define data (chunk-data c
+               ) ; end chunk-data
+  ) ; end define
+  (define cap (vector*-length data
+              ) ; end vector*-length
+  ) ; end define
+  (define h (chunk-vhead c
+            ) ; end chunk-vhead
+  ) ; end define
+  (define n (chunk-vsize c
+            ) ; end chunk-vsize
+  ) ; end define
+  (define x (vector*-ref data h
+            ) ; end vector*-ref
+  ) ; end define
+  (define w (item-weight x d
+            ) ; end item-weight
+  ) ; end define
+  (cond
+    [(eq? (chunk-owner c
+          ) ; end chunk-owner
+          id
+     ) ; end eq?
+     (vector*-set! data h #f
+     ) ; end vector*-set!
+     (define h* (wrap+ (fx+ h 1
+                       ) ; end fx+
+                       cap
+                ) ; end wrap+
+     ) ; end define
+     (set-support-range! (chunk-support c
+                         ) ; end chunk-support
+                         (pack h* (fx- n 1
+                                  ) ; end fx-
+                         ) ; end pack
+     ) ; end set-support-range!
+     (set-chunk-vhead! c h*
+     ) ; end set-chunk-vhead!
+     (set-chunk-vsize! c (fx- n 1
+                         ) ; end fx-
+     ) ; end set-chunk-vsize!
+     (set-chunk-weight! c (fx- (chunk-weight c
+                               ) ; end chunk-weight
+                               w
+                          ) ; end fx-
+     ) ; end set-chunk-weight!
+     (values x c
+     ) ; end values
+    ] ; end clause
+    [(fx= n 1
+     ) ; end fx=
+     (values x empty-chunk
+     ) ; end values
+    ] ; end clause
+    [else
+     (values x (make-chunk (chunk-support c
+                           ) ; end chunk-support
+                           (wrap+ (fx+ h 1
+                                  ) ; end fx+
+                                  cap
+                           ) ; end wrap+
+                           (fx- n 1
+                           ) ; end fx-
+                           none
+                           (fx- (chunk-weight c
+                                ) ; end chunk-weight
+                                w
+                           ) ; end fx-
+               ) ; end make-chunk
+     ) ; end values
+    ] ; end else
+  ) ; end cond
+) ; end define
+
+(define (chunk-pop-back id c d
+        ) ; end chunk-pop-back
+  (define data (chunk-data c
+               ) ; end chunk-data
+  ) ; end define
+  (define cap (vector*-length data
+              ) ; end vector*-length
+  ) ; end define
+  (define h (chunk-vhead c
+            ) ; end chunk-vhead
+  ) ; end define
+  (define n (chunk-vsize c
+            ) ; end chunk-vsize
+  ) ; end define
+  (define i (wrap+ (fx+ h (fx- n 1
+                          ) ; end fx-
+                   ) ; end fx+
+                   cap
+            ) ; end wrap+
+  ) ; end define
+  (define x (vector*-ref data i
+            ) ; end vector*-ref
+  ) ; end define
+  (define w (item-weight x d
+            ) ; end item-weight
+  ) ; end define
+  (cond
+    [(eq? (chunk-owner c
+          ) ; end chunk-owner
+          id
+     ) ; end eq?
+     (vector*-set! data i #f
+     ) ; end vector*-set!
+     (set-support-range! (chunk-support c
+                         ) ; end chunk-support
+                         (pack h (fx- n 1
+                                 ) ; end fx-
+                         ) ; end pack
+     ) ; end set-support-range!
+     (set-chunk-vsize! c (fx- n 1
+                         ) ; end fx-
+     ) ; end set-chunk-vsize!
+     (set-chunk-weight! c (fx- (chunk-weight c
+                               ) ; end chunk-weight
+                               w
+                          ) ; end fx-
+     ) ; end set-chunk-weight!
+     (values x c
+     ) ; end values
+    ] ; end clause
+    [(fx= n 1
+     ) ; end fx=
+     (values x empty-chunk
+     ) ; end values
+    ] ; end clause
+    [else
+     (values x (make-chunk (chunk-support c
+                           ) ; end chunk-support
+                           h (fx- n 1
+                             ) ; end fx-
+                           none
+                           (fx- (chunk-weight c
+                                ) ; end chunk-weight
+                                w
+                           ) ; end fx-
+               ) ; end make-chunk
+     ) ; end values
+    ] ; end else
+  ) ; end cond
+) ; end define
+
+;; ---------------------------------------------------------------------------
+;; set: 替换第 i 个条目
+
+(define (chunk-set id c i x d
+        ) ; end chunk-set
+  (define old (chunk-ref c i
+              ) ; end chunk-ref
+  ) ; end define
+  (define dw (fx- (item-weight x d
+                  ) ; end item-weight
+                  (item-weight old d
+                  ) ; end item-weight
+             ) ; end fx-
+  ) ; end define
+  (cond
+    [(eq? (chunk-owner c
+          ) ; end chunk-owner
+          id
+     ) ; end eq?
+     (vector*-set! (chunk-data c
+                   ) ; end chunk-data
+                   (slot c i
+                   ) ; end slot
+                   x
+     ) ; end vector*-set!
+     (set-chunk-weight! c (fx+ (chunk-weight c
+                               ) ; end chunk-weight
+                               dw
+                          ) ; end fx+
+     ) ; end set-chunk-weight!
+     c
+    ] ; end clause
+    [else
+     (define c* (fresh-from c d id 0 0
+                ) ; end fresh-from
+     ) ; end define
+     (vector*-set! (chunk-data c*
+                   ) ; end chunk-data
+                   i x
+     ) ; end vector*-set!
+     (set-chunk-weight! c* (fx+ (chunk-weight c
+                                ) ; end chunk-weight
+                                dw
+                           ) ; end fx+
+     ) ; end set-chunk-weight!
+     c*
+    ] ; end else
+  ) ; end cond
+) ; end define
+
+;; ---------------------------------------------------------------------------
+;; 按权重定位 (d ≥ 1): 返回 (values 条目下标 q, 条目内偏移 j)
+
+(define (chunk-locate c i d
+        ) ; end chunk-locate
+  (define n (chunk-vsize c
+            ) ; end chunk-vsize
+  ) ; end define
+  (define sh (unsafe-vector*-ref MAXW-SHIFT d
+             ) ; end unsafe-vector*-ref
+  ) ; end define
+  (cond
+    [(unsafe-fx= (chunk-weight c
+                 ) ; end chunk-weight
+                 (unsafe-fxlshift n sh
+                 ) ; end unsafe-fxlshift
+     ) ; end unsafe-fx=
+     ; packed
+     (values (unsafe-fxrshift i sh
+             ) ; end unsafe-fxrshift
+             (unsafe-fxand i (unsafe-fx- (unsafe-fxlshift 1 sh
+                                         ) ; end unsafe-fxlshift
+                                         1
+                             ) ; end unsafe-fx-
+             ) ; end unsafe-fxand
+     ) ; end values
+    ] ; end clause
+    [else
+     (let loop ([q 0
+                ] ; end q
+                [i i
+                ] ; end i
+               ) ; end form
+       (define w (chunk-weight (chunk-ref c q
+                               ) ; end chunk-ref
+                 ) ; end chunk-weight
+       ) ; end define
+       (if (unsafe-fx< i w
+           ) ; end unsafe-fx<
+           (values q i
+           ) ; end values
+           (loop (unsafe-fx+ q 1
+                 ) ; end unsafe-fx+
+             (unsafe-fx- i w
+             ) ; end unsafe-fx-
+           ) ; end loop
+       ) ; end if
+     ) ; end let
+    ] ; end else
+  ) ; end cond
+) ; end define
+
+;; 取深度 d 的块 c 中第 i 个原子
+(define (chunk-descend c i d
+        ) ; end chunk-descend
+  (cond
+    [(fx= d 0
+     ) ; end fx=
+     (chunk-ref c i
+     ) ; end chunk-ref
+    ] ; end clause
+    [else
+     (define-values (q j
+                    ) ; end q
+       (chunk-locate c i d
+       ) ; end chunk-locate
+     ) ; end define-values
+     (chunk-descend (chunk-ref c q
+                    ) ; end chunk-ref
+                    j (fx- d 1
+                      ) ; end fx-
+     ) ; end chunk-descend
+    ] ; end else
+  ) ; end cond
+) ; end define
+
+;; 把第 i 个原子替换为 x; 权重不变。原地成功时返回同一块 (eq?)。
+(define (chunk-descend-set id c i x d
+        ) ; end chunk-descend-set
+  (cond
+    [(fx= d 0
+     ) ; end fx=
+     (chunk-set id c i x 0
+     ) ; end chunk-set
+    ] ; end clause
+    [else
+     (define-values (q j
+                    ) ; end q
+       (chunk-locate c i d
+       ) ; end chunk-locate
+     ) ; end define-values
+     (define sub (chunk-ref c q
+                 ) ; end chunk-ref
+     ) ; end define
+     (define sub* (chunk-descend-set id sub j x (fx- d 1
+                                                ) ; end fx-
+                  ) ; end chunk-descend-set
+     ) ; end define
+     (if (eq? sub sub*
+         ) ; end eq?
+         c
+         (chunk-set id c q sub* d
+         ) ; end chunk-set
+     ) ; end if
+    ] ; end else
+  ) ; end cond
+) ; end define
+
+;; ---------------------------------------------------------------------------
+;; 分裂 / 拼接
+
+;; 共享 support 的 view (start, len 为条目计数)
+(define (chunk-view c start len w
+        ) ; end chunk-view
+  (if (fx= len 0
+      ) ; end fx=
+      empty-chunk
+      (make-chunk (chunk-support c
+                  ) ; end chunk-support
+                  (wrap+ (fx+ (chunk-vhead c
+                              ) ; end chunk-vhead
+                              start
+                         ) ; end fx+
+                         (chunk-cap c
+                         ) ; end chunk-cap
+                  ) ; end wrap+
+                  len none w
+      ) ; end make-chunk
+  ) ; end if
+) ; end define
+
+;; 三路分裂: 权重下标 i 所在条目 e, 其前的条目 c1, 其后的条目 c2
+(define (chunk-split3 c i d
+        ) ; end chunk-split3
+  (define n (chunk-vsize c
+            ) ; end chunk-vsize
+  ) ; end define
+  (cond
+    [(fx= d 0
+     ) ; end fx=
+     (values (chunk-view c 0 i i
+             ) ; end chunk-view
+             (chunk-ref c i
+             ) ; end chunk-ref
+             (chunk-view c (fx+ i 1
+                           ) ; end fx+
+                         (fx- n (fx+ i 1
+                                ) ; end fx+
+                         ) ; end fx-
+                         (fx- n (fx+ i 1
+                                ) ; end fx+
+                         ) ; end fx-
+             ) ; end chunk-view
+     ) ; end values
+    ] ; end clause
+    [else
+     (define-values (q j
+                    ) ; end q
+       (chunk-locate c i d
+       ) ; end chunk-locate
+     ) ; end define-values
+     (define e (chunk-ref c q
+               ) ; end chunk-ref
+     ) ; end define
+     (define w1 (fx- i j
+                ) ; end fx-
+     ) ; end define
+     (values (chunk-view c 0 q w1
+             ) ; end chunk-view
+             e
+             (chunk-view c (fx+ q 1
+                           ) ; end fx+
+                         (fx- n (fx+ q 1
+                                ) ; end fx+
+                         ) ; end fx-
+                         (fx- (chunk-weight c
+                              ) ; end chunk-weight
+                              (fx+ w1 (chunk-weight e
+                                      ) ; end chunk-weight
+                              ) ; end fx+
+                         ) ; end fx-
+             ) ; end chunk-view
+     ) ; end values
+    ] ; end else
+  ) ; end cond
+) ; end define
+
+;; 新独占块 = a 的条目 ++ b 的条目 (前提: 总数 ≤ 容量)
+(define (chunk-append id a b d
+        ) ; end chunk-append
+  (define na (chunk-vsize a
+             ) ; end chunk-vsize
+  ) ; end define
+  (define nb (chunk-vsize b
+             ) ; end chunk-vsize
+  ) ; end define
+  (define data (make-vector (depth-cap d
+                            ) ; end depth-cap
+                            #f
+               ) ; end make-vector
+  ) ; end define
+  (copy-view! (chunk-data a
+              ) ; end chunk-data
+              (chunk-vhead a
+              ) ; end chunk-vhead
+              na (chunk-cap a
+                 ) ; end chunk-cap
+              data 0
+  ) ; end copy-view!
+  (copy-view! (chunk-data b
+              ) ; end chunk-data
+              (chunk-vhead b
+              ) ; end chunk-vhead
+              nb (chunk-cap b
+                 ) ; end chunk-cap
+              data na
+  ) ; end copy-view!
+  (make-chunk (support data (pack 0 (fx+ na nb
+                                    ) ; end fx+
+                            ) ; end pack
+              ) ; end support
+              0 (fx+ na nb
+                ) ; end fx+
+              (own id
+              ) ; end own
+              (fx+ (chunk-weight a
+                   ) ; end chunk-weight
+                   (chunk-weight b
+                   ) ; end chunk-weight
+              ) ; end fx+
+  ) ; end make-chunk
+) ; end define
+
+;; 从左到右贪心融合相邻可合并 (和 ≤ 容量) 的块; 输入块非空
+;; 结果中相邻两块条目数之和 > 容量 (密度不变量)
+(define (chunk-fuse-list id cs d
+        ) ; end chunk-fuse-list
+  (define cap (depth-cap d
+              ) ; end depth-cap
+  ) ; end define
+  (cond
+    [(null? cs
+     ) ; end null?
+     '()
+    ] ; end clause
+    [else
+     (let loop ([acc (car cs
+                     ) ; end car
+                ] ; end acc
+                [cs (cdr cs
+                    ) ; end cdr
+                ] ; end cs
+                [out '()
+                ] ; end out
+               ) ; end form
+       (cond
+         [(null? cs
+          ) ; end null?
+          (reverse (cons acc out
+                   ) ; end cons
+          ) ; end reverse
+         ] ; end clause
+         [(fx<= (fx+ (chunk-vsize acc
+                     ) ; end chunk-vsize
+                     (chunk-vsize (car cs
+                                  ) ; end car
+                     ) ; end chunk-vsize
+                ) ; end fx+
+                cap
+          ) ; end fx<=
+          (loop (chunk-append id acc (car cs
+                                     ) ; end car
+                              d
+                ) ; end chunk-append
+            (cdr cs
+            ) ; end cdr
+            out
+          ) ; end loop
+         ] ; end clause
+         [else (loop (car cs
+                     ) ; end car
+                 (cdr cs
+                 ) ; end cdr
+                 (cons acc out
+                 ) ; end cons
+               ) ; end loop
+         ] ; end else
+       ) ; end cond
+     ) ; end let
+    ] ; end else
+  ) ; end cond
+) ; end define
+
+;; ---------------------------------------------------------------------------
+;; 遍历条目
+
+(define (chunk-for-each c proc
+        ) ; end chunk-for-each
+  (define data (chunk-data c
+               ) ; end chunk-data
+  ) ; end define
+  (define cap (vector*-length data
+              ) ; end vector*-length
+  ) ; end define
+  (define h (chunk-vhead c
+            ) ; end chunk-vhead
+  ) ; end define
+  (define n (chunk-vsize c
+            ) ; end chunk-vsize
+  ) ; end define
+  (let loop ([q 0
+             ] ; end q
+            ) ; end form
+    (when (fx< q n
+          ) ; end fx<
+      (proc (vector*-ref data (wrap+ (fx+ h q
+                                     ) ; end fx+
+                                     cap
+                              ) ; end wrap+
+            ) ; end vector*-ref
+      ) ; end proc
+      (loop (fx+ q 1
+            ) ; end fx+
+      ) ; end loop
+    ) ; end when
+  ) ; end let
+) ; end define
+
+(define (chunk-fold c proc acc
+        ) ; end chunk-fold
+  (define data (chunk-data c
+               ) ; end chunk-data
+  ) ; end define
+  (define cap (vector*-length data
+              ) ; end vector*-length
+  ) ; end define
+  (define h (chunk-vhead c
+            ) ; end chunk-vhead
+  ) ; end define
+  (define n (chunk-vsize c
+            ) ; end chunk-vsize
+  ) ; end define
+  (let loop ([q 0
+             ] ; end q
+             [acc acc
+             ] ; end acc
+            ) ; end form
+    (if (fx< q n
+        ) ; end fx<
+        (loop (fx+ q 1
+              ) ; end fx+
+          (proc (vector*-ref data (wrap+ (fx+ h q
+                                         ) ; end fx+
+                                         cap
+                                  ) ; end wrap+
+                ) ; end vector*-ref
+                acc
+          ) ; end proc
+        ) ; end loop
+        acc
+    ) ; end if
+  ) ; end let
+) ; end define
+
+(define (chunk->list c
+        ) ; end chunk->list
+  (reverse (chunk-fold c cons '()
+           ) ; end chunk-fold
+  ) ; end reverse
+) ; end define
+
+;; 把 view 拆成 1 或 2 个连续段 (vector start end), 供游标按段遍历
+(define (chunk-segments c
+        ) ; end chunk-segments
+  (define data (chunk-data c
+               ) ; end chunk-data
+  ) ; end define
+  (define cap (vector*-length data
+              ) ; end vector*-length
+  ) ; end define
+  (define h (chunk-vhead c
+            ) ; end chunk-vhead
+  ) ; end define
+  (define n (chunk-vsize c
+            ) ; end chunk-vsize
+  ) ; end define
+  (cond
+    [(fx= n 0
+     ) ; end fx=
+     '()
+    ] ; end clause
+    [(fx<= (fx+ h n
+           ) ; end fx+
+           cap
+     ) ; end fx<=
+     (list (vector data h (fx+ h n
+                          ) ; end fx+
+           ) ; end vector
+     ) ; end list
+    ] ; end clause
+    [else (list (vector data h cap
+                ) ; end vector
+                (vector data 0 (fx- n (fx- cap h
+                                      ) ; end fx-
+                               ) ; end fx-
+                ) ; end vector
+          ) ; end list
+    ] ; end else
+  ) ; end cond
+) ; end define
+
+;; ---------------------------------------------------------------------------
+;; 不变量校验 (测试用): 权重一致、view ⊆ range、独占块 view = range
+
+(define (chunk-check c d who [id #f
+                             ] ; end id
+        ) ; end chunk-check
+  (define n (chunk-vsize c
+            ) ; end chunk-vsize
+  ) ; end define
+  (define cap (chunk-cap c
+              ) ; end chunk-cap
+  ) ; end define
+  (unless (or (eq? c empty-chunk
+              ) ; end eq?
+              (fx= cap (depth-cap d
+                       ) ; end depth-cap
+              ) ; end fx=
+          ) ; end or
+    (error who "chunk capacity ~a at depth ~a" cap d
+    ) ; end error
+  ) ; end unless
+  (unless (fx<= n cap
+          ) ; end fx<=
+    (error who "view larger than capacity"
+    ) ; end error
+  ) ; end unless
+  (define r (support-range (chunk-support c
+                           ) ; end chunk-support
+            ) ; end support-range
+  ) ; end define
+  (define rh (range-head r
+             ) ; end range-head
+  ) ; end define
+  (define rn (range-size r
+             ) ; end range-size
+  ) ; end define
+  ;; view 必须落在 range 内 (环形)
+  (unless (fx= n 0
+          ) ; end fx=
+    (define off (wrap- (fx- (chunk-vhead c
+                            ) ; end chunk-vhead
+                            rh
+                       ) ; end fx-
+                       cap
+                ) ; end wrap-
+    ) ; end define
+    (unless (fx<= (fx+ off n
+                  ) ; end fx+
+                  rn
+            ) ; end fx<=
+      (error who "view outside support range: vhead ~a vsize ~a head ~a size ~a"
+             (chunk-vhead c
+             ) ; end chunk-vhead
+             n rh rn
+      ) ; end error
+    ) ; end unless
+  ) ; end unless
+  ;; 独占块: view 与 range 重合
+  (when (and id (eq? (chunk-owner c
+                     ) ; end chunk-owner
+                     id
+                ) ; end eq?
+        ) ; end and
+    (unless (and (fx= (chunk-vhead c
+                      ) ; end chunk-vhead
+                      rh
+                 ) ; end fx=
+                 (fx= n rn
+                 ) ; end fx=
+            ) ; end and
+      (error who "owned chunk whose view differs from its support range"
+      ) ; end error
+    ) ; end unless
+  ) ; end when
+  (define w
+    (chunk-fold c (lambda (x acc
+                          ) ; end x
+                    (fx+ acc (item-weight x d
+                             ) ; end item-weight
+                    ) ; end fx+
+                  ) ; end lambda
+                0
+    ) ; end chunk-fold
+  ) ; end define
+  (unless (fx= w (chunk-weight c
+                 ) ; end chunk-weight
+          ) ; end fx=
+    (error who "weight mismatch: field ~a computed ~a (depth ~a)" (chunk-weight c
+                                                                  ) ; end chunk-weight
+           w d
+    ) ; end error
+  ) ; end unless
+  (when (fx> d 0
+        ) ; end fx>
+    (chunk-for-each c (lambda (sub
+                              ) ; end sub
+                        (chunk-check sub (fx- d 1
+                                         ) ; end fx-
+                                     who id
+                        ) ; end chunk-check
+                      ) ; end lambda
+    ) ; end chunk-for-each
+  ) ; end when
+  #t
+) ; end define
