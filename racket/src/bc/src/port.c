@@ -6292,7 +6292,12 @@ static int reset_signals_to_flags(Scheme_Object *l)
 static Scheme_Object *subproc_reset_signals_p(int argc, Scheme_Object **argv)
 {
   Scheme_Object *l = argv[0];
-  int flag;
+  int flag, is_list;
+
+  /* `scheme_is_list` also rejects a cyclic chain of pairs */
+  is_list = scheme_is_list(l);
+  if (!is_list)
+    return NULL;
 
   while (SCHEME_PAIRP(l)) {
     flag = reset_signal_flag(SCHEME_CAR(l));
@@ -6300,17 +6305,15 @@ static Scheme_Object *subproc_reset_signals_p(int argc, Scheme_Object **argv)
       return NULL;
     l = SCHEME_CDR(l);
   }
-  if (!SCHEME_NULLP(l))
-    return NULL;
 
   return argv[0];
 }
 
 static Scheme_Object *current_subproc_reset_signals (int argc, Scheme_Object *argv[])
 {
-  return scheme_param_config("current-subprocess-reset-signals", scheme_make_integer(MZCONFIG_SUBPROC_RESET_SIGNALS),
-                             argc, argv, 
-                             -1, subproc_reset_signals_p, "(listof (or/c 'interrupt 'quit 'hang-up))", 1);
+  return scheme_param_config2("current-subprocess-reset-signals", scheme_make_integer(MZCONFIG_SUBPROC_RESET_SIGNALS),
+                              argc, argv, 
+                              -1, subproc_reset_signals_p, "(listof (or/c 'interrupt 'quit 'hang-up))", 1);
 }
 
 static Scheme_Object *subproc_group_on (int argc, Scheme_Object *argv[])
