@@ -475,11 +475,15 @@
                  (read-compact cp)
                  (read-compact cp))]
         [(pvector)
-         ;; the item count, then the shape items (see "private/pvector-compact.rkt")
+         ;; the item count, then the shape items (see "private/pvector-compact.rkt");
+         ;; an element may be a reader-graph placeholder (e.g., a hash table),
+         ;; and `make-reader-graph` does not look inside a pvector, so resolve
+         ;; the items here before the pvector is built
          (let ([n (read-compact-number cp)])
            (compact-items->pvector
-            (for/vector #:length n ([i (in-range n)])
-              (read-compact cp))))]
+            (make-reader-graph
+             (for/vector #:length n ([i (in-range n)])
+               (read-compact cp)))))]
         [(small-number)
          (let ([l (- ch cpt-start)])
            l)]

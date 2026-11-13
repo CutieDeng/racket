@@ -2286,12 +2286,6 @@
   ) ; end let*
 ) ; end for
 
-;; the raw literal parser bounds measures like the fasl constructors: a
-;; nested tree whose shared nodes double in measure at each level is
-;; accepted below the maximum length and rejected once it exceeds it.
-;; Node id i has level i+1 and measure 2^(i+1); the inner trees nest
-;; one Deep per level, innermost first, so that each definition refers
-;; only to earlier ids; the total length is 3 * 2^(k+1) - 2.
 ;; the BC bytecode tools (compiler/zo-parse, compiler/zo-marshal) read
 ;; and write the pvector literal tag of compiled code, keeping the shape
 (unless (eq? 'chez-scheme (system-type 'vm))
@@ -2300,7 +2294,13 @@
   (for ([pv (list (pvector)
                   (pvector 'one)
                   (pvector 1 "two" 'three)
-                  (for/fold ([pv (pvector)]) ([i 300]) (pvector-cons-right pv i)))])
+                  (for/fold ([pv (pvector)]) ([i 300]) (pvector-cons-right pv i))
+                  ;; elements that the reader represents through placeholders,
+                  ;; nested pvectors, and the product of an append
+                  (pvector (hash 'a 1) (cons 1 2) (box "b"))
+                  (pvector (pvector 1 2) (vector (pvector)) 3)
+                  (pvector-append (for/fold ([pv (pvector)]) ([i 40]) (pvector-cons-left pv i))
+                                  (for/fold ([pv (pvector)]) ([i 40]) (pvector-cons-right pv (hash i i)))))])
     (define o (open-output-bytes))
     (parameterize ([current-namespace (make-base-namespace)])
       (write (compile (list 'quote pv)) o))
@@ -2311,6 +2311,13 @@
         (eval (read (open-input-bytes (zo-marshal parsed))))))
     (test pv values back)
     (test (raw:pvector-shape-stats pv) raw:pvector-shape-stats back)))
+
+;; the raw literal parser bounds measures like the fasl constructors: a
+;; nested tree whose shared nodes double in measure at each level is
+;; accepted below the maximum length and rejected once it exceeds it.
+;; Node id i has level i+1 and measure 2^(i+1); the inner trees nest
+;; one Deep per level, innermost first, so that each definition refers
+;; only to earlier ids; the total length is 3 * 2^(k+1) - 2.
 
 (define (doubling-literal k
                           ) ; end doubling-literal args
