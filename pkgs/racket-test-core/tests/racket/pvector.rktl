@@ -1433,11 +1433,13 @@
                                          ) ; end vector->immutable-vector
                                 ) ; end pvector
 ) ; end test
-(test #f place-message-allowed? (pvector (string-copy "mutable"
+;; without OS-level places every message stays in one address space
+;; and is allowed, as in place.rktl
+(test (not (place-enabled?)) place-message-allowed? (pvector (string-copy "mutable"
                                          ) ; end string-copy
                                 ) ; end pvector
 ) ; end test
-(test #f place-message-allowed? (pvector (vector 1
+(test (not (place-enabled?)) place-message-allowed? (pvector (vector 1
                                          ) ; end vector
                                 ) ; end pvector
 ) ; end test

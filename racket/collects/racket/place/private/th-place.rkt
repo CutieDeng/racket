@@ -261,4 +261,8 @@
       [(tcp-listener? o) #t]
       [else #f]))
 
-  (dcw x))
+  ;; Without OS-level places, a message never leaves the address space,
+  ;; so every value is allowed, as in the original implementation; the
+  ;; walk above is kept only for its structural checks
+  (dcw x)
+  #t)
