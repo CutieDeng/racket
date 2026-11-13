@@ -346,6 +346,7 @@ void scheme_init_unsafe_vector(Scheme_Startup_Env *env);
 void scheme_init_pvector(Scheme_Startup_Env *env);
 void scheme_init_pvector_late(Scheme_Startup_Env *env);
 void scheme_init_rktrandom(Scheme_Startup_Env *env);
+void scheme_init_crypto(Scheme_Startup_Env *env);
 void scheme_init_string(Scheme_Startup_Env *env);
 void scheme_init_internal_string(Scheme_Startup_Env *env);
 void scheme_init_number(Scheme_Startup_Env *env);

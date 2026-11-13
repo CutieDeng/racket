@@ -129,8 +129,9 @@
 ;; ----------------------------------------
 ;; subsystem self-test
 
-;; On CS hosts the rktcrypto subsystem must be present and pass; on
-;; other hosts the function reports #f without failing:
-(test (eq? 'chez-scheme (system-type 'vm)) crypto-subsystem-self-test?)
+;; Where the rktcrypto subsystem is part of the build (CS and BC on
+;; every platform but Windows) it must pass its self-test; elsewhere
+;; the function reports #f without failing:
+(test (crypto-primitives-available?) crypto-subsystem-self-test?)
 
 (report-errs)
