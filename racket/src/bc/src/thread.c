@@ -8499,6 +8499,7 @@ static void make_initial_config(Scheme_Thread *p)
   init_param(cells, paramz, MZCONFIG_THREAD_INIT_STACK_SIZE, scheme_make_integer(DEFAULT_INIT_STACK_SIZE));
 
   init_param(cells, paramz, MZCONFIG_SUBPROC_KEEP_FDS, scheme_intern_symbol("inherited"));
+  init_param(cells, paramz, MZCONFIG_SUBPROC_RESET_SIGNALS, scheme_null);
 
   {
     int i;

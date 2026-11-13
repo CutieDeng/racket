@@ -209,6 +209,8 @@ static Scheme_Object *subprocess_wait(int c, Scheme_Object *args[]);
 static Scheme_Object *sch_shell_execute(int c, Scheme_Object *args[]);
 static Scheme_Object *current_subproc_cust_mode (int, Scheme_Object *[]);
 static Scheme_Object *subproc_group_on (int, Scheme_Object *[]);
+static Scheme_Object *subprocess_group_p(int c, Scheme_Object *args[]);
+static Scheme_Object *current_subproc_reset_signals (int, Scheme_Object *[]);
 static Scheme_Object *current_subproc_keep_file_descriptors (int, Scheme_Object *[]);
 static void register_subprocess_wait();
 
@@ -379,10 +381,12 @@ scheme_init_port (Scheme_Startup_Env *env)
   scheme_addto_prim_instance("subprocess-pid", scheme_make_prim_w_arity(subprocess_pid, "subprocess-pid", 1, 1), env);
   scheme_addto_prim_instance("subprocess?", scheme_make_prim_w_arity(subprocess_p, "subprocess?", 1, 1), env);
   scheme_addto_prim_instance("subprocess-wait", scheme_make_prim_w_arity(subprocess_wait, "subprocess-wait", 1, 1), env);
+  scheme_addto_prim_instance("subprocess-group?", scheme_make_prim_w_arity(subprocess_group_p, "subprocess-group?", 1, 1), env);
 
   ADD_PARAMETER("subprocess-group-enabled", subproc_group_on, MZCONFIG_SUBPROC_GROUP_ENABLED, env);
   ADD_PARAMETER("current-subprocess-custodian-mode", current_subproc_cust_mode, MZCONFIG_SUBPROC_CUSTODIAN_MODE, env);
   ADD_PARAMETER("current-subprocess-keep-file-descriptors", current_subproc_keep_file_descriptors, MZCONFIG_SUBPROC_KEEP_FDS, env);
+  ADD_PARAMETER("current-subprocess-reset-signals", current_subproc_reset_signals, MZCONFIG_SUBPROC_RESET_SIGNALS, env);
 
   scheme_addto_prim_instance("shell-execute", scheme_make_prim_w_arity(sch_shell_execute, "shell-execute", 5, 5), env);
 }
@@ -6129,7 +6133,41 @@ static Scheme_Object *subprocess_wait(int argc, Scheme_Object **argv)
   }
 }
 
-static Scheme_Object *do_subprocess_kill(Scheme_Object *_sp, Scheme_Object *killp, int can_error)
+#define SUBPROCESS_SIGNAL_SPEC_CONTRACT "(or/c boolean? 'kill 'interrupt 'terminate 'hang-up 'quit (integer-in 1 255))"
+#define SUBPROCESS_CUST_MODE_CONTRACT "(or/c #f 'kill 'interrupt 'terminate 'hang-up 'quit (integer-in 1 255))"
+
+/* Maps a signal specifier --- a boolean, a portable signal symbol, or
+   a signal number in [1, 255] --- to the `rktio_process_signal`
+   encoding; returns -1 for anything else. */
+static int signal_spec_to_signal(Scheme_Object *spec)
+{
+  if (SAME_OBJ(spec, scheme_true))
+    return RKTIO_SIGNAL_KILL;
+  if (SAME_OBJ(spec, scheme_false))
+    return RKTIO_SIGNAL_INTERRUPT;
+  if (SCHEME_INTP(spec)) {
+    intptr_t v = SCHEME_INT_VAL(spec);
+    if ((v >= 1) && (v <= 255))
+      return (int)v;
+    return -1;
+  }
+  if (SCHEME_SYMBOLP(spec) && !SCHEME_SYM_WEIRDP(spec)) {
+    const char *name = SCHEME_SYM_VAL(spec);
+    if (!strcmp(name, "kill"))
+      return RKTIO_SIGNAL_KILL;
+    if (!strcmp(name, "interrupt"))
+      return RKTIO_SIGNAL_INTERRUPT;
+    if (!strcmp(name, "terminate"))
+      return RKTIO_SIGNAL_TERMINATE;
+    if (!strcmp(name, "hang-up"))
+      return RKTIO_SIGNAL_HANGUP;
+    if (!strcmp(name, "quit"))
+      return RKTIO_SIGNAL_QUIT;
+  }
+  return -1;
+}
+
+static Scheme_Object *do_subprocess_signal(Scheme_Object *_sp, int sig, int can_error)
 {
   Scheme_Subprocess *sp = (Scheme_Subprocess *)_sp;
   int ok;
@@ -6137,10 +6175,7 @@ static Scheme_Object *do_subprocess_kill(Scheme_Object *_sp, Scheme_Object *kill
   if (!sp->proc)
     return scheme_void;
 
-  if (SCHEME_TRUEP(killp))
-    ok = rktio_process_kill(scheme_rktio, sp->proc);
-  else
-    ok = rktio_process_interrupt(scheme_rktio, sp->proc);
+  ok = rktio_process_signal(scheme_rktio, sp->proc, sig);
 
   if (!ok) {
     if (can_error)
@@ -6152,22 +6187,24 @@ static Scheme_Object *do_subprocess_kill(Scheme_Object *_sp, Scheme_Object *kill
   return scheme_void;
 }
 
-static void kill_subproc(Scheme_Object *o, void *data)
+/* Custodian closer; `data` is the signal number as a fixnum */
+static void signal_subproc(Scheme_Object *o, void *data)
 {
-  (void)do_subprocess_kill(o, scheme_true, 0);
-}
-
-static void interrupt_subproc(Scheme_Object *o, void *data)
-{
-  (void)do_subprocess_kill(o, scheme_false, 0);
+  (void)do_subprocess_signal(o, (int)SCHEME_INT_VAL((Scheme_Object *)data), 0);
 }
 
 static Scheme_Object *subprocess_kill(int argc, Scheme_Object **argv)
 {
+  int sig;
+
   if (!SAME_TYPE(SCHEME_TYPE(argv[0]), scheme_subprocess_type))
     scheme_wrong_contract("subprocess-kill", "subprocess?", 0, argc, argv);
 
-  return do_subprocess_kill(argv[0], argv[1], 1);
+  sig = signal_spec_to_signal(argv[1]);
+  if (sig < 0)
+    scheme_wrong_contract("subprocess-kill", SUBPROCESS_SIGNAL_SPEC_CONTRACT, 1, argc, argv);
+
+  return do_subprocess_signal(argv[0], sig, 1);
 }
 
 static Scheme_Object *subprocess_pid(int argc, Scheme_Object **argv)
@@ -6189,15 +6226,28 @@ static Scheme_Object *subprocess_p(int argc, Scheme_Object **argv)
 	  : scheme_false);
 }
 
+static Scheme_Object *subprocess_group_p(int argc, Scheme_Object **argv)
+{
+  if (!SAME_TYPE(SCHEME_TYPE(argv[0]), scheme_subprocess_type))
+    scheme_wrong_contract("subprocess-group?", "subprocess?", 0, argc, argv);
+
+  return (((Scheme_Subprocess *)argv[0])->is_group_rep
+          ? scheme_true
+          : scheme_false);
+}
+
 static Scheme_Object *subproc_cust_mode_p(int argc, Scheme_Object **argv)
 {
+  int sig;
+
   if (SCHEME_FALSEP(argv[0]))
     return argv[0];
-  if (SCHEME_SYMBOLP(argv[0]) && !SCHEME_SYM_WEIRDP(argv[0])) {
-    if (!strcmp(SCHEME_SYM_VAL(argv[0]), "kill")
-        || !strcmp(SCHEME_SYM_VAL(argv[0]), "interrupt"))
-      return argv[0];
-  }
+  if (SAME_OBJ(argv[0], scheme_true))
+    return NULL;
+
+  sig = signal_spec_to_signal(argv[0]);
+  if (sig >= 0)
+    return argv[0];
     
   return NULL;
 }
@@ -6206,7 +6256,61 @@ static Scheme_Object *current_subproc_cust_mode (int argc, Scheme_Object *argv[]
 {
   return scheme_param_config2("current-subprocess-custodian-mode", scheme_make_integer(MZCONFIG_SUBPROC_CUSTODIAN_MODE),
                               argc, argv,
-                              -1, subproc_cust_mode_p, "(or/c 'interrupt 'kill #f)", 1);
+                              -1, subproc_cust_mode_p, SUBPROCESS_CUST_MODE_CONTRACT, 1);
+}
+
+/* Maps one `current-subprocess-reset-signals` element to its
+   `RKTIO_PROCESS_RESET_...` flag; returns 0 for anything else */
+static int reset_signal_flag(Scheme_Object *s)
+{
+  if (SCHEME_SYMBOLP(s) && !SCHEME_SYM_WEIRDP(s)) {
+    const char *name = SCHEME_SYM_VAL(s);
+    if (!strcmp(name, "interrupt"))
+      return RKTIO_PROCESS_RESET_SIGINT;
+    if (!strcmp(name, "quit"))
+      return RKTIO_PROCESS_RESET_SIGQUIT;
+    if (!strcmp(name, "hang-up"))
+      return RKTIO_PROCESS_RESET_SIGHUP;
+  }
+  return 0;
+}
+
+/* Combines the flags for a `current-subprocess-reset-signals` value */
+static int reset_signals_to_flags(Scheme_Object *l)
+{
+  int reset_flags = 0, flag;
+
+  while (SCHEME_PAIRP(l)) {
+    flag = reset_signal_flag(SCHEME_CAR(l));
+    reset_flags |= flag;
+    l = SCHEME_CDR(l);
+  }
+
+  return reset_flags;
+}
+
+static Scheme_Object *subproc_reset_signals_p(int argc, Scheme_Object **argv)
+{
+  Scheme_Object *l = argv[0];
+  int flag;
+
+  while (SCHEME_PAIRP(l)) {
+    flag = reset_signal_flag(SCHEME_CAR(l));
+    if (!flag)
+      return NULL;
+    l = SCHEME_CDR(l);
+  }
+  if (!SCHEME_NULLP(l))
+    return NULL;
+
+  return argv[0];
+}
+
+static Scheme_Object *current_subproc_reset_signals (int argc, Scheme_Object *argv[])
+{
+  return scheme_param_config("current-subprocess-reset-signals", scheme_make_integer(MZCONFIG_SUBPROC_RESET_SIGNALS),
+                             argc, argv, 
+                             -1, subproc_reset_signals_p, "(listof (or/c 'interrupt 'quit 'hang-up))", 1);
 }
 
 static Scheme_Object *subproc_group_on (int argc, Scheme_Object *argv[])
@@ -6242,8 +6346,8 @@ static Scheme_Object *subprocess(int c, Scheme_Object *args[])
   Scheme_Object *errport;
   Scheme_Object *a[4];
   Scheme_Subprocess *subproc;
-  Scheme_Object *cust_mode, *current_dir, *group, *keep_fds;
-  int flags = 0;
+  Scheme_Object *cust_mode, *current_dir, *group, *keep_fds, *reset_signals;
+  int flags = 0, reset_flags, allowed_flags;
   rktio_fd_t *stdout_fd = NULL;
   rktio_fd_t *stdin_fd = NULL;
   rktio_fd_t *stderr_fd = NULL;
@@ -6451,6 +6555,11 @@ static Scheme_Object *subprocess(int c, Scheme_Object *args[])
   else if (SCHEME_NULLP(keep_fds))
     flags |= RKTIO_PROCESS_NO_INHERIT_FDS;
 
+  reset_signals = scheme_get_param(config, MZCONFIG_SUBPROC_RESET_SIGNALS);
+  reset_flags = reset_signals_to_flags(reset_signals);
+  allowed_flags = rktio_process_allowed_flags(scheme_rktio);
+  flags |= (reset_flags & allowed_flags);
+
   current_dir = scheme_get_param(config, MZCONFIG_CURRENT_DIRECTORY);
 
   envvars = scheme_environment_variables_to_envvars(scheme_get_param(config, MZCONFIG_CURRENT_ENV_VARS));
@@ -6504,14 +6613,11 @@ static Scheme_Object *subprocess(int c, Scheme_Object *args[])
 
     if (SCHEME_TRUEP(cust_mode)) {
       Scheme_Custodian_Reference *mref;
-      Scheme_Close_Custodian_Client *closer;
+      int sig;
 
-      if (!strcmp(SCHEME_SYM_VAL(cust_mode), "kill"))
-        closer = kill_subproc;
-      else
-        closer = interrupt_subproc;
-
-      mref = scheme_add_managed_close_on_exit(NULL, (Scheme_Object *)subproc, closer, NULL);
+      sig = signal_spec_to_signal(cust_mode);
+      mref = scheme_add_managed_close_on_exit(NULL, (Scheme_Object *)subproc, signal_subproc,
+                                              (void *)scheme_make_integer(sig));
       subproc->mref = mref;
     }
 
