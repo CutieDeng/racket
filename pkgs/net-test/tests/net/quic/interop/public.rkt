@@ -61,7 +61,8 @@
                (for/list ([s settings]) (format "0x~x=~a" (car s) (cdr s))))]
       [else (printf "~a: FAIL no SETTINGS on a control stream (~s)\n" host got)])
     (define r (quic-endpoint-call ep (lambda () (conn-recovery (quic-connection-engine qc)))))
-    (printf "~a: rtt ~a ms, ecn ~a, max datagram ~a\n" host (round (recovery-smoothed-rtt r)) (recovery-ecn-state r)
+    (printf "~a: rtt ~a ms, ecn ~a~a, max datagram ~a\n" host (round (recovery-smoothed-rtt r)) (recovery-ecn-state r)
+            (let ([why (recovery-ecn-failure r)]) (if why (format " ~s" why) ""))
             (recovery-max-datagram-size r))
     (quic-connection-close qc 0 "")
     (sleep 0.2)
