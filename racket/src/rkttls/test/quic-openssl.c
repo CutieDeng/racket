@@ -2,7 +2,7 @@
 // (SSL_set_quic_tls_cbs, OpenSSL 3.5 and later), in memory: handshake bytes move per encryption level
 // as a QUIC stack would carry them in CRYPTO frames. Both directions (rkttls client to OpenSSL server
 // and OpenSSL client to rkttls server), each TLS 1.3 cipher suite, a HelloRetryRequest (OpenSSL server
-// accepting only X25519MLKEM768), and resumption with the other side's tickets. Checked per handshake:
+// accepting only X25519MLKEM768), resumption with the other side's tickets, and 0-RTT both ways. Checked per handshake:
 // both finish, the secret each side installs for reading equals the one the other installs for writing
 // at the Handshake and Application levels, transport parameters arrive both ways, ALPN is h3.
 // usage: quic-openssl server.crt server.key ca.crt     (without OpenSSL 3.5 it reports a skip)
@@ -88,7 +88,7 @@ static int alpn_select(SSL *ssl, const unsigned char **out, unsigned char *outle
 }
 
 // ---- the rkttls side
-typedef struct { rkttls *t; bytes_q out[4]; seen s; } rk_side;
+typedef struct { rkttls *t; bytes_q out[4]; seen s; int keep_session_data, early_offers, early_accepted, early_rejected; } rk_side;
 static void rk_drain(rk_side *r) {
     rkttls_quic_event ev;
     while (rkttls_quic_next_event(r->t, &ev)) {
@@ -97,8 +97,12 @@ static void rk_drain(rk_side *r) {
         case RKTTLS_QEV_SET_READ_SECRET: memcpy(r->s.rsec[l], ev.data, ev.len); r->s.rlen[l] = ev.len; break;
         case RKTTLS_QEV_SET_WRITE_SECRET: memcpy(r->s.wsec[l], ev.data, ev.len); r->s.wlen[l] = ev.len; break;
         case RKTTLS_QEV_WRITE_DATA: q_put(&r->out[l], ev.data, ev.len); break;
-        case RKTTLS_QEV_PEER_TRANSPORT_PARAMS: if (ev.len <= sizeof r->s.ptp) { memcpy(r->s.ptp, ev.data, ev.len); r->s.ptp_len = ev.len; } break;
+        case RKTTLS_QEV_PEER_TRANSPORT_PARAMS: if (ev.len <= sizeof r->s.ptp) { memcpy(r->s.ptp, ev.data, ev.len); r->s.ptp_len = ev.len; }
+            if (r->keep_session_data) rkttls_quic_set_session_data(r->t, ev.data, ev.len); break;
         case RKTTLS_QEV_HANDSHAKE_DONE: r->s.done = 1; break;
+        case RKTTLS_QEV_EARLY_DATA: r->early_offers++; break;
+        case RKTTLS_QEV_EARLY_DATA_ACCEPTED: r->early_accepted++; break;
+        case RKTTLS_QEV_EARLY_DATA_REJECTED: r->early_rejected++; break;
         }
     }
 }
@@ -146,11 +150,18 @@ static SSL_CTX *ossl_server_ctx(const char *suites, const char *groups) {
 }
 
 // rkttls client -> OpenSSL server
+static void rk_client_case_early(const char *name, rkttls_ctx *cc, SSL_CTX *sc, int want_suite, int want_hrr, int want_resumed, int early, int want_early);
 static void rk_client_case(const char *name, rkttls_ctx *cc, SSL_CTX *sc, int want_suite, int want_hrr, int want_resumed) {
+    rk_client_case_early(name, cc, sc, want_suite, want_hrr, want_resumed, 0, 0);
+}
+// early: both sides enable 0-RTT; want_early: 1 = rkttls offers it and both sides use the same level-1 secret
+static void rk_client_case_early(const char *name, rkttls_ctx *cc, SSL_CTX *sc, int want_suite, int want_hrr, int want_resumed, int early, int want_early) {
     rk_side r = { 0 }; ossl_side o = { 0 }; char why[300] = "", detail[200] = "";
-    r.t = rkttls_new_quic(cc, "localhost");
+    r.t = rkttls_new_quic(cc, "localhost"); r.keep_session_data = early;
     o.ssl = SSL_new(sc); SSL_set_accept_state(o.ssl);
+    // OpenSSL: SSL_set_quic_tls_early_data_enabled only after SSL_set_quic_tls_cbs (it needs the QUIC TLS object)
     if (!r.t || !SSL_set_quic_tls_cbs(o.ssl, quic_cbs, &o) || !SSL_set_quic_tls_transport_params(o.ssl, OTP, sizeof OTP)
+        || (early && (!SSL_set_quic_tls_early_data_enabled(o.ssl, 1) || rkttls_quic_set_early_data(r.t, 1) != RKTTLS_OK))
         || rkttls_quic_set_transport_params(r.t, RTP, sizeof RTP) != RKTTLS_OK || rkttls_quic_start(r.t) != RKTTLS_OK) snprintf(why, sizeof why, "setup failed");
     else { rk_drain(&r); for (int l = 0; l < 4; l++) if (r.out[l].n) { q_put(&o.in[l], r.out[l].p, r.out[l].n); q_free(&r.out[l]); } }
     if (!why[0] && run(&r, &o, 0, why, sizeof why) == 1 && compare(&r.s, &o.s, RTP, sizeof RTP, OTP, sizeof OTP, why, sizeof why)) {
@@ -160,7 +171,11 @@ static void rk_client_case(const char *name, rkttls_ctx *cc, SSL_CTX *sc, int wa
         else if (want_suite && SSL_CIPHER_get_protocol_id(SSL_get_current_cipher(o.ssl)) != want_suite) snprintf(why, sizeof why, "suite %s", ocipher);
         else if (rkttls_hrr(r.t) != want_hrr) snprintf(why, sizeof why, "HelloRetryRequest %d, want %d", rkttls_hrr(r.t), want_hrr);
         else if (rkttls_resumed(r.t) != want_resumed || SSL_session_reused(o.ssl) != want_resumed) snprintf(why, sizeof why, "resumed: rkttls %d, OpenSSL %d, want %d", rkttls_resumed(r.t), SSL_session_reused(o.ssl), want_resumed);
-        else snprintf(detail, sizeof detail, "%s, %s%s%s", cipher, rkttls_group_name(r.t), want_hrr ? ", after HRR" : "", want_resumed ? ", resumed" : "");
+        else if (want_early && (r.early_offers != 1 || r.early_accepted != 1 || !r.s.wlen[1] || r.s.wlen[1] != o.s.rlen[1] || memcmp(r.s.wsec[1], o.s.rsec[1], r.s.wlen[1])))
+            snprintf(why, sizeof why, "0-RTT: offered %d, accepted %d, rejected %d, level-1 secret %zu / %zu bytes%s", r.early_offers, r.early_accepted, r.early_rejected, r.s.wlen[1], o.s.rlen[1],
+                     r.s.wlen[1] && r.s.wlen[1] == o.s.rlen[1] ? " differ" : "");
+        else if (want_early && SSL_get_early_data_status(o.ssl) != SSL_EARLY_DATA_ACCEPTED) snprintf(why, sizeof why, "OpenSSL early data status %d", SSL_get_early_data_status(o.ssl));
+        else snprintf(detail, sizeof detail, "%s, %s%s%s%s", cipher, rkttls_group_name(r.t), want_hrr ? ", after HRR" : "", want_resumed ? ", resumed" : "", want_early ? ", 0-RTT accepted, level-1 secrets equal" : "");
     }
     result(name, why[0] ? why : NULL, detail);
     for (int l = 0; l < 4; l++) { q_free(&o.in[l]); q_free(&o.out[l]); q_free(&r.out[l]); }
@@ -170,7 +185,11 @@ static void rk_client_case(const char *name, rkttls_ctx *cc, SSL_CTX *sc, int wa
 // OpenSSL client -> rkttls server; *sess in: a session to resume, out: the session after the handshake.
 // Both cases mark the OpenSSL connection shut down before SSL_free: QUIC closes the connection itself,
 // and SSL_free of a connection not shut down removes its session from the cache as not resumable.
+static void ossl_client_case_early(const char *name, rkttls_ctx *sctx, SSL_CTX *cc, SSL_SESSION **sess, int want_resumed, int want_hrr, int early, int want_early);
 static void ossl_client_case(const char *name, rkttls_ctx *sctx, SSL_CTX *cc, SSL_SESSION **sess, int want_resumed, int want_hrr) {
+    ossl_client_case_early(name, sctx, cc, sess, want_resumed, want_hrr, 0, 0);
+}
+static void ossl_client_case_early(const char *name, rkttls_ctx *sctx, SSL_CTX *cc, SSL_SESSION **sess, int want_resumed, int want_hrr, int early, int want_early) {
     rk_side r = { 0 }; ossl_side o = { 0 }; char why[300] = "", detail[200] = "";
     r.t = rkttls_new_quic(sctx, NULL);
     o.ssl = SSL_new(cc); SSL_set_connect_state(o.ssl);
@@ -179,18 +198,24 @@ static void ossl_client_case(const char *name, rkttls_ctx *sctx, SSL_CTX *cc, SS
     if (!r.t || !SSL_set_quic_tls_cbs(o.ssl, quic_cbs, &o) || !SSL_set_quic_tls_transport_params(o.ssl, OTP, sizeof OTP)
         || rkttls_quic_set_transport_params(r.t, RTP, sizeof RTP) != RKTTLS_OK) snprintf(why, sizeof why, "setup failed");
     if (*sess && !SSL_set_session(o.ssl, *sess)) snprintf(why, sizeof why, "SSL_set_session failed");
+    // OpenSSL client: 0-RTT only after SSL_set_quic_tls_cbs and SSL_set_session, with a session whose
+    // max_early_data is 0xffffffff (ossl_quic_tls_set_early_data_enabled); without one it returns 0
+    if (early) { if (!SSL_set_quic_tls_early_data_enabled(o.ssl, 1) && want_early) snprintf(why, sizeof why, "OpenSSL refused 0-RTT for the session from rkttls");
+                 ERR_clear_error(); rkttls_quic_set_early_data(r.t, 1); }
     if (!why[0] && run(&r, &o, 1, why, sizeof why) == 1 && compare(&r.s, &o.s, RTP, sizeof RTP, OTP, sizeof OTP, why, sizeof why)) {
         const unsigned char *a; unsigned al; SSL_get0_alpn_selected(o.ssl, &a, &al);
         if (al != 2 || memcmp(a, "h3", 2) || strcmp(rkttls_alpn_selected(r.t), "h3")) snprintf(why, sizeof why, "ALPN");
         else if (SSL_get_verify_result(o.ssl) != X509_V_OK) snprintf(why, sizeof why, "OpenSSL did not verify rkttls's certificate");
         else if (rkttls_resumed(r.t) != want_resumed || SSL_session_reused(o.ssl) != want_resumed) snprintf(why, sizeof why, "resumed: rkttls %d, OpenSSL %d, want %d; OpenSSL ClientHello %s pre_shared_key", rkttls_resumed(r.t), SSL_session_reused(o.ssl), want_resumed, o.ch_psk ? "with" : "without");
         else if (rkttls_hrr(r.t) != want_hrr) snprintf(why, sizeof why, "rkttls HelloRetryRequest %d, want %d", rkttls_hrr(r.t), want_hrr);
+        else if (want_early && (r.early_accepted != 1 || !o.s.wlen[1] || o.s.wlen[1] != r.s.rlen[1] || memcmp(o.s.wsec[1], r.s.rsec[1], o.s.wlen[1])))
+            snprintf(why, sizeof why, "0-RTT: rkttls accepted %d, rejected %d, level-1 secret OpenSSL %zu / rkttls %zu bytes", r.early_accepted, r.early_rejected, o.s.wlen[1], r.s.rlen[1]);
         else {
             SSL_SESSION *s = SSL_get1_session(o.ssl);
             if (!want_resumed && !(s && SSL_SESSION_has_ticket(s))) snprintf(why, sizeof why, "OpenSSL client got no ticket from rkttls");
             if (*sess) SSL_SESSION_free(*sess);
             *sess = s;
-            snprintf(detail, sizeof detail, "%s, %s%s%s", rkttls_cipher_name(r.t), SSL_group_to_name(o.ssl, SSL_get_negotiated_group(o.ssl)), want_hrr ? ", after HRR" : "", want_resumed ? ", resumed" : ", ticket received");
+            snprintf(detail, sizeof detail, "%s, %s%s%s%s", rkttls_cipher_name(r.t), SSL_group_to_name(o.ssl, SSL_get_negotiated_group(o.ssl)), want_hrr ? ", after HRR" : "", want_resumed ? ", resumed" : ", ticket received", want_early ? ", 0-RTT accepted, level-1 secrets equal" : "");
         }
     }
     result(name, why[0] ? why : NULL, detail);
@@ -221,6 +246,12 @@ int main(int argc, char **argv) {
         rk_client_case("rkttls client -> OpenSSL server, resumes with OpenSSL's ticket", cc2, s, 0, 0, 1);
         SSL_CTX_free(s); rkttls_ctx_free(cc2);
     }
+    {   // 0-RTT with OpenSSL's ticket
+        rkttls_ctx *cc2 = rkttls_ctx_new_client(ca_file, 1, "h3"); SSL_CTX *s = ossl_server_ctx(NULL, "X25519:P-256");
+        rk_client_case_early("rkttls client -> OpenSSL server with 0-RTT on, takes a ticket", cc2, s, 0, 0, 0, 1, 0);
+        rk_client_case_early("rkttls client -> OpenSSL server: 0-RTT with OpenSSL's ticket", cc2, s, 0, 0, 1, 1, 1);
+        SSL_CTX_free(s); rkttls_ctx_free(cc2);
+    }
     {
         SSL_CTX *c = SSL_CTX_new(TLS_client_method());
         SSL_CTX_load_verify_locations(c, ca_file, NULL); SSL_CTX_set_verify(c, SSL_VERIFY_PEER, NULL);
@@ -228,6 +259,15 @@ int main(int argc, char **argv) {
         SSL_SESSION *sess = NULL;
         ossl_client_case("OpenSSL client -> rkttls server, verifies rkttls's certificate, takes a ticket", sc, c, &sess, 0, 0);
         ossl_client_case("OpenSSL client -> rkttls server, resumes with rkttls's ticket", sc, c, &sess, 1, 0);
+        if (sess) SSL_SESSION_free(sess);
+        SSL_CTX_free(c);
+        // 0-RTT with rkttls's ticket (a server context of its own: rkttls_quic_set_early_data on the connection
+        // decides whether its tickets allow 0-RTT)
+        c = SSL_CTX_new(TLS_client_method());
+        SSL_CTX_load_verify_locations(c, ca_file, NULL); SSL_CTX_set_verify(c, SSL_VERIFY_PEER, NULL);
+        SSL_CTX_set_session_cache_mode(c, SSL_SESS_CACHE_CLIENT); sess = NULL;
+        ossl_client_case_early("OpenSSL client -> rkttls server with 0-RTT on, takes a ticket", sc, c, &sess, 0, 0, 1, 0);
+        ossl_client_case_early("OpenSSL client -> rkttls server: 0-RTT with rkttls's ticket", sc, c, &sess, 1, 0, 1, 1);
         if (sess) SSL_SESSION_free(sess);
         SSL_CTX_free(c);
         // a key share only for P-384, which rkttls does not support: rkttls asks for X25519

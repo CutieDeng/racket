@@ -105,25 +105,42 @@ long    rkttls_output(rkttls *t, void *buf, size_t n);        // bytes copied ou
 //    a peer that sends none fails the handshake with missing_extension (8.2). Their content is
 //    the caller's business.
 //  - No middlebox compatibility: legacy_session_id is empty, no change_cipher_spec (8.4); no
-//    record_size_limit; no 0-RTT. A TLS KeyUpdate message is an error (6): QUIC updates keys itself.
+//    record_size_limit. A TLS KeyUpdate message is an error (6): QUIC updates keys itself.
+//  - 0-RTT (4.6), off unless rkttls_quic_set_early_data(t, 1) before the handshake. Server: tickets it
+//    issues allow 0-RTT (max_early_data_size 0xffffffff); it accepts 0-RTT for a ticket that allows it,
+//    issued under the same early-data context (rkttls_quic_set_early_data_context: what 0-RTT depends
+//    on, such as the transport parameters and application settings) and cipher suite, whose age the
+//    client reports within 10 s of the server's count, and whose 0-RTT was not accepted before (each
+//    ticket's 0-RTT is accepted once). Client: with a ticket that allows it, the first ClientHello offers
+//    0-RTT; EARLY_DATA hands back the session data stored with that ticket (rkttls_quic_set_session_data
+//    on the connection that received it: the server's transport parameters, which 0-RTT must respect,
+//    RFC 9000 7.4.1), then SET_WRITE_SECRET at level 1. The outcome arrives as EARLY_DATA_ACCEPTED or
+//    EARLY_DATA_REJECTED (after a HelloRetryRequest, always rejected); after a rejection the caller
+//    sends that data again at the Application level. No EndOfEarlyData in QUIC.
 //  - No alerts are sent. After RKTTLS_ERROR, rkttls_alert_sent() is the alert to report as a QUIC
 //    CONNECTION_CLOSE with error code 0x0100 + alert (4.8); rkttls_error_code/string as usual.
 //  - Session tickets (NewSessionTicket at the application level) resume later QUIC connections of
 //    the same context; tickets from QUIC and from TLS over TCP are not used for each other.
 //  - rkttls_handshake/read/write/shutdown/input/output fail with RKTTLS_E_STATE on a QUIC connection.
-enum { RKTTLS_LEVEL_INITIAL = 0, RKTTLS_LEVEL_HANDSHAKE = 2, RKTTLS_LEVEL_APPLICATION = 3 };   // QUIC encryption levels; 1 (0-RTT) unused
+enum { RKTTLS_LEVEL_INITIAL = 0, RKTTLS_LEVEL_EARLY = 1, RKTTLS_LEVEL_HANDSHAKE = 2, RKTTLS_LEVEL_APPLICATION = 3 };   // QUIC encryption levels
 enum { RKTTLS_QEV_NONE = 0,
        RKTTLS_QEV_SET_READ_SECRET,       // level, suite, data = secret (32 or 48 bytes): decrypt packets of that level from now on
        RKTTLS_QEV_SET_WRITE_SECRET,      // level, suite, data = secret: encrypt packets of that level from now on
        RKTTLS_QEV_WRITE_DATA,            // level, data = handshake bytes to send in CRYPTO frames of that level
        RKTTLS_QEV_PEER_TRANSPORT_PARAMS, // data = the peer's quic_transport_parameters extension body
-       RKTTLS_QEV_HANDSHAKE_DONE };      // the handshake completed (client: after its Finished; server: after the client's)
+       RKTTLS_QEV_HANDSHAKE_DONE,        // the handshake completed (client: after its Finished; server: after the client's)
+       RKTTLS_QEV_EARLY_DATA,            // client offers 0-RTT: data = the session data kept with the ticket, suite = the ticket's suite
+       RKTTLS_QEV_EARLY_DATA_ACCEPTED,   // 0-RTT accepted (server: after SET_READ_SECRET at level 1)
+       RKTTLS_QEV_EARLY_DATA_REJECTED }; // 0-RTT offered and not accepted
 typedef struct { int kind, level, suite; const uint8_t *data; size_t len; } rkttls_quic_event;   // suite: 0x1301..0x1303
 rkttls *rkttls_new_quic(rkttls_ctx *ctx, const char *server_name);              // NULL if out of memory or the context has no ALPN
 int     rkttls_quic_set_transport_params(rkttls *t, const uint8_t *p, size_t n); // OK | ERROR (n > 4096, already sent, out of memory)
 int     rkttls_quic_start(rkttls *t);                                            // client: queue the ClientHello; server: no-op. OK | ERROR
 int     rkttls_quic_input(rkttls *t, int level, const uint8_t *data, size_t n);  // CRYPTO frame data of `level`, in order; runs the handshake. OK | ERROR
 int     rkttls_quic_next_event(rkttls *t, rkttls_quic_event *ev);                // 1 = *ev filled, 0 = queue empty; ev->data valid until the next call or rkttls_free
+int     rkttls_quic_set_early_data(rkttls *t, int enable);                       // before the handshake (client: before start). OK | ERROR
+int     rkttls_quic_set_session_data(rkttls *t, const uint8_t *p, size_t n);     // client: kept with tickets this connection receives (n <= 1024). OK | ERROR
+int     rkttls_quic_set_early_data_context(rkttls *t, const uint8_t *p, size_t n); // server: 0-RTT needs the same context as the ticket. OK | ERROR
 
 // ---- errors (INTERFACE-REQUIREMENTS R5): what failed, after a call returned RKTTLS_ERROR. Per connection;
 // the first cause is kept (a following internal_error alert does not replace "out of memory").

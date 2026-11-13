@@ -449,7 +449,15 @@ int     rkttls_quic_next_event(rkttls *t, rkttls_quic_event *ev);           /* d
 - `make quicinterop`（test/quic-openssl.c）对 OpenSSL 3.6.3 的第三方 QUIC TLS 接口（`SSL_set_quic_tls_cbs`）9 项全过：rkttls 客户端对 OpenSSL 服务端的三个套件、OpenSSL 只接受 X25519MLKEM768 时的 HelloRetryRequest、用 OpenSSL 的票据恢复；OpenSSL 客户端对 rkttls 服务端的证书校验、用 rkttls 的票据恢复、只带 P-384 key share 时 rkttls 发 HelloRetryRequest。每项比较双方各级别的 secret 与 transport parameters。OpenSSL 低于 3.5 时程序报告跳过。
 - `make faulttest` 加入两次 QUIC 握手（完整与恢复）：165 次分配失败、42 次随机数失败全部如实报告。它查出一处缺陷：处理 Certificate 时保存叶证书的分配失败没有立即检查，同一次调用里接着处理 CertificateVerify，报成 internal_error（"leaf reparse"）而不是内存不足。QUIC 一次输入整组握手消息时触发；TLS 下对端把多条握手消息放进同一条记录时同样会触发（推断）。现在 client_step、server_step、process_post_hs 在处理每条消息前检查分配失败。
 
-未做：Racket 侧的 QUIC 绑定（HTTP/3 的 QUIC 传输层需要时再加）；0-RTT；作为 QUIC 客户端连真实服务器需要 QUIC 传输层，属于 HTTP/3 项目。
+未做（当时）：Racket 侧的 QUIC 绑定、0-RTT；作为 QUIC 客户端连真实服务器需要 QUIC 传输层，属于 HTTP/3 项目。
+
+**0-RTT 与 Racket 绑定（2026-11-13，HTTP/3 阶段 1 的 Q0，`collects/net/quic/README.md` §2）**：用户把 0-RTT 列入阶段 1 的范围，需求 8 改为支持 0-RTT。
+- 接口：`rkttls_quic_set_early_data`（握手前开启；服务端签发的票据随之允许 0-RTT）、`rkttls_quic_set_session_data`（客户端：随本连接收到的票据保存的数据，即服务端的 transport parameters，RFC 9000 §7.4.1 要求 0-RTT 遵守它们）、`rkttls_quic_set_early_data_context`（服务端：0-RTT 所依赖的设置，取 SHA-256 存进票据，对不上就拒绝）；级别 1（`RKTTLS_LEVEL_EARLY`）；事件 `EARLY_DATA`（客户端发起 0-RTT，交回随票据保存的数据）、`EARLY_DATA_ACCEPTED`、`EARLY_DATA_REJECTED`。
+- 票据：NewSessionTicket 带 early_data，值为 0xffffffff（RFC 9001 §4.6.1；客户端收到其他值时 illegal_parameter）；票据明文加入套件、是否允许 0-RTT、0-RTT 上下文摘要。客户端缓存保存套件、是否允许与会话数据。
+- 客户端：只在第一个 ClientHello、用允许 0-RTT 的票据时发 early_data；client_early_traffic_secret 按 RFC 8446 §7.1 从票据 PSK 的 early secret 与 ClientHello 求出，以 SET_WRITE_SECRET（级别 1）交出；EncryptedExtensions 带 early_data 即被接受（同时检查确实用了该 PSK 与套件），否则拒绝；遇到 HelloRetryRequest 一律拒绝。
+- 服务端接受的条件：开启 0-RTT、票据允许、同一 0-RTT 上下文与套件、不在 HelloRetryRequest 之后、客户端报告的票据年龄与服务端的相差不超过 10 秒（RFC 8446 §8.3）、该票据的 0-RTT 没被接受过（上下文里 256 格的表，按票据随机 nonce 记录，有效期内表满时拒绝而不是覆盖，RFC 8446 §8.1 的单次使用）。
+- 验收：`make quictest` 加 6 项（接受；服务端关闭、上下文不同时拒绝；同上下文接受；同一个 ClientHello 重放，第二次拒绝；max_early_data_size 不是 0xffffffff 的 QUIC 票据报错），共 19 项；`make quicinterop` 加 4 项，两个方向的 0-RTT 都被 OpenSSL 3.6.3 接受、双方级别 1 的 secret 相同（OpenSSL 一侧 `SSL_set_quic_tls_early_data_enabled` 须在 `SSL_set_quic_tls_cbs`、客户端还须在 `SSL_set_session` 之后调用，否则返回 0），共 13 项；`make faulttest` 的 QUIC 场景开启 0-RTT，第二次握手实际走 0-RTT：170 次分配失败、42 次随机数失败全部如实报告。
+- Racket 绑定：`collects/openssl/private/rkttls-ffi.rkt` 加 QUIC 的 8 个函数、级别与事件常量、`_rkttls_quic_event` 结构。`make racketquic`（test/racket-quic.rkt）在 Racket 里驱动两个连接的握手与 0-RTT，比较各级别的 secret 与 transport parameters：10 项全过。
 
 ### R11 rktcrypto 补充 QUIC header protection 原语（P2，新增）
 

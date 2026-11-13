@@ -40,6 +40,9 @@ Sforeign_symbol("rkttls_quic_set_transport_params", (void *)rkttls_quic_set_tran
 Sforeign_symbol("rkttls_quic_start", (void *)rkttls_quic_start);
 Sforeign_symbol("rkttls_quic_input", (void *)rkttls_quic_input);
 Sforeign_symbol("rkttls_quic_next_event", (void *)rkttls_quic_next_event);
+Sforeign_symbol("rkttls_quic_set_early_data", (void *)rkttls_quic_set_early_data);
+Sforeign_symbol("rkttls_quic_set_session_data", (void *)rkttls_quic_set_session_data);
+Sforeign_symbol("rkttls_quic_set_early_data_context", (void *)rkttls_quic_set_early_data_context);
 Sforeign_symbol("rkttls_error_code", (void *)rkttls_error_code);
 Sforeign_symbol("rkttls_alert_sent", (void *)rkttls_alert_sent);
 Sforeign_symbol("rkttls_alert_received", (void *)rkttls_alert_received);

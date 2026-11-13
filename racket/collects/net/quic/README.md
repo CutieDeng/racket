@@ -71,6 +71,8 @@
 1. rkttls QUIC 模式的 0-RTT（R10 当时定为不做）：票据里的 early_data 扩展（QUIC 下 max_early_data_size 为 0xffffffff）；客户端用票据时发 early_data 扩展、交出 client_early_traffic_secret（级别 1）；服务端接受时在 EncryptedExtensions 回 early_data、交出读 0-RTT 的 secret；拒绝的结果交给调用方；不用 EndOfEarlyData（QUIC）。0-RTT 的 transport parameters 兼容检查归 QUIC 层。验收：quictest 与 quicinterop（OpenSSL 的 `SSL_set_quic_tls_early_data_enabled`）。
 2. Racket 侧的 FFI 绑定：rkttls 的 QUIC 接口（事件结构用 `define-cstruct`）。
 
+状态（2026-11-13）：1、2 都已完成，见 `racket/src/rkttls/INTERFACE-REQUIREMENTS.md` R10 末尾。
+
 ## 3. 测试
 
 - util 的单元测试：RFC 9000 附录 A（变长整数、包号）、RFC 9001 附录 A（经 `crypto` util 走一遍）、帧与 transport parameters 往返、恢复与流控的场景（时间是参数，结果确定）。

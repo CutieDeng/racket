@@ -145,10 +145,13 @@ inccheck: | $(B)
 RKT_INTREE ?= $(RKT)/bin/racket
 racketports: $(B)/pki/stamp
 	$(RKT_INTREE) test/racket-ports.rkt $(CERTS) $(B)/pki
+# QUIC mode (R10) through the Racket FFI bindings (collects/openssl/private/rkttls-ffi.rkt); see test/racket-quic.rkt
+racketquic:
+	$(RKT_INTREE) test/racket-quic.rkt $(CERTS)
 racketports-net: $(B)/pki/stamp
 	$(RKT_INTREE) test/racket-ports.rkt $(CERTS) $(B)/pki --network $(SMOKEHOST) $(SMOKEPATH)
 interop: all
 	./test/interop.sh
 clean:
 	rm -rf $(B)
-.PHONY: all test interop faulttest negtest tsantest sigpipetest engtest quictest quicinterop rectest porttest asmcheck inc inccheck racketsmoke racketports racketports-net clean
+.PHONY: all test interop faulttest negtest tsantest sigpipetest engtest quictest quicinterop racketquic rectest porttest asmcheck inc inccheck racketsmoke racketports racketports-net clean

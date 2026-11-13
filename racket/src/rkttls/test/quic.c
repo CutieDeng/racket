@@ -6,6 +6,9 @@
 // record_size_limit, resumption works over QUIC and tickets do not cross between QUIC and TLS over
 // TCP, and the failures RFC 9001 asks for: handshake data at the wrong level, no transport parameters,
 // a legacy_session_id, no ALPN in common, a TLS KeyUpdate, quic_transport_parameters outside QUIC.
+// 0-RTT: accepted (equal level-1 secrets, the session data comes back with the ticket), rejected when the
+// server has it off, when the early-data context changed, and for a replayed ClientHello; a QUIC ticket
+// whose max_early_data_size is not 0xffffffff is an error.
 // usage: quic server.crt server.key ca.crt
 #include "rkttls.h"
 #include <stdint.h>
@@ -27,6 +30,8 @@ typedef struct {
     uint8_t *out[4]; size_t outn[4];          // handshake bytes to send, per level (not yet delivered)
     uint8_t *ch; size_t chn;                  // client: the first level-0 bytes (the ClientHello)
     uint8_t ptp[1024]; size_t ptp_len; int ptp_events, done_events, bad_events;
+    uint8_t edata[1024]; size_t edata_len; int early_offers, early_accepted, early_rejected;
+    int keep_session_data;
 } side;
 
 static void side_init(side *s, rkttls *t) { memset(s, 0, sizeof *s); s->t = t; }
@@ -35,15 +40,19 @@ static void drain(side *s) {
     rkttls_quic_event ev;
     while (rkttls_quic_next_event(s->t, &ev)) {
         int l = ev.level;
-        if (l < 0 || l > 3 || l == 1) { s->bad_events++; continue; }
+        if (l < 0 || l > 3) { s->bad_events++; continue; }
         switch (ev.kind) {
         case RKTTLS_QEV_SET_READ_SECRET: memcpy(s->rsec[l], ev.data, ev.len); s->rlen[l] = ev.len; s->suite = ev.suite; break;
         case RKTTLS_QEV_SET_WRITE_SECRET: memcpy(s->wsec[l], ev.data, ev.len); s->wlen[l] = ev.len; s->suite = ev.suite; break;
         case RKTTLS_QEV_WRITE_DATA:
             if (l == 0 && !s->ch) { s->ch = malloc(ev.len); memcpy(s->ch, ev.data, ev.len); s->chn = ev.len; }
             s->out[l] = realloc(s->out[l], s->outn[l] + ev.len); memcpy(s->out[l] + s->outn[l], ev.data, ev.len); s->outn[l] += ev.len; break;
-        case RKTTLS_QEV_PEER_TRANSPORT_PARAMS: if (ev.len <= sizeof s->ptp) { memcpy(s->ptp, ev.data, ev.len); s->ptp_len = ev.len; } s->ptp_events++; break;
+        case RKTTLS_QEV_PEER_TRANSPORT_PARAMS: if (ev.len <= sizeof s->ptp) { memcpy(s->ptp, ev.data, ev.len); s->ptp_len = ev.len; } s->ptp_events++;
+            if (s->keep_session_data) rkttls_quic_set_session_data(s->t, ev.data, ev.len); break;
         case RKTTLS_QEV_HANDSHAKE_DONE: s->done_events++; break;
+        case RKTTLS_QEV_EARLY_DATA: if (ev.len <= sizeof s->edata) { memcpy(s->edata, ev.data, ev.len); s->edata_len = ev.len; } s->early_offers++; break;
+        case RKTTLS_QEV_EARLY_DATA_ACCEPTED: s->early_accepted++; break;
+        case RKTTLS_QEV_EARLY_DATA_REJECTED: s->early_rejected++; break;
         default: s->bad_events++;
         }
     }
@@ -205,6 +214,74 @@ static void ticket_separation_case(void) {
     rkttls_ctx_free(cc);
 }
 
+// ---- 0-RTT
+static int early_pair(side *c, side *s, rkttls_ctx *cc, rkttls_ctx *sc, int c_early, int s_early, const char *ectx) {
+    rkttls *ct = rkttls_new_quic(cc, "localhost"), *st = rkttls_new_quic(sc, NULL);
+    if (!ct || !st) { rkttls_free(ct); rkttls_free(st); return 0; }
+    side_init(c, ct); side_init(s, st); c->keep_session_data = 1;
+    rkttls_quic_set_transport_params(ct, CTP, sizeof CTP); rkttls_quic_set_transport_params(st, STP, sizeof STP);
+    if (rkttls_quic_set_early_data(ct, c_early) != RKTTLS_OK || rkttls_quic_set_early_data(st, s_early) != RKTTLS_OK) return 0;
+    if (ectx && rkttls_quic_set_early_data_context(st, (const uint8_t *)ectx, strlen(ectx)) != RKTTLS_OK) return 0;
+    return rkttls_quic_start(ct) == RKTTLS_OK;
+}
+// connection 1 takes a ticket; connection 2 tries 0-RTT; want_accept: the outcome expected
+static void early_case(const char *name, int s2_early, const char *ectx1, const char *ectx2, int want_accept) {
+    rkttls_ctx *cc = rkttls_ctx_new_client(NULL, 0, "h3"); side c, s; char why[200] = "", detail[120] = "";
+    if (!early_pair(&c, &s, cc, sctx, 1, 1, ectx1) || pump(&c, &s, 1 << 20) != 1) snprintf(why, sizeof why, "first connection: %s / %s", rkttls_error_string(c.t), rkttls_error_string(s.t));
+    else if (c.early_offers) snprintf(why, sizeof why, "0-RTT offered without a ticket");
+    side_free(&c); side_free(&s);
+    if (!why[0]) {
+        if (!early_pair(&c, &s, cc, sctx, 1, s2_early, ectx2)) snprintf(why, sizeof why, "setup failed");
+        else {
+            drain(&c);
+            if (c.early_offers != 1) snprintf(why, sizeof why, "client did not offer 0-RTT");
+            else if (c.edata_len != sizeof STP || memcmp(c.edata, STP, sizeof STP)) snprintf(why, sizeof why, "EARLY_DATA did not return the server's transport parameters kept with the ticket");
+            else if (c.wlen[1] != 32) snprintf(why, sizeof why, "no level-1 write secret (%zu bytes)", c.wlen[1]);
+            else if (pump(&c, &s, 1 << 20) != 1) snprintf(why, sizeof why, "handshake: %s / %s", rkttls_error_string(c.t), rkttls_error_string(s.t));
+            else if (!rkttls_resumed(c.t)) snprintf(why, sizeof why, "not resumed");
+            else if (want_accept && (c.early_accepted != 1 || s.early_accepted != 1 || c.early_rejected || s.early_rejected)) snprintf(why, sizeof why, "accepted %d/%d rejected %d/%d, want accepted", c.early_accepted, s.early_accepted, c.early_rejected, s.early_rejected);
+            else if (want_accept && (s.rlen[1] != 32 || memcmp(c.wsec[1], s.rsec[1], 32))) snprintf(why, sizeof why, "level 1: client write secret != server read secret");
+            else if (!want_accept && (c.early_rejected != 1 || s.early_rejected != 1 || c.early_accepted || s.early_accepted || s.rlen[1])) snprintf(why, sizeof why, "accepted %d/%d rejected %d/%d, server level-1 secret %zu bytes, want rejected", c.early_accepted, s.early_accepted, c.early_rejected, s.early_rejected, s.rlen[1]);
+            else snprintf(detail, sizeof detail, want_accept ? "level-1 secrets equal, resumed" : "rejected on both sides, resumed with 1-RTT");
+        }
+        side_free(&c); side_free(&s);
+    }
+    result(name, why[0] ? why : NULL, detail);
+    rkttls_ctx_free(cc);
+}
+static void early_replay_case(void) {
+    const char *name = "0-RTT: the same ClientHello replayed to the server -> 0-RTT rejected the second time";
+    rkttls_ctx *cc = rkttls_ctx_new_client(NULL, 0, "h3"); side c, s; char why[200] = "";
+    if (!early_pair(&c, &s, cc, sctx, 1, 1, NULL) || pump(&c, &s, 1 << 20) != 1) snprintf(why, sizeof why, "first connection failed");
+    side_free(&c); side_free(&s);
+    if (!why[0] && early_pair(&c, &s, cc, sctx, 1, 1, NULL)) {
+        drain(&c); int outcome[2];
+        for (int k = 0; k < 2; k++) {   // two servers get the very same ClientHello bytes
+            rkttls *st = rkttls_new_quic(sctx, NULL); rkttls_quic_set_transport_params(st, STP, sizeof STP); rkttls_quic_set_early_data(st, 1);
+            side sv; side_init(&sv, st);
+            rkttls_quic_input(st, 0, c.ch, c.chn); drain(&sv);
+            outcome[k] = sv.early_accepted ? 1 : sv.early_rejected ? 0 : -1; side_free(&sv);
+        }
+        if (outcome[0] != 1 || outcome[1] != 0) snprintf(why, sizeof why, "outcomes %d then %d, want accepted (1) then rejected (0)", outcome[0], outcome[1]);
+    } else if (!why[0]) snprintf(why, sizeof why, "setup failed");
+    side_free(&c); side_free(&s);
+    result(name, why[0] ? why : NULL, NULL);
+    rkttls_ctx_free(cc);
+}
+static void early_bad_ticket_case(void) {
+    const char *name = "QUIC NewSessionTicket with max_early_data_size 0x4000 -> illegal_parameter";
+    side c, s; char why[120] = "";
+    if (!new_pair(&c, &s, cctx, sctx) || pump(&c, &s, 1 << 20) != 1) snprintf(why, sizeof why, "handshake failed");
+    else {
+        static const uint8_t nst[] = { 4, 0, 0, 25,  0, 0, 0x1c, 0x20,  0, 0, 0, 1,  0,  0, 4, 1, 2, 3, 4,
+                                       0, 8, 0, 42, 0, 4, 0, 0, 0x40, 0 };
+        int r = rkttls_quic_input(c.t, 3, nst, sizeof nst);
+        if (r != RKTTLS_ERROR || rkttls_alert_sent(c.t) != 47) snprintf(why, sizeof why, "rc %d, alert %d", r, rkttls_alert_sent(c.t));
+    }
+    side_free(&c); side_free(&s);
+    result(name, why[0] ? why : NULL, NULL);
+}
+
 static void expect_alert(const char *name, int got, int want) {
     char why[80] = ""; if (got != want) snprintf(why, sizeof why, "alert %d, want %d", got, want);
     result(name, why[0] ? why : NULL, NULL);
@@ -280,6 +357,12 @@ int main(int argc, char **argv) {
     client_hello_case();
     resumption_case();
     ticket_separation_case();
+    early_case("0-RTT accepted", 1, NULL, NULL, 1);
+    early_case("0-RTT: server has it off on the second connection -> rejected", 0, NULL, NULL, 0);
+    early_case("0-RTT: early-data context changed -> rejected", 1, "h3 settings v1", "h3 settings v2", 0);
+    early_case("0-RTT: same early-data context -> accepted", 1, "h3 settings v1", "h3 settings v1", 1);
+    early_replay_case();
+    early_bad_ticket_case();
     failure_cases(argv[1], argv[2]);
     rkttls_ctx_free(sctx); rkttls_ctx_free(cctx);
     printf("quic: %d/%d cases ok\n", cases - failures, cases);
