@@ -3207,6 +3207,18 @@ static void select_thread()
           exit(1);
         }
       } else {
+        /* The innermost nestee suspended itself while blocked (a
+           semaphore or channel wait in scheme_wait_semas_chs; a
+           nested thread is never last in the thread list, so it does
+           not take the main thread's blocking path), and everything
+           else is suspended too: nothing can run, so the system is
+           idle. Post the idle event, so that a thread waiting on
+           `system-idle-evt` becomes runnable and is picked when the
+           nestee blocks again; without this, the nestee was resumed
+           only to block again, forever, and an idle waiter whose job
+           was to unblock it (a timeout that breaks the nested thread)
+           never ran. Posting has no effect when no one waits. */
+        post_system_idle();
 	scheme_weak_resume_thread(new_thread);
       }
       break;
@@ -8487,6 +8499,7 @@ static void make_initial_config(Scheme_Thread *p)
   init_param(cells, paramz, MZCONFIG_THREAD_INIT_STACK_SIZE, scheme_make_integer(DEFAULT_INIT_STACK_SIZE));
 
   init_param(cells, paramz, MZCONFIG_SUBPROC_KEEP_FDS, scheme_intern_symbol("inherited"));
+  init_param(cells, paramz, MZCONFIG_SUBPROC_RESET_SIGNALS, scheme_null);
 
   {
     int i;

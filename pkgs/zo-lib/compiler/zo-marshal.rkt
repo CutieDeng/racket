@@ -14,7 +14,9 @@
          racket/extflonum
          racket/private/truncate-path
          racket/fasl
-         "private/opaque.rkt")
+         (only-in '#%kernel core-pvector?)
+         "private/opaque.rkt"
+         "private/pvector-compact.rkt")
 
 (provide/contract
  [zo-marshal ((or/c linkl-directory? linkl-bundle?) . -> . bytes?)]
@@ -362,9 +364,10 @@
   CPT_VARREF
   CPT_APPLY_VALUES
   CPT_OTHER_FORM
-  CPT_SRCLOC)
+  CPT_SRCLOC
+  CPT_PVECTOR)
 
-(define CPT_SMALL_NUMBER_START 48)
+(define CPT_SMALL_NUMBER_START 49)
 (define CPT_SMALL_NUMBER_END 74)
 
 (define CPT_SMALL_SYMBOL_START 74)
@@ -748,6 +751,13 @@
         (out-number (vector-length v) out)
         (for ([v (in-vector v)])
           (out-anything v out))]
+       [(? core-pvector?)
+        ;; the item count, then the shape items (see "private/pvector-compact.rkt")
+        (define items (pvector-compact-items v))
+        (out-byte CPT_PVECTOR out)
+        (out-number (length items) out)
+        (for ([item (in-list items)])
+          (out-anything item out))]
        [(? hash?)
         (out-byte CPT_HASH_TABLE out)
         (out-number (cond
@@ -943,7 +953,8 @@
 (define-struct quoted (v))
 
 (define (protect-quote v)
-  (if (or (pair? v) (vector? v) (and (not (zo? v)) (prefab-struct-key v)) (box? v) (hash? v) (svector? v))
+  (if (or (pair? v) (vector? v) (and (not (zo? v)) (prefab-struct-key v)) (box? v) (hash? v) (svector? v)
+          (core-pvector? v))
       (make-quoted v)
       v))
 

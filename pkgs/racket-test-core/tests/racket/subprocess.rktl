@@ -551,6 +551,8 @@
   (test '(interrupt quit hang-up) current-subprocess-reset-signals))
 (err/rt-test (current-subprocess-reset-signals '(int)))
 (err/rt-test (current-subprocess-reset-signals 'interrupt))
+;; a cyclic chain of pairs is not a list and must be rejected, not walked forever:
+(err/rt-test (current-subprocess-reset-signals (read (open-input-string "#0=(interrupt . #0#)"))))
 
 (unless (eq? 'windows (system-type))
   ;; Resetting `'interrupt` makes a subprocess signalable again even

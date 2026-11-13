@@ -1433,11 +1433,13 @@
                                          ) ; end vector->immutable-vector
                                 ) ; end pvector
 ) ; end test
-(test #f place-message-allowed? (pvector (string-copy "mutable"
+;; without OS-level places every message stays in one address space
+;; and is allowed, as in place.rktl
+(test (not (place-enabled?)) place-message-allowed? (pvector (string-copy "mutable"
                                          ) ; end string-copy
                                 ) ; end pvector
 ) ; end test
-(test #f place-message-allowed? (pvector (vector 1
+(test (not (place-enabled?)) place-message-allowed? (pvector (vector 1
                                          ) ; end vector
                                 ) ; end pvector
 ) ; end test
@@ -2284,12 +2286,39 @@
   ) ; end let*
 ) ; end for
 
+;; the BC bytecode tools (compiler/zo-parse, compiler/zo-marshal) read
+;; and write the pvector literal tag of compiled code, keeping the shape
+(unless (eq? 'chez-scheme (system-type 'vm))
+  (define zo-parse (dynamic-require 'compiler/zo-parse 'zo-parse))
+  (define zo-marshal (dynamic-require 'compiler/zo-marshal 'zo-marshal))
+  (for ([pv (list (pvector)
+                  (pvector 'one)
+                  (pvector 1 "two" 'three)
+                  (for/fold ([pv (pvector)]) ([i 300]) (pvector-cons-right pv i))
+                  ;; elements that the reader represents through placeholders,
+                  ;; nested pvectors, and the product of an append
+                  (pvector (hash 'a 1) (cons 1 2) (box "b"))
+                  (pvector (pvector 1 2) (vector (pvector)) 3)
+                  (pvector-append (for/fold ([pv (pvector)]) ([i 40]) (pvector-cons-left pv i))
+                                  (for/fold ([pv (pvector)]) ([i 40]) (pvector-cons-right pv (hash i i)))))])
+    (define o (open-output-bytes))
+    (parameterize ([current-namespace (make-base-namespace)])
+      (write (compile (list 'quote pv)) o))
+    (define parsed (zo-parse (open-input-bytes (get-output-bytes o))))
+    (define back
+      (parameterize ([current-namespace (make-base-namespace)]
+                     [read-accept-compiled #t])
+        (eval (read (open-input-bytes (zo-marshal parsed))))))
+    (test pv values back)
+    (test (raw:pvector-shape-stats pv) raw:pvector-shape-stats back)))
+
 ;; the raw literal parser bounds measures like the fasl constructors: a
 ;; nested tree whose shared nodes double in measure at each level is
 ;; accepted below the maximum length and rejected once it exceeds it.
 ;; Node id i has level i+1 and measure 2^(i+1); the inner trees nest
 ;; one Deep per level, innermost first, so that each definition refers
 ;; only to earlier ids; the total length is 3 * 2^(k+1) - 2.
+
 (define (doubling-literal k
                           ) ; end doubling-literal args
   (define nodes

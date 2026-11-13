@@ -396,7 +396,9 @@ limit stops is reported only if the @tech{current custodian} is that
 custodian or one of its superiors, and as @racket[#f] otherwise, so
 that code running under a limited custodian cannot obtain a superior
 custodian that a limit stops. The result is
-@racket['()] after @racket[cust] is shut down.
+@racket['()] after @racket[cust] is shut down. Like the limits that
+it reports, this procedure is available in the @tech{CS}
+implementation.
 
 @history[#:added "9.3.15"]}
 

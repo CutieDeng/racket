@@ -203,8 +203,10 @@
 
 ;; Data that is reachable only through the continuation marks of a
 ;; running thread is charged to that thread's custodian, even when a
-;; major GC happens while the thread is running
-(unless (eq? 'cgc (system-type 'gc))
+;; major GC happens while the thread is running. This is the CS
+;; accounting rule; BC does not charge data held through a
+;; parameterization to the thread.
+(when (eq? 'chez-scheme (system-type 'vm))
   (define (check-charged-through-marks in-marks)
     (define c (make-custodian))
     (custodian-limit-memory c (* 32 1024 1024) c)

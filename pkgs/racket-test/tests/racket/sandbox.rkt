@@ -66,6 +66,8 @@
   (define pausing? (and (custodian-memory-accounting-available?)
                         (dynamic-require ''#%kernel 'custodian-limit-evt (lambda () #f))
                         #t))
+  ;; CS-only, looked up dynamically so that this module compiles elsewhere
+  (define custodian-suspended? (dynamic-require ''#%kernel 'custodian-suspended? (lambda () #f)))
   (define (allocate n) ; keeps n chunks of 100 KB
     (length (for/fold ([acc '()]) ([i (in-range n)]) (cons (make-bytes 100000) acc))))
   (define (resource-exn? resource)

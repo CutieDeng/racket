@@ -329,6 +329,8 @@ static void init_startup_env(void)
   init_foreign(env);
   init_unsafe_internal(env);
   scheme_init_pvector_late(env);
+  scheme_init_crypto(env);
+  scheme_init_rktrandom(env);
   
 #if USE_COMPILED_STARTUP
   if (builtin_ref_counter != EXPECTED_PRIM_COUNT) {

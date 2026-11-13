@@ -77,6 +77,21 @@
   (define librktio.a (list-ref librktio.a+rktio_config.h 0))
   (define rktio_config.h (list-ref librktio.a+rktio_config.h 1))
 
+  ;; librktrandom (racket/src/random) backs the `#%rktrandom` primitive
+  ;; table in "src/rktrandom_prims.c"; like the CS build, it is linked
+  ;; in on every platform, as its C is portable C99
+  (define rktrandom-dir (at-dir "rktrandom"))
+  (define librktrandom.a (setup-rktrandom (at-source "../random") rktrandom-dir config))
+
+  ;; librktcrypto (racket/src/crypto) backs the crypto-* kernel
+  ;; primitives in "src/crypto.c"; as in the CS build it is not part of
+  ;; Windows builds, where those primitives raise
+  (define rktcrypto? (not windows?))
+  (define rktcrypto-dir (at-dir "rktcrypto"))
+  (define librktcrypto.a (and rktcrypto?
+                              (setup-rktcrypto (at-source "../crypto") rktcrypto-dir config)))
+  (define crypto-libs (if rktcrypto? (list librktcrypto.a) '()))
+
   (define version (racket-version))
 
   (define frameworkcgc-dir (at-dir "Racket.framework/Versions" (~a version)))
@@ -159,8 +174,10 @@
       "port.c"
       "portfun.c"
       "print.c"
+      "crypto.c"
       "pvector.c"
       "rational.c"
+      "rktrandom_prims.c"
       "read.c"
       "regexp.c"
       "resolve.c"
@@ -465,6 +482,8 @@
                      (at-dir ".")
                      (at-dir "rktio")
                      (at-source "../rktio")
+                     (at-source "../random")
+                     (at-source "../crypto")
                      (at-source "include")
                      (at-source "../version")
                      (at-source "src"))))
@@ -537,6 +556,8 @@
                          (string->shell (~a "-I" (at-source "include")))
                          (string->shell (~a "-I" (at-source "../version")))
                          (string->shell (~a "-I" (at-source "../rktio")))
+                         (string->shell (~a "-I" (at-source "../random")))
+                         (string->shell (~a "-I" (at-source "../crypto")))
                          (string->shell (~a "-I" (at-dir "rktio")))
                          (string->shell (~a "-I" (at-dir "phase2")))
                          (if on-windows?
@@ -583,12 +604,14 @@
 
   (define cgc-link-inputs ; omits libracketcgc.a
     (append
-     (list libracketgc.a librktio.a)
+     (list libracketgc.a librktio.a librktrandom.a)
+     crypto-libs
      (if libffi? (list libffi.a) '())))
 
   (define 3m-link-inputs
     (append
-     (list librktio.a)
+     (list librktio.a librktrandom.a)
+     crypto-libs
      (if libffi? (list libffi.a) '())))
 
   (define (make-directory-defs gracket?)
@@ -1002,12 +1025,14 @@
         ;; Racket implementation in library form
         ,@(map
            (lambda (libracket.a objs)
-             `[:target ,libracket.a (,@objs ,@(if shared-libraries? (list librktio.a) '()))
+             `[:target ,libracket.a (,@objs ,@(if shared-libraries? (list* librktio.a librktrandom.a crypto-libs) '()))
                        ,(lambda (path token)
                           (rm* path)
                           (c-ar path
                                 (if shared-libraries?
-                                    (cons (target->path librktio.a) objs)
+                                    (append (list (target->path librktio.a) (target->path librktrandom.a))
+                                            (map target->path crypto-libs)
+                                            objs)
                                     objs)
                                 (shell-subst-value config 'AR)))])
            (list libracketcgc1.a libracketcgc.a libracket3m.a)
@@ -1045,6 +1070,8 @@
            (lambda (p)
              `[:depend ,(at-dir "src" (.c->.o (~a (car p) ".c"))) ,(cdr p)])
            `(["salloc" ,(at-source "src/mzmark_salloc.inc") ,@rktio-headers]
+             ["rktrandom_prims" ,(at-source "../random/rktrandom.h")]
+             ["crypto" ,(at-source "../crypto/rktcrypto.h")]
              ["bool" ,(at-source "src/mzeqchk.inc")]
              ["char" ,(at-source "src/schuchar.inc")]
              ["compenv" ,(at-source "src/mzmark_compenv.inc")]
@@ -1795,6 +1822,9 @@
        ;; static libraries, if enabled
        (unless (or windows? (equal? "no-install" (lookup 'INSTALL_LIBS_ENABLE)))
          (cp/in (target->path librktio.a) (build-path libdir (file-name-from-path (target->path librktio.a))))
+         (cp/in (target->path librktrandom.a) (build-path libdir (file-name-from-path (target->path librktrandom.a))))
+         (when rktcrypto?
+           (cp/in (target->path librktcrypto.a) (build-path libdir (file-name-from-path (target->path librktcrypto.a)))))
          
          (when 3m?
            (define lib-dest (build-path libdir (file-name-from-path libracket3m.a)))

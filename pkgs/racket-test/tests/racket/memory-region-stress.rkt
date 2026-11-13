@@ -18,12 +18,24 @@
 
 (require ffi/unsafe/vm)
 
-(define collect-region (vm-eval '($primitive $collect-region)))
-(define allocation-region (vm-eval '(foreign-procedure "(cs)allocation_region" () unsigned-32)))
-(define regions-live (vm-eval '(foreign-procedure "(cs)regions_live" () unsigned-32)))
+;; The memory-region and pausing custodian primitives exist only in
+;; the CS implementation; they are looked up dynamically so that this
+;; module compiles on every implementation, and the tests run where
+;; the primitives are present.
+(define regions? (custodian-memory-accounting-available? 'region))
+(define-syntax-rule (define-cs-primitives id ...)
+  (define-values (id ...)
+    (values (dynamic-require ''#%kernel 'id
+                             (lambda () (lambda args (error 'id "not available on this implementation"))))
+            ...)))
+(define-cs-primitives make-memory-region-custodian call-with-memory-region)
+
+(define collect-region (and regions? (vm-eval '($primitive $collect-region))))
+(define allocation-region (and regions? (vm-eval '(foreign-procedure "(cs)allocation_region" () unsigned-32))))
+(define regions-live (and regions? (vm-eval '(foreign-procedure "(cs)regions_live" () unsigned-32))))
 ;; a collection whose copies of generation 0 stay in generation 0, the
 ;; only one that leaves remembered objects there
-(define collect-into-gen0 (vm-eval '(lambda () (collect 0 0))))
+(define collect-into-gen0 (and regions? (vm-eval '(lambda () (collect 0 0)))))
 (define (region-number c) (call-with-memory-region c allocation-region))
 
 ;; region-local collections done and refused
@@ -187,10 +199,17 @@
   (printf "memory-region-stress: ~a runs passed; region-local collections ~a, refused ~a\n"
           (* 2 2 runs) region-gcs region-gcs-refused))
 
+(define (skip!)
+  (printf "memory-region-stress: skipped, no memory regions on ~a\n" (system-type 'vm)))
+
 (module+ test
-  (run-all 2 6000))
+  (if regions?
+      (run-all 2 6000)
+      (skip!)))
 
 (module+ main
   (define args (current-command-line-arguments))
-  (run-all (if (> (vector-length args) 0) (string->number (vector-ref args 0)) 2)
-           (if (> (vector-length args) 1) (string->number (vector-ref args 1)) 6000)))
+  (if regions?
+      (run-all (if (> (vector-length args) 0) (string->number (vector-ref args 0)) 2)
+               (if (> (vector-length args) 1) (string->number (vector-ref args 1)) 6000))
+      (skip!)))
