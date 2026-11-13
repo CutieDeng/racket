@@ -40,14 +40,20 @@
              [server-at #:mutable] [odcid #:mutable] [cscid #:mutable]   ; when and from what the server was made
              [retry? #:mutable]         ; the server endpoint answers a first Initial without a token with Retry
              [server-gone? #:mutable]   ; the server lost its state: it answers 1-RTT packets with a stateless reset
-             [new-token #:mutable]))    ; a NEW_TOKEN for the server to send
+             [new-token #:mutable]      ; a NEW_TOKEN for the server to send
+             routes-c->s routes-s->c    ; paths: client's path label -> address the server sees, and back
+             [mtu #:mutable]            ; larger datagrams are dropped
+             [ecn-mode #:mutable]       ; 'pass, 'bleach (marks cleared), or a probability of ECT(0) -> CE
+             [drop-large #:mutable]))   ; the next this many datagrams over 1200 bytes are lost
 
 (define (make-sim #:client-config [cc default-quic-config] #:server-config [sc default-quic-config]
                   #:client-tls [ctls (client-tls)] #:server-tls [stls server-tls]
                   #:delay [delay 20] #:loss [loss 0] #:dup [dup 0] #:reorder [reorder 0])
   (define c (make-client-conn #:config cc #:crypto crypto #:tls ctls #:server-name "localhost"
                               #:address 'server #:now 0))
-  (sim 0 c #f '() delay loss dup reorder sc stls 0 0 #f #f '() '() #f #f #f #f #f #f))
+  (sim 0 c #f '() delay loss dup reorder sc stls 0 0 #f #f '() '() #f #f #f #f #f #f
+       (make-hash '((server . client))) (make-hash '((client . server)))
+       65535 'pass 0))
 
 (define (send-all! s who)
   (define conn (if (eq? who 'client) (sim-client s) (sim-server s)))
@@ -59,10 +65,18 @@
             (set-sim-c->s! s (+ (sim-c->s s) (bytes-length bs)))
             (set-sim-s->c! s (+ (sim-s->c s) (bytes-length bs))))
         (define to (if (eq? who 'client) 'server 'client))
-        (unless (or (< (random) (sim-loss s))
+        ;; where it arrives from, as the receiver sees it; #f: no route
+        (define from (hash-ref (if (eq? who 'client) (sim-routes-c->s s) (sim-routes-s->c s)) addr #f))
+        (define drop-large? (and (> (bytes-length bs) 1200) (positive? (sim-drop-large s))))
+        (when drop-large? (set-sim-drop-large! s (sub1 (sim-drop-large s))))
+        (unless (or drop-large? (< (random) (sim-loss s)) (not from) (> (bytes-length bs) (sim-mtu s))
                     (if (eq? to 'server) (sim-drop-c->s? s) (sim-drop-s->c? s)))
           (define (enqueue! extra)
-            (set-sim-queue! s (cons (list (+ (sim-now s) (sim-delay s) extra) to bs ecn) (sim-queue s))))
+            (define mark (case (sim-ecn-mode s)
+                           [(pass) ecn]
+                           [(bleach) #f]
+                           [else (if (and (eq? ecn 'ect0) (< (random) (sim-ecn-mode s))) 'ce ecn)]))
+            (set-sim-queue! s (cons (list (+ (sim-now s) (sim-delay s) extra) to bs mark from) (sim-queue s))))
           (enqueue! (if (< (random) (sim-reorder s)) (random (* 2 (sim-delay s))) 0))
           (when (< (random) (sim-dup s)) (enqueue! (random (sim-delay s)))))
         (loop)))))
@@ -72,17 +86,17 @@
 (define client-address #"client:4433")
 
 (define (to-client! s bs)
-  (set-sim-queue! s (cons (list (+ (sim-now s) (sim-delay s)) 'client bs #f) (sim-queue s))))
+  (set-sim-queue! s (cons (list (+ (sim-now s) (sim-delay s)) 'client bs #f 'server) (sim-queue s))))
 
-(define (deliver! s to bs ecn)
+(define (deliver! s to bs ecn from)
   (define now (sim-now s))
   (cond
-    [(eq? to 'client) (conn-receive! (sim-client s) bs now #:ecn ecn)]
+    [(eq? to 'client) (conn-receive! (sim-client s) bs now #:ecn ecn #:from from)]
     [(sim-server-gone? s)
      (when (zero? (bitwise-and (bytes-ref bs 0) #x80))
        (define r (stateless-reset-datagram crypto reset-key (subbytes bs 1 9) (bytes-length bs)))
        (when r (to-client! s r)))]
-    [(sim-server s) (conn-receive! (sim-server s) bs now #:ecn ecn)]
+    [(sim-server s) (conn-receive! (sim-server s) bs now #:ecn ecn #:from from)]
     [else
      (define-values (dcid scid token) (initial-packet-info bs))
      (define checked (and dcid (check-token crypto token-key client-address token now)))
@@ -92,7 +106,7 @@
        [(and dcid (>= (bytes-length bs) 1200))
        (define retry-odcid (and checked (eq? (car checked) 'retry) (cadr checked)))
        (define srv (make-server-conn #:config (sim-server-config s) #:crypto crypto #:tls (sim-server-tls s)
-                                     #:original-dcid (or retry-odcid dcid) #:client-scid scid #:address 'client #:now now
+                                     #:original-dcid (or retry-odcid dcid) #:client-scid scid #:address from #:now now
                                      #:reset-key reset-key
                                      #:retry-scid (and retry-odcid dcid)
                                      #:validated? (and checked #t)
@@ -101,7 +115,7 @@
        (set-sim-server-at! s now)
        (set-sim-odcid! s dcid)
        (set-sim-cscid! s scid)
-       (conn-receive! srv bs now #:ecn ecn)])]))
+       (conn-receive! srv bs now #:ecn ecn #:from from)])]))
 
 (define (collect-events! s)
   (set-sim-client-events! s (append (sim-client-events s) (conn-take-events! (sim-client s))))
@@ -135,9 +149,10 @@
                        (map car (sim-queue s)))))
       (unless (or (null? times) (> (apply min times) until))   ; nothing due before `until`: stop there
         (set-sim-now! s (max now (apply min times)))
-        (define due (sort (filter (lambda (d) (<= (car d) (sim-now s))) (sim-queue s)) < #:key car))
+        ;; in order of arrival time, and of sending for the same time (the queue is newest first)
+        (define due (sort (reverse (filter (lambda (d) (<= (car d) (sim-now s))) (sim-queue s))) < #:key car))
         (set-sim-queue! s (filter (lambda (d) (> (car d) (sim-now s))) (sim-queue s)))
-        (for ([d (in-list due)]) (deliver! s (cadr d) (caddr d) (cadddr d)))
+        (for ([d (in-list due)]) (deliver! s (cadr d) (caddr d) (cadddr d) (list-ref d 4)))
         (for ([conn (list (sim-client s) (sim-server s))] #:when conn)
           (define t (conn-next-timeout conn (sim-now s)))
           (when (and t (<= t (sim-now s))) (conn-handle-timeout! conn (sim-now s))))
@@ -591,3 +606,312 @@
     (define-values (got st) (conn-read! srv id 100))
     (check-equal? got want))
   (check-equal? (conn-key-phase srv) 1 "the server answered the update"))
+
+;; ---- phase Q5c: paths
+
+(define (events-of evs kind) (for/list ([e evs] #:when (eq? (car e) kind)) (cdr e)))
+
+(test-case "NAT rebinding: the server follows the client to its new address (RFC 9000 9.3)"
+  (random-seed 40)
+  (define s (make-sim))
+  (run! s #:done? established?)
+  (echo-test s #:streams 1 #:size 5000)
+  (run! s #:until (+ (sim-now s) 300))
+  (define cids-before (length (events-of (sim-client-events s) 'cid-added)))
+  ;; the client's packets now come from another address, and the answers go back through it
+  (hash-set! (sim-routes-c->s s) 'server 'client-rebound)
+  (hash-set! (sim-routes-s->c s) 'client-rebound 'server)
+  (echo-test s #:streams 2 #:size 20000)
+  (run! s #:until (+ (sim-now s) 2000))
+  (check-equal? (events-of (sim-server-events s) 'path-changed) '((client-rebound)))
+  (check-equal? (events-of (sim-server-events s) 'path-validated) '((client-rebound)))
+  (check-true (conn-address-validated? (sim-server s)))
+  (check-equal? (conn-peer-address (sim-server s)) 'client-rebound)
+  ;; the server moved to a new connection ID of the client's and retired the old one; the client
+  ;; issued another in its place (§5.1.2)
+  (check-equal? (length (events-of (sim-client-events s) 'cid-retired)) 1)
+  (check-equal? (length (events-of (sim-client-events s) 'cid-added)) (add1 cids-before)))
+
+(test-case "client migration to a new path"
+  (random-seed 41)
+  (define s (make-sim))
+  (run! s #:done? established?)
+  (echo-test s #:streams 1 #:size 5000)
+  (hash-set! (sim-routes-c->s s) 'path2 'client2)
+  (hash-set! (sim-routes-s->c s) 'client2 'path2)
+  (conn-migrate! (sim-client s) 'path2 (sim-now s))
+  (echo-test s #:streams 2 #:size 20000)
+  (run! s #:until (+ (sim-now s) 2000))
+  (check-equal? (conn-peer-address (sim-client s)) 'path2)
+  (check-equal? (events-of (sim-client-events s) 'path-validated) '((path2)))
+  (check-equal? (conn-peer-address (sim-server s)) 'client2)
+  (check-equal? (events-of (sim-server-events s) 'path-validated) '((client2))))
+
+(test-case "a path that does not validate: back to the old one (RFC 9000 9.3.2)"
+  (random-seed 42)
+  (define s (make-sim))
+  (run! s #:done? established?)
+  (echo-test s #:streams 1 #:size 2000)
+  (conn-migrate! (sim-client s) 'black-hole (sim-now s))   ; no route
+  (run! s #:until (+ (sim-now s) 10000)
+        #:done? (lambda (s) (pair? (events-of (sim-client-events s) 'path-validation-failed))))
+  (check-equal? (events-of (sim-client-events s) 'path-validation-failed) '((black-hole)))
+  (check-equal? (conn-peer-address (sim-client s)) 'server)
+  (echo-test s #:streams 1 #:size 20000))
+
+(test-case "the server cannot reach the client's new address: it goes back"
+  (random-seed 43)
+  (define s (make-sim))
+  (run! s #:done? established?)
+  (echo-test s #:streams 1 #:size 2000)
+  ;; the client's packets appear from a new address, but nothing sent there arrives
+  (hash-set! (sim-routes-c->s s) 'server 'one-way)
+  (define c (sim-client s))
+  (define id (conn-open-stream! c))
+  (conn-write! c id #"hello")
+  (run! s #:until (+ (sim-now s) 10000)
+        #:done? (lambda (s) (pair? (events-of (sim-server-events s) 'path-validation-failed))))
+  (check-equal? (events-of (sim-server-events s) 'path-validation-failed) '((one-way)))
+  (check-equal? (conn-peer-address (sim-server s)) 'client))
+
+(test-case "a probing packet from another address gets a response there and moves nothing"
+  (define-values (s keys) (established-with-keys 44))
+  (define srv (sim-server s))
+  (conn-receive! srv (forged-1rtt keys (conn-local-cid srv) (list (path-challenge #"12345678"))) (sim-now s) #:from 'elsewhere)
+  (define-values (bs addr ecn) (conn-next-datagram! srv (sim-now s)))
+  (check-equal? addr 'elsewhere)
+  (check-equal? (conn-peer-address srv) 'client)
+  (check-equal? (events-of (conn-take-events! srv) 'path-changed) '()))
+
+(test-case "the client drops datagrams from addresses it does not know"
+  (random-seed 45)
+  (define s (make-sim))
+  (run! s #:done? established?)
+  (define c (sim-client s))
+  (define srv (sim-server s))
+  (define id (conn-open-stream! c))
+  (conn-write! c id #"ping")
+  (send-all! s 'client)
+  (run! s #:until (+ (sim-now s) 25))
+  (for ([ev (conn-take-events! srv)] #:when (eq? (car ev) 'readable)) (void))
+  (conn-write! srv id #"pong")
+  (define-values (bs addr ecn) (conn-next-datagram! srv (sim-now s)))
+  (conn-receive! c bs (sim-now s) #:from 'stranger)
+  (define-values (got st) (conn-read! c id 10))
+  (check-equal? got #"" "not from the server's address")
+  (conn-receive! c bs (sim-now s) #:from 'server)
+  (define-values (got2 st2) (conn-read! c id 10))
+  (check-equal? got2 #"pong"))
+
+(test-case "preferred address (RFC 9000 9.6), and disable_active_migration"
+  (random-seed 46)
+  (define pa (preferred-address (bytes 192 0 2 1) 4433 (make-bytes 16 0) 0 #"" #""))
+  (define params (struct-copy transport-params (quic-config-params default-quic-config) [preferred-address pa]))
+  (define s (make-sim #:server-config (make-quic-config #:params params)))
+  (run! s #:done? established?)
+  (define got (conn-preferred-address (sim-client s)))
+  (check-equal? (preferred-address-ipv4 got) (bytes 192 0 2 1))
+  (check-equal? (bytes-length (preferred-address-cid got)) 8)
+  (check-not-false (member (preferred-address-cid got) (conn-routing-cids (sim-server s))) "the server routes it")
+  (hash-set! (sim-routes-c->s s) 'preferred 'client-at-preferred)
+  (hash-set! (sim-routes-s->c s) 'client-at-preferred 'preferred)
+  (conn-migrate! (sim-client s) 'preferred (sim-now s) #:preferred? #t)
+  (echo-test s #:streams 1 #:size 10000)
+  (run! s #:until (+ (sim-now s) 1000))
+  (check-equal? (events-of (sim-client-events s) 'path-validated) '((preferred)))
+  (define params2 (struct-copy transport-params (quic-config-params default-quic-config) [disable-active-migration? #t]))
+  (define s2 (make-sim #:server-config (make-quic-config #:params params2)))
+  (run! s2 #:done? established?)
+  (check-exn exn:fail:contract? (lambda () (conn-migrate! (sim-client s2) 'path2 (sim-now s2)))))
+
+;; ---- phase Q5c: 0-RTT
+
+;; a first connection that leaves a ticket in the client context
+(define (ticket! ctls cfg)
+  (define s (make-sim #:client-config cfg #:server-config cfg #:client-tls ctls))
+  (run! s #:done? established?)
+  (run! s #:until (+ (sim-now s) 300))
+  (check-false (conn-early-state (sim-client s)) "no ticket the first time")
+  (conn-close! (sim-client s) 0 "done" (sim-now s))
+  (run! s #:until (+ (sim-now s) 3000)))
+
+;; request on a stream opened before the handshake; the server answers as soon as it reads it.
+;; Returns (values s reply-time reply).
+(define (early-request! ctls ccfg scfg)
+  (define s (make-sim #:client-config ccfg #:server-config scfg #:client-tls ctls))
+  (define c (sim-client s))
+  (define id (conn-open-stream! c))
+  (when id (conn-write! c id #"early request") (conn-finish! c id))
+  (define reply #f)
+  (define reply-at #f)
+  (define (app s)
+    (define srv (sim-server s))
+    (when srv
+      (for ([ev (sim-server-events s)] #:when (eq? (car ev) 'readable))
+        (define-values (bs st) (conn-read! srv (cadr ev) 100))
+        (when (eq? st 'fin) (conn-write! srv (cadr ev) (bytes-append #"echo: " bs)) (conn-finish! srv (cadr ev))))
+      (set-sim-server-events! s (filter (lambda (e) (not (eq? (car e) 'readable))) (sim-server-events s))))
+    (when (and id (not reply))
+      (define-values (bs st) (conn-read! c id 100))
+      (when (eq? st 'fin) (set! reply bs) (set! reply-at (sim-now s)))))
+  (run! s #:until 5000 #:app app #:done? (lambda (s) reply))
+  (values s id reply-at reply))
+
+(test-case "0-RTT accepted: the request goes in the first flight (RFC 9001 4.6)"
+  (random-seed 50)
+  (define ctls (client-tls))
+  (define cfg (make-quic-config #:early-data? #t))
+  (ticket! ctls cfg)
+  (define-values (s id at reply) (early-request! ctls cfg cfg))
+  (check-not-false id "a stream before the handshake, under the remembered limits")
+  (check-equal? reply #"echo: early request")
+  (check-equal? (conn-early-state (sim-client s)) 'accepted)
+  (check-not-false (member '(early-data accepted) (sim-client-events s)))
+  ;; one round trip (2 x 20 ms) for request and answer, not two
+  (check-true (<= at 45) (format "answer at ~a ms" at)))
+
+(test-case "0-RTT rejected: the request goes again in 1-RTT"
+  (random-seed 51)
+  (define ctls (client-tls))
+  (define cfg (make-quic-config #:early-data? #t))
+  (ticket! ctls cfg)
+  ;; the server's transport parameters changed since the ticket: another early-data context
+  (define p2 (struct-copy transport-params (quic-config-params cfg) [initial-max-data (* 2 1024 1024)]))
+  (define cfg2 (make-quic-config #:early-data? #t #:params p2))
+  (define-values (s id at reply) (early-request! ctls cfg cfg2))
+  (check-equal? reply #"echo: early request")
+  (check-equal? (conn-early-state (sim-client s)) 'rejected)
+  (check-not-false (member '(early-data rejected) (sim-client-events s)))
+  (check-true (> at 60) (format "answer at ~a ms, after the handshake" at)))
+
+(test-case "without a ticket no stream opens before the handshake"
+  (random-seed 52)
+  (define cfg (make-quic-config #:early-data? #t))
+  (define s (make-sim #:client-config cfg #:server-config cfg))
+  (check-false (conn-open-stream! (sim-client s)))
+  (check-false (conn-early-state (sim-client s))))
+
+;; ---- phase Q5c: path MTU and ECN
+
+(test-case "path MTU discovery finds what the path carries (RFC 9000 14.3)"
+  (random-seed 60)
+  (define s (make-sim))
+  (set-sim-mtu! s 1400)
+  (run! s #:done? established?)
+  (echo-test s #:streams 1 #:size 100000)
+  (run! s #:until (+ (sim-now s) 3000))
+  (for ([conn (list (sim-client s) (sim-server s))])
+    (define mds (recovery-max-datagram-size (conn-recovery conn)))
+    (check-true (<= 1380 mds 1400) (format "found ~a" mds)))
+  ;; a path wider than the configured maximum: the maximum
+  (random-seed 61)
+  (define s2 (make-sim))
+  (run! s2 #:done? established?)
+  (run! s2 #:until (+ (sim-now s2) 3000))
+  (check-equal? (recovery-max-datagram-size (conn-recovery (sim-client s2))) 1452)
+  ;; switched off
+  (define off (make-quic-config #:pmtud? #f))
+  (define s3 (make-sim #:client-config off #:server-config off))
+  (run! s3 #:done? established?)
+  (run! s3 #:until (+ (sim-now s3) 3000))
+  (check-equal? (recovery-max-datagram-size (conn-recovery (sim-client s3))) 1200))
+
+(test-case "path MTU discovery with loss"
+  (random-seed 62)
+  (define s (make-sim #:loss 0.1))
+  (set-sim-mtu! s 1350)
+  (run! s #:done? established?)
+  (echo-test s #:streams 2 #:size 50000)
+  (run! s #:until (+ (sim-now s) 5000))
+  (define mds (recovery-max-datagram-size (conn-recovery (sim-client s))))
+  (check-true (<= 1200 mds 1350) (format "found ~a, never above the path" mds)))
+
+(test-case "ECN: validated on a path that carries the marks, given up where they are cleared"
+  (random-seed 63)
+  (define s (make-sim))
+  (run! s #:done? established?)
+  (echo-test s #:streams 1 #:size 30000)
+  (check-equal? (recovery-ecn-state (conn-recovery (sim-client s))) 'capable)
+  (check-equal? (recovery-ecn-state (conn-recovery (sim-server s))) 'capable)
+  (random-seed 64)
+  (define s2 (make-sim))
+  (set-sim-ecn-mode! s2 'bleach)
+  (run! s2 #:done? established?)
+  (echo-test s2 #:streams 1 #:size 30000)
+  (check-equal? (recovery-ecn-state (conn-recovery (sim-client s2))) 'failed)
+  (check-equal? (recovery-ecn-state (conn-recovery (sim-server s2))) 'failed)
+  (define off (make-quic-config #:ecn? #f))
+  (define s3 (make-sim #:client-config off))
+  (run! s3 #:done? established?)
+  (define-values (bs addr ecn) (conn-next-datagram! (sim-client s3) (sim-now s3)))
+  (check-false ecn "not marked when switched off"))
+
+(test-case "ECN: CE marks are a congestion signal without loss (RFC 9002 7.1)"
+  (random-seed 65)
+  (define s (make-sim))
+  (set-sim-ecn-mode! s 0.05)
+  (run! s #:done? established?)
+  (echo-test s #:streams 2 #:size 100000)
+  (define r (conn-recovery (sim-client s)))
+  (check-equal? (recovery-ecn-state r) 'capable)
+  (check-true (< (recovery-ssthresh r) +inf.0) "a congestion event happened")
+  (random-seed 65)
+  (define s2 (make-sim))
+  (run! s2 #:done? established?)
+  (echo-test s2 #:streams 2 #:size 100000)
+  (check-equal? (recovery-ssthresh (conn-recovery (sim-client s2))) +inf.0 "none without CE or loss"))
+
+(test-case "path MTU: one lost probe does not give a size up (RFC 8899 MAX_PROBES)"
+  (random-seed 66)
+  (define s (make-sim))
+  (set-sim-drop-large! s 2)   ; the first probe of each side
+  (run! s #:done? established?)
+  (run! s #:until (+ (sim-now s) 8000))
+  (check-equal? (recovery-max-datagram-size (conn-recovery (sim-client s))) 1452)
+  (check-equal? (recovery-max-datagram-size (conn-recovery (sim-server s))) 1452))
+
+(test-case "a new path starts again from 1200 bytes"
+  (random-seed 67)
+  (define s (make-sim))
+  (run! s #:done? established?)
+  (run! s #:until (+ (sim-now s) 3000))
+  (check-equal? (recovery-max-datagram-size (conn-recovery (sim-client s))) 1452)
+  (hash-set! (sim-routes-c->s s) 'narrow 'client-narrow)
+  (hash-set! (sim-routes-s->c s) 'client-narrow 'narrow)
+  (set-sim-mtu! s 1300)
+  (conn-migrate! (sim-client s) 'narrow (sim-now s))
+  ;; at once, not after a new search (the old size is lost on this path): 200 ms measured with the
+  ;; reset, 1280 ms without
+  (define t0 (sim-now s))
+  (echo-test s #:streams 1 #:size 50000 #:until (+ (sim-now s) 3000))
+  (check-true (<= (- (sim-now s) t0) 600) (format "echo took ~a ms" (- (sim-now s) t0)))
+  (check-true (<= (recovery-max-datagram-size (conn-recovery (sim-client s))) 1300)))
+
+(test-case "packets that arrive before their keys are kept and opened later (RFC 9001 4.1.4)"
+  (random-seed 68)
+  (define s (make-sim))
+  (define c (sim-client s))
+  (define-values (ch a e) (conn-next-datagram! c 0))
+  (define-values (dcid scid token) (initial-packet-info ch))
+  (define srv (make-server-conn #:crypto crypto #:tls server-tls #:original-dcid dcid #:client-scid scid
+                                #:address 'client #:now 0))
+  (conn-receive! srv ch 20 #:from 'client)
+  ;; 0.5-RTT data: the server writes before the client has finished
+  (define id (conn-open-stream! srv #:bidi? #f))
+  (conn-write! srv id #"half a round trip")
+  (conn-finish! srv id)
+  ;; every packet of the server's flight in a datagram of its own, newest first: the 1-RTT packet
+  ;; arrives before the Handshake packet that brings the keys for it
+  (define packets
+    (for*/fold ([acc '()]) ([bs (let loop ([acc '()])
+                                  (define-values (bs addr ecn) (conn-next-datagram! srv 20))
+                                  (if bs (loop (cons bs acc)) (reverse acc)))])
+      (let loop ([start 0] [acc acc])
+        (if (< start (bytes-length bs))
+            (let-values ([(h next) (parse-packet bs start (bytes-length bs) #:short-dcid-length 8)])
+              (loop next (cons (subbytes bs start next) acc)))
+            acc))))
+  (check-true (>= (length packets) 3))
+  (for ([bs packets]) (conn-receive! c bs 40 #:from 'server))
+  (define-values (got st) (conn-read! c id 100))
+  (check-equal? got #"half a round trip"))

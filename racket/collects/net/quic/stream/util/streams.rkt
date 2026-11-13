@@ -109,14 +109,16 @@
 ;; ---- peer transport parameters (limits on what we send)
 
 ;; Called with the peer's transport parameters (for 0-RTT first with the remembered ones, then with
-;; the new ones; limits only grow).
-(define (streams-set-peer-params! m tp)
+;; the new ones; limits only grow). reset?: 0-RTT was rejected, so the new values replace the
+;; remembered ones even where smaller (RFC 9000 §7.4.1).
+(define (streams-set-peer-params! m tp #:reset? [reset? #f])
+  (define (pick old new) (if reset? new (max old new)))
   (set-streams-peer-tp! m tp)
-  (set-streams-send-max-data! m (max (streams-send-max-data m) (transport-params-initial-max-data tp)))
-  (set-streams-local-bidi-limit! m (max (streams-local-bidi-limit m) (transport-params-initial-max-streams-bidi tp)))
-  (set-streams-local-uni-limit! m (max (streams-local-uni-limit m) (transport-params-initial-max-streams-uni tp)))
+  (set-streams-send-max-data! m (pick (streams-send-max-data m) (transport-params-initial-max-data tp)))
+  (set-streams-local-bidi-limit! m (pick (streams-local-bidi-limit m) (transport-params-initial-max-streams-bidi tp)))
+  (set-streams-local-uni-limit! m (pick (streams-local-uni-limit m) (transport-params-initial-max-streams-uni tp)))
   (for ([s (in-hash-values (streams-table m))] #:when (stream-send s))
-    (set-stream-send-limit! s (max (stream-send-limit s) (peer-initial-send-limit m (stream-id s)))))
+    (set-stream-send-limit! s (pick (stream-send-limit s) (peer-initial-send-limit m (stream-id s)))))
   (requeue-all! m)
   (push-event! m (list 'streams-available #t))
   (push-event! m (list 'streams-available #f)))
