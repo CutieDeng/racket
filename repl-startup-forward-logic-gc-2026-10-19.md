@@ -1,6 +1,6 @@
 # 启动各阶段的逻辑性能与 GC 负载：正向分析（2026-10-19）
 
-续 `repl-startup-phases-2026-10-19.md`。本篇只做两件事：①逐阶段看"实际做了什么工作、分配了多少、哪些是垃圾"，给出代码逻辑层面的改法；②GC 不靠关闭，靠减少分配与收集策略提示（hint）。不含任何"延迟到首次输入"类方案。
+续 `repl-startup-phases-2026-10-19.md`（已于 2026-11-16 从树上删除，git 历史 00572b9c87 可取）。本篇只做两件事：①逐阶段看"实际做了什么工作、分配了多少、哪些是垃圾"，给出代码逻辑层面的改法；②GC 不靠关闭，靠减少分配与收集策略提示（hint）。不含任何"延迟到首次输入"类方案。
 测量脚本：scratchpad `alloctrace.rkt`（分层分配/GC/存活）、`modprof.rkt`（逐模块 declare）、`modprof2.rkt`（真依赖序逐模块 phase-0 instantiate）、`readdecl.rkt`（读 .zo 与声明分离）、`bodyonly.rkt`（附着声明到新命名空间再实例化=剥离代码物化）、`gcpolicy.rkt`（vm-eval 改 Chez 收集策略）、`faslratio*.ss`/`zofasl2.ss`（裸 Chez fasl 物化成本）。原始输出在 `results/`。
 
 ## 0. 结论

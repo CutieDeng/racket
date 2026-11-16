@@ -1,7 +1,7 @@
 # 第四 boot 段（REPL 预实例化）——开发交接书
 
 > 面向新 agent 的自足文档。2026-09-14 定稿。
-> 详细流水账在 `repl-startup-kernel-enhancement-plan.md`（按日期追加，本文档是其收敛快照）。
+> 详细流水账在 `repl-startup-kernel-enhancement-plan.md`（按日期追加，本文档是其收敛快照；该文件已于 2026-11-16 从树上删除，git 历史 00572b9c87 可取）。
 > memory 索引：`racket-repl-startup-project.md`。
 
 ---

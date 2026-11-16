@@ -14,7 +14,7 @@
 | cc04c8678e 等 | experiments/seg4 生成器与脚本（65 文件） | — | 移除 |
 | 本地 pb 种子 | 09-08 孤儿提交 + 10-20 未提交重生成 + lan-11 私有 pb.git | — | boot/pb 复位上游 v9.3（d8c788e）；备份在 scratchpad/pb-custom-seed |
 
-随之作废的方案：Q1 第四段全态镜像、Q3 预声明镜像（依赖 B + eq-hashtable 镜像 + externals）、"启动镜像零 GC"路线。设计文档保留：repl-startup-fasl2-spec.md、repl-startup-forward-design.md、repl-startup-4th-segment-handoff.md、repl-startup-preinstantiate-plan.md。
+随之作废的方案：Q1 第四段全态镜像、Q3 预声明镜像（依赖 B + eq-hashtable 镜像 + externals）、"启动镜像零 GC"路线。设计文档保留 repl-startup-4th-segment-handoff.md；repl-startup-fasl2-spec.md、repl-startup-forward-design.md、repl-startup-preinstantiate-plan.md 已于 2026-11-16 从树上删除，git 历史 00572b9c87 可取。
 
 ## 二、仍在树上、已验证的优化（正向分析时视为已完成）
 
@@ -87,3 +87,11 @@ ttp 默认 152 / `-q -i` 98 / `-n -q -i` 38。CPU 列来自 `PLT_BOOT_STAMPS` 7 
 - `experiments/startup/`：boot-stamps.py（需 stamps 分支或工作树副本）、linklet-times.py、expander-times.py、ttp.py / ab-swap.py / ab-gen.py（配对交错）、loadtrace.rkt（模块账本，GC 关：`PLTDISABLEGC=1`）、resolver-hook.rkt、guard-count.rkt、zo-linklets.rkt、tracehook.rkt + thgaps.py。
 - scratchpad：pty-repl.py（真实 tty REPL 回归）、lexer-prof.rkt（任意模块体采样）、lexer-cost.rkt（declare/deps/body 分解）、resolver-bench*.rkt、gen7-tests.sh。
 - 陷阱：`-e` 模式默认不开 GC 窗口；钩子装在 `-I` 之后看不到 racket/base 的装载；loadtrace GC 开时把停顿记到单模块；Apple Silicon 短进程相位双峰，只信交错中位；本机 Spotlight 索引时 ttp 作废。
+
+## 五、已删除文档中留存的结论（2026-11-16）
+
+2026-11-16 从根目录删除了 23 个已落地、已回退或已被取代的设计稿与报告（最后存在于 00572b9c87）。下列结论只写在被删文件里，转录于此：
+
+- **bundle 级 vfasl 合并无收益（已验证，2026-10-08，原 repl-startup-vfasl-bundle-merge-spec.md §8）**：进程内 A/B，闭包 623 bundle / 2395 成员 / 6.68 MB 代码流，5 轮取 min，三次独立运行：A 逐成员 vfasl 12.2 / 13.4 / 15.2 ms；B 每 bundle 合并 11.8 / 13.7 / 15.0 ms；C 纯 fasl 19.1 / 21.0 / 23.3 ms。B − A = −0.4 / +0.3 / −0.2 ms，每镜像固定成本 ≈ 0.2 µs，不是此前推断的 9.5 µs；合并的字节收益 6%（23.4 → 22.0 MB）。2395 个成员中 249 个因 rtd-ref 不能转成 vfasl。其所依赖的 per-linklet vfasl（`PLT_LINKLET_VFASL`）已随 121e54ba79 回退。
+- **10-19 阶段报告的两条结论不可复现（已验证，2026-10-25，原 repl-startup-submodule-p2-interactive-2026-10-25.md）**：`setup-xrepl-environment` 没有 wall−cpu 缺口（`racket/init` 装载完成到提示符 wall 50.9 ms = cpu 51 ms）；"xrepl `initialize-namespace` 触发约 50 ms phase-1 visit" 在后续构建里不存在（12 次 eval 合计 2.0 ms）。phase≥1 体推迟到首次展开的实测上限是 −11 ms（repl-startup-estimates-2026-10-25.md §13）。
+- **未实现的候选 F4（推断，原 repl-startup-phases-2026-10-19.md）**：`install-command-line-interaction-reader!` 改为惰性（仅当 `-e` 字符串含 t-string 语法或首次交互时装载），预期 `racket -n -e` 从 80 ms 回到约 32 ms；未实现，未单测。
