@@ -114,6 +114,7 @@
                     #t          ; enforce-constant?
                     #t          ; allow-inline?
                     #f          ; no-prompt?
+                    #t          ; eliminate-set!?
                     prim-knowns ; hasheq : symbol -> known-procedure (see "known.rkt") 
                     primitives  ; hasheq : symbol -> actual primitive
                     #f          ; compiler-query
