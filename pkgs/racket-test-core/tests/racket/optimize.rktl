@@ -1154,6 +1154,48 @@
               (let ([y (random)])
                 (begin0 y (set! y 5)))))
 
+;; Racket CS converts an assigned local variable to rebinding when no
+;; continuation can be captured while the variable's value is needed
+;; (the conversion is disabled by `PLT_LINKLET_KEEP_LOCAL_SET`)
+(unless (getenv "PLT_LINKLET_KEEP_LOCAL_SET")
+  (test-comp '(lambda (v)
+                (let ([x v])
+                  (set! x (+ x 1))
+                  (set! x (* x 2))
+                  x))
+             '(lambda (v)
+                (let* ([x v]
+                       [x (+ x 1)]
+                       [x (* x 2)])
+                  x))
+             #:except 'racket)
+  (test-comp '(lambda (vec n)
+                (let ([t 0])
+                  (let loop ([i 0])
+                    (when (< i n)
+                      (set! t (* i i))
+                      (vector-set! vec i t)
+                      (loop (add1 i))))))
+             '(lambda (vec n)
+                (let loop ([i 0])
+                  (when (< i n)
+                    (let ([t (* i i)])
+                      (vector-set! vec i t)
+                      (loop (add1 i))))))
+             #:except 'racket))
+(test-comp '(lambda (f)
+              (let ([x 0])
+                (f)
+                (set! x (+ x 1))
+                x))
+           '(lambda (f)
+              (let ([x 0])
+                (f)
+                (let ([x (+ x 1)])
+                  x)))
+           #f
+           #:except 'racket)
+
 ; It's necessary to use the random from #%kernel because otherwise
 ; the function will keep an unnecessary reference for the module that
 ; defines the random visible from racket/base.
