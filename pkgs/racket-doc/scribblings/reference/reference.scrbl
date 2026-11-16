@@ -287,6 +287,13 @@ In addition, it re-exports @racket[for-syntax] everything from
              #:url "http://www.eecs.northwestern.edu/~robby/pubs/papers/oopsla2012-stff.pdf"
              #:date "2012")
 
+  (bib-entry #:key "Chargueraud26"
+             #:title "A Catenable, Splittable, Transient Sequence Data Structure"
+             #:author "Arthur Charguéraud and François Pottier"
+             #:location "Proceedings of the ACM on Programming Languages 10(ICFP), Article 308"
+             #:url "https://doi.org/10.1145/3828706"
+             #:date "2026")
+
   (bib-entry #:key "Stucki15"
              #:title "RRB Vector: A Practical General Purpose Immutable Sequence"
              #:author "Nicolas Stucki, Tiark Rompf, Vlad Ureche, and Phil Bagwell"

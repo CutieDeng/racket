@@ -139,6 +139,7 @@
             "list.ss"
             "vector.ss"
             "pvector.ss"
+            "sek.ss"
             "box.ss"
             "immutable.ss"
             "keyword.ss"

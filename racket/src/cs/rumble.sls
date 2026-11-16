@@ -470,6 +470,61 @@
           core-pvector-literal->pvector
           core-pvector-structure-table
 
+          ;; sek (transient sequence) runtime candidate
+          core-sek?
+          core-sek-empty
+          core-sek-length
+          core-sek-empty?
+          core-sek-ref
+          core-sek-set
+          core-sek-first
+          core-sek-last
+          core-sek-rest
+          core-sek-push-front
+          core-sek-push-back
+          core-sek-pop-front
+          core-sek-pop-back
+          core-sek-append2
+          core-sek-split
+          core-sek-sublist
+          core-sek-insert
+          core-sek-delete
+          core-list->sek
+          core-vector->sek
+          core-sek->vector
+          core-sek->list
+          core-sek-for-each
+          core-sek-fold
+          core-sek-cursor-start
+          core-sek-cursor-next
+          core-sek-check
+          core-sek-install-struct-property!
+          core-mutable-sek?
+          make-core-mutable-sek
+          core-mutable-sek-length
+          core-mutable-sek-empty?
+          core-mutable-sek-ref
+          core-mutable-sek-set!
+          core-mutable-sek-first
+          core-mutable-sek-last
+          core-mutable-sek-push-front!
+          core-mutable-sek-push-back!
+          core-mutable-sek-pop-front!
+          core-mutable-sek-pop-back!
+          core-mutable-sek-append!
+          core-mutable-sek-split!
+          core-mutable-sek-clear!
+          core-mutable-sek-snapshot
+          core-sek->mutable-sek
+          core-mutable-sek-copy
+          core-mutable-sek-for-each
+          core-mutable-sek-fold
+          core-mutable-sek-cursor-start
+          core-mutable-sek->vector
+          core-mutable-sek->list
+          core-mutable-sek-check
+          core-mutable-sek-install-struct-property!
+
           ;; ordered integer map runtime candidate
           core-intmap?
           core-intmap-empty
@@ -1054,6 +1109,7 @@
   (include "rumble/list.ss")
   (include "rumble/vector.ss")
   (include "rumble/pvector.ss")
+  (include "rumble/sek.ss")
   (include "rumble/intmap-ordered.ss")
   (include "rumble/swisstable.ss")
   (include "rumble/box.ss")
