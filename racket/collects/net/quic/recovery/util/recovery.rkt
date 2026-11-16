@@ -33,6 +33,7 @@
          pacing-delay
          ecn-mark
          recovery-ecn-state
+         recovery-ecn-failure
          recovery-congestion-window
          recovery-ssthresh
          recovery-bytes-in-flight
@@ -142,7 +143,8 @@
                   [app-limited? #:mutable]
                   [pacer-tokens #:mutable] [pacer-time #:mutable]
                   [ecn-state #:mutable]                 ; 'testing 'unknown 'capable 'failed
-                  [ecn-testing-sent #:mutable] [ecn-testing-lost #:mutable]))
+                  [ecn-testing-sent #:mutable] [ecn-testing-lost #:mutable]
+                  [ecn-failure #:mutable]))             ; why validation failed, for diagnosis: #f or a list
 
 (define (initial-window mds) (min (* 10 mds) (max 14720 (* 2 mds))))
 (define (minimum-window r) (* 2 (recovery-max-datagram-size r)))
@@ -154,7 +156,7 @@
             25 0 #f #f #f #f #f
             mds 0 (initial-window mds) +inf.0 #f #f
             (initial-window mds) #f
-            (if ecn? 'testing 'failed) 0 0))
+            (if ecn? 'testing 'failed) 0 0 (if ecn? #f '(disabled))))
 
 (define (space-of r name)
   (case name
@@ -223,7 +225,7 @@
        (set-recovery-latest-rtt! r (- now (sent-packet-time newest)))
        (update-rtt! r (if (eq? name 'initial) 0 ack-delay) now))
      (when (eq? name 'handshake) (set-recovery-handshake-acked?! r #t))
-     (process-ecn! r s acked ecn-counts increased? now)
+     (process-ecn! r name s acked ecn-counts increased? now)
      (define lost (detect-and-remove-lost! r s now))
      (unless (null? lost) (on-packets-lost! r lost now))
      (on-packets-acked! r acked)
@@ -262,25 +264,36 @@
      (set-recovery-smoothed-rtt! r (+ (* 7/8 (recovery-smoothed-rtt r)) (* 1/8 adjusted)))]))
 
 ;; ---- ECN: validation (RFC 9000 §13.4.2.1) and the reaction to CE (RFC 9002 B.7)
-(define (process-ecn! r s acked counts increased? now)
+;; Validation failures are recorded (recovery-ecn-failure) as
+;;   (no-counts space newly-acked-ect0)                     marked packets acknowledged, no counts
+;;   (counts-decreased space previous counts)
+;;   (too-few space newly-acked-ect0 ect0-increase ce-increase counts)   marks lost on the way
+;;   (ect1 space counts)                                    ECT(1) reported, never sent
+;;   (too-many space counts ect0-sent)
+;;   (testing-packets-lost n)                               every packet marked in testing lost
+(define (process-ecn! r name s acked counts increased? now)
   (define newly-ect0 (for/sum ([p (in-list acked)]) (if (eq? 'ect0 (sent-packet-ecn p)) 1 0)))
   (define prev (space-ecn-counts s))
   ;; only an ACK that raises the largest acknowledged counts for validation: an older ACK may carry
   ;; older counts
   (when (and increased? (memq (recovery-ecn-state r) '(testing unknown capable)))
-    (define ok?
+    (define failure
       (cond
-        [(not counts) (zero? newly-ect0)]
+        [(not counts) (and (positive? newly-ect0) (list 'no-counts name newly-ect0))]
         [else
          (define d-ect0 (- (vector-ref counts 0) (vector-ref prev 0)))
          (define d-ect1 (- (vector-ref counts 1) (vector-ref prev 1)))
          (define d-ce (- (vector-ref counts 2) (vector-ref prev 2)))
-         (and (>= d-ect0 0) (>= d-ect1 0) (>= d-ce 0)
-              (>= (+ d-ect0 d-ce) newly-ect0)
-              (zero? (vector-ref counts 1))                       ; ECT(1) is never sent
-              (<= (vector-ref counts 0) (space-ect0-sent s)))]))
+         (cond
+           [(or (< d-ect0 0) (< d-ect1 0) (< d-ce 0)) (list 'counts-decreased name prev counts)]
+           [(< (+ d-ect0 d-ce) newly-ect0) (list 'too-few name newly-ect0 d-ect0 d-ce counts)]
+           [(positive? (vector-ref counts 1)) (list 'ect1 name counts)]          ; ECT(1) is never sent
+           [(> (vector-ref counts 0) (space-ect0-sent s)) (list 'too-many name counts (space-ect0-sent s))]
+           [else #f])]))
     (cond
-      [(not ok?) (set-recovery-ecn-state! r 'failed)]
+      [failure
+       (set-recovery-ecn-state! r 'failed)
+       (set-recovery-ecn-failure! r failure)]
       [(and counts (positive? newly-ect0) (memq (recovery-ecn-state r) '(testing unknown)))
        (set-recovery-ecn-state! r 'capable)]))
   (when counts
@@ -440,7 +453,8 @@
     (set-recovery-ecn-testing-lost! r (+ (recovery-ecn-testing-lost r) n))
     (when (and (eq? (recovery-ecn-state r) 'unknown)
                (>= (recovery-ecn-testing-lost r) (recovery-ecn-testing-sent r)))
-      (set-recovery-ecn-state! r 'failed))))
+      (set-recovery-ecn-state! r 'failed)
+      (set-recovery-ecn-failure! r (list 'testing-packets-lost (recovery-ecn-testing-lost r))))))
 
 (define (can-send? r size)
   (<= (+ (recovery-bytes-in-flight r) size) (recovery-congestion-window r)))
@@ -532,5 +546,6 @@
   (set-recovery-pacer-tokens! r (initial-window mds))
   (set-recovery-pacer-time! r #f)
   (set-recovery-ecn-state! r (if ecn? 'testing 'failed))
+  (set-recovery-ecn-failure! r (if ecn? #f '(disabled)))
   (set-recovery-ecn-testing-sent! r 0)
   (set-recovery-ecn-testing-lost! r 0))

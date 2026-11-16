@@ -9,6 +9,7 @@
 ;; events (streams-take-events!):
 ;;   (list 'new-stream id)  (list 'readable id)  (list 'writable id)  (list 'reset id code)
 ;;   (list 'stop-sending id code)  (list 'streams-available bidi?)
+;;   (list 'stream-closed id): both directions are done and the stream is forgotten
 ;; Errors of the peer raise exn:fail:quic; misuse by the application raises exn:fail:contract.
 
 (require "ranges.rkt"
@@ -381,6 +382,7 @@
     (define id (stream-id s))
     (hash-remove! (streams-table m) id)
     (set-streams-send-queue! m (remv id (streams-send-queue m)))
+    (push-event! m (list 'stream-closed id))
     (unless (local-initiated? m id)
       (define uni? (stream-id-uni? id))
       (define tp (streams-local-tp m))

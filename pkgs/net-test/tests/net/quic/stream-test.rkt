@@ -330,6 +330,7 @@
     (streams-finish! s (cadr ev)))
   (for ([i 5]) (round! s c) (round! c s))
   (check-equal? (streams-count s) 0 "both closed")
+  (check-not-false (member '(stream-closed 0) (streams-take-events! s)) "the server hears that stream 0 is gone")
   (check-member '(streams-available #t) (streams-take-events! c))
   (check-equal? (streams-open! c #:bidi? #t) 8 "MAX_STREAMS raised to closed + initial"))
 
