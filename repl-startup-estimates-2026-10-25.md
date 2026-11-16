@@ -269,7 +269,7 @@ ttp 交错 15 对（expeditor 从安装 root）：安装 .zo med 169.2 vs 超限
 
 ## 15. 启动包实测结果（2026-10-26 夜，已验证）
 
-实现见 repl-startup-pack-dev-2026-10-26.md（定案）与 repl-startup-pack-design-2026-10-26.md（扫描）。提交链 c16f17a139 → 7470ef30a1 → ae6ba02413 → d6f8970429。以下全部为同一二进制、`PLT_STARTUP_PACK=off` 对默认位置包、交错配对；包为 `make base` 自己的 `raco setup` 写出的 310 成员版（构建配置看不到 pkgs，xrepl/expeditor/lexer 根缺席）。本机 load 3–4。
+实现见 repl-startup-pack-dev-2026-10-26.md（定案）与 repl-startup-pack-design-2026-10-26.md（扫描；已于 2026-11-16 从树上删除，git 历史 00572b9c87 可取）。提交链 c16f17a139 → 7470ef30a1 → ae6ba02413 → d6f8970429。以下全部为同一二进制、`PLT_STARTUP_PACK=off` 对默认位置包、交错配对；包为 `make base` 自己的 `raco setup` 写出的 310 成员版（构建配置看不到 pkgs，xrepl/expeditor/lexer 根缺席）。本机 load 3–4。
 
 | 进程 | 关 (med ms) | 开 (med ms) | 配对差 | 开更快 |
 |---|---|---|---|---|
