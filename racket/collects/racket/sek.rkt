@@ -10,20 +10,53 @@
 ;;   mutable-sek  短暂 (原地更新);
 ;;   mutable-sek-snapshot / sek->mutable-sek 在两者之间 O(1) 转换 (长序列)。
 ;;
-;; 实现有两个后端, 由 private/sek-runtime-adapter.rkt 选择: Racket CS 的内核原语
-;; (racket/src/cs/rumble/sek.ss) 或 pure-Racket (private/sek-fallback.rkt 及其
-;; sek-chunk / sek-ptree / sek-etree 三层)。本模块只放两个后端共用的宏:
+;; 实现有两个后端: Racket CS 的内核原语 (racket/src/cs/rumble/sek.ss) 或 pure-Racket
+;; (private/sek-fallback.rkt 及其 sek-chunk / sek-ptree / sek-etree 三层)。
+;; Racket CS 上由 private/sek-runtime-adapter.rkt 在装载时选择 (内核自检通过用内核,
+;; PLT_SEK_FALLBACK 非空强制 pure-Racket); 其他 VM 没有内核原语, 本模块在展开期直接
+;; 静态 require pure-Racket 实现, 不装载 adapter。本模块只放两个后端共用的宏:
 ;; in-sek / in-mutable-sek 的 for 快路径与 for/sek 系列推导式。
 
 (require racket/fixnum
          racket/unsafe/ops
          (only-in racket/private/serialize-structs make-deserialize-info
          ) ; end only-in
-         "private/sek-runtime-adapter.rkt"
          (for-syntax racket/base
                      syntax/for-body
          ) ; end for-syntax
 ) ; end require
+
+;; 后端选择在展开期按 VM 分支: .zo 按 VM 分目录存放, 交叉编译要求宿主与目标同一 VM
+;; (见 setup/cross-system.rkt), 所以展开期的 (system-type 'vm) 就是运行期的 VM。
+;; 非 CS 分支排除 sek-fallback 的三个内部导出, 并补上 adapter 独有的后端名查询。
+(define-syntax (require-sek-backend stx
+               ) ; end require-sek-backend
+  (datum->syntax
+   stx
+   (if (eq? (system-type 'vm
+            ) ; end system-type
+            'chez-scheme
+       ) ; end eq?
+       '(require "private/sek-runtime-adapter.rkt"
+        ) ; end require
+       '(begin
+          (require (except-in "private/sek-fallback.rkt"
+                              sek-root sek-struct sek-struct?
+                   ) ; end except-in
+          ) ; end require
+          (define (sek-runtime-adapter-backend
+                  ) ; end sek-runtime-adapter-backend
+            (quote racket
+            ) ; end quote
+          ) ; end define
+        ) ; end begin
+   ) ; end if
+   stx
+  ) ; end datum->syntax
+) ; end define-syntax
+
+(require-sek-backend
+) ; end require-sek-backend
 
 (provide sek sek? empty-sek sek-empty? sek-length
          sek-ref sek-set sek-first sek-last sek-rest
