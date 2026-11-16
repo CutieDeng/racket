@@ -2,6 +2,14 @@
 ;; Interop with public HTTP/3 servers (network access; run only when PLT_QUIC_INTEROP is set): the
 ;; client completes the QUIC handshake with ALPN h3 and reads the server's HTTP/3 control stream up
 ;; to its SETTINGS frame (RFC 9114 6.2.1, 7.2.4). No HTTP/3 beyond that.
+;;
+;; ECN ends 'failed with (no-counts initial 1) against these three, as RFC 9000 13.4.2.1 requires:
+;; their ACK frames never carry ECN counts. Checked 2026-11-16: nginx writes only ACK type 0x02
+;; (ngx_quic_create_ack in src/event/quic/ngx_event_quic_transport.c); Cloudflare quiche sends
+;; `ecn_counts: None, // sending ECN is not supported at this time` (quiche/src/lib.rs). From the
+;; same host, picoquic (test.privateoctopus.com:4433), ngtcp2 (nghttp2.org:4433) and quic-go
+;; (interop.seemann.io) report counts and ECN validates; an ECN traceroute saw ECT(0) intact up to
+;; Cloudflare's own network (141.101.72.139).
 ;; usage: PLT_QUIC_INTEROP=1 racket public.rkt [host ...]
 
 (require racket/list
