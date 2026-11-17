@@ -695,6 +695,9 @@
   (define rid (ast-reg-id reg))
   (cond
     [(not (symbol? rid)) reg]
+    ;; sp 与零寄存器的编号也是符号, 不是虚拟寄存器 (原先被改名成虚拟寄存器, 内联体里的
+    ;; mov x9, sp 成了读一个没有定义的值)
+    [(memq rid '(sp zr)) reg]
     [(hash-ref bindings rid #f)
      => (lambda (actual) (adapt-bound-reg reg actual))]
     [else
