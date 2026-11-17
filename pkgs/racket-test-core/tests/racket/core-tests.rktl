@@ -9,6 +9,7 @@
 (load-relative "macro.rktl")
 (load-relative "syntax.rktl")
 (load-relative "letrec.rktl")
+(load-relative "local-set.rktl")
 (load-relative "procs.rktl")
 (load-relative "stx.rktl")
 (load-relative "linklet.rktl")

@@ -26,7 +26,8 @@
          "single-valued.rkt"
          "id-to-var.rkt"
          "gensym.rkt"
-         "aim.rkt")
+         "aim.rkt"
+         "local-set.rkt")
 
 (provide schemify-linklet
          schemify-body)
@@ -81,7 +82,7 @@
 ;; If `serializable?-box` is not #f, it is filled with a
 ;; hash table of objects that need to be handled by `racket/fasl`.
 (define (schemify-linklet lk serializable?-box datum-intern? target allow-set!-undefined?
-                          unsafe-mode? enforce-constant? allow-inline? no-prompt?
+                          unsafe-mode? enforce-constant? allow-inline? no-prompt? eliminate-set!?
                           prim-knowns primitives compiler-query get-import-knowns import-keys)
   (with-deterministic-gensym
     (define (im-int-id id) (unwrap (if (pair? id) (cadr id) id)))
@@ -138,7 +139,7 @@
          (schemify-body* bodys prim-knowns primitives imports exports
                          serializable?-box datum-intern? allow-set!-undefined? add-import! target
                          unsafe-mode? enforce-constant? allow-inline? no-prompt? #t
-                         compiler-query))
+                         eliminate-set!? compiler-query))
        (define all-grps (append grps (reverse new-grps)))
        (values
         ;; Build `lambda` with schemified body:
@@ -204,13 +205,13 @@
       (schemify-body* l prim-knowns primitives imports exports
                       #f #f #f (lambda (im ext-id index) #f)
                       target unsafe-mode? #t #t no-prompt? explicit-unnamed?
-                      (lambda (v) #f)))
+                      #f (lambda (v) #f)))
     new-body))
 
 (define (schemify-body* l prim-knowns primitives imports exports
                         serializable?-box datum-intern? allow-set!-undefined? add-import!
                         target unsafe-mode? enforce-constant? allow-inline? no-prompt? explicit-unnamed?
-                        compiler-query)
+                        eliminate-set!? compiler-query)
   ;; For non-exported definitions, we may need to create some variables
   ;; to guard against multiple returns or early references
   (define extra-variables (make-hasheq))
@@ -289,7 +290,12 @@
            [else (reverse accum-exprs)])]
          [else (reverse (append set-vars accum-exprs))])]
        [else
-        (define form (car l))
+        ;; Convert some local `set!`s to `let-values` rebinding, so that the
+        ;; variables are not treated as mutable from here on
+        (define form (if (and eliminate-set!?
+                              (not (aim? target 'cify)))
+                         (eliminate-local-set! (car l) prim-knowns knowns imports mutated)
+                         (car l)))
         (define schemified (schemify form
                                      prim-knowns primitives knowns mutated imports exports extra-variables simples
                                      allow-set!-undefined?
