@@ -43,9 +43,18 @@
 
 (define MAGIC #"RKTPK5\n")
 
+;; The pack's path depends on the VM. Only Racket CS reads a pack (its
+;; "main.sps" calls `startup-pack-init!`; Racket BC never does), so only
+;; Racket CS has one. On any other VM the result is #f, and then
+;; `raco setup` neither builds nor deletes a pack and the compilation
+;; manager never marks one stale. A CS and a BC build can share one
+;; installation tree ("compiled" and "compiled/bc"); before this, a BC
+;; `raco setup` there replaced the CS pack with one that carried a
+;; `vm "racket"` header, which Racket CS rejects.
 (define (startup-pack-path)
-  (define share (find-share-dir))
-  (and share (build-path share "startup.pack")))
+  (and (eq? (system-type 'vm) 'chez-scheme)
+       (let ([share (find-share-dir)])
+         (and share (build-path share "startup.pack")))))
 
 (define (startup-pack-stale-path [pack (startup-pack-path)])
   (and pack (path-add-extension pack #".stale")))
