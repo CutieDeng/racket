@@ -41,6 +41,7 @@
          parse-inline-function-start
          continue-inline-function-signature
          parse-frame-directive
+         parse-local-directive
          parse-alloca-directive
          parse-save-load-directive
          parse-label-prefix
@@ -1276,6 +1277,21 @@
   (when (negative? local-bytes)
     (error 'gnu-parser "~a:~a: .frame 本地字节数不能为负: ~a" source line local-bytes))
   (ast-directive 'frame #f (list local-bytes) (loc source line)))
+
+;; .local 名字, 字节数 [, 对齐]  -> (ast-directive 'local 名字 (list 字节数 对齐) loc)
+;;   对齐默认取字节数与 8 的较小者向上到 2 的幂 (1、2、4、8); 取值在排槽时检查 (frame-locals.rkt)
+(define (parse-local-directive rest source line)
+  (define parts (filter (lambda (s) (not (string=? s "")))
+                        (regexp-split #rx"[ \t,]+" (string-trim rest))))
+  (define (num text what)
+    (or (parse-number-token text)
+        (error 'gnu-parser "~a:~a: .local 的~a须为整数, 得: ~a" source line what text)))
+  (match parts
+    [(list (pregexp #px"^[A-Za-z_][A-Za-z0-9_]*$" (list name)) bytes)
+     (ast-directive 'local (string->symbol name) (list (num bytes "字节数") #f) (loc source line))]
+    [(list (pregexp #px"^[A-Za-z_][A-Za-z0-9_]*$" (list name)) bytes align)
+     (ast-directive 'local (string->symbol name) (list (num bytes "字节数") (num align "对齐")) (loc source line))]
+    [_ (error 'gnu-parser "~a:~a: .local 的写法: .local 名字, 字节数 [, 对齐]; 得: ~a" source line (string-trim rest))]))
 
 ;; .alloca xN [, k]  -> (ast-directive 'alloca #f (list reg shift) loc)
 ;;   发射 `sub sp, sp, xN, lsl #k`; shift k 默认 0

@@ -291,6 +291,7 @@
        (let ([str (symbol->string sym)])
          (or (regexp-match? #rx"^(?i:[xwzvpbhsdq])[0-9]" str)
              (regexp-match? #rx"^(?i:[xwzvpbhsdq])\\." str)
+             (regexp-match? #px"^local([.][A-Za-z_][A-Za-z0-9_]*)?$" str)
              (member (string-downcase str) '("sp" "wsp" "xzr" "wzr" "xsp"))))))
 
 ;; ============================================================
@@ -309,7 +310,8 @@
       ;; 的名字区分大小写, 不在此列
       (let ([lower (string-downcase str)])
         (and (not (string=? lower str))
-             (or (parse-named-register lower loc)
+             ;; local、local.名字 只认小写 (LOCAL 仍是普通的符号名)
+             (or (let ([r (parse-named-register lower loc)]) (and r (not (local-ref? r)) r))
                  (parse-physical-register lower loc))))))
 
 (define (parse-named-register str loc)
@@ -321,6 +323,9 @@
     ["wzr" (ast-reg 'w 'zr #f #f #f #f loc)]
     ["fp" (ast-reg 'x 29 #f #f #f #f loc)]
     ["lr" (ast-reg 'x 30 #f #f #f #f loc)]
+    ;; 局部槽引用 (docs/frame-ir-design.md 4.7): local 是匿名区, local.名字 是 .local 声明的槽
+    ["local" (make-local-ref #f loc)]
+    [(pregexp #px"^local[.]([A-Za-z_][A-Za-z0-9_]*)$" (list _ name)) (make-local-ref (string->symbol name) loc)]
     [_ #f]))
 
 ;; 物理寄存器: x0, z31.B, p7/m, z0*4@2.D, v0.s@0, pn8/z (谓词计数器视图, 与 p8 同一

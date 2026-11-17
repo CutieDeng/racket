@@ -28,7 +28,8 @@
 ;;   问题  (listof frame-problem): 认不出的语句与原因
 ;; 注记: sp 操作数 -> (frame-note … 'sp 深度) 或 (frame-note … 'dyn r);
 ;;       作基址或取地址、比较的源的 x29 (已建帧时) -> (frame-note … 'fp 建帧时的深度)。
-;;       被读回或当数据存进内存的 x29 不注记
+;;       被读回或当数据存进内存的 x29 不注记。局部槽引用 (frame-note 'local, 寄存器是 x29) 的注记
+;;       保持原样, 只检查它所在的位置已建帧且帧在首个 .save 的区域之下
 
 (require racket/match
          racket/list
@@ -46,8 +47,7 @@
          (struct-out sv)
          frame-annotate)
 
-;; 带帧注记的源位置 (srcloc 的子结构: 当源位置用的地方照常)
-(struct frame-note srcloc (anchor depth) #:transparent)
+;; frame-note (带帧注记的源位置) 定义在 parser/util/ast.rkt
 (struct frame-problem (statement reason) #:transparent)
 (struct dyn (r) #:transparent)
 (struct sv (bytes pl) #:transparent)
@@ -180,7 +180,8 @@
      (define m (ast-ins-mnemonic st))
      (define ops (ast-ins-operands st))
      ;; 帧寄存器: sp、wsp 总是; x29、w29 在它是或可能是帧指针时
-     (define (frame-reg? r) (and (ast-reg? r) (or (sp-any? r) (and (or fp mixed?) (r29? r)))))
+     (define (frame-reg? r)
+       (and (ast-reg? r) (or (sp-any? r) (local-ref? r) (and (or fp mixed?) (r29? r)))))
      (define mentions (for*/list ([op (in-list ops)] [r (in-list (operand-regs op))] #:when (frame-reg? r)) r))
      (define mem (for/first ([op (in-list ops)] #:when (ast-mem? op)) op))
      (define data-ops (filter (lambda (op) (not (ast-mem? op))) ops))    ; 访存之外的操作数
@@ -203,6 +204,11 @@
          (cond [(sp64? r) (cond [(static? sp) (make r 'sp sp)]
                                 [(dyn? sp) (make r 'dyn (dyn-r sp))]
                                 [else r])]
+               ;; 局部槽引用: 槽偏移之外记下这里的帧指针在保存区底之下多少字节, 降低时与
+               ;; 它用的建帧点核对 (frame-lower.rkt)
+               [(local-ref? r)
+                (set! count (add1 count))
+                (make-local-ref (cons (local-ref-offset r) (- (cdr fp) base)) (ast-reg-loc r))]
                [(and fp (x29? r)) (make r 'fp fp)]
                [else r]))
        (ast-ins m (ast-ins-suffix st)
@@ -246,6 +252,19 @@
        ;; ---- x29 的状态各前驱不一致 ----
        [(and mixed? (not (frame-pointer-mov? st)) (for/or ([r (in-list mentions)]) (r29? r)))
         (bad s "x29 在各前驱上的状态不一致 (有的建了帧有的没有, 或建帧的深度不同)")]
+       ;; ---- 局部槽引用: 要已建帧, 且帧指针在首个 .save 的区域之下 (局部区随 .save 分配) ----
+       [(and (ormap local-ref? mentions)
+             (not (and fp (car fp) base (exact-integer? (cdr fp)) (exact-integer? base))))
+        (bad s "local 引用处没有建帧, 或帧不是在 .save 之后建的 (写 .save 之后紧跟 .frame)")]
+       ;; 只许作访存的基址 (不带写回), 或 add xN, local.名字, #k 的源
+       [(and (ormap local-ref? mentions)
+             (not (match ops
+                    [(list (? ast-reg? data) ... (? ast-mem? mm))
+                     (and (local-ref? (ast-mem-base mm)) (not writeback?) (not (ormap frame-reg? data)))]
+                    [(list (? ast-reg? d) (? local-ref?) (? ast-imm?))
+                     (and (eq? m 'add) (not (frame-reg? d)))]
+                    [_ #f])))
+        (bad s "local 引用只能作访存的基址 (不带写回), 或 add xN, local.名字, #k 的源")]
        ;; ---- sp、x29 作变址寄存器 ----
        [(and mem (ast-reg? mem-off) (frame-reg? mem-off)) (bad s "sp 或 x29 作变址寄存器")]
        ;; ---- 建帧: mov x29, sp ----

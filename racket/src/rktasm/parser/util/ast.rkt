@@ -4,6 +4,10 @@
   ;; 源位置
   (struct-out srcloc)
   no-srcloc
+  (struct-out frame-note)
+  local-ref?
+  make-local-ref
+  local-ref-offset
   ast-reg-group-member
 
   ;; AST 类型
@@ -80,6 +84,16 @@
 
 ;; 空位置 (用于测试或无位置信息时)
 (define no-srcloc (srcloc #f #f #f #f #f))
+
+;; 带帧注记的源位置 (srcloc 的子结构: 当源位置用的地方照常), 放在 sp、x29 这个寄存器操作数的
+;; loc 字段里 (docs/frame-ir-design.md 4.3a)。anchor 与 depth:
+;;   'sp 深度、'dyn 偏移、'fp 深度   栈帧分析加的 (pipeline/util/regalloc/frame-lift.rkt)
+;;   'local 槽                      局部槽引用 local、local.名字 (4.7), 寄存器是 x29:
+;;                                  解析时槽是名字 (符号; 匿名区为 #f), 排槽之后是槽在局部区里的
+;;                                  字节偏移 (semantic/util/frame-locals.rkt), 栈帧分析之后是
+;;                                  (偏移 . 帧指针在保存区底之下的字节数), 保存区大小确定之后
+;;                                  换成普通的 x29 偏移 (pipeline/util/regalloc/frame-lower.rkt)
+(struct frame-note srcloc (anchor depth) #:transparent)
 
 ;; ============================================================
 ;; AST 定义 - Lisp 风格汇编语法
@@ -250,7 +264,7 @@
   (or/c 'function 'end-function 'label 'section 'align 'global 'extern
         'ascii 'asciz 'byte 'byte2 'byte4 'byte8 'byte16 'byte32
         'save! 'load! 'weak-mov 'inline 'call 'context
-        'frame 'alloca))
+        'frame 'alloca 'local))
 
 ;; ============================================================
 ;; AST 结构 (所有节点携带 srcloc)
@@ -368,12 +382,36 @@
     ['x "x"] ['w "w"] ['z "z"] ['v "v"] ['p "p"] ['pn "pn"]
     ['b "b"] ['h "h"] ['s "s"] ['d "d"] ['q "q"]))
 
+;; 局部槽引用 (frame-note 'local): 寄存器是 x29
+(define (local-ref? r)
+  (and (ast-reg? r)
+       (let ([l (ast-reg-loc r)]) (and (frame-note? l) (eq? (frame-note-anchor l) 'local)))))
+
+;; slot: 名字 (符号) | #f (匿名区) | 偏移
+(define (make-local-ref slot loc)
+  (define l (if (srcloc? loc) loc no-srcloc))
+  (ast-reg 'x 29 #f #f #f #f
+           (frame-note (srcloc-source l) (srcloc-line l) (srcloc-column l) (srcloc-position l) (srcloc-span l)
+                       'local slot)))
+
+;; 排槽之后: 槽在局部区里的字节偏移。栈帧分析之后注记是 (偏移 . 帧指针在保存区底之下的字节数)
+(define (local-ref-offset r)
+  (define slot (frame-note-depth (ast-reg-loc r)))
+  (if (pair? slot) (car slot) slot))
+
+(define (local-ref->string r)
+  (define slot (local-ref-offset r))
+  (cond [(symbol? slot) (format "local.~a" slot)]
+        [(not slot) "local"]
+        [else (format "local+~a" slot)]))
+
 (define (ast-reg->string r)
   (match-define (ast-reg kind id group-size index element pred-mode _) r)
   (define base
     (match id
       ['sp (if (eq? kind 'x) "sp" "wsp")]
       ['zr (if (eq? kind 'x) "xzr" "wzr")]
+      [_ #:when (local-ref? r) (local-ref->string r)]
       [(? symbol? name) (format "~a.~a" (reg-kind->prefix kind) name)]
       [(? number? n) (format "~a~a" (reg-kind->prefix kind) n)]))
   (define with-group

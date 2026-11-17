@@ -136,6 +136,9 @@
               [offset (cond [(not off) 0] [(ast-imm? off) (ast-imm-value off)] [else #f])]
               [size (access-size stmt mem)])
          (and (ast-reg? base) (eq? (ast-reg-kind base) 'x)
+              ;; 局部槽引用 (local.名字): 此刻的立即数只是槽内偏移, 换成 x29 的偏移在分配之后
+              ;; (frame-lower.rkt); 两个槽、或槽与普通的 [x29, #n] 看上去不相交而实际同址 → 未知
+              (not (local-ref? base))
               (eq? (ast-mem-index-mode mem) 'offset)
               (exact-integer? offset)
               (or (not shift) mul-vl?)

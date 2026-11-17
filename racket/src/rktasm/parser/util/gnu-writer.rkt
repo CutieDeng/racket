@@ -209,6 +209,8 @@
 
 (define (ast-strip-loc x)
   (match x
+    ;; 局部槽引用的槽记在 loc 里 (frame-note 'local): 只剥位置, 留下槽
+    [(? local-ref? r) (make-local-ref (frame-note-depth (ast-reg-loc r)) no-srcloc)]
     [(ast-reg k i g ix e p _) (ast-reg k i g ix e p no-srcloc)]
     [(ast-imm v _) (ast-imm v no-srcloc)]
     [(ast-label n r a _) (ast-label n r a no-srcloc)]
@@ -264,6 +266,9 @@
     (match id
       ['sp (if (eq? kind 'x) "sp" "wsp")]
       ['zr (if (eq? kind 'x) "xzr" "wzr")]
+      ;; 局部槽引用 (解析出来、还没排槽的): local、local.名字
+      [_ #:when (and (local-ref? r) (not (exact-integer? (frame-note-depth (ast-reg-loc r)))))
+         (let ([slot (frame-note-depth (ast-reg-loc r))]) (if slot (format "local.~a" slot) "local"))]
       [(? symbol? name) (string-append prefix "." (symbol->string name))]
       [(? number? n) (string-append prefix (number->string n))]))
   (define with-elem
@@ -455,6 +460,10 @@
      (list (format "~a.frame ~a" indent local-bytes))]
     [(ast-directive 'alloca _ (list reg shift) _)
      (list (format "~a.alloca ~a, ~a" indent (reg->text reg) shift))]
+    [(ast-directive 'local name (list bytes align) _)
+     (list (if align
+               (format "~a.local ~a, ~a, ~a" indent name bytes align)
+               (format "~a.local ~a, ~a" indent name bytes)))]
     ;; .align / .p2align (parser folds both to 'align; body alignment before hot loops)
     [(ast-directive 'align _ (list n) _)
      (list (format "~a.align ~a" indent n))]

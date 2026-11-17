@@ -39,6 +39,7 @@
          "../../pipeline/util/regalloc/allocator.rkt"
          "../../pipeline/util/regalloc/spill-config.rkt"
          (only-in "../../pipeline/util/regalloc/frame-lift.rkt" frame-annotate frame-problem-statement frame-problem-reason)
+         (only-in "../../pipeline/util/regalloc/frame-lower.rkt" function-local-refs?)
          "../../codegen/util/emit.rkt"
          "../../codegen/util/debug-reg-map.rkt"
          racket/match
@@ -560,6 +561,10 @@
            [else (list (format "~a函数 '~a' 的 spill=~s 不认识; 可选: auto, stack, neon, none" where name spill))])))
       (cond
         [(pair? attr-errs) (values (cons fn fns) (append (reverse attr-errs) errs) (set-add rejected name))]
+        [(and (eq? mode 'raw) (function-local-refs? fn))
+         (values (cons fn fns)
+                 (cons (format "~a函数 '~a' 按 frame=raw 处理 (不分析栈帧), 不能用局部槽 (local、local.名字)" where name) errs)
+                 (set-add rejected name))]
         [(eq? mode 'raw)
          (values (cons (fn-set-info (fn-set-info fn 'frame 'raw) 'spill spill) fns) errs rejected)]
         [else
