@@ -15,6 +15,7 @@
          "../util/regalloc/spill-config.rkt"
          "../util/regalloc/save-load.rkt"
          (only-in "../util/regalloc/frame-lower.rkt" lower-frame-locals lower-frame-spills)
+         (only-in "../util/regalloc/frame-lift.rkt" frame-annotate)
          (only-in "../util/regalloc/call-clobbers.rkt" make-call-contracts)
          (only-in "../util/regalloc/callee-saved.rkt" spill-temp-clobbers)
          "../util/regalloc/contract-check.rkt"
@@ -69,8 +70,18 @@
 ;; ============================================================
 
 ;; section: 节配置 (pipeline-pipeline-config); abi-info-map: 假溢出分析用的 ABI 信息
-(define (run-regalloc-pipeline fn config section
+(define (run-regalloc-pipeline fn0 config section
                                 #:abi-info-map [abi-info-map #f])
+  ;; 栈帧分析 (frame-lift.rkt): 汇编器主流程在内联展开之后做过 (函数信息 'frame 记着方式), 认不出的
+  ;; sp、x29 写法在那里是错误。直接调分配管线的 (benchmark/gen-asm.rkt、单元测试) 没做过, 在这里
+  ;; 补做: 认得出就用它的结果; 认不出不在这里报 (这些调用方原先就不检查), 函数照旧分配, 只是
+  ;; 要溢出到栈时溢出重写会因为没有建帧深度而报错
+  (define fn
+    (cond
+      [(fn-get-info fn0 'frame #f) fn0]
+      [else
+       (define-values (fn* problems _n) (frame-annotate fn0 #:mode 'auto))
+       (if (null? problems) (fn-set-info fn* 'frame 'auto) fn0)]))
   ;; 0. 前端语义验证
   (validate-function fn (pipeline-pipeline-config-semantic-checks section))
   ;; 分配前 LDXR..STXR 独占窗口里的访存条数 (用户自己写的); 分配后不得增加 (含重物化拆分

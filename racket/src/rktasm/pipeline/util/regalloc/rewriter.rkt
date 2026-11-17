@@ -22,7 +22,6 @@
          "liveness.rkt"
          "sve-spill.rkt"
          (only-in "save-points.rkt" epilogue-load-locs)
-         "spill-layout.rkt"
          "physical-regs.rkt"
          (only-in "../../../semantic/util/frame-pointer.rkt"
                   fn-entry-frame-pointer? entry-frame-setup-index frame-directive? fp-reg? sp-reg?
@@ -187,9 +186,9 @@
 ;; ============================================================
 
 ;; 溢出重写的上下文: FPR/谓词溢出临时寄存器 (分配时已禁用, 见 fpr-spill-temps-needed),
-;; 可伸缩溢出区的基址偏移 S (Xb = fp - S) 与 z 槽个数 (sve-spill.rkt); fp-above: 定长溢出区
-;; 在帧记录之上时槽的起点 D (槽在 [x29, #D + off]), 在 x29 之下时 #f (spill-layout.rkt)
-(struct spill-ctx (fpr-temps pred-temps sve-base sve-np sve-skip fp-above))
+;; 溢出的谓词个数 (可伸缩槽里谓词排在 z 之前), fp-above: 槽的寻址方式 'entry (按 x29 一条访存) |
+;; 'entry-vl (地址先算进临时寄存器) | #f (不溢出到栈)
+(struct spill-ctx (fpr-temps pred-temps sve-np fp-above))
 
 ;; fpr-temps / pred-temps: FPR、谓词溢出临时寄存器 (分配时已禁用)
 ;; contract-abi: 函数声明的契约 (abi 是分配用的有效 ABI, 没有 .save 时 preserved 已移进 banned);
@@ -230,47 +229,43 @@
   ;; 第一轮: 槽位排在用户 FP 相对局部量 ([x29, #-k] 的最深处) 之下 (评审 1 R5-6),
   ;; 这段一并由插入的 `sub sp` 预留
   (define reserved (fn-get-info fn 'fp-spill-reserved #f))
-  ;; 定长溢出区的位置 (spill-layout.rkt): 首轮定, 记在函数 info 'fp-spill-layout, 后续轮沿用
-  ;; (后续轮时前几轮的预留已在 P 与建帧点之间, 再算 D 会把它算进去)。'above 时槽从 0 排起:
-  ;; 用户在 x29 之下的局部量与它不重叠
-  ;; 'entry (docs/frame-ir-design.md 4.2): 溢出区在帧的最上面。sp 离开入口深度的那条语句 (压栈、
-  ;; 首个 .save、sub sp) 之前多减 S, 回到入口深度的那条 (弹栈、结尾的 .restore、add sp) 之后加回
+  ;; 溢出区的布局只有一种 (docs/frame-ir-design.md 4.2): 在帧的最上面。sp 离开入口深度的那条语句
+  ;; (压栈、首个 .save、sub sp) 之前多减 S, 回到入口深度的那条 (弹栈、结尾的 .restore、add sp) 之后加回
   ;; (frame-lift.rkt frame-transitions)。整个帧随之下移, 按 sp、x29 的引用都不变; 槽按 x29 寻址的
-  ;; 偏移要保存区的大小, 留到 frame-lower.rkt 算。条件见 entry-layout-ok?; 不满足的走原来的两种
+  ;; 偏移要保存区的大小, 留到 frame-lower.rkt 算。首轮定, 记在函数 info 'fp-spill-layout:
+  ;;   (entry . vl?)  vl? 为 x29 到帧顶之间可能夹着随向量长度变的部分 (函数里有 z、谓词寄存器,
+  ;;                  或建帧深度带向量长度部分): 槽的地址先算进临时寄存器
+  ;;   (none . #f)    不溢出到栈 (没建帧, 或没有值要溢出到栈)
   (define layout
     (or (fn-get-info fn 'fp-spill-layout #f)
         (cond
           [(not (and (fn-entry-frame-pointer? fn)
                      (or (positive? (pvector-length spilled)) (> sve-k 0))))
-           '(below . #f)]
-          ;; (entry . vl?): vl? 为函数里有 z、谓词寄存器 (x29 到帧顶之间可能夹着随向量长度变的
-          ;; 保存区、溢出区, 槽的地址先算进临时寄存器)
-          [(entry-layout-ok? fn) (cons 'entry (function-has-scalable? fn))]
-          [else (let-values ([(kind d) (spill-layout fn (> sve-k 0))]) (cons kind d))])))
+           '(none . #f)]
+          ;; frame=raw 的函数不分析 sp、x29 的用法, 栈上的溢出区无从布局 (docs/frame-ir-design.md 4.11)。
+          ;; 借用临时寄存器时的 str xN, [sp, #-16]! / ldr xN, [sp], #16 不算: 它只要求 sp 是可用的
+          ;; 栈指针, 不依赖帧的布局
+          [(eq? (fn-get-info fn 'frame #f) 'raw)
+           (error 'rewrite-function "函数 ~a 按 frame=raw 处理 (不分析栈帧; 函数的 frame= 属性或 --frame), 不能溢出到栈; 需要溢出 ~a 个值与 ~a 个向量长度单位的可伸缩值。改成 frame=auto 并按标准写法建帧, 或减少同时活跃的值"
+                  (asm-function-name fn) (pvector-length spilled) sve-k)]
+          [(entry-layout-ok? fn)
+           (cons 'entry (or (function-has-scalable? fn)
+                            (not (exact-integer? (cdr (fn-get-info fn 'frame-fp-depth #f))))))]
+          [else
+           (error 'rewrite-function
+                  "函数 ~a 要溢出到栈 (~a 个值), 但栈帧分析没有给出唯一的建帧深度 (函数里在不同的深度建了几次帧, 或建帧时 sp 还在入口深度); 只建一次帧, 且先压栈或 .save 再建帧"
+                  (asm-function-name fn) (+ (pvector-length spilled) sve-k))])))
   (define entry? (eq? (car layout) 'entry))
   (define entry-vl? (and entry? (cdr layout) #t))
   ;; 可伸缩溢出区只在一轮里排 (它排在定长溢出区之下, 紧贴帧顶 E'; 再来一轮就夹进定长区之间)
   (when (and entry? (> sve-k 0) (or (fn-get-info fn 'fp-spill-sve-units #f) (fn-get-info fn 'fp-spill-reserved #f)))
     (error 'rewrite-function "函数 ~a: 后续轮溢出出现 SVE z/谓词值 (不支持)" (asm-function-name fn)))
-  (define above-d (and (eq? (car layout) 'above) (cdr layout)))
-  (define user-fixed (user-fp-local-depth fn))
-  (define user-vl (user-fp-scalable-depth fn))
-  (define spill-base (or reserved (if (or above-d entry?) 0 user-fixed)))
+  ;; 本轮的槽排在前几轮已预留的区域之上 (已预留字节数记在函数 info 'fp-spill-reserved)
+  (define spill-base (or reserved 0))
   (define spill-slots (compute-spill-slots spilled #:base spill-base))
-  ;; 只有 z/谓词溢出时, 定长区也要盖住用户的定长局部量: 可伸缩槽从 B = fp - S 往下排
   (define spill-stack-size
-    (cond
-      [(not (pvector-empty? spill-slots)) (- (compute-frame-size spill-slots) (or reserved 0))]
-      [(and (> sve-k 0) (not reserved)) spill-base]
-      [else 0]))
-  ;; 用户在 x29 之下的可伸缩局部量 (u 个 VL) 排在可伸缩槽之上; 定长槽 (按字节寻址) 排不到
-  ;; 它之下, 与之并存时报错
-  (when (and (not above-d) (not entry?) (> user-vl 0) (or (not (pvector-empty? spill-slots)) (and (> sve-k 0) (> user-fixed 0))))
-    (error 'rewrite-function
-           "函数 ~a: 用户按 [x29, #-k, mul vl] 用了 x29 之下 ~a 个 VL 的局部量, 与~a并存时溢出槽排不开"
-           (asm-function-name fn) user-vl
-           (if (pvector-empty? spill-slots) "用户 x29 之下的定长局部量" "定长溢出槽")))
-  (define sve-units* (cond [(zero? sve-k) 0] [entry? sve-k] [else (+ sve-k user-vl)]))
+    (if (pvector-empty? spill-slots) 0 (- (compute-frame-size spill-slots) (or reserved 0))))
+  (define sve-units* sve-k)
 
   ;; 溢出临时寄存器须避开指令前后活着的物理寄存器 (x16/x17 可能是用户直接写的
   ;; 寄存器, 如域乘 ABI 的输出; 评审 1 R5-4)。有溢出或重物化时才算活跃
@@ -358,58 +353,8 @@
       (error 'rewrite-function "函数 ~a: 第二轮溢出出现 SVE z/谓词值 (不支持)"
              (asm-function-name fn))))
   (define frame-reserve? (or (> spill-stack-size 0) (> sve-k 0)))
-  (define ctx (spill-ctx fpr-temp-pool pred-temp-pool spill-stack-size sve-np (if entry? 0 user-vl)
-                         (cond [entry-vl? 'entry-vl] [entry? 'entry] [else above-d])))
-  ;; 'above 的预留点 (spill-layout.rkt): 帧记录压栈之前时插在前几轮的预留之前 (本轮的区在
-  ;; 它们之上, 前几轮的槽偏移不变), 还回在帧记录弹出之后; .save 之后时插在 .save 的下一条
-  ;; 之前 (同样在前几轮之前), 还回在结尾 load! 之前
-  (define point (and above-d (spill-reserve-point fn)))
-  (define prev-reserve-count (fn-get-info fn 'fp-spill-reserve-count 0))
-  (define reserve-index
-    (and point
-         (if (eq? (car point) 'before-push)
-             (let ([k (- (cdr point) prev-reserve-count)]
-                   [instrs (basic-block-instructions (fn-entry-block fn))])
-               ;; 压栈之前的 prev-reserve-count 条应是前几轮的 sub sp
-               (for ([i (in-range k (cdr point))])
-                 (define st (pvector-ref instrs i))
-                 (unless (and (ast-ins? st) (eq? (ast-ins-mnemonic st) 'sub)
-                              (sp-reg? (car (ast-ins-operands st))))
-                   (error 'rewrite-function "函数 ~a: 帧记录压栈之前不是前几轮预留的 sub sp: ~a"
-                          (asm-function-name fn) (ast->string st))))
-               k)
-             (cdr point))))
-  (define release-after-push-pop? (and point (eq? (car point) 'before-push)))
-
-  ;; 以下是溢出区在 x29 之下时 (spill-layout.rkt 'below); 在帧记录之上时见上面的预留点。
-  ;; 插入的 `sub sp` 在哪里还回: load! 之前; 手写序言 (stp x29, x30, [sp, #-16]!)
-  ;; 而没有 load! 时, 在弹出帧记录 (ldp x29, x30, [sp], #n) 之前 (评审 1 R5-5);
-  ;; 用户自己 `mov sp, fp` 的块不还。都没有时报错, 不生成 sp 失衡的代码
-  (define has-load!? (fn-has-stmt? fn load-directive?))
-  ;; 还回只在结尾 load! 之前 (save-points.rkt, 与 save-load 释放保存区共用; 评审 2 R-9: 原先每个
-  ;; load! 前都还, 中途的 .restore 也还, sp 多还一次)
-  (define epilogue-locs (epilogue-load-locs fn))
-  (define release-at-frame-pop? (not has-load!?))
-  ;; 溢出区预留在建帧点之后。首个 .save 在建帧点之前 (.save all; mov fp, sp) 时保存区在溢出区之上,
-  ;; 先还溢出区再恢复; 建帧点在首个 .save 之前 (手写帧记录 stp x29, x30 ...; mov x29, sp 之后
-  ;; .save) 时溢出区在保存区之上, 恢复完再还 (评审 3 R-3: 原先一律先还, .restore 的 [sp, #off]
-  ;; 错位, 读回的 x19-x28 是溢出槽里的值)
-  (define release-after-load?
-    (let* ([entry (fn-entry-block fn)]
-           [setup-k (entry-frame-setup-index fn)]
-           [first-save (and entry (for/first ([ins (in-pvector (basic-block-instructions entry))] [k (in-naturals)]
-                                              #:when (save-directive? ins))
-                                    k))])
-      (and setup-k (or (not first-save) (> first-save setup-k)))))
-  (when (and (eq? spill-strategy 'fp-stack) frame-reserve? (not entry?)
-             (if release-after-push-pop?
-                 (not (fn-has-stmt? fn frame-record-pop?))
-                 (and (not has-load!?)
-                      (not (fn-has-stmt? fn frame-record-pop?))
-                      (not (fn-has-stmt? fn restore-sp-from-fp-ins?)))))
-    (error 'rewrite-function
-           "函数 ~a 需要 ~a 字节溢出区, 但找不到还回 sp 的位置 (.restore、ldp x29, x30, [sp], #n 或 mov sp, fp)"
-           (asm-function-name fn) spill-stack-size))
+  (define ctx (spill-ctx fpr-temp-pool pred-temp-pool sve-np
+                         (cond [entry-vl? 'entry-vl] [entry? 'entry] [else #f])))
 
   ;; 为 NEON spill 分配寄存器
   (define neon-spill-map
@@ -432,29 +377,15 @@
               ([kv (in-intmap-pairs (asm-function-blocks fn))])
       (define bb-key (car kv))
       (define block (cdr kv))
-      (define entry-block (fn-entry-block fn))
-      (define insert-fp-spill-prologue?
-        (and (eq? spill-strategy 'fp-stack)
-             frame-reserve?
-             entry-block
-             (equal? bb-key (bb-id-val (basic-block-id entry-block)))))
       (define new-block (rewrite-block block assignment coalesced spill-map abi
-                                        release-at-frame-pop?
                                         spill-strategy neon-spill-map sp-adjustment
                                         remat-map remat-def-set ctx
                                         (and liveness (block-busy-gpr block liveness))
-                                        #:frame-setup-index (and insert-fp-spill-prologue? (not above-d) (not entry?)
-                                                                 (entry-frame-setup-index fn))
-                                        #:reserve-index (and insert-fp-spill-prologue? (not entry?) reserve-index)
-                                        #:release-after-push-pop? release-after-push-pop?
-                                        #:above? (or entry? (and above-d #t))
-                                        ;; 'entry: 预留、还回跟着 sp 离开、回到入口深度的语句
+                                        ;; 预留、还回跟着 sp 离开、回到入口深度的语句
                                         #:transition (and entry? (eq? spill-strategy 'fp-stack)
                                                           (lambda (k) (hash-ref transitions (cons bb-key k) #f)))
                                         #:fp-spill-stack-size spill-stack-size
-                                        #:sve-units sve-units*
-                                        #:epilogue-load? (lambda (k) (hash-ref epilogue-locs (cons bb-key k) #f))
-                                        #:release-after-load? release-after-load?))
+                                        #:sve-units sve-units*))
       (intmap-set blocks bb-key new-block)))
 
   (define rewritten (struct-copy asm-function fn [blocks new-blocks]))
@@ -464,18 +395,15 @@
                 rewritten)]
          [r (if (eq? spill-strategy 'fp-stack) (fn-set-info r 'fp-spill-layout layout) r)]
          [r (if (and entry? (> sve-k 0)) (fn-set-info r 'fp-spill-sve-units sve-k) r)])
-    (if (and reserving? reserve-index)
-        (fn-set-info r 'fp-spill-reserve-count
-                     (+ prev-reserve-count (length (sp-adjust-instructions 'sub spill-stack-size no-srcloc))))
-        r)))
+    r))
 
 ;; 溢出区能不能随 sp 离开入口深度时预留 (docs/frame-ir-design.md 4.2; frame-lower.rkt 把槽偏移
-;; 换成 x29 的偏移): 经过栈帧分析 (frame-lift.rkt), 全函数的建帧点都在同一个深度, 深度没有随向量
-;; 长度变的部分, 且建帧点在入口 sp 之下 (建帧时 sp 还在入口深度的函数没有地方预留)
+;; 换成 x29 的偏移): 经过栈帧分析 (frame-lift.rkt), 全函数的建帧点都在同一个深度, 且建帧点在入口
+;; sp 之下 (建帧时 sp 还在入口深度的函数没有地方预留)
 (define (entry-layout-ok? fn)
   (define depth (fn-get-info fn 'frame-fp-depth #f))
-  (and (pair? depth) (exact-integer? (cdr depth))
-       (or (car depth) (positive? (cdr depth)))))
+  (and (pair? depth)
+       (or (car depth) (not (exact-integer? (cdr depth))) (positive? (cdr depth)))))
 
 ;; 函数里有没有 z、谓词寄存器 (指令的操作数与指示的参数里)
 (define (function-has-scalable? fn)
@@ -499,53 +427,6 @@
 ;; 用户在 x29 之下用的定长局部量的深度 (按 16 对齐): [x29, #-k] 访存的最深处, 与用户自己
 ;; sub sp, sp, #N 的最大 N 取大 (评审 2 R-12: 原先只看 [x29, #-k], sub x.b, x29, #32 这样
 ;; 算出的指针访问的局部量不计, 与溢出槽重叠)。sub sp 在建帧之前时多留 N 字节, 不影响正确性
-(define (user-fp-local-depth fn)
-  (define deepest
-    (for*/fold ([m 0])
-               ([kv (in-intmap-pairs (asm-function-blocks fn))]
-                [ins (in-pvector (basic-block-instructions (cdr kv)))]
-                #:when (ast-ins? ins)
-                [op (in-list (ast-ins-operands ins))]
-                #:when (ast-mem? op))
-      (define off (ast-mem-offset op))
-      (if (and (fp-base? op) (not (mul-vl? op))
-               (ast-imm? off)
-               (exact-integer? (ast-imm-value off))
-               (negative? (ast-imm-value off)))
-          (max m (- (ast-imm-value off)))
-          m)))
-  (define d (max deepest (detect-sp-adjustment fn)))
-  (* 16 (quotient (+ d 15) 16)))
-
-;; 用户在 x29 之下用的可伸缩局部量的 VL 个数: [x29, #-k, mul vl] 的最大 k, 与用户自己
-;; addvl sp, sp, #-K 的最大 K 取大 (评审 2 R-12)
-(define (user-fp-scalable-depth fn)
-  (for*/fold ([m 0])
-             ([kv (in-intmap-pairs (asm-function-blocks fn))]
-              [ins (in-pvector (basic-block-instructions (cdr kv)))]
-              #:when (ast-ins? ins))
-    (define ops (ast-ins-operands ins))
-    (define from-addvl
-      (match (cons (ast-ins-mnemonic ins) ops)
-        [(list 'addvl (? sp-reg?) (? sp-reg?) (? ast-imm? k))
-         (if (negative? (ast-imm-value k)) (- (ast-imm-value k)) 0)]
-        [_ 0]))
-    (define from-mem
-      (for/fold ([m 0]) ([op (in-list ops)] #:when (and (ast-mem? op) (fp-base? op) (mul-vl? op)))
-        (define off (ast-mem-offset op))
-        (if (and (ast-imm? off) (exact-integer? (ast-imm-value off)) (negative? (ast-imm-value off)))
-            (max m (- (ast-imm-value off)))
-            m)))
-    (max m from-addvl from-mem)))
-
-(define (fp-base? mem)
-  (fp-reg? (ast-mem-base mem)))
-
-(define (mul-vl? mem)
-  (define sh (ast-mem-shift mem))
-  (and (ast-shift? sh) (eq? (ast-shift-kind sh) '|mul vl|)))
-
-
 ;; 收集所有被调函数 clobber 的 FPR 寄存器
 ;; intbits 转 list（用于调试输出）
 (define (intbits->list bs)
@@ -727,25 +608,15 @@
     live-in)
   busy)
 
-(define (rewrite-block block assignment coalesced spill-map abi release-at-frame-pop?
+(define (rewrite-block block assignment coalesced spill-map abi
                         spill-strategy neon-spill-map sp-adjustment
                         remat-map remat-def-set ctx busy
-                        ;; 入口块里建帧点的下标 (frame-pointer.rkt entry-frame-setup-index): 溢出区
-                        ;; 预留在它之后; 不预留时 #f
-                        #:frame-setup-index [setup-k #f]
                         #:fp-spill-stack-size [fp-spill-stack-size 0]
                         #:sve-units [sve-units 0]
-                        #:epilogue-load? [epilogue-load? (lambda (k) #t)]
-                        #:release-after-load? [release-after-load? #f]
-                        ;; 定长溢出区在帧记录之上 (spill-layout.rkt): 预留插在入口块第 reserve-index
-                        ;; 条之前; 帧记录压栈之前预留的, 在帧记录弹出之后还回
-                        #:reserve-index [reserve-k #f]
-                        #:release-after-push-pop? [release-after-push-pop? #f]
-                        #:above? [above? #f]
-                        ;; 'entry 布局: 下标 -> 'enter (之前预留) | 'leave (之后还回) | #f
+                        ;; 溢出到栈时: 下标 -> 'enter (这条之前预留) | 'leave (这条之后还回) | #f
                         #:transition [transition #f])
-  ;; 预留: sub sp, sp, #S 之后 addvl sp, sp, #-K; 还回反序
-  (define reserve? (or (> fp-spill-stack-size 0) (> sve-units 0)))
+  ;; 预留: sub sp, sp, #S 之后 addvl sp, sp, #-K (可伸缩溢出区在定长区之下); 还回反序
+  (define reserve? (and transition (or (> fp-spill-stack-size 0) (> sve-units 0))))
   (define (reserve-instructions loc)
     (append (sp-adjust-instructions 'sub fp-spill-stack-size loc)
             (sve-adjust-instructions (- sve-units) loc)))
@@ -754,11 +625,6 @@
             (sp-adjust-instructions 'add fp-spill-stack-size loc)))
   (define (append-all r l) (for/fold ([r r]) ([i (in-list l)]) (pvector-cons-right r i)))
   (define instructions (basic-block-instructions block))
-  ;; 用户函数若自行 `mov sp, fp` 拆帧, 跳过 rewriter 的反预留 add。
-  ;; 帧记录之上的溢出区不受 mov sp, fp 影响, 照常还回
-  (define manual-sp-teardown?
-    (and (not above?)
-         (for/or ([ins (in-pvector instructions)]) (restore-sp-from-fp-ins? ins))))
   (define n-instructions (pvector-length instructions))
   (define-values (rewritten-instructions _held)
     (for/fold ([acc (pvector-empty)]
@@ -766,10 +632,10 @@
                             ; (评审 2 U-7、U-14)
               ([ins (in-pvector instructions)]
                [k (in-naturals)])
-      ;; 帧记录之上的溢出区: 预留点之前预留
+      ;; sp 离开入口深度的语句之前预留
       (define result
         (cond
-          [(and reserve? (or (eqv? k reserve-k) (and transition (eq? (transition k) 'enter))))
+          [(and reserve? (eq? (transition k) 'enter))
            (unless (null? held)
              (error 'rewrite-block "溢出区预留点在前缀指令与下一条之间: ~a" (ast->string ins)))
            (append-all acc (reserve-instructions (ast-srcloc ins)))]
@@ -785,54 +651,21 @@
                 (and (ast-ins? next) (not (hash-ref remat-def-set next #f)))))
          (values result (cons k held))]
         [(ast-ins? ins)
-         ;; 手写序言、没有 load! 时, 弹出帧记录前还回溢出区 (溢出区在 x29 之下时)
-         (define result0
-           (if (and release-at-frame-pop?
-                    (not above?)
-                    (frame-record-pop? ins)
-                    (eq? spill-strategy 'fp-stack)
-                    reserve?
-                    (not manual-sp-teardown?))
-               (append-all result (release-instructions (ast-srcloc ins)))
-               result))
          (define bundle (append (for/list ([h (in-list (reverse held))]) (pvector-ref instructions h))
                                 (list ins)))
-         (define result*
-           (rewrite-instruction bundle result0 assignment coalesced spill-map abi
-                                spill-strategy neon-spill-map sp-adjustment
-                                remat-map ctx
-                                (if busy
-                                    (remove-duplicates
-                                     (append (vector-ref busy k)
-                                             (append* (for/list ([h (in-list held)]) (vector-ref busy h)))))
-                                    '())))
-         (cond
-           ;; mov fp, sp 之后预留溢出区
-           [(and reserve? (eqv? k setup-k))
-            (values (append-all result* (reserve-instructions (ast-srcloc ins))) '())]
-           ;; 帧记录压栈之前预留的, 弹出帧记录之后还回
-           [(and reserve? release-after-push-pop? (frame-record-pop? ins))
-            (values (append-all result* (release-instructions (ast-srcloc ins))) '())]
-           [else (values result* '())])]
-        ;; .frame 之后预留溢出区 (同 mov fp, sp 之后)
-        [(and reserve? (eqv? k setup-k) (frame-directive? ins))
-         (values (append-all (pvector-cons-right result ins) (reserve-instructions (ast-srcloc ins)))
-                 '())]
-        [(and (load-directive? ins)
-              (epilogue-load? k)
-              (eq? spill-strategy 'fp-stack)
-              reserve?
-              (not release-after-push-pop?)
-              (not transition)
-              (not manual-sp-teardown?))
-         (values (if release-after-load?
-                     (append-all (pvector-cons-right result ins) (release-instructions (ast-srcloc ins)))
-                     (pvector-cons-right (append-all result (release-instructions (ast-srcloc ins))) ins))
+         (values (rewrite-instruction bundle result assignment coalesced spill-map abi
+                                      spill-strategy neon-spill-map sp-adjustment
+                                      remat-map ctx
+                                      (if busy
+                                          (remove-duplicates
+                                           (append (vector-ref busy k)
+                                                   (append* (for/list ([h (in-list held)]) (vector-ref busy h)))))
+                                          '()))
                  '())]
         [else
          (values (pvector-cons-right result ins) '())]))
-      ;; 'entry 布局: sp 回到入口深度的语句之后还回
-      (if (and reserve? transition (eq? (transition k) 'leave))
+      ;; sp 回到入口深度的语句之后还回
+      (if (and reserve? (eq? (transition k) 'leave))
           (begin
             (unless (null? held*)
               (error 'rewrite-block "溢出区还回点在前缀指令与下一条之间: ~a" (ast->string ins)))
@@ -1015,23 +848,14 @@
                 (list (make-pop-instruction borrow source-loc)))
         body))
 
-  ;; 可伸缩溢出区基址 Xb = fp - S (S = 0 时就是 fp)
-  (define sve-base (spill-ctx-sve-base ctx))
-  ;; 定长槽按 x29 寻址的方式 (spill-slot-offset*): 在帧记录之上时为起点 D, 否则 #t
-  (define fp-mode (or (spill-ctx-fp-above ctx) #t))
-  ;; 帧顶布局且函数里有 z、谓词 ('entry-vl): 槽的地址一律先算进一个 GPR (frame-lower.rkt 定值)
+  ;; 槽按 x29 寻址的方式 (spill-slot-offset*): 'entry 一条访存; 'entry-vl 地址先算进一个 GPR
+  ;; (frame-lower.rkt 定值; 函数里有 z、谓词时)。可伸缩槽只出现在 'entry-vl 下
+  (define fp-mode (spill-ctx-fp-above ctx))
   (define vl? (eq? fp-mode 'entry-vl))
   (define (sve-instructions op slot temp addr)
-    (cond
-      [vl? (list (entry-address-instruction addr 'spill-vl 0 source-loc)
-                 (entry-sve-access-instruction op slot temp (spill-ctx-sve-np ctx) addr source-loc))]
-      [(zero? sve-base)
-       (list (sve-access-instruction op slot temp (spill-ctx-sve-np ctx) 29 source-loc
-                                     #:skip (spill-ctx-sve-skip ctx)))]
-      [else
-       (append (make-addr-materialize addr 29 (- sve-base) source-loc)
-               (list (sve-access-instruction op slot temp (spill-ctx-sve-np ctx) addr source-loc
-                                             #:skip (spill-ctx-sve-skip ctx))))]))
+    (unless vl? (error 'rewrite-function "可伸缩溢出槽出现在不按向量长度寻址的函数里 (内部错误)"))
+    (list (entry-address-instruction addr 'spill-vl 0 source-loc)
+          (entry-sve-access-instruction op slot temp (spill-ctx-sve-np ctx) addr source-loc)))
 
   (define result-with-loads
     (for/fold ([r result-with-remat])
@@ -1041,8 +865,7 @@
       (define load-ins-list
         (cond
           [(sve-slot? slot)
-           (if (and (zero? sve-base) (not vl?))
-               (sve-instructions 'ldr slot temp #f)
+           (begin
                (with-load-addr-gpr "可伸缩溢出区基址"
                  (lambda (a) (sve-instructions 'ldr slot temp a))))]
           [else
@@ -1101,7 +924,7 @@
       (define use-fp? (and (eq? spill-strategy 'fp-stack) fp-mode))
       (define out-of-range?
         (if (sve-slot? slot)
-            (or vl? (positive? sve-base))
+            #t
             (and (not (eq? spill-strategy 'neon-regs))
                  (or vl? (not (spill-off-in-range? (spill-slot-offset* slot use-fp? sp-adjustment)))))))
       (define free-addr

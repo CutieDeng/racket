@@ -26,8 +26,7 @@
          racket/intmap
          "../../../parser/util/ast.rkt"
          "../../../semantic/util/control-flow.rkt"
-         (only-in "../../../semantic/util/frame-pointer.rkt" frame-pointer-mov? frame-directive?)
-         (only-in "spill-layout.rkt" sp-delta))
+         (only-in "../../../semantic/util/frame-pointer.rkt" frame-pointer-mov? frame-directive? sp-reg?))
 
 (provide first-save-loc
          epilogue-load-locs
@@ -100,3 +99,33 @@
 (define (sp-step st off)
   (define x (sp-delta st))
   (and off x (+ off x)))
+
+;; (sp-delta st) -> sp 的变化 (分配为负) | #f (写 sp 但认不出); 不写 sp 的为 0
+(define (sp-delta st)
+  ;; #n 或 #n, lsl #12
+  (define (imm-amount ops)
+    (match ops
+      [(list (? ast-imm? n)) (ast-imm-value n)]
+      [(list (? ast-imm? n) (ast-shift 'lsl #f _) (? ast-imm? s))
+       #:when (eqv? (ast-imm-value s) 12)
+       (* (ast-imm-value n) 4096)]
+      [(list (? ast-imm? n) (ast-shift 'lsl s _))
+       #:when (eqv? s 12)
+       (* (ast-imm-value n) 4096)]
+      [_ #f]))
+  (cond
+    [(not (ast-ins? st)) 0]
+    [else
+     (define ops (ast-ins-operands st))
+     (define mem (for/first ([op (in-list ops)]
+                             #:when (and (ast-mem? op) (sp-reg? (ast-mem-base op))
+                                         (memq (ast-mem-index-mode op) '(pre post))))
+                   op))
+     (match (cons (ast-ins-mnemonic st) ops)
+       [(list 'sub (? sp-reg?) (? sp-reg?) rest ...) (let ([n (imm-amount rest)]) (and n (- n)))]
+       [(list 'add (? sp-reg?) (? sp-reg?) rest ...) (imm-amount rest)]
+       [(list _ (? sp-reg?) _ ...) #f]
+       [_ (cond
+            [(not mem) 0]
+            [(ast-imm? (ast-mem-offset mem)) (ast-imm-value (ast-mem-offset mem))]
+            [else #f])])]))

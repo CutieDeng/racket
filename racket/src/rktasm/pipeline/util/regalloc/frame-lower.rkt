@@ -27,7 +27,7 @@
          "../../../semantic/util/control-flow.rkt"
          "save-load.rkt"
          (only-in "save-points.rkt" frame-setup-info-sp-offset)
-         (only-in "frame-lift.rkt" frame-live-points))
+         (only-in "frame-lift.rkt" frame-live-points sv? sv-bytes sv-pl))
 
 (provide lower-frame-locals
          function-local-refs?)
@@ -86,11 +86,6 @@
      (define f (and setup (frame-setup-info-sp-offset setup)))
      (unless f
        (fail first-st "建帧点不在首个 .save 之后的同一块里, 或其间对 sp 的调整算不出; 写成 .save 之后紧跟 .frame"))
-     ;; 溢出区放在帧记录之上时 (spill-layout.rkt), 溢出重写已按旧规则挪过 [x29, #正偏移], 与这里的
-     ;; 换算冲突; 这种布局在阶段 B 取消
-     (let ([layout (fn-get-info fn 'fp-spill-layout #f)])
-       (when (and (pair? layout) (eq? (car layout) 'above))
-         (fail first-st "这个函数要溢出, 溢出区只能放在帧记录之上, 与局部槽的换算不兼容 (阶段 B 之前不支持); 让 .frame 紧跟 .save")))
      (define cs (- total (align-up local-bytes 16)))
      ;; 引用处的帧指针 (栈帧分析记下的) 要是这里用的建帧点建的: 函数里再建一次帧时两者不同
      (define (delta st r)
@@ -247,27 +242,36 @@
      (define (fail st fmt . args)
        (error 'frame-lower "~a: 函数 ~a (溢出区 ~a 字节, 在入口预留): ~a" (where st) name S (apply format fmt args)))
      (define total (save-load-context-total-stack-size context))
+     ;; 深度的数值部分: 整数, 或带向量长度部分的 (sv 字节 pl)
+     (define (depth-bytes n) (if (sv? n) (sv-bytes n) n))
+     (define (depth-pl n) (if (sv? n) (sv-pl n) 0))
      ;; x29 到 E' 之间随向量长度变的部分 (VL 个数): 保存区里 z、谓词的那一段 (建帧点在 .save 的区域
      ;; 之下时)。有它或有可伸缩溢出区时, 定长槽、可伸缩槽的地址都是「字节数 + n·VL」, 一条访存写不出:
      ;; 溢出重写已把地址算进临时寄存器 (add xT, x29, #…; rewriter.rkt 'entry-vl), 这里补 addvl
+     ;; 以 PL (VL/8) 计: 保存区里的 VL 个数 × 8, 加上建帧深度自己的向量长度部分 (用户在建帧之前
+     ;; addvl/addpl sp 分出的)
      (define fp-depth (fn-get-info fn 'frame-fp-depth #f))
-     (define Dvl (if (and (pair? fp-depth) (car fp-depth)) (save-load-context-sve-stack-slots context) 0))
-     (define scalable? (positive? (+ Dvl K)))
+     (define Dpl (+ (if (and (pair? fp-depth) (car fp-depth)) (* 8 (save-load-context-sve-stack-slots context)) 0)
+                    (if (pair? fp-depth) (depth-pl (cdr fp-depth)) 0)))
+     (define scalable? (positive? (+ Dpl (* 8 K))))
      (define no-vl "这个函数的帧里有随向量长度变的保存区或溢出区, 访问入口 sp 或之上 (调用方的区域) 的偏移不是立即数: 不支持")
-     ;; addvl xT, xT, #n (每条的立即数在 [-32, 31])
-     (define (addvl-instructions reg n loc)
-       (let loop ([n n] [acc '()])
-         (if (zero? n)
-             (reverse acc)
-             (let ([c (min 31 n)])
-               (loop (- n c) (cons (ast-ins 'addvl #f (list reg reg (ast-imm c no-srcloc)) loc) acc))))))
+     ;; xT 加 pl 个 PL: addvl xT, xT, #n (整 VL 的部分), 余下的 addpl; 每条的立即数在 [-32, 31]
+     (define (addvl-instructions reg pl loc)
+       (define (chunks m n)
+         (let loop ([n n] [acc '()])
+           (if (zero? n)
+               (reverse acc)
+               (let ([c (min 31 n)])
+                 (loop (- n c) (cons (ast-ins m #f (list reg reg (ast-imm c no-srcloc)) loc) acc))))))
+       (append (chunks 'addvl (quotient pl 8)) (chunks 'addpl (remainder pl 8))))
      (define (anchored? r anchor)
        (and (ast-reg? r)
             (let ([l (ast-reg-loc r)]) (and (frame-note? l) (eq? (frame-note-anchor l) anchor)))))
-     ;; 深度 (saved? . n) -> 该点的 sp 或 x29 在 E' 之下多少字节; 算不出 (带向量长度部分) 为 #f
+     ;; 深度 (saved? . n) -> 该点的 sp 或 x29 在 E' 之下多少字节。n 带向量长度部分 (sv 字节 pl) 时
+     ;; 只算字节部分: 是真实距离的下界 (判「够不着入口 sp」时偏保守)
      (define (below-entry depth)
-       (and (pair? depth) (exact-integer? (cdr depth))
-            (+ (if (car depth) total 0) (cdr depth))))
+       (and (pair? depth)
+            (+ (if (car depth) total 0) (depth-bytes (cdr depth)))))
      (define D (below-entry (fn-get-info fn 'frame-fp-depth #f)))
      (unless D
        (error 'frame-lower "函数 ~a: 没有建帧深度 (内部错误: 入口预留的溢出区要栈帧分析的结果)" name))
@@ -279,6 +283,11 @@
        (and (frame-note? l) (memq (frame-note-anchor l) '(sp fp))
             (not (equal? (frame-note-depth l) '(#f . 0)))
             (below-entry (frame-note-depth l))))
+     ;; 这条引用到入口 sp 之间有没有随向量长度变的部分 (函数级的, 或它自己的深度带的)
+     (define (ref-scalable? r)
+       (define l (and (ast-reg? r) (ast-reg-loc r)))
+       (or scalable?
+           (and (frame-note? l) (pair? (frame-note-depth l)) (sv? (cdr (frame-note-depth l))))))
      ;; 带注记、深度为 (#f . 0) 的 sp (压栈之前、弹栈之后: 此刻 sp 就是调用方的 sp, 溢出区没有预留)
      (define (entry-depth-sp? r)
        (define l (and (ast-reg? r) (ast-reg-loc r)))
@@ -358,7 +367,7 @@
           (unless (<= 0 v 4095) (fail st "溢出槽的地址偏移 ~a 超出 add 的范围; 帧太大" v))
           (define a (car ops))
           (cons (rebuild (list a (struct-copy ast-reg (cadr ops) [loc no-srcloc]) (ast-imm v (ast-imm-loc (caddr ops)))))
-                (addvl-instructions a (+ Dvl (if fixed? K 0)) (ast-ins-loc st)))]
+                (addvl-instructions a (+ Dpl (if fixed? (* 8 K) 0)) (ast-ins-loc st)))]
          ;; ---- 按 sp、x29 访存 (栈帧分析加了静态深度的注记) ----
          [(and mem (frame-distance base))
           (define dist (frame-distance base))
@@ -390,7 +399,7 @@
             [(not known)
              (fail st "认不出的访存形式碰到入口 sp 或之上 (调用方的区域); 认 ldr/str 一类与 ldp/stp")]
             [(< k dist) (fail st "访问跨过入口 sp (一部分在自己的帧里, 一部分在调用方的区域)")]
-            [scalable? (fail st no-vl)]
+            [(ref-scalable? base) (fail st no-vl)]
             [else                                            ; 调用方的区域: 加 S
              (define v (+ k S))
              (define why (mem-offset-problem m data v))
@@ -413,7 +422,7 @@
              (define dist (frame-distance src))
              (cond
                [(< k dist) st]
-               [scalable? (fail st no-vl)]
+               [(ref-scalable? src) (fail st no-vl)]
                [(= k dist) (fail st ambiguous)]
                [(and (eq? m 'add) (= (length rest) 1) (<= 0 (+ n S) 4095))
                 (rebuild (list d src (ast-imm (+ n S) (ast-imm-loc (car rest)))))]
