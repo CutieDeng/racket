@@ -275,7 +275,16 @@
 
        (define final-fn
          (if has-save-load?
-             (expand-save-load lowered-fn sl-context)
+             ;; 降低可以把一条指令变成几条 (函数里有 z、谓词时溢出槽的地址多出 addvl), 语句的下标随之
+             ;; 变了; 展开按下标查每个 .save/.restore 的寄存器表, 所以对降低后的函数重新分析一次
+             ;; (大小不变, 只是位置)
+             (expand-save-load lowered-fn
+                               (if (eq? lowered-fn rewritten-fn)
+                                   sl-context
+                                   (analyze-save-load lowered-fn alloc-result
+                                                      #:abi effective-abi
+                                                      #:contract-abi abi
+                                                      #:call-contracts contracts)))
              lowered-fn))
 
        (when (and debug? has-save-load?)

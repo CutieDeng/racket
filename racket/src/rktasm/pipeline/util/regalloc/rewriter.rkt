@@ -243,12 +243,15 @@
           [(not (and (fn-entry-frame-pointer? fn)
                      (or (positive? (pvector-length spilled)) (> sve-k 0))))
            '(below . #f)]
-          [(and (zero? sve-k) (entry-layout-ok? fn)) '(entry . #f)]
+          ;; (entry . vl?): vl? 为函数里有 z、谓词寄存器 (x29 到帧顶之间可能夹着随向量长度变的
+          ;; 保存区、溢出区, 槽的地址先算进临时寄存器)
+          [(entry-layout-ok? fn) (cons 'entry (function-has-scalable? fn))]
           [else (let-values ([(kind d) (spill-layout fn (> sve-k 0))]) (cons kind d))])))
   (define entry? (eq? (car layout) 'entry))
-  (when (and entry? (> sve-k 0))
-    (error 'rewrite-function "函数 ~a: 后续轮溢出出现 SVE z/谓词值, 与入口预留的溢出区并存不支持"
-           (asm-function-name fn)))
+  (define entry-vl? (and entry? (cdr layout) #t))
+  ;; 可伸缩溢出区只在一轮里排 (它排在定长溢出区之下, 紧贴帧顶 E'; 再来一轮就夹进定长区之间)
+  (when (and entry? (> sve-k 0) (or (fn-get-info fn 'fp-spill-sve-units #f) (fn-get-info fn 'fp-spill-reserved #f)))
+    (error 'rewrite-function "函数 ~a: 后续轮溢出出现 SVE z/谓词值 (不支持)" (asm-function-name fn)))
   (define above-d (and (eq? (car layout) 'above) (cdr layout)))
   (define user-fixed (user-fp-local-depth fn))
   (define user-vl (user-fp-scalable-depth fn))
@@ -267,7 +270,7 @@
            "函数 ~a: 用户按 [x29, #-k, mul vl] 用了 x29 之下 ~a 个 VL 的局部量, 与~a并存时溢出槽排不开"
            (asm-function-name fn) user-vl
            (if (pvector-empty? spill-slots) "用户 x29 之下的定长局部量" "定长溢出槽")))
-  (define sve-units* (if (> sve-k 0) (+ sve-k user-vl) 0))
+  (define sve-units* (cond [(zero? sve-k) 0] [entry? sve-k] [else (+ sve-k user-vl)]))
 
   ;; 溢出临时寄存器须避开指令前后活着的物理寄存器 (x16/x17 可能是用户直接写的
   ;; 寄存器, 如域乘 ABI 的输出; 评审 1 R5-4)。有溢出或重物化时才算活跃
@@ -355,7 +358,8 @@
       (error 'rewrite-function "函数 ~a: 第二轮溢出出现 SVE z/谓词值 (不支持)"
              (asm-function-name fn))))
   (define frame-reserve? (or (> spill-stack-size 0) (> sve-k 0)))
-  (define ctx (spill-ctx fpr-temp-pool pred-temp-pool spill-stack-size sve-np user-vl (if entry? 'entry above-d)))
+  (define ctx (spill-ctx fpr-temp-pool pred-temp-pool spill-stack-size sve-np (if entry? 0 user-vl)
+                         (cond [entry-vl? 'entry-vl] [entry? 'entry] [else above-d])))
   ;; 'above 的预留点 (spill-layout.rkt): 帧记录压栈之前时插在前几轮的预留之前 (本轮的区在
   ;; 它们之上, 前几轮的槽偏移不变), 还回在帧记录弹出之后; .save 之后时插在 .save 的下一条
   ;; 之前 (同样在前几轮之前), 还回在结尾 load! 之前
@@ -458,32 +462,33 @@
   (let* ([r (if reserving?
                 (fn-set-info rewritten 'fp-spill-reserved (+ (or reserved 0) spill-stack-size))
                 rewritten)]
-         [r (if (eq? spill-strategy 'fp-stack) (fn-set-info r 'fp-spill-layout layout) r)])
+         [r (if (eq? spill-strategy 'fp-stack) (fn-set-info r 'fp-spill-layout layout) r)]
+         [r (if (and entry? (> sve-k 0)) (fn-set-info r 'fp-spill-sve-units sve-k) r)])
     (if (and reserving? reserve-index)
         (fn-set-info r 'fp-spill-reserve-count
                      (+ prev-reserve-count (length (sp-adjust-instructions 'sub spill-stack-size no-srcloc))))
         r)))
 
 ;; 溢出区能不能随 sp 离开入口深度时预留 (docs/frame-ir-design.md 4.2; frame-lower.rkt 把槽偏移
-;; 换成 x29 的偏移):
-;;   - 经过栈帧分析 (frame-lift.rkt), 全函数的建帧点都在同一个深度, 深度没有随向量长度变的部分,
-;;     且建帧点在入口 sp 之下 (建帧时 sp 还在入口深度的函数没有地方预留);
-;;   - 函数里没有 z、谓词寄存器 (可伸缩的保存区、溢出区夹在 x29 与入口 sp 之间时偏移不是立即数;
-;;     尚未实现, 这些函数走原来的布局)
+;; 换成 x29 的偏移): 经过栈帧分析 (frame-lift.rkt), 全函数的建帧点都在同一个深度, 深度没有随向量
+;; 长度变的部分, 且建帧点在入口 sp 之下 (建帧时 sp 还在入口深度的函数没有地方预留)
 (define (entry-layout-ok? fn)
   (define depth (fn-get-info fn 'frame-fp-depth #f))
   (and (pair? depth) (exact-integer? (cdr depth))
-       (or (car depth) (positive? (cdr depth)))
-       (not (for/or ([st (in-list (fn-instruction-list fn))])
-              (define (scalable? x)
-                (cond [(ast-reg? x) (and (memq (ast-reg-kind x) '(z p pn)) #t)]
-                      [(ast-mem? x) (or (scalable? (ast-mem-base x)) (scalable? (ast-mem-offset x)))]
-                      [(ast-reglist? x) (ormap scalable? (ast-reglist-regs x))]
-                      [(pair? x) (or (scalable? (car x)) (scalable? (cdr x)))]
-                      [else #f]))
-              (cond [(ast-ins? st) (ormap scalable? (ast-ins-operands st))]
-                    [(ast-directive? st) (scalable? (ast-directive-args st))]
-                    [else #f])))))
+       (or (car depth) (positive? (cdr depth)))))
+
+;; 函数里有没有 z、谓词寄存器 (指令的操作数与指示的参数里)
+(define (function-has-scalable? fn)
+  (for/or ([st (in-list (fn-instruction-list fn))])
+    (define (scalable? x)
+      (cond [(ast-reg? x) (and (memq (ast-reg-kind x) '(z p pn)) #t)]
+            [(ast-mem? x) (or (scalable? (ast-mem-base x)) (scalable? (ast-mem-offset x)))]
+            [(ast-reglist? x) (ormap scalable? (ast-reglist-regs x))]
+            [(pair? x) (or (scalable? (car x)) (scalable? (cdr x)))]
+            [else #f]))
+    (cond [(ast-ins? st) (ormap scalable? (ast-ins-operands st))]
+          [(ast-directive? st) (scalable? (ast-directive-args st))]
+          [else #f])))
 
 ;; 函数全部语句 (按块序)
 (define (fn-instruction-list fn)
@@ -1014,13 +1019,19 @@
   (define sve-base (spill-ctx-sve-base ctx))
   ;; 定长槽按 x29 寻址的方式 (spill-slot-offset*): 在帧记录之上时为起点 D, 否则 #t
   (define fp-mode (or (spill-ctx-fp-above ctx) #t))
+  ;; 帧顶布局且函数里有 z、谓词 ('entry-vl): 槽的地址一律先算进一个 GPR (frame-lower.rkt 定值)
+  (define vl? (eq? fp-mode 'entry-vl))
   (define (sve-instructions op slot temp addr)
-    (if (zero? sve-base)
-        (list (sve-access-instruction op slot temp (spill-ctx-sve-np ctx) 29 source-loc
-                                      #:skip (spill-ctx-sve-skip ctx)))
-        (append (make-addr-materialize addr 29 (- sve-base) source-loc)
-                (list (sve-access-instruction op slot temp (spill-ctx-sve-np ctx) addr source-loc
-                                              #:skip (spill-ctx-sve-skip ctx))))))
+    (cond
+      [vl? (list (entry-address-instruction addr 'spill-vl 0 source-loc)
+                 (entry-sve-access-instruction op slot temp (spill-ctx-sve-np ctx) addr source-loc))]
+      [(zero? sve-base)
+       (list (sve-access-instruction op slot temp (spill-ctx-sve-np ctx) 29 source-loc
+                                     #:skip (spill-ctx-sve-skip ctx)))]
+      [else
+       (append (make-addr-materialize addr 29 (- sve-base) source-loc)
+               (list (sve-access-instruction op slot temp (spill-ctx-sve-np ctx) addr source-loc
+                                             #:skip (spill-ctx-sve-skip ctx))))]))
 
   (define result-with-loads
     (for/fold ([r result-with-remat])
@@ -1030,7 +1041,7 @@
       (define load-ins-list
         (cond
           [(sve-slot? slot)
-           (if (zero? sve-base)
+           (if (and (zero? sve-base) (not vl?))
                (sve-instructions 'ldr slot temp #f)
                (with-load-addr-gpr "可伸缩溢出区基址"
                  (lambda (a) (sve-instructions 'ldr slot temp a))))]
@@ -1042,7 +1053,7 @@
              [(fp-stack)
               ;; FPR 槽偏移越界 (评审 1 R5-9): 地址物化进一个空闲 GPR, 没有就借一个
               (define off (spill-slot-offset* slot fp-mode sp-adjustment))
-              (if (or (eq? (reg-id-class reg) 'gpr) (spill-off-in-range? off))
+              (if (or (eq? (reg-id-class reg) 'gpr) (and (not vl?) (spill-off-in-range? off)))
                   (make-load-instruction temp slot reg fp-mode sp-adjustment source-loc)
                   (with-load-addr-gpr (format "FPR 溢出槽偏移 ~a 越界" off)
                     (lambda (a)
@@ -1090,9 +1101,9 @@
       (define use-fp? (and (eq? spill-strategy 'fp-stack) fp-mode))
       (define out-of-range?
         (if (sve-slot? slot)
-            (positive? sve-base)
+            (or vl? (positive? sve-base))
             (and (not (eq? spill-strategy 'neon-regs))
-                 (not (spill-off-in-range? (spill-slot-offset* slot use-fp? sp-adjustment))))))
+                 (or vl? (not (spill-off-in-range? (spill-slot-offset* slot use-fp? sp-adjustment)))))))
       (define free-addr
         (and out-of-range?
              (for/first ([t (in-list all-gpr-temps)]
@@ -1181,7 +1192,7 @@
 (define (spill-slot-offset* slot use-fp? sp-adjustment)
   (cond
     ;; 入口预留: 槽在溢出区里的偏移; 加上 x29 到溢出区底的距离在 frame-lower.rkt
-    [(eq? use-fp? 'entry) (spill-slot-offset slot)]
+    [(memq use-fp? '(entry entry-vl)) (spill-slot-offset slot)]
     [(exact-integer? use-fp?) (+ use-fp? (spill-slot-offset slot))]
     [use-fp? (- (+ (spill-slot-offset slot) (spill-slot-size slot)))]
     [else (spill-slot-offset slot)]))
@@ -1197,6 +1208,32 @@
 
 ;; 溢出槽访存的基址寄存器。入口预留的槽 (use-fp? 为 'entry): x29 带 'spill 注记, 立即数是槽在
 ;; 溢出区里的偏移, frame-lower.rkt 换成 x29 的偏移
+;; 'entry-vl: 把槽的地址算进 addr-tmp。anchor 'spill-fixed (off 为槽在定长溢出区里的偏移) 或
+;; 'spill-vl (可伸缩溢出区的底); 立即数与随向量长度变的部分 (addvl) 由 frame-lower.rkt 补
+(define (entry-address-instruction addr-tmp anchor off loc)
+  (ast-ins 'add #f
+           (list (ast-reg 'x addr-tmp #f #f #f #f no-srcloc)
+                 (ast-reg 'x 29 #f #f #f #f (frame-note #f #f #f #f #f anchor #f))
+                 (ast-imm off no-srcloc))
+           loc))
+
+;; 帧顶布局的可伸缩槽: 从可伸缩溢出区的底往上排, 谓词 (以 PL 计) 在前, z 在其上
+;;   p 槽 k: [Xa, #k, mul vl]        z 槽 j: [Xa, #(⌈np/8⌉ + j), mul vl]
+(define (entry-sve-access-instruction op slot temp np base loc)
+  (define imm
+    (case (sve-slot-kind slot)
+      [(z) (+ (quotient (+ np 7) 8) (sve-slot-index slot))]
+      [(p) (sve-slot-index slot)]
+      [else (error 'entry-sve-access-instruction "可伸缩槽的种类 ~a 不是 z 或 p" (sve-slot-kind slot))]))
+  (unless (<= imm 255)
+    (error 'sve-spill "可伸缩溢出槽过多: ~a 槽偏移 ~a 超出 [-256, 255]" (sve-slot-kind slot) imm))
+  (ast-ins op #f
+           (list (ast-reg (sve-slot-kind slot) temp #f #f #f #f no-srcloc)
+                 (ast-mem (ast-reg 'x base #f #f #f #f no-srcloc)
+                          (ast-imm imm no-srcloc) 'offset
+                          (ast-shift '|mul vl| #f no-srcloc) #f no-srcloc))
+           loc))
+
 (define (spill-base-operand use-fp?)
   (cond [(eq? use-fp? 'entry) (ast-reg 'x 29 #f #f #f #f (frame-note #f #f #f #f #f 'spill #f))]
         [use-fp? (ast-reg 'x 29 #f #f #f #f no-srcloc)]
@@ -1228,6 +1265,15 @@
   (define offset (spill-slot-offset* slot use-fp? sp-adjustment))
   (define val (ast-reg reg-kind temp-reg-num #f #f #f #f no-srcloc))
   (cond
+    [(eq? use-fp? 'entry-vl)
+     ;; GPR 值: 地址先算进 temp 本身; FPR 值: 调用方给的 addr-tmp
+     (define a (if (eq? (reg-id-class orig-reg) 'gpr) temp-reg-num addr-tmp))
+     (unless a (error 'make-load-instruction "帧顶布局装载 FPR 溢出槽要一个地址寄存器"))
+     (list (entry-address-instruction a 'spill-fixed offset loc)
+           (ast-ins 'ldr #f
+                    (list val (ast-mem (ast-reg 'x a #f #f #f #f no-srcloc)
+                                       (ast-imm 0 no-srcloc) 'offset #f #f no-srcloc))
+                    loc))]
     [(spill-off-in-range? offset)
      (list (ast-ins 'ldr #f
              (list val (ast-mem (spill-base-operand use-fp?)
@@ -1251,6 +1297,13 @@
   (define offset (spill-slot-offset* slot use-fp? sp-adjustment))
   (define val (ast-reg reg-kind temp-reg-num #f #f #f #f no-srcloc))
   (cond
+    [(eq? use-fp? 'entry-vl)
+     (unless addr-tmp-arg (error 'make-store-instruction "帧顶布局存回溢出槽要一个地址寄存器"))
+     (list (entry-address-instruction addr-tmp-arg 'spill-fixed offset loc)
+           (ast-ins 'str #f
+                    (list val (ast-mem (ast-reg 'x addr-tmp-arg #f #f #f #f no-srcloc)
+                                       (ast-imm 0 no-srcloc) 'offset #f #f no-srcloc))
+                    loc))]
     [(spill-off-in-range? offset)
      (list (ast-ins 'str #f
              (list val (ast-mem (spill-base-operand use-fp?)

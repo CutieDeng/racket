@@ -52,9 +52,10 @@
   (append (for/list ([i n]) (load i))
           (for/list ([i n]) (use i))))
 
-;; 溢出槽的存取 (按 x29 寻址) 用该类自己的指令: 出现的、不能出现的
+;; 溢出槽的存取用该类自己的指令: 出现的、不能出现的。定长槽按 x29 寻址; 函数里有 z、谓词时
+;; 槽的地址先算进一个 GPR (帧顶布局, docs/frame-ir-design.md 4.2), 可伸缩槽按 [xT, #n, mul vl]
 (define (spill-insns asm)
-  (for/list ([m (in-list (regexp-match* #px"(?mi:^\\s+(str|ldr) (\\w+), \\[x29, #-?\\d+(?:, mul vl)?\\])" asm
+  (for/list ([m (in-list (regexp-match* #px"(?mi:^\\s+(str|ldr) (\\w+), \\[(?:x29, #-?\\d+|x\\d+, #-?\\d+, mul vl)\\])" asm
                                         #:match-select values))])
     (list (cadr m) (string-ref (caddr m) 0) (car m))))
 

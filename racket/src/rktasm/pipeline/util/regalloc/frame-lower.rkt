@@ -238,15 +238,32 @@
 (define (lower-frame-spills fn context)
   (define layout (fn-get-info fn 'fp-spill-layout #f))
   (define S (fn-get-info fn 'fp-spill-reserved 0))
+  ;; 可伸缩溢出区 (z、谓词的槽) 的 VL 个数; 它在定长溢出区之下, 紧贴 E'
+  (define K (fn-get-info fn 'fp-spill-sve-units 0))
   (cond
-    [(not (and (pair? layout) (eq? (car layout) 'entry) (positive? S))) fn]
+    [(not (and (pair? layout) (eq? (car layout) 'entry) (or (positive? S) (positive? K)))) fn]
     [else
      (define name (asm-function-name fn))
      (define (fail st fmt . args)
        (error 'frame-lower "~a: 函数 ~a (溢出区 ~a 字节, 在入口预留): ~a" (where st) name S (apply format fmt args)))
      (define total (save-load-context-total-stack-size context))
-     (when (positive? (save-load-context-sve-stack-slots context))
-       (error 'frame-lower "函数 ~a: 保存区里有随向量长度变的部分, 与入口预留的溢出区并存不支持" name))
+     ;; x29 到 E' 之间随向量长度变的部分 (VL 个数): 保存区里 z、谓词的那一段 (建帧点在 .save 的区域
+     ;; 之下时)。有它或有可伸缩溢出区时, 定长槽、可伸缩槽的地址都是「字节数 + n·VL」, 一条访存写不出:
+     ;; 溢出重写已把地址算进临时寄存器 (add xT, x29, #…; rewriter.rkt 'entry-vl), 这里补 addvl
+     (define fp-depth (fn-get-info fn 'frame-fp-depth #f))
+     (define Dvl (if (and (pair? fp-depth) (car fp-depth)) (save-load-context-sve-stack-slots context) 0))
+     (define scalable? (positive? (+ Dvl K)))
+     (define no-vl "这个函数的帧里有随向量长度变的保存区或溢出区, 访问入口 sp 或之上 (调用方的区域) 的偏移不是立即数: 不支持")
+     ;; addvl xT, xT, #n (每条的立即数在 [-32, 31])
+     (define (addvl-instructions reg n loc)
+       (let loop ([n n] [acc '()])
+         (if (zero? n)
+             (reverse acc)
+             (let ([c (min 31 n)])
+               (loop (- n c) (cons (ast-ins 'addvl #f (list reg reg (ast-imm c no-srcloc)) loc) acc))))))
+     (define (anchored? r anchor)
+       (and (ast-reg? r)
+            (let ([l (ast-reg-loc r)]) (and (frame-note? l) (eq? (frame-note-anchor l) anchor)))))
      ;; 深度 (saved? . n) -> 该点的 sp 或 x29 在 E' 之下多少字节; 算不出 (带向量长度部分) 为 #f
      (define (below-entry depth)
        (and (pair? depth) (exact-integer? (cdr depth))
@@ -283,6 +300,7 @@
             [(memq (ast-mem-index-mode mem) '(pre post)) st]          ; 压栈弹栈: 相对量
             [(not imm?) (fail st "sp 在入口深度时按 sp 访存而偏移不是立即数")]
             [(>= k 0) st]                                               ; 调用方的区域
+            [(positive? K) (fail st "sp 在入口深度时访问 sp 之下, 而帧顶有随向量长度变的溢出区: 不支持")]
             [(not known) (fail st "sp 在入口深度时访问 sp 之下, 而访存形式认不出")]
             [(> (+ k known) 0) (fail st "访问跨过入口 sp")]
             [else
@@ -299,6 +317,7 @@
           (define n (imm-amount (cddr ops)))
           (cond [(not n) (fail st "认不出的 sp 用法")]
                 [(zero? n) st]
+                [(positive? K) (fail st "sp 在入口深度时取 sp 之下的地址, 而帧顶有随向量长度变的溢出区: 不支持")]
                 [(and (eq? m 'sub) (= (length (cddr ops)) 1) (<= (+ n S) 4095))
                  (ast-ins m (ast-ins-suffix st)
                           (list (car ops) (cadr ops) (ast-imm (+ n S) (ast-imm-loc (caddr ops))))
@@ -322,12 +341,24 @@
          ;; ---- 溢出槽 ----
          [(and mem (spill-ref? base))
           (define k (if (ast-mem-offset mem) (ast-imm-value (ast-mem-offset mem)) 0))
+          (when scalable?
+            (fail st "保存区或溢出区里有随向量长度变的部分, 而这个函数的溢出槽按一条访存生成 (内部错误)"))
           (define v (+ D k))
           (define why (mem-offset-problem m data v))
           (when why (fail st "溢出槽的偏移 ~a 编码不了 (~a); 帧太大" v why))
           (rebuild (append data
                            (list (with-offset (struct-copy ast-mem mem [base (struct-copy ast-reg base [loc no-srcloc])])
                                               v))))]
+         ;; ---- 溢出槽的地址 (函数里有 z、谓词时): add xT, x29, #槽偏移 ----
+         [(and (eq? m 'add) (= (length ops) 3) (ast-imm? (caddr ops))
+               (or (anchored? (cadr ops) 'spill-fixed) (anchored? (cadr ops) 'spill-vl)))
+          (define fixed? (anchored? (cadr ops) 'spill-fixed))
+          ;; 定长槽在可伸缩溢出区之上: E' + K·VL + 槽偏移; 可伸缩溢出区的底就是 E'
+          (define v (+ D (if fixed? (ast-imm-value (caddr ops)) 0)))
+          (unless (<= 0 v 4095) (fail st "溢出槽的地址偏移 ~a 超出 add 的范围; 帧太大" v))
+          (define a (car ops))
+          (cons (rebuild (list a (struct-copy ast-reg (cadr ops) [loc no-srcloc]) (ast-imm v (ast-imm-loc (caddr ops)))))
+                (addvl-instructions a (+ Dvl (if fixed? K 0)) (ast-ins-loc st)))]
          ;; ---- 按 sp、x29 访存 (栈帧分析加了静态深度的注记) ----
          [(and mem (frame-distance base))
           (define dist (frame-distance base))
@@ -339,6 +370,15 @@
           (define width (or known unknown-access-bytes))
           (cond
             [(pair? noted-plain) (fail st "认不出的形式 (数据操作数里有 sp 或 x29)")]
+            ;; [base, #n, mul vl] (z、谓词按向量长度缩放): n < 0 在 base 之下, 是自己的帧; n ≥ 0 时按最大的
+            ;; 向量长度 (z 一个 256 字节) 算也够不着入口 sp 的才放过
+            [(and (ast-mem-shift mem) (eq? (ast-shift-kind (ast-mem-shift mem)) '|mul vl|)
+                  (not (ast-mem-extend mem)) (not (memq mode '(pre post)))
+                  (or (not (ast-mem-offset mem)) (ast-imm? (ast-mem-offset mem))))
+             (define n (if (ast-mem-offset mem) (ast-imm-value (ast-mem-offset mem)) 0))
+             (if (or (negative? n) (<= (* (add1 n) 256) dist))
+                 st
+                 (fail st "按向量长度缩放的访存可能碰到入口 sp 或之上 (调用方的区域): 不支持"))]
             [(not imm?) (fail st "按 sp 或 x29 访存而偏移不是立即数: 分不出访问的是自己的帧还是调用方的区域")]
             ;; 带写回: 前变址访问 base + k, 后变址访问 base; 都只能在自己的帧里
             [(memq mode '(pre post))
@@ -350,6 +390,7 @@
             [(not known)
              (fail st "认不出的访存形式碰到入口 sp 或之上 (调用方的区域); 认 ldr/str 一类与 ldp/stp")]
             [(< k dist) (fail st "访问跨过入口 sp (一部分在自己的帧里, 一部分在调用方的区域)")]
+            [scalable? (fail st no-vl)]
             [else                                            ; 调用方的区域: 加 S
              (define v (+ k S))
              (define why (mem-offset-problem m data v))
@@ -372,6 +413,7 @@
              (define dist (frame-distance src))
              (cond
                [(< k dist) st]
+               [scalable? (fail st no-vl)]
                [(= k dist) (fail st ambiguous)]
                [(and (eq? m 'add) (= (length rest) 1) (<= 0 (+ n S) 4095))
                 (rebuild (list d src (ast-imm (+ n S) (ast-imm-loc (car rest)))))]
@@ -386,14 +428,20 @@
      (define (spill-access? st)
        (and (ast-ins? st)
             (for/or ([op (in-list (ast-ins-operands st))])
-              (and (ast-mem? op) (spill-ref? (ast-mem-base op))))))
+              (or (and (ast-mem? op) (spill-ref? (ast-mem-base op)))
+                  (anchored? op 'spill-fixed) (anchored? op 'spill-vl)))))
      (define new-blocks
        (for/fold ([bm (asm-function-blocks fn)]) ([(k b) (in-intmap (asm-function-blocks fn))])
          (intmap-set bm k
                      (struct-copy basic-block b
                                   [instructions
-                                   (for/pvector ([st (in-pvector (basic-block-instructions b))] [i (in-naturals)])
+                                   (for/fold ([out (pvector-empty)])
+                                             ([st (in-pvector (basic-block-instructions b))] [i (in-naturals)])
                                      (when (and (spill-access? st) (not (hash-ref live (cons k i) #f)))
                                        (fail st "溢出的值在帧之外用到 (这里 x29 不是本帧的帧指针, 或 sp 在入口深度): 把用到它的代码放在建帧之后、拆帧之前"))
-                                     (if (ast-ins? st) (lower st) st))]))))
+                                     ;; 一条可以降低成几条 (地址加上 addvl)
+                                     (define r (if (ast-ins? st) (lower st) st))
+                                     (if (list? r)
+                                         (for/fold ([out out]) ([x (in-list r)]) (pvector-cons-right out x))
+                                         (pvector-cons-right out r)))]))))
      (struct-copy asm-function fn [blocks new-blocks])]))

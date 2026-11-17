@@ -255,8 +255,12 @@
      (check-equal? (length pairs) 31)
      (check-true (andmap (lambda (l) (regexp-match? #px"^add z" l)) pairs) (string-join pairs "\n"))
      ;; 有溢出的目的: 后一条之后存回
-     (check-true (for/or ([l ls] [next (cdr ls)] [n2 (cddr ls)])
-                   (and (regexp-match? #px"^movprfx " l) (regexp-match? #px"^str z" n2))))
+     ;; (存回之前先把槽的地址算进一个 GPR: add xT, x29, #n, 可能再 addvl; 帧顶布局)
+     (check-true (for/or ([l ls] [rest (cddr (append ls '("" "")))] [tail (in-naturals 2)])
+                   (and (regexp-match? #px"^movprfx " l)
+                        (let ([after (dropf (list-tail ls tail)
+                                            (lambda (x) (regexp-match? #px"^(add x[0-9]+, x29, #|addvl x[0-9]+, x[0-9]+, #)" x)))])
+                          (and (pair? after) (regexp-match? #px"^str z" (car after)))))))
      (check-true (clang-accepts? asm)))
 
    (test-case "溢出区超过 31 个 VL: addvl 拆成几条 (立即数 [-32, 31])"
