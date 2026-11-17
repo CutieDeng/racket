@@ -38,6 +38,7 @@
          "../../pipeline/util/regalloc/abi-infer.rkt"
          "../../pipeline/util/regalloc/allocator.rkt"
          "../../pipeline/util/regalloc/spill-config.rkt"
+         (only-in "../../pipeline/util/regalloc/frame-lift.rkt" frame-annotate frame-problem-statement frame-problem-reason)
          "../../codegen/util/emit.rkt"
          "../../codegen/util/debug-reg-map.rkt"
          racket/match
@@ -432,6 +433,8 @@
    crit-by-name     ; hash[函数名 -> 临界度表]
    abi-info-map     ; hash[fn-name -> function-abi-info]
    abi-errors       ; (listof string) - ABI 推断/验证的警告
+   frame-errors     ; (listof string) - 栈帧分析认不出的写法、frame=/spill= 的取值错误
+   frame-rejected   ; (setof symbol) - 有上述错误的函数; 不分配、不输出
    call-contracts)  ; 被调方契约 (pipeline/util/regalloc/call-clobbers.rkt)
   #:transparent)
 
@@ -529,19 +532,62 @@
      ;; 被调方会不会写内存 (重物化的依赖检查用; 评审 2 U-9)
      #:memory-writes (memory-write-summaries functions*)))
 
-  (allocation-plan cfg* output-functions crit-by-name abi-info-map abi-errors contracts))
+  ;; 栈帧注记 (docs/frame-ir-design.md 4.3a、4.11): 内联展开之后、分配之前。函数的 frame= 属性
+  ;; 覆盖 --frame; auto、strict 下认不出的 sp、x29 写法是错误 (不论这个函数溢出与否), raw 不分析。
+  ;; 解析出的方式写回函数信息 ('frame), 分配器据此拒绝 raw 函数溢出到栈
+  ;; 属性的取值: 符号或字符串, 不分大小写
+  (define (attr-value v)
+    (cond [(symbol? v) (string->symbol (string-downcase (symbol->string v)))]
+          [(string? v) (string->symbol (string-downcase v))]
+          [else v]))
+  (define-values (annotated-functions frame-errors frame-rejected)
+    (for/fold ([fns '()] [errs '()] [rejected (set)] #:result (values (reverse fns) (reverse errs) rejected))
+              ([fn (in-list output-functions)])
+      (define name (asm-function-name fn))
+      (define mode (attr-value (fn-get-info fn 'frame (as-options-frame-mode opts))))
+      (define spill (attr-value (fn-get-info fn 'spill 'auto)))
+      (define where
+        (let ([loc (fn-get-info fn 'function-loc #f)])
+          (if (and loc (srcloc-line loc)) (format "~a: " (format-srcloc loc)) "")))
+      (define attr-errs
+        (append
+         (if (memq mode '(auto strict raw))
+             '()
+             (list (format "~a函数 '~a' 的 frame=~s 不认识; 可选: auto, strict, raw" where name mode)))
+         (case spill
+           [(auto none) '()]
+           [(stack neon) (list (format "~a函数 '~a' 的 spill=~a 尚未实现; 现在可选: auto, none" where name spill))]
+           [else (list (format "~a函数 '~a' 的 spill=~s 不认识; 可选: auto, stack, neon, none" where name spill))])))
+      (cond
+        [(pair? attr-errs) (values (cons fn fns) (append (reverse attr-errs) errs) (set-add rejected name))]
+        [(eq? mode 'raw)
+         (values (cons (fn-set-info (fn-set-info fn 'frame 'raw) 'spill spill) fns) errs rejected)]
+        [else
+         (define-values (fn* problems _count) (frame-annotate fn #:mode mode))
+         (values (cons (fn-set-info (fn-set-info fn* 'frame mode) 'spill spill) fns)
+                 (for/fold ([errs errs]) ([p (in-list problems)])
+                   (cons (format-frame-problem name mode (frame-problem-statement p) (frame-problem-reason p))
+                         errs))
+                 (if (pair? problems) (set-add rejected name) rejected))])))
+
+  (allocation-plan cfg* annotated-functions crit-by-name abi-info-map abi-errors frame-errors frame-rejected contracts))
 
 ;; 逐函数分配 -> (listof pipeline-result)
 (define (allocate-functions plan opts)
   (define abi-info-map (allocation-plan-abi-info-map plan))
   (define crit-by-name (allocation-plan-crit-by-name plan))
-  (for/list ([fn (in-list (allocation-plan-functions plan))])
+  ;; 栈帧分析有错的函数不分配 (错误由 regalloc-stage-of 带出)
+  (for/list ([fn (in-list (allocation-plan-functions plan))]
+             #:unless (set-member? (allocation-plan-frame-rejected plan) (asm-function-name fn)))
     (define abi (or (resolve-function-abi fn abi-info-map) arm64-abi))
     (define config
       (make-pipeline-config
        #:call-contracts (allocation-plan-call-contracts plan)
        #:abi abi
-       #:spill (if (as-options-allow-spill? opts) default-spill-config no-spill-config)
+       ;; --no-spill 或函数的 spill=none
+       #:spill (if (and (as-options-allow-spill? opts) (not (eq? (fn-get-info fn 'spill 'auto) 'none)))
+                   default-spill-config
+                   no-spill-config)
        #:max-iters (as-options-max-regalloc-iters opts)
        #:debug-level (as-options-regalloc-debug opts)))
     ;; 运行 pipeline 并传入 abi-info-map 用于假溢出分析；
@@ -560,7 +606,7 @@
 (define (regalloc-stage-of plan results)
   (regalloc-stage-result
    results
-   (for/fold ([errs (pvector-empty)])
+   (for/fold ([errs (for/pvector ([e (in-list (allocation-plan-frame-errors plan))]) e)])
              ([r (in-list results)])
      (for/fold ([e errs])
                ([err (in-list (pipeline-result-errors r))])

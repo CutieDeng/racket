@@ -305,6 +305,13 @@
   ;; 2. 其次使用安全的 NEON 寄存器（不被调用 clobber 的）
   (define spill-strategy
     (cond
+      ;; frame=raw 的函数不分析 sp、x29 的用法, 栈上的溢出区无从布局 (docs/frame-ir-design.md 4.11)
+      ;; (spilled 里不含可伸缩的 z/谓词值, 它们单算 sve-k)。借用临时寄存器时的 str xN, [sp, #-16]! /
+      ;; ldr xN, [sp], #16 不算: 它只要求 sp 是可用的栈指针, 不依赖帧的布局
+      [(and use-fp? (eq? (fn-get-info fn 'frame #f) 'raw)
+            (or (positive? (pvector-length spilled)) (> sve-k 0)))
+       (error 'rewrite-function "函数 ~a 按 frame=raw 处理 (不分析栈帧; 函数的 frame= 属性或 --frame), 不能溢出到栈; 需要溢出 ~a 个值与 ~a 个向量长度单位的可伸缩值。改成 frame=auto 并按标准写法建帧, 或减少同时活跃的值"
+              (asm-function-name fn) (pvector-length spilled) sve-k)]
       ;; 有 FP 建立，优先使用 FP-based 栈 spilling
       [use-fp?
        'fp-stack]

@@ -1106,6 +1106,9 @@
               [(header)
                (hash-set attrs 'header
                          (string->symbol (string-downcase value)))]
+              ;; 栈帧分析方式与溢出去向 (docs/frame-ir-design.md 4.11); 取值在分配之前检查
+              [(frame spill)
+               (hash-set attrs key (string->symbol (string-downcase value)))]
               [else
                (error 'gnu-parser "invalid .function attribute: ~a" part)]))]
       [else

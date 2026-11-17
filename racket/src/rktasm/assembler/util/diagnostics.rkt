@@ -22,6 +22,7 @@
          format-symbol-name-error
          format-linear-fallthrough-warning
          format-sp-write-error
+         format-frame-problem
          format-outside-function-error
          format-errors
          format-ipa-callconv-report-line
@@ -146,6 +147,18 @@
           (ast->string ins)
           fn-name
           reason))
+
+;; 栈帧分析认不出的 sp、x29 写法 (pipeline/util/regalloc/frame-lift.rkt; docs/frame-ir-design.md 4.11)
+;; st: 语句; mode: 'auto | 'strict
+(define (format-frame-problem fn-name mode st reason)
+  (define loc (ast-srcloc st))
+  (format "~a: ~a: 函数 '~a' (frame=~a) 的栈帧分析认不出这条: ~a。~a"
+          (if loc (format-srcloc loc) "<unknown>")
+          (ast->string st)
+          fn-name mode reason
+          (if (eq? mode 'strict)
+              "改用 .save/.restore、.frame、.alloca, 或给函数标 frame=auto / frame=raw (没有属性行的函数用 --frame)"
+              "改用 .save/.restore、.frame、.alloca, 或给函数标 frame=raw (不分析, 这个函数不能溢出到栈; 没有属性行的函数用 --frame raw)")))
 
 ;; 函数定义外的指令
 ;; switched-out: 前面换代码段时结束的函数 (名字 . 段项) | #f (stages.rkt; 评审 3 F-14)

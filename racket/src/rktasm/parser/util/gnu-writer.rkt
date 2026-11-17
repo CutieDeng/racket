@@ -358,7 +358,7 @@
              (format "~a: ~a" m (reg->text r))))
        (loop rest m (cons piece acc))])))
 
-(define supported-function-attrs '(function-params export contexts align abi profile))
+(define supported-function-attrs '(function-params export contexts align abi profile frame spill))
 
 ;; 合成标号写不回: 解析时数字局部标号 (1: / 1b / 1f)、.±N、标号±N 已换成 __asmp_ 开头的
 ;; 标号, 原写法丢了; 写出合成名读回时被拒 (保留名)。原先只在读回检查里报 "保留名" (评审 2 F-12)
@@ -406,7 +406,7 @@
      (define params (hash-ref attrs 'function-params '()))
      ;; abi=、profile= (评审 3 F-18: 原先报 attribute not supported)
      (define attr-text
-       (string-append* (for/list ([k (in-list '(abi profile))] #:when (hash-ref attrs k #f))
+       (string-append* (for/list ([k (in-list '(abi profile frame spill))] #:when (hash-ref attrs k #f))
                          (format " ~a=~a" k (hash-ref attrs k)))))
      (define head (format ".function ~a~a~a" name (if export? " export" "") attr-text))
      ;; 没有签名 (.asmp.function、普通 GNU 函数) 写成 .asmp.function; 写成 .function NAME ()
