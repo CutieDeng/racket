@@ -88,7 +88,7 @@
    ;; .frame 在保存之后建立帧 (add x29, sp, #0), 与 mov fp, sp 一样能放按 x29 寻址的溢出区;
    ;; 原先只认 mov fp, sp, 要溢出 z/谓词时报 "须先建立帧"。lan-150 (SVE, VL 128/256) 上
    ;; 跑过同样的写法, 结果与保存的寄存器都对
-   (test-case ".frame 之后可以溢出 z: 可伸缩保存区在上, 溢出区在 x29 之下"
+   (test-case ".frame 之后可以溢出 z: 溢出区在帧的最上面, 可伸缩保存区在它之下"
      (define asm (assemble-gnu
                   (string-append
                    ".asmp.function f export\n  .save x29, x30, x19, z8, z9, z10, z11, z12, z13, z14, z15, p4\n  .frame\n  ptrue p.all.d\n  mov x.p, x0\n"
@@ -99,13 +99,20 @@
      (check-pred string? asm)
      (define ls (lines asm))
      (define (at prefix) (index-where ls (lambda (l) (string-prefix? l prefix))))
-     ;; 可伸缩保存区 (第一条 addvl) 在 .frame 之前, 溢出区 (addvl #-N) 紧跟 add x29, sp, #0。
+     ;; 溢出区在帧的最上面 (docs/frame-ir-design.md 4.2): 第一条 addvl 是溢出区, 第二条是可伸缩保存区,
+     ;; 都在 .frame 之前; 建帧之后没有再调整 sp。槽的地址先算进一个 GPR (x29 加定长的保存区,
+     ;; 再 addvl 越过可伸缩保存区), 再按 [xT, #j, mul vl] 存取。
      ;; 40 个 z 值用到 z9-z15, 它们的低 64 位是 callee-saved 的 d9-d15, 显式列表要列上 (评审 2
      ;; U-4: 覆盖不了分配结果就报错)
-     (check-true (< (at "addvl sp, sp, #-") (at "add x29, sp, #0")) (string-join ls "\n"))
-     (check-true (string-prefix? (list-ref ls (add1 (at "add x29, sp, #0"))) "addvl sp, sp, #-")
+     (define frame-at (at "add x29, sp, #0"))
+     (check-equal? (length (filter (lambda (l) (string-prefix? l "addvl sp, sp, #-")) (take ls frame-at))) 2
+                   (string-join ls "\n"))
+     (check-false (string-prefix? (list-ref ls (add1 frame-at)) "addvl sp, sp, #-") (string-join ls "\n"))
+     (check-true (for/or ([l ls]) (regexp-match? #px"^add x[0-9]+, x29, #[0-9]+$" l)) (string-join ls "\n"))
+     (check-true (for/or ([l ls]) (regexp-match? #px"^addvl x[0-9]+, x[0-9]+, #[0-9]+$" l)) (string-join ls "\n"))
+     (check-true (for/or ([l ls]) (regexp-match? #px"^str z[0-9]+, \\[x[0-9]+, #[0-9]+, mul vl\\]$" l))
                  (string-join ls "\n"))
-     (check-true (for/or ([l ls]) (regexp-match? #px"^str z[0-9]+, \\[x29, #-[0-9]+, mul vl\\]$" l)))
+     (check-false (for/or ([l ls]) (regexp-match? #px"\\[x29, #-[0-9]+, mul vl\\]" l)) (string-join ls "\n"))
      (check-true (clang-accepts? asm)))
 
    ;; 中间那条原先是 bl ext: 改写 x30 而列表没有存它 (返回地址丢了), 评审 2 R-16 之后按契约报错

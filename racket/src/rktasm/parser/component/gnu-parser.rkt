@@ -157,6 +157,9 @@
      ;; `add x29, sp, #0`), 并可选保留 N 字节 FP-relative 本地槽 (在 callee-saved
      ;; 区之上)。须与 .save 搭配; 由 save-load 管线在前导展开点消费。
      (values (list (parse-frame-directive rest source line)) st)]
+    [(or "local" "asmp.local")
+     ;; .local 名字, 字节数 [, 对齐]  —— 在 .frame 的局部区里声明一个具名槽, 按 [local.名字] 寻址
+     (values (list (parse-local-directive rest source line)) st)]
     [(or "alloca" "asmp.alloca")
      ;; .alloca xN [, k]  —— 变长栈分配, 发射 `sub sp, sp, xN, lsl #k` (k 默认 0)。
      ;; 须先有 .frame (由 fp 在 epilogue 前 `mov sp, x29` 复原 sp)。

@@ -209,6 +209,8 @@
 
 (define (ast-strip-loc x)
   (match x
+    ;; 局部槽引用的槽记在 loc 里 (frame-note 'local): 只剥位置, 留下槽
+    [(? local-ref? r) (make-local-ref (frame-note-depth (ast-reg-loc r)) no-srcloc)]
     [(ast-reg k i g ix e p _) (ast-reg k i g ix e p no-srcloc)]
     [(ast-imm v _) (ast-imm v no-srcloc)]
     [(ast-label n r a _) (ast-label n r a no-srcloc)]
@@ -264,6 +266,9 @@
     (match id
       ['sp (if (eq? kind 'x) "sp" "wsp")]
       ['zr (if (eq? kind 'x) "xzr" "wzr")]
+      ;; 局部槽引用 (解析出来、还没排槽的): local、local.名字
+      [_ #:when (and (local-ref? r) (not (exact-integer? (frame-note-depth (ast-reg-loc r)))))
+         (let ([slot (frame-note-depth (ast-reg-loc r))]) (if slot (format "local.~a" slot) "local"))]
       [(? symbol? name) (string-append prefix "." (symbol->string name))]
       [(? number? n) (string-append prefix (number->string n))]))
   (define with-elem
@@ -358,7 +363,7 @@
              (format "~a: ~a" m (reg->text r))))
        (loop rest m (cons piece acc))])))
 
-(define supported-function-attrs '(function-params export contexts align abi profile))
+(define supported-function-attrs '(function-params export contexts align abi profile frame spill))
 
 ;; 合成标号写不回: 解析时数字局部标号 (1: / 1b / 1f)、.±N、标号±N 已换成 __asmp_ 开头的
 ;; 标号, 原写法丢了; 写出合成名读回时被拒 (保留名)。原先只在读回检查里报 "保留名" (评审 2 F-12)
@@ -406,7 +411,7 @@
      (define params (hash-ref attrs 'function-params '()))
      ;; abi=、profile= (评审 3 F-18: 原先报 attribute not supported)
      (define attr-text
-       (string-append* (for/list ([k (in-list '(abi profile))] #:when (hash-ref attrs k #f))
+       (string-append* (for/list ([k (in-list '(abi profile frame spill))] #:when (hash-ref attrs k #f))
                          (format " ~a=~a" k (hash-ref attrs k)))))
      (define head (format ".function ~a~a~a" name (if export? " export" "") attr-text))
      ;; 没有签名 (.asmp.function、普通 GNU 函数) 写成 .asmp.function; 写成 .function NAME ()
@@ -455,6 +460,10 @@
      (list (format "~a.frame ~a" indent local-bytes))]
     [(ast-directive 'alloca _ (list reg shift) _)
      (list (format "~a.alloca ~a, ~a" indent (reg->text reg) shift))]
+    [(ast-directive 'local name (list bytes align) _)
+     (list (if align
+               (format "~a.local ~a, ~a, ~a" indent name bytes align)
+               (format "~a.local ~a, ~a" indent name bytes)))]
     ;; .align / .p2align (parser folds both to 'align; body alignment before hot loops)
     [(ast-directive 'align _ (list n) _)
      (list (format "~a.align ~a" indent n))]

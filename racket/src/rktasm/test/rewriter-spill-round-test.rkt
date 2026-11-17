@@ -8,6 +8,7 @@
          "../parser/util/ast.rkt"
          "../semantic/util/control-flow.rkt"
          "../pipeline/util/regalloc/rewriter.rkt"
+         (only-in "../pipeline/util/regalloc/frame-lift.rkt" frame-annotate)
          "../pipeline/util/regalloc/allocator.rkt"
          "../pipeline/util/regalloc/types.rkt"
          "../pipeline/component/pipeline.rkt"
@@ -23,6 +24,13 @@
 ;; 溢出用例在 test/rewriter-multiround-test.rkt
 ;; ============================================================
 
+;; 溢出重写要栈帧分析的结果 (建帧深度、sp 离开与回到入口深度的语句; frame-lift.rkt); 汇编器主流程
+;; 与分配管线会做, 这里直接调改写器, 自己做
+(define (analysed fn)
+  (define-values (fn* problems _n) (frame-annotate fn #:mode 'auto))
+  (unless (null? problems) (error 'analysed "栈帧分析认不出: ~a" problems))
+  (fn-set-info (fn-set-info fn* 'frame 'auto) 'frame-analysed #t))
+
 (define (source->first-function source)
   (define results (parse-string source #:validate? #t))
   (when (parse-results-has-errors? results)
@@ -32,17 +40,17 @@
     (for/list ([r (in-list (parse-results-items results))]
                #:when (parse-result-ok? r))
       (parse-result-instruction r)))
-  (cfg-get-function (build-cfg items) 0))
+  (analysed (cfg-get-function (build-cfg items) 0)))
 
 ;; GNU 语法的源码
 (define (gnu-source->first-function source)
   (define results (parse-string source #:syntax 'gnu #:validate? #t))
   (when (parse-results-has-errors? results)
     (error 'gnu-source->first-function "parse errors:\n~a" (format-parse-errors-report results)))
-  (cfg-get-function (build-cfg (for/list ([r (in-list (parse-results-items results))]
-                                          #:when (parse-result-ok? r))
-                                 (parse-result-instruction r)))
-                    0))
+  (analysed (cfg-get-function (build-cfg (for/list ([r (in-list (parse-results-items results))]
+                                                    #:when (parse-result-ok? r))
+                                           (parse-result-instruction r)))
+                              0)))
 
 ;; 建帧前的用户区 [sp, #16] 建帧后按 sp 存取: 溢出区放在帧记录之上 (spill-layout.rkt)
 (define gcc-two-source #<<ASM
@@ -107,23 +115,25 @@ ASM
   (test-suite
    "多轮溢出重写"
 
-   (test-case "第二轮的栈槽排在第一轮之下"
+   ;; 改写器给出的偏移是槽在溢出区里的位置 (x29 带 'spill 注记); 加上 x29 到帧顶的距离在保存区
+   ;; 大小确定之后 (frame-lower.rkt), 这里直接调改写器, 看到的是换算之前的
+   (test-case "第二轮的栈槽排在第一轮之上, 不与第一轮重叠"
      (define fn2 (spill-round (spill-round (source->first-function two-operand-source) 'a) 'b))
      (define stores (fp-offsets fn2 'str))
      (check-equal? (length stores) 2)
      (check-equal? (length (remove-duplicates stores)) 2 (format "store offsets ~a" stores))
-     ;; 两轮各预留 16 字节, 所有槽位都在 [fp-32, fp) 内
+     ;; 两轮各预留 16 字节, 所有槽位都在溢出区的 [0, 32) 内
      (check-equal? (sp-adjust-total fn2 'sub) 32)
      (check-equal? (sp-adjust-total fn2 'add) 32)
      (for ([off (in-list stores)])
-       (check-true (<= -32 off -8) (format "offset ~a" off))))
+       (check-true (<= 0 off 24) (format "offset ~a" off))))
 
-   (test-case "帧记录之上的溢出区: 第二轮预留在第一轮之上, 第一轮的槽不动"
+   (test-case "溢出区在帧记录压栈之前预留: 第二轮预留在第一轮之外, 第一轮的槽不动"
      (define fn1 (spill-round (gnu-source->first-function gcc-two-source) 'a))
      (define fn2 (spill-round fn1 'b))
-     ;; 槽从 x29 + 32 (帧记录压栈的 32 字节之上) 起: 第一轮 a 在 32, 第二轮 b 在 48
-     (check-equal? (remove-duplicates (fp-offsets fn1 'str)) '(32))
-     (check-equal? (sort (remove-duplicates (fp-offsets fn2 'str)) <) '(32 48))
+     ;; 槽在溢出区里的偏移: 第一轮 a 在 0, 第二轮 b 在 16 (换算之后是 x29 + 32 + 偏移)
+     (check-equal? (remove-duplicates (fp-offsets fn1 'str)) '(0))
+     (check-equal? (sort (remove-duplicates (fp-offsets fn2 'str)) <) '(0 16))
      ;; 两轮的 sub sp 都在帧记录压栈之前, 还回都在弹出之后
      (define texts (map ast->string (instructions fn2)))
      (check-equal? (take texts 3) '("(sub sp sp #16)" "(sub sp sp #16)" "(stp x29 x30 (sp #-32 !))") (format "~a" texts))

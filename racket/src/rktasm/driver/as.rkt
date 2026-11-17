@@ -52,6 +52,10 @@
   (define sym (string->symbol str))
   (and (memq sym '(inst text error)) sym))
 
+(define (parse-frame-mode str)
+  (define sym (string->symbol str))
+  (and (memq sym '(auto strict raw)) sym))
+
 (define (parse-format str)
   (define sym (string->symbol str))
   (and (memq sym '(text json dot sexp)) sym))
@@ -282,6 +286,10 @@
      [("--forbid-sp-writes")
       "禁止源码中直接写 sp (作为 CFG 错误)"
       (set-option! sp-write-policy 'error)]
+
+     [("--frame") mode
+      "栈帧分析的默认方式 (函数的 frame= 属性覆盖): auto (标准指示与手写帧记录都认, 默认) | strict (只认标准指示) | raw (不分析, 不许溢出到栈)"
+      (set-parsed-option! frame-mode "--frame" mode parse-frame-mode "可选: auto, strict, raw")]
 
      [("--pedantic")
       "启用严格检查 (警告可疑的代码模式)"

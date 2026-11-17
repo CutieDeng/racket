@@ -14,6 +14,8 @@
          "../util/regalloc/abi.rkt"
          "../util/regalloc/spill-config.rkt"
          "../util/regalloc/save-load.rkt"
+         (only-in "../util/regalloc/frame-lower.rkt" lower-frame-locals lower-frame-spills)
+         (only-in "../util/regalloc/frame-lift.rkt" frame-annotate)
          (only-in "../util/regalloc/call-clobbers.rkt" make-call-contracts)
          (only-in "../util/regalloc/callee-saved.rkt" spill-temp-clobbers)
          "../util/regalloc/contract-check.rkt"
@@ -68,8 +70,26 @@
 ;; ============================================================
 
 ;; section: 节配置 (pipeline-pipeline-config); abi-info-map: 假溢出分析用的 ABI 信息
-(define (run-regalloc-pipeline fn config section
+(define (run-regalloc-pipeline fn0 config section
                                 #:abi-info-map [abi-info-map #f])
+  ;; 栈帧分析 (frame-lift.rkt): 汇编器主流程在内联展开之后做过 (函数信息 'frame 记着方式), 认不出的
+  ;; sp、x29 写法在那里是错误。直接调分配管线的 (benchmark/gen-asm.rkt、单元测试) 没做过, 在这里
+  ;; 补做: 认得出就用它的结果; 认不出不在这里报 (这些调用方原先就不检查), 函数照旧分配, 只是
+  ;; 要溢出到栈时溢出重写会因为没有建帧深度而报错
+  ;; 「做过」记在 'frame-analysed (不看 'frame: 它也是源码里 frame= 属性的值)
+  (define fn
+    (let* ([attr (fn-get-info fn0 'frame #f)]
+           [mode (cond [(symbol? attr) (string->symbol (string-downcase (symbol->string attr)))]
+                       [(string? attr) (string->symbol (string-downcase attr))]
+                       [else 'auto])])
+      (cond
+        [(fn-get-info fn0 'frame-analysed #f) fn0]
+        [(eq? mode 'raw) (fn-set-info (fn-set-info fn0 'frame 'raw) 'frame-analysed #t)]
+        [else
+         (define-values (fn* problems _n) (frame-annotate fn0 #:mode (if (eq? mode 'strict) 'strict 'auto)))
+         (if (null? problems)
+             (fn-set-info (fn-set-info fn* 'frame mode) 'frame-analysed #t)
+             fn0)])))
   ;; 0. 前端语义验证
   (validate-function fn (pipeline-pipeline-config-semantic-checks section))
   ;; 分配前 LDXR..STXR 独占窗口里的访存条数 (用户自己写的); 分配后不得增加 (含重物化拆分
@@ -268,10 +288,23 @@
          (or (> (save-load-context-total-stack-size sl-context) 0)
              (> (save-load-context-sve-stack-slots sl-context) 0)))
 
+       ;; 局部槽引用 (local.名字) 换成 x29 的偏移: 要保存区的大小, 在展开之前 (.frame 指示还在)
+       ;; 入口预留的溢出区: 槽与指向调用方区域的引用换成最终的偏移 (同样要保存区的大小)
+       (define lowered-fn (lower-frame-spills (lower-frame-locals rewritten-fn sl-context) sl-context))
+
        (define final-fn
          (if has-save-load?
-             (expand-save-load rewritten-fn sl-context)
-             rewritten-fn))
+             ;; 降低可以把一条指令变成几条 (函数里有 z、谓词时溢出槽的地址多出 addvl), 语句的下标随之
+             ;; 变了; 展开按下标查每个 .save/.restore 的寄存器表, 所以对降低后的函数重新分析一次
+             ;; (大小不变, 只是位置)
+             (expand-save-load lowered-fn
+                               (if (eq? lowered-fn rewritten-fn)
+                                   sl-context
+                                   (analyze-save-load lowered-fn alloc-result
+                                                      #:abi effective-abi
+                                                      #:contract-abi abi
+                                                      #:call-contracts contracts)))
+             lowered-fn))
 
        (when (and debug? has-save-load?)
          (printf "save!/load! 栈空间: ~a 字节\n"

@@ -70,7 +70,9 @@
    pedantic?                  ; 严格检查 (线性 fall-through)
    sp-write-policy            ; 源码直接写 sp: 'allow | 'warn | 'error
    ;; 两个参考汇编器都不认识的指令 (syntax/data/reference-unknown.rktd; 评审 2 V-11)
-   unknown-instructions)      ; 'inst (写成 .inst) | 'text (原样) | 'error (报错)
+   unknown-instructions       ; 'inst (写成 .inst) | 'text (原样) | 'error (报错)
+   ;; 栈帧分析的默认方式 (docs/frame-ir-design.md 4.11); 函数的 frame= 属性覆盖它
+   frame-mode)                ; 'auto | 'strict | 'raw: --frame
   #:transparent)
 
 (define default-as-options
@@ -110,7 +112,8 @@
               #t                   ; verify-symbol-names?
               #f                   ; pedantic? (默认关闭)
               'warn                ; sp-write-policy
-              'inst))              ; unknown-instructions
+              'inst                ; unknown-instructions
+              'auto))              ; frame-mode
 
 ;; ============================================================
 ;; 阶段

@@ -222,11 +222,23 @@
 ;; 校验 (评审 2 V-4, 用户定 A: 原先走旧校验器, (fmov d0 0.1)、(ldp x0 x0 (x1))、
 ;; (stxr w0 x0 (x1))、(ptrue p0.s 32) 全收, 两个汇编器都拒)
 (define (parse-instruction-item item validate? text)
+  ;; 局部槽引用 (local、local.名字; docs/frame-ir-design.md 4.7) 在语法上是 x29: 校验用的文本
+  ;; 由换成普通 x29 的指令写出, 不用源行
+  (define (plain-operand op)
+    (cond [(local-ref? op) (struct-copy ast-reg op [loc no-srcloc])]
+          [(ast-mem? op) (struct-copy ast-mem op [base (plain-operand (ast-mem-base op))])]
+          [else op]))
+  (define local? (and (ast-ins? item)
+                      (for/or ([op (in-list (ast-ins-operands item))])
+                        (or (local-ref? op) (and (ast-mem? op) (local-ref? (ast-mem-base op)))))))
   (define text*
-    (or text
+    (or (and (not local?) text)
         (and validate?
              (with-handlers ([exn:fail? (lambda (e) e)])
-               (ins->text item "")))))
+               (ins->text (if local?
+                              (struct-copy ast-ins item [operands (map plain-operand (ast-ins-operands item))])
+                              item)
+                          "")))))
   (define validation
     (and validate?
          (if (exn? text*)

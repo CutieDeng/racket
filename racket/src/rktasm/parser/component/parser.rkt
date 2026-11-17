@@ -45,6 +45,11 @@
      #:when (symbol? name)
      (define attr-hash (parse-function-attrs attrs))
      (ast-directive 'function name attr-hash loc)]
+    ;; 局部槽: (: local 名字 字节数 [对齐])
+    [(list ': 'local (? symbol? name) (? exact-integer? bytes))
+     (ast-directive 'local name (list bytes #f) loc)]
+    [(list ': 'local (? symbol? name) (? exact-integer? bytes) (? exact-integer? align))
+     (ast-directive 'local name (list bytes align) loc)]
     [(list ': 'end-function)
      (ast-directive 'end-function #f '() loc)]
     [(list ': 'label name)

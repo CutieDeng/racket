@@ -18,6 +18,7 @@
          "../../parser/util/ast.rkt"
          "../../parser/util/comments.rkt"
          "../../semantic/util/control-flow.rkt"
+         (only-in "../../semantic/util/frame-locals.rkt" resolve-frame-locals)
          "../../semantic/util/public-abi.rkt"
          "../../pipeline/util/pipeline.rkt"
          "../../pipeline/util/regalloc/types.rkt"
@@ -240,7 +241,9 @@
 (define (run-cfg-stage items input-file opts)
   (verbose opts "阶段 2: 构建 CFG\n")
 
-  (define cfg (build-cfg items input-file))
+  ;; .local 的排槽与 local 引用的解析 (semantic/util/frame-locals.rkt)
+  (define-values (items* local-errors) (resolve-frame-locals items))
+  (define cfg (build-cfg items* input-file))
   (define functions (cfg-functions cfg))
 
   (when (should-dump? opts 'cfg)
@@ -257,7 +260,7 @@
     (eprintf "警告: ~a\n" msg))
 
   (verbose opts "  CFG: ~a 个函数\n" (cfg-function-count cfg))
-  (cfg-stage-result cfg functions errors))
+  (cfg-stage-result cfg functions (pvector-append (for/pvector ([e (in-list local-errors)]) e) errors)))
 
 (define (run-regalloc-stage cfg functions opts)
   (verbose opts "阶段 3: 寄存器分配\n")
