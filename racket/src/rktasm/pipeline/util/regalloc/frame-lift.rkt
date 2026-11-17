@@ -45,7 +45,10 @@
          (struct-out frame-problem)
          (struct-out dyn)
          (struct-out sv)
-         frame-annotate)
+         frame-annotate
+         frame-transitions
+         frame-live-points
+         frame-unbalanced-exit)
 
 ;; frame-note (带帧注记的源位置) 定义在 parser/util/ast.rkt
 (struct frame-problem (statement reason) #:transparent)
@@ -87,7 +90,7 @@
        (or (eq? (car args) 'all)
            (and (list? (car args))
                 (for/or ([r (in-list (car args))])
-                  (and (ast-reg? r) (or (r29? r) (eq? (ast-reg-id r) 'fp))))))))
+                  (r29? r))))))        ; 别名 fp 已由解析器换成 x29; 编号为 'fp 的是名叫 fp 的虚拟寄存器
 
 (define (state-join a b)
   (cond [(not a) b]
@@ -377,14 +380,14 @@
        (for/fold ([s state]) ([st (in-pvector (basic-block-instructions (intmap-ref blocks k)))] [i (in-naturals)])
          (define-values (s* st* problem count)
            (step st s mode (lambda (_) (hash-ref epilogue (cons k i) #f)) alloca?))
-         (visit i st* problem count)
+         (visit i st* problem count s*)
          s*))
      (define in (make-hash))
      (hash-set! in ek (fst (cons #f 0) #f #f))
      (let loop ([work (list ek)])
        (unless (null? work)
          (define k (car work))
-         (define out (run-block k (hash-ref in k) void))
+         (define out (run-block k (hash-ref in k) (lambda (i st* problem count s*) (void))))
          (loop
           (for/fold ([acc (cdr work)]) ([succ (in-list (fn-successors fn (bb-id k)))])
             (define sk (bb-id-val succ))
@@ -394,13 +397,15 @@
                   [else (hash-set! in sk new) (if (member sk acc) acc (append acc (list sk)))])))))
      (define problems '())
      (define total 0)
+     (define fp-depths '())       ; 出现过的建帧深度
      (define new-blocks
        (for/fold ([m blocks]) ([k (in-list (sort (hash-keys in) <))])
          (define state (hash-ref in k))
          (define b (intmap-ref blocks k))
          (define out (make-vector (pvector-length (basic-block-instructions b)) #f))
          (run-block k state
-                    (lambda (i st* problem count)
+                    (lambda (i st* problem count s*)
+                      (when (pair? (fst-fp s*)) (set! fp-depths (if (member (fst-fp s*) fp-depths) fp-depths (cons (fst-fp s*) fp-depths))))
                       (vector-set! out i st*)
                       (set! total (+ total count))
                       (when problem (set! problems (cons problem problems)))))
@@ -410,4 +415,91 @@
      (for* ([(k b) (in-intmap blocks)] #:unless (hash-has-key? in k)
             [st (in-pvector (basic-block-instructions b))] #:when (frame-statement? st))
        (set! problems (cons (frame-problem st "入口到不了的块里用到 sp、x29 或帧指示") problems)))
-     (values (struct-copy asm-function fn [blocks new-blocks]) (reverse problems) total)]))
+     ;; 全函数只有一个建帧深度时记进函数信息 ('frame-fp-depth): 入口预留的溢出区按它换算
+     ;; x29 到入口 sp 的距离 (rewriter.rkt entry-layout-ok?、frame-lower.rkt)
+     (define fn* (struct-copy asm-function fn [blocks new-blocks]))
+     (values (if (and (pair? fp-depths) (null? (cdr fp-depths)))
+                 (fn-set-info fn* 'frame-fp-depth (car fp-depths))
+                 fn*)
+             (reverse problems) total)]))
+
+;; 逐语句的状态 (与 frame-annotate 同一个数据流; 认不出的语句在这里不报, frame-annotate 已报过):
+;; 对入口到得了的每条语句调用 (visit 块号 下标 语句 执行前的状态 执行后的状态)
+(define (frame-flow fn visit)
+  (define entry (fn-entry-block fn))
+  (define blocks (asm-function-blocks fn))
+  (when entry
+    (define ek (bb-id-val (basic-block-id entry)))
+    (define epilogue (epilogue-load-locs fn))
+    (define alloca?
+      (for*/or ([(k b) (in-intmap blocks)] [st (in-pvector (basic-block-instructions b))])
+        (and (ast-directive? st) (eq? (ast-directive-kind st) 'alloca))))
+    (define (run-block k state visit)
+      (for/fold ([s state]) ([st (in-pvector (basic-block-instructions (intmap-ref blocks k)))] [i (in-naturals)])
+        (define-values (s* st* problem count)
+          (step st s 'auto (lambda (_) (hash-ref epilogue (cons k i) #f)) alloca?))
+        (visit k i st s s*)
+        s*))
+    (define in (make-hash))
+    (hash-set! in ek (fst at-entry #f #f))
+    (let loop ([work (list ek)])
+      (unless (null? work)
+        (define k (car work))
+        (define out (run-block k (hash-ref in k) void))
+        (loop
+         (for/fold ([acc (cdr work)]) ([succ (in-list (fn-successors fn (bb-id k)))])
+           (define sk (bb-id-val succ))
+           (define old (hash-ref in sk #f))
+           (define new (state-join old out))
+           (cond [(and old (equal? old new)) acc]
+                 [else (hash-set! in sk new) (if (member sk acc) acc (append acc (list sk)))])))))
+    (for ([(k state) (in-hash in)])
+      (run-block k state visit))))
+
+(define at-entry (cons #f 0))
+
+;; sp 离开、回到入口深度的语句 (溢出区随之预留、还回; rewriter.rkt):
+;;   (frame-transitions fn) -> hash (cons 块号 下标) -> 'enter | 'leave
+;;   'enter  执行前 sp 在入口深度, 执行后不在 (压栈、首个 .save、sub sp)
+;;   'leave  执行前不在, 执行后回到入口深度 (弹栈、结尾的 .restore、add sp)
+(define (frame-transitions fn)
+  (define h (make-hash))
+  (frame-flow fn
+              (lambda (k i st s s*)
+                (define before? (equal? (fst-sp s) at-entry))
+                (define after? (equal? (fst-sp s*) at-entry))
+                (cond [(and before? (not after?)) (hash-set! h (cons k i) 'enter)]
+                      [(and (not before?) after?) (hash-set! h (cons k i) 'leave)])))
+  h)
+
+;; 能放溢出访问的语句: 执行前 x29 是本帧的帧指针, 且 sp 不在入口深度 (溢出区已预留)
+;;   (frame-live-points fn) -> hash (cons 块号 下标) -> #t
+(define (frame-live-points fn)
+  (define h (make-hash))
+  (frame-flow fn
+              (lambda (k i st s s*)
+                (when (and (pair? (fst-fp s)) (not (equal? (fst-sp s) at-entry)))
+                  (hash-set! h (cons k i) #t))))
+  h)
+
+;; sp 不在入口深度时离开函数的语句 (由别处的代码替它拆帧): 入口布局的溢出区在这条路上还不回。
+;; 离开 = 在函数里没有后继的块的最后一条 (ret 由 frame-annotate 查过; brk/udf 不返回), 或目标
+;; 不是本函数标号的分支。
+;;   (frame-unbalanced-exit fn) -> 语句 | #f
+(define (frame-unbalanced-exit fn)
+  (define labels (asm-function-label->id fn))
+  (define data-label-mnemonics '(bl adr adrp add adds ldr ldrsw mov movz movk movn))
+  (define found #f)
+  (frame-flow fn
+              (lambda (k i st s s*)
+                (when (and (not found) (ast-ins? st) (not (equal? (fst-sp s) at-entry)))
+                  (define m (ast-ins-mnemonic st))
+                  (define target
+                    (for/first ([op (in-list (ast-ins-operands st))] #:when (ast-label? op)) (ast-label-name op)))
+                  (define last?
+                    (= i (sub1 (pvector-length (basic-block-instructions (intmap-ref (asm-function-blocks fn) k))))))
+                  (when (or (and target (not (hash-ref labels target #f)) (not (memq m data-label-mnemonics)))
+                            (and last? (null? (fn-successors fn (bb-id k)))
+                                 (not (memq m '(ret brk udf)))))
+                    (set! found st)))))
+  found)

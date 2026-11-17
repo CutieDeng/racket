@@ -217,9 +217,32 @@ S
 (define stack-arg-source
   (lines ".text" ".asmp.function sarg abi=aapcs64 export" "sarg:"
          "  stp x29, x30, [sp, #-32]!" "  mov x29, sp" "  str x1, [sp, #16]" "  ldr x2, [x29, #32]"
-         (gpr-press-body '() "  ldr x.acc, [sp, #16]")
-         "  add x.acc, x.acc, x2"
+         ;; 结果里加上栈传参数 (原先 mov x0 在加 x2 之前, 这个用例只用来查报错, 没有运行过)
+         (gpr-press-body '() "  ldr x.acc, [sp, #16]" #:result "x.r")
+         "  add x0, x.r, x2"
          "  ldp x29, x30, [sp], #32" "  ret" ".asmp.end_function"))
+
+;; sarg(a, b, 六个占位的寄存器参数, 第九个参数在栈上): acc = b + Σ (a+i+1) ^ b, 再加栈上的参数
+(define stack-arg-c
+  #<<C
+#include <stdint.h>
+#include <stdio.h>
+uint64_t sarg(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+static uint64_t ref(uint64_t a, uint64_t b, uint64_t s0) {
+  uint64_t acc = b; for (int i = 0; i < 30; i++) acc += (a + i + 1) ^ b; return acc + s0;
+}
+int main(void) {
+  int bad = 0; uint64_t s = 0x9e3779b97f4a7c15ULL;
+  for (int k = 0; k < 2000; k++) {
+    s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+    uint64_t a = s, b = s * 3 + 1, s0 = s * 7 + 5;
+    if (sarg(a, b, 1, 2, 3, 4, 5, 6, s0) != ref(a, b, s0)) bad++;
+  }
+  printf("bad=%d\n", bad); return bad != 0;
+}
+
+C
+  )
 
 ;; 用户在 FP 之下自建本地区 (sub sp), 分别以 FP 相对、SP 相对寻址; 溢出区不得与之重叠
 (define (user-frame-source name store load)
@@ -558,9 +581,12 @@ C
    (test-case "同上加 .alloca: 尾声从 x29 复原 sp 越过用户区与溢出区"
      (run-native-case (list save-sub-alloca-source) (gpr-press-c "salloca" "b")))
 
-   (test-case "建帧前的用户区按 sp 存取且按 x29 读栈传参数: 报错"
-     (check-exn #rx"函数 sarg 要溢出, 溢出区无处可放"
-                (lambda () (assemble-text stack-arg-source))))
+   ;; 原先两种位置都错位, 报「溢出区无处可放」。溢出区在入口预留之后 (docs/frame-ir-design.md 4.2):
+   ;; 自己帧里的 [sp, #16] 不变, 读栈传参数的 [x29, #32] 加上溢出区的大小
+   (test-case "建帧前的用户区按 sp 存取且按 x29 读栈传参数: 溢出区在入口预留"
+     (define asm (assemble-text stack-arg-source))
+     (check-true (regexp-match? #px"(?m:^\\s*ldr\\s+x2, \\[x29, #(?!32\\])[0-9]+\\])" asm) asm)
+     (run-native-case (list stack-arg-source) stack-arg-c))
 
    ;; 预留在帧记录压栈之前: CFA 偏移先是预留量 S, 压栈后 S + 32, 建帧后按 x29, 弹出帧记录后
    ;; 回到 sp + S, 还回后 0

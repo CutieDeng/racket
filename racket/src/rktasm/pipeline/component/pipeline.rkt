@@ -14,7 +14,7 @@
          "../util/regalloc/abi.rkt"
          "../util/regalloc/spill-config.rkt"
          "../util/regalloc/save-load.rkt"
-         (only-in "../util/regalloc/frame-lower.rkt" lower-frame-locals)
+         (only-in "../util/regalloc/frame-lower.rkt" lower-frame-locals lower-frame-spills)
          (only-in "../util/regalloc/call-clobbers.rkt" make-call-contracts)
          (only-in "../util/regalloc/callee-saved.rkt" spill-temp-clobbers)
          "../util/regalloc/contract-check.rkt"
@@ -270,7 +270,8 @@
              (> (save-load-context-sve-stack-slots sl-context) 0)))
 
        ;; 局部槽引用 (local.名字) 换成 x29 的偏移: 要保存区的大小, 在展开之前 (.frame 指示还在)
-       (define lowered-fn (lower-frame-locals rewritten-fn sl-context))
+       ;; 入口预留的溢出区: 槽与指向调用方区域的引用换成最终的偏移 (同样要保存区的大小)
+       (define lowered-fn (lower-frame-spills (lower-frame-locals rewritten-fn sl-context) sl-context))
 
        (define final-fn
          (if has-save-load?

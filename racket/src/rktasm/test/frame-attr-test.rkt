@@ -301,3 +301,34 @@
     (run-cli (src "" (list "  mov x9, sp" "  and sp, x9, #-64" "  add x.value, x.value, #1" "  mov sp, x9"))))
   (check-equal? code1 1 msgs1)
   (check-true (regexp-match? unrecognized-rx msgs1) msgs1))
+
+;; ---- 入口预留的溢出区 (docs/frame-ir-design.md 4.2) ----
+
+(define (asm-ins-lines asm)
+  (for/list ([l (in-list (string-split asm "\n"))] #:when (regexp-match? #px"^\\s+[a-z]" l)) (string-trim l)))
+
+(test-case "the spill area is reserved where sp leaves the entry depth and released where it returns"
+  ;; 两个出口; 各自的 ret 之前还回
+  (define body
+    (list "  .save all" "  mov x29, sp"
+          (rng 30 (lambda (i) (format "  add x.v~a, x0, #~a" i (add1 i))))
+          (rng 30 (lambda (i) (format "  eor x.v~a, x.v~a, x1" i i)))
+          "  mov x.acc, #0"
+          (rng 30 (lambda (i) (format "  add x.acc, x.acc, x.v~a" i)))
+          "  cbz x.acc, Lzero"
+          "  mov x0, x.acc" "  .restore all" "  ret"
+          "Lzero:"
+          "  mov x0, #1" "  .restore all" "  ret"))
+  (define-values (code msgs asm) (run-cli (fn-source "" body)))
+  (check-equal? code 0 msgs)
+  (define ls (asm-ins-lines asm))
+  (define reserve (regexp-match #px"^sub sp, sp, #([0-9]+)$" (car ls)))
+  (check-true (and reserve #t) (format "~a" asm))
+  (define release (format "add sp, sp, #~a" (cadr reserve)))
+  (define rets (for/list ([l (in-list ls)] [i (in-naturals)] #:when (equal? l "ret")) i))
+  (check-equal? (length rets) 2)
+  (for ([i (in-list rets)])
+    (check-equal? (list-ref ls (sub1 i)) release (format "~a" asm)))
+  ;; 帧里没有别的 sub sp (溢出区不插在帧中间)
+  (check-equal? (length (filter (lambda (l) (regexp-match? #px"^sub sp, sp, #" l)) ls)) 1 (format "~a" asm)))
+
