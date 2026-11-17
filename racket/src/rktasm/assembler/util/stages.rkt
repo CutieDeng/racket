@@ -566,10 +566,10 @@
                  (cons (format "~a函数 '~a' 按 frame=raw 处理 (不分析栈帧), 不能用局部槽 (local、local.名字)" where name) errs)
                  (set-add rejected name))]
         [(eq? mode 'raw)
-         (values (cons (fn-set-info (fn-set-info fn 'frame 'raw) 'spill spill) fns) errs rejected)]
+         (values (cons (fn-set-info (fn-set-info (fn-set-info fn 'frame 'raw) 'spill spill) 'frame-analysed #t) fns) errs rejected)]
         [else
          (define-values (fn* problems _count) (frame-annotate fn #:mode mode))
-         (values (cons (fn-set-info (fn-set-info fn* 'frame mode) 'spill spill) fns)
+         (values (cons (fn-set-info (fn-set-info (fn-set-info fn* 'frame mode) 'spill spill) 'frame-analysed #t) fns)
                  (for/fold ([errs errs]) ([p (in-list problems)])
                    (cons (format-frame-problem name mode (frame-problem-statement p) (frame-problem-reason p))
                          errs))

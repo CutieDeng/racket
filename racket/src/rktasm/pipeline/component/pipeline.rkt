@@ -76,12 +76,20 @@
   ;; sp、x29 写法在那里是错误。直接调分配管线的 (benchmark/gen-asm.rkt、单元测试) 没做过, 在这里
   ;; 补做: 认得出就用它的结果; 认不出不在这里报 (这些调用方原先就不检查), 函数照旧分配, 只是
   ;; 要溢出到栈时溢出重写会因为没有建帧深度而报错
+  ;; 「做过」记在 'frame-analysed (不看 'frame: 它也是源码里 frame= 属性的值)
   (define fn
-    (cond
-      [(fn-get-info fn0 'frame #f) fn0]
-      [else
-       (define-values (fn* problems _n) (frame-annotate fn0 #:mode 'auto))
-       (if (null? problems) (fn-set-info fn* 'frame 'auto) fn0)]))
+    (let* ([attr (fn-get-info fn0 'frame #f)]
+           [mode (cond [(symbol? attr) (string->symbol (string-downcase (symbol->string attr)))]
+                       [(string? attr) (string->symbol (string-downcase attr))]
+                       [else 'auto])])
+      (cond
+        [(fn-get-info fn0 'frame-analysed #f) fn0]
+        [(eq? mode 'raw) (fn-set-info (fn-set-info fn0 'frame 'raw) 'frame-analysed #t)]
+        [else
+         (define-values (fn* problems _n) (frame-annotate fn0 #:mode (if (eq? mode 'strict) 'strict 'auto)))
+         (if (null? problems)
+             (fn-set-info (fn-set-info fn* 'frame mode) 'frame-analysed #t)
+             fn0)])))
   ;; 0. 前端语义验证
   (validate-function fn (pipeline-pipeline-config-semantic-checks section))
   ;; 分配前 LDXR..STXR 独占窗口里的访存条数 (用户自己写的); 分配后不得增加 (含重物化拆分

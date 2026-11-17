@@ -29,7 +29,7 @@
 (define (analysed fn)
   (define-values (fn* problems _n) (frame-annotate fn #:mode 'auto))
   (unless (null? problems) (error 'analysed "栈帧分析认不出: ~a" problems))
-  (fn-set-info fn* 'frame 'auto))
+  (fn-set-info (fn-set-info fn* 'frame 'auto) 'frame-analysed #t))
 
 (define (source->first-function source)
   (define results (parse-string source #:validate? #t))

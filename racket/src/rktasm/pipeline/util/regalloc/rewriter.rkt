@@ -269,8 +269,10 @@
 
   ;; 溢出临时寄存器须避开指令前后活着的物理寄存器 (x16/x17 可能是用户直接写的
   ;; 寄存器, 如域乘 ABI 的输出; 评审 1 R5-4)。有溢出或重物化时才算活跃
+  ;; 只有 z、谓词值溢出时也要: 它们的槽地址先算进一个 GPR (x16/x17 或借的), 不能是活着的
+  ;; (原先漏了这种情况: spilled 里不含可伸缩值, 用户活着的 x16 被地址覆盖)
   (define liveness
-    (and (or (positive? (pvector-length spilled)) (not (reg-om-empty? remat-map)))
+    (and (or (positive? (pvector-length spilled)) (> sve-k 0) (not (reg-om-empty? remat-map)))
          (analyze-liveness fn)))
 
   ;; 检测是否建立了 frame pointer
@@ -393,7 +395,10 @@
   (let* ([r (if reserving?
                 (fn-set-info rewritten 'fp-spill-reserved (+ (or reserved 0) spill-stack-size))
                 rewritten)]
-         [r (if (eq? spill-strategy 'fp-stack) (fn-set-info r 'fp-spill-layout layout) r)]
+         ;; 只记 'entry: 「不溢出到栈」是这一轮的结论 (例如这一轮溢出的全是能重物化的常量),
+         ;; 后面的轮次可能要溢出到栈, 到时重新判定 (原先记下了 none, 后面的轮次沿用它, 生成没有
+         ;; 预留的 [sp, #k] 访问)
+         [r (if entry? (fn-set-info r 'fp-spill-layout layout) r)]
          [r (if (and entry? (> sve-k 0)) (fn-set-info r 'fp-spill-sve-units sve-k) r)])
     r))
 
@@ -1016,9 +1021,7 @@
   (cond
     ;; 入口预留: 槽在溢出区里的偏移; 加上 x29 到溢出区底的距离在 frame-lower.rkt
     [(memq use-fp? '(entry entry-vl)) (spill-slot-offset slot)]
-    [(exact-integer? use-fp?) (+ use-fp? (spill-slot-offset slot))]
-    [use-fp? (- (+ (spill-slot-offset slot) (spill-slot-size slot)))]
-    [else (spill-slot-offset slot)]))
+    [else (error 'spill-slot-offset* "溢出到栈而没有帧顶布局 (内部错误)")]))
 
 ;; 定长溢出槽里存取用的视图; 谓词 (与 z) 的槽按 VL 计, 走 sve-spill.rkt, 不经这里
 ;; (原先谓词落 else 'x, 输出 str x16 一类; 评审 1 R5-8)。reg-id 的宽度恒为规范宽度

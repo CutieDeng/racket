@@ -212,6 +212,11 @@
                [(local-ref? r)
                 (set! count (add1 count))
                 (make-local-ref (cons (local-ref-offset r) (- (cdr fp) base)) (ast-reg-loc r))]
+               ;; 溢出重写生成的溢出槽访问 (x29 带 'spill、'spill-fixed、'spill-vl 注记; rewriter.rkt):
+               ;; 注记留着, 对已经溢出重写过的函数再分析一次时不能盖掉
+               [(let ([l (ast-reg-loc r)])
+                  (and (frame-note? l) (memq (frame-note-anchor l) '(spill spill-fixed spill-vl))))
+                r]
                [(and fp (x29? r)) (make r 'fp fp)]
                [else r]))
        (ast-ins m (ast-ins-suffix st)

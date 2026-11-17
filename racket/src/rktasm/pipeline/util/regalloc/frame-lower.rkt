@@ -377,25 +377,39 @@
           (define k (and imm? (if (ast-mem-offset mem) (ast-imm-value (ast-mem-offset mem)) 0)))
           (define known (and (andmap ast-reg? data) (mem-access-bytes m data)))
           (define width (or known unknown-access-bytes))
+          ;; 这条引用自己的深度里随向量长度变的部分 (PL 个数); 最小的向量长度下一个 PL 是 2 字节,
+          ;; 所以按字节的访问至少还有 2q 字节的余量
+          (define q (let ([d (frame-note-depth (ast-reg-loc base))]) (if (pair? d) (depth-pl (cdr d)) 0)))
+          (define near (+ dist (* 2 q)))
+          ;; 数据是 z ('z) 或谓词 ('p) 寄存器 (含寄存器表里的)
+          (define scalable-data?
+            (for/or ([d (in-list data)])
+              (define r (cond [(ast-reg? d) d] [(and (ast-reglist? d) (pair? (ast-reglist-regs d))) (car (ast-reglist-regs d))] [else #f]))
+              (and r (or (and (eq? (ast-reg-kind r) 'z) 'z)
+                         (and (memq (ast-reg-kind r) '(p pn)) 'p)))))
           (cond
             [(pair? noted-plain) (fail st "认不出的形式 (数据操作数里有 sp 或 x29)")]
-            ;; [base, #n, mul vl] (z、谓词按向量长度缩放): n < 0 在 base 之下, 是自己的帧; n ≥ 0 时按最大的
-            ;; 向量长度 (z 一个 256 字节) 算也够不着入口 sp 的才放过
-            [(and (ast-mem-shift mem) (eq? (ast-shift-kind (ast-mem-shift mem)) '|mul vl|)
-                  (not (ast-mem-extend mem)) (not (memq mode '(pre post)))
-                  (or (not (ast-mem-offset mem)) (ast-imm? (ast-mem-offset mem))))
+            ;; z、谓词寄存器的访存 ([base]、[base, #n, mul vl]): 访问的范围按向量长度缩放。n < 0 在 base
+            ;; 之下, 是自己的帧。n ≥ 0 时, base 到入口 sp 有 dist 字节加 q 个 PL (这条引用自己的深度里
+            ;; addvl/addpl sp 分出的部分): 访问的 need 个 PL 不超过 q 就够不着; 超出的部分按最大的向量
+            ;; 长度 (PL = 32 字节) 算也在 dist 字节之内的也够不着
+            [(and scalable-data? (not (ast-mem-extend mem)) (not (memq mode '(pre post)))
+                  (or (not (ast-mem-shift mem)) (eq? (ast-shift-kind (ast-mem-shift mem)) '|mul vl|))
+                  (or (not (ast-mem-offset mem)) (ast-imm? (ast-mem-offset mem)))
+                  (or (ast-mem-shift mem) (not (ast-mem-offset mem))))
              (define n (if (ast-mem-offset mem) (ast-imm-value (ast-mem-offset mem)) 0))
-             (if (or (negative? n) (<= (* (add1 n) 256) dist))
+             (define need (* (add1 n) (if (eq? scalable-data? 'p) 1 8)))      ; 以 PL 计
+             (if (or (negative? n) (<= need q) (<= (* (- need q) 32) dist))
                  st
                  (fail st "按向量长度缩放的访存可能碰到入口 sp 或之上 (调用方的区域): 不支持"))]
             [(not imm?) (fail st "按 sp 或 x29 访存而偏移不是立即数: 分不出访问的是自己的帧还是调用方的区域")]
             ;; 带写回: 前变址访问 base + k, 后变址访问 base; 都只能在自己的帧里
             [(memq mode '(pre post))
              (define at (if (eq? mode 'pre) k 0))
-             (if (<= (+ at width) dist)
+             (if (<= (+ at width) near)
                  st
                  (fail st "带写回的访存碰到入口 sp 或之上 (调用方的区域): 改成不带写回的 [sp, #k]"))]
-            [(<= (+ k width) dist) st]                       ; 自己的帧: 不变
+            [(<= (+ k width) near) st]                       ; 自己的帧: 不变
             [(not known)
              (fail st "认不出的访存形式碰到入口 sp 或之上 (调用方的区域); 认 ldr/str 一类与 ldp/stp")]
             [(< k dist) (fail st "访问跨过入口 sp (一部分在自己的帧里, 一部分在调用方的区域)")]
