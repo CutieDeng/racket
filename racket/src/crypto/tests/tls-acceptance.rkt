@@ -19,7 +19,10 @@
          racket/port
          racket/file
          racket/runtime-path
-         (only-in (file "../../../collects/openssl/private/rktcrypto-tls13.rkt") parse-extensions))
+         (only-in (file "../../../collects/openssl/private/tls/codec.rkt") decode-extensions cursor))
+
+;; an extension block's contents, decoded as the TLS machine does
+(define (parse-extensions bs) (decode-extensions (cursor bs 0 (bytes-length bs) "test") "test"))
 
 (define-runtime-path test-pem "../../../collects/openssl/test.pem")
 (define-runtime-path ocsp-dir "ocsp-vectors")
@@ -266,7 +269,7 @@
 
      ;; 15. A6: TLS 1.2 keylog emits a CLIENT_RANDOM line (Wireshark decryptable).
      (let* ([lg (make-logger)]
-            [rc (make-log-receiver lg 'info 'ssl-keylog)]
+            [rc (make-log-receiver lg 'debug 'openssl-keylogger)]   ; as documented for ssl-set-keylogger!
             [cc (ssl-make-client-context 'tls12)])
        (ssl-set-keylogger! cc lg)
        (loopback #:server-ctx (server-ctx-with-test-cert) #:client-ctx cc)
@@ -275,7 +278,7 @@
                  (define m (sync/timeout 0.5 rc))
                  (cond [(not m) #f]
                        [(and (string? (vector-ref m 1))
-                             ;; log strings carry a "ssl-keylog: " topic prefix
+                             ;; log strings carry the topic as a prefix
                              (regexp-match? #rx"CLIENT_RANDOM [0-9a-f]+ [0-9a-f]+" (vector-ref m 1))) #t]
                        [else (loop)]))))
 
@@ -329,7 +332,8 @@
 
      ;; 21. A5': duplicate extensions in a hello block are rejected (RFC 8446 §4.2).
      (check! "duplicate extension rejected"
-             (with-handlers ([exn:fail? (lambda (_) #t)])
+             ;; the codec raises a tls-failure value (alert 47, illegal_parameter), not an exn
+             (with-handlers ([(lambda (v) (not (exn:break? v))) (lambda (_) #t)])
                (parse-extensions (bytes 0 10 0 0 0 10 0 0)) #f))
      (check! "distinct extensions parse"
              (= 2 (length (parse-extensions (bytes 0 10 0 0 0 11 0 0)))))

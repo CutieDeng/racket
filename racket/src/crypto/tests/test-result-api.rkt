@@ -7,7 +7,7 @@
 (require racket/runtime-path openssl/x509 net/base64
          (only-in file/sha1 hex-string->bytes bytes->hex-string)
          (only-in (file "../../../collects/openssl/private/rktcrypto-verify.rkt")
-                  verify-chain validate-certificate-path/legacy)
+                  verify-chain chain-paths)
          (only-in (file "../../../collects/openssl/private/rktcrypto-der.rkt")
                   der-read der-children der-content der-tag)
          (only-in (file "../../../collects/openssl/private/rktcrypto-x509.rkt")
@@ -79,13 +79,11 @@
   ;; a path; a listed intermediate is used as an issuer and the path continues
   (check! "intermediate as the only anchor: legacy verify-chain refuses it"
           (raises? (lambda () (verify-chain (list leaf2 inter) (list inter))) #rx"no trusted anchor for issuer"))
-  (let-values ([(r legacy) (validate-certificate-path/legacy (list leaf2) (list inter ca) #f)])
-    (check! "intermediate and root as anchors: the result ends at the intermediate, the legacy path at the root"
+  (let ([r (validate-certificate-path (list leaf2) (list inter ca))])
+    (define-values (paths _failure _truncated?) (chain-paths (list leaf2) (list inter ca)))
+    (check! "intermediate and root as anchors: the result ends at the intermediate, verify-chain's path at the root"
             (and (equal? (anchor-of r) '(1 intermediate #f))
-                 (path-result-valid? legacy)
-                 (equal? (roles legacy) '(leaf intermediate anchor))
-                 (equal? (anchor-of legacy) '(2 root #t))
-                 (equal? (ders legacy) (list leaf2 inter ca))
+                 (equal? paths (list (list leaf2 inter ca)))
                  (legacy-ok? (list leaf2) (list inter ca)))))
   (check! "full path through the intermediate"
           (and (path-result-valid? full) (equal? (roles full) '(leaf intermediate anchor))

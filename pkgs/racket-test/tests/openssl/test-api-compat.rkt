@@ -98,3 +98,41 @@
     (define leftover (let ([b (make-bytes 64)]) (read-bytes-avail!* b r2)))
     (check-equal? (and (exact-integer? leftover) (> leftover 0)) shutdown?
                   (format "shutdown-on-close? ~a" shutdown?))))
+
+;; ssl-secure-client-context is cached per value of ssl-default-verify-sources
+(module+ test
+  (check-eq? (ssl-secure-client-context) (ssl-secure-client-context))
+  (define c1 (ssl-secure-client-context))
+  (define c2 (parameterize ([ssl-default-verify-sources (list (path->string cacert))]) (ssl-secure-client-context)))
+  (check-false (eq? c1 c2))
+  (check-eq? c1 (ssl-secure-client-context)))
+
+;; write-bytes-avail* on an SSL output port does not block when the
+;; transport is full: it returns 0, and the write proceeds once the peer reads
+(module+ test
+  (define sctx (ssl-make-server-context 'auto))
+  (ssl-load-private-key! sctx server-key) (ssl-load-certificate-chain! sctx server-crt)
+  (define-values (c->s-in c->s-out) (make-pipe 4096))
+  (define-values (s->c-in s->c-out) (make-pipe 4096))
+  (define server-ports (make-channel))
+  (thread (lambda ()
+            (define-values (in out) (ports->ssl-ports c->s-in s->c-out #:mode 'accept #:context sctx))
+            (channel-put server-ports (cons in out))))
+  (define-values (in out) (ports->ssl-ports s->c-in c->s-out #:mode 'connect #:context (ssl-make-client-context 'auto) #:hostname "server.example.com"))
+  (define sp (channel-get server-ports))
+  ;; fill the transport: blocking writes until a non-blocking one cannot proceed
+  (define payload (make-bytes 3000 1))
+  (define written
+    (let loop ([n 0] [k 0])
+      (define r (write-bytes-avail* payload out))
+      (cond [(= r 0) n] [(> k 50) (error "the pipe never filled")] [else (loop (+ n r) (add1 k))])))
+  (check-true (> written 0))
+  (check-equal? (write-bytes-avail* payload out) 0)          ; still full, still not blocking
+  ;; the server drains and a flush pushes what the non-blocking writes left
+  ;; behind; everything written so far arrives, and writes proceed again
+  (define got (make-channel))
+  (thread (lambda () (channel-put got (bytes-length (read-bytes written (car sp))))))
+  (flush-output out)
+  (check-equal? (channel-get got) written)
+  (check-true (> (let loop ([k 0]) (define r (write-bytes-avail* payload out)) (if (or (> r 0) (> k 20)) r (begin (sleep 0.01) (loop (add1 k))))) 0))
+  (close-output-port out) (close-input-port in) (close-output-port (cdr sp)) (close-input-port (car sp)))

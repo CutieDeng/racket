@@ -265,7 +265,7 @@
               [got (rktcrypto_tls13_record_open aead key (bytes-length key)
                                                 iv (bytes-length iv) seq
                                                 rec (bytes-length rec) out)])
-         (and (= got n) (subbytes out 0 n)))))
+         (and (= got n) (if (= n (bytes-length out)) out (subbytes out 0 n))))))
 
 ;; Raw AEAD for the TLS 1.2 record layer (explicit-nonce GCM etc.).
 (define (aead-seal aead key nonce aad pt)
@@ -296,7 +296,29 @@
                                            aad 0 (bytes-length aad)
                                            ct+tag 0 (bytes-length ct+tag)
                                            out 0))
-              (subbytes out 0 n)))))
+              (if (= n (bytes-length out)) out (subbytes out 0 n))))))
+
+;; The same two over ranges, for a record layer that seals straight from the
+;; application's buffer into the record and opens the record in place:
+;; seal pt[start, end) into out at out-start (which must leave room for the
+;; tag) -> boolean; open ct+tag[start, end) -> plaintext or #f.
+(define (aead-seal! aead key nonce aad pt start end out out-start)
+  (eqv? 1 (rktcrypto_aead_seal aead key (bytes-length key)
+                               nonce (bytes-length nonce)
+                               aad 0 (bytes-length aad)
+                               pt start end
+                               out out-start)))
+(define (aead-open/range aead key nonce aad ct start end)
+  (define tag (rktcrypto_aead_tag_size aead))
+  (define n (- end start tag))
+  (and (>= n 0)
+       (let ([out (make-bytes (max n 1))])
+         (and (eqv? 1 (rktcrypto_aead_open aead key (bytes-length key)
+                                           nonce (bytes-length nonce)
+                                           aad 0 (bytes-length aad)
+                                           ct start end
+                                           out 0))
+              (if (= n (bytes-length out)) out (subbytes out 0 n))))))
 
 (define (base64-decode bs)
   (define out (make-bytes (bytes-length bs)))

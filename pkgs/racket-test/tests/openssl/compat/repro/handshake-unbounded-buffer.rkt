@@ -1,42 +1,26 @@
 #lang racket/base
-;; PoC tls-proto P4: the handshake reader buffers UNBOUNDED pre-key data with no
-;; cap. During the client's wait for ServerHello (no key installed yet), every
-;; plaintext application_data (type 23) record is appended to `hsr-app` and the
-;; loop continues (rktcrypto-tls13.rkt hsr-fill, line 196-197). A malicious
-;; server / on-path peer that streams type-23 records makes the victim buffer
-;; them all before any handshake message is seen: memory grows without limit
-;; (and, with an endless stream, hsr-fill never returns -> hang).
+;; S2 (tls-proto P4): data arriving before the handshake is complete must not
+;; be buffered without bound. A peer that streams plaintext application_data
+;; records at a client waiting for its ServerHello could make it buffer them
+;; all (memory growth, or a hang with an endless stream).
 ;;
-;; Finite, safe demonstration: feed N 16000-byte plaintext type-23 records, then
-;; one real handshake message, and measure how much was retained.
-;; Fixed (S2): the first application_data record before the handshake is
-;; complete is rejected with unexpected_message; expected output is "REJECTED".
-(require openssl/private/rktcrypto-tls13)
+;; Demonstration on the public sans-IO machine: a client that has sent its
+;; ClientHello is fed N plaintext application_data records. Expected output:
+;; "REJECTED at the first record" (unexpected_message), with no growth.
+(require openssl/tls-machine)
 
-(define N 2000)                      ; 2000 * ~16000 = ~32 MB buffered, no cap
+(define N 2000)
 (define payload (make-bytes 16000 65))
-(define-values (pin pout) (make-pipe))
-(define r (make-rl pin pout))
-(define hs (make-hsr r))
+(define record (bytes-append (bytes 23 3 3 (arithmetic-shift (bytes-length payload) -8) (bitwise-and (bytes-length payload) 255)) payload))
 
-;; writer: N plaintext app-data records, then a tiny handshake message (type 22)
-(thread
- (lambda ()
-   (for ([i (in-range N)])
-     (write-bytes (bytes 23 3 3 (arithmetic-shift (bytes-length payload) -8)
-                         (bitwise-and (bytes-length payload) 255)) pout)
-     (write-bytes payload pout))
-   ;; a 4-byte handshake message: type=0 len=0 (just to let hsr-next return)
-   (write-bytes (bytes 22 3 3 0 4  0 0 0 0) pout)
-   (flush-output pout)
-   (close-output-port pout)))
-
+(define-values (m0 ch _) (tls-start (make-tls-client (make-tls-config #:server-name "localhost"))))
 (define before (current-memory-use))
-(with-handlers ([exn:fail? (lambda (e)
-                             (printf "REJECTED at the first app-data record: ~a\n" (exn-message e))
-                             (printf "memory growth: ~a MB\n"
-                                     (quotient (- (current-memory-use) before) (* 1024 1024))))])
-  (define-values (mt msg) (hsr-next hs))
-  (printf "hsr-next returned handshake type=~a after buffering ~a records of attacker app-data\n" mt N)
-  (printf "approx memory growth during the wait: ~a MB (no cap enforced)\n"
-          (quotient (- (current-memory-use) before) (* 1024 1024))))
+(let loop ([m m0] [i 0])
+  (define-values (m* out evs) (tls-step m (tls-input-bytes record)))
+  (define fatal (for/first ([e evs] #:when (tls-fatal? e)) e))
+  (cond
+    [fatal (printf "REJECTED at record ~a: alert ~a, ~a\n" (add1 i) (tls-fatal-alert fatal) (tls-fatal-message fatal))
+           (printf "memory growth: ~a MB\n" (quotient (- (current-memory-use) before) (* 1024 1024)))]
+    [(= (add1 i) N) (printf "all ~a records buffered without rejection; memory growth ~a MB (no cap enforced)\n"
+                            N (quotient (- (current-memory-use) before) (* 1024 1024)))]
+    [else (loop m* (add1 i))]))

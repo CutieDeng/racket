@@ -78,4 +78,79 @@
   (check-not-exn (lambda () (check-hostname leaf-ip "::1")))
   (check-not-exn (lambda () (check-hostname leaf-ip "leaf-ip.example.test")))
   (check-exn exn:fail? (lambda () (check-hostname leaf-ip "127.0.0.2")))
-  (check-exn exn:fail? (lambda () (check-hostname leaf-ip "other.example.test"))))
+  (check-exn exn:fail? (lambda () (check-hostname leaf-ip "other.example.test")))
+
+  ;; ---- paths and findings without a verdict (chain-paths / path-findings) ----
+  (define leaf (der "leaf-ip.crt"))
+  (define inter (der "inter-plain.crt"))
+  (define (paths chain anchors #:purpose [purpose 'server] #:limit [limit 16])
+    (define-values (ps failure truncated?) (chain-paths chain anchors #:purpose purpose #:limit limit))
+    ps)
+  (define (failure-code chain anchors)
+    (define-values (ps failure truncated?) (chain-paths chain anchors #:purpose 'server))
+    (and failure (finding-code failure)))
+  (define (codes path anchors #:purpose [purpose 'server])
+    (for/list ([f (in-list (path-findings path anchors #:purpose purpose))])
+      (list (finding-code f) (finding-index f))))
+  ;; one path, also from an unordered chain with an unrelated certificate
+  (check-equal? (paths (list leaf inter) (list root)) (list (list leaf inter root)))
+  (check-equal? (paths (list leaf (der "inter-noku.crt") inter) (list root)) (list (list leaf inter root)))
+  ;; with the intermediate also loaded: it is not self-signed, so it does not
+  ;; end a path (libssl without partial chains); the path goes on to the root,
+  ;; once (the loaded and the presented copy are one certificate)
+  (check-equal? (paths (list leaf inter) (list root inter)) (list (list leaf inter root)))
+  (check-equal? (paths (list leaf inter) (list root inter) #:limit 1) (list (list leaf inter root)))
+  (check-equal? (paths (list leaf) (list root inter)) (list (list leaf inter root)))
+  (check-equal? (paths (list leaf inter) (list inter)) '())
+  (check-equal? (failure-code (list leaf inter) (list inter)) 'unknown-issuer)
+  (check-regexp-match #rx"no trusted anchor for issuer"
+                      (verifies? (list leaf inter) #:anchors (list inter)))
+  ;; trust settings that name the purpose do end a path there: the shorter
+  ;; path first, as verify-chain uses it
+  (let ([trusted-inter (trust-entry inter '("1.3.6.1.5.5.7.3.1") #f)])
+    (check-equal? (paths (list leaf inter) (list root trusted-inter))
+                  (list (list leaf inter) (list leaf inter root)))
+    (check-equal? (paths (list leaf inter) (list trusted-inter)) (list (list leaf inter)))
+    (check-true (verifies? (list leaf inter) #:anchors (list trusted-inter)))
+    ;; ... for that purpose only
+    (check-equal? (paths (list leaf inter) (list trusted-inter) #:purpose 'client) '()))
+  ;; a CA-issued leaf loaded as its own anchor is not a complete path, with
+  ;; trust settings that name the purpose either (`openssl verify -CAfile
+  ;; leaf-t-server.pem leaf.crt`: unable to get local issuer certificate)
+  (check-equal? (paths (list leaf inter) (list leaf)) '())
+  (check-equal? (paths (list leaf inter) (list (trust-entry leaf '("1.3.6.1.5.5.7.3.1") #f))) '())
+  (check-equal? (paths (list leaf inter) (list root (trust-entry leaf '("1.3.6.1.5.5.7.3.1") #f)))
+                (list (list leaf inter root)))
+  ;; a chain that includes its root, and a pinned self-signed certificate:
+  ;; each path once
+  (check-equal? (paths (list leaf inter root) (list root)) (list (list leaf inter root)))
+  (check-equal? (paths (list root) (list root)) (list (list root)))
+  (check-equal? (paths (list leaf inter) (list root leaf)) (list (list leaf inter root)))
+  ;; no path: the reason verify-chain would give
+  (check-equal? (paths (list leaf) (list root)) '())
+  (check-equal? (failure-code (list leaf) (list root)) 'unknown-issuer)
+  (check-equal? (failure-code (list leaf inter) '()) 'unknown-issuer)
+  ;; every problem of a path, not just the first
+  (check-equal? (codes (list (der "leaf-clientauth.crt") root) (list root)) '((extended-key-usage 0)))
+  (check-equal? (codes (list (der "leaf-clientauth.crt") root) (list root) #:purpose 'client) '())
+  (check-equal? (codes (list (der "leaf-noku.crt") (der "inter-noku.crt") root) (list root))
+                '((issuer-key-usage 1)))
+  (check-equal? (codes (list (der "leaf-p0.crt") (der "inter-p0-sub.crt") (der "inter-p0.crt") root) (list root))
+                '((path-length 2)))
+  ;; a distrusted intermediate: verify-chain rejects, chain-paths still shows
+  ;; the path and path-findings says why
+  (define distrust-inter (trust-entry inter #f '("2.5.29.37.0")))
+  (check-regexp-match #rx"rejected" (verifies? (list leaf inter) #:anchors (list root distrust-inter)))
+  (check-equal? (paths (list leaf inter) (list root distrust-inter)) (list (list leaf inter root)))
+  (check-equal? (codes (list leaf inter root) (list root distrust-inter)) '((rejected 1)))
+  (check-equal? (codes (list (der "leaf-clientauth.crt") root) (list distrust-inter root))
+                '((extended-key-usage 0)))
+  ;; bounded work: many copies of the intermediate (each its own candidate)
+  (define copies (for/list ([i (in-range 200)]) (bytes-copy inter)))
+  (define start (current-inexact-milliseconds))
+  (define-values (many many-failure many-truncated?) (chain-paths (cons leaf copies) (list root) #:limit 1000))
+  (check-true (< 0 (length many) 64))
+  (check-true many-truncated?)
+  (check-equal? (finding-code many-failure) 'too-complex)
+  (check-true (verifies? (cons leaf copies)))
+  (check-true (< (- (current-inexact-milliseconds) start) 5000)))

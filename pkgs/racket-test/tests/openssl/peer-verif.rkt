@@ -129,10 +129,11 @@
 (go #t)
 (go #t #:early 'req)
 (go #f)
+;; The #:later cases renegotiate on an established TLS 1.2 connection
+;; (RFC 5746; the server asks for the client's certificate after the fact).
 (when can-tls12?
-  (go #t #:later 'try))
-(go #f #:later 'try)
-(when can-tls12?
+  (go #t #:later 'try)
+  (go #f #:later 'try)
   (go #t #:later 'req))
 
 (define (check-fail thunk)
@@ -144,5 +145,6 @@
     (error 'test "failed: ~s" s)))
 
 (check-fail (lambda () (go #f #:early 'req #:accept-fail? #t)));
-(go #f #:later 'req #:verify-fail? #t)
+(when can-tls12?
+  (go #f #:later 'req #:verify-fail? #t))
 

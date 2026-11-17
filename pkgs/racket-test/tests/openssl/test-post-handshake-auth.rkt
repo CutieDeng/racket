@@ -7,8 +7,8 @@
 ;; `ssl-set-verify!` / `ssl-try-verify!` on an established connection: the
 ;; server asks the client for its certificate after the handshake (TLS 1.3
 ;; post-handshake authentication) and `ssl-peer-verified?` reflects the
-;; answer when the call returns. On a TLS 1.2 connection the call fails
-;; (libssl renegotiated there; this implementation does not).
+;; answer when the call returns. On a TLS 1.2 connection the server
+;; renegotiates (RFC 5746), as libssl did.
 
 (define (server-ctx)
   (define ctx (ssl-make-server-context 'auto))
@@ -91,16 +91,19 @@
     (check-regexp-match #rx"ssl-try-verify!: failed" (cadr (cadr report)))
     (check-false (caddr report))
     (check-regexp-match #rx"unknown_ca" (cadr line)))
-  ;; TLS 1.2: the server renegotiates (RFC 5746) and gets the client's certificate
+  ;; TLS 1.2: the same calls renegotiate (RFC 5746)
   (let-values ([(report line) (run ssl-set-verify! (client-ctx 'tls12 #:key client-key #:cert client-crt))])
     (check-equal? report (list "before" 'ok #t client-subject) "TLS 1.2 renegotiation, trusted client certificate")
     (check-equal? line "after"))
-  ;; TLS 1.2 try-verify without a client certificate: the renegotiation proceeds, not verified
   (let-values ([(report line) (run ssl-try-verify! (client-ctx 'tls12))])
     (check-equal? report (list "before" 'ok #f #f) "TLS 1.2 renegotiation, no client certificate")
     (check-equal? line "after"))
-  ;; TLS 1.2 set-verify without a client certificate: the renegotiation fails on the server
   (let-values ([(report line) (run ssl-set-verify! (client-ctx 'tls12))])
     (check-equal? (car report) "before")
     (check-regexp-match #rx"ssl-set-verify!: failed .*certificate required" (cadr (cadr report)))
-    (check-false (caddr report))))
+    (check-false (caddr report)))
+  ;; a self-signed client certificate is rejected in a renegotiation too
+  (let-values ([(report line) (run ssl-try-verify! (client-ctx 'tls12 #:key self-signed-pem #:cert self-signed-pem))])
+    (check-regexp-match #rx"ssl-try-verify!: failed" (cadr (cadr report)))
+    (check-false (caddr report))
+    (check-regexp-match #rx"unknown_ca" (cadr line))))

@@ -5,6 +5,8 @@
 
 本目录原先存放"当前失败、修复后应通过"的测试;全部修复后,测试已移入 `tests/openssl/`
 (见下表),本目录只剩本文件与 `repro/` 下两个演示脚本(`info.rkt` 将其排除于 `raco test`)。
+2026-11-02 起旧引擎(`rktcrypto-tls13.rkt`/`rktcrypto-tls12.rkt`)已删除,TLS 由 sans-IO 机器(`openssl/private/tls/`)与端口驱动
+(`rktcrypto-driver.rkt`)实现;两个演示脚本改为驱动公开的 `openssl/tls-machine`,预期输出不变(REJECTED)。
 
 ## 0. 结论
 
@@ -22,6 +24,8 @@
 | S2 | 握手前明文 application_data 无界缓冲 | 已修复 | 3177a562d8 | `repro/handshake-unbounded-buffer.rkt` 输出 REJECTED |
 | S3 | 畸形握手消息抛 `exn:fail:contract` | 未处理 | — | — |
 | S4 | 客户端不按策略检查服务端所选 1.3 套件 | 未处理(信息) | — | — |
+| T1 | `TRUSTED CERTIFICATE` 的 reject/trust 设置被丢弃,按无限制根加载 | 已修复 | fix/os-trust-distrust | `test-trust-settings.rkt`(42) |
+| T2 | macOS/Windows 只取系统根,不取 OS 的 distrust(上游 #5643) | macOS 已修复;Windows 未做 | fix/os-trust-distrust | `test-system-trust.rkt`(macOS;含联网项) |
 
 另有两项修复不在原清单:握手失败异常文本改为上游形式 `<who>: connect failed (...)` /
 `accept failed (...)`(`peer-verif2.rkt` 依赖),`ssl-peer-subject-name` / `ssl-peer-issuer-name`
@@ -112,6 +116,29 @@ HMAC 内层哈希压缩块数 = 1 + ⌈(13 + frag-len + 1 + L)/B⌉(B = 64/128,L
 3. `ssl-try-verify!` 文档已改为与实现一致(出示但验证失败的证书被拒绝)。
 4. 关闭写方向时若对端已先关闭,不发送 close_notify(与上游实测一致,`basic.rkt` 依赖)。
 5. S3/S4 未处理。
+
+### 1.4 信任设置与 OS distrust(2026-10-31,上游 racket/racket#5643)
+
+分支 `fix/os-trust-distrust`。
+
+- **T1(已验证)**:`pem->der-list` 的标签匹配未锚定,`TRUSTED CERTIFICATE` 被当作普通证书,aux 中的
+  reject/trust 用途丢失。修复:标签精确匹配(`CERTIFICATE`/`X509 CERTIFICATE`/`TRUSTED CERTIFICATE`),
+  `pem->trust-entries` 保留用途,`verify-chain` 按 libssl `obj_trust` 判定(reject 含用途或 anyEKU → 拒;
+  有 trust 列表但不含用途或 anyEKU → 拒;reject 优先)。被拒证书按 subject+公钥匹配,出现在路径任意位置
+  (含对端自带的副本)即拒,对应 libssl 的 `X509_V_FLAG_TRUSTED_FIRST` 效果。aux 解析失败的条目丢弃。
+  新增 `ssl-load-distrusted-certificates!`。对拍:`generate-trust-certs.sh --oracle`(`openssl verify`,
+  OpenSSL 3.6)27 例 0 不一致;变异测试(禁用 reject 判定)13 项失败。
+- **路径构建(已验证)**:`verify-chain` 的路径构建改为有界深度优先搜索(签名校验预算 64,候选逐个惰性
+  校验):首条路径与原贪心查找一致,原贪心走入死路时可回溯;无路径时的报错仍是深度优先顺序的第一个死路,
+  与原文案相同。策略检查经 `problem!` 报告,可收集全部发现项(`chain-paths`/`path-findings`)。
+  单次验证 microbench:101–118 µs(原)vs 103–116 µs(新),差异在噪声内;同名证书 200 张在预算内结束。
+- **T2(macOS 已验证)**:Apple 的 distrust 存于 trustd 私有库 `valid.sqlite3`(按签发者证书 SHA-256 索引,
+  含 allowlist/日期约束),不在 keychain/trust settings,无法以"加载 distrust 证书"方式获取。
+  修复:`(macosx-keychain #f)` 改为系统评估源(`rktcrypto-macos-trust.rkt`,`SecTrustEvaluateWithError`,
+  关网络抓取,主机名不交系统),并成为 macOS 默认源;组合 = 已加载根验证通过 **或** 系统信任;显式
+  distrust 对系统建出的链同样一票否决。实测:`'secure` 连 emudhra 被拒("certificate is blocked"),
+  example/github 通过;单次验证 1.72–1.74 ms(原导出 160 根方式 1.19–1.23 ms)。Windows
+  (`CertGetCertificateChain`+`CertVerifyCertificateChainPolicy`)未实现,本机无法验证。
 
 ## 2. 不属于 rktcrypto 的失败
 

@@ -174,6 +174,40 @@
       (check-true (path-result-valid? (caddr (cadr r))))
       (check-equal? (anchor-of (caddr (cadr r))) '(root #t))))
 
+  ;; a resumed session, which exchanges no certificates, reports the chain
+  ;; and the result object of the handshake that authenticated it, on both
+  ;; sides (a full handshake makes a new result, so eq? also shows that the
+  ;; second connection resumed)
+  (for ([protocol '(auto tls12)])
+    (define cc (client-context #:protocol protocol #:anchors cacert #:verify? #t #:identity? #t))
+    (define sc (server-context #:verify ssl-try-verify!))
+    (define-values (c1 s1) (connect cc sc))
+    (define-values (c2 s2) (connect cc sc))
+    (check-pred path-result? (caddr c1))
+    (check-eq? (caddr c2) (caddr c1) (format "~a, resumed: the client reports the original result" protocol))
+    (check-equal? (cadr c2) (list server-der))
+    (check-pred path-result? (caddr s1))
+    (check-eq? (caddr s2) (caddr s1) (format "~a, resumed: the server reports the original result" protocol))
+    (check-equal? (cadr s2) (list client-der))
+    ;; another context starts over
+    (define-values (c3 _s3) (connect (client-context #:protocol protocol #:anchors cacert #:verify? #t) sc))
+    (check-false (eq? (caddr c3) (caddr c1))))
+
+  ;; trust settings in the result: a distrusted certificate on the path is a
+  ;; problem, and a distrusted anchor is not an anchor
+  (let* ([ctx (client-context #:anchors cacert)])
+    (ssl-load-distrusted-certificates! ctx server-crt)
+    (define-values (seen _s) (connect ctx))
+    (define r (caddr seen))
+    (check-equal? (car seen) #f "distrusted leaf, not enforcing: not verified")
+    (check-false (path-result-valid? r))
+    (check-equal? (map path-problem-check (path-result-problems r)) '(trust-settings))
+    (check-equal? (map path-problem-index (path-result-problems r)) '(0)))
+  (let* ([ctx (client-context #:anchors cacert)])
+    (ssl-load-distrusted-certificates! ctx cacert)
+    (define-values (seen _s) (connect ctx))
+    (check-false (path-result-anchor (caddr seen)) "distrusted root: no anchor"))
+
   ;; the client trusts only the intermediate (not self-signed). The result
   ;; reports a partial chain; ssl-set-verify! and ssl-peer-verified? follow
   ;; libssl, where only a self-signed anchor ends a path.
