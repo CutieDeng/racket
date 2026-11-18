@@ -4308,25 +4308,21 @@ scheme_init_pvector(Scheme_Startup_Env *env)
                            pvector_hash2);
 
   p = scheme_make_folding_prim(core_pvector_p, "core-pvector?", 1, 1, 1);
-  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_UNARY_INLINED
-                                                            | SCHEME_PRIM_IS_OMITABLE
+  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_OMITABLE
                                                             | SCHEME_PRIM_PRODUCES_BOOL);
   scheme_addto_prim_instance("core-pvector?", p, env);
 
   p = scheme_make_immed_prim(core_pvector_empty_prim, "core-pvector-empty", 0, 0);
-  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_NARY_INLINED
-                                                            | SCHEME_PRIM_IS_OMITABLE);
+  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_OMITABLE);
   scheme_addto_prim_instance("core-pvector-empty", p, env);
 
   p = scheme_make_folding_prim(core_pvector_empty_p, "core-pvector-empty?", 1, 1, 1);
-  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_UNARY_INLINED
-                                                            | SCHEME_PRIM_IS_OMITABLE
+  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_OMITABLE
                                                             | SCHEME_PRIM_PRODUCES_BOOL);
   scheme_addto_prim_instance("core-pvector-empty?", p, env);
 
   p = scheme_make_folding_prim(core_pvector_length_prim, "core-pvector-length", 1, 1, 1);
-  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_UNARY_INLINED
-                                                            | SCHEME_PRIM_PRODUCES_FIXNUM);
+  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_PRODUCES_FIXNUM);
   scheme_addto_prim_instance("core-pvector-length", p, env);
 
   scheme_addto_prim_instance("core-pvector-shape-stats",
@@ -4357,29 +4353,25 @@ scheme_init_pvector(Scheme_Startup_Env *env)
   p = scheme_make_immed_prim(core_make_single_pvector,
                              "core-make-single-pvector",
                              1, 1);
-  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_UNARY_INLINED
-                                                            | SCHEME_PRIM_IS_OMITABLE_ALLOCATION);
+  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_OMITABLE_ALLOCATION);
   scheme_addto_prim_instance("core-make-single-pvector", p, env);
 
   p = scheme_make_immed_prim(core_make_deep2_pvector,
                              "core-make-deep2-pvector",
                              2, 2);
-  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_BINARY_INLINED
-                                                            | SCHEME_PRIM_IS_OMITABLE_ALLOCATION);
+  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_OMITABLE_ALLOCATION);
   scheme_addto_prim_instance("core-make-deep2-pvector", p, env);
 
   p = scheme_make_immed_prim(core_make_deep3_pvector,
                              "core-make-deep3-pvector",
                              3, 3);
-  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_NARY_INLINED
-                                                            | SCHEME_PRIM_IS_OMITABLE_ALLOCATION);
+  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_OMITABLE_ALLOCATION);
   scheme_addto_prim_instance("core-make-deep3-pvector", p, env);
 
   p = scheme_make_immed_prim(core_make_deep4_pvector,
                              "core-make-deep4-pvector",
                              4, 4);
-  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_NARY_INLINED
-                                                            | SCHEME_PRIM_IS_OMITABLE_ALLOCATION);
+  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_OMITABLE_ALLOCATION);
   scheme_addto_prim_instance("core-make-deep4-pvector", p, env);
   scheme_addto_prim_instance("core-make-pvector",
                              scheme_make_immed_prim(core_make_pvector,
@@ -4399,49 +4391,42 @@ scheme_init_pvector(Scheme_Startup_Env *env)
   p = scheme_make_noncm_prim(core_pvector_ref_prim,
                              "core-pvector-ref",
                              2, 2);
-  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_BINARY_INLINED);
   scheme_addto_prim_instance("core-pvector-ref", p, env);
   p = scheme_make_immed_prim(core_unsafe_pvector_length_prim,
                              "core-unsafe-pvector-length",
                              1, 1);
   SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_UNSAFE_FUNCTIONAL
-                                                            | SCHEME_PRIM_IS_UNARY_INLINED
                                                             | SCHEME_PRIM_PRODUCES_FIXNUM);
   scheme_addto_prim_instance("core-unsafe-pvector-length", p, env);
 
   p = scheme_make_immed_prim(core_unsafe_pvector_ref_prim,
                              "core-unsafe-pvector-ref",
                              2, 2);
-  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_UNSAFE_FUNCTIONAL
-                                                            | SCHEME_PRIM_IS_BINARY_INLINED);
+  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_UNSAFE_FUNCTIONAL);
   scheme_addto_prim_instance("core-unsafe-pvector-ref", p, env);
 
   p = scheme_make_immed_prim(core_unsafe_pvector_view_left_prim,
                              "core-unsafe-pvector-view-left",
                              1, 1);
-  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_UNSAFE_FUNCTIONAL
-                                                            | SCHEME_PRIM_IS_UNARY_INLINED);
+  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_UNSAFE_FUNCTIONAL);
   scheme_addto_prim_instance("core-unsafe-pvector-view-left", p, env);
 
   p = scheme_make_immed_prim(core_unsafe_pvector_view_right_prim,
                              "core-unsafe-pvector-view-right",
                              1, 1);
-  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_UNSAFE_FUNCTIONAL
-                                                            | SCHEME_PRIM_IS_UNARY_INLINED);
+  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_UNSAFE_FUNCTIONAL);
   scheme_addto_prim_instance("core-unsafe-pvector-view-right", p, env);
 
   p = scheme_make_immed_prim(core_unsafe_pvector_view_left_prim,
                              "core-unsafe-pvector-first",
                              1, 1);
-  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_UNSAFE_FUNCTIONAL
-                                                            | SCHEME_PRIM_IS_UNARY_INLINED);
+  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_UNSAFE_FUNCTIONAL);
   scheme_addto_prim_instance("core-unsafe-pvector-first", p, env);
 
   p = scheme_make_immed_prim(core_unsafe_pvector_view_right_prim,
                              "core-unsafe-pvector-last",
                              1, 1);
-  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_UNSAFE_FUNCTIONAL
-                                                            | SCHEME_PRIM_IS_UNARY_INLINED);
+  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_UNSAFE_FUNCTIONAL);
   scheme_addto_prim_instance("core-unsafe-pvector-last", p, env);
 
   scheme_addto_prim_instance("core-pvector-set",
@@ -4452,13 +4437,11 @@ scheme_init_pvector(Scheme_Startup_Env *env)
   p = scheme_make_noncm_prim(core_pvector_cons_left_prim,
                              "core-pvector-cons-left",
                              2, 2);
-  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_BINARY_INLINED);
   scheme_addto_prim_instance("core-pvector-cons-left", p, env);
 
   p = scheme_make_noncm_prim(core_pvector_cons_right_prim,
                              "core-pvector-cons-right",
                              2, 2);
-  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_BINARY_INLINED);
   scheme_addto_prim_instance("core-pvector-cons-right", p, env);
   scheme_addto_prim_instance("core-pvector-pop-left",
                              scheme_make_noncm_prim(core_pvector_pop_left_prim,
@@ -4538,13 +4521,11 @@ scheme_init_pvector(Scheme_Startup_Env *env)
   p = scheme_make_immed_prim(core_pvector_view_left,
                              "core-pvector-view-left",
                              1, 1);
-  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_UNARY_INLINED);
   scheme_addto_prim_instance("core-pvector-view-left", p, env);
 
   p = scheme_make_immed_prim(core_pvector_view_right,
                              "core-pvector-view-right",
                              1, 1);
-  SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_UNARY_INLINED);
   scheme_addto_prim_instance("core-pvector-view-right", p, env);
 }
 
