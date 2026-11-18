@@ -997,6 +997,30 @@ static Scheme_Object *crypto_mldsa65_verify(int argc, Scheme_Object **argv)
   return (r == 1) ? scheme_true : scheme_false;
 }
 
+/* ---------- FFI entry points ---------- */
+
+/* The collection libraries reach librktcrypto through `(ffi-lib #f)`,
+   which finds only the functions that are linked into the executable.
+   A static link takes just the archive members that something refers
+   to, and the primitives above refer to a subset. Referring to every
+   entry of the FFI table here makes the linker keep them all. */
+
+#ifdef MZ_PRECISE_GC
+START_XFORM_SKIP;
+#endif
+
+#define Sforeign_symbol(name, addr) if (!strcmp(name, want)) return addr
+void *scheme_rktcrypto_ffi_entry(const char *want)
+{
+# include "rktcrypto.inc"
+  return NULL;
+}
+#undef Sforeign_symbol
+
+#ifdef MZ_PRECISE_GC
+END_XFORM_SKIP;
+#endif
+
 #endif /* RKTCRYPTO_UNAVAILABLE */
 
 /* ---------- registration ---------- */
