@@ -1771,8 +1771,16 @@ DEEP_BOX1_L:
       else
         vec = so;
 
-      /* handle cycles: */
-      scheme_hash_set(*ht, so, vec);
+      /* handle cycles: a vector's copy exists already; a pvector is
+         built from its copied elements at the end, so a shell is
+         recorded as its copy, and the shell takes over the content of
+         the pvector that is built */
+      if (SCHEME_PVECTORP(so) && set_mode) {
+        Scheme_Object *shell;
+        shell = scheme_make_pvector_shell();
+        scheme_hash_set(*ht, so, shell);
+      } else
+        scheme_hash_set(*ht, so, vec);
       i = 0;
       
       IFS_PUSH(vec);
@@ -1822,9 +1830,16 @@ DEEP_VEC2:
       if (SCHEME_PVECTORP(so)) {
         --pv_depth;
         if (set_mode) {
-          new_so = scheme_vector_to_pvector(vec);
-          /* later occurrences get the pvector, not the element vector */
-          scheme_hash_set(*ht, so, new_so);
+          if (size) {
+            Scheme_Object *built;
+            built = scheme_vector_to_pvector(vec);
+            new_so = scheme_hash_get(*ht, so);
+            scheme_pvector_shell_sync(new_so, built);
+          } else {
+            /* the empty pvector is a single object */
+            new_so = scheme_vector_to_pvector(vec);
+            scheme_hash_set(*ht, so, new_so);
+          }
         } else
           new_so = so;
       } else if (set_mode) {

@@ -102,7 +102,9 @@
            (wrap/len rest (unsafe-fx- len 1))))))
   #:property prop:serializable
   (make-serialize-info
-   (lambda (pv) (vector (pvector->vector pv)))
+   ;; immutable vectors, so that `serialize` reports a pvector that
+   ;; reaches itself as a cycle of immutable values
+   (lambda (pv) (vector-immutable (vector->immutable-vector (pvector->vector pv))))
    (cons 'deserialize-pvector
          (module-path-index-join '(submod "." deserialize)
                                  (variable-reference->module-path-index
@@ -2892,7 +2894,9 @@
     (raw:pvector-install-struct-property!
      prop:serializable
      (make-serialize-info
-      (lambda (pv) (vector (pvector->vector pv)))
+      ;; immutable vectors, so that `serialize` reports a pvector that
+      ;; reaches itself as a cycle of immutable values
+      (lambda (pv) (vector-immutable (vector->immutable-vector (pvector->vector pv))))
       (cons 'deserialize-pvector
             (module-path-index-join '(submod "." deserialize)
                                     (variable-reference->module-path-index
