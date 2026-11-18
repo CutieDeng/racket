@@ -805,22 +805,11 @@ static int check_cycles_fast(Scheme_Object *obj, PrintParams *pp, int *fast_chec
     }
     obj->type = t;
   } else if (SCHEME_PVECTORP(obj)) {
-    /* the elements are copied out first, since the walk below marks
-       objects by negating their type tag */
-    intptr_t i, len;
-    Scheme_Object *vec;
-
-    if ((write >= 3) || scheme_pvector_custom_writer)
-      return -1; /* needs unquote, or the installed writer decides the sub-objects */
-    vec = scheme_pvector_to_vector(obj);
-    obj->type = -t;
-    len = SCHEME_VEC_SIZE(vec);
-    for (i = 0; i < len; i++) {
-      cycle = check_cycles_fast(SCHEME_VEC_ELS(vec)[i], pp, fast_checker_counter, write);
-      if (cycle)
-	break;
-    }
-    obj->type = t;
+    /* Reaching the elements allocates (they live in a tree), and this
+       function must not allocate: it runs with the type tags of the
+       enclosing containers negated and its locals unregistered. The
+       slow path, `check_cycles`, can allocate. */
+    return -1;
   } else if (SCHEME_STENCIL_VECTORP(obj)) {
     Scheme_Stencil_Vector *sv = (Scheme_Stencil_Vector *)obj;
     int i, len;
