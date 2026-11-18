@@ -76,18 +76,29 @@
                                    "value" orig-v))
           (loop next))]
        [(pvector-placeholder? v)
-        ;; resolve the elements first (they may contain further
-        ;; placeholders), then build the pvector; pvectors are
-        ;; immutable, so no shell is needed for cycles through the
-        ;; placeholder itself -- graph references resolve through the
-        ;; elements
-        (let ([p (core-list->pvector
-                  (let eloop ([es (pvector-placeholder-elements v)])
-                    (if (null? es)
-                        '()
-                        (cons (loop (car es)) (eloop (cdr es))))))])
-          (hashtable-set! ht v p)
-          p)]
+        ;; A pvector is immutable, but a graph reference inside its
+        ;; elements can refer back to it, so a shell is registered
+        ;; before the elements are resolved, as for the other kinds of
+        ;; immutable values here. The shell is a pvector of the same
+        ;; length, which has the same top-level record type as the
+        ;; result; its fields are replaced by the result's at the end.
+        (let ([es (pvector-placeholder-elements v)])
+          (cond
+           [(null? es)
+            (let ([p (core-list->pvector '())])
+              (hashtable-set! ht v p)
+              p)]
+           [else
+            (let ([shell (core-list->pvector (#%map (lambda (e) #f) es))])
+              (hashtable-set! ht v shell)
+              (core-pvector-shell-sync!
+               shell
+               (core-list->pvector
+                (let eloop ([es es])
+                  (if (null? es)
+                      '()
+                      (cons (loop (car es)) (eloop (cdr es)))))))
+              shell)]))]
        [(pair? v)
         (let ([p (cons #f #f)])
           (hashtable-set! ht v p)

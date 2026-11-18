@@ -1409,6 +1409,8 @@ Scheme_Object *scheme_resolve_placeholders(Scheme_Object *obj);
 #define SCHEME_PVECTOR_PLACEHOLDER_KIND 4
 Scheme_Object *scheme_list_to_pvector(Scheme_Object *list);
 Scheme_Object *scheme_vector_to_pvector(Scheme_Object *vec);
+Scheme_Object *scheme_make_pvector_shell(void);
+XFORM_NONGCING void scheme_pvector_shell_sync(Scheme_Object *shell, Scheme_Object *src);
 
 #define SCHEME_STX_VAL(s) ((Scheme_Stx *)s)->val
 

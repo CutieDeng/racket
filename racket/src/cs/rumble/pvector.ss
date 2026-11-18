@@ -1679,6 +1679,22 @@
 (define (core-vector->pvector vec)
   (core-vector->pvector/no-copy (core-vector-copy/immutable vec)))
 
+;; Makes the pvector `dest` the same as `src` by replacing its
+;; top-level fields; both must have the same length, so that they have
+;; the same top-level record type. Used by `make-reader-graph` to tie
+;; a pvector that reaches itself. The fields are declared immutable,
+;; so this is only for a `dest` that no one has inspected yet.
+(define (core-pvector-shell-sync! dest src)
+  (let ([n (cond
+            [(and (core-pvector-inline? src) (core-pvector-inline? dest)) 5]
+            [(and (core-pvector-large-finger? src) (core-pvector-large-finger? dest)) 12]
+            [else (raise-arguments-error 'make-reader-graph
+                                         "internal error: pvector shell mismatch")])])
+    (let loop ([i 0])
+      (when (fx< i n)
+        (#%$record-set! dest i (#%$record-ref src i))
+        (loop (fx+ i 1))))))
+
 (define (core-list->pvector lst)
   (let ([len (core-list-length lst)])
     (cond

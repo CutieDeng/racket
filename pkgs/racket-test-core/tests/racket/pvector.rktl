@@ -1984,6 +1984,102 @@
   (test #t eq? v (pvector-ref (cadr v) 0))
 ) ; end let
 
+;; a graph reference inside a pvector literal can refer back to the
+;; pvector itself, directly or through other values
+(let ([rd (lambda (s)
+            (read (open-input-string s
+                  ) ; end open-input-string
+            ) ; end read
+          ) ; end lambda
+      ] ; end rd
+     ) ; end bindings
+  (let ([c (rd "#0=#pvector(1 #0#)")])
+    (test #t pvector? c)
+    (test 2 pvector-length c)
+    (test 1 pvector-ref c 0)
+    (test #t eq? c (pvector-ref c 1))
+    (test #t eq? c (pvector-last c))
+    ;; a functional update makes a new pvector that refers to the old one
+    (test #t eq? c (pvector-ref (pvector-set c 0 'z) 1))
+    (test 3 pvector-length (pvector-cons-right c 'end))
+  ) ; end let
+  (let ([c (rd "#0=#pvector(1 (#0#) 3)")])
+    (test #t eq? c (car (pvector-ref c 1)))
+    (test 3 pvector-ref c 2)
+  ) ; end let
+  ;; more elements than fit in the pvector's top-level record
+  (let ([c (rd (string-append "#0=#pvector("
+                              (apply string-append
+                                     (for/list ([i 40]) (format "~a " i))
+                              ) ; end apply
+                              "#0# (x #0#))"
+               ) ; end string-append
+           ) ; end rd
+        ])
+    (test 42 pvector-length c)
+    (test 39 pvector-ref c 39)
+    (test #t eq? c (pvector-ref c 40))
+    (test #t eq? c (cadr (pvector-ref c 41)))
+  ) ; end let
+  ;; two pvectors that reach each other
+  (let* ([c (rd "#0=#pvector(a #1=#pvector(b #0# #1#))")]
+         [d (pvector-ref c 1)])
+    (test #t eq? c (pvector-ref d 1))
+    (test #t eq? d (pvector-ref d 2))
+  ) ; end let*
+  ;; sharing without a cycle, and the empty pvector
+  (let ([c (rd "#pvector(#0=(1 2) #0# #1=#pvector(x) #1#)")])
+    (test #t eq? (pvector-ref c 0) (pvector-ref c 1))
+    (test #t eq? (pvector-ref c 2) (pvector-ref c 3))
+  ) ; end let
+  (let ([c (rd "#0=(#pvector() . #0#)")])
+    (test 0 pvector-length (car c))
+    (test #t eq? c (cdr c))
+  ) ; end let
+  ;; printing shows the cycle, and the output reads back
+  (let ([c (rd "#0=#pvector(1 (#0#) 3)")]
+        [o (open-output-string)])
+    (write c o)
+    (test "#0=#pvector(1 (#0#) 3)" get-output-string o)
+    (let ([c2 (rd (get-output-string o))])
+      (test #t eq? c2 (car (pvector-ref c2 1)))
+      (test #t equal? c c2)
+    ) ; end let
+  ) ; end let
+  ;; equality and hashing end
+  (test #t equal? (rd "#0=#pvector(1 #0#)") (rd "#0=#pvector(1 #0#)"))
+  (test #f equal? (rd "#0=#pvector(1 #0#)") (rd "#0=#pvector(1 (#0#) 3)"))
+  (test #t = (equal-hash-code (rd "#0=#pvector(1 #0#)"))
+             (equal-hash-code (rd "#0=#pvector(1 #0#)")))
+  (let ([h (make-hash)])
+    (hash-set! h (rd "#0=#pvector(1 #0#)") 'found)
+    (test 'found hash-ref h (rd "#0=#pvector(1 #0#)") #f)
+  ) ; end let
+  ;; `serialize` refuses it in the way that it refuses an immutable
+  ;; vector that reaches itself, and a mutable value on the cycle
+  ;; makes the cycle serializable; a pvector is serializable only where
+  ;; it is a structure (Racket CS)
+  (let ([serialize (dynamic-require 'racket/serialize 'serialize)]
+        [deserialize (dynamic-require 'racket/serialize 'deserialize)]
+        [serializable? (dynamic-require 'racket/serialize 'serializable?)])
+   (when (serializable? (pvector 1))
+    (err/rt-test (serialize (rd "#0=#pvector(1 #0#)"))
+                 (lambda (e)
+                   (and (exn:fail? e)
+                        (regexp-match? #rx"cycle of immutable values" (exn-message e))
+                   ) ; end and
+                 ) ; end lambda
+    ) ; end err/rt-test
+    (let ([r (deserialize (serialize (rd "#0=#(1 #pvector(#0#))")))])
+      (test #t eq? r (pvector-ref (vector-ref r 1) 0))
+    ) ; end let
+    (let ([p (pvector 1 (list 2 "s") (pvector 3))])
+      (test #t equal? p (deserialize (serialize p)))
+    ) ; end let
+   ) ; end when
+  ) ; end let
+) ; end let
+
 ;; adapter-layer semantics: one-argument map is an arity error, the
 ;; member equality sees the sought value first, and the partition
 ;; predicate runs once per element

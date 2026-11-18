@@ -3913,6 +3913,42 @@ scheme_vector_to_pvector(Scheme_Object *vec)
   return pvector_from_vector(vec);
 }
 
+/* A shell is an empty-looking pvector that later takes over the
+   content of another pvector, so that a pvector that reaches itself
+   through its elements can be built: the shell is what the elements
+   refer to. scheme_pvector_shell_sync() makes the shell the same
+   pvector as `src` by copying the top-level record, which has the
+   same size for every pvector. Used by `make-reader-graph` and by the
+   place-message copier. */
+Scheme_Object *
+scheme_make_pvector_shell(void)
+{
+  Scheme_PVector *pv;
+
+  pv = (Scheme_PVector *)scheme_malloc_tagged(sizeof(Scheme_PVector));
+  pv->iso.so.type = scheme_pvector_type;
+  pv->length = 0;
+  pv->shape = SCHEME_PVECTOR_EMPTY;
+
+  return (Scheme_Object *)pv;
+}
+
+void
+scheme_pvector_shell_sync(Scheme_Object *shell, Scheme_Object *src)
+{
+  Scheme_PVector *d = (Scheme_PVector *)shell, *s = (Scheme_PVector *)src;
+
+  d->length = s->length;
+  d->shape = s->shape;
+  d->prefix_len = s->prefix_len;
+  d->suffix_len = s->suffix_len;
+  d->reserved = s->reserved;
+  d->a = s->a;
+  d->b = s->b;
+  d->c = s->c;
+  d->d = s->d;
+}
+
 /* The public layer installs struct properties on the pvector
    representation; this runtime's pvector is not a struct, so only the
    custom writer is kept, for print.c, and the other properties, whose

@@ -114,5 +114,13 @@
   ;; nested tables without cycles keep their content
   (let* ([inner (hash 'a 1)] [t (hash 'x inner 'y inner 'z (hash 'p inner))] [r (rt t)])
     (check 'nested-tables (and (equal? r t) (eq? (hash-ref r 'x) (hash-ref r 'y)) (eq? (hash-ref r 'x) (hash-ref (hash-ref r 'z) 'p)))))
+  ;; a pvector that reaches itself
+  (let* ([rd (lambda (s) (parameterize ([read-accept-graph #t]) (read (open-input-string s))))]
+         [c (rd "#0=#pvector(1 (#0#) 3)")])
+    (check 'cyclic-pvector-allowed (place-message-allowed? c))
+    (let ([r (rt c)])
+      (check 'cyclic-pvector (and (pvector? r) (= 3 (pvector-length r)) (eq? r (car (pvector-ref r 1))) (eqv? 3 (pvector-ref r 2)))))
+    (let* ([d (rd "#0=#pvector(1 #0#)")] [r (rt (pvector 'o d d))] [e (pvector-ref r 1)])
+      (check 'cyclic-pvector-nested (and (pvector? e) (eq? e (pvector-ref e 1)) (eq? e (pvector-ref r 2))))))
   (unless (zero? fails)
     (error 'place-message-sharing "~a checks failed" fails)))

@@ -1087,17 +1087,26 @@ static Scheme_Object *resolve_references(Scheme_Object *obj,
     }
   } else if (SAME_TYPE(SCHEME_TYPE(obj), scheme_table_placeholder_type)
              && (SCHEME_PINT_VAL(obj) == SCHEME_PVECTOR_PLACEHOLDER_KIND)) {
-    /* a `#pvector` literal with graph references: pvectors are
-       immutable, so the elements are resolved first and the pvector
-       is built from them; a reference back to the pvector itself
-       cannot be tied and resolves through its elements */
-    Scheme_Object *lst;
+    /* a `#pvector` literal with graph references: a pvector is
+       immutable, but a graph reference inside its elements can refer
+       back to it, so a shell is registered before the elements are
+       resolved, and the shell takes over the content of the pvector
+       that is built from the resolved elements */
+    Scheme_Object *lst, *shell;
 
     lst = SCHEME_IPTR_VAL(obj);
-    lst = resolve_references(lst, top, dht, tht, self_contained_ht,
-                             clone, tail_depth + 1);
-    result = scheme_list_to_pvector(lst);
-    scheme_hash_set(dht, obj, result);
+    if (SCHEME_NULLP(lst)) {
+      result = scheme_list_to_pvector(lst);
+      scheme_hash_set(dht, obj, result);
+    } else {
+      shell = scheme_make_pvector_shell();
+      scheme_hash_set(dht, obj, shell);
+      lst = resolve_references(lst, top, dht, tht, self_contained_ht,
+                               clone, tail_depth + 1);
+      result = scheme_list_to_pvector(lst);
+      scheme_pvector_shell_sync(shell, result);
+      result = shell;
+    }
   } else if (SAME_TYPE(SCHEME_TYPE(obj), scheme_table_placeholder_type)
              || SCHEME_HASHTRP(obj)
              || (clone && SCHEME_NP_CHAPERONEP(obj) 
