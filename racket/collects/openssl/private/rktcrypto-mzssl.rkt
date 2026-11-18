@@ -439,7 +439,13 @@
   (define (read-in bstr) (dconn-read-in! conn bstr))
   ;; Closing the input port must not send close_notify: TLS shutdown is a
   ;; write-direction action, and it belongs to the output port's close.
-  (make-input-port name read-in #f on-close))
+  ;; With no peek procedure, Racket CS derives peeking and progress events
+  ;; from the read procedure; Racket BC does not, and the port would then be
+  ;; rejected by read-bytes-evt and the other racket/port events. On BC the
+  ;; same derivation comes from make-input-port/read-to-peek.
+  (if (eq? (system-type 'vm) 'racket)
+      (make-input-port/read-to-peek name read-in #f on-close)
+      (make-input-port name read-in #f on-close)))
 
 (define (make-ssl-output conn name on-close shutdown?)
   ;; Every write goes out as a TLS record at once, so the buffer mode is
