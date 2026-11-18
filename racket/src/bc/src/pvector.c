@@ -3420,6 +3420,11 @@ core_pvector_cursor_value_next_prim(int argc, Scheme_Object *argv[])
 
 #define LIT_WHO "pvector-literal->pvector: "
 
+/* bound on the nesting of on-demand definition parsing in the
+   forward-reference form; valid literals need at most about 112 (see
+   `lit_ref`), so this leaves a wide margin */
+#define LIT_MAX_REF_DEPTH 1024
+
 XFORM_NONGCING static const char *lit_kind_name(int kind)
 {
   switch (kind) {
@@ -3599,8 +3604,24 @@ static Scheme_Object *lit_ref(Scheme_Object *id_obj, int expected,
       scheme_raise_exn(MZEXN_FAIL, LIT_WHO "definition id missing: %ld", id);
       return NULL;
     }
-    SCHEME_VEC_ELS(state)[id] = scheme_make_integer(1);
-    v = lit_parse_def_value(raw, table, values, state, limit);
+    {
+      /* Parsing a definition on demand recurses in C once per
+         reference in a chain, so the chain length must be bounded
+         before the size checks that run on the way back. In a valid
+         literal a chain is at most about 112 long: node levels and
+         spine depths are each at most 54, since a level-L node
+         measures at least 2^(L+1) and a pvector at most 2^54-1. */
+      intptr_t depth_slot = SCHEME_VEC_SIZE(state) - 1;
+      intptr_t depth = SCHEME_INT_VAL(SCHEME_VEC_ELS(state)[depth_slot]);
+      if (depth >= LIT_MAX_REF_DEPTH) {
+        scheme_raise_exn(MZEXN_FAIL, LIT_WHO "definition references nest too deeply at id: %ld", id);
+        return NULL;
+      }
+      SCHEME_VEC_ELS(state)[depth_slot] = scheme_make_integer(depth + 1);
+      SCHEME_VEC_ELS(state)[id] = scheme_make_integer(1);
+      v = lit_parse_def_value(raw, table, values, state, limit);
+      SCHEME_VEC_ELS(state)[depth_slot] = scheme_make_integer(depth);
+    }
     SCHEME_VEC_ELS(values)[id] = v;
     SCHEME_VEC_ELS(state)[id] = scheme_make_integer(2);
     lit_check_kind(id, v, expected);
@@ -3851,7 +3872,9 @@ static Scheme_Object *lit_forward_raw_to_pvector(Scheme_Object *root, Scheme_Obj
   table = scheme_make_vector(len, scheme_undefined);
   values = scheme_make_vector(len, scheme_false);
   zero = scheme_make_integer(0);
-  state = scheme_make_vector(len, zero);
+  /* one slot per id, plus a last slot that holds the nesting depth of
+     on-demand parsing (see `lit_ref`) */
+  state = scheme_make_vector(len + 1, zero);
   for (i = 0; i < len; i++, defs = SCHEME_CDR(defs)) {
     id = lit_check_def(SCHEME_CAR(defs), len);
     if (!SAME_OBJ(SCHEME_VEC_ELS(table)[id], scheme_undefined)) {
