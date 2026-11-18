@@ -12,6 +12,7 @@
          racket/set
          racket/string
          (only-in racket/system system*/exit-code)
+         (only-in "support/native.rkt" ensure-cli-compiled!)
          racket/runtime-path
          "../driver/wiring.rkt"
          "../system/util/config.rkt"
@@ -190,6 +191,8 @@
 ;; 以子进程运行 racket args...; 环境 = 当前环境去掉 ASMP_*、RKTASM_*, 加上 names+values;
 ;; cwd 为 dir -> (values 退出码 标准输出 标准错误)
 (define (run-racket dir names+values . args)
+  (when (member "cli/as.rkt" args)
+    (ensure-cli-compiled!))
   (define vars (environment-variables-copy (current-environment-variables)))
   (for ([name (in-list (environment-variables-names vars))]
         #:when (regexp-match? #rx#"^(ASMP_|RKTASM_)" name))

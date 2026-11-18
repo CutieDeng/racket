@@ -1,6 +1,7 @@
 #lang racket
 (require "../driver/wiring.rkt")   ; 装配组件的接口 (docs/design-structure.md §5)
-(require "support/native.rkt")   ; 本机测试的共用辅助 (评审 3 S-10)
+(require (rename-in "support/native.rkt"   ; 本机测试的共用辅助 (评审 3 S-10)
+                    [run-command native-run-command]))
 
 (require rackunit
          rackunit/text-ui
@@ -10,6 +11,12 @@
          "../research/deflate-optimization/dynamic-huffman-reference.rkt")
 
 (define-runtime-path cli-source "../cli/as.rkt")
+
+;; 每个本机用例以子进程运行 CLI, 共几十次; 第一次之前先编译 CLI (见 support/native.rkt)
+(define (run-command exe . args)
+  (when (and (pair? args) (equal? (car args) cli-source))
+    (ensure-cli-compiled!))
+  (apply native-run-command exe args))
 (define-runtime-path dynamic-litonly-source "../example/020-deflate-dynamic-litonly.asm")
 (define-runtime-path dynamic-litfreq-source "../example/021-deflate-dynamic-litfreq.asm")
 (define-runtime-path dynamic-litlen-source "../example/022-deflate-dynamic-litlen-balanced.asm")

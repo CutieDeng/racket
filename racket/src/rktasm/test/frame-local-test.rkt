@@ -7,7 +7,8 @@
 
 (require rackunit
          racket/file
-         racket/runtime-path)
+         racket/runtime-path
+         (only-in "support/native.rkt" ensure-cli-compiled!))
 
 (define-runtime-path rktasm-root "..")
 (define racket-exe (find-system-path 'exec-file))
@@ -17,6 +18,7 @@
 
 ;; -> (values 退出码 标准输出与标准错误的文本 out.s 的内容或 #f)
 (define (run-cli source #:sexp? [sexp? #f] . args)
+  (ensure-cli-compiled!)
   (define dir (make-temporary-file "rktasm-local-~a" 'directory))
   (dynamic-wind
    void
