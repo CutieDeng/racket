@@ -42,6 +42,22 @@
       (parse-result-instruction r)))
   (analysed (cfg-get-function (build-cfg items) 0)))
 
+;; 16 字节的手写帧, 两个值
+(define gcc16-source #<<ASM
+.text
+.asmp.function f abi=aapcs64 export
+f:
+  stp x29, x30, [sp, #-16]!
+  mov x29, sp
+  mov x.a, x0
+  add x.b, x.a, x1
+  add x0, x.b, x.a
+  ldp x29, x30, [sp], #16
+  ret
+.asmp.end_function
+ASM
+  )
+
 ;; GNU 语法的源码
 (define (gnu-source->first-function source)
   (define results (parse-string source #:syntax 'gnu #:validate? #t))
@@ -219,7 +235,20 @@ ASM
      (run-native-case
       ldp-source (append (for/list ([i (in-range 40)]) (string->symbol (format "pad~a" i))) '(a b))
       "uint64_t f(const uint64_t *p);"
-      "({ uint64_t m[2] = {a, b}; f(m); })" "a - b"))))
+      "({ uint64_t m[2] = {a, b}; f(m); })" "a - b"))
+
+   ;; 先直接调改写器溢出一轮, 再交给分配管线, 函数信息里没有「分析过」的记号 (只有 'frame):
+   ;; 管线不能对它再做一次栈帧分析 —— 预留溢出区的 sub sp 已在代码里, 重算的建帧深度会多出
+   ;; 溢出区的大小, 槽偏移多加一份, 写进调用方的区域 (原先槽在 [x29, #32], 即调用方的 sp)
+   (test-case "已溢出重写的函数交给管线: 槽偏移不重复加溢出区"
+     (define fn0 (gnu-source->first-function gcc16-source))
+     (define fn (struct-copy asm-function fn0 [info (hash-remove (asm-function-info fn0) 'frame-analysed)]))
+     (define result (run-pipeline (spill-round fn 'a) default-pipeline-config))
+     (check-equal? (pipeline-result-errors result) '())
+     (define texts (map ast->string (instructions (pipeline-result-function result))))
+     ;; 16 字节的帧记录之上就是溢出区: 槽在 [x29, #16]
+     (check-not-false (member "(str x16 (x29 #16))" texts) (format "~a" texts))
+     (check-false (for/or ([t (in-list texts)]) (regexp-match? #rx"x29 #32" t)) (format "~a" texts)))))
 
 ;; madd 之后读回 x0: 借来的 x0 若未恢复, 结果就错
 (define madd-source #<<ASM
