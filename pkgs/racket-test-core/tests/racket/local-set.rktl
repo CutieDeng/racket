@@ -287,4 +287,90 @@
 (test '() ls-random-programs 400 1)
 (test '() ls-random-programs 400 2)
 
+;; A primitive that compares with `equal?` can call an `equal+hash`
+;; procedure, which can capture a continuation, so a direct call to it
+;; is a capture point. The variable `x` is live across the call;
+;; re-entering the captured continuation must see the shared location's
+;; latest value, as without the conversion.
+(when (eq? 'chez-scheme (system-type 'vm))
+  (eval
+   '(module ls-intmap-equal racket/base
+      (require (only-in '#%kernel
+                        core-intmap-remove/equal
+                        core-intmap-replace/equal
+                        core-intmap-set
+                        core-intmap-empty))
+      (provide run)
+      (define k #f)
+      (struct s (v)
+        #:property prop:equal+hash
+        (list (lambda (a b rec)
+                (call/cc (lambda (kk) (unless k (set! k kk))))
+                #f)
+              (lambda (a rec) 1)
+              (lambda (a rec) 1)))
+      (define im (core-intmap-set (core-intmap-empty) 1 (s 1)))
+      (define (f-remove im)
+        (let ([x 0])
+          (set! x 1)
+          (core-intmap-remove/equal im 1 (s 2))
+          (set! x (+ x 10))
+          x))
+      (define (f-replace im)
+        (let ([x 0])
+          (set! x 1)
+          (core-intmap-replace/equal im 1 (s 2) 'new)
+          (set! x (+ x 10))
+          x))
+      (define (run which)
+        (set! k #f)
+        (define f (if (eq? which 'remove) f-remove f-replace))
+        (define results '())
+        (call-with-continuation-prompt
+         (lambda () (set! results (cons (f im) results))))
+        (let loop ()
+          (when (and k (< (length results) 3))
+            (call-with-continuation-prompt (lambda () (k #t)))
+            (loop)))
+        (reverse results))))
+  (test '(11 21 31) (dynamic-require ''ls-intmap-equal 'run) 'remove)
+  (test '(11 21 31) (dynamic-require ''ls-intmap-equal 'run) 'replace))
+
+;; The same for the `equal-always?`-based table constructors, which hash
+;; the keys of an initial association list and so can call the keys'
+;; `equal+hash` procedures when two keys collide.
+(eval
+ '(module ls-hashalw racket/base
+    (provide run)
+    (define k #f)
+    (struct s (v)
+      #:property prop:equal+hash
+      (list (lambda (a b rec)
+              (call/cc (lambda (kk) (unless k (set! k kk))))
+              #f)
+            (lambda (a rec) 1)
+            (lambda (a rec) 1)))
+    (define al (list (cons (s 1) 1) (cons (s 2) 2)))
+    (define (f-immutable al) (let ([x 0]) (set! x 1) (make-immutable-hashalw al) (set! x (+ x 10)) x))
+    (define (f-mutable al) (let ([x 0]) (set! x 1) (make-hashalw al) (set! x (+ x 10)) x))
+    (define (f-weak al) (let ([x 0]) (set! x 1) (make-weak-hashalw al) (set! x (+ x 10)) x))
+    (define (f-ephemeron al) (let ([x 0]) (set! x 1) (make-ephemeron-hashalw al) (set! x (+ x 10)) x))
+    (define (run which)
+      (set! k #f)
+      (define f (case which
+                  [(immutable) f-immutable]
+                  [(mutable) f-mutable]
+                  [(weak) f-weak]
+                  [(ephemeron) f-ephemeron]))
+      (define results '())
+      (call-with-continuation-prompt
+       (lambda () (set! results (cons (f al) results))))
+      (let loop ()
+        (when (and k (< (length results) 3))
+          (call-with-continuation-prompt (lambda () (k #t)))
+          (loop)))
+      (reverse results))))
+(for ([which '(immutable mutable weak ephemeron)])
+  (test '(11 21 31) (dynamic-require ''ls-hashalw 'run) which))
+
 (report-errs)
