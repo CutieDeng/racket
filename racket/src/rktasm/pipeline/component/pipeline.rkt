@@ -84,6 +84,10 @@
                        [else 'auto])])
       (cond
         [(fn-get-info fn0 'frame-analysed #f) fn0]
+        ;; 已经溢出重写过的 (直接调 rewrite-function 再交给管线的调用方): 它溢出到栈时用的就是
+        ;; 栈帧分析的结果, 不能再分析一次 —— 预留溢出区的 sub sp 已在代码里, 重算的建帧深度会
+        ;; 多出溢出区的大小, 槽偏移跟着多加一份
+        [(or (fn-get-info fn0 'fp-spill-layout #f) (fn-get-info fn0 'fp-spill-reserved #f)) fn0]
         [(eq? mode 'raw) (fn-set-info (fn-set-info fn0 'frame 'raw) 'frame-analysed #t)]
         [else
          (define-values (fn* problems _n) (frame-annotate fn0 #:mode (if (eq? mode 'strict) 'strict 'auto)))

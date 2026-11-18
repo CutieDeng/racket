@@ -389,19 +389,24 @@
                          (and (memq (ast-reg-kind r) '(p pn)) 'p)))))
           (cond
             [(pair? noted-plain) (fail st "认不出的形式 (数据操作数里有 sp 或 x29)")]
-            ;; z、谓词寄存器的访存 ([base]、[base, #n, mul vl]): 访问的范围按向量长度缩放。n < 0 在 base
-            ;; 之下, 是自己的帧。n ≥ 0 时, base 到入口 sp 有 dist 字节加 q 个 PL (这条引用自己的深度里
-            ;; addvl/addpl sp 分出的部分): 访问的 need 个 PL 不超过 q 就够不着; 超出的部分按最大的向量
-            ;; 长度 (PL = 32 字节) 算也在 dist 字节之内的也够不着
+            ;; z、谓词寄存器的访存 ([base]、[base, #n, mul vl]): 偏移按向量长度缩放, 访问多少字节也随
+            ;; 向量长度变 (多寄存器的 st2d–st4d 是几个向量长度, ld1rd 一类只读几个字节), 汇编时定不下
+            ;; 它的终点。这里只判起点: 起点在自己的帧里 (入口 sp 之下) 的是对自己帧的访问, 不变; 它
+            ;; 写不写得出自己的帧, 与有没有溢出区无关, 是源码自己的事。起点 = n 个单位 (z 为 8 个 PL,
+            ;; 谓词为 1 个 PL); base 到入口 sp 是 dist 字节加 q 个 PL (这条引用自己的深度里 addvl/addpl
+            ;; sp 分出的部分)。起点在入口 sp 之下 ⇔ (起点 − q) 个 PL < dist 字节, 要对 PL 的 2–32 字节
+            ;; 都成立: 起点 < q 恒成立; 相等时要 dist > 0; 超出时按 PL = 32 字节算
             [(and scalable-data? (not (ast-mem-extend mem)) (not (memq mode '(pre post)))
                   (or (not (ast-mem-shift mem)) (eq? (ast-shift-kind (ast-mem-shift mem)) '|mul vl|))
                   (or (not (ast-mem-offset mem)) (ast-imm? (ast-mem-offset mem)))
                   (or (ast-mem-shift mem) (not (ast-mem-offset mem))))
              (define n (if (ast-mem-offset mem) (ast-imm-value (ast-mem-offset mem)) 0))
-             (define need (* (add1 n) (if (eq? scalable-data? 'p) 1 8)))      ; 以 PL 计
-             (if (or (negative? n) (<= need q) (<= (* (- need q) 32) dist))
+             (define start (* n (if (eq? scalable-data? 'p) 1 8)))             ; 以 PL 计
+             (if (or (negative? n)
+                     (< start q)
+                     (< (* (- start q) 32) dist))
                  st
-                 (fail st "按向量长度缩放的访存可能碰到入口 sp 或之上 (调用方的区域): 不支持"))]
+                 (fail st "按向量长度缩放的访存的起点可能在入口 sp 或之上 (调用方的区域): 不支持"))]
             [(not imm?) (fail st "按 sp 或 x29 访存而偏移不是立即数: 分不出访问的是自己的帧还是调用方的区域")]
             ;; 带写回: 前变址访问 base + k, 后变址访问 base; 都只能在自己的帧里
             [(memq mode '(pre post))
