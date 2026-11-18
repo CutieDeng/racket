@@ -4457,7 +4457,11 @@ static IBOOL remset_keeps_object(ptr p) {
 
 static IBOOL remset_keeps_card(uptr card) {
   seginfo *si = MaybeSegInfo(card >> (segment_offset_bits - card_offset_bits));
-  return (si != NULL) && (si->space != space_empty) && (!si->old_space || si->use_marks);
+  /* a marked segment with no marks at all is released after the sweep,
+     so a card on it must not survive; this runs before that release,
+     while `marked_mask` is still valid */
+  return (si != NULL) && (si->space != space_empty)
+         && (!si->old_space || (si->use_marks && (si->marked_mask != NULL)));
 }
 
 static void remsets_after_sweep(thread_gc *tgc) {
