@@ -68,6 +68,9 @@ static Scheme_Object *places_deep_copy_worker(Scheme_Object *so, Scheme_Hash_Tab
 # define mzPDC_DIRECT_UNCOPY 3
 # define mzPDC_DESER 4
 # define mzPDC_CLEAN 5
+/* internal to places_deep_copy_worker: check mode for a value that is
+   the content of a pvector, with a table that holds only such values */
+# define mzPDC_PV_CHECK 6
 
 static Scheme_Object *strip_chaperones(Scheme_Object *so);
 #endif
@@ -787,7 +790,13 @@ static Scheme_Object *do_places_deep_copy(Scheme_Object *so, int mode, int gcabl
 }
 
 static Scheme_Object *places_prepare_direct(Scheme_Object *so) {
-  so = strip_chaperones(so);
+  Scheme_Object *stripped;
+  /* strip_chaperones() gives NULL for a value that it cannot copy;
+     the check below then sees the value as it is and reports a
+     chaperone or another value that is not allowed */
+  stripped = strip_chaperones(so);
+  if (stripped)
+    so = stripped;
   (void)do_places_deep_copy(so, mzPDC_CHECK, 1, NULL, NULL, NULL, NULL, NULL);
   return so;
 }
@@ -1554,9 +1563,26 @@ static Scheme_Object *places_deep_copy_worker(Scheme_Object *so, Scheme_Hash_Tab
   int ctr = 0;
   /* number of pvectors that enclose the value being visited, and the
      values that were visited inside a pvector: */
-  int pv_depth = 0;
+  /* The pvector rule is enforced while walking only in the check
+     modes. In copy mode, an outermost pvector is checked by a separate
+     pass in mzPDC_PV_CHECK mode before it is copied (see the pvector
+     case below), so that the copying pass can share one table of
+     visited values and a value keeps a single copy whether it is
+     reached outside or inside a pvector. Every such pass of one
+     copying pass uses the table `pv_pre_ht`, which therefore holds
+     only values that passed as pvector content, and `pv_all` makes
+     that table count as `pv_ht`. */
+  int pv_all = (mode == mzPDC_PV_CHECK);
+  int pv_depth = (pv_all ? 1 : 0);
   Scheme_Hash_Table *pv_ht = NULL;
-  int pv_check = ((mode == mzPDC_COPY) || (mode == mzPDC_CHECK));
+  int pv_check = ((mode == mzPDC_CHECK) || pv_all);
+  Scheme_Hash_Table *pv_pre_ht = NULL;
+  /* placeholders for hash-table copies that a reference back to the
+     table has received (see the hash-table case below): */
+  Scheme_Hash_Table *ph_taken = NULL;
+
+  if (pv_all)
+    mode = mzPDC_CHECK;
 
   /* First, check for simple values that don't need to be hashed: */
   new_so = shallow_types_copy(so, *ht, &fd_accumulators, delayed_err, delayed_errno, delayed_errkind,
@@ -1606,14 +1632,24 @@ DEEP_DO:
     /* A value that was reached only outside of a pvector has content
        that was not checked against the pvector rule, so an earlier
        visit counts inside a pvector only when it was also inside one */
-    if ((!pv_depth || !pv_check || (pv_ht && scheme_hash_get(pv_ht, so)))
+    if ((!pv_depth || !pv_check || pv_all || (pv_ht && scheme_hash_get(pv_ht, so)))
         && (new_so = scheme_hash_get(*ht, so))) {
+      if (set_mode && SAME_TYPE(SCHEME_TYPE(new_so), scheme_hash_tree_indirection_type)) {
+        /* possibly the placeholder of a table whose copy is still
+           being built; it has to stay the table's copy */
+        if (!ph_taken) {
+          Scheme_Hash_Table *_ph_taken;
+          _ph_taken = scheme_make_hash_table(SCHEME_hash_ptr);
+          ph_taken = _ph_taken;
+        }
+        scheme_hash_set(ph_taken, new_so, scheme_true);
+      }
       SET_R0(new_so);
       RETURN;
     }
   }
 
-  if (pv_depth && pv_check) {
+  if (pv_depth && pv_check && !pv_all) {
     if (!pv_ht) {
       Scheme_Hash_Table *_pv_ht;
       _pv_ht = scheme_make_hash_table(SCHEME_hash_ptr);
@@ -1708,6 +1744,20 @@ DEEP_BOX1_L:
     case scheme_vector_type:
       if (SCHEME_PVECTORP(so)) {
         size = SCHEME_PVECTOR_LENGTH(so);
+        if (!pv_depth && (mode == mzPDC_COPY)) {
+          /* Check the content of an outermost pvector before copying
+             anything in it. The pass records the refused value in
+             `invalid_object` and does not raise, so that the refusal
+             is reported here, where the descriptors that this pass
+             has duplicated so far are known and get closed. */
+          if (!places_deep_copy_worker(so, &pv_pre_ht, mzPDC_PV_CHECK, gcable, 0,
+                                       NULL, invalid_object,
+                                       delayed_err, delayed_errno, delayed_errkind)) {
+            bad_place_message2(so, fd_accumulators, can_raise_exn, 0, 0, 0);
+            new_so = NULL;
+            ABORT;
+          }
+        }
         pv_depth++;
       } else
         size = SCHEME_VEC_SIZE(so);
@@ -1927,6 +1977,19 @@ DEEP_SST2_L:
     case scheme_eq_hash_tree_type:
     case scheme_eqv_hash_tree_type:
     case scheme_equal_always_hash_tree_type:
+    case scheme_hash_tree_indirection_type:
+      /* The copy of a table is an immutable table that is built by
+         functional update, so the table that exists when the content
+         is first visited is not the result. A table can reach itself:
+         an immutable one of the indirection type does (see
+         scheme_make_hash_tree_placeholder), and any table can through
+         a mutable table, vector or box. So a placeholder is recorded
+         as the copy before the content is visited. If a reference
+         back to the table received the placeholder, the placeholder
+         is tied to the new content at the end and is the copy.
+         Otherwise the new content itself is the copy, and it replaces
+         the placeholder in the table of visited values for later
+         occurrences. */
       if (set_mode) {
         if (scheme_true == scheme_hash_eq_p(1, &so)) {
           nht = scheme_make_immutable_hasheq(0, NULL);
@@ -1945,7 +2008,21 @@ DEEP_SST2_L:
         nht = so;
 
       /* handle cycles: */
-      scheme_hash_set(*ht, so, nht);
+      if (set_mode) {
+        Scheme_Hash_Tree *ph;
+        int eql_kind;
+        if (SAME_TYPE(SCHEME_TYPE(nht), scheme_eq_hash_tree_type))
+          eql_kind = SCHEME_hashtr_eq;
+        else if (SAME_TYPE(SCHEME_TYPE(nht), scheme_hash_tree_type))
+          eql_kind = SCHEME_hashtr_equal;
+        else if (SAME_TYPE(SCHEME_TYPE(nht), scheme_equal_always_hash_tree_type))
+          eql_kind = SCHEME_hashtr_equal_always;
+        else
+          eql_kind = SCHEME_hashtr_eqv;
+        ph = scheme_make_hash_tree_placeholder(eql_kind);
+        scheme_hash_set(*ht, so, (Scheme_Object *)ph);
+      } else
+        scheme_hash_set(*ht, so, nht);
       hti = scheme_hash_table_iterate_start(1,&so);
       i = 0;
       
@@ -2017,9 +2094,17 @@ DEEP_HT3:
       so   = IFS_POP;
       nht  = IFS_POP;
 
-      if (set_mode)
-        new_so = nht;
-      else
+      if (set_mode) {
+        Scheme_Object *ph;
+        ph = scheme_hash_get(*ht, so);
+        if (ph_taken && scheme_hash_get(ph_taken, ph)) {
+          scheme_hash_tree_tie_placeholder((Scheme_Hash_Tree *)ph, (Scheme_Hash_Tree *)nht);
+          new_so = ph;
+        } else {
+          new_so = nht;
+          scheme_hash_set(*ht, so, new_so);
+        }
+      } else
         new_so = so;
       RETURN;
       break;
@@ -2128,6 +2213,10 @@ static Scheme_Object *strip_chaperones(Scheme_Object *so)
       SCHEME_VEC_ELS(v)[i] = e;
     }
     return v;
+  } else if (SAME_TYPE(SCHEME_TYPE(o), scheme_hash_tree_indirection_type)) {
+    /* an immutable table that reaches itself: this function does not
+       detect cycles, so the copy would not end */
+    return NULL;
   } else if (SCHEME_HASHTP(o) || SCHEME_HASHTRP(o)) {
     return scheme_chaperone_hash_table_filtered_copy(so, strip_chaperones);
   } else if (SCHEME_STRUCTP(o)) {
