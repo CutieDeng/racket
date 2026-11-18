@@ -2731,13 +2731,6 @@ core_pvector_length_prim(int argc, Scheme_Object *argv[])
   return scheme_make_integer(SCHEME_PVECTOR_LENGTH(pv_obj));
 }
 
-Scheme_Object *
-scheme_pvector_length(Scheme_Object *v)
-{
-  v = checked_pvector_value("pvector-length", v);
-  return scheme_make_integer(SCHEME_PVECTOR_LENGTH(v));
-}
-
 static Scheme_Object *
 core_pvector_shape_stats(int argc, Scheme_Object *argv[])
 {
@@ -2890,16 +2883,6 @@ core_pvector_ref_prim(int argc, Scheme_Object *argv[])
   return pvector_ref_unsafe(pv_obj, index);
 }
 
-Scheme_Object *
-scheme_pvector_ref(Scheme_Object *pv, Scheme_Object *index)
-{
-  Scheme_Object *argv[2];
-
-  argv[0] = pv;
-  argv[1] = index;
-  return core_pvector_ref_prim(2, argv);
-}
-
 static Scheme_Object *
 core_unsafe_pvector_length_prim(int argc, Scheme_Object *argv[])
 {
@@ -2956,22 +2939,6 @@ core_pvector_cons_right_prim(int argc, Scheme_Object *argv[])
   pv_obj = checked_pvector("pvector-cons-right", argc, argv);
   check_pvector_growth("pvector-cons-right", SCHEME_PVECTOR_LENGTH(pv_obj));
   return ft_cons_right(pv_obj, argv[1], 0);
-}
-
-Scheme_Object *
-scheme_pvector_cons_left(Scheme_Object *pv, Scheme_Object *value)
-{
-  pv = checked_pvector_value("pvector-cons-left", pv);
-  check_pvector_growth("pvector-cons-left", SCHEME_PVECTOR_LENGTH(pv));
-  return ft_cons_left(pv, value, 0);
-}
-
-Scheme_Object *
-scheme_pvector_cons_right(Scheme_Object *pv, Scheme_Object *value)
-{
-  pv = checked_pvector_value("pvector-cons-right", pv);
-  check_pvector_growth("pvector-cons-right", SCHEME_PVECTOR_LENGTH(pv));
-  return ft_cons_right(pv, value, 0);
 }
 
 static Scheme_Object *
@@ -4264,18 +4231,6 @@ static Scheme_Object *
 core_pvector_view_right(int argc, Scheme_Object *argv[])
 {
   return pvector_view_right_checked("pvector-last", argv[0]);
-}
-
-Scheme_Object *
-scheme_pvector_view_left(Scheme_Object *pv)
-{
-  return pvector_view_left_checked("pvector-first", pv);
-}
-
-Scheme_Object *
-scheme_pvector_view_right(Scheme_Object *pv)
-{
-  return pvector_view_right_checked("pvector-last", pv);
 }
 
 void
