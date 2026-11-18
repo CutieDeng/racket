@@ -3868,7 +3868,7 @@ Scheme_Object *scheme_pvector_length(Scheme_Object *v);
 Scheme_Object *scheme_pvector_to_vector(Scheme_Object *pv);
 Scheme_Object *scheme_pvector_to_compact_items(Scheme_Object *pv);
 Scheme_Object *scheme_pvector_from_compact_items(Scheme_Object *items);
-extern Scheme_Object *scheme_pvector_custom_writer;
+THREAD_LOCAL_DECL(extern Scheme_Object *scheme_pvector_custom_writer);
 extern Scheme_Object *scheme_pvector_empty;
 Scheme_Object *scheme_pvector_ref(Scheme_Object *pv, Scheme_Object *index);
 Scheme_Object *scheme_pvector_view_left(Scheme_Object *pv);

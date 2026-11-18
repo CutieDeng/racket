@@ -203,6 +203,7 @@ typedef struct Thread_Local_Variables {
   char *quick_encode_buffer_;
   char *quick_print_buffer_;
   struct Scheme_Hash_Table *cache_ht_;
+  struct Scheme_Object *scheme_pvector_custom_writer_;
   char *regstr_;
   char *regparsestr_;
   int regmatchmin_;
@@ -593,6 +594,7 @@ XFORM_GC_VARIABLE_STACK_THROUGH_THREAD_LOCAL;
 #define quick_encode_buffer XOA (scheme_get_thread_local_variables()->quick_encode_buffer_)
 #define quick_print_buffer XOA (scheme_get_thread_local_variables()->quick_print_buffer_)
 #define cache_ht XOA (scheme_get_thread_local_variables()->cache_ht_)
+#define scheme_pvector_custom_writer XOA (scheme_get_thread_local_variables()->scheme_pvector_custom_writer_)
 #define regstr XOA (scheme_get_thread_local_variables()->regstr_)
 #define regparsestr XOA (scheme_get_thread_local_variables()->regparsestr_)
 #define regmatchmin XOA (scheme_get_thread_local_variables()->regmatchmin_)

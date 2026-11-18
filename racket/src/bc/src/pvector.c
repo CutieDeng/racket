@@ -19,8 +19,11 @@
 
 static Scheme_Object *core_pvector_empty;
 /* the prop:custom-write procedure installed by racket/pvector, which
-   print.c uses in place of the built-in forms when it is set */
-Scheme_Object *scheme_pvector_custom_writer;
+   print.c uses in place of the built-in forms when it is set; the
+   procedure is allocated by the place that instantiates
+   racket/pvector, so the variable is place-local and is registered
+   as a root in scheme_init_print_buffers_places() */
+THREAD_LOCAL_DECL(Scheme_Object *scheme_pvector_custom_writer);
 Scheme_Object *scheme_pvector_empty;
 
 static Scheme_Object *core_pvector_p(int argc, Scheme_Object *argv[]);
@@ -4282,7 +4285,6 @@ scheme_init_pvector(Scheme_Startup_Env *env)
   Scheme_Object *p;
 
   REGISTER_SO(core_pvector_empty);
-  REGISTER_SO(scheme_pvector_custom_writer);
 
   if (!core_pvector_empty) {
     empty = (Scheme_PVector *)scheme_malloc_eternal_tagged(sizeof(Scheme_PVector));

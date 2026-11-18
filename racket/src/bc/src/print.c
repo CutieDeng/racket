@@ -221,6 +221,7 @@ void scheme_init_print_buffers_places()
   REGISTER_SO(quick_encode_buffer);
   REGISTER_SO(quick_print_buffer);
   REGISTER_SO(cache_ht);
+  REGISTER_SO(scheme_pvector_custom_writer);
   
   quick_buffer = (char *)scheme_malloc_atomic(100);
   quick_encode_buffer = (char *)scheme_malloc_atomic(QUICK_ENCODE_BUFFER_SIZE);
