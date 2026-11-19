@@ -5960,6 +5960,7 @@
                        ) ; end lambda
                ) ; end during
                exn:fail:contract?
+               #rx"^sek-map: continuation re-entered"
   ) ; end err/rt-test
   (err/rt-test (during (lambda (f
                                ) ; end f
@@ -5972,6 +5973,7 @@
                        ) ; end lambda
                ) ; end during
                exn:fail:contract?
+               #rx"^for/sek: continuation re-entered"
   ) ; end err/rt-test
   (err/rt-test (let (
                     ) ; end bindings

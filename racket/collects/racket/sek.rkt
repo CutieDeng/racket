@@ -254,7 +254,7 @@
                                 ) ; end eqv?
                            ) ; end not
                        ) ; end or
-                   (raise-arguments-error '#,(syntax-case stx () [(form . _) #''form])
+                   (raise-arguments-error '#,(syntax-case stx () [(form . _) #'form])
                                           "continuation re-entered while or after building the result"
                    ) ; end raise-arguments-error
                  ) ; end when
