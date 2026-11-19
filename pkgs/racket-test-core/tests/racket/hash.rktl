@@ -1244,10 +1244,9 @@
 ;; `equal?`-based mutable table, since that would leave the lock held
 ;; and block every later operation on the table. A break that arrives
 ;; meanwhile is delivered after the operation, while a thread that is
-;; blocked waiting for the lock can still be broken. The BC
-;; implementation has the same problem and is not changed.
+;; blocked waiting for the lock can still be broken.
 
-(when (eq? 'chez-scheme (system-type 'vm))
+(let ()
   ;; Hashing a `hook-key` runs its procedure, which lets a test hold
   ;; a table's lock for as long as it wants
   (struct hook-key (n proc)
@@ -1280,12 +1279,13 @@
       (define result #f)
       (define broken? #f)
       (define break-enabled-inside #f)
+      ;; Kept reachable, so a weak table keeps the entry
+      (define k1 (hook-key 1 (lambda ()
+                               (set! break-enabled-inside (break-enabled))
+                               ((hook-key-proc k)))))
       (define t (thread (lambda ()
                           (with-handlers ([exn:break? (lambda (e) (set! broken? #t))])
-                            (hash-set! ht (hook-key 1 (lambda ()
-                                                        (set! break-enabled-inside (break-enabled))
-                                                        ((hook-key-proc k))))
-                                       'v)
+                            (hash-set! ht k1 'v)
                             (set! result 'done)))))
       (sync entered)
       (break-thread t)
@@ -1298,7 +1298,7 @@
       (define ok? (usable? ht))
       (test #t values ok?)
       (when ok?
-        (test 'v values (hash-ref ht k #f))))
+        (test 'v values (hash-ref ht k1 #f))))
 
     ;; A thread blocked waiting for the lock can be broken, and the
     ;; lock is not affected
