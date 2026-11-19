@@ -149,6 +149,36 @@
   (values dir pack))
 
 (define (test-all)
+  ;; T0, control: the pack is in use. A member whose compiled file is
+  ;; replaced by one of the same length and an older time than the pack
+  ;; still loads from the pack (a rewrite that the checks cannot see);
+  ;; without the pack the new file loads. If the pack were not used,
+  ;; the cases below would pass without testing anything.
+  (let-values ([(dir pack) (setup-m-changed)])
+    (define zo (zo-of dir "m.rkt"))
+    (define old-size (file-size zo))
+    (compile! dir "m.rkt")
+    (unless (= old-size (file-size zo))
+      (error 'startup-pack "T0 needs a compiled file of the same length"))
+    (settle-times! dir '("m.rkt"))
+    (set-time! zo (- now 150))
+    (check "T0 pack in use (same length, older time)"
+           (list (run/out #:pack pack #:dir dir "-l" "racket/base" "-e" (show-v dir))
+                 (run/out #:pack #f #:dir dir "-l" "racket/base" "-e" (show-v dir)))
+           (list "1" "2"))
+    (delete-directory/files dir))
+
+  ;; T7: under `exists`, a ".ss" source that stands in for a missing
+  ;; ".rkt" one wins, as `choose-file-to-load` decides
+  (let-values ([(dir pack) (setup-m-changed)])
+    (delete-file (build-path dir "m.rkt"))
+    (write-file! (build-path dir "m.ss") (m-source 2))
+    (check "T7 .ss source under exists"
+           (run/out #:pack pack #:dir dir "-l" "racket/base"
+                    "-e" (format "(use-compiled-file-check 'exists) ~a" (show-v dir)))
+           "2")
+    (delete-directory/files dir))
+
   ;; T2: a member whose source is newer than its compiled file loads from
   ;; source, as `choose-file-to-load` decides
   (let-values ([(dir pack) (setup-m-changed)])

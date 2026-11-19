@@ -80336,20 +80336,21 @@
       (path->bytes p_0)
       (if (string? p_0) (path->bytes (string->path p_0)) #f))))
 (define member-usable?
-  (lambda (zo_0 e_0 check-source?_0)
+  (lambda (zo_0 e_0 check_0)
     (let ((st_0 (stat-or-false (bytes->path zo_0))))
       (if (if st_0
             (if (let ((app_0 (hash-ref st_0 'size #f)))
                   (eqv? app_0 (vector-ref e_0 1)))
               (if (let ((app_0 (hash-ref st_0 'modify-time-nanoseconds)))
                     (<= app_0 (unsafe-place-local-ref cell.7)))
-                (let ((or-part_0 (not check-source?_0)))
+                (let ((or-part_0 (not check_0)))
                   (if or-part_0
                     or-part_0
                     (let ((app_0 (vector-ref e_0 5)))
-                      (source-not-newer?
+                      (source-allows?
                        app_0
-                       (hash-ref st_0 'modify-time-seconds)))))
+                       (hash-ref st_0 'modify-time-seconds)
+                       check_0))))
                 #f)
               #f)
             #f)
@@ -80360,15 +80361,16 @@
           (let ((app_0 (unsafe-place-local-ref cell.5$1)))
             (hash-remove! app_0 (vector-ref e_0 5)))
           #f)))))
-(define source-not-newer?
-  (lambda (src_0 zo-seconds_0)
+(define source-allows?
+  (lambda (src_0 zo-seconds_0 check_0)
     (let ((src-seconds_0
            (file-or-directory-modify-seconds
             (bytes->path src_0)
             #f
             (lambda () #f))))
       (if src-seconds_0
-        (>= zo-seconds_0 src-seconds_0)
+        (let ((or-part_0 (not (eq? check_0 'modify-seconds))))
+          (if or-part_0 or-part_0 (>= zo-seconds_0 src-seconds_0)))
         (let ((len_0 (unsafe-bytes-length src_0)))
           (not
            (if (>= len_0 4)
@@ -80388,10 +80390,7 @@
                  (hash-ref (unsafe-place-local-ref cell.6) zo_0 #f)
                  #f)))
           (if e_0
-            (if (member-usable?
-                 zo_0
-                 e_0
-                 (eq? (1/use-compiled-file-check) 'modify-seconds))
+            (if (member-usable? zo_0 e_0 (1/use-compiled-file-check))
               (bytes->path zo_0)
               #f)
             #f))))))

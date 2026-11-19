@@ -27,8 +27,10 @@
 ;;    and is no newer than the pack, so it was not rewritten after the
 ;;    pack was built (a packager that copies files with their times in
 ;;    seconds, or clamps all times to one value, keeps that order);
-;;  - under `modify-seconds`, the compiled file is at least as new as
-;;    its source in seconds, as `choose-file-to-load` requires.
+;;  - the source is there, or no ".ss" file stands in for a missing
+;;    ".rkt" one; under `modify-seconds`, the compiled file is at least
+;;    as new as the source in seconds -- as `choose-file-to-load`
+;;    decides.
 ;; A member that fails a check is dropped from the index for the rest of
 ;; the process, and its loads take the original path. A rewrite that
 ;; keeps the length and lands within the pack's time-stamp resolution
@@ -258,16 +260,17 @@
     [else #f]))
 
 ;; Whether the member `e` (compiled path bytes `zo`) still stands for
-;; its files; drops it from the index otherwise. `check-source?` adds
-;; the source-time rule of `choose-file-to-load` under `modify-seconds`.
-(define (member-usable? zo e check-source?)
+;; its files; drops it from the index otherwise. `check` is #f to check
+;; the compiled file only, or the `use-compiled-file-check` mode for
+;; also checking the source as `choose-file-to-load` does.
+(define (member-usable? zo e check)
   (let ([st (stat-or-false (bytes->path zo))])
     (cond
       [(and st
             (eqv? (hash-ref st 'size #f) (vector-ref e 1))
             (<= (hash-ref st 'modify-time-nanoseconds) pack-mtime-ns)
-            (or (not check-source?)
-                (source-not-newer? (vector-ref e 5) (hash-ref st 'modify-time-seconds))))
+            (or (not check)
+                (source-allows? (vector-ref e 5) (hash-ref st 'modify-time-seconds) check)))
        #t]
       [else
        (pack-debug "startup-pack: ~a does not match the pack; dropped" zo)
@@ -275,14 +278,16 @@
        (hash-remove! pack-by-src (vector-ref e 5))
        #f])))
 
-;; As `choose-file-to-load` decides under `modify-seconds`: the compiled
-;; file is taken when it is at least as new as the source in seconds, or
-;; when there is no source -- unless a ".ss" file stands in for a
-;; missing ".rkt" source, in which case that file's compiled form wins
-(define (source-not-newer? src zo-seconds)
+;; As `choose-file-to-load` decides: with the source there, the compiled
+;; file is taken under `exists`, and under `modify-seconds` when it is
+;; at least as new as the source in seconds; with no source, it is taken
+;; unless a ".ss" file stands in for a missing ".rkt" source, in which
+;; case that file (or its compiled form) wins
+(define (source-allows? src zo-seconds check)
   (let ([src-seconds (file-or-directory-modify-seconds (bytes->path src) #f (lambda () #f))])
     (cond
-      [src-seconds (>= zo-seconds src-seconds)]
+      [src-seconds (or (not (eq? check 'modify-seconds))
+                       (>= zo-seconds src-seconds))]
       [else
        (let ([len (bytes-length src)])
          (not (and (>= len 4)
@@ -296,7 +301,7 @@
          [zo (and b (hash-ref pack-by-src b #f))]
          [e (and zo (hash-ref pack-by-zo zo #f))])
     (and e
-         (member-usable? zo e (eq? (use-compiled-file-check) 'modify-seconds))
+         (member-usable? zo e (use-compiled-file-check))
          (bytes->path zo))))
 
 ;; A member's bundle table: list of (vector name-bytes offset length hash-code),
