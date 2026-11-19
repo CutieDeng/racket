@@ -325,7 +325,7 @@
                 (1/subprocess-group? subprocess-group?)
                 (1/subprocess-kill subprocess-kill)
                 (1/subprocess-pid subprocess-pid)
-                (subprocess-signal subprocess-signal)
+                (1/subprocess-signal subprocess-signal)
                 (1/subprocess-status subprocess-status)
                 (1/subprocess-wait subprocess-wait)
                 (1/subprocess? subprocess?)
@@ -9389,42 +9389,14 @@
            (|#%name|
             write-bytes-list-fully
             (lambda (this-id_0 who526_0 bstrs527_0)
-              (begin
-                (temp24.1 this-id_0)
-                (check-not-closed.1 #f who526_0 this-id_0)
-                (temp20.1 this-id_0 #f)
-                (check-not-closed.1 #f who526_0 this-id_0)
-                (letrec*
-                 ((loop_0
-                   (|#%name|
-                    loop
-                    (lambda (rem_0)
-                      (if (null? rem_0)
-                        (void)
-                        (let ((n_0
-                               (let ((app_4 (unsafe-place-local-ref cell.1)))
-                                 (let ((app_5 (fd-output-port-fd this-id_0)))
-                                   (let ((app_6
-                                          (list->vector
-                                           (map_2353
-                                            (lambda (t_0) (vector-ref t_0 0))
-                                            rem_0))))
-                                     (let ((app_7
-                                            (list->vector
-                                             (map_2353
-                                              (lambda (t_0) (vector-ref t_0 1))
-                                              rem_0))))
-                                       (|#%app|
-                                        rktio_writev_pinned
-                                        app_4
-                                        app_5
-                                        app_6
-                                        app_7
-                                        (list->vector
-                                         (map_2353
-                                          (lambda (t_0) (vector-ref t_0 2))
-                                          rem_0)))))))))
-                          (if (vector? n_0)
+              (let ((check-open_0
+                     (|#%name|
+                      check-open
+                      (lambda ()
+                        (begin
+                          (check-not-closed.1 #f who526_0 this-id_0)
+                          (if (fd-output-port-bstr this-id_0)
+                            (void)
                             (begin
                               (begin
                                 (memory-order-release)
@@ -9433,12 +9405,60 @@
                                   (port-unlock-slow this-id_0))
                                 (assert-pop-lock-level! 'port)
                                 (unsafe-end-atomic))
-                              (|#%app|
-                               (fd-output-port-methods-raise-write-error.1
-                                (core-port-vtable this-id_0))
-                               this-id_0
-                               n_0))
-                            (if (eqv? n_0 0)
+                              (raise
+                               (let ((app_4
+                                      (let ((msg_0
+                                             (string-append
+                                              "output port is closed\n"
+                                              "  output port: "
+                                              (error-value->string
+                                               this-id_0))))
+                                        (error-message->adjusted-string
+                                         who526_0
+                                         'racket/primitive
+                                         msg_0
+                                         'racket/primitive))))
+                                 (|#%app|
+                                  exn:fail
+                                  app_4
+                                  (current-continuation-marks)))))))))))
+                (begin
+                  (temp24.1 this-id_0)
+                  (check-open_0)
+                  (temp20.1 this-id_0 #f)
+                  (check-open_0)
+                  (letrec*
+                   ((loop_0
+                     (|#%name|
+                      loop
+                      (lambda (rem_0)
+                        (if (null? rem_0)
+                          (void)
+                          (let ((n_0
+                                 (let ((app_4 (unsafe-place-local-ref cell.1)))
+                                   (let ((app_5 (fd-output-port-fd this-id_0)))
+                                     (let ((app_6
+                                            (list->vector
+                                             (map_2353
+                                              (lambda (t_0) (vector-ref t_0 0))
+                                              rem_0))))
+                                       (let ((app_7
+                                              (list->vector
+                                               (map_2353
+                                                (lambda (t_0)
+                                                  (vector-ref t_0 1))
+                                                rem_0))))
+                                         (|#%app|
+                                          rktio_writev_pinned
+                                          app_4
+                                          app_5
+                                          app_6
+                                          app_7
+                                          (list->vector
+                                           (map_2353
+                                            (lambda (t_0) (vector-ref t_0 2))
+                                            rem_0)))))))))
+                            (if (vector? n_0)
                               (begin
                                 (begin
                                   (memory-order-release)
@@ -9447,47 +9467,61 @@
                                     (port-unlock-slow this-id_0))
                                   (assert-pop-lock-level! 'port)
                                   (unsafe-end-atomic))
-                                (sync (core-output-port-evt this-id_0))
+                                (|#%app|
+                                 (fd-output-port-methods-raise-write-error.1
+                                  (core-port-vtable this-id_0))
+                                 this-id_0
+                                 n_0))
+                              (if (eqv? n_0 0)
                                 (begin
-                                  (unsafe-start-uninterruptible)
-                                  (assert-push-lock-level! 'port)
-                                  (if (unsafe-struct*-cas! this-id_0 2 #f #t)
-                                    (void)
-                                    (port-lock-slow this-id_0))
-                                  (memory-order-acquire))
-                                (check-not-closed.1 #f who526_0 this-id_0)
-                                (loop_0 rem_0))
-                              (begin
-                                (count-slices! this-id_0 rem_0 n_0)
-                                (loop_0 (advance-slices rem_0 n_0)))))))))))
-                 (loop_0
-                  (1/reverse
-                   (letrec*
-                    ((for-loop_0
-                      (|#%name|
-                       for-loop
-                       (lambda (fold-var_0 lst_0)
-                         (if (pair? lst_0)
-                           (let ((b_0 (unsafe-car lst_0)))
-                             (let ((rest_0 (unsafe-cdr lst_0)))
-                               (let ((fold-var_1
-                                      (if (fx= 0 (unsafe-bytes-length b_0))
-                                        fold-var_0
-                                        (let ((fold-var_1
-                                               (cons
-                                                (vector
-                                                 b_0
-                                                 0
-                                                 (unsafe-bytes-length b_0))
-                                                fold-var_0)))
-                                          (values fold-var_1)))))
-                                 (for-loop_0 fold-var_1 rest_0))))
-                           fold-var_0)))))
-                    (for-loop_0 null bstrs527_0))))))))))))))
+                                  (begin
+                                    (memory-order-release)
+                                    (if (unsafe-struct*-cas! this-id_0 2 #t #f)
+                                      (void)
+                                      (port-unlock-slow this-id_0))
+                                    (assert-pop-lock-level! 'port)
+                                    (unsafe-end-atomic))
+                                  (sync (core-output-port-evt this-id_0))
+                                  (begin
+                                    (unsafe-start-uninterruptible)
+                                    (assert-push-lock-level! 'port)
+                                    (if (unsafe-struct*-cas! this-id_0 2 #f #t)
+                                      (void)
+                                      (port-lock-slow this-id_0))
+                                    (memory-order-acquire))
+                                  (check-open_0)
+                                  (loop_0 rem_0))
+                                (begin
+                                  (count-slices! this-id_0 rem_0 n_0)
+                                  (loop_0 (advance-slices rem_0 n_0)))))))))))
+                   (loop_0
+                    (1/reverse
+                     (letrec*
+                      ((for-loop_0
+                        (|#%name|
+                         for-loop
+                         (lambda (fold-var_0 lst_0)
+                           (if (pair? lst_0)
+                             (let ((b_0 (unsafe-car lst_0)))
+                               (let ((rest_0 (unsafe-cdr lst_0)))
+                                 (let ((fold-var_1
+                                        (if (fx= 0 (unsafe-bytes-length b_0))
+                                          fold-var_0
+                                          (let ((fold-var_1
+                                                 (cons
+                                                  (vector
+                                                   b_0
+                                                   0
+                                                   (unsafe-bytes-length b_0))
+                                                  fold-var_0)))
+                                            (values fold-var_1)))))
+                                   (for-loop_0 fold-var_1 rest_0))))
+                             fold-var_0)))))
+                      (for-loop_0 null bstrs527_0)))))))))))))))
 (define temp23.1
   (|#%name|
    fast-mode!
-   (lambda (this-id_0 amt564_0)
+   (lambda (this-id_0 amt560_0)
      (if (eq? (fd-output-port-buffer-mode this-id_0) 'block)
        (let ((b_0 (core-port-buffer this-id_0)))
          (let ((e_0 (fd-output-port-end-pos this-id_0)))
@@ -9501,7 +9535,7 @@
                   (unsafe-bytes-length (fd-output-port-bstr this-id_0)))
                  (let ((o_0 (core-port-offset this-id_0)))
                    (if o_0
-                     (set-core-port-offset! this-id_0 (- (+ o_0 amt564_0) e_0))
+                     (set-core-port-offset! this-id_0 (- (+ o_0 amt560_0) e_0))
                      (void))))))))
        (void)))))
 (define temp24.1
@@ -9541,7 +9575,7 @@
 (define temp19.1$1
   (|#%name|
    flush-buffer
-   (lambda (this-id_0 no-escape?678_0)
+   (lambda (this-id_0 no-escape?674_0)
      (begin
        (temp24.1 this-id_0)
        (if (not
@@ -9563,7 +9597,7 @@
              (begin
                (set-fd-output-port-start-pos! this-id_0 0)
                (set-fd-output-port-end-pos! this-id_0 0)
-               (if no-escape?678_0
+               (if no-escape?674_0
                  (lambda ()
                    (|#%app|
                     (fd-output-port-methods-raise-write-error.1
@@ -9599,7 +9633,7 @@
 (define temp20.1
   (|#%name|
    flush-buffer-fully
-   (lambda (this-id_0 enable-break?708_0)
+   (lambda (this-id_0 enable-break?704_0)
      (letrec*
       ((loop_0
         (|#%name|
@@ -9615,7 +9649,7 @@
                    (port-unlock-slow this-id_0))
                  (assert-pop-lock-level! 'port)
                  (unsafe-end-atomic))
-               (if enable-break?708_0
+               (if enable-break?704_0
                  (sync/enable-break (core-output-port-evt this-id_0))
                  (sync (core-output-port-evt this-id_0)))
                (begin
@@ -9631,18 +9665,18 @@
   (|#%name|
    flush-buffer-fully-if-newline
    (lambda (this-id_0
-            src-bstr738_0
-            src-start739_0
-            src-end740_0
-            enable-break?741_0)
+            src-bstr734_0
+            src-start735_0
+            src-end736_0
+            enable-break?737_0)
      (begin
        (call-with-values
         (lambda ()
           (unsafe-normalise-inputs
            unsafe-bytes-length
-           src-bstr738_0
-           src-start739_0
-           src-end740_0
+           src-bstr734_0
+           src-start735_0
+           src-end736_0
            1))
         (lambda (v*_0 start*_0 stop*_0 step*_0)
           (letrec*
@@ -9661,7 +9695,7 @@
                                (if or-part_0 or-part_0 (eqv? b_0 13))))
                           (begin
                             (if newline?_0
-                              (temp20.1 this-id_0 enable-break?741_0)
+                              (temp20.1 this-id_0 enable-break?737_0)
                               (void))
                             (if newline?_0 (values) (next-k-proc_0)))))))
                   (values))))))
@@ -9713,7 +9747,7 @@
                   (current-custodian)
                   custodian32_0)))
            (let ((app_0 (direct2.1 #f 0 0)))
-             (let ((temp802_0
+             (let ((temp798_0
                     (create-fd-output-port
                      fd-output-port-vtable.1
                      name39_0
@@ -9737,7 +9771,7 @@
                        (if is-terminal?28_0 'line 'block)
                        buffer-mode29_0)
                      #f)))
-               (finish-fd-output-port.1 cust_0 plumber_0 temp802_0)))))))))
+               (finish-fd-output-port.1 cust_0 plumber_0 temp798_0)))))))))
 (define count-slices!
   (lambda (p_0 rem_0 n_0)
     (if (let ((or-part_0 (eqv? n_0 0))) (if or-part_0 or-part_0 (null? rem_0)))
@@ -37773,42 +37807,44 @@
                         'racket/primitive))))
                 (|#%app| exn:fail app_0 (current-continuation-marks)))))
            (void)))))))
-(define subprocess-signal
-  (lambda (sp_0 spec_0)
-    (begin
-      (if (1/subprocess? sp_0)
-        (void)
-        (raise-argument-error 'subprocess-signal "subprocess?" sp_0))
-      (let ((sig_0 (signal-spec->signal spec_0)))
-        (begin
-          (if sig_0
-            (void)
-            (raise-argument-error
-             'subprocess-signal
-             signal-spec-contract
-             spec_0))
-          (begin
-            (check-signal-supported 'subprocess-signal spec_0 sig_0)
-            (let ((r_0
-                   (begin
-                     (start-rktio)
-                     (begin0 (signal-subprocess sp_0 sig_0) (end-rktio)))))
-              (if (vector? r_0)
-                (let ((base-msg_0 "operation failed"))
-                  (raise
-                   (let ((app_0
-                          (let ((msg_0
-                                 (string-append
-                                  base-msg_0
-                                  "\n  system error: "
-                                  (format-rktio-system-error-message r_0))))
-                            (error-message->adjusted-string
-                             'subprocess-signal
-                             'racket/primitive
-                             msg_0
-                             'racket/primitive))))
-                     (|#%app| exn:fail app_0 (current-continuation-marks)))))
-                (void)))))))))
+(define 1/subprocess-signal
+  (|#%name|
+   subprocess-signal
+   (lambda (sp_0 spec_0)
+     (begin
+       (if (1/subprocess? sp_0)
+         (void)
+         (raise-argument-error 'subprocess-signal "subprocess?" sp_0))
+       (let ((sig_0 (signal-spec->signal spec_0)))
+         (begin
+           (if sig_0
+             (void)
+             (raise-argument-error
+              'subprocess-signal
+              signal-spec-contract
+              spec_0))
+           (begin
+             (check-signal-supported 'subprocess-signal spec_0 sig_0)
+             (let ((r_0
+                    (begin
+                      (start-rktio)
+                      (begin0 (signal-subprocess sp_0 sig_0) (end-rktio)))))
+               (if (vector? r_0)
+                 (let ((base-msg_0 "operation failed"))
+                   (raise
+                    (let ((app_0
+                           (let ((msg_0
+                                  (string-append
+                                   base-msg_0
+                                   "\n  system error: "
+                                   (format-rktio-system-error-message r_0))))
+                             (error-message->adjusted-string
+                              'subprocess-signal
+                              'racket/primitive
+                              msg_0
+                              'racket/primitive))))
+                      (|#%app| exn:fail app_0 (current-continuation-marks)))))
+                 (void))))))))))
 (define no-custodian!
   (lambda (sp_0)
     (if (subprocess-cust-ref sp_0)

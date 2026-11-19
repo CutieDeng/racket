@@ -19,7 +19,9 @@
          "buffer-mode.rkt"
          "close.rkt"
          "count.rkt"
-         "check.rkt")
+         "check.rkt"
+         "../error/message.rkt"
+         "../error/value-string.rkt")
 
 (provide (struct-out fd-input-port)
          open-input-fd
@@ -209,10 +211,22 @@
   ;; counted as each `rktio_writev` returns.
   [write-bytes-list-fully
    (lambda (who bstrs)
+     ;; lock held; a port whose `close` failed in `fd-close` has no
+     ;; buffer but is not marked closed, and its fd must not be used
+     (define (check-open)
+       (check-not-closed who this)
+       (unless bstr
+         (port-unlock this)
+         (raise (exn:fail
+                 (error-message->string
+                  who
+                  (string-append "output port is closed\n"
+                                 "  output port: " (error-value->string this)))
+                 (current-continuation-marks)))))
      (slow-mode!)
-     (check-not-closed who this)
+     (check-open)
      (flush-buffer-fully #f)
-     (check-not-closed who this)
+     (check-open)
      (let loop ([rem (for/list ([b (in-list bstrs)]
                                 #:unless (fx= 0 (bytes-length b)))
                        (vector b 0 (bytes-length b)))])
@@ -231,7 +245,7 @@
             (port-unlock this)
             (sync evt)
             (port-lock this)
-            (check-not-closed who this)
+            (check-open)
             (loop rem)]
            [else
             ;; account for the written bytes: advance the port's offset
@@ -450,9 +464,9 @@
    #:plumber plumber
    #:custodian cust))
 
-;; Advance a remaining-slices list past `n` written bytes (byte-granular):
-;; drop whole slices whose length is <= remaining, and advance the start of
-;; the slice that straddles the boundary. Each slice is a (vector bstr start end).
+;; Count `n` written bytes from the start of a remaining-slices list for
+;; the port's position and line counting. Each slice is a
+;; (vector bstr start end).
 (define (count-slices! p rem n)
   (unless (or (eqv? n 0) (null? rem))
     (define t (car rem))
@@ -461,6 +475,9 @@
     (port-count! p amt (vector-ref t 0) start)
     (count-slices! p (cdr rem) (fx- n amt))))
 
+;; Advance a remaining-slices list past `n` written bytes (byte-granular):
+;; drop whole slices whose length is <= remaining, and advance the start of
+;; the slice that straddles the boundary.
 (define (advance-slices rem n)
   (cond
     [(eqv? n 0) rem]
