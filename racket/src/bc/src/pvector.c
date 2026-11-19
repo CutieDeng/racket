@@ -4142,6 +4142,21 @@ struct_pvector_node_children(int argc, Scheme_Object *argv[])
 static Scheme_Object *
 struct_make_pvector_leaf_node(int argc, Scheme_Object *argv[])
 {
+  int i;
+
+  /* Elements are told apart from nodes by type, so a node given as an
+     element would be expanded by traversals that count it as one
+     element. */
+  for (i = 0; i < argc; i++) {
+    if (is_tree_node(argv[i])) {
+      scheme_contract_error("make-pvector-leaf-node",
+                            "a pvector node cannot be an element",
+                            "element", 1, argv[i],
+                            NULL);
+      return NULL;
+    }
+  }
+
   if (argc == 2) {
     return make_node2(0, argv[0], argv[1]);
   } else {
@@ -4607,7 +4622,12 @@ scheme_init_pvector_late(Scheme_Startup_Env *env)
                                                     1, 1),
                              env);
 
-  /* The structure table is a primitive instance of its own.  Its
+  /* The structure table is an unsafe interface, like '#%unsafe:
+     `primitive-table` is protected, and a node it returns must not be
+     used as an element of another pvector (`make-pvector-leaf-node`
+     rejects one, but other uses are not checked).
+
+     The structure table is a primitive instance of its own.  Its
      entries are added to the instance table directly rather than as
      named primitives: the startup linklet defines variables with these
      names (in `racket/fasl`), and a named primitive would make them

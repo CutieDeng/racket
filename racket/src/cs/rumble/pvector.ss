@@ -3984,10 +3984,22 @@
                 (core-pvector-node3-b node)
                 (core-pvector-node3-c node)))))
 
+;; BC tells elements from nodes by type, so it would expand a node given
+;; as an element; reject one here too, so that the table behaves alike
+(define (core-check-pvector-leaf-element v)
+  (when (core-pvector-node? v)
+    (raise-arguments-error 'make-pvector-leaf-node
+                           "a pvector node cannot be an element"
+                           "element" v))
+  v)
+
 (define core-make-pvector-leaf-node
   (case-lambda
-   [(a b) (core-make-leaf-node2 a b)]
-   [(a b c) (core-make-leaf-node3 a b c)]))
+   [(a b) (core-make-leaf-node2 (core-check-pvector-leaf-element a)
+                                (core-check-pvector-leaf-element b))]
+   [(a b c) (core-make-leaf-node3 (core-check-pvector-leaf-element a)
+                                  (core-check-pvector-leaf-element b)
+                                  (core-check-pvector-leaf-element c))]))
 
 ;; every constructor, including the literal parser's, bounds the
 ;; measure, so by induction a child's measure is below
@@ -4092,10 +4104,11 @@
 ;; Registered as the `#%pvector-structure` primitive table, through
 ;; which `racket/fasl` takes a pvector apart and rebuilds it.  A host
 ;; without the table cannot write pvectors and decodes them flattened.
-;; The table is an internal interface: the constructors check their
-;; arguments' kinds, but a leaf node built with node objects as its
-;; elements would let nodes escape as values, so nothing but a
-;; serializer that feeds back what it read should use it.
+;; The table is an internal, unsafe interface (`primitive-table` is
+;; protected): the constructors check their arguments' kinds, and a
+;; leaf node rejects a node as an element, but nodes still come out of
+;; it as values, so nothing but a serializer that feeds back what it
+;; read should use it.
 (define (core-pvector-structure-table)
   (hasheq 'pvector-deep-middle core-pvector-deep-middle
           'pvector-deep-edge-length core-pvector-deep-edge-length
