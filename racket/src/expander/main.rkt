@@ -247,8 +247,7 @@
 (define (startup-pack-init!/installation)
   (let ([config-table (read-installation-configuration-table)])
     (startup-pack-init! (find-share-dir config-table)
-                        (startup-pack-roots config-table)
-                        collection-candidate-dirs)))
+                        (startup-pack-roots config-table))))
 
 (define (expander-place-init!)
   (syntax-place-init!)

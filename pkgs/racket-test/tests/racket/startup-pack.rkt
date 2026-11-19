@@ -218,6 +218,34 @@
            "#t")
     (delete-directory/files dir))
 
+  ;; T6: a collection reference resolves by the collection paths in
+  ;; effect, also after the same reference was resolved with other paths
+  (let ()
+    (define dir (fresh-dir))
+    (define d0 (build-path dir "d0"))
+    (define d1 (build-path dir "d1"))
+    (for ([d (list d0 d1)])
+      (make-directory* (build-path d "pktestcol"))
+      (write-file! (build-path d "pktestcol" "m.rkt") (m-source 1)))
+    (compile! (build-path d1 "pktestcol") "m.rkt")
+    (settle-times! (build-path d1 "pktestcol") '("m.rkt"))
+    (define pack (build-pack! dir '(pktestcol/m) #:collects d1))
+    (check "T6 collection paths changed after a lookup"
+           (run/out #:pack pack #:collects d1 #:dir dir "-l" "racket/base"
+                     "-e" (format "~s"
+                                  `(let ([res (lambda ()
+                                                (resolved-module-path-name
+                                                 ((current-module-name-resolver) 'pktestcol/m #f #f #f)))])
+                                     (res)
+                                     (parameterize ([current-library-collection-paths
+                                                     (cons (string->path ,(path->string d0))
+                                                           (current-library-collection-paths))]
+                                                    [current-namespace (make-base-empty-namespace)])
+                                       (display (equal? (res)
+                                                        (string->path ,(path->string (build-path d0 "pktestcol" "m.rkt")))))))))
+           "#t")
+    (delete-directory/files dir))
+
   ;; T3: building a pack leaves out a member whose compiled file is older
   ;; than its source (a member that failed to compile keeps its old
   ;; compiled file)
