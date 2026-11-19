@@ -103,6 +103,15 @@ the same cases that @racket[subprocess-kill] would have an effect
 (i.e., the subprocess is not known to have terminated), otherwise it
 will fail silently.
 
+On Unix and Mac OS, a subprocess created as a new group or added to a
+group does not receive signals that are sent to the creating
+process's group while it is being created, and a signal sent to the
+subprocess or its group after @racket[subprocess] returns is
+delivered with the signal dispositions that the new program starts
+with. A signal sent to the target group concurrently with
+@racket[subprocess], before it returns, may or may not reach the new
+subprocess.
+
 The @racket[subprocess] procedure returns four values:
 
 @itemize[
@@ -340,11 +349,7 @@ created.
 
 If an error occurs when sending the signal, the @exnraise[exn:fail].
 
-Note that a true or false value for @racket[signal-spec] selects the
-same behavior as in versions of Racket where only a boolean was
-accepted, but a value that is neither a boolean nor one of the
-specifiers listed above is now rejected, whereas it was previously
-treated the same as @racket[#t].}
+@history[#:added "9.3.29"]}
 
 
 @defproc[(subprocess-pid [subproc subprocess?]) exact-nonnegative-integer?]{
@@ -397,7 +402,10 @@ case custodian-based termination shuts down the shell process and
 probably not the process started by the shell. See also
 @racket[subprocess-kill]. Process groups (see
 @racket[subprocess-group-enabled]) can address some limitations, but
-not all of them.}
+not all of them.
+
+@history[#:changed "9.3.29" @elem{Raises @racket[exn:fail:unsupported]
+         for a signal that the platform cannot send.}]}
 
 
 @defboolparam[subprocess-group-enabled on?]{
