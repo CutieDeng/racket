@@ -473,9 +473,21 @@
     ;; prefix (byte-granular). Locking spans
     ;; only the single foreign call, which is not collect-safe, so no GC can
     ;; run while the raw addresses are live in the iovec.
+    ;; The iovec array is built in a bytevector with the layout of
+    ;; `rktio_iovec_t` from its ftype, so that it is right for 32-bit
+    ;; and 64-bit pointers alike
+    (define iovec-size (ftype-sizeof rktio_iovec_t))
+    (define iovec-base-offset
+      (ftype-pointer-address (ftype-&ref rktio_iovec_t (base) (make-ftype-pointer rktio_iovec_t 0))))
+    (define iovec-len-offset
+      (ftype-pointer-address (ftype-&ref rktio_iovec_t (len) (make-ftype-pointer rktio_iovec_t 0))))
+    (define iovec-word-set!
+      (if (fx= (foreign-sizeof 'uptr) 8)
+          bytevector-u64-native-set!
+          bytevector-u32-native-set!))
     (define (rktio_writev_pinned rktio fd bstrs starts ends)
       (let* ([count (vector-length bstrs)]
-             [iov (make-bytevector (fxsll count 4))]) ; 16 bytes per entry
+             [iov (make-bytevector (fx* count iovec-size))])
         ;; lock all first so none can move while we read addresses
         (let loop ([i 0])
           (when (fx< i count)
@@ -485,11 +497,11 @@
           (when (fx< i count)
             (let ([b (vector-ref bstrs i)]
                   [st (vector-ref starts i)])
-              (bytevector-u64-native-set!
-               iov (fxsll i 4)
+              (iovec-word-set!
+               iov (fx+ (fx* i iovec-size) iovec-base-offset)
                (+ (ftype-pointer-address (make-ftype-scheme-object-pointer b)) st))
-              (bytevector-u64-native-set!
-               iov (fx+ (fxsll i 4) 8)
+              (iovec-word-set!
+               iov (fx+ (fx* i iovec-size) iovec-len-offset)
                (fx- (vector-ref ends i) st)))
             (loop (fx+ i 1))))
         (let ([r (rktio_writev_r rktio fd iov count)])
