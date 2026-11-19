@@ -2143,8 +2143,15 @@
     (let ()
       (struct pf (a) #:prefab)
       (struct mpf (a) #:prefab #:mutable)
+      ;; an automatic field is mutable when declared so, which the
+      ;; prefab key shows differently from other mutable fields
+      (struct apf (a [b #:auto #:mutable]) #:prefab)
       (define chap-pv (pvector (chaperone-struct (pf 1) pf-a (lambda (s v) v))))
       (define mut-pv (pvector (mpf 1)))
+      (define auto-pv (pvector (apf 1)))
+      (check-equal? (place-message-allowed? auto-pv) (not (place-enabled?)))
+      (check-exn #rx"(cannot transmit|place-message-allowed\\?|not allowed)"
+                 (lambda () (place-channel-put in auto-pv)))
       (check-equal? (place-message-allowed? chap-pv) (not (place-enabled?)))
       (check-equal? (place-message-allowed? mut-pv) (not (place-enabled?)))
       (check-exn #rx"(cannot transmit|place-message-allowed\\?|not allowed)"
