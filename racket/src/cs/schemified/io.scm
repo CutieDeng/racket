@@ -325,6 +325,7 @@
                 (1/subprocess-group? subprocess-group?)
                 (1/subprocess-kill subprocess-kill)
                 (1/subprocess-pid subprocess-pid)
+                (subprocess-signal subprocess-signal)
                 (1/subprocess-status subprocess-status)
                 (1/subprocess-wait subprocess-wait)
                 (1/subprocess? subprocess?)
@@ -3155,6 +3156,8 @@
 (define rktio_process_interrupt
   (hash-ref rktio-table 'rktio_process_interrupt))
 (define rktio_process_signal (hash-ref rktio-table 'rktio_process_signal))
+(define rktio_process_signal_supported
+  (hash-ref rktio-table 'rktio_process_signal_supported))
 (define rktio_process_forget (hash-ref rktio-table 'rktio_process_forget))
 (define rktio_poll_process_done
   (hash-ref rktio-table 'rktio_poll_process_done))
@@ -37717,7 +37720,27 @@
                 (if (<= 1 spec_0 255) spec_0 #f)
                 #f))))))))
 (define signal-spec-contract
-  "(or/c boolean? 'kill 'interrupt 'terminate 'hang-up 'quit (integer-in 1 255))")
+  "(or/c 'kill 'interrupt 'terminate 'hang-up 'quit (integer-in 1 255))")
+(define check-signal-supported
+  (lambda (who_0 spec_0 sig_0)
+    (if (|#%app|
+         rktio_process_signal_supported
+         (unsafe-place-local-ref cell.1)
+         sig_0)
+      (void)
+      (raise
+       (let ((app_0
+              (let ((msg_0
+                     (string-append
+                      "signal not supported on this platform\n"
+                      "  signal: "
+                      (error-value->string spec_0))))
+                (error-message->adjusted-string
+                 who_0
+                 'racket/primitive
+                 msg_0
+                 'racket/primitive))))
+         (|#%app| exn:fail:unsupported app_0 (current-continuation-marks)))))))
 (define 1/subprocess-kill
   (|#%name|
    subprocess-kill
@@ -37726,44 +37749,66 @@
        (if (1/subprocess? sp_0)
          (void)
          (raise-argument-error 'subprocess-kill "subprocess?" sp_0))
-       (let ((sig_0
-              (if (not (boolean? force?_0))
-                (let ((sig_0 (signal-spec->signal force?_0)))
-                  (begin
-                    (if sig_0
-                      (void)
-                      (raise-argument-error
-                       'subprocess-kill
-                       signal-spec-contract
-                       force?_0))
-                    sig_0))
-                #f)))
-         (let ((r_0
-                (begin
-                  (start-rktio)
-                  (begin0
-                    (if sig_0
-                      (signal-subprocess sp_0 sig_0)
-                      (if force?_0
-                        (kill-subprocess sp_0)
-                        (interrupt-subprocess sp_0)))
-                    (end-rktio)))))
-           (if (vector? r_0)
-             (let ((base-msg_0 "operation failed"))
-               (raise
-                (let ((app_0
-                       (let ((msg_0
-                              (string-append
-                               base-msg_0
-                               "\n  system error: "
-                               (format-rktio-system-error-message r_0))))
-                         (error-message->adjusted-string
-                          'subprocess-kill
-                          'racket/primitive
-                          msg_0
-                          'racket/primitive))))
-                  (|#%app| exn:fail app_0 (current-continuation-marks)))))
-             (void))))))))
+       (let ((r_0
+              (begin
+                (start-rktio)
+                (begin0
+                  (if force?_0
+                    (kill-subprocess sp_0)
+                    (interrupt-subprocess sp_0))
+                  (end-rktio)))))
+         (if (vector? r_0)
+           (let ((base-msg_0 "operation failed"))
+             (raise
+              (let ((app_0
+                     (let ((msg_0
+                            (string-append
+                             base-msg_0
+                             "\n  system error: "
+                             (format-rktio-system-error-message r_0))))
+                       (error-message->adjusted-string
+                        'subprocess-kill
+                        'racket/primitive
+                        msg_0
+                        'racket/primitive))))
+                (|#%app| exn:fail app_0 (current-continuation-marks)))))
+           (void)))))))
+(define subprocess-signal
+  (lambda (sp_0 spec_0)
+    (begin
+      (if (1/subprocess? sp_0)
+        (void)
+        (raise-argument-error 'subprocess-signal "subprocess?" sp_0))
+      (let ((sig_0 (signal-spec->signal spec_0)))
+        (begin
+          (if sig_0
+            (void)
+            (raise-argument-error
+             'subprocess-signal
+             signal-spec-contract
+             spec_0))
+          (begin
+            (check-signal-supported 'subprocess-signal spec_0 sig_0)
+            (let ((r_0
+                   (begin
+                     (start-rktio)
+                     (begin0 (signal-subprocess sp_0 sig_0) (end-rktio)))))
+              (if (vector? r_0)
+                (let ((base-msg_0 "operation failed"))
+                  (raise
+                   (let ((app_0
+                          (let ((msg_0
+                                 (string-append
+                                  base-msg_0
+                                  "\n  system error: "
+                                  (format-rktio-system-error-message r_0))))
+                            (error-message->adjusted-string
+                             'subprocess-signal
+                             'racket/primitive
+                             msg_0
+                             'racket/primitive))))
+                     (|#%app| exn:fail app_0 (current-continuation-marks)))))
+                (void)))))))))
 (define no-custodian!
   (lambda (sp_0)
     (if (subprocess-cust-ref sp_0)
@@ -37804,15 +37849,21 @@
   (make-parameter
    #f
    (lambda (v_0)
-     (begin
-       (if (let ((or-part_0 (not v_0)))
-             (if or-part_0 or-part_0 (signal-spec->signal v_0)))
-         (void)
-         (raise-argument-error
-          'current-subprocess-custodian-mode
-          "(or/c #f 'kill 'interrupt 'terminate 'hang-up 'quit (integer-in 1 255))"
-          v_0))
-       v_0))
+     (let ((sig_0 (if v_0 (signal-spec->signal v_0) #f)))
+       (begin
+         (if (let ((or-part_0 (not v_0))) (if or-part_0 or-part_0 sig_0))
+           (void)
+           (raise-argument-error
+            'current-subprocess-custodian-mode
+            "(or/c #f 'kill 'interrupt 'terminate 'hang-up 'quit (integer-in 1 255))"
+            v_0))
+         (if sig_0
+           (check-signal-supported
+            'current-subprocess-custodian-mode
+            v_0
+            sig_0)
+           (void))
+         v_0)))
    'current-subprocess-custodian-mode))
 (define 1/subprocess-group-enabled
   (make-parameter #f (lambda (v_0) (if v_0 #t #f)) 'subprocess-group-enabled))

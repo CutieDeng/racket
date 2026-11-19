@@ -1004,6 +1004,26 @@ int rktio_process_signal(rktio_t *rktio, rktio_process_t *sp, int sig)
   return do_subprocess_kill(rktio, sp, sig);
 }
 
+rktio_bool_t rktio_process_signal_supported(rktio_t *rktio, int sig)
+{
+  switch (sig) {
+  case RKTIO_SIGNAL_INTERRUPT:
+  case RKTIO_SIGNAL_KILL:
+  case RKTIO_SIGNAL_TERMINATE:
+    return 1;
+  }
+#if defined(RKTIO_SYSTEM_UNIX)
+  switch (sig) {
+  case RKTIO_SIGNAL_HANGUP:
+  case RKTIO_SIGNAL_QUIT:
+    return 1;
+  }
+  return (sig >= 1) && (sig < NSIG);
+#else
+  return 0;
+#endif
+}
+
 void rktio_process_forget(rktio_t *rktio, rktio_process_t *sp)
 {
 #ifdef RKTIO_SYSTEM_UNIX

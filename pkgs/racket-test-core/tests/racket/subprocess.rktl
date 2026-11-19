@@ -457,18 +457,56 @@
   (test #f custodian-box-value cb))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;;; signal specifiers for `subprocess-kill`
+;;; `subprocess-kill` and signal specifiers for `subprocess-signal`
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+;; `subprocess-kill` treats any true value as a request to kill, as in
+;; Racket v9.3 and earlier
+(unless (eq? 'windows (system-type))
+  (for ([force (list #t 1 2 'yes "no")])
+    (define-values (sp o i e) (subprocess #f #f #f cat))
+    (subprocess-kill sp force)
+    (test sp sync sp)
+    (test (+ 128 9) subprocess-status sp)
+    (close-output-port i)
+    (close-input-port o)
+    (close-input-port e))
+  (let ()
+    ;; reset, in case this process was started with SIGINT ignored
+    (define-values (sp o i e)
+      (parameterize ([current-subprocess-reset-signals '(interrupt)])
+        (subprocess #f #f #f cat)))
+    (subprocess-kill sp #f)
+    (test sp sync sp)
+    (test (+ 128 2) subprocess-status sp)
+    (close-output-port i)
+    (close-input-port o)
+    (close-input-port e)))
 
 ;; Bad specifiers are rejected without signaling the process:
 (let ()
   (define-values (sp o i e) (subprocess #f #f #f cat))
-  (err/rt-test (subprocess-kill sp 'sigterm))
-  (err/rt-test (subprocess-kill sp 0))
-  (err/rt-test (subprocess-kill sp 256))
-  (err/rt-test (subprocess-kill sp -15))
+  (err/rt-test (subprocess-signal sp 'sigterm))
+  (err/rt-test (subprocess-signal sp 0))
+  (err/rt-test (subprocess-signal sp 256))
+  (err/rt-test (subprocess-signal sp -15))
+  (err/rt-test (subprocess-signal sp #t))
+  (err/rt-test (subprocess-signal sp #f))
+  (err/rt-test (subprocess-signal 10 'kill))
+  ;; a number of the right form for a signal that the OS does not have
+  (case (system-type 'os*)
+    [(macosx)
+     (err/rt-test (subprocess-signal sp 32) exn:fail:unsupported?)
+     (err/rt-test (subprocess-signal sp 100) exn:fail:unsupported?)]
+    [(linux)
+     (err/rt-test (subprocess-signal sp 65) exn:fail:unsupported?)]
+    [(windows)
+     (err/rt-test (subprocess-signal sp 'quit) exn:fail:unsupported?)
+     (err/rt-test (subprocess-signal sp 'hang-up) exn:fail:unsupported?)
+     (err/rt-test (subprocess-signal sp 1) exn:fail:unsupported?)]
+    [else (void)])
   (test 'running subprocess-status sp)
-  (subprocess-kill sp 'kill)
+  (subprocess-signal sp 'kill)
   (test sp sync sp)
   (close-output-port i)
   (close-input-port o)
@@ -481,12 +519,27 @@
   (test 15 current-subprocess-custodian-mode))
 (err/rt-test (current-subprocess-custodian-mode 'sigterm))
 (err/rt-test (current-subprocess-custodian-mode 0))
+;; ... and rejects a signal the platform does not have when the
+;; parameter is set, since a custodian shutdown cannot report it:
+(case (system-type 'os*)
+  [(macosx)
+   (parameterize ([current-subprocess-custodian-mode 31])
+     (test 31 current-subprocess-custodian-mode))
+   (err/rt-test (current-subprocess-custodian-mode 32) exn:fail:unsupported?)
+   (err/rt-test (current-subprocess-custodian-mode 100) exn:fail:unsupported?)]
+  [(linux)
+   (parameterize ([current-subprocess-custodian-mode 64])
+     (test 64 current-subprocess-custodian-mode))
+   (err/rt-test (current-subprocess-custodian-mode 65) exn:fail:unsupported?)]
+  [(windows)
+   (err/rt-test (current-subprocess-custodian-mode 'quit) exn:fail:unsupported?)]
+  [else (void)])
 
 (unless (eq? 'windows (system-type))
   ;; A signal-terminated process reports 128 + signal number:
   (define (try-signal spec expect-status)
     (define-values (sp o i e) (subprocess #f #f #f cat))
-    (subprocess-kill sp spec)
+    (subprocess-signal sp spec)
     (test sp sync sp)
     (test expect-status subprocess-status sp)
     (close-output-port i)
@@ -503,10 +556,10 @@
     (define-values (sp o i e)
       (subprocess #f #f #f "/bin/sh" "-c" "trap '' INT; exec cat"))
     (sleep 0.1) ; let the shell install the trap and `exec`
-    (subprocess-kill sp 'interrupt)
+    (subprocess-signal sp 'interrupt)
     (sleep 0.1)
     (test 'running subprocess-status sp)
-    (subprocess-kill sp 'terminate)
+    (subprocess-signal sp 'terminate)
     (test sp sync sp)
     (test (+ 128 15) subprocess-status sp)
     (close-output-port i)
@@ -529,7 +582,7 @@
 (let ()
   (define-values (sp o i e) (subprocess #f #f #f cat))
   (test #f subprocess-group? sp)
-  (subprocess-kill sp 'kill)
+  (subprocess-signal sp 'kill)
   (test sp sync sp)
   (close-output-port i)
   (close-input-port o)
@@ -539,7 +592,7 @@
     (parameterize ([subprocess-group-enabled #t])
       (subprocess #f #f #f cat)))
   (test #t subprocess-group? sp)
-  (subprocess-kill sp 'kill)
+  (subprocess-signal sp 'kill)
   (test sp sync sp)
   (close-output-port i)
   (close-input-port o)
@@ -558,7 +611,7 @@
   ;; Resetting `'interrupt` makes a subprocess signalable again even
   ;; when the spawning process inherited SIGINT as ignored (as under a
   ;; shell background job); without the reset, the ignored disposition
-  ;; propagates and `subprocess-kill` with `'interrupt` is a no-op:
+  ;; propagates and `subprocess-signal` with `'interrupt` is a no-op:
   (let ()
     (define script
       (format "~s"
@@ -568,10 +621,10 @@
                      (parameterize ([current-subprocess-reset-signals
                                      (if reset? '(interrupt) '())])
                        (subprocess #f #f #f "/bin/cat")))
-                   (subprocess-kill sp 'interrupt)
+                   (subprocess-signal sp 'interrupt)
                    (define r (if (sync/timeout 1 sp) 'dead 'alive))
                    (unless (eq? r 'dead)
-                     (subprocess-kill sp 'kill)
+                     (subprocess-signal sp 'kill)
                      (sync sp))
                    (close-output-port i)
                    (close-input-port o)
@@ -650,7 +703,7 @@
           (define-values (sp o i e)
             (parameterize ([subprocess-group-enabled #t])
               (subprocess #f #f #f "/bin/sleep" "5")))
-          (subprocess-kill sp 'terminate)
+          (subprocess-signal sp 'terminate)
           (sync sp)
           (close-output-port i)
           (close-input-port o)
@@ -669,10 +722,10 @@
                        (define-values (sp o i e)
                          (parameterize ([current-subprocess-reset-signals '(interrupt)])
                            (subprocess #f #f #f "/bin/sleep" "5")))
-                       (subprocess-kill sp 'interrupt)
+                       (subprocess-signal sp 'interrupt)
                        (define r (sync/timeout 2 sp))
                        (unless r
-                         (subprocess-kill sp 'kill)
+                         (subprocess-signal sp 'kill)
                          (sync sp))
                        (close-output-port i)
                        (close-input-port o)
@@ -980,7 +1033,7 @@
    (lambda (f) (f))
    (for/list ([i 10])
      (define-values (sp o i e) (subprocess #f #f #f cat))
-     (subprocess-kill sp 'kill)
+     (subprocess-signal sp 'kill)
      (lambda ()
        (close-output-port i)
        (close-input-port o)

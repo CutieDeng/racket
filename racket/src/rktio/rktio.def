@@ -112,6 +112,7 @@ rktio_process_pid
 rktio_process_kill
 rktio_process_interrupt
 rktio_process_signal
+rktio_process_signal_supported
 rktio_process_forget
 rktio_poll_process_done
 rktio_process_status

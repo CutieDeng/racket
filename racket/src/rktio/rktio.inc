@@ -112,6 +112,7 @@ Sforeign_symbol("rktio_process_pid", (void *)rktio_process_pid);
 Sforeign_symbol("rktio_process_kill", (void *)rktio_process_kill);
 Sforeign_symbol("rktio_process_interrupt", (void *)rktio_process_interrupt);
 Sforeign_symbol("rktio_process_signal", (void *)rktio_process_signal);
+Sforeign_symbol("rktio_process_signal_supported", (void *)rktio_process_signal_supported);
 Sforeign_symbol("rktio_process_forget", (void *)rktio_process_forget);
 Sforeign_symbol("rktio_poll_process_done", (void *)rktio_poll_process_done);
 Sforeign_symbol("rktio_process_status", (void *)rktio_process_status);

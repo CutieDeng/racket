@@ -1154,6 +1154,7 @@
   [subprocess-group-enabled (known-procedure/single-valued 3)]
   [subprocess-group? (known-procedure/single-valued 2)]
   [subprocess-kill (known-procedure/single-valued 4)]
+  [subprocess-signal (known-procedure/single-valued 4)]
   [subprocess-pid (known-procedure/single-valued 2)]
   [subprocess-status (known-procedure/single-valued 2)]
   [subprocess-wait (known-procedure/single-valued 2)]

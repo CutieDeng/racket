@@ -980,6 +980,11 @@
  (((ref rktio_t) rktio) ((ref rktio_process_t) sp) (int sig)))
 (define-function
  ()
+ rktio_bool_t
+ rktio_process_signal_supported
+ (((ref rktio_t) rktio) (int sig)))
+(define-function
+ ()
  void
  rktio_process_forget
  (((ref rktio_t) rktio) ((ref rktio_process_t) sp)))

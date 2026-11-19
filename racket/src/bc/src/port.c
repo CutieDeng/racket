@@ -203,6 +203,7 @@ static void flush_if_output_fds(Scheme_Object *o, Scheme_Close_Custodian_Client 
 static Scheme_Object *subprocess(int c, Scheme_Object *args[]);
 static Scheme_Object *subprocess_status(int c, Scheme_Object *args[]);
 static Scheme_Object *subprocess_kill(int c, Scheme_Object *args[]);
+static Scheme_Object *subprocess_signal(int c, Scheme_Object *args[]);
 static Scheme_Object *subprocess_pid(int c, Scheme_Object *args[]);
 static Scheme_Object *subprocess_p(int c, Scheme_Object *args[]);
 static Scheme_Object *subprocess_wait(int c, Scheme_Object *args[]);
@@ -378,6 +379,7 @@ scheme_init_port (Scheme_Startup_Env *env)
   scheme_addto_prim_instance("subprocess", scheme_make_prim_w_arity2(subprocess, "subprocess", 4, -1, 4, 4), env);
   scheme_addto_prim_instance("subprocess-status", scheme_make_prim_w_arity(subprocess_status, "subprocess-status", 1, 1), env);
   scheme_addto_prim_instance("subprocess-kill", scheme_make_prim_w_arity(subprocess_kill, "subprocess-kill", 2, 2), env);
+  scheme_addto_prim_instance("subprocess-signal", scheme_make_prim_w_arity(subprocess_signal, "subprocess-signal", 2, 2), env);
   scheme_addto_prim_instance("subprocess-pid", scheme_make_prim_w_arity(subprocess_pid, "subprocess-pid", 1, 1), env);
   scheme_addto_prim_instance("subprocess?", scheme_make_prim_w_arity(subprocess_p, "subprocess?", 1, 1), env);
   scheme_addto_prim_instance("subprocess-wait", scheme_make_prim_w_arity(subprocess_wait, "subprocess-wait", 1, 1), env);
@@ -6133,18 +6135,14 @@ static Scheme_Object *subprocess_wait(int argc, Scheme_Object **argv)
   }
 }
 
-#define SUBPROCESS_SIGNAL_SPEC_CONTRACT "(or/c boolean? 'kill 'interrupt 'terminate 'hang-up 'quit (integer-in 1 255))"
+#define SUBPROCESS_SIGNAL_SPEC_CONTRACT "(or/c 'kill 'interrupt 'terminate 'hang-up 'quit (integer-in 1 255))"
 #define SUBPROCESS_CUST_MODE_CONTRACT "(or/c #f 'kill 'interrupt 'terminate 'hang-up 'quit (integer-in 1 255))"
 
-/* Maps a signal specifier --- a boolean, a portable signal symbol, or
-   a signal number in [1, 255] --- to the `rktio_process_signal`
-   encoding; returns -1 for anything else. */
+/* Maps a signal specifier --- a portable signal symbol or a signal
+   number in [1, 255] --- to the `rktio_process_signal` encoding;
+   returns -1 for anything else. */
 static int signal_spec_to_signal(Scheme_Object *spec)
 {
-  if (SAME_OBJ(spec, scheme_true))
-    return RKTIO_SIGNAL_KILL;
-  if (SAME_OBJ(spec, scheme_false))
-    return RKTIO_SIGNAL_INTERRUPT;
   if (SCHEME_INTP(spec)) {
     intptr_t v = SCHEME_INT_VAL(spec);
     if ((v >= 1) && (v <= 255))
@@ -6167,7 +6165,19 @@ static int signal_spec_to_signal(Scheme_Object *spec)
   return -1;
 }
 
-static Scheme_Object *do_subprocess_signal(Scheme_Object *_sp, int sig, int can_error)
+/* A specifier of the right form can still name a signal that this
+   platform cannot send, such as a number at or above the OS's signal
+   count, or `'quit` on Windows */
+static void check_signal_supported(const char *who, Scheme_Object *spec, int sig)
+{
+  if (!rktio_process_signal_supported(scheme_rktio, sig))
+    scheme_raise_exn(MZEXN_FAIL_UNSUPPORTED,
+                     "%s: signal not supported on this platform\n"
+                     "  signal: %V",
+                     who, spec);
+}
+
+static Scheme_Object *do_subprocess_signal(Scheme_Object *_sp, int sig, int can_error, const char *who)
 {
   Scheme_Subprocess *sp = (Scheme_Subprocess *)_sp;
   int ok;
@@ -6180,8 +6190,9 @@ static Scheme_Object *do_subprocess_signal(Scheme_Object *_sp, int sig, int can_
   if (!ok) {
     if (can_error)
       scheme_raise_exn(MZEXN_FAIL, 
-                       "subprocess-kill: operation failed\n"
-                       "  system error: %R");
+                       "%s: operation failed\n"
+                       "  system error: %R",
+                       who);
   }
 
   return scheme_void;
@@ -6190,21 +6201,33 @@ static Scheme_Object *do_subprocess_signal(Scheme_Object *_sp, int sig, int can_
 /* Custodian closer; `data` is the signal number as a fixnum */
 static void signal_subproc(Scheme_Object *o, void *data)
 {
-  (void)do_subprocess_signal(o, (int)SCHEME_INT_VAL((Scheme_Object *)data), 0);
+  (void)do_subprocess_signal(o, (int)SCHEME_INT_VAL((Scheme_Object *)data), 0, NULL);
 }
 
+/* As in Racket v9.3 and earlier: any true value kills */
 static Scheme_Object *subprocess_kill(int argc, Scheme_Object **argv)
+{
+  if (!SAME_TYPE(SCHEME_TYPE(argv[0]), scheme_subprocess_type))
+    scheme_wrong_contract("subprocess-kill", "subprocess?", 0, argc, argv);
+
+  return do_subprocess_signal(argv[0],
+                              (SCHEME_TRUEP(argv[1]) ? RKTIO_SIGNAL_KILL : RKTIO_SIGNAL_INTERRUPT),
+                              1, "subprocess-kill");
+}
+
+static Scheme_Object *subprocess_signal(int argc, Scheme_Object **argv)
 {
   int sig;
 
   if (!SAME_TYPE(SCHEME_TYPE(argv[0]), scheme_subprocess_type))
-    scheme_wrong_contract("subprocess-kill", "subprocess?", 0, argc, argv);
+    scheme_wrong_contract("subprocess-signal", "subprocess?", 0, argc, argv);
 
   sig = signal_spec_to_signal(argv[1]);
   if (sig < 0)
-    scheme_wrong_contract("subprocess-kill", SUBPROCESS_SIGNAL_SPEC_CONTRACT, 1, argc, argv);
+    scheme_wrong_contract("subprocess-signal", SUBPROCESS_SIGNAL_SPEC_CONTRACT, 1, argc, argv);
+  check_signal_supported("subprocess-signal", argv[1], sig);
 
-  return do_subprocess_signal(argv[0], sig, 1);
+  return do_subprocess_signal(argv[0], sig, 1, "subprocess-signal");
 }
 
 static Scheme_Object *subprocess_pid(int argc, Scheme_Object **argv)
@@ -6246,8 +6269,10 @@ static Scheme_Object *subproc_cust_mode_p(int argc, Scheme_Object **argv)
     return NULL;
 
   sig = signal_spec_to_signal(argv[0]);
-  if (sig >= 0)
+  if (sig >= 0) {
+    check_signal_supported("current-subprocess-custodian-mode", argv[0], sig);
     return argv[0];
+  }
     
   return NULL;
 }

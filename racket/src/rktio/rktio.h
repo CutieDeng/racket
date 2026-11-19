@@ -1323,6 +1323,13 @@ RKTIO_EXTERN rktio_ok_t rktio_process_signal(rktio_t *rktio, rktio_process_t *sp
 #define RKTIO_SIGNAL_KILL      9
 #define RKTIO_SIGNAL_TERMINATE 15
 
+RKTIO_EXTERN_ATOMIC_NOERR rktio_bool_t rktio_process_signal_supported(rktio_t *rktio, int sig);
+/* Reports whether `rktio_process_signal` can send `sig` on this
+   platform: on Unix, a portable `RKTIO_SIGNAL_...` value or any OS
+   signal number from 1 up to (not including) the OS's signal count;
+   on Windows, only `RKTIO_SIGNAL_INTERRUPT`, `RKTIO_SIGNAL_KILL`, and
+   `RKTIO_SIGNAL_TERMINATE`. */
+
 /**
  * Deallocates a process record, whether or not the process has
  * stopped.

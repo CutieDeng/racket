@@ -17,13 +17,16 @@
          "../string/convert.rkt"
          "../locale/string.rkt"
          "../envvar/main.rkt"
-         "../sandman/main.rkt")
+         "../sandman/main.rkt"
+         "../error/message.rkt"
+         "../error/value-string.rkt")
 
 (provide (rename-out [do-subprocess subprocess])
          subprocess?
          subprocess-wait
          subprocess-status
          subprocess-kill
+         subprocess-signal
          subprocess-pid
          subprocess-group?
          current-subprocess-custodian-mode
@@ -297,19 +300,36 @@
                spec)]))
 
 (define signal-spec-contract
-  "(or/c boolean? 'kill 'interrupt 'terminate 'hang-up 'quit (integer-in 1 255))")
+  "(or/c 'kill 'interrupt 'terminate 'hang-up 'quit (integer-in 1 255))")
 
+;; A specifier of the right form can still name a signal that this
+;; platform cannot send, such as a number at or above the OS's signal
+;; count, or `'quit` on Windows
+(define (check-signal-supported who spec sig)
+  (unless (rktio_process_signal_supported rktio sig)
+    (raise (exn:fail:unsupported
+            (error-message->string
+             who
+             (string-append "signal not supported on this platform\n"
+                            "  signal: " (error-value->string spec)))
+            (current-continuation-marks)))))
+
+;; As in Racket v9.3 and earlier: any true value kills
 (define/who (subprocess-kill sp force?)
   (check who subprocess? sp)
-  (define sig (and (not (boolean? force?))
-                   (let ([sig (signal-spec->signal force?)])
-                     (unless sig
-                       (raise-argument-error who signal-spec-contract force?))
-                     sig)))
-  (define r (rktioly (cond
-                       [sig (signal-subprocess sp sig)]
-                       [force? (kill-subprocess sp)]
-                       [else (interrupt-subprocess sp)])))
+  (define r (rktioly (if force?
+                         (kill-subprocess sp)
+                         (interrupt-subprocess sp))))
+  (when (rktio-error? r)
+    (raise-rktio-error who r "operation failed")))
+
+(define/who (subprocess-signal sp spec)
+  (check who subprocess? sp)
+  (define sig (signal-spec->signal spec))
+  (unless sig
+    (raise-argument-error who signal-spec-contract spec))
+  (check-signal-supported who spec sig)
+  (define r (rktioly (signal-subprocess sp sig)))
   (when (rktio-error? r)
     (raise-rktio-error who r "operation failed")))
 
@@ -345,11 +365,14 @@
 
 (define/who current-subprocess-custodian-mode
   (make-parameter #f (lambda (v)
-                       (unless (or (not v) (signal-spec->signal v))
+                       (define sig (and v (signal-spec->signal v)))
+                       (unless (or (not v) sig)
                          (raise-argument-error
                           who
                           "(or/c #f 'kill 'interrupt 'terminate 'hang-up 'quit (integer-in 1 255))"
                           v))
+                       (when sig
+                         (check-signal-supported who v sig))
                        v)
                   'current-subprocess-custodian-mode))
 
