@@ -42,6 +42,14 @@
      (set! failures (add1 failures))
      (printf "~a: FAILED, ~a\n" name (apply format fmt args))]))
 
+;; reports each retry of the manager's load handler on stdout
+(define count-retries
+  (format "~s" '(manager-trace-handler
+                 (let ([orig (manager-trace-handler)])
+                   (lambda (s)
+                     (when (regexp-match? #rx"retrying" s) (display "RETRY\n"))
+                     (orig s))))))
+
 (define (test-all)
   ;; a non-module script whose own file operation fails runs once
   (let ()
@@ -86,10 +94,12 @@
       (file-or-directory-modify-seconds (build-path dir f) (+ (current-seconds) 5)))
     (define-values (status out err secs)
       (run dir "-l" "racket/base" "-l" "compiler/cm"
+           "-e" count-retries
            "-e" (format "(managed-compile-zo ~s)" (path->string (build-path dir "a.rkt")))))
+    (define retries (length (regexp-match* #rx"RETRY" out)))
     (check "missing transitive dependency"
-           (and (not (eqv? status 0)) (< secs 10))
-           "status ~a after ~a s\n~a~a" status secs out err)
+           (and (not (eqv? status 0)) (= retries 0))
+           "status ~a, ~a retries\n~a~a" status retries out err)
     (delete-directory/files dir))
 
 ;; the case the retry is for: the chosen compiled file is gone when
@@ -105,6 +115,7 @@
     (define zo (build-path dir "compiled" "a_rkt.zo"))
     (define-values (status out err secs)
       (run dir "-l" "racket/base" "-l" "compiler/cm"
+           "-e" count-retries
            "-e" (format "~s"
                         `(let ([orig (current-load)]
                                [first? #t])
@@ -123,9 +134,10 @@
                              (dynamic-require (string->path ,(path->string a)) #f))
                            (display (file-exists? (string->path ,(path->string zo))))))))
     (define runs (length (regexp-match* #rx"a runs" out)))
+    (define retries (length (regexp-match* #rx"RETRY" out)))
     (check "compiled file gone at open"
-           (and (eqv? status 0) (= runs 1) (regexp-match? #rx"#t$" out))
-           "status ~a, body ran ~a times\n~a~a" status runs out err)
+           (and (eqv? status 0) (= runs 1) (= retries 1) (regexp-match? #rx"#t$" out))
+           "status ~a, body ran ~a times, ~a retries\n~a~a" status runs retries out err)
     (delete-directory/files dir))
 
   (unless (zero? failures)
