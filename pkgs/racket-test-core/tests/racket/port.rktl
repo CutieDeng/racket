@@ -1302,6 +1302,35 @@
       (subprocess-wait sp)
       (close-input-port stdout-in)
       (close-input-port stderr-in))
+    ;; an error is reported with its own errno while a parallel thread
+    ;; gets other rktio errors (the vectored write does not run in
+    ;; rktio mode)
+    (when (and (memq (system-type) '(unix macosx))
+               (file-exists? "/usr/bin/true")
+               ((processor-count) . > . 1))
+      (define-values (sp stdout-in stdin-out stderr-in) (subprocess #f #f #f "/usr/bin/true"))
+      (sync sp)
+      (define segs (list (make-bytes 65536 1) (make-bytes 65536 2)))
+      (define other '())
+      (define t1 (thread #:pool 'own
+                         (lambda ()
+                           (for ([k (in-range 5000)])
+                             (with-handlers ([exn:fail?
+                                              (lambda (x)
+                                                (unless (regexp-match? #rx"errno=32" (exn-message x))
+                                                  (set! other (cons (exn-message x) other))))])
+                               (write-bytes* segs stdin-out))))))
+      (define t2 (thread #:pool 'own
+                         (lambda ()
+                           (for ([k (in-range 20000)])
+                             (with-handlers ([exn:fail? void])
+                               (open-input-file "/nonexistent/write-bytes-star"))))))
+      (thread-wait t1)
+      (thread-wait t2)
+      (test '() 'write-bytes*-errno other)
+      (with-handlers ([exn:fail? void]) (close-output-port stdin-out))
+      (close-input-port stdout-in)
+      (close-input-port stderr-in))
     (delete-file path)))
 
 

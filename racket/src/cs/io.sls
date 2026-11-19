@@ -465,10 +465,12 @@
     ;; Zero-copy scatter/gather write. `bstrs` is a vector of byte strings,
     ;; `starts`/`ends` parallel vectors of fixnums giving each slice's range.
     ;; Pins every slice (so GC won't move it), builds a C iovec array of
-    ;; {data-address, len} pairs in a bytevector, and calls `rktio_writev`
-    ;; once; then unpins. Returns `rktio_writev`'s result (byte count, 0 for
-    ;; would-block, or an error vector). The caller resumes a partial write
-    ;; by advancing past the written prefix (byte-granular). Locking spans
+    ;; {data-address, len} pairs in a bytevector, and calls `rktio_writev_r`
+    ;; once; then unpins. Returns `rktio_writev_r`'s result (byte count, 0 for
+    ;; would-block, or an error vector); the error is kept with `fd`, since
+    ;; the port lock does not keep other OS threads from using `rktio`.
+    ;; The caller resumes a partial write by advancing past the written
+    ;; prefix (byte-granular). Locking spans
     ;; only the single foreign call, which is not collect-safe, so no GC can
     ;; run while the raw addresses are live in the iovec.
     (define (rktio_writev_pinned rktio fd bstrs starts ends)
@@ -490,7 +492,7 @@
                iov (fx+ (fxsll i 4) 8)
                (fx- (vector-ref ends i) st)))
             (loop (fx+ i 1))))
-        (let ([r (rktio_writev rktio fd iov count)])
+        (let ([r (rktio_writev_r rktio fd iov count)])
           (let loop ([i 0])
             (when (fx< i count)
               (unlock-object (vector-ref bstrs i))

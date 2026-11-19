@@ -373,6 +373,15 @@
   ((ref rktio_fd_t) fd)
   ((*ref rktio_iovec_t) iov)
   (intptr_t iovcnt)))
+(define-function/result_t
+ rktio_result_integer
+ ()
+ (ref rktio_result_t)
+ rktio_writev_r
+ (((ref rktio_t) rktio)
+  ((ref rktio_fd_t) rfd)
+  ((*ref rktio_iovec_t) iov)
+  (intptr_t iovcnt)))
 (define-function/errno
  RKTIO_WRITE_ERROR
  ()

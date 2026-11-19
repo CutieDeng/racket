@@ -24,6 +24,7 @@ rktio_std_fd
 rktio_create_console
 rktio_read
 rktio_writev
+rktio_writev_r
 rktio_write
 rktio_read_converted
 rktio_read_in

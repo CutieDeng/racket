@@ -577,6 +577,13 @@ intptr_t rktio_writev(rktio_t *rktio, rktio_fd_t *fd, rktio_iovec_t *iov, intptr
    for sockets, pending opens, and on Windows, so semantics match
    `rktio_write` for those cases. Empty slices (len 0) are skipped. */
 
+RKTIO_EXTERN_RESULT(rktio_result_integer) rktio_result_t *rktio_writev_r(
+   rktio_t *rktio, rktio_fd_t *rfd, rktio_iovec_t *iov, intptr_t iovcnt);
+/* Like `rktio_writev`, but using the `rktio_result_t` protocol, so the
+   error is kept with `rfd` instead of in `rktio`. Concurrent calls with
+   any other function must not supply the same `rfd`, and the result is
+   valid until `rfd` is used again. */
+
 /**
  * Writes up to `len` bytes from `buffer` to `rfd`.
  *

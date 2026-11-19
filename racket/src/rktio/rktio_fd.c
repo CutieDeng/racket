@@ -2071,6 +2071,11 @@ intptr_t rktio_writev(rktio_t *rktio, rktio_fd_t *rfd, rktio_iovec_t *iov, intpt
   return do_writev(rktio, rfd, iov, iovcnt, &rktio->err);
 }
 
+rktio_result_t *rktio_writev_r(rktio_t *rktio, rktio_fd_t *rfd, rktio_iovec_t *iov, intptr_t iovcnt)
+{
+  return maybe_success(do_writev(rktio, rfd, iov, iovcnt, &rfd->res.err), &rfd->res, RKTIO_WRITE_ERROR);
+}
+
 void rktio_std_write_in_best_effort(rktio_t *rktio, int which, char *buffer, intptr_t start, intptr_t end) {
 #ifdef RKTIO_SYSTEM_UNIX
   intptr_t amt, len;
