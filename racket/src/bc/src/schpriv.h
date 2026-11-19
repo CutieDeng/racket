@@ -1408,7 +1408,6 @@ Scheme_Object *scheme_resolve_placeholders(Scheme_Object *obj);
 /* a table placeholder of this kind resolves to a pvector of its list */
 #define SCHEME_PVECTOR_PLACEHOLDER_KIND 4
 Scheme_Object *scheme_list_to_pvector(Scheme_Object *list);
-Scheme_Object *scheme_pvector_to_list(Scheme_Object *pv);
 #define SCHEME_PVECTOR_LITERAL_PLAIN 0
 #define SCHEME_PVECTOR_LITERAL_ELEMENTS 1
 #define SCHEME_PVECTOR_LITERAL_RAW 2

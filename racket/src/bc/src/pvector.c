@@ -1546,12 +1546,6 @@ pvector_to_list_unsafe(Scheme_Object *pv_obj)
   return list_tree(pv_obj, scheme_null);
 }
 
-Scheme_Object *
-scheme_pvector_to_list(Scheme_Object *pv)
-{
-  return pvector_to_list_unsafe(pv);
-}
-
 /* for-each and fold-left call the procedure in element order */
 
 static void
