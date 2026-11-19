@@ -22,7 +22,10 @@
 (define (run #:pack pack #:collects [collects #f] #:dir dir . args)
   (define env (environment-variables-copy (current-environment-variables)))
   (environment-variables-set! env #"PLT_STARTUP_PACK"
-                              (if pack (path->bytes pack) #"off"))
+                              (cond
+                                [(bytes? pack) pack]
+                                [pack (path->bytes pack)]
+                                [else #"off"]))
   (when collects
     (environment-variables-set! env #"PLTCOLLECTS"
                                 (bytes-append (path->bytes collects) #":")))
@@ -274,6 +277,14 @@
                                        (display (equal? (res)
                                                         (string->path ,(path->string (build-path d0 "pktestcol" "m.rkt")))))))))
            "#t")
+    (delete-directory/files dir))
+
+  ;; T8: an empty PLT_STARTUP_PACK counts as unset
+  (let ([dir (fresh-dir)])
+    (check "T8 empty PLT_STARTUP_PACK"
+           (let-values ([(status out err) (run #:pack #"" #:dir dir "-n" "-e" "(display 'ran)")])
+             (list status out err))
+           (list 0 "ran" ""))
     (delete-directory/files dir))
 
   ;; T3: building a pack leaves out a member whose compiled file is older

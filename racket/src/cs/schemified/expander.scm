@@ -80022,7 +80022,8 @@
                 (current-environment-variables)
                 name_0)))
           (let ((pack-path_0
-                 (if (not env_0)
+                 (if (let ((or-part_0 (not env_0)))
+                       (if or-part_0 or-part_0 (equal? env_0 #vu8())))
                    (default-pack-path share-dir_0)
                    (if (equal? env_0 #vu8(111 102 102)) #f (bytes->path env_0)))))
             (begin

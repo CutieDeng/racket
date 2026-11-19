@@ -71887,7 +71887,7 @@ static const char *startup_source =
 "(startup-pack-place-init!)"
 "        (let-values (((env_0) (getenv-bytes #\"PLT_STARTUP_PACK\")))"
 "(let-values(((pack-path_0)"
-"(if(not env_0)"
+"                        (if (let-values (((or-part_0) (not env_0))) (if or-part_0 or-part_0 (equal? env_0 #\"\")))"
 "(default-pack-path share-dir_0)"
 "                          (if (equal? env_0 #\"off\") #f (bytes->path env_0)))))"
 "(begin"

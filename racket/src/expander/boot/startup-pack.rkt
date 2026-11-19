@@ -156,7 +156,8 @@
   (startup-pack-place-init!)
   (let* ([env (getenv-bytes #"PLT_STARTUP_PACK")]
          [pack-path (cond
-                      [(not env) (default-pack-path share-dir)]
+                      ;; an empty value counts as unset
+                      [(or (not env) (equal? env #"")) (default-pack-path share-dir)]
                       [(equal? env #"off") #f]
                       [else (bytes->path env)])])
     (pack-debug "startup-pack: path ~s roots ~s modes ~s check ~s"
