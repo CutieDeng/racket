@@ -2866,6 +2866,9 @@
 (define (install-native-public-properties!)
   (when (and bc-native-public?
              (raw:pvector-runtime-adapter-public-properties-available?))
+    ;; on CS the io layer installs the printing properties at startup
+    ;; (the first install stays), in the same forms as `pvector-print`;
+    ;; these two installs take effect on BC
     (raw:pvector-install-struct-property!
      prop:custom-print-quotable
      'never)

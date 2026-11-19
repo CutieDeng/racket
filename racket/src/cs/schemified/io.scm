@@ -22404,6 +22404,85 @@
       1/prop:custom-write
       core-intmap-custom-write))
     (void)))
+(define pvector-write-structural-threshold 65536)
+(define core-pvector-custom-write
+  (lambda (pv_0 out_0 mode_0)
+    (let ((len_0 (core-pvector-length pv_0)))
+      (if (eq? mode_0 #t)
+        (if (> len_0 65536)
+          (let ((state_0
+                 (let ((app_0 (make-hasheq)))
+                   (let ((app_1 (make-hasheq)))
+                     (vector app_0 app_1 (make-hasheq) 0 null)))))
+            (let ((root_0 (core-pvector-literal-emit! pv_0 state_0)))
+              (begin
+                (1/write-string "#pvector" out_0)
+                (1/write
+                 (list root_0 (1/reverse (vector-ref state_0 4)))
+                 out_0))))
+          (let ((es_0 (core-pvector->list pv_0)))
+            (if (if (eqv? len_0 2)
+                  (not
+                   (eq?
+                    'plain
+                    (let ((app_0 (car es_0)))
+                      (core-pvector-literal-body-shape app_0 (cadr es_0)))))
+                  #f)
+              (begin
+                (1/write-string "#pvector(" out_0)
+                (1/write es_0 out_0)
+                (1/write-string " #f)" out_0))
+              (begin
+                (1/write-string "#pvector(" out_0)
+                (letrec*
+                 ((loop_0
+                   (|#%name|
+                    loop
+                    (lambda (es_1 first?_0)
+                      (if (null? es_1)
+                        (void)
+                        (begin
+                          (if first?_0 (void) (1/write-string " " out_0))
+                          (1/write (car es_1) out_0)
+                          (loop_0 (cdr es_1) #f)))))))
+                 (loop_0 es_0 #t))
+                (1/write-string ")" out_0)))))
+        (begin
+          (1/write-string "(pvector" out_0)
+          (let ((lst_0 (core-pvector->list pv_0)))
+            (letrec*
+             ((for-loop_0
+               (|#%name|
+                for-loop
+                (lambda (lst_1)
+                  (if (pair? lst_1)
+                    (let ((e_0 (unsafe-car lst_1)))
+                      (let ((rest_0 (unsafe-cdr lst_1)))
+                        (begin
+                          (begin
+                            (1/write-string " " out_0)
+                            (if mode_0
+                              (1/print e_0 out_0)
+                              (1/display e_0 out_0)))
+                          (for-loop_0 rest_0))))
+                    (values))))))
+             (for-loop_0 lst_0)))
+          (void)
+          (1/write-string ")" out_0))))))
+(define effect_2328
+  (begin
+    (void
+     (core-pvector-install-struct-property!
+      1/prop:custom-print-quotable
+      'never))
+    (void)))
+(define effect_2734
+  (begin
+    (void
+     (core-pvector-install-struct-property!
+      1/prop:custom-write
+      core-pvector-custom-write))
+    (void)))
 (define 1/display
   (let ((display_0
          (|#%name|
@@ -22570,9 +22649,9 @@
 (define install-do-global-print!
   (lambda (param_0 default-value_0)
     (set! do-global-print
-      (let ((...rc/io/print/main.rkt:141:8_0
+      (let ((...rc/io/print/main.rkt:198:8_0
              (|#%name|
-              ...rc/io/print/main.rkt:141:8
+              ...rc/io/print/main.rkt:198:8
               (lambda (who34_0 v35_0 o36_0 quote-depth-in32_0 max-length33_0)
                 (let ((quote-depth-in_0
                        (if (eq? quote-depth-in32_0 unsafe-undefined)
@@ -22631,19 +22710,19 @@
                                        (unsafe-bytes-length bstr_1))))))))))
                       (void))))))))
         (|#%name|
-         ...rc/io/print/main.rkt:141:8
+         ...rc/io/print/main.rkt:198:8
          (case-lambda
           ((who_0 v_0 o_0)
-           (...rc/io/print/main.rkt:141:8_0 who_0 v_0 o_0 unsafe-undefined #f))
+           (...rc/io/print/main.rkt:198:8_0 who_0 v_0 o_0 unsafe-undefined #f))
           ((who_0 v_0 o_0 quote-depth-in_0 max-length33_0)
-           (...rc/io/print/main.rkt:141:8_0
+           (...rc/io/print/main.rkt:198:8_0
             who_0
             v_0
             o_0
             quote-depth-in_0
             max-length33_0))
           ((who_0 v_0 o_0 quote-depth-in32_0)
-           (...rc/io/print/main.rkt:141:8_0
+           (...rc/io/print/main.rkt:198:8_0
             who_0
             v_0
             o_0
