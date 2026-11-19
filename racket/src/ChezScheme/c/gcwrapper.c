@@ -584,6 +584,8 @@ static int maybe_inexactnum_marked(ptr p, seginfo *psi) {
   return 0;
 }
 
+static IBOOL in_young_ref_object(ptr *pp);
+
 static void check_pointer(ptr *pp, IBOOL address_is_meaningful, IBOOL is_reference, ptr base, uptr seg, ISPC s, IBOOL aftergc) {
   ptr p = *pp;
 
@@ -650,7 +652,7 @@ static void check_pointer(ptr *pp, IBOOL address_is_meaningful, IBOOL is_referen
             && (ppsi->space != space_data)) {
           uptr card = (uptr)TO_PTR(pp) >> card_offset_bits;
           uptr cardno = card & ((1 << segment_card_offset_bits) - 1);
-          if (psi->generation < ppsi->dirty_bytes[cardno]) {
+          if ((psi->generation < ppsi->dirty_bytes[cardno]) && !in_young_ref_object(pp)) {
             S_checkheap_errors += 1;
             check_heap_dirty_msg("!!! INVALID", pp);
           }
@@ -666,6 +668,22 @@ static void check_bignum(ptr p) {
 }
 
 #include "heapcheck.inc"
+
+/* Whether slot pp is inside an object of the young_ref list (see
+   `S_young_ref_add` in "alloc.c"): collections sweep such an object
+   whole while it refers to younger objects, so it needs no dirty card
+   for them. Only consulted for a slot that would otherwise be reported. */
+static IBOOL in_young_ref_object(ptr *pp) {
+  uptr a = (uptr)TO_PTR(pp);
+  iptr i;
+  for (i = 0; i < S_G.young_ref_n; i++) {
+    ptr o = S_G.young_ref[i].obj;
+    uptr start = (uptr)UNTYPE_ANY(o);
+    if ((a >= start) && (a < start + size_object(o)))
+      return 1;
+  }
+  return 0;
+}
 
 #ifdef PTHREADS
 
@@ -1014,7 +1032,7 @@ void S_check_heap(IBOOL aftergc, IGEN mcg) {
                           seginfo *psi = MaybeSegInfo(ptr_get_segment(p));
                           if ((psi != NULL) && ((pg = psi->generation) < g)) {
                             if (pg < dirty) dirty = pg;
-                            if (si->dirty_bytes[d] > pg) {
+                            if ((si->dirty_bytes[d] > pg) && !in_young_ref_object(pp1)) {
                               S_checkheap_errors += 1;
                               check_heap_dirty_msg("!!! INVALID", pp1);
                             } else if (checkheap_noisy)
