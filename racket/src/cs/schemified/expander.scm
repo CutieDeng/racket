@@ -4145,6 +4145,8 @@
                       (for-loop_0 table_3 rest_0))))
                 table_2)))))
          (for-loop_0 table_1 l_0))))))
+(define start-atomic (lambda () (unsafe-start-atomic)))
+(define end-atomic (lambda () (unsafe-end-atomic)))
 (define make-uninterruptible-lock
   (lambda () (unsafe-make-uninterruptible-lock)))
 (define uninterruptible-lock-acquire
@@ -79904,6 +79906,7 @@
 (define cell.7 (unsafe-make-place-local #f))
 (define cell.8 (unsafe-make-place-local #f))
 (define cell.9 (unsafe-make-place-local #f))
+(define cell.10 (unsafe-make-place-local #f))
 (define startup-pack-place-init!
   (lambda ()
     (begin
@@ -79915,25 +79918,26 @@
       (unsafe-place-local-set! cell.6 #f)
       (unsafe-place-local-set! cell.7 #f)
       (unsafe-place-local-set! cell.8 #f)
-      (unsafe-place-local-set! cell.9 #f))))
+      (unsafe-place-local-set! cell.9 #f)
+      (unsafe-place-local-set! cell.10 #f))))
 (define pack-enabled?
   (lambda ()
     (if (unsafe-place-local-ref cell.1$1)
-      (let ((app_0 (unsafe-place-local-ref cell.4$1)))
+      (let ((app_0 (unsafe-place-local-ref cell.5$1)))
         (eq? app_0 (current-security-guard)))
       #f)))
 (define pack-params-ok?
   (lambda ()
     (if (let ((r_0 (1/current-compiled-file-roots)))
-          (let ((or-part_0 (eq? r_0 (unsafe-place-local-ref cell.8))))
+          (let ((or-part_0 (eq? r_0 (unsafe-place-local-ref cell.9))))
             (if or-part_0
               or-part_0
-              (equal? r_0 (unsafe-place-local-ref cell.8)))))
+              (equal? r_0 (unsafe-place-local-ref cell.9)))))
       (if (let ((m_0 (1/use-compiled-file-paths)))
-            (let ((or-part_0 (eq? m_0 (unsafe-place-local-ref cell.9))))
+            (let ((or-part_0 (eq? m_0 (unsafe-place-local-ref cell.10))))
               (if or-part_0
                 or-part_0
-                (equal? m_0 (unsafe-place-local-ref cell.9)))))
+                (equal? m_0 (unsafe-place-local-ref cell.10)))))
         (if (memq (1/use-compiled-file-check) '(modify-seconds exists)) #t #f)
         #f)
       #f)))
@@ -80298,30 +80302,30 @@
                                                     (void))))))
                                              (loop_0 0))
                                             (unsafe-place-local-set!
-                                             cell.5$1
+                                             cell.6
                                              by-src_1)
                                             (unsafe-place-local-set!
-                                             cell.6
+                                             cell.7
                                              by-zo_1)
                                             (unsafe-place-local-set!
                                              cell.2$1
                                              in_0)
                                             (unsafe-place-local-set!
                                              cell.3$1
-                                             (make-semaphore 1))
+                                             (make-semaphore 0))
                                             (unsafe-place-local-set!
-                                             cell.4$1
+                                             cell.5$1
                                              (current-security-guard))
                                             (unsafe-place-local-set!
-                                             cell.7
+                                             cell.8
                                              (hash-ref
                                               st_0
                                               'modify-time-nanoseconds))
                                             (unsafe-place-local-set!
-                                             cell.8
+                                             cell.9
                                              (1/current-compiled-file-roots))
                                             (unsafe-place-local-set!
-                                             cell.9
+                                             cell.10
                                              (1/use-compiled-file-paths))
                                             (unsafe-place-local-set!
                                              cell.1$1
@@ -80343,7 +80347,7 @@
             (if (let ((app_0 (hash-ref st_0 'size #f)))
                   (eqv? app_0 (vector-ref e_0 1)))
               (if (let ((app_0 (hash-ref st_0 'modify-time-nanoseconds)))
-                    (<= app_0 (unsafe-place-local-ref cell.7)))
+                    (<= app_0 (unsafe-place-local-ref cell.8)))
                 (let ((or-part_0 (not check_0)))
                   (if or-part_0
                     or-part_0
@@ -80358,8 +80362,8 @@
         #t
         (begin
           (pack-debug "startup-pack: ~a does not match the pack; dropped" zo_0)
-          (hash-remove! (unsafe-place-local-ref cell.6) zo_0)
-          (let ((app_0 (unsafe-place-local-ref cell.5$1)))
+          (hash-remove! (unsafe-place-local-ref cell.7) zo_0)
+          (let ((app_0 (unsafe-place-local-ref cell.6)))
             (hash-remove! app_0 (vector-ref e_0 5)))
           #f)))))
 (define source-allows?
@@ -80385,10 +80389,10 @@
   (lambda (path_0)
     (let ((b_0 (->bytes path_0)))
       (let ((zo_0
-             (if b_0 (hash-ref (unsafe-place-local-ref cell.5$1) b_0 #f) #f)))
+             (if b_0 (hash-ref (unsafe-place-local-ref cell.6) b_0 #f) #f)))
         (let ((e_0
                (if zo_0
-                 (hash-ref (unsafe-place-local-ref cell.6) zo_0 #f)
+                 (hash-ref (unsafe-place-local-ref cell.7) zo_0 #f)
                  #f)))
           (if e_0
             (if (member-usable? zo_0 e_0 (1/use-compiled-file-check))
@@ -80442,7 +80446,7 @@
   (lambda (path_0 proc_0)
     (let ((b_0 (->bytes path_0)))
       (let ((e_0
-             (if b_0 (hash-ref (unsafe-place-local-ref cell.6) b_0 #f) #f)))
+             (if b_0 (hash-ref (unsafe-place-local-ref cell.7) b_0 #f) #f)))
         (if e_0
           (if (member-usable? b_0 e_0 #f)
             (begin
@@ -80451,7 +80455,7 @@
                 (void))
               (begin0
                 (begin
-                  (semaphore-wait (unsafe-place-local-ref cell.3$1))
+                  (acquire-pack!)
                   (dynamic-wind
                    void
                    (lambda ()
@@ -80465,11 +80469,47 @@
                              app_1
                              app_2
                              (member-table e_0)))))))
-                   (lambda ()
-                     (semaphore-post (unsafe-place-local-ref cell.3$1)))))
+                   release-pack!))
                 (if log-performance? (end-performance-region) (void))))
             #f)
           #f)))))
+(define acquire-pack!
+  (lambda ()
+    (letrec*
+     ((loop_0
+       (|#%name|
+        loop
+        (lambda ()
+          (begin
+            (unsafe-start-atomic)
+            (let ((owner_0 (unsafe-place-local-ref cell.4$1)))
+              (if (let ((or-part_0 (not owner_0)))
+                    (if or-part_0 or-part_0 (thread-dead? owner_0)))
+                (begin
+                  (unsafe-place-local-set! cell.4$1 (current-thread))
+                  (unsafe-end-atomic))
+                (begin
+                  (unsafe-end-atomic)
+                  (let ((app_0 (unsafe-place-local-ref cell.3$1)))
+                    (sync app_0 (thread-dead-evt owner_0)))
+                  (loop_0)))))))))
+     (loop_0))))
+(define release-pack!
+  (lambda ()
+    (begin
+      (unsafe-start-atomic)
+      (unsafe-place-local-set! cell.4$1 #f)
+      (letrec*
+       ((drain_0
+         (|#%name|
+          drain
+          (lambda ()
+            (if (semaphore-try-wait? (unsafe-place-local-ref cell.3$1))
+              (drain_0)
+              (void))))))
+       (drain_0))
+      (semaphore-post (unsafe-place-local-ref cell.3$1))
+      (unsafe-end-atomic))))
 (define default-load-handler
   (lambda (path_0 expected-mod_0)
     (begin

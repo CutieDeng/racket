@@ -19,7 +19,7 @@
 (define now (current-seconds))
 
 ;; -> (values status stdout stderr)
-(define (run #:pack pack #:collects [collects #f] #:dir dir . args)
+(define (run #:pack pack #:collects [collects #f] #:dir dir #:timeout [timeout 120] . args)
   (define env (environment-variables-copy (current-environment-variables)))
   (environment-variables-set! env #"PLT_STARTUP_PACK"
                               (cond
@@ -38,7 +38,7 @@
   (define err-box (box ""))
   (define readers (list (thread (lambda () (set-box! out-box (port->string out))))
                         (thread (lambda () (set-box! err-box (port->string err))))))
-  (unless (sync/timeout 120 p) (subprocess-kill p #t))
+  (unless (sync/timeout timeout p) (subprocess-kill p #t))
   (sync p)
   (for-each thread-wait readers)
   (close-input-port out)
@@ -285,6 +285,37 @@
            (let-values ([(status out err) (run #:pack #"" #:dir dir "-n" "-e" "(display 'ran)")])
              (list status out err))
            (list 0 "ran" ""))
+    (delete-directory/files dir))
+
+  ;; T9: a thread killed while it reads a member does not block later
+  ;; loads (`kill-thread` skips the post action that released the pack's
+  ;; port); several installed libraries make the reads long enough
+  ;; that a kill lands in one within a few iterations
+  (let ()
+    (define dir (fresh-dir))
+    (define libs '(racket/list racket/string racket/match racket/contract racket/class racket/format racket/set))
+    (define pack (build-path dir "t.pack"))
+    (run/out #:pack #f #:dir dir
+             "-l" "racket/base" "-l" "setup/private/startup-pack"
+             "-e" (format "(build-startup-pack (string->path ~s) '~s)" (path->string pack) libs))
+    (write-file! (build-path dir "kill.rkt")
+                 (format "~s\n"
+                         `(module kill racket/base
+                            (for ([i 300])
+                              (define t (thread (lambda ()
+                                                  (parameterize ([current-namespace (make-base-empty-namespace)])
+                                                    (for ([m '(,@libs)]) (dynamic-require m #f))))))
+                              (sleep (* (random) 0.004))
+                              (kill-thread t)
+                              (unless (sync/timeout 10 (thread (lambda ()
+                                                                 (parameterize ([current-namespace (make-base-empty-namespace)])
+                                                                   (dynamic-require 'racket/list #f)))))
+                                (printf "blocked at ~a\n" i)
+                                (exit 1)))
+                            (display "done"))))
+    (define-values (status out err)
+      (run #:pack pack #:dir dir #:timeout 600 (path->string (build-path dir "kill.rkt"))))
+    (check "T9 member reader killed" (list status (string-trim out)) (list 0 "done"))
     (delete-directory/files dir))
 
   ;; T3: building a pack leaves out a member whose compiled file is older

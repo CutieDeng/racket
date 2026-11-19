@@ -1,5 +1,6 @@
 #lang racket/base
 (require racket/private/place-local
+         ffi/unsafe/atomic
          "../common/performance.rkt"
          "../eval/parameter.rkt")
 
@@ -47,7 +48,8 @@
 
 (define-place-local pack-on? #f)
 (define-place-local pack-port #f)
-(define-place-local pack-sema #f)
+(define-place-local pack-sema #f)   ; posted when the pack port is released
+(define-place-local pack-owner #f)  ; thread that is reading the pack port, or #f
 (define-place-local pack-guard #f)
 (define-place-local pack-by-src #f)  ; source path bytes -> compiled path bytes
 (define-place-local pack-by-zo #f)   ; compiled path bytes -> (vector offset length kind table-bytes parsed-table source-path-bytes)
@@ -59,6 +61,7 @@
   (set! pack-on? #f)
   (set! pack-port #f)
   (set! pack-sema #f)
+  (set! pack-owner #f)
   (set! pack-guard #f)
   (set! pack-by-src #f)
   (set! pack-by-zo #f)
@@ -242,7 +245,7 @@
                (set! pack-by-src by-src)
                (set! pack-by-zo by-zo)
                (set! pack-port in)
-               (set! pack-sema (make-semaphore 1))
+               (set! pack-sema (make-semaphore 0))
                (set! pack-guard (current-security-guard))
                (set! pack-mtime-ns (hash-ref st 'modify-time-nanoseconds))
                (set! pack-roots (current-compiled-file-roots))
@@ -335,9 +338,9 @@
 ;; offset in the pack, whether the member is a linklet directory, and
 ;; its bundle table; it seeks within the member and reads the compiled
 ;; code straight from the file (one copy, into the bundle's byte string,
-;; exactly as from a .zo file). The port is shared by the place, so the
-;; semaphore is held for the whole span; the span is reading only, the
-;; module's evaluation happens after it returns. The caller chose `path`
+;; exactly as from a .zo file). The port is shared by the place, so one
+;; thread at a time owns it for the whole span; the span is reading
+;; only, the module's evaluation happens after it returns. The caller chose `path`
 ;; (by `choose-file-to-load` or `pack-zo-for-source`), so only the
 ;; compiled file itself is checked here. -> (box result) or #f
 (define (call-with-pack-member path proc)
@@ -347,9 +350,37 @@
          (member-usable? b e #f)
          (performance-region
           ['eval 'pack]
-          (semaphore-wait pack-sema)
+          (acquire-pack!)
           (dynamic-wind
            void
            (lambda ()
              (box (proc pack-port (vector-ref e 0) (eqv? (vector-ref e 2) 68) (member-table e))))
-           (lambda () (semaphore-post pack-sema)))))))
+           release-pack!)))))
+
+;; Ownership of the pack port. `kill-thread` skips `dynamic-wind` post
+;; actions, so an owner that is killed within the span never releases;
+;; the next user then takes over from the dead owner (each read seeks
+;; to its own position first). Ownership is taken in atomic mode, so
+;; that a thread cannot be killed between winning and recording it;
+;; `pack-sema` only wakes waiters.
+(define (acquire-pack!)
+  (let loop ()
+    (start-atomic)
+    (let ([owner pack-owner])
+      (cond
+        [(or (not owner) (thread-dead? owner))
+         (set! pack-owner (current-thread))
+         (end-atomic)]
+        [else
+         (end-atomic)
+         (sync pack-sema (thread-dead-evt owner))
+         (loop)]))))
+
+(define (release-pack!)
+  (start-atomic)
+  (set! pack-owner #f)
+  ;; at most one pending wake-up
+  (let drain ()
+    (when (semaphore-try-wait? pack-sema) (drain)))
+  (semaphore-post pack-sema)
+  (end-atomic))
