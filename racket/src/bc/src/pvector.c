@@ -2840,6 +2840,16 @@ core_make_pvector(int argc, Scheme_Object *argv[])
 {
   intptr_t len;
 
+  /* `scheme_extract_index` does not report a positive bignum as too
+     large, so check for one first */
+  if (SCHEME_BIGNUMP(argv[0]) && SCHEME_BIGPOS(argv[0])) {
+    scheme_contract_error("make-pvector", "length exceeds the maximum pvector length",
+                          "length", 1, argv[0],
+                          "maximum", 1, scheme_make_integer_value(PVECTOR_MAX_LENGTH),
+                          NULL);
+    return NULL;
+  }
+
   len = scheme_extract_index("make-pvector", 0, argc, argv, -1, 0);
   if (len > PVECTOR_MAX_LENGTH) {
     scheme_contract_error("make-pvector", "length exceeds the maximum pvector length",
@@ -4366,6 +4376,11 @@ scheme_init_pvector(Scheme_Startup_Env *env)
                                                     "core-vector->pvector",
                                                     1, 1),
                              env);
+  /* Operations that skip argument checks, take ownership of their
+     argument, or change shared record types are protected: they are
+     in '#%unsafe. Registering them in place keeps the builtin
+     reference numbers of every primitive unchanged. */
+  scheme_switch_prim_instance(env, "#%unsafe");
   scheme_addto_prim_instance("core-immutable-vector->pvector",
                              scheme_make_immed_prim(core_immutable_vector_to_pvector,
                                                     "core-immutable-vector->pvector",
@@ -4376,6 +4391,7 @@ scheme_init_pvector(Scheme_Startup_Env *env)
                                                     "core-fresh-vector->pvector",
                                                     1, 1),
                              env);
+  scheme_restore_prim_instance(env);
   scheme_addto_prim_instance("core-list->pvector",
                              scheme_make_immed_prim(core_list_to_pvector,
                                                     "core-list->pvector",
@@ -4423,6 +4439,7 @@ scheme_init_pvector(Scheme_Startup_Env *env)
                              "core-pvector-ref",
                              2, 2);
   scheme_addto_prim_instance("core-pvector-ref", p, env);
+  scheme_switch_prim_instance(env, "#%unsafe");
   p = scheme_make_immed_prim(core_unsafe_pvector_length_prim,
                              "core-unsafe-pvector-length",
                              1, 1);
@@ -4459,6 +4476,7 @@ scheme_init_pvector(Scheme_Startup_Env *env)
                              1, 1);
   SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_UNSAFE_FUNCTIONAL);
   scheme_addto_prim_instance("core-unsafe-pvector-last", p, env);
+  scheme_restore_prim_instance(env);
 
   scheme_addto_prim_instance("core-pvector-set",
                              scheme_make_noncm_prim(core_pvector_set_prim,
@@ -4591,6 +4609,7 @@ scheme_init_pvector_late(Scheme_Startup_Env *env)
                                                     "core-pvector-fold-left",
                                                     3, 3),
                              env);
+  scheme_switch_prim_instance(env, "#%unsafe");
   scheme_addto_prim_instance("core-unsafe-pvector-fold-left",
                              scheme_make_noncm_prim(core_unsafe_pvector_fold_left_prim,
                                                     "core-unsafe-pvector-fold-left",
@@ -4601,6 +4620,7 @@ scheme_init_pvector_late(Scheme_Startup_Env *env)
                                                     "core-unsafe-pvector-for-each",
                                                     2, 2),
                              env);
+  scheme_restore_prim_instance(env);
   scheme_addto_prim_instance("core-pvector-reverse",
                              scheme_make_immed_prim(core_pvector_reverse_prim,
                                                     "core-pvector-reverse",
@@ -4611,11 +4631,13 @@ scheme_init_pvector_late(Scheme_Startup_Env *env)
                                                     "core-pvector-literal->pvector",
                                                     1, 1),
                              env);
+  scheme_switch_prim_instance(env, "#%unsafe");
   scheme_addto_prim_instance("core-pvector-install-struct-property!",
                              scheme_make_immed_prim(core_pvector_install_struct_property_prim,
                                                     "core-pvector-install-struct-property!",
                                                     2, 2),
                              env);
+  scheme_restore_prim_instance(env);
   scheme_addto_prim_instance("make-pvector-placeholder",
                              scheme_make_immed_prim(make_pvector_placeholder_prim,
                                                     "make-pvector-placeholder",

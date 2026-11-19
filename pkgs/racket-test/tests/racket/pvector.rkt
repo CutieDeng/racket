@@ -39,9 +39,11 @@
   (and (raw:pvector-runtime-adapter-core-available?)
        (eq? (system-type 'vm) 'racket)))
 
+;; a core primitive, which is in '#%unsafe if it skips checks
 (define (kernel-procedure? name)
   (with-handlers ([exn:fail? (lambda (_) #f)])
-    (procedure? (dynamic-require ''#%kernel name))))
+    (procedure? (dynamic-require ''#%kernel name
+                                 (lambda () (dynamic-require ''#%unsafe name))))))
 
 (define (datum-contains-symbol? v sym)
   (cond

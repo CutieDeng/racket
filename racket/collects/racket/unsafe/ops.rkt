@@ -2,10 +2,40 @@
 (require '#%unsafe
          '#%flfxnum
          '#%extfl
-         "../private/kw.rkt")
+         "../private/kw.rkt"
+         (for-syntax racket/base))
 
-(provide (except-out (all-from-out '#%unsafe)
-                     unsafe-undefined
+;; Like `(provide (except-out (all-from-out '#%unsafe) name ...) spec ...)`,
+;; but also leaves out each `internal` name that '#%unsafe provides on
+;; this VM: the core data-structure operations there are for
+;; `racket/private` libraries, and not every VM has all of them.
+(define-syntax (provide-unsafe stx)
+  (syntax-case stx ()
+    [(_ (internal ...) (name ...) spec ...)
+     (with-syntax ([(present ...)
+                    (for/list ([id (in-list (syntax->list #'(internal ...)))]
+                               #:when (identifier-binding id))
+                      id)])
+       #'(provide (except-out (all-from-out '#%unsafe) present ... name ...)
+                  spec ...))]))
+
+(provide-unsafe (core-unsafe-pvector-length
+                 core-unsafe-pvector-ref
+                 core-unsafe-pvector-view-left
+                 core-unsafe-pvector-view-right
+                 core-unsafe-pvector-first
+                 core-unsafe-pvector-last
+                 core-unsafe-pvector-for-each
+                 core-unsafe-pvector-fold-left
+                 core-fresh-vector->pvector
+                 core-immutable-vector->pvector
+                 core-pvector-literal-emit!
+                 core-pvector-install-struct-property!
+                 core-intmap-install-struct-property!
+                 core-sek-install-struct-property!
+                 core-mutable-sek-install-struct-property!
+                 core-swisstable-install-struct-property!)
+                (unsafe-undefined
                      check-not-unsafe-undefined
                      check-not-unsafe-undefined/assign
                      prop:chaperone-unsafe-undefined

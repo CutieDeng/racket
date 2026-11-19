@@ -31,8 +31,9 @@
          "recur-handler.rkt"
          (only-in '#%kernel
                   core-intmap-count
-                  core-intmap-install-struct-property!
-                  core-intmap-range->list))
+                  core-intmap-range->list)
+         (only-in '#%unsafe
+                  core-intmap-install-struct-property!))
 
 (provide display
          write

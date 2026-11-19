@@ -4,7 +4,8 @@
                   core-pvector?
                   core-pvector-length
                   core-pvector-empty
-                  core-make-single-pvector
+                  core-make-single-pvector)
+         (only-in '#%unsafe
                   core-unsafe-pvector-first
                   core-fresh-vector->pvector)
          racket/linklet

@@ -98,7 +98,7 @@
    len prefix-len middle suffix-len p0 p1 p2 p3 s0 s1 s2 s3))
 
 (define-record-type core-pvector-cursor
-  [fields (mutable value)
+  [fields (mutable value core-pvector-cursor-value/unchecked core-pvector-cursor-value-set!)
           (mutable stack)]
   [nongenerative #{core-pvector-cursor cutie-pvector-runtime-native-cursor-1}]
   [sealed #t])
@@ -1677,7 +1677,15 @@
   (core-vector->pvector/no-copy vec))
 
 (define (core-vector->pvector vec)
-  (core-vector->pvector/no-copy (core-vector-copy/immutable vec)))
+  (cond
+   [(#%vector? vec)
+    (core-vector->pvector/no-copy (core-vector-copy/immutable vec))]
+   [(vector? vec)
+    ;; an impersonator: copy through it; `vector->immutable-vector` would
+    ;; return an impersonator of an immutable vector unchanged
+    (core-vector->pvector/no-copy (#3%vector->immutable-vector (vector-copy vec)))]
+   [else
+    (raise-argument-error 'vector->pvector "vector?" vec)]))
 
 ;; Makes the pvector `dest` the same as `src` by replacing its
 ;; top-level fields; both must have the same length, so that they have
@@ -1696,6 +1704,8 @@
         (loop (fx+ i 1))))))
 
 (define (core-list->pvector lst)
+  (unless (list? lst)
+    (raise-argument-error 'list->pvector "list?" lst))
   (let ([len (core-list-length lst)])
     (cond
      [(fx= len 0) empty-core-pvector]
@@ -1721,7 +1731,10 @@
         (core-vector->pvector/no-copy vec))])))
 
 (define (core-make-pvector len value)
-  (when (fx> len core-pvector-max-length)
+  (unless (or (and (fixnum? len) (fx>= len 0))
+              (and (bignum? len) (positive? len)))
+    (raise-argument-error 'make-pvector "exact-nonnegative-integer?" len))
+  (when (or (bignum? len) (fx> len core-pvector-max-length))
     (raise-arguments-error 'make-pvector
                            "length exceeds the maximum pvector length"
                            "length" len
@@ -2590,13 +2603,23 @@
       #f
       (core-pvector-push-large-finger-cursor-frames pv reverse? '() 0)))]))
 
+(define (core-check-pvector-cursor who cursor)
+  (unless (core-pvector-cursor? cursor)
+    (raise-argument-error who "pvector-cursor?" cursor)))
+
+(define (core-pvector-cursor-value cursor)
+  (core-check-pvector-cursor 'pvector-cursor-value cursor)
+  (core-pvector-cursor-value/unchecked cursor))
+
 (define (core-pvector-cursor-next cursor)
+  (core-check-pvector-cursor 'pvector-cursor-next cursor)
   (core-pvector-cursor-advance! cursor))
 
 (define (core-pvector-cursor-value+next cursor)
-  (let ([value (core-pvector-cursor-value cursor)])
+  (core-check-pvector-cursor 'pvector-cursor-value+next cursor)
+  (let ([value (core-pvector-cursor-value/unchecked cursor)])
     (values value
-            (core-pvector-cursor-next cursor))))
+            (core-pvector-cursor-advance! cursor))))
 
 (define (core-pvector->vector pv)
   (let ([len (core-pvector-length/unchecked

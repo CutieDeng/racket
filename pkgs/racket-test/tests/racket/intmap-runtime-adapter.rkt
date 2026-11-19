@@ -9,9 +9,16 @@
          ) ; end prefix-in
 ) ; end require
 
+;; a core primitive, which is in '#%unsafe if it skips checks or changes
+;; a shared record type
 (define (kernel-value name
         ) ; end kernel-value
   (dynamic-require ''#%kernel name
+                   (lambda (
+                           ) ; end formals
+                     (dynamic-require ''#%unsafe name
+                     ) ; end dynamic-require
+                   ) ; end lambda
   ) ; end dynamic-require
 ) ; end define
 

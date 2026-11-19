@@ -4,6 +4,8 @@
          ) ; end prefix-in
          (only-in racket/pretty pretty-write
          ) ; end only-in
+         (only-in '#%linklet primitive-table
+         ) ; end only-in
 ) ; end require
 
 (provide
@@ -48,7 +50,11 @@
  intmap-runtime-adapter-core-available?
  intmap-runtime-adapter-cursor-available?
  intmap-runtime-adapter-public-properties-available?
- intmap-install-struct-property!
+) ; end provide
+
+;; changes the shared intmap record type
+(provide (protect-out intmap-install-struct-property!
+         ) ; end protect-out
 ) ; end provide
 
 (define missing-default (gensym 'missing
@@ -141,9 +147,21 @@
 (define core-intmap-shape-stats (maybe-kernel 'core-intmap-shape-stats
                                 ) ; end maybe-kernel
 ) ; end define
+;; protected primitives: `primitive-table` is itself protected, so only
+;; a module declared with the original code inspector reaches this table
+(define unsafe-primitives (primitive-table '#%unsafe
+                          ) ; end primitive-table
+) ; end define
+
+(define (maybe-unsafe name
+        ) ; end maybe-unsafe
+  (and unsafe-primitives (hash-ref unsafe-primitives name #f
+                         ) ; end hash-ref
+  ) ; end and
+) ; end define
 (define core-intmap-install-struct-property!
-  (maybe-kernel 'core-intmap-install-struct-property!
-  ) ; end maybe-kernel
+  (maybe-unsafe 'core-intmap-install-struct-property!
+  ) ; end maybe-unsafe
 ) ; end define
 (define core-intmap-cursor-start (maybe-kernel 'core-intmap-cursor-start
                                  ) ; end maybe-kernel

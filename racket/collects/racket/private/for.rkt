@@ -11,6 +11,8 @@
              '#%unsafe
              '#%flfxnum
              (for-syntax '#%kernel
+                         ;; for `identifier-binding` checks on unsafe pvector operations
+                         '#%unsafe
                          "stx.rkt"
                          "qqstx.rkt"
                          "core-syntax.rkt"
@@ -1912,12 +1914,12 @@
                                                       done
                                                       final?
                                                       fallback)
-    (with-syntax ([(direct-procs direct-len direct-ref direct-cursor-start
+    (with-syntax ([(direct-pv direct-procs direct-len direct-ref direct-cursor-start
                                   direct-cursor-value+next direct-index
                                   direct-cursor direct-next-cursor
                                   direct-index-loop direct-cursor-loop)
                    (generate-temporaries
-                    #'(direct-procs direct-len direct-ref direct-cursor-start
+                    #'(direct-pv direct-procs direct-len direct-ref direct-cursor-start
                                     direct-cursor-value+next direct-index
                                     direct-cursor direct-next-cursor
                                     direct-index-loop direct-cursor-loop))]
@@ -1939,14 +1941,17 @@
                       done
                       final?
                       #'(direct-cursor-loop direct-next-cursor))])
-        #`(let ([direct-procs (core-pvector-procs-for pv-id)])
+        ;; `direct-pv` is checked and then used by unsafe operations, so it
+        ;; must be a variable that user code (such as `bind-init`) cannot set
+        #`(let* ([direct-pv pv-id]
+                 [direct-procs (core-pvector-procs-for direct-pv)])
             (if direct-procs
                 #,(wrap-init
                    bind-init
                    #`(let ()
                        (let/ec #,done
                          (let ([direct-len
-                                ((unsafe-vector-ref direct-procs 2) pv-id)]
+                                ((unsafe-vector-ref direct-procs 2) direct-pv)]
                                [direct-ref
                                 (unsafe-vector-ref direct-procs 3)]
                                [direct-cursor-start
@@ -1957,7 +1962,7 @@
                                     direct-cursor-value+next)
                                (let direct-cursor-loop
                                    ([direct-cursor
-                                     (direct-cursor-start pv-id #f)])
+                                     (direct-cursor-start direct-pv #f)])
                                  (if direct-cursor
                                      (let-values ([(elem direct-next-cursor)
                                                    (direct-cursor-value+next
@@ -1966,7 +1971,7 @@
                                      #,next-k))
                                (let direct-index-loop ([direct-index 0])
                                  (if (unsafe-fx< direct-index direct-len)
-                                     (let ([elem (direct-ref pv-id direct-index)])
+                                     (let ([elem (direct-ref direct-pv direct-index)])
                                        index-step)
                                      #,next-k)))))))
                 #,fallback)))))
@@ -2009,9 +2014,9 @@
                                                         done
                                                         final?
                                                         fallback)
-    (with-syntax ([(direct-procs direct-for-each)
+    (with-syntax ([(direct-pv direct-procs direct-for-each)
                    (generate-temporaries
-                    #'(direct-procs direct-for-each))]
+                    #'(direct-pv direct-procs direct-for-each))]
                   [pv-id pv-id]
                   [elem elem])
       (with-syntax ([direct-step
@@ -2027,14 +2032,16 @@
                      (direct-pvector-inline-traversal
                       fold-bind
                       bind-init
-                      #'pv-id
+                      #'direct-pv
                       #'elem
                       direct-values
                       next-k
                       done
                       final?
                       fallback)])
-        #`(let ([direct-procs (core-pvector-procs-for pv-id)])
+        ;; see `direct-pv` in `direct-pvector-inline-traversal`
+        #`(let* ([direct-pv pv-id]
+                 [direct-procs (core-pvector-procs-for direct-pv)])
             (if direct-procs
                 #,(if static-core-unsafe-pvector-for-each?
                       (wrap-init
@@ -2042,7 +2049,7 @@
                        #`(let ()
                            (let/ec #,done
                              (core-unsafe-pvector-for-each
-                              pv-id
+                              direct-pv
                               (lambda (elem)
                                 direct-step))
                              #,next-k)))
@@ -2055,7 +2062,7 @@
                                  #`(let ()
                                      (let/ec #,done
                                        (direct-for-each
-                                        pv-id
+                                        direct-pv
                                         (lambda (elem)
                                           direct-step))
                                        #,next-k)))
@@ -2070,15 +2077,17 @@
                                                          fold-var
                                                          next-k
                                                          fallback)
-    (with-syntax ([(direct-procs direct-fold-left)
+    (with-syntax ([(direct-pv direct-procs direct-fold-left)
                    (generate-temporaries
-                    #'(direct-procs direct-fold-left))]
+                    #'(direct-pv direct-procs direct-fold-left))]
                   [pv-id pv-id]
                   [elem elem]
                   [int-var int-var]
                   [fold-var fold-var]
                   [(body ...) body])
-      #`(let ([direct-procs (core-pvector-procs-for pv-id)])
+      ;; see `direct-pv` in `direct-pvector-inline-traversal`
+      #`(let* ([direct-pv pv-id]
+               [direct-procs (core-pvector-procs-for direct-pv)])
           (if direct-procs
               #,(if static-core-unsafe-pvector-fold-left?
                     (wrap-init
@@ -2086,7 +2095,7 @@
                      #`(let ()
                          (set! int-var
                                (core-unsafe-pvector-fold-left
-                                pv-id
+                                direct-pv
                                 int-var
                                 (lambda (fold-var elem)
                                   body ...)))
@@ -2100,7 +2109,7 @@
                                #`(let ()
                                    (set! int-var
                                          (direct-fold-left
-                                          pv-id
+                                          direct-pv
                                           int-var
                                           (lambda (fold-var elem)
                                             body ...)))

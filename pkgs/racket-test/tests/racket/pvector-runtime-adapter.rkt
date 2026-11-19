@@ -34,10 +34,12 @@
 
 (define (kernel-procedure? name)
   (with-handlers ([exn:fail? (lambda (_) #f)])
-    (procedure? (dynamic-require ''#%kernel name))))
+    (procedure? (kernel-value name))))
 
+;; a core primitive, which is in '#%unsafe if it skips checks
 (define (kernel-value name)
-  (dynamic-require ''#%kernel name))
+  (dynamic-require ''#%kernel name
+                   (lambda () (dynamic-require ''#%unsafe name))))
 
 (define-namespace-anchor pvector-test-namespace-anchor)
 
@@ -56,16 +58,17 @@
                   core-make-deep3-pvector
                   core-make-deep4-pvector
                   core-pvector-ref
-                  core-unsafe-pvector-length
-                  core-unsafe-pvector-ref
                   core-pvector-view-left
                   core-pvector-view-right
+                  core-pvector-cons-left
+                  core-pvector-cons-right)
+         (only-in '#%unsafe
+                  core-unsafe-pvector-length
+                  core-unsafe-pvector-ref
                   core-unsafe-pvector-view-left
                   core-unsafe-pvector-view-right
                   core-unsafe-pvector-first
-                  core-unsafe-pvector-last
-                  core-pvector-cons-left
-                  core-pvector-cons-right))
+                  core-unsafe-pvector-last))
         (let loop ([i 0] [acc 0])
           (if (= i 40)
               acc

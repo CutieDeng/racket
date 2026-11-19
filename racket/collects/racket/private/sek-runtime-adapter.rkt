@@ -16,6 +16,8 @@
          ) ; end only-in
          racket/fixnum
          racket/unsafe/ops
+         (only-in '#%linklet primitive-table
+         ) ; end only-in
 ) ; end require
 
 (provide sek sek? empty-sek sek-empty? sek-length
@@ -71,7 +73,7 @@
   core-sek-push-front core-sek-push-back core-sek-pop-front core-sek-pop-back
   core-sek-append2 core-sek-split core-sek-sublist core-sek-insert core-sek-delete
   core-list->sek core-vector->sek core-sek->vector core-sek->list core-sek-for-each core-sek-fold
-  core-sek-cursor-start core-sek-cursor-next core-sek-check core-sek-install-struct-property!
+  core-sek-cursor-start core-sek-cursor-next core-sek-check
   core-mutable-sek? make-core-mutable-sek core-mutable-sek-length core-mutable-sek-empty?
   core-mutable-sek-ref core-mutable-sek-set! core-mutable-sek-first core-mutable-sek-last
   core-mutable-sek-push-front! core-mutable-sek-push-back! core-mutable-sek-pop-front! core-mutable-sek-pop-back!
@@ -79,8 +81,29 @@
   core-mutable-sek-snapshot core-sek->mutable-sek core-mutable-sek-copy
   core-mutable-sek-for-each core-mutable-sek-fold core-mutable-sek-cursor-start
   core-mutable-sek->vector core-mutable-sek->list core-mutable-sek-check
-  core-mutable-sek-install-struct-property!
 ) ; end define-kernel
+
+;; protected primitives: `primitive-table` is itself protected, so only
+;; a module declared with the original code inspector reaches this table
+(define unsafe-primitives (primitive-table '#%unsafe
+                          ) ; end primitive-table
+) ; end define
+
+(define (maybe-unsafe name
+        ) ; end maybe-unsafe
+  (and unsafe-primitives (hash-ref unsafe-primitives name #f
+                         ) ; end hash-ref
+  ) ; end and
+) ; end define
+
+(define core-sek-install-struct-property!
+  (maybe-unsafe 'core-sek-install-struct-property!
+  ) ; end maybe-unsafe
+) ; end define
+(define core-mutable-sek-install-struct-property!
+  (maybe-unsafe 'core-mutable-sek-install-struct-property!
+  ) ; end maybe-unsafe
+) ; end define
 
 (define core-bindings
   (list core-sek? core-sek-length core-sek-empty? core-sek-ref core-sek-set

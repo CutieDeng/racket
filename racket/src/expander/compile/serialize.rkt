@@ -1,12 +1,14 @@
 #lang racket/base
 (require (for-syntax racket/base)
          racket/fasl
-         (only-in '#%unsafe unsafe-hasheq-from-vectors unsafe-hasheqv-from-vectors)
+         (only-in '#%unsafe
+                  unsafe-hasheq-from-vectors
+                  unsafe-hasheqv-from-vectors
+                  core-fresh-vector->pvector)
          (only-in '#%kernel
                   core-pvector?
                   core-pvector-length
-                  core-pvector-for-each
-                  core-fresh-vector->pvector)
+                  core-pvector-for-each)
          "serialize-property.rkt"
          "serialize-state.rkt"
          "../common/set.rkt"

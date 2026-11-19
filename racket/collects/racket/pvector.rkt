@@ -1718,29 +1718,30 @@
   (if bc-native-public? raw:pvector-split-at pvector-split-at))
 
 (module+ unsafe
-  (provide unsafe-pvector-length
-           unsafe-pvector->list
-           unsafe-pvector->vector
-           unsafe-pvector-ref
-           unsafe-pvector-set
-           unsafe-pvector-first
-           unsafe-pvector-last
-           unsafe-pvector-cons-left
-           unsafe-pvector-cons-right
-           unsafe-pvector-pop-left
-           unsafe-pvector-pop-right
-           unsafe-pvector-append
-           unsafe-pvector-insert
-           unsafe-pvector-delete
-           unsafe-pvector-take
-           unsafe-pvector-drop
-           unsafe-pvector-take-right
-           unsafe-pvector-drop-right
-           unsafe-pvector-subvector
-           unsafe-pvector-split
-           unsafe-pvector-split-at
-           unsafe-in-pvector
-           unsafe-in-pvector-reverse)
+  ;; these operations do not check their arguments
+  (provide (protect-out unsafe-pvector-length
+                        unsafe-pvector->list
+                        unsafe-pvector->vector
+                        unsafe-pvector-ref
+                        unsafe-pvector-set
+                        unsafe-pvector-first
+                        unsafe-pvector-last
+                        unsafe-pvector-cons-left
+                        unsafe-pvector-cons-right
+                        unsafe-pvector-pop-left
+                        unsafe-pvector-pop-right
+                        unsafe-pvector-append
+                        unsafe-pvector-insert
+                        unsafe-pvector-delete
+                        unsafe-pvector-take
+                        unsafe-pvector-drop
+                        unsafe-pvector-take-right
+                        unsafe-pvector-drop-right
+                        unsafe-pvector-subvector
+                        unsafe-pvector-split
+                        unsafe-pvector-split-at
+                        unsafe-in-pvector
+                        unsafe-in-pvector-reverse))
 
   (define (unsafe-tree pv)
     (pvector-tree/unsafe pv))
