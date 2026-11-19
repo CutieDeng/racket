@@ -127,7 +127,11 @@ static void remset_code_reloc(thread_gc *tgc, ptr co);
 /* `ppp` refers to an object that stays where it is, in segment `tsi`.
    Region 0 has no set (see `remset_record`), so an object there, the
    common case, takes one load and test. */
-# define REMSET_OTHER_REAL(tsi) (((tsi)->region != 0) && ((tsi)->region != tgc->sweep_region))
+/* A region-local collection never moves a static object, so a pointer
+   to one is not remembered; that keeps the static objects of a region,
+   which are kept (see `SWEEP_REGION_OF`), from remembering each other */
+# define REMSET_OTHER_REAL(tsi) (((tsi)->region != 0) && ((tsi)->region != tgc->sweep_region) \
+                                 && ((tsi)->generation != static_generation))
 # define REMSET_KEPT(ppp, tsi) do {                                       \
     if (REGION_UNLIKELY(REMSET_OTHER_REAL(tsi)))                          \
       remset_record(tgc, ppp, (tsi)->region);                             \
@@ -147,7 +151,7 @@ static void remset_code_reloc(thread_gc *tgc, ptr co);
    remembered, too: sweeping one of them sets this bit in
    `sweep_region`, which no segment's region has */
 # define REGION_KEPT_BIT ((U32)1 << 31)
-# define KEPT_SPACE_BIT(s) (region_kept_space(s) ? REGION_KEPT_BIT : 0)
+# define KEPT_BIT(s, g) ((region_kept_space(s) || region_kept_generation(g)) ? REGION_KEPT_BIT : 0)
 /* While a region-local collection sweeps the remembered objects of the
    collected regions, the entries of those objects in the sets of other
    regions stay (their segments are not collected), so they are not
@@ -165,7 +169,7 @@ static IBOOL remembered_sweep;
 #  define SET_SWEEP_OBJECT(p) do { } while (0)
 # endif
 # define REGION_KEPT_BIT 0
-# define KEPT_SPACE_BIT(s) 0
+# define KEPT_BIT(s, g) 0
 #endif
 
 #ifdef TRACK_SWEEP_REGION
@@ -219,9 +223,9 @@ static void remsets_after_sweep(thread_gc *tgc);
 #endif
 /* the region being swept, without `REGION_KEPT_BIT` */
 #define SWEEP_REGION_REAL() (tgc->sweep_region & ~REGION_KEPT_BIT)
-/* the sweep region for an object of region r in space s; region 0 has
-   no remembered set, so its kept spaces need no bit */
-#define SWEEP_REGION_OF(r, s) ((r) | (((r) != 0) ? KEPT_SPACE_BIT(s) : 0))
+/* the sweep region for an object of region r in space s and generation
+   g; region 0 has no remembered set, so its kept objects need no bit */
+#define SWEEP_REGION_OF(r, s, g) ((r) | (((r) != 0) ? KEPT_BIT(s, g) : 0))
 
 #ifdef ENABLE_REGION_GC
 /* In a region-local collection, a copy stays in its generation, so it
@@ -1119,7 +1123,7 @@ static void sweep_dirty_object_if_space_new(thread_gc *tgc, ptr p) {
          skips those fields (a closure's variables, for example), so the
          object is swept in full. Its card is never scanned (`space_new`),
          so a reference to another region is remembered by object. */
-      SET_SWEEP_REGION(SWEEP_REGION_OF(si->region, si->space));
+      SET_SWEEP_REGION(SWEEP_REGION_OF(si->region, si->space, si->generation));
       SET_SWEEP_OBJECT(p);
       sweep(tgc, p, si->generation);
       SET_SWEEP_OBJECT((ptr)0);
@@ -1807,7 +1811,7 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
                  it refers to is younger than the code itself */
               IBOOL retain = S_G.retain_static_relocation;
               S_G.retain_static_relocation = 1;
-              SET_SWEEP_REGION(SWEEP_REGION_OF(p_si->region, p_si->space));
+              SET_SWEEP_REGION(SWEEP_REGION_OF(p_si->region, p_si->space, p_si->generation));
               SET_SWEEP_OBJECT(p);
               sweep_code_object(tgc, p, pg);
               remset_code_reloc(tgc, p);
@@ -1818,7 +1822,7 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
                   && !(CODETYPE(p) & (code_flag_template << code_flags_offset)))
                 CODERELOC(p) = (ptr)0;
             } else {
-              SET_SWEEP_REGION(SWEEP_REGION_OF(p_si->region, p_si->space));
+              SET_SWEEP_REGION(SWEEP_REGION_OF(p_si->region, p_si->space, p_si->generation));
               PEND_OBJECT(p);
               sweep(tgc, p, pg);
               e.youngest = MIN_TG;
@@ -2412,7 +2416,7 @@ static void push_remote_sweep(thread_gc *tgc, ptr p, thread_gc *remote_tgc) {
     while (S_parked_take_range(tgc, from_g, s, &SL, &NL)) {             \
       sl = TO_VOIDP(SL);                                                \
       nl = TO_VOIDP(NL);                                                \
-      SET_SWEEP_REGION(SWEEP_REGION_OF(SegInfo(addr_get_segment(TO_PTR(sl)))->region, s)); \
+      SET_SWEEP_REGION(SWEEP_REGION_OF(SegInfo(addr_get_segment(TO_PTR(sl)))->region, s, from_g)); \
       PEND_RANGE(sl, nl);                                               \
       pp = sl;                                                          \
       while (pp != nl) {                                                \
@@ -2426,7 +2430,7 @@ static void push_remote_sweep(thread_gc *tgc, ptr p, thread_gc *remote_tgc) {
 #define sweep_space_segments(s, from_g, body) do {                      \
     while ((si = (seginfo *)TO_VOIDP(tgc->sweep_next[from_g][s])) != NULL) { \
       tgc->sweep_next[from_g][s] = si->sweep_next;                      \
-      SET_SWEEP_REGION(SWEEP_REGION_OF(si->region, s));                 \
+      SET_SWEEP_REGION(SWEEP_REGION_OF(si->region, s, si->generation)); \
       pp = TO_VOIDP(si->sweep_start);                                   \
       while ((p = *pp) != forward_marker) {                             \
         do body while (0);                                              \
@@ -2443,7 +2447,7 @@ static void push_remote_sweep(thread_gc *tgc, ptr p, thread_gc *remote_tgc) {
     nlp = &tgc->next_loc[from_g][s];                                    \
     while ((sl = TO_VOIDP(*slp)) != (nl = TO_VOIDP(*nlp))) {            \
       *slp = TO_PTR(nl);                                                \
-      SET_SWEEP_REGION(SWEEP_REGION_OF(tgc->cursor_region[from_g][s], s)); \
+      SET_SWEEP_REGION(SWEEP_REGION_OF(tgc->cursor_region[from_g][s], s, from_g)); \
       PEND_RUN(sl, nl);                                                 \
       pp = sl;                                                          \
       while (pp != nl) {                                                \
@@ -2747,7 +2751,7 @@ iptr sweep_from_stack(thread_gc *tgc) {
          `SWEEP_REGION_SAVE`), so it is set only for a new segment */
       if (si != last_si) {
         last_si = si;
-        last_region = SWEEP_REGION_OF(si->region, si->space);
+        last_region = SWEEP_REGION_OF(si->region, si->space, si->generation);
         last_by_object = region_by_object_space(si->space);
         SET_SWEEP_REGION(last_region);
       }
@@ -2903,7 +2907,7 @@ static uptr sweep_dirty_segments(thread_gc *tgc, seginfo **dirty_segments) {
         nextsi = dirty_si->dirty_next;
         seg = dirty_si->number;
         s = dirty_si->space;
-        SET_SWEEP_REGION(SWEEP_REGION_OF(dirty_si->region, s));
+        SET_SWEEP_REGION(SWEEP_REGION_OF(dirty_si->region, s, dirty_si->generation));
 
         /* a region-local collection unlinks its segments, but be safe */
         if (dirty_si->old_space) continue;
@@ -3415,7 +3419,10 @@ static void check_ephemeron(thread_gc *tgc, ptr pe) {
   EPHEMERONPREVREF(pe) = 0;
   
   from_g = GENERATION(pe);
-  SET_SWEEP_REGION(SegInfo(ptr_get_segment(pe))->region);
+  {
+    seginfo *pe_si = SegInfo(ptr_get_segment(pe));
+    SET_SWEEP_REGION(SWEEP_REGION_OF(pe_si->region, pe_si->space, pe_si->generation));
+  }
   
   p = Scar(pe);
   if (!FIXMEDIATE(p) && (si = MaybeSegInfo(ptr_get_segment(p))) != NULL && si->old_space) {
@@ -4428,8 +4435,12 @@ static void remset_record(thread_gc *tgc, ptr *ppp, U32 r) {
 
 static void remset_record_moved(thread_gc *tgc, ptr *ppp, ptr pp, seginfo *tsi) {
   ptr np = *ppp;
-  U32 r = ((np == pp) || !tsi->xfer_out) ? tsi->region : SegInfo(ptr_get_segment(np))->region;
-  if (r != tgc->sweep_region) remset_record(tgc, ppp, r);
+  seginfo *nsi = (np == pp) ? tsi : SegInfo(ptr_get_segment(np));
+  U32 r = ((np == pp) || !tsi->xfer_out) ? tsi->region : nsi->region;
+  /* a copy promoted to the static generation is not moved again by a
+     region-local collection (see `REMSET_OTHER_REAL`) */
+  if ((r != tgc->sweep_region) && (nsi->generation != static_generation))
+    remset_record(tgc, ppp, r);
 }
 
 /* A continuation refers to its stack outside the relocation macros (see
@@ -4465,9 +4476,13 @@ static void remset_code_reloc(thread_gc *tgc, ptr co) {
 static void remset_record_slot(thread_gc *tgc, ptr *ppp) {
   ptr p = *ppp;
   seginfo *tsi, *ssi;
-  if (FIXMEDIATE(p) || ((tsi = MaybeSegInfo(ptr_get_segment(p))) == NULL) || (tsi->region == 0)) return;
+  if (FIXMEDIATE(p) || ((tsi = MaybeSegInfo(ptr_get_segment(p))) == NULL) || (tsi->region == 0)
+      || (tsi->generation == static_generation))
+    return;
   ssi = MaybeSegInfo(addr_get_segment(TO_PTR(ppp)));
-  if ((ssi != NULL) && (ssi->generation != 0) && (ssi->region != tsi->region))
+  /* a static slot is kept even in its own region (see `SWEEP_REGION_OF`) */
+  if ((ssi != NULL) && (ssi->generation != 0)
+      && ((ssi->region != tsi->region) || region_kept_generation(ssi->generation)))
     S_remset_add_card(tsi->region, (uptr)TO_PTR(ppp) >> card_offset_bits);
 }
 
@@ -4656,7 +4671,7 @@ static void card_root(uptr card, IBOOL remembered) {
 static void object_root(thread_gc *tgc, ptr p) {
   seginfo *si = MaybeSegInfo(ptr_get_segment(p));
   if ((si != NULL) && !si->old_space && (si->space != space_empty)) {
-    SET_SWEEP_REGION(SWEEP_REGION_OF(si->region, si->space));
+    SET_SWEEP_REGION(SWEEP_REGION_OF(si->region, si->space, si->generation));
     SET_SWEEP_OBJECT(p);
     if (si->space == space_code) {
       sweep_code_object(tgc, p, si->generation);
