@@ -9,10 +9,11 @@
 (define version-bytes (string->bytes/utf-8 (version)))
 (define vm-bytes (linklet-virtual-machine-bytes))
 
-;; This runtime is an X.Y.Z fork release of the upstream X.Y series, and
-;; its bytecode is interchangeable with the series: accept code stamped
-;; with the exact version, the plain X.Y series version (upstream release
-;; builds, e.g. built package catalogs), or another X.Y.* release.
+;; This runtime is an X.Y.Z fork release of the upstream X.Y series. Its
+;; compiled format can change between X.Y.Z releases (record types,
+;; fasl tags, kernel primitives), so accept code stamped with the exact
+;; version, or with the plain X.Y series version (upstream release
+;; builds, e.g. built package catalogs), and no other X.Y.* release.
 (define series-bytes
   (let* ([bstr version-bytes]
          [len (bytes-length bstr)]
@@ -28,11 +29,7 @@
 
 (define (version-bytes-compatible? vers)
   (or (equal? vers version-bytes)
-      (equal? vers series-bytes)
-      (let ([slen (bytes-length series-bytes)])
-        (and (> (bytes-length vers) slen)
-             (eqv? (bytes-ref vers slen) (char->integer #\.))
-             (equal? (subbytes vers 0 slen) series-bytes)))))
+      (equal? vers series-bytes)))
 
 (define (version-string-compatible? vers)
   (and (string? vers)

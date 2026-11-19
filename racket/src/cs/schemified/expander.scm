@@ -38107,17 +38107,7 @@
 (define version-bytes-compatible?
   (lambda (vers_0)
     (let ((or-part_0 (equal? vers_0 version-bytes$1)))
-      (if or-part_0
-        or-part_0
-        (let ((or-part_1 (equal? vers_0 series-bytes)))
-          (if or-part_1
-            or-part_1
-            (let ((slen_0 (unsafe-bytes-length series-bytes)))
-              (if (> (unsafe-bytes-length vers_0) slen_0)
-                (if (eqv? (unsafe-bytes-ref vers_0 slen_0) 46)
-                  (equal? (subbytes vers_0 0 slen_0) series-bytes)
-                  #f)
-                #f))))))))
+      (if or-part_0 or-part_0 (equal? vers_0 series-bytes)))))
 (define version-string-compatible?
   (lambda (vers_0)
     (if (string? vers_0)

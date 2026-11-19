@@ -123,5 +123,35 @@
   (err/rt-test (variable-reference->module-source vr)))
 
 ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Compiled code carries the version that wrote it. The compiled format
+;; can change between X.Y.Z releases of this runtime, so only code
+;; stamped with the exact version, or with the plain series version X.Y
+;; (upstream release builds), is accepted.
+
+(let ()
+  (define bstr (let ([o (open-output-bytes)])
+                 (write (parameterize ([current-namespace (make-base-namespace)])
+                          (compile '(module m '#%kernel)))
+                        o)
+                 (get-output-bytes o)))
+  (define vers (version))
+  (define vlen (bytes-ref bstr 2))
+  (test (string->bytes/utf-8 vers) subbytes bstr 3 (+ 3 vlen))
+  (define (restamp new-vers)
+    (define nb (string->bytes/utf-8 new-vers))
+    (bytes-append #"#~" (bytes (bytes-length nb)) nb (subbytes bstr (+ 3 vlen))))
+  (define (read-it b)
+    (parameterize ([read-accept-compiled #t])
+      (read (open-input-bytes b))))
+  (define m (regexp-match #rx"^([0-9]+)[.]([0-9]+)(.*)$" vers))
+  (define series (string-append (cadr m) "." (caddr m)))
+  (define other (string-append series (if (equal? (cadddr m) ".99") ".98" ".99")))
+  (test #t compiled-module-expression? (read-it (restamp vers)))
+  (test #t compiled-module-expression? (read-it (restamp series)))
+  (err/rt-test (compiled-module-expression? (read-it (restamp other)))
+               (lambda (e) (and (exn:fail:read? e)
+                                (regexp-match? #rx"version mismatch" (exn-message e))))))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (report-errs)
