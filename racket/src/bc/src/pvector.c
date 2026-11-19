@@ -4506,14 +4506,18 @@ scheme_init_pvector(Scheme_Startup_Env *env)
                              2, 2);
   scheme_addto_prim_instance("core-pvector-cons-right", p, env);
   scheme_addto_prim_instance("core-pvector-pop-left",
-                             scheme_make_noncm_prim(core_pvector_pop_left_prim,
-                                                    "core-pvector-pop-left",
-                                                    1, 1),
+                             /* returns 2 values, so not a noncm primitive,
+                                which the optimizer and the JIT treat as single-valued */
+                             scheme_make_prim_w_arity2(core_pvector_pop_left_prim,
+                                                       "core-pvector-pop-left",
+                                                       1, 1, 2, 2),
                              env);
   scheme_addto_prim_instance("core-pvector-pop-right",
-                             scheme_make_noncm_prim(core_pvector_pop_right_prim,
-                                                    "core-pvector-pop-right",
-                                                    1, 1),
+                             /* returns 2 values, so not a noncm primitive,
+                                which the optimizer and the JIT treat as single-valued */
+                             scheme_make_prim_w_arity2(core_pvector_pop_right_prim,
+                                                       "core-pvector-pop-right",
+                                                       1, 1, 2, 2),
                              env);
   scheme_addto_prim_instance("core-pvector-append",
                              scheme_make_noncm_prim(core_pvector_append_prim,
@@ -4531,19 +4535,25 @@ scheme_init_pvector(Scheme_Startup_Env *env)
                                                     2, 2),
                              env);
   scheme_addto_prim_instance("core-pvector-split-at",
-                             scheme_make_noncm_prim(core_pvector_split_at_prim,
-                                                    "core-pvector-split-at",
-                                                    2, 2),
+                             /* returns 2 values, so not a noncm primitive,
+                                which the optimizer and the JIT treat as single-valued */
+                             scheme_make_prim_w_arity2(core_pvector_split_at_prim,
+                                                       "core-pvector-split-at",
+                                                       2, 2, 2, 2),
                              env);
   scheme_addto_prim_instance("core-pvector-split-at-right",
-                             scheme_make_noncm_prim(core_pvector_split_at_right_prim,
-                                                    "core-pvector-split-at-right",
-                                                    2, 2),
+                             /* returns 2 values, so not a noncm primitive,
+                                which the optimizer and the JIT treat as single-valued */
+                             scheme_make_prim_w_arity2(core_pvector_split_at_right_prim,
+                                                       "core-pvector-split-at-right",
+                                                       2, 2, 2, 2),
                              env);
   scheme_addto_prim_instance("core-pvector-split",
-                             scheme_make_noncm_prim(core_pvector_split_prim,
-                                                    "core-pvector-split",
-                                                    2, 2),
+                             /* returns 3 values, so not a noncm primitive,
+                                which the optimizer and the JIT treat as single-valued */
+                             scheme_make_prim_w_arity2(core_pvector_split_prim,
+                                                       "core-pvector-split",
+                                                       2, 2, 3, 3),
                              env);
   scheme_addto_prim_instance("core-pvector-insert",
                              scheme_make_noncm_prim(core_pvector_insert_prim,
@@ -4551,9 +4561,11 @@ scheme_init_pvector(Scheme_Startup_Env *env)
                                                     3, 3),
                              env);
   scheme_addto_prim_instance("core-pvector-delete",
-                             scheme_make_noncm_prim(core_pvector_delete_prim,
-                                                    "core-pvector-delete",
-                                                    2, 2),
+                             /* returns 2 values, so not a noncm primitive,
+                                which the optimizer and the JIT treat as single-valued */
+                             scheme_make_prim_w_arity2(core_pvector_delete_prim,
+                                                       "core-pvector-delete",
+                                                       2, 2, 2, 2),
                              env);
   scheme_addto_prim_instance("core-pvector-take",
                              scheme_make_noncm_prim(core_pvector_take_prim,
