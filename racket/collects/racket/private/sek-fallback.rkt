@@ -1073,11 +1073,15 @@
                  ) ; end sek-root/unchecked
                  (lambda (x
                          ) ; end x
+                   (define n (esek-length e
+                             ) ; end esek-length
+                   ) ; end define
                    (define y (proc x
                              ) ; end proc
                    ) ; end define
-                   (check-not-done 'sek-map done?
-                   ) ; end check-not-done
+                   (check-not-reentered 'sek-map done? n (esek-length e
+                                                         ) ; end esek-length
+                   ) ; end check-not-reentered
                    (esek-push-back! e y
                    ) ; end esek-push-back!
                  ) ; end lambda
@@ -1112,11 +1116,15 @@
                  ) ; end sek-root/unchecked
                  (lambda (x
                          ) ; end x
+                   (define n (esek-length e
+                             ) ; end esek-length
+                   ) ; end define
                    (define keep? (pred x
                                  ) ; end pred
                    ) ; end define
-                   (check-not-done 'sek-filter done?
-                   ) ; end check-not-done
+                   (check-not-reentered 'sek-filter done? n (esek-length e
+                                                            ) ; end esek-length
+                   ) ; end check-not-reentered
                    (when keep?
                      (esek-push-back! e x
                      ) ; end esek-push-back!
@@ -1132,13 +1140,18 @@
   ) ; end begin0
 ) ; end define
 
-;; Re-entering a callback's continuation after the result was returned
-;; would add to the transient that the result was taken from; an error,
-;; as for `for/pvector`
-(define (check-not-done who done?
-        ) ; end check-not-done
-  (when done?
-    (raise-arguments-error who "continuation re-entered after the result was returned"
+;; Re-entering a callback's continuation, while the result is built or
+;; after it was returned, would add to the transient that already holds
+;; the later elements of the first run; an error, as for `for/pvector`.
+;; `n` is the transient's length when the callback was called.
+(define (check-not-reentered who done? n len
+        ) ; end check-not-reentered
+  (when (or done?
+            (not (eqv? n len
+                 ) ; end eqv?
+            ) ; end not
+        ) ; end or
+    (raise-arguments-error who "continuation re-entered while or after building the result"
     ) ; end raise-arguments-error
   ) ; end when
 ) ; end define
@@ -1381,9 +1394,20 @@
      (define e (make-esek
                ) ; end make-esek
      ) ; end define
+     ;; the element's index is the transient's length, unless the
+     ;; sequence's continuation was re-entered
      (for ([x seq
            ] ; end x
+           [i (in-naturals
+              ) ; end in-naturals
+           ] ; end i
           ) ; end form
+       (unless (eqv? i (esek-length e
+                       ) ; end esek-length
+               ) ; end eqv?
+         (raise-arguments-error 'sequence->sek "continuation re-entered while or after building the result"
+         ) ; end raise-arguments-error
+       ) ; end unless
        (esek-push-back! e x
        ) ; end esek-push-back!
      ) ; end for
@@ -1922,9 +1946,20 @@
      (define e (make-esek
                ) ; end make-esek
      ) ; end define
+     ;; the element's index is the transient's length, unless the
+     ;; sequence's continuation was re-entered
      (for ([x seq
            ] ; end x
+           [i (in-naturals
+              ) ; end in-naturals
+           ] ; end i
           ) ; end form
+       (unless (eqv? i (esek-length e
+                       ) ; end esek-length
+               ) ; end eqv?
+         (raise-arguments-error 'sequence->mutable-sek "continuation re-entered while or after building the result"
+         ) ; end raise-arguments-error
+       ) ; end unless
        (esek-push-back! e x
        ) ; end esek-push-back!
      ) ; end for

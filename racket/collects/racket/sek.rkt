@@ -239,14 +239,23 @@
                                      ) ; end form
                                clauses
                pre-body ...
-               (let ([v (let () post-body ...
-                        ) ; end let
+               (let* ([n (mutable-sek-length e
+                         ) ; end mutable-sek-length
+                      ] ; end n
+                      [v (let () post-body ...
+                         ) ; end let
                       ] ; end v
                      ) ; end bindings
-                 (when (unbox done
-                       ) ; end unbox
+                 ;; a body resumed by a continuation sees another length
+                 (when (or (unbox done
+                           ) ; end unbox
+                           (not (eqv? n (mutable-sek-length e
+                                        ) ; end mutable-sek-length
+                                ) ; end eqv?
+                           ) ; end not
+                       ) ; end or
                    (raise-arguments-error '#,(syntax-case stx () [(form . _) #''form])
-                                          "continuation re-entered after the result was returned"
+                                          "continuation re-entered while or after building the result"
                    ) ; end raise-arguments-error
                  ) ; end when
                  (mutable-sek-push-back! e v

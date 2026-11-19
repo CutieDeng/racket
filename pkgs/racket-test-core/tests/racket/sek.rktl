@@ -5916,5 +5916,107 @@
   ) ; end test
 ) ; end let
 
+;; Re-entering while the result is being built is an error too: a
+;; continuation captured at the first element and resumed at the third
+;; would add the elements again (the result used to be (10 20 10 20 30)
+;; for a map over (1 2 3)); so is re-entering a sequence's producer that
+;; sequence->sek is reading
+(let (
+     ) ; end bindings
+  (define (during build
+          ) ; end during
+    (define k #f
+    ) ; end define
+    (define jumped? #f
+    ) ; end define
+    (build (lambda (x
+                   ) ; end x
+             (when (= x 1
+                   ) ; end =
+               (let/cc c (set! k c
+                         ) ; end set!
+               ) ; end let/cc
+             ) ; end when
+             (when (and (= x 3
+                        ) ; end =
+                        (not jumped?
+                        ) ; end not
+                   ) ; end and
+               (set! jumped? #t
+               ) ; end set!
+               (k 'again
+               ) ; end k
+             ) ; end when
+             x
+           ) ; end lambda
+    ) ; end build
+  ) ; end define
+  (err/rt-test (during (lambda (f
+                               ) ; end f
+                         (sek-map (sek 1 2 3
+                                  ) ; end sek
+                                  f
+                         ) ; end sek-map
+                       ) ; end lambda
+               ) ; end during
+               exn:fail:contract?
+  ) ; end err/rt-test
+  (err/rt-test (during (lambda (f
+                               ) ; end f
+                         (for/sek ([x '(1 2 3)
+                                   ] ; end clause
+                                  ) ; end clauses
+                           (f x
+                           ) ; end f
+                         ) ; end for/sek
+                       ) ; end lambda
+               ) ; end during
+               exn:fail:contract?
+  ) ; end err/rt-test
+  (err/rt-test (let (
+                    ) ; end bindings
+                 (define k #f
+                 ) ; end define
+                 (define n 0
+                 ) ; end define
+                 (define seq (in-producer (lambda (
+                                                  ) ; end formals
+                                            (set! n (add1 n
+                                                    ) ; end add1
+                                            ) ; end set!
+                                            (when (= n 2
+                                                  ) ; end =
+                                              (let/cc c (set! k c
+                                                        ) ; end set!
+                                              ) ; end let/cc
+                                            ) ; end when
+                                            (if (> n 3
+                                                ) ; end >
+                                                'stop
+                                                n
+                                            ) ; end if
+                                          ) ; end lambda
+                                          'stop
+                             ) ; end in-producer
+                 ) ; end define
+                 (define first-result #f
+                 ) ; end define
+                 (define r (sequence->sek seq
+                           ) ; end sequence->sek
+                 ) ; end define
+                 (unless first-result
+                   (set! first-result r
+                   ) ; end set!
+                   (set! n 1
+                   ) ; end set!
+                   (k #f
+                   ) ; end k
+                 ) ; end unless
+                 r
+               ) ; end let
+               exn:fail:contract?
+  ) ; end err/rt-test
+) ; end let
+
 (report-errs
 ) ; end report-errs

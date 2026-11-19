@@ -513,11 +513,15 @@
   ) ; end define
   (core-sek-for-each s (lambda (x
                                ) ; end x
+                         (define n (core-mutable-sek-length e
+                                   ) ; end core-mutable-sek-length
+                         ) ; end define
                          (define y (proc x
                                    ) ; end proc
                          ) ; end define
-                         (check-not-done 'sek-map done?
-                         ) ; end check-not-done
+                         (check-not-reentered 'sek-map done? n (core-mutable-sek-length e
+                                                               ) ; end core-mutable-sek-length
+                         ) ; end check-not-reentered
                          (core-mutable-sek-push-back! e y
                          ) ; end core-mutable-sek-push-back!
                        ) ; end lambda
@@ -546,11 +550,15 @@
   ) ; end define
   (core-sek-for-each s (lambda (x
                                ) ; end x
+                         (define n (core-mutable-sek-length e
+                                   ) ; end core-mutable-sek-length
+                         ) ; end define
                          (define keep? (pred x
                                        ) ; end pred
                          ) ; end define
-                         (check-not-done 'sek-filter done?
-                         ) ; end check-not-done
+                         (check-not-reentered 'sek-filter done? n (core-mutable-sek-length e
+                                                                  ) ; end core-mutable-sek-length
+                         ) ; end check-not-reentered
                          (when keep?
                            (core-mutable-sek-push-back! e x
                            ) ; end core-mutable-sek-push-back!
@@ -565,14 +573,19 @@
   ) ; end begin0
 ) ; end define/public-name
 
-;; Re-entering a callback's continuation after the result was returned
-;; would add to the transient that the result was taken from, so the
-;; second result would hold the elements of both runs; an error, as for
-;; `for/pvector`
-(define (check-not-done who done?
-        ) ; end check-not-done
-  (when done?
-    (raise-arguments-error who "continuation re-entered after the result was returned"
+;; Re-entering a callback's continuation, while the result is built or
+;; after it was returned, would add to the transient that already holds
+;; the later elements of the first run; an error, as for `for/pvector`.
+;; `n` is the transient's length when the callback was called, so a
+;; resumed callback sees a different length (or the finished flag).
+(define (check-not-reentered who done? n len
+        ) ; end check-not-reentered
+  (when (or done?
+            (not (eqv? n len
+                 ) ; end eqv?
+            ) ; end not
+        ) ; end or
+    (raise-arguments-error who "continuation re-entered while or after building the result"
     ) ; end raise-arguments-error
   ) ; end when
 ) ; end define
@@ -795,9 +808,20 @@
      (define e (make-core-mutable-sek
                ) ; end make-core-mutable-sek
      ) ; end define
+     ;; the element's index is the transient's length, unless the
+     ;; sequence's continuation was re-entered
      (for ([x seq
            ] ; end x
+           [i (in-naturals
+              ) ; end in-naturals
+           ] ; end i
           ) ; end form
+       (unless (eqv? i (core-mutable-sek-length e
+                       ) ; end core-mutable-sek-length
+               ) ; end eqv?
+         (raise-arguments-error 'sequence->sek "continuation re-entered while or after building the result"
+         ) ; end raise-arguments-error
+       ) ; end unless
        (core-mutable-sek-push-back! e x
        ) ; end core-mutable-sek-push-back!
      ) ; end for
@@ -934,9 +958,20 @@
      (define e (make-core-mutable-sek
                ) ; end make-core-mutable-sek
      ) ; end define
+     ;; the element's index is the transient's length, unless the
+     ;; sequence's continuation was re-entered
      (for ([x seq
            ] ; end x
+           [i (in-naturals
+              ) ; end in-naturals
+           ] ; end i
           ) ; end form
+       (unless (eqv? i (core-mutable-sek-length e
+                       ) ; end core-mutable-sek-length
+               ) ; end eqv?
+         (raise-arguments-error 'sequence->mutable-sek "continuation re-entered while or after building the result"
+         ) ; end raise-arguments-error
+       ) ; end unless
        (core-mutable-sek-push-back! e x
        ) ; end core-mutable-sek-push-back!
      ) ; end for
