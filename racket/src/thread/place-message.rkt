@@ -72,6 +72,10 @@
                    (for/and ([e (in-vector v)])
                      (loop e graph direct?)))))
         (and (immutable-prefab-struct-key v)
+             ;; a chaperone must not reach another place, so a
+             ;; chaperoned struct is copied, as for vectors and boxes
+             (or (not direct?)
+                 (not (impersonator? v)))
              (or (hash-ref graph v #f)
                  (let ([graph (hash-set graph v #t)])
                    (for/and ([e (in-vector (struct->vector v))])
@@ -283,6 +287,12 @@
   (test #t (place-message-allowed-direct? '#(a b)))
   (test #t (place-message-allowed-direct? '#hasheq((a . b))))
   (test #t (place-message-allowed-direct? '#s(pre 1 2 3)))
+  (let ()
+    (struct pre (a) #:prefab)
+    (define c (chaperone-struct (pre 1) pre-a (lambda (s v) v)))
+    (test #t (place-message-allowed? c))
+    (test #f (place-message-allowed-direct? c))
+    (test #f (place-message-allowed-direct? (vector-immutable c))))
 
   (define direct-cyclic (read (open-input-string "#0=(1 #0# 2)")))
   (test #t (place-message-allowed-direct? direct-cyclic))

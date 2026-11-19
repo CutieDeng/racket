@@ -3330,68 +3330,77 @@
                                                        (let ((or-part_11
                                                               (if (immutable-prefab-struct-key
                                                                    v_0)
-                                                                (let ((or-part_11
-                                                                       (hash-ref
-                                                                        graph_0
-                                                                        v_0
-                                                                        #f)))
-                                                                  (if or-part_11
-                                                                    or-part_11
-                                                                    (let ((graph_1
-                                                                           (hash-set
-                                                                            graph_0
-                                                                            v_0
-                                                                            #t)))
-                                                                      (call-with-values
-                                                                       (lambda ()
-                                                                         (let ((vec_0
-                                                                                (struct->vector
-                                                                                 v_0)))
-                                                                           (values
-                                                                            vec_0
-                                                                            (unsafe-vector-length
-                                                                             vec_0))))
-                                                                       (lambda (vec_0
-                                                                                len_0)
-                                                                         (letrec*
-                                                                          ((for-loop_0
-                                                                            (|#%name|
-                                                                             for-loop
-                                                                             (lambda (result_0
-                                                                                      pos_0)
-                                                                               (if (unsafe-fx<
-                                                                                    pos_0
-                                                                                    len_0)
-                                                                                 (let ((e_0
-                                                                                        (unsafe-vector-ref
-                                                                                         vec_0
-                                                                                         pos_0)))
-                                                                                   (let ((result_1
-                                                                                          (let ((result_1
-                                                                                                 (loop_0
-                                                                                                  e_0
-                                                                                                  graph_1
-                                                                                                  direct?_0)))
-                                                                                            (values
-                                                                                             result_1))))
-                                                                                     (if (if (not
-                                                                                              (let ((x_0
-                                                                                                     (list
-                                                                                                      e_0)))
-                                                                                                (not
-                                                                                                 result_1)))
-                                                                                           #t
-                                                                                           #f)
-                                                                                       (for-loop_0
-                                                                                        result_1
-                                                                                        (unsafe-fx+
-                                                                                         1
-                                                                                         pos_0))
-                                                                                       result_1)))
-                                                                                 result_0)))))
-                                                                          (for-loop_0
-                                                                           #t
-                                                                           0)))))))
+                                                                (if (let ((or-part_11
+                                                                           (not
+                                                                            direct?_0)))
+                                                                      (if or-part_11
+                                                                        or-part_11
+                                                                        (not
+                                                                         (impersonator?
+                                                                          v_0))))
+                                                                  (let ((or-part_11
+                                                                         (hash-ref
+                                                                          graph_0
+                                                                          v_0
+                                                                          #f)))
+                                                                    (if or-part_11
+                                                                      or-part_11
+                                                                      (let ((graph_1
+                                                                             (hash-set
+                                                                              graph_0
+                                                                              v_0
+                                                                              #t)))
+                                                                        (call-with-values
+                                                                         (lambda ()
+                                                                           (let ((vec_0
+                                                                                  (struct->vector
+                                                                                   v_0)))
+                                                                             (values
+                                                                              vec_0
+                                                                              (unsafe-vector-length
+                                                                               vec_0))))
+                                                                         (lambda (vec_0
+                                                                                  len_0)
+                                                                           (letrec*
+                                                                            ((for-loop_0
+                                                                              (|#%name|
+                                                                               for-loop
+                                                                               (lambda (result_0
+                                                                                        pos_0)
+                                                                                 (if (unsafe-fx<
+                                                                                      pos_0
+                                                                                      len_0)
+                                                                                   (let ((e_0
+                                                                                          (unsafe-vector-ref
+                                                                                           vec_0
+                                                                                           pos_0)))
+                                                                                     (let ((result_1
+                                                                                            (let ((result_1
+                                                                                                   (loop_0
+                                                                                                    e_0
+                                                                                                    graph_1
+                                                                                                    direct?_0)))
+                                                                                              (values
+                                                                                               result_1))))
+                                                                                       (if (if (not
+                                                                                                (let ((x_0
+                                                                                                       (list
+                                                                                                        e_0)))
+                                                                                                  (not
+                                                                                                   result_1)))
+                                                                                             #t
+                                                                                             #f)
+                                                                                         (for-loop_0
+                                                                                          result_1
+                                                                                          (unsafe-fx+
+                                                                                           1
+                                                                                           pos_0))
+                                                                                         result_1)))
+                                                                                   result_0)))))
+                                                                            (for-loop_0
+                                                                             #t
+                                                                             0)))))))
+                                                                  #f)
                                                                 #f)))
                                                          (if or-part_11
                                                            or-part_11
