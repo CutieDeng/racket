@@ -104,13 +104,18 @@ the same cases that @racket[subprocess-kill] would have an effect
 will fail silently.
 
 On Unix and Mac OS, a subprocess created as a new group or added to a
-group does not receive signals that are sent to the creating
-process's group while it is being created, and a signal sent to the
-subprocess or its group after @racket[subprocess] returns is
-delivered with the signal dispositions that the new program starts
-with. A signal sent to the target group concurrently with
-@racket[subprocess], before it returns, may or may not reach the new
-subprocess.
+group leaves the creating process's group before it unblocks signals,
+and it drops signals that arrived before that point. As a result, a
+signal sent to the creating process's group while the subprocess is
+being created does not reach the subprocess on Linux, and only rarely
+on Mac OS, where a signal already being delivered to the group's
+members can still arrive. A signal sent to the subprocess or its
+group after @racket[subprocess] returns is delivered with the signal
+dispositions that the new program starts with, while a signal sent
+to the subprocess's group before @racket[subprocess] returns may or
+may not reach the new subprocess. Adding to a group fails silently,
+as described above, and the subprocess then stays in the creating
+process's group.
 
 The @racket[subprocess] procedure returns four values:
 
@@ -201,6 +206,9 @@ Example:
 ]
 
 @history[#:changed "6.11.0.1" @elem{Added the @racket[group] argument.}
+         #:changed "9.3.29" @elem{A new group member no longer receives
+         signals sent to the creating process's group while it is
+         created.}
          #:changed "7.4.0.5" @elem{Added waiting for a fifo without a reader
                                    as @racket[stdout] and/or @racket[stderr].}
          #:changed "8.3.0.4" @elem{Added @racket[current-subprocess-custodian-mode] support.}

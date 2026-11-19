@@ -53,10 +53,10 @@ struct rktio_fd_t {
 #endif
 
   /* Results of the `..._r` functions, one for each kind of call, so
-     that a call can run concurrently with a call of another kind for
-     the same fd (such as a readiness poll in one OS thread while
-     another OS thread writes) without one overwriting the other's
-     result */
+     that a call's result is not replaced by a call of another kind
+     for the same fd made at the same time: the io layer polls an fd
+     from one OS thread while another OS thread writes to it. The
+     calls share other state of the fd, such as a pending open. */
   rktio_result_t res;   /* reads */
   rktio_result_t wres;  /* writes */
   rktio_result_t rpres; /* read-readiness polls */
