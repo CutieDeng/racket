@@ -282,7 +282,7 @@
   ;; T8: an empty PLT_STARTUP_PACK counts as unset
   (let ([dir (fresh-dir)])
     (check "T8 empty PLT_STARTUP_PACK"
-           (let-values ([(status out err) (run #:pack #"" #:dir dir "-n" "-e" "(display 'ran)")])
+           (let-values ([(status out err) (run #:pack #"" #:dir dir "-l" "racket/base" "-e" "(display 'ran)")])
              (list status out err))
            (list 0 "ran" ""))
     (delete-directory/files dir))
