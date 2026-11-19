@@ -388,7 +388,13 @@
             (define new-rhs (rw (set!-rhs e) env))
             (cond
               [(null? (cdr es))
-               (list new-rhs '(void))]
+               ;; bound to an unused variable, not just evaluated, so that
+               ;; a right-hand side with other than one value is still an
+               ;; error
+               (list (reannotate
+                      e
+                      `(let-values ([(,(deterministic-gensym s)) ,new-rhs])
+                         (void))))]
               [else
                (define new-id (deterministic-gensym s))
                (list (reannotate
@@ -439,7 +445,8 @@
              [(trivial? rhs)
               (values rev-clauses new-env #t)]
              [else
-              (values (cons `[() (begin ,new-rhs (values))] rev-clauses) new-env #t)])))
+              ;; keep the single-value check of the binding
+              (values (cons `[(,(deterministic-gensym s)) ,new-rhs] rev-clauses) new-env #t)])))
        (define new-bodys (rw-seq bodys new-env))
        (if (and (not changed?)
                 (eq? new-rhss rhss)
@@ -491,8 +498,10 @@
        (cond
          [(hash-ref accepted (unwrap id) #f)
           ;; not in a sequence, so the liveness check has established
-          ;; that the assigned value is never read
-          (reannotate v `(begin ,new-rhs (void)))]
+          ;; that the assigned value is never read; bound to an unused
+          ;; variable to keep the single-value check of `set!`
+          (reannotate v `(let-values ([(,(deterministic-gensym (unwrap id))) ,new-rhs])
+                           (void)))]
          [(eq? new-rhs rhs) v]
          [else (reannotate v `(set! ,id ,new-rhs))])]
       [`(#%variable-reference . ,_) v]

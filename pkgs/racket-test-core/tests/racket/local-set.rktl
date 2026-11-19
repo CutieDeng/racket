@@ -376,4 +376,31 @@
 (for ([which '(immutable mutable weak ephemeron)])
   (test '(11 21 31) (dynamic-require ''ls-hashalw 'run) which))
 
+;; A converted assignment keeps the single-value check of `set!` and
+;; `let`: a right-hand side that returns two values is still an error,
+;; also when the assignment is the last of a sequence, outside a
+;; sequence, or the initial value of a variable that the conversion
+;; rebinds in a loop
+(let ()
+  (define (two) (values 1 2))
+  (define (f n)
+    (let ([x n])
+      (set! x (two))
+      'ok))
+  (define (g n)
+    (let ([x n])
+      (ls-out x)
+      (set! x (two))))
+  (define (h n)
+    (let ([x (two)])
+      (letrec ([loop (lambda (i) (set! x i) (if (zero? i) x (loop (sub1 i))))])
+        (loop n))))
+  (define (i n)
+    (let ([x n])
+      (ls-out x)
+      (if (zero? n) (set! x (two)) (set! x 1))
+      'ok))
+  (for ([p (list f g h i)])
+    (err/rt-test (p (random 1)) exn:fail:contract:arity?)))
+
 (report-errs)

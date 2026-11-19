@@ -28456,7 +28456,16 @@
                       (let ((e_0 (car es_0)))
                         (let ((new-rhs_0 (rw_0 (set!-rhs_0 e_0) env_0)))
                           (if (null? (cdr es_0))
-                            (list new-rhs_0 '(void))
+                            (list
+                             (reannotate
+                              e_0
+                              (list*
+                               'let-values
+                               (list
+                                (list
+                                 (list (deterministic-gensym cond-val_0))
+                                 new-rhs_0))
+                               '((void)))))
                             (let ((new-id_0 (deterministic-gensym cond-val_0)))
                               (list
                                (reannotate
@@ -28971,11 +28980,10 @@
                                                                         (values
                                                                          (cons
                                                                           (list
-                                                                           '()
-                                                                           (list*
-                                                                            'begin
-                                                                            new-rhs_0
-                                                                            '((values))))
+                                                                           (list
+                                                                            (deterministic-gensym
+                                                                             s_0))
+                                                                           new-rhs_0)
                                                                           rev-clauses_0)
                                                                          new-env_0
                                                                          #t))))))))
@@ -29464,8 +29472,13 @@
                                                (reannotate
                                                 v_0
                                                 (list*
-                                                 'begin
-                                                 new-rhs_0
+                                                 'let-values
+                                                 (list
+                                                  (list
+                                                   (list
+                                                    (deterministic-gensym
+                                                     (unwrap id_0)))
+                                                   new-rhs_0))
                                                  '((void))))
                                                (if (eq? new-rhs_0 rhs_0)
                                                  v_0
