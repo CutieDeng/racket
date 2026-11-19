@@ -517,7 +517,12 @@
       (check-pred (resource-exn? 'memory) (car r2))
       ;; about 1 KB each, with the evaluation's own allocation counted too
       (check-true (< 8000 (cadr r1) 17000) (format "count ~a" (cadr r1)))
-      (check-true (< (abs (- (cadr r1) (cadr r2))) 500) (format "counts ~a" (list (cadr r1) (cadr r2))))
+      ;; a collection that leaves the region less than 1/16 of its limit
+      ;; under it lets it grow 1/16 of the limit (1 MB here) before the next
+      ;; check (`region_trigger_after` in Chez Scheme's "region-calc.h"), so
+      ;; where the limit fires varies by up to about 1016 of these, plus a
+      ;; segment or two before the collection runs
+      (check-true (< (abs (- (cadr r1) (cadr r2))) 1200) (format "counts ~a" (list (cadr r1) (cadr r2))))
 
       ;; a value that the host keeps still counts against the sandbox
       (define ev (parameterize ([sandbox-memory-region #t]
