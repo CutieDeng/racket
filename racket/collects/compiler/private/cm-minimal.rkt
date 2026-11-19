@@ -133,6 +133,25 @@
 ;; But only treat this re-entry like a recursive calls if the compilation environment
 ;; hasn't changed (since a change suggests that a macro is trying to do some other
 ;; sort of evaluation or compilation).
+;; Whether `exn`, raised by a failed open, names the compiled file of
+;; source `path` (or of its ".ss" alternative), and that file is gone.
+;; The path is the "path:" field of the message that `open-input-file`
+;; produces.
+(define (vanished-compiled-file? exn path)
+  (define m (regexp-match #rx"\n  path: ([^\n]*)\n" (exn-message exn)))
+  (and m
+       (let ([p (string->path (cadr m))])
+         (define-values (p-base p-name p-dir?) (split-path p))
+         (define (compiled-name-of src)
+           (define-values (base name dir?) (split-path src))
+           (and (path? name) (path-add-extension name #".zo")))
+         (and (path? p-name)
+              (or (equal? p-name (compiled-name-of path))
+                  (let ([alt (rkt->ss path)])
+                    (and (not (eq? alt path))
+                         (equal? p-name (compiled-name-of alt)))))
+              (not (file-exists? p))))))
+
 (define (make-compilation-manager-load/use-compiled-handler/table cache collection-cache
                                                                   delete-zos-when-rkt-file-does-not-exist?
                                                                   #:security-guard [security-guard #f])
@@ -217,11 +236,15 @@
       ;; consults the parallel lock: either this process rebuilds the file,
       ;; or it waits for the builder), instead of treating a cache miss as
       ;; a fatal error.
+      ;; Only that case is retried: a module load whose open of this
+      ;; module's own compiled file failed, with the file now gone. The
+      ;; handler wraps the whole load, so other failures (a file error of
+      ;; the loaded code, a non-module script, a missing dependency,
+      ;; whose load has its own handler) surface after one run.
       (with-handlers ([(lambda (exn)
-                         (and (or (exn:fail:filesystem? exn)
-                                  ;; the expansion-time variant of a failed
-                                  ;; module load is an `exn:fail:syntax`:
-                                  (exn:missing-module? exn))
+                         (and mod-name
+                              (exn:fail:filesystem? exn)
+                              (vanished-compiled-file? exn path)
                               (or (file-exists? path)
                                   (let ([p2 (rkt->ss path)])
                                     (and (not (eq? path p2))
