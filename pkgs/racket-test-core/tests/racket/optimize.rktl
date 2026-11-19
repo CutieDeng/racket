@@ -1156,8 +1156,23 @@
 
 ;; Racket CS converts an assigned local variable to rebinding when no
 ;; continuation can be captured while the variable's value is needed
-;; (the conversion is disabled by `PLT_LINKLET_KEEP_LOCAL_SET`)
-(unless (getenv "PLT_LINKLET_KEEP_LOCAL_SET")
+;; (the conversion is enabled by `PLT_LINKLET_LOCAL_SET`; see also
+;; "local-set-enabled.rkt" in racket-test)
+;; without the variable, the conversion does not happen
+(unless (getenv "PLT_LINKLET_LOCAL_SET")
+  (test-comp '(lambda (v)
+                (let ([x v])
+                  (set! x (+ x 1))
+                  (set! x (* x 2))
+                  x))
+             '(lambda (v)
+                (let* ([x v]
+                       [x (+ x 1)]
+                       [x (* x 2)])
+                  x))
+             #f
+             #:except 'racket))
+(when (getenv "PLT_LINKLET_LOCAL_SET")
   (test-comp '(lambda (v)
                 (let ([x v])
                   (set! x (+ x 1))

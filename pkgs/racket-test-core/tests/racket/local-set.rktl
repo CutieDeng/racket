@@ -10,6 +10,9 @@
 ;; then re-entered. The tests here check that results stay the same
 ;; as with a shared location, especially in the re-entry cases where
 ;; the conversion must not apply.
+;;
+;; The conversion is on only when `PLT_LINKLET_LOCAL_SET` is set;
+;; "local-set-enabled.rkt" in racket-test runs this file with it on.
 
 (require racket/flonum)
 
