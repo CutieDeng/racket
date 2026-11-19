@@ -734,7 +734,14 @@
      [(fasl-undefined-type)
       unsafe-undefined]
      [(fasl-prefab-type-type)
-      (prefab-key->struct-type (loop) (loop))]
+      (define key (loop))
+      (define field-count (loop))
+      ;; the range that `prefab-key->struct-type` documents; checked here
+      ;; because CS allocates by the count before rejecting it
+      (unless (and (exact-nonnegative-integer? field-count)
+                   (field-count . <= . 32768))
+        (read-error "bad prefab field count"))
+      (prefab-key->struct-type key field-count)]
      [else
       (cond
         [(type . >= . fasl-small-integer-start)

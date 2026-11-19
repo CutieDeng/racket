@@ -24241,10 +24241,22 @@
                                                              lst_0))))))
                                                    (if (unsafe-fx< index_0 45)
                                                      unsafe-undefined
-                                                     (let ((app_0 (loop_0)))
-                                                       (prefab-key->struct-type
-                                                        app_0
-                                                        (loop_0)))))))))))))))
+                                                     (let ((key_0 (loop_0)))
+                                                       (let ((field-count_0
+                                                              (loop_0)))
+                                                         (begin
+                                                           (if (if (exact-nonnegative-integer?
+                                                                    field-count_0)
+                                                                 (<=
+                                                                  field-count_0
+                                                                  32768)
+                                                                 #f)
+                                                             (void)
+                                                             (read-error
+                                                              "bad prefab field count"))
+                                                           (prefab-key->struct-type
+                                                            key_0
+                                                            field-count_0))))))))))))))))
                                (read-pvector_0
                                 (|#%name|
                                  read-pvector

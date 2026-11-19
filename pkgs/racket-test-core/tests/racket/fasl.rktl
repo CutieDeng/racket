@@ -399,7 +399,15 @@
           (list 'flvector (wrap 0 (bytes-append (bytes 44) (int big))) 'bytes)
           (list 'fxvector (wrap 0 (bytes-append (bytes 43) (int big) (bytes 1))) 'bytes)
           (list 'payload-from-port (bytes-append prefix (int 0) (int big) (bytes 3)) 'port)
-          (list 'legacy-pvector legacy 'bytes)))
+          (list 'legacy-pvector legacy 'bytes)
+          ;; a prefab structure type with 10^9 fields: the count is not a
+          ;; length of input, but `prefab-key->struct-type` allows at most
+          ;; 32768 fields, and CS allocated for the count before checking
+          (list 'prefab-type-field-count
+                (let ([int (let ([b (s-exp->fasl (expt 10 9))])
+                             (subbytes b (+ (bytes-length prefix) 2)))])
+                  (wrap 0 (bytes-append (bytes 42 14 1 97) int)))
+                'bytes)))
   (define dir (make-temporary-directory "fasl-len-~a"))
   (for ([c (in-list cases)])
     (define name (car c))
