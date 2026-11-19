@@ -147,6 +147,7 @@ static Scheme_Object *core_unsafe_pvector_fold_left_prim(int argc, Scheme_Object
 static Scheme_Object *core_unsafe_pvector_for_each_prim(int argc, Scheme_Object *argv[]);
 static Scheme_Object *core_pvector_reverse_prim(int argc, Scheme_Object *argv[]);
 static Scheme_Object *core_pvector_literal_to_pvector_prim(int argc, Scheme_Object *argv[]);
+static Scheme_Object *core_pvector_literal_body_shape_prim(int argc, Scheme_Object *argv[]);
 static Scheme_Object *make_pvector_placeholder_prim(int argc, Scheme_Object *argv[]);
 
 /* ------------------------------------------------------------ */
@@ -3915,6 +3916,61 @@ static Scheme_Object *lit_forward_raw_to_pvector(Scheme_Object *root, Scheme_Obj
   return lit_root(root, table, values, state, len);
 }
 
+/* The literal form that a two-element `#pvector` body (e1 e2) reads
+   as: `elements` for ((element ...) #f), `raw` for the structural
+   forms (root ((id form) ...)), (root (#:allow-forward-refs ((id form)
+   ...))) and (Empty ()), and `plain` for two elements; the reader
+   classifies with this (as `core-pvector-literal-body-shape`) and the
+   printer escapes the two non-plain shapes, so that write and read
+   agree */
+static int literal_defs_shape(Scheme_Object *defs)
+{
+  if (!SCHEME_PAIRP(defs) || (scheme_proper_list_length(defs) < 0))
+    return 0;
+  for (; SCHEME_PAIRP(defs); defs = SCHEME_CDR(defs)) {
+    Scheme_Object *def = SCHEME_CAR(defs);
+    if (!SCHEME_PAIRP(def)
+        || !SCHEME_PAIRP(SCHEME_CDR(def))
+        || !SCHEME_NULLP(SCHEME_CDR(SCHEME_CDR(def))))
+      return 0;
+  }
+  return 1;
+}
+
+static int is_allow_forward_refs_keyword(Scheme_Object *v)
+{
+  return SAME_OBJ(v, scheme_intern_exact_keyword("allow-forward-refs", 18));
+}
+
+int scheme_pvector_literal_body_shape(Scheme_Object *e1, Scheme_Object *e2)
+{
+  if (SCHEME_FALSEP(e2) && (scheme_proper_list_length(e1) >= 0))
+    return SCHEME_PVECTOR_LITERAL_ELEMENTS;
+  if (literal_defs_shape(e2)
+      || (SCHEME_NULLP(e2)
+          && SAME_OBJ(e1, scheme_intern_symbol("Empty")))
+      || (SCHEME_PAIRP(e2)
+          && SCHEME_PAIRP(SCHEME_CDR(e2))
+          && SCHEME_NULLP(SCHEME_CDR(SCHEME_CDR(e2)))
+          && is_allow_forward_refs_keyword(SCHEME_CAR(e2))
+          && literal_defs_shape(SCHEME_CAR(SCHEME_CDR(e2)))))
+    return SCHEME_PVECTOR_LITERAL_RAW;
+  return SCHEME_PVECTOR_LITERAL_PLAIN;
+}
+
+static Scheme_Object *
+core_pvector_literal_body_shape_prim(int argc, Scheme_Object *argv[])
+{
+  switch (scheme_pvector_literal_body_shape(argv[0], argv[1])) {
+  case SCHEME_PVECTOR_LITERAL_ELEMENTS:
+    return scheme_intern_symbol("elements");
+  case SCHEME_PVECTOR_LITERAL_RAW:
+    return scheme_intern_symbol("raw");
+  default:
+    return scheme_intern_symbol("plain");
+  }
+}
+
 static Scheme_Object *
 core_pvector_literal_to_pvector_prim(int argc, Scheme_Object *argv[])
 {
@@ -4655,6 +4711,11 @@ scheme_init_pvector_late(Scheme_Startup_Env *env)
                              scheme_make_immed_prim(core_pvector_literal_to_pvector_prim,
                                                     "core-pvector-literal->pvector",
                                                     1, 1),
+                             env);
+  scheme_addto_prim_instance("core-pvector-literal-body-shape",
+                             scheme_make_immed_prim(core_pvector_literal_body_shape_prim,
+                                                    "core-pvector-literal-body-shape",
+                                                    2, 2),
                              env);
   scheme_switch_prim_instance(env, "#%unsafe");
   scheme_addto_prim_instance("core-pvector-install-struct-property!",

@@ -1835,8 +1835,7 @@ static void print_pvector(Scheme_Object *pv, int notdisplay, int compact,
   if (len == 2) {
     e0 = SCHEME_VEC_ELS(vec)[0];
     e1 = SCHEME_VEC_ELS(vec)[1];
-    if (((scheme_proper_list_length(e0) >= 0) && SCHEME_FALSEP(e1))
-        || (SCHEME_SYMBOLP(e0) && (scheme_proper_list_length(e1) >= 0))) {
+    if (scheme_pvector_literal_body_shape(e0, e1) != SCHEME_PVECTOR_LITERAL_PLAIN) {
       lst = scheme_make_pair(e0, scheme_make_pair(e1, scheme_null));
       print_utf8_string(pp, "#pvector(", 0, 9);
       print(lst, notdisplay, compact, ht, mt, pp);

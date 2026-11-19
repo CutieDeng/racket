@@ -2727,12 +2727,10 @@
 
 ;; A two-element sequence can collide with the datum shapes of the
 ;; expanded literal form `((elem ...) #f)` and the raw literal form
-;; `(root (defs ...))`; detecting a superset of the reader's exact
-;; boundary is fine, since escaping to the expanded form is always
-;; readable and only changes the printed shape.
+;; `(root (defs ...))`; the runtime decides with the predicate that the
+;; reader uses, so exactly the colliding bodies are escaped.
 (define (pvector-write-elements-collide? e1 e2)
-  (or (and (list? e1) (eq? e2 #f))
-      (and (symbol? e1) (list? e2))))
+  (not (eq? 'plain (raw:pvector-literal-body-shape e1 e2))))
 
 (define (pvector-print pv port mode)
   (case mode

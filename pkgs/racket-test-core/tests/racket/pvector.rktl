@@ -1984,6 +1984,50 @@
   (test #t eq? v (pvector-ref (cadr v) 0))
 ) ; end let
 
+;; `write` and `read` agree on two-element pvectors whose elements look
+;; like the bodies of the other literal forms: `((element ...) #f)` and
+;; the raw `(root ((id form) ...))`; the writer escapes exactly those
+;; that the reader would take for another form
+(let ([round-trip (lambda (pv)
+                    (read (open-input-string (format "~s" pv
+                                                     ) ; end format
+                          ) ; end open-input-string
+                    ) ; end read
+                  ) ; end lambda
+      ] ; end round-trip
+     ) ; end bindings
+  (for* ([e1 (list #f 'Empty 'x 0 2 '() '(1) '((0 1))
+              ) ; end list
+         ] ; end clause
+         [e2 (list #f '() '((0 1)) '(#:allow-forward-refs ((0 1))) '(1 2) 'y
+              ) ; end list
+         ] ; end clause
+        ) ; end clauses
+    (define pv (pvector e1 e2
+               ) ; end pvector
+    ) ; end define
+    (test pv round-trip pv
+    ) ; end test
+  ) ; end for*
+  (let ([pv (pvector 2 '((0 (Digit/val 1 hello)) (1 (Digit/val 1 world)) (2 (Deep/val 2 0 1 Empty)))
+            ) ; end pvector
+        ] ; end pv
+       ) ; end bindings
+    (test pv round-trip pv
+    ) ; end test
+  ) ; end let
+  (let ([pv (pvector #f '((0 1))
+            ) ; end pvector
+        ] ; end pv
+       ) ; end bindings
+    (test pv syntax->datum (read-syntax 'src (open-input-string (format "~s" pv
+                                                                        ) ; end format
+                                             ) ; end open-input-string
+                           ) ; end read-syntax
+    ) ; end test
+  ) ; end let
+) ; end let
+
 ;; make-reader-graph also looks inside a pvector that is not a literal,
 ;; as inside an immutable vector: placeholders in its elements are
 ;; resolved, an unchanged pvector is kept, and a placeholder can refer

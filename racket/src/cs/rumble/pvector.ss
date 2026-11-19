@@ -3930,6 +3930,36 @@
         (loop (cdr defs) (fx+ id 1))))
     (core-pvector-literal-pvector-ref table len root)))
 
+;; The literal form that a two-element `#pvector` body `(e1 e2)` reads
+;; as: 'elements for `((element ...) #f)`, 'raw for the structural form
+;; `(root ((id form) ...))`, `(root (#:allow-forward-refs ((id form)
+;; ...)))` or `(Empty ())`, and 'plain for two elements. The reader
+;; classifies with this function and the writers escape the two
+;; non-plain shapes, so that `write` and `read` agree.
+(define (core-pvector-literal-body-shape e1 e2)
+  (define (defs-shape? defs)
+    (and (pair? defs)
+         (list? defs)
+         (let loop ([defs defs])
+           (or (null? defs)
+               (let ([def (car defs)])
+                 (and (pair? def)
+                      (pair? (cdr def))
+                      (null? (cddr def))
+                      (loop (cdr defs))))))))
+  (cond
+    [(and (eq? e2 #f) (list? e1)) 'elements]
+    [(or (defs-shape? e2)
+         (and (null? e2) (eq? e1 'Empty))
+         (and (pair? e2)
+              (pair? (cdr e2))
+              (null? (cddr e2))
+              (keyword? (car e2))
+              (string=? (keyword->string (car e2)) "allow-forward-refs")
+              (defs-shape? (cadr e2))))
+     'raw]
+    [else 'plain]))
+
 (define (core-pvector-literal->pvector datum)
   (core-pvector-literal-check-proper-list 'literal datum)
   (unless (and (pair? datum)

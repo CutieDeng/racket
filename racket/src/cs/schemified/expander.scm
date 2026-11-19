@@ -474,7 +474,6 @@
 (define kw2836 (string->keyword "missing"))
 (define nhash2607 (cons #f (hasheq)))
 (define rx2897 (regexp "/+"))
-(define kw3342 (string->keyword "allow-forward-refs"))
 (define rx2900 (byte-regexp #vu8(91 46 93 40 91 94 46 93 42 41 36)))
 (define rx2937 (regexp "[.]zo$"))
 (define rx2418 (regexp "[.]ss$"))
@@ -72665,52 +72664,14 @@
                 temp4_0
                 (list expected_0 accum-str_0)))))
          c_0)))))
-(define elements-pvector-literal-datum?
+(define pvector-literal-body-shape
   (lambda (datum_0)
-    (if (pair? datum_0)
-      (if (pair? (cdr datum_0))
-        (if (null? (cddr datum_0))
-          (if (eq? (cadr datum_0) #f) (list? (car datum_0)) #f)
+    (if (if (pair? datum_0)
+          (if (pair? (cdr datum_0)) (null? (cddr datum_0)) #f)
           #f)
-        #f)
-      #f)))
-(define raw-defs-shape?
-  (lambda (defs_0)
-    (if (pair? defs_0)
-      (if (list? defs_0)
-        (andmap_2814
-         (lambda (def_0)
-           (if (pair? def_0)
-             (if (pair? (cdr def_0)) (null? (cddr def_0)) #f)
-             #f))
-         defs_0)
-        #f)
-      #f)))
-(define raw-pvector-literal-datum?
-  (lambda (datum_0)
-    (if (pair? datum_0)
-      (if (pair? (cdr datum_0))
-        (if (null? (cddr datum_0))
-          (let ((defs_0 (cadr datum_0)))
-            (let ((or-part_0 (raw-defs-shape? defs_0)))
-              (if or-part_0
-                or-part_0
-                (let ((or-part_1
-                       (if (null? defs_0) (eq? (car datum_0) 'Empty) #f)))
-                  (if or-part_1
-                    or-part_1
-                    (if (pair? defs_0)
-                      (if (pair? (cdr defs_0))
-                        (if (null? (cddr defs_0))
-                          (if (eq? (car defs_0) kw3342)
-                            (raw-defs-shape? (cadr defs_0))
-                            #f)
-                          #f)
-                        #f)
-                      #f))))))
-          #f)
-        #f)
-      #f)))
+      (let ((app_0 (car datum_0)))
+        (core-pvector-literal-body-shape app_0 (cadr datum_0)))
+      'plain)))
 (define read-pvector
   (lambda (read-one_0
            dispatch-c_0
@@ -72830,44 +72791,47 @@
                             (if for-syntax?_0
                               (wrap e_0 in_0 config_0 #f)
                               e_0)))))
-                    (let ((pv_0
-                           (if (elements-pvector-literal-datum? datum_0)
-                             (let ((elements_0
-                                    (map_2353 wrap-element_0 (car datum_0))))
-                               (if graph?_0
-                                 (make-pvector-placeholder elements_0)
-                                 (core-list->pvector elements_0)))
-                             (if (raw-pvector-literal-datum? datum_0)
-                               (begin
-                                 (if (check-parameter
-                                      1/read-accept-pvector-raw
-                                      config_0)
-                                   (void)
-                                   (let ((temp25_0
-                                          "`#pvector` raw literals not enabled"))
-                                     (reader-error.1
-                                      unsafe-undefined
-                                      '#\x78
-                                      #f
-                                      unsafe-undefined
-                                      in_0
-                                      config_0
-                                      temp25_0
-                                      (list))))
-                                 (let ((raw-pv_0
-                                        (catch-and-reraise-as-reader/proc
-                                         in_0
-                                         config_0
-                                         (lambda ()
-                                           (core-pvector-literal->pvector
-                                            datum_0)))))
-                                   (if for-syntax?_0
-                                     (core-pvector-map raw-pv_0 wrap-element_0)
-                                     raw-pv_0)))
-                               (if graph?_0
-                                 (make-pvector-placeholder seq_0)
-                                 (core-list->pvector seq_0))))))
-                      (wrap pv_0 in_0 config_0 init-c_0))))))))))))
+                    (let ((shape_0 (pvector-literal-body-shape datum_0)))
+                      (let ((pv_0
+                             (if (eq? shape_0 'elements)
+                               (let ((elements_0
+                                      (map_2353 wrap-element_0 (car datum_0))))
+                                 (if graph?_0
+                                   (make-pvector-placeholder elements_0)
+                                   (core-list->pvector elements_0)))
+                               (if (eq? shape_0 'raw)
+                                 (begin
+                                   (if (check-parameter
+                                        1/read-accept-pvector-raw
+                                        config_0)
+                                     (void)
+                                     (let ((temp25_0
+                                            "`#pvector` raw literals not enabled"))
+                                       (reader-error.1
+                                        unsafe-undefined
+                                        '#\x78
+                                        #f
+                                        unsafe-undefined
+                                        in_0
+                                        config_0
+                                        temp25_0
+                                        (list))))
+                                   (let ((raw-pv_0
+                                          (catch-and-reraise-as-reader/proc
+                                           in_0
+                                           config_0
+                                           (lambda ()
+                                             (core-pvector-literal->pvector
+                                              datum_0)))))
+                                     (if for-syntax?_0
+                                       (core-pvector-map
+                                        raw-pv_0
+                                        wrap-element_0)
+                                       raw-pv_0)))
+                                 (if graph?_0
+                                   (make-pvector-placeholder seq_0)
+                                   (core-list->pvector seq_0))))))
+                        (wrap pv_0 in_0 config_0 init-c_0)))))))))))))
 (define 1/core-intmap-literal->intmap core-intmap-literal->intmap)
 (define read-core-intmap-literal->intmap
   (lambda (datum_0 accept-unordered?_0 accept-duplicate-keys?_0)

@@ -1409,6 +1409,10 @@ Scheme_Object *scheme_resolve_placeholders(Scheme_Object *obj);
 #define SCHEME_PVECTOR_PLACEHOLDER_KIND 4
 Scheme_Object *scheme_list_to_pvector(Scheme_Object *list);
 Scheme_Object *scheme_pvector_to_list(Scheme_Object *pv);
+#define SCHEME_PVECTOR_LITERAL_PLAIN 0
+#define SCHEME_PVECTOR_LITERAL_ELEMENTS 1
+#define SCHEME_PVECTOR_LITERAL_RAW 2
+int scheme_pvector_literal_body_shape(Scheme_Object *e1, Scheme_Object *e2);
 Scheme_Object *scheme_pvector_set(Scheme_Object *pv, intptr_t i, Scheme_Object *v);
 Scheme_Object *scheme_vector_to_pvector(Scheme_Object *vec);
 Scheme_Object *scheme_make_pvector_shell(void);

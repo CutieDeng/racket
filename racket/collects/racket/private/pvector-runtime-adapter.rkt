@@ -90,6 +90,7 @@
          make-pvector-literal-state
          pvector-literal-state-defs
          pvector-literal->pvector
+         pvector-literal-body-shape
          pvector-runtime-adapter-backend
          pvector-runtime-adapter-core-available?
          pvector-runtime-adapter-cursor-available?
@@ -175,6 +176,8 @@
   (maybe-unsafe 'core-pvector-literal-emit!))
 (define core-pvector-literal->pvector
   (maybe-kernel 'core-pvector-literal->pvector))
+(define core-pvector-literal-body-shape
+  (maybe-kernel 'core-pvector-literal-body-shape))
 
 (define core-bindings
   (list core-pvector?
@@ -399,6 +402,11 @@
     (error 'pvector-literal-emit!
            "native pvector literal output is not available"))
   (core-literal-emit! pv state))
+
+;; 'elements, 'raw or 'plain: the literal form that a two-element
+;; `#pvector` body reads as (the reader uses the same primitive)
+(define (pvector-literal-body-shape e1 e2)
+  (core-pvector-literal-body-shape e1 e2))
 
 (define (pvector-literal->pvector datum)
   (unless core-literal-available?

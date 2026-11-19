@@ -251,6 +251,7 @@
   [core-pvector-drop-right (known-procedure/single-valued 4)]
   [core-pvector-copy (known-procedure/single-valued 8)]
   [core-pvector-literal->pvector (known-procedure/single-valued 2)]
+  [core-pvector-literal-body-shape (known-procedure/pure 4)]
   [core-intmap? (known-procedure/pure/folding 2)]
   [core-intmap-empty (known-procedure/single-valued 1)]
   [core-intmap-empty? (known-procedure/pure/folding 2)]

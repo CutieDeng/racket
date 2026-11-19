@@ -8,6 +8,7 @@
          "sequence.rkt"
          (only-in '#%kernel
                   core-pvector-literal->pvector
+                  core-pvector-literal-body-shape
                   core-list->pvector
                   core-pvector-map
                   make-pvector-placeholder))
@@ -33,46 +34,18 @@
                   accum-str))
   c)
 
-;; The elements form is `((element ...) #f)`; it can express any
-;; element list, so it doubles as the unambiguous escape for the two
-;; shapes below.
-(define (elements-pvector-literal-datum? datum)
-  (and (pair? datum)
-       (pair? (cdr datum))
-       (null? (cddr datum))
-       (eq? (cadr datum) #f)
-       (list? (car datum))))
-
-;; The raw (structural) form is `(root-id ((id form) ...))` or
-;; `(root-id (#:allow-forward-refs ((id form) ...)))`; requiring the
-;; definitions to be a nonempty list of two-element lists keeps almost
-;; every plain element list out of this shape.
-(define (raw-defs-shape? defs)
-  (and (pair? defs)
-       (list? defs)
-       (andmap (lambda (def)
-                 (and (pair? def)
-                      (pair? (cdr def))
-                      (null? (cddr def))))
-               defs)))
-
-(define (raw-pvector-literal-datum? datum)
-  (and (pair? datum)
-       (pair? (cdr datum))
-       (null? (cddr datum))
-       (let ([defs (cadr datum)])
-         (or (raw-defs-shape? defs)
-             ;; the canonical raw form of the empty pvector is
-             ;; `(Empty ())` with no definitions; only the built-in
-             ;; empty root is accepted with an empty definition list,
-             ;; so plain element lists such as `(a ())` stay element
-             ;; lists
-             (and (null? defs) (eq? (car datum) 'Empty))
-             (and (pair? defs)
-                  (pair? (cdr defs))
-                  (null? (cddr defs))
-                  (eq? (car defs) '#:allow-forward-refs)
-                  (raw-defs-shape? (cadr defs)))))))
+;; The elements form `((element ...) #f)` can express any element list,
+;; so it doubles as the unambiguous escape for a two-element body that
+;; would otherwise read as itself or as the raw (structural) form
+;; `(root ((id form) ...))`. The runtime decides the shape of a
+;; two-element body, so that the writers escape exactly the bodies that
+;; this reader would take for another form.
+(define (pvector-literal-body-shape datum)
+  (if (and (pair? datum)
+           (pair? (cdr datum))
+           (null? (cddr datum)))
+      (core-pvector-literal-body-shape (car datum) (cadr datum))
+      'plain))
 
 ;; `#pv` has been read.
 (define (read-pvector read-one dispatch-c init-c second-c accum-str in config)
@@ -122,9 +95,10 @@
                       #t))
   (define (wrap-element e)
     (if for-syntax? (wrap e in config #f) e))
+  (define shape (pvector-literal-body-shape datum))
   (define pv
     (cond
-      [(elements-pvector-literal-datum? datum)
+      [(eq? shape 'elements)
        ;; `((element ...) #f)`
        (define elements (map wrap-element (car datum)))
        (if graph?
@@ -133,7 +107,7 @@
            ;; make-reader-graph so they resolve
            (make-pvector-placeholder elements)
            (core-list->pvector elements))]
-      [(raw-pvector-literal-datum? datum)
+      [(eq? shape 'raw)
        (unless (check-parameter read-accept-pvector-raw config)
          (reader-error in config "`#pvector` raw literals not enabled"))
        (define raw-pv
