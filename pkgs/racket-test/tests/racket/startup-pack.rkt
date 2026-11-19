@@ -341,8 +341,16 @@
                               (sleep (* (random) 0.003))
                               (break-thread t)
                               (when (zero? (modulo i 50))
-                                (unless (sync/timeout 10 (thread load-all))
-                                  (printf "blocked at ~a\n" i)
+                                (define l (thread load-all))
+                                (unless (sync/timeout 10 l)
+                                  ;; a load that finishes once `t` is dead was
+                                  ;; waiting for something `t` owned (as the pack
+                                  ;; port); one that does not is a lock that a break
+                                  ;; left held, such as the lock of a mutable
+                                  ;; `equal?` table (also in upstream Racket)
+                                  (kill-thread t)
+                                  (printf "blocked at ~a; after killing the reader: ~a\n"
+                                          i (if (sync/timeout 5 l) "finished" "still blocked"))
                                   (exit 1))))
                             (kill-thread t)
                             (display "done"))))
