@@ -236,8 +236,25 @@
 #define FG_CODE 512
 #define FASL_GEN_K(tc, bit) ((THREAD_GC(tc)->fasl_gen_mask & (bit)) ? THREAD_GC(tc)->fasl_gen : 0)
 
+/* Registers objects that a read allocated into an older generation but
+   did not finish registering, because it stopped with an error (which
+   skips `fasl_gen_finish`); called when the next read begins and at the
+   start of each collection. They are registered at the generation of
+   the oldest of them, since `fasl_gen` may have been reset since. */
+void S_fasl_log_flush(thread_gc *tgc) {
+  iptr i, n = tgc->fasl_log_n;
+  IGEN g = 0;
+  if (n == 0) return;
+  for (i = 0; i < n; i++) {
+    IGEN pg = SegInfo(ptr_get_segment(tgc->fasl_log[i]))->generation;
+    if (pg > g) g = pg;
+  }
+  S_young_ref_add(tgc->fasl_log, n, g);
+  tgc->fasl_log_n = 0;
+}
+
 static void fasl_gen_begin(ptr tc) {
-  THREAD_GC(tc)->fasl_log_n = 0;
+  S_fasl_log_flush(THREAD_GC(tc));
 }
 
 static void fasl_gen_log(ptr tc, ptr p) {

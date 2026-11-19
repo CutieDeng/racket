@@ -276,6 +276,10 @@ static IBOOL destroy_thread(ptr tc) {
      /* process remembered set before dropping allocation area */
       S_scan_dirty((ptr *)TO_VOIDP(EAP(tc)), (ptr *)TO_VOIDP(REAL_EAP(tc)));
 
+     /* objects of a read that stopped with an error (see "fasl.c"); a
+        reused thread_gc starts with an empty log */
+      S_fasl_log_flush(THREAD_GC(tc));
+
      /* close off thread-local allocation */
       S_thread_start_code_write(tc, static_generation, 0, NULL, 0);
       {

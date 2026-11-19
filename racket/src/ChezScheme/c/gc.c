@@ -1317,6 +1317,13 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
     tgc->region_edges_n = 0;
 #endif
 
+    /* objects that an interrupted read allocated into an older
+       generation are registered now (see `S_fasl_log_flush`), before
+       their generations are covered below; no read runs during a
+       collection, so whatever a thread's log holds was left by one */
+    for (ls = S_threads; ls != Snil; ls = Scdr(ls))
+      S_fasl_log_flush(THREAD_GC((ptr)THREADTC(Scar(ls))));
+
     /* code objects that "fasl.c" allocated into an older generation are
        swept as roots below and may be written to; W^X protection is per
        generation, so cover theirs too */
