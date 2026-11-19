@@ -1,13 +1,19 @@
 ;; locking code for hash.ss
 
 (define make-scheduler-lock (lambda () #f))
-(define scheduler-lock-acquire (lambda (l) (#%void)))
+;; Returns #t when acquired, #f when interrupted (see `with-hash-lock`)
+(define scheduler-lock-acquire (lambda (l) #t))
 (define scheduler-lock-release (lambda (l) (#%void)))
+;; The continuation attachment for a `break-enabled-key` mark whose
+;; value is a thread cell that the scheduler treats as "breaks
+;; disabled"; attachments are never mutated, so one pair is shared
+(define scheduler-lock-break-mark #f)
 
-(define (set-scheduler-lock-callbacks! make acquire release)
+(define (set-scheduler-lock-callbacks! make acquire release break-cell)
   (set! make-scheduler-lock make)
   (set! scheduler-lock-acquire acquire)
-  (set! scheduler-lock-release release))
+  (set! scheduler-lock-release release)
+  (set! scheduler-lock-break-mark (cons break-enabled-key break-cell)))
 
 ;; Use `with-global-lock` to guard against both engine-based
 ;; concurrency and Scheme thread concurrency.
@@ -65,7 +71,8 @@
       [else
        (scheduler-lock-release lock)]))
   (define (lock-acquire/a lock) (void))
-  (define (lock-release/a lock) (void))]
+  (define (lock-release/a lock) (void))
+  (define-syntax-rule (scheduler-lock? lock) lock)]
  [else
   (define transition-lock (make-mutex))
   (define transition-cond (make-condition))
@@ -162,4 +169,55 @@
               (loop)]))])))
 
   (define (lock-acquire/a lock) (lock-acquire lock))
-  (define (lock-release/a lock) (lock-release lock))])
+  (define (lock-release/a lock) (lock-release lock))
+  (define-syntax-rule (scheduler-lock? lock)
+    (let ([l lock]) (and l (not (box? l)))))])
+
+;; `with-hash-lock` evaluates `e`, which must produce a single value,
+;; while holding the hash-table lock `lock`.
+;;
+;; A scheduler lock (for `equal?`-based tables) is a Racket semaphore,
+;; and the holder can be swapped out, since computing a hash code or
+;; comparing keys can run arbitrary Racket code. A break that is
+;; raised while the lock is held would escape without releasing it,
+;; and every later operation on the table would block. So breaks are
+;; disabled, through the `break-enabled-key` mark, from before the
+;; wait until after the release; a break that arrives meanwhile is
+;; delivered by the transition hook after the region. Disabling
+;; before the wait closes the gap between taking the lock and
+;; entering the region, including a lock handed over to a blocked
+;; waiter. A blocked wait stays breakable: when a break interrupts
+;; it, `scheduler-lock-acquire` returns #f, and the break is checked
+;; outside the region before trying again. An exception raised by a
+;; key's `equal?` or hash procedure still leaves the lock held, as
+;; before, but the mark goes away with the escape.
+(define scheduler-lock-interrupted (string->uninterned-symbol "interrupted"))
+(define-syntax-rule (with-hash-lock lock-expr e)
+  (let ([lock lock-expr])
+    (cond
+      [(scheduler-lock? lock)
+       (let retry ()
+         ;; Same as `(with-continuation-mark* push-authentic ...)`,
+         ;; which is defined later in "control.ss":
+         (let ([v (#%$call-setting-continuation-attachment
+                   scheduler-lock-break-mark
+                   (lambda ()
+                     (if (scheduler-lock-acquire lock)
+                         (let ([v e])
+                           (scheduler-lock-release lock)
+                           v)
+                         scheduler-lock-interrupted)))])
+           ;; Not while Chez interrupts are disabled (e.g., the
+           ;; `with-interrupts-disabled*` uses in "foreign.ss"), where
+           ;; an escape would skip re-enabling them; a pending break
+           ;; is then delivered at the next check
+           (when (fx= 0 (#%$tc-field 'disable-count (#%$tc)))
+             (break-enabled-transition-hook))
+           (if (eq? v scheduler-lock-interrupted)
+               (retry)
+               v)))]
+      [else
+       (lock-acquire lock)
+       (let ([v e])
+         (lock-release lock)
+         v)])))

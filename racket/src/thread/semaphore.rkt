@@ -30,6 +30,7 @@
 
          unsafe-semaphore-post
          unsafe-semaphore-wait
+         unsafe-semaphore-wait/interruptible
          unsafe-semaphore-try-wait?
          unsafe-semaphore-try-peek?)
 
@@ -289,6 +290,61 @@
             ;; other pthread posted to the semaphore meanwhile
             (lambda () (loop))])))]))
   (future-barrier-exit))
+
+;; Like `unsafe-semaphore-wait`, but for the lock of an `equal?`-based
+;; mutable hash table (see "rumble/lock.ss" in the CS implementation).
+;; The caller waits with breaks disabled, so that no break can escape
+;; between taking the lock and the caller's region that releases it,
+;; including when the lock is handed over by `semaphore-post/atomic`
+;; to a waiting thread. A break (or suspend) that interrupts a blocked
+;; wait therefore makes this function return #f instead of waiting
+;; again, so the caller can leave its break-disabled region, check for
+;; the break, and retry. The result is #t when the semaphore was
+;; decremented.
+(define (unsafe-semaphore-wait/interruptible s)
+  (let loop ()
+    (define c (semaphore-count s))
+    (cond
+      [(and (positive? c)
+            (current-future-can-take-lock?)
+            (unsafe-struct*-cas! s count-field-pos c (sub1 c)))
+       (memory-order-acquire)
+       (future-barrier-exit)
+       #t]
+      [(cas-only-mode?)
+       ;; as in `unsafe-semaphore-wait`
+       (cond
+         [(not (current-future-can-take-lock?))
+          (internal-error "waited on a semaphore from a future in uninterruptible mode")]
+         [(unsafe-struct*-cas! s count-field-pos 0 0)
+          (internal-error "waited in uninterruptible mode on a not-ready semaphore")]
+         [else
+          (unsafe-semaphore-wait/interruptible s)])]
+      [else
+       (define r
+         ((atomically/no-barrier-exit
+           (define c (semaphore-count s))
+           (cond
+             [(positive? c)
+              (lambda () (loop))]
+             [(ready-nonempty-queue s)
+              (define w (current-thread/in-racket))
+              (define n (queue-add! s w))
+              (waiter-suspend!
+               w
+               ;; On break/kill/suspend:
+               (lambda ()
+                 (assert (eqv? (semaphore-count s) -1))
+                 (queue-remove-node! s n)
+                 (ready-empty-queue s)
+                 ;; Report the interruption instead of waiting again
+                 (lambda () #f)))]
+             [else
+              (lambda () (loop))]))))
+       (future-barrier-exit)
+       ;; `r` is #f for an interrupted wait, the result of a retry,
+       ;; or some other value when the semaphore was handed over
+       (if r #t #f)])))
 
 ;; In atomic mode
 (define (semaphore-wait/poll s self poll-ctx

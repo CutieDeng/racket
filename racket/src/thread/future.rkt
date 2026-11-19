@@ -353,7 +353,7 @@
                       (create-parallel-thread-pool 'thread 1 1 cust #t)
                       pool-in))
      (define paramz (current-parameterization))
-     (define break-enabled (current-break-enabled-cell))
+     (define break-enabled (inheritable-break-enabled-cell))
      (define thunk-in-prompt
        (lambda ()
          ;; Use the default prompt tag inside a prompt with

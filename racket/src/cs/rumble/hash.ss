@@ -239,34 +239,35 @@
    [else (raise-argument-error 'hash-set! "(and/c hash? (not/c immutable?))" 0 ht k v)]))
 
 (define (mutable-hash-set! ht k v)
-  (lock-acquire (mutable-hash-lock ht))
-  (let ([t (mutable-hash-ht ht)])
-    (cond
-      [(core-swisstable? t)
-       (let ([r (swisstable-table-set!* t k v)])
-         (cond
-           [(fx< r 0)
-            ;; new key: flush any snapshot, like the Chez backend
-            (when (locked-iterable-hash-cells ht)
-              (set-locked-iterable-hash-cells! ht #f)
-              (set-locked-iterable-hash-retry?! ht #t)
-              (swisstable-drop-snapshot! t))]
-           [else
-            ;; existing key: write through to the snapshot pair
-            (swisstable-snapshot-update! t r v)]))]
-      [(locked-iterable-hash-cells ht)
-       ;; If `k` is already mapped, we're obliged to keep a cells vector that
-       ;; may be in progress, but if it's new, we can flush
-       (let ([p (hashtable-cell t k none2)])
-         (when (eq? (cdr p) none2)
-           ;; Flushing `cells` allows the vector to shrink if entries are removed
-           (set-locked-iterable-hash-cells! ht #f)
-           ;; Setting `hash-retry?` ensures that the vector is grown until it covers all entries
-           (set-locked-iterable-hash-retry?! ht #t))
-         (set-cdr! p v))]
-      [else
-       (hashtable-set! t k v)]))
-  (lock-release (mutable-hash-lock ht)))
+  (with-hash-lock
+   (mutable-hash-lock ht)
+   (let ([t (mutable-hash-ht ht)])
+     (cond
+       [(core-swisstable? t)
+        (let ([r (swisstable-table-set!* t k v)])
+          (cond
+            [(fx< r 0)
+             ;; new key: flush any snapshot, like the Chez backend
+             (when (locked-iterable-hash-cells ht)
+               (set-locked-iterable-hash-cells! ht #f)
+               (set-locked-iterable-hash-retry?! ht #t)
+               (swisstable-drop-snapshot! t))]
+            [else
+             ;; existing key: write through to the snapshot pair
+             (swisstable-snapshot-update! t r v)]))]
+       [(locked-iterable-hash-cells ht)
+        ;; If `k` is already mapped, we're obliged to keep a cells vector that
+        ;; may be in progress, but if it's new, we can flush
+        (let ([p (hashtable-cell t k none2)])
+          (when (eq? (cdr p) none2)
+            ;; Flushing `cells` allows the vector to shrink if entries are removed
+            (set-locked-iterable-hash-cells! ht #f)
+            ;; Setting `hash-retry?` ensures that the vector is grown until it covers all entries
+            (set-locked-iterable-hash-retry?! ht #t))
+          (set-cdr! p v))]
+       [else
+        (hashtable-set! t k v)])
+     (#%void))))
 
 (define (hash-remove! ht k)
   (cond
@@ -279,31 +280,32 @@
    [else (raise-argument-error 'hash-remove! "(and/c hash? (not/c immutable?))" 0 ht k)]))
 
 (define (mutable-hash-remove! ht k)
-  (lock-acquire (mutable-hash-lock ht))
-  (let ([t (mutable-hash-ht ht)])
-    (cond
-      [(core-swisstable? t)
-       ;; No cell to clear: the snapshot readers consult the table by
-       ;; key, so a removed key disappears from iteration on its own.
-       ;; Crucially, do not set `retry?`: a swisstable snapshot is
-       ;; complete when fetched, and re-fetching would produce pairs
-       ;; with fresh identities that `cells-merge` cannot deduplicate.
-       (core-swisstable-remove! t k)]
-      [else
-       (let ([cell (and (mutable-hash-cells ht)
-                        (hashtable-ref-cell t k))])
-         (cond
-          [cell
-           (hashtable-delete! t k)
-           ;; Clear cell, because it may be in `(locked-iterable-hash-cells ht)`
-           (set-car! cell #!bwp)
-           (set-cdr! cell #!bwp)
-           ;; Setting `hash-retry?` allows an in-progress traversal to keep going,
-           ;; and it will pick up existing keys if they get reordered to earlier
-           (set-locked-iterable-hash-retry?! ht #t)]
-          [else
-           (hashtable-delete! t k)]))]))
-  (lock-release (mutable-hash-lock ht)))
+  (with-hash-lock
+   (mutable-hash-lock ht)
+   (let ([t (mutable-hash-ht ht)])
+     (cond
+       [(core-swisstable? t)
+        ;; No cell to clear: the snapshot readers consult the table by
+        ;; key, so a removed key disappears from iteration on its own.
+        ;; Crucially, do not set `retry?`: a swisstable snapshot is
+        ;; complete when fetched, and re-fetching would produce pairs
+        ;; with fresh identities that `cells-merge` cannot deduplicate.
+        (core-swisstable-remove! t k)]
+       [else
+        (let ([cell (and (mutable-hash-cells ht)
+                         (hashtable-ref-cell t k))])
+          (cond
+           [cell
+            (hashtable-delete! t k)
+            ;; Clear cell, because it may be in `(locked-iterable-hash-cells ht)`
+            (set-car! cell #!bwp)
+            (set-cdr! cell #!bwp)
+            ;; Setting `hash-retry?` allows an in-progress traversal to keep going,
+            ;; and it will pick up existing keys if they get reordered to earlier
+            (set-locked-iterable-hash-retry?! ht #t)]
+           [else
+            (hashtable-delete! t k)]))])
+     (#%void))))
 
 (define (hash-clear! ht)
   (cond
@@ -323,11 +325,13 @@
    [else (raise-argument-error 'hash-clear! "(and/c hash? (not/c immutable?))" ht)]))
 
 (define (mutable-hash-clear! ht)
-  (lock-acquire (mutable-hash-lock ht))
-  (set-locked-iterable-hash-cells! ht #f)
-  (set-locked-iterable-hash-retry?! ht #t)
-  (mh-clear! (mutable-hash-ht ht)) ; also drops any swisstable snapshot
-  (lock-release (mutable-hash-lock ht)))
+  (with-hash-lock
+   (mutable-hash-lock ht)
+   (begin
+     (set-locked-iterable-hash-cells! ht #f)
+     (set-locked-iterable-hash-retry?! ht #t)
+     (mh-clear! (mutable-hash-ht ht)) ; also drops any swisstable snapshot
+     (#%void))))
 
 (define (hash-copy ht)
   (cond
@@ -351,19 +355,19 @@
    [else (raise-argument-error 'hash-copy "hash?" ht)]))
 
 (define (mutable-hash-copy ht)
-  (lock-acquire (mutable-hash-lock ht))
-  (let* ([t (mutable-hash-ht ht)]
-         [new-t (if (core-swisstable? t)
-                    (swisstable-table-copy t)
-                    (hashtable-copy t #t))]
-         [new-ht (if (eq-mutable-hash? ht)
-                     (create-eq-mutable-hash new-t)
-                     (create-mutable-hash new-t
-                                          (cond
-                                            [(hash-eqv? ht) (make-nonscheduler-lock)]
-                                            [else (make-scheduler-lock)])))])
-    (lock-release (mutable-hash-lock ht))
-    new-ht))
+  (with-hash-lock
+   (mutable-hash-lock ht)
+   (let* ([t (mutable-hash-ht ht)]
+          [new-t (if (core-swisstable? t)
+                     (swisstable-table-copy t)
+                     (hashtable-copy t #t))]
+          [new-ht (if (eq-mutable-hash? ht)
+                      (create-eq-mutable-hash new-t)
+                      (create-mutable-hash new-t
+                                           (cond
+                                             [(hash-eqv? ht) (make-nonscheduler-lock)]
+                                             [else (make-scheduler-lock)])))])
+      new-ht)))
 
 ;; Immutable tables built in one pass from parallel key/value vectors;
 ;; the expander's deserializer uses these for a module's provides
@@ -533,10 +537,8 @@
         (lock-release/a (mutable-hash-lock ht))
         v)]
      [else
-      (lock-acquire (mutable-hash-lock ht))
-      (let ([v (mh-ref (mutable-hash-ht ht) k none)])
-        (lock-release (mutable-hash-lock ht))
-        v)])]
+      (with-hash-lock (mutable-hash-lock ht)
+                      (mh-ref (mutable-hash-ht ht) k none))])]
    [(intmap? ht)
     (intmap-ref ht k none)]
    [(and (impersonator? ht)
@@ -574,14 +576,13 @@
     (raise-argument-error 'hash-ref-key "hash?" 0 ht k)]))
 
 (define (mutable-hash-ref-key/none ht k)
-  (lock-acquire (mutable-hash-lock ht))
-  (let* ([t (mutable-hash-ht ht)]
-         [v (if (core-swisstable? t)
-                (swisstable-table-ref-key t k none)
-                (let ([pair (hashtable-ref-cell t k)])
-                  (if pair (car pair) none)))])
-    (lock-release (mutable-hash-lock ht))
-    v))
+  (with-hash-lock
+   (mutable-hash-lock ht)
+   (let ([t (mutable-hash-ht ht)])
+     (if (core-swisstable? t)
+         (swisstable-table-ref-key t k none)
+         (let ([pair (hashtable-ref-cell t k)])
+           (if pair (car pair) none))))))
 
 (define (fail-hash-ref who default)
   (if (procedure? default)
@@ -734,10 +735,8 @@
 (define (hash-count ht)
   (cond
    [(mutable-hash? ht)
-    (lock-acquire (mutable-hash-lock ht))
-    (let ([sz (mh-size (mutable-hash-ht ht))])
-      (lock-release (mutable-hash-lock ht))
-      sz)]
+    (with-hash-lock (mutable-hash-lock ht)
+                    (mh-size (mutable-hash-ht ht)))]
    [(intmap? ht) (intmap-count ht)]
    [(and (impersonator? ht)
          (authentic-hash? (impersonator-val ht)))
@@ -872,31 +871,30 @@
 ;; and then get more as needed, so that an N-step traversals
 ;; is O(N) even if the hash table has more than O(N) entries.
 (define (prepare-iterate! ht i)
-  (lock-acquire (locked-iterable-hash-lock ht))
-  (let ([vec (locked-iterable-hash-cells ht)])
-    (cond
-     [(and vec
-           (fixnum? i)
-           (let ([len (#%vector-length vec)])
-             (or (fx> len i)
-                 (and (fx= len i)
-                      (not (locked-iterable-hash-retry? ht))))))
-      (lock-release (locked-iterable-hash-lock ht))
-      vec]
-     [else
-      (let ([new-vec (get-locked-iterable-hash-cells
-                      ht
-                      (fxmax (if vec
-                                 (fx* 2 (#%vector-length vec))
-                                 0)
-                             32))])
-        (let ([len (#%vector-length new-vec)])
-          (when (fx= len (mh-size (mutable-hash-ht ht)))
-            (set-locked-iterable-hash-retry?! ht #f)))
-        (let ([vec (cells-merge vec new-vec)])
-          (set-locked-iterable-hash-cells! ht vec)
-          (lock-release (locked-iterable-hash-lock ht))
-          vec))])))
+  (with-hash-lock
+   (locked-iterable-hash-lock ht)
+   (let ([vec (locked-iterable-hash-cells ht)])
+     (cond
+      [(and vec
+            (fixnum? i)
+            (let ([len (#%vector-length vec)])
+              (or (fx> len i)
+                  (and (fx= len i)
+                       (not (locked-iterable-hash-retry? ht))))))
+       vec]
+      [else
+       (let ([new-vec (get-locked-iterable-hash-cells
+                       ht
+                       (fxmax (if vec
+                                  (fx* 2 (#%vector-length vec))
+                                  0)
+                              32))])
+         (let ([len (#%vector-length new-vec)])
+           (when (fx= len (mh-size (mutable-hash-ht ht)))
+             (set-locked-iterable-hash-retry?! ht #f)))
+         (let ([vec (cells-merge vec new-vec)])
+           (set-locked-iterable-hash-cells! ht vec)
+           vec))]))))
 
 (define (get-locked-iterable-hash-cells ht n)
   ;; v9.3 的 weak-cell 间接层,内层改用 fork 的 mh-cells (dispatch swisstable/hashtable);
