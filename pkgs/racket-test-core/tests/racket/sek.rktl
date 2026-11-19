@@ -5825,5 +5825,96 @@
                           ) ; end lambda
 ) ; end test
 
+;; Re-entering the continuation of a callback of sek-map or sek-filter,
+;; or of a for/sek body, after the result was returned is an error, as
+;; for for/pvector, and the first result stays intact (the second run
+;; used to add to the transient, giving a second result of 5 elements)
+(let (
+     ) ; end bindings
+  (define (reenter build
+          ) ; end reenter
+    (define k #f
+    ) ; end define
+    (define first-result #f
+    ) ; end define
+    (call-with-continuation-prompt
+     (lambda (
+             ) ; end formals
+       (define r (build (lambda (x
+                                ) ; end x
+                          (when (and (= x 1
+                                     ) ; end =
+                                     (not k
+                                     ) ; end not
+                                ) ; end and
+                            (call/cc (lambda (c
+                                             ) ; end c
+                                       (set! k c
+                                       ) ; end set!
+                                     ) ; end lambda
+                            ) ; end call/cc
+                          ) ; end when
+                          x
+                        ) ; end lambda
+                 ) ; end build
+       ) ; end define
+       (unless first-result
+         (set! first-result r
+         ) ; end set!
+       ) ; end unless
+     ) ; end lambda
+    ) ; end call-with-continuation-prompt
+    (with-handlers ([exn:fail:contract? (lambda (e
+                                                ) ; end e
+                                          (list 'error (sek->list first-result
+                                                       ) ; end sek->list
+                                          ) ; end list
+                                        ) ; end lambda
+                    ] ; end clause
+                   ) ; end handlers
+      (call-with-continuation-prompt (lambda (
+                                             ) ; end formals
+                                       (k #f
+                                       ) ; end k
+                                     ) ; end lambda
+      ) ; end call-with-continuation-prompt
+      (list 'no-error (sek->list first-result
+                      ) ; end sek->list
+      ) ; end list
+    ) ; end with-handlers
+  ) ; end define
+  (test '(error (0 1 2)) reenter (lambda (f
+                                         ) ; end f
+                                   (sek-map (sek 0 1 2
+                                            ) ; end sek
+                                            f
+                                   ) ; end sek-map
+                                 ) ; end lambda
+  ) ; end test
+  (test '(error (0 1 2)) reenter (lambda (f
+                                         ) ; end f
+                                   (sek-filter (sek 0 1 2
+                                               ) ; end sek
+                                               (lambda (x
+                                                       ) ; end x
+                                                 (f x
+                                                 ) ; end f
+                                                 #t
+                                               ) ; end lambda
+                                   ) ; end sek-filter
+                                 ) ; end lambda
+  ) ; end test
+  (test '(error (0 1 2)) reenter (lambda (f
+                                         ) ; end f
+                                   (for/sek ([x '(0 1 2)
+                                             ] ; end clause
+                                            ) ; end clauses
+                                     (f x
+                                     ) ; end f
+                                   ) ; end for/sek
+                                 ) ; end lambda
+  ) ; end test
+) ; end let
+
 (report-errs
 ) ; end report-errs

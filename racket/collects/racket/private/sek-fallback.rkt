@@ -1067,18 +1067,28 @@
   (define e (make-esek
             ) ; end make-esek
   ) ; end define
+  (define done? #f
+  ) ; end define
   (root-for-each (sek-root/unchecked s
                  ) ; end sek-root/unchecked
                  (lambda (x
                          ) ; end x
-                   (esek-push-back! e (proc x
-                                      ) ; end proc
+                   (define y (proc x
+                             ) ; end proc
+                   ) ; end define
+                   (check-not-done 'sek-map done?
+                   ) ; end check-not-done
+                   (esek-push-back! e y
                    ) ; end esek-push-back!
                  ) ; end lambda
   ) ; end root-for-each
-  (wrap (esek-snapshot e
-        ) ; end esek-snapshot
-  ) ; end wrap
+  (begin0
+    (wrap (esek-snapshot e
+          ) ; end esek-snapshot
+    ) ; end wrap
+    (set! done? #t
+    ) ; end set!
+  ) ; end begin0
 ) ; end define
 
 (define (sek-filter s pred
@@ -1096,20 +1106,41 @@
   (define e (make-esek
             ) ; end make-esek
   ) ; end define
+  (define done? #f
+  ) ; end define
   (root-for-each (sek-root/unchecked s
                  ) ; end sek-root/unchecked
                  (lambda (x
                          ) ; end x
-                   (when (pred x
-                         ) ; end pred
+                   (define keep? (pred x
+                                 ) ; end pred
+                   ) ; end define
+                   (check-not-done 'sek-filter done?
+                   ) ; end check-not-done
+                   (when keep?
                      (esek-push-back! e x
                      ) ; end esek-push-back!
                    ) ; end when
                  ) ; end lambda
   ) ; end root-for-each
-  (wrap (esek-snapshot e
-        ) ; end esek-snapshot
-  ) ; end wrap
+  (begin0
+    (wrap (esek-snapshot e
+          ) ; end esek-snapshot
+    ) ; end wrap
+    (set! done? #t
+    ) ; end set!
+  ) ; end begin0
+) ; end define
+
+;; Re-entering a callback's continuation after the result was returned
+;; would add to the transient that the result was taken from; an error,
+;; as for `for/pvector`
+(define (check-not-done who done?
+        ) ; end check-not-done
+  (when done?
+    (raise-arguments-error who "continuation re-entered after the result was returned"
+    ) ; end raise-arguments-error
+  ) ; end when
 ) ; end define
 
 (define (sek-reverse s

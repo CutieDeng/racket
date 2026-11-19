@@ -509,15 +509,25 @@
   (define e (make-core-mutable-sek
             ) ; end make-core-mutable-sek
   ) ; end define
+  (define done? #f
+  ) ; end define
   (core-sek-for-each s (lambda (x
                                ) ; end x
-                         (core-mutable-sek-push-back! e (proc x
-                                                        ) ; end proc
+                         (define y (proc x
+                                   ) ; end proc
+                         ) ; end define
+                         (check-not-done 'sek-map done?
+                         ) ; end check-not-done
+                         (core-mutable-sek-push-back! e y
                          ) ; end core-mutable-sek-push-back!
                        ) ; end lambda
   ) ; end core-sek-for-each
-  (core-mutable-sek-snapshot e
-  ) ; end core-mutable-sek-snapshot
+  (begin0
+    (core-mutable-sek-snapshot e
+    ) ; end core-mutable-sek-snapshot
+    (set! done? #t
+    ) ; end set!
+  ) ; end begin0
 ) ; end define/public-name
 
 (define/public-name (k-sek-filter sek-filter s pred
@@ -532,18 +542,40 @@
   (define e (make-core-mutable-sek
             ) ; end make-core-mutable-sek
   ) ; end define
+  (define done? #f
+  ) ; end define
   (core-sek-for-each s (lambda (x
                                ) ; end x
-                         (when (pred x
-                               ) ; end pred
+                         (define keep? (pred x
+                                       ) ; end pred
+                         ) ; end define
+                         (check-not-done 'sek-filter done?
+                         ) ; end check-not-done
+                         (when keep?
                            (core-mutable-sek-push-back! e x
                            ) ; end core-mutable-sek-push-back!
                          ) ; end when
                        ) ; end lambda
   ) ; end core-sek-for-each
-  (core-mutable-sek-snapshot e
-  ) ; end core-mutable-sek-snapshot
+  (begin0
+    (core-mutable-sek-snapshot e
+    ) ; end core-mutable-sek-snapshot
+    (set! done? #t
+    ) ; end set!
+  ) ; end begin0
 ) ; end define/public-name
+
+;; Re-entering a callback's continuation after the result was returned
+;; would add to the transient that the result was taken from, so the
+;; second result would hold the elements of both runs; an error, as for
+;; `for/pvector`
+(define (check-not-done who done?
+        ) ; end check-not-done
+  (when done?
+    (raise-arguments-error who "continuation re-entered after the result was returned"
+    ) ; end raise-arguments-error
+  ) ; end when
+) ; end define
 
 (define/public-name (k-sek-reverse sek-reverse s
                     ) ; end k-sek-reverse
