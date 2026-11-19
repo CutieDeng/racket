@@ -2137,11 +2137,20 @@
     ;; address space (see th-place.rkt and pvector.rktl)
     (define mutable-pv (pvector (string-copy "b")))
     (check-equal? (place-message-allowed? mutable-pv) (not (place-enabled?)))
-    ;; a chaperoned prefab struct cannot be passed directly either
+    ;; a chaperoned or mutable prefab struct cannot be passed directly
+    ;; either: the receiver would run the sender's interposition or see
+    ;; the sender's later mutations
     (let ()
       (struct pf (a) #:prefab)
-      (check-equal? (place-message-allowed? (pvector (chaperone-struct (pf 1) pf-a (lambda (s v) v))))
-                    (not (place-enabled?))))
+      (struct mpf (a) #:prefab #:mutable)
+      (define chap-pv (pvector (chaperone-struct (pf 1) pf-a (lambda (s v) v))))
+      (define mut-pv (pvector (mpf 1)))
+      (check-equal? (place-message-allowed? chap-pv) (not (place-enabled?)))
+      (check-equal? (place-message-allowed? mut-pv) (not (place-enabled?)))
+      (check-exn #rx"(cannot transmit|place-message-allowed\\?|not allowed)"
+                 (lambda () (place-channel-put in chap-pv)))
+      (check-exn #rx"(cannot transmit|place-message-allowed\\?|not allowed)"
+                 (lambda () (place-channel-put in mut-pv))))
     (check-exn #rx"(cannot transmit|place-message-allowed\\?)"
                (lambda () (place-channel-put in mutable-pv)))))
 

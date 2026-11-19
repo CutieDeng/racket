@@ -215,6 +215,14 @@
   (or (TH-place? pl)
       (TH-place-channel? pl)))
 
+;; A prefab key lists the mutable fields of each type in its chain as a
+;; vector of indices; a struct is immutable when none lists any
+(define (immutable-prefab-key? key)
+  (and key
+       (or (symbol? key)
+           (for/and ([e (in-list key)])
+             (not (and (vector? e) (positive? (vector-length e))))))))
+
 ;; A pvector travels as itself, so it is allowed only when every element
 ;; could be passed directly, that is, without being copied; this is the
 ;; same rule the CS runtime applies to pvectors in place messages
@@ -231,7 +239,11 @@
                       (for/and ([(k v) (in-hash o)]) (and (direct? k) (direct? v))))]
       [(core-pvector? o) (and (not (impersonator? o))
                               (for/and ([e (in-list (core-pvector->list o))]) (direct? e)))]
-      [(struct? o) (and (prefab-struct-key o)
+      ;; as for the CS runtime's direct messages: an immutable prefab
+      ;; struct without a chaperone, since the receiver gets the struct
+      ;; itself
+      [(struct? o) (and (immutable-prefab-key? (prefab-struct-key o))
+                        (not (impersonator? o))
                         (for/and ([e (in-list (cdr (vector->list (struct->vector o))))]) (direct? e)))]
       [else #f]))
   (direct? pv))
