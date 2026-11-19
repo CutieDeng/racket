@@ -1252,10 +1252,11 @@
       (setup-printf #f (add-time "--- building startup pack ---"))
       (with-handlers ([exn:fail? (lambda (exn)
                                    (setup-printf #f " startup pack not built: ~a" (exn-message exn)))])
-        (define-values (n skipped) (build-startup-pack pack (startup-pack-roots)))
+        (define-values (n skipped stale) (build-startup-pack pack (startup-pack-roots)))
         (clear-startup-pack-stale! pack)
-        (setup-printf #f " wrote ~a (~a modules~a)" pack n
-                      (if (null? skipped) "" (format "; roots not installed: ~a" skipped))))))
+        (setup-printf #f " wrote ~a (~a modules~a~a)" pack n
+                      (if (null? skipped) "" (format "; roots not installed: ~a" skipped))
+                      (if (null? stale) "" (format "; left out, compiled file older than source: ~a" stale))))))
 
   (define (make-info-domain-step)
     (setup-printf #f (add-time "--- updating info-domain tables ---"))

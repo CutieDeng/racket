@@ -262,20 +262,31 @@
      (values #\D (reverse entries))]
     [else (error 'build-startup-pack "unknown compiled-file tag ~s in ~a" tag zo)]))
 
-;; -> (values member-count skipped-roots)
+;; A compiled file older than its source (in seconds, the rule of
+;; `choose-file-to-load`) is not what a load picks: a member that failed
+;; to compile in this setup keeps its old compiled file
+(define (compiled-file-current? src zo)
+  (define src-seconds (file-or-directory-modify-seconds src #f (lambda () #f)))
+  (or (not src-seconds)
+      (>= (file-or-directory-modify-seconds zo) src-seconds)))
+
+;; -> (values member-count skipped-roots stale-sources)
 (define (build-startup-pack out roots)
   (define-values (order keys skipped-roots)
     (parameterize ([current-namespace (make-base-empty-namespace)])
       (compute-closure roots)))
   (define path-roots (pack-root-bytes))
-  (define members
-    (for/list ([src (in-list order)]
+  (define-values (members stale)
+    (for/fold ([members '()] [stale '()] #:result (values (reverse members) (reverse stale)))
+              ([src (in-list order)]
                #:when (file-exists? (zo-path-of src)))
       (define zo (zo-path-of src))
       (define so (path-replace-extension zo #".so"))
       (when (file-exists? so)
         (error 'build-startup-pack "native extension present: ~a" so))
-      (list src zo (reverse (hash-ref keys src null)))))
+      (if (compiled-file-current? src zo)
+          (values (cons (list src zo (reverse (hash-ref keys src null))) members) stale)
+          (values members (cons src stale)))))
   (define datas (for/list ([m members]) (call-with-input-file (cadr m) port->bytes)))
   (define absolute-count
     (for/sum ([m members]) (if (= (car (pack-encode-path path-roots (car m))) ABSOLUTE-TAG) 1 0)))
@@ -298,7 +309,22 @@
       (write-bytes (u32 (bytes-length ib)) o) (write-bytes ib o)
       (for ([d datas]) (write-bytes d o))))
   (rename-file-or-directory tmp out #t)
-  (values (length members) skipped-roots))
+  ;; The runtime takes a member only while its compiled file has the
+  ;; length read here and is no newer than the pack; a member rewritten
+  ;; since it was read would be dropped at run time anyway, but it means
+  ;; that a build ran concurrently, so report it instead of keeping a
+  ;; pack that is partly unusable
+  (define pack-ns (file-or-directory-stat-ns out))
+  (for ([m members] [d datas])
+    (define st (file-or-directory-stat (cadr m)))
+    (unless (and (= (hash-ref st 'size) (bytes-length d))
+                 (<= (hash-ref st 'modify-time-nanoseconds) pack-ns))
+      (delete-file out)
+      (error 'build-startup-pack "compiled file changed while the pack was built: ~a" (cadr m))))
+  (values (length members) skipped-roots stale))
+
+(define (file-or-directory-stat-ns p)
+  (hash-ref (file-or-directory-stat p) 'modify-time-nanoseconds))
 
 (define (read-u32 in) (integer-bytes->integer (read-bytes 4 in) #f #f))
 (define (read-u16 in) (integer-bytes->integer (read-bytes 2 in) #f #f))

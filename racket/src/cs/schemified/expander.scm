@@ -63406,6 +63406,7 @@
 (define cell.6 (unsafe-make-place-local #f))
 (define cell.7 (unsafe-make-place-local #f))
 (define cell.8 (unsafe-make-place-local #f))
+(define cell.9 (unsafe-make-place-local #f))
 (define startup-pack-place-init!
   (lambda ()
     (begin
@@ -63416,7 +63417,8 @@
       (unsafe-place-local-set! cell.5$1 #f)
       (unsafe-place-local-set! cell.6 #f)
       (unsafe-place-local-set! cell.7 #f)
-      (unsafe-place-local-set! cell.8 #f))))
+      (unsafe-place-local-set! cell.8 #f)
+      (unsafe-place-local-set! cell.9 #f))))
 (define pack-enabled?
   (lambda ()
     (if (unsafe-place-local-ref cell.1$2)
@@ -63484,6 +63486,20 @@
       (let ((e_0 (current-error-port)))
         (begin (write-string (apply format fmt_0 args_0) e_0) (newline e_0)))
       (void))))
+(define stat-prompt-tag (make-continuation-prompt-tag 'stat))
+(define stat-or-false
+  (lambda (p_0)
+    (call-with-continuation-prompt
+     (lambda ()
+       (call-with-exception-handler
+        (lambda (exn_0)
+          (abort-current-continuation
+           stat-prompt-tag
+           (if (exn:fail:filesystem? exn_0)
+             (lambda () #f)
+             (lambda () (raise exn_0)))))
+        (lambda () (file-or-directory-stat p_0))))
+     stat-prompt-tag)))
 (define startup-pack-init!
   (lambda (share-dir_0 roots_0 candidate-dirs-for_0)
     (begin
@@ -63537,265 +63553,296 @@
                       #f)
                     #f)
                 (let ((in_0 (open-input-file.1 #f 'binary pack-path_0)))
-                  (let ((magic_0
-                         (read-bytes (unsafe-bytes-length MAGIC) in_0)))
-                    (let ((header_0
-                           (if (equal? magic_0 MAGIC)
-                             (read-sexp in_0 (read-u32 in_0))
+                  (let ((st_0 (stat-or-false pack-path_0)))
+                    (let ((same-file?_0
+                           (if st_0
+                             (let ((app_0 (port-file-identity in_0)))
+                               (eqv?
+                                app_0
+                                (file-or-directory-identity pack-path_0 #f)))
                              #f)))
-                      (let ((index-port_0
-                             (if (pair? header_0)
-                               (let ((len_0 (read-u32 in_0)))
-                                 (let ((bstr_0
-                                        (if len_0 (read-bytes len_0 in_0) #f)))
-                                   (if (bytes? bstr_0)
-                                     (if (= len_0 (unsafe-bytes-length bstr_0))
-                                       (open-input-bytes bstr_0)
-                                       #f)
-                                     #f)))
+                      (let ((magic_0
+                             (if same-file?_0
+                               (read-bytes (unsafe-bytes-length MAGIC) in_0)
                                #f)))
-                        (begin
-                          (pack-debug
-                           "startup-pack: magic ~s header ~s index ~s"
-                           (equal? magic_0 MAGIC)
-                           (if (pair? header_0) #t #f)
-                           (if index-port_0 #t #f))
-                          (if (pair? header_0)
-                            (let ((app_0
-                                   (equal?
-                                    (header-ref header_0 'version)
-                                    (version))))
-                              (let ((app_1
-                                     (let ((app_1 (header-ref header_0 'vm)))
+                        (let ((header_0
+                               (if (equal? magic_0 MAGIC)
+                                 (read-sexp in_0 (read-u32 in_0))
+                                 #f)))
+                          (let ((index-port_0
+                                 (if (pair? header_0)
+                                   (let ((len_0 (read-u32 in_0)))
+                                     (let ((bstr_0
+                                            (if len_0
+                                              (read-bytes len_0 in_0)
+                                              #f)))
+                                       (if (bytes? bstr_0)
+                                         (if (=
+                                              len_0
+                                              (unsafe-bytes-length bstr_0))
+                                           (open-input-bytes bstr_0)
+                                           #f)
+                                         #f)))
+                                   #f)))
+                            (begin
+                              (pack-debug
+                               "startup-pack: same file ~s magic ~s header ~s index ~s"
+                               same-file?_0
+                               (equal? magic_0 MAGIC)
+                               (if (pair? header_0) #t #f)
+                               (if index-port_0 #t #f))
+                              (if (pair? header_0)
+                                (let ((app_0
                                        (equal?
-                                        app_1
-                                        (symbol->string 'chez-scheme)))))
-                                (let ((app_2
-                                       (let ((app_2
-                                              (header-ref
-                                               header_0
-                                               'library-subpath)))
-                                         (equal?
-                                          app_2
-                                          (path->string
-                                           (system-library-subpath #f))))))
-                                  (pack-debug
-                                   "startup-pack: version ~s vm ~s subpath ~s modes ~s"
-                                   app_0
-                                   app_1
-                                   app_2
-                                   (let ((app_3 (header-ref header_0 'modes)))
-                                     (equal? app_3 (modes-string)))))))
-                            (void))
-                          (if (if index-port_0
-                                (if (equal?
-                                     (header-ref header_0 'version)
-                                     (version))
-                                  (if (let ((app_0 (header-ref header_0 'vm)))
-                                        (equal?
-                                         app_0
-                                         (symbol->string 'chez-scheme)))
-                                    (if (let ((app_0
-                                               (header-ref
-                                                header_0
-                                                'library-subpath)))
-                                          (equal?
-                                           app_0
-                                           (path->string
-                                            (system-library-subpath #f))))
-                                      (let ((app_0
-                                             (header-ref header_0 'modes)))
-                                        (equal? app_0 (modes-string)))
+                                        (header-ref header_0 'version)
+                                        (version))))
+                                  (let ((app_1
+                                         (let ((app_1
+                                                (header-ref header_0 'vm)))
+                                           (equal?
+                                            app_1
+                                            (symbol->string 'chez-scheme)))))
+                                    (let ((app_2
+                                           (let ((app_2
+                                                  (header-ref
+                                                   header_0
+                                                   'library-subpath)))
+                                             (equal?
+                                              app_2
+                                              (path->string
+                                               (system-library-subpath #f))))))
+                                      (pack-debug
+                                       "startup-pack: version ~s vm ~s subpath ~s modes ~s"
+                                       app_0
+                                       app_1
+                                       app_2
+                                       (let ((app_3
+                                              (header-ref header_0 'modes)))
+                                         (equal? app_3 (modes-string)))))))
+                                (void))
+                              (if (if index-port_0
+                                    (if (equal?
+                                         (header-ref header_0 'version)
+                                         (version))
+                                      (if (let ((app_0
+                                                 (header-ref header_0 'vm)))
+                                            (equal?
+                                             app_0
+                                             (symbol->string 'chez-scheme)))
+                                        (if (let ((app_0
+                                                   (header-ref
+                                                    header_0
+                                                    'library-subpath)))
+                                              (equal?
+                                               app_0
+                                               (path->string
+                                                (system-library-subpath #f))))
+                                          (let ((app_0
+                                                 (header-ref header_0 'modes)))
+                                            (equal? app_0 (modes-string)))
+                                          #f)
+                                        #f)
                                       #f)
                                     #f)
-                                  #f)
-                                #f)
-                            (let ((by-key_0 (make-hash)))
-                              (let ((by-src_0 (make-hash)))
-                                (let ((by-zo_0 (make-hash)))
-                                  (let ((n_0 (read-u32 index-port_0)))
-                                    (let ((root-bytes_0
-                                           (let ((v_0
-                                                  (make-vector
-                                                   (vector-length roots_0)
-                                                   #f)))
-                                             (begin
-                                               (letrec*
-                                                ((rloop_0
-                                                  (|#%name|
-                                                   rloop
-                                                   (lambda (j_0)
-                                                     (if (<
-                                                          j_0
-                                                          (vector-length
-                                                           roots_0))
-                                                       (begin
-                                                         (let ((r_0
-                                                                (vector-ref
-                                                                 roots_0
-                                                                 j_0)))
-                                                           (if (if (path? r_0)
-                                                                 (complete-path?
-                                                                  r_0)
-                                                                 #f)
-                                                             (vector-set!
-                                                              v_0
+                                (let ((by-key_0 (make-hash)))
+                                  (let ((by-src_0 (make-hash)))
+                                    (let ((by-zo_0 (make-hash)))
+                                      (let ((n_0 (read-u32 index-port_0)))
+                                        (let ((root-bytes_0
+                                               (let ((v_0
+                                                      (make-vector
+                                                       (vector-length roots_0)
+                                                       #f)))
+                                                 (begin
+                                                   (letrec*
+                                                    ((rloop_0
+                                                      (|#%name|
+                                                       rloop
+                                                       (lambda (j_0)
+                                                         (if (<
                                                               j_0
-                                                              (path->bytes
-                                                               (path->directory-path
-                                                                (simplify-path
-                                                                 r_0
-                                                                 #f))))
-                                                             (void)))
-                                                         (rloop_0 (add1 j_0)))
-                                                       (void))))))
-                                                (rloop_0 0))
-                                               v_0))))
-                                      (let ((n_1 n_0)
-                                            (by-zo_1 by-zo_0)
-                                            (by-src_1 by-src_0)
-                                            (by-key_1 by-key_0))
-                                        (begin
-                                          (letrec*
-                                           ((loop_0
-                                             (|#%name|
-                                              loop
-                                              (lambda (i_0)
-                                                (if (< i_0 n_1)
-                                                  (begin
-                                                    (let ((tag_0
-                                                           (read-byte
-                                                            index-port_0)))
-                                                      (let ((root_0
-                                                             (if (= tag_0 255)
-                                                               #vu8()
-                                                               (if (<
-                                                                    tag_0
-                                                                    (vector-length
-                                                                     root-bytes_0))
-                                                                 (vector-ref
-                                                                  root-bytes_0
-                                                                  tag_0)
-                                                                 #f))))
-                                                        (let ((src_0
-                                                               (let ((b_0
-                                                                      (read-bytes
-                                                                       (read-u16
-                                                                        index-port_0)
-                                                                       index-port_0)))
-                                                                 (if root_0
-                                                                   (bytes-append
-                                                                    root_0
-                                                                    b_0)
-                                                                   #f))))
-                                                          (let ((zo_0
-                                                                 (let ((b_0
-                                                                        (read-bytes
-                                                                         (read-u16
-                                                                          index-port_0)
-                                                                         index-port_0)))
-                                                                   (if root_0
-                                                                     (bytes-append
-                                                                      root_0
-                                                                      b_0)
+                                                              (vector-length
+                                                               roots_0))
+                                                           (begin
+                                                             (let ((r_0
+                                                                    (vector-ref
+                                                                     roots_0
+                                                                     j_0)))
+                                                               (if (if (path?
+                                                                        r_0)
+                                                                     (complete-path?
+                                                                      r_0)
+                                                                     #f)
+                                                                 (vector-set!
+                                                                  v_0
+                                                                  j_0
+                                                                  (path->bytes
+                                                                   (path->directory-path
+                                                                    (simplify-path
+                                                                     r_0
                                                                      #f))))
-                                                            (let ((k_0
-                                                                   (read-byte
-                                                                    index-port_0)))
-                                                              (begin
-                                                                (letrec*
-                                                                 ((kloop_0
-                                                                   (|#%name|
-                                                                    kloop
-                                                                    (lambda (j_0)
-                                                                      (if (<
-                                                                           j_0
-                                                                           k_0)
-                                                                        (begin
-                                                                          (let ((kb_0
-                                                                                 (read-bytes
-                                                                                  (read-u16
-                                                                                   index-port_0)
-                                                                                  index-port_0)))
-                                                                            (if src_0
-                                                                              (hash-set!
-                                                                               by-key_1
-                                                                               kb_0
-                                                                               (mcons
-                                                                                src_0
-                                                                                #f))
-                                                                              (void)))
-                                                                          (kloop_0
-                                                                           (add1
-                                                                            j_0)))
-                                                                        (void))))))
-                                                                 (kloop_0 0))
-                                                                (let ((off_0
-                                                                       (read-u32
+                                                                 (void)))
+                                                             (rloop_0
+                                                              (add1 j_0)))
+                                                           (void))))))
+                                                    (rloop_0 0))
+                                                   v_0))))
+                                          (let ((n_1 n_0)
+                                                (by-zo_1 by-zo_0)
+                                                (by-src_1 by-src_0)
+                                                (by-key_1 by-key_0))
+                                            (begin
+                                              (letrec*
+                                               ((loop_0
+                                                 (|#%name|
+                                                  loop
+                                                  (lambda (i_0)
+                                                    (if (< i_0 n_1)
+                                                      (begin
+                                                        (let ((tag_0
+                                                               (read-byte
+                                                                index-port_0)))
+                                                          (let ((root_0
+                                                                 (if (=
+                                                                      tag_0
+                                                                      255)
+                                                                   #vu8()
+                                                                   (if (<
+                                                                        tag_0
+                                                                        (vector-length
+                                                                         root-bytes_0))
+                                                                     (vector-ref
+                                                                      root-bytes_0
+                                                                      tag_0)
+                                                                     #f))))
+                                                            (let ((src_0
+                                                                   (let ((b_0
+                                                                          (read-bytes
+                                                                           (read-u16
+                                                                            index-port_0)
+                                                                           index-port_0)))
+                                                                     (if root_0
+                                                                       (bytes-append
+                                                                        root_0
+                                                                        b_0)
+                                                                       #f))))
+                                                              (let ((zo_0
+                                                                     (let ((b_0
+                                                                            (read-bytes
+                                                                             (read-u16
+                                                                              index-port_0)
+                                                                             index-port_0)))
+                                                                       (if root_0
+                                                                         (bytes-append
+                                                                          root_0
+                                                                          b_0)
+                                                                         #f))))
+                                                                (let ((k_0
+                                                                       (read-byte
                                                                         index-port_0)))
-                                                                  (let ((len_0
-                                                                         (read-u32
-                                                                          index-port_0)))
-                                                                    (begin
-                                                                      (read-bytes
-                                                                       20
-                                                                       index-port_0)
-                                                                      (let ((kind_0
-                                                                             (read-byte
-                                                                              index-port_0)))
-                                                                        (let ((tbytes_0
-                                                                               (read-bytes
-                                                                                (read-u16
-                                                                                 index-port_0)
-                                                                                index-port_0)))
-                                                                          (if src_0
+                                                                  (begin
+                                                                    (letrec*
+                                                                     ((kloop_0
+                                                                       (|#%name|
+                                                                        kloop
+                                                                        (lambda (j_0)
+                                                                          (if (<
+                                                                               j_0
+                                                                               k_0)
                                                                             (begin
-                                                                              (hash-set!
-                                                                               by-src_1
-                                                                               src_0
-                                                                               zo_0)
-                                                                              (hash-set!
-                                                                               by-zo_1
-                                                                               zo_0
-                                                                               (vector
-                                                                                off_0
-                                                                                len_0
-                                                                                kind_0
-                                                                                tbytes_0
-                                                                                #f)))
-                                                                            (void)))))))))))))
-                                                    (loop_0 (add1 i_0)))
-                                                  (void))))))
-                                           (loop_0 0))
-                                          (unsafe-place-local-set!
-                                           cell.5$1
-                                           by-key_1)
-                                          (unsafe-place-local-set!
-                                           cell.6
-                                           by-src_1)
-                                          (unsafe-place-local-set!
-                                           cell.7
-                                           by-zo_1)
-                                          (unsafe-place-local-set!
-                                           cell.8
-                                           (cons
-                                            candidate-dirs-for_0
-                                            (make-hash)))
-                                          (unsafe-place-local-set!
-                                           cell.2$2
-                                           in_0)
-                                          (unsafe-place-local-set!
-                                           cell.3$1
-                                           (make-semaphore 1))
-                                          (unsafe-place-local-set!
-                                           cell.4$1
-                                           (current-security-guard))
-                                          (unsafe-place-local-set! cell.1$2 #t)
-                                          (pack-debug
-                                           "startup-pack: enabled, ~a members, ~a keys"
-                                           n_1
-                                           (hash-count by-key_1)))))))))
-                            (close-input-port in_0)))))))
+                                                                              (let ((kb_0
+                                                                                     (read-bytes
+                                                                                      (read-u16
+                                                                                       index-port_0)
+                                                                                      index-port_0)))
+                                                                                (if src_0
+                                                                                  (hash-set!
+                                                                                   by-key_1
+                                                                                   kb_0
+                                                                                   (mcons
+                                                                                    src_0
+                                                                                    #f))
+                                                                                  (void)))
+                                                                              (kloop_0
+                                                                               (add1
+                                                                                j_0)))
+                                                                            (void))))))
+                                                                     (kloop_0
+                                                                      0))
+                                                                    (let ((off_0
+                                                                           (read-u32
+                                                                            index-port_0)))
+                                                                      (let ((len_0
+                                                                             (read-u32
+                                                                              index-port_0)))
+                                                                        (begin
+                                                                          (read-bytes
+                                                                           20
+                                                                           index-port_0)
+                                                                          (let ((kind_0
+                                                                                 (read-byte
+                                                                                  index-port_0)))
+                                                                            (let ((tbytes_0
+                                                                                   (read-bytes
+                                                                                    (read-u16
+                                                                                     index-port_0)
+                                                                                    index-port_0)))
+                                                                              (if src_0
+                                                                                (begin
+                                                                                  (hash-set!
+                                                                                   by-src_1
+                                                                                   src_0
+                                                                                   zo_0)
+                                                                                  (hash-set!
+                                                                                   by-zo_1
+                                                                                   zo_0
+                                                                                   (vector
+                                                                                    off_0
+                                                                                    len_0
+                                                                                    kind_0
+                                                                                    tbytes_0
+                                                                                    #f
+                                                                                    src_0)))
+                                                                                (void)))))))))))))
+                                                        (loop_0 (add1 i_0)))
+                                                      (void))))))
+                                               (loop_0 0))
+                                              (unsafe-place-local-set!
+                                               cell.5$1
+                                               by-key_1)
+                                              (unsafe-place-local-set!
+                                               cell.6
+                                               by-src_1)
+                                              (unsafe-place-local-set!
+                                               cell.7
+                                               by-zo_1)
+                                              (unsafe-place-local-set!
+                                               cell.9
+                                               (cons
+                                                candidate-dirs-for_0
+                                                (make-hash)))
+                                              (unsafe-place-local-set!
+                                               cell.2$2
+                                               in_0)
+                                              (unsafe-place-local-set!
+                                               cell.3$1
+                                               (make-semaphore 1))
+                                              (unsafe-place-local-set!
+                                               cell.4$1
+                                               (current-security-guard))
+                                              (unsafe-place-local-set!
+                                               cell.8
+                                               (hash-ref
+                                                st_0
+                                                'modify-time-nanoseconds))
+                                              (unsafe-place-local-set!
+                                               cell.1$2
+                                               #t)
+                                              (pack-debug
+                                               "startup-pack: enabled, ~a members, ~a keys"
+                                               n_1
+                                               (hash-count by-key_1)))))))))
+                                (close-input-port in_0)))))))))
                 (void)))))))))
 (define ->string
   (lambda (p_0) (if (path? p_0) (path->string p_0) (if (string? p_0) p_0 #f))))
@@ -63822,8 +63869,8 @@
     (let ((parts_0 (split-key k_0)))
       (let ((col_0 (car parts_0)))
         (let ((rest_0 (cdr parts_0)))
-          (let ((candidate-dirs-for_0 (car (unsafe-place-local-ref cell.8))))
-            (let ((dir-cache_0 (cdr (unsafe-place-local-ref cell.8))))
+          (let ((candidate-dirs-for_0 (car (unsafe-place-local-ref cell.9))))
+            (let ((dir-cache_0 (cdr (unsafe-place-local-ref cell.9))))
               (let ((col-dir_0
                      (|#%name|
                       col-dir
@@ -63917,12 +63964,66 @@
     (if (path? p_0)
       (path->bytes p_0)
       (if (string? p_0) (path->bytes (string->path p_0)) #f))))
+(define member-usable?
+  (lambda (zo_0 e_0 check-source?_0)
+    (let ((st_0 (stat-or-false (bytes->path zo_0))))
+      (if (if st_0
+            (if (let ((app_0 (hash-ref st_0 'size #f)))
+                  (eqv? app_0 (vector-ref e_0 1)))
+              (if (let ((app_0 (hash-ref st_0 'modify-time-nanoseconds)))
+                    (<= app_0 (unsafe-place-local-ref cell.8)))
+                (let ((or-part_0 (not check-source?_0)))
+                  (if or-part_0
+                    or-part_0
+                    (let ((app_0 (vector-ref e_0 5)))
+                      (source-not-newer?
+                       app_0
+                       (hash-ref st_0 'modify-time-seconds)))))
+                #f)
+              #f)
+            #f)
+        #t
+        (begin
+          (pack-debug "startup-pack: ~a does not match the pack; dropped" zo_0)
+          (hash-remove! (unsafe-place-local-ref cell.7) zo_0)
+          (let ((app_0 (unsafe-place-local-ref cell.6)))
+            (hash-remove! app_0 (vector-ref e_0 5)))
+          #f)))))
+(define source-not-newer?
+  (lambda (src_0 zo-seconds_0)
+    (let ((src-seconds_0
+           (file-or-directory-modify-seconds
+            (bytes->path src_0)
+            #f
+            (lambda () #f))))
+      (if src-seconds_0
+        (>= zo-seconds_0 src-seconds_0)
+        (let ((len_0 (unsafe-bytes-length src_0)))
+          (not
+           (if (>= len_0 4)
+             (if (bytes=? #vu8(46 114 107 116) (subbytes src_0 (- len_0 4)))
+               (file-exists?
+                (bytes->path
+                 (bytes-append (subbytes src_0 0 (- len_0 4)) #vu8(46 115 115))))
+               #f)
+             #f)))))))
 (define pack-zo-for-source
   (lambda (path_0)
     (let ((b_0 (->bytes path_0)))
       (let ((zo_0
              (if b_0 (hash-ref (unsafe-place-local-ref cell.6) b_0 #f) #f)))
-        (if zo_0 (bytes->path zo_0) #f)))))
+        (let ((e_0
+               (if zo_0
+                 (hash-ref (unsafe-place-local-ref cell.7) zo_0 #f)
+                 #f)))
+          (if e_0
+            (if (member-usable?
+                 zo_0
+                 e_0
+                 (eq? (1/use-compiled-file-check) 'modify-seconds))
+              (bytes->path zo_0)
+              #f)
+            #f))))))
 (define member-table
   (lambda (e_0)
     (let ((or-part_0 (vector-ref e_0 4)))
@@ -63972,27 +64073,31 @@
       (let ((e_0
              (if b_0 (hash-ref (unsafe-place-local-ref cell.7) b_0 #f) #f)))
         (if e_0
-          (begin
-            (if log-performance? (start-performance-region 'eval 'pack) (void))
-            (begin0
-              (begin
-                (semaphore-wait (unsafe-place-local-ref cell.3$1))
-                (dynamic-wind
-                 void
-                 (lambda ()
-                   (box
-                    (let ((app_0 (unsafe-place-local-ref cell.2$2)))
-                      (let ((app_1 (vector-ref e_0 0)))
-                        (let ((app_2 (eqv? (vector-ref e_0 2) 68)))
-                          (|#%app|
-                           proc_0
-                           app_0
-                           app_1
-                           app_2
-                           (member-table e_0)))))))
-                 (lambda ()
-                   (semaphore-post (unsafe-place-local-ref cell.3$1)))))
-              (if log-performance? (end-performance-region) (void))))
+          (if (member-usable? b_0 e_0 #f)
+            (begin
+              (if log-performance?
+                (start-performance-region 'eval 'pack)
+                (void))
+              (begin0
+                (begin
+                  (semaphore-wait (unsafe-place-local-ref cell.3$1))
+                  (dynamic-wind
+                   void
+                   (lambda ()
+                     (box
+                      (let ((app_0 (unsafe-place-local-ref cell.2$2)))
+                        (let ((app_1 (vector-ref e_0 0)))
+                          (let ((app_2 (eqv? (vector-ref e_0 2) 68)))
+                            (|#%app|
+                             proc_0
+                             app_0
+                             app_1
+                             app_2
+                             (member-table e_0)))))))
+                   (lambda ()
+                     (semaphore-post (unsafe-place-local-ref cell.3$1)))))
+                (if log-performance? (end-performance-region) (void))))
+            #f)
           #f)))))
 (define relative-path-string?
   (lambda (s_0) (if (path-string? s_0) (relative-path? s_0) #f)))

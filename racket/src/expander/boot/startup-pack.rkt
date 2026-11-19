@@ -18,6 +18,20 @@
 ;; current at startup, and no "<pack>.stale" sentinel (written by the
 ;; compilation manager when it rewrites a member). Otherwise every
 ;; lookup says "not here" and the original paths run.
+;;
+;; A member stands for what `choose-file-to-load` picks plus the bytes
+;; of that compiled file, so every use of a member is checked against
+;; its files:
+;;  - the member's compiled file has the length recorded in the index
+;;    and is no newer than the pack, so it was not rewritten after the
+;;    pack was built (a packager that copies files with their times in
+;;    seconds, or clamps all times to one value, keeps that order);
+;;  - under `modify-seconds`, the compiled file is at least as new as
+;;    its source in seconds, as `choose-file-to-load` requires.
+;; A member that fails a check is dropped from the index for the rest of
+;; the process, and its loads take the original path. A rewrite that
+;; keeps the length and lands within the pack's time-stamp resolution
+;; is not detected.
 
 (provide startup-pack-init!
          startup-pack-place-init!
@@ -34,7 +48,8 @@
 (define-place-local pack-guard #f)
 (define-place-local pack-by-key #f)  ; key bytes "col/sub/file" -> (mcons source-path-bytes checked?)
 (define-place-local pack-by-src #f)  ; source path bytes -> compiled path bytes
-(define-place-local pack-by-zo #f)   ; compiled path bytes -> (vector offset length table-bytes parsed-table)
+(define-place-local pack-by-zo #f)   ; compiled path bytes -> (vector offset length kind table-bytes parsed-table source-path-bytes)
+(define-place-local pack-mtime-ns #f) ; the pack file's modification time
 (define-place-local pack-candidates #f) ; collection -> candidate directories, for key checks
 
 (define (startup-pack-place-init!)
@@ -45,6 +60,7 @@
   (set! pack-by-key #f)
   (set! pack-by-src #f)
   (set! pack-by-zo #f)
+  (set! pack-mtime-ns #f)
   (set! pack-candidates #f))
 
 (define (pack-enabled?)
@@ -98,6 +114,24 @@
       (write-string (apply format fmt args) e)
       (newline e))))
 
+(define stat-prompt-tag (make-continuation-prompt-tag 'stat))
+
+;; -> hash from `file-or-directory-stat`, or #f if the file is gone or
+;; cannot be inspected
+(define (stat-or-false p)
+  (call-with-continuation-prompt
+   (lambda ()
+     (call-with-exception-handler
+      (lambda (exn)
+        (abort-current-continuation
+         stat-prompt-tag
+         (if (exn:fail:filesystem? exn)
+             (lambda () #f)
+             (lambda () (raise exn)))))
+      (lambda ()
+        (file-or-directory-stat p))))
+   stat-prompt-tag))
+
 ;; `roots` is a vector of the installation directories that member
 ;; paths are stored relative to (format v5): index 0 the main collection
 ;; directory, index 1 the installation's package directory, each as the
@@ -125,15 +159,22 @@
                (memq (use-compiled-file-check) '(modify-seconds exists))
                (file-exists? pack-path)
                (not (file-exists? (path-add-extension pack-path #".stale"))))
-      (let ([in (open-input-file pack-path)])
-        (let* ([magic (read-bytes (bytes-length MAGIC) in)]
+      (let* ([in (open-input-file pack-path)]
+             ;; the time of the file that `in` reads: stat by path, then
+             ;; make sure that the path still names that file
+             [st (stat-or-false pack-path)]
+             [same-file? (and st
+                              (eqv? (port-file-identity in)
+                                    (file-or-directory-identity pack-path #f)))])
+        (let* ([magic (and same-file? (read-bytes (bytes-length MAGIC) in))]
                [header (and (equal? magic MAGIC) (read-sexp in (read-u32 in)))]
                [index-port (and (pair? header)
                                 (let* ([len (read-u32 in)]
                                        [bstr (and len (read-bytes len in))])
                                   (and (bytes? bstr) (= len (bytes-length bstr))
                                        (open-input-bytes bstr))))])
-          (pack-debug "startup-pack: magic ~s header ~s index ~s" (equal? magic MAGIC) (and (pair? header) #t) (and index-port #t))
+          (pack-debug "startup-pack: same file ~s magic ~s header ~s index ~s"
+                      same-file? (equal? magic MAGIC) (and (pair? header) #t) (and index-port #t))
           (when (pair? header)
             (pack-debug "startup-pack: version ~s vm ~s subpath ~s modes ~s"
                    (equal? (header-ref header 'version) (version))
@@ -185,7 +226,7 @@
                          ;; a member under an unknown root is skipped
                          (when src
                            (hash-set! by-src src zo)
-                           (hash-set! by-zo zo (vector off len kind tbytes #f))))))
+                           (hash-set! by-zo zo (vector off len kind tbytes #f src))))))
                    (loop (add1 i))))
                (set! pack-by-key by-key)
                (set! pack-by-src by-src)
@@ -194,6 +235,7 @@
                (set! pack-port in)
                (set! pack-sema (make-semaphore 1))
                (set! pack-guard (current-security-guard))
+               (set! pack-mtime-ns (hash-ref st 'modify-time-nanoseconds))
                (set! pack-on? #t)
                (pack-debug "startup-pack: enabled, ~a members, ~a keys" n (hash-count by-key)))]
             [else
@@ -276,11 +318,47 @@
     [(string? p) (path->bytes (string->path p))]
     [else #f]))
 
-;; source path -> compiled path, when the pack carries it
+;; Whether the member `e` (compiled path bytes `zo`) still stands for
+;; its files; drops it from the index otherwise. `check-source?` adds
+;; the source-time rule of `choose-file-to-load` under `modify-seconds`.
+(define (member-usable? zo e check-source?)
+  (let ([st (stat-or-false (bytes->path zo))])
+    (cond
+      [(and st
+            (eqv? (hash-ref st 'size #f) (vector-ref e 1))
+            (<= (hash-ref st 'modify-time-nanoseconds) pack-mtime-ns)
+            (or (not check-source?)
+                (source-not-newer? (vector-ref e 5) (hash-ref st 'modify-time-seconds))))
+       #t]
+      [else
+       (pack-debug "startup-pack: ~a does not match the pack; dropped" zo)
+       (hash-remove! pack-by-zo zo)
+       (hash-remove! pack-by-src (vector-ref e 5))
+       #f])))
+
+;; As `choose-file-to-load` decides under `modify-seconds`: the compiled
+;; file is taken when it is at least as new as the source in seconds, or
+;; when there is no source -- unless a ".ss" file stands in for a
+;; missing ".rkt" source, in which case that file's compiled form wins
+(define (source-not-newer? src zo-seconds)
+  (let ([src-seconds (file-or-directory-modify-seconds (bytes->path src) #f (lambda () #f))])
+    (cond
+      [src-seconds (>= zo-seconds src-seconds)]
+      [else
+       (let ([len (bytes-length src)])
+         (not (and (>= len 4)
+                   (bytes=? #".rkt" (subbytes src (- len 4)))
+                   (file-exists? (bytes->path (bytes-append (subbytes src 0 (- len 4)) #".ss"))))))])))
+
+;; source path -> compiled path, when the pack carries it and the member
+;; still stands for its files
 (define (pack-zo-for-source path)
   (let* ([b (->bytes path)]
-         [zo (and b (hash-ref pack-by-src b #f))])
-    (and zo (bytes->path zo))))
+         [zo (and b (hash-ref pack-by-src b #f))]
+         [e (and zo (hash-ref pack-by-zo zo #f))])
+    (and e
+         (member-usable? zo e (eq? (use-compiled-file-check) 'modify-seconds))
+         (bytes->path zo))))
 
 ;; A member's bundle table: list of (vector name-bytes offset length hash-code),
 ;; `offset` relative to the member, `hash-code` 20 bytes or #f. Parsed
@@ -314,11 +392,14 @@
 ;; code straight from the file (one copy, into the bundle's byte string,
 ;; exactly as from a .zo file). The port is shared by the place, so the
 ;; semaphore is held for the whole span; the span is reading only, the
-;; module's evaluation happens after it returns. -> (box result) or #f
+;; module's evaluation happens after it returns. The caller chose `path`
+;; (by `choose-file-to-load` or `pack-zo-for-source`), so only the
+;; compiled file itself is checked here. -> (box result) or #f
 (define (call-with-pack-member path proc)
   (let* ([b (->bytes path)]
          [e (and b (hash-ref pack-by-zo b #f))])
     (and e
+         (member-usable? b e #f)
          (performance-region
           ['eval 'pack]
           (semaphore-wait pack-sema)
