@@ -119,8 +119,14 @@
           ;; live-cell-accurate without rehashing any key
           (mutable snapshot swisstable-snapshot swisstable-snapshot-set!
           ) ; end mutable
+          ;; counts changes of the slot layout (an insert, a cleared
+          ;; slot, a rehash, a sweep, `clear!`); a lookup whose key
+          ;; comparisons ran user code checks it to know whether the
+          ;; slot index it found still belongs to the current layout
+          (mutable stamp swisstable-stamp swisstable-stamp-set!
+          ) ; end mutable
   ] ; end fields
-  [nongenerative #{core-swisstable cutie-swisstable-runtime-1}
+  [nongenerative #{core-swisstable cutie-swisstable-runtime-2}
   ] ; end nongenerative
   [sealed #t
   ] ; end sealed
@@ -586,6 +592,7 @@
                             weakness-code
                             swisstable-gc-epoch
                             #f
+                            0
       ) ; end make-core-swisstable
     ) ; end let
   ) ; end let
@@ -783,6 +790,52 @@
 (swisstable-define-bytewise-locate swisstable-bytewise-locate-keyalw/cell swisstable-keyalw-cell-same?
 ) ; end swisstable-define-bytewise-locate
 
+;; A change of the slot layout; see the `stamp` field
+(define-syntax swisstable-bump!
+  (syntax-rules (
+                ) ; end literals
+    [(_ st
+     ) ; end pattern
+     (swisstable-stamp-set! st (fx+/wraparound (swisstable-stamp st
+                                               ) ; end swisstable-stamp
+                                               1
+                               ) ; end fx+/wraparound
+     ) ; end swisstable-stamp-set!
+    ] ; end clause
+  ) ; end syntax-rules
+) ; end define-syntax
+
+;; A locate that calls user comparisons: a comparison can change this
+;; table (insert, remove, clear), and then the index found belongs to
+;; the old layout, so the locate runs again until no comparison changed
+;; the layout. A comparison that changes the table every time loops,
+;; as a callback that keeps updating a table loops elsewhere.
+(define-syntax swisstable-stable-locate
+  (syntax-rules (
+                ) ; end literals
+    [(_ st locate-expr
+     ) ; end pattern
+     (let retry (
+                ) ; end retry args
+       (let* ([s0 (swisstable-stamp st
+                  ) ; end swisstable-stamp
+              ] ; end s0
+              [i locate-expr
+              ] ; end i
+             ) ; end let* args
+         (if (fx= s0 (swisstable-stamp st
+                     ) ; end swisstable-stamp
+             ) ; end fx=
+             i
+             (retry
+             ) ; end retry
+         ) ; end if
+       ) ; end let*
+     ) ; end let
+    ] ; end clause
+  ) ; end syntax-rules
+) ; end define-syntax
+
 ;; For eq keys (and eqv immediates) the pointer comparison happens
 ;; entirely in C: direct slots for strong tables, cell dereference
 ;; for weak/ephemeron tables.
@@ -815,6 +868,13 @@
 
 (define (swisstable-locate-eqv-slow st key h
         ) ; end swisstable-locate-eqv-slow
+  (swisstable-stable-locate st (swisstable-locate-eqv-slow/unstable st key h
+                               ) ; end swisstable-locate-eqv-slow/unstable
+  ) ; end swisstable-stable-locate
+) ; end define
+
+(define (swisstable-locate-eqv-slow/unstable st key h
+        ) ; end swisstable-locate-eqv-slow/unstable
   (if (fx= (swisstable-weakness-code st
            ) ; end swisstable-weakness-code
            0
@@ -836,6 +896,13 @@
 
 (define (swisstable-locate-equal-slow st key h
         ) ; end swisstable-locate-equal-slow
+  (swisstable-stable-locate st (swisstable-locate-equal-slow/unstable st key h
+                               ) ; end swisstable-locate-equal-slow/unstable
+  ) ; end swisstable-stable-locate
+) ; end define
+
+(define (swisstable-locate-equal-slow/unstable st key h
+        ) ; end swisstable-locate-equal-slow/unstable
   (if (fx= (swisstable-weakness-code st
            ) ; end swisstable-weakness-code
            0
@@ -857,6 +924,13 @@
 
 (define (swisstable-locate-keyequal-slow st key h
         ) ; end swisstable-locate-keyequal-slow
+  (swisstable-stable-locate st (swisstable-locate-keyequal-slow/unstable st key h
+                               ) ; end swisstable-locate-keyequal-slow/unstable
+  ) ; end swisstable-stable-locate
+) ; end define
+
+(define (swisstable-locate-keyequal-slow/unstable st key h
+        ) ; end swisstable-locate-keyequal-slow/unstable
   (if (fx= (swisstable-weakness-code st
            ) ; end swisstable-weakness-code
            0
@@ -878,6 +952,13 @@
 
 (define (swisstable-locate-keyalw-slow st key h
         ) ; end swisstable-locate-keyalw-slow
+  (swisstable-stable-locate st (swisstable-locate-keyalw-slow/unstable st key h
+                               ) ; end swisstable-locate-keyalw-slow/unstable
+  ) ; end swisstable-stable-locate
+) ; end define
+
+(define (swisstable-locate-keyalw-slow/unstable st key h
+        ) ; end swisstable-locate-keyalw-slow/unstable
   (if (fx= (swisstable-weakness-code st
            ) ; end swisstable-weakness-code
            0
@@ -1080,6 +1161,8 @@
 ;; hash procedure cannot corrupt the table.
 (define (swisstable-rehash! st
         ) ; end swisstable-rehash!
+  (swisstable-bump! st
+  ) ; end swisstable-bump!
   (let* ([old-ctrl (swisstable-ctrl st
                    ) ; end swisstable-ctrl
          ] ; end old-ctrl
@@ -1216,6 +1299,8 @@
 ;; tombstone.  Updates `deleted` but not `count`.
 (define (swisstable-clear-slot! st ctrl slots i
         ) ; end swisstable-clear-slot!
+  (swisstable-bump! st
+  ) ; end swisstable-bump!
   (let ([base (fxand i (fxnot 15
                        ) ; end fxnot
               ) ; end fxand
@@ -1266,6 +1351,8 @@
 ;; GC has cleared, and recompute `count`.
 (define (swisstable-sweep! st
         ) ; end swisstable-sweep!
+  (swisstable-bump! st
+  ) ; end swisstable-bump!
   (let ([ctrl (swisstable-ctrl st
               ) ; end swisstable-ctrl
         ] ; end ctrl
@@ -1374,6 +1461,8 @@
                         ) ; end swisstable-weakness-code
               ] ; end weakness
              ) ; end let args
+          (swisstable-bump! st
+          ) ; end swisstable-bump!
           (#3%bytevector-u8-set! ctrl i (fxand h #x7F
                                         ) ; end fxand
           ) ; end bytevector-u8-set!
@@ -1571,13 +1660,24 @@
                       ) ; end fx+
                       val
       ) ; end vector-set!
-      (set-cdr! (#3%vector-ref (swisstable-slots st
-                               ) ; end swisstable-slots
-                               (fxsll i 1
-                               ) ; end fxsll
-                ) ; end vector-ref
-                val
-      ) ; end set-cdr!
+      (let ([cell (#3%vector-ref (swisstable-slots st
+                                 ) ; end swisstable-slots
+                                 (fxsll i 1
+                                 ) ; end fxsll
+                  ) ; end vector-ref
+            ] ; end cell
+           ) ; end let args
+        ;; `i` comes from a locate whose layout was checked; a slot
+        ;; that is not an entry would mean a stale index, and the
+        ;; unchecked `set-cdr!` would write into another object
+        (unless (pair? cell
+                ) ; end pair?
+          (internal-error 'swisstable-overwrite! "slot is not an entry"
+          ) ; end internal-error
+        ) ; end unless
+        (set-cdr! cell val
+        ) ; end set-cdr!
+      ) ; end let
   ) ; end if
 ) ; end define
 
@@ -1610,6 +1710,8 @@
           ) ; end let* args
       (define (place! i reuse-tomb?
               ) ; end place!
+        (swisstable-bump! st
+        ) ; end swisstable-bump!
         (#3%bytevector-u8-set! ctrl i (fxand h #x7F
                                       ) ; end fxand
         ) ; end bytevector-u8-set!
@@ -2011,6 +2113,8 @@
         ) ; end core-swisstable-clear!
   (core-check-swisstable 'swisstable-clear! st
   ) ; end core-check-swisstable
+  (swisstable-bump! st
+  ) ; end swisstable-bump!
   (bytevector-fill! (swisstable-ctrl st
                     ) ; end swisstable-ctrl
                     swisstable-ctrl-empty
@@ -2282,6 +2386,7 @@
                         weakness-code
                         swisstable-gc-epoch
                         #f
+                        0
   ) ; end make-core-swisstable
 ) ; end define
 

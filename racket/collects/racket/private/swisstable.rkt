@@ -72,6 +72,9 @@
                     ] ; end capacity
                     kind
                     weakness
+                    ;; counts changes of the slot layout; see `locate`
+                    [stamp #:mutable
+                    ] ; end stamp
                    ) ; end fields
   #:authentic
   #:property prop:custom-write
@@ -520,14 +523,49 @@
                 cap
                 kind
                 weakness
+                0
     ) ; end swisstable
   ) ; end let
 ) ; end define
 
-;; Slot index of `key`, or -1 when absent.  Probes groups
-;; triangularly; stops at the first group containing an EMPTY byte.
+;; A change of the slot layout (an insert, a cleared slot, a rehash, a
+;; sweep, `clear!`)
+(define (bump! st
+        ) ; end bump!
+  (set-swisstable-stamp! st (fx+/wraparound (swisstable-stamp st
+                                            ) ; end swisstable-stamp
+                                            1
+                            ) ; end fx+/wraparound
+  ) ; end set-swisstable-stamp!
+) ; end define
+
+;; Slot index of `key`, or -1 when absent. A key comparison can change
+;; this table, and then the index found belongs to the old layout, so
+;; the search runs again until no comparison changed the layout.
 (define (locate st key
         ) ; end locate
+  (let retry (
+             ) ; end retry args
+    (define s0 (swisstable-stamp st
+               ) ; end swisstable-stamp
+    ) ; end define
+    (define i (locate/unstable st key
+              ) ; end locate/unstable
+    ) ; end define
+    (if (fx= s0 (swisstable-stamp st
+                ) ; end swisstable-stamp
+        ) ; end fx=
+        i
+        (retry
+        ) ; end retry
+    ) ; end if
+  ) ; end let
+) ; end define
+
+;; Probes groups triangularly; stops at the first group containing an
+;; EMPTY byte.
+(define (locate/unstable st key
+        ) ; end locate/unstable
   (define ctrl (swisstable-ctrl st
                ) ; end swisstable-ctrl
   ) ; end define
@@ -689,6 +727,8 @@
 ;; at the same capacity.  Weak tables also drop dead entries here.
 (define (rehash! st
         ) ; end rehash!
+  (bump! st
+  ) ; end bump!
   (define old-ctrl (swisstable-ctrl st
                    ) ; end swisstable-ctrl
   ) ; end define
@@ -800,6 +840,8 @@
 ;; `deleted` but not the count.
 (define (clear-slot! st ctrl slots i
         ) ; end clear-slot!
+  (bump! st
+  ) ; end bump!
   (define base (fxand i (fxnot 3
                         ) ; end fxnot
                ) ; end fxand
@@ -855,6 +897,8 @@
 ;; Drop entries whose keys were collected; recomputes the count.
 (define (sweep! st
         ) ; end sweep!
+  (bump! st
+  ) ; end bump!
   (define ctrl (swisstable-ctrl st
                ) ; end swisstable-ctrl
   ) ; end define
@@ -975,6 +1019,8 @@
        ) ; end define
        (define (place! idx reuse-tomb?
                ) ; end place!
+         (bump! st
+         ) ; end bump!
          (bytes-set! ctrl idx h2
          ) ; end bytes-set!
          (if (eq? w 'strong
@@ -1192,6 +1238,8 @@
 
 (define (swisstable-clear! st
         ) ; end swisstable-clear!
+  (bump! st
+  ) ; end bump!
   (bytes-fill! (swisstable-ctrl st
                ) ; end swisstable-ctrl
                CTRL-EMPTY
