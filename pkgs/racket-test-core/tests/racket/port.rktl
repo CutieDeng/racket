@@ -1331,6 +1331,41 @@
       (with-handlers ([exn:fail? void]) (close-output-port stdin-out))
       (close-input-port stdout-in)
       (close-input-port stderr-in))
+    ;; parallel writers to one port: the bytes written add up to the
+    ;; bytes requested, for the vectored path and the plain one, while
+    ;; waiting writers poll the fd from other OS threads
+    (when (and (memq (system-type) '(unix macosx))
+               (file-exists? "/bin/cat")
+               ((processor-count) . > . 1))
+      (define (try write!)
+        (define-values (sp stdout-in stdin-out stderr-in) (subprocess #f #f #f "/bin/cat"))
+        (define n 1000)
+        (define per (+ 65536 65536 1000))
+        (define got 0)
+        (define reader (thread #:pool 'own
+                               (lambda ()
+                                 (define buf (make-bytes 65536))
+                                 (let loop ()
+                                   (define r (read-bytes-avail! buf stdout-in))
+                                   (unless (eof-object? r)
+                                     (set! got (+ got r))
+                                     (loop))))))
+        (define writers (for/list ([w (in-range 3)])
+                          (thread #:pool 'own
+                                  (lambda ()
+                                    (for ([k (in-range n)])
+                                      (write! stdin-out))))))
+        (for-each thread-wait writers)
+        (close-output-port stdin-out)
+        (thread-wait reader)
+        (subprocess-wait sp)
+        (close-input-port stdout-in)
+        (close-input-port stderr-in)
+        (- got (* 3 n per)))
+      (define segs (list (make-bytes 65536 1) (make-bytes 65536 2) (make-bytes 1000 3)))
+      (test 0 'write-bytes*-total (try (lambda (o) (write-bytes* segs o))))
+      (define one (apply bytes-append segs))
+      (test 0 'write-bytes-total (try (lambda (o) (write-bytes one o)))))
     (delete-file path)))
 
 
