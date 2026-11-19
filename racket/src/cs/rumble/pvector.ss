@@ -1692,6 +1692,11 @@
 ;; the same top-level record type. Used by `make-reader-graph` to tie
 ;; a pvector that reaches itself. The fields are declared immutable,
 ;; so this is only for a `dest` that no one has inspected yet.
+;; writes a field of a shell that a collection may have copied into an
+;; older generation, possibly into a space whose dirty cards cannot be
+;; swept, so without a write barrier (see "alloc.c")
+(define record-init-old! (foreign-procedure "(cs)record_init_old" (scheme-object iptr scheme-object) void))
+
 (define (core-pvector-shell-sync! dest src)
   (let ([n (cond
             [(and (core-pvector-inline? src) (core-pvector-inline? dest)) 5]
@@ -1700,7 +1705,7 @@
                                          "internal error: pvector shell mismatch")])])
     (let loop ([i 0])
       (when (fx< i n)
-        (#%$record-set! dest i (#%$record-ref src i))
+        (record-init-old! dest i (#%$record-ref src i))
         (loop (fx+ i 1))))))
 
 (define (core-list->pvector lst)

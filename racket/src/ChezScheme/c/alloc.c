@@ -447,6 +447,33 @@ void S_young_ref_add(ptr *v, iptr n, IGEN g) {
   alloc_mutex_release();
 }
 
+/* Initialize field i of record r, which may already be in an older
+   generation, without a write barrier: the record can be in a space
+   whose dirty cards a collection cannot sweep (`space_pure_typed_object`,
+   where records go when they are copied with backreferences on). When v
+   is younger than r or in another region, r is registered like an object
+   that fasl reads into an older generation, so that collections sweep it
+   whole until nothing it refers to is younger (see `young_ref` in
+   "gc.c"). Used to fill in a shell for `make-reader-graph`. */
+void S_record_init_old(ptr r, iptr i, ptr v) {
+  seginfo *rsi, *vsi;
+  RECORDINSTIT(r, i) = v;
+  if (FIXMEDIATE(v)
+      || ((rsi = MaybeSegInfo(ptr_get_segment(r))) == NULL)
+      || ((vsi = MaybeSegInfo(ptr_get_segment(v))) == NULL)
+      || (rsi->generation == 0))
+    return;
+  if ((vsi->generation < rsi->generation) || (vsi->region != rsi->region)) {
+    /* a shell's fields are written one after the other, so a record
+       registered by the previous write is the last entry */
+    IBOOL last;
+    alloc_mutex_acquire();
+    last = ((S_G.young_ref_n > 0) && (S_G.young_ref[S_G.young_ref_n - 1].obj == r));
+    alloc_mutex_release();
+    if (!last) S_young_ref_add(&r, 1, rsi->generation);
+  }
+}
+
 /* only called by GC, so no other thread is running */
 void S_mark_card_dirty(uptr card, IGEN to_g) {
   uptr loc = card << card_offset_bits;

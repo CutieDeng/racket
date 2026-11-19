@@ -1831,7 +1831,12 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
             } else {
               SET_SWEEP_REGION(SWEEP_REGION_OF(p_si->region, p_si->space, p_si->generation));
               PEND_OBJECT(p);
+              /* an object whose fields cannot be scanned by card (a record
+                 in `space_pure_typed_object`, see `S_record_init_old`) is
+                 remembered by object, also as a pending entry */
+              if (region_by_object_space(p_si->space)) SET_SWEEP_OBJECT(p);
               sweep(tgc, p, pg);
+              SET_SWEEP_OBJECT((ptr)0);
               e.youngest = MIN_TG;
             }
           }

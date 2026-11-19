@@ -73,6 +73,7 @@ extern ptr S_find_more_gc_room(thread_gc *tgc, IGEN g, ISPC s, iptr n, ptr old);
 extern void S_close_off_thread_local_segment(ptr tc, ISPC s, IGEN g);
 extern void S_dirty_set(ptr *loc, ptr x);
 extern void S_young_ref_add(ptr *v, iptr n, IGEN g);
+extern void S_record_init_old(ptr r, iptr i, ptr v);
 extern void S_fasl_log_flush(thread_gc *tgc);
 extern IBOOL S_region_collect_supported(void);
 extern void S_mark_card_dirty(uptr card, IGEN to_g);
