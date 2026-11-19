@@ -4,6 +4,8 @@
 ;; conversion run here again, each in a process with it set.
 
 (require racket/port
+         racket/file
+         racket/list
          compiler/find-exe)
 
 (define (run-core-test file)
@@ -35,9 +37,59 @@
            (unbox err-box)))
   (printf "~a with PLT_LINKLET_LOCAL_SET=1: ok\n" file))
 
+;; The compiled form of a module must not depend on object addresses:
+;; with more candidates than the conversion takes, which ones it takes
+;; must be the same in every process. Each run has an environment of a
+;; different size, which moves allocations.
+(define (check-deterministic)
+  (define dir (make-temporary-directory "local-set-det-~a"))
+  (define m (build-path dir "many.rkt"))
+  (call-with-output-file m
+    (lambda (o)
+      (write `(module many '#%kernel
+                (#%provide f)
+                (define-values (f)
+                  (lambda (a)
+                    (let-values ,(for/list ([i 40]) `[(,(string->symbol (format "v~a" i))) a])
+                      ,@(for/list ([i 40])
+                          (define v (string->symbol (format "v~a" i)))
+                          `(set! ,v (+ ,v ,i)))
+                      (list ,@(for/list ([i 40]) (string->symbol (format "v~a" i))))))))
+             o)))
+  (define (digest pad)
+    (define env (environment-variables-copy (current-environment-variables)))
+    (environment-variables-set! env #"PLT_LINKLET_LOCAL_SET" #"1")
+    (environment-variables-set! env #"LOCAL_SET_DET_PAD" (make-bytes (* pad 997) 120))
+    (define-values (p out in err)
+      (parameterize ([current-environment-variables env])
+        (subprocess #f #f #f (find-exe)
+                    "-l" "racket/base" "-l" "file/sha1"
+                    "-e" (format "~s"
+                                 `(let ([code (parameterize ([read-accept-compiled #t]
+                                                             [current-namespace (make-base-namespace)])
+                                                (compile (call-with-input-file ,(path->string m) read)))])
+                                    (let ([o (open-output-bytes)])
+                                      (write code o)
+                                      (display (sha1 (open-input-bytes (get-output-bytes o))))))))))
+    (close-output-port in)
+    (define s (port->string out))
+    (define e (port->string err))
+    (sync p)
+    (close-input-port out)
+    (close-input-port err)
+    (unless (eqv? 0 (subprocess-status p))
+      (error 'local-set-enabled "compile failed: ~a" e))
+    s)
+  (define digests (for/list ([pad '(1 7 31 97)]) (digest pad)))
+  (delete-directory/files dir)
+  (unless (= 1 (length (remove-duplicates digests)))
+    (error 'local-set-enabled "compiled forms differ between processes: ~s" digests))
+  (printf "deterministic compiled form with more than 16 candidates: ok\n"))
+
 (module+ test
   (cond
     [(eq? (system-type 'vm) 'chez-scheme)
      (run-core-test "local-set.rktl")
-     (run-core-test "optimize.rktl")]
+     (run-core-test "optimize.rktl")
+     (check-deterministic)]
     [else (printf "local-set-enabled: skipped on ~a\n" (system-type 'vm))]))

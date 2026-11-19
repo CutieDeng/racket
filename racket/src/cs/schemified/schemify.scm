@@ -25899,72 +25899,82 @@
     (if (not (has-set!? v_0))
       v_0
       (let ((cands_0 (make-hasheq)))
-        (let ((loops_0 (make-hasheq)))
-          (let ((lam->loop_0 (make-hasheq)))
-            (let ((bound_0 (make-hasheq)))
-              (let ((dups_0 (make-hasheq)))
-                (begin
-                  (collect! v_0 cands_0 loops_0 lam->loop_0 bound_0 dups_0)
-                  (let ((accepted_0 (hasheq)))
-                    (let ((accepted_1
-                           (let ((accepted_1 accepted_0))
-                             (letrec*
-                              ((for-loop_0
-                                (|#%name|
-                                 for-loop
-                                 (lambda (accepted_2 i_0)
-                                   (if i_0
-                                     (call-with-values
-                                      (lambda ()
-                                        (hash-iterate-key+value cands_0 i_0))
-                                      (lambda (id_0 c_0)
-                                        (let ((accepted_3
-                                               (if (<
-                                                    (hash-count accepted_2)
-                                                    16)
-                                                 (let ((accepted_3
-                                                        (if (if (cand-set!ed?
-                                                                 c_0)
-                                                              (if (not
-                                                                   (cand-bad?
-                                                                    c_0))
-                                                                (if (not
-                                                                     (hash-ref
-                                                                      dups_0
-                                                                      id_0
-                                                                      #f))
-                                                                  (if (select-mode!
-                                                                       c_0
-                                                                       lam->loop_0
-                                                                       dups_0)
-                                                                    (live-ok?
-                                                                     c_0
-                                                                     bound_0
-                                                                     prim-knowns_0
-                                                                     knowns_0
-                                                                     imports_0
-                                                                     mutated_0)
-                                                                    #f)
-                                                                  #f)
-                                                                #f)
-                                                              #f)
-                                                          (hash-set
-                                                           accepted_2
-                                                           id_0
-                                                           c_0)
-                                                          accepted_2)))
-                                                   (values accepted_3))
-                                                 accepted_2)))
-                                          (for-loop_0
-                                           accepted_3
-                                           (hash-iterate-next cands_0 i_0)))))
-                                     accepted_2)))))
-                              (for-loop_0
-                               accepted_1
-                               (hash-iterate-first cands_0))))))
-                      (if (zero? (hash-count accepted_1))
-                        v_0
-                        (rewrite v_0 accepted_1)))))))))))))
+        (let ((order_0 (box null)))
+          (let ((loops_0 (make-hasheq)))
+            (let ((lam->loop_0 (make-hasheq)))
+              (let ((bound_0 (make-hasheq)))
+                (let ((dups_0 (make-hasheq)))
+                  (begin
+                    (collect!
+                     v_0
+                     cands_0
+                     order_0
+                     loops_0
+                     lam->loop_0
+                     bound_0
+                     dups_0)
+                    (let ((accepted_0 (hasheq)))
+                      (let ((accepted_1
+                             (let ((accepted_1 accepted_0))
+                               (let ((lst_0 (reverse$1 (unbox order_0))))
+                                 (letrec*
+                                  ((for-loop_0
+                                    (|#%name|
+                                     for-loop
+                                     (lambda (accepted_2 lst_1)
+                                       (if (pair? lst_1)
+                                         (let ((id_0 (unsafe-car lst_1)))
+                                           (let ((rest_0 (unsafe-cdr lst_1)))
+                                             (let ((accepted_3
+                                                    (if (<
+                                                         (hash-count
+                                                          accepted_2)
+                                                         16)
+                                                      (let ((accepted_3
+                                                             (let ((c_0
+                                                                    (hash-ref
+                                                                     cands_0
+                                                                     id_0)))
+                                                               (if (if (cand-set!ed?
+                                                                        c_0)
+                                                                     (if (not
+                                                                          (cand-bad?
+                                                                           c_0))
+                                                                       (if (not
+                                                                            (hash-ref
+                                                                             dups_0
+                                                                             id_0
+                                                                             #f))
+                                                                         (if (select-mode!
+                                                                              c_0
+                                                                              lam->loop_0
+                                                                              dups_0)
+                                                                           (live-ok?
+                                                                            c_0
+                                                                            bound_0
+                                                                            prim-knowns_0
+                                                                            knowns_0
+                                                                            imports_0
+                                                                            mutated_0)
+                                                                           #f)
+                                                                         #f)
+                                                                       #f)
+                                                                     #f)
+                                                                 (hash-set
+                                                                  accepted_2
+                                                                  id_0
+                                                                  c_0)
+                                                                 accepted_2))))
+                                                        (values accepted_3))
+                                                      accepted_2)))
+                                               (for-loop_0
+                                                accepted_3
+                                                rest_0))))
+                                         accepted_2)))))
+                                  (for-loop_0 accepted_1 lst_0))))))
+                        (if (zero? (hash-count accepted_1))
+                          v_0
+                          (rewrite v_0 accepted_1))))))))))))))
 (define has-set!?
   (lambda (v_0)
     (let ((any?_0
@@ -26531,7 +26541,7 @@
         #t
         (if (if (eq? 'case-lambda hd_0) #t #f) #t #f)))))
 (define collect!
-  (lambda (top-v_0 cands_0 loops_0 lam->loop_0 bound_0 dups_0)
+  (lambda (top-v_0 cands_0 order_0 loops_0 lam->loop_0 bound_0 dups_0)
     (let ((bind!_0
            (|#%name|
             bind!
@@ -26963,19 +26973,31 @@
                                                        (let ((s_0
                                                               (unwrap
                                                                (car l_0))))
-                                                         (hash-set!
-                                                          cands_0
-                                                          s_0
-                                                          (cand1.1
-                                                           s_0
-                                                           lam_0
-                                                           bodys_0
-                                                           #f
-                                                           (immediate-lambda?
-                                                            rhs_0)
-                                                           'none
-                                                           #f
-                                                           #f)))
+                                                         (begin
+                                                           (if (hash-ref
+                                                                cands_0
+                                                                s_0
+                                                                #f)
+                                                             (void)
+                                                             (set-box!
+                                                              order_0
+                                                              (cons
+                                                               s_0
+                                                               (unbox
+                                                                order_0))))
+                                                           (hash-set!
+                                                            cands_0
+                                                            s_0
+                                                            (cand1.1
+                                                             s_0
+                                                             lam_0
+                                                             bodys_0
+                                                             #f
+                                                             (immediate-lambda?
+                                                              rhs_0)
+                                                             'none
+                                                             #f
+                                                             #f))))
                                                        (void))))
                                                  (for-loop_0
                                                   rest_0

@@ -74,14 +74,19 @@
     [(not (has-set!? v)) v]
     [else
      (define cands (make-hasheq))     ; symbol -> cand
+     (define order (box null))        ; candidate symbols, latest first
      (define loops (make-hasheq))     ; symbol -> loop
      (define lam->loop (make-hasheq)) ; lambda form -> loop
      (define bound (make-hasheq))     ; symbol -> #t, for every local binding
      (define dups (make-hasheq))      ; symbol -> #t, when bound more than once
-     (collect! v cands loops lam->loop bound dups)
+     (collect! v cands order loops lam->loop bound dups)
+     ;; Candidates in source order, so that the ones taken when there are
+     ;; more than `MAX-CANDIDATES` do not depend on hashing of (uninterned)
+     ;; symbols, which follows object addresses
      (define accepted
-       (for/fold ([accepted (hasheq)]) ([(id c) (in-hash cands)]
+       (for/fold ([accepted (hasheq)]) ([id (in-list (reverse (unbox order)))]
                                         #:when (< (hash-count accepted) MAX-CANDIDATES))
+         (define c (hash-ref cands id))
          (cond
            [(and (cand-set!ed? c)
                  (not (cand-bad? c))
@@ -125,7 +130,7 @@
 ;; ----------------------------------------
 ;; Collect candidate variables and loops
 
-(define (collect! top-v cands loops lam->loop bound dups)
+(define (collect! top-v cands order loops lam->loop bound dups)
   (define (bind! id)
     (define s (unwrap id))
     (when (hash-ref bound s #f)
@@ -175,6 +180,8 @@
            (bind! id))
          (when (and (pair? l) (null? (cdr l)))
            (define s (unwrap (car l)))
+           (unless (hash-ref cands s #f)
+             (set-box! order (cons s (unbox order))))
            (hash-set! cands s (cand s lam bodys #f (immediate-lambda? rhs) 'none #f #f))))
        (walk-seq bodys lam rator?)]
       [`(letrec-values ([,idss ,rhss] ...) ,bodys ...)
