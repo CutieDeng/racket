@@ -352,12 +352,18 @@
          (member-usable? b e #f)
          (performance-region
           ['eval 'pack]
-          (acquire-pack!)
-          (dynamic-wind
-           void
-           (lambda ()
-             (box (proc pack-port (vector-ref e 0) (eqv? (vector-ref e 2) 68) (member-table e))))
-           release-pack!)))))
+          ;; Breaks are disabled from taking ownership until its release
+          ;; is registered, and during the read, which only reads and is
+          ;; bounded; otherwise a break would leave a live thread as the
+          ;; owner. Waiting for ownership stays breakable.
+          (parameterize-break
+           #f
+           (acquire-pack!)
+           (dynamic-wind
+            void
+            (lambda ()
+              (box (proc pack-port (vector-ref e 0) (eqv? (vector-ref e 2) 68) (member-table e))))
+            release-pack!))))))
 
 ;; Ownership of the pack port. `kill-thread` skips `dynamic-wind` post
 ;; actions, so an owner that is killed within the span never releases;
@@ -367,7 +373,9 @@
 ;; Each owner has its own semaphore, posted on release, and waiters
 ;; wait for that owner's release or death; a semaphore shared by all
 ;; owners lost a wake-up when an owner was killed after taking over
-;; from one that a waiter was still watching.
+;; from one that a waiter was still watching. An owner that is
+;; suspended keeps the port until it resumes, since it may be in the
+;; middle of a read.
 (define (acquire-pack!)
   (let loop ()
     (start-atomic)
@@ -378,12 +386,13 @@
          (end-atomic)]
         [else
          (end-atomic)
-         (sync (semaphore-peek-evt (cdr owner)) (thread-dead-evt (car owner)))
+         (sync/enable-break (semaphore-peek-evt (cdr owner)) (thread-dead-evt (car owner)))
          (loop)]))))
 
 (define (release-pack!)
   (start-atomic)
   (let ([owner pack-owner])
-    (set! pack-owner #f)
-    (when owner (semaphore-post (cdr owner))))
+    (when (and owner (eq? (car owner) (current-thread)))
+      (set! pack-owner #f)
+      (semaphore-post (cdr owner))))
   (end-atomic))

@@ -80449,22 +80449,28 @@
                 (start-performance-region 'eval 'pack)
                 (void))
               (begin0
-                (begin
-                  (acquire-pack!)
-                  (dynamic-wind
-                   void
-                   (lambda ()
-                     (box
-                      (let ((app_0 (unsafe-place-local-ref cell.2$1)))
-                        (let ((app_1 (vector-ref e_0 0)))
-                          (let ((app_2 (eqv? (vector-ref e_0 2) 68)))
-                            (|#%app|
-                             proc_0
-                             app_0
-                             app_1
-                             app_2
-                             (member-table e_0)))))))
-                   release-pack!))
+                (with-continuation-mark*
+                 push-authentic
+                 break-enabled-key
+                 (make-thread-cell #f)
+                 (begin
+                   (check-for-break)
+                   (begin
+                     (acquire-pack!)
+                     (dynamic-wind
+                      void
+                      (lambda ()
+                        (box
+                         (let ((app_0 (unsafe-place-local-ref cell.2$1)))
+                           (let ((app_1 (vector-ref e_0 0)))
+                             (let ((app_2 (eqv? (vector-ref e_0 2) 68)))
+                               (|#%app|
+                                proc_0
+                                app_0
+                                app_1
+                                app_2
+                                (member-table e_0)))))))
+                      release-pack!))))
                 (if log-performance? (end-performance-region) (void))))
             #f)
           #f)))))
@@ -80489,7 +80495,7 @@
                 (begin
                   (unsafe-end-atomic)
                   (let ((app_0 (semaphore-peek-evt (cdr owner_0))))
-                    (sync app_0 (thread-dead-evt (car owner_0))))
+                    (sync/enable-break app_0 (thread-dead-evt (car owner_0))))
                   (loop_0)))))))))
      (loop_0))))
 (define release-pack!
@@ -80497,9 +80503,13 @@
     (begin
       (unsafe-start-atomic)
       (let ((owner_0 (unsafe-place-local-ref cell.3$1)))
-        (begin
-          (unsafe-place-local-set! cell.3$1 #f)
-          (if owner_0 (semaphore-post (cdr owner_0)) (void))))
+        (if (if owner_0
+              (let ((app_0 (car owner_0))) (eq? app_0 (current-thread)))
+              #f)
+          (begin
+            (unsafe-place-local-set! cell.3$1 #f)
+            (semaphore-post (cdr owner_0)))
+          (void)))
       (unsafe-end-atomic))))
 (define default-load-handler
   (lambda (path_0 expected-mod_0)

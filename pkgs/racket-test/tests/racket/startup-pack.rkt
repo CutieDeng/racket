@@ -316,6 +316,39 @@
     (define-values (status out err)
       (run #:pack pack #:dir dir #:timeout 600 (path->string (build-path dir "kill.rkt"))))
     (check "T9 member reader killed" (list status (string-trim out)) (list 0 "done"))
+    ;; T10: the same with breaks: a thread that catches the break and
+    ;; keeps loading stays alive, so it must not keep the port. Lighter
+    ;; libraries than T9's keep the thread in reads of the pack more of
+    ;; the time; without the fix, 3000 breaks blocked a load in 3 of 4
+    ;; runs.
+    (define brk-libs '(racket/list racket/string racket/match racket/format racket/set))
+    (define brk-pack (build-path dir "brk.pack"))
+    (run/out #:pack #f #:dir dir
+             "-l" "racket/base" "-l" "setup/private/startup-pack"
+             "-e" (format "(build-startup-pack (string->path ~s) '~s)" (path->string brk-pack) brk-libs))
+    (write-file! (build-path dir "brk.rkt")
+                 (format "~s\n"
+                         `(module brk racket/base
+                            (define (load-all)
+                              (parameterize ([current-namespace (make-base-empty-namespace)])
+                                (for ([m '(,@brk-libs)]) (dynamic-require m #f))))
+                            (define t
+                              (thread (lambda ()
+                                        (let loop ()
+                                          (with-handlers ([exn:break? void]) (load-all))
+                                          (loop)))))
+                            (for ([i 3000])
+                              (sleep (* (random) 0.003))
+                              (break-thread t)
+                              (when (zero? (modulo i 50))
+                                (unless (sync/timeout 10 (thread load-all))
+                                  (printf "blocked at ~a\n" i)
+                                  (exit 1))))
+                            (kill-thread t)
+                            (display "done"))))
+    (define-values (status2 out2 err2)
+      (run #:pack brk-pack #:dir dir #:timeout 600 (path->string (build-path dir "brk.rkt"))))
+    (check "T10 member reader broken" (list status2 (string-trim out2)) (list 0 "done"))
     (delete-directory/files dir))
 
   ;; T3: building a pack leaves out a member whose compiled file is older
