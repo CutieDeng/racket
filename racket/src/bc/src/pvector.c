@@ -1545,6 +1545,12 @@ pvector_to_list_unsafe(Scheme_Object *pv_obj)
   return list_tree(pv_obj, scheme_null);
 }
 
+Scheme_Object *
+scheme_pvector_to_list(Scheme_Object *pv)
+{
+  return pvector_to_list_unsafe(pv);
+}
+
 /* for-each and fold-left call the procedure in element order */
 
 static void
@@ -2915,6 +2921,13 @@ static Scheme_Object *
 core_unsafe_pvector_view_right_prim(int argc, Scheme_Object *argv[])
 {
   return pvector_view_right_unsafe(argv[0]);
+}
+
+/* in-range index, as from a walk of the pvector's elements */
+Scheme_Object *
+scheme_pvector_set(Scheme_Object *pv, intptr_t i, Scheme_Object *v)
+{
+  return pvector_set_unsafe(pv, i, v);
 }
 
 static Scheme_Object *

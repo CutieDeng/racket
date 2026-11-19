@@ -1408,6 +1408,8 @@ Scheme_Object *scheme_resolve_placeholders(Scheme_Object *obj);
 /* a table placeholder of this kind resolves to a pvector of its list */
 #define SCHEME_PVECTOR_PLACEHOLDER_KIND 4
 Scheme_Object *scheme_list_to_pvector(Scheme_Object *list);
+Scheme_Object *scheme_pvector_to_list(Scheme_Object *pv);
+Scheme_Object *scheme_pvector_set(Scheme_Object *pv, intptr_t i, Scheme_Object *v);
 Scheme_Object *scheme_vector_to_pvector(Scheme_Object *vec);
 Scheme_Object *scheme_make_pvector_shell(void);
 XFORM_NONGCING void scheme_pvector_shell_sync(Scheme_Object *shell, Scheme_Object *src);

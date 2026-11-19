@@ -1107,6 +1107,44 @@ static Scheme_Object *resolve_references(Scheme_Object *obj,
       scheme_pvector_shell_sync(shell, result);
       result = shell;
     }
+  } else if (clone && SCHEME_PVECTORP(obj)) {
+    /* `make-reader-graph` looks inside a pvector, as inside an
+       immutable vector, and copies it when an element changes, by
+       setting the changed elements, which keeps its shape; a shell is
+       registered first, since a resolved element can refer back to the
+       pvector (and such an element is changed) */
+    Scheme_Object *lst, *new_lst, *shell, *a, *b;
+    int diff = 0;
+    intptr_t i;
+
+    lst = scheme_pvector_to_list(obj);
+    if (SCHEME_NULLP(lst)) {
+      result = obj;
+      scheme_hash_set(dht, obj, result);
+    } else {
+      shell = scheme_make_pvector_shell();
+      scheme_hash_set(dht, obj, shell);
+      new_lst = resolve_references(lst, top, dht, tht, self_contained_ht,
+                                   clone, tail_depth + 1);
+      for (a = lst, b = new_lst; SCHEME_PAIRP(a) && SCHEME_PAIRP(b); a = SCHEME_CDR(a), b = SCHEME_CDR(b)) {
+        if (!SAME_OBJ(SCHEME_CAR(a), SCHEME_CAR(b))) {
+          diff = 1;
+          break;
+        }
+      }
+      if (diff) {
+        result = obj;
+        for (a = lst, b = new_lst, i = 0; SCHEME_PAIRP(a) && SCHEME_PAIRP(b); a = SCHEME_CDR(a), b = SCHEME_CDR(b), i++) {
+          if (!SAME_OBJ(SCHEME_CAR(a), SCHEME_CAR(b)))
+            result = scheme_pvector_set(result, i, SCHEME_CAR(b));
+        }
+        scheme_pvector_shell_sync(shell, result);
+        result = shell;
+      } else {
+        result = obj;
+        scheme_hash_set(dht, obj, result);
+      }
+    }
   } else if (SAME_TYPE(SCHEME_TYPE(obj), scheme_table_placeholder_type)
              || SCHEME_HASHTRP(obj)
              || (clone && SCHEME_NP_CHAPERONEP(obj) 

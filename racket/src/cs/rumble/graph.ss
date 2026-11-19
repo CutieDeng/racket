@@ -99,6 +99,41 @@
                       '()
                       (cons (loop (car es)) (eloop (cdr es)))))))
               shell)]))]
+       [(core-pvector? v)
+        ;; Like an immutable vector, a pvector is copied when an element
+        ;; changes, by setting the changed elements, which keeps its
+        ;; shape. A shell is registered first, as for a placeholder
+        ;; above, since a resolved element can refer back to it; such an
+        ;; element is changed, so an unchanged pvector was not handed
+        ;; out as a shell.
+        (let ([es (core-pvector->list v)])
+          (cond
+           [(null? es) v]
+           [else
+            (let ([shell (core-list->pvector (#%map (lambda (e) #f) es))])
+              (hashtable-set! ht v shell)
+              (let ([new-es (let eloop ([es es])
+                              (if (null? es)
+                                  '()
+                                  (cons (loop (car es)) (eloop (cdr es)))))])
+                (cond
+                 [(let same? ([es es] [new-es new-es])
+                    (or (null? es)
+                        (and (eq? (car es) (car new-es))
+                             (same? (cdr es) (cdr new-es)))))
+                  (hashtable-set! ht v v)
+                  v]
+                 [else
+                  (core-pvector-shell-sync!
+                   shell
+                   (let sloop ([pv v] [i 0] [es es] [new-es new-es])
+                     (cond
+                      [(null? es) pv]
+                      [(eq? (car es) (car new-es))
+                       (sloop pv (fx1+ i) (cdr es) (cdr new-es))]
+                      [else
+                       (sloop (core-pvector-set pv i (car new-es)) (fx1+ i) (cdr es) (cdr new-es))])))
+                  shell])))]))]
        [(pair? v)
         (let ([p (cons #f #f)])
           (hashtable-set! ht v p)
