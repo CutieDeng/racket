@@ -275,7 +275,8 @@ IBOOL S_region_created_before(U32 a, U32 b) {
    the maximum also collect region r's older objects (see "gc.c"), if
    the remembered sets are valid; 0 for none. Returns whether it will. */
 IBOOL S_set_collect_region(U32 r) {
-  if ((r != 0) && (!S_region_is_live(r) || !S_remsets_valid() || S_G.region_collect_off)) {
+  if ((r != 0) && (!S_region_is_live(r) || !S_remsets_valid() || S_G.region_collect_off
+                   || !S_region_collect_supported())) {
     S_G.collect_region = 0;
     return 0;
   }

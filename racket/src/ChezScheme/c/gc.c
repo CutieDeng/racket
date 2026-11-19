@@ -1059,6 +1059,33 @@ FORCEINLINE void check_triggers(thread_gc *tgc, seginfo *si) {
 # include "gc-ocd.inc"
 #endif
 
+/* A region-local collection moves objects of older generations, which
+   an old record's immutable fields can refer to (a remembered card is
+   one of those), so its dirty sweep of a record visits every pointer
+   field. The generated code of the pb seed, which the pb bootstrap
+   kernel is built with, may lack `sweep_dirty_record_all`; that kernel
+   only compiles the boot files and creates no memory regions. */
+#ifdef ENABLE_MEASURE
+/* Whether this kernel can do region-local collections (see
+   `S_set_collect_region` in "region.c"); defined once, in the variant
+   with `ENABLE_MEASURE`, whose generated code is from the same "mkgc.ss"
+   run as the others' */
+IBOOL S_region_collect_supported(void) {
+#ifdef HAVE_SWEEP_DIRTY_RECORD_ALL
+  return 1;
+#else
+  return 0;
+#endif
+}
+#endif
+
+#if defined(ENABLE_REGION_GC) && defined(HAVE_SWEEP_DIRTY_RECORD_ALL)
+# define SWEEP_DIRTY_RECORD(tgc, p, y) \
+  (tgc->region_gc ? sweep_dirty_record_all(tgc, p, y) : sweep_dirty_record(tgc, p, y))
+#else
+# define SWEEP_DIRTY_RECORD(tgc, p, y) sweep_dirty_record(tgc, p, y)
+#endif
+
 /* sweep_in_old() is like sweep(), but the goal is to sweep the
    object's content without copying the object itself, so we're sweep
    an object while it's still in old space. If an object refers back
@@ -1269,7 +1296,14 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
 #ifdef ENABLE_REGION_GC
     /* a region-local collection (see `region_gc_roots`) is a collection of
        generation 0 that also collects one region's older segments */
+#ifdef HAVE_SWEEP_DIRTY_RECORD_ALL
     tgc->region_gc = (((MAX_CG == 0) && S_remsets_valid()) ? S_collect_region_request() : 0);
+#else
+    /* without `sweep_dirty_record_all` (see `SWEEP_DIRTY_RECORD`), a
+       region-local collection would leave immutable record fields stale,
+       so a kernel built with older generated code does none */
+    tgc->region_gc = 0;
+#endif
 #endif
 #ifdef ENABLE_REGION_TRANSFER
     /* transfer only in a major collection (see `REGION_EDGE_MAYBE`) */
@@ -3087,7 +3121,7 @@ static uptr sweep_dirty_segments(thread_gc *tgc, seginfo **dirty_segments) {
                         /* skip unmarked words */
                         p = (ptr)((uptr)p + byte_alignment);
                       } else {
-                        youngest = sweep_dirty_record(tgc, p, youngest);
+                        youngest = SWEEP_DIRTY_RECORD(tgc, p, youngest);
                         p = (ptr)((iptr)p +
                             size_record_inst(UNFIX(RECORDDESCSIZE(
                                   RECORDINSTTYPE(p)))));
@@ -3133,7 +3167,7 @@ static uptr sweep_dirty_segments(thread_gc *tgc, seginfo **dirty_segments) {
                       /* quit on end of segment */
                       if (FWDMARKER(p) == forward_marker) break;
 
-                      youngest = sweep_dirty_record(tgc, p, youngest);
+                      youngest = SWEEP_DIRTY_RECORD(tgc, p, youngest);
                       p = (ptr)((iptr)p +
                           size_record_inst(UNFIX(RECORDDESCSIZE(
                                 RECORDINSTTYPE(p)))));
