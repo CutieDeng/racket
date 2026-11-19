@@ -63407,6 +63407,8 @@
 (define cell.7 (unsafe-make-place-local #f))
 (define cell.8 (unsafe-make-place-local #f))
 (define cell.9 (unsafe-make-place-local #f))
+(define cell.10 (unsafe-make-place-local #f))
+(define cell.11 (unsafe-make-place-local #f))
 (define startup-pack-place-init!
   (lambda ()
     (begin
@@ -63418,12 +63420,29 @@
       (unsafe-place-local-set! cell.6 #f)
       (unsafe-place-local-set! cell.7 #f)
       (unsafe-place-local-set! cell.8 #f)
-      (unsafe-place-local-set! cell.9 #f))))
+      (unsafe-place-local-set! cell.9 #f)
+      (unsafe-place-local-set! cell.10 #f)
+      (unsafe-place-local-set! cell.11 #f))))
 (define pack-enabled?
   (lambda ()
     (if (unsafe-place-local-ref cell.1$2)
       (let ((app_0 (unsafe-place-local-ref cell.4$1)))
         (eq? app_0 (current-security-guard)))
+      #f)))
+(define pack-params-ok?
+  (lambda ()
+    (if (let ((r_0 (1/current-compiled-file-roots)))
+          (let ((or-part_0 (eq? r_0 (unsafe-place-local-ref cell.9))))
+            (if or-part_0
+              or-part_0
+              (equal? r_0 (unsafe-place-local-ref cell.9)))))
+      (if (let ((m_0 (1/use-compiled-file-paths)))
+            (let ((or-part_0 (eq? m_0 (unsafe-place-local-ref cell.10))))
+              (if or-part_0
+                or-part_0
+                (equal? m_0 (unsafe-place-local-ref cell.10)))))
+        (if (memq (1/use-compiled-file-check) '(modify-seconds exists)) #t #f)
+        #f)
       #f)))
 (define getenv-bytes
   (lambda (name_0)
@@ -63817,7 +63836,7 @@
                                                cell.7
                                                by-zo_1)
                                               (unsafe-place-local-set!
-                                               cell.9
+                                               cell.11
                                                (cons
                                                 candidate-dirs-for_0
                                                 (make-hash)))
@@ -63835,6 +63854,12 @@
                                                (hash-ref
                                                 st_0
                                                 'modify-time-nanoseconds))
+                                              (unsafe-place-local-set!
+                                               cell.9
+                                               (1/current-compiled-file-roots))
+                                              (unsafe-place-local-set!
+                                               cell.10
+                                               (1/use-compiled-file-paths))
                                               (unsafe-place-local-set!
                                                cell.1$2
                                                #t)
@@ -63869,8 +63894,8 @@
     (let ((parts_0 (split-key k_0)))
       (let ((col_0 (car parts_0)))
         (let ((rest_0 (cdr parts_0)))
-          (let ((candidate-dirs-for_0 (car (unsafe-place-local-ref cell.9))))
-            (let ((dir-cache_0 (cdr (unsafe-place-local-ref cell.9))))
+          (let ((candidate-dirs-for_0 (car (unsafe-place-local-ref cell.11))))
+            (let ((dir-cache_0 (cdr (unsafe-place-local-ref cell.11))))
               (let ((col-dir_0
                      (|#%name|
                       col-dir
@@ -81064,7 +81089,9 @@
                      (let ((pack-zo_0
                             (if (pack-enabled?)
                               (if (eq? (1/current-load) default-load-handler)
-                                (pack-zo-for-source path_0)
+                                (if (pack-params-ok?)
+                                  (pack-zo-for-source path_0)
+                                  #f)
                                 #f)
                               #f)))
                        (if pack-zo_0

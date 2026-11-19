@@ -17,7 +17,10 @@
 ;; paths, the default load handler, the security guard that was
 ;; current at startup, and no "<pack>.stale" sentinel (written by the
 ;; compilation manager when it rewrites a member). Otherwise every
-;; lookup says "not here" and the original paths run.
+;; lookup says "not here" and the original paths run. The compiled-file
+;; roots, modes and timestamp check are checked again on every use of a
+;; member, since a `parameterize` (errortrace, coverage tools) can
+;; change them for a while.
 ;;
 ;; A member stands for what `choose-file-to-load` picks plus the bytes
 ;; of that compiled file, so every use of a member is checked against
@@ -36,6 +39,7 @@
 (provide startup-pack-init!
          startup-pack-place-init!
          pack-enabled?
+         pack-params-ok?
          pack-collection-path
          pack-zo-for-source
          call-with-pack-member)
@@ -50,6 +54,8 @@
 (define-place-local pack-by-src #f)  ; source path bytes -> compiled path bytes
 (define-place-local pack-by-zo #f)   ; compiled path bytes -> (vector offset length kind table-bytes parsed-table source-path-bytes)
 (define-place-local pack-mtime-ns #f) ; the pack file's modification time
+(define-place-local pack-roots #f)    ; `current-compiled-file-roots` at startup
+(define-place-local pack-modes #f)    ; `use-compiled-file-paths` at startup
 (define-place-local pack-candidates #f) ; collection -> candidate directories, for key checks
 
 (define (startup-pack-place-init!)
@@ -61,11 +67,22 @@
   (set! pack-by-src #f)
   (set! pack-by-zo #f)
   (set! pack-mtime-ns #f)
+  (set! pack-roots #f)
+  (set! pack-modes #f)
   (set! pack-candidates #f))
 
 (define (pack-enabled?)
   (and pack-on?
        (eq? pack-guard (current-security-guard))))
+
+;; The parameters that `choose-file-to-load` consults, as at startup
+(define (pack-params-ok?)
+  (and (let ([r (current-compiled-file-roots)])
+         (or (eq? r pack-roots) (equal? r pack-roots)))
+       (let ([m (use-compiled-file-paths)])
+         (or (eq? m pack-modes) (equal? m pack-modes)))
+       (memq (use-compiled-file-check) '(modify-seconds exists))
+       #t))
 
 ;; ----------------------------------------
 
@@ -236,6 +253,8 @@
                (set! pack-sema (make-semaphore 1))
                (set! pack-guard (current-security-guard))
                (set! pack-mtime-ns (hash-ref st 'modify-time-nanoseconds))
+               (set! pack-roots (current-compiled-file-roots))
+               (set! pack-modes (use-compiled-file-paths))
                (set! pack-on? #t)
                (pack-debug "startup-pack: enabled, ~a members, ~a keys" n (hash-count by-key)))]
             [else
@@ -351,7 +370,7 @@
                    (file-exists? (bytes->path (bytes-append (subbytes src 0 (- len 4)) #".ss"))))))])))
 
 ;; source path -> compiled path, when the pack carries it and the member
-;; still stands for its files
+;; still stands for its files; the caller has checked `pack-params-ok?`
 (define (pack-zo-for-source path)
   (let* ([b (->bytes path)]
          [zo (and b (hash-ref pack-by-src b #f))]

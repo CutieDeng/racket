@@ -60,6 +60,7 @@
                         ;; that `choose-file-to-load` would make)
                         (let ([pack-zo (and (pack-enabled?)
                                             (eq? (current-load) default-load-handler)
+                                            (pack-params-ok?)
                                             (pack-zo-for-source path))])
                           (if pack-zo
                               (values #f 'zo pack-zo)

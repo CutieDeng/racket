@@ -199,6 +199,25 @@
            (list 0 "(1 probe)"))
     (delete-directory/files dir))
 
+  ;; T5: load parameters changed at run time (here: no compiled-file
+  ;; modes, as errortrace and coverage tools do) bypass the pack
+  (let-values ([(dir pack) (setup-m-changed)])
+    ;; m back to its packed content, so that only the parameter matters
+    (write-file! (build-path dir "m.rkt") (m-source 1))
+    (set-time! (build-path dir "m.rkt") (- now 300))
+    (check "T5 use-compiled-file-paths changed"
+           (run/out #:pack pack #:dir dir "-l" "racket/base"
+                     "-e" (format "~s"
+                                  `(let* ([n 0]
+                                          [orig (current-compile)])
+                                     (parameterize ([use-compiled-file-paths '()]
+                                                    [current-compile (lambda (e i?) (set! n (add1 n)) (orig e i?))]
+                                                    [current-namespace (make-base-empty-namespace)])
+                                       (dynamic-require (string->path ,(path->string (build-path dir "m.rkt"))) #f))
+                                     (display (positive? n)))))
+           "#t")
+    (delete-directory/files dir))
+
   ;; T3: building a pack leaves out a member whose compiled file is older
   ;; than its source (a member that failed to compile keeps its old
   ;; compiled file)
