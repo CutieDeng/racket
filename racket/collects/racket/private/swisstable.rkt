@@ -897,8 +897,9 @@
 ;; Drop entries whose keys were collected; recomputes the count.
 (define (sweep! st
         ) ; end sweep!
-  (bump! st
-  ) ; end bump!
+  ;; a sweep changes the layout only by clearing slots, which bumps the
+  ;; stamp; one that clears nothing must not, or a comparison that reads
+  ;; a weak table (whose reads sweep it) would make its lookup repeat
   (define ctrl (swisstable-ctrl st
                ) ; end swisstable-ctrl
   ) ; end define

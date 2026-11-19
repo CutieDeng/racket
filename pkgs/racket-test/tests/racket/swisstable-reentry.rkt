@@ -50,6 +50,52 @@
                     (equal? (swisstable-ref st k #f) (- (K-id k) 1000)))))
      (void (list A B B2))))
 
+;; A comparison that only reads the table (its count, an iteration, or
+;; a collection first) does not change its layout, so the lookup that
+;; called it finishes; a read of a weak table can sweep it, and a
+;; sweep that clears nothing is not a change
+(define readonly-program
+  '(module readonly racket/base
+     (require racket/swisstable)
+     (define-values (mode weakness) (apply values (map (lambda (s) (read (open-input-string s)))
+                                                       (vector->list (current-command-line-arguments)))))
+     (define t #f)
+     (define calls 0)
+     (struct k (n)
+       #:property prop:equal+hash
+       (list (lambda (a b rec)
+               (set! calls (add1 calls))
+               (when (> calls 200) (display "loop") (exit 0))
+               (case mode
+                 [(count) (swisstable-count t)]
+                 [(iter) (for ([(a b) (in-swisstable t)]) (void))]
+                 [(gc) (collect-garbage 'minor) (swisstable-count t)])
+               (= (k-n a) (k-n b)))
+             (lambda (a rec) 1)
+             (lambda (a rec) 1)))
+     (set! t (if (eq? weakness 'weak) (make-swisstable-weak) (make-swisstable-ephemeron)))
+     (define keys (for/list ([i 3]) (k i)))
+     (for ([x (in-list keys)]) (swisstable-set! t x 'v))
+     (display (swisstable-ref t (k 2) #f))
+     (void keys)))
+
+(define (run-readonly dir mode weakness)
+  (define file (build-path dir "readonly.rkt"))
+  (unless (file-exists? file)
+    (call-with-output-file file (lambda (o) (write readonly-program o))))
+  (define-values (p out in err)
+    (subprocess #f #f #f (find-exe) (path->string file) (format "~s" mode) (format "~s" weakness)))
+  (close-output-port in)
+  (define out-box (box ""))
+  (define readers (list (thread (lambda () (set-box! out-box (port->string out))))
+                        (thread (lambda () (port->string err)))))
+  (unless (sync/timeout 120 p) (subprocess-kill p #t))
+  (sync p)
+  (for-each thread-wait readers)
+  (close-input-port out)
+  (close-input-port err)
+  (list (subprocess-status p) (unbox out-box)))
+
 (define (run dir weakness op n)
   (define file (build-path dir "reentry.rkt"))
   (unless (file-exists? file)
@@ -90,7 +136,15 @@
       (cond
         [(equal? got expect) (printf "~a ~a ~a: ok\n" weakness op n) 0]
         [else (printf "~a ~a ~a: FAILED, got ~s\n" weakness op n got) 1])))
+  (define readonly-failures
+    (for*/sum ([mode '(count iter gc)]
+               [weakness '(weak ephemeron)])
+      (define got (run-readonly dir mode weakness))
+      (cond
+        [(equal? got '(0 "v")) (printf "read-only ~a ~a: ok\n" mode weakness) 0]
+        [else (printf "read-only ~a ~a: FAILED, got ~s\n" mode weakness got) 1])))
   (delete-directory/files dir)
+  (set! failures (+ failures readonly-failures))
   (unless (zero? failures)
     (error 'swisstable-reentry "~a case(s) failed" failures)))
 
