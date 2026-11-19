@@ -203,38 +203,41 @@
   ;; byte-granularly across partial writes and waiting on the write-ready
   ;; event when it would block. Mirrors `flush-buffer-fully`'s lock discipline:
   ;; may temporarily release the lock, and unlocks itself before escaping on
-  ;; error (since `with-lock` uses `begin0`, not `dynamic-wind`).
+  ;; error (since `with-lock` uses `begin0`, not `dynamic-wind`). The port
+  ;; can be closed before the call or while the lock is released; both
+  ;; raise the same error as other writes, and bytes written so far are
+  ;; counted as each `rktio_writev` returns.
   [write-bytes-list-fully
-   (lambda (bstrs)
+   (lambda (who bstrs)
      (slow-mode!)
+     (check-not-closed who this)
      (flush-buffer-fully #f)
+     (check-not-closed who this)
      (let loop ([rem (for/list ([b (in-list bstrs)]
                                 #:unless (fx= 0 (bytes-length b)))
                        (vector b 0 (bytes-length b)))])
-       (cond
-         [(null? rem)
-          ;; account for the written bytes: advance the port's offset and,
-          ;; if line counting is on, update line/column from each slice.
-          (for ([b (in-list bstrs)] #:unless (fx= 0 (bytes-length b)))
-            (port-count! this (bytes-length b) b 0))]
-         [(not bstr) (void)]           ; closed while lock was released
-         [else
-          (define n (rktio_writev_pinned
-                     rktio fd
-                     (list->vector (map (lambda (t) (vector-ref t 0)) rem))
-                     (list->vector (map (lambda (t) (vector-ref t 1)) rem))
-                     (list->vector (map (lambda (t) (vector-ref t 2)) rem))))
-          (cond
-            [(rktio-error? n)
-             (port-unlock this)
-             (send fd-output-port this raise-write-error n)]
-            [(eqv? n 0)
-             ;; would block: release lock, wait for write-ready, retry
-             (port-unlock this)
-             (sync evt)
-             (port-lock this)
-             (loop rem)]
-            [else (loop (advance-slices rem n))])])))]
+       (unless (null? rem)
+         (define n (rktio_writev_pinned
+                    rktio fd
+                    (list->vector (map (lambda (t) (vector-ref t 0)) rem))
+                    (list->vector (map (lambda (t) (vector-ref t 1)) rem))
+                    (list->vector (map (lambda (t) (vector-ref t 2)) rem))))
+         (cond
+           [(rktio-error? n)
+            (port-unlock this)
+            (send fd-output-port this raise-write-error n)]
+           [(eqv? n 0)
+            ;; would block: release lock, wait for write-ready, retry
+            (port-unlock this)
+            (sync evt)
+            (port-lock this)
+            (check-not-closed who this)
+            (loop rem)]
+           [else
+            ;; account for the written bytes: advance the port's offset
+            ;; and, if line counting is on, update line/column
+            (count-slices! this rem n)
+            (loop (advance-slices rem n))]))))]
 
   #:private
   ;; lock held
@@ -450,6 +453,14 @@
 ;; Advance a remaining-slices list past `n` written bytes (byte-granular):
 ;; drop whole slices whose length is <= remaining, and advance the start of
 ;; the slice that straddles the boundary. Each slice is a (vector bstr start end).
+(define (count-slices! p rem n)
+  (unless (or (eqv? n 0) (null? rem))
+    (define t (car rem))
+    (define start (vector-ref t 1))
+    (define amt (fxmin n (fx- (vector-ref t 2) start)))
+    (port-count! p amt (vector-ref t 0) start)
+    (count-slices! p (cdr rem) (fx- n amt))))
+
 (define (advance-slices rem n)
   (cond
     [(eqv? n 0) rem]
@@ -464,9 +475,9 @@
 
 ;; Public entry: scatter/gather write `bstrs` (a list of byte strings) to an
 ;; fd-output-port, taking the port lock for the duration.
-(define (fd-output-port-write-bytes-list! out bstrs)
+(define (fd-output-port-write-bytes-list! who out bstrs)
   (with-lock out
-    (send fd-output-port out write-bytes-list-fully bstrs)))
+    (send fd-output-port out write-bytes-list-fully who bstrs)))
 
 ;; in atomic mode or with custodian lock
 ;; current custodian must not be shut down

@@ -1261,6 +1261,51 @@
   (subprocess-wait sp))
 
 ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; `write-bytes*` (CS only): a few large slices to a file-stream port
+;; take the vectored path
+
+(let ([write-bytes* (namespace-variable-value 'write-bytes* #t (lambda () #f))])
+  (when write-bytes*
+    (define path (make-temporary-file "wbstar~a"))
+    (define (file-bytes) (call-with-input-file path (lambda (i) (read-bytes (* 4 1024 1024) i))))
+    ;; contents, position, and line counting
+    (let ([segs (list (make-bytes 65536 49) (make-bytes 65536 50) #"x\ny")])
+      (call-with-output-file path #:exists 'truncate
+        (lambda (o)
+          (port-count-lines! o)
+          (test 131075 write-bytes* segs o)
+          (test 131075 file-position o)
+          (test '(2 1 131076) call-with-values (lambda () (port-next-location o)) list)))
+      (test (apply bytes-append segs) file-bytes))
+    ;; already closed: same error as other writes, nothing written
+    (let ([o (open-output-file path #:exists 'truncate)])
+      (close-output-port o)
+      (err/rt-test (write-bytes* (list (make-bytes 65536 65) (make-bytes 65536 66)) o)
+                   exn:fail?
+                   #rx"output port is closed")
+      (test 0 file-size path))
+    ;; closed while the writer waits for the pipe to drain
+    (when (and (memq (system-type) '(unix macosx))
+               (file-exists? "/bin/sleep"))
+      (define-values (sp stdout-in stdin-out stderr-in) (subprocess #f #f #f "/bin/sleep" "10"))
+      (define chunk (make-bytes (* 256 1024) 0))
+      (define result 'none)
+      (define t (thread (lambda ()
+                          (set! result
+                                (with-handlers ([exn:fail? exn-message])
+                                  (write-bytes* (list chunk chunk chunk chunk) stdin-out))))))
+      (sleep 0.3)
+      (close-output-port stdin-out)
+      (test t sync/timeout 10 t)
+      (test #t (lambda (r) (and (string? r) (regexp-match? #rx"output port is closed" r))) result)
+      (subprocess-kill sp #t)
+      (subprocess-wait sp)
+      (close-input-port stdout-in)
+      (close-input-port stderr-in))
+    (delete-file path)))
+
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Check reader error-message formatting for a struct port
 
 (let ()
