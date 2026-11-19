@@ -48,9 +48,12 @@
 
 (define-place-local pack-on? #f)
 (define-place-local pack-port #f)
-(define-place-local pack-sema #f)   ; posted when the pack port is released
-(define-place-local pack-owner #f)  ; thread that is reading the pack port, or #f
+(define-place-local pack-owner #f)  ; (cons thread released-semaphore) while a thread reads the pack port, or #f
 (define-place-local pack-guard #f)
+;; The index tables are immutable: an operation on a mutable `equal?`
+;; table holds a lock that a thread can be swapped out with, and a
+;; thread killed there would leave it held, blocking every later load in
+;; the place. Dropping a member replaces a table.
 (define-place-local pack-by-src #f)  ; source path bytes -> compiled path bytes
 (define-place-local pack-by-zo #f)   ; compiled path bytes -> (vector offset length kind table-bytes parsed-table source-path-bytes)
 (define-place-local pack-mtime-ns #f) ; the pack file's modification time
@@ -60,7 +63,6 @@
 (define (startup-pack-place-init!)
   (set! pack-on? #f)
   (set! pack-port #f)
-  (set! pack-sema #f)
   (set! pack-owner #f)
   (set! pack-guard #f)
   (set! pack-by-src #f)
@@ -202,9 +204,7 @@
                   (equal? (header-ref header 'vm) (symbol->string (system-type 'vm)))
                   (equal? (header-ref header 'library-subpath) (path->string (system-library-subpath #f)))
                   (equal? (header-ref header 'modes) (modes-string)))
-             (let ([by-src (make-hash)]
-                   [by-zo (make-hash)]
-                   [n (read-u32 index-port)]
+             (let ([n (read-u32 index-port)]
                    ;; directory form, so that root + relative bytes is
                    ;; exactly the path the resolver builds for the member
                    [root-bytes (let ([v (make-vector (vector-length roots) #f)])
@@ -215,8 +215,9 @@
                                          (vector-set! v j (path->bytes (path->directory-path (simplify-path r #f))))))
                                      (rloop (add1 j))))
                                  v)])
-               (let loop ([i 0])
-                 (when (< i n)
+               (let loop ([i 0] [by-src #hash()] [by-zo #hash()])
+                 (cond
+                  [(< i n)
                    (let* ([tag (read-byte index-port)]
                           [root (cond
                                   [(= tag 255) #""]
@@ -238,14 +239,15 @@
                        (let* ([kind (read-byte index-port)]
                               [tbytes (read-bytes (read-u16 index-port) index-port)])
                          ;; a member under an unknown root is skipped
-                         (when src
-                           (hash-set! by-src src zo)
-                           (hash-set! by-zo zo (vector off len kind tbytes #f src))))))
-                   (loop (add1 i))))
-               (set! pack-by-src by-src)
-               (set! pack-by-zo by-zo)
+                         (if src
+                             (loop (add1 i)
+                                   (hash-set by-src src zo)
+                                   (hash-set by-zo zo (vector off len kind tbytes #f src)))
+                             (loop (add1 i) by-src by-zo)))))]
+                  [else
+                   (set! pack-by-src by-src)
+                   (set! pack-by-zo by-zo)]))
                (set! pack-port in)
-               (set! pack-sema (make-semaphore 0))
                (set! pack-guard (current-security-guard))
                (set! pack-mtime-ns (hash-ref st 'modify-time-nanoseconds))
                (set! pack-roots (current-compiled-file-roots))
@@ -278,8 +280,8 @@
        #t]
       [else
        (pack-debug "startup-pack: ~a does not match the pack; dropped" zo)
-       (hash-remove! pack-by-zo zo)
-       (hash-remove! pack-by-src (vector-ref e 5))
+       (set! pack-by-zo (hash-remove pack-by-zo zo))
+       (set! pack-by-src (hash-remove pack-by-src (vector-ref e 5)))
        #f])))
 
 ;; As `choose-file-to-load` decides: with the source there, the compiled
@@ -361,26 +363,27 @@
 ;; actions, so an owner that is killed within the span never releases;
 ;; the next user then takes over from the dead owner (each read seeks
 ;; to its own position first). Ownership is taken in atomic mode, so
-;; that a thread cannot be killed between winning and recording it;
-;; `pack-sema` only wakes waiters.
+;; that a thread cannot be killed between winning and recording it.
+;; Each owner has its own semaphore, posted on release, and waiters
+;; wait for that owner's release or death; a semaphore shared by all
+;; owners lost a wake-up when an owner was killed after taking over
+;; from one that a waiter was still watching.
 (define (acquire-pack!)
   (let loop ()
     (start-atomic)
     (let ([owner pack-owner])
       (cond
-        [(or (not owner) (thread-dead? owner))
-         (set! pack-owner (current-thread))
+        [(or (not owner) (thread-dead? (car owner)))
+         (set! pack-owner (cons (current-thread) (make-semaphore 0)))
          (end-atomic)]
         [else
          (end-atomic)
-         (sync pack-sema (thread-dead-evt owner))
+         (sync (semaphore-peek-evt (cdr owner)) (thread-dead-evt (car owner)))
          (loop)]))))
 
 (define (release-pack!)
   (start-atomic)
-  (set! pack-owner #f)
-  ;; at most one pending wake-up
-  (let drain ()
-    (when (semaphore-try-wait? pack-sema) (drain)))
-  (semaphore-post pack-sema)
+  (let ([owner pack-owner])
+    (set! pack-owner #f)
+    (when owner (semaphore-post (cdr owner))))
   (end-atomic))
