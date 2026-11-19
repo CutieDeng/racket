@@ -140,6 +140,77 @@
            "status ~a, body ran ~a times, ~a retries\n~a~a" status runs retries out err)
     (delete-directory/files dir))
 
+;; the same for a dependency, while the dependent is compiled: the
+  ;; failed open is reported as a missing module during expansion
+  (let ()
+    (define dir (make-temporary-directory "cm-retry-~a"))
+    (define a (build-path dir "a.rkt"))
+    (define b (build-path dir "b.rkt"))
+    (write-file! a (format "~s\n" '(module a '#%kernel (#%require "b.rkt"))))
+    (write-file! b (format "~s\n" '(module b '#%kernel (display "b runs\n"))))
+    (define-values (s1 o1 e1 t1)
+      (run dir "-l" "racket/base" "-l" "compiler/cm"
+           "-e" (format "(managed-compile-zo ~s)" (path->string b))))
+    (unless (eqv? s1 0) (error 'cm-load-retry "setup compile failed\n~a~a" o1 e1))
+    (define-values (status out err secs)
+      (run dir "-l" "racket/base" "-l" "compiler/cm"
+           "-e" count-retries
+           "-e" (format "~s"
+                        `(let ([orig (current-load)]
+                               [first? #t])
+                           (current-load
+                            (lambda (p n)
+                              (when (and first?
+                                         (let-values ([(b name d?) (split-path p)])
+                                           (equal? name (string->path "b_rkt.zo"))))
+                                (set! first? #f)
+                                (delete-file p))
+                              (orig p n)))
+                           (managed-compile-zo ,(path->string a))
+                           (display (file-exists? (build-path ,(path->string dir) "compiled" "a_rkt.zo")))))))
+    (define retries (length (regexp-match* #rx"RETRY" out)))
+    (check "dependency's compiled file gone at open"
+           (and (eqv? status 0) (= retries 1) (regexp-match? #rx"#t$" out))
+           "status ~a, ~a retries\n~a~a" status retries out err)
+    (delete-directory/files dir))
+
+  ;; a compiled file that cannot be read (here: no permission) is not a
+  ;; replaced one: the error surfaces, without retries and without
+  ;; loading the source instead
+  (let ()
+    (define dir (make-temporary-directory "cm-retry-~a"))
+    (define a (build-path dir "a.rkt"))
+    (write-file! a (format "~s\n" '(module a '#%kernel (display "a runs\n"))))
+    (define-values (s1 o1 e1 t1)
+      (run dir "-l" "racket/base" "-l" "compiler/cm"
+           "-e" (format "(managed-compile-zo ~s)" (path->string a))))
+    (unless (eqv? s1 0) (error 'cm-load-retry "setup compile failed\n~a~a" o1 e1))
+    (define zo (build-path dir "compiled" "a_rkt.zo"))
+    (define-values (status out err secs)
+      (run dir "-l" "racket/base" "-l" "compiler/cm"
+           "-e" count-retries
+           "-e" (format "~s"
+                        `(let ([orig (current-load)]
+                               [first? #t])
+                           (current-load
+                            (lambda (p n)
+                              (when (and first?
+                                         (let-values ([(b name d?) (split-path p)])
+                                           (equal? name (string->path "a_rkt.zo"))))
+                                (set! first? #f)
+                                (file-or-directory-permissions p 0))
+                              (orig p n)))
+                           (parameterize ([current-load/use-compiled
+                                           (make-compilation-manager-load/use-compiled-handler)])
+                             (dynamic-require (string->path ,(path->string a)) #f))))))
+    (when (file-exists? zo) (file-or-directory-permissions zo #o600))
+    (define retries (length (regexp-match* #rx"RETRY" out)))
+    (define runs (length (regexp-match* #rx"a runs" out)))
+    (check "unreadable compiled file"
+           (and (not (eqv? status 0)) (= retries 0) (= runs 0))
+           "status ~a, ~a retries, body ran ~a times\n~a~a" status retries runs out err)
+    (delete-directory/files dir))
+
   (unless (zero? failures)
     (error 'cm-load-retry "~a case(s) failed" failures)))
 

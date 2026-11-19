@@ -132,6 +132,30 @@
 ;; But only treat this re-entry like a recursive calls if the compilation environment
 ;; hasn't changed (since a change suggests that a macro is trying to do some other
 ;; sort of evaluation or compilation).
+;; Whether `exn` reports a file that does not exist. A failed open of a
+;; module file is re-raised as a missing-module error (a syntax error
+;; during expansion) whose message carries the system error code:
+;; "errno=2" (ENOENT), "rkt_err=3" (rktio's does-not-exist) or, on
+;; Windows, "win_err=2" or "=3". Another code, such as a permission
+;; error or too many open files, does not mean that the compiled file
+;; was replaced, and is not retried.
+(define (not-found-error? exn)
+  (cond
+    [(exn:fail:filesystem:errno? exn)
+     (let ([e (exn:fail:filesystem:errno-errno exn)])
+       (case (cdr e)
+         [(posix) (eqv? (car e) 2)]
+         [(windows) (and (memv (car e) '(2 3)) #t)]
+         [else #f]))]
+    [(regexp-match #rx"\n  system error: [^\n]*; (errno|rkt_err|win_err)=([0-9]+)" (exn-message exn))
+     => (lambda (m)
+          (define code (string->number (caddr m)))
+          (cond
+            [(equal? (cadr m) "errno") (eqv? code 2)]
+            [(equal? (cadr m) "rkt_err") (eqv? code 3)]
+            [else (and (memv code '(2 3)) #t)]))]
+    [else #f]))
+
 ;; Whether `exn`, raised by a failed open, names a compiled file that
 ;; the default load handler may have chosen for source `path` (or its
 ;; ".ss" alternative) under the current roots and modes. The path is
@@ -249,7 +273,11 @@
       ;; whose load has its own handler) surface after one run.
       (with-handlers ([(lambda (exn)
                          (and mod-name
-                              (exn:fail:filesystem? exn)
+                              (or (exn:fail:filesystem? exn)
+                                  ;; the expansion-time variant of a failed
+                                  ;; module load is an `exn:fail:syntax`:
+                                  (exn:missing-module? exn))
+                              (not-found-error? exn)
                               (vanished-compiled-file? exn path)
                               (or (file-exists? path)
                                   (let ([p2 (rkt->ss path)])
