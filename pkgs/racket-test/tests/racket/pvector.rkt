@@ -2132,8 +2132,11 @@
   (when direct?
     (check-eq? pv received)
     ;; a pvector with an element that would need conversion is refused
+    ;; when sent; without OS-level places `place-message-allowed?` is #t
+    ;; for every value, as upstream, since a message never leaves the
+    ;; address space (see th-place.rkt and pvector.rktl)
     (define mutable-pv (pvector (string-copy "b")))
-    (check-false (place-message-allowed? mutable-pv))
+    (check-equal? (place-message-allowed? mutable-pv) (not (place-enabled?)))
     (check-exn #rx"(cannot transmit|place-message-allowed\\?)"
                (lambda () (place-channel-put in mutable-pv)))))
 

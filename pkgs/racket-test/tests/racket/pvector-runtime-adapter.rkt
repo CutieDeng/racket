@@ -268,7 +268,10 @@
       (check-true (place-message-allowed? a))
       (check-true (place-message-allowed? (vector a)))
       (check-true (place-message-allowed? (core-pvector-empty)))
-      (check-false (place-message-allowed? (core-list->pvector (list (vector 1)))))
+      ;; refused with OS-level places; without them every value is
+      ;; allowed, as upstream (see th-place.rkt)
+      (check-equal? (place-message-allowed? (core-list->pvector (list (vector 1))))
+                    (not (place-enabled?)))
       (check-place-send-round-trips a)
       (check-place-send-round-trips (core-pvector-empty)))
     (check-true (procedure? core-pvector-cursor-start))
