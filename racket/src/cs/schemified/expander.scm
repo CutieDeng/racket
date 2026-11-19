@@ -80047,18 +80047,7 @@
                           (if (memq
                                (1/use-compiled-file-check)
                                '(modify-seconds exists))
-                            (if (file-exists? pack-path_0)
-                              (not
-                               (file-exists?
-                                (let ((sfx_0 #vu8(46 115 116 97 108 101)))
-                                  (path-adjust-extension
-                                   'path-add-extension
-                                   #vu8(95)
-                                   subbytes
-                                   pack-path_0
-                                   sfx_0
-                                   #t))))
-                              #f)
+                            (file-exists? pack-path_0)
                             #f)
                           #f)
                         #f)

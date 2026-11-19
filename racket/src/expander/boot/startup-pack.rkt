@@ -13,9 +13,8 @@
 ;; "repl-startup-pack-dev-2026-10-26.md".
 ;;
 ;; The pack applies only in the configuration it was built for:
-;; default compiled-file roots and modes, the default load handler, the security guard that was
-;; current at startup, and no "<pack>.stale" sentinel (written by the
-;; compilation manager when it rewrites a member). Otherwise every
+;; default compiled-file roots and modes, the default load handler, and
+;; the security guard that was current at startup. Otherwise every
 ;; lookup says "not here" and the original paths run. The compiled-file
 ;; roots, modes and timestamp check are checked again on every use of a
 ;; member, since a `parameterize` (errortrace, coverage tools) can
@@ -168,8 +167,7 @@
                       (null? (cdr modes))
                       (equal? (car modes) (string->path "compiled"))))
                (memq (use-compiled-file-check) '(modify-seconds exists))
-               (file-exists? pack-path)
-               (not (file-exists? (path-add-extension pack-path #".stale"))))
+               (file-exists? pack-path))
       (let* ([in (open-input-file pack-path)]
              ;; the time of the file that `in` reads: stat by path, then
              ;; make sure that the path still names that file

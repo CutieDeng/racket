@@ -1,6 +1,5 @@
 #lang racket/base
-(require setup/private/startup-pack
-         syntax/private/modcode-noctc
+(require syntax/private/modcode-noctc
          syntax/modread
          setup/private/dirs
          racket/file
@@ -938,11 +937,7 @@
        (write-deps code-or-bytes zo-name path->mode dest-roots path src-sha1
                    external-deps external-module-deps reader-deps
                    up-to-date collection-cache read-src-syntax)])
-    (trace-printf "wrote zo file: ~a" zo-name)
-    ;; a rewritten member of the startup pack makes the pack stale
-    ;; until the next `raco setup` rebuilds it
-    (when (startup-pack-member? zo-name)
-      (mark-startup-pack-stale!)))
+    (trace-printf "wrote zo file: ~a" zo-name))
 
   (unless code-or-bytes
     ;; If we didn't get any code back, then we could be in a situation where

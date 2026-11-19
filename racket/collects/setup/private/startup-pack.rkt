@@ -2,9 +2,8 @@
 ;; The startup pack: one file carrying the compiled forms of the modules
 ;; a default REPL loads, with an index from collection references and
 ;; source paths to the members. The expander consults it at startup
-;; (see racket/src/expander/boot/startup-pack.rkt); this module builds
-;; it (`raco setup`) and keeps it honest (the compilation manager marks
-;; it stale when it rewrites a member).
+;; (see racket/src/expander/boot/startup-pack.rkt), checking each member
+;; against its files on every use; this module builds it (`raco setup`).
 ;;
 ;; Format v5:
 ;;   #"RKTPK5\n" <u32 header-len> <header s-exp> <u32 index-len> <index> <members...>
@@ -37,8 +36,6 @@
          startup-pack-roots
          build-startup-pack
          verify-startup-pack
-         startup-pack-member?
-         mark-startup-pack-stale!
          clear-startup-pack-stale!)
 
 (define MAGIC #"RKTPK5\n")
@@ -46,8 +43,7 @@
 ;; The pack's path depends on the VM. Only Racket CS reads a pack (its
 ;; "main.sps" calls `startup-pack-init!`; Racket BC never does), so only
 ;; Racket CS has one. On any other VM the result is #f, and then
-;; `raco setup` neither builds nor deletes a pack and the compilation
-;; manager never marks one stale. A CS and a BC build can share one
+;; `raco setup` neither builds nor deletes a pack. A CS and a BC build can share one
 ;; installation tree ("compiled" and "compiled/bc"); before this, a BC
 ;; `raco setup` there replaced the CS pack with one that carried a
 ;; `vm "racket"` header, which Racket CS rejects.
@@ -367,34 +363,9 @@
             1)))))
 
 ;; ---------------------------------------------------------------------
-;; staleness, for the compilation manager
-
-(define member-table #f) ; #f = not loaded; hash of zo-path string -> #t; 'none = no pack
-
-(define (startup-pack-member? zo-path)
-  (define pack (startup-pack-path))
-  (cond
-    [(not pack) #f]
-    [else
-     (unless member-table
-       (set! member-table
-             (with-handlers ([exn:fail? (lambda (e) 'none)])
-               (if (file-exists? pack)
-                   (call-with-input-file pack
-                     (lambda (in)
-                       (define-values (header index) (read-pack-index in))
-                       (define roots (pack-root-bytes))
-                       (for/hash ([e (in-list index)])
-                         (values (path->bytes (pack-decode-path roots (vector-ref e 6) (vector-ref e 1))) #t))))
-                   'none))))
-     (and (hash? member-table)
-          (hash-ref member-table (path->bytes (path->complete-path zo-path)) #f))]))
-
-(define (mark-startup-pack-stale!)
-  (define stale (startup-pack-stale-path))
-  (when stale
-    (with-handlers ([exn:fail? void])
-      (call-with-output-file stale #:exists 'truncate void))))
+;; The compilation manager of earlier versions wrote "<pack>.stale" when
+;; it rewrote a member; the runtime now checks members itself, and
+;; `raco setup` removes a leftover sentinel.
 
 (define (clear-startup-pack-stale! [pack (startup-pack-path)])
   (define stale (startup-pack-stale-path pack))
