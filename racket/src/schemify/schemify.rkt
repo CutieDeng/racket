@@ -237,6 +237,19 @@
       new-knowns))
   ;; Mutated to communicate the final `knowns`
   (define final-knowns knowns)
+  ;; Names at the linklet level, which local `set!` conversion must not
+  ;; confuse with local variables of the same name
+  (define top-names
+    (and eliminate-set!?
+         (let ([ht (make-hasheq)])
+           (for ([id (in-hash-keys imports)]) (hash-set! ht id #t))
+           (for ([id (in-hash-keys exports)]) (hash-set! ht id #t))
+           (for ([form (in-list l)])
+             (match form
+               [`(define-values ,ids ,_)
+                (for ([id (in-list (unwrap-list ids))]) (hash-set! ht (unwrap id) #t))]
+               [`,_ (void)]))
+           ht)))
   ;; While schemifying, add calls to install exported values in to the
   ;; corresponding exported `variable` records, but delay those
   ;; installs to the end, if possible
@@ -294,7 +307,7 @@
         ;; variables are not treated as mutable from here on
         (define form (if (and eliminate-set!?
                               (not (aim? target 'cify)))
-                         (eliminate-local-set! (car l) prim-knowns knowns imports mutated)
+                         (eliminate-local-set! (car l) prim-knowns knowns imports mutated top-names)
                          (car l)))
         (define schemified (schemify form
                                      prim-knowns primitives knowns mutated imports exports extra-variables simples

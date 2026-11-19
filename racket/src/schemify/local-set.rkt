@@ -69,7 +69,11 @@
               parent-lam             ; token for function enclosing the `letrec-values`
               [escapes? #:mutable]))
 
-(define (eliminate-local-set! v prim-knowns knowns imports mutated)
+;; `top-names` holds the linklet's imported, exported and defined
+;; names: a local binding with one of those names is not a candidate,
+;; since variables are identified by symbol here (names from the
+;; expander are distinct, but direct linklet input need not be)
+(define (eliminate-local-set! v prim-knowns knowns imports mutated top-names)
   (cond
     [(not (has-set!? v)) v]
     [else
@@ -79,7 +83,7 @@
      (define lam->loop (make-hasheq)) ; lambda form -> loop
      (define bound (make-hasheq))     ; symbol -> #t, for every local binding
      (define dups (make-hasheq))      ; symbol -> #t, when bound more than once
-     (collect! v cands order loops lam->loop bound dups)
+     (collect! v cands order loops lam->loop bound dups top-names)
      ;; Candidates in source order, so that the ones taken when there are
      ;; more than `MAX-CANDIDATES` do not depend on hashing of (uninterned)
      ;; symbols, which follows object addresses
@@ -130,10 +134,11 @@
 ;; ----------------------------------------
 ;; Collect candidate variables and loops
 
-(define (collect! top-v cands order loops lam->loop bound dups)
+(define (collect! top-v cands order loops lam->loop bound dups top-names)
   (define (bind! id)
     (define s (unwrap id))
-    (when (hash-ref bound s #f)
+    (when (or (hash-ref bound s #f)
+              (hash-ref top-names s #f))
       (hash-set! dups s #t))
     (hash-set! bound s #t))
   (define (bind-formals! formals)

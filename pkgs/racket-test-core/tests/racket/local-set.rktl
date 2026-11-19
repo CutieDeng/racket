@@ -14,7 +14,9 @@
 ;; The conversion is on only when `PLT_LINKLET_LOCAL_SET` is set;
 ;; "local-set-enabled.rkt" in racket-test runs this file with it on.
 
-(require racket/flonum)
+(require racket/flonum
+         (only-in racket/linklet
+                  compile-linklet instantiate-linklet instance-variable-value))
 
 (define ls-trace '())
 (define ls-ks '())
@@ -402,5 +404,19 @@
       'ok))
   (for ([p (list f g h i)])
     (err/rt-test (p (random 1)) exn:fail:contract:arity?)))
+
+;; In direct linklet input, a local variable can have the name of a
+;; definition; an assignment to the definition is not rewritten
+(let ()
+  (define lk
+    (compile-linklet
+     '(linklet () (x g f)
+        (define-values (x) 0)
+        (define-values (g f)
+          (values (lambda (v) (set! x v))
+                  (lambda (n) (let-values ([(x) n]) (begin (set! x (+ x 1)) x))))))))
+  (define inst (instantiate-linklet lk '()))
+  ((instance-variable-value inst 'g) 42)
+  (test 42 instance-variable-value inst 'x))
 
 (report-errs)
