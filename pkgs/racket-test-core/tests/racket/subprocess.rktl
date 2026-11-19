@@ -594,6 +594,93 @@
     (close-input-port e)))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;;; signals around `fork`
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(unless (eq? 'windows (system-type))
+  (define (run-script script #:group? [group? #f] #:ignore-int? [ignore-int? #f])
+    (define-values (sp o i e)
+      (parameterize ([subprocess-group-enabled group?])
+        (if ignore-int?
+            (subprocess #f #f #f "/bin/sh" "-c" "trap '' INT; exec \"$0\" -e \"$1\"" self script)
+            (subprocess #f #f #f self "-e" script))))
+    (close-output-port i)
+    (define line (read-line o))
+    (sync sp)
+    (close-input-port o)
+    (close-input-port e)
+    (list (subprocess-status sp) line))
+
+  ;; A child in a new process group does not get a signal sent to the
+  ;; parent's group while the child is being created. The script runs
+  ;; in its own group, with a helper that keeps sending SIGINT to that
+  ;; group, and counts children killed by SIGINT. Mac OS still delivers
+  ;; one now and then (2 of 5000, and also in a C program that does the
+  ;; same steps), apparently a signal already on its way to the group's
+  ;; members when the child left it; without the fix, all 50 die.
+  (test #t
+        (lambda (r) (and (eqv? (car r) 0) ((string->number (cadr r)) . <= . 2)))
+        (run-script
+        #:group? #t
+        (format "~s"
+                '(parameterize-break #f
+                   (define-values (h ho hi he)
+                     (subprocess #f #f #f "/bin/sh" "-c" "trap '' INT; while :; do kill -INT 0; done"))
+                   (sleep 0.1)
+                   (define killed
+                     (for/sum ([k (in-range 50)])
+                       (define-values (sp o i e)
+                         (parameterize ([subprocess-group-enabled #t])
+                           (subprocess #f #f #f "/bin/sleep" "0.05")))
+                       (sync sp)
+                       (close-output-port i)
+                       (close-input-port o)
+                       (close-input-port e)
+                       (if (eqv? (subprocess-status sp) (+ 128 2)) 1 0)))
+                   (subprocess-kill h #t)
+                   (sync h)
+                   (printf "~a\n" killed)
+                   (flush-output)
+                   (exit 0)))))
+
+  ;; A signal sent to a group child as soon as `subprocess` returns
+  ;; is not lost
+  (test 50 'group-child-signal
+        (for/sum ([k (in-range 50)])
+          (define-values (sp o i e)
+            (parameterize ([subprocess-group-enabled #t])
+              (subprocess #f #f #f "/bin/sleep" "5")))
+          (subprocess-kill sp 'terminate)
+          (sync sp)
+          (close-output-port i)
+          (close-input-port o)
+          (close-input-port e)
+          (if (eqv? (subprocess-status sp) (+ 128 15)) 1 0)))
+
+  ;; With SIGINT inherited as ignored, a child with `'interrupt` reset
+  ;; gets a SIGINT sent as soon as `subprocess` returns
+  (test '(0 "50")
+        run-script
+        #:ignore-int? #t
+        (format "~s"
+                '(let ()
+                   (define n
+                     (for/sum ([k (in-range 50)])
+                       (define-values (sp o i e)
+                         (parameterize ([current-subprocess-reset-signals '(interrupt)])
+                           (subprocess #f #f #f "/bin/sleep" "5")))
+                       (subprocess-kill sp 'interrupt)
+                       (define r (sync/timeout 2 sp))
+                       (unless r
+                         (subprocess-kill sp 'kill)
+                         (sync sp))
+                       (close-output-port i)
+                       (close-input-port o)
+                       (close-input-port e)
+                       (if (and r (eqv? (subprocess-status sp) (+ 128 2))) 1 0)))
+                   (printf "~a\n" n)))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;; process groups
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 

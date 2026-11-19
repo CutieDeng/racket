@@ -468,8 +468,8 @@ char *rktio_strndup(char *s, intptr_t len);
 
 #ifdef RKTIO_SYSTEM_UNIX
 void rktio_set_signal_handler(int sig_id, void (*proc)(int));
-void rktio_restore_modified_signal_dispositions();
 void rktio_restore_modified_signal_dispositions_except(const int *skip, int n);
+void rktio_discard_pending_signals();
 #endif
 void rktio_forget_os_signal_handler(rktio_t *rktio);
 
