@@ -304,23 +304,24 @@
       (write-bytes (u32 (bytes-length header-bytes)) o) (write-bytes header-bytes o)
       (write-bytes (u32 (bytes-length ib)) o) (write-bytes ib o)
       (for ([d datas]) (write-bytes d o))))
-  (rename-file-or-directory tmp out #t)
   ;; The runtime takes a member only while its compiled file has the
   ;; length read here and is no newer than the pack; a member rewritten
-  ;; since it was read would be dropped at run time anyway, but it means
-  ;; that a build ran concurrently, so report it instead of keeping a
-  ;; pack that is partly unusable
-  (define pack-ns (file-or-directory-stat-ns out))
+  ;; or removed since it was read would be dropped at run time anyway,
+  ;; but it means that a build ran concurrently, so report it instead
+  ;; of installing a pack that is partly unusable. The check is against
+  ;; the temporary file, whose time the rename keeps, so that a pack
+  ;; another process put in place meanwhile is left alone.
+  (define pack-ns (hash-ref (file-or-directory-stat tmp) 'modify-time-nanoseconds))
   (for ([m members] [d datas])
-    (define st (file-or-directory-stat (cadr m)))
-    (unless (and (= (hash-ref st 'size) (bytes-length d))
+    (define st (with-handlers ([exn:fail:filesystem? (lambda (e) #f)])
+                 (file-or-directory-stat (cadr m))))
+    (unless (and st
+                 (= (hash-ref st 'size) (bytes-length d))
                  (<= (hash-ref st 'modify-time-nanoseconds) pack-ns))
-      (delete-file out)
+      (delete-file tmp)
       (error 'build-startup-pack "compiled file changed while the pack was built: ~a" (cadr m))))
+  (rename-file-or-directory tmp out #t)
   (values (length members) skipped-roots stale))
-
-(define (file-or-directory-stat-ns p)
-  (hash-ref (file-or-directory-stat p) 'modify-time-nanoseconds))
 
 (define (read-u32 in) (integer-bytes->integer (read-bytes 4 in) #f #f))
 (define (read-u16 in) (integer-bytes->integer (read-bytes 2 in) #f #f))

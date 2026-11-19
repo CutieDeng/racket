@@ -14,8 +14,9 @@
     [(and (pair? args) (equal? (car args) "--verify"))
      (printf "verify: ~a mismatches\n" (verify-startup-pack (cadr args)))]
     [(and (pair? args) (pair? (cdr args)))
-     (define-values (n skipped)
+     (define-values (n skipped stale)
        (build-startup-pack (car args) (map string->symbol (cdr args))))
-     (printf "wrote ~a: ~a members~a\n" (car args) n
-             (if (null? skipped) "" (format ", skipped roots ~s" skipped)))]
+     (printf "wrote ~a: ~a members~a~a\n" (car args) n
+             (if (null? skipped) "" (format ", skipped roots ~s" skipped))
+             (if (null? stale) "" (format ", left out (compiled file older than source) ~s" stale)))]
     [else (error 'startup-pack "usage: <out.pack> <root> ... | --verify <pack>")]))
