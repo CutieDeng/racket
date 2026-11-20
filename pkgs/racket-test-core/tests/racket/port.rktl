@@ -1522,5 +1522,67 @@
   (test #t values polled?))
 
 ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; A stream port whose `close` fails (here because its fd was closed
+;; underneath it) is still closed afterward, as after a successful
+;; close: later operations report a closed port, buffered input is
+;; dropped, and the port's progress evt is ready
+
+(when (and (memq (system-type) '(unix macosx))
+           (file-exists? "/bin/cat"))
+  (define unsafe-port->file-descriptor
+    (dynamic-require 'ffi/unsafe/port 'unsafe-port->file-descriptor))
+  (define unsafe-file-descriptor->port
+    (dynamic-require 'ffi/unsafe/port 'unsafe-file-descriptor->port))
+  ;; Run each check in a thread with a timeout and catch everything,
+  ;; so that a broken port reports a wrong result instead of blocking
+  ;; this thread
+  (define (bounded thunk)
+    (define result 'timeout)
+    (define t (thread (lambda ()
+                        (set! result
+                              (with-handlers ([(lambda (e) #t)
+                                               (lambda (e) (list 'exn (if (exn? e) (exn-message e) e)))])
+                                (call-with-values thunk list))))))
+    (sync/timeout 5 t)
+    result)
+  (define (raised? rx) (lambda (r) (and (pair? r) (eq? 'exn (car r)) (regexp-match? rx (cadr r)))))
+  ;; CS reports the failed close; BC closes without an error
+  (define failed-close?
+    (if (eq? 'chez-scheme (system-type 'vm))
+        (raised? #rx"error closing")
+        (lambda (r) (equal? r (list (void))))))
+  (define-values (sp stdout-in stdin-out stderr-in) (subprocess #f #f #f "/bin/cat"))
+  (define (close-underneath p mode)
+    (define fd (unsafe-port->file-descriptor p))
+    (define other (unsafe-file-descriptor->port fd 'other (list mode)))
+    (if (eq? mode 'read)
+        (close-input-port other)
+        (close-output-port other)))
+  ;; leave input in `stdout-in`'s buffer
+  (write-bytes #"hello world\n" stdin-out)
+  (flush-output stdin-out)
+  (test #"h" peek-bytes 1 0 stdout-in)
+  ;; output port
+  (close-underneath stdin-out 'write)
+  (test #t failed-close? (bounded (lambda () (close-output-port stdin-out))))
+  (test '(#t) bounded (lambda () (port-closed? stdin-out)))
+  (test #t (raised? #rx"output port is closed") (bounded (lambda () (write-bytes #"abc" stdin-out))))
+  (test #t (raised? #rx"output port is closed") (bounded (lambda () (flush-output stdin-out))))
+  (test (list (void)) bounded (lambda () (close-output-port stdin-out)))
+  ;; input port
+  (define progress (port-progress-evt stdout-in))
+  (close-underneath stdout-in 'read)
+  (test #t failed-close? (bounded (lambda () (close-input-port stdout-in))))
+  (test '(#t) bounded (lambda () (port-closed? stdout-in)))
+  (test #t (raised? #rx"input port is closed") (bounded (lambda () (read-byte stdout-in))))
+  (test #t (raised? #rx"input port is closed") (bounded (lambda () (peek-byte stdout-in))))
+  (test #t (raised? #rx"input port is closed") (bounded (lambda () (read-bytes 3 stdout-in))))
+  (test (list progress) bounded (lambda () (sync/timeout 1 progress)))
+  (test (list (void)) bounded (lambda () (close-input-port stdout-in)))
+  (subprocess-kill sp #t)
+  (subprocess-wait sp)
+  (close-input-port stderr-in))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (report-errs)
