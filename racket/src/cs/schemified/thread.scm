@@ -109,6 +109,7 @@
                 (1/replace-evt replace-evt)
                 (1/reset-future-logs-for-tracing!
                  reset-future-logs-for-tracing!)
+                (scheduler-lock-break-cell scheduler-lock-break-cell)
                 (1/semaphore-peek-evt semaphore-peek-evt)
                 (1/semaphore-peek-evt? semaphore-peek-evt?)
                 (1/semaphore-post semaphore-post)
@@ -164,6 +165,8 @@
                 (1/unsafe-os-thread-enabled? unsafe-os-thread-enabled?)
                 (unsafe-semaphore-post unsafe-semaphore-post)
                 (unsafe-semaphore-wait unsafe-semaphore-wait)
+                (unsafe-semaphore-wait/interruptible
+                 unsafe-semaphore-wait/interruptible)
                 (1/unsafe-set-on-atomic-timeout! unsafe-set-on-atomic-timeout!)
                 (1/unsafe-start-atomic unsafe-start-atomic)
                 (1/unsafe-start-breakable-atomic unsafe-start-breakable-atomic)
@@ -4574,6 +4577,56 @@
                        (end-atomic/no-barrier-exit)))))))))))
        (loop_0))
       (future-barrier-exit))))
+(define unsafe-semaphore-wait/interruptible
+  (lambda (s_0)
+    (letrec*
+     ((loop_0
+       (|#%name|
+        loop
+        (lambda ()
+          (let ((c_0 (semaphore-count s_0)))
+            (if (if (positive? c_0)
+                  (if (current-future-can-take-lock?)
+                    (unsafe-struct*-cas! s_0 2 c_0 (sub1 c_0))
+                    #f)
+                  #f)
+              (begin (memory-order-acquire) (future-barrier-exit) #t)
+              (if (cas-only-mode?)
+                (if (not (current-future-can-take-lock?))
+                  (|#%app|
+                   host:internal-error
+                   "waited on a semaphore from a future in uninterruptible mode")
+                  (if (unsafe-struct*-cas! s_0 2 0 0)
+                    (|#%app|
+                     host:internal-error
+                     "waited in uninterruptible mode on a not-ready semaphore")
+                    (unsafe-semaphore-wait/interruptible s_0)))
+                (let ((r_0
+                       (|#%app|
+                        (begin
+                          (start-atomic)
+                          (begin0
+                            (let ((c_1 (semaphore-count s_0)))
+                              (if (positive? c_1)
+                                (lambda () (loop_0))
+                                (if (ready-nonempty-queue s_0)
+                                  (let ((w_0 (current-thread/in-racket)))
+                                    (let ((n_0 (queue-add! s_0 w_0)))
+                                      (let ((interrupt-cb_0
+                                             (lambda ()
+                                               (begin
+                                                 (queue-remove-node! s_0 n_0)
+                                                 (ready-empty-queue s_0)
+                                                 (lambda () #f)))))
+                                        (|#%app|
+                                         (waiter-methods-suspend
+                                          (waiter-ref w_0))
+                                         w_0
+                                         interrupt-cb_0))))
+                                  (lambda () (loop_0)))))
+                            (end-atomic/no-barrier-exit))))))
+                  (begin (future-barrier-exit) (if r_0 #t #f))))))))))
+     (loop_0))))
 (define semaphore-wait/poll.1
   (|#%name|
    semaphore-wait/poll
@@ -8312,7 +8365,7 @@
                 (if (eq? break-enabled-cell7_0 unsafe-undefined)
                   (if (if initial?5_0 initial?5_0 at-root?4_0)
                     break-enabled-default-cell
-                    (current-break-enabled-cell))
+                    (inheritable-break-enabled-cell))
                   break-enabled-cell7_0)))
            (let ((p_0
                   (if (if at-root?4_0 at-root?4_0 initial?5_0)
@@ -9909,6 +9962,7 @@
      (hash-remove (unsafe-place-local-ref cell.3$1) t_0))))
 (define break-enabled-default-cell (make-thread-cell #t))
 (define parallel-break-disabled-cell (make-thread-cell #f))
+(define scheduler-lock-break-cell (make-thread-cell #f #t))
 (define current-breakable-atomic (make-pthread-parameter 0))
 (define current-break-enabled-cell
   (lambda ()
@@ -9917,15 +9971,26 @@
      break-enabled-key
      break-enabled-default-cell
      (unsafe-root-continuation-prompt-tag))))
+(define inheritable-break-enabled-cell
+  (lambda ()
+    (let ((c_0 (current-break-enabled-cell)))
+      (if (eq? c_0 scheduler-lock-break-cell) (make-thread-cell #f #t) c_0))))
 (define 1/break-enabled
   (|#%name|
    break-enabled
    (case-lambda
-    (() (thread-cell-ref (current-break-enabled-cell)))
+    (()
+     (let ((c_0 (current-break-enabled-cell)))
+       (if (not (eq? c_0 scheduler-lock-break-cell))
+         (thread-cell-ref c_0)
+         #f)))
     ((on?_0)
-     (begin
-       (thread-cell-set! (current-break-enabled-cell) on?_0)
-       (if on?_0 (1/check-for-break) (void)))))))
+     (let ((c_0 (current-break-enabled-cell)))
+       (if (eq? c_0 scheduler-lock-break-cell)
+         (void)
+         (begin
+           (thread-cell-set! c_0 on?_0)
+           (if on?_0 (1/check-for-break) (void)))))))))
 (define 1/check-for-break
   (|#%name|
    check-for-break
@@ -14202,7 +14267,7 @@
                            (create-parallel-thread-pool 'thread 1 1 cust_0 #t)
                            pool-in9_0)))
                     (let ((paramz_0 (current-parameterization)))
-                      (let ((break-enabled_0 (current-break-enabled-cell)))
+                      (let ((break-enabled_0 (inheritable-break-enabled-cell)))
                         (let ((thunk-in-prompt_0
                                (|#%name|
                                 thunk-in-prompt
@@ -16120,7 +16185,7 @@
                      'call-in-nested-thread
                      "custodian?"
                      cust_0))
-                  (let ((init-break-cell_0 (current-break-enabled-cell)))
+                  (let ((init-break-cell_0 (inheritable-break-enabled-cell)))
                     (let ((result_0 #f))
                       (let ((result-kind_0 #f))
                         (let ((ready-sema_0 (1/make-semaphore)))

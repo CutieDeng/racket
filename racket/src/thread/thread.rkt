@@ -45,6 +45,7 @@
          break-enabled
          check-for-break
          break-enabled-key
+         scheduler-lock-break-cell
          current-breakable-atomic
          
          thread-push-kill-callback!
@@ -89,6 +90,7 @@
            thread-engine-block
 
            current-break-enabled-cell
+           inheritable-break-enabled-cell
            check-for-break
 
            set-force-atomic-timeout-callback!
@@ -116,6 +118,7 @@
            thread-custodians-suspended?
            set-future->thread!
            current-break-enabled-cell
+           inheritable-break-enabled-cell
            parallel-break-disabled-cell
            no-results-on-abort-handler))
 
@@ -204,7 +207,7 @@
                         #:suspend-to-kill? [suspend-to-kill? #f]
                         #:break-enabled-cell [break-enabled-cell (if (or initial? at-root?)
                                                                      break-enabled-default-cell
-                                                                     (current-break-enabled-cell))]
+                                                                     (inheritable-break-enabled-cell))]
                         #:schedule? [schedule? #t]
                         #:keep-result? [keep-result? #f]
                         #:return-cells? [return-cells? #f])
@@ -1101,6 +1104,14 @@
 
 (define parallel-break-disabled-cell (make-thread-cell #f))
 
+;; The host installs this cell as the `break-enabled-key` mark while a
+;; thread waits for or holds the lock of an `equal?`-based mutable hash
+;; table (see "rumble/lock.ss" in the CS implementation). Breaks are
+;; disabled whenever it is the current cell, independent of the cell's
+;; value, so that `(break-enabled #t)` inside a key's `equal?` or hash
+;; procedure cannot enable breaks for this or later lock regions.
+(define scheduler-lock-break-cell (make-thread-cell #f #t))
+
 ;; For enable breaks despite atomic mode, such as through
 ;; `unsafe-start-breakable-atomic`; breaks are enabled as long as
 ;; `current-atomic` does not exceed `current-breakable-atomic`:
@@ -1112,13 +1123,26 @@
                                break-enabled-default-cell
                                (unsafe-root-continuation-prompt-tag)))
 
+;; For a new thread's initial break state: inside a hash-table lock
+;; region, give the thread its own disabled cell instead of
+;; `scheduler-lock-break-cell`, so that the thread can enable breaks
+(define (inheritable-break-enabled-cell)
+  (let ([c (current-break-enabled-cell)])
+    (if (eq? c scheduler-lock-break-cell)
+        (make-thread-cell #f #t)
+        c)))
+
 (define break-enabled
   (case-lambda
-    [() (thread-cell-ref (current-break-enabled-cell))]
+    [() (let ([c (current-break-enabled-cell)])
+          (and (not (eq? c scheduler-lock-break-cell))
+               (thread-cell-ref c)))]
     [(on?)
-     (thread-cell-set! (current-break-enabled-cell) on?)
-     (when on?
-       (check-for-break))]))
+     (let ([c (current-break-enabled-cell)])
+       (unless (eq? c scheduler-lock-break-cell)
+         (thread-cell-set! c on?)
+         (when on?
+           (check-for-break))))]))
 
 ;; When the continuation-mark mapping to `break-enabled-key` is
 ;; changed, or when a thread is just swapped in, then

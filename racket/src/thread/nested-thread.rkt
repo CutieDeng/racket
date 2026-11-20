@@ -15,7 +15,7 @@
 (define/who (call-in-nested-thread thunk [cust (current-custodian)])
   (check who (procedure-arity-includes/c 0) thunk)
   (check who custodian? cust)
-  (define init-break-cell (current-break-enabled-cell))
+  (define init-break-cell (inheritable-break-enabled-cell))
   (define result #f)
   (define result-kind #f)
   (define ready-sema (make-semaphore))
