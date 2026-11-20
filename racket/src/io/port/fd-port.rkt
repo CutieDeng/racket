@@ -35,21 +35,25 @@
          fd-port-fd
          prop:fd-place-message-opener)
 
-;; lock on `p` held, in rktio and rktio-sleep-relevant mode,
-;; and with custodian lock unless errors are being discarded
-(define (fd-close fd fd-refcount p
-                  #:discard-errors? [discard-errors? #f])
+;; in rktio and rktio-sleep-relevant mode; returns an rktio error if
+;; closing the fd failed, #f otherwise
+(define (fd-close fd fd-refcount)
   (set-box! fd-refcount (sub1 (unbox fd-refcount)))
-  (when (zero? (unbox fd-refcount))
-    (fd-semaphore-update!* fd 'remove)
-    (define v (rktio_close rktio fd))
-    (when (and (rktio-error? v)
-               (not discard-errors?))
-      (unsafe-uninterruptible-custodian-lock-release)
-      (end-rktio-sleep-relevant)
-      (end-rktio)
-      (port-unlock p)
-      (raise-rktio-error #f v "error closing stream port"))))
+  (cond
+    [(zero? (unbox fd-refcount))
+     (fd-semaphore-update!* fd 'remove)
+     (define v (rktio_close rktio fd))
+     (and (rktio-error? v) v)]
+    [else #f]))
+
+;; lock on `p` held, not in rktio mode; `close` has finished
+;; everything else, so the port is closed even though closing its fd
+;; failed: the close is not retried, an output port has dropped its
+;; buffer, and the fd number may already belong to another open
+(define (raise-close-error p v)
+  (set-closed-state! p)
+  (port-unlock p)
+  (raise-rktio-error #f v "error closing stream port"))
 
 ;; ----------------------------------------
 
@@ -107,13 +111,14 @@
      (unsafe-uninterruptible-custodian-lock-acquire)
      ;; ---
      (send fd-input-port this on-close)
-     (fd-close fd fd-refcount this)
+     (define err (fd-close fd fd-refcount))
      (unsafe-custodian-unregister this custodian-reference)
      ;; ---
      (unsafe-uninterruptible-custodian-lock-release)
      (end-rktio-sleep-relevant)
      (close-peek-buffer)
-     (end-rktio))]
+     (end-rktio)
+     (when err (raise-close-error this err)))]
 
   [file-position
    (case-lambda
@@ -211,8 +216,9 @@
   ;; counted as each `rktio_writev` returns.
   [write-bytes-list-fully
    (lambda (who bstrs)
-     ;; lock held; a port whose `close` failed in `fd-close` has no
-     ;; buffer but is not marked closed, and its fd must not be used
+     ;; lock held; a port without a buffer is closed (`close` marks
+     ;; the port closed also when closing its fd fails), but its fd
+     ;; must not be used either way, so check both
      (define (check-open)
        (check-not-closed who this)
        (unless bstr
@@ -394,12 +400,13 @@
        (when flush-handle
          (plumber-flush-handle-remove! flush-handle))
        (set! bstr #f)
-       (fd-close fd fd-refcount this)
+       (define err (fd-close fd fd-refcount))
        (unsafe-custodian-unregister this custodian-reference)
        ;; --
        (unsafe-uninterruptible-custodian-lock-release)
        (end-rktio-sleep-relevant)
-       (end-rktio)))]
+       (end-rktio)
+       (when err (raise-close-error this err))))]
 
   ;; lock held
   [file-position
@@ -688,7 +695,7 @@
                                   (if (input-port? port)
                                       (send fd-input-port port on-close)
                                       (send fd-output-port port on-close))
-                                  (fd-close fd fd-refcount port #:discard-errors? #t)
+                                  (void (fd-close fd fd-refcount)) ; errors discarded
                                   (set-closed-state! port)
                                   (end-rktio-sleep-relevant))))
                              #f
