@@ -185,6 +185,17 @@
 
    (define startup-gc-window? #f) ; set when the window is opened
 
+   ;; The window covers only Racket's own startup: boot, the init
+   ;; library, and the library's interactive file for the REPL. User
+   ;; code -- command-line loads and a user's interactive file -- runs
+   ;; after the window closes, under the normal collection policy, so
+   ;; memory limits apply to it and the data it keeps is not promoted
+   ;; with the startup state
+   (define (close-startup-gc-window! finish)
+     (when startup-gc-window?
+       (set! startup-gc-window? #f)
+       (set-startup-gc-mode! #f finish)))
+
    ;; How the window closes: PLT_STARTUP_GC_FINISH=none|major|static;
    ;; the default promotes the whole startup state to the static
    ;; generation in one collection, so it is never copied again
@@ -1010,6 +1021,9 @@
          (when init-library
            (namespace-require+ init-library))
 
+         (unless (null? loads)
+           (close-startup-gc-window! (if repl? (startup-gc-finish-mode) 'none)))
+
          (install-command-line-interaction-reader! config)
          
          (call-with-continuation-prompt
@@ -1025,21 +1039,24 @@
             (call-with-continuation-prompt
              (lambda () (abort-current-continuation (default-continuation-prompt-tag) proc)))))
 
-         (when (and startup-gc-window? (not repl?))
-           (set-startup-gc-mode! #f))
+         (unless repl?
+           (close-startup-gc-window! 'none))
 
          (when repl?
            (set! exit-value 0)
            (when repl-init?
              (let ([m (get-repl-init-filename config)])
+               ;; a path is a user's or the installation's interactive
+               ;; file rather than the library's module
+               (when (and m (not (symbol? m)))
+                 (close-startup-gc-window! (startup-gc-finish-mode)))
                (when m
                  (call-with-continuation-prompt
                   (lambda () (dynamic-require m 0))
                   (default-continuation-prompt-tag)
                   (lambda args (set! exit-value 1))))))
            ;; End of the startup window: loading is done, the REPL takes over
-           (when startup-gc-window?
-             (set-startup-gc-mode! #f (startup-gc-finish-mode)))
+           (close-startup-gc-window! (startup-gc-finish-mode))
            (|#%app| (if text-repl?
                         (dynamic-require 'racket/base 'read-eval-print-loop)
                         (dynamic-require 'racket/gui/init 'graphical-read-eval-print-loop)))
