@@ -508,9 +508,11 @@ void Scompact_heap(void) {
 /* Ranges in code-space segments that hold no objects: the padding and
    the GOT slots around a PIC GOT boot image, and a block abandoned
    after a failed code mapping ("vfasl.c"). They are registered only
-   while booting, a few per boot file, and never released (the blocks
-   are static). The heap check walks code segments object by object,
-   so it skips them. */
+   while booting, two for each vfasl entry that has a GOT (a few hundred
+   in all for Racket's boot files), and never released (the blocks are
+   static). The heap check walks code segments object by object, so it
+   skips them; it scans this table at each step, which is fine for a
+   debugging check. */
 static uptr *code_gaps; /* start, end, start, end, ... */
 static iptr code_gap_count, code_gap_alloc;
 

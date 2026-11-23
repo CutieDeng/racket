@@ -456,11 +456,8 @@ ptr S_vfasl(ptr bv, faslFile stream, iptr offset, iptr input_len)
          so this is a boot file loaded as an ordinary fasl file; nothing
          has been allocated yet, so the error can be handled */
       S_error("fasl-read", "vfasl image with PIC GOT relocation can be loaded only from a boot file");
-    else if (S_G.retain_static_relocation) {
-      fprintf(stderr, "vfasl: a boot file with PIC GOT relocation cannot be loaded with"
-              " static relocation retained; use boot files converted without it\n");
-      S_abnormal_exit();
-    }
+    else if (S_G.retain_static_relocation)
+      S_error_abort("vfasl: a boot file with PIC GOT relocation cannot be loaded with static relocation retained");
   }
 #endif
 
@@ -522,8 +519,8 @@ ptr S_vfasl(ptr bv, faslFile stream, iptr offset, iptr input_len)
             find_room(tc, space_code, (to_static ? static_generation : 0), type_untyped,
                       ptr_align(maplen + 2 * pagesz), blk);
             w = ((uptr)blk + (pagesz - 1)) & ~(pagesz - 1);
-            /* failure (W^X policy, etc.) falls back to copying into the
-               block just allocated -- congruence still holds below */
+            /* on failure (W^X policy, etc.), this block is abandoned and
+               the plain path below copies into a new one */
             if (mmap(TO_VOIDP(w), maplen, PROT_READ|PROT_WRITE|PROT_EXEC,
                      MAP_PRIVATE|MAP_FIXED, S_vfasl_mapping_fd, (off_t)f0) != MAP_FAILED) {
               zc_copy_dirty_extents(w, maplen, pagesz, f0, stream, vspace_offsets, got_len);
