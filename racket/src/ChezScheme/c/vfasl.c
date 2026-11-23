@@ -103,7 +103,13 @@ static ISPC vspace_spaces[] = {
    is kernel-side per-page COW plus read faults on the clean pages the
    sweep visits.  What zero-copy buys is ~970 clean pages (~4MB) of
    file-backed, cross-process-shared memory; enable it when that matters
-   more than ~2ms of load time. */
+   more than ~2ms of load time.
+
+   With it enabled, the clean code pages stay MAP_PRIVATE pages of the
+   boot file for the life of the process, so a boot file must be
+   replaced only by renaming a new file over it: rewriting it in place
+   changes the code of running processes in pages they have not yet
+   touched. */
 #if defined(AARCH64) && !defined(CANNOT_READ_DIRECTLY_INTO_CODE) && !defined(WIN32)
 # define VFASL_CODE_ZERO_COPY 1
 # include <sys/mman.h>
@@ -444,8 +450,18 @@ ptr S_vfasl(ptr bv, faslFile stream, iptr offset, iptr input_len)
      in-object pool quads, so its reloc entries cannot be replayed later:
      it is only loadable straight to static with relocation dropped. */
   got_len = VSPACE_LENGTH(vspace_got);
-  if ((got_len > 0) && (!to_static || S_G.retain_static_relocation))
-    S_error_abort("vfasl: PIC GOT image requires boot-mode static load");
+  if (got_len > 0) {
+    if (!to_static)
+      /* only a boot-file conversion makes a GOT image (see "strip.ss"),
+         so this is a boot file loaded as an ordinary fasl file; nothing
+         has been allocated yet, so the error can be handled */
+      S_error("fasl-read", "vfasl image with PIC GOT relocation can be loaded only from a boot file");
+    else if (S_G.retain_static_relocation) {
+      fprintf(stderr, "vfasl: a boot file with PIC GOT relocation cannot be loaded with"
+              " static relocation retained; use boot files converted without it\n");
+      S_abnormal_exit();
+    }
+  }
 #endif
 
   {
@@ -513,13 +529,22 @@ ptr S_vfasl(ptr bv, faslFile stream, iptr offset, iptr input_len)
               zc_copy_dirty_extents(w, maplen, pagesz, f0, stream, vspace_offsets, got_len);
               vspaces[s] = TO_PTR(w + head);
               vspaces[vspace_got] = ptr_add(vspaces[s], code_to_got);
+              S_register_code_gap(blk, vspaces[s]);
+              S_register_code_gap(ptr_add(vspaces[s], sz), ptr_add(blk, ptr_align(maplen + 2 * pagesz)));
               stream->next += sz;
               code_in_mapping = 1;
               VFASL_PHASE_END(sub_t0, vfasl_phase_room);
               continue;
             }
-            /* MAP_FAILED (W^X policy, etc.): fall through to the plain
-               copying path below; the block just allocated is abandoned */
+            /* MAP_FAILED (W^X policy, etc.): a failed MAP_FIXED may
+               already have removed the pages at `w`, so map anonymous
+               memory there again before abandoning the block (it stays
+               part of a heap segment); then fall through to the plain
+               copying path below */
+            if (mmap(TO_VOIDP(w), maplen, PROT_READ|PROT_WRITE|PROT_EXEC,
+                     MAP_PRIVATE|MAP_ANON|MAP_FIXED, -1, 0) == MAP_FAILED)
+              S_error_abort("vfasl: cannot restore memory after a failed code mapping");
+            S_register_code_gap(blk, ptr_add(blk, ptr_align(maplen + 2 * pagesz)));
           }
         }
 #endif
@@ -530,6 +555,10 @@ ptr S_vfasl(ptr bv, faslFile stream, iptr offset, iptr input_len)
           vspaces[s] = TO_PTR(((((uptr)blk + 4095) & ~(uptr)4095)
                                + (vspace_offsets[vspace_code] & 4095)));
           vspaces[vspace_got] = ptr_add(vspaces[s], code_to_got);
+          /* the padding before the code and the GOT slots and padding
+             after it are not objects */
+          S_register_code_gap(blk, vspaces[s]);
+          S_register_code_gap(ptr_add(vspaces[s], sz), ptr_add(blk, ptr_align(span + 2 * 4096)));
         }
       } else if ((s == vspace_got) && (got_len > 0)) {
 #ifdef VFASL_CODE_ZERO_COPY
@@ -723,8 +752,12 @@ ptr S_vfasl(ptr bv, faslFile stream, iptr offset, iptr input_len)
       tc_mutex_acquire();
 
       /* size the symbol table for this image's symbols up front (an
-         upper bound: the space may include segment padding) */
-      S_resize_oblist_for(VSPACE_LENGTH(vspace_symbol) / size_symbol);
+         upper bound: the space may include segment padding); only while
+         booting, when no other thread can walk the table: outside a
+         collection, the old table is freed right away, and `oblist`
+         walks it without holding the mutex */
+      if (S_vfasl_boot_mode > 0)
+        S_resize_oblist_for(VSPACE_LENGTH(vspace_symbol) / size_symbol);
 
       while (sym < end_syms) {
         ptr isym;

@@ -265,6 +265,7 @@ extern ptr S_locked_objects(void);
 extern ptr S_unregister_guardian(ptr tconc);
 extern void S_compact_heap(void);
 extern void S_check_heap(IBOOL aftergc, IGEN target_gen);
+extern void S_register_code_gap(ptr start, ptr end);
 
 /* gc-011.c, gc-011r.c */
 extern void S_gc_011(ptr tc);
