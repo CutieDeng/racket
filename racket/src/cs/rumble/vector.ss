@@ -605,14 +605,16 @@
    [else
     (raise-argument-error who "vector?" v)]))
 
+;; The checked `fxvector` and `make-fxvector`: these two are safe
+;; primitives, and this library is compiled in unsafe mode
 (define (shared-fxvector . args)
-  (register-place-shared (apply fxvector args)))
+  (register-place-shared (#2%apply #2%fxvector args)))
 
 (define make-shared-fxvector
   (case-lambda
    [(size) (make-shared-fxvector size 0)]
    [(size init)
-    (register-place-shared (make-fxvector size init))]))
+    (register-place-shared (#2%make-fxvector size init))]))
 
 (define/who vector-extend
   (case-lambda
