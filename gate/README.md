@@ -29,6 +29,17 @@ of every test process is under `.gate-out/logs/`.
 
 A change to an I/O path also needs a throughput run; see `gate/bench`.
 
+Run `full` on a machine that does nothing else: the `kernels` suite compares
+running times with a limit of 2%, and other load on the machine makes it fail.
+The tests run as `raco test --drdr` runs them: output on stderr is a failure, and
+a test has 90 seconds unless a `config` submodule inside its `test` submodule
+says otherwise (the gate passes a limit of 900). Try a new test that way before
+committing it:
+
+```
+racket/bin/raco test --drdr path/to/test.rkt
+```
+
 ## Suites
 
 | suite | what runs |
