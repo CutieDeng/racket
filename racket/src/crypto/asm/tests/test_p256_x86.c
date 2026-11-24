@@ -82,6 +82,45 @@ static void special(uint64_t x[4], int kind)
     default: for (i = 0; i < 4; i++) x[i] = rnd64(); x[3] = 0xffffffff00000000ULL; break;          /* near the top */
   }
 }
+/* Each word is one of a few extreme values or random: inputs where a carry runs through whole
+   words, which uniformly random inputs reach with probability about 2^-64. Reduced below p by
+   clearing the top word's high half when needed. */
+static void structured(uint64_t x[4])
+{
+  int i;
+  for (i = 0; i < 4; i++) {
+    uint64_t v = rnd64();
+    switch (rnd64() % 8) {
+      case 0: x[i] = 0; break;
+      case 1: x[i] = ~0ULL; break;
+      case 2: x[i] = 1; break;
+      case 3: x[i] = 1ULL << 63; break;
+      case 4: x[i] = 0xffffffffULL; break;
+      case 5: x[i] = ~0ULL - 1; break;
+      case 6: x[i] = v | 0xffffffff00000000ULL; break;
+      default: x[i] = v; break;
+    }
+  }
+  if (x[3] >= 0xffffffff00000000ULL) x[3] &= 0x00000000ffffffffULL;
+}
+static void unhex(unsigned char *o, const char *s, int n)
+{
+  int i; unsigned v;
+  for (i = 0; i < n; i++) { sscanf(s + 2 * i, "%2x", &v); o[i] = (unsigned char)v; }
+}
+/* Points on the curve with a coordinate whose Montgomery form makes a square carry through a
+   whole word, and the ECDH secret with the private key k[i] = 0x11 + 7*i. */
+static const char *const ecdh_vectors[][3] = {
+  {"131f55c9c2a0ad94e6001478c734381dee807fd9fd836acd62087438e12692b1", "00000002fffffffd0000000100000002fffffffc0000000300000001fffffffa", "af16cf5cf4cac70115f7891b7113844bcb221c28a9f5d522c0b2c671ec49bb1d"},
+  {"8bcec27922be8bacf8282df4eb8e71a6a7301cc0aa8aa013e18cda50855a216c", "bd675324cae0b6cd29ab22459d2825721df758718887acd8cfff9964351c5391", "9e79896fa9ead43415371dd7ed7972b3efaca4b1280da3cdf691aa2f4c7c743f"},
+  {"9c67569775fd7b15cba47c53dc37e416eed4de3f5bd56b863c8d24048ec1b004", "4b41b4e503b59488fc4a6b774ef7496dffffffff4b41b4e64ef7496cffffffff", "f03715c5d63283706a9f7266c03409504a750e9b137be94552e0545c858ec541"},
+  {"99ac4d3a9b58df9093fb7f966305b329f3c440a828068607d34c3b68d896f38d", "0000000000000001fffffffd00000002fffffffffffffffe00000003ffffffff", "9630b77f9f488d54801b08eeaad79cccb3742f1f5b378c013978acb6e15422ac"},
+  {"375f1a12fb69414fd349858b08e36da6d0c5b70e91acbc755552c6b38c2dd621", "418d4c1f0b4da86cf4b257934cdaf48bffffffff418d4c204cdaf48affffffff", "ce2ec0c591dbcd2187eb70a380dfc73902a50c208ae1739d17727da6d8cad712"},
+  {"35400adadb17719f3c5a310822ac905a7e1f52d9551083ad0cfe368317c2c878", "00000002fffffffd0000000200000001fffffffd0000000400000000fffffffc", "696f8fa1030ce40742aa9d55e1bfc40a7e62ea8a48b5d1f5c503d1f363f7b06f"},
+  {"0e474d9ca058bf4d80d64e94974200304d03e226145c641213afaa0902fe46b0", "a4927e5801b5866efe4a79910b5f05452ccba43f77c6da189d41aa022ccba43e", "1b721fe942eeb8bcd9bb72caf7d449d60ab5cbab4262defe0ecb9924c6722f5c"},
+  {"2dea7362377e1c810f0d0bc1b969f6f714fe2c46edd04276c1b03a2a6abe6f10", "00000001384617de265b3660d9a4c99e96e76622265b365d11eae181bd429c7c", "81407a0392aed81762464d3030dcf8788a7e9200a97cd67c79ca27a227d1bfe3"},
+};
+
 static void kernel(int on)
 {
   if (on) rktcrypto_cpu_override_features(0, 0);
@@ -108,6 +147,38 @@ int main(void)
     p256_mul3_x86(r2, a, b, c);
     tot++; if (memcmp(r1, r2, 32)) { bad++; if (bad <= 5) printf("CALL PROBE MISMATCH t=%d\n", t); }
   }
+  /* structured inputs through the multiply kernel, half of them squarings: this is the path
+     that the library uses for both */
+  for (t = 0; t < 400000; t++) {
+    uint64_t a[4], b[4], r1[4], r2[4];
+    structured(a); structured(b);
+    if (t & 1) memcpy(b, a, 32);
+    ref_mont_mul(r1, a, b);
+    mont_mul_p256_x86(r2, a, b);
+    tot++; if (memcmp(r1, r2, 32)) { bad++; if (bad <= 5) printf("STRUCTURED MUL MISMATCH t=%d\n", t); }
+  }
+  /* ECDH on points that make a square carry through a whole word: with the kernels, without,
+     and the expected secret */
+  for (t = 0; t < (int)(sizeof(ecdh_vectors) / sizeof(ecdh_vectors[0])); t++) {
+    unsigned char k[32], pt[65], want[32], sa[32], sb[32]; int ra, rb;
+    for (i = 0; i < 32; i++) k[i] = (unsigned char)(0x11 + 7 * i);
+    pt[0] = 4; unhex(pt + 1, ecdh_vectors[t][0], 32); unhex(pt + 33, ecdh_vectors[t][1], 32); unhex(want, ecdh_vectors[t][2], 32);
+    kernel(1); ra = rktcrypto_p256_ecdh(sa, k, pt);
+    kernel(0); rb = rktcrypto_p256_ecdh(sb, k, pt); kernel(1);
+    tot++; if (ra != 1 || rb != 1 || memcmp(sa, want, 32) || memcmp(sb, want, 32)) {
+      bad++; printf("ECDH VECTOR MISMATCH t=%d kernel=%s portable=%s\n", t, memcmp(sa, want, 32) ? "wrong" : "ok", memcmp(sb, want, 32) ? "wrong" : "ok"); }
+  }
+  /* The squaring kernel is not called by the library (see rktcrypto_p256.c): it drops a carry
+     on inputs like these. Counted here so that a regenerated kernel shows 0; not a failure. */
+  { long sq_bad = 0;
+    for (t = 0; t < 400000; t++) {
+      uint64_t a[4], r1[4], r2[4];
+      structured(a);
+      ref_mont_mul(r1, a, a);
+      mont_sqr_p256_x86(r2, a);
+      if (memcmp(r1, r2, 32)) sq_bad++;
+    }
+    printf("NOTE mont_sqr_p256_x86 (unused by the library): %ld/400000 structured inputs wrong\n", sq_bad); }
   /* dedicated squaring against the reference multiply */
   for (t = 0; t < 100000; t++) {
     uint64_t a[4], r1[4], r2[4];
