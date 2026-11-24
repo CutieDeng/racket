@@ -333,7 +333,7 @@ A1 的实现状态（已验证，2026-11-17）：
 
 - 语料 129 个输入（`crypto/asm`、`rkttls/asm`、`rktasm` 的 `example`/`lib`/`test`/`benchmark`/`research`）：125 个汇编成功，接入前后输出逐字节相同；4 个是故意出错的夹具，其中 `save-load/008-unbalanced.d` 的诊断从原有的"load! 处栈不平衡"变成栈帧分析的报错，其余诊断不变。
 - 分配之前带注记的 sp/x29 操作数 1404 个，分配之后仍是 1404 个；没带注记的 41 个都是 `mov x29, sp` 的目的操作数（此刻 x29 还不是帧指针）。
-- `frame=`：`.asmp.function`、`.function`、S 表达式 `(frame …)` 三处都认；`auto`/`strict` 下的问题作为"寄存器分配"阶段的错误带行号报出，有问题的函数不分配、不输出，其余函数照常；`raw` 不分析，要溢出到栈（含只有可伸缩的 z/谓词值要溢出）时报错（`rewriter.rkt`）。`raw` 函数里分配器借用临时寄存器时插入的 `str xN, [sp, #-16]!` / `ldr xN, [sp], #16` 仍然允许：它只要求 sp 是可用的栈指针，不依赖帧的布局。属性取值不分大小写；`.asmp.function` 行上拼错的属性名被忽略（既有行为），`.function` 行上报错。只用于内联的函数上的属性不检查。
+- `frame=`：`.asmp.function`、`.function`、S 表达式 `(frame …)` 三处都认；`auto`/`strict` 下的问题作为"寄存器分配"阶段的错误带行号报出，有问题的函数不分配、不输出，其余函数照常；`raw` 不分析，要溢出到栈（含只有可伸缩的 z/谓词值要溢出）时报错（`rewriter.rkt`）。`raw` 函数里分配器借用临时寄存器时插入的 `str xN, [sp, #-144]!` / `ldr xN, [sp], #144` 仍然允许：它只要求 sp 是可用的栈指针，不依赖帧的布局。保存的字写在 sp 之下 136 到 144 字节处，越过 Darwin 的 128 字节红区：函数自己放在红区里的数据不被覆盖（`rewriter.rkt` 的 `BORROW-PUSH-BYTES`）。属性取值不分大小写；`.asmp.function` 行上拼错的属性名被忽略（既有行为），`.function` 行上报错。只用于内联的函数上的属性不检查。
 - `spill=`：`auto`（现状）与 `none`（等于该函数 `--no-spill`）已实现；`stack`、`neon` 报"尚未实现"，在 B1 做。
 - `--frame` 与 `--allow-sp-writes` 一组（`sp-write-policy`）目前各自独立：后者仍在 CFG 阶段对直接写 sp 的指令给警告或报错。合并成别名留到 B。
 - 套件里因此改动注记规则的两处：`.alloca` 之后为静态平衡检查而写的 `add sp, sp, #n`（已建帧时接受，此后到复原之前 sp 不可读）；`addvl sp, sp, #k`（深度加 PL 分量）。

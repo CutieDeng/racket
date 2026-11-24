@@ -1267,20 +1267,38 @@
 ;; 指令输出
 ;; ============================================================
 
-;; 检测冗余指令 (如 mov x0, x0)
-(define (redundant-instruction? ins)
+;; 检测冗余指令: 同一寄存器到自身、且不改变它任何一位的传送。只认三种:
+;;   mov xN, xN                      64 位 GPR 整个寄存器
+;;   mov vN.16b, vN.16b              128 位向量整个寄存器
+;;   mov zN.T, zN.T / orr zN.d, zN.d, zN.d   不带谓词、不带下标的整个 z
+;; 函数里用到 z/p 寄存器 (scalable? 为真) 时 mov vN.16b, vN.16b 也不删: 写 V 寄存器把它所在
+;; z 寄存器 128 位以上清零 (复审 r12 1-A)。
+;; 其余同编号的写法都有作用, 不能删 (独立复审 r11 F1; 原先只比种类与编号):
+;;   mov wN, wN 清高 32 位; fmov dN, dN / fmov sN, sN 清高位; mov vN.8b, vN.8b 清高 64 位;
+;;   mov vN.d[1], vN.d[0] 是元素间复制 (INS); mov zN.s, zN.s[1] 是广播一个元素 (DUP)
+(define (whole-register-self-move? dst src [scalable? #f])
+  (and (ast-reg? dst) (ast-reg? src)
+       (eq? (ast-reg-kind dst) (ast-reg-kind src))
+       (equal? (ast-reg-id dst) (ast-reg-id src))
+       (not (ast-reg-group-size dst)) (not (ast-reg-group-size src))
+       (not (ast-reg-index dst)) (not (ast-reg-index src))
+       (not (ast-reg-pred-mode dst)) (not (ast-reg-pred-mode src))
+       (let ([de (ast-reg-element dst)] [se (ast-reg-element src)])
+         (define (element-name e) (and e (string-downcase (format "~a" e))))
+         (define kind (ast-reg-kind dst))
+         (or (and (eq? kind 'x) (not de) (not se))
+             (and (eq? kind 'v) (not scalable?)
+                  (equal? (element-name de) "16b") (equal? (element-name se) "16b"))
+             (and (eq? kind 'z) de (equal? (element-name de) (element-name se)))))))
+
+(define (redundant-instruction? ins [scalable? #f])
   (match ins
-    [(ast-ins (or 'mov 'fmov) #f (list dst src) _)
-     (and (ast-reg? dst) (ast-reg? src)
-          (equal? (ast-reg-kind dst) (ast-reg-kind src))
-          (equal? (ast-reg-id dst) (ast-reg-id src)))]
+    [(ast-ins 'mov #f (list dst src) _)
+     (whole-register-self-move? dst src scalable?)]
     [(ast-ins 'orr #f (list dst src1 src2) _)
-     (and (ast-reg? dst) (ast-reg? src1) (ast-reg? src2)
-          (eq? (ast-reg-kind dst) 'z)
-          (eq? (ast-reg-kind src1) 'z)
-          (eq? (ast-reg-kind src2) 'z)
-          (equal? (ast-reg-id dst) (ast-reg-id src1))
-          (equal? (ast-reg-id dst) (ast-reg-id src2)))]
+     (and (ast-reg? dst) (eq? (ast-reg-kind dst) 'z)
+          (whole-register-self-move? dst src1)
+          (whole-register-self-move? dst src2))]
     [_ #f]))
 
 ;; mrs/msr 的系统寄存器操作数应按原名输出，不参与 Apple 符号前缀规则。
@@ -1861,11 +1879,19 @@
            (ins-conditional-branch? last-ins)
            (let* ([target (branch-target-label last-ins)]
                   [target-id (and target (fn-get-id fn target))])
-             (for/first ([succ (in-list succs)]
-                         #:unless (and target-id
-                                       (= (bb-id-val succ)
-                                          (bb-id-val target-id))))
-               succ))))
+             (or (for/first ([succ (in-list succs)]
+                             #:unless (and target-id
+                                           (= (bb-id-val succ)
+                                              (bb-id-val target-id))))
+                   succ)
+                 ;; 分支目标就是落空的后继 (tbnz x, #n, T 紧跟 T:): 两条边指向同一块, 后继表里
+                 ;; 只有它。落空的后继仍是它; 原先这里得 #f, 这一块排在函数末尾时条件不成立
+                 ;; 就越过函数尾 (独立复审 r11 F5)
+                 (and target-id
+                      (pair? succs)
+                      (null? (cdr succs))
+                      (= (bb-id-val (car succs)) (bb-id-val target-id))
+                      (car succs))))))
 
     (define (implicit-fallthrough block succs)
       (define last-ins (block-last-instruction block))
@@ -1892,6 +1918,21 @@
          (ast-ins 'b #f (list (ast-label label #f 0 no-srcloc)) no-srcloc)
          port)
         (port-newline port)))
+
+    ;; 函数里有没有 z、p 寄存器 (删冗余传送时用, 见 whole-register-self-move?)
+    (define fn-scalable?
+      (delay
+        (let ()
+          (define (scalable-operand? op)
+            (match op
+              [(ast-reg kind _ _ _ _ _ _) (and (memq kind '(z p pn)) #t)]
+              [(ast-mem base offset _ _ _ _) (or (scalable-operand? base) (scalable-operand? offset))]
+              [(ast-reglist regs _) (ormap scalable-operand? regs)]
+              [(ast-form pieces _) (ormap scalable-operand? pieces)]
+              [_ #f]))
+          (for*/or ([kv (in-intmap-pairs (asm-function-blocks fn))]
+                    [ins (in-pvector (basic-block-instructions (cdr kv)))])
+            (and (ast-ins? ins) (ormap scalable-operand? (ast-ins-operands ins)))))))
 
     ;; 一个块的标号与指令 (后继另行处理); 返回块与后继, 块不存在时 #f
     (define (emit-block-body bb-id)
@@ -1930,7 +1971,7 @@
                (unless (or (and skip-last-branch?
                                 (= i (sub1 (pvector-length instructions))))
                            (and (emit-config-skip-redundant-mov? config)
-                                (redundant-instruction? ins)))
+                                (redundant-instruction? ins (force fn-scalable?))))
                  (emit-debug-loc/port ins port)
                  (emit-instruction/port ins port)
                  (port-newline port)

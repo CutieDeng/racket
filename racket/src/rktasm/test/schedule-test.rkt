@@ -251,7 +251,8 @@
   (check-true (< (index-of s2 "str x3, [x0, #64]") (index-of s2 "stlur x1, [x0, #8]")) "调度后 str 仍在 stlur 前"))
 
 ;; ------------------------------------------------------------
-;; U-NZCV-CLOBBER: .call 是标志 clobber (被调方可能写标志)
+;; U-NZCV-CALL: .call 既读又写标志 (被调方可以读进入时的标志, 也可以用标志返回结果;
+;; 独立复审 r11 F8)。它与前后的写者、读者之间的次序经 RAW/WAR/WAW 链保持
 ;; ------------------------------------------------------------
 (let ()
   (define NZ (reg-id 'nzcv 0 'nzcv #f))
@@ -270,13 +271,19 @@
   (check-true (edge? (vector (mk 0 '() (list b) 3) (call 1) (w 2)) 1 2) ".call -> 区段末 cmp")
   ;; clobber 不插进 adds 与 adcs 之间: 链尾是 adcs (进位不再读) 也一样
   (check-true (edge? (vector (w 0) (rw 1) (call 2)) 1 2) "adcs -> 后随 .call")
-  (check-true (edge? (vector (w 0) (rw 1) (w 2) (call 3)) 1 3) "adcs; cmp(死) -> 后随 .call")
-  (check-true (edge? (vector (w 0) (r 1) (w 2) (call 3)) 1 3) "cset; cmp(死) -> 后随 .call")
-  ;; clobber 之后的读者也依赖上个真写者 (被调方不写标志时读的是它)
-  (check-true (edge? (vector (w 0) (call 1) (r 2)) 0 2) "cmp -> .call 之后的 cset")
-  ;; 两个 clobber 之间、clobber 与此前的死写者之间仍无边 (域乘可重叠)
-  (check-false (edge? (vector (call 0) (call 1)) 0 1) ".call / .call 无边")
-  (check-false (edge? (vector (w 0) (call 1)) 0 1) "cmp(死) / .call 无边"))
+  ;; 链: adcs -> cmp -> .call, cset -> cmp -> .call
+  (let ([n (vector (w 0) (rw 1) (w 2) (call 3))])
+    (check-true (and (edge? n 1 2) (edge? n 2 3)) "adcs -> cmp -> 后随 .call"))
+  (let ([n (vector (w 0) (r 1) (w 2) (call 3))])
+    (check-true (and (edge? n 1 2) (edge? n 2 3)) "cset -> cmp -> 后随 .call"))
+  ;; .call 之后的读者读的是被调方留下的标志; 此前的写者排在 .call 之前
+  (let ([n (vector (w 0) (call 1) (r 2))])
+    (check-true (and (edge? n 0 1) (edge? n 1 2)) "cmp -> .call -> cset")
+    (check-equal? (list-schedule-region n sched-cfg) '(0 1 2) "adds; .call; cset 保持原序"))
+  ;; 被调方把进入时的标志当输入: 置标志的指令不得排到 .call 之后
+  (check-true (edge? (vector (w 0) (call 1)) 0 1) "cmp -> 后随 .call")
+  ;; 两个 .call 之间保持原序 (后一个读前一个留下的标志)
+  (check-true (edge? (vector (call 0) (call 1)) 0 1) ".call -> .call"))
 
 ;; ------------------------------------------------------------
 ;; U-ALIAS: 别名判定按访问的字节区间; mul vl 偏移只与同单位的比较

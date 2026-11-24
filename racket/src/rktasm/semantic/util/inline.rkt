@@ -603,12 +603,50 @@
                      (loop tail))]
             [_ (cons item (loop tail))])])])))
 
+;; 带签名的函数体里的函数内子程序: 返回 move 插在每个 ret 之前, 子程序的 ret 也在其中,
+;; 子程序的返回值被函数的出参覆盖 (独立复审 r11 F6)。分不出哪个 ret 属于子程序, 所以拒绝。
+;; 认两种写法: bl 到本函数的标号; 取本函数标号的地址 (adr、adrp、ldr =) 而函数里又有间接
+;; 调用 (blr 一族; 复审 r12 6-A)。没有返回 move 可插 (签名没有出参) 时不检查; 不带签名的
+;; 函数不插返回 move, 不受影响
+(define (check-no-local-subroutine body loc)
+  (define labels
+    (for/list ([item (in-list body)]
+               #:when (and (ast-directive? item) (eq? (ast-directive-kind item) 'label)))
+      (ast-directive-name item)))
+  (define (local-label-operand ins)
+    (for/first ([op (in-list (ast-ins-operands ins))]
+                #:when (let ([l (cond [(ast-label? op) op]
+                                      [(and (ast-pool? op) (ast-label? (ast-pool-value op))) (ast-pool-value op)]
+                                      [else #f])])
+                         (and l (memq (ast-label-name l) labels))))
+      (if (ast-label? op) (ast-label-name op) (ast-label-name (ast-pool-value op)))))
+  (define indirect-call
+    (for/first ([item (in-list body)]
+                #:when (and (ast-ins? item)
+                            (regexp-match? #rx"^blr" (symbol->string (ast-ins-mnemonic item)))))
+      item))
+  (for ([item (in-list body)] #:when (ast-ins? item))
+    (define name (local-label-operand item))
+    (define m (ast-ins-mnemonic item))
+    (cond
+      [(and name (eq? m 'bl))
+       (raise-inline-error (or (ast-ins-loc item) loc)
+                           "带签名 (in:/out:) 的函数里不支持调用本函数内的标号 (bl ~a): 返回值的传送会插在子程序的 ret 之前。把子程序写成单独的 .function, 或去掉签名"
+                           name)]
+      [(and name indirect-call (memq m '(adr adrp ldr)))
+       (raise-inline-error (or (ast-ins-loc item) loc)
+                           "带签名 (in:/out:) 的函数里取本函数标号 ~a 的地址而又有间接调用 (~a): 不支持函数内子程序, 返回值的传送会插在子程序的 ret 之前。把子程序写成单独的 .function, 或去掉签名"
+                           name (ast-ins-mnemonic indirect-call))]
+      [else (void)])))
+
 (define (apply-function-boundary body attrs loc)
   (define params (hash-ref attrs 'function-params #f))
   (if (not params)
       body
       (let* ([slots (function-param-slots params loc attrs)]
              [entry-moves (function-entry-moves-from-slots slots loc)]
+             [_ (when (pair? (function-return-moves-from-slots slots loc))
+                  (check-no-local-subroutine body loc))]
              [body-with-return-moves (insert-return-moves body slots)])
         (insert-after-entry-prefix body-with-return-moves entry-moves))))
 
