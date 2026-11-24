@@ -98,6 +98,10 @@
 (struct tls-input-close () #:transparent)
 (struct tls-input-key-update (request-peer?) #:transparent)
 (struct tls-input-request-client-auth (require?) #:transparent)
+;; the driver gives the connection up for a reason of its own: a fatal
+;; alert goes out and the machine closes. Not one of the inputs of the
+;; public face (openssl/tls-machine), so not a tls-input? either.
+(struct tls-input-abort (alert message) #:transparent)
 (define (tls-input? v)
   (or (tls-input-bytes? v) (tls-input-decide? v) (tls-input-send? v) (tls-input-close? v)
       (tls-input-key-update? v) (tls-input-request-client-auth? v)))

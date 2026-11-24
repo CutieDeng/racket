@@ -128,7 +128,16 @@
   (check-equal? (export label #f 32)
                 (p-sha256 master (bytes-append label client-random server-random) 32))
   (check-equal? (export #"EXPORTER-test" #"ctx" 40)
-                (p-sha256 master (bytes-append #"EXPORTER-test" client-random server-random (bytes 0 3) #"ctx") 40)))
+                (p-sha256 master (bytes-append #"EXPORTER-test" client-random server-random (bytes 0 3) #"ctx") 40))
+  ;; the procedure is called by the application, outside tls-step: bad
+  ;; arguments are argument errors (exn:fail:contract), not a tls-failure
+  ;; value. The context's length is a 2-byte field.
+  (check-equal? (bytes-length (export label (make-bytes 65535 1) 32)) 32)
+  (check-exn exn:fail:contract? (lambda () (export label (make-bytes 65536 1) 32)))
+  (check-exn exn:fail:contract? (lambda () (export label (make-bytes 70000 1) 32)))
+  (check-exn exn:fail:contract? (lambda () (export 'label #f 32)))
+  (check-exn exn:fail:contract? (lambda () (export label 'ctx 32)))
+  (check-exn exn:fail:contract? (lambda () (export label #f -1))))
 
 ;; an ECDSA server certificate (the ECDSA suites)
 (for ([suite (list #xC02B #xC023 #xC009)])

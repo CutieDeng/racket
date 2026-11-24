@@ -17,13 +17,14 @@
 (define PORT 55009)
 
 (define (get-cb port)
-  ;; tls-unique is defined for TLS 1.2 only; tls-exporter (RFC 9266) and
-  ;; tls-server-end-point for both versions (the engine always negotiates
-  ;; the Extended Master Secret extension, which tls-exporter needs on
-  ;; TLS 1.2)
+  ;; tls-unique is defined for TLS 1.2 only, tls-exporter (RFC 9266) for
+  ;; TLS 1.3 only: a TLS 1.2 connection of this library can renegotiate,
+  ;; and RFC 9266 section 4.2 does not define the type then (the error
+  ;; message stands in for the value). tls-server-end-point is for both.
   (list (unless (eq? (ssl-protocol-version port) 'tls13)
           (ssl-channel-binding port 'tls-unique))
-        (ssl-channel-binding port 'tls-exporter)
+        (with-handlers ([exn:fail? (lambda (e) (list 'unavailable (exn-message e)))])
+          (ssl-channel-binding port 'tls-exporter))
         (ssl-channel-binding port 'tls-server-end-point)
         (ssl-default-channel-binding port)))
 
@@ -55,12 +56,21 @@
        ;; on TLS 1.2 and tls-exporter on TLS 1.3 (RFC 9266 section 3)
        (define version (ssl-protocol-version cin))
        (check-equal? version (if (eq? proto 'tls12) 'tls12 'tls13))
-       (check-equal? (bytes-length (cadr client-cb)) 32)
        (cond
          [(eq? version 'tls12)
           (check-equal? (bytes-length (car client-cb)) 12)
-          (check-equal? (cadddr client-cb) (list 'tls-unique (car client-cb)))]
+          ;; no tls-exporter on TLS 1.2, on either side (the server's
+          ;; outcome is in server-cb1, compared above); the default
+          ;; binding does not raise and is tls-unique
+          (check-pred pair? (cadr client-cb))
+          (check-equal? (car (cadr client-cb)) 'unavailable)
+          (check-regexp-match #rx"tls-exporter channel binding unavailable" (cadr (cadr client-cb)))
+          (check-exn exn:fail:network? (lambda () (ssl-channel-binding cin 'tls-exporter)))
+          (check-exn exn:fail:network? (lambda () (ssl-channel-binding cout 'tls-exporter)))
+          (check-equal? (cadddr client-cb) (list 'tls-unique (car client-cb)))
+          (check-equal? (ssl-default-channel-binding cout) (list 'tls-unique (car client-cb)))]
          [else
+          (check-equal? (bytes-length (cadr client-cb)) 32)
           (check-equal? (cadddr client-cb) (list 'tls-exporter (cadr client-cb)))
           (check-exn exn:fail? (lambda () (ssl-channel-binding cin 'tls-unique)))])
        (sleep 0.05)))))

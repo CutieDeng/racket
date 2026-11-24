@@ -205,7 +205,14 @@
 ;; RFC 5705 §4: keying material exported from a TLS 1.2 connection.
 ;; `context` is bytes or #f; an empty context and no context give different
 ;; values (the context's 2-byte length is part of the seed when it is given).
+;; This is what a tls-binding's `exporter` field calls with a caller's
+;; arguments, outside any tls-step: bad arguments are reported as argument
+;; errors here (`vec` would raise a tls-failure, which is not an exn).
 (define (exporter12 alg master client-random server-random label context out-len)
+  (unless (bytes? label) (raise-argument-error 'tls-exporter "bytes?" label))
+  (unless (or (not context) (and (bytes? context) (<= (bytes-length context) 65535)))
+    (raise-argument-error 'tls-exporter "(or/c #f (and/c bytes? (lambda (b) (<= (bytes-length b) 65535))))" context))
+  (unless (exact-nonnegative-integer? out-len) (raise-argument-error 'tls-exporter "exact-nonnegative-integer?" out-len))
   (prf alg master label
        (bytes-append client-random server-random
                      (if context (vec 2 context) #""))

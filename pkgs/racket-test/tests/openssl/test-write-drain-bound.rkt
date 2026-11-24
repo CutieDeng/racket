@@ -9,7 +9,8 @@
 ;;
 ;; 1. A peer that never reads and keeps sending while our write is blocked
 ;;    is stopped by the transport after a bounded amount; likewise while a
-;;    client-authentication request waits for its answer (a larger bound).
+;;    client-authentication request waits for its answer (a larger bound;
+;;    how that wait ends is in test-handshake-wait-bound.rkt).
 ;; 2. Two sides that each write a large payload and do not read both block
 ;;    (as with any stream transport); they complete as soon as the
 ;;    applications read, which also covers the wake-up of a blocked write
@@ -123,12 +124,14 @@
     (check-true (< (* 15 MiB) sent (* 18 MiB))
                 (format "a peer that never answers sent ~a bytes while a client-authentication request waited" sent)))
 
-  ;; 2.
-  (for ([protocol (in-list '(auto tls12))])
-    (define total (* 4 MiB))
+  ;; 2. several rounds: the wake-up of a blocked write by a reader is a
+  ;; matter of interleaving, and the sizes move the point where the
+  ;; writes stop
+  (for* ([protocol (in-list '(auto tls12))]
+         [total (in-list (list (* 4 MiB) (+ MiB 17) (* 6 MiB) (* 2 MiB)))])
     (define-values (blocked? results) (both-write protocol total))
-    (check-true blocked? (format "~a: with nobody reading, both writes wait" protocol))
+    (check-true blocked? (format "~a, ~a bytes: with nobody reading, both writes wait" protocol total))
     (check-equal? results
                   (sort (list '(client wrote) '(server wrote) (list 'client 'read total) (list 'server 'read total))
                         string<? #:key (lambda (r) (format "~s" r)))
-                  (format "~a: both complete once the applications read" protocol))))
+                  (format "~a, ~a bytes: both complete once the applications read" protocol total))))

@@ -95,6 +95,15 @@
    (let ([est (client-vs-server (make-tls-config #:versions '(tls12) #:server-name "localhost" #:alpn (list #"h2")) (expect-server-chain)
                                 (list "-alpn" "h2"))])
      (check-equal? (tls-established-alpn est) #"h2"))
+   ;; a server without the Extended Master Secret extension: the connection
+   ;; has no RFC 5705 exporter (it would not be bound to the handshake);
+   ;; tls-unique is there as usual
+   (let* ([est (client-vs-server (make-tls-config #:versions '(tls12) #:server-name "localhost") (expect-server-chain)
+                                 (list "-no_ems"))]
+          [b (tls-established-binding est)])
+     (check-false (tls-binding-exporter b) "no exporter without extended_master_secret")
+     (check-false (tls-binding-exporter-master b))
+     (check-equal? (bytes-length (tls-binding-tls-unique b)) 12))
    ;; a required client certificate
    (let ([est (client-vs-server (make-tls-config #:versions '(tls12) #:server-name "localhost"
                                                  #:identity (cons client-ders client-key)) (expect-server-chain)

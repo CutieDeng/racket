@@ -68,6 +68,18 @@
     (check-true (for/and ([s (in-list suites)]) (= #x13 (arithmetic-shift s -8)))
                 (format "suites offered by a 'tls13 client: ~s" suites)))
 
+  ;; ---- supported-*-protocols: exactly the symbols a context can be made with ----
+  (let ([all '(secure auto sslv2-or-v3 sslv2 sslv3 tls tls11 tls12 tls13)]   ; ssl-protocol-symbol/c
+        [accepted '(secure auto sslv2-or-v3 tls tls11 tls12 tls13)])
+    (check-equal? (supported-client-protocols) accepted)
+    (check-equal? (supported-server-protocols) accepted)
+    (for ([proto (in-list all)])
+      (define (makes? make) (with-handlers ([exn:fail? (lambda (e) #f)]) (and (make proto) #t)))
+      (check-equal? (makes? ssl-make-client-context) (and (memq proto (supported-client-protocols)) #t)
+                    (format "client context ~s vs supported-client-protocols" proto))
+      (check-equal? (makes? ssl-make-server-context) (and (memq proto (supported-server-protocols)) #t)
+                    (format "server context ~s vs supported-server-protocols" proto))))
+
   ;; ---- contexts: the SSL symbols are not supported ----
   (for ([proto (in-list '(sslv2 sslv3))])
     (check-exn #rx"protocol not supported" (lambda () (ssl-make-client-context proto)))

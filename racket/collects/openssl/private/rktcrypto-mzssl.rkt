@@ -451,6 +451,7 @@
       (make-input-port/read-to-peek name read-in #f on-close)
       (make-input-port name read-in #f on-close)))
 
+(define WRITE-CHUNK 65536)
 (define (make-ssl-output conn name on-close shutdown?)
   ;; Every write goes out as a TLS record at once, so the buffer mode is
   ;; nominal; it is kept so `file-stream-buffer-mode` works on SSL ports as
@@ -459,8 +460,16 @@
   (make-output-port name (wrap-evt (dconn-out conn) (lambda (_) #t))
                     (lambda (bstr start end non-block? breakable?)
                       (cond
-                        [(= start end) (dconn-flush! conn) 0]     ; a flush request: push what a non-blocking write left
-                        [else (dconn-write-bytes conn (subbytes bstr start end) #:block? (not non-block?))]))
+                        ;; breakable?: the caller had breaks enabled; the waits
+                        ;; for the transport then enable them (a blocking write only)
+                        [(= start end) (dconn-flush! conn #:breakable? (and breakable? (not non-block?))) 0]     ; a flush request: push what a non-blocking write left
+                        ;; a blocking write takes WRITE-CHUNK bytes a call (the
+                        ;; port layer calls again for the rest), so that a break
+                        ;; leaves at most that much accepted but not yet sent
+                        [else (dconn-write-bytes conn
+                                                 (subbytes bstr start (if non-block? end (min end (+ start WRITE-CHUNK))))
+                                                 #:block? (not non-block?)
+                                                 #:breakable? (and breakable? (not non-block?)))]))
                     ;; close_notify only when shutdown-on-close? was given (the
                     ;; libssl-based behavior); otherwise the write side just ends
                     (lambda () (dconn-flush! conn) (if shutdown? (dconn-close-notify conn) (dconn-abandon-write! conn)) (on-close))
@@ -888,8 +897,11 @@
   (if ssl-available?
       #f
       "librktcrypto is not part of this Racket build, so the openssl module's TLS is unavailable"))
-;; Protocol enumerations (functions, matching the historical API).
-(define the-supported-protocols '(secure auto tls tls12 tls13))
+;; Protocol enumerations (functions, matching the historical API): every
+;; symbol a context can be made with (see make-config-from and new-context).
+;; 'tls and 'tls11 are in the list because they are accepted, as requests
+;; for TLS 1.2 alone; the engine has no TLS 1.0 or 1.1.
+(define the-supported-protocols '(secure auto sslv2-or-v3 tls tls11 tls12 tls13))
 (define (supported-client-protocols) the-supported-protocols)
 (define (supported-server-protocols) the-supported-protocols)
 (define (ssl-max-client-protocol) 'tls13)
