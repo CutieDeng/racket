@@ -33,7 +33,8 @@
 ;; Every test process runs in its own process group under a memory limit (MEM_LIMIT_GB,
 ;; default 8) and a time limit, see memcap.rkt. A result row is
 ;;   (suite name status tests errors seconds)
-;; with status pass, fail, abort, noreport, timeout, memlimit or skip.
+;; with status pass, fail, abort, noreport, timeout, memlimit or skip. A baseline row
+;; is the same without the seconds.
 ;;
 ;; Comparison with the baseline, by (suite name):
 ;;   regression       pass in the baseline, not pass now                      -> exit 1
@@ -470,7 +471,10 @@
      (unless (equal? command "full")
        (eprintf "--update-baseline goes with `full`\n") (exit 2))
      (make-directory* (path-only baseline-file))
-     (write-results rows baseline-file)
+     ;; without the running times: they change with every run, and the diff of a
+     ;; baseline update should show the rows whose result changed
+     (write-results (for/list ([r (in-list rows)]) (list (car r) (cadr r) (caddr r) (cadddr r) (list-ref r 4)))
+                    baseline-file)
      (printf "baseline written: ~a\n" baseline-file)
      (exit 0)]
     [(hash-ref options "--no-compare" #f) (exit 0)]

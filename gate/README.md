@@ -64,7 +64,7 @@ Windows.
 ## Baselines
 
 `gate/baseline/<os>-<arch>.rktd` has one row for each test file:
-`(suite name status tests errors seconds)`. The gate compares by suite and name.
+`(suite name status tests errors)`. The gate compares by suite and name.
 
 - A test that fails in the baseline and still fails the same way is reported as
   `same-failure` and does not fail the gate. The baseline records what is broken
