@@ -447,6 +447,14 @@
   ;; from the read procedure; Racket BC does not, and the port would then be
   ;; rejected by read-bytes-evt and the other racket/port events. On BC the
   ;; same derivation comes from make-input-port/read-to-peek.
+  ;;
+  ;; The derivation on CS is documented as not thread-safe: two threads that
+  ;; read one SSL input port can lose or mix bytes (about 3 runs in 8000 of a
+  ;; two-reader stress test). read-to-peek on CS removes that, at a cost
+  ;; measured over a pair of pipes: read-bytes-line 355 -> 4.1 MiB/s,
+  ;; read-byte 58 -> 4.1, peek-then-read 580 -> 261, large reads unchanged.
+  ;; So CS keeps the derived peek, and the documentation says that an SSL
+  ;; input port is for one reading thread at a time.
   (if (eq? (system-type 'vm) 'racket)
       (make-input-port/read-to-peek name read-in #f on-close)
       (make-input-port name read-in #f on-close)))
@@ -463,13 +471,30 @@
                         ;; breakable?: the caller had breaks enabled; the waits
                         ;; for the transport then enable them (a blocking write only)
                         [(= start end) (dconn-flush! conn #:breakable? (and breakable? (not non-block?))) 0]     ; a flush request: push what a non-blocking write left
-                        ;; a blocking write takes WRITE-CHUNK bytes a call (the
-                        ;; port layer calls again for the rest), so that a break
-                        ;; leaves at most that much accepted but not yet sent
-                        [else (dconn-write-bytes conn
-                                                 (subbytes bstr start (if non-block? end (min end (+ start WRITE-CHUNK))))
-                                                 #:block? (not non-block?)
-                                                 #:breakable? (and breakable? (not non-block?)))]))
+                        [non-block? (dconn-write-bytes conn (subbytes bstr start end) #:block? #f)]
+                        ;; A blocking write hands the engine WRITE-CHUNK bytes
+                        ;; at a time, so that a break leaves at most that much
+                        ;; accepted but not yet sent. The whole range is taken
+                        ;; in this one call: the port layer copies the rest of
+                        ;; the caller's bytes for each call, so returning after
+                        ;; each chunk makes a large write quadratic. A break
+                        ;; that arrives after some chunks went out is posted
+                        ;; again (breaks are disabled here) and the count so
+                        ;; far is returned; the break is raised when the port
+                        ;; layer enables breaks, with the count exact.
+                        [else
+                         (let loop ([pos start])
+                           (cond
+                             [(= pos end) (- end start)]
+                             [else
+                              (define next (min end (+ pos WRITE-CHUNK)))
+                              (define done?
+                                (with-handlers ([(lambda (e) (and (exn:break? e) (> pos start)))
+                                                 (lambda (e) (break-thread (current-thread)) #f)])
+                                  (dconn-write-bytes conn (subbytes bstr pos next)
+                                                     #:block? #t #:breakable? breakable?)
+                                  #t))
+                              (if done? (loop next) (- pos start))]))]))
                     ;; close_notify only when shutdown-on-close? was given (the
                     ;; libssl-based behavior); otherwise the write side just ends
                     (lambda () (dconn-flush! conn) (if shutdown? (dconn-close-notify conn) (dconn-abandon-write! conn)) (on-close))

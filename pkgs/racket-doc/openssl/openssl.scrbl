@@ -436,6 +436,11 @@ current platform for server connections.
 
 @section{SSL-wrapper Interface}
 
+An SSL input port is meant for one reading thread at a time. On Racket
+CS, two threads that read or peek the same SSL input port concurrently
+can lose bytes or see them out of order; use a lock around the reads,
+or one thread that reads and hands the data on.
+
 An SSL output port that waits for its underlying port also takes
 input from the peer, so that protocol messages are answered. The
 application data that arrives that way is held for the SSL input
