@@ -770,9 +770,11 @@
 ;; an unbounded time. Counts in use are below 10^6 (OpenSSL writes
 ;; 2048 by default; current guidance for HMAC-SHA256 is 600000).
 (define pbes2-max-iterations 10000000)
-(define (check-pbes2-parameters who iters iv ct)
+(define (check-pbe-iterations who iters)
   (unless (and (exact-integer? iters) (<= 1 iters pbes2-max-iterations))
-    (error who "PBKDF2 iteration count out of range"))
+    (error who "iteration count out of range")))
+(define (check-pbes2-parameters who iters iv ct)
+  (check-pbe-iterations who iters)
   (unless (= (bytes-length iv) 16)
     (error who "AES-CBC IV is not 16 bytes"))
   (unless (and (positive? (bytes-length ct)) (zero? (remainder (bytes-length ct) 16)))
@@ -815,7 +817,7 @@
     (error 'pem->private-key "PKCS#8 decryption failed (wrong password?)"))
   (subbytes pt 0 (- (bytes-length pt) n)))
 
-(provide ec-point-ok? ed25519-public-key-ok? check-pbes2-parameters)
+(provide ec-point-ok? ed25519-public-key-ok? check-pbes2-parameters check-pbe-iterations)
 (provide pem->private-key pkcs8->key der->private-key
          (struct-out ec-private-key-info) bytes->ec-key-info)
 

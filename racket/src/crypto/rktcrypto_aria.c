@@ -12,6 +12,7 @@
    external code. */
 
 #include "rktcrypto_cipher.h"
+#include "rktcrypto_private.h"
 #include <string.h>
 #include <stdint.h>
 
@@ -63,8 +64,8 @@ static unsigned char ARIA_SB3[256], ARIA_SB4[256];  /* inverses, built once */
    own lane. WT1..WT4 substitute SB1/SB2/SB3/SB4 for lanes 0/1/2/3 of
    odd rounds; even rounds use them in the order WT3/WT4/WT1/WT2. */
 static uint32_t ARIA_WT1[256], ARIA_WT2[256], ARIA_WT3[256], ARIA_WT4[256];
-static int aria_inited = 0;
-static void aria_init(void)
+static rktcrypto_once_t aria_inited;
+static void aria_init_tables(void)
 {
   int i;
   for (i = 0; i < 256; i++) {
@@ -77,8 +78,8 @@ static void aria_init(void)
     ARIA_WT3[i] = 0x01010001u * ARIA_SB3[i];
     ARIA_WT4[i] = 0x01010100u * ARIA_SB4[i];
   }
-  aria_inited = 1;
 }
+static void aria_init(void) { rktcrypto_once(&aria_inited, aria_init_tables); }
 
 /* Diffusion layer A (involution), byte-array form for the key schedule. */
 static void aria_A(unsigned char *y, const unsigned char *x)
@@ -158,7 +159,7 @@ static void aria_schedule(const unsigned char *key, int keylen, int encrypt, ari
   unsigned char ek[17][16];
   int i;
 
-  if (!aria_inited) aria_init();
+  aria_init();
   memcpy(KL, key, 16);
   memset(KR, 0, 16);
   if (keylen > 16) memcpy(KR, key + 16, keylen - 16);

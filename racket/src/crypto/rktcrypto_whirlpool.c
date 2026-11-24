@@ -8,6 +8,7 @@
    From scratch, no external code. */
 
 #include "rktcrypto_digest.h"
+#include "rktcrypto_private.h"
 #include <string.h>
 
 /* GF(2^8) with reduction polynomial x^8+x^4+x^3+x^2+1 (0x11d). */
@@ -19,9 +20,9 @@ static unsigned char wp_xtime(unsigned char x)
 static unsigned char WP_SBOX[256];
 static uint64_t WP_T[8][256];    /* WP_T[j][b] byte k = S[b] * c[(k-j) mod 8] */
 static uint64_t WP_RC[11];       /* round constants, rows 1..7 zero */
-static int wp_inited = 0;
+static rktcrypto_once_t wp_inited;
 
-static void wp_init(void)
+static void wp_init_tables(void)
 {
   static const unsigned char E[16] =
     {0x1,0xB,0x9,0xC,0xD,0x6,0xF,0x3,0xE,0x8,0x7,0x4,0xA,0x2,0x5,0x0};
@@ -54,8 +55,8 @@ static void wp_init(void)
     for (j = 0; j < 8; j++) rc = (rc << 8) | WP_SBOX[8*(r-1)+j];
     WP_RC[r] = rc;
   }
-  wp_inited = 1;
 }
+static void wp_init(void) { rktcrypto_once(&wp_inited, wp_init_tables); }
 
 /* One rho application: dst_i = XOR_j T[j][byte_j(src_{(i-j) mod 8})] ^ key_i.
    byte_j extracts the j-th byte from the MSB end (big-endian row packing). */
@@ -94,7 +95,7 @@ static void wp_compress(rktcrypto_whirlpool_ctx_t *ctx, const unsigned char *p, 
 
 void rktcrypto_whirlpool_core_init(rktcrypto_whirlpool_ctx_t *ctx)
 {
-  if (!wp_inited) wp_init();
+  wp_init();
   memset(ctx->h, 0, sizeof(ctx->h));
   ctx->len = 0; ctx->buf_len = 0;
 }

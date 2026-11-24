@@ -13,7 +13,8 @@
          openssl/private/rktcrypto-der
          (only-in openssl/private/rktcrypto-ffi rktcrypto_ed25519_pubkey rktcrypto_ed25519_sign)
          (prefix-in i: openssl/private/rktcrypto-x509)
-         openssl/private/rktcrypto-verify)
+         openssl/private/rktcrypto-verify
+         (only-in openssl/private/rktcrypto-pkcs12 pkcs12-parse))
 
 ;; ----------------------------------------
 ;; DER construction
@@ -155,3 +156,60 @@
   (for ([n (list 0 100000000 (expt 2 31) (expt 2 64))])
     (check-regexp-match #rx"iteration count" (load-error (encrypted-key #:iterations n))
                         (format "~a iterations" n))))
+
+;; ----------------------------------------
+;; PKCS#12: the iteration counts of the MAC and of the PBE schemes
+
+(define oid-data (tlv 6 #"\x2a\x86\x48\x86\xf7\x0d\x01\x07\x01"))
+(define oid-encrypted-data (tlv 6 #"\x2a\x86\x48\x86\xf7\x0d\x01\x07\x06"))
+(define oid-pbe-3des (tlv 6 #"\x2a\x86\x48\x86\xf7\x0d\x01\x0c\x01\x03"))
+(define oid-sha1 (tlv 6 #"\x2b\x0e\x03\x02\x1a"))
+
+;; a PFX around `safes` (a list of ContentInfo), with a MacData that has
+;; `mac-iterations`, or without one
+(define (pfx safes #:mac-iterations [mac-iterations #f])
+  (define authsafe (apply tlv #x30 safes))
+  (apply tlv #x30
+         (uint 3)
+         (tlv #x30 oid-data (tlv #xA0 (tlv 4 authsafe)))
+         (if mac-iterations
+             (list (tlv #x30
+                        (tlv #x30 (tlv #x30 oid-sha1) (tlv 4 (make-bytes 20 0)))
+                        (tlv 4 (make-bytes 8 1))
+                        (uint mac-iterations)))
+             '())))
+
+;; a ContentInfo with data encrypted under the PKCS#12 3DES scheme
+(define (encrypted-safe #:iterations iterations #:data-length data-length)
+  (tlv #x30 oid-encrypted-data
+       (tlv #xA0
+            (tlv #x30 (uint 0)
+                 (tlv #x30 oid-data
+                      (tlv #x30 oid-pbe-3des (tlv #x30 (tlv 4 (make-bytes 8 1)) (uint iterations)))
+                      (tlv #x80 (make-bytes data-length 7)))))))
+
+(define (parse-error der)
+  (with-handlers ([exn:fail? exn-message])
+    (pkcs12-parse der "pw")
+    #f))
+
+(test-case "a PKCS#12 MAC iteration count out of range is rejected before any key derivation"
+  (for ([n (list 0 10000001 (sub1 (expt 2 31)) (expt 2 64))])
+    (define start (current-inexact-milliseconds))
+    (check-regexp-match #rx"iteration count" (parse-error (pfx '() #:mac-iterations n))
+                        (format "~a iterations" n))
+    ;; 2^31 iterations take minutes; the rejection takes no derivation
+    (check-true (< (- (current-inexact-milliseconds) start) 5000.0)))
+  (check-regexp-match #rx"MAC verification failed" (parse-error (pfx '() #:mac-iterations 2048))))
+
+(test-case "a PKCS#12 PBE iteration count out of range is rejected"
+  (for ([n (list 0 10000001 (sub1 (expt 2 31)))])
+    (check-regexp-match #rx"iteration"
+                        (parse-error (pfx (list (encrypted-safe #:iterations n #:data-length 16))))
+                        (format "~a iterations" n))))
+
+(test-case "PKCS#12 PBE data that is not a positive number of blocks is rejected"
+  (for ([n (in-list '(0 1 7 9 15))])
+    (check-regexp-match #rx"block size"
+                        (parse-error (pfx (list (encrypted-safe #:iterations 1 #:data-length n))))
+                        (format "~a bytes" n))))
