@@ -1610,10 +1610,12 @@
 
 (define exported-pvector-empty?
   (let ([base (if bc-native-public? raw:pvector-empty? pvector-empty?)])
-    (lambda (v)
-      (unless (exported-pvector? v)
-        (raise-argument-error 'pvector-empty? "pvector?" v))
-      (base v))))
+    ;; the `let` gives the procedure its public name
+    (let ([pvector-empty? (lambda (v)
+                            (unless (exported-pvector? v)
+                              (raise-argument-error 'pvector-empty? "pvector?" v))
+                            (base v))])
+      pvector-empty?)))
 
 (define exported-pvector->list
   (if bc-native-public? raw:pvector->list pvector->list))

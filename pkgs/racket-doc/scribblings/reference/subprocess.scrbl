@@ -381,7 +381,9 @@ process group (see @racket[subprocess] and
 sent via @racket[subprocess-kill] or @racket[subprocess-signal]
 reaches all processes in the group
 only when the result is @racket[#t]; otherwise, it affects just the
-one process.}
+one process.
+
+@history[#:added "9.2.6"]}
 
 
 @defparam[current-subprocess-custodian-mode mode (or/c #f
@@ -412,8 +414,10 @@ probably not the process started by the shell. See also
 @racket[subprocess-group-enabled]) can address some limitations, but
 not all of them.
 
-@history[#:changed "9.3.29" @elem{Raises @racket[exn:fail:unsupported]
-         for a signal that the platform cannot send.}]}
+@history[#:changed "9.2.6" @elem{Added the signal modes besides
+           @racket['kill] and @racket['interrupt].}
+         #:changed "9.3.29" @elem{Raises @racket[exn:fail:unsupported]
+           for a signal that the platform cannot send.}]}
 
 
 @defboolparam[subprocess-group-enabled on?]{
@@ -454,7 +458,9 @@ restores the subprocess's default disposition for the signal, making
 it receivable again.
 
 On Windows, this parameter has no effect, since there is no inherited
-signal disposition to reset.}
+signal disposition to reset.
+
+@history[#:added "9.2.6"]}
 
 
 @defproc[(shell-execute [verb (or/c string? #f)]

@@ -124,14 +124,24 @@
   [nongenerative #{core-pvector-cursor-node-frame cutie-pvector-runtime-native-cursor-3}]
   [sealed #t])
 
+;; (define/public-name (id public-name arg ...) body ...) defines `id` as a procedure
+;; whose object name is `public-name`. `racket/pvector` exports these primitives as
+;; they are, under the public name; with the kernel name as object name, an arity
+;; error or a printed procedure showed `core-pvector-append` to a caller of
+;; `pvector-append`.
+(define-syntax define/public-name
+  (syntax-rules ()
+    [(_ (id public-name . args) body ...)
+     (define id (|#%name| public-name (lambda args body ...)))]))
+
 (define empty-core-pvector (make-core-pvector-empty-record))
 
-(define (core-pvector? v)
+(define/public-name (core-pvector? pvector? v)
   (or (core-pvector-empty-record? v)
       (core-pvector-inline? v)
       (core-pvector-large-finger? v)))
 
-(define (core-pvector-empty)
+(define/public-name (core-pvector-empty pvector-empty)
   empty-core-pvector)
 
 (define (core-pvector-empty? pv)
@@ -150,7 +160,7 @@
    [(core-pvector-inline? pv) (core-pvector-inline-length pv)]
    [else (core-pvector-large-finger-length pv)]))
 
-(define (core-pvector-length pv)
+(define/public-name (core-pvector-length pvector-length pv)
   (core-pvector-length/unchecked
    (core-check-pvector 'pvector-length pv)))
 
@@ -2359,11 +2369,11 @@
                (fx<= index len))
     (error who "index out of bounds")))
 
-(define (core-pvector-ref pv index)
+(define/public-name (core-pvector-ref pvector-ref pv index)
   (let ([len (core-check-index 'pvector-ref pv index)])
     (core-pvector-ref-edge/unchecked pv len index)))
 
-(define (core-pvector-view-left pv)
+(define/public-name (core-pvector-view-left pvector-first pv)
   (cond
    [(core-pvector-inline? pv)
     (core-pvector-inline-e0 pv)]
@@ -2374,7 +2384,7 @@
    [else
     (error 'pvector-first "empty pvector")]))
 
-(define (core-pvector-view-right pv)
+(define/public-name (core-pvector-view-right pvector-last pv)
   (cond
    [(core-pvector-inline? pv)
     (core-pvector-inline-e0 pv)]
@@ -2626,7 +2636,7 @@
     (values value
             (core-pvector-cursor-advance! cursor))))
 
-(define (core-pvector->vector pv)
+(define/public-name (core-pvector->vector pvector->vector pv)
   (let ([len (core-pvector-length/unchecked
               (core-check-pvector 'pvector->vector pv))])
     (cond
@@ -2654,7 +2664,7 @@
         (core-pvector-fill-range!/known-length vec 0 pv len 0 len)
         vec)])))
 
-(define (core-pvector-set pv index value)
+(define/public-name (core-pvector-set pvector-set pv index value)
   (let ([len (core-check-index 'pvector-set pv index)])
     (cond
      [(fx= len 1)
@@ -2683,7 +2693,7 @@
         (#3%vector-set! vec index value)
         (core-vector->pvector/no-copy vec))])))
 
-(define (core-pvector-cons-left pv value)
+(define/public-name (core-pvector-cons-left pvector-cons-left pv value)
   (cond
    [(core-pvector-empty-record? pv)
     (core-make-single-pvector value)]
@@ -2711,7 +2721,7 @@
    [else
     (core-pvector-large-finger-cons-left/known-length pv len value)]))
 
-(define (core-pvector-cons-right pv value)
+(define/public-name (core-pvector-cons-right pvector-cons-right pv value)
   (cond
    [(core-pvector-empty-record? pv)
     (core-make-single-pvector value)]
@@ -2733,11 +2743,11 @@
    [else
     (core-pvector-large-finger-cons-right/known-length pv len value)]))
 
-(define (core-pvector-pop-left pv)
+(define/public-name (core-pvector-pop-left pvector-pop-left pv)
   (let ([len (core-check-index 'pvector-pop-left pv 0)])
     (core-ft-view-left pv 0)))
 
-(define (core-pvector-pop-right pv)
+(define/public-name (core-pvector-pop-right pvector-pop-right pv)
   (let ([len (core-pvector-length/unchecked
               (core-check-pvector 'pvector-pop-right pv))])
     (when (fx= len 0)
@@ -2759,7 +2769,7 @@
    [(fx= right-len 0) left]
    [else (core-ft-append left right 0)]))
 
-(define (core-pvector-append left right)
+(define/public-name (core-pvector-append pvector-append left right)
   (let ([left-len (core-pvector-length/unchecked
                    (core-check-pvector 'pvector-append left))]
         [right-len (core-pvector-length/unchecked
@@ -2795,35 +2805,35 @@
       (error 'pvector-copy "starting index is greater than ending index"))
     (core-pvector-copy/unchecked pv len start end)))
 
-(define (core-pvector-take pv pos)
+(define/public-name (core-pvector-take pvector-take pv pos)
   (let ([len (core-check-end-index 'pvector-take pv pos)])
     (cond
      [(fx= pos 0) empty-core-pvector]
      [(fx= pos len) pv]
      [else (core-pvector-take/unchecked pv pos)])))
 
-(define (core-pvector-drop pv pos)
+(define/public-name (core-pvector-drop pvector-drop pv pos)
   (let ([len (core-check-end-index 'pvector-drop pv pos)])
     (cond
      [(fx= pos 0) pv]
      [(fx= pos len) empty-core-pvector]
      [else (core-pvector-drop/unchecked pv pos)])))
 
-(define (core-pvector-take-right pv pos)
+(define/public-name (core-pvector-take-right pvector-take-right pv pos)
   (let ([len (core-check-end-index 'pvector-take-right pv pos)])
     (cond
      [(fx= pos 0) empty-core-pvector]
      [(fx= pos len) pv]
      [else (core-pvector-drop/unchecked pv (fx- len pos))])))
 
-(define (core-pvector-drop-right pv pos)
+(define/public-name (core-pvector-drop-right pvector-drop-right pv pos)
   (let ([len (core-check-end-index 'pvector-drop-right pv pos)])
     (cond
      [(fx= pos 0) pv]
      [(fx= pos len) empty-core-pvector]
      [else (core-pvector-take/unchecked pv (fx- len pos))])))
 
-(define (core-pvector-split-at pv pos)
+(define/public-name (core-pvector-split-at pvector-split-at pv pos)
   (let ([len (core-check-end-index 'pvector-split-at pv pos)])
     (cond
      [(fx= pos 0) (values empty-core-pvector pv)]
@@ -2842,12 +2852,12 @@
       (let-values ([(left item sub right) (core-ft-split pv (fx- len pos) 0)])
         (values (core-ft-cons-left right item 0) left))])))
 
-(define (core-pvector-split pv index)
+(define/public-name (core-pvector-split pvector-split pv index)
   (let ([len (core-check-index 'pvector-split pv index)])
     (let-values ([(left item sub right) (core-ft-split pv index 0)])
       (values left item right))))
 
-(define (core-pvector-insert pv index value)
+(define/public-name (core-pvector-insert pvector-insert pv index value)
   (let ([len (core-check-end-index 'pvector-insert pv index)])
     (core-pvector-check-growth 'pvector-insert len)
     (cond
@@ -2877,7 +2887,7 @@
                             (core-ft-cons-left right item 0)
                             0))]))])))
 
-(define (core-pvector-delete pv index)
+(define/public-name (core-pvector-delete pvector-delete pv index)
   (let ([len (core-check-index 'pvector-delete pv index)])
     (cond
      [(core-pvector-inline? pv)
@@ -3031,7 +3041,7 @@
         (core-pvector-for-each-range/known-length pv len 0 len proc)]))))
   (void))
 
-(define (core-pvector-for-each pv proc)
+(define/public-name (core-pvector-for-each pvector-for-each pv proc)
   (unless (procedure? proc)
     (raise-argument-error 'pvector-for-each "procedure?" proc))
   (unless (procedure-arity-includes? proc 1)
@@ -3089,7 +3099,7 @@
    init
    proc))
 
-(define (core-pvector->list pv)
+(define/public-name (core-pvector->list pvector->list pv)
   (let ([len (core-pvector-length/unchecked
               (core-check-pvector 'pvector->list pv))])
     (cond
