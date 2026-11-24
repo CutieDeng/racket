@@ -328,11 +328,12 @@
   (define mem-seen '())           ; 此前全部访存节点
   (define acquires-seen '())      ; 此前的 acquire / acquire-pc / acq-rel / exclusive
   (define releases-seen '())      ; 此前的 release / acq-rel
-  ;; NZCV 单独处理。.call 是 clobber: 被调方可能写标志 (值无定义), 也可能不写。
-  (define nzcv-writer #f)         ; 上个真写者 idx
-  (define nzcv-clobbers '())      ; 上个真写者以来的 clobber
-  (define nzcv-readers '())       ; 上个真写者以来的只读者 (含 clobber 之后的)
-  (define nzcv-earlier '())       ; 更早的读者都排在其中某个之前 (或就是它)
+  ;; NZCV 单独处理。.call 既读又写: 被调方可以把进入时的标志当输入 (跨调用的进位链),
+  ;; 也可以用标志返回结果 (借位), 同一个函数用 .inline 展开时这两种写法都成立。
+  ;; 原先 .call 只算 clobber, 与此前的写者之间没有边, 写者可以排到 .call 之后:
+  ;; adds; .call f; cset 成了 .call f; adds; cset (独立复审 r11 F8)
+  (define nzcv-writer #f)         ; 上个写者 idx
+  (define nzcv-readers '())       ; 上个写者以来的只读者
   (for ([j (in-range n)])
     (define nd (vector-ref nodes j))
     ;; 一般寄存器 RAW/WAR/WAW (排除 NZCV，NZCV 单独处理)
@@ -348,35 +349,21 @@
       (hash-set! last-def w j)
       (hash-set! uses-since-def w '()))
     ;; NZCV:
-    ;;   读者: RAW 依赖上个真写者与其后的每个 clobber (读到的是其中之一);
-    ;;   真写者: WAR (只读者)、WAW (上个真写者)、clobber→写者 (clobber 推后到写者
-    ;;     之后会覆盖写者给读者的标志: `.call; cmp; cset` 不得成 `cmp; .call; cset`);
-    ;;   clobber: 排在此前全部读者之后 (不插进写者与其读者之间, 读者含 adcs 这种
-    ;;     又读又写的), 与此前的真写者、别的 clobber 无边 → 域乘可重叠。
-    ;; 真写者之间有 WAW 链, 其前的 clobber 都排在它之前, 故区段末尾的标志仍是原序
-    ;; 最后一个真写者 (或其后 clobber) 的, 后随屏障读不读标志都不必另管。
-    (define nzcv-read? (and (member NZCV (sched-node-uses nd)) #t))
-    (define nzcv-write? (and (member NZCV (sched-node-defs nd)) #t))
-    (define nzcv-clobber? (call-directive? (sched-node-stmt nd)))
+    ;;   读者: RAW 依赖上个写者;
+    ;;   写者: WAR (上个写者以来的只读者)、WAW (上个写者)。
+    ;; 写者之间有 WAW 链, 故区段末尾的标志仍是原序最后一个写者的, 后随屏障读不读标志
+    ;; 都不必另管。.call 按既读又写处理 (见上), 所以它与前后的写者、读者都保持原序。
+    (define nzcv-call? (call-directive? (sched-node-stmt nd)))
+    (define nzcv-read? (or nzcv-call? (and (member NZCV (sched-node-uses nd)) #t)))
+    (define nzcv-write? (or nzcv-call? (and (member NZCV (sched-node-defs nd)) #t)))
     (when nzcv-read?                                                         ; RAW
-      (when nzcv-writer (add-edge/dedup! nzcv-writer j))
-      (for ([c (in-list nzcv-clobbers)]) (add-edge/dedup! c j)))
+      (when nzcv-writer (add-edge/dedup! nzcv-writer j)))
     (cond
       [nzcv-write?
        (for ([r (in-list nzcv-readers)]) (add-edge/dedup! r j))              ; WAR
-       (for ([c (in-list nzcv-clobbers)]) (add-edge/dedup! c j))             ; clobber→写者
        (when nzcv-writer (add-edge/dedup! nzcv-writer j))                     ; WAW
-       ;; 此前的读者都排在 j 之前 (j 也读时), 或都排在只读者之前 (只读者非空时)
-       (set! nzcv-earlier (cond [nzcv-read? (list j)]
-                                [(pair? nzcv-readers) nzcv-readers]
-                                [else nzcv-earlier]))
        (set! nzcv-writer j)
-       (set! nzcv-clobbers '())
        (set! nzcv-readers '())]
-      [nzcv-clobber?
-       (for ([r (in-list nzcv-readers)]) (add-edge/dedup! r j))              ; WAR
-       (for ([r (in-list nzcv-earlier)]) (add-edge/dedup! r j))
-       (set! nzcv-clobbers (cons j nzcv-clobbers))]
       [nzcv-read? (set! nzcv-readers (cons j nzcv-readers))])
     ;; 内存边 (别名消歧; 一组语句的节点地址未知, 与全部访存别名)
     (define c (sched-node-mem nd))

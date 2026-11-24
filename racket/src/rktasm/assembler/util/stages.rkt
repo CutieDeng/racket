@@ -29,7 +29,7 @@
          (only-in "../../parser/util/gnu-writer.rkt" ins->text)
          (only-in "../../grammar/util/reference.rkt" reference-inst-word reference-candidate-mnemonic?)
          (only-in "../../semantic/util/symbol-refs.rkt" function-symbol-refs statement-symbol-refs)
-         (only-in "../../pipeline/util/regalloc/call-clobbers.rkt" make-call-contracts)
+         (only-in "../../pipeline/util/regalloc/call-clobbers.rkt" make-call-contracts abi-return-pairs)
          "../../semantic/util/save-verify.rkt"
          "../../pipeline/util/pipeline.rkt"
          "../../pipeline/util/schedule.rkt"
@@ -43,6 +43,7 @@
          "../../codegen/util/emit.rkt"
          "../../codegen/util/debug-reg-map.rkt"
          racket/match
+         (only-in racket/list remove-duplicates)
          racket/set
          racket/string
          racket/pvector
@@ -526,8 +527,17 @@
                                [pairs (in-value (param-slot-pairs fn param-slot-input))]
                                #:when pairs)
                    (values (asm-function-name fn) pairs))
+     ;; 没有签名的函数: ABI 的 return 之外, 再加它按物理名字直接写过的 x1、v1-v3
+     ;; (pipeline.rkt explicit-return-register-defs; 独立复审 r11 F7)
      #:return-reads (for*/hasheq ([fn (in-list functions*)]
-                                  [pairs (in-value (param-slot-pairs fn param-slot-output))]
+                                  [pairs (in-value
+                                          (or (param-slot-pairs fn param-slot-output)
+                                              (let ([extra (explicit-return-register-defs fn)])
+                                                (and (pair? extra)
+                                                     (remove-duplicates
+                                                      (append (abi-return-pairs
+                                                               (or (resolve-function-abi fn abi-info-map) platform-abi))
+                                                              extra))))))]
                                   #:when pairs)
                       (values (asm-function-name fn) pairs))
      ;; 被调方会不会写内存 (重物化的依赖检查用; 评审 2 U-9)

@@ -3,7 +3,8 @@
 ;; 由 pipeline/component/pipeline.rkt 拆出的纯定义 (docs/design-structure.md P2b);
 ;; 组件 require 本文件并再导出
 
-(require "regalloc/types.rkt"
+(require (only-in "../../semantic/util/branch-info.rkt" call-instruction?)
+         "regalloc/types.rkt"
          "regalloc/liveness.rkt"
          "regalloc/interference.rkt"
          "regalloc/allocator.rkt"
@@ -109,6 +110,7 @@
 (provide collect-debug-reg-views
          attach-debug-reg-map
          check-no-undefined-gpr-virtuals
+         explicit-return-register-defs
          compute-spill-cost-map)
 
 (define (collect-debug-reg-views fn)
@@ -151,6 +153,34 @@
 ;; 调用点必须是 **post-inline**(assembler/util/stages.rkt 的 prepare-allocation, expand-inline-cfg 之后)：
 ;; 那时 `.inline`/`.call` 已展开成真指令，被内联体提供的定义(如 deflate 的 best_len)
 ;; 全部可见，故对**所有**函数精确、无需按 `.context` 收窄作用域。
+;; 没有签名的函数里按物理名字直接写过的、AAPCS64 可能用来返回值的寄存器: x1 (x0:x1 返回
+;; __int128 与 16 字节以内的聚合)、v1 v2 v3 (v0-v3 返回 HFA/HVA)。返回 ((kind . 编号) ...),
+;; kind 同 register-file-kind。函数的 ret 把它们当作被读 (assembler/util/stages.rkt), 否则写好
+;; 的 x1 之后没有读者, 它与 ret 之间定义的虚拟寄存器可以分到 x1 (独立复审 r11 F7)。
+;; 只取 "写过" 的: 函数只读 x1 (入参) 时 x1 在读完之后照常可分配。
+;; 调用 (bl、blr ...) 也算写: 被调方可以用 x0:x1 或 v0-v3 返回, 本函数不再写就原样返回
+;; (复审 r12 3-A)
+(define (explicit-return-register-defs fn)
+  (define found (mutable-set))
+  (fn-for-each-block fn
+    (lambda (block)
+      (for ([ins (in-pvector (basic-block-instructions block))]
+            #:when (ast-ins? ins))
+        (when (call-instruction? ins)
+          (set-add! found (cons 'x 1))
+          (for ([n (in-list '(1 2 3))]) (set-add! found (cons 'v n))))
+        (for ([d (in-list (use-def-flat-defs (extract-use-def ins)))])
+          (define r (reg-ref->reg-id d))
+          (unless (reg-id-virtual? r)
+            (define n (reg-id-id r))
+            (case (reg-id-class r)
+              [(gpr) (when (eqv? n 1) (set-add! found (cons 'x 1)))]
+              [(fpr) (when (memv n '(1 2 3)) (set-add! found (cons 'v n)))]
+              [else (void)]))))))
+  (sort (set->list found)
+        (lambda (a b) (or (and (eq? (car a) 'x) (eq? (car b) 'v))
+                          (and (eq? (car a) (car b)) (< (cdr a) (cdr b)))))))
+
 (define (check-no-undefined-gpr-virtuals fn param-syms)
   ;; 按“符号名”归一化，忽略 w/x 视图：AArch64 上 w 写清零 x 的高 32 位，故
   ;; `mov w.foo, …` 定义了完整的 x.foo；否则 w-定义/x-使用会被误判为无定义。

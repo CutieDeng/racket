@@ -97,7 +97,8 @@
                (sched-node 2 (ast-ins 'cmp #f '() no-srcloc) '() (list NZCV) 1 'none 'none)
                (sched-node 3 (ast-ins 'cset #f '() no-srcloc) (list NZCV) '() 1 'none 'none)))
      (define-values (succs preds) (build-region-dag nodes))
-     (check-not-false (member 2 (vector-ref succs 0)) "adds -> cmp")
+     ;; adds -> .call -> cmp (.call 既读又写标志, 独立复审 r11 F8)
+     (check-not-false (member 1 (vector-ref succs 0)) "adds -> .call")
      (check-not-false (member 2 (vector-ref succs 1)) ".call -> cmp"))
 
    ;; 读标志者 (adcs、cset) 排在其后会改写 NZCV 的 .call 之前 (合并 v9.3-dev fa5e79e38d 时补的

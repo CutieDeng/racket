@@ -243,7 +243,7 @@
                      (or (positive? (pvector-length spilled)) (> sve-k 0))))
            '(none . #f)]
           ;; frame=raw 的函数不分析 sp、x29 的用法, 栈上的溢出区无从布局 (docs/frame-ir-design.md 4.11)。
-          ;; 借用临时寄存器时的 str xN, [sp, #-16]! / ldr xN, [sp], #16 不算: 它只要求 sp 是可用的
+          ;; 借用临时寄存器时的 str xN, [sp, #-144]! / ldr xN, [sp], #144 不算: 它只要求 sp 是可用的
           ;; 栈指针, 不依赖帧的布局
           [(eq? (fn-get-info fn 'frame #f) 'raw)
            (error 'rewrite-function "函数 ~a 按 frame=raw 处理 (不分析栈帧; 函数的 frame= 属性或 --frame), 不能溢出到栈; 需要溢出 ~a 个值与 ~a 个向量长度单位的可伸缩值。改成 frame=auto 并按标准写法建帧, 或减少同时活跃的值"
@@ -297,10 +297,15 @@
                    (for/fold ([bs intbits-empty]) ([r (in-list fpr-temp-pool)]) (intbits-set bs r))
                    (temp-excluded-preserved fn contract-abi 'fpr)))
 
+  ;; 函数体里进出流模式 (smstart/smstop、msr svcr*) 时处理器把 V/Z/P 清零, 住在 v16-v31 的
+  ;; GPR 值跨过去就丢了: 这种函数没有可落脚的 NEON 寄存器 (独立复审 r11 F4)
+  (define switches-streaming-mode? (fn-switches-streaming-mode? fn))
   (define available-neon-spill-regs
-    (for/list ([i (in-list high-fprs)]
-               #:unless (intbits-ref unavailable-neon i))
-      i))
+    (if switches-streaming-mode?
+        '()
+        (for/list ([i (in-list high-fprs)]
+                   #:unless (intbits-ref unavailable-neon i))
+          i)))
 
   ;; 统计 GPR spills
   (define num-gpr-spills (count-gpr-spills spilled))
@@ -317,8 +322,8 @@
   (define spill-strategy
     (cond
       ;; frame=raw 的函数不分析 sp、x29 的用法, 栈上的溢出区无从布局 (docs/frame-ir-design.md 4.11)
-      ;; (spilled 里不含可伸缩的 z/谓词值, 它们单算 sve-k)。借用临时寄存器时的 str xN, [sp, #-16]! /
-      ;; ldr xN, [sp], #16 不算: 它只要求 sp 是可用的栈指针, 不依赖帧的布局
+      ;; (spilled 里不含可伸缩的 z/谓词值, 它们单算 sve-k)。借用临时寄存器时的 str xN, [sp, #-144]! /
+      ;; ldr xN, [sp], #144 不算: 它只要求 sp 是可用的栈指针, 不依赖帧的布局
       [(and use-fp? (eq? (fn-get-info fn 'frame #f) 'raw)
             (or (positive? (pvector-length spilled)) (> sve-k 0)))
        (error 'rewrite-function "函数 ~a 按 frame=raw 处理 (不分析栈帧; 函数的 frame= 属性或 --frame), 不能溢出到栈; 需要溢出 ~a 个值与 ~a 个向量长度单位的可伸缩值。改成 frame=auto 并按标准写法建帧, 或减少同时活跃的值"
@@ -336,10 +341,13 @@
              (format "\n调用的函数 clobber 的 FPR: ~a" (intbits->list call-clobbered-fpr))
              "\n(无 ABI 信息，假设所有 caller-saved FPR 被 clobber)"))
        (error 'rewrite-function
-              "函数 ~a 需要 spill ~a 个 GPR 寄存器:\n  - 没有建立栈帧 (需要 stp x29 x30 + mov x29 sp)\n  - 本函数使用的 FPR: ~a\n  - 可用 NEON scratch 寄存器: ~a~a\n建议: 添加 (stp x29 x30 [sp, #-16]!) 和 (mov x29 sp) 建立栈帧。"
+              "函数 ~a 需要 spill ~a 个 GPR 寄存器:\n  - 没有建立栈帧 (需要 stp x29 x30 + mov x29 sp)\n  - 本函数使用的 FPR: ~a\n  - 可用 NEON scratch 寄存器: ~a~a~a\n建议: 添加 (stp x29 x30 [sp, #-16]!) 和 (mov x29 sp) 建立栈帧。"
               (asm-function-name fn) num-gpr-spills
               (intbits->list used-neon-regs)
               (length available-neon-spill-regs)
+              (if switches-streaming-mode?
+                  " (函数体里有 smstart/smstop 或写 SVCR, 进出流模式会清零 V 寄存器, 不能落脚)"
+                  "")
               callee-info)]))
 
   (define spill-map
@@ -978,6 +986,33 @@
     (define-values (g1 f1) (physical-reg-numbers i))
     (values (remove-duplicates (append g g1)) (remove-duplicates (append f f1)))))
 
+;; 函数体里有没有进出流模式的指令: smstart / smstop (不带操作数或带 sm), 或 msr 写 SVCR
+;; (svcr、svcrsm、svcrsmza, 或按编码写的 S3_3_C4_C2_2)。只开关 ZA 的 (smstart za、smstop za、
+;; msr svcrza) 不清 V 寄存器, 不算 (复审 r12 5-A)
+(define (fn-switches-streaming-mode? fn)
+  (define (operand-text op)
+    (cond [(ast-name? op) (string-downcase (format "~a" (ast-name-name op)))]
+          [(ast-label? op) (string-downcase (format "~a" (ast-label-name op)))]
+          [else #f]))
+  (define (svcr-name? op)
+    (define text (operand-text op))
+    (and text
+         (or (regexp-match? #rx"^svcr" text) (equal? text "s3_3_c4_c2_2"))
+         (not (equal? text "svcrza"))))
+  (define (za-only? ins)
+    (define ops (ast-ins-operands ins))
+    (and (= 1 (length ops)) (equal? (operand-text (car ops)) "za")))
+  (define found? #f)
+  (fn-for-each-block fn
+    (lambda (block)
+      (for ([ins (in-pvector (basic-block-instructions block))]
+            #:when (ast-ins? ins))
+        (define m (ast-ins-mnemonic ins))
+        (when (or (and (memq m '(smstart smstop)) (not (za-only? ins)))
+                  (and (eq? m 'msr) (ormap svcr-name? (ast-ins-operands ins))))
+          (set! found? #t)))))
+  found?)
+
 ;; 能否在指令前后压栈/弹栈借用寄存器: 不能是分支 (弹栈执行不到), 不能读写 sp
 (define (borrowable-ins? ins)
   (and (not (branch-instruction? ins))
@@ -992,17 +1027,23 @@
     [(ast-form pieces _) (ormap mentions-sp? (filter ast-reg? pieces))]
     [_ #f]))
 
-;; 借用寄存器的保存/恢复: str xN, [sp, #-16]! / ldr xN, [sp], #16
+;; 借用寄存器的保存/恢复: str xN, [sp, #-144]! / ldr xN, [sp], #144。
+;; 保存的字写在 [sp-144, sp-136): 越过 sp 之下的 128 字节。Darwin arm64 的叶函数可以把数据
+;; 放在这 128 字节里 (红区) 而不动 sp; 原先压在 [sp-16, sp), 覆盖它 (独立复审 r11 F3)。
+;; 不按写法识别 "函数用没用红区" (经 sp 的拷贝、寄存器下标访问的认不全, 复审 r12 4-A/4-B):
+;; 所有借用一律越过。144 是 16 的倍数, sp 保持对齐; 在带写回的访存立即数范围 (-256..255) 内
+(define BORROW-PUSH-BYTES 144)
+
 (define (make-push-instruction n [loc no-srcloc])
   (ast-ins 'str #f
            (list (ast-reg 'x n #f #f #f #f no-srcloc)
-                 (ast-mem (sp-reg) (ast-imm -16 no-srcloc) 'pre #f #f no-srcloc))
+                 (ast-mem (sp-reg) (ast-imm (- BORROW-PUSH-BYTES) no-srcloc) 'pre #f #f no-srcloc))
            loc))
 
 (define (make-pop-instruction n [loc no-srcloc])
   (ast-ins 'ldr #f
            (list (ast-reg 'x n #f #f #f #f no-srcloc)
-                 (ast-mem (sp-reg) (ast-imm 16 no-srcloc) 'post #f #f no-srcloc))
+                 (ast-mem (sp-reg) (ast-imm BORROW-PUSH-BYTES no-srcloc) 'post #f #f no-srcloc))
            loc))
 
 ;; physical-reg-numbers / physical-pred-numbers: physical-regs.rkt (单一来源, 评审 2 R-20)
