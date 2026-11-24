@@ -4411,12 +4411,12 @@ scheme_init_pvector(Scheme_Startup_Env *env)
                            pvector_hash1,
                            pvector_hash2);
 
-  p = scheme_make_folding_prim(core_pvector_p, "pvector?", 1, 1, 1);
+  p = scheme_make_folding_prim(core_pvector_p, "core-pvector?", 1, 1, 1);
   SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_OMITABLE
                                                             | SCHEME_PRIM_PRODUCES_BOOL);
   scheme_addto_prim_instance("core-pvector?", p, env);
 
-  p = scheme_make_immed_prim(core_pvector_empty_prim, "pvector-empty", 0, 0);
+  p = scheme_make_immed_prim(core_pvector_empty_prim, "core-pvector-empty", 0, 0);
   SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_OMITABLE);
   scheme_addto_prim_instance("core-pvector-empty", p, env);
 
@@ -4425,7 +4425,7 @@ scheme_init_pvector(Scheme_Startup_Env *env)
                                                             | SCHEME_PRIM_PRODUCES_BOOL);
   scheme_addto_prim_instance("core-pvector-empty?", p, env);
 
-  p = scheme_make_folding_prim(core_pvector_length_prim, "pvector-length", 1, 1, 1);
+  p = scheme_make_folding_prim(core_pvector_length_prim, "core-pvector-length", 1, 1, 1);
   SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_PRODUCES_FIXNUM);
   scheme_addto_prim_instance("core-pvector-length", p, env);
 
@@ -4490,16 +4490,16 @@ scheme_init_pvector(Scheme_Startup_Env *env)
                              env);
   scheme_addto_prim_instance("core-pvector->vector",
                              scheme_make_immed_prim(core_pvector_to_vector,
-                                                    "pvector->vector",
+                                                    "core-pvector->vector",
                                                     1, 1),
                              env);
   scheme_addto_prim_instance("core-pvector->list",
                              scheme_make_immed_prim(core_pvector_to_list,
-                                                    "pvector->list",
+                                                    "core-pvector->list",
                                                     1, 1),
                              env);
   p = scheme_make_noncm_prim(core_pvector_ref_prim,
-                             "pvector-ref",
+                             "core-pvector-ref",
                              2, 2);
   scheme_addto_prim_instance("core-pvector-ref", p, env);
   scheme_switch_prim_instance(env, "#%unsafe");
@@ -4543,35 +4543,35 @@ scheme_init_pvector(Scheme_Startup_Env *env)
 
   scheme_addto_prim_instance("core-pvector-set",
                              scheme_make_noncm_prim(core_pvector_set_prim,
-                                                    "pvector-set",
+                                                    "core-pvector-set",
                                                     3, 3),
                              env);
   p = scheme_make_noncm_prim(core_pvector_cons_left_prim,
-                             "pvector-cons-left",
+                             "core-pvector-cons-left",
                              2, 2);
   scheme_addto_prim_instance("core-pvector-cons-left", p, env);
 
   p = scheme_make_noncm_prim(core_pvector_cons_right_prim,
-                             "pvector-cons-right",
+                             "core-pvector-cons-right",
                              2, 2);
   scheme_addto_prim_instance("core-pvector-cons-right", p, env);
   scheme_addto_prim_instance("core-pvector-pop-left",
                              /* returns 2 values, so not a noncm primitive,
                                 which the optimizer and the JIT treat as single-valued */
                              scheme_make_prim_w_arity2(core_pvector_pop_left_prim,
-                                                       "pvector-pop-left",
+                                                       "core-pvector-pop-left",
                                                        1, 1, 2, 2),
                              env);
   scheme_addto_prim_instance("core-pvector-pop-right",
                              /* returns 2 values, so not a noncm primitive,
                                 which the optimizer and the JIT treat as single-valued */
                              scheme_make_prim_w_arity2(core_pvector_pop_right_prim,
-                                                       "pvector-pop-right",
+                                                       "core-pvector-pop-right",
                                                        1, 1, 2, 2),
                              env);
   scheme_addto_prim_instance("core-pvector-append",
                              scheme_make_noncm_prim(core_pvector_append_prim,
-                                                    "pvector-append",
+                                                    "core-pvector-append",
                                                     2, 2),
                              env);
   scheme_addto_prim_instance("core-pvector-map",
@@ -4581,14 +4581,14 @@ scheme_init_pvector(Scheme_Startup_Env *env)
                              env);
   scheme_addto_prim_instance("core-pvector-for-each",
                              scheme_make_noncm_prim(core_pvector_for_each_prim,
-                                                    "pvector-for-each",
+                                                    "core-pvector-for-each",
                                                     2, 2),
                              env);
   scheme_addto_prim_instance("core-pvector-split-at",
                              /* returns 2 values, so not a noncm primitive,
                                 which the optimizer and the JIT treat as single-valued */
                              scheme_make_prim_w_arity2(core_pvector_split_at_prim,
-                                                       "pvector-split-at",
+                                                       "core-pvector-split-at",
                                                        2, 2, 2, 2),
                              env);
   scheme_addto_prim_instance("core-pvector-split-at-right",
@@ -4602,39 +4602,39 @@ scheme_init_pvector(Scheme_Startup_Env *env)
                              /* returns 3 values, so not a noncm primitive,
                                 which the optimizer and the JIT treat as single-valued */
                              scheme_make_prim_w_arity2(core_pvector_split_prim,
-                                                       "pvector-split",
+                                                       "core-pvector-split",
                                                        2, 2, 3, 3),
                              env);
   scheme_addto_prim_instance("core-pvector-insert",
                              scheme_make_noncm_prim(core_pvector_insert_prim,
-                                                    "pvector-insert",
+                                                    "core-pvector-insert",
                                                     3, 3),
                              env);
   scheme_addto_prim_instance("core-pvector-delete",
                              /* returns 2 values, so not a noncm primitive,
                                 which the optimizer and the JIT treat as single-valued */
                              scheme_make_prim_w_arity2(core_pvector_delete_prim,
-                                                       "pvector-delete",
+                                                       "core-pvector-delete",
                                                        2, 2, 2, 2),
                              env);
   scheme_addto_prim_instance("core-pvector-take",
                              scheme_make_noncm_prim(core_pvector_take_prim,
-                                                    "pvector-take",
+                                                    "core-pvector-take",
                                                     2, 2),
                              env);
   scheme_addto_prim_instance("core-pvector-drop",
                              scheme_make_noncm_prim(core_pvector_drop_prim,
-                                                    "pvector-drop",
+                                                    "core-pvector-drop",
                                                     2, 2),
                              env);
   scheme_addto_prim_instance("core-pvector-take-right",
                              scheme_make_noncm_prim(core_pvector_take_right_prim,
-                                                    "pvector-take-right",
+                                                    "core-pvector-take-right",
                                                     2, 2),
                              env);
   scheme_addto_prim_instance("core-pvector-drop-right",
                              scheme_make_noncm_prim(core_pvector_drop_right_prim,
-                                                    "pvector-drop-right",
+                                                    "core-pvector-drop-right",
                                                     2, 2),
                              env);
   scheme_addto_prim_instance("core-pvector-copy",
@@ -4643,12 +4643,12 @@ scheme_init_pvector(Scheme_Startup_Env *env)
                                                     3, 3),
                              env);
   p = scheme_make_immed_prim(core_pvector_view_left,
-                             "pvector-first",
+                             "core-pvector-view-left",
                              1, 1);
   scheme_addto_prim_instance("core-pvector-view-left", p, env);
 
   p = scheme_make_immed_prim(core_pvector_view_right,
-                             "pvector-last",
+                             "core-pvector-view-right",
                              1, 1);
   scheme_addto_prim_instance("core-pvector-view-right", p, env);
 }

@@ -2230,31 +2230,27 @@
                              unsafe:unsafe-pvector-subvector
                              unsafe:unsafe-pvector-split
                              unsafe:unsafe-pvector-split-at))
-                  ;; the unsafe exports are the kernel primitives themselves.
-                  ;; A primitive that racket/pvector also exports has that
-                  ;; public name as its object name; the others have their
-                  ;; kernel names
                   '(core-unsafe-pvector-length
-                    pvector->list
-                    pvector->vector
+                    core-pvector->list
+                    core-pvector->vector
                     core-unsafe-pvector-ref
-                    pvector-set
+                    core-pvector-set
                     core-unsafe-pvector-first
                     core-unsafe-pvector-last
-                    pvector-cons-left
-                    pvector-cons-right
-                    pvector-pop-left
-                    pvector-pop-right
-                    pvector-append
-                    pvector-insert
-                    pvector-delete
-                    pvector-take
-                    pvector-drop
-                    pvector-take-right
-                    pvector-drop-right
+                    core-pvector-cons-left
+                    core-pvector-cons-right
+                    core-pvector-pop-left
+                    core-pvector-pop-right
+                    core-pvector-append
+                    core-pvector-insert
+                    core-pvector-delete
+                    core-pvector-take
+                    core-pvector-drop
+                    core-pvector-take-right
+                    core-pvector-drop-right
                     core-pvector-copy
-                    pvector-split
-                    pvector-split-at)))
+                    core-pvector-split
+                    core-pvector-split-at)))
   (check-equal? (unsafe:unsafe-pvector-length pv) 6)
   (check-eq? (unsafe:unsafe-pvector->list (pvector-empty)) null)
   (check-equal? (unsafe:unsafe-pvector->list pv) '(0 1 2 3 4 5))
@@ -2593,9 +2589,12 @@
                    (take xs i))]))
       (loop (add1 step) pv* xs*))))
 
-;; Every procedure that racket/pvector exports has its export name as
-;; its object name: arity errors and printed procedures show it.
-(let ()
+;; On Racket CS, every procedure that racket/pvector exports has its
+;; export name as its object name: arity errors and printed procedures
+;; show it. On BC the exports are kernel primitives, which keep their
+;; kernel names: the base namespace maps them under those names, and a
+;; primitive is named as it is bound there (namespac.rktl checks that).
+(when (eq? (system-type 'vm) 'chez-scheme)
   (define-values (vars stxs) (module->exports 'racket/pvector))
   (for* ([level (in-list vars)]
          [e (in-list (cdr level))])

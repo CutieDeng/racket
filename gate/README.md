@@ -8,9 +8,12 @@ It runs on the tree as it is built. Build first (`make base`, and `make bc-base`
 for the BC suite), then:
 
 ```
-racket/bin/racket gate/gate.rkt quick     # the suites that the changed paths call for
-racket/bin/racket gate/gate.rkt full      # everything
+racket/bin/racket -y gate/gate.rkt quick  # the suites that the changed paths call for
+racket/bin/racket -y gate/gate.rkt full   # everything
 ```
+
+`-y` compiles `gate.rkt` again when its compiled form is out of date, as it is
+after a version change.
 
 Exit status 0 means no regression, no new failing test and no failure that
 changed. The report is printed and written to `.gate-out/report.md`; the output
@@ -52,7 +55,7 @@ racket/bin/raco test --drdr path/to/test.rkt
 | `derived` | `make derived` changes no generated source (full only) |
 | `kernels` | `regen.sh check` and `regen.sh gate` (full only, macOS on aarch64) |
 
-`racket/bin/racket gate/gate.rkt run <suite> ...` runs named suites.
+`racket/bin/racket -y gate/gate.rkt run <suite> ...` runs named suites.
 
 Not covered: the C tests of `racket/src/rkttls` (its Makefile needs OpenSSL 3.4
 or later at a fixed path), the SVE runtime tests (they need an SVE machine), and

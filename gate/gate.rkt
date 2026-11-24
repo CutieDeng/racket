@@ -3,10 +3,10 @@
 ;; built, writes one result row for each test file, and compares the rows with the
 ;; baseline for this platform. It exits 0 when nothing got worse.
 ;;
-;;   racket/bin/racket gate/gate.rkt quick [--since <rev>]   suites for the changed paths
-;;   racket/bin/racket gate/gate.rkt full                    every suite
-;;   racket/bin/racket gate/gate.rkt run <suite> ...          the named suites
-;;   racket/bin/racket gate/gate.rkt compare <results.rktd>   compare a results file again
+;;   racket/bin/racket -y gate/gate.rkt quick [--since <rev>]   suites for the changed paths
+;;   racket/bin/racket -y gate/gate.rkt full                    every suite
+;;   racket/bin/racket -y gate/gate.rkt run <suite> ...          the named suites
+;;   racket/bin/racket -y gate/gate.rkt compare <results.rktd>   compare a results file again
 ;;
 ;; Options (after the command):
 ;;   --since <rev>        quick: paths changed since <rev> (default: the merge base with
