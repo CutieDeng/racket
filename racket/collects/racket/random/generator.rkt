@@ -212,11 +212,34 @@
 ;; ----------------------------------------
 ;; bulk fill
 
-(define (rgen-bytes! g bstr [start 0] [end (bytes-length bstr)])
+
+;; The fill primitives write `end - start` bytes at `start` of `bstr`
+;; without a check of their own on Racket CS, so every exported
+;; function that passes a caller's byte string and range checks them
+;; here first.
+(define (check-fill-range who g bstr start end)
+  (unless (rgen? g) (raise-argument-error who "rgen?" g))
+  (unless (and (bytes? bstr) (not (immutable? bstr)))
+    (raise-argument-error who "(and/c bytes? (not/c immutable?))" bstr))
+  (unless (exact-nonnegative-integer? start)
+    (raise-argument-error who "exact-nonnegative-integer?" start))
+  (unless (exact-nonnegative-integer? end)
+    (raise-argument-error who "exact-nonnegative-integer?" end))
+  (define len (bytes-length bstr))
+  (unless (<= start len)
+    (raise-range-error who "byte string" "starting " start bstr 0 len))
+  (unless (<= start end len)
+    (raise-range-error who "byte string" "ending " end bstr start len 0)))
+
+(define (rgen-bytes! g bstr [start 0] [end (if (bytes? bstr) (bytes-length bstr) 0)])
+  (check-fill-range 'rgen-bytes! g bstr start end)
   (rktrandom_fill (rgen-id g) (rgen-state g) bstr start end)
   (void))
 
 (define (rgen-bytes g n)
+  (unless (rgen? g) (raise-argument-error 'rgen-bytes "rgen?" g))
+  (unless (exact-nonnegative-integer? n)
+    (raise-argument-error 'rgen-bytes "exact-nonnegative-integer?" n))
   (define bs (make-bytes n))
   (rgen-bytes! g bs)
   bs)
@@ -393,22 +416,26 @@
     (raise-arguments-error who "byte range must be nonempty-ok and a multiple of 8"
                            "start" start "end" end)))
 
-(define (rgen-f64-bytes! g bstr [start 0] [end (bytes-length bstr)])
+(define (rgen-f64-bytes! g bstr [start 0] [end (if (bytes? bstr) (bytes-length bstr) 0)])
+  (check-fill-range 'rgen-f64-bytes! g bstr start end)
   (check-f64-span 'rgen-f64-bytes! start end)
   (rktrandom_fill_f64 (rgen-id g) (rgen-state g) bstr start end)
   (void))
 
-(define (rgen-normal-bytes! g bstr [start 0] [end (bytes-length bstr)])
+(define (rgen-normal-bytes! g bstr [start 0] [end (if (bytes? bstr) (bytes-length bstr) 0)])
+  (check-fill-range 'rgen-normal-bytes! g bstr start end)
   (check-f64-span 'rgen-normal-bytes! start end)
   (rktrandom_fill_normal (rgen-id g) (rgen-state g) bstr start end)
   (void))
 
-(define (rgen-exponential-bytes! g bstr [start 0] [end (bytes-length bstr)])
+(define (rgen-exponential-bytes! g bstr [start 0] [end (if (bytes? bstr) (bytes-length bstr) 0)])
+  (check-fill-range 'rgen-exponential-bytes! g bstr start end)
   (check-f64-span 'rgen-exponential-bytes! start end)
   (rktrandom_fill_exp (rgen-id g) (rgen-state g) bstr start end)
   (void))
 
-(define (rgen-bounded-bytes! g bound bstr [start 0] [end (bytes-length bstr)])
+(define (rgen-bounded-bytes! g bound bstr [start 0] [end (if (bytes? bstr) (bytes-length bstr) 0)])
+  (check-fill-range 'rgen-bounded-bytes! g bstr start end)
   (check-f64-span 'rgen-bounded-bytes! start end)
   (unless (and (fixnum? bound) (fx> bound 0))
     (raise-argument-error 'rgen-bounded-bytes! "positive fixnum" bound))
