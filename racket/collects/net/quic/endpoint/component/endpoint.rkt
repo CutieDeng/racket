@@ -52,7 +52,9 @@
                   accepted                          ; server: connections whose handshake completed (async channel)
                   token-key reset-key
                   [closed? #:mutable]
-                  [thread #:mutable]))
+                  [thread #:mutable]
+                  max-handshakes handshake-timeout  ; server: see make-quic-endpoint; the timeout in ms
+                  [handshaking #:mutable]))         ; server: connections whose handshake is not complete
 
 (define (quic-endpoint? v) (endpoint? v))
 
@@ -63,7 +65,8 @@
                     closed                          ; semaphore posted when the connection is closed
                     streams                         ; id -> stream-state, for streams the engine still has
                     incoming                        ; peer streams not yet accepted: (list in out) in a channel
-                    [stream-wait #:mutable])        ; semaphore posted when more streams may be opened
+                    [stream-wait #:mutable]         ; semaphore posted when more streams may be opened
+                    created)                        ; when it was made (ms)
   #:authentic)
 
 (define (quic-connection? v) (connection? v))
@@ -82,18 +85,31 @@
 
 ;; server?: accept connections; retry?: a server sends Retry to check client addresses first.
 ;; family / ip / port: where the socket is bound.
+;; max-handshakes: a server with this many connections whose handshake is not complete answers a
+;; first Initial with Retry, as with retry? #t (an Initial is not authenticated and its source address
+;; may be forged: without the limit every such datagram costs a connection); with twice as many,
+;; Initial packets that bring a valid token are dropped too. Below the limit nothing changes.
+;; handshake-timeout: seconds after which a server gives up a connection whose handshake is not
+;; complete, without sending anything (the idle timeout is restarted by every packet and may be off).
 (define (make-quic-endpoint #:udp udp #:crypto crypto #:tls tls
                             #:config [config default-quic-config]
                             #:server? [server? #f] #:retry? [retry? #f]
                             #:family [family 4] #:ip [ip #f] #:port [port 0]
-                            #:reset-key [reset-key #f])
+                            #:reset-key [reset-key #f]
+                            #:max-handshakes [max-handshakes 256]
+                            #:handshake-timeout [handshake-timeout 10])
+  (unless (exact-positive-integer? max-handshakes)
+    (raise-argument-error 'make-quic-endpoint "exact-positive-integer?" max-handshakes))
+  (unless (and (real? handshake-timeout) (positive? handshake-timeout))
+    (raise-argument-error 'make-quic-endpoint "(and/c real? positive?)" handshake-timeout))
   (define socket ((quic-udp-open udp) #:family family #:ip ip #:port port))
   (define rand (quic-crypto-random-bytes crypto))
   (define ep (endpoint udp crypto tls config server? retry? socket family '()
                        (make-semaphore 1) (make-semaphore 0)
                        (make-hash) '() (make-channel)
                        (rand 16) (or reset-key (rand 32))
-                       #f #f))
+                       #f #f
+                       max-handshakes (* 1000.0 handshake-timeout) 0))
   (set-endpoint-extra-sockets! ep '())
   (set-endpoint-thread! ep (thread (lambda () (run ep))))
   ep)
@@ -144,13 +160,26 @@
     (when (and due (<= due t)) (conn-handle-timeout! c t))
     (process-events! ep qc)
     (send-all! ep qc))
-  ;; connections that are gone
-  (define-values (gone live) (partition (lambda (qc) (eq? 'closed (conn-state (connection-conn qc)))) (endpoint-conns ep)))
+  ;; connections that are gone, and handshakes that took too long
+  (define-values (gone live)
+    (partition (lambda (qc) (or (eq? 'closed (conn-state (connection-conn qc)))
+                                (and (handshaking? qc) (>= t (handshake-deadline ep qc)))))
+               (endpoint-conns ep)))
   (for ([qc (in-list gone)]) (forget! ep qc))
   (set-endpoint-conns! ep live)
+  (set-endpoint-handshaking! ep (for/sum ([qc (in-list live)]) (if (handshaking? qc) 1 0)))
   (for/fold ([d #f]) ([qc (in-list live)])
     (define x (conn-next-timeout (connection-conn qc) (now)))
-    (if (and x (or (not d) (< x d))) x d)))
+    (define y (and (handshaking? qc) (handshake-deadline ep qc)))
+    (define d1 (if (and x (or (not d) (< x d))) x d))
+    (if (and y (or (not d1) (< y d1))) y d1)))
+
+;; a server connection whose handshake is not complete
+(define (handshaking? qc)
+  (define c (connection-conn qc))
+  (and (eq? 'server (conn-role c)) (not (conn-handshake-complete? c))))
+
+(define (handshake-deadline ep qc) (+ (connection-created qc) (endpoint-handshake-timeout ep)))
 
 (define (receive-all! ep)
   (for ([i+sock (in-list (cons (cons 0 (endpoint-socket ep)) (endpoint-extra-sockets ep)))])
@@ -195,10 +224,12 @@
   (define checked (and dcid (check-token crypto (endpoint-token-key ep) (address-bytes from) token (now))))
   (cond
     [(not dcid) (void)]
-    [(and (endpoint-retry? ep) (not checked))
+    [(and (not checked) (or (endpoint-retry? ep) (>= (endpoint-handshaking ep) (endpoint-max-handshakes ep))))
      (define retry-scid ((quic-crypto-random-bytes crypto) (quic-config-cid-length (endpoint-config ep))))
      (send-to! ep (retry-datagram crypto (endpoint-token-key ep) (address-bytes from) dcid scid retry-scid (now)) from #f)]
+    [(>= (endpoint-handshaking ep) (* 2 (endpoint-max-handshakes ep))) (void)]
     [else
+     (set-endpoint-handshaking! ep (add1 (endpoint-handshaking ep)))   ; counted again in step!
      (define odcid (and checked (eq? (car checked) 'retry) (cadr checked)))
      (define c (make-server-conn #:config (endpoint-config ep) #:crypto crypto #:tls (endpoint-tls ep)
                                  #:original-dcid (or odcid dcid) #:client-scid scid #:address from #:now (now)
@@ -211,7 +242,7 @@
      (update-routes! ep qc)]))
 
 (define (new-connection ep c)
-  (define qc (connection ep c '() (make-semaphore 0) #f (make-semaphore 0) (make-hasheqv) (make-channel) (make-semaphore 0)))
+  (define qc (connection ep c '() (make-semaphore 0) #f (make-semaphore 0) (make-hasheqv) (make-channel) (make-semaphore 0) (now)))
   (set-endpoint-conns! ep (cons qc (endpoint-conns ep)))
   (update-routes! ep qc)
   qc)

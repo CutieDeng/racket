@@ -108,3 +108,14 @@
 | Q8 | `structure-test`、文档、Linux（lan-11）验证 | 全部测试；之后合入（2026-11-14：`structure-test.rkt` 5 项，3 种注入的违规均测出） |
 
 规模（推断，按行数）：Q0 C 约 400、Racket 约 150；Q1 约 800；Q2 约 400；Q3 约 600；Q4 约 700；Q5 约 2500；Q6 约 900；Q7 约 700（含 C 小服务端）；测试约 3000。
+
+## 5. 对端可驱动的状态与发送量的上限（2026-11-24，复审 v6 的 Q-1 至 Q-5）
+
+| 项 | 上限 | 位置 |
+|---|---|---|
+| 向未验证地址发送的字节 | 不超过从该地址收到字节的三倍；PATH_RESPONSE、PATH_CHALLENGE、普通包、closing 状态重发的 CONNECTION_CLOSE 都从同一额度扣；额度不够 1200 时 PATH 帧不填充，不够一个不填充的包时不发；PMTU 探测只在当前路径已验证且没有进行中的验证时发 | `conn.rkt`：`path-credit`（当前路径以外的地址，至多 `PATH-LIMIT`=8 项）、`bytes-received`/`bytes-sent`（当前路径）、`path-datagram!`、`pmtu-probe-size` |
+| `path-out`、`path-challenges` | 各至多 8 项；每个地址至多一个待发 PATH_RESPONSE 和一个待发 PATH_CHALLENGE（新的替换未发的） | `queue-path-frame!`、`start-validation!` |
+| 重组缓冲 | 按序数据进队列，乱序数据进按偏移排序的 AVL 树；插入代价为乱序块数的对数；块数不另设上限（流控限制字节数，每块至少一字节） | `stream/util/recv-buffer.rkt` |
+| `app-pending` | 入队 O(1)；待确认的 RETIRE_CONNECTION_ID 至多 4×`active_connection_id_limit`（去重，超过以 CONNECTION_ID_LIMIT_ERROR 关闭）；对端退役尚未发出的连接 ID 是 PROTOCOL_VIOLATION（RFC 9000 §19.16），所以待发的 NEW_CONNECTION_ID 不超过在用的连接 ID 数 | `queue-retire!`、`on-retire-cid!` |
+| 重复包 | 查重用的区间表保留 4×`max-ack-ranges` 个区间，截掉的部分记为 `dup-floor`，包号低于它的包按重复丢弃；ACK 帧取最新的 `max-ack-ranges` 个 | `process-packet!`、`record-received!`、`make-ack-frame` |
+| 握手未完成的服务端连接 | 达到 `#:max-handshakes`（默认 256）后首个 Initial 一律要求 Retry；达到两倍后带有效令牌的也丢弃；`#:handshake-timeout`（默认 10 秒）后不发任何包直接清除 | `endpoint.rkt`：`accept-initial!`、`step!` |
