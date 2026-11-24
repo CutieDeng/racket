@@ -8,6 +8,7 @@
 #include "rktcrypto.h"
 #include "rktcrypto_cipher.h"
 #include <string.h>
+#include <stdlib.h>
 
 static void poly1305_pad16(rktcrypto_poly1305_ctx_t *ctx, intptr_t len)
 {
@@ -282,10 +283,12 @@ static const struct rktcrypto_aead_xkey *aead_xkey(int alg, const unsigned char 
   if (xs == 0 || key_len != xs || xs == rktcrypto_aead_key_size(alg)) return NULL;
   { const struct rktcrypto_aead_xkey *k = (const struct rktcrypto_aead_xkey *)key;
     if (k->magic != RKTCRYPTO_AEAD_XKEY_MAGIC || k->alg != (uint32_t)alg) return NULL;
+    /* the bytes come from the caller: the round count indexes the schedule */
+    if (k->nr != (rktcrypto_aead_key_size(alg) == 32 ? 14u : 10u)) return NULL;
     return k; }
 }
 
-int rktcrypto_aead_seal(int alg,
+static int aead_seal_disjoint(int alg,
                         const unsigned char *key, intptr_t key_len,
                         const unsigned char *nonce, intptr_t nonce_len,
                         const unsigned char *aad, intptr_t aad_start, intptr_t aad_end,
@@ -327,7 +330,7 @@ int rktcrypto_aead_seal(int alg,
   }
 }
 
-int rktcrypto_aead_open(int alg,
+static int aead_open_disjoint(int alg,
                         const unsigned char *key, intptr_t key_len,
                         const unsigned char *nonce, intptr_t nonce_len,
                         const unsigned char *aad, intptr_t aad_start, intptr_t aad_end,
@@ -367,6 +370,63 @@ int rktcrypto_aead_open(int alg,
                                       ct, ct_start, ct_end, out, out_start);
     default: return 0;
   }
+}
+
+/* The per-algorithm kernels read their input after they have started to write their
+   output (the data pass and the tag pass are fused), so they need the two ranges apart.
+   Sealing in place, with the output starting where the plaintext starts, is the one
+   overlap that the kernels handle. For any other overlap the input is copied first. */
+static int ranges_overlap(const unsigned char *a, intptr_t alen, const unsigned char *b, intptr_t blen)
+{
+  uintptr_t a0 = (uintptr_t)a, b0 = (uintptr_t)b;
+  if (alen <= 0 || blen <= 0) return 0;
+  return a0 < b0 + (uintptr_t)blen && b0 < a0 + (uintptr_t)alen;
+}
+
+int rktcrypto_aead_seal(int alg,
+                        const unsigned char *key, intptr_t key_len,
+                        const unsigned char *nonce, intptr_t nonce_len,
+                        const unsigned char *aad, intptr_t aad_start, intptr_t aad_end,
+                        const unsigned char *pt, intptr_t pt_start, intptr_t pt_end,
+                        unsigned char *out, intptr_t out_start)
+{
+  intptr_t n = pt_end - pt_start, tag = rktcrypto_aead_tag_size(alg);
+  if (n > 0 && tag > 0 && pt + pt_start != out + out_start
+      && ranges_overlap(pt + pt_start, n, out + out_start, n + tag)) {
+    unsigned char *tmp = (unsigned char *)malloc((size_t)n);
+    int r;
+    if (!tmp) return 0;
+    memcpy(tmp, pt + pt_start, (size_t)n);
+    r = aead_seal_disjoint(alg, key, key_len, nonce, nonce_len, aad, aad_start, aad_end,
+                           tmp, 0, n, out, out_start);
+    rktcrypto_secure_clear(tmp, 0, n);
+    free(tmp);
+    return r;
+  }
+  return aead_seal_disjoint(alg, key, key_len, nonce, nonce_len, aad, aad_start, aad_end,
+                            pt, pt_start, pt_end, out, out_start);
+}
+
+int rktcrypto_aead_open(int alg,
+                        const unsigned char *key, intptr_t key_len,
+                        const unsigned char *nonce, intptr_t nonce_len,
+                        const unsigned char *aad, intptr_t aad_start, intptr_t aad_end,
+                        const unsigned char *ct, intptr_t ct_start, intptr_t ct_end,
+                        unsigned char *out, intptr_t out_start)
+{
+  intptr_t n = ct_end - ct_start, tag = rktcrypto_aead_tag_size(alg);
+  if (tag > 0 && n > tag && ranges_overlap(ct + ct_start, n, out + out_start, n - tag)) {
+    unsigned char *tmp = (unsigned char *)malloc((size_t)n);
+    int r;
+    if (!tmp) return 0;
+    memcpy(tmp, ct + ct_start, (size_t)n);
+    r = aead_open_disjoint(alg, key, key_len, nonce, nonce_len, aad, aad_start, aad_end,
+                           tmp, 0, n, out, out_start);
+    free(tmp);
+    return r;
+  }
+  return aead_open_disjoint(alg, key, key_len, nonce, nonce_len, aad, aad_start, aad_end,
+                            ct, ct_start, ct_end, out, out_start);
 }
 
 /* QUIC header protection (RFC 9001 5.4.3, 5.4.4): 5 mask bytes from the

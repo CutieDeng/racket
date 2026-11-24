@@ -129,27 +129,29 @@ static void salsa20_8(uint32_t out[16], const uint32_t in[16])
 static void blockmix(const uint32_t *B, uint32_t *Y, uint32_t r)
 {
   uint32_t X[16], T[16];
-  uint32_t i;
+  size_t i, rr = r;                       /* sizes in size_t: 32*r words does not fit 32 bits for a large r */
   int j;
-  memcpy(X, B + 16 * (2 * r - 1), 64);
-  for (i = 0; i < 2 * r; i++) {
+  memcpy(X, B + 16 * (2 * rr - 1), 64);
+  for (i = 0; i < 2 * rr; i++) {
     for (j = 0; j < 16; j++) T[j] = X[j] ^ B[16 * i + j];
     salsa20_8(X, T);
-    memcpy(Y + 16 * ((i % 2) * r + (i / 2)), X, 64);
+    memcpy(Y + 16 * ((i % 2) * rr + (i / 2)), X, 64);
   }
 }
 
 static int romix(uint32_t *B, uint32_t r, uint32_t N)
 {
-  uint32_t blk = 32 * r;                 /* words per B (2r * 16) */
-  uint32_t *V = malloc((size_t)N * blk * 4);
-  uint32_t *X = malloc(blk * 4), *Y = malloc(blk * 4);
-  uint32_t i; uint32_t k;
+  size_t blk = (size_t)32 * r;           /* words per B (2r * 16) */
+  uint32_t *V, *X, *Y;
+  uint32_t i; size_t k;
+  if (blk > SIZE_MAX / 4 || (size_t)N > SIZE_MAX / (blk * 4)) return 0;
+  V = malloc((size_t)N * blk * 4);
+  X = malloc(blk * 4); Y = malloc(blk * 4);
   if (!V || !X || !Y) { free(V); free(X); free(Y); return 0; }
   memcpy(X, B, blk * 4);
   for (i = 0; i < N; i++) { memcpy(V + (size_t)i * blk, X, blk * 4); blockmix(X, Y, r); memcpy(X, Y, blk * 4); }
   for (i = 0; i < N; i++) {
-    uint32_t j = X[16 * (2 * r - 1)] & (N - 1);   /* integerify mod N (N a power of 2) */
+    uint32_t j = X[16 * (2 * (size_t)r - 1)] & (N - 1);   /* integerify mod N (N a power of 2) */
     for (k = 0; k < blk; k++) X[k] ^= V[(size_t)j * blk + k];
     blockmix(X, Y, r); memcpy(X, Y, blk * 4);
   }
@@ -169,7 +171,11 @@ int rktcrypto_scrypt(const unsigned char *pw, intptr_t pl,
 
   if (N < 2 || (N & (N - 1)) != 0) return 0;   /* N must be a power of two > 1 */
   if (r == 0 || p == 0) return 0;
-  Blen = (intptr_t)128 * r * p;
+  if (pl < 0 || sl < 0 || dklen < 0) return 0;
+  /* RFC 7914 section 2: r * p < 2^30, so 128 * r * p fits a size on a 64-bit target */
+  if ((uint64_t)r * p >= ((uint64_t)1 << 30)) return 0;
+  if ((uint64_t)128 * r * p > (uint64_t)INTPTR_MAX) return 0;
+  Blen = (intptr_t)((uint64_t)128 * r * p);
   B = malloc(Blen);
   if (!B) return 0;
 

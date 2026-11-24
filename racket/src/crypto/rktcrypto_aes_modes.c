@@ -10,10 +10,16 @@
 #include <string.h>
 #include <stdint.h>
 
+/* The only AES key lengths. A caller that passes another one gets zeros for output
+   from the functions that return nothing; the key schedule itself never reads or
+   writes by a length that it has not checked. */
+#define AES_KEYLEN_OK(n) ((n)==16||(n)==24||(n)==32)
+
 #if defined(__ARM_FEATURE_AES) || defined(__ARM_FEATURE_CRYPTO)
 # include <arm_neon.h>
 static inline uint32_t rk_subword(uint32_t w){ uint8x16_t v=vreinterpretq_u8_u32(vdupq_n_u32(w)); v=vaeseq_u8(v,vdupq_n_u8(0)); return vgetq_lane_u32(vreinterpretq_u32_u8(v),0); }
 static int aes_expand(const unsigned char*key,int keylen,unsigned char*rk){
+  if(!AES_KEYLEN_OK(keylen)){ memset(rk,0,240); return 10; }
   static const uint32_t rcon[10]={0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36};
   int Nk=keylen/4,Nr=Nk+6,total=4*(Nr+1); uint32_t w[60]; memcpy(w,key,keylen);
   for(int i=Nk;i<total;i++){ uint32_t t=w[i-1];
@@ -25,6 +31,7 @@ static int aes_expand(const unsigned char*key,int keylen,unsigned char*rk){
 static void ctr_add(unsigned char c[16],uint64_t add){ for(int i=15;i>=0&&add;i--){ unsigned v=c[i]+(add&0xff); c[i]=(unsigned char)v; add=(add>>8)+(v>>8); } }
 void rktcrypto_aes_ctr(const unsigned char*key,intptr_t keylen,const unsigned char iv[16],
                        const unsigned char*in,unsigned char*out,intptr_t len){
+  if(!AES_KEYLEN_OK(keylen)){ if(len>0) memset(out,0,(size_t)len); return; }
   unsigned char rk[240]; int Nr=aes_expand(key,(int)keylen,rk); unsigned char ctr[16]; memcpy(ctr,iv,16);
   while(len>=128){ uint8x16_t st[8],base=vld1q_u8(ctr); int r,b;
     uint64_t lo=__builtin_bswap64(vgetq_lane_u64(vreinterpretq_u64_u8(base),1));
@@ -58,6 +65,7 @@ void rktcrypto_aes_enc_block2(const unsigned char*rk,int Nr,const unsigned char 
 #define AESE_MC(s,k) s=vaesmcq_u8(vaeseq_u8(s,k))
 void rktcrypto_aes_cbc_encrypt(const unsigned char*key,intptr_t keylen,const unsigned char iv[16],
                                const unsigned char*in,unsigned char*out,intptr_t len){
+  if(!AES_KEYLEN_OK(keylen)){ if(len>0) memset(out,0,(size_t)len); return; }
   unsigned char rk[240]; int Nr=aes_expand(key,(int)keylen,rk); uint8x16_t prev=vld1q_u8(iv); intptr_t o=0;
   uint8x16_t k0=vld1q_u8(rk),k1=vld1q_u8(rk+16),k2=vld1q_u8(rk+32),k3=vld1q_u8(rk+48),
              k4=vld1q_u8(rk+64),k5=vld1q_u8(rk+80),k6=vld1q_u8(rk+96),k7=vld1q_u8(rk+112),
@@ -125,6 +133,7 @@ static inline uint8x16_t aes_dec1(uint8x16_t s,const unsigned char*dk,int Nr){
   return veorq_u8(vaesdq_u8(s,vld1q_u8(dk+16*(Nr-1))),vld1q_u8(dk+16*Nr)); }
 void rktcrypto_aes_cbc_decrypt(const unsigned char*key,intptr_t keylen,const unsigned char iv[16],
                                const unsigned char*in,unsigned char*out,intptr_t len){
+  if(!AES_KEYLEN_OK(keylen)){ if(len>0) memset(out,0,(size_t)len); return; }
   unsigned char dk[240]; int Nr=aes_expand_dec(key,(int)keylen,dk); uint8x16_t prev=vld1q_u8(iv); intptr_t o=0;
   for(;o+128<=len;o+=128){ uint8x16_t c[8],d[8]; int b,r; for(b=0;b<8;b++) c[b]=vld1q_u8(in+o+16*b);
     for(b=0;b<8;b++) d[b]=c[b];
@@ -141,6 +150,7 @@ static void cmac_dbl(unsigned char o[16],const unsigned char in[16]){
   o[15]=(unsigned char)(in[15]<<1); if(carry) o[15]^=0x87;
 }
 void rktcrypto_aes_cmac(const unsigned char*key,intptr_t keylen,const unsigned char*msg,intptr_t len,unsigned char tag[16]){
+  if(!AES_KEYLEN_OK(keylen)){ memset(tag,0,16); return; }
   unsigned char rk[240]; int Nr=aes_expand(key,(int)keylen,rk);
   unsigned char L[16],K1[16],K2[16],zero[16]={0}; vst1q_u8(L,aes_enc1(vld1q_u8(zero),rk,Nr));
   cmac_dbl(K1,L); cmac_dbl(K2,K1);
@@ -175,6 +185,7 @@ static inline uint8x16_t xts_tw(uint64_t lo,uint64_t hi){
 }
 void rktcrypto_aes_xts(const unsigned char*key,intptr_t keylen,const unsigned char iv[16],
                        const unsigned char*in,unsigned char*out,intptr_t len,int encrypt){
+  if(!AES_KEYLEN_OK(keylen)){ if(len>0) memset(out,0,(size_t)len); return; }
   unsigned char rk1[240],rk2[240],dk1[240]; int Nr=aes_expand(key,(int)keylen,rk1); aes_expand(key+keylen,(int)keylen,rk2);
   if(!encrypt) aes_expand_dec(key,(int)keylen,dk1);
   unsigned char T[16]; uint8x16_t Tv0=aes_enc1(vld1q_u8(iv),rk2,Nr);
@@ -260,6 +271,7 @@ static const unsigned char ISBOX[256]={
 #define XT(x) ((unsigned char)(((x)<<1) ^ ((((x)>>7)&1)*0x1b)))
 static unsigned char gmul(unsigned char a,unsigned char b){ unsigned char p=0; for(int i=0;i<8;i++){ if(b&1)p^=a; unsigned char hi=a&0x80; a=(unsigned char)(a<<1); if(hi)a^=0x1b; b>>=1;} return p; }
 static int aes_expand(const unsigned char*key,int keylen,unsigned char*rk){
+  if(!AES_KEYLEN_OK(keylen)){ memset(rk,0,240); return 10; }
   static const unsigned char rcon[15]={0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36,0x6c,0xd8,0xab,0x4d,0x9a};
   int Nk=keylen/4,Nr=Nk+6,total=4*(Nr+1),i,j;
   for(i=0;i<keylen;i++) rk[i]=key[i];
@@ -335,24 +347,28 @@ void rktcrypto_aes_enc_block2(const unsigned char*rk,int Nr,const unsigned char 
 }
 void rktcrypto_aes_ctr(const unsigned char*key,intptr_t keylen,const unsigned char iv[16],
                        const unsigned char*in,unsigned char*out,intptr_t len){
+  if(!AES_KEYLEN_OK(keylen)){ if(len>0) memset(out,0,(size_t)len); return; }
   unsigned char rk[240]; int Nr=expand_key(key,(int)keylen,rk); unsigned char ctr[16],ks[16]; memcpy(ctr,iv,16);
   if(AES_X86()){ rktcrypto_aes_ctr_x86(rk,Nr,ctr,in,out,len,0); return; }
   while(len>0){ aes_enc_blk(rk,Nr,ctr,ks); intptr_t n=len<16?len:16; for(intptr_t i=0;i<n;i++) out[i]=in[i]^ks[i]; ctr_add(ctr,1); in+=n;out+=n;len-=n; }
 }
 void rktcrypto_aes_cbc_encrypt(const unsigned char*key,intptr_t keylen,const unsigned char iv[16],
                                const unsigned char*in,unsigned char*out,intptr_t len){
+  if(!AES_KEYLEN_OK(keylen)){ if(len>0) memset(out,0,(size_t)len); return; }
   unsigned char rk[240]; int Nr=expand_key(key,(int)keylen,rk); unsigned char prev[16],x[16]; memcpy(prev,iv,16);
   if(AES_X86()){ rktcrypto_aes_cbc_enc_x86(rk,Nr,iv,in,out,len); return; }
   for(intptr_t o=0;o+16<=len;o+=16){ for(int i=0;i<16;i++) x[i]=in[o+i]^prev[i]; aes_enc_blk(rk,Nr,x,out+o); memcpy(prev,out+o,16); }
 }
 void rktcrypto_aes_cbc_decrypt(const unsigned char*key,intptr_t keylen,const unsigned char iv[16],
                                const unsigned char*in,unsigned char*out,intptr_t len){
+  if(!AES_KEYLEN_OK(keylen)){ if(len>0) memset(out,0,(size_t)len); return; }
   unsigned char rk[240]; int Nr=expand_key(key,(int)keylen,rk); unsigned char prev[16],c[16],d[16]; memcpy(prev,iv,16);
   if(AES_X86()){ unsigned char dk[240]; rktcrypto_aes_expand_dec_x86(rk,Nr,dk); rktcrypto_aes_cbc_dec_x86(dk,Nr,iv,in,out,len); return; }
   for(intptr_t o=0;o+16<=len;o+=16){ memcpy(c,in+o,16); aes_dec_blk(rk,Nr,c,d); for(int i=0;i<16;i++) out[o+i]=d[i]^prev[i]; memcpy(prev,c,16); }
 }
 static void cmac_dbl(unsigned char o[16],const unsigned char in[16]){ int carry=in[0]>>7; for(int i=0;i<15;i++) o[i]=(unsigned char)((in[i]<<1)|(in[i+1]>>7)); o[15]=(unsigned char)(in[15]<<1); if(carry) o[15]^=0x87; }
 void rktcrypto_aes_cmac(const unsigned char*key,intptr_t keylen,const unsigned char*msg,intptr_t len,unsigned char tag[16]){
+  if(!AES_KEYLEN_OK(keylen)){ memset(tag,0,16); return; }
   unsigned char rk[240]; int Nr=expand_key(key,(int)keylen,rk);
   unsigned char L[16],K1[16],K2[16],zero[16]={0},X[16]={0},last[16],t[16]; enc_blk(rk,Nr,zero,L);
   cmac_dbl(K1,L); cmac_dbl(K2,K1);
@@ -366,6 +382,7 @@ void rktcrypto_aes_cmac(const unsigned char*key,intptr_t keylen,const unsigned c
 static void xts_gf(unsigned char T[16]){ int cin=0; for(int j=0;j<16;j++){ int cout=T[j]>>7; T[j]=(unsigned char)((T[j]<<1)|cin); cin=cout; } if(cin) T[0]^=0x87; }
 void rktcrypto_aes_xts(const unsigned char*key,intptr_t keylen,const unsigned char iv[16],
                        const unsigned char*in,unsigned char*out,intptr_t len,int encrypt){
+  if(!AES_KEYLEN_OK(keylen)){ if(len>0) memset(out,0,(size_t)len); return; }
   unsigned char rk1[240],rk2[240],dk1[240],T[16],x[16],c[16]; int Nr=expand_key(key,(int)keylen,rk1); expand_key(key+keylen,(int)keylen,rk2);
   if(AES_X86()) rktcrypto_aes_expand_dec_x86(rk1,Nr,dk1); else memset(dk1,0,sizeof dk1);
   enc_blk(rk2,Nr,iv,T);

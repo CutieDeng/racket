@@ -13,6 +13,12 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+/* The digests that the constructions here are defined over have a fixed output of at
+   most 64 bytes: an unknown algorithm has size -1 and a pure XOF has size 0. The
+   buffers below are 64 bytes, and a size of 0 would leave the output loops without
+   progress. */
+#define KDF_DIGEST_OK(ds) ((ds) > 0 && (ds) <= 64)
+
 /* One-shot HMAC over any fixed-size built-in digest (out is the digest
    size). key may be longer than the block size (it is pre-hashed). */
 void rktcrypto_hmac(int alg, const unsigned char *key, intptr_t keylen,
@@ -45,6 +51,7 @@ void rktcrypto_hkdf_extract(int alg, const unsigned char *ikm, intptr_t ikmlen,
 {
   unsigned char z[64];
   intptr_t ds = rktcrypto_digest_size(alg);
+  if (!KDF_DIGEST_OK(ds)) return;       /* nothing is written for an unusable algorithm */
   if (saltlen == 0) { memset(z, 0, ds); salt = z; saltlen = ds; }
   rktcrypto_hmac(alg, salt, saltlen, ikm, ikmlen, prk);
 }
@@ -57,6 +64,7 @@ int rktcrypto_hkdf_expand(int alg, const unsigned char *prk, intptr_t prklen,
   intptr_t ds = rktcrypto_digest_size(alg);
   unsigned char t[64];
   unsigned char *buf;
+  if (!KDF_DIGEST_OK(ds)) return 0;
   intptr_t tl = 0, off = 0;
   unsigned int c = 1;
 
@@ -82,6 +90,7 @@ int rktcrypto_hkdf(int alg, const unsigned char *ikm, intptr_t ikmlen,
                    unsigned char *out, intptr_t outlen)
 {
   unsigned char prk[64];
+  if (!KDF_DIGEST_OK(rktcrypto_digest_size(alg))) return 0;
   rktcrypto_hkdf_extract(alg, ikm, ikmlen, salt, saltlen, prk);
   return rktcrypto_hkdf_expand(alg, prk, rktcrypto_digest_size(alg), info, infolen, out, outlen);
 }
@@ -117,6 +126,7 @@ int rktcrypto_kbkdf_hmac(int alg, const unsigned char *key, intptr_t keylen,
   intptr_t ds = rktcrypto_digest_size(alg);
   uint32_t L = (uint32_t)outlen * 8, i = 1;
   unsigned char t[64], *fx;
+  if (!KDF_DIGEST_OK(ds)) return 0;
   intptr_t off = 0, flen = 4 + labellen + 1 + contextlen + 4;
 
   fx = malloc(flen);
@@ -144,6 +154,7 @@ int rktcrypto_sskdf(int alg, const unsigned char *z, intptr_t zlen,
   intptr_t ds = rktcrypto_digest_size(alg);
   unsigned char t[64], *b;
   intptr_t off = 0; uint32_t c = 1;
+  if (!KDF_DIGEST_OK(ds)) return 0;
   b = malloc(4 + zlen + infolen);
   if (!b) return 0;
   while (off < outlen) {
@@ -166,6 +177,7 @@ int rktcrypto_x963kdf(int alg, const unsigned char *z, intptr_t zlen,
   intptr_t ds = rktcrypto_digest_size(alg);
   unsigned char t[64], *b;
   intptr_t off = 0; uint32_t c = 1;
+  if (!KDF_DIGEST_OK(ds)) return 0;
   b = malloc(zlen + 4 + infolen);
   if (!b) return 0;
   while (off < outlen) {

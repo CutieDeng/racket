@@ -6,7 +6,7 @@
 (require racket/list
          "rktcrypto-der.rkt"
          "rktcrypto-ffi.rkt"
-         (only-in "rktcrypto-x509.rkt" pkcs8->key))
+         (only-in "rktcrypto-x509.rkt" pkcs8->key check-pbes2-parameters))
 (provide pkcs12-parse)
 
 (define RKT-SHA1 14)
@@ -112,6 +112,7 @@
                        [(der-oid=? enc-oid oid-aes256-cbc) 32]
                        [else (error 'pkcs12 "unsupported PBES2 scheme")]))
   (define iv (der-content (cadr enc)))
+  (check-pbes2-parameters 'pkcs12 iters iv ct)
   (define pw (if (bytes? password) password (string->bytes/utf-8 password)))
   (define dk (make-bytes keylen))
   (unless (eqv? 1 (rktcrypto_pbkdf2 SHA256 pw (bytes-length pw) salt (bytes-length salt) iters dk keylen))

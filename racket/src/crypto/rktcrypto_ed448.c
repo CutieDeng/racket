@@ -6,6 +6,7 @@
    external code. */
 
 #include "rktcrypto.h"
+#include "rktcrypto_private.h"
 #include "rktcrypto_digest.h"
 #include "rktcrypto_bn.h"
 #include <string.h>
@@ -38,7 +39,7 @@ static const unsigned char GY_BE[56]={
   0x3a,0xd3,0xff,0x1c,0xe6,0x7c,0x39,0xc4,0xfd,0xbd,0x13,0x2c,0x4e,0xd7,0xc8,0xad,
   0x98,0x08,0x79,0x5b,0xf2,0x30,0xfa,0x14};
 
-static u64 g_dmont[NL]; static int inited=0;
+static u64 g_dmont[NL]; static rktcrypto_once_t inited;
 
 /* ---- reduced-radix 8x56 field (2^448=2^224+1 fold: digit@8+k -> limb k & k+4) ---- */
 static void fe_copy(u64 *r,const u64 *a){ int i; for(i=0;i<8;i++) r[i]=a[i]; }
@@ -219,11 +220,10 @@ static void pt_madd(ept *r,const ept *p,const cached *q){
 static void cached_cmov(cached *r,const cached *a,u64 b){ u64 m=0-b; int i;
   for(i=0;i<NL;i++){ r->x[i]^=m&(r->x[i]^a->x[i]); r->y[i]^=m&(r->y[i]^a->y[i]); r->dt[i]^=m&(r->dt[i]^a->dt[i]); } }
 static cached ed448_comb[ED448_NWIN][16];
-static int ed448_comb_inited=0;
-static void ed448_comb_init(void){
+static rktcrypto_once_t ed448_comb_inited;
+static void ed448_comb_init_tables(void){
   ept base,tmp[16]; u64 gx[NL],gy[NL],one[NL]={1,0,0,0,0,0,0};
   u64 prefix[16][NL],inv[NL],zi[NL],x[NL],y[NL]; int w,d;
-  if(ed448_comb_inited) return;
   be56_to_limbs(gx,GX_BE); be56_to_limbs(gy,GY_BE);
   fe_copy(base.X,gx); fe_copy(base.Y,gy); fe_copy(base.Z,one); fmul(base.T,base.X,base.Y);
   for(w=0;w<ED448_NWIN;w++){
@@ -240,8 +240,8 @@ static void ed448_comb_init(void){
     }
     if(w+1<ED448_NWIN){ for(d=0;d<4;d++) pt_dbl(&base,&base); }
   }
-  ed448_comb_inited=1;
 }
+static void ed448_comb_init(void){ rktcrypto_once(&ed448_comb_inited,ed448_comb_init_tables); }
 /* r*B from a big-endian scalar (kbytes bytes); constant-time cmov table scan. */
 static void pt_scalarmul_base(ept *R,const unsigned char *k_be,int kbytes){
   int w,d,nw=kbytes*2; cached sel; ept acc; pt_identity(&acc);
@@ -321,13 +321,12 @@ static void sc_muladd_le(unsigned char out57[57],const unsigned char *a_le,const
   { unsigned char rb[57]; bn_to_be(rb,57,&r); for(i=0;i<57;i++) out57[i]=rb[56-i]; }
 }
 
-static void ed448_init(void){
+static void ed448_init_tables(void){
   u64 z[NL],dd[NL]; int i;
-  if(inited) return;
   for(i=0;i<8;i++){ z[i]=0; dd[i]=0; } dd[0]=39081;
   fsub(g_dmont,z,dd); fe_canon(g_dmont);   /* d = -39081 mod p */
-  inited=1;
 }
+static void ed448_init(void){ rktcrypto_once(&inited,ed448_init_tables); }
 
 /* ---- public API ---- */
 static void ed448_genA(unsigned char A[57],const unsigned char *sk){

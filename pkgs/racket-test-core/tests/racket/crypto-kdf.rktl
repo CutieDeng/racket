@@ -74,4 +74,11 @@
 (err/rt-test (pbkdf2 'sha256 #"p" #"s" #:iterations 0 #:length 16) exn:fail:contract?)
 (err/rt-test (pbkdf2 'sha256 "not bytes" #"s" #:iterations 1 #:length 16) exn:fail:contract?)
 
+;; Argon2id parameters out of the range of RFC 9106 are errors (a
+;; lane count of 2^29 or more used to wrap in 32-bit arithmetic)
+(err/rt-test (argon2id #"pw" #"salt-one-16bytes" #:iterations 1 #:memory 64 #:parallelism (expt 2 29)) exn:fail?)
+(err/rt-test (argon2id #"pw" #"salt-one-16bytes" #:iterations 1 #:memory 64 #:parallelism (expt 2 30)) exn:fail?)
+(err/rt-test (argon2id #"pw" #"salt-one-16bytes" #:iterations 1 #:memory 64 #:parallelism (expt 2 24)) exn:fail?)
+(err/rt-test (argon2id #"pw" #"salt-one-16bytes" #:iterations (expt 2 32) #:memory 64 #:parallelism 1) exn:fail?)
+
 (report-errs)

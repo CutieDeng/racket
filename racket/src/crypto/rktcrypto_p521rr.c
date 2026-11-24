@@ -11,6 +11,7 @@
 
 #include <string.h>
 #include <stdint.h>
+#include "rktcrypto_private.h"
 
 typedef uint64_t p521_u64;
 typedef unsigned __int128 p521_u128;
@@ -298,7 +299,7 @@ static const unsigned char P521_GY_BE[66]={0x01,0x18,0x39,0x29,0x6a,0x78,0x9a,0x
 #define P521_NWIN 131
 static p521aff p521_comb[P521_NWIN][16];
 static felem p521_Gx, p521_Gy;
-static int p521_inited=0;
+static rktcrypto_once_t p521_inited;
 
 static void be66_to_felem(felem out,const unsigned char be[66]){
   unsigned char le[66]; int i; for(i=0;i<66;i++) le[i]=be[65-i]; felem_from_le66(out,le);
@@ -317,9 +318,8 @@ static void p521_batch_affine(p521pt *pts,int n){
   }
 }
 static void p521_set_id(p521pt *P){ int i; for(i=0;i<9;i++){P->X[i]=0;P->Y[i]=0;P->Z[i]=0;} P->X[0]=1; P->Y[0]=1; }
-static void p521_init(void){
+static void p521_init_tables(void){
   p521pt tbl[16]; felem base_x,base_y,base_z; int i,d;
-  if(p521_inited) return;
   be66_to_felem(p521_Gx,P521_GX_BE); be66_to_felem(p521_Gy,P521_GY_BE);
   felem_assign(base_x,p521_Gx); felem_assign(base_y,p521_Gy); felem_one(base_z);
   for(i=0;i<P521_NWIN;i++){
@@ -335,8 +335,8 @@ static void p521_init(void){
       p521_point_double(base_x,base_y,base_z, base_x,base_y,base_z);
     }
   }
-  p521_inited=1;
 }
+static void p521_init(void){ rktcrypto_once(&p521_inited,p521_init_tables); }
 static void aff_cmov(p521aff *r,const p521aff *a,p521_u64 b){
   p521_u64 m=0-b; int i; for(i=0;i<9;i++){ r->x[i]^=m&(r->x[i]^a->x[i]); r->y[i]^=m&(r->y[i]^a->y[i]); }
 }
