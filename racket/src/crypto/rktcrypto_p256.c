@@ -125,7 +125,13 @@ extern void mont_mul_x86(u64 r[4],const u64 a[4],const u64 b[4],const mont_ctx *
 struct jac_s; /* the point kernels take the jac layout X@0 Y@32 Z@64 */
 extern void jac_double_x86(void *r,const void *p);
 extern int  mixed_add_x86(void *r,const void *p,const void *q);
-#define HAVE_P256_POINT_X86 1
+/* The reduction that the squaring path of rktcrypto_p256_mul_x86.S uses (P256_REDUCE applied
+   after the whole 512-bit square is formed) drops a carry out of the word above the one it
+   folds into; mont_sqr_p256_x86, jac_double_x86 and mixed_add_x86 return a wrong value for some
+   inputs (for example the square of 2^224-1). The multiply kernel folds into a word that it
+   has just cleared and is not affected. Until the kernel is regenerated with a carry chain
+   that reaches the top word, squarings go through the multiply kernel and the point
+   operations use the portable formulas over it. HAVE_P256_POINT_X86 stays undefined. */
 static inline int p256_x86(void){ return rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_BMI2ADX); }
 static inline void mont_mul_dispatch(u64 r[4],const u64 a[4],const u64 b[4],const mont_ctx *ctx){
   if (!p256_x86())  mont_mul_portable(r,a,b,ctx);
@@ -136,7 +142,7 @@ static inline void fp_mul_dispatch(u64 r[4],const u64 a[4],const u64 b[4]){
   if (p256_x86()) mont_mul_p256_x86(r,a,b); else mont_mul_portable(r,a,b,&FP);
 }
 static inline void fp_sqr_dispatch(u64 r[4],const u64 a[4]){
-  if (p256_x86()) mont_sqr_p256_x86(r,a); else mont_mul_portable(r,a,a,&FP);
+  if (p256_x86()) mont_mul_p256_x86(r,a,a); else mont_mul_portable(r,a,a,&FP);
 }
 #define mont_mul mont_mul_dispatch
 #define fp_mul(r,a,b) fp_mul_dispatch((r),(a),(b))

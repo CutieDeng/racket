@@ -74,6 +74,50 @@
       (for ([i (in-range 100)])
         (check-true (< (integer-bytes->integer bs #f #f (* i 8) (* (add1 i) 8)) 1000)))))
 
+  ;; The bulk fills check the byte string and the range before the
+  ;; primitive writes. On Racket CS a missing check is a write past the
+  ;; byte string, not an error, so each case checks the exception and
+  ;; that the bytes outside the range are untouched.
+  (let ([g (make-rgen 5)])
+    (define (contract-error? e)
+      (and (exn:fail:contract? e)
+           (regexp-match? #rx"^rgen-[a-z0-9-]+!?: " (exn-message e))))
+    (define fills
+      (list (cons 'rgen-bytes! rgen-bytes!)
+            (cons 'rgen-f64-bytes! rgen-f64-bytes!)
+            (cons 'rgen-normal-bytes! rgen-normal-bytes!)
+            (cons 'rgen-exponential-bytes! rgen-exponential-bytes!)
+            (cons 'rgen-bounded-bytes! (lambda (g . args) (apply rgen-bounded-bytes! g 1000 args)))))
+    (for ([p (in-list fills)])
+      (define name (car p))
+      (define fill (cdr p))
+      (define (bad . args)
+        (check-exn contract-error? (lambda () (apply fill args)) (format "~a ~s" name (cdr args))))
+      (define bs (make-bytes 16 7))
+      (bad g bs 0 24)                        ; end past the byte string
+      (bad g bs 0 (expt 2 24))
+      (bad g bs 0 (expt 2 70))
+      (bad g bs 24 24)                       ; start past the byte string
+      (bad g bs 16 8)                        ; start after end
+      (bad g bs -8 8)
+      (bad g bs 0 8.0)
+      (bad g bs 'x 8)
+      (bad g (bytes->immutable-bytes (make-bytes 16 7)) 0 8)
+      (bad g "0123456789abcdef" 0 8)
+      (bad g (make-vector 16 0))
+      (bad 'not-a-generator bs 0 8)
+      (check-equal? bs (make-bytes 16 7) (format "~a left the byte string alone" name))
+      ;; a range inside the byte string writes only that range
+      (fill g bs 8 16)
+      (check-equal? (subbytes bs 0 8) (make-bytes 8 7) (format "~a below the range" name))
+      (fill g bs 8 8)
+      (fill g bs 16 16))
+    (check-exn contract-error? (lambda () (rgen-bytes g -1)))
+    (check-exn contract-error? (lambda () (rgen-bytes g 1.0)))
+    (check-exn contract-error? (lambda () (rgen-bytes 'not-a-generator 8)))
+    ;; a multiple of 8 is still required for the 8-byte fills
+    (check-exn exn:fail:contract? (lambda () (rgen-f64-bytes! g (make-bytes 16) 0 12))))
+
   ;; deterministic distribution fills for a fixed seed (per platform)
   (let ([b1 (make-bytes 512)]
         [b2 (make-bytes 512)])
