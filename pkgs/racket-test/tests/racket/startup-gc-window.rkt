@@ -33,6 +33,9 @@
      (for ([v (in-list '(#"PLT_STARTUP_GC_MODE" #"PLT_STARTUP_GC_FINISH"))])
        (environment-variables-set! env v #f))
      (environment-variables-set! env #"HOME" (path->bytes (build-path dir "home")))
+     ;; on Unix, PLTUSERHOME takes the place of HOME when it is set, and
+     ;; `raco test --drdr` sets it
+     (environment-variables-set! env #"PLTUSERHOME" (path->bytes (build-path dir "home")))
      (environment-variables-set! env #"PLTADDONDIR" (path->bytes (build-path dir "addon")))
      (define-values (p out in err)
        (parameterize ([current-environment-variables env])
