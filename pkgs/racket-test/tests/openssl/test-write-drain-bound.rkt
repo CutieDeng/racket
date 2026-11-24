@@ -120,7 +120,11 @@
   ;; client-authentication request (TLS 1.3 post-handshake authentication)
   ;; that never comes: such a wait takes more (the answer of an honest peer
   ;; is behind the data it had in flight), up to 16 MiB
-  (let ([sent (flood (* 48 MiB) 2 (lambda (r w) (ssl-try-verify! r #t)))])
+  (let ([sent (flood (* 48 MiB) 2 (lambda (r w)
+                                    ;; at the bound the wait ends with an exception;
+                                    ;; what is checked is how much the peer sent
+                                    (with-handlers ([exn:fail? void])
+                                      (ssl-try-verify! r #t))))])
     (check-true (< (* 15 MiB) sent (* 18 MiB))
                 (format "a peer that never answers sent ~a bytes while a client-authentication request waited" sent)))
 

@@ -380,7 +380,7 @@
      (printf "skipped: no primitive tables next to the installation\n")]
     [(positive? failures)
      (eprintf "~a primitives fail the audit\n" failures)
-     (exit 1)]))
+     (exit 1)])
 
-(module config info
-  (define timeout 3600))
+  (module config info
+    (define timeout 3600)))
