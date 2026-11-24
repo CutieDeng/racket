@@ -85,6 +85,12 @@
 ;; master-secret flag -- and the originally authenticated chain. The server's
 ;; ticket is self-contained (ticket.rkt), so it recovers the same values.
 (struct tls-session12 (ticket master suite ems? alpn server-name peer-certs) #:transparent)
+;; a client offers a session only when its ticket leaves room for the rest
+;; of the ClientHello (SESSION-TICKET-MAX, codec.rkt); a session with a
+;; larger ticket is treated as no session
+(define (session-offerable? s)
+  (<= (bytes-length (if (tls-session13? s) (tls-session13-ticket s) (tls-session12-ticket s)))
+      SESSION-TICKET-MAX))
 
 (struct tls-input-bytes (bytes) #:transparent)
 (struct tls-input-decide (decision) #:transparent)
@@ -92,6 +98,10 @@
 (struct tls-input-close () #:transparent)
 (struct tls-input-key-update (request-peer?) #:transparent)
 (struct tls-input-request-client-auth (require?) #:transparent)
+;; the driver gives the connection up for a reason of its own: a fatal
+;; alert goes out and the machine closes. Not one of the inputs of the
+;; public face (openssl/tls-machine), so not a tls-input? either.
+(struct tls-input-abort (alert message) #:transparent)
 (define (tls-input? v)
   (or (tls-input-bytes? v) (tls-input-decide? v) (tls-input-send? v) (tls-input-close? v)
       (tls-input-key-update? v) (tls-input-request-client-auth? v)))
@@ -107,9 +117,12 @@
 ;; stored in the session.
 (struct tls-peer-identity tls-event (role version peer-certs resumed? server-name ocsp-staple when)
   #:transparent)
-;; channel-binding material: exporter master secret and digest (tls-exporter),
-;; the server certificate (tls-server-end-point), the first Finished (tls-unique, 1.2)
-(struct tls-binding (alg exporter-master server-cert-der tls-unique) #:transparent)
+;; channel-binding material: exporter master secret and digest (tls-exporter
+;; on TLS 1.3), the server certificate (tls-server-end-point), the first
+;; Finished (tls-unique, 1.2), and for a TLS 1.2 connection with the
+;; extended master secret its RFC 5705 exporter (tls-exporter on TLS 1.2):
+;; (label context-or-#f length) -> bytes, or #f
+(struct tls-binding (alg exporter-master server-cert-der tls-unique exporter) #:transparent)
 (struct tls-established tls-event (version suite alpn server-name resumed? verified? peer-certs binding)
   #:transparent)
 (struct tls-app-data tls-event (bytes) #:transparent)

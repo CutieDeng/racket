@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 int rkttls_test_send_raw(rkttls *t, int type, const void *data, size_t n);
+int rkttls_test_request_key_update(rkttls *t);
 int rkttls_test_cache_alias(rkttls_ctx *c, const char *from, const char *to);
 void rkttls_test_client_no_rsl(rkttls_ctx *c, int on);
 int rkttls_test_ee_ext_seen(const rkttls *t, int ext);
@@ -387,6 +388,22 @@ static void e_keyupdate_spans(const char *name, rkttls *c, int fc, rkttls *s, in
         snprintf(why, sizeof why, "codes: server %d/sent %d, client %d/received %d", rkttls_error_code(s), rkttls_alert_sent(s), rkttls_error_code(c), rkttls_alert_received(c));
     result(name, why[0] ? why : NULL, rkttls_error_string(s));
 }
+// The client asks for a key update 30000 times and reads nothing; the server only reads. An answer
+// that the server has not been able to send stands for every request that arrives meanwhile
+// (RFC 8446 4.6.3), so its pending output stays at one KeyUpdate record instead of growing by one
+// record for each request.
+static void e_keyupdate_flood(const char *name, rkttls *c, int fc, rkttls *s, int fs) {
+    static uint8_t buf[4096]; size_t peak = 0; char why[300] = "", ok[100];
+    for (int i = 0; i < 30000 && !why[0]; i++) {
+        if (rkttls_test_request_key_update(c) == RKTTLS_ERROR) { snprintf(why, sizeof why, "client send failed: %s", rkttls_error_string(c)); break; }
+        long g = rkttls_read(s, buf, sizeof buf);
+        if (g == RKTTLS_ERROR) { snprintf(why, sizeof why, "server error \"%s\"", rkttls_error_string(s)); break; }
+        size_t p = rkttls_output_pending(s); if (p > peak) peak = p;
+    }
+    if (!why[0] && peak > 1024) snprintf(why, sizeof why, "server holds %zu bytes of unsent KeyUpdate answers", peak);
+    snprintf(ok, sizeof ok, "peak pending output %zu bytes", peak);
+    result(name, why[0] ? why : NULL, ok);
+}
 
 // ---------------------------------------------------------------- certificate paths and tickets
 typedef struct { rkttls *c, *s; int fd[2]; } conn_t;
@@ -536,6 +553,7 @@ int main(int argc, char **argv) {
     engines("ok  inner plaintext of 2^14 + 1 bytes", sc, cc, e_inner_max);
     engines("#11 inner plaintext of 2^14 + 2 bytes", sc, cc, e_inner_overflow);
     engines("#10 KeyUpdate and more handshake bytes in one record", sc, cc, e_keyupdate_spans);
+    engines("T2  KeyUpdate requests from a peer that does not read", sc, cc, e_keyupdate_flood);
     printf("-- certificate paths and tickets\n");
     path_case("ok  peer sends 10 certificates (above the old limit of 8)", ppath("chain10.crt"), cpath("server.key"), cpath("ca.crt"), "localhost", NULL, 0, -1);
     path_case("#14 peer sends 17 certificates", ppath("chain17.crt"), cpath("server.key"), cpath("ca.crt"), "localhost", "longer than 16 certificates", RKTTLS_E_CERT_BAD, 42);

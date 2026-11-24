@@ -59,7 +59,7 @@
                      peer-certs
                      (let ([id (tls-config-identity (machine-config m))]) (and id (car id))))])
       (and (pair? certs) (car certs))))
-  (define binding (tls-binding (suite13-hash suite) (ks13-exp-master ks) server-cert #f))
+  (define binding (tls-binding (suite13-hash suite) (ks13-exp-master ks) server-cert #f #f))
   (flush-app-queue
    (become-open m3 conn conn13-on-message
                 (tls-established 'tls13 (suite13-id suite) alpn server-name resumed? verified? peer-certs binding))))
@@ -95,6 +95,8 @@
     ;; RFC 8446 §4.6.1: lifetime 0 means the ticket is not to be used; a
     ;; ticket is never cached for more than seven days
     [(zero? lifetime) m]
+    ;; a ticket that a later ClientHello could not carry is not kept
+    [(> (bytes-length (new-session-ticket13-ticket nst)) SESSION-TICKET-MAX) m]
     [else
      (define psk (ks13-psk (suite13-hash suite) (conn13-res-master c) (new-session-ticket13-nonce nst)))
      (emit m (tls-session-ticket

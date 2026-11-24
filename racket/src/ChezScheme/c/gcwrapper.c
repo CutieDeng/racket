@@ -505,6 +505,43 @@ void Scompact_heap(void) {
   THREAD_GC(tc)->during_alloc -= 1;
 }
 
+/* Ranges in code-space segments that hold no objects: the padding and
+   the GOT slots around a PIC GOT boot image, and a block abandoned
+   after a failed code mapping ("vfasl.c"). They are registered only
+   while booting, two for each vfasl entry that has a GOT (a few hundred
+   in all for Racket's boot files), and never released (the blocks are
+   static). The heap check walks code segments object by object, so it
+   skips them; it scans this table at each step, which is fine for a
+   debugging check. */
+static uptr *code_gaps; /* start, end, start, end, ... */
+static iptr code_gap_count, code_gap_alloc;
+
+void S_register_code_gap(ptr start, ptr end) {
+  if ((uptr)start >= (uptr)end) return;
+  if (code_gap_count == code_gap_alloc) {
+    iptr n = (code_gap_alloc ? 2 * code_gap_alloc : 16);
+    uptr *a = malloc(n * 2 * sizeof(uptr));
+    if (!a) S_error_abort("cannot allocate code gap table");
+    if (code_gap_count) memcpy(a, code_gaps, code_gap_count * 2 * sizeof(uptr));
+    if (code_gaps) free(code_gaps);
+    code_gaps = a;
+    code_gap_alloc = n;
+  }
+  code_gaps[2 * code_gap_count] = (uptr)start;
+  code_gaps[2 * code_gap_count + 1] = (uptr)end;
+  code_gap_count++;
+}
+
+/* `p` itself if it is not in a registered gap, otherwise the gap's end */
+static ptr skip_code_gap(ptr p) {
+  iptr i;
+  for (i = 0; i < code_gap_count; i++) {
+    if (((uptr)p >= code_gaps[2 * i]) && ((uptr)p < code_gaps[2 * i + 1]))
+      return (ptr)code_gaps[2 * i + 1];
+  }
+  return p;
+}
+
 /* S_check_heap checks for various kinds of heap consistency
    It currently checks for:
        dangling references in space_impure (generation > 0) and space_pure
@@ -584,6 +621,8 @@ static int maybe_inexactnum_marked(ptr p, seginfo *psi) {
   return 0;
 }
 
+static IBOOL in_young_ref_object(ptr *pp);
+
 static void check_pointer(ptr *pp, IBOOL address_is_meaningful, IBOOL is_reference, ptr base, uptr seg, ISPC s, IBOOL aftergc) {
   ptr p = *pp;
 
@@ -650,7 +689,7 @@ static void check_pointer(ptr *pp, IBOOL address_is_meaningful, IBOOL is_referen
             && (ppsi->space != space_data)) {
           uptr card = (uptr)TO_PTR(pp) >> card_offset_bits;
           uptr cardno = card & ((1 << segment_card_offset_bits) - 1);
-          if (psi->generation < ppsi->dirty_bytes[cardno]) {
+          if ((psi->generation < ppsi->dirty_bytes[cardno]) && !in_young_ref_object(pp)) {
             S_checkheap_errors += 1;
             check_heap_dirty_msg("!!! INVALID", pp);
           }
@@ -666,6 +705,22 @@ static void check_bignum(ptr p) {
 }
 
 #include "heapcheck.inc"
+
+/* Whether slot pp is inside an object of the young_ref list (see
+   `S_young_ref_add` in "alloc.c"): collections sweep such an object
+   whole while it refers to younger objects, so it needs no dirty card
+   for them. Only consulted for a slot that would otherwise be reported. */
+static IBOOL in_young_ref_object(ptr *pp) {
+  uptr a = (uptr)TO_PTR(pp);
+  iptr i;
+  for (i = 0; i < S_G.young_ref_n; i++) {
+    ptr o = S_G.young_ref[i].obj;
+    uptr start = (uptr)UNTYPE_ANY(o);
+    if ((a >= start) && (a < start + size_object(o)))
+      return 1;
+  }
+  return 0;
+}
 
 #ifdef PTHREADS
 
@@ -884,6 +939,13 @@ void S_check_heap(IBOOL aftergc, IGEN mcg) {
                   } else {
                     seginfo *before_si = MaybeSegInfo(before_seg);
                     while (((ptr *)TO_VOIDP(start)) < before_pp2) {
+                      if (s == space_code) {
+                        ptr gap_end = skip_code_gap(start);
+                        if (gap_end != start) {
+                          start = gap_end;
+                          continue;
+                        }
+                      }
                       if (before_si->marked_mask) {
                         if (before_si->marked_mask[segment_bitmap_byte(start)] & segment_bitmap_bit(start)) {
                           start = (ptr)((uptr)start + size_object(TYPE(start, type_typed_object)));
@@ -914,6 +976,13 @@ void S_check_heap(IBOOL aftergc, IGEN mcg) {
               }  else {
                 pp1 = TO_VOIDP(start);
                 while (pp1 < pp2) {
+                  if (s == space_code) {
+                    ptr *gap_end = TO_VOIDP(skip_code_gap(TO_PTR(pp1)));
+                    if (gap_end != pp1) {
+                      pp1 = gap_end;
+                      continue;
+                    }
+                  }
                   if (si->marked_mask) {
                     if (si->marked_mask[segment_bitmap_byte(TO_PTR(pp1))] & segment_bitmap_bit(TO_PTR(pp1))) {
                       p = TYPE(TO_PTR(pp1), type_typed_object);
@@ -1014,7 +1083,7 @@ void S_check_heap(IBOOL aftergc, IGEN mcg) {
                           seginfo *psi = MaybeSegInfo(ptr_get_segment(p));
                           if ((psi != NULL) && ((pg = psi->generation) < g)) {
                             if (pg < dirty) dirty = pg;
-                            if (si->dirty_bytes[d] > pg) {
+                            if ((si->dirty_bytes[d] > pg) && !in_young_ref_object(pp1)) {
                               S_checkheap_errors += 1;
                               check_heap_dirty_msg("!!! INVALID", pp1);
                             } else if (checkheap_noisy)

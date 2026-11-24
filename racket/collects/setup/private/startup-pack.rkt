@@ -2,9 +2,8 @@
 ;; The startup pack: one file carrying the compiled forms of the modules
 ;; a default REPL loads, with an index from collection references and
 ;; source paths to the members. The expander consults it at startup
-;; (see racket/src/expander/boot/startup-pack.rkt); this module builds
-;; it (`raco setup`) and keeps it honest (the compilation manager marks
-;; it stale when it rewrites a member).
+;; (see racket/src/expander/boot/startup-pack.rkt), checking each member
+;; against its files on every use; this module builds it (`raco setup`).
 ;;
 ;; Format v5:
 ;;   #"RKTPK5\n" <u32 header-len> <header s-exp> <u32 index-len> <index> <members...>
@@ -37,8 +36,6 @@
          startup-pack-roots
          build-startup-pack
          verify-startup-pack
-         startup-pack-member?
-         mark-startup-pack-stale!
          clear-startup-pack-stale!)
 
 (define MAGIC #"RKTPK5\n")
@@ -46,8 +43,7 @@
 ;; The pack's path depends on the VM. Only Racket CS reads a pack (its
 ;; "main.sps" calls `startup-pack-init!`; Racket BC never does), so only
 ;; Racket CS has one. On any other VM the result is #f, and then
-;; `raco setup` neither builds nor deletes a pack and the compilation
-;; manager never marks one stale. A CS and a BC build can share one
+;; `raco setup` neither builds nor deletes a pack. A CS and a BC build can share one
 ;; installation tree ("compiled" and "compiled/bc"); before this, a BC
 ;; `raco setup` there replaced the CS pack with one that carried a
 ;; `vm "racket"` header, which Racket CS rejects.
@@ -262,20 +258,31 @@
      (values #\D (reverse entries))]
     [else (error 'build-startup-pack "unknown compiled-file tag ~s in ~a" tag zo)]))
 
-;; -> (values member-count skipped-roots)
+;; A compiled file older than its source (in seconds, the rule of
+;; `choose-file-to-load`) is not what a load picks: a member that failed
+;; to compile in this setup keeps its old compiled file
+(define (compiled-file-current? src zo)
+  (define src-seconds (file-or-directory-modify-seconds src #f (lambda () #f)))
+  (or (not src-seconds)
+      (>= (file-or-directory-modify-seconds zo) src-seconds)))
+
+;; -> (values member-count skipped-roots stale-sources)
 (define (build-startup-pack out roots)
   (define-values (order keys skipped-roots)
     (parameterize ([current-namespace (make-base-empty-namespace)])
       (compute-closure roots)))
   (define path-roots (pack-root-bytes))
-  (define members
-    (for/list ([src (in-list order)]
+  (define-values (members stale)
+    (for/fold ([members '()] [stale '()] #:result (values (reverse members) (reverse stale)))
+              ([src (in-list order)]
                #:when (file-exists? (zo-path-of src)))
       (define zo (zo-path-of src))
       (define so (path-replace-extension zo #".so"))
       (when (file-exists? so)
         (error 'build-startup-pack "native extension present: ~a" so))
-      (list src zo (reverse (hash-ref keys src null)))))
+      (if (compiled-file-current? src zo)
+          (values (cons (list src zo (reverse (hash-ref keys src null))) members) stale)
+          (values members (cons src stale)))))
   (define datas (for/list ([m members]) (call-with-input-file (cadr m) port->bytes)))
   (define absolute-count
     (for/sum ([m members]) (if (= (car (pack-encode-path path-roots (car m))) ABSOLUTE-TAG) 1 0)))
@@ -297,8 +304,24 @@
       (write-bytes (u32 (bytes-length header-bytes)) o) (write-bytes header-bytes o)
       (write-bytes (u32 (bytes-length ib)) o) (write-bytes ib o)
       (for ([d datas]) (write-bytes d o))))
+  ;; The runtime takes a member only while its compiled file has the
+  ;; length read here and is no newer than the pack; a member rewritten
+  ;; or removed since it was read would be dropped at run time anyway,
+  ;; but it means that a build ran concurrently, so report it instead
+  ;; of installing a pack that is partly unusable. The check is against
+  ;; the temporary file, whose time the rename keeps, so that a pack
+  ;; another process put in place meanwhile is left alone.
+  (define pack-ns (hash-ref (file-or-directory-stat tmp) 'modify-time-nanoseconds))
+  (for ([m members] [d datas])
+    (define st (with-handlers ([exn:fail:filesystem? (lambda (e) #f)])
+                 (file-or-directory-stat (cadr m))))
+    (unless (and st
+                 (= (hash-ref st 'size) (bytes-length d))
+                 (<= (hash-ref st 'modify-time-nanoseconds) pack-ns))
+      (delete-file tmp)
+      (error 'build-startup-pack "compiled file changed while the pack was built: ~a" (cadr m))))
   (rename-file-or-directory tmp out #t)
-  (values (length members) skipped-roots))
+  (values (length members) skipped-roots stale))
 
 (define (read-u32 in) (integer-bytes->integer (read-bytes 4 in) #f #f))
 (define (read-u16 in) (integer-bytes->integer (read-bytes 2 in) #f #f))
@@ -341,34 +364,9 @@
             1)))))
 
 ;; ---------------------------------------------------------------------
-;; staleness, for the compilation manager
-
-(define member-table #f) ; #f = not loaded; hash of zo-path string -> #t; 'none = no pack
-
-(define (startup-pack-member? zo-path)
-  (define pack (startup-pack-path))
-  (cond
-    [(not pack) #f]
-    [else
-     (unless member-table
-       (set! member-table
-             (with-handlers ([exn:fail? (lambda (e) 'none)])
-               (if (file-exists? pack)
-                   (call-with-input-file pack
-                     (lambda (in)
-                       (define-values (header index) (read-pack-index in))
-                       (define roots (pack-root-bytes))
-                       (for/hash ([e (in-list index)])
-                         (values (path->bytes (pack-decode-path roots (vector-ref e 6) (vector-ref e 1))) #t))))
-                   'none))))
-     (and (hash? member-table)
-          (hash-ref member-table (path->bytes (path->complete-path zo-path)) #f))]))
-
-(define (mark-startup-pack-stale!)
-  (define stale (startup-pack-stale-path))
-  (when stale
-    (with-handlers ([exn:fail? void])
-      (call-with-output-file stale #:exists 'truncate void))))
+;; The compilation manager of earlier versions wrote "<pack>.stale" when
+;; it rewrote a member; the runtime now checks members itself, and
+;; `raco setup` removes a leftover sentinel.
 
 (define (clear-startup-pack-stale! [pack (startup-pack-path)])
   (define stale (startup-pack-stale-path pack))

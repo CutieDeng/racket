@@ -128,21 +128,31 @@ typedef struct signal_handler_saved_disposition {
 
 static signal_handler_saved_disposition *saved_dispositions;
 
+#if defined(RKTIO_SYSTEM_UNIX) && (defined(__GNUC__) || defined(__clang__))
+# define load_saved_dispositions() __atomic_load_n(&saved_dispositions, __ATOMIC_ACQUIRE)
+# define store_saved_dispositions(v) __atomic_store_n(&saved_dispositions, v, __ATOMIC_RELEASE)
+#else
+# define load_saved_dispositions() saved_dispositions
+# define store_saved_dispositions(v) (saved_dispositions = (v))
+#endif
+
 void rktio_will_modify_os_signal_handler(int sig_id) {
   signal_handler_saved_disposition *saved;
 
-  for (saved = saved_dispositions; saved; saved = saved->next)
+  for (saved = load_saved_dispositions(); saved; saved = saved->next)
     if (saved->sig_id == sig_id)
       return;
 
+  /* fill in the node before it is reachable: a `fork` in another
+     thread copies the list as it is at that moment, and the child
+     uses `sa` from every node it finds */
   saved = malloc(sizeof(signal_handler_saved_disposition));
-  saved->next = saved_dispositions;
   saved->sig_id = sig_id;
-  saved_dispositions = saved;
-
 #if defined(RKTIO_SYSTEM_UNIX)
   sigaction(sig_id, NULL, &saved->sa);
 #endif
+  saved->next = load_saved_dispositions();
+  store_saved_dispositions(saved);
 }
 
 #ifdef RKTIO_SYSTEM_UNIX
@@ -152,7 +162,7 @@ void rktio_will_modify_os_signal_handler(int sig_id) {
 void rktio_restore_modified_signal_dispositions_except(const int *skip, int n) {
   signal_handler_saved_disposition *saved;
 
-  for (saved = saved_dispositions; saved; saved = saved->next) {
+  for (saved = load_saved_dispositions(); saved; saved = saved->next) {
     int i;
     for (i = 0; i < n; i++)
       if (skip[i] == saved->sig_id)
@@ -162,8 +172,28 @@ void rktio_restore_modified_signal_dispositions_except(const int *skip, int n) {
   }
 }
 
-void rktio_restore_modified_signal_dispositions() {
-  rktio_restore_modified_signal_dispositions_except(NULL, 0);
+/* called in a child process after `fork`, with all signals blocked:
+   drops every pending signal, using only async-signal-safe calls;
+   setting a pending signal's disposition to SIG_IGN discards it
+   (POSIX, also when blocked), and the old disposition is put back */
+void rktio_discard_pending_signals() {
+  sigset_t pending;
+  struct sigaction ign, old;
+  int i;
+
+  if (sigpending(&pending))
+    return;
+
+  sigemptyset(&ign.sa_mask);
+  ign.sa_flags = 0;
+  ign.sa_handler = SIG_IGN;
+
+  for (i = 1; i < NSIG; i++) {
+    if ((i != SIGKILL) && (i != SIGSTOP) && (sigismember(&pending, i) == 1)) {
+      if (!sigaction(i, &ign, &old))
+        sigaction(i, &old, NULL);
+    }
+  }
 }
 
 #endif

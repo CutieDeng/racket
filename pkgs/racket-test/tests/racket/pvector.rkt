@@ -39,9 +39,11 @@
   (and (raw:pvector-runtime-adapter-core-available?)
        (eq? (system-type 'vm) 'racket)))
 
+;; a core primitive, which is in '#%unsafe if it skips checks
 (define (kernel-procedure? name)
   (with-handlers ([exn:fail? (lambda (_) #f)])
-    (procedure? (dynamic-require ''#%kernel name))))
+    (procedure? (dynamic-require ''#%kernel name
+                                 (lambda () (dynamic-require ''#%unsafe name))))))
 
 (define (datum-contains-symbol? v sym)
   (cond
@@ -2130,8 +2132,32 @@
   (when direct?
     (check-eq? pv received)
     ;; a pvector with an element that would need conversion is refused
+    ;; when sent; without OS-level places `place-message-allowed?` is #t
+    ;; for every value, as upstream, since a message never leaves the
+    ;; address space (see th-place.rkt and pvector.rktl)
     (define mutable-pv (pvector (string-copy "b")))
-    (check-false (place-message-allowed? mutable-pv))
+    (check-equal? (place-message-allowed? mutable-pv) (not (place-enabled?)))
+    ;; a chaperoned or mutable prefab struct cannot be passed directly
+    ;; either: the receiver would run the sender's interposition or see
+    ;; the sender's later mutations
+    (let ()
+      (struct pf (a) #:prefab)
+      (struct mpf (a) #:prefab #:mutable)
+      ;; an automatic field is mutable when declared so, which the
+      ;; prefab key shows differently from other mutable fields
+      (struct apf (a [b #:auto #:mutable]) #:prefab)
+      (define chap-pv (pvector (chaperone-struct (pf 1) pf-a (lambda (s v) v))))
+      (define mut-pv (pvector (mpf 1)))
+      (define auto-pv (pvector (apf 1)))
+      (check-equal? (place-message-allowed? auto-pv) (not (place-enabled?)))
+      (check-exn #rx"(cannot transmit|place-message-allowed\\?|not allowed)"
+                 (lambda () (place-channel-put in auto-pv)))
+      (check-equal? (place-message-allowed? chap-pv) (not (place-enabled?)))
+      (check-equal? (place-message-allowed? mut-pv) (not (place-enabled?)))
+      (check-exn #rx"(cannot transmit|place-message-allowed\\?|not allowed)"
+                 (lambda () (place-channel-put in chap-pv)))
+      (check-exn #rx"(cannot transmit|place-message-allowed\\?|not allowed)"
+                 (lambda () (place-channel-put in mut-pv))))
     (check-exn #rx"(cannot transmit|place-message-allowed\\?)"
                (lambda () (place-channel-put in mutable-pv)))))
 
@@ -2562,3 +2588,24 @@
            (values (pvector-drop (pvector-cons-left (pvector-take pv i) 'tmp) 1)
                    (take xs i))]))
       (loop (add1 step) pv* xs*))))
+
+;; On Racket CS, every procedure that racket/pvector exports has its
+;; export name as its object name: arity errors and printed procedures
+;; show it. On BC the exports are kernel primitives, which keep their
+;; kernel names: the base namespace maps them under those names, and a
+;; primitive is named as it is bound there (namespac.rktl checks that).
+(when (eq? (system-type 'vm) 'chez-scheme)
+  (define-values (vars stxs) (module->exports 'racket/pvector))
+  (for* ([level (in-list vars)]
+         [e (in-list (cdr level))])
+    (define name (car e))
+    (define v (dynamic-require 'racket/pvector name (lambda () #f)))
+    (when (procedure? v)
+      (check-equal? (object-name v) name (format "object name of ~a" name))))
+  (check-exn #rx"^pvector-append: arity mismatch"
+             (lambda () (apply pvector-append (list (pvector 1) (pvector 2) (pvector 3)))))
+  (check-exn #rx"^pvector-ref: arity mismatch"
+             (lambda () (apply pvector-ref (list (pvector 1)))))
+  (check-exn #rx"^pvector-first: arity mismatch"
+             (lambda () (apply pvector-first '())))
+  (check-equal? (format "~a" pvector-length) "#<procedure:pvector-length>"))

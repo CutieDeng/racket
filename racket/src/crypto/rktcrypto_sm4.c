@@ -10,6 +10,7 @@
    external code. */
 
 #include "rktcrypto_cipher.h"
+#include "rktcrypto_private.h"
 #include <string.h>
 #include <stdint.h>
 
@@ -38,8 +39,8 @@ static const unsigned char SM4_SBOX[256] = {
    L(x) = x ^ rol2 ^ rol10 ^ rol18 ^ rol24; L commutes with byte rotation,
    so SM4_T[j] is a byte-rotate of SM4_T[0]. */
 static uint32_t SM4_T[4][256];
-static int sm4_inited = 0;
-static void sm4_init(void)
+static rktcrypto_once_t sm4_inited;
+static void sm4_init_tables(void)
 {
   int b;
   for (b = 0; b < 256; b++) {
@@ -50,8 +51,8 @@ static void sm4_init(void)
     SM4_T[2][b] = (l >> 16) | (l << 16);
     SM4_T[3][b] = (l >> 24) | (l << 8);
   }
-  sm4_inited = 1;
 }
+static void sm4_init(void) { rktcrypto_once(&sm4_inited, sm4_init_tables); }
 
 static uint32_t sm4_ld32(const unsigned char *p){ uint32_t v; memcpy(&v,p,4); return __builtin_bswap32(v); }
 static void sm4_st32(unsigned char *p, uint32_t v){ v = __builtin_bswap32(v); memcpy(p,&v,4); }
@@ -69,7 +70,7 @@ static void sm4_schedule(const unsigned char key[16], sm4_ks *ks)
     {0xa3b1bac6u, 0x56aa3350u, 0x677d9197u, 0xb27022dcu};
   uint32_t k0, k1, k2, k3;
   int i;
-  if (!sm4_inited) sm4_init();
+  sm4_init();
   k0 = sm4_ld32(key)    ^ FK[0]; k1 = sm4_ld32(key+4)  ^ FK[1];
   k2 = sm4_ld32(key+8)  ^ FK[2]; k3 = sm4_ld32(key+12) ^ FK[3];
   for (i = 0; i < 32; i++) {

@@ -318,9 +318,17 @@ C
               (define exe (build-path dir (format "c~a" k)))
               (write-text src src-text)
               (write-text harness harness-text)
-              (check-equal? (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output asm
-                                      #:abi-config abi-config #:default-abi 'aapcs64)
+              ;; 这些用例用 addvl 直接改 sp, 汇编器按设计对此给警告。收下 stderr:
+              ;; 只允许这一种警告, 别的输出算失败 (raco test 把非空 stderr 算作失败)
+              (define warnings (open-output-string))
+              (check-equal? (parameterize ([current-error-port warnings])
+                              (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output asm
+                                        #:abi-config abi-config #:default-abi 'aapcs64))
                             0 (format "assemble: ~a" name))
+              (for ([line (in-list (regexp-split #rx"\n" (get-output-string warnings)))]
+                    #:unless (equal? line ""))
+                (check-regexp-match #rx"^警告: .*addvl sp sp .*直接写入 sp" line
+                                    (format "assemble: ~a: 未预期的输出" name)))
               (check-true (system* (find-executable-path "clang") "-O1" "-march=armv9-a+sme+sve2"
                                    harness asm "-o" exe)
                           (format "link: ~a" name))

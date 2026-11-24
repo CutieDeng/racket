@@ -265,4 +265,68 @@
     ;; an uninterned symbol is not an algorithm name
     (err/rt-test (k:size (string->uninterned-symbol "sha256")) exn:fail:contract?)))
 
+;; ----------------------------------------
+;; The incremental context is a byte string that the caller holds, so
+;; its content is checked on each use: a context whose position fields
+;; are out of range is an error, not an out-of-bounds access.
+
+(let ([k:init! (dynamic-require ''#%kernel 'crypto-digest-init!)]
+      [k:update! (dynamic-require ''#%kernel 'crypto-digest-update!)]
+      [k:final! (dynamic-require ''#%kernel 'crypto-digest-final!)]
+      [k:ctx-size (dynamic-require ''#%kernel 'crypto-digest-ctx-size)]
+      [k:size (dynamic-require ''#%kernel 'crypto-digest-size)]
+      [algs '(sha224 sha256 sha384 sha512 sha512/256 sha3-224 sha3-256 sha3-384 sha3-512
+              shake128 shake256 blake2b blake3 sha1 md5 md4 ripemd160 sm3 whirlpool)])
+  (define (out-size alg) (let ([n (k:size alg)]) (if (and n (positive? n)) n 32)))
+  ;; the position field of a SHA-3 context (after the 25-word state and the rate)
+  (let ([ctx (make-bytes (k:ctx-size 'sha3-256))])
+    (k:init! 'sha3-256 ctx)
+    (integer->integer-bytes #x7fffffff0000 8 #t #f ctx 208)
+    (err/rt-test (k:update! 'sha3-256 ctx #"x") exn:fail?)
+    (err/rt-test (k:final! 'sha3-256 ctx (make-bytes 32)) exn:fail?))
+  ;; a context that was never initialized, and one from another algorithm
+  (err/rt-test (k:update! 'sha3-256 (make-bytes (k:ctx-size 'sha3-256) 0) #"x") exn:fail?)
+  (let ([ctx (make-bytes (k:ctx-size 'sha256))])
+    (k:init! 'sha256 ctx)
+    (err/rt-test (k:update! 'shake128 ctx #"x") exn:fail?))
+  ;; every algorithm, with every byte of the context set to each of
+  ;; several values: the call returns or raises
+  (for* ([alg (in-list algs)]
+         [fill (in-list '(0 1 #x40 #x7f #x80 #xff))]
+         [op (in-list '(update final))])
+    (define ctx (make-bytes (k:ctx-size alg) fill))
+    (test #t `(digest-context ,alg ,fill ,op)
+          (with-handlers ([exn:fail? (lambda (e) #t)])
+            (if (eq? op 'update)
+                (k:update! alg ctx (make-bytes 300 7))
+                (k:final! alg ctx (make-bytes (out-size alg))))
+            #t)))
+  ;; an initialized context with one field at a time overwritten
+  (for* ([alg (in-list algs)])
+    (define size (k:ctx-size alg))
+    (for* ([off (in-range 0 (- size 7) 8)]
+           [v (in-list '(-1 -4096 65 129 1025 #x7fffffff0000))])
+      (define ctx (make-bytes size))
+      (k:init! alg ctx)
+      (k:update! alg ctx #"abc")
+      (integer->integer-bytes v 8 #t #f ctx off)
+      (with-handlers ([exn:fail? void])
+        (k:update! alg ctx (make-bytes 2000 7))
+        (k:final! alg ctx (make-bytes (out-size alg))))))
+  (test #t 'digest-context-fields-done #t)
+  ;; contexts in normal use still work across block and chunk boundaries
+  (for ([alg (in-list algs)])
+    (define data (make-bytes 5000 #x5a))
+    (define one (make-bytes (out-size alg)))
+    (define inc (make-bytes (out-size alg)))
+    (let ([ctx (make-bytes (k:ctx-size alg))])
+      (k:init! alg ctx) (k:update! alg ctx data) (k:final! alg ctx one))
+    (let ([ctx (make-bytes (k:ctx-size alg))])
+      (k:init! alg ctx)
+      (for ([i (in-range 0 5000 137)])
+        (k:update! alg ctx data i (min 5000 (+ i 137)))
+        (k:update! alg ctx #""))
+      (k:final! alg ctx inc))
+    (test one `(digest-incremental ,alg) inc)))
+
 (report-errs)

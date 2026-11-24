@@ -235,6 +235,7 @@ void S_prim_init(void) {
     Sforeign_symbol("(cs)remsets_valid", (void *)S_remsets_valid);
     Sforeign_symbol("(cs)set_allocation_region", (void *)S_set_allocation_region);
     Sforeign_symbol("(cs)allocation_region", (void *)S_allocation_region);
+    Sforeign_symbol("(cs)record_init_old", (void *)S_record_init_old);
     Sforeign_symbol("(cs)enable_object_backreferences", (void *)S_enable_object_backreferences);
     Sforeign_symbol("(cs)set_enable_object_backreferences", (void *)S_set_enable_object_backreferences);
     Sforeign_symbol("(cs)object_backreferences", (void *)S_object_backreferences);

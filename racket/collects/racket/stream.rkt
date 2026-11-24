@@ -7,7 +7,24 @@
          racket/function
          racket/generator
          racket/match
-         (only-in '#%kernel vector-copy)
+         (only-in '#%kernel
+                  vector-copy
+                  core-pvector?
+                  core-pvector->list
+                  core-pvector-length
+                  core-pvector-ref
+                  core-pvector-drop
+                  core-pvector-take
+                  core-pvector-empty
+                  core-pvector-append
+                  core-pvector->vector
+                  core-vector->pvector
+                  core-pvector-for-each
+                  core-pvector-map
+                  core-make-pvector)
+         (only-in '#%unsafe
+                  core-unsafe-pvector-length
+                  core-unsafe-pvector-ref)
          '#%flfxnum
          racket/unsafe/ops
          (rename-in "private/for.rkt"
@@ -113,38 +130,32 @@
 (define (stream-cons? st)
   (and (stream? st) (not (stream-empty? st))))
 
-(define pvector-stream-procs #f)
+;; Operations on core pvectors, which are streams whether or not
+;; `racket/pvector` is loaded. They come straight from the primitive
+;; instances instead of `dynamic-require`, which would resolve and load
+;; modules through parameters that the caller controls.
+(define pvector-stream-procs
+  (vector core-pvector?
+          core-pvector->list
+          core-pvector-length
+          core-pvector-ref
+          core-pvector-drop
+          core-pvector-take
+          core-pvector-empty
+          core-pvector-append
+          core-pvector->vector
+          core-vector->pvector
+          core-pvector-for-each
+          core-pvector-map
+          #f
+          core-make-pvector
+          core-unsafe-pvector-length
+          core-unsafe-pvector-ref
+          core-pvector-drop
+          core-pvector-take))
 
 (define (load-pvector-stream-procs)
-  (unless pvector-stream-procs
-    (set! pvector-stream-procs
-          (with-handlers ([exn:fail? (lambda (_) 'unavailable)])
-            (let ([unsafe-pvector-length
-                   (dynamic-require '(submod racket/pvector unsafe)
-                                    'unsafe-pvector-length)])
-              (vector (dynamic-require 'racket/pvector 'pvector?)
-                      (dynamic-require 'racket/pvector 'pvector->list)
-                      (dynamic-require 'racket/pvector 'pvector-length)
-                      (dynamic-require 'racket/pvector 'pvector-ref)
-                      (dynamic-require 'racket/pvector 'pvector-drop)
-                      (dynamic-require 'racket/pvector 'pvector-take)
-                      (dynamic-require 'racket/pvector 'pvector-empty)
-                      (dynamic-require 'racket/pvector 'pvector-append)
-                      (dynamic-require 'racket/pvector 'pvector->vector)
-                      (dynamic-require 'racket/pvector 'vector->pvector)
-                      (dynamic-require 'racket/pvector 'pvector-for-each)
-                      (dynamic-require 'racket/pvector 'pvector-map)
-                      #f
-                      (dynamic-require 'racket/pvector 'make-pvector)
-                      unsafe-pvector-length
-                      (dynamic-require '(submod racket/pvector unsafe)
-                                       'unsafe-pvector-ref)
-                      (dynamic-require '(submod racket/pvector unsafe)
-                                       'unsafe-pvector-drop)
-                      (dynamic-require '(submod racket/pvector unsafe)
-                                       'unsafe-pvector-take))))))
-  (and (vector? pvector-stream-procs)
-       pvector-stream-procs))
+  pvector-stream-procs)
 
 (define (pvector-stream-procs-for s)
   (let ([procs (load-pvector-stream-procs)])

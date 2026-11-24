@@ -47,6 +47,7 @@
          conn-peer-address
          conn-error
          conn-receive!
+         conn-stateless-reset!
          conn-next-datagram!
          conn-next-timeout
          conn-handle-timeout!
@@ -73,19 +74,21 @@
 
 ;; ---- state
 
-;; One packet number space. received: ranges of packet numbers received (half-open);
+;; One packet number space. received: ranges of packet numbers received (half-open), the newest
+;; DUP-RANGES-FACTOR x max-ack-ranges of them; dup-floor: packet numbers below it are taken for
+;; duplicates (ranges below it were dropped from `received`, RFC 9000 §12.3);
 ;; ack-pending?: a packet arrived since the last ACK sent; probes: ack-eliciting packets a PTO asks for
 (struct pspace (name
                 read-keys write-keys
                 crypto-in crypto-out
                 received largest-recv largest-recv-time
                 unacked-eliciting ack-deadline ack-now? ack-pending?
-                ecn next-pn largest-acked probes discarded?)
+                ecn next-pn largest-acked probes discarded? dup-floor)
   #:mutable)
 
 (define (make-pspace name)
   (pspace name #f #f (make-recv-buffer) (make-send-buffer)
-          empty-ranges #f #f 0 #f #f #f (vector 0 0 0) 0 #f 0 #f))
+          empty-ranges #f #f 0 #f #f #f (vector 0 0 0) 0 #f 0 #f 0))
 
 (struct conn (role config crypto tls
               state                     ; 'handshake 'established 'closing 'draining 'closed
@@ -99,7 +102,7 @@
               bytes-received bytes-sent address-validated?
               close-frame close-deadline close-pending? error
               events
-              app-pending               ; frames for the next 1-RTT packets
+              app-pending               ; frames for the next 1-RTT packets, newest first
               peer-address
               initial-dcid              ; DCID of the client's Initial packets (their keys)
               local-cids next-local-seq ; (vector seq cid reset-token) issued to the peer, active
@@ -113,13 +116,18 @@
               rx-address rx-size        ; the datagram being processed: where from, how big
               prev-path                 ; the path before a migration, to go back to, or #f
               path-challenges           ; (vector address data deadline resend-at): validations under way
-              path-out                  ; (vector address frame budget): frames for a given path
+              path-out                  ; (vector address frame): frames for a given path, at most PATH-LIMIT
               early-state               ; 0-RTT: #f, 'offered (client), 'accepted, 'rejected
               remembered-params         ; client: the server's transport parameters kept with the ticket
               stash new-read-keys?      ; packets that arrived before their keys; keys came since
               pmtu-low pmtu-high        ; PLPMTUD: largest size confirmed, largest left to try
               pmtu-probe pmtu-tries     ; (vector pn size deadline) of the probe out, lost tries of pmtu-size
-              pmtu-size)                ; the size being tried again after a lost probe, or #f
+              pmtu-size                 ; the size being tried again after a lost probe, or #f
+              rx-credited?              ; the datagram being processed is counted in path-credit
+              path-credit               ; server: (vector address received sent) for addresses other than
+                                        ; the current path's, at most PATH-LIMIT (RFC 9000 §8.1)
+              retire-pending            ; sequence numbers with a RETIRE_CONNECTION_ID queued or not yet acknowledged
+              max-sent-local-seq)       ; the highest sequence number of our connection IDs sent to the peer
   #:mutable)
 
 (define (rand c n) ((quic-crypto-random-bytes (conn-crypto c)) n))
@@ -164,7 +172,8 @@
         #f #f
         '() #f
         1200 #f #f 0
-        #f))
+        #f
+        #f '() '() 0))
 
 (define (install-initial-keys! c dcid)
   (define-values (ck sk) (initial-keys (conn-crypto c) dcid))
@@ -237,7 +246,8 @@
   (when (transport-params-preferred-address (quic-config-params config))
     (define cid ((quic-crypto-random-bytes crypto) (quic-config-cid-length config)))
     (set-conn-local-cids! c (append (conn-local-cids c) (list (vector 1 cid (reset-token-for c cid)))))
-    (set-conn-next-local-seq! c 2))
+    (set-conn-next-local-seq! c 2)
+    (set-conn-max-sent-local-seq! c 1))   ; it goes in the transport parameters
   (install-initial-keys! c (or rscid odcid))
   (start-tls! c tls #f now)
   (reset-idle! c now)
@@ -337,7 +347,9 @@
     (set-pspace-write-keys! sp #f)
     (recovery-discard-space! (conn-recovery c) name now)))
 
-(define (queue-app-frame! c f) (set-conn-app-pending! c (append (conn-app-pending c) (list f))))
+;; The queue holds HANDSHAKE_DONE and NEW_TOKEN (one each), RETIRE_CONNECTION_ID (bounded by
+;; queue-retire!) and NEW_CONNECTION_ID (one for each connection ID in use, see on-retire-cid!).
+(define (queue-app-frame! c f) (set-conn-app-pending! c (cons f (conn-app-pending c))))
 
 ;; ---- idle timeout (RFC 9000 §10.1)
 
@@ -361,7 +373,10 @@
   (define addr (or from (conn-peer-address c)))
   (cond
     [(memq (conn-state c) '(closed draining)) (void)]
-    [(eq? (conn-state c) 'closing) (set-conn-close-pending?! c #t)]
+    [(eq? (conn-state c) 'closing)
+     (when (equal? addr (conn-peer-address c))
+       (set-conn-bytes-received! c (+ (conn-bytes-received c) (bytes-length bs))))
+     (set-conn-close-pending?! c #t)]
     ;; RFC 9000 §9: a client takes packets only from the server's address on its current path (or a
     ;; path it is validating)
     [(and (client? c) (not (equal? addr (conn-peer-address c)))
@@ -370,6 +385,7 @@
     [else
      (set-conn-rx-address! c addr)
      (set-conn-rx-size! c (bytes-length bs))
+     (set-conn-rx-credited?! c #f)
      (when (equal? addr (conn-peer-address c))
        (set-conn-bytes-received! c (+ (conn-bytes-received c) (bytes-length bs))))
      (define processed?
@@ -387,13 +403,27 @@
              [else dcid]))))
      (with-handlers ([exn:fail:quic? (lambda (e) (local-error! c e now))])
        (retry-stash! c now))
-     (when (and (not processed?) (stateless-reset? c bs))
-       ;; RFC 9000 §10.3.1: the peer lost the connection; drain without sending
-       (set-conn-state! c 'draining)
-       (set-conn-close-deadline! c (closing-period c now))
-       (set-conn-error! c (list 'stateless-reset))
-       (push-event! c (list 'closed #f "stateless reset" 'stateless-reset)))
+     (when (and (not processed?) (stateless-reset? c bs)) (drain-after-reset! c now))
      (set-amplification-limited! (conn-recovery c) (amplification-limited? c) now)]))
+
+;; RFC 9000 §10.3.1: the peer lost the connection; drain without sending
+(define (drain-after-reset! c now)
+  (set-conn-state! c 'draining)
+  (set-conn-close-deadline! c (closing-period c now))
+  (set-conn-error! c (list 'stateless-reset))
+  (push-event! c (list 'closed #f "stateless reset" 'stateless-reset)))
+
+;; For a datagram that has none of this connection's IDs (the endpoint could not tell whose it is):
+;; only whether it is a stateless reset from the peer; #t when it is, and the connection drains.
+;; Nothing else changes. Such a datagram is not attributed to the connection, so it is not counted
+;; as received from the peer's address (RFC 9000 §8.1 counts datagrams "uniquely attributed to a
+;; single connection"), and it does not make a closing connection send its CONNECTION_CLOSE again.
+(define (conn-stateless-reset! c bs now0)
+  (cond
+    [(and (memq (conn-state c) '(handshake established)) (stateless-reset? c bs))
+     (drain-after-reset! c (fl now0))
+     #t]
+    [else #f]))
 
 ;; Returns the packet's DCID when it was processed (later packets of the datagram must carry the
 ;; same, RFC 9000 §12.2), else #f.
@@ -453,6 +483,7 @@
     (define stash (conn-stash c))
     (set-conn-stash! c '())
     (set-conn-new-read-keys?! c #f)
+    (set-conn-rx-credited?! c #t)   ; rx-size is not the size of a stashed packet's datagram
     (for ([e (in-list stash)] #:when (memq (conn-state c) '(handshake established)))
       (define bs (vector-ref e 0))
       (set-conn-rx-address! c (vector-ref e 2))
@@ -550,9 +581,35 @@
 (define (non-probing? f)
   (not (or (path-challenge? f) (path-response? f) (new-connection-id? f) (padding? f))))
 
-;; budget: bytes the anti-amplification limit allows on that path, #f for the current path's own
-(define (queue-path-frame! c addr f budget)
-  (set-conn-path-out! c (append (conn-path-out c) (list (vector addr f budget)))))
+;; Addresses the engine keeps something for besides the current path: path-out, path-challenges
+;; and path-credit each hold at most this many (the oldest goes)
+(define PATH-LIMIT 8)
+
+(define (drop-oldest l) (if (>= (length l) PATH-LIMIT) (cdr l) l))
+
+;; A PATH_CHALLENGE or PATH_RESPONSE for the path of addr. One of each kind waits per address: a
+;; newer one takes the place of one not sent yet (the peer needs an answer to its latest challenge
+;; only), so a packet full of PATH_CHALLENGE frames is answered once.
+(define (queue-path-frame! c addr f)
+  (define (same? e) (and (equal? (vector-ref e 0) addr) (eq? (path-challenge? (vector-ref e 1)) (path-challenge? f))))
+  (define others (filter (lambda (e) (not (same? e))) (conn-path-out c)))
+  (set-conn-path-out! c (append (drop-oldest others) (list (vector addr f)))))
+
+;; RFC 9000 §8.1, §8.2.1, §9.3.1: a server counts what it received from and sent to each address that
+;; is not the current path's (the current path has bytes-received and bytes-sent), and sends an
+;; address at most three times what came from it. Only datagrams with a packet that opened and was
+;; not a duplicate count. An entry that is dropped takes both counts with it: the address starts
+;; again from nothing received.
+(define (path-credit-entry c addr)
+  (findf (lambda (e) (equal? (vector-ref e 0) addr)) (conn-path-credit c)))
+
+(define (credit-rx! c)
+  (unless (or (conn-rx-credited? c) (client? c) (equal? (conn-rx-address c) (conn-peer-address c)))
+    (set-conn-rx-credited?! c #t)
+    (define e (path-credit-entry c (conn-rx-address c)))
+    (if e
+        (vector-set! e 1 (+ (vector-ref e 1) (conn-rx-size c)))
+        (set-conn-path-credit! c (append (drop-oldest (conn-path-credit c)) (list (vector (conn-rx-address c) (conn-rx-size c) 0)))))))
 
 ;; RFC 9000 §8.2.4: three times the larger of the PTO and the PTO a new path starts with
 (define (validation-timeout c)
@@ -560,10 +617,12 @@
 
 (define (start-validation! c addr now)
   (define data (rand c 8))
+  ;; one validation per address
+  (define others (filter (lambda (e) (not (equal? (vector-ref e 0) addr))) (conn-path-challenges c)))
   (set-conn-path-challenges!
-   c (append (conn-path-challenges c)
+   c (append (drop-oldest others)
              (list (vector addr data (+ now (validation-timeout c)) (+ now (pto-duration (conn-recovery c)))))))
-  (queue-path-frame! c addr (path-challenge data) #f))
+  (queue-path-frame! c addr (path-challenge data)))
 
 (define (on-path-response! c f)
   (define e (findf (lambda (e) (equal? (vector-ref e 1) (path-response-data f))) (conn-path-challenges c)))
@@ -581,9 +640,12 @@
                                  (conn-bytes-received c) (conn-bytes-sent c)))
   (set-conn-peer-address! c addr)
   (unless (client? c)
+    ;; what was received from and sent to addr while it was not the current path stays counted
+    (define e (path-credit-entry c addr))
     (set-conn-address-validated?! c #f)
-    (set-conn-bytes-received! c (conn-rx-size c))
-    (set-conn-bytes-sent! c 0))
+    (set-conn-bytes-received! c (if e (vector-ref e 1) 0))
+    (set-conn-bytes-sent! c (if e (vector-ref e 2) 0))
+    (when e (set-conn-path-credit! c (remq e (conn-path-credit c)))))
   (reset-path! (conn-recovery c) #:ecn? (quic-config-ecn? (conn-config c)))
   ;; the new path's MTU is not known: from 1200 again
   (set-max-datagram-size! (conn-recovery c) 1200)
@@ -605,7 +667,7 @@
     (set-conn-peer-cid! c (vector-ref e 1))
     (set-conn-peer-cid-seq! c (vector-ref e 0))
     (set-conn-peer-cids! c (filter (lambda (e) (not (= (vector-ref e 0) old-seq))) (conn-peer-cids c)))
-    (queue-app-frame! c (retire-connection-id old-seq))))
+    (queue-retire! c old-seq)))
 
 ;; validation of the current path failed: back to the previous one (§9.3.2)
 (define (path-validation-failed! c e now)
@@ -632,7 +694,8 @@
     (raise-arguments-error 'conn-migrate! "the server disabled active migration"))
   (when (and preferred? (not (for/or ([e (in-list (conn-peer-cids c))]) (= 1 (vector-ref e 0)))))
     (raise-arguments-error 'conn-migrate! "no preferred address"))
-  (switch-path! c addr now))
+  (with-handlers ([exn:fail:quic? (lambda (e) (local-error! c e now))])
+    (switch-path! c addr now)))
 
 ;; the server's preferred_address transport parameter, or #f
 (define (conn-preferred-address c)
@@ -670,13 +733,33 @@
         (loop)))))
 
 ;; Asks the peer to stop using every connection ID issued so far (new ones go out with Retire Prior
-;; To past them, §5.1.2); they leave as the peer retires them.
+;; To past them, §5.1.2); they leave as the peer retires them. Returns #t when that was started and
+;; #f, with nothing changed, while the peer has not yet retired every connection ID of the request
+;; before (§5.1.2: Retire Prior To is not moved again before that; the peer keeps a bounded number of
+;; retirements waiting and closes the connection beyond it). The caller may ask again later.
 (define (conn-retire-all-cids! c)
   (unless (conn-complete? c) (raise-arguments-error 'conn-retire-all-cids! "handshake not complete"))
-  (set-conn-local-retire-prior-to! c (conn-next-local-seq c))
-  (issue-cids! c))
+  (define rpt (conn-local-retire-prior-to c))
+  (cond
+    [(for/or ([e (in-list (conn-local-cids c))]) (< (vector-ref e 0) rpt)) #f]
+    [else
+     (set-conn-local-retire-prior-to! c (conn-next-local-seq c))
+     (issue-cids! c)
+     #t]))
 
 (define (cid-error fmt . args) (apply raise-quic-error PROTOCOL_VIOLATION #x18 fmt args))
+
+;; RFC 9000 §5.1.2: the connection IDs retired and not yet acknowledged as retired are limited (to
+;; four times our active_connection_id_limit; the RFC asks for at least twice); a peer that makes us
+;; retire more without acknowledging is stopped with CONNECTION_ID_LIMIT_ERROR. A sequence number
+;; already waiting is not queued again.
+(define (queue-retire! c seq)
+  (unless (memv seq (conn-retire-pending c))
+    (define limit (* 4 (max 2 (transport-params-active-connection-id-limit (quic-config-params (conn-config c))))))
+    (when (>= (length (conn-retire-pending c)) limit)
+      (raise-quic-error CONNECTION_ID_LIMIT_ERROR #x18 "~a RETIRE_CONNECTION_ID frames not acknowledged" limit))
+    (set-conn-retire-pending! c (cons seq (conn-retire-pending c)))
+    (queue-app-frame! c (retire-connection-id seq))))
 
 (define (on-new-cid! c f)
   (when (zero? (bytes-length (conn-peer-cid c)))
@@ -691,14 +774,14 @@
      (unless (and (equal? (vector-ref same-seq 1) cid) (equal? (vector-ref same-seq 2) tok))
        (cid-error "sequence number ~a sent again with another connection ID" seq))]
     [same-cid (cid-error "a connection ID sent again with sequence number ~a" seq)]
-    [(< seq (conn-retire-prior-to c)) (queue-app-frame! c (retire-connection-id seq))]
+    [(< seq (conn-retire-prior-to c)) (queue-retire! c seq)]
     [else (set-conn-peer-cids! c (append (conn-peer-cids c) (list (vector seq cid tok))))])
   (define rpt (new-connection-id-retire-prior-to f))
   (when (> rpt (conn-retire-prior-to c))
     (set-conn-retire-prior-to! c rpt)
     (define-values (gone keep) (partition (lambda (e) (< (vector-ref e 0) rpt)) (conn-peer-cids c)))
     (set-conn-peer-cids! c keep)
-    (for ([e (in-list gone)]) (queue-app-frame! c (retire-connection-id (vector-ref e 0))))
+    (for ([e (in-list gone)]) (queue-retire! c (vector-ref e 0)))
     (when (and (< (conn-peer-cid-seq c) rpt) (pair? keep))
       (define e (argmin (lambda (e) (vector-ref e 0)) keep))
       (set-conn-peer-cid! c (vector-ref e 1))
@@ -710,13 +793,18 @@
 ;; dcid: the Destination Connection ID of the packet that carried the frame
 (define (on-retire-cid! c f dcid)
   (define seq (retire-connection-id-seq f))
-  (when (>= seq (conn-next-local-seq c))
-    (cid-error "RETIRE_CONNECTION_ID for sequence number ~a, never issued" seq))
+  ;; §19.16: greater than any sequence number sent to the peer (a connection ID that is issued
+  ;; and still waits in app-pending has not been sent: the peer cannot retire faster than we send)
+  (when (> seq (conn-max-sent-local-seq c))
+    (cid-error "RETIRE_CONNECTION_ID for sequence number ~a, never sent" seq))
   (define e (findf (lambda (e) (= (vector-ref e 0) seq)) (conn-local-cids c)))
   (when e
     (when (equal? (vector-ref e 1) dcid)
       (raise-quic-error PROTOCOL_VIOLATION #x19 "RETIRE_CONNECTION_ID for the connection ID it was sent to"))
     (set-conn-local-cids! c (remq e (conn-local-cids c)))
+    ;; its NEW_CONNECTION_ID, when it waits to be sent again after a loss, is not needed any more
+    (set-conn-app-pending! c (filter (lambda (f) (not (and (new-connection-id? f) (= (new-connection-id-seq f) seq))))
+                                     (conn-app-pending c)))
     (push-event! c (list 'cid-retired (vector-ref e 1)))
     (issue-cids! c)))
 
@@ -753,11 +841,13 @@
 (define (process-packet! c sp type first pn payload now ecn dcid)
   (unless (zero? (bitwise-and first (if (eq? type '1rtt) #x18 #x0c)))
     (raise-quic-error PROTOCOL_VIOLATION #f "reserved bits set"))
-  (unless (ranges-contains? (pspace-received sp) pn)
+  ;; RFC 9000 §12.3: processed only when it is certain that no packet with this number was
+  (unless (or (< pn (pspace-dup-floor sp)) (ranges-contains? (pspace-received sp) pn))
     (define frames (parse-frames payload))
     (for ([f (in-list frames)])
       (unless (frame-allowed-in? f type)
         (raise-quic-error PROTOCOL_VIOLATION (frame-type-of f) "frame type 0x~x not allowed in ~a packets" (frame-type-of f) type)))
+    (credit-rx! c)
     (for ([f (in-list frames)] #:when (memq (conn-state c) '(handshake established)))
       (handle-frame! c sp type f now dcid))
     (record-received! c sp pn (ormap ack-eliciting? frames) now ecn)
@@ -778,8 +868,15 @@
 (define (record-received! c sp pn eliciting? now ecn)
   (define largest (pspace-largest-recv sp))
   (define out-of-order? (and largest (not (= pn (add1 largest)))))
-  (set-pspace-received! sp (trim-ranges (ranges-add (pspace-received sp) pn (add1 pn))
-                                        (quic-config-max-ack-ranges (conn-config c))))
+  ;; the ranges kept to tell duplicates are more than an ACK frame carries (make-ack-frame takes
+  ;; the newest of them); what is cut off is remembered as dup-floor
+  (define rs (ranges-add (pspace-received sp) pn (add1 pn)))
+  (define extra (- (length rs) (* DUP-RANGES-FACTOR (quic-config-max-ack-ranges (conn-config c)))))
+  (cond
+    [(positive? extra)
+     (set-pspace-dup-floor! sp (max (pspace-dup-floor sp) (cdr (list-ref rs (sub1 extra)))))
+     (set-pspace-received! sp (list-tail rs extra))]
+    [else (set-pspace-received! sp rs)])
   (when (or (not largest) (> pn largest))
     (set-pspace-largest-recv! sp pn)
     (set-pspace-largest-recv-time! sp now))
@@ -799,7 +896,9 @@
       [(not (pspace-ack-deadline sp))
        (set-pspace-ack-deadline! sp (+ now (transport-params-max-ack-delay (quic-config-params (conn-config c)))))])))
 
-;; keep the newest `n` ranges (RFC 9000 §13.2.4 lets old ones go)
+(define DUP-RANGES-FACTOR 4)
+
+;; the newest `n` ranges (RFC 9000 §13.2.4 lets old ones go)
 (define (trim-ranges rs n) (if (> (length rs) n) (list-tail rs (- (length rs) n)) rs))
 
 (define (on-version-negotiation! c h now)
@@ -826,8 +925,7 @@
      (confirm! c now)]
     [(connection-close? f) (enter-draining! c f now)]
     ;; §8.2.2: the response goes on the path the challenge came on
-    [(path-challenge? f) (queue-path-frame! c (conn-rx-address c) (path-response (path-challenge-data f))
-                                            (if (equal? (conn-rx-address c) (conn-peer-address c)) #f (* 3 (conn-rx-size c))))]
+    [(path-challenge? f) (queue-path-frame! c (conn-rx-address c) (path-response (path-challenge-data f)))]
     [(new-connection-id? f) (on-new-cid! c f)]
     [(retire-connection-id? f) (on-retire-cid! c f dcid)]
     [(path-response? f) (on-path-response! c f)]
@@ -860,6 +958,8 @@
       [(crypto-frame? f)
        (unless (pspace-discarded? sp)
          (send-buffer-on-acked! (pspace-crypto-out sp) (crypto-frame-offset f) (bytes-length (crypto-frame-data f)) #f))]
+      [(retire-connection-id? f)
+       (set-conn-retire-pending! c (remv (retire-connection-id-seq f) (conn-retire-pending c)))]
       [else (streams-on-frame-acked! (conn-streams c) f)])))
 
 (define (packet-lost! c p)
@@ -870,7 +970,9 @@
       [(crypto-frame? f)
        (unless (pspace-discarded? sp)
          (send-buffer-on-lost! (pspace-crypto-out sp) (crypto-frame-offset f) (bytes-length (crypto-frame-data f)) #f))]
-      [(or (handshake-done? f) (new-token? f) (retire-connection-id? f)) (queue-app-frame! c f)]
+      [(or (handshake-done? f) (new-token? f)) (queue-app-frame! c f)]
+      [(retire-connection-id? f)
+       (when (memv (retire-connection-id-seq f) (conn-retire-pending c)) (queue-app-frame! c f))]
       [(new-connection-id? f)
        (when (for/or ([e (in-list (conn-local-cids c))]) (= (vector-ref e 0) (new-connection-id-seq f)))
          (queue-app-frame! c f))]
@@ -962,7 +1064,7 @@
        (or (pspace-ack-now? sp) (and (pspace-ack-deadline sp) (<= (pspace-ack-deadline sp) now)))))
 
 (define (make-ack-frame c sp now)
-  (define rs (pspace-received sp))
+  (define rs (trim-ranges (pspace-received sp) (quic-config-max-ack-ranges (conn-config c))))
   (define exponent (transport-params-ack-delay-exponent (quic-config-params (conn-config c))))
   (define delay (if (eq? (pspace-name sp) 'app)
                     (max 0 (exact-floor (/ (* 1000 (- now (pspace-largest-recv-time sp))) (expt 2 exponent))))
@@ -995,8 +1097,13 @@
           (when offset (add! (crypto-frame offset data)) (loop)))))
     (when (eq? type '1rtt)
       (set-conn-app-pending!
-       c (for/fold ([keep '()] #:result (reverse keep)) ([f (in-list (conn-app-pending c))])
-           (cond [(<= (frame-size f) left) (add! f) keep]
+       ;; oldest first; what does not fit stays, newest first
+       c (for/fold ([keep '()]) ([f (in-list (reverse (conn-app-pending c)))])
+           (cond [(<= (frame-size f) left)
+                  (when (new-connection-id? f)
+                    (set-conn-max-sent-local-seq! c (max (conn-max-sent-local-seq c) (new-connection-id-seq f))))
+                  (add! f)
+                  keep]
                  [else (cons f keep)]))))
     (when (memq type '(0rtt 1rtt))
       (for ([f (in-list (streams-next-frames! (conn-streams c) left))]) (add! f)))
@@ -1016,13 +1123,23 @@
        [(conn-close-pending? c)
         (set-conn-close-pending?! c #f)
         (define bs (close-datagram c now))
-        (if bs (values bs (conn-peer-address c) #f) (values #f #f #f))]
+        (cond
+          ;; RFC 9000 §10.2.3 with §8.1: not past the anti-amplification limit
+          [(and bs (or (conn-address-validated? c) (<= (bytes-length bs) (amplification-budget c))))
+           (set-conn-bytes-sent! c (+ (conn-bytes-sent c) (bytes-length bs)))
+           (values bs (conn-peer-address c) #f)]
+          [else (values #f #f #f)])]
        [else (values #f #f #f)])]
-    [else
-     (cond
-       [(and (pair? (conn-path-out c)) (pspace-write-keys (conn-app c))) (path-datagram! c now)]
-       [(pmtu-probe-size c) => (lambda (size) (pmtu-probe-datagram! c size now))]
-       [else (build-datagram c now)])]))
+    [else (next-open-datagram! c now)]))
+
+(define (next-open-datagram! c now)
+  (cond
+    [(and (pair? (conn-path-out c)) (pspace-write-keys (conn-app c)))
+     ;; #f: the anti-amplification limit of that path has no room for it, and it is dropped
+     (define-values (bs addr ecn) (path-datagram! c now))
+     (if bs (values bs addr ecn) (next-open-datagram! c now))]
+    [(pmtu-probe-size c) => (lambda (size) (pmtu-probe-datagram! c size now))]
+    [else (build-datagram c now)]))
 
 ;; ---- path MTU discovery (RFC 9000 §14.3, RFC 8899): probes of PING and PADDING, not in flight,
 ;; binary search between the largest size acknowledged and the largest allowed; a size is given up
@@ -1034,6 +1151,10 @@
 (define (pmtu-probe-size c)
   (and (quic-config-pmtud? (conn-config c))
        (conn-confirmed? c)
+       ;; only on a validated path (RFC 9000 §8.1, §14.3: a probe is larger than anything an
+       ;; address that is not validated may be sent)
+       (conn-address-validated? c)
+       (not (for/or ([e (in-list (conn-path-challenges c))]) (equal? (vector-ref e 0) (conn-peer-address c))))
        (not (conn-pmtu-probe c))
        (pspace-write-keys (conn-app c))
        (let ([high (or (conn-pmtu-high c)
@@ -1080,24 +1201,44 @@
      (set-conn-pmtu-size! c #f)
      (set-conn-pmtu-high! c (sub1 size))]))
 
-;; One 1-RTT packet with a PATH_CHALLENGE or PATH_RESPONSE for its path, padded to 1200 bytes where
-;; the anti-amplification limit allows (§8.2.1); not counted in flight (a probe of another path
-;; says nothing about congestion on this one)
+;; One 1-RTT packet with a PATH_CHALLENGE or PATH_RESPONSE for its path, or (values #f #f #f) when
+;; the path's anti-amplification limit has no room for it. Padded to 1200 bytes where the limit
+;; allows, else sent without padding (§8.2.1); every byte counts against the limit of the address it
+;; goes to (§8.1). Not counted in flight (a probe of another path says nothing about congestion on
+;; this one).
 (define (path-datagram! c now)
   (define item (car (conn-path-out c)))
   (set-conn-path-out! c (cdr (conn-path-out c)))
   (define addr (vector-ref item 0))
-  (define budget (or (vector-ref item 2)
-                     (if (or (client? c) (conn-address-validated? c)) 1200 (amplification-budget c))))
+  (define f (vector-ref item 1))
+  (define current? (equal? addr (conn-peer-address c)))
+  (define entry (and (not current?) (not (client? c)) (path-credit-entry c addr)))
+  ;; bytes that may go to addr now; #f: no limit (a client, or the validated current path)
+  (define budget
+    (cond
+      [(client? c) #f]
+      [current? (if (conn-address-validated? c) #f (amplification-budget c))]
+      [entry (- (* 3 (vector-ref entry 1)) (vector-ref entry 2))]
+      [else 0]))
   (define sp (conn-app c))
   (define pn (pspace-next-pn sp))
   (define pn-len (packet-number-length pn (pspace-largest-acked sp)))
-  (define base (+ (header-length c '1rtt pn-len) (frame-size (vector-ref item 1)) TAG))
-  (define frames (if (>= budget 1200) (list (vector-ref item 1) (padding (- 1200 base))) (list (vector-ref item 1))))
-  (set-pspace-next-pn! sp (add1 pn))
-  (define ecn (datagram-ecn c))
-  (values (seal-datagram! c (list (list sp '1rtt pn pn-len frames (pspace-write-keys sp))) base now ecn #:probe? #t)
-          addr ecn))
+  (define base (+ (header-length c '1rtt pn-len) (frame-size f) TAG))
+  (define size (cond [(or (not budget) (>= budget 1200)) 1200]
+                     [(>= budget base) base]
+                     [else #f]))
+  (cond
+    [(not size) (values #f #f #f)]
+    [else
+     (define frames (if (> size base) (list f (padding (- size base))) (list f)))
+     (set-pspace-next-pn! sp (add1 pn))
+     (define ecn (datagram-ecn c))
+     (define bs (seal-datagram! c (list (list sp '1rtt pn pn-len frames (pspace-write-keys sp))) base now ecn #:probe? #t))
+     (unless current?
+       ;; seal-datagram! counted it for the current path
+       (set-conn-bytes-sent! c (- (conn-bytes-sent c) (bytes-length bs)))
+       (when entry (vector-set! entry 2 (+ (vector-ref entry 2) (bytes-length bs)))))
+     (values bs addr ecn)]))
 
 (define (build-datagram c now)
   (define r (conn-recovery c))
@@ -1290,7 +1431,7 @@
              (path-validation-failed! c e now)]
             [(>= now (vector-ref e 3))
              (vector-set! e 3 (+ now (pto-duration r)))
-             (queue-path-frame! c (vector-ref e 0) (path-challenge (vector-ref e 1)) #f)]))])]))
+             (queue-path-frame! c (vector-ref e 0) (path-challenge (vector-ref e 1)))]))])]))
 
 ;; ---- application
 

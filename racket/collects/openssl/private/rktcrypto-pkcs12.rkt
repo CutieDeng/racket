@@ -6,7 +6,7 @@
 (require racket/list
          "rktcrypto-der.rkt"
          "rktcrypto-ffi.rkt"
-         (only-in "rktcrypto-x509.rkt" pkcs8->key))
+         (only-in "rktcrypto-x509.rkt" pkcs8->key check-pbes2-parameters check-pbe-iterations))
 (provide pkcs12-parse)
 
 (define RKT-SHA1 14)
@@ -50,6 +50,19 @@
   (apply bytes-append
          (for/list ([off (in-range 0 (bytes-length I) v)])
            (uint->bytes (modulo (+ (bytes->uint (subbytes I off (+ off v))) inc) m) v))))
+;; A file has any number of bags, each with its own iteration count, so
+;; the bound on one count does not bound the work of a file. Each
+;; derivation is charged against one allowance for the whole parse.
+(define pkcs12-iteration-allowance 20000000)
+(define iterations-left (make-parameter #f))   ; a box in `pkcs12-parse`
+(define (charge-iterations! iters)
+  (check-pbe-iterations 'pkcs12 iters)
+  (define b (iterations-left))
+  (when b
+    (when (> iters (unbox b))
+      (error 'pkcs12 "the key derivations of the file exceed the iteration allowance"))
+    (set-box! b (- (unbox b) iters))))
+
 (define (pkcs12-kdf halg id pw salt iters n)
   (define u (digest-size halg))
   (define v (if (memv halg (list SHA384 SHA512)) 128 64))   ; SHA1/224/256 block = 64
@@ -86,6 +99,11 @@
      (define params (der-children (cadr ak)))           ; pkcs-12PbeParams { salt, iter }
      (define salt (der-content (car params)))
      (define iters (der-uint (cadr params)))
+     ;; the count and the data come from the file; the ciphers work on
+     ;; whole 8-byte blocks
+     (charge-iterations! (* 2 iters))   ; a key and an IV
+     (unless (and (positive? (bytes-length ct)) (zero? (remainder (bytes-length ct) 8)))
+       (error 'pkcs12 "encrypted data is not a positive multiple of the block size"))
      (define 3des? (der-oid=? oid oid-pbe-3des))
      (define keylen (if 3des? 24 5))
      (define key (pkcs12-kdf RKT-SHA1 1 pw-bmp salt iters keylen))
@@ -112,6 +130,8 @@
                        [(der-oid=? enc-oid oid-aes256-cbc) 32]
                        [else (error 'pkcs12 "unsupported PBES2 scheme")]))
   (define iv (der-content (cadr enc)))
+  (check-pbes2-parameters 'pkcs12 iters iv ct)
+  (charge-iterations! iters)
   (define pw (if (bytes? password) password (string->bytes/utf-8 password)))
   (define dk (make-bytes keylen))
   (unless (eqv? 1 (rktcrypto_pbkdf2 SHA256 pw (bytes-length pw) salt (bytes-length salt) iters dk keylen))
@@ -163,12 +183,19 @@
   (define mac (der-content (cadr di)))
   (define salt (der-content (cadr md)))
   (define iters (if (>= (length md) 3) (der-uint (caddr md)) 1))
+  ;; checked before the key derivation runs: the MAC is verified first,
+  ;; without a password that fits, so this count is the first one that
+  ;; a file gets to choose
+  (charge-iterations! iters)
   (define key (pkcs12-kdf RKT-SHA1 3 (str->bmp password) salt iters 20))
   (define expected (hmac RKT-SHA1 key authsafe-content))
   (unless (equal? expected mac) (error 'pkcs12 "MAC verification failed (wrong password?)")))
 
 ;; PFX -> (values key (listof cert-der))
 (define (pkcs12-parse der password)
+  (parameterize ([iterations-left (box pkcs12-iteration-allowance)])
+    (pkcs12-parse* der password)))
+(define (pkcs12-parse* der password)
   (define pfx (der-children (der-read der)))
   (define authsafe-ci (der-children (cadr pfx)))
   (define authsafe-content (der-content (der-explicit (cadr authsafe-ci)))) ; AuthenticatedSafe DER

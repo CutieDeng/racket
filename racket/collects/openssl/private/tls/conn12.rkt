@@ -48,9 +48,17 @@
 
 (define (conn12-establish m suite master alpn server-name peer-certs verified? first-finished
                           #:cvd cvd #:svd svd #:ems? ems? #:secure-reneg? secure-reneg?
+                          #:client-random client-random #:server-random server-random
                           #:renegotiate [renegotiate #f] #:resumed? [resumed? #f])
   (define role (machine-role m))
-  (define binding (tls-binding (suite12-prf suite) #f (server-end-point-der role (machine-config m) peer-certs) first-finished))
+  ;; RFC 9266 §4.2: exported keying material binds the channel only when the
+  ;; master secret covers the handshake, i.e. with the extended master secret
+  (define exporter
+    (and ems?
+         (let ([alg (suite12-prf suite)])
+           (lambda (label context length)
+             (exporter12 alg master client-random server-random label context length)))))
+  (define binding (tls-binding (suite12-prf suite) #f (server-end-point-der role (machine-config m) peer-certs) first-finished exporter))
   (flush-app-queue
    (become-open m (conn12 suite master alpn server-name peer-certs ems? secure-reneg? cvd svd renegotiate) conn12-on-message
                 (tls-established 'tls12 (suite12-id suite) alpn server-name resumed? verified? peer-certs binding))))

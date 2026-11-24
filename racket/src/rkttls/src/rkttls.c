@@ -108,7 +108,7 @@ struct rkttls_ctx {
     struct { uint8_t id[12]; double at; } replay[REPLAY_SLOTS]; int replay_next;   // under mu
 };
 struct rkttls {
-    rkttls_ctx *ctx; int fd, is_server, state, done, closed, close_sent, cert_requested, hrr, resumed, in_ku;
+    rkttls_ctx *ctx; int fd, is_server, state, done, closed, close_sent, cert_requested, hrr, resumed, in_ku, ku_resp_pending;
     int engine, in_eof;   // engine mode: no fd; the caller moves ciphertext with rkttls_input / rkttls_output
     int code, alert_sent, alert_recv, peer_close_notify, eof;   // R5 error model; eof: transport ended at a record boundary
     char *sni; char sni_recv[256];
@@ -492,6 +492,7 @@ static int send_record(rkttls *t, int type, const uint8_t *data, size_t n) {
     // QUIC: handshake bytes become WRITE_DATA at the current write level; no alert or change_cipher_spec
     // records are sent (RFC 9001 4.8, 8.4): the caller reports rkttls_alert_sent in CONNECTION_CLOSE
     if (t->quic) { if (type == CT_HS && !quic_queue(t, RKTTLS_QEV_WRITE_DATA, t->q_wlevel, 0, data, n)) return record_nomem(t); return RKTTLS_OK; }
+    if (type == CT_APP) t->ku_resp_pending = 0;   // a later KeyUpdate request needs its own answer before more data
     size_t maxp = t->peer_rsl > 1 && t->peer_rsl - 1 < MAX_PLAIN ? t->peer_rsl - 1 : MAX_PLAIN;
     do {
         size_t chunk = n > maxp ? maxp : n;
@@ -588,7 +589,7 @@ static int recv_record(rkttls *t) {
                 else {
                     int ct = inner[idx]; size_t pl = (size_t)idx;
                     if (ct == CT_HS) { buf_put(&t->hb, inner, pl); if (t->hb.oom) r = nomem(t); }
-                    else if (ct == CT_APP) { if (!t->done && t->is_server) r = fatal(t, A_UNEXPECTED_MESSAGE, "early data not supported"); else { buf_put(&t->pb, inner, pl); if (t->pb.oom) r = nomem(t); } }
+                    else if (ct == CT_APP) { if (!t->done) r = fatal(t, A_UNEXPECTED_MESSAGE, t->is_server ? "early data not supported" : "application data before the server Finished"); else { buf_put(&t->pb, inner, pl); if (t->pb.oom) r = nomem(t); } }
                     else if (ct == CT_ALERT) r = on_alert(t, inner, pl);
                     else r = fatal(t, A_UNEXPECTED_MESSAGE, "bad inner content type");
                 }
@@ -1278,7 +1279,12 @@ static int process_post_hs(rkttls *t) {
             int req = body[0]; hs_consume(t, blen, 0);
             if (t->hb.n) return fatal(t, A_UNEXPECTED_MESSAGE, KEY_CHANGE_ALIGN);   // KeyUpdate precedes a key change
             if (!key_update_dir(t, &t->rd)) return fatal(t, A_INTERNAL_ERROR, "key update");
-            if (req) { uint8_t m[5] = { HS_KEY_UPDATE, 0, 0, 1, 0 }; send_record(t, CT_HS, m, 5); if (!key_update_dir(t, &t->wr)) return fatal(t, A_INTERNAL_ERROR, "key update"); }
+            // RFC 8446 4.6.3: a side that receives several requests while it sends nothing answers with a
+            // single update. An answer that is still in the output buffer, with no application data queued
+            // after it, is that update; without this a peer that requests and never reads grows the buffer.
+            if (req && !(t->ku_resp_pending && t->opos < t->ob.n)) {
+                uint8_t m[5] = { HS_KEY_UPDATE, 0, 0, 1, 0 }; send_record(t, CT_HS, m, 5); if (!key_update_dir(t, &t->wr)) return fatal(t, A_INTERNAL_ERROR, "key update");
+                t->ku_resp_pending = 1; }
             continue;
         } else return fatal(t, A_UNEXPECTED_MESSAGE, "unexpected post-handshake message");
         hs_consume(t, blen, 0);
@@ -1485,6 +1491,14 @@ int rkttls_test_send_raw(rkttls *t, int type, const void *data, size_t n) {
     free(inner); if (rl <= 0) return RKTTLS_ERROR;
     t->ob.n += (size_t)rl; t->wr.seq++;
     return flush_out(t);
+}
+// test/negative.c only: a KeyUpdate that asks the peer for one of its own (the library itself sends
+// only the form that does not ask), followed by this side's own key change
+int rkttls_test_request_key_update(rkttls *t) {
+    static const uint8_t m[5] = { HS_KEY_UPDATE, 0, 0, 1, 1 };
+    int r = rkttls_test_send_raw(t, CT_HS, m, 5);
+    if (r == RKTTLS_ERROR || !key_update_dir(t, &t->wr)) return RKTTLS_ERROR;
+    return r;
 }
 // the client leaves record_size_limit out of its ClientHello
 void rkttls_test_client_no_rsl(rkttls_ctx *c, int on) { c->test_no_rsl = on; }

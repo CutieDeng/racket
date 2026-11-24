@@ -10,8 +10,13 @@
 ;; then re-entered. The tests here check that results stay the same
 ;; as with a shared location, especially in the re-entry cases where
 ;; the conversion must not apply.
+;;
+;; The conversion is on only when `PLT_LINKLET_LOCAL_SET` is set;
+;; "local-set-enabled.rkt" in racket-test runs this file with it on.
 
-(require racket/flonum)
+(require racket/flonum
+         (only-in racket/linklet
+                  compile-linklet instantiate-linklet instance-variable-value))
 
 (define ls-trace '())
 (define ls-ks '())
@@ -286,5 +291,132 @@
 
 (test '() ls-random-programs 400 1)
 (test '() ls-random-programs 400 2)
+
+;; A primitive that compares with `equal?` can call an `equal+hash`
+;; procedure, which can capture a continuation, so a direct call to it
+;; is a capture point. The variable `x` is live across the call;
+;; re-entering the captured continuation must see the shared location's
+;; latest value, as without the conversion.
+(when (eq? 'chez-scheme (system-type 'vm))
+  (eval
+   '(module ls-intmap-equal racket/base
+      (require (only-in '#%kernel
+                        core-intmap-remove/equal
+                        core-intmap-replace/equal
+                        core-intmap-set
+                        core-intmap-empty))
+      (provide run)
+      (define k #f)
+      (struct s (v)
+        #:property prop:equal+hash
+        (list (lambda (a b rec)
+                (call/cc (lambda (kk) (unless k (set! k kk))))
+                #f)
+              (lambda (a rec) 1)
+              (lambda (a rec) 1)))
+      (define im (core-intmap-set (core-intmap-empty) 1 (s 1)))
+      (define (f-remove im)
+        (let ([x 0])
+          (set! x 1)
+          (core-intmap-remove/equal im 1 (s 2))
+          (set! x (+ x 10))
+          x))
+      (define (f-replace im)
+        (let ([x 0])
+          (set! x 1)
+          (core-intmap-replace/equal im 1 (s 2) 'new)
+          (set! x (+ x 10))
+          x))
+      (define (run which)
+        (set! k #f)
+        (define f (if (eq? which 'remove) f-remove f-replace))
+        (define results '())
+        (call-with-continuation-prompt
+         (lambda () (set! results (cons (f im) results))))
+        (let loop ()
+          (when (and k (< (length results) 3))
+            (call-with-continuation-prompt (lambda () (k #t)))
+            (loop)))
+        (reverse results))))
+  (test '(11 21 31) (dynamic-require ''ls-intmap-equal 'run) 'remove)
+  (test '(11 21 31) (dynamic-require ''ls-intmap-equal 'run) 'replace))
+
+;; The same for the `equal-always?`-based table constructors, which hash
+;; the keys of an initial association list and so can call the keys'
+;; `equal+hash` procedures when two keys collide.
+(eval
+ '(module ls-hashalw racket/base
+    (provide run)
+    (define k #f)
+    (struct s (v)
+      #:property prop:equal+hash
+      (list (lambda (a b rec)
+              (call/cc (lambda (kk) (unless k (set! k kk))))
+              #f)
+            (lambda (a rec) 1)
+            (lambda (a rec) 1)))
+    (define al (list (cons (s 1) 1) (cons (s 2) 2)))
+    (define (f-immutable al) (let ([x 0]) (set! x 1) (make-immutable-hashalw al) (set! x (+ x 10)) x))
+    (define (f-mutable al) (let ([x 0]) (set! x 1) (make-hashalw al) (set! x (+ x 10)) x))
+    (define (f-weak al) (let ([x 0]) (set! x 1) (make-weak-hashalw al) (set! x (+ x 10)) x))
+    (define (f-ephemeron al) (let ([x 0]) (set! x 1) (make-ephemeron-hashalw al) (set! x (+ x 10)) x))
+    (define (run which)
+      (set! k #f)
+      (define f (case which
+                  [(immutable) f-immutable]
+                  [(mutable) f-mutable]
+                  [(weak) f-weak]
+                  [(ephemeron) f-ephemeron]))
+      (define results '())
+      (call-with-continuation-prompt
+       (lambda () (set! results (cons (f al) results))))
+      (let loop ()
+        (when (and k (< (length results) 3))
+          (call-with-continuation-prompt (lambda () (k #t)))
+          (loop)))
+      (reverse results))))
+(for ([which '(immutable mutable weak ephemeron)])
+  (test '(11 21 31) (dynamic-require ''ls-hashalw 'run) which))
+
+;; A converted assignment keeps the single-value check of `set!` and
+;; `let`: a right-hand side that returns two values is still an error,
+;; also when the assignment is the last of a sequence, outside a
+;; sequence, or the initial value of a variable that the conversion
+;; rebinds in a loop
+(let ()
+  (define (two) (values 1 2))
+  (define (f n)
+    (let ([x n])
+      (set! x (two))
+      'ok))
+  (define (g n)
+    (let ([x n])
+      (ls-out x)
+      (set! x (two))))
+  (define (h n)
+    (let ([x (two)])
+      (letrec ([loop (lambda (i) (set! x i) (if (zero? i) x (loop (sub1 i))))])
+        (loop n))))
+  (define (i n)
+    (let ([x n])
+      (ls-out x)
+      (if (zero? n) (set! x (two)) (set! x 1))
+      'ok))
+  (for ([p (list f g h i)])
+    (err/rt-test (p (random 1)) exn:fail:contract:arity?)))
+
+;; In direct linklet input, a local variable can have the name of a
+;; definition; an assignment to the definition is not rewritten
+(let ()
+  (define lk
+    (compile-linklet
+     '(linklet () (x g f)
+        (define-values (x) 0)
+        (define-values (g f)
+          (values (lambda (v) (set! x v))
+                  (lambda (n) (let-values ([(x) n]) (begin (set! x (+ x 1)) x))))))))
+  (define inst (instantiate-linklet lk '()))
+  ((instance-variable-value inst 'g) 42)
+  (test 42 instance-variable-value inst 'x))
 
 (report-errs)

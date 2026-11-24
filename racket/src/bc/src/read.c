@@ -1107,6 +1107,44 @@ static Scheme_Object *resolve_references(Scheme_Object *obj,
       scheme_pvector_shell_sync(shell, result);
       result = shell;
     }
+  } else if (clone && SCHEME_PVECTORP(obj)) {
+    /* `make-reader-graph` looks inside a pvector, as inside an
+       immutable vector, and copies it when an element changes, by
+       setting the changed elements, which keeps its shape; a shell is
+       registered first, since a resolved element can refer back to the
+       pvector (and such an element is changed) */
+    Scheme_Object *vec, *shell, *e, *rr, *acc;
+    intptr_t i, n;
+    int diff = 0;
+
+    /* the elements one by one from a vector, so that no intermediate
+       list is resolved (and registered) as part of the graph */
+    vec = scheme_pvector_to_vector(obj);
+    n = SCHEME_VEC_SIZE(vec);
+    if (!n) {
+      result = obj;
+      scheme_hash_set(dht, obj, result);
+    } else {
+      shell = scheme_make_pvector_shell();
+      scheme_hash_set(dht, obj, shell);
+      acc = obj;
+      for (i = 0; i < n; i++) {
+        e = SCHEME_VEC_ELS(vec)[i];
+        rr = resolve_references(e, top, dht, tht, self_contained_ht,
+                                clone, tail_depth + 1);
+        if (!SAME_OBJ(rr, e)) {
+          diff = 1;
+          acc = scheme_pvector_set(acc, i, rr);
+        }
+      }
+      if (diff) {
+        scheme_pvector_shell_sync(shell, acc);
+        result = shell;
+      } else {
+        result = obj;
+        scheme_hash_set(dht, obj, result);
+      }
+    }
   } else if (SAME_TYPE(SCHEME_TYPE(obj), scheme_table_placeholder_type)
              || SCHEME_HASHTRP(obj)
              || (clone && SCHEME_NP_CHAPERONEP(obj) 

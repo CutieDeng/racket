@@ -19,7 +19,9 @@
          "buffer-mode.rkt"
          "close.rkt"
          "count.rkt"
-         "check.rkt")
+         "check.rkt"
+         "../error/message.rkt"
+         "../error/value-string.rkt")
 
 (provide (struct-out fd-input-port)
          open-input-fd
@@ -33,21 +35,25 @@
          fd-port-fd
          prop:fd-place-message-opener)
 
-;; lock on `p` held, in rktio and rktio-sleep-relevant mode,
-;; and with custodian lock unless errors are being discarded
-(define (fd-close fd fd-refcount p
-                  #:discard-errors? [discard-errors? #f])
+;; in rktio and rktio-sleep-relevant mode; returns an rktio error if
+;; closing the fd failed, #f otherwise
+(define (fd-close fd fd-refcount)
   (set-box! fd-refcount (sub1 (unbox fd-refcount)))
-  (when (zero? (unbox fd-refcount))
-    (fd-semaphore-update!* fd 'remove)
-    (define v (rktio_close rktio fd))
-    (when (and (rktio-error? v)
-               (not discard-errors?))
-      (unsafe-uninterruptible-custodian-lock-release)
-      (end-rktio-sleep-relevant)
-      (end-rktio)
-      (port-unlock p)
-      (raise-rktio-error #f v "error closing stream port"))))
+  (cond
+    [(zero? (unbox fd-refcount))
+     (fd-semaphore-update!* fd 'remove)
+     (define v (rktio_close rktio fd))
+     (and (rktio-error? v) v)]
+    [else #f]))
+
+;; lock on `p` held, not in rktio mode; `close` has finished
+;; everything else, so the port is closed even though closing its fd
+;; failed: the close is not retried, an output port has dropped its
+;; buffer, and the fd number may already belong to another open
+(define (raise-close-error p v)
+  (set-closed-state! p)
+  (port-unlock p)
+  (raise-rktio-error #f v "error closing stream port"))
 
 ;; ----------------------------------------
 
@@ -105,13 +111,14 @@
      (unsafe-uninterruptible-custodian-lock-acquire)
      ;; ---
      (send fd-input-port this on-close)
-     (fd-close fd fd-refcount this)
+     (define err (fd-close fd fd-refcount))
      (unsafe-custodian-unregister this custodian-reference)
      ;; ---
      (unsafe-uninterruptible-custodian-lock-release)
      (end-rktio-sleep-relevant)
      (close-peek-buffer)
-     (end-rktio))]
+     (end-rktio)
+     (when err (raise-close-error this err)))]
 
   [file-position
    (case-lambda
@@ -203,38 +210,54 @@
   ;; byte-granularly across partial writes and waiting on the write-ready
   ;; event when it would block. Mirrors `flush-buffer-fully`'s lock discipline:
   ;; may temporarily release the lock, and unlocks itself before escaping on
-  ;; error (since `with-lock` uses `begin0`, not `dynamic-wind`).
+  ;; error (since `with-lock` uses `begin0`, not `dynamic-wind`). The port
+  ;; can be closed before the call or while the lock is released; both
+  ;; raise the same error as other writes, and bytes written so far are
+  ;; counted as each `rktio_writev` returns.
   [write-bytes-list-fully
-   (lambda (bstrs)
+   (lambda (who bstrs)
+     ;; lock held; a port without a buffer is closed (`close` marks
+     ;; the port closed also when closing its fd fails), but its fd
+     ;; must not be used either way, so check both
+     (define (check-open)
+       (check-not-closed who this)
+       (unless bstr
+         (port-unlock this)
+         (raise (exn:fail
+                 (error-message->string
+                  who
+                  (string-append "output port is closed\n"
+                                 "  output port: " (error-value->string this)))
+                 (current-continuation-marks)))))
      (slow-mode!)
+     (check-open)
      (flush-buffer-fully #f)
+     (check-open)
      (let loop ([rem (for/list ([b (in-list bstrs)]
                                 #:unless (fx= 0 (bytes-length b)))
                        (vector b 0 (bytes-length b)))])
-       (cond
-         [(null? rem)
-          ;; account for the written bytes: advance the port's offset and,
-          ;; if line counting is on, update line/column from each slice.
-          (for ([b (in-list bstrs)] #:unless (fx= 0 (bytes-length b)))
-            (port-count! this (bytes-length b) b 0))]
-         [(not bstr) (void)]           ; closed while lock was released
-         [else
-          (define n (rktio_writev_pinned
-                     rktio fd
-                     (list->vector (map (lambda (t) (vector-ref t 0)) rem))
-                     (list->vector (map (lambda (t) (vector-ref t 1)) rem))
-                     (list->vector (map (lambda (t) (vector-ref t 2)) rem))))
-          (cond
-            [(rktio-error? n)
-             (port-unlock this)
-             (send fd-output-port this raise-write-error n)]
-            [(eqv? n 0)
-             ;; would block: release lock, wait for write-ready, retry
-             (port-unlock this)
-             (sync evt)
-             (port-lock this)
-             (loop rem)]
-            [else (loop (advance-slices rem n))])])))]
+       (unless (null? rem)
+         (define n (rktio_writev_pinned
+                    rktio fd
+                    (list->vector (map (lambda (t) (vector-ref t 0)) rem))
+                    (list->vector (map (lambda (t) (vector-ref t 1)) rem))
+                    (list->vector (map (lambda (t) (vector-ref t 2)) rem))))
+         (cond
+           [(rktio-error? n)
+            (port-unlock this)
+            (send fd-output-port this raise-write-error n)]
+           [(eqv? n 0)
+            ;; would block: release lock, wait for write-ready, retry
+            (port-unlock this)
+            (sync evt)
+            (port-lock this)
+            (check-open)
+            (loop rem)]
+           [else
+            ;; account for the written bytes: advance the port's offset
+            ;; and, if line counting is on, update line/column
+            (count-slices! this rem n)
+            (loop (advance-slices rem n))]))))]
 
   #:private
   ;; lock held
@@ -377,12 +400,13 @@
        (when flush-handle
          (plumber-flush-handle-remove! flush-handle))
        (set! bstr #f)
-       (fd-close fd fd-refcount this)
+       (define err (fd-close fd fd-refcount))
        (unsafe-custodian-unregister this custodian-reference)
        ;; --
        (unsafe-uninterruptible-custodian-lock-release)
        (end-rktio-sleep-relevant)
-       (end-rktio)))]
+       (end-rktio)
+       (when err (raise-close-error this err))))]
 
   ;; lock held
   [file-position
@@ -447,9 +471,20 @@
    #:plumber plumber
    #:custodian cust))
 
+;; Count `n` written bytes from the start of a remaining-slices list for
+;; the port's position and line counting. Each slice is a
+;; (vector bstr start end).
+(define (count-slices! p rem n)
+  (unless (or (eqv? n 0) (null? rem))
+    (define t (car rem))
+    (define start (vector-ref t 1))
+    (define amt (fxmin n (fx- (vector-ref t 2) start)))
+    (port-count! p amt (vector-ref t 0) start)
+    (count-slices! p (cdr rem) (fx- n amt))))
+
 ;; Advance a remaining-slices list past `n` written bytes (byte-granular):
 ;; drop whole slices whose length is <= remaining, and advance the start of
-;; the slice that straddles the boundary. Each slice is a (vector bstr start end).
+;; the slice that straddles the boundary.
 (define (advance-slices rem n)
   (cond
     [(eqv? n 0) rem]
@@ -464,9 +499,9 @@
 
 ;; Public entry: scatter/gather write `bstrs` (a list of byte strings) to an
 ;; fd-output-port, taking the port lock for the duration.
-(define (fd-output-port-write-bytes-list! out bstrs)
+(define (fd-output-port-write-bytes-list! who out bstrs)
   (with-lock out
-    (send fd-output-port out write-bytes-list-fully bstrs)))
+    (send fd-output-port out write-bytes-list-fully who bstrs)))
 
 ;; in atomic mode or with custodian lock
 ;; current custodian must not be shut down
@@ -660,7 +695,7 @@
                                   (if (input-port? port)
                                       (send fd-input-port port on-close)
                                       (send fd-output-port port on-close))
-                                  (fd-close fd fd-refcount port #:discard-errors? #t)
+                                  (void (fd-close fd fd-refcount)) ; errors discarded
                                   (set-closed-state! port)
                                   (end-rktio-sleep-relevant))))
                              #f

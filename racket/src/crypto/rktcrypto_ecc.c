@@ -6,6 +6,7 @@
    portable engine. From scratch, no external code. */
 
 #include "rktcrypto.h"
+#include "rktcrypto_private.h"
 #include <string.h>
 #include <stdint.h>
 
@@ -393,7 +394,7 @@ static const unsigned char P521_B[66]={0x00,0x51,0x95,0x3e,0xb9,0x61,0x8e,0x1c,0
 static const unsigned char P521_GX[66]={0x00,0xc6,0x85,0x8e,0x06,0xb7,0x04,0x04,0xe9,0xcd,0x9e,0x3e,0xcb,0x66,0x23,0x95,0xb4,0x42,0x9c,0x64,0x81,0x39,0x05,0x3f,0xb5,0x21,0xf8,0x28,0xaf,0x60,0x6b,0x4d,0x3d,0xba,0xa1,0x4b,0x5e,0x77,0xef,0xe7,0x59,0x28,0xfe,0x1d,0xc1,0x27,0xa2,0xff,0xa8,0xde,0x33,0x48,0xb3,0xc1,0x85,0x6a,0x42,0x9b,0xf9,0x7e,0x7e,0x31,0xc2,0xe5,0xbd,0x66};
 static const unsigned char P521_GY[66]={0x01,0x18,0x39,0x29,0x6a,0x78,0x9a,0x3b,0xc0,0x04,0x5c,0x8a,0x5f,0xb4,0x2c,0x7d,0x1b,0xd9,0x98,0xf5,0x44,0x49,0x57,0x9b,0x44,0x68,0x17,0xaf,0xbd,0x17,0x27,0x3e,0x66,0x2c,0x97,0xee,0x72,0x99,0x5e,0xf4,0x26,0x40,0xc5,0x50,0xb9,0x01,0x3f,0xad,0x07,0x61,0x35,0x3c,0x70,0x86,0xa2,0x72,0xc2,0x40,0x88,0xbe,0x94,0x76,0x9f,0xd1,0x66,0x50};
 
-static curve C384, C521, C_BP256, C_BP384, C_BP512; static int inited=0;
+static curve C384, C521, C_BP256, C_BP384, C_BP512; static rktcrypto_once_t inited;
 /* brainpoolP256r1 (RFC 5639): general-a curve (a != -3), generic Montgomery. */
 static const unsigned char BP256_P[32]={0xa9,0xfb,0x57,0xdb,0xa1,0xee,0xa9,0xbc,0x3e,0x66,0x0a,0x90,0x9d,0x83,0x8d,0x72,0x6e,0x3b,0xf6,0x23,0xd5,0x26,0x20,0x28,0x20,0x13,0x48,0x1d,0x1f,0x6e,0x53,0x77};
 static const unsigned char BP256_A[32]={0x7d,0x5a,0x09,0x75,0xfc,0x2c,0x30,0x57,0xee,0xf6,0x75,0x30,0x41,0x7a,0xff,0xe7,0xfb,0x80,0x55,0xc1,0x26,0xdc,0x5c,0x6c,0xe9,0x4a,0x4b,0x44,0xf3,0x30,0xb5,0xd9};
@@ -437,15 +438,14 @@ static void init_curve(curve *cv,int nbytes,int pbits,int nbits,int halg,int fas
   fp_to_mont(cv->bmont,cv->b,cv);
   build_comb(cv);
 }
-static void ecc_init(void){
-  if(inited) return;
+static void ecc_init_tables(void){
   init_curve(&C384,48,384,384,RKTCRYPTO_SHA384,384,P384_P,P384_N,P384_B,P384_GX,P384_GY,0,COMB384);
   init_curve(&C521,66,521,521,RKTCRYPTO_SHA512,521,P521_P,P521_N,P521_B,P521_GX,P521_GY,0,COMB521);
   init_curve(&C_BP256,32,256,256,RKTCRYPTO_SHA256,0,BP256_P,BP256_N,BP256_B,BP256_GX,BP256_GY,BP256_A,COMB_BP256);
   init_curve(&C_BP384,48,384,384,RKTCRYPTO_SHA384,0,BP384_P,BP384_N,BP384_B,BP384_GX,BP384_GY,BP384_A,COMB_BP384);
   init_curve(&C_BP512,64,512,512,RKTCRYPTO_SHA512,0,BP512_P,BP512_N,BP512_B,BP512_GX,BP512_GY,BP512_A,COMB_BP512);
-  inited=1;
 }
+static void ecc_init(void){ rktcrypto_once(&inited,ecc_init_tables); }
 
 /* Reduced-radix 9x58-bit P-521 fast path (rktcrypto_p521rr.c). Canonical inputs/
    outputs are 9x64-bit little-endian limbs -- exactly what bytes_to_limbs makes. */
@@ -465,23 +465,28 @@ static int ecc_pubkey(const curve *cv,unsigned char *out,const unsigned char *pr
   pt_to_affine(x,y,&R,cv);
   out[0]=4; limbs_to_bytes(out+1,x,cv->nbytes); limbs_to_bytes(out+1+cv->nbytes,y,cv->nbytes); return 1;
 }
+/* x and y are below p and (x, y) satisfies y^2 = x^3 + a*x + b for the curve's a and b.
+   A point off the curve would have the scalar multiplication run on another curve. */
+static int point_on_curve(const curve *cv,const u64 *x,const u64 *y){
+  u64 X[MAXL],Y[MAXL],l[MAXL],r[MAXL],t[MAXL];
+  if(bn_cmp(x,cv->p,cv->nl)>=0||bn_cmp(y,cv->p,cv->nl)>=0) return 0;
+  fp_to_mont(X,x,cv); fp_to_mont(Y,y,cv);
+  fp_mul(l,Y,Y,cv);
+  fp_mul(t,X,X,cv); fp_mul(r,t,X,cv);
+  fp_mul(t,cv->amont,X,cv); fp_add(r,r,t,cv);
+  fp_add(r,r,cv->bmont,cv);
+  return bn_cmp(l,r,cv->nl)==0;
+}
 static int ecc_ecdh(const curve *cv,unsigned char *out,const unsigned char *scalar,const unsigned char *point){
   u64 d[MAXL],x[MAXL],y[MAXL]; jpt P,R; u64 one[MAXL];
   if(point[0]!=4) return 0;
   bytes_to_limbs(d,scalar,cv->nbytes,cv->nl);
   if(bn_iszero(d,cv->nl)||bn_cmp(d,cv->n,cv->nl)>=0) return 0;
   bytes_to_limbs(x,point+1,cv->nbytes,cv->nl); bytes_to_limbs(y,point+1+cv->nbytes,cv->nbytes,cv->nl);
-  if(bn_cmp(x,cv->p,cv->nl)>=0||bn_cmp(y,cv->p,cv->nl)>=0) return 0;
-  /* the point must lie on the curve (y^2 = x^3 - 3x + b): a point off the
-     curve would let a peer run the scalar multiplication on a weaker
-     twist and learn bits of the scalar (invalid-curve attack) */
-  { u64 X[MAXL],Y[MAXL],l[MAXL],r[MAXL],t[MAXL];
-    fp_to_mont(X,x,cv); fp_to_mont(Y,y,cv);
-    fp_mul(l,Y,Y,cv);
-    fp_mul(t,X,X,cv); fp_mul(r,t,X,cv);
-    fp_add(t,X,X,cv); fp_add(t,t,X,cv); fp_sub(r,r,t,cv);
-    fp_add(r,r,cv->bmont,cv);
-    if(bn_cmp(l,r,cv->nl)!=0) return 0; }
+  /* the point must lie on the curve: a point off the curve would let a peer run the
+     scalar multiplication on a weaker curve and learn bits of the scalar
+     (invalid-curve attack) */
+  if(!point_on_curve(cv,x,y)) return 0;
   if(cv->fast==521){ u64 rx[MAXL],ry[MAXL]; if(!p521rr_var_affine(rx,ry,d,x,y)) return 0;
     limbs_to_bytes(out,rx,cv->nbytes); return 1; }
   bn_zero(one); one[0]=1;
@@ -529,6 +534,9 @@ static int ecc_verify_h(const curve *cv,const unsigned char *sig,const unsigned 
   { u64 zm[MAXL],wm[MAXL],pm[MAXL]; to_mont(zm,z,cv->n,cv->rr_n,cv->n0_n,cv->nl); to_mont(wm,w,cv->n,cv->rr_n,cv->n0_n,cv->nl); fn_mul(pm,zm,wm,cv); from_mont(u1,pm,cv->n,cv->n0_n,cv->nl); }
   { u64 rm[MAXL],wm[MAXL],pm[MAXL]; to_mont(rm,r,cv->n,cv->rr_n,cv->n0_n,cv->nl); to_mont(wm,w,cv->n,cv->rr_n,cv->n0_n,cv->nl); fn_mul(pm,rm,wm,cv); from_mont(u2,pm,cv->n,cv->n0_n,cv->nl); }
   bytes_to_limbs(qx,pub+1,cv->nbytes,cv->nl); bytes_to_limbs(qy,pub+1+cv->nbytes,cv->nbytes,cv->nl);
+  /* a public key is a point of the curve; for (0, 0) and other points off the curve a
+     signature can be made without a private key */
+  if(!point_on_curve(cv,qx,qy)) return 0;
   bn_zero(one); one[0]=1;
   if(cv->fast==521){ if(!p521rr_double_affine(x,y,u1,u2,qx,qy)) return 0; }
   else {

@@ -975,11 +975,15 @@
                                ;; (the reader accepts a redundant continuation byte,
                                ;; which makes the entry's total length exactly
                                ;; controllable), and that many zero bytes.
+                               ;; Only a boot file (`bootfile*` not #f) is loaded
+                               ;; boot-mode static, so only a boot file gets the
+                               ;; GOT form and the page-aligned images it needs
                                (define pad-boot-vfasl-alignment
                                  (lambda (op payload-size)
                                    (constant-case architecture
                                      [(arm64)
-                                      (unless (and (>= payload-size 100) (fasl-compressed)) ; mirrors $write-fasl-bytevectors
+                                      (unless (or (not bootfile*)
+                                                  (and (>= payload-size 100) (fasl-compressed))) ; mirrors $write-fasl-bytevectors
                                         (let* ([uptr-length (lambda (n)
                                                               (let loop ([n (ash n -7)] [k 1])
                                                                 (if (eqv? n 0) k (loop (ash n -7) (fx+ k 1)))))]
@@ -1001,7 +1005,7 @@
                                  ($emit-boot-header op (constant machine-type-name) bootfile*))
                                (let* ([write-out
                                        (lambda (x situation)
-                                         (let ([bv ($fasl-to-vfasl x)])
+                                         (let ([bv ($fasl-to-vfasl x (and bootfile* #t))])
                                            (pad-boot-vfasl-alignment op (bytevector-length bv))
                                            ($write-fasl-bytevectors op (list bv) (bytevector-length bv)
                                                                     ;; see "promoting" below:

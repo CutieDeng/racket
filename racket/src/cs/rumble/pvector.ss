@@ -98,7 +98,7 @@
    len prefix-len middle suffix-len p0 p1 p2 p3 s0 s1 s2 s3))
 
 (define-record-type core-pvector-cursor
-  [fields (mutable value)
+  [fields (mutable value core-pvector-cursor-value/unchecked core-pvector-cursor-value-set!)
           (mutable stack)]
   [nongenerative #{core-pvector-cursor cutie-pvector-runtime-native-cursor-1}]
   [sealed #t])
@@ -124,14 +124,24 @@
   [nongenerative #{core-pvector-cursor-node-frame cutie-pvector-runtime-native-cursor-3}]
   [sealed #t])
 
+;; (define/public-name (id public-name arg ...) body ...) defines `id` as a procedure
+;; whose object name is `public-name`. `racket/pvector` exports these primitives as
+;; they are, under the public name; with the kernel name as object name, an arity
+;; error or a printed procedure showed `core-pvector-append` to a caller of
+;; `pvector-append`.
+(define-syntax define/public-name
+  (syntax-rules ()
+    [(_ (id public-name . args) body ...)
+     (define id (|#%name| public-name (lambda args body ...)))]))
+
 (define empty-core-pvector (make-core-pvector-empty-record))
 
-(define (core-pvector? v)
+(define/public-name (core-pvector? pvector? v)
   (or (core-pvector-empty-record? v)
       (core-pvector-inline? v)
       (core-pvector-large-finger? v)))
 
-(define (core-pvector-empty)
+(define/public-name (core-pvector-empty pvector-empty)
   empty-core-pvector)
 
 (define (core-pvector-empty? pv)
@@ -150,7 +160,7 @@
    [(core-pvector-inline? pv) (core-pvector-inline-length pv)]
    [else (core-pvector-large-finger-length pv)]))
 
-(define (core-pvector-length pv)
+(define/public-name (core-pvector-length pvector-length pv)
   (core-pvector-length/unchecked
    (core-check-pvector 'pvector-length pv)))
 
@@ -1677,13 +1687,26 @@
   (core-vector->pvector/no-copy vec))
 
 (define (core-vector->pvector vec)
-  (core-vector->pvector/no-copy (core-vector-copy/immutable vec)))
+  (cond
+   [(#%vector? vec)
+    (core-vector->pvector/no-copy (core-vector-copy/immutable vec))]
+   [(vector? vec)
+    ;; an impersonator: copy through it; `vector->immutable-vector` would
+    ;; return an impersonator of an immutable vector unchanged
+    (core-vector->pvector/no-copy (#3%vector->immutable-vector (vector-copy vec)))]
+   [else
+    (raise-argument-error 'vector->pvector "vector?" vec)]))
 
 ;; Makes the pvector `dest` the same as `src` by replacing its
 ;; top-level fields; both must have the same length, so that they have
 ;; the same top-level record type. Used by `make-reader-graph` to tie
 ;; a pvector that reaches itself. The fields are declared immutable,
 ;; so this is only for a `dest` that no one has inspected yet.
+;; writes a field of a shell that a collection may have copied into an
+;; older generation, possibly into a space whose dirty cards cannot be
+;; swept, so without a write barrier (see "alloc.c")
+(define record-init-old! (foreign-procedure "(cs)record_init_old" (scheme-object iptr scheme-object) void))
+
 (define (core-pvector-shell-sync! dest src)
   (let ([n (cond
             [(and (core-pvector-inline? src) (core-pvector-inline? dest)) 5]
@@ -1692,10 +1715,12 @@
                                          "internal error: pvector shell mismatch")])])
     (let loop ([i 0])
       (when (fx< i n)
-        (#%$record-set! dest i (#%$record-ref src i))
+        (record-init-old! dest i (#%$record-ref src i))
         (loop (fx+ i 1))))))
 
 (define (core-list->pvector lst)
+  (unless (list? lst)
+    (raise-argument-error 'list->pvector "list?" lst))
   (let ([len (core-list-length lst)])
     (cond
      [(fx= len 0) empty-core-pvector]
@@ -1721,7 +1746,10 @@
         (core-vector->pvector/no-copy vec))])))
 
 (define (core-make-pvector len value)
-  (when (fx> len core-pvector-max-length)
+  (unless (or (and (fixnum? len) (fx>= len 0))
+              (and (bignum? len) (positive? len)))
+    (raise-argument-error 'make-pvector "exact-nonnegative-integer?" len))
+  (when (or (bignum? len) (fx> len core-pvector-max-length))
     (raise-arguments-error 'make-pvector
                            "length exceeds the maximum pvector length"
                            "length" len
@@ -2341,11 +2369,11 @@
                (fx<= index len))
     (error who "index out of bounds")))
 
-(define (core-pvector-ref pv index)
+(define/public-name (core-pvector-ref pvector-ref pv index)
   (let ([len (core-check-index 'pvector-ref pv index)])
     (core-pvector-ref-edge/unchecked pv len index)))
 
-(define (core-pvector-view-left pv)
+(define/public-name (core-pvector-view-left pvector-first pv)
   (cond
    [(core-pvector-inline? pv)
     (core-pvector-inline-e0 pv)]
@@ -2356,7 +2384,7 @@
    [else
     (error 'pvector-first "empty pvector")]))
 
-(define (core-pvector-view-right pv)
+(define/public-name (core-pvector-view-right pvector-last pv)
   (cond
    [(core-pvector-inline? pv)
     (core-pvector-inline-e0 pv)]
@@ -2590,15 +2618,25 @@
       #f
       (core-pvector-push-large-finger-cursor-frames pv reverse? '() 0)))]))
 
+(define (core-check-pvector-cursor who cursor)
+  (unless (core-pvector-cursor? cursor)
+    (raise-argument-error who "pvector-cursor?" cursor)))
+
+(define (core-pvector-cursor-value cursor)
+  (core-check-pvector-cursor 'pvector-cursor-value cursor)
+  (core-pvector-cursor-value/unchecked cursor))
+
 (define (core-pvector-cursor-next cursor)
+  (core-check-pvector-cursor 'pvector-cursor-next cursor)
   (core-pvector-cursor-advance! cursor))
 
 (define (core-pvector-cursor-value+next cursor)
-  (let ([value (core-pvector-cursor-value cursor)])
+  (core-check-pvector-cursor 'pvector-cursor-value+next cursor)
+  (let ([value (core-pvector-cursor-value/unchecked cursor)])
     (values value
-            (core-pvector-cursor-next cursor))))
+            (core-pvector-cursor-advance! cursor))))
 
-(define (core-pvector->vector pv)
+(define/public-name (core-pvector->vector pvector->vector pv)
   (let ([len (core-pvector-length/unchecked
               (core-check-pvector 'pvector->vector pv))])
     (cond
@@ -2626,7 +2664,7 @@
         (core-pvector-fill-range!/known-length vec 0 pv len 0 len)
         vec)])))
 
-(define (core-pvector-set pv index value)
+(define/public-name (core-pvector-set pvector-set pv index value)
   (let ([len (core-check-index 'pvector-set pv index)])
     (cond
      [(fx= len 1)
@@ -2655,7 +2693,7 @@
         (#3%vector-set! vec index value)
         (core-vector->pvector/no-copy vec))])))
 
-(define (core-pvector-cons-left pv value)
+(define/public-name (core-pvector-cons-left pvector-cons-left pv value)
   (cond
    [(core-pvector-empty-record? pv)
     (core-make-single-pvector value)]
@@ -2683,7 +2721,7 @@
    [else
     (core-pvector-large-finger-cons-left/known-length pv len value)]))
 
-(define (core-pvector-cons-right pv value)
+(define/public-name (core-pvector-cons-right pvector-cons-right pv value)
   (cond
    [(core-pvector-empty-record? pv)
     (core-make-single-pvector value)]
@@ -2705,11 +2743,11 @@
    [else
     (core-pvector-large-finger-cons-right/known-length pv len value)]))
 
-(define (core-pvector-pop-left pv)
+(define/public-name (core-pvector-pop-left pvector-pop-left pv)
   (let ([len (core-check-index 'pvector-pop-left pv 0)])
     (core-ft-view-left pv 0)))
 
-(define (core-pvector-pop-right pv)
+(define/public-name (core-pvector-pop-right pvector-pop-right pv)
   (let ([len (core-pvector-length/unchecked
               (core-check-pvector 'pvector-pop-right pv))])
     (when (fx= len 0)
@@ -2731,7 +2769,7 @@
    [(fx= right-len 0) left]
    [else (core-ft-append left right 0)]))
 
-(define (core-pvector-append left right)
+(define/public-name (core-pvector-append pvector-append left right)
   (let ([left-len (core-pvector-length/unchecked
                    (core-check-pvector 'pvector-append left))]
         [right-len (core-pvector-length/unchecked
@@ -2767,35 +2805,35 @@
       (error 'pvector-copy "starting index is greater than ending index"))
     (core-pvector-copy/unchecked pv len start end)))
 
-(define (core-pvector-take pv pos)
+(define/public-name (core-pvector-take pvector-take pv pos)
   (let ([len (core-check-end-index 'pvector-take pv pos)])
     (cond
      [(fx= pos 0) empty-core-pvector]
      [(fx= pos len) pv]
      [else (core-pvector-take/unchecked pv pos)])))
 
-(define (core-pvector-drop pv pos)
+(define/public-name (core-pvector-drop pvector-drop pv pos)
   (let ([len (core-check-end-index 'pvector-drop pv pos)])
     (cond
      [(fx= pos 0) pv]
      [(fx= pos len) empty-core-pvector]
      [else (core-pvector-drop/unchecked pv pos)])))
 
-(define (core-pvector-take-right pv pos)
+(define/public-name (core-pvector-take-right pvector-take-right pv pos)
   (let ([len (core-check-end-index 'pvector-take-right pv pos)])
     (cond
      [(fx= pos 0) empty-core-pvector]
      [(fx= pos len) pv]
      [else (core-pvector-drop/unchecked pv (fx- len pos))])))
 
-(define (core-pvector-drop-right pv pos)
+(define/public-name (core-pvector-drop-right pvector-drop-right pv pos)
   (let ([len (core-check-end-index 'pvector-drop-right pv pos)])
     (cond
      [(fx= pos 0) pv]
      [(fx= pos len) empty-core-pvector]
      [else (core-pvector-take/unchecked pv (fx- len pos))])))
 
-(define (core-pvector-split-at pv pos)
+(define/public-name (core-pvector-split-at pvector-split-at pv pos)
   (let ([len (core-check-end-index 'pvector-split-at pv pos)])
     (cond
      [(fx= pos 0) (values empty-core-pvector pv)]
@@ -2814,12 +2852,12 @@
       (let-values ([(left item sub right) (core-ft-split pv (fx- len pos) 0)])
         (values (core-ft-cons-left right item 0) left))])))
 
-(define (core-pvector-split pv index)
+(define/public-name (core-pvector-split pvector-split pv index)
   (let ([len (core-check-index 'pvector-split pv index)])
     (let-values ([(left item sub right) (core-ft-split pv index 0)])
       (values left item right))))
 
-(define (core-pvector-insert pv index value)
+(define/public-name (core-pvector-insert pvector-insert pv index value)
   (let ([len (core-check-end-index 'pvector-insert pv index)])
     (core-pvector-check-growth 'pvector-insert len)
     (cond
@@ -2849,7 +2887,7 @@
                             (core-ft-cons-left right item 0)
                             0))]))])))
 
-(define (core-pvector-delete pv index)
+(define/public-name (core-pvector-delete pvector-delete pv index)
   (let ([len (core-check-index 'pvector-delete pv index)])
     (cond
      [(core-pvector-inline? pv)
@@ -3003,7 +3041,7 @@
         (core-pvector-for-each-range/known-length pv len 0 len proc)]))))
   (void))
 
-(define (core-pvector-for-each pv proc)
+(define/public-name (core-pvector-for-each pvector-for-each pv proc)
   (unless (procedure? proc)
     (raise-argument-error 'pvector-for-each "procedure?" proc))
   (unless (procedure-arity-includes? proc 1)
@@ -3061,7 +3099,7 @@
    init
    proc))
 
-(define (core-pvector->list pv)
+(define/public-name (core-pvector->list pvector->list pv)
   (let ([len (core-pvector-length/unchecked
               (core-check-pvector 'pvector->list pv))])
     (cond
@@ -3902,6 +3940,36 @@
         (loop (cdr defs) (fx+ id 1))))
     (core-pvector-literal-pvector-ref table len root)))
 
+;; The literal form that a two-element `#pvector` body `(e1 e2)` reads
+;; as: 'elements for `((element ...) #f)`, 'raw for the structural form
+;; `(root ((id form) ...))`, `(root (#:allow-forward-refs ((id form)
+;; ...)))` or `(Empty ())`, and 'plain for two elements. The reader
+;; classifies with this function and the writers escape the two
+;; non-plain shapes, so that `write` and `read` agree.
+(define (core-pvector-literal-body-shape e1 e2)
+  (define (defs-shape? defs)
+    (and (pair? defs)
+         (list? defs)
+         (let loop ([defs defs])
+           (or (null? defs)
+               (let ([def (car defs)])
+                 (and (pair? def)
+                      (pair? (cdr def))
+                      (null? (cddr def))
+                      (loop (cdr defs))))))))
+  (cond
+    [(and (eq? e2 #f) (list? e1)) 'elements]
+    [(or (defs-shape? e2)
+         (and (null? e2) (eq? e1 'Empty))
+         (and (pair? e2)
+              (pair? (cdr e2))
+              (null? (cddr e2))
+              (keyword? (car e2))
+              (string=? (keyword->string (car e2)) "allow-forward-refs")
+              (defs-shape? (cadr e2))))
+     'raw]
+    [else 'plain]))
+
 (define (core-pvector-literal->pvector datum)
   (core-pvector-literal-check-proper-list 'literal datum)
   (unless (and (pair? datum)
@@ -3984,10 +4052,22 @@
                 (core-pvector-node3-b node)
                 (core-pvector-node3-c node)))))
 
+;; BC tells elements from nodes by type, so it would expand a node given
+;; as an element; reject one here too, so that the table behaves alike
+(define (core-check-pvector-leaf-element v)
+  (when (core-pvector-node? v)
+    (raise-arguments-error 'make-pvector-leaf-node
+                           "a pvector node cannot be an element"
+                           "element" v))
+  v)
+
 (define core-make-pvector-leaf-node
   (case-lambda
-   [(a b) (core-make-leaf-node2 a b)]
-   [(a b c) (core-make-leaf-node3 a b c)]))
+   [(a b) (core-make-leaf-node2 (core-check-pvector-leaf-element a)
+                                (core-check-pvector-leaf-element b))]
+   [(a b c) (core-make-leaf-node3 (core-check-pvector-leaf-element a)
+                                  (core-check-pvector-leaf-element b)
+                                  (core-check-pvector-leaf-element c))]))
 
 ;; every constructor, including the literal parser's, bounds the
 ;; measure, so by induction a child's measure is below
@@ -4092,10 +4172,11 @@
 ;; Registered as the `#%pvector-structure` primitive table, through
 ;; which `racket/fasl` takes a pvector apart and rebuilds it.  A host
 ;; without the table cannot write pvectors and decodes them flattened.
-;; The table is an internal interface: the constructors check their
-;; arguments' kinds, but a leaf node built with node objects as its
-;; elements would let nodes escape as values, so nothing but a
-;; serializer that feeds back what it read should use it.
+;; The table is an internal, unsafe interface (`primitive-table` is
+;; protected): the constructors check their arguments' kinds, and a
+;; leaf node rejects a node as an element, but nodes still come out of
+;; it as values, so nothing but a serializer that feeds back what it
+;; read should use it.
 (define (core-pvector-structure-table)
   (hasheq 'pvector-deep-middle core-pvector-deep-middle
           'pvector-deep-edge-length core-pvector-deep-edge-length

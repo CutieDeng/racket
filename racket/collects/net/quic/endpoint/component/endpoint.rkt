@@ -52,7 +52,14 @@
                   accepted                          ; server: connections whose handshake completed (async channel)
                   token-key reset-key
                   [closed? #:mutable]
-                  [thread #:mutable]))
+                  [thread #:mutable]
+                  max-handshakes handshake-timeout  ; server: see make-quic-endpoint; the timeout in ms
+                  [handshaking #:mutable]           ; server: connections whose handshake is not complete
+                  max-per-address                   ; server: of those, at most this many from one address
+                  by-address                        ; server: address key -> those connections, newest first
+                  by-peer                           ; peer address (path) -> the connections on it
+                  used-tokens                       ; server: Retry token -> when it was issued (ms), once used
+                  [token-floor #:mutable]))         ; server: Retry tokens issued at or before this are refused
 
 (define (quic-endpoint? v) (endpoint? v))
 
@@ -63,7 +70,11 @@
                     closed                          ; semaphore posted when the connection is closed
                     streams                         ; id -> stream-state, for streams the engine still has
                     incoming                        ; peer streams not yet accepted: (list in out) in a channel
-                    [stream-wait #:mutable])        ; semaphore posted when more streams may be opened
+                    [stream-wait #:mutable]         ; semaphore posted when more streams may be opened
+                    created                         ; when it was made (ms)
+                    [peer #:mutable]                ; the peer address it is listed under in by-peer, or #f
+                    address-key                     ; server: its key in by-address
+                    [evicted? #:mutable])           ; given up to make room; leaves the list in the same round
   #:authentic)
 
 (define (quic-connection? v) (connection? v))
@@ -82,18 +93,43 @@
 
 ;; server?: accept connections; retry?: a server sends Retry to check client addresses first.
 ;; family / ip / port: where the socket is bound.
+;; max-handshakes: a server with this many connections whose handshake is not complete answers a
+;; first Initial with Retry, as with retry? #t (an Initial is not authenticated and its source address
+;; may be forged: without the limit every such datagram costs a connection). There are never more
+;; than twice as many: an Initial that brings a valid token then takes the place of another such
+;; connection (see make-room!). Below the limit nothing changes.
+;; max-handshakes-per-address: of those connections, how many may come from one address (an IPv4
+;; address, or the first 64 bits of an IPv6 address; any port); default: a quarter of max-handshakes.
+;; At that number an Initial from the address must answer a Retry, and then is taken only in place
+;; of a connection from the same address that has not shown it owns the address. So one address
+;; holds at most that many of the 2 x max-handshakes places.
+;; A Retry token is taken once (RFC 9000 §8.1.4).
+;; handshake-timeout: seconds after which a server gives up a connection whose handshake is not
+;; complete, without sending anything (the idle timeout is restarted by every packet and may be off).
 (define (make-quic-endpoint #:udp udp #:crypto crypto #:tls tls
                             #:config [config default-quic-config]
                             #:server? [server? #f] #:retry? [retry? #f]
                             #:family [family 4] #:ip [ip #f] #:port [port 0]
-                            #:reset-key [reset-key #f])
+                            #:reset-key [reset-key #f]
+                            #:max-handshakes [max-handshakes 256]
+                            #:max-handshakes-per-address [max-per-address #f]
+                            #:handshake-timeout [handshake-timeout 10])
+  (unless (exact-positive-integer? max-handshakes)
+    (raise-argument-error 'make-quic-endpoint "exact-positive-integer?" max-handshakes))
+  (unless (or (not max-per-address) (exact-positive-integer? max-per-address))
+    (raise-argument-error 'make-quic-endpoint "(or/c #f exact-positive-integer?)" max-per-address))
+  (unless (and (real? handshake-timeout) (positive? handshake-timeout))
+    (raise-argument-error 'make-quic-endpoint "(and/c real? positive?)" handshake-timeout))
   (define socket ((quic-udp-open udp) #:family family #:ip ip #:port port))
   (define rand (quic-crypto-random-bytes crypto))
   (define ep (endpoint udp crypto tls config server? retry? socket family '()
                        (make-semaphore 1) (make-semaphore 0)
                        (make-hash) '() (make-channel)
                        (rand 16) (or reset-key (rand 32))
-                       #f #f))
+                       #f #f
+                       max-handshakes (* 1000.0 handshake-timeout) 0
+                       (or max-per-address (max 1 (quotient max-handshakes 4)))
+                       (make-hash) (make-hash) (make-hash) -inf.0))
   (set-endpoint-extra-sockets! ep '())
   (set-endpoint-thread! ep (thread (lambda () (run ep))))
   ep)
@@ -138,19 +174,33 @@
 (define (step! ep)
   (receive-all! ep)
   (define t (now))
-  (for ([qc (in-list (endpoint-conns ep))])
+  (for ([qc (in-list (endpoint-conns ep))] #:unless (connection-evicted? qc))
     (define c (connection-conn qc))
     (define due (conn-next-timeout c t))
     (when (and due (<= due t)) (conn-handle-timeout! c t))
     (process-events! ep qc)
     (send-all! ep qc))
-  ;; connections that are gone
-  (define-values (gone live) (partition (lambda (qc) (eq? 'closed (conn-state (connection-conn qc)))) (endpoint-conns ep)))
-  (for ([qc (in-list gone)]) (forget! ep qc))
+  ;; connections that are gone, and handshakes that took too long
+  (define-values (gone live)
+    (partition (lambda (qc) (or (connection-evicted? qc)
+                                (eq? 'closed (conn-state (connection-conn qc)))
+                                (and (handshaking? qc) (>= t (handshake-deadline ep qc)))))
+               (endpoint-conns ep)))
+  (for ([qc (in-list gone)] #:unless (connection-evicted? qc)) (forget! ep qc))
   (set-endpoint-conns! ep live)
+  (set-endpoint-handshaking! ep (for/sum ([qc (in-list live)]) (if (handshaking? qc) 1 0)))
   (for/fold ([d #f]) ([qc (in-list live)])
     (define x (conn-next-timeout (connection-conn qc) (now)))
-    (if (and x (or (not d) (< x d))) x d)))
+    (define y (and (handshaking? qc) (handshake-deadline ep qc)))
+    (define d1 (if (and x (or (not d) (< x d))) x d))
+    (if (and y (or (not d1) (< y d1))) y d1)))
+
+;; a server connection whose handshake is not complete
+(define (handshaking? qc)
+  (define c (connection-conn qc))
+  (and (eq? 'server (conn-role c)) (not (conn-handshake-complete? c))))
+
+(define (handshake-deadline ep qc) (+ (connection-created qc) (endpoint-handshake-timeout ep)))
 
 (define (receive-all! ep)
   (for ([i+sock (in-list (cons (cons 0 (endpoint-socket ep)) (endpoint-extra-sockets ep)))])
@@ -166,17 +216,18 @@
   (define cid-len (quic-config-cid-length (endpoint-config ep)))
   (define-values (kind dcid) (datagram-kind bs cid-len))
   (define qc (and dcid (hash-ref (endpoint-routes ep) dcid #f)))
-  ;; a datagram for no connection ID of ours may be a stateless reset (its "connection ID" is
-  ;; random): the connections on that path check it against their peer's tokens (RFC 9000 §10.3.1)
-  (define same-path
-    (if (or qc (not (eq? kind 'short)))
-        '()
-        (filter (lambda (qc) (equal? from (conn-peer-address (connection-conn qc)))) (endpoint-conns ep))))
+  ;; A datagram for no connection ID of ours may be a stateless reset (its "connection ID" is
+  ;; random): the connections whose peer is at that address compare it with their peer's tokens (RFC
+  ;; 9000 §10.3.1), and do nothing else with it: it belongs to none of them, so none counts it as
+  ;; received (§8.1).
+  (define reset?
+    (and (not qc) (eq? kind 'short)
+         (for/fold ([hit? #f]) ([qc (in-list (hash-ref (endpoint-by-peer ep) from '()))])
+           (or (conn-stateless-reset! (connection-conn qc) bs (now)) hit?))))
   (cond
     [qc (conn-receive! (connection-conn qc) bs (now) #:from from #:ecn ecn)
         (update-routes! ep qc)]
-    [(pair? same-path)
-     (for ([qc (in-list same-path)]) (conn-receive! (connection-conn qc) bs (now) #:from from #:ecn ecn))]
+    [reset? (void)]
     [(not (endpoint-server? ep)) (void)]
     [(and (eq? kind 'initial) (>= (bytes-length bs) 1200)) (accept-initial! ep bs from ecn)]
     [(and (eq? kind 'other-version) (>= (bytes-length bs) 1200))
@@ -189,35 +240,143 @@
 
 (define (address-bytes a) (bytes-append (udp-address-ip a) (integer->integer-bytes (udp-address-port a) 2 #f #t)))
 
+;; what the limit per address counts by: the IPv4 address (also when it comes mapped into IPv6), or
+;; the first 64 bits of an IPv6 address; not the port
+(define (address-key a)
+  (define ip (udp-address-ip a))
+  (cond
+    [(= 4 (bytes-length ip)) ip]
+    [(equal? (subbytes ip 0 12) #"\0\0\0\0\0\0\0\0\0\0\377\377") (subbytes ip 12)]
+    [else (subbytes ip 0 8)]))
+
 (define (accept-initial! ep bs from ecn)
   (define crypto (endpoint-crypto ep))
+  (define t (now))
   (define-values (dcid scid token) (initial-packet-info bs))
-  (define checked (and dcid (check-token crypto (endpoint-token-key ep) (address-bytes from) token (now))))
+  (define-values (kind odcid issued)
+    (if dcid
+        (check-token* crypto (endpoint-token-key ep) (address-bytes from) token t)
+        (values #f #f #f)))
+  (define key (address-key from))
+  ;; an Initial without a valid token must answer a Retry when the server asks every client to, when
+  ;; many handshakes are under way, or when many are from its address
+  (define busy? (or (endpoint-retry? ep) (>= (endpoint-handshaking ep) (endpoint-max-handshakes ep))))
   (cond
     [(not dcid) (void)]
-    [(and (endpoint-retry? ep) (not checked))
+    ;; RFC 9000 §8.1.4: a Retry token makes one connection
+    [(and (eq? kind 'retry) (retry-token-used? ep token issued)) (void)]
+    [(and (not kind) (or busy? (>= (length (handshaking-from ep key)) (endpoint-max-per-address ep))))
      (define retry-scid ((quic-crypto-random-bytes crypto) (quic-config-cid-length (endpoint-config ep))))
-     (send-to! ep (retry-datagram crypto (endpoint-token-key ep) (address-bytes from) dcid scid retry-scid (now)) from #f)]
+     (send-to! ep (retry-datagram crypto (endpoint-token-key ep) (address-bytes from) dcid scid retry-scid t) from #f)]
+    [(not (make-room! ep key)) (void)]
     [else
-     (define odcid (and checked (eq? (car checked) 'retry) (cadr checked)))
+     (when (eq? kind 'retry) (remember-retry-token! ep token issued t))
+     (set-endpoint-handshaking! ep (add1 (endpoint-handshaking ep)))   ; counted again in step!
      (define c (make-server-conn #:config (endpoint-config ep) #:crypto crypto #:tls (endpoint-tls ep)
-                                 #:original-dcid (or odcid dcid) #:client-scid scid #:address from #:now (now)
+                                 #:original-dcid (or odcid dcid) #:client-scid scid #:address from #:now t
                                  #:reset-key (endpoint-reset-key ep)
                                  #:retry-scid (and odcid dcid)
-                                 #:validated? (and checked #t)
-                                 #:new-token (make-new-token crypto (endpoint-token-key ep) (address-bytes from) (now))))
-     (define qc (new-connection ep c))
-     (conn-receive! c bs (now) #:from from #:ecn ecn)
+                                 #:validated? (and kind #t)
+                                 #:new-token (make-new-token crypto (endpoint-token-key ep) (address-bytes from) t)))
+     (define qc (new-connection ep c #:address-key key))
+     (hash-update! (endpoint-by-address ep) key (lambda (l) (cons qc l)) '())
+     (conn-receive! c bs t #:from from #:ecn ecn)
      (update-routes! ep qc)]))
 
-(define (new-connection ep c)
-  (define qc (connection ep c '() (make-semaphore 0) #f (make-semaphore 0) (make-hasheqv) (make-channel) (make-semaphore 0)))
+;; ---- server: room for a new connection among those whose handshake is not complete
+
+;; the connections from the addresses of `key` whose handshake is not complete, newest first
+(define (handshaking-from ep key)
+  (filter handshaking? (hash-ref (endpoint-by-address ep) key '())))
+
+(define (unvalidated? qc) (not (conn-address-validated? (connection-conn qc))))
+
+(define (oldest qcs) (and (pair? qcs) (argmin connection-created qcs)))
+
+;; Whether a connection from `key` may be added, giving up another one if that is what it takes.
+;; Called for an Initial that needs no Retry or has answered one (its address is real).
+;;  - Its address has max-handshakes-per-address already: the oldest of them that has not shown it
+;;    owns the address goes (an Initial with a forged source address made it); when all of them have,
+;;    the newcomer is refused: one real address does not take more places than that.
+;;  - There are 2 x max-handshakes in all: the oldest one that has not shown it owns its address
+;;    goes; when all have, the oldest one of the address that holds the most. The newcomer is
+;;    never refused for this: whoever fills the places loses them first.
+;; A connection given up is forgotten without a packet, as after the handshake timeout.
+(define (make-room! ep key)
+  (define mine (handshaking-from ep key))
+  (and (or (< (length mine) (endpoint-max-per-address ep))
+           (evict! ep (oldest (filter unvalidated? mine))))
+       (or (< (endpoint-handshaking ep) (* 2 (endpoint-max-handshakes ep)))
+           (let ([all (for/list ([(k l) (in-hash (endpoint-by-address ep))]) (filter handshaking? l))])
+             (or (evict! ep (oldest (filter unvalidated? (apply append all))))
+                 (evict! ep (oldest (argmax length (cons '() all)))))))))
+
+;; #f for #f: nothing to give up
+(define (evict! ep qc)
+  (and qc
+       (begin
+         (log-quic-debug "handshake from ~a given up for a newer one" (udp-address->string (conn-peer-address (connection-conn qc))))
+         (set-connection-evicted?! qc #t)
+         (forget! ep qc)
+         (set-endpoint-handshaking! ep (max 0 (sub1 (endpoint-handshaking ep))))
+         #t)))
+
+(define (leave-by-address! ep qc)
+  (define key (connection-address-key qc))
+  (when key
+    (define l (remq qc (hash-ref (endpoint-by-address ep) key '())))
+    (if (null? l) (hash-remove! (endpoint-by-address ep) key) (hash-set! (endpoint-by-address ep) key l))))
+
+;; ---- server: a Retry token is taken once (RFC 9000 §8.1.4). The tokens used are remembered while
+;; they could be used again, at most 4 x max-handshakes of them: when there are more, the ones issued
+;; first are forgotten and every token issued at or before them is refused from then on (a client
+;; answers a Retry at once, so its token is among the newest).
+
+(define (retry-token-used? ep token issued)
+  (or (<= issued (endpoint-token-floor ep))
+      (and (hash-ref (endpoint-used-tokens ep) token #f) #t)))
+
+(define (remember-retry-token! ep token issued t)
+  (define used (endpoint-used-tokens ep))
+  (define limit (* 4 (endpoint-max-handshakes ep)))
+  (when (>= (hash-count used) limit)
+    (forget-tokens! ep (- t RETRY-TOKEN-LIFETIME))          ; too old to be taken anyway
+    (when (>= (hash-count used) limit)
+      (define times (sort (hash-values used) <))
+      (forget-tokens! ep (list-ref times (quotient limit 4)))))
+  (hash-set! used token issued))
+
+(define (forget-tokens! ep floor)
+  (define used (endpoint-used-tokens ep))
+  (set-endpoint-token-floor! ep (max floor (endpoint-token-floor ep)))
+  (for ([token (in-list (for/list ([(k v) (in-hash used)] #:when (<= v floor)) k))])
+    (hash-remove! used token)))
+
+(define (new-connection ep c #:address-key [key #f])
+  (define qc (connection ep c '() (make-semaphore 0) #f (make-semaphore 0) (make-hasheqv) (make-channel) (make-semaphore 0) (now)
+                         #f key #f))
   (set-endpoint-conns! ep (cons qc (endpoint-conns ep)))
   (update-routes! ep qc)
   qc)
 
+;; by-peer follows the address of the connection's peer
+(define (update-peer! ep qc)
+  (define a (conn-peer-address (connection-conn qc)))
+  (unless (equal? a (connection-peer qc))
+    (leave-by-peer! ep qc)
+    (hash-update! (endpoint-by-peer ep) a (lambda (l) (cons qc l)) '())
+    (set-connection-peer! qc a)))
+
+(define (leave-by-peer! ep qc)
+  (define a (connection-peer qc))
+  (when a
+    (define l (remq qc (hash-ref (endpoint-by-peer ep) a '())))
+    (if (null? l) (hash-remove! (endpoint-by-peer ep) a) (hash-set! (endpoint-by-peer ep) a l))
+    (set-connection-peer! qc #f)))
+
 ;; the routing table follows the connection IDs the connection uses
 (define (update-routes! ep qc)
+  (update-peer! ep qc)
   (define now-routes (conn-routing-cids (connection-conn qc)))
   (unless (equal? now-routes (connection-routes qc))
     (for ([cid (in-list (connection-routes qc))] #:unless (member cid now-routes))
@@ -228,6 +387,8 @@
 (define (forget! ep qc)
   (for ([cid (in-list (connection-routes qc))]) (hash-remove! (endpoint-routes ep) cid))
   (set-connection-routes! qc '())
+  (leave-by-peer! ep qc)
+  (leave-by-address! ep qc)
   (finish-handshake-wait! qc)
   (semaphore-post (connection-closed qc))
   (wake-all-streams! qc))
@@ -276,6 +437,7 @@
   (for ([ev (in-list (conn-take-events! c))])
     (case (car ev)
       [(handshake-complete)
+       (leave-by-address! ep qc)
        (finish-handshake-wait! qc)
        (when (endpoint-server? ep)
          ;; handed to quic-accept by a thread of its own, so the endpoint never waits for it

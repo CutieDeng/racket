@@ -111,7 +111,7 @@
     [(and (fx<= (length bstrs) writev-max-slices)
           (>= total writev-min-total))
      ;; few large slices: zero-copy scatter/gather, dodging a big allocation
-     (fd-output-port-write-bytes-list! o bstrs)]
+     (fd-output-port-write-bytes-list! who o bstrs)]
     [(<= total concat-max-total)
      ;; small/medium total: one allocation + one write beats N dispatches
      (do-write-bytes who o (apply bytes-append bstrs) 0 total)]

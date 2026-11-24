@@ -122,6 +122,7 @@
   (define curve (pubkey-ec-curve pub))
   (define fb (case curve [(p256) 32] [(p384) 48] [(p521) 66]
                [else (verify-error "ECDSA key on an unsupported curve")]))
+  (unless (ec-point-ok? curve point) (verify-error "ECDSA key: bad point encoding"))
   (define raw (ecdsa-der->raw sig fb))
   (define h (digest alg content))
   (case curve
@@ -136,6 +137,7 @@
   ;; length sigs were accepted), and sig/pk passed in that order (were swapped,
   ;; so every Ed25519 verification failed).
   (and (= 64 (bytes-length sig))
+       (ed25519-public-key-ok? (pubkey-ec-point pub))
        (eqv? 1 (rktcrypto_ed25519_verify sig content (bytes-length content) (pubkey-ec-point pub)))))
 
 ;; ---- CertificateVerify ----
@@ -186,6 +188,7 @@
   (define curve (pubkey-ec-curve pub))
   (define point (pubkey-ec-point pub))
   (define fb (case curve [(p256) 32] [(p384) 48] [(p521) 66] [else (verify-error "bad curve")]))
+  (unless (ec-point-ok? curve point) (verify-error "ECDSA issuer key: bad point encoding"))
   (define raw (ecdsa-der->raw sig fb))
   (define halg (digest->alg sig-digest))
   (define h (digest halg tbs))

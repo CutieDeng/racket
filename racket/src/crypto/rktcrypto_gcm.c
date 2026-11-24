@@ -334,6 +334,7 @@ void rktcrypto_aes_gmac(const unsigned char *key, intptr_t keylen, const unsigne
   intptr_t l = len;
   int Nr, i;
 
+  if (keylen != 16 && keylen != 24 && keylen != 32) { memset(tag, 0, 16); return; }
   Nr = rktcrypto_aes_expand_key(key, keylen, rk);
   memset(zero, 0, 16);
   rktcrypto_aes_enc_block(rk, Nr, zero, hb);           /* H = AES_K(0) */
@@ -437,6 +438,7 @@ void rktcrypto_aes_gmac(const unsigned char *key, intptr_t keylen, const unsigne
   unsigned char rk[240], zero[16], hblock[16], lenblock[16], s[16], j0[16], ej0[16];
   uint64_t h[2], acc[2] = {0, 0};
   int Nr, i;
+  if (keylen != 16 && keylen != 24 && keylen != 32) { memset(tag, 0, 16); return; }
   Nr = rktcrypto_aes_expand_key(key, keylen, rk);
   memset(zero, 0, 16);
   rktcrypto_aes_enc_block(rk, Nr, zero, hblock);            /* H = AES_K(0^128) */

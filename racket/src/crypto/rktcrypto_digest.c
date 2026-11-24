@@ -64,6 +64,40 @@ static struct alg_info info_for(int alg)
   return a;
 }
 
+/* The context is a byte string that the caller holds between calls, so its content is
+   not trusted: the cores index their buffers by the position fields. This checks, for
+   the family of `a`, every field that a core uses as an index or a length. `absorbing`
+   is 1 for an update. */
+static int popcount64(uint64_t v) { int n = 0; while (v) { v &= v - 1; n++; } return n; }
+static int ctx_valid(const struct alg_info *a, const union digest_ctx *u, int absorbing)
+{
+  switch (a->family) {
+    case F_SHA256:    return u->sha256.buf_len >= 0 && u->sha256.buf_len < 64;
+    case F_SHA1:      return u->sha1.buf_len >= 0 && u->sha1.buf_len < 64;
+    case F_MD5:       return u->md5.buf_len >= 0 && u->md5.buf_len < 64;
+    case F_MD4:       return u->md4.buf_len >= 0 && u->md4.buf_len < 64;
+    case F_RMD160:    return u->rmd160.buf_len >= 0 && u->rmd160.buf_len < 64;
+    case F_SM3:       return u->sm3.buf_len >= 0 && u->sm3.buf_len < 64;
+    case F_WHIRLPOOL: return u->whirlpool.buf_len >= 0 && u->whirlpool.buf_len < 64;
+    case F_SHA512:    return u->sha512.buf_len >= 0 && u->sha512.buf_len < 128;
+    case F_KECCAK:
+      /* after a squeeze that ends on a block boundary, pos equals rate */
+      return u->keccak.rate == a->block_size && u->keccak.pos >= 0
+             && (absorbing ? u->keccak.pos < u->keccak.rate : u->keccak.pos <= u->keccak.rate);
+    case F_BLAKE2B:
+      return u->blake2b.buf_len >= 0 && u->blake2b.buf_len <= 128
+             && u->blake2b.outlen >= 1 && u->blake2b.outlen <= 64;
+    case F_BLAKE3:
+      /* a chunk holds at most 1024 bytes; the stack has one entry for each set bit of
+         the count of finished chunks */
+      return u->blake3.block_len <= 64
+             && (intptr_t)u->blake3.blocks_compressed * 64 + u->blake3.block_len <= 1024
+             && u->blake3.cv_stack_len <= RKTCRYPTO_BLAKE3_MAX_DEPTH
+             && u->blake3.cv_stack_len == popcount64(u->blake3.chunk_counter);
+    default: return 0;
+  }
+}
+
 intptr_t rktcrypto_digest_ctx_size(int alg)
 {
   return (info_for(alg).family == F_NONE) ? 0 : (intptr_t)sizeof(union digest_ctx);
@@ -149,9 +183,9 @@ int rktcrypto_digest_update(int alg, unsigned char *ctx, intptr_t ctx_len,
   if (a.family == F_NONE) return 0;
   if (ctx_len < (intptr_t)sizeof(union digest_ctx)) return 0;
   if (len < 0) return 0;
-  if (len == 0) return 1;
-
   memcpy(&u, ctx, sizeof(u));
+  if (!ctx_valid(&a, &u, 1)) return 0;
+  if (len == 0) return 1;
   switch (a.family) {
     case F_SHA256:  rktcrypto_sha256_core_update(&u.sha256, data + start, len); break;
     case F_SHA512:  rktcrypto_sha512_core_update(&u.sha512, data + start, len); break;
@@ -180,9 +214,9 @@ int rktcrypto_digest_final(int alg, unsigned char *ctx, intptr_t ctx_len,
   if (ctx_len < (intptr_t)sizeof(union digest_ctx)) return 0;
   if (out_len < 0) return 0;
   if (!a.is_xof && out_len != a.digest_size) return 0;
-  if (a.is_xof && out_len == 0) return 1;
-
   memcpy(&u, ctx, sizeof(u));
+  if (!ctx_valid(&a, &u, 0)) return 0;
+  if (a.is_xof && out_len == 0) return 1;
   switch (a.family) {
     case F_SHA256:  rktcrypto_sha256_core_final(&u.sha256, out + out_start, out_len); break;
     case F_SHA512:  rktcrypto_sha512_core_final(&u.sha512, out + out_start, out_len); break;

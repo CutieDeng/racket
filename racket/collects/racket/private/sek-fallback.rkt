@@ -1067,18 +1067,32 @@
   (define e (make-esek
             ) ; end make-esek
   ) ; end define
+  (define done? #f
+  ) ; end define
   (root-for-each (sek-root/unchecked s
                  ) ; end sek-root/unchecked
                  (lambda (x
                          ) ; end x
-                   (esek-push-back! e (proc x
-                                      ) ; end proc
+                   (define n (esek-length e
+                             ) ; end esek-length
+                   ) ; end define
+                   (define y (proc x
+                             ) ; end proc
+                   ) ; end define
+                   (check-not-reentered 'sek-map done? n (esek-length e
+                                                         ) ; end esek-length
+                   ) ; end check-not-reentered
+                   (esek-push-back! e y
                    ) ; end esek-push-back!
                  ) ; end lambda
   ) ; end root-for-each
-  (wrap (esek-snapshot e
-        ) ; end esek-snapshot
-  ) ; end wrap
+  (begin0
+    (wrap (esek-snapshot e
+          ) ; end esek-snapshot
+    ) ; end wrap
+    (set! done? #t
+    ) ; end set!
+  ) ; end begin0
 ) ; end define
 
 (define (sek-filter s pred
@@ -1096,20 +1110,50 @@
   (define e (make-esek
             ) ; end make-esek
   ) ; end define
+  (define done? #f
+  ) ; end define
   (root-for-each (sek-root/unchecked s
                  ) ; end sek-root/unchecked
                  (lambda (x
                          ) ; end x
-                   (when (pred x
-                         ) ; end pred
+                   (define n (esek-length e
+                             ) ; end esek-length
+                   ) ; end define
+                   (define keep? (pred x
+                                 ) ; end pred
+                   ) ; end define
+                   (check-not-reentered 'sek-filter done? n (esek-length e
+                                                            ) ; end esek-length
+                   ) ; end check-not-reentered
+                   (when keep?
                      (esek-push-back! e x
                      ) ; end esek-push-back!
                    ) ; end when
                  ) ; end lambda
   ) ; end root-for-each
-  (wrap (esek-snapshot e
-        ) ; end esek-snapshot
-  ) ; end wrap
+  (begin0
+    (wrap (esek-snapshot e
+          ) ; end esek-snapshot
+    ) ; end wrap
+    (set! done? #t
+    ) ; end set!
+  ) ; end begin0
+) ; end define
+
+;; Re-entering a callback's continuation, while the result is built or
+;; after it was returned, would add to the transient that already holds
+;; the later elements of the first run; an error, as for `for/pvector`.
+;; `n` is the transient's length when the callback was called.
+(define (check-not-reentered who done? n len
+        ) ; end check-not-reentered
+  (when (or done?
+            (not (eqv? n len
+                 ) ; end eqv?
+            ) ; end not
+        ) ; end or
+    (raise-arguments-error who "continuation re-entered while or after building the result"
+    ) ; end raise-arguments-error
+  ) ; end when
 ) ; end define
 
 (define (sek-reverse s
@@ -1350,9 +1394,20 @@
      (define e (make-esek
                ) ; end make-esek
      ) ; end define
+     ;; the element's index is the transient's length, unless the
+     ;; sequence's continuation was re-entered
      (for ([x seq
            ] ; end x
+           [i (in-naturals
+              ) ; end in-naturals
+           ] ; end i
           ) ; end form
+       (unless (eqv? i (esek-length e
+                       ) ; end esek-length
+               ) ; end eqv?
+         (raise-arguments-error 'sequence->sek "continuation re-entered while or after building the result"
+         ) ; end raise-arguments-error
+       ) ; end unless
        (esek-push-back! e x
        ) ; end esek-push-back!
      ) ; end for
@@ -1891,9 +1946,20 @@
      (define e (make-esek
                ) ; end make-esek
      ) ; end define
+     ;; the element's index is the transient's length, unless the
+     ;; sequence's continuation was re-entered
      (for ([x seq
            ] ; end x
+           [i (in-naturals
+              ) ; end in-naturals
+           ] ; end i
           ) ; end form
+       (unless (eqv? i (esek-length e
+                       ) ; end esek-length
+               ) ; end eqv?
+         (raise-arguments-error 'sequence->mutable-sek "continuation re-entered while or after building the result"
+         ) ; end raise-arguments-error
+       ) ; end unless
        (esek-push-back! e x
        ) ; end esek-push-back!
      ) ; end for

@@ -44,6 +44,10 @@
 ;; The actual settings live in a hash carried by `mutable` so both context
 ;; kinds share one representation.
 (define (new-context kind protocol)
+  ;; the driver has no SSL 2.0 / 3.0 (see make-config-from for the rest)
+  (when (memq protocol '(sslv2 sslv3))
+    (error (if (eq? kind 'client) 'ssl-make-client-context 'ssl-make-server-context)
+           "requested protocol not supported\n  requested: ~e" protocol))
   (define h (make-hasheq))
   (hash-set! h 'protocol protocol)
   (hash-set! h 'cert-ders '())
@@ -443,10 +447,19 @@
   ;; from the read procedure; Racket BC does not, and the port would then be
   ;; rejected by read-bytes-evt and the other racket/port events. On BC the
   ;; same derivation comes from make-input-port/read-to-peek.
+  ;;
+  ;; The derivation on CS is documented as not thread-safe: two threads that
+  ;; read one SSL input port can lose or mix bytes (about 3 runs in 8000 of a
+  ;; two-reader stress test). read-to-peek on CS removes that, at a cost
+  ;; measured over a pair of pipes: read-bytes-line 355 -> 4.1 MiB/s,
+  ;; read-byte 58 -> 4.1, peek-then-read 580 -> 261, large reads unchanged.
+  ;; So CS keeps the derived peek, and the documentation says that an SSL
+  ;; input port is for one reading thread at a time.
   (if (eq? (system-type 'vm) 'racket)
       (make-input-port/read-to-peek name read-in #f on-close)
       (make-input-port name read-in #f on-close)))
 
+(define WRITE-CHUNK 65536)
 (define (make-ssl-output conn name on-close shutdown?)
   ;; Every write goes out as a TLS record at once, so the buffer mode is
   ;; nominal; it is kept so `file-stream-buffer-mode` works on SSL ports as
@@ -455,8 +468,33 @@
   (make-output-port name (wrap-evt (dconn-out conn) (lambda (_) #t))
                     (lambda (bstr start end non-block? breakable?)
                       (cond
-                        [(= start end) (dconn-flush! conn) 0]     ; a flush request: push what a non-blocking write left
-                        [else (dconn-write-bytes conn (subbytes bstr start end) #:block? (not non-block?))]))
+                        ;; breakable?: the caller had breaks enabled; the waits
+                        ;; for the transport then enable them (a blocking write only)
+                        [(= start end) (dconn-flush! conn #:breakable? (and breakable? (not non-block?))) 0]     ; a flush request: push what a non-blocking write left
+                        [non-block? (dconn-write-bytes conn (subbytes bstr start end) #:block? #f)]
+                        ;; A blocking write hands the engine WRITE-CHUNK bytes
+                        ;; at a time, so that a break leaves at most that much
+                        ;; accepted but not yet sent. The whole range is taken
+                        ;; in this one call: the port layer copies the rest of
+                        ;; the caller's bytes for each call, so returning after
+                        ;; each chunk makes a large write quadratic. A break
+                        ;; that arrives after some chunks went out is posted
+                        ;; again (breaks are disabled here) and the count so
+                        ;; far is returned; the break is raised when the port
+                        ;; layer enables breaks, with the count exact.
+                        [else
+                         (let loop ([pos start])
+                           (cond
+                             [(= pos end) (- end start)]
+                             [else
+                              (define next (min end (+ pos WRITE-CHUNK)))
+                              (define done?
+                                (with-handlers ([(lambda (e) (and (exn:break? e) (> pos start)))
+                                                 (lambda (e) (break-thread (current-thread)) #f)])
+                                  (dconn-write-bytes conn (subbytes bstr pos next)
+                                                     #:block? #t #:breakable? breakable?)
+                                  #t))
+                              (if done? (loop next) (- pos start))]))]))
                     ;; close_notify only when shutdown-on-close? was given (the
                     ;; libssl-based behavior); otherwise the write side just ends
                     (lambda () (dconn-flush! conn) (if shutdown? (dconn-close-notify conn) (dconn-abandon-write! conn)) (on-close))
@@ -871,7 +909,10 @@
   (define obj (port-obj p))
   (unless obj (error 'ssl-key-update! "not an SSL port"))
   (dconn-request-key-update (ssl-port-obj-conn obj)))
-(define (ssl-default-channel-binding p) (list 'tls-exporter (ssl-channel-binding p 'tls-exporter)))
+;; RFC 9266 §3, as documented: tls-exporter for TLS 1.3, tls-unique for TLS 1.2
+(define (ssl-default-channel-binding p)
+  (define kind (if (eq? (ssl-protocol-version p) 'tls12) 'tls-unique 'tls-exporter))
+  (list kind (ssl-channel-binding p kind)))
 
 ;; ---- misc provides expected by consumers ----
 ;; #f on builds without librktcrypto (Windows): `net/http-client` then
@@ -881,8 +922,11 @@
   (if ssl-available?
       #f
       "librktcrypto is not part of this Racket build, so the openssl module's TLS is unavailable"))
-;; Protocol enumerations (functions, matching the historical API).
-(define the-supported-protocols '(secure auto tls tls12 tls13))
+;; Protocol enumerations (functions, matching the historical API): every
+;; symbol a context can be made with (see make-config-from and new-context).
+;; 'tls and 'tls11 are in the list because they are accepted, as requests
+;; for TLS 1.2 alone; the engine has no TLS 1.0 or 1.1.
+(define the-supported-protocols '(secure auto sslv2-or-v3 tls tls11 tls12 tls13))
 (define (supported-client-protocols) the-supported-protocols)
 (define (supported-server-protocols) the-supported-protocols)
 (define (ssl-max-client-protocol) 'tls13)

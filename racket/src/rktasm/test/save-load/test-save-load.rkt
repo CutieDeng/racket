@@ -160,8 +160,13 @@
    ;; 008: 栈不平衡警告 (编译应成功)
    ;; ----------------------------------------------------------
    (test-case "008 栈不平衡 (编译成功)"
-     (define asm (compile-test-file "008-unbalanced.d"))
-     (check-true (string? asm) "应该编译成功"))
+     ;; 这个用例要的就是那条警告: 收下 stderr 并检查内容, 不让它落到测试的 stderr
+     ;; (raco test 把非空 stderr 算作失败)
+     (define warnings (open-output-string))
+     (define asm (parameterize ([current-error-port warnings])
+                   (compile-test-file "008-unbalanced.d")))
+     (check-true (string? asm) "应该编译成功")
+     (check-regexp-match #rx"test_unbalanced.*load! 处栈不平衡" (get-output-string warnings)))
 
    ;; ----------------------------------------------------------
    ;; 009: save! pre-index 优化

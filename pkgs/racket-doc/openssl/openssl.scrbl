@@ -203,21 +203,28 @@ The @racket[protocol] should be one of the following:
 @item{@racket['secure] : Equivalent to @racket[(ssl-secure-client-context)].}
 @item{@racket['auto] : Automatically negotiates the protocol version
 from those that this library considers sufficiently secure---currently
-TLS versions 1.0 and higher, but subject to change.}
+TLS versions 1.2 and 1.3, but subject to change.}
 @item{@racket['tls12] : Only TLS protocol version 1.2.}
 @item{@racket['tls13] : Only TLS protocol version 1.3.}
 ]
-The following @racket[protocol] symbols are deprecated but still supported:
+The following @racket[protocol] symbols are deprecated:
 @itemlist[
 @item{@racket['sslv2-or-v3] : Alias for @racket['auto]. Note that
 despite the name, neither SSL 2.0 nor 3.0 are considered sufficiently
 secure, so this @racket[protocol] no longer allows either of them.}
 @item{@racket['sslv2] : SSL protocol version 2.0. @bold{Deprecated by RFC 6176 (2011).}
-Note that SSL 2.0 support has been removed from many platforms.}
-@item{@racket['sslv3] : SSL protocol version 3.0. @bold{Deprecated by RFC 7568 (2015).}}
-@item{@racket['tls] : Only TLS protocol version 1.0. @bold{Deprecated by RFC 8996 (2021).}}
-@item{@racket['tls11] : Only TLS protocol version 1.1. @bold{Deprecated by RFC 8996 (2021).}}
+Not supported: creating a context raises @racket[exn:fail].}
+@item{@racket['sslv3] : SSL protocol version 3.0. @bold{Deprecated by RFC 7568 (2015).}
+Not supported: creating a context raises @racket[exn:fail].}
+@item{@racket['tls] : Formerly only TLS protocol version 1.0. @bold{Deprecated by RFC 8996 (2021).}
+TLS 1.0 is not implemented; the symbol is accepted and selects only TLS protocol version 1.2.}
+@item{@racket['tls11] : Formerly only TLS protocol version 1.1. @bold{Deprecated by RFC 8996 (2021).}
+TLS 1.1 is not implemented; the symbol is accepted and selects only TLS protocol version 1.2.}
 ]
+
+A protocol symbol has the same meaning for a server context (see
+@racket[ssl-make-server-context]): a context for a single protocol
+version refuses a peer that does not offer that version.
 
 Not all protocol versions are supported by all servers. The
 @racket['secure] and @racket['auto] options offer broad compatibility at a reasonable level
@@ -259,8 +266,15 @@ interpreted.
 @defproc[(supported-client-protocols)
          (listof ssl-protocol-symbol/c)]{
 
-Returns a list of symbols representing protocols that are supported
-for clients on the current platform.
+Returns a list of the protocol symbols that
+@racket[ssl-make-client-context] accepts: currently @racket['secure],
+@racket['auto], @racket['sslv2-or-v3], @racket['tls], @racket['tls11],
+@racket['tls12] and @racket['tls13]. A symbol in the list is not a
+statement about a protocol version: @racket['tls] and @racket['tls11]
+are accepted but select only TLS 1.2, since TLS 1.0 and 1.1 are not
+implemented (see @racket[ssl-make-client-context]). The symbols
+@racket['sslv2] and @racket['sslv3] are not in the list; creating a
+context with one of them raises @racket[exn:fail].
 
 @history[#:changed "6.3.0.12" @elem{Added @racket['secure].}]}
 
@@ -403,8 +417,9 @@ Returns @racket[#t] if @racket[v] is a value produced by
 @defproc[(supported-server-protocols)
          (listof ssl-protocol-symbol/c)]{
 
-Returns a list of symbols representing protocols that are supported
-for servers on the current platform.
+Returns a list of the protocol symbols that
+@racket[ssl-make-server-context] accepts; it is the same list as
+@racket[supported-client-protocols] returns, with the same meaning.
 
 @history[#:added "6.0.1.3"
          #:changed "6.3.0.12" @elem{Added @racket['secure].}]}
@@ -420,6 +435,21 @@ current platform for server connections.
 @; ----------------------------------------------------------------------
 
 @section{SSL-wrapper Interface}
+
+An SSL input port is meant for one reading thread at a time. On Racket
+CS, two threads that read or peek the same SSL input port concurrently
+can lose bytes or see them out of order; use a lock around the reads,
+or one thread that reads and hands the data on.
+
+An SSL output port that waits for its underlying port also takes
+input from the peer, so that protocol messages are answered. The
+application data that arrives that way is held for the SSL input
+port up to a bound (64 kilobytes; 16 megabytes while a renegotiation
+or a client-certificate request is in progress). At the bound the
+write waits until the application reads or the underlying port
+accepts output. Two peers that each write a large amount before
+reading anything therefore both wait until one of them reads, as they
+would on the underlying ports alone.
 
 @defproc[(ports->ssl-ports
            [input-port input-port?]
@@ -977,6 +1007,15 @@ connection, so application data flows during it), and the context shared
 with the port's listener is left unchanged. A renegotiation that the client asks for is
 declined with a @tt{no_renegotiation} warning.
 
+The client's answer comes after the application data that the client had
+already sent. The call takes that data in and keeps it for readers of the
+port, up to 16 MiB of unread data; if the answer has not arrived by then,
+the connection is ended with a fatal alert and an exception is raised
+(the data received so far can still be read). A caller that expects more
+than that in transit needs a thread that reads the port during the call.
+The same limit applies to a TLS 1.2 client's write while it answers a
+server's @tt{HelloRequest}.
+
 A certificate that the peer presents must verify; with
 @racket[ssl-set-verify!] a peer that presents none is rejected as well.
 Verification builds a path from the peer's certificate to a loaded trust
@@ -1207,6 +1246,18 @@ general in @hyperlink["https://tools.ietf.org/html/rfc5056"]{RFC 5056};
 channel binding for TLS is described in
 @hyperlink["https://tools.ietf.org/html/rfc5929"]{RFC 5929} and
 @hyperlink["https://datatracker.ietf.org/doc/html/rfc9266"]{RFC 9266}.
+
+The @racket['tls-exporter] type is available on TLS 1.3 connections
+only. On a TLS 1.2 connection an exception is raised:
+@hyperlink["https://datatracker.ietf.org/doc/html/rfc9266#section-4.2"]{RFC 9266 Section 4.2}
+does not define the type for a connection on which renegotiation is
+enabled, and a TLS 1.2 connection of this library can always renegotiate
+(a client answers a server's @tt{HelloRequest}, and a server
+renegotiates for @racket[ssl-set-verify!]), after which the exporter's
+value is a different one. Use @racket['tls-unique] on TLS 1.2, as
+@racket[ssl-default-channel-binding] does. (Racket's OpenSSL-based
+implementation of this library returns a value for
+@racket['tls-exporter] on TLS 1.2.)
 
 If the channel binding cannot be retrieved (for example, if the
 connection is closed), an exception is raised.
@@ -1842,12 +1893,25 @@ The handshake is over and the connection is open; @racket[verified?] is
 what the decision said. A TLS 1.2 renegotiation produces a new one.}
 
 @defstruct*[tls-binding ([alg any/c] [exporter-master (or/c bytes? #f)]
-                         [server-cert-der (or/c bytes? #f)] [tls-unique (or/c bytes? #f)])]{
+                         [server-cert-der (or/c bytes? #f)] [tls-unique (or/c bytes? #f)]
+                         [exporter (or/c (-> bytes? (or/c bytes? #f) exact-nonnegative-integer? bytes?) #f)])]{
 
 Channel-binding material (RFC 5929, RFC 9266): the hash algorithm and
 exporter master secret (TLS 1.3, for @tt{tls-exporter}), the server's
-certificate (for @tt{tls-server-end-point}), and the first
-@tt{Finished} message (TLS 1.2, @tt{tls-unique}).}
+certificate (for @tt{tls-server-end-point}), the first
+@tt{Finished} message (TLS 1.2, @tt{tls-unique}), and the RFC 5705
+exporter of a TLS 1.2 connection that negotiated the Extended Master
+Secret extension (@racket[#f] without the extension, and on TLS 1.3): a
+procedure that takes a label, a context of at most 65535 bytes or
+@racket[#f], and a length. The exporter's value belongs to one
+handshake: a renegotiation produces a new @racket[tls-established]
+whose exporter gives different values. For that reason RFC 9266 does
+not define the @tt{tls-exporter} channel binding for a TLS 1.2
+connection that can renegotiate, and @racket[ssl-channel-binding] does
+not provide it; a caller of the machine that never feeds it
+@racket[tls-input-request-client-auth] and treats a second
+@racket[tls-established] as an error can use the procedure with the
+label and zero-length context of RFC 9266.}
 
 @deftogether[(
 @defstruct*[tls-app-data ([bytes bytes?])]

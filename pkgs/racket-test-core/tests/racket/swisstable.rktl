@@ -1106,5 +1106,137 @@
   ) ; end test
 ) ; end let
 
+;; A key comparison that changes the table (clear, or inserts that
+;; rehash) must not leave the operation that called it working on a
+;; slot of the old layout: the operation applies to the table as it is
+;; after the comparison
+(let (
+     ) ; end bindings
+  (define (run op
+          ) ; end run
+    (define st (make-swisstable
+               ) ; end make-swisstable
+    ) ; end define
+    (define armed #f
+    ) ; end define
+    (define hold '(
+                  ) ; end list
+    ) ; end define
+    (struct K (id
+              ) ; end fields
+      #:property prop:equal+hash
+      (list (lambda (a b rec
+                    ) ; end formals
+              (when armed
+                (set! armed #f
+                ) ; end set!
+                (case op
+                  [(clear-set clear-remove)
+                   (swisstable-clear! st
+                   ) ; end swisstable-clear!
+                  ] ; end clause
+                  [else
+                   (for ([i 2000
+                         ] ; end clause
+                        ) ; end clauses
+                     (define k (K (+ 1000 i
+                                  ) ; end +
+                               ) ; end K
+                     ) ; end define
+                     (set! hold (cons k hold
+                                ) ; end cons
+                     ) ; end set!
+                     (swisstable-set! st k i
+                     ) ; end swisstable-set!
+                   ) ; end for
+                  ] ; end else
+                ) ; end case
+              ) ; end when
+              (= (K-id a
+                 ) ; end K-id
+                 (K-id b
+                 ) ; end K-id
+              ) ; end =
+            ) ; end lambda
+            (lambda (a rec
+                    ) ; end formals
+              (if (< (K-id a
+                     ) ; end K-id
+                     1000
+                  ) ; end <
+                  7
+                  (K-id a
+                  ) ; end K-id
+              ) ; end if
+            ) ; end lambda
+            (lambda (a rec
+                    ) ; end formals
+              1
+            ) ; end lambda
+      ) ; end list
+    ) ; end struct
+    (define A (K 1
+              ) ; end K
+    ) ; end define
+    (define B (K 2
+              ) ; end K
+    ) ; end define
+    ;; with `clear!`, B alone, so that the comparison that clears is
+    ;; the one that finds B
+    (unless (memq op '(clear-set clear-remove
+                      ) ; end list
+            ) ; end memq
+      (swisstable-set! st A 'a
+      ) ; end swisstable-set!
+    ) ; end unless
+    (swisstable-set! st B 'b
+    ) ; end swisstable-set!
+    (set! armed #t
+    ) ; end set!
+    (case op
+      [(clear-set grow-set)
+       (swisstable-set! st (K 2
+                           ) ; end K
+                        'new
+       ) ; end swisstable-set!
+      ] ; end clause
+      [else
+       (swisstable-remove! st (K 2
+                              ) ; end K
+       ) ; end swisstable-remove!
+      ] ; end else
+    ) ; end case
+    (list (swisstable-count st
+          ) ; end swisstable-count
+          (length (swisstable->list st
+                  ) ; end swisstable->list
+          ) ; end length
+          (swisstable-ref st B 'none
+          ) ; end swisstable-ref
+          (for/and ([k (in-list hold
+                       ) ; end in-list
+                    ] ; end clause
+                   ) ; end clauses
+            (equal? (swisstable-ref st k #f
+                    ) ; end swisstable-ref
+                    (- (K-id k
+                       ) ; end K-id
+                       1000
+                    ) ; end -
+            ) ; end equal?
+          ) ; end for/and
+    ) ; end list
+  ) ; end define
+  ;; count, live entries, B's value, every inserted key has its value
+  (test '(1 1 new #t) run 'clear-set
+  ) ; end test
+  (test '(0 0 none #t) run 'clear-remove
+  ) ; end test
+  (test '(2002 2002 new #t) run 'grow-set
+  ) ; end test
+  (test '(2001 2001 none #t) run 'grow-remove
+  ) ; end test
+) ; end let
+
 (report-errs
 ) ; end report-errs

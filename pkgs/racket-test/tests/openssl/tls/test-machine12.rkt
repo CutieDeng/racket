@@ -44,8 +44,8 @@
 (define (find-event pred evs) (for/first ([e (in-list evs)] #:when (pred e)) e))
 (define (app-bytes evs) (apply bytes-append (map tls-app-data-bytes (filter tls-app-data? evs))))
 
-(define (handshake client server)
-  (define-values (c1 s1 c-evs1 s-evs1) (run client server))
+(define (handshake client server #:c-in [c-in #""])
+  (define-values (c1 s1 c-evs1 s-evs1) (run client server #:c-in c-in))
   (check-equal? (machine-phase c1) 'awaiting-decision (format "client reached ~a: ~a" (machine-state c1) (map (lambda (e) (if (tls-fatal? e) e (object-name e))) (append c-evs1 s-evs1))))
   (define c-id (find-event tls-peer-identity? c-evs1))
   (define-values (c2 c-out c-evs2) (tls-step c1 (tls-input-decide (tls-accept #t))))
@@ -84,6 +84,19 @@
   (check-equal? (bytes-length (tls-binding-tls-unique (tls-established-binding c-est))) 12)
   (check-false (tls-binding-exporter-master (tls-established-binding c-est)))
   (check-equal? (tls-binding-server-cert-der (tls-established-binding s-est)) (car (car id)))
+  ;; the RFC 5705 exporter (tls-exporter on TLS 1.2; the extended master
+  ;; secret is negotiated): the same on both sides, and a function of the
+  ;; label, of the context, and of whether there is a context
+  (let ([c-export (tls-binding-exporter (tls-established-binding c-est))]
+        [s-export (tls-binding-exporter (tls-established-binding s-est))]
+        [label #"EXPORTER-Channel-Binding"])
+    (check-true (procedure? c-export) (format "suite ~x" suite))
+    (check-equal? (c-export label #"" 32) (s-export label #"" 32))
+    (check-equal? (bytes-length (c-export label #"" 32)) 32)
+    (check-equal? (c-export label #f 20) (s-export label #f 20))
+    (check-not-equal? (c-export label #"" 32) (c-export label #f 32))
+    (check-not-equal? (c-export label #"" 32) (c-export label #"x" 32))
+    (check-not-equal? (c-export label #"" 32) (c-export #"EXPORTER-other" #"" 32)))
   ;; traffic both ways
   (let*-values ([(c1 c-out _) (tls-step c (tls-input-send (make-bytes 40000 3)))]
                 [(c2 s2 ce se) (run c1 s #:s-in c-out)])
@@ -91,6 +104,40 @@
     (let*-values ([(s3 s-out _) (tls-step s2 (tls-input-send #"pong"))]
                   [(c4 s4 ce se) (run c2 s3 #:c-in s-out)])
       (check-equal? (app-bytes ce) #"pong"))))
+
+;; the exporter's value: RFC 5705 section 4, PRF(master_secret, label,
+;; client_random + server_random [+ context_length + context]), computed
+;; here from the hello messages' randoms with P_SHA256 written out
+(let ()
+  (define-values (c1 ch-rec _c) (tls-step (make-tls-client (client-cfg #xC02F)) (tls-input-bytes #"")))
+  (define-values (s1 sh-recs _s) (tls-step (make-tls-server (server-cfg)) (tls-input-bytes ch-rec)))
+  ;; record header (5), handshake header (4), legacy_version (2), random (32)
+  (define client-random (subbytes ch-rec 11 43))
+  (define server-random (subbytes sh-recs 11 43))
+  (define-values (c s c-id s-id c-evs s-evs) (handshake c1 s1 #:c-in sh-recs))
+  (define master (conn12-master (machine-conn c)))
+  (define (p-sha256 secret seed n)
+    (let loop ([a (hmac SHA256 secret seed)] [acc #""])
+      (if (>= (bytes-length acc) n)
+          (subbytes acc 0 n)
+          (loop (hmac SHA256 secret a) (bytes-append acc (hmac SHA256 secret (bytes-append a seed)))))))
+  (define export (tls-binding-exporter (tls-established-binding (find-event tls-established? c-evs))))
+  (define label #"EXPORTER-Channel-Binding")
+  (check-equal? (export label #"" 32)
+                (p-sha256 master (bytes-append label client-random server-random (bytes 0 0)) 32))
+  (check-equal? (export label #f 32)
+                (p-sha256 master (bytes-append label client-random server-random) 32))
+  (check-equal? (export #"EXPORTER-test" #"ctx" 40)
+                (p-sha256 master (bytes-append #"EXPORTER-test" client-random server-random (bytes 0 3) #"ctx") 40))
+  ;; the procedure is called by the application, outside tls-step: bad
+  ;; arguments are argument errors (exn:fail:contract), not a tls-failure
+  ;; value. The context's length is a 2-byte field.
+  (check-equal? (bytes-length (export label (make-bytes 65535 1) 32)) 32)
+  (check-exn exn:fail:contract? (lambda () (export label (make-bytes 65536 1) 32)))
+  (check-exn exn:fail:contract? (lambda () (export label (make-bytes 70000 1) 32)))
+  (check-exn exn:fail:contract? (lambda () (export 'label #f 32)))
+  (check-exn exn:fail:contract? (lambda () (export label 'ctx 32)))
+  (check-exn exn:fail:contract? (lambda () (export label #f -1))))
 
 ;; an ECDSA server certificate (the ECDSA suites)
 (for ([suite (list #xC02B #xC023 #xC009)])
@@ -140,6 +187,13 @@
   (check-equal? (tls-peer-identity-peer-certs c-id2) server-ders)
   (check-equal? (tls-peer-identity-peer-certs s-id2) '())
   (define resume-unique (tls-binding-tls-unique (tls-established-binding (find-event tls-established? c-evs2))))
+  ;; the exporter of the resumed connection: the same on both sides, and
+  ;; not the first connection's (new randoms)
+  (let ([export0 (tls-binding-exporter (tls-established-binding (find-event tls-established? c-evs)))]
+        [c-export (tls-binding-exporter (tls-established-binding (find-event tls-established? c-evs2)))]
+        [s-export (tls-binding-exporter (tls-established-binding (find-event tls-established? s-evs2)))])
+    (check-equal? (c-export #"EXPORTER-Channel-Binding" #"" 32) (s-export #"EXPORTER-Channel-Binding" #"" 32))
+    (check-not-equal? (c-export #"EXPORTER-Channel-Binding" #"" 32) (export0 #"EXPORTER-Channel-Binding" #"" 32)))
   (check-equal? resume-unique (tls-binding-tls-unique (tls-established-binding (find-event tls-established? s-evs2))))
   (check-not-equal? resume-unique full-unique)
   ;; the expired ticket falls back to a full handshake
@@ -298,6 +352,12 @@
   ;; new keys, new tls-unique, the same on both sides
   (check-equal? (tls-binding-tls-unique (tls-established-binding c-est)) (tls-binding-tls-unique (tls-established-binding s-est)))
   (check-not-equal? (tls-binding-tls-unique (tls-established-binding c-est)) (tls-binding-tls-unique (tls-established-binding est0)))
+  ;; and a new exporter value
+  (let ([export0 (tls-binding-exporter (tls-established-binding est0))]
+        [c-export (tls-binding-exporter (tls-established-binding c-est))]
+        [s-export (tls-binding-exporter (tls-established-binding s-est))])
+    (check-equal? (c-export #"EXPORTER-Channel-Binding" #"" 32) (s-export #"EXPORTER-Channel-Binding" #"" 32))
+    (check-not-equal? (c-export #"EXPORTER-Channel-Binding" #"" 32) (export0 #"EXPORTER-Channel-Binding" #"" 32)))
   ;; traffic after the renegotiation, both ways
   (let*-values ([(c1 c-out _) (tls-step c* (tls-input-send #"after reneg"))]
                 [(s1 s-out s-evs) (tls-step s* (tls-input-bytes c-out))])

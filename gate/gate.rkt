@@ -1,0 +1,493 @@
+#lang racket/base
+;; gate.rkt: the test gate of this tree. Runs the suites below on the tree as it is
+;; built, writes one result row for each test file, and compares the rows with the
+;; baseline for this platform. It exits 0 when nothing got worse.
+;;
+;;   racket/bin/racket -y gate/gate.rkt quick [--since <rev>]   suites for the changed paths
+;;   racket/bin/racket -y gate/gate.rkt full                    every suite
+;;   racket/bin/racket -y gate/gate.rkt run <suite> ...          the named suites
+;;   racket/bin/racket -y gate/gate.rkt compare <results.rktd>   compare a results file again
+;;
+;; Options (after the command):
+;;   --since <rev>        quick: paths changed since <rev> (default: the merge base with
+;;                        the branch named by GATE_BASE, or HEAD~1), plus the work tree
+;;   --out <dir>          logs and results (default: .gate-out in the tree)
+;;   --baseline <file>    default: gate/baseline/<os>-<arch>.rktd
+;;   --update-baseline    full: write the results as the new baseline
+;;   --jobs <n>           parallel `raco test` processes (default: half the processors, at most 8)
+;;   --no-compare         run only
+;;
+;; Suites:
+;;   core-cs   pkgs/racket-test-core/tests/racket, each file of all.rktl and core-tests.rktl
+;;             in its own Racket CS process (through quiet.rktl)
+;;   core-bc   the same with racketbc; skipped when the tree has no racketbc
+;;   rt        `raco test --drdr` for each file under pkgs/racket-test/tests, pkgs/net-test,
+;;             pkgs/compiler-test and pkgs/racket-test-extra (info.rkt omit paths honored)
+;;   crypto    `raco test` for each file under racket/src/crypto/tests
+;;   rktasm    `raco test` for each file under racket/src/rktasm/test (compiled first)
+;;   clib      racket/src/crypto/asm/tests/run-suite.sh lib (C tests on the built archive)
+;;   derived   `make derived` leaves the generated sources unchanged          (full only)
+;;   kernels   racket/src/crypto/asm/regen.sh check and gate                  (full only,
+;;             macOS on aarch64: the assembly kernels are regenerated and compared there)
+;;
+;; Every test process runs in its own process group under a memory limit (MEM_LIMIT_GB,
+;; default 8) and a time limit, see memcap.rkt. A result row is
+;;   (suite name status tests errors seconds)
+;; with status pass, fail, abort, noreport, timeout, memlimit or skip. A baseline row
+;; is the same without the seconds.
+;;
+;; Comparison with the baseline, by (suite name):
+;;   regression       pass in the baseline, not pass now                      -> exit 1
+;;   new failure      not in the baseline, not pass now                       -> exit 1
+;;   failure changed  not pass in both, with another status or error count    -> exit 1
+;;   unstable         one of the above for a name in gate/known-unstable.rktd -> reported only
+;;   fixed, new, count changed, same failure, same                            -> reported only
+
+(require racket/list racket/string racket/port racket/file racket/system racket/path
+         racket/future setup/getinfo "memcap.rkt")
+
+;; ----------------------------------------
+;; Arguments
+
+(define argv (vector->list (current-command-line-arguments)))
+(define (usage)
+  (eprintf "usage: gate.rkt quick|full|run <suite>...|compare <results.rktd> [options]; see the head of gate.rkt\n")
+  (exit 2))
+(when (null? argv) (usage))
+(define command (car argv))
+(define-values (positional options)
+  (let loop ([a (cdr argv)] [pos '()] [opts (hash)])
+    (cond
+      [(null? a) (values (reverse pos) opts)]
+      [(member (car a) '("--update-baseline" "--no-compare"))
+       (loop (cdr a) pos (hash-set opts (car a) #t))]
+      [(member (car a) '("--since" "--out" "--baseline" "--jobs"))
+       (when (null? (cdr a)) (usage))
+       (loop (cddr a) pos (hash-set opts (car a) (cadr a)))]
+      [(regexp-match? #rx"^--" (car a)) (usage)]
+      [else (loop (cdr a) (cons (car a) pos) opts)])))
+
+(define tree
+  (simplify-path (build-path (path-only (path->complete-path (find-system-path 'run-file))) 'up)))
+(define (in-tree . elems) (apply build-path tree elems))
+(define out-dir (path->complete-path (hash-ref options "--out" (lambda () (in-tree ".gate-out")))))
+(define platform (format "~a-~a" (system-type 'os) (system-type 'arch)))
+(define baseline-file
+  (path->complete-path (hash-ref options "--baseline"
+                                 (lambda () (in-tree "gate" "baseline" (string-append platform ".rktd"))))))
+(define jobs
+  (let ([j (hash-ref options "--jobs" #f)])
+    (if j (string->number j) (max 1 (min 8 (quotient (processor-count) 2))))))
+
+(define racket-exe (in-tree "racket" "bin" "racket"))
+(define racketbc-exe (in-tree "racket" "bin" "racketbc"))
+(define raco-exe (in-tree "racket" "bin" "raco"))
+
+;; the tree's own addon directory when it has one: test runs must not see the user's
+(unless (getenv "PLTADDONDIR")
+  (when (directory-exists? (in-tree ".addon"))
+    (putenv "PLTADDONDIR" (path->string (in-tree ".addon")))))
+(make-directory* out-dir)
+(let ([tmp (build-path out-dir "tmp")])
+  (make-directory* tmp)
+  (putenv "TMPDIR" (path->string tmp)))
+
+(define (seconds-since start) (inexact->exact (round (/ (- (current-inexact-milliseconds) start) 1000.0))))
+(define (log-path suite name)
+  (define d (build-path out-dir "logs" suite))
+  (make-directory* d)
+  (build-path d (string-append (regexp-replace* #rx"/" name "__") ".log")))
+
+;; Runs exe with args in dir under the limits; -> (values outcome exit-code output)
+(define (run/capped exe args dir timeout-secs [limit-kb mem-limit-kb])
+  (define-values (p out in err)
+    (parameterize ([current-directory dir] [subprocess-group-enabled #t])
+      (apply subprocess #f #f 'stdout exe args)))
+  (close-output-port in)
+  (define text (box ""))
+  (define reader (thread (lambda () (set-box! text (port->string out)))))
+  (define-values (outcome peak-kb) (wait/cap p timeout-secs limit-kb))
+  (thread-wait reader)
+  (close-input-port out)
+  (values outcome (subprocess-status p) (unbox text)))
+
+;; ----------------------------------------
+;; Suites; each returns a list of rows
+
+(define core-dir (in-tree "pkgs" "racket-test-core" "tests" "racket"))
+(define (core-files)
+  (define (listed name)
+    (define s (file->string (build-path core-dir name)))
+    (for/list ([m (regexp-match* #rx"[(]load-(?:relative|in-sandbox) \"([^\"]+)\"[)]" s #:match-select cadr)]
+               #:unless (member m '("loadtest.rktl" "core-tests.rktl")))
+      m))
+  (remove-duplicates (append (listed "core-tests.rktl") (listed "all.rktl"))))
+
+(define (run-core suite exe only)
+  (cond
+    [(not (file-exists? exe))
+     (printf "~a: ~a is not built; suite skipped\n" suite exe)
+     '()]
+    [else
+     (define timeout-secs (string->number (or (getenv "CORE_TIMEOUT") "1500")))
+     (for/list ([f (in-list (core-files))]
+                #:when (or (not only) (member f only)))
+       (define start (current-inexact-milliseconds))
+       (define-values (outcome rc text) (run/capped exe (list "-f" "quiet.rktl" "--" f) core-dir timeout-secs))
+       (call-with-output-file (log-path suite f) #:exists 'truncate (lambda (o) (write-string text o)))
+       (define tests (let ([m (regexp-match #rx"Performed ([0-9]+) expression tests" text)])
+                       (and m (string->number (cadr m)))))
+       (define errs (let ([m (regexp-match #rx"Errors were \\[([0-9]+)\\]" text)])
+                      (cond [m (string->number (cadr m))]
+                            [(regexp-match? #rx"Passed all tests" text) 0]
+                            [else #f])))
+       (define status (cond [(eq? outcome 'memlimit) 'memlimit]
+                            [(eq? outcome 'timeout) 'timeout]
+                            [(regexp-match? #rx"ERROR: " text) 'abort]
+                            [(not tests) 'noreport]
+                            [(eqv? errs 0) 'pass]
+                            [else 'fail]))
+       (define row (list suite f status tests errs (seconds-since start)))
+       (printf "~s\n" row) (flush-output)
+       row)]))
+
+;; test files under dir, without what info.rkt files omit
+(define (collect-test-files dir)
+  (define (omits dir)
+    (define info (with-handlers ([void (lambda (e) #f)]) (get-info/full dir)))
+    (define (get k) (if info (info k (lambda () '())) '()))
+    (define (norm l)
+      (cond [(eq? l 'all) 'all]
+            [(list? l) (for/list ([p (in-list l)] #:when (or (string? p) (path? p)))
+                         (simplify-path (build-path dir p)))]
+            [else '()]))
+    (let ([a (norm (get 'test-omit-paths))] [b (norm (get 'compile-omit-paths))])
+      (if (or (eq? a 'all) (eq? b 'all)) 'all (append a b))))
+  (let collect ([dir dir] [inherited '()])
+    (define om (omits dir))
+    (cond
+      [(eq? om 'all) '()]
+      [else
+       (define skip (append inherited om))
+       (define (skipped? p)
+         (define ps (path->string (simplify-path p)))
+         (for/or ([s (in-list skip)])
+           (define ss (path->string s))
+           (or (equal? ps ss) (string-prefix? ps (string-append ss "/")))))
+       (sort
+        (for*/list ([e (in-list (directory-list dir #:build? #t))]
+                    #:unless (skipped? e)
+                    #:unless (member (path->string (file-name-from-path e)) '("compiled" "info.rkt"))
+                    [f (in-list (cond [(directory-exists? e) (collect e skip)]
+                                      [(regexp-match? #rx"[.](rkt|scrbl)$" (path->string e)) (list e)]
+                                      [else '()]))])
+          f)
+        string<? #:key path->string)])))
+
+(define (relative f) (path->string (find-relative-path tree (simplify-path f))))
+
+;; tests that need more than MEM_LIMIT_GB by design
+(define limit-overrides-gb '(("pkgs/racket-test/tests/racket/stress/fact.rkt" . 16)))
+
+;; `raco test --drdr` for each of files (complete paths), `jobs` at a time
+(define (run-raco-test suite files)
+  (define timeout-secs (string->number (or (getenv "RT_TIMEOUT") "900")))
+  (define (run-one f)
+    (define name (relative f))
+    (define start (current-inexact-milliseconds))
+    (define-values (outcome rc text)
+      (run/capped raco-exe (list "test" "--drdr" "--timeout" (number->string timeout-secs) name)
+                  tree (+ 120 timeout-secs)
+                  (let ([o (assoc name limit-overrides-gb)])
+                    (if o (* (cdr o) 1024 1024) mem-limit-kb))))
+    (call-with-output-file (log-path suite name) #:exists 'truncate (lambda (o) (write-string text o)))
+    (define m-fail (regexp-match #rx"([0-9]+)/([0-9]+) test failures" text))
+    (define m-pass (regexp-match #rx"([0-9]+) tests? passed" text))
+    (define status (cond [(eq? outcome 'memlimit) 'memlimit]
+                         [(eq? outcome 'timeout) 'timeout]
+                         [(eqv? rc 0) 'pass]
+                         [else 'fail]))
+    (list suite name status
+          (and m-pass (string->number (cadr m-pass)))
+          (and m-fail (string->number (cadr m-fail)))
+          (seconds-since start)))
+  (define work (make-channel))
+  (define done (make-channel))
+  (for ([i (in-range jobs)])
+    (thread (lambda () (let loop () (define f (channel-get work)) (when f (channel-put done (run-one f)) (loop))))))
+  (thread (lambda () (for ([f (in-list files)]) (channel-put work f)) (for ([i (in-range jobs)]) (channel-put work #f))))
+  (printf "~a: ~a files, ~a at a time\n" suite (length files) jobs) (flush-output)
+  (for/list ([i (in-range (length files))])
+    (define row (channel-get done))
+    (printf "~s\n" row) (flush-output)
+    row))
+
+(define rt-dirs '(("pkgs" "racket-test" "tests") ("pkgs" "net-test") ("pkgs" "compiler-test") ("pkgs" "racket-test-extra")))
+(define (rt-files) (append* (for/list ([d (in-list rt-dirs)]) (collect-test-files (apply in-tree d)))))
+(define (under? f . elems) (string-prefix? (relative f) (string-append (string-join elems "/") "/")))
+
+(define (run-rt only) ; only: #f or a predicate on relative names
+  (run-raco-test "rt" (for/list ([f (in-list (rt-files))] #:when (or (not only) (only (relative f)))) f)))
+
+(define (run-crypto)
+  (run-raco-test "crypto" (collect-test-files (in-tree "racket" "src" "crypto" "tests"))))
+
+(define (run-rktasm)
+  (define dir (in-tree "racket" "src" "rktasm" "test"))
+  (define files (collect-test-files dir))
+  ;; rktasm is not a collection, so `raco setup` does not compile it; uncompiled, the
+  ;; tests that run the assembler in subprocesses take minutes each
+  (define tests (for/list ([f (in-list files)]
+                           #:when (regexp-match? #rx"(-test|/test-[^/]*|alloc-tests)[.]rkt$" (path->string f)))
+                  f))
+  (printf "rktasm: compiling ~a test files\n" (length tests)) (flush-output)
+  (define-values (outcome rc text)
+    (run/capped raco-exe (list* "make" "-j" (number->string jobs) (map path->string tests)) tree 3600))
+  (call-with-output-file (log-path "rktasm" "raco-make") #:exists 'truncate (lambda (o) (write-string text o)))
+  (cons (list "rktasm" "(raco make)" (if (and (eq? outcome 'done) (eqv? rc 0)) 'pass 'fail) #f #f 0)
+        (run-raco-test "rktasm" files)))
+
+(define (run-clib)
+  (define start (current-inexact-milliseconds))
+  (define-values (outcome rc text)
+    (run/capped (find-executable-path "bash") (list "asm/tests/run-suite.sh" "lib")
+                (in-tree "racket" "src" "crypto") 1800))
+  (call-with-output-file (log-path "clib" "run-suite") #:exists 'truncate (lambda (o) (write-string text o)))
+  (define rows
+    (for/list ([m (in-list (regexp-match* #px"(?m:^  (\\S+)\\s+(PASS|FAIL|BUILD-FAIL|SKIP)\\b)" text #:match-select cdr))])
+      (list "clib" (car m)
+            (case (cadr m) [("PASS") 'pass] [("SKIP") 'skip] [else 'fail])
+            #f #f 0)))
+  (define all
+    (if (null? rows)
+        ;; the archive is missing or the script did not get to the tests
+        (list (list "clib" "(run-suite.sh lib)" (if (eq? outcome 'done) 'noreport outcome) #f #f (seconds-since start)))
+        rows))
+  (for ([r (in-list all)]) (printf "~s\n" r))
+  all)
+
+(define (git . args)
+  (define out (open-output-string))
+  (parameterize ([current-directory tree] [current-output-port out] [current-error-port (open-output-nowhere)])
+    (apply system* (find-executable-path "git") args))
+  (get-output-string out))
+
+(define (run-derived)
+  (define start (current-inexact-milliseconds))
+  (define dirs '("racket/src/cs/schemified" "racket/src/bc" "racket/src/rktio"))
+  (define before (apply git "status" "--short" dirs))
+  (define-values (outcome rc text) (run/capped (find-executable-path "make") '("derived") tree 3600))
+  (define after (apply git "status" "--short" dirs))
+  (call-with-output-file (log-path "derived" "make-derived") #:exists 'truncate
+    (lambda (o) (write-string text o) (fprintf o "\n--- git status before:\n~a--- git status after:\n~a" before after)))
+  (define row (list "derived" "make derived"
+                    (cond [(not (and (eq? outcome 'done) (eqv? rc 0))) 'abort]
+                          [(equal? before after) 'pass]
+                          [else 'fail])
+                    #f #f (seconds-since start)))
+  (printf "~s\n" row)
+  (list row))
+
+(define (run-kernels)
+  (cond
+    [(not (and (eq? (system-type 'os) 'macosx) (eq? (system-type 'arch) 'aarch64)))
+     (printf "kernels: needs macOS on aarch64; suite skipped\n")
+     '()]
+    [else
+     (putenv "RACKET" (path->string racket-exe))
+     (for/list ([mode (in-list '("check" "gate"))])
+       (define start (current-inexact-milliseconds))
+       (define-values (outcome rc text)
+         (run/capped (find-executable-path "bash") (list "asm/regen.sh" mode)
+                     (in-tree "racket" "src" "crypto") 7200))
+       (call-with-output-file (log-path "kernels" mode) #:exists 'truncate (lambda (o) (write-string text o)))
+       (define row (list "kernels" (string-append "regen.sh " mode)
+                         (cond [(not (eq? outcome 'done)) outcome] [(eqv? rc 0) 'pass] [else 'fail])
+                         #f #f (seconds-since start)))
+       (printf "~s\n" row) (flush-output)
+       row)]))
+
+;; ----------------------------------------
+;; quick: suites from changed paths
+
+;; -> list of selections: 'core-cs 'core-bc 'crypto 'rktasm 'clib, or (cons 'rt predicate),
+;; or (cons 'core (list file ...))
+(define (changed-paths)
+  (define since
+    (or (hash-ref options "--since" #f)
+        (let* ([base (or (getenv "GATE_BASE") "")]
+               [mb (and (not (equal? base "")) (string-trim (git "merge-base" "HEAD" base)))])
+          (if (and mb (not (equal? mb ""))) mb "HEAD~1"))))
+  (printf "quick: paths changed since ~a, and in the work tree\n" since)
+  (remove-duplicates
+   (append (string-split (git "diff" "--name-only" since "HEAD") "\n")
+           (for/list ([l (in-list (string-split (git "status" "--short") "\n"))]
+                      #:when (> (string-length l) 3))
+             (substring l 3)))))
+
+(define (prefix-pred . prefixes)
+  (lambda (name) (for/or ([p (in-list prefixes)]) (string-prefix? name p))))
+
+(define (select-for-path p)
+  (define (at? . prefixes) (for/or ([x (in-list prefixes)]) (string-prefix? p x)))
+  (cond
+    ;; the gate itself, documentation, notes
+    [(at? "gate/" "reviews/" "experiments/") '()]
+    [(regexp-match? #rx"[.](md|scrbl)$" p) '()]
+    ;; a changed test file runs itself
+    [(at? "pkgs/racket-test-core/tests/racket/")
+     (list (cons 'core (list (path->string (file-name-from-path p)))))]
+    [(and (at? "pkgs/racket-test/tests/" "pkgs/net-test/" "pkgs/compiler-test/" "pkgs/racket-test-extra/")
+          (regexp-match? #rx"[.]rkt$" p))
+     ;; the file, and its directory when it is a helper that other tests require
+     (list (cons 'rt (prefix-pred (path->string (path-only p)))))]
+    [(at? "racket/src/crypto/tests/") '(crypto)]
+    [(at? "racket/src/rktasm/") '(rktasm)]
+    ;; the crypto library: its C tests, the primitives, and everything that does TLS
+    [(at? "racket/src/crypto/")
+     (list 'clib 'crypto
+           (cons 'core '("crypto.rktl" "crypto-aead.rktl" "crypto-digest.rktl" "crypto-kdf.rktl" "crypto-kem.rktl"
+                         "crypto-kex.rktl" "crypto-mac.rktl" "crypto-sign.rktl"))
+           (cons 'rt (prefix-pred "pkgs/racket-test/tests/openssl/" "pkgs/net-test/tests/net/quic/")))]
+    [(at? "racket/src/rkttls/" "racket/collects/openssl/")
+     (list 'crypto (cons 'rt (prefix-pred "pkgs/racket-test/tests/openssl/" "pkgs/net-test/tests/net/")))]
+    [(at? "racket/collects/net/quic/") (list (cons 'rt (prefix-pred "pkgs/net-test/tests/net/quic/")))]
+    [(at? "racket/collects/net/") (list (cons 'rt (prefix-pred "pkgs/net-test/")))]
+    [(at? "racket/src/bc/") '(core-bc)]
+    ;; the runtime system, the expander, the compiler, the core libraries
+    [(at? "racket/src/" "racket/collects/") '(core-cs)]
+    [else '()]))
+
+;; ----------------------------------------
+;; Run
+
+(define (write-results rows file)
+  (call-with-output-file file #:exists 'truncate
+    (lambda (o)
+      (for ([r (in-list (sort rows string<? #:key (lambda (r) (string-append (car r) " " (cadr r)))))])
+        (write r o) (newline o)))))
+
+(define (run-suite name)
+  (case name
+    [("core-cs") (run-core "core-cs" racket-exe #f)]
+    [("core-bc") (run-core "core-bc" racketbc-exe #f)]
+    [("rt") (run-rt #f)]
+    [("crypto") (run-crypto)]
+    [("rktasm") (run-rktasm)]
+    [("clib") (run-clib)]
+    [("derived") (run-derived)]
+    [("kernels") (run-kernels)]
+    [else (eprintf "unknown suite: ~a\n" name) (exit 2)]))
+
+(define (run-quick)
+  (define paths (changed-paths))
+  (define selections (remove-duplicates (append* (map select-for-path paths))))
+  (define (whole? s) (memq s selections))
+  (define core-only (remove-duplicates (append* (for/list ([s (in-list selections)] #:when (and (pair? s) (eq? (car s) 'core))) (cdr s)))))
+  (define rt-preds (for/list ([s (in-list selections)] #:when (and (pair? s) (eq? (car s) 'rt))) (cdr s)))
+  (printf "quick: ~a changed paths\n" (length paths))
+  (append
+   (cond [(whole? 'core-cs) (run-core "core-cs" racket-exe #f)]
+         [(pair? core-only) (run-core "core-cs" racket-exe core-only)]
+         [else '()])
+   (cond [(whole? 'core-bc) (run-core "core-bc" racketbc-exe #f)]
+         [(pair? core-only) (run-core "core-bc" racketbc-exe core-only)]
+         [else '()])
+   (if (pair? rt-preds) (run-rt (lambda (name) (for/or ([p (in-list rt-preds)]) (p name)))) '())
+   (if (whole? 'crypto) (run-crypto) '())
+   (if (whole? 'rktasm) (run-rktasm) '())
+   (if (whole? 'clib) (run-clib) '())))
+
+;; ----------------------------------------
+;; Compare
+
+(define (load-rows file)
+  (for/hash ([r (in-list (file->list file))]) (values (cons (car r) (cadr r)) r)))
+(define (row-status r) (list-ref r 2))
+(define (row-tests r) (list-ref r 3))
+(define (row-errors r) (list-ref r 4))
+
+(define (compare rows)
+  (define known-unstable
+    (let ([f (in-tree "gate" "known-unstable.rktd")])
+      (if (file-exists? f) (for/hash ([e (in-list (file->list f))]) (values (cons (car e) (cadr e)) (caddr e))) (hash))))
+  (cond
+    [(not (file-exists? baseline-file))
+     (printf "no baseline for this platform (~a); nothing to compare with\n" baseline-file)
+     0]
+    [else
+     (define base (load-rows baseline-file))
+     (define classes (make-hash))
+     (define (note! class r b)
+       (hash-update! classes class (lambda (l) (cons (list r b) l)) '()))
+     (for ([r (in-list rows)])
+       (define key (cons (car r) (cadr r)))
+       (define b (hash-ref base key #f))
+       (define pass? (memq (row-status r) '(pass skip)))
+       (define bad
+         (cond
+           [(and (not b) (not pass?)) 'new-failure]
+           [(not b) 'new]
+           [(and (memq (row-status b) '(pass skip)) (not pass?)) 'regression]
+           [(and (not (memq (row-status b) '(pass skip))) pass?) 'fixed]
+           [(and (not pass?) (not (and (eq? (row-status b) (row-status r)) (equal? (row-errors b) (row-errors r)))))
+            'failure-changed]
+           [(not pass?) 'same-failure]
+           [(not (equal? (row-tests b) (row-tests r))) 'count-changed]
+           [else 'same]))
+       (note! (if (and (memq bad '(new-failure regression failure-changed)) (hash-ref known-unstable key #f))
+                  'unstable
+                  bad)
+              r b))
+     (define order '(regression new-failure failure-changed unstable fixed new count-changed same-failure same))
+     (define (n class) (length (hash-ref classes class '())))
+     (define report (build-path out-dir "report.md"))
+     (define (show o)
+       (fprintf o "# gate on ~a, baseline ~a\n\n" platform (relative baseline-file))
+       (for ([c (in-list order)]) (fprintf o "- ~a: ~a\n" c (n c)))
+       (for ([c (in-list '(regression new-failure failure-changed unstable fixed new count-changed))]
+             #:when (positive? (n c)))
+         (fprintf o "\n## ~a\n\n" c)
+         (for ([e (in-list (sort (hash-ref classes c) string<? #:key (lambda (e) (format "~a ~a" (caar e) (cadar e)))))])
+           (define r (car e)) (define b (cadr e))
+           (fprintf o "- ~a ~a: ~a~a~a\n" (car r) (cadr r)
+                    (if b (format "~a/~a/err ~a -> " (row-status b) (row-tests b) (row-errors b)) "")
+                    (format "~a/~a/err ~a" (row-status r) (row-tests r) (row-errors r))
+                    (let ([why (hash-ref known-unstable (cons (car r) (cadr r)) #f)])
+                      (if (and why (eq? c 'unstable)) (format "  (~a)" why) "")))))
+       (newline o))
+     (call-with-output-file report #:exists 'truncate show)
+     (show (current-output-port))
+     (printf "report: ~a\nlogs: ~a\n" report (build-path out-dir "logs"))
+     (if (zero? (+ (n 'regression) (n 'new-failure) (n 'failure-changed))) 0 1)]))
+
+(define results-file (build-path out-dir "results.rktd"))
+
+(define (finish rows)
+  (write-results rows results-file)
+  (printf "results: ~a (~a rows)\n" results-file (length rows))
+  (cond
+    [(hash-ref options "--update-baseline" #f)
+     (unless (equal? command "full")
+       (eprintf "--update-baseline goes with `full`\n") (exit 2))
+     (make-directory* (path-only baseline-file))
+     ;; without the running times: they change with every run, and the diff of a
+     ;; baseline update should show the rows whose result changed
+     (write-results (for/list ([r (in-list rows)]) (list (car r) (cadr r) (caddr r) (cadddr r) (list-ref r 4)))
+                    baseline-file)
+     (printf "baseline written: ~a\n" baseline-file)
+     (exit 0)]
+    [(hash-ref options "--no-compare" #f) (exit 0)]
+    [else (exit (compare rows))]))
+
+(case command
+  [("full")
+   (finish (append* (map run-suite '("derived" "core-cs" "core-bc" "rt" "crypto" "rktasm" "clib" "kernels"))))]
+  [("quick") (finish (run-quick))]
+  [("run")
+   (when (null? positional) (usage))
+   (finish (append* (map run-suite positional)))]
+  [("compare")
+   (unless (= 1 (length positional)) (usage))
+   (exit (compare (file->list (car positional))))]
+  [else (usage)])

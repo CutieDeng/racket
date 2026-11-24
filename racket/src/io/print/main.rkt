@@ -31,8 +31,14 @@
          "recur-handler.rkt"
          (only-in '#%kernel
                   core-intmap-count
+                  core-intmap-range->list
+                  core-pvector-length
+                  core-pvector->list
+                  core-pvector-literal-body-shape)
+         (only-in '#%unsafe
                   core-intmap-install-struct-property!
-                  core-intmap-range->list))
+                  core-pvector-install-struct-property!
+                  core-pvector-literal-emit!))
 
 (provide display
          write
@@ -75,6 +81,58 @@
      (write-string ">" out)]))
 
 (void (core-intmap-install-struct-property! prop:custom-write core-intmap-custom-write))
+
+;; A pvector prints readably from startup, before racket/pvector is
+;; loaded (`read` accepts `#pvector` literals by default), and in the
+;; forms of racket/pvector's printer and BC's built-in one: `write`
+;; gives a `#pvector` literal, with the elements form `((e ...) #f)`
+;; for a two-element body that would read as another literal form, and
+;; with the structural form past `pvector-write-structural-threshold`
+;; elements, since structure sharing can make a pvector far longer than
+;; its structure; `display` and `print` give a `pvector` expression.
+;; The first installed property stays, so racket/pvector's install of
+;; the same properties has no effect on CS.
+(define pvector-write-structural-threshold 65536)
+
+(define (core-pvector-custom-write pv out mode)
+  (define len (core-pvector-length pv))
+  (case mode
+    [(#t)
+     (cond
+       [(len . > . pvector-write-structural-threshold)
+        ;; the literal state: value map, node map, inner-tree map, next
+        ;; id, reversed definitions (see racket/pvector)
+        (define state (vector (make-hasheq) (make-hasheq) (make-hasheq) 0 null))
+        (define root (core-pvector-literal-emit! pv state))
+        (write-string "#pvector" out)
+        (write (list root (reverse (vector-ref state 4))) out)]
+       [else
+        (define es (core-pvector->list pv))
+        (cond
+          [(and (eqv? len 2)
+                (not (eq? 'plain (core-pvector-literal-body-shape (car es) (cadr es)))))
+           (write-string "#pvector(" out)
+           (write es out)
+           (write-string " #f)" out)]
+          [else
+           (write-string "#pvector(" out)
+           (let loop ([es es] [first? #t])
+             (unless (null? es)
+               (unless first? (write-string " " out))
+               (write (car es) out)
+               (loop (cdr es) #f)))
+           (write-string ")" out)])])]
+    [else
+     (write-string "(pvector" out)
+     (for ([e (in-list (core-pvector->list pv))])
+       (write-string " " out)
+       (if mode
+           (print e out)
+           (display e out)))
+     (write-string ")" out)]))
+
+(void (core-pvector-install-struct-property! prop:custom-print-quotable 'never))
+(void (core-pvector-install-struct-property! prop:custom-write core-pvector-custom-write))
 
 (define/who (display v [o (current-output-port)])
   (display-via-handler who v o))

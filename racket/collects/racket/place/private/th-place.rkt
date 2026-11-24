@@ -7,7 +7,8 @@
          '#%flfxnum
          (only-in '#%unsafe unsafe-make-custodian-at-root)
          (only-in '#%foreign cpointer?)
-         (only-in '#%network tcp-port? tcp-listener?))
+         (only-in '#%network tcp-port? tcp-listener?)
+         (only-in racket/prefab immutable-prefab-struct-key))
 
 (provide th-dynamic-place
          ;th-dynamic-place*
@@ -231,7 +232,11 @@
                       (for/and ([(k v) (in-hash o)]) (and (direct? k) (direct? v))))]
       [(core-pvector? o) (and (not (impersonator? o))
                               (for/and ([e (in-list (core-pvector->list o))]) (direct? e)))]
-      [(struct? o) (and (prefab-struct-key o)
+      ;; as for the CS runtime's direct messages: an immutable prefab
+      ;; struct without a chaperone, since the receiver gets the struct
+      ;; itself
+      [(struct? o) (and (immutable-prefab-struct-key o)
+                        (not (impersonator? o))
                         (for/and ([e (in-list (cdr (vector->list (struct->vector o))))]) (direct? e)))]
       [else #f]))
   (direct? pv))

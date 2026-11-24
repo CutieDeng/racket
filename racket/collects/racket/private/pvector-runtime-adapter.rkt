@@ -11,6 +11,22 @@
          (prefix-in fallback: "pvector.rkt")
          (for-syntax racket/base))
 
+;; these operations skip argument checks, take ownership of their
+;; argument, or change the shared pvector record type
+(provide (protect-out fresh-vector->pvector
+                      small-immutable-vector->pvector
+                      pvector-length/fast
+                      pvector-ref/fast
+                      pvector-set/fast
+                      pvector-view-left/fast
+                      pvector-view-right/fast
+                      pvector-cursor-start/fast
+                      pvector-cursor-value/fast
+                      pvector-cursor-next/fast
+                      pvector-cursor-value+next/fast
+                      pvector-literal-emit!
+                      pvector-install-struct-property!))
+
 (provide pvector-apply
          core-procedure->pvector-rest
          pvector-fold-left
@@ -30,8 +46,6 @@
          pvector-empty?
          pvector
          make-pvector
-         fresh-vector->pvector
-         small-immutable-vector->pvector
          single-value->pvector
          two-values->pvector
          three-values->pvector
@@ -45,13 +59,10 @@
          pvector-lookup-chunk
          sequence->pvector
          pvector-length
-         pvector-length/fast
          pvector-ref
          pvector-set
          pvector-view-left
          pvector-view-right
-         pvector-view-left/fast
-         pvector-view-right/fast
          pvector-cons-left
          pvector-cons-right
          pvector-pop-left
@@ -75,30 +86,29 @@
          in-pvector-indexed
          for/pvector
          for*/pvector
-         pvector-ref/fast
-         pvector-set/fast
          pvector-shape-stats
          make-pvector-literal-state
          pvector-literal-state-defs
-         pvector-literal-emit!
          pvector-literal->pvector
+         pvector-literal-body-shape
          pvector-runtime-adapter-backend
          pvector-runtime-adapter-core-available?
          pvector-runtime-adapter-cursor-available?
          pvector-runtime-adapter-literal-available?
          pvector-runtime-adapter-public-properties-available?
-         pvector-install-struct-property!
          pvector-cursor-start
          pvector-cursor-value
-         pvector-cursor-next
-         pvector-cursor-start/fast
-         pvector-cursor-value/fast
-         pvector-cursor-next/fast
-         pvector-cursor-value+next/fast)
+         pvector-cursor-next)
 
 (define (maybe-kernel name)
   (with-handlers ([exn:fail? (lambda (_) #f)])
     (dynamic-require ''#%kernel name)))
+
+;; protected primitives: `primitive-table` is itself protected, so only
+;; a module declared with the original code inspector reaches this table
+(define unsafe-primitives (primitive-table '#%unsafe))
+(define (maybe-unsafe name)
+  (and unsafe-primitives (hash-ref unsafe-primitives name #f)))
 
 (define core-pvector? (maybe-kernel 'core-pvector?))
 (define core-pvector-empty (maybe-kernel 'core-pvector-empty))
@@ -107,8 +117,8 @@
 (define core-pvector-shape-stats (maybe-kernel 'core-pvector-shape-stats))
 (define core-vector->pvector (maybe-kernel 'core-vector->pvector))
 (define core-immutable-vector->pvector
-  (maybe-kernel 'core-immutable-vector->pvector))
-(define core-fresh-vector->pvector (maybe-kernel 'core-fresh-vector->pvector))
+  (maybe-unsafe 'core-immutable-vector->pvector))
+(define core-fresh-vector->pvector (maybe-unsafe 'core-fresh-vector->pvector))
 (define core-list->pvector (maybe-kernel 'core-list->pvector))
 (define core-pvector-apply (maybe-kernel 'core-pvector-apply))
 (define core-pvector-args (maybe-kernel 'core-pvector-args))
@@ -122,17 +132,17 @@
 (define core-pvector->vector (maybe-kernel 'core-pvector->vector))
 (define core-pvector->list (maybe-kernel 'core-pvector->list))
 (define core-pvector-ref (maybe-kernel 'core-pvector-ref))
-(define core-unsafe-pvector-length (maybe-kernel 'core-unsafe-pvector-length))
-(define core-unsafe-pvector-ref (maybe-kernel 'core-unsafe-pvector-ref))
+(define core-unsafe-pvector-length (maybe-unsafe 'core-unsafe-pvector-length))
+(define core-unsafe-pvector-ref (maybe-unsafe 'core-unsafe-pvector-ref))
 (define core-unsafe-pvector-view-left
-  (maybe-kernel 'core-unsafe-pvector-view-left))
+  (maybe-unsafe 'core-unsafe-pvector-view-left))
 (define core-unsafe-pvector-view-right
-  (maybe-kernel 'core-unsafe-pvector-view-right))
+  (maybe-unsafe 'core-unsafe-pvector-view-right))
 (define core-unsafe-pvector-first
-  (or (maybe-kernel 'core-unsafe-pvector-first)
+  (or (maybe-unsafe 'core-unsafe-pvector-first)
       core-unsafe-pvector-view-left))
 (define core-unsafe-pvector-last
-  (or (maybe-kernel 'core-unsafe-pvector-last)
+  (or (maybe-unsafe 'core-unsafe-pvector-last)
       core-unsafe-pvector-view-right))
 (define core-pvector-cursor-start (maybe-kernel 'core-pvector-cursor-start))
 (define core-pvector-cursor-value (maybe-kernel 'core-pvector-cursor-value))
@@ -161,11 +171,13 @@
 (define core-pvector-drop-right (maybe-kernel 'core-pvector-drop-right))
 (define core-pvector-copy (maybe-kernel 'core-pvector-copy))
 (define core-pvector-install-struct-property!
-  (maybe-kernel 'core-pvector-install-struct-property!))
+  (maybe-unsafe 'core-pvector-install-struct-property!))
 (define core-pvector-literal-emit!
-  (maybe-kernel 'core-pvector-literal-emit!))
+  (maybe-unsafe 'core-pvector-literal-emit!))
 (define core-pvector-literal->pvector
   (maybe-kernel 'core-pvector-literal->pvector))
+(define core-pvector-literal-body-shape
+  (maybe-kernel 'core-pvector-literal-body-shape))
 
 (define core-bindings
   (list core-pvector?
@@ -390,6 +402,11 @@
     (error 'pvector-literal-emit!
            "native pvector literal output is not available"))
   (core-literal-emit! pv state))
+
+;; 'elements, 'raw or 'plain: the literal form that a two-element
+;; `#pvector` body reads as (the reader uses the same primitive)
+(define (pvector-literal-body-shape e1 e2)
+  (core-pvector-literal-body-shape e1 e2))
 
 (define (pvector-literal->pvector datum)
   (unless core-literal-available?

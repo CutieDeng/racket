@@ -135,17 +135,18 @@
   (check-pvector-shape-round-trip (pvector-append (list->pvector (build-list n values))
                                                   (for/fold ([pv (pvector)]) ([i (in-range n)])
                                                     (pvector-cons-right pv i)))))
-;; a stream from a runtime whose middle was a single node tree (a link
-;; node under a pvector whose digits hold elements) decodes to a pvector
-;; of the same elements: twelve elements with a three-element prefix, a
-;; level-2 node over a three-leaf and a two-leaf node, and a four-element
-;; suffix
+;; a stream whose middle is a single node tree (a link node under a
+;; pvector whose digits hold elements), as internal versions before
+;; nested middles wrote, is not read: it could be read only by
+;; flattening, and a node shared under many parents makes that an
+;; allocation that the input does not bound (see the length checks at
+;; the end); twelve elements with a three-element prefix, a level-2 node
+;; over a three-leaf and a two-leaf node, and a four-element suffix
 (let ([legacy (bytes-append #"racket/fasl:"
                             (bytes 0 21 45 12 27 110 111 112
                                    46 2 46 7 113 114 115 46 6 116 117
                                    118 119 120 121))])
-  (test (list->pvector (build-list 12 values)) fasl->s-exp legacy)
-  (test #t pvector? (fasl->s-exp legacy)))
+  (err/rt-test (fasl->s-exp legacy) exn:fail:contract? #rx"unsupported pvector encoding"))
 ;; a node whose children sit at different levels is rejected
 (let ([bad (bytes-append #"racket/fasl:"
                          (bytes 0 27 45 14 27 110 111 112
@@ -177,7 +178,10 @@
 ;; shared nodes can form a DAG whose measure doubles at each level:
 ;; definition k is a link node whose children are definition k-1 and a
 ;; reference to it; a chain that overflows the maximum length is
-;; rejected by the link constructor rather than wrapping the measure
+;; rejected by the link constructor rather than wrapping the measure.
+;; As the middle of a pvector, a single node tree is the encoding of
+;; internal versions before nested middles, which is not read (the
+;; flattening it needed made this DAG an allocation of its measure)
 (let ()
   (define (fasl-int n)
     (if (< n 128)
@@ -194,10 +198,7 @@
     ;; prefix element 1, the middle chain, suffix element 1
     (define data (bytes-append (bytes 45) (fasl-int len) (bytes 16 111) (chain k) (bytes 111)))
     (bytes-append #"racket/fasl:" (fasl-int (add1 k)) (fasl-int (bytes-length data)) data))
-  (define ok (fasl->s-exp (stream 10 (+ 2 (expt 2 11)))))
-  (test #t pvector? ok)
-  (test (+ 2 (expt 2 11)) pvector-length ok)
-  (test 1 pvector-ref ok 1000)
+  (err/rt-test (fasl->s-exp (stream 10 (+ 2 (expt 2 11)))) exn:fail:contract? #rx"unsupported pvector encoding")
   (err/rt-test (fasl->s-exp (stream 57 2)) exn:fail? #rx"too large"))
 (for ([n (in-list '(0 1 2 3 4 5 6 17 100 5000))])
   (define pv (list->pvector (build-list n (lambda (i) (- i 20)))))
@@ -362,5 +363,80 @@
                                                  #t]
                                                 [else #f])))])
     (test data fasl->s-exp bstr #:external-lifts (list->vector (reverse lifts)))))
+
+;; ----------------------------------------
+;; Lengths in the input are checked against the input's size before
+;; anything is allocated for them, so that a few bytes cannot ask for
+;; an unbounded allocation. Each case runs in its own process: with a
+;; length of 2^50, a reader that allocates first aborts the process
+;; (out of memory) at once, without using the memory.
+
+(let ()
+  (define (int n)
+    (if (<= 0 n 127)
+        (bytes n)
+        (bytes-append (bytes 130) (integer->integer-bytes n 8 #t #f))))
+  (define prefix #"racket/fasl:")
+  (define (wrap shared-count payload)
+    (bytes-append prefix (int shared-count) (int (bytes-length payload)) payload))
+  (define big (expt 2 50))
+  ;; a pvector whose middle is a single node tree shared at every level
+  ;; (an encoding that only internal versions before the structure
+  ;; table wrote): read through flattening, 12 levels stand for 1.6e6
+  ;; elements
+  (define legacy
+    (let* ([depth 12]
+           [level (let level ([k 0])
+                    (if (= k depth)
+                        (bytes-append (bytes 1) (int k) (bytes 46 7 3 3 3))
+                        (bytes-append (bytes 1) (int k) (bytes 46 3) (level (add1 k))
+                                      (bytes 2) (int (add1 k)) (bytes 2) (int (add1 k)))))]
+           [measure (* 3 (expt 3 depth))])
+      (wrap (add1 depth) (bytes-append (bytes 45) (int (+ 2 measure)) (bytes 16) (bytes 3) level (bytes 3)))))
+  (define cases
+    (list (list 'shared-count (bytes-append prefix (int big) (int 1) (bytes 3)) 'bytes)
+          (list 'vector (wrap 0 (bytes-append (bytes 31) (int big) (bytes 3))) 'bytes)
+          (list 'flvector (wrap 0 (bytes-append (bytes 44) (int big))) 'bytes)
+          (list 'fxvector (wrap 0 (bytes-append (bytes 43) (int big) (bytes 1))) 'bytes)
+          (list 'payload-from-port (bytes-append prefix (int 0) (int big) (bytes 3)) 'port)
+          (list 'legacy-pvector legacy 'bytes)
+          ;; a prefab structure type with 10^9 fields: the count is not a
+          ;; length of input, but `prefab-key->struct-type` allows at most
+          ;; 32768 fields, and CS allocated for the count before checking
+          (list 'prefab-type-field-count
+                (let ([int (let ([b (s-exp->fasl (expt 10 9))])
+                             (subbytes b (+ (bytes-length prefix) 2)))])
+                  (wrap 0 (bytes-append (bytes 42 14 1 97) int)))
+                'bytes)))
+  (define dir (make-temporary-directory "fasl-len-~a"))
+  (for ([c (in-list cases)])
+    (define name (car c))
+    (define file (build-path dir (format "~a.bin" name)))
+    (call-with-output-file file (lambda (o) (write-bytes (cadr c) o)))
+    (define-values (p out in err)
+      (subprocess #f #f #f (find-system-path 'exec-file)
+                  "-l" "racket/base" "-l" "racket/fasl" "-l" "racket/port"
+                  "-e" (format "~s"
+                               `(with-handlers ([(lambda (e)
+                                                    (and (exn:fail:contract? e)
+                                                         (regexp-match? #rx"error parsing fasl stream" (exn-message e))))
+                                                  (lambda (e) (display 'read-error))])
+                                  (fasl->s-exp ,(if (eq? (caddr c) 'port)
+                                                    `(open-input-file ,(path->string file))
+                                                    `(call-with-input-file ,(path->string file) port->bytes)))
+                                  (display 'no-error)))))
+    (close-output-port in)
+    (define o (let ([b (box "")])
+                (define t (thread (lambda () (set-box! b (read-string 100 out)))))
+                (define t2 (thread (lambda () (let loop () (unless (eof-object? (read-char err)) (loop))))))
+                (unless (sync/timeout 120 p) (subprocess-kill p #t))
+                (sync p)
+                (thread-wait t)
+                (thread-wait t2)
+                (unbox b)))
+    (close-input-port out)
+    (close-input-port err)
+    (test (list name 0 "read-error") list name (subprocess-status p) o))
+  (delete-directory/files dir))
 
 (report-errs)

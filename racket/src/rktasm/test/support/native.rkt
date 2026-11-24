@@ -13,16 +13,35 @@
 ;;   (run-command exe arg ...)        运行, 失败报错; 成功返回 #t
 ;;   (call-with-temp-dir proc)        建临时目录交给 proc, 结束后删掉
 ;;   (write-text path content)        写文件 (覆盖)
+;;   (ensure-cli-compiled!)           以子进程运行 cli/as.rkt 之前调用: 每个测试进程
+;;                                    第一次调用时用 `raco make` 编译 CLI 及其全部依赖
 
 (require racket/file
          racket/system
+         racket/runtime-path
          rackunit)
 
 (provide native-macos-aarch64?
          skip-native
          run-command
          call-with-temp-dir
-         write-text)
+         write-text
+         ensure-cli-compiled!)
+
+;; rktasm 不是 collection, `raco setup` 不编译它。以子进程运行 cli/as.rkt 时若没有
+;; .zo, 每个子进程都要从源码编译整个汇编器 (单次 `--help` 约 5 s, 编译后约 0.2 s),
+;; 在全新的树里会让调用几十次 CLI 的测试超时。在测试进程里用 `managed-compile-zo`
+;; 只能编到测试模块尚未载入的那部分依赖 (已经 require 的模块不再经过编译管理器),
+;; 所以用子进程 `raco make`。.zo 写在源码树的 compiled/ 下 (.gitignore 已忽略);
+;; 每次测试运行都重新 `raco make`, 它会检查整条依赖链, 测试不会用到过期的 .zo。
+(define-runtime-path cli-source "../../cli/as.rkt")
+(define cli-compiled? #f)
+(define (ensure-cli-compiled!)
+  (unless cli-compiled?
+    (unless (system* (find-system-path 'exec-file) "-l-" "raco" "make"
+                     (path->string cli-source))
+      (error 'ensure-cli-compiled! "raco make ~a failed" cli-source))
+    (set! cli-compiled? #t)))
 
 (define (native-macos-aarch64?)
   (and (eq? (system-type 'os) 'macosx)

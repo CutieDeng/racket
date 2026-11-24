@@ -12,6 +12,8 @@
 
 (require (prefix-in fallback: "swisstable.rkt"
          ) ; end prefix-in
+         (only-in '#%linklet primitive-table
+         ) ; end only-in
 ) ; end require
 
 (provide make-swisstable
@@ -32,7 +34,11 @@
          swisstable-iterate-key+value
          swisstable-runtime-adapter-backend
          swisstable-runtime-adapter-core-available?
-         swisstable-install-struct-property!
+) ; end provide
+
+;; changes the shared swisstable record type
+(provide (protect-out swisstable-install-struct-property!
+         ) ; end protect-out
 ) ; end provide
 
 (define missing-default (gensym 'missing
@@ -98,9 +104,21 @@
 (define core-swisstable-iterate-key+value (maybe-kernel 'core-swisstable-iterate-key+value
                                           ) ; end maybe-kernel
 ) ; end define
+;; protected primitives: `primitive-table` is itself protected, so only
+;; a module declared with the original code inspector reaches this table
+(define unsafe-primitives (primitive-table '#%unsafe
+                          ) ; end primitive-table
+) ; end define
+
+(define (maybe-unsafe name
+        ) ; end maybe-unsafe
+  (and unsafe-primitives (hash-ref unsafe-primitives name #f
+                         ) ; end hash-ref
+  ) ; end and
+) ; end define
 (define core-swisstable-install-struct-property!
-  (maybe-kernel 'core-swisstable-install-struct-property!
-  ) ; end maybe-kernel
+  (maybe-unsafe 'core-swisstable-install-struct-property!
+  ) ; end maybe-unsafe
 ) ; end define
 
 (define core-bindings

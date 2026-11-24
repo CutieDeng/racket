@@ -605,14 +605,21 @@
    [else
     (raise-argument-error who "vector?" v)]))
 
-(define (shared-fxvector . args)
-  (register-place-shared (apply fxvector args)))
+;; These two are safe primitives, and this library is compiled in unsafe
+;; mode: the arguments are checked here, with the name of the function
+;; that was called, and the checked `fxvector` and `make-fxvector` are
+;; used for what these checks leave (a size that is too large)
+(define/who (shared-fxvector . args)
+  (for-each (lambda (a) (check who fixnum? a)) args)
+  (register-place-shared (#2%apply #2%fxvector args)))
 
-(define make-shared-fxvector
+(define/who make-shared-fxvector
   (case-lambda
    [(size) (make-shared-fxvector size 0)]
    [(size init)
-    (register-place-shared (make-fxvector size init))]))
+    (check who exact-nonnegative-integer? size)
+    (check who fixnum? init)
+    (register-place-shared (#2%make-fxvector size init))]))
 
 (define/who vector-extend
   (case-lambda

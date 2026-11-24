@@ -91,6 +91,10 @@
                 (if (eq? (machine-version m) 'tls13)
                     (conn13-request-client-auth m require?)
                     (server12-request-client-auth m require?))))]
+    [(tls-input-abort? input)
+     (if (eq? (machine-phase m) 'closed)
+         m
+         (fail-with m (tls-input-abort-alert input) (tls-input-abort-message input)))]
     [else (raise-argument-error 'tls-step "tls-input?" input)]))
 
 ;; Consume buffered handshake messages and records until nothing more can

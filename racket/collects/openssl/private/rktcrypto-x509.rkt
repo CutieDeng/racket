@@ -159,10 +159,30 @@
                [(der-oid=? params oid-p384) 'p384]
                [(der-oid=? params oid-p521) 'p521]
                [else 'unknown])))
-     (pubkey 'ec #f #f curve (bit-string-content key-bits))]
+     (define point (bit-string-content key-bits))
+     ;; the C verification functions read a point of the curve's fixed
+     ;; length, so a key of any other shape is not a usable key
+     (if (ec-point-ok? curve point)
+         (pubkey 'ec #f #f curve point)
+         (pubkey 'unknown #f #f #f #f))]
     [(der-oid=? alg-oid oid-ed25519)
-     (pubkey 'ed25519 #f #f #f (bit-string-content key-bits))]
+     (define key (bit-string-content key-bits))
+     (if (ed25519-public-key-ok? key)
+         (pubkey 'ed25519 #f #f #f key)
+         (pubkey 'unknown #f #f #f #f))]
     [else (pubkey 'unknown #f #f #f #f)]))
+
+;; An uncompressed point of the curve's size (SEC 1 section 2.3.3):
+;; 0x04, then two field elements. A curve that is not supported has
+;; no size here; verification rejects such a key by its curve.
+(define (ec-point-ok? curve point)
+  (define len (case curve [(p256) 65] [(p384) 97] [(p521) 133] [else #f]))
+  (or (not len)
+      (and (= (bytes-length point) len)
+           (= (bytes-ref point 0) 4))))
+
+(define (ed25519-public-key-ok? key)
+  (= (bytes-length key) 32))
 
 (define (int-bytes d) (subbytes (der-bytes d) (der-start d) (der-end d)))
 (define (trim-int bs)
@@ -745,6 +765,21 @@
         [(der-oid=? oid oid-aes256-cbc) 32]
         [else (error 'pem->private-key "unsupported PBES2 encryption scheme (only AES-CBC)")]))
 
+;; The iteration count, IV and ciphertext come from the file. The
+;; bound on the count keeps a file from making the caller compute for
+;; an unbounded time. Counts in use are below 10^6 (OpenSSL writes
+;; 2048 by default; current guidance for HMAC-SHA256 is 600000).
+(define pbes2-max-iterations 10000000)
+(define (check-pbe-iterations who iters)
+  (unless (and (exact-integer? iters) (<= 1 iters pbes2-max-iterations))
+    (error who "iteration count out of range")))
+(define (check-pbes2-parameters who iters iv ct)
+  (check-pbe-iterations who iters)
+  (unless (= (bytes-length iv) 16)
+    (error who "AES-CBC IV is not 16 bytes"))
+  (unless (and (positive? (bytes-length ct)) (zero? (remainder (bytes-length ct) 16)))
+    (error who "encrypted data is not a positive multiple of the block size")))
+
 (define (decrypt-pkcs8-pbes2 der password)
   (define kids (der-children (der-read der)))
   (define enc-alg (car kids))
@@ -762,8 +797,13 @@
   (define prf-alg (let ([p (for/or ([c (in-list rest)] #:when (= #x30 (der-tag c))) c)])
                     (if p (pbes2-prf->alg (car (der-children p))) RKT-SHA1)))  ; default hmacWithSHA1
   (define enc (der-children (cadr params)))                 ; [enc-oid, iv]
-  (define keylen (or explicit-keylen (pbes2-aes-keylen (car enc))))
+  (define keylen (pbes2-aes-keylen (car enc)))
+  ;; RFC 8018: a keyLength, when present, is the key length of the
+  ;; encryption scheme; the file must not choose another one
+  (unless (or (not explicit-keylen) (eqv? explicit-keylen keylen))
+    (error 'pem->private-key "PBKDF2 keyLength does not match the encryption scheme"))
   (define iv (der-content (cadr enc)))
+  (check-pbes2-parameters 'pem->private-key iters iv ct)
   (define pw (if (bytes? password) password (string->bytes/utf-8 password)))
   (define dk (make-bytes keylen))
   (unless (eqv? 1 (rktcrypto_pbkdf2 prf-alg pw (bytes-length pw) salt (bytes-length salt) iters dk keylen))
@@ -777,6 +817,7 @@
     (error 'pem->private-key "PKCS#8 decryption failed (wrong password?)"))
   (subbytes pt 0 (- (bytes-length pt) n)))
 
+(provide ec-point-ok? ed25519-public-key-ok? check-pbes2-parameters check-pbe-iterations)
 (provide pem->private-key pkcs8->key der->private-key
          (struct-out ec-private-key-info) bytes->ec-key-info)
 

@@ -220,19 +220,50 @@
                      [finish finish-id
                      ] ; end finish
                     ) ; end form
-         #`(for/fold/derived #,stx ([e (mutable-sek
-                                       ) ; end mutable-sek
-                                    ] ; end e
-                                    #:result (finish e
-                                             ) ; end finish
-                                   ) ; end form
-                             clauses
-             pre-body ...
-             (mutable-sek-push-back! e (let () post-body ...
-                                       ) ; end let
-             ) ; end mutable-sek-push-back!
-             e
-           ) ; end for/fold/derived
+         ;; `done` marks a returned result: re-entering the body
+         ;; afterwards would add to the sek that the result came from
+         ;; (`for/sek`) or to the returned sek itself (`for/mutable-sek`)
+         #`(let ([done (box #f
+                       ) ; end box
+                 ] ; end done
+                ) ; end bindings
+             (for/fold/derived #,stx ([e (mutable-sek
+                                         ) ; end mutable-sek
+                                      ] ; end e
+                                      #:result (begin0
+                                                 (finish e
+                                                 ) ; end finish
+                                                 (set-box! done #t
+                                                 ) ; end set-box!
+                                               ) ; end begin0
+                                     ) ; end form
+                               clauses
+               pre-body ...
+               (let* ([n (mutable-sek-length e
+                         ) ; end mutable-sek-length
+                      ] ; end n
+                      [v (let () post-body ...
+                         ) ; end let
+                      ] ; end v
+                     ) ; end bindings
+                 ;; a body resumed by a continuation sees another length
+                 (when (or (unbox done
+                           ) ; end unbox
+                           (not (eqv? n (mutable-sek-length e
+                                        ) ; end mutable-sek-length
+                                ) ; end eqv?
+                           ) ; end not
+                       ) ; end or
+                   (raise-arguments-error '#,(syntax-case stx () [(form . _) #'form])
+                                          "continuation re-entered while or after building the result"
+                   ) ; end raise-arguments-error
+                 ) ; end when
+                 (mutable-sek-push-back! e v
+                 ) ; end mutable-sek-push-back!
+               ) ; end let
+               e
+             ) ; end for/fold/derived
+           ) ; end let
        ) ; end with-syntax
       ] ; end clause
     ) ; end syntax-case

@@ -164,6 +164,7 @@ int rktcrypto_aes_expand_x86(const unsigned char *key, int keylen, unsigned char
   static const uint32_t rcon[15] = {0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36,0x6c,0xd8,0xab,0x4d,0x9a};
   int Nk = keylen / 4, Nr = Nk + 6, total = 4 * (Nr + 1), i;
   uint32_t w[60];
+  if (keylen != 16 && keylen != 24 && keylen != 32) { memset(rk, 0, 240); return 10; }
   memcpy(w, key, (size_t)keylen);
   for (i = Nk; i < total; i++) {
     uint32_t t = w[i - 1];

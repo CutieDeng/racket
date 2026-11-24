@@ -786,7 +786,11 @@
              ;; callback is preserved)
              (lambda () (syncing-interrupt! s))
              (lambda () (syncing-abandon! s))
-             (lambda () (syncing-retry! s)))))))
+             ;; A retry procedure returns (values result ready?), as
+             ;; `syncing-retry!` of the enclosing syncing expects. The
+             ;; nested syncing's own selection is found by the enclosing
+             ;; one through `nested-syncings` or its next poll.
+             (lambda () (syncing-retry! s) (values #f #f)))))))
   orig-evt)
 
 (define (poll-nested-sync ns just-poll? fast-only? sched-info)

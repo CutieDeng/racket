@@ -130,6 +130,13 @@ static inline IBOOL region_kept_space(ISPC s) {
   return (s == space_code) || (s == space_symbol) || (s == space_immobile_impure);
 }
 
+/* A region-local collection does not collect the static generation
+   either, so an object of a region there is kept like the objects of
+   kept spaces: its pointers into its own region are remembered */
+static inline IBOOL region_kept_generation(IGEN g) {
+  return g == static_generation;
+}
+
 /* Spaces whose objects are remembered by object rather than by card,
    since their fields cannot be scanned by card (see `SET_SWEEP_OBJECT`
    in "gc.c") */

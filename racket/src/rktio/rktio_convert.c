@@ -19,14 +19,21 @@
 # include <CoreFoundation/CFString.h>
 # include <CoreFoundation/CFLocale.h>
 # include <dlfcn.h>
+# include <pthread.h>
 
 /* CoreFoundation is used only by the three locale functions below,
    none of them on the startup path, while linking the framework costs
    every process about 1 ms of dynamic-linker work before `main`. So
    the executable is not linked against it; the functions are resolved
-   on first use. */
-static struct {
-  int tried;
+   on first use.
+
+   Places and futures are OS threads that can make their first locale
+   call at the same time, so the table is filled exactly once under
+   `pthread_once`. A caller returns from `pthread_once` only after
+   `cf_init` has finished, and POSIX makes `pthread_once` synchronize
+   memory, so every pointer that `cf_init` stored is visible to every
+   caller that sees `cf_ok`. */
+typedef struct {
   CFLocaleRef (*CFLocaleCopyCurrent)(void);
   CFStringRef (*CFLocaleGetIdentifier)(CFLocaleRef);
   CFIndex (*CFStringGetLength)(CFStringRef);
@@ -38,16 +45,19 @@ static struct {
   void (*CFStringLowercase)(CFMutableStringRef, CFLocaleRef);
   void (*CFStringGetCharacters)(CFStringRef, CFRange, UniChar *);
   CFComparisonResult (*CFStringCompare)(CFStringRef, CFStringRef, CFStringCompareFlags);
-} cf;
+} cf_table_t;
 
-static int cf_load(void)
+static cf_table_t cf;
+static int cf_ok;
+static pthread_once_t cf_once = PTHREAD_ONCE_INIT;
+
+static void cf_init(void)
 {
+  cf_table_t t;
   void *h;
-  if (cf.tried) return (cf.CFRelease != NULL);
-  cf.tried = 1;
   h = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_LAZY | RTLD_GLOBAL);
-  if (h == NULL) return 0;
-# define CF_SYM(name) do { if ((cf.name = dlsym(h, #name)) == NULL) return 0; } while (0)
+  if (h == NULL) return;
+# define CF_SYM(name) do { if ((t.name = dlsym(h, #name)) == NULL) return; } while (0)
   CF_SYM(CFLocaleCopyCurrent);
   CF_SYM(CFLocaleGetIdentifier);
   CF_SYM(CFStringGetLength);
@@ -58,9 +68,17 @@ static int cf_load(void)
   CF_SYM(CFStringLowercase);
   CF_SYM(CFStringGetCharacters);
   CF_SYM(CFStringCompare);
-  CF_SYM(CFRelease); /* last: its presence means all were found */
+  CF_SYM(CFRelease);
 # undef CF_SYM
-  return 1;
+  cf = t;
+  cf_ok = 1;
+}
+
+/* Returns 1 when every CoreFoundation function in `cf` is usable. */
+static int cf_load(void)
+{
+  pthread_once(&cf_once, cf_init);
+  return cf_ok;
 }
 #endif
 
@@ -450,8 +468,10 @@ char *rktio_system_language_country(rktio_t *rktio)
   char *r;
 
   if (!cf_load()) {
-    set_racket_error(RKTIO_ERROR_UNSUPPORTED);
-    return NULL;
+    /* CoreFoundation could not be loaded; answer as the Unix branch
+       does without a usable environment variable. BC uses the result
+       without checking for NULL. */
+    return MSC_IZE(strdup)("en_US");
   }
 
   l = cf.CFLocaleCopyCurrent();
@@ -753,8 +773,22 @@ rktio_char16_t *rktio_recase_utf16(rktio_t *rktio, rktio_bool_t to_up, rktio_cha
   intptr_t len;
 
   if (!cf_load()) {
-    set_racket_error(RKTIO_ERROR_UNSUPPORTED);
-    return NULL;
+    /* CoreFoundation could not be loaded. This function is declared
+       never to fail, and both the CS and BC callers use the result
+       directly, so convert case without the locale: ASCII only, every
+       other code unit unchanged. */
+    intptr_t i;
+    result = malloc((l1 + 1) * sizeof(rktio_char16_t));
+    for (i = 0; i < l1; i++) {
+      rktio_char16_t c = s1[i];
+      if (to_up && (c >= 'a') && (c <= 'z')) c -= ('a' - 'A');
+      else if (!to_up && (c >= 'A') && (c <= 'Z')) c += ('a' - 'A');
+      result[i] = c;
+    }
+    result[l1] = 0;
+    if (olen)
+      *olen = l1;
+    return result;
   }
 
   str = cf.CFStringCreateWithBytes(NULL, (unsigned char *)s1, (l1 * sizeof(rktio_char16_t)), kCFStringEncodingUnicode, FALSE);
@@ -824,10 +858,16 @@ int rktio_strcoll_utf16(rktio_t *rktio,
   CFComparisonResult r;
 
   if (!cf_load()) {
-    /* no locale-aware comparison available: fall back to code-point order */
+    /* no locale-aware comparison available: fall back to code-point
+       order, folding ASCII case when asked to ignore case */
     intptr_t i, n = ((l1 < l2) ? l1 : l2);
     for (i = 0; i < n; i++) {
-      if (s1[i] != s2[i]) return ((s1[i] < s2[i]) ? -1 : 1);
+      rktio_char16_t c1 = s1[i], c2 = s2[i];
+      if (cvt_case) {
+        if ((c1 >= 'A') && (c1 <= 'Z')) c1 += ('a' - 'A');
+        if ((c2 >= 'A') && (c2 <= 'Z')) c2 += ('a' - 'A');
+      }
+      if (c1 != c2) return ((c1 < c2) ? -1 : 1);
     }
     return ((l1 == l2) ? 0 : ((l1 < l2) ? -1 : 1));
   }

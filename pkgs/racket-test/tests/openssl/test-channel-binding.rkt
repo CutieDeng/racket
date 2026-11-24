@@ -17,20 +17,23 @@
 (define PORT 55009)
 
 (define (get-cb port)
-  ;; the rktcrypto backend supports tls-exporter (Extended Master
-  ;; Secret is always negotiated) and tls-server-end-point, but not
-  ;; the legacy tls-unique binding
-  (list (ssl-channel-binding port 'tls-exporter)
-        (ssl-channel-binding port 'tls-server-end-point)))
+  ;; tls-unique is defined for TLS 1.2 only, tls-exporter (RFC 9266) for
+  ;; TLS 1.3 only: a TLS 1.2 connection of this library can renegotiate,
+  ;; and RFC 9266 section 4.2 does not define the type then (the error
+  ;; message stands in for the value). tls-server-end-point is for both.
+  (list (unless (eq? (ssl-protocol-version port) 'tls13)
+          (ssl-channel-binding port 'tls-unique))
+        (with-handlers ([exn:fail? (lambda (e) (list 'unavailable (exn-message e)))])
+          (ssl-channel-binding port 'tls-exporter))
+        (ssl-channel-binding port 'tls-server-end-point)
+        (ssl-default-channel-binding port)))
 
 (define server-ctx
   (ssl-make-server-context 'auto
                            #:private-key `(pem ,server-key)
                            #:certificate-chain server-crt))
 
-;; the rktcrypto TLS 1.2 engine does not provide channel bindings yet,
-;; so only the TLS 1.3 protocols are exercised here
-(for ([proto '(auto tls13)]
+(for ([proto '(auto tls12 tls13)]
       #:when (member proto (supported-client-protocols)))
   (test-case (format "channel binding agreement, proto = ~v" proto)
     (call/custodian
@@ -48,6 +51,28 @@
        (check-equal? client-cb server-cb1)
        (check-equal? client-cb server-cb2)
        (check-equal? client-cb (get-cb cout))
+       ;; the shape of the values: tls-unique is a Finished verify_data,
+       ;; tls-exporter is 32 bytes, and the default binding is tls-unique
+       ;; on TLS 1.2 and tls-exporter on TLS 1.3 (RFC 9266 section 3)
+       (define version (ssl-protocol-version cin))
+       (check-equal? version (if (eq? proto 'tls12) 'tls12 'tls13))
+       (cond
+         [(eq? version 'tls12)
+          (check-equal? (bytes-length (car client-cb)) 12)
+          ;; no tls-exporter on TLS 1.2, on either side (the server's
+          ;; outcome is in server-cb1, compared above); the default
+          ;; binding does not raise and is tls-unique
+          (check-pred pair? (cadr client-cb))
+          (check-equal? (car (cadr client-cb)) 'unavailable)
+          (check-regexp-match #rx"tls-exporter channel binding unavailable" (cadr (cadr client-cb)))
+          (check-exn exn:fail:network? (lambda () (ssl-channel-binding cin 'tls-exporter)))
+          (check-exn exn:fail:network? (lambda () (ssl-channel-binding cout 'tls-exporter)))
+          (check-equal? (cadddr client-cb) (list 'tls-unique (car client-cb)))
+          (check-equal? (ssl-default-channel-binding cout) (list 'tls-unique (car client-cb)))]
+         [else
+          (check-equal? (bytes-length (cadr client-cb)) 32)
+          (check-equal? (cadddr client-cb) (list 'tls-exporter (cadr client-cb)))
+          (check-exn exn:fail? (lambda () (ssl-channel-binding cin 'tls-unique)))])
        (sleep 0.05)))))
 
 ;; ----------------------------------------

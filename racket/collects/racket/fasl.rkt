@@ -4,9 +4,9 @@
                   core-pvector?
                   core-pvector-length
                   core-pvector-empty
-                  core-make-single-pvector
-                  core-unsafe-pvector-first
-                  core-fresh-vector->pvector)
+                  core-make-single-pvector)
+         (only-in '#%unsafe
+                  core-unsafe-pvector-first)
          racket/linklet
          (only-in '#%linklet primitive-table)
          racket/unsafe/undefined
@@ -137,9 +137,8 @@
 
 ;; The structural primitives come from a primitive table that the
 ;; runtime registers when its pvector representation can be taken
-;; apart and rebuilt node by node.  Without the table, a pvector cannot
-;; be written, and a structural encoding is decoded by flattening it
-;; into its elements.
+;; apart and rebuilt node by node.  Without the table, a pvector can be
+;; neither written nor read.
 (define pvector-structure (primitive-table '#%pvector-structure))
 (define (pvector-structure-ref key)
   (and pvector-structure (hash-ref pvector-structure key #f)))
@@ -153,13 +152,6 @@
 (define make-pvector-link-node (pvector-structure-ref 'make-pvector-link-node))
 (define make-pvector-deep (pvector-structure-ref 'make-pvector-deep))
 (define pvector-structure-available? (and make-pvector-deep #t))
-
-(define (vector-concat vecs)
-  (define out (make-vector (for/sum ([v (in-list vecs)]) (vector-length v))))
-  (for/fold ([pos 0]) ([v (in-list vecs)])
-    (vector-copy! out pos v)
-    (+ pos (vector-length v)))
-  out)
 
 ;; A pvector is encoded structurally: a single's element, or a deep
 ;; pvector's edge digits and middle.  The middle is empty, a node, or
@@ -201,33 +193,6 @@
   (and (core-pvector? v)
        ((core-pvector-length v) . >= . 2)
        (pvector-node? (pvector-deep-edge-ref v #t 0))))
-
-;; the elements below a node, for streams written by a runtime whose
-;; middle was a single node tree of any height
-;; Flattens a legacy node tree into its elements, in order, or returns
-;; #f as soon as more than `limit` elements turn up; a stream can share
-;; one node under many parents, so the element count is not bounded by
-;; the stream length and must be bounded by the declared pvector length
-(define (pvector-node->elements v limit)
-  ;; `acc` holds the elements seen so far in reverse; `count` is its length
-  (define (walk v acc count)
-    (call-with-values
-     (lambda () (pvector-node-children v))
-     (lambda children
-       (cond
-         [(fx>= (pvector-node-kind v) 4)
-          (define new-count (fx+ count (length children)))
-          (and (new-count . <= . limit)
-               (cons (append (reverse children) acc) new-count))]
-         [else
-          (let child-loop ([children children] [acc acc] [count count])
-            (cond
-              [(null? children) (cons acc count)]
-              [else
-               (define r (walk (car children) acc count))
-               (and r (child-loop (cdr children) (car r) (cdr r)))]))]))))
-  (define r (walk v '() 0))
-  (and r (reverse (car r))))
 
 ;; ----------------------------------------
 
@@ -599,17 +564,29 @@
     (unless (bytes=? (read-bytes/exactly* fasl-prefix-length init-i) fasl-prefix)
       (read-error "unrecognized prefix")))
   (define shared-count (read-fasl-integer* init-i))
+  (define len (read-fasl-integer* init-i))
+  (define i (if (mpair? init-i)
+                init-i
+                ;; Faster to work with a byte string:
+                (let ([bstr (read-bytes/exactly* len init-i)])
+                  (mcons bstr 0))))
+  ;; Every slot that is not an external lift is filled by a graph
+  ;; definition of at least two bytes, so the input bounds the count;
+  ;; checked before the table is allocated
+  (unless (and (exact-nonnegative-integer? shared-count)
+               (shared-count . <= . (+ (remaining i)
+                                       (if (vector? external-lifts)
+                                           (vector-length external-lifts)
+                                           0))))
+    (read-error "shared count exceeds input"))
   (define shared (make-vector shared-count))
   ;; positions in `shared` that hold pvector nodes, which are valid
-  ;; only inside a pvector; allocated at the first node definition
+  ;; only inside a pvector; allocated at the first node definition.
+  ;; This mutable variable is defined before the mutually recursive
+  ;; reader procedures: a non-procedure definition among them splits
+  ;; their letrec group, and the BC startup image then needs
+  ;; `unbox/check-undefined`, which BC lacks.
   (define node-position? #f)
-  ;; the declared length of the pvector being read, which bounds the
-  ;; size of anything flattened within it when the structure table is
-  ;; absent.  Like `node-position?`, this mutable variable is defined
-  ;; before the mutually recursive reader procedures: a non-procedure
-  ;; definition among them splits their letrec group, and the BC
-  ;; startup image then needs `unbox/check-undefined`, which BC lacks.
-  (define flat-limit #f)
 
   (unless (and (vector? external-lifts)
                ((vector-length external-lifts) . <= . shared-count))
@@ -617,13 +594,6 @@
   (for ([v (in-vector external-lifts)]
         [pos (in-naturals)])
     (vector-set! shared pos (vector-ref external-lifts pos)))
-
-  (define len (read-fasl-integer* init-i))
-  (define i (if (mpair? init-i)
-                init-i
-                ;; Faster to work with a byte string:
-                (let ([bstr (read-bytes/exactly* len init-i)])
-                  (mcons bstr 0))))
 
   (define (intern v) (if intern? (datum-intern-literal v) v))
   (define (loop)
@@ -683,18 +653,21 @@
      [(fasl-byte-regexp-type) (intern (byte-regexp (read-fasl-bytes i)))]
      [(fasl-list-type)
       (define len (read-fasl-integer i))
+      (check-len! len 1 i)
       (for/list ([j (in-range len)])
         (loop))]
      [(fasl-pair-type)
       (cons (loop) (loop))]
      [(fasl-list*-type)
       (define len (read-fasl-integer i))
+      (check-len! len 1 i)
       (let ploop ([len len])
         (if (zero? len)
             (loop)
             (cons (loop) (ploop (sub1 len)))))]
      [(fasl-vector-type fasl-immutable-vector-type)
       (define len (read-fasl-integer i))
+      (check-len! len 1 i)
       (define vec (for/vector #:length len ([j (in-range len)])
                     (loop)))
       (if (eqv? type fasl-immutable-vector-type)
@@ -702,10 +675,12 @@
           vec)]
      [(fasl-flvector-type)
       (define len (read-fasl-integer i))
+      (check-len! len 8 i)
       (for/flvector #:length len ([j (in-range len)])
         (read-fasl-flonum i))]
      [(fasl-fxvector-type)
       (define len (read-fasl-integer i))
+      (check-len! len 1 i)
       (for/fxvector #:length len ([j (in-range len)])
         (read-fasl-integer i))]
      [(fasl-pvector-type) (read-pvector #f)]
@@ -716,6 +691,7 @@
      [(fasl-prefab-type)
       (define key (loop))
       (define len (read-fasl-integer i))
+      (check-len! len 1 i)
       (apply make-prefab-struct
              key
              (for/list ([j (in-range len)])
@@ -728,6 +704,7 @@
                   [(fasl-hash-equal-always-variant) (make-hashalw)]
                   [else (make-hash)]))
       (define len (read-fasl-integer i))
+      (check-len! len 2 i)
       (for ([j (in-range len)])
         (hash-set! ht (loop) (loop)))
       ht]
@@ -739,6 +716,7 @@
                   [(fasl-hash-equal-always-variant) (hashalw)]
                   [else #hash()]))
       (define len (read-fasl-integer i))
+      (check-len! len 2 i)
       (for/fold ([ht ht]) ([j (in-range len)])
         (hash-set ht (loop) (loop)))]
      [(fasl-srcloc-type)
@@ -756,7 +734,14 @@
      [(fasl-undefined-type)
       unsafe-undefined]
      [(fasl-prefab-type-type)
-      (prefab-key->struct-type (loop) (loop))]
+      (define key (loop))
+      (define field-count (loop))
+      ;; the range that `prefab-key->struct-type` documents; checked here
+      ;; because CS allocates by the count before rejecting it
+      (unless (and (exact-nonnegative-integer? field-count)
+                   (field-count . <= . 32768))
+        (read-error "bad prefab field count"))
+      (prefab-key->struct-type key field-count)]
      [else
       (cond
         [(type . >= . fasl-small-integer-start)
@@ -764,24 +749,18 @@
         [else
          (read-error "unrecognized fasl tag" "tag" type)])]))
   ;; A deep pvector; when it is read as a middle (`inner?`), its
-  ;; digits hold nodes.  Without the structure table, the result is a
-  ;; vector of the elements for an inner tree and a flat pvector
-  ;; otherwise.
+  ;; digits hold nodes. Its declared length is not bounded by the input:
+  ;; a shared subtree stands for many elements without taking more space,
+  ;; and the length is checked against the tree that is built.
   (define (read-pvector inner?)
     (define len (read-fasl-integer i))
-    (define saved-limit flat-limit)
-    (when (and inner? saved-limit (len . > . saved-limit))
-      (read-error "pvector length mismatch"))
-    (set! flat-limit len)
-    (define pv (read-pvector-body inner? len))
-    (set! flat-limit saved-limit)
-    pv)
-  (define (read-pvector-body inner? len)
     (cond
       [(and inner? (len . < . 2))
        (read-error "bad inner pvector length" "length" len)]
       [(eqv? len 0) (core-pvector-empty)]
       [(eqv? len 1) (core-make-single-pvector (loop))]
+      [(not pvector-structure-available?)
+       (read-error "pvector encoding needs the pvector structure table")]
       [else
        (define shape (read-byte/no-eof i))
        (unless (shape . < . 32)
@@ -794,29 +773,17 @@
        (define middle (and (bitwise-bit-set? shape 4) (read-structure #t)))
        (define suffix (for/vector #:length suffix-len ([j (in-range suffix-len)])
                         (read-item)))
-       (define (flat parts)
-         (if inner?
-             (vector-concat parts)
-             (core-fresh-vector->pvector (vector-concat parts))))
-       (define pv
-         (cond
-           [(not pvector-structure-available?)
-            ;; flattening fallback: a node or inner tree stands for its elements
-            (flat (if middle (list prefix middle suffix) (list prefix suffix)))]
-           [(and (not inner?)
-                 middle
-                 (pvector-node? middle)
-                 ((pvector-node-kind middle) . < . 4))
-            ;; a stream from a runtime whose middle was a single node
-            ;; tree of any height: the elements are kept, not the shape;
-            ;; the walk stops once the declared length is exceeded
-            (define elements (pvector-node->elements middle len))
-            (unless elements
-              (read-error "pvector length mismatch"))
-            (flat (list prefix (list->vector elements) suffix))]
-           [else
-            (make-pvector-deep prefix middle suffix)]))
-       (unless (eqv? len (if (vector? pv) (vector-length pv) (core-pvector-length pv)))
+       (when (and (not inner?)
+                  middle
+                  (pvector-node? middle)
+                  ((pvector-node-kind middle) . < . 4))
+         ;; a middle that is a single node tree of any height: written
+         ;; only by internal versions before the structure table, and
+         ;; read back only by flattening, which a shared node turns into
+         ;; an allocation that the input does not bound
+         (read-error "unsupported pvector encoding"))
+       (define pv (make-pvector-deep prefix middle suffix))
+       (unless (eqv? len (core-pvector-length pv))
          (read-error "pvector length mismatch"))
        pv]))
   ;; A node or inner tree is valid only as a pvector's middle, as a
@@ -855,28 +822,12 @@
       (read-pvector #t)]
      [(fasl-pvector-node-type)
       (define kind (read-byte/no-eof i))
-      (cond
-        [pvector-structure-available?
-         (case kind
-           [(6) (make-pvector-leaf-node (loop) (loop))]
-           [(7) (make-pvector-leaf-node (loop) (loop) (loop))]
-           [(2) (make-pvector-link-node (read-node) (read-node))]
-           [(3) (make-pvector-link-node (read-node) (read-node) (read-node))]
-           [else (read-error "bad pvector node kind" "kind" kind)])]
-        [else
-         ;; flattening fallback: a node stands for its elements, and a
-         ;; shared node may stand under many parents, so the flattened
-         ;; size is bounded by the enclosing pvector's declared length
-         (define v
-           (case kind
-             [(6) (vector (loop) (loop))]
-             [(7) (vector (loop) (loop) (loop))]
-             [(2) (vector-concat (list (read-node) (read-node)))]
-             [(3) (vector-concat (list (read-node) (read-node) (read-node)))]
-             [else (read-error "bad pvector node kind" "kind" kind)]))
-         (when (and flat-limit ((vector-length v) . > . flat-limit))
-           (read-error "pvector length mismatch"))
-         v])]
+      (case kind
+        [(6) (make-pvector-leaf-node (loop) (loop))]
+        [(7) (make-pvector-leaf-node (loop) (loop) (loop))]
+        [(2) (make-pvector-link-node (read-node) (read-node))]
+        [(3) (make-pvector-link-node (read-node) (read-node) (read-node))]
+        [else (read-error "bad pvector node kind" "kind" kind)])]
      [else
       (read-error "expected a pvector node" "tag" type)]))
   (loop))
@@ -960,15 +911,43 @@
   (set-mcdr! i (fx+ pos n))
   (subbytes (mcar i) pos (fx+ pos n)))
 
+;; bytes left in a byte-string input
+(define (remaining i)
+  (- (bytes-length (mcar i)) (mcdr i)))
+
+;; A container of `len` items, each taking at least `per-item` bytes of
+;; input, must fit in what is left, so that its allocation is bounded by
+;; the input's size
+(define (check-len! len per-item i)
+  (unless (and (exact-nonnegative-integer? len)
+               ((* len per-item) . <= . (remaining i)))
+    (read-error "length exceeds input")))
+
 (define (read-bytes/exactly* n i)
   (cond
     [(mpair? i)
      (read-bytes/exactly n i)]
-    [else
+    [(not (exact-nonnegative-integer? n))
+     (read-error "bad length")]
+    [(n . <= . 65536)
      (define bstr (read-bytes n i))
      (unless (and (bytes? bstr) (= n (bytes-length bstr)))
        (read-error "truncated stream"))
-     bstr]))
+     bstr]
+    [else
+     ;; in pieces, so that the allocation follows the bytes that the port
+     ;; delivers instead of the length that the stream declares
+     (define o (open-output-bytes))
+     (let loop ([n n])
+       (unless (zero? n)
+         (define bstr (read-bytes (min n 65536) i))
+         (unless (bytes? bstr)
+           (read-error "truncated stream"))
+         (write-bytes bstr o)
+         (if (= (bytes-length bstr) (min n 65536))
+             (loop (- n (bytes-length bstr)))
+             (read-error "truncated stream"))))
+     (get-output-bytes o #t)]))
 
 (define-values (read-fasl-integer read-fasl-integer*)
   (let-syntax ([gen

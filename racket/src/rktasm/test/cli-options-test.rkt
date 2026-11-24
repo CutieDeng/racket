@@ -7,7 +7,8 @@
 
 (require rackunit
          racket/file
-         racket/runtime-path)
+         racket/runtime-path
+         (only-in "support/native.rkt" ensure-cli-compiled!))
 
 (define-runtime-path rktasm-root "..")
 (define racket-exe (find-system-path 'exec-file))
@@ -19,6 +20,7 @@
 ;; cli/as.rkt --gnu-input --apple --allow-sp-writes args... -o out.s in.asm
 ;; -> (values 退出码 标准输出与标准错误的文本 out.s 的内容或 #f)
 (define (run-cli source . args)
+  (ensure-cli-compiled!)
   (define dir (make-temporary-file "rktasm-cli-~a" 'directory))
   (dynamic-wind
    void

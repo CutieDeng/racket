@@ -52,7 +52,15 @@ struct rktio_fd_t {
   int w_buf_count; /* number of console wide chars in `buffer` pending to encode */
 #endif
 
-  rktio_result_t res;
+  /* Results of the `..._r` functions, one for each kind of call, so
+     that a call's result is not replaced by a call of another kind
+     for the same fd made at the same time: the io layer polls an fd
+     from one OS thread while another OS thread writes to it. The
+     calls share other state of the fd, such as a pending open. */
+  rktio_result_t res;   /* reads */
+  rktio_result_t wres;  /* writes */
+  rktio_result_t rpres; /* read-readiness polls */
+  rktio_result_t wpres; /* write-readiness and flushed polls */
 };
 
 struct rktio_fd_transfer_t {
@@ -741,7 +749,7 @@ int rktio_poll_read_ready(rktio_t *rktio, rktio_fd_t *rfd)
 
 rktio_result_t *rktio_poll_read_ready_r(rktio_t *rktio, rktio_fd_t *rfd)
 {
-  return maybe_success(do_poll_read_ready(rktio, rfd, &rfd->res.err), &rfd->res, RKTIO_POLL_ERROR);
+  return maybe_success(do_poll_read_ready(rktio, rfd, &rfd->rpres.err), &rfd->rpres, RKTIO_POLL_ERROR);
 }
 
 static int poll_write_ready_or_flushed(rktio_t *rktio, rktio_fd_t *rfd, int check_flushed, rktio_err_t *err)
@@ -868,12 +876,12 @@ int rktio_poll_write_flushed(rktio_t *rktio, rktio_fd_t *rfd)
 
 rktio_result_t *rktio_poll_write_ready_r(rktio_t *rktio, rktio_fd_t *rfd)
 {
-  return maybe_success(poll_write_ready_or_flushed(rktio, rfd, 0, &rfd->res.err), &rfd->res, RKTIO_POLL_ERROR);
+  return maybe_success(poll_write_ready_or_flushed(rktio, rfd, 0, &rfd->wpres.err), &rfd->wpres, RKTIO_POLL_ERROR);
 }
 
 rktio_result_t *rktio_poll_write_flushed_r(rktio_t *rktio, rktio_fd_t *rfd)
 {
-  return maybe_success(poll_write_ready_or_flushed(rktio, rfd, 1, &rfd->res.err), &rfd->res, RKTIO_POLL_ERROR);
+  return maybe_success(poll_write_ready_or_flushed(rktio, rfd, 1, &rfd->wpres.err), &rfd->wpres, RKTIO_POLL_ERROR);
 }
 
 rktio_result_t *rktio_poll_read_ready_r(rktio_t *rktio, rktio_fd_t *rfd);
@@ -1959,7 +1967,7 @@ intptr_t rktio_write_in(rktio_t *rktio, rktio_fd_t *rfd, const char *buffer, int
 
 rktio_result_t *rktio_write_in_r(rktio_t *rktio, rktio_fd_t *rfd, const char *buffer, intptr_t start, intptr_t end)
 {
-  return maybe_success(do_write(rktio, rfd, buffer+start, end-start, &rfd->res.err), &rfd->res, RKTIO_WRITE_ERROR);
+  return maybe_success(do_write(rktio, rfd, buffer+start, end-start, &rfd->wres.err), &rfd->wres, RKTIO_WRITE_ERROR);
 }
 
 /* Scatter/gather write. See `rktio_writev` in rktio.h for semantics. */
@@ -2069,6 +2077,11 @@ static intptr_t do_writev(rktio_t *rktio, rktio_fd_t *rfd,
 intptr_t rktio_writev(rktio_t *rktio, rktio_fd_t *rfd, rktio_iovec_t *iov, intptr_t iovcnt)
 {
   return do_writev(rktio, rfd, iov, iovcnt, &rktio->err);
+}
+
+rktio_result_t *rktio_writev_r(rktio_t *rktio, rktio_fd_t *rfd, rktio_iovec_t *iov, intptr_t iovcnt)
+{
+  return maybe_success(do_writev(rktio, rfd, iov, iovcnt, &rfd->wres.err), &rfd->wres, RKTIO_WRITE_ERROR);
 }
 
 void rktio_std_write_in_best_effort(rktio_t *rktio, int which, char *buffer, intptr_t start, intptr_t end) {

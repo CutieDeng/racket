@@ -147,6 +147,7 @@ static Scheme_Object *core_unsafe_pvector_fold_left_prim(int argc, Scheme_Object
 static Scheme_Object *core_unsafe_pvector_for_each_prim(int argc, Scheme_Object *argv[]);
 static Scheme_Object *core_pvector_reverse_prim(int argc, Scheme_Object *argv[]);
 static Scheme_Object *core_pvector_literal_to_pvector_prim(int argc, Scheme_Object *argv[]);
+static Scheme_Object *core_pvector_literal_body_shape_prim(int argc, Scheme_Object *argv[]);
 static Scheme_Object *make_pvector_placeholder_prim(int argc, Scheme_Object *argv[]);
 
 /* ------------------------------------------------------------ */
@@ -2840,6 +2841,16 @@ core_make_pvector(int argc, Scheme_Object *argv[])
 {
   intptr_t len;
 
+  /* `scheme_extract_index` does not report a positive bignum as too
+     large, so check for one first */
+  if (SCHEME_BIGNUMP(argv[0]) && SCHEME_BIGPOS(argv[0])) {
+    scheme_contract_error("make-pvector", "length exceeds the maximum pvector length",
+                          "length", 1, argv[0],
+                          "maximum", 1, scheme_make_integer_value(PVECTOR_MAX_LENGTH),
+                          NULL);
+    return NULL;
+  }
+
   len = scheme_extract_index("make-pvector", 0, argc, argv, -1, 0);
   if (len > PVECTOR_MAX_LENGTH) {
     scheme_contract_error("make-pvector", "length exceeds the maximum pvector length",
@@ -2905,6 +2916,13 @@ static Scheme_Object *
 core_unsafe_pvector_view_right_prim(int argc, Scheme_Object *argv[])
 {
   return pvector_view_right_unsafe(argv[0]);
+}
+
+/* in-range index, as from a walk of the pvector's elements */
+Scheme_Object *
+scheme_pvector_set(Scheme_Object *pv, intptr_t i, Scheme_Object *v)
+{
+  return pvector_set_unsafe(pv, i, v);
 }
 
 static Scheme_Object *
@@ -3420,6 +3438,11 @@ core_pvector_cursor_value_next_prim(int argc, Scheme_Object *argv[])
 
 #define LIT_WHO "pvector-literal->pvector: "
 
+/* bound on the nesting of on-demand definition parsing in the
+   forward-reference form; valid literals need at most about 112 (see
+   `lit_ref`), so this leaves a wide margin */
+#define LIT_MAX_REF_DEPTH 1024
+
 XFORM_NONGCING static const char *lit_kind_name(int kind)
 {
   switch (kind) {
@@ -3599,8 +3622,24 @@ static Scheme_Object *lit_ref(Scheme_Object *id_obj, int expected,
       scheme_raise_exn(MZEXN_FAIL, LIT_WHO "definition id missing: %ld", id);
       return NULL;
     }
-    SCHEME_VEC_ELS(state)[id] = scheme_make_integer(1);
-    v = lit_parse_def_value(raw, table, values, state, limit);
+    {
+      /* Parsing a definition on demand recurses in C once per
+         reference in a chain, so the chain length must be bounded
+         before the size checks that run on the way back. In a valid
+         literal a chain is at most about 112 long: node levels and
+         spine depths are each at most 54, since a level-L node
+         measures at least 2^(L+1) and a pvector at most 2^54-1. */
+      intptr_t depth_slot = SCHEME_VEC_SIZE(state) - 1;
+      intptr_t depth = SCHEME_INT_VAL(SCHEME_VEC_ELS(state)[depth_slot]);
+      if (depth >= LIT_MAX_REF_DEPTH) {
+        scheme_raise_exn(MZEXN_FAIL, LIT_WHO "definition references nest too deeply at id: %ld", id);
+        return NULL;
+      }
+      SCHEME_VEC_ELS(state)[depth_slot] = scheme_make_integer(depth + 1);
+      SCHEME_VEC_ELS(state)[id] = scheme_make_integer(1);
+      v = lit_parse_def_value(raw, table, values, state, limit);
+      SCHEME_VEC_ELS(state)[depth_slot] = scheme_make_integer(depth);
+    }
     SCHEME_VEC_ELS(values)[id] = v;
     SCHEME_VEC_ELS(state)[id] = scheme_make_integer(2);
     lit_check_kind(id, v, expected);
@@ -3851,7 +3890,9 @@ static Scheme_Object *lit_forward_raw_to_pvector(Scheme_Object *root, Scheme_Obj
   table = scheme_make_vector(len, scheme_undefined);
   values = scheme_make_vector(len, scheme_false);
   zero = scheme_make_integer(0);
-  state = scheme_make_vector(len, zero);
+  /* one slot per id, plus a last slot that holds the nesting depth of
+     on-demand parsing (see `lit_ref`) */
+  state = scheme_make_vector(len + 1, zero);
   for (i = 0; i < len; i++, defs = SCHEME_CDR(defs)) {
     id = lit_check_def(SCHEME_CAR(defs), len);
     if (!SAME_OBJ(SCHEME_VEC_ELS(table)[id], scheme_undefined)) {
@@ -3867,6 +3908,61 @@ static Scheme_Object *lit_forward_raw_to_pvector(Scheme_Object *root, Scheme_Obj
     }
   }
   return lit_root(root, table, values, state, len);
+}
+
+/* The literal form that a two-element `#pvector` body (e1 e2) reads
+   as: `elements` for ((element ...) #f), `raw` for the structural
+   forms (root ((id form) ...)), (root (#:allow-forward-refs ((id form)
+   ...))) and (Empty ()), and `plain` for two elements; the reader
+   classifies with this (as `core-pvector-literal-body-shape`) and the
+   printer escapes the two non-plain shapes, so that write and read
+   agree */
+static int literal_defs_shape(Scheme_Object *defs)
+{
+  if (!SCHEME_PAIRP(defs) || (scheme_proper_list_length(defs) < 0))
+    return 0;
+  for (; SCHEME_PAIRP(defs); defs = SCHEME_CDR(defs)) {
+    Scheme_Object *def = SCHEME_CAR(defs);
+    if (!SCHEME_PAIRP(def)
+        || !SCHEME_PAIRP(SCHEME_CDR(def))
+        || !SCHEME_NULLP(SCHEME_CDR(SCHEME_CDR(def))))
+      return 0;
+  }
+  return 1;
+}
+
+static int is_allow_forward_refs_keyword(Scheme_Object *v)
+{
+  return SAME_OBJ(v, scheme_intern_exact_keyword("allow-forward-refs", 18));
+}
+
+int scheme_pvector_literal_body_shape(Scheme_Object *e1, Scheme_Object *e2)
+{
+  if (SCHEME_FALSEP(e2) && (scheme_proper_list_length(e1) >= 0))
+    return SCHEME_PVECTOR_LITERAL_ELEMENTS;
+  if (literal_defs_shape(e2)
+      || (SCHEME_NULLP(e2)
+          && SAME_OBJ(e1, scheme_intern_symbol("Empty")))
+      || (SCHEME_PAIRP(e2)
+          && SCHEME_PAIRP(SCHEME_CDR(e2))
+          && SCHEME_NULLP(SCHEME_CDR(SCHEME_CDR(e2)))
+          && is_allow_forward_refs_keyword(SCHEME_CAR(e2))
+          && literal_defs_shape(SCHEME_CAR(SCHEME_CDR(e2)))))
+    return SCHEME_PVECTOR_LITERAL_RAW;
+  return SCHEME_PVECTOR_LITERAL_PLAIN;
+}
+
+static Scheme_Object *
+core_pvector_literal_body_shape_prim(int argc, Scheme_Object *argv[])
+{
+  switch (scheme_pvector_literal_body_shape(argv[0], argv[1])) {
+  case SCHEME_PVECTOR_LITERAL_ELEMENTS:
+    return scheme_intern_symbol("elements");
+  case SCHEME_PVECTOR_LITERAL_RAW:
+    return scheme_intern_symbol("raw");
+  default:
+    return scheme_intern_symbol("plain");
+  }
 }
 
 static Scheme_Object *
@@ -4119,6 +4215,21 @@ struct_pvector_node_children(int argc, Scheme_Object *argv[])
 static Scheme_Object *
 struct_make_pvector_leaf_node(int argc, Scheme_Object *argv[])
 {
+  int i;
+
+  /* Elements are told apart from nodes by type, so a node given as an
+     element would be expanded by traversals that count it as one
+     element. */
+  for (i = 0; i < argc; i++) {
+    if (is_tree_node(argv[i])) {
+      scheme_contract_error("make-pvector-leaf-node",
+                            "a pvector node cannot be an element",
+                            "element", 1, argv[i],
+                            NULL);
+      return NULL;
+    }
+  }
+
   if (argc == 2) {
     return make_node2(0, argv[0], argv[1]);
   } else {
@@ -4328,6 +4439,11 @@ scheme_init_pvector(Scheme_Startup_Env *env)
                                                     "core-vector->pvector",
                                                     1, 1),
                              env);
+  /* Operations that skip argument checks, take ownership of their
+     argument, or change shared record types are protected: they are
+     in '#%unsafe. Registering them in place keeps the builtin
+     reference numbers of every primitive unchanged. */
+  scheme_switch_prim_instance(env, "#%unsafe");
   scheme_addto_prim_instance("core-immutable-vector->pvector",
                              scheme_make_immed_prim(core_immutable_vector_to_pvector,
                                                     "core-immutable-vector->pvector",
@@ -4338,6 +4454,7 @@ scheme_init_pvector(Scheme_Startup_Env *env)
                                                     "core-fresh-vector->pvector",
                                                     1, 1),
                              env);
+  scheme_restore_prim_instance(env);
   scheme_addto_prim_instance("core-list->pvector",
                              scheme_make_immed_prim(core_list_to_pvector,
                                                     "core-list->pvector",
@@ -4385,6 +4502,7 @@ scheme_init_pvector(Scheme_Startup_Env *env)
                              "core-pvector-ref",
                              2, 2);
   scheme_addto_prim_instance("core-pvector-ref", p, env);
+  scheme_switch_prim_instance(env, "#%unsafe");
   p = scheme_make_immed_prim(core_unsafe_pvector_length_prim,
                              "core-unsafe-pvector-length",
                              1, 1);
@@ -4421,6 +4539,7 @@ scheme_init_pvector(Scheme_Startup_Env *env)
                              1, 1);
   SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_UNSAFE_FUNCTIONAL);
   scheme_addto_prim_instance("core-unsafe-pvector-last", p, env);
+  scheme_restore_prim_instance(env);
 
   scheme_addto_prim_instance("core-pvector-set",
                              scheme_make_noncm_prim(core_pvector_set_prim,
@@ -4437,14 +4556,18 @@ scheme_init_pvector(Scheme_Startup_Env *env)
                              2, 2);
   scheme_addto_prim_instance("core-pvector-cons-right", p, env);
   scheme_addto_prim_instance("core-pvector-pop-left",
-                             scheme_make_noncm_prim(core_pvector_pop_left_prim,
-                                                    "core-pvector-pop-left",
-                                                    1, 1),
+                             /* returns 2 values, so not a noncm primitive,
+                                which the optimizer and the JIT treat as single-valued */
+                             scheme_make_prim_w_arity2(core_pvector_pop_left_prim,
+                                                       "core-pvector-pop-left",
+                                                       1, 1, 2, 2),
                              env);
   scheme_addto_prim_instance("core-pvector-pop-right",
-                             scheme_make_noncm_prim(core_pvector_pop_right_prim,
-                                                    "core-pvector-pop-right",
-                                                    1, 1),
+                             /* returns 2 values, so not a noncm primitive,
+                                which the optimizer and the JIT treat as single-valued */
+                             scheme_make_prim_w_arity2(core_pvector_pop_right_prim,
+                                                       "core-pvector-pop-right",
+                                                       1, 1, 2, 2),
                              env);
   scheme_addto_prim_instance("core-pvector-append",
                              scheme_make_noncm_prim(core_pvector_append_prim,
@@ -4462,19 +4585,25 @@ scheme_init_pvector(Scheme_Startup_Env *env)
                                                     2, 2),
                              env);
   scheme_addto_prim_instance("core-pvector-split-at",
-                             scheme_make_noncm_prim(core_pvector_split_at_prim,
-                                                    "core-pvector-split-at",
-                                                    2, 2),
+                             /* returns 2 values, so not a noncm primitive,
+                                which the optimizer and the JIT treat as single-valued */
+                             scheme_make_prim_w_arity2(core_pvector_split_at_prim,
+                                                       "core-pvector-split-at",
+                                                       2, 2, 2, 2),
                              env);
   scheme_addto_prim_instance("core-pvector-split-at-right",
-                             scheme_make_noncm_prim(core_pvector_split_at_right_prim,
-                                                    "core-pvector-split-at-right",
-                                                    2, 2),
+                             /* returns 2 values, so not a noncm primitive,
+                                which the optimizer and the JIT treat as single-valued */
+                             scheme_make_prim_w_arity2(core_pvector_split_at_right_prim,
+                                                       "core-pvector-split-at-right",
+                                                       2, 2, 2, 2),
                              env);
   scheme_addto_prim_instance("core-pvector-split",
-                             scheme_make_noncm_prim(core_pvector_split_prim,
-                                                    "core-pvector-split",
-                                                    2, 2),
+                             /* returns 3 values, so not a noncm primitive,
+                                which the optimizer and the JIT treat as single-valued */
+                             scheme_make_prim_w_arity2(core_pvector_split_prim,
+                                                       "core-pvector-split",
+                                                       2, 2, 3, 3),
                              env);
   scheme_addto_prim_instance("core-pvector-insert",
                              scheme_make_noncm_prim(core_pvector_insert_prim,
@@ -4482,9 +4611,11 @@ scheme_init_pvector(Scheme_Startup_Env *env)
                                                     3, 3),
                              env);
   scheme_addto_prim_instance("core-pvector-delete",
-                             scheme_make_noncm_prim(core_pvector_delete_prim,
-                                                    "core-pvector-delete",
-                                                    2, 2),
+                             /* returns 2 values, so not a noncm primitive,
+                                which the optimizer and the JIT treat as single-valued */
+                             scheme_make_prim_w_arity2(core_pvector_delete_prim,
+                                                       "core-pvector-delete",
+                                                       2, 2, 2, 2),
                              env);
   scheme_addto_prim_instance("core-pvector-take",
                              scheme_make_noncm_prim(core_pvector_take_prim,
@@ -4553,6 +4684,7 @@ scheme_init_pvector_late(Scheme_Startup_Env *env)
                                                     "core-pvector-fold-left",
                                                     3, 3),
                              env);
+  scheme_switch_prim_instance(env, "#%unsafe");
   scheme_addto_prim_instance("core-unsafe-pvector-fold-left",
                              scheme_make_noncm_prim(core_unsafe_pvector_fold_left_prim,
                                                     "core-unsafe-pvector-fold-left",
@@ -4563,6 +4695,7 @@ scheme_init_pvector_late(Scheme_Startup_Env *env)
                                                     "core-unsafe-pvector-for-each",
                                                     2, 2),
                              env);
+  scheme_restore_prim_instance(env);
   scheme_addto_prim_instance("core-pvector-reverse",
                              scheme_make_immed_prim(core_pvector_reverse_prim,
                                                     "core-pvector-reverse",
@@ -4573,18 +4706,30 @@ scheme_init_pvector_late(Scheme_Startup_Env *env)
                                                     "core-pvector-literal->pvector",
                                                     1, 1),
                              env);
+  scheme_addto_prim_instance("core-pvector-literal-body-shape",
+                             scheme_make_immed_prim(core_pvector_literal_body_shape_prim,
+                                                    "core-pvector-literal-body-shape",
+                                                    2, 2),
+                             env);
+  scheme_switch_prim_instance(env, "#%unsafe");
   scheme_addto_prim_instance("core-pvector-install-struct-property!",
                              scheme_make_immed_prim(core_pvector_install_struct_property_prim,
                                                     "core-pvector-install-struct-property!",
                                                     2, 2),
                              env);
+  scheme_restore_prim_instance(env);
   scheme_addto_prim_instance("make-pvector-placeholder",
                              scheme_make_immed_prim(make_pvector_placeholder_prim,
                                                     "make-pvector-placeholder",
                                                     1, 1),
                              env);
 
-  /* The structure table is a primitive instance of its own.  Its
+  /* The structure table is an unsafe interface, like '#%unsafe:
+     `primitive-table` is protected, and a node it returns must not be
+     used as an element of another pvector (`make-pvector-leaf-node`
+     rejects one, but other uses are not checked).
+
+     The structure table is a primitive instance of its own.  Its
      entries are added to the instance table directly rather than as
      named primitives: the startup linklet defines variables with these
      names (in `racket/fasl`), and a named primitive would make them

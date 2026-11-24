@@ -69,19 +69,28 @@
               parent-lam             ; token for function enclosing the `letrec-values`
               [escapes? #:mutable]))
 
-(define (eliminate-local-set! v prim-knowns knowns imports mutated)
+;; `top-names` holds the linklet's imported, exported and defined
+;; names: a local binding with one of those names is not a candidate,
+;; since variables are identified by symbol here (names from the
+;; expander are distinct, but direct linklet input need not be)
+(define (eliminate-local-set! v prim-knowns knowns imports mutated top-names)
   (cond
     [(not (has-set!? v)) v]
     [else
      (define cands (make-hasheq))     ; symbol -> cand
+     (define order (box null))        ; candidate symbols, latest first
      (define loops (make-hasheq))     ; symbol -> loop
      (define lam->loop (make-hasheq)) ; lambda form -> loop
      (define bound (make-hasheq))     ; symbol -> #t, for every local binding
      (define dups (make-hasheq))      ; symbol -> #t, when bound more than once
-     (collect! v cands loops lam->loop bound dups)
+     (collect! v cands order loops lam->loop bound dups top-names)
+     ;; Candidates in source order, so that the ones taken when there are
+     ;; more than `MAX-CANDIDATES` do not depend on hashing of (uninterned)
+     ;; symbols, which follows object addresses
      (define accepted
-       (for/fold ([accepted (hasheq)]) ([(id c) (in-hash cands)]
+       (for/fold ([accepted (hasheq)]) ([id (in-list (reverse (unbox order)))]
                                         #:when (< (hash-count accepted) MAX-CANDIDATES))
+         (define c (hash-ref cands id))
          (cond
            [(and (cand-set!ed? c)
                  (not (cand-bad? c))
@@ -125,10 +134,11 @@
 ;; ----------------------------------------
 ;; Collect candidate variables and loops
 
-(define (collect! top-v cands loops lam->loop bound dups)
+(define (collect! top-v cands order loops lam->loop bound dups top-names)
   (define (bind! id)
     (define s (unwrap id))
-    (when (hash-ref bound s #f)
+    (when (or (hash-ref bound s #f)
+              (hash-ref top-names s #f))
       (hash-set! dups s #t))
     (hash-set! bound s #t))
   (define (bind-formals! formals)
@@ -175,6 +185,8 @@
            (bind! id))
          (when (and (pair? l) (null? (cdr l)))
            (define s (unwrap (car l)))
+           (unless (hash-ref cands s #f)
+             (set-box! order (cons s (unbox order))))
            (hash-set! cands s (cand s lam bodys #f (immediate-lambda? rhs) 'none #f #f))))
        (walk-seq bodys lam rator?)]
       [`(letrec-values ([,idss ,rhss] ...) ,bodys ...)
@@ -388,7 +400,13 @@
             (define new-rhs (rw (set!-rhs e) env))
             (cond
               [(null? (cdr es))
-               (list new-rhs '(void))]
+               ;; bound to an unused variable, not just evaluated, so that
+               ;; a right-hand side with other than one value is still an
+               ;; error
+               (list (reannotate
+                      e
+                      `(let-values ([(,(deterministic-gensym s)) ,new-rhs])
+                         (void))))]
               [else
                (define new-id (deterministic-gensym s))
                (list (reannotate
@@ -439,7 +457,8 @@
              [(trivial? rhs)
               (values rev-clauses new-env #t)]
              [else
-              (values (cons `[() (begin ,new-rhs (values))] rev-clauses) new-env #t)])))
+              ;; keep the single-value check of the binding
+              (values (cons `[(,(deterministic-gensym s)) ,new-rhs] rev-clauses) new-env #t)])))
        (define new-bodys (rw-seq bodys new-env))
        (if (and (not changed?)
                 (eq? new-rhss rhss)
@@ -491,8 +510,10 @@
        (cond
          [(hash-ref accepted (unwrap id) #f)
           ;; not in a sequence, so the liveness check has established
-          ;; that the assigned value is never read
-          (reannotate v `(begin ,new-rhs (void)))]
+          ;; that the assigned value is never read; bound to an unused
+          ;; variable to keep the single-value check of `set!`
+          (reannotate v `(let-values ([(,(deterministic-gensym (unwrap id))) ,new-rhs])
+                           (void)))]
          [(eq? new-rhs rhs) v]
          [else (reannotate v `(set! ,id ,new-rhs))])]
       [`(#%variable-reference . ,_) v]

@@ -826,9 +826,14 @@
    [(copy)
     (copy-bytes record-data (- len ptr_bytes))]
    [else
-    ;; record-type descriptor was forwarded already
+    ;; record-type descriptor was forwarded already; a dirty sweep
+    ;; visits only mutable fields, except with `all-fields?`, which a
+    ;; region-local collection needs because it moves objects that an
+    ;; old record's immutable fields can refer to
     (let* ([num : ptr (case-flag as-dirty?
-                       [on (record-type-mpm rtd)]
+                       [on (case-flag all-fields?
+                             [on (record-type-pm rtd)]
+                             [off (record-type-mpm rtd)])]
                        [off (record-type-pm rtd)])]
            [pp : ptr* (& (record-data _ 0))])
       ;; Process cells for which bit in pm is set, and quit when pm == 0
@@ -837,8 +842,13 @@
          ;; Ignore bit for already forwarded rtd
          (let* ([mask : uptr (>> (cast uptr (UNFIX num)) 1)])
            (cond
+             ;; an all-ones mask means every field is a pointer, which
+             ;; `mpm` never is; with `all-fields?`, `pm` can be, and the
+             ;; bit loop below would then run past the record's end
              [(case-flag as-dirty?
-               [on 0]
+               [on (case-flag all-fields?
+                     [on (== mask (>> (cast uptr -1) 1))]
+                     [off 0])]
                [off (== mask (>> (cast uptr -1) 1))])
               (let* ([ppend : ptr* (- (cast ptr* (TO_VOIDP (+ (cast uptr (TO_PTR pp)) len))) 1)])
                 (while
@@ -2559,6 +2569,12 @@
          (sweep1 'record "sweep_record" `((parallel? ,parallel?)))
          (sweep1 'record "sweep_dirty_record" `((as-dirty? #t)
                                                 (parallel? ,parallel?)))
+         ;; "gc.c" tests this, since the pb bootstrap kernel is built with
+         ;; the generated code of the pb seed, which may predate the function
+         (display "#define HAVE_SWEEP_DIRTY_RECORD_ALL 1\n")
+         (sweep1 'record "sweep_dirty_record_all" `((as-dirty? #t)
+                                                    (all-fields? #t)
+                                                    (parallel? ,parallel?)))
          (sweep1 'symbol "sweep_symbol" `((parallel? ,parallel?)))
          (sweep1 'symbol "sweep_dirty_symbol" `((as-dirty? #t)
                                                 (parallel? ,parallel?)))

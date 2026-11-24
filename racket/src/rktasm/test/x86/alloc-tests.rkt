@@ -6,6 +6,22 @@
 ;; properties the SHA-256 bring-up relies on.
 (require racket/list racket/match racket/string rackunit "../../x86/util/parse.rkt" "../../x86/component/spec.rkt" "../../x86/util/regalloc.rkt" "../../x86/util/emit.rkt")
 
+;; The instruction table x86/data/xed-x86.rktd is generated from a checkout of
+;; Intel XED by driver/x86-xed-convert.rkt and is not in the tree (.gitignore).
+;; Without it nothing here can run: say so and stop, as a skip.
+(let ([spec (build-path (let-values ([(base name dir?) (split-path (resolved-module-path-name
+                                                                     (variable-reference->resolved-module-path
+                                                                      (#%variable-reference))))])
+                          base)
+                        'up 'up "x86" "data" "xed-x86.rktd")])
+  (unless (file-exists? spec)
+    (printf "SKIP (未运行): alloc-tests: ~a 不存在 (由 Intel XED 检出生成, 不入库)\n"
+            (simplify-path spec))
+    (when (getenv "ASMP_REQUIRE_NATIVE")
+      (eprintf "ASMP_REQUIRE_NATIVE 已设, 但 alloc-tests 跑不了\n")
+      (exit 1))
+    (exit 0)))
+
 ;; rackunit reports failures and continues; count them so the run exits non-zero
 (define failures 0)
 (current-check-handler (let ([h (current-check-handler)]) (lambda (e) (set! failures (add1 failures)) (h e))))

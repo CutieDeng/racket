@@ -68,8 +68,15 @@
     (error 'output-of "~a ~a 失败:\n~a" exe args (get-output-string out)))
   (get-output-string out))
 
-;; ELF 输出交 clang 汇编, 对目标文件调 (proc 目标文件路径)
+;; ELF 输出交 clang 汇编, 对目标文件调 (proc 目标文件路径)。没有 clang 或 objdump 时
+;; 这些对目标文件的检查做不了: skip-native (打印 SKIP; 设了 ASMP_REQUIRE_NATIVE 时算失败),
+;; 不调 proc
 (define (call-with-elf-object asm proc)
+  (cond
+    [(not (and (find-executable-path "clang") (find-executable-path "objdump")))
+     (skip-native "PATH 里没有 clang 或 objdump, 目标文件的段与符号检查未运行")]
+    [else (call-with-elf-object* asm proc)]))
+(define (call-with-elf-object* asm proc)
   (call-with-temp-dir
    (lambda (dir)
      (define s (build-path dir "t.s"))
@@ -214,6 +221,7 @@
           (check-true (run-command (tool "clang") (path->string c) (path->string s) "-o" (path->string exe)))
           (check-equal? (output-of (path->string exe)) "42 1 43\n"))))
      (cond
+       [(not (find-executable-path "clang")) (skip-native "PATH 里没有 clang, 链接运行未做")]
        [(native-macos-aarch64?) (run (assemble-text (three-functions) #:apple? #t))]
        [(native-linux-aarch64?) (run (assemble-text (three-functions)))]
        [else (skip-native "要 macOS/aarch64 或 Linux/aarch64")]))))

@@ -10,6 +10,7 @@
    code. */
 
 #include "rktcrypto.h"
+#include "rktcrypto_private.h"
 #include <string.h>
 #include <stdint.h>
 #if defined(__x86_64__) && defined(__ELF__)
@@ -235,9 +236,9 @@ static void bn_to_bytes(unsigned char s[32],const u64 a[4]){
 /* FP, FN declared above (before the mont_mul dispatch). */
 static u64 CURVE_B[4];       /* b in Montgomery (mod p) */
 static u64 GX[4],GY[4];      /* base point in Montgomery */
-static int inited=0;
+static rktcrypto_once_t inited;
 
-static void p256_init(void){
+static void p256_init_tables(void){
   static const unsigned char bb[32]={0x5a,0xc6,0x35,0xd8,0xaa,0x3a,0x93,0xe7,0xb3,0xeb,0xbd,0x55,0x76,0x98,0x86,0xbc,0x65,0x1d,0x06,0xb0,0xcc,0x53,0xb0,0xf6,0x3b,0xce,0x3c,0x3e,0x27,0xd2,0x60,0x4b};
   static const unsigned char gx[32]={0x6b,0x17,0xd1,0xf2,0xe1,0x2c,0x42,0x47,0xf8,0xbc,0xe6,0xe5,0x63,0xa4,0x40,0xf2,0x77,0x03,0x7d,0x81,0x2d,0xeb,0x33,0xa0,0xf4,0xa1,0x39,0x45,0xd8,0x98,0xc2,0x96};
   static const unsigned char gy[32]={0x4f,0xe3,0x42,0xe2,0xfe,0x1a,0x7f,0x9b,0x8e,0xe7,0xeb,0x4a,0x7c,0x0f,0x9e,0x16,0x2b,0xce,0x33,0x57,0x6b,0x31,0x5e,0xce,0xcb,0xb6,0x40,0x68,0x37,0xbf,0x51,0xf5};
@@ -246,8 +247,8 @@ static void p256_init(void){
   bytes_to_bn(t,bb); to_mont(CURVE_B,t,&FP);
   bytes_to_bn(t,gx); to_mont(GX,t,&FP);
   bytes_to_bn(t,gy); to_mont(GY,t,&FP);
-  inited=1;
 }
+static void p256_init(void){ rktcrypto_once(&inited,p256_init_tables); }
 
 typedef struct { u64 X[4],Y[4],Z[4]; } jac;
 typedef struct { u64 X[4],Y[4]; } aff;   /* affine point (Z implicitly mont(1)) */
@@ -263,7 +264,7 @@ typedef struct { u64 X[4],Y[4]; } aff;   /* affine point (Z implicitly mont(1)) 
    (measured), so this cuts k*G ~5.1 -> ~3.4 us, helping both ECDSA sign (k*G)
    and verify (u1*G). */
 static aff comb7[37][65];
-static int comb_inited = 0;
+static rktcrypto_once_t comb_inited;
 
 /* OpenSSL width-7 Booth recoding: maps an 8-bit window (7 value bits + 1
    overlap) to a packed (magnitude<<1)|sign, magnitude in [0,64]. Branch-free. */
@@ -598,7 +599,7 @@ static void __attribute__((unused)) affine_normalize(jac *out,const jac *p){
    position are normalized to affine with a single field inversion (Montgomery's
    trick), so init costs 37 inversions rather than 37*64. Branchy point ops --
    the base point is public. */
-static void comb_init(void){
+static void comb_init_tables(void){
   jac P, mult[64]; int i,d,k;
   base_point(&P);                                    /* P = 2^(7i)*G, starts at G */
   for(i=0;i<37;i++){
@@ -609,8 +610,8 @@ static void comb_init(void){
     for(k=0;k<4;k++){ comb7[i][0].X[k]=0; comb7[i][0].Y[k]=0; }   /* digit 0, masked out */
     if(i<36){ for(k=0;k<7;k++) jac_double(&P,&P); }               /* P *= 2^7 */
   }
-  comb_inited=1;
 }
+static void comb_init(void){ rktcrypto_once(&comb_inited,comb_init_tables); }
 
 /* Fixed-base k*G via a signed width-7 comb (OpenSSL scheme). The scalar is
    Booth-recoded into 37 signed digits d_i in [-64,64]: k = sum_i d_i*2^(7i), so
@@ -622,7 +623,7 @@ static void jac_scalarmult_base(jac *r,const u64 k[4]){
   jac acc, sel, tmp; int i, d, j;
   unsigned char p_str[33];
   u64 montone[4], negY[4], zero[4]={0,0,0,0};
-  if(!comb_inited) comb_init();
+  comb_init();
   { u64 one[4]={1,0,0,0}; to_mont(montone,one,&FP); }
   /* scalar -> 33 little-endian bytes (top byte zero, for the Booth overlap) */
   for(i=0;i<4;i++){ u64 w=k[i]; for(j=0;j<8;j++) p_str[i*8+j]=(unsigned char)(w>>(8*j)); }
@@ -651,7 +652,7 @@ static void jac_scalarmult_base(jac *r,const u64 k[4]){
 /* ECDH: out = scalar * point (65-byte uncompressed point 0x04||x||y in, 32-byte x out). */
 int rktcrypto_p256_ecdh(unsigned char out[32],const unsigned char scalar[32],const unsigned char point65[65]){
   jac P_,R; u64 k[4],px[4],py[4]; unsigned char xa[32],ya[32];
-  if(!inited)p256_init();
+  p256_init();
   if(point65[0]!=4) return 0;
   bytes_to_bn(k,scalar);
   bytes_to_bn(px,point65+1); bytes_to_bn(py,point65+33);
@@ -676,7 +677,7 @@ int rktcrypto_p256_ecdh(unsigned char out[32],const unsigned char scalar[32],con
 /* Public key (65-byte uncompressed) from a 32-byte private scalar. */
 int rktcrypto_p256_pubkey(unsigned char out65[65],const unsigned char priv[32]){
   jac R; u64 k[4]; unsigned char xa[32],ya[32];
-  if(!inited)p256_init();
+  p256_init();
   bytes_to_bn(k,priv);
   jac_scalarmult_base(&R,k);
   if(!jac_to_affine(xa,ya,&R)) return 0;
@@ -692,7 +693,7 @@ static void sha256(const unsigned char *m,intptr_t len,unsigned char out[32]){
 int rktcrypto_p256_ecdsa_sign(unsigned char sig[64],const unsigned char *msg,intptr_t msglen,const unsigned char priv[32]){
   unsigned char digest[32]; u64 z[4],d[4],knum[4],r_[4],s_[4],tmp[4];
   jac R; int tries;
-  if(!inited)p256_init();
+  p256_init();
   sha256(msg,msglen,digest);
   bytes_to_bn(z,digest);
   if(bn_geq(z,N)) bn_sub(z,z,N);
@@ -727,7 +728,7 @@ static int p256_verify_digest32(const unsigned char sig[64],const unsigned char 
   u64 z[4],r_[4],s_[4],w[4],u1[4],u2[4];
   u64 smont[4],winv[4],zmont[4],rmont[4],u1m[4],u2m[4];
   jac Pub,A1,A2,R; u64 px[4],py[4];
-  if(!inited)p256_init();
+  p256_init();
   if(pub65[0]!=4) return 0;
   bytes_to_bn(r_,sig); bytes_to_bn(s_,sig+32);
   if(fp_iszero(r_)||fp_iszero(s_)||bn_geq(r_,N)||bn_geq(s_,N)) return 0;
@@ -740,7 +741,17 @@ static int p256_verify_digest32(const unsigned char sig[64],const unsigned char 
   from_mont(u1,u1m,&FN); from_mont(u2,u2m,&FN); (void)w;
   /* R = u1*G + u2*Pub */
   bytes_to_bn(px,pub65+1); bytes_to_bn(py,pub65+33);
+  /* a public key is a point of the curve: coordinates below p and y^2 = x^3 - 3x + b
+     (for (0, 0) and other points off the curve a signature can be made without a
+     private key) */
+  { u64 t[4]; if(bn_sub(t,px,P)==0||bn_sub(t,py,P)==0) return 0; }
   to_mont(Pub.X,px,&FP); to_mont(Pub.Y,py,&FP);
+  { u64 l[4],r[4],t[4];
+    mont_mul(l,Pub.Y,Pub.Y,&FP);
+    mont_mul(t,Pub.X,Pub.X,&FP); mont_mul(r,t,Pub.X,&FP);
+    mont_add(t,Pub.X,Pub.X,P); mont_add(t,t,Pub.X,P); mont_sub(r,r,t,P);
+    mont_add(r,r,CURVE_B,P);
+    if(memcmp(l,r,sizeof l)!=0) return 0; }
   { u64 one[4]={1,0,0,0}; to_mont(Pub.Z,one,&FP); }
   jac_scalarmult_base(&A1,u1);
   jac_scalarmult_win(&A2,u2,&Pub);

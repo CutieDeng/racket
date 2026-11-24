@@ -69,8 +69,13 @@ void bn_mod(BN*r,const BN*a,const BN*m){
     mlen=an-n;
     for(j=mlen;j>=0;j--){
       u128 num=((u128)un[j+n]<<64)|un[j+n-1];
-      uint64_t qhat=(uint64_t)(num/vn[n-1]); u128 rhat=num%vn[n-1];
-      while(qhat!=0 && (u128)qhat*vn[n-2] > (((u128)(uint64_t)rhat<<64)|un[j+n-2])){ qhat--; rhat+=vn[n-1]; if(rhat>>64) break; }
+      uint64_t qhat; u128 rhat;
+      /* Knuth D3: the top limb of the running remainder is at most the top limb of the
+         divisor; when they are equal the quotient digit estimate is B-1, since num/v
+         does not fit one limb */
+      if(un[j+n]>=vn[n-1]){ qhat=~(uint64_t)0; rhat=num-(u128)qhat*vn[n-1]; }
+      else { qhat=(uint64_t)(num/vn[n-1]); rhat=num%vn[n-1]; }
+      while(!(rhat>>64) && (u128)qhat*vn[n-2] > ((rhat<<64)|un[j+n-2])){ qhat--; rhat+=vn[n-1]; }
       { u128 borrow=0,carry=0; for(i=0;i<n;i++){ u128 p=(u128)qhat*vn[i]+carry; carry=p>>64;
           u128 t=(u128)un[j+i]-(uint64_t)p-borrow; un[j+i]=(uint64_t)t; borrow=(t>>64)&1; }
         { u128 t=(u128)un[j+n]-carry-borrow; un[j+n]=(uint64_t)t;

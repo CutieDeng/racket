@@ -1,6 +1,5 @@
 #lang racket/base
-(require setup/private/startup-pack
-         syntax/private/modcode-noctc
+(require syntax/private/modcode-noctc
          syntax/modread
          setup/private/dirs
          racket/file
@@ -133,6 +132,56 @@
 ;; But only treat this re-entry like a recursive calls if the compilation environment
 ;; hasn't changed (since a change suggests that a macro is trying to do some other
 ;; sort of evaluation or compilation).
+;; Whether `exn` reports a file that does not exist. A failed open of a
+;; module file is re-raised as a missing-module error (a syntax error
+;; during expansion) whose message carries the system error code:
+;; "errno=2" (ENOENT), "rkt_err=3" (rktio's does-not-exist) or, on
+;; Windows, "win_err=2" or "=3". Another code, such as a permission
+;; error or too many open files, does not mean that the compiled file
+;; was replaced, and is not retried.
+(define (not-found-error? exn)
+  (cond
+    [(exn:fail:filesystem:errno? exn)
+     (let ([e (exn:fail:filesystem:errno-errno exn)])
+       (case (cdr e)
+         [(posix) (eqv? (car e) 2)]
+         [(windows) (and (memv (car e) '(2 3)) #t)]
+         [else #f]))]
+    [(regexp-match #rx"\n  system error: [^\n]*; (errno|rkt_err|win_err)=([0-9]+)" (exn-message exn))
+     => (lambda (m)
+          (define code (string->number (caddr m)))
+          (cond
+            [(equal? (cadr m) "errno") (eqv? code 2)]
+            [(equal? (cadr m) "rkt_err") (eqv? code 3)]
+            [else (and (memv code '(2 3)) #t)]))]
+    [else #f]))
+
+;; Whether `exn`, raised by a failed open, names a compiled file that
+;; the default load handler may have chosen for source `path` (or its
+;; ".ss" alternative) under the current roots and modes. The path is
+;; the "path:" field of the open error's message. The file need not be
+;; gone now: a concurrent builder may already have put a new one there.
+(define (vanished-compiled-file? exn path)
+  (define m (regexp-match #rx"\n  path: ([^\n]*)\n" (exn-message exn)))
+  (and m
+       (let ([p (simplify-path (path->complete-path (string->path (cadr m))) #f)]
+             [srcs (let ([alt (rkt->ss path)])
+                     (if (eq? alt path) (list path) (list path alt)))])
+         (for*/or ([src (in-list srcs)]
+                   [root (in-list (current-compiled-file-roots))]
+                   [mode (in-list (use-compiled-file-paths))])
+           (define-values (base name dir?) (split-path (path->complete-path src)))
+           (and (path? base)
+                (path? name)
+                (equal? p (simplify-path
+                           (build-path (cond
+                                         [(eq? root 'same) base]
+                                         [(relative-path? root) (build-path base root)]
+                                         [else (reroot-path base root)])
+                                       mode
+                                       (path-add-extension name #".zo"))
+                           #f)))))))
+
 (define (make-compilation-manager-load/use-compiled-handler/table cache collection-cache
                                                                   delete-zos-when-rkt-file-does-not-exist?
                                                                   #:security-guard [security-guard #f])
@@ -217,11 +266,19 @@
       ;; consults the parallel lock: either this process rebuilds the file,
       ;; or it waits for the builder), instead of treating a cache miss as
       ;; a fatal error.
+      ;; Only that case is retried: a module load whose open of this
+      ;; module's own compiled file failed. The
+      ;; handler wraps the whole load, so other failures (a file error of
+      ;; the loaded code, a non-module script, a missing dependency,
+      ;; whose load has its own handler) surface after one run.
       (with-handlers ([(lambda (exn)
-                         (and (or (exn:fail:filesystem? exn)
+                         (and mod-name
+                              (or (exn:fail:filesystem? exn)
                                   ;; the expansion-time variant of a failed
                                   ;; module load is an `exn:fail:syntax`:
                                   (exn:missing-module? exn))
+                              (not-found-error? exn)
+                              (vanished-compiled-file? exn path)
                               (or (file-exists? path)
                                   (let ([p2 (rkt->ss path)])
                                     (and (not (eq? path p2))
@@ -915,11 +972,7 @@
        (write-deps code-or-bytes zo-name path->mode dest-roots path src-sha1
                    external-deps external-module-deps reader-deps
                    up-to-date collection-cache read-src-syntax)])
-    (trace-printf "wrote zo file: ~a" zo-name)
-    ;; a rewritten member of the startup pack makes the pack stale
-    ;; until the next `raco setup` rebuilds it
-    (when (startup-pack-member? zo-name)
-      (mark-startup-pack-stale!)))
+    (trace-printf "wrote zo file: ~a" zo-name))
 
   (unless code-or-bytes
     ;; If we didn't get any code back, then we could be in a situation where

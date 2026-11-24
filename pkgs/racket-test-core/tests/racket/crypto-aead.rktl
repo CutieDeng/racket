@@ -153,4 +153,19 @@
     (test #"payload" secretbox-decrypt key s #:aad #"context")
     (test #f secretbox-decrypt key s #:aad #"wrong")))
 
+;; ----------------------------------------
+;; An expanded key is a byte string that the caller holds; a changed
+;; round count in it is rejected instead of used as a loop bound
+
+(for ([alg (in-list '(aes-128-ccm aes-256-ccm aes-256-gcm))])
+  (define key (make-bytes (if (eq? alg 'aes-128-ccm) 16 32) 1))
+  (define nonce (make-bytes 12 0))
+  (for ([nr (in-list '(0 1 9 11 12 13 15 16 255 #x0fffffff #xffffffff))])
+    (define xkey (bytes-copy (aead-expand-key alg key)))
+    (integer->integer-bytes nr 4 #f #f xkey 8)
+    (test #t `(aead-expanded-key-rounds ,alg ,nr)
+          (with-handlers ([exn:fail? (lambda (e) #t)])
+            (aead-encrypt alg xkey nonce (make-bytes 64 2))
+            #f))))
+
 (report-errs)

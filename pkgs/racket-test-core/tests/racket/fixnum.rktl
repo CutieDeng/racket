@@ -496,5 +496,23 @@
       (random 1))
 
 ;; ----------------------------------------
+;; shared fxvectors check their arguments and name themselves in the error
+
+(let ([msg-starts (lambda (prefix)
+                    (lambda (e) (and (exn:fail:contract? e)
+                                     (regexp-match? (regexp (string-append "^" (regexp-quote prefix))) (exn-message e)))))])
+  (err/rt-test (make-shared-fxvector #f) (msg-starts "make-shared-fxvector:"))
+  (err/rt-test (make-shared-fxvector -1) (msg-starts "make-shared-fxvector:"))
+  (err/rt-test (make-shared-fxvector 1.0) (msg-starts "make-shared-fxvector:"))
+  (err/rt-test (make-shared-fxvector 1 #f) (msg-starts "make-shared-fxvector:"))
+  (err/rt-test (make-shared-fxvector 1 1.5) (msg-starts "make-shared-fxvector:"))
+  (err/rt-test (shared-fxvector 1 'a) (msg-starts "shared-fxvector:"))
+  (err/rt-test (shared-fxvector 1.5) (msg-starts "shared-fxvector:")))
+(test 3 fxvector-length (make-shared-fxvector 3))
+(test 7 fxvector-ref (make-shared-fxvector 3 7) 2)
+(test 2 fxvector-ref (shared-fxvector 1 2 3) 1)
+(test 0 fxvector-length (shared-fxvector))
+
+;; ----------------------------------------
 
 (report-errs)

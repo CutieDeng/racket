@@ -9,6 +9,7 @@
    verification handles only public data. No external code. */
 
 #include "rktcrypto_digest.h"
+#include "rktcrypto_private.h"
 #include <string.h>
 #include <stdint.h>
 
@@ -190,9 +191,10 @@ static void ge_scalarmult(ge *r,const unsigned char s[32],const ge *p,const fe d
    (no secret-dependent memory access) and d=0 selects the identity. */
 static void ge_base(ge *B);
 static gec ed_comb[64][16];        /* cached-affine entries for mixed addition */
-static int ed_comb_inited=0;
-static void ed_comb_init(const fe d2){
-  ge base,tmp[16]; fe prefix[16],inv,zi,x,y; int w,d;
+static rktcrypto_once_t ed_comb_inited;
+static void ed_comb_init_tables(void){
+  ge base,tmp[16]; fe prefix[16],inv,zi,x,y,d2; int w,d;
+  curve_d2(d2);
   ge_base(&base);
   for(w=0;w<64;w++){
     ge_identity(&tmp[0]); tmp[1]=base;
@@ -209,11 +211,11 @@ static void ed_comb_init(const fe d2){
     }
     if(w+1<64){ for(d=0;d<4;d++) ge_add(&base,&base,&base,d2); }   /* base *= 16 */
   }
-  ed_comb_inited=1;
 }
+static void ed_comb_init(void){ rktcrypto_once(&ed_comb_inited,ed_comb_init_tables); }
 static void ge_scalarmult_base(ge *r,const unsigned char s[32],const fe d2){
   int w,d; gec sel;
-  if(!ed_comb_inited) ed_comb_init(d2);
+  ed_comb_init();
   ge_identity(r);
   for(w=0;w<64;w++){
     unsigned nib=(s[w>>1]>>((w&1)*4))&0xF;
@@ -610,21 +612,21 @@ static void fe64_pow22523(fe64 out,const fe64 z){
 /* curve constants and the comb table, converted from the radix-2^51 definitions on first use */
 static fe64 ed64_d, ed64_d2, ed64_sqrtm1;
 static gec64 ed64_comb[64][16] __attribute__((aligned(64)));
-static int ed64_inited=0;
+static rktcrypto_once_t ed64_inited;
 static void (*ed64_lookup)(uint64_t*,const uint64_t*,uint64_t)=0;   /* AVX-512 or AVX2 selection kernel */
-static void ed64_init(void){
+static void ed64_init_tables(void){
   fe d,d2,s; int w,i;
   curve_d(d); curve_d2(d2); curve_sqrtm1(s);
   fe64_from51(ed64_d,d); fe64_from51(ed64_d2,d2); fe64_from51(ed64_sqrtm1,s);
-  if(!ed_comb_inited) ed_comb_init(d2);
+  ed_comb_init();
   for(w=0;w<64;w++) for(i=0;i<16;i++){
     fe64_from51(ed64_comb[w][i].yplusx,ed_comb[w][i].yplusx);
     fe64_from51(ed64_comb[w][i].yminusx,ed_comb[w][i].yminusx);
     fe64_from51(ed64_comb[w][i].xy2d,ed_comb[w][i].xy2d);
     fe64_0(ed64_comb[w][i].pad);
   }
-  ed64_inited=1;
 }
+static void ed64_init(void){ rktcrypto_once(&ed64_inited,ed64_init_tables); }
 
 static void ge64_identity(ge64 *p){ fe64_0(p->X); fe64_1(p->Y); fe64_1(p->Z); fe64_0(p->T); }
 /* affine encodings of two points with one inversion (Montgomery's trick) */
@@ -691,7 +693,7 @@ static int ed25519_x86_ready(void){
   if(rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_AVX512)) ed64_lookup=ed25519_lookup_x86;
   else if(rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_AVX2)) ed64_lookup=ed25519_lookup_avx2_x86;
   else return 0;
-  if(!ed64_inited) ed64_init();
+  ed64_init();
   return 1;
 }
 static int ed25519_pubkey_x86(unsigned char pk[32],const unsigned char seed[32]){

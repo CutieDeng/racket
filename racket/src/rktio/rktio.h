@@ -577,6 +577,12 @@ intptr_t rktio_writev(rktio_t *rktio, rktio_fd_t *fd, rktio_iovec_t *iov, intptr
    for sockets, pending opens, and on Windows, so semantics match
    `rktio_write` for those cases. Empty slices (len 0) are skipped. */
 
+RKTIO_EXTERN_RESULT(rktio_result_integer) rktio_result_t *rktio_writev_r(
+   rktio_t *rktio, rktio_fd_t *rfd, rktio_iovec_t *iov, intptr_t iovcnt);
+/* Like `rktio_writev`, but using the `rktio_result_t` protocol, so the
+   error is kept with `rfd` instead of in `rktio`. Concurrency and
+   result validity are as for `rktio_write_in_r`. */
+
 /**
  * Writes up to `len` bytes from `buffer` to `rfd`.
  *
@@ -624,22 +630,26 @@ RKTIO_EXTERN_ERR(RKTIO_READ_ERROR) intptr_t rktio_read_converted_in(
 /**
  * Like `rktio_read_in`, but using the `rktio_result_t` protocol.
  * Concurrent calls with any other function must not supply the same
- * `rfd`, and the result is valid until `rfd` is used again.
+ * `rfd`. Reads, writes, read-readiness polls, and write-readiness
+ * polls (see `rktio_poll_read_ready_r`) each keep their own result,
+ * which is valid until `rfd` is used again for the same kind of call.
  */
 RKTIO_EXTERN_RESULT(rktio_result_integer) rktio_result_t *rktio_read_in_r(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t start, intptr_t end);
 
 /**
  * Like `rktio_write_in`, but using the `rktio_result_t` protocol.
  * Concurrent calls with any other function must not supply the same
- * `rfd`, and the result is valid until `rfd` is used again.
+ * `rfd`. Reads, writes, read-readiness polls, and write-readiness
+ * polls (see `rktio_poll_read_ready_r`) each keep their own result,
+ * which is valid until `rfd` is used again for the same kind of call.
  */
 RKTIO_EXTERN_RESULT(rktio_result_integer) rktio_result_t *rktio_write_in_r(
    rktio_t *rktio, rktio_fd_t *rfd, const char *buffer, intptr_t start, intptr_t end);
 
 /**
  * Like `rktio_read_converted_in`, but using the `rktio_result_t`
- * protocol. Concurrent calls with any other function must not supply
- * the same `rfd`, and the result is valid until `rfd` is used again.
+ * protocol. Concurrency and result validity are as for
+ * `rktio_read_in_r`.
  */
 RKTIO_EXTERN_RESULT(rktio_result_integer) rktio_result_t *rktio_read_converted_in_r(
    rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t start, intptr_t len, char *is_converted, intptr_t converted_start);
@@ -680,24 +690,27 @@ RKTIO_EXTERN_ERR(RKTIO_POLL_ERROR) rktio_tri_t rktio_poll_write_flushed(rktio_t 
 /**
  * Like `rktio_poll_read_ready`, but using the `rktio_result_t`
  * protocol. Can be used concurrently with other rktio calls that are
- * not for the same `rfd`. The result is valid until `rfd` is used
- * again.
+ * not for the same `rfd`. Reads, writes, read-readiness polls, and
+ * write-readiness or flushed polls each keep their own result, which
+ * is valid until `rfd` is used again for the same kind of call.
  */
 RKTIO_EXTERN_RESULT(rktio_result_integer) rktio_result_t *rktio_poll_read_ready_r(rktio_t *rktio, rktio_fd_t *rfd);
 
 /**
  * Like `rktio_poll_write_ready`, but using the `rktio_result_t`
  * protocol. Can be used concurrently with other rktio calls that are
- * not for the same `rfd`. The result is valid until `rfd` is used
- * again.
+ * not for the same `rfd`. Reads, writes, read-readiness polls, and
+ * write-readiness or flushed polls each keep their own result, which
+ * is valid until `rfd` is used again for the same kind of call.
  */
 RKTIO_EXTERN_RESULT(rktio_result_integer) rktio_result_t *rktio_poll_write_ready_r(rktio_t *rktio, rktio_fd_t *rfd);
 
 /**
  * Like `rktio_poll_write_flushed`, but using the `rktio_result_t`
  * protocol. Can be used concurrently with other rktio calls that are
- * not for the same `rfd`. The result is valid until `rfd` is used
- * again.
+ * not for the same `rfd`. Reads, writes, read-readiness polls, and
+ * write-readiness or flushed polls each keep their own result, which
+ * is valid until `rfd` is used again for the same kind of call.
  */
 RKTIO_EXTERN_RESULT(rktio_result_integer) rktio_result_t *rktio_poll_write_flushed_r(rktio_t *rktio, rktio_fd_t *rfd);
 
@@ -1315,6 +1328,13 @@ RKTIO_EXTERN rktio_ok_t rktio_process_signal(rktio_t *rktio, rktio_process_t *sp
 #define RKTIO_SIGNAL_QUIT      3
 #define RKTIO_SIGNAL_KILL      9
 #define RKTIO_SIGNAL_TERMINATE 15
+
+RKTIO_EXTERN_ATOMIC_NOERR rktio_bool_t rktio_process_signal_supported(rktio_t *rktio, int sig);
+/* Reports whether `rktio_process_signal` can send `sig` on this
+   platform: on Unix, a portable `RKTIO_SIGNAL_...` value or any OS
+   signal number from 1 up to (not including) the OS's signal count;
+   on Windows, only `RKTIO_SIGNAL_INTERRUPT`, `RKTIO_SIGNAL_KILL`, and
+   `RKTIO_SIGNAL_TERMINATE`. */
 
 /**
  * Deallocates a process record, whether or not the process has

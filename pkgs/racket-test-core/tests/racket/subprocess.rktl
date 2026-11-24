@@ -457,18 +457,56 @@
   (test #f custodian-box-value cb))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;;; signal specifiers for `subprocess-kill`
+;;; `subprocess-kill` and signal specifiers for `subprocess-signal`
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+;; `subprocess-kill` treats any true value as a request to kill, as in
+;; Racket v9.3 and earlier
+(unless (eq? 'windows (system-type))
+  (for ([force (list #t 1 2 'yes "no")])
+    (define-values (sp o i e) (subprocess #f #f #f cat))
+    (subprocess-kill sp force)
+    (test sp sync sp)
+    (test (+ 128 9) subprocess-status sp)
+    (close-output-port i)
+    (close-input-port o)
+    (close-input-port e))
+  (let ()
+    ;; reset, in case this process was started with SIGINT ignored
+    (define-values (sp o i e)
+      (parameterize ([current-subprocess-reset-signals '(interrupt)])
+        (subprocess #f #f #f cat)))
+    (subprocess-kill sp #f)
+    (test sp sync sp)
+    (test (+ 128 2) subprocess-status sp)
+    (close-output-port i)
+    (close-input-port o)
+    (close-input-port e)))
 
 ;; Bad specifiers are rejected without signaling the process:
 (let ()
   (define-values (sp o i e) (subprocess #f #f #f cat))
-  (err/rt-test (subprocess-kill sp 'sigterm))
-  (err/rt-test (subprocess-kill sp 0))
-  (err/rt-test (subprocess-kill sp 256))
-  (err/rt-test (subprocess-kill sp -15))
+  (err/rt-test (subprocess-signal sp 'sigterm))
+  (err/rt-test (subprocess-signal sp 0))
+  (err/rt-test (subprocess-signal sp 256))
+  (err/rt-test (subprocess-signal sp -15))
+  (err/rt-test (subprocess-signal sp #t))
+  (err/rt-test (subprocess-signal sp #f))
+  (err/rt-test (subprocess-signal 10 'kill))
+  ;; a number of the right form for a signal that the OS does not have
+  (case (system-type 'os*)
+    [(macosx)
+     (err/rt-test (subprocess-signal sp 32) exn:fail:unsupported?)
+     (err/rt-test (subprocess-signal sp 100) exn:fail:unsupported?)]
+    [(linux)
+     (err/rt-test (subprocess-signal sp 65) exn:fail:unsupported?)]
+    [(windows)
+     (err/rt-test (subprocess-signal sp 'quit) exn:fail:unsupported?)
+     (err/rt-test (subprocess-signal sp 'hang-up) exn:fail:unsupported?)
+     (err/rt-test (subprocess-signal sp 1) exn:fail:unsupported?)]
+    [else (void)])
   (test 'running subprocess-status sp)
-  (subprocess-kill sp 'kill)
+  (subprocess-signal sp 'kill)
   (test sp sync sp)
   (close-output-port i)
   (close-input-port o)
@@ -481,12 +519,27 @@
   (test 15 current-subprocess-custodian-mode))
 (err/rt-test (current-subprocess-custodian-mode 'sigterm))
 (err/rt-test (current-subprocess-custodian-mode 0))
+;; ... and rejects a signal the platform does not have when the
+;; parameter is set, since a custodian shutdown cannot report it:
+(case (system-type 'os*)
+  [(macosx)
+   (parameterize ([current-subprocess-custodian-mode 31])
+     (test 31 current-subprocess-custodian-mode))
+   (err/rt-test (current-subprocess-custodian-mode 32) exn:fail:unsupported?)
+   (err/rt-test (current-subprocess-custodian-mode 100) exn:fail:unsupported?)]
+  [(linux)
+   (parameterize ([current-subprocess-custodian-mode 64])
+     (test 64 current-subprocess-custodian-mode))
+   (err/rt-test (current-subprocess-custodian-mode 65) exn:fail:unsupported?)]
+  [(windows)
+   (err/rt-test (current-subprocess-custodian-mode 'quit) exn:fail:unsupported?)]
+  [else (void)])
 
 (unless (eq? 'windows (system-type))
   ;; A signal-terminated process reports 128 + signal number:
   (define (try-signal spec expect-status)
     (define-values (sp o i e) (subprocess #f #f #f cat))
-    (subprocess-kill sp spec)
+    (subprocess-signal sp spec)
     (test sp sync sp)
     (test expect-status subprocess-status sp)
     (close-output-port i)
@@ -503,10 +556,10 @@
     (define-values (sp o i e)
       (subprocess #f #f #f "/bin/sh" "-c" "trap '' INT; exec cat"))
     (sleep 0.1) ; let the shell install the trap and `exec`
-    (subprocess-kill sp 'interrupt)
+    (subprocess-signal sp 'interrupt)
     (sleep 0.1)
     (test 'running subprocess-status sp)
-    (subprocess-kill sp 'terminate)
+    (subprocess-signal sp 'terminate)
     (test sp sync sp)
     (test (+ 128 15) subprocess-status sp)
     (close-output-port i)
@@ -529,7 +582,7 @@
 (let ()
   (define-values (sp o i e) (subprocess #f #f #f cat))
   (test #f subprocess-group? sp)
-  (subprocess-kill sp 'kill)
+  (subprocess-signal sp 'kill)
   (test sp sync sp)
   (close-output-port i)
   (close-input-port o)
@@ -539,7 +592,7 @@
     (parameterize ([subprocess-group-enabled #t])
       (subprocess #f #f #f cat)))
   (test #t subprocess-group? sp)
-  (subprocess-kill sp 'kill)
+  (subprocess-signal sp 'kill)
   (test sp sync sp)
   (close-output-port i)
   (close-input-port o)
@@ -558,7 +611,7 @@
   ;; Resetting `'interrupt` makes a subprocess signalable again even
   ;; when the spawning process inherited SIGINT as ignored (as under a
   ;; shell background job); without the reset, the ignored disposition
-  ;; propagates and `subprocess-kill` with `'interrupt` is a no-op:
+  ;; propagates and `subprocess-signal` with `'interrupt` is a no-op:
   (let ()
     (define script
       (format "~s"
@@ -568,10 +621,10 @@
                      (parameterize ([current-subprocess-reset-signals
                                      (if reset? '(interrupt) '())])
                        (subprocess #f #f #f "/bin/cat")))
-                   (subprocess-kill sp 'interrupt)
+                   (subprocess-signal sp 'interrupt)
                    (define r (if (sync/timeout 1 sp) 'dead 'alive))
                    (unless (eq? r 'dead)
-                     (subprocess-kill sp 'kill)
+                     (subprocess-signal sp 'kill)
                      (sync sp))
                    (close-output-port i)
                    (close-input-port o)
@@ -592,6 +645,93 @@
     (close-output-port i)
     (close-input-port o)
     (close-input-port e)))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;;; signals around `fork`
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(unless (eq? 'windows (system-type))
+  (define (run-script script #:group? [group? #f] #:ignore-int? [ignore-int? #f])
+    (define-values (sp o i e)
+      (parameterize ([subprocess-group-enabled group?])
+        (if ignore-int?
+            (subprocess #f #f #f "/bin/sh" "-c" "trap '' INT; exec \"$0\" -e \"$1\"" self script)
+            (subprocess #f #f #f self "-e" script))))
+    (close-output-port i)
+    (define line (read-line o))
+    (sync sp)
+    (close-input-port o)
+    (close-input-port e)
+    (list (subprocess-status sp) line))
+
+  ;; A child in a new process group does not get a signal sent to the
+  ;; parent's group while the child is being created. The script runs
+  ;; in its own group, with a helper that keeps sending SIGINT to that
+  ;; group, and counts children killed by SIGINT. Mac OS still delivers
+  ;; one now and then (2 of 5000, and also in a C program that does the
+  ;; same steps), apparently a signal already on its way to the group's
+  ;; members when the child left it; without the fix, all 50 die.
+  (test #t
+        (lambda (r) (and (eqv? (car r) 0) ((string->number (cadr r)) . <= . 2)))
+        (run-script
+        #:group? #t
+        (format "~s"
+                '(parameterize-break #f
+                   (define-values (h ho hi he)
+                     (subprocess #f #f #f "/bin/sh" "-c" "trap '' INT; while :; do kill -INT 0; done"))
+                   (sleep 0.1)
+                   (define killed
+                     (for/sum ([k (in-range 50)])
+                       (define-values (sp o i e)
+                         (parameterize ([subprocess-group-enabled #t])
+                           (subprocess #f #f #f "/bin/sleep" "0.05")))
+                       (sync sp)
+                       (close-output-port i)
+                       (close-input-port o)
+                       (close-input-port e)
+                       (if (eqv? (subprocess-status sp) (+ 128 2)) 1 0)))
+                   (subprocess-kill h #t)
+                   (sync h)
+                   (printf "~a\n" killed)
+                   (flush-output)
+                   (exit 0)))))
+
+  ;; A signal sent to a group child as soon as `subprocess` returns
+  ;; is not lost
+  (test 50 'group-child-signal
+        (for/sum ([k (in-range 50)])
+          (define-values (sp o i e)
+            (parameterize ([subprocess-group-enabled #t])
+              (subprocess #f #f #f "/bin/sleep" "5")))
+          (subprocess-signal sp 'terminate)
+          (sync sp)
+          (close-output-port i)
+          (close-input-port o)
+          (close-input-port e)
+          (if (eqv? (subprocess-status sp) (+ 128 15)) 1 0)))
+
+  ;; With SIGINT inherited as ignored, a child with `'interrupt` reset
+  ;; gets a SIGINT sent as soon as `subprocess` returns
+  (test '(0 "50")
+        run-script
+        #:ignore-int? #t
+        (format "~s"
+                '(let ()
+                   (define n
+                     (for/sum ([k (in-range 50)])
+                       (define-values (sp o i e)
+                         (parameterize ([current-subprocess-reset-signals '(interrupt)])
+                           (subprocess #f #f #f "/bin/sleep" "5")))
+                       (subprocess-signal sp 'interrupt)
+                       (define r (sync/timeout 2 sp))
+                       (unless r
+                         (subprocess-signal sp 'kill)
+                         (sync sp))
+                       (close-output-port i)
+                       (close-input-port o)
+                       (close-input-port e)
+                       (if (and r (eqv? (subprocess-status sp) (+ 128 2))) 1 0)))
+                   (printf "~a\n" n)))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;; process groups
@@ -893,7 +1033,7 @@
    (lambda (f) (f))
    (for/list ([i 10])
      (define-values (sp o i e) (subprocess #f #f #f cat))
-     (subprocess-kill sp 'kill)
+     (subprocess-signal sp 'kill)
      (lambda ()
        (close-output-port i)
        (close-input-port o)

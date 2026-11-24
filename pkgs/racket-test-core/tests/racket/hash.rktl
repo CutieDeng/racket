@@ -1240,5 +1240,172 @@
     (black-box ht)))
 
 ;; ----------------------------------------
+;; A break must not escape while a thread holds the lock of an
+;; `equal?`-based mutable table, since that would leave the lock held
+;; and block every later operation on the table. A break that arrives
+;; meanwhile is delivered after the operation, while a thread that is
+;; blocked waiting for the lock can still be broken.
+
+(let ()
+  ;; Hashing a `hook-key` runs its procedure, which lets a test hold
+  ;; a table's lock for as long as it wants
+  (struct hook-key (n proc)
+    #:property prop:equal+hash
+    (list (lambda (a b rec) (= (hook-key-n a) (hook-key-n b)))
+          (lambda (a rec) ((hook-key-proc a)) (hook-key-n a))
+          (lambda (a rec) 1)))
+
+  ;; Tables are not passed to `test`, because printing a table whose
+  ;; lock is stuck would block
+  (define (usable? ht)
+    (and (sync/timeout 5 (thread (lambda () (hash-ref ht 'other #f))))
+         #t))
+
+  (define (make-blocking-key n)
+    (define entered (make-semaphore))
+    (define go (make-semaphore))
+    (values (hook-key n (lambda ()
+                          (semaphore-post entered)
+                          (sync (semaphore-peek-evt go))))
+            entered
+            go))
+
+  (for ([make (in-list (list make-hash make-weak-hash make-ephemeron-hash make-hashalw))])
+    ;; The lock holder is not broken in the middle of an operation;
+    ;; the break arrives after it
+    (let ()
+      (define ht (make))
+      (define-values (k entered go) (make-blocking-key 1))
+      (define result #f)
+      (define broken? #f)
+      (define break-enabled-inside #f)
+      ;; Kept reachable, so a weak table keeps the entry
+      (define k1 (hook-key 1 (lambda ()
+                               (set! break-enabled-inside (break-enabled))
+                               ((hook-key-proc k)))))
+      (define t (thread (lambda ()
+                          (with-handlers ([exn:break? (lambda (e) (set! broken? #t))])
+                            (hash-set! ht k1 'v)
+                            (set! result 'done)))))
+      (sync entered)
+      (break-thread t)
+      (sleep 0.05)
+      (semaphore-post go)
+      (test t sync/timeout 5 t)
+      (test #t values broken?)
+      (test #f values result)
+      (test #f values break-enabled-inside)
+      (define ok? (usable? ht))
+      (test #t values ok?)
+      (when ok?
+        (test 'v values (hash-ref ht k1 #f))))
+
+    ;; A thread blocked waiting for the lock can be broken, and the
+    ;; lock is not affected
+    (let ()
+      (define ht (make))
+      (define-values (k entered go) (make-blocking-key 2))
+      (define holder (thread (lambda () (hash-set! ht k 'v))))
+      (sync entered)
+      (define waiter-broken? #f)
+      (define waiter-started (make-semaphore))
+      (define waiter (thread (lambda ()
+                               (with-handlers ([exn:break? (lambda (e) (set! waiter-broken? #t))])
+                                 (semaphore-post waiter-started)
+                                 (hash-ref ht 'other #f)))))
+      (sync waiter-started)
+      (sleep 0.05)
+      (break-thread waiter)
+      (test waiter sync/timeout 5 waiter)
+      (test #t values waiter-broken?)
+      (semaphore-post go)
+      (test holder sync/timeout 5 holder)
+      (define ok? (usable? ht))
+      (test #t values ok?)
+      (when ok?
+        (test 'v values (hash-ref ht k #f))))
+
+    ;; A thread that holds one table's lock and waits for another's
+    ;; is not broken while waiting, since it would leave the first
+    ;; lock held
+    (let ()
+      (define outer (make))
+      (define inner (make))
+      (define-values (k entered go) (make-blocking-key 3))
+      (define holder (thread (lambda () (hash-set! inner k 'v))))
+      (sync entered)
+      (define outer-entered (make-semaphore))
+      (define broken? #f)
+      (define result #f)
+      (define t (thread (lambda ()
+                          (with-handlers ([exn:break? (lambda (e) (set! broken? #t))])
+                            (hash-set! outer
+                                       (hook-key 4 (lambda ()
+                                                     (semaphore-post outer-entered)
+                                                     (hash-ref inner 'other #f)))
+                                       'w)
+                            (set! result 'done)))))
+      (sync outer-entered)
+      (sleep 0.05)
+      (break-thread t)
+      (sleep 0.05)
+      (semaphore-post go)
+      (test holder sync/timeout 5 holder)
+      (test t sync/timeout 5 t)
+      (test #t values broken?)
+      (test #f values result)
+      (test #t values (usable? inner))
+      (test #t values (usable? outer)))
+
+    ;; A thread created by a key's hash procedure starts with breaks
+    ;; disabled, like the creator, but it can enable them
+    (let ()
+      (define ht (make))
+      (define worker #f)
+      (define worker-initially-enabled 'unset)
+      (define worker-broken? #f)
+      (define started (make-semaphore))
+      (hash-set! ht (hook-key 5 (lambda ()
+                                  (unless worker
+                                    (set! worker
+                                          (thread (lambda ()
+                                                    (set! worker-initially-enabled (break-enabled))
+                                                    (with-handlers ([exn:break? (lambda (e) (set! worker-broken? #t))])
+                                                      (break-enabled #t)
+                                                      (semaphore-post started)
+                                                      (sync (make-semaphore)))))))))
+                 'v)
+      (sync started)
+      (break-thread worker)
+      (test worker sync/timeout 5 worker)
+      (test #f values worker-initially-enabled)
+      (test #t values worker-broken?))
+
+    ;; Breaks that arrive when the lock holder is swapped out (as
+    ;; opposed to blocked in a key procedure) do not leave the lock held
+    (let ()
+      (define ht (make))
+      (define key (for/list ([i 20000]) (string->path (format "/a/b/~a" i))))
+      (hash-set! ht key 1)
+      ;; Breaks are enabled only inside the handler's body, so that
+      ;; none is delivered between iterations
+      (define t (thread (lambda ()
+                          (parameterize-break #f
+                            (let loop ()
+                              (with-handlers ([exn:break? void])
+                                (parameterize-break #t
+                                  (let loop2 ()
+                                    (hash-ref ht (map values key) #f)
+                                    (loop2))))
+                              (loop))))))
+      (define ok? (for/and ([i (in-range 100)])
+                    (sleep (* (random) 0.003))
+                    (break-thread t)
+                    (or (positive? (modulo i 10))
+                        (usable? ht))))
+      (kill-thread t)
+      (test #t values ok?))))
+
+;; ----------------------------------------
 
 (report-errs)

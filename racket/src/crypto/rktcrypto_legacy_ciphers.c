@@ -8,6 +8,7 @@
    designs. */
 
 #include "rktcrypto_cipher.h"
+#include "rktcrypto_private.h"
 #include <string.h>
 #include <stdint.h>
 
@@ -44,8 +45,8 @@ static uint32_t DES_SP[8][64];
 /* Byte-indexed IP/FP: IP_T[i][v] = IP applied to value v placed at input byte i.
    IP(x) = OR_i IP_T[i][byte_i(x)] -- no 64-bit permutation loop per block. */
 static uint64_t DES_IP_T[8][256], DES_FP_T[8][256];
-static int des_sp_inited=0;
-static void des_sp_init(void){
+static rktcrypto_once_t des_sp_inited;
+static void des_sp_init_tables(void){
   int b,j,v;
   for(b=0;b<8;b++) for(j=0;j<64;j++){
     int row=((j>>5)<<1)|(j&1), col=(j>>1)&0xF;
@@ -57,15 +58,15 @@ static void des_sp_init(void){
     DES_IP_T[b][v]=des_perm(in,DES_IP,64,64);
     DES_FP_T[b][v]=des_perm(in,DES_FP,64,64);
   }
-  des_sp_inited=1;
 }
+static void des_sp_init(void) { rktcrypto_once(&des_sp_inited, des_sp_init_tables); }
 /* Subkey stored PRE-SPLIT into its eight 6-bit groups (des_key[r][b]) so the
    feistel hot loop does no per-lookup subkey shift and no post-XOR mask: each
    R-window (<=0x3f) XOR a 6-bit key group (<=0x3f) indexes SP directly. */
 typedef struct { unsigned char g[16][8]; } des_ks;
 static void des_schedule(const unsigned char k[8], des_ks *ks){
   uint64_t key=0, cd, sk; uint32_t C,D; int r,b;
-  if(!des_sp_inited) des_sp_init();
+  des_sp_init();
   { int i; for(i=0;i<8;i++) key=(key<<8)|k[i]; }
   cd=des_perm(key,DES_PC1,56,64); C=(cd>>28)&0xFFFFFFF; D=cd&0xFFFFFFF;
   for(r=0;r<16;r++){ int s=DES_SH[r];
@@ -1222,8 +1223,8 @@ static void cam_store64(unsigned char *p,uint64_t v){ v=__builtin_bswap64(v); me
    8 XORed 64-bit lookups. Generated once by evaluating the exact z-formulas with
    a single active y (guaranteed bit-identical to the byte-wise version). */
 static uint64_t CAM_SP[8][256];
-static int cam_sp_inited=0;
-static void cam_sp_init(void){
+static rktcrypto_once_t cam_sp_inited;
+static void cam_sp_init_tables(void){
   int j,b,i;
   for(j=0;j<8;j++) for(b=0;b<256;b++){
     unsigned char y[8]={0,0,0,0,0,0,0,0}, z[8]; uint64_t r=0;
@@ -1244,8 +1245,8 @@ static void cam_sp_init(void){
     for(i=0;i<8;i++) r=(r<<8)|z[i];
     CAM_SP[j][b]=r;
   }
-  cam_sp_inited=1;
 }
+static void cam_sp_init(void) { rktcrypto_once(&cam_sp_inited, cam_sp_init_tables); }
 static uint64_t cam_F(uint64_t X,uint64_t k){
   uint64_t u=X^k;
   return CAM_SP[0][(u>>56)&0xff]^CAM_SP[1][(u>>48)&0xff]^CAM_SP[2][(u>>40)&0xff]^CAM_SP[3][(u>>32)&0xff]
@@ -1263,7 +1264,7 @@ static uint64_t CAM_LO(cam_u128 x){ return (uint64_t)x; }
 typedef struct { uint64_t kw[4],k[24],ke[6]; int nr; } cam_key;
 static void cam_schedule(const unsigned char *key,int keylen,cam_key *ck){
   cam_u128 KL,KR=0,KA,KB=0; uint64_t D1,D2;
-  if(!cam_sp_inited) cam_sp_init();
+  cam_sp_init();
   KL=((cam_u128)cam_load64(key)<<64)|cam_load64(key+8);
   if(keylen==24){ uint64_t hi=cam_load64(key+16); KR=((cam_u128)hi<<64)|(uint64_t)(~hi); }
   else if(keylen==32){ KR=((cam_u128)cam_load64(key+16)<<64)|cam_load64(key+24); }

@@ -165,7 +165,8 @@
 ;; thread scheduler may be in atomic mode. In fact, the engine
 ;; and control layer may be in uninterrupted mode, so don't
 ;; do anything that might use "control.ss" (especially in logging).
-;; Startup window (REPL boot to prompt): collect only generation 0 and
+;; Startup window (the load of the built-in init library; see
+;; "main.sps"): collect only generation 0 and
 ;; promote survivors exactly once -- no gen-1+ or major collections and
 ;; no counter advance -- so startup state is copied at most once.  The
 ;; normal policy resumes when `set-startup-gc-mode!` turns it off.

@@ -468,6 +468,7 @@
           core-pvector-install-struct-property!
           core-pvector-literal-emit!
           core-pvector-literal->pvector
+          core-pvector-literal-body-shape
           core-pvector-structure-table
 
           ;; sek (transient sequence) runtime candidate

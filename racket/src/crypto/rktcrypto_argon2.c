@@ -189,23 +189,36 @@ int rktcrypto_argon2id(const unsigned char *pwd, intptr_t pwdlen_,
                        intptr_t t_cost_, intptr_t m_cost_, intptr_t parallelism_,
                        unsigned char *out, intptr_t outlen_)
 {
-  uint32_t pwdlen = (uint32_t)pwdlen_, saltlen = (uint32_t)saltlen_;
-  uint32_t secretlen = (uint32_t)secretlen_, adlen = (uint32_t)adlen_;
-  uint32_t t_cost = (uint32_t)t_cost_, m_cost = (uint32_t)m_cost_;
-  uint32_t parallelism = (uint32_t)parallelism_, outlen = (uint32_t)outlen_;
+  uint32_t pwdlen, saltlen;
+  uint32_t secretlen, adlen;
+  uint32_t t_cost, m_cost;
+  uint32_t parallelism, outlen;
   uint32_t memory_blocks, segment_length, lane_length;
   uint64_t *memory;
   unsigned char h0[72]; /* 64-byte BLAKE2b + two 4-byte fields */
   uint32_t lane, slice, pass, i;
 
-  if (parallelism < 1 || t_cost < 1 || outlen < 4) return 0;
-  if (m_cost < 8 * parallelism) m_cost = 8 * parallelism;
+  /* RFC 9106 section 3.1: lengths, t and m fit 32 bits, p is at most 2^24-1. Checked
+     on the full-width arguments, before any 32-bit arithmetic. */
+  if (pwdlen_ < 0 || saltlen_ < 0 || secretlen_ < 0 || adlen_ < 0) return 0;
+  if ((uint64_t)pwdlen_ > 0xFFFFFFFFu || (uint64_t)saltlen_ > 0xFFFFFFFFu
+      || (uint64_t)secretlen_ > 0xFFFFFFFFu || (uint64_t)adlen_ > 0xFFFFFFFFu) return 0;
+  if (parallelism_ < 1 || parallelism_ > 0xFFFFFF) return 0;
+  if (t_cost_ < 1 || (uint64_t)t_cost_ > 0xFFFFFFFFu) return 0;
+  if (m_cost_ < 0 || (uint64_t)m_cost_ > 0xFFFFFFFFu) return 0;
+  if (outlen_ < 4 || (uint64_t)outlen_ > 0xFFFFFFFFu) return 0;
+  pwdlen = (uint32_t)pwdlen_; saltlen = (uint32_t)saltlen_;
+  secretlen = (uint32_t)secretlen_; adlen = (uint32_t)adlen_;
+  t_cost = (uint32_t)t_cost_; m_cost = (uint32_t)m_cost_;
+  parallelism = (uint32_t)parallelism_; outlen = (uint32_t)outlen_;
+  if (m_cost < 8 * parallelism) m_cost = 8 * parallelism;   /* p <= 2^24-1: no wrap */
 
   memory_blocks = m_cost;
   segment_length = memory_blocks / (parallelism * 4);
   memory_blocks = segment_length * parallelism * 4;
   lane_length = segment_length * 4;
 
+  if ((uint64_t)memory_blocks > (uint64_t)SIZE_MAX / ARGON2_BLOCK_SIZE) return 0;
   memory = (uint64_t *)malloc((size_t)memory_blocks * ARGON2_BLOCK_SIZE);
   if (!memory) return 0;
 

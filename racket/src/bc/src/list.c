@@ -2707,8 +2707,66 @@ Scheme_Hash_Table *scheme_make_hash_table_eqv()
   return t;
 }
 
+/* A mutable table's `mutex` is a semaphore that is held while an
+   operation on the table runs. The operation can call Racket code (a
+   key's `equal?` or hash procedure) or reach a fuel check, where the
+   thread can be swapped out, and a break raised there would escape
+   with the semaphore still held, so every later operation on the
+   table would block. Breaks are therefore disabled from right after
+   the semaphore is acquired until right after it is posted, and a
+   break that arrived meanwhile is raised then. Acquiring does not
+   disable breaks, so a thread blocked waiting for the table can still
+   be broken; once scheme_wait_sema() has the post it returns without
+   checking for a break, so none can escape between acquiring and
+   disabling (except on its path for a waiter that is picked and then
+   found user-suspended, which can block with the post consumed). A
+   thread that holds one table while waiting for another is not
+   breakable while waiting, since a break would leave the first table
+   held. A non-break exception, a kill, or code in a key procedure
+   that enables breaks itself (`parameterize-break`, `break-enabled`,
+   `sync/enable-break`, ...) still leaves the semaphore held.
+
+   Each lock region gets a fresh break cell. scheme_push_break_enable()
+   can reuse a recycled cell that is already enabled for this thread
+   (for example through a saved `current-break-parameterization`),
+   which would leave breaks enabled while the semaphore is held. A
+   cell shared between regions would let a key procedure that enables
+   breaks in an inner region enable them for the rest of an enclosing
+   region, or for a thread created inside a region.
+
+   After the post, the break check runs only when a break is pending
+   for the thread; it skips check_ready_break(), so a Ctrl-C or place
+   break that has not yet been moved to the thread is raised at the
+   thread's next scheduler check (a fuel check or a blocking wait),
+   as for other primitives.
+
+   These are macros, and the frame push and pop are written out, to
+   keep the cost per table operation low. `cf` points to a
+   Scheme_Cont_Frame_Data in the caller. */
+
+#define lock_table(mutex, cf)                                           \
+  do {                                                                  \
+    Scheme_Object *lock_cell_;                                          \
+    scheme_wait_sema(mutex, 0);                                         \
+    lock_cell_ = scheme_make_thread_cell(scheme_false, 1);              \
+    (cf)->cont_mark_pos = MZ_CONT_MARK_POS;                             \
+    (cf)->cont_mark_stack = MZ_CONT_MARK_STACK;                         \
+    MZ_CONT_MARK_POS += 2;                                              \
+    scheme_set_cont_mark(scheme_break_enabled_key, lock_cell_);         \
+  } while (0)
+
+#define unlock_table(mutex, cf)                                         \
+  do {                                                                  \
+    scheme_post_sema(mutex);                                            \
+    MZ_CONT_MARK_POS = (cf)->cont_mark_pos;                             \
+    MZ_CONT_MARK_STACK = (cf)->cont_mark_stack;                         \
+    if (scheme_current_thread->external_break)                          \
+      scheme_check_break_now();                                         \
+  } while (0)
+
 Scheme_Object *scheme_checked_hash_count(int argc, Scheme_Object *argv[])
 {
+  Scheme_Cont_Frame_Data cframe;
   Scheme_Object *v = argv[0];
 
   if (SCHEME_CHAPERONEP(v)) 
@@ -2726,7 +2784,7 @@ Scheme_Object *scheme_checked_hash_count(int argc, Scheme_Object *argv[])
     Scheme_Bucket **buckets, *bucket;
     const char *key;
 
-    if (t->mutex) scheme_wait_sema(t->mutex,0);
+    if (t->mutex) lock_table(t->mutex, &cframe);
 
     buckets = t->buckets;
     weak = t->weak;
@@ -2745,7 +2803,7 @@ Scheme_Object *scheme_checked_hash_count(int argc, Scheme_Object *argv[])
       SCHEME_USE_FUEL(1);
     }
 
-    if (t->mutex) scheme_post_sema(t->mutex);
+    if (t->mutex) unlock_table(t->mutex, &cframe);
 
     return scheme_make_integer(count);
   } else {
@@ -2756,6 +2814,7 @@ Scheme_Object *scheme_checked_hash_count(int argc, Scheme_Object *argv[])
 
 static Scheme_Object *hash_table_copy(int argc, Scheme_Object *argv[])
 {
+  Scheme_Cont_Frame_Data cframe;
   Scheme_Object *v = argv[0];
 
   if (SCHEME_NP_CHAPERONEP(v) && (SCHEME_HASHTP(SCHEME_CHAPERONE_VAL(v))
@@ -2765,16 +2824,16 @@ static Scheme_Object *hash_table_copy(int argc, Scheme_Object *argv[])
   if (SCHEME_HASHTP(v)) {
     Scheme_Object *o;
     Scheme_Hash_Table *t = (Scheme_Hash_Table *)v;
-    if (t->mutex) scheme_wait_sema(t->mutex,0);
+    if (t->mutex) lock_table(t->mutex, &cframe);
     o = (Scheme_Object *)scheme_clone_hash_table(t);
-    if (t->mutex) scheme_post_sema(t->mutex);
+    if (t->mutex) unlock_table(t->mutex, &cframe);
     return o;
   } else if (SCHEME_BUCKTP(v)) {
     Scheme_Object *o;
     Scheme_Bucket_Table *t = (Scheme_Bucket_Table *)v;
-    if (t->mutex) scheme_wait_sema(t->mutex,0);
+    if (t->mutex) lock_table(t->mutex, &cframe);
     o = (Scheme_Object *)scheme_clone_bucket_table(t);
-    if (t->mutex) scheme_post_sema(t->mutex);
+    if (t->mutex) unlock_table(t->mutex, &cframe);
     return o;
   } else if (SCHEME_HASHTRP(v)) {
     return scheme_hash_tree_copy(v);
@@ -3016,6 +3075,7 @@ int scheme_is_hash_tree_equal_always(Scheme_Object *o)
 
 static Scheme_Object *hash_table_put_bang(int argc, Scheme_Object *argv[])
 {
+  Scheme_Cont_Frame_Data cframe;
   Scheme_Object *v = argv[0];
 
   if (SCHEME_NP_CHAPERONEP(v) && (SCHEME_HASHTP(SCHEME_CHAPERONE_VAL(v))
@@ -3023,15 +3083,15 @@ static Scheme_Object *hash_table_put_bang(int argc, Scheme_Object *argv[])
     scheme_chaperone_hash_set(v, argv[1], argv[2]);
   else if (SCHEME_BUCKTP(v)) {
     Scheme_Bucket_Table *t = (Scheme_Bucket_Table *)v;
-    if (t->mutex) scheme_wait_sema(t->mutex,0);
+    if (t->mutex) lock_table(t->mutex, &cframe);
     scheme_add_to_table(t, (char *)argv[1], (void *)argv[2], 0);
-    if (t->mutex) scheme_post_sema(t->mutex);
+    if (t->mutex) unlock_table(t->mutex, &cframe);
   } else if (!SCHEME_HASHTP(v) || !SCHEME_MUTABLEP(v)) {
     scheme_wrong_contract("hash-set!", "(and/c hash? (not/c immutable?))", 0, argc, argv);
   } else if (((Scheme_Hash_Table *)v)->mutex) {
-    scheme_wait_sema(((Scheme_Hash_Table *)v)->mutex, 0);
+    lock_table(((Scheme_Hash_Table *)v)->mutex, &cframe);
     scheme_hash_set((Scheme_Hash_Table *)v, argv[1], argv[2]);
-    scheme_post_sema(((Scheme_Hash_Table *)v)->mutex);
+    unlock_table(((Scheme_Hash_Table *)v)->mutex, &cframe);
   } else {
     scheme_hash_set((Scheme_Hash_Table *)v, argv[1], argv[2]);
   }
@@ -3096,6 +3156,7 @@ static int scheme_chaperoned_hashp(Scheme_Object *v)
 
 static Scheme_Object *gen_hash_table_get(int argc, Scheme_Object *argv[])
 {
+  Scheme_Cont_Frame_Data cframe;
   Scheme_Object *v;
 
   v = argv[0];
@@ -3103,9 +3164,9 @@ static Scheme_Object *gen_hash_table_get(int argc, Scheme_Object *argv[])
   if (SCHEME_HASHTP(v)) {
     if (((Scheme_Hash_Table *)v)->mutex) {
       Scheme_Hash_Table *t = (Scheme_Hash_Table *)v;
-      scheme_wait_sema(t->mutex, 0);
+      lock_table(t->mutex, &cframe);
       v = scheme_hash_get(t, argv[1]);
-      scheme_post_sema(t->mutex);
+      unlock_table(t->mutex, &cframe);
     } else {
       v = scheme_hash_get((Scheme_Hash_Table *)v, argv[1]);
     }
@@ -3115,9 +3176,9 @@ static Scheme_Object *gen_hash_table_get(int argc, Scheme_Object *argv[])
     v = scheme_chaperone_hash_get(v, argv[1]);
   else if (SCHEME_BUCKTP(v)) {
     Scheme_Bucket_Table *t = (Scheme_Bucket_Table *)v;
-    if (t->mutex) scheme_wait_sema(t->mutex, 0);
+    if (t->mutex) lock_table(t->mutex, &cframe);
     v = (Scheme_Object *)scheme_lookup_in_table(t, (char *)argv[1]);
-    if (t->mutex) scheme_post_sema(t->mutex);
+    if (t->mutex) unlock_table(t->mutex, &cframe);
   } else {
     scheme_wrong_contract("hash-ref", "hash?", 0, argc, argv);
     return NULL;
@@ -3158,22 +3219,23 @@ Scheme_Object *scheme_checked_hash_ref(int argc, Scheme_Object *argv[]) XFORM_AS
 
 Scheme_Object *hash_table_ref_key(int argc, Scheme_Object *argv[])
 {
+  Scheme_Cont_Frame_Data cframe;
   Scheme_Object *v = argv[0];
 
   if (SCHEME_HASHTP(v)) {
     Scheme_Hash_Table *t = (Scheme_Hash_Table *)v;
-    if (t->mutex) scheme_wait_sema(t->mutex, 0);
+    if (t->mutex) lock_table(t->mutex, &cframe);
     v = scheme_hash_get_key(t, argv[1]);
-    if (t->mutex) scheme_post_sema(t->mutex);
+    if (t->mutex) unlock_table(t->mutex, &cframe);
   } else if (SCHEME_HASHTRP(v)) {
     v = scheme_hash_tree_get_key((Scheme_Hash_Tree *)v, argv[1]);
   } else if (scheme_chaperoned_hashp(v)) {
     v = scheme_chaperone_hash_get_key(v, argv[1]);
   } else if (SCHEME_BUCKTP(v)) {
     Scheme_Bucket_Table *t = (Scheme_Bucket_Table *)v;
-    if (t->mutex) scheme_wait_sema(t->mutex, 0);
+    if (t->mutex) lock_table(t->mutex, &cframe);
     v = (Scheme_Object *)scheme_lookup_key_in_table(t, (char *)argv[1]);
-    if (t->mutex) scheme_post_sema(t->mutex);
+    if (t->mutex) unlock_table(t->mutex, &cframe);
   } else {
     scheme_wrong_contract("hash-ref-key", "hash?", 0, argc, argv);
     return NULL;
@@ -3187,6 +3249,7 @@ Scheme_Object *hash_table_ref_key(int argc, Scheme_Object *argv[])
 
 static Scheme_Object *hash_table_remove_bang(int argc, Scheme_Object *argv[])
 {
+  Scheme_Cont_Frame_Data cframe;
   Scheme_Object *v;
 
   v = argv[0];
@@ -3203,18 +3266,18 @@ static Scheme_Object *hash_table_remove_bang(int argc, Scheme_Object *argv[])
   if (SCHEME_BUCKTP(v)) {
     Scheme_Bucket *b;
     Scheme_Bucket_Table *t = (Scheme_Bucket_Table *)v;
-    if (t->mutex) scheme_wait_sema(t->mutex, 0);
+    if (t->mutex) lock_table(t->mutex, &cframe);
     b = scheme_bucket_or_null_from_table((Scheme_Bucket_Table *)v, (char *)argv[1], 0);
     if (b) {
       HT_EXTRACT_WEAK(b->key) = NULL;
       b->val = NULL;
     }
-    if (t->mutex) scheme_post_sema(t->mutex);
+    if (t->mutex) unlock_table(t->mutex, &cframe);
   } else{
     Scheme_Hash_Table *t = (Scheme_Hash_Table *)v;
-    if (t->mutex) scheme_wait_sema(t->mutex, 0);
+    if (t->mutex) lock_table(t->mutex, &cframe);
     scheme_hash_set(t, argv[1], NULL);
-    if (t->mutex) scheme_post_sema(t->mutex);
+    if (t->mutex) unlock_table(t->mutex, &cframe);
   }
 
   return scheme_void;
@@ -3235,6 +3298,7 @@ static Scheme_Object *hash_table_remove(int argc, Scheme_Object *argv[])
 
 static Scheme_Object *hash_table_clear_bang(int argc, Scheme_Object *argv[])
 {
+  Scheme_Cont_Frame_Data cframe;
   Scheme_Object *v, *v2;
 
   v = argv[0];
@@ -3272,14 +3336,14 @@ static Scheme_Object *hash_table_clear_bang(int argc, Scheme_Object *argv[])
 
   if (SCHEME_BUCKTP(v)) {
     Scheme_Bucket_Table *t = (Scheme_Bucket_Table *)v;
-    if (t->mutex) scheme_wait_sema(t->mutex, 0);
+    if (t->mutex) lock_table(t->mutex, &cframe);
     scheme_clear_bucket_table(t);
-    if (t->mutex) scheme_post_sema(t->mutex);
+    if (t->mutex) unlock_table(t->mutex, &cframe);
   } else{
     Scheme_Hash_Table *t = (Scheme_Hash_Table *)v;
-    if (t->mutex) scheme_wait_sema(t->mutex, 0);
+    if (t->mutex) lock_table(t->mutex, &cframe);
     scheme_clear_hash_table(t);
-    if (t->mutex) scheme_post_sema(t->mutex);
+    if (t->mutex) unlock_table(t->mutex, &cframe);
   }
 
   return scheme_void;
@@ -3910,6 +3974,7 @@ static Scheme_Object *chaperone_hash_op_overflow(const char *who, Scheme_Object 
 static Scheme_Object *chaperone_hash_op(const char *who, Scheme_Object *o, Scheme_Object *k,
                                         Scheme_Object *v, int mode, Scheme_Object *key_wraps)
 {
+  Scheme_Cont_Frame_Data cframe;
   Scheme_Object *wraps = NULL;
 
   while (1) {
@@ -3923,16 +3988,16 @@ static Scheme_Object *chaperone_hash_op(const char *who, Scheme_Object *o, Schem
         Scheme_Object *interned_key = NULL;
         if (SCHEME_HASHTP(o)) {
           Scheme_Hash_Table *t = (Scheme_Hash_Table *)o;
-          if (t->mutex) scheme_wait_sema(t->mutex, 0);
+          if (t->mutex) lock_table(t->mutex, &cframe);
           v = scheme_hash_get_w_key_wraps(t, k, key_wraps, &interned_key);
-          if (t->mutex) scheme_post_sema(t->mutex);
+          if (t->mutex) unlock_table(t->mutex, &cframe);
         } else if (SCHEME_HASHTRP(o))
           v = scheme_hash_tree_get_w_key_wraps((Scheme_Hash_Tree *)o, k, key_wraps, &interned_key);
         else {
           Scheme_Bucket_Table *t = (Scheme_Bucket_Table *)o;
-          if (t->mutex) scheme_wait_sema(t->mutex, 0);
+          if (t->mutex) lock_table(t->mutex, &cframe);
           v = scheme_lookup_in_table_w_key_wraps(t, (const char *)k, key_wraps, &interned_key);
-          if (t->mutex) scheme_post_sema(t->mutex);
+          if (t->mutex) unlock_table(t->mutex, &cframe);
         }
         if (mode == 0)
           return v;
@@ -3942,9 +4007,9 @@ static Scheme_Object *chaperone_hash_op(const char *who, Scheme_Object *o, Schem
         /* hash-set! or hash-remove! */
         if (SCHEME_HASHTP(o)) {
           Scheme_Hash_Table *t = (Scheme_Hash_Table *)o;
-          if (t->mutex) scheme_wait_sema(t->mutex, 0);
+          if (t->mutex) lock_table(t->mutex, &cframe);
           scheme_hash_set_w_key_wraps(t, k, v, key_wraps);
-          if (t->mutex) scheme_post_sema(t->mutex);
+          if (t->mutex) unlock_table(t->mutex, &cframe);
         } else if (SCHEME_HASHTRP(o)) {
           o = (Scheme_Object *)scheme_hash_tree_set_w_key_wraps((Scheme_Hash_Tree *)o, k, v, key_wraps);
           while (wraps) {
@@ -3955,18 +4020,18 @@ static Scheme_Object *chaperone_hash_op(const char *who, Scheme_Object *o, Schem
         } else if (!v) {
           Scheme_Bucket_Table *t = (Scheme_Bucket_Table *)o;
           Scheme_Bucket *b;
-          if (t->mutex) scheme_wait_sema(t->mutex, 0);
+          if (t->mutex) lock_table(t->mutex, &cframe);
           b = scheme_bucket_or_null_from_table_w_key_wraps(t, (char *)k, 0, key_wraps);
-          if (t->mutex) scheme_post_sema(t->mutex);
+          if (t->mutex) unlock_table(t->mutex, &cframe);
           if (b) {
             HT_EXTRACT_WEAK(b->key) = NULL;
             b->val = NULL;
           }
         } else {
           Scheme_Bucket_Table *t = (Scheme_Bucket_Table *)o;
-          if (t->mutex) scheme_wait_sema(t->mutex, 0);
+          if (t->mutex) lock_table(t->mutex, &cframe);
           scheme_add_to_table_w_key_wraps(t, (const char *)k, v, 0, key_wraps);
-          if (t->mutex) scheme_post_sema(t->mutex);
+          if (t->mutex) unlock_table(t->mutex, &cframe);
         }
         return scheme_void;
       } else if (mode == 3)

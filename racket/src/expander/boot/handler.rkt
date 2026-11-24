@@ -55,10 +55,12 @@
               (lambda () ((current-load) (car use-path/src) expect-module))))
           (let-values ([(the-module-declare-source file-type the-path)
                         ;; startup pack: a source path that the pack indexes
-                        ;; loads from its compiled form without the
-                        ;; timestamp checks of `choose-file-to-load`
+                        ;; loads from its compiled form when the member
+                        ;; still stands for its files (the same choice
+                        ;; that `choose-file-to-load` would make)
                         (let ([pack-zo (and (pack-enabled?)
                                             (eq? (current-load) default-load-handler)
+                                            (pack-params-ok?)
                                             (pack-zo-for-source path))])
                           (if pack-zo
                               (values #f 'zo pack-zo)
