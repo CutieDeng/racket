@@ -107,7 +107,7 @@
           (cadr client-outcome))]))   ; return the client input port for inspection
 
 (define (server-ctx-with-test-cert)
-  (define c (ssl-make-server-context 'tls13))
+  (define c (ssl-make-server-context 'auto))
   (ssl-load-certificate-chain! c test-pem)
   (ssl-load-private-key! c test-pem)
   c)
@@ -384,7 +384,7 @@
      ;;     server (ssl-set-verify!) requests + verifies it.
      (let ()
        (define (mk-server)
-         (define c (ssl-make-server-context 'tls13))
+         (define c (ssl-make-server-context 'auto))
          (ssl-load-certificate-chain! c (build-path mtls-dir "server.pem"))
          (ssl-load-private-key! c (build-path mtls-dir "server.pem"))
          (ssl-set-verify! c #t)
