@@ -47,6 +47,7 @@
          conn-peer-address
          conn-error
          conn-receive!
+         conn-stateless-reset!
          conn-next-datagram!
          conn-next-timeout
          conn-handle-timeout!
@@ -402,13 +403,27 @@
              [else dcid]))))
      (with-handlers ([exn:fail:quic? (lambda (e) (local-error! c e now))])
        (retry-stash! c now))
-     (when (and (not processed?) (stateless-reset? c bs))
-       ;; RFC 9000 §10.3.1: the peer lost the connection; drain without sending
-       (set-conn-state! c 'draining)
-       (set-conn-close-deadline! c (closing-period c now))
-       (set-conn-error! c (list 'stateless-reset))
-       (push-event! c (list 'closed #f "stateless reset" 'stateless-reset)))
+     (when (and (not processed?) (stateless-reset? c bs)) (drain-after-reset! c now))
      (set-amplification-limited! (conn-recovery c) (amplification-limited? c) now)]))
+
+;; RFC 9000 §10.3.1: the peer lost the connection; drain without sending
+(define (drain-after-reset! c now)
+  (set-conn-state! c 'draining)
+  (set-conn-close-deadline! c (closing-period c now))
+  (set-conn-error! c (list 'stateless-reset))
+  (push-event! c (list 'closed #f "stateless reset" 'stateless-reset)))
+
+;; For a datagram that has none of this connection's IDs (the endpoint could not tell whose it is):
+;; only whether it is a stateless reset from the peer; #t when it is, and the connection drains.
+;; Nothing else changes. Such a datagram is not attributed to the connection, so it is not counted
+;; as received from the peer's address (RFC 9000 §8.1 counts datagrams "uniquely attributed to a
+;; single connection"), and it does not make a closing connection send its CONNECTION_CLOSE again.
+(define (conn-stateless-reset! c bs now0)
+  (cond
+    [(and (memq (conn-state c) '(handshake established)) (stateless-reset? c bs))
+     (drain-after-reset! c (fl now0))
+     #t]
+    [else #f]))
 
 ;; Returns the packet's DCID when it was processed (later packets of the datagram must carry the
 ;; same, RFC 9000 §12.2), else #f.
@@ -718,11 +733,19 @@
         (loop)))))
 
 ;; Asks the peer to stop using every connection ID issued so far (new ones go out with Retire Prior
-;; To past them, §5.1.2); they leave as the peer retires them.
+;; To past them, §5.1.2); they leave as the peer retires them. Returns #t when that was started and
+;; #f, with nothing changed, while the peer has not yet retired every connection ID of the request
+;; before (§5.1.2: Retire Prior To is not moved again before that; the peer keeps a bounded number of
+;; retirements waiting and closes the connection beyond it). The caller may ask again later.
 (define (conn-retire-all-cids! c)
   (unless (conn-complete? c) (raise-arguments-error 'conn-retire-all-cids! "handshake not complete"))
-  (set-conn-local-retire-prior-to! c (conn-next-local-seq c))
-  (issue-cids! c))
+  (define rpt (conn-local-retire-prior-to c))
+  (cond
+    [(for/or ([e (in-list (conn-local-cids c))]) (< (vector-ref e 0) rpt)) #f]
+    [else
+     (set-conn-local-retire-prior-to! c (conn-next-local-seq c))
+     (issue-cids! c)
+     #t]))
 
 (define (cid-error fmt . args) (apply raise-quic-error PROTOCOL_VIOLATION #x18 fmt args))
 

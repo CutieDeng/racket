@@ -109,7 +109,9 @@
 
 规模（推断，按行数）：Q0 C 约 400、Racket 约 150；Q1 约 800；Q2 约 400；Q3 约 600；Q4 约 700；Q5 约 2500；Q6 约 900；Q7 约 700（含 C 小服务端）；测试约 3000。
 
-## 5. 对端可驱动的状态与发送量的上限（2026-11-24，复审 v6 的 Q-1 至 Q-5）
+## 5. 对端可驱动的状态与发送量的上限（2026-11-24，复审 v6 的 Q-1 至 Q-5；同日第二轮 R9-1 至 R9-4）
+
+三倍上限的记账规则：非当前路径的地址，只有解密成功且非重复的包所在的数据报才计入已收；当前路径的地址，路由到本连接的每个数据报都计入已收（RFC 9000 §8.1）；路由不到任何连接的数据报不计入任何连接。
 
 | 项 | 上限 | 位置 |
 |---|---|---|
@@ -118,4 +120,8 @@
 | 重组缓冲 | 按序数据进队列，乱序数据进按偏移排序的 AVL 树；插入代价为乱序块数的对数；块数不另设上限（流控限制字节数，每块至少一字节） | `stream/util/recv-buffer.rkt` |
 | `app-pending` | 入队 O(1)；待确认的 RETIRE_CONNECTION_ID 至多 4×`active_connection_id_limit`（去重，超过以 CONNECTION_ID_LIMIT_ERROR 关闭）；对端退役尚未发出的连接 ID 是 PROTOCOL_VIOLATION（RFC 9000 §19.16），所以待发的 NEW_CONNECTION_ID 不超过在用的连接 ID 数 | `queue-retire!`、`on-retire-cid!` |
 | 重复包 | 查重用的区间表保留 4×`max-ack-ranges` 个区间，截掉的部分记为 `dup-floor`，包号低于它的包按重复丢弃；ACK 帧取最新的 `max-ack-ranges` 个 | `process-packet!`、`record-received!`、`make-ack-frame` |
-| 握手未完成的服务端连接 | 达到 `#:max-handshakes`（默认 256）后首个 Initial 一律要求 Retry；达到两倍后带有效令牌的也丢弃；`#:handshake-timeout`（默认 10 秒）后不发任何包直接清除 | `endpoint.rkt`：`accept-initial!`、`step!` |
+| 握手未完成的服务端连接 | 达到 `#:max-handshakes`（默认 256）后首个 Initial 一律要求 Retry；总数不超过两倍：达到两倍后，带有效令牌的 Initial 顶替一条已有的握手中连接（先顶替最早的、尚未证明地址归属的；都已证明时顶替握手中连接数最多的那个地址里最早的一条），被顶替的连接不发任何包直接清除；`#:handshake-timeout`（默认 10 秒）后不发任何包直接清除 | `endpoint.rkt`：`accept-initial!`、`make-room!`、`step!` |
+| 同一来源地址的握手中连接 | 至多 `#:max-handshakes-per-address`（默认 `max-handshakes` 的四分之一，即 64）；地址按 IPv4 地址或 IPv6 前 64 位计，不含端口。达到后该地址不带有效令牌的 Initial 要求 Retry；带有效令牌的只顶替同一地址里最早的、尚未证明地址归属的连接，没有这样的连接则丢弃 | `endpoint.rkt`：`address-key`、`handshaking-from`、`make-room!` |
+| Retry 令牌 | 单次使用（RFC 9000 §8.1.4）：已用令牌在其 10 秒寿命内记住，至多 4×`max-handshakes` 个；超过时忘掉签发最早的四分之一，并从此拒绝签发时间不晚于它们的全部 Retry 令牌。已用过的令牌再次出现时丢弃该 Initial。NEW_TOKEN 令牌可多次使用，受上一行的每地址上限约束 | `endpoint.rkt`：`retry-token-used?`、`remember-retry-token!`；`stateless.rkt`：`check-token*` |
+| 没有路由的短包头数据报 | 只交给对端地址等于其来源地址的连接（按对端地址的索引 `by-peer` 查，不遍历全部连接）做无状态重置令牌比对（`conn-stateless-reset!`），不计入任何连接的 `bytes-received`，不触发 closing 状态重发 CONNECTION_CLOSE；没有连接认出它时服务端照常回无状态重置（比输入短） | `endpoint.rkt`：`dispatch!`、`update-peer!`；`conn.rkt`：`conn-stateless-reset!` |
+| 本端发起的连接 ID 轮换 | `conn-retire-all-cids!` 在对端尚未退役上一次 Retire Prior To 之前的全部连接 ID 时不推进，返回 #f（§5.1.2）；本端 `local-cids` 因此不超过 2×`LOCAL-CID-CAP` | `conn.rkt`：`conn-retire-all-cids!` |

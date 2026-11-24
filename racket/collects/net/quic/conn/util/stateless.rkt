@@ -15,6 +15,8 @@
          retry-datagram
          make-new-token
          check-token
+         check-token*
+         RETRY-TOKEN-LIFETIME
          stateless-reset-datagram
          MIN-STATELESS-RESET-SIZE)
 
@@ -45,20 +47,35 @@
 (define (make-new-token crypto token-key address now)
   (seal-token crypto token-key address (bytes-append #"N" (time->bytes now))))
 
+;; how long a Retry token is good for (ms)
+(define RETRY-TOKEN-LIFETIME 10000)
+
 ;; A token from a client's Initial: #f when it is not ours, not for this address, or older than its
 ;; lifetime (ms); (list 'retry odcid) for a Retry token; '(new-token) for a NEW_TOKEN token.
 (define (check-token crypto token-key address token now
-                     #:retry-lifetime [retry-lifetime 10000] #:new-token-lifetime [new-lifetime 86400000])
+                     #:retry-lifetime [retry-lifetime RETRY-TOKEN-LIFETIME] #:new-token-lifetime [new-lifetime 86400000])
+  (define-values (kind odcid issued)
+    (check-token* crypto token-key address token now #:retry-lifetime retry-lifetime #:new-token-lifetime new-lifetime))
+  (case kind
+    [(retry) (list 'retry odcid)]
+    [(new-token) '(new-token)]
+    [else #f]))
+
+;; The same check with the time the token was issued (ms), for an endpoint that lets a Retry token
+;; be used once (RFC 9000 §8.1.4): (values 'retry odcid issued), (values 'new-token #f issued), or
+;; (values #f #f #f).
+(define (check-token* crypto token-key address token now
+                      #:retry-lifetime [retry-lifetime RETRY-TOKEN-LIFETIME] #:new-token-lifetime [new-lifetime 86400000])
   (define plain (and (positive? (bytes-length token)) (open-token crypto token-key address token)))
   (cond
-    [(not (and plain (>= (bytes-length plain) 9))) #f]
+    [(not (and plain (>= (bytes-length plain) 9))) (values #f #f #f)]
     [else
      (define issued (integer-bytes->integer plain #f #t 1 9))
      (define age (- now issued))
      (case (integer->char (bytes-ref plain 0))
-       [(#\R) (and (<= 0 age retry-lifetime) (list 'retry (subbytes plain 9)))]
-       [(#\N) (and (<= 0 age new-lifetime) (= (bytes-length plain) 9) '(new-token))]
-       [else #f])]))
+       [(#\R) (if (<= 0 age retry-lifetime) (values 'retry (subbytes plain 9) issued) (values #f #f #f))]
+       [(#\N) (if (and (<= 0 age new-lifetime) (= (bytes-length plain) 9)) (values 'new-token #f issued) (values #f #f #f))]
+       [else (values #f #f #f)])]))
 
 ;; ---- stateless reset (§10.3): looks like a short header packet; ends with the token for the
 ;; connection ID the received packet carried. Smaller than the packet that caused it, so two
