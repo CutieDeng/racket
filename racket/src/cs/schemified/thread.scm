@@ -12995,7 +12995,8 @@
                       values
                       (lambda () (syncing-interrupt! s_0))
                       (lambda () (syncing-abandon! s_0))
-                      (lambda () (syncing-retry! s_0))))))))
+                      (lambda ()
+                        (begin (syncing-retry! s_0) (values #f #f)))))))))
              orig-evt_0)))))))
 (define poll-nested-sync
   (lambda (ns_0 just-poll?_0 fast-only?_0 sched-info_0)
