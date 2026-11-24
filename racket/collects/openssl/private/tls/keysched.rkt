@@ -202,6 +202,15 @@
           (slice (+ (* 2 mac-len) (* 2 key-len)) iv-len)
           (slice (+ (* 2 mac-len) (* 2 key-len) iv-len) iv-len)))
 
+;; RFC 5705 §4: keying material exported from a TLS 1.2 connection.
+;; `context` is bytes or #f; an empty context and no context give different
+;; values (the context's 2-byte length is part of the seed when it is given).
+(define (exporter12 alg master client-random server-random label context out-len)
+  (prf alg master label
+       (bytes-append client-random server-random
+                     (if context (vec 2 context) #""))
+       out-len))
+
 ;; Finished.verify_data (12 bytes); `th` is the transcript hash under the suite's PRF digest
 (define (verify-data12 alg master role th)
   (prf alg master (if (eq? role 'client) #"client finished" #"server finished") th 12))

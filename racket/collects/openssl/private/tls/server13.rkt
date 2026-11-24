@@ -314,8 +314,12 @@
           (define t (ticket13 (suite13-id suite) psk (inexact->exact (floor (machine-now m))) lifetime
                               (hs13s-alpn hs) (hs13s-server-name hs) peer-certs))
           (define ticket (seal-ticket13 (tls-config-ticket-key cfg) (machine-random m 12) t))
-          (send-handshake/no-transcript
-           m1 (encode-new-session-ticket13 (new-session-ticket13 lifetime age-add nonce ticket '())))]
+          ;; the ticket holds the client's certificate list; when that makes
+          ;; it too large for the message, the session gets no ticket
+          (if (> (bytes-length ticket) TICKET-FIELD-MAX)
+              m1
+              (send-handshake/no-transcript
+               m1 (encode-new-session-ticket13 (new-session-ticket13 lifetime age-add nonce ticket '()))))]
          [else m1]))
      (conn13-establish m2 suite ks-app th-cfin (hs13s-alpn hs) (hs13s-server-name hs) peer-certs
                        (hs13s-resumed? hs) (tls-accept-verified? decision)

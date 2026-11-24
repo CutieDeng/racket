@@ -276,7 +276,14 @@
           (define t (ticket12 (suite12-id suite) (hs12s-ems? hs) (hs12s-etm? hs) (inexact->exact (floor (machine-now m)))
                               master (hs12s-alpn hs) (hs12s-sni hs) (hs12s-client-ders hs)))
           (define ticket (seal-ticket12 (tls-config-ticket-key cfg) (machine-random m 12) t))
-          (send-handshake m (encode-new-session-ticket12 (new-session-ticket12 7200 ticket)))]
+          ;; the ticket holds the client's certificate list; when that makes
+          ;; it too large for the message, the server sends the empty ticket
+          ;; that RFC 5077 §3.3 has for "no ticket after all" (the ServerHello
+          ;; already announced the message)
+          (send-handshake m (encode-new-session-ticket12
+                             (if (> (bytes-length ticket) TICKET-FIELD-MAX)
+                                 (new-session-ticket12 0 #"")
+                                 (new-session-ticket12 7200 ticket))))]
          [else m]))
      ;; ChangeCipherSpec, then the encrypted server Finished
      (define m2 (set-write-cipher (send-record m1 CT-CHANGE-CIPHER-SPEC CCS-BODY) (make-cipher12 suite (hs12s-keys hs) 'server (hs12s-etm? hs))))
@@ -334,7 +341,8 @@
   (conn12-establish m (hs12s-suite hs) (hs12s-master hs) (hs12s-alpn hs) (hs12s-sni hs)
                     (hs12s-client-ders hs) verified? (hs12s-first-finished hs)
                     #:cvd (hs12s-client-finished hs) #:svd svd
-                    #:ems? (hs12s-ems? hs) #:secure-reneg? (hs12s-secure-reneg? hs) #:resumed? resumed?))
+                    #:ems? (hs12s-ems? hs) #:secure-reneg? (hs12s-secure-reneg? hs) #:resumed? resumed?
+                    #:client-random (hs12s-client-random hs) #:server-random (hs12s-server-random hs)))
 
 ;; =====================================================================
 ;; renegotiation: asking an open connection's client for its certificate

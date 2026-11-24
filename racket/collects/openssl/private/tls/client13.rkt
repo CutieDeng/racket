@@ -73,7 +73,8 @@
      ;; a TLS 1.2 ticket, or an empty extension to signal support (RFC 5077)
      (if (and offer-12? (not cookie))
          (list (make-ext-session-ticket (let ([os (tls-config-session cfg)])
-                                          (if (and (tls-session12? os) (equal? (tls-session12-server-name os) (tls-config-server-name cfg)))
+                                          (if (and (tls-session12? os) (session-offerable? os)
+                                                   (equal? (tls-session12-server-name os) (tls-config-server-name cfg)))
                                               (tls-session12-ticket os)
                                               #""))))
          '())
@@ -110,6 +111,7 @@
   ;; established with
   (define session (let ([s (tls-config-session cfg)])
                     (and (offers? cfg 'tls13) (tls-session13? s)
+                         (session-offerable? s)
                          (equal? (tls-session13-server-name s) (tls-config-server-name cfg))
                          s)))
   (define psk-suite (and session (suite13-ref (tls-session13-suite session))))

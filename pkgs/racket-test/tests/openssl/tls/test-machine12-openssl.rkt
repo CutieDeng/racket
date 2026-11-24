@@ -117,7 +117,8 @@
                             (list d id est)))))
      (define-values (sp out in err)
        (subprocess #f #f #f openssl "s_client" "-connect" (format "127.0.0.1:~a" port) "-tls1_2"
-                   "-CAfile" (fx "cacert.pem") "-servername" "localhost" "-verify_return_error" "-ign_eof" "-alpn" "h2"))
+                   "-CAfile" (fx "cacert.pem") "-servername" "localhost" "-verify_return_error" "-ign_eof" "-alpn" "h2"
+                   "-keymatexport" "EXPORTER-Channel-Binding" "-keymatexportlen" "32"))
      (write-bytes #"from s_client\n" in) (flush-output in)
      (define res (channel-get done))
      (check-false (eq? (car res) 'exn) (format "server error: ~a" res))
@@ -126,5 +127,16 @@
      (check-equal? (tls-established-alpn est) #"h2")
      (define evs (if (ormap tls-app-data? (list)) '() (run-until! d (lambda (m acc) (regexp-match? #rx#"\n" (app-bytes acc))))))
      (check-equal? (app-bytes evs) #"from s_client\n")
+     ;; the RFC 5705 exporter (the material of the tls-exporter channel
+     ;; binding on TLS 1.2): s_client exports without a context
+     (let ([theirs (let loop ()
+                     (define line (sync/timeout 10 (read-line-evt out 'any)))
+                     (cond [(or (not line) (eof-object? line)) #f]
+                           [(regexp-match #rx"Keying material: ([0-9A-Fa-f]+)" line) => cadr]
+                           [else (loop)]))]
+           [ours ((tls-binding-exporter (tls-established-binding est)) #"EXPORTER-Channel-Binding" #f 32)])
+       (check-equal? (and theirs (string-downcase theirs))
+                     (apply string-append (for/list ([b (in-bytes ours)]) (string-append (if (< b 16) "0" "") (number->string b 16))))
+                     "exported keying material agrees with s_client"))
      (close-output-port in) (close-input-port out) (close-input-port err)
      (subprocess-kill sp #t) (subprocess-wait sp))])

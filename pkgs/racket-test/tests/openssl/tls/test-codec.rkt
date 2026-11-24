@@ -24,7 +24,9 @@
 (check-equal? (vec 1 #"ab") (bytes 2 97 98))
 (check-equal? (vec 2 #"ab") (bytes 0 2 97 98))
 (check-equal? (vec 3 #"") (bytes 0 0 0))
-(check-exn exn:fail? (lambda () (vec 1 (make-bytes 256 0))))
+;; a value that does not fit its length field is a TLS failure (internal_error)
+(check-exn (lambda (e) (and (tls-failure? e) (= (tls-failure-alert e) ALERT-INTERNAL-ERROR)))
+           (lambda () (vec 1 (make-bytes 256 0))))
 (check-equal? (be->int (bytes 1 2 3)) #x010203)
 (check-equal? (be->int (bytes 1 2 3) 1) #x0203)
 

@@ -44,6 +44,10 @@
 ;; The actual settings live in a hash carried by `mutable` so both context
 ;; kinds share one representation.
 (define (new-context kind protocol)
+  ;; the driver has no SSL 2.0 / 3.0 (see make-config-from for the rest)
+  (when (memq protocol '(sslv2 sslv3))
+    (error (if (eq? kind 'client) 'ssl-make-client-context 'ssl-make-server-context)
+           "requested protocol not supported\n  requested: ~e" protocol))
   (define h (make-hasheq))
   (hash-set! h 'protocol protocol)
   (hash-set! h 'cert-ders '())
@@ -871,7 +875,10 @@
   (define obj (port-obj p))
   (unless obj (error 'ssl-key-update! "not an SSL port"))
   (dconn-request-key-update (ssl-port-obj-conn obj)))
-(define (ssl-default-channel-binding p) (list 'tls-exporter (ssl-channel-binding p 'tls-exporter)))
+;; RFC 9266 §3, as documented: tls-exporter for TLS 1.3, tls-unique for TLS 1.2
+(define (ssl-default-channel-binding p)
+  (define kind (if (eq? (ssl-protocol-version p) 'tls12) 'tls-unique 'tls-exporter))
+  (list kind (ssl-channel-binding p kind)))
 
 ;; ---- misc provides expected by consumers ----
 ;; #f on builds without librktcrypto (Windows): `net/http-client` then

@@ -75,9 +75,15 @@
                [pbuf #:mutable] ; the buffer transport reads land in (used only under step-lock); grows with the traffic
                role            ; 'client or 'server
                staged?         ; the handshake's own identity decision belongs to the caller
-               ;; received application data, a queue of chunks: rfront oldest first
-               ;; (consumed from rhead-off into its first chunk), rback newest first
-               [rfront #:mutable] [rback #:mutable] [rhead-off #:mutable]
+               ;; received application data: a box with the queue (an rq, below).
+               ;; A reader takes from the queue while another thread's step adds
+               ;; to it, so the box is updated by compare-and-swap (a thread
+               ;; killed in the middle leaves nothing locked). room is a
+               ;; semaphore replaced and posted when the application takes from
+               ;; a full queue (see READ-QUEUE-MAX): a thread that stopped
+               ;; reading the transport because the queue was full reads `room`
+               ;; before it checks, then waits on its peek evt
+               rq [room #:mutable]
                [read-closed? #:mutable] [write-closed? #:mutable]
                [policy #:mutable]   ; (info -> decision): the context's trust policy
                [anchors #:mutable]  ; the trust anchors that policy validates a chain against
@@ -102,28 +108,71 @@
 (define (note-pull! d tmp g)
   (when (and (= g (bytes-length tmp)) (< g PULL-MAX))
     (set-dconn-pbuf! d (make-bytes (min PULL-MAX (* 4 g))))))
-(define (rbuf-has? d) (or (pair? (dconn-rfront d)) (pair? (dconn-rback d))))
+;; The queue is bounded. Application data enters it when the application
+;; reads, and also when another thread feeds the machine for its own purpose:
+;; a write that waits for the transport, or a wait for the peer's answer to a
+;; client-authentication request or for a renegotiation to finish. Those
+;; threads stop taking transport input once READ-QUEUE-MAX bytes are queued,
+;; and go on when the application has read (`room`) -- otherwise a peer that
+;; keeps sending while the application is not reading would have the process
+;; hold everything it sends. The queue can exceed the bound by what one
+;; transport read (PULL-MAX) decrypts to.
+(define READ-QUEUE-MAX (* 4 16384))
+;;
+;; A thread that waits for a handshake on the open connection (wait-until!)
+;; cannot do without the input: the peer's answer comes behind whatever
+;; application data it had already sent, a whole pending write of its own at
+;; the least, and a caller with a single thread is not reading meanwhile.
+;; Such a wait keeps taking input up to WAIT-QUEUE-MAX queued bytes, and
+;; only then waits for the application to read.
+(define WAIT-QUEUE-MAX (* 16 1024 1024))
+;; Likewise the record bytes the machine produces for input taken while a
+;; write waits (KeyUpdate answers, a renegotiation flight) are appended to
+;; that write; once they amount to OUT-BACKLOG-MAX the write stops taking
+;; input until the transport has taken some of them.
+(define OUT-BACKLOG-MAX 65536)
+;; the queue: chunks, `front` oldest first (consumed from `off` into its
+;; first chunk), `back` newest first; `bytes` is the number of bytes queued
+(struct rq (front back off bytes))
+(define empty-rq (rq '() '() 0 0))
+(define (rbuf-has? d) (positive? (rq-bytes (unbox (dconn-rq d)))))
+(define (rbuf-full? d [max READ-QUEUE-MAX]) (>= (rq-bytes (unbox (dconn-rq d))) max))
 (define (rbuf-push! d bs)
-  (unless (zero? (bytes-length bs))
-    (set-dconn-rback! d (cons bs (dconn-rback d)))))
-;; copy as much queued data as fits into bstr; -> the count
+  (define n (bytes-length bs))
+  (unless (zero? n)
+    (define b (dconn-rq d))
+    (let retry ()
+      (define q (unbox b))
+      (unless (box-cas! b q (rq (rq-front q) (cons bs (rq-back q)) (rq-off q) (+ (rq-bytes q) n)))
+        (retry)))))
+;; copy as much queued data as fits into bstr; -> the count. One thread at a
+;; time takes (the read lock); a push meanwhile makes the swap fail, and the
+;; copy is done again from the new queue.
 (define (rbuf-take! d bstr)
-  (let loop ([pos 0])
-    (cond
-      [(= pos (bytes-length bstr)) pos]
-      [(null? (dconn-rfront d))
-       (cond
-         [(null? (dconn-rback d)) pos]
-         [else (set-dconn-rfront! d (reverse (dconn-rback d))) (set-dconn-rback! d '()) (set-dconn-rhead-off! d 0) (loop pos)])]
-      [else
-       (define head (car (dconn-rfront d)))
-       (define off (dconn-rhead-off d))
-       (define n (min (- (bytes-length bstr) pos) (- (bytes-length head) off)))
-       (bytes-copy! bstr pos head off (+ off n))
-       (cond
-         [(= (+ off n) (bytes-length head)) (set-dconn-rfront! d (cdr (dconn-rfront d))) (set-dconn-rhead-off! d 0)]
-         [else (set-dconn-rhead-off! d (+ off n))])
-       (loop (+ pos n))])))
+  (define b (dconn-rq d))
+  (define len (bytes-length bstr))
+  (let retry ()
+    (define q (unbox b))
+    (let loop ([front (rq-front q)] [back (rq-back q)] [off (rq-off q)] [pos 0])
+      (cond
+        [(and (< pos len) (null? front) (pair? back)) (loop (reverse back) '() 0 pos)]
+        [(and (< pos len) (pair? front))
+         (define head (car front))
+         (define n (min (- len pos) (- (bytes-length head) off)))
+         (bytes-copy! bstr pos head off (+ off n))
+         (if (= (+ off n) (bytes-length head))
+             (loop (cdr front) back 0 (+ pos n))
+             (loop front back (+ off n) (+ pos n)))]
+        [(zero? pos) 0]
+        [(box-cas! b q (rq front back off (- (rq-bytes q) pos)))
+         ;; taken from a queue that was full (for some thread's bound): wake
+         ;; the threads that stopped reading the transport; each looks again
+         (when (>= (rq-bytes q) READ-QUEUE-MAX)
+           (let ([s (dconn-room d)])
+             (set-dconn-room! d (make-semaphore 0))
+             (semaphore-post s)))
+         pos]
+        [else (retry)]))))
 
 ;; hold `sema` around `body`: released on return or escape; the wait is not
 ;; breakable, so a break cannot leave the lock taken (call-with-semaphore
@@ -150,9 +199,16 @@
 ;; `opts` is a hash with the keys the mzssl layer already builds for the old
 ;; engine; `role` is 'client or 'server. Returns a tls-config.
 (define (make-config-from role opts)
+  ;; The engine has TLS 1.3 and 1.2. A single-version symbol enables that
+  ;; version alone; 'tls and 'tls11 (TLS 1.0 / 1.1, which the engine does
+  ;; not have) enable TLS 1.2 alone; the SSL versions are not supported.
   (define versions
     (let ([proto (hash-ref opts 'protocol 'auto)])
-      (if (memq proto '(tls12 tls11 tls)) '(tls12) '(tls13 tls12))))
+      (case proto
+        [(tls13) '(tls13)]
+        [(tls12 tls11 tls) '(tls12)]
+        [(auto secure sslv2-or-v3) '(tls13 tls12)]
+        [else (error 'ssl "requested protocol not supported\n  requested: ~e" proto)])))
   (define keylog (hash-ref opts 'keylog #f))
   (cond
     [(eq? role 'client)
@@ -298,16 +354,19 @@
   (settle! d))
 (define (settle! d)
   (let loop ()
-    (define decided?
-      (with-lock (dconn-step-lock d)
-        (define m (unbox (dconn-mbox d)))
-        (cond
-          [(and (eq? (machine-phase m) 'awaiting-decision)
-                (or (not (dconn-staged? d)) (dconn-facts d)))
-           (step/unlocked! d (tls-input-decide (auto-decide d (machine-pending m))))
-           #t]
-          [else #f])))
-    (when decided? (loop))))
+    (when (with-lock (dconn-step-lock d) (let () (decide/unlocked! d)))
+      (loop))))
+(define (settle/unlocked! d)
+  (let loop () (when (decide/unlocked! d) (loop))))
+;; -> whether a decision was owed and made (under step-lock)
+(define (decide/unlocked! d)
+  (define m (unbox (dconn-mbox d)))
+  (cond
+    [(and (eq? (machine-phase m) 'awaiting-decision)
+          (or (not (dconn-staged? d)) (dconn-facts d)))
+     (step/unlocked! d (tls-input-decide (auto-decide d (machine-pending m))))
+     #t]
+    [else #f]))
 
 ;; the driver's decision on a peer identity. A chain a renegotiating server
 ;; presents to a client must be the one the connection accepted (rule (a)),
@@ -407,11 +466,21 @@
 ;; write-draining did. Bytes the machine produces during such a drain are
 ;; appended behind the bytes still pending, so records leave in
 ;; sequence-number order, and nothing here blocks on a write.
+;;
+;; The draining is bounded (READ-QUEUE-MAX, OUT-BACKLOG-MAX): with the read
+;; queue full, or with that much machine output waiting behind this write,
+;; the write waits for the transport to take output or for the application
+;; to read, and takes no input meanwhile. So two peers that both write
+;; without reading stop, each with a full read queue, until one of the
+;; applications reads -- as they would stop on the transport's own buffers
+;; without the draining -- and a peer that sends without reading cannot make
+;; this side hold more than the bound.
 (define (write-all! d bs0)
   (define out (dconn-out d))
   (define in (dconn-in d))
   ;; what an earlier non-blocking write left behind goes first (record order)
   (define bs (let ([p (dconn-pending-out d)]) (if p (begin (set-dconn-pending-out! d #f) (bytes-append p bs0)) bs0)))
+  (define backlog-limit (+ (bytes-length bs) OUT-BACKLOG-MAX))
   (let loop ([bs bs] [off 0] [drain? #t])
     (define len (bytes-length bs))
     (when (< off len)
@@ -422,7 +491,13 @@
         [(dconn-nonblock? d) (set-dconn-pending-out! d (subbytes bs off))]
         [(not drain?) (sync out) (loop bs off #f)]
         [else
-         (define which (sync (handle-evt out (lambda (_) 'out)) (handle-evt in (lambda (_) 'in))))
+         (define room (dconn-room d))            ; before looking at the queue
+         (define which
+           (if (or (rbuf-full? d) (>= (- len off) backlog-limit))
+               ;; bounded draining: no input until the application reads or
+               ;; the transport takes output
+               (sync (handle-evt out (lambda (_) 'out)) (handle-evt (semaphore-peek-evt room) (lambda (_) 'out)))
+               (sync (handle-evt out (lambda (_) 'out)) (handle-evt in (lambda (_) 'in)))))
          (cond
            [(eq? which 'out) (loop bs off #t)]
            [else
@@ -446,6 +521,22 @@
 (define (pull! d)
   (begin0 (with-lock (dconn-step-lock d) (let () (pull/unlocked! d)))
     (settle! d)))
+;; pull! for the application's read: when another thread holds step-lock
+;; (a write waiting for the transport, most likely), this returns 'busy
+;; instead of waiting for it. The reader must stay free to take what that
+;; thread queues: a blocked write with a full read queue goes on only when
+;; the application reads. The driver's decision is made in the same critical
+;; section.
+(define (pull!/try d)
+  (define s (dconn-step-lock d))
+  (define got? #f)
+  (dynamic-wind
+   (lambda () (set! got? (semaphore-try-wait? s)))
+   (lambda ()
+     (cond
+       [got? (begin0 (pull/unlocked! d) (settle/unlocked! d))]
+       [else 'busy]))
+   (lambda () (when got? (set! got? #f) (semaphore-post s)))))
 (define (pull/unlocked! d)
   (define tmp (pull-buffer d))
   (define g (with-transport-errors (read-bytes-avail!* tmp (dconn-in d))))
@@ -460,13 +551,23 @@
 ;; request waits for the client's answer), so the wait also ends when any
 ;; thread has stepped the machine. A peer that closed its TLS write direction
 ;; (close_notify) or the transport ends the wait with an error.
+;;
+;; The peer may send application data ahead of what this waits for (during
+;; a TLS 1.2 renegotiation, or before it answers a TLS 1.3 authentication
+;; request). That data is queued for the application up to WAIT-QUEUE-MAX;
+;; with that much queued, the wait takes no more transport input until the
+;; application has read (or another thread has stepped the machine).
 (define (wait-until! d ready? eof-message)
   (let loop ()
     (define stepped (dconn-stepped d))       ; before looking at the machine
+    (define room (dconn-room d))             ; before looking at the queue
     (unless (ready?)
       (when (dconn-read-closed? d) (raise (tls-error eof-message)))
-      (sync (dconn-in d) (semaphore-peek-evt stepped))
-      (when (eq? (pull! d) 'eof) (raise (tls-error eof-message)))
+      (cond
+        [(rbuf-full? d WAIT-QUEUE-MAX) (sync (semaphore-peek-evt room) (semaphore-peek-evt stepped))]
+        [else
+         (sync (dconn-in d) (semaphore-peek-evt stepped))
+         (when (eq? (pull! d) 'eof) (raise (tls-error eof-message)))])
       (loop))))
 
 ;; run the handshake to the open connection (non-staged) or to the decision
@@ -497,7 +598,8 @@
                    (make-semaphore 0) (make-semaphore 0)
                    (make-bytes PULL-MIN)
                    role staged?
-                   '() '() 0 #f #f
+                   (box empty-rq) (make-semaphore 0)
+                   #f #f
                    (make-policy role opts)
                    (hash-ref opts 'trust-anchors '())
                    (hash-ref opts 'result-cache #f)
@@ -539,9 +641,13 @@
              ;; in rbuf, a peer close sets read-closed?, a fatal alert raises,
              ;; KeyUpdate replies, and a TLS 1.2 server's HelloRequest starts a
              ;; renegotiation whose identity decision settle! makes
-             (case (pull! d)
+             (case (pull!/try d)
                [(eof) (set-dconn-read-closed?! d #t) eof]
                [(progress) (loop)]
+               ;; another thread is stepping the machine: it posts `wake`
+               ;; when it queues data; else retry when it is done
+               [(busy) (choice-evt (wrap-evt (dconn-wake d) (lambda (_) 0))
+                                   (wrap-evt (semaphore-peek-evt (dconn-step-lock d)) (lambda (_) 0)))]
                [else (choice-evt (wrap-evt (dconn-in d) (lambda (_) 0))
                                  (wrap-evt (dconn-wake d) (lambda (_) 0)))])])])))))
 
@@ -552,6 +658,7 @@
 (define (dconn-write-bytes d bs #:block? [block? #t])
   (define (retry-after evt) (wrap-evt evt (lambda (_) #f)))
   (define stepped (dconn-stepped d))
+  (define room (dconn-room d))
   (cond
     [(machine-closed? d) (bytes-length bs)]   ; a fatal alert fired; writes go nowhere but do not raise
     [(dconn-write-closed? d) (raise (tls-error "write after the TLS write direction was closed"))]
@@ -559,8 +666,11 @@
     ;; non-blocking caller gets to wait for the peer's next flight, or for
     ;; another thread's step, instead
     [(and (not block?) (not (eq? (machine-phase (unbox (dconn-mbox d))) 'open))
-          (begin (pull! d) (not (eq? (machine-phase (unbox (dconn-mbox d))) 'open))))
-     (retry-after (choice-evt (dconn-in d) (semaphore-peek-evt stepped)))]
+          (begin (unless (rbuf-full? d WAIT-QUEUE-MAX) (pull! d)) (not (eq? (machine-phase (unbox (dconn-mbox d))) 'open))))
+     ;; with the read queue at its bound for a handshake wait, the handshake's
+     ;; input is behind unread application data: retry when the application has read
+     (retry-after (choice-evt (if (rbuf-full? d WAIT-QUEUE-MAX) (semaphore-peek-evt room) (dconn-in d))
+                              (semaphore-peek-evt stepped)))]
     ;; leftovers of an earlier non-blocking write go before anything new; if
     ;; they still do not fit, wait for the transport
     [(and (not block?) (not (with-lock (dconn-wlock d) (dconn-flush/nonblock! d))))
@@ -682,9 +792,17 @@
   (unless b (raise (tls-error "channel binding unavailable")))
   (case kind
     [(tls-exporter)
-     (define em (tls-binding-exporter-master b))
-     (unless em (raise (tls-error "tls-exporter channel binding unavailable (TLS 1.2)")))
-     (ks13-exporter (tls-binding-alg b) em #"EXPORTER-Channel-Binding" #"" 32)]
+     ;; RFC 9266 §2: label "EXPORTER-Channel-Binding", a zero-length context,
+     ;; 32 bytes; from the TLS 1.3 exporter master secret, or the RFC 5705
+     ;; exporter of a TLS 1.2 connection that has the extended master secret
+     (cond
+       [(tls-binding-exporter-master b)
+        => (lambda (em) (ks13-exporter (tls-binding-alg b) em #"EXPORTER-Channel-Binding" #"" 32))]
+       [(tls-binding-exporter b)
+        => (lambda (export) (export #"EXPORTER-Channel-Binding" #"" 32))]
+       [else
+        (raise (tls-error (string-append "tls-exporter channel binding unavailable"
+                                         " (TLS 1.2 without the Extended Master Secret extension)")))])]
     [(tls-unique)
      (define u (tls-binding-tls-unique b))
      (unless u (raise (tls-error "tls-unique channel binding unavailable (TLS 1.3 uses tls-exporter)")))

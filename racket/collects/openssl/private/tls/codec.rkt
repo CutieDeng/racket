@@ -178,11 +178,15 @@
          (bitwise-and n 255)))
 (define (u64 n) (integer->integer-bytes n 8 #f #t))
 
-;; length-prefixed vector with a 1-, 2- or 3-byte length
+;; length-prefixed vector with a 1-, 2- or 3-byte length. A value that
+;; does not fit is a TLS failure (internal_error), like every other failure
+;; of a step: what is encoded can have a length the peer chose (a ticket, a
+;; cookie, a certificate list echoed into a ticket), and tls-step must not
+;; raise a plain exception for it.
 (define (vec len-bytes bs)
   (define n (bytes-length bs))
   (unless (< n (arithmetic-shift 1 (* 8 len-bytes)))
-    (error 'vec "value does not fit a ~a-byte length: ~a bytes" len-bytes n))
+    (tls-fail ALERT-INTERNAL-ERROR (format "value does not fit a ~a-byte length: ~a bytes" len-bytes n)))
   (bytes-append (case len-bytes [(1) (u8 n)] [(2) (u16 n)] [(3) (u24 n)]) bs))
 
 (define (be->int bs [start 0] [end (bytes-length bs)])
@@ -631,6 +635,15 @@
 
 ;; ---- NewSessionTicket, TLS 1.3 form (RFC 8446 §4.6.1) ----
 (struct new-session-ticket13 (lifetime age-add nonce ticket extensions) #:transparent)
+;; The ticket field has a 2-byte length (RFC 8446 §4.6.1, RFC 5077 §3.3): a
+;; server does not issue a ticket above TICKET-FIELD-MAX. A client offers a
+;; ticket back inside a ClientHello extension, whose 2-byte lengths also
+;; cover everything else in the hello, so a client neither keeps nor offers
+;; a ticket above SESSION-TICKET-MAX (half the field: the rest of the hello
+;; has as much room again).
+(define TICKET-FIELD-MAX 65535)
+(define SESSION-TICKET-MAX 32768)
+
 (define (encode-new-session-ticket13 m)
   (encode-handshake
    HS-NEW-SESSION-TICKET

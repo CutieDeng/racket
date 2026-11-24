@@ -78,6 +78,7 @@
   (define offered (tls-config-session cfg))
   (define resuming?
     (and (tls-session12? offered)
+         (session-offerable? offered)        ; else its ticket was not in the ClientHello
          (positive? (bytes-length session-id))
          (equal? (server-hello-session-id sh) session-id)))
   ;; the transcript continues in raw bytes, hashed under the suite's PRF digest
@@ -223,6 +224,8 @@
   (define nst (decode-new-session-ticket12 (handshake-body nst-raw)))
   (cond
     [(zero? (bytes-length (new-session-ticket12-ticket nst))) m]
+    ;; a ticket that a later ClientHello could not carry is not kept
+    [(> (bytes-length (new-session-ticket12-ticket nst)) SESSION-TICKET-MAX) m]
     [else
      (emit m (tls-session-ticket
               (tls-session12 (new-session-ticket12-ticket nst) (hs12c-master hs) (suite12-id (hs12c-suite hs))
@@ -303,6 +306,7 @@
   (conn12-establish m (hs12c-suite hs) (hs12c-master hs) (hs12c-alpn hs) (tls-config-server-name (machine-cfg m))
                     peer-certs verified? (hs12c-first-finished hs)
                     #:cvd cvd #:svd svd #:ems? (hs12c-ems? hs) #:secure-reneg? (hs12c-secure-reneg? hs)
+                    #:client-random (hs12c-client-random hs) #:server-random (hs12c-server-random hs)
                     #:renegotiate client12-renegotiate #:resumed? resumed?))
 
 ;; =====================================================================
