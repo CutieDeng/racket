@@ -27,7 +27,8 @@
          "id-to-var.rkt"
          "gensym.rkt"
          "aim.rkt"
-         "local-set.rkt")
+         "local-set.rkt"
+         "unique-names.rkt")
 
 (provide schemify-linklet
          schemify-body)
@@ -133,10 +134,13 @@
            (hash-set exports id (export (deterministic-gensym id) (ex-ext-id ex-id)))))
        ;; Collect source names for defined identifiers, to the degree that the
        ;; original source name differs from the current name
-       (define src-syms (get-definition-source-syms bodys))
+       ;; Give each local binding a name of its own, in case the linklet
+       ;; did not come from the expander
+       (define uniq-bodys (uniquify-local-names bodys prim-knowns imports exports))
+       (define src-syms (get-definition-source-syms uniq-bodys))
        ;; Schemify the body, collecting information about defined names:
        (define-values (new-body defn-info mutated)
-         (schemify-body* bodys prim-knowns primitives imports exports
+         (schemify-body* uniq-bodys prim-knowns primitives imports exports
                          serializable?-box datum-intern? allow-set!-undefined? add-import! target
                          unsafe-mode? enforce-constant? allow-inline? no-prompt? #t
                          eliminate-set!? compiler-query))
