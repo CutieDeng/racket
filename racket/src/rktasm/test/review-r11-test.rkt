@@ -559,20 +559,69 @@
   (define ins (function-instructions out "cx11"))
   (check-false (for/or ([l (in-list ins)]) (regexp-match? #px"^add x19," l)) (format "~s" ins)))
 
-(test-case "上下文: 函数没写过的字段在 ret 处不读, 照常可分配 (对照)"
-  ;; 字段 r=x9 只读: 读完之后 x9 可以分给虚拟寄存器 (与 F7 的只读对照同理)
+;; 字段寄存器在 import 了上下文的函数里不分给虚拟寄存器 (interference.rkt; 复审 r14 R1、R2、
+;; R3、R5): 字段的读者可以在别的函数、别的源文件里, 逐个位置加隐式读补不全。以下各例的函数
+;; 都不碰字段 r (x9), 上面的隐式读规则对它们不起作用
+(test-case "上下文 (r14 R1/R2): 不碰字段的族内函数里, 字段寄存器也不分给虚拟寄存器"
+  ;; 字段由调用方写好, 经过本函数 (bl 本函数再 ret, 或 b 到本函数) 带回去
   (define-values (code msgs out)
-    (run-cli (lines ".context cr (scope library) a=x0 r=x9"
-                    ".function cx5 (context cr)"
-                    "entry:"
+    (run-cli (lines ctx-cr
+                    ".function cx13 (context cr)" "entry:"
+                    (pressure-on "x.a")
+                    "  mov x.a, x.s" "  ret" ".end")))
+  (check-equal? code 0 msgs)
+  (define ins (function-instructions out "cx13"))
+  (check-equal? (x9-writes ins 0 (length ins)) '() (format "~s" ins)))
+
+(test-case "上下文 (r14 R3/R5): 被调方不在本文件 (外部符号、blr) 时, 写好的字段到调用之间不被占用"
+  (define-values (code msgs out)
+    (run-cli (lines ctx-cr ".extern cxext"
+                    ".function cx14 export (context cr)" "entry:" "  .save all"
+                    (pressure-on "x.a")
+                    "  mov x.a, x.s" "  bl cxext" "  .restore all" "  ret" ".end"
+                    ".function cx15 export (in: x.fp, context cr)" "entry:" "  .save all"
+                    "  mov x.f, x.fp"
+                    (pressure-on "x.f")
+                    "  mov x.a, x.s" "  blr x.f" "  .restore all" "  ret" ".end")))
+  (check-equal? code 0 msgs)
+  (for ([name (in-list '("cx14" "cx15"))])
+    (define ins (function-instructions out name))
+    (check-equal? (x9-writes ins 0 (length ins)) '() (format "~a: ~s" name ins))))
+
+(test-case "上下文 (r15 B1): 字段绑在 x16、x17 时, 溢出代码不拿它们当临时寄存器"
+  ;; 函数不碰 r、q, 没有 .save: x0 (字段 a) 不能分, 16 个值只有 x1-x15 可放, 溢出一个。
+  ;; 原先溢出的装载、存回经 x16 (add x16, x0, #0 之后 fmov d16, x16), 覆盖调用方写好的字段
+  (define-values (code msgs out)
+    (run-cli (lines ".context cc (scope library) a=x0 r=x16 q=x17"
+                    ".function cx17 (context cc)" "entry:"
+                    (pressure-on "x.a")
+                    "  mov x.a, x.s" "  ret" ".end")))
+  (check-equal? code 0 msgs)
+  (define ins (function-instructions out "cx17"))
+  ;; 确实溢出了 (落脚到 NEON 或栈), 且没有一条指令写 x16、x17
+  (check-true (for/or ([l (in-list ins)]) (regexp-match? #px"^(fmov d[0-9]+, x[0-9]+|str x[0-9]+, \\[)" l))
+              (format "没有溢出, 测不到: ~s" ins))
+  (check-equal? (append (writes-to ins 16) (writes-to ins 17)) '() (format "~s" ins)))
+
+(test-case "上下文: 只读字段的函数里, 读完之后字段寄存器同样不分给虚拟寄存器"
+  (define-values (code msgs out)
+    (run-cli (lines ctx-cr
+                    ".function cx5 (context cr)" "entry:"
                     "  add x.k, x.a, x.r"
                     (pressure-on "x.k")
-                    "  mov x.a, x.s"
-                    "  ret"
-                    ".end")))
+                    "  mov x.a, x.s" "  ret" ".end")))
   (check-equal? code 0 msgs)
   (define ins (function-instructions out "cx5"))
-  (check-true (pair? (writes-to ins 9)) (format "~s" ins)))
+  (check-equal? (x9-writes ins 0 (length ins)) '() (format "~s" ins)))
+
+(test-case "上下文: 没有 import 上下文的同一函数体照常用 x9 (对照)"
+  (define-values (code msgs out)
+    (run-cli (lines ".function cx16 (in: x.a0, out: x.r0)" "entry:"
+                    (pressure-on "x.a0")
+                    "  mov x.r0, x.s" "  ret" ".end")))
+  (check-equal? code 0 msgs)
+  (define ins (function-instructions out "cx16"))
+  (check-true (pair? (x9-writes ins 0 (length ins))) (format "~s" ins)))
 
 ;; ------------------------------------------------------------
 ;; F8

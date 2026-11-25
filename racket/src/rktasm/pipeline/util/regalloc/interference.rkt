@@ -225,10 +225,16 @@
     (if has-save?
         (abi-unpreserve-gpr-reg effective-abi/base 30)
         (abi-ban-gpr-reg effective-abi/base 30)))
-  (define effective-abi
+  (define effective-abi/fp
     (if (fn-frame-pointer-reserved? fn)
         (abi-ban-gpr-reg effective-abi/no-lr 29)
         effective-abi/no-lr))
+  ;; import 了上下文的函数: 字段占用的寄存器不分给虚拟寄存器 ('context-regs, apply-contexts.rkt)。
+  ;; 字段是函数族共用的寄存器, 它的读者可以在别的函数里 (调用方、被调方、另一个源文件),
+  ;; 逐个位置加隐式读补不全 (复审 r13、r14 各查出 4 种漏掉的路径), 所以不看活跃, 一律不分
+  (define effective-abi
+    (for/fold ([a effective-abi/fp]) ([n (in-list (fn-get-info fn 'context-regs '()))])
+      (abi-ban-gpr-reg a n)))
 
   (define gpr-num-colors (reg-num-allocatable (abi-config-gpr effective-abi)))
   (define fpr-num-colors (reg-num-allocatable (abi-config-fpr effective-abi)))

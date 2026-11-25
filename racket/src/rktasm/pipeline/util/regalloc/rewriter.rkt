@@ -390,7 +390,17 @@
       (define new-block (rewrite-block block assignment coalesced spill-map abi
                                         spill-strategy neon-spill-map sp-adjustment
                                         remat-map remat-def-set ctx
-                                        (and liveness (block-busy-gpr block liveness))
+                                        ;; 上下文字段的寄存器 ('context-regs) 在每条指令处都算被占用:
+                                        ;; 字段在本函数里不活跃时它的值仍是别的函数的 (复审 r15 B1:
+                                        ;; 字段绑在 x16/x17 时溢出代码拿它当临时寄存器, 覆盖字段)。
+                                        ;; 借用 (压栈、弹栈包住一条指令) 不受影响, 值会恢复
+                                        (let ([busy (and liveness (block-busy-gpr block liveness))]
+                                              [fields (fn-get-info fn 'context-regs '())])
+                                          (cond
+                                            [(null? fields) busy]
+                                            [busy (for/vector #:length (vector-length busy) ([l (in-vector busy)])
+                                                    (remove-duplicates (append fields l)))]
+                                            [else (make-vector (pvector-length (basic-block-instructions block)) fields)]))
                                         ;; 预留、还回跟着 sp 离开、回到入口深度的语句
                                         #:transition (and entry? (eq? spill-strategy 'fp-stack)
                                                           (lambda (k) (hash-ref transitions (cons bb-key k) #f)))
@@ -766,7 +776,7 @@
   (define (borrow-gpr!)
     (unless (and (pair? borrow-candidates) (andmap borrowable-ins? bundle))
       (error 'rewrite-function
-             "指令 ~a 的溢出操作数超过 x16/x17, 且无法借用寄存器 (指令读写 sp 或是分支)"
+             "指令 ~a 的溢出操作数超过可用的临时寄存器 (x16/x17 里在这条指令处被占用的、是上下文字段的不算), 且无法借用寄存器 (指令读写 sp 或是分支)"
              (ast->string ins)))
     (define r (car borrow-candidates))
     (set! borrow-candidates (cdr borrow-candidates))
