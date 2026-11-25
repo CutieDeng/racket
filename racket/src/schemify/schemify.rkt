@@ -27,7 +27,8 @@
          "id-to-var.rkt"
          "gensym.rkt"
          "aim.rkt"
-         "local-set.rkt")
+         "local-set.rkt"
+         "capture-free.rkt")
 
 (provide schemify-linklet
          schemify-body)
@@ -135,7 +136,7 @@
        ;; original source name differs from the current name
        (define src-syms (get-definition-source-syms bodys))
        ;; Schemify the body, collecting information about defined names:
-       (define-values (new-body defn-info mutated)
+       (define-values (new-body defn-info mutated capture-frees)
          (schemify-body* bodys prim-knowns primitives imports exports
                          serializable?-box datum-intern? allow-set!-undefined? add-import! target
                          unsafe-mode? enforce-constant? allow-inline? no-prompt? #t
@@ -193,7 +194,12 @@
           (cond
             [(not (set!ed-mutated-state? (hash-ref mutated id #f)))
              (define ext-id (ex-ext-id ex-id))
-             (hash-set knowns ext-id (or v a-known-constant))]
+             (define k (or v a-known-constant))
+             (hash-set knowns ext-id (if (and (hash-ref capture-frees id #f)
+                                              (known-procedure? k))
+                                         ;; see "capture-free.rkt"
+                                         (known-procedure/capture-free (known-procedure-arity-mask k) k)
+                                         k))]
             [else knowns])))])))
 
 ;; ----------------------------------------
@@ -201,7 +207,7 @@
 (define (schemify-body l prim-knowns primitives imports exports
                        target unsafe-mode? no-prompt? explicit-unnamed?)
   (with-deterministic-gensym
-    (define-values (new-body defn-info mutated)
+    (define-values (new-body defn-info mutated capture-frees)
       (schemify-body* l prim-knowns primitives imports exports
                       #f #f #f (lambda (im ext-id index) #f)
                       target unsafe-mode? #t #t no-prompt? explicit-unnamed?
@@ -252,6 +258,13 @@
                  [`(begin ,forms ...) (loop forms)]
                  [`,_ (void)])))
            ht)))
+  ;; Definitions whose calls cannot capture a continuation, for local
+  ;; `set!` conversion here and, through export information, in
+  ;; linklets that import them. A definition must be constant for this.
+  (define capture-frees
+    (if (and eliminate-set!? enforce-constant?)
+        (infer-capture-free-definitions l top-names prim-knowns knowns imports mutated)
+        #hasheq()))
   ;; While schemifying, add calls to install exported values in to the
   ;; corresponding exported `variable` records, but delay those
   ;; installs to the end, if possible
@@ -309,7 +322,7 @@
         ;; variables are not treated as mutable from here on
         (define form (if (and eliminate-set!?
                               (not (aim? target 'cify)))
-                         (eliminate-local-set! (car l) prim-knowns knowns imports mutated top-names)
+                         (eliminate-local-set! (car l) prim-knowns knowns imports mutated top-names capture-frees)
                          (car l)))
         (define schemified (schemify form
                                      prim-knowns primitives knowns mutated imports exports extra-variables simples
@@ -472,7 +485,7 @@
                  (loop (cdr l) mut-l (cons expr (append set-vars accum-exprs)) null knowns)])])])])))
   ;; Return both schemified and known-binding information, where
   ;; the later is used for cross-linklet optimization
-  (values (add-extra-variables schemified) final-knowns mutated))
+  (values (add-extra-variables schemified) final-knowns mutated capture-frees))
 
 (define (make-set-variable id exports knowns mutated [extra-variables #f])
   (define int-id (unwrap id))

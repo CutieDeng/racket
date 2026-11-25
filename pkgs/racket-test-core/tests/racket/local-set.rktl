@@ -730,6 +730,56 @@
      tag))
   (test #t 'second-run-assignment-seen (or (not inner) (eqv? r 99))))
 
+;; A function of the same module that calls its argument is not
+;; capture-free, so a call of it with the variable in scope keeps the
+;; shared location; a function that only computes does not matter
+(let ()
+  (eval `(module local-set-calls racket/base
+           (provide f g)
+           (define (call-it p) (p))
+           (define (sq v) (* v v))
+           (define (f p)
+             (let ([x 0])
+               (set! x 1)
+               (call-it p)
+               (set! x (+ x 1))
+               x))
+           (define (g v)
+             (let ([x v])
+               (set! x (sq x))
+               (set! x (+ (sq x) 1))
+               x))))
+  (define f (dynamic-require ''local-set-calls 'f))
+  (define g (dynamic-require ''local-set-calls 'g))
+  (test '(2 reenter 3 reenter-again 4) ls-run (lambda () (f ls-cap!)))
+  (test 82 g 3))
+
+;; An error-raising primitive counts as running no other code, because
+;; control cannot come back from it: a handler that returns a value
+;; has that value raised, and a continuation captured by a handler
+;; cannot be applied afterward
+(let ()
+  (define after 0)
+  (define (f)
+    (raise-argument-error 'f "real?" 'x)
+    (set! after (add1 after)))
+  (test 'handler-value 'handler-returns
+        (with-handlers ([(lambda (e) #t) (lambda (e) e)])
+          (call-with-exception-handler (lambda (e) 'handler-value) f)))
+  (define (reenter-handler-continuation)
+    (define k #f)
+    (define tries 0)
+    (let ([r (call/cc
+              (lambda (esc)
+                (call-with-exception-handler
+                 (lambda (e) (call/cc (lambda (c) (set! k c) (esc 'escaped))))
+                 f)))])
+      (set! tries (add1 tries))
+      (when (< tries 2) (k 'again))
+      r))
+  (err/rt-test (reenter-handler-continuation) exn:fail:contract:continuation?)
+  (test 0 values after))
+
 ;; The conversion inserts calls of `void`; in direct linklet input, an
 ;; import can have that name
 (let ()

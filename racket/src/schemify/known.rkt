@@ -19,6 +19,7 @@
          known-procedure/parameter known-procedure/parameter?
          known-procedure/folding known-procedure/folding?
          known-procedure/folding/limited known-procedure/folding/limited? known-procedure/folding/limited-kind
+         known-procedure/capture-free known-procedure/capture-free? known-procedure/capture-free-inner
          known-procedure/can-inline known-procedure/can-inline? known-procedure/can-inline-expr
          known-procedure/can-inline/need-imports known-procedure/can-inline/need-imports?
          known-procedure/can-inline/need-imports-needed
@@ -102,6 +103,12 @@
 ;; procedure that succeeds on 0 arguments and doesn't call arbitrary other code,
 ;; but might consult state and/or the continuation
 (struct known-procedure/parameter () #:prefab #:omit-define-syntaxes #:super struct:known-procedure/single-valued)
+
+;; wrapper used only in a linklet's export information: `inner` is the
+;; `known` for the procedure, and the wrapper adds that a call of the
+;; procedure is capture-free in the sense of "capture-free.rkt"; the
+;; wrapper is removed when the information is looked up for an import
+(struct known-procedure/capture-free (inner) #:prefab #:omit-define-syntaxes #:super struct:known-procedure)
 
 ;; procedure that can be inlined, where the `expr` is in pre-schemify form
 (struct known-procedure/can-inline (expr) #:prefab #:omit-define-syntaxes #:super struct:known-procedure)

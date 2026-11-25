@@ -953,6 +953,78 @@
         (if (impersonator? v)
           (known-procedure/parameter?_2642 (impersonator-val v))
           #f))))))
+(define finish_3288
+  (make-struct-type-install-properties
+   '(known-procedure/capture-free)
+   1
+   0
+   (if (struct-type? struct:known-procedure)
+     struct:known-procedure
+     (check-struct-type 'struct struct:known-procedure))
+   null
+   'prefab
+   #f
+   '(0)
+   #f
+   'known-procedure/capture-free))
+(define struct:known-procedure/capture-free
+  (make-record-type-descriptor
+   'known-procedure/capture-free
+   (if (struct-type? struct:known-procedure)
+     struct:known-procedure
+     (check-struct-type 'struct struct:known-procedure))
+   (structure-type-lookup-prefab-uid
+    'known-procedure/capture-free
+    (if (struct-type? struct:known-procedure)
+      struct:known-procedure
+      (check-struct-type 'struct struct:known-procedure))
+    1
+    0
+    #f
+    '(0))
+   #f
+   #f
+   '(1 . 1)))
+(define effect_2314 (finish_3288 struct:known-procedure/capture-free))
+(define known-procedure/capture-free
+  (|#%name|
+   known-procedure/capture-free
+   (record-constructor
+    (make-record-constructor-descriptor
+     struct:known-procedure/capture-free
+     #f
+     #f))))
+(define known-procedure/capture-free?_2621
+  (|#%name|
+   known-procedure/capture-free?
+   (record-predicate struct:known-procedure/capture-free)))
+(define known-procedure/capture-free?
+  (|#%name|
+   known-procedure/capture-free?
+   (lambda (v)
+     (if (known-procedure/capture-free?_2621 v)
+       #t
+       ($value
+        (if (impersonator? v)
+          (known-procedure/capture-free?_2621 (impersonator-val v))
+          #f))))))
+(define known-procedure/capture-free-inner_2820
+  (|#%name|
+   known-procedure/capture-free-inner
+   (record-accessor struct:known-procedure/capture-free 0)))
+(define known-procedure/capture-free-inner
+  (|#%name|
+   known-procedure/capture-free-inner
+   (lambda (s)
+     (if (known-procedure/capture-free?_2621 s)
+       (known-procedure/capture-free-inner_2820 s)
+       ($value
+        (impersonate-ref
+         known-procedure/capture-free-inner_2820
+         struct:known-procedure/capture-free
+         0
+         s
+         'inner))))))
 (define finish_2550
   (make-struct-type-install-properties
    '(known-procedure/can-inline)

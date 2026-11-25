@@ -2,7 +2,7 @@
 (require "wrap.rkt"
          "match.rkt"
          "known.rkt"
-         "find-known.rkt"
+         "capture-free.rkt"
          "gensym.rkt")
 
 (provide eliminate-local-set!)
@@ -64,79 +64,7 @@
 ;;    in the interrupted thread at a point inside a primitive and
 ;;    can resume it; another thread can run at any point.
 ;;
-;; "Might call arbitrary code" is decided by default-deny: an
-;; application is safe only in these cases:
-;;
-;;  * the function is a primitive listed in `safe-primitives`;
-;;
-;;  * the function is a primitive whose shape is folding (but not
-;;    pure-and-folding), an unsafe folding operation, or one with an
-;;    unsafe variant --- the members of those shapes are number and
-;;    character operations and operations that reject impersonators;
-;;
-;;  * the function is defined or imported as a structure constructor
-;;    or predicate, or as an accessor or mutator of an authentic
-;;    structure type.
-;;
-;; No other shape of a primitive qualifies, because the primitive
-;; table's shapes do not promise that no other code runs: there are
-;; `known-procedure/no-prompt` primitives that run a security guard, a
-;; procedure argument, or a continuation-mark-key interposition
-;; procedure; `known-procedure/succeeds` primitives that run a
-;; structure, vector, or hash-table interposition procedure;
-;; `known-procedure/pure/folding` primitives that run a structure
-;; interposition or property procedure; and primitive parameters that
-;; run a security guard when read. A `with-continuation-mark` form
-;; counts as a call when its key is not known to be authentic, since
-;; installing a mark with an impersonated key runs an interposition
-;; procedure. A quoted key is not enough: code that is compiled
-;; without being serialized can have an impersonated key object as
-;; the quoted value.
-
-;; Primitives outside the accepted shapes that run no code other than
-;; their own: no procedure arguments, no guards, no ports or paths, no
-;; continuation marks, and no interposition for an impersonator
-;; argument
-(define safe-primitives
-  (for/hasheq ([s (in-list '(car cdr caar cadr cdar cddr
-                             caaar caadr cadar caddr cdaar cdadr cddar cdddr
-                             cadddr cddddr
-                             length list-ref list-tail append reverse assq assv
-                             values quotient/remainder integer-sqrt/remainder
-                             vector-length make-vector
-                             flvector-ref flvector-set! make-flvector
-                             fxvector-ref fxvector-set! make-fxvector
-                             string-length string-ref string-set! make-string
-                             substring string-append string-copy
-                             string=? string<? string<=? string>? string>=?
-                             make-bytes subbytes bytes-append bytes-copy
-                             bytes=? bytes<? bytes>?
-                             symbol->string string->symbol
-                             eq-hash-code eqv-hash-code
-                             current-milliseconds current-seconds
-                             current-inexact-milliseconds
-                             current-inexact-monotonic-milliseconds
-                             current-gc-milliseconds
-                             current-process-milliseconds
-                             unsafe-car unsafe-cdr unsafe-list-ref unsafe-list-tail
-                             unsafe-mcar unsafe-mcdr unsafe-set-mcar! unsafe-set-mcdr!
-                             unsafe-vector*-length unsafe-vector*-ref unsafe-vector*-set!
-                             unsafe-unbox* unsafe-set-box*!
-                             unsafe-string-length unsafe-string-ref unsafe-string-set!
-                             unsafe-bytes-length unsafe-bytes-ref unsafe-bytes-set!
-                             unsafe-flvector-ref unsafe-flvector-set!
-                             unsafe-f64vector-ref unsafe-f64vector-set!
-                             unsafe-struct*-ref unsafe-struct*-set!
-                             cons list list* vector vector-immutable
-                             box box-immutable mcons void
-                             not eq? eqv? null? pair? mpair? list-pair?
-                             vector? box? symbol? keyword? string? bytes? char?
-                             boolean? void? procedure? eof-object?
-                             number? real? rational? integer? exact-integer?
-                             exact-nonnegative-integer? exact-positive-integer?
-                             fixnum? flonum? single-flonum? inexact-real?
-                             flvector? fxvector?))])
-    (values s #t)))
+;; "Might call arbitrary code" is decided by "capture-free.rkt".
 
 ;; Bound on the number of variables converted per form, since the
 ;; liveness check is run once per candidate variable
@@ -160,10 +88,12 @@
 ;; names: a local binding with one of those names is not a candidate,
 ;; since variables are identified by symbol here (names from the
 ;; expander are distinct, but direct linklet input need not be)
-(define (eliminate-local-set! v prim-knowns knowns imports mutated top-names)
-  (eliminate v prim-knowns knowns imports mutated (or top-names (hasheq))))
+;; `capture-frees` has a key for each definition of the linklet whose
+;; calls are capture-free; see `infer-capture-free-definitions`
+(define (eliminate-local-set! v prim-knowns knowns imports mutated top-names capture-frees)
+  (eliminate v prim-knowns knowns imports mutated (or top-names (hasheq)) (or capture-frees (hasheq))))
 
-(define (eliminate v prim-knowns knowns imports mutated top-names)
+(define (eliminate v prim-knowns knowns imports mutated top-names capture-frees)
   (cond
     [(not (has-set!? v)) v]
     ;; The rewrite inserts calls of `void`, which must be the primitive
@@ -188,7 +118,7 @@
                  (not (cand-bad? c))
                  (not (hash-ref dups id #f))
                  (select-mode! c lam->loop dups)
-                 (live-ok? c bound top-names prim-knowns knowns imports mutated))
+                 (live-ok? c bound top-names prim-knowns knowns imports mutated capture-frees))
             (hash-set accepted id c)]
            [else accepted])))
      (cond
@@ -377,52 +307,13 @@
 ;; ----------------------------------------
 ;; Liveness check for one candidate
 
-(define (live-ok? c bound top-names prim-knowns knowns imports mutated)
+(define (live-ok? c bound top-names prim-knowns knowns imports mutated capture-frees)
   (define id (cand-id c))
   (define ok? #t)
   (define (fail!) (set! ok? #f))
-  ;; A primitive, as long as no local variable or linklet-level
-  ;; name shadows it
-  (define (primitive-known u)
-    (and (not (hash-ref bound u #f))
-         (not (hash-ref top-names u #f))
-         (hash-ref prim-knowns u #f)))
-  (define (capture-point? rator n-args)
-    (define u (unwrap rator))
-    (not (and (symbol? u)
-              (not (hash-ref bound u #f))
-              (not (and (hash-ref top-names u #f)
-                        (hash-ref prim-knowns u #f)))
-              (let ([pk (primitive-known u)])
-                (cond
-                  [pk
-                   (or (hash-ref safe-primitives u #f)
-                       (known-procedure/folding? pk)
-                       (known-procedure/then-pure/folding-unsafe? pk)
-                       (known-procedure/has-unsafe? pk))]
-                  [else
-                   ;; `find-known` follows a copy of a primitive to the
-                   ;; primitive table, but no primitive has one of the
-                   ;; shapes accepted here
-                   (let ([k (find-known u prim-knowns knowns imports mutated)])
-                     (or (known-constructor? k)
-                         (known-predicate? k)
-                         (and (known-field-accessor? k)
-                              (known-field-accessor-authentic? k))
-                         (and (known-field-mutator? k)
-                              (known-field-mutator-authentic? k))))])))))
-  ;; A key that is a symbol, number, or similar datum, or a primitive
-  ;; key such as `parameterization-key`, cannot be impersonated
-  (define (plain-datum? d)
-    (or (symbol? d) (number? d) (char? d) (string? d) (bytes? d)
-        (boolean? d) (keyword? d) (null? d)))
-  (define (authentic-mark-key? key)
-    (match key
-      [`(quote ,d) (plain-datum? (unwrap d))]
-      [`,_ (let ([u (unwrap key)])
-             (cond
-               [(symbol? u) (known-authentic? (primitive-known u))]
-               [else (plain-datum? u)]))]))
+  (define ck (make-capture-checker (lambda (u) (hash-ref bound u #f))
+                                   top-names prim-knowns knowns imports mutated
+                                   (lambda (u) (hash-ref capture-frees u #f))))
   (define (set!-of-id? e)
     (match e
       [`(set! ,sid ,_) (eq? (unwrap sid) id)]
@@ -464,7 +355,7 @@
        (let ([body-live (live body after)])
          ;; installing the mark can run an interposition procedure
          ;; after `key` and `val` are evaluated and before `body`
-         (when (and body-live (not (authentic-mark-key? key)))
+         (when (and body-live (not (authentic-mark-key? ck key)))
            (fail!))
          (live key (live val body-live)))]
       [`(begin ,exps ...)
@@ -483,60 +374,20 @@
       [`(#%variable-reference . ,_) after]
       [`(#%foreign-inline . ,_) after]
       [`(,rator ,exps ...)
-       (when (and after (capture-point? rator (length exps)))
+       ;; The check of the whole scope, below, allows a call of the
+       ;; mode-B loop function. That call runs the loop body, which
+       ;; assigns the variable, so the variable must be dead after it.
+       (when (and after (application-may-capture? ck rator exps))
          (fail!))
        (live rator (live-list exps after))]
       [`,_
        (if (eq? (unwrap v) id)
            #t
            after)]))
-  ;; Checks that nothing in the scope of the variable can capture a
-  ;; continuation. Nested functions are included without regard to
-  ;; where they are called.
-  (define lp-id (and (cand-loop c) (loop-id (cand-loop c))))
-  (define (capture-free? v)
-    (match v
-      [`(lambda ,_ ,body ...) (capture-free-list? body)]
-      [`(case-lambda [,_ ,bodys ...] ...)
-       (for/and ([body (in-list bodys)])
-         (capture-free-list? body))]
-      [`(quote ,_) #t]
-      [`(let-values ([,_ ,rhss] ...) ,bodys ...)
-       (and (capture-free-list? rhss) (capture-free-list? bodys))]
-      [`(letrec-values ([,_ ,rhss] ...) ,bodys ...)
-       (and (capture-free-list? rhss) (capture-free-list? bodys))]
-      [`(if ,tst ,thn ,els)
-       (and (capture-free? tst) (capture-free? thn) (capture-free? els))]
-      [`(with-continuation-mark ,key ,val ,body)
-       (and (authentic-mark-key? key)
-            (capture-free? key) (capture-free? val) (capture-free? body))]
-      [`(begin ,exps ...) (capture-free-list? exps)]
-      [`(begin-unsafe ,exps ...) (capture-free-list? exps)]
-      [`(begin0 ,exps ...) (capture-free-list? exps)]
-      [`(set! ,_ ,rhs) (capture-free? rhs)]
-      [`(#%variable-reference . ,_) #t]
-      [`(#%foreign-inline . ,_) #f]
-      [`(,rator ,exps ...)
-       (and (or (and lp-id (loop-rator? rator))
-                (not (capture-point? rator (length exps))))
-            (capture-free? rator)
-            (capture-free-list? exps))]
-      [`,_ #t]))
-  ;; The loop function as an operator: its name, or a binding form or
-  ;; sequence that ends with its name, as in the expansion of a named
-  ;; `let`, `((letrec-values ([(loop) (lambda ....)]) loop) arg ...)`
-  (define (loop-rator? rator)
-    (match rator
-      [`(letrec-values ,_ ,bodys ...) (loop-rator? (last-of bodys))]
-      [`(let-values ,_ ,bodys ...) (loop-rator? (last-of bodys))]
-      [`(begin ,exps ...) (loop-rator? (last-of exps))]
-      [`,_ (eq? (unwrap rator) lp-id)]))
-  (define (last-of es)
-    (if (null? (cdr es)) (car es) (last-of (cdr es))))
-  (define (capture-free-list? es)
-    (for/and ([e (in-list es)])
-      (capture-free? e)))
-  (unless (capture-free-list? (cand-bodys c))
+  ;; Nothing in the scope of the variable can capture a continuation
+  (unless (capture-free-forms? ck
+                               (cand-bodys c)
+                               (and (cand-loop c) (loop-id (cand-loop c))))
     (fail!))
   (case (cand-mode c)
     [(a)
