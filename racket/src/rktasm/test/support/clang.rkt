@@ -15,7 +15,9 @@
 
 (provide clang-accepts?)
 
-(define march "-march=armv9.4-a+sve2+sme2")
+;; +lse 要显式写: openEuler 的 clang 17.0.6 在 -march=armv8.1-a 及以上仍拒绝 casp
+;; (instruction requires: lse), 2026-11-25 在 lan-150 上 register-class-matrix-test 因此失败。
+(define march "-march=armv9.4-a+sve2+sme2+lse")
 
 (define skip-reported? #f)
 (define (clang-accepts? asm #:apple? [apple? #f])
