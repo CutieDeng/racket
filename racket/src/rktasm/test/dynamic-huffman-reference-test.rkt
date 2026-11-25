@@ -11,6 +11,13 @@
          "../research/deflate-optimization/dynamic-huffman-reference.rkt")
 
 (define-runtime-path cli-source "../cli/as.rkt")
+;; 这些用例把 rktasm 的输出交给本机 clang 汇编、链接并运行, 所以输出语法跟主机走
+;; (macOS 用 Apple 语法, 其余用 GNU 语法), 且只在 aarch64 主机上运行。原先写死 --apple、
+;; 只按有没有 clang 跳过: 在有 clang 的 aarch64 Linux 上 20/31 报错 (Mach-O 指示被拒)。
+(define asm-syntax-flag (if (eq? (system-type 'os) 'macosx) "--apple" "--gnu"))
+(define (native-clang)
+  (and (eq? (system-type 'arch) 'aarch64)
+       (find-executable-path "clang")))
 
 ;; 每个本机用例以子进程运行 CLI, 共几十次; 第一次之前先编译 CLI (见 support/native.rkt)
 (define (run-command exe . args)
@@ -2952,10 +2959,10 @@ C
 
 
 (define (check-zlib-roundtrip name input [encoder dynamic-litonly-raw-deflate])
-  (define clang (find-executable-path "clang"))
+  (define clang (native-clang))
   (cond
     [(not clang)
-     (skip-native (format "dynamic Huffman reference ~a: clang not found" name))]
+     (skip-native (format "dynamic Huffman reference ~a: no clang on an aarch64 host" name))]
     [else
      (call-with-temp-dir
       (lambda (dir)
@@ -2970,11 +2977,11 @@ C
         (check-true (> (bytes-length compressed) 0))))]))
 
 (define (check-asmp-roundtrip name input)
-  (define clang (find-executable-path "clang"))
+  (define clang (native-clang))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (skip-native (format "dynamic Huffman asmp ~a: clang not found" name))]
+     (skip-native (format "dynamic Huffman asmp ~a: no clang on an aarch64 host" name))]
     [(not racket-exe)
      (skip-native (format "dynamic Huffman asmp ~a: racket not found" name))]
     [else
@@ -2988,7 +2995,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "--public-c-header"
                      header-path
@@ -3003,11 +3010,11 @@ C
         (check-true (> (bytes-length compressed) 0))))]))
 
 (define (check-asmp-litfreq)
-  (define clang (find-executable-path "clang"))
+  (define clang (native-clang))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (skip-native (format "dynamic Huffman litfreq helper: clang not found"))]
+     (skip-native (format "dynamic Huffman litfreq helper: no clang on an aarch64 host"))]
     [(not racket-exe)
      (skip-native (format "dynamic Huffman litfreq helper: racket not found"))]
     [else
@@ -3020,7 +3027,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "--public-c-header"
                      header-path
@@ -3034,11 +3041,11 @@ C
         (check-true (run-command exe-path))))]))
 
 (define (check-asmp-lz77-freq)
-  (define clang (find-executable-path "clang"))
+  (define clang (native-clang))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (skip-native (format "dynamic Huffman LZ77 frequency helper: clang not found"))]
+     (skip-native (format "dynamic Huffman LZ77 frequency helper: no clang on an aarch64 host"))]
     [(not racket-exe)
      (skip-native (format "dynamic Huffman LZ77 frequency helper: racket not found"))]
     [else
@@ -3050,7 +3057,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      asm-path
@@ -3062,11 +3069,11 @@ C
         (check-true (run-command exe-path))))]))
 
 (define (check-asmp-litlen)
-  (define clang (find-executable-path "clang"))
+  (define clang (native-clang))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (skip-native (format "dynamic Huffman litlen helper: clang not found"))]
+     (skip-native (format "dynamic Huffman litlen helper: no clang on an aarch64 host"))]
     [(not racket-exe)
      (skip-native (format "dynamic Huffman litlen helper: racket not found"))]
     [else
@@ -3079,7 +3086,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      litfreq-asm-path
@@ -3087,7 +3094,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      litlen-asm-path
@@ -3099,11 +3106,11 @@ C
         (check-true (run-command exe-path))))]))
 
 (define (check-asmp-litlen-huffman)
-  (define clang (find-executable-path "clang"))
+  (define clang (native-clang))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (skip-native (format "dynamic Huffman litlen huffman helper: clang not found"))]
+     (skip-native (format "dynamic Huffman litlen huffman helper: no clang on an aarch64 host"))]
     [(not racket-exe)
      (skip-native (format "dynamic Huffman litlen huffman helper: racket not found"))]
     [else
@@ -3115,7 +3122,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      litlen-huffman-asm-path
@@ -3127,11 +3134,11 @@ C
         (check-true (run-command exe-path))))]))
 
 (define (check-asmp-distlen-huffman)
-  (define clang (find-executable-path "clang"))
+  (define clang (native-clang))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (skip-native (format "dynamic Huffman distlen huffman helper: clang not found"))]
+     (skip-native (format "dynamic Huffman distlen huffman helper: no clang on an aarch64 host"))]
     [(not racket-exe)
      (skip-native (format "dynamic Huffman distlen huffman helper: racket not found"))]
     [else
@@ -3144,7 +3151,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      litlen-huffman-asm-path
@@ -3152,7 +3159,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      distlen-huffman-asm-path
@@ -3169,11 +3176,11 @@ C
         (check-true (run-command exe-path))))]))
 
 (define (check-asmp-canonical)
-  (define clang (find-executable-path "clang"))
+  (define clang (native-clang))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (skip-native (format "dynamic Huffman canonical helper: clang not found"))]
+     (skip-native (format "dynamic Huffman canonical helper: no clang on an aarch64 host"))]
     [(not racket-exe)
      (skip-native (format "dynamic Huffman canonical helper: racket not found"))]
     [else
@@ -3188,7 +3195,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      litfreq-asm-path
@@ -3196,7 +3203,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      litlen-asm-path
@@ -3204,7 +3211,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      canonical-asm-path
@@ -3212,7 +3219,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      reverse-asm-path
@@ -3231,11 +3238,11 @@ C
         (check-true (run-command exe-path))))]))
 
 (define (check-asmp-balanced name input)
-  (define clang (find-executable-path "clang"))
+  (define clang (native-clang))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (skip-native (format "dynamic Huffman balanced helper ~a: clang not found" name))]
+     (skip-native (format "dynamic Huffman balanced helper ~a: no clang on an aarch64 host" name))]
     [(not racket-exe)
      (skip-native (format "dynamic Huffman balanced helper ~a: racket not found" name))]
     [else
@@ -3252,7 +3259,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      litfreq-asm-path
@@ -3260,7 +3267,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      litlen-asm-path
@@ -3268,7 +3275,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      canonical-asm-path
@@ -3276,7 +3283,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      reverse-asm-path
@@ -3284,7 +3291,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      balanced-asm-path
@@ -3306,11 +3313,11 @@ C
         (check-true (> (bytes-length compressed) 0))))]))
 
 (define (check-asmp-compact-balanced name input)
-  (define clang (find-executable-path "clang"))
+  (define clang (native-clang))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (skip-native (format "dynamic Huffman compact balanced helper ~a: clang not found" name))]
+     (skip-native (format "dynamic Huffman compact balanced helper ~a: no clang on an aarch64 host" name))]
     [(not racket-exe)
      (skip-native (format "dynamic Huffman compact balanced helper ~a: racket not found" name))]
     [else
@@ -3330,7 +3337,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      litfreq-asm-path
@@ -3338,7 +3345,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      litlen-asm-path
@@ -3346,7 +3353,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      canonical-asm-path
@@ -3354,7 +3361,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      reverse-asm-path
@@ -3362,7 +3369,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      rle-asm-path
@@ -3370,7 +3377,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      blfreq-asm-path
@@ -3378,7 +3385,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      bllen-asm-path
@@ -3386,7 +3393,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      compact-asm-path
@@ -3412,11 +3419,11 @@ C
         (check-true (> (bytes-length compressed) 0))))]))
 
 (define (check-asmp-compact-balanced-trimmed name input)
-  (define clang (find-executable-path "clang"))
+  (define clang (native-clang))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (skip-native (format "dynamic Huffman compact trimmed helper ~a: clang not found" name))]
+     (skip-native (format "dynamic Huffman compact trimmed helper ~a: no clang on an aarch64 host" name))]
     [(not racket-exe)
      (skip-native (format "dynamic Huffman compact trimmed helper ~a: racket not found" name))]
     [else
@@ -3437,7 +3444,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      litfreq-asm-path
@@ -3445,7 +3452,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      litlen-asm-path
@@ -3453,7 +3460,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      canonical-asm-path
@@ -3461,7 +3468,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      reverse-asm-path
@@ -3469,7 +3476,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      rle-asm-path
@@ -3477,7 +3484,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      blfreq-asm-path
@@ -3485,7 +3492,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      bllen-asm-path
@@ -3493,7 +3500,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      code-counts-asm-path
@@ -3501,7 +3508,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      compact-asm-path
@@ -3528,11 +3535,11 @@ C
         (check-true (> (bytes-length compressed) 0))))]))
 
 (define (check-asmp-compact-huffman-trimmed name input)
-  (define clang (find-executable-path "clang"))
+  (define clang (native-clang))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (skip-native (format "dynamic Huffman compact huffman helper ~a: clang not found" name))]
+     (skip-native (format "dynamic Huffman compact huffman helper ~a: no clang on an aarch64 host" name))]
     [(not racket-exe)
      (skip-native (format "dynamic Huffman compact huffman helper ~a: racket not found" name))]
     [else
@@ -3553,7 +3560,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      litfreq-asm-path
@@ -3561,7 +3568,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      litlen-huffman-asm-path
@@ -3569,7 +3576,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      canonical-asm-path
@@ -3577,7 +3584,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      reverse-asm-path
@@ -3585,7 +3592,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      rle-asm-path
@@ -3593,7 +3600,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      blfreq-asm-path
@@ -3601,7 +3608,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      bllen-asm-path
@@ -3609,7 +3616,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      code-counts-asm-path
@@ -3617,7 +3624,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      compact-asm-path
@@ -3644,11 +3651,11 @@ C
         (check-true (> (bytes-length compressed) 0))))]))
 
 (define (check-asmp-compact-dual-huffman-trimmed name input)
-  (define clang (find-executable-path "clang"))
+  (define clang (native-clang))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (skip-native (format "dynamic Huffman compact dual huffman helper ~a: clang not found" name))]
+     (skip-native (format "dynamic Huffman compact dual huffman helper ~a: no clang on an aarch64 host" name))]
     [(not racket-exe)
      (skip-native (format "dynamic Huffman compact dual huffman helper ~a: racket not found" name))]
     [else
@@ -3669,7 +3676,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      litfreq-asm-path
@@ -3677,7 +3684,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      litlen-huffman-asm-path
@@ -3685,7 +3692,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      canonical-asm-path
@@ -3693,7 +3700,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      reverse-asm-path
@@ -3701,7 +3708,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      rle-asm-path
@@ -3709,7 +3716,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      blfreq-asm-path
@@ -3717,7 +3724,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      bllen-huffman-asm-path
@@ -3725,7 +3732,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      code-counts-asm-path
@@ -3733,7 +3740,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      compact-asm-path
@@ -3760,11 +3767,11 @@ C
         (check-true (> (bytes-length compressed) 0))))]))
 
 (define (check-asmp-lz77-huffman name input)
-  (define clang (find-executable-path "clang"))
+  (define clang (native-clang))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (skip-native (format "dynamic Huffman LZ77 huffman helper ~a: clang not found" name))]
+     (skip-native (format "dynamic Huffman LZ77 huffman helper ~a: no clang on an aarch64 host" name))]
     [(not racket-exe)
      (skip-native (format "dynamic Huffman LZ77 huffman helper ~a: racket not found" name))]
     [else
@@ -3786,7 +3793,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      lz77-freq-asm-path
@@ -3794,7 +3801,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      litlen-huffman-asm-path
@@ -3802,7 +3809,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      distlen-huffman-asm-path
@@ -3810,7 +3817,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      canonical-asm-path
@@ -3818,7 +3825,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      reverse-asm-path
@@ -3826,7 +3833,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      rle-asm-path
@@ -3834,7 +3841,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      blfreq-asm-path
@@ -3842,7 +3849,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      bllen-huffman-asm-path
@@ -3850,7 +3857,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      code-counts-asm-path
@@ -3858,7 +3865,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      dynamic-asm-path
@@ -3886,11 +3893,11 @@ C
         (check-true (> (bytes-length compressed) 0))))]))
 
 (define (check-asmp-code-length-rle)
-  (define clang (find-executable-path "clang"))
+  (define clang (native-clang))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (skip-native (format "dynamic Huffman code-length RLE helper: clang not found"))]
+     (skip-native (format "dynamic Huffman code-length RLE helper: no clang on an aarch64 host"))]
     [(not racket-exe)
      (skip-native (format "dynamic Huffman code-length RLE helper: racket not found"))]
     [else
@@ -3902,7 +3909,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      rle-asm-path
@@ -3914,11 +3921,11 @@ C
         (check-true (run-command exe-path))))]))
 
 (define (check-asmp-blfreq)
-  (define clang (find-executable-path "clang"))
+  (define clang (native-clang))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (skip-native (format "dynamic Huffman bit-length frequency helper: clang not found"))]
+     (skip-native (format "dynamic Huffman bit-length frequency helper: no clang on an aarch64 host"))]
     [(not racket-exe)
      (skip-native (format "dynamic Huffman bit-length frequency helper: racket not found"))]
     [else
@@ -3930,7 +3937,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      blfreq-asm-path
@@ -3942,11 +3949,11 @@ C
         (check-true (run-command exe-path))))]))
 
 (define (check-asmp-bllen)
-  (define clang (find-executable-path "clang"))
+  (define clang (native-clang))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (skip-native (format "dynamic Huffman bit-length length helper: clang not found"))]
+     (skip-native (format "dynamic Huffman bit-length length helper: no clang on an aarch64 host"))]
     [(not racket-exe)
      (skip-native (format "dynamic Huffman bit-length length helper: racket not found"))]
     [else
@@ -3958,7 +3965,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      bllen-asm-path
@@ -3970,11 +3977,11 @@ C
         (check-true (run-command exe-path))))]))
 
 (define (check-asmp-bllen-huffman)
-  (define clang (find-executable-path "clang"))
+  (define clang (native-clang))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (skip-native (format "dynamic Huffman bit-length Huffman helper: clang not found"))]
+     (skip-native (format "dynamic Huffman bit-length Huffman helper: no clang on an aarch64 host"))]
     [(not racket-exe)
      (skip-native (format "dynamic Huffman bit-length Huffman helper: racket not found"))]
     [else
@@ -3986,7 +3993,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      bllen-huffman-asm-path
@@ -3998,11 +4005,11 @@ C
         (check-true (run-command exe-path))))]))
 
 (define (check-asmp-blcodes)
-  (define clang (find-executable-path "clang"))
+  (define clang (native-clang))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (skip-native (format "dynamic Huffman bit-length code count helper: clang not found"))]
+     (skip-native (format "dynamic Huffman bit-length code count helper: no clang on an aarch64 host"))]
     [(not racket-exe)
      (skip-native (format "dynamic Huffman bit-length code count helper: racket not found"))]
     [else
@@ -4014,7 +4021,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      blcodes-asm-path
@@ -4026,11 +4033,11 @@ C
         (check-true (run-command exe-path))))]))
 
 (define (check-asmp-code-counts)
-  (define clang (find-executable-path "clang"))
+  (define clang (native-clang))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (skip-native (format "dynamic Huffman HLIT/HDIST count helper: clang not found"))]
+     (skip-native (format "dynamic Huffman HLIT/HDIST count helper: no clang on an aarch64 host"))]
     [(not racket-exe)
      (skip-native (format "dynamic Huffman HLIT/HDIST count helper: racket not found"))]
     [else
@@ -4042,7 +4049,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      code-counts-asm-path
@@ -4054,11 +4061,11 @@ C
         (check-true (run-command exe-path))))]))
 
 (define (check-asmp-compact-header)
-  (define clang (find-executable-path "clang"))
+  (define clang (native-clang))
   (define racket-exe (find-system-path (quote exec-file)))
   (cond
     [(not clang)
-     (skip-native (format "dynamic Huffman compact header helper: clang not found"))]
+     (skip-native (format "dynamic Huffman compact header helper: no clang on an aarch64 host"))]
     [(not racket-exe)
      (skip-native (format "dynamic Huffman compact header helper: racket not found"))]
     [else
@@ -4070,7 +4077,7 @@ C
         (run-command racket-exe
                      cli-source
                      "--gnu-input"
-                     "--apple"
+                     asm-syntax-flag
                      "--elim"
                      "-o"
                      header-asm-path
