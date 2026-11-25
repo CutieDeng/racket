@@ -1189,14 +1189,196 @@
                   (let loop ([i 0])
                     (when (< i n)
                       (set! t (* i i))
-                      (vector-set! vec i t)
+                      (string-set! vec i (string-ref vec t))
                       (loop (add1 i))))))
              '(lambda (vec n)
                 (let loop ([i 0])
                   (when (< i n)
                     (let ([t (* i i)])
-                      (vector-set! vec i t)
+                      (string-set! vec i (string-ref vec t))
                       (loop (add1 i))))))
+             #:except 'racket)
+  ;; a call of the loop function from another closure blocks the
+  ;; conversion of a loop-local variable, even when nothing in the
+  ;; scope calls an unknown function
+  (test-comp '(lambda (vec n)
+                (let ([t 0])
+                  (let loop ([i 0])
+                    (when (< i n)
+                      (set! t (* i i))
+                      (string-set! vec i (string-ref vec t))
+                      (cons i (lambda () (loop n)))
+                      (loop (add1 i))))))
+             '(lambda (vec n)
+                (let loop ([i 0])
+                  (when (< i n)
+                    (let ([t (* i i)])
+                      (string-set! vec i (string-ref vec t))
+                      (cons i (lambda () (loop n)))
+                      (loop (add1 i))))))
+             #f
+             #:except 'racket)
+  ;; a call of an unknown function anywhere in the scope of the
+  ;; variable blocks the conversion, even with the variable dead at
+  ;; the call: before the first assignment, after the last use, in a
+  ;; loop body, or in a nested function
+  (test-comp '(lambda (v g)
+                (let ([x v])
+                  (g)
+                  (set! x (+ x 1))
+                  (set! x (* x 2))
+                  x))
+             '(lambda (v g)
+                (let ([x v])
+                  (g)
+                  (let* ([x (+ x 1)]
+                         [x (* x 2)])
+                    x)))
+             #f
+             #:except 'racket)
+  (test-comp '(lambda (v g)
+                (let ([x v])
+                  (set! x (+ x 1))
+                  (set! x (* x 2))
+                  (g x)))
+             '(lambda (v g)
+                (let* ([x v]
+                       [x (+ x 1)]
+                       [x (* x 2)])
+                  (g x)))
+             #f
+             #:except 'racket)
+  (test-comp '(lambda (vec n g)
+                (let ([t 0])
+                  (let loop ([i 0])
+                    (when (< i n)
+                      (set! t (* i i))
+                      (string-set! vec i (string-ref vec t))
+                      (g i)
+                      (loop (add1 i))))))
+             '(lambda (vec n g)
+                (let loop ([i 0])
+                  (when (< i n)
+                    (let ([t (* i i)])
+                      (string-set! vec i (string-ref vec t))
+                      (g i)
+                      (loop (add1 i))))))
+             #f
+             #:except 'racket)
+  (test-comp '(lambda (v g)
+                (let ([x v])
+                  (set! x (+ x 1))
+                  (set! x (* x 2))
+                  (cons x (lambda () (g)))))
+             '(lambda (v g)
+                (let* ([x v]
+                       [x (+ x 1)]
+                       [x (* x 2)])
+                  (cons x (lambda () (g)))))
+             #f
+             #:except 'racket)
+  ;; a primitive that runs no other code, or a mark with a literal
+  ;; key, does not block the conversion while the variable is live
+  (test-comp '(lambda (v p)
+                (let ([x v])
+                  (set! x (+ x 1))
+                  (car p)
+                  (set! x (* x 2))
+                  x))
+             '(lambda (v p)
+                (let* ([x v]
+                       [x (+ x 1)])
+                  (car p)
+                  (let ([x (* x 2)])
+                    x)))
+             #:except 'racket)
+  (test-comp '(lambda (v)
+                (let ([x v])
+                  (set! x (+ x 1))
+                  (with-continuation-mark 'key 'val
+                    (begin
+                      (set! x (* x 2))
+                      (list x)))))
+             '(lambda (v)
+                (let* ([x v]
+                       [x (+ x 1)])
+                  (with-continuation-mark 'key 'val
+                    (let ([x (* x 2)])
+                      (list x)))))
+             #:except 'racket)
+  (test-comp '(lambda (v p)
+                (let ([x v])
+                  (set! x (+ x 1))
+                  (if (pair? p) (cons x p) (vector x))
+                  (set! x (* x 2))
+                  x))
+             '(lambda (v p)
+                (let* ([x v]
+                       [x (+ x 1)])
+                  (if (pair? p) (cons x p) (vector x))
+                  (let ([x (* x 2)])
+                    x)))
+             #:except 'racket)
+  ;; a derived primitive parameter and a predicate that looks inside
+  ;; a structure block it
+  (test-comp '(lambda (v p)
+                (let ([x v])
+                  (set! x (+ x 1))
+                  (current-directory)
+                  (set! x (* x 2))
+                  x))
+             '(lambda (v p)
+                (let* ([x v]
+                       [x (+ x 1)])
+                  (current-directory)
+                  (let ([x (* x 2)])
+                    x)))
+             #f
+             #:except 'racket)
+  (test-comp '(lambda (v p)
+                (let ([x v])
+                  (set! x (+ x 1))
+                  (procedure-arity? p)
+                  (set! x (* x 2))
+                  x))
+             '(lambda (v p)
+                (let* ([x v]
+                       [x (+ x 1)])
+                  (procedure-arity? p)
+                  (let ([x (* x 2)])
+                    x)))
+             #f
+             #:except 'racket)
+  ;; a primitive that can run a security guard, or a mark whose key
+  ;; could be impersonated, blocks it
+  (test-comp '(lambda (v p)
+                (let ([x v])
+                  (set! x (+ x 1))
+                  (file-exists? p)
+                  (set! x (* x 2))
+                  x))
+             '(lambda (v p)
+                (let* ([x v]
+                       [x (+ x 1)])
+                  (file-exists? p)
+                  (let ([x (* x 2)])
+                    x)))
+             #f
+             #:except 'racket)
+  (test-comp '(lambda (v key)
+                (let ([x v])
+                  (set! x (+ x 1))
+                  (with-continuation-mark key 'val
+                    (begin
+                      (set! x (* x 2))
+                      (list x)))))
+             '(lambda (v key)
+                (let* ([x v]
+                       [x (+ x 1)])
+                  (with-continuation-mark key 'val
+                    (let ([x (* x 2)])
+                      (list x)))))
+             #f
              #:except 'racket))
 (test-comp '(lambda (f)
               (let ([x 0])

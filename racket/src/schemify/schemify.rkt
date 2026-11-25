@@ -244,11 +244,13 @@
          (let ([ht (make-hasheq)])
            (for ([id (in-hash-keys imports)]) (hash-set! ht id #t))
            (for ([id (in-hash-keys exports)]) (hash-set! ht id #t))
-           (for ([form (in-list l)])
-             (match form
-               [`(define-values ,ids ,_)
-                (for ([id (in-list (unwrap-list ids))]) (hash-set! ht (unwrap id) #t))]
-               [`,_ (void)]))
+           (let loop ([l l])
+             (for ([form (in-list l)])
+               (match form
+                 [`(define-values ,ids ,_)
+                  (for ([id (in-list (unwrap-list ids))]) (hash-set! ht (unwrap id) #t))]
+                 [`(begin ,forms ...) (loop forms)]
+                 [`,_ (void)])))
            ht)))
   ;; While schemifying, add calls to install exported values in to the
   ;; corresponding exported `variable` records, but delay those
