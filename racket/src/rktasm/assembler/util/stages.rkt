@@ -513,6 +513,41 @@
                      [r (in-value (sel slot))]
                      #:when (and (ast-reg? r) (exact-integer? (ast-reg-id r))))
            (cons (ast-reg-kind r) (ast-reg-id r)))))
+  ;; 上下文字段 (.context 的字段, 绑定到物理 GPR) 是函数族之间传值的寄存器, 签名里不写。
+  ;; 原先调用与返回都不读它们: 字段写好之后没有读者, 它与 bl / ret 之间定义的虚拟寄存器可以
+  ;; 分到同一个寄存器 (复审 r12 3-B: 字段 hi=x1 写好高半之后被 add x1, x13, #9 覆盖)。
+  ;; 这里算每个函数读过、写过的字段 (call-contracts 的 context-reads / context-writes; 用法见
+  ;; call-clobbers.rkt): 自己的 = 它 import 的上下文的字段里, 函数体按物理名字读 / 写过的;
+  ;; 再沿 bl 与尾调用并上目标函数的 (目标读的字段, 调用本函数时也得已经就位; 目标写的字段,
+  ;; 本函数返回时也带着)。没有 import 上下文的函数 (含没有签名的) 自己的为空, 只传递
+  ;; (复审 r13 F3)。读写按函数体整体算, 不分先后, 是保守取法。
+  (define-values (context-field-reads context-field-writes)
+    (let ()
+      (define names (map asm-function-name functions*))
+      (define info
+        (for/hasheq ([fn (in-list functions*)])
+          (define name (asm-function-name fn))
+          (define-values (uses defs targets) (physical-gpr-uses/defs/callees fn))
+          (values name
+                  (vector uses defs targets
+                          (fn-get-info (hash-ref pre-inline-fns name fn) 'context-regs '())))))
+      (define (own name sel)
+        (define v (hash-ref info name))
+        (for/set ([n (in-list (vector-ref v 3))] #:when (set-member? (vector-ref v sel) n)) n))
+      (define (closure sel)
+        (let loop ([table (for/hasheq ([name (in-list names)]) (values name (own name sel)))])
+          (define next
+            (for/hasheq ([name (in-list names)])
+              (values name
+                      (for/fold ([s (hash-ref table name)])
+                                ([target (in-list (vector-ref (hash-ref info name) 2))]
+                                 #:when (hash-has-key? table target))
+                        (set-union s (hash-ref table target))))))
+          (if (equal? next table) table (loop next))))
+      (define (pairs-table table)
+        (for/hasheq ([(name fields) (in-hash table)] #:unless (set-empty? fields))
+          (values name (for/list ([n (in-list (sort (set->list fields) <))]) (cons 'x n)))))
+      (values (pairs-table (closure 0)) (pairs-table (closure 1)))))
   (define contracts
     (make-call-contracts
      (for/fold ([h (for/hasheq ([fn (in-list functions*)])
@@ -541,7 +576,9 @@
                                   #:when pairs)
                       (values (asm-function-name fn) pairs))
      ;; 被调方会不会写内存 (重物化的依赖检查用; 评审 2 U-9)
-     #:memory-writes (memory-write-summaries functions*)))
+     #:memory-writes (memory-write-summaries functions*)
+     #:context-reads context-field-reads
+     #:context-writes context-field-writes))
 
   ;; 栈帧注记 (docs/frame-ir-design.md 4.3a、4.11): 内联展开之后、分配之前。函数的 frame= 属性
   ;; 覆盖 --frame; auto、strict 下认不出的 sp、x29 写法是错误 (不论这个函数溢出与否), raw 不分析。

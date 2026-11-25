@@ -39,18 +39,42 @@
          call-contracts-arg-reads
          call-contracts-return-reads
          call-contracts-function?
-         call-contracts-callee-writes?)
+         call-contracts-callee-writes?
+         call-contracts-context-reads
+         call-contracts-context-writes
+         direct-call-target)
 
 ;; by-name: hasheq 函数名 -> abi-config; platform: 外部与间接调用的 abi-config;
 ;; arg-reads / return-reads: hasheq 函数名 -> ((kind . 编号) ...), 有签名的函数按 in/out 槽
 ;; (abi-reads.rkt 用; 没有的按契约 ABI 的 args/return);
 ;; memory-writes: hasheq 函数名 -> 'none | 'any, 被调方会不会写内存 (memory-effects.rkt 的
 ;; 摘要; 没有的按 'any, 用户定 IPA 提供之前按 "可写任意内存")
-(struct call-contracts (by-name platform arg-reads-table return-reads-table memory-writes-table))
+;; context-reads / context-writes: hasheq 函数名 -> ((x . 编号) ...), 函数 (含它直接调用、尾调用
+;; 的函数) 读过、写过的上下文字段 (.context 的字段, 绑定到物理 GPR)。字段是函数族之间传值的
+;; 寄存器, 不在签名与 ABI 的 args/return 里, 所以单列: 调用它的 bl 与到它的尾调用读它读过的,
+;; 它的 ret 与它发出的尾调用读它写过的 (abi-reads.rkt), 调用它的 bl 改写它写过的
+;; (interference.rkt)。表在驱动里建 (assembler/util/stages.rkt; 复审 r12 3-B、r13)
+(struct call-contracts (by-name platform arg-reads-table return-reads-table memory-writes-table
+                                context-reads-table context-writes-table))
 
 (define (make-call-contracts by-name platform #:arg-reads [arg-reads (hasheq)] #:return-reads [return-reads (hasheq)]
-                             #:memory-writes [memory-writes (hasheq)])
-  (call-contracts by-name platform arg-reads return-reads memory-writes))
+                             #:memory-writes [memory-writes (hasheq)]
+                             #:context-reads [context-reads (hasheq)]
+                             #:context-writes [context-writes (hasheq)])
+  (call-contracts by-name platform arg-reads return-reads memory-writes context-reads context-writes))
+
+;; 函数 name (#f: 间接调用, 不知道被调方) 读过、写过的上下文字段
+(define (call-contracts-context-reads c name)
+  (if (and c name) (hash-ref (call-contracts-context-reads-table c) name '()) '()))
+(define (call-contracts-context-writes c name)
+  (if (and c name) (hash-ref (call-contracts-context-writes-table c) name '()) '()))
+
+;; 直接调用 / 跳转的目标名字: 单个标号操作数、加数为 0; 否则 #f (按间接处理)。隐式读
+;; (abi-reads.rkt) 与上下文字段的传递 (pipeline.rkt) 共用一个判定 (复审 r13 F11)
+(define (direct-call-target ins)
+  (define ops (ast-ins-operands ins))
+  (and (= 1 (length ops)) (ast-label? (car ops)) (zero? (ast-label-addend (car ops)))
+       (ast-label-name (car ops))))
 
 ;; 调用 name (间接调用为 #f) 会不会写内存
 (define (call-contracts-callee-writes? c name)

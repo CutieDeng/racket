@@ -3,7 +3,8 @@
 ;; 由 pipeline/component/pipeline.rkt 拆出的纯定义 (docs/design-structure.md P2b);
 ;; 组件 require 本文件并再导出
 
-(require (only-in "../../semantic/util/branch-info.rkt" call-instruction?)
+(require (only-in "../../semantic/util/branch-info.rkt" call-instruction? tail-call-target)
+         (only-in "regalloc/call-clobbers.rkt" direct-call-target)
          "regalloc/types.rkt"
          "regalloc/liveness.rkt"
          "regalloc/interference.rkt"
@@ -111,6 +112,7 @@
          attach-debug-reg-map
          check-no-undefined-gpr-virtuals
          explicit-return-register-defs
+         physical-gpr-uses/defs/callees
          compute-spill-cost-map)
 
 (define (collect-debug-reg-views fn)
@@ -180,6 +182,36 @@
   (sort (set->list found)
         (lambda (a b) (or (and (eq? (car a) 'x) (eq? (car b) 'v))
                           (and (eq? (car a) (car b)) (< (cdr a) (cdr b)))))))
+
+;; 函数体里按物理名字读过、写过的 GPR 编号, 与控制直接交给的函数的名字: bl <名字> 的被调方
+;; 和尾调用 (b、条件分支到别的函数; branch-info.rkt tail-call-target) 的目标。
+;; -> (values 读的编号集 写的编号集 名字的列表)
+;; 上下文字段的读写集用 (assembler/util/stages.rkt; 复审 r12 3-B、r13 F1)
+(define (physical-gpr-uses/defs/callees fn)
+  (define (local-label? l) (and (fn-get-id fn l) #t))
+  (define uses (mutable-set))
+  (define defs (mutable-set))
+  (define callees (mutable-set))
+  (define (note! refs into)
+    (for ([ref (in-list refs)])
+      (define r (reg-ref->reg-id ref))
+      (when (and (not (reg-id-virtual? r)) (eq? (reg-id-class r) 'gpr))
+        (set-add! into (reg-id-id r)))))
+  (fn-for-each-block fn
+    (lambda (block)
+      (for ([ins (in-pvector (basic-block-instructions block))]
+            #:when (ast-ins? ins))
+        (define ud (extract-use-def ins))
+        (note! (use-def-flat-uses ud) uses)
+        (note! (use-def-flat-defs ud) defs)
+        (define target
+          (if (call-instruction? ins)
+              (direct-call-target ins)
+              (tail-call-target ins local-label?)))
+        (when target (set-add! callees target)))))
+  (values (for/set ([n (in-mutable-set uses)]) n)
+          (for/set ([n (in-mutable-set defs)]) n)
+          (set->list callees)))
 
 (define (check-no-undefined-gpr-virtuals fn param-syms)
   ;; 按“符号名”归一化，忽略 w/x 视图：AArch64 上 w 写清零 x 的高 32 位，故

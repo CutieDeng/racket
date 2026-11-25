@@ -21,6 +21,10 @@
 ;; directive 从 item 流剥离, 使 CFG/emit 永不见到。
 ;;
 ;; 设计动机与语义见 docs/context-register-sets-design.md (里程碑 M1)。
+;;
+;; import 了上下文的 .function 的属性里另记 'context-regs: 它的字段占用的 GPR 编号 (升序)。
+;; 字段换成物理寄存器之后, 后面的阶段分不出哪些物理寄存器是字段; 调用与返回处对字段的
+;; 隐式读 (assembler/util/stages.rkt, docs/abi-contract.md §6) 靠这一项。
 
 (require "../../parser/util/ast.rkt"
          racket/match)
@@ -277,7 +281,16 @@
                  (list field-map (field-map->phys-set field-map) fn-name loc-str
                        (callee-saved-lib-regmap ctx-names registry scope-registry)
                        is-export (box (set)) (box (set)))]))
-            (loop rest next-active (cons item acc))]
+            (define item*
+              (if next-active
+                  (struct-copy ast-directive item
+                               [args (hash-set attrs 'context-regs
+                                               (sort (for/list ([p (in-set (cadr next-active))]
+                                                                #:when (and (eq? (car p) 'gpr) (exact-integer? (cdr p))))
+                                                       (cdr p))
+                                                     <))])
+                  item))
+            (loop rest next-active (cons item* acc))]
 
            ;; 函数结束: L1 校验后清空 active
            [(and (ast-directive? item) (eq? (ast-directive-kind item) 'end-function))

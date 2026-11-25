@@ -225,10 +225,16 @@
     (if has-save?
         (abi-unpreserve-gpr-reg effective-abi/base 30)
         (abi-ban-gpr-reg effective-abi/base 30)))
-  (define effective-abi
+  (define effective-abi/fp
     (if (fn-frame-pointer-reserved? fn)
         (abi-ban-gpr-reg effective-abi/no-lr 29)
         effective-abi/no-lr))
+  ;; import 了上下文的函数: 字段占用的寄存器不分给虚拟寄存器 ('context-regs, apply-contexts.rkt)。
+  ;; 字段是函数族共用的寄存器, 它的读者可以在别的函数里 (调用方、被调方、另一个源文件),
+  ;; 逐个位置加隐式读补不全 (复审 r13、r14 各查出 4 种漏掉的路径), 所以不看活跃, 一律不分
+  (define effective-abi
+    (for/fold ([a effective-abi/fp]) ([n (in-list (fn-get-info fn 'context-regs '()))])
+      (abi-ban-gpr-reg a n)))
 
   (define gpr-num-colors (reg-num-allocatable (abi-config-gpr effective-abi)))
   (define fpr-num-colors (reg-num-allocatable (abi-config-fpr effective-abi)))
@@ -728,7 +734,12 @@
                  (define class (reg-id-class r))
                  (define clob
                    (case class
-                     [(gpr) (intbits-union lr-clobber (call-clobbers ins contracts 'gpr))]
+                     ;; 被调方写的上下文字段也算改写, 字段落在 callee-saved 时契约 ABI 的改写集里
+                     ;; 没有它 (复审 r13 F4: 跨 bl 的值分到被调方写的字段 x19)
+                     [(gpr) (for/fold ([bs (intbits-union lr-clobber (call-clobbers ins contracts 'gpr))])
+                                      ([p (in-list (call-contracts-context-writes
+                                                    contracts (direct-call-target ins)))])
+                              (intbits-set bs (cdr p)))]
                      [(fpr) (call-clobbers ins contracts 'fpr
                                            #:width (hash-ref widths (reg-id-id r) #f))]
                      ;; 谓词不按 saved-width 查: 契约 preserved 的谓词被调方整存整取 (save-load 的
