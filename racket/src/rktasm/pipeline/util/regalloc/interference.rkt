@@ -728,7 +728,12 @@
                  (define class (reg-id-class r))
                  (define clob
                    (case class
-                     [(gpr) (intbits-union lr-clobber (call-clobbers ins contracts 'gpr))]
+                     ;; 被调方写的上下文字段也算改写, 字段落在 callee-saved 时契约 ABI 的改写集里
+                     ;; 没有它 (复审 r13 F4: 跨 bl 的值分到被调方写的字段 x19)
+                     [(gpr) (for/fold ([bs (intbits-union lr-clobber (call-clobbers ins contracts 'gpr))])
+                                      ([p (in-list (call-contracts-context-writes
+                                                    contracts (direct-call-target ins)))])
+                              (intbits-set bs (cdr p)))]
                      [(fpr) (call-clobbers ins contracts 'fpr
                                            #:width (hash-ref widths (reg-id-id r) #f))]
                      ;; 谓词不按 saved-width 查: 契约 preserved 的谓词被调方整存整取 (save-load 的

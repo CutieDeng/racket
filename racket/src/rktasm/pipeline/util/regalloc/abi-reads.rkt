@@ -16,7 +16,10 @@
 ;;   smc/hvc       SMCCC (SMC64/HVC64): 读、写 x0-x17 (v1.0 参数 x0-x7、返回后 x4-x17 不确定;
 ;;                 v1.2 参数与结果到 x17)。评审 3 U-3: 原先只有 svc (评审 2 U-2), 设好的 x0/x1 被
 ;;                 虚拟寄存器覆盖
-;; 表在驱动里按全部函数建好 (call-contracts 的 arg-reads/ret-reads), 这里只查。
+;; 上下文字段 (.context) 另加: ret 读本函数写过的字段; bl 读被调方读过的字段; 尾调用读被调方
+;; 读过的与本函数写过的 (本函数从尾调用离开, 它写好的字段同样是给族内调用方的)。
+;; 间接调用 / 间接跳转不知道被调方, 不加。
+;; 表在驱动里按全部函数建好 (call-contracts 的 arg-reads/ret-reads/context-*), 这里只查。
 
 (require racket/list
          "../../../parser/util/ast.rkt"
@@ -38,10 +41,7 @@
                          (for/list ([p (in-list pairs)]) (reg-ref (car p) (cdr p) 'direct))
                          #f))))
 
-(define (label-target ins)
-  (define ops (ast-ins-operands ins))
-  (and (= 1 (length ops)) (ast-label? (car ops)) (zero? (ast-label-addend (car ops)))
-       (ast-label-name (car ops))))
+(define label-target direct-call-target)
 
 ;; ins 的 ABI 隐式读写: (listof operand-ref); contracts 为 #f 时空。local-label?: 名字是本函数
 ;; 的标号 (b 到它是函数内跳转, 不是尾调用)
@@ -54,14 +54,24 @@
      (cond
        ;; 返回、调用、间接跳转按分支表判 (branch-info.rkt; 原先各列一份助记符, 评审 2 S-7)
        [(return-instruction? ins)
-        (refs (call-contracts-return-reads contracts fn-name) 'use)]
+        (refs (append (call-contracts-return-reads contracts fn-name)
+                      (call-contracts-context-writes contracts fn-name))
+              'use)]
        [(eq? m 'bl)
-        (refs (call-contracts-arg-reads contracts (label-target ins)) 'use)]
+        (define t (label-target ins))
+        (refs (append (call-contracts-arg-reads contracts t)
+                      (call-contracts-context-reads contracts t))
+              'use)]
        [(call-instruction? ins)
         (refs (call-contracts-arg-reads contracts #f) 'use)]
        ;; 尾调用 (含条件尾调用; branch-info.rkt tail-call-target)
        [(tail-call-target ins local-label?)
-        => (lambda (t) (refs (cons '(x . 30) (call-contracts-arg-reads contracts t)) 'use))]
+        => (lambda (t)
+             (refs (cons '(x . 30)
+                         (append (call-contracts-arg-reads contracts t)
+                                 (call-contracts-context-reads contracts t)
+                                 (call-contracts-context-writes contracts fn-name)))
+                   'use))]
        [(indirect-jump? ins)
         (refs (cons '(x . 30) (call-contracts-arg-reads contracts #f)) 'use)]
        [(eq? m 'svc)
