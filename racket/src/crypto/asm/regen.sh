@@ -384,6 +384,17 @@ build_current_S() { # $1=dest, $2=kernel row
 do_regen() { # $1=kernel row
   IFS='|' read -r k gen srcs out <<< "$1"
   if [ -n "$gen" ] && [ -n "$srcs" ]; then eval "$gen" >/dev/null; echo "regen($k): sources refreshed"; fi
+  # 只有 Apple 分支的 .S (遗留分组密码、CCM): 保留文件头与 guard, 只换指令体, 不加 ELF 分支
+  # (C 一侧只在 __APPLE__ 下路由到它们)
+  if [ -n "$srcs" ] && [ -f "$out" ] && ! grep -q '^# else$' "$out" \
+     && grep -q '^#if defined(__aarch64__) && defined(__APPLE__)$' "$out"; then
+    { awk '{ print } /^#if defined\(__aarch64__\) && defined\(__APPLE__\)$/ { exit }' "$out"
+      assemble $srcs
+      printf '\n#endif\n'; } > "$out.new"
+    mv "$out.new" "$out"
+    echo "regen($k): wrote $out (Apple 分支, 文件头不变) — 重提交前必须过 asm/tests/ 差分门禁"
+    return 0
+  fi
   local tmp; tmp=$(mktemp)
   if [ -n "$srcs" ]; then
     # asmp 产物体：双分支包裹（apple 体 + ELF 体）

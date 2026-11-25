@@ -19,9 +19,12 @@
 )
 entry:
   .save all
-  ror x.sw, x.state, #32         ; swap halves: low 32 of sw = high 32 of state = L
-  mov w.L, w.sw
-  mov w.R, w.state               ; R = low 32
+  ;; L = high 32 of state, with a clean upper half. R = state as it is: the upper half of
+  ;; x.R is L, which no round reads (the rounds use w.R), and the first `mov w.R, w.nR`
+  ;; clears it before the final orr. Written as ror + two `mov w, w` this cost two
+  ;; instructions at entry once rktasm stopped deleting `mov wN, wN` (18a7d804ac).
+  lsr x.L, x.state, #32
+  mov x.R, x.state
   mov x.cnt, #16
 loop:
   ror w.w, w.R, #27
