@@ -289,7 +289,7 @@ C
 
    (test-case "neon-extend hash-chain deflate roundtrips through zlib on macOS arm64"
      (cond
-       [(not (native-macos-aarch64?))
+       [(not (native-aarch64?))
         (skip-native (format "native neon-extend deflate roundtrip on ~a/~a"
                 (system-type 'os)
                 (system-type 'arch)))]
@@ -308,12 +308,12 @@ C
              #:exists 'truncate/replace
              (lambda (out) (display harness-source out)))
            (let ([code (assemble neon-extend-source
-                                 #:input-syntax    'gnu #:asm-syntax 'apple #:elim? #t
+                                 #:input-syntax    'gnu #:asm-syntax native-asm-syntax #:elim? #t
                                  #:public-c-header header-path #:output asm-path)])
              (unless (zero? code) (error 'neon-extend "assemble failed: ~a" code)))
            (check-logical-fixed-call-lowered asm-path)
            (let ([code (assemble neon-dispatch-source
-                                 #:input-syntax 'gnu #:asm-syntax 'apple #:elim? #t
+                                 #:input-syntax 'gnu #:asm-syntax native-asm-syntax #:elim? #t
                                  #:output dispatch-asm-path)])
              (unless (zero? code) (error 'neon-extend "assemble failed: ~a" code)))
            (check-strong-neon-dispatch dispatch-asm-path)

@@ -9,6 +9,9 @@
 ;; 按标号处理。判据: clang (ELF 与 Mach-O) 收下输出; 本机运行 .+8 两端之间插了溢出代码的程序。
 
 (require "support/clang.rkt")   ; clang-accepts? (评审 2 S-6/S-14)
+;; 本机运行的用例: macOS/aarch64 或 Linux/aarch64, 输出语法跟主机走
+(require (only-in "support/native.rkt" native-aarch64? native-asm-syntax skip-native))
+(define native-apple? (eq? native-asm-syntax 'apple))
 (require rackunit
          rackunit/text-ui
          racket/runtime-path
@@ -354,10 +357,10 @@ C
    (test-case "cbz x0, #8 (整数 PC 偏移) 两端之间插了溢出代码"
      ;; 评审 2 V-1: 整数偏移原先校验过就原样输出, 本机实测 100/200 错
      (cond
-       [(not (and (eq? (system-type 'os) 'macosx) (eq? (system-type 'arch) 'aarch64) clang))
-        (printf "skip native #8 test\n")]
+       [(not (and (native-aarch64?) clang))
+        (skip-native "cbz x0, #8 的本机运行 (需 macOS 或 Linux 的 aarch64 与 clang)")]
        [else
-        (define asm (assemble-text (string-replace skip-source "cbz x0, .+8" "cbz x0, #8") #:apple? #t))
+        (define asm (assemble-text (string-replace skip-source "cbz x0, .+8" "cbz x0, #8") #:apple? native-apple?))
         (check-pred string? asm)
         (define dir (make-temporary-file "asmp-symexpr-native-~a" 'directory))
         (dynamic-wind
@@ -373,10 +376,10 @@ C
           (lambda () (delete-directory/files dir)))]))
    (test-case ".+8 两端之间插了溢出代码"
      (cond
-       [(not (and (eq? (system-type 'os) 'macosx) (eq? (system-type 'arch) 'aarch64) clang))
-        (printf "skip native .+8 test\n")]
+       [(not (and (native-aarch64?) clang))
+        (skip-native ".+8 的本机运行 (需 macOS 或 Linux 的 aarch64 与 clang)")]
        [else
-        (define asm (assemble-text skip-source #:apple? #t))
+        (define asm (assemble-text skip-source #:apple? native-apple?))
         (check-pred string? asm)
         (define dir (make-temporary-file "asmp-symexpr-native-~a" 'directory))
         (dynamic-wind
@@ -393,10 +396,10 @@ C
    ;; 评审时 rktasm 输出返回 tbl 位置上的指令编码 0xd65f03c091000c06; clang 直接汇编同源返回 28
    (test-case "函数中途的数据段: 本机运行"
      (cond
-       [(not (and (eq? (system-type 'os) 'macosx) (eq? (system-type 'arch) 'aarch64) clang))
-        (printf "skip native data-midway test\n")]
+       [(not (and (native-aarch64?) clang))
+        (skip-native "函数中途数据段的本机运行 (需 macOS 或 Linux 的 aarch64 与 clang)")]
        [else
-        (define asm (assemble-text data-midway-source #:apple? #t))
+        (define asm (assemble-text data-midway-source #:apple? native-apple?))
         (check-pred string? asm)
         (define dir (make-temporary-file "asmp-symexpr-native-~a" 'directory))
         (dynamic-wind

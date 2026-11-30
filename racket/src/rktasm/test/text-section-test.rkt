@@ -56,9 +56,6 @@
   (or (find-executable-path "llvm-dwarfdump")
       (and (eq? (system-type 'os) 'macosx) (find-executable-path "dwarfdump"))))
 
-(define (native-linux-aarch64?)
-  (and (eq? (system-type 'os) 'unix) (eq? (system-type 'arch) 'aarch64)))
-
 ;; 运行, 返回标准输出 (失败报错)
 (define (output-of exe . args)
   (define out (open-output-string))

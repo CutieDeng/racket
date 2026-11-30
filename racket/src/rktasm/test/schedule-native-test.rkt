@@ -10,6 +10,9 @@
                   run-assembler as-options default-as-options))
 
 (define-runtime-path abi-config-source "../config/abi.rktd")
+;; 本机 = macOS/aarch64 或 Linux/aarch64, 输出语法跟主机走 (原先只认 macOS/aarch64)
+(require (only-in "support/native.rkt" native-aarch64? native-asm-syntax native-asm-arch-args
+                  native-missing-caps skip-native))
 
 ;; ============================================================
 ;; 调度器 native 测试: 每个用例的函数不调度与调度全部函数 (--sched) 各汇编一次, 与 C 驱动
@@ -278,10 +281,6 @@ int main(void) {
 C
          )))
 
-(define (native-macos-aarch64?)
-  (and (eq? (system-type 'os) 'macosx)
-       (eq? (system-type 'arch) 'aarch64)))
-
 (define (write-text path content)
   (call-with-output-file path #:exists 'truncate/replace
     (lambda (out) (display content out))))
@@ -291,7 +290,7 @@ C
   (run-assembler (list src)
                  (struct-copy as-options default-as-options
                               [input-syntax 'gnu]
-                              [asm-syntax 'apple]
+                              [asm-syntax native-asm-syntax]
                               [output-file out]
                               [abi-config abi-config-source]
                               [default-abi 'aapcs64]
@@ -318,9 +317,12 @@ C
      (match-define (list name asm-text c-text) c)
      (test-case name
        (cond
-         [(not (and (native-macos-aarch64?) (find-executable-path "clang")))
+         [(not (and (native-aarch64?) (find-executable-path "clang")))
           (printf "skip native schedule test ~a\n" name)
           (check-true #t)]
+         ;; 用例里的指令本机 CPU 没有 (Linux 上按 HWCAP 查, 如 xpaci 要 PAuth): 不运行
+         [(pair? (native-missing-caps asm-text))
+          (skip-native (format "native schedule test ~a: 本机没有 ~a" name (native-missing-caps asm-text)))]
          [else
           (call-with-temp-dir
            (lambda (dir)
@@ -332,14 +334,14 @@ C
                (define asm (build-path dir (if sched? "t-sched.s" "t.s")))
                (define exe (build-path dir (if sched? "t-sched" "t")))
                (check-equal? (assemble-to src asm sched?) 0 (format "~a: assemble sched=~a" name sched?))
-               (check-true (system* (find-executable-path "clang") "-O1" harness asm "-o" exe)
+               (check-true (apply system* (find-executable-path "clang") "-O1" harness asm "-o" exe native-asm-arch-args)
                            (format "~a: link sched=~a" name sched?))
                (check-true (run-ok? exe) (format "~a: run sched=~a" name sched?)))
              (unless (equal? (file->string (build-path dir "t-sched.s")) (file->string (build-path dir "t.s")))
                (set! reordered (add1 reordered)))))])))
    ;; 调度确实发生: 至少一个用例的调度产物与不调度的不同 (有的用例正确的调度就是原序)
    (test-case "the scheduled builds differ from the unscheduled ones in at least one case"
-     (when (and (native-macos-aarch64?) (find-executable-path "clang"))
+     (when (and (native-aarch64?) (find-executable-path "clang"))
        (check-true (positive? reordered) "every --sched output equals the unscheduled output")))))
 
 (module+ main
