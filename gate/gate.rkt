@@ -29,6 +29,11 @@
 ;;   derived   `make derived` leaves the generated sources unchanged          (full only)
 ;;   kernels   racket/src/crypto/asm/regen.sh check and gate                  (full only,
 ;;             macOS on aarch64: the assembly kernels are regenerated and compared there)
+;;   kernels-x86  racket/src/crypto/asm/x86/regen-x86.sh                       (full only)
+;;             check: every committed x86 .S equals what rktasm produces from its .asm; any
+;;             host, needs the generated table racket/src/rktasm/x86/data/xed-x86.rktd
+;;             (racket/src/rktasm/x86/README.md says how to make it; skipped without it)
+;;             gate: the C harness of every x86 kernel against the committed .S; x86-64 Linux
 ;;
 ;; Every test process runs in its own process group under a memory limit (MEM_LIMIT_GB,
 ;; default 8) and a time limit, see memcap.rkt. A result row is
@@ -307,6 +312,33 @@
        (printf "~s\n" row) (flush-output)
        row)]))
 
+;; The x86 kernels: before this suite nothing compared a committed x86 .S with its .asm, and
+;; test_p256_x86.c (which found the P-256 squaring carry, 96ccc182c9 / 75c3cede14) ran nowhere.
+(define (run-kernels-x86)
+  (define table (in-tree "racket" "src" "rktasm" "x86" "data" "xed-x86.rktd"))
+  (define x86-linux? (and (eq? (system-type 'os) 'unix) (eq? (system-type 'arch) 'x86_64)))
+  (putenv "RACKET" (path->string racket-exe))
+  (append*
+   (for/list ([mode (in-list '("check" "gate"))])
+     (cond
+       [(and (equal? mode "check") (not (file-exists? table)))
+        (printf "kernels-x86 check: ~a is missing (generated, not in the repository; see racket/src/rktasm/x86/README.md); skipped\n" table)
+        '()]
+       [(and (equal? mode "gate") (not x86-linux?))
+        (printf "kernels-x86 gate: needs x86-64 Linux; skipped\n")
+        '()]
+       [else
+        (define start (current-inexact-milliseconds))
+        (define-values (outcome rc text)
+          (run/capped (find-executable-path "sh") (list "asm/x86/regen-x86.sh" mode)
+                      (in-tree "racket" "src" "crypto") 7200))
+        (call-with-output-file (log-path "kernels-x86" mode) #:exists 'truncate (lambda (o) (write-string text o)))
+        (define row (list "kernels-x86" (string-append "regen-x86.sh " mode)
+                          (cond [(not (eq? outcome 'done)) outcome] [(eqv? rc 0) 'pass] [else 'fail])
+                          #f #f (seconds-since start)))
+        (printf "~s\n" row) (flush-output)
+        (list row)]))))
+
 ;; ----------------------------------------
 ;; quick: suites from changed paths
 
@@ -377,6 +409,7 @@
     [("clib") (run-clib)]
     [("derived") (run-derived)]
     [("kernels") (run-kernels)]
+    [("kernels-x86") (run-kernels-x86)]
     [else (eprintf "unknown suite: ~a\n" name) (exit 2)]))
 
 (define (run-quick)
@@ -482,7 +515,7 @@
 
 (case command
   [("full")
-   (finish (append* (map run-suite '("derived" "core-cs" "core-bc" "rt" "crypto" "rktasm" "clib" "kernels"))))]
+   (finish (append* (map run-suite '("derived" "core-cs" "core-bc" "rt" "crypto" "rktasm" "clib" "kernels" "kernels-x86"))))]
   [("quick") (finish (run-quick))]
   [("run")
    (when (null? positional) (usage))
