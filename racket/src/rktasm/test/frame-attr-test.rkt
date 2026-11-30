@@ -226,11 +226,21 @@
                 "Lout:"
                 "  ret")
 
+;; 入口到不了、标号被取了地址的块留着 (可以经间接调用到达), 里面的 sp 用法照旧拒绝
 (check-rejected "sp use in a block unreachable from the entry is rejected"
                 #rx"入口到不了的块"
+                "  adr x1, Ldead"
                 "  ret"
                 "Ldead:"
                 "  add sp, sp, #16" "  ret")
+
+;; 入口到不了、也没有被引用的块在分配之前删掉 (unreachable-blocks.rkt; 独立复审 r11 F2):
+;; 不输出, 也不报错
+(test-case "an unreferenced block unreachable from the entry is dropped without an error"
+  (define-values (code msgs asm)
+    (run-cli (fn-source "" (list "  ret" "Ldead:" "  add sp, sp, #16" "  ret"))))
+  (check-equal? code 0 msgs)
+  (check-false (regexp-match? #rx"add[ \t]+sp" asm) asm))
 
 (check-rejected "moving sp above the entry sp is rejected"
                 #rx"入口 sp 之上"
