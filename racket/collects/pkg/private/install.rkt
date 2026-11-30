@@ -1118,38 +1118,58 @@
 ;; are already being updated and their downloaded checksums;
 ;; it maps a package name to a checksum, and a box of the package
 ;; name to #t (to avoid multiple update attempts).
-;; An update trigger based on archive checksum or source identity can
-;; fire when the actual package content is unchanged (e.g., a rebuilt
-;; archive of the same tree, or the same content offered from a new
-;; path). For locally available sources, compare the new content
-;; against the installed package --- ignoring "compiled" directories,
-;; which `raco setup` adds to an installed package --- so that a
-;; content-identical "update" can be skipped instead of uninstalling
-;; and reinstalling. #t means provably identical; #f means different
-;; or not locally comparable, in which case the update proceeds as
-;; usual. Note that skipping leaves the recorded source and checksum
-;; of the installed package as they are.
+;; An update trigger based on archive checksum can fire when the
+;; actual package content is unchanged (e.g., a rebuilt archive of the
+;; same tree at the same path). For locally available sources, compare
+;; the new content against the installed package --- ignoring
+;; "compiled" directories, which `raco setup` adds to an installed
+;; package --- so that a content-identical "update" can be skipped
+;; instead of uninstalling and reinstalling. #t means provably
+;; identical; #f means different or not locally comparable (including
+;; any failure while comparing), in which case the update proceeds as
+;; usual. Note that skipping leaves the recorded checksum of the
+;; installed package as it is; the caller uses this check only when
+;; the recorded source is the one being offered, because an update
+;; that changes the source or the way that the package is installed
+;; (a link converted to a copy, a catalog package pinned to a local
+;; archive) has to be carried out even when the content is the same.
+;;
+;; Limitations of the skip: "the same content" means the same set of
+;; files (outside "compiled" directories) with the same bytes. A skip
+;; therefore also leaves undone an update whose only effect would be
+;;  * a different strip mode (`--binary`, `--binary-lib`, `--source`):
+;;    the requested conversion is not applied;
+;;  * a change of permission bits only: the installed file keeps its
+;;    old permissions;
+;;  * a file replaced by a symbolic link to a file with the same
+;;    bytes (or the reverse): the installed entry keeps its old kind.
+;; There is no command-line switch that forces the reinstall; removing
+;; and installing the package does it.
 (define (equal-to-installed-content? db name type src)
   (and
    (memq type '(file dir))
-   (let ([installed-dir (with-handlers ([exn:fail? (lambda (x) #f)])
-                          (pkg-directory* name #:db db))])
-     (and installed-dir
-          (case type
-            [(dir)
-             (and (directory-exists? src)
-                  (same-package-content? (path->complete-path src) installed-dir))]
-            [(file)
-             (and (file-exists? src)
-                  (let ([tmp-dir (make-temporary-file "pkg-content~a" 'directory)])
-                    (dynamic-wind
-                     void
-                     (lambda ()
-                       (and (with-handlers ([exn:fail? (lambda (x) #f)])
-                              (unpack-archive-into src tmp-dir))
-                            (same-package-content? tmp-dir installed-dir)))
-                     (lambda () (delete-directory/files tmp-dir)))))]
-            [else #f])))))
+   (with-handlers ([exn:fail? (lambda (x) #f)])
+     (let ([installed-dir (let ([dir (pkg-directory* name #:db db)])
+                            ;; `pkg-directory*` can produce a path that has
+                            ;; ".." elements (e.g., for a linked package)
+                            (and dir (simple-form-path dir)))])
+       (and installed-dir
+            (directory-exists? installed-dir)
+            (case type
+              [(dir)
+               (and (directory-exists? src)
+                    (same-package-content? (simple-form-path src) installed-dir))]
+              [(file)
+               (and (file-exists? src)
+                    (let ([tmp-dir (make-temporary-file "pkg-content~a" 'directory)])
+                      (dynamic-wind
+                       void
+                       (lambda ()
+                         (and (unpack-archive-into src tmp-dir)
+                              (same-package-content? (simple-form-path tmp-dir)
+                                                     installed-dir)))
+                       (lambda () (delete-directory/files tmp-dir)))))]
+              [else #f]))))))
 
 ;; Unpacks a local package archive the same way that staging does;
 ;; produces #f for archive formats that are not handled here
@@ -1270,6 +1290,17 @@
                          (pkg-desc-checksum pkg-name) 
                          new-checksum)))
           
+          ;; The source as it would be recorded. Computed on demand, and
+          ;; #f when it cannot be computed (a `clone` description
+          ;; without a clone path, which is filled in below only for
+          ;; an update that goes ahead): a description that cannot be
+          ;; compared counts as a different source.
+          (define new-orig-pkg
+            (delay
+              (with-handlers ([exn:fail? (lambda (x) #f)])
+                (desc->orig-pkg type
+                                (pkg-desc-source pkg-name)
+                                (pkg-desc-extra-path pkg-name)))))
           (define stale?
             (or
              ;; Different checksum => update
@@ -1278,15 +1309,42 @@
              ;; No checksum available => always update
              (not new-checksum)
              ;; Different source => always update
-             (not (same-orig-pkg? (pkg-info-orig-pkg info)
-                                  (desc->orig-pkg type
-                                                  (pkg-desc-source pkg-name)
-                                                  (pkg-desc-extra-path pkg-name))))))
-          ;; A stale checksum or source does not imply changed content
-          ;; (e.g., a rebuilt archive of the same tree), and skipping a
-          ;; content-identical update avoids an uninstall+reinstall:
+             (not (let ([orig-pkg (force new-orig-pkg)])
+                    (and orig-pkg
+                         (same-orig-pkg? (pkg-info-orig-pkg info) orig-pkg))))))
+          ;; For the skip below: the recorded source is the local file
+          ;; or directory that is being offered. A directory is
+          ;; recorded with a trailing separator, and the user may or
+          ;; may not have written one, so both sides are put in the
+          ;; same form before they are compared.
+          (define same-source?
+            (and (memq type '(file dir))
+                 (let ([orig-pkg (force new-orig-pkg)]
+                       [recorded (pkg-info-orig-pkg info)])
+                   (define (local-path o)
+                     (and (pair? o)
+                          (eq? (car o) type)
+                          (pair? (cdr o))
+                          (path-string? (cadr o))
+                          (let ([p (simple-form-path (cadr o))])
+                            (if (eq? type 'dir)
+                                (path->directory-path p)
+                                p))))
+                   (and orig-pkg
+                        (let ([a (local-path recorded)]
+                              [b (local-path orig-pkg)])
+                          (and a b (equal? a b)))))))
+          ;; A stale checksum does not imply changed content (e.g., a
+          ;; rebuilt archive of the same tree), and skipping a
+          ;; content-identical update avoids an uninstall+reinstall.
+          ;; That applies only when the package stays with its recorded
+          ;; source: a different source means that the user asked for
+          ;; the record or the installation mode to change (e.g.,
+          ;; `--copy` on a linked package, or a local archive in place
+          ;; of a catalog), which a skip would silently ignore.
           (define unchanged?
             (and stale?
+                 same-source?
                  (not force-update?)
                  (equal-to-installed-content? db name type (pkg-desc-source pkg-name))))
           (when unchanged?
