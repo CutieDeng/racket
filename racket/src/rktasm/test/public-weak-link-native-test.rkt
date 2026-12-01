@@ -58,7 +58,7 @@ C
 
 (define (compile-asmp source-path asm-path)
   (let ([code (assemble source-path
-                        #:input-syntax 'gnu #:asm-syntax 'apple #:output asm-path)])
+                        #:input-syntax 'gnu #:asm-syntax native-asm-syntax #:output asm-path)])
     (unless (zero? code) (error 'public-weak-link "assemble failed: ~a" code))))
 
 (define (link-and-run dir expected asm-paths)
@@ -81,7 +81,7 @@ C
 
    (test-case "weak exported function links standalone and can be overridden by a strong definition"
      (cond
-       [(not (native-macos-aarch64?))
+       [(not (native-aarch64?))
         (skip-native (format "native public weak link test on ~a/~a"
                 (system-type 'os)
                 (system-type 'arch)))]
@@ -100,12 +100,23 @@ C
            (compile-asmp strong-src-path strong-asm-path)
 
            (define weak-asm (file->string weak-asm-path))
-           (check-not-false
-            (regexp-match? #rx"\\.weak_definition _asmp_weak_probe" weak-asm))
-           (check-not-false
-            (regexp-match? #rx"\\.globl _asmp_weak_probe" weak-asm))
-           (check-not-false
-            (regexp-match? #rx"\\.subsections_via_symbols" weak-asm))
+           ;; 弱定义的写法随目标文件格式: Mach-O 是 .globl + .weak_definition (并要
+           ;; .subsections_via_symbols), ELF 是 .weak (不再写 .globl) + .type
+           (cond
+             [(eq? native-asm-syntax 'apple)
+              (check-not-false
+               (regexp-match? #rx"\\.weak_definition _asmp_weak_probe" weak-asm))
+              (check-not-false
+               (regexp-match? #rx"\\.globl _asmp_weak_probe" weak-asm))
+              (check-not-false
+               (regexp-match? #rx"\\.subsections_via_symbols" weak-asm))]
+             [else
+              (check-not-false
+               (regexp-match? #rx"(?m:^\\.weak asmp_weak_probe$)" weak-asm))
+              (check-not-false
+               (regexp-match? #rx"(?m:^\\.type asmp_weak_probe, %function$)" weak-asm))
+              (check-false
+               (regexp-match? #rx"weak_definition|subsections_via_symbols" weak-asm))])
 
            (check-true (link-and-run dir 11 (list weak-asm-path)))
            (check-true (link-and-run dir 29 (list weak-asm-path strong-asm-path)))

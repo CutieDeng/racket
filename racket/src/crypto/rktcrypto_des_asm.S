@@ -21,9 +21,7 @@
 _des1_core_asm:
 Ldes1_core_asm$entry:
     stp x29, x30, [sp, #-16]!
-    ror x5, x3, #32    ; swap halves: low 32 of sw = high 32 of state = L
-    mov w5, w5
-    mov w3, w3    ; R = low 32
+    lsr x5, x3, #32
     mov x8, #16
 Ldes1_core_asm$loop:
     ror w4, w3, #27

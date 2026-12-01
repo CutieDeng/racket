@@ -36,7 +36,7 @@
                         (struct-copy as-options default-as-options
                                      [output-file out]
                                      [input-syntax 'gnu]
-                                     [asm-syntax 'apple]
+                                     [asm-syntax native-asm-syntax]
                                      [abi-config abi-config]
                                      [emit-cfi? cfi?]
                                      [sp-write-policy 'allow]))))
@@ -45,20 +45,24 @@
      (file->string out))))
 
 (define (native-with-clang?)
-  (and (native-macos-aarch64?) (find-executable-path "clang")))
+  (and (native-aarch64?) (find-executable-path "clang")))
 
-;; 汇编 sources (GNU 语法) 与 extra-asm (现成的 Apple 汇编), 与 C 驱动程序链接并运行;
+;; 汇编 sources (GNU 语法) 与 extra-asm (现成的 Apple 写法汇编, 在 ELF 主机上经
+;; native-asm-text 改写), 与 C 驱动程序链接并运行;
 ;; 驱动程序以退出码 0 表示与参考实现全部一致
 (define (run-native-case sources c-source #:extra-asm [extra-asm '()])
   (define asm-texts (map assemble-text sources))
   (cond
     [(not (native-with-clang?))
      (printf "skip native rewriter test on ~a/~a\n" (system-type 'os) (system-type 'arch))]
+    ;; 用例里的指令本机 CPU 没有 (Linux 上按 HWCAP 查, 如 casp 要 LSE): 不运行
+    [(pair? (native-missing-caps (string-join sources "\n")))
+     (skip-native (format "native rewriter test: 本机没有 ~a" (native-missing-caps (string-join sources "\n"))))]
     [else
      (call-with-temp-dir
       (lambda (dir)
         (define asm-paths
-          (for/list ([text (in-list (append asm-texts extra-asm))] [i (in-naturals)])
+          (for/list ([text (in-list (append asm-texts (map native-asm-text extra-asm)))] [i (in-naturals)])
             (define p (build-path dir (format "f~a.s" i)))
             (display-to-file text p)
             p))
@@ -66,7 +70,7 @@
         (define exe (build-path dir "h"))
         (display-to-file c-source c)
         (check-true (apply system* (find-executable-path "clang") "-O1" c
-                           (append asm-paths (list "-o" (path->string exe))))
+                           (append asm-paths native-asm-arch-args (list "-o" (path->string exe))))
                     "link")
         (define out (open-output-string))
         (define ok? (parameterize ([current-output-port out]) (system* exe)))

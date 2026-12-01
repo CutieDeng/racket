@@ -12,8 +12,10 @@
 - `template.rkt`: `template-data` 挂 `prop:custom-write` (box 钩子破
   template↔render 模块环)。`(display t"...")` → 流式渲染;
   `(write t"...")` → 结构式 `#<template ...>` (调试)。
-  **附带修正**: `write-template` honor format-spec, 而默认 `render-template`
-  用 `~a` 忽略 spec——`write-template` 是更正确的行为。
+  `write-template` 按 format-spec/conversion 格式化。2026-11-30 起
+  `render-template`、`render-fstring`、`html-render` 的默认行为相同
+  (此前默认用 `~a` 忽略 spec; 传 `#:interpolation->string` 或
+  `#:value->string` 时仍由调用方决定)。
 - 回归测试 `tests/write-template-test.rkt` (流式==render、custom-write
   display/write 分流、spec honor、空插值), 全绿。
 
@@ -92,3 +94,54 @@ f"" 已是答案且近最优**:
 它做流式/融合/矢量的专门优化。** 少量大 buffer 输出用 write-bytes* (自适应)。
 整条规划是 measure-driven 的完整闭环: 每个投机方向都建成/量化后, 用实测
 把它归位到真实适用边界, 避免误配。
+
+## 2026-11-26 复测 (v9.3.31 CS, macOS aarch64)
+
+条件: 每次约 60 B, 30 万次, 7 轮取最优, 写 `open-output-nowhere`, 机器上同时有
+其他负载。脚本不在本仓库内 (复审探针 `mods/perf.rkt`、`mods/perf2.rkt`)。
+上文表格所用的基准脚本同样不在仓库内, 两次测量的条件差异未知。
+
+| 用例 | printf | f"" | (display t"") |
+|---|:---:|:---:|:---:|
+| 4 个混合类型插值, 修复前 | 1.00× (328.5 ms) | 1.13× | 3.65× |
+| 4 个混合类型插值, 修复后 | 1.00× (315.3 ms) | 1.12× | 1.63× |
+| 2 个字符串插值, 修复前 | 1.00× (174.2 ms) | 1.13× | 3.73× |
+| 2 个字符串插值, 修复后 | 1.00× (191.4 ms) | 1.19× | 1.95× |
+
+- **已验证**: `write-template` 的快路径此前从未生效。宏把 "无转换" 存为 `""`,
+  快路径的条件只认 `#f` 和 `'none`, 所以每个 `{v}` 都走
+  `format-fstring-value` 再 `write-string`。条件补上 `""` 后,
+  `(display t"...")` 从 3.65× 降到 1.63×, 与上文第 4 条的 "~1.6×" 一致。
+- **未复现**: 上文 "60 B 时 f"" 是 printf 的 0.35×"。本次测得 f"" 为
+  printf 的 1.12–1.19×, 与直接 `~a` 拼接持平 (0.94–1.01×)。缺口: 原基准脚本
+  不在仓库内, 且 8 月之后 printf/`~a` 是否有改动未查。在有可复现脚本之前,
+  上文表格中 f"" 一列的数字不应作为依据。
+
+## 2026-11-30 渲染器默认按 format-spec/conversion 格式化的开销
+
+改动: `render-template`、`render-fstring`、`html-render` 默认对每个插值调用
+`format-fstring-value`(与 f""、`write-template` 同一函数)。条件: v9.3.31 CS,
+macOS aarch64, 同一台机器, 改动前后交替各跑 5 次, 每次 7 轮取最优, 表中为
+5 次的中位数 (ms; 60 B 用例 30 万次, 660 B 10 万次, 3 KB 3 万次)。机器上同时
+有其他负载。脚本不在本仓库内 (`bench-render.rkt` 与复审探针 `perf.rkt`、
+`perf2.rkt`)。
+
+| 用例 | 改动前 | 改动后 | 比值 |
+|---|---:|---:|---:|
+| render-template 60 B, 4 个无格式插值 | 552.0 | 538.1 | 0.97 |
+| render-fstring 60 B, 4 个无格式插值 | 540.2 | 543.4 | 1.01 |
+| html-render 60 B, 4 个无格式插值 | 742.9 | 756.5 | 1.02 |
+| render-template 660 B, 无格式插值 | 559.6 | 560.0 | 1.00 |
+| render-template 3 KB, 无格式插值 | 380.6 | 375.0 | 0.99 |
+| render-template 60 B, 4 个带格式插值 | 507.4 | 792.4 | 1.56 |
+| (display t"") 60 B | 566.9 | 559.4 | 0.99 |
+| printf / f"" / t"" 60 B (perf.rkt) | 358.6 / 415.6 / 568.8 | 354.4 / 416.4 / 572.3 | 0.99 / 1.00 / 1.01 |
+| printf / f"" / t"" 字符串插值 (perf2.rkt) | 191.0 / 224.1 / 367.4 | 192.3 / 227.7 / 372.0 | 1.01 / 1.02 / 1.01 |
+
+- 无格式插值: 无可测差异 (各项在 ±3% 内, 小于同一配置 5 次之间的波动)。
+  `format-fstring-value` 在无 spec、无 conversion 时就是 `~a`, 与原默认路径做
+  同样的事。
+- 带格式插值: 1.56×。改动前这些 spec 被忽略, 输出也不同
+  (`{i:06d}` 原输出 `7`, 现输出 `000007`), 多出的时间是此前没有做的格式化。
+- `display`、f""、printf 路径未改, 数值不变。
+

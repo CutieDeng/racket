@@ -363,8 +363,10 @@
              (format "~a: ~a" m (reg->text r))))
        (loop rest m (cons piece acc))])))
 
-;; context-regs 由 apply-contexts 从 contexts 推出 (字段占用的寄存器), 不写回
-(define supported-function-attrs '(function-params export contexts context-regs align abi profile frame spill))
+;; context-regs、context-fields、file-context-regs 由 apply-contexts 从 .context 声明推出
+;; (字段占用的寄存器), 不写回
+(define supported-function-attrs '(function-params export contexts context-regs context-fields file-context-regs
+                                                   align abi profile frame spill))
 
 ;; 合成标号写不回: 解析时数字局部标号 (1: / 1b / 1f)、.±N、标号±N 已换成 __asmp_ 开头的
 ;; 标号, 原写法丢了; 写出合成名读回时被拒 (保留名)。原先只在读回检查里报 "保留名" (评审 2 F-12)

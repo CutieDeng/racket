@@ -100,6 +100,7 @@
   fn-entry-block
   fn-exit-blocks
   fn-successors
+  fn-address-taken-entry-keys
   fn-predecessors
 
   ;; 遍历
@@ -597,13 +598,16 @@
   (cfg current-fn-id current-fn-name current-fn-attrs current-items next-bb-id hoisting?)
   #:transparent)
 
-(define (build-cfg items [source 'unknown])
+;; data-items: items 之外、其中的数据指示也算引用标号的项。内联展开之后由函数体重建 cfg 时
+;; (inline.rkt expand-inline-cfg) items 里没有模块级的数据, 由这里补上, 取地址的标号与间接
+;; 跳转的后继仍由下面同一段代码算 (复审 r17 P1)
+(define (build-cfg items [source 'unknown] #:data-items [data-items '()])
   (define initial-builder
     (builder (cfg-empty source) #f #f (hash) '() 0 #f))
 
   ;; 最后一个函数也在 parameterize 之内收尾 (它的取地址标号要看全部数据)
   (define final-builder
-    (parameterize ([current-data-label-names (data-label-names items)])
+    (parameterize ([current-data-label-names (data-label-names (append items data-items))])
       (finalize-current-function
        (for/fold ([b initial-builder])
                  ([item (in-list items)]
@@ -758,8 +762,9 @@
 ;; reference to L1)。现在:
 ;;   - 间接跳转的后继 = 取地址的块, 加上每个取地址的块之后紧接的只有一条直接 b 的块 (分支表
 ;;     Ltab: b Lc0; b Lc1 的各项按 Ltab + 4k 取到);
-;;   - 有间接跳转又有取地址的块的函数按源码顺序输出全部块, 不删末尾到下一块的 b
-;;     (fn info 'layout-preserving, emit.rkt);
+;;   - 有取地址的块的函数 (不论本函数有没有间接跳转: 表的地址可以经数据交给别的函数, 也可以
+;;     adr + blr 进表; 复审 r19 G6) 按源码顺序输出全部块, 不删末尾到下一块的 b, 也不删从入口
+;;     到不了的块 (fn info 'layout-preserving, emit.rkt、unreachable-blocks.rkt);
 ;;   - 取地址的块照常输出, 数据里的引用写成函数的局部标号 (fn info 'address-taken-labels)。
 ;; 间接跳转到块中间 (adr 加算出的偏移不落在块首) 不在模型里。
 
@@ -841,7 +846,11 @@
                     fn-debug-empty
                     (hash-set* base-info
                                'address-taken-labels taken
-                               'layout-preserving (and indirect? (pair? taken))))
+                               ;; 有取地址的标号的函数一律按源码顺序输出全部块 (复审 r19 G6: 原先
+                               ;; 只在本函数有间接跳转时这样做; 分支表所在的函数自己没有 br 时
+                               ;; (br 在别的函数、经数据里的指针取表地址; 或 adr + blr 进表) 表项
+                               ;; 被当成到不了的块删掉, t1(1,1) 得 1, 应为 21; t2(1,1) 得 2, 应为 201)
+                               'layout-preserving (pair? taken)))
       next-bb)]))
 
 (define (collect-instructions-and-labels items)
@@ -975,6 +984,32 @@
 
     (values g* new-blocks new-id->label new-label->id
             new-vid->bbid new-bbid->vid new-entry (add1 next-bb))))
+
+;; 经算出的地址能进入的块 (块号的表): 每个取地址的标号的块, 加上它之后紧接的、前一块只有
+;; 一条直接 b 的块 (分支表 Ltab: b Lc0; b Lc1 的各项)。与 connect-edges 里间接跳转的后继是
+;; 同一条规则, 这里在建好的块上算 (本函数没有 br 时图里没有这些边; 复审 r21 H1-H3)
+(define (fn-address-taken-entry-keys fn)
+  (define blocks (asm-function-blocks fn))
+  (define (table-entry? k)
+    (define b (intmap-ref blocks k #f))
+    (and b
+         (= (pvector-length (basic-block-instructions b)) 1)
+         (let ([ins (pvector-ref (basic-block-instructions b) 0)])
+           (and (ast-ins? ins) (unconditional-branch? ins) (not (indirect-jump? ins))
+                (not (call-instruction? ins)) (not (return-instruction? ins))))))
+  (let loop ([names (fn-get-info fn 'address-taken-labels '())] [acc '()])
+    (cond
+      [(null? names) (reverse acc)]
+      [else
+       (define id (fn-get-id fn (car names)))
+       (loop (cdr names)
+             (if id
+                 (let walk ([k (bb-id-val id)] [acc acc])
+                   (define acc* (if (memv k acc) acc (cons k acc)))
+                   (if (and (table-entry? k) (intmap-ref blocks (add1 k) #f))
+                       (walk (add1 k) acc*)
+                       acc*))
+                 acc))])))
 
 ;; 连接边。taken-bbids: 取地址的块 (address-taken-labels), 间接跳转的后继由它们定
 (define (connect-edges g instructions block-starts bbid->vid label->id [taken-bbids '()])

@@ -896,7 +896,9 @@
   (define (clean-step)
     (setup-printf #f (add-time "--- cleaning collections ---"))
     ;; the startup pack describes compiled files that are about to go
-    (when no-specific-collections?
+    (when (and no-specific-collections?
+               ;; the pack belongs to the main installation
+               (not (avoid-main-installation)))
       (define pack (startup-pack-path))
       (when (and pack (file-exists? pack))
         (setup-printf #f "deleting startup pack")
@@ -2057,15 +2059,30 @@
                      [(hash-ref installed-libs k #f)
                       ;; just installed it, so keep it
                       (hash-set ht k v)]
-                     [(and (pair? v)
+                     [(and (not user?)
+                           (pair? v)
                            (list? v)
                            (andmap path-string? v)
-                           (not coll-path))
-                      ;; the recorded collection doesn't resolve in this
-                      ;; setup's view (e.g., a package-provided collection
-                      ;; while packages are hidden during the core build's
-                      ;; `raco setup` pass), so we can't tell whether the
-                      ;; lib is stale; keep it
+                           (not coll-path)
+                           (null? (get-links-search-files)))
+                      ;; the recorded collection doesn't resolve, and this
+                      ;; setup's configuration has no installation-wide
+                      ;; links files, which means that it cannot see
+                      ;; package-provided collections at all (the core
+                      ;; build's `raco setup` pass of an in-place build
+                      ;; runs that way); we can't tell whether the lib is
+                      ;; stale, so keep it. In any other configuration, a
+                      ;; collection that doesn't resolve is gone (its
+                      ;; package was removed), and the `else` clause
+                      ;; deletes what it installed.
+                      ;; Limitation, as in upstream: a links file that
+                      ;; exists but does not list a package (emptied or
+                      ;; rebuilt without registering the package again)
+                      ;; is not that case, so the files that the
+                      ;; package registered are deleted by the next
+                      ;; setup that tidies the main installation; a
+                      ;; library installed by `move-foreign-libs` has
+                      ;; no other copy.
                       (hash-set ht k v)]
                      [(and coll-path
                            ;; If we set up this collection, then the lib
@@ -2300,7 +2317,14 @@
   (do-install-part 'general)
   (do-install-part 'post)
 
-  (when (make-zo) (make-startup-pack-step))
+  ;; The startup pack is a file of the main installation (it lives in
+  ;; the installation's "share" directory, and its members are selected
+  ;; by this process's view of the collections), so a setup that must
+  ;; not write to the main installation leaves it alone. The pack stays
+  ;; usable: the runtime checks each member against its files.
+  (when (and (make-zo)
+             (not (avoid-main-installation)))
+    (make-startup-pack-step))
 
   (when (and (check-dependencies)
              (or no-specific-collections?

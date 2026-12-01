@@ -1,9 +1,16 @@
-/* Differential + BENCH for the P-256 Montgomery multiply kernel (rktcrypto_p256_mul_x86.S):
-   bit-exact against a u128 CIOS reference in this file on random and edge inputs, then the
-   public P-256 API (pubkey, ECDH, ECDSA sign/verify) with the BMI2/ADX bit cleared as the
-   oracle. Build (from racket/src/crypto, on BMI2+ADX hardware):
-     gcc -O2 -I. -o /tmp/test_p256_x86 asm/tests/test_p256_x86.c rktcrypto_*.S rktcrypto_p256.c \
-         rktcrypto_cpu.c rktcrypto_x86.c rktcrypto_sha256.c rktcrypto_drbg.c rktcrypto_entropy.c rktcrypto_ct.c ... */
+/* Differential + BENCH for the P-256 kernels of rktcrypto_p256_mul_x86.S (field multiply,
+   field square, generic multiply, point double, mixed add):
+   - the multiply kernels bit-exact against a u128 CIOS reference in this file on random and
+     edge inputs;
+   - mont_sqr_p256_x86, jac_double_x86 and mixed_add_x86 bit-exact against the portable C of
+     rktcrypto_p256.c (compiled a second time into this file, see below) on uniform inputs,
+     structured inputs (words of all ones / all zeros / a single high bit, values near p and
+     near 2^256) and, for the point kernels, points of the curve; more than 1000000 cases each;
+   - the public P-256 API (pubkey, ECDH, ECDSA sign/verify) with the BMI2/ADX bit cleared as
+     the oracle, and ECDH vectors with known secrets.
+   Any mismatch fails. Build (from racket/src/crypto, on BMI2+ADX hardware; this is what
+   asm/x86/regen-x86.sh gate p256_mul_x86 runs):
+     gcc -O2 -I. -o /tmp/test_p256_x86 asm/tests/test_p256_x86.c rktcrypto_*.S rktcrypto_*.c */
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -11,19 +18,34 @@
 #include "rktcrypto.h"
 #include "rktcrypto_cpu.h"
 
+/* The portable oracle: rktcrypto_p256.c once more, in this translation unit, with every kernel
+   off (RKTCRYPTO_P256_NO_ASM) and its five exported functions renamed, so that its static
+   functions (mont_mul_portable, jac_double_portable, mixed_add, fp_inv, ...) are callable
+   here next to the library's own copy, which is linked as usual and uses the kernels. A new
+   exported function in rktcrypto_p256.c shows up as a duplicate symbol at link time: add it
+   to this list. */
+#define RKTCRYPTO_P256_NO_ASM 1
+#define rktcrypto_p256_ecdh oracle_p256_ecdh
+#define rktcrypto_p256_pubkey oracle_p256_pubkey
+#define rktcrypto_p256_ecdsa_sign oracle_p256_ecdsa_sign
+#define rktcrypto_p256_ecdsa_verify oracle_p256_ecdsa_verify
+#define rktcrypto_p256_ecdsa_verify_h oracle_p256_ecdsa_verify_h
+#include "rktcrypto_p256.c"
+#undef rktcrypto_p256_ecdh
+#undef rktcrypto_p256_pubkey
+#undef rktcrypto_p256_ecdsa_sign
+#undef rktcrypto_p256_ecdsa_verify
+#undef rktcrypto_p256_ecdsa_verify_h
+/* from here on P, N, compute_n0, FP, jac, mont_add, mont_sub, fp_mul, fp_sqr, ... are the
+   oracle's (portable) definitions */
+
 void mont_mul_p256_x86(uint64_t r[4], const uint64_t a[4], const uint64_t b[4]);
 void mont_sqr_p256_x86(uint64_t r[4], const uint64_t a[4]);
 void p256_mul3_x86(uint64_t r[4], const uint64_t a[4], const uint64_t b[4], const uint64_t c[4]);
 typedef struct { uint64_t m[4]; uint64_t n0; uint64_t rr[4]; } mont_ctx_t;
 void mont_mul_x86(uint64_t r[4], const uint64_t a[4], const uint64_t b[4], const mont_ctx_t *ctx);
-/* the group order n and its -n^-1 mod 2^64 */
-static const uint64_t N[4] = {0xf3b9cac2fc632551ULL, 0xbce6faada7179e84ULL, 0xffffffffffffffffULL, 0xffffffff00000000ULL};
-static uint64_t compute_n0(uint64_t m0)
-{
-  uint64_t inv = m0;
-  inv *= 2 - m0 * inv; inv *= 2 - m0 * inv; inv *= 2 - m0 * inv; inv *= 2 - m0 * inv; inv *= 2 - m0 * inv;
-  return (uint64_t)(0 - inv);
-}
+void jac_double_x86(void *r, const void *p);
+int mixed_add_x86(void *r, const void *p, const void *q);
 /* generic CIOS with modulus M and n0 */
 static void ref_mont_mul_gen(uint64_t r[4], const uint64_t a[4], const uint64_t b[4], const uint64_t M[4], uint64_t n0)
 {
@@ -44,7 +66,6 @@ static void ref_mont_mul_gen(uint64_t r[4], const uint64_t a[4], const uint64_t 
     if (t[4] || !br) memcpy(r, s, 32); else memcpy(r, t, 32); }
 }
 
-static const uint64_t P[4] = {0xffffffffffffffffULL, 0x00000000ffffffffULL, 0ULL, 0xffffffff00000001ULL};
 static uint64_t st = 0x9b05688c2b3e6c1fULL;
 static uint64_t rnd64(void) { st = st * 6364136223846793005ULL + 1442695040888963407ULL; return st ^ (st >> 29); }
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
@@ -121,6 +142,202 @@ static const char *const ecdh_vectors[][3] = {
   {"2dea7362377e1c810f0d0bc1b969f6f714fe2c46edd04276c1b03a2a6abe6f10", "00000001384617de265b3660d9a4c99e96e76622265b365d11eae181bd429c7c", "81407a0392aed81762464d3030dcf8788a7e9200a97cd67c79ca27a227d1bfe3"},
 };
 
+/* ---- mont_sqr_p256_x86, jac_double_x86, mixed_add_x86 against the portable C ---------------
+   The kernels and the portable code compute the same sequence of operations, each of which
+   (Montgomery product with one conditional subtraction of p, add with one conditional
+   subtraction, subtract with one conditional addition) is defined for any 256-bit words, so
+   the comparison is bit-exact for inputs at or above p as well. */
+static long sqr_cases, sqr_bad, dbl_cases, dbl_bad, add_cases, add_bad, add_code[3];
+static void put4(const char *tag, const uint64_t x[4])
+{
+  printf(" %s=%016llx%016llx%016llx%016llx", tag, (unsigned long long)x[3], (unsigned long long)x[2], (unsigned long long)x[1], (unsigned long long)x[0]);
+}
+static void uniform(uint64_t x[4]) { int i; for (i = 0; i < 4; i++) x[i] = rnd64(); }
+#define NWORDS 12
+static const uint64_t WORDS[NWORDS] = {0, 1, 2, ~0ULL, ~0ULL - 1, 1ULL << 63, (1ULL << 63) - 1, 0xffffffffULL,
+                                       0xffffffff00000000ULL, 0x100000000ULL, 0xffffffff00000001ULL, 0xfffffffeULL};
+/* each word one of WORDS (3 times in 4) or random; not reduced below p */
+static void extreme(uint64_t x[4])
+{
+  int i;
+  for (i = 0; i < 4; i++) { uint64_t v = rnd64(), s = rnd64() % 16; x[i] = s < NWORDS ? WORDS[s] : v; }
+}
+/* p - d, p + d, 2^256 - d and d itself, for d small, one word, a single bit, or just above one word */
+static void near_edge(uint64_t x[4])
+{
+  uint64_t d[4] = {0, 0, 0, 0}, z[4] = {0, 0, 0, 0}; unsigned __int128 c = 0; int i;
+  switch (rnd64() % 4) {
+    case 0: d[0] = rnd64() % 9; break;
+    case 1: d[0] = rnd64(); break;
+    case 2: d[rnd64() % 4] = 1ULL << (rnd64() % 64); break;
+    default: d[0] = rnd64(); d[1] = rnd64() % 3; break;
+  }
+  switch (rnd64() % 4) {
+    case 0: bn_sub(x, P, d); break;
+    case 1: for (i = 0; i < 4; i++) { c += (unsigned __int128)P[i] + d[i]; x[i] = (uint64_t)c; c >>= 64; } break;
+    case 2: bn_sub(x, z, d); break;
+    default: memcpy(x, d, 32); break;
+  }
+}
+static void any_fe(uint64_t x[4])
+{
+  switch (rnd64() % 4) { case 0: uniform(x); break; case 1: extreme(x); break; case 2: structured(x); break; default: near_edge(x); break; }
+}
+static void check_sqr(const uint64_t a[4])
+{
+  uint64_t want[4], ref[4], got[4], al[4];
+  mont_mul_portable(want, a, a, &FP);
+  ref_mont_mul(ref, a, a);
+  mont_sqr_p256_x86(got, a);
+  memcpy(al, a, 32); mont_sqr_p256_x86(al, al);            /* r aliases a, as in fp_sqrn */
+  sqr_cases++;
+  if (memcmp(want, got, 32) || memcmp(want, ref, 32) || memcmp(want, al, 32)) {
+    if (sqr_bad++ < 3) { printf("SQR KERNEL MISMATCH"); put4("a", a); put4("got", got); put4("want", want); printf("\n"); } }
+}
+static void run_sqr_cases(void)
+{
+  uint64_t a[4]; int t, i0, i1, i2, i3;
+  memset(a, 0xff, 32); a[3] = 0xffffffffULL; check_sqr(a);                       /* 2^224 - 1 */
+  for (i0 = 0; i0 < NWORDS; i0++) for (i1 = 0; i1 < NWORDS; i1++) for (i2 = 0; i2 < NWORDS; i2++) for (i3 = 0; i3 < NWORDS; i3++) {
+    a[0] = WORDS[i0]; a[1] = WORDS[i1]; a[2] = WORDS[i2]; a[3] = WORDS[i3]; check_sqr(a); }
+  for (t = 0; t < 400000; t++) { uniform(a); check_sqr(a); }
+  for (t = 0; t < 400000; t++) { extreme(a); check_sqr(a); }
+  for (t = 0; t < 200000; t++) { structured(a); check_sqr(a); }
+  for (t = 0; t < 200000; t++) { near_edge(a); check_sqr(a); }
+}
+
+/* points of the curve: TAB[k] = k*G for k = 1..NTAB, affine, Montgomery form, built with the
+   portable code; VEC[] = the ECDH vector points (a coordinate whose square carries through a
+   whole word) */
+#define NTAB 64
+#define NVEC ((int)(sizeof(ecdh_vectors) / sizeof(ecdh_vectors[0])))
+static aff TAB[NTAB + 1], VEC[sizeof(ecdh_vectors) / sizeof(ecdh_vectors[0])];
+static uint64_t ONE_M[4];
+static void build_points(void)
+{
+  jac acc, g, n; uint64_t one[4] = {1, 0, 0, 0}, t[4]; unsigned char b[32]; int k;
+  to_mont(ONE_M, one, &FP);
+  base_point(&g); acc = g;
+  for (k = 1; k <= NTAB; k++) {
+    affine_normalize(&n, &acc); memcpy(TAB[k].X, n.X, 32); memcpy(TAB[k].Y, n.Y, 32);
+    mixed_add(&acc, &acc, &g);                     /* k = 1: the doubling case of the portable code */
+  }
+  for (k = 0; k < NVEC; k++) {
+    unhex(b, ecdh_vectors[k][0], 32); bytes_to_bn(t, b); to_mont(VEC[k].X, t, &FP);
+    unhex(b, ecdh_vectors[k][1], 32); bytes_to_bn(t, b); to_mont(VEC[k].Y, t, &FP);
+  }
+}
+/* q = the affine point a, negated when neg, as a jac with Z = 1 */
+static void as_jac(jac *q, const aff *a, int neg)
+{
+  uint64_t z[4] = {0, 0, 0, 0};
+  memcpy(q->X, a->X, 32); memcpy(q->Y, a->Y, 32); memcpy(q->Z, ONE_M, 32);
+  if (neg) mont_sub(q->Y, z, a->Y, FP.m);
+}
+/* the same point in Jacobian coordinates with Z = l: (X l^2, Y l^3, l); l by kind: 1, uniform, extreme words */
+static void rescaled(jac *o, const aff *a, int neg)
+{
+  uint64_t l[4], l2[4], l3[4]; jac q;
+  as_jac(&q, a, neg);
+  switch (rnd64() % 4) { case 0: *o = q; return; case 1: extreme(l); break; default: uniform(l); break; }
+  fp_mul(l, l, ONE_M);                                    /* reduced below p */
+  if (fp_iszero(l)) memcpy(l, ONE_M, 32);
+  fp_sqr(l2, l); fp_mul(l3, l2, l);
+  fp_mul(o->X, q.X, l2); fp_mul(o->Y, q.Y, l3); memcpy(o->Z, l, 32);
+}
+static const aff *some_point(void)
+{
+  if (rnd64() % 16 == 0) return &VEC[rnd64() % NVEC];
+  return &TAB[1 + rnd64() % ((rnd64() & 1) ? NTAB : 8)];   /* half of them among the 8 smallest multiples */
+}
+static void put_jac(const char *tag, const jac *p) { printf("\n  %s:", tag); put4("X", p->X); put4("Y", p->Y); put4("Z", p->Z); }
+
+static void check_dbl(const jac *p)
+{
+  jac want, got, al;
+  if (fp_iszero(p->Z)) return;                             /* the kernel's precondition; the caller handles Z = 0 */
+  jac_double_portable(&want, p);
+  memset(&got, 0x5a, sizeof(got)); jac_double_x86(&got, p);
+  al = *p; jac_double_x86(&al, &al);                       /* r aliases p */
+  dbl_cases++;
+  if (memcmp(&want, &got, sizeof(jac)) || memcmp(&want, &al, sizeof(jac))) {
+    if (dbl_bad++ < 3) { printf("DOUBLE KERNEL MISMATCH"); put_jac("p", p); put_jac("got", &got); put_jac("want", &want); printf("\n"); } }
+}
+static void run_dbl_cases(void)
+{
+  jac p; int t, k;
+  for (t = 0; t < 350000; t++) { uniform(p.X); uniform(p.Y); uniform(p.Z); check_dbl(&p); }
+  for (t = 0; t < 400000; t++) {                           /* structured coordinates, not on the curve */
+    any_fe(p.X); any_fe(p.Y); any_fe(p.Z);
+    if (t % 16 == 1) memset(p.X, 0, 32);
+    if (t % 16 == 2) memset(p.Y, 0, 32);
+    if (t % 16 == 3) memcpy(p.Z, ONE_M, 32);
+    check_dbl(&p); }
+  for (k = 1; k <= NTAB; k++) { as_jac(&p, &TAB[k], 0); check_dbl(&p); as_jac(&p, &TAB[k], 1); check_dbl(&p); }
+  for (k = 0; k < NVEC; k++) { as_jac(&p, &VEC[k], 0); check_dbl(&p); as_jac(&p, &VEC[k], 1); check_dbl(&p); }
+  for (t = 0; t < 200000; t++) { rescaled(&p, some_point(), (int)(rnd64() & 1)); check_dbl(&p); }
+  for (t = 0; t < 100000; t++) {                           /* chains of doublings: Z as the formulas leave it */
+    if (t % 500 == 0) rescaled(&p, some_point(), (int)(rnd64() & 1));
+    check_dbl(&p); jac_double_portable(&p, &p); }
+}
+
+/* what mixed_add_x86 must return: 1 when H = 0 and R = 0, 2 when H = 0 and R != 0, else 0 */
+static int oracle_add_code(const jac *p, const jac *q)
+{
+  uint64_t Z1Z1[4], U2[4], S2[4], H[4], Rr[4];
+  fp_sqr(Z1Z1, p->Z); fp_mul(S2, q->Y, p->Z); fp_mul(U2, q->X, Z1Z1); fp_mul(S2, S2, Z1Z1);
+  mont_sub(H, U2, p->X, FP.m); mont_sub(Rr, S2, p->Y, FP.m);
+  return fp_iszero(H) ? (fp_iszero(Rr) ? 1 : 2) : 0;
+}
+static void check_add(const jac *p, const jac *q)
+{
+  jac want, got, fill, al; int code, wc, ok;
+  if (fp_iszero(p->Z)) return;                             /* the kernel's precondition; the caller handles Z = 0 */
+  wc = oracle_add_code(p, q);
+  mixed_add(&want, p, q);                                  /* portable: the sum, the double, or the identity */
+  memset(&fill, 0x5a, sizeof(fill)); got = fill;
+  code = mixed_add_x86(&got, p, q);
+  ok = (code == wc);
+  if (ok && code == 0) {
+    ok = !memcmp(&got, &want, sizeof(jac));
+    al = *p; ok = ok && mixed_add_x86(&al, &al, q) == 0 && !memcmp(&al, &want, sizeof(jac));   /* r aliases p */
+    al = *q; ok = ok && mixed_add_x86(&al, p, &al) == 0 && !memcmp(&al, &want, sizeof(jac));   /* r aliases q */
+  } else if (ok) {
+    ok = !memcmp(&got, &fill, sizeof(jac));                /* r is not written */
+    if (code == 1) { jac_double_x86(&got, p); ok = ok && !memcmp(&got, &want, sizeof(jac)); }   /* what the caller does */
+  }
+  add_cases++; if (code >= 0 && code <= 2) add_code[code]++;
+  if (!ok) { if (add_bad++ < 3) { printf("MIXED ADD KERNEL MISMATCH return=%d want=%d", code, wc); put_jac("p", p); put_jac("q", q); put_jac("got", &got); put_jac("want", &want); printf("\n"); } }
+}
+static void run_add_cases(void)
+{
+  jac p, q; int t, k; const aff *a;
+  for (t = 0; t < 350000; t++) { uniform(p.X); uniform(p.Y); uniform(p.Z); uniform(q.X); uniform(q.Y); uniform(q.Z); check_add(&p, &q); }
+  for (t = 0; t < 400000; t++) {                           /* structured coordinates, not on the curve */
+    any_fe(p.X); any_fe(p.Y); any_fe(p.Z); any_fe(q.X); any_fe(q.Y); any_fe(q.Z);
+    if (t % 16 == 1) memset(p.X, 0, 32);
+    if (t % 16 == 2) memset(q.Y, 0, 32);
+    if (t % 16 == 3) memcpy(p.Z, ONE_M, 32);
+    check_add(&p, &q); }
+  for (t = 0; t < 50000; t++) {                            /* H = 0 off the curve: same X with Z = 1; R = 0 or not */
+    structured(p.X); structured(p.Y); memcpy(p.Z, ONE_M, 32);
+    q = p; if (t & 1) structured(q.Y);
+    check_add(&p, &q); }
+  for (k = 1; k <= NTAB; k++) {                            /* k*G + k*G, k*G - k*G, k*G + G, with Z = 1 */
+    as_jac(&p, &TAB[k], 0);
+    as_jac(&q, &TAB[k], 0); check_add(&p, &q);
+    as_jac(&q, &TAB[k], 1); check_add(&p, &q);
+    as_jac(&q, &TAB[1], 0); check_add(&p, &q); }
+  for (t = 0; t < 150000; t++) {                           /* two points of the curve; equal or opposite about 1 time in 20 */
+    rescaled(&p, some_point(), (int)(rnd64() & 1)); as_jac(&q, some_point(), (int)(rnd64() & 1)); check_add(&p, &q); }
+  for (t = 0; t < 50000; t++) {                            /* the same point (return 1) or its negative (return 2), any Z */
+    a = some_point(); rescaled(&p, a, 0); as_jac(&q, a, t & 1); check_add(&p, &q); }
+  for (t = 0; t < 100000; t++) {                           /* running sums: Z as the formulas leave it */
+    if (t % 500 == 0 || fp_iszero(p.Z)) rescaled(&p, some_point(), (int)(rnd64() & 1));
+    as_jac(&q, some_point(), (int)(rnd64() & 1));
+    check_add(&p, &q); mixed_add(&p, &p, &q); }
+}
+
 static void kernel(int on)
 {
   if (on) rktcrypto_cpu_override_features(0, 0);
@@ -131,6 +348,7 @@ int main(void)
 {
   long bad = 0, tot = 0; int t, i;
   if (!rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_BMI2ADX)) { printf("no BMI2/ADX\n"); return 2; }
+  p256_init(); build_points();                             /* the oracle's tables */
   for (t = 0; t < 200000; t++) {
     uint64_t a[4], b[4], r1[4], r2[4];
     special(a, (int)(rnd64() % 8)); special(b, (int)(rnd64() % 8));
@@ -168,17 +386,13 @@ int main(void)
     tot++; if (ra != 1 || rb != 1 || memcmp(sa, want, 32) || memcmp(sb, want, 32)) {
       bad++; printf("ECDH VECTOR MISMATCH t=%d kernel=%s portable=%s\n", t, memcmp(sa, want, 32) ? "wrong" : "ok", memcmp(sb, want, 32) ? "wrong" : "ok"); }
   }
-  /* The squaring kernel is not called by the library (see rktcrypto_p256.c): it drops a carry
-     on inputs like these. Counted here so that a regenerated kernel shows 0; not a failure. */
-  { long sq_bad = 0;
-    for (t = 0; t < 400000; t++) {
-      uint64_t a[4], r1[4], r2[4];
-      structured(a);
-      ref_mont_mul(r1, a, a);
-      mont_sqr_p256_x86(r2, a);
-      if (memcmp(r1, r2, 32)) sq_bad++;
-    }
-    printf("NOTE mont_sqr_p256_x86 (unused by the library): %ld/400000 structured inputs wrong\n", sq_bad); }
+  /* the squaring kernel and the two point kernels against the portable C */
+  run_sqr_cases(); run_dbl_cases(); run_add_cases();
+  printf("KERNEL mont_sqr_p256_x86: %ld cases, %ld mismatches\n", sqr_cases, sqr_bad);
+  printf("KERNEL jac_double_x86: %ld cases, %ld mismatches\n", dbl_cases, dbl_bad);
+  printf("KERNEL mixed_add_x86: %ld cases, %ld mismatches (return 0/1/2: %ld/%ld/%ld)\n", add_cases, add_bad, add_code[0], add_code[1], add_code[2]);
+  tot += sqr_cases + dbl_cases + add_cases; bad += sqr_bad + dbl_bad + add_bad;
+  if (sqr_cases < 1000000 || dbl_cases < 1000000 || add_cases < 1000000 || !add_code[1] || !add_code[2]) { bad++; printf("TOO FEW KERNEL CASES\n"); }
   /* dedicated squaring against the reference multiply */
   for (t = 0; t < 100000; t++) {
     uint64_t a[4], r1[4], r2[4];
@@ -221,8 +435,9 @@ int main(void)
     tot++; if (rktcrypto_p256_ecdsa_verify(sig, msg, 48, pub_a) != 0) { bad++; if (bad <= 5) printf("TAMPERED SIG ACCEPTED t=%d\n", t); }
   }
   /* BENCH: field multiplications per second and pubkey (fixed-base scalar mult) ops, kernel vs portable */
-  { uint64_t a[4], b[4]; unsigned char priv[32], pub[65]; int r; double ma = 0, mb = 0, sq = 0, pa = 0, pb = 0;
-    special(a, 0); special(b, 0); for (i = 0; i < 32; i++) priv[i] = (unsigned char)(i + 1);
+  { uint64_t a[4], b[4]; unsigned char priv[32], pub[65], sh[32], sig[64], msg[32]; int r; double ma = 0, mb = 0, sq = 0, pa = 0, pb = 0, ea = 0, sa = 0, va = 0;
+    special(a, 0); special(b, 0); for (i = 0; i < 32; i++) { priv[i] = (unsigned char)(i + 1); msg[i] = (unsigned char)(3 * i + 5); }
+    rktcrypto_p256_pubkey(pub, priv); rktcrypto_p256_ecdsa_sign(sig, msg, 32, priv);
     for (r = 0; r < 5; r++) {
       double t0, t1, v;
       t0 = now(); for (i = 0; i < 2000000; i++) mont_mul_p256_x86(a, a, b); t1 = now();
@@ -235,8 +450,15 @@ int main(void)
       v = 2000.0 / (t1 - t0) / 1e3; if (v > pa) pa = v;
       kernel(0); t0 = now(); for (i = 0; i < 2000; i++) rktcrypto_p256_pubkey(pub, priv); t1 = now(); kernel(1);
       v = 2000.0 / (t1 - t0) / 1e3; if (v > pb) pb = v;
+      t0 = now(); for (i = 0; i < 2000; i++) rktcrypto_p256_ecdh(sh, priv, pub); t1 = now();
+      v = 2000.0 / (t1 - t0) / 1e3; if (v > ea) ea = v;
+      t0 = now(); for (i = 0; i < 2000; i++) rktcrypto_p256_ecdsa_sign(sig, msg, 32, priv); t1 = now();
+      v = 2000.0 / (t1 - t0) / 1e3; if (v > sa) sa = v;
+      t0 = now(); for (i = 0; i < 2000; i++) rktcrypto_p256_ecdsa_verify(sig, msg, 32, pub); t1 = now();
+      v = 2000.0 / (t1 - t0) / 1e3; if (v > va) va = v;
     }
-    printf("BENCH p256-mont-mul-x86: %.1f Mops/s\nBENCH p256-mont-sqr-x86: %.1f Mops/s\nBENCH p256-mont-mul-ref: %.1f Mops/s\nBENCH p256-pubkey-x86: %.1f kops/s\nBENCH p256-pubkey-portable: %.1f kops/s\n", ma, sq, mb, pa, pb); }
+    printf("BENCH p256-mont-mul-x86: %.1f Mops/s\nBENCH p256-mont-sqr-x86: %.1f Mops/s\nBENCH p256-mont-mul-ref: %.1f Mops/s\nBENCH p256-pubkey-x86: %.1f kops/s\nBENCH p256-pubkey-portable: %.1f kops/s\n", ma, sq, mb, pa, pb);
+    printf("BENCH p256-ecdh-x86: %.1f kops/s\nBENCH p256-sign-x86: %.1f kops/s\nBENCH p256-verify-x86: %.1f kops/s\n", ea, sa, va); }
   printf("%ld/%ld mismatches\n%s\n", bad, tot, bad ? "FAIL" : "PASS");
   return bad ? 1 : 0;
 }

@@ -214,11 +214,14 @@ C
   (define wrapper-c
     (string-append
      "__attribute__((naked)) uint64_t call16(const uint64_t *in, uint64_t *out, uint64_t x2) {\n"
-     "  __asm__ volatile(\"stp x29, x30, [sp, #-32]!\\n mov x29, sp\\n stp x16, x17, [sp, #16]\\n"
+     ;; p16 的 preserved (#x7FF30000) 不含 x19, gf 改写它而不保存; C 调用方按 AAPCS64 认为 x19 不变,
+     ;; 所以包装替它保住 x19。原先没保: macOS 的 clang 没把跨调用的值放在 x19, Linux 的 clang 17
+     ;; 把 bad 放在 x19, 结果被改
+     "  __asm__ volatile(\"stp x29, x30, [sp, #-48]!\\n mov x29, sp\\n stp x16, x17, [sp, #16]\\n str x19, [sp, #32]\\n"
      " movz x16, #0x1616\\n movz x17, #0x1717\\n bl _gf\\n"
      " mov x0, #0\\n movz x9, #0x1616\\n cmp x16, x9\\n cinc x0, x0, ne\\n"
      " movz x9, #0x1717\\n cmp x17, x9\\n cinc x0, x0, ne\\n"
-     " ldp x16, x17, [sp, #16]\\n ldp x29, x30, [sp], #32\\n ret\");\n}\n"))
+     " ldp x16, x17, [sp, #16]\\n ldr x19, [sp, #32]\\n ldp x29, x30, [sp], #48\\n ret\");\n}\n"))
   (string-replace
    (string-replace (gpr-harness n) "int main(void){" (string-append wrapper-c "int main(void){"))
    "    gf(in,out,5);\n"
@@ -478,7 +481,8 @@ C
 #include <stdio.h>
 void gf(uint64_t *mem, uint64_t c, uint64_t d, uint64_t *out);
 int main(void){
-  uint64_t mem[22], out[22]; long bad=0;
+  /* CASP 的地址须 16 字节对齐 (否则对齐异常): 原先没写, macOS 上碰巧对齐, Linux/clang 17 上 SIGBUS */
+  _Alignas(16) uint64_t mem[22]; uint64_t out[22]; long bad=0;
   for(int t=0;t<1000;t++){
     for(int i=0;i<22;i++) mem[i]=0x1111111111111111ULL*(uint64_t)(i+t);
     uint64_t old0=mem[0], old1=mem[1];
@@ -812,8 +816,12 @@ int main(void){ uint64_t r = callext(3, 4); printf("r=%llu\n", (unsigned long lo
 
 C
   )
+;; write(1, p, n) 的系统调用约定随内核: Darwin 是 x16 = 4、svc #0x80, Linux 是 x8 = 64、svc #0
 (define svc-source
-  ".asmp.function wr abi=aapcs64 export\nwr:\n  mov x2, x1\n  mov x1, x0\n  mov x0, #1\n  add x.b, x2, #7\n  eor x2, x2, x.b\n  eor x2, x2, x.b\n  mov x16, #4\n  svc #0x80\n  ret\n.asmp.end_function\n")
+  (string-append
+   ".asmp.function wr abi=aapcs64 export\nwr:\n  mov x2, x1\n  mov x1, x0\n  mov x0, #1\n  add x.b, x2, #7\n  eor x2, x2, x.b\n  eor x2, x2, x.b\n"
+   (if (eq? native-asm-syntax 'apple) "  mov x16, #4\n  svc #0x80\n" "  mov x8, #64\n  svc #0\n")
+   "  ret\n.asmp.end_function\n"))
 (define svc-harness #<<C
 #include <stdio.h>
 #include <stdint.h>
@@ -1030,27 +1038,32 @@ C
 
    (test-case "产物与 C 参考一致"
      (cond
-       [(not (native-macos-aarch64?))
+       [(not (native-aarch64?))
         (skip-native (format "native spill test on ~a/~a" (system-type 'os) (system-type 'arch)))]
        [(not (find-executable-path "clang"))
         (skip-native (format "native spill test: clang not found"))]
        [else
         (call-with-temp-dir
          (lambda (dir)
-           (for ([c (in-list cases)] [k (in-naturals)])
+           (for ([c (in-list cases)] [k (in-naturals)]
+                 ;; 用例里的指令本机 CPU 没有 (Linux 上按 HWCAP 查, 如 casp 要 LSE): 不运行
+                 #:unless (let ([missing (native-missing-caps (cadr c))])
+                            (and (pair? missing)
+                                 (skip-native (format "native spill test ~a: 本机没有 ~a" (car c) missing))
+                                 #t)))
              (match-define (list name src-text harness-text) c)
              (define src (build-path dir (format "c~a.asm" k)))
              (define harness (build-path dir (format "c~a.c" k)))
              (define asm (build-path dir (format "c~a.s" k)))
              (define exe (build-path dir (format "c~a" k)))
              (write-text src src-text)
-             (write-text harness harness-text)
+             (write-text harness (native-asm-text harness-text))   ; __asm__ 里的符号写法跟主机走
              ;; 手写序言与 FP 局部量的例子直接写 sp, 汇编器会警告, 不打印
              (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
-                             (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output asm
+                             (assemble src #:input-syntax 'gnu #:asm-syntax native-asm-syntax #:output asm
                                        #:abi-config abi-config-source #:default-abi 'aapcs64))
                            0 (format "assemble: ~a" name))
-             (check-true (system* (find-executable-path "clang") "-O1" harness asm "-o" exe)
+             (check-true (apply system* (find-executable-path "clang") "-O1" harness asm "-o" exe native-asm-arch-args)
                          (format "link: ~a" name))
              (check-true (parameterize ([current-output-port (open-output-nowhere)])
                            (system* exe))
@@ -1068,7 +1081,7 @@ C
         (check-exn #rx"建立栈帧|须先建立帧"
                    (lambda ()
                      (parameterize ([current-error-port (open-output-nowhere)])
-                       (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "n.s")
+                       (assemble src #:input-syntax 'gnu #:asm-syntax native-asm-syntax #:output (build-path dir "n.s")
                                  #:abi-config abi-config-source #:default-abi 'aapcs64)))))))))
 
 ;; 评审 2 (用户定 "三类契约"): fixed (never-change) 的寄存器本函数不写, 被调方也须定为不变
@@ -1083,7 +1096,7 @@ C
           (write-text src src-text)
           (with-handlers ([exn:fail? exn-message])
             (parameterize ([current-error-port (open-output-nowhere)])
-              (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "k.s")
+              (assemble src #:input-syntax 'gnu #:asm-syntax native-asm-syntax #:output (build-path dir "k.s")
                         #:abi-config abi-config-source #:default-abi 'aapcs64))
             ""))
         (check-regexp-match #rx"x0 不变 \\(fixed\\), 这条指令写了它"
@@ -1108,7 +1121,7 @@ C
           (write-text src src-text)
           (with-handlers ([exn:fail? exn-message])
             (parameterize ([current-error-port (open-output-nowhere)])
-              (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "u.s")
+              (assemble src #:input-syntax 'gnu #:asm-syntax native-asm-syntax #:output (build-path dir "u.s")
                         #:abi-config abi-config-source #:default-abi 'aapcs64))
             ""))
         (check-regexp-match #rx"改写了 callee-saved 寄存器 .*x19.*显式 .save 列表没有包含"
@@ -1140,7 +1153,7 @@ C
           (write-text src src-text)
           (with-handlers ([exn:fail? exn-message])
             (parameterize ([current-error-port (open-output-nowhere)])
-              (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "p.s")
+              (assemble src #:input-syntax 'gnu #:asm-syntax native-asm-syntax #:output (build-path dir "p.s")
                         #:abi-config abi-config-source #:default-abi 'aapcs64))
             ""))
         ;; 手写序言, 没有 .save
@@ -1163,7 +1176,7 @@ C
         (check-exn #rx"keep 在拆帧 .*之后活出了基本块"
                    (lambda ()
                      (parameterize ([current-error-port (open-output-nowhere)])
-                       (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "t.s")
+                       (assemble src #:input-syntax 'gnu #:asm-syntax native-asm-syntax #:output (build-path dir "t.s")
                                  #:abi-config abi-config-source #:default-abi 'aapcs64)))))))
 
    ;; 评审 3 R-9: 中途的 .save 的槽连单条 str 的偏移范围也超出时报错 (原先照写, 汇编器拒)
@@ -1175,7 +1188,7 @@ C
         (check-exn #rx"槽在 \\[x29, #36736\\], 超出 str 的偏移范围"
                    (lambda ()
                      (parameterize ([current-error-port (open-output-nowhere)])
-                       (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "m.s")
+                       (assemble src #:input-syntax 'gnu #:asm-syntax native-asm-syntax #:output (build-path dir "m.s")
                                  #:abi-config abi-config-source #:default-abi 'aapcs64)))))))
 
    ;; 评审 2 R-18: 没有帧时 FPR 值溢出没有去处 (NEON 落脚只给 GPR); 原先选了 NEON 策略,
@@ -1188,7 +1201,7 @@ C
         (check-exn #rx"FPR 值需要溢出, 须先建立帧"
                    (lambda ()
                      (parameterize ([current-error-port (open-output-nowhere)])
-                       (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "v.s")
+                       (assemble src #:input-syntax 'gnu #:asm-syntax native-asm-syntax #:output (build-path dir "v.s")
                                  #:abi-config abi-config-source #:default-abi 'aapcs64)))))))
 
    ;; 评审 2 S-7: FPR 溢出临时寄存器原先固定从 v16-v31 取, 不看契约; keephi 保住 v8-v31,
@@ -1207,7 +1220,7 @@ C
         (check-exn #rx"FPR 溢出要 [0-9]+ 个临时寄存器, v16-v31 里本函数没直接写出的只有 0 个 \\(没有 .save all 时契约要保住的不算\\)"
                    (lambda ()
                      (parameterize ([current-error-port (open-output-nowhere)])
-                       (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "k.s")
+                       (assemble src #:input-syntax 'gnu #:asm-syntax native-asm-syntax #:output (build-path dir "k.s")
                                  #:abi-config abi-config-source #:default-abi 'aapcs64)))))))
 
    ;; 评审 2 S-7: -v 报的栈帧原先只取最后一轮的溢出槽 (分配成功时为空), 少了预留的溢出区
@@ -1224,7 +1237,7 @@ C
                          "  mov x0, x.acc\n  .restore all\n  ret\n.asmp.end_function\n"))
         (define err (open-output-string))
         (parameterize ([current-error-port err] [current-output-port (open-output-nowhere)])
-          (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "f.s")
+          (assemble src #:input-syntax 'gnu #:asm-syntax native-asm-syntax #:output (build-path dir "f.s")
                     #:abi-config abi-config-source #:default-abi 'aapcs64
                     #:options (struct-copy as-options default-as-options [verbose-level 1])))
         (define asm (file->string (build-path dir "f.s")))
@@ -1243,7 +1256,7 @@ C
         (check-exn #rx"拆帧 .*之后寄存器不够"
                    (lambda ()
                      (parameterize ([current-error-port (open-output-nowhere)])
-                       (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output (build-path dir "t.s")
+                       (assemble src #:input-syntax 'gnu #:asm-syntax native-asm-syntax #:output (build-path dir "t.s")
                                  #:abi-config abi-config-source #:default-abi 'aapcs64)))))))))
 
 ;; 被调方不写内存 (memory-effects.rkt 的摘要为 'none) 时仍重物化: 装载挪到调用之后的使用点

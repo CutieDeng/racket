@@ -31,10 +31,11 @@
   (check-false (regexp-match? #rx"x=42" w)))
 
 ;; ---- 慢路径: 带 format-spec 的插值 honor spec ----
-;; (注意 write-template honor format-spec, 而默认 render-template 用 ~a
-;;  忽略 spec——write-template 是更正确的行为, 故直接断言期望输出)
+;; (render-template 默认同样按 format-spec/conversion 格式化, 与
+;;  write-template、f"" 一致)
 (let ([t (tpl "v={n:04d}")])
-  (check-equal? (with-output-to-string (lambda () (display t))) "v=0042"))
+  (check-equal? (with-output-to-string (lambda () (display t))) "v=0042")
+  (check-equal? (render-template t) "v=0042"))
 
 ;; ---- 空插值模板 (纯字面) ----
 (let ([t (tpl "no interpolation here")])

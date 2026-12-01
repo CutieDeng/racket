@@ -5,12 +5,17 @@
  racket/match
  racket/string
  syntax/module-reader
- syntax/readerr
  (only-in tstring/private/rhombus-source-transform
           rhombus-runtime-import-source
           transform-rhombus-template-prefixes)
  (only-in racket-tstring/private/source-transform
-          transform-template-prefixes)
+          transform-template-prefixes/locations
+          exn:fail:tstring-scan?)
+ (only-in racket-tstring/private/source-location
+          port-source-start
+          make-source-locator
+          open-transformed-input-port
+          raise-first-read-error)
 ) ; end require
 
 (provide
@@ -24,6 +29,9 @@
   (lambda args
     (define-values (prefix port suffix)
       (split-reader-args args)
+    ) ; end define-values
+    (define-values (start-line start-column start-position)
+      (port-source-start port)
     ) ; end define-values
     (define source (port->string port))
     (define maybe-raw-module
@@ -49,12 +57,39 @@
        ) ; end apply
       ) ; end rhombus
       (else
-       (define transformed-port
-         (open-input-string
-          (transform-with-read-errors source port)
-         ) ; end open-input-string
-       ) ; end define transformed-port
-       (port-count-lines! transformed-port)
+       ;; The port hands the target reader the rewritten text but
+       ;; reports locations in `source`.
+       (define locate
+         (make-source-locator source start-line start-column start-position)
+       ) ; end define locate
+       (define dialect (reader-dialect proc))
+       (define-values (transformed _consumed ends)
+         (with-handlers ((exn:fail:tstring-scan?
+                          (lambda (exn)
+                            (raise-first-read-error
+                             exn
+                             source
+                             (object-name port)
+                             locate
+                             dialect
+                             (lambda (prefix-port)
+                               (apply proc
+                                      (append prefix
+                                              (list prefix-port)
+                                              suffix
+                                      ) ; end append
+                               ) ; end apply
+                             ) ; end lambda
+                            ) ; end raise-first-read-error
+                          ) ; end lambda
+                         ) ; end exn:fail:tstring-scan?
+                        ) ; end handlers
+           (transform-template-prefixes/locations source #:dialect dialect)
+         ) ; end with-handlers
+       ) ; end define-values
+       (define-values (transformed-port _consumed-bytes)
+         (open-transformed-input-port (object-name port) transformed ends locate)
+       ) ; end define-values
        (inject-tstring-requires
         (apply proc
                (append prefix
@@ -67,6 +102,46 @@
     ) ; end cond
   ) ; end lambda
 ) ; end define wrap-reader
+
+;; Which lexical rules the text handed to `proc` follows.  The rewrite
+;; has to skip what the target reader treats as text, and under
+;; at-exp that includes `{...}` bodies, where `|`, `;` and `"` are
+;; ordinary characters.  The at-exp rules apply when the target reader
+;; is at-exp's own (`#lang tstring at-exp X`) or when the at-exp
+;; readtable is already installed (`#lang at-exp tstring X`).  Every
+;; other target is scanned as plain Racket.
+(define (reader-dialect proc)
+  (if (or (memq proc (at-exp-readers))
+          (at-readtable-installed?)
+      ) ; end or
+      'at-exp
+      'racket
+  ) ; end if
+) ; end define reader-dialect
+
+(define at-exp-readers-cache #f)
+
+(define (at-exp-readers)
+  (unless at-exp-readers-cache
+    (set! at-exp-readers-cache
+          (with-handlers ((exn:fail? (lambda (_exn) '())))
+            (list (dynamic-require 'at-exp/lang/reader 'read)
+                  (dynamic-require 'at-exp/lang/reader 'read-syntax)
+            ) ; end list
+          ) ; end with-handlers
+    ) ; end set!
+  ) ; end unless cached
+  at-exp-readers-cache
+) ; end define at-exp-readers
+
+(define (at-readtable-installed?)
+  (define readtable (current-readtable))
+  (and readtable
+       (let-values (((kind _proc _dispatch) (readtable-mapping readtable #\@)))
+         (not (char? kind))
+       ) ; end let-values
+  ) ; end and
+) ; end define at-readtable-installed?
 
 (define (try-read-target proc prefix suffix source)
   (with-handlers ((exn:fail?
@@ -299,23 +374,6 @@
     ) ; end cond
   ) ; end let loop
 ) ; end define split-reader-args
-
-(define (transform-with-read-errors source port)
-  (with-handlers ((exn:fail?
-                   (lambda (exn)
-                     (raise-read-error (exn-message exn)
-                                       (object-name port)
-                                       #f
-                                       #f
-                                       #f
-                                       #f
-                     ) ; end raise-read-error
-                   ) ; end lambda
-                  ) ; end exn:fail?
-                 ) ; end handlers
-    (transform-template-prefixes source)
-  ) ; end with-handlers
-) ; end define transform-with-read-errors
 
 (define-values (tstring-read tstring-read-syntax tstring-get-info)
   (make-meta-reader 'tstring

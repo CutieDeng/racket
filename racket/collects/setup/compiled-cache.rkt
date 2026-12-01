@@ -9,6 +9,8 @@
 (provide compiled-cache-root
          compiled-cache-source-dirs
          delete-compiled-cache!
+         compiled-cache-root-unsafe-to-delete?
+         compiled-cache-debug-log-path
          write-compiled-cache-debug-event!)
 
 (define (read-config)
@@ -87,9 +89,13 @@
   ;; and `build-path` refused it.
   (reroot-path (simplify-path (path->complete-path source)) root))
 
+;; The log is a file of the cache: it lives inside the cache root, so
+;; that its location is as protected as the cache is. (It used to be a
+;; file with a fixed name next to the root; with a root such as
+;; "/tmp/stage", that is a file in a directory where anyone can plant
+;; a link.)
 (define (debug-log-path root)
-  (define parent (or (path-only root) (current-directory)))
-  (build-path parent "racket-compiled-cache.log"))
+  (build-path root "racket-compiled-cache.log"))
 
 (define (path->debug-string p)
   (cond
@@ -104,27 +110,146 @@
                      (eprintf "warning: could not write compiled-cache debug log ~a: ~a\n"
                               log-file
                               (exn-message exn)))])
-    (make-directory* (or (path-only log-file) (current-directory)))
-    (call-with-output-file*
-     log-file
-     #:exists 'append
-     (lambda (out)
-       (write
-        (hash 'time (current-seconds)
-              'event event
-              'root (path->debug-string root)
-              'data data)
-        out)
-       (newline out)))))
+    (cond
+      ;; Logging never creates the root: a deletion of the whole root
+      ;; has to leave nothing behind, and a root that was never set up
+      ;; has nothing to log about
+      [(not (directory-exists? root)) (void)]
+      ;; Never write through a link
+      [(link-exists? log-file)
+       (eprintf "warning: compiled-cache debug log ~a is a link; not writing\n" log-file)]
+      [else
+       (call-with-output-file*
+        log-file
+        #:exists 'append
+        (lambda (out)
+          (write
+           (hash 'time (current-seconds)
+                 'event event
+                 'root (path->debug-string root)
+                 'data data)
+           out)
+          (newline out)))])))
+
+;; Deleting the whole root is refused for a root that is clearly not a
+;; cache of its own:
+;;  * a filesystem root;
+;;  * a directory that is, or that contains, the home directory, a
+;;    directory that holds source files of this installation, or one
+;;    of the well-known directories listed below (so "/usr" and
+;;    "/var" are refused, and so is "/usr/local");
+;;  * a directory inside one of the system trees listed below
+;;    ("/etc/ssh");
+;;  * another account's home directory (a direct child of "/Users" or
+;;    "/home", or of the directory that holds the home directory on
+;;    Windows).
+;; Paths are compared in a canonical form: complete, simplified, with
+;; symbolic links resolved as far as the path exists (on macOS, "/var"
+;; is a link to "/private/var"), and with case folded on the platforms
+;; whose default filesystems ignore case (macOS, Windows).
+;; A directory of its own that is none of these, such as "/cache" or
+;; "/var/cache/racket/compiled", is not refused.
+(define (compiled-cache-root-unsafe-to-delete? root)
+  (unsafe-root? root))
+
+(define (compiled-cache-debug-log-path root)
+  (debug-log-path root))
+
+;; Resolves symbolic links in `p`, element by element, as far as the
+;; path exists; the rest is kept as written
+(define (resolve-links p)
+  (define elems (explode-path (simplify-path (path->complete-path p) #f)))
+  (let loop ([cur (car elems)] [rest (cdr elems)] [fuel 64])
+    (cond
+      [(null? rest) cur]
+      [else
+       (define next (build-path cur (car rest)))
+       (cond
+         [(and (positive? fuel) (link-exists? next))
+          (define target (resolve-path next))
+          (define full (simplify-path (if (complete-path? target)
+                                          target
+                                          (build-path cur target))
+                                      #f))
+          ;; start over on the link's target, which can go through
+          ;; further links
+          (define new-elems (append (explode-path full) (cdr rest)))
+          (loop (car new-elems) (cdr new-elems) (sub1 fuel))]
+         [else (loop next (cdr rest) fuel)])])))
+
+;; -> list of strings, one per path element, for comparing
+(define (canonical-elements p)
+  (define fold
+    (if (memq (system-type) '(macosx windows))
+        (lambda (s) (string-foldcase (string-normalize-nfc s)))
+        values))
+  (for/list ([e (in-list (explode-path (resolve-links p)))])
+    (fold (path->string (if (path? e) e (build-path e))))))
+
+(define well-known-unix-dirs
+  ;; refused together with every directory that contains one of them
+  '("/usr" "/usr/local" "/usr/share" "/usr/lib" "/usr/bin" "/usr/sbin"
+    "/bin" "/sbin" "/lib" "/lib64" "/etc" "/opt" "/opt/homebrew" "/opt/local"
+    "/var" "/var/cache" "/var/lib" "/var/log" "/var/tmp" "/var/db" "/tmp"
+    "/home" "/root" "/boot" "/dev" "/proc" "/sys" "/run" "/srv" "/mnt" "/media"
+    "/Users" "/Users/Shared" "/System" "/System/Library" "/Library"
+    "/Library/Caches" "/Applications" "/Volumes" "/cores"
+    "/private" "/private/var" "/private/etc" "/private/tmp"))
+
+(define system-unix-trees
+  ;; refused together with everything inside
+  '("/etc" "/bin" "/sbin" "/lib" "/lib64" "/boot" "/dev" "/proc" "/sys"
+    "/usr/bin" "/usr/sbin" "/usr/lib" "/usr/libexec" "/usr/include"
+    "/System" "/private/etc"))
+
+(define home-relative-dirs
+  ;; well-known directories of a home directory
+  '("Library" "Library/Caches" "Library/Preferences" "Library/Application Support"
+    ".cache" ".config" ".local" ".local/share"
+    "Documents" "Desktop" "Downloads" "AppData" "AppData/Local" "AppData/Roaming"))
 
 (define (unsafe-root? root)
-  (define p (simplify-path (path->complete-path root)))
-  (define s (path->string p))
-  (or (equal? p (find-system-path 'home-dir))
-      (regexp-match? #rx"^/*$" s)
-      (regexp-match? #rx"^/var/?$" s)
-      (regexp-match? #rx"^/var/cache/?$" s)
-      (regexp-match? #rx"^[A-Za-z]:[/\\\\]?$" s)))
+  (define elems (canonical-elements root))
+  (define n (length elems))
+  (define (prefix? a b) ; `a` is `b` or contains it
+    (and (<= (length a) (length b))
+         (for/and ([x (in-list a)] [y (in-list b)])
+           (equal? x y))))
+  (define (contains-or-is? other)
+    (and other (prefix? elems (canonical-elements other))))
+  (define (inside-or-is? other)
+    (and other (prefix? (canonical-elements other) elems)))
+  (define (child-of? other)
+    (and other
+         (let ([o (canonical-elements other)])
+           (and (= n (add1 (length o))) (prefix? o elems)))))
+  (define home (find-system-path 'home-dir))
+  (define unix? (not (eq? (system-type) 'windows)))
+  (define (windows-env-dir name)
+    (define v (and (not unix?) (getenv name)))
+    (and v (complete-path? v) v))
+  (or (= n 1)
+      (contains-or-is? home)
+      (for/or ([d (in-list home-relative-dirs)])
+        (contains-or-is? (build-path home d)))
+      (for/or ([d (in-list (compiled-cache-source-dirs))])
+        (contains-or-is? d))
+      (cond
+        [unix?
+         (or (for/or ([d (in-list well-known-unix-dirs)])
+               (contains-or-is? d))
+             (for/or ([d (in-list system-unix-trees)])
+               (inside-or-is? d))
+             (child-of? "/Users")
+             (child-of? "/home"))]
+        [else
+         (define-values (home-parent home-name home-dir?) (split-path home))
+         (or (inside-or-is? (find-system-path 'sys-dir))
+             (contains-or-is? (find-system-path 'sys-dir))
+             (for/or ([name (in-list '("ProgramFiles" "ProgramFiles(x86)" "ProgramData"
+                                       "SystemRoot" "PUBLIC" "ALLUSERSPROFILE"))])
+               (contains-or-is? (windows-env-dir name)))
+             (and (path? home-parent) (child-of? home-parent)))])))
 
 (define (delete-path! p)
   (cond

@@ -42,6 +42,7 @@
          call-contracts-callee-writes?
          call-contracts-context-reads
          call-contracts-context-writes
+         call-contracts-local-function?
          direct-call-target)
 
 ;; by-name: hasheq 函数名 -> abi-config; platform: 外部与间接调用的 abi-config;
@@ -54,14 +55,28 @@
 ;; 寄存器, 不在签名与 ABI 的 args/return 里, 所以单列: 调用它的 bl 与到它的尾调用读它读过的,
 ;; 它的 ret 与它发出的尾调用读它写过的 (abi-reads.rkt), 调用它的 bl 改写它写过的
 ;; (interference.rkt)。表在驱动里建 (assembler/util/stages.rkt; 复审 r12 3-B、r13)
+;; local-functions: 函数名的表 | #f, 本次构建 (这个源文件) 里定义、对它的 bl 在链接时一定
+;; 直接绑定的函数 (不含导出的弱定义; 驱动里定); by-name 里另有
+;; .asmp.extern abi= 声明的外部符号, 两者要分开时用 (上下文字段在 x16/x17 时跨外部调用的
+;; 检查, contract-check.rkt)。#f: 没有给, 按 by-name 里有的算
 (struct call-contracts (by-name platform arg-reads-table return-reads-table memory-writes-table
-                                context-reads-table context-writes-table))
+                                context-reads-table context-writes-table local-functions))
 
 (define (make-call-contracts by-name platform #:arg-reads [arg-reads (hasheq)] #:return-reads [return-reads (hasheq)]
                              #:memory-writes [memory-writes (hasheq)]
                              #:context-reads [context-reads (hasheq)]
-                             #:context-writes [context-writes (hasheq)])
-  (call-contracts by-name platform arg-reads return-reads memory-writes context-reads context-writes))
+                             #:context-writes [context-writes (hasheq)]
+                             #:local-functions [local-functions #f])
+  (call-contracts by-name platform arg-reads return-reads memory-writes context-reads context-writes
+                  local-functions))
+
+;; name 是不是本次构建里定义的函数 (#f: 间接调用, 不是)
+(define (call-contracts-local-function? c name)
+  (and c name
+       (let ([local (call-contracts-local-functions c)])
+         (if local
+             (and (memq name local) #t)
+             (and (hash-ref (call-contracts-by-name c) name #f) #t)))))
 
 ;; 函数 name (#f: 间接调用, 不知道被调方) 读过、写过的上下文字段
 (define (call-contracts-context-reads c name)

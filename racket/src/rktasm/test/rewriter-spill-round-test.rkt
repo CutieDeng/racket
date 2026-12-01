@@ -281,7 +281,7 @@ ASM
   )
 
 (define (native-with-clang?)
-  (and (native-macos-aarch64?) (find-executable-path "clang")))
+  (and (native-aarch64?) (find-executable-path "clang")))
 
 ;; 按给定溢出集合重写一次, 跑完余下流水线, 与 C 参考比对 20000 组输入
 (define (run-native-case source spill-names c-decl c-call c-want)
@@ -293,7 +293,7 @@ ASM
   (define result (run-pipeline fn1 default-pipeline-config))
   (check-equal? (pipeline-result-errors result) '())
   (define asm-text
-    (parameterize ([current-emit-config apple-emit-config])
+    (parameterize ([current-emit-config (if (eq? native-asm-syntax 'apple) apple-emit-config default-emit-config)])
       (emit-function/result result)))
   (cond
     [(not (native-with-clang?))
@@ -306,7 +306,7 @@ ASM
         (define asm (build-path dir "f.s"))
         (define c (build-path dir "h.c"))
         (define exe (build-path dir "h"))
-        (display-to-file (string-append ".text\n.globl _f\n" asm-text) asm)
+        (display-to-file (string-append ".text\n.globl " (native-c-symbol "f") "\n" asm-text) asm)
         (display-to-file
          (format #<<C
 #include <stdint.h>

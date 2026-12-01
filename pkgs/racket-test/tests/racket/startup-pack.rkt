@@ -385,6 +385,31 @@
     (check "T3 stale member left out of the pack" (pack-members pack) 0)
     (delete-directory/files dir))
 
+  ;; T13: the builder writes through a temporary file of its own. A
+  ;; file with the name that every build used before ("t_pack.tmp" for
+  ;; "t.pack") is not the builder's: it stays as it is, and the build
+  ;; leaves nothing but the pack behind
+  (let ()
+    (define dir (fresh-dir))
+    (define work (build-path dir "out"))
+    (make-directory work)
+    (write-file! (build-path dir "m.rkt") (m-source 1))
+    (compile! dir "m.rkt")
+    (settle-times! dir '("m.rkt"))
+    (define pack (build-path work "t.pack"))
+    (write-file! (build-path work "t_pack.tmp") "not the builder's file")
+    (run/out #:pack #f #:dir dir
+             "-l" "racket/base" "-l" "setup/private/startup-pack"
+             "-e" (format "(build-startup-pack (string->path ~s) '~s)"
+                          (path->string pack) (list (file-root dir "m.rkt"))))
+    (check "T13 temporary file of its own"
+           (list (pack-members pack)
+                 (sort (map path->string (directory-list work)) string<?)
+                 (and (file-exists? (build-path work "t_pack.tmp"))
+                      (file->string (build-path work "t_pack.tmp"))))
+           (list 1 '("t.pack" "t_pack.tmp") "not the builder's file"))
+    (delete-directory/files dir))
+
   (unless (zero? failures)
     (error 'startup-pack "~a case(s) failed" failures)))
 

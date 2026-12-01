@@ -2,7 +2,7 @@
 
 (require
  racket/format
- racket/list
+ racket/math
  "template.rkt"
 ) ; end require
 
@@ -27,6 +27,8 @@
 (define (write-template tpl port)
   (define-values (strings interpolations)
     (checked-template-parts 'write-template tpl))
+  (unless (output-port? port)
+    (raise-argument-error 'write-template "output-port?" port))
   (let loop ((strings strings) (interpolations interpolations))
     (write-string (car strings) port)
     (cond
@@ -35,7 +37,8 @@
        (define i (car interpolations))
        (define spec (interpolation-format-spec i))
        (define conv (interpolation-conversion i))
-       (if (and (not spec) (or (not conv) (eq? conv 'none)))
+       ;; the macros store "no conversion" as ""
+       (if (and (not spec) (no-conversion? conv))
            ;; 快路径: {v} 无格式 → 直接写端口 (≡ printf ~a, 零中间串)
            (display (interpolation-value i) port)
            ;; 慢路径: 带 format-spec/conversion, 仅此时分配格式化串
@@ -76,12 +79,45 @@
   (values strings interpolations)
 ) ; end define checked-template-parts
 
+;; By default each interpolation is formatted with its format spec and
+;; conversion, exactly as `f"..."` and `write-template` format it, so
+;; the four ways to turn a template into text agree.  Passing either
+;; keyword replaces that: the interpolation goes through
+;; `interpolation->string` (default: its value) and then
+;; `value->string` (default: `~a`), and the spec and conversion are
+;; the caller's business.
 (define (render-template tpl
-                         #:interpolation->string (interpolation->string interpolation-value)
-                         #:value->string (value->string ~a)
+                         #:interpolation->string (interpolation->string #f)
+                         #:value->string (value->string #f)
         ) ; end define formals
+  (render-template/who
+   'render-template
+   tpl
+   (if (or interpolation->string value->string)
+       (let ((project (or interpolation->string interpolation-value))
+             (finish (or value->string ~a))
+            ) ; end let bindings
+         (lambda (part)
+           (finish (project part))
+         ) ; end lambda
+       ) ; end let
+       format-interpolation
+   ) ; end if
+  ) ; end render-template/who
+) ; end define render-template
+
+(define (format-interpolation part)
+  (format-fstring-value (interpolation-value part)
+                        (interpolation-format-spec part)
+                        (interpolation-conversion part)
+  ) ; end format-fstring-value
+) ; end define format-interpolation
+
+;; `who` names the public function in argument and result errors;
+;; `part->string` turns one interpolation into its text.
+(define (render-template/who who tpl part->string)
   (define-values (strings interpolations)
-    (checked-template-parts 'render-template tpl)
+    (checked-template-parts who tpl)
   ) ; end define-values
   (define out (open-output-string))
   (let loop ((strings strings)
@@ -93,7 +129,11 @@
        (void)
       ) ; end no more interpolations
       (else
-       (write-string (value->string (interpolation->string (car interpolations))) out)
+       (define text (part->string (car interpolations)))
+       (unless (string? text)
+         (raise-result-error who "string?" text)
+       ) ; end unless string
+       (write-string text out)
        (loop (cdr strings)
              (cdr interpolations)
        ) ; end loop
@@ -101,16 +141,24 @@
     ) ; end cond
   ) ; end let loop
   (get-output-string out)
-) ; end define render-template
+) ; end define render-template/who
 
 (define (render-fstring tpl)
-  (render-template tpl)
+  (render-template/who 'render-fstring tpl format-interpolation)
 ) ; end define render-fstring
 
 (define (format-fstring-value value format-spec conversion)
   (define converted-value (apply-conversion value conversion))
   (cond
-    ((not format-spec)
+    ;; No format spec, or an empty one (`{x}` and `{x:}`): the value
+    ;; as `~a` writes it.  Any non-empty spec goes through the format
+    ;; mini-language, whose reference is Python: an untyped flonum is
+    ;; then written with the shortest digits and Python's exponent
+    ;; form, so `{1e-7:>8}` is "   1e-07" while `{1e-7}` and `{1e-7:}`
+    ;; are "1e-7".
+    ((or (not format-spec)
+         (equal? format-spec "")
+     ) ; end or
      (~a converted-value)
     ) ; end no format spec
     ((converted-by-string-conversion? conversion)
@@ -124,7 +172,7 @@
 
 (define (apply-conversion value conversion)
   (cond
-    ((equal? conversion "") value)
+    ((no-conversion? conversion) value)
     ((equal? conversion "s") (~a value))
     ((equal? conversion "r") (~v value))
     ((equal? conversion "a") (~v value))
@@ -138,8 +186,17 @@
   ) ; end cond
 ) ; end define apply-conversion
 
+;; "No conversion" is "" from the macros; #f and 'none are accepted
+;; from hand-built interpolations.
+(define (no-conversion? conversion)
+  (or (equal? conversion "")
+      (not conversion)
+      (eq? conversion 'none)
+  ) ; end or
+) ; end define no-conversion?
+
 (define (converted-by-string-conversion? conversion)
-  (not (equal? conversion ""))
+  (not (no-conversion? conversion))
 ) ; end define converted-by-string-conversion?
 
 (struct format-options (fill align sign zero? width precision type explicit-fill? alternate?) #:transparent)
@@ -150,7 +207,7 @@
   (cond
     ((not type)
      (cond
-       ((integer? value)
+       ((exact-integer? value)
         (format-integer-value value options)
        ) ; end integer
        ((real? value)
@@ -181,7 +238,7 @@
     ) ; end real format
     (else
      (raise-arguments-error 'format-fstring-value
-                            "unsupported format type"
+                            "unsupported format type (supported: s d b o x X e E f F g G %)"
                             "format-spec"
                             spec
      ) ; end raise-arguments-error
@@ -242,9 +299,11 @@
 ) ; end define format-string-value
 
 (define (format-integer-value value options)
-  (unless (integer? value)
-    (raise-argument-error 'format-fstring-value "integer?" value)
-  ) ; end unless integer
+  ;; The integer presentation types need an exact integer: 1.0 is not
+  ;; a `d`, and `number->string` cannot print a flonum in base 2/8/16.
+  (unless (exact-integer? value)
+    (raise-argument-error 'format-fstring-value "exact-integer?" value)
+  ) ; end unless exact integer
   (when (format-options-precision options)
     (raise-arguments-error 'format-fstring-value
                            "precision not allowed in integer format specifier"
@@ -280,7 +339,11 @@
   (unless (real? value)
     (raise-argument-error 'format-fstring-value "real?" value)
   ) ; end unless real
-  (when (format-options-alternate? options)
+  ;; Without a presentation type `#` only asks for a decimal point,
+  ;; which the untyped form always has (`{1.0:#}` is "1.0").
+  (when (and (format-options-alternate? options)
+             (format-options-type options)
+        ) ; end and
     (raise-arguments-error 'format-fstring-value
                            "alternate form (#) is not supported for real format specifier"
                            "format-type"
@@ -290,40 +353,65 @@
   (define type (format-options-type options))
   (define percent? (eqv? type #\%))
   (define base-value (if percent? (* value 100) value))
-  (define precision
-    (or (format-options-precision options)
-        (if (memv type '(#\f #\F #\e #\E #\%)) 6 #f)
+  (define is-negative?
+    (or (negative? base-value)
+        (eqv? base-value -0.0)
     ) ; end or
-  ) ; end define precision
-  (define notation
-    (if (memv type '(#\e #\E))
-        'exponential
-        'positional
+  ) ; end define is-negative?
+  (define unsigned-number
+    (cond
+      ((and (flonum? base-value) (nan? base-value)) "nan")
+      ((and (flonum? base-value) (infinite? base-value)) "inf")
+      (else
+       (define magnitude (abs (inexact->exact base-value)))
+       (define precision (format-options-precision options))
+       (case type
+         ((#\f #\F #\%)
+          (fixed-notation magnitude (or precision 6))
+         ) ; end fixed
+         ((#\e #\E)
+          (exponential-notation magnitude (or precision 6))
+         ) ; end exponential
+         ((#\g #\G)
+          (general-notation magnitude (or precision 6))
+         ) ; end general
+         (else
+          ;; No presentation type.  Without a precision every digit
+          ;; of the number is kept (the shortest digits that read back
+          ;; as the same flonum; an exact rational as it is written).
+          ;; With a precision it is that many significant digits.
+          (cond
+            (precision
+             (significant-notation magnitude
+                                   precision
+                                   (format-options-alternate? options)
+             ) ; end significant-notation
+            ) ; end precision
+            ((flonum? base-value)
+             (if (format-options-alternate? options)
+                 (with-decimal-point (shortest-notation (abs base-value)))
+                 (shortest-notation (abs base-value))
+             ) ; end if
+            ) ; end flonum
+            (else
+             (number->string (abs base-value))
+            ) ; end exact rational
+          ) ; end cond
+         ) ; end default
+       ) ; end case
+      ) ; end finite
+    ) ; end cond
+  ) ; end define unsigned-number
+  (define cased
+    (if (memv type '(#\F #\E #\G))
+        (string-upcase unsigned-number)
+        unsigned-number
     ) ; end if
-  ) ; end define notation
-  (define raw
-    (if precision
-        (~r base-value #:notation notation #:precision (list '= precision))
-        (~r base-value #:notation notation)
-    ) ; end if
-  ) ; end define raw
-  (define exponent-cased
-    (if (memv type '(#\E #\G))
-        (string-upcase raw)
-        raw
-    ) ; end if
-  ) ; end define exponent-cased
-  (define with-percent
-    (if percent?
-        (string-append exponent-cased "%")
-        exponent-cased
-    ) ; end if
-  ) ; end define with-percent
-  (define is-negative? (and (real? base-value) (negative? base-value)))
+  ) ; end define cased
   (define unsigned-text
-    (if is-negative?
-        (substring with-percent 1)
-        with-percent
+    (if percent?
+        (string-append cased "%")
+        cased
     ) ; end if
   ) ; end define unsigned-text
   (apply-number-alignment (sign-prefix is-negative? (format-options-sign options))
@@ -332,6 +420,276 @@
                           options
   ) ; end apply-alignment
 ) ; end define format-real-value
+
+;; The three notations work on the exact value of the number, so a
+;; flonum is rounded from its exact binary value and a tie goes to
+;; the even digit (`round` on exact rationals), as in Python:
+;; 0.125 -> "0.12", 2.5 -> "2".
+
+;; `magnitude` is an exact nonnegative rational.
+(define (fixed-notation magnitude precision)
+  (define digits
+    (number->string (round (* magnitude (expt 10 precision))))
+  ) ; end define digits
+  (cond
+    ((zero? precision)
+     digits
+    ) ; end no fraction
+    (else
+     (define padded
+       (if (<= (string-length digits) precision)
+           (string-append (make-string (- (add1 precision) (string-length digits)) #\0)
+                          digits
+           ) ; end string-append
+           digits
+       ) ; end if
+     ) ; end define padded
+     (define split (- (string-length padded) precision))
+     (string-append (substring padded 0 split)
+                    "."
+                    (substring padded split)
+     ) ; end string-append
+    ) ; end fraction
+  ) ; end cond
+) ; end define fixed-notation
+
+;; Returns (values digits exponent): `digits` is a string of
+;; `precision` + 1 decimal digits d0 d1 ..., and the rounded value is
+;; d0.d1... * 10^exponent.
+(define (scientific-digits magnitude precision)
+  (cond
+    ((zero? magnitude)
+     (values (make-string (add1 precision) #\0) 0)
+    ) ; end zero
+    (else
+     (define exponent (order-of-magnitude magnitude))
+     (define scaled (round (* magnitude (expt 10 (- precision exponent)))))
+     (if (>= scaled (expt 10 (add1 precision)))
+         ;; rounding carried into a new leading digit: 9.99 -> 10.0
+         (values (number->string (quotient scaled 10))
+                 (add1 exponent)
+         ) ; end values
+         (values (number->string scaled)
+                 exponent
+         ) ; end values
+     ) ; end if
+    ) ; end nonzero
+  ) ; end cond
+) ; end define scientific-digits
+
+(define (exponent-suffix exponent)
+  (define digits (number->string (abs exponent)))
+  (string-append "e"
+                 (if (negative? exponent) "-" "+")
+                 (if (< (string-length digits) 2) "0" "")
+                 digits
+  ) ; end string-append
+) ; end define exponent-suffix
+
+(define (mantissa-text digits)
+  (if (= (string-length digits) 1)
+      digits
+      (string-append (substring digits 0 1) "." (substring digits 1))
+  ) ; end if
+) ; end define mantissa-text
+
+(define (exponential-notation magnitude precision)
+  (define-values (digits exponent) (scientific-digits magnitude precision))
+  (string-append (mantissa-text digits) (exponent-suffix exponent))
+) ; end define exponential-notation
+
+;; `g`: `precision` significant digits; fixed notation when the
+;; decimal exponent is in [-4, precision), exponential otherwise;
+;; trailing zeros of the fraction are dropped.
+(define (general-notation magnitude precision)
+  (define significant (max 1 precision))
+  (define-values (digits exponent) (scientific-digits magnitude (sub1 significant)))
+  (cond
+    ((and (<= -4 exponent)
+          (< exponent significant)
+     ) ; end and
+     (strip-fraction-zeros
+      (fixed-notation magnitude (max 0 (- significant 1 exponent)))
+     ) ; end strip-fraction-zeros
+    ) ; end fixed
+    (else
+     (string-append (strip-fraction-zeros (mantissa-text digits))
+                    (exponent-suffix exponent)
+     ) ; end string-append
+    ) ; end exponential
+  ) ; end cond
+) ; end define general-notation
+
+;; No presentation type and no precision, for a finite nonnegative
+;; flonum: the shortest digits that identify it, in fixed notation
+;; with at least one digit after the point when the decimal exponent
+;; is in [-4, 16), in exponential notation otherwise (Python's `repr`:
+;; "0.1", "1e-07", "1e+16", "123456789.0").  `{x}` without any format
+;; spec is `~a` and spells exponents the Racket way ("1e-07" there is
+;; "1e-7").
+(define (shortest-notation value)
+  ;; `number->string` gives the shortest digits; take them apart
+  (define text (number->string value))
+  (define e-index
+    (for/first ((ch (in-string text))
+                (index (in-naturals))
+                #:when (char=? ch #\e)
+               ) ; end for/first clauses
+      index
+    ) ; end for/first
+  ) ; end define e-index
+  (define mantissa (if e-index (substring text 0 e-index) text))
+  (define written-exponent
+    (if e-index
+        (string->number (substring text (add1 e-index)))
+        0
+    ) ; end if
+  ) ; end define written-exponent
+  (define point-index
+    (for/first ((ch (in-string mantissa))
+                (index (in-naturals))
+                #:when (char=? ch #\.)
+               ) ; end for/first clauses
+      index
+    ) ; end for/first
+  ) ; end define point-index
+  (define integer-part (if point-index (substring mantissa 0 point-index) mantissa))
+  (define fraction-part (if point-index (substring mantissa (add1 point-index)) ""))
+  (define all-digits (string-append integer-part fraction-part))
+  (define leading-zeros
+    (let loop ((index 0))
+      (if (and (< index (string-length all-digits))
+               (char=? (string-ref all-digits index) #\0)
+          ) ; end and
+          (loop (add1 index))
+          index
+      ) ; end if
+    ) ; end let loop
+  ) ; end define leading-zeros
+  (cond
+    ((= leading-zeros (string-length all-digits))
+     "0.0"
+    ) ; end zero
+    (else
+     (define digits
+       (let loop ((end (string-length all-digits)))
+         (if (char=? (string-ref all-digits (sub1 end)) #\0)
+             (loop (sub1 end))
+             (substring all-digits leading-zeros end)
+         ) ; end if
+       ) ; end let loop
+     ) ; end define digits
+     ;; value = d.ddd * 10^exponent
+     (define exponent
+       (+ written-exponent (string-length integer-part) -1 (- leading-zeros))
+     ) ; end define exponent
+     (define count (string-length digits))
+     (cond
+       ((or (< exponent -4)
+            (>= exponent 16)
+        ) ; end or
+        (string-append (mantissa-text digits) (exponent-suffix exponent))
+       ) ; end exponential
+       ((negative? exponent)
+        (string-append "0." (make-string (- (- exponent) 1) #\0) digits)
+       ) ; end below one
+       ((>= exponent (sub1 count))
+        (string-append digits (make-string (- exponent (sub1 count)) #\0) ".0")
+       ) ; end integral
+       (else
+        (string-append (substring digits 0 (add1 exponent))
+                       "."
+                       (substring digits (add1 exponent))
+        ) ; end string-append
+       ) ; end fraction
+     ) ; end cond
+    ) ; end nonzero
+  ) ; end cond
+) ; end define shortest-notation
+
+;; No presentation type, with a precision: `precision` significant
+;; digits; fixed notation with at least one digit after the point when
+;; the decimal exponent is in [-4, precision - 1), exponential
+;; otherwise (Python's rule: 3.14159 with .3 is "3.14", 100.0 with .3
+;; is "1e+02", 1.0 with .3 is "1.0").
+;; With `keep-zeros?` (the `#` flag) trailing zeros stay and a decimal
+;; point is always written: 1.0 with #.3 is "1.00", 5.0 with #.1 is
+;; "5.e+00".
+(define (significant-notation magnitude precision (keep-zeros? #f))
+  (define (trim text)
+    (if keep-zeros?
+        text
+        (strip-fraction-zeros text)
+    ) ; end if
+  ) ; end define trim
+  (define significant (max 1 precision))
+  (define-values (digits exponent) (scientific-digits magnitude (sub1 significant)))
+  (cond
+    ((and (<= -4 exponent)
+          (< exponent (sub1 significant))
+     ) ; end and
+     (define text
+       (trim (fixed-notation magnitude (- significant 1 exponent)))
+     ) ; end define text
+     (if (for/or ((ch (in-string text))) (char=? ch #\.))
+         text
+         (string-append text ".0")
+     ) ; end if
+    ) ; end fixed
+    (keep-zeros?
+     (with-decimal-point
+      (string-append (mantissa-text digits) (exponent-suffix exponent))
+     ) ; end with-decimal-point
+    ) ; end exponential, zeros kept
+    (else
+     (string-append (trim (mantissa-text digits))
+                    (exponent-suffix exponent)
+     ) ; end string-append
+    ) ; end exponential
+  ) ; end cond
+) ; end define significant-notation
+
+;; `text` with a decimal point after its digits when it has none
+;; ("1e-07" -> "1.e-07").
+(define (with-decimal-point text)
+  (cond
+    ((for/or ((ch (in-string text))) (char=? ch #\.))
+     text
+    ) ; end has a point
+    (else
+     (define e-index
+       (for/first ((ch (in-string text))
+                   (index (in-naturals))
+                   #:when (char=? ch #\e)
+                  ) ; end for/first clauses
+         index
+       ) ; end for/first
+     ) ; end define e-index
+     (if e-index
+         (string-append (substring text 0 e-index) "." (substring text e-index))
+         (string-append text ".")
+     ) ; end if
+    ) ; end no point
+  ) ; end cond
+) ; end define with-decimal-point
+
+(define (strip-fraction-zeros text)
+  (cond
+    ((not (for/or ((ch (in-string text))) (char=? ch #\.)))
+     text
+    ) ; end no fraction
+    (else
+     (let loop ((end (string-length text)))
+       (define last (string-ref text (sub1 end)))
+       (cond
+         ((char=? last #\0) (loop (sub1 end)))
+         ((char=? last #\.) (substring text 0 (sub1 end)))
+         (else (substring text 0 end))
+       ) ; end cond
+     ) ; end let loop
+    ) ; end fraction
+  ) ; end cond
+) ; end define strip-fraction-zeros
 
 (define (sign-prefix negative? sign)
   (cond
@@ -400,6 +758,15 @@
   ) ; end when zero
   (define-values (width next-index) (read-digits spec index))
   (set! index next-index)
+  (when (and (< index length)
+             (memv (string-ref spec index) '(#\, #\_))
+        ) ; end and
+    (raise-arguments-error 'format-fstring-value
+                           "the grouping option (, or _) is not supported"
+                           "format-spec"
+                           spec
+    ) ; end raise-arguments-error
+  ) ; end when grouping
   (define precision #f)
   (when (and (< index length)
              (char=? (string-ref spec index) #\.)
@@ -572,8 +939,11 @@
   ) ; end and
 ) ; end define has-sign-prefix?
 
+;; One string of `count` fill characters.  (A list of `count`
+;; one-character strings passed to `string-append` took about 20
+;; bytes per character of padding on top of the result.)
 (define (make-padding fill-string count)
-  (apply string-append (make-list count fill-string))
+  (make-string count (string-ref fill-string 0))
 ) ; end define make-padding
 
 (define (template->sql tpl)
@@ -614,22 +984,33 @@
   ) ; end values
 ) ; end define template->sql
 
-(define (html-render tpl #:interpolation->string (interpolation->string interpolation-value))
-  (render-template tpl
-                   #:interpolation->string interpolation->string
-                   #:value->string html-escape
-  ) ; end render-template
+;; Formats each interpolation (or applies `interpolation->string`) and
+;; escapes the result.
+(define (html-render tpl #:interpolation->string (interpolation->string #f))
+  (render-template/who
+   'html-render
+   tpl
+   (lambda (part)
+     (html-escape (if interpolation->string
+                      (interpolation->string part)
+                      (format-interpolation part)
+                  ) ; end if
+     ) ; end html-escape
+   ) ; end lambda
+  ) ; end render-template/who
 ) ; end define html-render
 
 (define (html-escape value)
   (define out (open-output-string))
-  (for ((ch (in-string (~a value))))
+  (for ((ch (in-string (if (string? value) value (~a value)))))
     (write-string
      (case ch
        ((#\<) "&lt;")
        ((#\>) "&gt;")
        ((#\&) "&amp;")
        ((#\") "&quot;")
+       ;; attribute values may be single-quoted: <a title='{x}'>
+       ((#\') "&#39;")
        (else (string ch))
      ) ; end case
      out
