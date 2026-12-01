@@ -15,8 +15,11 @@
 ;; "local-set-enabled.rkt" in racket-test runs this file with it on.
 
 (require racket/flonum
+         racket/unsafe/ops
+         (only-in (quote #%paramz) break-enabled-key)
          (only-in racket/linklet
-                  compile-linklet instantiate-linklet instance-variable-value))
+                  compile-linklet instantiate-linklet instance-variable-value
+                  make-instance))
 
 (define ls-trace '())
 (define ls-ks '())
@@ -405,6 +408,202 @@
   (for ([p (list f g h i)])
     (err/rt-test (p (random 1)) exn:fail:contract:arity?)))
 
+;; Some primitives and forms run other code without an application
+;; of an unknown function: a security guard, the interposition
+;; procedures of an impersonated continuation-mark key, or a procedure
+;; argument. A continuation captured there while the variable is live
+;; must see one shared location, the same as for `ls-capture-between`.
+(let ()
+  (define armed? #f)
+  (define (cap-once!)
+    (when armed?
+      (set! armed? #f)
+      (ls-cap!)))
+  (define (run-armed thunk)
+    (ls-run (lambda () (set! armed? #t) (thunk))))
+  (define shared '(2 reenter 3 reenter-again 4))
+
+  (define set-key (chaperone-continuation-mark-key
+                   (make-continuation-mark-key)
+                   (lambda (v) v)
+                   (lambda (v) (cap-once!) v)))
+  (define (in-wcm)
+    (let ([x 0])
+      (set! x 1)
+      (with-continuation-mark set-key 'v
+        (begin
+          (set! x (+ x 1))
+          (car (list x))))))
+  (test shared run-armed in-wcm)
+
+  (define get-key (chaperone-continuation-mark-key
+                   (make-continuation-mark-key)
+                   (lambda (v) (cap-once!) v)
+                   (lambda (v) v)))
+  (define (in-mark-first)
+    (let ([x 0])
+      (set! x 1)
+      (continuation-mark-set-first #f get-key #f)
+      (set! x (+ x 1))
+      x))
+  (test shared run-armed (lambda ()
+                           (with-continuation-mark get-key 'v
+                             (car (list (in-mark-first))))))
+
+  (define guard (make-security-guard (current-security-guard)
+                                     (lambda (who path modes) (cap-once!))
+                                     void))
+  (define (in-file-exists)
+    (let ([x 0])
+      (set! x 1)
+      (file-exists? "no-such-file-for-local-set-test")
+      (set! x (+ x 1))
+      x))
+  (test shared run-armed (lambda ()
+                           (parameterize ([current-security-guard guard])
+                             (in-file-exists))))
+
+  (define (in-byte-regexp)
+    (let ([x 0])
+      (set! x 1)
+      (byte-regexp #"(" (lambda (msg) (cap-once!) #f))
+      (set! x (+ x 1))
+      x))
+  (test shared run-armed in-byte-regexp)
+
+  ;; unsafe operations that still interpose for an impersonator
+  (struct s (a) #:mutable)
+  (define chap-s (chaperone-struct (s 1) s-a (lambda (self v) (cap-once!) v)))
+  (define (in-struct-ref o)
+    (let ([x 0])
+      (set! x 1)
+      (unsafe-struct-ref o 0)
+      (set! x (+ x 1))
+      x))
+  (test shared run-armed (lambda () (car (list (in-struct-ref chap-s)))))
+
+  (define chap-vec (chaperone-vector (vector 1)
+                                     (lambda (vec i v) (cap-once!) v)
+                                     (lambda (vec i v) v)))
+  (define (in-vector-copy vec)
+    (let ([x 0])
+      (set! x 1)
+      (unsafe-vector-copy vec 0 1)
+      (set! x (+ x 1))
+      x))
+  (test shared run-armed (lambda () (car (list (in-vector-copy chap-vec)))))
+
+  (define chap-ht (chaperone-hash (hasheq 'k 1)
+                                  (lambda (ht k) (values k (lambda (ht k v) v)))
+                                  (lambda (ht k v) (values k v))
+                                  (lambda (ht k) k)
+                                  (lambda (ht k) (cap-once!) k)))
+  (define (in-hash-iterate ht)
+    (let ([x 0])
+      (set! x 1)
+      (unsafe-immutable-hash-iterate-key ht (unsafe-immutable-hash-iterate-first ht))
+      (set! x (+ x 1))
+      x))
+  (test shared run-armed (lambda () (car (list (in-hash-iterate chap-ht)))))
+
+  ;; in direct linklet input, a definition can have the name of a
+  ;; primitive that runs no other code
+  (let* ([lk (compile-linklet
+              '(linklet ((cap!)) (f)
+                 (define-values (car) (lambda (p) (cap!)))
+                 (define-values (f)
+                   (lambda (p)
+                     (let-values ([(x) 0])
+                       (begin
+                         (set! x 1)
+                         (car p)
+                         (set! x (+ x 1))
+                         x))))))]
+         [imports (make-instance 'imports #f 'constant 'cap! cap-once!)]
+         [f (instance-variable-value (instantiate-linklet lk (list imports)) 'f)])
+    (test shared run-armed (lambda () (car (list (f '(1)))))))
+
+  ;; a copy of a primitive name that the linklet defines, and a
+  ;; definition of a primitive name inside `begin`
+  (define (run-linklet-f linklet-s)
+    (let* ([lk (compile-linklet linklet-s)]
+           [imports (make-instance 'imports #f 'constant 'cap! cap-once!)]
+           [f (instance-variable-value (instantiate-linklet lk (list imports)) 'f)])
+      (run-armed (lambda () (car (list (f '(1))))))))
+  (test shared run-linklet-f
+        '(linklet ((cap!)) (f)
+           (define-values (vector) (lambda (p) (cap!)))
+           (define-values (g) vector)
+           (define-values (f)
+             (lambda (p)
+               (let-values ([(x) 0])
+                 (begin
+                   (set! x 1)
+                   (g p)
+                   (set! x (+ x 1))
+                   x))))))
+  (test shared run-linklet-f
+        '(linklet ((cap!)) (f)
+           (begin
+             (define-values (vector) (lambda (p) (cap!))))
+           (define-values (f)
+             (lambda (p)
+               (let-values ([(x) 0])
+                 (begin
+                   (set! x 1)
+                   (vector p)
+                   (set! x (+ x 1))
+                   x))))))
+
+  ;; primitive parameters that are derived run a security guard when
+  ;; read, and a predicate can run a structure interposition procedure
+  (define (in-current-directory)
+    (let ([x 0])
+      (set! x 1)
+      (current-directory)
+      (set! x (+ x 1))
+      x))
+  (test shared run-armed (lambda ()
+                           (parameterize ([current-security-guard guard])
+                             (in-current-directory))))
+  (define chap-arity (chaperone-struct (arity-at-least 1)
+                                       arity-at-least-value
+                                       (lambda (self v) (cap-once!) v)))
+  (define (in-procedure-arity? a)
+    (let ([x 0])
+      (set! x 1)
+      (procedure-arity? a)
+      (set! x (+ x 1))
+      x))
+  (test shared run-armed (lambda () (car (list (in-procedure-arity? chap-arity)))))
+
+  ;; a literal key and a primitive that runs no other code leave the
+  ;; result alone, converted or not
+  (define (in-plain n lst)
+    (let ([x n])
+      (set! x (+ x 1))
+      (with-continuation-mark 'key 'v
+        (begin
+          (car lst)
+          (set! x (+ x (car lst)))
+          (car (list x))))))
+  (test '(12) ls-run (lambda () (in-plain 1 '(10)))))
+
+;; The same when the definition is inside `begin`
+(let ()
+  (define lk
+    (compile-linklet
+     '(linklet () (g f h)
+        (begin
+          (define-values (y) 0))
+        (define-values (h) (lambda () y))
+        (define-values (g f)
+          (values (lambda (v) (set! y v))
+                  (lambda (n) (let-values ([(y) n]) (begin (set! y (+ y 1)) y))))))))
+  (define inst (instantiate-linklet lk '()))
+  ((instance-variable-value inst 'g) 42)
+  (test 42 (instance-variable-value inst 'h)))
+
 ;; In direct linklet input, a local variable can have the name of a
 ;; definition; an assignment to the definition is not rewritten
 (let ()
@@ -418,5 +617,180 @@
   (define inst (instantiate-linklet lk '()))
   ((instance-variable-value inst 'g) 42)
   (test 42 instance-variable-value inst 'x))
+
+;; A quoted mark key is an impersonated key object when the code is
+;; compiled without being serialized; installing the mark runs the
+;; key's interposition procedure while the variable is live
+(let ()
+  (define armed? #f)
+  (define key (chaperone-continuation-mark-key
+               (make-continuation-mark-key)
+               (lambda (v) v)
+               (lambda (v) (when armed? (set! armed? #f) (ls-cap!)) v)))
+  (define f
+    (eval `(lambda ()
+             (let ([x 0])
+               (set! x 1)
+               (with-continuation-mark (quote ,key) 'v
+                 (begin
+                   (set! x (+ x 1))
+                   (car (list x))))))))
+  (test '(2 reenter 3 reenter-again 4) ls-run (lambda () (set! armed? #t) (f))))
+
+;; A loop-local variable (mode B) and a closure that calls the loop
+;; function: a break handler runs in the interrupted thread, possibly
+;; inside `length`, and it can call the closure and then resume. The
+;; loop body must then read the value that the handler's call assigned.
+;; Where the break lands depends on timing, so the test checks only
+;; that no run shows the handler's assignment being lost.
+(let ()
+  (define big (let loop ([i 0] [l '()]) (if (= i 1000000) l (loop (add1 i) (cons i l)))))
+  (define seen #f)
+  (define (f b)
+    (let ([x 0])
+      (letrec ([lp (lambda (i)
+                     (set! x i)
+                     (unsafe-set-box*! b 'mid)
+                     (length big)
+                     (unsafe-set-box*! b 'after)
+                     x)])
+        (call-with-exception-handler
+         (lambda (e)
+           (cond
+             [(exn:break? e)
+              (let ([s (unsafe-unbox* b)])
+                (lp 0)
+                (set! seen s)
+                ((exn:break-continuation e)))]
+             [else e]))
+         (lambda () (lp 1))))))
+  (define lost 0)
+  (define hits 0)
+  (define stop? #f)
+  (define t
+    (thread
+     (lambda ()
+       (let loop ([n 0])
+         (when (and (< n 400) (< hits 3))
+           (set! seen #f)
+           (let ([r (f (box 'before))])
+             (when seen
+               (set! hits (add1 hits))
+               (unless (eqv? r 0) (set! lost (add1 lost)))))
+           (loop (add1 n))))
+       (set! stop? #t))))
+  (let loop ()
+    (unless stop?
+      (sleep 0.002)
+      (break-thread t)
+      (loop)))
+  (test 0 values lost))
+
+;; A continuation captured in the scope of the variable while the
+;; variable is dead, and before an assignment, can be run a second
+;; time while the first run is between that assignment and a read:
+;; here by a break handler, which runs in the interrupted thread
+;; during the `length` calls and then resumes it. The first run must
+;; then read the value that the second run assigned. The break is
+;; pending when the function is called, and the function enables
+;; breaks with a mark; when the break is delivered elsewhere, the
+;; handler finds no continuation and the test checks nothing.
+(let ()
+  (define big (let loop ([i 0] [l '()]) (if (= i 3000000) l (loop (add1 i) (cons i l)))))
+  (define tag (make-continuation-prompt-tag 'local-set))
+  (define kc #f)
+  (define (save! k) (set! kc k))
+  (define inner #f)
+  (define (f v cell)
+    (let ([x 0])
+      (let ([n (call-with-composable-continuation (lambda (k) (save! k) 1) tag)])
+        (set! x n)
+        (with-continuation-mark break-enabled-key cell
+          (begin
+            (length v) (length v) (length v) (length v) (length v) (length v) (length v) (length v)
+            (length v) (length v) (length v) (length v) (length v) (length v) (length v) (length v)
+            (length v) (length v) (length v) (length v) (length v) (length v) (length v) (length v)))
+        x)))
+  (define r
+    (call-with-continuation-prompt
+     (lambda ()
+       (call-with-exception-handler
+        (lambda (e)
+          (cond
+            [(exn:break? e)
+             (let ([k kc])
+               (set! kc #f)
+               (when k (set! inner (k 99))))
+             ((exn:break-continuation e))]
+            [else e]))
+        (lambda ()
+          (parameterize-break #f
+            (break-thread (current-thread))
+            (car (list (f big (make-thread-cell #t))))))))
+     tag))
+  (test #t 'second-run-assignment-seen (or (not inner) (eqv? r 99))))
+
+;; A function of the same module that calls its argument is not
+;; capture-free, so a call of it with the variable in scope keeps the
+;; shared location; a function that only computes does not matter
+(let ()
+  (eval `(module local-set-calls racket/base
+           (provide f g)
+           (define (call-it p) (p))
+           (define (sq v) (* v v))
+           (define (f p)
+             (let ([x 0])
+               (set! x 1)
+               (call-it p)
+               (set! x (+ x 1))
+               x))
+           (define (g v)
+             (let ([x v])
+               (set! x (sq x))
+               (set! x (+ (sq x) 1))
+               x))))
+  (define f (dynamic-require ''local-set-calls 'f))
+  (define g (dynamic-require ''local-set-calls 'g))
+  (test '(2 reenter 3 reenter-again 4) ls-run (lambda () (f ls-cap!)))
+  (test 82 g 3))
+
+;; An error-raising primitive counts as running no other code, because
+;; control cannot come back from it: a handler that returns a value
+;; has that value raised, and a continuation captured by a handler
+;; cannot be applied afterward
+(let ()
+  (define after 0)
+  (define (f)
+    (raise-argument-error 'f "real?" 'x)
+    (set! after (add1 after)))
+  (test 'handler-value 'handler-returns
+        (with-handlers ([(lambda (e) #t) (lambda (e) e)])
+          (call-with-exception-handler (lambda (e) 'handler-value) f)))
+  (define (reenter-handler-continuation)
+    (define k #f)
+    (define tries 0)
+    (let ([r (call/cc
+              (lambda (esc)
+                (call-with-exception-handler
+                 (lambda (e) (call/cc (lambda (c) (set! k c) (esc 'escaped))))
+                 f)))])
+      (set! tries (add1 tries))
+      (when (< tries 2) (k 'again))
+      r))
+  (err/rt-test (reenter-handler-continuation) exn:fail:contract:continuation?)
+  (test 0 values after))
+
+;; The conversion inserts calls of `void`; in direct linklet input, an
+;; import can have that name
+(let ()
+  (define lk
+    (compile-linklet
+     '(linklet ((void)) (f)
+        (define-values (f)
+          (lambda (a) (let-values ([(x) a]) (list (set! x 2) (void))))))))
+  (define inst (instantiate-linklet
+                lk
+                (list (make-instance 'in #f 'constant 'void (lambda () 'mine)))))
+  (test (list (void) 'mine) (instance-variable-value inst 'f) 1))
 
 (report-errs)

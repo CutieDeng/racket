@@ -1172,6 +1172,12 @@
                   x))
              #f
              #:except 'racket))
+;; for the cross-module tests below
+(register-top-level-module
+ (module local-set-helper '#%kernel
+   (#%provide h call-it)
+   (define-values (h) (lambda (v) (if (real? v) (* v v) (raise-argument-error 'h "real?" v))))
+   (define-values (call-it) (lambda (v) (v)))))
 (when (getenv "PLT_LINKLET_LOCAL_SET")
   (test-comp '(lambda (v)
                 (let ([x v])
@@ -1189,14 +1195,373 @@
                   (let loop ([i 0])
                     (when (< i n)
                       (set! t (* i i))
-                      (vector-set! vec i t)
+                      (string-set! vec i (string-ref vec t))
                       (loop (add1 i))))))
              '(lambda (vec n)
                 (let loop ([i 0])
                   (when (< i n)
                     (let ([t (* i i)])
-                      (vector-set! vec i t)
+                      (string-set! vec i (string-ref vec t))
                       (loop (add1 i))))))
+             #:except 'racket)
+  ;; a call of the loop function from another closure blocks the
+  ;; conversion of a loop-local variable, even when nothing in the
+  ;; scope calls an unknown function
+  (test-comp '(lambda (vec n)
+                (let ([t 0])
+                  (let loop ([i 0])
+                    (when (< i n)
+                      (set! t (* i i))
+                      (string-set! vec i (string-ref vec t))
+                      (cons i (lambda () (loop n)))
+                      (loop (add1 i))))))
+             '(lambda (vec n)
+                (let loop ([i 0])
+                  (when (< i n)
+                    (let ([t (* i i)])
+                      (string-set! vec i (string-ref vec t))
+                      (cons i (lambda () (loop n)))
+                      (loop (add1 i))))))
+             #f
+             #:except 'racket)
+  ;; a call of an unknown function anywhere in the scope of the
+  ;; variable blocks the conversion, even with the variable dead at
+  ;; the call: before the first assignment, after the last use, in a
+  ;; loop body, or in a nested function
+  (test-comp '(lambda (v g)
+                (let ([x v])
+                  (g)
+                  (set! x (+ x 1))
+                  (set! x (* x 2))
+                  x))
+             '(lambda (v g)
+                (let ([x v])
+                  (g)
+                  (let* ([x (+ x 1)]
+                         [x (* x 2)])
+                    x)))
+             #f
+             #:except 'racket)
+  (test-comp '(lambda (v g)
+                (let ([x v])
+                  (set! x (+ x 1))
+                  (set! x (* x 2))
+                  (g x)))
+             '(lambda (v g)
+                (let* ([x v]
+                       [x (+ x 1)]
+                       [x (* x 2)])
+                  (g x)))
+             #f
+             #:except 'racket)
+  (test-comp '(lambda (vec n g)
+                (let ([t 0])
+                  (let loop ([i 0])
+                    (when (< i n)
+                      (set! t (* i i))
+                      (string-set! vec i (string-ref vec t))
+                      (g i)
+                      (loop (add1 i))))))
+             '(lambda (vec n g)
+                (let loop ([i 0])
+                  (when (< i n)
+                    (let ([t (* i i)])
+                      (string-set! vec i (string-ref vec t))
+                      (g i)
+                      (loop (add1 i))))))
+             #f
+             #:except 'racket)
+  (test-comp '(lambda (v g)
+                (let ([x v])
+                  (set! x (+ x 1))
+                  (set! x (* x 2))
+                  (cons x (lambda () (g)))))
+             '(lambda (v g)
+                (let* ([x v]
+                       [x (+ x 1)]
+                       [x (* x 2)])
+                  (cons x (lambda () (g)))))
+             #f
+             #:except 'racket)
+  ;; A call of a function defined in the same module does not block the
+  ;; conversion when the function's body calls only primitives that run
+  ;; no other code, functions of the same kind (in any order of
+  ;; definition), and error-raising primitives
+  (test-comp '(module m '#%kernel
+                (#%provide f)
+                (define-values (h) (lambda (v) (* v v)))
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (set! x (h x)) (set! x (+ x 1)) x))))
+             '(module m '#%kernel
+                (#%provide f)
+                (define-values (h) (lambda (v) (* v v)))
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (let-values ([(x) (h x)]) (let-values ([(x) (+ x 1)]) x))))))
+             #:except 'racket)
+  (test-comp '(module m '#%kernel
+                (#%provide f)
+                (define-values (h) (lambda (v) (if (real? v) v (raise-argument-error 'h "real?" v))))
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (set! x (h x)) (set! x (+ x 1)) x))))
+             '(module m '#%kernel
+                (#%provide f)
+                (define-values (h) (lambda (v) (if (real? v) v (raise-argument-error 'h "real?" v))))
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (let-values ([(x) (h x)]) (let-values ([(x) (+ x 1)]) x))))))
+             #:except 'racket)
+  (test-comp '(module m '#%kernel
+                (#%provide f)
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (set! x (h x)) (set! x (+ x 1)) x)))
+                (define-values (h) (lambda (n) (if (eq? n 0) 1 (k (- n 1)))))
+                (define-values (k) (lambda (n) (if (eq? n 0) 2 (h (- n 1))))))
+             '(module m '#%kernel
+                (#%provide f)
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (let-values ([(x) (h x)]) (let-values ([(x) (+ x 1)]) x)))))
+                (define-values (h) (lambda (n) (if (eq? n 0) 1 (k (- n 1)))))
+                (define-values (k) (lambda (n) (if (eq? n 0) 2 (h (- n 1))))))
+             #:except 'racket)
+  (test-comp '(module m '#%kernel
+                (#%provide f)
+                (define-values (bad) (lambda (who . args) (apply raise-argument-error who args)))
+                (define-values (h) (lambda (v) (if (real? v) v (bad 'h "real?" v))))
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (set! x (h x)) (set! x (+ x 1)) x))))
+             '(module m '#%kernel
+                (#%provide f)
+                (define-values (bad) (lambda (who . args) (apply raise-argument-error who args)))
+                (define-values (h) (lambda (v) (if (real? v) v (bad 'h "real?" v))))
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (let-values ([(x) (h x)]) (let-values ([(x) (+ x 1)]) x))))))
+             #:except 'racket)
+  ;; ... but it blocks the conversion when the function calls an
+  ;; argument, a primitive that can run other code, or a function that
+  ;; does, when it is assigned, or when it is not defined as a `lambda`
+  (test-comp '(module m '#%kernel
+                (#%provide f)
+                (define-values (h) (lambda (v) (v)))
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (set! x (h x)) (set! x (+ x 1)) x))))
+             '(module m '#%kernel
+                (#%provide f)
+                (define-values (h) (lambda (v) (v)))
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (let-values ([(x) (h x)]) (let-values ([(x) (+ x 1)]) x))))))
+             #f
+             #:except 'racket)
+  (test-comp '(module m '#%kernel
+                (#%provide f)
+                (define-values (h) (lambda (v) (vector-ref v 0)))
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (set! x (h x)) (set! x (+ x 1)) x))))
+             '(module m '#%kernel
+                (#%provide f)
+                (define-values (h) (lambda (v) (vector-ref v 0)))
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (let-values ([(x) (h x)]) (let-values ([(x) (+ x 1)]) x))))))
+             #f
+             #:except 'racket)
+  (test-comp '(module m '#%kernel
+                (#%provide f)
+                (define-values (h) (lambda (v) (apply v '())))
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (set! x (h x)) (set! x (+ x 1)) x))))
+             '(module m '#%kernel
+                (#%provide f)
+                (define-values (h) (lambda (v) (apply v '())))
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (let-values ([(x) (h x)]) (let-values ([(x) (+ x 1)]) x))))))
+             #f
+             #:except 'racket)
+  (test-comp '(module m '#%kernel
+                (#%provide f)
+                (define-values (h) (lambda (v) (k v)))
+                (define-values (k) (lambda (v) (v)))
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (set! x (h x)) (set! x (+ x 1)) x))))
+             '(module m '#%kernel
+                (#%provide f)
+                (define-values (h) (lambda (v) (k v)))
+                (define-values (k) (lambda (v) (v)))
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (let-values ([(x) (h x)]) (let-values ([(x) (+ x 1)]) x))))))
+             #f
+             #:except 'racket)
+  (test-comp '(module m '#%kernel
+                (#%provide f)
+                (define-values (h) (lambda (v) (* v v)))
+                (define-values (k) (lambda (v) (set! h v)))
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (set! x (h x)) (set! x (+ x 1)) x))))
+             '(module m '#%kernel
+                (#%provide f)
+                (define-values (h) (lambda (v) (* v v)))
+                (define-values (k) (lambda (v) (set! h v)))
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (let-values ([(x) (h x)]) (let-values ([(x) (+ x 1)]) x))))))
+             #f
+             #:except 'racket)
+  (test-comp '(module m '#%kernel
+                (#%provide f)
+                (define-values (h) (let-values ([(n) 2]) (lambda (v) (* v n))))
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (set! x (h x)) (set! x (+ x 1)) x))))
+             '(module m '#%kernel
+                (#%provide f)
+                (define-values (h) (let-values ([(n) 2]) (lambda (v) (* v n))))
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (let-values ([(x) (h x)]) (let-values ([(x) (+ x 1)]) x))))))
+             #f
+             #:except 'racket)
+  ;; mutual recursion where one of the functions calls an argument
+  (test-comp '(module m '#%kernel
+                (#%provide f)
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (set! x (h x)) (set! x (+ x 1)) x)))
+                (define-values (h) (lambda (n) (if (eq? n 0) 1 (k (- n 1)))))
+                (define-values (k) (lambda (n) (if (procedure? n) (n) (h (- n 1))))))
+             '(module m '#%kernel
+                (#%provide f)
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (let-values ([(x) (h x)]) (let-values ([(x) (+ x 1)]) x)))))
+                (define-values (h) (lambda (n) (if (eq? n 0) 1 (k (- n 1)))))
+                (define-values (k) (lambda (n) (if (procedure? n) (n) (h (- n 1))))))
+             #f
+             #:except 'racket)
+  ;; a parameter with the name of such a function is not that function
+  (test-comp '(module m '#%kernel
+                (#%provide f)
+                (define-values (h) (lambda (v) (* v v)))
+                (define-values (f) (lambda (a h) (let-values ([(x) a]) (set! x (h x)) (set! x (+ x 1)) x))))
+             '(module m '#%kernel
+                (#%provide f)
+                (define-values (h) (lambda (v) (* v v)))
+                (define-values (f) (lambda (a h) (let-values ([(x) a]) (let-values ([(x) (h x)]) (let-values ([(x) (+ x 1)]) x))))))
+             #f
+             #:except 'racket)
+  ;; An accessor of an authentic structure type runs no other code;
+  ;; an accessor that accepts an impersonator can
+  (test-comp '(module m racket/base
+                (provide f)
+                (struct pt (x y) #:authentic)
+                (define (f p) (let ([d 0]) (set! d (* (pt-x p) (pt-x p))) (set! d (+ d (pt-y p))) d)))
+             '(module m racket/base
+                (provide f)
+                (struct pt (x y) #:authentic)
+                (define (f p) (let* ([d 0] [d (* (pt-x p) (pt-x p))] [d (+ d (pt-y p))]) d)))
+             #:except 'racket)
+  (test-comp '(module m racket/base
+                (provide f)
+                (struct pt (x y))
+                (define (f p) (let ([d 0]) (set! d (* (pt-x p) (pt-x p))) (set! d (+ d (pt-y p))) d)))
+             '(module m racket/base
+                (provide f)
+                (struct pt (x y))
+                (define (f p) (let* ([d 0] [d (* (pt-x p) (pt-x p))] [d (+ d (pt-y p))]) d)))
+             #f
+             #:except 'racket)
+  ;; The same information crosses a module boundary; see the
+  ;; `local-set-helper` module above
+  (test-comp '(module m '#%kernel
+                (#%require 'local-set-helper)
+                (#%provide f)
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (set! x (h x)) (set! x (+ x 1)) x))))
+             '(module m '#%kernel
+                (#%require 'local-set-helper)
+                (#%provide f)
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (let-values ([(x) (h x)]) (let-values ([(x) (+ x 1)]) x))))))
+             #:except 'racket)
+  (test-comp '(module m '#%kernel
+                (#%require 'local-set-helper)
+                (#%provide f)
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (set! x (call-it x)) (set! x (+ x 1)) x))))
+             '(module m '#%kernel
+                (#%require 'local-set-helper)
+                (#%provide f)
+                (define-values (f) (lambda (a) (let-values ([(x) a]) (let-values ([(x) (call-it x)]) (let-values ([(x) (+ x 1)]) x))))))
+             #f
+             #:except 'racket)
+  ;; a primitive that runs no other code, or a mark with a literal
+  ;; key, does not block the conversion while the variable is live
+  (test-comp '(lambda (v p)
+                (let ([x v])
+                  (set! x (+ x 1))
+                  (car p)
+                  (set! x (* x 2))
+                  x))
+             '(lambda (v p)
+                (let* ([x v]
+                       [x (+ x 1)])
+                  (car p)
+                  (let ([x (* x 2)])
+                    x)))
+             #:except 'racket)
+  (test-comp '(lambda (v)
+                (let ([x v])
+                  (set! x (+ x 1))
+                  (with-continuation-mark 'key 'val
+                    (begin
+                      (set! x (* x 2))
+                      (list x)))))
+             '(lambda (v)
+                (let* ([x v]
+                       [x (+ x 1)])
+                  (with-continuation-mark 'key 'val
+                    (let ([x (* x 2)])
+                      (list x)))))
+             #:except 'racket)
+  (test-comp '(lambda (v p)
+                (let ([x v])
+                  (set! x (+ x 1))
+                  (if (pair? p) (cons x p) (vector x))
+                  (set! x (* x 2))
+                  x))
+             '(lambda (v p)
+                (let* ([x v]
+                       [x (+ x 1)])
+                  (if (pair? p) (cons x p) (vector x))
+                  (let ([x (* x 2)])
+                    x)))
+             #:except 'racket)
+  ;; a derived primitive parameter and a predicate that looks inside
+  ;; a structure block it
+  (test-comp '(lambda (v p)
+                (let ([x v])
+                  (set! x (+ x 1))
+                  (current-directory)
+                  (set! x (* x 2))
+                  x))
+             '(lambda (v p)
+                (let* ([x v]
+                       [x (+ x 1)])
+                  (current-directory)
+                  (let ([x (* x 2)])
+                    x)))
+             #f
+             #:except 'racket)
+  (test-comp '(lambda (v p)
+                (let ([x v])
+                  (set! x (+ x 1))
+                  (procedure-arity? p)
+                  (set! x (* x 2))
+                  x))
+             '(lambda (v p)
+                (let* ([x v]
+                       [x (+ x 1)])
+                  (procedure-arity? p)
+                  (let ([x (* x 2)])
+                    x)))
+             #f
+             #:except 'racket)
+  ;; a primitive that can run a security guard, or a mark whose key
+  ;; could be impersonated, blocks it
+  (test-comp '(lambda (v p)
+                (let ([x v])
+                  (set! x (+ x 1))
+                  (file-exists? p)
+                  (set! x (* x 2))
+                  x))
+             '(lambda (v p)
+                (let* ([x v]
+                       [x (+ x 1)])
+                  (file-exists? p)
+                  (let ([x (* x 2)])
+                    x)))
+             #f
+             #:except 'racket)
+  (test-comp '(lambda (v key)
+                (let ([x v])
+                  (set! x (+ x 1))
+                  (with-continuation-mark key 'val
+                    (begin
+                      (set! x (* x 2))
+                      (list x)))))
+             '(lambda (v key)
+                (let* ([x v]
+                       [x (+ x 1)])
+                  (with-continuation-mark key 'val
+                    (let ([x (* x 2)])
+                      (list x)))))
+             #f
              #:except 'racket))
 (test-comp '(lambda (f)
               (let ([x 0])

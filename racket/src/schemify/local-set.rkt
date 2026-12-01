@@ -2,7 +2,7 @@
 (require "wrap.rkt"
          "match.rkt"
          "known.rkt"
-         "find-known.rkt"
+         "capture-free.rkt"
          "gensym.rkt")
 
 (provide eliminate-local-set!)
@@ -34,22 +34,37 @@
 ;;
 ;;  * `x` is not used with `#%variable-reference`;
 ;;
-;;  * at every application that might call arbitrary code, `x` is
-;;    dead afterward --- because arbitrary code can capture a
-;;    continuation, and re-entering it would expose the difference
-;;    between one shared location and per-assignment bindings;
+;;  * no application in the scope of `x` (the body of its binding
+;;    form, including nested functions) might call arbitrary code,
+;;    other than a call of the mode-B loop function described below
+;;    --- because arbitrary code can capture a continuation, and
+;;    running that continuation more than once would expose the
+;;    difference between one shared location and per-assignment
+;;    bindings. It is not enough for `x` to be dead after such an
+;;    application: a continuation captured while `x` is dead and
+;;    before an assignment can be applied by another thread, or by
+;;    a break handler that then resumes the interrupted computation,
+;;    while the first run is between that assignment and a read of
+;;    `x`; with one shared location, the first run then reads the
+;;    value that the second run assigned. A continuation captured
+;;    before the binding form is entered is no problem, since each
+;;    run of the binding form gets a location of its own;
 ;;
 ;;  * either (mode A) no `lambda` refers to `x`, or (mode B) all
 ;;    references and assignments are immediately in the body of one
 ;;    `letrec-values`-bound `lambda` that is used only in application
-;;    position, that is created in the same function as `x`, and that
-;;    always assigns `x` before reading it. In mode B, the outer
-;;    binding of `x` is dropped.
+;;    position, and only in its own body or directly in the function
+;;    that creates it, that is created in the same function as `x`,
+;;    and that always assigns `x` before reading it. In mode B, the
+;;    outer binding of `x` is dropped. A call of the loop function
+;;    from any other `lambda` disqualifies it, even though that is
+;;    not a use as a value: such a closure can be called while the
+;;    loop body is between an assignment and a read, without any
+;;    application in the loop body calling it. A break handler runs
+;;    in the interrupted thread at a point inside a primitive and
+;;    can resume it; another thread can run at any point.
 ;;
-;; "Might call arbitrary code" is decided the same way as non-pure
-;; mode in "simple.rkt": a primitive or known function qualifies as
-;; safe if its known shape promises no arbitrary calls, not even
-;; through an impersonator.
+;; "Might call arbitrary code" is decided by "capture-free.rkt".
 
 ;; Bound on the number of variables converted per form, since the
 ;; liveness check is run once per candidate variable
@@ -73,9 +88,16 @@
 ;; names: a local binding with one of those names is not a candidate,
 ;; since variables are identified by symbol here (names from the
 ;; expander are distinct, but direct linklet input need not be)
-(define (eliminate-local-set! v prim-knowns knowns imports mutated top-names)
+;; `capture-frees` has a key for each definition of the linklet whose
+;; calls are capture-free; see `infer-capture-free-definitions`
+(define (eliminate-local-set! v prim-knowns knowns imports mutated top-names capture-frees)
+  (eliminate v prim-knowns knowns imports mutated (or top-names (hasheq)) (or capture-frees (hasheq))))
+
+(define (eliminate v prim-knowns knowns imports mutated top-names capture-frees)
   (cond
     [(not (has-set!? v)) v]
+    ;; The rewrite inserts calls of `void`, which must be the primitive
+    [(hash-ref top-names 'void #f) v]
     [else
      (define cands (make-hasheq))     ; symbol -> cand
      (define order (box null))        ; candidate symbols, latest first
@@ -96,11 +118,12 @@
                  (not (cand-bad? c))
                  (not (hash-ref dups id #f))
                  (select-mode! c lam->loop dups)
-                 (live-ok? c bound prim-knowns knowns imports mutated))
+                 (live-ok? c bound top-names prim-knowns knowns imports mutated capture-frees))
             (hash-set accepted id c)]
            [else accepted])))
      (cond
        [(zero? (hash-count accepted)) v]
+       [(hash-ref bound 'void #f) v]
        [else (rewrite v accepted)])]))
 
 ;; ----------------------------------------
@@ -250,9 +273,14 @@
        (when (symbol? s)
          (define c (hash-ref cands s #f))
          (when c (note-occurrence! c lam))
-         (unless rator?
-           (define lp (hash-ref loops s #f))
-           (when lp (set-loop-escapes?! lp #t))))]))
+         (define lp (hash-ref loops s #f))
+         (when lp
+           ;; Allowed only as a call from the loop's own body or from
+           ;; the function that creates the loop
+           (unless (and rator?
+                        (or (eq? lam (loop-parent-lam lp))
+                            (eq? (hash-ref lam->loop lam #f) lp)))
+             (set-loop-escapes?! lp #t))))]))
   (match top-v
     [`(define-values ,_ ,rhs) (walk rhs 'top #f)]
     [`,_ (walk top-v 'top #f)]))
@@ -279,25 +307,13 @@
 ;; ----------------------------------------
 ;; Liveness check for one candidate
 
-(define (live-ok? c bound prim-knowns knowns imports mutated)
+(define (live-ok? c bound top-names prim-knowns knowns imports mutated capture-frees)
   (define id (cand-id c))
   (define ok? #t)
   (define (fail!) (set! ok? #f))
-  (define (capture-point? rator n-args)
-    (define u (unwrap rator))
-    (not (and (symbol? u)
-              (not (hash-ref bound u #f))
-              (let ([k (find-known u prim-knowns knowns imports mutated)])
-                (or (known-procedure/no-prompt? k)
-                    (known-procedure/no-prompt/multi? k)
-                    (and (eqv? n-args 0)
-                         (known-procedure/parameter? k))
-                    (and (known-field-accessor? k)
-                         (known-field-accessor-authentic? k))
-                    (and (known-field-mutator? k)
-                         (known-field-mutator-authentic? k))
-                    (and (known-procedure/no-prompt-up-to? k)
-                         (<= n-args (known-procedure/no-prompt-up-to-n k))))))))
+  (define ck (make-capture-checker (lambda (u) (hash-ref bound u #f))
+                                   top-names prim-knowns knowns imports mutated
+                                   (lambda (u) (hash-ref capture-frees u #f))))
   (define (set!-of-id? e)
     (match e
       [`(set! ,sid ,_) (eq? (unwrap sid) id)]
@@ -336,7 +352,12 @@
              [els-live (live els after)])
          (live tst (or thn-live els-live)))]
       [`(with-continuation-mark ,key ,val ,body)
-       (live key (live val (live body after)))]
+       (let ([body-live (live body after)])
+         ;; installing the mark can run an interposition procedure
+         ;; after `key` and `val` are evaluated and before `body`
+         (when (and body-live (not (authentic-mark-key? ck key)))
+           (fail!))
+         (live key (live val body-live)))]
       [`(begin ,exps ...)
        (live-seq exps after)]
       [`(begin-unsafe ,exps ...)
@@ -353,13 +374,21 @@
       [`(#%variable-reference . ,_) after]
       [`(#%foreign-inline . ,_) after]
       [`(,rator ,exps ...)
-       (when (and after (capture-point? rator (length exps)))
+       ;; The check of the whole scope, below, allows a call of the
+       ;; mode-B loop function. That call runs the loop body, which
+       ;; assigns the variable, so the variable must be dead after it.
+       (when (and after (application-may-capture? ck rator exps))
          (fail!))
        (live rator (live-list exps after))]
       [`,_
        (if (eq? (unwrap v) id)
            #t
            after)]))
+  ;; Nothing in the scope of the variable can capture a continuation
+  (unless (capture-free-forms? ck
+                               (cand-bodys c)
+                               (and (cand-loop c) (loop-id (cand-loop c))))
+    (fail!))
   (case (cand-mode c)
     [(a)
      (live-seq (cand-bodys c) #f)
@@ -374,10 +403,19 @@
 
 (define (rewrite top-v accepted)
   (define ok? #t) ; set to #f for an unexpected shape, which abandons the rewrite
-  (define (accepted-set! e)
+  ;; `env` has a key for each accepted variable that is in scope, and
+  ;; the value is #f until an assignment in a loop provides a binding;
+  ;; an assignment out of scope is to some other variable with the
+  ;; same name, which the collection pass should have ruled out
+  (define (accepted-set! e env)
     (match e
       [`(set! ,id ,_) (let ([s (unwrap id)])
-                        (and (hash-ref accepted s #f) s))]
+                        (and (hash-ref accepted s #f)
+                             (cond
+                               [(hash-has-key? env s) s]
+                               [else
+                                (set! ok? #f)
+                                #f])))]
       [`,_ #f]))
   (define (set!-rhs e)
     (match e
@@ -394,7 +432,7 @@
   (define (rw-seq es env)
     (cond
       [(null? es) es]
-      [(accepted-set! (car es))
+      [(accepted-set! (car es) env)
        => (lambda (s)
             (define e (car es))
             (define new-rhs (rw (set!-rhs e) env))
@@ -455,10 +493,12 @@
                       (hash-set new-env s new-id)
                       #t)]
              [(trivial? rhs)
-              (values rev-clauses new-env #t)]
+              (values rev-clauses (hash-set new-env s #f) #t)]
              [else
               ;; keep the single-value check of the binding
-              (values (cons `[(,(deterministic-gensym s)) ,new-rhs] rev-clauses) new-env #t)])))
+              (values (cons `[(,(deterministic-gensym s)) ,new-rhs] rev-clauses)
+                      (hash-set new-env s #f)
+                      #t)])))
        (define new-bodys (rw-seq bodys new-env))
        (if (and (not changed?)
                 (eq? new-rhss rhss)
@@ -508,6 +548,11 @@
       [`(set! ,id ,rhs)
        (define new-rhs (rw rhs env))
        (cond
+         [(and (hash-ref accepted (unwrap id) #f)
+               (not (hash-has-key? env (unwrap id))))
+          ;; out of scope: some other variable with the same name
+          (set! ok? #f)
+          v]
          [(hash-ref accepted (unwrap id) #f)
           ;; not in a sequence, so the liveness check has established
           ;; that the assigned value is never read; bound to an unused
