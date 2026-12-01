@@ -1,4 +1,34 @@
 (define hash2610 (hasheq))
+(define hash2657
+  (hasheq
+   '|#%foreign-inline|
+   '1
+   '|#%variable-reference|
+   '6
+   'begin
+   '6
+   'begin-unsafe
+   '6
+   'begin0
+   '6
+   'case-lambda
+   '3
+   'define-values
+   '6
+   'if
+   '6
+   'lambda
+   '2
+   'let-values
+   '4
+   'letrec-values
+   '5
+   'quote
+   '1
+   'set!
+   '6
+   'with-continuation-mark
+   '6))
 (define hash2725 (hash))
 (define kw2846 (string->keyword "direct"))
 (define kw2615 (string->keyword "anonymous"))
@@ -29643,6 +29673,394 @@
           (not
            (let ((or-part_0 (pair? u_0)))
              (if or-part_0 or-part_0 (symbol? u_0)))))))))
+(define uniquify-local-names
+  (lambda (bodys_0 prim-knowns_0 imports_0 exports_0)
+    (let ((used_0 (make-hasheq)))
+      (begin
+        (letrec*
+         ((for-loop_0
+           (|#%name|
+            for-loop
+            (lambda (i_0)
+              (if i_0
+                (let ((id_0 (hash-iterate-key imports_0 i_0)))
+                  (begin
+                    (hash-set! used_0 id_0 #t)
+                    (for-loop_0 (hash-iterate-next imports_0 i_0))))
+                (values))))))
+         (for-loop_0 (hash-iterate-first imports_0)))
+        (begin
+          (letrec*
+           ((for-loop_0
+             (|#%name|
+              for-loop
+              (lambda (i_0)
+                (if i_0
+                  (let ((id_0 (hash-iterate-key exports_0 i_0)))
+                    (begin
+                      (hash-set! used_0 id_0 #t)
+                      (for-loop_0 (hash-iterate-next exports_0 i_0))))
+                  (values))))))
+           (for-loop_0 (hash-iterate-first exports_0)))
+          (begin
+            (letrec*
+             ((loop_0
+               (|#%name|
+                loop
+                (lambda (l_0)
+                  (begin
+                    (letrec*
+                     ((for-loop_0
+                       (|#%name|
+                        for-loop
+                        (lambda (lst_0)
+                          (if (pair? lst_0)
+                            (let ((form_0 (unsafe-car lst_0)))
+                              (let ((rest_0 (unsafe-cdr lst_0)))
+                                (begin
+                                  (let ((u_0 (unwrap form_0)))
+                                    (if (pair? u_0)
+                                      (let ((tl_0 (unwrap (cdr u_0))))
+                                        (let ((tmp_0 (unwrap (car u_0))))
+                                          (if (eq? tmp_0 'define-values)
+                                            (if (pair? tl_0)
+                                              (begin
+                                                (let ((lst_1
+                                                       (unwrap-list
+                                                        (car tl_0))))
+                                                  (letrec*
+                                                   ((for-loop_1
+                                                     (|#%name|
+                                                      for-loop
+                                                      (lambda (lst_2)
+                                                        (if (pair? lst_2)
+                                                          (let ((id_0
+                                                                 (unsafe-car
+                                                                  lst_2)))
+                                                            (let ((rest_1
+                                                                   (unsafe-cdr
+                                                                    lst_2)))
+                                                              (begin
+                                                                (hash-set!
+                                                                 used_0
+                                                                 (unwrap id_0)
+                                                                 #t)
+                                                                (for-loop_1
+                                                                 rest_1))))
+                                                          (values))))))
+                                                   (for-loop_1 lst_1)))
+                                                (void))
+                                              (void))
+                                            (if (eq? tmp_0 'begin)
+                                              (let ((forms_0
+                                                     (unwrap-list tl_0)))
+                                                (if (list? forms_0)
+                                                  (loop_0 forms_0)
+                                                  (void)))
+                                              (void)))))
+                                      (void)))
+                                  (for-loop_0 rest_0))))
+                            (values))))))
+                     (for-loop_0 l_0))
+                    (void))))))
+             (loop_0 bodys_0))
+            (let ((bind_0
+                   (|#%name|
+                    bind
+                    (lambda (id_0 env_0 seen_0)
+                      (let ((s_0 (unwrap id_0)))
+                        (if (not (symbol? s_0))
+                          (values id_0 env_0 seen_0)
+                          (if (memq s_0 seen_0)
+                            (let ((new-s_0 (hash-ref env_0 s_0 #f)))
+                              (values
+                               (if new-s_0 (reannotate id_0 new-s_0) id_0)
+                               env_0
+                               seen_0))
+                            (if (let ((or-part_0 (hash-ref used_0 s_0 #f)))
+                                  (if or-part_0
+                                    or-part_0
+                                    (hash-ref prim-knowns_0 s_0 #f)))
+                              (let ((new-s_0 (deterministic-gensym s_0)))
+                                (let ((app_0 (reannotate id_0 new-s_0)))
+                                  (let ((app_1 (hash-set env_0 s_0 new-s_0)))
+                                    (values app_0 app_1 (cons s_0 seen_0)))))
+                              (begin
+                                (hash-set! used_0 s_0 #t)
+                                (values id_0 env_0 (cons s_0 seen_0)))))))))))
+              (letrec*
+               ((bind-all_0
+                 (|#%name|
+                  bind-all
+                  (lambda (ids_0 env_0 seen_0)
+                    (let ((u_0 (unwrap ids_0)))
+                      (if (pair? u_0)
+                        (call-with-values
+                         (lambda () (bind_0 (car u_0) env_0 seen_0))
+                         (lambda (a_0 env1_0 seen1_0)
+                           (call-with-values
+                            (lambda () (bind-all_0 (cdr u_0) env1_0 seen1_0))
+                            (lambda (d_0 env2_0 seen2_0)
+                              (values
+                               (if (if (eq? a_0 (car u_0))
+                                     (eq? d_0 (cdr u_0))
+                                     #f)
+                                 ids_0
+                                 (reannotate ids_0 (cons a_0 d_0)))
+                               env2_0
+                               seen2_0)))))
+                        (if (null? u_0)
+                          (values ids_0 env_0 seen_0)
+                          (bind_0 ids_0 env_0 seen_0))))))))
+               (letrec*
+                ((rename_0
+                  (|#%name|
+                   rename
+                   (lambda (v_0 env_0)
+                     (let ((u_0 (unwrap v_0)))
+                       (if (symbol? u_0)
+                         (let ((new-s_0 (hash-ref env_0 u_0 #f)))
+                           (if new-s_0 (reannotate v_0 new-s_0) v_0))
+                         (if (pair? u_0)
+                           (let ((tmp_0 (unwrap (car u_0))))
+                             (let ((index_0
+                                    (if (symbol? tmp_0)
+                                      (hash-ref hash2657 tmp_0 (lambda () 0))
+                                      0)))
+                               (if (unsafe-fx< index_0 3)
+                                 (if (unsafe-fx< index_0 1)
+                                   (rename-all_0 v_0 env_0)
+                                   (if (unsafe-fx< index_0 2)
+                                     v_0
+                                     (let ((new-clause_0
+                                            (rename-lambda-clause_0
+                                             (cdr u_0)
+                                             env_0)))
+                                       (if (eq? new-clause_0 (cdr u_0))
+                                         v_0
+                                         (reannotate
+                                          v_0
+                                          (cons (car u_0) new-clause_0))))))
+                                 (if (unsafe-fx< index_0 4)
+                                   (let ((new-clauses_0
+                                          (map-wrapped_0
+                                           (lambda (clause_0)
+                                             (rename-lambda-clause_0
+                                              clause_0
+                                              env_0))
+                                           (cdr u_0))))
+                                     (if (eq? new-clauses_0 (cdr u_0))
+                                       v_0
+                                       (reannotate
+                                        v_0
+                                        (cons (car u_0) new-clauses_0))))
+                                   (if (unsafe-fx< index_0 5)
+                                     (rename-let_0 v_0 u_0 env_0 #f)
+                                     (if (unsafe-fx< index_0 6)
+                                       (rename-let_0 v_0 u_0 env_0 #t)
+                                       (let ((new-tl_0
+                                              (rename-all_0 (cdr u_0) env_0)))
+                                         (if (eq? new-tl_0 (cdr u_0))
+                                           v_0
+                                           (reannotate
+                                            v_0
+                                            (cons (car u_0) new-tl_0))))))))))
+                           v_0))))))
+                 (rename-all_0
+                  (|#%name|
+                   rename-all
+                   (lambda (l_0 env_0)
+                     (map-wrapped_0 (lambda (e_0) (rename_0 e_0 env_0)) l_0))))
+                 (map-wrapped_0
+                  (|#%name|
+                   map-wrapped
+                   (lambda (f_0 l_0)
+                     (let ((u_0 (unwrap l_0)))
+                       (if (pair? u_0)
+                         (let ((a_0 (|#%app| f_0 (car u_0))))
+                           (let ((d_0 (map-wrapped_0 f_0 (cdr u_0))))
+                             (if (if (eq? a_0 (car u_0))
+                                   (eq? d_0 (cdr u_0))
+                                   #f)
+                               l_0
+                               (reannotate l_0 (cons a_0 d_0)))))
+                         l_0)))))
+                 (rename-lambda-clause_0
+                  (|#%name|
+                   rename-lambda-clause
+                   (lambda (clause_0 env_0)
+                     (let ((u_0 (unwrap clause_0)))
+                       (if (pair? u_0)
+                         (call-with-values
+                          (lambda () (bind-all_0 (car u_0) env_0 null))
+                          (lambda (formals_0 body-env_0 seen_0)
+                            (let ((bodys_1
+                                   (rename-all_0 (cdr u_0) body-env_0)))
+                              (if (if (eq? formals_0 (car u_0))
+                                    (eq? bodys_1 (cdr u_0))
+                                    #f)
+                                clause_0
+                                (reannotate
+                                 clause_0
+                                 (cons formals_0 bodys_1))))))
+                         clause_0)))))
+                 (rename-let_0
+                  (|#%name|
+                   rename-let
+                   (lambda (v_0 u_0 env_0 rec?_0)
+                     (let ((tl_0 (unwrap (cdr u_0))))
+                       (if (pair? tl_0)
+                         (let ((clauses_0 (car tl_0)))
+                           (call-with-values
+                            (lambda ()
+                              (letrec*
+                               ((loop_0
+                                 (|#%name|
+                                  loop
+                                  (lambda (clauses_1 rev-bound_0 env_1 seen_0)
+                                    (let ((cu_0 (unwrap clauses_1)))
+                                      (if (pair? cu_0)
+                                        (let ((clause_0 (unwrap (car cu_0))))
+                                          (if (pair? clause_0)
+                                            (call-with-values
+                                             (lambda ()
+                                               (bind-all_0
+                                                (car clause_0)
+                                                env_1
+                                                seen_0))
+                                             (lambda (ids_0
+                                                      new-env_0
+                                                      new-seen_0)
+                                               (let ((app_0 (cdr cu_0)))
+                                                 (loop_0
+                                                  app_0
+                                                  (cons ids_0 rev-bound_0)
+                                                  new-env_0
+                                                  new-seen_0))))
+                                            (let ((app_0 (cdr cu_0)))
+                                              (loop_0
+                                               app_0
+                                               (cons #f rev-bound_0)
+                                               env_1
+                                               seen_0))))
+                                        (values rev-bound_0 env_1)))))))
+                               (loop_0 clauses_0 null env_0 null)))
+                            (lambda (rev-bound_0 body-env_0)
+                              (let ((rhs-env_0 (if rec?_0 body-env_0 env_0)))
+                                (let ((new-clauses_0
+                                       (letrec*
+                                        ((loop_0
+                                          (|#%name|
+                                           loop
+                                           (lambda (clauses_1 bound_0)
+                                             (let ((cu_0 (unwrap clauses_1)))
+                                               (if (pair? cu_0)
+                                                 (let ((clause_0 (car cu_0)))
+                                                   (let ((clu_0
+                                                          (unwrap clause_0)))
+                                                     (let ((new-clause_0
+                                                            (if (if (pair?
+                                                                     clu_0)
+                                                                  (pair?
+                                                                   (unwrap
+                                                                    (cdr
+                                                                     clu_0)))
+                                                                  #f)
+                                                              (let ((ids_0
+                                                                     (car
+                                                                      bound_0)))
+                                                                (let ((rhs-l_0
+                                                                       (unwrap
+                                                                        (cdr
+                                                                         clu_0))))
+                                                                  (let ((rhs_0
+                                                                         (rename_0
+                                                                          (car
+                                                                           rhs-l_0)
+                                                                          rhs-env_0)))
+                                                                    (if (if (eq?
+                                                                             ids_0
+                                                                             (car
+                                                                              clu_0))
+                                                                          (eq?
+                                                                           rhs_0
+                                                                           (car
+                                                                            rhs-l_0))
+                                                                          #f)
+                                                                      clause_0
+                                                                      (reannotate
+                                                                       clause_0
+                                                                       (cons
+                                                                        ids_0
+                                                                        (let ((app_0
+                                                                               (cdr
+                                                                                clu_0)))
+                                                                          (reannotate
+                                                                           app_0
+                                                                           (cons
+                                                                            rhs_0
+                                                                            (cdr
+                                                                             rhs-l_0))))))))))
+                                                              clause_0)))
+                                                       (let ((rest_0
+                                                              (let ((app_0
+                                                                     (cdr
+                                                                      cu_0)))
+                                                                (loop_0
+                                                                 app_0
+                                                                 (cdr
+                                                                  bound_0)))))
+                                                         (if (if (eq?
+                                                                  new-clause_0
+                                                                  clause_0)
+                                                               (eq?
+                                                                rest_0
+                                                                (cdr cu_0))
+                                                               #f)
+                                                           clauses_1
+                                                           (reannotate
+                                                            clauses_1
+                                                            (cons
+                                                             new-clause_0
+                                                             rest_0)))))))
+                                                 clauses_1))))))
+                                        (loop_0
+                                         clauses_0
+                                         (reverse$1 rev-bound_0)))))
+                                  (let ((bodys_1
+                                         (rename-all_0 (cdr tl_0) body-env_0)))
+                                    (if (if (eq? new-clauses_0 clauses_0)
+                                          (eq? bodys_1 (cdr tl_0))
+                                          #f)
+                                      v_0
+                                      (reannotate
+                                       v_0
+                                       (let ((app_0 (car u_0)))
+                                         (cons
+                                          app_0
+                                          (let ((app_1 (cdr u_0)))
+                                            (reannotate
+                                             app_1
+                                             (cons
+                                              new-clauses_0
+                                              bodys_1)))))))))))))
+                         v_0))))))
+                (let ((empty-env_0 (hasheq)))
+                  (letrec*
+                   ((loop_0
+                     (|#%name|
+                      loop
+                      (lambda (l_0)
+                        (if (null? l_0)
+                          l_0
+                          (let ((a_0 (rename_0 (car l_0) empty-env_0)))
+                            (let ((d_0 (loop_0 (cdr l_0))))
+                              (if (if (eq? a_0 (car l_0))
+                                    (eq? d_0 (cdr l_0))
+                                    #f)
+                                l_0
+                                (cons a_0 d_0)))))))))
+                   (loop_0 bodys_0))))))))))))
 (define schemify-linklet
   (lambda (lk_0
            serializable?-box_0
@@ -29861,146 +30279,62 @@
                                                       rest_0))))
                                                exports_2)))))
                                         (for-loop_0 exports_1 ex-ids_0)))))
-                                (let ((src-syms_0
-                                       (get-definition-source-syms bodys_0)))
-                                  (call-with-values
-                                   (lambda ()
-                                     (schemify-body*
-                                      bodys_0
-                                      prim-knowns_0
-                                      primitives_0
-                                      imports_0
-                                      exports_1
-                                      serializable?-box_0
-                                      datum-intern?_0
-                                      allow-set!-undefined?_0
-                                      add-import!_0
-                                      target_0
-                                      unsafe-mode?_0
-                                      enforce-constant?_0
-                                      allow-inline?_0
-                                      no-prompt?_0
-                                      #t
-                                      eliminate-set!?_0
-                                      compiler-query_0))
-                                   (lambda (new-body_0 defn-info_0 mutated_0)
-                                     (let ((all-grps_0
-                                            (append
-                                             grps_0
-                                             (reverse$1 new-grps_0))))
-                                       (let ((app_0
-                                              (list*
-                                               'lambda
-                                               (list*
-                                                'instance-variable-reference
-                                                (let ((app_0
-                                                       (reverse$1
-                                                        (letrec*
-                                                         ((for-loop_0
-                                                           (|#%name|
-                                                            for-loop
-                                                            (lambda (fold-var_0
+                                (let ((uniq-bodys_0
+                                       (uniquify-local-names
+                                        bodys_0
+                                        prim-knowns_0
+                                        imports_0
+                                        exports_1)))
+                                  (let ((src-syms_0
+                                         (get-definition-source-syms
+                                          uniq-bodys_0)))
+                                    (call-with-values
+                                     (lambda ()
+                                       (schemify-body*
+                                        uniq-bodys_0
+                                        prim-knowns_0
+                                        primitives_0
+                                        imports_0
+                                        exports_1
+                                        serializable?-box_0
+                                        datum-intern?_0
+                                        allow-set!-undefined?_0
+                                        add-import!_0
+                                        target_0
+                                        unsafe-mode?_0
+                                        enforce-constant?_0
+                                        allow-inline?_0
+                                        no-prompt?_0
+                                        #t
+                                        eliminate-set!?_0
+                                        compiler-query_0))
+                                     (lambda (new-body_0 defn-info_0 mutated_0)
+                                       (let ((all-grps_0
+                                              (append
+                                               grps_0
+                                               (reverse$1 new-grps_0))))
+                                         (let ((app_0
+                                                (list*
+                                                 'lambda
+                                                 (list*
+                                                  'instance-variable-reference
+                                                  (let ((app_0
+                                                         (reverse$1
+                                                          (letrec*
+                                                           ((for-loop_0
+                                                             (|#%name|
+                                                              for-loop
+                                                              (lambda (fold-var_0
+                                                                       lst_0)
+                                                                (if (pair?
                                                                      lst_0)
-                                                              (if (pair? lst_0)
-                                                                (let ((grp_0
-                                                                       (unsafe-car
-                                                                        lst_0)))
-                                                                  (let ((rest_0
-                                                                         (unsafe-cdr
+                                                                  (let ((grp_0
+                                                                         (unsafe-car
                                                                           lst_0)))
-                                                                    (let ((fold-var_1
-                                                                           (let ((lst_1
-                                                                                  (import-group-imports
-                                                                                   grp_0)))
-                                                                             (letrec*
-                                                                              ((for-loop_1
-                                                                                (|#%name|
-                                                                                 for-loop
-                                                                                 (lambda (fold-var_1
-                                                                                          lst_2)
-                                                                                   (if (pair?
-                                                                                        lst_2)
-                                                                                     (let ((im_0
-                                                                                            (unsafe-car
-                                                                                             lst_2)))
-                                                                                       (let ((rest_1
-                                                                                              (unsafe-cdr
-                                                                                               lst_2)))
-                                                                                         (let ((fold-var_2
-                                                                                                (let ((fold-var_2
-                                                                                                       (cons
-                                                                                                        (import-id
-                                                                                                         im_0)
-                                                                                                        fold-var_1)))
-                                                                                                  (values
-                                                                                                   fold-var_2))))
-                                                                                           (for-loop_1
-                                                                                            fold-var_2
-                                                                                            rest_1))))
-                                                                                     fold-var_1)))))
-                                                                              (for-loop_1
-                                                                               fold-var_0
-                                                                               lst_1)))))
-                                                                      (for-loop_0
-                                                                       fold-var_1
-                                                                       rest_0))))
-                                                                fold-var_0)))))
-                                                         (for-loop_0
-                                                          null
-                                                          all-grps_0)))))
-                                                  (qq-append
-                                                   app_0
-                                                   (reverse$1
-                                                    (letrec*
-                                                     ((for-loop_0
-                                                       (|#%name|
-                                                        for-loop
-                                                        (lambda (fold-var_0
-                                                                 lst_0)
-                                                          (if (pair? lst_0)
-                                                            (let ((ex-id_0
-                                                                   (unsafe-car
-                                                                    lst_0)))
-                                                              (let ((rest_0
-                                                                     (unsafe-cdr
-                                                                      lst_0)))
-                                                                (let ((fold-var_1
-                                                                       (let ((fold-var_1
-                                                                              (cons
-                                                                               (export-id
-                                                                                (hash-ref
-                                                                                 exports_1
-                                                                                 (ex-int-id_0
-                                                                                  ex-id_0)))
-                                                                               fold-var_0)))
-                                                                         (values
-                                                                          fold-var_1))))
-                                                                  (for-loop_0
-                                                                   fold-var_1
-                                                                   rest_0))))
-                                                            fold-var_0)))))
-                                                     (for-loop_0
-                                                      null
-                                                      ex-ids_0))))))
-                                               new-body_0)))
-                                         (let ((app_1
-                                                (reverse$1
-                                                 (letrec*
-                                                  ((for-loop_0
-                                                    (|#%name|
-                                                     for-loop
-                                                     (lambda (fold-var_0 lst_0)
-                                                       (if (pair? lst_0)
-                                                         (let ((grp_0
-                                                                (unsafe-car
-                                                                 lst_0)))
-                                                           (let ((rest_0
-                                                                  (unsafe-cdr
-                                                                   lst_0)))
-                                                             (let ((fold-var_1
-                                                                    (let ((fold-var_1
-                                                                           (cons
-                                                                            (reverse$1
+                                                                    (let ((rest_0
+                                                                           (unsafe-cdr
+                                                                            lst_0)))
+                                                                      (let ((fold-var_1
                                                                              (let ((lst_1
                                                                                     (import-group-imports
                                                                                      grp_0)))
@@ -30021,7 +30355,7 @@
                                                                                            (let ((fold-var_2
                                                                                                   (let ((fold-var_2
                                                                                                          (cons
-                                                                                                          (import-ext-id
+                                                                                                          (import-id
                                                                                                            im_0)
                                                                                                           fold-var_1)))
                                                                                                     (values
@@ -30031,19 +30365,51 @@
                                                                                               rest_1))))
                                                                                        fold-var_1)))))
                                                                                 (for-loop_1
-                                                                                 null
-                                                                                 lst_1))))
-                                                                            fold-var_0)))
-                                                                      (values
-                                                                       fold-var_1))))
-                                                               (for-loop_0
-                                                                fold-var_1
-                                                                rest_0))))
-                                                         fold-var_0)))))
-                                                  (for-loop_0
-                                                   null
-                                                   all-grps_0)))))
-                                           (let ((app_2
+                                                                                 fold-var_0
+                                                                                 lst_1)))))
+                                                                        (for-loop_0
+                                                                         fold-var_1
+                                                                         rest_0))))
+                                                                  fold-var_0)))))
+                                                           (for-loop_0
+                                                            null
+                                                            all-grps_0)))))
+                                                    (qq-append
+                                                     app_0
+                                                     (reverse$1
+                                                      (letrec*
+                                                       ((for-loop_0
+                                                         (|#%name|
+                                                          for-loop
+                                                          (lambda (fold-var_0
+                                                                   lst_0)
+                                                            (if (pair? lst_0)
+                                                              (let ((ex-id_0
+                                                                     (unsafe-car
+                                                                      lst_0)))
+                                                                (let ((rest_0
+                                                                       (unsafe-cdr
+                                                                        lst_0)))
+                                                                  (let ((fold-var_1
+                                                                         (let ((fold-var_1
+                                                                                (cons
+                                                                                 (export-id
+                                                                                  (hash-ref
+                                                                                   exports_1
+                                                                                   (ex-int-id_0
+                                                                                    ex-id_0)))
+                                                                                 fold-var_0)))
+                                                                           (values
+                                                                            fold-var_1))))
+                                                                    (for-loop_0
+                                                                     fold-var_1
+                                                                     rest_0))))
+                                                              fold-var_0)))))
+                                                       (for-loop_0
+                                                        null
+                                                        ex-ids_0))))))
+                                                 new-body_0)))
+                                           (let ((app_1
                                                   (reverse$1
                                                    (letrec*
                                                     ((for-loop_0
@@ -30052,7 +30418,7 @@
                                                        (lambda (fold-var_0
                                                                 lst_0)
                                                          (if (pair? lst_0)
-                                                           (let ((ex-id_0
+                                                           (let ((grp_0
                                                                   (unsafe-car
                                                                    lst_0)))
                                                              (let ((rest_0
@@ -30061,24 +30427,39 @@
                                                                (let ((fold-var_1
                                                                       (let ((fold-var_1
                                                                              (cons
-                                                                              (let ((sym_0
-                                                                                     (ex-ext-id_0
-                                                                                      ex-id_0)))
-                                                                                (let ((int-sym_0
-                                                                                       (ex-int-id_0
-                                                                                        ex-id_0)))
-                                                                                  (let ((src-sym_0
-                                                                                         (hash-ref
-                                                                                          src-syms_0
-                                                                                          int-sym_0
-                                                                                          sym_0)))
-                                                                                    (if (eq?
-                                                                                         sym_0
-                                                                                         src-sym_0)
-                                                                                      sym_0
-                                                                                      (cons
-                                                                                       sym_0
-                                                                                       src-sym_0)))))
+                                                                              (reverse$1
+                                                                               (let ((lst_1
+                                                                                      (import-group-imports
+                                                                                       grp_0)))
+                                                                                 (letrec*
+                                                                                  ((for-loop_1
+                                                                                    (|#%name|
+                                                                                     for-loop
+                                                                                     (lambda (fold-var_1
+                                                                                              lst_2)
+                                                                                       (if (pair?
+                                                                                            lst_2)
+                                                                                         (let ((im_0
+                                                                                                (unsafe-car
+                                                                                                 lst_2)))
+                                                                                           (let ((rest_1
+                                                                                                  (unsafe-cdr
+                                                                                                   lst_2)))
+                                                                                             (let ((fold-var_2
+                                                                                                    (let ((fold-var_2
+                                                                                                           (cons
+                                                                                                            (import-ext-id
+                                                                                                             im_0)
+                                                                                                            fold-var_1)))
+                                                                                                      (values
+                                                                                                       fold-var_2))))
+                                                                                               (for-loop_1
+                                                                                                fold-var_2
+                                                                                                rest_1))))
+                                                                                         fold-var_1)))))
+                                                                                  (for-loop_1
+                                                                                   null
+                                                                                   lst_1))))
                                                                               fold-var_0)))
                                                                         (values
                                                                          fold-var_1))))
@@ -30088,214 +30469,263 @@
                                                            fold-var_0)))))
                                                     (for-loop_0
                                                      null
-                                                     ex-ids_0)))))
-                                             (let ((app_3
-                                                    (if (null? new-grps_0)
-                                                      import-keys_0
-                                                      (let ((len_0
-                                                             (length
-                                                              all-grps_0)))
-                                                        (begin
-                                                          (if (exact-nonnegative-integer?
-                                                               len_0)
-                                                            (void)
-                                                            (1/raise-argument-error
-                                                             'for/vector
-                                                             "exact-nonnegative-integer?"
-                                                             len_0))
-                                                          (let ((v_0
-                                                                 (make-vector
-                                                                  len_0
-                                                                  0)))
-                                                            (begin
-                                                              (if (zero? len_0)
-                                                                (void)
-                                                                (letrec*
-                                                                 ((for-loop_0
-                                                                   (|#%name|
-                                                                    for-loop
-                                                                    (lambda (i_0
-                                                                             lst_0)
-                                                                      (if (pair?
-                                                                           lst_0)
-                                                                        (let ((grp_0
-                                                                               (unsafe-car
-                                                                                lst_0)))
-                                                                          (let ((rest_0
-                                                                                 (unsafe-cdr
-                                                                                  lst_0)))
-                                                                            (let ((i_1
-                                                                                   (let ((i_1
-                                                                                          (begin
-                                                                                            (unsafe-vector*-set!
-                                                                                             v_0
-                                                                                             i_0
-                                                                                             (import-group-key
-                                                                                              grp_0))
-                                                                                            (unsafe-fx+
-                                                                                             1
-                                                                                             i_0))))
-                                                                                     (values
-                                                                                      i_1))))
-                                                                              (if (if (not
-                                                                                       (let ((x_0
-                                                                                              (list
-                                                                                               grp_0)))
-                                                                                         (unsafe-fx=
-                                                                                          i_1
-                                                                                          len_0)))
-                                                                                    #t
-                                                                                    #f)
-                                                                                (for-loop_0
-                                                                                 i_1
-                                                                                 rest_0)
-                                                                                i_1))))
-                                                                        i_0)))))
-                                                                 (for-loop_0
-                                                                  0
-                                                                  all-grps_0)))
-                                                              v_0)))))))
-                                               (let ((app_4
-                                                      (reverse$1
-                                                       (letrec*
-                                                        ((for-loop_0
-                                                          (|#%name|
-                                                           for-loop
-                                                           (lambda (fold-var_0
-                                                                    lst_0)
-                                                             (if (pair? lst_0)
-                                                               (let ((grp_0
-                                                                      (unsafe-car
+                                                     all-grps_0)))))
+                                             (let ((app_2
+                                                    (reverse$1
+                                                     (letrec*
+                                                      ((for-loop_0
+                                                        (|#%name|
+                                                         for-loop
+                                                         (lambda (fold-var_0
+                                                                  lst_0)
+                                                           (if (pair? lst_0)
+                                                             (let ((ex-id_0
+                                                                    (unsafe-car
+                                                                     lst_0)))
+                                                               (let ((rest_0
+                                                                      (unsafe-cdr
                                                                        lst_0)))
-                                                                 (let ((rest_0
-                                                                        (unsafe-cdr
-                                                                         lst_0)))
-                                                                   (let ((fold-var_1
-                                                                          (let ((fold-var_1
-                                                                                 (cons
-                                                                                  (let ((im-ready?_0
-                                                                                         (import-group-lookup-ready?
-                                                                                          grp_0)))
-                                                                                    (reverse$1
-                                                                                     (let ((lst_1
-                                                                                            (import-group-imports
-                                                                                             grp_0)))
-                                                                                       (letrec*
-                                                                                        ((for-loop_1
-                                                                                          (|#%name|
-                                                                                           for-loop
-                                                                                           (lambda (fold-var_1
-                                                                                                    lst_2)
-                                                                                             (if (pair?
-                                                                                                  lst_2)
-                                                                                               (let ((im_0
-                                                                                                      (unsafe-car
-                                                                                                       lst_2)))
-                                                                                                 (let ((rest_1
-                                                                                                        (unsafe-cdr
-                                                                                                         lst_2)))
-                                                                                                   (let ((fold-var_2
-                                                                                                          (let ((fold-var_2
-                                                                                                                 (cons
-                                                                                                                  (if im-ready?_0
-                                                                                                                    (let ((k_0
-                                                                                                                           (import-group-lookup
-                                                                                                                            grp_0
-                                                                                                                            (import-ext-id
-                                                                                                                             im_0))))
-                                                                                                                      (if (known-constant?
-                                                                                                                           k_0)
-                                                                                                                        (if (known-procedure?
-                                                                                                                             k_0)
-                                                                                                                          'proc
-                                                                                                                          (if (known-struct-type?
-                                                                                                                               k_0)
-                                                                                                                            (known-struct-type-field-count
-                                                                                                                             k_0)
-                                                                                                                            #t))
-                                                                                                                        #f))
-                                                                                                                    #f)
-                                                                                                                  fold-var_1)))
-                                                                                                            (values
-                                                                                                             fold-var_2))))
-                                                                                                     (for-loop_1
-                                                                                                      fold-var_2
-                                                                                                      rest_1))))
-                                                                                               fold-var_1)))))
-                                                                                        (for-loop_1
-                                                                                         null
-                                                                                         lst_1)))))
-                                                                                  fold-var_0)))
-                                                                            (values
-                                                                             fold-var_1))))
-                                                                     (for-loop_0
-                                                                      fold-var_1
-                                                                      rest_0))))
-                                                               fold-var_0)))))
-                                                        (for-loop_0
-                                                         null
-                                                         all-grps_0)))))
-                                                 (values
-                                                  app_0
-                                                  app_1
-                                                  app_2
-                                                  app_3
-                                                  app_4
-                                                  (let ((knowns_0 (hasheq)))
-                                                    (let ((knowns_1 knowns_0))
-                                                      (letrec*
-                                                       ((for-loop_0
-                                                         (|#%name|
-                                                          for-loop
-                                                          (lambda (knowns_2
-                                                                   lst_0)
-                                                            (if (pair? lst_0)
-                                                              (let ((ex-id_0
-                                                                     (unsafe-car
-                                                                      lst_0)))
-                                                                (let ((rest_0
-                                                                       (unsafe-cdr
-                                                                        lst_0)))
-                                                                  (let ((knowns_3
-                                                                         (let ((knowns_3
-                                                                                (let ((id_0
-                                                                                       (ex-int-id_0
+                                                                 (let ((fold-var_1
+                                                                        (let ((fold-var_1
+                                                                               (cons
+                                                                                (let ((sym_0
+                                                                                       (ex-ext-id_0
                                                                                         ex-id_0)))
-                                                                                  (let ((v_0
-                                                                                         (known-inline->export-known
-                                                                                          (hash-ref
-                                                                                           defn-info_0
-                                                                                           id_0
-                                                                                           #f)
-                                                                                          prim-knowns_0
-                                                                                          imports_0
-                                                                                          exports_1
-                                                                                          serializable?-box_0)))
-                                                                                    (if (not
-                                                                                         (set!ed-mutated-state?
-                                                                                          (hash-ref
-                                                                                           mutated_0
-                                                                                           id_0
-                                                                                           #f)))
-                                                                                      (let ((ext-id_0
-                                                                                             (ex-ext-id_0
-                                                                                              ex-id_0)))
-                                                                                        (hash-set
-                                                                                         knowns_2
-                                                                                         ext-id_0
-                                                                                         (if v_0
-                                                                                           v_0
-                                                                                           a-known-constant)))
-                                                                                      knowns_2)))))
-                                                                           (values
-                                                                            knowns_3))))
-                                                                    (for-loop_0
-                                                                     knowns_3
-                                                                     rest_0))))
-                                                              knowns_2)))))
-                                                       (for-loop_0
-                                                        knowns_1
-                                                        ex-ids_0))))))))))))))))))))))
+                                                                                  (let ((int-sym_0
+                                                                                         (ex-int-id_0
+                                                                                          ex-id_0)))
+                                                                                    (let ((src-sym_0
+                                                                                           (hash-ref
+                                                                                            src-syms_0
+                                                                                            int-sym_0
+                                                                                            sym_0)))
+                                                                                      (if (eq?
+                                                                                           sym_0
+                                                                                           src-sym_0)
+                                                                                        sym_0
+                                                                                        (cons
+                                                                                         sym_0
+                                                                                         src-sym_0)))))
+                                                                                fold-var_0)))
+                                                                          (values
+                                                                           fold-var_1))))
+                                                                   (for-loop_0
+                                                                    fold-var_1
+                                                                    rest_0))))
+                                                             fold-var_0)))))
+                                                      (for-loop_0
+                                                       null
+                                                       ex-ids_0)))))
+                                               (let ((app_3
+                                                      (if (null? new-grps_0)
+                                                        import-keys_0
+                                                        (let ((len_0
+                                                               (length
+                                                                all-grps_0)))
+                                                          (begin
+                                                            (if (exact-nonnegative-integer?
+                                                                 len_0)
+                                                              (void)
+                                                              (1/raise-argument-error
+                                                               'for/vector
+                                                               "exact-nonnegative-integer?"
+                                                               len_0))
+                                                            (let ((v_0
+                                                                   (make-vector
+                                                                    len_0
+                                                                    0)))
+                                                              (begin
+                                                                (if (zero?
+                                                                     len_0)
+                                                                  (void)
+                                                                  (letrec*
+                                                                   ((for-loop_0
+                                                                     (|#%name|
+                                                                      for-loop
+                                                                      (lambda (i_0
+                                                                               lst_0)
+                                                                        (if (pair?
+                                                                             lst_0)
+                                                                          (let ((grp_0
+                                                                                 (unsafe-car
+                                                                                  lst_0)))
+                                                                            (let ((rest_0
+                                                                                   (unsafe-cdr
+                                                                                    lst_0)))
+                                                                              (let ((i_1
+                                                                                     (let ((i_1
+                                                                                            (begin
+                                                                                              (unsafe-vector*-set!
+                                                                                               v_0
+                                                                                               i_0
+                                                                                               (import-group-key
+                                                                                                grp_0))
+                                                                                              (unsafe-fx+
+                                                                                               1
+                                                                                               i_0))))
+                                                                                       (values
+                                                                                        i_1))))
+                                                                                (if (if (not
+                                                                                         (let ((x_0
+                                                                                                (list
+                                                                                                 grp_0)))
+                                                                                           (unsafe-fx=
+                                                                                            i_1
+                                                                                            len_0)))
+                                                                                      #t
+                                                                                      #f)
+                                                                                  (for-loop_0
+                                                                                   i_1
+                                                                                   rest_0)
+                                                                                  i_1))))
+                                                                          i_0)))))
+                                                                   (for-loop_0
+                                                                    0
+                                                                    all-grps_0)))
+                                                                v_0)))))))
+                                                 (let ((app_4
+                                                        (reverse$1
+                                                         (letrec*
+                                                          ((for-loop_0
+                                                            (|#%name|
+                                                             for-loop
+                                                             (lambda (fold-var_0
+                                                                      lst_0)
+                                                               (if (pair?
+                                                                    lst_0)
+                                                                 (let ((grp_0
+                                                                        (unsafe-car
+                                                                         lst_0)))
+                                                                   (let ((rest_0
+                                                                          (unsafe-cdr
+                                                                           lst_0)))
+                                                                     (let ((fold-var_1
+                                                                            (let ((fold-var_1
+                                                                                   (cons
+                                                                                    (let ((im-ready?_0
+                                                                                           (import-group-lookup-ready?
+                                                                                            grp_0)))
+                                                                                      (reverse$1
+                                                                                       (let ((lst_1
+                                                                                              (import-group-imports
+                                                                                               grp_0)))
+                                                                                         (letrec*
+                                                                                          ((for-loop_1
+                                                                                            (|#%name|
+                                                                                             for-loop
+                                                                                             (lambda (fold-var_1
+                                                                                                      lst_2)
+                                                                                               (if (pair?
+                                                                                                    lst_2)
+                                                                                                 (let ((im_0
+                                                                                                        (unsafe-car
+                                                                                                         lst_2)))
+                                                                                                   (let ((rest_1
+                                                                                                          (unsafe-cdr
+                                                                                                           lst_2)))
+                                                                                                     (let ((fold-var_2
+                                                                                                            (let ((fold-var_2
+                                                                                                                   (cons
+                                                                                                                    (if im-ready?_0
+                                                                                                                      (let ((k_0
+                                                                                                                             (import-group-lookup
+                                                                                                                              grp_0
+                                                                                                                              (import-ext-id
+                                                                                                                               im_0))))
+                                                                                                                        (if (known-constant?
+                                                                                                                             k_0)
+                                                                                                                          (if (known-procedure?
+                                                                                                                               k_0)
+                                                                                                                            'proc
+                                                                                                                            (if (known-struct-type?
+                                                                                                                                 k_0)
+                                                                                                                              (known-struct-type-field-count
+                                                                                                                               k_0)
+                                                                                                                              #t))
+                                                                                                                          #f))
+                                                                                                                      #f)
+                                                                                                                    fold-var_1)))
+                                                                                                              (values
+                                                                                                               fold-var_2))))
+                                                                                                       (for-loop_1
+                                                                                                        fold-var_2
+                                                                                                        rest_1))))
+                                                                                                 fold-var_1)))))
+                                                                                          (for-loop_1
+                                                                                           null
+                                                                                           lst_1)))))
+                                                                                    fold-var_0)))
+                                                                              (values
+                                                                               fold-var_1))))
+                                                                       (for-loop_0
+                                                                        fold-var_1
+                                                                        rest_0))))
+                                                                 fold-var_0)))))
+                                                          (for-loop_0
+                                                           null
+                                                           all-grps_0)))))
+                                                   (values
+                                                    app_0
+                                                    app_1
+                                                    app_2
+                                                    app_3
+                                                    app_4
+                                                    (let ((knowns_0 (hasheq)))
+                                                      (let ((knowns_1
+                                                             knowns_0))
+                                                        (letrec*
+                                                         ((for-loop_0
+                                                           (|#%name|
+                                                            for-loop
+                                                            (lambda (knowns_2
+                                                                     lst_0)
+                                                              (if (pair? lst_0)
+                                                                (let ((ex-id_0
+                                                                       (unsafe-car
+                                                                        lst_0)))
+                                                                  (let ((rest_0
+                                                                         (unsafe-cdr
+                                                                          lst_0)))
+                                                                    (let ((knowns_3
+                                                                           (let ((knowns_3
+                                                                                  (let ((id_0
+                                                                                         (ex-int-id_0
+                                                                                          ex-id_0)))
+                                                                                    (let ((v_0
+                                                                                           (known-inline->export-known
+                                                                                            (hash-ref
+                                                                                             defn-info_0
+                                                                                             id_0
+                                                                                             #f)
+                                                                                            prim-knowns_0
+                                                                                            imports_0
+                                                                                            exports_1
+                                                                                            serializable?-box_0)))
+                                                                                      (if (not
+                                                                                           (set!ed-mutated-state?
+                                                                                            (hash-ref
+                                                                                             mutated_0
+                                                                                             id_0
+                                                                                             #f)))
+                                                                                        (let ((ext-id_0
+                                                                                               (ex-ext-id_0
+                                                                                                ex-id_0)))
+                                                                                          (hash-set
+                                                                                           knowns_2
+                                                                                           ext-id_0
+                                                                                           (if v_0
+                                                                                             v_0
+                                                                                             a-known-constant)))
+                                                                                        knowns_2)))))
+                                                                             (values
+                                                                              knowns_3))))
+                                                                      (for-loop_0
+                                                                       knowns_3
+                                                                       rest_0))))
+                                                                knowns_2)))))
+                                                         (for-loop_0
+                                                          knowns_1
+                                                          ex-ids_0)))))))))))))))))))))))
                  (error 'match "failed ~e" lk_0))))))))))
 (define schemify-body
   (lambda (l_0
