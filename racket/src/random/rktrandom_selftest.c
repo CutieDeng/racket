@@ -5,8 +5,8 @@
    implementation (Vigna's xoshiro/xoroshiro C for the xoshiro
    family, NumPy's random/src for SFC64, PCG64-DXSM, and Philox4x64),
    including jump/advance functions and fill/next consistency; the
-   values below therefore pin both our seeding convention and the
-   reference-checked streams. */
+   values below therefore pin both our full-256-bit seeding convention
+   and the reference-checked streams. */
 
 #include "rktrandom_private.h"
 #include <string.h>
@@ -25,21 +25,22 @@ static const rktrandom_kat kats[] = {
     { UINT64_C(0x3886bb5945a0ee4b), UINT64_C(0xeaa336a6ccfbc54a), UINT64_C(0x91628125d0e55778), UINT64_C(0xe0cdbd36ed375012) },
     { UINT64_C(0xb8f296c7f1f68a78), UINT64_C(0x14eabf3721f9461e) } },
   { RKTRANDOM_XOROSHIRO128PP,
-    { UINT64_C(0x824089d6751943b6), UINT64_C(0xda331f832efcd135), UINT64_C(0x2ccf97eaa0ebe30f), UINT64_C(0x2142525f637fb9ed) },
-    { UINT64_C(0x037e25621882e793), UINT64_C(0xbda67c132eb89fb4) } },
+    { UINT64_C(0x3a6af554e6ebac6e), UINT64_C(0x022f8b2eea6f444f), UINT64_C(0x3bff4a70eb142dcd), UINT64_C(0xecb4b41d03ecf531) },
+    { UINT64_C(0xb73176a1afdccadb), UINT64_C(0x73239c4658d5293e) } },
   { RKTRANDOM_SFC64,
     { UINT64_C(0xfb7bd9e5e10690c6), UINT64_C(0xedd071b4abad55f7), UINT64_C(0x9efefc91e7b8dc94), UINT64_C(0x56ec6d8c9563b444) },
     { UINT64_C(0), UINT64_C(0) } },
   { RKTRANDOM_PCG64DXSM,
-    { UINT64_C(0x55b2b9dc333a909a), UINT64_C(0xb903ff14a70cfca3), UINT64_C(0x41bbacd3a1be1feb), UINT64_C(0x3b2be07b96bfca1b) },
-    { UINT64_C(0x2fb4ac63ef5222af), UINT64_C(0xbc2e8cc8bd6e59dd) } },
+    { UINT64_C(0xf3f0bcefcff7fccd), UINT64_C(0xae5912f3b441fbfc), UINT64_C(0x2004703b3bdc7bbd), UINT64_C(0xfb71fcb9f328983a) },
+    { UINT64_C(0x89b823b73841accd), UINT64_C(0xee3aad4d01924864) } },
   { RKTRANDOM_PHILOX4X64,
-    { UINT64_C(0xcf76141e410305df), UINT64_C(0x6a7ebdde2fc662c9), UINT64_C(0x4f79001ee34b6ebf), UINT64_C(0x37a8938067a50730) },
-    { UINT64_C(0xb9b90128f8fab9c2), UINT64_C(0x35a151b3f2128aa2) } },
+    { UINT64_C(0xa12bce93f4dbc386), UINT64_C(0x7ed883000d480a15), UINT64_C(0x08aaefcc2ee085fb), UINT64_C(0xc4374b1f82140610) },
+    { UINT64_C(0x36aa50b537faefc9), UINT64_C(0x094e0aec5920dbaf) } },
 };
 
 int rktrandom_selftest(void) {
   unsigned char st[RKTRANDOM_STATE_SIZE], st2[RKTRANDOM_STATE_SIZE];
+  unsigned char sd1[32], sd2[32];
   unsigned char buf[64];
   int t, i;
 
@@ -86,6 +87,37 @@ int rktrandom_selftest(void) {
     rktrandom_init_u64(k->gen, st2, 42, 0);
     rktrandom_fill(k->gen, st2, buf, 0, 33);
     if (buf[32] != (unsigned char)fifth)
+      return 0;
+  }
+
+  /* Philox jump after a partial block must discard buffered words (no overlap) */
+  rktrandom_init_u64(RKTRANDOM_PHILOX4X64, st, 42, 0);
+  (void)rktrandom_next64(RKTRANDOM_PHILOX4X64, st); /* leaves 3 words buffered */
+  memcpy(st2, st, sizeof st);
+  if (!rktrandom_jump(RKTRANDOM_PHILOX4X64, st))
+    return 0;
+  for (i = 0; i < 2; i++) {
+    uint64_t jumped = rktrandom_next64(RKTRANDOM_PHILOX4X64, st);
+    uint64_t child = rktrandom_next64(RKTRANDOM_PHILOX4X64, st2);
+    if (jumped == child || jumped != kats[5].post_jump[i])
+      return 0;
+  }
+
+  /* High seed bytes (24..31) must produce distinct streams for every generator */
+  memset(sd1, 0, sizeof sd1);
+  memset(sd2, 0, sizeof sd2);
+  sd1[25] = 1; /* 2^200 */
+  sd2[25] = 2; /* 2^201 */
+  for (t = 0; t < (int)(sizeof kats / sizeof kats[0]); t++) {
+    const rktrandom_kat *k = &kats[t];
+    int differs = 0;
+    rktrandom_init(k->gen, st, sd1, 0, 0);
+    rktrandom_init(k->gen, st2, sd2, 0, 0);
+    for (i = 0; i < 4; i++) {
+      if (rktrandom_next64(k->gen, st) != rktrandom_next64(k->gen, st2))
+        differs = 1;
+    }
+    if (!differs)
       return 0;
   }
 

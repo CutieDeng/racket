@@ -239,6 +239,17 @@ int rktrandom_state_size(int gen) {
   }
 }
 
+/* Mixes all 256 bits of `sd[0..3]` (with `sd[0]` already folded into `*x`)
+   into two 64-bit words so 128-bit-seeded engines never drop `sd[3]`. */
+static void seed128_from_256(const uint64_t sd[4], uint64_t *x,
+                             uint64_t *w0, uint64_t *w1) {
+  uint64_t a = sd[1] ^ splitmix64_next(x);
+  uint64_t b = sd[2] ^ splitmix64_next(x);
+  uint64_t c = splitmix64_mix(sd[3] ^ splitmix64_next(x));
+  *w0 = a ^ c;
+  *w1 = b ^ splitmix64_mix(c + (uint64_t)0x9E3779B97F4A7C15);
+}
+
 static int do_init(int gen, unsigned char *state,
                    const unsigned char *seed, intptr_t seed_start,
                    uint64_t seq) {
@@ -275,20 +286,20 @@ static int do_init(int gen, unsigned char *state,
       return 1;
     }
     case RKTRANDOM_XOROSHIRO128PP: {
-      uint64_t s0 = sd[1] ^ splitmix64_next(&x);
-      uint64_t s1 = sd[2] ^ splitmix64_next(&x);
+      uint64_t s0, s1;
+      seed128_from_256(sd, &x, &s0, &s1);
       if ((s0 | s1) == 0) s0 = 1;
       put64(state, 0, s0); put64(state, 1, s1);
       return 1;
     }
     case RKTRANDOM_PCG64DXSM: {
-      /* pcg_cm_srandom_r with initstate from the seed material and
-         initseq = seq directly: distinct seq => distinct odd
-         increment => a mathematically distinct stream. */
+      /* pcg_cm_srandom_r with initstate from all 256 bits of seed
+         material and initseq = seq directly: distinct seq => distinct
+         odd increment => a mathematically distinct stream. */
       uint64_t hi = 0, lo = 0;
       uint64_t inc_hi = seq >> 63, inc_lo = (seq << 1) | 1;
-      uint64_t init_hi = sd[1] ^ splitmix64_next(&x);
-      uint64_t init_lo = sd[2] ^ splitmix64_next(&x);
+      uint64_t init_hi, init_lo;
+      seed128_from_256(sd, &x, &init_hi, &init_lo);
       pcg64dxsm_step(&hi, &lo, inc_hi, inc_lo);
       lo += init_lo;
       hi += init_hi + (lo < init_lo);
@@ -298,14 +309,18 @@ static int do_init(int gen, unsigned char *state,
       return 1;
     }
     case RKTRANDOM_PHILOX4X64: {
-      /* Key from the seed material; seq lands in the top counter
-         word, giving 2^128-block-separated streams. */
+      /* Key from all 256 bits of seed material; seq lands in the top
+         counter word, giving 2^128-block-separated streams. */
+      uint64_t k0, k1;
+      seed128_from_256(sd, &x, &k0, &k1);
       put64(state, PHILOX_CTR + 0, 0);
       put64(state, PHILOX_CTR + 1, 0);
       put64(state, PHILOX_CTR + 2, 0);
       put64(state, PHILOX_CTR + 3, seq);
-      put64(state, PHILOX_KEY + 0, sd[1] ^ splitmix64_next(&x));
-      put64(state, PHILOX_KEY + 1, sd[2] ^ splitmix64_next(&x));
+      put64(state, PHILOX_KEY + 0, k0);
+      put64(state, PHILOX_KEY + 1, k1);
+      for (i = 0; i < 4; i++)
+        put64(state, PHILOX_BUF + i, 0);
       put64(state, PHILOX_POS, 4); /* buffer empty */
       return 1;
     }
@@ -578,8 +593,10 @@ int rktrandom_jump(int gen, unsigned char *state) {
       return 1;
     }
     case RKTRANDOM_PHILOX4X64: {
-      /* 2^64 counter blocks: bump ctr[1] (with carry). */
+      /* 2^64 counter blocks: bump ctr[1] (with carry) and discard any
+         buffered remainder from the pre-jump counter block. */
       uint64_t c1 = get64(state, PHILOX_CTR + 1) + 1;
+      int i;
       put64(state, PHILOX_CTR + 1, c1);
       if (c1 == 0) {
         uint64_t c2 = get64(state, PHILOX_CTR + 2) + 1;
@@ -587,6 +604,9 @@ int rktrandom_jump(int gen, unsigned char *state) {
         if (c2 == 0)
           put64(state, PHILOX_CTR + 3, get64(state, PHILOX_CTR + 3) + 1);
       }
+      for (i = 0; i < 4; i++)
+        put64(state, PHILOX_BUF + i, 0);
+      put64(state, PHILOX_POS, 4);
       return 1;
     }
     default:

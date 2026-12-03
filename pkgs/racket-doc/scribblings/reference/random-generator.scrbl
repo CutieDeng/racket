@@ -78,7 +78,11 @@ fixnum; @racket[rgen-u64] returns a full 64-bit draw (allocating a
 bignum when the top bits are set, so prefer the others in hot code).
 @racket[rgen-integer] returns an unbiased uniform integer in
 @math{[0, n)}. @racket[rgen-real] returns a uniform flonum in
-@math{[0, 1)} with 53 random bits. @racket[rgen-normal] and
+@math{[0, 1)} with 53 random bits. @racket[rgen-boolean] returns
+@racket[#t] or @racket[#f] with equal probability when @racket[p] is
+@racket[#f], or @racket[#t] when @racket[(rgen-real g)] is strictly
+less than @racket[(real->double-flonum p)] (probability @racket[p] for
+@racket[p] in @math{[0, 1]}). @racket[rgen-normal] and
 @racket[rgen-exponential] draw normal and exponential variates from
 C-filled buffers (256-layer ziggurat).}
 

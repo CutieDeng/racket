@@ -49,14 +49,13 @@ static uint64_t wsrc_next(wsrc *s) {
    native. On little-endian targets this is the identity. */
 static uint64_t load_le64(const unsigned char *p) {
   uint64_t v;
-  int i;
 #if defined(__LITTLE_ENDIAN__) || (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) \
     || defined(_M_X64) || defined(_M_ARM64) || defined(__x86_64__) || defined(__i386__)
   memcpy(&v, p, 8);
 #else
+  int i;
   v = 0;
   for (i = 0; i < 8; i++) v |= (uint64_t)p[i] << (8 * i);
-  (void)i;
 #endif
   return v;
 }
@@ -73,15 +72,25 @@ static void store_f64(unsigned char *p, double d) {
 int rktrandom_fill_f64(int gen, unsigned char *state,
                        unsigned char *buf, intptr_t start, intptr_t end) {
   unsigned char *p = buf + start;
-  intptr_t len = end - start, i, n;
+  intptr_t len = end - start, n;
+  unsigned char tmp[64 * 8];
   if (len < 0 || (len & 7))
     return 0;
-  n = len >> 3;
-  /* one word per double: fill in place, then transform */
-  if (!rktrandom_fill(gen, state, p, 0, len))
+  if (!rktrandom_state_size(gen))
     return 0;
-  for (i = 0; i < n; i++, p += 8)
-    store_f64(p, (double)(load_le64(p) >> 11) * U53_SCALE);
+  n = len >> 3;
+  /* Transform through a stack chunk so `buf` only ever receives valid
+     [0,1) IEEE-754 doubles (never transient raw random NaN/Inf bits),
+     while still consuming exactly one uint64 per double. */
+  while (n > 0) {
+    intptr_t m = (n > 64) ? 64 : n;
+    intptr_t i;
+    if (!rktrandom_fill(gen, state, tmp, 0, m * 8))
+      return 0;
+    for (i = 0; i < m; i++, p += 8)
+      store_f64(p, (double)(load_le64(tmp + i * 8) >> 11) * U53_SCALE);
+    n -= m;
+  }
   return 1;
 }
 
@@ -104,9 +113,16 @@ int rktrandom_fill_f64(int gen, unsigned char *state,
 static uint64_t zig_kn[256], zig_ke[256];
 static double zig_wn[256], zig_fn[256];
 static double zig_we[256], zig_fe[256];
-static volatile int zig_ready = 0;
 
-static void zig_setup(void) {
+/* 0 = uninitialized, 1 = initializing, 2 = ready */
+#if defined(_MSC_VER)
+# include <windows.h>
+static volatile LONG zig_state = 0;
+#else
+static volatile int zig_state = 0;
+#endif
+
+static void zig_compute_tables(void) {
   double dn = ZIG_NOR_R, tn = ZIG_NOR_R;
   double de = ZIG_EXP_R, te = ZIG_EXP_R;
   double q;
@@ -143,8 +159,40 @@ static void zig_setup(void) {
     zig_fe[i] = exp(-de);
     zig_we[i] = de / ZIG_M52;
   }
+}
 
-  zig_ready = 1; /* idempotent: concurrent setup writes identical values */
+static void zig_ensure_ready(void) {
+#if defined(__GNUC__) || defined(__clang__)
+  if (__atomic_load_n(&zig_state, __ATOMIC_ACQUIRE) == 2)
+    return;
+  {
+    int expected = 0;
+    if (__atomic_compare_exchange_n(&zig_state, &expected, 1, 0,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+      zig_compute_tables();
+      __atomic_store_n(&zig_state, 2, __ATOMIC_RELEASE);
+    } else {
+      while (__atomic_load_n(&zig_state, __ATOMIC_ACQUIRE) != 2) {
+        /* spin briefly until the initializing thread publishes tables */
+      }
+    }
+  }
+#elif defined(_MSC_VER)
+  if (InterlockedCompareExchange(&zig_state, 0, 0) == 2)
+    return;
+  if (InterlockedCompareExchange(&zig_state, 1, 0) == 0) {
+    zig_compute_tables();
+    InterlockedExchange(&zig_state, 2);
+  } else {
+    while (InterlockedCompareExchange(&zig_state, 0, 0) != 2) {
+    }
+  }
+#else
+  if (zig_state != 2) {
+    zig_compute_tables();
+    zig_state = 2;
+  }
+#endif
 }
 
 /*************************************************/
@@ -185,7 +233,7 @@ int rktrandom_fill_normal(int gen, unsigned char *state,
     return 0;
   if (!rktrandom_state_size(gen))
     return 0;
-  if (!zig_ready) zig_setup();
+  zig_ensure_ready();
   wsrc_init(&s, gen, state);
   n = len >> 3;
   for (i = 0; i < n; i++, p += 8)
@@ -223,7 +271,7 @@ int rktrandom_fill_exp(int gen, unsigned char *state,
     return 0;
   if (!rktrandom_state_size(gen))
     return 0;
-  if (!zig_ready) zig_setup();
+  zig_ensure_ready();
   wsrc_init(&s, gen, state);
   n = len >> 3;
   for (i = 0; i < n; i++, p += 8)
