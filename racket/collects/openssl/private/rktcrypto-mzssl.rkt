@@ -13,6 +13,7 @@
          racket/list
          racket/string
          (rename-in racket/contract/base [-> c->])
+         (only-in ffi/unsafe/atomic start-atomic end-atomic)
          (only-in "rktcrypto-errors.rkt" exn:tls exn:tls? exn:tls-alert with-transport-errors)
          (only-in "tls/core.rkt"
                   tls-peer-identity-role tls-peer-identity-version tls-peer-identity-peer-certs
@@ -65,9 +66,9 @@
   (hash-set! h 'keylogger #f)
   (hash-set! h 'ticket-key (random-bytes 32))  ; A2: key for the server's self-contained resumption tickets
   (hash-set! h 'staged-ticket-key (random-bytes 32))  ; ... and the key staged handshakes use (design §17.4)
-  (hash-set! h 'verify-cache (make-weak-hasheq))      ; chain verdicts, keyed by the anchors list (see the driver)
+  (hash-set! h 'verify-cache (box (hasheq)))          ; chain verdicts, keyed by the anchors list (see the driver)
   (hash-set! h 'result-cache (box (hash)))            ; path-validation results by chain, for resumed sessions (see the driver)
-  (hash-set! h 'session-cache (make-hash))     ; A2: client caches host -> the last resumable session
+  (hash-set! h 'session-cache (box (hash)))           ; A2: client caches host -> the last resumable session
   (case kind
     [(client) (ssl-client-context h)]
     [(server) (ssl-server-context h)]))
@@ -429,11 +430,13 @@
 ;; ports->ssl-ports is used in.
 (struct ssl-port-obj (conn ctx in-orig out-orig close-original? [in #:mutable] [out #:mutable]))
 
-;; global registry: map a wrapped port -> ssl-port-obj (for ssl-port? etc.)
+;; global registry: map a wrapped port -> ssl-port-obj (for ssl-port? etc.).
+;; Guarded with atomic mode so parallel OS threads (`make-parallel-thread-pool`)
+;; never race on the underlying weak eq-hashtable.
 (define port->obj (make-weak-hasheq))
-(define (register-port! p obj) (hash-set! port->obj p obj))
-(define (ssl-port? p) (and (hash-ref port->obj p #f) #t))
-(define (port-obj p) (hash-ref port->obj p #f))
+(define (register-port! p obj) (start-atomic) (hash-set! port->obj p obj) (end-atomic))
+(define (port-obj p) (start-atomic) (begin0 (hash-ref port->obj p #f) (end-atomic)))
+(define (ssl-port? p) (and (port-obj p) #t))
 
 (define (make-ssl-input conn name on-close)
   ;; A1: the read proc returns a count, eof, or an evt (result 0) when no whole
@@ -471,30 +474,34 @@
                         ;; breakable?: the caller had breaks enabled; the waits
                         ;; for the transport then enable them (a blocking write only)
                         [(= start end) (dconn-flush! conn #:breakable? (and breakable? (not non-block?))) 0]     ; a flush request: push what a non-blocking write left
-                        [non-block? (dconn-write-bytes conn (subbytes bstr start end) #:block? #f)]
+                        [non-block? (dconn-write-bytes conn (subbytes bstr start (min end (+ start WRITE-CHUNK))) #:block? #f)]
                         ;; A blocking write hands the engine WRITE-CHUNK bytes
-                        ;; at a time, so that a break leaves at most that much
-                        ;; accepted but not yet sent. The whole range is taken
-                        ;; in this one call: the port layer copies the rest of
-                        ;; the caller's bytes for each call, so returning after
-                        ;; each chunk makes a large write quadratic. A break
-                        ;; that arrives after some chunks went out is posted
-                        ;; again (breaks are disabled here) and the count so
-                        ;; far is returned; the break is raised when the port
-                        ;; layer enables breaks, with the count exact.
+                        ;; at a time, so that a break leaves at most one chunk
+                        ;; accepted in pending-out. `committed?` distinguishes
+                        ;; a break before `tls-step` sealed this chunk (accepted
+                        ;; `pos`) from a break while flushing this chunk's tail
+                        ;; (accepted `next`), so `do-write-bytes`'s next call
+                        ;; starts at `accepted` and immediately raises the
+                        ;; re-posted break without re-encrypting any chunk.
                         [else
                          (let loop ([pos start])
                            (cond
                              [(= pos end) (- end start)]
                              [else
                               (define next (min end (+ pos WRITE-CHUNK)))
-                              (define done?
-                                (with-handlers ([(lambda (e) (and (exn:break? e) (> pos start)))
-                                                 (lambda (e) (break-thread (current-thread)) #f)])
-                                  (dconn-write-bytes conn (subbytes bstr pos next)
-                                                     #:block? #t #:breakable? breakable?)
-                                  #t))
-                              (if done? (loop next) (- pos start))]))]))
+                              (define committed? (box #f))
+                              (with-handlers ([exn:break?
+                                               (lambda (e)
+                                                 (define accepted (if (unbox committed?) next pos))
+                                                 (cond
+                                                   [(and (> accepted start) (< accepted end))
+                                                    (break-thread (current-thread))
+                                                    (- accepted start)]
+                                                   [else (raise e)]))])
+                                (dconn-write-bytes conn (subbytes bstr pos next)
+                                                   #:block? #t #:breakable? breakable?
+                                                   #:committed? committed?)
+                                (loop next))]))]))
                     ;; close_notify only when shutdown-on-close? was given (the
                     ;; libssl-based behavior); otherwise the write side just ends
                     (lambda () (dconn-flush! conn) (if shutdown? (dconn-close-notify conn) (dconn-abandon-write! conn)) (on-close))
@@ -575,8 +582,13 @@
            'client-key (cx-ref context 'private-key)
            ;; A2: a prior connect to this host on this context cached a
            ;; session here; re-offer it, and store a fresh one when it comes
-           'offer-session (and cache hostname (hash-ref cache hostname #f))
-           'session-sink (and cache hostname (lambda (s) (hash-set! cache hostname s))))]
+           'offer-session (and cache hostname (hash-ref (unbox cache) hostname #f))
+           'session-sink (and cache hostname
+                              (lambda (s)
+                                (let loop ()
+                                  (define t (unbox cache))
+                                  (unless (box-cas! cache t (hash-set t hostname s))
+                                    (loop))))))]
     [else
      (define key (cx-ref context 'private-key))
      (unless key (error/ssl "ssl-accept: server context has no private key"))

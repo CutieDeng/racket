@@ -5,7 +5,7 @@
 ;; does for a write blocked on a TCP port or a pipe; the process goes on,
 ;; and so does the connection: the records that had been made but not
 ;; written when the break came go out ahead of the next write, and the rest
-;; of the interrupted write is not sent.
+;; of the interrupted write is not sent (with zero duplicated chunks).
 ;;
 ;; Each case runs in a child process, because the failure this guards
 ;; against is the whole process exiting ("terminated in atomic mode"): a
@@ -23,6 +23,18 @@
   (ssl-load-certificate-chain! ctx pem)
   (ssl-load-private-key! ctx pem)
   ctx)
+
+;; Deterministic position-dependent byte pattern so any duplicated, skipped,
+;; or reordered WRITE-CHUNK (64 KiB) is caught immediately, while avoiding
+;; bytes in `#"the end"` at chunk boundaries.
+(define (pattern-byte idx)
+  (+ 128 (bitwise-and (+ (quotient idx 65536) (* 31 (quotient idx 257)) (remainder idx 251)) #x7f)))
+
+(define (make-patterned-bytes total)
+  (define bs (make-bytes total))
+  (for ([i (in-range total)])
+    (bytes-set! bs i (pattern-byte i)))
+  bs)
 
 ;; -> (values client-in client-out server-in server-out)
 (define (connect transport protocol)
@@ -52,12 +64,13 @@
 (define (child transport protocol)
   (define-values (cr cw sr sw) (connect transport (string->symbol protocol)))
   (define total (* 24 1024 1024))       ; more than a TCP connection on the loopback buffers
+  (define payload (make-patterned-bytes total))
   (define saw (box 'nothing))
   (define writer
     (thread (lambda ()
               (with-handlers ([exn:break? (lambda (e) (set-box! saw 'break))]
                               [(lambda (e) #t) (lambda (e) (set-box! saw (if (exn? e) (exn-message e) e)))])
-                (write-bytes (make-bytes total 66) cw)
+                (write-bytes payload cw)
                 (flush-output cw)
                 (set-box! saw 'returned)))))
   (sleep 1)
@@ -67,8 +80,8 @@
   (printf "writer ended: ~a\n" ended?)
   (printf "writer saw: ~a\n" (unbox saw))
   ;; the connection after the break: another write, then the peer reads
-  ;; everything; the stream must decrypt, and be the interrupted write's
-  ;; bytes (some whole number of them) followed by the new ones
+  ;; everything; the stream must decrypt, and be an exact prefix of the
+  ;; interrupted write's bytes followed by the new ones
   (define tail #"the end")
   (define second (thread (lambda () (write-bytes tail cw) (flush-output cw))))
   (define got
@@ -76,22 +89,25 @@
       (thread (lambda ()
                 (channel-put ch (with-handlers ([exn:fail? (lambda (e) (exn-message e))])
                                   (define buf (make-bytes 65536))
-                                  ;; `last`: the newest bytes, as many as the tail has
-                                  (let loop ([count 0] [last #""])
+                                  ;; `last`: the newest bytes, as many as the tail has;
+                                  ;; every byte before `last` is checked against its exact stream offset
+                                  (let loop ([checked 0] [last #""])
                                     (define n (read-bytes-avail! buf sr))
                                     (cond
-                                      [(eof-object? n) (format "end of stream after ~a bytes" count)]
+                                      [(eof-object? n) (format "end of stream after ~a bytes" (+ checked (bytes-length last)))]
                                       [else
                                        (define keep (bytes-append last (subbytes buf 0 n)))
-                                       (define end (subbytes keep (max 0 (- (bytes-length keep) (bytes-length tail)))))
+                                       (define check-len (max 0 (- (bytes-length keep) (bytes-length tail))))
+                                       (define mismatch
+                                         (for/first ([i (in-range check-len)]
+                                                     #:when (or (>= (+ checked i) total)
+                                                                (not (= (bytes-ref keep i) (bytes-ref payload (+ checked i))))))
+                                           (+ checked i)))
+                                       (define end (subbytes keep check-len))
                                        (cond
-                                         [(equal? end tail)
-                                          (if (for/and ([b (in-bytes keep 0 (- (bytes-length keep) (bytes-length tail)))]) (= b 66))
-                                              (+ count n)
-                                              "unexpected byte ahead of the tail")]
-                                         [(for/or ([b (in-bytes keep 0 (max 0 (- (bytes-length keep) (bytes-length tail))))]) (not (= b 66)))
-                                          "unexpected byte in the stream"]
-                                         [else (loop (+ count n) end)])]))))))
+                                         [mismatch (format "unexpected byte at offset ~a" mismatch)]
+                                         [(equal? end tail) (+ checked check-len (bytes-length tail))]
+                                         [else (loop (+ checked check-len) end)])]))))))
       (sync/timeout 30 ch)))
   (eprintf "peer read ~s bytes of ~a\n" got total)
   (printf "peer read: ~a\n"
