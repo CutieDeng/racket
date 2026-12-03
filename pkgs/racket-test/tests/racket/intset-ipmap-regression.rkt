@@ -359,4 +359,8 @@
                       (sort (for/list ([(ek ev) (in-hash mh1*)]) (cons ek ev))
                             < #:key car))
         (check-true (eq? m1* (list->ipmap (for/list ([(ek ev) (in-hash mh1*)]) (cons ek ev)))))
-        (loop (add1 step) s1* h1* m1* mh1*)))))
+        (loop (add1 step) s1* h1* m1* mh1*))))
+
+  (module config info
+    (define timeout 300)))
+

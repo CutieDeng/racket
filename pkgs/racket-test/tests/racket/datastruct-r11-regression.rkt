@@ -6,21 +6,24 @@
          racket/intbits
          racket/intmap
          racket/pvector
-         racket/fasl)
+         racket/fasl
+         rackunit)
 
 (define failures 0)
 
 (define (fail! tag msg . args)
   (set! failures (add1 failures))
-  (eprintf "FAIL [~a]: ~a\n" tag (apply format msg args)))
+  (define formatted (format "[~a] ~a" tag (apply format msg args)))
+  (fail formatted))
 
 (define-syntax-rule (check-pred tag pred expr)
   (with-handlers ([exn:fail?
                    (lambda (e)
                      (fail! tag "unexpected exception: ~a" (exn-message e)))])
     (let ([v expr])
-      (unless (pred v)
-        (fail! tag "predicate ~a failed on ~v" 'pred v)))))
+      (if (pred v)
+          (check-true #t)
+          (fail! tag "predicate ~a failed on ~v" 'pred v)))))
 
 (define-syntax-rule (check-equal tag actual expected)
   (with-handlers ([exn:fail?
@@ -28,8 +31,9 @@
                      (fail! tag "unexpected exception: ~a" (exn-message e)))])
     (let ([a actual]
           [b expected])
-      (unless (equal? a b)
-        (fail! tag "expected ~v, got ~v" b a)))))
+      (if (equal? a expected)
+          (check-true #t)
+          (fail! tag "expected ~v, got ~v" b a)))))
 
 ;; Verify expr raises exn:fail:contract? whose message blames `expected-who`
 ;; and NOT an internal `raise-argument-error:` self-failure.
@@ -45,7 +49,7 @@
                                    (regexp (string-append "^" (regexp-quote (symbol->string expected-who)) ":"))
                                    msg)))
                         (fail! tag "expected error prefix ~a:, got: ~a" expected-who msg)]
-                       [else (void)]))]
+                       [else (check-true #t)]))]
                   [exn:fail?
                    (lambda (e)
                      (fail! tag "expected exn:fail:contract?, got ~a"
@@ -333,3 +337,7 @@
   [else
    (eprintf "~a regression check(s) FAILED.\n" failures)
    (exit 1)])
+
+(module+ test
+  (module config info
+    (define timeout 300)))

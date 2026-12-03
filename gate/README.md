@@ -48,7 +48,7 @@ racket/bin/raco test --drdr path/to/test.rkt
 | suite | what runs |
 |---|---|
 | `core-cs`, `core-bc` | each file of `all.rktl` and `core-tests.rktl` in its own process |
-| `rt` | `raco test --drdr` for each file under `pkgs/racket-test/tests`, `pkgs/net-test`, `pkgs/compiler-test`, `pkgs/racket-test-extra` |
+| `rt` | `raco test --drdr` for each file under `pkgs/racket-test/tests`, `pkgs/net-test`, `pkgs/compiler-test`, `pkgs/racket-test-extra`, `pkgs/racket-tstring/tests`, `pkgs/tstring/tests` |
 | `crypto` | `raco test` for each file under `racket/src/crypto/tests` |
 | `rktasm` | `raco test` for each file under `racket/src/rktasm/test` |
 | `clib` | the C tests of `racket/src/crypto/asm/tests/run-suite.sh lib` |

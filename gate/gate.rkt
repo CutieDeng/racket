@@ -22,7 +22,8 @@
 ;;             in its own Racket CS process (through quiet.rktl)
 ;;   core-bc   the same with racketbc; skipped when the tree has no racketbc
 ;;   rt        `raco test --drdr` for each file under pkgs/racket-test/tests, pkgs/net-test,
-;;             pkgs/compiler-test and pkgs/racket-test-extra (info.rkt omit paths honored)
+;;             pkgs/compiler-test, pkgs/racket-test-extra, pkgs/racket-tstring/tests and
+;;             pkgs/tstring/tests (info.rkt omit paths honored)
 ;;   crypto    `raco test` for each file under racket/src/crypto/tests
 ;;   rktasm    `raco test` for each file under racket/src/rktasm/test (compiled first)
 ;;   clib      racket/src/crypto/asm/tests/run-suite.sh lib (C tests on the built archive)
@@ -227,7 +228,13 @@
     (printf "~s\n" row) (flush-output)
     row))
 
-(define rt-dirs '(("pkgs" "racket-test" "tests") ("pkgs" "net-test") ("pkgs" "compiler-test") ("pkgs" "racket-test-extra")))
+(define rt-dirs
+  '(("pkgs" "racket-test" "tests")
+    ("pkgs" "net-test")
+    ("pkgs" "compiler-test")
+    ("pkgs" "racket-test-extra")
+    ("pkgs" "racket-tstring" "tests")
+    ("pkgs" "tstring" "tests")))
 (define (rt-files) (append* (for/list ([d (in-list rt-dirs)]) (collect-test-files (apply in-tree d)))))
 (define (under? f . elems) (string-prefix? (relative f) (string-append (string-join elems "/") "/")))
 
@@ -360,6 +367,13 @@
 (define (prefix-pred . prefixes)
   (lambda (name) (for/or ([p (in-list prefixes)]) (string-prefix? name p))))
 
+(define standalone-rt-tests
+  '("pkgs/racket-test/tests/racket/intset-ipmap-regression.rkt"
+    "pkgs/racket-test/tests/racket/datastruct-r11-regression.rkt"
+    "pkgs/racket-test/tests/racket/rktrandom-r11-regression.rkt"
+    "pkgs/racket-test/tests/racket/rgen.rkt"
+    "pkgs/racket-test/tests/racket/intmap-runtime-adapter.rkt"))
+
 (define (select-for-path p)
   (define (at? . prefixes) (for/or ([x (in-list prefixes)]) (string-prefix? p x)))
   (cond
@@ -369,10 +383,18 @@
     ;; a changed test file runs itself
     [(at? "pkgs/racket-test-core/tests/racket/")
      (list (cons 'core (list (path->string (file-name-from-path p)))))]
-    [(and (at? "pkgs/racket-test/tests/" "pkgs/net-test/" "pkgs/compiler-test/" "pkgs/racket-test-extra/")
+    [(and (at? "pkgs/racket-test/tests/" "pkgs/net-test/" "pkgs/compiler-test/"
+               "pkgs/racket-test-extra/" "pkgs/racket-tstring/tests/" "pkgs/tstring/tests/")
           (regexp-match? #rx"[.]rkt$" p))
-     ;; the file, and its directory when it is a helper that other tests require
-     (list (cons 'rt (prefix-pred (path->string (path-only p)))))]
+     ;; standalone regression files in tests/racket run directly; otherwise run the
+     ;; enclosing directory in case the file is a helper that sibling tests require
+     (if (member p standalone-rt-tests)
+         (list (cons 'rt (prefix-pred p)))
+         (list (cons 'rt (prefix-pred (path->string (path-only p))))))]
+    [(at? "pkgs/racket-tstring/" "pkgs/tstring/"
+          "racket/collects/racket/interactive/tstring.rkt"
+          "racket/collects/racket/interactive/tstring-reader.rkt")
+     (list (cons 'rt (prefix-pred "pkgs/racket-tstring/tests/" "pkgs/tstring/tests/")))]
     [(at? "racket/src/crypto/tests/") '(crypto)]
     [(at? "racket/src/rktasm/") '(rktasm)]
     ;; the crypto library: its C tests, the primitives, and everything that does TLS
@@ -385,6 +407,22 @@
      (list 'crypto (cons 'rt (prefix-pred "pkgs/racket-test/tests/openssl/" "pkgs/net-test/tests/net/")))]
     [(at? "racket/collects/net/quic/") (list (cons 'rt (prefix-pred "pkgs/net-test/tests/net/quic/")))]
     [(at? "racket/collects/net/") (list (cons 'rt (prefix-pred "pkgs/net-test/")))]
+    ;; rktrandom: C library, BC primitive table, and Racket generator layer
+    [(at? "racket/src/random/" "racket/src/bc/src/rktrandom_prims.c"
+          "racket/collects/racket/random/" "racket/collects/racket/random.rkt")
+     (list (cons 'rt (prefix-pred "pkgs/racket-test/tests/racket/rgen.rkt"
+                                  "pkgs/racket-test/tests/racket/rktrandom-r11-regression.rkt")))]
+    ;; persistent data structures and their r11 regression suites
+    [(at? "racket/collects/racket/intset.rkt" "racket/collects/racket/ipmap.rkt")
+     (list (cons 'rt (prefix-pred "pkgs/racket-test/tests/racket/intset-ipmap-regression.rkt"
+                                  "pkgs/racket-test/tests/racket/datastruct-r11-regression.rkt")))]
+    [(at? "racket/collects/racket/graph.rkt" "racket/collects/racket/omap.rkt"
+          "racket/collects/racket/intbits.rkt" "racket/collects/racket/intmap.rkt"
+          "racket/src/cs/rumble/intmap.ss" "racket/src/bc/src/intmap.c")
+     (list (cons 'core '("intbits.rktl" "intmap.rktl" "omap.rktl"))
+           (cons 'rt (prefix-pred "pkgs/racket-test/tests/racket/datastruct-r11-regression.rkt"
+                                  "pkgs/racket-test/tests/racket/intmap-runtime-adapter.rkt"
+                                  "pkgs/racket-test/tests/racket/intset-ipmap-regression.rkt")))]
     [(at? "racket/src/bc/") '(core-bc)]
     ;; the runtime system, the expander, the compiler, the core libraries
     [(at? "racket/src/" "racket/collects/") '(core-cs)]
