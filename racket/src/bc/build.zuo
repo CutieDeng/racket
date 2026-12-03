@@ -176,6 +176,7 @@
       "print.c"
       "crypto.c"
       "pvector.c"
+      "intmap.c"
       "rational.c"
       "rktrandom_prims.c"
       "read.c"

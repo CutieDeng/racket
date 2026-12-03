@@ -28,12 +28,12 @@
     core-unsafe-pvector-fold-left
     core-fresh-vector->pvector
     core-immutable-vector->pvector
-    core-pvector-install-struct-property!))
+    core-pvector-install-struct-property!
+    core-intmap-install-struct-property!))
 
-;; BC has no core intmap, sek, or swisstable, and no literal emitter
+;; BC has no core sek or swisstable, and no pvector literal emitter
 (define unsafe-names/cs
   '(core-pvector-literal-emit!
-    core-intmap-install-struct-property!
     core-sek-install-struct-property!
     core-mutable-sek-install-struct-property!
     core-swisstable-install-struct-property!))

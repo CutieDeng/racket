@@ -4,7 +4,12 @@
                   core-pvector?
                   core-pvector-length
                   core-pvector-empty
-                  core-make-single-pvector)
+                  core-make-single-pvector
+                  core-intmap?
+                  core-intmap-count
+                  core-intmap-empty
+                  core-intmap-range->list
+                  core-sorted-vector->intmap)
          (only-in '#%unsafe
                   core-unsafe-pvector-first)
          racket/linklet
@@ -116,6 +121,7 @@
 
   (fasl-pvector-type 45)
   (fasl-pvector-node-type 46)
+  (fasl-intmap-type 47)
 
   ;; Unallocated numbers here are for future extensions
 
@@ -268,6 +274,13 @@
        (hash-set! shared v (add1 c))
        (when (zero? c)
          (pvector-for-each-part v pre-visit pre-visit-node))]
+      [(core-intmap? v)
+       (define c (hash-ref shared v 0))
+       (hash-set! shared v (add1 c))
+       (when (zero? c)
+         (for ([kv (in-list (core-intmap-range->list v #f #f #t #f))])
+           (pre-visit (car kv))
+           (pre-visit (cdr kv))))]
       [(hash? v)
        (hash-for-each v
                       (lambda (k v)
@@ -485,6 +498,13 @@
            (write-byte fasl-pvector-node-type o)
            (write-byte (pvector-node-kind v) o)
            (pvector-node-for-each-child v loop)]
+          [(core-intmap? v)
+           (write-byte fasl-intmap-type o)
+           (define len (core-intmap-count v))
+           (write-fasl-integer len o)
+           (for ([kv (in-list (core-intmap-range->list v #f #f #t #f))])
+             (loop (car kv))
+             (loop (cdr kv)))]
           [(box? v)
            (write-byte (if (treat-immutable? v) fasl-immutable-box-type fasl-box-type) o)
            (loop (unbox v))]
@@ -686,6 +706,24 @@
      [(fasl-pvector-type) (read-pvector #f)]
      [(fasl-pvector-node-type)
       (read-error "pvector node outside a pvector")]
+     [(fasl-intmap-type)
+      (define len (read-fasl-integer i))
+      (check-len! len 2 i)
+      (cond
+        [(eqv? len 0) (core-intmap-empty)]
+        [else
+         (define vec (make-vector len))
+         (let entry-loop ([j 0] [prev #f])
+           (unless (fx= j len)
+             (define k (loop))
+             (define val (loop))
+             (unless (exact-integer? k)
+               (read-error "non-integer intmap key"))
+             (when (and prev (not (< prev k)))
+               (read-error "out-of-order intmap key"))
+             (vector-set! vec j (cons k val))
+             (entry-loop (fx+ j 1) k)))
+         (core-sorted-vector->intmap vec)])]
      [(fasl-box-type) (box (loop))]
      [(fasl-immutable-box-type) (box-immutable (loop))]
      [(fasl-prefab-type)

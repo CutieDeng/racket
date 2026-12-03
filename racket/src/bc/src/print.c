@@ -119,6 +119,10 @@ static void print_fxvector(Scheme_Object *vec, int notdisplay, int compact,
                            Scheme_Marshal_Tables *mt,
                            PrintParams *pp,
                            int as_prefab);
+static void print_intmap_builtin(Scheme_Object *im, int notdisplay, int compact,
+                                 Scheme_Hash_Table *ht,
+                                 Scheme_Marshal_Tables *mt,
+                                 PrintParams *pp);
 static void print_pvector(Scheme_Object *pv, int notdisplay, int compact,
                           Scheme_Hash_Table *ht,
                           Scheme_Marshal_Tables *mt,
@@ -167,6 +171,7 @@ static Scheme_Object *srcloc_path_to_string(Scheme_Object *p);
     || SCHEME_MUTABLE_PAIRP(obj) \
     || SCHEME_CHAPERONE_VECTORP(obj) \
     || SCHEME_PVECTORP(obj) \
+    || scheme_is_core_intmap(obj) \
     || SCHEME_FLVECTORP(obj) \
     || SCHEME_FXVECTORP(obj) \
     || SCHEME_STENCIL_VECTORP(obj) \
@@ -535,6 +540,7 @@ static int check_cycles(Scheme_Object *obj, int for_write, Scheme_Hash_Table *ht
       || (pp->print_box && SCHEME_CHAPERONE_BOXP(obj))
       || SCHEME_CHAPERONE_VECTORP(obj)
       || SCHEME_PVECTORP(obj)
+      || scheme_is_core_intmap(obj)
       || SCHEME_FLVECTORP(obj)
       || SCHEME_FXVECTORP(obj)
       || SCHEME_STENCIL_VECTORP(obj)
@@ -612,6 +618,28 @@ static int check_cycles(Scheme_Object *obj, int for_write, Scheme_Hash_Table *ht
       res = (for_write >= 3) ? CHECK_CHECK_HAS_UNQUOTE : 0;
       for (i = 0; i < len; i++) {
         res2 = check_cycles(SCHEME_VEC_ELS(vec)[i], for_write, ht, pp);
+        res |= res2;
+        if ((for_write < 3) && (res & CHECK_CHECK_HAS_CYCLE))
+          return res;
+      }
+    }
+  } else if (scheme_is_core_intmap(obj)) {
+    if (scheme_intmap_custom_writer) {
+      res = writable_subs_with(obj, scheme_intmap_custom_writer, for_write, pp,
+                               SUBS_CHECK_CYCLES, ht, NULL);
+      if (for_write >= 3)
+        res |= CHECK_CHECK_HAS_UNQUOTE;
+    } else {
+      Scheme_Object *lst, *pr;
+      lst = scheme_intmap_to_alist(obj);
+      res = 0;
+      for (pr = lst; SCHEME_PAIRP(pr); pr = SCHEME_CDR(pr)) {
+        Scheme_Object *kv = SCHEME_CAR(pr);
+        res2 = check_cycles(SCHEME_CAR(kv), for_write, ht, pp);
+        res |= res2;
+        if ((for_write < 3) && (res & CHECK_CHECK_HAS_CYCLE))
+          return res;
+        res2 = check_cycles(SCHEME_CDR(kv), for_write, ht, pp);
         res |= res2;
         if ((for_write < 3) && (res & CHECK_CHECK_HAS_CYCLE))
           return res;
@@ -804,7 +832,7 @@ static int check_cycles_fast(Scheme_Object *obj, PrintParams *pp, int *fast_chec
 	break;
     }
     obj->type = t;
-  } else if (SCHEME_PVECTORP(obj)) {
+  } else if (SCHEME_PVECTORP(obj) || scheme_is_core_intmap(obj)) {
     /* Reaching the elements allocates (they live in a tree), and this
        function must not allocate: it runs with the type tags of the
        enclosing containers negated and its locals unregistered. The
@@ -974,6 +1002,19 @@ static void setup_graph_table(Scheme_Object *obj, int for_write, Scheme_Hash_Tab
       len = SCHEME_VEC_SIZE(vec);
       for (i = 0; i < len; i++) {
         setup_graph_table(SCHEME_VEC_ELS(vec)[i], for_write, ht, counter, pp);
+      }
+    }
+  } else if (scheme_is_core_intmap(obj)) {
+    if (pp && scheme_intmap_custom_writer) {
+      (void)writable_subs_with(obj, scheme_intmap_custom_writer, for_write, pp,
+                               SUBS_SETUP_GRAPH, ht, counter);
+    } else {
+      Scheme_Object *lst, *pr;
+      lst = scheme_intmap_to_alist(obj);
+      for (pr = lst; SCHEME_PAIRP(pr); pr = SCHEME_CDR(pr)) {
+        Scheme_Object *kv = SCHEME_CAR(pr);
+        setup_graph_table(SCHEME_CAR(kv), for_write, ht, counter, pp);
+        setup_graph_table(SCHEME_CDR(kv), for_write, ht, counter, pp);
       }
     }
   } else if (SCHEME_STENCIL_VECTORP(obj)) {
@@ -1853,6 +1894,27 @@ static void print_pvector(Scheme_Object *pv, int notdisplay, int compact,
   print_utf8_string(pp, ")", 0, 1);
 }
 
+static void print_intmap_builtin(Scheme_Object *im, int notdisplay, int compact,
+                                 Scheme_Hash_Table *ht,
+                                 Scheme_Marshal_Tables *mt,
+                                 PrintParams *pp)
+{
+  Scheme_Object *lst, *pr;
+  int first = 1;
+  int sub_notdisplay = (notdisplay >= 3) ? 1 : notdisplay;
+
+  lst = scheme_intmap_to_alist(im);
+  print_utf8_string(pp, "#intmap(", 0, 8);
+  for (pr = lst; SCHEME_PAIRP(pr); pr = SCHEME_CDR(pr)) {
+    if (first)
+      first = 0;
+    else
+      print_utf8_string(pp, " ", 0, 1);
+    print(SCHEME_CAR(pr), sub_notdisplay, compact, ht, mt, pp);
+  }
+  print_utf8_string(pp, ")", 0, 1);
+}
+
 static int to_quoted(Scheme_Object *obj, PrintParams *pp, int notdisplay)
 {
   if (notdisplay == 3) {
@@ -1956,7 +2018,7 @@ print(Scheme_Object *obj, int notdisplay, int compact, Scheme_Hash_Table *ht,
 	if (compact) {
           if (SCHEME_CHAPERONE_STRUCTP(obj) && scheme_is_location(obj)) {
             /* special case: srcloc is handled through symtab */
-          } else if (SCHEME_PVECTORP(obj)) {
+          } else if (SCHEME_PVECTORP(obj) || scheme_is_core_intmap(obj)) {
             /* a pvector has its own compact form below, and the
                escape reader would not understand its printed form;
                each occurrence of a shared pvector is written out */
@@ -2204,6 +2266,28 @@ print(Scheme_Object *obj, int notdisplay, int compact, Scheme_Hash_Table *ht,
         custom_write_with(obj, scheme_pvector_custom_writer, ht, mt, pp, notdisplay);
       else
         print_pvector(obj, notdisplay, compact, ht, mt, pp);
+      closed = 1;
+    }
+  else if (scheme_is_core_intmap(obj))
+    {
+      if (compact) {
+        Scheme_Object *lst, *pr;
+        intptr_t len;
+        len = scheme_intmap_count_val(obj);
+        print_compact(pp, CPT_OTHER_FORM);
+        print_compact_number(pp, CPT_OTHER_INTMAP);
+        print_compact_number(pp, len);
+        lst = scheme_intmap_to_alist(obj);
+        for (pr = lst; SCHEME_PAIRP(pr); pr = SCHEME_CDR(pr)) {
+          Scheme_Object *kv;
+          kv = SCHEME_CAR(pr);
+          print(SCHEME_CAR(kv), notdisplay, compact, ht, mt, pp);
+          print(SCHEME_CDR(kv), notdisplay, compact, ht, mt, pp);
+        }
+      } else if (scheme_intmap_custom_writer)
+        custom_write_with(obj, scheme_intmap_custom_writer, ht, mt, pp, notdisplay);
+      else
+        print_intmap_builtin(obj, notdisplay, compact, ht, mt, pp);
       closed = 1;
     }
   else if (SCHEME_FLVECTORP(obj))

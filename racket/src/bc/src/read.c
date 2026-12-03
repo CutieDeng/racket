@@ -1145,6 +1145,38 @@ static Scheme_Object *resolve_references(Scheme_Object *obj,
         scheme_hash_set(dht, obj, result);
       }
     }
+  } else if (clone && scheme_is_core_intmap(obj)) {
+    intptr_t n;
+    n = scheme_intmap_count_val(obj);
+    if (!n) {
+      result = obj;
+      scheme_hash_set(dht, obj, result);
+    } else {
+      Scheme_Object *lst, *shell, *acc, *pr;
+      int diff = 0;
+      lst = scheme_intmap_to_alist(obj);
+      shell = scheme_make_intmap_shell();
+      acc = obj;
+      scheme_hash_set(dht, obj, shell);
+      for (pr = lst; SCHEME_PAIRP(pr); pr = SCHEME_CDR(pr)) {
+        Scheme_Object *kv, *v, *rr;
+        kv = SCHEME_CAR(pr);
+        v = SCHEME_CDR(kv);
+        rr = resolve_references(v, top, dht, tht, self_contained_ht,
+                                clone, tail_depth + 1);
+        if (!SAME_OBJ(rr, v)) {
+          diff = 1;
+          acc = scheme_intmap_set(acc, SCHEME_CAR(kv), rr);
+        }
+      }
+      if (diff) {
+        scheme_intmap_shell_sync(shell, acc);
+        result = shell;
+      } else {
+        result = obj;
+        scheme_hash_set(dht, obj, result);
+      }
+    }
   } else if (SAME_TYPE(SCHEME_TYPE(obj), scheme_table_placeholder_type)
              || SCHEME_HASHTRP(obj)
              || (clone && SCHEME_NP_CHAPERONEP(obj) 
@@ -3364,6 +3396,30 @@ static Scheme_Object *read_compact(CPort *port, int use_stack)
         case scheme_cache_wrap_type:
           {
             return scheme_make_cache_wrap(read_compact(port, 1));
+          }
+        case CPT_OTHER_INTMAP:
+          {
+            intptr_t len;
+            len = read_compact_number(port);
+            if (len < 0)
+              scheme_ill_formed_code(port);
+            if (len == 0)
+              return scheme_empty_core_intmap;
+            RANGE_CHECK_GETS(len);
+            RANGE_CHECK_GETS(len);
+            {
+              Scheme_Object *snap;
+              intptr_t i;
+              snap = scheme_make_vector(len, NULL);
+              for (i = 0; i < len; i++) {
+                Scheme_Object *k, *val, *pr;
+                k = read_compact(port, 0);
+                val = read_compact(port, 0);
+                pr = scheme_make_pair(k, val);
+                SCHEME_VEC_ELS(snap)[i] = pr;
+              }
+              return scheme_intmap_from_compact_pairs(snap, port);
+            }
           }
         default:
           scheme_ill_formed_code(port);

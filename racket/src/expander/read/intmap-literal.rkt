@@ -6,124 +6,113 @@
          "error.rkt"
          "parameter.rkt"
          racket/private/primitive-table
-) ; end require
+         (only-in '#%kernel
+                  core-intmap?
+                  core-intmap-count
+                  core-intmap-empty
+                  core-intmap-range->list
+                  core-sorted-vector->intmap))
 
-(provide read-intmap
-) ; end provide
+(provide read-intmap)
 
 (import-from-primitive-table
  #%kernel
- [core-intmap-literal->intmap core-intmap-literal->intmap]
-) ; end import-from-primitive-table
+ [core-intmap-literal->intmap core-intmap-literal->intmap])
 
-(define (read-core-intmap-literal->intmap datum accept-unordered? accept-duplicate-keys?
-        ) ; end read-core-intmap-literal->intmap
+(define (read-core-intmap-literal->intmap datum accept-unordered? accept-duplicate-keys?)
   (unless (and core-intmap-literal->intmap
-               (procedure-arity-includes? core-intmap-literal->intmap 3
-               ) ; end procedure-arity-includes?
-          ) ; end and
+               (procedure-arity-includes? core-intmap-literal->intmap 3))
     (error 'core-intmap-literal->intmap
-           "native intmap literal input is not available"
-    ) ; end error
-  ) ; end unless
+           "native intmap literal input is not available"))
   (core-intmap-literal->intmap datum
                                accept-unordered?
-                               accept-duplicate-keys?
-  ) ; end core-intmap-literal->intmap
-) ; end define
+                               accept-duplicate-keys?))
 
-(define (discard-current-line in config
-        ) ; end discard-current-line
-  (let loop (
-            ) ; end let args
-    (define c (peek-char/special in config
-              ) ; end peek-char/special
-    ) ; end define
-    (unless (or (eof-object? c
-                ) ; end eof-object?
-                (eqv? c #\newline
-                ) ; end eqv?
-            ) ; end or
-      (read-char/special in config
-      ) ; end read-char/special
-      (loop
-      ) ; end loop
-    ) ; end unless
-  ) ; end let
-) ; end define
+(define (wrap-syntax-datum v in config)
+  (cond
+    [(pair? v)
+     (wrap (cons (wrap-syntax-datum (car v) in config)
+                 (let loop ([d (cdr v)])
+                   (cond
+                     [(null? d) null]
+                     [(pair? d) (cons (wrap-syntax-datum (car d) in config) (loop (cdr d)))]
+                     [else (wrap-syntax-datum d in config)])))
+           in
+           config
+           #f)]
+    [(vector? v)
+     (wrap (vector->immutable-vector
+            (for/vector #:length (vector-length v) ([e (in-vector v)])
+              (wrap-syntax-datum e in config)))
+           in
+           config
+           #f)]
+    [(box? v)
+     (wrap (box-immutable (wrap-syntax-datum (unbox v) in config))
+           in
+           config
+           #f)]
+    [(core-intmap? v)
+     (wrap (wrap-intmap-values v in config)
+           in
+           config
+           #f)]
+    [else
+     (wrap v in config #f)]))
 
-(define (read-expect-char expected accum-str in config
-        ) ; end read-expect-char
-  (define c (read-char/special in config
-            ) ; end read-char/special
-  ) ; end define
-  (unless (eqv? c expected
-          ) ; end eqv?
-    (discard-current-line in config
-    ) ; end discard-current-line
+(define (wrap-intmap-values im in config)
+  (define n (core-intmap-count im))
+  (if (zero? n)
+      (core-intmap-empty)
+      (let ([vec (make-vector n)])
+        (for ([kv (in-list (core-intmap-range->list im #f #f #t #f))]
+              [i (in-naturals)])
+          (vector-set! vec i (cons (car kv) (wrap-syntax-datum (cdr kv) in config))))
+        (core-sorted-vector->intmap vec))))
+
+(define (discard-current-line in config)
+  (let loop ()
+    (define c (peek-char/special in config))
+    (unless (or (eof-object? c)
+                (eqv? c #\newline))
+      (read-char/special in config)
+      (loop))))
+
+(define (read-expect-char expected accum-str in config)
+  (define c (read-char/special in config))
+  (unless (eqv? c expected)
+    (discard-current-line in config)
     (reader-error in config
                   #:due-to c
                   "expected `~a` to continue `#intmap` after `~a`"
                   expected
-                  accum-str
-    ) ; end reader-error
-  ) ; end unless
-  c
-) ; end define
+                  accum-str))
+  c)
 
 ;; `#in` has been read.
-(define (read-intmap read-one dispatch-c init-c second-c accum-str in config
-        ) ; end read-intmap
-  (unless (check-parameter read-accept-intmap config
-          ) ; end check-parameter
-    (discard-current-line in config
-    ) ; end discard-current-line
-    (reader-error in config "`#intmap` forms not enabled"
-    ) ; end reader-error
-  ) ; end unless
-  (define chars (list #\t #\m #\a #\p
-                ) ; end list
-  ) ; end define
-  (let loop ([chars chars] [accum-str accum-str
-                           ] ; end accum-str
-            ) ; end let args
+(define (read-intmap read-one dispatch-c init-c second-c accum-str in config)
+  (unless (check-parameter read-accept-intmap config)
+    (discard-current-line in config)
+    (reader-error in config "`#intmap` forms not enabled"))
+  (define chars (list #\t #\m #\a #\p))
+  (let loop ([chars chars] [accum-str accum-str])
     (cond
       [(null? chars)
-       (define datum (read-one #f in (disable-wrapping config
-                                     ) ; end disable-wrapping
-                     ) ; end read-one
-       ) ; end define
-       (wrap (catch-and-reraise-as-reader
-	              in
-	              config
-	              (read-core-intmap-literal->intmap
-	               datum
-	               (check-parameter read-accept-intmap-unordered config
-	               ) ; end check-parameter
-	               (check-parameter read-accept-intmap-duplicate-keys config
-	               ) ; end check-parameter
-	              ) ; end read-core-intmap-literal->intmap
-	             ) ; end catch-and-reraise-as-reader
+       (define datum (read-one #f in (disable-wrapping config)))
+       (define im
+         (catch-and-reraise-as-reader
+          in
+          config
+          (read-core-intmap-literal->intmap
+           datum
+           (check-parameter read-accept-intmap-unordered config)
+           (check-parameter read-accept-intmap-duplicate-keys config))))
+       (wrap (if (read-config-for-syntax? config)
+                 (wrap-intmap-values im in config)
+                 im)
              in
              config
-             init-c
-       ) ; end wrap
-      ] ; end clause
+             init-c)]
       [else
-       (define c (read-expect-char (car chars
-                                      ) ; end car
-                                    accum-str
-                                    in
-                                    config
-                 ) ; end read-expect-char
-       ) ; end define
-       (loop (cdr chars
-             ) ; end cdr
-             (string-append accum-str (string c
-                                      ) ; end string
-             ) ; end string-append
-       ) ; end loop
-      ] ; end else
-    ) ; end cond
-  ) ; end let
-) ; end define
+       (define c (read-expect-char (car chars) accum-str in config))
+       (loop (cdr chars) (string-append accum-str (string c)))])))

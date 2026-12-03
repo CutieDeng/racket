@@ -3,57 +3,20 @@
 ;; ============================================================
 ;; racket/graph — 持久化 MultiGraph + 图算法
 ;; ============================================================
-;;
-;; 原 rktasm vendor cutie-ftree graph（graph.rkt + graph/unsafe.rkt +
-;; graph-scc.rkt / graph-algorithms.rkt 及其 graph/{scc,traversal,
-;; reachability}.rkt 实现体），2026-08-06 合并吸收进 core，单模块。
-;;
-;; 内部数据结构改用 core 原生实现：
-;;   - vendor pvector     → racket/pvector
-;;   - vendor bitset      → racket/intbits (bitset-add→intbits-set 等)
-;;   - vendor ordered-map → racket/intmap (整数键；迭代序同为键升序)
-;;   - vendor comparator  → 本地三态整数比较 (vertex-id-compare/edge-id-compare)
-;;
-;; 语义说明（相对 vendor 版）：
-;;   - 具体 (Graph 类型) API 全部保留，遍历序 bit-exact 一致：
-;;     in-intbits 升序 = in-bitset 升序；私有降序迭代 = in-bitset/reverse；
-;;     intmap 键升序 = ordered-map integer-compare 升序。
-;;   - 参数化 (callbacks) API 保留签名；内部 visited/index 等以节点为键的
-;;     映射从「comparator 键 ordered-map」改为 equal? 键不可变 hash——
-;;     node-compare 参数仅保留占位不再参与判等；节点判等即 equal?。
-;;     reachable-from-set 的返回值相应从 ordered-map 集合改为
-;;     不可变 hash 集合 (键为节点, 值 #t)。
-;;
-;; 安全特性（与原 safe API 相同）：
-;;   - vertex-id / edge-id 构造器不导出，只有图操作能造出合法 ID
-;;   - 所有输入做类型与存在性校验
-;; ============================================================
 
 (require racket/match
          racket/dict
+         racket/fixnum
          racket/generic
-         racket/generator
          racket/sequence
          racket/pvector
          racket/intbits
          racket/intmap)
 
 ;; ============================================================
-;; gen:graph-view — 图算法的通用遍历接口 (方案 A: 一套算法, 多种表示)
+;; gen:graph-view — 图算法的通用遍历接口
 ;; ============================================================
-;;
-;; 下方 graph-* 算法 (SCC/DFS/BFS/拓扑/可达/路径) 只依赖三个 intbits 原语
-;; (顶点集 / 后继 / 前驱, 顶点为稠密整数 id) + 输入节点→id 解包 + 能力位。
-;; graph (有向多重标注) 与 ugraph (无向简单紧凑) 底层同为 "整数 id + intbits",
-;; 各自 O(1) 提供这些原语 ⇒ 同一套算法对两种表示都保持 intbits 速度, 不退化。
-;; 外部自定义图表示实现 gen:graph-view 即免费获得全部算法。
-;;
-;; 无向图上 SCC = 连通分量; 前驱≡后继 (转置恒等); 拓扑排序对含边无向图返回 #f
-;; (有环), 均为正确语义。#:defaults 按 graph?/ugraph? 谓词挂实现 (免改结构定义;
-;; 谓词与 -impl 均为模块级运行期前向引用)。
 
-;; 接口只在此声明 (方法名在算法之前绑定); 实现挂在 graph / ugraph 的结构体
-;; 定义处 (#:methods gen:graph-view)。
 (define-generics graph-view
   (graph-view-vertex-bits graph-view)     ; -> intbits: 全部顶点 id
   (graph-view-succ-bits graph-view id)    ; -> intbits: id 的后继
@@ -63,19 +26,30 @@
   (graph-view-multi? graph-view)
   (graph-view-edge-labeled? graph-view))
 
-;; ugraph 全顶点位集 (id 0..nv-1)
+;; ugraph 全顶点位集 (id 0..nv-1): O(N) 单次区间掩码
 (define (ugraph-vertex-bits g)
-  (for/fold ([b intbits-empty]) ([i (in-range (ugraph-nv g))])
-    (intbits-set b i)))
+  (intbits-range-mask 0 (ugraph-nv g)))
 
 ;; 任何图表示 (graph / ugraph / 外部实现 gen:graph-view)
 (define (graph-object? x)
   (or (graph? x) (ugraph? x) (graph-view? x)))
 
+(define (check-graph-object who g pos all-args)
+  (unless (graph-object? g)
+    (apply raise-argument-error who "graph-object?" pos all-args)))
+
 ;; 能力位公开别名
-(define (graph-directed? g) (graph-view-directed? g))
-(define (graph-multi? g) (graph-view-multi? g))
-(define (graph-edge-labeled? g) (graph-view-edge-labeled? g))
+(define (graph-directed? g)
+  (check-graph-object 'graph-directed? g 0 (list g))
+  (graph-view-directed? g))
+
+(define (graph-multi? g)
+  (check-graph-object 'graph-multi? g 0 (list g))
+  (graph-view-multi? g))
+
+(define (graph-edge-labeled? g)
+  (check-graph-object 'graph-edge-labeled? g 0 (list g))
+  (graph-view-edge-labeled? g))
 
 (provide gen:graph-view graph-view?
          graph-view-vertex-bits graph-view-succ-bits graph-view-pred-bits
@@ -85,26 +59,85 @@
          graph-directed? graph-multi? graph-edge-labeled?)
 
 ;; ========================================
-;; 内部工具：intbits 迭代 / 收集
+;; 内部工具：O(N) intbits 降序迭代
 ;; ========================================
 
-;; 升序迭代 = vendor in-bitset
-;; racket/intbits 的 in-intbits 即升序，直接使用。
+(define hex-char->nibble-table
+  (let ([tbl (make-bytes 128 0)])
+    (for ([i (in-range 10)])
+      (bytes-set! tbl (+ (char->integer #\0) i) i))
+    (for ([i (in-range 6)])
+      (bytes-set! tbl (+ (char->integer #\a) i) (+ 10 i))
+      (bytes-set! tbl (+ (char->integer #\A) i) (+ 10 i)))
+    tbl))
 
-;; 降序迭代 = vendor in-bitset/reverse
+(define-syntax-rule (hex-char->nibble ch)
+  (bytes-ref hex-char->nibble-table (char->integer ch)))
+
+(struct desc-hex-state (pos hex j nib nib-base) #:authentic)
+
+(define (advance-desc-hex hex len j nib nib-base)
+  (cond
+    [(not (fx= nib 0))
+     (define b (fx- (integer-length nib) 1))
+     (desc-hex-state (+ nib-base b)
+                     hex
+                     j
+                     (fxand nib (fxnot (fxlshift 1 b)))
+                     nib-base)]
+    [else
+     (let loop ([j* (fx+ j 1)] [nb (- nib-base 4)])
+       (if (fx>= j* len)
+           #f
+           (let ([m (hex-char->nibble (string-ref hex j*))])
+             (if (fx= m 0)
+                 (loop (fx+ j* 1) (- nb 4))
+                 (let ([b (fx- (integer-length m) 1)])
+                   (desc-hex-state (+ nb b)
+                                   hex
+                                   j*
+                                   (fxand m (fxnot (fxlshift 1 b)))
+                                   nb))))))]))
+
+;; 降序迭代 = vendor in-bitset/reverse (O(N) 线性复杂度，无大整数逐位复制)
 (define (in-intbits/descending bs)
+  (check-finite-intbits-internal 'in-intbits/descending bs)
   (make-do-sequence
    (lambda ()
-     (initiate-sequence
-      #:init-pos bs
-      #:pos->element intbits-last
-      #:continue-with-pos? (lambda (s) (not (intbits-empty? s)))
-      #:next-pos (lambda (s) (intbits-clear s (intbits-last s)))))))
+     (cond
+       [(eqv? bs 0)
+        (values values values #f (lambda (_) #f) #f #f)]
+       [(fixnum? bs)
+        (define (fx-desc-state f)
+          (and (not (fx= f 0))
+               (let ([b (fx- (integer-length f) 1)])
+                 (cons b (fxand f (fxnot (fxlshift 1 b)))))))
+        (values car
+                (lambda (st) (fx-desc-state (cdr st)))
+                (fx-desc-state bs)
+                pair?
+                #f
+                #f)]
+       [else
+        (define hex (number->string bs 16))
+        (define len (string-length hex))
+        (define m0 (hex-char->nibble (string-ref hex 0)))
+        (define base0 (* (fx- len 1) 4))
+        (values desc-hex-state-pos
+                (lambda (st)
+                  (advance-desc-hex (desc-hex-state-hex st)
+                                    len
+                                    (desc-hex-state-j st)
+                                    (desc-hex-state-nib st)
+                                    (desc-hex-state-nib-base st)))
+                (advance-desc-hex hex len 0 m0 base0)
+                desc-hex-state?
+                #f
+                #f)]))))
 
-;; 反转 pvector（利用高效反向迭代）
-(define (pvector-reverse pv)
-  (for/pvector ([x (in-pvector-reverse pv)])
-    x))
+(define (check-finite-intbits-internal who bs)
+  (unless (intbits-finite? bs)
+    (raise-argument-error who "intbits-finite?" bs)))
 
 ;; ========================================
 ;; ID 类型（构造器不导出）
@@ -114,43 +147,38 @@
 (struct edge-id (val) #:transparent)
 
 (define (vertex-id-compare a b)
+  (unless (vertex-id? a)
+    (raise-argument-error 'vertex-id-compare "vertex-id?" 0 a b))
+  (unless (vertex-id? b)
+    (raise-argument-error 'vertex-id-compare "vertex-id?" 1 a b))
   (let ([av (vertex-id-val a)] [bv (vertex-id-val b)])
     (cond [(< av bv) '<] [(= av bv) '=] [else '>])))
 
 (define (edge-id-compare a b)
+  (unless (edge-id? a)
+    (raise-argument-error 'edge-id-compare "edge-id?" 0 a b))
+  (unless (edge-id? b)
+    (raise-argument-error 'edge-id-compare "edge-id?" 1 a b))
   (let ([av (edge-id-val a)] [bv (edge-id-val b)])
     (cond [(< av bv) '<] [(= av bv) '=] [else '>])))
 
 ;; ============================================================
-;; 底层实现（原 graph/unsafe.rkt — 裸整数 ID，无输入校验）
+;; 底层实现
 ;; ============================================================
 
 (struct graph
   (
-    ;; ID 分配
     next-vertex-id    ; integer: 下一个新顶点 ID
     next-edge-id      ; integer: 下一个新边 ID
-
-    ;; 活跃集合
     vertices          ; intbits: 活跃顶点 ID 值
     edges             ; intbits: 活跃边 ID 值
-
-    ;; 计数缓存
     vertex-count*     ; integer
     edge-count*       ; integer
-
-    ;; 边 → 端点映射
     edge-src*         ; intmap: edge-val → vertex-val
     edge-dst*         ; intmap: edge-val → vertex-val
-
-    ;; 边配对
     edge-pair*        ; intmap: edge-val → edge-val
-
-    ;; 顶点邻接
     in-edges*         ; intmap: vertex-val → intbits
     out-edges*        ; intmap: vertex-val → intbits
-
-    ;; 三层嵌套: adjacency[src][dst] = {edges...}
     adjacency         ; intmap: vertex-val → intmap → intbits
   )
   #:transparent
@@ -158,24 +186,32 @@
   [(define (graph-view-vertex-bits g) (graph-vertices-set-impl g))
    (define (graph-view-succ-bits g id) (graph-successors-impl g id))
    (define (graph-view-pred-bits g id) (graph-predecessors-impl g id))
-   (define (graph-view-node->id g node) (vertex-id-val node))
+   (define (graph-view-node->id g node)
+     (unless (vertex-id? node)
+       (raise-argument-error 'graph-view-node->id "vertex-id?" 1 g node))
+     (define vid (vertex-id-val node))
+     (unless (graph-vertex?-impl g vid)
+       (raise-arguments-error 'graph-view-node->id
+                              "vertex does not exist in graph"
+                              "vertex" node))
+     vid)
    (define (graph-view-directed? g) #t)
    (define (graph-view-multi? g) #t)
    (define (graph-view-edge-labeled? g) #t)])
 
 (define graph-empty
   (graph
-    0                  ; next-vertex-id
-    0                  ; next-edge-id
-    intbits-empty      ; vertices
-    intbits-empty      ; edges
-    0                  ; vertex-count*
-    0                  ; edge-count*
-    intmap-empty       ; edge-src*
-    intmap-empty       ; edge-dst*
-    intmap-empty       ; edge-pair*
-    intmap-empty       ; in-edges*
-    intmap-empty       ; out-edges*
+    0
+    0
+    intbits-empty
+    intbits-empty
+    0
+    0
+    intmap-empty
+    intmap-empty
+    intmap-empty
+    intmap-empty
+    intmap-empty
     intmap-empty))
 
 ;; ---- ID 分配 ----
@@ -248,17 +284,14 @@
                        v-cnt e-cnt e-src e-dst e-pair
                        in-e out-e adj) g1)
 
-  ;; 端点
   (define new-e-src (intmap-set e-src eid src-v))
   (define new-e-dst (intmap-set e-dst eid dst-v))
 
-  ;; in-edges / out-edges
   (define src-out (intmap-ref out-e src-v intbits-empty))
   (define dst-in (intmap-ref in-e dst-v intbits-empty))
   (define new-out-e (intmap-set out-e src-v (intbits-set src-out eid)))
   (define new-in-e (intmap-set in-e dst-v (intbits-set dst-in eid)))
 
-  ;; 三层邻接
   (define src-adj (intmap-ref adj src-v intmap-empty))
   (define src-dst-edges (intmap-ref src-adj dst-v intbits-empty))
   (define new-src-adj (intmap-set src-adj dst-v (intbits-set src-dst-edges eid)))
@@ -382,66 +415,82 @@
 (define (graph-successors-impl g vid)
   (define v-adj (intmap-ref (graph-adjacency g) vid #f))
   (if v-adj
-      (for/fold ([bs intbits-empty])
-                ([kv (in-intmap-pairs v-adj)])
-        (intbits-set bs (car kv)))
+      (for/intbits ([kv (in-intmap-pairs v-adj)])
+        (car kv))
       intbits-empty))
 
 (define (graph-predecessors-impl g vid)
   (define in-e (graph-in-edges-impl g vid))
-  (for/fold ([bs intbits-empty])
-            ([eid (in-intbits in-e)])
-    (intbits-set bs (graph-edge-src-impl g eid))))
+  (for/intbits ([eid (in-intbits in-e)])
+    (graph-edge-src-impl g eid)))
 
 ;; ============================================================
-;; 安全 API（原 graph.rkt）
+;; 安全 API
 ;; ============================================================
 
-;; ---- 输入校验 ----
+(define (check-graph who g all-args)
+  (unless (graph? g)
+    (apply raise-argument-error who "graph?" 0 all-args)))
 
-(define (check-vertex-id who g v pos)
+(define (check-vertex-id who g v pos all-args)
   (unless (vertex-id? v)
-    (raise-argument-error who "vertex-id?" pos v))
+    (apply raise-argument-error who "vertex-id?" pos all-args))
   (unless (graph-vertex?-impl g (vertex-id-val v))
-    (error who "vertex does not exist in graph: ~a" v)))
+    (raise-arguments-error who
+                           "vertex does not exist in graph"
+                           "vertex" v)))
 
-(define (check-edge-id who g e pos)
+(define (check-edge-id who g e pos all-args)
   (unless (edge-id? e)
-    (raise-argument-error who "edge-id?" pos e))
+    (apply raise-argument-error who "edge-id?" pos all-args))
   (unless (graph-edge?-impl g (edge-id-val e))
-    (error who "edge does not exist in graph: ~a" e)))
+    (raise-arguments-error who
+                           "edge does not exist in graph"
+                           "edge" e)))
 
 ;; ---- 顶点操作 ----
 
 (define (graph-add-vertex g)
+  (check-graph 'graph-add-vertex g (list g))
   (define-values (g* vid) (graph-add-vertex-impl g))
   (values g* (vertex-id vid)))
 
 (define (graph-vertex? g v)
+  (check-graph 'graph-vertex? g (list g v))
   (if (vertex-id? v)
       (graph-vertex?-impl g (vertex-id-val v))
       #f))
 
 (define (graph-vertices-set g)
+  (check-graph 'graph-vertices-set g (list g))
   (for/pvector ([v (in-intbits (graph-vertices-set-impl g))])
     (vertex-id v)))
 
 (define (graph-vertex-count g)
+  (check-graph 'graph-vertex-count g (list g))
   (graph-vertex-count-impl g))
 
 (define (graph-remove-vertex g v)
-  (check-vertex-id 'graph-remove-vertex g v 1)
+  (define args (list g v))
+  (check-graph 'graph-remove-vertex g args)
+  (check-vertex-id 'graph-remove-vertex g v 1 args)
   (define vid (vertex-id-val v))
   (define in-e (graph-in-edges-impl g vid))
   (define out-e (graph-out-edges-impl g vid))
   (unless (intbits-empty? in-e)
-    (error 'graph-remove-vertex "vertex has in-edges: ~a" v))
+    (raise-arguments-error 'graph-remove-vertex
+                           "vertex has in-edges"
+                           "vertex" v))
   (unless (intbits-empty? out-e)
-    (error 'graph-remove-vertex "vertex has out-edges: ~a" v))
+    (raise-arguments-error 'graph-remove-vertex
+                           "vertex has out-edges"
+                           "vertex" v))
   (graph-remove-vertex-impl g vid))
 
 (define (graph-remove-vertex* g v)
-  (check-vertex-id 'graph-remove-vertex* g v 1)
+  (define args (list g v))
+  (check-graph 'graph-remove-vertex* g args)
+  (check-vertex-id 'graph-remove-vertex* g v 1 args)
   (define vid (vertex-id-val v))
   (define in-e (graph-in-edges-impl g vid))
   (define out-e (graph-out-edges-impl g vid))
@@ -457,74 +506,102 @@
 ;; ---- 边操作 ----
 
 (define (graph-add-edge g src dst)
-  (check-vertex-id 'graph-add-edge g src 1)
-  (check-vertex-id 'graph-add-edge g dst 2)
+  (define args (list g src dst))
+  (check-graph 'graph-add-edge g args)
+  (check-vertex-id 'graph-add-edge g src 1 args)
+  (check-vertex-id 'graph-add-edge g dst 2 args)
   (define-values (g* eid)
     (graph-add-edge-impl g (vertex-id-val src) (vertex-id-val dst)))
   (values g* (edge-id eid)))
 
 (define (graph-add-edge-pair g v1 v2)
-  (check-vertex-id 'graph-add-edge-pair g v1 1)
-  (check-vertex-id 'graph-add-edge-pair g v2 2)
+  (define args (list g v1 v2))
+  (check-graph 'graph-add-edge-pair g args)
+  (check-vertex-id 'graph-add-edge-pair g v1 1 args)
+  (check-vertex-id 'graph-add-edge-pair g v2 2 args)
   (define-values (g* e1 e2)
     (graph-add-edge-pair-impl g (vertex-id-val v1) (vertex-id-val v2)))
   (values g* (edge-id e1) (edge-id e2)))
 
 (define (graph-edge? g e)
+  (check-graph 'graph-edge? g (list g e))
   (if (edge-id? e)
       (graph-edge?-impl g (edge-id-val e))
       #f))
 
 (define (graph-edges-set g)
+  (check-graph 'graph-edges-set g (list g))
   (for/pvector ([e (in-intbits (graph-edges-set-impl g))])
     (edge-id e)))
 
 (define (graph-edge-count g)
+  (check-graph 'graph-edge-count g (list g))
   (graph-edge-count-impl g))
 
 (define (graph-edge-src g e)
-  (check-edge-id 'graph-edge-src g e 1)
+  (define args (list g e))
+  (check-graph 'graph-edge-src g args)
+  (check-edge-id 'graph-edge-src g e 1 args)
   (vertex-id (graph-edge-src-impl g (edge-id-val e))))
 
 (define (graph-edge-dst g e)
-  (check-edge-id 'graph-edge-dst g e 1)
+  (define args (list g e))
+  (check-graph 'graph-edge-dst g args)
+  (check-edge-id 'graph-edge-dst g e 1 args)
   (vertex-id (graph-edge-dst-impl g (edge-id-val e))))
 
 (define (graph-edge-endpoints g e)
-  (check-edge-id 'graph-edge-endpoints g e 1)
+  (define args (list g e))
+  (check-graph 'graph-edge-endpoints g args)
+  (check-edge-id 'graph-edge-endpoints g e 1 args)
   (define-values (src dst) (graph-edge-endpoints-impl g (edge-id-val e)))
   (values (vertex-id src) (vertex-id dst)))
 
 (define (graph-edge-pair g e)
-  (check-edge-id 'graph-edge-pair g e 1)
+  (define args (list g e))
+  (check-graph 'graph-edge-pair g args)
+  (check-edge-id 'graph-edge-pair g e 1 args)
   (define paired (graph-edge-pair-impl g (edge-id-val e)))
   (and paired (edge-id paired)))
 
 (define (graph-remove-edge g e)
-  (check-edge-id 'graph-remove-edge g e 1)
+  (define args (list g e))
+  (check-graph 'graph-remove-edge g args)
+  (check-edge-id 'graph-remove-edge g e 1 args)
   (graph-remove-edge-impl g (edge-id-val e)))
 
 (define (graph-remove-edge* g e)
-  (check-edge-id 'graph-remove-edge* g e 1)
+  (define args (list g e))
+  (check-graph 'graph-remove-edge* g args)
+  (check-edge-id 'graph-remove-edge* g e 1 args)
   (graph-remove-edge*-impl g (edge-id-val e)))
 
 (define (graph-remove-edge-between g src dst)
-  (check-vertex-id 'graph-remove-edge-between g src 1)
-  (check-vertex-id 'graph-remove-edge-between g dst 2)
+  (define args (list g src dst))
+  (check-graph 'graph-remove-edge-between g args)
+  (check-vertex-id 'graph-remove-edge-between g src 1 args)
+  (check-vertex-id 'graph-remove-edge-between g dst 2 args)
   (define edges
     (graph-edges-between-impl g (vertex-id-val src) (vertex-id-val dst)))
   (cond
     [(intbits-empty? edges)
-     (error 'graph-remove-edge-between "no edge from ~a to ~a" src dst)]
+     (raise-arguments-error 'graph-remove-edge-between
+                            "no edge between vertices"
+                            "src" src
+                            "dst" dst)]
     [(> (intbits-count edges) 1)
-     (error 'graph-remove-edge-between
-            "multiple edges from ~a to ~a, use graph-remove-edges-between" src dst)]
+     (raise-arguments-error 'graph-remove-edge-between
+                            "multiple edges between vertices; use graph-remove-edges-between"
+                            "src" src
+                            "dst" dst)]
     [else
      (graph-remove-edge-impl g (intbits-first edges))]))
 
 (define (graph-remove-edges-between g src dst)
-  (check-vertex-id 'graph-remove-edges-between g src 1)
-  (check-vertex-id 'graph-remove-edges-between g dst 2)
+  (define args (list g src dst))
+  (check-graph 'graph-remove-edges-between g args)
+  (check-vertex-id 'graph-remove-edges-between g src 1 args)
+  (check-vertex-id 'graph-remove-edges-between g dst 2 args)
   (define edges
     (graph-edges-between-impl g (vertex-id-val src) (vertex-id-val dst)))
   (for/fold ([g g])
@@ -534,89 +611,145 @@
 ;; ---- 邻接查询 ----
 
 (define (graph-in-edges g v)
-  (check-vertex-id 'graph-in-edges g v 1)
+  (define args (list g v))
+  (check-graph 'graph-in-edges g args)
+  (check-vertex-id 'graph-in-edges g v 1 args)
   (for/pvector ([e (in-intbits (graph-in-edges-impl g (vertex-id-val v)))])
     (edge-id e)))
 
 (define (graph-out-edges g v)
-  (check-vertex-id 'graph-out-edges g v 1)
+  (define args (list g v))
+  (check-graph 'graph-out-edges g args)
+  (check-vertex-id 'graph-out-edges g v 1 args)
   (for/pvector ([e (in-intbits (graph-out-edges-impl g (vertex-id-val v)))])
     (edge-id e)))
 
 (define (graph-in-degree g v)
-  (check-vertex-id 'graph-in-degree g v 1)
+  (define args (list g v))
+  (check-graph 'graph-in-degree g args)
+  (check-vertex-id 'graph-in-degree g v 1 args)
   (graph-in-degree-impl g (vertex-id-val v)))
 
 (define (graph-out-degree g v)
-  (check-vertex-id 'graph-out-degree g v 1)
+  (define args (list g v))
+  (check-graph 'graph-out-degree g args)
+  (check-vertex-id 'graph-out-degree g v 1 args)
   (graph-out-degree-impl g (vertex-id-val v)))
 
 (define (graph-edges-between g src dst)
-  (check-vertex-id 'graph-edges-between g src 1)
-  (check-vertex-id 'graph-edges-between g dst 2)
+  (define args (list g src dst))
+  (check-graph 'graph-edges-between g args)
+  (check-vertex-id 'graph-edges-between g src 1 args)
+  (check-vertex-id 'graph-edges-between g dst 2 args)
   (for/pvector ([e (in-intbits (graph-edges-between-impl
                                 g (vertex-id-val src) (vertex-id-val dst)))])
     (edge-id e)))
 
 (define (graph-has-edge-to? g src dst)
-  (check-vertex-id 'graph-has-edge-to? g src 1)
-  (check-vertex-id 'graph-has-edge-to? g dst 2)
+  (define args (list g src dst))
+  (check-graph 'graph-has-edge-to? g args)
+  (check-vertex-id 'graph-has-edge-to? g src 1 args)
+  (check-vertex-id 'graph-has-edge-to? g dst 2 args)
   (graph-has-edge-to?-impl g (vertex-id-val src) (vertex-id-val dst)))
 
 (define (graph-successors g v)
-  (check-vertex-id 'graph-successors g v 1)
+  (define args (list g v))
+  (check-graph 'graph-successors g args)
+  (check-vertex-id 'graph-successors g v 1 args)
   (for/pvector ([vid (in-intbits (graph-successors-impl g (vertex-id-val v)))])
     (vertex-id vid)))
 
 (define (graph-predecessors g v)
-  (check-vertex-id 'graph-predecessors g v 1)
+  (define args (list g v))
+  (check-graph 'graph-predecessors g args)
+  (check-vertex-id 'graph-predecessors g v 1 args)
   (for/pvector ([vid (in-intbits (graph-predecessors-impl g (vertex-id-val v)))])
     (vertex-id vid)))
 
 ;; ---- 迭代 ----
 
 (define (in-graph-vertices g)
-  (in-generator
-    (for ([v (in-intbits (graph-vertices-set-impl g))])
-      (yield (vertex-id v)))))
+  (check-graph 'in-graph-vertices g (list g))
+  (sequence-map vertex-id (in-intbits (graph-vertices-set-impl g))))
 
 (define (in-graph-edges g)
-  (in-generator
-    (for ([e (in-intbits (graph-edges-set-impl g))])
-      (yield (edge-id e)))))
+  (check-graph 'in-graph-edges g (list g))
+  (sequence-map edge-id (in-intbits (graph-edges-set-impl g))))
 
+;; Three-valued sequence yielding (values edge-id src-vertex-id dst-vertex-id)
 (define (in-graph-out-edges g v)
-  (check-vertex-id 'in-graph-out-edges g v 1)
+  (define args (list g v))
+  (check-graph 'in-graph-out-edges g args)
+  (check-vertex-id 'in-graph-out-edges g v 1 args)
   (define vid (vertex-id-val v))
-  (in-generator
-    (for ([eid (in-intbits (graph-out-edges-impl g vid))])
-      (define-values (src dst) (graph-edge-endpoints-impl g eid))
-      (yield (values (edge-id eid) (vertex-id src) (vertex-id dst))))))
+  (define out-eids (intbits->list (graph-out-edges-impl g vid)))
+  (make-do-sequence
+   (lambda ()
+     (values
+      (lambda (st)
+        (define eid (car st))
+        (define-values (src dst) (graph-edge-endpoints-impl g eid))
+        (values (edge-id eid) (vertex-id src) (vertex-id dst)))
+      cdr
+      out-eids
+      pair?
+      #f
+      #f))))
 
 (define (in-graph-successors g v)
-  (check-vertex-id 'in-graph-successors g v 1)
-  (in-generator
-    (for ([vid (in-intbits (graph-successors-impl g (vertex-id-val v)))])
-      (yield (vertex-id vid)))))
+  (define args (list g v))
+  (check-graph 'in-graph-successors g args)
+  (check-vertex-id 'in-graph-successors g v 1 args)
+  (sequence-map vertex-id (in-intbits (graph-successors-impl g (vertex-id-val v)))))
 
 (define (in-graph-predecessors g v)
-  (check-vertex-id 'in-graph-predecessors g v 1)
-  (in-generator
-    (for ([vid (in-intbits (graph-predecessors-impl g (vertex-id-val v)))])
-      (yield (vertex-id vid)))))
+  (define args (list g v))
+  (check-graph 'in-graph-predecessors g args)
+  (check-vertex-id 'in-graph-predecessors g v 1 args)
+  (sequence-map vertex-id (in-intbits (graph-predecessors-impl g (vertex-id-val v)))))
 
 ;; ============================================================
-;; SCC 算法（原 graph/scc.rkt）
+;; 节点解析与参数化校验辅助
 ;; ============================================================
 
-;; graph-scc: Graph -> pvector[intbits]
-;; Tarjan；返回逆拓扑序的 SCC（每个 SCC 是顶点值的 intbits 集合）。
+(define (resolve-view-node-id who g pos all-args node)
+  (cond
+    [(graph? g)
+     (check-vertex-id who g node pos all-args)
+     (vertex-id-val node)]
+    [(ugraph? g)
+     (or (ugraph-vertex->id g node)
+         (raise-arguments-error who
+                                "vertex does not exist in graph"
+                                "vertex" node))]
+    [else
+     (define id (graph-view-node->id g node))
+     (unless (and (exact-nonnegative-integer? id)
+                  (intbits-ref (graph-view-vertex-bits g) id))
+       (raise-arguments-error who
+                              "vertex does not exist in graph"
+                              "vertex" node))
+     id]))
+
+(define (check-pvector-arg who pv pos all-args)
+  (unless (pvector? pv)
+    (apply raise-argument-error who "pvector?" pos all-args)))
+
+(define (check-proc1-arg who proc pos all-args)
+  (unless (and (procedure? proc) (procedure-arity-includes? proc 1))
+    (apply raise-argument-error who "(procedure-arity-includes/c 1)" pos all-args)))
+
+;; ============================================================
+;; SCC 算法
+;; ============================================================
+
 (define (graph-scc g)
+  (check-graph-object 'graph-scc g 0 (list g))
   (define vertices (graph-view-vertex-bits g))
 
   (define index-counter 0)
-  (define index intmap-empty)     ; vertex-val -> int
-  (define lowlink intmap-empty)   ; vertex-val -> int
+  (define index intmap-empty)
+  (define lowlink intmap-empty)
   (define on-stack intbits-empty)
   (define stack (pvector-empty))
   (define sccs (pvector-empty))
@@ -641,16 +774,16 @@
          (set! lowlink (intmap-set lowlink v new-low))]))
 
     (when (= (intmap-ref lowlink v 0) (intmap-ref index v 0))
-      (define-values (scc new-stack)
-        (let loop ([component intbits-empty] [stk stack])
+      (define-values (members new-stack)
+        (let loop ([acc null] [stk stack])
           (define-values (top stk*) (pvector-pop-right stk))
           (set! on-stack (intbits-clear on-stack top))
-          (define new-component (intbits-set component top))
+          (define acc* (cons top acc))
           (if (= top v)
-              (values new-component stk*)
-              (loop new-component stk*))))
+              (values acc* stk*)
+              (loop acc* stk*))))
       (set! stack new-stack)
-      (set! sccs (pvector-cons-right sccs scc))))
+      (set! sccs (pvector-cons-right sccs (list->intbits members)))))
 
   (for ([v (in-intbits/descending vertices)])
     (unless (intmap-has-key? index v)
@@ -658,11 +791,8 @@
 
   sccs)
 
-;; graph-condensation: Graph -> (values node->scc scc-nodes scc-successors)
-;;   node->scc     : intmap[vertex-val -> scc-idx]
-;;   scc-nodes     : pvector[intbits]
-;;   scc-successors: procedure (scc-idx -> intbits of scc-idx)
 (define (graph-condensation g)
+  (check-graph-object 'graph-condensation g 0 (list g))
   (define sccs (graph-scc g))
 
   (define node->scc
@@ -686,15 +816,19 @@
             (let ([existing (intmap-ref adj* src-scc intbits-empty)])
               (intmap-set adj* src-scc (intbits-set existing dst-scc)))))))
 
-  (define (scc-successors scc-id)
-    (intmap-ref scc-adj scc-id intbits-empty))
+  (define (scc-successors scc-idx)
+    (unless (exact-nonnegative-integer? scc-idx)
+      (raise-argument-error 'scc-successors "exact-nonnegative-integer?" scc-idx))
+    (intmap-ref scc-adj scc-idx intbits-empty))
 
   (values node->scc sccs scc-successors))
 
-;; ---- 参数化 SCC（节点判等 = equal?；node-compare 仅保留占位）----
+;; ---- 参数化 SCC ----
 
-;; scc-tarjan: node-compare nodes get-successors -> pvector[pvector]
 (define (scc-tarjan node-compare nodes get-successors)
+  (define args (list node-compare nodes get-successors))
+  (check-pvector-arg 'scc-tarjan nodes 1 args)
+  (check-proc1-arg 'scc-tarjan get-successors 2 args)
   (define index-counter 0)
   (define index (hash))
   (define lowlink (hash))
@@ -738,8 +872,11 @@
 
   sccs)
 
-;; scc-kosaraju: node-compare nodes get-successors get-predecessors -> pvector[pvector]
 (define (scc-kosaraju node-compare nodes get-successors get-predecessors)
+  (define args (list node-compare nodes get-successors get-predecessors))
+  (check-pvector-arg 'scc-kosaraju nodes 1 args)
+  (check-proc1-arg 'scc-kosaraju get-successors 2 args)
+  (check-proc1-arg 'scc-kosaraju get-predecessors 3 args)
   (define visited (hash))
   (define finish-order (pvector-empty))
 
@@ -772,12 +909,10 @@
 
   sccs)
 
-;; condensation-graph: node-compare nodes get-successors ->
-;;   (values node->scc-id scc-nodes scc-successors)
-;;   node->scc-id  : 不可变 hash[node -> scc-id]
-;;   scc-nodes     : pvector[pvector]
-;;   scc-successors: procedure (scc-id -> pvector of scc-ids, 升序)
 (define (condensation-graph node-compare nodes get-successors)
+  (define args (list node-compare nodes get-successors))
+  (check-pvector-arg 'condensation-graph nodes 1 args)
+  (check-proc1-arg 'condensation-graph get-successors 2 args)
   (define sccs (scc-tarjan node-compare nodes get-successors))
 
   (define node->scc-id
@@ -788,7 +923,6 @@
                 ([node (in-pvector scc)])
         (hash-set m* node id))))
 
-  ;; SCC 邻接: intmap[src-scc -> intmap[dst-scc -> #t]] (键升序 = 原 integer-compare 序)
   (define scc-adj
     (for/fold ([adj intmap-empty])
               ([node (in-pvector nodes)])
@@ -801,27 +935,43 @@
             (let ([existing (intmap-ref adj* src-scc intmap-empty)])
               (intmap-set adj* src-scc (intmap-set existing dst-scc #t)))))))
 
-  (define (scc-successors scc-id)
-    (define adj-map (intmap-ref scc-adj scc-id intmap-empty))
+  (define (scc-successors scc-idx)
+    (unless (exact-nonnegative-integer? scc-idx)
+      (raise-argument-error 'scc-successors "exact-nonnegative-integer?" scc-idx))
+    (define adj-map (intmap-ref scc-adj scc-idx intmap-empty))
     (list->pvector
      (for/list ([k (in-intmap-keys adj-map)]) k)))
 
   (values node->scc-id sccs scc-successors))
 
-;; scc-id: node->scc-id (dict) + node -> integer SCC id
+;; scc-id: supports both intmap (returned by graph-condensation) and dict (returned by condensation-graph)
 (define (scc-id node->scc-id node)
-  (dict-ref node->scc-id node #f))
+  (cond
+    [(intmap? node->scc-id)
+     (cond
+       [(vertex-id? node) (intmap-ref node->scc-id (vertex-id-val node) #f)]
+       [(exact-integer? node) (intmap-ref node->scc-id node #f)]
+       [else #f])]
+    [(dict? node->scc-id)
+     (dict-ref node->scc-id node #f)]
+    [else
+     (raise-argument-error 'scc-id "(or/c intmap? dict?)" 0 node->scc-id node)]))
 
-;; scc-members: scc-nodes scc-id -> pvector
 (define (scc-members scc-nodes scc-id)
+  (unless (pvector? scc-nodes)
+    (raise-argument-error 'scc-members "pvector?" 0 scc-nodes scc-id))
+  (unless (exact-nonnegative-integer? scc-id)
+    (raise-argument-error 'scc-members "exact-nonnegative-integer?" 1 scc-nodes scc-id))
   (pvector-ref scc-nodes scc-id))
 
 ;; ============================================================
-;; 遍历算法（原 graph/traversal.rkt）
+;; 遍历算法
 ;; ============================================================
 
-;; graph-dfs-preorder: Graph, vertex-id -> pvector[vertex-val]
 (define (graph-dfs-preorder g start)
+  (define args (list g start))
+  (check-graph-object 'graph-dfs-preorder g 0 args)
+  (define start-val (resolve-view-node-id 'graph-dfs-preorder g 1 args start))
   (define visited intbits-empty)
 
   (define (visit v result)
@@ -834,10 +984,12 @@
                  ([succ (in-intbits/descending (graph-view-succ-bits g v))])
          (visit succ r))]))
 
-  (visit (graph-view-node->id g start) (pvector-empty)))
+  (visit start-val (pvector-empty)))
 
-;; graph-dfs-postorder: Graph, vertex-id -> pvector[vertex-val]
 (define (graph-dfs-postorder g start)
+  (define args (list g start))
+  (check-graph-object 'graph-dfs-postorder g 0 args)
+  (define start-val (resolve-view-node-id 'graph-dfs-postorder g 1 args start))
   (define visited intbits-empty)
 
   (define (visit v result)
@@ -851,15 +1003,31 @@
            (visit succ r)))
        (pvector-cons-right result* v)]))
 
-  (visit (graph-view-node->id g start) (pvector-empty)))
+  (visit start-val (pvector-empty)))
 
-;; graph-dfs-reverse-postorder: Graph, vertex-id -> pvector[vertex-val]
 (define (graph-dfs-reverse-postorder g start)
-  (pvector-reverse (graph-dfs-postorder g start)))
+  (define args (list g start))
+  (check-graph-object 'graph-dfs-reverse-postorder g 0 args)
+  (define start-val (resolve-view-node-id 'graph-dfs-reverse-postorder g 1 args start))
+  (define visited intbits-empty)
 
-;; graph-bfs: Graph, vertex-id -> pvector[vertex-val]
+  (define (visit v result)
+    (cond
+      [(intbits-ref visited v) result]
+      [else
+       (set! visited (intbits-set visited v))
+       (define result*
+         (for/fold ([r result])
+                   ([succ (in-intbits/descending (graph-view-succ-bits g v))])
+           (visit succ r)))
+       (pvector-cons-right result* v)]))
+
+  (pvector-reverse (visit start-val (pvector-empty))))
+
 (define (graph-bfs g start)
-  (define start-val (graph-view-node->id g start))
+  (define args (list g start))
+  (check-graph-object 'graph-bfs g 0 args)
+  (define start-val (resolve-view-node-id 'graph-bfs g 1 args start))
   (define visited (intbits-set intbits-empty start-val))
 
   (let loop ([queue (pvector-cons-right (pvector-empty) start-val)]
@@ -879,8 +1047,8 @@
        (set! visited new-visited)
        (loop new-queue result*)])))
 
-;; graph-topo-sort: Graph -> pvector[vertex-val] or #f (Kahn)
 (define (graph-topo-sort g)
+  (check-graph-object 'graph-topo-sort g 0 (list g))
   (define vertices (graph-view-vertex-bits g))
   (define in-degree
     (for/fold ([m intmap-empty])
@@ -917,10 +1085,10 @@
                (values q d*))))
        (loop new-queue result* new-degrees)])))
 
-;; ---- 参数化遍历（节点判等 = equal?）----
+;; ---- 参数化遍历 ----
 
-;; dfs-preorder: node-compare get-successors start -> pvector
 (define (dfs-preorder node-compare get-successors start)
+  (check-proc1-arg 'dfs-preorder get-successors 1 (list node-compare get-successors start))
   (define visited (hash))
 
   (define (visit node result)
@@ -935,8 +1103,8 @@
 
   (visit start (pvector-empty)))
 
-;; dfs-postorder: node-compare get-successors start -> pvector
 (define (dfs-postorder node-compare get-successors start)
+  (check-proc1-arg 'dfs-postorder get-successors 1 (list node-compare get-successors start))
   (define visited (hash))
 
   (define (visit node result)
@@ -952,12 +1120,12 @@
 
   (visit start (pvector-empty)))
 
-;; dfs-reverse-postorder: node-compare get-successors start -> pvector
 (define (dfs-reverse-postorder node-compare get-successors start)
+  (check-proc1-arg 'dfs-reverse-postorder get-successors 1 (list node-compare get-successors start))
   (pvector-reverse (dfs-postorder node-compare get-successors start)))
 
-;; bfs: node-compare get-successors start -> pvector
 (define (bfs node-compare get-successors start)
+  (check-proc1-arg 'bfs get-successors 1 (list node-compare get-successors start))
   (define visited (hash-set (hash) start #t))
 
   (let loop ([queue (pvector-cons-right (pvector-empty) start)]
@@ -977,9 +1145,11 @@
        (set! visited new-visited)
        (loop new-queue result*)])))
 
-;; topology-sort: node-compare nodes get-successors get-predecessors
-;;   -> pvector or #f
 (define (topology-sort node-compare nodes get-successors get-predecessors)
+  (define args (list node-compare nodes get-successors get-predecessors))
+  (check-pvector-arg 'topology-sort nodes 1 args)
+  (check-proc1-arg 'topology-sort get-successors 2 args)
+  (check-proc1-arg 'topology-sort get-predecessors 3 args)
   (define in-degree
     (for/fold ([m (hash)])
               ([node (in-pvector nodes)])
@@ -1014,11 +1184,13 @@
        (loop new-queue result* new-degrees)])))
 
 ;; ============================================================
-;; 可达性 / 路径算法（原 graph/reachability.rkt）
+;; 可达性 / 路径算法
 ;; ============================================================
 
-;; graph-reachable-from: Graph, vertex-id -> intbits
 (define (graph-reachable-from g start)
+  (define args (list g start))
+  (check-graph-object 'graph-reachable-from g 0 args)
+  (define start-val (resolve-view-node-id 'graph-reachable-from g 1 args start))
   (define visited intbits-empty)
 
   (define (visit v)
@@ -1027,11 +1199,19 @@
       (for ([succ (in-intbits/descending (graph-view-succ-bits g v))])
         (visit succ))))
 
-  (visit (graph-view-node->id g start))
+  (visit start-val)
   visited)
 
-;; graph-reachable-from-set: Graph, intbits -> intbits
 (define (graph-reachable-from-set g starts)
+  (define args (list g starts))
+  (check-graph-object 'graph-reachable-from-set g 0 args)
+  (unless (intbits-finite? starts)
+    (raise-argument-error 'graph-reachable-from-set "intbits-finite?" 1 g starts))
+  (define valid-verts (graph-view-vertex-bits g))
+  (unless (intbits-subset? starts valid-verts)
+    (raise-arguments-error 'graph-reachable-from-set
+                           "starting vertex set contains vertex not in graph"
+                           "invalid vertex bits" (intbits-subtract starts valid-verts)))
   (define visited intbits-empty)
 
   (define (visit v)
@@ -1044,9 +1224,11 @@
     (visit start))
   visited)
 
-;; graph-find-path: Graph, vertex-id, vertex-id -> pvector[vertex-val] or #f
 (define (graph-find-path g start end)
-  (define end-val (graph-view-node->id g end))
+  (define args (list g start end))
+  (check-graph-object 'graph-find-path g 0 args)
+  (define start-val (resolve-view-node-id 'graph-find-path g 1 args start))
+  (define end-val (resolve-view-node-id 'graph-find-path g 2 args end))
   (define visited intbits-empty)
 
   (define (search v path)
@@ -1060,11 +1242,13 @@
        (for/or ([succ (in-intbits/descending (graph-view-succ-bits g v))])
          (search succ path*))]))
 
-  (search (graph-view-node->id g start) (pvector-empty)))
+  (search start-val (pvector-empty)))
 
-;; graph-all-paths: Graph, vertex-id, vertex-id -> pvector[pvector[vertex-val]]
 (define (graph-all-paths g start end)
-  (define end-val (graph-view-node->id g end))
+  (define args (list g start end))
+  (check-graph-object 'graph-all-paths g 0 args)
+  (define start-val (resolve-view-node-id 'graph-all-paths g 1 args start))
+  (define end-val (resolve-view-node-id 'graph-all-paths g 2 args end))
 
   (define (search v path visited)
     (cond
@@ -1078,12 +1262,12 @@
                  ([succ (in-intbits/descending (graph-view-succ-bits g v))])
          (pvector-append paths (search succ path* new-visited)))]))
 
-  (search (graph-view-node->id g start) (pvector-empty) intbits-empty))
+  (search start-val (pvector-empty) intbits-empty))
 
-;; ---- 参数化可达性（节点判等 = equal?）----
+;; ---- 参数化可达性 ----
 
-;; reachable-from: node-compare get-successors start -> pvector
 (define (reachable-from node-compare get-successors start)
+  (check-proc1-arg 'reachable-from get-successors 1 (list node-compare get-successors start))
   (define visited (hash))
 
   (define (visit node result)
@@ -1098,9 +1282,10 @@
 
   (visit start (pvector-empty)))
 
-;; reachable-from-set: node-compare get-successors starts
-;;   -> 不可变 hash 集合 (node -> #t)  [原为 ordered-map 集合]
 (define (reachable-from-set node-compare get-successors starts)
+  (define args (list node-compare get-successors starts))
+  (check-proc1-arg 'reachable-from-set get-successors 1 args)
+  (check-pvector-arg 'reachable-from-set starts 2 args)
   (define visited (hash))
 
   (define (visit node)
@@ -1113,8 +1298,8 @@
     (visit start))
   visited)
 
-;; find-path: node-compare get-successors start end -> pvector or #f
 (define (find-path node-compare get-successors start end)
+  (check-proc1-arg 'find-path get-successors 1 (list node-compare get-successors start end))
   (define visited (hash))
 
   (define (search node path)
@@ -1130,8 +1315,8 @@
 
   (search start (pvector-empty)))
 
-;; all-paths: node-compare get-successors start end -> pvector[pvector]
 (define (all-paths node-compare get-successors start end)
+  (check-proc1-arg 'all-paths get-successors 1 (list node-compare get-successors start end))
   (define (search node path visited)
     (cond
       [(equal? node end)
@@ -1150,20 +1335,16 @@
 ;; Exports
 ;; ============================================================
 
-;; ID 类型 — 不导出构造器
 (provide vertex-id? vertex-id-val)
 (provide edge-id? edge-id-val)
 (provide vertex-id-compare edge-id-compare)
 
-;; Graph struct
 (provide graph graph? graph-empty)
 
-;; 顶点操作
 (provide graph-add-vertex)
 (provide graph-remove-vertex graph-remove-vertex*)
 (provide graph-vertex? graph-vertices-set graph-vertex-count)
 
-;; 边操作
 (provide graph-add-edge graph-add-edge-pair)
 (provide graph-remove-edge graph-remove-edge*)
 (provide graph-remove-edge-between graph-remove-edges-between)
@@ -1171,28 +1352,23 @@
 (provide graph-edge-src graph-edge-dst graph-edge-endpoints)
 (provide graph-edge-pair)
 
-;; 邻接查询
 (provide graph-in-edges graph-out-edges)
 (provide graph-in-degree graph-out-degree)
 (provide graph-edges-between graph-has-edge-to?)
 (provide graph-successors graph-predecessors)
 
-;; 迭代
 (provide in-graph-vertices in-graph-edges)
 (provide in-graph-out-edges)
 (provide in-graph-successors in-graph-predecessors)
 
-;; SCC 算法（原 graph-scc.rkt / graph-algorithms.rkt）
 (provide graph-scc graph-condensation)
 (provide scc-tarjan scc-kosaraju condensation-graph)
 (provide scc-id scc-members)
 
-;; 遍历算法
 (provide graph-dfs-preorder graph-dfs-postorder graph-dfs-reverse-postorder)
 (provide graph-bfs graph-topo-sort)
 (provide dfs-preorder dfs-postorder dfs-reverse-postorder bfs topology-sort)
 
-;; 可达性 / 路径算法
 (provide graph-reachable-from graph-reachable-from-set)
 (provide graph-find-path graph-all-paths)
 (provide reachable-from reachable-from-set find-path all-paths)
@@ -1200,32 +1376,7 @@
 ;; ============================================================
 ;; ugraph — 无向紧凑图 (undirected graph)
 ;; ============================================================
-;;
-;; 与上面的 graph (有向标注多重图, intmap[v→intmap[v→intbits]]) 互补:
-;; ugraph 是**无向、无标注、无重边的简单图**, 用 pvector[intbits] 紧凑表示,
-;; 面向"稠密整数顶点 + 极快 degree/邻居集运算"的场景 (寄存器干涉图是典型)。
-;;
-;; 三原语各司其职:
-;;   - intbits : 每顶点邻居集 = 位集 (has-edge? 位测、degree = popcount、
-;;               neighbors 直接是集合可做位运算)。
-;;   - pvector : id → 邻接位集 的持久数组 (函数式 O(log n) 更新); 内插模下
-;;               另存 id → 顶点 反向表。
-;;   - immutable hash : 内插模下 顶点 → 稠密 id。持久图要求内插表也持久,
-;;               故用不可变 HAMT 而非可变 swisstable。
-;;
-;; 两种模式, 同一套 API:
-;;   - identity 整数模 (make-ugraph n): 顶点即 id ∈ [0,n), 零哈希开销——
-;;       add-edge/has-edge? 直接整数索引 pvector[intbits] (干涉图热路径)。
-;;   - 内插模 (make-ugraph): 任意 equal? 可哈希顶点, 首次出现即内插成稠密 id,
-;;       图随边增长。
-;;
-;; 修改函数式 (返回新图)。add-edge 幂等; edge-count O(1) 增量维护。
 
-;; vtoi  : #f (identity) | immutable-hash[vertex→id] (内插)
-;; itov  : #f (identity) | pvector[id→vertex]        (内插反向表)
-;; adj   : pvector[id→intbits]  邻居 id 位集
-;; nv    : fixnum 顶点数
-;; ne    : fixnum 无向边数 (O(1) 维护)
 (struct ugraph (vtoi itov adj nv ne)
   #:property prop:custom-write
   (lambda (g port mode)
@@ -1236,34 +1387,32 @@
    (define (graph-view-pred-bits g id) (pvector-ref (ugraph-adj g) id))
    (define (graph-view-node->id g node)
      (or (ugraph-vertex->id g node)
-         (raise-arguments-error 'graph-algorithm "vertex not in graph"
+         (raise-arguments-error 'graph-view-node->id
+                                "vertex not in graph"
                                 "vertex" node)))
    (define (graph-view-directed? g) #f)
    (define (graph-view-multi? g) #f)
    (define (graph-view-edge-labeled? g) #f)])
 
-;; (make-ugraph)   -> 空内插图 (任意顶点)
-;; (make-ugraph n) -> identity 整数图, 顶点 [0,n)
+(define (check-ugraph who g all-args)
+  (unless (ugraph? g)
+    (apply raise-argument-error who "ugraph?" 0 all-args)))
+
 (define make-ugraph
   (case-lambda
     [() (ugraph (hash) (pvector-empty) (pvector-empty) 0 0)]
     [(n)
      (unless (exact-nonnegative-integer? n)
        (raise-argument-error 'make-ugraph "exact-nonnegative-integer?" n))
-     (ugraph #f #f
-             (for/fold ([pv (pvector-empty)]) ([_ (in-range n)])
-               (pvector-cons-right pv intbits-empty))
-             n 0)]))
+     (ugraph #f #f (make-pvector n intbits-empty) n 0)]))
 
-;; 顶点 → id, 不存在返回 #f
 (define (ugraph-vertex->id g v)
   (cond
     [(ugraph-vtoi g) (hash-ref (ugraph-vtoi g) v #f)]
     [(and (exact-nonnegative-integer? v) (< v (ugraph-nv g))) v]
     [else #f]))
 
-;; 内插 v → (values id g')
-(define (ugraph-intern g v)
+(define (ugraph-intern who g v)
   (define vtoi (ugraph-vtoi g))
   (cond
     [vtoi
@@ -1280,63 +1429,78 @@
     [(and (exact-nonnegative-integer? v) (< v (ugraph-nv g)))
      (values v g)]
     [else
-     (raise-arguments-error 'ugraph
+     (raise-arguments-error who
                             "vertex out of range for integer-vertex graph"
-                            "vertex" v "size" (ugraph-nv g))]))
+                            "vertex" v
+                            "size" (ugraph-nv g))]))
 
 (define (ugraph-id->vertex g id)
   (if (ugraph-itov g) (pvector-ref (ugraph-itov g) id) id))
 
-;; 加入孤立顶点
 (define (ugraph-add-vertex g v)
-  (define-values (_id g*) (ugraph-intern g v))
+  (check-ugraph 'ugraph-add-vertex g (list g v))
+  (define-values (_id g*) (ugraph-intern 'ugraph-add-vertex g v))
   g*)
 
-;; 加无向边 v1-v2 (幂等)
 (define (ugraph-add-edge g v1 v2)
-  (define-values (id1 g1) (ugraph-intern g v1))
-  (define-values (id2 g2) (ugraph-intern g1 v2))
+  (check-ugraph 'ugraph-add-edge g (list g v1 v2))
+  (define-values (id1 g1) (ugraph-intern 'ugraph-add-edge g v1))
+  (define-values (id2 g2) (ugraph-intern 'ugraph-add-edge g1 v2))
   (define adj (ugraph-adj g2))
   (cond
-    [(intbits-ref (pvector-ref adj id1) id2) g2]      ; 已有此边 → 幂等
+    [(intbits-ref (pvector-ref adj id1) id2) g2]
     [else
      (define adj1 (pvector-set adj  id1 (intbits-set (pvector-ref adj  id1) id2)))
      (define adj2 (pvector-set adj1 id2 (intbits-set (pvector-ref adj1 id2) id1)))
      (ugraph (ugraph-vtoi g2) (ugraph-itov g2) adj2 (ugraph-nv g2)
              (add1 (ugraph-ne g2)))]))
 
-(define (ugraph-has-vertex? g v) (and (ugraph-vertex->id g v) #t))
+(define (ugraph-has-vertex? g v)
+  (check-ugraph 'ugraph-has-vertex? g (list g v))
+  (and (ugraph-vertex->id g v) #t))
 
-;; v1-v2 边是否存在 - O(log n)
 (define (ugraph-has-edge? g v1 v2)
+  (check-ugraph 'ugraph-has-edge? g (list g v1 v2))
   (define id1 (ugraph-vertex->id g v1))
   (define id2 (ugraph-vertex->id g v2))
   (and id1 id2 (intbits-ref (pvector-ref (ugraph-adj g) id1) id2) #t))
 
-;; v 的邻居 id 位集 (intbits)。顶点不存在 → 空位集。
 (define (ugraph-neighbors g v)
+  (check-ugraph 'ugraph-neighbors g (list g v))
   (define id (ugraph-vertex->id g v))
   (if id (pvector-ref (ugraph-adj g) id) intbits-empty))
 
-(define (ugraph-degree g v) (intbits-count (ugraph-neighbors g v)))
-(define (ugraph-vertex-count g) (ugraph-nv g))
-(define (ugraph-edge-count g) (ugraph-ne g))     ; O(1)
+(define (ugraph-degree g v)
+  (check-ugraph 'ugraph-degree g (list g v))
+  (intbits-count (ugraph-neighbors g v)))
 
-;; v 的邻居顶点序列 (按 id 升序)。identity 模即整数邻居。
+(define (ugraph-vertex-count g)
+  (check-ugraph 'ugraph-vertex-count g (list g))
+  (ugraph-nv g))
+
+(define (ugraph-edge-count g)
+  (check-ugraph 'ugraph-edge-count g (list g))
+  (ugraph-ne g))
+
 (define (in-ugraph-neighbors g v)
+  (check-ugraph 'in-ugraph-neighbors g (list g v))
   (define bits (ugraph-neighbors g v))
   (if (ugraph-itov g)
-      (in-list (for/list ([nid (in-intbits bits)]) (ugraph-id->vertex g nid)))
+      (sequence-map (lambda (nid) (ugraph-id->vertex g nid)) (in-intbits bits))
       (in-intbits bits)))
 
-(define (ugraph-adjacent g v) (for/list ([nv (in-ugraph-neighbors g v)]) nv))
+(define (ugraph-adjacent g v)
+  (check-ugraph 'ugraph-adjacent g (list g v))
+  (for/list ([nv (in-ugraph-neighbors g v)]) nv))
 
 (define (in-ugraph-vertices g)
+  (check-ugraph 'in-ugraph-vertices g (list g))
   (if (ugraph-itov g) (in-pvector (ugraph-itov g)) (in-range (ugraph-nv g))))
 
-(define (ugraph-vertices g) (for/list ([v (in-ugraph-vertices g)]) v))
+(define (ugraph-vertices g)
+  (check-ugraph 'ugraph-vertices g (list g))
+  (for/list ([v (in-ugraph-vertices g)]) v))
 
-;; ugraph 导出
 (provide make-ugraph ugraph?
          ugraph-add-vertex ugraph-add-edge
          ugraph-has-vertex? ugraph-has-edge?

@@ -5,7 +5,12 @@
          (only-in '#%kernel
                   core-pvector?
                   core-pvector-map
-                  core-pvector-length))
+                  core-pvector-length
+                  core-intmap?
+                  core-intmap-count
+                  core-intmap-empty
+                  core-intmap-range->list
+                  core-sorted-vector->intmap))
 
 (provide datum-map
          datum-has-elements?)
@@ -48,7 +53,7 @@
      [(symbol? s) (f #f s)]
      [(boolean? s) (f #f s)]
      [(number? s) (f #f s)]
-     [(or (vector? s) (box? s) (prefab-struct-key s) (hash? s) (core-pvector? s))
+     [(or (vector? s) (box? s) (prefab-struct-key s) (hash? s) (core-pvector? s) (core-intmap? s))
       (datum-map-slow tail? s (lambda (tail? s) (gf tail? s)) seen known-pairs)]
      [else (gf #f s)])))
 
@@ -85,6 +90,16 @@
       ;; a pvector is immutable, and its elements are content like a
       ;; vector's; the map rebuilds the same tree of nodes
       (f #f (core-pvector-map s (lambda (e) (loop #f e seen))))]
+     [(core-intmap? s)
+      (define n (core-intmap-count s))
+      (f #f
+         (if (zero? n)
+             (core-intmap-empty)
+             (let ([vec (make-vector n)])
+               (for ([kv (in-list (core-intmap-range->list s #f #f #t #f))]
+                     [i (in-naturals)])
+                 (vector-set! vec i (cons (car kv) (loop #f (cdr kv) seen))))
+               (core-sorted-vector->intmap vec))))]
      [(immutable-prefab-struct-key s)
       => (lambda (key)
            (f #f
@@ -105,5 +120,6 @@
       (vector? d)
       (box? d)
       (and (core-pvector? d) (positive? (core-pvector-length d)))
+      (and (core-intmap? d) (positive? (core-intmap-count d)))
       (immutable-prefab-struct-key d)
       (and (hash? d) (immutable? d) (positive? (hash-count d)))))
