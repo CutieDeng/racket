@@ -928,5 +928,56 @@
     (test "<redacted>'(hello)(hello)" get-output-string o)))
 
 ;; ----------------------------------------
+;; Chaperoned / impersonated cyclic and unquotable hash tables:
+
+(let ()
+  (struct ts (x) #:transparent)
+  (define (chap-h h)
+    (chaperone-hash h
+                    (lambda (h k) (values k (lambda (h k v) v)))
+                    (lambda (h k v) (values k v))
+                    (lambda (h k) k)
+                    (lambda (h k) k)))
+  (define (imp-h h)
+    (impersonate-hash h
+                      (lambda (h k) (values k (lambda (h k v) v)))
+                      (lambda (h k v) (values k v))
+                      (lambda (h k) k)
+                      (lambda (h k) k)))
+
+  (for ([mk (in-list (list make-hash-placeholder
+                           make-hasheq-placeholder
+                           make-hasheqv-placeholder
+                           make-hashalw-placeholder))]
+        [tag (in-list '("#hash" "#hasheq" "#hasheqv" "#hashalw"))])
+    (define ph (make-placeholder #f))
+    (placeholder-set! ph (mk (list (cons 'self ph))))
+    (define ch (chap-h (make-reader-graph ph)))
+    (define body (format "~a((self . #0=~a((self . #0#))))" tag tag))
+    (test (string-append "'" body) format "~v" ch)
+    (test body format "~s" ch)
+    (test body format "~a" ch)
+    (parameterize ([error-print-width 16])
+      (test (string-append (substring (string-append "'" body) 0 13) "...")
+            format "~.v" ch)))
+
+  (for ([mk (in-list (list make-hash make-hasheq make-hasheqv make-hashalw))]
+        [tag (in-list '("#hash" "#hasheq" "#hasheqv" "#hashalw"))])
+    (define mh (mk))
+    (hash-set! mh 'self mh)
+    (define mch (imp-h mh))
+    (define body (format "~a((self . #0=~a((self . #0#))))" tag tag))
+    (test (string-append "'" body) format "~v" mch)
+    (test body format "~s" mch)
+    (test body format "~a" mch))
+
+  (test "(hash 'k (ts 42))" format "~v" (chap-h (hash 'k (ts 42))))
+  (test "(hash 'k (ts 42))" format "~v" (imp-h (make-hash (list (cons 'k (ts 42))))))
+  (let ([ph (make-placeholder #f)])
+    (placeholder-set! ph (hash 'k (list ph (ts 42))))
+    (test "(hash 'k #0=(list '#hash((k . #0#)) (ts 42)))"
+          format "~v" (chap-h (make-reader-graph ph)))))
+
+;; ----------------------------------------
 
 (report-errs)

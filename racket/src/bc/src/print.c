@@ -549,9 +549,8 @@ static int check_cycles(Scheme_Object *obj, int for_write, Scheme_Hash_Table *ht
 	       && PRINTABLE_STRUCT(obj, pp))
 	      || scheme_is_writable_struct(obj)))
       || (pp->print_hash_table
-	  && (SAME_TYPE(t, scheme_hash_table_type)
-              || ((t >= scheme_hash_tree_type)
-                  && (t <= scheme_hash_tree_indirection_type))))) {
+	  && (SCHEME_CHAPERONE_HASHTPx(obj)
+              || SCHEME_CHAPERONE_NONEMPTY_HASHTRP(obj)))) {
     val = scheme_hash_get(ht, obj);
     if (val)
       return SCHEME_INT_VAL(val);
@@ -2376,7 +2375,7 @@ print(Scheme_Object *obj, int notdisplay, int compact, Scheme_Hash_Table *ht,
 	else
 	  print_compact_number(pp, 0);
       } else {
-        notdisplay = to_quoted(obj, pp, notdisplay);
+        notdisplay = to_quoted(orig, pp, notdisplay);
         if (notdisplay == 3)
           print_utf8_string(pp, "(hash", 0, 5);
         else
