@@ -72,9 +72,9 @@ static Scheme_Object *places_deep_copy_worker(Scheme_Object *so, Scheme_Hash_Tab
    the content of a pvector, with a table that holds only such values */
 # define mzPDC_PV_CHECK 6
 
-static Scheme_Object *strip_chaperones(Scheme_Object *so);
 #endif
 
+static Scheme_Object *strip_chaperones(Scheme_Object *so);
 static Scheme_Object *places_prepare_direct(Scheme_Object *so);
 static void log_place_event(const char *what, const char *tag, int has_amount, intptr_t amount);
 
@@ -790,13 +790,10 @@ static Scheme_Object *do_places_deep_copy(Scheme_Object *so, int mode, int gcabl
 }
 
 static Scheme_Object *places_prepare_direct(Scheme_Object *so) {
-  Scheme_Object *stripped;
-  /* strip_chaperones() gives NULL for a value that it cannot copy;
-     the check below then sees the value as it is and reports a
-     chaperone or another value that is not allowed */
-  stripped = strip_chaperones(so);
-  if (stripped)
-    so = stripped;
+  /* strip_chaperones() removes every chaperone that can be removed;
+     any chaperone or other value that is not allowed remains in place
+     and is reported by the check below */
+  so = strip_chaperones(so);
   (void)do_places_deep_copy(so, mzPDC_CHECK, 1, NULL, NULL, NULL, NULL, NULL);
   return so;
 }
@@ -2182,14 +2179,30 @@ DEEP_DONE_L:
 
 }
 
+static Scheme_Object *strip_chaperones_worker(Scheme_Object *so,
+                                              Scheme_Hash_Table *ht,
+                                              Scheme_Hash_Table *taken);
 static Scheme_Object *strip_chaperones_k(void);
 
-/* Recognizes the same shapes as places_deep_copy_worker, but also
-   allows chaperones and impersonators. The result is an
-   impersonator-free copy of `so`. */
-static Scheme_Object *strip_chaperones(Scheme_Object *so)
+/* Recognizes the same container shapes as places_deep_copy_worker,
+   while also stripping chaperones and impersonators. Any disallowed
+   or atomic value (including pvectors and their contents) is left as
+   `so` so that a subsequent places_deep_copy_worker pass either
+   copies it or rejects the exact disallowed value. */
+static Scheme_Object *strip_chaperones_worker(Scheme_Object *so,
+                                              Scheme_Hash_Table *ht,
+                                              Scheme_Hash_Table *taken)
 {
-  Scheme_Object *o;
+  Scheme_Object *o, *r;
+
+  if (SCHEME_CHAPERONEP(so))
+    o = SCHEME_CHAPERONE_VAL(so);
+  else
+    o = so;
+
+  if (!(SCHEME_PAIRP(o) || SCHEME_BOXP(o) || SCHEME_VECTORP(o)
+        || SCHEME_HASHTP(o) || SCHEME_HASHTRP(o) || SCHEME_STRUCTP(o)))
+    return so;
 
 #ifdef DO_STACK_CHECK
   {
@@ -2197,57 +2210,133 @@ static Scheme_Object *strip_chaperones(Scheme_Object *so)
     {
       Scheme_Thread *p = scheme_current_thread;
       p->ku.k.p1 = (void *)so;
+      p->ku.k.p2 = (void *)ht;
+      p->ku.k.p3 = (void *)taken;
       return scheme_handle_stack_overflow(strip_chaperones_k);
     }
   }
 #endif
 
-  if (SCHEME_CHAPERONEP(so))
-    o = SCHEME_CHAPERONE_VAL(so);
-  else
-    o = so;
+  r = scheme_hash_get(ht, so);
+  if (r) {
+    if (SAME_TYPE(SCHEME_TYPE(r), scheme_hash_tree_indirection_type))
+      scheme_hash_set(taken, r, scheme_true);
+    return r;
+  }
 
   if (SCHEME_PAIRP(o)) {
-    Scheme_Object *a, *d;
-    a = strip_chaperones(SCHEME_CAR(o));
-    if (!a) return NULL;
-    d = strip_chaperones(SCHEME_CDR(o));
-    if (!d) return NULL;
-    return scheme_make_pair(a, d);
+    Scheme_Object *pair, *a, *d;
+    pair = scheme_make_pair(scheme_false, scheme_false);
+    scheme_hash_set(ht, so, pair);
+    a = strip_chaperones_worker(SCHEME_CAR(o), ht, taken);
+    SCHEME_CAR(pair) = a;
+    d = strip_chaperones_worker(SCHEME_CDR(o), ht, taken);
+    SCHEME_CDR(pair) = d;
+    return pair;
+  } else if (SCHEME_BOXP(o)) {
+    Scheme_Object *box, *e;
+    box = scheme_box(scheme_false);
+    scheme_hash_set(ht, so, box);
+    if (SAME_OBJ(o, so))
+      e = SCHEME_BOX_VAL(so);
+    else
+      e = scheme_unbox(so);
+    e = strip_chaperones_worker(e, ht, taken);
+    SCHEME_BOX_VAL(box) = e;
+    if (SCHEME_IMMUTABLEP(o))
+      SCHEME_SET_IMMUTABLE(box);
+    return box;
   } else if (SCHEME_VECTORP(o)) {
     Scheme_Object *v, *e;
     intptr_t len = SCHEME_VEC_SIZE(o), i;
-    v = scheme_make_vector(len, NULL);
+    v = scheme_make_vector(len, scheme_false);
+    scheme_hash_set(ht, so, v);
     for (i = 0; i < len; i++) {
       if (SAME_OBJ(o, so))
         e = SCHEME_VEC_ELS(so)[i];
       else
         e = scheme_chaperone_vector_ref(so, i);
-      e = strip_chaperones(e);
-      if (!e) return NULL;
+      e = strip_chaperones_worker(e, ht, taken);
       SCHEME_VEC_ELS(v)[i] = e;
     }
+    if (SCHEME_IMMUTABLEP(o))
+      SCHEME_SET_IMMUTABLE(v);
     return v;
-  } else if (SAME_TYPE(SCHEME_TYPE(o), scheme_hash_tree_indirection_type)) {
-    /* an immutable table that reaches itself: this function does not
-       detect cycles, so the copy would not end */
-    return NULL;
   } else if (SCHEME_HASHTP(o) || SCHEME_HASHTRP(o)) {
-    return scheme_chaperone_hash_table_filtered_copy(so, strip_chaperones);
+    Scheme_Object *a[3], *nht, *idx, *key, *val;
+    Scheme_Hash_Tree *ph;
+    int eql_kind;
+
+    a[0] = o;
+    if (SCHEME_TRUEP(scheme_hash_eq_p(1, a))) {
+      nht = scheme_make_immutable_hasheq(0, NULL);
+      eql_kind = SCHEME_hashtr_eq;
+    } else if (SCHEME_TRUEP(scheme_hash_eqv_p(1, a))) {
+      nht = scheme_make_immutable_hasheqv(0, NULL);
+      eql_kind = SCHEME_hashtr_eqv;
+    } else if (SCHEME_TRUEP(scheme_hash_equal_always_p(1, a))) {
+      nht = scheme_make_immutable_hashalw(0, NULL);
+      eql_kind = SCHEME_hashtr_equal_always;
+    } else {
+      nht = scheme_make_immutable_hash(0, NULL);
+      eql_kind = SCHEME_hashtr_equal;
+    }
+
+    ph = scheme_make_hash_tree_placeholder(eql_kind);
+    scheme_hash_set(ht, so, (Scheme_Object *)ph);
+
+    a[0] = o;
+    idx = scheme_hash_table_iterate_start(1, a);
+    while (SCHEME_TRUEP(idx)) {
+      a[0] = o;
+      a[1] = idx;
+      if (SAME_OBJ(o, so)) {
+        key = scheme_hash_table_iterate_key(2, a);
+        a[0] = o;
+        a[1] = idx;
+        val = scheme_hash_table_iterate_value(2, a);
+      } else {
+        key = scheme_hash_table_iterate_key(2, a);
+        scheme_chaperone_hash_key_value("hash-iterate-key+value", so, key,
+                                        &key, &val, SCHEME_HASHTRP(o));
+      }
+      key = strip_chaperones_worker(key, ht, taken);
+      val = strip_chaperones_worker(val, ht, taken);
+      a[0] = nht;
+      a[1] = key;
+      a[2] = val;
+      nht = scheme_hash_table_put(3, a);
+
+      a[0] = o;
+      a[1] = idx;
+      idx = scheme_hash_table_iterate_next(2, a);
+    }
+
+    if (scheme_hash_get(taken, (Scheme_Object *)ph)) {
+      scheme_hash_tree_tie_placeholder(ph, (Scheme_Hash_Tree *)nht);
+      return (Scheme_Object *)ph;
+    } else {
+      scheme_hash_set(ht, so, nht);
+      return nht;
+    }
   } else if (SCHEME_STRUCTP(o)) {
-    Scheme_Structure *s = (Scheme_Structure *)(o), *s2;
+    Scheme_Structure *s = (Scheme_Structure *)o, *s2;
     Scheme_Object *e;
     intptr_t i, len = s->stype->num_slots;
-    if (!s->stype->prefab_key)
-      return NULL;
+    if (!s->stype->prefab_key
+        || !(MZ_OPT_HASH_KEY(&s->stype->iso) & STRUCT_TYPE_ALL_IMMUTABLE))
+      return so;
     s2 = (Scheme_Structure *)scheme_make_blank_prefab_struct_instance(s->stype);
+    for (i = 0; i < len; i++) {
+      s2->slots[i] = scheme_false;
+    }
+    scheme_hash_set(ht, so, (Scheme_Object *)s2);
     for (i = 0; i < len; i++) {
       if (SAME_OBJ(o, so))
         e = s->slots[i];
       else
         e = scheme_struct_ref(so, i);
-      e = strip_chaperones(e);
-      if (!e) return NULL;
+      e = strip_chaperones_worker(e, ht, taken);
       s2->slots[i] = e;
     }
     return (Scheme_Object *)s2;
@@ -2259,10 +2348,29 @@ static Scheme_Object *strip_chaperones_k(void)
 {
   Scheme_Thread *p = scheme_current_thread;
   Scheme_Object *so = (Scheme_Object *)p->ku.k.p1;
+  Scheme_Hash_Table *ht = (Scheme_Hash_Table *)p->ku.k.p2;
+  Scheme_Hash_Table *taken = (Scheme_Hash_Table *)p->ku.k.p3;
 
   p->ku.k.p1 = NULL;
+  p->ku.k.p2 = NULL;
+  p->ku.k.p3 = NULL;
 
-  return strip_chaperones(so);
+  return strip_chaperones_worker(so, ht, taken);
+}
+
+static Scheme_Object *strip_chaperones(Scheme_Object *so)
+{
+  Scheme_Object *o = SCHEME_CHAPERONEP(so) ? SCHEME_CHAPERONE_VAL(so) : so;
+
+  if (SCHEME_PAIRP(o) || SCHEME_BOXP(o) || SCHEME_VECTORP(o)
+      || SCHEME_HASHTP(o) || SCHEME_HASHTRP(o) || SCHEME_STRUCTP(o)) {
+    Scheme_Hash_Table *ht, *taken;
+    ht = scheme_make_hash_table(SCHEME_hash_ptr);
+    taken = scheme_make_hash_table(SCHEME_hash_ptr);
+    return strip_chaperones_worker(so, ht, taken);
+  }
+
+  return so;
 }
 
 #if 0

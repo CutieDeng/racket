@@ -84,11 +84,157 @@
   ;; a mutable table that reaches itself
   (let* ([m (make-hash)]) (hash-set! m 'self m) (hash-set! m 'x 1)
     (let ([r (rt m)]) (check 'cyclic-mutable-hash (and (hash? r) (eq? r (hash-ref r 'self)) (eqv? 1 (hash-ref r 'x))))))
-  ;; a cyclic immutable table together with a chaperone must end, with either answer
-  (let* ([h (graph (lambda (ph) (make-hash-placeholder (list (cons 1 ph)))))]
+  ;; a cyclic immutable table together with a chaperone round-trips cleanly
+  (let* ([h (graph (lambda (ph) (make-hash-placeholder (list (cons 1 ph) (cons 2 'ok)))))]
          [cv (chaperone-vector (vector-immutable 1 2) (lambda (v i x) x) (lambda (v i x) x))])
-    (check 'cyclic-hash+chaperone-ends (boolean? (place-message-allowed? (list h cv))))
-    (check 'cyclic-hash+chaperone-put-ends (with-handlers ([exn:fail? (lambda (e) #t)]) (rt (list h cv)) #t)))
+    (check 'cyclic-hash+chaperone-allowed (place-message-allowed? (list h cv)))
+    (let ([r (rt (list h cv))])
+      (check 'cyclic-hash+chaperone-rt
+             (and (hash? (car r))
+                  (immutable? (car r))
+                  (eq? (car r) (hash-ref (car r) 1))
+                  (eq? 'ok (hash-ref (car r) 2))
+                  (vector? (cadr r))
+                  (immutable? (cadr r))
+                  (not (impersonator? (cadr r)))
+                  (equal? (cadr r) (vector-immutable 1 2))))))
+  ;; chaperone-box and impersonate-box (top-level, nested, layered, and pvector boundary)
+  (struct pnode (self val) #:prefab)
+  (struct mpnode (val) #:prefab #:mutable)
+  (struct priv (val))
+  (let* ([ib (box-immutable 7)]
+         [cb-imm (chaperone-box ib (lambda (b v) v) (lambda (b v) v))]
+         [mb (box 10)]
+         [ib-mut (impersonate-box mb (lambda (b v) (+ v 5)) (lambda (b v) v))]
+         [cb-layered (chaperone-box ib-mut (lambda (b v) v) (lambda (b v) v))])
+    (check 'chaperone-box-imm-allowed (place-message-allowed? cb-imm))
+    (check 'impersonate-box-mut-allowed (place-message-allowed? ib-mut))
+    (check 'chaperone-box-layered-allowed (place-message-allowed? cb-layered))
+    (let ([r (rt (list cb-imm ib-mut cb-layered (box cb-imm) (box-immutable ib-mut) (pnode #f cb-imm)))])
+      (check 'chaperone-box-rt
+             (and (for/and ([x (in-list r)] [_ (in-range 5)])
+                    (and (box? x) (immutable? x) (not (impersonator? x))))
+                  (equal? (unbox (list-ref r 0)) 7)
+                  (equal? (unbox (list-ref r 1)) 15)
+                  (equal? (unbox (list-ref r 2)) 15)
+                  (and (box? (unbox (list-ref r 3)))
+                       (not (impersonator? (unbox (list-ref r 3))))
+                       (equal? (unbox (unbox (list-ref r 3))) 7))
+                  (and (box? (unbox (list-ref r 4)))
+                       (not (impersonator? (unbox (list-ref r 4))))
+                       (equal? (unbox (unbox (list-ref r 4))) 15))
+                  (equal? (pnode-val (list-ref r 5)) (box-immutable 7))
+                  (not (impersonator? (pnode-val (list-ref r 5)))))))
+    (check 'chaperone-box-pvector-refused (refused? (pvector cb-imm)))
+    (check 'chaperone-box-out-in-refused (refused? (list cb-imm (pvector cb-imm))))
+    (check 'chaperone-box-in-out-refused (refused? (list (pvector cb-imm) cb-imm)))
+    (let ([r (rt (list cb-imm (pvector ib)))])
+      (check 'chaperone-box-outside-unwrapped-inside
+             (and (equal? (car r) (box-immutable 7))
+                  (not (impersonator? (car r)))
+                  (equal? (pvector-ref (cadr r) 0) (box-immutable 7)))))
+    ;; disallowed structs after a valid chaperone still get refused cleanly
+    (check 'chaperone-then-mutable-prefab-refused (refused? (list cb-imm (mpnode 1))))
+    (check 'chaperone-then-non-prefab-refused (refused? (list cb-imm (priv 1))))
+    (check 'chaperone-non-prefab-refused
+           (refused? (chaperone-struct (priv 1) priv-val (lambda (s v) v)))))
+  ;; cycles combined with chaperones across pairs, boxes, vectors, prefabs, and hashes
+  (let* ([cb (chaperone-box (box-immutable 42) (lambda (b v) v) (lambda (b v) v))]
+         [cyc-pair (graph (lambda (ph) (cons cb ph)))])
+    (check 'cyc-pair+chap-allowed (place-message-allowed? cyc-pair))
+    (let ([r (rt cyc-pair)])
+      (check 'cyc-pair+chap-rt
+             (and (pair? r)
+                  (eq? r (cdr r))
+                  (box? (car r))
+                  (not (impersonator? (car r)))
+                  (= 42 (unbox (car r))))))
+    (check 'cyc-pair+chap-refused (refused? (list cyc-pair (pvector cb)))))
+  (let* ([b1 (box #f)]
+         [cb1 (chaperone-box b1 (lambda (b v) v) (lambda (b v) v))]
+         [_ (set-box! b1 cb1)]
+         [b2 (box #f)]
+         [_ (set-box! b2 b2)]
+         [cb2 (chaperone-box b2 (lambda (b v) v) (lambda (b v) v))])
+    (check 'cyc-chap-box-self-allowed (place-message-allowed? cb1))
+    (check 'cyc-box-wrapped-allowed (place-message-allowed? cb2))
+    (let ([r1 (rt cb1)]
+          [r2 (rt cb2)])
+      (check 'cyc-chap-box-self-rt
+             (and (box? r1) (not (impersonator? r1)) (eq? r1 (unbox r1))))
+      (check 'cyc-box-wrapped-rt
+             (and (box? r2) (not (impersonator? r2))
+                  (box? (unbox r2)) (not (impersonator? (unbox r2)))
+                  (eq? (unbox r2) (unbox (unbox r2))))))
+    (check 'cyc-chap-box-refused (refused? (list cb1 (pvector cb1)))))
+  (let* ([mv1 (vector #f 20)]
+         [iv1 (impersonate-vector mv1
+                                  (lambda (v i x) (if (= i 1) (+ x 2) x))
+                                  (lambda (v i x) x))]
+         [_ (vector-set! mv1 0 iv1)])
+    (check 'cyc-imp-vec-allowed (place-message-allowed? iv1))
+    (let ([r (rt iv1)])
+      (check 'cyc-imp-vec-rt
+             (and (vector? r) (immutable? r) (not (impersonator? r))
+                  (eq? r (vector-ref r 0))
+                  (= 22 (vector-ref r 1)))))
+    (check 'cyc-imp-vec-refused (refused? (list iv1 (pvector iv1)))))
+  (let* ([cb (chaperone-box (box-immutable 'leaf) (lambda (b v) v) (lambda (b v) v))]
+         [cyc-pn (graph (lambda (ph) (pnode ph cb)))]
+         [chap-pn (chaperone-struct cyc-pn pnode-val (lambda (s v) v))])
+    (check 'cyc-prefab+chap-allowed (place-message-allowed? chap-pn))
+    (let ([r (rt chap-pn)])
+      (check 'cyc-prefab+chap-rt
+             (and (pnode? r) (not (impersonator? r))
+                  (pnode? (pnode-self r))
+                  (eq? (pnode-self r) (pnode-self (pnode-self r)))
+                  (equal? (pnode-val r) (box-immutable 'leaf))
+                  (not (impersonator? (pnode-val r))))))
+    (check 'cyc-prefab+chap-refused (refused? (list chap-pn (pvector cb)))))
+  (for ([mk (list make-hash make-hasheq make-hasheqv make-hashalw)]
+        [pred (list hash-equal? hash-eq? hash-eqv? hash-equal-always?)])
+    (let* ([m (mk)]
+           [cb (chaperone-box (box-immutable 9) (lambda (b v) v) (lambda (b v) v))])
+      (hash-set! m 'self m)
+      (hash-set! m 'box cb)
+      (define im
+        (impersonate-hash m
+                          (lambda (h k) (values k (lambda (h k v) v)))
+                          (lambda (h k v) (values k v))
+                          (lambda (h k) k)
+                          (lambda (h k) k)))
+      (check (list 'cyc-mut-hash+imp-allowed mk) (place-message-allowed? im))
+      (let ([r (rt im)])
+        (check (list 'cyc-mut-hash+imp-rt mk)
+               (and (hash? r) (immutable? r) (not (impersonator? r)) (pred r)
+                    (hash? (hash-ref r 'self))
+                    (eq? (hash-ref r 'self) (hash-ref (hash-ref r 'self) 'self))
+                    (equal? (hash-ref r 'box) (box-immutable 9))
+                    (not (impersonator? (hash-ref r 'box))))))
+      (check (list 'cyc-mut-hash+imp-refused mk) (refused? (list im (pvector cb))))))
+  (for ([mk (list make-hash-placeholder make-hasheq-placeholder make-hasheqv-placeholder make-hashalw-placeholder)]
+        [pred (list hash-equal? hash-eq? hash-eqv? hash-equal-always?)])
+    (let* ([cb (chaperone-box (box-immutable 3) (lambda (b v) v) (lambda (b v) v))]
+           [h (graph (lambda (ph) (mk (list (cons 'self ph) (cons 'b cb)))))]
+           [ch (chaperone-hash h
+                               (lambda (h k) (values k (lambda (h k v) v)))
+                               (lambda (h k v) (values k v))
+                               (lambda (h k) k)
+                               (lambda (h k) k))])
+      (check (list 'cyc-imm-hash+chap-allowed mk) (place-message-allowed? ch))
+      (let ([r (rt ch)])
+        (check (list 'cyc-imm-hash+chap-rt mk)
+               (and (hash? r) (immutable? r) (not (impersonator? r)) (pred r)
+                    (hash? (hash-ref r 'self))
+                    (eq? (hash-ref r 'self) (hash-ref (hash-ref r 'self) 'self))
+                    (equal? (hash-ref r 'b) (box-immutable 3))
+                    (not (impersonator? (hash-ref r 'b))))))
+      (check (list 'cyc-imm-hash+chap-refused mk) (refused? (pvector ch)))))
+  (when (eq? 'racket (system-type 'vm))
+    (let* ([shared (vector-immutable 1 2)]
+           [cb (chaperone-box (box-immutable 8) (lambda (b v) v) (lambda (b v) v))]
+           [r (rt (list shared shared cb))])
+      (check 'bc-strip-preserves-sibling-sharing (eq? (car r) (cadr r)))))
   ;; a port before a refused pvector: the put is refused
   (let ([in (open-input-bytes #"abc")])
     (check 'port-then-refused (with-handlers ([exn:fail? (lambda (e) #t)]) (rt (list in (pvector mv))) #f)))
