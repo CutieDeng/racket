@@ -8,8 +8,9 @@ It runs on the tree as it is built. Build first (`make base`, and `make bc-base`
 for the BC suite), then:
 
 ```
-racket/bin/racket -y gate/gate.rkt quick  # the suites that the changed paths call for
-racket/bin/racket -y gate/gate.rkt full   # everything
+racket/bin/racket -y gate/gate.rkt quick            # the suites that the changed paths call for
+racket/bin/racket -y gate/gate.rkt quick --dry-run  # preview selected suites and files without running
+racket/bin/racket -y gate/gate.rkt full             # everything
 ```
 
 `-y` compiles `gate.rkt` again when its compiled form is out of date, as it is

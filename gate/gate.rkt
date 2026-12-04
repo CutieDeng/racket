@@ -16,6 +16,7 @@
 ;;   --update-baseline    full: write the results as the new baseline
 ;;   --jobs <n>           parallel `raco test` processes (default: half the processors, at most 8)
 ;;   --no-compare         run only
+;;   --dry-run            quick: print selected suites and test files without running
 ;;
 ;; Suites:
 ;;   core-cs   pkgs/racket-test-core/tests/racket, each file of all.rktl and core-tests.rktl
@@ -65,7 +66,7 @@
   (let loop ([a (cdr argv)] [pos '()] [opts (hash)])
     (cond
       [(null? a) (values (reverse pos) opts)]
-      [(member (car a) '("--update-baseline" "--no-compare"))
+      [(member (car a) '("--update-baseline" "--no-compare" "--dry-run"))
        (loop (cdr a) pos (hash-set opts (car a) #t))]
       [(member (car a) '("--since" "--out" "--baseline" "--jobs"))
        (when (null? (cdr a)) (usage))
@@ -366,13 +367,48 @@
 
 (define (prefix-pred . prefixes)
   (lambda (name) (for/or ([p (in-list prefixes)]) (string-prefix? name p))))
+(define (exact-pred . names)
+  (lambda (name) (and (member name names) #t)))
 
 (define standalone-rt-tests
-  '("pkgs/racket-test/tests/racket/intset-ipmap-regression.rkt"
+  '(;; r11 data structures & rktrandom regression suites
+    "pkgs/racket-test/tests/racket/intset-ipmap-regression.rkt"
     "pkgs/racket-test/tests/racket/datastruct-r11-regression.rkt"
     "pkgs/racket-test/tests/racket/rktrandom-r11-regression.rkt"
     "pkgs/racket-test/tests/racket/rgen.rkt"
-    "pkgs/racket-test/tests/racket/intmap-runtime-adapter.rkt"))
+    "pkgs/racket-test/tests/racket/intmap-runtime-adapter.rkt"
+    "pkgs/racket-test/tests/racket/pvector.rkt"
+    "pkgs/racket-test/tests/racket/pvector-builtin-print.rkt"
+    "pkgs/racket-test/tests/racket/pvector-kernel-multi.rkt"
+    "pkgs/racket-test/tests/racket/pvector-literal-depth.rkt"
+    "pkgs/racket-test/tests/racket/pvector-print-base.rkt"
+    "pkgs/racket-test/tests/racket/pvector-runtime-adapter.rkt"
+    "pkgs/racket-test/tests/racket/pvector-unsafe-protect.rkt"
+    "pkgs/racket-test/tests/racket/swisstable-reentry.rkt"
+    ;; places, threads, GC, compiler, pkg/setup/cm, and REPL standalone regressions
+    "pkgs/racket-test/tests/racket/place-message-sharing.rkt"
+    "pkgs/racket-test/tests/racket/place-pvector.rkt"
+    "pkgs/racket-test/tests/racket/place-channel-ffi.rkt"
+    "pkgs/racket-test/tests/racket/place-channel-chaperone.rkt"
+    "pkgs/racket-test/tests/racket/locale-first-use-places.rkt"
+    "pkgs/racket-test/tests/racket/replace-evt-retry.rkt"
+    "pkgs/racket-test/tests/racket/local-set-enabled.rkt"
+    "pkgs/racket-test/tests/racket/primitive-no-prompt-audit.rkt"
+    "pkgs/racket-test/tests/racket/fasl-gen-error.rkt"
+    "pkgs/racket-test/tests/racket/mem-pause.rkt"
+    "pkgs/racket-test/tests/racket/memory-region.rkt"
+    "pkgs/racket-test/tests/racket/memory-region-heap.rkt"
+    "pkgs/racket-test/tests/racket/memory-region-remset.rkt"
+    "pkgs/racket-test/tests/racket/memory-region-stress.rkt"
+    "pkgs/racket-test/tests/racket/startup-gc-window.rkt"
+    "pkgs/racket-test/tests/racket/startup-pack.rkt"
+    "pkgs/racket-test/tests/racket/cm-load-retry.rkt"
+    "pkgs/racket-test/tests/racket/cm-recompile-dep-order.rkt"
+    "pkgs/racket-test/tests/racket/readline-save-history.rkt"
+    "pkgs/racket-test/tests/pkg/tests-update-content.rkt"
+    "pkgs/racket-test/tests/setup/user-scope-files.rkt"
+    "pkgs/racket-test/tests/openssl/test-driver-concurrency.rkt"
+    "pkgs/racket-test/tests/openssl/test-write-break.rkt"))
 
 (define (select-for-path p)
   (define (at? . prefixes) (for/or ([x (in-list prefixes)]) (string-prefix? p x)))
@@ -386,10 +422,10 @@
     [(and (at? "pkgs/racket-test/tests/" "pkgs/net-test/" "pkgs/compiler-test/"
                "pkgs/racket-test-extra/" "pkgs/racket-tstring/tests/" "pkgs/tstring/tests/")
           (regexp-match? #rx"[.]rkt$" p))
-     ;; standalone regression files in tests/racket run directly; otherwise run the
-     ;; enclosing directory in case the file is a helper that sibling tests require
+     ;; standalone regression files run directly; otherwise run the enclosing
+     ;; directory in case the file is a helper that sibling tests require
      (if (member p standalone-rt-tests)
-         (list (cons 'rt (prefix-pred p)))
+         (list (cons 'rt (exact-pred p)))
          (list (cons 'rt (prefix-pred (path->string (path-only p))))))]
     [(at? "pkgs/racket-tstring/" "pkgs/tstring/"
           "racket/collects/racket/interactive/tstring.rkt"
@@ -410,19 +446,50 @@
     ;; rktrandom: C library, BC primitive table, and Racket generator layer
     [(at? "racket/src/random/" "racket/src/bc/src/rktrandom_prims.c"
           "racket/collects/racket/random/" "racket/collects/racket/random.rkt")
-     (list (cons 'rt (prefix-pred "pkgs/racket-test/tests/racket/rgen.rkt"
-                                  "pkgs/racket-test/tests/racket/rktrandom-r11-regression.rkt")))]
+     (list (cons 'rt (exact-pred "pkgs/racket-test/tests/racket/rgen.rkt"
+                                 "pkgs/racket-test/tests/racket/rktrandom-r11-regression.rkt")))]
     ;; persistent data structures and their r11 regression suites
     [(at? "racket/collects/racket/intset.rkt" "racket/collects/racket/ipmap.rkt")
-     (list (cons 'rt (prefix-pred "pkgs/racket-test/tests/racket/intset-ipmap-regression.rkt"
-                                  "pkgs/racket-test/tests/racket/datastruct-r11-regression.rkt")))]
+     (list (cons 'rt (exact-pred "pkgs/racket-test/tests/racket/intset-ipmap-regression.rkt"
+                                 "pkgs/racket-test/tests/racket/datastruct-r11-regression.rkt")))]
     [(at? "racket/collects/racket/graph.rkt" "racket/collects/racket/omap.rkt"
           "racket/collects/racket/intbits.rkt" "racket/collects/racket/intmap.rkt"
-          "racket/src/cs/rumble/intmap.ss" "racket/src/bc/src/intmap.c")
+          "racket/collects/racket/private/intmap-runtime-adapter.rkt"
+          "racket/src/expander/read/intmap-literal.rkt"
+          "racket/src/cs/rumble/intmap.ss" "racket/src/cs/rumble/intmap-ordered.ss"
+          "racket/src/bc/src/intmap.c")
      (list (cons 'core '("intbits.rktl" "intmap.rktl" "omap.rktl"))
-           (cons 'rt (prefix-pred "pkgs/racket-test/tests/racket/datastruct-r11-regression.rkt"
-                                  "pkgs/racket-test/tests/racket/intmap-runtime-adapter.rkt"
-                                  "pkgs/racket-test/tests/racket/intset-ipmap-regression.rkt")))]
+           (cons 'rt (exact-pred "pkgs/racket-test/tests/racket/datastruct-r11-regression.rkt"
+                                 "pkgs/racket-test/tests/racket/intmap-runtime-adapter.rkt"
+                                 "pkgs/racket-test/tests/racket/intset-ipmap-regression.rkt")))]
+    ;; place message sharing and pvector place transport
+    [(at? "racket/src/bc/src/place.c")
+     (list 'core-bc
+           (cons 'rt (exact-pred "pkgs/racket-test/tests/racket/place-message-sharing.rkt"
+                                 "pkgs/racket-test/tests/racket/place-pvector.rkt"
+                                 "pkgs/racket-test/tests/racket/place-channel-ffi.rkt")))]
+    [(at? "racket/src/cs/rumble/place.ss" "racket/collects/racket/place.rkt"
+          "racket/collects/racket/private/place")
+     (list 'core-cs
+           (cons 'rt (exact-pred "pkgs/racket-test/tests/racket/place-message-sharing.rkt"
+                                 "pkgs/racket-test/tests/racket/place-pvector.rkt"
+                                 "pkgs/racket-test/tests/racket/place-channel-ffi.rkt")))]
+    ;; local-set! compiler pass (enabled via PLT_LINKLET_LOCAL_SET in local-set-enabled.rkt)
+    [(at? "racket/src/schemify/local-set.rkt" "racket/src/schemify/capture-free.rkt")
+     (list 'core-cs
+           (cons 'rt (exact-pred "pkgs/racket-test/tests/racket/local-set-enabled.rkt")))]
+    ;; compiler manager, startup pack, and package installer targeted regressions
+    [(at? "racket/collects/compiler/private/cm-minimal.rkt")
+     (list 'core-cs
+           (cons 'rt (exact-pred "pkgs/racket-test/tests/racket/cm-load-retry.rkt"
+                                 "pkgs/racket-test/tests/racket/cm-recompile-dep-order.rkt")))]
+    [(at? "racket/collects/setup/private/startup-pack.rkt")
+     (list 'core-cs
+           (cons 'rt (exact-pred "pkgs/racket-test/tests/racket/startup-pack.rkt"
+                                 "pkgs/racket-test/tests/setup/user-scope-files.rkt")))]
+    [(at? "racket/collects/pkg/private/install.rkt")
+     (list 'core-cs
+           (cons 'rt (exact-pred "pkgs/racket-test/tests/pkg/tests-update-content.rkt")))]
     [(at? "racket/src/bc/") '(core-bc)]
     ;; the runtime system, the expander, the compiler, the core libraries
     [(at? "racket/src/" "racket/collects/") '(core-cs)]
@@ -456,18 +523,30 @@
   (define (whole? s) (memq s selections))
   (define core-only (remove-duplicates (append* (for/list ([s (in-list selections)] #:when (and (pair? s) (eq? (car s) 'core))) (cdr s)))))
   (define rt-preds (for/list ([s (in-list selections)] #:when (and (pair? s) (eq? (car s) 'rt))) (cdr s)))
+  (define (rt-selected? name) (for/or ([p (in-list rt-preds)]) (p name)))
   (printf "quick: ~a changed paths\n" (length paths))
-  (append
-   (cond [(whole? 'core-cs) (run-core "core-cs" racket-exe #f)]
-         [(pair? core-only) (run-core "core-cs" racket-exe core-only)]
-         [else '()])
-   (cond [(whole? 'core-bc) (run-core "core-bc" racketbc-exe #f)]
-         [(pair? core-only) (run-core "core-bc" racketbc-exe core-only)]
-         [else '()])
-   (if (pair? rt-preds) (run-rt (lambda (name) (for/or ([p (in-list rt-preds)]) (p name)))) '())
-   (if (whole? 'crypto) (run-crypto) '())
-   (if (whole? 'rktasm) (run-rktasm) '())
-   (if (whole? 'clib) (run-clib) '())))
+  (cond
+    [(hash-ref options "--dry-run" #f)
+     (printf "core-cs: ~a\n" (cond [(whole? 'core-cs) 'all] [(pair? core-only) core-only] [else 'none]))
+     (printf "core-bc: ~a\n" (cond [(whole? 'core-bc) 'all] [(pair? core-only) core-only] [else 'none]))
+     (define selected-rt (if (pair? rt-preds) (for/list ([f (in-list (rt-files))] #:when (rt-selected? (relative f))) (relative f)) '()))
+     (printf "rt (~a files):\n" (length selected-rt))
+     (for ([f (in-list selected-rt)]) (printf "  ~a\n" f))
+     (for ([s (in-list '(crypto rktasm clib))])
+       (printf "~a: ~a\n" s (if (whole? s) 'selected 'none)))
+     (exit 0)]
+    [else
+     (append
+      (cond [(whole? 'core-cs) (run-core "core-cs" racket-exe #f)]
+            [(pair? core-only) (run-core "core-cs" racket-exe core-only)]
+            [else '()])
+      (cond [(whole? 'core-bc) (run-core "core-bc" racketbc-exe #f)]
+            [(pair? core-only) (run-core "core-bc" racketbc-exe core-only)]
+            [else '()])
+      (if (pair? rt-preds) (run-rt rt-selected?) '())
+      (if (whole? 'crypto) (run-crypto) '())
+      (if (whole? 'rktasm) (run-rktasm) '())
+      (if (whole? 'clib) (run-clib) '()))]))
 
 ;; ----------------------------------------
 ;; Compare
