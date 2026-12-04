@@ -483,6 +483,23 @@
                         ;; (accepted `next`), so `do-write-bytes`'s next call
                         ;; starts at `accepted` and immediately raises the
                         ;; re-posted break without re-encrypting any chunk.
+                        ;; Any accepted byte counts, including all of them (a
+                        ;; break while flushing the last chunk's records): the
+                        ;; break is raised only when nothing was accepted.
+                        ;; Where the re-posted break surfaces: on CS, when not
+                        ;; all bytes were accepted, at the start of
+                        ;; `do-write-bytes`'s next call (before anything is
+                        ;; fed); when all were, `write-bytes` returns and the
+                        ;; break comes at the next break check. On BC,
+                        ;; user_write_bytes raises it as soon as this procedure
+                        ;; returns. The re-posted break keeps its kind
+                        ;; (terminate, hang-up). The handler covers one chunk,
+                        ;; and the loop runs outside it, in tail position (a
+                        ;; handler per chunk nested before; the inner one
+                        ;; raised for `accepted` = `end` and the outer one then
+                        ;; reported the chunks before the last one, which
+                        ;; caused no duplicate: the next call raised before
+                        ;; feeding).
                         [else
                          (let loop ([pos start])
                            (cond
@@ -490,18 +507,24 @@
                              [else
                               (define next (min end (+ pos WRITE-CHUNK)))
                               (define committed? (box #f))
-                              (with-handlers ([exn:break?
-                                               (lambda (e)
-                                                 (define accepted (if (unbox committed?) next pos))
-                                                 (cond
-                                                   [(and (> accepted start) (< accepted end))
-                                                    (break-thread (current-thread))
-                                                    (- accepted start)]
-                                                   [else (raise e)]))])
-                                (dconn-write-bytes conn (subbytes bstr pos next)
-                                                   #:block? #t #:breakable? breakable?
-                                                   #:committed? committed?)
-                                (loop next))]))]))
+                              (define interrupted
+                                (with-handlers ([exn:break?
+                                                 (lambda (e)
+                                                   (define accepted (if (unbox committed?) next pos))
+                                                   (cond
+                                                     [(> accepted start)
+                                                      (break-thread (current-thread)
+                                                                    (cond
+                                                                      [(exn:break:terminate? e) 'terminate]
+                                                                      [(exn:break:hang-up? e) 'hang-up]
+                                                                      [else #f]))
+                                                      (- accepted start)]
+                                                     [else (raise e)]))])
+                                  (dconn-write-bytes conn (subbytes bstr pos next)
+                                                     #:block? #t #:breakable? breakable?
+                                                     #:committed? committed?)
+                                  #f))
+                              (or interrupted (loop next))]))]))
                     ;; close_notify only when shutdown-on-close? was given (the
                     ;; libssl-based behavior); otherwise the write side just ends
                     (lambda () (dconn-flush! conn) (if shutdown? (dconn-close-notify conn) (dconn-abandon-write! conn)) (on-close))

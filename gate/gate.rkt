@@ -408,7 +408,8 @@
     "pkgs/racket-test/tests/pkg/tests-update-content.rkt"
     "pkgs/racket-test/tests/setup/user-scope-files.rkt"
     "pkgs/racket-test/tests/openssl/test-driver-concurrency.rkt"
-    "pkgs/racket-test/tests/openssl/test-write-break.rkt"))
+    "pkgs/racket-test/tests/openssl/test-write-break.rkt"
+    "pkgs/racket-test/tests/openssl/test-write-break-kind.rkt"))
 
 (define (select-for-path p)
   (define (at? . prefixes) (for/or ([x (in-list prefixes)]) (string-prefix? p x)))
