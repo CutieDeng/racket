@@ -760,14 +760,16 @@ static int check_cycles(Scheme_Object *obj, int for_write, Scheme_Hash_Table *ht
       scheme_hash_tree_index(t, i, &key, &val);
       if (!SAME_OBJ((Scheme_Object *)t, obj))
         val = scheme_chaperone_hash_traversal_get(obj, key, &key);
-      res2 = check_cycles(key, for_write, ht, pp);
-      res |= res2;
-      if ((for_write < 3) && (res & CHECK_CHECK_HAS_CYCLE))
-        return res;
-      res2 = check_cycles(val, for_write, ht, pp);
-      res |= res2;
-      if ((for_write < 3) && (res & CHECK_CHECK_HAS_CYCLE))
-        return res;
+      if (val) {
+        res2 = check_cycles(key, for_write, ht, pp);
+        res |= res2;
+        if ((for_write < 3) && (res & CHECK_CHECK_HAS_CYCLE))
+          return res;
+        res2 = check_cycles(val, for_write, ht, pp);
+        res |= res2;
+        if ((for_write < 3) && (res & CHECK_CHECK_HAS_CYCLE))
+          return res;
+      }
       i = scheme_hash_tree_next(t, i);
     }
   } else
@@ -1086,8 +1088,10 @@ static void setup_graph_table(Scheme_Object *obj, int for_write, Scheme_Hash_Tab
       scheme_hash_tree_index(t, i, &key, &val);
       if (!SAME_OBJ((Scheme_Object *)t, obj))
         val = scheme_chaperone_hash_traversal_get(obj, key, &key);
-      setup_graph_table(key, for_write, ht, counter, pp);
-      setup_graph_table(val, for_write, ht, counter, pp);
+      if (val) {
+        setup_graph_table(key, for_write, ht, counter, pp);
+        setup_graph_table(val, for_write, ht, counter, pp);
+      }
       i = scheme_hash_tree_next(t, i);
     }
   }

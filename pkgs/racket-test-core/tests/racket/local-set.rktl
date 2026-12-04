@@ -453,23 +453,24 @@
   (define guard (make-security-guard (current-security-guard)
                                      (lambda (who path modes) (cap-once!))
                                      void))
-  (define (in-file-exists)
-    (let ([x 0])
-      (set! x 1)
-      (file-exists? "no-such-file-for-local-set-test")
-      (set! x (+ x 1))
-      x))
-  (test shared run-armed (lambda ()
-                           (parameterize ([current-security-guard guard])
-                             (in-file-exists))))
+  (when (eq? 'chez-scheme (system-type 'vm))
+    (define (in-file-exists)
+      (let ([x 0])
+        (set! x 1)
+        (file-exists? "no-such-file-for-local-set-test")
+        (set! x (+ x 1))
+        x))
+    (test shared run-armed (lambda ()
+                             (parameterize ([current-security-guard guard])
+                               (in-file-exists))))
 
-  (define (in-byte-regexp)
-    (let ([x 0])
-      (set! x 1)
-      (byte-regexp #"(" (lambda (msg) (cap-once!) #f))
-      (set! x (+ x 1))
-      x))
-  (test shared run-armed in-byte-regexp)
+    (define (in-byte-regexp)
+      (let ([x 0])
+        (set! x 1)
+        (byte-regexp #"(" (lambda (msg) (cap-once!) #f))
+        (set! x (+ x 1))
+        x))
+    (test shared run-armed in-byte-regexp))
 
   ;; unsafe operations that still interpose for an impersonator
   (struct s (a) #:mutable)
@@ -493,89 +494,88 @@
       x))
   (test shared run-armed (lambda () (car (list (in-vector-copy chap-vec)))))
 
-  (define chap-ht (chaperone-hash (hasheq 'k 1)
-                                  (lambda (ht k) (values k (lambda (ht k v) v)))
-                                  (lambda (ht k v) (values k v))
-                                  (lambda (ht k) k)
-                                  (lambda (ht k) (cap-once!) k)))
-  (define (in-hash-iterate ht)
-    (let ([x 0])
-      (set! x 1)
-      (unsafe-immutable-hash-iterate-key ht (unsafe-immutable-hash-iterate-first ht))
-      (set! x (+ x 1))
-      x))
-  (test shared run-armed (lambda () (car (list (in-hash-iterate chap-ht)))))
-
-  ;; in direct linklet input, a definition can have the name of a
-  ;; primitive that runs no other code
-  (let* ([lk (compile-linklet
-              '(linklet ((cap!)) (f)
-                 (define-values (car) (lambda (p) (cap!)))
-                 (define-values (f)
-                   (lambda (p)
-                     (let-values ([(x) 0])
-                       (begin
-                         (set! x 1)
-                         (car p)
-                         (set! x (+ x 1))
-                         x))))))]
-         [imports (make-instance 'imports #f 'constant 'cap! cap-once!)]
-         [f (instance-variable-value (instantiate-linklet lk (list imports)) 'f)])
-    (test shared run-armed (lambda () (car (list (f '(1)))))))
-
-  ;; a copy of a primitive name that the linklet defines, and a
-  ;; definition of a primitive name inside `begin`
-  (define (run-linklet-f linklet-s)
-    (let* ([lk (compile-linklet linklet-s)]
+  ;; CS-specific capture-point cases (chaperone interposition on
+  ;; `unsafe-immutable-hash-iterate-key` / `procedure-arity?`,
+  ;; schemify raw linklet forms, and security-guard re-entry):
+  (when (eq? 'chez-scheme (system-type 'vm))
+    (define chap-ht (chaperone-hash (hasheq 'k 1)
+                                    (lambda (ht k) (values k (lambda (ht k v) v)))
+                                    (lambda (ht k v) (values k v))
+                                    (lambda (ht k) k)
+                                    (lambda (ht k) (cap-once!) k)))
+    (define (in-hash-iterate ht)
+      (let ([x 0])
+        (set! x 1)
+        (unsafe-immutable-hash-iterate-key ht (unsafe-immutable-hash-iterate-first ht))
+        (set! x (+ x 1))
+        x))
+    (test shared run-armed (lambda () (car (list (in-hash-iterate chap-ht)))))
+    (let* ([lk (compile-linklet
+                '(linklet ((cap!)) (f)
+                   (define-values (car) (lambda (p) (cap!)))
+                   (define-values (f)
+                     (lambda (p)
+                       (let-values ([(x) 0])
+                         (begin
+                           (set! x 1)
+                           (car p)
+                           (set! x (+ x 1))
+                           x))))))]
            [imports (make-instance 'imports #f 'constant 'cap! cap-once!)]
            [f (instance-variable-value (instantiate-linklet lk (list imports)) 'f)])
-      (run-armed (lambda () (car (list (f '(1))))))))
-  (test shared run-linklet-f
-        '(linklet ((cap!)) (f)
-           (define-values (vector) (lambda (p) (cap!)))
-           (define-values (g) vector)
-           (define-values (f)
-             (lambda (p)
-               (let-values ([(x) 0])
-                 (begin
-                   (set! x 1)
-                   (g p)
-                   (set! x (+ x 1))
-                   x))))))
-  (test shared run-linklet-f
-        '(linklet ((cap!)) (f)
-           (begin
-             (define-values (vector) (lambda (p) (cap!))))
-           (define-values (f)
-             (lambda (p)
-               (let-values ([(x) 0])
-                 (begin
-                   (set! x 1)
-                   (vector p)
-                   (set! x (+ x 1))
-                   x))))))
+      (test shared run-armed (lambda () (car (list (f '(1)))))))
 
-  ;; primitive parameters that are derived run a security guard when
-  ;; read, and a predicate can run a structure interposition procedure
-  (define (in-current-directory)
-    (let ([x 0])
-      (set! x 1)
-      (current-directory)
-      (set! x (+ x 1))
-      x))
-  (test shared run-armed (lambda ()
-                           (parameterize ([current-security-guard guard])
-                             (in-current-directory))))
-  (define chap-arity (chaperone-struct (arity-at-least 1)
-                                       arity-at-least-value
-                                       (lambda (self v) (cap-once!) v)))
-  (define (in-procedure-arity? a)
-    (let ([x 0])
-      (set! x 1)
-      (procedure-arity? a)
-      (set! x (+ x 1))
-      x))
-  (test shared run-armed (lambda () (car (list (in-procedure-arity? chap-arity)))))
+    (define (run-linklet-f linklet-s)
+      (let* ([lk (compile-linklet linklet-s)]
+             [imports (make-instance 'imports #f 'constant 'cap! cap-once!)]
+             [f (instance-variable-value (instantiate-linklet lk (list imports)) 'f)])
+        (run-armed (lambda () (car (list (f '(1))))))))
+    (test shared run-linklet-f
+          '(linklet ((cap!)) (f)
+             (define-values (vector) (lambda (p) (cap!)))
+             (define-values (g) vector)
+             (define-values (f)
+               (lambda (p)
+                 (let-values ([(x) 0])
+                   (begin
+                     (set! x 1)
+                     (g p)
+                     (set! x (+ x 1))
+                     x))))))
+    (test shared run-linklet-f
+          '(linklet ((cap!)) (f)
+             (begin
+               (define-values (vector) (lambda (p) (cap!))))
+             (define-values (f)
+               (lambda (p)
+                 (let-values ([(x) 0])
+                   (begin
+                     (set! x 1)
+                     (vector p)
+                     (set! x (+ x 1))
+                     x))))))
+
+    ;; primitive parameters that are derived run a security guard when
+    ;; read, and a predicate can run a structure interposition procedure
+    (define (in-current-directory)
+      (let ([x 0])
+        (set! x 1)
+        (current-directory)
+        (set! x (+ x 1))
+        x))
+    (test shared run-armed (lambda ()
+                             (parameterize ([current-security-guard guard])
+                               (in-current-directory))))
+    (define chap-arity (chaperone-struct (arity-at-least 1)
+                                         arity-at-least-value
+                                         (lambda (self v) (cap-once!) v)))
+    (define (in-procedure-arity? a)
+      (let ([x 0])
+        (set! x 1)
+        (procedure-arity? a)
+        (set! x (+ x 1))
+        x))
+    (test shared run-armed (lambda () (car (list (in-procedure-arity? chap-arity))))))
 
   ;; a literal key and a primitive that runs no other code leave the
   ;; result alone, converted or not
@@ -589,8 +589,8 @@
           (car (list x))))))
   (test '(12) ls-run (lambda () (in-plain 1 '(10)))))
 
-;; The same when the definition is inside `begin`
-(let ()
+;; The same when the definition is inside `begin` (CS schemify only)
+(when (eq? 'chez-scheme (system-type 'vm))
   (define lk
     (compile-linklet
      '(linklet () (g f h)
@@ -659,30 +659,31 @@
            (cond
              [(exn:break? e)
               (let ([s (unsafe-unbox* b)])
-                (lp 0)
                 (set! seen s)
+                (lp 0)
                 ((exn:break-continuation e)))]
              [else e]))
-         (lambda () (lp 1))))))
+         (lambda () (parameterize-break #t (lp 1)))))))
   (define lost 0)
   (define hits 0)
   (define stop? #f)
   (define t
     (thread
      (lambda ()
-       (let loop ([n 0])
-         (when (and (< n 400) (< hits 3))
-           (set! seen #f)
-           (let ([r (f (box 'before))])
-             (when seen
-               (set! hits (add1 hits))
-               (unless (eqv? r 0) (set! lost (add1 lost)))))
-           (loop (add1 n))))
-       (set! stop? #t))))
+       (parameterize-break #f
+         (let loop ([n 0])
+           (when (and (< n 400) (< hits 3))
+             (set! seen #f)
+             (let ([r (f (box 'before))])
+               (when (memq seen '(mid after))
+                 (set! hits (add1 hits))
+                 (unless (eqv? r 0) (set! lost (add1 lost)))))
+             (loop (add1 n))))
+         (set! stop? #t)))))
   (let loop ()
-    (unless stop?
+    (unless (or stop? (thread-dead? t))
       (sleep 0.002)
-      (break-thread t)
+      (unless seen (break-thread t))
       (loop)))
   (test 0 values lost))
 
@@ -726,7 +727,10 @@
         (lambda ()
           (parameterize-break #f
             (break-thread (current-thread))
-            (car (list (f big (make-thread-cell #t))))))))
+            (begin0
+              (car (list (f big (make-thread-cell #t))))
+              (with-handlers ([exn:break? void])
+                (parameterize-break #t (sync/timeout 0 always-evt))))))))
      tag))
   (test #t 'second-run-assignment-seen (or (not inner) (eqv? r 99))))
 

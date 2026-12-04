@@ -209,9 +209,11 @@
                      (lambda (n) (let-values ([(x) n]) (begin (set! x (+ x 1)) x))))))
         (lambda (ref) ((ref 'g) 42) (list ((ref 'f) 1) ((ref 'h)))))
   ;; the same, with the definition after the use and nested in `begin`;
-  ;; skipped in JIT mode, where an assignment to a definition nested in
+  ;; skipped on BC (which allows `define-values` only at linklet top level)
+  ;; and in CS JIT mode, where an assignment to a definition nested in
   ;; `begin` is not seen by other references, whatever the local's name
-  (unless (getenv "PLT_CS_JIT")
+  (when (and (eq? 'chez-scheme (system-type 'vm))
+             (not (getenv "PLT_CS_JIT")))
    (test '(2 42) run
         '(linklet () (g f h)
            (define-values (f)

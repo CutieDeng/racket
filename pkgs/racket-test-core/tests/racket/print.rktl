@@ -976,7 +976,32 @@
   (let ([ph (make-placeholder #f)])
     (placeholder-set! ph (hash 'k (list ph (ts 42))))
     (test "(hash 'k #0=(list '#hash((k . #0#)) (ts 42)))"
-          format "~v" (chap-h (make-reader-graph ph)))))
+          format "~v" (chap-h (make-reader-graph ph))))
+
+  ;; Chaperoned `hasheq` whose key procedure allocates a fresh wrapper
+  ;; that is no longer `eq?` to the underlying entry during traversal:
+  (let* ([wrap-vec (lambda (v) (chaperone-vector v (lambda (b i e) e) (lambda (b i e) e)))]
+         [mk-vanishing
+          (lambda (base)
+            (chaperone-hash base
+                            (lambda (h k) (values (if (vector? k) (wrap-vec k) k) (lambda (h k v) v)))
+                            (lambda (h k v) (values (if (vector? k) (wrap-vec k) k) v))
+                            (lambda (h k) (if (vector? k) (wrap-vec k) k))
+                            (lambda (h k) (if (vector? k) (wrap-vec k) k))))]
+         [v (vector 1 2 3)]
+         [vh (hash-set (mk-vanishing (hasheq)) v 'dropped)])
+    (test "'#hasheq()" format "~v" vh)
+    (test "#hasheq()" format "~s" vh)
+    (parameterize ([print-graph #t])
+      (test "'#hasheq()" format "~v" vh)
+      (test "#hasheq()" format "~s" vh))
+    (let ([ph (make-placeholder #f)])
+      (placeholder-set! ph (make-hasheq-placeholder (list (cons v 'dropped) (cons 'self ph))))
+      (define cvh (mk-vanishing (make-reader-graph ph)))
+      (test #t 'vanishing-cyclic-hasheq
+            (regexp-match?
+             #rx"^'#hasheq\\(\\(self \\. #0=#hasheq\\((\\(self \\. #0#\\) \\(#\\(1 2 3\\) \\. dropped\\)|\\(#\\(1 2 3\\) \\. dropped\\) \\(self \\. #0#\\))\\)\\)\\)$"
+             (format "~v" cvh))))))
 
 ;; ----------------------------------------
 
