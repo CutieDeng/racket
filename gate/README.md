@@ -26,8 +26,10 @@ of every test process is under `.gate-out/logs/`.
   (default: the merge base with `$GATE_BASE`, or `HEAD~1`) and at the work tree,
   and maps them to suites; the table is `select-for-path` in `gate.rkt`. A change
   to the crypto library, for example, runs the C tests, the crypto tests, the
-  crypto primitives' core tests and every TLS and QUIC test. Typical time: 1 to
-  10 minutes.
+  crypto primitives' core tests and every TLS and QUIC test. A runtime or
+  library path that has targeted regression tests (intmap, rktrandom, places,
+  ...) runs them in addition to the whole core suite of its VM, not instead
+  of it. Typical time: 1 to 10 minutes.
 - `full` before a merge, and on each platform that the change can affect. About
   20 minutes on a 16-core machine, plus the kernel gate on macOS.
 

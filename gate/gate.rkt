@@ -443,8 +443,24 @@
      (list 'crypto (cons 'rt (prefix-pred "pkgs/racket-test/tests/openssl/" "pkgs/net-test/tests/net/")))]
     [(at? "racket/collects/net/quic/") (list (cons 'rt (prefix-pred "pkgs/net-test/tests/net/quic/")))]
     [(at? "racket/collects/net/") (list (cons 'rt (prefix-pred "pkgs/net-test/")))]
-    ;; rktrandom: C library, BC primitive table, and Racket generator layer
-    [(at? "racket/src/random/" "racket/src/bc/src/rktrandom_prims.c"
+    [(at? "racket/src/" "racket/collects/")
+     ;; targeted suites run in addition to the whole core suite of the
+     ;; VM that the path belongs to, not instead of it
+     (append (targeted-for-path at?)
+             (if (at? "racket/src/bc/") '(core-bc) '(core-cs)))]
+    [else '()]))
+
+;; extra suites for a path under "racket/src/" or "racket/collects/"; the
+;; caller adds core-bc or core-cs
+(define (targeted-for-path at?)
+  (cond
+    ;; rktrandom: C library (linked into both VMs), BC primitive table, and
+    ;; Racket generator layer
+    [(at? "racket/src/random/")
+     (list 'core-bc
+           (cons 'rt (exact-pred "pkgs/racket-test/tests/racket/rgen.rkt"
+                                 "pkgs/racket-test/tests/racket/rktrandom-r11-regression.rkt")))]
+    [(at? "racket/src/bc/src/rktrandom_prims.c"
           "racket/collects/racket/random/" "racket/collects/racket/random.rkt")
      (list (cons 'rt (exact-pred "pkgs/racket-test/tests/racket/rgen.rkt"
                                  "pkgs/racket-test/tests/racket/rktrandom-r11-regression.rkt")))]
@@ -458,41 +474,30 @@
           "racket/src/expander/read/intmap-literal.rkt"
           "racket/src/cs/rumble/intmap.ss" "racket/src/cs/rumble/intmap-ordered.ss"
           "racket/src/bc/src/intmap.c")
+     ;; the core files also run on the other VM
      (list (cons 'core '("intbits.rktl" "intmap.rktl" "omap.rktl"))
            (cons 'rt (exact-pred "pkgs/racket-test/tests/racket/datastruct-r11-regression.rkt"
                                  "pkgs/racket-test/tests/racket/intmap-runtime-adapter.rkt"
                                  "pkgs/racket-test/tests/racket/intset-ipmap-regression.rkt")))]
     ;; place message sharing and pvector place transport
-    [(at? "racket/src/bc/src/place.c")
-     (list 'core-bc
-           (cons 'rt (exact-pred "pkgs/racket-test/tests/racket/place-message-sharing.rkt"
-                                 "pkgs/racket-test/tests/racket/place-pvector.rkt"
-                                 "pkgs/racket-test/tests/racket/place-channel-ffi.rkt")))]
-    [(at? "racket/src/cs/rumble/place.ss" "racket/collects/racket/place.rkt"
+    [(at? "racket/src/bc/src/place.c"
+          "racket/src/cs/rumble/place.ss" "racket/collects/racket/place.rkt"
           "racket/collects/racket/private/place")
-     (list 'core-cs
-           (cons 'rt (exact-pred "pkgs/racket-test/tests/racket/place-message-sharing.rkt"
+     (list (cons 'rt (exact-pred "pkgs/racket-test/tests/racket/place-message-sharing.rkt"
                                  "pkgs/racket-test/tests/racket/place-pvector.rkt"
                                  "pkgs/racket-test/tests/racket/place-channel-ffi.rkt")))]
     ;; local-set! compiler pass (enabled via PLT_LINKLET_LOCAL_SET in local-set-enabled.rkt)
     [(at? "racket/src/schemify/local-set.rkt" "racket/src/schemify/capture-free.rkt")
-     (list 'core-cs
-           (cons 'rt (exact-pred "pkgs/racket-test/tests/racket/local-set-enabled.rkt")))]
+     (list (cons 'rt (exact-pred "pkgs/racket-test/tests/racket/local-set-enabled.rkt")))]
     ;; compiler manager, startup pack, and package installer targeted regressions
     [(at? "racket/collects/compiler/private/cm-minimal.rkt")
-     (list 'core-cs
-           (cons 'rt (exact-pred "pkgs/racket-test/tests/racket/cm-load-retry.rkt"
+     (list (cons 'rt (exact-pred "pkgs/racket-test/tests/racket/cm-load-retry.rkt"
                                  "pkgs/racket-test/tests/racket/cm-recompile-dep-order.rkt")))]
     [(at? "racket/collects/setup/private/startup-pack.rkt")
-     (list 'core-cs
-           (cons 'rt (exact-pred "pkgs/racket-test/tests/racket/startup-pack.rkt"
+     (list (cons 'rt (exact-pred "pkgs/racket-test/tests/racket/startup-pack.rkt"
                                  "pkgs/racket-test/tests/setup/user-scope-files.rkt")))]
     [(at? "racket/collects/pkg/private/install.rkt")
-     (list 'core-cs
-           (cons 'rt (exact-pred "pkgs/racket-test/tests/pkg/tests-update-content.rkt")))]
-    [(at? "racket/src/bc/") '(core-bc)]
-    ;; the runtime system, the expander, the compiler, the core libraries
-    [(at? "racket/src/" "racket/collects/") '(core-cs)]
+     (list (cons 'rt (exact-pred "pkgs/racket-test/tests/pkg/tests-update-content.rkt")))]
     [else '()]))
 
 ;; ----------------------------------------
