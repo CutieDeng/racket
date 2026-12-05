@@ -924,3 +924,42 @@
     ) ; end for
   ) ; end unless
 ) ; end let
+
+;; intmaps and their cursors are opaque on both VMs: no inspector that
+;; Racket code can hold controls their types, so `struct?` is #f and
+;; `struct->vector` shows no fields
+(require (only-in '#%kernel core-intmap-cursor-start
+         ) ; end only-in
+) ; end require
+(for ([v (list intmap-empty
+               many
+               (core-intmap-cursor-start many #f #f #f #t #t
+               ) ; end core-intmap-cursor-start
+         ) ; end list
+      ] ; end v
+     ) ; end for clauses
+  (test #f struct? v
+  ) ; end test
+  (test 2 vector-length (struct->vector v
+                        ) ; end struct->vector
+  ) ; end test
+) ; end for
+(test '#(struct:core-intmap-node ...) struct->vector many
+) ; end test
+(test '#(struct:core-intmap-cursor ...) struct->vector (core-intmap-cursor-start many #f #f #f #t #t
+                                                       ) ; end core-intmap-cursor-start
+) ; end test
+(parameterize ([current-inspector (make-inspector
+                                   ) ; end make-inspector
+                ] ; end current-inspector
+               ) ; end parameterize bindings
+  (test #f struct? many
+  ) ; end test
+) ; end parameterize
+;; cursors have no equality of their own: two cursors at the same place
+;; are different values
+(test #f equal? (core-intmap-cursor-start many #f #f #f #t #t
+                ) ; end core-intmap-cursor-start
+      (core-intmap-cursor-start many #f #f #f #t #t
+      ) ; end core-intmap-cursor-start
+) ; end test

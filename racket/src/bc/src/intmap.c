@@ -1286,7 +1286,12 @@ scheme_init_intmap(Scheme_Startup_Env *env)
   REGISTER_SO(intmap_cursor_stype);
   REGISTER_SO(scheme_empty_core_intmap);
 
-  insp = scheme_make_inspector(scheme_get_initial_inspector());
+  /* The initial inspector, not a subinspector of it: code runs under the
+     initial inspector or one below it, so no Racket code controls these
+     types and `struct?` and `struct->vector` see intmaps and cursors as
+     opaque, as on CS, where they are opaque records (the reduced-arity
+     procedure struct in "fun.c" uses the same inspector). */
+  insp = scheme_get_initial_inspector();
 
   eq_p = scheme_make_prim_w_arity(intmap_equal_proc, "intmap-equal?", 3, 3);
   h1_p = scheme_make_prim_w_arity(intmap_hash_proc, "intmap-hash-1", 2, 2);
@@ -1309,7 +1314,9 @@ scheme_init_intmap(Scheme_Startup_Env *env)
   pr = scheme_make_pair(scheme_authentic_property, scheme_true);
   props = scheme_make_pair(pr, props);
 
-  sym = scheme_intern_symbol("intmap");
+  /* the name of the node record type on CS (where the empty intmap has a
+     record type of its own) */
+  sym = scheme_intern_symbol("core-intmap-node");
   scheme_intmap_stype =
     scheme_make_struct_type2(sym, NULL, insp, 5, 0, NULL, props, NULL, immut5, NULL);
 
