@@ -1255,6 +1255,96 @@
   ;; 加的两个操作数不是同一个寄存器 (原先 add xN, xN, xN)
   (check-not-equal? (caddr add) (cadddr add) (format "~s" ins)))
 
+;; 评审 2026-12-04 H1/M1a: 实参是物理寄存器 (上下文字段替换后的或手写的), 被调方写了这个
+;; 寄存器或含调用时, in: 形参做副本。原先 .inline 读到被调方写进去的值 (101), .call 得 p+1
+(define (check-inc-not-from out name)
+  (define ins (function-instructions out name))
+  (define inc (for/or ([l (in-list ins)]) (regexp-match #px"^add (x[0-9]+), (x[0-9]+), #1$" l)))
+  (check-not-false inc (format "~s" ins))
+  (check-not-equal? (caddr inc) "x9" (format "加 1 读的是被调方写过的 x9: ~s" ins)))
+
+(test-case "F9 (评审 H1): 绑定给 in: 形参的上下文字段被被调方按字段名写时, .inline 与 .call 一致"
+  (define (src how)
+    (lines ".context cc (scope library) a=x0 r=x9"
+           ".function h1t (in: x.v, out: x.o, context cc)" "entry:"
+           "  mov x.r, #100" "  add x.o, x.v, #1" "  ret" ".end"
+           ".function h1c export (in: x.p, out: x.q, context cc)" "entry:" "  .save all"
+           "  mov x.r, x.p"
+           (format "  ~a h1t (x.v=x.r, x.o=x.q)" how)
+           "  .restore all" "  ret" ".end"))
+  (define-values (code msgs out) (run-cli (src ".inline")))
+  (check-equal? code 0 msgs)
+  (check-inc-not-from out "h1c")
+  (define-values (code2 msgs2 out2) (run-cli (src ".call")))
+  (check-equal? code2 0 msgs2))
+
+(test-case "F9 (评审 M1a): 绑定给 in: 形参的物理寄存器被被调方写时做副本"
+  (define-values (code msgs out)
+    (run-cli (lines ".function m1t (in: x.v, out: x.o)" "entry:"
+                    "  mov x9, #100" "  add x.o, x.v, #1" "  ret" ".end"
+                    ".function m1c export (in: x.a, out: x.r)" "entry:" "  .save all"
+                    "  mov x9, x.a"
+                    "  .inline m1t (x.v=x9, x.o=x.r)"
+                    "  .restore all" "  ret" ".end")))
+  (check-equal? code 0 msgs)
+  (check-inc-not-from out "m1c"))
+
+(test-case "F9 (评审 H1): 绑定给 in: 形参的调用者保存物理寄存器在被调方的 bl 之后仍读到原值"
+  (define-values (code msgs out)
+    (run-cli (lines ".function blf export (in: x.a, out: x.b)" "entry:" "  add x.b, x.a, #7" "  ret" ".end"
+                    ".function blt (in: x.v, out: x.o)" "entry:"
+                    "  mov x.t, x.v"
+                    "  .call blf (x.a=x.t, x.b=x.u)"
+                    "  add x.o, x.v, x.u" "  ret" ".end"
+                    ".function blc export (in: x.a, out: x.r)" "entry:" "  .save all"
+                    "  mov x9, x.a"
+                    "  .inline blt (x.v=x9, x.o=x.r)"
+                    "  .restore all" "  ret" ".end")))
+  (check-equal? code 0 msgs)
+  (define ins (function-instructions out "blc"))
+  (define call (index-of-line ins #rx"^bl _blf"))
+  (check-not-false call (format "~s" ins))
+  (define after (list-tail ins (add1 call)))
+  (define add (for/or ([l (in-list after)]) (regexp-match #px"^add x[0-9]+, (x[0-9]+), (x[0-9]+)$" l)))
+  (check-not-false add (format "~s" ins))
+  ;; bl 之后读 v 的寄存器不能是调用者保存的 x0-x18
+  (define (caller-saved? r) (< (string->number (substring r 1)) 19))
+  (check-false (and (caller-saved? (cadr add)) (caller-saved? (caddr add)))
+               (format "v 在 bl 之后取自调用者保存的寄存器: ~s" ins)))
+
+(test-case "F9 (复审): svc / hvc 隐式写的物理寄存器作 in: 实参时做副本"
+  (define (src insn reg)
+    (lines ".function svt (in: x.v, out: x.o)" "entry:"
+           (format "  ~a" insn) "  add x.o, x.v, #1" "  ret" ".end"
+           ".function svc0 export (in: x.a, out: x.r)" "entry:" "  .save all"
+           (format "  mov ~a, x.a" reg)
+           (format "  .inline svt (x.v=~a, x.o=x.r)" reg)
+           "  .restore all" "  ret" ".end"))
+  (for ([c (in-list '(("svc #0x80" "x1") ("hvc #0" "x10")))])
+    (define-values (code msgs out) (run-cli (src (car c) (cadr c))))
+    (check-equal? code 0 msgs)
+    (define ins (function-instructions out "svc0"))
+    (define inc (for/or ([l (in-list ins)]) (regexp-match #px"^add x0, (x[0-9]+), #1$" l)))
+    (check-not-false inc (format "~s" ins))
+    ;; svc 写 x0、x1, hvc 写 x0-x17: 加 1 读的寄存器不在其中
+    (define n (string->number (substring (cadr inc) 1)))
+    (check-false (if (equal? (car c) "svc #0x80") (<= n 1) (<= n 17))
+                 (format "~a 之后读的是它改写过的寄存器: ~s" (car c) ins))))
+
+(test-case "F9 (复审): sp 作 in: 实参、被调方改 sp 时传的是改之前的值"
+  (define-values (code msgs out)
+    (run-cli (lines ".function spt (in: x.v, out: x.o)" "entry:"
+                    "  sub sp, sp, #16" "  add x.o, x.v, #0" "  add sp, sp, #16" "  ret" ".end"
+                    ".function spc export (out: x.r)" "entry:"
+                    "  .inline spt (x.v=sp, x.o=x.r)"
+                    "  ret" ".end")))
+  (check-equal? code 0 msgs)
+  (define ins (function-instructions out "spc"))
+  (define sub (index-of-line ins #rx"^sub sp, sp, #16$"))
+  (define copy (index-of-line ins #px"^mov x[0-9]+, sp$"))
+  (check-true (and sub copy (< copy sub) #t) (format "sp 的副本须在 sub sp 之前: ~s" ins))
+  (check-false (index-of-line ins #rx"^add x[0-9]+, sp, #0$") (format "~s" ins)))
+
 ;; ------------------------------------------------------------
 ;; F8
 

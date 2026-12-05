@@ -13,7 +13,7 @@
 (require "../../parser/util/ast.rkt"
          "control-flow.rkt"
          (only-in "frame-pointer.rkt" frame-record-push? frame-pointer-mov? frame-directive?)
-         (only-in "branch-info.rkt" indirect-jump?)
+         (only-in "branch-info.rkt" indirect-jump? call-instruction?)
          "managed-reg-kinds.rkt"
          (only-in "use-def.rkt" extract-use-def use-def-flat-defs reg-ref-id reg-ref-kind)
          "../../pipeline/util/regalloc/abi.rkt"
@@ -865,6 +865,67 @@
               #:when (and (ast-reg? actual) (member (copy-location-key actual) result-actual-keys)))
     formal))
 
+;; 实参是物理寄存器、被调方函数体会改这个寄存器的 in: 形参 (评审 2026-12-04 H1/M1a)。
+;; .call 先把实参搬进参数槽, 被调方之后写同一个物理寄存器不影响读到的值; 内联原先把形参
+;; 直接换成该物理寄存器, 被调方的写改了形参读到的值:
+;; - 上下文字段: .context 替换在内联之前, 绑定 (x.v=x.r) 与被调方的 mov x.r, #100 都成了
+;;   同一个物理寄存器 (.inline 得 101, .call 得 p+1);
+;; - 手写物理寄存器: (x.v=x9) 而被调方 mov x9, #100;
+;; - 被调方里有调用 (call-instruction?: bl、blr 一族, 含 .call 降低出的 bl): 调用改哪些寄存器
+;;   由被调函数的契约定 (声明的、推断的或平台的 ABI, 分配阶段才有), 这里拿不到, 物理实参一律
+;;   做副本。代价 (复审已知, 不是错码): 实参在 callee-saved 寄存器 (x19 等) 时也多一个跨调用
+;;   的副本; 调用方没有用 .save 保存可用的 callee-saved 寄存器时副本溢出到栈上, 调用方又没有
+;;   建帧时报溢出错误; 形参只在调用之前读时多一条 mov;
+;; - svc 写 x0、x1, smc/hvc 写 x0-x17 (abi-reads.rkt 的隐式写, use-def 的定义表里没有);
+;; - sp (被调方可以改 sp: 不加 --allow-sp-writes 时只告警, 照常汇编)。
+;; 被调方里的虚拟寄存器在展开时都改了名, 碰不到调用方的虚拟寄存器实参, 不在此列
+;; (绑定到 out: / inout: 形参的同一实参由 aliased-in-formals 处理)。
+;; 同名又写成 out: / inout: 的形参不算 (与 inout: 同义, written-in-formals 的说明)
+(define svc-implicit-writes '(0 1))
+(define smccc-implicit-writes (for/list ([i (in-range 18)]) i))
+(define (clobbered-phys-in-formals params bindings body)
+  (define (formal-of param)
+    (and (pair? param) (pair? (cdr param)) (ast-reg? (second param))
+         (symbol? (ast-reg-id (second param)))
+         (second param)))
+  (define result-ids
+    (for*/list ([param (in-list (or params '()))]
+                [formal (in-value (formal-of param))]
+                #:when (and formal (memq (first param) '(out inout))))
+      (ast-reg-id formal)))
+  (define candidates
+    (for*/list ([param (in-list (or params '()))]
+                [formal (in-value (formal-of param))]
+                #:when (and formal (eq? (first param) 'in)
+                            (not (memq (ast-reg-id formal) result-ids)))
+                [actual (in-value (lookup-binding bindings formal))]
+                #:when (and (ast-reg? actual)
+                            (or (exact-integer? (ast-reg-id actual))
+                                (eq? (ast-reg-id actual) 'sp))))
+      (cons formal actual)))
+  (cond
+    [(null? candidates) '()]
+    [else
+     (define has-call?
+       (for/or ([item (in-list body)])
+         (and (ast-ins? item) (call-instruction? item))))
+     (define written (make-hash))
+     (define (mark-gprs! ids)
+       (for ([i (in-list ids)]) (hash-set! written (cons 'gpr i) #t)))
+     (for ([item (in-list body)] #:when (ast-ins? item))
+       (case (ast-ins-mnemonic item)
+         [(svc) (mark-gprs! svc-implicit-writes)]
+         [(smc hvc) (mark-gprs! smccc-implicit-writes)]
+         [else (void)])
+       (for ([d (in-list (use-def-flat-defs (extract-use-def item)))])
+         (hash-set! written (cons (kind-class (reg-ref-kind d)) (reg-ref-id d)) #t)))
+     (for/list ([c (in-list candidates)]
+                #:when (or has-call?
+                           (hash-ref written
+                                     (cons (kind-class (ast-reg-kind (cdr c))) (ast-reg-id (cdr c)))
+                                     #f)))
+       (car c))]))
+
 ;; 整个寄存器的复制 (内联时给被写的 in: 形参做副本用): GPR 按 x 视图 (形参写成 w.len 而
 ;; 函数体里用 x.len 时高半也要带过去), FPR 按整个 V, z、谓词按整个寄存器
 (define (whole-reg-copy dst src loc)
@@ -983,11 +1044,12 @@
            (define expanded-target
              (expand-body target target-body (cons target stack)))
            (instantiate-inline caller target expanded-target loc (next-inline-id) bindings
-                               (let ([written (map car (written-in-formals target-params expanded-target))])
-                                 (append written
-                                         (for/list ([f (in-list (aliased-in-formals target-params bindings))]
-                                                    #:unless (memq f written))
-                                           f))))]
+                               (for/fold ([acc (map car (written-in-formals target-params expanded-target))])
+                                         ([f (in-list (append
+                                                       (aliased-in-formals target-params bindings)
+                                                       (clobbered-phys-in-formals target-params bindings
+                                                                                  expanded-target)))])
+                                 (if (memq f acc) acc (append acc (list f)))))]
           [(ast-directive 'call target args loc)
            (unless (symbol? target)
              (raise-inline-error loc ".call 目标必须是函数名符号"))
