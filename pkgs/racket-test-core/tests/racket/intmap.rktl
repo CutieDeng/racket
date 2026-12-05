@@ -787,3 +787,140 @@
       ) ; end for/list
       intmap-range->list many 50 60
 ) ; end test
+
+;; the BC bytecode tools (compiler/zo-parse, compiler/zo-marshal) read and
+;; write the intmap literal subtag of compiled code (CPT_OTHER_INTMAP under
+;; CPT_OTHER_FORM); keys include bignums and negatives, and values include
+;; ones that the reader represents through placeholders and nested intmaps
+(let ([zo-parse (dynamic-require 'compiler/zo-parse 'zo-parse
+                ) ; end dynamic-require
+      ] ; end zo-parse
+      [zo-marshal (dynamic-require 'compiler/zo-marshal 'zo-marshal
+                  ) ; end dynamic-require
+      ] ; end zo-marshal
+      [linkl-bundle (dynamic-require 'compiler/zo-structs 'linkl-bundle
+                    ) ; end dynamic-require
+      ] ; end linkl-bundle
+      [linkl-bundle-table (dynamic-require 'compiler/zo-structs 'linkl-bundle-table
+                          ) ; end dynamic-require
+      ] ; end linkl-bundle-table
+      [ims (list intmap-empty
+                 (intmap-set intmap-empty 1 'one
+                 ) ; end intmap-set
+                 (for/fold ([m intmap-empty]) ([k (list (- (expt 2 70
+                                                           ) ; end expt
+                                                        ) ; end -
+                                                        -1 0 5 (expt 2 70
+                                                               ) ; end expt
+                                                  ) ; end list
+                                               ] ; end k
+                                              ) ; end for clauses
+                   (intmap-set m k (list (hash 'k k
+                                         ) ; end hash
+                                         (box k
+                                         ) ; end box
+                                         (intmap-set intmap-empty k (cons k "v"
+                                                                    ) ; end cons
+                                         ) ; end intmap-set
+                                   ) ; end list
+                   ) ; end intmap-set
+                 ) ; end for/fold
+                 many
+           ) ; end list
+      ] ; end ims
+     ) ; end let bindings
+  ;; a bundle table value goes through the writer's and reader's generic
+  ;; data path on either VM; the bytes carry the BC form (CPT_OTHER_FORM,
+  ;; then 1000 as a compact number: #x2E #xA8 #x0F), and a failure counts
+  ;; as a failed test instead of ending the file
+  (for ([im (in-list ims
+            ) ; end in-list
+        ] ; end im
+       ) ; end for clauses
+    (define bs (with-handlers ([exn:fail? (lambda (e
+                                                  ) ; end args
+                                            #""
+                                          ) ; end lambda
+                               ] ; end exn:fail?
+                              ) ; end handlers
+                 (zo-marshal (linkl-bundle (hasheq 'vm #"racket" 'v (vector im im
+                                                                    ) ; end vector
+                                           ) ; end hasheq
+                             ) ; end linkl-bundle
+                 ) ; end zo-marshal
+               ) ; end with-handlers
+    ) ; end define
+    (test #t regexp-match? (if (intmap-empty? im
+                               ) ; end intmap-empty?
+                               (regexp-quote #"\56\250\17\0")
+                               (regexp-quote #"\56\250\17")
+                           ) ; end if
+          bs
+    ) ; end test
+    (test (vector im im
+          ) ; end vector
+          values
+          (with-handlers ([exn:fail? exn-message
+                          ] ; end exn:fail?
+                         ) ; end handlers
+            (hash-ref (linkl-bundle-table (zo-parse (open-input-bytes bs
+                                                    ) ; end open-input-bytes
+                                          ) ; end zo-parse
+                      ) ; end linkl-bundle-table
+                      'v
+            ) ; end hash-ref
+          ) ; end with-handlers
+    ) ; end test
+  ) ; end for
+  ;; on BC, compiled quoted intmaps parse and re-marshal to the same value
+  (unless (eq? 'chez-scheme (system-type 'vm
+                            ) ; end system-type
+          ) ; end eq?
+    (for ([im (in-list ims
+              ) ; end in-list
+          ] ; end im
+         ) ; end for clauses
+      (define o (open-output-bytes
+                ) ; end open-output-bytes
+      ) ; end define
+      (parameterize ([current-namespace (make-base-namespace
+                                        ) ; end make-base-namespace
+                     ] ; end current-namespace
+                    ) ; end parameterize bindings
+        (write (compile (list 'quote im
+                        ) ; end list
+               ) ; end compile
+               o
+        ) ; end write
+      ) ; end parameterize
+      ;; BC writes the literal in its intmap form
+      (test #t regexp-match? (regexp-quote #"\56\250\17") (get-output-bytes o
+                                                ) ; end get-output-bytes
+      ) ; end test
+      (define back
+        (with-handlers ([exn:fail? exn-message
+                        ] ; end exn:fail?
+                       ) ; end handlers
+          (define parsed (zo-parse (open-input-bytes (get-output-bytes o
+                                                     ) ; end get-output-bytes
+                                   ) ; end open-input-bytes
+                         ) ; end zo-parse
+          ) ; end define
+          (parameterize ([current-namespace (make-base-namespace
+                                            ) ; end make-base-namespace
+                         ] ; end current-namespace
+                         [read-accept-compiled #t]
+                        ) ; end parameterize bindings
+            (eval (read (open-input-bytes (zo-marshal parsed
+                                          ) ; end zo-marshal
+                        ) ; end open-input-bytes
+                  ) ; end read
+            ) ; end eval
+          ) ; end parameterize
+        ) ; end with-handlers
+      ) ; end define
+      (test im values back
+      ) ; end test
+    ) ; end for
+  ) ; end unless
+) ; end let
