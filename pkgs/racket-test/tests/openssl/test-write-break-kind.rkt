@@ -66,8 +66,7 @@
 
 (module+ test
   (require rackunit)
-  (module config racket/base
-    (provide timeout)
+  (module config info
     (define timeout 300))
   (for* ([kind (in-list '(terminate hang-up))]
          [size (in-list (list 1000 (* 3 WRITE-CHUNK)))])
