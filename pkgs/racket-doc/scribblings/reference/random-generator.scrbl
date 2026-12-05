@@ -38,10 +38,41 @@ decorrelated streams for parallel work.
                     [#:stream stream exact-nonnegative-integer? 0])
          rgen?]{
 
-Creates a generator. A @racket[#f] seed draws fresh entropy from the
-operating system; an exact-integer seed is expanded via splitmix64
-(matching the C-level and reference-implementation convention for
-integer seeds); a 32-byte string is used as seed material directly.
+Creates a generator. Every generator is initialized from 256 bits of
+seed material and the @racket[stream] value:
+
+@itemlist[
+
+ @item{A @racket[#f] seed draws fresh seed material from the operating
+       system.}
+
+ @item{An exact integer from @racket[0] to the largest value of a C
+       @tt{intptr_t} (@racket[(sub1 (expt 2 63))] on 64-bit platforms,
+       @racket[(sub1 (expt 2 31))] on 32-bit ones), with a
+       @racket[stream] in the same range, is expanded to 256 bits via
+       splitmix64, the C-level convention for integer seeds.}
+
+ @item{A larger exact integer below @racket[(expt 2 256)] is used
+       directly as seed material, least significant byte first.}
+
+ @item{Any other exact integer (negative, at least
+       @racket[(expt 2 256)], or a small seed with a @racket[stream]
+       beyond the @tt{intptr_t} range) is hashed with SHA-256, so that
+       no bits of it are dropped.}
+
+ @item{A 32-byte string is used as seed material directly.}
+
+ @item{A @racket[stream] beyond the @tt{intptr_t} range is hashed with
+       SHA-256 together with the seed material.}
+
+]
+
+The algorithms with 128 bits of state (@racket['xoroshiro128++],
+@racket['pcg64-dxsm], and @racket['philox4x64]) mix all 256 bits of
+seed material into their state. Because the largest @tt{intptr_t}
+differs, an integer seed between @racket[(expt 2 31)] and
+@racket[(sub1 (expt 2 63))] yields different output on 32-bit and
+64-bit platforms.
 
 The @racket[algorithm] is one of @racket['xoshiro256++] (the
 default), @racket['xoshiro256**], @racket['xoroshiro128++],
@@ -49,7 +80,18 @@ default), @racket['xoshiro256**], @racket['xoroshiro128++],
 Distinct @racket[stream] values yield decorrelated streams from the
 same seed; for @racket['pcg64-dxsm] and @racket['philox4x64] streams
 are mathematically disjoint, while for the xoshiro family use
-@racket[rgen-jump!] for guaranteed non-overlap.}
+@racket[rgen-jump!] for guaranteed non-overlap.
+
+@history[#:changed "9.3.32" @elem{The algorithms with 128 bits of
+         state use all 256 bits of seed material, so every fixed seed,
+         including small integers, gives them a different sequence
+         than before. For every algorithm, negative seeds, seeds of at
+         least @racket[(expt 2 256)], and streams beyond the
+         @tt{intptr_t} range are now hashed with SHA-256, and on 32-bit
+         platforms integer seeds from @racket[(expt 2 31)] to
+         @racket[(sub1 (expt 2 63))] are now used directly as seed
+         material, which changes their sequences; other seeds keep their
+         sequences for the algorithms with 256 bits of state.}]}
 
 @deftogether[(
 @defproc[(rgen-algorithm [g rgen?]) symbol?]

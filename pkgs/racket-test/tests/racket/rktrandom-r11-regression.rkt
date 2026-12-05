@@ -134,8 +134,8 @@
              (define b (rgen-boolean g))
              (unless (and (fixnum? fx) (>= fx 0)
                           (flonum? u) (fl>= u 0.0) (fl< u 1.0)
-                          (flonum? nrm) (not (fl= nrm +nan.0))
-                          (flonum? ex) (fl>= ex 0.0) (not (fl= ex +nan.0))
+                          (flonum? nrm) (fl= nrm nrm)
+                          (flonum? ex) (fl>= ex 0.0) (fl= ex ex)
                           (boolean? b))
                (error 'f4-futures
                       (format "corrupted draw: fx=~s u=~s nrm=~s ex=~s b=~s"
