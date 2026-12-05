@@ -16,7 +16,8 @@
          racket/fasl
          (only-in '#%kernel core-pvector?)
          "private/opaque.rkt"
-         "private/pvector-compact.rkt")
+         "private/pvector-compact.rkt"
+         "private/intmap-compact.rkt")
 
 (provide/contract
  [zo-marshal ((or/c linkl-directory? linkl-bundle?) . -> . bytes?)]
@@ -758,6 +759,15 @@
         (out-number (length items) out)
         (for ([item (in-list items)])
           (out-anything item out))]
+       [(? core-intmap?)
+        ;; the entry count, then each key and value (see "private/intmap-compact.rkt")
+        (define entries (intmap-compact-entries v))
+        (out-byte CPT_OTHER_FORM out)
+        (out-number CPT_OTHER_INTMAP out)
+        (out-number (length entries) out)
+        (for ([e (in-list entries)])
+          (out-anything (car e) out)
+          (out-anything (cdr e) out))]
        [(? hash?)
         (out-byte CPT_HASH_TABLE out)
         (out-number (cond
@@ -954,7 +964,7 @@
 
 (define (protect-quote v)
   (if (or (pair? v) (vector? v) (and (not (zo? v)) (prefab-struct-key v)) (box? v) (hash? v) (svector? v)
-          (core-pvector? v))
+          (core-pvector? v) (core-intmap? v))
       (make-quoted v)
       v))
 
