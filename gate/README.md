@@ -87,7 +87,43 @@ Every test process runs in its own process group with a memory limit
 (`MEM_LIMIT_GB`, default 8) and a time limit (`CORE_TIMEOUT` 1500 s, `RT_TIMEOUT`
 900 s). macOS has no address-space limit that works with compressed memory, so
 the limit is enforced by sampling the footprint of the group once a second
-(`memcap.rkt`).
+(`memcap.rkt`). In group mode, a timeout or a memory limit kills the whole
+group.
+
+## Processes left running
+
+A test must not leave processes running. The gate follows every process that
+descends from a test process (`procs.rkt`), also one that leaves the process
+group, as the REPL that `script(1)` starts on a pty does:
+
+- On macOS, every process records the never-reused id of the process that
+  started it, and that record survives reparenting; on Linux, the gate also
+  puts `GATE_PROC_TAG` in the environment of the test and looks for it in
+  `/proc/<pid>/environ`. Snapshots are taken every 0.1 s without starting
+  `ps`; a process whose parent started and ended between two snapshots is not
+  seen.
+- When the test is done, a followed process that still runs is described at
+  the end of the test's log (ps line, working directory, stack sample with
+  `sample` on macOS or `gdb` on Linux), stopped with SIGTERM and then SIGKILL,
+  and the test's row gets the status `leaked`.
+- On a timeout or a memory limit, the running processes are described before
+  they are killed, so the log shows where the test was stuck.
+- Followed processes are listed in `.gate-out/procs/gate-<pid>.rktd`. A gate
+  that starts stops the processes listed by gates that are no longer running
+  (killed before they could clean up) and describes them in
+  `.gate-out/stale-processes.log`.
+
+`gate/run-capped.rkt` does the same for one command run by hand, and is also a
+`timeout(1)` for macOS:
+
+```
+racket/bin/racket gate/run-capped.rkt --timeout 600 -- racket/bin/raco test path/to/test.rkt
+racket/bin/racket gate/run-capped.rkt --reap-stale
+```
+
+It exits with the command's status, or 124 (time limit), 125 (memory limit),
+123 (the command exited with 0 but left processes running); see the head of
+the file for the options.
 
 The gate sets `PLTADDONDIR` to `.addon` in the tree when that directory exists
 and the variable is not set, so that the tests do not see packages of the user.

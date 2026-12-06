@@ -17,14 +17,29 @@
  racket/string
  racket/list
  racket/file
+ racket/port
+ racket/system
 ) ; end require
 
 (define session-deadline-seconds 20)
 
 (define script-path (find-executable-path "script"))
 
-(define (start-repl-session)
-  (define racket-path (find-system-path 'exec-file))
+;; ignore-hangup?: start the REPL with SIGHUP ignored, as it is when the
+;; REPL is started from a process that ignores SIGHUP
+(define (start-repl-session #:ignore-hangup? (ignore-hangup? #f))
+  ;; the command for `sh -c`; util-linux script(1) runs its -c command
+  ;; with $SHELL, which may not be a POSIX shell, so it gets `sh -c` too
+  (define hangup-command
+    (format "trap '' HUP; exec '~a'" (find-system-path 'exec-file))
+  ) ; end define hangup-command
+  (define racket-path
+    (if ignore-hangup?
+        hangup-command
+        (find-system-path 'exec-file)
+    ) ; end if
+  ) ; end define racket-path
+  (define sh-path (find-executable-path "sh"))
   (define addon-dir (make-temporary-addon-dir))
   (parameterize ((current-environment-variables
                   (environment-variables-copy (current-environment-variables))
@@ -43,21 +58,94 @@
        (subprocess #f #f #f
                    script-path
                    "-qefc"
-                   (format "~a" racket-path)
+                   (if ignore-hangup?
+                       (format "exec ~a -c \"~a\"" sh-path racket-path)
+                       (format "~a" racket-path)
+                   ) ; end if
                    "/dev/null"
        ) ; end subprocess
       ) ; end linux (util-linux script)
       (else
-       (subprocess #f #f #f
-                   script-path
-                   "-q"
-                   "/dev/null"
-                   racket-path
-       ) ; end subprocess
+       (if ignore-hangup?
+           (subprocess #f #f #f
+                       script-path
+                       "-q"
+                       "/dev/null"
+                       sh-path
+                       "-c"
+                       racket-path
+           ) ; end subprocess
+           (subprocess #f #f #f
+                       script-path
+                       "-q"
+                       "/dev/null"
+                       racket-path
+           ) ; end subprocess
+       ) ; end if ignore-hangup?
       ) ; end macosx (BSD script)
     ) ; end case
   ) ; end parameterize
 ) ; end define start-repl-session
+
+;; pid -> parent pid of every running process, from ps(1)
+(define (process-parents)
+  (define ps-path (find-executable-path "ps"))
+  (cond
+    (ps-path
+     (define-values (p out in err)
+       (subprocess #f #f #f ps-path "-A" "-o" "pid=,ppid=")
+     ) ; end define-values
+     (close-output-port in)
+     (define text (port->string out))
+     (subprocess-wait p)
+     (close-input-port out)
+     (close-input-port err)
+     (for*/hash ((line (in-list (string-split text "\n")))
+                 (ws (in-value (map string->number (string-split line))))
+                 #:when (and (= 2 (length ws)) (andmap values ws))
+                ) ; end for clauses
+       (values (car ws) (cadr ws))
+     ) ; end for*/hash
+    ) ; end ps available
+    (else (hash))
+  ) ; end cond
+) ; end define process-parents
+
+;; the running processes that descend from the script(1) process
+(define (session-descendants proc)
+  (define parent-of (process-parents))
+  (define (descends? pid)
+    (let loop ((pid pid) (n 0))
+      (define parent (hash-ref parent-of pid #f))
+      (cond
+        ((not parent) #f)
+        ((= parent (subprocess-pid proc)) #t)
+        ((> n 64) #f)
+        (else (loop parent (add1 n)))
+      ) ; end cond
+    ) ; end let loop
+  ) ; end define descends?
+  (for/list ((pid (in-hash-keys parent-of)) #:when (descends? pid))
+    pid
+  ) ; end for/list
+) ; end define session-descendants
+
+(define (kill-pids pids)
+  (define kill-path (find-executable-path "kill"))
+  (when (and kill-path (pair? pids))
+    (apply system* kill-path "-KILL" (map number->string pids))
+  ) ; end when
+) ; end define kill-pids
+
+;; script(1) starts the REPL in a new session on the pty, so killing
+;; script(1), even as a process group, does not reach the REPL; a REPL left
+;; behind can spin forever on a terminal that is gone. Kill script(1) and
+;; every process that descends from it.
+(define (kill-session proc)
+  (define pids (session-descendants proc))
+  (subprocess-kill proc #t)
+  (kill-pids pids)
+) ; end define kill-session
 
 (define (make-temporary-addon-dir)
   (define dir
@@ -111,7 +199,7 @@
     ) ; end +
   ) ; end define deadline
   (define (fail-session what)
-    (subprocess-kill proc #t)
+    (kill-session proc)
     (with-check-info (('raw-output (get-raw)))
       (fail-check (format "repl session timed out: ~a" what))
     ) ; end with-check-info
@@ -454,6 +542,66 @@
                    "continuation must not surface a reader error")
     ) ; end with-check-info
    ) ; end test-case template continuation
+
+   (test-case
+    "the REPL exits when its terminal hangs up, also with SIGHUP ignored"
+    ;; with SIGHUP ignored, the REPL only sees the end of its input; with a
+    ;; partial entry, it used to report the entry as incomplete and read
+    ;; again, forever, at full CPU
+    (define-values (proc out in err) (start-repl-session #:ignore-hangup? #t))
+    (define get-raw (make-output-collector out))
+    (define deadline (+ (current-inexact-milliseconds) (* 1000 session-deadline-seconds)))
+    (let loop ()
+      (unless (or (regexp-match? prompt-rx (get-raw))
+                  ((current-inexact-milliseconds) . > . deadline)
+              ) ; end or
+        (sleep 0.05)
+        (loop)
+      ) ; end unless
+    ) ; end let loop
+    (define prompt-seen? (regexp-match? prompt-rx (get-raw)))
+    (define repl-pids (session-descendants proc))
+    (write-bytes #"(define abc 12345" in)
+    (flush-output in)
+    ;; the REPL has the partial entry once it echoes it
+    (let loop ()
+      ;; (each character comes with its own color codes, so look at the
+      ;; rendered screen)
+      (unless (or (regexp-match? #rx"12345" (screen-text (get-raw)))
+                  ((current-inexact-milliseconds) . > . deadline)
+              ) ; end or
+        (sleep 0.05)
+        (loop)
+      ) ; end unless
+    ) ; end let loop
+    (define echo-seen? (regexp-match? #rx"12345" (screen-text (get-raw))))
+    ;; close the pty without killing the REPL
+    (subprocess-kill proc #t)
+    (define still-running
+      (let loop ((n 100))
+        (define running
+          (filter (lambda (pid) (hash-ref (process-parents) pid #f)) repl-pids)
+        ) ; end define running
+        (if (or (null? running) (zero? n))
+            running
+            (begin
+              (sleep 0.1)
+              (loop (sub1 n))
+            ) ; end begin
+        ) ; end if
+      ) ; end let loop
+    ) ; end define still-running
+    (kill-pids still-running)
+    (close-output-port in)
+    (close-input-port out)
+    (close-input-port err)
+    (with-check-info (('raw-output (get-raw)))
+      (check-true prompt-seen? "the REPL showed a prompt")
+      (check-true echo-seen? "the REPL echoed the partial entry")
+      (check-true (pair? repl-pids) "found the REPL process")
+      (check-equal? still-running '() "processes still running 10 s after the hangup")
+    ) ; end with-check-info
+   ) ; end test-case hangup
 
   ) ; end else run scenarios
 ) ; end cond
