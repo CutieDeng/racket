@@ -236,9 +236,17 @@
           (handle-winch ee entry)
           (dispatch ee entry table))
         (let ([c (ee-read-char)])
-          (let ([x (if (eof-object? c)
-                       (lambda (ee entry c) eof)
-                       (hash-ref table c (lambda () ee-insert-self/paren)))])
+          (if (eof-object? c)
+              ;; The input itself ended (in raw mode, ^D is a character
+              ;; bound to `ee-eof/delete-char`, not this): the terminal hung
+              ;; up or was closed, and no more input can come. Return eof and
+              ;; drop the entry; accepting it would report an incomplete
+              ;; entry as a read error and wait again for input, getting eof
+              ;; forever.
+              (begin
+                (no-raw-mode)
+                eof)
+          (let ([x (hash-ref table c (lambda () ee-insert-self/paren))])
             (cond
               [(procedure? x)
                (let ([n (eestate-repeat-count ee)])
@@ -267,7 +275,7 @@
                (set-eestate-repeat-count! ee 1)
                (set-eestate-last-op! ee #f)
                (beep "unbound key")
-               (dispatch ee entry base-dispatch-table)])))))
+               (dispatch ee entry base-dispatch-table)]))))))
 
   (define (ee-read ee)
     (screen-resize!)
