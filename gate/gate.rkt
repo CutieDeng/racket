@@ -38,9 +38,12 @@
 ;;             gate: the C harness of every x86 kernel against the committed .S; x86-64 Linux
 ;;
 ;; Every test process runs in its own process group under a memory limit (MEM_LIMIT_GB,
-;; default 8) and a time limit, see memcap.rkt. A result row is
+;; default 8) and a time limit, see memcap.rkt; processes that it leaves running are
+;; described and stopped, see procs.rkt. A result row is
 ;;   (suite name status tests errors seconds)
-;; with status pass, fail, abort, noreport, timeout, memlimit or skip. A baseline row
+;; with status pass, fail, abort, noreport, timeout, memlimit, leaked or skip (the
+;; rktasm, clib, derived and kernels suites report a leaked run as fail, noreport,
+;; abort or leaked). A baseline row
 ;; is the same without the seconds.
 ;;
 ;; Comparison with the baseline, by (suite name):
@@ -51,7 +54,7 @@
 ;;   fixed, new, count changed, same failure, same                            -> reported only
 
 (require racket/list racket/string racket/port racket/file racket/system racket/path
-         racket/future setup/getinfo "memcap.rkt")
+         racket/future setup/getinfo "memcap.rkt" "procs.rkt")
 
 ;; ----------------------------------------
 ;; Arguments
@@ -105,18 +108,68 @@
   (make-directory* d)
   (build-path d (string-append (regexp-replace* #rx"/" name "__") ".log")))
 
-;; Runs exe with args in dir under the limits; -> (values outcome exit-code output)
+;; Processes that a run leaves behind (see "procs.rkt"): each run follows the
+;; descendants of its subprocess and lists them in a registry file named
+;; after this gate's pid; leftovers of a gate that was killed are stopped
+;; when the next gate starts.
+(define registry-dir (build-path out-dir "procs"))
+(make-directory* registry-dir)
+(define registry-file* (registry-file registry-dir "gate-"))
+(let ([stale (stale-registry-leftovers registry-dir "gate-")])
+  (unless (null? stale)
+    (define log (build-path out-dir "stale-processes.log"))
+    (call-with-output-file log #:exists 'append
+      (lambda (o)
+        (describe-processes stale o #:why "left running by an earlier gate")
+        (fprintf o "still running after SIGKILL: ~a\n" (stop-processes! stale))))
+    (printf "stopped ~a process~a left running by an earlier gate; see ~a\n"
+            (length stale) (if (= 1 (length stale)) "" "es") log)))
+
+;; Runs exe with args in dir under the limits; -> (values outcome exit-code output).
+;; outcome is 'done, 'timeout, 'memlimit, or 'leaked when the run was done but
+;; left processes running. Processes still running after the run (and, on a
+;; timeout or memory limit, before the kill) are described at the end of the
+;; output; leftovers are stopped.
 (define (run/capped exe args dir timeout-secs [limit-kb mem-limit-kb])
-  (define-values (p out in err)
-    (parameterize ([current-directory dir] [subprocess-group-enabled #t])
-      (apply subprocess #f #f 'stdout exe args)))
+  (define-values (p out in err) (values #f #f #f #f))
+  (define tracker
+    (make-tracker
+     (lambda (tag)
+       (define env (environment-variables-copy (current-environment-variables)))
+       (environment-variables-set! env (string->bytes/utf-8 tag-variable) (string->bytes/utf-8 tag))
+       (set!-values (p out in err)
+                    (parameterize ([current-directory dir] [subprocess-group-enabled #t]
+                                   [current-environment-variables env])
+                      (apply subprocess #f #f 'stdout exe args)))
+       (subprocess-pid p))
+     #:registry registry-file*))
   (close-output-port in)
-  (define text (box ""))
-  (define reader (thread (lambda () (set-box! text (port->string out)))))
-  (define-values (outcome peak-kb) (wait/cap p timeout-secs limit-kb))
-  (thread-wait reader)
+  ;; kept as it comes, so that what was read is there if reading is cut off
+  (define text (open-output-string))
+  (define reader (thread (lambda () (copy-port out text))))
+  (define diag (open-output-string))
+  (define-values (outcome peak-kb)
+    (wait/cap p timeout-secs limit-kb
+              #:tick (lambda (snap) (tracker-tick! tracker snap))
+              #:before-kill (lambda (why)
+                              ;; paused, so that they do not go on (allocating,
+                              ;; say) while they are described
+                              (define running (tracker-running tracker))
+                              (pause-processes! running)
+                              (describe-processes running diag
+                                                  #:why (format "~a, before the kill" why)))))
+  ;; stop leftovers before waiting for the output: a leftover can hold the pipe
+  (define left (tracker-leftovers tracker))
+  (unless (null? left)
+    (describe-processes left diag #:why "left running after the run")
+    (fprintf diag "still running after SIGKILL: ~a\n" (stop-processes! left)))
+  (unless (sync/timeout 30 reader)
+    (fprintf diag "\n==== output still open 30 s after the run; not read further ====\n")
+    (kill-thread reader))
   (close-input-port out)
-  (values outcome (subprocess-status p) (unbox text)))
+  (values (if (and (eq? outcome 'done) (pair? left)) 'leaked outcome)
+          (subprocess-status p)
+          (string-append (get-output-string text) (get-output-string diag))))
 
 ;; ----------------------------------------
 ;; Suites; each returns a list of rows
@@ -148,8 +201,7 @@
                       (cond [m (string->number (cadr m))]
                             [(regexp-match? #rx"Passed all tests" text) 0]
                             [else #f])))
-       (define status (cond [(eq? outcome 'memlimit) 'memlimit]
-                            [(eq? outcome 'timeout) 'timeout]
+       (define status (cond [(memq outcome '(memlimit timeout leaked)) outcome]
                             [(regexp-match? #rx"ERROR: " text) 'abort]
                             [(not tests) 'noreport]
                             [(eqv? errs 0) 'pass]
@@ -210,8 +262,7 @@
     (call-with-output-file (log-path suite name) #:exists 'truncate (lambda (o) (write-string text o)))
     (define m-fail (regexp-match #rx"([0-9]+)/([0-9]+) test failures" text))
     (define m-pass (regexp-match #rx"([0-9]+) tests? passed" text))
-    (define status (cond [(eq? outcome 'memlimit) 'memlimit]
-                         [(eq? outcome 'timeout) 'timeout]
+    (define status (cond [(memq outcome '(memlimit timeout leaked)) outcome]
                          [(eqv? rc 0) 'pass]
                          [else 'fail]))
     (list suite name status
@@ -620,6 +671,8 @@
 (define results-file (build-path out-dir "results.rktd"))
 
 (define (finish rows)
+  ;; every followed process has ended or been stopped
+  (when (file-exists? registry-file*) (delete-file registry-file*))
   (write-results rows results-file)
   (printf "results: ~a (~a rows)\n" results-file (length rows))
   (cond
