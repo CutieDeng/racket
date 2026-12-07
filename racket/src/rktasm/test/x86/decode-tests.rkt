@@ -76,6 +76,80 @@
 (group "APX REX2"
   (check-equal? (text-of "d5 18 01 c8") "add r16, rcx"))
 
+(group "VEX maps 5 and 7 (the table's vex map descriptions, not a fixed 1/2/3)"
+  (check-equal? (text-of "c4 e7 7b f8 c0 11 22 33 44") "urdmsr rax, 0x44332211")
+  (check-equal? (text-of "c4 e7 7a f8 c0 11 22 33 44") "uwrmsr 0x44332211, rax")
+  (check-equal? (text-of "c4 e7 7b f6 c0 11 22 33 44") "rdmsr rax, 0x44332211")
+  (check-equal? (text-of "c4 e7 7a f6 c0 11 22 33 44") "wrmsrns 0x44332211, rax")
+  (check-equal? (text-of "c4 e5 68 fd c1") "tdpbf8ps tmm0, tmm1, tmm2")
+  (check-equal? (error-of "c4 e4 78 49 c0") 'bad-map)            ; VEX map 4: not a VEX map
+  (check-equal? (error-of "c4 e6 78 49 c0") 'bad-map))           ; VEX map 6: EVEX only
+
+;; the texts below are llvm-mc's (LLVM 23) for the same bytes
+(group "SIB without index: riz, eiz under 67, also in EVEX"
+  (check-equal? (text-of "67 48 8d 04 a5 00 00 00 00") "lea rax, [4*eiz]")
+  (check-equal? (text-of "67 8d 44 20 01") "lea eax, [eax + eiz + 0x1]")
+  (check-equal? (text-of "62 f1 7c 48 58 04 60") "vaddps zmm0, zmm0, zmmword ptr [rax + 2*riz]")
+  (check-equal? (text-of "62 f1 7c 48 58 04 a5 00 00 00 00") "vaddps zmm0, zmm0, zmmword ptr [4*riz]")
+  ;; SIB base 100 is rsp / r12 only without REX2.B4: r20 / r28 show riz
+  (check-equal? (text-of "d5 94 6e 6c 24 56") "movd mm5, dword ptr [r20 + riz + 0x56]")
+  (check-equal? (text-of "41 8b 44 24 01") "mov eax, dword ptr [r12 + 0x1]"))
+
+(group "{1toN} is the broadcast count, not VL / element size"
+  (check-equal? (text-of "62 f5 7c 58 5a 44 24 01") "vcvtph2pd zmm0, word ptr [rsp + 0x2]{1to8}")
+  (check-equal? (text-of "62 f1 7e 58 e6 44 24 01") "vcvtdq2pd zmm0, dword ptr [rsp + 0x4]{1to8}")
+  (check-equal? (text-of "62 f1 7c 58 58 44 24 01") "vaddps zmm0, zmm0, dword ptr [rsp + 0x4]{1to16}"))
+
+(group "xchg with the accumulator (90 with REX.B too), far call / jmp"
+  (check-equal? (text-of "41 90") "xchg eax, r8d")
+  (check-equal? (text-of "49 90") "xchg rax, r8")
+  (check-equal? (text-of "91") "xchg eax, ecx")
+  (check-equal? (text-of "48 ff 18") "lcall [rax]")
+  (check-equal? (text-of "66 ff 28") "ljmp [rax]")
+  (check-equal? (text-of "ff 18") "call [rax]"))
+
+(group "string instructions with F2: LLVM names the prefix byte"
+  (check-equal? (text-of "f2 a4") "repne movsb byte ptr es:[rdi], byte ptr [rsi]")
+  (check-equal? (text-of "f2 aa") "repne stosb byte ptr es:[rdi], al")
+  (check-equal? (text-of "f2 ac") "repne lodsb al, byte ptr [rsi]")
+  (check-equal? (text-of "f2 48 a5") "repne movsq qword ptr es:[rdi], qword ptr [rsi]"))
+
+(group "16-bit immediates: 66 push / ret imm16 unsigned, plain ret imm16 signed"
+  (check-equal? (text-of "66 68 00 80") "push 0x8000")
+  (check-equal? (text-of "66 c2 00 80") "ret 0x8000")
+  (check-equal? (text-of "c2 00 80") "ret -0x8000"))
+
+(group "moffs under 67 is unsigned"
+  (check-equal? (text-of "67 a1 f8 ff ff ff") "mov eax, dword ptr [0xfffffff8]"))
+
+(group "prefixes LLVM shows: rep / repne, addr32, lock, xacquire / xrelease"
+  (check-equal? (text-of "f3 c3") "rep ret")
+  (check-equal? (text-of "f2 c3") "repne ret")
+  (check-equal? (text-of "f3 90") "pause")
+  (check-equal? (text-of "f3 3e 0f 90 c0") "seto al")              ; F3 with opcode byte 90: no rep
+  (check-equal? (text-of "f3 0f b8 c0") "popcnt eax, eax")
+  (check-equal? (text-of "f3 65 0f b8 c0") "rep popcnt eax, eax")   ; F3 not next to 0F
+  (check-equal? (text-of "f2 48 0f af c0") "imul rax, rax")        ; LLVM: mandatory (REX, 0F map)
+  (check-equal? (text-of "f2 66 3e 0f a0") "push fs")              ; LLVM: mandatory (66, 0F map)
+  (check-equal? (text-of "f3 49 5b") "rep pop r11")                ; one-byte opcode: never mandatory
+  (check-equal? (text-of "f3 66 9c") "rep pushf")
+  (check-equal? (text-of "67 90") "addr32 nop")
+  (check-equal? (text-of "67 d7") "addr32 xlatb")
+  (check-equal? (text-of "67 8b 04 25 f8 ff ff ff") "addr32 mov eax, dword ptr [-0x8]")
+  (check-equal? (text-of "67 8d 00") "lea eax, [eax]")
+  (check-equal? (text-of "67 a4") "movsb byte ptr es:[edi], byte ptr [esi]")
+  (check-equal? (text-of "67 e3 10") "jecxz 0x1013")
+  (check-equal? (text-of "f0 86 00") "lock xchg byte ptr [rax], al")
+  (check-equal? (text-of "f2 87 08") "xacquire xchg dword ptr [rax], ecx")
+  (check-equal? (text-of "f3 89 00") "xrelease mov dword ptr [rax], eax")
+  (check-equal? (text-of "f2 f0 01 00") "xacquire lock add dword ptr [rax], eax")
+  (check-equal? (text-of "67 f2 96") "addr32 xacquire xchg eax, esi")      ; 67 ahead of the hint byte
+  (check-equal? (text-of "67 f3 88 c3") "addr32 xrelease mov bl, al")
+  ;; an address-size register operand (XED A_GPR_B) shows the 32-bit address: no addr32
+  (check-equal? (text-of "67 f3 0f ae f0") "umonitor eax")
+  (check-equal? (text-of "67 f3 0f ae f1") "umonitor ecx")
+  (check-equal? (text-of "f3 0f ae f0") "umonitor rax"))
+
 (group "rejected encodings (XED semantics)"
   (check-equal? (error-of "f0 90") 'bad-lock-prefix)          ; lock on a non-lockable instruction
   (check-equal? (error-of "66 c5 fd 6f 07") 'bad-legacy-prefix) ; 66 before VEX

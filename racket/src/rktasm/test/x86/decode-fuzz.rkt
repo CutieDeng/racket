@@ -55,7 +55,7 @@
       [(0f38) (list #x0F #x38 (rb))]
       [(0f3a) (list #x0F #x3A (rb))]
       [(vex2) (list #xC5 (rb) (rb))]
-      [(vex3) (list #xC4 (bitwise-ior (bitwise-and (rb) #xE0) (pick (list 1 1 2 2 3 3 (random 32)))) (rb) (rb))]
+      [(vex3) (list #xC4 (bitwise-ior (bitwise-and (rb) #xE0) (pick (list 1 1 2 2 3 3 5 7 (random 32)))) (rb) (rb))]
       [(evex) (list #x62 (bitwise-ior (bitwise-and (rb) #xF8) (pick '(1 2 3 5 6 4 1 2))) (bitwise-ior (rb) 4) (rb) (rb))]
       [(rex2) (list #xD5 (rb) (rb))]))
   (define body (append pre rex head))
@@ -85,13 +85,9 @@
             (list (hexs c (max (insn-length i) (cdr llvm))) (car llvm) (cdr llvm) (insn-length i)))]
     [else
      (define ours (normalize (insn->intel i (- (insn-length i)))))
-     ;; LLVM shows prefixes the instruction ignores (rep mov, addr32 bswap); drop the ones ours lacks
-     (define theirs
-       (let loop ([t (normalize (car llvm))])
-         (match (regexp-match #px"^(lock )?(rep|repne|xacquire|xrelease|addr32|data16|data32|notrack|rex64|cs|ds|es|ss|fs|gs|lock) (.*)$" t)
-           [(list _ l p rest) #:when (not (regexp-match? (pregexp (string-append "^" (or l "") p " ")) ours))
-            (loop (string-append (or l "") rest))]
-           [_ t])))
+     ;; no prefix is dropped from LLVM's text: the printer shows rep / repne / addr32 / lock /
+     ;; xacquire / xrelease where LLVM does (x86/util/disasm.rkt), so a difference there is a finding
+     (define theirs (normalize (car llvm)))
      (if (string=? ours theirs)
          (hash-update! counts 'agree add1 0)
          (note! (list 'text (car (string-split theirs)) (insn-iclass i)) (list (hexs c (insn-length i)) theirs ours)))]))

@@ -10,6 +10,8 @@
 ;;   1. Instruction length decoding (XED src/dec/xed-ild.c, hand-written C): legacy prefixes,
 ;;      REX, REX2, VEX (C4/C5), EVEX (62), opcode map and nominal opcode, ModRM, SIB, the
 ;;      ModRM-implied displacement. Ported below (ild); XOP and 3DNow! are not (see ild).
+;;      The maps C4 and 62 may select come from the table's map descriptions (XED generates
+;;      xed_ild_map_valid_vex / _evex from the same files): VEX 1 2 3 5 7, EVEX 1-7.
 ;;      Whether an opcode has a ModRM byte is not in the C code: XED's generator derives it
 ;;      from the patterns (pysrc/ild_modrm.py). Derived here the same way (modrm-table).
 ;;   2. EOSZ / EASZ: OSZ_NONTERM / ASZ_NONTERM of the spine, unless the pattern names a
@@ -41,6 +43,7 @@
          decoder?
          decode-insn
          (struct-out insn)
+         insn-address-register-operands
          (struct-out opnd)
          (struct-out mem)
          default-controls
@@ -57,7 +60,10 @@
 ;;   form         the matched form record (for diagnostics)
 ;;   state        final field state (immutable hasheq)
 ;;   ambiguous    number of other forms that also matched (0 normally)
-(struct insn (iclass length bytes operands form state ambiguous disasm attributes isa-set extension)
+;;   broadcast    EVEX embedded broadcast: elements the memory element is broadcast to (the N of
+;;                {1toN}, from the EMX_BROADCAST_1TO<N>_<bits> macro that set BCAST), else #f
+(struct insn (iclass length bytes operands form state ambiguous disasm attributes isa-set extension
+              broadcast)
   #:transparent)
 ;; operand
 ;;   name   REG0 MEM0 IMM0 RELBR ...
@@ -90,7 +96,10 @@
                  controls
                  ignored-fields ; seteq-ish hasheq of fields whose constraints the decoder skips (DS)
                  eosz-nts easz-nts
-                 maps))         ; map descriptions of the table (not used by the decoder itself)
+                 maps           ; map descriptions of the table
+                 vex-maps       ; map ids valid after C4 / 62: the table's "vex" / "evex" map
+                 evex-maps      ; descriptions (XED xed_ild_map_valid_vex / _evex, map_info_rdr.py)
+                 bcast-counts)) ; hasheqv BCAST value -> N, from the EMX_BROADCAST_1TO<N>_<bits> macros
 
 ;; compiled NT rule: guard = list of (field op value) checked at NT entry;
 ;; steps = lhs calls/captures in order; rhs = assignments in order
@@ -208,8 +217,27 @@
        (for ([k (in-list (cform-key cf))])
          (hash-set! forms k (append (hash-ref forms k '()) (list cf))))]))
   (define modrm (derive-modrm forms))
+  (define (space-maps space)              ; map description: (name space esc opcode id ...)
+    (for/list ([m (in-list (hash-ref table 'maps))]
+               #:when (and (equal? (list-ref m 1) space) (exact-integer? (list-ref m 4))))
+      (list-ref m 4)))
   (decoder nts (for/hash ([(k v) forms]) (values k v)) modrm widths registers controls ignored
-           eosz-nts easz-nts (hash-ref table 'maps)))
+           eosz-nts easz-nts (hash-ref table 'maps) (space-maps "vex") (space-maps "evex")
+           (for*/hasheqv ([(name body) (in-hash macros)]
+                          [m (in-value (regexp-match #px"^EMX_BROADCAST_1TO([0-9]+)_[0-9]+$" (format "~a" name)))]
+                          #:when m
+                          [b (in-list body)]
+                          [v (in-value (regexp-match #px"^BCAST=([0-9]+)$" (format "~a" b)))]
+                          #:when v)
+             (values (string->number (cadr v)) (string->number (cadr m))))))
+
+;; names of the form's register operands that hold an address, at the address size (XED's
+;; A_GPR_B / A_GPR_R nonterminals: umonitor eax under 67)
+(define (insn-address-register-operands i)
+  (for*/list ([tok (in-list (cform-operands (insn-form i)))]
+              [m (in-value (regexp-match #px"^([A-Z0-9]+)=A_GPR_[A-Z]+\\(\\)" tok))]
+              #:when m)
+    (string->symbol (cadr m))))
 
 ;; pattern -> cform, or #f for patterns this decoder does not handle (3DNow!, KNC ...)
 (define legacy-escapes '((#x0F #x38 2) (#x0F #x3A 3)))
@@ -426,7 +454,7 @@
          (define p1 (u8 bs (+ pos 1)))
          (define p2 (u8 bs (+ pos 2)))
          (define map (bitwise-and p1 #x1F))
-         (unless (memv map '(1 2 3)) (fail 'bad-map))
+         (unless (memv map (decoder-vex-maps dec)) (fail 'bad-map))
          (vex-common (hash-set* s 'REXR (bitwise-and (bitwise-not (arithmetic-shift p1 -7)) 1)
                                 'REXX (bitwise-and (bitwise-not (arithmetic-shift p1 -6)) 1)
                                 'REXB (bitwise-and (bitwise-not (arithmetic-shift p1 -5)) 1)
@@ -444,8 +472,7 @@
          (define p3 (u8 bs (+ pos 3)))
          ;; APX layout of payload 1: map is 3 bits, bit 3 is REXB4 (decoder_supports_apx: 64-bit mode)
          (define map (bitwise-and p1 7))
-         (when (= map 0) (fail 'bad-map))
-         (unless (memv map '(1 2 3 4 5 6 7)) (fail 'bad-map))
+         (unless (memv map (decoder-evex-maps dec)) (fail 'bad-map))
          (define mask (bitwise-and p3 7))
          (define z (arithmetic-shift p3 -7))
          (when (and (= mask 0) (= z 1)) (fail 'bad-z-aaa))
@@ -610,7 +637,8 @@
              (values (insn (cform-iclass f) len (subbytes bs start p)
                            ops
                            f final (sub1 (length results))
-                           (vector-ref v 7) (vector-ref v 6) (vector-ref v 5) (vector-ref v 4))
+                           (vector-ref v 7) (vector-ref v 6) (vector-ref v 5) (vector-ref v 4)
+                           (hash-ref (decoder-bcast-counts dec) (fget final 'BCAST) #f))
                      #f)]))])]))
 
 ;; post-decode checks of xed-decode.c (xed_decode_finalize_operand_storage_fields)
