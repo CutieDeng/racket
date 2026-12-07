@@ -194,7 +194,12 @@
     "/home" "/root" "/boot" "/dev" "/proc" "/sys" "/run" "/srv" "/mnt" "/media"
     "/Users" "/Users/Shared" "/System" "/System/Library" "/Library"
     "/Library/Caches" "/Applications" "/Volumes" "/cores"
-    "/private" "/private/var" "/private/etc" "/private/tmp"))
+    "/private" "/private/var" "/private/etc" "/private/tmp"
+    ;; what the "/var" entries are on macOS, where "/var" is a link to
+    ;; "/private/var"; listed so that the same names are refused where
+    ;; "/private" is an ordinary directory
+    "/private/var/cache" "/private/var/lib" "/private/var/log"
+    "/private/var/tmp" "/private/var/db"))
 
 (define system-unix-trees
   ;; refused together with everything inside
