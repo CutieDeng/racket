@@ -267,18 +267,20 @@
     ;; intern-count from another thread must still finish.
     (define go-on? #t)
     (define park (make-semaphore 0))
+    ;; created with breaks disabled: a break of the storm that arrives before the thread
+    ;; body runs would otherwise end it with an unhandled break ("user break" on stderr)
     (define counter
-      (thread
-       (lambda ()
-         (parameterize-break #f
+      (parameterize-break #f
+        (thread
+         (lambda ()
            (let loop ()
              (when go-on?
                (with-handlers ([exn:break? void])
                  (parameterize-break #t
                    (intset-intern-count)
                    (ipmap-intern-count)))
-               (loop))))
-         (semaphore-wait park))))
+               (loop)))
+           (semaphore-wait park)))))
     (define storm-end (+ (current-inexact-milliseconds) 3000))
     (let loop ()
       (when (< (current-inexact-milliseconds) storm-end)
