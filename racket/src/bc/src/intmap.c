@@ -1287,8 +1287,9 @@ use_hash_table_props(Scheme_Struct_Type *stype)
   if (stype->num_props < 0)
     return;
   ht = scheme_make_hash_table(SCHEME_hash_ptr);
-  for (i = 0; i < stype->num_props; i++)
+  for (i = 0; i < stype->num_props; i++) {
     scheme_hash_set(ht, SCHEME_CAR(stype->props[i]), SCHEME_CDR(stype->props[i]));
+  }
   stype->props = (Scheme_Object **)ht;
   stype->num_props = -1;
 }
