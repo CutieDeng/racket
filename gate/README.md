@@ -108,6 +108,10 @@ group, as the REPL that `script(1)` starts on a pty does:
   and the test's row gets the status `leaked`.
 - On a timeout or a memory limit, the running processes are described before
   they are killed, so the log shows where the test was stuck.
+- If following the processes fails (an error in the gate itself), the
+  followed processes and the test's process group are killed with SIGKILL,
+  the error is at the end of the test's log, and the row gets the status
+  `abort`; the gate goes on with the other tests.
 - Followed processes are listed in `.gate-out/procs/gate-<pid>.rktd`. A gate
   that starts stops the processes listed by gates that are no longer running
   (killed before they could clean up) and describes them in
@@ -122,8 +126,9 @@ racket/bin/racket gate/run-capped.rkt --reap-stale
 ```
 
 It exits with the command's status, or 124 (time limit), 125 (memory limit),
-123 (the command exited with 0 but left processes running); see the head of
-the file for the options.
+123 (the command exited with 0 but left processes running), 70 (following the
+processes failed; they are killed, and the next run stops any that survive);
+see the head of the file for the options.
 
 The gate sets `PLTADDONDIR` to `.addon` in the tree when that directory exists
 and the variable is not set, so that the tests do not see packages of the user.

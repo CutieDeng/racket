@@ -32,8 +32,9 @@
 ;;
 ;; Exit status: the command's, except 124 when the time limit was reached,
 ;; 125 when the memory limit was reached, 123 when the command exited with 0
-;; but left processes running, and 130, 143 or 129 when this program got
-;; SIGINT, SIGTERM or SIGHUP.
+;; but left processes running, 130, 143 or 129 when this program got
+;; SIGINT, SIGTERM or SIGHUP, and 70 when following the processes failed (the
+;; command's group is killed, and the next run stops what it left).
 (require racket/cmdline racket/port racket/file
          "memcap.rkt" "procs.rkt")
 
@@ -86,6 +87,14 @@
 
 (define-values (proc out in err) (values #f #f #f #f))
 (define tracker
+ (with-handlers ([exn:fail?
+                  (lambda (e)
+                    ;; the command may have started; it is still the leader of
+                    ;; its group, so `subprocess-kill` reaches the group
+                    (fprintf diag "run-capped: following the processes failed: ~a\n" (exn-message e))
+                    (when proc (subprocess-kill proc #t))
+                    (flush-output diag)
+                    (exit 70))])
   (make-tracker
    (lambda (tag)
      (define env (environment-variables-copy (current-environment-variables)))
@@ -98,7 +107,7 @@
                            (file-port-or-false (current-error-port))
                            program (cdr command))))
      (subprocess-pid proc))
-   #:registry registry-file*))
+   #:registry registry-file*)))
 ;; ports that are not file-stream ports are copied
 (define copiers
   (filter values
@@ -115,22 +124,39 @@
              (map proc-pid left) (stop-processes! left)))
   left)
 
-(define (finish status)
+(define (finish status #:keep-registry? [keep-registry? #f])
   ;; copying ends at end-of-file; give it a moment, then stop it before
   ;; `exit` closes the ports under it
   (for ([t (in-list copiers)]) (sync/timeout 5 t) (kill-thread t))
-  (when (file-exists? registry-file*) (delete-file registry-file*))
+  (when (and (not keep-registry?) (file-exists? registry-file*)) (delete-file registry-file*))
   (flush-output diag)
   (exit status))
 
-(with-handlers ([exn:break?
+;; when following the processes fails, they are killed, and the registry is
+;; kept so that the next run stops any that survive
+(define (follow-failed e)
+  (fprintf diag "run-capped: following the processes failed: ~a\n" (exn-message e))
+  (fprintf diag "run-capped: killed; still running: ~a\n" (tracker-kill! tracker)))
+
+(with-handlers ([exn:fail?
                  (lambda (e)
-                   (describe-processes (tracker-running tracker) diag #:why "run-capped: interrupted")
+                   (follow-failed e)
+                   (finish 70 #:keep-registry? #t))]
+                [exn:break?
+                 (lambda (e)
+                   ;; this handler runs outside the `with-handlers`, so it
+                   ;; catches its own errors
+                   (with-handlers ([exn:fail? void])
+                     (describe-processes (tracker-running tracker) diag #:why "run-capped: interrupted"))
                    (subprocess-kill proc #t)
-                   (stop-leftovers! "run-capped: interrupted, still running")
+                   (define stopped?
+                     (with-handlers ([exn:fail? (lambda (e) (follow-failed e) #f)])
+                       (stop-leftovers! "run-capped: interrupted, still running")
+                       #t))
                    (finish (cond [(exn:break:terminate? e) 143]
                                  [(exn:break:hang-up? e) 129]
-                                 [else 130])))])
+                                 [else 130])
+                           #:keep-registry? (not stopped?)))])
   (define-values (outcome peak-kb)
     (wait/cap proc timeout-secs limit-kb
               #:tick (lambda (snap) (tracker-tick! tracker snap))

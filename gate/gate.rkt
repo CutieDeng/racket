@@ -126,29 +126,50 @@
             (length stale) (if (= 1 (length stale)) "" "es") log)))
 
 ;; Runs exe with args in dir under the limits; -> (values outcome exit-code output).
-;; outcome is 'done, 'timeout, 'memlimit, or 'leaked when the run was done but
-;; left processes running. Processes still running after the run (and, on a
-;; timeout or memory limit, before the kill) are described at the end of the
-;; output; leftovers are stopped.
+;; outcome is 'done, 'timeout, 'memlimit, 'leaked when the run was done but
+;; left processes running, or 'abort when following the processes failed (they
+;; are then killed, and the error is at the end of the output). Processes still
+;; running after the run (and, on a timeout or memory limit, before the kill)
+;; are described at the end of the output; leftovers are stopped.
 (define (run/capped exe args dir timeout-secs [limit-kb mem-limit-kb])
   (define-values (p out in err) (values #f #f #f #f))
+  (define (start-failed e)
+    ;; the subprocess may have started before the error; it is still the
+    ;; leader of its group, so `subprocess-kill` reaches the group
+    (when p
+      (subprocess-kill p #t)
+      (sync/timeout 5 p)
+      (close-input-port out)
+      (close-output-port in))
+    (values 'abort (and p (subprocess-status p))
+            (format "\n==== gate: following the processes failed: ~a ====\n" (exn-message e))))
   (define tracker
-    (make-tracker
-     (lambda (tag)
-       (define env (environment-variables-copy (current-environment-variables)))
-       (environment-variables-set! env (string->bytes/utf-8 tag-variable) (string->bytes/utf-8 tag))
-       (set!-values (p out in err)
-                    (parameterize ([current-directory dir] [subprocess-group-enabled #t]
-                                   [current-environment-variables env])
-                      (apply subprocess #f #f 'stdout exe args)))
-       (subprocess-pid p))
-     #:registry registry-file*))
+    (with-handlers ([exn:fail? values])
+      (make-tracker
+       (lambda (tag)
+         (define env (environment-variables-copy (current-environment-variables)))
+         (environment-variables-set! env (string->bytes/utf-8 tag-variable) (string->bytes/utf-8 tag))
+         (set!-values (p out in err)
+                      (parameterize ([current-directory dir] [subprocess-group-enabled #t]
+                                     [current-environment-variables env])
+                        (apply subprocess #f #f 'stdout exe args)))
+         (subprocess-pid p))
+       #:registry registry-file*)))
+  (if (exn? tracker)
+      (start-failed tracker)
+      (run/capped* p out in tracker timeout-secs limit-kb)))
+
+(define (run/capped* p out in tracker timeout-secs limit-kb)
   (close-output-port in)
   ;; kept as it comes, so that what was read is there if reading is cut off
   (define text (open-output-string))
   (define reader (thread (lambda () (copy-port out text))))
   (define diag (open-output-string))
+  (define (follow-failed e)
+    (fprintf diag "\n==== gate: following the processes failed: ~a ====\n" (exn-message e))
+    (fprintf diag "killed; still running: ~a\n" (tracker-kill! tracker)))
   (define-values (outcome peak-kb)
+   (with-handlers ([exn:fail? (lambda (e) (follow-failed e) (values 'abort #f))])
     (wait/cap p timeout-secs limit-kb
               #:tick (lambda (snap) (tracker-tick! tracker snap))
               #:before-kill (lambda (why)
@@ -157,17 +178,23 @@
                               (define running (tracker-running tracker))
                               (pause-processes! running)
                               (describe-processes running diag
-                                                  #:why (format "~a, before the kill" why)))))
-  ;; stop leftovers before waiting for the output: a leftover can hold the pipe
-  (define left (tracker-leftovers tracker))
-  (unless (null? left)
-    (describe-processes left diag #:why "left running after the run")
-    (fprintf diag "still running after SIGKILL: ~a\n" (stop-processes! left)))
+                                                  #:why (format "~a, before the kill" why))))))
+  ;; stop leftovers before waiting for the output: a leftover can hold the pipe;
+  ;; left is #f when following the processes failed
+  (define left
+    (with-handlers ([exn:fail? (lambda (e) (follow-failed e) #f)])
+      (define left (if (eq? outcome 'abort) #f (tracker-leftovers tracker)))
+      (when (pair? left)
+        (describe-processes left diag #:why "left running after the run")
+        (fprintf diag "still running after SIGKILL: ~a\n" (stop-processes! left)))
+      left))
   (unless (sync/timeout 30 reader)
     (fprintf diag "\n==== output still open 30 s after the run; not read further ====\n")
     (kill-thread reader))
   (close-input-port out)
-  (values (if (and (eq? outcome 'done) (pair? left)) 'leaked outcome)
+  (values (cond [(not left) 'abort]
+                [(and (eq? outcome 'done) (pair? left)) 'leaked]
+                [else outcome])
           (subprocess-status p)
           (string-append (get-output-string text) (get-output-string diag))))
 
@@ -201,7 +228,7 @@
                       (cond [m (string->number (cadr m))]
                             [(regexp-match? #rx"Passed all tests" text) 0]
                             [else #f])))
-       (define status (cond [(memq outcome '(memlimit timeout leaked)) outcome]
+       (define status (cond [(memq outcome '(memlimit timeout leaked abort)) outcome]
                             [(regexp-match? #rx"ERROR: " text) 'abort]
                             [(not tests) 'noreport]
                             [(eqv? errs 0) 'pass]
@@ -262,17 +289,30 @@
     (call-with-output-file (log-path suite name) #:exists 'truncate (lambda (o) (write-string text o)))
     (define m-fail (regexp-match #rx"([0-9]+)/([0-9]+) test failures" text))
     (define m-pass (regexp-match #rx"([0-9]+) tests? passed" text))
-    (define status (cond [(memq outcome '(memlimit timeout leaked)) outcome]
+    (define status (cond [(memq outcome '(memlimit timeout leaked abort)) outcome]
                          [(eqv? rc 0) 'pass]
                          [else 'fail]))
     (list suite name status
           (and m-pass (string->number (cadr m-pass)))
           (and m-fail (string->number (cadr m-fail)))
           (seconds-since start)))
+  ;; an error in the gate itself gives an abort row; a worker that died would
+  ;; leave the loop below waiting for a row forever
+  (define (run-one/abort f)
+    (with-handlers ([exn:fail?
+                     (lambda (e)
+                       (define name (with-handlers ([(lambda (x) #t) (lambda (x) (format "~a" f))])
+                                      (relative f)))
+                       ;; the log may be what failed (disk full, say); the row comes first
+                       (with-handlers ([(lambda (x) #t) void])
+                         (call-with-output-file (log-path suite name) #:exists 'truncate
+                           (lambda (o) (fprintf o "gate error while running the test:\n~a\n" (exn-message e)))))
+                       (list suite name 'abort #f #f 0))])
+      (run-one f)))
   (define work (make-channel))
   (define done (make-channel))
   (for ([i (in-range jobs)])
-    (thread (lambda () (let loop () (define f (channel-get work)) (when f (channel-put done (run-one f)) (loop))))))
+    (thread (lambda () (let loop () (define f (channel-get work)) (when f (channel-put done (run-one/abort f)) (loop))))))
   (thread (lambda () (for ([f (in-list files)]) (channel-put work f)) (for ([i (in-range jobs)]) (channel-put work #f))))
   (printf "~a: ~a files, ~a at a time\n" suite (length files) jobs) (flush-output)
   (for/list ([i (in-range (length files))])
