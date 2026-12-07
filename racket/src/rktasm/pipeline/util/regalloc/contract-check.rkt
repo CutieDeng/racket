@@ -104,7 +104,7 @@
 ;; 被调方在本文件里而超出 bl 的范围。fn 的函数信息上已挂 'call-contracts。返回报错文本的表 (空表为通过)。
 (define (veneer-field-violations fn contracts)
   (define fields
-    (for/list ([p (in-list (fn-get-info fn 'context-fields '()))] #:when (memv (car p) '(16 17))) p))
+    (for/list ([p (in-list (fn-field-pairs fn))] #:when (memv (car p) '(16 17))) p))
   (cond
     [(null? fields) '()]
     [else

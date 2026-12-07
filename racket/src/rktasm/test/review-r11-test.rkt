@@ -714,8 +714,13 @@
   ;; 出参的槽是 x1 (不导出的函数按形参的次序占槽)
   (check-equal? (x9-writes c (add1 call) (length c)) '("mov x9, x1") (format "~s" c))
   (define i (function-instructions out "cx24i"))
+  ;; 出参在出口复制回实参 (字段 x9); 字段的寄存器不分给虚拟寄存器, 复制不与形参合并
   (check-equal? (length (x9-writes i 0 (length i))) 1 (format "~s" i))
-  (check-regexp-match #px"^add x9, x[0-9]+, #1000$" (car (x9-writes i 0 (length i))))
+  (define w (car (x9-writes i 0 (length i))))
+  (define m (regexp-match #px"^mov x9, (x[0-9]+)$" w))
+  (if m
+      (check-not-false (index-of-line i (pregexp (format "^add ~a, x[0-9]+, #1000$" (cadr m)))) (format "~s" i))
+      (check-regexp-match #px"^add x9, x[0-9]+, #1000$" w))
   (define r (function-instructions out "cx24r"))
   (check-not-false (index-of-line r #px"^mov x0, x9$") (format "~s" r)))
 
@@ -1000,15 +1005,16 @@
         ".function p1u export (in: x.a, out: x.r)" "entry:" "  .save all"
         "  .call p1h (x.a=x.a, x.r=x.r)" "  .restore all" "  ret" ".end"))
 
-;; 函数 name 里, br 之前保存 x0 的寄存器与 br 用的寄存器
+;; 函数 name 里, 跨 br 活着的值 (x0 的副本; 副本与 x0 合并时就是 x0) 与 br 用的寄存器
 (define (check-br-keeps-value out name)
   (define ins (function-instructions out name))
   (define save (for/or ([l (in-list ins)]) (regexp-match #px"^mov (x[0-9]+), x0$" l)))
+  (define held (if save (cadr save) "x0"))
   (define br (for/or ([l (in-list ins)]) (regexp-match #px"^br (x[0-9]+)$" l)))
-  (check-true (and save br #t) (format "~s" ins))
-  (check-not-equal? (cadr save) (cadr br) (format "跨 br 活着的值与跳转地址分到同一个寄存器: ~s" ins))
-  ;; 跳转目标里读的是保存的那个寄存器
-  (check-not-false (index-of-line ins (pregexp (format "^add x0, ~a, #" (cadr save)))) (format "~s" ins)))
+  (check-true (and br #t) (format "~s" ins))
+  (check-not-equal? held (cadr br) (format "跨 br 活着的值与跳转地址分到同一个寄存器: ~s" ins))
+  ;; 跳转目标里读的是保存值的那个寄存器
+  (check-not-false (index-of-line ins (pregexp (format "^add x0, ~a, #" held))) (format "~s" ins)))
 
 (test-case "P1: 文件里有带签名的函数时, 数据 .quad 跳转表的目标仍是 br 的后继"
   ;; 原先重建的 cfg 看不到模块级的 .quad L1, L2: x.v 与 x.t 都分到 x9 (运行 u3(1,1) 得地址值, 应为 23)

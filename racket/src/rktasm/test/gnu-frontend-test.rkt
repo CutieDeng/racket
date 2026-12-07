@@ -580,7 +580,7 @@ ASM
        (parse-string #<<ASM
 .asmp.function debug_lines abi=aapcs64 export
 entry:
-  mov x.tmp, x0
+  eor x.tmp, x0, #1
   add x0, x.tmp, #1
   ret
 .asmp.end_function
@@ -597,7 +597,7 @@ ASM
                                     [emit-debug-info? #t])])
          (emit-function/result (run-pipeline fn default-pipeline-config))))
      (check-not-false (regexp-match? #rx"\\.file 1 \"debug-input\\.asm\"" rendered))
-     (check-not-false (regexp-match? #rx"\\.loc 1 3 0\n    mov" rendered))
+     (check-not-false (regexp-match? #rx"\\.loc 1 3 0\n    eor" rendered))
      (check-not-false (regexp-match? #rx"\\.loc 1 4 0\n    add" rendered))
      (check-not-false (regexp-match? #rx"\\.loc 1 5 0\n    ret" rendered)))
 
@@ -650,9 +650,9 @@ entry:
 
 .asmp.function inline_break abi=aapcs64 export
 entry:
-  mov x.value, x0
+  eor x.value, x0, #1
   .inline bump2 (x.value=x.value)
-  mov x0, x.value
+  eor x0, x.value, #1
   ret
 .asmp.end_function
 ASM
@@ -667,10 +667,10 @@ ASM
                        (struct-copy emit-config default-emit-config
                                     [emit-debug-info? #t])])
          (emit-function/result (run-pipeline fn default-pipeline-config))))
-     (check-not-false (regexp-match? #rx"\\.loc 1 10 0\n    mov" rendered))
+     (check-not-false (regexp-match? #rx"\\.loc 1 10 0\n    eor" rendered))
      (check-not-false (regexp-match? #rx"\\.loc 1 11 0\n    add" rendered))
      (check-not-false (regexp-match? #rx"\\.loc 1 4 0\n    add" rendered))
-     (check-not-false (regexp-match? #rx"\\.loc 1 12 0\n    mov" rendered)))
+     (check-not-false (regexp-match? #rx"\\.loc 1 12 0\n    eor" rendered)))
 
    (test-case "--cfi tracks managed save/restore frames"
      (define results (parse-file macos-hello-source #:syntax 'gnu #:validate? #t))
@@ -1098,9 +1098,11 @@ ASM
      (define rendered
        (parameterize ([current-emit-config default-emit-config])
          (emit-function/result (run-pipeline fn default-pipeline-config))))
+     ;; 入口复制可能与 x0 合并而删掉 (value-copy.rkt); 留着时在保存之后
      (define save-pos (car (regexp-match-positions #rx"stp x29, x30" rendered)))
-     (define entry-move-pos (car (regexp-match-positions #rx"mov x[0-9]+, x0" rendered)))
-     (check-true (< (car save-pos) (car entry-move-pos))))
+     (define entry-move (regexp-match-positions #rx"mov x[0-9]+, x0" rendered))
+     (when entry-move
+       (check-true (< (car save-pos) (car (car entry-move))))))
 
    (test-case ".function entry ABI moves are inserted after explicit frame setup"
      (define results
@@ -1132,8 +1134,9 @@ ASM
        (parameterize ([current-emit-config default-emit-config])
          (emit-function/result (run-pipeline fn default-pipeline-config))))
      (define frame-pos (car (regexp-match-positions #rx"mov x29, sp" rendered)))
-     (define entry-move-pos (car (regexp-match-positions #rx"mov x[0-9]+, x0" rendered)))
-     (check-true (< (car frame-pos) (car entry-move-pos))))
+     (define entry-move (regexp-match-positions #rx"mov x[0-9]+, x0" rendered))
+     (when entry-move
+       (check-true (< (car frame-pos) (car (car entry-move))))))
 
    (test-case ".function return moves are inserted before trailing restore"
      (define results

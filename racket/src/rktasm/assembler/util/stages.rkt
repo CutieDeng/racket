@@ -596,12 +596,16 @@
           (define name (asm-function-name fn))
           (define-values (uses defs targets) (physical-gpr-uses/defs/callees fn))
           (define pre (hash-ref pre-inline-fns name fn))
+          ;; 内联进来的函数的字段 (inline.rkt 'inlined-context-regs, 只在展开后的 fn 上) 也算:
+          ;; 展开体按物理名字读写它们, 而没有 bl 把被内联者的集合并进来 (评审 m12 第 3 轮)
           (define own-fields (fn-get-info pre 'context-regs '()))
           (values name
                   (vector uses defs targets
                           (if (null? own-fields)
                               (fn-get-info pre 'file-context-regs '())
-                              own-fields)))))
+                              (remove-duplicates
+                               (append own-fields
+                                       (fn-get-info fn 'inlined-context-regs '()))))))))
       (define (own name sel)
         (define v (hash-ref info name))
         (for/set ([n (in-list (vector-ref v 3))] #:when (set-member? (vector-ref v sel) n)) n))
