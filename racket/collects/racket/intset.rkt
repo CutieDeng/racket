@@ -16,7 +16,7 @@
 ;;     (hash-cons ⟹ eq? O(1) vs equal-hash O(bits))——此为 intset 的杀手锏场景。
 
 (require "private/patricia-bits.rkt"
-         racket/swisstable)
+         "private/weak-intern-table.rkt")
 
 (provide intset intset? intset-empty intset-empty?
          intset-member? intset-add intset-remove
@@ -96,165 +96,31 @@
     [(pt-tip? t) (pt-tip-hash t)]
     [else 0]))
 
-;; ---- 线程安全、break 安全、可自动清扫缩容的弱内插表 ----
-;; 桶表示: 无碰撞时直接存 weak-box; 碰撞时存 (listof weak-box)。
-;; GC 哨兵 + 幸存样本死亡率探测 + 摊还阈值触发重建新表, 彻底释放死 weak-box 与底层槽数组。
-(define use-swisstable? (swisstable-runtime-adapter-core-available?))
-(define (make-table)
-  (if use-swisstable? (make-swisstable-eqv) (make-hasheqv)))
-(define intern-ref       (if use-swisstable? swisstable-ref       hash-ref))
-(define intern-set!      (if use-swisstable? swisstable-set!      hash-set!))
-(define intern-count-raw (if use-swisstable? swisstable-count     hash-count))
-(define intern-for-each  (if use-swisstable? swisstable-for-each  hash-for-each))
-
-(define MIN-SWEEP-THRESHOLD 4096)
-(define intern-lock (make-semaphore 1))
-(define intern-table (make-table))
-(define sweep-threshold MIN-SWEEP-THRESHOLD)
-(define ops-since-sweep 0)
-(define survivor-samples '())
-(define sample-triggered? #f)
-(define gc-canary (make-weak-box (box #t)))
-
-(define-syntax-rule (with-intern-lock body ...)
-  (parameterize-break #f
-    (call-with-semaphore intern-lock (lambda () body ...))))
-
-(define (compact-intern-table-locked!)
-  (define old-sz (intern-count-raw intern-table))
-  (define sample-stride (max 1 (quotient (max 1 old-sz) 8)))
-  (define fresh (make-table))
-  (define live 0)
-  (define idx 0)
-  (define samples '())
-  (define nsamples 0)
-  (define (record-sample! wb)
-    (when (and (< nsamples 8) (zero? (remainder idx sample-stride)))
-      (set! samples (cons wb samples))
-      (set! nsamples (add1 nsamples)))
-    (set! idx (add1 idx)))
-  (intern-for-each
-   intern-table
-   (lambda (h entry)
-     (cond
-       [(weak-box? entry)
-        (when (weak-box-value entry)
-          (intern-set! fresh h entry)
-          (set! live (add1 live))
-          (record-sample! entry))]
-       [else
-        (let loop ([bs entry] [acc '()] [cnt 0])
-          (cond
-            [(null? bs)
-             (cond
-               [(= cnt 1)
-                (define wb (car acc))
-                (intern-set! fresh h wb)
-                (set! live (add1 live))
-                (record-sample! wb)]
-               [(> cnt 1)
-                (intern-set! fresh h acc)
-                (set! live (+ live cnt))
-                (record-sample! (car acc))])]
-            [(weak-box-value (car bs))
-             (loop (cdr bs) (cons (car bs) acc) (add1 cnt))]
-            [else
-             (loop (cdr bs) acc cnt)]))])))
-  (set! intern-table fresh)
-  (set! sweep-threshold (max MIN-SWEEP-THRESHOLD (* 2 (intern-count-raw fresh))))
-  (set! ops-since-sweep 0)
-  (set! survivor-samples (if (> (intern-count-raw fresh) MIN-SWEEP-THRESHOLD) samples '()))
-  (set! sample-triggered? #f)
-  (set! gc-canary (make-weak-box (box #t)))
-  live)
-
-(define (samples-mostly-dead?)
-  (and (pair? survivor-samples)
-       (let loop ([s survivor-samples] [dead 0] [tot 0])
-         (cond
-           [(null? s) (>= (* 2 dead) tot)]
-           [(weak-box-value (car s)) (loop (cdr s) dead (add1 tot))]
-           [else (loop (cdr s) (add1 dead) (add1 tot))]))))
-
-(define (maybe-sweep-locked!)
-  (set! ops-since-sweep (add1 ops-since-sweep))
-  (when (not (weak-box-value gc-canary))
-    (define sz (intern-count-raw intern-table))
-    (cond
-      [(or (>= sz sweep-threshold)
-           (and (> sz MIN-SWEEP-THRESHOLD)
-                (>= ops-since-sweep sz)))
-       (compact-intern-table-locked!)]
-      [(and (> sz MIN-SWEEP-THRESHOLD)
-            (not sample-triggered?)
-            (samples-mostly-dead?))
-       (define live (compact-intern-table-locked!))
-       (when (> (* 2 live) sz)
-         (set! sample-triggered? #t))]
-      [else
-       (set! gc-canary (make-weak-box (box #t)))])))
-
-;; match? 仅含整数比较与 eq? 指针比较, 绝不执行任意用户代码, 锁内耗时 O(桶长) 纳秒级。
-(define (intern h match? make)
-  (with-intern-lock
-    (maybe-sweep-locked!)
-    (define entry (intern-ref intern-table h #f))
-    (cond
-      [(not entry)
-       (define node (make))
-       (intern-set! intern-table h (make-weak-box node))
-       node]
-      [(weak-box? entry)
-       (define n (weak-box-value entry))
-       (cond
-         [(not n)
-          (define node (make))
-          (intern-set! intern-table h (make-weak-box node))
-          node]
-         [(match? n) n]
-         [else
-          (define node (make))
-          (intern-set! intern-table h (list (make-weak-box node) entry))
-          node])]
-      [else
-       (let loop ([bs entry] [live-wbs '()])
-         (cond
-           [(null? bs)
-            (define node (make))
-            (define wb (make-weak-box node))
-            (intern-set! intern-table h
-                         (if (null? live-wbs)
-                             wb
-                             (cons wb live-wbs)))
-            node]
-           [else
-            (define wb (car bs))
-            (define n (weak-box-value wb))
-            (cond
-              [(not n) (loop (cdr bs) live-wbs)]
-              [(match? n) n]
-              [else (loop (cdr bs) (cons wb live-wbs))])]))])))
+;; ---- 弱内插表 (private/weak-intern-table.rkt) ----
+;; 渐进式重散列: 每次内插在一个原子区内完成, 顺带迁移固定数目的旧桶; 线程在任何
+;; 时刻被 kill、suspend 或 break 都不会让表停在需要它本人完成的状态。
+(define the-table (make-weak-intern-table node-hash))
 
 (define (mk-tip k)
   (define h (tip-hash k))
-  (intern h
-          (lambda (n) (and (pt-tip? n) (= (pt-tip-key n) k)))
-          (lambda () (pt-tip k h))))
+  (intern-fast the-table h (n)
+               (and (pt-tip? n) (= (pt-tip-key n) k))
+               (pt-tip k h)))
 
 (define (mk-bin p m l r)
   (define h (bin-hash p m (node-hash l) (node-hash r)))
-  (intern h
-          (lambda (n)
-            (and (pt-bin? n)
-                 (= (pt-bin-prefix n) p)
-                 (= (pt-bin-mask n) m)
-                 (eq? (pt-bin-left n) l)
-                 (eq? (pt-bin-right n) r)))
-          (lambda () (pt-bin p m l r h))))
+  (intern-fast the-table h (n)
+               (and (pt-bin? n)
+                    (= (pt-bin-prefix n) p)
+                    (= (pt-bin-mask n) m)
+                    (eq? (pt-bin-left n) l)
+                    (eq? (pt-bin-right n) r))
+               (pt-bin p m l r h)))
 
+;; 完成一次完整迁移 (清除已死节点) 并返回存活节点数; 耗时 O(表大小), 但每个
+;; 原子区只做固定量的工作。
 (define (intset-intern-count)
-  (with-intern-lock
-    (compact-intern-table-locked!)))
+  (intern-live-count the-table))
 
 ;; ---- 参数校验 ----
 (define (check-intset who s)
