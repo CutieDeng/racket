@@ -5,9 +5,9 @@
 ;;
 ;; Racket code is walked with one lexeme scanner, `scan-step`, so the
 ;; top-level rewrite, the scan of an interpolation expression and the
-;; first-datum scan of the REPL reader agree on what is a string, a
-;; character literal, a `|...|` symbol, a here string or a comment.
-;; Every walk is a single left-to-right pass.
+;; incremental rewrite of the interactive reader agree on what is a
+;; string, a character literal, a `|...|` symbol, a here string or a
+;; comment.  Every walk is a single left-to-right pass.
 
 (provide
  transform-template-prefixes
@@ -19,8 +19,11 @@
  find-template-literal-content
  find-interpolation-source-end
  find-explicit-suffix-index
- scan-first-datum
- initial-datum-scan-state
+ scan-lexemes
+ token-kind?
+ template-candidate?
+ (struct-out template-literal)
+ template-literal-pieces
  clean-prefix-end
  template-prefix-at?
  (struct-out exn:fail:tstring-scan)
@@ -63,7 +66,7 @@
   (define length (string-length source))
   (define ch (string-ref source index))
   (define (next-char=? expected)
-    (and (< (add1 index) length)
+    (and (char-available? source (add1 index))
          (char=? (string-ref source (add1 index)) expected)
     ) ; end and
   ) ; end define next-char=?
@@ -136,6 +139,126 @@
   (and (memq kind '(atom bar escape)) #t)
 ) ; end define token-kind?
 
+;; ----------------------------------------------------------------
+;; Scanning text that is still arriving
+;;
+;; The interactive reader rewrites its input while the input arrives,
+;; so it scans a text that may go on after its last character.  Two
+;; things then depend on characters that are not there yet:
+;;   - which lexeme starts at an index: `#` followed by `|`, `<<` or
+;;     `! `, `,` followed by `@`, a template prefix followed by its
+;;     quote.  Every such look past the end goes through
+;;     `char-available?`, which, while the text is partial, raises
+;;     `more-text-needed` instead of answering;
+;;   - where a lexeme ends: a scanner that runs into the end of the
+;;     text either raises an end-of-input scan error or returns the
+;;     length of the text.  `fixed-extent-kind?` names the kinds that
+;;     cannot get longer.
+
+(define more-text-needed (string->uninterned-symbol "more-text-needed"))
+
+;; The text that `scan-lexemes` is scanning as partial in this thread,
+;; or #f.  A thread cell, not a parameter: it is set once per run.
+(define partial-text (make-thread-cell #f))
+
+;; Whether `source` has a character at `index`.  #f past the end of a
+;; complete text; past the end of a partial text the answer is not
+;; known yet.
+(define (char-available? source index)
+  (cond
+    ((< index (string-length source)) #t)
+    ((eq? (thread-cell-ref partial-text) source) (raise more-text-needed #t))
+    (else #f)
+  ) ; end cond
+) ; end define char-available?
+
+;; Kinds whose end the text after them cannot move.  A lexeme of
+;; another kind that ends at the end of a partial text may go on.  A
+;; template literal ends at its closing quote; the one look past that
+;; quote (for a triple quote) goes through `char-available?`.
+(define (fixed-extent-kind? kind)
+  (or (template-literal? kind)
+      (and (memq kind '(open close delim datum-comment atom string)) #t)
+  ) ; end or
+) ; end define fixed-extent-kind?
+
+;; Scans lexemes from `index` on in a text that may go on after its
+;; end when `complete?` is #f.  `on-lexeme` gets (kind start end) for
+;; each lexeme that no text after `source` can change, in order, and
+;; returns whether to go on.  Returns (values status index exn), where
+;; `index` is where the scan stopped and `status` is
+;;   'end      the end of `source` was reached;
+;;   'stopped  `on-lexeme` returned #f;
+;;   'more     the lexeme at `index` has to wait for more text;
+;;   'error    the lexeme at `index` has the scan error `exn`.
+;; An end-of-input scan error is 'more for a partial text and 'error
+;; for a complete one.  One exception handler covers the whole run.
+(define (scan-lexemes source index in-token? complete? on-lexeme)
+  (define length (string-length source))
+  (define at index)
+  (with-handlers (((lambda (v)
+                     (thread-cell-set! partial-text #f)
+                     (or (eq? v more-text-needed)
+                         (exn:fail:tstring-scan? v)
+                     ) ; end or
+                   ) ; end lambda
+                   (lambda (v)
+                     (if (or (eq? v more-text-needed)
+                             (and (not complete?)
+                                  (exn:fail:tstring-scan-eof? v)
+                             ) ; end and
+                         ) ; end or
+                         (values 'more at #f)
+                         (values 'error at v)
+                     ) ; end if
+                   ) ; end lambda
+                  )
+                 ) ; end handlers
+    (thread-cell-set! partial-text (if complete? #f source))
+    (let loop ((index index)
+               (in-token? in-token?)
+          ) ; end loop bindings
+      (set! at index)
+      (cond
+        ((= index length)
+         (thread-cell-set! partial-text #f)
+         (values 'end index #f)
+        ) ; end end of text
+        (else
+         (define-values (kind end) (scan-step source index in-token?))
+         (cond
+           ((not (or complete?
+                     (< end length)
+                     (fixed-extent-kind? kind)
+                 ) ; end or
+            ) ; end not
+            (thread-cell-set! partial-text #f)
+            (values 'more index #f)
+           ) ; end the lexeme may go on
+           ((on-lexeme kind index end)
+            (loop end (token-kind? kind))
+           ) ; end go on
+           (else
+            (thread-cell-set! partial-text #f)
+            (values 'stopped end #f)
+           ) ; end stopped
+         ) ; end cond
+        ) ; end lexeme
+      ) ; end cond
+    ) ; end let loop
+  ) ; end with-handlers
+) ; end define scan-lexemes
+
+;; Whether a template literal can start at `index`: a template prefix
+;; character at the start of a token.  When this is #f the lexeme at
+;; `index` is copied unchanged whatever follows it.
+(define (template-candidate? source index in-token?)
+  (and (not in-token?)
+       (template-prefix-char? (string-ref source index))
+       (template-prefix-start? source index)
+  ) ; end and
+) ; end define template-candidate?
+
 (define (find-racket-string-end source start-index)
   (define length (string-length source))
   (let loop ((index (add1 start-index)))
@@ -186,54 +309,6 @@
       quote-index
   ) ; end or
 ) ; end define prefixed-string-start
-
-;; For the string that starts with the quote at `quote-index` and has
-;; no closing quote in `source`: the index just after its first
-;; escape that the reader rejects, or #f.  The reader reports such an
-;; escape when it reaches it, without waiting for the closing quote.
-(define (string-illegal-escape-end source quote-index)
-  (define length (string-length source))
-  (define (hex? ch)
-    (or (char-numeric? ch)
-        (memv (char-downcase ch) '(#\a #\b #\c #\d #\e #\f))
-    ) ; end or
-  ) ; end define hex?
-  (let loop ((index (add1 quote-index)))
-    (cond
-      ((>= (add1 index) length)
-       #f
-      ) ; end no further escape whose next character has arrived
-      ((not (char=? (string-ref source index) #\\))
-       (loop (add1 index))
-      ) ; end ordinary character
-      (else
-       (define ch (string-ref source (add1 index)))
-       (cond
-         ((memv ch '(#\a #\b #\t #\n #\v #\f #\r #\e #\" #\' #\\ #\newline
-                     #\0 #\1 #\2 #\3 #\4 #\5 #\6 #\7))
-          (loop (+ index 2))
-         ) ; end valid escape
-         ((memv ch '(#\x #\u #\U))
-          (cond
-            ((>= (+ index 2) length)
-             #f
-            ) ; end digits have not arrived
-            ((hex? (string-ref source (+ index 2)))
-             (loop (+ index 3))
-            ) ; end valid escape
-            (else
-             (+ index 2)
-            ) ; end no digits
-          ) ; end cond
-         ) ; end numeric escape
-         (else
-          (+ index 2)
-         ) ; end unknown escape
-       ) ; end cond
-      ) ; end escape
-    ) ; end cond
-  ) ; end let loop
-) ; end define string-illegal-escape-end
 
 ;; `#\` followed by one character; a letter or digit also takes the
 ;; letters and digits after it (`#\newline`, `#\x41`, `#\u03bb`,
@@ -302,9 +377,9 @@
 ) ; end define find-line-comment-end
 
 (define (shebang-comment-at? source index)
-  (define length (string-length source))
-  (and (< (+ index 2) length)
+  (and (char-available? source (add1 index))
        (char=? (string-ref source (add1 index)) #\!)
+       (char-available? source (+ index 2))
        (memv (string-ref source (+ index 2)) '(#\space #\/))
        #t
   ) ; end and
@@ -370,9 +445,9 @@
 ) ; end define find-block-comment-end
 
 (define (here-string-at? source index)
-  (define length (string-length source))
-  (and (< (+ index 2) length)
+  (and (char-available? source (add1 index))
        (char=? (string-ref source (add1 index)) #\<)
+       (char-available? source (+ index 2))
        (char=? (string-ref source (+ index 2)) #\<)
   ) ; end and
 ) ; end define here-string-at?
@@ -508,14 +583,18 @@
 ) ; end define find-template-literal-content
 
 (define (read-template-prefix source index)
-  (define length (string-length source))
   (define (char-at offset)
-    (and (< (+ index offset) length)
+    (and (char-available? source (+ index offset))
          (string-ref source (+ index offset))
     ) ; end and
   ) ; end define char-at
   (define first (char-at 0))
-  (define second (char-at 1))
+  ;; only a prefix character looks at the character after it
+  (define second
+    (and (template-prefix-char? first)
+         (char-at 1)
+    ) ; end and
+  ) ; end define second
   (cond
     ((not first) #f)
     ((lower-template-kind-char? first)
@@ -581,14 +660,24 @@
   (and ch (char=? (char-downcase ch) #\r))
 ) ; end define raw-prefix-char?
 
+;; The characters that `read-template-prefix` can accept or reject as
+;; the start of a prefix.
+(define (template-prefix-char? ch)
+  (or (lower-template-kind-char? ch)
+      (upper-template-kind-char? ch)
+      (raw-prefix-char? ch)
+  ) ; end or
+) ; end define template-prefix-char?
+
 (define (quote-char? ch)
   (and ch (memv ch '(#\" #\')))
 ) ; end define quote-char?
 
 (define (triple-quote-at? source quote-index)
-  (and (< (+ quote-index 2) (string-length source))
-       (char=? (string-ref source quote-index) #\")
+  (and (char=? (string-ref source quote-index) #\")
+       (char-available? source (add1 quote-index))
        (char=? (string-ref source (add1 quote-index)) #\")
+       (char-available? source (+ quote-index 2))
        (char=? (string-ref source (+ quote-index 2)) #\")
   ) ; end and
 ) ; end define triple-quote-at?
@@ -1306,218 +1395,6 @@
 ) ; end define template-form-head
 
 ;; ----------------------------------------------------------------
-;; First datum of a growing input (for the REPL reader)
-
-;; Where a scan stopped, so that it can go on when more input has been
-;; appended to the same text.
-(struct datum-scan-state (index depth in-token? commented token-start started?))
-
-(define initial-datum-scan-state (datum-scan-state 0 0 #f 0 #f #f))
-
-;; Looks for the end of the first datum in `source`, starting from
-;; `state`.  Returns
-;;   (values 'complete end)     the first datum ends at `end`; nothing
-;;                              at or after `end` was needed to decide
-;;                              that, except the one delimiter that
-;;                              ends a symbol or number;
-;;   (values 'reader-directive index)
-;;                              `#lang` or `#reader` ends at `index`;
-;;                              what follows is the reader's to
-;;                              delimit, not a matter of brackets;
-;;   (values 'none state)       only whitespace and comments so far;
-;;   (values 'incomplete state) a datum has started and the text ends
-;;                              inside it.
-;; A returned state is at the start of the lexeme that the end of the
-;; text cut short; scanning resumes there, so text before it is not
-;; scanned again.  Scan errors that more input cannot repair are
-;; raised.
-;;
-;; This is a bracket-and-lexeme count, not the Racket reader.  Where
-;; the two disagree (`#reader`, `#lang`) the caller sees the reader
-;; ask for more input and falls back to feeding it whole lines.
-(define (scan-first-datum source state)
-  (define length (string-length source))
-  (let loop ((index (datum-scan-state-index state))
-             (depth (datum-scan-state-depth state))
-             (in-token? (datum-scan-state-in-token? state))
-             (commented (datum-scan-state-commented state))
-             (token-start (datum-scan-state-token-start state))
-             (started? (datum-scan-state-started? state))
-        ) ; end loop bindings
-    (define (stop)
-      (values (if started? 'incomplete 'none)
-              (datum-scan-state index depth in-token? commented token-start started?)
-      ) ; end values
-    ) ; end define stop
-    (cond
-      ((>= index length)
-       (stop)
-      ) ; end end of text
-      (else
-       (define ch (string-ref source index))
-       (define-values (kind end) (scan-step/cut source index in-token?))
-       ;; a top-level token ends before this lexeme (a cut lexeme is a
-       ;; string here: nothing else that can be cut follows a token
-       ;; without a delimiter in between)
-       (define token-ended?
-         (and in-token?
-              (zero? depth)
-              (not (token-kind? kind))
-         ) ; end and
-       ) ; end define token-ended?
-       (define hash-token
-         (and token-ended?
-              token-start
-              (char=? (string-ref source token-start) #\#)
-              (substring source (add1 token-start) index)
-         ) ; end and
-       ) ; end define hash-token
-       (define continues-hash-token?
-         (and hash-token
-              (or (and (memq kind '(string cut))
-                       (member hash-token string-prefix-tokens)
-                  ) ; end and
-                  (and (eq? kind 'open)
-                       (compound-prefix? hash-token)
-                  ) ; end and
-                  (and (eq? kind 'delim)
-                       (memv ch '(#\' #\` #\,))
-                       (equal? hash-token "")
-                  ) ; end and
-              ) ; end or
-         ) ; end and
-       ) ; end define continues-hash-token?
-       (cond
-         ((and (not (and token-ended? (not continues-hash-token?)))
-               (or (eq? kind 'cut)
-                   (and (= end length)
-                        (not (template-literal? kind))
-                        (not (memq kind '(string open close delim datum-comment)))
-                   ) ; end and
-               ) ; end or
-          ) ; end and
-          ;; the lexeme may go on in text that has not arrived yet
-          (cond
-            ((eq? kind 'line-comment)
-             (stop)
-            ) ; end comment
-            ((and (eq? kind 'cut)
-                  (char=? ch #\")
-                  (string-illegal-escape-end source index)
-             ) ; end and
-             ;; a string with an escape the reader rejects: the reader
-             ;; reports it at that point, closing quote or not
-             => (lambda (end)
-                  (values 'complete end)
-                ) ; end lambda
-            ) ; end rejected escape
-            (else
-             (values 'incomplete
-                     (datum-scan-state index depth in-token? commented token-start #t)
-             ) ; end values
-            ) ; end incomplete
-          ) ; end cond
-         ) ; end cut lexeme
-         (else
-          (cond
-            ((and token-ended?
-                  (not continues-hash-token?)
-             ) ; end and
-             ;; the token is a whole top-level datum that ends at `index`
-             (cond
-               ((and hash-token
-                     (member hash-token '("lang" "reader"))
-                ) ; end and
-                (values 'reader-directive index)
-               ) ; end #lang or #reader
-               ((positive? commented)
-                (loop index depth #f (sub1 commented) #f started?)
-               ) ; end commented out
-               (else
-                (values 'complete index)
-               ) ; end first datum
-             ) ; end cond
-            ) ; end token datum
-            ((or (template-literal? kind)
-                 (memq kind '(string char here-string))
-             ) ; end or
-             (cond
-               ((positive? depth)
-                (loop end depth #f commented #f #t)
-               ) ; end nested
-               ((positive? commented)
-                (loop end depth #f (sub1 commented) #f #t)
-               ) ; end commented out
-               (else
-                (values 'complete end)
-               ) ; end first datum
-             ) ; end cond
-            ) ; end self-delimiting datum
-            ((eq? kind 'open)
-             (loop end (add1 depth) #f commented #f #t)
-            ) ; end open
-            ((eq? kind 'close)
-             (cond
-               ((> depth 1)
-                (loop end (sub1 depth) #f commented #f #t)
-               ) ; end nested close
-               ((and (= depth 1)
-                     (positive? commented)
-                ) ; end and
-                (loop end 0 #f (sub1 commented) #f #t)
-               ) ; end commented out
-               (else
-                ;; closes the first datum, or is a stray closer that
-                ;; the reader reports
-                (values 'complete end)
-               ) ; end first datum
-             ) ; end cond
-            ) ; end close
-            ((eq? kind 'datum-comment)
-             (loop end depth #f
-                   (if (zero? depth) (add1 commented) commented)
-                   #f #t
-             ) ; end loop
-            ) ; end datum comment marker
-            ((eq? kind 'delim)
-             (loop end depth #f commented #f
-                   (or started? (not (char-whitespace? ch)))
-             ) ; end loop
-            ) ; end delimiter
-            ((memq kind '(line-comment block-comment))
-             (loop end depth #f commented #f started?)
-            ) ; end comment
-            (else
-             (loop end depth #t commented
-                   (if in-token? token-start index)
-                   #t
-             ) ; end loop
-            ) ; end token character
-          ) ; end cond
-         ) ; end whole lexeme
-       ) ; end cond
-      ) ; end more text
-    ) ; end cond
-  ) ; end let loop
-) ; end define scan-first-datum
-
-;; `scan-step`, with "the text ended inside this lexeme" reported as
-;; kind 'cut instead of raised.
-(define (scan-step/cut source index in-token?)
-  (with-handlers ((exn:fail:tstring-scan?
-                   (lambda (exn)
-                     (if (exn:fail:tstring-scan-eof? exn)
-                         (values 'cut index)
-                         (raise exn)
-                     ) ; end if
-                   ) ; end lambda
-                  ) ; end exn:fail:tstring-scan?
-                 ) ; end handlers
-    (scan-step source index in-token?)
-  ) ; end with-handlers
-) ; end define scan-step/cut
-
-;; ----------------------------------------------------------------
 ;; Rewrite
 
 ;; When scanning `source` raises a scan error: the index where the
@@ -2011,18 +1888,12 @@
      ) ; end for
    ) ; end lambda
    (lambda (literal)
-     (define literal-end (template-literal-end literal))
-     (define quote-start (template-literal-quote-start literal))
-     (define string-source (template-literal-string-source source literal))
-     (define string-length-1 (sub1 (string-length string-source)))
-     (emit-generated! (template-form-head literal) literal-end quote-start)
-     (emit-generated! " " literal-end quote-start)
-     (emit-generated! (substring string-source 0 string-length-1)
-                      literal-end
-                      (add1 quote-start)
-     ) ; end emit-generated!
-     (emit-generated! "\"" literal-end literal-end)
-     (emit-generated! ")" literal-end literal-end)
+     (for ((piece (in-list (template-literal-pieces source literal))))
+       (emit-generated! (car piece)
+                        (template-literal-end literal)
+                        (cdr piece)
+       ) ; end emit-generated!
+     ) ; end for
    ) ; end lambda
   ) ; end transform-core
   (values (get-output-string out)
@@ -2030,6 +1901,24 @@
           (list->vector (reverse ends-rev))
   ) ; end values
 ) ; end define transform-template-prefixes/locations
+
+;; The rewritten text of a template literal, in pieces: a list of
+;; (text . end), where end is the index in `source` that corresponds
+;; to the end of that piece (see `ends` above).  The form head ends at
+;; the opening quote, the string body starts just after it, and the
+;; closing quote and parenthesis end at the end of the literal.
+(define (template-literal-pieces source literal)
+  (define literal-end (template-literal-end literal))
+  (define quote-start (template-literal-quote-start literal))
+  (define string-source (template-literal-string-source source literal))
+  (define string-length-1 (sub1 (string-length string-source)))
+  (list (cons (template-form-head literal) quote-start)
+        (cons " " quote-start)
+        (cons (substring string-source 0 string-length-1) (add1 quote-start))
+        (cons "\"" literal-end)
+        (cons ")" literal-end)
+  ) ; end list
+) ; end define template-literal-pieces
 
 (define (transform-template-prefixes/positions source)
   (define-values (transformed consumed _ends)
