@@ -620,8 +620,12 @@
 
 ;; A quoted mark key is an impersonated key object when the code is
 ;; compiled without being serialized; installing the mark runs the
-;; key's interposition procedure while the variable is live
-(let ()
+;; key's interposition procedure while the variable is live. CS only:
+;; the BC JIT installs a mark with a quoted key without running the
+;; key's interposition procedure (so the expected re-entries do not
+;; happen; the same with BC before these tests were added), and BC has
+;; no local `set!` conversion to check.
+(when (eq? 'chez-scheme (system-type 'vm))
   (define armed? #f)
   (define key (chaperone-continuation-mark-key
                (make-continuation-mark-key)
