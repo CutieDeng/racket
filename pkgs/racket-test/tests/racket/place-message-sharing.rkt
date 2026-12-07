@@ -268,5 +268,31 @@
       (check 'cyclic-pvector (and (pvector? r) (= 3 (pvector-length r)) (eq? r (car (pvector-ref r 1))) (eqv? 3 (pvector-ref r 2)))))
     (let* ([d (rd "#0=#pvector(1 #0#)")] [r (rt (pvector 'o d d))] [e (pvector-ref r 1)])
       (check 'cyclic-pvector-nested (and (pvector? e) (eq? e (pvector-ref e 1)) (eq? e (pvector-ref r 2))))))
+  ;; A key that refers back to its table has a copy that is not complete
+  ;; while the table is copied; it must not be merged with another key
+  ;; (the copy would have fewer entries than the original). Racket BC
+  ;; refuses such a message. (On Racket CS, `equal-hash` of such a key
+  ;; does not return, so the table cannot be built in the first place.)
+  (when (eq? 'racket (system-type 'vm))
+    (define (refused-or-complete v count-of)
+      (with-handlers ([exn:fail:contract? (lambda (e) 'refused)])
+        (define r (rt v))
+        (if (= (count-of r) (count-of v)) 'complete 'lost)))
+    (let ([h (make-hash)])
+      (hash-set! h (list h) 1)
+      (hash-set! h (list (hash)) 2)
+      (check 'key-refers-to-table (not (eq? 'lost (refused-or-complete h hash-count))))
+      (let ([ch (chaperone-hash h
+                               (lambda (t k) (values k (lambda (t k v) v)))
+                               (lambda (t k v) (values k v))
+                               (lambda (t k) k)
+                               (lambda (t k) k))])
+        (check 'key-refers-to-chaperoned-table
+               (not (eq? 'lost (refused-or-complete ch hash-count))))))
+    (let* ([h (make-hash)] [p2 (cons h 2)] [p1 (cons p2 1)])
+      (hash-set! h p1 'a)
+      (hash-set! h p2 'b)
+      (check 'key-refers-to-table-through-pair
+             (not (eq? 'lost (refused-or-complete p1 (lambda (p) (hash-count (car (car p))))))))))
   (unless (zero? fails)
     (error 'place-message-sharing "~a checks failed" fails)))

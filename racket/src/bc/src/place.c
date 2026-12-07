@@ -2075,11 +2075,32 @@ DEEP_HT2_L:
       nht  = IFS_GET(2);
 
       if (set_mode) {
-        Scheme_Object *a[3];                                                                                  
-        a[0] = nht;                                                                                            
-        a[1] = htk;                                                                                           
-        a[2] = GET_R0();                                                                                           
+        Scheme_Object *a[3];
+        intptr_t old_count;
+        old_count = ((Scheme_Hash_Tree *)nht)->count;
+        a[0] = nht;
+        a[1] = htk;
+        a[2] = GET_R0();
         nht = scheme_hash_table_put(3, a);
+        if ((mode == mzPDC_COPY)
+            && (((Scheme_Hash_Tree *)nht)->count == old_count)
+            && !SAME_TYPE(SCHEME_TYPE(nht), scheme_eq_hash_tree_type)) {
+          /* Two keys that are distinct in the original table have
+             equal copies. That happens when a key refers back to a
+             table that is still being copied: until its placeholder
+             is tied, the placeholder is equal to an empty table. It
+             also happens when two distinct mutable keys have the same
+             content, since the copy makes them immutable. The copy
+             would silently lose an entry, so the sender refuses the
+             message. Only the sender's copy (mzPDC_COPY) checks: a
+             failure while the receiver unpacks the message would lose
+             the message and its memory. (An `eq?`-based table is not
+             checked; copies of distinct objects stay distinct.) */
+          bad_place_message2(so, fd_accumulators, can_raise_exn, 0, 0, 0);
+          if (invalid_object) *invalid_object = so;
+          new_so = NULL;
+          ABORT;
+        }
         IFS_SET(2, nht);
       }
       {
@@ -2302,10 +2323,23 @@ static Scheme_Object *strip_chaperones_worker(Scheme_Object *so,
       }
       key = strip_chaperones_worker(key, ht, taken);
       val = strip_chaperones_worker(val, ht, taken);
-      a[0] = nht;
-      a[1] = key;
-      a[2] = val;
-      nht = scheme_hash_table_put(3, a);
+      {
+        intptr_t old_count = ((Scheme_Hash_Tree *)nht)->count;
+        a[0] = nht;
+        a[1] = key;
+        a[2] = val;
+        nht = scheme_hash_table_put(3, a);
+        if ((((Scheme_Hash_Tree *)nht)->count == old_count)
+            && (eql_kind != SCHEME_hashtr_eq)) {
+          /* Two distinct keys have equal stripped copies (as in
+             places_deep_copy_worker, a key that refers back to this
+             table sees the untied placeholder). Leave the value in
+             place: the copy reports it, as for any value that cannot
+             be sent, instead of losing an entry. */
+          scheme_hash_set(ht, so, so);
+          return so;
+        }
+      }
 
       a[0] = o;
       a[1] = idx;
