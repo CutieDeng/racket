@@ -35,7 +35,7 @@
 (require ffi/unsafe racket/port racket/string racket/list racket/file racket/math racket/path)
 (provide snapshot snapshot-group-pids
          tick-interval tag-variable
-         make-tracker tracker-tick! tracker-leftovers tracker-running
+         make-tracker tracker-tick! tracker-leftovers tracker-running tracker-kill!
          describe-processes
          stop-processes! pause-processes!
          stale-registry-leftovers registry-file
@@ -214,24 +214,52 @@
 (define (tagged-pids t)
   (cond
     [linux?
-     (define needle (regexp (regexp-quote (string->bytes/utf-8 (format "~a=~a\0" tag-variable (tracker-tag t))))))
+     ;; environ is NAME=value entries, each ended by a NUL byte
+     (define entry (string->bytes/utf-8 (format "~a=~a" tag-variable (tracker-tag t))))
      (for/list ([pid (in-list (proc-dir-pids))]
                 #:when (with-handlers ([exn:fail? (lambda (e) #f)])
-                         (regexp-match? needle (file->bytes (format "/proc/~a/environ" pid)))))
+                         (member entry (regexp-split #rx#"\0" (file->bytes (format "/proc/~a/environ" pid))))))
        pid)]
     [else '()]))
 
-;; followed processes that are running, the root included, as procs
+;; Linux: running processes that carry the tag, as procs
+(define (tagged-procs t snap)
+  (for*/list ([pid (in-list (tagged-pids t))]
+              [p (in-value (hash-ref snap pid #f))]
+              #:when p)
+    p))
+
+;; followed processes that are running, the root included, as procs; a
+;; process found by its tag is followed (and registered) from then on
 (define (tracker-running t [snap (snapshot)])
   (tracker-tick! t snap)
+  (for ([p (in-list (tagged-procs t snap))]
+        #:unless (hash-ref (tracker-known t) (proc-id p) #f))
+    (tracker-tick! t snap #:seed p))
   (define followed
     (for/list ([(id p) (in-hash (tracker-known t))] #:when (same-process? snap p)) p))
-  (define tagged
-    (for*/list ([pid (in-list (tagged-pids t))]
-                [p (in-value (hash-ref snap pid #f))]
-                #:when (and p (not (memv pid (map proc-pid followed)))))
-      p))
-  (sort (append followed tagged) < #:key proc-pid))
+  (sort followed < #:key proc-pid))
+
+;; For when following the processes failed: sends SIGKILL to the root's
+;; process group, while a followed process is still in it, and to every
+;; followed or tagged process that is still running. Never raises.
+;; -> pids still running
+(define (tracker-kill! t)
+  (define (try thunk default)
+    (with-handlers ([exn:fail? (lambda (e) default)]) (thunk)))
+  (define snap (try snapshot #f))
+  (define ps (append (hash-values (tracker-known t))
+                     (if snap (try (lambda () (tagged-procs t snap)) '()) '())))
+  (define pgid (tracker-root t))
+  (define own-pgid (and snap (let ([me (hash-ref snap (getpid*) #f)]) (and me (proc-pgid me)))))
+  (when (and snap (> pgid 1) own-pgid (not (= pgid own-pgid))
+             (for/or ([p (in-list ps)])
+               (and (same-process? snap p)
+                    (eqv? pgid (proc-pgid (hash-ref snap (proc-pid p)))))))
+    (try (lambda () (kill-fn (- pgid) SIGKILL)) (void)))
+  (try (lambda () (signal-procs! ps SIGKILL)) (void))
+  (sleep 0.2)
+  (try (lambda () (map proc-pid (running ps))) '()))
 
 ;; followed processes other than the root that are still running, as procs.
 ;; A process that is about to exit when the root is done (signalled, say)
