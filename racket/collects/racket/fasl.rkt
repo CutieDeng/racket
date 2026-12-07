@@ -712,17 +712,26 @@
       (cond
         [(eqv? len 0) (core-intmap-empty)]
         [else
+         ;; Allocate the vector only after the entries are read, so a
+         ;; claimed length costs nothing until the entries are present
+         ;; (preallocating at every level of nesting is quadratic in the
+         ;; input size)
+         (define rev-entries
+           (let entry-loop ([j 0] [prev #f] [acc '()])
+             (cond
+               [(fx= j len) acc]
+               [else
+                (define k (loop))
+                (define val (loop))
+                (unless (exact-integer? k)
+                  (read-error "non-integer intmap key"))
+                (when (and prev (not (< prev k)))
+                  (read-error "out-of-order intmap key"))
+                (entry-loop (fx+ j 1) k (cons (cons k val) acc))])))
          (define vec (make-vector len))
-         (let entry-loop ([j 0] [prev #f])
-           (unless (fx= j len)
-             (define k (loop))
-             (define val (loop))
-             (unless (exact-integer? k)
-               (read-error "non-integer intmap key"))
-             (when (and prev (not (< prev k)))
-               (read-error "out-of-order intmap key"))
-             (vector-set! vec j (cons k val))
-             (entry-loop (fx+ j 1) k)))
+         (for ([kv (in-list rev-entries)]
+               [j (in-range (fx- len 1) -1 -1)])
+           (vector-set! vec j kv))
          (core-sorted-vector->intmap vec)])]
      [(fasl-box-type) (box (loop))]
      [(fasl-immutable-box-type) (box-immutable (loop))]

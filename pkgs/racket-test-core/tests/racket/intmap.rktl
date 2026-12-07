@@ -963,3 +963,96 @@
       (core-intmap-cursor-start many #f #f #f #t #t
       ) ; end core-intmap-cursor-start
 ) ; end test
+
+;; `read-syntax` gives each value of an `#intmap` literal syntax objects
+;; inside, as for the same value read on its own: hash tables (values),
+;; prefab structures, and pvectors included
+(when intmap-literals?
+(let* ([stx (read-syntax 'intmap-test
+                         (open-input-string
+                          "#intmap((1 . #hash((k . (x y)))) (2 . #s(pt (a) b)) (3 . #pvector((c))) (4 . #hashalw((a . 1))) (5 . #hasheqv((1 . 2))))"
+                         ) ; end open-input-string
+            ) ; end read-syntax
+       ] ; end stx
+       [im (syntax-e stx
+           ) ; end syntax-e
+       ] ; end im
+       [val (lambda (k)
+              (syntax-e (intmap-ref im k
+                        ) ; end intmap-ref
+              ) ; end syntax-e
+            ) ; end lambda
+       ] ; end val
+      ) ; end let* args
+  (test #t syntax? (hash-ref (val 1) 'k
+                   ) ; end hash-ref
+  ) ; end test
+  (test #t syntax? (vector-ref (struct->vector (val 2)
+                               ) ; end struct->vector
+                               1
+                   ) ; end vector-ref
+  ) ; end test
+  (test #t syntax? (pvector-ref (val 3) 0
+                   ) ; end pvector-ref
+  ) ; end test
+  ;; the kind of a hash table is kept
+  (test #t hash-equal-always? (val 4)
+  ) ; end test
+  (test #t hash-eqv? (val 5)
+  ) ; end test
+  (test (read (open-input-string
+               "#intmap((1 . #hash((k . (x y)))) (2 . #s(pt (a) b)) (3 . #pvector((c))) (4 . #hashalw((a . 1))) (5 . #hasheqv((1 . 2))))"
+              ) ; end open-input-string
+        ) ; end read
+        syntax->datum
+        stx
+  ) ; end test
+) ; end let*
+) ; end when
+
+;; fasl: nested intmaps round-trip with their order, and a table whose
+;; entries are cut off is an error
+(when intmap-literals?
+(let* ([im (read (open-input-string
+                  (string-append
+                   "#intmap((1 . #intmap((5 . a) (7 . b))) (3 . c)"
+                   (apply string-append
+                          (for/list ([i (in-range 10 400 3)
+                                     ] ; end for/list clause
+                                    ) ; end for/list clauses
+                            (format " (~a . ~a)" i (* i i)
+                            ) ; end format
+                          ) ; end for/list
+                   ) ; end apply
+                   ")"
+                  ) ; end string-append
+                 ) ; end open-input-string
+           ) ; end read
+       ] ; end im
+       [bs ((dynamic-require 'racket/fasl 's-exp->fasl
+            ) ; end dynamic-require
+            im
+           ) ; end s-exp->fasl
+       ] ; end bs
+       [from-fasl (dynamic-require 'racket/fasl 'fasl->s-exp
+                  ) ; end dynamic-require
+       ] ; end from-fasl
+      ) ; end let* args
+  (test im from-fasl bs
+  ) ; end test
+  (test (intmap-range->list im #f #f
+        ) ; end intmap-range->list
+        intmap-range->list
+        (from-fasl bs
+        ) ; end from-fasl
+        #f
+        #f
+  ) ; end test
+  (err/rt-test (from-fasl (subbytes bs 0 (- (bytes-length bs) 3
+                                         ) ; end -
+                          ) ; end subbytes
+               ) ; end from-fasl
+               exn:fail:contract?
+  ) ; end err/rt-test
+) ; end let*
+) ; end when

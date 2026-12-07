@@ -48818,55 +48818,96 @@
                                                        (check-len! len_1 2 i_0)
                                                        (if (eqv? len_1 0)
                                                          (core-intmap-empty)
-                                                         (let ((vec_0
-                                                                (make-vector
-                                                                 len_1)))
-                                                           (begin
-                                                             (letrec*
-                                                              ((entry-loop_0
-                                                                (|#%name|
-                                                                 entry-loop
-                                                                 (lambda (j_0
-                                                                          prev_0)
-                                                                   (if (fx=
-                                                                        j_0
-                                                                        len_1)
-                                                                     (void)
-                                                                     (let ((k_0
-                                                                            (loop_0)))
-                                                                       (let ((val_0
-                                                                              (loop_0)))
-                                                                         (begin
-                                                                           (if (exact-integer?
-                                                                                k_0)
-                                                                             (void)
-                                                                             (read-error
-                                                                              "non-integer intmap key"))
-                                                                           (if (if prev_0
-                                                                                 (not
-                                                                                  (<
-                                                                                   prev_0
-                                                                                   k_0))
-                                                                                 #f)
-                                                                             (read-error
-                                                                              "out-of-order intmap key")
-                                                                             (void))
-                                                                           (vector-set!
-                                                                            vec_0
-                                                                            j_0
-                                                                            (cons
-                                                                             k_0
-                                                                             val_0))
-                                                                           (entry-loop_0
-                                                                            (fx+
-                                                                             j_0
-                                                                             1)
-                                                                            k_0)))))))))
-                                                              (entry-loop_0
-                                                               0
-                                                               #f))
-                                                             (core-sorted-vector->intmap
-                                                              vec_0))))))
+                                                         (let ((rev-entries_0
+                                                                (letrec*
+                                                                 ((entry-loop_0
+                                                                   (|#%name|
+                                                                    entry-loop
+                                                                    (lambda (j_0
+                                                                             prev_0
+                                                                             acc_0)
+                                                                      (if (fx=
+                                                                           j_0
+                                                                           len_1)
+                                                                        acc_0
+                                                                        (let ((k_0
+                                                                               (loop_0)))
+                                                                          (let ((val_0
+                                                                                 (loop_0)))
+                                                                            (begin
+                                                                              (if (exact-integer?
+                                                                                   k_0)
+                                                                                (void)
+                                                                                (read-error
+                                                                                 "non-integer intmap key"))
+                                                                              (if (if prev_0
+                                                                                    (not
+                                                                                     (<
+                                                                                      prev_0
+                                                                                      k_0))
+                                                                                    #f)
+                                                                                (read-error
+                                                                                 "out-of-order intmap key")
+                                                                                (void))
+                                                                              (let ((app_0
+                                                                                     (fx+
+                                                                                      j_0
+                                                                                      1)))
+                                                                                (entry-loop_0
+                                                                                 app_0
+                                                                                 k_0
+                                                                                 (cons
+                                                                                  (cons
+                                                                                   k_0
+                                                                                   val_0)
+                                                                                  acc_0)))))))))))
+                                                                 (entry-loop_0
+                                                                  0
+                                                                  #f
+                                                                  '()))))
+                                                           (let ((vec_0
+                                                                  (make-vector
+                                                                   len_1)))
+                                                             (begin
+                                                               (let ((start_0
+                                                                      (fx-
+                                                                       len_1
+                                                                       1)))
+                                                                 (letrec*
+                                                                  ((for-loop_0
+                                                                    (|#%name|
+                                                                     for-loop
+                                                                     (lambda (lst_0
+                                                                              pos_0)
+                                                                       (if (if (pair?
+                                                                                lst_0)
+                                                                             (>
+                                                                              pos_0
+                                                                              -1)
+                                                                             #f)
+                                                                         (let ((kv_0
+                                                                                (unsafe-car
+                                                                                 lst_0)))
+                                                                           (let ((rest_0
+                                                                                  (unsafe-cdr
+                                                                                   lst_0)))
+                                                                             (begin
+                                                                               (vector-set!
+                                                                                vec_0
+                                                                                pos_0
+                                                                                kv_0)
+                                                                               (for-loop_0
+                                                                                rest_0
+                                                                                (+
+                                                                                 pos_0
+                                                                                 -1)))))
+                                                                         (values))))))
+                                                                  (for-loop_0
+                                                                   rev-entries_0
+                                                                   start_0)))
+                                                               (void)
+                                                               (core-sorted-vector->intmap
+                                                                vec_0)))))))
                                                    (if (unsafe-fx< index_0 39)
                                                      (box (loop_0))
                                                      (box-immutable

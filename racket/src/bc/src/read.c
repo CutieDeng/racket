@@ -3405,18 +3405,27 @@ static Scheme_Object *read_compact(CPort *port, int use_stack)
               scheme_ill_formed_code(port);
             if (len == 0)
               return scheme_empty_core_intmap;
-            RANGE_CHECK_GETS(len);
-            RANGE_CHECK_GETS(len);
+            /* each entry is a key and a value, at least one byte each */
+            RANGE_CHECK(len, <= (intptr_t)((port->size - port->pos) / 2));
             {
-              Scheme_Object *snap;
+              /* Collect the entries in a list and size the vector after
+                 reading them, so that a claimed length allocates nothing
+                 until the entries are actually present (a vector of the
+                 claimed length at every level of nesting would allocate
+                 quadratically in the input size). */
+              Scheme_Object *snap, *lst = scheme_null;
               intptr_t i;
-              snap = scheme_make_vector(len, NULL);
               for (i = 0; i < len; i++) {
                 Scheme_Object *k, *val, *pr;
                 k = read_compact(port, 0);
                 val = read_compact(port, 0);
                 pr = scheme_make_pair(k, val);
-                SCHEME_VEC_ELS(snap)[i] = pr;
+                lst = scheme_make_pair(pr, lst);
+              }
+              snap = scheme_make_vector(len, NULL);
+              for (i = len; i--; ) {
+                SCHEME_VEC_ELS(snap)[i] = SCHEME_CAR(lst);
+                lst = SCHEME_CDR(lst);
               }
               return scheme_intmap_from_compact_pairs(snap, port);
             }

@@ -11,7 +11,9 @@
                   core-intmap-count
                   core-intmap-empty
                   core-intmap-range->list
-                  core-sorted-vector->intmap))
+                  core-sorted-vector->intmap
+                  core-pvector?
+                  core-pvector-map))
 
 (provide read-intmap)
 
@@ -28,6 +30,12 @@
                                accept-unordered?
                                accept-duplicate-keys?))
 
+;; In `read-syntax` mode, the entries are read as one datum and checked by
+;; the runtime, then each value is converted to syntax as `read-syntax`
+;; would produce it: pairs, vectors, boxes, hash tables (values only),
+;; prefab structures, pvectors, and nested intmaps have syntax objects
+;; inside. As for the escape forms of `#pvector`, every syntax object made
+;; here has the location of the whole literal.
 (define (wrap-syntax-datum v in config)
   (cond
     [(pair? v)
@@ -54,6 +62,35 @@
            #f)]
     [(core-intmap? v)
      (wrap (wrap-intmap-values v in config)
+           in
+           config
+           #f)]
+    [(hash? v)
+     ;; as for a `#hash` literal: keys stay datums, values are wrapped
+     ;; constructor calls, not literals: the CS schemify pass lifts a
+     ;; `#hashalw()` literal as an `eq?`-based table
+     (define empty
+       (cond
+         [(hash-eq? v) (hasheq)]
+         [(hash-eqv? v) (hasheqv)]
+         [(hash-equal-always? v) (hashalw)]
+         [else (hash)]))
+     (wrap (for/fold ([h empty]) ([(k e) (in-hash v)])
+             (hash-set h k (wrap-syntax-datum e in config)))
+           in
+           config
+           #f)]
+    [(prefab-struct-key v)
+     => (lambda (key)
+          (define fields (cdr (vector->list (struct->vector v))))
+          (wrap (apply make-prefab-struct key
+                       (for/list ([e (in-list fields)])
+                         (wrap-syntax-datum e in config)))
+                in
+                config
+                #f))]
+    [(core-pvector? v)
+     (wrap (core-pvector-map v (lambda (e) (wrap-syntax-datum e in config)))
            in
            config
            #f)]
