@@ -2,6 +2,7 @@
 
 (require
  rackunit
+ (only-in racket/port input-port-append)
  racket/interaction-info
  (only-in racket-tstring/private/read-syntax
           read/tstring
@@ -464,3 +465,211 @@
   ) ; end check-exn
   (check-equal? (read-datum in) eof)
 ) ; end let unclosed string at eof
+
+;; ---- agreement with the plain reader ----
+
+;; One read on an open pipe: the datum (or error, or 'blocked) and the
+;; bytes left in the pipe.  Outside template literals the tstring
+;; reader must leave exactly what the plain reader leaves.
+(define (read-and-rest reader text)
+  (define-values (in out) (make-pipe))
+  (port-count-lines! in)
+  (write-string text out)
+  (define result 'blocked)
+  (define worker
+    (thread (lambda ()
+              (set! result
+                    (with-handlers ((exn:fail:read? (lambda (_exn) 'read-error)))
+                      (let ((v (reader in)))
+                        (if (syntax? v)
+                            (syntax->datum v)
+                            v
+                        ) ; end if
+                      ) ; end let
+                    ) ; end with-handlers
+              ) ; end set!
+            ) ; end lambda
+    ) ; end thread
+  ) ; end define worker
+  (unless (sync/timeout 2 worker)
+    (kill-thread worker)
+  ) ; end unless finished
+  (define rest (make-bytes 200))
+  (define count (peek-bytes-avail!* rest 0 #f in))
+  (list result
+        (if (exact-integer? count)
+            (subbytes rest 0 count)
+            count
+        ) ; end if
+  ) ; end list
+) ; end define read-and-rest
+
+;; here strings: the newline after the terminator line is consumed
+(for ((text (in-list (list "#<<E\nabc\nE\n"
+                           "#<<E\nabc\nE\n7\n"
+                           "#<<E\nabc\nE\n\n"
+                           "#<<E\n\nE\n 1\n"
+                           "#<<E\nabc\nEx\nE\n"
+                           "#<<EOF\na\nb\nEOF\n(+ 1 2)\n"
+                           "(list #<<E\nx\nE\n)\n"
+                           "#;#<<E\nx\nE\n 5\n"
+                           "#<<E\nabc\nE\r\nE\n"
+                           "'#<<E\nabc\nE\n z\n"
+                           "#\\a1"
+                           "\"a\\qb\" 5\n"
+                     ) ; end list
+                ) ; end in-list
+      )) ; end for clauses
+  (check-equal? (read-and-rest read-datum text)
+                (read-and-rest (lambda (in) (read-syntax 'test in)) text)
+                text
+  ) ; end check-equal?
+) ; end for here strings
+
+;; `#lang` hands the rest of the input to the language's reader
+(let ((source (apply string-append
+                     "#lang racket/base\n"
+                     (for/list ((i (in-range 200)))
+                       (format "(define x~a ~a)\n" i i)
+                     ) ; end for/list
+              ) ; end apply
+      )) ; end let bindings
+  (define (body read-one)
+    (parameterize ((read-accept-reader #t)
+                   (read-accept-lang #t)
+                  ) ; end parameterize bindings
+      (cadddr (syntax->datum (read-one (open-input-string source))))
+    ) ; end parameterize
+  ) ; end define body
+  (check-equal? (body (lambda (in) (read-syntax/tstring 'test in)))
+                (body (lambda (in) (read-syntax 'test in)))
+  ) ; end check-equal?
+) ; end let #lang
+
+;; an encoded U+FFFD is three bytes also where the reader's peeked
+;; chunks of input end inside it
+(for* ((chunk (in-list '(4096 8192)))
+       (offset (in-range -6 4))
+      ) ; end for* clauses
+  (define text (string-append "\""
+                              (make-string (+ chunk offset) #\a)
+                              (string (integer->char #xFFFD))
+                              "\" next"
+               ) ; end string-append
+  ) ; end define text
+  (define (read-two reader)
+    (define in (open-input-string text))
+    (list (reader in) (reader in))
+  ) ; end define read-two
+  (check-equal? (read-two read-datum)
+                (read-two (lambda (in) (syntax->datum (read-syntax 'test in))))
+                (format "chunk ~a offset ~a" chunk offset)
+  ) ; end check-equal?
+) ; end for* replacement character
+
+;; a template that the input ends inside drops the rest of the input,
+;; as an unclosed string does: the lines in it are not read as code
+(for ((text (in-list (list "(displayln f\"total: {x\n(displayln (quote executed))\n"
+                           "f\"abc\n(car 1)\n"
+                     ) ; end list
+                ) ; end in-list
+      )) ; end for clauses
+  (define in (open-input-string text))
+  (check-exn exn:fail:read:eof?
+             (lambda ()
+               (read-datum in)
+             ) ; end lambda
+  ) ; end check-exn
+  (check-equal? (read-datum in) eof text)
+) ; end for unclosed template at eof
+
+;; an incomplete UTF-8 prefix decodes to one U+FFFD per byte, also
+;; where the peeked chunks of input end inside it
+(for* ((chunk (in-list '(4096 8192)))
+       (offset (in-range -4 2))
+       (tail (in-list (list #"\357\277x" #"\360\237x" #"\377")))
+      ) ; end for* clauses
+  (define text (bytes-append #"\""
+                             (make-bytes (+ chunk offset) (char->integer #\a))
+                             tail
+                             #"\" next"
+               ) ; end bytes-append
+  ) ; end define text
+  (define (read-two reader)
+    (define in (open-input-bytes text))
+    (list (reader in) (reader in))
+  ) ; end define read-two
+  (check-equal? (read-two read-datum)
+                (read-two (lambda (in) (syntax->datum (read-syntax 'test in))))
+                (format "chunk ~a offset ~a tail ~s" chunk offset tail)
+  ) ; end check-equal?
+) ; end for* incomplete prefix
+
+;; a source port without progress events, where the read has to wait
+(let-values (((pipe-in pipe-out) (make-pipe)))
+  (define in (input-port-append #f pipe-in))
+  (define results '())
+  (define worker
+    (thread (lambda ()
+              (let loop ()
+                (define v (read-datum in))
+                (set! results (cons v results))
+                (unless (eof-object? v)
+                  (loop)
+                ) ; end unless
+              ) ; end let loop
+            ) ; end lambda
+    ) ; end thread
+  ) ; end define worker
+  (sleep 0.1)
+  (write-string "(x y) z " pipe-out)
+  (close-output-port pipe-out)
+  (check-true (and (sync/timeout 10 worker) #t))
+  (check-equal? (reverse results) (list '(x y) 'z eof))
+) ; end let input-port-append
+
+;; a port that fails inside a character cut by the end of what has
+;; been peeked: the error is reported, the read does not wait forever
+(let ()
+  (define data #"x \357\277")
+  (define (fail-past! position)
+    (when (>= position (bytes-length data))
+      (error 'failing "boom")
+    ) ; end when
+  ) ; end define fail-past!
+  (define read-position 0)
+  (define in
+    (make-input-port 'failing
+                     (lambda (bytes)
+                       (fail-past! read-position)
+                       (bytes-set! bytes 0 (bytes-ref data read-position))
+                       (set! read-position (add1 read-position))
+                       1
+                     ) ; end lambda
+                     (lambda (bytes skip _progress-evt)
+                       (fail-past! (+ read-position skip))
+                       (bytes-set! bytes 0 (bytes-ref data (+ read-position skip)))
+                       1
+                     ) ; end lambda
+                     void
+    ) ; end make-input-port
+  ) ; end define in
+  (define results '())
+  (define worker
+    (thread (lambda ()
+              (for ((_index (in-range 2)))
+                (set! results
+                      (cons (with-handlers ((exn:fail? exn-message))
+                              (read-datum in)
+                            ) ; end with-handlers
+                            results
+                      ) ; end cons
+                ) ; end set!
+              ) ; end for
+            ) ; end lambda
+    ) ; end thread
+  ) ; end define worker
+  (check-true (and (sync/timeout 10 worker) #t))
+  (kill-thread worker)
+  (check-equal? (reverse results) '(x "failing: boom"))
+) ; end let failing port

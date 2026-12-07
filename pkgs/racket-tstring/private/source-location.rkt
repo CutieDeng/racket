@@ -18,6 +18,10 @@
 (provide
  port-source-start
  make-source-locator
+ make-incremental-locator
+ incremental-locator-index
+ incremental-locator-advance!
+ incremental-locator-location
  open-transformed-input-port
  raise-scan-read-error
  raise-first-read-error
@@ -43,78 +47,126 @@
   (values line column (or position 1))
 ) ; end define port-source-start
 
+;; Location counting, the way a line-counting port counts: a tab moves
+;; to the next multiple of 8, and "\r\n" is one line break and one
+;; position.  Without a line (a port that does not count lines) there
+;; is no column either, and positions count bytes.
+
+;; The location after `ch`, given the location before it.
+;; `after-return?` says whether the character before `ch` was "\r".
+;; Returns (values line column position after-return?).
+(define (location-after line column position after-return? ch)
+  (cond
+    ((not line)
+     (values #f #f (+ position (char-utf-8-length ch)) #f)
+    ) ; end positions only
+    ((char=? ch #\newline)
+     (if after-return?
+         (values line column position #f)
+         (values (add1 line) 0 (add1 position) #f)
+     ) ; end if
+    ) ; end newline
+    ((char=? ch #\return)
+     (values (add1 line) 0 (add1 position) #t)
+    ) ; end return
+    ((char=? ch #\tab)
+     (values line (+ (- column (remainder column 8)) 8) (add1 position) #f)
+    ) ; end tab
+    (else
+     (values line (add1 column) (add1 position) #f)
+    ) ; end ordinary character
+  ) ; end cond
+) ; end define location-after
+
 ;; Returns a procedure from a character index in `source` (0 up to and
-;; including its length) to (values line column position), counted the
-;; way a line-counting port counts: a tab moves to the next multiple
-;; of 8, and "\r\n" is one line break and one position.  The start
+;; including its length) to (values line column position).  The start
 ;; values are the location of `source`'s first character.  Without a
 ;; start line only positions are reported.
 (define (make-source-locator source start-line start-column start-position)
   (define length (string-length source))
-  (define base-position (or start-position 1))
-  (cond
-    ((not start-line)
-     ;; positions are byte offsets
-     (define positions (make-vector (add1 length) base-position))
-     (for/fold ((position base-position))
-               ((index (in-range length)))
-       (define next (+ position (char-utf-8-length (string-ref source index))))
-       (vector-set! positions (add1 index) next)
-       next
-     ) ; end for/fold
-     (lambda (index)
-       (values #f #f (vector-ref positions (max 0 (min index length))))
-     ) ; end lambda
-    ) ; end no line counting
-    (else
-     (define lines (make-vector (add1 length) start-line))
-     (define columns (make-vector (add1 length) 0))
-     (define positions (make-vector (add1 length) base-position))
-     (let loop ((index 0)
-                (line start-line)
-                (column (or start-column 0))
-                (position base-position)
-                (after-return? #f)
-           ) ; end loop bindings
-       (vector-set! lines index line)
-       (vector-set! columns index column)
-       (vector-set! positions index position)
-       (when (< index length)
-         (define ch (string-ref source index))
-         (cond
-           ((char=? ch #\newline)
-            (if after-return?
-                (loop (add1 index) line column position #f)
-                (loop (add1 index) (add1 line) 0 (add1 position) #f)
-            ) ; end if
-           ) ; end newline
-           ((char=? ch #\return)
-            (loop (add1 index) (add1 line) 0 (add1 position) #t)
-           ) ; end return
-           ((char=? ch #\tab)
-            (loop (add1 index)
-                  line
-                  (+ (- column (remainder column 8)) 8)
-                  (add1 position)
-                  #f
-            ) ; end loop
-           ) ; end tab
-           (else
-            (loop (add1 index) line (add1 column) (add1 position) #f)
-           ) ; end ordinary character
-         ) ; end cond
-       ) ; end when more source
-     ) ; end let loop
-     (lambda (index)
-       (define clamped (max 0 (min index length)))
-       (values (vector-ref lines clamped)
-               (vector-ref columns clamped)
-               (vector-ref positions clamped)
-       ) ; end values
-     ) ; end lambda
-    ) ; end line counting
-  ) ; end cond
+  (define lines (make-vector (add1 length) start-line))
+  (define columns (make-vector (add1 length) (and start-line (or start-column 0))))
+  (define positions (make-vector (add1 length) (or start-position 1)))
+  (for/fold ((line start-line)
+             (column (and start-line (or start-column 0)))
+             (position (or start-position 1))
+             (after-return? #f)
+            ) ; end accumulators
+            ((index (in-range length)))
+    (define-values (next-line next-column next-position next-after-return?)
+      (location-after line column position after-return? (string-ref source index))
+    ) ; end define-values
+    (vector-set! lines (add1 index) next-line)
+    (vector-set! columns (add1 index) next-column)
+    (vector-set! positions (add1 index) next-position)
+    (values next-line next-column next-position next-after-return?)
+  ) ; end for/fold
+  (lambda (index)
+    (define clamped (max 0 (min index length)))
+    (values (vector-ref lines clamped)
+            (vector-ref columns clamped)
+            (vector-ref positions clamped)
+    ) ; end values
+  ) ; end lambda
 ) ; end define make-source-locator
+
+;; A locator for text that is read once, front to back, and not kept:
+;; `incremental-locator-advance!` moves it over characters, and
+;; `incremental-locator-location` reports the location reached.
+(struct incremental-locator ((index #:mutable)
+                             (line #:mutable)
+                             (column #:mutable)
+                             (position #:mutable)
+                             (after-return? #:mutable)
+                            ) ; end fields
+) ; end struct incremental-locator
+
+;; The start values are the location of source index 0.
+(define (make-incremental-locator start-line start-column start-position)
+  (incremental-locator 0
+                       start-line
+                       (and start-line (or start-column 0))
+                       (or start-position 1)
+                       #f
+  ) ; end incremental-locator
+) ; end define make-incremental-locator
+
+;; Moves `locator` to source index `target`, which is not before its
+;; index.  `text` holds the source characters from index `base` on,
+;; and `base` is not after the locator's index.
+(define (incremental-locator-advance! locator text base target)
+  (let loop ((index (incremental-locator-index locator))
+             (line (incremental-locator-line locator))
+             (column (incremental-locator-column locator))
+             (position (incremental-locator-position locator))
+             (after-return? (incremental-locator-after-return? locator))
+        ) ; end loop bindings
+    (cond
+      ((< index target)
+       (define-values (next-line next-column next-position next-after-return?)
+         (location-after line column position after-return?
+                         (string-ref text (- index base))
+         ) ; end location-after
+       ) ; end define-values
+       (loop (add1 index) next-line next-column next-position next-after-return?)
+      ) ; end more characters
+      (else
+       (set-incremental-locator-index! locator index)
+       (set-incremental-locator-line! locator line)
+       (set-incremental-locator-column! locator column)
+       (set-incremental-locator-position! locator position)
+       (set-incremental-locator-after-return?! locator after-return?)
+      ) ; end reached
+    ) ; end cond
+  ) ; end let loop
+) ; end define incremental-locator-advance!
+
+(define (incremental-locator-location locator)
+  (values (incremental-locator-line locator)
+          (incremental-locator-column locator)
+          (incremental-locator-position locator)
+  ) ; end values
+) ; end define incremental-locator-location
 
 ;; `transformed` and `ends` come from
 ;; `transform-template-prefixes/locations`; `locate` from

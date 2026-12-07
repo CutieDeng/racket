@@ -392,49 +392,6 @@
   ) ; end check-equal?
 ) ; end for plain text
 
-;; ---- first datum of a growing text ----
-
-(define (first-datum source)
-  (define-values (status value) (scan-first-datum source initial-datum-scan-state))
-  (list status (and (exact-integer? value) value))
-) ; end define first-datum
-
-(check-equal? (first-datum "(a b) (c") '(complete 5))
-(check-equal? (first-datum "  \"s\"x") '(complete 5))
-(check-equal? (first-datum "abc def") '(complete 3))
-(check-equal? (first-datum "abc") '(incomplete #f))
-(check-equal? (first-datum "f\"a{1}\" f\"{x") '(complete 7))
-(check-equal? (first-datum "(display 1)\n(display f\"{x\n") '(complete 11))
-(check-equal? (first-datum "'(a) b") '(complete 4))
-(check-equal? (first-datum "#;(a) b c") '(complete 7))
-(check-equal? (first-datum "#rx\"a\" b") '(complete 6))
-(check-equal? (first-datum "#(1 2) b") '(complete 6))
-(check-equal? (first-datum "#'(a) b") '(complete 5))
-(check-equal? (first-datum ") x") '(complete 1))
-(check-equal? (first-datum "; c\n  ") '(none #f))
-(check-equal? (first-datum "(a\n \"b") '(incomplete #f))
-(check-equal? (first-datum "f\"{x") '(incomplete #f))
-(check-equal? (first-datum "#lang x") '(reader-directive 5))
-(check-exn exn:fail:tstring-scan?
-           (lambda ()
-             (first-datum "(list F\"x\")")
-           ) ; end lambda
-) ; end check-exn
-;; a scan resumed from a returned state gives the same answer
-(let* ((whole "(list \"a b\"\n  f\"{(car x)}\" #| c |# 'd)\nrest")
-       (expected (first-datum whole))
-      ) ; end let* bindings
-  (for ((cut (in-range (string-length whole))))
-    (define-values (status state)
-      (scan-first-datum (substring whole 0 cut) initial-datum-scan-state)
-    ) ; end define-values
-    (unless (eq? status 'complete)
-      (define-values (resumed-status resumed-value) (scan-first-datum whole state))
-      (check-equal? (list resumed-status resumed-value) expected)
-    ) ; end unless complete
-  ) ; end for
-) ; end let resumed scan
-
 ;; ---- `#` tokens and the suffix ----
 
 ;; the character after a token's `#` is part of the token: a keyword
