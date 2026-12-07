@@ -78,9 +78,18 @@ The @racket[algorithm] is one of @racket['xoshiro256++] (the
 default), @racket['xoshiro256**], @racket['xoroshiro128++],
 @racket['sfc64], @racket['pcg64-dxsm], or @racket['philox4x64].
 Distinct @racket[stream] values yield decorrelated streams from the
-same seed; for @racket['pcg64-dxsm] and @racket['philox4x64] streams
-are mathematically disjoint, while for the xoshiro family use
-@racket[rgen-jump!] for guaranteed non-overlap.
+same seed. For @racket['philox4x64], streams that fit in a signed
+@tt{intptr_t} (up to @racket[(sub1 (expt 2 63))] on 64-bit platforms,
+@racket[(sub1 (expt 2 31))] on 32-bit platforms) select mathematically
+disjoint sequences, since the stream is part of the counter; for
+@racket['pcg64-dxsm], such streams select distinct increments of the
+underlying generator, which are distinct sequences. A larger
+@racket[stream] is hashed with SHA-256 into the seed material, which
+gives a decorrelated sequence but not a provably disjoint one, and a
+@racket[stream] between
+the two limits therefore gives different output on 32-bit and 64-bit
+platforms. For the xoshiro family, use @racket[rgen-jump!] for
+guaranteed non-overlap.
 
 @history[#:changed "9.3.32" @elem{The algorithms with 128 bits of
          state use all 256 bits of seed material, so every fixed seed,
