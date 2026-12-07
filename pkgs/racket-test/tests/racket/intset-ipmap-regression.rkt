@@ -256,6 +256,107 @@
     (check-true (eq? (intset 100 200) (intset 200 100)))
     (check-true (eq? (ipmap 100 'ok) (ipmap 100 'ok))))
 
+  ;; Kill safety: a thread killed, shut down by its custodian, or suspended
+  ;; while inside the intern critical section must not leave the table locked.
+  ;; (The semaphore-based lock hung the next construction on the first round.)
+  (test-case "intset and ipmap survive killing or suspending an interning thread"
+    (define (completes-promptly? thunk)
+      (and (sync/timeout 10 (thread thunk)) #t))
+    ;; Breaks sent to a thread that keeps calling intern-count (which drives
+    ;; whole-table migrations) must not leave the table needing that thread:
+    ;; intern-count from another thread must still finish.
+    (define go-on? #t)
+    (define park (make-semaphore 0))
+    (define counter
+      (thread
+       (lambda ()
+         (parameterize-break #f
+           (let loop ()
+             (when go-on?
+               (with-handlers ([exn:break? void])
+                 (parameterize-break #t
+                   (intset-intern-count)
+                   (ipmap-intern-count)))
+               (loop))))
+         (semaphore-wait park))))
+    (define storm-end (+ (current-inexact-milliseconds) 3000))
+    (let loop ()
+      (when (< (current-inexact-milliseconds) storm-end)
+        (break-thread counter)
+        (sleep 0)
+        (loop)))
+    (set! go-on? #f)
+    (check-true (completes-promptly? (lambda () (intset-intern-count) (ipmap-intern-count)))
+                "intern-count blocked after breaks escaped a migration")
+    (semaphore-post park)
+    (thread-wait counter)
+    ;; Returns #t when a construction still completes after disturbing an
+    ;; interning thread on round `round`.
+    (define (round-ok? kind round)
+      (define c (make-custodian))
+      (define w
+        (parameterize ([current-custodian c])
+          (thread
+           (lambda ()
+             (let loop ([k 0])
+               (if (eq? kind 'intset)
+                   (intset k (+ k 1) (* 7 k))
+                   (ipmap-set (ipmap k (list k)) (+ k 3) "x"))
+               (loop (add1 k)))))))
+      (sleep (/ (random 3) 1000.0))
+      (case (modulo round 3)
+        [(0) (kill-thread w)]
+        [(1) (custodian-shutdown-all c)]
+        [else (thread-suspend w)])
+      (define ok?
+        (completes-promptly?
+         (lambda ()
+           (intset 4000000 (+ 4000001 round))
+           (ipmap (+ 5000000 round) 'v))))
+      (custodian-shutdown-all c)
+      ok?)
+    ;; stop at the first blocked round instead of waiting out every timeout
+    (define blocked
+      (for*/first ([kind (in-list '(intset ipmap))]
+                   [round (in-range 60)]
+                   #:unless (round-ok? kind round))
+        (list kind round)))
+    (check-false blocked "construction blocked after killing an interning thread")
+    ;; A migration is advanced a few buckets per table operation by whichever
+    ;; thread operates next; killing or suspending a thread that is driving one
+    ;; (intern-count) must not stop it, and constructions during a migration
+    ;; must stay canonical.
+    (define keep (for/list ([i (in-range 60000)])
+                   (cons (intset i (+ i 9000000)) (ipmap i (list i)))))
+    (define made (make-vector 2000 #f))
+    (define lost 0)
+    (define migrations-ok?
+      (for/and ([round (in-range 24)])
+        (define t (thread (lambda ()
+                            (if (even? round) (intset-intern-count) (ipmap-intern-count)))))
+        (define builder
+          (thread (lambda ()
+                    (for ([i (in-range 2000)])
+                      (define v (cons (intset (+ 8000000 i) (+ 8000001 i))
+                                      (ipmap (+ 8000000 i) 'x)))
+                      (define old (vector-ref made i))
+                      (cond
+                        [(not old) (vector-set! made i v)]
+                        [(not (and (eq? (car old) (car v)) (eq? (cdr old) (cdr v))))
+                         (set! lost (add1 lost))])))))
+        (sleep (/ (random 6) 1000.0))
+        (if (zero? (modulo round 3)) (thread-suspend t) (kill-thread t))
+        (and (sync/timeout 10 builder)
+             (completes-promptly? (lambda () (intset-intern-count) (ipmap-intern-count))))))
+    (check-true migrations-ok? "intern-count or construction blocked after disturbing a migration")
+    (check-true (for/and ([i (in-range 0 60000 997)])
+                  (and (eq? (car (list-ref keep i)) (intset (+ i 9000000) i))
+                       (eq? (cdr (list-ref keep i)) (ipmap i (list i))))))
+    (check-equal? lost 0 "a construction during a migration was not canonical")
+    (check-equal? (intset-intern-count) (intset-intern-count))
+    (check-true (eq? (intset 100 300) (intset 300 100)))
+    (check-true (eq? (ipmap 300 'ok) (ipmap 300 'ok))))
+
   ;; ------------------------------------------------------------
   ;; 4. Bounded intern-table size & GC reclamation (WITHOUT calling intern-count first!)
   ;; ------------------------------------------------------------

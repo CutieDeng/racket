@@ -14,12 +14,13 @@
 ;;   * equal-always? 模式: 直接 eq? / alw-hash, O(1)。
 ;;   * equal? 模式: eq? 命中或两侧均为纯不可变子树时 O(1) 判定并读缓存 eq-hash;
 ;;     含可变/不透明子树时按结构递归比较与求哈希 (主/副哈希均保持严格一致)。
-;; - 并发与内存管理: 锁外执行 equal-always? / hash 回调 (重入 ipmap 不死锁),
-;;   锁内屏蔽异步 break 维护弱内插表, 并结合 GC 哨兵、幸存样本采样与摊还阈值自动缩容。
+;; - 并发与内存管理: 原子区外执行 equal-always? / hash 回调 (重入 ipmap 不死锁),
+;;   弱内插表的每次读写在一个固定工作量的原子区内完成; 扩容、缩容与清扫为渐进式
+;;   迁移 (见 private/weak-intern-table.rkt), 由 GC 哨兵、幸存样本与摊还计数触发。
 
 (require "private/patricia-bits.rkt"
          racket/intset
-         racket/swisstable)
+         "private/weak-intern-table.rkt")
 
 (provide ipmap ipmap? ipmap-empty ipmap-empty?
          ipmap-ref ipmap-has-key?
@@ -170,227 +171,66 @@
      (deeply-immutable? (unbox v) (sub1 fuel))]
     [else #f]))
 
-;; ---- 线程安全、重入安全、break 安全且可自动缩容的弱内插表 ----
-(define use-swisstable? (swisstable-runtime-adapter-core-available?))
-(define (make-table)
-  (if use-swisstable? (make-swisstable-eqv) (make-hasheqv)))
-(define intern-ref       (if use-swisstable? swisstable-ref       hash-ref))
-(define intern-set!      (if use-swisstable? swisstable-set!      hash-set!))
-(define intern-count-raw (if use-swisstable? swisstable-count     hash-count))
-(define intern-for-each  (if use-swisstable? swisstable-for-each  hash-for-each))
+;; ---- 弱内插表 (private/weak-intern-table.rkt) ----
+;; 渐进式重散列: 每次表操作在一个原子区内完成, 顺带迁移固定数目的旧桶; 线程在
+;; 任何时刻被 kill、suspend 或 break 都不会让表停在需要它本人完成的状态。
+;; 原子区内只比较整数与 eq?/eqv?; equal-always? 与 hash 回调在原子区外执行。
+(define the-table (make-weak-intern-table node-alw-hash))
 
-(define MIN-SWEEP-THRESHOLD 4096)
-(define intern-lock (make-semaphore 1))
-(define intern-table (make-table))
-(define sweep-threshold MIN-SWEEP-THRESHOLD)
-(define ops-since-sweep 0)
-(define survivor-samples '())
-(define sample-triggered? #f)
-(define gc-canary (make-weak-box (box #t)))
-
-(define-syntax-rule (with-intern-lock body ...)
-  (parameterize-break #f
-    (call-with-semaphore intern-lock (lambda () body ...))))
-
-(define (compact-intern-table-locked!)
-  (define old-sz (intern-count-raw intern-table))
-  (define sample-stride (max 1 (quotient (max 1 old-sz) 8)))
-  (define fresh (make-table))
-  (define live 0)
-  (define idx 0)
-  (define samples '())
-  (define nsamples 0)
-  (define (record-sample! wb)
-    (when (and (< nsamples 8) (zero? (remainder idx sample-stride)))
-      (set! samples (cons wb samples))
-      (set! nsamples (add1 nsamples)))
-    (set! idx (add1 idx)))
-  (intern-for-each
-   intern-table
-   (lambda (h entry)
-     (cond
-       [(weak-box? entry)
-        (when (weak-box-value entry)
-          (intern-set! fresh h entry)
-          (set! live (add1 live))
-          (record-sample! entry))]
-       [else
-        (let loop ([bs entry] [acc '()] [cnt 0])
-          (cond
-            [(null? bs)
-             (cond
-               [(= cnt 1)
-                (define wb (car acc))
-                (intern-set! fresh h wb)
-                (set! live (add1 live))
-                (record-sample! wb)]
-               [(> cnt 1)
-                (intern-set! fresh h acc)
-                (set! live (+ live cnt))
-                (record-sample! (car acc))])]
-            [(weak-box-value (car bs))
-             (loop (cdr bs) (cons (car bs) acc) (add1 cnt))]
-            [else
-             (loop (cdr bs) acc cnt)]))])))
-  (set! intern-table fresh)
-  (set! sweep-threshold (max MIN-SWEEP-THRESHOLD (* 2 (intern-count-raw fresh))))
-  (set! ops-since-sweep 0)
-  (set! survivor-samples (if (> (intern-count-raw fresh) MIN-SWEEP-THRESHOLD) samples '()))
-  (set! sample-triggered? #f)
-  (set! gc-canary (make-weak-box (box #t)))
-  live)
-
-(define (samples-mostly-dead?)
-  (and (pair? survivor-samples)
-       (let loop ([s survivor-samples] [dead 0] [tot 0])
-         (cond
-           [(null? s) (>= (* 2 dead) tot)]
-           [(weak-box-value (car s)) (loop (cdr s) dead (add1 tot))]
-           [else (loop (cdr s) (add1 dead) (add1 tot))]))))
-
-(define (maybe-sweep-locked!)
-  (set! ops-since-sweep (add1 ops-since-sweep))
-  (when (not (weak-box-value gc-canary))
-    (define sz (intern-count-raw intern-table))
-    (cond
-      [(or (>= sz sweep-threshold)
-           (and (> sz MIN-SWEEP-THRESHOLD)
-                (>= ops-since-sweep sz)))
-       (compact-intern-table-locked!)]
-      [(and (> sz MIN-SWEEP-THRESHOLD)
-            (not sample-triggered?)
-            (samples-mostly-dead?))
-       (define live (compact-intern-table-locked!))
-       (when (> (* 2 live) sz)
-         (set! sample-triggered? #t))]
-      [else
-       (set! gc-canary (make-weak-box (box #t)))])))
-
-;; 叶节点内插: equal-always-hash-code 与 equal-always? 均在锁外执行, 避免用户
-;; prop:equal+hash 回调重入 ipmap 时死锁, 并以乐观重检消除并发重复插入。
+;; 叶节点内插: equal-always-hash-code 与 equal-always? 均在原子区外执行, 避免
+;; 用户 prop:equal+hash 回调重入 ipmap 或在原子区内运行, 并以乐观重检消除并发重复插入。
 (define (mk-tip k v)
   (define ah (tip-hash k (fold30 (equal-always-hash-code v))))
   (define eh (and (deeply-immutable? v 16)
                   (tip-hash k (fold30 (equal-hash-code v)))))
   (let retry ([checked '()])
+    ;; 原子区内: eqv? 命中则返回节点; 否则收集同键同 hash、未检查过的候选;
+    ;; 无候选则建节点加入
     (define step
-      (with-intern-lock
-        (maybe-sweep-locked!)
-        (define entry (intern-ref intern-table ah #f))
-        (cond
-          [(not entry)
-           (define node (mt-tip k v ah eh))
-           (intern-set! intern-table ah (make-weak-box node))
-           node]
-          [(weak-box? entry)
-           (define n (weak-box-value entry))
-           (cond
-             [(not n)
-              (define node (mt-tip k v ah eh))
-              (intern-set! intern-table ah (make-weak-box node))
-              node]
-             [(and (mt-tip? n) (= (mt-tip-key n) k))
-              (cond
-                [(eqv? (mt-tip-val n) v) n]
-                [(memq n checked)
-                 (define node (mt-tip k v ah eh))
-                 (intern-set! intern-table ah (list (make-weak-box node) entry))
-                 node]
-                [else (vector n)])]
-             [else
-              (define node (mt-tip k v ah eh))
-              (intern-set! intern-table ah (list (make-weak-box node) entry))
-              node])]
-          [else
-           (let scan ([bs entry] [live-wbs '()] [cands '()])
-             (cond
-               [(null? bs)
-                (if (null? cands)
-                    (let ([node (mt-tip k v ah eh)]
-                          [wb #f])
-                      (set! wb (make-weak-box node))
-                      (intern-set! intern-table ah
-                                   (if (null? live-wbs)
-                                       wb
-                                       (cons wb live-wbs)))
-                      node)
-                    (vector cands))]
-               [else
-                (define wb (car bs))
-                (define n (weak-box-value wb))
-                (cond
-                  [(not n) (scan (cdr bs) live-wbs cands)]
-                  [(and (mt-tip? n) (= (mt-tip-key n) k) (eqv? (mt-tip-val n) v))
-                   n]
-                  [(and (mt-tip? n) (= (mt-tip-key n) k) (not (memq n checked)))
-                   (scan (cdr bs) (cons wb live-wbs) (cons n cands))]
-                  [else
-                   (scan (cdr bs) (cons wb live-wbs) cands)])]))])))
+      (with-intern-atomic the-table
+        (let ([found #f]
+              [cands '()])
+          (intern-for-each-live
+           the-table ah
+           (lambda (n)
+             (when (and (not found)
+                        (mt-tip? n)
+                        (= (mt-tip-key n) k)
+                        (eqv? (mt-tip-alw-hash n) ah))
+               (cond
+                 [(eqv? (mt-tip-val n) v) (set! found n)]
+                 [(memq n checked) (void)]
+                 [else (set! cands (cons n cands))]))))
+          (cond
+            [found found]
+            [(null? cands) (intern-add! the-table ah (mt-tip k v ah eh))]
+            [else cands]))))
     (cond
       [(mt-tip? step) step]
       [else
-       (define raw (vector-ref step 0))
-       (define cands (if (list? raw) raw (list raw)))
-       (let check-loop ([cs cands] [seen checked])
+       (let check-loop ([cs step] [seen checked])
          (cond
            [(null? cs) (retry seen)]
            [(equal-always? (mt-tip-val (car cs)) v) (car cs)]
            [else (check-loop (cdr cs) (cons (car cs) seen))]))])))
 
-;; 内部节点内插: 子节点已内插, 仅比较整数与 eq? 指针, 无需锁外回调。
+;; 内部节点内插: 子节点已内插, 仅比较整数与 eq? 指针。
 (define (mk-bin p m l r)
   (define ah (bin-hash p m (node-alw-hash l) (node-alw-hash r)))
   (define leh (node-eq-hash l))
   (define reh (node-eq-hash r))
   (define eh (and leh reh (bin-hash p m leh reh)))
-  (with-intern-lock
-    (maybe-sweep-locked!)
-    (define entry (intern-ref intern-table ah #f))
-    (define (match-bin? n)
-      (and (mt-bin? n)
-           (= (mt-bin-prefix n) p)
-           (= (mt-bin-mask n) m)
-           (eq? (mt-bin-left n) l)
-           (eq? (mt-bin-right n) r)))
-    (cond
-      [(not entry)
-       (define node (mt-bin p m l r ah eh))
-       (intern-set! intern-table ah (make-weak-box node))
-       node]
-      [(weak-box? entry)
-       (define n (weak-box-value entry))
-       (cond
-         [(not n)
-          (define node (mt-bin p m l r ah eh))
-          (intern-set! intern-table ah (make-weak-box node))
-          node]
-         [(match-bin? n) n]
-         [else
-          (define node (mt-bin p m l r ah eh))
-          (intern-set! intern-table ah (list (make-weak-box node) entry))
-          node])]
-      [else
-       (let loop ([bs entry] [live-wbs '()])
-         (cond
-           [(null? bs)
-            (define node (mt-bin p m l r ah eh))
-            (define wb (make-weak-box node))
-            (intern-set! intern-table ah
-                         (if (null? live-wbs)
-                             wb
-                             (cons wb live-wbs)))
-            node]
-           [else
-            (define wb (car bs))
-            (define n (weak-box-value wb))
-            (cond
-              [(not n) (loop (cdr bs) live-wbs)]
-              [(match-bin? n) n]
-              [else (loop (cdr bs) (cons wb live-wbs))])]))])))
+  (intern-fast the-table ah (n)
+               (and (mt-bin? n)
+                    (= (mt-bin-prefix n) p)
+                    (= (mt-bin-mask n) m)
+                    (eq? (mt-bin-left n) l)
+                    (eq? (mt-bin-right n) r))
+               (mt-bin p m l r ah eh)))
 
+;; 完成一次完整迁移 (清除已死节点) 并返回存活节点数。
 (define (ipmap-intern-count)
-  (with-intern-lock
-    (compact-intern-table-locked!)))
+  (intern-live-count the-table))
 
 ;; ---- 参数校验 ----
 (define (check-ipmap who m)
