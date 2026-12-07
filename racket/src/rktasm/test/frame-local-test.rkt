@@ -162,7 +162,8 @@
            "  mov x20, #41" "  .inline callee (x.value=x20)" "  ret" ".end"))
   (define-values (code msgs asm) (run-cli src))
   (check-not-equal? code 0 msgs)
-  (check-true (regexp-match? #rx"不能用局部槽" msgs) msgs))
+  ;; 用了局部槽的函数体都在 .save/.frame 之后, 内联先因 .save 拒绝 (inline.rkt check-inline-body)
+  (check-true (regexp-match? #rx"不能用局部槽|内联体没有自己的帧" msgs) msgs))
 
 (test-case "a label or symbol may still be called local_x; local.x is a slot"
   (define-values (code msgs asm)

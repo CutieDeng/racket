@@ -23,6 +23,7 @@
          "sve-spill.rkt"
          (only-in "save-points.rkt" epilogue-load-locs)
          "physical-regs.rkt"
+         "value-copy.rkt"
          (only-in "../../../semantic/util/frame-pointer.rkt"
                   fn-entry-frame-pointer? entry-frame-setup-index frame-directive? fp-reg? sp-reg?
                   frame-record-pop? save-directive?)
@@ -201,7 +202,7 @@
                           #:contract-abi [contract-abi abi]
                           #:fpr-temps [fpr-temp-pool default-fpr-temps]
                           #:pred-temps [pred-temp-pool '(7 6 5 4)])
-  (parameterize ([current-context-fields (fn-get-info fn 'context-fields '())])
+  (parameterize ([current-context-fields (fn-field-pairs fn)])
     (rewrite-function/fields fn alloc-result abi contracts contract-abi fpr-temp-pool pred-temp-pool)))
 
 (define (rewrite-function/fields fn alloc-result abi contracts contract-abi fpr-temp-pool pred-temp-pool)
@@ -391,6 +392,7 @@
              (not (for/or ([(k v) (in-hash transitions)]) (eq? v 'enter))))
     (error 'rewrite-function "函数 ~a 要溢出到栈, 但找不到 sp 离开入口深度的语句 (内部错误)" (asm-function-name fn)))
   (define new-blocks
+   (parameterize ([current-copy-info (fn-copy-info fn)])
     (for/fold ([blocks (asm-function-blocks fn)])
               ([kv (in-intmap-pairs (asm-function-blocks fn))])
       (define bb-key (car kv))
@@ -403,7 +405,7 @@
                                         ;; 字段绑在 x16/x17 时溢出代码拿它当临时寄存器, 覆盖字段)。
                                         ;; 借用 (压栈、弹栈包住一条指令) 不受影响, 值会恢复
                                         (let ([busy (and liveness (block-busy-gpr block liveness))]
-                                              [fields (fn-get-info fn 'context-regs '())])
+                                              [fields (fn-field-regs fn)])
                                           (cond
                                             [(null? fields) busy]
                                             [busy (for/vector #:length (vector-length busy) ([l (in-vector busy)])
@@ -414,7 +416,7 @@
                                                           (lambda (k) (hash-ref transitions (cons bb-key k) #f)))
                                         #:fp-spill-stack-size spill-stack-size
                                         #:sve-units sve-units*))
-      (intmap-set blocks bb-key new-block)))
+      (intmap-set blocks bb-key new-block))))
 
   (define rewritten (struct-copy asm-function fn [blocks new-blocks]))
   (define reserving? (and (eq? spill-strategy 'fp-stack) (> spill-stack-size 0)))
@@ -741,7 +743,14 @@
      (for/fold ([r result]) ([ins (in-list bundle)])
        (define new-ins (substitute-registers ins assignment coalesced abi))
        (check-register-numbers ins new-ins)
-       (pvector-cons-right r new-ins))]))
+       ;; 值复制的两端落在同一寄存器: 删 (value-copy.rkt)
+       (if (and (current-copy-info) (null? (cdr bundle))
+                (value-copy-self-move? (current-copy-info) ins new-ins))
+           r
+           (pvector-cons-right r new-ins)))]))
+
+;; 正在重写的函数的值复制信息 (rewrite-function 设置)
+(define current-copy-info (make-parameter #f))
 
 ;; 编码对寄存器编号有约束的指令 (grammar/util/reg-constraints.rkt) 与含虚拟寄存器的寄存器
 ;; 列表 (须连续; 评审 2 R-17: 原先不在复查之列), 替换后再按 MRS 查一次: 约束已交给分配器

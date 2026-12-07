@@ -320,7 +320,7 @@
     (define source "
 (: function callee)
 (: label entry)
-  (cbz x0 .skip_add)
+  (cbz x0 skip_add)
   (add x0 x0 1)
 (: label skip_add)
   (ret)
@@ -343,7 +343,7 @@
 (: function callee)
 (: label loop)
   (subs x0 x0 1)
-  (b.ne .loop)
+  (b.ne loop)
   (ret)
 (: end-function)
 
@@ -352,7 +352,7 @@
   (mov x0 5)
   (: inline callee)
   (subs x1 x1 1)
-  (b.ne .loop)
+  (b.ne loop)
   (ret)
 (: end-function)
 ")

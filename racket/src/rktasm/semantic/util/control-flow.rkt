@@ -66,6 +66,8 @@
   ;; 函数操作
   fn-set-info
   fn-get-info
+  fn-field-regs
+  fn-field-pairs
   fn-public-abi-root?
   fn-public-header?
   fn-public-abi-barrier?
@@ -233,6 +235,17 @@
 
 (define (fn-get-info fn key [default #f])
   (hash-ref (asm-function-info fn) key default))
+
+;; 函数体里占着上下文字段的 GPR: 自己 import 的 ('context-regs / 'context-fields, apply-contexts.rkt)
+;; 加上内联进来的函数的 ('inlined-context-regs / 'inlined-context-fields, inline.rkt)。分配、
+;; 溢出临时寄存器与 x16/x17 跳板检查用这个; 显式 .save 列表的豁免只看自己的 (callee-saved.rkt)。
+(define (fn-field-regs fn)
+  (sort (remove-duplicates (append (fn-get-info fn 'context-regs '())
+                                   (fn-get-info fn 'inlined-context-regs '())))
+        <))
+(define (fn-field-pairs fn)
+  (append (fn-get-info fn 'context-fields '())
+          (fn-get-info fn 'inlined-context-fields '())))
 
 (define (fn-public-abi-root? fn)
   (and (fn-get-info fn 'public-abi-root? #f) #t))

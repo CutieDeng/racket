@@ -13,9 +13,9 @@
 (require "../../parser/util/ast.rkt"
          "control-flow.rkt"
          (only-in "frame-pointer.rkt" frame-record-push? frame-pointer-mov? frame-directive?)
-         (only-in "branch-info.rkt" indirect-jump? call-instruction?)
+         (only-in "branch-info.rkt" indirect-jump? call-instruction? return-instruction?
+                  tail-call-target extract-branch-target target-info)
          "managed-reg-kinds.rkt"
-         (only-in "use-def.rkt" extract-use-def use-def-flat-defs reg-ref-id reg-ref-kind)
          "../../pipeline/util/regalloc/abi.rkt"
          "../../pipeline/util/regalloc/abi-config.rkt"
          racket/intmap
@@ -641,48 +641,6 @@
                            name (ast-ins-mnemonic indirect-call))]
       [else (void)])))
 
-;; 函数体 (内联与 .call 已展开) 里写了的 in: 形参: ((形参 . 写它的第一条指令) ...)。
-;; 写 = 指令的定义 (含 .call 降低出的出参 move、内联进来的被调方对绑定到它的形参的写)
-(define (kind-class kind)
-  (cond
-    [(gpr-kind? kind) 'gpr]
-    [(or (fixed-fpr-kind? kind) (sve-fpr-kind? kind)) 'fpr]
-    [(predicate-kind? kind) 'predicate]
-    [else kind]))
-
-;; 同一个名字又写成 out: / inout: 的不算 (复审 r17 F5: (in: x.v, out: x.v) 是读了再写回实参,
-;; 与 inout: 同义; 原先给它做了副本, 绑定按名字去掉, 结果回不到实参, .inline 得 1、.call 得 2)
-(define (written-in-formals params body)
-  (define (formal-of param)
-    (and (pair? param) (pair? (cdr param)) (ast-reg? (second param))
-         (symbol? (ast-reg-id (second param)))
-         (second param)))
-  (define result-ids
-    (for*/list ([param (in-list (or params '()))]
-                [formal (in-value (formal-of param))]
-                #:when (and formal (memq (first param) '(out inout))))
-      (ast-reg-id formal)))
-  (define in-formals
-    (for*/list ([param (in-list (or params '()))]
-                [formal (in-value (formal-of param))]
-                #:when (and formal (eq? (first param) 'in)
-                            (not (memq (ast-reg-id formal) result-ids))))
-      formal))
-  (cond
-    [(null? in-formals) '()]
-    [else
-     (define first-write (make-hash))
-     (for ([item (in-list body)] #:when (ast-ins? item))
-       (for ([d (in-list (use-def-flat-defs (extract-use-def item)))])
-         (define key (cons (kind-class (reg-ref-kind d)) (reg-ref-id d)))
-         (unless (hash-has-key? first-write key) (hash-set! first-write key item))))
-     (for*/list ([formal (in-list in-formals)]
-                 [ins (in-value (hash-ref first-write
-                                          (cons (kind-class (ast-reg-kind formal)) (ast-reg-id formal))
-                                          #f))]
-                 #:when ins)
-       (cons formal ins))]))
-
 (define (apply-function-boundary body attrs loc)
   (define params (hash-ref attrs 'function-params #f))
   (if (not params)
@@ -837,118 +795,50 @@
       [(cons item tail)
        (loop tail (cons item prefix))])))
 
-;; 实参寄存器同时绑给另一个 out: / inout: 形参的 in: 形参 (复审 r19 G7): 被调方写那个出参就
-;; 改了这个入参读到的值 ((x.v=x.k, x.o=x.k), 函数体 mov x.o, #40; add x.o, x.o, x.v: .call 把
-;; k 搬进参数槽之后才写出参, 得 41; 内联原先两个形参都换成 k, 得 80)。这些 in: 形参同样做副本。
-;; 同名又写成 out: / inout: 的形参不算 (与 inout: 同义, written-in-formals 的说明)
-(define (aliased-in-formals params bindings)
-  (define (formal-of param)
-    (and (pair? param) (pair? (cdr param)) (ast-reg? (second param))
-         (symbol? (ast-reg-id (second param)))
-         (second param)))
-  (define result-formals
-    (for*/list ([param (in-list (or params '()))]
-                [formal (in-value (formal-of param))]
-                #:when (and formal (memq (first param) '(out inout))))
-      formal))
-  (define result-ids (map ast-reg-id result-formals))
-  (define result-actual-keys
-    (for*/list ([formal (in-list result-formals)]
-                [actual (in-value (lookup-binding bindings formal))]
-                #:when (ast-reg? actual))
-      (copy-location-key actual)))
-  (for*/list ([param (in-list (or params '()))]
-              [formal (in-value (formal-of param))]
-              #:when (and formal (eq? (first param) 'in)
-                          (not (memq (ast-reg-id formal) result-ids)))
-              [actual (in-value (lookup-binding bindings formal))]
-              #:when (and (ast-reg? actual) (member (copy-location-key actual) result-actual-keys)))
-    formal))
+;; 内联体的结构限制。内联把被调方的 ret 换成到出口的跳转, 出参在出口复制回实参; 绕过出口
+;; 离开展开体的写法没有出口可走, 拒绝 (改用 .call):
+;;   - 到展开体之外的分支 (尾调用 b g、条件分支到外部名字): 出参复制不执行;
+;;   - bl 到被调方自己的标号 (函数内子程序): 子程序的 ret 也成了到出口的跳转;
+;;   - .save / .restore: 保存恢复属于被调方的帧, 展开后属于调用方;
+;;   - eret 与带认证的返回 (retaa、retab): 不是普通返回。
+;; 间接跳转与取地址的标号在 check-inline-targets 里拒绝。
+(define (check-inline-body target body label-map)
+  (define (local? name) (hash-has-key? label-map name))
+  (for ([item (in-list body)])
+    (match item
+      [(ast-directive (or 'save! 'load!) _ _ loc)
+       (raise-inline-error loc "被内联的函数 ~a 里有 .save / .restore: 内联体没有自己的帧。改用 .call ~a (…)" target target)]
+      [(? ast-ins? ins)
+       (define loc (ast-ins-loc ins))
+       (define m (ast-ins-mnemonic ins))
+       (cond
+         [(eq? m 'ret) (void)]
+         [(return-instruction? ins)
+          (raise-inline-error loc "~a 不能用于被内联的函数 ~a 的函数体。改用 .call ~a (…)" m target target)]
+         [(tail-call-target ins local?)
+          => (lambda (name)
+               (raise-inline-error loc "被内联的函数 ~a 里有到函数之外的跳转 (~a ~a): 出参复制不执行。改用 .call ~a (…)"
+                                   target m name target))]
+         [(and (call-instruction? ins)
+               (match (extract-branch-target ins)
+                 [(target-info 'label name) (local? name)]
+                 [_ #f]))
+          (raise-inline-error loc "被内联的函数 ~a 里调用它自己的标号 ~a: 内联不支持函数内子程序。改用 .call ~a (…)"
+                              target (ast->string ins) target)]
+         [else (void)])]
+      [_ (void)])))
 
-;; 实参是物理寄存器、被调方函数体会改这个寄存器的 in: 形参 (评审 2026-12-04 H1/M1a)。
-;; .call 先把实参搬进参数槽, 被调方之后写同一个物理寄存器不影响读到的值; 内联原先把形参
-;; 直接换成该物理寄存器, 被调方的写改了形参读到的值:
-;; - 上下文字段: .context 替换在内联之前, 绑定 (x.v=x.r) 与被调方的 mov x.r, #100 都成了
-;;   同一个物理寄存器 (.inline 得 101, .call 得 p+1);
-;; - 手写物理寄存器: (x.v=x9) 而被调方 mov x9, #100;
-;; - 被调方里有调用 (call-instruction?: bl、blr 一族, 含 .call 降低出的 bl): 调用改哪些寄存器
-;;   由被调函数的契约定 (声明的、推断的或平台的 ABI, 分配阶段才有), 这里拿不到, 物理实参一律
-;;   做副本。代价 (复审已知, 不是错码): 实参在 callee-saved 寄存器 (x19 等) 时也多一个跨调用
-;;   的副本; 调用方没有用 .save 保存可用的 callee-saved 寄存器时副本溢出到栈上, 调用方又没有
-;;   建帧时报溢出错误; 形参只在调用之前读时多一条 mov;
-;; - svc 写 x0、x1, smc/hvc 写 x0-x17 (abi-reads.rkt 的隐式写, use-def 的定义表里没有);
-;; - sp (被调方可以改 sp: 不加 --allow-sp-writes 时只告警, 照常汇编)。
-;; 被调方里的虚拟寄存器在展开时都改了名, 碰不到调用方的虚拟寄存器实参, 不在此列
-;; (绑定到 out: / inout: 形参的同一实参由 aliased-in-formals 处理)。
-;; 同名又写成 out: / inout: 的形参不算 (与 inout: 同义, written-in-formals 的说明)
-(define svc-implicit-writes '(0 1))
-(define smccc-implicit-writes (for/list ([i (in-range 18)]) i))
-(define (clobbered-phys-in-formals params bindings body)
-  (define (formal-of param)
-    (and (pair? param) (pair? (cdr param)) (ast-reg? (second param))
-         (symbol? (ast-reg-id (second param)))
-         (second param)))
-  (define result-ids
-    (for*/list ([param (in-list (or params '()))]
-                [formal (in-value (formal-of param))]
-                #:when (and formal (memq (first param) '(out inout))))
-      (ast-reg-id formal)))
-  (define candidates
-    (for*/list ([param (in-list (or params '()))]
-                [formal (in-value (formal-of param))]
-                #:when (and formal (eq? (first param) 'in)
-                            (not (memq (ast-reg-id formal) result-ids)))
-                [actual (in-value (lookup-binding bindings formal))]
-                #:when (and (ast-reg? actual)
-                            (or (exact-integer? (ast-reg-id actual))
-                                (eq? (ast-reg-id actual) 'sp))))
-      (cons formal actual)))
-  (cond
-    [(null? candidates) '()]
-    [else
-     (define has-call?
-       (for/or ([item (in-list body)])
-         (and (ast-ins? item) (call-instruction? item))))
-     (define written (make-hash))
-     (define (mark-gprs! ids)
-       (for ([i (in-list ids)]) (hash-set! written (cons 'gpr i) #t)))
-     (for ([item (in-list body)] #:when (ast-ins? item))
-       (case (ast-ins-mnemonic item)
-         [(svc) (mark-gprs! svc-implicit-writes)]
-         [(smc hvc) (mark-gprs! smccc-implicit-writes)]
-         [else (void)])
-       (for ([d (in-list (use-def-flat-defs (extract-use-def item)))])
-         (hash-set! written (cons (kind-class (reg-ref-kind d)) (reg-ref-id d)) #t)))
-     (for/list ([c (in-list candidates)]
-                #:when (or has-call?
-                           (hash-ref written
-                                     (cons (kind-class (ast-reg-kind (cdr c))) (ast-reg-id (cdr c)))
-                                     #f)))
-       (car c))]))
-
-;; 整个寄存器的复制 (内联时给被写的 in: 形参做副本用): GPR 按 x 视图 (形参写成 w.len 而
-;; 函数体里用 x.len 时高半也要带过去), FPR 按整个 V, z、谓词按整个寄存器
-(define (whole-reg-copy dst src loc)
-  (define kind (ast-reg-kind dst))
-  (cond
-    [(gpr-kind? kind)
-     (ast-ins 'mov #f
-              (list (ast-reg 'x (ast-reg-id dst) #f #f #f #f loc)
-                    (ast-reg 'x (ast-reg-id src) #f #f #f #f loc))
-              loc)]
-    [(sve-fpr-kind? kind)
-     (ast-ins 'orr #f (list (sve-copy-view dst) (sve-copy-view src) (sve-copy-view src)) loc)]
-    [(predicate-kind? kind)
-     (ast-ins 'mov #f (list (predicate-copy-view dst) (predicate-copy-view src)) loc)]
-    [else
-     (ast-ins 'mov #f (list (vector-copy-view dst) (vector-copy-view src)) loc)]))
-
-;; 将一次 inline 实例化并重命名
-;; copied-formals: 被调方函数体写了的 in: 形参 (written-in-formals)。in: 是传值: .call 把实参
-;; 搬进参数槽, 被调方改的是槽; 内联原先把形参直接换成实参, 被调方的写改了调用方的实参
-;; (独立复审 r11 F9: 同一个函数 .call 之后 k=5, .inline 之后 k=6)。这些形参不绑定到实参,
-;; 改名成这次展开的局部寄存器, 展开体之前从实参复制一份; 没被写的 in: 形参照旧直接换成实参
-(define (instantiate-inline caller target body inline-loc fresh-id [bindings '()] [copied-formals '()])
+;; 将一次 inline 实例化。语义与 .call 相同 (按值传入、按值传出):
+;; - 被调方的虚拟寄存器 (含形参) 一律改名成这次展开的寄存器, 展开体里不出现调用方的实参名;
+;; - 入口: in: / inout: 形参 <- 实参 (视图按形参, 与 .call 的入口复制同一规则 adapt-bound-reg);
+;; - 出口: 被调方的 ret 跳到出口标号, 出口处 out: / inout: 的实参 <- 形参, 按形参的声明顺序
+;;   (多个出参绑同一实参时后写的留下, 与 .call 相同);
+;; - 被调方定义的标号改名, 没有定义的符号原样保留。
+;; 复制由分配器的合并消去: 两端在函数里只按传送的宽度使用时传送是值复制 (regalloc/value-copy.rkt),
+;; 两端不干涉就合并、分配后同一寄存器就删除; 干涉时传送是语义需要的。
+;; 原先把形参按名换成实参, 再逐条检测换名不等价的情形改做副本 (别名、视图宽度、物理寄存器、
+;; 被写的 in: 形参、隐式写 ...), 三轮评审每轮都查出检测之外的错码 (reviews/alpha-m-replan-2026-12-07.md §3)。
+(define (instantiate-inline caller target body inline-loc fresh-id params bindings)
   (define prefix
     (format "inl_~a_~a_~a"
             (sanitize-symbol-name caller)
@@ -959,16 +849,30 @@
   (define exit-label (string->symbol (format "~a__exit" prefix)))
 
   (define label-map (collect-local-label-map body rename-symbol))
-  (define copied-ids (for/list ([f (in-list copied-formals)]) (ast-reg-id f)))
-  (define bindings-map
-    (for/fold ([h (inline-binding-map bindings)]) ([id (in-list copied-ids)]) (hash-remove h id)))
+  (check-inline-body target body label-map)
+
+  ;; 形参在展开体里的寄存器: 虚拟的改名, 物理的 (含 .context 换成的字段寄存器) 不变
+  (define (local-formal formal) (rewrite-reg formal rename-symbol))
+  (define (param-copies modes direction)
+    (remove-duplicates
+     (for*/list ([param (in-list (or params '()))]
+                 #:when (and (pair? param) (memq (first param) modes)
+                             (pair? (cdr param)) (ast-reg? (second param)))
+                 [formal (in-value (second param))]
+                 [actual (in-value (lookup-binding bindings formal))]
+                 #:when (ast-reg? actual))
+       (define actual* (adapt-bound-reg formal actual))
+       (if (eq? direction 'in)
+           (list (local-formal formal) actual*)
+           (list actual* (local-formal formal))))))
   (define entry-copies
-    (for*/list ([formal (in-list copied-formals)]
-                [actual (in-value (lookup-binding bindings formal))]
-                #:when (ast-reg? actual))
-      (whole-reg-copy (struct-copy ast-reg formal [id (rename-symbol (ast-reg-id formal))])
-                      actual
-                      inline-loc)))
+    (parallel-copy-moves (param-copies '(in inout) 'in)
+                         (string-append synthetic-prefix "inline_in$")
+                         inline-loc))
+  (define exit-copies
+    (parallel-copy-moves (param-copies '(out inout) 'out)
+                         (string-append synthetic-prefix "inline_out$")
+                         inline-loc))
 
   (define rewritten
     (for/fold ([out '()]) ([item (in-list body)])
@@ -976,26 +880,27 @@
         (match item
           [(ast-ins 'ret _ _ loc)
            (list (ast-ins 'b #f (list (ast-label exit-label #f 0 loc)) loc))]
-          [(ast-ins 'eret _ _ loc)
-           (raise-inline-error loc "eret 不能用于 (: inline ~a) 的函数体" target)]
           [(ast-ins mnem suffix operands loc)
            (list (ast-ins mnem
                           suffix
-                          (map (lambda (op) (rewrite-operand op label-map rename-symbol bindings-map))
+                          (map (lambda (op) (rewrite-operand op label-map rename-symbol))
                                operands)
                           loc))]
           [(ast-directive 'label name args loc)
            (list (ast-directive 'label (hash-ref label-map name name) args loc))]
-          [(ast-directive (or 'save! 'load!) _ _ _)
-           (list (rewrite-save-load-directive item rename-symbol bindings-map))]
           [(ast-directive 'weak-mov name args loc)
            (match args
              [(list dst src)
               (list (ast-directive 'weak-mov name
-                                   (list (rewrite-reg dst rename-symbol bindings-map)
-                                         (rewrite-reg src rename-symbol bindings-map))
+                                   (list (rewrite-reg dst rename-symbol)
+                                         (rewrite-reg src rename-symbol))
                                    loc))]
              [_ (list item)])]
+          [(ast-directive 'reg-interfere name args loc)
+           (list (ast-directive 'reg-interfere name
+                                (for/list ([a (in-list args)])
+                                  (if (ast-reg? a) (rewrite-reg a rename-symbol) a))
+                                loc))]
           [(ast-directive 'inline _ _ loc)
            (raise-inline-error loc "inline 展开阶段不应保留 inline 指令")]
           [_ (list item)]))
@@ -1004,11 +909,47 @@
   ;; 统一追加出口标签，供被改写的 ret 跳转。是否省略落到下一块的
   ;; 末端跳转由 emit 阶段根据最终 CFG 块顺序决定，避免 inline 展开时
   ;; 过早删除分支后又被块重排改变语义。
-  (with-inline-entry-loc
-   (append entry-copies
-           rewritten
-           (list (ast-directive 'label exit-label '() inline-loc)))
-   inline-loc))
+  ;; 入口复制带 .inline 的位置; 展开体的第一条指令也带它: 复制与形参合并而删掉时, 调试器在
+  ;; .inline 那一行仍有指令可停
+  (append entry-copies
+          (with-inline-entry-loc
+           (append rewritten
+                   (list (ast-directive 'label exit-label '() inline-loc))
+                   exit-copies)
+           inline-loc)))
+
+;; 内联进来的函数体里的上下文字段归入调用方 (评审 2026-12-04 M2): 展开体是调用方的代码,
+;; 字段的寄存器不分给调用方的虚拟寄存器、不作溢出的临时寄存器, x16/x17 字段的跳板检查对展开体
+;; 照常进行。记在 'inlined-context-regs / 'inlined-context-fields, 不并进调用方自己的
+;; 'context-regs: 后者另让显式 .save 列表的漏存检查不要求列出字段 (callee-saved.rkt
+;; fn-own-field-regs), 并进去时调用方自己对那个寄存器的写也不再报 (评审 m12 第 2 轮 A)。原先调用方没有 import 上下文时这些
+;; 都不看展开体: 字段在 x16、展开体 bl 到文件之外而之后读字段, 不报。
+;; 同一编号已有字段时保留调用方自己的。header: 调用方的 .function 指示
+(define (with-inlined-context-fields header inlined)
+  (define attrs (ast-directive-args header))
+  (cond
+    [(or (null? inlined) (not (hash? attrs))) header]
+    [else
+     (define own-fields (hash-ref attrs 'context-fields '()))
+     (define own-regs (hash-ref attrs 'context-regs '()))
+     (define fields
+       (for*/fold ([acc '()] #:result (reverse acc))
+                  ([a (in-list inlined)]
+                   [p (in-list (hash-ref a 'context-fields '()))]
+                   #:unless (or (assv (car p) own-fields) (assv (car p) acc)))
+         (cons p acc)))
+     (define regs
+       (sort (remove-duplicates
+              (for*/list ([a (in-list inlined)]
+                          [n (in-list (hash-ref a 'context-regs '()))]
+                          #:unless (memv n own-regs))
+                n))
+             <))
+     (if (and (null? fields) (null? regs))
+         header
+         (struct-copy ast-directive header
+                      [args (hash-set* attrs 'inlined-context-fields fields
+                                       'inlined-context-regs regs)]))]))
 
 ;; 展开所有 (: inline target)
 (define (expand-inline-items items)
@@ -1020,6 +961,9 @@
   (define (next-inline-id)
     (set! inline-counter (add1 inline-counter))
     inline-counter)
+
+  ;; 正在展开的函数内联进来的被调方 (含嵌套内联) 的属性: 上下文字段归入调用方 (见下)
+  (define inlined-attrs '())
 
   (define (expand-body caller body stack)
     (for/fold ([out '()]) ([item (in-list body)])
@@ -1038,18 +982,14 @@
            (unless target-body
              (raise-inline-error loc "inline 目标函数不存在: ~a" target))
            (define target-attrs (hash-ref function-attrs target (hash)))
+           (set! inlined-attrs (cons target-attrs inlined-attrs))
            (define target-params (inline-target-params target-attrs))
            (when target-params
              (validate-inline-bindings target target-params bindings loc))
            (define expanded-target
              (expand-body target target-body (cons target stack)))
-           (instantiate-inline caller target expanded-target loc (next-inline-id) bindings
-                               (for/fold ([acc (map car (written-in-formals target-params expanded-target))])
-                                         ([f (in-list (append
-                                                       (aliased-in-formals target-params bindings)
-                                                       (clobbered-phys-in-formals target-params bindings
-                                                                                  expanded-target)))])
-                                 (if (memq f acc) acc (append acc (list f)))))]
+           (instantiate-inline caller target expanded-target loc (next-inline-id)
+                               target-params bindings)]
           [(ast-directive 'call target args loc)
            (unless (symbol? target)
              (raise-inline-error loc ".call 目标必须是函数名符号"))
@@ -1094,7 +1034,10 @@
       [else
        (match item
          [(ast-directive 'end-function _ _ loc)
+          (set! inlined-attrs '())
           (define expanded (expand-body fn-name (reverse body-rev) (list fn-name)))
+          (set! out-rev (cons (with-inlined-context-fields (car out-rev) (reverse inlined-attrs))
+                              (cdr out-rev)))
           (define fn-attrs (hash-ref function-attrs fn-name (hash)))
           (define expanded/boundary
             (if (hash-ref fn-attrs 'inline-only #f)
