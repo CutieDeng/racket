@@ -35,7 +35,9 @@
 ;;             check: every committed x86 .S equals what rktasm produces from its .asm; any
 ;;             host, needs the generated table racket/src/rktasm/x86/data/xed-x86.rktd
 ;;             (racket/src/rktasm/x86/README.md says how to make it; skipped without it)
-;;             gate: the C harness of every x86 kernel against the committed .S; x86-64 Linux
+;;             gate: the C harness of every x86 kernel against the committed .S; x86-64 Linux;
+;;             one row per kernel, skip where the CPU lacks the kernel's ISA (SHA-NI, VAES,
+;;             AVX-512 ...: the harness says "no <ISA>" and exits 2)
 ;;
 ;; Every test process runs in its own process group under a memory limit (MEM_LIMIT_GB,
 ;; default 8) and a time limit, see memcap.rkt; processes that it leaves running are
@@ -432,11 +434,31 @@
           (run/capped (find-executable-path "sh") (list "asm/x86/regen-x86.sh" mode)
                       (in-tree "racket" "src" "crypto") 7200))
         (call-with-output-file (log-path "kernels-x86" mode) #:exists 'truncate (lambda (o) (write-string text o)))
-        (define row (list "kernels-x86" (string-append "regen-x86.sh " mode)
-                          (cond [(not (eq? outcome 'done)) outcome] [(eqv? rc 0) 'pass] [else 'fail])
-                          #f #f (seconds-since start)))
-        (printf "~s\n" row) (flush-output)
-        (list row)]))))
+        (define whole (list "kernels-x86" (string-append "regen-x86.sh " mode)
+                            (cond [(not (eq? outcome 'done)) outcome] [(eqv? rc 0) 'pass] [else 'fail])
+                            #f #f (seconds-since start)))
+        ;; gate: a row for each kernel (regen-x86.sh prints "gate(<kernel>): PASS|FAIL|SKIP ..."),
+        ;; so a kernel skipped on this CPU is a skip row and not a failed suite
+        (define per-kernel
+          (if (equal? mode "gate")
+              (for/list ([m (in-list (regexp-match* #px"(?m:^gate\\((\\S+)\\): (PASS|FAIL|SKIP)\\b)" text
+                                                    #:match-select cdr))])
+                (list "kernels-x86" (string-append "gate " (car m))
+                      (case (cadr m) [("PASS") 'pass] [("SKIP") 'skip] [else 'fail])
+                      #f #f 0))
+              '()))
+        (define rows
+          (cond
+            [(null? per-kernel) (list whole)]
+            ;; the script stopped early (timeout, memory limit) or failed with no failing kernel
+            ;; row: keep the whole-run row too
+            [(or (not (eq? outcome 'done))
+                 (and (not (eqv? rc 0)) (not (assq 'fail (map cddr per-kernel)))))
+             (append per-kernel (list whole))]
+            [else per-kernel]))
+        (for ([r (in-list rows)]) (printf "~s\n" r))
+        (flush-output)
+        rows]))))
 
 ;; ----------------------------------------
 ;; quick: suites from changed paths

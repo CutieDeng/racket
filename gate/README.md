@@ -57,7 +57,7 @@ racket/bin/raco test --drdr path/to/test.rkt
 | `clib` | the C tests of `racket/src/crypto/asm/tests/run-suite.sh lib` |
 | `derived` | `make derived` changes no generated source (full only) |
 | `kernels` | `regen.sh check` and `regen.sh gate` (full only, macOS on aarch64) |
-| `kernels-x86` | `asm/x86/regen-x86.sh check` (any host; needs the generated `racket/src/rktasm/x86/data/xed-x86.rktd`, skipped without it) and `gate` (x86-64 Linux) (full only) |
+| `kernels-x86` | `asm/x86/regen-x86.sh check` (any host; needs the generated `racket/src/rktasm/x86/data/xed-x86.rktd`, skipped without it) and `gate` (x86-64 Linux; one row per kernel, `skip` where the CPU lacks the kernel's ISA: the harness prints `no <ISA>` and exits 2) (full only) |
 
 `racket/bin/racket -y gate/gate.rkt run <suite> ...` runs named suites.
 
