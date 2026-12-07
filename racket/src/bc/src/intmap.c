@@ -1269,6 +1269,30 @@ core_intmap_install_struct_property_prim(int argc, Scheme_Object *argv[])
    Startup initialization
    ====================================================================== */
 
+/* Properties installed with core-intmap-install-struct-property! (such
+   as prop:sequence) are kept per place in scheme_intmap_place_props,
+   which the property predicates and accessors in "struct.c" consult. The
+   JIT inlines those predicates and accessors: for a struct type whose
+   properties are in an array, it searches the array and answers "absent"
+   by itself, so it never sees the installed properties (a `for` over an
+   intmap then fails with JIT enabled). For a struct type whose properties
+   are in a hash table, the JIT always takes the slow path, which goes
+   through "struct.c". */
+static void
+use_hash_table_props(Scheme_Struct_Type *stype)
+{
+  Scheme_Hash_Table *ht;
+  int i;
+
+  if (stype->num_props < 0)
+    return;
+  ht = scheme_make_hash_table(SCHEME_hash_ptr);
+  for (i = 0; i < stype->num_props; i++)
+    scheme_hash_set(ht, SCHEME_CAR(stype->props[i]), SCHEME_CDR(stype->props[i]));
+  stype->props = (Scheme_Object **)ht;
+  stype->num_props = -1;
+}
+
 static void
 add_prim_entry(Scheme_Startup_Env *env, const char *name, Scheme_Object *p)
 {
@@ -1319,6 +1343,7 @@ scheme_init_intmap(Scheme_Startup_Env *env)
   sym = scheme_intern_symbol("core-intmap-node");
   scheme_intmap_stype =
     scheme_make_struct_type2(sym, NULL, insp, 5, 0, NULL, props, NULL, immut5, NULL);
+  use_hash_table_props((Scheme_Struct_Type *)scheme_intmap_stype);
 
   pr = scheme_make_pair(scheme_sealed_property, scheme_true);
   props = scheme_make_pair(pr, scheme_null);
