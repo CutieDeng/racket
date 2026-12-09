@@ -51,6 +51,7 @@
 ;; Comparison with the baseline, by (suite name):
 ;;   regression       pass in the baseline, not pass now                      -> exit 1
 ;;   new failure      not in the baseline, not pass now                       -> exit 1
+;;                    (with no baseline file for the platform, every row that does not pass)
 ;;   failure changed  not pass in both, with another status or error count    -> exit 1
 ;;   missing          in the baseline, no row now, in a suite that this run covers -> exit 1
 ;;                    (full: every suite; run: the named suites; quick: the suites and
@@ -367,11 +368,17 @@
       (list "clib" (car m)
             (case (cadr m) [("PASS") 'pass] [("SKIP") 'skip] [else 'fail])
             #f #f 0)))
+  (define (whole status) (list "clib" "(run-suite.sh lib)" status #f #f (seconds-since start)))
   (define all
-    (if (null? rows)
-        ;; the archive is missing or the script did not get to the tests
-        (list (list "clib" "(run-suite.sh lib)" (if (eq? outcome 'done) 'noreport outcome) #f #f (seconds-since start)))
-        rows))
+    (cond
+      ;; the archive is missing or the script did not get to the tests
+      [(null? rows) (list (whole (if (eq? outcome 'done) 'noreport outcome)))]
+      ;; the script was stopped (timeout, memory limit, a process left running): the rows
+      ;; are those of the tests before that
+      [(not (eq? outcome 'done)) (append rows (list (whole outcome)))]
+      ;; a nonzero exit with no failing row: the rows do not say what failed
+      [(and (not (eqv? rc 0)) (not (assq 'fail (map cddr rows)))) (append rows (list (whole 'fail)))]
+      [else rows]))
   (for ([r (in-list all)]) (printf "~s\n" r))
   all)
 
@@ -696,12 +703,11 @@
   (define known-unstable
     (let ([f (in-tree "gate" "known-unstable.rktd")])
       (if (file-exists? f) (for/hash ([e (in-list (file->list f))]) (values (cons (car e) (cadr e)) (caddr e))) (hash))))
-  (cond
-    [(not (file-exists? baseline-file))
-     (printf "no baseline for this platform (~a); nothing to compare with\n" baseline-file)
-     0]
-    [else
-     (define base (load-rows baseline-file))
+  (let ()
+     ;; without a baseline every row is new: a row that does not pass is a new failure
+     (unless (file-exists? baseline-file)
+       (printf "no baseline for this platform (~a): every failure counts as new\n" baseline-file))
+     (define base (if (file-exists? baseline-file) (load-rows baseline-file) (hash)))
      (define classes (make-hash))
      (define (note! class r b)
        (hash-update! classes class (lambda (l) (cons (list r b) l)) '()))
@@ -753,7 +759,7 @@
      (call-with-output-file report #:exists 'truncate show)
      (show (current-output-port))
      (printf "report: ~a\nlogs: ~a\n" report (build-path out-dir "logs"))
-     (if (zero? (+ (n 'regression) (n 'new-failure) (n 'failure-changed) (n 'missing))) 0 1)]))
+     (if (zero? (+ (n 'regression) (n 'new-failure) (n 'failure-changed) (n 'missing))) 0 1)))
 
 (define results-file (build-path out-dir "results.rktd"))
 

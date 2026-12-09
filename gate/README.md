@@ -73,6 +73,8 @@ Windows.
 - A test that fails in the baseline and still fails the same way is reported as
   `same-failure` and does not fail the gate. The baseline records what is broken
   on that platform; it is not a list of what may stay broken.
+- On a platform with no baseline file, every row that does not pass is a
+  `new-failure` and fails the gate.
 - A baseline row that the run covers and has no row for is reported as `missing`
   and fails the gate: a test file that was removed or renamed, a suite that was
   skipped (`racketbc` not built) or that ended before its rows. `full` covers
