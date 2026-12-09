@@ -314,6 +314,21 @@
         (k:update! alg ctx (make-bytes 2000 7))
         (k:final! alg ctx (make-bytes (out-size alg))))))
   (test #t 'digest-context-fields-done #t)
+  ;; a BLAKE3 context with two fields overwritten so that they agree
+  ;; with each other: the chunk count (8 bytes at offset 136) has 54
+  ;; set bits, all at the top, and the stack length (1 byte at offset
+  ;; 1904) is 54. The third chunk from there would be pushed past the
+  ;; end of the stack. The offsets are those of a 64-bit build
+  (when (eqv? 64 (system-type 'word))
+    (for ([count+len (in-list (list (cons #xFFFFFFFFFFFFFC00 54)
+                                    (cons (expt 2 54) 1)
+                                    (cons (add1 (expt 2 63)) 2)))])
+      (define ctx (make-bytes (k:ctx-size 'blake3)))
+      (k:init! 'blake3 ctx)
+      (integer->integer-bytes (car count+len) 8 #f (system-big-endian?) ctx 136)
+      (bytes-set! ctx 1904 (cdr count+len))
+      (err/rt-test (k:update! 'blake3 ctx (make-bytes 5000 7)) exn:fail?)
+      (err/rt-test (k:final! 'blake3 ctx (make-bytes 32)) exn:fail?)))
   ;; contexts in normal use still work across block and chunk boundaries
   (for ([alg (in-list algs)])
     (define data (make-bytes 5000 #x5a))

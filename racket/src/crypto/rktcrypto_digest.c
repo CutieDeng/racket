@@ -89,9 +89,14 @@ static int ctx_valid(const struct alg_info *a, const union digest_ctx *u, int ab
              && u->blake2b.outlen >= 1 && u->blake2b.outlen <= 64;
     case F_BLAKE3:
       /* a chunk holds at most 1024 bytes; the stack has one entry for each set bit of
-         the count of finished chunks */
+         the count of finished chunks. The count is below 2^54 (an input of 2^64 bytes),
+         and it must be checked as well as its number of set bits: the stack has
+         RKTCRYPTO_BLAKE3_MAX_DEPTH + 1 entries, and a count such as 0xFFFFFFFFFFFFFC00
+         has 54 set bits now and 56 three chunks later. One update adds fewer than 2^53
+         chunks, so the count stays below 2^55 and the stack within its 55 entries. */
       return u->blake3.block_len <= 64
              && (intptr_t)u->blake3.blocks_compressed * 64 + u->blake3.block_len <= 1024
+             && (u->blake3.chunk_counter >> RKTCRYPTO_BLAKE3_MAX_DEPTH) == 0
              && u->blake3.cv_stack_len <= RKTCRYPTO_BLAKE3_MAX_DEPTH
              && u->blake3.cv_stack_len == popcount64(u->blake3.chunk_counter);
     default: return 0;
