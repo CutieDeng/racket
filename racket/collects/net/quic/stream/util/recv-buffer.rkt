@@ -17,6 +17,7 @@
          recv-buffer-set-final-size!
          recv-buffer-readable
          recv-buffer-read!
+         recv-buffer-discard!
          recv-buffer-read-offset
          recv-buffer-max-offset
          recv-buffer-final-size
@@ -28,11 +29,14 @@
 ;;   of back reversed; skip: bytes of the first chunk already read
 ;; ready-end: the offset after the last chunk of the queue
 ;; tree: chunks past a gap, disjoint, all after ready-end; held: bytes in the queue and the tree
+;; discarding?: the data is not wanted (recv-buffer-discard!): nothing is held, data that arrives is
+;;   checked and dropped
 (struct recv-buffer ([front #:mutable] [back #:mutable] [skip #:mutable] [ready-end #:mutable]
                      [tree #:mutable] [held #:mutable]
-                     [read-offset #:mutable] [max-offset #:mutable] [final-size #:mutable]))
+                     [read-offset #:mutable] [max-offset #:mutable] [final-size #:mutable]
+                     [discarding? #:mutable]))
 
-(define (make-recv-buffer) (recv-buffer '() '() 0 0 #f 0 0 0 #f))
+(define (make-recv-buffer) (recv-buffer '() '() 0 0 #f 0 0 0 #f #f))
 
 ;; ---- an AVL tree from offset to chunk; #f is the empty tree
 
@@ -121,7 +125,7 @@
   (when (> end old-max) (set-recv-buffer-max-offset! b end))
   ;; everything before ready-end has been received
   (define start (max offset (recv-buffer-ready-end b)))
-  (when (< start end)
+  (when (and (< start end) (not (recv-buffer-discarding? b)))
     (define t0 (recv-buffer-tree b))
     (define (piece from to) (subbytes data (- from offset) (- to offset)))
     (define (held! n) (set-recv-buffer-held! b (+ (recv-buffer-held b) n)))
@@ -186,6 +190,19 @@
         [else (set-recv-buffer-skip! b (+ skip k))])
       (loop (- want k))))
   (get-output-bytes out))
+
+;; The data is not wanted any more (the peer reset the stream): drops what is held, in order and
+;; past a gap, and keeps nothing of what arrives later. recv-buffer-insert! and
+;; recv-buffer-set-final-size! still check the final size and move the highest offset. Nothing is
+;; readable afterwards.
+(define (recv-buffer-discard! b)
+  (set-recv-buffer-front! b '())
+  (set-recv-buffer-back! b '())
+  (set-recv-buffer-skip! b 0)
+  (set-recv-buffer-tree! b #f)
+  (set-recv-buffer-held! b 0)
+  (set-recv-buffer-read-offset! b (recv-buffer-ready-end b))
+  (set-recv-buffer-discarding?! b #t))
 
 ;; bytes held: received and not read
 (define (recv-buffer-buffered b) (recv-buffer-held b))

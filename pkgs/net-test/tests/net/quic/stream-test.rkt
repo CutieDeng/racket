@@ -399,3 +399,39 @@
   (for ([f u1]) (streams-on-frame-lost! s f))
   (check-equal? (streams-next-frames! s 1000) '() "older MAX_DATA / MAX_STREAM_DATA lost: superseded")
   (check-equal? (length u3) 2))
+
+;; A reset stream holds no data: recv-buffer-read! reaches the data in order only, so the chunks
+;; past a gap need recv-buffer-discard!, and so does data that arrives after the reset.
+(test-case "a reset stream keeps no received data"
+  (define b (make-recv-buffer))
+  (recv-buffer-insert! b 0 #"abcd" #f)
+  (recv-buffer-insert! b 100 (make-bytes 50 1) #f)
+  (recv-buffer-insert! b 300 (make-bytes 50 2) #f)
+  (check-equal? (recv-buffer-buffered b) 104)
+  (check-equal? (recv-buffer-set-final-size! b 1000) 650)
+  (recv-buffer-discard! b)
+  (check-equal? (recv-buffer-buffered b) 0 "in order and past a gap")
+  (check-equal? (recv-buffer-readable b) 0)
+  (check-equal? (recv-buffer-max-offset b) 1000)
+  ;; data after the reset: checked against the final size, not kept
+  (check-equal? (recv-buffer-insert! b 500 (make-bytes 100 3) #f) 0)
+  (check-equal? (recv-buffer-insert! b 4 (make-bytes 96 4) #f) 0 "the data that fills the first gap")
+  (check-equal? (recv-buffer-buffered b) 0)
+  (check-equal? (recv-buffer-readable b) 0)
+  (check-equal? (recv-buffer-read! b 1000) #"")
+  (check-exn (quic-error? FINAL_SIZE_ERROR) (lambda () (recv-buffer-insert! b 990 (make-bytes 20) #f)))
+  (check-exn (quic-error? FINAL_SIZE_ERROR) (lambda () (recv-buffer-insert! b 900 (make-bytes 50) #t)))
+  ;; through `streams`: data out of order, a reset, then data that fills the gap and more out of
+  ;; order; the connection-level credit is that of the final size, once
+  (define-values (c s) (pair #:server (params #:max-data 5000)))
+  (streams-handle-frame! s (stream-frame 0 2000 (make-bytes 1000) #f))
+  (streams-handle-frame! s (reset-stream 0 5 4000))
+  (check-member (list 'reset 0 5) (streams-take-events! s))
+  (check-equal? (map (lambda (f) (and (max-data? f) (max-data-n f))) (streams-next-frames! s 1000)) '(9000))
+  (streams-handle-frame! s (stream-frame 0 0 (make-bytes 2000) #f))
+  (streams-handle-frame! s (stream-frame 0 3500 (make-bytes 500) #f))
+  (check-equal? (streams-take-events! s) '() "no readable event for a reset stream")
+  (check-equal? (streams-next-frames! s 1000) '())
+  (check-exn (quic-error? FINAL_SIZE_ERROR) (lambda () (streams-handle-frame! s (stream-frame 0 3900 (make-bytes 200) #f))))
+  (define-values (data status) (streams-read! s 0 100))
+  (check-equal? (list data status) '(#"" (reset 5))))
