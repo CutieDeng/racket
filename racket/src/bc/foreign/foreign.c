@@ -4837,6 +4837,12 @@ static Scheme_Object *foreign_ffi2_internal_offsetof(int argc, Scheme_Object *ar
     offset += ft->elements[i]->size;
   }
 
+  /* the field itself starts at its own alignment, not right after the previous field */
+  {
+    size_t align = ft->elements[SCHEME_INT_VAL(pos)]->alignment;
+    offset = (offset + align - 1) & ~(align - 1);
+  }
+
   return scheme_make_integer(offset);
 }
 #undef MYNAME
