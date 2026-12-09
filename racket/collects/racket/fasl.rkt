@@ -607,6 +607,15 @@
   ;; their letrec group, and the BC startup image then needs
   ;; `unbox/check-undefined`, which BC lacks.
   (define node-position? #f)
+  ;; The number of input bytes that the vectors being read still need
+  ;; after the current element: one for each element not yet started.
+  ;; A vector is allocated before its elements are read, and its
+  ;; length is checked against the input that is left; without this
+  ;; count, every level of a nesting is checked against the same
+  ;; bytes, and the allocation is quadratic in the input size. With
+  ;; it, the lengths of the vectors being read add up to no more than
+  ;; the input. Defined here for the same reason as `node-position?`.
+  (define reserved 0)
 
   (unless (and (vector? external-lifts)
                ((vector-length external-lifts) . <= . shared-count))
@@ -688,7 +697,11 @@
      [(fasl-vector-type fasl-immutable-vector-type)
       (define len (read-fasl-integer i))
       (check-len! len 1 i)
+      (unless (len . <= . (- (remaining i) reserved))
+        (read-error "length exceeds input"))
+      (set! reserved (+ reserved len))
       (define vec (for/vector #:length len ([j (in-range len)])
+                    (set! reserved (- reserved 1))
                     (loop)))
       (if (eqv? type fasl-immutable-vector-type)
           (vector->immutable-vector vec)
