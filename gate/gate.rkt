@@ -52,6 +52,9 @@
 ;;   regression       pass in the baseline, not pass now                      -> exit 1
 ;;   new failure      not in the baseline, not pass now                       -> exit 1
 ;;   failure changed  not pass in both, with another status or error count    -> exit 1
+;;   missing          in the baseline, no row now, in a suite that this run covers -> exit 1
+;;                    (full: every suite; run: the named suites; quick: the suites and
+;;                    files that it selected; compare: the suites that have a row)
 ;;   unstable         one of the above for a name in gate/known-unstable.rktd -> reported only
 ;;   fixed, new, count changed, same failure, same                            -> reported only
 
@@ -655,6 +658,14 @@
        (printf "~a: ~a\n" s (if (whole? s) 'selected 'none)))
      (exit 0)]
     [else
+     (set! covered?
+           (lambda (suite name)
+             (cond
+               [(member suite '("core-cs" "core-bc"))
+                (or (and (whole? (string->symbol suite)) #t) (and (member name core-only) #t))]
+               [(equal? suite "rt") (and (rt-selected? name) #t)]
+               [(member suite '("crypto" "rktasm" "clib")) (and (whole? (string->symbol suite)) #t)]
+               [else #f])))
      (append
       (cond [(whole? 'core-cs) (run-core "core-cs" racket-exe #f)]
             [(pair? core-only) (run-core "core-cs" racket-exe core-only)]
@@ -675,6 +686,11 @@
 (define (row-status r) (list-ref r 2))
 (define (row-tests r) (list-ref r 3))
 (define (row-errors r) (list-ref r 4))
+
+;; (suite name) -> boolean: whether this run was to produce a row for a baseline row of
+;; that suite and name. A suite that is skipped or stops before its first row leaves no
+;; rows, so the rows themselves do not say what was covered.
+(define covered? (lambda (suite name) #t))
 
 (define (compare rows)
   (define known-unstable
@@ -708,27 +724,36 @@
                   'unstable
                   bad)
               r b))
-     (define order '(regression new-failure failure-changed unstable fixed new count-changed same-failure same))
+     ;; baseline rows that this run covers and has no row for: a test file that was
+     ;; removed or renamed, a suite that was skipped or that ended before its rows
+     (define seen (for/hash ([r (in-list rows)]) (values (cons (car r) (cadr r)) #t)))
+     (for ([(key b) (in-hash base)]
+           #:unless (hash-ref seen key #f)
+           #:when (covered? (car key) (cdr key)))
+       (note! (if (hash-ref known-unstable key #f) 'unstable 'missing) #f b))
+     (define order '(regression new-failure failure-changed missing unstable fixed new count-changed same-failure same))
      (define (n class) (length (hash-ref classes class '())))
      (define report (build-path out-dir "report.md"))
      (define (show o)
        (fprintf o "# gate on ~a, baseline ~a\n\n" platform (relative baseline-file))
        (for ([c (in-list order)]) (fprintf o "- ~a: ~a\n" c (n c)))
-       (for ([c (in-list '(regression new-failure failure-changed unstable fixed new count-changed))]
+       (for ([c (in-list '(regression new-failure failure-changed missing unstable fixed new count-changed))]
              #:when (positive? (n c)))
          (fprintf o "\n## ~a\n\n" c)
-         (for ([e (in-list (sort (hash-ref classes c) string<? #:key (lambda (e) (format "~a ~a" (caar e) (cadar e)))))])
+         (for ([e (in-list (sort (hash-ref classes c) string<?
+                                 #:key (lambda (e) (let ([r (or (car e) (cadr e))]) (format "~a ~a" (car r) (cadr r))))))])
            (define r (car e)) (define b (cadr e))
-           (fprintf o "- ~a ~a: ~a~a~a\n" (car r) (cadr r)
+           (define id (or r b))
+           (fprintf o "- ~a ~a: ~a~a~a\n" (car id) (cadr id)
                     (if b (format "~a/~a/err ~a -> " (row-status b) (row-tests b) (row-errors b)) "")
-                    (format "~a/~a/err ~a" (row-status r) (row-tests r) (row-errors r))
-                    (let ([why (hash-ref known-unstable (cons (car r) (cadr r)) #f)])
+                    (if r (format "~a/~a/err ~a" (row-status r) (row-tests r) (row-errors r)) "no row")
+                    (let ([why (hash-ref known-unstable (cons (car id) (cadr id)) #f)])
                       (if (and why (eq? c 'unstable)) (format "  (~a)" why) "")))))
        (newline o))
      (call-with-output-file report #:exists 'truncate show)
      (show (current-output-port))
      (printf "report: ~a\nlogs: ~a\n" report (build-path out-dir "logs"))
-     (if (zero? (+ (n 'regression) (n 'new-failure) (n 'failure-changed))) 0 1)]))
+     (if (zero? (+ (n 'regression) (n 'new-failure) (n 'failure-changed) (n 'missing))) 0 1)]))
 
 (define results-file (build-path out-dir "results.rktd"))
 
@@ -757,8 +782,12 @@
   [("quick") (finish (run-quick))]
   [("run")
    (when (null? positional) (usage))
+   (set! covered? (lambda (suite name) (and (member suite positional) #t)))
    (finish (append* (map run-suite positional)))]
   [("compare")
    (unless (= 1 (length positional)) (usage))
-   (exit (compare (file->list (car positional))))]
+   (let ([rows (file->list (car positional))])
+     ;; a results file does not say which suites were run: take those that have a row
+     (set! covered? (lambda (suite name) (and (assoc suite rows) #t)))
+     (exit (compare rows)))]
   [else (usage)])

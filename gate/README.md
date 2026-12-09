@@ -73,7 +73,12 @@ Windows.
 - A test that fails in the baseline and still fails the same way is reported as
   `same-failure` and does not fail the gate. The baseline records what is broken
   on that platform; it is not a list of what may stay broken.
-- After a change that adds tests or fixes failing ones, run `full
+- A baseline row that the run covers and has no row for is reported as `missing`
+  and fails the gate: a test file that was removed or renamed, a suite that was
+  skipped (`racketbc` not built) or that ended before its rows. `full` covers
+  every suite, `run` the named ones, `quick` what it selected, and `compare` the
+  suites that have a row in the results file.
+- After a change that adds, removes or renames tests or fixes failing ones, run `full
   --update-baseline` on each platform and commit the files with the change. Read
   the diff of the baseline before committing it: a row that goes from `pass` to
   anything else is a regression that the update would hide.
