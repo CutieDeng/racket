@@ -23642,133 +23642,152 @@
                      (read-error "shared count exceeds input"))
                    (let ((shared_0 (make-vector shared-count_0)))
                      (let ((node-position?_0 #f))
-                       (begin
-                         (if (if (vector? external-lifts_0)
-                               (<=
-                                (vector-length external-lifts_0)
-                                shared-count_0)
-                               #f)
-                           (void)
-                           (error
-                            'fasl->s-exp
-                            "external-lift vector does not match expected size"))
+                       (let ((reserved_0 0))
                          (begin
-                           (call-with-values
-                            (lambda ()
-                              (values
-                               external-lifts_0
-                               (unsafe-vector-length external-lifts_0)))
-                            (lambda (vec_0 len_1)
-                              (let ((start_0 0))
-                                (let ((vec_1 vec_0) (len_2 len_1))
-                                  (letrec*
-                                   ((for-loop_0
-                                     (|#%name|
-                                      for-loop
-                                      (lambda (pos_0 pos_1)
-                                        (if (if (unsafe-fx< pos_0 len_2) #t #f)
-                                          (let ((v_0
-                                                 (unsafe-vector-ref
-                                                  vec_1
-                                                  pos_0)))
-                                            (begin
-                                              (vector-set!
-                                               shared_0
-                                               pos_1
-                                               (vector-ref
-                                                external-lifts_0
-                                                pos_1))
-                                              (for-loop_0
-                                               (unsafe-fx+ 1 pos_0)
-                                               (+ pos_1 1))))
-                                          (values))))))
-                                   (for-loop_0 0 start_0))))))
-                           (let ((intern_0
+                           (if (if (vector? external-lifts_0)
+                                 (<=
+                                  (vector-length external-lifts_0)
+                                  shared-count_0)
+                                 #f)
+                             (void)
+                             (error
+                              'fasl->s-exp
+                              "external-lift vector does not match expected size"))
+                           (begin
+                             (call-with-values
+                              (lambda ()
+                                (values
+                                 external-lifts_0
+                                 (unsafe-vector-length external-lifts_0)))
+                              (lambda (vec_0 len_1)
+                                (let ((start_0 0))
+                                  (let ((vec_1 vec_0) (len_2 len_1))
+                                    (letrec*
+                                     ((for-loop_0
+                                       (|#%name|
+                                        for-loop
+                                        (lambda (pos_0 pos_1)
+                                          (if (if (unsafe-fx< pos_0 len_2)
+                                                #t
+                                                #f)
+                                            (let ((v_0
+                                                   (unsafe-vector-ref
+                                                    vec_1
+                                                    pos_0)))
+                                              (begin
+                                                (vector-set!
+                                                 shared_0
+                                                 pos_1
+                                                 (vector-ref
+                                                  external-lifts_0
+                                                  pos_1))
+                                                (for-loop_0
+                                                 (unsafe-fx+ 1 pos_0)
+                                                 (+ pos_1 1))))
+                                            (values))))))
+                                     (for-loop_0 0 start_0))))))
+                             (let ((intern_0
+                                    (|#%name|
+                                     intern
+                                     (lambda (v_0)
+                                       (if datum-intern?16_0
+                                         (datum-intern-literal v_0)
+                                         v_0)))))
+                               (letrec*
+                                ((loop_0
                                   (|#%name|
-                                   intern
-                                   (lambda (v_0)
-                                     (if datum-intern?16_0
-                                       (datum-intern-literal v_0)
-                                       v_0)))))
-                             (letrec*
-                              ((loop_0
-                                (|#%name|
-                                 loop
-                                 (lambda ()
-                                   (let ((type_0 (read-byte/no-eof i_0)))
-                                     (let ((index_0
-                                            (if (fixnum? type_0)
-                                              (if (if (unsafe-fx>= type_0 1)
-                                                    (unsafe-fx< type_0 48)
-                                                    #f)
-                                                (let ((tbl_0
-                                                       '#(1
-                                                          2
-                                                          3
-                                                          4
-                                                          5
-                                                          6
-                                                          7
-                                                          8
-                                                          9
-                                                          10
-                                                          12
-                                                          13
-                                                          14
-                                                          15
-                                                          16
-                                                          17
-                                                          18
-                                                          19
-                                                          20
-                                                          21
-                                                          22
-                                                          23
-                                                          24
-                                                          25
-                                                          26
-                                                          27
-                                                          28
-                                                          29
-                                                          31
-                                                          30
-                                                          32
-                                                          32
-                                                          38
-                                                          39
-                                                          40
-                                                          41
-                                                          42
-                                                          43
-                                                          11
-                                                          44
-                                                          45
-                                                          46
-                                                          34
-                                                          33
-                                                          35
-                                                          36
-                                                          37)))
-                                                  (unsafe-vector*-ref
-                                                   tbl_0
-                                                   (unsafe-fx- type_0 1)))
-                                                0)
-                                              0)))
-                                       (if (unsafe-fx< index_0 23)
-                                         (if (unsafe-fx< index_0 11)
-                                           (if (unsafe-fx< index_0 5)
-                                             (if (unsafe-fx< index_0 2)
-                                               (if (unsafe-fx< index_0 1)
-                                                 (if (>= type_0 100)
-                                                   (+ (- type_0 100) -10)
-                                                   (read-error
-                                                    "unrecognized fasl tag"
-                                                    "tag"
-                                                    type_0))
-                                                 (let ((pos_0
-                                                        (read-fasl-integer
-                                                         i_0)))
-                                                   (let ((v_0 (loop_0)))
+                                   loop
+                                   (lambda ()
+                                     (let ((type_0 (read-byte/no-eof i_0)))
+                                       (let ((index_0
+                                              (if (fixnum? type_0)
+                                                (if (if (unsafe-fx>= type_0 1)
+                                                      (unsafe-fx< type_0 48)
+                                                      #f)
+                                                  (let ((tbl_0
+                                                         '#(1
+                                                            2
+                                                            3
+                                                            4
+                                                            5
+                                                            6
+                                                            7
+                                                            8
+                                                            9
+                                                            10
+                                                            12
+                                                            13
+                                                            14
+                                                            15
+                                                            16
+                                                            17
+                                                            18
+                                                            19
+                                                            20
+                                                            21
+                                                            22
+                                                            23
+                                                            24
+                                                            25
+                                                            26
+                                                            27
+                                                            28
+                                                            29
+                                                            31
+                                                            30
+                                                            32
+                                                            32
+                                                            38
+                                                            39
+                                                            40
+                                                            41
+                                                            42
+                                                            43
+                                                            11
+                                                            44
+                                                            45
+                                                            46
+                                                            34
+                                                            33
+                                                            35
+                                                            36
+                                                            37)))
+                                                    (unsafe-vector*-ref
+                                                     tbl_0
+                                                     (unsafe-fx- type_0 1)))
+                                                  0)
+                                                0)))
+                                         (if (unsafe-fx< index_0 23)
+                                           (if (unsafe-fx< index_0 11)
+                                             (if (unsafe-fx< index_0 5)
+                                               (if (unsafe-fx< index_0 2)
+                                                 (if (unsafe-fx< index_0 1)
+                                                   (if (>= type_0 100)
+                                                     (+ (- type_0 100) -10)
+                                                     (read-error
+                                                      "unrecognized fasl tag"
+                                                      "tag"
+                                                      type_0))
+                                                   (let ((pos_0
+                                                          (read-fasl-integer
+                                                           i_0)))
+                                                     (let ((v_0 (loop_0)))
+                                                       (begin
+                                                         (if (<
+                                                              pos_0
+                                                              shared-count_0)
+                                                           (void)
+                                                           (read-error
+                                                            "bad graph index"))
+                                                         (vector-set!
+                                                          shared_0
+                                                          pos_0
+                                                          v_0)
+                                                         v_0))))
+                                                 (if (unsafe-fx< index_0 3)
+                                                   (let ((pos_0
+                                                          (read-fasl-integer
+                                                           i_0)))
                                                      (begin
                                                        (if (<
                                                             pos_0
@@ -23776,126 +23795,768 @@
                                                          (void)
                                                          (read-error
                                                           "bad graph index"))
-                                                       (vector-set!
+                                                       (if (if node-position?_0
+                                                             (vector-ref
+                                                              node-position?_0
+                                                              pos_0)
+                                                             #f)
+                                                         (read-error
+                                                          "pvector node outside a pvector")
+                                                         (void))
+                                                       (vector-ref
                                                         shared_0
-                                                        pos_0
-                                                        v_0)
-                                                       v_0))))
-                                               (if (unsafe-fx< index_0 3)
-                                                 (let ((pos_0
-                                                        (read-fasl-integer
-                                                         i_0)))
-                                                   (begin
-                                                     (if (<
-                                                          pos_0
-                                                          shared-count_0)
-                                                       (void)
-                                                       (read-error
-                                                        "bad graph index"))
-                                                     (if (if node-position?_0
-                                                           (vector-ref
-                                                            node-position?_0
-                                                            pos_0)
-                                                           #f)
-                                                       (read-error
-                                                        "pvector node outside a pvector")
-                                                       (void))
-                                                     (vector-ref
-                                                      shared_0
-                                                      pos_0)))
-                                                 (if (unsafe-fx< index_0 4)
-                                                   #f
-                                                   #t)))
-                                             (if (unsafe-fx< index_0 7)
-                                               (if (unsafe-fx< index_0 6)
-                                                 null
-                                                 (void))
-                                               (if (unsafe-fx< index_0 8)
-                                                 eof
-                                                 (if (unsafe-fx< index_0 9)
-                                                   (intern_0
-                                                    (read-fasl-integer i_0))
-                                                   (if (unsafe-fx< index_0 10)
-                                                     (read-fasl-flonum i_0)
-                                                     (real->single-flonum
-                                                      (floating-point-bytes->real
-                                                       (read-bytes/exactly
-                                                        4
-                                                        i_0)
-                                                       #f)))))))
-                                           (if (unsafe-fx< index_0 16)
-                                             (if (unsafe-fx< index_0 13)
-                                               (if (unsafe-fx< index_0 12)
-                                                 (let ((bstr_0
-                                                        (read-bytes/exactly
-                                                         (read-fasl-integer
-                                                          i_0)
-                                                         i_0)))
-                                                   (1/string->number
-                                                    (bytes->string/utf-8
-                                                     bstr_0)
-                                                    10
-                                                    'read))
-                                                 (intern_0
-                                                  (let ((app_0 (loop_0)))
-                                                    (/ app_0 (loop_0)))))
-                                               (if (unsafe-fx< index_0 14)
-                                                 (intern_0
-                                                  (let ((app_0 (loop_0)))
-                                                    (make-rectangular
-                                                     app_0
-                                                     (loop_0))))
-                                                 (if (unsafe-fx< index_0 15)
-                                                   (intern_0
-                                                    (integer->char
-                                                     (read-fasl-integer i_0)))
-                                                   (string->symbol
-                                                    (read-fasl-string i_0)))))
-                                             (if (unsafe-fx< index_0 19)
-                                               (if (unsafe-fx< index_0 17)
-                                                 (string->unreadable-symbol
-                                                  (read-fasl-string i_0))
-                                                 (if (unsafe-fx< index_0 18)
-                                                   (string->uninterned-symbol
-                                                    (read-fasl-string i_0))
-                                                   (string->keyword
-                                                    (read-fasl-string i_0))))
-                                               (if (unsafe-fx< index_0 20)
-                                                 (read-fasl-string i_0)
-                                                 (if (unsafe-fx< index_0 21)
-                                                   (intern_0
-                                                    (string->immutable-string
-                                                     (read-fasl-string i_0)))
-                                                   (if (unsafe-fx< index_0 22)
-                                                     (read-fasl-bytes i_0)
+                                                        pos_0)))
+                                                   (if (unsafe-fx< index_0 4)
+                                                     #f
+                                                     #t)))
+                                               (if (unsafe-fx< index_0 7)
+                                                 (if (unsafe-fx< index_0 6)
+                                                   null
+                                                   (void))
+                                                 (if (unsafe-fx< index_0 8)
+                                                   eof
+                                                   (if (unsafe-fx< index_0 9)
                                                      (intern_0
-                                                      (bytes->immutable-bytes
+                                                      (read-fasl-integer i_0))
+                                                     (if (unsafe-fx<
+                                                          index_0
+                                                          10)
+                                                       (read-fasl-flonum i_0)
+                                                       (real->single-flonum
+                                                        (floating-point-bytes->real
+                                                         (read-bytes/exactly
+                                                          4
+                                                          i_0)
+                                                         #f)))))))
+                                             (if (unsafe-fx< index_0 16)
+                                               (if (unsafe-fx< index_0 13)
+                                                 (if (unsafe-fx< index_0 12)
+                                                   (let ((bstr_0
+                                                          (read-bytes/exactly
+                                                           (read-fasl-integer
+                                                            i_0)
+                                                           i_0)))
+                                                     (1/string->number
+                                                      (bytes->string/utf-8
+                                                       bstr_0)
+                                                      10
+                                                      'read))
+                                                   (intern_0
+                                                    (let ((app_0 (loop_0)))
+                                                      (/ app_0 (loop_0)))))
+                                                 (if (unsafe-fx< index_0 14)
+                                                   (intern_0
+                                                    (let ((app_0 (loop_0)))
+                                                      (make-rectangular
+                                                       app_0
+                                                       (loop_0))))
+                                                   (if (unsafe-fx< index_0 15)
+                                                     (intern_0
+                                                      (integer->char
+                                                       (read-fasl-integer
+                                                        i_0)))
+                                                     (string->symbol
+                                                      (read-fasl-string
+                                                       i_0)))))
+                                               (if (unsafe-fx< index_0 19)
+                                                 (if (unsafe-fx< index_0 17)
+                                                   (string->unreadable-symbol
+                                                    (read-fasl-string i_0))
+                                                   (if (unsafe-fx< index_0 18)
+                                                     (string->uninterned-symbol
+                                                      (read-fasl-string i_0))
+                                                     (string->keyword
+                                                      (read-fasl-string i_0))))
+                                                 (if (unsafe-fx< index_0 20)
+                                                   (read-fasl-string i_0)
+                                                   (if (unsafe-fx< index_0 21)
+                                                     (intern_0
+                                                      (string->immutable-string
+                                                       (read-fasl-string i_0)))
+                                                     (if (unsafe-fx<
+                                                          index_0
+                                                          22)
+                                                       (read-fasl-bytes i_0)
+                                                       (intern_0
+                                                        (bytes->immutable-bytes
+                                                         (read-fasl-bytes
+                                                          i_0)))))))))
+                                           (if (unsafe-fx< index_0 34)
+                                             (if (unsafe-fx< index_0 28)
+                                               (if (unsafe-fx< index_0 25)
+                                                 (if (unsafe-fx< index_0 24)
+                                                   (let ((app_0
+                                                          (read-fasl-bytes
+                                                           i_0)))
+                                                     (bytes->path
+                                                      app_0
+                                                      (loop_0)))
+                                                   (let ((wrt-dir_0
+                                                          (let ((or-part_0
+                                                                 (current-load-relative-directory)))
+                                                            (if or-part_0
+                                                              or-part_0
+                                                              (current-directory)))))
+                                                     (let ((rel-elems_0
+                                                            (reverse$1
+                                                             (let ((lst_0
+                                                                    (loop_0)))
+                                                               (letrec*
+                                                                ((for-loop_0
+                                                                  (|#%name|
+                                                                   for-loop
+                                                                   (lambda (fold-var_0
+                                                                            lst_1)
+                                                                     (if (pair?
+                                                                          lst_1)
+                                                                       (let ((p_0
+                                                                              (unsafe-car
+                                                                               lst_1)))
+                                                                         (let ((rest_0
+                                                                                (unsafe-cdr
+                                                                                 lst_1)))
+                                                                           (let ((fold-var_1
+                                                                                  (let ((fold-var_1
+                                                                                         (cons
+                                                                                          (if (bytes?
+                                                                                               p_0)
+                                                                                            (bytes->path-element
+                                                                                             p_0)
+                                                                                            p_0)
+                                                                                          fold-var_0)))
+                                                                                    (values
+                                                                                     fold-var_1))))
+                                                                             (for-loop_0
+                                                                              fold-var_1
+                                                                              rest_0))))
+                                                                       fold-var_0)))))
+                                                                (for-loop_0
+                                                                 null
+                                                                 lst_0))))))
+                                                       (if wrt-dir_0
+                                                         (apply
+                                                          build-path
+                                                          wrt-dir_0
+                                                          rel-elems_0)
+                                                         (if (null?
+                                                              rel-elems_0)
+                                                           (build-path 'same)
+                                                           (apply
+                                                            build-path
+                                                            rel-elems_0))))))
+                                                 (if (unsafe-fx< index_0 26)
+                                                   (intern_0
+                                                    (pregexp
+                                                     (read-fasl-string i_0)))
+                                                   (if (unsafe-fx< index_0 27)
+                                                     (intern_0
+                                                      (regexp
+                                                       (read-fasl-string i_0)))
+                                                     (intern_0
+                                                      (byte-pregexp
                                                        (read-fasl-bytes
-                                                        i_0)))))))))
-                                         (if (unsafe-fx< index_0 34)
-                                           (if (unsafe-fx< index_0 28)
-                                             (if (unsafe-fx< index_0 25)
-                                               (if (unsafe-fx< index_0 24)
-                                                 (let ((app_0
-                                                        (read-fasl-bytes i_0)))
-                                                   (bytes->path
-                                                    app_0
-                                                    (loop_0)))
-                                                 (let ((wrt-dir_0
-                                                        (let ((or-part_0
-                                                               (current-load-relative-directory)))
-                                                          (if or-part_0
-                                                            or-part_0
-                                                            (current-directory)))))
-                                                   (let ((rel-elems_0
+                                                        i_0))))))
+                                               (if (unsafe-fx< index_0 30)
+                                                 (if (unsafe-fx< index_0 29)
+                                                   (intern_0
+                                                    (byte-regexp
+                                                     (read-fasl-bytes i_0)))
+                                                   (let ((len_1
+                                                          (read-fasl-integer
+                                                           i_0)))
+                                                     (begin
+                                                       (check-len! len_1 1 i_0)
+                                                       (reverse$1
+                                                        (letrec*
+                                                         ((for-loop_0
+                                                           (|#%name|
+                                                            for-loop
+                                                            (lambda (fold-var_0
+                                                                     pos_0)
+                                                              (if (<
+                                                                   pos_0
+                                                                   len_1)
+                                                                (let ((fold-var_1
+                                                                       (let ((fold-var_1
+                                                                              (cons
+                                                                               (loop_0)
+                                                                               fold-var_0)))
+                                                                         (values
+                                                                          fold-var_1))))
+                                                                  (for-loop_0
+                                                                   fold-var_1
+                                                                   (+
+                                                                    pos_0
+                                                                    1)))
+                                                                fold-var_0)))))
+                                                         (for-loop_0
+                                                          null
+                                                          0))))))
+                                                 (if (unsafe-fx< index_0 31)
+                                                   (let ((app_0 (loop_0)))
+                                                     (cons app_0 (loop_0)))
+                                                   (if (unsafe-fx< index_0 32)
+                                                     (let ((len_1
+                                                            (read-fasl-integer
+                                                             i_0)))
+                                                       (begin
+                                                         (check-len!
+                                                          len_1
+                                                          1
+                                                          i_0)
+                                                         (letrec*
+                                                          ((ploop_0
+                                                            (|#%name|
+                                                             ploop
+                                                             (lambda (len_2)
+                                                               (if (zero?
+                                                                    len_2)
+                                                                 (loop_0)
+                                                                 (let ((app_0
+                                                                        (loop_0)))
+                                                                   (cons
+                                                                    app_0
+                                                                    (ploop_0
+                                                                     (sub1
+                                                                      len_2)))))))))
+                                                          (ploop_0 len_1))))
+                                                     (if (unsafe-fx<
+                                                          index_0
+                                                          33)
+                                                       (let ((len_1
+                                                              (read-fasl-integer
+                                                               i_0)))
+                                                         (begin
+                                                           (check-len!
+                                                            len_1
+                                                            1
+                                                            i_0)
+                                                           (begin
+                                                             (if (<=
+                                                                  len_1
+                                                                  (let ((app_0
+                                                                         (remaining
+                                                                          i_0)))
+                                                                    (-
+                                                                     app_0
+                                                                     reserved_0)))
+                                                               (void)
+                                                               (read-error
+                                                                "length exceeds input"))
+                                                             (begin
+                                                               (set! reserved_0
+                                                                 (+
+                                                                  reserved_0
+                                                                  len_1))
+                                                               (let ((vec_0
+                                                                      (begin
+                                                                        (if (exact-nonnegative-integer?
+                                                                             len_1)
+                                                                          (void)
+                                                                          (1/raise-argument-error
+                                                                           'for/vector
+                                                                           "exact-nonnegative-integer?"
+                                                                           len_1))
+                                                                        (let ((v_0
+                                                                               (make-vector
+                                                                                len_1
+                                                                                0)))
+                                                                          (begin
+                                                                            (if (zero?
+                                                                                 len_1)
+                                                                              (void)
+                                                                              (letrec*
+                                                                               ((for-loop_0
+                                                                                 (|#%name|
+                                                                                  for-loop
+                                                                                  (lambda (i_1
+                                                                                           pos_0)
+                                                                                    (if (<
+                                                                                         pos_0
+                                                                                         len_1)
+                                                                                      (let ((i_2
+                                                                                             (let ((i_2
+                                                                                                    (begin
+                                                                                                      (unsafe-vector*-set!
+                                                                                                       v_0
+                                                                                                       i_1
+                                                                                                       (begin
+                                                                                                         (set! reserved_0
+                                                                                                           (-
+                                                                                                            reserved_0
+                                                                                                            1))
+                                                                                                         (loop_0)))
+                                                                                                      (unsafe-fx+
+                                                                                                       1
+                                                                                                       i_1))))
+                                                                                               (values
+                                                                                                i_2))))
+                                                                                        (if (if (not
+                                                                                                 (let ((x_0
+                                                                                                        (list
+                                                                                                         pos_0)))
+                                                                                                   (unsafe-fx=
+                                                                                                    i_2
+                                                                                                    len_1)))
+                                                                                              #t
+                                                                                              #f)
+                                                                                          (for-loop_0
+                                                                                           i_2
+                                                                                           (+
+                                                                                            pos_0
+                                                                                            1))
+                                                                                          i_2))
+                                                                                      i_1)))))
+                                                                               (for-loop_0
+                                                                                0
+                                                                                0)))
+                                                                            v_0)))))
+                                                                 (if (eqv?
+                                                                      type_0
+                                                                      32)
+                                                                   (vector->immutable-vector
+                                                                    vec_0)
+                                                                   vec_0))))))
+                                                       (let ((len_1
+                                                              (read-fasl-integer
+                                                               i_0)))
+                                                         (begin
+                                                           (check-len!
+                                                            len_1
+                                                            8
+                                                            i_0)
+                                                           (begin
+                                                             (if (exact-nonnegative-integer?
+                                                                  len_1)
+                                                               (void)
+                                                               (raise-argument-error
+                                                                'for/flvector
+                                                                "exact-nonnegative-integer?"
+                                                                len_1))
+                                                             (let ((v_0
+                                                                    (make-flvector
+                                                                     len_1
+                                                                     0.0)))
+                                                               (begin
+                                                                 (if (zero?
+                                                                      len_1)
+                                                                   (void)
+                                                                   (letrec*
+                                                                    ((for-loop_0
+                                                                      (|#%name|
+                                                                       for-loop
+                                                                       (lambda (i_1
+                                                                                pos_0)
+                                                                         (if (<
+                                                                              pos_0
+                                                                              len_1)
+                                                                           (let ((i_2
+                                                                                  (let ((i_2
+                                                                                         (begin
+                                                                                           (let ((elem_0
+                                                                                                  (read-fasl-flonum
+                                                                                                   i_0)))
+                                                                                             (if (flonum?
+                                                                                                  elem_0)
+                                                                                               (unsafe-flvector-set!
+                                                                                                v_0
+                                                                                                i_1
+                                                                                                elem_0)
+                                                                                               (raise-argument-error
+                                                                                                'for*/vector
+                                                                                                "flonum?"
+                                                                                                elem_0)))
+                                                                                           (unsafe-fx+
+                                                                                            1
+                                                                                            i_1))))
+                                                                                    (values
+                                                                                     i_2))))
+                                                                             (if (if (not
+                                                                                      (let ((x_0
+                                                                                             (list
+                                                                                              pos_0)))
+                                                                                        (unsafe-fx=
+                                                                                         i_2
+                                                                                         len_1)))
+                                                                                   #t
+                                                                                   #f)
+                                                                               (for-loop_0
+                                                                                i_2
+                                                                                (+
+                                                                                 pos_0
+                                                                                 1))
+                                                                               i_2))
+                                                                           i_1)))))
+                                                                    (for-loop_0
+                                                                     0
+                                                                     0)))
+                                                                 v_0))))))))))
+                                             (if (unsafe-fx< index_0 40)
+                                               (if (unsafe-fx< index_0 36)
+                                                 (if (unsafe-fx< index_0 35)
+                                                   (let ((len_1
+                                                          (read-fasl-integer
+                                                           i_0)))
+                                                     (begin
+                                                       (check-len! len_1 1 i_0)
+                                                       (begin
+                                                         (if (exact-nonnegative-integer?
+                                                              len_1)
+                                                           (void)
+                                                           (raise-argument-error
+                                                            'for/fxvector
+                                                            "exact-nonnegative-integer?"
+                                                            len_1))
+                                                         (let ((v_0
+                                                                (make-fxvector
+                                                                 len_1
+                                                                 0)))
+                                                           (begin
+                                                             (if (zero? len_1)
+                                                               (void)
+                                                               (letrec*
+                                                                ((for-loop_0
+                                                                  (|#%name|
+                                                                   for-loop
+                                                                   (lambda (i_1
+                                                                            pos_0)
+                                                                     (if (<
+                                                                          pos_0
+                                                                          len_1)
+                                                                       (let ((i_2
+                                                                              (let ((i_2
+                                                                                     (begin
+                                                                                       (let ((elem_0
+                                                                                              (read-fasl-integer
+                                                                                               i_0)))
+                                                                                         (if (fixnum?
+                                                                                              elem_0)
+                                                                                           (unsafe-fxvector-set!
+                                                                                            v_0
+                                                                                            i_1
+                                                                                            elem_0)
+                                                                                           (raise-argument-error
+                                                                                            'for*/vector
+                                                                                            "fixnum?"
+                                                                                            elem_0)))
+                                                                                       (unsafe-fx+
+                                                                                        1
+                                                                                        i_1))))
+                                                                                (values
+                                                                                 i_2))))
+                                                                         (if (if (not
+                                                                                  (let ((x_0
+                                                                                         (list
+                                                                                          pos_0)))
+                                                                                    (unsafe-fx=
+                                                                                     i_2
+                                                                                     len_1)))
+                                                                               #t
+                                                                               #f)
+                                                                           (for-loop_0
+                                                                            i_2
+                                                                            (+
+                                                                             pos_0
+                                                                             1))
+                                                                           i_2))
+                                                                       i_1)))))
+                                                                (for-loop_0
+                                                                 0
+                                                                 0)))
+                                                             v_0)))))
+                                                   (read-pvector_0 #f))
+                                                 (if (unsafe-fx< index_0 37)
+                                                   (read-error
+                                                    "pvector node outside a pvector")
+                                                   (if (unsafe-fx< index_0 38)
+                                                     (let ((len_1
+                                                            (read-fasl-integer
+                                                             i_0)))
+                                                       (begin
+                                                         (check-len!
+                                                          len_1
+                                                          2
+                                                          i_0)
+                                                         (if (eqv? len_1 0)
+                                                           (core-intmap-empty)
+                                                           (let ((rev-entries_0
+                                                                  (letrec*
+                                                                   ((entry-loop_0
+                                                                     (|#%name|
+                                                                      entry-loop
+                                                                      (lambda (j_0
+                                                                               prev_0
+                                                                               acc_0)
+                                                                        (if (fx=
+                                                                             j_0
+                                                                             len_1)
+                                                                          acc_0
+                                                                          (let ((k_0
+                                                                                 (loop_0)))
+                                                                            (let ((val_0
+                                                                                   (loop_0)))
+                                                                              (begin
+                                                                                (if (exact-integer?
+                                                                                     k_0)
+                                                                                  (void)
+                                                                                  (read-error
+                                                                                   "non-integer intmap key"))
+                                                                                (if (if prev_0
+                                                                                      (not
+                                                                                       (<
+                                                                                        prev_0
+                                                                                        k_0))
+                                                                                      #f)
+                                                                                  (read-error
+                                                                                   "out-of-order intmap key")
+                                                                                  (void))
+                                                                                (let ((app_0
+                                                                                       (fx+
+                                                                                        j_0
+                                                                                        1)))
+                                                                                  (entry-loop_0
+                                                                                   app_0
+                                                                                   k_0
+                                                                                   (cons
+                                                                                    (cons
+                                                                                     k_0
+                                                                                     val_0)
+                                                                                    acc_0)))))))))))
+                                                                   (entry-loop_0
+                                                                    0
+                                                                    #f
+                                                                    '()))))
+                                                             (let ((vec_0
+                                                                    (make-vector
+                                                                     len_1)))
+                                                               (begin
+                                                                 (let ((start_0
+                                                                        (fx-
+                                                                         len_1
+                                                                         1)))
+                                                                   (letrec*
+                                                                    ((for-loop_0
+                                                                      (|#%name|
+                                                                       for-loop
+                                                                       (lambda (lst_0
+                                                                                pos_0)
+                                                                         (if (if (pair?
+                                                                                  lst_0)
+                                                                               (>
+                                                                                pos_0
+                                                                                -1)
+                                                                               #f)
+                                                                           (let ((kv_0
+                                                                                  (unsafe-car
+                                                                                   lst_0)))
+                                                                             (let ((rest_0
+                                                                                    (unsafe-cdr
+                                                                                     lst_0)))
+                                                                               (begin
+                                                                                 (vector-set!
+                                                                                  vec_0
+                                                                                  pos_0
+                                                                                  kv_0)
+                                                                                 (for-loop_0
+                                                                                  rest_0
+                                                                                  (+
+                                                                                   pos_0
+                                                                                   -1)))))
+                                                                           (values))))))
+                                                                    (for-loop_0
+                                                                     rev-entries_0
+                                                                     start_0)))
+                                                                 (void)
+                                                                 (core-sorted-vector->intmap
+                                                                  vec_0)))))))
+                                                     (if (unsafe-fx<
+                                                          index_0
+                                                          39)
+                                                       (box (loop_0))
+                                                       (box-immutable
+                                                        (loop_0))))))
+                                               (if (unsafe-fx< index_0 43)
+                                                 (if (unsafe-fx< index_0 41)
+                                                   (let ((key_0 (loop_0)))
+                                                     (let ((len_1
+                                                            (read-fasl-integer
+                                                             i_0)))
+                                                       (begin
+                                                         (check-len!
+                                                          len_1
+                                                          1
+                                                          i_0)
+                                                         (apply
+                                                          make-prefab-struct
+                                                          key_0
                                                           (reverse$1
+                                                           (letrec*
+                                                            ((for-loop_0
+                                                              (|#%name|
+                                                               for-loop
+                                                               (lambda (fold-var_0
+                                                                        pos_0)
+                                                                 (if (<
+                                                                      pos_0
+                                                                      len_1)
+                                                                   (let ((fold-var_1
+                                                                          (let ((fold-var_1
+                                                                                 (cons
+                                                                                  (loop_0)
+                                                                                  fold-var_0)))
+                                                                            (values
+                                                                             fold-var_1))))
+                                                                     (for-loop_0
+                                                                      fold-var_1
+                                                                      (+
+                                                                       pos_0
+                                                                       1)))
+                                                                   fold-var_0)))))
+                                                            (for-loop_0
+                                                             null
+                                                             0)))))))
+                                                   (if (unsafe-fx< index_0 42)
+                                                     (let ((ht_0
+                                                            (let ((tmp_0
+                                                                   (read-byte/no-eof
+                                                                    i_0)))
+                                                              (if (eq? tmp_0 0)
+                                                                (make-hasheq)
+                                                                (if (eq?
+                                                                     tmp_0
+                                                                     2)
+                                                                  (make-hasheqv)
+                                                                  (if (eq?
+                                                                       tmp_0
+                                                                       3)
+                                                                    (make-hashalw)
+                                                                    (make-hash)))))))
+                                                       (let ((len_1
+                                                              (read-fasl-integer
+                                                               i_0)))
+                                                         (begin
+                                                           (check-len!
+                                                            len_1
+                                                            2
+                                                            i_0)
+                                                           (letrec*
+                                                            ((for-loop_0
+                                                              (|#%name|
+                                                               for-loop
+                                                               (lambda (pos_0)
+                                                                 (if (<
+                                                                      pos_0
+                                                                      len_1)
+                                                                   (begin
+                                                                     (let ((app_0
+                                                                            (loop_0)))
+                                                                       (hash-set!
+                                                                        ht_0
+                                                                        app_0
+                                                                        (loop_0)))
+                                                                     (for-loop_0
+                                                                      (+
+                                                                       pos_0
+                                                                       1)))
+                                                                   (values))))))
+                                                            (for-loop_0 0))
+                                                           (void)
+                                                           ht_0)))
+                                                     (let ((ht_0
+                                                            (let ((tmp_0
+                                                                   (read-byte/no-eof
+                                                                    i_0)))
+                                                              (if (eq? tmp_0 0)
+                                                                hash2610
+                                                                (if (eq?
+                                                                     tmp_0
+                                                                     2)
+                                                                  hash2589
+                                                                  (if (eq?
+                                                                       tmp_0
+                                                                       3)
+                                                                    (hashalw)
+                                                                    hash2725))))))
+                                                       (let ((len_1
+                                                              (read-fasl-integer
+                                                               i_0)))
+                                                         (begin
+                                                           (check-len!
+                                                            len_1
+                                                            2
+                                                            i_0)
+                                                           (letrec*
+                                                            ((for-loop_0
+                                                              (|#%name|
+                                                               for-loop
+                                                               (lambda (ht_1
+                                                                        pos_0)
+                                                                 (if (<
+                                                                      pos_0
+                                                                      len_1)
+                                                                   (let ((ht_2
+                                                                          (let ((ht_2
+                                                                                 (let ((app_0
+                                                                                        (loop_0)))
+                                                                                   (hash-set
+                                                                                    ht_1
+                                                                                    app_0
+                                                                                    (loop_0)))))
+                                                                            (values
+                                                                             ht_2))))
+                                                                     (for-loop_0
+                                                                      ht_2
+                                                                      (+
+                                                                       pos_0
+                                                                       1)))
+                                                                   ht_1)))))
+                                                            (for-loop_0
+                                                             ht_0
+                                                             0)))))))
+                                                 (if (unsafe-fx< index_0 44)
+                                                   (let ((app_0 (loop_0)))
+                                                     (let ((app_1 (loop_0)))
+                                                       (let ((app_2 (loop_0)))
+                                                         (let ((app_3
+                                                                (loop_0)))
+                                                           (unsafe-make-srcloc
+                                                            app_0
+                                                            app_1
+                                                            app_2
+                                                            app_3
+                                                            (loop_0))))))
+                                                   (if (unsafe-fx< index_0 45)
+                                                     (let ((e_0 (loop_0)))
+                                                       (let ((s_0 (loop_0)))
+                                                         (let ((c_0
+                                                                (datum->correlated$1
+                                                                 e_0
+                                                                 (let ((app_0
+                                                                        (srcloc-source
+                                                                         s_0)))
+                                                                   (let ((app_1
+                                                                          (srcloc-line
+                                                                           s_0)))
+                                                                     (let ((app_2
+                                                                            (srcloc-column
+                                                                             s_0)))
+                                                                       (let ((app_3
+                                                                              (srcloc-position
+                                                                               s_0)))
+                                                                         (vector
+                                                                          app_0
+                                                                          app_1
+                                                                          app_2
+                                                                          app_3
+                                                                          (srcloc-span
+                                                                           s_0)))))))))
                                                            (let ((lst_0
                                                                   (loop_0)))
                                                              (letrec*
                                                               ((for-loop_0
                                                                 (|#%name|
                                                                  for-loop
-                                                                 (lambda (fold-var_0
+                                                                 (lambda (c_1
                                                                           lst_1)
                                                                    (if (pair?
                                                                         lst_1)
@@ -23905,124 +24566,108 @@
                                                                        (let ((rest_0
                                                                               (unsafe-cdr
                                                                                lst_1)))
-                                                                         (let ((fold-var_1
-                                                                                (let ((fold-var_1
-                                                                                       (cons
-                                                                                        (if (bytes?
-                                                                                             p_0)
-                                                                                          (bytes->path-element
-                                                                                           p_0)
-                                                                                          p_0)
-                                                                                        fold-var_0)))
+                                                                         (let ((c_2
+                                                                                (let ((c_2
+                                                                                       (let ((k_0
+                                                                                              (car
+                                                                                               p_0)))
+                                                                                         (let ((v_0
+                                                                                                (cdr
+                                                                                                 p_0)))
+                                                                                           (let ((k_1
+                                                                                                  k_0))
+                                                                                             (|#%app|
+                                                                                              syntax-property$3
+                                                                                              c_1
+                                                                                              k_1
+                                                                                              v_0))))))
                                                                                   (values
-                                                                                   fold-var_1))))
+                                                                                   c_2))))
                                                                            (for-loop_0
-                                                                            fold-var_1
+                                                                            c_2
                                                                             rest_0))))
-                                                                     fold-var_0)))))
+                                                                     c_1)))))
                                                               (for-loop_0
-                                                               null
+                                                               c_0
                                                                lst_0))))))
-                                                     (if wrt-dir_0
-                                                       (apply
-                                                        build-path
-                                                        wrt-dir_0
-                                                        rel-elems_0)
-                                                       (if (null? rel-elems_0)
-                                                         (build-path 'same)
-                                                         (apply
-                                                          build-path
-                                                          rel-elems_0))))))
-                                               (if (unsafe-fx< index_0 26)
-                                                 (intern_0
-                                                  (pregexp
-                                                   (read-fasl-string i_0)))
-                                                 (if (unsafe-fx< index_0 27)
-                                                   (intern_0
-                                                    (regexp
-                                                     (read-fasl-string i_0)))
-                                                   (intern_0
-                                                    (byte-pregexp
-                                                     (read-fasl-bytes i_0))))))
-                                             (if (unsafe-fx< index_0 30)
-                                               (if (unsafe-fx< index_0 29)
-                                                 (intern_0
-                                                  (byte-regexp
-                                                   (read-fasl-bytes i_0)))
-                                                 (let ((len_1
-                                                        (read-fasl-integer
-                                                         i_0)))
-                                                   (begin
-                                                     (check-len! len_1 1 i_0)
-                                                     (reverse$1
-                                                      (letrec*
-                                                       ((for-loop_0
-                                                         (|#%name|
-                                                          for-loop
-                                                          (lambda (fold-var_0
-                                                                   pos_0)
-                                                            (if (< pos_0 len_1)
-                                                              (let ((fold-var_1
-                                                                     (let ((fold-var_1
-                                                                            (cons
-                                                                             (loop_0)
-                                                                             fold-var_0)))
-                                                                       (values
-                                                                        fold-var_1))))
-                                                                (for-loop_0
-                                                                 fold-var_1
-                                                                 (+ pos_0 1)))
-                                                              fold-var_0)))))
-                                                       (for-loop_0 null 0))))))
-                                               (if (unsafe-fx< index_0 31)
-                                                 (let ((app_0 (loop_0)))
-                                                   (cons app_0 (loop_0)))
-                                                 (if (unsafe-fx< index_0 32)
-                                                   (let ((len_1
-                                                          (read-fasl-integer
-                                                           i_0)))
-                                                     (begin
-                                                       (check-len! len_1 1 i_0)
-                                                       (letrec*
-                                                        ((ploop_0
-                                                          (|#%name|
-                                                           ploop
-                                                           (lambda (len_2)
-                                                             (if (zero? len_2)
-                                                               (loop_0)
-                                                               (let ((app_0
-                                                                      (loop_0)))
-                                                                 (cons
-                                                                  app_0
-                                                                  (ploop_0
-                                                                   (sub1
-                                                                    len_2)))))))))
-                                                        (ploop_0 len_1))))
-                                                   (if (unsafe-fx< index_0 33)
-                                                     (let ((len_1
-                                                            (read-fasl-integer
-                                                             i_0)))
-                                                       (begin
-                                                         (check-len!
-                                                          len_1
-                                                          1
-                                                          i_0)
-                                                         (let ((vec_0
+                                                     (if (unsafe-fx<
+                                                          index_0
+                                                          46)
+                                                       unsafe-undefined
+                                                       (let ((key_0 (loop_0)))
+                                                         (let ((field-count_0
+                                                                (loop_0)))
+                                                           (begin
+                                                             (if (if (exact-nonnegative-integer?
+                                                                      field-count_0)
+                                                                   (<=
+                                                                    field-count_0
+                                                                    32768)
+                                                                   #f)
+                                                               (void)
+                                                               (read-error
+                                                                "bad prefab field count"))
+                                                             (prefab-key->struct-type
+                                                              key_0
+                                                              field-count_0))))))))))))))))
+                                 (read-pvector_0
+                                  (|#%name|
+                                   read-pvector
+                                   (lambda (inner?_0)
+                                     (let ((len_1 (read-fasl-integer i_0)))
+                                       (if (if inner?_0 (< len_1 2) #f)
+                                         (read-error
+                                          "bad inner pvector length"
+                                          "length"
+                                          len_1)
+                                         (if (eqv? len_1 0)
+                                           (core-pvector-empty)
+                                           (if (eqv? len_1 1)
+                                             (core-make-single-pvector
+                                              (loop_0))
+                                             (if (not
+                                                  pvector-structure-available?)
+                                               (read-error
+                                                "pvector encoding needs the pvector structure table")
+                                               (let ((shape_0
+                                                      (read-byte/no-eof i_0)))
+                                                 (begin
+                                                   (if (< shape_0 32)
+                                                     (void)
+                                                     (read-error
+                                                      "bad pvector shape"))
+                                                   (let ((prefix-len_0
+                                                          (add1
+                                                           (bitwise-and
+                                                            (arithmetic-shift
+                                                             shape_0
+                                                             -2)
+                                                            3))))
+                                                     (let ((suffix-len_0
+                                                            (add1
+                                                             (bitwise-and
+                                                              shape_0
+                                                              3))))
+                                                       (let ((read-item_0
+                                                              (if inner?_0
+                                                                read-node_0
+                                                                loop_0)))
+                                                         (let ((prefix_0
                                                                 (begin
                                                                   (if (exact-nonnegative-integer?
-                                                                       len_1)
+                                                                       prefix-len_0)
                                                                     (void)
                                                                     (1/raise-argument-error
                                                                      'for/vector
                                                                      "exact-nonnegative-integer?"
-                                                                     len_1))
+                                                                     prefix-len_0))
                                                                   (let ((v_0
                                                                          (make-vector
-                                                                          len_1
+                                                                          prefix-len_0
                                                                           0)))
                                                                     (begin
                                                                       (if (zero?
-                                                                           len_1)
+                                                                           prefix-len_0)
                                                                         (void)
                                                                         (letrec*
                                                                          ((for-loop_0
@@ -24032,14 +24677,15 @@
                                                                                      pos_0)
                                                                               (if (<
                                                                                    pos_0
-                                                                                   len_1)
+                                                                                   prefix-len_0)
                                                                                 (let ((i_2
                                                                                        (let ((i_2
                                                                                               (begin
                                                                                                 (unsafe-vector*-set!
                                                                                                  v_0
                                                                                                  i_1
-                                                                                                 (loop_0))
+                                                                                                 (|#%app|
+                                                                                                  read-item_0))
                                                                                                 (unsafe-fx+
                                                                                                  1
                                                                                                  i_1))))
@@ -24051,7 +24697,7 @@
                                                                                                    pos_0)))
                                                                                              (unsafe-fx=
                                                                                               i_2
-                                                                                              len_1)))
+                                                                                              prefix-len_0)))
                                                                                         #t
                                                                                         #f)
                                                                                     (for-loop_0
@@ -24065,799 +24711,225 @@
                                                                           0
                                                                           0)))
                                                                       v_0)))))
-                                                           (if (eqv? type_0 32)
-                                                             (vector->immutable-vector
-                                                              vec_0)
-                                                             vec_0))))
-                                                     (let ((len_1
-                                                            (read-fasl-integer
-                                                             i_0)))
-                                                       (begin
-                                                         (check-len!
-                                                          len_1
-                                                          8
-                                                          i_0)
-                                                         (begin
-                                                           (if (exact-nonnegative-integer?
-                                                                len_1)
-                                                             (void)
-                                                             (raise-argument-error
-                                                              'for/flvector
-                                                              "exact-nonnegative-integer?"
-                                                              len_1))
-                                                           (let ((v_0
-                                                                  (make-flvector
-                                                                   len_1
-                                                                   0.0)))
-                                                             (begin
-                                                               (if (zero?
-                                                                    len_1)
-                                                                 (void)
-                                                                 (letrec*
-                                                                  ((for-loop_0
-                                                                    (|#%name|
-                                                                     for-loop
-                                                                     (lambda (i_1
-                                                                              pos_0)
-                                                                       (if (<
-                                                                            pos_0
-                                                                            len_1)
-                                                                         (let ((i_2
-                                                                                (let ((i_2
-                                                                                       (begin
-                                                                                         (let ((elem_0
-                                                                                                (read-fasl-flonum
-                                                                                                 i_0)))
-                                                                                           (if (flonum?
-                                                                                                elem_0)
-                                                                                             (unsafe-flvector-set!
-                                                                                              v_0
-                                                                                              i_1
-                                                                                              elem_0)
-                                                                                             (raise-argument-error
-                                                                                              'for*/vector
-                                                                                              "flonum?"
-                                                                                              elem_0)))
-                                                                                         (unsafe-fx+
-                                                                                          1
-                                                                                          i_1))))
-                                                                                  (values
-                                                                                   i_2))))
-                                                                           (if (if (not
-                                                                                    (let ((x_0
-                                                                                           (list
-                                                                                            pos_0)))
-                                                                                      (unsafe-fx=
-                                                                                       i_2
-                                                                                       len_1)))
-                                                                                 #t
-                                                                                 #f)
+                                                           (let ((middle_0
+                                                                  (if (bitwise-bit-set?
+                                                                       shape_0
+                                                                       4)
+                                                                    (read-structure_0
+                                                                     #t)
+                                                                    #f)))
+                                                             (let ((suffix_0
+                                                                    (begin
+                                                                      (if (exact-nonnegative-integer?
+                                                                           suffix-len_0)
+                                                                        (void)
+                                                                        (1/raise-argument-error
+                                                                         'for/vector
+                                                                         "exact-nonnegative-integer?"
+                                                                         suffix-len_0))
+                                                                      (let ((v_0
+                                                                             (make-vector
+                                                                              suffix-len_0
+                                                                              0)))
+                                                                        (begin
+                                                                          (if (zero?
+                                                                               suffix-len_0)
+                                                                            (void)
+                                                                            (letrec*
+                                                                             ((for-loop_0
+                                                                               (|#%name|
+                                                                                for-loop
+                                                                                (lambda (i_1
+                                                                                         pos_0)
+                                                                                  (if (<
+                                                                                       pos_0
+                                                                                       suffix-len_0)
+                                                                                    (let ((i_2
+                                                                                           (let ((i_2
+                                                                                                  (begin
+                                                                                                    (unsafe-vector*-set!
+                                                                                                     v_0
+                                                                                                     i_1
+                                                                                                     (|#%app|
+                                                                                                      read-item_0))
+                                                                                                    (unsafe-fx+
+                                                                                                     1
+                                                                                                     i_1))))
+                                                                                             (values
+                                                                                              i_2))))
+                                                                                      (if (if (not
+                                                                                               (let ((x_0
+                                                                                                      (list
+                                                                                                       pos_0)))
+                                                                                                 (unsafe-fx=
+                                                                                                  i_2
+                                                                                                  suffix-len_0)))
+                                                                                            #t
+                                                                                            #f)
+                                                                                        (for-loop_0
+                                                                                         i_2
+                                                                                         (+
+                                                                                          pos_0
+                                                                                          1))
+                                                                                        i_2))
+                                                                                    i_1)))))
                                                                              (for-loop_0
-                                                                              i_2
-                                                                              (+
-                                                                               pos_0
-                                                                               1))
-                                                                             i_2))
-                                                                         i_1)))))
-                                                                  (for-loop_0
-                                                                   0
-                                                                   0)))
-                                                               v_0))))))))))
-                                           (if (unsafe-fx< index_0 40)
-                                             (if (unsafe-fx< index_0 36)
-                                               (if (unsafe-fx< index_0 35)
-                                                 (let ((len_1
-                                                        (read-fasl-integer
-                                                         i_0)))
-                                                   (begin
-                                                     (check-len! len_1 1 i_0)
-                                                     (begin
-                                                       (if (exact-nonnegative-integer?
-                                                            len_1)
-                                                         (void)
-                                                         (raise-argument-error
-                                                          'for/fxvector
-                                                          "exact-nonnegative-integer?"
-                                                          len_1))
-                                                       (let ((v_0
-                                                              (make-fxvector
-                                                               len_1
-                                                               0)))
-                                                         (begin
-                                                           (if (zero? len_1)
-                                                             (void)
-                                                             (letrec*
-                                                              ((for-loop_0
-                                                                (|#%name|
-                                                                 for-loop
-                                                                 (lambda (i_1
-                                                                          pos_0)
-                                                                   (if (<
-                                                                        pos_0
-                                                                        len_1)
-                                                                     (let ((i_2
-                                                                            (let ((i_2
-                                                                                   (begin
-                                                                                     (let ((elem_0
-                                                                                            (read-fasl-integer
-                                                                                             i_0)))
-                                                                                       (if (fixnum?
-                                                                                            elem_0)
-                                                                                         (unsafe-fxvector-set!
-                                                                                          v_0
-                                                                                          i_1
-                                                                                          elem_0)
-                                                                                         (raise-argument-error
-                                                                                          'for*/vector
-                                                                                          "fixnum?"
-                                                                                          elem_0)))
-                                                                                     (unsafe-fx+
-                                                                                      1
-                                                                                      i_1))))
-                                                                              (values
-                                                                               i_2))))
-                                                                       (if (if (not
-                                                                                (let ((x_0
-                                                                                       (list
-                                                                                        pos_0)))
-                                                                                  (unsafe-fx=
-                                                                                   i_2
-                                                                                   len_1)))
-                                                                             #t
-                                                                             #f)
-                                                                         (for-loop_0
-                                                                          i_2
-                                                                          (+
-                                                                           pos_0
-                                                                           1))
-                                                                         i_2))
-                                                                     i_1)))))
-                                                              (for-loop_0
-                                                               0
-                                                               0)))
-                                                           v_0)))))
-                                                 (read-pvector_0 #f))
-                                               (if (unsafe-fx< index_0 37)
-                                                 (read-error
-                                                  "pvector node outside a pvector")
-                                                 (if (unsafe-fx< index_0 38)
-                                                   (let ((len_1
-                                                          (read-fasl-integer
-                                                           i_0)))
-                                                     (begin
-                                                       (check-len! len_1 2 i_0)
-                                                       (if (eqv? len_1 0)
-                                                         (core-intmap-empty)
-                                                         (let ((rev-entries_0
-                                                                (letrec*
-                                                                 ((entry-loop_0
-                                                                   (|#%name|
-                                                                    entry-loop
-                                                                    (lambda (j_0
-                                                                             prev_0
-                                                                             acc_0)
-                                                                      (if (fx=
-                                                                           j_0
-                                                                           len_1)
-                                                                        acc_0
-                                                                        (let ((k_0
-                                                                               (loop_0)))
-                                                                          (let ((val_0
-                                                                                 (loop_0)))
-                                                                            (begin
-                                                                              (if (exact-integer?
-                                                                                   k_0)
-                                                                                (void)
-                                                                                (read-error
-                                                                                 "non-integer intmap key"))
-                                                                              (if (if prev_0
-                                                                                    (not
-                                                                                     (<
-                                                                                      prev_0
-                                                                                      k_0))
-                                                                                    #f)
-                                                                                (read-error
-                                                                                 "out-of-order intmap key")
-                                                                                (void))
-                                                                              (let ((app_0
-                                                                                     (fx+
-                                                                                      j_0
-                                                                                      1)))
-                                                                                (entry-loop_0
-                                                                                 app_0
-                                                                                 k_0
-                                                                                 (cons
-                                                                                  (cons
-                                                                                   k_0
-                                                                                   val_0)
-                                                                                  acc_0)))))))))))
-                                                                 (entry-loop_0
-                                                                  0
-                                                                  #f
-                                                                  '()))))
-                                                           (let ((vec_0
-                                                                  (make-vector
-                                                                   len_1)))
-                                                             (begin
-                                                               (let ((start_0
-                                                                      (fx-
-                                                                       len_1
-                                                                       1)))
-                                                                 (letrec*
-                                                                  ((for-loop_0
-                                                                    (|#%name|
-                                                                     for-loop
-                                                                     (lambda (lst_0
-                                                                              pos_0)
-                                                                       (if (if (pair?
-                                                                                lst_0)
-                                                                             (>
-                                                                              pos_0
-                                                                              -1)
-                                                                             #f)
-                                                                         (let ((kv_0
-                                                                                (unsafe-car
-                                                                                 lst_0)))
-                                                                           (let ((rest_0
-                                                                                  (unsafe-cdr
-                                                                                   lst_0)))
-                                                                             (begin
-                                                                               (vector-set!
-                                                                                vec_0
-                                                                                pos_0
-                                                                                kv_0)
-                                                                               (for-loop_0
-                                                                                rest_0
-                                                                                (+
-                                                                                 pos_0
-                                                                                 -1)))))
-                                                                         (values))))))
-                                                                  (for-loop_0
-                                                                   rev-entries_0
-                                                                   start_0)))
-                                                               (void)
-                                                               (core-sorted-vector->intmap
-                                                                vec_0)))))))
-                                                   (if (unsafe-fx< index_0 39)
-                                                     (box (loop_0))
-                                                     (box-immutable
-                                                      (loop_0))))))
-                                             (if (unsafe-fx< index_0 43)
-                                               (if (unsafe-fx< index_0 41)
-                                                 (let ((key_0 (loop_0)))
-                                                   (let ((len_1
-                                                          (read-fasl-integer
-                                                           i_0)))
-                                                     (begin
-                                                       (check-len! len_1 1 i_0)
-                                                       (apply
-                                                        make-prefab-struct
-                                                        key_0
-                                                        (reverse$1
-                                                         (letrec*
-                                                          ((for-loop_0
-                                                            (|#%name|
-                                                             for-loop
-                                                             (lambda (fold-var_0
-                                                                      pos_0)
-                                                               (if (<
-                                                                    pos_0
-                                                                    len_1)
-                                                                 (let ((fold-var_1
-                                                                        (let ((fold-var_1
-                                                                               (cons
-                                                                                (loop_0)
-                                                                                fold-var_0)))
-                                                                          (values
-                                                                           fold-var_1))))
-                                                                   (for-loop_0
-                                                                    fold-var_1
-                                                                    (+
-                                                                     pos_0
-                                                                     1)))
-                                                                 fold-var_0)))))
-                                                          (for-loop_0
-                                                           null
-                                                           0)))))))
-                                                 (if (unsafe-fx< index_0 42)
-                                                   (let ((ht_0
-                                                          (let ((tmp_0
-                                                                 (read-byte/no-eof
-                                                                  i_0)))
-                                                            (if (eq? tmp_0 0)
-                                                              (make-hasheq)
-                                                              (if (eq? tmp_0 2)
-                                                                (make-hasheqv)
-                                                                (if (eq?
-                                                                     tmp_0
-                                                                     3)
-                                                                  (make-hashalw)
-                                                                  (make-hash)))))))
-                                                     (let ((len_1
-                                                            (read-fasl-integer
-                                                             i_0)))
-                                                       (begin
-                                                         (check-len!
-                                                          len_1
-                                                          2
-                                                          i_0)
-                                                         (letrec*
-                                                          ((for-loop_0
-                                                            (|#%name|
-                                                             for-loop
-                                                             (lambda (pos_0)
-                                                               (if (<
-                                                                    pos_0
-                                                                    len_1)
-                                                                 (begin
-                                                                   (let ((app_0
-                                                                          (loop_0)))
-                                                                     (hash-set!
-                                                                      ht_0
-                                                                      app_0
-                                                                      (loop_0)))
-                                                                   (for-loop_0
-                                                                    (+
-                                                                     pos_0
-                                                                     1)))
-                                                                 (values))))))
-                                                          (for-loop_0 0))
-                                                         (void)
-                                                         ht_0)))
-                                                   (let ((ht_0
-                                                          (let ((tmp_0
-                                                                 (read-byte/no-eof
-                                                                  i_0)))
-                                                            (if (eq? tmp_0 0)
-                                                              hash2610
-                                                              (if (eq? tmp_0 2)
-                                                                hash2589
-                                                                (if (eq?
-                                                                     tmp_0
-                                                                     3)
-                                                                  (hashalw)
-                                                                  hash2725))))))
-                                                     (let ((len_1
-                                                            (read-fasl-integer
-                                                             i_0)))
-                                                       (begin
-                                                         (check-len!
-                                                          len_1
-                                                          2
-                                                          i_0)
-                                                         (letrec*
-                                                          ((for-loop_0
-                                                            (|#%name|
-                                                             for-loop
-                                                             (lambda (ht_1
-                                                                      pos_0)
-                                                               (if (<
-                                                                    pos_0
-                                                                    len_1)
-                                                                 (let ((ht_2
-                                                                        (let ((ht_2
-                                                                               (let ((app_0
-                                                                                      (loop_0)))
-                                                                                 (hash-set
-                                                                                  ht_1
-                                                                                  app_0
-                                                                                  (loop_0)))))
-                                                                          (values
-                                                                           ht_2))))
-                                                                   (for-loop_0
-                                                                    ht_2
-                                                                    (+
-                                                                     pos_0
-                                                                     1)))
-                                                                 ht_1)))))
-                                                          (for-loop_0
-                                                           ht_0
-                                                           0)))))))
-                                               (if (unsafe-fx< index_0 44)
-                                                 (let ((app_0 (loop_0)))
-                                                   (let ((app_1 (loop_0)))
-                                                     (let ((app_2 (loop_0)))
-                                                       (let ((app_3 (loop_0)))
-                                                         (unsafe-make-srcloc
-                                                          app_0
-                                                          app_1
-                                                          app_2
-                                                          app_3
-                                                          (loop_0))))))
-                                                 (if (unsafe-fx< index_0 45)
-                                                   (let ((e_0 (loop_0)))
-                                                     (let ((s_0 (loop_0)))
-                                                       (let ((c_0
-                                                              (datum->correlated$1
-                                                               e_0
-                                                               (let ((app_0
-                                                                      (srcloc-source
-                                                                       s_0)))
-                                                                 (let ((app_1
-                                                                        (srcloc-line
-                                                                         s_0)))
-                                                                   (let ((app_2
-                                                                          (srcloc-column
-                                                                           s_0)))
-                                                                     (let ((app_3
-                                                                            (srcloc-position
-                                                                             s_0)))
-                                                                       (vector
-                                                                        app_0
-                                                                        app_1
-                                                                        app_2
-                                                                        app_3
-                                                                        (srcloc-span
-                                                                         s_0)))))))))
-                                                         (let ((lst_0
-                                                                (loop_0)))
-                                                           (letrec*
-                                                            ((for-loop_0
-                                                              (|#%name|
-                                                               for-loop
-                                                               (lambda (c_1
-                                                                        lst_1)
-                                                                 (if (pair?
-                                                                      lst_1)
-                                                                   (let ((p_0
-                                                                          (unsafe-car
-                                                                           lst_1)))
-                                                                     (let ((rest_0
-                                                                            (unsafe-cdr
-                                                                             lst_1)))
-                                                                       (let ((c_2
-                                                                              (let ((c_2
-                                                                                     (let ((k_0
-                                                                                            (car
-                                                                                             p_0)))
-                                                                                       (let ((v_0
-                                                                                              (cdr
-                                                                                               p_0)))
-                                                                                         (let ((k_1
-                                                                                                k_0))
-                                                                                           (|#%app|
-                                                                                            syntax-property$3
-                                                                                            c_1
-                                                                                            k_1
-                                                                                            v_0))))))
-                                                                                (values
-                                                                                 c_2))))
-                                                                         (for-loop_0
-                                                                          c_2
-                                                                          rest_0))))
-                                                                   c_1)))))
-                                                            (for-loop_0
-                                                             c_0
-                                                             lst_0))))))
-                                                   (if (unsafe-fx< index_0 46)
-                                                     unsafe-undefined
-                                                     (let ((key_0 (loop_0)))
-                                                       (let ((field-count_0
-                                                              (loop_0)))
-                                                         (begin
-                                                           (if (if (exact-nonnegative-integer?
-                                                                    field-count_0)
-                                                                 (<=
-                                                                  field-count_0
-                                                                  32768)
-                                                                 #f)
-                                                             (void)
-                                                             (read-error
-                                                              "bad prefab field count"))
-                                                           (prefab-key->struct-type
-                                                            key_0
-                                                            field-count_0))))))))))))))))
-                               (read-pvector_0
-                                (|#%name|
-                                 read-pvector
-                                 (lambda (inner?_0)
-                                   (let ((len_1 (read-fasl-integer i_0)))
-                                     (if (if inner?_0 (< len_1 2) #f)
-                                       (read-error
-                                        "bad inner pvector length"
-                                        "length"
-                                        len_1)
-                                       (if (eqv? len_1 0)
-                                         (core-pvector-empty)
-                                         (if (eqv? len_1 1)
-                                           (core-make-single-pvector (loop_0))
-                                           (if (not
-                                                pvector-structure-available?)
-                                             (read-error
-                                              "pvector encoding needs the pvector structure table")
-                                             (let ((shape_0
-                                                    (read-byte/no-eof i_0)))
-                                               (begin
-                                                 (if (< shape_0 32)
-                                                   (void)
-                                                   (read-error
-                                                    "bad pvector shape"))
-                                                 (let ((prefix-len_0
-                                                        (add1
-                                                         (bitwise-and
-                                                          (arithmetic-shift
-                                                           shape_0
-                                                           -2)
-                                                          3))))
-                                                   (let ((suffix-len_0
-                                                          (add1
-                                                           (bitwise-and
-                                                            shape_0
-                                                            3))))
-                                                     (let ((read-item_0
-                                                            (if inner?_0
-                                                              read-node_0
-                                                              loop_0)))
-                                                       (let ((prefix_0
-                                                              (begin
-                                                                (if (exact-nonnegative-integer?
-                                                                     prefix-len_0)
-                                                                  (void)
-                                                                  (1/raise-argument-error
-                                                                   'for/vector
-                                                                   "exact-nonnegative-integer?"
-                                                                   prefix-len_0))
-                                                                (let ((v_0
-                                                                       (make-vector
-                                                                        prefix-len_0
-                                                                        0)))
-                                                                  (begin
-                                                                    (if (zero?
-                                                                         prefix-len_0)
-                                                                      (void)
-                                                                      (letrec*
-                                                                       ((for-loop_0
-                                                                         (|#%name|
-                                                                          for-loop
-                                                                          (lambda (i_1
-                                                                                   pos_0)
-                                                                            (if (<
-                                                                                 pos_0
-                                                                                 prefix-len_0)
-                                                                              (let ((i_2
-                                                                                     (let ((i_2
-                                                                                            (begin
-                                                                                              (unsafe-vector*-set!
-                                                                                               v_0
-                                                                                               i_1
-                                                                                               (|#%app|
-                                                                                                read-item_0))
-                                                                                              (unsafe-fx+
-                                                                                               1
-                                                                                               i_1))))
-                                                                                       (values
-                                                                                        i_2))))
-                                                                                (if (if (not
-                                                                                         (let ((x_0
-                                                                                                (list
-                                                                                                 pos_0)))
-                                                                                           (unsafe-fx=
-                                                                                            i_2
-                                                                                            prefix-len_0)))
-                                                                                      #t
-                                                                                      #f)
-                                                                                  (for-loop_0
-                                                                                   i_2
-                                                                                   (+
-                                                                                    pos_0
-                                                                                    1))
-                                                                                  i_2))
-                                                                              i_1)))))
-                                                                       (for-loop_0
-                                                                        0
-                                                                        0)))
-                                                                    v_0)))))
-                                                         (let ((middle_0
-                                                                (if (bitwise-bit-set?
-                                                                     shape_0
-                                                                     4)
-                                                                  (read-structure_0
-                                                                   #t)
-                                                                  #f)))
-                                                           (let ((suffix_0
-                                                                  (begin
-                                                                    (if (exact-nonnegative-integer?
-                                                                         suffix-len_0)
-                                                                      (void)
-                                                                      (1/raise-argument-error
-                                                                       'for/vector
-                                                                       "exact-nonnegative-integer?"
-                                                                       suffix-len_0))
-                                                                    (let ((v_0
-                                                                           (make-vector
-                                                                            suffix-len_0
-                                                                            0)))
-                                                                      (begin
-                                                                        (if (zero?
-                                                                             suffix-len_0)
-                                                                          (void)
-                                                                          (letrec*
-                                                                           ((for-loop_0
-                                                                             (|#%name|
-                                                                              for-loop
-                                                                              (lambda (i_1
-                                                                                       pos_0)
-                                                                                (if (<
-                                                                                     pos_0
-                                                                                     suffix-len_0)
-                                                                                  (let ((i_2
-                                                                                         (let ((i_2
-                                                                                                (begin
-                                                                                                  (unsafe-vector*-set!
-                                                                                                   v_0
-                                                                                                   i_1
-                                                                                                   (|#%app|
-                                                                                                    read-item_0))
-                                                                                                  (unsafe-fx+
-                                                                                                   1
-                                                                                                   i_1))))
-                                                                                           (values
-                                                                                            i_2))))
-                                                                                    (if (if (not
-                                                                                             (let ((x_0
-                                                                                                    (list
-                                                                                                     pos_0)))
-                                                                                               (unsafe-fx=
-                                                                                                i_2
-                                                                                                suffix-len_0)))
-                                                                                          #t
-                                                                                          #f)
-                                                                                      (for-loop_0
-                                                                                       i_2
-                                                                                       (+
-                                                                                        pos_0
-                                                                                        1))
-                                                                                      i_2))
-                                                                                  i_1)))))
-                                                                           (for-loop_0
-                                                                            0
-                                                                            0)))
-                                                                        v_0)))))
-                                                             (begin
-                                                               (if (if (not
-                                                                        inner?_0)
-                                                                     (if middle_0
-                                                                       (if (|#%app|
-                                                                            pvector-node?
-                                                                            middle_0)
-                                                                         (<
-                                                                          (|#%app|
-                                                                           pvector-node-kind
-                                                                           middle_0)
-                                                                          4)
+                                                                              0
+                                                                              0)))
+                                                                          v_0)))))
+                                                               (begin
+                                                                 (if (if (not
+                                                                          inner?_0)
+                                                                       (if middle_0
+                                                                         (if (|#%app|
+                                                                              pvector-node?
+                                                                              middle_0)
+                                                                           (<
+                                                                            (|#%app|
+                                                                             pvector-node-kind
+                                                                             middle_0)
+                                                                            4)
+                                                                           #f)
                                                                          #f)
                                                                        #f)
-                                                                     #f)
-                                                                 (read-error
-                                                                  "unsupported pvector encoding")
-                                                                 (void))
-                                                               (let ((pv_0
-                                                                      (|#%app|
-                                                                       make-pvector-deep
-                                                                       prefix_0
-                                                                       middle_0
-                                                                       suffix_0)))
-                                                                 (begin
-                                                                   (if (eqv?
-                                                                        len_1
-                                                                        (core-pvector-length
-                                                                         pv_0))
-                                                                     (void)
-                                                                     (read-error
-                                                                      "pvector length mismatch"))
-                                                                   pv_0)))))))))))))))))))
-                               (read-node_0
-                                (|#%name|
-                                 read-node
-                                 (lambda () (read-structure_0 #f))))
-                               (read-structure_0
-                                (|#%name|
-                                 read-structure
-                                 (lambda (allow-deep?_0)
-                                   (let ((type_0 (read-byte/no-eof i_0)))
-                                     (let ((check_0
-                                            (|#%name|
-                                             check
-                                             (lambda (v_0)
-                                               (begin
-                                                 (if (if (not allow-deep?_0)
-                                                       (core-pvector? v_0)
-                                                       #f)
-                                                   (read-error
-                                                    "expected a pvector node")
-                                                   (void))
-                                                 v_0)))))
-                                       (if (eq? type_0 1)
-                                         (let ((pos_0 (read-fasl-integer i_0)))
-                                           (let ((v_0
-                                                  (check_0
-                                                   (read-structure_0
-                                                    allow-deep?_0))))
-                                             (begin
-                                               (if (< pos_0 shared-count_0)
-                                                 (void)
-                                                 (read-error
-                                                  "bad graph index"))
-                                               (vector-set! shared_0 pos_0 v_0)
-                                               (if node-position?_0
-                                                 (void)
-                                                 (set! node-position?_0
-                                                   (make-vector
-                                                    shared-count_0
-                                                    #f)))
-                                               (vector-set!
-                                                node-position?_0
-                                                pos_0
-                                                #t)
-                                               v_0)))
-                                         (if (eq? type_0 2)
+                                                                   (read-error
+                                                                    "unsupported pvector encoding")
+                                                                   (void))
+                                                                 (let ((pv_0
+                                                                        (|#%app|
+                                                                         make-pvector-deep
+                                                                         prefix_0
+                                                                         middle_0
+                                                                         suffix_0)))
+                                                                   (begin
+                                                                     (if (eqv?
+                                                                          len_1
+                                                                          (core-pvector-length
+                                                                           pv_0))
+                                                                       (void)
+                                                                       (read-error
+                                                                        "pvector length mismatch"))
+                                                                     pv_0)))))))))))))))))))
+                                 (read-node_0
+                                  (|#%name|
+                                   read-node
+                                   (lambda () (read-structure_0 #f))))
+                                 (read-structure_0
+                                  (|#%name|
+                                   read-structure
+                                   (lambda (allow-deep?_0)
+                                     (let ((type_0 (read-byte/no-eof i_0)))
+                                       (let ((check_0
+                                              (|#%name|
+                                               check
+                                               (lambda (v_0)
+                                                 (begin
+                                                   (if (if (not allow-deep?_0)
+                                                         (core-pvector? v_0)
+                                                         #f)
+                                                     (read-error
+                                                      "expected a pvector node")
+                                                     (void))
+                                                   v_0)))))
+                                         (if (eq? type_0 1)
                                            (let ((pos_0
                                                   (read-fasl-integer i_0)))
-                                             (begin
-                                               (if (< pos_0 shared-count_0)
-                                                 (void)
-                                                 (read-error
-                                                  "bad graph index"))
-                                               (if (if node-position?_0
-                                                     (vector-ref
-                                                      node-position?_0
-                                                      pos_0)
-                                                     #f)
-                                                 (void)
-                                                 (read-error
-                                                  "expected a pvector node"))
-                                               (check_0
-                                                (vector-ref shared_0 pos_0))))
-                                           (if (eq? type_0 45)
-                                             (begin
-                                               (if allow-deep?_0
-                                                 (void)
-                                                 (read-error
-                                                  "expected a pvector node"))
-                                               (read-pvector_0 #t))
-                                             (if (eq? type_0 46)
-                                               (let ((kind_0
-                                                      (read-byte/no-eof i_0)))
-                                                 (if (eq? kind_0 6)
-                                                   (let ((app_0 (loop_0)))
-                                                     (|#%app|
-                                                      make-pvector-leaf-node
-                                                      app_0
-                                                      (loop_0)))
-                                                   (if (eq? kind_0 7)
+                                             (let ((v_0
+                                                    (check_0
+                                                     (read-structure_0
+                                                      allow-deep?_0))))
+                                               (begin
+                                                 (if (< pos_0 shared-count_0)
+                                                   (void)
+                                                   (read-error
+                                                    "bad graph index"))
+                                                 (vector-set!
+                                                  shared_0
+                                                  pos_0
+                                                  v_0)
+                                                 (if node-position?_0
+                                                   (void)
+                                                   (set! node-position?_0
+                                                     (make-vector
+                                                      shared-count_0
+                                                      #f)))
+                                                 (vector-set!
+                                                  node-position?_0
+                                                  pos_0
+                                                  #t)
+                                                 v_0)))
+                                           (if (eq? type_0 2)
+                                             (let ((pos_0
+                                                    (read-fasl-integer i_0)))
+                                               (begin
+                                                 (if (< pos_0 shared-count_0)
+                                                   (void)
+                                                   (read-error
+                                                    "bad graph index"))
+                                                 (if (if node-position?_0
+                                                       (vector-ref
+                                                        node-position?_0
+                                                        pos_0)
+                                                       #f)
+                                                   (void)
+                                                   (read-error
+                                                    "expected a pvector node"))
+                                                 (check_0
+                                                  (vector-ref
+                                                   shared_0
+                                                   pos_0))))
+                                             (if (eq? type_0 45)
+                                               (begin
+                                                 (if allow-deep?_0
+                                                   (void)
+                                                   (read-error
+                                                    "expected a pvector node"))
+                                                 (read-pvector_0 #t))
+                                               (if (eq? type_0 46)
+                                                 (let ((kind_0
+                                                        (read-byte/no-eof
+                                                         i_0)))
+                                                   (if (eq? kind_0 6)
                                                      (let ((app_0 (loop_0)))
-                                                       (let ((app_1 (loop_0)))
-                                                         (|#%app|
-                                                          make-pvector-leaf-node
-                                                          app_0
-                                                          app_1
-                                                          (loop_0))))
-                                                     (if (eq? kind_0 2)
-                                                       (let ((app_0
-                                                              (read-node_0)))
-                                                         (|#%app|
-                                                          make-pvector-link-node
-                                                          app_0
-                                                          (read-node_0)))
-                                                       (if (eq? kind_0 3)
+                                                       (|#%app|
+                                                        make-pvector-leaf-node
+                                                        app_0
+                                                        (loop_0)))
+                                                     (if (eq? kind_0 7)
+                                                       (let ((app_0 (loop_0)))
+                                                         (let ((app_1
+                                                                (loop_0)))
+                                                           (|#%app|
+                                                            make-pvector-leaf-node
+                                                            app_0
+                                                            app_1
+                                                            (loop_0))))
+                                                       (if (eq? kind_0 2)
                                                          (let ((app_0
                                                                 (read-node_0)))
-                                                           (let ((app_1
+                                                           (|#%app|
+                                                            make-pvector-link-node
+                                                            app_0
+                                                            (read-node_0)))
+                                                         (if (eq? kind_0 3)
+                                                           (let ((app_0
                                                                   (read-node_0)))
-                                                             (|#%app|
-                                                              make-pvector-link-node
-                                                              app_0
-                                                              app_1
-                                                              (read-node_0))))
-                                                         (read-error
-                                                          "bad pvector node kind"
-                                                          "kind"
-                                                          kind_0))))))
-                                               (read-error
-                                                "expected a pvector node"
-                                                "tag"
-                                                type_0)))))))))))
-                              (loop_0)))))))))))))))))
+                                                             (let ((app_1
+                                                                    (read-node_0)))
+                                                               (|#%app|
+                                                                make-pvector-link-node
+                                                                app_0
+                                                                app_1
+                                                                (read-node_0))))
+                                                           (read-error
+                                                            "bad pvector node kind"
+                                                            "kind"
+                                                            kind_0))))))
+                                                 (read-error
+                                                  "expected a pvector node"
+                                                  "tag"
+                                                  type_0)))))))))))
+                                (loop_0))))))))))))))))))
 (define write-fasl-integer
   (lambda (i_0 o_0)
     (if (<= -124 i_0 127)
