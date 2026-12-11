@@ -826,7 +826,8 @@
    [(copy)
     (copy-bytes record-data (- len ptr_bytes))]
    [else
-    ;; record-type descriptor was forwarded already; a dirty sweep
+    ;; record-type descriptor was forwarded already (by `trace-early-rtd`,
+    ;; which a dirty sweep does only with `all-fields?`); a dirty sweep
     ;; visits only mutable fields, except with `all-fields?`, which a
     ;; region-local collection needs because it moves objects that an
     ;; old record's immutable fields can refer to
@@ -870,7 +871,15 @@
          (set! (* pp) (TO_PTR (+ (cast uptr obj) offset)))]
         [else
          (case-flag as-dirty?
-          [on]
+          [on
+           (case-flag all-fields?
+            ;; the bignum mask can be an object that a region-local
+            ;; collection moves, and then its start is a forwarding
+            ;; marker; the type may not be swept yet, so the mask is
+            ;; relocated here, in the local variable (the type's own
+            ;; field is updated by the type's sweep)
+            [on (trace (just num))]
+            [off])]
           [off
            (case-mode
             [(sweep)
@@ -1566,8 +1575,20 @@
                             off)])
               (statements (append body (cdr l)) config))]
            [`(trace-early-rtd ,field)
-            (code (case (and (not (lookup 'as-dirty? config #f))
-                             (lookup 'mode config))
+            (code (case (if (lookup 'as-dirty? config #f)
+                            ;; a dirty sweep leaves the type alone, since an
+                            ;; old record's type is not younger than the
+                            ;; record; a region-local collection moves old
+                            ;; objects, a record type among them, so its dirty
+                            ;; sweep (`all-fields?`) relocates the type before
+                            ;; the fields are read through it (in a parallel
+                            ;; collector, relocation can be deferred instead,
+                            ;; but that collector does no region-local
+                            ;; collection: see `ENABLE_REGION_GC` in "gc.c")
+                            (and (lookup 'all-fields? config #f) 'dirty-all)
+                            (lookup 'mode config))
+                    [(dirty-all)
+                     (statements `((trace ,field)) config)]
                     [(copy mark)
                      (cond
                        [(lookup 'counts? config #f)
