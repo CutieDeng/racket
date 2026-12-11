@@ -199,7 +199,7 @@
   (define last-write (list-ref ins (last writes-x1)))
   (check-regexp-match #px"^(umulh x1,|mov x1, x[0-9]+$)" last-write (format "~s" ins)))
 
-(test-case "F7: 只读 x1 的函数里 x1 读完之后照常可分配 (对照)"
+(test-case "F7: 只读 x1 的函数输出不变 (对照)"
   (define-values (code msgs out)
     (run-cli (lines ".asmp.function f7r abi=aapcs64 export"
                     "f7r:"
@@ -209,6 +209,64 @@
                     ".asmp.end_function")))
   (check-equal? code 0 msgs)
   (check-equal? (function-instructions out "f7r") '("add x0, x0, x1" "ret")))
+
+;; 没有签名的函数可以把入口的 x1 原样作为 x0:x1 返回的高半: 函数体不写 x1 (读或不读) 时
+;; ret 仍读它, 寄存器压力下虚拟寄存器不分到 x1。原先只在函数体写过 x1 或有调用时才读,
+;; 14 个同时活着的临时值里有一个分到 x1 (add x1, x15, #10)。
+(define (f7-passthrough name first-line)
+  (lines (format ".asmp.function ~a abi=aapcs64 export" name)
+         (format "~a:" name)
+         first-line
+         (rng 14 (lambda (i) (format "  add x.t~a, x.t, #~a" i (add1 i))))
+         "  mov x.s, #0"
+         (rng 14 (lambda (i) (format "  add x.s, x.s, x.t~a" i)))
+         "  mov x0, x.s"
+         "  ret"
+         ".asmp.end_function"))
+
+(define (writes-x1 ins)
+  (for/list ([l (in-list ins)] #:when (regexp-match? #px"^[a-z0-9.]+ [xw]1," l)) l))
+
+(test-case "F7 补集: 不读不写 x1 的无签名函数里 x1 不被占用"
+  (define-values (code msgs out) (run-cli (f7-passthrough "f7p" "  add x.t, x0, #8")))
+  (check-equal? code 0 msgs)
+  (check-equal? (writes-x1 (function-instructions out "f7p")) '()))
+
+(test-case "F7 补集: 只读 x1 的无签名函数里 x1 读完之后不被占用"
+  (define-values (code msgs out) (run-cli (f7-passthrough "f7q" "  add x.t, x0, x1")))
+  (check-equal? code 0 msgs)
+  (check-equal? (writes-x1 (function-instructions out "f7q")) '()))
+
+(test-case "F7 补集: 无签名函数里 v2、v3 不被占用"
+  ;; 20 个同时活着的 q 值: 原先分到 v2、v3
+  (define-values (code msgs out)
+    (run-cli (lines ".asmp.function f7v abi=aapcs64 export"
+                    "f7v:"
+                    (rng 20 (lambda (i) (format "  ldr q.a~a, [x0, #~a]" i (* 16 i))))
+                    "  add v.s.4s, v.a0.4s, v.a1.4s"
+                    (rng 18 (lambda (i) (format "  add v.s.4s, v.s.4s, v.a~a.4s" (+ i 2))))
+                    "  str q.s, [x0]"
+                    "  ret"
+                    ".asmp.end_function")))
+  (check-equal? code 0 msgs)
+  (check-equal? (for/list ([l (in-list (function-instructions out "f7v"))]
+                           #:when (regexp-match? #px"^[a-z0-9.]+ [qv][23][., ]" l))
+                  l)
+                '()))
+
+(test-case "F7 补集 (对照): 有签名的函数按 out 槽取, x1 照常可分配"
+  (define-values (code msgs out)
+    (run-cli (lines ".function f7s export (" "  in: x.a," "  out: x.r" ")"
+                    "entry:"
+                    "  add x.t, x.a, #8"
+                    (rng 14 (lambda (i) (format "  add x.t~a, x.t, #~a" i (add1 i))))
+                    "  mov x.s, #0"
+                    (rng 14 (lambda (i) (format "  add x.s, x.s, x.t~a" i)))
+                    "  mov x.r, x.s"
+                    "  ret"
+                    ".end")))
+  (check-equal? code 0 msgs)
+  (check-true (pair? (writes-x1 (function-instructions out "f7s"))) (format "~a" out)))
 
 (test-case "F7 (r12 3-A): 调用之后原样返回被调方的 x1"
   (define-values (code msgs out)

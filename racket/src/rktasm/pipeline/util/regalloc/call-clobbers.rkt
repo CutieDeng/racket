@@ -47,7 +47,8 @@
 
 ;; by-name: hasheq 函数名 -> abi-config; platform: 外部与间接调用的 abi-config;
 ;; arg-reads / return-reads: hasheq 函数名 -> ((kind . 编号) ...), 有签名的函数按 in/out 槽
-;; (abi-reads.rkt 用; 没有的按契约 ABI 的 args/return);
+;; (abi-reads.rkt 用; 没有的按契约 ABI 的 args/return, 表里没有名字时的回退; 没有签名的函数
+;; 的 return-reads 由 assembler/util/stages.rkt 另加 x1、v1-v3 后填进表);
 ;; memory-writes: hasheq 函数名 -> 'none | 'any, 被调方会不会写内存 (memory-effects.rkt 的
 ;; 摘要; 没有的按 'any, 用户定 IPA 提供之前按 "可写任意内存")
 ;; context-reads / context-writes: hasheq 函数名 -> ((x . 编号) ...), 函数 (含它直接调用、尾调用

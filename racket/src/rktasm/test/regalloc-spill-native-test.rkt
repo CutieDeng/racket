@@ -946,8 +946,11 @@ C
      (list (format "FPR 溢出 n=~a, .save all" n) (fpr-source n "all") (fpr-harness n)))
    (list (list "FPR 溢出 n=40, .save all" (fpr-source 40 "all") (fpr-harness 40)))
    ;; nv: FPR 值个数。函数没有签名, ret 按 ABI 读 x0、v0/v1 (评审 2 U-2, 保守), GPR 少一个、FPR
-   ;; 少两个: 原先的 (34 20)、(40 12) 改为 (34 18)、(38 10), 仍逼出 NEON 落脚 (v16-v31 共 16 个)
-   (for/list ([c '((30 8) (34 18) (38 10))])
+   ;; 少两个: 原先的 (34 20)、(40 12) 改为 (34 18)、(38 10), 仍逼出 NEON 落脚 (v16-v31 共 16 个)。
+   ;; ret 另读是参数寄存器的 x1、v2/v3 (入口的值可以原样返回; abi-contract.md)。这个函数里
+   ;; x.o 本来就合并在 x1 上, GPR 落脚数不变 (11 个); FPR 少 v2、v3 两个: (34 18) 要 18+11=29
+   ;; 个而只剩 v4-v31 共 28 个, 报没有建立栈帧。改为 (34 16), 仍是 11 个 NEON 落脚
+   (for/list ([c '((30 8) (34 16) (38 10))])
      (list (format "GPR 溢出到 NEON n=~a nv=~a" (car c) (cadr c))
            (neon-source (car c) (cadr c)) (neon-harness (car c) (cadr c))))
    (for/list ([n '(26 30)])

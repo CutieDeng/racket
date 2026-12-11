@@ -159,7 +159,8 @@
 ;; __int128 与 16 字节以内的聚合)、v1 v2 v3 (v0-v3 返回 HFA/HVA)。返回 ((kind . 编号) ...),
 ;; kind 同 register-file-kind。函数的 ret 把它们当作被读 (assembler/util/stages.rkt), 否则写好
 ;; 的 x1 之后没有读者, 它与 ret 之间定义的虚拟寄存器可以分到 x1 (独立复审 r11 F7)。
-;; 只取 "写过" 的: 函数只读 x1 (入参) 时 x1 在读完之后照常可分配。
+;; 这里只取 "写过" 的; 函数体不写、而它是函数的 ABI 的参数寄存器时 (入口的值原样返回),
+;; 由调用方另加 (assembler/util/stages.rkt 的 return-reads)。
 ;; 调用 (bl、blr ...) 也算写: 被调方可以用 x0:x1 或 v0-v3 返回, 本函数不再写就原样返回
 ;; (复审 r12 3-A)
 (define (explicit-return-register-defs fn)

@@ -34,7 +34,7 @@
          (only-in "../../pipeline/util/regalloc/liveness.rkt" analyze-liveness fn-liveness-index-reg get-live-in)
          (only-in "../../pipeline/util/regalloc/types.rkt" reg-id-virtual? reg-id-id)
          (only-in racket/intbits in-intbits)
-         (only-in "../../pipeline/util/regalloc/call-clobbers.rkt" make-call-contracts abi-return-pairs)
+         (only-in "../../pipeline/util/regalloc/call-clobbers.rkt" make-call-contracts abi-arg-pairs abi-return-pairs)
          "../../semantic/util/save-verify.rkt"
          "../../pipeline/util/pipeline.rkt"
          "../../pipeline/util/schedule.rkt"
@@ -637,17 +637,22 @@
                                [pairs (in-value (param-slot-pairs fn param-slot-input))]
                                #:when pairs)
                    (values (asm-function-name fn) pairs))
-     ;; 没有签名的函数: ABI 的 return 之外, 再加它按物理名字直接写过的 x1、v1-v3
-     ;; (pipeline.rkt explicit-return-register-defs; 独立复审 r11 F7)
+     ;; 没有签名的函数: ABI 的 return 之外, 再加 AAPCS64 可能用来返回值的 x1、v1-v3 中
+     ;; (a) 它按物理名字直接写过的 (pipeline.rkt explicit-return-register-defs; 独立复审 r11 F7),
+     ;; (b) 是它的 ABI 的参数寄存器的: 入口的值可以原样作为返回值的一部分 (x0:x1 返回的
+     ;;     16 字节聚合, 高半是入参 x1), 函数体不写它时 ret 仍读它, 否则虚拟寄存器可以分到它
      #:return-reads (for*/hasheq ([fn (in-list functions*)]
                                   [pairs (in-value
                                           (or (param-slot-pairs fn param-slot-output)
-                                              (let ([extra (explicit-return-register-defs fn)])
+                                              (let* ([abi (or (resolve-function-abi fn abi-info-map) platform-abi)]
+                                                     [args (abi-arg-pairs abi)]
+                                                     [extra (append (explicit-return-register-defs fn)
+                                                                    (for/list ([p (in-list '((x . 1) (v . 1) (v . 2) (v . 3)))]
+                                                                               #:when (member p args))
+                                                                      p))])
                                                 (and (pair? extra)
                                                      (remove-duplicates
-                                                      (append (abi-return-pairs
-                                                               (or (resolve-function-abi fn abi-info-map) platform-abi))
-                                                              extra))))))]
+                                                      (append (abi-return-pairs abi) extra))))))]
                                   #:when pairs)
                       (values (asm-function-name fn) pairs))
      ;; 被调方会不会写内存 (重物化的依赖检查用; 评审 2 U-9)
