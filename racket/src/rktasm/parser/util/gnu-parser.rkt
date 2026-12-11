@@ -1128,22 +1128,29 @@
     (for/first ([i (in-range (string-length trimmed))]
                 #:when (char=? (string-ref trimmed i) #\())
       i))
+  ;; 没有括号: 签名为 #f (没有声明签名), 与写了空表 () 区分
   (if open-pos
       (values (string-trim (substring trimmed 0 open-pos))
               (string-trim (substring trimmed open-pos)))
-      (values trimmed "()")))
+      (values trimmed #f)))
 
 (define (make-function-items name attrs-text signature-text source line pending-align)
   ;; 括号后的尾随属性 (如 `(context c) export`) 并入 attrs-text
-  (define-values (paren-text trailing-attrs) (split-signature-trailing signature-text))
+  (define-values (paren-text trailing-attrs) (split-signature-trailing (or signature-text "()")))
   (define full-attrs-text
     (string-trim (string-append (string-trim attrs-text) " " trailing-attrs)))
   (define parts (parse-paren-list paren-text ".function signature"))
   (define contexts (signature-context-names parts))
   (define params (parse-inline-params/parts (signature-param-parts parts) source line))
-  (define base-attrs (hash-set (parse-function-attrs full-attrs-text)
-                               'function-params
-                               params))
+  ;; 不写参数表 (.function f export) 是没有声明签名: 不记 'function-params, 调用与返回处按
+  ;; 契约 ABI 的 args/return 读 (保守), 与 .asmp.function 相同。写了 () 才是声明 "没有入参、
+  ;; 没有返回": 原先两种写法都当成后者, ret 不读任何寄存器, mov x0, #77 之后 x0 被分给
+  ;; 虚拟寄存器 (add x0, x8, #10)
+  (define base-attrs (if signature-text
+                         (hash-set (parse-function-attrs full-attrs-text)
+                                   'function-params
+                                   params)
+                         (parse-function-attrs full-attrs-text)))
   (define attrs0 (if (null? contexts)
                      base-attrs
                      (hash-set base-attrs 'contexts contexts)))
@@ -1162,7 +1169,7 @@
   (define tail (string-trim (or (caddr m) "")))
   (define-values (attrs-text signature-text) (split-function-attrs/signature tail))
   (cond
-    [(inline-signature-complete? signature-text)
+    [(or (not signature-text) (inline-signature-complete? signature-text))
      (values (make-function-items name attrs-text signature-text source line (gnu-state-pending-align st))
              (struct-copy gnu-state st
                           [in-function? #t]

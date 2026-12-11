@@ -986,6 +986,10 @@
            (define target-params (inline-target-params target-attrs))
            (when target-params
              (validate-inline-bindings target target-params bindings loc))
+           ;; 没有签名的目标 (.asmp.function、不写参数表的 .function) 没有形参可绑: 原先绑定
+           ;; 不经检查也不生成任何传送, 被丢掉 (.inline leaf (x.r=x.q) 之后 x.q 没有被写)
+           (when (and (not target-params) (pair? bindings))
+             (raise-inline-error loc "inline ~a 的目标没有签名 (没有参数表), 不能带绑定" target))
            (define expanded-target
              (expand-body target target-body (cons target stack)))
            (instantiate-inline caller target expanded-target loc (next-inline-id)

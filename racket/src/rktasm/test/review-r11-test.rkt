@@ -260,6 +260,58 @@
   (check-regexp-match #rx"^b[.]ne " (last ins) (format "~s" ins)))
 
 ;; ------------------------------------------------------------
+;; 不写参数表的 .function 是没有签名的函数
+
+(define (bare-fn-body)
+  (list "entry:" "  mov x.o, x2" "  add x.t, x0, #8" "  mov x0, #77"
+        (rng 15 (lambda (i) (format "  add x.t~a, x.t, #~a" i (add1 i))))
+        "  mov x.s, #0"
+        (rng 15 (lambda (i) (format "  add x.s, x.s, x.t~a" i)))
+        "  str x.s, [x.o]" "  ret" ".end"))
+(define (x0-writes ins)
+  (for/list ([l (in-list ins)] #:when (regexp-match? #px"^[a-z0-9.]+ [xw]0," l)) l))
+
+(test-case ".function 不写参数表: ret 读 ABI 的返回寄存器, 写好的 x0 不被占用"
+  ;; 原先按空签名: mov x0, #77 之后 x0 分给虚拟寄存器 (add x0, x8, #10)
+  (define-values (code msgs out) (run-cli (lines ".function bf1 export" (bare-fn-body))))
+  (check-equal? code 0 msgs)
+  (check-equal? (x0-writes (function-instructions out "bf1")) '("mov x0, #77")))
+
+(test-case ".function 写空表 (): 声明没有返回, x0 照常可分配 (对照)"
+  (define-values (code msgs out) (run-cli (lines ".function bf2 export ()" (bare-fn-body))))
+  (check-equal? code 0 msgs)
+  (check-true (> (length (x0-writes (function-instructions out "bf2"))) 1)))
+
+(test-case ".function 不写参数表, 属性在后: abi= 与 export 照常"
+  (define-values (code msgs out)
+    (run-cli (lines ".function bf3 export abi=aapcs64" "entry:" "  add x0, x0, x1" "  ret" ".end")))
+  (check-equal? code 0 msgs)
+  (check-equal? (function-instructions out "bf3") '("add x0, x0, x1" "ret")))
+
+(test-case ".function 不写参数表: 不是 .call 的目标 (与 .asmp.function 相同), 用 bl 调用"
+  (define (src call-line)
+    (lines ".function bleaf" "entry:" "  add x0, x0, #1" "  ret" ".end"
+           ".function bcaller export (" "  in: x.a," "  out: x.r" ")" "entry:"
+           "  mov x0, x.a" call-line "  mov x.r, x0" "  ret" ".end"))
+  (define-values (code msgs out) (run-cli (src "  .call bleaf ()")))
+  (check-not-equal? code 0 msgs)
+  (check-regexp-match #rx"[.]call target has no [.]function signature: bleaf" msgs)
+  (define-values (code2 msgs2 out2) (run-cli (src "  bl bleaf")))
+  (check-equal? code2 0 msgs2))
+
+(test-case ".inline 没有签名的目标不能带绑定 (原先绑定被丢掉, x.q 没有被写)"
+  (define (src head call-line)
+    (lines head "entry:" "  mov x.r, #5" ".end"
+           ".function bic export (" "  in: x.p," "  out: x.q" ")" "entry:"
+           "  mov x.q, x.p" call-line "  ret" ".end"))
+  (for ([head (in-list '(".function bil" ".asmp.function bil"))])
+    (define-values (code msgs out) (run-cli (src head "  .inline bil (x.r=x.q)")))
+    (check-not-equal? code 0 head)
+    (check-regexp-match #rx"inline bil 的目标没有签名" msgs)
+    (define-values (code2 msgs2 out2) (run-cli (src head "  .inline bil ()")))
+    (check-equal? code2 0 msgs2)))
+
+;; ------------------------------------------------------------
 ;; F7
 
 (test-case "F7: 没有签名的函数写好的 x1 在 ret 之前不被别的值占用"
