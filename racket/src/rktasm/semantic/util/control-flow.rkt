@@ -129,6 +129,10 @@
   (struct-out symbol-name-error) ; 符号名错误信息
   sanitize-symbol               ; symbol -> string (转换不合法字符)
 
+  ;; 函数末尾落到函数之外
+  function-end-fallthrough      ; fn -> #f | (list 种类 项或 #f srcloc 或 #f)
+  function-noreturn?            ; fn -> boolean
+
   ;; Pedantic 检查
   check-linear-fallthrough      ; fn -> (or/c linear-fallthrough-warning? #f)
   (struct-out linear-fallthrough-warning)
@@ -747,10 +751,18 @@
        (build-single-function fn-id fn-name items start-bb-id))
 
      ;; 将函数属性存储到 info 中
-     (define fn
+     (define fn1
        (for/fold ([f fn0])
                  ([(k v) (in-hash fn-attrs)])
          (fn-set-info f k v)))
+     ;; 允许落出末尾的函数 (标号起头的、noreturn 的) 按源码顺序输出全部块: 按控制流的顺序
+     ;; 输出时源码的最后一块可以排在中间, 落出去就落进本函数别的块 (cbz x0, X; b tail; X: ...
+     ;; ret; tail: add ... 输出成 tail 落进 X), 最后一块的条件分支还会被当成到下一块的跳转删掉
+     (define fn
+       (if (and (function-end-fallthrough fn1)
+                (or (fn-get-info fn1 'label-function #f) (function-noreturn? fn1)))
+           (fn-set-info fn1 'layout-preserving #t)
+           fn1))
 
      (define new-cfg0
        (struct-copy control-flow-graph cfg
@@ -815,6 +827,44 @@
           n)
         symbol<?))
 
+;; 函数的最后一项执行完之后控制是否离开函数体的末尾 (落进源码里紧跟的函数或数据)。
+;; -> #f (不会) | (list 种类 项或 #f srcloc 或 #f), 种类:
+;;   'empty        函数体没有指令
+;;   'instruction  最后一条指令不是返回、无条件跳转 (b、br ..., 含尾调用)、brk、udf;
+;;                 条件分支不取时落出去, 调用返回后落出去
+;;   'directive    最后一项是 .call、.inline、.save、.restore 一类展开成指令的指示
+;; 不占指令位置的 .align、.reg_interfere 跳过。只看源码顺序的最后一项: 前面的块落到的是
+;; 本函数的下一块。末尾后面没有指令的标号不另查: 被引用时是 "未定义的标签" 错误。
+;; 每次构建都重算 (内联展开之后的重建不带旧值: inline.rkt internal-fn-info-keys)。
+(define (compute-end-fallthrough instructions label-positions)
+  (define n (pvector-length instructions))
+  (define last-item
+    (let loop ([i (sub1 n)])
+      (cond
+        [(< i 0) #f]
+        [else
+         (define item (pvector-ref instructions i))
+         (match item
+           [(ast-directive (or 'align 'reg-interfere) _ _ _) (loop (sub1 i))]
+           [_ item])])))
+  (cond
+    [(not last-item) (list 'empty #f #f)]
+    [(ast-ins? last-item)
+     (if (or (return-instruction? last-item)
+             (and (unconditional-branch? last-item) (not (call-instruction? last-item)))
+             (memq (ast-ins-mnemonic last-item) '(brk udf)))
+         #f
+         (list 'instruction last-item (ast-srcloc last-item)))]
+    [else (list 'directive last-item (ast-srcloc last-item))]))
+
+(define (function-end-fallthrough fn)
+  (fn-get-info fn 'end-fallthrough #f))
+
+;; noreturn 属性: 裸词 (#t) 或 noreturn=<值>; false、no、0 不算
+(define (function-noreturn? fn)
+  (define v (fn-get-info fn 'noreturn #f))
+  (and v (not (memq v '(false no |0|))) (not (eqv? v 0))))
+
 ;; 构建单个函数
 (define (build-single-function fn-id fn-name items start-bb-id)
   (define-values (instructions label-positions max-internal-align)
@@ -824,8 +874,9 @@
 
   ;; 将内部最大对齐存储到 info 中
   (define base-info
-    (hash-set (hasheq)
-              'max-internal-align max-internal-align))
+    (hash-set* (hasheq)
+               'max-internal-align max-internal-align
+               'end-fallthrough (compute-end-fallthrough instructions label-positions)))
 
   (cond
     [(= n-instructions 0)

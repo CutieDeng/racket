@@ -1115,6 +1115,8 @@
       [else
        (case (string->symbol (string-downcase part))
          [(export) (hash-set attrs 'export #t)]
+         ;; 最后一项不返回 (调用不返回的函数): 不查函数末尾落出去
+         [(noreturn) (hash-set attrs 'noreturn #t)]
          [(weak) (hash-set attrs 'binding 'weak)]
          [(header) (hash-set attrs 'header #t)]
          [(no-header noheader) (hash-set attrs 'no-header #t)]
@@ -1242,10 +1244,11 @@
                 (not local-label?)))))
 
 (define (start-function-items label st source line)
+  ;; 'label-function: 由标号起头的普通 GNU 函数 (不是 .function / .asmp.function 声明的)
   (define attrs0
     (if (set-member? (gnu-state-globals st) label)
-        (hash 'export #t)
-        (hash)))
+        (hash 'export #t 'label-function #t)
+        (hash 'label-function #t)))
   (define attrs
     (if (gnu-state-pending-align st)
         (hash-set attrs0 'align (gnu-state-pending-align st))

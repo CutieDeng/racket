@@ -98,6 +98,8 @@ entry:
 
 `visibility=hidden` 在 GNU 输出中生成 `.hidden symbol`，在 Apple 输出中生成 `.private_extern _symbol`；`visibility=local` 保留函数体但不写 `.globl`。`header` / `no-header` 只影响 `--public-c-header`，不影响函数是否输出或能否被同一构建图里的 `.call` / `bl` 引用。为兼容旧代码，未显式写 `header` / `no-header` 的 C-like public root 仍会参与 header 生成；内部 raw 内核应显式写 `no-header`。
 
+`noreturn` 声明函数的最后一项不返回（调用不返回的函数、退出进程的系统调用）。声明的函数须以 `ret`、无条件跳转或 `brk`/`udf` 结束，否则是错误；`noreturn` 免去这项检查（`docs/abi-contract.md`“函数的末尾”）。只被 `.inline` 展开、不单独输出的模板不查，体的末尾可以不写 `.return`。
+
 `weak` 或 `binding=weak` 可以把 exported 函数作为链接期默认实现输出。GNU 输出 `.weak symbol`；Apple/Mach-O 输出 `.weak_definition _symbol`、`.globl _symbol`，并在模块末尾输出 `.subsections_via_symbols`，这样单独链接时 C 对象能解析该符号，和强定义一起链接时强定义可以覆盖它。这个能力适合 deflate 这类库的 build-time default entry：实验版本可以提供 weak `asmp_deflate_raw_*`，最终构建或基准对比中再由强符号选择真正默认实现。
 
 `c-aapcs64`、`apple-c-arm64`、`linux-syscall`、`kernel-aarch64` 目前只允许 ordinary entry ABI：未写 `abi`、`abi=aapcs64`、`abi=arm64`、`abi=leaf`、`abi=naked`。`jit-private` 和 `project-abi` 则必须显式写 `abi=<name>`，因为外部调用者要知道它承诺的是哪套项目私有约定：
@@ -724,7 +726,7 @@ clang -target arm64-apple-macos11 -c /tmp/hello-apple.s -o /tmp/hello-apple.o
 如果目标是 Linux AArch64，也可以不写 C driver、不依赖 libc，直接提供 `_start` 并使用 syscall：
 
 ```asm
-.asmp.function _start export
+.asmp.function _start export noreturn
   mov x0, #1
   adrp x1, :pg_hi21:hello_msg
   add x1, x1, #:lo12:hello_msg

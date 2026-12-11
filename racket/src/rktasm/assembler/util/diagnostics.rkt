@@ -21,6 +21,7 @@
          format-label-ref-error
          format-symbol-name-error
          format-linear-fallthrough-warning
+         format-end-fallthrough-error
          format-sp-write-error
          format-frame-problem
          format-outside-function-error
@@ -133,6 +134,20 @@
 
   (format "~a: ~a: [pedantic] 函数 '~a' 可能 fall-through (~a 条指令，末尾无终止指令)"
           loc-str ins-str fn-name count))
+
+;; 函数末尾落到函数之外 (control-flow.rkt function-end-fallthrough 的结果 e)
+(define (format-end-fallthrough-error fn-name e)
+  (define kind (car e))
+  (define what (cadr e))
+  (define loc (caddr e))
+  (define loc-str (if loc (format-srcloc loc) "<unknown>"))
+  (define detail
+    (case kind
+      [(empty) "函数体没有指令"]
+      [(instruction) (format "最后一条指令 '~a' 之后控制继续往下" (ast->string what))]
+      [else "最后一项是展开成指令的指示, 其后没有指令"]))
+  (format "~a: 函数 '~a' 的末尾会落到函数之外: ~a。函数须以 ret、无条件跳转 (b、br) 或 brk/udf 结束; 最后一项确实不返回时 (调用不返回的函数) 给函数加 noreturn 属性"
+          loc-str fn-name detail))
 
 ;; 源码层 SP 写入诊断
 (define (format-sp-write-error err)

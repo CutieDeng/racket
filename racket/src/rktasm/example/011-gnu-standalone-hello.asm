@@ -1,4 +1,4 @@
-.asmp.function _start export
+.asmp.function _start export noreturn
   mov x0, #1
   adrp x1, :pg_hi21:hello_msg
   add x1, x1, #:lo12:hello_msg

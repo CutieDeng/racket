@@ -525,6 +525,21 @@
                    (not (omit-inline-selected-function? fn inline-targets referenced))))
             functions*))
 
+  ;; 函数末尾落到函数之外: 错误 (control-flow.rkt function-end-fallthrough, docs/abi-contract.md
+  ;; "函数的末尾")。在这里查: 内联展开之后末尾的 .inline/.call 已是指令; 只查要输出的函数,
+  ;; 只被 .inline 展开的模板 (不输出函数体, 体的末尾就是展开处的出口) 不查。由标号起头的
+  ;; 普通函数不查 (多入口的写法靠落入下一个全局标号); noreturn 属性免查。
+  (let ([msgs (for*/list ([fn (in-list output-functions)]
+                          [e (in-value (function-end-fallthrough fn))]
+                          #:when (and e
+                                      (not (fn-get-info fn 'label-function #f))
+                                      (not (function-noreturn? fn))))
+                (format-end-fallthrough-error
+                 (asm-function-name fn)
+                 (if (caddr e) e (list (car e) (cadr e) (fn-get-info fn 'function-loc #f)))))])
+    (unless (null? msgs)
+      (error 'as "~a" (string-join msgs "\n"))))
+
   ;; 健全性关卡（通用）：拒绝“被用却通篇无定义、又非声明形参”的 GPR 虚拟寄存器
   ;; （无值来源 → 分配器静默错分配 → 运行时段错误）。在此点执行的两个理由：
   ;; ① post-inline —— `.inline`/`.call` 已展开成真指令，被内联体提供的定义此刻全部

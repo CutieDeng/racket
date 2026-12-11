@@ -173,6 +173,93 @@
     (check-regexp-match #rx"^b .*K9" (list-ref ins (add1 i)) (format "~s" ins))))
 
 ;; ------------------------------------------------------------
+;; 函数末尾落到函数之外: .function / .asmp.function 声明的函数报错
+
+(define (asmp-fn name . body)
+  (lines (format ".asmp.function ~a abi=aapcs64 export" name) (format "~a:" name) body ".asmp.end_function"))
+(define ret-fn (asmp-fn "tail_ok" "  ret"))
+
+(define (check-falls-off source name pattern)
+  (define-values (code msgs out) (run-cli (string-append source ret-fn)))
+  (check-not-equal? code 0 msgs)
+  (check-regexp-match (regexp (format "函数 '~a' 的末尾会落到函数之外: ~a" name pattern)) msgs))
+
+(test-case "落出函数: 最后一条是普通指令"
+  (check-falls-off (asmp-fn "fo1" "  add x0, x0, #1") "fo1" "最后一条指令"))
+
+(test-case "落出函数: 最后一条是条件分支 (评审 R1 的输入)"
+  (check-falls-off (asmp-fn "fo2" "  mov x9, #3" "loop:" "  subs x9, x9, #1" "  b.ne loop") "fo2" "最后一条指令"))
+
+(test-case "落出函数: 最后一条是调用"
+  (check-falls-off (string-append ".extern ext_abort\n" (asmp-fn "fo3" "  bl ext_abort")) "fo3" "最后一条指令"))
+
+(test-case "落出函数: 有签名的函数"
+  (check-falls-off (lines ".function fo4 export (" "  in: x.a," "  out: x.r" ")" "entry:" "  add x.r, x.a, #1" ".end")
+                   "fo4" "最后一条指令"))
+
+(test-case "落出函数: 函数体没有指令"
+  (check-falls-off (lines ".asmp.function fo5 abi=aapcs64 export" ".asmp.end_function") "fo5" "函数体没有指令"))
+
+(test-case "不算落出: ret、到本函数标号的 b、尾调用、br、brk、udf 结尾; noreturn 属性"
+  (define-values (code msgs out)
+    (run-cli (lines ".extern ext_abort"
+                    (asmp-fn "ok1" "  cbz x0, t" "  ret" "t:" "  add x0, x0, #1" "  b ok1")
+                    (asmp-fn "ok2" "  b tail_ok")
+                    (asmp-fn "ok3" "  br x1")
+                    (asmp-fn "ok4" "  brk #1")
+                    (asmp-fn "ok5" "  udf #0")
+                    ".asmp.function ok6 abi=aapcs64 export noreturn" "ok6:" "  bl ext_abort" ".asmp.end_function"
+                    ret-fn)))
+  (check-equal? code 0 msgs))
+
+(test-case "noreturn: .function 的属性; noreturn=false 不算"
+  (define-values (code msgs out)
+    (run-cli (lines ".extern ext_abort"
+                    ".function nr1 export noreturn (" "  in: x.a" ")" "entry:" "  mov x0, x.a" "  bl ext_abort" ".end"
+                    ret-fn)))
+  (check-equal? code 0 msgs)
+  (check-falls-off (lines ".extern ext_abort"
+                          ".asmp.function nr2 abi=aapcs64 export noreturn=false" "nr2:" "  bl ext_abort" ".asmp.end_function")
+                   "nr2" "最后一条指令"))
+
+(test-case "只被 .inline 展开的模板不查: 体的末尾是展开处的出口"
+  (define-values (code msgs out)
+    (run-cli (lines ".function addone (inout: x.v)" "entry:" "  add x.v, x.v, #1" ".end"
+                    ".function tcaller export (" "  in: x.a," "  out: x.r" ")" "entry:"
+                    "  mov x.r, x.a" "  .inline addone (x.v=x.r)" "  ret" ".end")))
+  (check-equal? code 0 msgs)
+  (check-false (regexp-match? #rx"(?m:^_addone:)" out) out))
+
+(test-case "末尾的 .inline 按展开出的指令看: 模板不结束时调用方落出去"
+  (check-falls-off (lines ".function addone2 (inout: x.v)" "entry:" "  add x.v, x.v, #1" ".end"
+                          ".function tcaller2 export (" "  in: x.a," "  out: x.r" ")" "entry:"
+                          "  mov x.r, x.a" "  .inline addone2 (x.v=x.r)" ".end")
+                   "tcaller2" "最后一条指令"))
+
+(test-case "落入下一个函数的标号函数按源码顺序输出: 最后一块不排到中间、条件分支不删"
+  ;; 原先 tail 排在 X 之前, 落进 X (返回 7) 而不是 fb2
+  (define-values (code msgs out)
+    (run-cli (lines ".text" ".globl fa2" "fa2:" "  cbz x0, X" "  b tail" "X:" "  mov x0, #7" "  ret"
+                    "tail:" "  add x0, x0, #1" ".globl fb2" "fb2:" "  mov x0, #9" "  ret")))
+  (check-equal? code 0 msgs)
+  (check-regexp-match #rx"^add x0, x0, #1$" (last (function-instructions out "fa2")))
+  ;; 原先最后一块的 b.ne mid 被删, 条件不成立时进 mid 而不是 fb3
+  (define-values (code3 msgs3 out3)
+    (run-cli (lines ".text" ".globl fa3" "fa3:" "  cbz x0, tail" "  ret" "mid:" "  add x0, x0, #1" "  ret"
+                    "tail:" "  subs x0, x0, #1" "  b.ne mid" ".globl fb3" "fb3:" "  mov x0, #9" "  ret")))
+  (check-equal? code3 0 msgs3)
+  (check-regexp-match #rx"^b[.]ne " (last (function-instructions out3 "fa3"))))
+
+(test-case "标号起头的普通函数不查; 最后一块的条件分支之后不补 b (评审 R1)"
+  ;; fa 落入 fb。原先 b.ne loop 之后补出 b loop: 条件不成立时跳回循环, 到不了 fb
+  (define-values (code msgs out)
+    (run-cli (lines ".text" ".globl fa" "fa:" "  mov x9, #3" "loop:" "  subs x9, x9, #1" "  b.ne loop"
+                    ".globl fb" "fb:" "  ret")))
+  (check-equal? code 0 msgs)
+  (define ins (function-instructions out "fa"))
+  (check-regexp-match #rx"^b[.]ne " (last ins) (format "~s" ins)))
+
+;; ------------------------------------------------------------
 ;; F7
 
 (test-case "F7: 没有签名的函数写好的 x1 在 ret 之前不被别的值占用"

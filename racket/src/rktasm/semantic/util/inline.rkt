@@ -1071,7 +1071,8 @@
             (and (ast-directive? ins)
                  (memq (ast-directive-kind ins) '(inline call))))))))
 
-(define internal-fn-info-keys '(max-internal-align function-loc))
+;; end-fallthrough: 由函数体算出, 重建时重算 (展开之后末尾的 .inline/.call 已是指令)
+(define internal-fn-info-keys '(max-internal-align function-loc end-fallthrough))
 
 (define (fn-info->attr-hash fn)
   (for/fold ([h (hash)])
