@@ -69,7 +69,26 @@
 (define jumps '(jmp jo jno jb jc jnae jae jnb jnc je jz jne jnz jbe jna ja jnbe js jns jp jpe jnp jpo jl jnge jge jnl jle jng jg jnle jrcxz jecxz))   ; a call falls through
 (define copy-mnemonics '(mov movdqa movdqu movaps movups movapd movupd vmovdqa vmovdqu vmovdqa32 vmovdqa64 vmovdqu32 vmovdqu64 vmovaps vmovups vmovapd vmovupd kmovb kmovw kmovd kmovq))
 
+;; width in bits of a register operand's view; a virtual k view counts as the whole register
+(define (view-width view) (case view [(q) 64] [(d) 32] [(w) 16] [(b) 8] [(xmm) 128] [(ymm) 256] [(zmm) 512] [(k) 64]))
+(define (operand-width o)
+  (match o
+    [(list* 'reg n _) (cadr (reg-name-info n))]
+    [(list* 'vreg cls _ view _) (view-width view)]))
+;; a register operand with EVEX decorations (a write mask, zeroing)
+(define (decorated? o)
+  (match o
+    [(list 'vreg _ _ _ decor) (pair? decor)]
+    [(list 'reg _ decor) (pair? decor)]
+    [_ #f]))
+;; bits a register-to-register copy transfers: the operand width, except that the kmov forms
+;; take theirs from the mnemonic (every k operand is written the same way)
+(define (copy-width mn ops)
+  (case mn [(kmovb) 8] [(kmovw) 16] [(kmovd) 32] [(kmovq) 64] [else (operand-width (car ops))]))
+
 ;; -> (values uses defs copy?)   uses/defs: lists of node keys (deduplicated, in operand order)
+;; copy? only says the instruction has the shape of a copy; whether it may be coalesced and
+;; deleted also depends on how wide the two registers are used elsewhere (allocate-fn)
 (define (instr-uses/defs x)
   (define mn (instr-mnemonic x))
   (define ops (instr-ops x))
@@ -105,9 +124,10 @@
                         (operand-key (car ops)) (operand-key (cadr ops))
                         (not (eq? (operand-key (car ops)) (operand-key (cadr ops))))
                         ;; same width on both sides (no zero/sign-extending copies)
-                        (let ([w (lambda (o) (match o [(list* 'reg n _) (cadr (reg-name-info n))]
-                                                         [(list* 'vreg cls _ view _) (case view [(q) 64] [(d) 32] [(w) 16] [(b) 8] [(xmm) 128] [(ymm) 256] [(zmm) 512] [(k) 64])]))])
-                          (= (w (car ops)) (w (cadr ops))))))
+                        (= (operand-width (car ops)) (operand-width (cadr ops)))
+                        ;; a masked move ({k}, {k}{z}) writes only some elements or zeroes the
+                        ;; rest: with source and destination in one register it changes the source
+                        (not (decorated? (car ops))) (not (decorated? (cadr ops)))))
      (values uses defs copy?)]))
 
 ;; ---------------------------------------------------------------- liveness
@@ -341,9 +361,13 @@
   ;; vreg classes + first-appearance order; view consistency
   (define vclass (make-hasheq))
   (define order '())
-  (define (note-vreg! cls name line)
+  ;; widest view each vreg is used through anywhere in the function (operands and signature)
+  (define vwidth (make-hasheq))
+  (define pvwidth (make-hasheq))   ; the same for physical vector registers, by base name
+  (define (note-vreg! cls name line [view #f])
     (define c (vreg-class cls))
     (define k (vreg-key name))
+    (when view (hash-set! vwidth k (max (hash-ref vwidth k 0) (view-width view))))
     (define prev (hash-ref vclass k #f))
     (when (and prev (not (eq? prev c)))
       (error 'x86-regalloc "line ~a: virtual register ~a used as both ~a and ~a" line name prev c))
@@ -352,12 +376,37 @@
     (let walk ([ops (instr-ops x)])
       (for ([u ops])
         (match u
-          [(list* 'vreg cls name _) (note-vreg! cls name (instr-line x))]
+          [(list* 'vreg cls name view _) (note-vreg! cls name (instr-line x) view)]
+          [(list* 'reg n _)
+           (define i (reg-name-info n))
+           (when (and i (memq (car i) '(xmm ymm zmm)))
+             (define b (phys-base n))
+             (hash-set! pvwidth b (max (hash-ref pvwidth b 128) (cadr i))))]
           [(list 'mem base index _ _ _ _ _) (walk (filter values (list base index)))]
           [_ (void)]))))
   (for ([r (append (fn-ins f) (fn-outs f) (fn-inouts f))])
-    (match r [(list* 'vreg cls name _) (note-vreg! cls name (fn-line f))] [_ (void)]))
+    (match r [(list* 'vreg cls name view _) (note-vreg! cls name (fn-line f) view)] [_ (void)]))
   (set! order (reverse order))
+  ;; A copy narrower than a register it touches is not the identity when both sides share one
+  ;; physical register: mov eax, eax clears bits 32-63, kmovb k1, k1 clears bits 8-63, the VEX
+  ;; vmovdqa xmm0, xmm0 clears bits 128 and up, and after a 16- or 8-bit mov the destination
+  ;; keeps its own upper bits, not the source's. Such a copy was coalesced and deleted
+  ;; (mov q.b, [p]; mov d.a, d.b; lea r, [t + q.a*4] came out as an lea on the unmasked value).
+  ;; It counts as a coalescable copy only when it is at least as wide as both registers are
+  ;; ever used: a vreg by its widest view in this function; a physical GPR or mask register by
+  ;; its whole width (implicit operands such as mulx's rdx, argument registers of a call and
+  ;; the caller read it without a view appearing here); a physical vector register by its
+  ;; widest view in this function and at least xmm (implicit vector operands are xmm).
+  (define (node-width o)
+    (match o
+      [(list* 'vreg cls name _) (hash-ref vwidth (vreg-key name))]
+      [(list* 'reg n _) (case (car (reg-name-info n))
+                          [(xmm ymm zmm) (hash-ref pvwidth (phys-base n) 128)]
+                          [else 64])]))
+  (define (whole-copy? x)
+    (define ops (instr-ops x))
+    (define w (copy-width (instr-mnemonic x) ops))
+    (and (>= w (node-width (car ops))) (>= w (node-width (cadr ops)))))
   ;; precoloring from the signature
   (define precolor (make-hasheq))
   (define (precolor! r phys)
@@ -389,7 +438,7 @@
     (define x (vector-ref body i))
     (when (instr? x)
       (define-values (u d c) (instr-uses/defs x))
-      (vector-set! uses i u) (vector-set! defs i d) (vector-set! copies i c)
+      (vector-set! uses i u) (vector-set! defs i d) (vector-set! copies i (and c (whole-copy? x)))
       ;; function exit: outputs are live
       (when (eq? (instr-mnemonic x) 'ret)
         (vector-set! uses i (remove-duplicates (append u (filter values (map operand-key (append (fn-outs f) (fn-inouts f))))))))))
@@ -449,7 +498,9 @@
   (for ([k order] #:when (hash-ref precolor k #f))
     (define p (hash-ref precolor k))
     (when (memq p (neighbours k))
-      (raise (precolor-request (vreg-key-name k) (if (memq (list 'vreg 'gpr (vreg-key-name k) 'q) (fn-outs f)) 'out 'in) p)))
+      (raise (precolor-request (vreg-key-name k) (if (for/or ([o (fn-outs f)])   ; by name: out: d.r is a result too
+                                                                (match o [(list* 'vreg _ nm _) (eq? nm (vreg-key-name k))] [_ #f]))
+                                                              'out 'in) p)))
     (merge! p k))
   (define (significant? k) (>= (degree k) (K k)))
   (define (try-coalesce!)

@@ -28,7 +28,7 @@ gcc 编 harness + 已提交 `.S`，对 C/intrinsics oracle 差分 + KAT + `BENCH
 
 - `x86/util/regalloc.rkt`：虚拟寄存器 → 物理寄存器。指令级活跃性（标号/跳转构成的控制流）、含显式与隐式物理
   寄存器的干涉图（vreg 不会落在正承载 `sha256rnds2` 隐式操作数的 xmm0 上，但 xmm0 空闲时可复用）、
-  拷贝合并（Briggs/George，合并后的自拷贝删除）、Chaitin-Briggs simplify-select；不溢出（寄存器不够时
+  拷贝合并（Briggs/George，合并后的自拷贝删除；只合并传送宽度不小于两端寄存器用到的最宽宽度的传送：虚拟寄存器按它在本函数里出现过的最宽视图，物理 GPR 与掩码寄存器按整个寄存器，物理向量寄存器按它在本函数里出现过的最宽视图（至少 xmm），带写掩码修饰的传送不算拷贝，`kmovb`/`kmovw`/`kmovd` 按助记符的位数。`mov eax, eax`、`kmovb k1, k1`、VEX 的 `vmovdqa xmm0, xmm0` 会清高位，不是空操作，留在输出里）、Chaitin-Briggs simplify-select；不溢出（寄存器不够时
   报错并指出压力点）。`in:`/`inout:` 按 SysV 位置预着色 rdi rsi rdx rcx r8 r9，`out:` 首个 rax；
   一个 vreg 全函数一个物理寄存器（不切分活跃区间）；节点顺序=首次出现顺序，再生字节稳定。
   池：GPR 15 个（无 rsp）、向量 xmm0–15、掩码 k1–k7。`driver/x86-as.rkt --dump-alloc` 打印映射。

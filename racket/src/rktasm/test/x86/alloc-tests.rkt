@@ -348,6 +348,128 @@ other:
   (check-not-false (assq 't~w1 (alloc-result-mapping r))))
 (displayln "alloc-tests: def-use web checks passed")
 
+;; A copy narrower than the registers it connects is not the identity on one physical register
+;; and stays in the output. Each of these was coalesced and deleted.
+;;   mov eax, eax clears bits 32-63 (the lea then reads the whole register)
+(let ([r (alloc "
+.function f export (
+  in: q.p, q.t
+  out: q.r
+)
+  mov q.b, qword ptr [q.p]
+  mov d.a, d.b
+  lea q.r, [q.t + q.a*4]
+  ret
+.end")])
+  (check-true (regexp-match? #rx"mov e([a-z0-9]+), e" (emitted r)) (emitted r)))
+;;   kmovb clears bits 8-63
+(let ([r (alloc "
+.function f export (
+  in: q.p
+  out: q.r
+)
+  kmovq k.b, qword ptr [q.p]
+  kmovb k.a, k.b
+  kmovq q.r, k.a
+  ret
+.end")])
+  (check-true (regexp-match? #rx"kmovb k[1-7], k[1-7]" (emitted r)) (emitted r)))
+;;   the VEX xmm move clears bits 128 and up (the store reads ymm)
+(let ([r (alloc "
+.function f export (
+  in: q.p
+)
+  vmovdqu ymm.b, ymmword ptr [q.p]
+  vmovdqa xmm.a, xmm.b
+  vmovdqu ymmword ptr [q.p], ymm.a
+  ret
+.end")])
+  (check-true (regexp-match? #rx"vmovdqa xmm[0-9]+, xmm[0-9]+" (emitted r)) (emitted r)))
+;;   a 32-bit copy into a physical register: its upper half has readers not visible here.
+;;   d.x arrives in rdx (third argument) with unspecified upper bits; mulx reads all of rdx
+(let ([r (alloc "
+.function f export (
+  in: q.p, q.t, d.x
+)
+  mov edx, d.x
+  mulx q.hi, q.lo, qword ptr [q.p]
+  mov qword ptr [q.p], q.hi
+  mov qword ptr [q.p + 8], q.lo
+  ret
+.end")])
+  (check-equal? (mapping-ref r 'x) 'rdx)
+  (check-true (regexp-match? #rx"mov edx, edx" (emitted r)) (emitted r)))
+;; (control) copies as wide as both registers are ever used still coalesce: 32-bit values
+;; only used through d views, whole xmm values, kmovq
+(let ([r (alloc "
+.function f export (
+  in: q.p
+)
+  mov d.b, dword ptr [q.p]
+  mov d.a, d.b
+  add d.a, 1
+  mov dword ptr [q.p], d.a
+  movdqu xmm.u, xmmword ptr [q.p]
+  movdqa xmm.v, xmm.u
+  paddd xmm.v, xmm.v
+  movdqu xmmword ptr [q.p], xmm.v
+  kmovq k.m, qword ptr [q.p]
+  kmovq k.n, k.m
+  kmovq qword ptr [q.p], k.n
+  ret
+.end")])
+  (check-equal? (mapping-ref r 'a) (mapping-ref r 'b))
+  (check-equal? (mapping-ref r 'u) (mapping-ref r 'v))
+  (check-equal? (mapping-ref r 'm) (mapping-ref r 'n))
+  (check-false (regexp-match? #rx"mov e[a-z0-9]+, e|movdqa xmm[0-9]+, xmm|kmovq k[1-7], k[1-7]" (emitted r)) (emitted r)))
+;;   a masked move is not a copy: with a and b in one register the zeroing write destroys b,
+;;   which is stored afterwards
+(let ([r (alloc "
+.function f export (
+  in: q.p
+)
+.simd avx512
+  vmovdqu64 zmm.b, zmmword ptr [q.p]
+  kmovq k.m, qword ptr [q.p + 64]
+  vmovdqa64 zmm.a{k.m}{z}, zmm.b
+  vmovdqu64 zmmword ptr [q.p], zmm.a
+  vmovdqu64 zmmword ptr [q.p + 64], zmm.b
+  ret
+.end")])
+  (check-not-equal? (mapping-ref r 'a) (mapping-ref r 'b)))
+;;   a result declared through a narrower view (out: d.r) that cannot stay in rax is copied
+;;   into rax before ret; it was taken for a parameter and copied from rax at entry instead,
+;;   so the add never reached the returned value
+(let* ([r (alloc "
+.function f export (
+  in: q.p
+  out: d.r
+)
+  mov rax, qword ptr [q.p]
+  mov d.r, eax
+  mov qword ptr [q.p + 8], rax
+  add d.r, 1
+  ret
+.end")]
+       [text (emitted r)]
+       [m (regexp-match #rx"add e([a-z0-9]+), (0x)?1\n[ \t]*mov rax, r([a-z0-9]+)\n[ \t]*ret" text)])
+  (check-not-false m text)
+  (check-false (regexp-match? #rx"mov r[a-z0-9]+, rax\n[ \t]*mov rax, qword" text) text))
+;;   (control) a legacy SSE move into a physical xmm register still coalesces
+(let ([r (alloc "
+.function g export (
+  in: q.p
+)
+  movdqa xmm.s1, xmmword ptr [q.p + 16]
+  movdqa xmm.s0, xmmword ptr [q.p + 32]
+  movdqa xmm0, xmm.s1
+  sha256rnds2 xmm.s1, xmm.s0
+  movdqu xmmword ptr [q.p], xmm.s1
+  ret
+.end")])
+  (check-false (regexp-match? #rx"movdqa xmm[0-9]+, xmm[0-9]+" (emitted r)) (emitted r)))
+(displayln "alloc-tests: narrow copy checks passed")
+
 (unless (zero? failures)
   (eprintf "alloc-tests: ~a check(s) FAILED\n" failures)
   (exit 1))
