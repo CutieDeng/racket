@@ -607,6 +607,45 @@
 ;; a cyclic chain of pairs is not a list and must be rejected, not walked forever:
 (err/rt-test (current-subprocess-reset-signals (read (open-input-string "#0=(interrupt . #0#)"))))
 
+;; `current-subprocess-handshake-timeout` accepts #f or a nonnegative real:
+(test 1.0 current-subprocess-handshake-timeout)
+(for ([v (in-list (list #f 0 0.0 0.5 1/3 10 +inf.0))])
+  (parameterize ([current-subprocess-handshake-timeout v])
+    (test v current-subprocess-handshake-timeout)))
+(err/rt-test (current-subprocess-handshake-timeout -1))
+(err/rt-test (current-subprocess-handshake-timeout -0.5))
+(err/rt-test (current-subprocess-handshake-timeout +nan.0))
+(err/rt-test (current-subprocess-handshake-timeout 1+2i))
+(err/rt-test (current-subprocess-handshake-timeout 'none))
+(err/rt-test (current-subprocess-handshake-timeout #t))
+
+(unless (eq? 'windows (system-type))
+  ;; A subprocess that uses the handshake (a new group, a member of a
+  ;; group, or reset signals) runs and reports its exit code with any
+  ;; setting, including no wait at all and no limit
+  (for ([timeout (in-list (list #f 0 0.5 +inf.0))])
+    (parameterize ([current-subprocess-handshake-timeout timeout])
+      (define (check-exit-code make)
+        (define-values (sp o i e) (make))
+        (close-output-port i)
+        (define done? (and (sync/timeout 10 sp) #t))
+        (test #t values done?)
+        (unless done? (subprocess-kill sp #t))
+        (test 7 subprocess-status sp)
+        (close-input-port o)
+        (close-input-port e))
+      (check-exit-code (lambda () (subprocess #f #f #f 'new "/bin/sh" "-c" "exit 7")))
+      (check-exit-code (lambda ()
+                         (parameterize ([current-subprocess-reset-signals '(interrupt)])
+                           (subprocess #f #f #f "/bin/sh" "-c" "exit 7"))))
+      (let ()
+        (define-values (g go gi ge) (subprocess #f #f #f 'new "/bin/cat"))
+        (check-exit-code (lambda () (subprocess #f #f #f g "/bin/sh" "-c" "exit 7")))
+        (close-output-port gi)
+        (test g sync/timeout 10 g)
+        (close-input-port go)
+        (close-input-port ge)))))
+
 (unless (eq? 'windows (system-type))
   ;; Resetting `'interrupt` makes a subprocess signalable again even
   ;; when the spawning process inherited SIGINT as ignored (as under a

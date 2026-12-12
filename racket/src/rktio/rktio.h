@@ -1277,6 +1277,19 @@ typedef struct rktio_process_result_t {
  * case a pipe is created for the new process's corresponding stream
  * and reported in the result. The given `stdin_fd` must not be a
  * pending-open descriptor.
+ *
+ * On Unix, a new process that is in a group or has signal
+ * dispositions reset reports when it has left the calling process's
+ * group and set its dispositions, and this function waits for that
+ * report before returning, so that a signal sent afterward reaches
+ * the new process with the dispositions that it starts with. The
+ * wait is limited to `handshake_timeout_msec` milliseconds, or it is
+ * unlimited when `handshake_timeout_msec` is negative. When the limit
+ * is reached (because the new process is stopped by a signal, for
+ * example), the function returns the process as usual, but a signal
+ * sent to it before it gets that far may be dropped or meet an old
+ * disposition. The limit is the caller's choice: nothing else can
+ * make progress in the calling thread during the wait.
  */
 RKTIO_EXTERN rktio_process_result_t *rktio_process(rktio_t *rktio,
    rktio_const_string_t command,
@@ -1288,7 +1301,8 @@ RKTIO_EXTERN rktio_process_result_t *rktio_process(rktio_t *rktio,
    RKTIO_NULLABLE rktio_process_t *group_proc,
    rktio_const_string_t current_directory,
    rktio_envvars_t *envvars,
-   int flags);
+   int flags,
+   int handshake_timeout_msec);
 
 /**
  * Reports the flags that are accepted by `rktio_process` on the

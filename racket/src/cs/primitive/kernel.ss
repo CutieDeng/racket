@@ -428,6 +428,7 @@
   [current-security-guard (known-procedure/parameter 3)]
   [current-subprocess-custodian-mode (known-procedure/parameter 3)]
   [current-subprocess-keep-file-descriptors (known-procedure/parameter 3)]
+  [current-subprocess-handshake-timeout (known-procedure/parameter 3)]
   [current-subprocess-reset-signals (known-procedure/parameter 3)]
   [current-thread (known-procedure/succeeds 1)]
   [current-thread-group (known-procedure/parameter 3)]

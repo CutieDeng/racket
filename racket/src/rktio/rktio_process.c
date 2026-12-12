@@ -26,7 +26,7 @@
 static void reliably_copy_or_move_fd(int src_fd, int target_fd, int move);
 static void close_non_standard_fd(int fd);
 static void child_signal_dispositions(int flags);
-static void wait_for_child_handshake(rktio_t *rktio, intptr_t fd);
+static void wait_for_child_handshake(rktio_t *rktio, intptr_t fd, int timeout_msec);
 # ifdef RKTIO_HAS_CLOEXEC
 static void disable_fd_cloexec(int fd);
 #  ifdef RKTIO_USE_PTHREADS
@@ -1444,7 +1444,7 @@ rktio_process_result_t *rktio_process(rktio_t *rktio,
                                       rktio_fd_t *stdout_fd, rktio_fd_t *stdin_fd, rktio_fd_t *stderr_fd,
                                       rktio_process_t *group_proc,
                                       const char *current_directory, rktio_envvars_t *envvars,
-                                      int flags)
+                                      int flags, int handshake_timeout_msec)
 {
   rktio_process_result_t *result;
   intptr_t to_subprocess[2], from_subprocess[2], err_subprocess[2];
@@ -1649,7 +1649,7 @@ rktio_process_result_t *rktio_process(rktio_t *rktio,
        Other children do not need `hs`: nothing in them discards a
        signal, and a pending one is delivered when they unblock.
 
-       The wait is bounded by CHILD_HANDSHAKE_TIMEOUT_MSEC, because a
+       The wait is bounded by `handshake_timeout_msec`, because a
        child can be stopped before it writes the byte: SIGSTOP cannot
        be blocked, and a child that has joined an existing group gets
        one that is sent to that group. This function is called with
@@ -1712,7 +1712,7 @@ rktio_process_result_t *rktio_process(rktio_t *rktio,
           /* wait until the child's dispositions are final, up to a
              time limit; EOF means that the child exited first, and
              its status is collected as usual */
-          wait_for_child_handshake(rktio, hs[0]);
+          wait_for_child_handshake(rktio, hs[0], handshake_timeout_msec);
           rktio_reliably_close(hs[0]);
         }
 
@@ -2021,26 +2021,21 @@ static void child_signal_dispositions(int flags)
     signal(reset[i], SIG_DFL);
 }
 
-/* Limit on waiting for a new child's handshake byte. A child gets
-   there in a few system calls after `fork`, normally well under a
-   millisecond, so the limit is only reached when the child is stopped
-   or the machine is too loaded to run it; meanwhile, nothing else in
-   the calling place can run, so the limit is not larger. */
-# define CHILD_HANDSHAKE_TIMEOUT_MSEC 1000
-
 /* in the parent: returns when the child's handshake byte or EOF is
-   available on `fd`, or when the time limit is reached. This uses
-   poll() directly, independent of HAVE_POLL_SYSCALL: that setting
-   selects how rktio poll sets are implemented, not whether the
-   system has poll() (POSIX.1-2001), and select() cannot wait on a
-   descriptor numbered FD_SETSIZE or above. */
-static void wait_for_child_handshake(rktio_t *rktio, intptr_t fd)
+   available on `fd`, or when `timeout_msec` milliseconds have passed;
+   a negative `timeout_msec` means no time limit. This uses poll()
+   directly, independent of HAVE_POLL_SYSCALL: that setting selects
+   how rktio poll sets are implemented, not whether the system has
+   poll() (POSIX.1-2001), and select() cannot wait on a descriptor
+   numbered FD_SETSIZE or above. */
+static void wait_for_child_handshake(rktio_t *rktio, intptr_t fd, int timeout_msec)
 {
-  double start;
-  int remaining = CHILD_HANDSHAKE_TIMEOUT_MSEC, r;
+  double start = 0.0;
+  int remaining = ((timeout_msec < 0) ? -1 : timeout_msec), r;
   struct pollfd pfd;
 
-  start = rktio_get_inexact_monotonic_milliseconds(rktio);
+  if (timeout_msec >= 0)
+    start = rktio_get_inexact_monotonic_milliseconds(rktio);
 
   while (1) {
     pfd.fd = fd;
@@ -2057,12 +2052,12 @@ static void wait_for_child_handshake(rktio_t *rktio, intptr_t fd)
       /* timeout, or `poll` itself failed in a way that trying again
          does not help: don't wait */
       return;
-    } else {
+    } else if (timeout_msec >= 0) {
       /* interrupted, or a transient failure: wait for the rest */
       double elapsed = rktio_get_inexact_monotonic_milliseconds(rktio) - start;
-      if ((elapsed < 0) || (elapsed >= CHILD_HANDSHAKE_TIMEOUT_MSEC))
+      if ((elapsed < 0) || (elapsed >= timeout_msec))
         return;
-      remaining = CHILD_HANDSHAKE_TIMEOUT_MSEC - (int)elapsed;
+      remaining = timeout_msec - (int)elapsed;
     }
   }
 }

@@ -33,6 +33,7 @@
          subprocess-group-enabled
          current-subprocess-keep-file-descriptors
          current-subprocess-reset-signals
+         current-subprocess-handshake-timeout
          shell-execute)
 
 (struct subprocess ([process #:mutable] ; locked by atomic mode
@@ -122,6 +123,8 @@
                                "exact command" (car args)))
 
       (define cust-mode (current-subprocess-custodian-mode))
+      (define handshake-timeout-msec
+        (handshake-timeout->msec (current-subprocess-handshake-timeout)))
       (define env-vars (environment-variables-copy (current-environment-variables)))
 
       (let* ([flags (if (eq? stderr 'stdout)
@@ -189,7 +192,8 @@
                                  (and stderr (not (eq? stderr 'stdout)) (fd-port-fd stderr))
                                  (and (subprocess? group) (subprocess-process group))
                                  (->host (current-directory) #f null)
-                                 envvars flags))
+                                 envvars flags
+                                 handshake-timeout-msec))
 
         (rktio_free_bytes_list send-args (length args))
         (when envvars
@@ -403,6 +407,26 @@
                       (raise-argument-error who "(listof (or/c 'interrupt 'quit 'hang-up))" v))
                     v)
                   'current-subprocess-reset-signals))
+
+;; How long `subprocess` waits for a new process in a group or with
+;; reset signal dispositions to report that it is set up; rktio takes
+;; the limit from its caller on each call, so the default is here
+(define/who current-subprocess-handshake-timeout
+  (make-parameter 1.0
+                  (lambda (v)
+                    (unless (or (not v)
+                                (and (real? v) (>= v 0)))
+                      (raise-argument-error who "(or/c #f (>=/c 0))" v))
+                    v)
+                  'current-subprocess-handshake-timeout))
+
+;; Converts to rktio's representation: milliseconds as a C `int`,
+;; where a negative value means no limit
+(define (handshake-timeout->msec v)
+  (cond
+    [(not v) -1]
+    [(v . >= . 2147483.0) 2147483647]
+    [else (inexact->exact (ceiling (* v 1000)))]))
 
 ;; ----------------------------------------
 
