@@ -586,8 +586,9 @@ rktio_ok_t rktio_internal_close(rktio_t *rktio /* may be NULL */, rktio_fd_t *rf
 
 void rktio_forget(rktio_t *rktio, rktio_fd_t *rfd)
 {
-#ifdef RKTIO_WINDOWS_SYSTEM
-  deinit_fd(rfd, 1);
+#ifdef RKTIO_SYSTEM_WINDOWS
+  /* Stop the helper threads; 0 keeps the handle open */
+  deinit_fd(rfd, 0);
 #endif
   free(rfd);
 }
