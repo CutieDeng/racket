@@ -113,7 +113,15 @@ members can still arrive. A signal sent to the subprocess or its
 group after @racket[subprocess] returns is delivered with the signal
 dispositions that the new program starts with, while a signal sent
 to the subprocess's group before @racket[subprocess] returns may or
-may not reach the new subprocess. Adding to a group fails silently,
+may not reach the new subprocess. To provide the first of those
+guarantees, @racket[subprocess] waits until the new process has left
+the creating process's group and set its signal dispositions. The
+wait is limited to about one second, so that a new process that is
+stopped in the meantime (by a stop signal sent to the group that it
+joins, for example) does not block the creating process indefinitely;
+when the limit is reached, @racket[subprocess] returns anyway, and a
+signal sent before the new process gets that far may or may not reach
+it. Adding to a group fails silently,
 as described above, and the subprocess then stays in the creating
 process's group.
 
