@@ -62,6 +62,16 @@
   (define end (regexp-match-positions #rx"(?m:^_[A-Za-z0-9_]+:)" rest))
   (instruction-lines (if end (substring rest 0 (caar end)) rest)))
 
+;; 同上, 但留着局部标号行 (Lf$K9:)
+(define (function-lines text name)
+  (define start (regexp-match-positions (regexp (string-append "(?m:^_" (regexp-quote name) ":)")) text))
+  (check-not-false start (format "输出里没有 _~a" name))
+  (define rest (substring text (cdar start)))
+  (define end (regexp-match-positions #rx"(?m:^_[A-Za-z0-9_]+:)" rest))
+  (for/list ([l (in-list (string-split (if end (substring rest 0 (caar end)) rest) "\n"))]
+             #:unless (regexp-match? #px"^\\s*($|[.;])" l))
+    (string-trim l)))
+
 (define (index-of-line ls rx)
   (for/first ([l (in-list ls)] [i (in-naturals)] #:when (regexp-match? rx l)) i))
 
@@ -167,10 +177,16 @@
   (define ins (function-instructions out "f5"))
   ;; 函数的最后一条指令是离开本块的无条件转移 (ret 或 b), 不是条件分支
   (check-regexp-match #px"^(ret|b )" (last ins) (format "~s" ins))
-  ;; tbnz 之后紧跟到同一标号的 b, 或 tbnz 已被去掉而它的块紧接目标块
-  (define i (index-of-line ins #rx"^tbnz "))
-  (when i
-    (check-regexp-match #rx"^b .*K9" (list-ref ins (add1 i)) (format "~s" ins))))
+  ;; K8 块的 add #10 之后控制必到 K9: 可以先有到 K9 的 tbnz (留着或被去掉都行), 再是到 K9
+  ;; 的 b, 或者紧接 K9 的标号。带标号看, tbnz 被去掉时同样查
+  (define ls (function-lines out "f5"))
+  (define k8 (index-of-line ls #px"^add x[0-9]+, x[0-9]+, #10$"))
+  (check-not-false k8 (format "~s" ls))
+  (define after
+    (let ([rest (list-tail ls (add1 k8))])
+      (if (and (pair? rest) (regexp-match? #px"^tbnz .*K9$" (car rest))) (cdr rest) rest)))
+  (check-true (and (pair? after) (regexp-match? #px"^(b [^ ]*K9|[^ ]*K9:)$" (car after)))
+              (format "~s" ls)))
 
 ;; ------------------------------------------------------------
 ;; 函数末尾落到函数之外: .function / .asmp.function 声明的函数报错
@@ -427,9 +443,16 @@
   (define ins (function-instructions out "f7c"))
   (define call (index-of-line ins #rx"^bl _ext128"))
   (check-not-false call (format "~s" ins))
-  ;; bl 之后没有指令写 x1
+  ;; bl 之后没有指令写 x1。第一个操作数是 x1 而不写它的只有存、比较、测位转移; 别的助记符
+  ;; (含 bic、bfi、bfxil 等 b 开头的, ldp/ldr) 都算写
+  (define x1-first-operand-written-rx
+    #px"^(?!(?:stp|str[bh]?|stur[bh]?|cmp|cmn|tst|ccmp|ccmn|cbn?z|tbn?z) )[a-z0-9.]+ [xw]1,")
+  (for ([l (in-list '("bic x1, x2, x3" "bfi x1, x2, #0, #8" "bfxil w1, w2, #0, #8" "ldp x1, x2, [sp]"))])
+    (check-regexp-match x1-first-operand-written-rx l))
+  (for ([l (in-list '("str x1, [sp]" "stp x1, x2, [sp]" "cmp x1, x2" "cbz x1, L" "tbnz w1, #3, L"))])
+    (check-false (regexp-match? x1-first-operand-written-rx l) l))
   (check-equal? (for/list ([l (in-list (list-tail ins (add1 call)))]
-                           #:when (regexp-match? #px"^(?!ldp|stp|str|cmp|tst|cb|tb|b)[a-z0-9.]+ [xw]1," l))
+                           #:when (regexp-match? x1-first-operand-written-rx l))
                   l)
                 '()
                 (format "~s" ins)))
@@ -508,6 +531,42 @@
 
 (test-case "F4: 写 SVCR 同样算"
   (check-no-neon-parking (f4-source "  msr svcrsm, #1" "  msr svcrsm, #0")))
+
+;; 这个输入在不切换模式时落脚在 NEON 寄存器 (下面的对照), 所以切换模式的各种写法都必须报错,
+;; 不接受 "汇编通过、没有 fmov" (那是输入没有溢出, 测不到)
+(define (check-streaming-switch-rejected on off)
+  (define-values (code msgs out) (run-cli (f4-source on off)))
+  (check-not-equal? code 0 (format "~a / ~a" on off))
+  (check-regexp-match #rx"进出流模式" msgs))
+
+(test-case "F4: 收下的每一种改 PSTATE.SM 的写法都认 (寄存器形式的 msr、按编码写的名字、大小写、内联进来的)"
+  (for ([pair (in-list '(("  msr svcr, x.a" "  msr svcr, xzr")
+                         ("  msr S3_3_C4_C2_2, x.a" "  msr s3_3_c4_c2_2, xzr")
+                         ("  msr SVCRSMZA, #1" "  msr svcrsmza, #0")
+                         ("  SMSTART SM" "  SMSTOP")
+                         ("  smstart" "  smstop")))])
+    (check-streaming-switch-rejected (first pair) (second pair)))
+  ;; 模式切换在 .inline 展开进来的函数里
+  (define-values (code msgs out)
+    (run-cli (lines ".inline-function f4sw ()" "entry:" "  smstart sm" "  smstop sm" ".end"
+                    (f4-source "  .inline f4sw ()" '()))))
+  (check-not-equal? code 0)
+  (check-regexp-match #rx"进出流模式" msgs))
+
+(test-case "F4: 认不出的写法进不了函数体 (按 MSR pstate 编码写的名字、函数代码里的原始指令字)"
+  ;; fn-switches-streaming-mode? (rewriter.rkt) 只按助记符与 SVCR 的名字判, 它的完备性靠这两条
+  ;; 拒绝: SMSTART/SMSTOP 的编码是 MSR <pstatefield>, #imm (op0=0, op1=3, CRn=4, op2=3,
+  ;; 0xd503_4x7f), 写成 S0_3_C4_Cm_3 的通用名或 .inst 的指令字若被收下, 那里就认不出。
+  ;; 哪一条开始收下, 这个用例失败, 须先给判定补上按编码的识别
+  (for ([line (in-list '("  msr S0_3_C4_C7_3, xzr" "  msr S0_3_C4_C3_3, xzr" "  msr s0_3_c4_c2_3, x0"))])
+    (define-values (code msgs out) (run-cli (f4-source line '())))
+    (check-not-equal? code 0 line)
+    (check-regexp-match #rx"没有 MRS 编码在语法上匹配这一行" msgs))
+  (for ([line (in-list '("  .inst 0xd503477f" "  .inst 0xd503467f" "  .word 0xd503477f" "  .long 0xd503477f"
+                         "  .4byte 0xd503477f" "  .byte 0x7f, 0x47, 0x03, 0xd5"))])
+    (define-values (code msgs out) (run-cli (f4-source line '())))
+    (check-not-equal? code 0 line)
+    (check-regexp-match #rx"inside a function's code is not supported" msgs)))
 
 (test-case "F4 (r12 5-A): 只开关 ZA 不清 V 寄存器, 照常落脚"
   (for ([pair (in-list '(("  smstart za" "  smstop za") ("  msr svcrza, #1" "  msr svcrza, #0")))])
@@ -637,98 +696,122 @@
   (define ins (function-instructions out "cx2"))
   (check-equal? (map (lambda (i) (list-ref ins i)) (writes-to ins 9)) '("add x9, x0, #1") (format "~s" ins)))
 
-;; 以下各例里受检的函数自己不写字段 r (x9): 字段由别的函数写好, 经它带到读它的函数, 或者由
-;; 它调用的函数写好, 经它带回。它自己写过的话, ret 的读已经让 x9 活到函数末尾, 测不到 bl 与
-;; 传递 (复审 r13 F6: 原先的两例在去掉 bl 的读、去掉传递的变异下照样通过)
+;; 以下各例里受检的函数没有 import 上下文。import 了的函数里字段寄存器整个不分给虚拟寄存器
+;; (interference.rkt; 下面 r14 的各例), 调用、返回处的隐式读在不在, 输出都一样, 测不到它们。
+;; 没有 import 的函数里 x9 是照常可分配的寄存器, 保住字段的只有隐式读。受检的函数自己不碰
+;; 字段 r (x9): 字段由别的函数写好, 经它带到读它的函数, 或者由它调用的函数写好, 经它带回
+;; (它自己写过的话, ret 的读已经让 x9 活到函数末尾, 测不到 bl 与传递; 复审 r13 F6)。
+;; 每例带对照: 同一个函数体, 被调方换成不读不写字段的, x9 照常被占用 (输入确实有寄存器压力)
 (define ctx-cr ".context cr (scope library) a=x0 r=x9")
 (define ctx-leaf (list ".function cleaf (context cr)" "entry:" "  add x.a, x.a, x.r" "  ret" ".end"))
 (define ctx-wleaf (list ".function cwleaf (context cr)" "entry:" "  add x.r, x.a, #1000" "  ret" ".end"))
+(define ctx-nleaf (list ".function cnleaf (context cr)" "entry:" "  add x.a, x.a, #1" "  ret" ".end"))
+
+;; 没有 import 上下文的调用方。carry-to: 寄存器压力在 bl 之前 (字段要带给被调方);
+;; carry-back: 压力在 bl 之后 (被调方写的字段要带回给本函数的调用方)
+(define (carry-to name callee)
+  (list (format ".function ~a (in: x.p, out: x.q)" name) "entry:" "  .save all"
+        (pressure-on "x.p")
+        "  mov x0, x.s" (format "  bl ~a" callee) "  mov x.q, x0" "  .restore all" "  ret" ".end"))
+(define (carry-back name callee)
+  (list (format ".function ~a (in: x.p, out: x.q)" name) "entry:" "  .save all"
+        "  mov x0, x.p" (format "  bl ~a" callee)
+        (pressure-on "x0")
+        "  mov x.q, x.s" "  .restore all" "  ret" ".end"))
+;; 族内的中间函数: 调用 / 尾调用 callee
+(define (mid-call name callee)
+  (list (format ".function ~a (context cr)" name) "entry:" "  .save all" (format "  bl ~a" callee)
+        "  .restore all" "  ret" ".end"))
+(define (mid-tail name callee)
+  (list (format ".function ~a (context cr)" name) "entry:" "  add x.a, x.a, #3" (format "  b ~a" callee) ".end"))
 
 ;; 函数 name 的指令里, 下标在 [from, to) 的写 x9 的行
 (define (x9-writes ins from to)
   (for/list ([i (in-list (writes-to ins 9))] #:when (and (<= from i) (< i to))) (list-ref ins i)))
 
-(define (check-no-x9-write-before-call out name)
+;; -> (values 指令行 bl 的下标)
+(define (instructions+call out name)
   (define ins (function-instructions out name))
   (define call (index-of-line ins #px"^bl "))
   (check-not-false call (format "~s" ins))
-  (check-equal? (x9-writes ins 0 call) '() (format "~s" ins)))
+  (values ins call))
 
-(define (check-no-x9-write-after-call out name)
-  (define ins (function-instructions out name))
-  (define call (index-of-line ins #px"^bl "))
-  (check-not-false call (format "~s" ins))
-  (check-equal? (x9-writes ins (add1 call) (length ins)) '() (format "~s" ins)))
+;; name 的 bl 之前没有写 x9 的指令; 对照 control 的 bl 之前有
+(define (check-x9-kept-before-call out name control)
+  (define-values (ins call) (instructions+call out name))
+  (check-equal? (x9-writes ins 0 call) '() (format "~s" ins))
+  (define-values (cins ccall) (instructions+call out control))
+  (check-true (pair? (x9-writes cins 0 ccall)) (format "对照里 x9 没有被占用, 测不到: ~s" cins)))
+
+;; name 的 bl 之后没有写 x9 的指令; 对照 control 的 bl 之后有
+(define (check-x9-kept-after-call out name control)
+  (define-values (ins call) (instructions+call out name))
+  (check-equal? (x9-writes ins (add1 call) (length ins)) '() (format "~s" ins))
+  (define-values (cins ccall) (instructions+call out control))
+  (check-true (pair? (x9-writes cins (add1 ccall) (length cins)))
+              (format "对照里 x9 没有被占用, 测不到: ~s" cins)))
 
 (test-case "上下文: bl 读被调方读的字段 (字段由调用方的调用方写好, 本函数只带过去)"
   (define-values (code msgs out)
-    (run-cli (lines ctx-cr ctx-leaf
-                    ".function cx3 (context cr)" "entry:" "  .save all"
-                    (pressure-on "x.a")
-                    "  mov x.a, x.s" "  bl cleaf" "  .restore all" "  ret" ".end")))
+    (run-cli (lines ctx-cr ctx-leaf ctx-nleaf (carry-to "cx3" "cleaf") (carry-to "cx3n" "cnleaf"))))
   (check-equal? code 0 msgs)
-  (check-no-x9-write-before-call out "cx3"))
+  (check-x9-kept-before-call out "cx3" "cx3n"))
 
 (test-case "上下文: 被调方只经它调用的函数读的字段, 调用它的 bl 也读 (沿 bl 传递)"
   (define-values (code msgs out)
-    (run-cli (lines ctx-cr ctx-leaf
-                    ".function cx4mid (context cr)" "entry:" "  .save all" "  bl cleaf" "  .restore all" "  ret" ".end"
-                    ".function cx4 (context cr)" "entry:" "  .save all"
-                    (pressure-on "x.a")
-                    "  mov x.a, x.s" "  bl cx4mid" "  .restore all" "  ret" ".end")))
+    (run-cli (lines ctx-cr ctx-leaf ctx-nleaf
+                    (mid-call "cx4mid" "cleaf") (mid-call "cx4midn" "cnleaf")
+                    (carry-to "cx4" "cx4mid") (carry-to "cx4n" "cx4midn"))))
   (check-equal? code 0 msgs)
-  (check-no-x9-write-before-call out "cx4"))
+  (check-x9-kept-before-call out "cx4" "cx4n"))
 
 (test-case "上下文 (r13 F1): 读的字段沿尾调用传递 (被调方 b 到读字段的函数)"
   (define-values (code msgs out)
-    (run-cli (lines ctx-cr ctx-leaf
-                    ".function cx6g (context cr)" "entry:" "  add x.a, x.a, #3" "  b cleaf" ".end"
-                    ".function cx6 (context cr)" "entry:" "  .save all"
-                    (pressure-on "x.a")
-                    "  mov x.a, x.s" "  bl cx6g" "  .restore all" "  ret" ".end")))
+    (run-cli (lines ctx-cr ctx-leaf ctx-nleaf
+                    (mid-tail "cx6g" "cleaf") (mid-tail "cx6gn" "cnleaf")
+                    (carry-to "cx6" "cx6g") (carry-to "cx6n" "cx6gn"))))
   (check-equal? code 0 msgs)
-  (check-no-x9-write-before-call out "cx6"))
+  (check-x9-kept-before-call out "cx6" "cx6n"))
 
 (test-case "上下文: ret 读本函数调用的函数写的字段 (沿 bl 传递)"
   (define-values (code msgs out)
-    (run-cli (lines ctx-cr ctx-wleaf
-                    ".function cx7 (context cr)" "entry:" "  .save all" "  bl cwleaf"
-                    (pressure-on "x.a")
-                    "  mov x.a, x.s" "  .restore all" "  ret" ".end")))
+    (run-cli (lines ctx-cr ctx-wleaf ctx-nleaf (carry-back "cx7" "cwleaf") (carry-back "cx7n" "cnleaf"))))
   (check-equal? code 0 msgs)
-  (check-no-x9-write-after-call out "cx7"))
+  (check-x9-kept-after-call out "cx7" "cx7n"))
 
 (test-case "上下文 (r13 F1): 写的字段沿尾调用传递 (被调方 b 到写字段的函数)"
   (define-values (code msgs out)
-    (run-cli (lines ctx-cr ctx-wleaf
-                    ".function cx8g (context cr)" "entry:" "  add x.a, x.a, #3" "  b cwleaf" ".end"
-                    ".function cx8 (context cr)" "entry:" "  .save all" "  bl cx8g"
-                    (pressure-on "x.a")
-                    "  mov x.a, x.s" "  .restore all" "  ret" ".end")))
+    (run-cli (lines ctx-cr ctx-wleaf ctx-nleaf
+                    (mid-tail "cx8g" "cwleaf") (mid-tail "cx8gn" "cnleaf")
+                    (carry-back "cx8" "cx8g") (carry-back "cx8n" "cx8gn"))))
   (check-equal? code 0 msgs)
-  (check-no-x9-write-after-call out "cx8"))
+  (check-x9-kept-after-call out "cx8" "cx8n"))
 
 (test-case "上下文 (r13 F2): 写好字段之后以尾调用离开, 尾调用处读本函数写过的字段"
+  ;; cx9 没有 import 上下文, 按物理名字写字段 r (x9); 目标 cx9f 不读它, 读者是 cx9 的调用方
   (define-values (code msgs out)
     (run-cli (lines ctx-cr
                     ".function cx9f (context cr)" "entry:" "  add x.a, x.a, #5" "  ret" ".end"
-                    ".function cx9 (context cr)" "entry:"
-                    "  add x.r, x.a, #1000"
-                    (pressure-on "x.a")
-                    "  mov x.a, x.s" "  b cx9f" ".end")))
+                    ".asmp.function cx9" "cx9:"
+                    "  add x9, x0, #1000"
+                    (pressure-on "x0")
+                    "  mov x0, x.s" "  b cx9f" ".asmp.end_function")))
   (check-equal? code 0 msgs)
   (define ins (function-instructions out "cx9"))
   (check-equal? (x9-writes ins 0 (length ins)) '("add x9, x0, #1000") (format "~s" ins)))
 
 (test-case "上下文 (r14 R6): 尾调用读目标函数读的字段 (本函数只带过去, 以 b 离开)"
+  (define (src name callee)
+    (list (format ".asmp.function ~a" name) (format "~a:" name)
+          (pressure-on "x0")
+          "  mov x0, x.s" (format "  b ~a" callee) ".asmp.end_function"))
   (define-values (code msgs out)
-    (run-cli (lines ctx-cr ctx-leaf
-                    ".function cx12 (context cr)" "entry:"
-                    (pressure-on "x.a")
-                    "  mov x.a, x.s" "  b cleaf" ".end")))
+    (run-cli (lines ctx-cr ctx-leaf ctx-nleaf (src "cx12" "cleaf") (src "cx12n" "cnleaf"))))
   (check-equal? code 0 msgs)
   (define ins (function-instructions out "cx12"))
-  (check-equal? (x9-writes ins 0 (length ins)) '() (format "~s" ins)))
+  (check-equal? (x9-writes ins 0 (length ins)) '() (format "~s" ins))
+  (define cins (function-instructions out "cx12n"))
+  (check-true (pair? (x9-writes cins 0 (length cins))) (format "对照里 x9 没有被占用, 测不到: ~s" cins)))
 
 (test-case "上下文 (r13 F3): 调用链中间是没有签名的函数时字段照样传递"
   (define-values (code msgs out)
@@ -744,16 +827,18 @@
                     (pressure-on "x0")
                     "  mov x0, x.s" "  ldp x29, x30, [sp], #16" "  ret" ".asmp.end_function")))
   (check-equal? code 0 msgs)
-  (check-no-x9-write-before-call out "cx10r")
-  (check-no-x9-write-after-call out "cx10w"))
+  (define-values (r rcall) (instructions+call out "cx10r"))
+  (check-equal? (x9-writes r 0 rcall) '() (format "~s" r))
+  (define-values (w wcall) (instructions+call out "cx10w"))
+  (check-equal? (x9-writes w (add1 wcall) (length w)) '() (format "~s" w)))
 
 (test-case "上下文 (r13 F4): 被调方写的字段落在 callee-saved 时, 跨 bl 的值不分到它"
   ;; 字段 r=x19; 原先 x.k 分到 x19 (契约 ABI 的改写集里没有), 被 cx11w 的写覆盖
   (define-values (code msgs out)
     (run-cli (lines ".context cs (scope library) a=x0 r=x19"
                     ".function cx11w (context cs)" "entry:" "  add x.r, x.a, #1" "  ret" ".end"
-                    ".function cx11 export (in: x.p, out: x.res, context cs)" "entry:" "  .save all"
-                    "  add x.k, x.p, #100" "  mov x.a, x.p" "  bl cx11w" "  add x.res, x.k, #0"
+                    ".function cx11 export (in: x.p, out: x.res)" "entry:" "  .save all"
+                    "  add x.k, x.p, #100" "  mov x0, x.p" "  bl cx11w" "  add x.res, x.k, #0"
                     "  .restore all" "  ret" ".end")))
   (check-equal? code 0 msgs)
   (define ins (function-instructions out "cx11"))

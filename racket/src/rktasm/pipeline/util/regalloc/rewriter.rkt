@@ -1056,6 +1056,10 @@
 ;; 函数体里有没有进出流模式的指令: smstart / smstop (不带操作数或带 sm), 或 msr 写 SVCR
 ;; (svcr、svcrsm、svcrsmza, 或按编码写的 S3_3_C4_C2_2)。只开关 ZA 的 (smstart za、smstop za、
 ;; msr svcrza) 不清 V 寄存器, 不算 (复审 r12 5-A)
+;; 只按助记符与名字判, 不按编码: 这是全的, 因为同一编码的别的写法进不了函数体 —— MSR 的语法
+;; 不收 op0=0 的通用名 (smstart/smstop 的编码 MSR <pstatefield>, #imm 写成 S0_3_C4_Cm_3),
+;; 函数代码里的 .inst / .word 等数据指示由解析器拒绝 (gnu-parser.rkt)。这两条里哪一条放开,
+;; 这里须先补上按编码的识别 (test/review-r11-test.rkt 的 F4 用例钉住这两条拒绝)
 (define (fn-switches-streaming-mode? fn)
   (define (operand-text op)
     (cond [(ast-name? op) (string-downcase (format "~a" (ast-name-name op)))]
