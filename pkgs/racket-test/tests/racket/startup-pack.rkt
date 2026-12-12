@@ -19,8 +19,9 @@
 (define now (current-seconds))
 
 ;; -> (values status stdout stderr)
-(define (run #:pack pack #:collects [collects #f] #:dir dir #:timeout [timeout 120] . args)
+(define (run #:pack pack #:collects [collects #f] #:dir dir #:timeout [timeout 120] #:debug? [debug? #f] . args)
   (define env (environment-variables-copy (current-environment-variables)))
+  (environment-variables-set! env #"PLT_STARTUP_PACK_DEBUG" (and debug? #"1"))
   (environment-variables-set! env #"PLT_STARTUP_PACK"
                               (cond
                                 [(bytes? pack) pack]
@@ -128,6 +129,34 @@
 (define (show-v dir)
   (format "(display (parameterize ([current-namespace (make-base-empty-namespace)]) (dynamic-require (string->path ~s) 'v)))"
           (path->string (build-path dir "m.rkt"))))
+
+;; Deletes `dir` by a list of what is in it, taken first: each entry
+;; must be within `dir` and not a link, files are deleted one by one,
+;; then the directories from the innermost out
+(define (delete-listed-files! dir)
+  (define root (simplify-path (path->complete-path dir)))
+  (define (entries d)
+    (for/fold ([l '()]) ([name (in-list (directory-list d))])
+      (define p (build-path d name))
+      (when (link-exists? p)
+        (error 'startup-pack "link in a temporary directory: ~a" p))
+      (if (directory-exists? p)
+          (append l (entries p) (list (cons 'dir p)))
+          (append l (list (cons 'file p))))))
+  (define (within? p)
+    (let loop ([p (simplify-path p)])
+      (define-values (base name dir?) (split-path p))
+      (and (path? base)
+           (or (equal? (path->directory-path base) (path->directory-path root))
+               (loop base)))))
+  (for ([e (in-list (entries root))])
+    (define p (cdr e))
+    (unless (within? p)
+      (error 'startup-pack "not in the temporary directory: ~a" p))
+    (if (eq? (car e) 'dir)
+        (delete-directory p)
+        (delete-file p)))
+  (delete-directory root))
 
 (define failures 0)
 (define (check name got expected)
@@ -371,6 +400,276 @@
            (list status2 (if (regexp-match? #rx"^upstream-lock" out2) "done" (string-trim out2)))
            (list 0 "done"))
     (delete-directory/files dir))
+
+  ;; T14-T17: a reader that is suspended within a read keeps the pack's
+  ;; port, and other threads read through a port of their own. A thread
+  ;; made by `thread/suspend-to-kill` is suspended for good by
+  ;; `kill-thread` or a custodian shutdown and never counts as dead.
+  ;;
+  ;; With PLT_STARTUP_PACK_DEBUG, taking the pack's port, waiting for
+  ;; it, and reading through a second port each write a line to the
+  ;; current error port of the thread that reads. The scripts collect
+  ;; those lines to tell whether a suspension landed within a read,
+  ;; and, when a load does not finish, whether it waits for the pack's
+  ;; port. The latter matters because a suspended thread can hold other
+  ;; locks: one swapped out within `hash-ref` on a mutable `equal?`
+  ;; table keeps that table's lock, and the regexp compiler's table of
+  ;; ranges ("regexp/common/range.rkt") is such a table that module
+  ;; bodies of these libraries use, so a load can block with or without
+  ;; the pack (once in a few hundred suspensions in these scripts). A
+  ;; script that sees a load blocked elsewhere prints "void: ..." and
+  ;; is run again, up to 3 times; a runtime that does not write the
+  ;; lines cannot tell, and there every blocked load is a failure.
+  (let ([dir (fresh-dir)])
+    (dynamic-wind
+     void
+     (lambda ()
+       (define libs '(racket/list racket/string racket/match racket/contract racket/class racket/format racket/set))
+       (define (build! name libs)
+         (define pack (build-path dir name))
+         (run/out #:pack #f #:dir dir
+                  "-l" "racket/base" "-l" "setup/private/startup-pack"
+                  "-e" (format "(build-startup-pack (string->path ~s) '~s)" (path->string pack) libs))
+         pack)
+       (define pack (build! "t.pack" libs))
+       ;; -> (list status stdout), or #f if every run was void
+       (define (run-script name body #:pack [use-pack pack])
+         (write-file! (build-path dir name) (format "~s\n" `(module script racket/base ,@body)))
+         (let loop ([tries 3])
+           (define-values (status out err)
+             (run #:pack use-pack #:dir dir #:timeout 600 #:debug? #t (path->string (build-path dir name))))
+           (for ([l (in-list (string-split err "\n"))]
+                 #:when (regexp-match? #rx"^stats: " l))
+             (printf "~a: ~a\n" name l))
+           (cond
+             [(not (regexp-match? #rx"^void: " out)) (list status (string-trim out))]
+             [else
+              (printf "~a: ~a; run not counted\n" name (string-trim out))
+              (and (> tries 1) (loop (sub1 tries)))])))
+       (define (check/script name got expected)
+         (if got
+             (check name got expected)
+             (printf "~a: skipped, every run was blocked outside the pack\n" name)))
+       ;; Definitions shared by the scripts. `(load/timeout i thunk)`
+       ;; runs `thunk` in a thread and returns its result; if the thread
+       ;; does not finish within 10 seconds, the script exits: as a
+       ;; failure when the thread waits for the pack's port or the
+       ;; runtime does not say, as a void run otherwise.
+       (define common
+         `((define (in-fresh-namespace thunk)
+             (parameterize ([current-namespace (make-base-empty-namespace)])
+               (thunk)))
+           (define (load-list)
+             (in-fresh-namespace (lambda () ((dynamic-require 'racket/list 'range) 3))))
+           (define (load-all)
+             (in-fresh-namespace
+              (lambda ()
+                (for ([m '(,@libs)]) (dynamic-require m #f))
+                (list ((dynamic-require 'racket/list 'range) 3)
+                      ((dynamic-require 'racket/string 'string-join) '("a" "b") "-")
+                      ((dynamic-require 'racket/format '~a) 1 2)))))
+           (define all-result '((0 1 2) "a-b" "12"))
+           (define second-ports 0)
+           (define replaced 0)
+           (define reentered 0)
+           ;; the first load in the process; its lines tell whether the
+           ;; runtime reports what a read does with the pack's port
+           (define reports?
+             (let ([e (open-output-bytes)])
+               (parameterize ([current-error-port e])
+                 (void (load-all)))
+               (regexp-match? #rx"owns the port" (get-output-bytes e))))
+           (define (load/timeout i thunk)
+             (define e (open-output-bytes))
+             (define result #f)
+             (define l (parameterize ([current-error-port e])
+                         (thread (lambda () (set! result (thunk))))))
+             (define done? (and (sync/timeout 10 l) #t))
+             (define lines (get-output-bytes e))
+             (when (regexp-match? #rx"owner suspended" lines)
+               (set! second-ports (add1 second-ports)))
+             (when (regexp-match? #rx"read within a read" lines)
+               (set! reentered (add1 reentered)))
+             (when (regexp-match? #rx"was replaced" lines)
+               (set! replaced (add1 replaced)))
+             (unless done?
+               (define states
+                 (regexp-match* #rx"startup-pack: (?:owns the port|waiting for the owner|[^\n]*second port)" lines))
+               (cond
+                 [(or (not reports?)
+                      (and (pair? states)
+                           (regexp-match? #rx"waiting" (car (reverse states)))))
+                  (printf "blocked at ~a\n" i)
+                  (exit 1)]
+                 [else
+                  (printf "void: load blocked outside the pack at ~a\n" i)
+                  (exit 0)]))
+             result)
+           (define (exercised)
+             (if (positive? second-ports) 'second-port 'no-second-port))
+           ;; A member whose declaration is in the module cache is not
+           ;; read again, and the namespace of a reader that stays
+           ;; suspended keeps declarations there, so each iteration
+           ;; starts with an empty cache
+           (define (start-iteration) (module-cache-clear!))
+           ;; Readers are stopped where the scheduler swapped them out,
+           ;; after a random number of rounds; with several readers, one
+           ;; that was swapped out within a read stays the port's owner
+           ;; while the others run, so that a stop finds it there more
+           ;; often than with one reader
+           (define (start-readers make)
+             (for/list ([j 4]) (make load-all)))
+           (define (let-readers-run)
+             (for ([k (add1 (random 30))]) (sleep 0)))
+           ;; the current thread as benefactor, for a reader whose
+           ;; custodian was shut down
+           (define (resume-readers i ts)
+             (for ([t ts]) (thread-resume t (current-thread)))
+             (for ([t ts])
+               (unless (sync/timeout 30 t)
+                 (printf "resumed reader blocked at ~a\n" i)
+                 (exit 1))))
+           (define deadline (+ (current-inexact-milliseconds) 120000))
+           (define (more? i)
+             (and (< i 1000) (< (current-inexact-milliseconds) deadline)))
+           (define (stats i)
+             (eprintf "stats: ~a iterations, ~a loads through a second port\n" i second-ports))))
+
+       ;; T14: readers made by `thread/suspend-to-kill` are killed, half
+       ;; of the time by a custodian shutdown, and a load must finish
+       ;; while they stay that way. They are resumed afterwards and
+       ;; must finish, too: a reader left suspended can hold a lock
+       ;; other than the pack's port, which would stop every later
+       ;; reader before it reads. Runs until 3 loads went through a
+       ;; second port.
+       (check/script
+        "T14 suspend-to-kill member reader killed"
+        (run-script
+         "stk.rkt"
+         `(,@common
+           (let loop ([i 0])
+             (cond
+               [(and (< second-ports 3) (more? i))
+                (start-iteration)
+                (define c (make-custodian))
+                (define ts (parameterize ([current-custodian c])
+                             (start-readers thread/suspend-to-kill)))
+                (let-readers-run)
+                (if (even? i) (for-each kill-thread ts) (custodian-shutdown-all c))
+                (define result (load/timeout i load-list))
+                (unless (equal? result '(0 1 2))
+                  (printf "wrong result at ~a: ~s\n" i result)
+                  (exit 1))
+                (resume-readers i ts)
+                (loop (add1 i))]
+               [else (stats i)]))
+           (printf "done ~a\n" (exercised))))
+        (list 0 "done second-port"))
+
+       ;; T15: readers are suspended, a load finishes meanwhile, and the
+       ;; readers, resumed, finish their own loads with the right
+       ;; modules: nothing else moved the port that one of them was
+       ;; reading. Runs until 3 loads went through a second port.
+       (check/script
+        "T15 member reader suspended and resumed"
+        (run-script
+         "sus.rkt"
+         `(,@common
+           (let loop ([i 0])
+             (cond
+               [(and (< second-ports 3) (more? i))
+                (start-iteration)
+                (define results (make-vector 4 #f))
+                (define next 0)
+                (define ts (start-readers
+                            (lambda (load)
+                              (define j next)
+                              (set! next (add1 next))
+                              (thread (lambda () (vector-set! results j (load)))))))
+                (let-readers-run)
+                (for-each thread-suspend ts)
+                (define l-result (load/timeout i load-all))
+                (resume-readers i ts)
+                (unless (and (equal? l-result all-result)
+                             (for/and ([r results]) (equal? r all-result)))
+                  (printf "wrong result at ~a: ~s ~s\n" i results l-result)
+                  (exit 1))
+                (loop (add1 i))]
+               [else (stats i)]))
+           (printf "done ~a\n" (exercised))))
+        (list 0 "done second-port"))
+
+       ;; T16: with the port's owner suspended, another pack is renamed
+       ;; into place, as `raco setup` does. Its offsets are not the ones
+       ;; in the process's index, so a second port on it is not used,
+       ;; and members load from their compiled files. Readers are killed
+       ;; as in T14 until a load finds the owner suspended; the pack is
+       ;; replaced while it still is.
+       (let ([other (build! "other.pack" '(racket/set racket/format racket/list))])
+         (check/script
+          "T16 pack replaced while the owner is suspended"
+          (run-script
+           "rep.rkt"
+           `(,@common
+             (let loop ([i 0])
+               (cond
+                 [(more? i)
+                  (start-iteration)
+                  (define ts (start-readers thread/suspend-to-kill))
+                  (let-readers-run)
+                  (for-each kill-thread ts)
+                  (load/timeout i load-list)
+                  (cond
+                    [(zero? second-ports)
+                     (resume-readers i ts)
+                     (loop (add1 i))]
+                    [else
+                     (stats (add1 i))
+                     (rename-file-or-directory ,(path->string other) ,(path->string pack) #t)
+                     (start-iteration)
+                     (define result (load/timeout 'replaced load-all))
+                     (resume-readers 'replaced ts)
+                     (printf "~s\n" (list (equal? result all-result) (positive? replaced)))])]
+                 [else
+                  (stats i)
+                  (printf "no-second-port\n")]))))
+          (list 0 "(#t #t)")))
+
+       ;; T17: a read that fails raises its exception while the thread
+       ;; still owns the port, and an exception handler that loads a
+       ;; member then reads within that read; it must not wait for its
+       ;; own release. The pack is cut short in place to make reads fail
+       ;; (the handler's reads fail, too, but they return).
+       (let ([cut (build! "cut.pack" libs)])
+         (check/script
+          "T17 member loaded within a failed read"
+          (run-script
+           "cut.rkt"
+           #:pack cut
+           `(,@common
+             (call-with-output-file ,(path->string cut)
+               #:exists 'update
+               (lambda (o) (file-truncate o (quotient (file-size ,(path->string cut)) 8))))
+             (start-iteration)
+             (define handled 0)
+             (define result
+               (load/timeout
+                'cut
+                (lambda ()
+                  (with-handlers ([exn:fail? (lambda (exn) 'failed)])
+                    (call-with-exception-handler
+                     (lambda (exn)
+                       (set! handled (add1 handled))
+                       (with-handlers ([exn:fail? void])
+                         (in-fresh-namespace
+                          (lambda ()
+                            (for ([m (reverse '(,@libs))]) (dynamic-require m #f)))))
+                       exn)
+                     load-all)))))
+             (printf "~s\n" (list result (positive? handled) (positive? reentered)))))
+          (list 0 "(failed #t #t)"))))
+     (lambda ()
+       (delete-listed-files! dir))))
 
   ;; T3: building a pack leaves out a member whose compiled file is older
   ;; than its source (a member that failed to compile keeps its old
