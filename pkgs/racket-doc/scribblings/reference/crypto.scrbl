@@ -356,7 +356,14 @@ Argon2id (RFC 9106), a memory-hard password hashing function.
 @racket[memory] is in kibibytes; the defaults follow the RFC's
 memory-constrained recommendation (3 iterations, 64 MiB, 4 lanes).
 @racket[secret] and @racket[ad] are optional keying and associated
-data.}
+data.
+
+@history[#:changed "9.3.34" @elem{Corrected the result when
+@racket[memory] is @racket[(* 12 parallelism)] or more, which includes
+the default arguments. Earlier versions produced a tag for those
+arguments that differs from RFC 9106 and from other implementations, so
+a tag stored by an earlier version does not match the result of this
+version.}]}
 
 @; ------------------------------------------------------------------------
 

@@ -49,6 +49,15 @@
       hx (argon2id (make-bytes 32 1) (make-bytes 16 2)
                    #:secret (make-bytes 8 3) #:ad (make-bytes 12 4)
                    #:iterations 3 #:memory 32 #:parallelism 4 #:length 32))
+;; Segments of three or more blocks (memory >= 12 * parallelism), where
+;; the first segment of a lane starts at index 2 of its address block;
+;; the tags are from an independent implementation
+(test "0bfa4e44162570149e0b1d7815c3ee6bb929786e437400c84fa45af13a290038"
+      hx (argon2id #"password" #"saltsaltsaltsalt" #:iterations 2 #:memory 4096 #:parallelism 1))
+(test "17a7d7e53c1e496caa9e8be1d8573b1292c68ca897ce7121b5c9440d7f07454f"
+      hx (argon2id #"password" #"saltsaltsaltsalt" #:iterations 1 #:memory 1024 #:parallelism 8))
+(test "4fde6aed2db4e6d7fd588e078583990c842630c01b9ed69c1974c892ed205d3f"
+      hx (argon2id #"password" #"saltsaltsaltsalt" #:iterations 2 #:memory 19456 #:parallelism 1))
 ;; default parameters produce a 32-byte tag; deterministic
 (let ([h (argon2id #"password" #"saltsaltsaltsalt" #:iterations 1 #:memory 64 #:parallelism 1)])
   (test 32 bytes-length h)

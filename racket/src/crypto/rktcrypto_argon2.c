@@ -280,7 +280,6 @@ int rktcrypto_argon2id(const unsigned char *pwd, intptr_t pwdlen_,
         int data_independent =
           (pass == 0 && slice < 2); /* Argon2id: first half of first pass */
         uint64_t addr_input[128], addr_block[128], addr_zero[128];
-        uint32_t addr_counter = 0;
 
         memset(addr_input, 0, sizeof(addr_input));
         memset(addr_zero, 0, sizeof(addr_zero));
@@ -305,13 +304,14 @@ int rktcrypto_argon2id(const unsigned char *pwd, intptr_t pwdlen_,
           uint32_t ref_lane, ref_index, ref_offset;
 
           if (data_independent) {
-            if ((addr_counter % ARGON2_QWORDS_IN_BLOCK) == 0) {
+            /* The address block is indexed by the position in the segment;
+               a segment that starts at 2 skips the first two values. */
+            if ((idx % ARGON2_QWORDS_IN_BLOCK) == 0 || idx == start_index) {
               addr_input[6]++;
               fill_block(addr_zero, addr_input, addr_block, 0);
               fill_block(addr_zero, addr_block, addr_block, 0);
             }
-            pseudo_rand = addr_block[addr_counter % ARGON2_QWORDS_IN_BLOCK];
-            addr_counter++;
+            pseudo_rand = addr_block[idx % ARGON2_QWORDS_IN_BLOCK];
           } else {
             pseudo_rand = memory[block_word_offset(prev_offset) + 0];
           }

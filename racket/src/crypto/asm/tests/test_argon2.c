@@ -82,6 +82,13 @@ static void test_tags(void) {
       {64, 4, 8, "b6f1f90f925f86575902eb82638ab74e4e73959b5077ccc7febaae1e301b374f"},
       {95, 2, 8, "a7c5db95324e666184a59f468681668bea8a197584e0879ca586117421c8a680"
                  "0be88549e0d3ffb5e450312730946274"},
+      /* segments of three or more blocks: the first segment of a lane
+         starts at index 2 of its address block */
+      {4096, 2, 1, "0bfa4e44162570149e0b1d7815c3ee6bb929786e437400c84fa45af13a290038"},
+      {1024, 1, 8, "17a7d7e53c1e496caa9e8be1d8573b1292c68ca897ce7121b5c9440d7f07454f"},
+      {19456, 2, 1, "4fde6aed2db4e6d7fd588e078583990c842630c01b9ed69c1974c892ed205d3f"},
+      {1029, 2, 2, "0df963edc968bc883ec6b762ade687a5e89368a54c33104fc20b4b4876df4d3c"
+                   "1dd1bb1198c34168941028523eb0e8e7"},
     };
     size_t i;
     for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
