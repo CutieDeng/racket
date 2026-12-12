@@ -109,11 +109,11 @@
 ;; the tree's own addon directory when it has one: test runs must not see the user's
 (unless (getenv "PLTADDONDIR")
   (when (directory-exists? (in-tree ".addon"))
-    (putenv "PLTADDONDIR" (path->string (in-tree ".addon")))))
+    (void (putenv "PLTADDONDIR" (path->string (in-tree ".addon"))))))
 (make-directory* out-dir)
 (let ([tmp (build-path out-dir "tmp")])
   (make-directory* tmp)
-  (putenv "TMPDIR" (path->string tmp)))
+  (void (putenv "TMPDIR" (path->string tmp))))
 
 (define (seconds-since start) (inexact->exact (round (/ (- (current-inexact-milliseconds) start) 1000.0))))
 (define (log-path suite name)
