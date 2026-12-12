@@ -527,16 +527,21 @@ static rktio_ok_t do_close(rktio_t *rktio /* maybe NULL */, rktio_fd_t *rfd, int
 # endif
     cr = rktio_reliably_close_err(rfd->fd);
 
-# ifdef RKTIO_USE_FCNTL_AND_FORK_FOR_FILE_LOCKS
-  if (rktio && !(rfd->modes & RKTIO_OPEN_SOCKET) && (!cr || !set_error))
-    rktio_release_lockf(rktio, rfd->fd);
-# endif
-
   if (cr && set_error) {
     get_posix_error();   
     ok = 0;
   } else
     ok = 1;
+
+# ifdef RKTIO_USE_FCNTL_AND_FORK_FOR_FILE_LOCKS
+  /* Also after a failed close, and after the error is recorded,
+     since releasing can change `errno`: the table is keyed by fd
+     number, so an entry that stays would hold the file lock in the
+     forked process indefinitely, and it would be taken for a lock of
+     whichever later descriptor gets the same number */
+  if (rktio && !(rfd->modes & RKTIO_OPEN_SOCKET))
+    rktio_release_lockf(rktio, rfd->fd);
+# endif
 #endif
 #ifdef RKTIO_SYSTEM_WINDOWS
   if (rfd->modes & RKTIO_OPEN_SOCKET)
@@ -555,8 +560,11 @@ static rktio_ok_t do_close(rktio_t *rktio /* maybe NULL */, rktio_fd_t *rfd, int
   
 #endif
 
-  if (ok || !set_error)
-    free(rfd);
+  /* The record is freed even when closing fails. A failed close is
+     not retried: depending on the error and the platform, the
+     descriptor is already released (and its number possibly reused)
+     or was never valid, so there is nothing more to do with `rfd`. */
+  free(rfd);
 
   return ok;
 }

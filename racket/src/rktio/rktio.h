@@ -488,7 +488,10 @@ RKTIO_EXTERN rktio_fd_t *rktio_open_with_create_permissions(
    rktio_t *rktio, rktio_const_string_t src, int modes, int perm_bits);
 
 /**
- * Closes the file descriptor `rfd` and deallocates it.
+ * Closes the file descriptor `rfd` and deallocates it. The record is
+ * deallocated even when an error is reported, so `rfd` must not be
+ * used afterward in either case; in particular, a failed close cannot
+ * be retried.
  *
  * Can report `RKTIO_ERROR_EXISTS` in place of a system error,
  * and can report `RKTIO_ERROR_UNSUPPORTED_TEXT_MODE` on Windows.
