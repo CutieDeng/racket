@@ -33,6 +33,16 @@ gcc 编 harness + 已提交 `.S`，对 C/intrinsics oracle 差分 + KAT + `BENCH
   一个 vreg 全函数一个物理寄存器（不切分活跃区间）；节点顺序=首次出现顺序，再生字节稳定。
   池：GPR 15 个（无 rsp）、向量 xmm0–15、掩码 k1–k7。`driver/x86-as.rkt --dump-alloc` 打印映射。
   主机端检查 `test/x86/alloc-tests.rkt`（不需 x86 硬件；需要 `x86/data/xed-x86.rktd`）。
+  16/8 位视图的纯写（`mov w.a, w.b`、`setc b.a`、`mov ax, 1`、`xor w.a, w.a`，含隐式的 `cwd` 等）保留寄存器其余位
+  （32 位写清零高 32 位，仍是纯定义）：分配器按寄存器做一次「此后被读到多高」的后向分析（0/8/16/64 位），之后
+  有更宽的读时该写同时计为 use（旧值跨该写活跃、与该写同一 web）；之后只读不超过所写宽度时仍是纯定义。只有经
+  32 位或更宽视图的写才终止对高位的需求：读改写的窄操作（`add b.a, 1`、`xor w.a, w.t`、`cmovc w.a, w.t`、
+  `xchg b.a, b.t`）与窄纯写一样让需求穿过。`out:` 在 `ret` 处按签名声明的视图宽度读。溢出的值遇到窄写一律先从槽
+  装入临时量再写再整体存回。清零惯用法要求两个操作数是同一寄存器的同一部分（`xor al, ah` 读 rax）。规范表侧 `instr-use-def` 把这类写同时列为 use，
+  `instr-use-def*` 把它们单列。
+  `ah ch dh bh` 归属 rax rcx rdx rbx（表里的 4–7 是编码号）；写它们只换第 8–15 位，寄存器此后任何部分被读时都计为
+  use。它们不能与 REX 前缀同处一条指令：同一指令里的虚拟寄存器不会分到 r8–r15，字节视图也不会分到 rsi rdi rbp
+  （落在这些寄存器上的入参在入口拷出）；写不出编码的组合（`mov ah, r8b`、`movzx rax, ah`）由分配器报错。
 
 - EVEX 修饰（X3-1a 起）：`zmm.x{k.m}{z}`、`[mem]{1to16}` 由解析器保存为结构化数据；规范表把 XED 的
   写掩码（MASK1）与广播伪操作数剔出语法操作数列表，掩码寄存器计为 use、合并掩码（无 `{z}`）计为目标的
@@ -55,7 +65,8 @@ gcc 编 harness + 已提交 `.S`，对 C/intrinsics oracle 差分 + KAT + `BENCH
   用 lea 取址），调用指令定义全部 caller-saved GPR、全部向量与掩码寄存器（跨调用活跃的值自动落到
   callee-saved 寄存器或溢出），结果在 rax；发射 `call NAME@PLT`，并保证调用点 rsp 16 字节对齐。
 - ABI 预着色的兜底：入参/出参若跨越其 ABI 寄存器的重定义（如跨 `.call` 存活），分配器自动在入口拷出
-  （或在每个 `ret` 前拷入 rax），不再报 "argument conflicts with its register"。
+  （或在每个 `ret` 前拷入 rax），不再报 "argument conflicts with its register"。`inout:` 参数没有这个兜底
+  （需要入口拷出加每个 `ret` 前拷回，未实现）：不能留在其 ABI 寄存器时分配器报错。
 - 内核合成配方（X25519 阶梯、P-256 点运算）：把域运算体写成内存操作数宏（参数为"基址 + 偏移"文本，
   如 `rsp + 32`、`q.p + 64`），临时量放 `.frame` 槽，一次调用完成整步，消掉调用/push/pop 开销。
 

@@ -470,6 +470,339 @@ other:
   (check-false (regexp-match? #rx"movdqa xmm[0-9]+, xmm[0-9]+" (emitted r)) (emitted r)))
 (displayln "alloc-tests: narrow copy checks passed")
 
+;; ---- writes through a 16- or 8-bit view keep the rest of the register
+;; The destination of mov w.a, w.b (mov b.a, b.b, setcc b.a, xor w.a, w.a) still holds its old
+;; bits 16-63 (8-63): when a wider view is read afterwards, the earlier value of a is live across
+;; the narrow write and is the same web. As a plain definition the earlier mov q.a was a dead
+;; web of its own, put in rax under the load of rax, and the store read upper bits of a
+;; register nothing had written.
+(define (narrow-kernel . writes)
+  (format "
+.function f export (
+  in: q.p
+)
+  mov q.b, qword ptr [q.p + 8]
+  mov q.a, qword ptr [q.p]
+  mov rax, qword ptr [q.p + 16]
+  cmp q.b, 1
+~a
+  mov qword ptr [q.p], q.a
+  mov qword ptr [q.p + 8], q.b
+  mov qword ptr [q.p + 16], rax
+  ret
+.end" (string-join (for/list ([w writes]) (string-append "  " w)) "\n")))
+;; the register loaded from [p] is the one stored back, and it is neither rax (loaded in
+;; between) nor the register of b (live to the end)
+(define (check-kept-across r what)
+  (define text (emitted r))
+  (define m (regexp-match #rx"mov (r[a-z0-9]+), qword ptr \\[rdi\\]\n" text))
+  (check-not-false m text)
+  (when m
+    (check-true (regexp-match? (regexp (format "mov qword ptr \\[rdi\\], ~a\n" (cadr m))) text) (string-append what "\n" text))
+    (check-not-equal? (cadr m) "rax" what)
+    (check-not-equal? (cadr m) (symbol->string (mapping-ref r 'b)) what)))
+(for ([write '("mov w.a, w.b" "mov b.a, b.b" "setc b.a" "sete b.a" "xor w.a, w.a" "movzx w.a, b.b"
+               "lea w.a, [q.b + 1]" "popcnt w.a, w.b" "imul w.a, w.b, 3" "mov w.a, 7")])
+  (check-kept-across (alloc (narrow-kernel write)) write))
+;;   an instruction that reads and writes a narrow view (add b.a, 1; xor w.a, w.b; cmovc; xchg;
+;;   inc/neg/not/shl) does not end the demand for the upper bits either: a pure narrow write
+;;   before it is still a use of the old value
+(for ([writes '(("setc b.a" "add b.a, 1") ("mov w.a, w.b" "xor w.a, w.b") ("mov w.a, 7" "cmovc w.a, w.b")
+                ("mov b.a, 7" "xchg b.a, b.b") ("mov w.a, w.b" "inc w.a") ("mov b.a, b.b" "neg b.a")
+                ("mov w.a, w.b" "not w.a") ("mov b.a, b.b" "shl b.a, 1") ("mov w.a, w.b" "adc w.a, w.b")
+                ("mov b.a, 1" "add w.a, 2" "sub b.a, 3"))])
+  (check-kept-across (alloc (apply narrow-kernel writes)) (string-join writes "; ")))
+;;   the same around a loop: the narrow read-modify-write in the body, the wide read after it
+(check-kept-across (alloc "
+.function f export (
+  in: q.p
+)
+  mov q.b, qword ptr [q.p + 8]
+  mov q.a, qword ptr [q.p]
+  mov rax, qword ptr [q.p + 16]
+  mov w.a, w.b
+lp:
+  add w.a, 1
+  dec q.b
+  jnz lp
+  mov qword ptr [q.p], q.a
+  mov qword ptr [q.p + 8], q.b
+  mov qword ptr [q.p + 16], rax
+  ret
+.end") "loop")
+;;   a kernel that fits the 15 GPRs exactly when the old value of a is dead under x (p, v0-v12
+;;   and x are live together) and needs a spill when it is live there
+(define (tight-kernel write read)
+  (define vs (for/list ([i 13]) (format "v~a" i)))
+  (string-append "
+.function f export (
+  in: q.p
+)
+  mov q.a, qword ptr [q.p]
+  mov qword ptr [q.p + 8], q.a
+"
+   (apply string-append (for/list ([v vs] [i (in-naturals)]) (format "  mov q.~a, qword ptr [q.p + ~a]\n" v (* 8 (+ 2 i)))))
+   "  mov q.x, qword ptr [q.p + 128]
+  add q.x, 1
+  mov qword ptr [q.p + 128], q.x
+  cmp q.v0, 1
+  " write "\n  " read "\n"
+   (apply string-append (for/list ([v vs] [i (in-naturals)]) (format "  mov qword ptr [q.p + ~a], q.~a\n" (* 8 (+ 2 i)) v)))
+   "  ret
+.end"))
+;;   a 32-bit write clears bits 32-63: a plain definition, the old value is dead before it; so
+;;   is a narrow write when nothing reads above it afterwards
+(for ([c '(("mov d.a, d.v0" "mov qword ptr [q.p], q.a") ("movzx d.a, b.v0" "mov qword ptr [q.p], q.a")
+           ("mov q.a, q.v0" "mov qword ptr [q.p], q.a")
+           ("setc b.a" "mov byte ptr [q.p], b.a") ("mov w.a, w.v0" "mov word ptr [q.p], w.a")
+           ("mov w.a, w.v0" "add w.a, 1") ("mov b.a, b.v0" "cmp b.a, 1"))])
+  (check-true (null? (alloc-result-spills (alloc (apply tight-kernel c)))) (car c)))
+;;   with a wider read after the narrow write the old value is live under x: one value too many
+(for ([c '(("mov w.a, w.v0" "mov qword ptr [q.p], q.a") ("setc b.a" "mov word ptr [q.p], w.a")
+           ("mov b.a, b.v0" "mov dword ptr [q.p], d.a"))])
+  (check-true (pair? (alloc-result-spills (alloc (apply tight-kernel c)))) (car c)))
+;;   the result is read at ret through its declared view: out: q.r reads the bits setc b.r kept,
+;;   so rax is not free for t before the setc
+(let ([r (alloc "
+.function f export (
+  in: q.p
+  out: q.r
+)
+  mov q.t, qword ptr [q.p]
+  add q.t, 1
+  mov qword ptr [q.p], q.t
+  setc b.r
+  ret
+.end")])
+  (check-not-equal? (mapping-ref r 't) 'rax))
+;;   physical registers: mov ax, … / setz al / in al, dx keep the rest of rax, cwd keeps the
+;;   rest of rdx. t is dead before the narrow write, yet may not take the register in between.
+(define (busy-loads busy)
+  (string-join (for/list ([b busy] [i (in-naturals)]) (format "  mov ~a, qword ptr [q.p + ~a]" b (* 8 (+ 4 i)))) "\n"))
+(define (busy-stores busy)
+  (string-join (for/list ([b busy] [i (in-naturals)]) (format "  mov qword ptr [q.p + ~a], ~a" (* 8 (+ 4 i)) b)) "\n"))
+(define (phys-narrow-kernel reg busy . writes)
+  (format "
+.function f export (
+  in: q.p
+)
+  mov ~a, qword ptr [q.p]
+~a
+  mov q.t, qword ptr [q.p + 8]
+  mov q.u, qword ptr [q.p + 16]
+  add q.t, 1
+  mov qword ptr [q.p + 8], q.t
+~a
+  mov qword ptr [q.p], ~a
+  mov qword ptr [q.p + 16], q.u
+~a
+  ret
+.end" reg (busy-loads busy) (string-join (for/list ([w writes]) (string-append "  " w)) "\n") reg (busy-stores busy)))
+(for ([c '((rax () "mov ax, w.u") (rax () "mov al, b.u") (rax () "setz al") (rax () "in al, dx")
+           (rax () "xor ax, ax") (rcx (rax) "mov cx, w.u") (rdx (rcx) "cwd")
+           ;; narrow read-modify-writes after the pure write
+           (rax () "mov al, 1" "add al, 2") (rax () "mov ax, 7" "add ah, 1") (rax () "mov ax, w.u" "xchg al, ah")
+           (rax () "setz al" "not al") (rcx (rax) "mov cl, b.u" "shl cx, 1"))])
+  (define r (alloc (apply phys-narrow-kernel c)))
+  (define what (string-join (cddr c) "; "))
+  (check-not-equal? (mapping-ref r 't) (car c) what)
+  (check-not-equal? (mapping-ref r 'u) (car c) what))
+;;   a spilled value: the temporary is loaded from the slot before the narrow write and stored
+;;   back to the same slot after it
+(define (word-name r64)
+  (cond [(assoc r64 '(("rax" . "ax") ("rcx" . "cx") ("rdx" . "dx") ("rbx" . "bx") ("rsi" . "si") ("rdi" . "di") ("rbp" . "bp"))) => cdr]
+        [else (string-append r64 "w")]))
+(let* ([names (for/list ([i 16]) (format "v~a" i))]
+       [r (alloc (string-append "
+.function f export (
+  in: q.p
+)
+  mov q.s, qword ptr [q.p]
+"
+                  (apply string-append (for/list ([v names] [i (in-naturals)]) (format "  mov q.~a, qword ptr [q.p + ~a]\n" v (* 8 (add1 i)))))
+                  "  mov w.s, w.v0\n"
+                  (apply string-append (for/list ([v names] [i (in-naturals)]) (format "  mov qword ptr [q.p + ~a], q.~a\n" (* 8 (add1 i)) v)))
+                  "  mov qword ptr [q.p], q.s
+  ret
+.end"))]
+       [text (emitted r)]
+       [slot (assq 's (alloc-result-spills r))]
+       ;; load, 16-bit write, store: one temporary, one slot
+       [m (regexp-match #px"mov (r[a-z0-9]+), (qword ptr \\[rsp[^\n]*\\])\n[ \t]*mov ([a-z0-9]+), [a-z0-9]+\n[ \t]*mov (qword ptr \\[rsp[^\n]*\\]), (r[a-z0-9]+)\n" text)])
+  (check-not-false slot text)
+  (check-not-false m text)
+  (when m
+    (match-define (list _ load-reg load-slot written store-slot store-reg) m)
+    (check-equal? load-reg store-reg text)
+    (check-equal? load-slot store-slot text)
+    (check-equal? written (word-name load-reg) text)))
+(displayln "alloc-tests: narrow write checks passed")
+
+;; ---- ah ch dh bh are bits 8-15 of rax rcx rdx rbx
+;; Their numbers in the register table (4-7) are encoding numbers; taken as register numbers
+;; they made ah part of rsp (never recorded), ch of rbp, dh of rsi, bh of rdi.
+(define high-regs '((ah rax ()) (ch rcx (rax)) (dh rdx (rax rcx)) (bh rbx (rax rcx rdx rsi r8 r9 r10 r11))))
+;; a write defines the register: t is live across it and may not sit there (the registers ahead
+;; of it in the pool are occupied, so it would)
+(for ([h high-regs])
+  (match-define (list high base busy) h)
+  (define r (alloc (format "
+.function f export (
+  in: q.p
+)
+~a
+  mov q.t, qword ptr [q.p]
+  mov ~a, 1
+  mov byte ptr [q.p + 8], ~a
+  mov qword ptr [q.p], q.t
+~a
+  ret
+.end" (busy-loads busy) high high (busy-stores busy))))
+  (check-not-equal? (mapping-ref r 't) base (symbol->string high)))
+;; a read uses the register: its value is live up to the read, t may not take it in between
+(for ([h high-regs])
+  (match-define (list high base busy) h)
+  (define r (alloc (format "
+.function f export (
+  in: q.p
+)
+~a
+  mov ~a, qword ptr [q.p]
+  mov q.t, qword ptr [q.p + 8]
+  add q.t, 1
+  mov qword ptr [q.p + 8], q.t
+  mov byte ptr [q.p + 16], ~a
+~a
+  ret
+.end" (busy-loads busy) base high (busy-stores busy))))
+  (check-not-equal? (mapping-ref r 't) base (symbol->string high)))
+;; (control) a write keeps the rest of the register: the value loaded before it is still read
+;; after it (held before too, when the write was not recorded at all)
+(for ([h high-regs])
+  (match-define (list high base busy) h)
+  (define r (alloc (format "
+.function f export (
+  in: q.p
+)
+~a
+  mov ~a, qword ptr [q.p]
+  mov q.t, qword ptr [q.p + 8]
+  add q.t, 1
+  mov qword ptr [q.p + 8], q.t
+  mov ~a, 1
+  mov qword ptr [q.p], ~a
+~a
+  ret
+.end" (busy-loads busy) base high base (busy-stores busy))))
+  (check-not-equal? (mapping-ref r 't) base (symbol->string high)))
+;; al and ah are different parts of one register: xor al, ah / sub al, ah are not the zeroing
+;; idiom (they read rax, so t may not take it before them), and nothing between the two parts
+;; is a removable self-copy
+(for ([line '("xor al, ah" "sub al, ah" "xor ah, al" "mov al, ah" "mov ah, al" "xchg al, ah" "cmp al, ah" "test ah, al")])
+  (define r (alloc (format "
+.function f export (
+  in: q.p
+)
+  mov rax, qword ptr [q.p]
+  mov q.t, qword ptr [q.p + 8]
+  add q.t, 1
+  mov qword ptr [q.p + 8], q.t
+  ~a
+  mov byte ptr [q.p + 16], al
+  ret
+.end" line)))
+  (check-not-equal? (mapping-ref r 't) 'rax line)
+  (check-true (regexp-match? (regexp (string-append "\n[ \t]*" (regexp-quote line) "\n")) (emitted r)) line))
+;;   (control) the same view twice is the idiom: rax is free before xor al, al
+(let ([r (alloc "
+.function f export (
+  in: q.p
+)
+  mov q.t, qword ptr [q.p + 8]
+  add q.t, 1
+  mov qword ptr [q.p + 8], q.t
+  xor ah, ah
+  xor al, al
+  mov word ptr [q.p + 16], ax
+  ret
+.end")])
+  (check-true (regexp-match? #rx"xor ah, ah\n[ \t]*xor al, al" (emitted r))))
+;; callee-saved registers follow the real base: bh is rbx (saved), ch is not rbp
+(let ([text (emitted (alloc "
+.function f export (
+  in: q.p
+)
+  mov bh, byte ptr [q.p]
+  mov ch, bh
+  mov byte ptr [q.p], ch
+  ret
+.end"))])
+  (check-true (regexp-match? #rx"push[ \t]+rbx" text) text)
+  (check-false (regexp-match? #rx"push[ \t]+rbp" text) text))
+;; no REX prefix next to ah ch dh bh: a virtual register in the same instruction stays out of
+;; r8-r15 and, as a byte operand, out of rsi rdi rbp (sil dil bpl); a parameter that arrives
+;; there is copied out at entry
+(let ([text (emitted (alloc "
+.function f export (
+  in: q.p, q.x
+)
+  mov ah, b.x
+  mov byte ptr [q.p], ah
+  ret
+.end"))])
+  (check-true (regexp-match? #rx"mov ah, [abcd]l\n" text) text))
+;; (an address register too: copied from r8 it would be coalesced into r8)
+(let ([r (alloc "
+.function f export (
+  in: q.p
+)
+  mov r8, qword ptr [q.p]
+  mov q.x, r8
+  mov byte ptr [q.x], dh
+  ret
+.end")])
+  (check-false (regexp-match? #rx"^r[0-9]" (symbol->string (mapping-ref r 'x))) (emitted r)))
+;; what cannot be encoded is an error, not output for the assembler to reject
+(for ([line '("mov ah, r8b" "mov sil, ah" "movzx rax, ah" "mov byte ptr [r9], ch" "movzx q.t, bh")])
+  (check-exn #rx"cannot be encoded together with [abcd]h"
+             (lambda () (alloc (format "
+.function f export (
+  in: q.p
+)
+  ~a
+  ret
+.end" line)))
+             line))
+(displayln "alloc-tests: high-byte register checks passed")
+
+;; ---- an in/out parameter that cannot stay in its ABI register
+;; It would have to be copied out at entry and back before every ret. Only the copy out was
+;; made, so the caller got the register unchanged: refused instead, whether the conflict is a
+;; redefinition of the register or its exclusion next to ah ch dh bh.
+(for ([body '("  mov rsi, qword ptr [q.p]\n  add q.x, rsi"
+              "  mov ah, b.x\n  mov byte ptr [q.p], ah\n  add q.x, 1")])
+  (check-exn #rx"inout register x cannot stay in rsi"
+             (lambda () (alloc (format "
+.function f export (
+  in: q.p
+  inout: q.x
+)
+~a
+  ret
+.end" body)))
+             body))
+;;   (control) an in/out parameter that stays in its register is updated in place
+(let ([text (emitted (alloc "
+.function f export (
+  in: q.p
+  inout: q.x
+)
+  add q.x, qword ptr [q.p]
+  ret
+.end"))])
+  (check-true (regexp-match? #rx"add rsi, qword ptr \\[rdi\\]\n[ \t]*ret" text) text))
+(displayln "alloc-tests: inout checks passed")
+
 (unless (zero? failures)
   (eprintf "alloc-tests: ~a check(s) FAILED\n" failures)
   (exit 1))

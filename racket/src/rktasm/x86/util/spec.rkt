@@ -14,6 +14,9 @@
          form-operands
          gpr64-names
          reg-name-info
+         gpr-base-name
+         high-byte-reg?
+         narrow-gpr-operand?
          reg-name->class
          (struct-out operand-shape)
          classify-lookup
@@ -24,7 +27,8 @@
          operands-need-evex?
          form-rank
          masked?
-         instr-use-def)
+         instr-use-def
+         instr-use-def*)
 
 ;; Intel-syntax mnemonics whose XED class name differs
 (define iclass-aliases '((ret . RET_NEAR) (call . CALL_NEAR) (retf . RET_FAR)))
@@ -69,6 +73,22 @@
     (values (car entry) (cdr entry))))
 (define (reg-name-info n) (hash-ref reg-table n #f))
 (define (reg-name->class n) (let ([i (reg-name-info n)]) (and i (car i))))
+;; ah ch dh bh: the number in reg-table is the encoding number (4-7, the slots spl bpl sil dil
+;; take under a REX prefix), not the register they are part of
+(define (high-byte-reg? n) (and (memq n gpr8h-names) #t))
+;; any GPR view name -> the 64-bit register it is part of (ah -> rax, not rsp); #f for other names
+(define (gpr-base-name n)
+  (define i (reg-name-info n))
+  (and i (eq? (car i) 'gpr)
+       (list-ref gpr64-names (if (high-byte-reg? n) (- (caddr i) 4) (caddr i)))))
+;; a GPR operand seen through a 16- or 8-bit view. Writing such a view leaves the other bits of
+;; the register as they were (a 32-bit write clears bits 32-63 instead), so the instruction's
+;; result depends on the register's old value.
+(define (narrow-gpr-operand? u)
+  (match u
+    [(list* 'reg n _) (let ([i (reg-name-info n)]) (and i (eq? (car i) 'gpr) (memv (cadr i) '(8 16)) #t))]
+    [(list* 'vreg 'gpr _ view _) (and (memq view '(w b)) #t)]
+    [_ #f]))
 
 ;; ---------------------------------------------------------------- operand shapes
 ;; What a form's explicit operand accepts: kind reg/mem/imm/rel, class, width
@@ -177,8 +197,15 @@
 ;; ---------------------------------------------------------------- use/def
 ;; -> (values uses defs flags-read flags-written) where uses/defs are user operands or
 ;;    (reg fixed-name) for implicit registers; flags are lists of symbols (cf of zf sf pf af).
+;; A pure write (action w) through a 16- or 8-bit GPR view is a use as well: the bits it does not
+;; write come from the register's old value.
 (define (instr-use-def form u-ops)
-  (define uses '()) (define defs '())
+  (define-values (uses defs fr fw kept) (instr-use-def* form u-ops))
+  (values (append uses kept) defs fr fw))
+;; The same with those narrow pure writes listed apart (a fifth value) instead of among the uses,
+;; for a client that decides by itself whether the bits they keep are read afterwards.
+(define (instr-use-def* form u-ops)
+  (define uses '()) (define defs '()) (define kept '())
   (define explicit (form-explicit-operands form))
   (for ([op explicit] [u u-ops])
     (define action (list-ref op 2))
@@ -192,7 +219,9 @@
     ;; fails, so for allocation it reads its destination like a read-modify-write
     (case action
       [(r cr) (use!)]
-      [(w) (when merge? (use!)) (def!)]
+      [(w) (cond [merge? (use!)]
+                 [(narrow-gpr-operand? u) (set! kept (cons u kept))])
+           (def!)]
       [(cw rw crw rcw) (use!) (def!)]
       [else (void)])
     ;; memory operands read their address registers
@@ -205,7 +234,8 @@
       (define u (list 'reg (operand-shape-fixed sh)))
       (case action
         [(r cr) (set! uses (cons u uses))]
-        [(w) (set! defs (cons u defs))]
+        [(w) (when (narrow-gpr-operand? u) (set! kept (cons u kept)))
+             (set! defs (cons u defs))]
         [(cw rw crw rcw) (set! uses (cons u uses)) (set! defs (cons u defs))]
         [else (void)])))
   (define fl (form-flags form))
@@ -213,7 +243,7 @@
   (define (flag-of tok) (string->symbol (car (string-split tok "-"))))
   (define fr (for/list ([t toks] #:when (regexp-match? #rx"-tst$" t)) (flag-of t)))
   (define fw (for/list ([t toks] #:when (regexp-match? #rx"-(mod|u|0|1|pop|ah)$" t)) (flag-of t)))
-  (values (reverse uses) (reverse defs) (remove-duplicates fr) (remove-duplicates fw)))
+  (values (reverse uses) (reverse defs) (remove-duplicates fr) (remove-duplicates fw) (reverse kept)))
 
 ;; ------------------------------------------------------------
 ;; 接口 (docs/system-design.md §2): x86/component/spec.rkt 实现, driver/wiring.rkt 装进系统

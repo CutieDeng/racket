@@ -48,7 +48,7 @@
   (define i (reg-name-info n))
   (and i
        (case (car i)
-         [(gpr) (let ([b (list-ref gpr64-names (caddr i))]) (and (not (eq? b 'rsp)) b))]
+         [(gpr) (let ([b (gpr-base-name n)]) (and (not (eq? b 'rsp)) b))]
          [(xmm ymm zmm) (string->symbol (format "xmm~a" (caddr i)))]
          [(k) n]
          [else #f])))
@@ -58,6 +58,20 @@
     [(list* 'reg n _) (phys-base n)]
     [(list* 'vreg cls name _) (vreg-key name)]
     [_ #f]))
+
+;; ah ch dh bh and the registers that cannot share an instruction with them
+(define (high-byte-operand? u) (match u [(list* 'reg n _) (high-byte-reg? n)] [_ #f]))
+(define rex-gprs '(r8 r9 r10 r11 r12 r13 r14 r15))
+(define rex-byte-gprs '(rsi rdi rbp))   ; sil dil bpl
+;; does naming register n force a REX prefix? direct?: as an operand (not inside an address)
+(define (needs-rex? n direct?)
+  (define i (reg-name-info n))
+  (and i (not (high-byte-reg? n))
+       (case (car i)
+         [(gpr) (or (>= (caddr i) 8)
+                    (and direct? (or (= (cadr i) 64) (and (memq n '(spl bpl sil dil)) #t))))]
+         [(xmm ymm zmm) (>= (caddr i) 8)]
+         [else #f])))
 
 ;; registers read through a memory operand's address
 (define (mem-regs u)
@@ -86,29 +100,57 @@
 (define (copy-width mn ops)
   (case mn [(kmovb) 8] [(kmovw) 16] [(kmovd) 32] [(kmovq) 64] [else (operand-width (car ops))]))
 
-;; -> (values uses defs copy?)   uses/defs: lists of node keys (deduplicated, in operand order)
+;; which bits of its register an operand stands for: 8 or 16 (the low bits, through a b/w view),
+;; 'high (ah ch dh bh: bits 8-15), 64 (a 32-bit or wider GPR view - a 32-bit write clears bits
+;; 32-63, so it replaces the whole register - and every vector or mask register)
+(define (operand-bits o)
+  (match o
+    [(list* 'reg n _) (cond [(high-byte-reg? n) 'high]
+                            [(narrow-gpr-operand? o) (cadr (reg-name-info n))]
+                            [else 64])]
+    [(list* 'vreg _ _ view _) (case view [(b) 8] [(w) 16] [else 64])]))
+;; how far up a read of the operand reaches
+(define (read-bits o) (let ([b (operand-bits o)]) (if (eq? b 'high) 16 b)))
+
+;; the part of a register several narrow operands of one instruction write together
+;; (xchg al, ah writes bits 0-15)
+(define (bits-union a b)
+  (define (mask x) (case x [(8) #xFF] [(16) #xFFFF] [(high) #xFF00]))
+  (case (bitwise-ior (mask a) (mask b)) [(#xFF) 8] [(#xFF00) 'high] [else 16]))
+
+;; -> (values uses defs copy? reads narrow)
+;; uses/defs: lists of node keys (deduplicated, in operand order).
 ;; copy? only says the instruction has the shape of a copy; whether it may be coalesced and
-;; deleted also depends on how wide the two registers are used elsewhere (allocate-fn)
+;; deleted also depends on how wide the two registers are used elsewhere (allocate-fn).
+;; reads: (key . bits) for every key of uses, how far up the instruction reads it.
+;; narrow: (key . bits) for the keys of defs that the instruction writes only through 16- or
+;; 8-bit views, whatever the operand's action (mov w.a, …; add b.a, 1; cmovc w.a, …; xchg al, ah):
+;; the other bits of the register keep their old value. When the instruction does not read the
+;; register by itself (a pure write) the key is not in uses here; body-uses/defs adds it where
+;; the kept bits are read afterwards.
 (define (instr-uses/defs x)
   (define mn (instr-mnemonic x))
   (define ops (instr-ops x))
   (cond
-    [(eq? mn '.directive) (values '() '() #f)]
+    [(eq? mn '.directive) (values '() '() #f '() '())]
     ;; .call: the argument registers were loaded by the moves inserted before it; the call reads
     ;; them and clobbers every caller-saved register (the result arrives in rax)
     [(and (eq? mn 'call) (pair? ops) (eq? (car (car ops)) 'label))
      (define nargs (let ([m (regexp-match #rx"^call ([0-9]+)$" (instr-text x))]) (if m (string->number (cadr m)) 0)))
-     (values (take sysv-gpr-args nargs) call-clobbers #f)]
-    [(and (memq mn jumps) (= 1 (length ops)) (eq? (car (car ops)) 'label)) (values '() '() #f)]
+     (values (take sysv-gpr-args nargs) call-clobbers #f
+             (for/list ([r (take sysv-gpr-args nargs)]) (cons r 64)) '())]
+    [(and (memq mn jumps) (= 1 (length ops)) (eq? (car (car ops)) 'label)) (values '() '() #f '() '())]
     [else
      (define f (or (match-form mn ops) (error 'x86-regalloc "line ~a: no form for ~a" (instr-line x) (instr-text x))))
-     (define-values (u d fr fw) (instr-use-def f ops))
+     (define-values (u d fr fw kp) (instr-use-def* f ops))   ; kp: the narrow pure writes, found again below among d
      (define (keys l) (remove-duplicates (filter values (append (map operand-key l) (append-map mem-regs l)))))
      ;; zeroing idioms (xor r, r / sub r, r / pxor x, x ...) define their register without reading it
      (define zeroing?
        (and (memq mn '(xor sub pxor xorps xorpd vpxor vpxord vpxorq vxorps vxorpd))
             (= 2 (length ops)) (operand-key (car ops))
             (equal? (operand-key (car ops)) (operand-key (cadr ops)))
+            ;; the same part of the register: xor al, ah reads rax
+            (equal? (operand-bits (car ops)) (operand-bits (cadr ops)))
             (not (and (pair? (car ops)) (eq? (car (car ops)) 'mem)))))
      (define zeroing3?   ; vpxorq d, s, s and friends
        (and (memq mn '(vpxor vpxord vpxorq vxorps vxorpd))
@@ -128,7 +170,100 @@
                         ;; a masked move ({k}, {k}{z}) writes only some elements or zeroes the
                         ;; rest: with source and destination in one register it changes the source
                         (not (decorated? (car ops))) (not (decorated? (cadr ops)))))
-     (values uses defs copy?)]))
+     (define reads
+       (for/list ([k uses])
+         (cons k (for/fold ([w 0] #:result (if (zero? w) 64 w))   ; not a direct operand: an address register
+                           ([o u] #:when (eq? (operand-key o) k))
+                   (max w (read-bits o))))))
+     ;; a key is written narrowly when every register operand that defines it is a 16- or 8-bit view
+     (define narrow
+       (for*/list ([k defs]
+                   [os (in-value (filter (lambda (o) (eq? (operand-key o) k)) d))]
+                   #:when (andmap narrow-gpr-operand? os))
+         (cons k (for/fold ([b (operand-bits (car os))]) ([o (cdr os)]) (bits-union b (operand-bits o))))))
+     (values uses defs copy? reads narrow)]))
+
+;; ---------------------------------------------------------------- control flow
+;; -> (index -> successor indices) over a body vector of instructions and labels
+(define (body-succs body)
+  (define n (vector-length body))
+  (define label-index (for/hasheq ([x (in-vector body)] [i (in-naturals)] #:when (label? x)) (values (label-name x) i)))
+  (lambda (i)
+    (define x (vector-ref body i))
+    (cond
+      [(label? x) (if (< (add1 i) n) (list (add1 i)) '())]
+      [(eq? (instr-mnemonic x) 'ret) '()]
+      [(and (memq (instr-mnemonic x) jumps) (= 1 (length (instr-ops x))) (eq? (car (car (instr-ops x))) 'label))
+       (define t (hash-ref label-index (cadr (car (instr-ops x)))))
+       (if (eq? (instr-mnemonic x) 'jmp) (list t) (append (if (< (add1 i) n) (list (add1 i)) '()) (list t)))]
+      [else (if (< (add1 i) n) (list (add1 i)) '())])))
+
+;; ---------------------------------------------------------------- narrow writes
+;; Use/def sets of a whole body: -> (values uses defs copies narrow), one entry per body index.
+;;
+;; A write through a 16- or 8-bit GPR view (mov w.a, w.b; setc b.a; mov ax, 1; mov ah, cl) leaves
+;; the other bits of the register as they were, where a 32-bit write clears bits 32-63. Whether
+;; that makes the write a use of the register's old value depends on what reads it afterwards:
+;;   mov q.a, [p]; mov w.a, w.b; mov [p], q.a    the store reads bits the 16-bit mov kept, so the
+;;                                               first mov's value is live across it (one web, one
+;;                                               register, interferes with everything in between);
+;;   setc b.t; mov byte ptr [p], b.t             nothing above bit 7 is read: a plain definition,
+;;                                               an earlier value of t is dead and may be another web.
+;; So this is a backward analysis, per register, of how far up it is read later (0, 8, 16 or 64
+;; bits). Only an instruction that writes the register through a 32-bit or wider view ends the
+;; demand for its upper bits. One that writes b bits (a pure write, or one that also reads those
+;; bits: add b.a, 1; xor w.a, w.t; cmovc w.a, w.t) ends the demand when at most b bits are read
+;; afterwards and lets it through otherwise - and then counts as a use even if it reads nothing.
+;; A write to ah ch dh bh never ends the demand: it replaces bits 8-15 only, so it is a use
+;; whenever any part of the register is read later.
+;; No definition has to reach such a use; a register whose kept bits were never written is live
+;; from the function entry, as for any other read of an undefined register.
+;; exit-reads: (key . bits) the caller reads at every ret (the results).
+(define (body-uses/defs body exit-reads)
+  (define n (vector-length body))
+  (define uses (make-vector n '())) (define defs (make-vector n '())) (define copies (make-vector n #f))
+  (define reads (make-vector n '())) (define narrow (make-vector n '()))
+  (for ([i n])
+    (define x (vector-ref body i))
+    (when (instr? x)
+      (define-values (u d c r k) (instr-uses/defs x))
+      (vector-set! uses i u) (vector-set! defs i d) (vector-set! copies i c)
+      (vector-set! reads i (if (eq? (instr-mnemonic x) 'ret) (append r exit-reads) r))
+      (vector-set! narrow i k)))
+  ;; only registers that have a narrow write somewhere need the analysis
+  (define tracked (remove-duplicates (for*/list ([l (in-vector narrow)] [p (in-list l)]) (car p))))
+  (when (pair? tracked)
+    (define succs (body-succs body))
+    (define demand-in (make-vector n (hasheq)))   ; key -> bits read at or after this point (absent = 0)
+    (define (demand-out i)
+      (for*/fold ([h (hasheq)]) ([s (succs i)] [(k w) (in-hash (vector-ref demand-in s))])
+        (hash-set h k (max w (hash-ref h k 0)))))
+    (define (passes? b w) (if (eq? b 'high) (> w 0) (> w b)))   ; does a demand of w bits reach past the write?
+    (let loop ()
+      (define changed #f)
+      (for ([i (in-range (sub1 n) -1 -1)])
+        (define out (demand-out i))
+        (define through
+          (for/fold ([h out]) ([d (vector-ref defs i)] #:when (hash-ref h d #f))
+            (define p (assq d (vector-ref narrow i)))
+            (if (and p (passes? (cdr p) (hash-ref h d))) h (hash-remove h d))))
+        (define in
+          (for/fold ([h through]) ([r (vector-ref reads i)] #:when (memq (car r) tracked))
+            (hash-set h (car r) (max (cdr r) (hash-ref h (car r) 0)))))
+        (unless (equal? in (vector-ref demand-in i)) (set! changed #t) (vector-set! demand-in i in)))
+      (when changed (loop)))
+    (for ([i n])
+      (define k (vector-ref narrow i))
+      (when (pair? k)
+        (define out (demand-out i))
+        (vector-set! uses i
+                     (remove-duplicates
+                      (append (vector-ref uses i)
+                              (for/list ([p k] #:when (passes? (cdr p) (hash-ref out (car p) 0))) (car p))))))))
+  (values uses defs copies narrow))
+;; what the caller reads at a ret: each result through the view the signature declares
+(define (exit-reads outs inouts)
+  (for/list ([o (append outs inouts)] #:when (operand-key o)) (cons (operand-key o) (read-bits o))))
 
 ;; ---------------------------------------------------------------- liveness
 ;; .call NAME(a, b, ...): materialise the arguments in the SysV registers right before the call
@@ -192,14 +327,19 @@
          (define vex? (for/or ([x body]) (and (instr? x) (regexp-match? #rx"^v" (symbol->string (instr-mnemonic x))))))
          (define size (case (spill-request-cls r) [(gpr) 8] [(k) 8] [else width]))
          (define off (* size (quotient (+ bytes size -1) size)))   ; align the slot to its size
-         (loop (spill-vreg body (spill-request-name r) (spill-request-cls r) off width vex?)
+         (loop (spill-vreg body (spill-request-name r) (spill-request-cls r) off
+                           (exit-reads (fn-outs f) (fn-inouts f)) width vex?)
                (cons (cons (spill-request-name r) off) spilled) (+ off size) (add1 rounds) moved)]))))
 
 ;; ---------------------------------------------------------------- spill rewriting
 ;; Every instruction that mentions `name` gets a fresh temporary for it: a load from the slot
 ;; before (when it reads), a store after (when it writes). Loads and stores are plain moves,
-;; which leave the flags alone, so adc/adox chains survive.
-(define (spill-vreg body name cls off [width 64] [vex? #t])
+;; which leave the flags alone, so adc/adox chains survive. A 16- or 8-bit write is preceded by a
+;; load whether or not the bits it keeps are read later: the store after it writes the whole
+;; temporary back, and without the load that store would read bits of the temporary nothing
+;; defined (correct when they are not needed, but the temporary would count as live from the
+;; function entry in the next round).
+(define (spill-vreg body name cls off exit-reads [width 64] [vex? #t])
   (define key (vreg-key name))
   (define counter 0)
   (define (mentions? u)
@@ -235,15 +375,16 @@
       [(gpr) (instr 'mov (list (slot 'qword) (list 'vreg 'gpr tmp 'q)) "spill store" line)]
       [(k) (instr 'kmovq (list (slot 'qword) (list 'vreg 'k tmp 'k)) "spill store" line)]
       [else (instr vmn (list (slot vsize) (list 'vreg vview tmp vview)) "spill store" line)]))
+  (define-values (uses-at defs-at copies-at narrow-at) (body-uses/defs (list->vector body) exit-reads))
   (append*
-   (for/list ([x body])
+   (for/list ([x body] [i (in-naturals)])
      (cond
        [(and (instr? x) (not (eq? (instr-mnemonic x) '.directive)) (ormap mentions? (instr-ops x)))
-        (define-values (uses defs copy?) (instr-uses/defs x))
+        (define uses (vector-ref uses-at i)) (define defs (vector-ref defs-at i))
         (set! counter (add1 counter))
         (define tmp (string->symbol (format "~a~~sp~a" name counter)))
         (define y (instr (instr-mnemonic x) (map (lambda (u) (rename u tmp)) (instr-ops x)) (instr-text x) (instr-line x)))
-        (append (if (memq key uses) (list (load-instr tmp (instr-line x))) '())
+        (append (if (or (memq key uses) (assq key (vector-ref narrow-at i))) (list (load-instr tmp (instr-line x))) '())
                 (list y)
                 (if (memq key defs) (list (store-instr tmp (instr-line x))) '()))]
        [else (list x)]))))
@@ -252,27 +393,16 @@
 ;; body) would otherwise be one allocation node interfering with the union of both phases' live
 ;; sets. Reaching definitions split each name into its def-use webs: definitions joined through a
 ;; shared use, and a read-modify-write instruction joining its own definition with the ones its
-;; read sees. Every web but the first (the one holding the entry definition of a parameter, or a
+;; read sees (a 16- or 8-bit write whose kept bits are read later is one, see body-uses/defs).
+;; Every web but the first (the one holding the entry definition of a parameter, or a
 ;; result's web that reaches ret) gets a fresh name `name~wK`, and the webs are allocated
 ;; independently. Runs once, before the spill rounds.
 (define (rename-webs body ins outs inouts)
   (define n (vector-length body))
-  (define label-index (for/hasheq ([x (in-vector body)] [i (in-naturals)] #:when (label? x)) (values (label-name x) i)))
-  (define (succs i)
-    (define x (vector-ref body i))
-    (cond
-      [(label? x) (if (< (add1 i) n) (list (add1 i)) '())]
-      [(eq? (instr-mnemonic x) 'ret) '()]
-      [(and (memq (instr-mnemonic x) jumps) (= 1 (length (instr-ops x))) (eq? (car (car (instr-ops x))) 'label))
-       (define t (hash-ref label-index (cadr (car (instr-ops x)))))
-       (if (eq? (instr-mnemonic x) 'jmp) (list t) (append (if (< (add1 i) n) (list (add1 i)) '()) (list t)))]
-      [else (if (< (add1 i) n) (list (add1 i)) '())]))
-  (define uses (make-vector n '())) (define defs (make-vector n '()))
-  (for ([i n])
-    (define x (vector-ref body i))
-    (when (and (instr? x) (not (eq? (instr-mnemonic x) '.directive)))
-      (define-values (u d c) (instr-uses/defs x))
-      (vector-set! uses i (filter vreg-key? u)) (vector-set! defs i (filter vreg-key? d))))
+  (define succs (body-succs body))
+  (define-values (all-uses all-defs all-copies all-narrow) (body-uses/defs body (exit-reads outs inouts)))
+  (define uses (for/vector #:length n ([u (in-vector all-uses)]) (filter vreg-key? u)))
+  (define defs (for/vector #:length n ([d (in-vector all-defs)]) (filter vreg-key? d)))
   (define in-keys (remove-duplicates (filter values (map operand-key (append ins inouts)))))
   (define out-keys (remove-duplicates (filter values (map operand-key (append outs inouts)))))
   ;; reaching definitions per key as a bit set of definition sites: bit 0 = the entry, bit s+1 = instruction s
@@ -392,6 +522,9 @@
   ;; vmovdqa xmm0, xmm0 clears bits 128 and up, and after a 16- or 8-bit mov the destination
   ;; keeps its own upper bits, not the source's. Such a copy was coalesced and deleted
   ;; (mov q.b, [p]; mov d.a, d.b; lea r, [t + q.a*4] came out as an lea on the unmasked value).
+  ;; Keeping the copy is this test's part; that the destination of a 16- or 8-bit mov still
+  ;; holds its old upper bits afterwards (so its earlier value is live across the mov and is the
+  ;; same web) is modelled by body-uses/defs, which makes the narrow write a use.
   ;; It counts as a coalescable copy only when it is at least as wide as both registers are
   ;; ever used: a vreg by its widest view in this function; a physical GPR or mask register by
   ;; its whole width (implicit operands such as mulx's rdx, argument registers of a call and
@@ -423,25 +556,15 @@
   (when (> (length (append (fn-ins f) (fn-inouts f))) (length sysv-gpr-args))
     (error 'x86-regalloc "~a: more than ~a register arguments" (fn-name f) (length sysv-gpr-args)))
   ;; control flow
-  (define label-index (for/hasheq ([x (in-vector body)] [i (in-naturals)] #:when (label? x)) (values (label-name x) i)))
-  (define (succs i)
-    (define x (vector-ref body i))
-    (cond
-      [(label? x) (if (< (add1 i) n) (list (add1 i)) '())]
-      [(eq? (instr-mnemonic x) 'ret) '()]
-      [(and (memq (instr-mnemonic x) jumps) (= 1 (length (instr-ops x))) (eq? (car (car (instr-ops x))) 'label))
-       (define t (hash-ref label-index (cadr (car (instr-ops x)))))
-       (if (eq? (instr-mnemonic x) 'jmp) (list t) (append (if (< (add1 i) n) (list (add1 i)) '()) (list t)))]
-      [else (if (< (add1 i) n) (list (add1 i)) '())]))
-  (define uses (make-vector n '())) (define defs (make-vector n '())) (define copies (make-vector n #f))
+  (define succs (body-succs body))
+  (define-values (uses defs copies narrow) (body-uses/defs body (exit-reads (fn-outs f) (fn-inouts f))))
   (for ([i n])
     (define x (vector-ref body i))
     (when (instr? x)
-      (define-values (u d c) (instr-uses/defs x))
-      (vector-set! uses i u) (vector-set! defs i d) (vector-set! copies i (and c (whole-copy? x)))
+      (vector-set! copies i (and (vector-ref copies i) (whole-copy? x)))
       ;; function exit: outputs are live
       (when (eq? (instr-mnemonic x) 'ret)
-        (vector-set! uses i (remove-duplicates (append u (filter values (map operand-key (append (fn-outs f) (fn-inouts f))))))))))
+        (vector-set! uses i (remove-duplicates (append (vector-ref uses i) (filter values (map operand-key (append (fn-outs f) (fn-inouts f))))))))))
   (define live-in (make-vector n '())) (define live-out (make-vector n '()))
   (define (set-union a b) (remove-duplicates (append a b)))
   (let loop ()
@@ -470,6 +593,18 @@
         (for ([l (append (vector-ref live-out i) (vector-ref defs i))]
               #:when (and (not (eq? l d)) (same-class? l d) (not (eq? l src))))
           (add-edge! d l)))))
+  ;; ah ch dh bh have no encoding in an instruction that carries a REX prefix, and r8-r15 in any
+  ;; position, or sil dil bpl as a byte operand, need one: a virtual register named next to a
+  ;; high-byte register must not get those (64-bit operands are refused after the rewrite)
+  (for ([x (in-vector body)] #:when (and (instr? x) (ormap high-byte-operand? (instr-ops x))))
+    (let walk ([ops (instr-ops x)] [direct? #t])
+      (for ([u ops])
+        (match u
+          [(list* 'vreg 'gpr name view _)
+           (for ([p (if (and direct? (eq? view 'b)) (append rex-gprs rex-byte-gprs) rex-gprs)])
+             (add-edge! (vreg-key name) p))]
+          [(list 'mem base index _ _ _ _ _) (walk (filter values (list base index)) #f)]
+          [_ (void)]))))
   ;; precolored vregs interfere like their physical register: merge them with it below
   ;; nodes to colour, in first-appearance order
   (define pressure-note
@@ -498,6 +633,11 @@
   (for ([k order] #:when (hash-ref precolor k #f))
     (define p (hash-ref precolor k))
     (when (memq p (neighbours k))
+      ;; an in/out parameter would need the copy at entry and the copy back before every ret;
+      ;; only one of the two exists, so the caller would get the register unchanged: refuse
+      (when (for/or ([o (fn-inouts f)]) (match o [(list* 'vreg _ nm _) (eq? nm (vreg-key-name k))] [_ #f]))
+        (error 'x86-regalloc "~a: inout register ~a cannot stay in ~a: the body redefines ~a while ~a is live, or names ~a next to ah ch dh bh; use a separate in: and out: register and copy"
+               (fn-name f) (vreg-key-name k) p p (vreg-key-name k) (vreg-key-name k)))
       (raise (precolor-request (vreg-key-name k) (if (for/or ([o (fn-outs f)])   ; by name: out: d.r is a result too
                                                                 (match o [(list* 'vreg _ nm _) (eq? nm (vreg-key-name k))] [_ #f]))
                                                               'out 'in) p)))
@@ -578,12 +718,32 @@
       [(list 'reg n decor) (list 'reg n (map rw-decor decor))]
       [(list 'mem base index scale disp sym size decor) (list 'mem (and base (rw base)) (and index (rw index)) scale disp sym size (map rw-decor decor))]
       [_ u]))
+  ;; an instruction naming ah ch dh bh cannot carry a REX prefix: refuse it here rather than hand
+  ;; the assembler an operand combination that has no encoding
+  (define (check-high-byte! y)
+    (define ops (instr-ops y))
+    (define high (findf high-byte-operand? ops))
+    (when high
+      (define (refuse! n)
+        (error 'x86-regalloc "line ~a: ~a: ~a cannot be encoded together with ~a (ah ch dh bh exclude a REX prefix)"
+               (instr-line y) (instr-text y) n (cadr high)))
+      (for ([u ops])
+        (match u
+          [(list* 'reg n _) (when (needs-rex? n #t) (refuse! n))]
+          [(list 'mem base index _ _ _ _ _)
+           (for ([r (list base index)] #:when r) (when (needs-rex? (cadr r) #f) (refuse! (cadr r))))]
+          [_ (void)]))))
   ;; coalesced copies (same physical register on both sides) disappear
   (define new-body
     (for/list ([x (in-vector body)] [i (in-naturals)]
                #:unless (and (instr? x) (vector-ref copies i)
                              (equal? (rw (car (instr-ops x))) (rw (cadr (instr-ops x))))))
-      (if (instr? x) (instr (instr-mnemonic x) (map rw (instr-ops x)) (instr-text x) (instr-line x)) x)))
+      (cond
+        [(instr? x)
+         (define y (instr (instr-mnemonic x) (map rw (instr-ops x)) (instr-text x) (instr-line x)))
+         (check-high-byte! y)
+         y]
+        [else x])))
   (define out (fn (fn-name f) (fn-export? f) (map rw (fn-ins f)) (map rw (fn-outs f)) (map rw (fn-inouts f)) new-body (fn-save f) (fn-line f)))
   (set-fn-simd! out (fn-simd f))
   (set-fn-frame! out (fn-frame f))

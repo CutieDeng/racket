@@ -68,9 +68,8 @@
   s)
 
 (define (gpr-base n)
-  ;; map any view name to its 64-bit register name
-  (define i (reg-name-info n))
-  (and i (eq? (car i) 'gpr) (list-ref gpr64-names (caddr i))))
+  ;; map any view name to its 64-bit register name (bh is part of rbx, which must be saved)
+  (gpr-base-name n))
 
 (define (emit-function f out)
   (define name (symbol->string (fn-name f)))
