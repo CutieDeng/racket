@@ -14,6 +14,9 @@
 #   regen-x86.sh gensrc [--write] emitted .asm sources (GENSRC table): regenerate from their Racket
 #                                  emitter and require a byte-identical committed .asm (--write: rewrite it)
 #   regen-x86.sh list
+# RKTASM_FLAGS: extra options for the generator (driver/x86-as.rkt), e.g. what to do with the
+# allocator's suspicious records: RKTASM_FLAGS="--suspicious-default error" makes check and regen
+# fail on any of them, RKTASM_FLAGS="--suspicious callee-saved-entry-read=ignore" silences one category.
 # The generator runs on any host (clang cross round trip is optional: RT=1); the gate needs the
 # target ISA (SHA-NI/AES-NI/...) on the running CPU, i.e. lan-11-class hardware.
 set -eu
@@ -55,7 +58,7 @@ NL='
 '
 gen() { # $1=kernel $2=out  (a row's fifth column names the .asm when it is not asm/x86/<kernel>.asm)
   src=$(rows "$1" | cut -d'|' -f5); [ -n "$src" ] || src="asm/x86/$1.asm"
-  ( cd "$ROOT" && "$RACKET" "$RKTASM" ${RT:+--roundtrip} -o "$2" "$src" )
+  ( cd "$ROOT" && "$RACKET" "$RKTASM" ${RT:+--roundtrip} ${RKTASM_FLAGS:-} -o "$2" "$src" )
 }
 cmd=${1:-}; k=${2:-}
 # emitted .asm sources: kernel | emitter (run from racket/src/crypto, output path as its argument)

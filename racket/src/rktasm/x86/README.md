@@ -18,7 +18,8 @@
 - `x86/util/emit.rkt`：输出 `.S`（`#if defined(__x86_64__) && defined(__ELF__)` 整体守卫、`.intel_syntax noprefix`、
   被调用者保存寄存器自动 push/pop、用到 ymm/zmm 时 `ret` 前自动 `vzeroupper`、局部标号改名
   `.L<fn>_<label>`、`.note.GNU-stack`）。非 ELF 的 x86-64（macOS/Windows）保持 C/intrinsics 路径。
-- `driver/x86-as.rkt`：驱动。`racket driver/x86-as.rkt [-o out.S] [--roundtrip] [--dump-usedef] [--dump-alloc] in.asm`。
+- `driver/x86-as.rkt`：驱动。`racket driver/x86-as.rkt [-o out.S] [--roundtrip] [--dump-usedef] [--dump-alloc] [--abi NAME] [--suspicious CATEGORY=ACTION]… [--suspicious-default ACTION] in.asm`
+  （后三个选项见「调用约定」「诊断分级」）。
   `--roundtrip` 在 Mac 上用 `clang --target=x86_64-unknown-linux-gnu -c` 交叉汇编并以
   `llvm-objdump --x86-asm-syntax=intel` 读回，比对助记符序列（parse→emit→assemble→disassemble 闭环）。
 
@@ -29,7 +30,8 @@ gcc 编 harness + 已提交 `.S`，对 C/intrinsics oracle 差分 + KAT + `BENCH
 - `x86/util/regalloc.rkt`：虚拟寄存器 → 物理寄存器。指令级活跃性（标号/跳转构成的控制流）、含显式与隐式物理
   寄存器的干涉图（vreg 不会落在正承载 `sha256rnds2` 隐式操作数的 xmm0 上，但 xmm0 空闲时可复用）、
   拷贝合并（Briggs/George，合并后的自拷贝删除；只合并传送宽度不小于两端寄存器用到的最宽宽度的传送：虚拟寄存器按它在本函数里出现过的最宽视图，物理 GPR 与掩码寄存器按整个寄存器，物理向量寄存器按它在本函数里出现过的最宽视图（至少 xmm），带写掩码修饰的传送不算拷贝，`kmovb`/`kmovw`/`kmovd` 按助记符的位数。`mov eax, eax`、`kmovb k1, k1`、VEX 的 `vmovdqa xmm0, xmm0` 会清高位，不是空操作，留在输出里）、Chaitin-Briggs simplify-select；不溢出（寄存器不够时
-  报错并指出压力点）。`in:`/`inout:` 按 SysV 位置预着色 rdi rsi rdx rcx r8 r9，`out:` 首个 rax；
+  报错并指出压力点）。`in:`/`inout:`/`out:` 按调用约定（见「调用约定」一节）预着色：整数实参 rdi rsi rdx rcx r8 r9、向量实参 xmm0–7、
+  整数结果 rax rdx、向量结果 xmm0 xmm1；
   一个 vreg 全函数一个物理寄存器（不切分活跃区间）；节点顺序=首次出现顺序，再生字节稳定。
   池：GPR 15 个（无 rsp）、向量 xmm0–15、掩码 k1–k7。`driver/x86-as.rkt --dump-alloc` 打印映射。
   主机端检查 `test/x86/alloc-tests.rkt`（不需 x86 硬件；需要 `x86/data/xed-x86.rktd`）。
@@ -107,27 +109,134 @@ rax（变参被调函数的 al）处理，正文事先写进这些寄存器的�
 函数末尾：控制流能到达正文最后一行、而最后一行不是 `ret`、无条件 `jmp`、`ud2`（`ud0/ud1/udb`）时报错
 （否则会落进下一个函数）；空正文同样报错。没有路径到达的代码不做此检查。
 
-入口处未写先读的物理寄存器：rdi rsi rdx rcx r8 r9、xmm0–7 视为签名没有列出的实参，值保持到读取处
-（它与读取前定义的所有值冲突）；其余物理寄存器（rax、rbx、r10、xmm8 …）在某条从入口出发的路径上
-未写先读时报错并指出读它的指令。`push` 保存寄存器不算读，`ret` 和不带实参表的 `call` 也不算。
-判定只看整寄存器的写：`mov ah, 1` 之后读 `ah` 可以，读 `ax`（低 8 位未写）不在此检查之内。
+入口处未写先读的物理寄存器按调用约定分四类（某条从入口出发的路径上没有任何写就读，才算入口值）：
+签名列出的实参寄存器——正常；签名没有列出的实参寄存器（rdi rsi rdx rcx r8 r9、xmm0–7）——值保持到读取处，
+记 `undeclared-argument-read`；callee-saved 寄存器（rbx rbp r12–r15）——读到的是调用者的值，接受并记
+`callee-saved-entry-read`，之后正文或分配器再写它时，序言/尾声照常保存恢复；其余寄存器（rax、r10、r11、
+xmm8–31、k0–7）入口值未定义，报错并指出读它的指令。`push` 保存寄存器不算读，`ret` 和不带实参表的 `call`
+也不算。只写了低 8 位或低 16 位就读更宽的视图（`mov al, 1` 后读 `rax`）：读到的高位是未定义值，接受并记
+`partial-write-wide-read`。
 
-不能留在 rax 的结果（`out:`）在每个 `ret` 前拷入 rax，可与普通值一样溢出。溢出轮数的上界是函数里
-值的个数，不是常数。
+签名与结果位置：`in:`/`inout:` 的整数实参依次取 rdi rsi rdx rcx r8 r9，向量实参（xmm/ymm/zmm 视图）
+依次取 xmm0–7，两类各自计数；`out:` 的整数结果依次取 rax、rdx，向量结果依次取 xmm0、xmm1，两类各自计数。
+超出个数报错（`more than 2 register results` 等）；掩码寄存器不能出现在签名里。调用方在 `ret` 之后读的
+位置（`out:` 与 `inout:`）只支持 xmm 视图：发射器在 `ret` 前发 `vzeroupper`，ymm/zmm 的高位留不住；这条
+检查只在 `signature-locations` 一处，对两者相同。`in:` 可以是 ymm/zmm 视图（按值传入，`ret` 之后无人读）。结果按声明的视图宽度在 `ret` 处读：
+`out: d.r` 只保证 eax，`out: b.s` 只保证 dl，更高位不定义（与 SysV 对窄返回值的规定一致）。每个结果的处理
+相同：能留在自己的结果寄存器就留；不能（该寄存器在其活跃区间内被重定义，如 `mul` 写 rdx）则在每个 `ret`
+前拷入；可与普通值一样溢出，溢出后在每个 `ret` 前从槽装回。向量实参不能留在 xmm0–7 时在入口拷出。
+同一个名字在签名里出现两次（含同时出现在 `inout:` 与 `out:`）报错。`inout:` 可与多个 `out:` 并用，
+规则不变。溢出轮数的上界是函数里值的个数，不是常数。
 
-签名：只定义了一个结果位置（首个 `out:` 在 rax），多于一个 `out:` 报错；同一个名字在签名里出现两次
-（含同时出现在 `inout:` 与 `out:`）报错。没有 `out:` 的函数如果正文写了 rax（`mov rax, q.v … ret`），
-分配器无法区分它是结果还是临时量，一律按 `ret` 处读 rax 处理：从该写入到 `ret` 之间 rax 不会被别的值
-或溢出临时量占用。rdx、xmm0、xmm1 没有这个处理（已提交内核把它们当隐式操作数的临时寄存器，按读处理
-会改变 8 个内核的输出）：经 rdx:rax 或 xmm0 返回而不声明 `out:` 的函数，返回值不受保护；结果请用
-`out:` 声明。
+没有 `out:` 的函数如果正文写了 rax（`mov rax, q.v … ret`），分配器无法区分它是结果还是临时量，一律按
+`ret` 处读 rax 处理：从该写入到 `ret` 之间 rax 不会被别的值或溢出临时量占用。rdx、xmm0、xmm1 没有这个
+处理（已提交内核把它们当隐式操作数的临时寄存器，按读处理会改变 8 个内核的输出）；作为替代，正文显式写
+（指令的目的操作数）这些寄存器、且该值到某个 `ret` 没有被读时记 `undeclared-result-write`，提示用 `out:`
+声明。隐式写（`mul` 的 rdx、`call` 的返回）不记。
+
+## 调用约定
+
+调用约定是一份数据：`config/x86-abi.rktd`（与 AArch64 的 `config/abi.rktd` 同目录；模块目录 `x86/` 下按
+结构规则只能有 util/、component/、data/，而 `x86/data/` 是被忽略的生成数据；每个约定一个 `(NAME (FIELD VALUE ...) ...)`，字段说明在文件头），
+由组件 `x86/component/abi.rkt` 的 `load-x86-abi PATH NAME` 读入，结构与校验（`datum->abi`）在
+`x86/util/abi.rkt`；分配器与发射器不读文件，由驱动选出后传入。校验在读入时做，不通过即报错：未知字段、
+缺字段、重复字段、不是 64 位通用寄存器/`xmmN`/`kN` 的名字、同一寄存器既 callee-saved 又 caller-saved、
+对齐不是 2 的幂、callee-saved 里有非通用寄存器（发射器只用 push/pop 保存，向量与掩码寄存器不支持，明确
+拒绝而不是忽略）。与 AArch64 侧 `config/abi.rktd` 的做法一致（数据文件 + 组件读入 + util 放结构），但格式
+不通用：那边是按寄存器编号的位域表，这里按寄存器名。字段：整数实参
+寄存器序列、向量实参寄存器序列、整数结果序列（rax rdx）、向量结果序列（xmm0 xmm1）、callee-saved 集合
+（rbx rbp r12–r15）、caller-saved 集合（其余 GPR、全部向量与掩码寄存器）、调用点栈对齐（16）、变参个数
+寄存器（rax 的 al）、静态链寄存器（r10）。分配器和发射器里与约定有关的取值都从这份数据取：签名位置、
+`.call` 的实参寄存器与破坏集合、不带实参表的 `call` 读的寄存器、无 `out:` 时按结果处理的寄存器、入口
+寄存器分类、序言保存的寄存器、帧对齐、`call` 处的 rsp 对齐检查、`.call` 的实参个数上限（整数实参寄存器
+个数，在分配阶段检查）。`gpr-pool` 的顺序是分配偏好，不属于调用约定（先取各约定下都可改写的寄存器；
+换约定时结果仍正确，只是保存的寄存器未必最少），为保持生成物逐字节稳定不随约定改变。由调用方选择：`allocate-fn f abi`、`emit-module … #:abi abi`，
+驱动的 `--abi NAME`（默认 `sysv`；未知名字报错退出）。不支持：栈上传参（第 7 个整数实参起）、以 al 传
+变参向量个数的入口（读入口的 rax 报错，报错文本说明原因，取自约定的 `variadic-count`）、以 r10 传静态链
+的入口（读入口的 r10 报错，同上，取自 `static-chain`）、按内存返回的聚合。
+
+已知限制：经第二个整数结果寄存器（rdx）返回值必须声明第二个 `out:`；没有声明时 rdx 在 `ret` 处不受保护
+（分配器可以把别的值放进去）。无 `out:` 的函数显式写 rdx（`mov rdx, 5`）会记 `undeclared-result-write`；
+`mul`/`div`/`cqo` 等对 rdx 的隐式写不记录（内核里它们是临时值，记录会全部是误报），所以这类函数若确实
+经 rdx 返回，没有任何提示。
+
+## 诊断分级
+
+分配器的诊断是记录（`x86/util/diag.rkt`）：类别 id、级别、函数名、行号、指令文本、说明。两级：
+- `error`：输入被拒绝。分配器抛 `exn:fail:x86-alloc`，消息与以往相同，`diagnostic` 字段是记录。类别：
+  `undefined-register-read` `no-form` `unknown-label` `ambiguous-memory-size` `unmodelled-transfer`
+  `unmodelled-state` `unmodelled-branch` `indirect-jump` `indirect-call` `implicit-register` `frame-access`
+  `rsp-at-depth` `rsp-change` `rsp-unbalanced` `call-alignment` `ret-operand` `falls-off-end` `signature`
+  `register-class` `rex-conflict` `out-of-registers` `internal`。
+- `suspicious`（可能的混淆代码）：分配结果正确，写法通常是笔误或掩盖了笔误。记录随 `alloc-result` 的
+  `diagnostics` 字段返回，分配器不打印、不决定如何处置，输出的汇编与是否记录无关。
+
+处置由调用方的策略决定（`x86/util/diag-policy.rkt` 的 `make-diagnostic-policy`，分配器不引用它）：每个 suspicious 类别取
+`ignore`（丢弃）、`report`（打印到 stderr，输出与退出码不变）或 `error`（打印，不写输出，退出码 1）。
+各类别的默认动作是数据：`config/x86-diagnostics.rktd`（`(CATEGORY ACTION "说明")`，当前全部为 `report`），由
+`x86/component/diag.rkt` 的 `load-diagnostic-table` 读入并校验（必须恰好列出分配器能记录的全部类别
+`suspicious-category-ids`，动作合法，不重复）。
+驱动选项覆盖数据文件：`--suspicious-default ACTION`（所有类别取同一动作）、`--suspicious CATEGORY=ACTION`（可重复，优先）；
+`regen-x86.sh` 经环境变量 `RKTASM_FLAGS` 传入。未知类别或动作报错退出。
+
+| 类别 | 判据 | 例 |
+|---|---|---|
+| `value-independent-idiom` | 结果不依赖寄存器旧值、但指令表记为读的写法，用在入口起没有任何写的物理寄存器上。该处按「不读旧值」建模（寄存器从入口到该指令之间可放别的值）。用在虚拟寄存器或已写过的物理寄存器上不记，建模不变 | `sbb eax, eax`、`pcmpeqd xmm9, xmm9`、`kxnorw k1, k1, k1` |
+| `partial-write-wide-read` | 只写了寄存器的低 8/16 位（或 ah 一类）就读更宽的视图，读到的其余位在入口未定义；对物理寄存器（入口值未定义的那一类）和虚拟寄存器都记 | `mov al, 1` / `add rax, 1` |
+| `undeclared-argument-read` | 读签名没有列出的实参寄存器的入口值 | `in: q.p` 的函数里 `add q.a, rsi` |
+| `callee-saved-entry-read` | 读 callee-saved 寄存器的入口值（调用者的值） | `mov q.t, rbx` |
+| `undeclared-result-write` | 无 `out:` 的函数显式写 rdx、xmm0 或 xmm1，且该值到某个 `ret` 未被读 | `mov rdx, q.hi` / `ret` |
+| `undefined-virtual-read` | 读某条路径上没有写过的虚拟寄存器（含 `ret` 处读没写的 `out:`） | `add q.a, q.u`（`u` 从未写） |
+| `direction-flag-set` | `std` 之后某条路径没有 `cld`（或 `popfq`）就到达 `call` 或 `ret` | `std` / `ret` |
+| `unreachable-code` | 从入口没有路径到达的指令（每段只记第一条；`ud2/ud0/ud1/udb` 之后不继续） | `ret` 之后没有标号的指令 |
+| `callee-saved-not-restored` | `.save none` 的函数（含分配结果）写了 callee-saved 寄存器，发射器不保存恢复 | `.save none` / `mov rbx, 1` |
+| `sse-avx-mix` | 用到 ymm/zmm 的函数里有不带 VEX 前缀的向量指令（每个函数记第一条）：多数处理器上有状态切换代价，且该写保留寄存器 128 位以上的旧值 | `vmovdqu ymm1, [p]` 之后 `movdqa xmm2, xmm3` |
+
+`value-independent-idiom` 的写法清单（按手册逐条核对：两个源是同一寄存器，或立即数决定结果）：
+`sbb r, r`（结果是 −CF）；`pcmpeq{b,w,d,q} x, x`、`vpcmpeq* d, s, s`（含写掩码寄存器的 EVEX 形式）、
+`pcmpgt*`/`vpcmpgt*` 同形（全 0）；`psub{b,w,d,q}`、`psubs{b,w}`、`psubus{b,w}` 及 VEX/EVEX 的 `d, s, s`；
+`pandn x, x`、`vpandn{,d,q} d, s, s`、`andnps/andnpd x, x`、`vandnps/vandnpd d, s, s`；`andn r, s, s`；
+`kxnor{b,w,d,q} k, s, s`、`kxor* k, s, s`、`kandn* k, s, s`；`vpternlog{d,q} …, 0` 或 `255`；
+`vcmpps/vcmppd d, s, t, imm`，imm 为 0x0B/0x1B（恒假）或 0x0F/0x1F（恒真）；`and r, 0`；`or r, -1`。
+`xor/sub r, r`、`pxor`、`xorps/xorpd`、`vpxor*` 等置零写法早已按不读处理，不记。不在清单内、仍按读处理
+（用在未写寄存器上报错）：带写掩码的任何形式（合并掩码读目的寄存器）、`cmpps/cmppd` 的相等谓词（NaN
+不等于自身）、标量 `vcmpss/vcmpsd`（高位元素取自第一个源）、`imul r, s, 0`、移位数不小于位宽的移位、
+`cmp r, r`/`test r, r`（只产生标志）。已知的多报：VEX/EVEX gather 的目的寄存器在表里是读写，惯用写法不
+初始化它，目的是虚拟寄存器时会记 `undefined-virtual-read`。
+
+没有降到 suspicious 的情形（仍是 error）：读入口值未定义的寄存器、不可跟踪的 rsp 改动、`.frame` 区外的
+rsp 相对访问、函数末尾落空等——这些会产生错码。
 
 内存操作数的大小：助记符和寄存器操作数都定不了宽度时（`mul [p]`、`inc [p]`、`mov [p], 1`、
 `shl [p], cl`、`bt [p], 3`、`movzx r, [p]`、`cvtsi2sd x, [p]` 等）必须写 `byte/word/dword/qword ptr`，
 否则报错；各宽度形式读写的寄存器不同。`push [p]`、`pop [p]` 在 64 位模式下宽度唯一，照常接受。
 向量长度同理：同一写法对应多个向量长度的形式时（`vcvtpd2ps x, [p]`、`vcvttpd2dq x, [p]`、
 `vcvtqq2ps x, [p]`、`vfpclasspd k, [p], imm`）必须写 `xmmword/ymmword/zmmword ptr` 或 `{1toN}` 广播，
-否则报错（clang 对这些写法同样报 ambiguous operand size）。
+否则报错（clang 对这些写法同样报 ambiguous operand size）。gather/scatter 的形式由内存操作数里的变址
+寄存器（VSIB）的类决定：`vgatherqps xmm1, [p + ymm2*4], xmm3` 是 256 位形式，`[p + xmm2*4]` 是 128 位
+形式（与 clang 的编码一致）；向量变址只能出现在 gather/scatter 里。EVEX 的 gather/scatter 必须带写掩码
+（`vpgatherdd zmm.a{k.m}, [p + zmm.i*4]`），掩码寄存器按既读又写处理（指令执行时清它）。
+
+必须互不相同的操作数（相同时硬件 #UD，clang 不报）：VEX gather 的目的、变址、掩码三个向量寄存器两两
+不同；EVEX gather 的目的与变址不同；AVX512-FP16 复数乘 `vf[c]mulc{ph,sh}`、`vf[c]maddc{ph,sh}` 的目的与
+每个源不同。直接写成同一寄存器报错（`operand-conflict`）；不同的虚拟寄存器由分配器在该指令处加冲突边
+隔开，两者之间的拷贝不会把它们合并。scatter 没有这条限制。`mulx` 两个目的相同时手册定义结果为高半部分，
+不是 #UD，不报不记；`cmpxchg`、`xchg`、`xadd` 操作数相同有定义，不处理。`vp2intersect*`、AMX 指令整体
+拒绝。`{k0}` 写在任何写掩码位置都报错（`mask-k0`：编码上是「无掩码」，指令会不带掩码执行，gather/scatter
+则 #UD）。`kmovb/kmovw/kmovd` 写 k 寄存器时高位清零，是完整定义。
+
+不带 VEX 前缀的指令写 xmm 寄存器时保留 ymm/zmm 的 128 位以上部分（VEX/EVEX 编码的 128 位写清高位，是
+完整定义）。在出现 ymm/zmm 视图的函数里，这类写按窄写建模，与通用寄存器的 8/16 位写同一套后向需求
+分析：只有之后有人以 ymm/zmm 视图读该寄存器时，高位才保持活跃（不会被别的值占用；被溢出的值在该写之前
+先装入）。只有 xmm 视图的函数不受影响。入口分析同步：只被这类指令写过的寄存器以 ymm/zmm 视图读，记
+`partial-write-wide-read`（物理与虚拟寄存器相同，与 `mov al, 1` 后读 rax 同级）。`movss x, x`、
+`movsd x, x`（表里目的只标写）保留目的的其余元素，按读写处理。
+
+`bt/bts/btr/btc [rsp + off], reg`：位偏移由寄存器给出时可寻址到操作数之外，帧检查无法界定，报错
+（`frame-access`）；改写办法是先 `lea` 取地址再经指针访问（经指针的访问不检查，责任在函数体）。立即数
+位偏移仍接受。`pextrw [m16], x, imm`（表里在另一个指令类）与 `xchg r, [m]`、`test r, [m]`（表里只列内存
+在前的顺序，编码相同）现在能匹配到形式，`[rsp + off]` 上按 2 字节/寄存器宽度检查。`prefetchw` 不在指令表
+里，与其他未知指令一样报错。
 
 正文改动 rsp：分配器沿控制流计算每条指令处 rsp 相对序言结束时的位移，溢出槽的 `[rsp + off]` 按该位移
 修正。可跟踪的写法：64 位操作数的 `push`/`pop`、`pushfq`/`popfq`、`sub/add rsp, 常量`、
@@ -141,8 +250,13 @@ rsp 属于此类）；`ret` 处位移不为 0；rsp 高于入口值；位移不�
 
 位移为 0 时正文的 rsp 相对访问只能落在 `.frame N` 区内：必须是 `[rsp + 常量]`（不带变址、不带符号位移），
 且 `0 ≤ off`、`off + 访问字节数 ≤ N`，否则报错（区外紧接着是分配器的溢出槽、保存的寄存器和调用者的帧；
-没有 `.frame` 时 N = 0，任何访问都报错）。访问字节数取自大小关键字，其次取自指令形式；定不出来时报错
-并要求写大小关键字。取地址（`lea r, [rsp + off]`、`.call` 的内存实参）允许 `0 ≤ off ≤ N`；`mov r, rsp`
+没有 `.frame` 时 N = 0，任何访问都报错）。访问字节数依次取自：大小关键字；`{1toN}` 广播（一个元素）；
+指令形式里该内存操作数的宽度码——定长码（ps/pd 族与整数向量 16/32/64 字节、标量 ss/sd 4/8 字节、x87 的
+2/4/8/10/14/28/94/108 字节、`fxsave` 512 字节等）、随操作数大小的码（由寄存器操作数定；`push`/`pop`
+不写关键字是 8 字节）、随向量长度的码（由选中的形式定，xmm/ymm/zmm 行为一致）。`prefetch*` 不访问
+确定的字节数，按 1 字节检查（地址必须落在区内）。表里没有大小的码定不出来（远指针 p2、描述符表 s64、
+xsave 区 mxsave、`bound` 的 a16/a32、AMX 的 ptr、`bndldx/bndstx` 的 bnd64；共 30 个 iclass，多数本来就
+整类拒绝），报错并要求写大小关键字。取地址（`lea r, [rsp + off]`、`.call` 的内存实参）允许 `0 ≤ off ≤ N`；`mov r, rsp`
 允许。经这样取得的指针做的访问不检查，越出 `.frame` 区由正文负责。没有访问调用者栈（栈上传参）的写法。
 
 表里没有操作数可描述其效果的指令：`vzeroall` 按写 xmm/ymm/zmm0–15 处理；`vzeroupper` 在函数里有

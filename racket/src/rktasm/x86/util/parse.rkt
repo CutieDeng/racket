@@ -156,7 +156,6 @@
        => (lambda (m)
             (unless cur (parse-error ln ".call outside .function"))
             (define args (for/list ([t (split-operands (caddr m))]) (parse-operand t ln)))
-            (when (> (length args) 6) (parse-error ln ".call takes at most six register arguments"))
             (add-body! (instr 'call (cons (list 'label (string->symbol (cadr m))) args) s ln)))]
       [(regexp-match #px"^\\.frame\\s+([0-9]+)$" s)
        => (lambda (m) (unless cur (parse-error ln ".frame outside .function")) (set-fn-frame! cur (string->number (cadr m))))]

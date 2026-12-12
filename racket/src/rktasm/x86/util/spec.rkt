@@ -21,16 +21,23 @@
          (struct-out operand-shape)
          classify-lookup
          form-accepts-mask?
+         form-requires-mask?
+         form-encoding
+         form-vsib
+         extra-iclasses
+         swapped-forms
          form-shapes
          operand-matches?
          form-evex?
          operands-need-evex?
          form-rank
          masked?
+         operand-decors
          instr-use-def
          instr-use-def*
          form-operand-size
          form-memory-width
+         form-explicit-operands
          form-vector-length
          memory-operand-bytes
          widen-address-reads
@@ -39,6 +46,33 @@
 
 ;; Intel-syntax mnemonics whose XED class name differs
 (define iclass-aliases '((ret . RET_NEAR) (call . CALL_NEAR) (retf . RET_FAR)))
+;; mnemonics whose forms the table spreads over a second instruction class
+;; (pextrw m16, xmm, imm is PEXTRW_SSE4; the 0xC5 EVEX encoding of vpextrw is VPEXTRW_C5)
+(define extra-iclasses '((pextrw PEXTRW_SSE4) (vpextrw VPEXTRW_C5)))
+;; xchg and test take their register and memory operand in either order (one encoding); the
+;; table lists memory first only. -> the forms with the two operands exchanged, to be offered
+;; next to the listed ones
+(define (swapped-forms mnemonic forms)
+  (if (memq mnemonic '(xchg test))
+      (for/list ([f forms]
+                 #:when (let ([ops (list-ref f 4)])
+                          (and (>= (length ops) 2)
+                               (regexp-match? #rx"^MEM" (symbol->string (car (car ops))))
+                               (regexp-match? #rx"^REG" (symbol->string (car (cadr ops))))
+                               (not (list-ref (cadr ops) 5)))))
+        (define ops (list-ref f 4))
+        (list (list-ref f 0) (list-ref f 1) (list-ref f 2) (list-ref f 3)
+              (list* (cadr ops) (car ops) (cddr ops)) (list-ref f 5)))
+      '()))
+;; how a form is encoded: 'legacy (no VEX/EVEX/XOP prefix), 'vex, 'evex, 'xop. A legacy write of
+;; an xmm register leaves bits 128 and up of the ymm/zmm register as they were; the others
+;; clear them.
+(define (form-encoding f)
+  (define p (list-ref f 5))
+  (cond [(regexp-match? #rx"^VV1" p) 'vex]
+        [(regexp-match? #rx"^EVV" p) 'evex]
+        [(regexp-match? #rx"^XOPV" p) 'xop]
+        [else 'legacy]))
 ;; condition-code spellings: XED names each condition once (B NB Z NZ BE NBE L NL LE NLE O NO P NP S NS)
 (define cc-aliases '(("c" . "b") ("nae" . "b") ("nc" . "nb") ("ae" . "nb") ("e" . "z") ("ne" . "nz")
                      ("na" . "be") ("a" . "nbe") ("nge" . "l") ("ge" . "nl") ("ng" . "le") ("g" . "nle")
@@ -131,18 +165,28 @@
 (define (form-explicit-operands f)
   (for/list ([op (form-operands f)]
              #:unless (or (list-ref op 5)
-                          (eq? (list-ref op 1) 'MASK1)
+                          (memq (list-ref op 1) '(MASK1 MASKNOT0))
                           (not (regexp-match? #rx"^(REG|MEM|IMM|RELBR|AGEN|PTR)" (symbol->string (car op))))))
     op))
 (define (form-accepts-mask? f)
-  (for/or ([op (form-operands f)]) (eq? (list-ref op 1) 'MASK1)))
-;; explicit operand shapes of a form, in syntax order
+  (for/or ([op (form-operands f)]) (and (memq (list-ref op 1) '(MASK1 MASKNOT0)) #t)))
+;; the EVEX gathers and scatters: the mask is not optional (k0 is no mask and faults), and the
+;; instruction clears it as it goes, so it is written as well as read
+(define (form-requires-mask? f)
+  (for/or ([op (form-operands f)]) (eq? (list-ref op 1) 'MASKNOT0)))
+;; class of the vector index register a gather/scatter form takes in its memory operand
+;; (xmm ymm zmm), #f for every other form
+(define (form-vsib f)
+  (cond [(regexp-match #rx"VMODRM_(XMM|YMM|ZMM)" (list-ref f 5))
+         => (lambda (m) (string->symbol (string-downcase (cadr m))))]
+        [else #f]))
+;; explicit operand shapes of a form, in syntax order; a memory shape's class is its form-vsib
 (define (form-shapes f)
   (for/list ([op (form-explicit-operands f)])
     (match-define (list role lookup action width xtype implicit?) op)
     (define rs (symbol->string role))
     (cond
-      [(regexp-match #rx"^MEM" rs) (operand-shape 'mem #f (width-code->bits width) #f)]
+      [(regexp-match #rx"^MEM" rs) (operand-shape 'mem (form-vsib f) (width-code->bits width) #f)]
       [(regexp-match #rx"^IMM" rs) (operand-shape 'imm #f (width-code->bits width) #f)]
       [(regexp-match #rx"^RELBR" rs) (operand-shape 'rel #f #f #f)]
       [(regexp-match #rx"^(REG|BASE|INDEX)" rs) (classify-lookup lookup width)]
@@ -172,10 +216,19 @@
     ;; a memory operand with a size keyword selects the form of that size: mul qword ptr [p]
     ;; is not the byte form (their implicit registers differ). Only the exact sizes are
     ;; compared; other width codes of the table (vectors, x87, unsized) accept any keyword.
-    [('mem (list 'mem _ _ _ _ _ size _))
+    [('mem (list 'mem _ index _ _ _ size _))
      (define w (operand-shape-width shape))
      (define uw (case size [(byte) 8] [(word) 16] [(dword) 32] [(qword) 64] [else #f]))
-     (cond [(or (not uw) (not w)) #t]
+     ;; the index register: a vector register of the form's class for a gather/scatter form
+     ;; (the forms of one mnemonic differ in it and in nothing else the operands show:
+     ;; vgatherqps xmm, [b + xmm*4], xmm and vgatherqps xmm, [b + ymm*4], xmm), never one otherwise
+     (define index-class
+       (match index
+         [(list* 'reg n _) (let ([i (reg-name-info n)]) (and i (memq (car i) '(xmm ymm zmm)) (car i)))]
+         [(list* 'vreg _ _ view _) (and (memq view '(xmm ymm zmm)) view)]
+         [_ #f]))
+     (cond [(not (eq? index-class (operand-shape-class shape))) #f]
+           [(or (not uw) (not w)) #t]
            [(eq? w 'v) (and (memv uw '(16 32 64)) #t)]
            [(memv w '(8 16 32 64)) (= w uw)]
            [else #t])]
@@ -320,18 +373,43 @@
 (define (form-vector-length f)
   (cond [(regexp-match #rx"VL(128|256|512)" (list-ref f 5)) => (lambda (m) (string->number (cadr m)))]
         [else #f]))
-;; bytes a memory operand of an instruction covers, as far as it can be told: from the size
-;; keyword, else from the form's width for the operand (exact sizes only), else #f
-(define (memory-operand-bytes form u-ops i)
+;; Bytes a memory operand of an instruction covers, #f when that cannot be told. In order: the
+;; size keyword; a {1toN} broadcast (one element: the form's vector length over N); the width
+;; code the table gives the operand. Codes of a fixed size are in fixed-width-codes; b w d q
+;; and the operand-size codes v z y go through form-memory-width (push and pop without a
+;; keyword are 64-bit in 64-bit mode); yu follows the register operand; vv is the form's
+;; vector length. A prefetch touches no particular number of bytes: it counts as one, so that
+;; its address has to lie in the area it is checked against.
+;; No size: address-only operands (lea, the bnd instructions), far pointers (p2), descriptor
+;; tables (s64), xsave areas (mxsave), bound's pair (a16 a32), tile and bndldx operands.
+(define fixed-width-codes
+  '((dq . 16) (qq . 32) (zd . 64) (ps . 16) (pd . 16) (ss . 4) (sd . 8) (wrd . 2)
+    (xub . 16) (xud . 16) (xuq . 16) (m384 . 48) (m512 . 64)
+    (mem16 . 2) (mem16int . 2) (mem32int . 4) (mem32real . 4) (m64int . 8) (m64real . 8)
+    (mem80real . 10) (mem80dec . 10) (mem14 . 14) (mem28 . 28) (mem94 . 94) (mem108 . 108)
+    (mfpxenv . 512) (mprefetch . 1)))
+(define (memory-operand-bytes mnemonic form u-ops i)
   (define u (list-ref u-ops i))
   (define op (and form (< i (length (form-explicit-operands form))) (list-ref (form-explicit-operands form) i)))
+  (define vl (and form (form-vector-length form)))
+  (define bcst (for/or ([d (list-ref u 7)]) (and (eq? (car d) 'bcst) (cadr d))))
   (or (case (list-ref u 6)
         [(byte) 1] [(word) 2] [(dword) 4] [(qword) 8] [(tbyte) 10] [(xmmword) 16] [(ymmword) 32] [(zmmword) 64]
         [else #f])
-      (and op (regexp-match? #rx"^MEM" (symbol->string (car op)))
-           (let ([w (form-memory-width form u-ops i)])
+      (and bcst vl (exact-positive-integer? bcst) (quotient (quotient vl 8) bcst))
+      (and op (not bcst) (regexp-match? #rx"^MEM" (symbol->string (car op)))
+           (let ([w (form-memory-width form u-ops i)] [code (list-ref op 3)])
              (cond [(exact-integer? w) (quotient w 8)]
-                   [else (case (list-ref op 3) [(dq) 16] [(qq) 32] [(zd) 64] [(ss) 4] [(sd) 8] [(wrd) 2] [else #f])])))))
+                   [(and (eq? w 'unknown) (memq mnemonic '(push pop))) 8]
+                   [(assq code fixed-width-codes) => cdr]
+                   [(eq? code 'vv) (and vl (quotient vl 8))]
+                   [(eq? code 'yu)
+                    (for/or ([o u-ops])
+                      (match o
+                        [(list* 'reg n _) (let ([ri (reg-name-info n)]) (and ri (eq? (car ri) 'gpr) (memv (cadr ri) '(32 64)) (quotient (cadr ri) 8)))]
+                        [(list* 'vreg 'gpr _ view _) (case view [(q) 8] [(d) 4] [else #f])]
+                        [_ #f]))]
+                   [else #f])))))
 ;; is the form encodable in 64-bit mode?
 (define (form-64-bit-mode? f) (not (regexp-match? #rx"not64" (list-ref f 5))))
 
@@ -356,14 +434,19 @@
     (define (def!) (set! defs (cons u defs)))
     (define decors (operand-decors u))
     ;; a mask decorator reads the mask register; merge-masking (no {z}) also reads the destination
-    (for ([d decors] #:when (eq? (car d) 'mask)) (set! uses (cons (cadr d) uses)))
+    (for ([d decors] #:when (eq? (car d) 'mask))
+      (set! uses (cons (cadr d) uses))
+      (when (form-requires-mask? form) (set! defs (cons (cadr d) defs))))
     (define merge? (and (masked? u) (not (assq 'z decors))))
     ;; a conditional write (cmovcc and friends) leaves the old value in place when the condition
     ;; fails, so for allocation it reads its destination like a read-modify-write
     (case action
       [(r cr) (use!)]
+      ;; a write of one scalar element into a vector register (movss x, x: width ss) keeps the
+      ;; other elements of the destination: a read of it as well
       [(w) (cond [merge? (use!)]
-                 [(narrow-gpr-operand? u) (set! kept (cons u kept))])
+                 [(narrow-gpr-operand? u) (set! kept (cons u kept))]
+                 [(and (memq (list-ref op 3) '(ss sd)) (pair? u) (memq (car u) '(reg vreg))) (use!)])
            (def!)]
       [(cw rw crw rcw) (use!) (def!)]
       [else (void)])

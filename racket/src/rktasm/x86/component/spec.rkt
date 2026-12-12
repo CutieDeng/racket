@@ -30,7 +30,14 @@
     (hash-ref (load-spec) ic #f))
   (define (spec-forms mnemonic)
     (define e (spec-entry mnemonic))
-    (if e (hash-ref e 'forms) '()))
+    (define own (if e (hash-ref e 'forms) '()))
+    (define more
+      (for*/list ([ic (cond [(assq mnemonic extra-iclasses) => cdr] [else '()])]
+                  [x (in-value (hash-ref (load-spec) ic #f))] #:when x
+                  [f (hash-ref x 'forms)])
+        f))
+    (define all (append own more))
+    (append all (swapped-forms mnemonic all)))
   ;; XED category of the instruction class (BINARY, SSE, XSAVE, ...), #f for an unknown mnemonic
   (define (spec-category mnemonic)
     (define e (spec-entry mnemonic))
@@ -42,7 +49,10 @@
                  #:when (let ([shapes (form-shapes f)])
                           (and (= (length shapes) (length u-ops))
                                (andmap operand-matches? shapes u-ops)
-                               (or (not needs-mask?) (form-accepts-mask? f)))))
+                               (or (not needs-mask?) (form-accepts-mask? f))
+                               (or needs-mask? (not (form-requires-mask? f)))
+                               (not (and (form-requires-mask? f)
+                                         (for/or ([u u-ops]) (and (assq 'z (operand-decors u)) #t)))))))
         f))
     (and (pair? cands) (argmin (lambda (f) (form-rank f u-ops)) cands)))
   (x86-spec-impl match-form spec-forms spec-category))

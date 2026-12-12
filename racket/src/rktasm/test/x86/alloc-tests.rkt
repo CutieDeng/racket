@@ -4,7 +4,7 @@
 ;;   racket test/x86/alloc-tests.rkt
 ;; Parser + spec matching + register allocation on small kernels, asserting the
 ;; properties the SHA-256 bring-up relies on.
-(require racket/list racket/match racket/string rackunit "../../x86/util/parse.rkt" "../../x86/component/spec.rkt" "../../x86/util/regalloc.rkt" "../../x86/util/emit.rkt")
+(require racket/list racket/match racket/string rackunit "../../x86/util/parse.rkt" "../../x86/component/spec.rkt" "../../x86/util/regalloc.rkt" "../../x86/util/emit.rkt" "../../x86/component/abi.rkt" "../../x86/util/abi.rkt" "../../x86/component/diag.rkt" "../../x86/util/diag-policy.rkt" racket/runtime-path)
 (require (only-in "../../x86/util/spec.rkt" widen-address-reads))
 
 ;; The instruction table x86/data/xed-x86.rktd is generated from a checkout of
@@ -27,14 +27,18 @@
 (define failures 0)
 (current-check-handler (let ([h (current-check-handler)]) (lambda (e) (set! failures (add1 failures)) (h e))))
 
+;; the calling conventions and the default actions for suspicious records are data
+(define-runtime-path x86-config-dir "../../config")
+(define (x86-abi name) (load-x86-abi (build-path x86-config-dir "x86-abi.rktd") name))
+(define diag-table (load-diagnostic-table (build-path x86-config-dir "x86-diagnostics.rktd")))
 (define (alloc src)
   (define items (parse-string src 'test))
   (define f (findf fn? items))
-  (allocate-fn f))
+  (allocate-fn f (x86-abi 'sysv)))
 (define (mapping-ref r name) (cdr (assq name (alloc-result-mapping r))))
 (define (emitted r)
   (define o (open-output-string))
-  (emit-module (list (alloc-result-fn r)) o)
+  (emit-module (list (alloc-result-fn r)) o #:abi (x86-abi 'sysv))
   (get-output-string o))
 
 ;; 1. arguments are precolored by SysV position; q./d. views share one register
@@ -1117,12 +1121,12 @@ over:
 (displayln "alloc-tests: rsp displacement checks passed")
 
 ;; ---- the signature
-;; one result location is defined; a second out: used to be left wherever it was allocated
-(check-exn #rx"more than one out: register"
+;; the calling convention has two integer result registers; a third out: has no location
+(check-exn #rx"more than 2 register results"
            (lambda () (alloc "
 .function f export (
   in: q.p
-  out: q.r, q.s
+  out: q.r, q.s, q.t
 )
   mov q.r, qword ptr [q.p]
   mov q.s, qword ptr [q.p + 8]
@@ -1378,8 +1382,8 @@ over:
 (displayln "alloc-tests: end of body checks passed")
 
 ;; ---- registers read before anything wrote them
-;; a register that is not an argument register holds nothing the function can use
-(for ([c '(("mov q.t, rbx" rbx) ("add q.p, r10" r10) ("mov q.t, rax" rax) ("movdqu xmmword ptr [q.p], xmm9" xmm9)
+;; a register that is neither an argument register nor callee-saved holds nothing the function can use
+(for ([c '(("kmovq q.t, k1" k1) ("add q.p, r10" r10) ("mov q.t, rax" rax) ("movdqu xmmword ptr [q.p], xmm9" xmm9)
            ("cmp q.p, 0\n  jz skip\n  mov r11, 1\nskip:\n  add q.p, r11" r11))])
   (check-exn (regexp (format "reads ~a, which nothing has written on some path from the entry" (cadr c)))
              (lambda () (alloc (format "
@@ -1493,6 +1497,390 @@ over:
 ;;   code no path reaches: allocated like the rest, its slots left at depth 0
 (check-not-exn (lambda () (alloc (stack-kernel "  jmp over\n  push rbx" "  pop rbx\nover:"))))
 (displayln "alloc-tests: rsp displacement checks (2) passed")
+
+;; ---- diagnostics: records, levels, categories
+(define (f1 body #:sig [sig "  in: q.p"] #:pre [pre ""])
+  (format ".function f export (\n~a\n)\n~a  mov q.a, qword ptr [q.p]\n  ~a\n  mov qword ptr [q.p], q.a\n  ret\n.end" sig pre body))
+(define (cats r) (map diagnostic-category (alloc-result-diagnostics r)))
+;;   an error is an exception that carries its record; the message is the text it always was
+(let ([e (with-handlers ([exn:fail:x86-alloc? values]) (alloc (f1 "add q.a, r10")))])
+  (check-true (exn:fail:x86-alloc? e))
+  (when (exn:fail:x86-alloc? e)
+    (define d (exn:fail:x86-alloc-diagnostic e))
+    (check-equal? (diagnostic-category d) 'undefined-register-read)
+    (check-equal? (diagnostic-level d) 'error)
+    (check-equal? (diagnostic-fn d) 'f)
+    (check-equal? (diagnostic-line d) 5)
+    (check-equal? (diagnostic-text d) "add q.a, r10")
+    (check-equal? (exn-message e) (string-append "x86-regalloc: " (diagnostic-message d)))
+    (check-regexp-match #rx"^x86-regalloc: line 5: add q.a, r10: reads r10, which nothing has written" (exn-message e))))
+(for ([c '(("jmp rax" indirect-jump) ("mov rax, qword ptr [rsp]" frame-access) ("push q.a" rsp-unbalanced)
+           ("bogus q.a" no-form) ("jmp nowhere" unknown-label))])
+  (define e (with-handlers ([exn:fail? values]) (alloc (f1 (car c)))))
+  (check-true (exn:fail:x86-alloc? e) (car c))
+  (when (exn:fail:x86-alloc? e) (check-equal? (diagnostic-category (exn:fail:x86-alloc-diagnostic e)) (cadr c) (car c))))
+;;   a clean function has no records
+(check-equal? (cats (alloc (f1 "add q.a, 1"))) '())
+
+;;   value-independent-idiom: the table has these as reads of a register; on a physical register
+;;   nothing has written they are accepted, the register is not live from the entry, one record
+(for ([c '(("sbb eax, eax" "cmp q.a, 1\n  ") ("sbb r10, r10" "cmp q.a, 1\n  ") ("pcmpeqd xmm9, xmm9" "") ("pcmpeqb xmm10, xmm10" "")
+           ("vpcmpeqd ymm9, ymm9, ymm9" "") ("vpcmpeqb k1, zmm20, zmm20" "") ("vpternlogd zmm20, zmm20, zmm20, 255" "")
+           ("vpternlogq zmm21, zmm22, zmm23, 0" "") ("kxnorw k1, k1, k1" "") ("kxorw k2, k1, k1" "") ("kandnq k2, k3, k3" "")
+           ("pandn xmm9, xmm9" "") ("vpandn ymm9, ymm10, ymm10" "") ("psubd xmm9, xmm9" "") ("vpsubq zmm20, zmm21, zmm21" "")
+           ("andnps xmm9, xmm9" "") ("vandnpd ymm9, ymm10, ymm10" "") ("pcmpgtd xmm9, xmm9" "") ("psubusb xmm9, xmm9" "")
+           ("andn r10, r11, r11" "") ("vcmpps ymm9, ymm10, ymm11, 15" "") ("vcmppd ymm9, ymm10, ymm11, 11" "")
+           ("and eax, 0" "") ("or r10, -1" ""))])
+  (define r (with-handlers ([exn:fail? (lambda (e) (exn-message e))]) (alloc (f1 (string-append (cadr c) (car c)) #:pre "  .simd avx512\n"))))
+  (check-true (alloc-result? r) (format "~a: ~a" (car c) r))
+  (when (alloc-result? r)
+    (check-equal? (cats r) '(value-independent-idiom) (car c))
+    (define d (car (alloc-result-diagnostics r)))
+    (check-equal? (diagnostic-level d) 'suspicious)
+    (check-equal? (diagnostic-text d) (car c))
+    (check-true (regexp-match? (regexp-quote (car (regexp-match #rx"^[^,]*" (car c)))) (emitted r)) (car c))))
+;;   not on a virtual register, not on a register that has been written, not on xor/sub
+(for ([b '("cmp q.a, 1\n  sbb d.t, d.t" "pcmpeqd xmm.t, xmm.t" "kxnorw k.m, k.m, k.m" "and d.t, 0"
+           "mov eax, 1\n  cmp q.a, 1\n  sbb eax, eax" "pxor xmm9, xmm9\n  pcmpeqd xmm9, xmm9" "xor eax, eax" "sub r10, r10" "pxor xmm9, xmm9")])
+  (define r (alloc (f1 b #:pre "  .simd avx512\n")))
+  (check-false (memq 'value-independent-idiom (cats r)) b))
+;;   what does depend on the old value stays an error: a merging mask, a NaN compare, a scalar compare
+(for ([b '("vpsubd ymm9{k1}, ymm10, ymm10" "cmpps xmm9, xmm9, 0" "vcmpss xmm9, xmm10, xmm11, 15" "imul r10, r10, 0" "sbb r10, r11" "sbb al, ah" "sbb ah, al")])
+  (check-exn #rx"which nothing has written on some path from the entry" (lambda () (alloc (f1 b #:pre "  .simd avx512\n  kxnorw k1, k1, k1\n  cmp q.p, 1\n"))) b))
+;;   the idiom register is free until the idiom: a value may live in it before
+(let ([r (alloc (f1 "mov q.b, q.a\n  add q.b, 2\n  mov qword ptr [q.p + 8], q.b\n  cmp q.a, 1\n  sbb eax, eax\n  mov dword ptr [q.p + 16], eax"))])
+  (check-equal? (cats r) '(value-independent-idiom)))
+
+;;   partial-write-wide-read
+(for ([b '("mov al, 1\n  add rax, 1" "mov ax, 1\n  add q.a, rax" "mov r10b, 1\n  add q.a, r10" "mov b.t, 1\n  add q.a, q.t" "mov ah, 1\n  mov byte ptr [q.p + 9], al")])
+  (check-equal? (cats (alloc (f1 b))) '(partial-write-wide-read) b))
+(for ([b '("mov eax, 1\n  add rax, 1" "mov al, 1\n  mov byte ptr [q.p + 9], al" "mov ax, 1\n  add q.a, 2\n  mov word ptr [q.p + 9], ax"
+           "xor eax, eax\n  mov al, 1\n  add q.a, rax" "mov b.t, 1\n  mov byte ptr [q.p + 9], b.t")])
+  (check-equal? (cats (alloc (f1 b))) '() b))
+;;   undeclared-argument-read; a declared argument is no record
+(for ([b '("add q.a, rsi" "add q.a, r9" "movdqu xmmword ptr [q.p + 16], xmm3" "mov sil, 1\n  add q.a, rsi")])
+  (check-equal? (cats (alloc (f1 b))) '(undeclared-argument-read) b))
+(check-equal? (cats (alloc (f1 "add q.a, rsi" #:sig "  in: q.p, rsi"))) '())
+(check-equal? (cats (alloc (f1 "add q.a, q.x" #:sig "  in: q.p, q.x"))) '())
+;;   callee-saved-entry-read: accepted, recorded, and the register is still saved and restored
+;;   when the body or the allocation writes it afterwards
+(for ([b '("add q.a, rbx" "add q.a, r12" "mov q.t, rbp\n  add q.a, q.t" "bswap r15\n  add q.a, r15")])
+  (check-equal? (cats (alloc (f1 b))) '(callee-saved-entry-read) b))
+(let* ([r (alloc (f1 "add q.a, rbx\n  mov rbx, 5\n  add q.a, rbx"))] [t (emitted r)])
+  (check-equal? (cats r) '(callee-saved-entry-read))
+  (check-regexp-match #rx"push    rbx\n.*add [a-z0-9]+, rbx\n[ \t]*mov rbx, 0x5\n.*pop     rbx\n" t))
+(check-equal? (cats (alloc (f1 "push rbx\n  mov rbx, 5\n  add q.a, rbx\n  pop rbx"))) '())
+;;   under pressure the allocator may not reuse rbx before the entry value is read
+(let* ([vs (for/list ([i 15]) (format "v~a" i))]
+       [r (alloc (string-append ".function f export (\n  in: q.p\n)\n"
+                                (apply string-append (for/list ([v vs] [i (in-naturals)]) (format "  mov q.~a, qword ptr [q.p + ~a]\n" v (* 8 i))))
+                                "  add q.v0, rbx\n"
+                                (apply string-append (for/list ([v vs] [i (in-naturals)]) (format "  mov qword ptr [q.p + ~a], q.~a\n" (* 8 i) v)))
+                                "  ret\n.end"))]
+       [t (emitted r)])
+  (check-equal? (cats r) '(callee-saved-entry-read))
+  (define before (car (regexp-match #rx"mov [a-z0-9]+, qword ptr \\[rdi\\]\n.*add [a-z0-9]+, rbx\n" t)))
+  (check-false (regexp-match? #px"(mov|add|xor|lea) (rbx|ebx|bx|bl)," before) before))
+;;   undeclared-result-write: a result register written by name and left there
+(for ([b '("mov rdx, q.a" "lea rdx, [q.a + 1]" "movq xmm0, q.a" "pxor xmm1, xmm1\n  paddq xmm1, xmm1" "mov rdx, q.a\n  mul q.a")])
+  (define r (alloc (f1 (string-append "mov rax, 3\n  " b) #:sig "  in: q.p")))
+  (check-equal? (if (regexp-match? #rx"mul" b) '() '(undeclared-result-write)) (cats r) b))
+;;   not when the value is read before ret, when a later write replaces it, or with out:
+(for ([b '("mov rdx, q.a\n  mulx q.b, q.c, q.a\n  add q.a, q.b\n  xor edx, edx\n  add q.a, rdx" "mov rdx, q.a\n  add q.a, rdx\n  mov rax, 2\n  mul q.a")])
+  (check-false (memq 'undeclared-result-write (cats (alloc (f1 b)))) b))
+(check-equal? (cats (alloc ".function f export (\n  in: q.p\n  out: q.r, q.s\n)\n  mov q.r, 1\n  mov rdx, 2\n  mov q.s, rdx\n  ret\n.end")) '())
+;;   the other records: undefined-virtual-read, direction-flag-set, unreachable-code, callee-saved-not-restored
+(check-equal? (cats (alloc (f1 "add q.a, q.u"))) '(undefined-virtual-read))
+(check-equal? (cats (alloc ".function f export (\n  in: q.p\n  out: q.r\n)\n  cmp q.p, 0\n  jz e\n  mov q.r, 1\ne:\n  ret\n.end")) '(undefined-virtual-read))
+(check-equal? (cats (alloc (f1 "xor d.u, d.u\n  add q.a, q.u"))) '())
+(check-equal? (cats (alloc (f1 "std"))) '(direction-flag-set))
+(check-equal? (cats (alloc (f1 "std\n  cld"))) '())
+(check-equal? (cats (alloc ".function f export (\n  in: q.p\n)\n  ret\n  mov q.p, 1\n  mov q.p, 2\nl:\n  ret\n.end")) '(unreachable-code))
+(check-equal? (cats (alloc ".function f export (\n  in: q.p\n)\n  ud2\n  mov q.p, 1\n  ret\n.end")) '(unreachable-code))
+(check-equal? (cats (alloc ".function f export (\n  in: q.p\n)\n  .save none\n  mov rbx, 1\n  mov qword ptr [q.p], rbx\n  ret\n.end")) '(callee-saved-not-restored))
+(check-equal? (cats (alloc ".function f export (\n  in: q.p\n)\n  mov rbx, 1\n  mov qword ptr [q.p], rbx\n  ret\n.end")) '())
+
+;;   the policy is the caller's: ignore, report or error per category; the allocator's result
+;;   is the same whatever the policy says
+(let* ([r (alloc (f1 "add q.a, rbx\n  add q.a, rsi"))]
+       [ds (alloc-result-diagnostics r)]
+       [act (lambda (p) (map (lambda (d) (diagnostic-action p d)) ds))])
+  (check-equal? (cats r) '(callee-saved-entry-read undeclared-argument-read))
+  (check-equal? (act (make-diagnostic-policy diag-table 'report '())) '(report report))
+  (check-equal? (act (make-diagnostic-policy diag-table 'ignore '())) '(ignore ignore))
+  (check-equal? (act (make-diagnostic-policy diag-table 'error '())) '(error error))
+  (check-equal? (act (make-diagnostic-policy diag-table 'report '((callee-saved-entry-read . ignore) (undeclared-argument-read . error)))) '(ignore error))
+  (check-equal? (act (make-diagnostic-policy diag-table 'error '((callee-saved-entry-read . report)))) '(report error))
+  (check-regexp-match #rx"^line 5: f: \\[callee-saved-entry-read\\] add q.a, rbx: reads the value the caller left in rbx$" (diagnostic->string (car ds))))
+(check-exn #rx"unknown suspicious category no-such" (lambda () (make-diagnostic-policy diag-table 'report '((no-such . ignore)))))
+(check-exn #rx"unknown action loud for callee-saved-entry-read" (lambda () (make-diagnostic-policy diag-table 'report '((callee-saved-entry-read . loud)))))
+(check-exn #rx"unknown action loud" (lambda () (make-diagnostic-policy diag-table 'loud '())))
+;;   every category the allocator can note is in the table
+(check-equal? (sort (map car diag-table) symbol<?)
+              '(callee-saved-entry-read callee-saved-not-restored direction-flag-set partial-write-wide-read sse-avx-mix
+                undeclared-argument-read undeclared-result-write undefined-virtual-read unreachable-code value-independent-idiom))
+(check-equal? (remove-duplicates (map cadr diag-table)) '(report))
+(displayln "alloc-tests: diagnostics checks passed")
+
+;; ---- the calling convention is data chosen by the caller
+;;   results: integers in rax then rdx, vectors in xmm0 then xmm1, counted separately
+(let* ([r (alloc ".function f export (\n  in: q.p\n  out: q.r, q.s\n)\n  mov q.r, qword ptr [q.p]\n  mov q.s, qword ptr [q.p + 8]\n  add q.r, q.s\n  ret\n.end")])
+  (check-equal? (mapping-ref r 'r) 'rax)
+  (check-equal? (mapping-ref r 's) 'rdx)
+  (check-equal? (cats r) '()))
+(let* ([r (alloc ".function f export (\n  in: q.p, xmm.v, q.n, xmm.w\n  out: xmm.a, q.r, xmm.b, d.s\n)\n  movdqa xmm.a, xmm.w\n  movdqa xmm.b, xmm.v\n  mov q.r, q.n\n  mov d.s, dword ptr [q.p]\n  ret\n.end")])
+  (check-equal? (mapping-ref r 'p) 'rdi) (check-equal? (mapping-ref r 'n) 'rsi)
+  (check-equal? (mapping-ref r 'r) 'rax) (check-equal? (mapping-ref r 's) 'rdx)
+  ;; v arrives in xmm0, w in xmm1; a leaves in xmm0, b in xmm1: an exchange the copies must get right
+  (define t (emitted r))
+  (check-true (for/and ([reg '("xmm0" "xmm1")]) (regexp-match? (regexp reg) t)) t)
+  (check-equal? (cats r) '()))
+(check-exn #rx"f: more than 2 register results" (lambda () (alloc ".function f export (\n  in: q.p\n  out: q.a, q.b, q.c\n)\n  mov q.a, 1\n  mov q.b, 1\n  mov q.c, 1\n  ret\n.end")))
+(check-exn #rx"f: more than 2 vector register results" (lambda () (alloc ".function f export (\n  in: q.p\n  out: xmm.a, xmm.b, xmm.c\n)\n  pxor xmm.a, xmm.a\n  pxor xmm.b, xmm.b\n  pxor xmm.c, xmm.c\n  ret\n.end")))
+(check-exn #rx"f: more than 6 register arguments" (lambda () (alloc ".function f export (\n  in: q.a, q.b, q.c, q.d, q.e, q.f, q.g\n)\n  ret\n.end")))
+(check-exn #rx"a vector result wider than xmm is not supported" (lambda () (alloc ".function f export (\n  in: q.p\n  out: ymm.a\n)\n  vpxor ymm.a, ymm.a, ymm.a\n  ret\n.end")))
+(check-exn #rx"a mask register cannot be" (lambda () (alloc ".function f export (\n  in: q.p, k.m\n)\n  .simd avx512\n  kmovq qword ptr [q.p], k.m\n  ret\n.end")))
+;;   (the lines between the load of rdx and ret: the load of rax and the epilogue)
+(define (loaded-before-ret? text rx)
+  (let loop ([ls (cdr (member "ret" (reverse (map string-trim (string-split text "\n")))))])
+    (cond [(null? ls) #f]
+          [(regexp-match? rx (car ls)) #t]
+          [(regexp-match? #px"^(mov rax, |pop |add rsp, |add\\s+rsp, |vzeroupper)" (car ls)) (loop (cdr ls))]
+          [else #f])))
+;;   the second result when its register is taken at ret (mul leaves rdx:rax), and when it is
+;;   spilled: it is in rdx at every ret, and the ret reads it there
+(let* ([r (alloc ".function f export (\n  in: q.p\n  out: q.r, q.s\n)\n  mov q.s, qword ptr [q.p]\n  mov q.r, qword ptr [q.p + 8]\n  mov rax, q.r\n  mul q.s\n  mov qword ptr [q.p + 16], rdx\n  ret\n.end")]
+       [t (emitted r)])
+  (check-true (loaded-before-ret? t #px"^\\s*mov rdx, [a-z0-9]+$") t))
+(let* ([r (alloc (string-append ".function f export (\n  in: q.p\n  out: q.r, q.s\n)\n  mov q.s, qword ptr [q.p + 200]\n  mov q.r, qword ptr [q.p + 208]\n"
+                                (apply string-append (for/list ([i 14]) (format "  mov q.v~a, qword ptr [q.p + ~a]\n" i (* 8 i))))
+                                "  mov rax, q.v0\n  mul q.v1\n  add q.v2, rdx\n  add q.v3, rax\n"
+                                (apply string-append (for/list ([i (in-range 4 14 2)]) (format "  add q.v~a, q.v~a\n" i (add1 i))))
+                                "  add q.v0, q.v1\n"
+                                (apply string-append (for/list ([i '(0 2 3 4 6 8 10 12)]) (format "  mov qword ptr [q.p + ~a], q.v~a\n" (* 8 i) i)))
+                                "  ret\n.end"))]
+       [t (emitted r)])
+  (check-not-false (memq 's (map (lambda (s) (if (pair? s) (car s) s)) (alloc-result-spills r))) (format "~a" (alloc-result-spills r)))
+  (check-true (loaded-before-ret? t #px"^\\s*mov rdx, qword ptr \\[rsp( \\+ [0-9]+)?\\]$") t))
+;;   inout: next to two results; narrow results
+(let ([r (alloc ".function f export (\n  in: q.p\n  inout: q.x\n  out: q.r, b.s\n)\n  mov q.r, q.x\n  add q.x, 1\n  mov b.s, byte ptr [q.p]\n  ret\n.end")])
+  (check-equal? (mapping-ref r 'x) 'rsi) (check-equal? (mapping-ref r 'r) 'rax) (check-equal? (mapping-ref r 's) 'rdx))
+(check-exn #rx"inout register"
+           (lambda () (alloc ".function f export (\n  in: q.p, q.a\n  inout: q.x\n  out: q.r, q.s\n)\n  mov q.r, q.x\n  mov q.s, q.a\n  ret\n.end")))
+(displayln "alloc-tests: calling convention checks passed")
+
+;; ---- memory operand widths (frame bounds) and gather index registers
+(for ([c '((16 "movups [rsp], xmm0") (16 "movaps [rsp], xmm0") (16 "movapd xmm0, [rsp]") (16 "mulpd xmm0, [rsp]") (16 "addsd xmm0, [rsp + 8]")
+           (16 "movss xmm0, [rsp + 12]") (16 "movlps [rsp + 8], xmm0") (32 "vmovaps [rsp], ymm0") (64 "vpaddq zmm0, zmm0, [rsp]")
+           (64 "vpaddq ymm0, ymm0, [rsp + 32]") (64 "vpternlogq zmm0, zmm0, [rsp], 150") (64 "vpaddq zmm0, zmm0, [rsp + 56]{1to8}")
+           (64 "vmovdqu64 [rsp], zmm0") (16 "push [rsp + 8]\n  pop rax") (16 "prefetcht0 [rsp + 15]") (16 "pinsrb xmm0, [rsp + 15], 1")
+           (64 "vbroadcasti128 ymm0, [rsp + 48]") (16 "movnti [rsp + 8], rax"))])
+  (check-not-exn (lambda () (alloc (format ".function f export (\n  in: q.p, xmm0\n)\n  .simd avx512\n  .frame ~a\n  mov rax, qword ptr [q.p]\n  ~a\n  ret\n.end" (car c) (cadr c)))) (cadr c)))
+(for ([c '((16 "movups [rsp + 8], xmm0" 16) (16 "mulpd xmm0, [rsp + 1]" 16) (32 "vpaddq zmm0, zmm0, [rsp]" 64) (32 "vpaddq ymm0, ymm0, [rsp + 8]" 32)
+           (32 "vpternlogq zmm0, zmm0, [rsp], 150" 64) (16 "push [rsp + 16]\n  pop rax" 8) (16 "prefetcht0 [rsp + 16]" 1) (16 "movss xmm0, [rsp + 13]" 4)
+           (16 "vpaddq zmm0, zmm0, [rsp + 9]{1to8}" 8))])
+  (check-exn (regexp (format "\\(~a bytes\\) is outside the .frame area of ~a bytes" (caddr c) (car c)))
+             (lambda () (alloc (format ".function f export (\n  in: q.p, xmm0\n)\n  .simd avx512\n  .frame ~a\n  mov rax, qword ptr [q.p]\n  ~a\n  ret\n.end" (car c) (cadr c)))) (cadr c)))
+;;   no size: still refused
+(for ([i '("xsave [rsp]" "sgdt [rsp]")])
+  (check-exn #rx"the size of the rsp-relative access cannot be told|no form"
+             (lambda () (alloc (format ".function f export (\n  in: q.p\n)\n  .frame 1024\n  xor eax, eax\n  xor edx, edx\n  ~a\n  ret\n.end" i))) i))
+;;   the index register of a gather picks the form (and with it the vector length)
+(for ([c '(("vgatherqps xmm1, [rdi + ymm2*4], xmm3" "VL256") ("vgatherqps xmm1, [rdi + xmm2*4], xmm3" "VL128")
+           ("vpgatherqd xmm1, [rdi + ymm2*4], xmm3" "VL256") ("vpgatherqd xmm1, [rdi + xmm2*4], xmm3" "VL128")
+           ("vgatherdps xmm1, [rdi + xmm2*4], xmm3" "VL128") ("vgatherdps ymm1, [rdi + ymm2*4], ymm3" "VL256")
+           ("vgatherdpd ymm1, [rdi + xmm2*8], ymm3" "VL256") ("vgatherdpd xmm1, [rdi + xmm2*8], xmm3" "VL128")
+           ("vpgatherdd zmm1{k1}, [rdi + zmm2*4]" "VL512") ("vpgatherqd ymm1{k1}, [rdi + zmm2*4]" "VL512")
+           ("vpgatherqd xmm1{k1}, [rdi + ymm2*4]" "VL256") ("vpgatherqd xmm1{k1}, [rdi + xmm2*4]" "VL128")
+           ("vscatterqps [rdi + ymm2*4]{k1}, xmm1" "VL256") ("vscatterqps [rdi + xmm2*4]{k1}, xmm1" "VL128"))])
+  (define x (findf instr? (fn-body (findf fn? (parse-string (format ".function f export (\n  in: q.p\n)\n  ~a\n  ret\n.end" (car c)) 'test)))))
+  (define form (match-form (instr-mnemonic x) (instr-ops x)))
+  (check-not-false form (car c))
+  (when form (check-true (regexp-match? (regexp (cadr c)) (list-ref form 5)) (format "~a: ~a" (car c) (list-ref form 5))))
+  (check-not-exn (lambda () (alloc (format ".function f export (\n  in: rdi, xmm1, xmm2, xmm3\n)\n  .simd avx512\n  kxnorw k1, k1, k1\n  ~a\n  ret\n.end" (car c)))) (car c)))
+;;   a vector index where the form takes none, and the reverse
+(check-false (match-form 'mov (list '(reg rax) '(mem (reg rdi) (reg xmm2) 4 0 #f #f ()))))
+(check-false (match-form 'vgatherqps (list '(reg xmm1) '(mem (reg rdi) (reg rsi) 4 0 #f #f ()) '(reg xmm3))))
+(displayln "alloc-tests: memory width and gather checks passed")
+
+;; ---- what the caller reads after ret is at most an xmm view (out: and inout: alike)
+(check-exn #rx"a vector result wider than xmm is not supported"
+           (lambda () (alloc ".function f export (\n  in: q.p\n  inout: ymm.x\n)\n  vpaddq ymm.x, ymm.x, ymmword ptr [q.p]\n  ret\n.end")))
+(check-exn #rx"a vector result wider than xmm is not supported"
+           (lambda () (alloc ".function f export (\n  in: q.p\n  inout: zmm.x\n)\n  .simd avx512\n  vpaddq zmm.x, zmm.x, zmmword ptr [q.p]\n  ret\n.end")))
+(check-exn #rx"a vector result wider than xmm is not supported"
+           (lambda () (alloc ".function f export (\n  in: q.p\n  inout: ymm1\n)\n  vpaddq ymm1, ymm1, ymmword ptr [q.p]\n  ret\n.end")))
+(let ([r (alloc ".function f export (\n  in: q.p\n  inout: xmm.x\n)\n  paddq xmm.x, xmmword ptr [q.p]\n  ret\n.end")])
+  (check-equal? (mapping-ref r 'x) 'xmm0))
+;;   an argument of any width is fine: nobody reads it after the return
+(let ([r (alloc ".function f export (\n  in: q.p, ymm.v, zmm.w\n)\n  .simd avx512\n  vmovdqu ymmword ptr [q.p], ymm.v\n  vmovdqu64 zmmword ptr [q.p + 64], zmm.w\n  ret\n.end")])
+  (check-equal? (mapping-ref r 'v) 'xmm0)
+  (check-equal? (mapping-ref r 'w) 'xmm1))
+(displayln "alloc-tests: caller-read width checks passed")
+
+;; ---- operands an instruction needs in different registers
+;;   a gather faults when two of destination, index and mask are one register; a copy between
+;;   two of them must not put them into one
+(define (gather-fn pre gather)
+  (format ".function f export (\n  in: q.p\n)\n  .simd avx512\n  vmovdqu64 zmm.i, zmmword ptr [q.p]\n~a  ~a\n  vmovdqu64 zmmword ptr [q.p], zmm.a\n  ret\n.end"
+          (apply string-append (for/list ([l pre]) (format "  ~a\n" l))) gather))
+;;   the same with 256-bit values only (a ymm copy is then a copy of the whole value)
+(define (gather-fn/avx2 pre gather)
+  (format ".function f export (\n  in: q.p\n)\n  vmovdqu ymm.i, ymmword ptr [q.p]\n~a  ~a\n  vmovdqu ymmword ptr [q.p], ymm.a\n  ret\n.end"
+          (apply string-append (for/list ([l pre]) (format "  ~a\n" l))) gather))
+(for ([c '((("vmovdqa ymm.a, ymm.i" "vpcmpeqd ymm.m, ymm.m, ymm.m") "vpgatherdd ymm.a, [q.p + ymm.i*4], ymm.m" (a i m))
+           (("vpcmpeqd ymm.m, ymm.m, ymm.m" "vmovdqa ymm.a, ymm.m") "vpgatherdd ymm.a, [q.p + ymm.i*4], ymm.m" (a i m))
+           (("vmovdqa ymm.m, ymm.i" "vpxor ymm.a, ymm.a, ymm.a") "vpgatherdd ymm.a, [q.p + ymm.i*4], ymm.m" (a i m))
+           (("vmovdqa64 zmm.a, zmm.i" "kxnorw k.m, k.m, k.m") "vpgatherdd zmm.a{k.m}, [q.p + zmm.i*4]" (a i))
+           (("vmovdqa64 zmm.b, zmm.i" "vmovdqa64 zmm.c, zmm.i") "vfmulcph zmm.a, zmm.b, zmm.c" (a b))
+           (("vmovdqa64 zmm.b, zmm.i" "vmovdqa64 zmm.c, zmm.i") "vfmulcph zmm.a, zmm.b, zmm.c" (a c)))])
+  (define r (with-handlers ([exn:fail? exn-message])
+              (alloc ((if (regexp-match? #rx"zmm" (cadr c)) gather-fn gather-fn/avx2) (car c) (cadr c)))))
+  (check-true (alloc-result? r) (format "~a: ~a" (cadr c) r))
+  (when (alloc-result? r)
+    (define regs (for/list ([n (caddr c)]) (mapping-ref r n)))
+    (check-false (check-duplicates regs) (format "~a after ~a: ~a ~a" (cadr c) (car c) (caddr c) regs))))
+;;   written with one register: refused
+(for ([g '("vpgatherdd ymm.a, [q.p + ymm.a*4], ymm.m" "vpgatherdd ymm.a, [q.p + ymm.i*4], ymm.a" "vpgatherdd ymm.a, [q.p + ymm.i*4], ymm.i"
+           "vpgatherdd ymm1, [q.p + ymm1*4], ymm2" "vpgatherdd zmm.i{k.m}, [q.p + zmm.i*4]" "vgatherqps xmm3, [q.p + ymm3*4], xmm2"
+           "vfmulcph zmm.a, zmm.a, zmm.b" "vfcmaddcph zmm.a, zmm.b, zmm.a")])
+  (check-exn #rx"is named twice where the instruction needs different registers"
+             (lambda () (alloc (gather-fn '("vpxor ymm.a, ymm.a, ymm.a" "vpcmpeqd ymm.m, ymm.m, ymm.m" "vpxor ymm1, ymm1, ymm1" "vpcmpeqd ymm2, ymm2, ymm2"
+                                            "vpxor xmm3, xmm3, xmm3" "vpxorq zmm.b, zmm.b, zmm.b" "kxnorw k.m, k.m, k.m")
+                                          g)))
+             g))
+;;   against a physical register as well
+(for ([g '("vpgatherdd ymm0, [q.p + ymm.i*4], ymm.m" "vpgatherdd ymm.a, [q.p + ymm0*4], ymm.m" "vpgatherdd ymm.a, [q.p + ymm.i*4], ymm0")])
+  (define r (alloc (gather-fn '("vmovdqa ymm0, ymm.i" "vmovdqa ymm.a, ymm0" "vmovdqa ymm.m, ymm0") g)))
+  (define regs (for/list ([n '(a i m)] #:when (regexp-match? (format "ymm[.]~a[,\\]*]" n) g)) (mapping-ref r n)))
+  (check-false (memq 'xmm0 regs) (format "~a: ~a" g regs))
+  (check-false (check-duplicates regs) (format "~a: ~a" g regs)))
+;;   a scatter has no such rule (its mask is still written)
+(let ([r (alloc (gather-fn '("vmovdqa64 zmm.a, zmm.i" "kxnorw k.m, k.m, k.m") "vpscatterdd [q.p + zmm.i*4]{k.m}, zmm.i"))])
+  (check-true (alloc-result? r)))
+;;   {k0} is no write mask
+(for ([i '("vpaddd zmm.a{k0}, zmm.i, zmm.i" "vpgatherdd zmm.a{k0}, [q.p + zmm.i*4]" "vmovdqu64 zmmword ptr [q.p]{k0}, zmm.i" "vpaddd zmm.a{k0}{z}, zmm.i, zmm.i")])
+  (check-exn #rx"k0 cannot be a write mask" (lambda () (alloc (gather-fn '("vpxorq zmm.a, zmm.a, zmm.a" "kxnorw k0, k0, k0") i))) i))
+(displayln "alloc-tests: distinct operand checks passed")
+
+;; ---- a non-VEX write of an xmm register keeps bits 128 and up of the ymm/zmm register
+;;   ymm9 holds a 256-bit value across the movdqa: nothing else may be put into it
+(define (sse-in-avx write-xmm9)
+  (string-append ".function f export (\n  in: q.p\n)\n"
+                 (apply string-append (for/list ([i 15]) (format "  vmovdqu ymm.v~a, ymmword ptr [q.p + ~a]\n" i (* 32 i))))
+                 "  vmovdqu ymm9, ymmword ptr [q.p + 480]\n  vmovdqu ymm.t, ymmword ptr [q.p + 512]\n  vpaddq ymm.t, ymm.t, ymm.t\n  vmovdqu ymmword ptr [q.p + 512], ymm.t\n"
+                 "  " write-xmm9 "\n  vmovdqu ymmword ptr [q.p + 544], ymm9\n"
+                 (apply string-append (for/list ([i 15]) (format "  vmovdqu ymmword ptr [q.p + ~a], ymm.v~a\n" (* 32 i) i)))
+                 "  ret\n.end"))
+;; the instructions before `stop` that write xmm9/ymm9
+(define (writes-of-ymm9-before text stop)
+  (define lines (drop-right (map string-trim (string-split (car (regexp-match (regexp (string-append "^.*?" (regexp-quote stop))) text)) "\n")) 1))
+  (length (filter (lambda (l) (regexp-match? #px"^[a-z0-9]+ [xy]mm9," l)) lines)))
+(let* ([r (alloc (sse-in-avx "movdqa xmm9, xmm.v0"))] [t (emitted r)])
+  ;; one write (the load) before the movdqa: ymm.t did not go into ymm9
+  (check-equal? (writes-of-ymm9-before t "movdqa xmm9,") 1 t)
+  (check-not-false (memq 'sse-avx-mix (cats r))))
+;;   the VEX form clears the upper bits: a new value, ymm9 is free before it (the load is dead)
+(let* ([r (alloc (sse-in-avx "vmovdqa xmm9, xmm.v0"))])
+  (check-equal? (cats r) '()))
+;;   read wider than a non-VEX instruction wrote: recorded like mov al, 1 / add rax, 1
+(for ([c '(("movdqa xmm9, xmm0\n  vmovdqu ymmword ptr [q.p], ymm9" partial-write-wide-read)
+           ("movdqa xmm.t, xmm0\n  vmovdqu ymmword ptr [q.p], ymm.t" partial-write-wide-read)
+           ("pxor xmm.t, xmm.t\n  vpaddq ymm.t, ymm.t, ymm.t\n  vmovdqu ymmword ptr [q.p], ymm.t" partial-write-wide-read)
+           ("vmovdqa xmm9, xmm0\n  vmovdqu ymmword ptr [q.p], ymm9" #f)
+           ("vpxor xmm.t, xmm.t, xmm.t\n  vmovdqu ymmword ptr [q.p], ymm.t" #f)
+           ("vmovdqu ymm9, ymmword ptr [q.p]\n  movdqa xmm9, xmm0\n  vmovdqu ymmword ptr [q.p], ymm9" #f))])
+  (define cs (cats (alloc (format ".function f export (\n  in: q.p, xmm0\n)\n  ~a\n  ret\n.end" (car c)))))
+  (check-equal? (and (memq 'partial-write-wide-read cs) 'partial-write-wide-read) (cadr c) (car c)))
+;;   a spilled 256-bit value written by a non-VEX instruction is loaded first (its upper bits stay)
+(let* ([src (string-append ".function f export (\n  in: q.p\n)\n"
+                           (apply string-append (for/list ([i 17]) (format "  vmovdqu ymm.v~a, ymmword ptr [q.p + ~a]\n" i (* 32 i))))
+                           "  movdqa xmm.v16, xmm.v0\n"
+                           (apply string-append (for/list ([i 17]) (format "  vmovdqu ymmword ptr [q.p + ~a], ymm.v~a\n" (* 32 i) i)))
+                           "  ret\n.end")]
+       [r (alloc src)])
+  (check-true (pair? (alloc-result-spills r))))
+;;   functions of xmm values only: nothing changes, no record
+(check-equal? (cats (alloc ".function f export (\n  in: q.p\n)\n  movdqu xmm.a, xmmword ptr [q.p]\n  movdqa xmm.b, xmm.a\n  paddq xmm.b, xmm.a\n  movdqu xmmword ptr [q.p], xmm.b\n  ret\n.end")) '())
+(check-equal? (cats (alloc ".function f export (\n  in: q.p\n)\n  vmovdqu ymm.a, ymmword ptr [q.p]\n  vpaddq ymm.a, ymm.a, ymm.a\n  vmovdqu ymmword ptr [q.p], ymm.a\n  ret\n.end")) '())
+;;   movss x, x writes one element and keeps the rest of its destination: a read of it
+(check-equal? (cats (alloc ".function f export (\n  in: q.p\n)\n  movups xmm.s, xmmword ptr [q.p]\n  movss xmm.a, xmm.s\n  movups xmmword ptr [q.p], xmm.a\n  ret\n.end"))
+              '(undefined-virtual-read))
+(check-equal? (cats (alloc ".function f export (\n  in: q.p\n)\n  movups xmm.s, xmmword ptr [q.p]\n  movss xmm.a, dword ptr [q.p]\n  movss xmm.a, xmm.s\n  movups xmmword ptr [q.p], xmm.a\n  ret\n.end"))
+              '())
+(displayln "alloc-tests: non-VEX vector write checks passed")
+
+;; ---- bt/bts/btr/btc with a register bit offset reach beyond their operand
+(for ([i '("bt qword ptr [rsp + 8], rcx" "bts dword ptr [rsp], ecx" "btr word ptr [rsp + 8], cx" "btc qword ptr [rsp + 8], q.p")])
+  (check-exn #rx"the bit offset is a register, so the access is not confined to the operand"
+             (lambda () (alloc (format ".function f export (\n  in: q.p, rcx\n)\n  .frame 16\n  ~a\n  ret\n.end" i))) i))
+(for ([i '("bt qword ptr [rsp + 8], 3" "bts dword ptr [rsp + 12], 31" "bt qword ptr [q.p], rcx" "lea rax, [rsp + 8]\n  bts qword ptr [rax], rcx")])
+  (check-not-exn (lambda () (alloc (format ".function f export (\n  in: q.p, rcx\n)\n  .frame 16\n  ~a\n  ret\n.end" i))) i))
+;;   forms the table has under another class or with the operands the other way round
+(for ([i '("pextrw [rsp + 62], xmm0, 1" "xchg cx, [rsp + 62]" "xchg [rsp + 62], cx" "test ecx, [rsp + 60]")])
+  (check-not-exn (lambda () (alloc (format ".function f export (\n  in: q.p, rcx, xmm0\n)\n  .frame 64\n  ~a\n  ret\n.end" i))) i))
+(for ([c '(("pextrw [rsp + 63], xmm0, 1" 2) ("xchg cx, [rsp + 63]" 2) ("test ecx, [rsp + 61]" 4))])
+  (check-exn (regexp (format "\\(~a bytes\\) is outside the .frame area of 64 bytes" (cadr c)))
+             (lambda () (alloc (format ".function f export (\n  in: q.p, rcx, xmm0\n)\n  .frame 64\n  ~a\n  ret\n.end" (car c)))) (car c)))
+;;   (prefetchw is not in the instruction table: refused as any unknown instruction)
+(check-exn #rx"no form for prefetchw" (lambda () (alloc ".function f export (\n  in: q.p\n)\n  .frame 64\n  prefetchw [rsp + 63]\n  ret\n.end")))
+(check-true (with-handlers ([exn:fail? exn-message])
+              (regexp-match? #rx"xchg [a-z0-9]+, qword ptr \\[rdi\\]"
+                             (emitted (alloc ".function f export (\n  in: q.p, rcx\n)\n  mov q.a, 1\n  xchg q.a, qword ptr [q.p]\n  xchg rcx, qword ptr [q.p + 8]\n  mov qword ptr [q.p + 16], q.a\n  ret\n.end")))))
+(displayln "alloc-tests: bit offset and operand order checks passed")
+
+;; ---- what the calling convention says is read from its description, and a description the
+;; back end cannot honour is refused when it is read
+(define sysv-datum
+  '(sysv (int-args rdi rsi rdx rcx r8 r9) (vec-args xmm0 xmm1) (int-rets rax rdx) (vec-rets xmm0 xmm1)
+         (callee-saved rbx rbp r12 r13 r14 r15) (caller-saved rax rcx rdx rsi rdi r8 r9 r10 r11 xmm0 xmm1 k1)
+         (stack-align 16) (variadic-count rax) (static-chain r10)))
+(define (with-field d name . vals) (cons (car d) (for/list ([e (cdr d)]) (if (eq? (car e) name) (cons name vals) e))))
+(check-true (abi? (datum->abi sysv-datum)))
+(for ([c (list (list (append sysv-datum '((red-zone 128))) #rx"sysv: unknown field red-zone")
+               (list (cons 'sysv (filter (lambda (e) (not (eq? (car e) 'static-chain))) (cdr sysv-datum))) #rx"sysv: missing field static-chain")
+               (list (append sysv-datum '((stack-align 16))) #rx"sysv: field stack-align given twice")
+               (list (with-field sysv-datum 'int-args 'rdi 'eax) #rx"int-args: eax is not a 64-bit general-purpose register")
+               (list (with-field sysv-datum 'int-args 'rdi 'rsp) #rx"int-args: rsp is not")
+               (list (with-field sysv-datum 'vec-args 'ymm0) #rx"vec-args: ymm0 is not xmmN")
+               (list (with-field sysv-datum 'int-rets 'rax 'rax) #rx"int-rets: rax listed twice")
+               (list (with-field sysv-datum 'callee-saved 'rbx 'xmm6) #rx"callee-saved: xmm6 is not a general-purpose register; saving vector or mask registers is not supported")
+               (list (with-field sysv-datum 'callee-saved 'rbx 'rax) #rx"rax is both callee-saved and caller-saved")
+               (list (with-field sysv-datum 'stack-align 12) #rx"stack-align: expected a power of two")
+               (list (with-field sysv-datum 'static-chain 'xmm0) #rx"static-chain: expected a 64-bit general-purpose register or #f")
+               (list '(sysv int-args) #rx"expected \\(NAME \\(FIELD VALUE"))])
+  (check-exn (cadr c) (lambda () (datum->abi (car c))) (format "~a" (cadr c))))
+(define (alloc/abi src abi) (allocate-fn (findf fn? (parse-string src 'test)) abi))
+;;   the stack alignment at a call
+(let ([src ".function f export (\n  in: q.p\n)\n  sub rsp, 16\n  call g\n  add rsp, 16\n  ret\n.end"])
+  (check-not-exn (lambda () (alloc/abi src (datum->abi sysv-datum))))
+  (check-exn #rx"rsp is 16 bytes below its value at entry at this call; the stack is aligned only for a multiple of 32"
+             (lambda () (alloc/abi src (datum->abi (with-field sysv-datum 'stack-align 32))))))
+;;   how many arguments .call takes
+(check-exn #rx"[.]call takes at most 6 register arguments"
+           (lambda () (alloc ".function f export (\n  in: q.p\n)\n  .call g(q.p, q.p, q.p, q.p, q.p, q.p, q.p)\n  ret\n.end")))
+(let ([src ".function f export (\n  in: q.p\n)\n  .call g(q.p, q.p, q.p)\n  ret\n.end"]
+      [two (datum->abi (with-field (with-field sysv-datum 'int-args 'rdi 'rsi) 'caller-saved 'rax 'rcx 'rdx 'rsi 'rdi 'r8 'r9 'r10 'r11 'xmm0 'xmm1))])
+  (check-not-exn (lambda () (alloc src)))
+  (check-exn #rx"[.]call takes at most 2 register arguments" (lambda () (alloc/abi src two))))
+;;   the registers a convention names for what the back end does not support
+(check-exn #rx"reads r10, which nothing has written.*a static chain pointer passed in it is not supported"
+           (lambda () (alloc ".function f export (\n  in: q.p\n)\n  add q.p, r10\n  mov qword ptr [q.p], q.p\n  ret\n.end")))
+(check-exn #rx"reads rax, which nothing has written.*the vector-argument count of a variadic function is not supported"
+           (lambda () (alloc ".function f export (\n  in: q.p\n)\n  add q.p, rax\n  mov qword ptr [q.p], q.p\n  ret\n.end")))
+(check-exn #rx"unknown calling convention win64" (lambda () (x86-abi 'win64)))
+;;   the default actions are data as well
+(check-exn #rx"defaults: category sse-avx-mix is missing" (lambda () (datum->diagnostic-table (filter (lambda (e) (not (eq? (car e) 'sse-avx-mix))) diag-table))))
+(check-exn #rx"defaults: unknown category no-such" (lambda () (datum->diagnostic-table (cons '(no-such report "x") diag-table))))
+(check-exn #rx"defaults: unknown action loud for unreachable-code" (lambda () (datum->diagnostic-table (cons '(unreachable-code loud "x") (filter (lambda (e) (not (eq? (car e) 'unreachable-code))) diag-table)))))
+(check-exn #rx"defaults: category unreachable-code listed twice" (lambda () (datum->diagnostic-table (cons '(unreachable-code report "x") diag-table))))
+(let* ([table (datum->diagnostic-table (for/list ([e diag-table]) (if (eq? (car e) 'unreachable-code) (list (car e) 'error (caddr e)) e)))]
+       [d (car (alloc-result-diagnostics (alloc ".function f export (\n  in: q.p\n)\n  ret\n  mov q.p, 1\n  ret\n.end")))])
+  (check-equal? (diagnostic-action (make-diagnostic-policy table #f '()) d) 'error)
+  (check-equal? (diagnostic-action (make-diagnostic-policy table 'ignore '()) d) 'ignore)
+  (check-equal? (diagnostic-action (make-diagnostic-policy table #f '((unreachable-code . report))) d) 'report)
+  (check-equal? (diagnostic-action (make-diagnostic-policy diag-table #f '()) d) 'report))
+(displayln "alloc-tests: convention and policy data checks passed")
 
 (unless (zero? failures)
   (eprintf "alloc-tests: ~a check(s) FAILED\n" failures)
