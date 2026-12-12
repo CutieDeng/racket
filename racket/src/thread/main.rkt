@@ -77,6 +77,7 @@
          unsafe-semaphore-wait
          unsafe-semaphore-wait/interruptible
          scheduler-lock-break-cell
+         scheduler-lock-region-key
 
          semaphore-peek-evt
          semaphore-peek-evt?

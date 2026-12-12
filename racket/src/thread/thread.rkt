@@ -46,6 +46,7 @@
          check-for-break
          break-enabled-key
          scheduler-lock-break-cell
+         scheduler-lock-region-key
          current-breakable-atomic
          
          thread-push-kill-callback!
@@ -91,6 +92,7 @@
 
            current-break-enabled-cell
            inheritable-break-enabled-cell
+           nested-thread-lock-region
            check-for-break
 
            set-force-atomic-timeout-callback!
@@ -155,6 +157,7 @@
                      [pending-break #:mutable] ; #f, 'break, 'hang-up, or 'terminate
                      [ignore-break-cells #:mutable] ; => #f, a single cell, or a set of cells
                      [forward-break-to #:mutable] ; #f or a thread to receive this thread's breaks
+                     [nested-lock-region #:mutable] ; #f or, for a nested thread, see `nested-thread-lock-region`
                      
                      [mailbox #:mutable] ; a queue of messages from `thread-send`
                      [mailbox-wakeup #:mutable] ; callback to trigger (in atomic mode) on `thread-send`
@@ -251,6 +254,7 @@
                     #f ; pending-break
                     #f ; ignore-break-cells
                     #f ; forward-break-to
+                    #f ; nested-lock-region
 
                     (make-queue) ; mailbox
                     void ; mailbox-wakeup
@@ -398,8 +402,14 @@
     (set-thread-custodian-paused! t #f))
   (run-kill-callbacks! t)
   (set-thread-suspend+resume-callbacks! t null)
+  ;; A dead thread never checks for a break again, so drop the
+  ;; references to the threads that it ran for
+  (set-thread-nested-lock-region! t #f)
   (when (thread-forward-break-to t)
-    (do-break-thread (thread-forward-break-to t) 'break #f))
+    ;; A nested thread that is in a hash-table lock region on behalf
+    ;; of `t` can have a break pending already; it becomes breakable
+    ;; now (see `in-scheduler-lock-region?`), so make it check again
+    (do-break-thread (thread-forward-break-to t) 'break #f #:recheck? #t))
   (for ([cr (in-list (thread-custodian-references t))])
     (unsafe-custodian-unregister t cr))
   (set-thread-custodian-references! t null)
@@ -1110,7 +1120,16 @@
 ;; disabled whenever it is the current cell, independent of the cell's
 ;; value, so that `(break-enabled #t)` inside a key's `equal?` or hash
 ;; procedure cannot enable breaks for this or later lock regions.
+;; A key procedure can still install its own enabled cell over it
+;; (`parameterize-break`, `sync/enable-break`, ...), so the host also
+;; installs a `scheduler-lock-region-key` mark, which nothing else can
+;; shadow; see `in-scheduler-lock-region?`.
 (define scheduler-lock-break-cell (make-thread-cell #f #t))
+
+;; A continuation-mark key (not made visible to regular Racket code)
+;; that the host maps to #t for a hash-table lock region, in the same
+;; continuation frame as `scheduler-lock-break-cell`.
+(define scheduler-lock-region-key (string->uninterned-symbol "lock-region"))
 
 ;; For enable breaks despite atomic mode, such as through
 ;; `unsafe-start-breakable-atomic`; breaks are enabled as long as
@@ -1144,6 +1163,53 @@
          (when on?
            (check-for-break))))]))
 
+;; Whether the current continuation, which is `t`'s, is inside a
+;; hash-table lock region, or `t` is a nested thread that was created
+;; inside one; in that case, a break is not delivered whatever the
+;; current break cell says. A region is left only by removing its mark (a
+;; return or an escape), so the continuation itself tracks the
+;; regions, and there is no separate state to keep consistent across
+;; escapes and continuation jumps. A held-back break stays pending and
+;; this check is repeated every time the thread is swapped in, so it
+;; relies on `continuation-mark-set-first` caching its result along
+;; the continuation instead of walking all of it each time.
+(define (in-scheduler-lock-region? t)
+  (let ([n (thread-nested-lock-region t)])
+    (cond
+      [(and n (for/or ([a (in-list (cdr n))])
+                (is-thread-dead? a)))
+       ;; A thread in the chain that this nested thread runs for was
+       ;; terminated, which forwards a break down the chain to end
+       ;; the nested threads. The break is let through for all of
+       ;; `t`'s continuation, including a region for a table lock
+       ;; that `t` has taken itself: `t` is alive and holds that
+       ;; lock, and a break there leaves it held. That is on
+       ;; purpose, since the alternative is a nested thread that
+       ;; never ends after the thread that it runs for is killed.
+       #f]
+      [(and n (car n)) #t]
+      [else
+       (and (continuation-mark-set-first #f
+                                         scheduler-lock-region-key
+                                         #f
+                                         (unsafe-root-continuation-prompt-tag))
+            #t)])))
+
+;; For the `nested-lock-region` field of a thread that the current
+;; thread creates with `call-in-nested-thread`: a pair of
+;;  - whether the nested thread as a whole runs inside a hash-table
+;;    lock region, because its creator is in one at this point; a
+;;    break raised in the nested thread would come back to the lock
+;;    holder as an exception; and
+;;  - the threads that it runs on behalf of, innermost first: the
+;;    current thread, and the ones that the current thread runs for
+;;    if it is a nested thread itself.
+(define (nested-thread-lock-region)
+  (let* ([t (current-thread)]
+         [n (thread-nested-lock-region t)])
+    (cons (in-scheduler-lock-region? t)
+          (cons t (if n (cdr n) null)))))
+
 ;; When the continuation-mark mapping to `break-enabled-key` is
 ;; changed, or when a thread is just swapped in, then
 ;; `check-for-break` should be called.
@@ -1176,7 +1242,11 @@
                    ;; can take a while
                    (>= (add1 (current-breakable-atomic)) (current-atomic))
                    (break-enabled)
-                   (not (thread-ignore-break-cell? t (current-break-enabled-cell))))
+                   (not (thread-ignore-break-cell? t (current-break-enabled-cell)))
+                   ;; last, since it's the most expensive check; a break
+                   ;; that is held back by a lock region stays pending and
+                   ;; is delivered by the check that follows the region
+                   (not (in-scheduler-lock-region? t)))
               (define exn:break* (case (thread-pending-break t)
                                    [(hang-up) exn:break:hang-up/non-engine]
                                    [(terminate) exn:break:terminate/non-engine]
@@ -1210,20 +1280,23 @@
          kind)
   (do-break-thread t (or kind 'break) (current-thread)))
 
-;; Might be called in atomic mode, but `check-t` is #f in that case
-(define (do-break-thread t kind check-t)
+;; Might be called in atomic mode, but `check-t` is #f in that case.
+;; A thread that has a break pending already is normally left alone;
+;; with `recheck?`, it is woken up to check for the break again.
+(define (do-break-thread t kind check-t #:recheck? [recheck? #f])
   ((atomically/no-barrier-exit
     (cond
       [(is-thread-dead? t) void]
       [(thread-forward-break-to t)
        => (lambda (other-t)
-            (lambda () (do-break-thread other-t kind check-t)))]
+            (lambda () (do-break-thread other-t kind check-t #:recheck? recheck?)))]
       [else
        (when (and (thread-pending-break t)
                   (break>? kind (thread-pending-break t)))
          (set-thread-pending-break! t kind))
-       (unless (thread-pending-break t)
-         (set-thread-pending-break! t kind)
+       (when (or recheck? (not (thread-pending-break t)))
+         (unless (thread-pending-break t)
+           (set-thread-pending-break! t kind))
          (thread-did-work!)
          (unless (thread-suspended? t)
            ;; interrupt synchronization, if any

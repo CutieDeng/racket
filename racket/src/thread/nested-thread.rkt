@@ -16,6 +16,13 @@
   (check who (procedure-arity-includes/c 0) thunk)
   (check who custodian? cust)
   (define init-break-cell (inheritable-break-enabled-cell))
+  ;; When this thread holds a hash-table lock, the nested thread runs
+  ;; inside the lock region, too: a break that is forwarded to it and
+  ;; raised there would come back as an exception that escapes with
+  ;; the lock held. The break instead stays pending in the nested
+  ;; thread, moves to this thread when the nested thread is done, and
+  ;; is delivered after the region.
+  (define nested-lock-region (nested-thread-lock-region))
   (define result #f)
   (define result-kind #f)
   (define ready-sema (make-semaphore))
@@ -60,6 +67,8 @@
                    (thread-engine-block)))))
            #:custodian cust)))
   (atomically
+   ;; the nested thread is still waiting on `ready-sema`
+   (set-thread-nested-lock-region! t nested-lock-region)
    (set-thread-forward-break-to! (current-thread/in-racket) t))
   (semaphore-post ready-sema) ; let the nested thread run
 

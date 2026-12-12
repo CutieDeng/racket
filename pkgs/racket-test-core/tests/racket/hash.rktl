@@ -1300,6 +1300,165 @@
       (when ok?
         (test 'v values (hash-ref ht k1 #f))))
 
+    ;; The same when the key procedure installs its own enabled break
+    ;; cell while the lock is held. CS only: in the BC implementation,
+    ;; a key procedure that enables breaks itself can still be broken
+    ;; with the lock held.
+    (when (eq? 'chez-scheme (system-type 'vm))
+      (for ([wait (in-list
+                   (list (lambda (entered go)
+                           (parameterize-break #t
+                             (semaphore-post entered)
+                             (sync (semaphore-peek-evt go))))
+                         (lambda (entered go)
+                           (semaphore-post entered)
+                           (sync/enable-break (semaphore-peek-evt go)))
+                         (lambda (entered go)
+                           (parameterize-break #f
+                             (break-enabled #t)
+                             (semaphore-post entered)
+                             (sync (semaphore-peek-evt go))))
+                         ;; A nested thread runs on behalf of the lock
+                         ;; holder, and the break is forwarded to it
+                         (lambda (entered go)
+                           (parameterize-break #t
+                             (call-in-nested-thread
+                              (lambda ()
+                                (semaphore-post entered)
+                                (sync (semaphore-peek-evt go))))))
+                         (lambda (entered go)
+                           (call-in-nested-thread
+                            (lambda ()
+                              (call-in-nested-thread
+                               (lambda ()
+                                 (semaphore-post entered)
+                                 (sync/enable-break (semaphore-peek-evt go)))))))))])
+        (define ht (make))
+        (define entered (make-semaphore))
+        (define go (make-semaphore))
+        (define result #f)
+        (define broken? #f)
+        (define broken-inside? #f)
+        ;; Kept reachable, so a weak table keeps the entry
+        (define k (hook-key 6 (lambda ()
+                                (with-handlers ([exn:break? (lambda (e)
+                                                              (set! broken-inside? #t)
+                                                              (raise e))])
+                                  (wait entered go)))))
+        (define t (thread (lambda ()
+                            (with-handlers ([exn:break? (lambda (e) (set! broken? #t))])
+                              (hash-set! ht k 'v)
+                              (set! result 'done)))))
+        ;; A timeout means that the key procedure failed before it
+        ;; got to the point of waiting
+        (define entered? (and (sync/timeout 10 entered) #t))
+        (test #t values entered?)
+        (when entered?
+          (break-thread t)
+          (sleep 0.05)
+          (semaphore-post go)
+          (test t sync/timeout 5 t)
+          (test #f values broken-inside?)
+          (test #t values broken?)
+          (test #f values result)
+          (define ok? (usable? ht))
+          (test #t values ok?)
+          (when ok?
+            (test 'v values (hash-ref ht k #f)))))
+
+      ;; Killing the lock holder still ends its nested thread, which
+      ;; is otherwise not breakable
+      (let ()
+        (define ht (make))
+        (define entered (make-semaphore))
+        (define nested #f)
+        (define k (hook-key 7 (lambda ()
+                                (call-in-nested-thread
+                                 (lambda ()
+                                   (set! nested (current-thread))
+                                   (semaphore-post entered)
+                                   (sync/enable-break (make-semaphore)))))))
+        (define t (thread (lambda () (hash-set! ht k 'v))))
+        (define entered? (and (sync/timeout 10 entered) #t))
+        (test #t values entered?)
+        (kill-thread t)
+        (when entered?
+          (test nested sync/timeout 5 nested)))
+
+      ;; The same with two levels, where the inner nested thread is
+      ;; created while the outer nested thread holds a lock of its own,
+      ;; and with a break pending before the lock holder is killed
+      (let ()
+        (define ht (make))
+        (define ht2 (make))
+        (define entered (make-semaphore))
+        (define nested1 #f)
+        (define nested2 #f)
+        (define k2 (hook-key 9 (lambda ()
+                                 (call-in-nested-thread
+                                  (lambda ()
+                                    (set! nested2 (current-thread))
+                                    (parameterize-break #t
+                                      (semaphore-post entered)
+                                      (sync (make-semaphore))))))))
+        (define k (hook-key 8 (lambda ()
+                                (call-in-nested-thread
+                                 (lambda ()
+                                   (set! nested1 (current-thread))
+                                   (hash-set! ht2 k2 'v))))))
+        (define t (thread (lambda () (hash-set! ht k 'v))))
+        (define entered? (and (sync/timeout 10 entered) #t))
+        (test #t values entered?)
+        (when entered?
+          ;; A break that is pending already must not get in the way
+          (break-thread t)
+          (sleep 0.05)
+          (test #f sync/timeout 0 nested2))
+        (kill-thread t)
+        (when entered?
+          (test nested2 sync/timeout 5 nested2)
+          (test nested1 sync/timeout 5 nested1)))
+
+      ;; A break that stays pending for a lock holder does not keep it
+      ;; from making progress, even with many continuation frames
+      ;; between the lock and the point where the break is checked
+      ;; each time that the thread is swapped in. One kind of table is
+      ;; enough, since the check does not depend on it.
+      (when (eq? make make-hash)
+        (define (spin-count pending?)
+          (define ht (make))
+          (define entered (make-semaphore))
+          (define count 0)
+          (define stop? #f)
+          (define k (hook-key 10 (lambda ()
+                                   (let loop ([n 200000])
+                                     (if (zero? n)
+                                         (parameterize-break #t
+                                           (semaphore-post entered)
+                                           (let spin ()
+                                             (unless stop?
+                                               (set! count (add1 count))
+                                               (spin))))
+                                         (parameterize-break #t
+                                           (begin0 (loop (sub1 n)) (void))))))))
+          (define t (thread (lambda ()
+                              (with-handlers ([exn:break? void])
+                                (hash-set! ht k 'v)))))
+          (define entered? (and (sync/timeout 10 entered) #t))
+          (when (and entered? pending?) (break-thread t))
+          (set! count 0)
+          (sleep 0.5)
+          (define c count)
+          (set! stop? #t)
+          (define done? (and (sync/timeout 20 t) #t))
+          (unless done? (kill-thread t))
+          (and entered? done? c))
+        (define plain (spin-count #f))
+        (define pending (spin-count #t))
+        (test #t values (and plain pending
+                             (positive? pending)
+                             (>= (* 20 pending) plain)))))
+
     ;; A thread blocked waiting for the lock can be broken, and the
     ;; lock is not affected
     (let ()
