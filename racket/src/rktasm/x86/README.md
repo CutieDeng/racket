@@ -96,19 +96,38 @@ gcc 编 harness + 已提交 `.S`，对 C/intrinsics oracle 差分 + KAT + `BENCH
 `rep`、`repe`/`repz`、`repne`/`repnz` 写在串指令之前。不接受 `lock`。
 
 跳转目标必须是本函数的标号。间接 `jmp`、间接 `call`、跳到函数内未定义的标号、`syscall` 类转移、
-跳转以外的分支指令（`xbegin`）一律报错：分配器无法跟踪。裸 `call NAME` 在活跃性上等同
-`.call NAME()`（读 System V 参数寄存器，破坏调用者保存寄存器）；只有 `.call` 做栈对齐。
-`ud2`、`int3` 按会落到下一条处理，结果只是活跃值偏多。
+跳转以外的分支指令（`xbegin`）一律报错：分配器无法跟踪。`ud2`、`int3` 按会落到下一条处理，结果只是
+活跃值偏多。
+
+正文自己写的 `call NAME`（不带实参表）：分配器不知道实参个数，按读 rdi rsi rdx rcx r8 r9、xmm0–7 和
+rax（变参被调函数的 al）处理，正文事先写进这些寄存器的值保持到调用点；定义的寄存器与 `.call` 相同
+（全部 caller-saved GPR、全部向量与掩码寄存器），调用后读 rax 即结果。代价是这些寄存器在调用前不能
+放别的值，溢出会偏多；知道实参时用 `.call NAME(a, b)`。两种写法的调用点都由发射器按位移 0 对齐。
+
+函数末尾：控制流能到达正文最后一行、而最后一行不是 `ret`、无条件 `jmp`、`ud2`（`ud0/ud1/udb`）时报错
+（否则会落进下一个函数）；空正文同样报错。没有路径到达的代码不做此检查。
+
+入口处未写先读的物理寄存器：rdi rsi rdx rcx r8 r9、xmm0–7 视为签名没有列出的实参，值保持到读取处
+（它与读取前定义的所有值冲突）；其余物理寄存器（rax、rbx、r10、xmm8 …）在某条从入口出发的路径上
+未写先读时报错并指出读它的指令。`push` 保存寄存器不算读，`ret` 和不带实参表的 `call` 也不算。
+判定只看整寄存器的写：`mov ah, 1` 之后读 `ah` 可以，读 `ax`（低 8 位未写）不在此检查之内。
 
 不能留在 rax 的结果（`out:`）在每个 `ret` 前拷入 rax，可与普通值一样溢出。溢出轮数的上界是函数里
 值的个数，不是常数。
 
 签名：只定义了一个结果位置（首个 `out:` 在 rax），多于一个 `out:` 报错；同一个名字在签名里出现两次
-（含同时出现在 `inout:` 与 `out:`）报错。
+（含同时出现在 `inout:` 与 `out:`）报错。没有 `out:` 的函数如果正文写了 rax（`mov rax, q.v … ret`），
+分配器无法区分它是结果还是临时量，一律按 `ret` 处读 rax 处理：从该写入到 `ret` 之间 rax 不会被别的值
+或溢出临时量占用。rdx、xmm0、xmm1 没有这个处理（已提交内核把它们当隐式操作数的临时寄存器，按读处理
+会改变 8 个内核的输出）：经 rdx:rax 或 xmm0 返回而不声明 `out:` 的函数，返回值不受保护；结果请用
+`out:` 声明。
 
 内存操作数的大小：助记符和寄存器操作数都定不了宽度时（`mul [p]`、`inc [p]`、`mov [p], 1`、
 `shl [p], cl`、`bt [p], 3`、`movzx r, [p]`、`cvtsi2sd x, [p]` 等）必须写 `byte/word/dword/qword ptr`，
 否则报错；各宽度形式读写的寄存器不同。`push [p]`、`pop [p]` 在 64 位模式下宽度唯一，照常接受。
+向量长度同理：同一写法对应多个向量长度的形式时（`vcvtpd2ps x, [p]`、`vcvttpd2dq x, [p]`、
+`vcvtqq2ps x, [p]`、`vfpclasspd k, [p], imm`）必须写 `xmmword/ymmword/zmmword ptr` 或 `{1toN}` 广播，
+否则报错（clang 对这些写法同样报 ambiguous operand size）。
 
 正文改动 rsp：分配器沿控制流计算每条指令处 rsp 相对序言结束时的位移，溢出槽的 `[rsp + off]` 按该位移
 修正。可跟踪的写法：64 位操作数的 `push`/`pop`、`pushfq`/`popfq`、`sub/add rsp, 常量`、
@@ -116,13 +135,22 @@ gcc 编 harness + 已提交 `.S`，对 C/intrinsics oracle 差分 + KAT + `BENCH
 以下一律报错并指出指令：其他任何写 rsp 或压栈出栈的指令（`mov rsp, …`、`and rsp, …`、
 `sub rsp, 寄存器`、`xchg`、`enter`/`leave`、16 位 `push`/`pop`）；汇合处各路径位移不同（循环体不还原
 rsp 属于此类）；`ret` 处位移不为 0；rsp 高于入口值；位移不为 0 时正文操作数提到 rsp（此时 `[rsp + 8]`
-指刚压入的数据还是 `.frame` 槽没有定义；需要时在压栈前用 `.frame` 槽，或先把 rsp 拷进寄存器）。位移为 0 时
-`.frame` 区的 `[rsp + off]` 访问不变。溢出区在已分配的帧内、rsp 之上，`push` 写在 rsp 之下，两者不重叠。
+指刚压入的数据还是 `.frame` 槽没有定义；需要时在压栈前用 `.frame` 槽，或在压栈前把 rsp 拷进寄存器；
+`push rax` 之后的 `mov rbp, rsp` 也属于此类，报错）。溢出区在已分配的帧内、rsp 之上，`push` 写在 rsp
+之下，两者不重叠。
+
+位移为 0 时正文的 rsp 相对访问只能落在 `.frame N` 区内：必须是 `[rsp + 常量]`（不带变址、不带符号位移），
+且 `0 ≤ off`、`off + 访问字节数 ≤ N`，否则报错（区外紧接着是分配器的溢出槽、保存的寄存器和调用者的帧；
+没有 `.frame` 时 N = 0，任何访问都报错）。访问字节数取自大小关键字，其次取自指令形式；定不出来时报错
+并要求写大小关键字。取地址（`lea r, [rsp + off]`、`.call` 的内存实参）允许 `0 ≤ off ≤ N`；`mov r, rsp`
+允许。经这样取得的指针做的访问不检查，越出 `.frame` 区由正文负责。没有访问调用者栈（栈上传参）的写法。
 
 表里没有操作数可描述其效果的指令：`vzeroall` 按写 xmm/ymm/zmm0–15 处理；`vzeroupper` 在函数里有
 ymm/zmm 视图时同样处理，全是 128 位值时无影响；`emms` 只改 MMX/x87 状态（不参与分配）。按 XED
 category 整类拒绝：AMX_TILE、CET（`endbr64/endbr32` 除外）、FCMOV、X87_ALU、FRED、HRESET、
-INTERRUPT（`int3` 除外）、LEGACY、LKGS、MPX、MSRLIST、PCONFIG、SEGOP、SGX、SYSCALL、SYSRET、
+INTERRUPT（`int3` 除外）、LEGACY、LKGS、MPX、MSRLIST、PBNDKB、PCONFIG、SEGOP、SGX、SYSCALL、SYSRET、
 SYSTEM（`rdtsc/rdtscp` 除外）、TSX_LDTRK、UINTR、VTX、XSAVE（`xgetbv` 除外）、XSAVEOPT；另拒绝
-`fxsave/fxrstor(64)`、`femms`、`xend`、`xabort`。这不是完备性证明：表中其余类别的指令仍假定其寄存器
+`fxsave/fxrstor(64)`、`femms`、`xend`、`xabort`。AVX512_VP2INTERSECT（写一对掩码寄存器，表里只有一个）、
+AVX512_4FMAPS 与 AVX512_4VNNIW（读连续 4 个向量寄存器，表里只有一个）整类拒绝。`monitor` 的地址取自
+rax，表里记为 eax，分配器按 rax 处理。这不是完备性证明：表中其余类别的指令仍假定其寄存器
 效果由表中操作数完全描述。

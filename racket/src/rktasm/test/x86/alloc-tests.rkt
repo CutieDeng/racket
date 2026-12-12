@@ -5,6 +5,7 @@
 ;; Parser + spec matching + register allocation on small kernels, asserting the
 ;; properties the SHA-256 bring-up relies on.
 (require racket/list racket/match racket/string rackunit "../../x86/util/parse.rkt" "../../x86/component/spec.rkt" "../../x86/util/regalloc.rkt" "../../x86/util/emit.rkt")
+(require (only-in "../../x86/util/spec.rkt" widen-address-reads))
 
 ;; The instruction table x86/data/xed-x86.rktd is generated from a checkout of
 ;; Intel XED by driver/x86-xed-convert.rkt and is not in the tree (.gitignore).
@@ -601,7 +602,7 @@ lp:
   ret
 .end" reg (busy-loads busy) (string-join (for/list ([w writes]) (string-append "  " w)) "\n") reg (busy-stores busy)))
 (for ([c '((rax () "mov ax, w.u") (rax () "mov al, b.u") (rax () "setz al") (rax () "in al, dx")
-           (rax () "xor ax, ax") (rcx (rax) "mov cx, w.u") (rdx (rcx) "cwd")
+           (rax () "xor ax, ax") (rcx (rax) "mov cx, w.u") (rdx (rax rcx) "cwd")
            ;; narrow read-modify-writes after the pure write
            (rax () "mov al, 1" "add al, 2") (rax () "mov ax, 7" "add ah, 1") (rax () "mov ax, w.u" "xchg al, ah")
            (rax () "setz al" "not al") (rcx (rax) "mov cl, b.u" "shl cx, 1"))])
@@ -757,6 +758,8 @@ lp:
 .function f export (
   in: q.p
 )
+  xor eax, eax
+  xor ebx, ebx
   ~a
   ret
 .end" line)))
@@ -1224,6 +1227,272 @@ over:
 .end" i)))
                  i))
 (displayln "alloc-tests: operand size checks passed")
+
+;; ---- a call the body writes itself
+;; `call NAME` says nothing about its arguments: whatever the body put into the argument
+;; registers has to be there at the call (it used to count as a call without arguments, and
+;; the registers were handed to the next value)
+(let* ([ws (for/list ([i 13]) (format "w~a" i))]
+       [r (alloc (string-append "
+.function f export (
+  in: q.p
+)
+"
+                  (apply string-append (for/list ([w ws] [i (in-naturals)]) (format "  mov q.~a, qword ptr [q.p + ~a]\n" w (* 8 i))))
+                  "  mov q.a, qword ptr [q.p + 200]
+  mov rdi, q.a
+  mov q.b, qword ptr [q.p + 208]
+  mov rsi, q.b
+  mov q.n, qword ptr [q.p + 216]
+"
+                  (apply string-append (for/list ([w ws]) (format "  add q.~a, q.n\n" w)))
+                  (apply string-append (for/list ([w ws] [i (in-naturals)]) (format "  mov qword ptr [q.p + ~a], q.~a\n" (* 8 i) w)))
+                  "  call hg
+  mov qword ptr [q.p + 224], rax
+  ret
+.end"))]
+       [text (emitted r)]
+       ;; from the body's write of rsi (the load of b, or a copy right after it) up to the call
+       [m (regexp-match #rx"\\+ 208\\]\n(?:[ \t]*mov rsi, [a-z0-9]+\n)?(.*?)\n[ \t]*call" text)])
+  (check-not-false m text)
+  (when m (check-false (regexp-match? #px"\\b(rdi|edi|di|dil|rsi|esi|si|sil)\\b" (cadr m)) (cadr m))))
+;;   (control) .call NAME(args) still reads exactly its arguments, and rax is the result
+(let ([r (alloc "
+.function f export (
+  in: q.p
+)
+  mov q.a, qword ptr [q.p]
+  .call hg(q.a, q.p)
+  mov q.t, rax
+  mov qword ptr [q.p + 8], q.t
+  ret
+.end")])
+  (check-true (regexp-match? #rx"call[ \t]+hg" (emitted r)) (emitted r)))
+(displayln "alloc-tests: direct call checks passed")
+
+;; ---- a result left in rax without out:
+;; nothing declares it, so a write of rax anywhere in a function without out: keeps rax until
+;; ret: no value defined later, and no spill temporary, may take it
+(let* ([vs (for/list ([i 16]) (format "v~a" i))]
+       [r (alloc (string-append "
+.function f export (
+  in: q.p
+)
+"
+                  (apply string-append (for/list ([v vs] [i (in-naturals)]) (format "  mov q.~a, qword ptr [q.p + ~a]\n" v (* 8 i))))
+                  "  mov rax, q.v0\n"
+                  (apply string-append (for/list ([v vs]) (format "  add q.~a, 1\n" v)))
+                  (apply string-append (for/list ([v vs] [i (in-naturals)]) (format "  mov qword ptr [q.p + ~a], q.~a\n" (* 8 i) v)))
+                  "  ret
+.end"))]
+       [text (emitted r)]
+       ;; the body's own write of rax is the first one after the last load
+       [m (regexp-match #rx"\\+ 120\\]\n.*?\n[ \t]*mov rax, [^\n]*\n(.*)$" text)])
+  (check-true (pair? (alloc-result-spills r)))
+  (check-not-false m text)
+  (when m (check-false (regexp-match? #px"\\b(rax|eax|ax|al|ah)\\b" (cadr m)) (cadr m))))
+(displayln "alloc-tests: undeclared result checks passed")
+
+;; ---- rsp-relative accesses of the body are the .frame area
+(for ([c '((0 "mov qword ptr [rsp], rax" #rx"\\[rsp \\+ 0\\] \\(8 bytes\\) is outside the .frame area of 0 bytes")
+           (16 "mov qword ptr [rsp + 12], rax" #rx"\\[rsp \\+ 12\\] \\(8 bytes\\) is outside the .frame area of 16 bytes")
+           (16 "mov qword ptr [rsp + 16], rax" #rx"is outside the .frame area of 16 bytes")
+           (16 "movdqu xmmword ptr [rsp + 8], xmm0" #rx"\\(16 bytes\\) is outside the .frame area")
+           (16 "mov rax, qword ptr [rsp + rax*8]" #rx"must be \\[rsp \\+ constant\\] inside the .frame area")
+           (16 "lea rax, [rsp + 24]" #rx"is outside the .frame area of 16 bytes")
+           (0 "push rax\n  pop qword ptr [rsp]" #rx"pop qword ptr \\[rsp\\]: \\[rsp \\+ 0\\] \\(8 bytes\\) is outside the .frame area of 0 bytes"))])
+  (check-exn (caddr c)
+             (lambda () (alloc (format "
+.function f export (
+  in: q.p
+)
+  .frame ~a
+  mov rax, qword ptr [q.p]
+  pxor xmm0, xmm0
+  ~a
+  ret
+.end" (car c) (cadr c))))
+             (cadr c)))
+;;   (control) inside the area, and its address up to the end
+(for ([i '("mov qword ptr [rsp + 8], rax" "movdqu xmmword ptr [rsp], xmm0" "mov dword ptr [rsp + 12], eax"
+           "lea rax, [rsp + 16]" "mov rax, rsp" ".call g(qword ptr [rsp], q.p)")])
+  (check-not-exn (lambda () (alloc (format "
+.function f export (
+  in: q.p
+)
+  .frame 16
+  mov rax, qword ptr [q.p]
+  pxor xmm0, xmm0
+  ~a
+  ret
+.end" i)))
+                 i))
+(displayln "alloc-tests: frame bounds checks passed")
+
+;; ---- more instructions with effects the table has no operand for
+;; vp2intersect writes a pair of mask registers, the 4FMAPS/4VNNIW instructions read a block of
+;; four vector registers; the table names one register of each
+(for ([i '("vp2intersectd k2, zmm1, zmm2" "v4fmaddps zmm1, zmm4, xmmword ptr [q.p]" "vp4dpwssd zmm1, zmm4, xmmword ptr [q.p]")])
+  (check-exn #rx"changes or depends on machine state the allocator does not model"
+             (lambda () (alloc (format "
+.function f export (
+  in: q.p
+)
+  .simd avx512
+  vpxorq zmm1, zmm1, zmm1
+  vpxorq zmm2, zmm2, zmm2
+  vpxorq zmm4, zmm4, zmm4
+  ~a
+  ret
+.end" i)))
+             i))
+;; monitor takes the address from rax, not eax as the table has it
+(check-equal? (widen-address-reads 'monitor '((reg eax) (reg ecx) (reg edx))) '((reg rax) (reg ecx) (reg edx)))
+(check-equal? (widen-address-reads 'mwait '((reg eax) (reg ecx))) '((reg eax) (reg ecx)))
+(displayln "alloc-tests: table correction checks passed")
+
+;; ---- the end of the body
+;; control that reaches the end runs into whatever follows the function
+(for ([c '(("  mov rax, qword ptr [q.p]" #rx"mov rax, qword ptr \\[q.p\\]: control runs past the end of the function")
+           ("  cmp q.p, 0\n  jz out\n  ret\nout:" #rx"out: control runs past the end of the function")
+           ("again:\n  dec q.p\n  jnz again" #rx"jnz again: control runs past the end of the function"))])
+  (check-exn (cadr c)
+             (lambda () (alloc (format "
+.function f export (
+  in: q.p
+)
+~a
+.end" (car c))))
+             (car c)))
+;;   (control) a body may end in a jump back or in ud2; code no path reaches is not checked
+(for ([b '("again:\n  dec q.p\n  jnz again\n  ret\ntail:\n  jmp again"
+           "  cmp q.p, 0\n  jz bad\n  ret\nbad:\n  ud2"
+           "  ret\n  mov rax, qword ptr [q.p]")])
+  (check-not-exn (lambda () (alloc (format "
+.function f export (
+  in: q.p
+)
+~a
+.end" b)))
+                 b))
+(displayln "alloc-tests: end of body checks passed")
+
+;; ---- registers read before anything wrote them
+;; a register that is not an argument register holds nothing the function can use
+(for ([c '(("mov q.t, rbx" rbx) ("add q.p, r10" r10) ("mov q.t, rax" rax) ("movdqu xmmword ptr [q.p], xmm9" xmm9)
+           ("cmp q.p, 0\n  jz skip\n  mov r11, 1\nskip:\n  add q.p, r11" r11))])
+  (check-exn (regexp (format "reads ~a, which nothing has written on some path from the entry" (cadr c)))
+             (lambda () (alloc (format "
+.function f export (
+  in: q.p
+)
+  ~a
+  mov qword ptr [q.p], q.p
+  ret
+.end" (car c))))
+             (car c)))
+;;   (control) an argument register the signature does not name is an argument: it keeps its
+;;   value until the read. push saves a register whatever it holds.
+(let ([r (alloc "
+.function f export (
+  in: q.p
+)
+  mov q.a, qword ptr [q.p]
+  mov q.b, qword ptr [q.p + 8]
+  mov q.c, qword ptr [q.p + 16]
+  add q.a, q.b
+  mov q.t, rdx
+  add q.t, rsi
+  add q.a, q.c
+  add q.a, q.t
+  mov qword ptr [q.p], q.a
+  ret
+.end")])
+  (for ([v '(a b c)]) (check-false (memq (mapping-ref r v) '(rdx rsi)) (symbol->string v))))
+(check-not-exn (lambda () (alloc "
+.function f export (
+  in: q.p
+)
+  push rbx
+  pop rbx
+  mov ah, 1
+  mov byte ptr [q.p], ah
+  ret
+.end")))
+(displayln "alloc-tests: unwritten register checks passed")
+
+;; ---- vector memory operands without a size keyword
+;; the 128-, 256- and 512-bit sources are written the same way
+(for ([i '("vcvtpd2ps xmm.a, [q.p]" "vcvttpd2dq xmm.a, [q.p]" "vcvtqq2ps xmm.a, [q.p]")])
+  (check-exn #rx"the size of the memory operand is ambiguous: write xmmword ptr, ymmword ptr or zmmword ptr"
+             (lambda () (alloc (format "
+.function f export (
+  in: q.p
+)
+  .simd avx512
+  ~a
+  vmovdqu xmmword ptr [q.p + 64], xmm.a
+  ret
+.end" i)))
+             i))
+;;   (control) a keyword, or a register that settles the length
+(for ([i '("vcvtpd2ps xmm.a, xmmword ptr [q.p]" "vcvtpd2ps xmm.a, ymmword ptr [q.p]" "vpaddq xmm.a, xmm.a, [q.p]"
+           "vcvtps2pd xmm.a, [q.p]" "vmovdqu xmm.a, [q.p]")])
+  (check-not-exn (lambda () (alloc (format "
+.function f export (
+  in: q.p
+)
+  vpxor xmm.a, xmm.a, xmm.a
+  ~a
+  vmovdqu xmmword ptr [q.p + 64], xmm.a
+  ret
+.end" i)))
+                 i))
+(displayln "alloc-tests: vector operand size checks passed")
+
+;; ---- slots under a moving rsp, continued
+;; every slot access, taken back by the depth of rsp at its instruction, is one of the slots
+;; used at depth 0 (the body lines between the prologue's sub rsp and the epilogue's add rsp)
+(define (check-slot-depths r label)
+  (define lines (regexp-split #rx"\n" (emitted r)))
+  (define a (for/first ([l lines] [i (in-naturals)] #:when (regexp-match? #rx"^        sub     rsp, " l)) i))
+  (define b (for/last ([l lines] [i (in-naturals)] #:when (regexp-match? #rx"^        add     rsp, " l)) i))
+  (check-true (and a b (< a b)) label)
+  (when (and a b (< a b))
+    (define-values (flat deep)
+      (for/fold ([flat '()] [deep '()] [d 0] #:result (values flat deep))
+                ([l (take (drop lines (add1 a)) (- b a 1))])
+        (define m (regexp-match #rx"\\[rsp(?: \\+ ([0-9]+))?\\]" l))
+        (define o (and m (- (if (cadr m) (string->number (cadr m)) 0) d)))
+        (define d* (cond [(regexp-match? #rx"^[ \t]*push" l) (+ d 8)]
+                         [(regexp-match? #rx"^[ \t]*pop" l) (- d 8)]
+                         [else d]))
+        (values (if (and o (zero? d)) (cons o flat) flat) (if (and o (> d 0)) (cons o deep) deep) d*)))
+    (check-true (pair? deep) label)
+    (for ([o deep]) (check-true (and (memv o flat) #t) (format "~a: slot ~a" label o)))))
+;;   values that are themselves pushed and popped while spilled
+(check-slot-depths (alloc (stack-kernel "  push q.v0\n  push q.v1" "  pop q.v1\n  pop q.v0")) "push q.v0")
+;;   a .call inside a region that keeps rsp aligned
+(check-slot-depths (alloc (stack-kernel "  push rbx\n  push rbx\n  .call g(q.v0, q.v1)" "  pop rbx\n  pop rbx")) ".call")
+;;   256-bit slots
+(let* ([vs (for/list ([i 18]) (format "v~a" i))]
+       [r (alloc (string-append "
+.function f export (
+  in: q.p
+)
+"
+                  (apply string-append (for/list ([v vs] [i (in-naturals)]) (format "  vmovdqu ymm.~a, ymmword ptr [q.p + ~a]\n" v (* 32 i))))
+                  (apply string-append (for/list ([v vs]) (format "  vpaddq ymm.~a, ymm.~a, ymm.v0\n" v v)))
+                  "  push rbx\n"
+                  (apply string-append (for/list ([v vs]) (format "  vpaddq ymm.~a, ymm.~a, ymm.v1\n" v v)))
+                  "  pop rbx\n"
+                  (apply string-append (for/list ([v vs] [i (in-naturals)]) (format "  vmovdqu ymmword ptr [q.p + ~a], ymm.~a\n" (* 32 i) v)))
+                  "  ret
+.end"))])
+  (check-slot-depths r "ymm"))
+;;   code no path reaches: allocated like the rest, its slots left at depth 0
+(check-not-exn (lambda () (alloc (stack-kernel "  jmp over\n  push rbx" "  pop rbx\nover:"))))
+(displayln "alloc-tests: rsp displacement checks (2) passed")
 
 (unless (zero? failures)
   (eprintf "alloc-tests: ~a check(s) FAILED\n" failures)

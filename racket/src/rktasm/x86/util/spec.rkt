@@ -31,6 +31,9 @@
          instr-use-def*
          form-operand-size
          form-memory-width
+         form-vector-length
+         memory-operand-bytes
+         widen-address-reads
          form-64-bit-mode?
          unmodelled-state-instruction?)
 
@@ -292,7 +295,8 @@
 ;; complete in the table (or empty) let through. vzeroall and vzeroupper are modelled by the
 ;; allocator; emms only changes MMX/x87 state, which is not allocatable.
 (define refused-categories
-  '(AMX_TILE CET FCMOV FRED HRESET INTERRUPT LEGACY LKGS MPX MSRLIST PCONFIG SEGOP SGX SYSCALL
+  '(AMX_TILE AVX512_4FMAPS AVX512_4VNNIW AVX512_VP2INTERSECT CET FCMOV FRED HRESET INTERRUPT LEGACY
+    LKGS MPX MSRLIST PBNDKB PCONFIG SEGOP SGX SYSCALL
     SYSRET SYSTEM TSX_LDTRK UINTR VTX X87_ALU XSAVE XSAVEOPT))
 (define accepted-in-refused-categories '(endbr64 endbr32 int3 rdtsc rdtscp xgetbv))
 (define refused-mnemonics '(fxsave fxsave64 fxrstor fxrstor64 femms xend xabort))
@@ -301,6 +305,33 @@
            (and (memq category refused-categories)
                 (not (memq mnemonic accepted-in-refused-categories))))
        #t))
+;; Implicit reads the table gives at 32 bits where 64-bit mode uses the whole register: monitor
+;; takes the address of the monitored range from rax.
+(define address-width-reads '((monitor (eax . rax))))
+(define (widen-address-reads mnemonic uses)
+  (define fix (assq mnemonic address-width-reads))
+  (if fix
+      (for/list ([u uses])
+        (match u
+          [(list 'reg n) (cond [(assq n (cdr fix)) => (lambda (p) (list 'reg (cdr p)))] [else u])]
+          [_ u]))
+      uses))
+;; vector length a VEX/EVEX form is encoded with (128 256 512), #f when its pattern has none
+(define (form-vector-length f)
+  (cond [(regexp-match #rx"VL(128|256|512)" (list-ref f 5)) => (lambda (m) (string->number (cadr m)))]
+        [else #f]))
+;; bytes a memory operand of an instruction covers, as far as it can be told: from the size
+;; keyword, else from the form's width for the operand (exact sizes only), else #f
+(define (memory-operand-bytes form u-ops i)
+  (define u (list-ref u-ops i))
+  (define op (and form (< i (length (form-explicit-operands form))) (list-ref (form-explicit-operands form) i)))
+  (or (case (list-ref u 6)
+        [(byte) 1] [(word) 2] [(dword) 4] [(qword) 8] [(tbyte) 10] [(xmmword) 16] [(ymmword) 32] [(zmmword) 64]
+        [else #f])
+      (and op (regexp-match? #rx"^MEM" (symbol->string (car op)))
+           (let ([w (form-memory-width form u-ops i)])
+             (cond [(exact-integer? w) (quotient w 8)]
+                   [else (case (list-ref op 3) [(dq) 16] [(qq) 32] [(zd) 64] [(ss) 4] [(sd) 8] [(wrd) 2] [else #f])])))))
 ;; is the form encodable in 64-bit mode?
 (define (form-64-bit-mode? f) (not (regexp-match? #rx"not64" (list-ref f 5))))
 
