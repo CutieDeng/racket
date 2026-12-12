@@ -541,6 +541,7 @@ static void fillFaslFile(faslFile f);
 static void toolarge(ptr path);
 static iptr iptrin_slow(faslFile f);
 static int must_bytein(faslFile f);
+static uptr uptrin_slow(faslFile f, INT *bytes_consumed);
 static void skipbytes(iptr n, faslFile f);
 static iptr sizein(faslFile f);
 static float singlein(faslFile f);
@@ -733,10 +734,10 @@ static ptr fasl_entry(ptr tc, IFASLCODE situation, faslFile f, ptr externals) {
           S_fasl_bytein(f) != 'z')
         S_error1("", "malformed fasl-object header (missing magic word) found in ~a", f->uf.path);
     
-      if ((n = S_fasl_uptrin(f, NULL)) != scheme_version)
+      if ((n = uptrin_slow(f, NULL)) != scheme_version)
         S_error2("", "incompatible fasl-object version ~a found in ~a", S_string(S_format_scheme_version(n), -1), f->uf.path);
     
-      if ((n = S_fasl_uptrin(f, NULL)) != machine_type_any && n != machine_type)
+      if ((n = uptrin_slow(f, NULL)) != machine_type_any && n != machine_type)
         S_error2("", "incompatible fasl-object machine-type ~a found in ~a", S_string(S_lookup_machine_type(n), -1), f->uf.path);
     
       if (S_fasl_bytein(f) != '(')
@@ -797,7 +798,7 @@ static ptr fasl_entry(ptr tc, IFASLCODE situation, faslFile f, ptr externals) {
         case fasl_type_gzip:
         case fasl_type_lz4: {
           ptr result; INT bytes_consumed;
-          iptr dest_size = S_fasl_uptrin(f, &bytes_consumed);
+          iptr dest_size = uptrin_slow(f, &bytes_consumed);
           iptr src_size = size - (2 + bytes_consumed); /* adjust for u8 compression type, u8 fasl type, and uptr dest_size */
 
           if ((uptr)src_size > (uptr)maximum_bytevector_length ||
@@ -957,9 +958,15 @@ int S_fasl_bytein(faslFile f) {
   return *(f->next++);
 }
 
+/* For a byte within an object, where the end of the input is an error
+   for every kind of source. `f->uf.path` is not consulted to decide
+   that: it is the name of a port, which can be any object, including
+   one that is `(ptr)0` (the fixnum 0). The readers below that go
+   through `bytein` rely on getting a byte: none of them checks for
+   -1. */
 static int must_bytein(faslFile f) {
   int b = S_fasl_bytein(f);
-  if ((b == -1) && (f->uf.path != (ptr)0))
+  if (b == -1)
     S_error1("", "unexpected eof in fasl file ~a", f->uf.path);
   return b;
 }
@@ -1055,27 +1062,42 @@ static iptr iptrin_slow(faslFile f) {
   }
 }
 
-/* `*bytes_consumed` is set to -1 on error when there's no
-   `f->uf.path` to report an error */
+/* For the check of a boot file's header, which runs before an error
+   can be raised: at the end of the input or for a value that is too
+   large, `*bytes_consumed` is set to -1 and the result is 0. */
 uptr S_fasl_uptrin(faslFile f, INT *bytes_consumed) {
+  uptr n, m; int k; INT consumed = 1;
+
+  k = S_fasl_bytein(f);
+  n = (k & 0x7F);
+  while ((k >= 0) && (k & 0x80)) {
+    k = S_fasl_bytein(f);
+    m = n << 7;
+    if (m >> 7 != n) k = -1;
+    n = m | (k & 0x7F);
+    consumed += 1;
+  }
+
+  if (k < 0) {
+    if (bytes_consumed) *bytes_consumed = -1;
+    return 0;
+  }
+  if (bytes_consumed) *bytes_consumed = consumed;
+  return n;
+}
+
+/* For a value within a fasl entry: raises an error at the end of the
+   input or for a value that is too large. */
+static uptr uptrin_slow(faslFile f, INT *bytes_consumed) {
   uptr n, m; int k;
 
   if (bytes_consumed) *bytes_consumed = 1;
   k = bytein(f);
-  if (k < 0) return -1; /* in case `f->uf.path` is 0 */
   n = (k & 0x7F);
   while (k & 0x80) {
     k = bytein(f);
-    if (k < 0) return -1; /* in case `f->uf.path` is 0 */
     m = n << 7;
-    if (m >> 7 != n) {
-      if (f->uf.path != (ptr)0)
-        toolarge(f->uf.path);
-      else {
-        if (bytes_consumed) *bytes_consumed = -1;
-        return 0;
-      }
-    }
+    if (m >> 7 != n) toolarge(f->uf.path);
     n = m | (k & 0x7F);
     if (bytes_consumed) *bytes_consumed += 1;
   }
@@ -1093,7 +1115,7 @@ FORCEINLINE uptr uptrin_fast(faslFile f) {
     octet k = *(f->next);
     if (!(k & 0x80)) { f->next++; return (uptr)k; }
   }
-  return S_fasl_uptrin(f, NULL);
+  return uptrin_slow(f, NULL);
 }
 
 FORCEINLINE iptr iptrin(faslFile f) {
