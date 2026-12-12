@@ -5,7 +5,7 @@
 ;; from them and its command line. The allocator does not require this module.
 (require racket/list racket/string "diag.rkt")
 (provide datum->diagnostic-table diagnostic-actions make-diagnostic-policy diagnostic-action
-         diagnostic->string (struct-out diagnostic) (struct-out exn:fail:x86-alloc))
+         diagnostic->string diagnostic-note-line (struct-out diagnostic) (struct-out exn:fail:x86-alloc))
 
 (define diagnostic-actions '(ignore report error))
 
@@ -52,3 +52,6 @@
           (diagnostic-category d)
           (if (diagnostic-text d) (format "~a: " (diagnostic-text d)) "")
           (diagnostic-message d)))
+;; the remark that goes with a record, as a line of its own; "" when there is none
+(define (diagnostic-note-line d)
+  (if (diagnostic-note d) (format "  note: ~a\n" (diagnostic-note d)) ""))

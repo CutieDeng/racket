@@ -55,9 +55,21 @@
          (error 'x86-macro "~a:~a: .endm without .macro" source (cadr (car ls)))]
         [else (loop (cdr ls) (cons (car ls) acc))])))
   ;; pass 2: expand invocations recursively
-  (define (expand ls depth)
+  ;; fors: the variables of the .for loops around these lines, innermost first. The loops are
+  ;; unrolled after macro expansion, which copies an expanded body once per iteration: \@ then
+  ;; also carries ${var} of every enclosing loop, so each copy gets labels of its own.
+  (define (expand ls depth [fors '()])
+    (define (for-var l)
+      (cond [(regexp-match #px"^\\s*\\.for\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*," (code-part (car l))) => cadr] [else #f]))
+    (define (endfor? l) (regexp-match? #px"^\\s*\\.endfor\\b" (code-part (car l))))
+    (define stacks   ; the loop variables in effect at each line
+      (let loop ([ls ls] [fs fors] [acc '()])
+        (cond [(null? ls) (reverse acc)]
+              [(for-var (car ls)) => (lambda (v) (loop (cdr ls) (cons v fs) (cons fs acc)))]
+              [(and (endfor? (car ls)) (pair? fs)) (loop (cdr ls) (cdr fs) (cons fs acc))]
+              [else (loop (cdr ls) fs (cons fs acc))])))
     (append*
-     (for/list ([l ls])
+     (for/list ([l ls] [fors stacks])
        (define text (car l))
        (define m (regexp-match #px"^\\s*([A-Za-z_][A-Za-z0-9_]*)\\((.*)\\)\\s*$" (code-part text)))
        (cond
@@ -70,12 +82,13 @@
                  (error 'x86-macro "~a:~a: ~a expects ~a argument(s), got ~a" source (cadr l) (cadr m) (length params) (length args)))
                (set! counter (add1 counter))
                (define n counter)
+               (define unique (apply string-append (number->string n) (for/list ([v (reverse fors)]) (format "_${~a}" v))))
                (define body
                  (for/list ([bl (cdr mac)])
                    (define t
                      (for/fold ([t (car bl)]) ([p params] [a args])
                        (regexp-replace* (pregexp (string-append "\\\\" (regexp-quote p) "\\b")) t (regexp-replace-quote a))))
-                   (list (regexp-replace* #rx"\\\\@" t (number->string n)) (cadr l) (list 'macro (cadr m) (cadr bl)))))
-               (expand body (add1 depth)))]
+                   (list (regexp-replace* #rx"\\\\@" t (regexp-replace-quote unique)) (cadr l) (list 'macro (cadr m) (cadr bl)))))
+               (expand body (add1 depth) fors))]
          [else (list l)]))))
   (if (zero? (hash-count macros)) rest (expand rest 0)))

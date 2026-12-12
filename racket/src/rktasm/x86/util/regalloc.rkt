@@ -148,6 +148,8 @@
 ;; copy? only says the instruction has the shape of a copy; whether it may be coalesced and
 ;; deleted also depends on how wide the two registers are used elsewhere (allocate-fn).
 ;; reads: (key . bits) for every key of uses, how far up the instruction reads it.
+;; (narrow also holds (key . 128) for a non-VEX write of a vector register and (key . upper) for
+;; vzeroupper, which writes bits 128 and up and keeps the rest)
 ;; narrow: (key . bits) for the keys of defs that the instruction writes only through 16- or
 ;; 8-bit views, whatever the operand's action (mov w.a, …; add b.a, 1; cmovc w.a, …; xchg al, ah):
 ;; the other bits of the register keep their old value. When the instruction does not read the
@@ -165,6 +167,9 @@
     ;; (and an EVEX gather or scatter faults)
     [(for/or ([o ops]) (for/or ([d (operand-decors o)]) (and (eq? (car d) 'mask) (equal? (operand-key (cadr d)) 'k0))))
      (refuse 'mask-k0 "k0 cannot be a write mask ({k0} encodes no masking)")]
+    ;; {z} belongs to a write mask; alone it means nothing, and the assembler drops it silently
+    [(for/or ([o ops]) (let ([ds (operand-decors o)]) (and (assq 'z ds) (not (assq 'mask ds)))))
+     (refuse 'mask-zeroing "{z} without a write mask")]
     [(memq mn unmodelled-transfers)
      (refuse 'unmodelled-transfer "the registers this instruction passes and clobbers are not modelled")]
     ;; a jump whose target is not a label of the function (jmp rax, jmp qword ptr [t + i*8]) may
@@ -186,14 +191,22 @@
      (values reads (abi-caller-saved (current-abi)) #f (for/list ([r reads]) (cons r 64)) '())]
     [(unmodelled-state-instruction? mn (spec-category mn))
      (refuse 'unmodelled-state "this instruction changes or depends on machine state the allocator does not model")]
-    ;; vzeroall clears xmm/ymm/zmm 0-15 whole. vzeroupper clears their bits above 127: nothing
-    ;; is lost when every value of the function is 128 bits wide, and otherwise any of the
-    ;; sixteen may hold a wider value.
+    ;; vzeroall clears xmm/ymm/zmm 0-15 whole. vzeroupper clears their bits 128 and up and keeps
+    ;; bits 0-127: in a function whose values are all 128 bits wide nothing changes; otherwise it
+    ;; writes the upper part of each of the sixteen (narrow tag 'upper: the opposite of a 128-bit
+    ;; write that keeps the upper part) - what is read of a register afterwards is its low half
+    ;; from before, so the value stays live across it.
     [(eq? mn 'vzeroall) (values '() vzero-registers #f '() '())]
-    [(eq? mn 'vzeroupper) (values '() (if (current-fn-wide?) vzero-registers '()) #f '() '())]
+    [(eq? mn 'vzeroupper)
+     (if (current-fn-wide?)
+         (values '() vzero-registers #f '() (for/list ([r vzero-registers]) (cons r 'upper)))
+         (values '() '() #f '() '()))]
     [else
      ;; jumps to a label go through the table too: jrcxz reads rcx, loop reads and writes it
      (define f (or (match-form mn ops) (raise-alloc-error 'no-form (instr-line x) (instr-text x) "line ~a: no form for ~a" (instr-line x) (instr-text x))))
+     ;; xmm16-31 (and their ymm/zmm views) exist only in EVEX encodings
+     (when (and (operands-need-evex? ops) (not (form-evex? f)))
+       (refuse 'no-evex-form "~a has no EVEX form, so it cannot name registers 16-31 (if there is an AVX-512 mnemonic for it, write that: vpxorq for vpxor, vmovdqu64 for vmovdqu)" mn))
      (for ([p (distinct-operand-pairs mn ops f)] #:when (and (car p) (eq? (car p) (cdr p))))
        (refuse 'operand-conflict "~a is named twice where the instruction needs different registers (it faults otherwise)"
                (if (vreg-key? (car p)) (vreg-key-name (car p)) (car p))))
@@ -390,7 +403,8 @@
     (define (demand-out i)
       (for*/fold ([h (hasheq)]) ([s (succs i)] [(k w) (in-hash (vector-ref demand-in s))])
         (hash-set h k (max w (hash-ref h k 0)))))
-    (define (passes? b w) (if (eq? b 'high) (> w 0) (> w b)))   ; does a demand of w bits reach past the write?
+    ;; does a demand of w bits reach past the write? ('upper keeps bits 0-127: any demand does)
+    (define (passes? b w) (if (memq b '(high upper)) (> w 0) (> w b)))
     (let loop ()
       (define changed #f)
       (for ([i (in-range (sub1 n) -1 -1)])
@@ -398,7 +412,9 @@
         (define through
           (for/fold ([h out]) ([d (vector-ref defs i)] #:when (hash-ref h d #f))
             (define p (assq d (vector-ref narrow i)))
-            (if (and p (passes? (cdr p) (hash-ref h d))) h (hash-remove h d))))
+            (cond [(not (and p (passes? (cdr p) (hash-ref h d)))) (hash-remove h d)]
+                  [(eq? (cdr p) 'upper) (hash-set h d (min 128 (hash-ref h d)))]   ; the upper part is new
+                  [else h])))
         (define in
           (for/fold ([h through]) ([r (vector-ref reads i)] #:when (memq (car r) tracked))
             (hash-set h (car r) (max (cdr r) (hash-ref h (car r) 0)))))
@@ -547,7 +563,8 @@
   (define abi (current-abi))
   (define succs (body-succs body))
   ;; (128: the low half or quarter of a vector register, read or written by a non-VEX write)
-  (define (chunks bits) (case bits [(8) 1] [(16) 3] [(high) 2] [(128) 1] [else 7]))
+  ;; (upper: what vzeroupper writes; 14 = those parts, and the mark that the rest is untouched)
+  (define (chunks bits) (case bits [(8) 1] [(16) 3] [(high) 2] [(128) 1] [(upper) 14] [else 7]))
   (define (real? x) (and (instr? x) (not (eq? (instr-mnemonic x) '.directive))))
   (define uses (make-vector n '()))     ; keys, as instr-uses/defs has them
   (define reads (make-vector n '()))    ; (key . parts) of the reads that count here
@@ -585,7 +602,12 @@
   (define state (make-vector n #f))
   (define (transfer i h)
     (for/fold ([h h]) ([p (vector-ref defs i)])
-      (define left (bitwise-and (hash-ref h (car p) 0) 7 (bitwise-not (cdr p))))
+      ;; a write of some parts ends "nothing written at all" (8), except vzeroupper's (parts 14):
+      ;; the low half is then still exactly what it was at the entry
+      (define old (hash-ref h (car p) 0))
+      (define left (if (= (cdr p) 14)
+                       (bitwise-and old (bitwise-not 6))
+                       (bitwise-and old 7 (bitwise-not (cdr p)))))
       (if (zero? left) (hash-remove h (car p)) (hash-set h (car p) left))))
   (let loop ([work (list (cons 0 entry))])
     (unless (null? work)
@@ -644,12 +666,19 @@
           [else
            (cond
              [whole?
-              (raise-alloc-error 'undefined-register-read line text
-                                 "line ~a: ~a: reads ~a, which nothing has written on some path from the entry and which is not an argument register~a"
-                                 line text k
-                                 (cond [(eq? k (abi-static-chain abi)) " (a static chain pointer passed in it is not supported)"]
-                                       [(eq? k (abi-variadic-count abi)) " (the vector-argument count of a variadic function is not supported)"]
-                                       [else ""]))]
+              ;; The message is the same for every register. What the convention passes in
+              ;; this one goes along as a note, and only when the body writes the register
+              ;; nowhere: the read can then only be meant for what the caller put there.
+              (raise-alloc-error/note
+               (cond [(for/or ([ds (in-vector defs)]) (assq k ds)) #f]
+                     [(eq? k (abi-static-chain abi))
+                      (format "if the value ~a has at the entry is meant: in this calling convention that is the static chain pointer, which is not supported" k)]
+                     [(eq? k (abi-variadic-count abi))
+                      (format "if the value ~a has at the entry is meant: in this calling convention that is the vector-argument count of a variadic function, which is not supported" k)]
+                     [else #f])
+               'undefined-register-read line text
+               "line ~a: ~a: reads ~a, which nothing has written on some path from the entry and which is not an argument register"
+               line text k)]
              [(once? 'partial-write-wide-read k)
               (note-suspicious! 'partial-write-wide-read line text "reads more of ~a than was written to it (the low 8 or 16 bits, or the low 128 bits of a vector register by an instruction without a VEX prefix); the other bits are undefined" k)])]))))
   ;; non-VEX vector instructions in a function that also holds ymm/zmm values: every switch
@@ -790,7 +819,14 @@
      (lambda ()
        (parameterize ([current-abi abi])
          (parameterize ([current-signature (signature-locations f)])
-           (define r (allocate-fn/abi f))
+           ;; anything but a diagnosis is a defect of the allocator: say so, and where
+           (define r
+             (with-handlers ([(lambda (e) (and (exn:fail? e) (not (exn:fail:x86-alloc? e))))
+                              (lambda (e)
+                                (raise-alloc-error 'internal (fn-line f) #f
+                                                   "~a (line ~a): internal error (a defect of the allocator, not a diagnosis of the input): ~a"
+                                                   (fn-name f) (fn-line f) (exn-message e)))])
+               (allocate-fn/abi f)))
            ;; .save none: the emitter saves nothing, whatever the body or the allocation writes
            (when (eq? (fn-save f) 'none)
              (define seen '())
@@ -804,6 +840,9 @@
   (set-alloc-result-diagnostics! r notes)
   r)
 (define (allocate-fn/abi f)
+  ;; a label is one place
+  (let ([dup (check-duplicates (for/list ([x (fn-body f)] #:when (label? x)) (label-name x)))])
+    (when dup (raise-alloc-error 'duplicate-label #f #f "~a: label ~a is defined more than once" (fn-name f) dup)))
   ;; a name is one value in one place
   (let ([dup (check-duplicates (filter values (map operand-key (append (fn-ins f) (fn-outs f) (fn-inouts f)))))])
     (when dup
@@ -913,9 +952,10 @@
   (define counter 0)
   (define (mentions? u)
     (match u
+      [(list 'vreg _ n _ decor) (or (eq? n name) (ormap mentions? (map cadr (filter (lambda (d) (eq? (car d) 'mask)) decor))))]
       [(list* 'vreg _ n _) (eq? n name)]
-      [(list 'mem base index _ _ _ _ decor) (or (and base (mentions? base)) (and index (mentions? index)) (ormap mentions? (map cdr (filter (lambda (d) (eq? (car d) 'mask)) decor))))]
-      [(list 'reg _ decor) (ormap mentions? (map cdr (filter (lambda (d) (eq? (car d) 'mask)) decor)))]
+      [(list 'mem base index _ _ _ _ decor) (or (and base (mentions? base)) (and index (mentions? index)) (ormap mentions? (map cadr (filter (lambda (d) (eq? (car d) 'mask)) decor))))]
+      [(list 'reg _ decor) (ormap mentions? (map cadr (filter (lambda (d) (eq? (car d) 'mask)) decor)))]
       [_ #f]))
   (define (rename u tmp)
     (match u
@@ -1335,6 +1375,32 @@
              (add-edge! (vreg-key name) p))]
           [(list 'mem base index _ _ _ _ _) (walk (filter values (list base index)) #f)]
           [_ (void)]))))
+  ;; xmm16-31 need an EVEX encoding: a virtual register named in an instruction that has none
+  ;; for its operands (a non-VEX instruction, or a VEX one without an AVX-512 form under the
+  ;; same mnemonic: vpxor, vmovdqu, vaesenc xmm) stays in 0-15. Whether there is one is asked
+  ;; of the table with register 31 in place of every virtual vector register.
+  (define evex-limited (make-hasheq))   ; vreg key -> the first instruction that limits it
+  (when (eq? (current-vec-pool) vec-pool-avx512)
+    (define high (filter (lambda (r) (not (memq r vec-pool))) vec-pool-avx512))
+    (define (vec-vreg? u) (match u [(list* 'vreg cls _) (and (memq cls '(xmm ymm zmm)) #t)] [_ #f]))
+    (define (probe u)
+      (match u
+        [(list* 'vreg cls name view more) #:when (memq cls '(xmm ymm zmm)) (list* 'reg (string->symbol (format "~a31" view)) more)]
+        [(list 'mem base index scale disp sym size decor) (list 'mem base (and index (probe index)) scale disp sym size decor)]
+        [_ u]))
+    (for ([x (in-vector body)] #:when (and (instr? x) (not (eq? (instr-mnemonic x) '.directive))
+                                           (not (memq (instr-mnemonic x) '(call ret))) (not (memq (instr-mnemonic x) jumps))))
+      (define vregs
+        (for*/list ([o (instr-ops x)]
+                    [u (match o [(list 'mem _ index _ _ _ _ _) (if index (list index) '())] [_ (list o)])]
+                    #:when (vec-vreg? u))
+          (vreg-key (caddr u))))
+      (when (pair? vregs)
+        (define form (match-form (instr-mnemonic x) (map probe (instr-ops x))))
+        (unless (and form (form-evex? form))
+          (for ([k vregs])
+            (unless (hash-ref evex-limited k #f) (hash-set! evex-limited k x))
+            (for ([p high]) (add-edge! k p)))))))
   ;; precolored vregs interfere like their physical register: merge them with it below
   ;; nodes to colour, in first-appearance order
   (define pressure-note
@@ -1441,6 +1507,12 @@
                  (cadr (findf high-byte-operand? (instr-ops (car limit))))
                  (string-join (map symbol->string allowed) " ")
                  (string-join (map symbol->string (filter (lambda (p) (memq p taken)) allowed)) " ")))
+        (define evex-limit (for/or ([x order] #:when (eq? (find x) k)) (hash-ref evex-limited x #f)))
+        (when evex-limit
+          (raise-alloc-error 'no-evex-form (instr-line evex-limit) (instr-text evex-limit)
+                             "line ~a: ~a: ~a has no EVEX form, so ~a can only be in xmm0-xmm15, and all of these hold other values here"
+                             (instr-line evex-limit) (instr-text evex-limit) (instr-mnemonic evex-limit)
+                             (regexp-replace #rx"~sp[0-9]+$" (symbol->string (vreg-key-name k)) "")))
         (raise-alloc-error 'out-of-registers #f #f "~a: out of ~a registers for ~a and nothing left to spill: ~a" (fn-name f) (node-class k) (vreg-key-name k) (pressure-note k)))
       (raise (spill-request (vreg-key-name victim) (node-class victim))))
     (hash-set! color k c))

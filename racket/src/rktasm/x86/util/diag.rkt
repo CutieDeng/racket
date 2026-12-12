@@ -10,11 +10,14 @@
 ;; This layer only produces the records. Which suspicious categories are ignored, printed or
 ;; turned into errors is a policy of the caller (x86/util/diag-policy.rkt; the defaults are data in config/x86-diagnostics.rktd, the driver's options override them).
 (provide (struct-out diagnostic) (struct-out exn:fail:x86-alloc) suspicious-category-ids
-         current-diagnostic-function call-with-diagnostics note-suspicious! raise-alloc-error)
+         current-diagnostic-function call-with-diagnostics note-suspicious! raise-alloc-error raise-alloc-error/note)
 
 ;; category: symbol; fn: function name or #f; line: source line or #f; text: the instruction as
-;; written, or #f for a diagnostic about the function as a whole; message: string
-(struct diagnostic (category level fn line text message) #:transparent)
+;; written, or #f for a diagnostic about the function as a whole; message: string;
+;; note: #f, or a remark that goes with the message without being part of it (what the calling
+;; convention says about the register an error is about): printed after it by a caller that
+;; wants it, so the message itself does not depend on the convention
+(struct diagnostic (category level fn line text message [note #:auto #:mutable]) #:transparent)
 (struct exn:fail:x86-alloc exn:fail (diagnostic) #:transparent)
 
 ;; every category note-suspicious! is called with in the allocator
@@ -41,6 +44,9 @@
 
 ;; message: the complete text after "x86-regalloc: "
 (define (raise-alloc-error category line text fmt . args)
+  (apply raise-alloc-error/note #f category line text fmt args))
+(define (raise-alloc-error/note note category line text fmt . args)
   (define msg (apply format fmt args))
-  (raise (exn:fail:x86-alloc (string-append "x86-regalloc: " msg) (current-continuation-marks)
-                             (diagnostic category 'error (current-diagnostic-function) line text msg))))
+  (define d (diagnostic category 'error (current-diagnostic-function) line text msg))
+  (set-diagnostic-note! d note)
+  (raise (exn:fail:x86-alloc (string-append "x86-regalloc: " msg) (current-continuation-marks) d)))

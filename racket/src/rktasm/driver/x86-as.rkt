@@ -44,7 +44,22 @@
   (with-handlers ([exn:fail? (lambda (e) (eprintf "~a\n" (exn-message e)) (exit 1))])
     (make-diagnostic-policy (load-diagnostic-table (build-path x86-config-dir "x86-diagnostics.rktd"))
                             (suspicious-default) (suspicious-overrides))))
-(define parsed-items (parse-file in-path))
+;; A diagnosis of the input (from the parser or the allocator) is printed as one line; any
+;; other exception is a defect of this program and is printed as one, with the stage it came from.
+(define (report-failure stage e)
+  (define m (exn-message e))
+  ;; (the parser, the macro expander and the .for unroller raise plain errors under these names)
+  (if (or (exn:fail:x86-alloc? e) (regexp-match? #rx"^(x86-parse|x86-macro|unroll): " m))
+      (eprintf "~a: error: ~a\n~a" in-path m (if (exn:fail:x86-alloc? e) (diagnostic-note-line (exn:fail:x86-alloc-diagnostic e)) ""))
+      (eprintf "~a: internal error while ~a (a defect of rktasm, not a diagnosis of the input): ~a\n" in-path stage m))
+  (exit 1))
+(define (guarded stage thunk)
+  (with-handlers ([exn:fail? (lambda (e) (report-failure stage e))]) (thunk)))
+;; whatever is raised outside a guarded stage
+(uncaught-exception-handler
+ (let ([old (uncaught-exception-handler)])
+   (lambda (e) (if (exn:fail? e) (report-failure "checking the input" e) (old e)))))
+(define parsed-items (guarded "parsing" (lambda () (parse-file in-path))))
 (define items parsed-items)
 
 ;; ---- validation: every instruction must match a form; record use/def
@@ -78,7 +93,7 @@
   (for/list ([it parsed-items])
     (cond
       [(fn? it)
-       (define r (allocate-fn it the-abi))
+       (define r (guarded (format "allocating registers for ~a" (fn-name it)) (lambda () (allocate-fn it the-abi))))
        (for ([d (alloc-result-diagnostics r)])
          (case (diagnostic-action policy d)
            [(report) (eprintf "~a: suspicious: ~a\n" in-path (diagnostic->string d))]
@@ -104,7 +119,7 @@
 (when (> errors 0) (eprintf "~a error(s)\n" errors) (exit 1))
 
 ;; ---- emit
-(define text (with-output-to-string (lambda () (emit-module items (current-output-port) #:abi the-abi #:provenance (format "source ~a" (let-values ([(b n d) (split-path in-path)]) n))))))
+(define text (guarded "emitting" (lambda () (with-output-to-string (lambda () (emit-module items (current-output-port) #:abi the-abi #:provenance (format "source ~a" (let-values ([(b n d) (split-path in-path)]) n))))))))
 (cond
   [(out-path) (call-with-output-file (out-path) #:exists 'truncate (lambda (o) (display text o)))]
   [else (display text)])

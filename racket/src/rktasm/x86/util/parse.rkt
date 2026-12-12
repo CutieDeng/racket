@@ -59,18 +59,34 @@
 (define (parse-decors t line) (map (lambda (d) (parse-decor d line)) (regexp-match* #rx"{[^}]*}" t)))
 (define (parse-mem s line)
   ;; "[qword ptr]" already stripped by caller; s is the inside of [...]
-  (define parts (map string-trim (regexp-split #rx"\\+" (regexp-replace* #rx"-" s "+-"))))
+  ;; ("a - 8" is the part "- 8": the sign joins its number)
+  (define parts (map (lambda (p) (regexp-replace #px"^-\\s+" (string-trim p) "-"))
+                     (regexp-split #rx"\\+" (regexp-replace* #rx"-" s "+-"))))
   (define base #f) (define index #f) (define scale 1) (define disp 0) (define sym #f)
   (for ([p parts] #:unless (string=? p ""))
     (cond
+      ;; an address is base + index*scale + displacement + symbol, each at most once: a part
+      ;; that does not fit is an error, never dropped
       [(regexp-match #px"^([a-z0-9.]+)\\*([1248])$" p)
-       => (lambda (m) (set! index (or (parse-reg-token (cadr m) line) (parse-error line "bad index ~a" p)))
+       => (lambda (m)
+            (when index (parse-error line "more than one index register in [~a]" s))
+            (set! index (or (parse-reg-token (cadr m) line) (parse-error line "bad index ~a" p)))
             (set! scale (string->number (caddr m))))]
       [(parse-number p) => (lambda (n) (set! disp (+ disp n)))]
-      [(parse-reg-token p line) => (lambda (r) (if base (set! index r) (set! base r)))]
-      [(regexp-match #px"^-?[A-Za-z_.][A-Za-z0-9_.]*$" p)
-       (set! sym (string->symbol (regexp-replace #rx"^-" p "")))]
+      [(parse-reg-token p line)
+       => (lambda (r)
+            (cond [(not base) (set! base r)]
+                  [(not index) (set! index r)]
+                  [else (parse-error line "more than two registers in [~a]" s)]))]
+      [(regexp-match #px"^[A-Za-z_.][A-Za-z0-9_.]*$" p)
+       (when sym (parse-error line "more than one symbol in [~a]" s))
+       (set! sym (string->symbol p))]
+      [(regexp-match? #rx"^-" p) (parse-error line "only a number can be subtracted in [~a]" s)]
       [else (parse-error line "bad memory operand part ~s" p)]))
+  ;; rip-relative addressing has no index, and rip is no index
+  (define (rip? r) (and r (memq (cadr r) '(rip eip)) #t))
+  (when (or (rip? index) (and (rip? base) index))
+    (parse-error line "rip cannot be combined with another register in [~a]" s))
   (list 'mem base index scale disp sym))
 (define (parse-operand s line)
   (define t (string-trim s))

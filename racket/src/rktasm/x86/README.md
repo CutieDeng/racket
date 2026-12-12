@@ -51,12 +51,17 @@ gcc 编 harness + 已提交 `.S`，对 C/intrinsics oracle 差分 + KAT + `BENCH
   use；分配器给 k1–k7 着色并改写修饰；回读比对归一化 llvm-objdump 打印的 `vpcmp{eq,lt,…}` 别名。
   VAES/VPCLMULQDQ 没有嵌入广播（`{1toN}` 对 `vaesenc` 非法，用 `vbroadcasti32x4` 到寄存器）。
 
-- `.simd sse|avx2|avx512`（函数内）：向量池 16 或 32 个寄存器；分配后驱动检查落在 xmm16–31 的指令
-  必须有 EVEX 形式（否则报错提示换 AVX-512 助记符）。
+- `.simd sse|avx2|avx512`（函数内）：向量池 16 或 32 个寄存器。xmm16–31 只有 EVEX 编码：虚拟寄存器只要
+  出现在一条对其操作数没有 EVEX 形式的指令里（不带 VEX 前缀的指令，或同名助记符下没有 AVX-512 形式的
+  VEX 指令，如 `vpxor`、`vmovdqu`），就只在 xmm0–15 里分配（判据：把该指令的虚拟向量寄存器换成 31 号
+  去查表）；0–15 不够时溢出其他值，都被占满时报错 `no-evex-form`。直接写 `xmm16+` 配这类指令报错
+  `no-evex-form`。不替换助记符（`vpxor` 不会变成 `vpxorq`）。
 - `.frame N`（函数内）：N 字节栈暂存，正文用 `[rsp + off]` 访问；发射器在 push 之后 `sub rsp`、每个 `ret`
   前 `add rsp`，并按返回地址 + push 数把大小补到 16 字节对齐。
 - `.macro NAME p1, p2 … .endm` / `NAME(a, b)`：参数化文本宏（`x86/util/macro.rkt`，体内 `\p1`、`\@` 为每次展开
-  的计数器），在 `.for` 展开之前展开，可嵌套、可含 `.for`。
+  的计数器），在 `.for` 展开之前展开，可嵌套、可含 `.for`。宏在 `.for` 里使用时，`\@` 另带各层循环变量的
+  `${var}`，所以展开后的每份拷贝有各自的标号（此前各拷贝标号相同，汇编器报重复定义）。同一函数内标号
+  重复定义报错（`duplicate-label`）。
 - `${expr}` 在任何一行都求值（解析器把整个源包进一个隐式单次 `.for`），宏参数可直接参与算术。
 - 分配器把清零惯用法（`xor r, r`、`sub r, r`、`pxor/vpxorq x, x`）视为纯定义而非读取（否则一个在出口处
   `xor d.ret, d.ret` 的 out 寄存器会从入口一直活到出口）；寄存器不足时错误信息列出压力点的活跃值。
@@ -141,8 +146,15 @@ xmm8–31、k0–7）入口值未定义，报错并指出读它的指令。`push
 由组件 `x86/component/abi.rkt` 的 `load-x86-abi PATH NAME` 读入，结构与校验（`datum->abi`）在
 `x86/util/abi.rkt`；分配器与发射器不读文件，由驱动选出后传入。校验在读入时做，不通过即报错：未知字段、
 缺字段、重复字段、不是 64 位通用寄存器/`xmmN`/`kN` 的名字、同一寄存器既 callee-saved 又 caller-saved、
-对齐不是 2 的幂、callee-saved 里有非通用寄存器（发射器只用 push/pop 保存，向量与掩码寄存器不支持，明确
-拒绝而不是忽略）。与 AArch64 侧 `config/abi.rktd` 的做法一致（数据文件 + 组件读入 + util 放结构），但格式
+对齐不是 2 的幂或小于 8、callee-saved 里有非通用寄存器（发射器只用 push/pop 保存，向量与掩码寄存器不
+支持，明确拒绝而不是忽略）。一致性（分配器与发射器依赖、数据写错会产出违反约定的代码的不变量）：
+rsp 以外的每个通用寄存器、xmm0–31、k0–7 必须恰好属于 callee-saved 或 caller-saved 之一（不设缺省，必须
+列全：跨 `call` 的值会被放进任何 `call` 不定义的寄存器，而发射器只保存 callee-saved）；实参、结果、
+变参计数、静态链寄存器必须是 caller-saved（callee-saved 的结果寄存器会被尾声的 pop 覆盖，callee-saved
+的实参寄存器里跨 `call` 的值会被实参覆盖）；向量实参与结果只能是 xmm0–15（非 `.simd avx512` 的函数
+不能命名 16–31）；变参计数、静态链寄存器不得是整数实参寄存器，且两者不同；各列表内不重复；rsp 不得
+出现。允许：整数实参寄存器同时是结果寄存器；rbp 可为任一类（后端不用帧指针）。`.call` 的实参先各自
+进虚拟临时寄存器再搬入实参寄存器，没有固定的中转寄存器。与 AArch64 侧 `config/abi.rktd` 的做法一致（数据文件 + 组件读入 + util 放结构），但格式
 不通用：那边是按寄存器编号的位域表，这里按寄存器名。字段：整数实参
 寄存器序列、向量实参寄存器序列、整数结果序列（rax rdx）、向量结果序列（xmm0 xmm1）、callee-saved 集合
 （rbx rbp r12–r15）、caller-saved 集合（其余 GPR、全部向量与掩码寄存器）、调用点栈对齐（16）、变参个数
@@ -152,8 +164,9 @@ xmm8–31、k0–7）入口值未定义，报错并指出读它的指令。`push
 个数，在分配阶段检查）。`gpr-pool` 的顺序是分配偏好，不属于调用约定（先取各约定下都可改写的寄存器；
 换约定时结果仍正确，只是保存的寄存器未必最少），为保持生成物逐字节稳定不随约定改变。由调用方选择：`allocate-fn f abi`、`emit-module … #:abi abi`，
 驱动的 `--abi NAME`（默认 `sysv`；未知名字报错退出）。不支持：栈上传参（第 7 个整数实参起）、以 al 传
-变参向量个数的入口（读入口的 rax 报错，报错文本说明原因，取自约定的 `variadic-count`）、以 r10 传静态链
-的入口（读入口的 r10 报错，同上，取自 `static-chain`）、按内存返回的聚合。
+变参向量个数的入口、以 r10 传静态链的入口（读这两个寄存器的入口值与读其他未写寄存器一样报错，消息文本
+对所有寄存器相同；仅当函数体任何位置都不写该寄存器时，记录的 `note` 字段说明「若本意是读入口值：该约定
+下它是变参计数/静态链，不支持」，驱动在错误行之后另起一行 `note:` 打印）、按内存返回的聚合。
 
 已知限制：经第二个整数结果寄存器（rdx）返回值必须声明第二个 `out:`；没有声明时 rdx 在 `ret` 处不受保护
 （分配器可以把别的值放进去）。无 `out:` 的函数显式写 rdx（`mov rdx, 5`）会记 `undeclared-result-write`；
@@ -167,7 +180,11 @@ xmm8–31、k0–7）入口值未定义，报错并指出读它的指令。`push
   `undefined-register-read` `no-form` `unknown-label` `ambiguous-memory-size` `unmodelled-transfer`
   `unmodelled-state` `unmodelled-branch` `indirect-jump` `indirect-call` `implicit-register` `frame-access`
   `rsp-at-depth` `rsp-change` `rsp-unbalanced` `call-alignment` `ret-operand` `falls-off-end` `signature`
-  `register-class` `rex-conflict` `out-of-registers` `internal`。
+  `register-class` `rex-conflict` `out-of-registers` `operand-conflict` `mask-k0` `mask-zeroing`
+  `no-evex-form` `call-arguments` `duplicate-label` `internal`。`internal` 不是对输入的诊断：分配过程中
+  任何非诊断异常都被 `allocate-fn` 包成这一类，消息带函数名、函数所在行和「internal error」字样。驱动
+  对解析与分配的诊断打印一行 `FILE: error: …`（不带调用栈），对其他异常打印
+  `FILE: internal error while <阶段> …`，退出码均为 1。
 - `suspicious`（可能的混淆代码）：分配结果正确，写法通常是笔误或掩盖了笔误。记录随 `alloc-result` 的
   `diagnostics` 字段返回，分配器不打印、不决定如何处置，输出的汇编与是否记录无关。
 
@@ -235,8 +252,17 @@ rsp 相对访问、函数末尾落空等——这些会产生错码。
 `bt/bts/btr/btc [rsp + off], reg`：位偏移由寄存器给出时可寻址到操作数之外，帧检查无法界定，报错
 （`frame-access`）；改写办法是先 `lea` 取地址再经指针访问（经指针的访问不检查，责任在函数体）。立即数
 位偏移仍接受。`pextrw [m16], x, imm`（表里在另一个指令类）与 `xchg r, [m]`、`test r, [m]`（表里只列内存
-在前的顺序，编码相同）现在能匹配到形式，`[rsp + off]` 上按 2 字节/寄存器宽度检查。`prefetchw` 不在指令表
-里，与其他未知指令一样报错。
+在前的顺序，编码相同）现在能匹配到形式，`[rsp + off]` 上按 2 字节/寄存器宽度检查。`movsd`/`cmpsd` 带 xmm
+操作数时是 SSE2 指令（表里的类 MOVSD_XMM/CMPSD_XMM），不带操作数时是串指令，按操作数区分。`prefetchw`
+在 XED 的 `xed-amd-prefetch.txt` 里，而转换器原先只读文件名含 `isa` 的数据文件；`driver/x86-xed-convert.rkt`
+现在另从该文件只取 PREFETCHW 这一个类（同文件的 NOP 0F 0D 形式与保留编码不取，其余非 isa 文件仍不读），
+生成的表比原来多 1 个类，原有 1932 个类逐项不变。`x86/data/xed-x86.rktd` 不入库，需要重新生成才有
+`prefetchw`；旧表下它仍按未知指令报错。
+
+内存操作数的各部分必须能组成一个地址（基址 + 变址*比例 + 位移 + 符号，各至多一个），否则解析报错，
+不再丢弃：第三个寄存器、第二个带比例的变址、被减的寄存器或符号（`[a - b]`）、第二个符号、`rip` 与其他
+寄存器并用。`[a - 8]`（减号后有空格）现在接受。`{z}` 不跟写掩码时报错（`mask-zeroing`；汇编器会无声
+丢掉它）。
 
 正文改动 rsp：分配器沿控制流计算每条指令处 rsp 相对序言结束时的位移，溢出槽的 `[rsp + off]` 按该位移
 修正。可跟踪的写法：64 位操作数的 `push`/`pop`、`pushfq`/`popfq`、`sub/add rsp, 常量`、
@@ -259,8 +285,13 @@ xsave 区 mxsave、`bound` 的 a16/a32、AMX 的 ptr、`bndldx/bndstx` 的 bnd64
 整类拒绝），报错并要求写大小关键字。取地址（`lea r, [rsp + off]`、`.call` 的内存实参）允许 `0 ≤ off ≤ N`；`mov r, rsp`
 允许。经这样取得的指针做的访问不检查，越出 `.frame` 区由正文负责。没有访问调用者栈（栈上传参）的写法。
 
-表里没有操作数可描述其效果的指令：`vzeroall` 按写 xmm/ymm/zmm0–15 处理；`vzeroupper` 在函数里有
-ymm/zmm 视图时同样处理，全是 128 位值时无影响；`emms` 只改 MMX/x87 状态（不参与分配）。按 XED
+表里没有操作数可描述其效果的指令：`vzeroall` 按写 xmm/ymm/zmm0–15 处理。`vzeroupper` 保留 xmm0–15 的
+位 0–127、清 128 位以上：函数全是 128 位值时无影响；有 ymm/zmm 视图时按「写高位、保留低位」建模
+（与不带 VEX 的 128 位写方向相反）——之后读到的低 128 位仍是之前的值，所以物理寄存器的值跨它保持
+活跃，不会被别的值占用；对之后的读，高位需求在此终止。入口分析：它之后读物理寄存器的高位是已定义
+的 0，读低位取决于之前是否写过。虚拟寄存器是值而不是寄存器：跨 `vzeroupper` 活跃的虚拟寄存器（位于
+0–15 时）一律溢出到帧，值（含 128 位以上）保持不变；只用 xmm 视图的值也被溢出（保守，未优化）。
+发射器在 `ret` 前自动插入的 `vzeroupper` 不经过分配器；xmm 结果与 `inout: xmm` 的低 128 位保留。`emms` 只改 MMX/x87 状态（不参与分配）。按 XED
 category 整类拒绝：AMX_TILE、CET（`endbr64/endbr32` 除外）、FCMOV、X87_ALU、FRED、HRESET、
 INTERRUPT（`int3` 除外）、LEGACY、LKGS、MPX、MSRLIST、PBNDKB、PCONFIG、SEGOP、SGX、SYSCALL、SYSRET、
 SYSTEM（`rdtsc/rdtscp` 除外）、TSX_LDTRK、UINTR、VTX、XSAVE（`xgetbv` 除外）、XSAVEOPT；另拒绝

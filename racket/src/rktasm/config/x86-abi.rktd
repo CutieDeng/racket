@@ -15,7 +15,11 @@
 ;;     (static-chain REG|#f))    register with a static chain pointer
 ;;
 ;; Register names: 64-bit general-purpose names, xmmN for a vector register of any width, kN.
-;; Every field is required; an unknown field or register name is an error.
+;; Every field is required; an unknown field or register name is an error. Checked as well:
+;; every general-purpose register but rsp, xmm0-xmm31 and k0-k7 is in exactly one of
+;; callee-saved and caller-saved; argument, result, variadic-count and static-chain registers
+;; are caller-saved; vector arguments and results are among xmm0-xmm15; variadic-count and
+;; static-chain are not integer argument registers and differ from each other.
 
 ;; System V AMD64 (Linux, the BSDs, macOS). Not described: arguments and results in memory,
 ;; x87 results (st0), the red zone.

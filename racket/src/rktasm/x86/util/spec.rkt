@@ -48,7 +48,9 @@
 (define iclass-aliases '((ret . RET_NEAR) (call . CALL_NEAR) (retf . RET_FAR)))
 ;; mnemonics whose forms the table spreads over a second instruction class
 ;; (pextrw m16, xmm, imm is PEXTRW_SSE4; the 0xC5 EVEX encoding of vpextrw is VPEXTRW_C5)
-(define extra-iclasses '((pextrw PEXTRW_SSE4) (vpextrw VPEXTRW_C5)))
+;; (movsd and cmpsd are string instructions and, with xmm operands, SSE2 ones: MOVSD_XMM, CMPSD_XMM;
+;; the operands tell them apart)
+(define extra-iclasses '((pextrw PEXTRW_SSE4) (vpextrw VPEXTRW_C5) (movsd MOVSD_XMM) (cmpsd CMPSD_XMM)))
 ;; xchg and test take their register and memory operand in either order (one encoding); the
 ;; table lists memory first only. -> the forms with the two operands exchanged, to be offered
 ;; next to the listed ones
