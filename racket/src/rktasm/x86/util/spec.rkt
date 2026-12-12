@@ -28,7 +28,11 @@
          form-rank
          masked?
          instr-use-def
-         instr-use-def*)
+         instr-use-def*
+         form-operand-size
+         form-memory-width
+         form-64-bit-mode?
+         unmodelled-state-instruction?)
 
 ;; Intel-syntax mnemonics whose XED class name differs
 (define iclass-aliases '((ret . RET_NEAR) (call . CALL_NEAR) (retf . RET_FAR)))
@@ -162,7 +166,16 @@
      (and (not (operand-shape-fixed shape))
           (or (eq? c 'any) (eq? c cls))
           (or (not w) (equal? w vw) (and (eq? w 'v) (memv vw '(16 32 64)))))]
-    [('mem (cons 'mem _)) #t]
+    ;; a memory operand with a size keyword selects the form of that size: mul qword ptr [p]
+    ;; is not the byte form (their implicit registers differ). Only the exact sizes are
+    ;; compared; other width codes of the table (vectors, x87, unsized) accept any keyword.
+    [('mem (list 'mem _ _ _ _ _ size _))
+     (define w (operand-shape-width shape))
+     (define uw (case size [(byte) 8] [(word) 16] [(dword) 32] [(qword) 64] [else #f]))
+     (cond [(or (not uw) (not w)) #t]
+           [(eq? w 'v) (and (memv uw '(16 32 64)) #t)]
+           [(memv w '(8 16 32 64)) (= w uw)]
+           [else #t])]
     [('imm (list 'imm _)) #t]
     [('rel (list 'label _)) #t]
     [(_ _) #f]))
@@ -194,6 +207,103 @@
     [(list 'reg _ d) d] [(list 'vreg _ _ _ d) d] [(list 'mem _ _ _ _ _ _ d) d] [_ '()]))
 (define (masked? u) (for/or ([d (operand-decors u)]) (eq? (car d) 'mask)))
 
+;; ---------------------------------------------------------------- implicit operands
+;; The table lists the registers an instruction touches without naming them (SUPP operands) by
+;; lookup name. Every such operand is resolved here or refused: an implicit register that is
+;; left out is a register the allocator believes free.
+;;   XED_REG_<name>      that register (a GPR view, xmmN, kN), or machine state that no pool
+;;                       holds (flags, rip, the stack pseudo-registers, segment/control/x87/MSR
+;;                       state): kept under its name, which the allocator maps to no node
+;;   OrAX OrCX OrDX OrBX the register at the effective operand size (ax/eax/rax ...), which is
+;;                       the width of the instruction's explicit operand of variable size
+;;                       (mul cx -> dx:ax, mul ecx -> edx:eax, mul rcx -> rdx:rax)
+;;   OrSP OrBP           rsp rbp: stack operations are 64-bit in 64-bit mode
+;;   ArAX ... ArDI       the register at the address size, 64 bits here (the DSL has no
+;;                       address-size prefix): rsi rdi of the string instructions, rcx of
+;;                       rep/loop, rbx of xlat
+;;   rIP                 not a register of any pool
+;; Flags are not registers of the allocator either; form-flags reports them separately.
+(define state-registers   ; XED_REG_ names of machine state outside the allocator's pools
+  '(eflags flags rflags eip ip stackpush stackpop cs ds es fs gs ss fsbase gsbase
+    ia32_kernel_gs_base gdtr idtr ldtr tr msrs mxcsr cr0 xcr0 tsc tscaux ssp uif
+    x87control x87pop x87pop2 x87push x87status x87tag st0 st1))
+(define sized-gprs
+  '((AX ax eax rax) (CX cx ecx rcx) (DX dx edx rdx) (BX bx ebx rbx)
+    (SI si esi rsi) (DI di edi rdi) (BP bp ebp rbp) (SP sp esp rsp)))
+;; effective operand size of a form applied to user operands: the width of the explicit
+;; register or memory operand whose size the table leaves variable; #f when there is none or
+;; it is a memory operand without a size keyword
+(define (form-operand-size form u-ops)
+  (for/or ([sh (form-shapes form)] [u u-ops])
+    (and (memq (operand-shape-kind sh) '(reg mem)) (eq? (operand-shape-width sh) 'v)
+         (match u
+           [(list* 'reg n _) (let ([i (reg-name-info n)]) (and i (cadr i)))]
+           [(list* 'vreg 'gpr _ view _) (case view [(q) 64] [(d) 32] [(w) 16] [else #f])]
+           [(list 'mem _ _ _ _ _ size _) (case size [(word) 16] [(dword) 32] [(qword) 64] [else #f])]
+           [_ #f]))))
+;; width in bits of the i-th explicit operand of a form, a general-purpose memory operand,
+;; when applied to user operands: 8 16 32 64; 'unknown when the table leaves it to the operand
+;; size and no register operand or size keyword gives one; #f for other widths (vectors, x87,
+;; address-only operands)
+(define (form-memory-width form u-ops i)
+  (define op (list-ref (form-explicit-operands form) i))
+  (define size (form-operand-size form u-ops))
+  (and (regexp-match? #rx"^MEM" (symbol->string (car op)))
+       (case (list-ref op 3)
+         [(b) 8] [(w) 16] [(d) 32] [(q) 64]
+         [(v) (or size 'unknown)]
+         [(z) (case size [(16) 16] [(32 64) 32] [else 'unknown])]
+         [(y) (case size [(64) 64] [(16 32) 32] [else 'unknown])]
+         [else #f])))
+;; -> (reg name) for an implicit register operand, #f for an implicit operand that is not a
+;; register (memory, segment, scale, rIP); raises for a lookup name it does not know
+(define (implicit-register op form u-ops)
+  (define role (symbol->string (car op)))
+  (define lk (list-ref op 1))
+  (define s (if lk (symbol->string lk) ""))
+  (define (sized nm w) (list 'reg (list-ref (cdr (assq (string->symbol nm) sized-gprs)) (case w [(16) 0] [(32) 1] [(64) 2]))))
+  (cond
+    [(regexp-match? #rx"^(MEM|SEG|SCALE)" role) #f]
+    [(not (regexp-match? #rx"^(REG|BASE|INDEX)" role))
+     (error 'x86-spec "implicit operand ~a ~a is not modelled" (car op) lk)]
+    [(regexp-match #rx"^XED_REG_(.+)$" s)
+     => (lambda (m)
+          (define n (string->symbol (string-downcase (cadr m))))
+          (unless (or (reg-name-info n) (memq n state-registers))
+            (error 'x86-spec "implicit register ~a is not modelled" lk))
+          (list 'reg n))]
+    [(regexp-match #rx"^Or(SP|BP)$" s) => (lambda (m) (sized (cadr m) 64))]
+    [(regexp-match #rx"^Or(AX|CX|DX|BX)$" s)
+     => (lambda (m)
+          (define w (form-operand-size form u-ops))
+          (unless (memv w '(16 32 64))
+            (error 'x86-spec "implicit register ~a: the operand size cannot be told from the operands" lk))
+          (sized (cadr m) w))]
+    [(regexp-match #rx"^Ar(AX|CX|DX|BX|SI|DI|BP|SP)$" s) => (lambda (m) (sized (cadr m) 64))]
+    [(equal? s "rIP") #f]
+    [else (error 'x86-spec "implicit register lookup ~a is not modelled" lk)]))
+
+;; ---------------------------------------------------------------- state the table does not describe
+;; The table lists the operands of an instruction. Instructions that save, restore or reset
+;; machine state as a whole (xrstor, fxrstor, fninit, the x87 stack, system and virtualisation
+;; instructions, ...) change registers the table has no operand for, so nothing in it tells
+;; the allocator that a value held in a register does not survive them. These are refused by
+;; XED category, with the few members whose effect on the allocatable registers is known to be
+;; complete in the table (or empty) let through. vzeroall and vzeroupper are modelled by the
+;; allocator; emms only changes MMX/x87 state, which is not allocatable.
+(define refused-categories
+  '(AMX_TILE CET FCMOV FRED HRESET INTERRUPT LEGACY LKGS MPX MSRLIST PCONFIG SEGOP SGX SYSCALL
+    SYSRET SYSTEM TSX_LDTRK UINTR VTX X87_ALU XSAVE XSAVEOPT))
+(define accepted-in-refused-categories '(endbr64 endbr32 int3 rdtsc rdtscp xgetbv))
+(define refused-mnemonics '(fxsave fxsave64 fxrstor fxrstor64 femms xend xabort))
+(define (unmodelled-state-instruction? mnemonic category)
+  (and (or (memq mnemonic refused-mnemonics)
+           (and (memq category refused-categories)
+                (not (memq mnemonic accepted-in-refused-categories))))
+       #t))
+;; is the form encodable in 64-bit mode?
+(define (form-64-bit-mode? f) (not (regexp-match? #rx"not64" (list-ref f 5))))
+
 ;; ---------------------------------------------------------------- use/def
 ;; -> (values uses defs flags-read flags-written) where uses/defs are user operands or
 ;;    (reg fixed-name) for implicit registers; flags are lists of symbols (cf of zf sf pf af).
@@ -206,6 +316,8 @@
 ;; for a client that decides by itself whether the bits they keep are read afterwards.
 (define (instr-use-def* form u-ops)
   (define uses '()) (define defs '()) (define kept '())
+  (define (implicit-action-error op)
+    (error 'x86-spec "implicit operand ~a has action ~a, which is not modelled" (list-ref op 1) (list-ref op 2)))
   (define explicit (form-explicit-operands form))
   (for ([op explicit] [u u-ops])
     (define action (list-ref op 2))
@@ -228,16 +340,14 @@
     (when (and (pair? u) (eq? (car u) 'mem))
       (for ([r (cdr u)] #:when (and (pair? r) (memq (car r) '(reg vreg)))) (set! uses (cons r uses)))))
   (for ([op (form-operands form)] #:when (list-ref op 5))
-    (define lk (list-ref op 1)) (define action (list-ref op 2))
-    (define sh (classify-lookup lk #f))
-    (when (operand-shape-fixed sh)
-      (define u (list 'reg (operand-shape-fixed sh)))
-      (case action
+    (define u (implicit-register op form u-ops))
+    (when u
+      (case (list-ref op 2)
         [(r cr) (set! uses (cons u uses))]
         [(w) (when (narrow-gpr-operand? u) (set! kept (cons u kept)))
              (set! defs (cons u defs))]
         [(cw rw crw rcw) (set! uses (cons u uses)) (set! defs (cons u defs))]
-        [else (void)])))
+        [else (implicit-action-error op)])))
   (define fl (form-flags form))
   (define toks (if fl (string-split (symbol->string fl)) '()))
   (define (flag-of tok) (string->symbol (car (string-split tok "-"))))
@@ -251,7 +361,9 @@
 (require "../../system/util/interface.rkt")
 (provide (struct-out x86-spec-impl)
          match-form
-         spec-forms)
+         spec-forms
+         spec-category)
 (define-interface x86-spec
   (match-form mnemonic u-ops)
-  (spec-forms mnemonic))
+  (spec-forms mnemonic)
+  (spec-category mnemonic))

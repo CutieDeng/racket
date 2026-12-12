@@ -50,7 +50,8 @@
     [_ (error 'x86-emit "bad operand ~s" u)]))
 
 (define (instr->text i)
-  (define mn (symbol->string (instr-mnemonic i)))
+  ;; rep_movsb (a repeat prefix with its string instruction, x86/util/parse.rkt) -> "rep movsb"
+  (define mn (regexp-replace #rx"^(rep|repe|repne)_" (symbol->string (instr-mnemonic i)) "\\1 "))
   (if (null? (instr-ops i))
       mn
       (string-append mn " " (string-join (map operand->text (instr-ops i)) ", "))))
@@ -58,6 +59,13 @@
 (define (fn-used-regs f)
   (define s (make-hasheq))
   (for ([x (fn-body f)] #:when (instr? x))
+    ;; registers an instruction writes without naming them (cpuid's rbx)
+    (unless (or (eq? (instr-mnemonic x) '.directive)
+                (and (pair? (instr-ops x)) (eq? (car (car (instr-ops x))) 'label)))
+      (define form (match-form (instr-mnemonic x) (instr-ops x)))
+      (when form
+        (define-values (u d fr fw kept) (instr-use-def* form (instr-ops x)))
+        (for ([o d]) (match o [(list 'reg n) (hash-set! s n #t)] [_ (void)]))))
     (let walk ([ops (instr-ops x)])
       (for ([u ops])
         (match u

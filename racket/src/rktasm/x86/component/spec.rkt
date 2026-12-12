@@ -9,7 +9,7 @@
 (require racket/list racket/string racket/match
          "../../system/util/config.rkt")
 ;; match-form, spec-forms: forwarders of the interface (x86/util/spec.rkt)
-(provide make-x86-spec-implementation match-form spec-forms form-isa-set form-flags form-operands
+(provide make-x86-spec-implementation match-form spec-forms spec-category form-isa-set form-flags form-operands
          (struct-out operand-shape) classify-lookup instr-use-def
          reg-name->class reg-name-info gpr64-names form-evex? operands-need-evex? canonical-mnemonic)
 
@@ -24,11 +24,17 @@
       (for ([e l]) (hash-set! h (car e) (cdr e)))
       (set! the-table h))
     the-table)
-  (define (spec-forms mnemonic)
+  (define (spec-entry mnemonic)
     (define ic (cond [(assq mnemonic iclass-aliases) => cdr]
                      [else (string->symbol (string-upcase (symbol->string (canonical-mnemonic mnemonic))))]))
-    (define e (hash-ref (load-spec) ic #f))
+    (hash-ref (load-spec) ic #f))
+  (define (spec-forms mnemonic)
+    (define e (spec-entry mnemonic))
     (if e (hash-ref e 'forms) '()))
+  ;; XED category of the instruction class (BINARY, SSE, XSAVE, ...), #f for an unknown mnemonic
+  (define (spec-category mnemonic)
+    (define e (spec-entry mnemonic))
+    (and e (hash-ref e 'category #f)))
   (define (match-form mnemonic u-ops)
     (define needs-mask? (ormap masked? u-ops))
     (define cands
@@ -39,4 +45,4 @@
                                (or (not needs-mask?) (form-accepts-mask? f)))))
         f))
     (and (pair? cands) (argmin (lambda (f) (form-rank f u-ops)) cands)))
-  (x86-spec-impl match-form spec-forms))
+  (x86-spec-impl match-form spec-forms spec-category))

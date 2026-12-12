@@ -36,6 +36,9 @@
 (define call-clobbers
   (append caller-saved-gprs (for/list ([i 32]) (string->symbol (format "xmm~a" i))) '(k0 k1 k2 k3 k4 k5 k6 k7)))
 (define current-vec-pool (make-parameter vec-pool))
+;; does the function hold values wider than 128 bits (a ymm or zmm view anywhere)?
+(define current-fn-wide? (make-parameter #t))
+(define vzero-registers (for/list ([i 16]) (string->symbol (format "xmm~a" i))))
 (define (pool-of cls) (case cls [(gpr) gpr-pool] [(vec) (current-vec-pool)] [(k) k-pool]))
 
 ;; ---------------------------------------------------------------- keys
@@ -80,7 +83,10 @@
     [_ '()]))
 
 ;; ---------------------------------------------------------------- per-instruction use/def
-(define jumps '(jmp jo jno jb jc jnae jae jnb jnc je jz jne jnz jbe jna ja jnbe js jns jp jpe jnp jpo jl jnge jge jnl jle jng jg jnle jrcxz jecxz))   ; a call falls through
+(define jumps '(jmp jo jno jb jc jnae jae jnb jnc je jz jne jnz jbe jna ja jnbe js jns jp jpe jnp jpo jl jnge jge jnl jle jng jg jnle jrcxz jecxz loop loope loopne))   ; a call falls through
+;; control leaves the function body in ways the table does not describe (which registers carry
+;; arguments and results, what the kernel or monitor clobbers): refused
+(define unmodelled-transfers '(syscall sysenter sysret sysexit int into vmcall vmmcall iret iretd iretq))
 (define copy-mnemonics '(mov movdqa movdqu movaps movups movapd movupd vmovdqa vmovdqu vmovdqa32 vmovdqa64 vmovdqu32 vmovdqu64 vmovaps vmovups vmovapd vmovupd kmovb kmovw kmovd kmovq))
 
 ;; width in bits of a register operand's view; a virtual k view counts as the whole register
@@ -131,18 +137,63 @@
 (define (instr-uses/defs x)
   (define mn (instr-mnemonic x))
   (define ops (instr-ops x))
+  (define (refuse fmt . args)
+    (error 'x86-regalloc "line ~a: ~a: ~a" (instr-line x) (instr-text x) (apply format fmt args)))
+  (define (label-op? o) (and (pair? o) (eq? (car o) 'label)))
   (cond
     [(eq? mn '.directive) (values '() '() #f '() '())]
+    [(memq mn unmodelled-transfers)
+     (refuse "the registers this instruction passes and clobbers are not modelled")]
+    ;; a jump whose target is not a label of the function (jmp rax, jmp qword ptr [t + i*8]) may
+    ;; continue at any label or leave the function; neither liveness nor the webs can follow it
+    [(and (memq mn jumps) (not (and (= 1 (length ops)) (label-op? (car ops)))))
+     (refuse "indirect jumps are not supported (the target must be a label of the function)")]
+    ;; an indirect call: which registers carry its arguments is unknown, and the emitter aligns
+    ;; the stack only for .call
+    [(and (eq? mn 'call) (not (and (pair? ops) (label-op? (car ops)))))
+     (refuse "indirect calls are not supported; use .call NAME(args)")]
     ;; .call: the argument registers were loaded by the moves inserted before it; the call reads
     ;; them and clobbers every caller-saved register (the result arrives in rax)
     [(and (eq? mn 'call) (pair? ops) (eq? (car (car ops)) 'label))
      (define nargs (let ([m (regexp-match #rx"^call ([0-9]+)$" (instr-text x))]) (if m (string->number (cadr m)) 0)))
      (values (take sysv-gpr-args nargs) call-clobbers #f
              (for/list ([r (take sysv-gpr-args nargs)]) (cons r 64)) '())]
-    [(and (memq mn jumps) (= 1 (length ops)) (eq? (car (car ops)) 'label)) (values '() '() #f '() '())]
+    [(unmodelled-state-instruction? mn (spec-category mn))
+     (refuse "this instruction changes or depends on machine state the allocator does not model")]
+    ;; vzeroall clears xmm/ymm/zmm 0-15 whole. vzeroupper clears their bits above 127: nothing
+    ;; is lost when every value of the function is 128 bits wide, and otherwise any of the
+    ;; sixteen may hold a wider value.
+    [(eq? mn 'vzeroall) (values '() vzero-registers #f '() '())]
+    [(eq? mn 'vzeroupper) (values '() (if (current-fn-wide?) vzero-registers '()) #f '() '())]
     [else
+     ;; jumps to a label go through the table too: jrcxz reads rcx, loop reads and writes it
      (define f (or (match-form mn ops) (error 'x86-regalloc "line ~a: no form for ~a" (instr-line x) (instr-text x))))
-     (define-values (u d fr fw kp) (instr-use-def* f ops))   ; kp: the narrow pure writes, found again below among d
+     ;; a memory operand without a size keyword, where neither the mnemonic nor a register
+     ;; operand settles the size: the forms differ in what they read and write (mul [p] is
+     ;; al*byte or rax*qword), so the choice is not left to whichever form matches first
+     (for ([o ops] [i (in-naturals)])
+       (when (and (pair? o) (eq? (car o) 'mem) (not (list-ref o 6)) (form-memory-width f ops i))
+         (define widths
+           (remove-duplicates
+            (for*/list ([g (spec-forms mn)]
+                        #:when (form-64-bit-mode? g)
+                        [shapes (in-value (form-shapes g))]
+                        #:when (and (= (length shapes) (length ops)) (andmap operand-matches? shapes ops))
+                        [w (in-value (form-memory-width g ops i))]
+                        #:when w)
+              w)))
+         (when (or (> (length widths) 1)
+                   (and (memq 'unknown widths) (not (memq mn '(push pop)))))   ; 64-bit in 64-bit mode
+           (refuse "the size of the memory operand is ambiguous: write byte ptr, word ptr, dword ptr or qword ptr"))))
+     ;; a branch the control-flow graph does not know (xbegin's abort path, ...)
+     (when (and (not (memq mn jumps))
+                (for/or ([op (form-operands f)]) (regexp-match? #rx"^RELBR" (symbol->string (car op)))))
+       (refuse "this branch instruction is not modelled"))
+     ;; kp: the narrow pure writes, found again below among d. An implicit register the table
+     ;; names in a way the specification does not resolve is an error, never an omission.
+     (define-values (u d fr fw kp)
+       (with-handlers ([exn:fail? (lambda (e) (refuse "~a" (regexp-replace #rx"^x86-spec: " (exn-message e) "")))])
+         (instr-use-def* f ops)))
      (define (keys l) (remove-duplicates (filter values (append (map operand-key l) (append-map mem-regs l)))))
      ;; zeroing idioms (xor r, r / sub r, r / pxor x, x ...) define their register without reading it
      (define zeroing?
@@ -185,6 +236,9 @@
 
 ;; ---------------------------------------------------------------- control flow
 ;; -> (index -> successor indices) over a body vector of instructions and labels
+;; Jumps are direct jumps to labels of the function (instr-uses/defs refuses the others). An
+;; instruction that never continues (ud2, hlt) still gets the next index as successor: more
+;; successors only make more values live.
 (define (body-succs body)
   (define n (vector-length body))
   (define label-index (for/hasheq ([x (in-vector body)] [i (in-naturals)] #:when (label? x)) (values (label-name x) i)))
@@ -194,7 +248,9 @@
       [(label? x) (if (< (add1 i) n) (list (add1 i)) '())]
       [(eq? (instr-mnemonic x) 'ret) '()]
       [(and (memq (instr-mnemonic x) jumps) (= 1 (length (instr-ops x))) (eq? (car (car (instr-ops x))) 'label))
-       (define t (hash-ref label-index (cadr (car (instr-ops x)))))
+       (define t (hash-ref label-index (cadr (car (instr-ops x)))
+                           (lambda () (error 'x86-regalloc "line ~a: ~a: ~a is not a label of the function"
+                                             (instr-line x) (instr-text x) (cadr (car (instr-ops x)))))))
        (if (eq? (instr-mnemonic x) 'jmp) (list t) (append (if (< (add1 i) n) (list (add1 i)) '()) (list t)))]
       [else (if (< (add1 i) n) (list (add1 i)) '())])))
 
@@ -261,9 +317,34 @@
                       (append (vector-ref uses i)
                               (for/list ([p k] #:when (passes? (cdr p) (hash-ref out (car p) 0))) (car p))))))))
   (values uses defs copies narrow))
-;; what the caller reads at a ret: each result through the view the signature declares
-(define (exit-reads outs inouts)
-  (for/list ([o (append outs inouts)] #:when (operand-key o)) (cons (operand-key o) (read-bits o))))
+;; what the caller reads at a ret: each result through the view the signature declares. A result
+;; that could not stay in rax (moved: allocate-fn copies it into rax before every ret) is read
+;; there as rax; the virtual register itself is last read by that copy, so it can be spilled
+;; like any other value.
+(define (exit-reads outs inouts [moved '()])
+  (append
+   (for/list ([o outs] [i (in-naturals)] #:when (operand-key o))
+     (cons (match o
+             [(list* 'vreg _ name _) (if (and (= i 0) (memq name moved)) 'rax (operand-key o))]
+             [_ (operand-key o)])
+           (read-bits o)))
+   (for/list ([o inouts] #:when (operand-key o)) (cons (operand-key o) (read-bits o)))))
+;; distinct virtual register names of a body
+(define (body-vreg-names body)
+  (define seen (make-hasheq))
+  (for ([x body] #:when (instr? x))
+    (let walk ([ops (instr-ops x)])
+      (for ([u ops])
+        (match u
+          [(list* 'vreg _ name _ rest)
+           (hash-set! seen name #t)
+           (for ([d (if (pair? rest) (car rest) '())]) (match d [(list 'mask r) (walk (list r))] [_ (void)]))]
+          [(list 'reg _ decor) (for ([d decor]) (match d [(list 'mask r) (walk (list r))] [_ (void)]))]
+          [(list 'mem base index _ _ _ _ decor)
+           (walk (filter values (list base index)))
+           (for ([d decor]) (match d [(list 'mask r) (walk (list r))] [_ (void)]))]
+          [_ (void)]))))
+  (hash-keys seen))
 
 ;; ---------------------------------------------------------------- liveness
 ;; .call NAME(a, b, ...): materialise the arguments in the SysV registers right before the call
@@ -289,9 +370,37 @@
        [else (list x)]))))
 
 (define (allocate-fn f)
-  (parameterize ([current-vec-pool (if (eq? (fn-simd f) 'avx512) vec-pool-avx512 vec-pool)])
+  ;; the signature: one result location is defined (rax, for the first out:), and a name is
+  ;; one value in one place
+  (when (> (length (fn-outs f)) 1)
+    (error 'x86-regalloc "~a: more than one out: register; only one result (in rax) is defined" (fn-name f)))
+  (let ([dup (check-duplicates (filter values (map operand-key (append (fn-ins f) (fn-outs f) (fn-inouts f)))))])
+    (when dup
+      (error 'x86-regalloc "~a: ~a appears more than once in the signature" (fn-name f)
+             (if (vreg-key? dup) (vreg-key-name dup) dup))))
+  (define wide?
+    (or (eq? (fn-simd f) 'avx512)
+        (for/or ([x (fn-body f)] #:when (instr? x))
+          (let walk ([ops (instr-ops x)])
+            (for/or ([u ops])
+              (match u
+                [(list* 'vreg cls _ view _) (and (or (memq cls '(ymm zmm)) (memq view '(ymm zmm))) #t)]
+                [(list* 'reg r _) (and (memq (reg-name->class r) '(ymm zmm)) #t)]
+                [(list 'mem base index _ _ _ _ _) (walk (filter values (list base index)))]
+                [_ #f]))))))
+  (parameterize ([current-vec-pool (if (eq? (fn-simd f) 'avx512) vec-pool-avx512 vec-pool)]
+                 [current-fn-wide? wide?])
+    (rsp-depths (list->vector (expand-calls (fn-body f))))   ; refuse what cannot be followed before allocating
     ;; spill loop: each round that fails to colour names one value to move to the frame
-    (let loop ([body (vector->list (rename-webs (list->vector (expand-calls (fn-body f))) (fn-ins f) (fn-outs f) (fn-inouts f)))]
+    (define body0 (vector->list (rename-webs (list->vector (expand-calls (fn-body f))) (fn-ins f) (fn-outs f) (fn-inouts f))))
+    ;; Every round takes one value out of play for good: a spill replaces all mentions of one
+    ;; virtual register by short-lived temporaries (which are never spilled), a signature
+    ;; register is copied out of its ABI register at most once. So the rounds are bounded by
+    ;; the number of values the function starts with; passing the bound is a defect of the
+    ;; allocator, not a property of the input.
+    (define max-rounds (+ (length (body-vreg-names body0))
+                          (length (append (fn-ins f) (fn-outs f) (fn-inouts f)))))
+    (let loop ([body body0]
                [spilled '()] [bytes 0] [rounds 0] [moved '()])
       (define g (fn (fn-name f) (fn-export? f) (fn-ins f) (fn-outs f) (fn-inouts f) body (fn-save f) (fn-line f)))
       (set-fn-simd! g (fn-simd f))   ; #:auto fields are not constructor arguments
@@ -299,10 +408,13 @@
       (define r (with-handlers ([spill-request? values] [precolor-request? values]) (allocate-fn* g moved)))
       (cond
         [(alloc-result? r)
+         (when (pair? spilled)
+           (set-fn-body! (alloc-result-fn r) (rebase-spill-slots (fn-body (alloc-result-fn r)))))
          (set-fn-spill! (alloc-result-fn r) bytes)
          (set-alloc-result-spills! r (reverse spilled))
          r]
-        [(> rounds 100) (error 'x86-regalloc "~a: still out of registers after ~a spills" (fn-name f) rounds)]
+        [(> rounds max-rounds)
+         (error 'x86-regalloc "~a: internal error: allocation did not settle after ~a rounds (~a values)" (fn-name f) rounds max-rounds)]
         [(precolor-request? r)
          ;; the parameter (or result) lives across a redefinition of its ABI register (a .call, an
          ;; explicit use): copy it out at entry (or into the register before every ret) instead
@@ -328,7 +440,7 @@
          (define size (case (spill-request-cls r) [(gpr) 8] [(k) 8] [else width]))
          (define off (* size (quotient (+ bytes size -1) size)))   ; align the slot to its size
          (loop (spill-vreg body (spill-request-name r) (spill-request-cls r) off
-                           (exit-reads (fn-outs f) (fn-inouts f)) width vex?)
+                           (exit-reads (fn-outs f) (fn-inouts f) moved) width vex?)
                (cons (cons (spill-request-name r) off) spilled) (+ off size) (add1 rounds) moved)]))))
 
 ;; ---------------------------------------------------------------- spill rewriting
@@ -388,6 +500,124 @@
                 (list y)
                 (if (memq key defs) (list (store-instr tmp (instr-line x))) '()))]
        [else (list x)]))))
+;; ---------------------------------------------------------------- rsp displacement
+;; Spill slots are addressed from rsp. A body that moves rsp itself (push, pop, sub/add rsp)
+;; shifts every slot by the same amount, so each instruction needs to know how far rsp is below
+;; the value the prologue left: a forward data-flow over the control-flow graph, entry at 0.
+;;   push / pop of a 64-bit operand, pushfq / popfq     +8 / -8
+;;   sub / add rsp, constant; lea rsp, [rsp + constant]
+;;   call                                               0 net; the depth must be a multiple of
+;;                                                      16, the emitter aligned rsp for depth 0
+;; Everything else that writes rsp, or pushes or pops in a way not listed (enter, leave, 16-bit
+;; push, mov rsp, ...), is an error, and so are: paths that meet with different depths (a loop
+;; whose body does not restore rsp is one), a ret with a depth other than 0, rsp above its
+;; entry value, and a body operand that names rsp while the depth is not 0 - whether [rsp + 8]
+;; then means the pushed data or the .frame slot it named before the push is not defined.
+;; -> vector: depth in bytes at the entry of each body element, #f where unreachable
+(define (rsp-depths body)
+  (define n (vector-length body))
+  (define succs (body-succs body))
+  (define depth (make-vector n #f))
+  (define (refuse x fmt . args)
+    (error 'x86-regalloc "line ~a: ~a: ~a" (instr-line x) (instr-text x) (apply format fmt args)))
+  (define (rsp-name? r) (eq? (gpr-base-name r) 'rsp))
+  (define (rsp? u) (match u [(list* 'reg r _) (eq? r 'rsp)] [_ #f]))
+  (define (user-rsp? u)   ; names rsp, other than as the base of an allocator slot
+    (match u
+      [(list* 'reg r _) (rsp-name? r)]
+      [(list 'mem base index _ _ sym _ _)
+       (and (not (eq? sym '__spill)) (or (and base (user-rsp? base)) (and index (user-rsp? index))))]
+      [_ #f]))
+  (define (qword-operand? u)
+    (match u
+      [(list* 'reg r _) (let ([i (reg-name-info r)]) (and i (eq? (car i) 'gpr) (eqv? (cadr i) 64)))]
+      [(list* 'vreg 'gpr _ view _) (eq? view 'q)]
+      [(list 'imm _) #t]
+      [(list 'mem _ _ _ _ _ size _) (and (memq size '(#f qword)) #t)]
+      [_ #f]))
+  (define (writes-stack? mn ops)
+    (define f (match-form mn ops))   ; no form: reported by the allocation proper
+    (and f
+         (with-handlers ([exn:fail? (lambda (e) #f)])
+           (define-values (u d fr fw kp) (instr-use-def* f ops))
+           (or (for/or ([o d]) (match o [(list* 'reg r _) (rsp-name? r)] [_ #f]))
+               (for/or ([o (append u d)]) (match o [(list* 'reg r _) (and (memq r '(stackpush stackpop)) #t)] [_ #f]))))))
+  (define (no-user-rsp! x d)
+    (when (and (not (zero? d)) (ormap user-rsp? (instr-ops x)))
+      (refuse x "names rsp while rsp is ~a bytes below its value at entry; which stack location that means is not defined" d)))
+  ;; depth after x, entered at depth d
+  (define (step x d)
+    (define mn (instr-mnemonic x))
+    (define ops (instr-ops x))
+    (define (not-followed) (refuse x "changes rsp in a way the allocator does not follow"))
+    (define (moved d*)
+      (when (< d* 0) (refuse x "moves rsp above its value at entry"))
+      d*)
+    (cond
+      [(eq? mn '.directive) d]
+      [(memq mn '(push pop))
+       (unless (and (= 1 (length ops)) (qword-operand? (car ops)))
+         (refuse x "only 64-bit push and pop are supported"))
+       (when (and (eq? mn 'pop) (rsp? (car ops))) (not-followed))
+       (when (eq? (car (car ops)) 'mem) (no-user-rsp! x (if (eq? mn 'push) d (- d 8))))
+       (moved (if (eq? mn 'push) (+ d 8) (- d 8)))]
+      [(eq? mn 'pushfq) (+ d 8)]
+      [(eq? mn 'popfq) (moved (- d 8))]
+      [(and (memq mn '(sub add)) (= 2 (length ops)) (rsp? (car ops)))
+       (match (cadr ops)
+         [(list 'imm (? exact-integer? k)) (moved (if (eq? mn 'sub) (+ d k) (- d k)))]
+         [_ (not-followed)])]
+      [(and (eq? mn 'lea) (= 2 (length ops)) (rsp? (car ops)))
+       (match (cadr ops)
+         [(list 'mem (list* 'reg 'rsp _) #f _ (? exact-integer? k) #f _ _) (moved (- d k))]
+         [_ (not-followed)])]
+      [(eq? mn 'call)
+       (no-user-rsp! x d)
+       (unless (zero? (remainder d 16))
+         (refuse x "rsp is ~a bytes below its value at entry at this call; the stack is aligned only for a multiple of 16" d))
+       d]
+      [(eq? mn 'ret)
+       ;; ret N would also pop the caller's stack arguments; the emitter writes a plain ret
+       (unless (null? ops) (refuse x "ret with an operand is not supported"))
+       (unless (zero? d) (refuse x "rsp is ~a bytes below its value at entry" d))
+       d]
+      [else
+       (when (and (not (memq mn jumps)) (writes-stack? mn ops)) (not-followed))
+       (no-user-rsp! x d)
+       d]))
+  (let loop ([work (if (zero? n) '() (list (cons 0 0)))])
+    (unless (null? work)
+      (define i (car (car work))) (define d (cdr (car work)))
+      (define x (vector-ref body i))
+      (define seen (vector-ref depth i))
+      (cond
+        [seen
+         (unless (= seen d)
+           (if (instr? x)
+               (refuse x "rsp is ~a bytes below its value at entry on one path to here and ~a on another" seen d)
+               (error 'x86-regalloc "line ~a: ~a: rsp is ~a bytes below its value at entry on one path to here and ~a on another"
+                      (label-line x) (label-name x) seen d)))
+         (loop (cdr work))]
+        [else
+         (vector-set! depth i d)
+         (define d* (if (instr? x) (step x d) d))
+         (loop (append (for/list ([j (succs i)]) (cons j d*)) (cdr work)))])))
+  depth)
+;; the allocator's slots follow rsp: [rsp + __spill + off] at depth d is off + d from rsp
+(define (rebase-spill-slots body)
+  (define depth (rsp-depths (list->vector body)))
+  (for/list ([x body] [d (in-vector depth)])
+    (cond
+      [(and (instr? x) d (not (zero? d)))
+       (instr (instr-mnemonic x)
+              (for/list ([u (instr-ops x)])
+                (match u
+                  [(list 'mem base index scale disp '__spill size decor)
+                   (list 'mem base index scale (+ disp d) '__spill size decor)]
+                  [_ u]))
+              (instr-text x) (instr-line x))]
+      [else x])))
+
 ;; ---------------------------------------------------------------- def-use webs
 ;; A virtual register name reused for unrelated values (a scratch name in two phases of a loop
 ;; body) would otherwise be one allocation node interfering with the union of both phases' live
@@ -557,14 +787,15 @@
     (error 'x86-regalloc "~a: more than ~a register arguments" (fn-name f) (length sysv-gpr-args)))
   ;; control flow
   (define succs (body-succs body))
-  (define-values (uses defs copies narrow) (body-uses/defs body (exit-reads (fn-outs f) (fn-inouts f))))
+  (define exits (exit-reads (fn-outs f) (fn-inouts f) moved))
+  (define-values (uses defs copies narrow) (body-uses/defs body exits))
   (for ([i n])
     (define x (vector-ref body i))
     (when (instr? x)
       (vector-set! copies i (and (vector-ref copies i) (whole-copy? x)))
       ;; function exit: outputs are live
       (when (eq? (instr-mnemonic x) 'ret)
-        (vector-set! uses i (remove-duplicates (append (vector-ref uses i) (filter values (map operand-key (append (fn-outs f) (fn-inouts f))))))))))
+        (vector-set! uses i (remove-duplicates (append (vector-ref uses i) (map car exits)))))))
   (define live-in (make-vector n '())) (define live-out (make-vector n '()))
   (define (set-union a b) (remove-duplicates (append a b)))
   (let loop ()
@@ -596,12 +827,16 @@
   ;; ah ch dh bh have no encoding in an instruction that carries a REX prefix, and r8-r15 in any
   ;; position, or sil dil bpl as a byte operand, need one: a virtual register named next to a
   ;; high-byte register must not get those (64-bit operands are refused after the rewrite)
+  (define rex-limited (make-hasheq))   ; vreg key -> (instr . byte operand?), the first that limits it
   (for ([x (in-vector body)] #:when (and (instr? x) (ormap high-byte-operand? (instr-ops x))))
     (let walk ([ops (instr-ops x)] [direct? #t])
       (for ([u ops])
         (match u
           [(list* 'vreg 'gpr name view _)
-           (for ([p (if (and direct? (eq? view 'b)) (append rex-gprs rex-byte-gprs) rex-gprs)])
+           (define byte? (and direct? (eq? view 'b)))
+           (when (or byte? (not (hash-ref rex-limited (vreg-key name) #f)))
+             (hash-set! rex-limited (vreg-key name) (cons x byte?)))
+           (for ([p (if byte? (append rex-gprs rex-byte-gprs) rex-gprs)])
              (add-edge! (vreg-key name) p))]
           [(list 'mem base index _ _ _ _ _) (walk (filter values (list base index)) #f)]
           [_ (void)]))))
@@ -683,17 +918,34 @@
     (define taken (filter values (map color-of (neighbours k))))
     (define c (for/first ([p (pool-of (node-class k))] #:unless (memq p taken)) p))
     (unless c
-      ;; pick the value to spill: among k and its neighbours (not fixed, not already a spill
-      ;; temporary), the one live across the most instructions per mention
-      (define cands (filter (lambda (m) (and (vreg-key? m) (not (fixed? m))
-                                             (not (regexp-match? #rx"~sp[0-9]+$" (symbol->string m)))))
-                            (cons k (neighbours k))))
+      ;; pick the value to spill: among the coalesced classes of k and its neighbours (not
+      ;; fixed), the one live across the most instructions per mention. A class stands with a
+      ;; member that is not already a spill temporary - its representative when that is one,
+      ;; else its first such member (a class led by a temporary can still hold an original
+      ;; value coalesced into it); a class of temporaries only has nothing to give.
+      (define (spill-temp? m) (regexp-match? #rx"~sp[0-9]+$" (symbol->string m)))
+      (define (class-candidate m)
+        (and (vreg-key? m) (not (fixed? m))
+             (if (spill-temp? m)
+                 (for/first ([x order] #:when (and (eq? (find x) m) (not (spill-temp? x)))) x)
+                 m)))
+      (define cands (filter values (map class-candidate (cons k (neighbours k)))))
       (define (live-count m) (for/sum ([i n]) (if (memq m (vector-ref live-out i)) 1 0)))
       (define (mentions m) (for/sum ([i n]) (if (or (memq m (vector-ref uses i)) (memq m (vector-ref defs i))) 1 0)))
       (define victim
         (and (pair? cands)
              (argmax (lambda (m) (/ (add1 (live-count m)) (add1 (mentions m)))) cands)))
       (unless victim
+        ;; not a shortage of registers when k may only take the few that need no REX prefix
+        (define limit (for/or ([x order] #:when (eq? (find x) k)) (hash-ref rex-limited x #f)))
+        (when limit
+          (define allowed (filter (lambda (p) (not (memq p (if (cdr limit) (append rex-gprs rex-byte-gprs) rex-gprs)))) gpr-pool))
+          (error 'x86-regalloc "line ~a: ~a: ~a is named next to ~a, which excludes a REX prefix, so it can only be in ~a, and all of these hold other values there (taken: ~a)"
+                 (instr-line (car limit)) (instr-text (car limit))
+                 (regexp-replace #rx"~sp[0-9]+$" (symbol->string (vreg-key-name k)) "")
+                 (cadr (findf high-byte-operand? (instr-ops (car limit))))
+                 (string-join (map symbol->string allowed) " ")
+                 (string-join (map symbol->string (filter (lambda (p) (memq p taken)) allowed)) " ")))
         (error 'x86-regalloc "~a: out of ~a registers for ~a and nothing left to spill: ~a" (fn-name f) (node-class k) (vreg-key-name k) (pressure-note k)))
       (raise (spill-request (vreg-key-name victim) (node-class victim))))
     (hash-set! color k c))

@@ -83,3 +83,46 @@ gcc 编 harness + 已提交 `.S`，对 C/intrinsics oracle 差分 + KAT + `BENCH
 `x86/util/disasm.rkt` 给 LLVM 写法的 Intel 文本；`x86/component/decode.rkt` 实现接口 `x86-decode`；
 命令行 `driver/x86-disasm.rkt`。设计、与 llvm-objdump / libLLVM 的对照数据和分歧分类见
 `../docs/x86-decoder.md`。
+
+## 分配器：隐式寄存器、前缀与控制流
+
+指令不写出但会读写的寄存器取自 XED 表。固定名（`mulx` 的 `XED_REG_RDX`、`sha256rnds2` 的
+`XED_REG_XMM0`）直接使用。随操作数宽度变化的名字（`mul`、`div`、单操作数 `imul`、`cmpxchg` 等的
+`OrAX` `OrCX` `OrDX` `OrBX`）按显式操作数的宽度解析；
+`ArAX` … `ArDI`（串指令、`rep` 计数、`loop`、`jrcxz`、`xlat`）是 64 位寄存器。写入遵循窄写规则：
+16 位 `mul` 保留 rax、rdx 的高位。其余查找名，以及没有操作数可据以定宽的宽度相关名，是分配错误，
+报出指令和查找名。标志位不参与分配，也不做检查。
+
+`rep`、`repe`/`repz`、`repne`/`repnz` 写在串指令之前。不接受 `lock`。
+
+跳转目标必须是本函数的标号。间接 `jmp`、间接 `call`、跳到函数内未定义的标号、`syscall` 类转移、
+跳转以外的分支指令（`xbegin`）一律报错：分配器无法跟踪。裸 `call NAME` 在活跃性上等同
+`.call NAME()`（读 System V 参数寄存器，破坏调用者保存寄存器）；只有 `.call` 做栈对齐。
+`ud2`、`int3` 按会落到下一条处理，结果只是活跃值偏多。
+
+不能留在 rax 的结果（`out:`）在每个 `ret` 前拷入 rax，可与普通值一样溢出。溢出轮数的上界是函数里
+值的个数，不是常数。
+
+签名：只定义了一个结果位置（首个 `out:` 在 rax），多于一个 `out:` 报错；同一个名字在签名里出现两次
+（含同时出现在 `inout:` 与 `out:`）报错。
+
+内存操作数的大小：助记符和寄存器操作数都定不了宽度时（`mul [p]`、`inc [p]`、`mov [p], 1`、
+`shl [p], cl`、`bt [p], 3`、`movzx r, [p]`、`cvtsi2sd x, [p]` 等）必须写 `byte/word/dword/qword ptr`，
+否则报错；各宽度形式读写的寄存器不同。`push [p]`、`pop [p]` 在 64 位模式下宽度唯一，照常接受。
+
+正文改动 rsp：分配器沿控制流计算每条指令处 rsp 相对序言结束时的位移，溢出槽的 `[rsp + off]` 按该位移
+修正。可跟踪的写法：64 位操作数的 `push`/`pop`、`pushfq`/`popfq`、`sub/add rsp, 常量`、
+`lea rsp, [rsp + 常量]`；`call` 净变化为 0，且调用点位移须是 16 的倍数（发射器只按位移 0 对齐）。
+以下一律报错并指出指令：其他任何写 rsp 或压栈出栈的指令（`mov rsp, …`、`and rsp, …`、
+`sub rsp, 寄存器`、`xchg`、`enter`/`leave`、16 位 `push`/`pop`）；汇合处各路径位移不同（循环体不还原
+rsp 属于此类）；`ret` 处位移不为 0；rsp 高于入口值；位移不为 0 时正文操作数提到 rsp（此时 `[rsp + 8]`
+指刚压入的数据还是 `.frame` 槽没有定义；需要时在压栈前用 `.frame` 槽，或先把 rsp 拷进寄存器）。位移为 0 时
+`.frame` 区的 `[rsp + off]` 访问不变。溢出区在已分配的帧内、rsp 之上，`push` 写在 rsp 之下，两者不重叠。
+
+表里没有操作数可描述其效果的指令：`vzeroall` 按写 xmm/ymm/zmm0–15 处理；`vzeroupper` 在函数里有
+ymm/zmm 视图时同样处理，全是 128 位值时无影响；`emms` 只改 MMX/x87 状态（不参与分配）。按 XED
+category 整类拒绝：AMX_TILE、CET（`endbr64/endbr32` 除外）、FCMOV、X87_ALU、FRED、HRESET、
+INTERRUPT（`int3` 除外）、LEGACY、LKGS、MPX、MSRLIST、PCONFIG、SEGOP、SGX、SYSCALL、SYSRET、
+SYSTEM（`rdtsc/rdtscp` 除外）、TSX_LDTRK、UINTR、VTX、XSAVE（`xgetbv` 除外）、XSAVEOPT；另拒绝
+`fxsave/fxrstor(64)`、`femms`、`xend`、`xabort`。这不是完备性证明：表中其余类别的指令仍假定其寄存器
+效果由表中操作数完全描述。

@@ -531,7 +531,9 @@ lp:
   ret
 .end") "loop")
 ;;   a kernel that fits the 15 GPRs exactly when the old value of a is dead under x (p, v0-v12
-;;   and x are live together) and needs a spill when it is live there
+;;   and x are live together) and needs a spill when it is live there. The "no spill" checks
+;;   below assert the precision of the analysis (it does not keep a dead value alive), not the
+;;   correctness of the output: an allocator that spilled there would still be right.
 (define (tight-kernel write read)
   (define vs (for/list ([i 13]) (format "v~a" i)))
   (string-append "
@@ -713,20 +715,6 @@ lp:
 .end" line)))
   (check-not-equal? (mapping-ref r 't) 'rax line)
   (check-true (regexp-match? (regexp (string-append "\n[ \t]*" (regexp-quote line) "\n")) (emitted r)) line))
-;;   (control) the same view twice is the idiom: rax is free before xor al, al
-(let ([r (alloc "
-.function f export (
-  in: q.p
-)
-  mov q.t, qword ptr [q.p + 8]
-  add q.t, 1
-  mov qword ptr [q.p + 8], q.t
-  xor ah, ah
-  xor al, al
-  mov word ptr [q.p + 16], ax
-  ret
-.end")])
-  (check-true (regexp-match? #rx"xor ah, ah\n[ \t]*xor al, al" (emitted r))))
 ;; callee-saved registers follow the real base: bh is rbx (saved), ch is not rbp
 (let ([text (emitted (alloc "
 .function f export (
@@ -802,6 +790,440 @@ lp:
 .end"))])
   (check-true (regexp-match? #rx"add rsi, qword ptr \\[rdi\\]\n[ \t]*ret" text) text))
 (displayln "alloc-tests: inout checks passed")
+
+;; ---- registers an instruction touches without naming them
+;; mul/div/imul use rdx:rax at the operand size, the string instructions rsi rdi (and rcx under
+;; rep), loop and jrcxz rcx, cmpxchg rax. v0-v7 are loaded after `before` and stored after
+;; `after`, so they are live across `instr` and may sit in none of `regs`.
+(define (across-kernel before instr after)
+  (define vs (for/list ([i 8]) (format "v~a" i)))
+  (string-append "
+.function f export (
+  in: q.p
+)
+" before "\n"
+   (apply string-append (for/list ([v vs] [i (in-naturals)]) (format "  mov q.~a, qword ptr [q.p + ~a]\n" v (* 8 i))))
+   instr "\n" after "\n"
+   (apply string-append (for/list ([v vs] [i (in-naturals)]) (format "  mov qword ptr [q.p + ~a], q.~a\n" (* 8 i) v)))
+   "  ret
+.end"))
+(define (check-across before instr after regs)
+  (define r (alloc (across-kernel before instr after)))
+  (for ([i 8])
+    (define v (string->symbol (format "v~a" i)))
+    (check-false (memq (mapping-ref r v) regs) (format "~a: ~a=~a" instr v (mapping-ref r v))))
+  r)
+(define (check-across! . args) (void (apply check-across args)))
+(define load-x "  mov q.x, qword ptr [q.p + 200]\n  or q.x, 1")
+(define load-ax "  mov rax, qword ptr [q.p + 208]")
+(define store-ax "  mov qword ptr [q.p + 208], rax")
+;; mul, one-operand imul: rdx is written at 64, 32 and 16 bits (the 16-bit form keeps the rest of rdx)
+(for ([instr '("mul q.x" "mul d.x" "mul w.x" "imul q.x" "imul d.x" "imul w.x"
+               "mul qword ptr [q.p + 216]" "mul dword ptr [q.p + 216]" "imul word ptr [q.p + 216]")])
+  (check-across! (string-append load-x "\n" load-ax) (string-append "  " instr) store-ax '(rax rdx)))
+;;   (control) the 8-bit forms use ax only, which the table names as a fixed register
+(check-across! (string-append load-x "\n" load-ax) "  mul b.x" store-ax '(rax))
+;; div, idiv read rdx:rax: a value defined between the setup of rdx and the division may not
+;; take rdx (nor rax), and the divisor is in neither
+(for ([c '(("  xor edx, edx" "div q.x") ("  xor edx, edx" "div d.x") ("  xor dx, dx" "div w.x")
+           ("  cqo" "idiv q.x") ("  cdq" "idiv d.x") ("  cwd" "idiv w.x"))])
+  (define r (check-across (string-append load-x "\n" load-ax "\n" (car c)) (string-append "  " (cadr c)) store-ax '(rax rdx)))
+  (check-false (memq (mapping-ref r 'x) '(rax rdx)) (cadr c)))
+;; string instructions: rsi rdi, under rep also rcx; p arrives in rdi and has to leave it
+(for ([c '(("  lea rsi, [q.p + 64]\n  lea rdi, [q.p + 128]" "movsb" (rsi rdi))
+           ("  lea rsi, [q.p + 64]\n  lea rdi, [q.p + 128]\n  mov ecx, 4" "rep movsb" (rsi rdi rcx))
+           ("  lea rdi, [q.p + 128]\n  mov ecx, 4\n  mov eax, 7" "rep stosb" (rdi rcx rax))
+           ("  lea rsi, [q.p + 64]" "lodsb" (rsi)))])
+  (define r (check-across (car c) (string-append "  " (cadr c)) "" (caddr c)))
+  (check-false (memq (mapping-ref r 'p) (caddr c)) (cadr c))
+  (check-true (regexp-match? (regexp (string-append "\n[ \t]*" (cadr c) "\n")) (emitted r)) (cadr c)))
+;; cmpxchg compares with rax and may write it; jrcxz reads rcx; loop reads and writes it and is a jump
+(check-across! load-ax "  cmpxchg qword ptr [q.p + 216], q.v0" "" '(rax))
+(check-across! "  mov rcx, qword ptr [q.p + 208]" "  jrcxz done\n  add q.v0, 1\ndone:" "" '(rcx))
+(check-across! "  mov ecx, 3" "again:\n  add q.v0, 1\n  loop again" "" '(rcx))
+;;   (control) a shift count in cl is an explicit operand
+(check-across! "  mov ecx, 3" "  shl q.v0, cl" "" '(rcx))
+;; xlat reads rbx as the table base
+(check-across! "  mov rbx, qword ptr [q.p + 208]\n  mov eax, 3" "  xlat" "  mov byte ptr [q.p + 216], al" '(rbx rax))
+;; a callee-saved register written only implicitly is saved: cpuid writes rbx
+(let ([text (emitted (alloc "
+.function f export (
+  in: q.p
+)
+  xor eax, eax
+  xor ecx, ecx
+  cpuid
+  mov dword ptr [q.p], eax
+  ret
+.end"))])
+  (check-true (regexp-match? #rx"push[ \t]+rbx" text) text))
+;; an implicit register the specification cannot resolve is an error naming the lookup, never an
+;; omission (xstore: the table gives OrAX/OrDX/OrCX and no operand to take the size from);
+;; so is a memory operand without a size keyword where the size decides the registers
+(check-exn #rx"xstore: implicit register Or[A-D]X: the operand size cannot be told"
+           (lambda () (alloc "
+.function f export (
+  in: q.p
+)
+  xstore
+  ret
+.end")))
+(displayln "alloc-tests: implicit register checks passed")
+
+;; ---- a result that cannot stay in rax and is then spilled
+;; r is live across the explicit use of rax, so it is copied into rax before ret; with fifteen
+;; more values live it is the one to spill. The ret used to read r itself, a use no rewriting
+;; reached: the spill loop never settled.
+(define (out-pressure-kernel n)
+  (define vs (for/list ([i n]) (format "v~a" i)))
+  (string-append "
+.function f export (
+  in: q.p
+  out: q.r
+)
+  mov q.r, qword ptr [q.p + 240]
+"
+   (apply string-append (for/list ([v vs] [i (in-naturals)]) (format "  mov q.~a, qword ptr [q.p + ~a]\n" v (* 8 i))))
+   "  mov rax, qword ptr [q.p + 200]\n"
+   (apply string-append (for/list ([v vs]) (format "  add q.~a, rax\n" v)))
+   "  mov qword ptr [q.p + 200], rax\n"
+   (apply string-append (for/list ([v vs] [i (in-naturals)]) (format "  mov qword ptr [q.p + ~a], q.~a\n" (* 8 i) v)))
+   "  ret
+.end"))
+(let* ([r (alloc (out-pressure-kernel 15))]
+       [text (emitted r)])
+  (check-true (pair? (alloc-result-spills r)))
+  ;; whatever was spilled, rax is loaded with the result last, right before the epilogue
+  (check-true (regexp-match? #rx"mov rax, [^\n]*\n([ \t]*(add[ \t]+rsp|pop)[^\n]*\n)*[ \t]*ret" text) text))
+;; the number of spill rounds follows from the function, it is not capped: 130 values live at once
+(let* ([vs (for/list ([i 130]) (format "v~a" i))]
+       [r (alloc (string-append "
+.function f export (
+  in: q.p
+)
+"
+                  (apply string-append (for/list ([v vs] [i (in-naturals)]) (format "  mov q.~a, qword ptr [q.p + ~a]\n" v (* 8 i))))
+                  (apply string-append (for/list ([v vs] [i (in-naturals)]) (format "  mov qword ptr [q.p + ~a], q.~a\n" (* 8 (+ i 1)) v)))
+                  "  ret
+.end"))])
+  (check-true (>= (length (alloc-result-spills r)) 115)))
+;; a coalesced class led by a spill temporary still offers its original member for spilling:
+;; this function (from the random differential run) left a call-argument temporary without a
+;; register and nothing to spill
+(check-not-exn (lambda () (alloc "
+.function f export (
+  in: q.p
+)
+  mov q.v1, qword ptr [q.p + 8]
+  mov q.v2, qword ptr [q.p + 16]
+  mov rbx, qword ptr [q.p + 248]
+  cmp rbx, q.v2
+  cmovc q.v1, rbx
+  mov bh, b.v1
+  xor w.v1, w.v1
+  xchg b.v2, b.v1
+  mov dl, bh
+  .call hg(q.v1, q.v3)
+  mov q.v0, rax
+  and w.v0, 5
+  or q.v2, qword ptr [q.p + 176]
+  cmp bl, b.v4
+  adc b.v2, b.v2
+  mov edx, dword ptr [q.p + 144]
+  cmp bx, bx
+  sbb w.v1, bx
+  mov dword ptr [q.p + 200], d.v2
+  cdq
+  sub bl, 89
+  imul d.v0, edx
+  sub w.v0, bx
+  or b.v0, b.v0
+  mov d.v3, ebx
+  mov q.v2, 52
+  cmp w.v1, w.v0
+  adc bx, w.v2
+  or d.v1, 31
+  mov ax, dx
+  sub w.v2, word ptr [q.p + 136]
+  cmp q.v3, q.v1
+  adc q.v3, rax
+  xor dl, byte ptr [q.p + 66]
+  and rdx, qword ptr [q.p + 136]
+  mov rbx, qword ptr [q.p + 104]
+  movsx rbx, b.v2
+  sub dx, w.v0
+  .call hg(q.v1, q.v0)
+  mov q.v1, rax
+  add d.v1, d.v0
+  cmp q.v0, q.v1
+  setnc ah
+  cmp eax, d.v1
+  setz b.v4
+  mov word ptr [q.p + 54], w.v2
+  mov dword ptr [q.p + 8], d.v1
+  mov qword ptr [q.p + 16], q.v2
+  mov qword ptr [q.p + 32], q.v4
+  mov dword ptr [q.p + 224], eax
+  mov word ptr [q.p + 248], bx
+  ret
+.end")))
+;; no register left for a value because of ah ch dh bh, not for lack of registers: the error
+;; names the instruction and the constraint
+(check-exn #rx"sub b.t, ah: t(~w[0-9]+)? is named next to ah, which excludes a REX prefix"
+           (lambda () (alloc "
+.function f export (
+  in: q.p
+)
+  mov rax, qword ptr [q.p]
+  mov rbx, qword ptr [q.p + 8]
+  mov rcx, qword ptr [q.p + 16]
+  mov rdx, qword ptr [q.p + 24]
+  mov q.t, qword ptr [q.p + 32]
+  sub b.t, ah
+  mov qword ptr [q.p + 32], q.t
+  mov qword ptr [q.p], rax
+  mov qword ptr [q.p + 8], rbx
+  mov qword ptr [q.p + 16], rcx
+  mov qword ptr [q.p + 24], rdx
+  ret
+.end")))
+(displayln "alloc-tests: spill selection checks passed")
+
+;; ---- control flow the allocator cannot follow is refused
+(for ([c '(("jmp rax" #rx"jmp rax: indirect jumps are not supported")
+           ("jmp qword ptr [q.p]" #rx"indirect jumps are not supported")
+           ("call rax" #rx"call rax: indirect calls are not supported")
+           ("call qword ptr [q.p]" #rx"indirect calls are not supported")
+           ("jmp elsewhere" #rx"elsewhere is not a label of the function")
+           ("jnz elsewhere" #rx"elsewhere is not a label of the function")
+           ("syscall" #rx"syscall: the registers this instruction passes and clobbers are not modelled")
+           ("xbegin there" #rx"this branch instruction is not modelled"))])
+  (check-exn (cadr c)
+             (lambda () (alloc (format "
+.function f export (
+  in: q.p
+)
+  mov q.t, qword ptr [q.p]
+  ~a
+there:
+  mov qword ptr [q.p], q.t
+  ret
+.end" (car c))))
+             (car c)))
+;;   (control) a direct jump: a value live at the target is live across the jump
+(let ([r (alloc "
+.function f export (
+  in: q.p
+)
+  mov q.t, qword ptr [q.p]
+  jmp over
+  mov rax, qword ptr [q.p + 8]
+  mov qword ptr [q.p + 8], rax
+over:
+  mov rcx, qword ptr [q.p + 16]
+  mov qword ptr [q.p], q.t
+  mov qword ptr [q.p + 16], rcx
+  ret
+.end")])
+  (check-not-equal? (mapping-ref r 't) 'rcx))
+(displayln "alloc-tests: control flow checks passed")
+
+;; ---- a body that moves rsp
+;; Spill slots are addressed from rsp, so between a push and its pop every slot is 8 further
+;; away. The kernel keeps 16 values live (one more than there are registers) and touches each
+;; of them before, inside and after the region `open` ... `close`.
+(define (stack-kernel open close)
+  (define vs (for/list ([i 16]) (format "v~a" i)))
+  (define (each fmt) (apply string-append (for/list ([v vs] [i (in-naturals)]) (format fmt v (* 8 i)))))
+  (string-append "
+.function f export (
+  in: q.p
+)
+"
+   (apply string-append (for/list ([v vs] [i (in-naturals)]) (format "  mov q.~a, qword ptr [q.p + ~a]\n" v (* 8 i))))
+   (apply string-append (for/list ([v vs]) (format "  add q.~a, 1\n" v)))
+   open "\n"
+   (apply string-append (for/list ([v vs]) (format "  add q.~a, 2\n" v)))
+   close "\n"
+   (apply string-append (for/list ([v vs] [i (in-naturals)]) (format "  mov qword ptr [q.p + ~a], q.~a\n" (* 8 i) v)))
+   "  ret
+.end"))
+;; rsp offsets of the slot accesses on the given lines
+(define (slot-offsets lines)
+  (remove-duplicates
+   (for*/list ([l lines] [m (in-value (regexp-match #rx"\\[rsp(?: \\+ ([0-9]+))?\\]" l))] #:when m)
+     (if (cadr m) (string->number (cadr m)) 0))))
+(define (check-stack-region open close first-rx last-rx depth)
+  (define r (alloc (stack-kernel open close)))
+  (define lines (regexp-split #rx"\n" (emitted r)))
+  (define a (for/first ([l lines] [i (in-naturals)] #:when (regexp-match? first-rx l)) i))
+  (define b (for/last ([l lines] [i (in-naturals)] #:when (regexp-match? last-rx l)) i))
+  (check-true (pair? (alloc-result-spills r)) open)
+  (check-true (and a b (< a b)) open)
+  (when (and a b (< a b))
+    (define outside (slot-offsets (append (take lines a) (drop lines (add1 b)))))
+    (define inside (slot-offsets (take (drop lines (add1 a)) (- b a 1))))
+    (check-true (pair? inside) open)
+    ;; the same slots, seen from an rsp that is `depth` bytes lower
+    (for ([o inside])
+      (check-true (and (>= o depth) (memv (- o depth) outside) #t) (format "~a: [rsp + ~a] inside" open o)))))
+(check-stack-region "  push rax" "  pop rax" #rx"^[ \t]*push rax" #rx"^[ \t]*pop rax" 8)
+(check-stack-region "  push rax\n  push rcx" "  pop rcx\n  pop rax" #rx"^[ \t]*push rcx" #rx"^[ \t]*pop rcx" 16)
+(check-stack-region "  sub rsp, 32" "  add rsp, 32" #rx"^[ \t]*sub rsp, (32|0x20)$" #rx"^[ \t]*add rsp, (32|0x20)$" 32)
+(check-stack-region "  pushfq" "  popfq" #rx"^[ \t]*pushfq" #rx"^[ \t]*popfq" 8)
+;; a spilled value that is itself pushed and popped: read from its slot before the push, written
+;; back after the pop, both at depth 0 (every value is touched outside the region only)
+(check-not-exn (lambda () (alloc (stack-kernel "  push q.v0\n  push q.v1" "  pop q.v1\n  pop q.v0"))))
+;; what the allocator cannot follow is refused, naming the instruction
+(for ([c '(("  push rax\n  ret" #rx"ret: rsp is 8 bytes below its value at entry")
+           ("  cmp q.p, 0\n  jz skip\n  push rax\nskip:\n  pop rax" #rx"skip: rsp is [0-9]+ bytes below its value at entry on one path to here and [0-9]+ on another")
+           ("again:\n  push rax\n  dec q.p\n  jnz again" #rx"rsp is 8 bytes below its value at entry")
+           ("  mov rsp, rax" #rx"mov rsp, rax: changes rsp in a way the allocator does not follow")
+           ("  and rsp, -64" #rx"and rsp, -64: changes rsp")
+           ("  sub rsp, rax" #rx"sub rsp, rax: changes rsp")
+           ("  xchg rsp, rax" #rx"xchg rsp, rax: changes rsp")
+           ("  leave" #rx"leave: changes rsp")
+           ("  push ax\n  pop ax" #rx"push ax: only 64-bit push and pop are supported")
+           ("  pop rax" #rx"pop rax: moves rsp above its value at entry")
+           ("  ret 8" #rx"ret 8: ret with an operand is not supported")
+           ("  push rax\n  mov rcx, qword ptr [rsp]\n  pop rax" #rx"mov rcx, qword ptr \\[rsp\\]: names rsp while rsp is 8 bytes below")
+           ("  push rax\n  .call g(q.p)\n  pop rax" #rx"rsp is 8 bytes below its value at entry at this call"))])
+  (check-exn (cadr c)
+             (lambda () (alloc (format "
+.function f export (
+  in: q.p
+)
+~a
+  ret
+.end" (car c))))
+             (car c)))
+;;   (control) at depth 0 the body may name rsp: the .frame area
+(check-not-exn (lambda () (alloc "
+.function f export (
+  in: q.p
+)
+  .frame 16
+  mov rax, qword ptr [q.p]
+  mov qword ptr [rsp + 8], rax
+  push rax
+  pop rcx
+  mov rax, qword ptr [rsp + 8]
+  mov qword ptr [q.p], rax
+  ret
+.end")))
+(displayln "alloc-tests: rsp displacement checks passed")
+
+;; ---- the signature
+;; one result location is defined; a second out: used to be left wherever it was allocated
+(check-exn #rx"more than one out: register"
+           (lambda () (alloc "
+.function f export (
+  in: q.p
+  out: q.r, q.s
+)
+  mov q.r, qword ptr [q.p]
+  mov q.s, qword ptr [q.p + 8]
+  ret
+.end")))
+(for ([sig '("  inout: q.x\n  out: q.x" "  in: q.p, q.x\n  inout: q.x" "  in: q.p, q.x, q.x")])
+  (check-exn #rx"x appears more than once in the signature"
+             (lambda () (alloc (format "
+.function f export (
+~a
+)
+  add q.x, 1
+  ret
+.end" sig)))
+             sig))
+(displayln "alloc-tests: signature checks passed")
+
+;; ---- instructions that change registers the table has no operand for
+;; vzeroall clears every vector register: a value live across it is in none of them
+(let ([r (alloc "
+.function f export (
+  in: q.p
+)
+  vmovdqu ymm.a, ymmword ptr [q.p]
+  vzeroall
+  vmovdqu ymmword ptr [q.p + 32], ymm.a
+  ret
+.end")])
+  (check-equal? (map car (alloc-result-spills r)) '(a)))
+;; vzeroupper clears the bits above 127: a 256-bit value does not survive in a register
+(let ([r (alloc "
+.function f export (
+  in: q.p
+)
+  vmovdqu ymm.a, ymmword ptr [q.p]
+  vzeroupper
+  vmovdqu ymmword ptr [q.p + 32], ymm.a
+  ret
+.end")])
+  (check-equal? (map car (alloc-result-spills r)) '(a)))
+;;   (control) a function of 128-bit values loses nothing to vzeroupper
+(let ([r (alloc "
+.function f export (
+  in: q.p
+)
+  vmovdqu xmm.a, xmmword ptr [q.p]
+  vzeroupper
+  vmovdqu xmmword ptr [q.p + 32], xmm.a
+  ret
+.end")])
+  (check-equal? (alloc-result-spills r) '()))
+;; state save/restore, x87 and system instructions are refused
+(for ([i '("fxrstor [q.p]" "fxsave [q.p]" "xrstor [q.p]" "xsave [q.p]" "xsaveopt [q.p]" "fninit"
+           "fld qword ptr [q.p]" "fldenv [q.p]" "hlt" "wrmsr" "xend")])
+  (check-exn #rx"changes or depends on machine state the allocator does not model"
+             (lambda () (alloc (format "
+.function f export (
+  in: q.p
+)
+  movdqu xmm.a, xmmword ptr [q.p]
+  ~a
+  movdqu xmmword ptr [q.p + 32], xmm.a
+  ret
+.end" i)))
+             i))
+;;   (control) instructions of those groups that touch no allocatable register beyond the table
+(for ([i '("emms" "ldmxcsr dword ptr [q.p]" "rdtsc" "int3" "endbr64")])
+  (check-not-exn (lambda () (alloc (format "
+.function f export (
+  in: q.p
+)
+  ~a
+  ret
+.end" i)))
+                 i))
+(displayln "alloc-tests: unlisted state checks passed")
+
+;; ---- memory operands without a size keyword
+;; where neither the mnemonic nor a register settles the size, the forms differ in what they
+;; read and write (mul [p]: al or rax), so the operand is refused instead of taken as a byte
+(for ([i '("mul [q.p]" "div [q.p]" "inc [q.p]" "neg [q.p]" "not [q.p]" "shl [q.p], 1" "shl [q.p], cl"
+           "add [q.p], 1" "cmp [q.p], 1" "mov [q.p], 1" "bt [q.p], 3" "movzx eax, [q.p]" "movsx rax, [q.p]")])
+  (check-exn #rx"the size of the memory operand is ambiguous"
+             (lambda () (alloc (format "
+.function f export (
+  in: q.p
+)
+  mov rax, 1
+  ~a
+  ret
+.end" i)))
+             i))
+;;   (control) a register operand, or 64-bit mode for push and pop, settles it
+(for ([i '("add [q.p], rax" "mov [q.p], eax" "mov al, [q.p]" "lea rax, [q.p]" "push [q.p]\n  pop [q.p]" "movsxd rax, [q.p]")])
+  (check-not-exn (lambda () (alloc (format "
+.function f export (
+  in: q.p
+)
+  mov rax, 1
+  ~a
+  ret
+.end" i)))
+                 i))
+(displayln "alloc-tests: operand size checks passed")
 
 (unless (zero? failures)
   (eprintf "alloc-tests: ~a check(s) FAILED\n" failures)

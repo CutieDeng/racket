@@ -163,6 +163,14 @@
       [(regexp-match #px"^([A-Za-z_.][A-Za-z0-9_.]*):$" s)
        => (lambda (m) (add-body! (label (string->symbol (cadr m)) ln)))]
       [(regexp-match #px"^\\.(p2align|align)\\s+[0-9]+$" s) (add-body! (instr '.directive '() s ln))]
+      ;; a repeat prefix and its string instruction are one instruction (the table's REP_MOVSB,
+      ;; REPE_CMPSB, REPNE_SCASB ...): mnemonic rep_movsb, printed back as "rep movsb"
+      [(regexp-match #px"^(?i:(rep|repe|repz|repne|repnz))\\s+([A-Za-z][A-Za-z0-9]*)\\s*(.*)$" s)
+       => (lambda (m)
+            (define prefix (case (string-downcase (cadr m)) [("repz") "repe"] [("repnz") "repne"] [else (string-downcase (cadr m))]))
+            (define mn (string->symbol (string-append prefix "_" (string-downcase (caddr m)))))
+            (define ops (for/list ([t (split-operands (cadddr m))]) (parse-operand t ln)))
+            (add-body! (instr mn ops s ln)))]
       [(regexp-match #px"^([A-Za-z][A-Za-z0-9.]*)\\s*(.*)$" s)
        => (lambda (m)
             (define mn (string->symbol (string-downcase (cadr m))))
