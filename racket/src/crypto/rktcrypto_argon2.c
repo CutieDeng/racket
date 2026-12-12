@@ -142,6 +142,16 @@ static void fill_block(const uint64_t *prev, const uint64_t *ref,
   }
 }
 
+/* Position of block `block` in the memory array, in 64-bit words. A
+   block index goes up to 2^32-1, so the product with the block length
+   reaches 2^39 and does not fit `uint32_t`; it is formed in `size_t`.
+   The allocation check in rktcrypto_argon2id() bounds the index so
+   that the product fits where `size_t` has 32 bits. */
+static size_t block_word_offset(uint32_t block)
+{
+  return (size_t)block * ARGON2_QWORDS_IN_BLOCK;
+}
+
 /* Computes the reference block index for Argon2 addressing. */
 static uint32_t index_alpha(uint32_t pass, uint32_t lane, uint32_t slice,
                             uint32_t lanes, uint32_t seg_len, uint32_t lane_len,
@@ -218,7 +228,11 @@ int rktcrypto_argon2id(const unsigned char *pwd, intptr_t pwdlen_,
   memory_blocks = segment_length * parallelism * 4;
   lane_length = segment_length * 4;
 
-  if ((uint64_t)memory_blocks > (uint64_t)SIZE_MAX / ARGON2_BLOCK_SIZE) return 0;
+  /* The byte size has to fit `intptr_t`, not only `size_t`: the clearing
+     at the end takes the size as `intptr_t`, and block addresses are
+     formed by pointer arithmetic over the whole array. This also keeps
+     block_word_offset() in range. */
+  if ((uint64_t)memory_blocks > (uint64_t)INTPTR_MAX / ARGON2_BLOCK_SIZE) return 0;
   memory = (uint64_t *)malloc((size_t)memory_blocks * ARGON2_BLOCK_SIZE);
   if (!memory) return 0;
 
@@ -251,11 +265,11 @@ int rktcrypto_argon2id(const unsigned char *pwd, intptr_t pwdlen_,
     store32(h0 + 64, 0); store32(h0 + 68, lane);
     blake2b_long(blockhash, ARGON2_BLOCK_SIZE, h0, 72);
     for (i = 0; i < ARGON2_QWORDS_IN_BLOCK; i++)
-      memory[(lane * lane_length + 0) * ARGON2_QWORDS_IN_BLOCK + i] = load64(blockhash + 8 * i);
+      memory[block_word_offset(lane * lane_length + 0) + i] = load64(blockhash + 8 * i);
     store32(h0 + 64, 1);
     blake2b_long(blockhash, ARGON2_BLOCK_SIZE, h0, 72);
     for (i = 0; i < ARGON2_QWORDS_IN_BLOCK; i++)
-      memory[(lane * lane_length + 1) * ARGON2_QWORDS_IN_BLOCK + i] = load64(blockhash + 8 * i);
+      memory[block_word_offset(lane * lane_length + 1) + i] = load64(blockhash + 8 * i);
   }
 
   /* Fill the rest, pass by pass, slice by slice, lane by lane. */
@@ -299,7 +313,7 @@ int rktcrypto_argon2id(const unsigned char *pwd, intptr_t pwdlen_,
             pseudo_rand = addr_block[addr_counter % ARGON2_QWORDS_IN_BLOCK];
             addr_counter++;
           } else {
-            pseudo_rand = memory[prev_offset * ARGON2_QWORDS_IN_BLOCK + 0];
+            pseudo_rand = memory[block_word_offset(prev_offset) + 0];
           }
 
           ref_lane = (uint32_t)((pseudo_rand >> 32) % parallelism);
@@ -311,9 +325,9 @@ int rktcrypto_argon2id(const unsigned char *pwd, intptr_t pwdlen_,
                                   ref_lane == lane);
           ref_offset = ref_lane * lane_length + ref_index;
 
-          fill_block(memory + prev_offset * ARGON2_QWORDS_IN_BLOCK,
-                     memory + ref_offset * ARGON2_QWORDS_IN_BLOCK,
-                     memory + cur_offset * ARGON2_QWORDS_IN_BLOCK,
+          fill_block(memory + block_word_offset(prev_offset),
+                     memory + block_word_offset(ref_offset),
+                     memory + block_word_offset(cur_offset),
                      pass != 0);
         }
       }
@@ -325,10 +339,10 @@ int rktcrypto_argon2id(const unsigned char *pwd, intptr_t pwdlen_,
     uint64_t final_block[128];
     unsigned char final_bytes[ARGON2_BLOCK_SIZE];
     memcpy(final_block,
-           memory + (lane_length - 1) * ARGON2_QWORDS_IN_BLOCK,
+           memory + block_word_offset(lane_length - 1),
            sizeof(final_block));
     for (lane = 1; lane < parallelism; lane++) {
-      uint64_t *last = memory + (lane * lane_length + lane_length - 1) * ARGON2_QWORDS_IN_BLOCK;
+      uint64_t *last = memory + block_word_offset(lane * lane_length + lane_length - 1);
       for (i = 0; i < 128; i++) final_block[i] ^= last[i];
     }
     for (i = 0; i < 128; i++) store64(final_bytes + 8 * i, final_block[i]);
