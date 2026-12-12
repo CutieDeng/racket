@@ -2077,6 +2077,394 @@
   ) ; end test
 ) ; end let
 
+;; make-reader-graph reaches the elements of a pvector node by node and
+;; resolves a shared node once, so its work follows the number of nodes:
+;; a pvector appended to itself 40 times has 2^40 times the length and a
+;; few hundred nodes. Listing the elements, as it used to, would run out
+;; of memory, so each call here runs under a memory limit and a timeout.
+;; The pvectors are kept out of the arguments of `test`, which writes
+;; them.
+(let* (;; fewer on a 32-bit platform, where the length is bounded by 2^23
+       [doublings (if (eqv? 64 (system-type 'word
+                               ) ; end system-type
+                      ) ; end eqv?
+                      40
+                      16
+                  ) ; end if
+       ] ; end doublings
+       [doubled (lambda (pv
+                        ) ; end pv
+                  (for/fold ([pv pv
+                             ] ; end pv
+                            ) ; end accumulators
+                            ([i (in-range doublings
+                                ) ; end in-range
+                             ] ; end i
+                            ) ; end clauses
+                    (pvector-append pv pv
+                    ) ; end pvector-append
+                  ) ; end for/fold
+                ) ; end lambda
+       ] ; end doubled
+       ;; the result of `thunk` and the milliseconds that it took, or
+       ;; #f when it was stopped
+       [bounded (lambda (thunk
+                        ) ; end thunk
+                  (let* ([c (make-custodian
+                            ) ; end make-custodian
+                         ] ; end c
+                         [result #f
+                         ] ; end result
+                         [th (parameterize ([current-custodian c
+                                            ] ; end clause
+                                           ) ; end parameters
+                               (custodian-limit-memory c (* 512 1024 1024
+                                                         ) ; end *
+                               ) ; end custodian-limit-memory
+                               (thread (lambda (
+                                               ) ; end formals
+                                         (let* ([start (current-inexact-milliseconds
+                                                       ) ; end current-inexact-milliseconds
+                                                ] ; end start
+                                                [v (thunk
+                                                   ) ; end thunk
+                                                ] ; end v
+                                               ) ; end bindings
+                                           (set! result (cons v (- (current-inexact-milliseconds
+                                                                   ) ; end current-inexact-milliseconds
+                                                                   start
+                                                                ) ; end -
+                                                        ) ; end cons
+                                           ) ; end set!
+                                         ) ; end let*
+                                       ) ; end lambda
+                               ) ; end thread
+                             ) ; end parameterize
+                         ] ; end th
+                        ) ; end bindings
+                    (sync/timeout 30 th
+                    ) ; end sync/timeout
+                    (custodian-shutdown-all c
+                    ) ; end custodian-shutdown-all
+                    result
+                  ) ; end let*
+                ) ; end lambda
+       ] ; end bounded
+       [len (* 10 (expt 2 doublings
+                  ) ; end expt
+            ) ; end *
+       ] ; end len
+      ) ; end bindings
+  ;; nothing to resolve: the same pvector, within a second
+  (let* ([big (doubled (pvector 0 1 2 3 4 5 6 (list 7
+                                              ) ; end list
+                                8 9
+                       ) ; end pvector
+              ) ; end doubled
+         ] ; end big
+         [r (bounded (lambda (
+                             ) ; end formals
+                       (make-reader-graph (list big
+                                          ) ; end list
+                       ) ; end make-reader-graph
+                     ) ; end lambda
+            ) ; end bounded
+         ] ; end r
+        ) ; end bindings
+    (test len 'doubled-length (pvector-length big
+                              ) ; end pvector-length
+    ) ; end test
+    (test #t 'unchanged-finished (pair? r
+                                 ) ; end pair?
+    ) ; end test
+    (when r
+      (test #t 'unchanged-same (eq? big (caar r
+                                        ) ; end caar
+                               ) ; end eq?
+      ) ; end test
+      (test #t < (cdr r
+                 ) ; end cdr
+            1000
+      ) ; end test
+    ) ; end when
+  ) ; end let*
+  ;; a placeholder in a shared node: a pvector of the same length with
+  ;; the placeholder resolved at every position that it has, and with
+  ;; the nodes still shared
+  (let* ([shared (list 'shared
+                 ) ; end list
+         ] ; end shared
+         [big (doubled (pvector 0 (make-placeholder 'x
+                                  ) ; end make-placeholder
+                                2 3 4 5 6
+                                (make-placeholder shared
+                                ) ; end make-placeholder
+                                8 9
+                       ) ; end pvector
+              ) ; end doubled
+         ] ; end big
+         [r (bounded (lambda (
+                             ) ; end formals
+                       (make-reader-graph big
+                       ) ; end make-reader-graph
+                     ) ; end lambda
+            ) ; end bounded
+         ] ; end r
+        ) ; end bindings
+    (test #t 'resolved-finished (pair? r
+                                ) ; end pair?
+    ) ; end test
+    (when r
+      (let ([g (car r
+               ) ; end car
+            ] ; end g
+           ) ; end bindings
+        (test #t 'resolved-pvector (pvector? g
+                                   ) ; end pvector?
+        ) ; end test
+        (test len 'resolved-length (pvector-length g
+                                   ) ; end pvector-length
+        ) ; end test
+        (test #t < (cdr r
+                   ) ; end cdr
+              1000
+        ) ; end test
+        (for ([i (list 0 1 2 (quotient len 2
+                             ) ; end quotient
+                       (- len 10
+                       ) ; end -
+                       (- len 1
+                       ) ; end -
+                 ) ; end list
+              ] ; end i
+             ) ; end clauses
+          (test (case (remainder i 10
+                      ) ; end remainder
+                  [(1) 'x
+                  ] ; end clause
+                  [(7) shared
+                  ] ; end clause
+                  [else (remainder i 10
+                        ) ; end remainder
+                  ] ; end else
+                ) ; end case
+                'resolved-element
+                (pvector-ref g i
+                ) ; end pvector-ref
+          ) ; end test
+        ) ; end for
+        (test #t eq? shared (pvector-ref g 7
+                            ) ; end pvector-ref
+        ) ; end test
+        (test #t eq? shared (pvector-ref g (- len 3
+                                           ) ; end -
+                            ) ; end pvector-ref
+        ) ; end test
+        ;; the placeholders are still in `big`
+        (test #t placeholder? (pvector-ref big 1
+                              ) ; end pvector-ref
+        ) ; end test
+      ) ; end let
+    ) ; end when
+  ) ; end let*
+) ; end let*
+
+;; the result has the elements of the argument, in order, for pvectors
+;; of every small shape, built in ways that share nodes or do not
+(let ([resolved (lambda (lst
+                        ) ; end lst
+                  (map (lambda (e
+                               ) ; end e
+                         (if (placeholder? e
+                             ) ; end placeholder?
+                             (placeholder-get e
+                             ) ; end placeholder-get
+                             e
+                         ) ; end if
+                       ) ; end lambda
+                       lst
+                  ) ; end map
+                ) ; end lambda
+      ] ; end resolved
+     ) ; end bindings
+  (for ([n (in-range 0 70
+           ) ; end in-range
+        ] ; end n
+       ) ; end clauses
+    (let* ([plain (for/list ([i (in-range n
+                                ) ; end in-range
+                             ] ; end i
+                            ) ; end clauses
+                    i
+                  ) ; end for/list
+           ] ; end plain
+           [marked (for/list ([i (in-range n
+                                 ) ; end in-range
+                              ] ; end i
+                             ) ; end clauses
+                     (if (zero? (remainder i 7
+                                ) ; end remainder
+                         ) ; end zero?
+                         (make-placeholder (list i
+                                           ) ; end list
+                         ) ; end make-placeholder
+                         i
+                     ) ; end if
+                   ) ; end for/list
+           ] ; end marked
+          ) ; end bindings
+      (for ([lst (list plain marked
+                 ) ; end list
+            ] ; end lst
+           ) ; end clauses
+        (let* ([pv (list->pvector lst
+                   ) ; end list->pvector
+               ] ; end pv
+               [by-cons (for/fold ([pv (pvector
+                                       ) ; end pvector
+                                   ] ; end pv
+                                  ) ; end accumulators
+                                  ([e (in-list lst
+                                      ) ; end in-list
+                                   ] ; end e
+                                  ) ; end clauses
+                          (pvector-cons-right pv e
+                          ) ; end pvector-cons-right
+                        ) ; end for/fold
+               ] ; end by-cons
+               [twice (pvector-append pv pv
+                      ) ; end pvector-append
+               ] ; end twice
+               [four (pvector-append twice twice
+                     ) ; end pvector-append
+               ] ; end four
+              ) ; end bindings
+          (test (resolved lst
+                ) ; end resolved
+                pvector->list (make-reader-graph pv
+                              ) ; end make-reader-graph
+          ) ; end test
+          (test (resolved lst
+                ) ; end resolved
+                pvector->list (make-reader-graph by-cons
+                              ) ; end make-reader-graph
+          ) ; end test
+          (test (resolved (append lst lst lst lst
+                          ) ; end append
+                ) ; end resolved
+                pvector->list (make-reader-graph four
+                              ) ; end make-reader-graph
+          ) ; end test
+          ;; pvectors that share nodes, in one value
+          (let ([g (make-reader-graph (list pv twice four
+                                      ) ; end list
+                   ) ; end make-reader-graph
+                ] ; end g
+               ) ; end bindings
+            (test (list (resolved lst
+                        ) ; end resolved
+                        (resolved (append lst lst
+                                  ) ; end append
+                        ) ; end resolved
+                        (resolved (append lst lst lst lst
+                                  ) ; end append
+                        ) ; end resolved
+                  ) ; end list
+                  map pvector->list g
+            ) ; end test
+            (when (eq? lst plain
+                  ) ; end eq?
+              (test #t eq? four (caddr g
+                                ) ; end caddr
+              ) ; end test
+            ) ; end when
+          ) ; end let
+        ) ; end let*
+      ) ; end for
+    ) ; end let*
+  ) ; end for
+) ; end let
+
+;; a pvector that reaches itself through a mutable value, without a
+;; placeholder, is copied along with that value, and a placeholder can
+;; refer back to a pvector that is larger than its top-level record
+(let* ([v (vector #f
+          ) ; end vector
+       ] ; end v
+       [pv (list->pvector (cons v (for/list ([i (in-range 50
+                                                ) ; end in-range
+                                             ] ; end i
+                                            ) ; end clauses
+                                    i
+                                  ) ; end for/list
+                          ) ; end cons
+           ) ; end list->pvector
+       ] ; end pv
+      ) ; end bindings
+  (vector-set! v 0 pv
+  ) ; end vector-set!
+  (let ([g (make-reader-graph pv
+           ) ; end make-reader-graph
+        ] ; end g
+       ) ; end bindings
+    (test 51 pvector-length g
+    ) ; end test
+    (test #t eq? g (vector-ref (pvector-ref g 0
+                               ) ; end pvector-ref
+                               0
+                   ) ; end vector-ref
+    ) ; end test
+    (test 49 pvector-ref g 50
+    ) ; end test
+  ) ; end let
+) ; end let*
+(let* ([ph (make-placeholder #f
+           ) ; end make-placeholder
+       ] ; end ph
+       [pv (list->pvector (for/list ([i (in-range 100
+                                        ) ; end in-range
+                                     ] ; end i
+                                    ) ; end clauses
+                            (if (= i 50
+                                ) ; end =
+                                ph
+                                i
+                            ) ; end if
+                          ) ; end for/list
+           ) ; end list->pvector
+       ] ; end pv
+      ) ; end bindings
+  (placeholder-set! ph pv
+  ) ; end placeholder-set!
+  (let ([g (make-reader-graph (pvector-append pv pv
+                              ) ; end pvector-append
+           ) ; end make-reader-graph
+        ] ; end g
+       ) ; end bindings
+    (test 200 pvector-length g
+    ) ; end test
+    (test 100 pvector-length (pvector-ref g 50
+                             ) ; end pvector-ref
+    ) ; end test
+    (test #t eq? (pvector-ref g 50
+                 ) ; end pvector-ref
+          (pvector-ref g 150
+          ) ; end pvector-ref
+    ) ; end test
+    (test #t eq? (pvector-ref g 50
+                 ) ; end pvector-ref
+          (pvector-ref (pvector-ref g 50
+                       ) ; end pvector-ref
+                       50
+          ) ; end pvector-ref
+    ) ; end test
+    (test 99 pvector-ref (pvector-ref g 50
+                         ) ; end pvector-ref
+                         99
+    ) ; end test
+  ) ; end let
+) ; end let*
+
 ;; a graph reference inside a pvector literal can refer back to the
 ;; pvector itself, directly or through other values
 (let ([rd (lambda (s)

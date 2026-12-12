@@ -1109,36 +1109,30 @@ static Scheme_Object *resolve_references(Scheme_Object *obj,
     }
   } else if (clone && SCHEME_PVECTORP(obj)) {
     /* `make-reader-graph` looks inside a pvector, as inside an
-       immutable vector, and copies it when an element changes, by
-       setting the changed elements, which keeps its shape; a shell is
-       registered first, since a resolved element can refer back to the
-       pvector (and such an element is changed) */
-    Scheme_Object *vec, *shell, *e, *rr, *acc;
-    intptr_t i, n;
-    int diff = 0;
+       immutable vector, and copies it when an element changes, in the
+       same shape; a shell is registered first, since a resolved
+       element can refer back to the pvector (and such an element is
+       changed).
 
-    /* the elements one by one from a vector, so that no intermediate
-       list is resolved (and registered) as part of the graph */
-    vec = scheme_pvector_to_vector(obj);
-    n = SCHEME_VEC_SIZE(vec);
-    if (!n) {
+       The elements are reached node by node, and a node that is
+       shared, in this pvector or with another one in the value, is
+       resolved once: a pvector built by appending has a length that is
+       exponential in its number of nodes, so its elements cannot be
+       listed, and one with nothing to resolve has to be returned as it
+       is in time proportional to the nodes. */
+    Scheme_Object *shell, *rr;
+
+    if (!SCHEME_PVECTOR_LENGTH(obj)) {
       result = obj;
       scheme_hash_set(dht, obj, result);
     } else {
       shell = scheme_make_pvector_shell();
       scheme_hash_set(dht, obj, shell);
-      acc = obj;
-      for (i = 0; i < n; i++) {
-        e = SCHEME_VEC_ELS(vec)[i];
-        rr = resolve_references(e, top, dht, tht, self_contained_ht,
-                                clone, tail_depth + 1);
-        if (!SAME_OBJ(rr, e)) {
-          diff = 1;
-          acc = scheme_pvector_set(acc, i, rr);
-        }
-      }
-      if (diff) {
-        scheme_pvector_shell_sync(shell, acc);
+      rr = scheme_pvector_resolve_elements(obj, resolve_references,
+                                           top, dht, tht, self_contained_ht,
+                                           clone, tail_depth + 1);
+      if (!SAME_OBJ(rr, obj)) {
+        scheme_pvector_shell_sync(shell, rr);
         result = shell;
       } else {
         result = obj;

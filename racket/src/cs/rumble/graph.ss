@@ -63,7 +63,9 @@
   (create-hashalw-placeholder alst))
 
 (define/who (make-reader-graph orig-v)
-  (let ([ht (make-eq-hashtable)])
+  (let ([ht (make-eq-hashtable)]
+        ;; results for the nodes of pvectors, which are not values
+        [node-ht (make-eq-hashtable)])
     (let loop ([v orig-v])
       (cond
        [(hashtable-ref ht v #f)
@@ -101,39 +103,31 @@
               shell)]))]
        [(core-pvector? v)
         ;; Like an immutable vector, a pvector is copied when an element
-        ;; changes, by setting the changed elements, which keeps its
-        ;; shape. A shell is registered first, as for a placeholder
-        ;; above, since a resolved element can refer back to it; such an
-        ;; element is changed, so an unchanged pvector was not handed
-        ;; out as a shell.
-        (let ([es (core-pvector->list v)])
-          (cond
-           [(null? es) v]
-           [else
-            (let ([shell (core-list->pvector (#%map (lambda (e) #f) es))])
-              (hashtable-set! ht v shell)
-              (let ([new-es (let eloop ([es es])
-                              (if (null? es)
-                                  '()
-                                  (cons (loop (car es)) (eloop (cdr es)))))])
-                (cond
-                 [(let same? ([es es] [new-es new-es])
-                    (or (null? es)
-                        (and (eq? (car es) (car new-es))
-                             (same? (cdr es) (cdr new-es)))))
-                  (hashtable-set! ht v v)
-                  v]
-                 [else
-                  (core-pvector-shell-sync!
-                   shell
-                   (let sloop ([pv v] [i 0] [es es] [new-es new-es])
-                     (cond
-                      [(null? es) pv]
-                      [(eq? (car es) (car new-es))
-                       (sloop pv (fx1+ i) (cdr es) (cdr new-es))]
-                      [else
-                       (sloop (core-pvector-set pv i (car new-es)) (fx1+ i) (cdr es) (cdr new-es))])))
-                  shell])))]))]
+        ;; changes, in the same shape. A shell is registered first, as
+        ;; for a placeholder above, since a resolved element can refer
+        ;; back to it; such an element is changed, so an unchanged
+        ;; pvector was not handed out as a shell.
+        ;;
+        ;; The elements are reached node by node, and a node that is
+        ;; shared, in this pvector or with another one in the value, is
+        ;; resolved once: a pvector built by appending has a length that
+        ;; is exponential in its number of nodes, so its elements cannot
+        ;; be listed, and one with nothing to resolve has to be returned
+        ;; as it is in time proportional to the nodes. The shell, for the
+        ;; same reason, is a copy of the top-level record only.
+        (cond
+         [(core-pvector-empty? v) v]
+         [else
+          (let ([shell (core-pvector-shell v)])
+            (hashtable-set! ht v shell)
+            (let ([new-v (core-pvector-map/shared v loop node-ht)])
+              (cond
+               [(eq? new-v v)
+                (hashtable-set! ht v v)
+                v]
+               [else
+                (core-pvector-shell-sync! shell new-v)
+                shell])))])]
        [(pair? v)
         (let ([p (cons #f #f)])
           (hashtable-set! ht v p)

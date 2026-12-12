@@ -1418,6 +1418,21 @@ int scheme_pvector_literal_body_shape(Scheme_Object *e1, Scheme_Object *e2);
 Scheme_Object *scheme_pvector_set(Scheme_Object *pv, intptr_t i, Scheme_Object *v);
 Scheme_Object *scheme_vector_to_pvector(Scheme_Object *vec);
 Scheme_Object *scheme_make_pvector_shell(void);
+typedef Scheme_Object *(*Scheme_PVector_Resolve_Proc)(Scheme_Object *obj,
+                                                      Scheme_Object *top,
+                                                      Scheme_Hash_Table *dht,
+                                                      Scheme_Hash_Table *tht,
+                                                      Scheme_Hash_Table *self_contained_ht,
+                                                      int clone,
+                                                      int tail_depth);
+Scheme_Object *scheme_pvector_resolve_elements(Scheme_Object *pv,
+                                               Scheme_PVector_Resolve_Proc resolve,
+                                               Scheme_Object *top,
+                                               Scheme_Hash_Table *dht,
+                                               Scheme_Hash_Table *tht,
+                                               Scheme_Hash_Table *self_contained_ht,
+                                               int clone,
+                                               int tail_depth);
 XFORM_NONGCING void scheme_pvector_shell_sync(Scheme_Object *shell, Scheme_Object *src);
 
 #define SCHEME_STX_VAL(s) ((Scheme_Stx *)s)->val
