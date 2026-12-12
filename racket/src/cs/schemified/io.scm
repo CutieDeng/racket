@@ -90,7 +90,7 @@
                 (1/current-security-guard current-security-guard)
                 (1/current-subprocess-custodian-mode
                  current-subprocess-custodian-mode)
-                (current-subprocess-handshake-timeout
+                (1/current-subprocess-handshake-timeout
                  current-subprocess-handshake-timeout)
                 (1/current-subprocess-keep-file-descriptors
                  current-subprocess-keep-file-descriptors)
@@ -37260,7 +37260,7 @@
                                   (1/current-subprocess-custodian-mode)))
                              (let ((handshake-timeout-msec_0
                                     (handshake-timeout->msec
-                                     (current-subprocess-handshake-timeout))))
+                                     (1/current-subprocess-handshake-timeout))))
                                (let ((env-vars_0
                                       (1/environment-variables-copy
                                        (1/current-environment-variables))))
@@ -37981,7 +37981,7 @@
           v_0))
        v_0))
    'current-subprocess-reset-signals))
-(define current-subprocess-handshake-timeout
+(define 1/current-subprocess-handshake-timeout
   (make-parameter
    1.0
    (lambda (v_0)
