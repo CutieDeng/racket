@@ -17,14 +17,27 @@ racket/bin/racket -y gate/gate.rkt full             # everything
 after a version change.
 
 Exit status 0 means no regression, no new failing test and no failure that
-changed. The report is printed and written to `.gate-out/report.md`; the output
+changed; 1 means that there is one; 2 means that the gate did not get to the
+comparison (wrong arguments, or `quick` could not get the changed paths from
+git). The report is printed and written to `.gate-out/report.md`; the output
 of every test process is under `.gate-out/logs/`.
+
+`racket/bin/racket gate/selftest.rkt` checks the gate itself: it runs a copy of
+`gate.rkt` in a small stand-in tree. Run it after a change to `gate/`. Its
+check of `memcap.rkt` samples two processes from several threads and checks the
+values; it does not detect a buffer shared between the threads (hundreds of
+millions of samples with a shared buffer gave no wrong value).
 
 ## When to run which
 
 - `quick` before every commit. It looks at the paths changed since `--since <rev>`
   (default: the merge base with `$GATE_BASE`, or `HEAD~1`) and at the work tree,
-  and maps them to suites; the table is `select-for-path` in `gate.rkt`. A change
+  and maps them to suites; the table is `select-for-path` in `gate.rkt`. When
+  `HEAD` has no parent and `$GATE_BASE` is not set, every path of `HEAD` counts
+  as changed. `<rev>` and `$GATE_BASE` must name a commit; a renamed file counts
+  under its old and its new path. When git fails (`<rev>` or `$GATE_BASE` names
+  no commit, there is no merge base, the tree is not a repository), `quick`
+  prints git's message and exits 2 without running a suite. A change
   to the crypto library, for example, runs the C tests, the crypto tests, the
   crypto primitives' core tests and every TLS and QUIC test. A runtime or
   library path that has targeted regression tests (intmap, rktrandom, places,
@@ -50,12 +63,12 @@ racket/bin/raco test --drdr path/to/test.rkt
 
 | suite | what runs |
 |---|---|
-| `core-cs`, `core-bc` | each file of `all.rktl` and `core-tests.rktl` in its own process |
+| `core-cs`, `core-bc` | each file of `all.rktl` and `core-tests.rktl` in its own process; a file passes when it reports no errors and the process exits with 0 (the exit code is at the end of the log) |
 | `rt` | `raco test --drdr` for each file under `pkgs/racket-test/tests`, `pkgs/net-test`, `pkgs/compiler-test`, `pkgs/racket-test-extra`, `pkgs/racket-tstring/tests`, `pkgs/tstring/tests` |
 | `crypto` | `raco test` for each file under `racket/src/crypto/tests` |
 | `rktasm` | `raco test` for each file under `racket/src/rktasm/test` |
 | `clib` | the C tests of `racket/src/crypto/asm/tests/run-suite.sh lib` |
-| `derived` | `make derived` changes no generated source (full only) |
+| `derived` | `make derived` changes the content of no generated source under `racket/src/cs/schemified`, `racket/src/bc`, `racket/src/rktio`, compared with the work tree right before the run, so uncommitted changes there do not count; the changed files are listed at the end of the log; `abort` when git cannot list the files or a listed file cannot be read. Compared: the content of the files that git lists (tracked, or untracked and not ignored). Not compared: ignored files, the target of a symbolic link whose own content stays the same, permission bits, and files whose name is not UTF-8 (full only) |
 | `kernels` | `regen.sh check` and `regen.sh gate` (full only, macOS on aarch64) |
 | `kernels-x86` | `asm/x86/regen-x86.sh check` (any host; needs the generated `racket/src/rktasm/x86/data/xed-x86.rktd`, skipped without it) and `gate` (x86-64 Linux; one row per kernel, `skip` where the CPU lacks the kernel's ISA: the harness prints `no <ISA>` and exits 2) (full only) |
 

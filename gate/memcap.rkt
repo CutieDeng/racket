@@ -8,7 +8,7 @@
 ;; Limit: env MEM_LIMIT_GB (default 8). Sampling every 1 s.
 (require ffi/unsafe racket/port racket/string racket/list racket/system racket/file)
 (require "procs.rkt")
-(provide wait/cap mem-limit-kb group-footprint-kb)
+(provide wait/cap mem-limit-kb group-footprint-kb footprint-kb)
 
 (define mem-limit-kb
   (* 1024 1024 (string->number (or (getenv "MEM_LIMIT_GB") "8"))))
@@ -19,13 +19,16 @@
 ;; rusage_info_v0: uuid[16], then uint64 fields; ri_phys_footprint is the 8th (offset 16+7*8)
 (define proc_pid_rusage
   (and macos? (get-ffi-obj "proc_pid_rusage" #f (_fun _int _int _pointer -> _int) (lambda () #f))))
-(define rusage-buf (and macos? (malloc 256 'raw)))
 
+;; Each call has its own buffer: several threads sample at once (the gate's
+;; `raco test` workers), and a buffer shared by them could be filled for
+;; another pid between the call and the read.
 (define (footprint-kb pid)
   (cond
     [macos?
-     (if (and proc_pid_rusage (zero? (proc_pid_rusage pid 0 rusage-buf)))
-         (quotient (ptr-ref rusage-buf _uint64 'abs 72) 1024)
+     (define buf (malloc 256 'atomic-interior))
+     (if (and proc_pid_rusage (zero? (proc_pid_rusage pid 0 buf)))
+         (quotient (ptr-ref buf _uint64 'abs 72) 1024)
          0)]
     [else
      (with-handlers ([exn:fail? (lambda (e) 0)])

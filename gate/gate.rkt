@@ -10,7 +10,11 @@
 ;;
 ;; Options (after the command):
 ;;   --since <rev>        quick: paths changed since <rev> (default: the merge base with
-;;                        the branch named by GATE_BASE, or HEAD~1), plus the work tree
+;;                        the branch named by GATE_BASE, or HEAD~1; every path of HEAD when
+;;                        HEAD has no parent), plus the work tree. <rev> and GATE_BASE
+;;                        must name a commit. When git fails (an unknown <rev>, no merge
+;;                        base), its message is printed and the gate exits 2 without
+;;                        running a suite
 ;;   --out <dir>          logs and results (default: .gate-out in the tree)
 ;;   --baseline <file>    default: gate/baseline/<os>-<arch>.rktd
 ;;   --update-baseline    full: write the results as the new baseline
@@ -28,7 +32,9 @@
 ;;   crypto    `raco test` for each file under racket/src/crypto/tests
 ;;   rktasm    `raco test` for each file under racket/src/rktasm/test (compiled first)
 ;;   clib      racket/src/crypto/asm/tests/run-suite.sh lib (C tests on the built archive)
-;;   derived   `make derived` leaves the generated sources unchanged          (full only)
+;;   derived   `make derived` leaves the content of the generated sources as it was before
+;;             the run, committed or not; abort when git fails or a file cannot be read
+;;                                                                             (full only)
 ;;   kernels   racket/src/crypto/asm/regen.sh check and gate                  (full only,
 ;;             macOS on aarch64: the assembly kernels are regenerated and compared there)
 ;;   kernels-x86  racket/src/crypto/asm/x86/regen-x86.sh                       (full only)
@@ -45,7 +51,8 @@
 ;;   (suite name status tests errors seconds)
 ;; with status pass, fail, abort, noreport, timeout, memlimit, leaked or skip (the
 ;; rktasm, clib, derived and kernels suites report a leaked run as fail, noreport,
-;; abort or leaked). A baseline row
+;; abort or leaked). A core file that reports no errors and exits with a nonzero code
+;; is abort; the exit code is at the end of its log. A baseline row
 ;; is the same without the seconds.
 ;;
 ;; Comparison with the baseline, by (suite name):
@@ -227,7 +234,8 @@
                 #:when (or (not only) (member f only)))
        (define start (current-inexact-milliseconds))
        (define-values (outcome rc text) (run/capped exe (list "-f" "quiet.rktl" "--" f) core-dir timeout-secs))
-       (call-with-output-file (log-path suite f) #:exists 'truncate (lambda (o) (write-string text o)))
+       (call-with-output-file (log-path suite f) #:exists 'truncate
+         (lambda (o) (write-string text o) (fprintf o "\n==== gate: exit code ~a ====\n" rc)))
        (define tests (let ([m (regexp-match #rx"Performed ([0-9]+) expression tests" text)])
                        (and m (string->number (cadr m)))))
        (define errs (let ([m (regexp-match #rx"Errors were \\[([0-9]+)\\]" text)])
@@ -237,8 +245,11 @@
        (define status (cond [(memq outcome '(memlimit timeout leaked abort)) outcome]
                             [(regexp-match? #rx"ERROR: " text) 'abort]
                             [(not tests) 'noreport]
-                            [(eqv? errs 0) 'pass]
-                            [else 'fail]))
+                            [(not (eqv? errs 0)) 'fail]
+                            ;; quiet.rktl exits with 0 after "Passed all tests"; another
+                            ;; exit code is a failure after the report (at exit, say)
+                            [(eqv? rc 0) 'pass]
+                            [else 'abort]))
        (define row (list suite f status tests errs (seconds-since start)))
        (printf "~s\n" row) (flush-output)
        row)]))
@@ -382,27 +393,74 @@
   (for ([r (in-list all)]) (printf "~s\n" r))
   all)
 
-(define (git . args)
+;; git in the tree; -> (values exit-code stdout stderr)
+(define (git* . args)
+  (define exe (find-executable-path "git"))
+  (unless exe (raise (exn:fail:git "git: not found on PATH" (current-continuation-marks))))
   (define out (open-output-string))
-  (parameterize ([current-directory tree] [current-output-port out] [current-error-port (open-output-nowhere)])
-    (apply system* (find-executable-path "git") args))
-  (get-output-string out))
+  (define err (open-output-string))
+  (define rc
+    (parameterize ([current-directory tree] [current-output-port out] [current-error-port err]
+                   [current-input-port (open-input-string "")])
+      (apply system*/exit-code exe args)))
+  (values rc (get-output-string out) (get-output-string err)))
 
+;; -> stdout. A git command that fails raises exn:fail:git with git's own
+;; message: empty output from a failed command must not read as "no changed
+;; paths" or "no difference".
+(struct exn:fail:git exn:fail ())
+(define (git . args)
+  (define-values (rc out err) (apply git* args))
+  (unless (eqv? rc 0)
+    (raise (exn:fail:git (format "git ~a: exit code ~a\n~a" (string-join args " ") rc err)
+                         (current-continuation-marks))))
+  out)
+
+;; path -> SHA-1 of its content, for every file under dirs that git lists:
+;; tracked, or untracked and not ignored
+(define (content-snapshot dirs)
+  (define listing (apply git "ls-files" "-z" "--cached" "--others" "--exclude-standard" "--" dirs))
+  (for/hash ([f (in-list (string-split listing "\0"))])
+    (define p (in-tree f))
+    (values f (cond [(file-exists? p) (call-with-input-file p sha1-bytes)]
+                    [(directory-exists? p) 'directory]
+                    [else 'absent]))))
+
+;; The generated sources may differ from HEAD before the run (work in
+;; progress); what counts is whether `make derived` changes their content.
 (define (run-derived)
   (define start (current-inexact-milliseconds))
   (define dirs '("racket/src/cs/schemified" "racket/src/bc" "racket/src/rktio"))
-  (define before (apply git "status" "--short" dirs))
-  (define-values (outcome rc text) (run/capped (find-executable-path "make") '("derived") tree 3600))
-  (define after (apply git "status" "--short" dirs))
-  (call-with-output-file (log-path "derived" "make-derived") #:exists 'truncate
-    (lambda (o) (write-string text o) (fprintf o "\n--- git status before:\n~a--- git status after:\n~a" before after)))
-  (define row (list "derived" "make derived"
-                    (cond [(not (and (eq? outcome 'done) (eqv? rc 0))) 'abort]
-                          [(equal? before after) 'pass]
-                          [else 'fail])
-                    #f #f (seconds-since start)))
-  (printf "~s\n" row)
-  (list row))
+  (define (row status)
+    (define r (list "derived" "make derived" status #f #f (seconds-since start)))
+    (printf "~s\n" r)
+    (list r))
+  (define (write-log . strs)
+    (call-with-output-file (log-path "derived" "make-derived") #:exists 'truncate
+      (lambda (o) (for ([s (in-list strs)]) (write-string s o)))))
+  (define make-output "")
+  (with-handlers ([exn:fail?
+                   ;; git failed, or a listed file went away or could not be read while
+                   ;; it was hashed: without the two snapshots there is nothing to compare
+                   (lambda (e)
+                     (write-log make-output (format "\ngate: ~a\n" (exn-message e)))
+                     (row 'abort))])
+    (define before (content-snapshot dirs))
+    (define-values (outcome rc text) (run/capped (find-executable-path "make") '("derived") tree 3600))
+    (set! make-output text)
+    (define after (content-snapshot dirs))
+    (define changed
+      (sort (for/list ([f (in-list (remove-duplicates (append (hash-keys before) (hash-keys after))))]
+                       #:unless (equal? (hash-ref before f 'absent) (hash-ref after f 'absent)))
+              f)
+            string<?))
+    (write-log text
+               (format "\n--- generated sources changed by make derived: ~a\n" (length changed))
+               (apply string-append (for/list ([f (in-list changed)]) (format "~a\n" f)))
+               (format "--- git status after:\n~a" (apply git "status" "--short" "--" dirs)))
+    (row (cond [(not (and (eq? outcome 'done) (eqv? rc 0))) 'abort]
+               [(null? changed) 'pass]
+               [else 'fail]))))
 
 (define (run-kernels)
   (cond
@@ -475,18 +533,55 @@
 
 ;; -> list of selections: 'core-cs 'core-bc 'crypto 'rktasm 'clib, or (cons 'rt predicate),
 ;; or (cons 'core (list file ...))
+;; rev -> the hash of the commit that it names. What the user gives (--since,
+;; GATE_BASE) goes to git only here, after --end-of-options: put into `git
+;; diff` as it is, a value such as "--" or "-R" is an option that changes what
+;; the diff means, and git still exits with 0.
+(define (resolve-commit rev)
+  (define hash
+    (string-trim (git "rev-parse" "--verify" "--end-of-options" (string-append rev "^{commit}"))))
+  (unless (regexp-match? #px"^[0-9a-f]{40,64}$" hash)
+    (raise (exn:fail:git (format "git rev-parse: ~s is not the hash of a commit, for ~s" hash rev)
+                         (current-continuation-marks))))
+  hash)
+
+;; Paths in the NUL-separated output of `git status --porcelain=v1 -z`: a
+;; record is "XY path"; for a rename or copy (R or C in X or Y) the path is
+;; the new one and the next field is the old one, and both count as changed.
+(define (status-paths text)
+  (let loop ([fields (string-split text "\0" #:trim? #f)])
+    (cond
+      [(null? fields) '()]
+      [(< (string-length (car fields)) 4) (loop (cdr fields))]
+      [else
+       (define f (car fields))
+       (define path (substring f 3))
+       (if (and (regexp-match? #rx"[RC]" (substring f 0 2)) (pair? (cdr fields)))
+           (list* path (cadr fields) (loop (cddr fields)))
+           (cons path (loop (cdr fields))))])))
+
 (define (changed-paths)
+  (define base (or (getenv "GATE_BASE") ""))
   (define since
-    (or (hash-ref options "--since" #f)
-        (let* ([base (or (getenv "GATE_BASE") "")]
-               [mb (and (not (equal? base "")) (string-trim (git "merge-base" "HEAD" base)))])
-          (if (and mb (not (equal? mb ""))) mb "HEAD~1"))))
+    (cond
+      [(hash-ref options "--since" #f) => resolve-commit]
+      [(not (equal? base "")) (resolve-commit (string-trim (git "merge-base" "HEAD" (resolve-commit base))))]
+      [else
+       (git "rev-parse" "--verify" "HEAD^{commit}")
+       (define-values (rc out err) (git* "rev-parse" "--verify" "--quiet" "HEAD~1^{commit}"))
+       (cond
+         [(eqv? rc 0) (resolve-commit "HEAD~1")]
+         [else
+          ;; HEAD is a root commit: compared with the empty tree, every path of HEAD
+          ;; is a changed path
+          (printf "quick: HEAD has no parent; every path of HEAD counts as changed\n")
+          (string-trim (git "hash-object" "-t" "tree" "/dev/null"))])]))
   (printf "quick: paths changed since ~a, and in the work tree\n" since)
+  ;; -z: paths as they are, not quoted; --no-renames: a renamed file is its old
+  ;; path removed and its new path added, so both are listed
   (remove-duplicates
-   (append (string-split (git "diff" "--name-only" since "HEAD") "\n")
-           (for/list ([l (in-list (string-split (git "status" "--short") "\n"))]
-                      #:when (> (string-length l) 3))
-             (substring l 3)))))
+   (append (string-split (git "diff" "--name-only" "-z" "--no-renames" since "HEAD" "--") "\0")
+           (status-paths (git "status" "--porcelain=v1" "-z")))))
 
 (define (prefix-pred . prefixes)
   (lambda (name) (for/or ([p (in-list prefixes)]) (string-prefix? name p))))
@@ -647,7 +742,10 @@
     [else (eprintf "unknown suite: ~a\n" name) (exit 2)]))
 
 (define (run-quick)
-  (define paths (changed-paths))
+  (define paths
+    ;; no selection without the changed paths: not "run nothing", not "run everything"
+    (with-handlers ([exn:fail:git? (lambda (e) (eprintf "gate: quick: ~a\n" (exn-message e)) (exit 2))])
+      (changed-paths)))
   (define selections (remove-duplicates (append* (map select-for-path paths))))
   (define (whole? s) (memq s selections))
   (define core-only (remove-duplicates (append* (for/list ([s (in-list selections)] #:when (and (pair? s) (eq? (car s) 'core))) (cdr s)))))
