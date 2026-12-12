@@ -222,7 +222,13 @@
                     ) ; end form
          ;; `done` marks a returned result: re-entering the body
          ;; afterwards would add to the sek that the result came from
-         ;; (`for/sek`) or to the returned sek itself (`for/mutable-sek`)
+         ;; (`for/sek`) or to the returned sek itself (`for/mutable-sek`).
+         ;; `i` counts the elements added so far.  It is an accumulator
+         ;; so that a continuation captured anywhere in an iteration (a
+         ;; sequence, a `#:when` guard, the body) holds the count of
+         ;; that iteration, which differs from the length of `e` once
+         ;; the continuation is re-entered after later elements were
+         ;; added.
          #`(let ([done (box #f
                        ) ; end box
                  ] ; end done
@@ -230,6 +236,8 @@
              (for/fold/derived #,stx ([e (mutable-sek
                                          ) ; end mutable-sek
                                       ] ; end e
+                                      [i 0
+                                      ] ; end i
                                       #:result (begin0
                                                  (finish e
                                                  ) ; end finish
@@ -239,17 +247,14 @@
                                      ) ; end form
                                clauses
                pre-body ...
-               (let* ([n (mutable-sek-length e
-                         ) ; end mutable-sek-length
-                      ] ; end n
-                      [v (let () post-body ...
-                         ) ; end let
-                      ] ; end v
-                     ) ; end bindings
-                 ;; a body resumed by a continuation sees another length
+               (let ([v (let () post-body ...
+                        ) ; end let
+                     ] ; end v
+                    ) ; end bindings
+                 ;; an iteration resumed by a continuation sees another length
                  (when (or (unbox done
                            ) ; end unbox
-                           (not (eqv? n (mutable-sek-length e
+                           (not (eqv? i (mutable-sek-length e
                                         ) ; end mutable-sek-length
                                 ) ; end eqv?
                            ) ; end not
@@ -261,7 +266,9 @@
                  (mutable-sek-push-back! e v
                  ) ; end mutable-sek-push-back!
                ) ; end let
-               e
+               (values e (fx+ i 1
+                         ) ; end fx+
+               ) ; end values
              ) ; end for/fold/derived
            ) ; end let
        ) ; end with-syntax
