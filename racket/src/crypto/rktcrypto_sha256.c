@@ -141,7 +141,8 @@ static void sha256_transform(rktcrypto_sha256_ctx_t *ctx, const unsigned char *p
 #if defined(__ARM_FEATURE_SHA2) || (defined(__ARM_FEATURE_CRYPTO) && defined(__ARM_NEON))
   sha256_transform_hw(ctx, p, nblocks);
 #elif defined(__x86_64__) || defined(__i386__)
-  if (rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_SHA)) {
+  if (rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_SHA) && rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_SSSE3)
+      && rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_SSE41)) {
 #if defined(__x86_64__) && defined(__ELF__)
     rktcrypto_sha256_blocks_x86(ctx->h, p, nblocks);   /* rktasm/x86 kernel */
 #else
