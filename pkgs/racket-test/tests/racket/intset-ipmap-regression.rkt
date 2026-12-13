@@ -355,7 +355,14 @@
                   (and (eq? (car (list-ref keep i)) (intset (+ i 9000000) i))
                        (eq? (cdr (list-ref keep i)) (ipmap i (list i))))))
     (check-equal? lost 0 "a construction during a migration was not canonical")
-    (check-equal? (intset-intern-count) (intset-intern-count))
+    ;; The count is of the nodes that the collector has not reclaimed, so two
+    ;; calls agree only when no collection falls between them: with nothing
+    ;; constructed in between, the second is at most the first, and both
+    ;; cover the nodes that `keep` holds.
+    (let* ([c1 (intset-intern-count)]
+           [c2 (intset-intern-count)])
+      (check-true (<= c2 c1) "the count grew with no construction in between")
+      (check-true (>= c2 (length keep)) "the count lost nodes that are still referenced"))
     (check-true (eq? (intset 100 300) (intset 300 100)))
     (check-true (eq? (ipmap 300 'ok) (ipmap 300 'ok))))
 
