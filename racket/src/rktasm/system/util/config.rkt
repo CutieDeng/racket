@@ -121,7 +121,8 @@
 
 ;; x86/component/spec.rkt (只由 driver/wiring-x86.rkt 组装, 不在 system-config 里)
 (struct x86-spec-config
-  (data-dir)                     ; 含 XED 表
+  (data-dir                      ; 含 XED 表
+   config-dir)                   ; 含 x86-assembler-names.rktd 与 x86-isa-levels.rktd
   #:transparent)
 
 ;; x86/component/decode.rkt (只由 driver/wiring-x86.rkt 组装): 解码表 xed-decode.rktd 所在目录

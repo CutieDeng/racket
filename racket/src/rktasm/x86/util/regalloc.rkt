@@ -18,7 +18,7 @@
 ;;
 ;; Deterministic by construction: node order is first appearance in the body,
 ;; never hash iteration order, so regeneration is byte-stable.
-(require racket/list racket/match racket/string "parse.rkt" "spec.rkt" "abi.rkt" "diag.rkt")
+(require racket/list racket/match racket/string "parse.rkt" "spec.rkt" "abi.rkt" "diag.rkt" "operand-check.rkt")
 (provide allocate-fn (struct-out alloc-result) (struct-out diagnostic) (struct-out exn:fail:x86-alloc))
 (require racket/function racket/promise racket/vector)
 
@@ -143,6 +143,11 @@
   (define (mask x) (case x [(8) #xFF] [(16) #xFFFF] [(high) #xFF00]))
   (case (bitwise-ior (mask a) (mask b)) [(#xFF) 8] [(#xFF00) 'high] [else 16]))
 
+;; instructions whose operand values were checked against their form: the analyses look at an
+;; instruction many times, the answer depends on the instruction alone. One table for each
+;; allocation (allocate-fn makes it): util modules keep no state of their own.
+(define current-checked-instructions (make-parameter #f))
+
 ;; -> (values uses defs copy? reads narrow)
 ;; uses/defs: lists of node keys (deduplicated, in operand order).
 ;; copy? only says the instruction has the shape of a copy; whether it may be coalesced and
@@ -203,7 +208,12 @@
          (values '() '() #f '() '()))]
     [else
      ;; jumps to a label go through the table too: jrcxz reads rcx, loop reads and writes it
-     (define f (or (match-form mn ops) (raise-alloc-error 'no-form (instr-line x) (instr-text x) "line ~a: no form for ~a" (instr-line x) (instr-text x))))
+     (define f (or (match-form mn ops)
+                   ;; the operands fit a form and its decorators do not: say which
+                   (let ([why (operand-width-problem mn ops)]) (and why (refuse 'operand-width "~a" why)))
+                   (let ([why (decorator-problem mn ops)]) (and why (refuse 'decorator "~a" why)))
+                   (let ([why (memory-size-problem mn ops)]) (and why (refuse 'memory-size "~a" why)))
+                   (raise-alloc-error 'no-form (instr-line x) (instr-text x) "line ~a: no form for ~a" (instr-line x) (instr-text x))))
      ;; xmm16-31 (and their ymm/zmm views) exist only in EVEX encodings
      (when (and (operands-need-evex? ops) (not (form-evex? f)))
        (refuse 'no-evex-form "~a has no EVEX form, so it cannot name registers 16-31 (if there is an AVX-512 mnemonic for it, write that: vpxorq for vpxor, vmovdqu64 for vmovdqu)" mn))
@@ -242,6 +252,18 @@
               vl)))
          (when (> (length lengths) 1)
            (refuse 'ambiguous-memory-size "the size of the memory operand is ambiguous: write xmmword ptr, ymmword ptr or zmmword ptr (or a {1toN} broadcast)"))))
+     ;; every value the emitter prints is one the form can hold (x86/util/operand-check.rkt)
+     (let ([checked (current-checked-instructions)])
+       (unless (and checked (hash-ref checked x #f))
+         (let ([why (immediate-problem mn ops)]) (when why (refuse 'immediate-range "~a" why)))
+         (when checked (hash-set! checked x #t))))
+     ;; an immediate the field holds but the instruction has no meaning for
+     (let ([odd (immediate-meaning-problem mn ops)])
+       (when odd (note-suspicious! 'immediate-semantic-range (instr-line x) (instr-text x) "~a" odd)))
+     ;; an encoding no .simd level declares: correct where the CPU has it
+     (when (form-beyond-simd-levels? f)
+       (note-suspicious! 'isa-beyond-simd-level (instr-line x) (instr-text x)
+                         "this form belongs to the instruction set ~a, which no .simd level has and which is not a listed extension (config/x86-isa-levels.rktd): nothing says the CPU has it" (form-isa-set f)))
      ;; a branch the control-flow graph does not know (xbegin's abort path, ...)
      (when (and (not (memq mn jumps))
                 (for/or ([op (form-operands f)]) (regexp-match? #rx"^RELBR" (symbol->string (car op)))))
@@ -817,7 +839,7 @@
     (call-with-diagnostics
      (fn-name f)
      (lambda ()
-       (parameterize ([current-abi abi])
+       (parameterize ([current-abi abi] [current-checked-instructions (make-hasheq)])
          (parameterize ([current-signature (signature-locations f)])
            ;; anything but a diagnosis is a defect of the allocator: say so, and where
            (define r
@@ -936,7 +958,8 @@
          (define size (case (spill-request-cls r) [(gpr) 8] [(k) 8] [else width]))
          (define off (* size (quotient (+ bytes size -1) size)))   ; align the slot to its size
          (loop (spill-vreg body (spill-request-name r) (spill-request-cls r) off
-                           (exit-reads (fn-outs f) (fn-inouts f) moved) width vex?)
+                           (exit-reads (fn-outs f) (fn-inouts f) moved) width vex?
+                           (and (eq? (spill-request-cls r) 'k) (mask-spill-move body (spill-request-name r) (fn-name f))))
                (cons (cons (spill-request-name r) off) spilled) (+ off size) (add1 rounds) moved)])))))
 
 ;; ---------------------------------------------------------------- spill rewriting
@@ -947,7 +970,31 @@
 ;; temporary back, and without the load that store would read bits of the temporary nothing
 ;; defined (correct when they are not needed, but the temporary would count as live from the
 ;; function entry in the next round).
-(define (spill-vreg body name cls off exit-reads [width 64] [vex? #t])
+;; How a spilled mask value is moved to and from its slot. kmovq moves all 64 bits and exists
+;; only with AVX512BW; kmovw is AVX512F and moves 16, clearing the rest. A function that uses
+;; an AVX512BW form runs only where kmovq exists. In one that does not, kmovw is right when
+;; every instruction that writes the value leaves bits 16 and up clear (form-writes-short-mask?);
+;; when that cannot be told the value is not spilled with either.
+(define (mask-spill-move body name fname)
+  (define key (vreg-key name))
+  (define sites
+    (for/list ([x body]
+               #:when (and (instr? x) (not (eq? (instr-mnemonic x) '.directive))
+                           (not (and (eq? (instr-mnemonic x) 'call) (pair? (instr-ops x)) (eq? (car (car (instr-ops x))) 'label)))))
+      (cons x (match-form (instr-mnemonic x) (instr-ops x)))))
+  (cond
+    [(for/or ([s sites]) (and (cdr s) (form-needs-avx512bw? (cdr s)))) 'kmovq]
+    [(for/first ([s sites]
+                 #:when (let-values ([(u d c r nw) (instr-uses/defs (car s))]) (memq key d))
+                 #:unless (and (cdr s) (form-writes-short-mask? (cdr s))))
+       (car s))
+     => (lambda (x)
+          (raise-alloc-error 'mask-spill (instr-line x) (instr-text x)
+                             "line ~a: ~a: ~a: the mask ~a has to be kept in memory, and how many of its bits are in use cannot be told: the function uses no AVX512BW instruction (kmovq is one) and this instruction may write more than the 16 bits kmovw moves"
+                             (instr-line x) fname (instr-text x) name))]
+    [else 'kmovw]))
+(define (spill-vreg body name cls off exit-reads [width 64] [vex? #t] [mask-move 'kmovq])
+  (define mask-size (if (eq? mask-move 'kmovw) 'word 'qword))
   (define key (vreg-key name))
   (define counter 0)
   (define (mentions? u)
@@ -966,7 +1013,7 @@
        (list 'mem (and base (rename base tmp)) (and index (rename index tmp)) scale disp sym size (map (lambda (x) (rename-decor x tmp)) decor))]
       [_ u]))
   (define (rename-decor d tmp) (match d [(list 'mask r) (list 'mask (rename r tmp))] [_ d]))
-  (define slot (lambda (size) (list 'mem (list 'reg 'rsp) #f 1 off '__spill size '())))
+  (define slot (lambda (size) (list 'mem (list 'reg 'rsp) #f 1 off spill-area size '())))
   ;; a vector value is moved at the widest view the function gives it: 16 bytes with movdqu (vmovdqu
   ;; once the function is VEX/EVEX code), 32 with vmovdqu ymm, 64 with vmovdqu64 zmm
   (define-values (vmn vview vsize)
@@ -977,12 +1024,12 @@
   (define (load-instr tmp line)
     (case cls
       [(gpr) (instr 'mov (list (list 'vreg 'gpr tmp 'q) (slot 'qword)) "spill load" line)]
-      [(k) (instr 'kmovq (list (list 'vreg 'k tmp 'k) (slot 'qword)) "spill load" line)]
+      [(k) (instr mask-move (list (list 'vreg 'k tmp 'k) (slot mask-size)) "spill load" line)]
       [else (instr vmn (list (list 'vreg vview tmp vview) (slot vsize)) "spill load" line)]))
   (define (store-instr tmp line)
     (case cls
       [(gpr) (instr 'mov (list (slot 'qword) (list 'vreg 'gpr tmp 'q)) "spill store" line)]
-      [(k) (instr 'kmovq (list (slot 'qword) (list 'vreg 'k tmp 'k)) "spill store" line)]
+      [(k) (instr mask-move (list (slot mask-size) (list 'vreg 'k tmp 'k)) "spill store" line)]
       [else (instr vmn (list (slot vsize) (list 'vreg vview tmp vview)) "spill store" line)]))
   (define-values (uses-at defs-at copies-at narrow-at) (body-uses/defs (list->vector body) exit-reads))
   (append*
@@ -1024,7 +1071,7 @@
     (match u
       [(list* 'reg r _) (rsp-name? r)]
       [(list 'mem base index _ _ sym _ _)
-       (and (not (eq? sym '__spill)) (or (and base (user-rsp? base)) (and index (user-rsp? index))))]
+       (and (not (spill-area? sym)) (or (and base (user-rsp? base)) (and index (user-rsp? index))))]
       [_ #f]))
   (define (qword-operand? u)
     (match u
@@ -1052,7 +1099,7 @@
     (for ([u ops] [i (in-naturals)])
       (match u
         [(list 'mem base index _ disp sym _ _)
-         #:when (and (not (eq? sym '__spill)) (or (and base (user-rsp? base)) (and index (user-rsp? index))))
+         #:when (and (not (spill-area? sym)) (or (and base (user-rsp? base)) (and index (user-rsp? index))))
          (unless (and (rsp? base) (not index) (not sym) (exact-integer? disp))
            (refuse x 'frame-access "an rsp-relative access must be [rsp + constant] inside the .frame area"))
          (define address-only? (memq (instr-mnemonic x) '(lea)))
@@ -1137,7 +1184,7 @@
          (define d* (if (instr? x) (step x d) d))
          (loop (append (for/list ([j (succs i)]) (cons j d*)) (cdr work)))])))
   depth)
-;; the allocator's slots follow rsp: [rsp + __spill + off] at depth d is off + d from rsp
+;; the allocator's slots follow rsp: [rsp + spill area + off] at depth d is off + d from rsp
 (define (rebase-spill-slots body frame name)
   (define depth (rsp-depths (list->vector body) frame name))
   (for/list ([x body] [d (in-vector depth)])
@@ -1146,8 +1193,8 @@
        (instr (instr-mnemonic x)
               (for/list ([u (instr-ops x)])
                 (match u
-                  [(list 'mem base index scale disp '__spill size decor)
-                   (list 'mem base index scale (+ disp d) '__spill size decor)]
+                  [(list 'mem base index scale disp (? spill-area? area) size decor)
+                   (list 'mem base index scale (+ disp d) area size decor)]
                   [_ u]))
               (instr-text x) (instr-line x))]
       [else x])))
@@ -1277,7 +1324,9 @@
              (define b (phys-base n))
              (hash-set! pvwidth b (max (hash-ref pvwidth b 128) (cadr i))))]
           [(list 'mem base index _ _ _ _ _) (walk (filter values (list base index)))]
-          [_ (void)]))))
+          [_ (void)])
+        ;; a mask register named only as a {k} decorator is a register of the function too
+        (walk (for/list ([d (operand-decors u)] #:when (eq? (car d) 'mask)) (cadr d))))))
   (for ([r (append (fn-ins f) (fn-outs f) (fn-inouts f))])
     (match r [(list* 'vreg cls name view _) (note-vreg! cls name (fn-line f) view)] [_ (void)]))
   (set! order (reverse order))

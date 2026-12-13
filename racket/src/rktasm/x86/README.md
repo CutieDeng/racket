@@ -50,6 +50,8 @@ gcc 编 harness + 已提交 `.S`，对 C/intrinsics oracle 差分 + KAT + `BENCH
   写掩码（MASK1）与广播伪操作数剔出语法操作数列表，掩码寄存器计为 use、合并掩码（无 `{z}`）计为目标的
   use；分配器给 k1–k7 着色并改写修饰；回读比对归一化 llvm-objdump 打印的 `vpcmp{eq,lt,…}` 别名。
   VAES/VPCLMULQDQ 没有嵌入广播（`{1toN}` 对 `vaesenc` 非法，用 `vbroadcasti32x4` 到寄存器）。
+  修饰是否适用由指令形式决定（见「操作数文法与逐字段校验」）：写掩码与 `{z}` 只在第一个操作数上，
+  `{1toN}` 的 N 必须等于该形式的元素个数，`{sae}`/`{rn-sae}` 等选中表里带 SAE/舍入的形式。
 
 - `.simd sse|avx2|avx512`（函数内）：向量池 16 或 32 个寄存器。xmm16–31 只有 EVEX 编码：虚拟寄存器只要
   出现在一条对其操作数没有 EVEX 形式的指令里（不带 VEX 前缀的指令，或同名助记符下没有 AVX-512 形式的
@@ -66,7 +68,11 @@ gcc 编 harness + 已提交 `.S`，对 C/intrinsics oracle 差分 + KAT + `BENCH
 - 分配器把清零惯用法（`xor r, r`、`sub r, r`、`pxor/vpxorq x, x`）视为纯定义而非读取（否则一个在出口处
   `xor d.ret, d.ret` 的 out 寄存器会从入口一直活到出口）；寄存器不足时错误信息列出压力点的活跃值。
 - 溢出：着色失败时分配器选压力点上"活跃最久、提及最少"的值放进帧槽（每次读取前装入短命临时量、每次定义后
-  存回；GPR 8 B、向量 64 B 槽，用 `mov`/`vmovdqu64`/`kmovq`，不动标志位，adc/adox 链安全），重做分配直到成功；
+  存回；GPR 8 B、向量 64 B 槽，用 `mov`/`vmovdqu64`/`kmovq` 或 `kmovw`，不动标志位，adc/adox 链安全），重做分配直到成功；
+  掩码的搬运指令按函数用到的指令集选：函数里有 AVX512BW 形式的指令（按匹配到的形式的 isa-set 判定）时用
+  `kmovq`（64 位，AVX512BW 才有）；没有时用 `kmovw`（AVX512F，只搬 16 位并清高位），条件是写该掩码的每条
+  指令都属于 AVX512F/DQ/CD（这些指令集的掩码结果至多 16 位、高位为 0）；有一条不属于（例如
+  AVX512_BITALG 的 `vpshufbitqmb`）就报错 `mask-spill`，不猜宽度。
   溢出区放在 `.frame` 区之上，发射器自动扩帧。`driver/x86-as.rkt --dump-alloc` 打印 `spilled name@off`。
 - `.call NAME(a, b, …)`：SysV 调用（≤6 个寄存器实参；实参先进临时量再进 rdi rsi rdx rcx r8 r9，`[mem]`
   用 lea 取址），调用指令定义全部 caller-saved GPR、全部向量与掩码寄存器（跨调用活跃的值自动落到
@@ -173,6 +179,23 @@ rsp 以外的每个通用寄存器、xmm0–31、k0–7 必须恰好属于 calle
 `mul`/`div`/`cqo` 等对 rdx 的隐式写不记录（内核里它们是临时值，记录会全部是误报），所以这类函数若确实
 经 rdx 返回，没有任何提示。
 
+其他已知限制（如实记录，本后端当前不处理）：
+
+- `.simd` 只决定向量寄存器池（xmm/ymm/zmm 及其个数），不约束函数体使用的指令集：`.simd sse` 的函数里写
+  AVX-512 指令照常通过，只要其指令集在 `config/x86-isa-levels.rktd` 的任一级别或扩展里。
+- 标号 ± 加数的 rip 相对寻址（`[rip + L + N]`）位移是否溢出 32 位，解析层不知道标号间距离，不检查；
+  溢出时由 clang 在汇编期报错，构建失败，不产生错误的目标码。
+- `call`/`.call` 的目标只能是本文件的函数名或本文件未定义的名字（外部符号）；目标是任一函数的标号或
+  `.rodata` 块名时报错（函数内 call 未建模：返回地址压栈、rsp 跟踪、被调处的返回都未覆盖）。
+- 标号发射为 `.L<函数名>_<标号>`，不同函数的标号可能得到同一个发射名（函数 `_a` 的 `b_c` 与函数 `_a_b`
+  的 `c`）；解析结束时对全文件的发射名（函数名、块名、标号发射名）做唯一性检查，撞名报错并指明两处来源，
+  不改变改名方案。
+- `config/x86-assembler-names.rktd` 的 `gas` 组（30 个名字）凭记忆列出，未对照 GNU as 源码；`llvm` 组由
+  `driver/x86-asm-names-gen.rkt` 从 LLVM 源码生成。
+- `immediate-semantic-range` 只记录不拦截；其规则依据手册文本，未在硬件上逐条执行验证。
+- 掩码寄存器溢出用 `kmovw` 存取 16 位：依据是手册语义（写掩码的指令全属 AVX512F/DQ/CD 时结果至多 16 位、高位为 0），未在支持 AVX-512
+  的硬件上执行验证。
+
 ## 诊断分级
 
 分配器的诊断是记录（`x86/util/diag.rkt`）：类别 id、级别、函数名、行号、指令文本、说明。两级：
@@ -181,16 +204,19 @@ rsp 以外的每个通用寄存器、xmm0–31、k0–7 必须恰好属于 calle
   `unmodelled-state` `unmodelled-branch` `indirect-jump` `indirect-call` `implicit-register` `frame-access`
   `rsp-at-depth` `rsp-change` `rsp-unbalanced` `call-alignment` `ret-operand` `falls-off-end` `signature`
   `register-class` `rex-conflict` `out-of-registers` `operand-conflict` `mask-k0` `mask-zeroing`
-  `no-evex-form` `call-arguments` `duplicate-label` `internal`。`internal` 不是对输入的诊断：分配过程中
+  `no-evex-form` `call-arguments` `duplicate-label` `decorator` `memory-size` `operand-width`
+  `immediate-range` `mask-spill` `internal`。`internal` 不是对输入的诊断：分配过程中
   任何非诊断异常都被 `allocate-fn` 包成这一类，消息带函数名、函数所在行和「internal error」字样。驱动
   对解析与分配的诊断打印一行 `FILE: error: …`（不带调用栈），对其他异常打印
-  `FILE: internal error while <阶段> …`，退出码均为 1。
+  `FILE: internal error while <阶段> …`，退出码均为 1。输入文件不存在或读不了是命令行的错误，
+  打印 `FILE: error: cannot read the input file: …`（输入是目录时说明 `it is a directory`）；`-o` 的路径
+  写不了同样是 `FILE: error: cannot write the output file OUT: …`。
 - `suspicious`（可能的混淆代码）：分配结果正确，写法通常是笔误或掩盖了笔误。记录随 `alloc-result` 的
   `diagnostics` 字段返回，分配器不打印、不决定如何处置，输出的汇编与是否记录无关。
 
 处置由调用方的策略决定（`x86/util/diag-policy.rkt` 的 `make-diagnostic-policy`，分配器不引用它）：每个 suspicious 类别取
 `ignore`（丢弃）、`report`（打印到 stderr，输出与退出码不变）或 `error`（打印，不写输出，退出码 1）。
-各类别的默认动作是数据：`config/x86-diagnostics.rktd`（`(CATEGORY ACTION "说明")`，当前全部为 `report`），由
+各类别的默认动作是数据：`config/x86-diagnostics.rktd`（`(CATEGORY ACTION "说明")`，当前除 `isa-beyond-simd-level` 为 `error` 外均为 `report`），由
 `x86/component/diag.rkt` 的 `load-diagnostic-table` 读入并校验（必须恰好列出分配器能记录的全部类别
 `suspicious-category-ids`，动作合法，不重复）。
 驱动选项覆盖数据文件：`--suspicious-default ACTION`（所有类别取同一动作）、`--suspicious CATEGORY=ACTION`（可重复，优先）；
@@ -208,6 +234,25 @@ rsp 以外的每个通用寄存器、xmm0–31、k0–7 必须恰好属于 calle
 | `unreachable-code` | 从入口没有路径到达的指令（每段只记第一条；`ud2/ud0/ud1/udb` 之后不继续） | `ret` 之后没有标号的指令 |
 | `callee-saved-not-restored` | `.save none` 的函数（含分配结果）写了 callee-saved 寄存器，发射器不保存恢复 | `.save none` / `mov rbx, 1` |
 | `sse-avx-mix` | 用到 ymm/zmm 的函数里有不带 VEX 前缀的向量指令（每个函数记第一条）：多数处理器上有状态切换代价，且该写保留寄存器 128 位以上的旧值 | `vmovdqu ymm1, [p]` 之后 `movdqa xmm2, xmm3` |
+| `isa-beyond-simd-level` | 匹配到的指令形式的 isa-set 不在 `config/x86-isa-levels.rktd` 列出的集合里（见下「指令集白名单」）。代码在有该指令集的处理器上正确，所以是 suspicious 而不是 error 级；默认动作取 `error`，命令行可改 | `vaddbf16 zmm1, zmm2, zmm3`、`vpdpbusd zmm1, zmm2, zmm3`、`vsm4key4 …`、`add rax, rbx, rcx`、`rdrand rax` |
+| `immediate-semantic-range` | 立即数装得进字段、编码照写，但处理器对它的处理与字面不同（规则是数据：`x86/util/operand-check.rkt` 的 `immediate-meanings`；记录的消息写出处理器的实际行为）。`shl`/`shr`/`sar`：计数按 5 位（64 位操作数 6 位）掩码，掩码改变了计数、或掩码后计数不小于操作数位宽（8/16 位操作数的 8…31/16…31：全部位移出，结果与操作数无关）时记录。`rol`/`ror`：掩码后计数不小于位宽时等价于按位宽取模后的循环，记录。`rcl`/`rcr` 循环的是操作数加 CF 共 位宽+1 位：8/16 位操作数的计数 0…8/0…16 不记录（计数等于位宽是独立的有效循环），9…31/17…31 记录（处理器按 9/17 取模）。`shld`/`shrd`：计数 0…位宽 不记录（16 位操作数计数 16 有定义，目的操作数变为源操作数；依据是手册 Operation 段以 COUNT > SIZE 判定未定义），16 位操作数计数 17…31 记录为结果和标志未定义。`bt` 类立即数位偏移按位宽取模；元素下标、比较谓词、舍入控制、128 位通道号超出指令定义的取值时记录。本类别只记录不拦截（默认处置 `report`，可由 `--suspicious` 改为 `error`） |
+
+### 指令集白名单
+
+`config/x86-isa-levels.rktd` 列出函数可以使用而不被记录的 isa-set（XED 表里的名字），由
+`x86/component/spec.rkt` 读入并校验（三个级别各出现一次、名字不重复），`x86/util/spec.rkt` 的
+`form-beyond-simd-levels?` 只做查表：
+- `(level sse …)`、`(level avx2 …)`、`(level avx512 …)`：按 x86-64 psABI 的微架构级别 v2/v3/v4 列出各级新增的集合
+  （sse：基线整数指令、x87、MMX、SSE–SSE4.2、POPCNT、CMPXCHG16B、LAHF；avx2：AVX、AVX2、BMI1、BMI2、F16C、FMA、
+  LZCNT、MOVBE、XSAVE；avx512：AVX512F/BW/CD/DQ 的各向量长度）。
+- `(extension …)`：级别之外、调用方在运行时检测的集合，即 `racket/src/crypto/rktcrypto_cpu.c` 的
+  AESNI、PCLMUL、SHA、VAES、VPCLMULQDQ、BMI2ADX、IFMA 对应的 isa-set。新增一项时同时加运行时检测。
+
+`.simd` 选的是向量寄存器池，不是函数体的指令集声明：现有内核在默认级别（sse）的函数里对 zmm0–zmm15 用
+AVX-512 指令，由调用方检测 CPU。所以判定是「isa-set 在任一级别或扩展列表里」，与函数自己的 `.simd` 无关；
+级别分开列是为以后函数能声明所需指令集时使用。每条指令的 isa-set 可用 `--dump-usedef` 查看。表里其余的集合
+（AVX10.2、APX、AMX、AVX512_VBMI/VNNI/FP16/BITALG/…、GFNI、SHA512、SM3/SM4、XOP、系统指令等）一律记
+`isa-beyond-simd-level`。
 
 `value-independent-idiom` 的写法清单（按手册逐条核对：两个源是同一寄存器，或立即数决定结果）：
 `sbb r, r`（结果是 −CF）；`pcmpeq{b,w,d,q} x, x`、`vpcmpeq* d, s, s`（含写掩码寄存器的 EVEX 形式）、
@@ -259,10 +304,82 @@ rsp 相对访问、函数末尾落空等——这些会产生错码。
 生成的表比原来多 1 个类，原有 1932 个类逐项不变。`x86/data/xed-x86.rktd` 不入库，需要重新生成才有
 `prefetchw`；旧表下它仍按未知指令报错。
 
-内存操作数的各部分必须能组成一个地址（基址 + 变址*比例 + 位移 + 符号，各至多一个），否则解析报错，
-不再丢弃：第三个寄存器、第二个带比例的变址、被减的寄存器或符号（`[a - b]`）、第二个符号、`rip` 与其他
-寄存器并用。`[a - 8]`（减号后有空格）现在接受。`{z}` 不跟写掩码时报错（`mask-zeroing`；汇编器会无声
-丢掉它）。
+## 操作数文法与逐字段校验
+
+解析层只接受文法内的写法。操作数串先切成记号（标识符、数字串、`[ ] { } + - * ,`），任何别的字符报错；
+每个记号必须被下面某条规则消费，剩余记号、悬空运算符、空操作数都是 `x86-parse` 错误（带行号）。发射器
+（`x86/util/emit.rkt`）只从解析出的结构打印，源文本不会原样到达汇编器。
+
+```
+operands := [ operand { "," operand } ]
+operand  := register decor*                        寄存器 / 虚拟寄存器
+          | [ "-" ] NUMBER                          立即数
+          | [ SIZE "ptr" ] "[" address "]" decor*   内存
+          | SYMBOL                                  标号（跳转目标）
+          | "{" rounding "}"                        并入它前面的向量寄存器操作数，其后不能再有向量寄存器
+address  := [ "-" ] term { ( "+" | "-" ) term }
+term     := register [ "*" ( 1 | 2 | 4 | 8 ) ] | [ "-" ] NUMBER | SYMBOL
+decor    := "{" ( "z" | 掩码寄存器 | "1to" N ) "}"       N: 2 4 8 16 32；大小写均可（{K1}{Z}、{1TO16}、{RN-SAE}），输出为小写
+rounding := "sae" | "rn-sae" | "rd-sae" | "ru-sae" | "rz-sae"
+SIZE     := byte | word | dword | qword | xmmword | ymmword | zmmword | tbyte
+NUMBER   := "0" | 非零数字 数字* | "0x" 十六进制数字+
+```
+
+数字：十进制（不带前导 0）与 `0x`/`0X` 十六进制。`08`、`010`（汇编器按八进制读）、`0b101`、`12h`、`1e3`、
+`0x`、`1_000` 一律报错。`${expr}` 在解析前已展开成十进制，负的结果可以直接跟在 `+`/`-` 后面
+（`[q.p + -8]`）。`.frame`、`.p2align`/`.align`、`.rodata` 的 `align=` 与数据行用同一数字文法；`.rodata`
+块里只接受 `.byte .word .short .long .int .quad` 行，每个值必须落在该指示符的位宽内（有符号或无符号）。
+对齐是 2 的幂且不超过 2^31（`.p2align` 的指数不超过 31）：汇编器拒绝更大的值（clang 对 `.p2align 32` 报
+invalid alignment value，对 `.align 4294967296` 报 alignment must be smaller than 2**32）。
+
+舍入/SAE 修饰的位置只有一处：最后一个向量寄存器操作数之后（`vaddpd zmm, zmm, zmm, {rn-sae}`、
+`vcmppd k, zmm, zmm, {sae}, 2`、`vcvtsi2sd xmm, xmm, {rn-sae}, rax`、`vcvtsd2si rax, xmm, {rn-sae}`）。表里全部带
+`AVX512_ROUND()`/`SAE()` 的形式按这一位置各生成一条（含写掩码变体，共 600 条），clang 全部接受、反汇编全部一致。
+
+解析时校验（与指令无关）：
+- 地址寄存器：基址是 64 位通用寄存器（或 `q.` 视图）或 `rip`；变址是 64 位通用寄存器（`rsp` 除外）或
+  向量寄存器；32/16/8 位寄存器、掩码寄存器不能出现在地址里（本后端没有地址尺寸前缀）。`rip` 不能与变址
+  并用，也不能作变址。无基址的 `[r*1]` 记为基址 `r`（发射和编码都是基址）。
+- 比例只能是 1、2、4、8，写在寄存器后面（`r*8`）。
+- 位移：各数字项求和后必须在有符号 32 位内；带符号的常量部分同样。没有寄存器也没有符号的地址（`[0]`、
+  `[16]`）是 32 位绝对地址，照写发射。
+- 符号：只能写成 `[rip + 名字 ± 常量]`，名字必须在本文件内有定义：`.rodata` 块名、函数名，或所在函数的
+  标号（发射为该函数的局部标号 `.L<函数>_<标号>`）。其他函数的标号、文件外的符号报错；函数里的标号不能
+  与文件里的块名或函数名相同。
+- 立即数必须在 64 位内（[-2^63, 2^64)）。
+- 修饰：每种至多一次；写掩码必须是 k 寄存器；`{1toN}` 只能跟在内存操作数后。
+- 名字：函数名、`.rodata` 块名、标号、`.call` 目标、作为操作数的符号不能是汇编器或 C 预处理器另有读法的
+  名字（大小写不敏感）：发射器把函数名、块名、调用目标原样写进 `.S`（`NAME:`、`[rip + NAME]`、
+  `call NAME@PLT`），汇编器会把寄存器名、关键字读成别的东西（`.rodata riz` 的 `[rip + riz]` 被汇编成无重定位
+  的 `[0]`），预处理器会替换宏名。名字表是数据 `config/x86-assembler-names.rktd`（`x86/component/spec.rkt` 读入）：
+  `llvm` 组由 `driver/x86-asm-names-gen.rkt` 从 LLVM 源码树生成（X86RegisterInfo.td 的全部寄存器名、
+  X86AsmParser.cpp 的 db 别名、Intel 运算符、尺寸关键字），`gas` 组是 GNU as 另有的名字（凭记忆列出，未对照
+  源码或汇编器），`preprocessor` 组是不带下划线的预定义宏（`linux`、`unix`、`i386`）。以两个下划线、或下划线加
+  大写字母开头的名字整类属于 C 实现，按规则拒绝。函数名是不含 `.` 的标识符。函数名与块名在文件内不能重复。
+  分配器的溢出槽在结构里用一个专用类型的值（`spill-area`）标记，不是符号，任何名字的用户符号都不会被当成它。
+
+按指令形式校验（`x86/util/spec.rkt` 的 `form-admits-*`，由 `match-form` 用来筛选形式；找不到形式时
+`x86/util/operand-check.rkt` 给出原因）：
+- 通用寄存器宽度（`operand-width`）：表里 GPRv（及宽度码 v 的内存操作数）是操作数尺寸 16/32/64，同一条
+  指令里必须一致；GPRz 在操作数尺寸 16 时为 16、否则 32（`movsxd rax, ecx`）；GPRy 在操作数尺寸 64 时为
+  64、否则 32（`crc32 eax, cx`）。`mov rax, edx`、`add q.a, dword ptr [p]` 报错。8 位物理寄存器不再匹配
+  GPRv 形式。
+- 向量变址：只有表里带 VSIB 的形式（gather/scatter）接受向量变址，其他指令报 `no-form`。
+- 尺寸关键字（`memory-size`）：表给出该形式内存操作数字节数时，关键字必须相等（带 `{1toN}` 时关键字指一个
+  元素）；关键字参与形式选择（`vcvtpd2ps xmm, ymmword ptr [p]` 选 256 位源的形式）。表不给宽度的操作数
+  （`lea` 等只取地址的）不比较。
+- 修饰（`decorator`）：写掩码和 `{z}` 只在第一个操作数上；`{z}` 要求该形式的掩码操作数标有 ZEROSTR；
+  `{1toN}` 要求形式带 BROADCAST_ENABLED 且 N = 向量长度 / 元素位宽（NELEM_HALF/QUARTER 的形式再除以 2/4）；
+  `{rn-sae}` 等要求形式的模式含 `AVX512_ROUND()`，`{sae}` 要求含 `SAE()`；不带这类修饰的指令不会匹配到
+  这两种形式。
+- 立即数（`immediate-range`）：模式里的 `SIMM8()`（8 位，符号扩展到操作数尺寸）、`SIMMz()`（操作数尺寸 16
+  时 16 位，否则 32 位，符号扩展）、`UIMM8()`/`SE_IMM8()`/`UIMM8_1()`（8 位）、`UIMM16()`、`UIMM32()`、
+  `UIMMv()`（操作数尺寸，`mov r64, imm64`）给出字段宽度；操作数尺寸取自显式的可变宽度操作数，BYTEOP 形式
+  为 8，`DF64()` 的形式（`push`）为 64。值按操作数位宽的有符号或无符号写法都接受（`add eax, 0xffffffff`
+  与 `add eax, -1` 相同），但这些位必须等于字段符号扩展后的结果：`add rax, 0x80000000`、`mov al, 300`、
+  `shl rax, 256`、`mov qword ptr [p], 0x80000000` 报错。只要操作数匹配的某个形式装得下就接受（汇编器在
+  这些形式里按值选编码）；宽度定不出来时报错。
+
 
 正文改动 rsp：分配器沿控制流计算每条指令处 rsp 相对序言结束时的位移，溢出槽的 `[rsp + off]` 按该位移
 修正。可跟踪的写法：64 位操作数的 `push`/`pop`、`pushfq`/`popfq`、`sub/add rsp, 常量`、

@@ -10,7 +10,9 @@
 (define current-fn (make-parameter #f))
 ;; byte offset of the allocator's spill slots from rsp (above the .frame area)
 (define current-spill-base (make-parameter 0))
-(define (label->text n) (if (current-fn) (format ".L~a_~a" (current-fn) n) (symbol->string n)))
+(define (label->text n) (if (current-fn) (local-label-name (current-fn) n) (symbol->string n)))
+;; labels of that function: a symbol of an address that is one of them prints as the label
+(define current-labels (make-parameter '()))
 
 
 (define (decor->text d)
@@ -18,8 +20,11 @@
     [(list 'z) "{z}"]
     [(list 'bcst n) (format "{1to~a}" n)]
     [(list 'mask r) (format "{~a}" (reg->text r))]
-    [(list 'raw s) s]))
-(define (decors->text ds) (apply string-append (map decor->text ds)))
+    ;; {sae} / {rn-sae}: printed as an operand of its own after the register it belongs to
+    [(list 'round mode) (format ", {~a}" mode)]))
+(define (decors->text ds)
+  (define-values (round others) (partition (lambda (d) (eq? (car d) 'round)) ds))
+  (apply string-append (map decor->text (append others round))))
 (define (reg->text r)
   (match r
     [(list 'reg n) (symbol->string n)]
@@ -33,13 +38,14 @@
     [(list 'imm n) (if (< n 0) (format "-0x~a" (number->string (- n) 16)) (format "0x~a" (number->string n 16)))]
     [(list 'label n) (label->text n)]
     [(list 'mem base index scale disp0 sym0 size decor)
-     ;; spill slots: [rsp + __spill + off] -> [rsp + (base + off)]
-     (define-values (disp sym) (if (eq? sym0 '__spill) (values (+ disp0 (current-spill-base)) #f) (values disp0 sym0)))
+     ;; spill slots: [rsp + spill area + off] -> [rsp + (base + off)]
+     (define-values (disp sym) (if (spill-area? sym0) (values (+ disp0 (current-spill-base)) #f) (values disp0 sym0)))
      (define parts
        (append (if base (list (reg->text base)) '())
                (if index (list (if (= scale 1) (reg->text index) (format "~a*~a" (reg->text index) scale))) '())
-               (if sym (list (symbol->string sym)) '())
-               (if (zero? disp) '() (list (if (< disp 0) (format "-~a" (- disp)) (number->string disp))))))
+               (if sym (list (if (memq sym (current-labels)) (label->text sym) (symbol->string sym))) '())
+               ;; an address of nothing but a displacement prints it, zero too ([0])
+               (if (and (zero? disp) (or base index sym)) '() (list (if (< disp 0) (format "-~a" (- disp)) (number->string disp))))))
      (define inner (string-join parts " + "))
      (string-append (if size (format "~a ptr " size) "")
                     "[" (regexp-replace* #rx"\\+ -" inner "- ") "]"
@@ -107,7 +113,8 @@
                  [above (* 8 (add1 (length saves)))])   ; return address + pushes
             (+ na (modulo (- above) a))))))
   (when (> frame 0) (fprintf out "        sub     rsp, ~a\n" frame))
-  (parameterize ([current-fn name] [current-spill-base spill-base])
+  (parameterize ([current-fn name] [current-spill-base spill-base]
+                 [current-labels (for/list ([x (fn-body f)] #:when (label? x)) (label-name x))])
   (for ([x (fn-body f)])
     (cond
       [(label? x) (fprintf out "~a:\n" (label->text (label-name x)))]

@@ -42,7 +42,21 @@
          memory-operand-bytes
          widen-address-reads
          form-64-bit-mode?
-         unmodelled-state-instruction?)
+         unmodelled-state-instruction?
+         assembler-reserved-name?
+         user-gpr-width
+         assembler-operand-widths
+         datum->assembler-names
+         datum->isa-classes
+         form-admits-decorators?
+         form-admits-memory-sizes?
+         form-admits-operand-widths?
+         form-broadcast-count
+         form-rounding
+         form-zeroing?
+         form-beyond-simd-levels?
+         form-needs-avx512bw?
+         form-writes-short-mask?)
 
 ;; Intel-syntax mnemonics whose XED class name differs
 (define iclass-aliases '((ret . RET_NEAR) (call . CALL_NEAR) (retf . RET_FAR)))
@@ -205,9 +219,9 @@
               (eq? n (operand-shape-fixed shape))
               (let ([cls (operand-shape-class shape)] [w (operand-shape-width shape)])
                 (and (or (eq? cls 'any) (eq? cls (car i)))
-                     (or (not w) (eq? w 'v) (equal? w (cadr i))
+                     (or (not w) (equal? w (cadr i))
                          ;; `v` gpr operand sizes: 16/32/64
-                         (and (eq? cls 'gpr) (eq? w 'v) (memv (cadr i) '(16 32 64))))))))]
+                         (and (eq? w 'v) (memv (cadr i) '(16 32 64)) #t))))))]
     [('reg (list* 'vreg cls _ view _))
      (define c (operand-shape-class shape))
      (define w (operand-shape-width shape))
@@ -412,8 +426,197 @@
                         [(list* 'vreg 'gpr _ view _) (case view [(q) 8] [(d) 4] [else #f])]
                         [_ #f]))]
                    [else #f])))))
+;; The general-purpose operands of one instruction share its operand size. The table names the
+;; operands that follow it: GPRv (and memory width v) is the operand size, 16, 32 or 64; GPRz
+;; (width z) is 16 at operand size 16 and 32 otherwise (movsxd rax, ecx); GPRy (width y) is 64 at
+;; operand size 64 and 32 otherwise (crc32 eax, cx). Operands of one kind agree, and the kinds
+;; agree with each other; a memory operand without a size keyword takes part with no width.
+;; A memory operand that follows the operand size takes a keyword of one of those sizes or none.
+;;
+;; The assembler takes fewer widths than the table for some instructions
+;; (assembler-operand-widths: the encodings exist, the Intel-syntax assembler refuses to spell
+;; them - and bswap of a 16-bit register has an undefined result): the form is not admitted,
+;; so the instruction has no form.
+(define assembler-operand-widths
+  ;; mnemonic, width of the second operand this is about (#f: any, or there is none), widths
+  ;; the first operand may have
+  '((movzx 16 32 64) (movsx 16 32 64) (movsxd #f 64) (bswap #f 32 64)))
+(define (user-gpr-width u)
+  (match u
+    [(list* 'reg n _) (let ([i (reg-name-info n)]) (and i (eq? (car i) 'gpr) (cadr i)))]
+    [(list* 'vreg 'gpr _ view _) (case view [(q) 64] [(d) 32] [(w) 16] [(b) 8])]
+    [(list 'mem _ _ _ _ _ size _) (case size [(byte) 8] [(word) 16] [(dword) 32] [(qword) 64] [else #f])]
+    [_ #f]))
+(define (form-admits-operand-widths? mnemonic f u-ops)
+  (define rule (assq mnemonic assembler-operand-widths))
+  (and (or (not rule) (null? u-ops)
+           (let ([src (and (pair? (cdr u-ops)) (user-gpr-width (cadr u-ops)))] [explicit (form-explicit-operands f)])
+             ;; a source without a size keyword has the width of the form
+             (define src* (or src (and (= (length explicit) 2)
+                                       (case (list-ref (cadr explicit) 3) [(w) 16] [(b) 8] [(d) 32] [else #f]))))
+             (or (and (cadr rule) (not (eqv? src* (cadr rule))))
+                 (and (memv (user-gpr-width (car u-ops)) (cddr rule)) #t))))
+       (form-admits-operand-widths*? f u-ops)))
+(define (form-admits-operand-widths*? f u-ops)
+  (define sized-right?
+    (for/and ([op (form-explicit-operands f)] [u u-ops])
+      (match u
+        [(list 'mem _ _ _ _ _ size _)
+         #:when (and size (regexp-match? #rx"^MEM" (symbol->string (car op))) (memq (list-ref op 3) '(v y z)))
+         (and (memq size '(word dword qword)) #t)]
+        [_ #t])))
+  (define groups (make-hasheq))   ; v y z -> widths seen
+  (for ([op (form-explicit-operands f)] [u u-ops])
+    (define role (symbol->string (car op)))
+    (define code
+      (cond [(regexp-match? #rx"^MEM" role) (and (memq (list-ref op 3) '(v y z)) (list-ref op 3))]
+            [(and (regexp-match? #rx"^REG" role) (list-ref op 1)
+                  (regexp-match #rx"^V?GPR(v|y|z)" (symbol->string (list-ref op 1))))
+             => (lambda (m) (string->symbol (cadr m)))]
+            [else #f]))
+    (define width
+      (match u
+        [(list* 'reg n _) (let ([i (reg-name-info n)]) (and i (eq? (car i) 'gpr) (cadr i)))]
+        [(list* 'vreg 'gpr _ view _) (case view [(q) 64] [(d) 32] [(w) 16] [(b) 8])]
+        [(list 'mem _ _ _ _ _ size _) (case size [(byte) 8] [(word) 16] [(dword) 32] [(qword) 64] [else #f])]
+        [_ #f]))
+    (when (and code width) (hash-update! groups code (lambda (l) (if (memv width l) l (cons width l))) '())))
+  (define v (hash-ref groups 'v '())) (define y (hash-ref groups 'y '())) (define z (hash-ref groups 'z '()))
+  (and sized-right? (<= (length v) 1) (<= (length y) 1) (<= (length z) 1)
+       (andmap (lambda (w) (memv w '(16 32 64))) v)
+       (andmap (lambda (w) (memv w '(32 64))) y)
+       (andmap (lambda (w) (memv w '(16 32))) z)
+       (or (null? v)
+           (and (or (null? z) (= (car z) (if (= (car v) 16) 16 32)))
+                (or (null? y) (= (car y) (if (= (car v) 64) 64 32)))))
+       #t))
+;; Does every size keyword of the operands name the size the table gives the form's memory
+;; operand? (vcvtpd2ps xmm, ymmword ptr [p] is the 256-bit source form, not the 128-bit one;
+;; with {1toN} the keyword names one element.) A width the table does not give - address-only
+;; operands - is not compared, and neither is one that follows the operand size (codes v y z):
+;; form-admits-operand-widths? compares those with the other operands.
+(define (form-admits-memory-sizes? mnemonic f u-ops)
+  (define explicit (form-explicit-operands f))
+  (for/and ([u u-ops] [i (in-naturals)])
+    (match u
+      [(list 'mem base index scale disp sym size decor)
+       #:when (and size (< i (length explicit)) (not (memq (list-ref (list-ref explicit i) 3) '(v y z))))
+       (define plain (for/list ([o u-ops] [j (in-naturals)])
+                       (if (= i j) (list 'mem base index scale disp sym #f decor) o)))
+       (define table (memory-operand-bytes mnemonic f plain i))
+       (or (not table) (= table (memory-operand-bytes mnemonic f u-ops i)))]
+      [_ #t])))
 ;; is the form encodable in 64-bit mode?
 (define (form-64-bit-mode? f) (not (regexp-match? #rx"not64" (list-ref f 5))))
+
+;; ---------------------------------------------------------------- names the assembler reserves
+;; The emitter prints the names of functions, constant blocks and call targets as symbols, into
+;; a .S file the C preprocessor reads first. The assemblers read some words as registers, size
+;; keywords or operators instead (case-insensitively), and the preprocessor replaces its
+;; macros, whatever the source meant. The words are data (config/x86-assembler-names.rktd, with
+;; where they come from); the names that start with two underscores or an underscore and a
+;; capital letter are the C implementation's as a class, and refused as one.
+(define (assembler-reserved-name? name)
+  (define s (if (symbol? name) (symbol->string name) name))
+  (define n (string->symbol (string-downcase s)))
+  (and (or (regexp-match? #rx"^_[_A-Z]" s) (reg-name-info n) (assembler-name-kind n)) #t))
+;; the data file -> hasheq name -> kind. ((GROUP "source" (KIND NAME ...) ...) ...)
+(define (datum->assembler-names groups)
+  (define h (make-hasheq))
+  (for ([g groups])
+    (match g
+      [(list* (? symbol? group) (? string? source) (list (list* (? symbol? kinds) namess) ...))
+       (for ([kind kinds] [names namess])
+         (for ([n names])
+           (unless (and (symbol? n) (regexp-match? #px"^[a-z_][a-z0-9_]*$" (symbol->string n)))
+             (error 'x86-assembler-names "~a ~a: ~s is not a lower-case identifier" group kind n))
+           (hash-set! h n kind)))]
+      [_ (error 'x86-assembler-names "bad group ~s" (if (pair? g) (car g) g))]))
+  (when (zero? (hash-count h)) (error 'x86-assembler-names "the table is empty"))
+  h)
+
+;; ---------------------------------------------------------------- instruction sets of the levels
+;; the data file -> hasheq isa-set -> level name or 'extension.
+;; ((level NAME ISA ...) ... (extension ISA ...) ...); the levels are exactly the .simd levels
+(define simd-level-names '(sse avx2 avx512))
+(define (datum->isa-classes entries)
+  (define h (make-hasheq))
+  (define (add! cls names)
+    (for ([n names])
+      (unless (symbol? n) (error 'x86-isa-levels "~s is not an instruction-set name" n))
+      (when (hash-ref h n #f) (error 'x86-isa-levels "~a is listed twice" n))
+      (hash-set! h n cls)))
+  (define levels
+    (for/list ([e entries])
+      (match e
+        [(list* 'level (? symbol? name) names)
+         (unless (memq name simd-level-names) (error 'x86-isa-levels "unknown level ~a (the .simd levels are ~a)" name simd-level-names))
+         (add! name names) name]
+        [(list* 'extension names) (add! 'extension names) #f]
+        [_ (error 'x86-isa-levels "bad entry ~s" (if (pair? e) (car e) e))])))
+  (for ([l simd-level-names]) (unless (memq l levels) (error 'x86-isa-levels "level ~a is missing" l)))
+  (let ([dup (check-duplicates (filter values levels))]) (when dup (error 'x86-isa-levels "level ~a is given twice" dup)))
+  h)
+
+;; ---------------------------------------------------------------- decorators
+;; What the table says about the EVEX decorators of a form:
+;;   {1toN} on the memory operand  attribute BROADCAST_ENABLED; N is the form's vector length
+;;                                 over its element size, halved or quartered for the forms
+;;                                 whose memory operand is narrower than the vector (NELEM_HALF,
+;;                                 NELEM_QUARTER)
+;;   {rn-sae} {rd-sae} {ru-sae} {rz-sae}   pattern AVX512_ROUND()
+;;   {sae}                                 pattern SAE()
+;;   {z}                           the write-mask operand is marked TXT=ZEROSTR
+;; A form with AVX512_ROUND() or SAE() is the encoding with EVEX.b set on register operands: it
+;; is the form of an instruction written with the decorator, and of no other.
+(define (form-broadcast-count f)
+  (define p (list-ref f 5))
+  (define attrs (or (list-ref f 3) '()))
+  (define vl (form-vector-length f))
+  (define es (cond [(regexp-match #rx"ESIZE_([0-9]+)_BITS" p) => (lambda (m) (string->number (cadr m)))] [else #f]))
+  (define part (cond [(regexp-match? #rx"NELEM_FULL" p) 1] [(regexp-match? #rx"NELEM_HALF" p) 2]
+                     [(regexp-match? #rx"NELEM_QUARTER" p) 4] [else #f]))
+  (and (memq 'BROADCAST_ENABLED attrs) vl es part (quotient vl (* es part))))
+;; -> 'rounding (takes {rX-sae}), 'sae (takes {sae}) or #f
+(define (form-rounding f)
+  (define p (list-ref f 5))
+  (cond [(regexp-match? #rx"AVX512_ROUND\\(\\)" p) 'rounding]
+        [(regexp-match? #rx"SAE\\(\\)" p) 'sae]
+        [else #f]))
+(define (form-zeroing? f)
+  (for/or ([op (form-operands f)]) (and (eq? (list-ref op 1) 'MASK1) (eq? (list-ref op 4) 'TXT=ZEROSTR))))
+;; do the decorators the operands carry fit the form? (the shapes are matched elsewhere)
+;;   a write mask and {z} sit on the first operand; {z} needs a form that can zero
+;;   {1toN} sits on the memory operand of a form with that broadcast
+;;   a rounding decorator selects the rounding or the SAE form, and they take nothing else
+(define (form-admits-decorators? f u-ops)
+  (define round (for/or ([u u-ops]) (cond [(assq 'round (operand-decors u)) => cadr] [else #f])))
+  (and (for/and ([u u-ops] [i (in-naturals)])
+         (define ds (operand-decors u))
+         (and (or (= i 0) (not (or (assq 'mask ds) (assq 'z ds))))
+              (or (not (assq 'z ds)) (form-zeroing? f))
+              (cond [(assq 'bcst ds) => (lambda (d) (and (eq? (car u) 'mem) (eqv? (cadr d) (form-broadcast-count f))))]
+                    [else #t])))
+       (case (form-rounding f)
+         [(rounding) (and (memq round '(rn-sae rd-sae ru-sae rz-sae)) #t)]
+         [(sae) (eq? round 'sae)]
+         [else (not round)])))
+
+;; ---------------------------------------------------------------- instruction sets
+;; .simd declares the widest vector level a function is written for (sse, avx2, avx512). The
+;; Is the form's instruction set outside every .simd level and every listed extension
+;; (config/x86-isa-levels.rktd)? Such an encoding is correct on a CPU that has the set; nothing
+;; in the source or in the callers' CPU tests says the CPU does.
+(define (form-beyond-simd-levels? f)
+  (not (isa-set-class (form-isa-set f))))
+;; forms known to leave bits 16 and up of a mask register they write clear: the instruction sets
+;; whose vectors have at most 16 elements and whose mask instructions are 8 or 16 bits wide
+;; (AVX512F, AVX512DQ, AVX512CD, at any vector length). #f says nothing about the form.
+(define (form-writes-short-mask? f)
+  (regexp-match? #rx"^AVX512(F|DQ|CD)(_|$)" (symbol->string (form-isa-set f))))
+;; forms that exist only with AVX512BW (the 32- and 64-bit mask instructions among them)
+(define (form-needs-avx512bw? f)
+  (regexp-match? #rx"^AVX512BW" (symbol->string (form-isa-set f))))
 
 ;; ---------------------------------------------------------------- use/def
 ;; -> (values uses defs flags-read flags-written) where uses/defs are user operands or
@@ -478,8 +681,15 @@
 (provide (struct-out x86-spec-impl)
          match-form
          spec-forms
-         spec-category)
+         spec-category
+         assembler-name-kind
+         isa-set-class)
 (define-interface x86-spec
   (match-form mnemonic u-ops)
   (spec-forms mnemonic)
-  (spec-category mnemonic))
+  (spec-category mnemonic)
+  ;; lower-case symbol -> what the assemblers read the name as (a kind of
+  ;; config/x86-assembler-names.rktd), or #f for a name they leave to the program
+  (assembler-name-kind name)
+  ;; isa-set of a form -> the .simd level that has it (sse avx2 avx512), 'extension, or #f
+  (isa-set-class isa))

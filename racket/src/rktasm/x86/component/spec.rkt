@@ -9,7 +9,7 @@
 (require racket/list racket/string racket/match
          "../../system/util/config.rkt")
 ;; match-form, spec-forms: forwarders of the interface (x86/util/spec.rkt)
-(provide make-x86-spec-implementation match-form spec-forms spec-category form-isa-set form-flags form-operands
+(provide make-x86-spec-implementation match-form spec-forms spec-category assembler-name-kind isa-set-class form-isa-set form-flags form-operands
          (struct-out operand-shape) classify-lookup instr-use-def
          reg-name->class reg-name-info gpr64-names form-evex? operands-need-evex? canonical-mnemonic)
 
@@ -49,10 +49,27 @@
                  #:when (let ([shapes (form-shapes f)])
                           (and (= (length shapes) (length u-ops))
                                (andmap operand-matches? shapes u-ops)
+                               (form-admits-decorators? f u-ops)
+                               (form-admits-operand-widths? mnemonic f u-ops)
+                               (form-admits-memory-sizes? mnemonic f u-ops)
                                (or (not needs-mask?) (form-accepts-mask? f))
                                (or needs-mask? (not (form-requires-mask? f)))
                                (not (and (form-requires-mask? f)
                                          (for/or ([u u-ops]) (and (assq 'z (operand-decors u)) #t)))))))
         f))
     (and (pair? cands) (argmin (lambda (f) (form-rank f u-ops)) cands)))
-  (x86-spec-impl match-form spec-forms spec-category))
+  ;; ---------------------------------------------------------------- data of the config directory
+  (define (read-all path) (call-with-input-file path (lambda (p) (let loop () (let ([d (read p)]) (if (eof-object? d) '() (cons d (loop))))))))
+  ;; names the assemblers do not read as symbols (config/x86-assembler-names.rktd)
+  (define the-names #f)
+  (define (assembler-name-kind name)
+    (unless the-names
+      (set! the-names (datum->assembler-names (read-all (build-path (x86-spec-config-config-dir cfg) "x86-assembler-names.rktd")))))
+    (hash-ref the-names name #f))
+  ;; instruction sets of the .simd levels and the extensions (config/x86-isa-levels.rktd)
+  (define the-isa #f)
+  (define (isa-set-class isa)
+    (unless the-isa
+      (set! the-isa (datum->isa-classes (read-all (build-path (x86-spec-config-config-dir cfg) "x86-isa-levels.rktd")))))
+    (hash-ref the-isa isa #f))
+  (x86-spec-impl match-form spec-forms spec-category assembler-name-kind isa-set-class))

@@ -12,6 +12,7 @@
          "../system/util/config.rkt")
 
 (define-runtime-path x86-data-dir "../x86/data")
+(define-runtime-path x86-config-dir "../config")
 
-(current-system (system (hasheq 'x86-spec (make-x86-spec-implementation (x86-spec-config x86-data-dir))
+(current-system (system (hasheq 'x86-spec (make-x86-spec-implementation (x86-spec-config x86-data-dir x86-config-dir))
                                 'x86-decode (make-x86-decode-implementation (x86-decode-config x86-data-dir #f)))))

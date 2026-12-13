@@ -4,8 +4,8 @@
 ;;   racket test/x86/alloc-tests.rkt
 ;; Parser + spec matching + register allocation on small kernels, asserting the
 ;; properties the SHA-256 bring-up relies on.
-(require racket/list racket/match racket/string rackunit "../../x86/util/parse.rkt" "../../x86/component/spec.rkt" "../../x86/util/regalloc.rkt" "../../x86/util/emit.rkt" "../../x86/component/abi.rkt" "../../x86/util/abi.rkt" "../../x86/component/diag.rkt" "../../x86/util/diag-policy.rkt" racket/runtime-path)
-(require (only-in "../../x86/util/spec.rkt" widen-address-reads))
+(require racket/list racket/match racket/string racket/system racket/port rackunit "../../x86/util/parse.rkt" "../../x86/component/spec.rkt" "../../x86/util/regalloc.rkt" "../../x86/util/emit.rkt" "../../x86/component/abi.rkt" "../../x86/util/abi.rkt" "../../x86/component/diag.rkt" "../../x86/util/diag-policy.rkt" racket/runtime-path)
+(require (only-in "../../x86/util/spec.rkt" widen-address-reads datum->isa-classes datum->assembler-names) racket/file)
 
 ;; The instruction table x86/data/xed-x86.rktd is generated from a checkout of
 ;; Intel XED by driver/x86-xed-convert.rkt and is not in the tree (.gitignore).
@@ -273,7 +273,7 @@ other:
 ;; 13. spilling: twenty simultaneously live GPR values allocate with frame slots (loads before
 ;;     uses, stores after definitions), and the frame is sized for them
 (let* ([src (string-append "
-.function sp export (
+.function spf export (
   in: q.p
 )
 " (string-join (for/list ([i 20]) (format "  mov q.v~a, qword ptr [q.p + ~a]" i (* 8 i))) "\n") "\n"
@@ -306,7 +306,7 @@ other:
 ;; 14. .call: arguments go to rdi/rsi (lea for a memory operand), a value live across the call
 ;;     lands in a callee-saved register, the frame keeps rsp 16-byte aligned, and the result is rax
 (let* ([r (alloc "
-.function cl export (
+.function clf export (
   in: q.p, q.n
   out: q.res
 )
@@ -1617,9 +1617,10 @@ over:
 (check-exn #rx"unknown action loud" (lambda () (make-diagnostic-policy diag-table 'loud '())))
 ;;   every category the allocator can note is in the table
 (check-equal? (sort (map car diag-table) symbol<?)
-              '(callee-saved-entry-read callee-saved-not-restored direction-flag-set partial-write-wide-read sse-avx-mix
+              '(callee-saved-entry-read callee-saved-not-restored direction-flag-set immediate-semantic-range isa-beyond-simd-level partial-write-wide-read sse-avx-mix
                 undeclared-argument-read undeclared-result-write undefined-virtual-read unreachable-code value-independent-idiom))
-(check-equal? (remove-duplicates (map cadr diag-table)) '(report))
+;;   (an instruction set no .simd level declares is refused unless the command line says otherwise)
+(check-equal? (for/list ([c diag-table] #:unless (eq? (cadr c) 'report)) (list (car c) (cadr c))) '((isa-beyond-simd-level error)))
 (displayln "alloc-tests: diagnostics checks passed")
 
 ;; ---- the calling convention is data chosen by the caller
@@ -1978,7 +1979,7 @@ over:
   (when (alloc-result? r)
     (define t (emitted r))
     (check-equal? (sort (map car (alloc-result-spills r)) symbol<?) '(m n))
-    (check-true (regexp-match? #rx"kmovq k7, qword ptr \\[rsp" t) t)
+    (check-true (regexp-match? #rx"kmovw k7, word ptr \\[rsp" t) t)
     (check-false (regexp-match? #rx"k[.]" t))))
 ;;   labels: one place each; a macro used inside .for gets labels of its own in every copy
 (check-exn #rx"label again is defined more than once"
@@ -2022,16 +2023,11 @@ over:
 (displayln "alloc-tests: EVEX register and scalar move checks passed")
 
 ;; ---- a memory operand part that does not fit an address is an error, not dropped
-(for ([c '(("mov q.a, qword ptr [q.p + q.a*8 + q.p]" #rx"more than two registers")
-           ("mov q.a, qword ptr [q.p*2 + q.p*2]" #rx"more than one index register")
-           ("mov q.a, qword ptr [q.p + q.p + q.p]" #rx"more than two registers")
-           ("mov q.a, qword ptr [q.p - q.a]" #rx"only a number can be subtracted")
-           ("mov q.a, qword ptr [q.p - table]" #rx"only a number can be subtracted")
-           ("mov q.a, qword ptr [table + other]" #rx"more than one symbol")
-           ("mov q.a, qword ptr [rip + q.p]" #rx"rip cannot be combined with another register")
-           ("mov q.a, qword ptr [q.p + rip*2]" #rx"rip cannot be combined with another register"))])
+(for ([c '(("mov q.a, qword ptr [q.p + q.a*8 + q.p]" #rx"too many registers in an address")
+           ("mov q.a, qword ptr [q.p + q.p + q.p]" #rx"too many registers in an address")
+           ("mov q.a, qword ptr [q.p - table]" #rx"a symbol cannot be subtracted"))])
   (check-exn (cadr c) (lambda () (alloc (format ".function f export (\n  in: q.p\n)\n  mov q.a, 1\n  ~a\n  mov qword ptr [q.p], q.a\n  ret\n.end" (car c)))) (car c)))
-(for ([i '("mov q.a, qword ptr [q.p + q.a*8 - 16]" "mov q.a, qword ptr [q.p + q.a + 8]" "lea q.a, [rip + table]" "mov q.a, qword ptr [q.p - 8 - 8]")])
+(for ([i '("mov q.a, qword ptr [q.p + q.a*8 - 16]" "mov q.a, qword ptr [q.p + q.a + 8]" "mov q.a, qword ptr [q.p - 8 - 8]")])
   (check-not-exn (lambda () (alloc (format ".function f export (\n  in: q.p\n)\n  mov q.a, 1\n  ~a\n  mov qword ptr [q.p], q.a\n  ret\n.end" i))) i))
 ;;   {z} only next to a write mask
 (for ([i '("add q.a, q.p{z}" "mov q.a, qword ptr [q.p]{z}" "vpaddd zmm.v{z}, zmm.v, zmm.v")])
@@ -2039,6 +2035,444 @@ over:
              (lambda () (alloc (format ".function f export (\n  in: q.p\n)\n  .simd avx512\n  mov q.a, 1\n  vpxorq zmm.v, zmm.v, zmm.v\n  ~a\n  mov qword ptr [q.p], q.a\n  vmovdqu64 zmmword ptr [q.p], zmm.v\n  ret\n.end" i)))
              i))
 (displayln "alloc-tests: operand syntax checks passed")
+
+;; ---- the operand syntax is a closed grammar: what it does not derive is refused by the parser
+(define (one i)
+  (format ".function f export (\n  in: q.p\n)\n  .simd avx512\n  mov q.a, 1\n  vpxorq zmm.v, zmm.v, zmm.v\n  kxnorw k.m, k.m, k.m\n  kxnorw k.n, k.n, k.n\n  ~a\n  mov qword ptr [q.p], q.a\n  vmovdqu64 zmmword ptr [q.p], zmm.v\n  kmovw d.a, k.m\n  kmovw d.a, k.n\n  mov dword ptr [q.p], d.a\n  ret\n.end" i))
+;;   -> the emitted text, or the message of the refusal
+(define (verdict src) (with-handlers ([exn:fail? exn-message]) (emitted (alloc src))))
+(define (check-refused cases)
+  (for ([c cases])
+    (define v (verdict (one (car c))))
+    (check-true (and (regexp-match? #rx"^x86-(parse|regalloc): line 9: " v) (regexp-match? (cadr c) v)) (format "~a => ~a" (car c) v))))
+(define (check-accepted cases)
+  (for ([c cases])
+    (define v (verdict (one (car c))))
+    (check-true (and (not (regexp-match? #rx"^x86-" v)) (regexp-match? (cadr c) v)) (format "~a => ~a" (car c) v))))
+(check-refused
+ '(("mov q.a, qword ptr [q.p + ]" #rx"expected a register, a number or a symbol in an address, found \"]\"")
+   ("mov q.a, qword ptr [+ q.p]" #rx"expected a register, a number or a symbol in an address, found \"[+]\"")
+   ("mov q.a, qword ptr [q.p + + 8]" #rx"expected a register, a number or a symbol in an address")
+   ("mov q.a, qword ptr []" #rx"expected a register, a number or a symbol in an address")
+   ("mov q.a, qword ptr [q.p" #rx"expected [+], - or ] in an address, found the end of the operands")
+   ("mov q.a, qword ptr [q.p]]" #rx"expected a comma or the end of the operands")
+   ("mov q.a, qword ptr [q.p + q.a*8 + q.p]" #rx"too many registers in an address")
+   ("mov q.a, qword ptr [q.p*2 + q.p*2]" #rx"too many registers in an address")
+   ("mov q.a, qword ptr [q.p - q.a]" #rx"a register cannot be subtracted")
+   ("mov q.a, qword ptr [q.p + q.a*3]" #rx"the scale of an index register is 1, 2, 4 or 8")
+   ("mov q.a, qword ptr [q.p + q.a*08]" #rx"the scale of an index register")
+   ("mov q.a, qword ptr [q.p + 8*q.a]" #rx"expected [+], - or ] in an address")
+   ("mov q.a, qword ptr [d.p]" #rx"an address register is a 64-bit general-purpose register")
+   ("mov q.a, qword ptr [q.p + d.a*4]" #rx"an address register is a 64-bit general-purpose register")
+   ("mov q.a, qword ptr [eax]" #rx"an address register is a 64-bit general-purpose register")
+   ("mov q.a, qword ptr [q.p + k.m]" #rx"an address register is a 64-bit general-purpose register")
+   ("mov q.a, qword ptr [q.p + rsp*2]" #rx"rsp cannot be an index register")
+   ("mov q.a, qword ptr [q.p + rsp]" #rx"rsp cannot be an index register")
+   ("mov q.a, qword ptr [rip + q.p]" #rx"rip cannot be combined with an index register")
+   ("mov q.a, qword ptr [q.p + rip*2]" #rx"rip cannot be an index register")
+   ;; displacements are 32 signed bits; the terms are added up first
+   ("mov q.a, qword ptr [q.p + 0x100000000]" #rx"the displacement 4294967296 does not fit in 32 signed bits")
+   ("mov q.a, qword ptr [q.p - 0x80000001]" #rx"does not fit in 32 signed bits")
+   ("mov q.a, qword ptr [q.p + 0x7fffffff + 1]" #rx"does not fit in 32 signed bits")
+   ;; a symbol is a constant block of the file, addressed from rip
+   ("mov q.a, qword ptr [q.p + table]" #rx"a symbol is addressed relative to rip")
+   ("mov q.a, qword ptr [table]" #rx"a symbol is addressed relative to rip")
+   ("mov q.a, qword ptr [rsp + __spill]" #rx"a symbol is addressed relative to rip")
+   ("mov q.a, qword ptr [rip + table + other]" #rx"more than one symbol")
+   ("mov q.a, qword ptr [rip - table]" #rx"a symbol cannot be subtracted")
+   ("mov q.a, qword ptr [rip + nosuch]" #rx"nosuch is not a constant block or a function of this file, nor a label of this function")
+   ;; numbers: decimal without a leading zero, 0x hexadecimal, nothing else
+   ("mov q.a, 12h" #rx"\"12h\" is not a number")
+   ("mov q.a, 08" #rx"\"08\" is not a number")
+   ("mov q.a, 010" #rx"\"010\" is not a number")
+   ("mov q.a, 0x" #rx"\"0x\" is not a number")
+   ("mov q.a, 1e3" #rx"\"1e3\" is not a number")
+   ("mov q.a, 0b101" #rx"\"0b101\" is not a number")
+   ("mov q.a, 1_000" #rx"\"1_000\" is not a number")
+   ("mov q.a, 0x10000000000000000" #rx"does not fit in 64 bits")
+   ("mov q.a, 5 + 3" #rx"expected a comma or the end of the operands, found \"[+]\"")
+   ("mov q.a, -q.p" #rx"expected a number after -")
+   ("mov q.a, (5)" #rx"unexpected character \"[(]\"")
+   ("mov q.a, $5" #rx"unexpected character \"[$]\"")
+   ("mov q.a, 'a'" #rx"unexpected character")
+   ;; every token belongs to an operand
+   ("mov q.a,, q.p" #rx"expected an operand, found \",\"")
+   ("mov q.a, q.p," #rx"an operand is missing after the last comma")
+   ("mov q.a q.p" #rx"expected a comma or the end of the operands, found \"q.p\"")
+   ("mov q.a, qword ptr [q.p] 5" #rx"expected a comma or the end of the operands, found \"5\"")
+   ("mov q.a, byte ptr q.p" #rx"expected \\[ after byte ptr")
+   ("mov q.a, qword [q.p]" #rx"expected ptr after qword")
+   ("mov q.a, offset q.p" #rx"\"offset\" is not an operand of this assembler")
+   ("mov q.a.b, 1" #rx"bad virtual register \"q.a.b\"")
+   ("mov x.a, 1" #rx"no form for")
+   ("mov q.a, cs" #rx"\"cs\" is not an operand of this assembler")
+   ("mov q.a, qword ptr [q.p + - q.a]" #rx"expected a register, a number or a symbol")
+   ("mov q.a, qword ptr [q.p + --8]" #rx"expected a register, a number or a symbol")
+   ;; decorators
+   ("vpaddd zmm.v{k8}, zmm.v, zmm.v" #rx"unknown decorator starting with \"k8\"")
+   ("vpaddd zmm.v{k.m}{k.n}, zmm.v, zmm.v" #rx"a decorator is given twice")
+   ("vpaddd zmm.v{k.m, zmm.v, zmm.v" #rx"expected }")
+   ("vpaddd zmm.v{}, zmm.v, zmm.v" #rx"unknown decorator")
+   ("vpaddd zmm.v{q.a}, zmm.v, zmm.v" #rx"a write mask is a k register")
+   ("vpaddd zmm.v{1to16}, zmm.v, zmm.v" #rx"[{]1toN[}] belongs to a memory operand")
+   ("vpaddd zmm.v, zmm.v, dword ptr [q.p]{1to3}" #rx"bad broadcast [{]1to3[}]")
+   ("vpaddd zmm.v, zmm.v, dword ptr [q.p]{1to016}" #rx"bad broadcast")
+   ("vaddpd zmm.v{rn-sae}, zmm.v, zmm.v" #rx"written as an operand of their own")
+   ("vaddpd zmm.v, zmm.v, {rn-sae}, zmm.v" #rx"follows the last vector register operand")
+   ("vaddpd {rn-sae}, zmm.v, zmm.v" #rx"follows the last vector register operand")
+   ;; the one place the assemblers take it: before a general-purpose source, not after it
+   ("vcvtsi2sd xmm.v, xmm.v, q.a, {rn-sae}" #rx"follows the last vector register operand")
+   ("vcvtusi2ss xmm.v, xmm.v, d.a, {rz-sae}" #rx"follows the last vector register operand")
+   ("vcvtsi2sd xmm.v, xmm.v, {rn-sae}, dword ptr [q.p]" #rx"no form for|does not take")
+   ("vaddpd zmm.v, zmm.v, zmm.v, {rx-sae}" #rx"unknown rounding decorator [{]rx-sae[}]")
+   ("vaddpd zmm.v, zmm.v, zmm.v, {rn-sae}, {rn-sae}" #rx"more than one rounding decorator")))
+(check-accepted
+ '(("mov q.a, qword ptr [q.p + q.a*8 - 16]" #rx"mov r[a-z0-9]+, qword ptr \\[rdi [+] r[a-z0-9]+[*]8 - 16\\]\n")
+   ("mov q.a, qword ptr [q.p + q.a + 8]" #rx"\\[rdi [+] r[a-z0-9]+ [+] 8\\]\n")
+   ("mov q.a, qword ptr [ q.p+8 -  8 - 8 ]" #rx"qword ptr \\[rdi - 8\\]\n")
+   ("mov q.a, qword ptr [q.p + -8]" #rx"qword ptr \\[rdi - 8\\]\n")
+   ("mov q.a, qword ptr [q.p - -8]" #rx"qword ptr \\[rdi [+] 8\\]\n")
+   ("mov q.a, qword ptr [q.p + ${0 - 16}]" #rx"qword ptr \\[rdi - 16\\]\n")
+   ("MOV RAX, QWORD PTR [RDI + 0X1f]" #rx"mov rax, qword ptr \\[rdi [+] 31\\]\n")
+   ("mov q.a, qword ptr [q.p + 0x7fffffff]" #rx"\\[rdi [+] 2147483647\\]")
+   ("mov q.a, qword ptr [q.p - 0x80000000]" #rx"\\[rdi - 2147483648\\]")
+   ("mov q.a, qword ptr [q.a*8]" #rx"qword ptr \\[r[a-z0-9]+[*]8\\]\n")
+   ("mov q.a, - 0x10" #rx"mov r[a-z0-9]+, -0x10\n")
+   ("mov q.a, 0" #rx"mov r[a-z0-9]+, 0x0\n")
+   ("vpaddd zmm.v {k.m} {z}, zmm.v, zmm.v" #rx"vpaddd zmm[0-9]+[{]k[1-7][}][{]z[}], zmm")))
+;;   a constant block of the file is addressed by name from rip
+(let ([src (lambda (i) (format ".rodata tbl align=16\n  .quad 1, 2\n.end\n.function f export (\n  in: q.p\n)\n  ~a\n  mov qword ptr [q.p], q.a\n  ret\n.end" i))])
+  (check-regexp-match #rx"mov rax, qword ptr \\[rip [+] tbl [+] 8\\]\n" (verdict (src "mov q.a, qword ptr [rip + tbl + 8]")))
+  (check-regexp-match #rx"lea rax, \\[rip [+] tbl\\]\n" (verdict (src "lea q.a, [rip + tbl]")))
+  (check-regexp-match #rx"a symbol is addressed relative to rip" (verdict (src "mov q.a, qword ptr [q.p + tbl]")))
+  (check-regexp-match #rx"does not fit in 32 signed bits" (verdict (src "mov q.a, qword ptr [rip + tbl + 0x80000000]"))))
+;;   the lines of a constant block, and the names the file defines
+(define (parse-verdict src) (with-handlers ([exn:fail? exn-message]) (parse-string src 'test) "parsed"))
+(for ([c '((".rodata t\n  .long 08\n.end" #rx"\"08\" is not a number")
+           (".rodata t\n  .byte 256\n.end" #rx"256 does not fit in the 8 bits of .byte")
+           (".rodata t\n  .byte -129\n.end" #rx"does not fit")
+           (".rodata t\n  .long 1,,2\n.end" #rx"is not a number")
+           (".rodata t\n  .long 1 2\n.end" #rx"is not a number")
+           (".rodata t\n  .ascii \"x\"\n.end" #rx"a constant block holds")
+           (".rodata t\n  .quad sym\n.end" #rx"is not a number")
+           (".rodata t align=24\n  .quad 1\n.end" #rx"the alignment of a constant block is a power of two")
+           (".rodata xmm0\n  .quad 1\n.end" #rx"constant block xmm0: the assembler or the C preprocessor reads this name as a register, a keyword or a macro")
+           (".function rax export (\n)\n  ret\n.end" #rx"function rax: the assembler or the C preprocessor reads this name")
+           (".function f export (\n)\nptr:\n  ret\n.end" #rx"label ptr: the assembler or the C preprocessor reads this name")
+           (".function f export (\n)\n  .call cs()\n  ret\n.end" #rx"call target cs: the assembler or the C preprocessor reads this name")
+           ;; alignments the assemblers refuse
+           (".rodata t align=4294967296\n  .quad 1\n.end" #rx"a power of two, at most 2\\^31")
+           (".function f export (\n)\n  .p2align 32\n  ret\n.end" #rx".p2align 32: the exponent is at most 31")
+           (".function f export (\n)\n  .p2align 40\n  ret\n.end" #rx"the exponent is at most 31")
+           (".function f export (\n)\n  .align 4294967296\n  ret\n.end" #rx"a power of two, at most 2\\^31")
+           (".function f export (\n)\n  .align 0\n  ret\n.end" #rx"a power of two")
+           (".rodata t align=2147483648\n  .quad 1\n.end\n.function f export (\n)\n  .p2align 31\n  .align 2147483648\n  ret\n.end" #rx"^parsed$")
+           ;; a function name is an identifier without a dot
+           (".function f.cold export (\n)\n  ret\n.end" #rx"cannot parse")
+           (".function f export (\n)\n  .call g(,)\n  ret\n.end" #rx"expected an operand")
+           (".function f export (\n)\n  .p2align 04\n  ret\n.end" #rx"not a number")
+           (".function f export (\n)\n  .frame 010\n  ret\n.end" #rx"not a number")
+           (".function f export (\n  in: q.a{z}\n)\n  ret\n.end" #rx"unknown decorator|a signature names registers")
+           (".function f export (\n  in: 5\n)\n  ret\n.end" #rx"a signature names registers")
+           (".function f export (\n)\n  ret\n.end\n.function f export (\n)\n  ret\n.end" #rx"f is defined more than once")
+           (".rodata t\n  .quad -1, 0xffffffffffffffff, 0X10\n  .byte 255, -128\n.end\n.function f export (\n)\n  .p2align 4\n  ret\n.end" #rx"^parsed$"))])
+  (check-regexp-match (cadr c) (parse-verdict (car c)) (car c)))
+(displayln "alloc-tests: operand grammar checks passed")
+
+;; ---- an immediate fits the field of a form the operands match (x86/util/operand-check.rkt)
+(check-refused
+ '(("mov b.a, 300" #rx"the immediate 300 does not fit: this instruction takes 8 bits")
+   ("mov al, 300" #rx"the immediate 300 does not fit")
+   ("mov b.a, -129" #rx"does not fit")
+   ("add q.a, 0x100000000" #rx"the immediate 4294967296 does not fit: this instruction takes .*32 bits sign-extended to 64")
+   ("add q.a, 0x80000000" #rx"does not fit")
+   ("add q.a, -0x80000001" #rx"does not fit")
+   ("add d.a, 0x100000000" #rx"does not fit")
+   ("add w.a, 0x10000" #rx"does not fit")
+   ("shl q.a, 256" #rx"the immediate 256 does not fit: this instruction takes .*8 bits")
+   ("shl q.a, -129" #rx"does not fit")
+   ("rorx q.a, q.p, 256" #rx"does not fit")
+   ("mov qword ptr [q.p], 0x80000000" #rx"does not fit")
+   ("mov dword ptr [q.p], 0x100000000" #rx"does not fit")
+   ("imul q.a, q.a, 0x80000000" #rx"does not fit")
+   ("test q.a, 0xffffffff" #rx"does not fit")
+   ("mov d.a, 0x1ffffffff" #rx"does not fit")
+   ("vpshufd zmm.v, zmm.v, 256" #rx"does not fit")
+   ("vpternlogd zmm.v, zmm.v, zmm.v, 0x100" #rx"does not fit")))
+(check-accepted
+ '(("mov q.a, 0xffffffffffffffff" #rx"mov r[a-z0-9]+, 0xffffffffffffffff\n")
+   ("mov q.a, -0x8000000000000000" #rx"-0x8000000000000000\n")
+   ("mov q.a, 0x100000000" #rx"0x100000000\n")
+   ("add q.a, -1" #rx"add r[a-z0-9]+, -0x1\n")
+   ("add q.a, 0xffffffffffffffff" #rx"0xffffffffffffffff\n")
+   ("add q.a, 0x7fffffff" #rx"0x7fffffff\n")
+   ("add q.a, -0x80000000" #rx"-0x80000000\n")
+   ("add d.a, 0xffffffff" #rx"0xffffffff\n")
+   ("add w.a, 0xffff" #rx"0xffff\n")
+   ("and b.a, 255" #rx"0xff\n")
+   ("mov b.a, -128" #rx"-0x80\n")
+   ("mov d.a, 0xffffffff" #rx"0xffffffff\n")
+   ("mov qword ptr [q.p], -1" #rx"qword ptr \\[rdi\\], -0x1\n")
+   ("mov qword ptr [q.p], 0x7fffffff" #rx"0x7fffffff\n")
+   ("shl q.a, 63" #rx"0x3f\n")
+   ("shl q.a, 1" #rx"shl r[a-z0-9]+, 0x1\n")
+   ("shl q.a, 255" #rx"0xff\n")
+   ("rorx q.a, q.p, 63" #rx"rorx r[a-z0-9]+, rdi, 0x3f\n")
+   ("vpshufd zmm.v, zmm.v, 255" #rx"0xff\n")
+   ("vpshufd zmm.v, zmm.v, -1" #rx"-0x1\n")))
+(displayln "alloc-tests: immediate range checks passed")
+
+;; ---- decorators and size keywords agree with the instruction form
+(check-accepted
+ '(("vaddpd zmm.v, zmm.v, zmm.v, {rn-sae}" #rx"vaddpd zmm[0-9]+, zmm[0-9]+, zmm[0-9]+, [{]rn-sae[}]\n")
+   ("vaddpd zmm.v{k.m}{z}, zmm.v, zmm.v, {RZ-SAE}" #rx"vaddpd zmm[0-9]+[{]k[1-7][}][{]z[}], zmm[0-9]+, zmm[0-9]+, [{]rz-sae[}]\n")
+   ("vcmppd k.n, zmm.v, zmm.v, {sae}, 8" #rx"vcmppd k[1-7], zmm[0-9]+, zmm[0-9]+, [{]sae[}], 0x8\n")
+   ("vcvtsd2si q.a, xmm.v, {ru-sae}" #rx"vcvtsd2si r[a-z0-9]+, xmm[0-9]+, [{]ru-sae[}]\n")
+   ("vpaddq zmm.v, zmm.v, qword ptr [q.p]{1to8}" #rx"qword ptr \\[rdi\\][{]1to8[}]\n")
+   ("vpaddq zmm.v, zmm.v, [q.p]{1to8}" #rx", \\[rdi\\][{]1to8[}]\n")
+   ("vpaddd ymm.v, ymm.v, [q.p]{1to8}" #rx"[{]1to8[}]\n")
+   ("vpaddd zmm.v{k.m}, zmm.v, [q.p]{1to16}" #rx"[{]1to16[}]\n")
+   ("vcvtpd2ps xmm.v, [q.p]{1to2}" #rx"[{]1to2[}]\n")
+   ("vcvtpd2ps xmm.v, [q.p]{1to4}" #rx"[{]1to4[}]\n")
+   ("vcvtpd2ps xmm.v, ymmword ptr [q.p]" #rx"ymmword ptr")
+   ("vcvtpd2ps xmm.v, xmmword ptr [q.p]" #rx"xmmword ptr")))
+(check-refused
+ '(("vaddpd zmm.v, zmm.v, zmm.v, {sae}" #rx"vaddpd does not take [{]sae[}] [(]it takes [{]rn-sae[}]")
+   ("vcmppd k.n, zmm.v, zmm.v, {rn-sae}, 8" #rx"vcmppd does not take a rounding mode [(]it takes [{]sae[}][)]")
+   ("vpaddd zmm.v, zmm.v, zmm.v, {rn-sae}" #rx"vpaddd does not take [{]sae[}] or a rounding mode")
+   ("vaddpd ymm.v, ymm.v, ymm.v, {rn-sae}" #rx"vaddpd does not take")
+   ("vpaddq zmm.v, zmm.v, qword ptr [q.p]{1to16}" #rx"vpaddq does not take this [{]1toN[}] broadcast [(]with these operands: [{]1to8[}][)]")
+   ("vpaddq zmm.v, zmm.v, dword ptr [q.p]{1to8}" #rx"dword ptr: the memory operand of this instruction is 8 bytes per broadcast element")
+   ("vpaddb zmm.v, zmm.v, [q.p]{1to32}" #rx"vpaddb does not take a [{]1toN[}] broadcast")
+   ("vcvtpd2ps xmm.v, [q.p]{1to8}" #rx"with these operands: [{]1to2[}] or [{]1to4[}]")
+   ("mov q.a, qword ptr [q.p]{1to8}" #rx"mov does not take a [{]1toN[}] broadcast")
+   ("vpaddd zmm.v, zmm.v{k.m}, zmm.v" #rx"vpaddd does not take a write mask [(]it goes on the first operand")
+   ("vpcmpeqd k.n{k.m}{z}, zmm.v, zmm.v" #rx"vpcmpeqd does not take [{]z[}]")
+   ("add q.a{k.m}, q.p" #rx"no form for|does not take a write mask")
+   ("vmovdqu ymm.v, xmmword ptr [q.p]" #rx"xmmword ptr: the memory operand of this instruction is 32 bytes")
+   ("vpaddd zmm.v, zmm.v, ymmword ptr [q.p]" #rx"ymmword ptr: the memory operand of this instruction is 64 bytes")
+   ("mov q.a, qword ptr [xmm.v]" #rx"no form for")
+   ("mov q.a, qword ptr [q.p + xmm.v*4]" #rx"no form for")
+   ("vpgatherdd zmm.v{k.m}, [q.p + q.a*4]" #rx"no form for")))
+;;   the general-purpose operands of an instruction have the widths one operand size gives them
+(check-refused
+ '(("add q.a, d.a" #rx"the general-purpose operands do not have the widths one operand size gives them")
+   ("mov q.a, d.a" #rx"do not have the widths")
+   ("mov rax, edx" #rx"do not have the widths")
+   ("imul q.a, d.a, 5" #rx"do not have the widths")
+   ("add q.a, dword ptr [q.p]" #rx"do not have the widths")
+   ("cmovz d.a, q.p" #rx"do not have the widths")
+   ("movsxd q.a, q.p" #rx"do not have the widths")
+   ;; encodings the assembler does not spell
+   ("movzx w.a, w.a" #rx"do not have the widths")
+   ("movsx w.a, word ptr [q.p]" #rx"do not have the widths")
+   ("movsxd d.a, d.a" #rx"do not have the widths")
+   ("mov ymmword ptr [q.p], d.a" #rx"no form for|do not have the widths|memory operand")
+   ;; bswap of a 16-bit register: the assembler refuses it and the result is undefined
+   ("bswap w.a" #rx"bswap is not written with operands of these widths")
+   ("bswap ax" #rx"bswap is not written with operands of these widths")
+   ("bswap r9w" #rx"bswap is not written with operands of these widths")
+   ("crc32 q.a, d.a" #rx"do not have the widths")
+   ("crc32 q.a, dword ptr [q.p]" #rx"do not have the widths")
+   ("mov b.a, 0x100" #rx"this instruction takes 8 bits$")))
+(check-accepted
+ '(("movsxd q.a, d.a" #rx"movsxd r[a-z0-9]+, e[a-z]+\n")
+   ("movzx q.a, b.a" #rx"movzx r[a-z0-9]+, [a-z]+l\n")
+   ("movzx w.a, b.a" #rx"movzx [a-z]+, [a-z]+l\n")
+   ("bswap d.a" #rx"bswap e[a-z]+\n")
+   ("bswap q.a" #rx"bswap r[a-z0-9]+\n")
+   ("movsxd q.a, dword ptr [q.p]" #rx"movsxd r[a-z0-9]+, dword ptr")
+   ("movzx d.a, word ptr [q.p]" #rx"movzx e[a-z]+, word ptr")
+   ("crc32 q.a, b.a" #rx"crc32 r[a-z0-9]+, [a-z]+l\n")
+   ("crc32 d.a, w.a" #rx"crc32 e[a-z]+, [a-z]+\n")
+   ("crc32 d.a, word ptr [q.p]" #rx"crc32 e[a-z]+, word ptr \\[rdi\\]\n")
+   ("crc32 q.a, qword ptr [q.p]" #rx"crc32 r[a-z0-9]+, qword ptr")
+   ("add d.a, dword ptr [q.p]" #rx"add e[a-z]+, dword ptr")))
+;;   a mask named only as a decorator is a register of the function (read before it is written here)
+(check-equal? (cats (alloc (one "vpbroadcastd zmm.v{k.never}, dword ptr [q.p + 8]"))) '(undefined-virtual-read))
+(displayln "alloc-tests: decorator and size keyword checks passed")
+
+;; ---- an instruction set that no .simd level declares is a suspicious record (default: error)
+(let ([r (alloc (one "vaddbf16 zmm.v, zmm.v, zmm.v"))])
+  (check-equal? (cats r) '(isa-beyond-simd-level))
+  (check-regexp-match #rx"belongs to the instruction set AVX10_2_BF16_512, which no .simd level has and which is not a listed extension" (diagnostic-message (car (alloc-result-diagnostics r))))
+  (check-equal? (diagnostic-action (make-diagnostic-policy diag-table #f '()) (car (alloc-result-diagnostics r))) 'error)
+  (check-equal? (diagnostic-action (make-diagnostic-policy diag-table #f '((isa-beyond-simd-level . report))) (car (alloc-result-diagnostics r))) 'report))
+(check-equal? (cats (alloc (one "vaddpd zmm.v, zmm.v, zmm.v"))) '())
+(check-equal? (cats (alloc (one "vpaddb zmm.v, zmm.v, zmm.v"))) '())
+;;   the sets are a list of what is admitted (config/x86-isa-levels.rktd), not of what is refused:
+;;   AVX-512 sets outside F/BW/CD/DQ and their run-time-tested extensions are noted as well
+(for ([i '("vpdpbusd zmm.v, zmm.v, zmm.v"            ; AVX512_VNNI
+           "vpdpbssd zmm.v, zmm.v, zmm.v"            ; AVX512_VNNI_INT8
+           "vpdpwsud zmm.v, zmm.v, zmm.v"            ; AVX512_VNNI_INT16
+           "vmpsadbw zmm.v, zmm.v, zmm.v, 0"         ; AVX512_MEDIAX
+           "vminmaxpd zmm.v, zmm.v, zmm.v, 1"        ; AVX512_MINMAX
+           "vsm4key4 zmm.v, zmm.v, zmm.v"            ; SM4_512
+           "vdpphps zmm.v, zmm.v, zmm.v"             ; AVX512_VNNI_FP16
+           "vgf2p8mulb zmm.v, zmm.v, zmm.v"          ; AVX512_GFNI
+           "vpermb zmm.v, zmm.v, zmm.v"              ; AVX512_VBMI
+           "vaddph zmm.v, zmm.v, zmm.v"              ; AVX512_FP16
+           "rdrand q.a")])
+  (check-equal? (cats (alloc (one i))) '(isa-beyond-simd-level) i))
+;;   the levels and the extensions the kernels' callers test for: nothing is noted
+(for ([i '("vaesenc zmm.v, zmm.v, zmm.v" "vpclmulqdq zmm.v, zmm.v, zmm.v, 0x11" "vpmadd52luq zmm.v, zmm.v, zmm.v"
+           "shlx q.a, q.a, q.p" "adcx q.a, q.p" "andn q.a, q.a, q.p" "popcnt q.a, q.p" "lzcnt q.a, q.p" "movbe q.a, qword ptr [q.p]"
+           "vpternlogq zmm.v, zmm.v, zmm.v, 0x96" "kaddq k.m, k.m, k.n" "vpconflictd zmm.v, zmm.v")])
+  (check-equal? (cats (alloc (one i))) '() i))
+;;   the data file is checked when it is read
+(check-exn #rx"level avx2 is missing" (lambda () (datum->isa-classes '((level sse I86) (level avx512 AVX512F_512)))))
+(check-exn #rx"I86 is listed twice" (lambda () (datum->isa-classes '((level sse I86) (level avx2 I86) (level avx512 AVX512F_512)))))
+(check-exn #rx"unknown level avx" (lambda () (datum->isa-classes '((level avx AVX)))))
+(check-equal? (hash-ref (datum->isa-classes '((level sse I86) (level avx2 AVX) (level avx512 AVX512F_512) (extension SHA))) 'SHA) 'extension)
+;;   every set the file names is one the table has (a misspelt name would admit nothing)
+(let* ([read-all (lambda (f) (call-with-input-file f (lambda (p) (let loop () (let ([d (read p)]) (if (eof-object? d) '() (cons d (loop))))))))]
+       [listed (for*/list ([e (read-all (build-path x86-config-dir "x86-isa-levels.rktd"))] [n (if (eq? (car e) 'level) (cddr e) (cdr e))]) n)]
+       [table (call-with-input-file (build-path x86-config-dir 'up "x86" "data" "xed-x86.rktd") read)]
+       [sets (for*/list ([e table] [f (hash-ref (cdr e) 'forms)]) (car f))])
+  (check-equal? (filter (lambda (n) (not (memq n sets))) listed) '()))
+(displayln "alloc-tests: instruction set checks passed")
+
+;; ---- an immediate the field holds but the instruction has no meaning for is a suspicious record
+(for ([i '("shl q.a, 64" "shl q.a, -1" "sar d.a, 32" "rol b.a, 8" "shld q.a, q.p, 64" "rorx q.a, q.p, 64"
+           "bt q.a, 64" "bts dword ptr [q.p], 32"
+           ;; 8- and 16-bit operands: the count is masked to 5 bits, so these are defined, and odd
+           "shl b.a, 8" "shr w.a, 31" "sar w.a, 16" "rol w.a, 20" "ror b.a, 9"
+           ;; rcl/rcr rotate the operand and CF: 9 and 17 bits
+           "rcl b.a, 9" "rcr w.a, 17" "rcl d.a, 32" "rcr q.a, 64"
+           ;; shld/shrd: a count above the operand size is undefined
+           "shld w.a, w.a, 17" "shrd w.a, w.a, 31" "shld d.a, d.a, 32"
+           "vpextrd d.a, xmm.v, 4" "vpinsrb xmm.v, xmm.v, d.a, 16" "vpextrq q.a, xmm.v, 2"
+           "vcmpps k.n, zmm.v, zmm.v, 32" "vpcmpud k.n, zmm.v, zmm.v, 8"
+           "vpclmulqdq zmm.v, zmm.v, zmm.v, 2" "vextracti32x4 xmm.v, ymm.v, 2" "vextracti64x4 ymm.v, zmm.v, 2")])
+  (check-equal? (cats (alloc (one i))) '(immediate-semantic-range) i))
+(for ([i '("shl q.a, 63" "shl q.a, 0" "sar d.a, 31" "rol b.a, 7" "shld q.a, q.p, 63" "bt q.a, 63" "bts dword ptr [q.p], 31"
+           "shl b.a, 7" "sar w.a, 15"
+           ;; a count equal to the width is a rotation of its own for rcl/rcr on 8 and 16 bits
+           "rcl b.a, 8" "rcr w.a, 16" "rcl d.a, 31" "rcr q.a, 63"
+           ;; and defined for a 16-bit shld/shrd (the destination becomes the source)
+           "shld w.a, w.a, 16" "shrd w.a, w.a, 16" "shld d.a, d.a, 31"
+           "vpextrd d.a, xmm.v, 3" "vpinsrb xmm.v, xmm.v, d.a, 15" "vcmpps k.n, zmm.v, zmm.v, 31" "vpcmpud k.n, zmm.v, zmm.v, 7"
+           "vpclmulqdq zmm.v, zmm.v, zmm.v, 0x11" "vextracti32x4 xmm.v, zmm.v, 3" "vextracti32x4 xmm.v, ymm.v, 1"
+           ;; every bit of these means something
+           "vpshufd zmm.v, zmm.v, 255" "vpternlogq zmm.v, zmm.v, zmm.v, 255" "vpsllq zmm.v, zmm.v, 64")])
+  (check-equal? (cats (alloc (one i))) '() i))
+;;   the record says what the processor does with the value
+(for ([c '(("shl q.a, 64" #rx"uses the low 6 bits of the count 64, which is 0; the instruction shifts by 0$")
+           ("shl b.a, 8" #rx"^a count of 8 shifts all 8 bits of the operand out: the result does not depend on the operand")
+           ("rol w.a, 20" #rx"^a count of 20 rotates the 16-bit operand by 20 mod 16 = 4 ")
+           ("rcl b.a, 9" #rx"^a count of 9 rotates the 9 bits of the operand and CF by 9 mod 9 = 0$")
+           ("rcr w.a, 17" #rx"rotates the 17 bits of the operand and CF by 17 mod 17 = 0$")
+           ("shld w.a, w.a, 17" #rx"^a count of 17 is greater than the 16 bits of the operand: the result and the flags are undefined$")
+           ("shld d.a, d.a, 32" #rx"uses the low 5 bits of the count 32, which is 0; the instruction shifts by 0$")
+           ("bt d.a, 32" #rx"the processor uses the offset mod 32, which is bit 0$")
+           ("vpextrd d.a, xmm.v, 4" #rx"^the immediate 4 is outside 0 to 3, the values the instruction defines for it$"))])
+  (check-regexp-match (cadr c) (diagnostic-message (car (alloc-result-diagnostics (alloc (one (car c)))))) (car c)))
+(let ([r (alloc (one "shl q.a, 64"))])
+  (check-regexp-match #rx"shl rax, 0x40\n" (emitted r))
+  (check-equal? (diagnostic-action (make-diagnostic-policy diag-table #f '()) (car (alloc-result-diagnostics r))) 'report))
+(displayln "alloc-tests: immediate meaning checks passed")
+
+;; ---- names the assemblers or the preprocessor would read as something else (config/x86-assembler-names.rktd)
+(for ([n '("riz" "eiz" "RIZ" "db0" "db15" "ssp" "fpsr" "fpcr" "mxcsr" "dirflag" "tmmcfg" "r31d" "k7" "zmm31" "st"
+           "offset" "mmword" "flat" "near" "linux" "unix" "__spill" "__x86_64__" "_Static")])
+  (check-regexp-match #rx"reads this name as a register, a keyword or a macro" (parse-verdict (format ".rodata ~a\n  .quad 1\n.end" n)) n)
+  (check-regexp-match #rx"reads this name as a register, a keyword or a macro" (parse-verdict (format ".function ~a export (\n)\n  ret\n.end" n)) n)
+  (check-regexp-match #rx"reads this name as a register, a keyword or a macro" (parse-verdict (format ".function f export (\n)\n  .call ~a()\n  ret\n.end" n)) n))
+(for ([n '("riz_tbl" "_f" "probe" "k8" "db16" "zmm32" "spill" "_spill" "rktcrypto_sha256_blocks_x86")])
+  (check-equal? (parse-verdict (format ".rodata ~a\n  .quad 1\n.end" n)) "parsed" n))
+;;   the table is checked when it is read
+(check-exn #rx"is not a lower-case identifier" (lambda () (datum->assembler-names '((g "src" (registers RAX))))))
+(check-exn #rx"bad group" (lambda () (datum->assembler-names '((g (registers rax))))))
+(check-exn #rx"the table is empty" (lambda () (datum->assembler-names '())))
+;;   the allocator's spill slots are marked by a value no source text produces: a symbol of
+;;   any name in an address is printed as that name
+(check-equal? (operand->text '(mem (reg rip) #f 1 8 __spill qword ())) "qword ptr [rip + __spill + 8]")
+(check-false (spill-area? '__spill))
+(displayln "alloc-tests: reserved name checks passed")
+
+;; ---- addresses: a displacement alone, and the names an address may hold
+(check-accepted
+ '(("mov q.a, qword ptr [0]" #rx"mov rax, qword ptr \\[0\\]\n")
+   ("mov q.a, qword ptr [16]" #rx"mov rax, qword ptr \\[16\\]\n")
+   ("mov q.a, qword ptr [-8]" #rx"mov rax, qword ptr \\[-8\\]\n")
+   ("vpaddd zmm.v, zmm.v, dword ptr [q.p]{1TO16}" #rx"dword ptr \\[rdi\\][{]1to16[}]\n")
+   ("vpaddd zmm.v{K.M}{Z}, zmm.v, zmm.v" #rx"zmm[0-9]+[{]k[1-7][}][{]z[}]")
+   ("vaddpd zmm.v, zmm.v, zmm.v, {RN-SAE}" #rx", [{]rn-sae[}]\n")
+   ("vcvtsi2sd xmm.v, xmm.v, {rn-sae}, q.a" #rx"vcvtsi2sd xmm[0-9]+, xmm[0-9]+, [{]rn-sae[}], rax\n")
+   ("vcvtusi2ss xmm.v, xmm.v, {rz-sae}, d.a" #rx", [{]rz-sae[}], eax\n")
+   ("vcvtsd2si q.a, xmm.v, {ru-sae}" #rx"vcvtsd2si rax, xmm[0-9]+, [{]ru-sae[}]\n")))
+(let ([src (lambda (body) (format ".rodata tbl align=16\n  .quad 1, 2\n.end\n.function g export (\n)\n  ret\n.end\n.function f export (\n  in: q.p\n)\n~a  mov qword ptr [q.p], q.a\n  ret\n.end" body))]
+      [last-fn (lambda (src) (with-handlers ([exn:fail? exn-message])
+                               (emitted (allocate-fn (last (filter fn? (parse-string src 'test))) (x86-abi 'sysv)))))])
+  ;; a label of the function prints as the function's local label, a function as its name
+  (check-regexp-match #rx"lea rax, \\[rip [+] [.]Lf_L1\\]\n" (last-fn (src "  lea q.a, [rip + L1]\nL1:\n")))
+  (check-regexp-match #rx"lea rax, \\[rip [+] [.]Lf_L1 [+] 4\\]\n" (last-fn (src "L1:\n  lea q.a, [rip + L1 + 4]\n")))
+  (check-regexp-match #rx"lea rax, \\[rip [+] g\\]\n" (last-fn (src "  lea q.a, [rip + g]\n")))
+  (check-regexp-match #rx"lea rax, \\[rip [+] f\\]\n" (last-fn (src "  lea q.a, [rip + f]\n")))
+  ;; a name the file does not define, a label of another function, a label that hides a block
+  (check-regexp-match #rx"L2 is not a constant block or a function of this file, nor a label of this function" (last-fn (src "  lea q.a, [rip + L2]\nL1:\n")))
+  (check-regexp-match #rx"memcpy is not a constant block or a function" (last-fn (src "  lea q.a, [rip + memcpy]\n")))
+  (check-regexp-match #rx"the label tbl has the name of a function or constant block" (last-fn (src "  lea q.a, [rip + tbl]\ntbl:\n"))))
+(displayln "alloc-tests: address name checks passed")
+
+;; ---- a call goes to a function, and the names the emitter prints are one name each
+(for ([c '((".function f export (\n)\n  .call L1()\nL1:\n  ret\n.end" #rx"line 3: .call L1\\(\\): L1 is a label, not a function")
+           (".function f export (\n)\n  call L1\nL1:\n  ret\n.end" #rx"line 3: call L1: L1 is a label, not a function")
+           (".function g export (\n)\nL1:\n  ret\n.end\n.function f export (\n)\n  .call L1()\n  ret\n.end" #rx"L1 is a label, not a function")
+           (".rodata tbl\n  .quad 1\n.end\n.function f export (\n)\n  .call tbl()\n  ret\n.end" #rx"tbl is a constant block, not a function")
+           ;; label b_c of _a and label c of _a_b would both be .L_a_b_c
+           (".function _a export (\n)\nb_c:\n  ret\n.end\n.function _a_b export (\n)\nc:\n  ret\n.end"
+            #rx"line 8: label c of _a_b and label b_c of _a \\(line 3\\) are both printed as .L_a_b_c")
+           (".function f export (\n)\n  ret\n.end\n.rodata f\n  .quad 1\n.end" #rx"f is defined more than once")
+           ;; a function named like the printed name of a label cannot be written: .L is not a name
+           (".function .L_a_b export (\n)\n  ret\n.end" #rx"x86-parse")
+           ;; a function of the file and a name the file does not define are called as before
+           (".function g export (\n)\n  ret\n.end\n.function f export (\n)\n  .call g()\n  .call memcpy()\n  ret\n.end" #rx"^parsed$")
+           (".function _a export (\n)\nb:\n  ret\n.end\n.function _a_b export (\n)\nb:\n  ret\n.end" #rx"^parsed$"))])
+  (check-regexp-match (cadr c) (parse-verdict (car c)) (car c)))
+(displayln "alloc-tests: call target and printed name checks passed")
+
+;; ---- a spilled mask is moved with kmovw where the function has no AVX512BW instruction
+;;   (mask-pressure 6 above: kmovw). With an AVX512BW instruction in the function: kmovq.
+(let ([t (verdict (regexp-replace #rx"  vpaddd zmm.b" (mask-pressure 6) "  vpaddb zmm.a, zmm.a, zmm.a\n  vpaddd zmm.b"))])
+  (check-true (regexp-match? #rx"kmovq k7, qword ptr \\[rsp" t) t)
+  (check-false (regexp-match? #rx"kmovw k7, word ptr" t)))
+;;   a mask some instruction may have written more than 16 bits of, and no AVX512BW in sight
+(let ([t (verdict (regexp-replace #rx"  kxnorw k.m, k.m, k.m\n" (mask-pressure 6) "  vpshufbitqmb k.m, zmm.a, zmm.a\n"))])
+  (check-regexp-match #rx"the mask m has to be kept in memory, and how many of its bits are in use cannot be told" t))
+(displayln "alloc-tests: mask spill checks passed")
+
+;; ---- the driver: an input file that does not exist is an error of the command line
+;; (the test starts the driver as a program; it does not require it)
+(define-runtime-path rktasm-root "../..")
+(define x86-driver (build-path rktasm-root "driver" (string-append "x86-as" ".rkt")))
+(let* ([err (open-output-string)]
+       [ok (parameterize ([current-error-port err] [current-output-port (open-output-nowhere)])
+             (system* (let ([p (find-system-path 'exec-file)]) (if (absolute-path? p) p (find-executable-path p))) (path->string x86-driver) "/nonexistent/rktasm-no-such-file.asm"))])
+  (check-false ok)
+  (check-regexp-match #rx"^/nonexistent/rktasm-no-such-file.asm: error: cannot read the input file" (get-output-string err))
+  (check-false (regexp-match? #rx"internal error" (get-output-string err))))
+;;   an input that is a directory, an output that cannot be written
+(define (run-driver . args)
+  (define err (open-output-string))
+  (define ok (parameterize ([current-error-port err] [current-output-port (open-output-nowhere)])
+               (apply system* (let ([p (find-system-path 'exec-file)]) (if (absolute-path? p) p (find-executable-path p))) (path->string x86-driver) args)))
+  (cons ok (get-output-string err)))
+(let ([r (run-driver (path->string rktasm-root))])
+  (check-false (car r))
+  (check-regexp-match #rx": error: cannot read the input file: it is a directory\n$" (cdr r))
+  (check-false (regexp-match? #rx"internal error|no such file" (cdr r))))
+(let* ([src (make-temporary-file "rktasm-x86-test-~a.asm")]
+       [_ (call-with-output-file src #:exists 'truncate (lambda (o) (display ".function f export (\n)\n  ret\n.end\n" o)))]
+       [r (run-driver "-o" "/nonexistent/rktasm-no-such-dir/out.S" (path->string src))]
+       [r2 (run-driver "-o" (path->string rktasm-root) (path->string src))])
+  (delete-file src)
+  (check-false (car r))
+  (check-regexp-match #rx": error: cannot write the output file /nonexistent/rktasm-no-such-dir/out.S: [^\n]*\n$" (cdr r))
+  (check-false (regexp-match? #rx"internal error" (cdr r)))
+  (check-false (car r2))
+  (check-regexp-match #rx": error: cannot write the output file [^\n]*: it is a directory\n$" (cdr r2)))
+(displayln "alloc-tests: driver checks passed")
 
 (unless (zero? failures)
   (eprintf "alloc-tests: ~a check(s) FAILED\n" failures)

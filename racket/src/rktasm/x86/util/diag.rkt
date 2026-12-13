@@ -24,7 +24,7 @@
 (define suspicious-category-ids
   '(value-independent-idiom partial-write-wide-read undeclared-argument-read callee-saved-entry-read
     undeclared-result-write undefined-virtual-read direction-flag-set unreachable-code
-    callee-saved-not-restored sse-avx-mix))
+    callee-saved-not-restored sse-avx-mix isa-beyond-simd-level immediate-semantic-range))
 (define current-diagnostic-function (make-parameter #f))
 (define current-collector (make-parameter #f))
 

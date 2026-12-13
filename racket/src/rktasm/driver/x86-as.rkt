@@ -9,7 +9,7 @@
 ;; --roundtrip assembles the output for x86_64-linux with clang (no execution) and
 ;; checks that llvm-objdump reads back the same mnemonic sequence.
 (require racket/cmdline racket/string racket/list racket/match racket/port racket/system racket/file racket/path
-         "../x86/component/parse.rkt" "../x86/component/spec.rkt" "../x86/component/abi.rkt" "../x86/component/diag.rkt" "../x86/util/diag-policy.rkt" racket/runtime-path "../x86/util/emit.rkt" "../x86/util/regalloc.rkt")
+         "../x86/component/parse.rkt" "../x86/component/spec.rkt" "../x86/component/abi.rkt" "../x86/component/diag.rkt" "../x86/util/diag-policy.rkt" racket/runtime-path "../x86/util/emit.rkt" "../x86/util/regalloc.rkt" "../x86/util/operand-check.rkt")
 
 (define out-path (make-parameter #f))
 (define roundtrip? (make-parameter #f))
@@ -59,7 +59,17 @@
 (uncaught-exception-handler
  (let ([old (uncaught-exception-handler)])
    (lambda (e) (if (exn:fail? e) (report-failure "checking the input" e) (old e)))))
-(define parsed-items (guarded "parsing" (lambda () (parse-file in-path))))
+;; (the system's message for a file error has several lines)
+(define (one-line s) (regexp-replace* #px"\\s*\n\\s*" s "; "))
+;; an input that cannot be read is a mistake of the command line, not a defect of this program
+(define parsed-items
+  (guarded "parsing"
+           (lambda ()
+             (with-handlers ([exn:fail:filesystem?
+                              (lambda (e) (eprintf "~a: error: cannot read the input file: ~a\n" in-path (one-line (exn-message e))) (exit 1))])
+               (cond [(directory-exists? in-path) (raise (make-exn:fail:filesystem "it is a directory" (current-continuation-marks)))]
+                     [(not (file-exists? in-path)) (raise (make-exn:fail:filesystem "no such file" (current-continuation-marks)))])
+               (parse-file in-path)))))
 (define items parsed-items)
 
 ;; ---- validation: every instruction must match a form; record use/def
@@ -81,7 +91,9 @@
       [else
        (define f (match-form mn ops))
        (cond
-         [(not f) (err (instr-line x) "no operand form of ~a matches ~a" mn (instr-text x))]
+         [(not f) (err (instr-line x) "no operand form of ~a matches ~a~a" mn (instr-text x)
+                       (cond [(or (operand-width-problem mn ops) (decorator-problem mn ops) (memory-size-problem mn ops)) => (lambda (why) (format " (~a)" why))]
+                             [else ""]))]
          [(dump-usedef?)
           (define-values (u d fr fw) (instr-use-def f ops))
           (printf "~a: ~a | isa ~a | uses ~a defs ~a flags-r ~a flags-w ~a\n" (instr-line x) (instr->text x) (form-isa-set f)
@@ -121,7 +133,11 @@
 ;; ---- emit
 (define text (guarded "emitting" (lambda () (with-output-to-string (lambda () (emit-module items (current-output-port) #:abi the-abi #:provenance (format "source ~a" (let-values ([(b n d) (split-path in-path)]) n))))))))
 (cond
-  [(out-path) (call-with-output-file (out-path) #:exists 'truncate (lambda (o) (display text o)))]
+  ;; an output that cannot be written is a mistake of the command line as well
+  [(out-path) (with-handlers ([exn:fail:filesystem?
+                               (lambda (e) (eprintf "~a: error: cannot write the output file ~a: ~a\n" in-path (out-path) (one-line (exn-message e))) (exit 1))])
+                (when (directory-exists? (out-path)) (raise (make-exn:fail:filesystem "it is a directory" (current-continuation-marks))))
+                (call-with-output-file (out-path) #:exists 'truncate (lambda (o) (display text o))))]
   [else (display text)])
 
 ;; ---- round trip
