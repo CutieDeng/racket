@@ -205,20 +205,34 @@ elf_arch_ext() { # $1=kernel → ELF 分支 arch 指令整行（可空）
 #   .type → ELF 原样；COFF 用 .def/.scl/.type/.endef 把符号标成函数
 #   .size → 只在 ELF 出现（COFF 符号没有大小）
 # 其它以 .type/.size 开头的行不认识，报错退出（不猜）。check 的 select_branch 对
-# defined(__ELF__) 取真、跳过 elif，故剥掉 guard 后的 ELF 体与 rktasm 直出仍逐字节相同。
+# defined(__ELF__) 取真、跳过 elif，故剥掉 guard 后的 ELF 体与 rktasm 直出仍逐字节相同；
+# COFF 那几行不在这个比较里，check 另有一步把非 Apple 分支的原文与
+# 「rktasm 直出 | portable_symbols」逐字节比。
 portable_symbols() { # stdin: rktasm 的 GNU/ELF 直出 → stdout: ELF 与 COFF 都能汇编的体
+  # COFF 的存储类按符号是否有 .globl 定：有 → 2（外部），没有 → 3（文件内，与 ELF 下的
+  # 局部符号一致）。先读完全部行再输出，.globl 在 .type 之前或之后都算。
   awk '
-    /^\.type [A-Za-z_.$][A-Za-z0-9_.$]*, %function$/ {
-      name = $2; sub(/,$/, "", name)
-      print "# if defined(__ELF__)"; print
-      print "# elif defined(_WIN32)"
-      print ".def " name; print ".scl 2"; print ".type 32"; print ".endef"
-      print "# endif"; next }
-    /^\.size [A-Za-z_.$][A-Za-z0-9_.$]*, \.-[A-Za-z_.$][A-Za-z0-9_.$]*$/ {
-      print "# if defined(__ELF__)"; print; print "# endif"; next }
-    /^[ \t]*\.(type|size)[ \t]/ { print "portable_symbols: 不认识的行: " $0 > "/dev/stderr"; bad = 1 }
-    { print }
-    END { exit bad }'
+    { line[NR] = $0 }
+    /^\.globl [A-Za-z_.$][A-Za-z0-9_.$]*$/ { glob[$2] = 1 }
+    END {
+      for (i = 1; i <= NR; i++) {
+        l = line[i]
+        if (l ~ /^\.type [A-Za-z_.$][A-Za-z0-9_.$]*, %function$/) {
+          name = l; sub(/^\.type /, "", name); sub(/, %function$/, "", name)
+          print "# if defined(__ELF__)"; print l
+          print "# elif defined(_WIN32)"
+          print ".def " name; print ".scl " (glob[name] ? 2 : 3); print ".type 32"; print ".endef"
+          print "# endif"
+        } else if (l ~ /^\.size [A-Za-z_.$][A-Za-z0-9_.$]*, \.-[A-Za-z_.$][A-Za-z0-9_.$]*$/) {
+          name = l; sub(/^\.size /, "", name); sub(/, \.-.*$/, "", name)
+          end = l; sub(/^.*, \.-/, "", end)
+          if (name != end) { print "portable_symbols: .size 的两个名字不同: " l > "/dev/stderr"; exit 1 }
+          print "# if defined(__ELF__)"; print l; print "# endif"
+        } else if (tolower(l) ~ /^[ \t]*\.(type|size)([ \t]|$)/) {
+          print "portable_symbols: 不认识的行: " l > "/dev/stderr"; exit 1
+        } else print l
+      }
+    }'
 }
 
 # 输出双分支包裹体：__APPLE__ 走 $1（apple 体），否则走 $2（ELF 体）。
@@ -308,6 +322,16 @@ do_check() { # $1=kernel row → 0 pass / 1 drift
       echo "PASS($k): $out ELF body reproducible"
     else
       echo "DRIFT($k): $out ELF body differs ($(diff "$tmp/gen-elf.body" "$tmp/committed-elf.body" | grep -c '^[<>]') lines); asm/regen.sh regen-elf $k"
+      rc=3
+    fi
+    # 4) 非 Apple 分支的原文（含 ELF/COFF 的符号指令与 guard 行）vs 当前 rktasm 直出经
+    #    portable_symbols：上一步剥掉了 guard 与 COFF 行，这一步覆盖它们。
+    { if [ -n "$arch" ]; then printf '%s\n' "$arch"; fi; assemble_elf $srcs | portable_symbols; } > "$tmp/gen-nonapple.s"
+    awk 'f { buf[++n] = $0 } /^# else$/ { f = 1 } END { for (i = 1; i <= n - 2; i++) print buf[i] }' "$out" > "$tmp/committed-nonapple.s"
+    if diff -q "$tmp/gen-nonapple.s" "$tmp/committed-nonapple.s" >/dev/null; then
+      echo "PASS($k): $out non-Apple branch text reproducible"
+    else
+      echo "DRIFT($k): $out non-Apple branch text differs ($(diff "$tmp/gen-nonapple.s" "$tmp/committed-nonapple.s" | grep -c '^[<>]') lines); asm/regen.sh regen-elf $k"
       rc=3
     fi
   fi

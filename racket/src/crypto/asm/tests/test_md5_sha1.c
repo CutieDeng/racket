@@ -4,8 +4,8 @@
    rktcrypto_legacy.c, which on aarch64 routes to the very asm under test.
 
    Kernels (aarch64/Apple, see rktcrypto_legacy.c:79-80 and 222-223):
-     void md5_blocks_asm (uint32_t *st, const unsigned char *p, long nblk);
-     void sha1_blocks_asm(uint32_t *st, const unsigned char *p, long nblk);
+     void md5_blocks_asm (uint32_t *st, const unsigned char *p, intptr_t nblk);
+     void sha1_blocks_asm(uint32_t *st, const unsigned char *p, intptr_t nblk);
    st is updated in place across all nblk 64-byte blocks (MD5: 4 words,
    SHA-1: 5 words). nblk must be >= 1 (library caller guarantees this).
 
@@ -19,8 +19,8 @@
 #include <stdint.h>
 #include <mach/mach_time.h>
 
-extern void md5_blocks_asm(uint32_t *st, const unsigned char *p, long nblk);
-extern void sha1_blocks_asm(uint32_t *st, const unsigned char *p, long nblk);
+extern void md5_blocks_asm(uint32_t *st, const unsigned char *p, intptr_t nblk);
+extern void sha1_blocks_asm(uint32_t *st, const unsigned char *p, intptr_t nblk);
 
 typedef void (*blocks_fn)(uint32_t *, const unsigned char *, long);
 

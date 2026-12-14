@@ -772,7 +772,7 @@ Lmont_sqrn_p256$sqloop:
 .type p256_mul, %function
 # elif defined(_WIN32)
 .def p256_mul
-.scl 2
+.scl 3
 .type 32
 .endef
 # endif
@@ -910,7 +910,7 @@ p256_mul:
 .type p256_sqr, %function
 # elif defined(_WIN32)
 .def p256_sqr
-.scl 2
+.scl 3
 .type 32
 .endef
 # endif
@@ -1022,7 +1022,7 @@ p256_sqr:
 .type p256_add, %function
 # elif defined(_WIN32)
 .def p256_add
-.scl 2
+.scl 3
 .type 32
 .endef
 # endif
@@ -1062,7 +1062,7 @@ p256_add:
 .type p256_sub_from, %function
 # elif defined(_WIN32)
 .def p256_sub_from
-.scl 2
+.scl 3
 .type 32
 .endef
 # endif
@@ -1104,7 +1104,7 @@ p256_sub_from:
 .type p256_sub_morf, %function
 # elif defined(_WIN32)
 .def p256_sub_morf
-.scl 2
+.scl 3
 .type 32
 .endef
 # endif
@@ -1146,7 +1146,7 @@ p256_sub_morf:
 .type p256_div2, %function
 # elif defined(_WIN32)
 .def p256_div2
-.scl 2
+.scl 3
 .type 32
 .endef
 # endif
