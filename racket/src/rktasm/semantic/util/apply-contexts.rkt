@@ -25,6 +25,15 @@
 ;; import 了上下文的 .function 的属性里另记 'context-regs: 它的字段占用的 GPR 编号 (升序)。
 ;; 字段换成物理寄存器之后, 后面的阶段分不出哪些物理寄存器是字段; 调用与返回处对字段的
 ;; 隐式读 (assembler/util/stages.rkt, docs/abi-contract.md §6) 靠这一项。
+;; 另记 'context-fields: ((编号 . 字段名) ...), 报错时说出字段名用。
+;; 文件里声明了上下文字段时, 每个 .function (不论 import 与否) 另记 'file-context-regs: 全部
+;; 上下文的字段占用的 GPR 编号 (升序)。没有 import 上下文的函数按物理名字写字段寄存器时
+;; (族内的 .asmp.function), 它读写的字段按这一项算 (stages.rkt; 复审 r14 R9)。
+;;
+;; 字段名的替换除了指令的操作数, 还有 .call / .inline 绑定的实参与 .save / .restore 的
+;; 寄存器表 (复审 r15 B2: 原先只换指令, 绑定里的字段名仍是虚拟寄存器, 结果不进字段)。
+;; 函数自己签名的形参 (in: / out: / inout:) 与它 import 的上下文的字段同名时报错: 形参是
+;; 虚拟寄存器 (入口、返回处与参数槽之间搬移), 字段是固定的物理寄存器, 同一个名字指不了两者。
 
 (require "../../parser/util/ast.rkt"
          racket/match)
@@ -165,6 +174,33 @@
      (ast-reglist (for/list ([g (in-list regs)]) (subst-operand g field-map)) loc)]
     [_ op]))
 
+;; .call / .inline 的绑定表 ((形参 实参) ...): 实参里的字段名换成物理寄存器。形参是被调方
+;; 签名里的名字, 不换
+(define (subst-bindings bindings field-map)
+  (for/list ([b (in-list bindings)])
+    (match b
+      [(list formal (? ast-reg? actual)) (list formal (subst-reg actual field-map))]
+      [_ b])))
+
+;; .call 的参数: 绑定表, 或带选项的 hash ('bindings 一项是绑定表)
+(define (subst-call-args args field-map)
+  (cond
+    [(hash? args) (hash-set args 'bindings (subst-bindings (hash-ref args 'bindings '()) field-map))]
+    [(list? args) (subst-bindings args field-map)]
+    [else args]))
+
+(define (bindings-actuals args)
+  (for/list ([b (in-list (cond [(hash? args) (hash-ref args 'bindings '())] [(list? args) args] [else '()]))]
+             #:when (and (pair? b) (pair? (cdr b)) (ast-reg? (cadr b))))
+    (cadr b)))
+
+;; .save / .restore 的参数 (寄存器表或 'all, 大小): 表里的字段名换成物理寄存器
+(define (subst-save-args args field-map)
+  (match args
+    [(cons (? list? regs) more)
+     (cons (for/list ([r (in-list regs)]) (if (ast-reg? r) (subst-reg r field-map) r)) more)]
+    [_ args]))
+
 ;; 遍历指令操作数, 收集**手写物理寄存器** (id 为数字) 的 (class . id) 集合。
 ;; 用于检测手写物理寄存器与上下文字段的占用冲突。
 (define (collect-phys-regs-in-operand op acc)
@@ -239,6 +275,15 @@
   ;;   used-box : box[setof (class.id)]      实际用到的 cs-lib 寄存器
   ;;   saved-box: box['all | setof (class.id)]  .save 覆盖
   (define errors-box (box (reverse reg-errors)))
+  ;; 文件里全部上下文的字段占用的 GPR 编号 (升序)
+  (define file-context-regs
+    (sort (remove-duplicates
+           (for*/list ([(_name fm) (in-hash registry)]
+                       [(_field reg) (in-hash fm)]
+                       #:when (and (eq? (register-kind-file (ast-reg-kind reg)) 'gpr)
+                                   (exact-integer? (ast-reg-id reg))))
+             (ast-reg-id reg)))
+          <))
   (define (add-error! msg) (set-box! errors-box (cons msg (unbox errors-box))))
 
   ;; L1 校验: export 函数用了 callee-saved library 上下文字段却没保存 -> 报错
@@ -281,15 +326,44 @@
                  (list field-map (field-map->phys-set field-map) fn-name loc-str
                        (callee-saved-lib-regmap ctx-names registry scope-registry)
                        is-export (box (set)) (box (set)))]))
+            ;; 形参与字段同名 (复审 r15 B2: E1 的 out: x.r 与字段 r=x9, 函数体写的是 x9, 返回处
+            ;; 搬的是没有定义的虚拟寄存器 r; E2 的 in: x.a 与字段 a=x1, 第一个参数没有被读)
+            (when next-active
+              (define field-map (car next-active))
+              (for ([param (in-list (let ([ps (hash-ref attrs 'function-params '())]) (if (list? ps) ps '())))])
+                (match param
+                  [(list mode (? ast-reg? formal))
+                   (define id (ast-reg-id formal))
+                   (when (and (symbol? id) (hash-has-key? field-map id))
+                     (define ctx
+                       (for/first ([c (in-list ctx-names)]
+                                   #:when (hash-has-key? (hash-ref registry c (hash)) id))
+                         c))
+                     (add-error!
+                      (format "~a: 函数 '~a' 的形参 ~a (~a:) 与它 import 的上下文 '~a' 的字段 '~a' (~a) 同名; 形参是虚拟寄存器, 字段是固定的物理寄存器, 把形参或字段改名"
+                              loc-str fn-name (ast->string formal) mode ctx id
+                              (ast->string (hash-ref field-map id)))))]
+                  [_ (void)])))
             (define item*
-              (if next-active
-                  (struct-copy ast-directive item
-                               [args (hash-set attrs 'context-regs
-                                               (sort (for/list ([p (in-set (cadr next-active))]
-                                                                #:when (and (eq? (car p) 'gpr) (exact-integer? (cdr p))))
-                                                       (cdr p))
-                                                     <))])
-                  item))
+              (let* ([attrs1
+                      (if next-active
+                          (hash-set* attrs
+                                     'context-regs
+                                     (sort (for/list ([p (in-set (cadr next-active))]
+                                                      #:when (and (eq? (car p) 'gpr) (exact-integer? (cdr p))))
+                                             (cdr p))
+                                           <)
+                                     'context-fields
+                                     (sort (for/list ([(field reg) (in-hash (car next-active))]
+                                                      #:when (and (eq? (register-kind-file (ast-reg-kind reg)) 'gpr)
+                                                                  (exact-integer? (ast-reg-id reg))))
+                                             (cons (ast-reg-id reg) field))
+                                           < #:key car))
+                          attrs)]
+                     [attrs2 (if (and (hash? attrs1) (pair? file-context-regs))
+                                 (hash-set attrs1 'file-context-regs file-context-regs)
+                                 attrs1)])
+                (if (eq? attrs2 attrs) item (struct-copy ast-directive item [args attrs2]))))
             (loop rest next-active (cons item* acc))]
 
            ;; 函数结束: L1 校验后清空 active
@@ -297,13 +371,27 @@
             (when active (l1-check! active))
             (loop rest #f (cons item acc))]
 
-           ;; 函数体的 .save/.load directive: 累积覆盖集
+           ;; 函数体的 .save/.load directive: 表里的字段名换成物理寄存器, 累积覆盖集
            [(and active (ast-directive? item)
                  (memq (ast-directive-kind item) '(save! load!)))
-            (match-define (list _fm _ps _fn _loc _cs _ex _used saved-box) active)
+            (match-define (list field-map _ps _fn _loc _cs _ex _used saved-box) active)
+            (define item*
+              (struct-copy ast-directive item
+                           [args (subst-save-args (ast-directive-args item) field-map)]))
             (set-box! saved-box (merge-coverage (unbox saved-box)
-                                                (save-directive-coverage item)))
-            (loop rest active (cons item acc))]
+                                                (save-directive-coverage item*)))
+            (loop rest active (cons item* acc))]
+
+           ;; .call / .inline: 绑定的实参里的字段名换成物理寄存器; 用到的 callee-saved 字段记进 L1
+           [(and active (ast-directive? item)
+                 (memq (ast-directive-kind item) '(call inline)))
+            (match-define (list field-map _ps _fn _loc cs-lib _ex used-box _sv) active)
+            (define args* (subst-call-args (ast-directive-args item) field-map))
+            (for ([r (in-list (bindings-actuals args*))])
+              (define p (cons (register-kind-file (ast-reg-kind r)) (ast-reg-id r)))
+              (when (hash-has-key? cs-lib p)
+                (set-box! used-box (set-add (unbox used-box) p))))
+            (loop rest active (cons (struct-copy ast-directive item [args args*]) acc))]
 
            ;; 函数体指令: 替换 + 冲突检测 + L1 used 追踪
            [(and active (ast-ins? item))

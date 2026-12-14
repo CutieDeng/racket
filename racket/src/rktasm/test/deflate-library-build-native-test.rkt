@@ -523,6 +523,8 @@ C
    "native deflate static library build"
    (test-case "builds a static library and links a C raw-deflate client"
      (cond
+       ;; 只在 macOS/aarch64 上跑: 被测的建库脚本 research/deflate-optimization/build-native-library.rkt
+       ;; 自己限定 macOS arm64 (写死 Apple 语法, 别的主机上报错), 它不在 test/ 下
        [(not (native-macos-aarch64?))
         (printf "skip native deflate library build: host is ~a/~a\n"
                 (system-type 'os)

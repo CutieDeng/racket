@@ -27,7 +27,8 @@
          fn-save-listed?
          temp-excluded-preserved
          fn-physical-writes
-         spill-temp-clobbers)
+         spill-temp-clobbers
+         fn-own-field-regs)
 
 ;; 契约 preserved 的寄存器 (intbits); class: 'gpr | 'fpr | 'predicate
 (define (contract-preserved abi class)
@@ -94,3 +95,15 @@
                 #:unless (hash-ref user (cons 'gpr n) #f)
                 #:unless (fn-save-listed? final-fn 'gpr n))
        (format "x~a" n))]))
+
+;; ------------------------------------------------------------
+;; 上下文字段与显式 .save 列表 (复审 r14 R4、r17; docs/abi-contract.md 第 6 节)
+;; ------------------------------------------------------------
+;; import 了上下文的函数的字段寄存器 (GPR 编号; x29、x30 除外)。显式 .save 列表的漏存检查
+;; (save-load.rkt explicit-save-missing) 不要求列出它们: 字段是函数族之间传值的寄存器, 写
+;; callee-saved 字段交给调用方的族内函数本来就不该恢复它; 原先这种函数写显式列表时报
+;; "改写了 callee-saved 寄存器 x19", 写不出来。
+;; .save all 不看字段: callee-saved 的字段寄存器与别的 callee-saved 一样存取 (谁拥有字段、
+;; 库的边界上由谁恢复调用者的寄存器, 从导出与否判断不出来; 复审 r17 F1-F4、F7)。
+(define (fn-own-field-regs fn)
+  (for/list ([n (in-list (fn-get-info fn 'context-regs '()))] #:unless (memv n '(29 30))) n))

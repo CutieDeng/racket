@@ -76,6 +76,26 @@ a table-specific semaphore as needed. Several caveats apply, however:
   comparisons, all current and future operations on the hash table may
   block indefinitely.}
 
+  @item{A break (see @secref["breakhandler"]) is not delivered to a
+  thread while it holds the semaphore of a hash table that uses
+  @racket[equal?] or @racket[equal-always?] key comparisons, which is
+  while a key's hashing or equality procedure runs (see
+  @racket[prop:equal+hash]); otherwise, the break would have the same
+  effect as terminating the thread. The break is delivered after the
+  operation on the table completes. In the @tech{CS} implementation
+  of Racket, that is the case even when the key procedure enables
+  breaks with @racket[parameterize-break], @racket[break-enabled], or
+  a function like @racket[sync/enable-break], including in a thread
+  that the procedure runs with @racket[call-in-nested-thread], which
+  is not interrupted by a break until it completes or until the
+  thread that holds the semaphore (or a thread that this one is nested
+  in, in turn) terminates; after that, the nested thread can be
+  interrupted, and the semaphore of a table that the nested thread
+  uses at that point stays held. Meanwhile, @racket[(break-enabled)]
+  can nevertheless produce @racket[#t]. In the @tech{BC} implementation, a key procedure that enables
+  breaks itself can be interrupted by a break, which leaves the
+  semaphore held as in the case of a terminated thread.}
+
   @item{The @racket[hash-map], @racket[hash-for-each], and @racket[hash-clear!] procedures do
   not use the table's semaphore to guard the traversal as a whole
   (if a traversal is needed, in the case of @racket[hash-clear!]).

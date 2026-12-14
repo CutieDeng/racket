@@ -110,6 +110,7 @@
                 (1/reset-future-logs-for-tracing!
                  reset-future-logs-for-tracing!)
                 (scheduler-lock-break-cell scheduler-lock-break-cell)
+                (scheduler-lock-region-key scheduler-lock-region-key)
                 (1/semaphore-peek-evt semaphore-peek-evt)
                 (1/semaphore-peek-evt? semaphore-peek-evt?)
                 (1/semaphore-post semaphore-post)
@@ -8169,10 +8170,10 @@
                   (+ (custodian-memory-use c_0) n_0)
                   #f)))
               (void))))))))
-(define finish_2921
+(define finish_2622
   (make-struct-type-install-properties
    '(thread)
-   27
+   28
    0
    struct:node
    (let ((app_0 (cons prop:sealed #t)))
@@ -8188,13 +8189,13 @@
            (let ((app_4
                   (cons
                    prop:waiter
-                   (let ((temp57_0
+                   (let ((temp63_0
                           (lambda (t_0 i-cb_0)
                             (thread-deschedule!.1 void t_0 #f i-cb_0))))
-                     (let ((temp58_0
+                     (let ((temp64_0
                             (lambda (t_0 v_0)
                               (begin (thread-reschedule! t_0) v_0))))
-                       (make-waiter-methods.1 temp58_0 temp57_0))))))
+                       (make-waiter-methods.1 temp64_0 temp63_0))))))
              (list
               app_0
               app_1
@@ -8214,8 +8215,8 @@
    (|#%nongenerative-uid| thread)
    #t
    #f
-   '(27 . 134217594)))
-(define effect_2668 (finish_2921 struct:thread))
+   '(28 . 268435322)))
+(define effect_2668 (finish_2622 struct:thread))
 (define thread1.1
   (|#%name|
    thread
@@ -8263,18 +8264,20 @@
   (|#%name| thread-ignore-break-cells (record-accessor struct:thread 19)))
 (define thread-forward-break-to
   (|#%name| thread-forward-break-to (record-accessor struct:thread 20)))
+(define thread-nested-lock-region
+  (|#%name| thread-nested-lock-region (record-accessor struct:thread 21)))
 (define thread-mailbox
-  (|#%name| thread-mailbox (record-accessor struct:thread 21)))
+  (|#%name| thread-mailbox (record-accessor struct:thread 22)))
 (define thread-mailbox-wakeup
-  (|#%name| thread-mailbox-wakeup (record-accessor struct:thread 22)))
+  (|#%name| thread-mailbox-wakeup (record-accessor struct:thread 23)))
 (define thread-results
-  (|#%name| thread-results (record-accessor struct:thread 23)))
+  (|#%name| thread-results (record-accessor struct:thread 24)))
 (define thread-cpu-time
-  (|#%name| thread-cpu-time (record-accessor struct:thread 24)))
+  (|#%name| thread-cpu-time (record-accessor struct:thread 25)))
 (define thread-memory-region
-  (|#%name| thread-memory-region (record-accessor struct:thread 25)))
+  (|#%name| thread-memory-region (record-accessor struct:thread 26)))
 (define thread-future
-  (|#%name| thread-future (record-accessor struct:thread 26)))
+  (|#%name| thread-future (record-accessor struct:thread 27)))
 (define set-thread-engine!
   (|#%name| set-thread-engine! (record-mutator struct:thread 1)))
 (define set-thread-sleeping!
@@ -8313,18 +8316,20 @@
   (|#%name| set-thread-ignore-break-cells! (record-mutator struct:thread 19)))
 (define set-thread-forward-break-to!
   (|#%name| set-thread-forward-break-to! (record-mutator struct:thread 20)))
+(define set-thread-nested-lock-region!
+  (|#%name| set-thread-nested-lock-region! (record-mutator struct:thread 21)))
 (define set-thread-mailbox!
-  (|#%name| set-thread-mailbox! (record-mutator struct:thread 21)))
+  (|#%name| set-thread-mailbox! (record-mutator struct:thread 22)))
 (define set-thread-mailbox-wakeup!
-  (|#%name| set-thread-mailbox-wakeup! (record-mutator struct:thread 22)))
+  (|#%name| set-thread-mailbox-wakeup! (record-mutator struct:thread 23)))
 (define set-thread-results!
-  (|#%name| set-thread-results! (record-mutator struct:thread 23)))
+  (|#%name| set-thread-results! (record-mutator struct:thread 24)))
 (define set-thread-cpu-time!
-  (|#%name| set-thread-cpu-time! (record-mutator struct:thread 24)))
+  (|#%name| set-thread-cpu-time! (record-mutator struct:thread 25)))
 (define set-thread-memory-region!
-  (|#%name| set-thread-memory-region! (record-mutator struct:thread 25)))
+  (|#%name| set-thread-memory-region! (record-mutator struct:thread 26)))
 (define set-thread-future!
-  (|#%name| set-thread-future! (record-mutator struct:thread 26)))
+  (|#%name| set-thread-future! (record-mutator struct:thread 27)))
 (define cell.1$1 (unsafe-make-place-local #f))
 (define 1/current-thread
   (|#%name|
@@ -8410,6 +8415,7 @@
                            #f
                            #f
                            #f
+                           #f
                            app_0
                            void
                            (if keep-result?9_0 'pending 'pending/none)
@@ -8459,40 +8465,40 @@
   (let ((thread_0
          (|#%name|
           thread
-          (lambda (proc63_0 keep-result?62_0)
+          (lambda (proc69_0 keep-result?68_0)
             (begin
-              (if (if (procedure? proc63_0)
-                    (procedure-arity-includes? proc63_0 0)
+              (if (if (procedure? proc69_0)
+                    (procedure-arity-includes? proc69_0 0)
                     #f)
                 (void)
                 (raise-argument-error
                  'thread
                  "(procedure-arity-includes/c 0)"
-                 proc63_0))
-              (if (let ((or-part_0 (not keep-result?62_0)))
-                    (if or-part_0 or-part_0 (eq? keep-result?62_0 'results)))
+                 proc69_0))
+              (if (let ((or-part_0 (not keep-result?68_0)))
+                    (if or-part_0 or-part_0 (eq? keep-result?68_0 'results)))
                 (void)
                 (raise-argument-error
                  'thread
                  "(or/c #f 'results)"
-                 keep-result?62_0))
+                 keep-result?68_0))
               (do-make-thread.1
                #f
                unsafe-undefined
                unsafe-undefined
                #f
-               keep-result?62_0
+               keep-result?68_0
                unsafe-undefined
                #f
                #t
                #f
                'thread
-               proc63_0))))))
+               proc69_0))))))
     (|#%name|
      thread
      (case-lambda
       ((proc_0) (thread_0 proc_0 #f))
-      ((proc_0 keep-result?62_0) (thread_0 proc_0 keep-result?62_0))))))
+      ((proc_0 keep-result?68_0) (thread_0 proc_0 keep-result?68_0))))))
 (define 1/thread/suspend-to-kill
   (|#%name|
    thread/suspend-to-kill
@@ -8541,11 +8547,11 @@
         (lambda (thunk_0) (|#%app| thunk_0))
         host:call-as-asynchronous-callback)
       (lambda ()
-        (let ((root-custodian77_0 (unsafe-place-local-ref cell.2$4)))
+        (let ((root-custodian83_0 (unsafe-place-local-ref cell.2$4)))
           (do-make-thread.1
            #t
            unsafe-undefined
-           root-custodian77_0
+           root-custodian83_0
            #f
            #f
            unsafe-undefined
@@ -8693,8 +8699,10 @@
         (void))
       (run-kill-callbacks! t_0)
       (set-thread-suspend+resume-callbacks! t_0 null)
+      (set-thread-nested-lock-region! t_0 #f)
       (if (thread-forward-break-to t_0)
-        (do-break-thread (thread-forward-break-to t_0) 'break #f)
+        (let ((temp87_0 (thread-forward-break-to t_0)))
+          (do-break-thread.1 #t temp87_0 'break #f))
         (void))
       (let ((lst_0 (thread-custodian-references t_0)))
         (letrec*
@@ -9930,14 +9938,14 @@
                       loop
                       (lambda ()
                         (|#%app|
-                         (let ((temp95_0 (1/current-thread)))
-                           (let ((temp97_0 (lambda () (lambda () (loop_0)))))
-                             (let ((temp95_1 temp95_0))
+                         (let ((temp105_0 (1/current-thread)))
+                           (let ((temp107_0 (lambda () (lambda () (loop_0)))))
+                             (let ((temp105_1 temp105_0))
                                (thread-deschedule!.1
                                 void
-                                temp95_1
+                                temp105_1
                                 until-msecs_0
-                                temp97_0)))))))))
+                                temp107_0)))))))))
                    (loop_0)))))))))
     (|#%name|
      sleep
@@ -9963,6 +9971,7 @@
 (define break-enabled-default-cell (make-thread-cell #t))
 (define parallel-break-disabled-cell (make-thread-cell #f))
 (define scheduler-lock-break-cell (make-thread-cell #f #t))
+(define scheduler-lock-region-key (string->uninterned-symbol "lock-region"))
 (define current-breakable-atomic (make-pthread-parameter 0))
 (define current-break-enabled-cell
   (lambda ()
@@ -9991,6 +10000,46 @@
          (begin
            (thread-cell-set! c_0 on?_0)
            (if on?_0 (1/check-for-break) (void)))))))))
+(define in-scheduler-lock-region?
+  (lambda (t_0)
+    (let ((n_0 (thread-nested-lock-region t_0)))
+      (if (if n_0
+            (let ((lst_0 (cdr n_0)))
+              (letrec*
+               ((for-loop_0
+                 (|#%name|
+                  for-loop
+                  (lambda (result_0 lst_1)
+                    (if (pair? lst_1)
+                      (let ((a_0 (unsafe-car lst_1)))
+                        (let ((rest_0 (unsafe-cdr lst_1)))
+                          (let ((result_1
+                                 (let ((result_1 (is-thread-dead? a_0)))
+                                   (values result_1))))
+                            (if (if (not (let ((x_0 (list a_0))) result_1))
+                                  #t
+                                  #f)
+                              (for-loop_0 result_1 rest_0)
+                              result_1))))
+                      result_0)))))
+               (for-loop_0 #f lst_0)))
+            #f)
+        #f
+        (if (if n_0 (car n_0) #f)
+          #t
+          (if (continuation-mark-set-first
+               #f
+               scheduler-lock-region-key
+               #f
+               (unsafe-root-continuation-prompt-tag))
+            #t
+            #f))))))
+(define nested-thread-lock-region
+  (lambda ()
+    (let ((t_0 (1/current-thread)))
+      (let ((n_0 (thread-nested-lock-region t_0)))
+        (let ((app_0 (in-scheduler-lock-region? t_0)))
+          (cons app_0 (cons t_0 (if n_0 (cdr n_0) null))))))))
 (define 1/check-for-break
   (|#%name|
    check-for-break
@@ -10025,10 +10074,12 @@
                                         (add1 (current-breakable-atomic))))
                                    (>= app_0 (current-atomic)))
                                (if (1/break-enabled)
-                                 (not
-                                  (thread-ignore-break-cell?
-                                   t_0
-                                   (current-break-enabled-cell)))
+                                 (if (not
+                                      (thread-ignore-break-cell?
+                                       t_0
+                                       (current-break-enabled-cell)))
+                                   (not (in-scheduler-lock-region? t_0))
+                                   #f)
                                  #f)
                                #f)
                              #f)
@@ -10089,62 +10140,73 @@
                  'break-thread
                  "(or/c #f 'hang-up 'terminate)"
                  kind50_0))
-              (do-break-thread
-               t51_0
-               (if kind50_0 kind50_0 'break)
-               (1/current-thread)))))))
+              (let ((temp110_0 (if kind50_0 kind50_0 'break)))
+                (let ((temp111_0 (1/current-thread)))
+                  (let ((temp110_1 temp110_0))
+                    (do-break-thread.1 #f t51_0 temp110_1 temp111_0)))))))))
     (|#%name|
      break-thread
      (case-lambda
       ((t_0) (break-thread_0 t_0 #f))
       ((t_0 kind50_0) (break-thread_0 t_0 kind50_0))))))
-(define do-break-thread
-  (lambda (t_0 kind_0 check-t_0)
-    (begin
-      (|#%app|
-       (begin
-         (start-atomic)
-         (begin0
-           (if (is-thread-dead? t_0)
-             void
-             (let ((cond-val_0 (thread-forward-break-to t_0)))
-               (if cond-val_0
-                 (lambda () (do-break-thread cond-val_0 kind_0 check-t_0))
-                 (begin
-                   (if (if (thread-pending-break t_0)
-                         (break>? kind_0 (thread-pending-break t_0))
-                         #f)
-                     (set-thread-pending-break! t_0 kind_0)
-                     (void))
-                   (if (thread-pending-break t_0)
-                     (void)
-                     (begin
-                       (set-thread-pending-break! t_0 kind_0)
-                       (thread-did-work!)
-                       (if (thread-suspended? t_0)
-                         (void)
-                         (begin
-                           (run-suspend/resume-callbacks t_0 car)
-                           (run-suspend/resume-callbacks t_0 cdr)))
-                       (if (if (thread-descheduled? t_0)
-                             (not
-                              (eq? 'future (thread-interrupt-callback t_0)))
-                             #f)
-                         (if (thread-suspended? t_0)
-                           (void)
-                           (begin
-                             (run-interrupt-callback t_0)
-                             (thread-reschedule! t_0)))
-                         (void))))
-                   void))))
-           (end-atomic/no-barrier-exit))))
-      (if (eq? t_0 check-t_0)
+(define do-break-thread.1
+  (|#%name|
+   do-break-thread
+   (lambda (recheck?52_0 t54_0 kind55_0 check-t56_0)
+     (begin
+       (|#%app|
         (begin
-          (1/check-for-break)
-          (if (in-atomic-mode?)
-            (add-end-atomic-callback! 1/check-for-break)
-            (void)))
-        (if (not-atomic-mode?) (future-barrier-exit) (void))))))
+          (start-atomic)
+          (begin0
+            (if (is-thread-dead? t54_0)
+              void
+              (let ((cond-val_0 (thread-forward-break-to t54_0)))
+                (if cond-val_0
+                  (lambda ()
+                    (do-break-thread.1
+                     recheck?52_0
+                     cond-val_0
+                     kind55_0
+                     check-t56_0))
+                  (begin
+                    (if (if (thread-pending-break t54_0)
+                          (break>? kind55_0 (thread-pending-break t54_0))
+                          #f)
+                      (set-thread-pending-break! t54_0 kind55_0)
+                      (void))
+                    (if (if recheck?52_0
+                          recheck?52_0
+                          (not (thread-pending-break t54_0)))
+                      (begin
+                        (if (thread-pending-break t54_0)
+                          (void)
+                          (set-thread-pending-break! t54_0 kind55_0))
+                        (thread-did-work!)
+                        (if (thread-suspended? t54_0)
+                          (void)
+                          (begin
+                            (run-suspend/resume-callbacks t54_0 car)
+                            (run-suspend/resume-callbacks t54_0 cdr)))
+                        (if (if (thread-descheduled? t54_0)
+                              (not
+                               (eq? 'future (thread-interrupt-callback t54_0)))
+                              #f)
+                          (if (thread-suspended? t54_0)
+                            (void)
+                            (begin
+                              (run-interrupt-callback t54_0)
+                              (thread-reschedule! t54_0)))
+                          (void)))
+                      (void))
+                    void))))
+            (end-atomic/no-barrier-exit))))
+       (if (eq? t54_0 check-t56_0)
+         (begin
+           (1/check-for-break)
+           (if (in-atomic-mode?)
+             (add-end-atomic-callback! 1/check-for-break)
+             (void)))
+         (if (not-atomic-mode?) (future-barrier-exit) (void)))))))
 (define break>?
   (lambda (k1_0 k2_0)
     (if (eq? k1_0 'break)
@@ -10155,13 +10217,14 @@
     (if (not (if k1_0 k2_0 #f))
       (if k1_0 k1_0 k2_0)
       (if (break>? k1_0 k2_0) k1_0 k2_0))))
-(define effect_2939
+(define effect_2780
   (begin
     (void
      (|#%app|
       set-ctl-c-handler!
       (lambda (kind_0)
-        (do-break-thread (unsafe-place-local-ref cell.1$1) kind_0 #f))))
+        (let ((root-thread116_0 (unsafe-place-local-ref cell.1$1)))
+          (do-break-thread.1 #f root-thread116_0 kind_0 #f)))))
     (void)))
 (define thread-ignore-break-cell?
   (lambda (t_0 bc_0)
@@ -10208,20 +10271,20 @@
   (let ((thread-send_0
          (|#%name|
           thread-send
-          (lambda (thd53_0 v54_0 fail-thunk52_0)
+          (lambda (thd59_0 v60_0 fail-thunk58_0)
             (let ((fail-thunk_0
-                   (if (eq? fail-thunk52_0 unsafe-undefined)
+                   (if (eq? fail-thunk58_0 unsafe-undefined)
                      (|#%name|
                       fail-thunk
                       (lambda ()
                         (raise-arguments-error
                          'thread-send
                          "target thread is not running")))
-                     fail-thunk52_0)))
+                     fail-thunk58_0)))
               (begin
-                (if (1/thread? thd53_0)
+                (if (1/thread? thd59_0)
                   (void)
-                  (raise-argument-error 'thread-send "thread?" thd53_0))
+                  (raise-argument-error 'thread-send "thread?" thd59_0))
                 (if (let ((or-part_0 (not fail-thunk_0)))
                       (if or-part_0
                         or-part_0
@@ -10237,12 +10300,12 @@
                  (begin
                    (start-atomic)
                    (begin0
-                     (if (not (is-thread-dead? thd53_0))
+                     (if (not (is-thread-dead? thd59_0))
                        (begin
-                         (queue-add! (thread-mailbox thd53_0) v54_0)
-                         (let ((wakeup_0 (thread-mailbox-wakeup thd53_0)))
+                         (queue-add! (thread-mailbox thd59_0) v60_0)
+                         (let ((wakeup_0 (thread-mailbox-wakeup thd59_0)))
                            (begin
-                             (set-thread-mailbox-wakeup! thd53_0 void)
+                             (set-thread-mailbox-wakeup! thd59_0 void)
                              (|#%app| wakeup_0)
                              void)))
                        (if fail-thunk_0 fail-thunk_0 (lambda () #f)))
@@ -10251,7 +10314,7 @@
      thread-send
      (case-lambda
       ((thd_0 v_0) (thread-send_0 thd_0 v_0 unsafe-undefined))
-      ((thd_0 v_0 fail-thunk52_0) (thread-send_0 thd_0 v_0 fail-thunk52_0))))))
+      ((thd_0 v_0 fail-thunk58_0) (thread-send_0 thd_0 v_0 fail-thunk58_0))))))
 (define 1/thread-receive
   (|#%name|
    thread-receive
@@ -10268,11 +10331,11 @@
                 (set-thread-mailbox-wakeup!
                  t_0
                  (lambda () (thread-reschedule! t_0)))
-                (let ((temp102_0
+                (let ((temp122_0
                        (lambda ()
                          (begin (set-thread-mailbox-wakeup! t_0 void) void))))
                   (let ((do-yield_0
-                         (thread-deschedule!.1 void t_0 #f temp102_0)))
+                         (thread-deschedule!.1 void t_0 #f temp122_0)))
                     (lambda ()
                       (begin (|#%app| do-yield_0) (1/thread-receive))))))))
           (end-atomic/no-barrier-exit)))))))
@@ -10365,7 +10428,7 @@
    #f
    '(0 . 0)))
 (define effect_2506 (finish_2796 struct:thread-receiver-evt))
-(define thread-receiver-evt55.1
+(define thread-receiver-evt61.1
   (|#%name|
    thread-receiver-evt
    (record-constructor
@@ -10383,7 +10446,7 @@
           (thread-receiver-evt?_2591 (impersonator-val v))
           #f))))))
 (define 1/thread-receive-evt
-  (|#%name| thread-receive-evt (lambda () (thread-receiver-evt55.1))))
+  (|#%name| thread-receive-evt (lambda () (thread-receiver-evt61.1))))
 (define future->thread (lambda (f_0) #f))
 (define future-swapping-out?$1
   (|#%name| future-swapping-out? (lambda (f_0) #f)))
@@ -16187,152 +16250,162 @@
                      "custodian?"
                      cust_0))
                   (let ((init-break-cell_0 (inheritable-break-enabled-cell)))
-                    (let ((result_0 #f))
-                      (let ((result-kind_0 #f))
-                        (let ((ready-sema_0 (1/make-semaphore)))
-                          (let ((t_0 #f))
-                            (begin
-                              (set! t_0
-                                (with-continuation-mark*
-                                 push-authentic
-                                 break-enabled-key
-                                 (make-thread-cell #f)
-                                 (let ((temp5_0
-                                        (lambda ()
-                                          (begin
-                                            (1/semaphore-wait ready-sema_0)
-                                            (let ((with-handlers-predicate7_0
-                                                   (|#%name|
-                                                    with-handlers-predicate7
-                                                    (lambda (x_0) #t))))
-                                              (let ((with-handlers-handler8_0
-                                                     (|#%name|
-                                                      with-handlers-handler8
-                                                      (lambda (x_0)
-                                                        (begin
-                                                          (set! result-kind_0
-                                                            'exn)
-                                                          (set! result_0
-                                                            x_0))))))
-                                                (let ((bpz_0
-                                                       (continuation-mark-set-first
-                                                        #f
-                                                        break-enabled-key)))
-                                                  (call-handled-body
-                                                   bpz_0
-                                                   (lambda (e_0)
-                                                     (select-handler/no-breaks
-                                                      e_0
-                                                      bpz_0
-                                                      (list
-                                                       (cons
-                                                        with-handlers-predicate7_0
-                                                        with-handlers-handler8_0))))
-                                                   (lambda ()
-                                                     (with-continuation-mark*
-                                                      authentic
-                                                      break-enabled-key
-                                                      init-break-cell_0
-                                                      (begin
-                                                        (set! result_0
-                                                          (call-with-continuation-barrier
-                                                           (lambda ()
-                                                             (call-with-values
-                                                              (lambda ()
-                                                                (call-with-continuation-prompt
-                                                                 thunk2_0
-                                                                 (default-continuation-prompt-tag)
-                                                                 (lambda (thunk_0)
-                                                                   (abort-current-continuation
-                                                                    (default-continuation-prompt-tag)
-                                                                    thunk_0))))
-                                                              list))))
-                                                        (begin
-                                                          (start-atomic)
-                                                          (begin0
-                                                            (begin
-                                                              (set! result-kind_0
-                                                                'value)
-                                                              (thread-dead!
-                                                               t_0))
-                                                            (end-atomic)))
-                                                        (thread-engine-block))))))))))))
-                                   (do-make-thread.1
-                                    #f
-                                    unsafe-undefined
-                                    cust_0
-                                    #f
-                                    #f
-                                    unsafe-undefined
-                                    #f
-                                    #t
-                                    #f
-                                    'call-in-nested-thread
-                                    temp5_0))))
+                    (let ((nested-lock-region_0 (nested-thread-lock-region)))
+                      (let ((result_0 #f))
+                        (let ((result-kind_0 #f))
+                          (let ((ready-sema_0 (1/make-semaphore)))
+                            (let ((t_0 #f))
                               (begin
-                                (start-atomic)
+                                (set! t_0
+                                  (with-continuation-mark*
+                                   push-authentic
+                                   break-enabled-key
+                                   (make-thread-cell #f)
+                                   (let ((temp5_0
+                                          (lambda ()
+                                            (begin
+                                              (1/semaphore-wait ready-sema_0)
+                                              (let ((with-handlers-predicate7_0
+                                                     (|#%name|
+                                                      with-handlers-predicate7
+                                                      (lambda (x_0) #t))))
+                                                (let ((with-handlers-handler8_0
+                                                       (|#%name|
+                                                        with-handlers-handler8
+                                                        (lambda (x_0)
+                                                          (begin
+                                                            (set! result-kind_0
+                                                              'exn)
+                                                            (set! result_0
+                                                              x_0))))))
+                                                  (let ((bpz_0
+                                                         (continuation-mark-set-first
+                                                          #f
+                                                          break-enabled-key)))
+                                                    (call-handled-body
+                                                     bpz_0
+                                                     (lambda (e_0)
+                                                       (select-handler/no-breaks
+                                                        e_0
+                                                        bpz_0
+                                                        (list
+                                                         (cons
+                                                          with-handlers-predicate7_0
+                                                          with-handlers-handler8_0))))
+                                                     (lambda ()
+                                                       (with-continuation-mark*
+                                                        authentic
+                                                        break-enabled-key
+                                                        init-break-cell_0
+                                                        (begin
+                                                          (set! result_0
+                                                            (call-with-continuation-barrier
+                                                             (lambda ()
+                                                               (call-with-values
+                                                                (lambda ()
+                                                                  (call-with-continuation-prompt
+                                                                   thunk2_0
+                                                                   (default-continuation-prompt-tag)
+                                                                   (lambda (thunk_0)
+                                                                     (abort-current-continuation
+                                                                      (default-continuation-prompt-tag)
+                                                                      thunk_0))))
+                                                                list))))
+                                                          (begin
+                                                            (start-atomic)
+                                                            (begin0
+                                                              (begin
+                                                                (set! result-kind_0
+                                                                  'value)
+                                                                (thread-dead!
+                                                                 t_0))
+                                                              (end-atomic)))
+                                                          (thread-engine-block))))))))))))
+                                     (do-make-thread.1
+                                      #f
+                                      unsafe-undefined
+                                      cust_0
+                                      #f
+                                      #f
+                                      unsafe-undefined
+                                      #f
+                                      #t
+                                      #f
+                                      'call-in-nested-thread
+                                      temp5_0))))
                                 (begin
-                                  (begin0
-                                    (let ((app_0 (current-thread/in-racket)))
-                                      (set-thread-forward-break-to! app_0 t_0))
-                                    (end-atomic))
+                                  (start-atomic)
                                   (begin
-                                    (1/semaphore-post ready-sema_0)
-                                    (let ((pending-break_0
-                                           (letrec*
-                                            ((loop_0
-                                              (|#%name|
-                                               loop
-                                               (lambda (t_1 pending-break_0)
-                                                 (begin
-                                                   (1/thread-wait t_1)
-                                                   (let ((next-pending-break_0
-                                                          (break-max
-                                                           pending-break_0
-                                                           (thread-pending-break
-                                                            t_1))))
-                                                     (let ((sub-t_0
-                                                            (thread-forward-break-to
-                                                             t_1)))
-                                                       (if sub-t_0
-                                                         (loop_0
-                                                          sub-t_0
-                                                          next-pending-break_0)
-                                                         next-pending-break_0))))))))
-                                            (loop_0 t_0 #f))))
+                                    (begin0
                                       (begin
-                                        (start-atomic)
-                                        (begin0
+                                        (set-thread-nested-lock-region!
+                                         t_0
+                                         nested-lock-region_0)
+                                        (let ((app_0
+                                               (current-thread/in-racket)))
                                           (set-thread-forward-break-to!
-                                           (current-thread/in-racket)
-                                           #f)
-                                          (end-atomic))
-                                        (with-continuation-mark*
-                                         push-authentic
-                                         break-enabled-key
-                                         (make-thread-cell #f)
-                                         (begin
-                                           (if pending-break_0
-                                             (1/break-thread
-                                              (1/current-thread)
-                                              (if (eq? pending-break_0 'break)
-                                                #f
-                                                pending-break_0))
-                                             (void))
-                                           (if (eq? result-kind_0 'exn)
-                                             (raise result_0)
-                                             (void))
-                                           (if (eq? result-kind_0 'value)
-                                             (void)
-                                             (raise
-                                              (|#%app|
-                                               exn:fail
-                                               "call-in-nested-thread: the thread was killed, or it exited via the default error escape handler"
-                                               (current-continuation-marks))))))
-                                        (1/check-for-break)
-                                        (apply
-                                         values
-                                         result_0)))))))))))))))))))
+                                           app_0
+                                           t_0)))
+                                      (end-atomic))
+                                    (begin
+                                      (1/semaphore-post ready-sema_0)
+                                      (let ((pending-break_0
+                                             (letrec*
+                                              ((loop_0
+                                                (|#%name|
+                                                 loop
+                                                 (lambda (t_1 pending-break_0)
+                                                   (begin
+                                                     (1/thread-wait t_1)
+                                                     (let ((next-pending-break_0
+                                                            (break-max
+                                                             pending-break_0
+                                                             (thread-pending-break
+                                                              t_1))))
+                                                       (let ((sub-t_0
+                                                              (thread-forward-break-to
+                                                               t_1)))
+                                                         (if sub-t_0
+                                                           (loop_0
+                                                            sub-t_0
+                                                            next-pending-break_0)
+                                                           next-pending-break_0))))))))
+                                              (loop_0 t_0 #f))))
+                                        (begin
+                                          (start-atomic)
+                                          (begin0
+                                            (set-thread-forward-break-to!
+                                             (current-thread/in-racket)
+                                             #f)
+                                            (end-atomic))
+                                          (with-continuation-mark*
+                                           push-authentic
+                                           break-enabled-key
+                                           (make-thread-cell #f)
+                                           (begin
+                                             (if pending-break_0
+                                               (1/break-thread
+                                                (1/current-thread)
+                                                (if (eq?
+                                                     pending-break_0
+                                                     'break)
+                                                  #f
+                                                  pending-break_0))
+                                               (void))
+                                             (if (eq? result-kind_0 'exn)
+                                               (raise result_0)
+                                               (void))
+                                             (if (eq? result-kind_0 'value)
+                                               (void)
+                                               (raise
+                                                (|#%app|
+                                                 exn:fail
+                                                 "call-in-nested-thread: the thread was killed, or it exited via the default error escape handler"
+                                                 (current-continuation-marks))))))
+                                          (1/check-for-break)
+                                          (apply
+                                           values
+                                           result_0))))))))))))))))))))
     (|#%name|
      call-in-nested-thread
      (case-lambda
@@ -17461,7 +17534,7 @@
           (|#%app| (sandman-do-wakeup the-sandman) h_0))))))
 (define place-wait-activity
   (lambda (p_0) (|#%app| (sandman-do-sleep the-sandman) #f)))
-(define effect_2321
+(define effect_2252
   (begin
     (void
      (set-check-place-activity!
@@ -17532,10 +17605,13 @@
                           (if break_0
                             (begin
                               (thread-did-work!)
-                              (do-break-thread
-                               (unsafe-place-local-ref cell.1$1)
-                               break_0
-                               #f))
+                              (let ((root-thread24_0
+                                     (unsafe-place-local-ref cell.1$1)))
+                                (do-break-thread.1
+                                 #f
+                                 root-thread24_0
+                                 break_0
+                                 #f)))
                             (void))))))))
               (void)))))
       (lambda ()
@@ -17606,10 +17682,10 @@
                            (begin (set-place-host-thread! p_0 #f) #t)
                            #f)
                          (end-atomic)))
-                   (let ((temp26_0 "reap"))
-                     (let ((temp27_0 (place-id p_0)))
-                       (let ((temp26_1 temp26_0))
-                         (log-place.1 unsafe-undefined temp27_0 temp26_1))))
+                   (let ((temp29_0 "reap"))
+                     (let ((temp30_0 (place-id p_0)))
+                       (let ((temp29_1 temp29_0))
+                         (log-place.1 unsafe-undefined temp30_0 temp29_1))))
                    (void))
                  (void))
                (let ((cref_0 (place-custodian-ref p_0)))
@@ -18112,8 +18188,8 @@
                 (lambda (v_0)
                   (begin
                     (end-atomic)
-                    (let ((temp33_0 "get message"))
-                      (log-place.1 'get #f temp33_0))
+                    (let ((temp36_0 "get message"))
+                      (log-place.1 'get #f temp36_0))
                     (un-message-ize v_0)))
                 (lambda (sema_0)
                   (begin
@@ -18140,7 +18216,7 @@
                     "place-message-allowed?"
                     in-v_0))))))
          (begin
-           (let ((temp36_0 "put message")) (log-place.1 'put #f temp36_0))
+           (let ((temp39_0 "put message")) (log-place.1 'put #f temp39_0))
            (let ((pch_0 (unwrap-place-channel in-pch_0)))
              (let ((out-mq_0 (ephemeron-value (pchannel-out-mq-e pch_0))))
                (if out-mq_0

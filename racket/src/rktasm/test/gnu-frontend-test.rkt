@@ -17,7 +17,9 @@
          (prefix-in cli: "../assembler/component/assemble.rkt")
          (only-in "../codegen/util/emit.rkt" debug-reg-id->name debug-register-byte-size)
          (only-in "../pipeline/util/regalloc/types.rkt" make-fpr make-gpr make-virtual-fpr)
-         (only-in "support/clang.rkt" clang-accepts?))
+         (only-in "support/clang.rkt" clang-accepts?)
+         ;; 本机运行的用例: macOS/aarch64 或 Linux/aarch64, 输出语法跟主机走
+         (only-in "support/native.rkt" native-aarch64? native-macos-aarch64? native-asm-syntax))
 
 ;; ============================================================
 ;; GNU frontend tests
@@ -406,15 +408,30 @@ ASM
      (check-regexp-match #px"_f:\n\\s*ldr x0, =78187493530\n\\s*ret\n\\s*\\.ltorg\n.*_g:" s)
      (check-false (regexp-match? #px"_g:.*\\.ltorg" s))
      (define clang (find-executable-path "clang"))
-     (when (and clang (eq? (system-type 'os) 'macosx) (eq? (system-type 'arch) 'aarch64))
+     (when (and clang (native-aarch64?))
        (define drv (build-path dir "drv.c"))
        (call-with-output-file drv
          (lambda (o) (display "#include <stdio.h>\nextern long f(void);\nint main(void){ printf(\"%lx\", f()); return 0; }\n" o)))
        (call-with-output-file (build-path dir "order.txt") (lambda (o) (display "_g\n_f\n" o)))
-       (for ([flags (in-list (list '() '("-Wl,-dead_strip")
-                                   (list (string-append "-Wl,-order_file," (path->string (build-path dir "order.txt"))))))])
+       ;; 链接的是本机语法的输出: macOS 即上面的 Apple 输出; Linux 上另出一份 GNU 输出
+       ;; (ELF 输出不写 .ltorg: 字面量池由汇编器放在段尾, 同一段不会被拆开)。
+       ;; 链接选项: Mach-O 的 -dead_strip 与 -order_file (按符号切分、重排) 是 Mach-O 链接器
+       ;; 专有的, ELF 上用 --gc-sections
+       (define native-out
+         (cond
+           [(native-macos-aarch64?) out]
+           [else
+            (define elf (build-path dir "f-elf.s"))
+            (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
+                            (cli:assemble (path->string in) #:output (path->string elf) #:asm-syntax 'gnu))
+                          0)
+            elf]))
+       (for ([flags (in-list (if (native-macos-aarch64?)
+                                 (list '() '("-Wl,-dead_strip")
+                                       (list (string-append "-Wl,-order_file," (path->string (build-path dir "order.txt")))))
+                                 (list '() '("-Wl,--gc-sections"))))])
          (define exe (build-path dir "a.out"))
-         (check-true (apply system* clang "-O1" (path->string drv) (path->string out) "-o" (path->string exe) flags)
+         (check-true (apply system* clang "-O1" (path->string drv) (path->string native-out) "-o" (path->string exe) flags)
                      (format "link ~a" flags))
          (check-equal? (with-output-to-string (lambda () (system* exe))) "123456789a" (format "run ~a" flags))))
      (delete-directory/files dir))
@@ -563,7 +580,7 @@ ASM
        (parse-string #<<ASM
 .asmp.function debug_lines abi=aapcs64 export
 entry:
-  mov x.tmp, x0
+  eor x.tmp, x0, #1
   add x0, x.tmp, #1
   ret
 .asmp.end_function
@@ -580,7 +597,7 @@ ASM
                                     [emit-debug-info? #t])])
          (emit-function/result (run-pipeline fn default-pipeline-config))))
      (check-not-false (regexp-match? #rx"\\.file 1 \"debug-input\\.asm\"" rendered))
-     (check-not-false (regexp-match? #rx"\\.loc 1 3 0\n    mov" rendered))
+     (check-not-false (regexp-match? #rx"\\.loc 1 3 0\n    eor" rendered))
      (check-not-false (regexp-match? #rx"\\.loc 1 4 0\n    add" rendered))
      (check-not-false (regexp-match? #rx"\\.loc 1 5 0\n    ret" rendered)))
 
@@ -633,9 +650,9 @@ entry:
 
 .asmp.function inline_break abi=aapcs64 export
 entry:
-  mov x.value, x0
+  eor x.value, x0, #1
   .inline bump2 (x.value=x.value)
-  mov x0, x.value
+  eor x0, x.value, #1
   ret
 .asmp.end_function
 ASM
@@ -650,10 +667,10 @@ ASM
                        (struct-copy emit-config default-emit-config
                                     [emit-debug-info? #t])])
          (emit-function/result (run-pipeline fn default-pipeline-config))))
-     (check-not-false (regexp-match? #rx"\\.loc 1 10 0\n    mov" rendered))
+     (check-not-false (regexp-match? #rx"\\.loc 1 10 0\n    eor" rendered))
      (check-not-false (regexp-match? #rx"\\.loc 1 11 0\n    add" rendered))
      (check-not-false (regexp-match? #rx"\\.loc 1 4 0\n    add" rendered))
-     (check-not-false (regexp-match? #rx"\\.loc 1 12 0\n    mov" rendered)))
+     (check-not-false (regexp-match? #rx"\\.loc 1 12 0\n    eor" rendered)))
 
    (test-case "--cfi tracks managed save/restore frames"
      (define results (parse-file macos-hello-source #:syntax 'gnu #:validate? #t))
@@ -702,7 +719,7 @@ ASM
                           (struct-copy emit-config default-emit-config [emit-cfi? #t])))
      (check-regexp-match #px"\\.cfi_remember_state\n(?:.*\n)*?\\s*ret\n\\.cfi_restore_state\n" rendered)
      (define clang++ (find-executable-path "clang++"))
-     (when (and clang++ (eq? (system-type 'os) 'macosx) (eq? (system-type 'arch) 'aarch64))
+     (when (and clang++ (native-aarch64?))
        (define dir (make-temporary-file "asmp-cfi-~a" 'directory))
        (define in (build-path dir "f.asm"))
        (define out (build-path dir "f.s"))
@@ -712,7 +729,7 @@ ASM
        (call-with-output-file drv
          (lambda (o) (display "#include <cstdio>\nextern \"C\" long f(long);\nextern \"C\" void g(void) { throw 42; }\nint main() { try { f(3); } catch (int v) { std::printf(\"caught %d\", v); return 0; } return 1; }\n" o)))
        (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
-                       (cli:assemble (path->string in) #:output (path->string out) #:asm-syntax 'apple #:cfi? #t
+                       (cli:assemble (path->string in) #:output (path->string out) #:asm-syntax native-asm-syntax #:cfi? #t
                                      #:abi-config abi-config-source #:default-abi 'aapcs64))
                      0)
        (check-true (system* clang++ "-O1" (path->string drv) (path->string out) "-o" (path->string exe)))
@@ -766,7 +783,7 @@ ASM
      (check-regexp-match #rx"ldr z8, \\[sp, #0, mul vl\\]\n\\.cfi_restore 72\n" zrendered)
      ;; 本机: C++ 异常穿过 f, main 的 d8 不变 (d8 用内联汇编写入与读出, 不依赖编译器的分配)
      (define clang++ (find-executable-path "clang++"))
-     (when (and clang++ (eq? (system-type 'os) 'macosx) (eq? (system-type 'arch) 'aarch64))
+     (when (and clang++ (native-aarch64?))
        (define dir (make-temporary-file "asmp-cfi-~a" 'directory))
        (define in (build-path dir "f.asm"))
        (define out (build-path dir "f.s"))
@@ -776,7 +793,7 @@ ASM
        (call-with-output-file drv
          (lambda (o) (display "#include <cstdio>\nextern \"C\" double f(double, double);\nextern \"C\" void g(void) { throw 42; }\nint main() {\n  asm volatile(\"fmov d8, #1.5\" ::: \"d8\");\n  try { f(2.0, 3.0); } catch (int v) { double d; asm volatile(\"fmov %d0, d8\" : \"=w\"(d)); std::printf(\"caught %d d=%g\", v, d); return d != 1.5; }\n  return 1;\n}\n" o)))
        (check-equal? (parameterize ([current-error-port (open-output-nowhere)])
-                       (cli:assemble (path->string in) #:output (path->string out) #:asm-syntax 'apple #:cfi? #t
+                       (cli:assemble (path->string in) #:output (path->string out) #:asm-syntax native-asm-syntax #:cfi? #t
                                      #:abi-config abi-config-source #:default-abi 'aapcs64))
                      0)
        (check-true (system* clang++ "-O1" (path->string drv) (path->string out) "-o" (path->string exe)))
@@ -1081,9 +1098,11 @@ ASM
      (define rendered
        (parameterize ([current-emit-config default-emit-config])
          (emit-function/result (run-pipeline fn default-pipeline-config))))
+     ;; 入口复制可能与 x0 合并而删掉 (value-copy.rkt); 留着时在保存之后
      (define save-pos (car (regexp-match-positions #rx"stp x29, x30" rendered)))
-     (define entry-move-pos (car (regexp-match-positions #rx"mov x[0-9]+, x0" rendered)))
-     (check-true (< (car save-pos) (car entry-move-pos))))
+     (define entry-move (regexp-match-positions #rx"mov x[0-9]+, x0" rendered))
+     (when entry-move
+       (check-true (< (car save-pos) (car (car entry-move))))))
 
    (test-case ".function entry ABI moves are inserted after explicit frame setup"
      (define results
@@ -1115,8 +1134,9 @@ ASM
        (parameterize ([current-emit-config default-emit-config])
          (emit-function/result (run-pipeline fn default-pipeline-config))))
      (define frame-pos (car (regexp-match-positions #rx"mov x29, sp" rendered)))
-     (define entry-move-pos (car (regexp-match-positions #rx"mov x[0-9]+, x0" rendered)))
-     (check-true (< (car frame-pos) (car entry-move-pos))))
+     (define entry-move (regexp-match-positions #rx"mov x[0-9]+, x0" rendered))
+     (when entry-move
+       (check-true (< (car frame-pos) (car (car entry-move))))))
 
    (test-case ".function return moves are inserted before trailing restore"
      (define results

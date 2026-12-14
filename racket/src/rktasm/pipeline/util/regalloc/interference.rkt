@@ -20,6 +20,7 @@
          "abi-infer.rkt"
          "call-clobbers.rkt"
          "value-width.rkt"
+         "value-copy.rkt"
          (only-in "../../../semantic/util/frame-pointer.rkt" fn-frame-pointer-reserved?)
          racket/pvector
          racket/intmap
@@ -233,7 +234,7 @@
   ;; 字段是函数族共用的寄存器, 它的读者可以在别的函数里 (调用方、被调方、另一个源文件),
   ;; 逐个位置加隐式读补不全 (复审 r13、r14 各查出 4 种漏掉的路径), 所以不看活跃, 一律不分
   (define effective-abi
-    (for/fold ([a effective-abi/fp]) ([n (in-list (fn-get-info fn 'context-regs '()))])
+    (for/fold ([a effective-abi/fp]) ([n (in-list (fn-field-regs fn))])
       (abi-ban-gpr-reg a n)))
 
   (define gpr-num-colors (reg-num-allocatable (abi-config-gpr effective-abi)))
@@ -360,6 +361,7 @@
 (define (add-class-interference-edges g fn liveness class-reg-index
                                        global->class class)
   (define index-reg (fn-liveness-index-reg liveness))
+  (define copy-info (fn-copy-info fn))
 
   (for/fold ([current-g g])
             ([kv (in-intmap-pairs (asm-function-blocks fn))])
@@ -376,7 +378,15 @@
         (define use-def (regalloc-stmt-use-def ins liveness))
         (if use-def
             (let* ([defs (use-def-flat-defs use-def)]
-                   [uses (use-def-flat-uses use-def)])
+                   [uses (use-def-flat-uses use-def)]
+                   ;; 值复制 d <- s: d 的定义不与 s 连边 (value-copy.rkt)
+                   [copy-src-idx
+                    (and (value-copy? copy-info ins)
+                         (= (length defs) 1) (= (length uses) 1)
+                         (coalescable-move-edge? (reg-ref->reg-id (car uses))
+                                                 (reg-ref->reg-id (car defs)))
+                         (reg-om-ref (fn-liveness-reg-index liveness)
+                                     (reg-ref->reg-id (car uses)) #f))])
 
               ;; 添加 def 和 live 变量之间的干涉（仅限本类）。调用写 x30 已由 lr-clobber
               ;; 按禁用颜色建模 (compute-clobber-union-map), 不再连边: 边只抬高度数,
@@ -407,7 +417,8 @@
                                   (let ([live-class-idx (and (< live-idx (vector-length global->class))
                                                             (vector-ref global->class live-idx))])
                                     (if (or (not live-class-idx)
-                                            (= def-idx live-class-idx))
+                                            (= def-idx live-class-idx)
+                                            (eqv? live-idx copy-src-idx))
                                         g
                                         (add-undirected-edge g def-idx live-class-idx))))))))))
 

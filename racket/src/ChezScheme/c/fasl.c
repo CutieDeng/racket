@@ -219,7 +219,22 @@
    read completes, registered for the collector to sweep as a root
    until its targets are no longer younger (see "gc.c"). Dirty cards
    would not do for that: they skip immutable record fields and a
-   closure's code pointer, and code segments have none. The strings
+   closure's code pointer, and code segments have none.
+
+   A read can stop with an error at any point, and what it allocated
+   stays in the older generation, where the collector sweeps the logged
+   objects whole and walks records and words of unreachable objects,
+   too (the dirty sweeps). So an object is never left with words that
+   were not written: a vector's elements and a record's fields are
+   cleared when it is allocated, a record gets its type at once (see
+   `fasl_record`), and a closure and a code object are logged only when
+   they are complete (until then, the collector sweeps neither, and a
+   closure's words are fixnums). That holds when every kind of object
+   goes to the older generation; with a `fasl_gen_mask` that leaves a
+   kind in generation 0 (an experiment, see PLT_STARTUP_FASL_MASK in
+   "rumble/memory.ss"), a logged object can refer to an unfinished
+   object there, and a read that stops can crash a later collection.
+   The strings
    used as scratch buffers, the graph table, weak pairs, ephemerons
    and hashtable cells stay in generation 0. */
 #define FASL_GEN(tc) (THREAD_GC(tc)->fasl_gen)
@@ -312,6 +327,10 @@ static ptr fasl_vector(ptr tc, iptr n) {
   if (g == 0) return S_vector(n);
   if (n == 0) return S_G.null_vector;
   p = S_vector_in(tc, space_impure, g, n);
+  {
+    iptr i;
+    for (i = 0; i < n; i++) INITVECTIT(p, i) = FIX(0);
+  }
   /* the collector zero-pads objects it copies into impure spaces, since
      a dirty-card sweep scans every word there; do the same */
   if ((n & 1) == 0) INITVECTIT(p, n) = FIX(0);
@@ -329,15 +348,27 @@ static ptr fasl_stencil_vector(ptr tc, uptr type, uptr mask) {
   d = size_stencil_vector(n);
   find_room(tc, space_impure, g, type_typed_object, d, p);
   VECTTYPE(p) = (mask << stencil_vector_mask_offset) | type;
+  {
+    iptr i;
+    for (i = 0; i < n; i++) INITSTENVECTIT(p, i) = FIX(0);
+  }
   if ((n & 1) == 0) INITSTENVECTIT(p, n) = FIX(0);
   fasl_gen_log(tc, p);
   return p;
 }
 
-static ptr fasl_record_alloc(ptr tc, iptr bytes) {
+/* `bytes` is `size_record_inst` of the size that `rtd` records */
+static ptr fasl_record_alloc(ptr tc, iptr bytes, ptr rtd) {
   IGEN g = FASL_GEN_K(tc, FG_RECORD); ptr p;
-  if (g == 0) return S_record(bytes);
+  if (g == 0) {
+    p = S_record(bytes);
+    RECORDINSTTYPE(p) = rtd;
+    return p;
+  }
   find_room(tc, space_impure_record, g, type_typed_object, bytes, p);
+  RECORDINSTTYPE(p) = rtd;
+  /* fields and padding; a fixnum 0 in a pointer field */
+  memset(TO_VOIDP(&RECORDINSTIT(p, 0)), 0, bytes - ptr_bytes);
   fasl_gen_log(tc, p);
   return p;
 }
@@ -347,10 +378,20 @@ static ptr fasl_closure(ptr tc, iptr n) {
   if (g == 0) return S_closure((ptr)0, n);
   d = size_closure(n);
   find_room(tc, space_closure, g, type_closure, d, p);
+  /* logged by the caller when the entry is set (`fasl_gen_log_complete`) */
   CLOSENTRY(p) = (ptr)0;
+  {
+    iptr i;
+    for (i = 0; i < n; i++) CLOSIT(p, i) = FIX(0);
+  }
   if ((n & 1) == 0) CLOSIT(p, n) = FIX(0);
-  fasl_gen_log(tc, p);
   return p;
+}
+
+/* for a closure from `fasl_closure` and a code object from `fasl_code`,
+   once it is complete */
+static void fasl_gen_log_complete(ptr tc, ptr p, uptr bit) {
+  if (FASL_GEN_K(tc, bit) != 0) fasl_gen_log(tc, p);
 }
 
 static ptr fasl_tlc(ptr tc, ptr keyval, ptr ht, ptr next) {
@@ -469,8 +510,14 @@ static ptr fasl_code(ptr tc, iptr type, iptr n) {
   find_room(tc, space_code, g, type_typed_object, d, p);
   CODETYPE(p) = type;
   CODELEN(p) = n;
+  /* logged by the caller when its fields and relocations are read
+     (`fasl_gen_log_complete`) */
+  CODENAME(p) = Sfalse;
+  CODEARITYMASK(p) = FIX(0);
+  CODEINFO(p) = Sfalse;
+  CODEPINFOS(p) = Snil;
+  CODERELOC(p) = (ptr)0;
   S_record_code_mod(tc, (uptr)TO_PTR(&CODEIT(p,0)), (uptr)n);
-  fasl_gen_log(tc, p);
   return p;
 }
 
@@ -494,6 +541,7 @@ static void fillFaslFile(faslFile f);
 static void toolarge(ptr path);
 static iptr iptrin_slow(faslFile f);
 static int must_bytein(faslFile f);
+static uptr uptrin_slow(faslFile f, INT *bytes_consumed);
 static void skipbytes(iptr n, faslFile f);
 static iptr sizein(faslFile f);
 static float singlein(faslFile f);
@@ -686,10 +734,10 @@ static ptr fasl_entry(ptr tc, IFASLCODE situation, faslFile f, ptr externals) {
           S_fasl_bytein(f) != 'z')
         S_error1("", "malformed fasl-object header (missing magic word) found in ~a", f->uf.path);
     
-      if ((n = S_fasl_uptrin(f, NULL)) != scheme_version)
+      if ((n = uptrin_slow(f, NULL)) != scheme_version)
         S_error2("", "incompatible fasl-object version ~a found in ~a", S_string(S_format_scheme_version(n), -1), f->uf.path);
     
-      if ((n = S_fasl_uptrin(f, NULL)) != machine_type_any && n != machine_type)
+      if ((n = uptrin_slow(f, NULL)) != machine_type_any && n != machine_type)
         S_error2("", "incompatible fasl-object machine-type ~a found in ~a", S_string(S_lookup_machine_type(n), -1), f->uf.path);
     
       if (S_fasl_bytein(f) != '(')
@@ -750,7 +798,7 @@ static ptr fasl_entry(ptr tc, IFASLCODE situation, faslFile f, ptr externals) {
         case fasl_type_gzip:
         case fasl_type_lz4: {
           ptr result; INT bytes_consumed;
-          iptr dest_size = S_fasl_uptrin(f, &bytes_consumed);
+          iptr dest_size = uptrin_slow(f, &bytes_consumed);
           iptr src_size = size - (2 + bytes_consumed); /* adjust for u8 compression type, u8 fasl type, and uptr dest_size */
 
           if ((uptr)src_size > (uptr)maximum_bytevector_length ||
@@ -910,9 +958,15 @@ int S_fasl_bytein(faslFile f) {
   return *(f->next++);
 }
 
+/* For a byte within an object, where the end of the input is an error
+   for every kind of source. `f->uf.path` is not consulted to decide
+   that: it is the name of a port, which can be any object, including
+   one that is `(ptr)0` (the fixnum 0). The readers below that go
+   through `bytein` rely on getting a byte: none of them checks for
+   -1. */
 static int must_bytein(faslFile f) {
   int b = S_fasl_bytein(f);
-  if ((b == -1) && (f->uf.path != (ptr)0))
+  if (b == -1)
     S_error1("", "unexpected eof in fasl file ~a", f->uf.path);
   return b;
 }
@@ -959,6 +1013,10 @@ static void code_bytesin(octet *s, iptr n, faslFile f) {
       n -= avail;
       s += avail;
       fillFaslFile(f);
+      /* at the end of the input, nothing arrives, and the loop would
+         not end */
+      if (f->next == f->end)
+        S_error1("", "unexpected eof in fasl file ~a", f->uf.path);
     } else {
       S_fasl_bytesin(s, n, f);
       break;
@@ -1004,27 +1062,42 @@ static iptr iptrin_slow(faslFile f) {
   }
 }
 
-/* `*bytes_consumed` is set to -1 on error when there's no
-   `f->uf.path` to report an error */
+/* For the check of a boot file's header, which runs before an error
+   can be raised: at the end of the input or for a value that is too
+   large, `*bytes_consumed` is set to -1 and the result is 0. */
 uptr S_fasl_uptrin(faslFile f, INT *bytes_consumed) {
+  uptr n, m; int k; INT consumed = 1;
+
+  k = S_fasl_bytein(f);
+  n = (k & 0x7F);
+  while ((k >= 0) && (k & 0x80)) {
+    k = S_fasl_bytein(f);
+    m = n << 7;
+    if (m >> 7 != n) k = -1;
+    n = m | (k & 0x7F);
+    consumed += 1;
+  }
+
+  if (k < 0) {
+    if (bytes_consumed) *bytes_consumed = -1;
+    return 0;
+  }
+  if (bytes_consumed) *bytes_consumed = consumed;
+  return n;
+}
+
+/* For a value within a fasl entry: raises an error at the end of the
+   input or for a value that is too large. */
+static uptr uptrin_slow(faslFile f, INT *bytes_consumed) {
   uptr n, m; int k;
 
   if (bytes_consumed) *bytes_consumed = 1;
   k = bytein(f);
-  if (k < 0) return -1; /* in case `f->uf.path` is 0 */
   n = (k & 0x7F);
   while (k & 0x80) {
     k = bytein(f);
-    if (k < 0) return -1; /* in case `f->uf.path` is 0 */
     m = n << 7;
-    if (m >> 7 != n) {
-      if (f->uf.path != (ptr)0)
-        toolarge(f->uf.path);
-      else {
-        if (bytes_consumed) *bytes_consumed = -1;
-        return 0;
-      }
-    }
+    if (m >> 7 != n) toolarge(f->uf.path);
     n = m | (k & 0x7F);
     if (bytes_consumed) *bytes_consumed += 1;
   }
@@ -1042,7 +1115,7 @@ FORCEINLINE uptr uptrin_fast(faslFile f) {
     octet k = *(f->next);
     if (!(k & 0x80)) { f->next++; return (uptr)k; }
   }
-  return S_fasl_uptrin(f, NULL);
+  return uptrin_slow(f, NULL);
 }
 
 FORCEINLINE iptr iptrin(faslFile f) {
@@ -1301,8 +1374,7 @@ static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
               S_G.eq_ht_rtd = rtd = SYMVAL(S_intern((const unsigned char *)"$eq-ht-rtd"));
               if (!Srecordp(rtd)) S_error_abort("$eq-ht-rtd has not been set");
             }
-            *x = ht = fasl_record_alloc(tc, size_record_inst(UNFIX(RECORDDESCSIZE(rtd))));
-            RECORDINSTTYPE(ht) = rtd;
+            *x = ht = fasl_record_alloc(tc, size_record_inst(UNFIX(RECORDDESCSIZE(rtd))), rtd);
             INITPTRFIELD(ht,eq_hashtable_type_disp) = S_G.eq_symbol;
             INITPTRFIELD(ht,eq_hashtable_mutablep_disp) = bytein(f) ? Strue : Sfalse;
             switch ((subtype = bytein(f))) {
@@ -1348,8 +1420,7 @@ static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
               S_G.symbol_ht_rtd = rtd = SYMVAL(S_intern((const unsigned char *)"$symbol-ht-rtd"));
               if (!Srecordp(rtd)) S_error_abort("$symbol-ht-rtd has not been set");
             }
-            *x = ht = fasl_record_alloc(tc, size_record_inst(UNFIX(RECORDDESCSIZE(rtd))));
-            RECORDINSTTYPE(ht) = rtd;
+            *x = ht = fasl_record_alloc(tc, size_record_inst(UNFIX(RECORDDESCSIZE(rtd))), rtd);
             INITPTRFIELD(ht,symbol_hashtable_type_disp) = S_G.symbol_symbol;
             INITPTRFIELD(ht,symbol_hashtable_mutablep_disp) = bytein(f) ? Strue : Sfalse;
             INITPTRFIELD(ht,symbol_hashtable_minlen_disp) = FIX(sizein(f));
@@ -1411,6 +1482,7 @@ static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
             if (offset != code_data_disp || !Scodep(cod))
               S_error1("", "malformed fasl closure found in ~a", f->uf.path);
             CLOSENTRY(*x) = (ptr)((uptr)cod + offset);
+            fasl_gen_log_complete(tc, *x, FG_CLOSURE);
             return;
         }
         case fasl_type_flonum: {
@@ -1489,7 +1561,11 @@ static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
             swap_code_endian((octet *)&CODEIT(co, 0), n);
 #endif
             m = sizein(f);
-            CODERELOC(co) = reloc = fasl_relocation_table(tc, m);
+            reloc = fasl_relocation_table(tc, m);
+            /* in an older generation, the table is attached when its
+               entries are written, so that an unfinished code object
+               has none (the heap checker reads every entry) */
+            if (FASL_GEN_K(tc, FG_CODE) == 0) CODERELOC(co) = reloc;
             RELOCCODE(reloc) = co;
             a = 0;
             n = 0;
@@ -1511,6 +1587,8 @@ static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
               faslin(tc, &obj, t, pstrbuf, f);
               S_set_code_obj("read", type, co, a, obj, item_off);
             }
+            if (FASL_GEN_K(tc, FG_CODE) != 0) CODERELOC(co) = reloc;
+            fasl_gen_log_complete(tc, co, FG_CODE);
             return;
         }
         case fasl_type_immediate:
@@ -1583,8 +1661,26 @@ static void fasl_record(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f, iptr si
   iptr n; uptr addr; ptr p; UINT padty;
 
   n = sizein(f);
-  *x = p = fasl_record_alloc(tc, size_record_inst(size));
-  faslin(tc, &RECORDINSTTYPE(p), t, pstrbuf, f);
+  if (FASL_GEN_K(tc, FG_RECORD) == 0) {
+    *x = p = S_record(size_record_inst(size));
+    faslin(tc, &RECORDINSTTYPE(p), t, pstrbuf, f);
+  } else {
+    /* In an older generation, a record without its type cannot be
+       there when a read stops: the collector finds a record's size and
+       pointer fields through the type, also for a record that nothing
+       refers to (the dirty sweep walks `space_impure_record` from one
+       record to the next). So the type is read first. A reference to
+       this record from within its type's data would be read as 0: no
+       record type in the tree has one (it takes an extension of the
+       base record type with a field that holds an instance), and
+       generation 0, the default, reads it as before. */
+    ptr rtd;
+    *x = FIX(0);
+    faslin(tc, &rtd, t, pstrbuf, f);
+    if (!Srecordp(rtd) || (RECORDDESCSIZE(rtd) != FIX(size)))
+      S_error1("", "record size does not match its type in ~a", f->uf.path);
+    *x = p = fasl_record_alloc(tc, size_record_inst(size), rtd);
+  }
   addr = (uptr)TO_PTR(&RECORDINSTIT(p, 0));
   for (; n != 0; n -= 1) {
     padty = bytein(f);

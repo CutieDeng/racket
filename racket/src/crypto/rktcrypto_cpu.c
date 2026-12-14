@@ -19,10 +19,12 @@ static unsigned rktcrypto_cpu_detect(void)
     if (c & (1u << 25)) f |= RKTCRYPTO_CPU_X86_AESNI;   /* AES-NI      */
     if (c & (1u << 1))  f |= RKTCRYPTO_CPU_X86_PCLMUL;  /* PCLMULQDQ   */
     if (c & (1u << 9))  f |= RKTCRYPTO_CPU_X86_SSSE3;   /* SSSE3       */
+    if (c & (1u << 19)) f |= RKTCRYPTO_CPU_X86_SSE41;   /* SSE4.1      */
     f |= RKTCRYPTO_CPU_X86_SSE2;                        /* x86-64 baseline */
   }
   if (__get_cpuid_count(7, 0, &a, &b, &c, &d)) {
     if (b & (1u << 29)) f |= RKTCRYPTO_CPU_X86_SHA;     /* SHA-NI      */
+    if (b & (1u << 3))  f |= RKTCRYPTO_CPU_X86_BMI1;    /* BMI1        */
     if (b & (1u << 5))  f |= RKTCRYPTO_CPU_X86_AVX2;    /* AVX2        */
     if ((b & (1u << 16)) && (b & (1u << 17)) && (b & (1u << 30)) && (b & (1u << 31)))
       f |= RKTCRYPTO_CPU_X86_AVX512;                    /* AVX512 F+DQ+BW+VL */

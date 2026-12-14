@@ -8,8 +8,10 @@
   racket/base
   racket/port
   racket/string
+  syntax/strip-context
   "parse.rkt"
   "source-transform.rkt"
+  "source-location.rkt"
  ) ; end for-syntax
 ) ; end require
 
@@ -86,8 +88,8 @@
 ) ; end define-for-syntax use-site-id
 
 (define-for-syntax (expand-template who context-stx input-stx
-                                    #:template-id (template-id #'template)
-                                    #:interpolation-id (interpolation-id #'interpolation)
+                                    #:template-id (template-id #'unchecked-template)
+                                    #:interpolation-id (interpolation-id #'unchecked-interpolation)
                                     #:format-id (format-id #'format-fstring-value))
   (define-values (strings expression-infos)
     (parse-template-parts who
@@ -142,36 +144,117 @@
                    ) ; end lambda
                   ) ; end exn:fail?
                  ) ; end handlers
-    (define-values (strings expression-sources)
-      (parse-template-string (syntax-e input-stx))
+    (define-values (strings expression-sources offsets)
+      (parse-template-string/offsets (syntax-e input-stx))
     ) ; end define-values
+    (define locate (template-content-locator input-stx))
     (values strings
-            (map (lambda (source)
+            (map (lambda (source offset)
                    (source-string->expression-info who
                                                    context-stx
                                                    source
                                                    #:format-id format-id
+                                                   #:location
+                                                   (and locate
+                                                        (call-with-values
+                                                         (lambda ()
+                                                           (locate offset)
+                                                         ) ; end lambda
+                                                         (lambda (line column position)
+                                                           (vector (syntax-source input-stx)
+                                                                   line
+                                                                   column
+                                                                   position
+                                                           ) ; end vector
+                                                         ) ; end lambda
+                                                        ) ; end call-with-values
+                                                   ) ; end and
                    ) ; end source-string->expression-info
                  ) ; end lambda
                  expression-sources
+                 offsets
             ) ; end map
     ) ; end values
   ) ; end with-handlers
 ) ; end define-for-syntax parse-template-parts
 
+;; Maps an index in the template string to the source location of
+;; that character, or #f when the mapping is not known to be exact.
+;;
+;; It is exact when the string literal's span equals the length of its
+;; value plus the two quotes: every string escape is shorter in the
+;; value than in the source, so equal lengths mean the literal has no
+;; escapes and its value is its source text, character for character.
+;; (A carriage return is excluded because "\r\n" counts as one
+;; position.)  With escapes in the literal the interpolations keep the
+;; location of the whole template form, as before.
+(define-for-syntax (template-content-locator input-stx)
+  (define value (syntax-e input-stx))
+  (define position (syntax-position input-stx))
+  (define span (syntax-span input-stx))
+  (and position
+       span
+       (= span (+ 2 (string-length value)))
+       (not (for/or ((ch (in-string value)))
+              (char=? ch #\return)
+            ) ; end for/or
+       ) ; end not
+       (make-source-locator value
+                            (syntax-line input-stx)
+                            (and (syntax-column input-stx)
+                                 (add1 (syntax-column input-stx))
+                            ) ; end and
+                            (add1 position)
+       ) ; end make-source-locator
+  ) ; end and
+) ; end define-for-syntax template-content-locator
+
+;; `location` is #f or (vector source-name line column position) for
+;; the first character of `source`.
 (define-for-syntax (source-string->expression-info who context-stx source
                                                    #:format-depth (format-depth 0)
-                                                   #:format-id (format-id #'format-fstring-value))
+                                                   #:format-id (format-id #'format-fstring-value)
+                                                   #:location (location #f))
   (define-values (expression-source suffix-source)
     (split-interpolation-source source)
   ) ; end define-values
-  (define transformed-expression-source (transform-template-prefixes expression-source))
-  (define port (open-input-string transformed-expression-source))
-  (define expression-stx (read-syntax 'template-interpolation port))
+  (define source-name
+    (if location
+        (vector-ref location 0)
+        'template-interpolation
+    ) ; end if
+  ) ; end define source-name
+  (define port
+    (cond
+      (location
+       ;; read through a port that reports locations in the module's
+       ;; source, also after a nested template
+       (define-values (transformed _consumed ends)
+         (transform-template-prefixes/locations expression-source)
+       ) ; end define-values
+       (define-values (located-port _consumed-bytes)
+         (open-transformed-input-port source-name
+                                      transformed
+                                      ends
+                                      (make-source-locator expression-source
+                                                           (vector-ref location 1)
+                                                           (vector-ref location 2)
+                                                           (vector-ref location 3)
+                                      ) ; end make-source-locator
+         ) ; end open-transformed-input-port
+       ) ; end define-values
+       located-port
+      ) ; end located
+      (else
+       (open-input-string (transform-template-prefixes expression-source))
+      ) ; end unlocated
+    ) ; end cond
+  ) ; end define port
+  (define expression-stx (read-syntax source-name port))
   (when (eof-object? expression-stx)
     (raise-syntax-error who "empty interpolation is not allowed" context-stx)
   ) ; end when eof
-  (define extra-stx (read-syntax 'template-interpolation port))
+  (define extra-stx (read-syntax source-name port))
   (unless (eof-object? extra-stx)
     (raise-syntax-error
      who
@@ -190,11 +273,16 @@
                                 format-id
     ) ; end format-spec-string->syntax
   ) ; end define format-spec-stx
-  (list (datum->syntax context-stx
-                       (syntax->datum expression-stx)
-                       context-stx
-                       context-stx
-        ) ; end datum->syntax
+  (list (if location
+            ;; the template's lexical context, the expression's own
+            ;; source locations
+            (replace-context context-stx expression-stx)
+            (datum->syntax context-stx
+                           (syntax->datum expression-stx)
+                           context-stx
+                           context-stx
+            ) ; end datum->syntax
+        ) ; end if
         format-spec-stx
         conversion
         expression-source
@@ -207,8 +295,11 @@
      #'#f
     ) ; end no format spec
     (else
+     ;; The expressions of fields nested in a format spec are read
+     ;; without a location of their own: the spec has been through the
+     ;; string reader, so offsets in it are not offsets in the source.
      (define-values (strings expression-sources)
-       (parse-template-string format-spec)
+       (parse-format-spec-string format-spec)
      ) ; end define-values
      (when (and (positive? format-depth)
                 (not (null? expression-sources))
@@ -256,284 +347,6 @@
     ) ; end no suffix
   ) ; end cond
 ) ; end define-for-syntax split-interpolation-source
-
-(define-for-syntax (find-explicit-suffix-index source)
-  (define length (string-length source))
-  (let loop ((index 0)
-             (depth 0)
-        ) ; end loop bindings
-    (cond
-      ((= index length)
-       #f
-      ) ; end end of source
-      (else
-       (define ch (string-ref source index))
-       (cond
-         ((char=? ch #\")
-          (loop (find-racket-string-end source index)
-                depth
-          ) ; end loop
-         ) ; end string literal
-         ((template-prefix-at? source index)
-          (loop (find-template-literal-end source index)
-                depth
-          ) ; end loop
-         ) ; end nested template literal
-         ((char=? ch #\|)
-          (loop (find-bar-symbol-end source index)
-                depth
-          ) ; end loop
-         ) ; end escaped symbol
-         ((char-literal-at? source index)
-          (loop (find-char-literal-end source index)
-                depth
-          ) ; end loop
-         ) ; end character literal
-         ((datum-comment-at? source index)
-          (loop (find-datum-comment-end source index)
-                depth
-          ) ; end loop
-         ) ; end datum comment
-         ((line-comment-at? source index)
-          (loop (find-line-comment-end source index)
-                depth
-          ) ; end loop
-         ) ; end line comment
-         ((block-comment-at? source index)
-          (loop (find-block-comment-end source index)
-                depth
-          ) ; end loop
-         ) ; end block comment
-         ((memv ch '(#\( #\[ #\{))
-          (loop (add1 index)
-                (add1 depth)
-          ) ; end loop
-         ) ; end open delimiter
-         ((memv ch '(#\) #\] #\}))
-          (loop (add1 index)
-                (max 0 (sub1 depth))
-          ) ; end loop
-         ) ; end close delimiter
-         ((and (zero? depth)
-               (explicit-suffix-at? source index)
-               (complete-expression-prefix? source index)
-          ) ; end and
-          index
-         ) ; end explicit suffix
-         (else
-          (loop (add1 index)
-                depth
-          ) ; end loop
-         ) ; end ordinary character
-       ) ; end cond char dispatch
-      ) ; end more source
-    ) ; end cond
-  ) ; end let loop
-) ; end define-for-syntax find-explicit-suffix-index
-
-(define-for-syntax (explicit-suffix-at? source index)
-  (define ch (string-ref source index))
-  (cond
-    ((char=? ch #\!)
-     (conversion-suffix-at? source index)
-    ) ; end conversion suffix
-    ((char=? ch #\:)
-     (format-suffix-at? source index)
-    ) ; end format suffix
-    (else
-     #f
-    ) ; end ordinary character
-  ) ; end cond
-) ; end define-for-syntax explicit-suffix-at?
-
-(define-for-syntax (conversion-suffix-at? source index)
-  (and (< (add1 index) (string-length source))
-       (memv (string-ref source (add1 index)) '(#\s #\r #\a))
-  ) ; end and
-) ; end define-for-syntax conversion-suffix-at?
-
-(define-for-syntax (format-suffix-at? source index)
-  (define length (string-length source))
-  (cond
-    ((= (add1 index) length)
-     #t
-    ) ; end empty format suffix, rejected later
-    (else
-     (define first (string-ref source (add1 index)))
-     (or (format-start-char? first)
-         (and (< (+ index 2) length)
-              (alignment-char? (string-ref source (+ index 2)))
-         ) ; end fill and align
-     ) ; end or
-    ) ; end non-empty suffix
-  ) ; end cond
-) ; end define-for-syntax format-suffix-at?
-
-(define-for-syntax (format-start-char? ch)
-  (or (char-numeric? ch)
-      (memv ch '(#\. #\< #\> #\^ #\= #\+ #\- #\space
-                 #\# #\{ #\s #\d #\b #\o #\x #\X
-                 #\f #\F #\e #\E #\g #\G #\%))
-  ) ; end or
-) ; end define-for-syntax format-start-char?
-
-(define-for-syntax (alignment-char? ch)
-  (memv ch '(#\< #\> #\^ #\=))
-) ; end define-for-syntax alignment-char?
-
-(define-for-syntax (complete-expression-prefix? source index)
-  (define prefix (string-trim (substring source 0 index)))
-  (and (not (equal? prefix ""))
-       (with-handlers ((exn:fail? (lambda (_exn) #f)))
-         (define port (open-input-string prefix))
-         (define expression-stx (read-syntax 'template-interpolation port))
-         (and (not (eof-object? expression-stx))
-              (eof-object? (read-syntax 'template-interpolation port))
-         ) ; end and
-       ) ; end with-handlers
-  ) ; end and
-) ; end define-for-syntax complete-expression-prefix?
-
-(define-for-syntax (char-literal-at? source index)
-  (and (< (+ index 2) (string-length source))
-       (char=? (string-ref source index) #\#)
-       (char=? (string-ref source (add1 index)) #\\)
-  ) ; end and
-) ; end define-for-syntax char-literal-at?
-
-(define-for-syntax (datum-comment-at? source index)
-  (and (< (add1 index) (string-length source))
-       (char=? (string-ref source index) #\#)
-       (char=? (string-ref source (add1 index)) #\;)
-  ) ; end and
-) ; end define-for-syntax datum-comment-at?
-
-(define-for-syntax (find-datum-comment-end source index)
-  (define length (string-length source))
-  (define comment-source (substring source (+ index 2)))
-  (define port (open-input-string comment-source))
-  (with-handlers ((exn:fail?
-                   (lambda (_exn)
-                     length
-                   ) ; end lambda
-                  ) ; end exn:fail?
-                 ) ; end handlers
-    (define commented-stx (read-syntax 'template-interpolation port))
-    (if (eof-object? commented-stx)
-        length
-        (+ index 2 (file-position port))
-    ) ; end if
-  ) ; end with-handlers
-) ; end define-for-syntax find-datum-comment-end
-
-(define-for-syntax (find-char-literal-end source index)
-  (define length (string-length source))
-  (let loop ((index (+ index 2)))
-    (cond
-      ((= index length)
-       length
-      ) ; end end of source
-      ((racket-token-delimiter? (string-ref source index))
-       index
-      ) ; end token delimiter
-      (else
-       (loop (add1 index))
-      ) ; end token character
-    ) ; end cond
-  ) ; end let loop
-) ; end define-for-syntax find-char-literal-end
-
-(define-for-syntax (find-bar-symbol-end source index)
-  (define length (string-length source))
-  (let loop ((index (add1 index)))
-    (cond
-      ((= index length)
-       length
-      ) ; end end of source
-      ((char=? (string-ref source index) #\\)
-       (loop (min length (+ index 2)))
-      ) ; end escaped character
-      ((char=? (string-ref source index) #\|)
-       (add1 index)
-      ) ; end symbol close
-      (else
-       (loop (add1 index))
-      ) ; end symbol character
-    ) ; end cond
-  ) ; end let loop
-) ; end define-for-syntax find-bar-symbol-end
-
-(define-for-syntax (line-comment-at? source index)
-  (char=? (string-ref source index) #\;)
-) ; end define-for-syntax line-comment-at?
-
-(define-for-syntax (find-line-comment-end source index)
-  (define length (string-length source))
-  (let loop ((index index))
-    (cond
-      ((= index length)
-       length
-      ) ; end end of source
-      ((char=? (string-ref source index) #\newline)
-       (add1 index)
-      ) ; end newline
-      (else
-       (loop (add1 index))
-      ) ; end comment character
-    ) ; end cond
-  ) ; end let loop
-) ; end define-for-syntax find-line-comment-end
-
-(define-for-syntax (block-comment-at? source index)
-  (and (< (add1 index) (string-length source))
-       (char=? (string-ref source index) #\#)
-       (char=? (string-ref source (add1 index)) #\|)
-  ) ; end and
-) ; end define-for-syntax block-comment-at?
-
-(define-for-syntax (find-block-comment-end source index)
-  (define length (string-length source))
-  (let loop ((index (+ index 2))
-             (depth 1)
-        ) ; end loop bindings
-    (cond
-      ((= index length)
-       length
-      ) ; end end of source
-      ((and (< (add1 index) length)
-            (char=? (string-ref source index) #\#)
-            (char=? (string-ref source (add1 index)) #\|)
-       ) ; end and
-       (loop (+ index 2)
-             (add1 depth)
-       ) ; end loop
-      ) ; end nested open comment
-      ((and (< (add1 index) length)
-            (char=? (string-ref source index) #\|)
-            (char=? (string-ref source (add1 index)) #\#)
-       ) ; end and
-       (define next-depth (sub1 depth))
-       (if (zero? next-depth)
-           (+ index 2)
-           (loop (+ index 2)
-                 next-depth
-           ) ; end loop
-       ) ; end if
-      ) ; end close comment
-      (else
-       (loop (add1 index)
-             depth
-       ) ; end loop
-      ) ; end comment character
-    ) ; end cond
-  ) ; end let loop
-) ; end define-for-syntax find-block-comment-end
-
-(define-for-syntax (racket-token-delimiter? ch)
-  (or (char-whitespace? ch)
-      (memv ch '(#\( #\) #\[ #\] #\{ #\} #\" #\' #\` #\, #\;))
-  ) ; end or
-) ; end define-for-syntax racket-token-delimiter?
 
 (define-for-syntax (parse-interpolation-suffix suffix)
   (define format-colon-index (string-index suffix #\:))

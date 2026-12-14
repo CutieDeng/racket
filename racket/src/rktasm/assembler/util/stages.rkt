@@ -29,7 +29,12 @@
          (only-in "../../parser/util/gnu-writer.rkt" ins->text)
          (only-in "../../grammar/util/reference.rkt" reference-inst-word reference-candidate-mnemonic?)
          (only-in "../../semantic/util/symbol-refs.rkt" function-symbol-refs statement-symbol-refs)
-         (only-in "../../pipeline/util/regalloc/call-clobbers.rkt" make-call-contracts abi-return-pairs)
+         (only-in "../../semantic/util/unreachable-blocks.rkt" cfg-drop-unreachable-blocks fn-entry-reachable-keys
+                  fn-address-taken-reachable-keys)
+         (only-in "../../pipeline/util/regalloc/liveness.rkt" analyze-liveness fn-liveness-index-reg get-live-in)
+         (only-in "../../pipeline/util/regalloc/types.rkt" reg-id-virtual? reg-id-id)
+         (only-in racket/intbits in-intbits)
+         (only-in "../../pipeline/util/regalloc/call-clobbers.rkt" make-call-contracts abi-arg-pairs abi-return-pairs)
          "../../semantic/util/save-verify.rkt"
          "../../pipeline/util/pipeline.rkt"
          "../../pipeline/util/schedule.rkt"
@@ -440,6 +445,54 @@
    call-contracts)  ; 被调方契约 (pipeline/util/regalloc/call-clobbers.rkt)
   #:transparent)
 
+;; 本文件里对 fn 的 bl 在链接之后是不是直接到达 fn (不经链接器的 stub; contract-check.rkt 的
+;; x16/x17 字段检查用)。导出的弱定义 (export + binding=weak; 输出 Mach-O 的 .weak_definition、
+;; ELF 的 .weak, codegen/util/emit.rkt) 不是: 它可以被别的定义取代, 链接成动态库后 bl 经 stub
+;; (复审 r17 F8: x16 上的字段被改, top(1) 得 4332979048, 应为 1001)。不导出或 visibility=local
+;; 的函数不输出绑定属性, 符号不出目标文件, 直接。
+;; 没有算进来的一种: ELF 上导出、默认可见性 (visibility 不是 hidden) 的非弱符号, 在共享库里
+;; 不带 -Bsymbolic 链接时同样可以被抢占, bl 经 PLT。按它报错会拒绝 crypto/asm/p256_hand.asm
+;; 的 ELF 体 (mixed_add_hw 里 bl jac_double_hw, 两者都导出; 那里字段在调用之后其实不再读,
+;; 是活跃分析的保守取法), 所以没有采用; 见 docs/abi-contract.md 第 6 节 "没有覆盖"
+(define (direct-bound-function? fn)
+  (not (and (fn-get-info fn 'export #f)
+            (not (eq? (fn-get-info fn 'visibility #f) 'local))
+            (eq? (fn-get-info fn 'binding #f) 'weak))))
+
+;; 经取地址的标号进入的块里活着进入的虚拟寄存器 (复审 r19 G6, r21 H1-H3)。
+;; 查的块: 从入口沿控制流图到不了 (图里本函数的 br 已经以取地址的块为后继, 所以本函数的 br
+;; 跳得到的块不在其中), 而从某个取地址的标号沿控制流到得了的 (标号的块、紧接其后的表项、
+;; 它们的后继; control-flow.rkt fn-address-taken-entry-keys)。这些块只经算出的地址进入
+;; (adr + blr 进本函数的表、别的函数里的 br 经数据里的指针跳进来), 控制流图里没有进入它们的
+;; 边, 分配器不知道进入时哪个值在哪个寄存器里: 入口上活着的虚拟寄存器没有可靠的值。
+;; 不查的: 不是从取地址的标号到得了的死代码 (ret、无条件跳转之后的代码, 内联模板 .return
+;; 之后的代码), 函数里有没有 blr 不影响。
+;; -> (取地址的标号 虚拟寄存器名 ...) | '()
+(define (address-entered-virtual-live-ins fn)
+  (define taken (fn-get-info fn 'address-taken-labels '()))
+  (cond
+    [(null? taken) '()]
+    [else
+     (define from-entry (fn-entry-reachable-keys fn))
+     (define from-taken (fn-address-taken-reachable-keys fn))
+     (define keys
+       (for/list ([kv (in-intmap-pairs (asm-function-blocks fn))]
+                  #:when (and (hash-ref from-taken (car kv) #f) (not (hash-ref from-entry (car kv) #f))))
+         (car kv)))
+     (cond
+       [(null? keys) '()]
+       [else
+        (define liveness (analyze-liveness fn))
+        (define index-reg (fn-liveness-index-reg liveness))
+        (define regs
+          (remove-duplicates
+           (for*/list ([k (in-list keys)]
+                       [idx (in-intbits (get-live-in liveness (basic-block-id (fn-get-block fn k))))]
+                       [r (in-value (pvector-ref index-reg idx))]
+                       #:when (and (reg-id-virtual? r) (symbol? (reg-id-id r))))
+             (reg-id-id r))))
+        (if (null? regs) '() (cons (car taken) regs))])]))
+
 ;; cfg: IPA 之后; functions: cfg 阶段的函数 (形参表还在)
 (define (prepare-allocation cfg functions opts)
   ;; 操作级列表调度 (在 .call 降级前，把域乘等 .call 作节点重排以最大化 ILP)
@@ -447,7 +500,11 @@
   (define-values (cfg/sched crit-by-name) (schedule-cfg cfg opts))
   ;; 在 CFG 构建后展开 inline 指令，确保 CFG 阶段可见原始 inline
   (define inline-targets (cfg-inline-targets cfg/sched))
-  (define cfg* (expand-inline-cfg cfg/sched))
+  (define cfg/expanded (expand-inline-cfg cfg/sched))
+  ;; 从入口到不了、也没有被引用的块在分配之前删掉 (unreachable-blocks.rkt; 独立复审 r11 F2:
+  ;; 这些块里用到被溢出的值时报 "溢出的值在帧之外用到", 整个文件不出产物)。输出阶段本来
+  ;; 就不输出它们。哪些函数要输出仍按删之前的引用算 (下面的 referenced)
+  (define cfg* (cfg-drop-unreachable-blocks cfg/expanded))
   ;; 只内联的函数 (带签名的 .function): 内联展开之后属性不在了, 从展开之前取
   (define inline-only-names
     (for*/set ([i (in-range (cfg-function-count cfg/sched))]
@@ -456,7 +513,7 @@
       (asm-function-name f)))
   (define functions* (cfg-functions cfg*))
   (define referenced
-    (cfg-symbol-refs cfg* (lambda (fn) (set-member? inline-only-names (asm-function-name fn)))))
+    (cfg-symbol-refs cfg/expanded (lambda (fn) (set-member? inline-only-names (asm-function-name fn)))))
   ;; 只内联的函数没有调用约定、没有入口与返回的搬移, 没有可调用的实体
   (for ([name (in-set inline-only-names)] #:when (set-member? referenced name))
     (error 'as "~a 是只用于内联的函数 (.inline-function), 没有可调用的入口, 不能按符号引用 (b、bl、adr、adrp、.quad); 要被引用的写成 .function 或 .asmp.function"
@@ -467,6 +524,21 @@
                    (not (set-member? inline-only-names (asm-function-name fn)))
                    (not (omit-inline-selected-function? fn inline-targets referenced))))
             functions*))
+
+  ;; 函数末尾落到函数之外: 错误 (control-flow.rkt function-end-fallthrough, docs/abi-contract.md
+  ;; "函数的末尾")。在这里查: 内联展开之后末尾的 .inline/.call 已是指令; 只查要输出的函数,
+  ;; 只被 .inline 展开的模板 (不输出函数体, 体的末尾就是展开处的出口) 不查。由标号起头的
+  ;; 普通函数不查 (多入口的写法靠落入下一个全局标号); noreturn 属性免查。
+  (let ([msgs (for*/list ([fn (in-list output-functions)]
+                          [e (in-value (function-end-fallthrough fn))]
+                          #:when (and e
+                                      (not (fn-get-info fn 'label-function #f))
+                                      (not (function-noreturn? fn))))
+                (format-end-fallthrough-error
+                 (asm-function-name fn)
+                 (if (caddr e) e (list (car e) (cadr e) (fn-get-info fn 'function-loc #f)))))])
+    (unless (null? msgs)
+      (error 'as "~a" (string-join msgs "\n"))))
 
   ;; 健全性关卡（通用）：拒绝“被用却通篇无定义、又非声明形参”的 GPR 虚拟寄存器
   ;; （无值来源 → 分配器静默错分配 → 运行时段错误）。在此点执行的两个理由：
@@ -480,6 +552,14 @@
   (for ([fn (in-list output-functions)])
     (check-no-undefined-gpr-virtuals
      fn (hash-ref param-syms-by-name (asm-function-name fn) (set))))
+
+  ;; 经取地址的标号进入的块的入口上不能有活着的虚拟寄存器 (复审 r19 G6, r21 H1-H3)
+  (for ([fn (in-list output-functions)])
+    (define bad (address-entered-virtual-live-ins fn))
+    (unless (null? bad)
+      (error 'as "函数 ~a 里有只经取了地址的标号进入的代码 (标号 ~a 一类被 adr 或数据引用; 进入的方式是算出地址的调用, 或从别处的跳转), 这段代码的入口上虚拟寄存器 ~a 是活的: 控制流图里没有进入它的边, 分配器不知道那里哪个值在哪个寄存器里。这种代码里用物理寄存器或上下文字段, 不要用在别处定义的虚拟寄存器"
+             (asm-function-name fn) (car bad)
+             (string-join (map symbol->string (cdr bad)) ", "))))
 
   ;; 预加载 ABI 配置
   (load-abi-config)
@@ -519,8 +599,10 @@
   ;; 这里算每个函数读过、写过的字段 (call-contracts 的 context-reads / context-writes; 用法见
   ;; call-clobbers.rkt): 自己的 = 它 import 的上下文的字段里, 函数体按物理名字读 / 写过的;
   ;; 再沿 bl 与尾调用并上目标函数的 (目标读的字段, 调用本函数时也得已经就位; 目标写的字段,
-  ;; 本函数返回时也带着)。没有 import 上下文的函数 (含没有签名的) 自己的为空, 只传递
-  ;; (复审 r13 F3)。读写按函数体整体算, 不分先后, 是保守取法。
+  ;; 本函数返回时也带着)。没有 import 上下文的函数 (含没有签名的) 不知道它属于哪个族, 按文件里
+  ;; 全部上下文的字段算 ('file-context-regs, apply-contexts.rkt): 族内的 .asmp.function 按物理
+  ;; 名字写字段寄存器 (复审 r14 R9: 原先这种函数自己的为空, ret 不读它写的 x9, 之后定义的虚拟
+  ;; 寄存器分到 x9)。读写按函数体整体算, 不分先后, 是保守取法。
   (define-values (context-field-reads context-field-writes)
     (let ()
       (define names (map asm-function-name functions*))
@@ -528,9 +610,17 @@
         (for/hasheq ([fn (in-list functions*)])
           (define name (asm-function-name fn))
           (define-values (uses defs targets) (physical-gpr-uses/defs/callees fn))
+          (define pre (hash-ref pre-inline-fns name fn))
+          ;; 内联进来的函数的字段 (inline.rkt 'inlined-context-regs, 只在展开后的 fn 上) 也算:
+          ;; 展开体按物理名字读写它们, 而没有 bl 把被内联者的集合并进来 (评审 m12 第 3 轮)
+          (define own-fields (fn-get-info pre 'context-regs '()))
           (values name
                   (vector uses defs targets
-                          (fn-get-info (hash-ref pre-inline-fns name fn) 'context-regs '())))))
+                          (if (null? own-fields)
+                              (fn-get-info pre 'file-context-regs '())
+                              (remove-duplicates
+                               (append own-fields
+                                       (fn-get-info fn 'inlined-context-regs '()))))))))
       (define (own name sel)
         (define v (hash-ref info name))
         (for/set ([n (in-list (vector-ref v 3))] #:when (set-member? (vector-ref v sel) n)) n))
@@ -562,23 +652,31 @@
                                [pairs (in-value (param-slot-pairs fn param-slot-input))]
                                #:when pairs)
                    (values (asm-function-name fn) pairs))
-     ;; 没有签名的函数: ABI 的 return 之外, 再加它按物理名字直接写过的 x1、v1-v3
-     ;; (pipeline.rkt explicit-return-register-defs; 独立复审 r11 F7)
+     ;; 没有签名的函数: ABI 的 return 之外, 再加 AAPCS64 可能用来返回值的 x1、v1-v3 中
+     ;; (a) 它按物理名字直接写过的 (pipeline.rkt explicit-return-register-defs; 独立复审 r11 F7),
+     ;; (b) 是它的 ABI 的参数寄存器的: 入口的值可以原样作为返回值的一部分 (x0:x1 返回的
+     ;;     16 字节聚合, 高半是入参 x1), 函数体不写它时 ret 仍读它, 否则虚拟寄存器可以分到它
      #:return-reads (for*/hasheq ([fn (in-list functions*)]
                                   [pairs (in-value
                                           (or (param-slot-pairs fn param-slot-output)
-                                              (let ([extra (explicit-return-register-defs fn)])
+                                              (let* ([abi (or (resolve-function-abi fn abi-info-map) platform-abi)]
+                                                     [args (abi-arg-pairs abi)]
+                                                     [extra (append (explicit-return-register-defs fn)
+                                                                    (for/list ([p (in-list '((x . 1) (v . 1) (v . 2) (v . 3)))]
+                                                                               #:when (member p args))
+                                                                      p))])
                                                 (and (pair? extra)
                                                      (remove-duplicates
-                                                      (append (abi-return-pairs
-                                                               (or (resolve-function-abi fn abi-info-map) platform-abi))
-                                                              extra))))))]
+                                                      (append (abi-return-pairs abi) extra))))))]
                                   #:when pairs)
                       (values (asm-function-name fn) pairs))
      ;; 被调方会不会写内存 (重物化的依赖检查用; 评审 2 U-9)
      #:memory-writes (memory-write-summaries functions*)
      #:context-reads context-field-reads
-     #:context-writes context-field-writes))
+     #:context-writes context-field-writes
+     #:local-functions (for/list ([fn (in-list functions*)]
+                                  #:when (direct-bound-function? fn))
+                         (asm-function-name fn))))
 
   ;; 栈帧注记 (docs/frame-ir-design.md 4.3a、4.11): 内联展开之后、分配之前。函数的 frame= 属性
   ;; 覆盖 --frame; auto、strict 下认不出的 sp、x29 写法是错误 (不论这个函数溢出与否), raw 不分析。

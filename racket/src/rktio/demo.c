@@ -956,7 +956,8 @@ int main(int argc, char **argv)
                            NULL, NULL, err_fd,
                            NULL,
                            pwd, envvars,
-                           0);
+                           0,
+                           -1);
     check_valid(result);
     check_valid(!result->stderr_fd);
 
@@ -994,7 +995,8 @@ int main(int argc, char **argv)
                              NULL, NULL, err_fd,
                              NULL,
                              pwd, envvars,
-                             0);
+                             0,
+                             -1);
       check_valid(result);
 
       check_valid(!rktio_poll_process_done(rktio, result->process));
@@ -1064,7 +1066,8 @@ int main(int argc, char **argv)
                              NULL, NULL, err_fd,
                              NULL,
                              pwd, envvars,
-                             flags);
+                             flags,
+                             -1);
       check_valid(result);
 
       /* Assume that a pipe can buffer the minimal output from `printenv`: */

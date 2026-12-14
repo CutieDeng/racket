@@ -14,7 +14,7 @@
 
 ;; In the Racket source repo, this version should change exactly when
 ;; "racket_version.h" changes:
-(define version "9.3.31")
+(define version "9.3.34")
 
 (define deps `("racket-lib"
                ["racket" #:version ,version]))

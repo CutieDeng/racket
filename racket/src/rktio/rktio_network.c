@@ -949,7 +949,7 @@ int rktio_socket_close(rktio_t *rktio /* may be NULL */, rktio_fd_t *rfd, int se
   int err;
   UNREGISTER_SOCKET(s);
   err = closesocket(s);
-  if (!err && set_error)
+  if (err && set_error)
     get_socket_error();
   free(rfd);
 

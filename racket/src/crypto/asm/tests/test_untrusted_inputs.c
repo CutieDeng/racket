@@ -10,7 +10,8 @@
      der      malformed certificates and CMS messages for rktcrypto_x509_verify_selfsigned
               and rktcrypto_cms_verify, and every prefix of each
      aeskey   AES-CBC/CTR/CMAC/GMAC with a key length that AES does not have
-     digest   an incremental digest context with position fields out of range
+     digest   an incremental digest context with position fields out of range, and a
+              BLAKE3 context with a chunk count out of range
      argon2   lane and cost parameters outside RFC 9106
      xkey     an expanded AEAD key with another round count
      scrypt   r * p beyond RFC 7914
@@ -28,6 +29,7 @@
 #include "rktcrypto_cipher.h"
 #include "rktcrypto_bn.h"
 #include "rktcrypto_ffc.h"
+#include "rktcrypto_digest.h"
 
 static int fails = 0;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL: " __VA_ARGS__); printf("\n"); } } while (0)
@@ -164,6 +166,28 @@ static void test_digest(void) {
     rktcrypto_digest_init(RKTCRYPTO_SHA3_256, ctx, cs, 32); memcpy(ctx + 208, &pos, 8);
     CHECK(rktcrypto_digest_update(RKTCRYPTO_SHA3_256, ctx, cs, (const unsigned char *)"x", 0, 1) == 0, "sha3 update with a bad position accepted");
     CHECK(rktcrypto_digest_final(RKTCRYPTO_SHA3_256, ctx, cs, out, 0, 32) == 0, "sha3 final with a bad position accepted"); }
+  /* a BLAKE3 context whose chunk count and stack length agree with each other: with the
+     set bits at the top of the count, the third chunk from here would be pushed past the
+     end of the stack */
+  { unsigned char ctx[RKTCRYPTO_DIGEST_CTX_MAXSIZE], out[32], *data = malloc(5000); rktcrypto_blake3_ctx_t b;
+    intptr_t cs = rktcrypto_digest_ctx_size(RKTCRYPTO_BLAKE3); size_t i;
+    static const struct { uint64_t count; int len; int ok; } cases[] = {
+      { 0xFFFFFFFFFFFFFC00ull, 54, 0 },          /* 54 set bits, from bit 10 up */
+      { 0xFFFFFFFFFFFFFFFFull, 64, 0 },
+      { (uint64_t)1 << 54, 1, 0 },               /* the first count that is out of range */
+      { ((uint64_t)1 << 63) | 1, 2, 0 },
+      { ((uint64_t)1 << 54) - 8, 51, 1 },        /* in range, also after the 4 chunks added here */
+      { 3, 2, 1 } };
+    memset(data, 7, 5000);
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+      rktcrypto_digest_init(RKTCRYPTO_BLAKE3, ctx, cs, 32);
+      memcpy(&b, ctx, sizeof b); b.chunk_counter = cases[i].count; b.cv_stack_len = (uint8_t)cases[i].len; memcpy(ctx, &b, sizeof b);
+      CHECK(rktcrypto_digest_update(RKTCRYPTO_BLAKE3, ctx, cs, data, 0, 5000) == cases[i].ok,
+            "blake3 update with chunk count %llx and %d stack entries: expected %d", (unsigned long long)cases[i].count, cases[i].len, cases[i].ok);
+      CHECK(rktcrypto_digest_final(RKTCRYPTO_BLAKE3, ctx, cs, out, 0, 32) == cases[i].ok,
+            "blake3 final with chunk count %llx and %d stack entries: expected %d", (unsigned long long)cases[i].count, cases[i].len, cases[i].ok);
+    }
+    free(data); }
 }
 static void test_argon2(void) {
   unsigned char out[32];

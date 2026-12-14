@@ -35,9 +35,7 @@
 ) ; end define
 
 (define core-required?
-  (eq? (system-type 'vm) 'chez-scheme
-  ) ; end eq?
-) ; end define
+  (and (memq (system-type 'vm) '(chez-scheme racket)) #t))
 
 (define core-intmap-names
   '(core-intmap?
@@ -995,10 +993,10 @@
   ) ; end when
 ) ; end test-case
 
-(test-case "adapter selects CS backend when available"
+(test-case "adapter selects native backend when available"
   (when core-required?
-    (check-eq? (adapter:intmap-runtime-adapter-backend) 'cs-core
-    ) ; end check-eq?
+    (check-eq? (adapter:intmap-runtime-adapter-backend)
+               (if (eq? (system-type 'vm) 'chez-scheme) 'cs-core 'bc-core))
     (check-true (adapter:intmap-runtime-adapter-core-available?
                 ) ; end adapter:intmap-runtime-adapter-core-a...
     ) ; end check-true

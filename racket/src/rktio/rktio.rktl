@@ -953,7 +953,8 @@
   ((ref (nullable rktio_process_t)) group_proc)
   (rktio_const_string_t current_directory)
   ((ref rktio_envvars_t) envvars)
-  (int flags)))
+  (int flags)
+  (int handshake_timeout_msec)))
 (define-function () int rktio_process_allowed_flags (((ref rktio_t) rktio)))
 (define-function
  ()

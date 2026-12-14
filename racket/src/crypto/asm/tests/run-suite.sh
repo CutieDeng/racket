@@ -20,7 +20,7 @@ LIB=${LIB:-$(ls "$BUILD"/librktcrypto.a 2>/dev/null || true)}
 # library-level tests: each links ONLY the archive (no stubs), includes
 # rktcrypto.h, prints a final "ALL PASS"/"FAILURES" line and exits nonzero on
 # failure.
-LIB_TESTS="test_brainpool_ecdsa test_rsa test_curves_extra test_pqc_extra test_kdf_aesmodes test_x509_cms test_ecdsa_edge test_rsa_edge test_untrusted_inputs"
+LIB_TESTS="test_brainpool_ecdsa test_rsa test_curves_extra test_pqc_extra test_kdf_aesmodes test_x509_cms test_ecdsa_edge test_rsa_edge test_untrusted_inputs test_argon2"
 
 run_lib() {
   if [ -z "$LIB" ] || [ ! -f "$LIB" ]; then

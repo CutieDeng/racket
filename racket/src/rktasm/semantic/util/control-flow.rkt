@@ -66,6 +66,8 @@
   ;; 函数操作
   fn-set-info
   fn-get-info
+  fn-field-regs
+  fn-field-pairs
   fn-public-abi-root?
   fn-public-header?
   fn-public-abi-barrier?
@@ -100,6 +102,7 @@
   fn-entry-block
   fn-exit-blocks
   fn-successors
+  fn-address-taken-entry-keys
   fn-predecessors
 
   ;; 遍历
@@ -125,6 +128,10 @@
   verify-symbol-names           ; fn -> pvector of symbol-name-error
   (struct-out symbol-name-error) ; 符号名错误信息
   sanitize-symbol               ; symbol -> string (转换不合法字符)
+
+  ;; 函数末尾落到函数之外
+  function-end-fallthrough      ; fn -> #f | (list 种类 项或 #f srcloc 或 #f)
+  function-noreturn?            ; fn -> boolean
 
   ;; Pedantic 检查
   check-linear-fallthrough      ; fn -> (or/c linear-fallthrough-warning? #f)
@@ -232,6 +239,17 @@
 
 (define (fn-get-info fn key [default #f])
   (hash-ref (asm-function-info fn) key default))
+
+;; 函数体里占着上下文字段的 GPR: 自己 import 的 ('context-regs / 'context-fields, apply-contexts.rkt)
+;; 加上内联进来的函数的 ('inlined-context-regs / 'inlined-context-fields, inline.rkt)。分配、
+;; 溢出临时寄存器与 x16/x17 跳板检查用这个; 显式 .save 列表的豁免只看自己的 (callee-saved.rkt)。
+(define (fn-field-regs fn)
+  (sort (remove-duplicates (append (fn-get-info fn 'context-regs '())
+                                   (fn-get-info fn 'inlined-context-regs '())))
+        <))
+(define (fn-field-pairs fn)
+  (append (fn-get-info fn 'context-fields '())
+          (fn-get-info fn 'inlined-context-fields '())))
 
 (define (fn-public-abi-root? fn)
   (and (fn-get-info fn 'public-abi-root? #f) #t))
@@ -597,13 +615,16 @@
   (cfg current-fn-id current-fn-name current-fn-attrs current-items next-bb-id hoisting?)
   #:transparent)
 
-(define (build-cfg items [source 'unknown])
+;; data-items: items 之外、其中的数据指示也算引用标号的项。内联展开之后由函数体重建 cfg 时
+;; (inline.rkt expand-inline-cfg) items 里没有模块级的数据, 由这里补上, 取地址的标号与间接
+;; 跳转的后继仍由下面同一段代码算 (复审 r17 P1)
+(define (build-cfg items [source 'unknown] #:data-items [data-items '()])
   (define initial-builder
     (builder (cfg-empty source) #f #f (hash) '() 0 #f))
 
   ;; 最后一个函数也在 parameterize 之内收尾 (它的取地址标号要看全部数据)
   (define final-builder
-    (parameterize ([current-data-label-names (data-label-names items)])
+    (parameterize ([current-data-label-names (data-label-names (append items data-items))])
       (finalize-current-function
        (for/fold ([b initial-builder])
                  ([item (in-list items)]
@@ -730,10 +751,18 @@
        (build-single-function fn-id fn-name items start-bb-id))
 
      ;; 将函数属性存储到 info 中
-     (define fn
+     (define fn1
        (for/fold ([f fn0])
                  ([(k v) (in-hash fn-attrs)])
          (fn-set-info f k v)))
+     ;; 允许落出末尾的函数 (标号起头的、noreturn 的) 按源码顺序输出全部块: 按控制流的顺序
+     ;; 输出时源码的最后一块可以排在中间, 落出去就落进本函数别的块 (cbz x0, X; b tail; X: ...
+     ;; ret; tail: add ... 输出成 tail 落进 X), 最后一块的条件分支还会被当成到下一块的跳转删掉
+     (define fn
+       (if (and (function-end-fallthrough fn1)
+                (or (fn-get-info fn1 'label-function #f) (function-noreturn? fn1)))
+           (fn-set-info fn1 'layout-preserving #t)
+           fn1))
 
      (define new-cfg0
        (struct-copy control-flow-graph cfg
@@ -758,8 +787,9 @@
 ;; reference to L1)。现在:
 ;;   - 间接跳转的后继 = 取地址的块, 加上每个取地址的块之后紧接的只有一条直接 b 的块 (分支表
 ;;     Ltab: b Lc0; b Lc1 的各项按 Ltab + 4k 取到);
-;;   - 有间接跳转又有取地址的块的函数按源码顺序输出全部块, 不删末尾到下一块的 b
-;;     (fn info 'layout-preserving, emit.rkt);
+;;   - 有取地址的块的函数 (不论本函数有没有间接跳转: 表的地址可以经数据交给别的函数, 也可以
+;;     adr + blr 进表; 复审 r19 G6) 按源码顺序输出全部块, 不删末尾到下一块的 b, 也不删从入口
+;;     到不了的块 (fn info 'layout-preserving, emit.rkt、unreachable-blocks.rkt);
 ;;   - 取地址的块照常输出, 数据里的引用写成函数的局部标号 (fn info 'address-taken-labels)。
 ;; 间接跳转到块中间 (adr 加算出的偏移不落在块首) 不在模型里。
 
@@ -797,6 +827,44 @@
           n)
         symbol<?))
 
+;; 函数的最后一项执行完之后控制是否离开函数体的末尾 (落进源码里紧跟的函数或数据)。
+;; -> #f (不会) | (list 种类 项或 #f srcloc 或 #f), 种类:
+;;   'empty        函数体没有指令
+;;   'instruction  最后一条指令不是返回、无条件跳转 (b、br ..., 含尾调用)、brk、udf;
+;;                 条件分支不取时落出去, 调用返回后落出去
+;;   'directive    最后一项是 .call、.inline、.save、.restore 一类展开成指令的指示
+;; 不占指令位置的 .align、.reg_interfere 跳过。只看源码顺序的最后一项: 前面的块落到的是
+;; 本函数的下一块。末尾后面没有指令的标号不另查: 被引用时是 "未定义的标签" 错误。
+;; 每次构建都重算 (内联展开之后的重建不带旧值: inline.rkt internal-fn-info-keys)。
+(define (compute-end-fallthrough instructions label-positions)
+  (define n (pvector-length instructions))
+  (define last-item
+    (let loop ([i (sub1 n)])
+      (cond
+        [(< i 0) #f]
+        [else
+         (define item (pvector-ref instructions i))
+         (match item
+           [(ast-directive (or 'align 'reg-interfere) _ _ _) (loop (sub1 i))]
+           [_ item])])))
+  (cond
+    [(not last-item) (list 'empty #f #f)]
+    [(ast-ins? last-item)
+     (if (or (return-instruction? last-item)
+             (and (unconditional-branch? last-item) (not (call-instruction? last-item)))
+             (memq (ast-ins-mnemonic last-item) '(brk udf)))
+         #f
+         (list 'instruction last-item (ast-srcloc last-item)))]
+    [else (list 'directive last-item (ast-srcloc last-item))]))
+
+(define (function-end-fallthrough fn)
+  (fn-get-info fn 'end-fallthrough #f))
+
+;; noreturn 属性: 裸词 (#t) 或 noreturn=<值>; false、no、0 不算
+(define (function-noreturn? fn)
+  (define v (fn-get-info fn 'noreturn #f))
+  (and v (not (memq v '(false no |0|))) (not (eqv? v 0))))
+
 ;; 构建单个函数
 (define (build-single-function fn-id fn-name items start-bb-id)
   (define-values (instructions label-positions max-internal-align)
@@ -806,8 +874,9 @@
 
   ;; 将内部最大对齐存储到 info 中
   (define base-info
-    (hash-set (hasheq)
-              'max-internal-align max-internal-align))
+    (hash-set* (hasheq)
+               'max-internal-align max-internal-align
+               'end-fallthrough (compute-end-fallthrough instructions label-positions)))
 
   (cond
     [(= n-instructions 0)
@@ -841,7 +910,11 @@
                     fn-debug-empty
                     (hash-set* base-info
                                'address-taken-labels taken
-                               'layout-preserving (and indirect? (pair? taken))))
+                               ;; 有取地址的标号的函数一律按源码顺序输出全部块 (复审 r19 G6: 原先
+                               ;; 只在本函数有间接跳转时这样做; 分支表所在的函数自己没有 br 时
+                               ;; (br 在别的函数、经数据里的指针取表地址; 或 adr + blr 进表) 表项
+                               ;; 被当成到不了的块删掉, t1(1,1) 得 1, 应为 21; t2(1,1) 得 2, 应为 201)
+                               'layout-preserving (pair? taken)))
       next-bb)]))
 
 (define (collect-instructions-and-labels items)
@@ -975,6 +1048,32 @@
 
     (values g* new-blocks new-id->label new-label->id
             new-vid->bbid new-bbid->vid new-entry (add1 next-bb))))
+
+;; 经算出的地址能进入的块 (块号的表): 每个取地址的标号的块, 加上它之后紧接的、前一块只有
+;; 一条直接 b 的块 (分支表 Ltab: b Lc0; b Lc1 的各项)。与 connect-edges 里间接跳转的后继是
+;; 同一条规则, 这里在建好的块上算 (本函数没有 br 时图里没有这些边; 复审 r21 H1-H3)
+(define (fn-address-taken-entry-keys fn)
+  (define blocks (asm-function-blocks fn))
+  (define (table-entry? k)
+    (define b (intmap-ref blocks k #f))
+    (and b
+         (= (pvector-length (basic-block-instructions b)) 1)
+         (let ([ins (pvector-ref (basic-block-instructions b) 0)])
+           (and (ast-ins? ins) (unconditional-branch? ins) (not (indirect-jump? ins))
+                (not (call-instruction? ins)) (not (return-instruction? ins))))))
+  (let loop ([names (fn-get-info fn 'address-taken-labels '())] [acc '()])
+    (cond
+      [(null? names) (reverse acc)]
+      [else
+       (define id (fn-get-id fn (car names)))
+       (loop (cdr names)
+             (if id
+                 (let walk ([k (bb-id-val id)] [acc acc])
+                   (define acc* (if (memv k acc) acc (cons k acc)))
+                   (if (and (table-entry? k) (intmap-ref blocks (add1 k) #f))
+                       (walk (add1 k) acc*)
+                       acc*))
+                 acc))])))
 
 ;; 连接边。taken-bbids: 取地址的块 (address-taken-labels), 间接跳转的后继由它们定
 (define (connect-edges g instructions block-starts bbid->vid label->id [taken-bbids '()])

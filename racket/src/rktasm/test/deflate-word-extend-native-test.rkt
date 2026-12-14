@@ -213,7 +213,7 @@ C
 
    (test-case "word-extend hash-chain deflate roundtrips through zlib on macOS arm64"
      (cond
-       [(not (native-macos-aarch64?))
+       [(not (native-aarch64?))
         (skip-native (format "native word-extend deflate roundtrip on ~a/~a"
                 (system-type 'os)
                 (system-type 'arch)))]
@@ -232,11 +232,11 @@ C
              #:exists 'truncate/replace
              (lambda (out) (display harness-source out)))
            (let ([code (assemble word-extend-source
-                                 #:input-syntax 'gnu #:asm-syntax 'apple #:elim? #t
+                                 #:input-syntax 'gnu #:asm-syntax native-asm-syntax #:elim? #t
                                  #:public-c-header header-path #:output asm-path)])
              (unless (zero? code) (error 'word-extend "assemble failed: ~a" code)))
            (let ([code (assemble word-dispatch-source
-                                 #:input-syntax 'gnu #:asm-syntax 'apple #:elim? #t
+                                 #:input-syntax 'gnu #:asm-syntax native-asm-syntax #:elim? #t
                                  #:output dispatch-asm-path)])
              (unless (zero? code) (error 'word-extend "assemble failed: ~a" code)))
            (check-strong-word-dispatch dispatch-asm-path)

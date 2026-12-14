@@ -1044,6 +1044,11 @@ static Scheme_Object *prop_pred(int argc, Scheme_Object **args, Scheme_Object *p
   else
     return scheme_false;
 
+  if (SAME_OBJ((Scheme_Object *)stype, scheme_intmap_stype)
+      && scheme_intmap_place_props
+      && scheme_eq_hash_get(scheme_intmap_place_props, prop))
+    return scheme_true;
+
   if (stype->num_props < 0) {
     if (scheme_hash_get((Scheme_Hash_Table *)stype->props, prop))
       return scheme_true;
@@ -1070,6 +1075,13 @@ XFORM_NONGCING static Scheme_Object *do_prop_accessor(Scheme_Object *prop, Schem
     stype = NULL;
 
   if (stype) {
+    if (SAME_OBJ((Scheme_Object *)stype, scheme_intmap_stype)
+        && scheme_intmap_place_props) {
+      Scheme_Object *pv;
+      pv = (Scheme_Object *)scheme_eq_hash_get(scheme_intmap_place_props, prop);
+      if (pv)
+        return pv;
+    }
     if (stype->num_props < 0) {
       Scheme_Object *v;
       v = (Scheme_Object *)scheme_eq_hash_get((Scheme_Hash_Table *)stype->props, prop);
@@ -6752,6 +6764,42 @@ Scheme_Object *scheme_parse_chaperone_props(const char *who, int start_at, int a
   }
 
   return props;
+}
+
+Scheme_Object *scheme_get_print_attribute_property(void)
+{
+  return print_attribute_property;
+}
+
+void scheme_install_intmap_place_property(Scheme_Object *prop, Scheme_Object *val)
+{
+  Scheme_Struct_Type *stype = (Scheme_Struct_Type *)scheme_intmap_stype;
+  Scheme_Object *l;
+
+  if (!stype)
+    return;
+  if (do_prop_accessor(prop, scheme_intmap_stype))
+    return;
+
+  if (!scheme_intmap_place_props)
+    scheme_intmap_place_props = scheme_make_hash_table(SCHEME_hash_ptr);
+
+  l = scheme_make_pair(scheme_make_pair(prop, val), scheme_null);
+  while (SCHEME_PAIRP(l)) {
+    Scheme_Object *entry, *p, *v;
+    entry = SCHEME_CAR(l);
+    p = SCHEME_CAR(entry);
+    v = SCHEME_CDR(entry);
+    l = SCHEME_CDR(l);
+    if (!do_prop_accessor(p, scheme_intmap_stype)) {
+      Scheme_Object *pv;
+      pv = guard_property(p, v, stype);
+      scheme_hash_set(scheme_intmap_place_props, p, pv);
+      if (SAME_OBJ(p, write_property) && !scheme_intmap_custom_writer)
+        scheme_intmap_custom_writer = pv;
+      l = append_super_props((Scheme_Struct_Property *)p, pv, l);
+    }
+  }
 }
 
 /**********************************************************************/

@@ -2,10 +2,9 @@
 
 (require
  racket/port
- racket/runtime-path
  syntax/strip-context
- syntax/readerr
  "../private/source-transform.rkt"
+ "../private/source-location.rkt"
 ) ; end require
 
 (provide
@@ -13,9 +12,6 @@
  read-syntax
  get-info
 ) ; end provide
-
-(define-runtime-path main-rkt "../main.rkt")
-(define-runtime-path expand-rkt "../private/expand.rkt")
 
 (define base-read-syntax
   (dynamic-require 'racket/base 'read-syntax)
@@ -31,39 +27,42 @@
     (port-next-location in)
   ) ; end define-values
   (define source (port->string in))
-  (define transformed-body
-    (with-handlers ((exn:fail?
+  (define locate
+    (make-source-locator source start-line start-column start-position)
+  ) ; end define locate
+  (define-values (transformed-body _consumed ends)
+    (with-handlers ((exn:fail:tstring-scan?
                      (lambda (exn)
-                       (raise-read-error (exn-message exn)
-                                         path
-                                         #f
-                                         #f
-                                         #f
-                                         #f
-                       ) ; end raise-read-error
+                       (raise-first-read-error exn
+                                               source
+                                               path
+                                               locate
+                                               'racket
+                                               (lambda (port)
+                                                 (read-all-syntax path port)
+                                               ) ; end lambda
+                       ) ; end raise-first-read-error
                      ) ; end lambda
-                    ) ; end exn:fail?
+                    ) ; end exn:fail:tstring-scan?
                    ) ; end handlers
-      (transform-template-prefixes source)
+      (transform-template-prefixes/locations source)
     ) ; end with-handlers
-  ) ; end define transformed-body
-  (define transformed-in (open-input-string transformed-body))
-  (port-count-lines! transformed-in)
-  (when start-line
-    (set-port-next-location! transformed-in
-                             start-line
-                             start-column
-                             start-position
-    ) ; end set-port-next-location!
-  ) ; end when line
+  ) ; end define-values
+  ;; The port reports locations in `source`, not in the rewritten
+  ;; text, so forms after a template keep their real columns.
+  (define-values (transformed-in _consumed-bytes)
+    (open-transformed-input-port path transformed-body ends locate)
+  ) ; end define-values
   (define body-forms (map strip-context (read-all-syntax path transformed-in)))
   (define module-name-stx
     (datum->syntax #f (module-name-from-path path))
   ) ; end define module-name-stx
+  ;; Collection paths, not file paths: a file path would be compiled
+  ;; into every client module's .zo as an absolute path.
   (strip-context
    #`(module #,module-name-stx racket/base
-       (require (file #,(path->string main-rkt)))
-       (require (only-in (file #,(path->string expand-rkt))
+       (require racket-tstring)
+       (require (only-in racket-tstring/private/expand
                          #%tstring-tpl
                          #%tstring-fpl
                 ) ; end only-in
@@ -104,6 +103,10 @@
   ) ; end cond
 ) ; end define module-name-from-path
 
-(define (get-info key default default-filter)
-  (default-filter key default)
+;; Reader-module protocol: called with the port and the location of
+;; the `#lang` line, returns a (key default) -> any procedure.
+(define (get-info in module-path line column position)
+  (lambda (key default)
+    default
+  ) ; end lambda
 ) ; end define get-info

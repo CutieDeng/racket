@@ -11,6 +11,15 @@
 ;;   refers to a region object must be updated when a region-local
 ;;   collection moves that object (Chez record type and, after a dump
 ;;   with backreferences on, an ordinary struct)
+;; - g2-rtd: the type of a record in `space_impure_record` must be
+;;   updated, too, when the record type is a region object that a
+;;   region-local collection moves; g2-rtd-wide is the same for a type
+;;   with enough fields that its pointer mask is a bignum, which is a
+;;   region object as well; g2-rtd-old is g2-rtd with instances old
+;;   enough to be marked in place; g2-pm-held has such a mask forwarded
+;;   before the record's dirty sweep reads it
+;; - the g2-rtd cases collect the region three times, since a
+;;   collection must remember the type's slot again for the next one
 ;; - g2-all-pointers: that update must stay within the record when every
 ;;   field of the record is a pointer, and not rewrite a raw field of the
 ;;   record after it
@@ -126,6 +135,226 @@
              (for/sum ([h (in-list hs)] [i (in-naturals)])
                (define v (hr-x h))
                (if (and (vector? v) (eqv? (vector-ref v 0) i)) 0 1)))))
+
+(module+ g2-rtd
+  (define-region-prims)
+  (define c (make-memory-region-custodian))
+  (custodian-limit-memory c (* 1024 1024 1024))
+  (define r (call-with-memory-region c allocation-region))
+  ;; the record type is a region object; its instances are not, and
+  ;; their type is their only pointer into the region
+  (define rtd
+    (call-with-memory-region
+     c
+     (lambda ()
+       (vm-eval '(make-record-type "hrt" '((immutable scheme-object x)
+                                           (mutable scheme-object y)
+                                           (immutable double-float d)))))))
+  (define make-hr (vm-eval `(record-constructor ',rtd)))
+  (define hr-x (vm-eval `(record-accessor ',rtd 0)))
+  (define hr? (vm-eval `(record-predicate ',rtd)))
+  (define record-rtd (vm-eval 'record-rtd))
+  (define address (vm-eval '($primitive $fxaddress)))
+  (define n 20000)
+  (define hs (for/list ([i n]) (make-hr i #f 1.5)))
+  (for ([i 2]) (collect-garbage))
+  (unless (eqv? (space-of (car hs)) space-impure-record)
+    (error 'g2-rtd "host not in impure-record: ~a" (space-of (car hs))))
+  ;; later rounds need the type's slot to be remembered again by the
+  ;; round before
+  (define stale
+    (for/sum ([round 3])
+      (define before (address rtd))
+      (collect-region r)
+      ;; a type that stays in place would make the case pass without testing
+      (when (eqv? before (address rtd))
+        (error 'g2-rtd "record type did not move"))
+      (begin0
+        (for/sum ([h (in-list hs)])
+          (if (eq? (record-rtd h) rtd) 0 1))
+        (junk!)
+        (collect-garbage 'minor))))
+  (collect-garbage)
+  (report 'g2-rtd
+          (+ stale
+             (for/sum ([h (in-list hs)] [i (in-naturals)])
+               (if (and (hr? h) (eqv? (hr-x h) i)) 0 1)))))
+
+(module+ g2-rtd-old
+  (define-region-prims)
+  (define c (make-memory-region-custodian))
+  (custodian-limit-memory c (* 1024 1024 1024))
+  (define r (call-with-memory-region c allocation-region))
+  ;; the record type is a region object; its instances are not, and
+  ;; their type is their only pointer into the region
+  (define rtd
+    (call-with-memory-region
+     c
+     (lambda ()
+       (vm-eval '(make-record-type "hrt" '((immutable scheme-object x)
+                                           (mutable scheme-object y)
+                                           (immutable double-float d)))))))
+  (define make-hr (vm-eval `(record-constructor ',rtd)))
+  (define hr-x (vm-eval `(record-accessor ',rtd 0)))
+  (define hr? (vm-eval `(record-predicate ',rtd)))
+  (define record-rtd (vm-eval 'record-rtd))
+  (define address (vm-eval '($primitive $fxaddress)))
+  (define n 20000)
+  (define hs (for/list ([i n]) (make-hr i #f 1.5)))
+  (for ([i 6]) (collect-garbage))
+  (unless (eqv? (space-of (car hs)) space-impure-record)
+    (error 'g2-rtd-old "host not in impure-record: ~a" (space-of (car hs))))
+  ;; later rounds need the type's slot to be remembered again by the
+  ;; round before
+  (define stale
+    (for/sum ([round 3])
+      (define before (address rtd))
+      (collect-region r)
+      ;; a type that stays in place would make the case pass without testing
+      (when (eqv? before (address rtd))
+        (error 'g2-rtd-old "record type did not move"))
+      (begin0
+        (for/sum ([h (in-list hs)])
+          (if (eq? (record-rtd h) rtd) 0 1))
+        (junk!)
+        (collect-garbage 'minor))))
+  (collect-garbage)
+  (report 'g2-rtd-old
+          (+ stale
+             (for/sum ([h (in-list hs)] [i (in-naturals)])
+               (if (and (hr? h) (eqv? (hr-x h) i)) 0 1)))))
+
+(module+ g2-rtd-wide
+  (define-region-prims)
+  (define c (make-memory-region-custodian))
+  (custodian-limit-memory c (* 1024 1024 1024))
+  (define r (call-with-memory-region c allocation-region))
+  (define width 80)
+  ;; more pointer fields than a fixnum mask has bits, and a raw field
+  ;; that keeps the mask from being "all pointers"
+  (define rtd
+    (call-with-memory-region
+     c
+     (lambda ()
+       ((vm-eval '(lambda (width)
+                    (make-record-type
+                     "wide"
+                     (let loop ([i 0])
+                       (if (= i width)
+                           '((immutable double-float d))
+                           (cons (list (if (= i 1) 'mutable 'immutable)
+                                       'scheme-object
+                                       (string->symbol (format "f~a" i)))
+                                 (loop (+ i 1))))))))
+        width))))
+  ;; a fixnum mask would make the case the same as g2-rtd
+  (unless ((vm-eval '(lambda (rtd) (bignum? ((csv7:record-field-accessor (record-rtd rtd) 'pm) rtd)))) rtd)
+    (error 'g2-rtd-wide "pointer mask is not a bignum"))
+  (define make-wide (vm-eval `(record-constructor ',rtd)))
+  (define wide-ref (vm-eval `(lambda (h i) ((record-accessor ',rtd i) h))))
+  (define wide? (vm-eval `(record-predicate ',rtd)))
+  (define record-rtd (vm-eval 'record-rtd))
+  (define address (vm-eval '($primitive $fxaddress)))
+  (define n 2000)
+  (define xs (call-with-memory-region c (lambda () (for/vector ([i n]) (vector i)))))
+  (define hs
+    (for/list ([i n])
+      (apply make-wide (append (for/list ([j width]) (if (= j (- width 1)) (vector-ref xs i) j))
+                               (list 1.5)))))
+  (collect-garbage)
+  (collect-garbage)
+  (unless (eqv? (space-of (car hs)) space-impure-record)
+    (error 'g2-rtd-wide "host not in impure-record: ~a" (space-of (car hs))))
+  (define before (address rtd))
+  (collect-region r)
+  (when (eqv? before (address rtd))
+    (error 'g2-rtd-wide "record type did not move"))
+  (define stale
+    (for/sum ([h (in-list hs)] [i (in-naturals)])
+      (+ (if (eq? (record-rtd h) rtd) 0 1)
+         (if (eq? (wide-ref h (- width 1)) (vector-ref xs i)) 0 1))))
+  (junk!)
+  (collect-garbage)
+  (report 'g2-rtd-wide
+          (+ stale
+             (for/sum ([h (in-list hs)] [i (in-naturals)])
+               (define v (and (wide? h) (wide-ref h (- width 1))))
+               (if (and (vector? v) (eqv? (vector-ref v 0) i) (eqv? (wide-ref h 5) 5)) 0 1)))))
+
+(module+ g2-pm-held
+  (define-region-prims)
+  (define c (make-memory-region-custodian))
+  (custodian-limit-memory c (* 1024 1024 1024))
+  (define r (call-with-memory-region c allocation-region))
+  (define width 80)
+  ;; the record type stays outside the region and is older than its
+  ;; instances; its bignum pointer mask is replaced by an equal one
+  ;; that is a region object
+  (define rtd
+    ((vm-eval '(lambda (width)
+                 (make-record-type
+                  "wide"
+                  (let loop ([i 0])
+                    (if (= i width)
+                        '((immutable double-float d))
+                        (cons (list (if (= i 1) 'mutable 'immutable)
+                                    'scheme-object
+                                    (string->symbol (format "f~a" i)))
+                              (loop (+ i 1))))))))
+     width))
+  (define pm-of
+    (vm-eval '(lambda (rtd) ((csv7:record-field-accessor (record-rtd rtd) 'pm) rtd))))
+  (define set-pm!
+    (vm-eval '(lambda (rtd v)
+                (let ([old ((csv7:record-field-accessor (record-rtd rtd) 'pm) rtd)])
+                  ;; finds the field by its content
+                  (let loop ([o 1])
+                    (cond
+                      [(> o 80) (error 'set-pm! "field not found")]
+                      [(eq? (($primitive $object-ref) 'scheme-object rtd o) old)
+                       (($primitive $object-set!) 'scheme-object rtd o v)]
+                      [else (loop (+ o 8))]))))))
+  (define fresh (vm-eval '(lambda (pm) (- (+ pm 1) 1))))
+  (define make-wide (vm-eval `(record-constructor ',rtd)))
+  (define wide-ref (vm-eval `(lambda (h i) ((record-accessor ',rtd i) h))))
+  (define address (vm-eval '($primitive $fxaddress)))
+  (define n 3000)
+  (define xs (call-with-memory-region c (lambda () (for/vector ([i n]) (vector i)))))
+  (collect-garbage)
+  (collect-garbage)
+  (define old-pm (pm-of rtd))
+  (set-pm! rtd (call-with-memory-region c (lambda () (fresh old-pm))))
+  (unless (and (not (eq? old-pm (pm-of rtd))) (equal? old-pm (pm-of rtd)))
+    (error 'g2-pm-held "pointer mask not replaced"))
+  (define hs
+    (for/list ([i n])
+      (apply make-wide (append (for/list ([j width]) (if (= j (- width 1)) (vector-ref xs i) j))
+                               (list 1.5)))))
+  (collect-garbage)
+  (collect-garbage)
+  (unless (eqv? (space-of (car hs)) space-impure-record)
+    (error 'g2-pm-held "host not in impure-record: ~a" (space-of (car hs))))
+  (unless (< (gen-of (car hs)) (gen-of rtd))
+    (error 'g2-pm-held "instances are not younger than the type"))
+  ;; the mask is live on the stack across the collection, so the root
+  ;; sweep forwards it before the dirty sweep reads it through the type
+  (let ([pm (pm-of rtd)])
+    (define before (address pm))
+    (collect-region r)
+    (when (eqv? before (address pm))
+      (error 'g2-pm-held "pointer mask did not move"))
+    (unless (eq? pm (pm-of rtd))
+      (error 'g2-pm-held "type's pointer mask not updated")))
+  (define stale
+    (for/sum ([h (in-list hs)] [i (in-naturals)])
+      (if (eq? (wide-ref h (- width 1)) (vector-ref xs i)) 0 1)))
+  (junk!)
+  (collect-garbage)
+  (report 'g2-pm-held
+          (+ stale
+             (for/sum ([h (in-list hs)] [i (in-naturals)])
+               (define v (wide-ref h (- width 1)))
+               (if (and (vector? v) (eqv? (vector-ref v 0) i) (eqv? (wide-ref h 5) 5)) 0 1)))))
 
 (module+ g2-struct
   (define-region-prims)
@@ -306,7 +535,7 @@
       (printf "ok r1\n")
       (printf "FAIL r1: ~a without and ~a with a minor collection\n" plain forced)))
 
-(define cases '(g1 g2-chez-record g2-struct g2-all-pointers g5 g5-region g5-cross r1))
+(define cases '(g1 g2-chez-record g2-rtd g2-rtd-old g2-rtd-wide g2-pm-held g2-struct g2-all-pointers g5 g5-region g5-cross r1))
 
 (define (run-case name)
   (define-values (p out in err)

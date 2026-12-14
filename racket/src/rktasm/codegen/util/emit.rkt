@@ -1887,10 +1887,19 @@
                  ;; 分支目标就是落空的后继 (tbnz x, #n, T 紧跟 T:): 两条边指向同一块, 后继表里
                  ;; 只有它。落空的后继仍是它; 原先这里得 #f, 这一块排在函数末尾时条件不成立
                  ;; 就越过函数尾 (独立复审 r11 F5)
+                 ;; 只在目标是源码顺序里紧跟的那一块时成立。函数的最后一块以条件分支结束
+                 ;; (由标号起头的函数落入下一个函数; b.ne loop 之后没有指令) 时后继表里也只有
+                 ;; 分支目标, 而它不是落空的后继: 原先认作落空, 补出 b loop, 条件不成立时跳回
+                 ;; 循环而不是落出函数 (评审 R1)
                  (and target-id
                       (pair? succs)
                       (null? (cdr succs))
                       (= (bb-id-val (car succs)) (bb-id-val target-id))
+                      (let ([cur (bb-id-val (basic-block-id block))])
+                        (eqv? (bb-id-val target-id)
+                              (for/fold ([next #f]) ([kv (in-intmap-pairs (asm-function-blocks fn))])
+                                (define k (car kv))
+                                (if (and (> k cur) (or (not next) (< k next))) k next))))
                       (car succs))))))
 
     (define (implicit-fallthrough block succs)

@@ -113,7 +113,16 @@ members can still arrive. A signal sent to the subprocess or its
 group after @racket[subprocess] returns is delivered with the signal
 dispositions that the new program starts with, while a signal sent
 to the subprocess's group before @racket[subprocess] returns may or
-may not reach the new subprocess. Adding to a group fails silently,
+may not reach the new subprocess. To provide the first of those
+guarantees, @racket[subprocess] waits until the new process has left
+the creating process's group and set its signal dispositions. The
+wait is limited by @racket[current-subprocess-handshake-timeout], so
+that a new process that is stopped in the meantime (by a stop signal
+sent to the group that it joins, for example) does not block the
+creating process indefinitely; when the limit is reached,
+@racket[subprocess] returns anyway, and a signal sent before the new
+process gets that far may or may not reach it. Adding to a group
+fails silently,
 as described above, and the subprocess then stays in the creating
 process's group.
 
@@ -461,6 +470,35 @@ On Windows, this parameter has no effect, since there is no inherited
 signal disposition to reset.
 
 @history[#:added "9.2.6"]}
+
+
+@defparam[current-subprocess-handshake-timeout timeout (or/c #f (>=/c 0))]{
+
+A @tech{parameter} that determines how long @racket[subprocess] (or a
+wrapper like @racket[process]) waits, on Unix and Mac OS, for a new
+subprocess to report that it has left the creating process's group
+and set its signal dispositions. The wait applies only to a
+subprocess that is created as a new group, added to a group, or
+created with a non-empty @racket[current-subprocess-reset-signals];
+it normally takes well under a millisecond, and no other Racket
+thread in the same @tech{place} runs during the wait.
+
+The parameter's value is a number of seconds or @racket[#f], and the
+default is @racket[1.0]. When the subprocess does not report within
+that time---because it is stopped by a stop signal sent to the group
+that it joins, for example, or because the machine is heavily
+loaded---then @racket[subprocess] returns the subprocess anyway. In
+that case, a signal sent to the subprocess or its group before the
+subprocess gets to that point may be dropped or may act with a signal
+disposition of the creating process, instead of reaching the new
+program. A value of @racket[0] means that @racket[subprocess] never
+waits. A value of @racket[#f] means that there is no limit, so
+@racket[subprocess] blocks for as long as the new subprocess stays
+stopped.
+
+On Windows, this parameter has no effect.
+
+@history[#:added "9.3.33"]}
 
 
 @defproc[(shell-execute [verb (or/c string? #f)]

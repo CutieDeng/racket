@@ -439,4 +439,50 @@
     (test (list name 0 "read-error") list name (subprocess-status p) o))
   (delete-directory/files dir))
 
+;; ----------------------------------------
+;; Nested vectors that each claim all of the input that is left. A
+;; vector is allocated before its elements are read, so its length is
+;; checked against the input that the enclosing vectors do not need,
+;; and the memory in use stays linear in the input size
+
+(let ()
+  (define (nested body-len)
+    (define o (open-output-bytes))
+    (write-bytes #"racket/fasl:" o)
+    (write-byte 0 o) ; shared count
+    (write-byte 129 o)
+    (write-bytes (integer->integer-bytes body-len 4 #t #f) o)
+    (for ([j (in-range (quotient body-len 6))])
+      (write-byte 31 o) ; mutable vector
+      (write-byte 129 o)
+      (write-bytes (integer->integer-bytes (- body-len (* 6 (add1 j))) 4 #t #f) o))
+    (write-bytes (make-bytes (remainder body-len 6) 0) o)
+    (get-output-bytes o))
+  (define bstr (nested 60000))
+  (collect-garbage)
+  (define peak-before (and (eq? 'chez-scheme (system-type 'vm)) (current-memory-use 'peak)))
+  (err/rt-test (fasl->s-exp bstr) exn:fail:contract? #rx"length exceeds input")
+  ;; 10000 levels: about 2 GB when each level is checked against the same bytes
+  (when peak-before
+    (test #t < (- (current-memory-use 'peak) peak-before) (* 256 1024 1024))))
+
+(let ([vs (list (vector) (vector 1) (vector (vector) (vector (vector 1 2) 3) "x")
+                (vector->immutable-vector (vector (vector 1) (vector-immutable 2 3)))
+                (make-vector 5000 'a)
+                (for/vector ([i 300]) (make-vector i i))
+                ;; elements of one byte, so that a nested vector has
+                ;; exactly the bytes that it needs: first, last, each
+                (vector (vector 1 2) 3 4)
+                (vector 1 2 (vector 3 4 (vector 5 6)))
+                (vector (vector (vector 1) 2) 3)
+                (vector (vector) (vector) (vector))
+                (list (vector 1 (list (vector 2 3) 4) 5))
+                (hash 'k (vector (vector 1) (hash 'j (vector 2 3))))
+                (for/fold ([v (vector)]) ([i 3000]) (vector v))
+                (for/fold ([v (vector 0)]) ([i 3000]) (vector i v i)))])
+  (for ([v (in-list vs)])
+    ;; both vector tags: immutable by default, mutable when kept
+    (test v values (fasl->s-exp (s-exp->fasl v)))
+    (test v values (fasl->s-exp (s-exp->fasl v #:keep-mutable? #t)))))
+
 (report-errs)

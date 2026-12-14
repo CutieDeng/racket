@@ -958,6 +958,11 @@
      (define e (make-core-mutable-sek
                ) ; end make-core-mutable-sek
      ) ; end define
+     ;; `e` itself is the result, so once it is returned a re-entered
+     ;; continuation of the sequence must not add to it, even when the
+     ;; index still matches
+     (define done? #f
+     ) ; end define
      ;; the element's index is the transient's length, unless the
      ;; sequence's continuation was re-entered
      (for ([x seq
@@ -966,15 +971,14 @@
               ) ; end in-naturals
            ] ; end i
           ) ; end form
-       (unless (eqv? i (core-mutable-sek-length e
-                       ) ; end core-mutable-sek-length
-               ) ; end eqv?
-         (raise-arguments-error 'sequence->mutable-sek "continuation re-entered while or after building the result"
-         ) ; end raise-arguments-error
-       ) ; end unless
+       (check-not-reentered 'sequence->mutable-sek done? i (core-mutable-sek-length e
+                                                           ) ; end core-mutable-sek-length
+       ) ; end check-not-reentered
        (core-mutable-sek-push-back! e x
        ) ; end core-mutable-sek-push-back!
      ) ; end for
+     (set! done? #t
+     ) ; end set!
      e
     ] ; end clause
     [else (raise-argument-error 'sequence->mutable-sek "sequence?" seq

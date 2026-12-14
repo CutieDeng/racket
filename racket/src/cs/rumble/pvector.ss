@@ -1327,6 +1327,104 @@
        (core-pvector-large-finger-length ft) plen middle slen
        p0 p1 p2 p3 s0 s1 s2 s3))]))
 
+;; ---- shape-preserving map for `make-reader-graph`
+;;
+;; Like `core-ft-map-all`, except that a node or tree whose elements all
+;; map to themselves (by `eq?`) is returned as it is, and that `memo`,
+;; an eq-hashtable, records the result for each node and each middle
+;; tree, so one that is shared, within a pvector or among the pvectors
+;; mapped with the same `memo`, is mapped once. The work is then
+;; proportional to the number of distinct nodes and not to the length: a
+;; pvector appended to itself k times has 2^k times the length and O(k)
+;; more nodes.
+;;
+;; `proc` can come back to a node that is being mapped, through an
+;; element that reaches another pvector with that node; the node is then
+;; mapped again from there, and either result stands for it.
+
+(define (core-item-map/shared item proc memo level)
+  (if (fx= level 0)
+      (proc item)
+      (core-pvector-node-map/shared item proc memo)))
+
+(define (core-pvector-node-map/shared node proc memo)
+  (or (eq-hashtable-ref memo node #f)
+      (let* ([child-level (fx- (core-pvector-node-level node) 1)]
+             [new-node
+              (if (core-pvector-node2? node)
+                  (let* ([a (core-pvector-node2-a node)]
+                         [b (core-pvector-node2-b node)]
+                         [new-a (core-item-map/shared a proc memo child-level)]
+                         [new-b (core-item-map/shared b proc memo child-level)])
+                    (if (and (eq? a new-a) (eq? b new-b))
+                        node
+                        (%make-core-pvector-node2-packed
+                         (core-pvector-node2-packed node) new-a new-b)))
+                  (let* ([a (core-pvector-node3-a node)]
+                         [b (core-pvector-node3-b node)]
+                         [c (core-pvector-node3-c node)]
+                         [new-a (core-item-map/shared a proc memo child-level)]
+                         [new-b (core-item-map/shared b proc memo child-level)]
+                         [new-c (core-item-map/shared c proc memo child-level)])
+                    (if (and (eq? a new-a) (eq? b new-b) (eq? c new-c))
+                        node
+                        (%make-core-pvector-node3-packed
+                         (core-pvector-node3-packed node) new-a new-b new-c))))])
+        (eq-hashtable-set! memo node new-node)
+        new-node)))
+
+(define (core-ft-map/shared ft proc memo level)
+  (cond
+   [(core-ft-empty? ft) ft]
+   [(core-ft-single? ft)
+    (let* ([item (core-ft-single-item ft)]
+           [new-item (core-item-map/shared item proc memo level)])
+      (if (eq? item new-item)
+          ft
+          (core-ft-make-single new-item level)))]
+   ;; the level-0 tree is the pvector itself, which the caller tracks
+   [(and (fx> level 0) (eq-hashtable-ref memo ft #f))
+    => (lambda (new-ft) new-ft)]
+   [else
+    ;; an unused digit slot keeps its content, so only the items count
+    ;; for "unchanged"
+    (let* ([plen (core-pvector-large-finger-prefix-length ft)]
+           [slen (core-pvector-large-finger-suffix-length ft)]
+           [p0 (core-pvector-large-finger-p0 ft)]
+           [p1 (core-pvector-large-finger-p1 ft)]
+           [p2 (core-pvector-large-finger-p2 ft)]
+           [p3 (core-pvector-large-finger-p3 ft)]
+           [middle (core-pvector-large-finger-middle ft)]
+           [s0 (core-pvector-large-finger-s0 ft)]
+           [s1 (core-pvector-large-finger-s1 ft)]
+           [s2 (core-pvector-large-finger-s2 ft)]
+           [s3 (core-pvector-large-finger-s3 ft)]
+           [new-p0 (core-item-map/shared p0 proc memo level)]
+           [new-p1 (if (fx> plen 1) (core-item-map/shared p1 proc memo level) p1)]
+           [new-p2 (if (fx> plen 2) (core-item-map/shared p2 proc memo level) p2)]
+           [new-p3 (if (fx> plen 3) (core-item-map/shared p3 proc memo level) p3)]
+           [new-middle (core-ft-map/shared middle proc memo (fx+ level 1))]
+           [new-s0 (core-item-map/shared s0 proc memo level)]
+           [new-s1 (if (fx> slen 1) (core-item-map/shared s1 proc memo level) s1)]
+           [new-s2 (if (fx> slen 2) (core-item-map/shared s2 proc memo level) s2)]
+           [new-s3 (if (fx> slen 3) (core-item-map/shared s3 proc memo level) s3)]
+           [new-ft (if (and (eq? p0 new-p0) (eq? p1 new-p1) (eq? p2 new-p2) (eq? p3 new-p3)
+                            (eq? middle new-middle)
+                            (eq? s0 new-s0) (eq? s1 new-s1) (eq? s2 new-s2) (eq? s3 new-s3))
+                       ft
+                       (%make-core-pvector-large-finger
+                        (core-pvector-large-finger-length ft) plen new-middle slen
+                        new-p0 new-p1 new-p2 new-p3 new-s0 new-s1 new-s2 new-s3))])
+      (when (fx> level 0)
+        (eq-hashtable-set! memo ft new-ft))
+      new-ft)]))
+
+;; For `make-reader-graph`: the pvector with each element replaced by
+;; `(proc element)`, in the same shape, or `pv` itself when every
+;; element maps to itself.
+(define (core-pvector-map/shared pv proc memo)
+  (core-ft-map/shared pv proc memo 0))
+
 (define (core-item-reverse item level)
   (if (fx= level 0) item (core-pvector-node-reverse-all item)))
 
@@ -1702,10 +1800,25 @@
 ;; the same top-level record type. Used by `make-reader-graph` to tie
 ;; a pvector that reaches itself. The fields are declared immutable,
 ;; so this is only for a `dest` that no one has inspected yet.
+;; `core-pvector-shell` makes such a `dest` for a non-empty `src`-to-be
+;; that has the shape of `pv`: a new top-level record with the fields of
+;; `pv`, in time proportional to nothing but the record's size.
 ;; writes a field of a shell that a collection may have copied into an
 ;; older generation, possibly into a space whose dirty cards cannot be
 ;; swept, so without a write barrier (see "alloc.c")
 (define record-init-old! (foreign-procedure "(cs)record_init_old" (scheme-object iptr scheme-object) void))
+
+(define (core-pvector-shell pv)
+  (if (core-pvector-inline? pv)
+      (make-core-pvector-inline (core-pvector-inline-length pv)
+                                (core-pvector-inline-e0 pv)
+                                (core-pvector-inline-e1 pv)
+                                (core-pvector-inline-e2 pv)
+                                (core-pvector-inline-e3 pv))
+      (core-pvector-large-finger-with-middle
+       pv
+       (core-pvector-large-finger-length pv)
+       (core-pvector-large-finger-middle pv))))
 
 (define (core-pvector-shell-sync! dest src)
   (let ([n (cond

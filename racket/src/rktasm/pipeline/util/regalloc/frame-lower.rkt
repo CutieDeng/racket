@@ -27,7 +27,8 @@
          "../../../semantic/util/control-flow.rkt"
          "save-load.rkt"
          (only-in "save-points.rkt" frame-setup-info-sp-offset)
-         (only-in "frame-lift.rkt" frame-live-points sv? sv-bytes sv-pl))
+         (only-in "frame-lift.rkt" frame-live-points sv? sv-bytes sv-pl)
+         (only-in "../../../semantic/util/unreachable-blocks.rkt" fn-entry-reachable-keys))
 
 (provide lower-frame-locals
          function-local-refs?)
@@ -453,6 +454,7 @@
             [_ (fail st "认不出的 sp 或 x29 用法")])]))
      ;; 溢出访问只能在 x29 是本帧的帧指针、溢出区已预留的地方 (frame-lift.rkt)
      (define live (frame-live-points fn))
+     (define entry-reachable (fn-entry-reachable-keys fn))
      (define (spill-access? st)
        (and (ast-ins? st)
             (for/or ([op (in-list (ast-ins-operands st))])
@@ -466,7 +468,12 @@
                                    (for/fold ([out (pvector-empty)])
                                              ([st (in-pvector (basic-block-instructions b))] [i (in-naturals)])
                                      (when (and (spill-access? st) (not (hash-ref live (cons k i) #f)))
-                                       (fail st "溢出的值在帧之外用到 (这里 x29 不是本帧的帧指针, 或 sp 在入口深度): 把用到它的代码放在建帧之后、拆帧之前"))
+                                       ;; 从入口沿控制流到不了的块 (只经 bl 到本函数的标号、取地址的标号到达;
+                                       ;; 没有被引用的在分配之前已删掉, unreachable-blocks.rkt): 栈帧的数据流
+                                       ;; 走不到这里, 不知道帧的状态 (独立复审 r11 F2: 原先与下一条同一个文本)
+                                       (if (hash-ref entry-reachable k #f)
+                                           (fail st "溢出的值在帧之外用到 (这里 x29 不是本帧的帧指针, 或 sp 在入口深度): 把用到它的代码放在建帧之后、拆帧之前")
+                                           (fail st "溢出的值在从函数入口沿控制流到不了的代码里用到 (这段代码只经 bl 到本函数的标号或取地址的标号到达, 不知道这里的帧指针与 sp 的状态, 按 x29 寻址的溢出槽不能用): 减少这段代码里同时活着的虚拟寄存器, 或把它写成单独的函数")))
                                      ;; 一条可以降低成几条 (地址加上 addvl)
                                      (define r (if (ast-ins? st) (lower st) st))
                                      (if (list? r)

@@ -928,5 +928,81 @@
     (test "<redacted>'(hello)(hello)" get-output-string o)))
 
 ;; ----------------------------------------
+;; Chaperoned / impersonated cyclic and unquotable hash tables:
+
+(let ()
+  (struct ts (x) #:transparent)
+  (define (chap-h h)
+    (chaperone-hash h
+                    (lambda (h k) (values k (lambda (h k v) v)))
+                    (lambda (h k v) (values k v))
+                    (lambda (h k) k)
+                    (lambda (h k) k)))
+  (define (imp-h h)
+    (impersonate-hash h
+                      (lambda (h k) (values k (lambda (h k v) v)))
+                      (lambda (h k v) (values k v))
+                      (lambda (h k) k)
+                      (lambda (h k) k)))
+
+  (for ([mk (in-list (list make-hash-placeholder
+                           make-hasheq-placeholder
+                           make-hasheqv-placeholder
+                           make-hashalw-placeholder))]
+        [tag (in-list '("#hash" "#hasheq" "#hasheqv" "#hashalw"))])
+    (define ph (make-placeholder #f))
+    (placeholder-set! ph (mk (list (cons 'self ph))))
+    (define ch (chap-h (make-reader-graph ph)))
+    (define body (format "~a((self . #0=~a((self . #0#))))" tag tag))
+    (test (string-append "'" body) format "~v" ch)
+    (test body format "~s" ch)
+    (test body format "~a" ch)
+    (parameterize ([error-print-width 16])
+      (test (string-append (substring (string-append "'" body) 0 13) "...")
+            format "~.v" ch)))
+
+  (for ([mk (in-list (list make-hash make-hasheq make-hasheqv make-hashalw))]
+        [tag (in-list '("#hash" "#hasheq" "#hasheqv" "#hashalw"))])
+    (define mh (mk))
+    (hash-set! mh 'self mh)
+    (define mch (imp-h mh))
+    (define body (format "~a((self . #0=~a((self . #0#))))" tag tag))
+    (test (string-append "'" body) format "~v" mch)
+    (test body format "~s" mch)
+    (test body format "~a" mch))
+
+  (test "(hash 'k (ts 42))" format "~v" (chap-h (hash 'k (ts 42))))
+  (test "(hash 'k (ts 42))" format "~v" (imp-h (make-hash (list (cons 'k (ts 42))))))
+  (let ([ph (make-placeholder #f)])
+    (placeholder-set! ph (hash 'k (list ph (ts 42))))
+    (test "(hash 'k #0=(list '#hash((k . #0#)) (ts 42)))"
+          format "~v" (chap-h (make-reader-graph ph))))
+
+  ;; Chaperoned `hasheq` whose key procedure allocates a fresh wrapper
+  ;; that is no longer `eq?` to the underlying entry during traversal:
+  (let* ([wrap-vec (lambda (v) (chaperone-vector v (lambda (b i e) e) (lambda (b i e) e)))]
+         [mk-vanishing
+          (lambda (base)
+            (chaperone-hash base
+                            (lambda (h k) (values (if (vector? k) (wrap-vec k) k) (lambda (h k v) v)))
+                            (lambda (h k v) (values (if (vector? k) (wrap-vec k) k) v))
+                            (lambda (h k) (if (vector? k) (wrap-vec k) k))
+                            (lambda (h k) (if (vector? k) (wrap-vec k) k))))]
+         [v (vector 1 2 3)]
+         [vh (hash-set (mk-vanishing (hasheq)) v 'dropped)])
+    (test "'#hasheq()" format "~v" vh)
+    (test "#hasheq()" format "~s" vh)
+    (parameterize ([print-graph #t])
+      (test "'#hasheq()" format "~v" vh)
+      (test "#hasheq()" format "~s" vh))
+    (let ([ph (make-placeholder #f)])
+      (placeholder-set! ph (make-hasheq-placeholder (list (cons v 'dropped) (cons 'self ph))))
+      (define cvh (mk-vanishing (make-reader-graph ph)))
+      (test #t 'vanishing-cyclic-hasheq
+            (regexp-match?
+             #rx"^'#hasheq\\(\\(self \\. #0=#hasheq\\((\\(self \\. #0#\\) \\(#\\(1 2 3\\) \\. dropped\\)|\\(#\\(1 2 3\\) \\. dropped\\) \\(self \\. #0#\\))\\)\\)\\)$"
+             (format "~v" cvh))))))
+
+;; ----------------------------------------
 
 (report-errs)

@@ -202,6 +202,9 @@ mont_sqr_p256_x86:
         adc r12, rax
         adc r11, rcx
         adc r10, 0x0
+        adc r9, 0x0
+        adc r8, 0x0
+        adc rbx, 0x0
         mov rdx, r14
         shl r14, 0x20
         mulx rcx, rax, qword ptr [rip + p256_x86_consts]
@@ -211,6 +214,8 @@ mont_sqr_p256_x86:
         adc r11, rax
         adc r10, rcx
         adc r9, 0x0
+        adc r8, 0x0
+        adc rbx, 0x0
         mov rdx, r13
         shl r13, 0x20
         mulx rcx, rax, qword ptr [rip + p256_x86_consts]
@@ -220,6 +225,7 @@ mont_sqr_p256_x86:
         adc r10, rax
         adc r9, rcx
         adc r8, 0x0
+        adc rbx, 0x0
         mov rdx, r12
         shl r12, 0x20
         mulx rcx, rax, qword ptr [rip + p256_x86_consts]
@@ -482,6 +488,9 @@ jac_double_x86:
         adc r8, rax
         adc r12, rcx
         adc rbx, 0x0
+        adc r11, 0x0
+        adc r10, 0x0
+        adc r9, 0x0
         mov rdx, r14
         shl r14, 0x20
         mulx rcx, rax, qword ptr [rip + p256_x86_consts]
@@ -491,6 +500,8 @@ jac_double_x86:
         adc r12, rax
         adc rbx, rcx
         adc r11, 0x0
+        adc r10, 0x0
+        adc r9, 0x0
         mov rdx, r13
         shl r13, 0x20
         mulx rcx, rax, qword ptr [rip + p256_x86_consts]
@@ -500,6 +511,7 @@ jac_double_x86:
         adc rbx, rax
         adc r11, rcx
         adc r10, 0x0
+        adc r9, 0x0
         mov rdx, r8
         shl r8, 0x20
         mulx rcx, rax, qword ptr [rip + p256_x86_consts]
@@ -578,6 +590,9 @@ jac_double_x86:
         adc r8, rax
         adc r12, rcx
         adc rbx, 0x0
+        adc r11, 0x0
+        adc r10, 0x0
+        adc r9, 0x0
         mov rdx, r14
         shl r14, 0x20
         mulx rcx, rax, qword ptr [rip + p256_x86_consts]
@@ -587,6 +602,8 @@ jac_double_x86:
         adc r12, rax
         adc rbx, rcx
         adc r11, 0x0
+        adc r10, 0x0
+        adc r9, 0x0
         mov rdx, r13
         shl r13, 0x20
         mulx rcx, rax, qword ptr [rip + p256_x86_consts]
@@ -596,6 +613,7 @@ jac_double_x86:
         adc rbx, rax
         adc r11, rcx
         adc r10, 0x0
+        adc r9, 0x0
         mov rdx, r8
         shl r8, 0x20
         mulx rcx, rax, qword ptr [rip + p256_x86_consts]
@@ -950,6 +968,9 @@ jac_double_x86:
         adc rsi, rax
         adc rbx, rcx
         adc r11, 0x0
+        adc r10, 0x0
+        adc r9, 0x0
+        adc r8, 0x0
         mov rdx, r13
         shl r13, 0x20
         mulx rcx, rax, qword ptr [rip + p256_x86_consts]
@@ -959,6 +980,8 @@ jac_double_x86:
         adc rbx, rax
         adc r11, rcx
         adc r10, 0x0
+        adc r9, 0x0
+        adc r8, 0x0
         mov rdx, r12
         shl r12, 0x20
         mulx rcx, rax, qword ptr [rip + p256_x86_consts]
@@ -968,6 +991,7 @@ jac_double_x86:
         adc r11, rax
         adc r10, rcx
         adc r9, 0x0
+        adc r8, 0x0
         mov rdx, rsi
         shl rsi, 0x20
         mulx rcx, rax, qword ptr [rip + p256_x86_consts]
@@ -1349,6 +1373,9 @@ jac_double_x86:
         adc r10, rax
         adc r12, rcx
         adc rbx, 0x0
+        adc r11, 0x0
+        adc r9, 0x0
+        adc r8, 0x0
         mov rdx, r13
         shl r13, 0x20
         mulx rcx, rax, qword ptr [rip + p256_x86_consts]
@@ -1358,6 +1385,8 @@ jac_double_x86:
         adc r12, rax
         adc rbx, rcx
         adc r11, 0x0
+        adc r9, 0x0
+        adc r8, 0x0
         mov rdx, rsi
         shl rsi, 0x20
         mulx rcx, rax, qword ptr [rip + p256_x86_consts]
@@ -1367,6 +1396,7 @@ jac_double_x86:
         adc rbx, rax
         adc r11, rcx
         adc r9, 0x0
+        adc r8, 0x0
         mov rdx, r10
         shl r10, 0x20
         mulx rcx, rax, qword ptr [rip + p256_x86_consts]
@@ -1716,6 +1746,9 @@ mixed_add_x86:
         adc r8, rax
         adc r12, rdi
         adc rbx, 0x0
+        adc r11, 0x0
+        adc r10, 0x0
+        adc r9, 0x0
         mov rdx, r15
         shl r15, 0x20
         mulx rdi, rax, qword ptr [rip + p256_x86_consts]
@@ -1725,6 +1758,8 @@ mixed_add_x86:
         adc r12, rax
         adc rbx, rdi
         adc r11, 0x0
+        adc r10, 0x0
+        adc r9, 0x0
         mov rdx, r14
         shl r14, 0x20
         mulx rdi, rax, qword ptr [rip + p256_x86_consts]
@@ -1734,6 +1769,7 @@ mixed_add_x86:
         adc rbx, rax
         adc r11, rdi
         adc r10, 0x0
+        adc r9, 0x0
         mov rdx, r8
         shl r8, 0x20
         mulx rdi, rax, qword ptr [rip + p256_x86_consts]
@@ -2201,6 +2237,9 @@ mixed_add_x86:
         adc r8, rax
         adc r12, rdi
         adc rbx, 0x0
+        adc r11, 0x0
+        adc r10, 0x0
+        adc r9, 0x0
         mov rdx, r14
         shl r14, 0x20
         mulx rdi, rax, qword ptr [rip + p256_x86_consts]
@@ -2210,6 +2249,8 @@ mixed_add_x86:
         adc r12, rax
         adc rbx, rdi
         adc r11, 0x0
+        adc r10, 0x0
+        adc r9, 0x0
         mov rdx, r13
         shl r13, 0x20
         mulx rdi, rax, qword ptr [rip + p256_x86_consts]
@@ -2219,6 +2260,7 @@ mixed_add_x86:
         adc rbx, rax
         adc r11, rdi
         adc r10, 0x0
+        adc r9, 0x0
         mov rdx, r8
         shl r8, 0x20
         mulx rdi, rax, qword ptr [rip + p256_x86_consts]
@@ -2297,6 +2339,9 @@ mixed_add_x86:
         adc r8, rax
         adc r12, rdi
         adc rbx, 0x0
+        adc r11, 0x0
+        adc r10, 0x0
+        adc r9, 0x0
         mov rdx, r14
         shl r14, 0x20
         mulx rdi, rax, qword ptr [rip + p256_x86_consts]
@@ -2306,6 +2351,8 @@ mixed_add_x86:
         adc r12, rax
         adc rbx, rdi
         adc r11, 0x0
+        adc r10, 0x0
+        adc r9, 0x0
         mov rdx, r13
         shl r13, 0x20
         mulx rdi, rax, qword ptr [rip + p256_x86_consts]
@@ -2315,6 +2362,7 @@ mixed_add_x86:
         adc rbx, rax
         adc r11, rdi
         adc r10, 0x0
+        adc r9, 0x0
         mov rdx, r8
         shl r8, 0x20
         mulx rdi, rax, qword ptr [rip + p256_x86_consts]

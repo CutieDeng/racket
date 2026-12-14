@@ -154,9 +154,13 @@
                #:unless (set-member? defined ref))
      ref)))
 
-;; 在 macOS 上用 clang 汇编 Apple 语法输出 -> (values 成功? 诊断); 没有 clang 时 (values #t "")
+;; 用 clang 汇编 Apple 语法输出 -> (values 成功? 诊断); 没有 clang 时 (values #t "")。
+;; 只汇编不链接, 所以不限主机: macOS 上用 -arch arm64, 别的主机上按 Mach-O 目标交叉汇编
+;; (原先只在 macOS 上做, 别的主机上这项判定直接算过)
+(define clang-target-args
+  (if (eq? (system-type 'os) 'macosx) (list "-arch" "arm64") (list "--target=arm64-apple-macos11")))
 (define (clang-assembles? asm)
-  (define clang (and (eq? (system-type 'os) 'macosx) (find-executable-path "clang")))
+  (define clang (find-executable-path "clang"))
   (cond
     [(not clang) (values #t "")]
     [else
@@ -169,8 +173,9 @@
         (define msgs (open-output-string))
         (define ok?
           (parameterize ([current-output-port msgs] [current-error-port msgs])
-            (system* clang "-arch" "arm64" "-c" (path->string s)
-                     "-o" (path->string (build-path dir "out.o")))))
+            (apply system* clang (append clang-target-args
+                                         (list "-c" (path->string s)
+                                               "-o" (path->string (build-path dir "out.o")))))))
         (values ok? (get-output-string msgs)))
       (lambda () (delete-directory/files dir)))]))
 

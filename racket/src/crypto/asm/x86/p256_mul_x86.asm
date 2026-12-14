@@ -17,6 +17,12 @@
 
 ;; Reduce limb i of the accumulator (m = acc[i], acc += m*p): acc[i+1] += m<<32, acc[i+2] += m>>32,
 ;; acc[i+3..i+4] += m*poly3, carry into acc[i+5]. Invoke inside a .for so ${} is evaluated.
+;; The chain stops at acc[i+5] and drops the carry out of that word. Precondition: acc[i+5] <= 1
+;; on entry. The interleaved multiply (mont_mul_p256_x86, P256_MULM) meets it: before row i the
+;; running value T in acc[i..i+4] is < 2^257 (T' = (T + a[i]*b + m*p) / 2^64 < 2^193 + 2^256 + p
+;; for any 256-bit a, b), so after row i is added the word acc[i+5], cleared at the start of the
+;; row, holds 0 or 1 and the last adc cannot carry out. The squaring path does NOT meet it and
+;; uses P256_REDUCE_WIDE.
 .macro P256_REDUCE i
   mov rdx, q.acc${\i}
   mov q.t0, q.acc${\i}
@@ -28,6 +34,25 @@
   adc q.acc${\i + 3}, q.t1
   adc q.acc${\i + 4}, q.t2
   adc q.acc${\i + 5}, 0
+.endm
+
+;; The same reduction step for an accumulator that already holds a whole 512-bit product in
+;; acc0..acc7 (acc8 = 0 on entry to step 0): the squaring path. Step i adds m*p*2^(64*i), which
+;; has nonzero words at i+1..i+4, so the first word that only receives a carry is acc[i+5]. Here
+;; acc[i+5], acc[i+6], acc[i+7] are words of the product (plus earlier carries) and each can be
+;; all ones, so a carry out of acc[i+4] can run through every one of them: the chain continues
+;; with adc 0 through acc[i+5], ..., acc7 and ends in acc8. Carry chain per step:
+;;   i = 0: acc5 acc6 acc7 acc8     i = 1: acc6 acc7 acc8     i = 2: acc7 acc8     i = 3: acc8
+;; acc8 cannot carry out: the total a^2 + (m0 + m1*2^64 + m2*2^128 + m3*2^192)*p is below
+;; 2^512 + 2^256*p < 2^513, so acc8 ends as 0 or 1 and nothing above it is needed. Stopping at
+;; acc[i+5] (P256_REDUCE) lost 2^(64*(i+6)) of the total, i.e. 2^(64*(i+2)) of the result, when
+;; acc[i+5] was all ones and the carry into it was 1 (steps 0, 1, 2; step 3 already ended in
+;; acc8): the square of 2^224-1 came out 2^128 too small.
+.macro P256_REDUCE_WIDE i
+  P256_REDUCE(\i)
+  .for j, \i + 6, 9
+  adc q.acc${j}, 0
+  .endfor
 .endm
 
 .function mont_mul_p256_x86 export (
@@ -172,7 +197,7 @@
   adc q.acc7, q.t1
   mov q.acc8, 0
   .for i, 0, 4
-  P256_REDUCE(i)
+  P256_REDUCE_WIDE(i)
   .endfor
   P256_FINAL(\r)
 .endm
@@ -237,6 +262,7 @@
 
 ;; Montgomery squaring for the field prime: the full 512-bit square (six off-diagonal
 ;; products doubled with an adc chain, four diagonal products), then the four reductions.
+;; The reductions run on the whole product, so each one carries up to acc8 (P256_REDUCE_WIDE).
 ;;   void mont_sqr_p256_x86(uint64_t r[4], const uint64_t a[4])
 .function mont_sqr_p256_x86 export (
   in: q.rp, q.ap
@@ -285,7 +311,7 @@
   adc q.acc7, q.t1
   mov q.acc8, 0
 .for i, 0, 4
-  P256_REDUCE(i)
+  P256_REDUCE_WIDE(i)
 .endfor
   mov q.r0, q.acc4
   mov q.r1, q.acc5

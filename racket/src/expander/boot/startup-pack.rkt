@@ -48,6 +48,8 @@
 
 (define-place-local pack-on? #f)
 (define-place-local pack-port #f)
+(define-place-local pack-file #f)     ; complete path that `pack-port` was opened with
+(define-place-local pack-identity #f) ; `port-file-identity` of `pack-port`
 (define-place-local pack-owner #f)  ; (cons thread released-semaphore) while a thread reads the pack port, or #f
 (define-place-local pack-guard #f)
 ;; The index tables are immutable: an operation on a mutable `equal?`
@@ -63,6 +65,8 @@
 (define (startup-pack-place-init!)
   (set! pack-on? #f)
   (set! pack-port #f)
+  (set! pack-file #f)
+  (set! pack-identity #f)
   (set! pack-owner #f)
   (set! pack-guard #f)
   (set! pack-by-src #f)
@@ -180,8 +184,9 @@
              ;; the time of the file that `in` reads: stat by path, then
              ;; make sure that the path still names that file
              [st (stat-or-false pack-path)]
+             [identity (port-file-identity in)]
              [same-file? (and st
-                              (eqv? (port-file-identity in)
+                              (eqv? identity
                                     (file-or-directory-identity pack-path #f)))])
         (let* ([magic (and same-file? (read-bytes (bytes-length MAGIC) in))]
                [header (and (equal? magic MAGIC) (read-sexp in (read-u32 in)))]
@@ -248,6 +253,8 @@
                    (set! pack-by-src by-src)
                    (set! pack-by-zo by-zo)]))
                (set! pack-port in)
+               (set! pack-file (path->complete-path pack-path))
+               (set! pack-identity identity)
                (set! pack-guard (current-security-guard))
                (set! pack-mtime-ns (hash-ref st 'modify-time-nanoseconds))
                (set! pack-roots (current-compiled-file-roots))
@@ -342,7 +349,10 @@
 ;; code straight from the file (one copy, into the bundle's byte string,
 ;; exactly as from a .zo file). The port is shared by the place, so one
 ;; thread at a time owns it for the whole span; the span is reading
-;; only, the module's evaluation happens after it returns. The caller chose `path`
+;; only, the module's evaluation happens after it returns. When the
+;; owner is suspended, `proc` receives a port of its own on the same
+;; file instead, or the result is #f if that file is no longer at the
+;; pack's path. The caller chose `path`
 ;; (by `choose-file-to-load` or `pack-zo-for-source`), so only the
 ;; compiled file itself is checked here. -> (box result) or #f
 (define (call-with-pack-member path proc)
@@ -358,12 +368,21 @@
           ;; owner. Waiting for ownership stays breakable.
           (parameterize-break
            #f
-           (acquire-pack!)
-           (dynamic-wind
-            void
-            (lambda ()
-              (box (proc pack-port (vector-ref e 0) (eqv? (vector-ref e 2) 68) (member-table e))))
-            release-pack!))))))
+           (let ([call (lambda (in)
+                         (box (proc in (vector-ref e 0) (eqv? (vector-ref e 2) 68) (member-table e))))])
+             (cond
+               [(acquire-pack!)
+                (dynamic-wind
+                 void
+                 (lambda () (call pack-port))
+                 release-pack!)]
+               [else
+                (let ([in (open-pack-again)])
+                  (and in
+                       (dynamic-wind
+                        void
+                        (lambda () (call in))
+                        (lambda () (close-input-port in)))))])))))))
 
 ;; Ownership of the pack port. `kill-thread` skips `dynamic-wind` post
 ;; actions, so an owner that is killed within the span never releases;
@@ -373,9 +392,28 @@
 ;; Each owner has its own semaphore, posted on release, and waiters
 ;; wait for that owner's release or death; a semaphore shared by all
 ;; owners lost a wake-up when an owner was killed after taking over
-;; from one that a waiter was still watching. An owner that is
-;; suspended keeps the port until it resumes, since it may be in the
-;; middle of a read.
+;; from one that a waiter was still watching.
+;;
+;; An owner that is suspended keeps the port, since it may be in the
+;; middle of a read that it continues when it is resumed. It may also
+;; never be resumed: a thread made by `thread/suspend-to-kill` is only
+;; suspended by `kill-thread` or a custodian shutdown, it never counts
+;; as dead, and the two cases look the same from outside. So a user
+;; does not wait for a suspended owner and does not take the port from
+;; it either; the result is #f, and the user reads through a port of
+;; its own (`open-pack-again`). After an owner is suspended for good,
+;; every later read in the place goes that way.
+;;
+;; The owner can be the current thread: a read that fails raises its
+;; exception before the port is released, and a handler that runs in
+;; the context of the `raise` can load a member. Waiting would be for
+;; the thread's own release, so that read uses a second port, too.
+;;
+;; With PLT_STARTUP_PACK_DEBUG, each outcome writes a line, which lets
+;; a test tell a load that waits for the port from one that is blocked
+;; elsewhere.
+;; -> #t as the owner of `pack-port`, #f when its owner is suspended or
+;; is the current thread
 (define (acquire-pack!)
   (let loop ()
     (start-atomic)
@@ -383,11 +421,59 @@
       (cond
         [(or (not owner) (thread-dead? (car owner)))
          (set! pack-owner (cons (current-thread) (make-semaphore 0)))
-         (end-atomic)]
+         (end-atomic)
+         (pack-debug "startup-pack: owns the port")
+         #t]
+        [(eq? (car owner) (current-thread))
+         (end-atomic)
+         (pack-debug "startup-pack: read within a read; reading through a second port")
+         #f]
+        [(not (thread-running? (car owner)))
+         (end-atomic)
+         (pack-debug "startup-pack: owner suspended; reading through a second port")
+         #f]
         [else
          (end-atomic)
-         (sync/enable-break (semaphore-peek-evt (cdr owner)) (thread-dead-evt (car owner)))
+         (pack-debug "startup-pack: waiting for the owner")
+         (sync/enable-break (semaphore-peek-evt (cdr owner))
+                            (thread-dead-evt (car owner))
+                            (thread-suspend-evt (car owner)))
          (loop)]))))
+
+;; A second port on the pack, for one read while the owner of
+;; `pack-port` is suspended. The path can name another file by now
+;; (`raco setup` installs a new pack by renaming it into place) whose
+;; offsets are not the ones in this place's index, so the port is used
+;; only if it is on the file that `pack-port` reads; that file's
+;; identity stays its own for as long as `pack-port` is open. The port
+;; belongs to the current custodian and is closed by a post action,
+;; like the port for a compiled file that is loaded without the pack;
+;; so, as for that port, opening it raises an exception when the
+;; current custodian has been shut down (the place's `pack-port` does
+;; not depend on the current custodian, and a read through it works
+;; then), and that exception is not turned into #f here.
+;; -> port, or #f if the pack's file is not there, in which case the
+;; caller loads the compiled file itself
+(define (open-pack-again)
+  (let ([in (call-with-continuation-prompt
+             (lambda ()
+               (call-with-exception-handler
+                (lambda (exn)
+                  (abort-current-continuation
+                   stat-prompt-tag
+                   (if (exn:fail:filesystem? exn)
+                       (lambda () #f)
+                       (lambda () (raise exn)))))
+                (lambda ()
+                  (open-input-file pack-file))))
+             stat-prompt-tag)])
+    (cond
+      [(not in) #f]
+      [(eqv? (port-file-identity in) pack-identity) in]
+      [else
+       (pack-debug "startup-pack: the pack's file was replaced; not read again")
+       (close-input-port in)
+       #f])))
 
 (define (release-pack!)
   (start-atomic)

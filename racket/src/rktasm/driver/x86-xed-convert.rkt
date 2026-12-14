@@ -8,8 +8,20 @@
 (require racket/list racket/string racket/file racket/pretty)
 (define xed (vector-ref (current-command-line-arguments) 0))
 (define out (vector-ref (current-command-line-arguments) 1))
+;; The instruction files are the ones named *isa*.txt. XED keeps some instructions in files
+;; with other names; of those only the classes listed here are read, (file class ...). The
+;; rest (AMD system and 3DNow! instructions, alternative NOP encodings, ...) stays out until
+;; something needs it: each adds forms that the form choice has to be checked against.
+(define extra-classes '(("xed-amd-prefetch.txt" "PREFETCHW")))
+(define extra-files (map car extra-classes))
+(define (wanted-block? f b)
+  (define name (let-values ([(base name dir?) (split-path f)]) (path->string name)))
+  (cond [(assoc name extra-classes) => (lambda (e) (and (member (cdr (assoc "ICLASS" b)) (cdr e)) #t))]
+        [else #t]))
 (define files (for/list ([f (in-directory (build-path xed "datafiles"))]
-                         #:when (regexp-match? #rx"isa[^/]*[.]txt$" (path->string f))) f))
+                         #:when (or (regexp-match? #rx"isa[^/]*[.]txt$" (path->string f))
+                                    (let-values ([(base name dir?) (split-path f)]) (member (path->string name) extra-files))))
+                f))
 (define (parse-file f)
   (define blocks '()) (define cur #f)
   (for ([line (file->lines f)])
@@ -54,7 +66,7 @@
                               acc))]
       [else (loop (cdr l) pat acc)])))
 (define table (make-hash))
-(for* ([f files] [b (parse-file f)])
+(for* ([f files] [b (parse-file f)] #:when (wanted-block? f b))
   (define ic (string->symbol (cdr (assoc "ICLASS" b))))
   (define cat (let ([p (assoc "CATEGORY" b)]) (and p (string->symbol (cdr p)))))
   (define e (hash-ref! table ic (lambda () (make-hash (list (cons 'category cat) (cons 'forms '()))))))

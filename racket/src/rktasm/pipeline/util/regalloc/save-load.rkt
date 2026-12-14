@@ -792,10 +792,13 @@
                    [n (in-intbits (fn-call-clobbers fn contracts c
                                                     #:width (class-saved-width (abi-get-class-config abi c) c)))])
          (hash-set h (cons c n) #t)))
+     ;; import 了上下文的函数自己的字段寄存器不要求在列表里 (callee-saved.rkt fn-own-field-regs)
+     (define family (fn-own-field-regs fn))
      (sort
       (for/list ([k (in-hash-keys written+calls)]
                  #:when (memq (car k) '(gpr fpr predicate))
                  #:when (intbits-ref (contract-preserved abi (car k)) (cdr k))
+                 #:unless (and (eq? (car k) 'gpr) (memv (cdr k) family))
                  #:unless (hash-ref listed k #f))
         (if (and z-save? (eq? (car k) 'fpr))
             (format "z~a" (cdr k))

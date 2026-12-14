@@ -111,19 +111,28 @@
 
 ;; ----------------------------------------
 
-(define-place-local rngs (make-weak-hash))
+;; A cache of compiled ranges. The cache is an immutable table in a
+;; weak box, not a mutable `equal?`-based table: a mutable table has a
+;; lock, and a thread that is suspended or killed inside `hash-ref` or
+;; `hash-set!` keeps the lock, which would block every other thread of
+;; the place that compiles a regexp with a range. Here a thread can
+;; stop at any point without an effect on the others. An update that
+;; races with another update can drop the other's entry, and a
+;; collection can drop the whole table; both only cost a recomputation.
+(define-place-local rngs (make-weak-box #hash()))
 
 (define (range-place-init!)
-  (set! rngs (make-weak-hash)))
+  (set! rngs (make-weak-box #hash())))
 
 (define (compile-range range)
-  (or (hash-ref rngs range #f)
-      (let ([rng (make-bytes 256 0)])
-        (for* ([p (in-list range)]
-               [i (in-range (car p) (add1 (cdr p)))])
-          (bytes-set! rng i 1))
-        (hash-set! rngs range rng)
-        rng)))
+  (let ([ht (or (weak-box-value rngs) #hash())])
+    (or (hash-ref ht range #f)
+        (let ([rng (make-bytes 256 0)])
+          (for* ([p (in-list range)]
+                 [i (in-range (car p) (add1 (cdr p)))])
+            (bytes-set! rng i 1))
+          (set! rngs (make-weak-box (hash-set ht range rng)))
+          rng))))
           
 (define (rng-in? rng v)
   (eq? 1 (bytes-ref rng v)))

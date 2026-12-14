@@ -8500,6 +8500,7 @@ static void make_initial_config(Scheme_Thread *p)
 
   init_param(cells, paramz, MZCONFIG_SUBPROC_KEEP_FDS, scheme_intern_symbol("inherited"));
   init_param(cells, paramz, MZCONFIG_SUBPROC_RESET_SIGNALS, scheme_null);
+  init_param(cells, paramz, MZCONFIG_SUBPROC_HANDSHAKE_TIMEOUT, scheme_make_double(1.0));
 
   {
     int i;

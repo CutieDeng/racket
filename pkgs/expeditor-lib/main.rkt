@@ -214,7 +214,7 @@
         (kf))
       (define (succeed result)
         (move-eoe ee entry)
-        (no-raw-mode)
+        (no-raw-mode/quiet)
         (when newline? ; skip a newline on EOF for consistency with plain input
           (ee-write-char #\newline))
         (ee-flush)
@@ -236,9 +236,17 @@
           (handle-winch ee entry)
           (dispatch ee entry table))
         (let ([c (ee-read-char)])
-          (let ([x (if (eof-object? c)
-                       (lambda (ee entry c) eof)
-                       (hash-ref table c (lambda () ee-insert-self/paren)))])
+          (if (eof-object? c)
+              ;; The input itself ended (in raw mode, ^D is a character
+              ;; bound to `ee-eof/delete-char`, not this): the terminal hung
+              ;; up or was closed, and no more input can come. Return eof and
+              ;; drop the entry; accepting it would report an incomplete
+              ;; entry as a read error and wait again for input, getting eof
+              ;; forever.
+              (begin
+                (no-raw-mode/quiet)
+                eof)
+          (let ([x (hash-ref table c (lambda () ee-insert-self/paren))])
             (cond
               [(procedure? x)
                (let ([n (eestate-repeat-count ee)])
@@ -267,7 +275,12 @@
                (set-eestate-repeat-count! ee 1)
                (set-eestate-last-op! ee #f)
                (beep "unbound key")
-               (dispatch ee entry base-dispatch-table)])))))
+               (dispatch ee entry base-dispatch-table)]))))))
+
+  ;; Leaving raw mode fails once the terminal is gone (on Linux, tcsetattr
+  ;; gives EIO after a hangup); there is nothing left to restore then.
+  (define (no-raw-mode/quiet)
+    (with-handlers ([exn:fail? void]) (no-raw-mode)))
 
   (define (ee-read ee)
     (screen-resize!)
@@ -276,7 +289,19 @@
                   ; i.e., if a partial entry is left over from last read
                    (set-eestate-histnow! ee "")
                    (string->entry ee s))])
-      (raw-mode)
+     ;; A terminal that cannot be put in raw mode cannot be edited on; on
+     ;; Linux that is a terminal that hung up (tcsetattr gives EIO). Return
+     ;; eof: raising instead makes the REPL report the error and call
+     ;; ee-read again, forever.
+     (if (with-handlers ([exn:fail? (lambda (exn)
+                                      ;; say why the REPL ends, unless stderr is
+                                      ;; the same dead terminal
+                                      (with-handlers ([exn:fail? void])
+                                        (eprintf "~a\n" (exn-message exn)))
+                                      #f)])
+           (raw-mode)
+           #t)
+      (begin
       (carriage-return)
       (redisplay ee entry)
       (move-eol ee entry)
@@ -286,7 +311,7 @@
                                     (line-feed)
                                     (clear-eos)
                                     (ee-flush)
-                                    (no-raw-mode)
+                                    (no-raw-mode/quiet)
                                     #;((error-display-handler) (exn-message exn) exn)
                                     (ee-display-string (exn-message exn))
                                     (ee-write-char #\newline)
@@ -294,9 +319,10 @@
                                     (void))]
                        [exn:break? (lambda (exn)
                                      (ee-flush)
-                                     (no-raw-mode)
+                                     (no-raw-mode/quiet)
                                      (raise exn))])
-        (dispatch ee entry base-dispatch-table)))))
+        (dispatch ee entry base-dispatch-table)))
+      eof))))
 
 (define (ee-prompt-and-read ee n wps)
   (unless (and (integer? n) (>= n 0))

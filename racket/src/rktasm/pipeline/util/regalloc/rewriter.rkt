@@ -23,6 +23,7 @@
          "sve-spill.rkt"
          (only-in "save-points.rkt" epilogue-load-locs)
          "physical-regs.rkt"
+         "value-copy.rkt"
          (only-in "../../../semantic/util/frame-pointer.rkt"
                   fn-entry-frame-pointer? entry-frame-setup-index frame-directive? fp-reg? sp-reg?
                   frame-record-pop? save-directive?)
@@ -193,10 +194,18 @@
 ;; fpr-temps / pred-temps: FPR、谓词溢出临时寄存器 (分配时已禁用)
 ;; contract-abi: 函数声明的契约 (abi 是分配用的有效 ABI, 没有 .save 时 preserved 已移进 banned);
 ;; NEON 落脚不用契约要保住的 FPR
+;; 本函数的上下文字段 ((GPR 编号 . 字段名) ...; apply-contexts.rkt 'context-fields): 报错文本用
+;; (check-register-numbers)
+(define current-context-fields (make-parameter '()))
+
 (define (rewrite-function fn alloc-result #:abi [abi arm64-abi] #:call-contracts [contracts #f]
                           #:contract-abi [contract-abi abi]
                           #:fpr-temps [fpr-temp-pool default-fpr-temps]
                           #:pred-temps [pred-temp-pool '(7 6 5 4)])
+  (parameterize ([current-context-fields (fn-field-pairs fn)])
+    (rewrite-function/fields fn alloc-result abi contracts contract-abi fpr-temp-pool pred-temp-pool)))
+
+(define (rewrite-function/fields fn alloc-result abi contracts contract-abi fpr-temp-pool pred-temp-pool)
   (define assignment (alloc-result-assignment alloc-result))
   (define spilled-all (alloc-result-spilled alloc-result))
   (define coalesced (alloc-result-coalesced alloc-result))
@@ -383,6 +392,7 @@
              (not (for/or ([(k v) (in-hash transitions)]) (eq? v 'enter))))
     (error 'rewrite-function "函数 ~a 要溢出到栈, 但找不到 sp 离开入口深度的语句 (内部错误)" (asm-function-name fn)))
   (define new-blocks
+   (parameterize ([current-copy-info (fn-copy-info fn)])
     (for/fold ([blocks (asm-function-blocks fn)])
               ([kv (in-intmap-pairs (asm-function-blocks fn))])
       (define bb-key (car kv))
@@ -395,7 +405,7 @@
                                         ;; 字段绑在 x16/x17 时溢出代码拿它当临时寄存器, 覆盖字段)。
                                         ;; 借用 (压栈、弹栈包住一条指令) 不受影响, 值会恢复
                                         (let ([busy (and liveness (block-busy-gpr block liveness))]
-                                              [fields (fn-get-info fn 'context-regs '())])
+                                              [fields (fn-field-regs fn)])
                                           (cond
                                             [(null? fields) busy]
                                             [busy (for/vector #:length (vector-length busy) ([l (in-vector busy)])
@@ -406,7 +416,7 @@
                                                           (lambda (k) (hash-ref transitions (cons bb-key k) #f)))
                                         #:fp-spill-stack-size spill-stack-size
                                         #:sve-units sve-units*))
-      (intmap-set blocks bb-key new-block)))
+      (intmap-set blocks bb-key new-block))))
 
   (define rewritten (struct-copy asm-function fn [blocks new-blocks]))
   (define reserving? (and (eq? spill-strategy 'fp-stack) (> spill-stack-size 0)))
@@ -733,7 +743,14 @@
      (for/fold ([r result]) ([ins (in-list bundle)])
        (define new-ins (substitute-registers ins assignment coalesced abi))
        (check-register-numbers ins new-ins)
-       (pvector-cons-right r new-ins))]))
+       ;; 值复制的两端落在同一寄存器: 删 (value-copy.rkt)
+       (if (and (current-copy-info) (null? (cdr bundle))
+                (value-copy-self-move? (current-copy-info) ins new-ins))
+           r
+           (pvector-cons-right r new-ins)))]))
+
+;; 正在重写的函数的值复制信息 (rewrite-function 设置)
+(define current-copy-info (make-parameter #f))
 
 ;; 编码对寄存器编号有约束的指令 (grammar/util/reg-constraints.rkt) 与含虚拟寄存器的寄存器
 ;; 列表 (须连续; 评审 2 R-17: 原先不在复查之列), 替换后再按 MRS 查一次: 约束已交给分配器
@@ -745,8 +762,40 @@
               (and (ast-reglist? op) (for/or ([r (in-list (ast-reglist-regs op))]) (symbol? (ast-reg-id r))))))
     (define-values (e binds spans) (instruction-match (current-grammar) new-ins))
     (unless e
-      (error 'rewrite-function "指令 ~a 分配后为 ~a, 寄存器编号不合编码的约束"
-             (ast->string ins) (ast->string new-ins)))))
+      (error 'rewrite-function "指令 ~a 分配后为 ~a, 寄存器编号不合编码的约束~a"
+             (ast->string ins) (ast->string new-ins)
+             (context-field-constraint-hint ins new-ins)))))
+
+;; 编号约束不合的原因是上下文字段时的说明 (复审 r15 B3: casp x.a, x.t, … 里 a=x0、b=x1,
+;; x.t 只能在 x1, 而 x1 是字段 b 的寄存器, 不分给虚拟寄存器; 原先的文本只有溢出临时寄存器
+;; x16, 不提字段)。把原指令里的一个虚拟 GPR 操作数换成某个字段的寄存器就合约束时, 说出是
+;; 哪个操作数、哪个字段; 找不到这样的一处而函数有字段时只列出字段占用的寄存器。没有字段: ""
+(define (context-field-constraint-hint ins new-ins)
+  (define fields (current-context-fields))
+  (define (virtual-gpr? r)
+    (and (ast-reg? r) (symbol? (ast-reg-id r)) (gpr-kind? (ast-reg-kind r))
+         (not (memq (ast-reg-id r) '(sp zr fp lr)))))
+  (define (matches? x)
+    (define-values (e _b _s) (instruction-match (current-grammar) x))
+    (and e #t))
+  ;; 顶层操作数的下标 j 换成 n 号寄存器
+  (define (with-operand j n)
+    (struct-copy ast-ins new-ins
+                 [operands (for/list ([op (in-list (ast-ins-operands new-ins))] [i (in-naturals)])
+                             (if (and (= i j) (ast-reg? op)) (struct-copy ast-reg op [id n]) op))]))
+  (cond
+    [(null? fields) ""]
+    [else
+     (define found
+       (for*/first ([(op j) (in-indexed (ast-ins-operands ins))]
+                    #:when (virtual-gpr? op)
+                    [f (in-list fields)]
+                    #:when (matches? (with-operand j (car f))))
+         (format ": 操作数 ~a 要落在 x~a 才合约束, x~a 是上下文字段 '~a' 的寄存器, 不分给虚拟寄存器; 这个值要放在字段里就按字段名写 (x.~a), 否则把字段绑到别的寄存器"
+                 (ast->string op) (car f) (car f) (cdr f) (cdr f))))
+     (or found
+         (format " (本函数的上下文字段占用 ~a, 这些寄存器不分给虚拟寄存器; 约束要用的寄存器是字段的寄存器时, 按字段名写那个操作数)"
+                 (string-join (for/list ([f (in-list fields)]) (format "x~a" (car f))) ", ")))]))
 
 (define (rewrite-with-spill bundle result assignment coalesced spill-map loads-needed stores-needed abi
                             spill-strategy neon-spill-map sp-adjustment
@@ -775,9 +824,17 @@
 
   (define (borrow-gpr!)
     (unless (and (pair? borrow-candidates) (andmap borrowable-ins? bundle))
+      ;; 复审 r16 C2: 原先的文本是 "溢出操作数超过 x16/x17", 只有一个溢出操作数、x16 与 x17
+      ;; 都是上下文字段时也这样报, 不提字段。现在说出这条指令处可用的临时寄存器有几个、
+      ;; x16/x17 里哪个是字段
+      (define temp-fields
+        (for/list ([f (in-list (current-context-fields))] #:when (memv (car f) gpr-spill-temps))
+          (format "x~a 是上下文字段 '~a'" (car f) (cdr f))))
       (error 'rewrite-function
-             "指令 ~a 的溢出操作数超过可用的临时寄存器 (x16/x17 里在这条指令处被占用的、是上下文字段的不算), 且无法借用寄存器 (指令读写 sp 或是分支)"
-             (ast->string ins)))
+             "指令 ~a 有溢出的操作数要经临时寄存器装载或存回, 这条指令处可用的临时寄存器 (x16、x17 里没有被占用、不是上下文字段的) 不够~a, 而这条指令读写 sp 或是分支, 不能借用别的寄存器 (借用要在指令前后压栈、弹栈)~a"
+             (ast->string ins)
+             (if (null? temp-fields) "" (format " (~a)" (string-join temp-fields ", ")))
+             (if (null? temp-fields) "" "; 把字段绑到 x16、x17 之外的寄存器, 或减少这里同时活着的虚拟寄存器")))
     (define r (car borrow-candidates))
     (set! borrow-candidates (cdr borrow-candidates))
     (set! borrowed (append borrowed (list r)))
@@ -999,6 +1056,10 @@
 ;; 函数体里有没有进出流模式的指令: smstart / smstop (不带操作数或带 sm), 或 msr 写 SVCR
 ;; (svcr、svcrsm、svcrsmza, 或按编码写的 S3_3_C4_C2_2)。只开关 ZA 的 (smstart za、smstop za、
 ;; msr svcrza) 不清 V 寄存器, 不算 (复审 r12 5-A)
+;; 只按助记符与名字判, 不按编码: 这是全的, 因为同一编码的别的写法进不了函数体 —— MSR 的语法
+;; 不收 op0=0 的通用名 (smstart/smstop 的编码 MSR <pstatefield>, #imm 写成 S0_3_C4_Cm_3),
+;; 函数代码里的 .inst / .word 等数据指示由解析器拒绝 (gnu-parser.rkt)。这两条里哪一条放开,
+;; 这里须先补上按编码的识别 (test/review-r11-test.rkt 的 F4 用例钉住这两条拒绝)
 (define (fn-switches-streaming-mode? fn)
   (define (operand-text op)
     (cond [(ast-name? op) (string-downcase (format "~a" (ast-name-name op)))]

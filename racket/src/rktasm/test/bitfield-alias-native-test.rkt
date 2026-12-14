@@ -134,7 +134,7 @@ C
   (run-assembler (list src)
                  (struct-copy as-options default-as-options
                               [input-syntax 'gnu]
-                              [asm-syntax 'apple]
+                              [asm-syntax native-asm-syntax]
                               [output-file out]
                               [skip-redundant-mov? #t]
                               [abi-config abi-config-source]
@@ -148,7 +148,7 @@ C
 
    (test-case "不调度与调度全部函数 (--sched) 的产物都与 C 参考一致"
      (cond
-       [(not (native-macos-aarch64?))
+       [(not (native-aarch64?))
         (skip-native (format "native bitfield alias test on ~a/~a"
                 (system-type 'os) (system-type 'arch)))]
        [(not (find-executable-path "clang"))
@@ -174,7 +174,7 @@ C
 
    (test-case "movk: Rd 旧值跨寄存器压力存活"
      (cond
-       [(not (and (native-macos-aarch64?) (find-executable-path "clang")))
+       [(not (and (native-aarch64?) (find-executable-path "clang")))
         (skip-native (format "native movk test"))]
        [else
         (call-with-temp-dir

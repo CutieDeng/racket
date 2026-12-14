@@ -494,7 +494,7 @@ C
 
    (test-case "fixed hash-chain deflate roundtrips through zlib on macOS arm64"
      (cond
-       [(not (native-macos-aarch64?))
+       [(not (native-aarch64?))
         (skip-native (format "native deflate roundtrip on ~a/~a"
                 (system-type 'os)
                 (system-type 'arch)))]
@@ -512,7 +512,7 @@ C
              (lambda (out) (display harness-source out)))
            (let ([code (assemble deflate-chain-source
                                  #:input-syntax    'gnu
-                                 #:asm-syntax      'apple
+                                 #:asm-syntax      native-asm-syntax
                                  #:elim?           #t
                                  #:public-c-header header-path
                                  #:output          asm-path)])

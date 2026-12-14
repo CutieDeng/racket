@@ -212,6 +212,7 @@ static Scheme_Object *current_subproc_cust_mode (int, Scheme_Object *[]);
 static Scheme_Object *subproc_group_on (int, Scheme_Object *[]);
 static Scheme_Object *subprocess_group_p(int c, Scheme_Object *args[]);
 static Scheme_Object *current_subproc_reset_signals (int, Scheme_Object *[]);
+static Scheme_Object *current_subproc_handshake_timeout (int, Scheme_Object *[]);
 static Scheme_Object *current_subproc_keep_file_descriptors (int, Scheme_Object *[]);
 static void register_subprocess_wait();
 
@@ -389,6 +390,7 @@ scheme_init_port (Scheme_Startup_Env *env)
   ADD_PARAMETER("current-subprocess-custodian-mode", current_subproc_cust_mode, MZCONFIG_SUBPROC_CUSTODIAN_MODE, env);
   ADD_PARAMETER("current-subprocess-keep-file-descriptors", current_subproc_keep_file_descriptors, MZCONFIG_SUBPROC_KEEP_FDS, env);
   ADD_PARAMETER("current-subprocess-reset-signals", current_subproc_reset_signals, MZCONFIG_SUBPROC_RESET_SIGNALS, env);
+  ADD_PARAMETER("current-subprocess-handshake-timeout", current_subproc_handshake_timeout, MZCONFIG_SUBPROC_HANDSHAKE_TIMEOUT, env);
 
   scheme_addto_prim_instance("shell-execute", scheme_make_prim_w_arity(sch_shell_execute, "shell-execute", 5, 5), env);
 }
@@ -6341,6 +6343,48 @@ static Scheme_Object *current_subproc_reset_signals (int argc, Scheme_Object *ar
                               -1, subproc_reset_signals_p, "(listof (or/c 'interrupt 'quit 'hang-up))", 1);
 }
 
+static Scheme_Object *subproc_handshake_timeout_p(int argc, Scheme_Object **argv)
+{
+  Scheme_Object *v = argv[0];
+
+  if (SCHEME_FALSEP(v))
+    return v;
+
+  /* `scheme_real_to_double` of a NaN fails the comparison */
+  if (SCHEME_REALP(v) && (scheme_real_to_double(v) >= 0.0))
+    return v;
+
+  return NULL;
+}
+
+static Scheme_Object *current_subproc_handshake_timeout (int argc, Scheme_Object *argv[])
+{
+  return scheme_param_config2("current-subprocess-handshake-timeout", scheme_make_integer(MZCONFIG_SUBPROC_HANDSHAKE_TIMEOUT),
+                              argc, argv,
+                              -1, subproc_handshake_timeout_p, "(or/c #f (>=/c 0))", 1);
+}
+
+/* Converts a `current-subprocess-handshake-timeout` value to rktio's
+   representation: milliseconds, where a negative value means no limit */
+static int handshake_timeout_to_msec(Scheme_Object *v)
+{
+  double d;
+
+  if (SCHEME_FALSEP(v))
+    return -1;
+
+  d = scheme_real_to_double(v);
+  if (d >= 2147483.0)
+    return 2147483647;
+  else {
+    /* round up */
+    int msec = (int)(d * 1000.0);
+    if ((double)msec < (d * 1000.0))
+      msec++;
+    return msec;
+  }
+}
+
 static Scheme_Object *subproc_group_on (int argc, Scheme_Object *argv[])
 {
   return scheme_param_config("subprocess-group-enabled", scheme_make_integer(MZCONFIG_SUBPROC_GROUP_ENABLED), 
@@ -6375,7 +6419,7 @@ static Scheme_Object *subprocess(int c, Scheme_Object *args[])
   Scheme_Object *a[4];
   Scheme_Subprocess *subproc;
   Scheme_Object *cust_mode, *current_dir, *group, *keep_fds, *reset_signals;
-  int flags = 0, reset_flags, allowed_flags;
+  int flags = 0, reset_flags, allowed_flags, handshake_timeout_msec;
   rktio_fd_t *stdout_fd = NULL;
   rktio_fd_t *stdin_fd = NULL;
   rktio_fd_t *stderr_fd = NULL;
@@ -6588,6 +6632,8 @@ static Scheme_Object *subprocess(int c, Scheme_Object *args[])
   allowed_flags = rktio_process_allowed_flags(scheme_rktio);
   flags |= (reset_flags & allowed_flags);
 
+  handshake_timeout_msec = handshake_timeout_to_msec(scheme_get_param(config, MZCONFIG_SUBPROC_HANDSHAKE_TIMEOUT));
+
   current_dir = scheme_get_param(config, MZCONFIG_CURRENT_DIRECTORY);
 
   envvars = scheme_environment_variables_to_envvars(scheme_get_param(config, MZCONFIG_CURRENT_ENV_VARS));
@@ -6599,7 +6645,7 @@ static Scheme_Object *subprocess(int c, Scheme_Object *args[])
                          stdout_fd, stdin_fd, stderr_fd,
                          (SCHEME_SUBPROCESSP(group) ? ((Scheme_Subprocess *)group)->proc : NULL),
                          SCHEME_PATH_VAL(current_dir), envvars,
-                         flags);
+                         flags, handshake_timeout_msec);
 
   block_timer_signals(0);
 

@@ -176,7 +176,6 @@ static Scheme_Object *make_hasheq_placeholder(int argc, Scheme_Object *argv[]);
 static Scheme_Object *make_hasheqv_placeholder(int argc, Scheme_Object *argv[]);
 static Scheme_Object *make_hashalw_placeholder(int argc, Scheme_Object *argv[]);
 static Scheme_Object *table_placeholder_p(int argc, Scheme_Object *argv[]);
-static Scheme_Object *core_intmap_literal_to_intmap(int argc, Scheme_Object *argv[]);
 
 static Scheme_Object *unsafe_cons_list (int argc, Scheme_Object *argv[]);
 static Scheme_Object *unsafe_car (int argc, Scheme_Object *argv[]);
@@ -939,9 +938,9 @@ scheme_init_list (Scheme_Startup_Env *env)
 						      1, 1, 1),
 			     env);
   scheme_addto_prim_instance("core-intmap-literal->intmap",
-			     scheme_make_immed_prim(core_intmap_literal_to_intmap,
+			     scheme_make_immed_prim(scheme_core_intmap_literal_to_intmap,
 						    "core-intmap-literal->intmap",
-						    1, 1),
+						    3, 3),
 			     env);
   scheme_addto_prim_instance("make-hash-placeholder",
 			     scheme_make_prim_w_arity(make_hash_placeholder,
@@ -4597,17 +4596,7 @@ static Scheme_Object *make_hashalw_placeholder(int argc, Scheme_Object *argv[])
   return do_make_hash_placeholder("make-hashalw-placeholder", 3, argc, argv);
 }
 
-/* The reader's `#intmap` literal form needs the intmap runtime of
-   Racket CS; this runtime has none, so the reader's call is accepted
-   at link time and rejected when a literal is actually read. */
-static Scheme_Object *core_intmap_literal_to_intmap(int argc, Scheme_Object *argv[])
-{
-  scheme_contract_error("intmap-literal->intmap",
-                        "intmap literals are not supported by this runtime",
-                        "literal", 1, argv[0],
-                        NULL);
-  return NULL;
-}
+
 
 static Scheme_Object *table_placeholder_p(int c, Scheme_Object *p[])
 {

@@ -9,6 +9,7 @@
 # include <sys/wait.h>
 # include <errno.h>
 # include <unistd.h>
+# include <poll.h>
 # ifdef USE_ULIMIT
 #  include <ulimit.h>
 # endif
@@ -25,6 +26,7 @@
 static void reliably_copy_or_move_fd(int src_fd, int target_fd, int move);
 static void close_non_standard_fd(int fd);
 static void child_signal_dispositions(int flags);
+static void wait_for_child_handshake(rktio_t *rktio, intptr_t fd, int timeout_msec);
 # ifdef RKTIO_HAS_CLOEXEC
 static void disable_fd_cloexec(int fd);
 #  ifdef RKTIO_USE_PTHREADS
@@ -1442,7 +1444,7 @@ rktio_process_result_t *rktio_process(rktio_t *rktio,
                                       rktio_fd_t *stdout_fd, rktio_fd_t *stdin_fd, rktio_fd_t *stderr_fd,
                                       rktio_process_t *group_proc,
                                       const char *current_directory, rktio_envvars_t *envvars,
-                                      int flags)
+                                      int flags, int handshake_timeout_msec)
 {
   rktio_process_result_t *result;
   intptr_t to_subprocess[2], from_subprocess[2], err_subprocess[2];
@@ -1645,7 +1647,14 @@ rktio_process_result_t *rktio_process(rktio_t *rktio,
        process waits for that byte before returning, so a signal it
        sends afterward cannot be discarded or meet an old disposition.
        Other children do not need `hs`: nothing in them discards a
-       signal, and a pending one is delivered when they unblock. */
+       signal, and a pending one is delivered when they unblock.
+
+       The wait is bounded by `handshake_timeout_msec`, because a
+       child can be stopped before it writes the byte: SIGSTOP cannot
+       be blocked, and a child that has joined an existing group gets
+       one that is sent to that group. This function is called with
+       the scheduler unable to run anything else, so it gives up
+       waiting and returns without (a) for that child. */
     need_hs = (new_process_group || group_proc
                || (flags & (RKTIO_PROCESS_RESET_SIGINT
                             | RKTIO_PROCESS_RESET_SIGQUIT
@@ -1700,12 +1709,10 @@ rktio_process_result_t *rktio_process(rktio_t *rktio,
         }
 
         if (need_hs) {
-          /* wait until the child's dispositions are final; EOF means
-             that the child exited first, and its status is collected
-             as usual */
-          char b;
-          while ((read(hs[0], &b, 1) == -1) && (errno == EINTR)) {
-          }
+          /* wait until the child's dispositions are final, up to a
+             time limit; EOF means that the child exited first, and
+             its status is collected as usual */
+          wait_for_child_handshake(rktio, hs[0], handshake_timeout_msec);
           rktio_reliably_close(hs[0]);
         }
 
@@ -1740,6 +1747,9 @@ rktio_process_result_t *rktio_process(rktio_t *rktio,
         child_signal_dispositions(flags);
 
         if (need_hs) {
+          /* this process's copy of `hs[0]` is still open, so the
+             write cannot fail with EPIPE or raise SIGPIPE when the
+             parent has stopped waiting and closed its end */
           char b = 0;
           while ((write(hs[1], &b, 1) == -1) && (errno == EINTR)) {
           }
@@ -2009,6 +2019,47 @@ static void child_signal_dispositions(int flags)
   rktio_restore_modified_signal_dispositions_except(reset, n);
   for (i = 0; i < n; i++)
     signal(reset[i], SIG_DFL);
+}
+
+/* in the parent: returns when the child's handshake byte or EOF is
+   available on `fd`, or when `timeout_msec` milliseconds have passed;
+   a negative `timeout_msec` means no time limit. This uses poll()
+   directly, independent of HAVE_POLL_SYSCALL: that setting selects
+   how rktio poll sets are implemented, not whether the system has
+   poll() (POSIX.1-2001), and select() cannot wait on a descriptor
+   numbered FD_SETSIZE or above. */
+static void wait_for_child_handshake(rktio_t *rktio, intptr_t fd, int timeout_msec)
+{
+  double start = 0.0;
+  int remaining = ((timeout_msec < 0) ? -1 : timeout_msec), r;
+  struct pollfd pfd;
+
+  if (timeout_msec >= 0)
+    start = rktio_get_inexact_monotonic_milliseconds(rktio);
+
+  while (1) {
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    r = poll(&pfd, 1, remaining);
+    if (r > 0) {
+      /* a byte, EOF, or an error is ready, so this does not block */
+      char b;
+      while ((read(fd, &b, 1) == -1) && (errno == EINTR)) {
+      }
+      return;
+    } else if (!r || ((errno != EINTR) && (errno != EAGAIN))) {
+      /* timeout, or `poll` itself failed in a way that trying again
+         does not help: don't wait */
+      return;
+    } else if (timeout_msec >= 0) {
+      /* interrupted, or a transient failure: wait for the rest */
+      double elapsed = rktio_get_inexact_monotonic_milliseconds(rktio) - start;
+      if ((elapsed < 0) || (elapsed >= timeout_msec))
+        return;
+      remaining = timeout_msec - (int)elapsed;
+    }
+  }
 }
 
 static void close_non_standard_fd(int fd)

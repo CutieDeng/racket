@@ -8,7 +8,12 @@
          (only-in '#%kernel
                   core-pvector?
                   core-pvector-length
-                  core-pvector-for-each)
+                  core-pvector-for-each
+                  core-intmap?
+                  core-intmap-count
+                  core-intmap-empty
+                  core-intmap-range->list
+                  core-sorted-vector->intmap)
          "serialize-property.rkt"
          "serialize-state.rkt"
          "../common/set.rkt"
@@ -139,7 +144,7 @@
       #:simple-module-binding #:local-binding #:bulk-binding
       #:like-ambiguous-binding #:bulk-binding+provides #:provided
       #:set-box! #:set-vector! #:set-hash! #:scope-fill!
-      #:representative-scope-fill! #:srcloc/source))
+      #:representative-scope-fill! #:srcloc/source #:intmap))
   (define (opcode-of kw)
     (let loop ([l opcode-list] [i 0])
       (cond
@@ -500,6 +505,10 @@
          [(core-pvector? v)
           ;; immutable, like a vector that needs no shell
           (core-pvector-for-each v (lambda (e) (loop e)))]
+         [(core-intmap? v)
+          (for ([kv (in-list (core-intmap-range->list v #f #f #t #f))])
+            (loop (car kv))
+            (loop (cdr kv)))]
          [(hash? v)
           (if (immutable? v)
               (for ([k (in-list (sorted-hash-keys v))])
@@ -730,6 +739,24 @@
                                  (ser-push! i)
                                  (unless (quoted? i-pos)
                                    (set! all-quoted? #f))))
+      (when all-quoted?
+        (ser-reset! start-pos)
+        (ser-push-optional-quote!)
+        (ser-push! 'exact v))]
+     [(core-intmap? v)
+      (define start-pos (next-push-position))
+      (ser-push! 'tag '#:intmap)
+      (ser-push! 'exact (core-intmap-count v))
+      (define all-quoted? #t)
+      (for ([kv (in-list (core-intmap-range->list v #f #f #t #f))])
+        (define k-pos (next-push-position))
+        (ser-push! (car kv))
+        (unless (quoted? k-pos)
+          (set! all-quoted? #f))
+        (define v-pos (next-push-position))
+        (ser-push! (cdr kv))
+        (unless (quoted? v-pos)
+          (set! all-quoted? #f)))
       (when all-quoted?
         (ser-reset! start-pos)
         (ser-push-optional-quote!)
@@ -1138,6 +1165,19 @@
                   [(= b (op-code #:pvector)) (core-fresh-vector->pvector r)]
                   [else (vector->immutable-vector r)])
                 next-pos)]
+       [(#:intmap)
+        (define-values (len start-pos) (decode-int bv (+ pos 1)))
+        (cond
+          [(zero? len) (values (core-intmap-empty) start-pos)]
+          [else
+           (define r (make-vector len))
+           (define next-pos
+             (for/fold ([pos start-pos]) ([i (in-range len)])
+               (define-values (kv next-pos)
+                 (decodes #:pos pos (k v) (cons k v)))
+               (vector-set! r i kv)
+               next-pos))
+           (values (core-sorted-vector->intmap r) next-pos)])]
        [(#:hash)
         (define-values (len start-pos) (decode-int bv (+ pos 1)))
         (for/fold ([ht (hash)] [pos start-pos]) ([i (in-range len)])
@@ -1377,6 +1417,19 @@
                [(#:pvector) (core-fresh-vector->pvector r)]
                [else (vector->immutable-vector r)])
              next-pos)]
+    [(#:intmap)
+     (define len (vector*-ref vec (add1 pos)))
+     (cond
+       [(zero? len) (values (core-intmap-empty) (+ pos 2))]
+       [else
+        (define r (make-vector len))
+        (define next-pos
+          (for/fold ([pos (+ pos 2)]) ([i (in-range len)])
+            (define-values (kv next-pos)
+              (decodes #:pos pos (k v) (cons k v)))
+            (vector-set! r i kv)
+            next-pos))
+        (values (core-sorted-vector->intmap r) next-pos)])]
     [(#:hash)
      (define len (vector*-ref vec (add1 pos)))
      (for/fold ([ht (hash)] [pos (+ pos 2)]) ([i (in-range len)])

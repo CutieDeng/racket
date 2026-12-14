@@ -1771,6 +1771,168 @@ map_tree(Scheme_Object *ft, Scheme_Object *proc, int level)
                            SCHEME_PVECTOR_PREFIX_LEN(ft), SCHEME_PVECTOR_SUFFIX_LEN(ft));
 }
 
+/* shape-preserving map for `make-reader-graph`: like map_tree(), with
+   `resolve` (resolve_references() of "read.c", which takes the
+   arguments that are passed along here) in place of a procedure, except
+   that a node, digit or tree whose elements all resolve to themselves
+   is returned as it is, and that the result for each node, each digit
+   and each middle tree is recorded in `dht`, so one that is shared,
+   within a pvector or among the pvectors of the value, is resolved
+   once. The work is then proportional to the number of distinct nodes
+   and not to the length: a pvector appended to itself k times has 2^k
+   times the length and O(k) more nodes. Nodes, digits and middle trees
+   are not values, so as keys of `dht` they cannot be confused with the
+   values that resolve_references() records there.
+
+   `resolve` can come back to a node that is being resolved, through an
+   element that reaches another pvector with that node; the node is
+   then resolved again from there, and either result stands for it. */
+
+static Scheme_Object *
+resolve_item(Scheme_Object *item, Scheme_PVector_Resolve_Proc resolve,
+             Scheme_Object *top, Scheme_Hash_Table *dht, Scheme_Hash_Table *tht,
+             Scheme_Hash_Table *self_contained_ht, int clone, int tail_depth);
+
+static Scheme_Object *
+resolve_node(Scheme_Object *node_obj, Scheme_PVector_Resolve_Proc resolve,
+             Scheme_Object *top, Scheme_Hash_Table *dht, Scheme_Hash_Table *tht,
+             Scheme_Hash_Table *self_contained_ht, int clone, int tail_depth)
+{
+  Scheme_Object *a, *b, *c = NULL, *new_a, *new_b, *new_c = NULL, *r;
+  int arity, level;
+
+  r = scheme_hash_get(dht, node_obj);
+  if (r) return r;
+
+  arity = SCHEME_PVECTOR_NODE_ARITY(node_obj);
+  level = SCHEME_PVECTOR_NODE_LEVEL(node_obj);
+
+  a = SCHEME_PVECTOR_NODE_A(node_obj);
+  new_a = resolve_item(a, resolve, top, dht, tht, self_contained_ht, clone, tail_depth);
+  b = SCHEME_PVECTOR_NODE_B(node_obj);
+  new_b = resolve_item(b, resolve, top, dht, tht, self_contained_ht, clone, tail_depth);
+  if (arity == 3) {
+    c = SCHEME_PVECTOR_NODE_C(node_obj);
+    new_c = resolve_item(c, resolve, top, dht, tht, self_contained_ht, clone, tail_depth);
+  }
+
+  if (SAME_OBJ(a, new_a) && SAME_OBJ(b, new_b) && SAME_OBJ(c, new_c)) {
+    r = node_obj;
+  } else if (arity == 2) {
+    r = make_node2(level, new_a, new_b);
+  } else {
+    r = make_node3(level, new_a, new_b, new_c);
+  }
+
+  scheme_hash_set(dht, node_obj, r);
+
+  return r;
+}
+
+static Scheme_Object *
+resolve_item(Scheme_Object *item, Scheme_PVector_Resolve_Proc resolve,
+             Scheme_Object *top, Scheme_Hash_Table *dht, Scheme_Hash_Table *tht,
+             Scheme_Hash_Table *self_contained_ht, int clone, int tail_depth)
+{
+  if (is_tree_node(item)) {
+    return resolve_node(item, resolve, top, dht, tht, self_contained_ht, clone, tail_depth);
+  } else {
+    return resolve(item, top, dht, tht, self_contained_ht, clone, tail_depth);
+  }
+}
+
+static Scheme_Object *
+resolve_digit(Scheme_Object *digit_obj, Scheme_PVector_Resolve_Proc resolve,
+              Scheme_Object *top, Scheme_Hash_Table *dht, Scheme_Hash_Table *tht,
+              Scheme_Hash_Table *self_contained_ht, int clone, int tail_depth)
+{
+  Scheme_Object *els[4], *r, *v;
+  int count, i, diff = 0;
+
+  r = scheme_hash_get(dht, digit_obj);
+  if (r) return r;
+
+  els[0] = NULL;
+  els[1] = NULL;
+  els[2] = NULL;
+  els[3] = NULL;
+
+  count = SCHEME_PVECTOR_DIGIT_COUNT(digit_obj);
+  for (i = 0; i < count; i++) {
+    v = SCHEME_PVECTOR_DIGIT_ELS(digit_obj)[i];
+    v = resolve_item(v, resolve, top, dht, tht, self_contained_ht, clone, tail_depth);
+    if (!SAME_OBJ(v, SCHEME_PVECTOR_DIGIT_ELS(digit_obj)[i]))
+      diff = 1;
+    els[i] = v;
+  }
+
+  if (diff) {
+    r = make_digit_from_array(els, 0, count);
+  } else {
+    r = digit_obj;
+  }
+
+  scheme_hash_set(dht, digit_obj, r);
+
+  return r;
+}
+
+static Scheme_Object *
+resolve_tree(Scheme_Object *ft, int level, Scheme_PVector_Resolve_Proc resolve,
+             Scheme_Object *top, Scheme_Hash_Table *dht, Scheme_Hash_Table *tht,
+             Scheme_Hash_Table *self_contained_ht, int clone, int tail_depth)
+{
+  Scheme_Object *prefix, *middle, *suffix, *new_prefix, *new_middle, *new_suffix, *r;
+
+  if (ft_is_empty(ft)) {
+    return ft;
+  } else if (ft_is_single(ft)) {
+    prefix = ft_single_item(ft);
+    new_prefix = resolve_item(prefix, resolve, top, dht, tht, self_contained_ht, clone, tail_depth);
+    if (SAME_OBJ(prefix, new_prefix)) {
+      return ft;
+    } else {
+      return ft_make_single(new_prefix, level);
+    }
+  }
+
+  /* the level-0 tree is the pvector itself, which the caller records */
+  if (level) {
+    r = scheme_hash_get(dht, ft);
+    if (r) return r;
+  }
+
+  prefix = SCHEME_PVECTOR_A(ft);
+  new_prefix = resolve_digit(prefix, resolve, top, dht, tht, self_contained_ht, clone, tail_depth);
+  middle = SCHEME_PVECTOR_B(ft);
+  new_middle = resolve_tree(middle, level + 1, resolve, top, dht, tht, self_contained_ht, clone, tail_depth);
+  suffix = SCHEME_PVECTOR_C(ft);
+  new_suffix = resolve_digit(suffix, resolve, top, dht, tht, self_contained_ht, clone, tail_depth);
+
+  if (SAME_OBJ(prefix, new_prefix) && SAME_OBJ(middle, new_middle) && SAME_OBJ(suffix, new_suffix)) {
+    r = ft;
+  } else {
+    r = make_deep_pvector(SCHEME_PVECTOR_LENGTH(ft), new_prefix, new_middle, new_suffix,
+                          SCHEME_PVECTOR_PREFIX_LEN(ft), SCHEME_PVECTOR_SUFFIX_LEN(ft));
+  }
+
+  if (level)
+    scheme_hash_set(dht, ft, r);
+
+  return r;
+}
+
+/* For `make-reader-graph`: the pvector with each element replaced by
+   its resolved value, in the same shape, or `pv` itself when every
+   element resolves to itself. */
+Scheme_Object *
+scheme_pvector_resolve_elements(Scheme_Object *pv, Scheme_PVector_Resolve_Proc resolve,
+                                Scheme_Object *top, Scheme_Hash_Table *dht, Scheme_Hash_Table *tht,
+                                Scheme_Hash_Table *self_contained_ht, int clone, int tail_depth)
+{
+  return resolve_tree(pv, 0, resolve, top, dht, tht, self_contained_ht, clone, tail_depth);
+}
+
 /* mirror reversal: every node and digit is rebuilt with its items in
    the opposite order, and a Deep swaps its digits */
 

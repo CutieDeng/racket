@@ -16,12 +16,14 @@
 ;;   .call NAME(a, b, ...)            ; SysV call: args to rdi rsi rdx rcx r8 r9 (lea for [mem]), result in rax,
 ;;                                    ;   every caller-saved register (and all vector/mask registers) clobbered
 ;;   .end
-;;   .rodata NAME [align=N]             ; constant block, raw data directives inside
+;;   .rodata NAME [align=N]             ; constant block: .byte .word .short .long .int .quad lines
 ;;     .long 1, 2, 3
 ;;   .end
 ;;
 ;; Virtual registers: q.name d.name w.name b.name (GPR views), xmm.name ymm.name zmm.name, k.name.
-;; Memory: [base + index*scale + disp] with optional "size ptr" prefix, or [rip + sym + disp].
+;; Memory: [base + index*scale + disp] with optional "size ptr" prefix, or [rip + block + disp].
+;; The operand syntax is a closed grammar (x86/util/parse.rkt has it): what it does not derive
+;; is an error, and the emitter prints the parsed structures, never the source text.
 
 (require "../util/parse.rkt")   ; 纯定义 (P2b)
 (require racket/string racket/list racket/match racket/path "../util/spec.rkt" "../../parser/util/unroll.rkt" "../util/macro.rkt")

@@ -29,7 +29,8 @@
 ;; The index is binary so that decoding it costs a fraction of a
 ;; millisecond at every startup (an s-expression index took 2-3 ms to
 ;; read and 7 ms to turn into tables).
-(require racket/list racket/string racket/port file/sha1 setup/dirs)
+(require racket/list racket/string racket/port file/sha1 setup/dirs
+         (only-in racket/file make-temporary-file))
 
 (provide startup-pack-path
          startup-pack-stale-path
@@ -297,13 +298,24 @@
                   (bytes-length (index-bytes members datas 0 path-roots))))
   (define ib (index-bytes members datas base path-roots))
   (define-values (dir name dir?) (split-path out))
-  (define tmp (build-path dir (path-add-extension name #".tmp")))
-  (call-with-output-file tmp #:exists 'truncate/replace
-    (lambda (o)
-      (write-bytes MAGIC o)
-      (write-bytes (u32 (bytes-length header-bytes)) o) (write-bytes header-bytes o)
-      (write-bytes (u32 (bytes-length ib)) o) (write-bytes ib o)
-      (for ([d datas]) (write-bytes d o))))
+  ;; A temporary file of its own for each build, in the pack's
+  ;; directory so that the rename below stays within one filesystem:
+  ;; two `raco setup` runs that finish at the same time would otherwise
+  ;; write to one file and install a mix of their bytes. A failed write
+  ;; removes the file.
+  (define tmp (make-temporary-file (string-append (path->string name) ".~a.tmp")
+                                   #:base-dir (if (path? dir) dir (current-directory))))
+  (with-handlers ([(lambda (e) #t)
+                   (lambda (e)
+                     (with-handlers ([exn:fail:filesystem? void])
+                       (delete-file tmp))
+                     (raise e))])
+    (call-with-output-file tmp #:exists 'truncate
+      (lambda (o)
+        (write-bytes MAGIC o)
+        (write-bytes (u32 (bytes-length header-bytes)) o) (write-bytes header-bytes o)
+        (write-bytes (u32 (bytes-length ib)) o) (write-bytes ib o)
+        (for ([d datas]) (write-bytes d o)))))
   ;; The runtime takes a member only while its compiled file has the
   ;; length read here and is no newer than the pack; a member rewritten
   ;; or removed since it was read would be dropped at run time anyway,

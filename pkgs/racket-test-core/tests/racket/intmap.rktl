@@ -787,3 +787,272 @@
       ) ; end for/list
       intmap-range->list many 50 60
 ) ; end test
+
+;; the BC bytecode tools (compiler/zo-parse, compiler/zo-marshal) read and
+;; write the intmap literal subtag of compiled code (CPT_OTHER_INTMAP under
+;; CPT_OTHER_FORM); keys include bignums and negatives, and values include
+;; ones that the reader represents through placeholders and nested intmaps
+(let ([zo-parse (dynamic-require 'compiler/zo-parse 'zo-parse
+                ) ; end dynamic-require
+      ] ; end zo-parse
+      [zo-marshal (dynamic-require 'compiler/zo-marshal 'zo-marshal
+                  ) ; end dynamic-require
+      ] ; end zo-marshal
+      [linkl-bundle (dynamic-require 'compiler/zo-structs 'linkl-bundle
+                    ) ; end dynamic-require
+      ] ; end linkl-bundle
+      [linkl-bundle-table (dynamic-require 'compiler/zo-structs 'linkl-bundle-table
+                          ) ; end dynamic-require
+      ] ; end linkl-bundle-table
+      [ims (list intmap-empty
+                 (intmap-set intmap-empty 1 'one
+                 ) ; end intmap-set
+                 (for/fold ([m intmap-empty]) ([k (list (- (expt 2 70
+                                                           ) ; end expt
+                                                        ) ; end -
+                                                        -1 0 5 (expt 2 70
+                                                               ) ; end expt
+                                                  ) ; end list
+                                               ] ; end k
+                                              ) ; end for clauses
+                   (intmap-set m k (list (hash 'k k
+                                         ) ; end hash
+                                         (box k
+                                         ) ; end box
+                                         (intmap-set intmap-empty k (cons k "v"
+                                                                    ) ; end cons
+                                         ) ; end intmap-set
+                                   ) ; end list
+                   ) ; end intmap-set
+                 ) ; end for/fold
+                 many
+           ) ; end list
+      ] ; end ims
+     ) ; end let bindings
+  ;; a bundle table value goes through the writer's and reader's generic
+  ;; data path on either VM; the bytes carry the BC form (CPT_OTHER_FORM,
+  ;; then 1000 as a compact number: #x2E #xA8 #x0F), and a failure counts
+  ;; as a failed test instead of ending the file
+  (for ([im (in-list ims
+            ) ; end in-list
+        ] ; end im
+       ) ; end for clauses
+    (define bs (with-handlers ([exn:fail? (lambda (e
+                                                  ) ; end args
+                                            #""
+                                          ) ; end lambda
+                               ] ; end exn:fail?
+                              ) ; end handlers
+                 (zo-marshal (linkl-bundle (hasheq 'vm #"racket" 'v (vector im im
+                                                                    ) ; end vector
+                                           ) ; end hasheq
+                             ) ; end linkl-bundle
+                 ) ; end zo-marshal
+               ) ; end with-handlers
+    ) ; end define
+    (test #t regexp-match? (if (intmap-empty? im
+                               ) ; end intmap-empty?
+                               (regexp-quote #"\56\250\17\0")
+                               (regexp-quote #"\56\250\17")
+                           ) ; end if
+          bs
+    ) ; end test
+    (test (vector im im
+          ) ; end vector
+          values
+          (with-handlers ([exn:fail? exn-message
+                          ] ; end exn:fail?
+                         ) ; end handlers
+            (hash-ref (linkl-bundle-table (zo-parse (open-input-bytes bs
+                                                    ) ; end open-input-bytes
+                                          ) ; end zo-parse
+                      ) ; end linkl-bundle-table
+                      'v
+            ) ; end hash-ref
+          ) ; end with-handlers
+    ) ; end test
+  ) ; end for
+  ;; on BC, compiled quoted intmaps parse and re-marshal to the same value
+  (unless (eq? 'chez-scheme (system-type 'vm
+                            ) ; end system-type
+          ) ; end eq?
+    (for ([im (in-list ims
+              ) ; end in-list
+          ] ; end im
+         ) ; end for clauses
+      (define o (open-output-bytes
+                ) ; end open-output-bytes
+      ) ; end define
+      (parameterize ([current-namespace (make-base-namespace
+                                        ) ; end make-base-namespace
+                     ] ; end current-namespace
+                    ) ; end parameterize bindings
+        (write (compile (list 'quote im
+                        ) ; end list
+               ) ; end compile
+               o
+        ) ; end write
+      ) ; end parameterize
+      ;; BC writes the literal in its intmap form
+      (test #t regexp-match? (regexp-quote #"\56\250\17") (get-output-bytes o
+                                                ) ; end get-output-bytes
+      ) ; end test
+      (define back
+        (with-handlers ([exn:fail? exn-message
+                        ] ; end exn:fail?
+                       ) ; end handlers
+          (define parsed (zo-parse (open-input-bytes (get-output-bytes o
+                                                     ) ; end get-output-bytes
+                                   ) ; end open-input-bytes
+                         ) ; end zo-parse
+          ) ; end define
+          (parameterize ([current-namespace (make-base-namespace
+                                            ) ; end make-base-namespace
+                         ] ; end current-namespace
+                         [read-accept-compiled #t]
+                        ) ; end parameterize bindings
+            (eval (read (open-input-bytes (zo-marshal parsed
+                                          ) ; end zo-marshal
+                        ) ; end open-input-bytes
+                  ) ; end read
+            ) ; end eval
+          ) ; end parameterize
+        ) ; end with-handlers
+      ) ; end define
+      (test im values back
+      ) ; end test
+    ) ; end for
+  ) ; end unless
+) ; end let
+
+;; intmaps and their cursors are opaque on both VMs: no inspector that
+;; Racket code can hold controls their types, so `struct?` is #f and
+;; `struct->vector` shows no fields
+(require (only-in '#%kernel core-intmap-cursor-start
+         ) ; end only-in
+) ; end require
+(for ([v (list intmap-empty
+               many
+               (core-intmap-cursor-start many #f #f #f #t #t
+               ) ; end core-intmap-cursor-start
+         ) ; end list
+      ] ; end v
+     ) ; end for clauses
+  (test #f struct? v
+  ) ; end test
+  (test 2 vector-length (struct->vector v
+                        ) ; end struct->vector
+  ) ; end test
+) ; end for
+(test '#(struct:core-intmap-node ...) struct->vector many
+) ; end test
+(test '#(struct:core-intmap-cursor ...) struct->vector (core-intmap-cursor-start many #f #f #f #t #t
+                                                       ) ; end core-intmap-cursor-start
+) ; end test
+(parameterize ([current-inspector (make-inspector
+                                   ) ; end make-inspector
+                ] ; end current-inspector
+               ) ; end parameterize bindings
+  (test #f struct? many
+  ) ; end test
+) ; end parameterize
+;; cursors have no equality of their own: two cursors at the same place
+;; are different values
+(test #f equal? (core-intmap-cursor-start many #f #f #f #t #t
+                ) ; end core-intmap-cursor-start
+      (core-intmap-cursor-start many #f #f #f #t #t
+      ) ; end core-intmap-cursor-start
+) ; end test
+
+;; `read-syntax` gives each value of an `#intmap` literal syntax objects
+;; inside, as for the same value read on its own: hash tables (values),
+;; prefab structures, and pvectors included
+(when intmap-literals?
+(let* ([stx (read-syntax 'intmap-test
+                         (open-input-string
+                          "#intmap((1 . #hash((k . (x y)))) (2 . #s(pt (a) b)) (3 . #pvector((c))) (4 . #hashalw((a . 1))) (5 . #hasheqv((1 . 2))))"
+                         ) ; end open-input-string
+            ) ; end read-syntax
+       ] ; end stx
+       [im (syntax-e stx
+           ) ; end syntax-e
+       ] ; end im
+       [val (lambda (k)
+              (syntax-e (intmap-ref im k
+                        ) ; end intmap-ref
+              ) ; end syntax-e
+            ) ; end lambda
+       ] ; end val
+      ) ; end let* args
+  (test #t syntax? (hash-ref (val 1) 'k
+                   ) ; end hash-ref
+  ) ; end test
+  (test #t syntax? (vector-ref (struct->vector (val 2)
+                               ) ; end struct->vector
+                               1
+                   ) ; end vector-ref
+  ) ; end test
+  (test #t syntax? (pvector-ref (val 3) 0
+                   ) ; end pvector-ref
+  ) ; end test
+  ;; the kind of a hash table is kept
+  (test #t hash-equal-always? (val 4)
+  ) ; end test
+  (test #t hash-eqv? (val 5)
+  ) ; end test
+  (test (read (open-input-string
+               "#intmap((1 . #hash((k . (x y)))) (2 . #s(pt (a) b)) (3 . #pvector((c))) (4 . #hashalw((a . 1))) (5 . #hasheqv((1 . 2))))"
+              ) ; end open-input-string
+        ) ; end read
+        syntax->datum
+        stx
+  ) ; end test
+) ; end let*
+) ; end when
+
+;; fasl: nested intmaps round-trip with their order, and a table whose
+;; entries are cut off is an error
+(when intmap-literals?
+(let* ([im (read (open-input-string
+                  (string-append
+                   "#intmap((1 . #intmap((5 . a) (7 . b))) (3 . c)"
+                   (apply string-append
+                          (for/list ([i (in-range 10 400 3)
+                                     ] ; end for/list clause
+                                    ) ; end for/list clauses
+                            (format " (~a . ~a)" i (* i i)
+                            ) ; end format
+                          ) ; end for/list
+                   ) ; end apply
+                   ")"
+                  ) ; end string-append
+                 ) ; end open-input-string
+           ) ; end read
+       ] ; end im
+       [bs ((dynamic-require 'racket/fasl 's-exp->fasl
+            ) ; end dynamic-require
+            im
+           ) ; end s-exp->fasl
+       ] ; end bs
+       [from-fasl (dynamic-require 'racket/fasl 'fasl->s-exp
+                  ) ; end dynamic-require
+       ] ; end from-fasl
+      ) ; end let* args
+  (test im from-fasl bs
+  ) ; end test
+  (test (intmap-range->list im #f #f
+        ) ; end intmap-range->list
+        intmap-range->list
+        (from-fasl bs
+        ) ; end from-fasl
+        #f
+        #f
+  ) ; end test
+  (err/rt-test (from-fasl (subbytes bs 0 (- (bytes-length bs) 3
+                                         ) ; end -
+                          ) ; end subbytes
+               ) ; end from-fasl
+               exn:fail:contract?
+  ) ; end err/rt-test
+) ; end let*
+) ; end when

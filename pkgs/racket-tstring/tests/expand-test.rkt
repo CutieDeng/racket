@@ -72,7 +72,17 @@
 (check-equal? (fpl "{1.234:.2f}") "1.23")
 (check-equal? (fpl "{2:.2f}") "2.00")
 (check-equal? (fpl "{2:}") "2")
-(check-equal? (fpl "{3.14:!<10.10}") "3.1400000000")
+;; no presentation type with a precision: significant digits
+(check-equal? (fpl "{3.14:!<10.10}") "3.14!!!!!!")
+;; `#;` comments out one datum for the suffix search too: the `:d`
+;; inside the commented symbol is not the format spec
+(check-equal? (fpl "{#;a:d 7:03d}") "007")
+(check-equal? (fpl "{#;#;a:d b:d 7:03d}") "007")
+(check-equal? (fpl "{7 #;a:d :03d}") "007")
+;; a quote or semicolon or bar as fill character
+(check-equal? (fpl "{7:|>3}") "||7")
+(check-equal? (fpl "{7:;>3}") ";;7")
+(check-equal? (fpl "{7:\">3}") "\"\"7")
 (check-equal? (fpl "{\"hi\"!r}") "\"hi\"")
 (check-exn
  exn:fail?

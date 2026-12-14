@@ -952,17 +952,40 @@
         (close-output-port out)
         (verify-times path tmp-name)
         (when (equal? recompile-from zo-name)
+          ;; In the case of recompiling in place, the SHA-1 of the
+          ;; machine-independent ".zo" is what dependents recorded, and
+          ;; it stops being computable from the ".zo" as soon as the
+          ;; rename below replaces the file. So, before the rename,
+          ;; write a ".dep" that carries that SHA-1 to assume (and that
+          ;; still describes a machine-independent file, which is what
+          ;; is on disk at this point). A concurrent process that
+          ;; checks dependency SHA-1s without the lock then gets the
+          ;; same answer before, during, and after the replacement.
+          (write-updated-deps use-existing-deps assume-compiled-sha1 zo-name
+                              #:target-machine #f)
           (trace-printf "recompiling in-place: ~a" zo-name))))
     ;; The new ".zo" is now atomically in place (the rename performed by
     ;; `with-compile-output` replaces any previous version), so the
     ;; compiled file is never absent for a concurrent reader. Write the
-    ;; ".dep" only after the ".zo" it describes exists: a reader that
-    ;; pairs the new ".zo" with a stale ".dep" sees a detectable mismatch
-    ;; (machine kind or source sha1) and falls back to the coordinated
-    ;; rebuild path, whereas a ".dep" must never describe a compiled file
-    ;; that is missing. (The recorded dependency sha1s stay valid across
-    ;; an in-place machine-independent-to-specific recompile by the
-    ;; `assume-compiled-sha1` protocol.)
+    ;; final ".dep" only after the ".zo" it describes exists: a reader
+    ;; that pairs the new ".zo" with the previous ".dep" sees a
+    ;; detectable mismatch (machine kind or source sha1) and falls back
+    ;; to the coordinated rebuild path, whereas a ".dep" must never
+    ;; describe a compiled file that is missing. (The recorded
+    ;; dependency sha1s stay valid across an in-place
+    ;; machine-independent-to-specific recompile by the
+    ;; `assume-compiled-sha1` protocol; see the ".dep" written before
+    ;; the rename above.)
+    ;;
+    ;; Known limitation: for an in-place recompile, a process that is
+    ;; killed between the rename and the write below leaves a
+    ;; machine-specific ".zo" next to a ".dep" that says machine #f.
+    ;; A later build for the current machine repairs that (it
+    ;; recompiles the file and writes the final ".dep"), but a later
+    ;; machine-independent build takes the pair as up to date and
+    ;; keeps a ".zo" that is not machine-independent. (Upstream
+    ;; deletes the ".zo" before writing the final ".dep", so its
+    ;; window has no ".zo" instead of a mislabeled one.)
     (cond
       [use-existing-deps
        (write-updated-deps use-existing-deps assume-compiled-sha1 zo-name)]

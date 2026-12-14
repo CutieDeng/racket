@@ -268,11 +268,11 @@
   ) ; end and
 ) ; end define
 
-(define (intmap-runtime-adapter-backend
-        ) ; end intmap-runtime-adapter-backend
-  (if core-available? 'cs-core 'racket
-  ) ; end if
-) ; end define
+(define (intmap-runtime-adapter-backend)
+  (cond
+    [(not core-available?) 'racket]
+    [(eq? (system-type 'vm) 'chez-scheme) 'cs-core]
+    [else 'bc-core]))
 
 (define (intmap-runtime-adapter-core-available?
         ) ; end intmap-runtime-adapter-core-available?

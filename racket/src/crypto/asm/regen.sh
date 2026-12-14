@@ -75,6 +75,16 @@ TABLE=(
   "p256||asm/mont_mul.asm asm/mont_mul_p256.asm asm/mont_sqrn.asm|rktcrypto_p256_asm.S"
   "p256_hand||asm/p256_hand.asm|rktcrypto_p256_hand.S"   # .context (scope library) 声明寄存器-ABI 一次；.save all 生成 callee-saved 帧；scratch 内存帧手写(--allow-sp-writes)
   "mont_cios||asm/mont_cios.asm|rktcrypto_mont_cios_asm.S"   # 通用宽度 CIOS Montgomery 乘（任意奇模数），brainpool 曲线 (nl=4/6/8) 的 fp_mul 走它
+  # 遗留分组密码与 CCM 的内核: 手写 .asm, .S 只有 Apple 分支 (C 一侧只在 __APPLE__ 下路由到它们)。
+  # 原先不在表里: rktasm 的输出变了, 已提交的 .S 过期查不出 (des 在 18a7d804ac 之后少两条
+  # mov wN, wN, 到 fca561b7eb 才发现)。check 只比 Apple 体; gate-elf 跳过单分支的 .S
+  "bf||asm/bf.asm|rktcrypto_bf_asm.S"
+  "cast5||asm/cast5.asm|rktcrypto_cast5_asm.S"
+  "ccm||asm/ccm.asm|rktcrypto_ccm_asm.S"
+  "des||asm/des.asm|rktcrypto_des_asm.S"
+  "idea||asm/idea.asm|rktcrypto_idea_asm.S"
+  "rc2||asm/rc2.asm|rktcrypto_rc2_asm.S"
+  "seed||asm/seed.asm|rktcrypto_seed_asm.S"
 )
 # 所有内核均有 asmp 源（bn_sqr 经 rktasm M3 .frame/.alloca 收编，见上 TABLE 行）。
 UNSUPPORTED=""
@@ -95,6 +105,14 @@ GATE=(
   "p256|-I.|asm/tests/test_mont_mul.c asm/tests/test_p256_extra.c|rktcrypto_p256_asm.S rktcrypto_p256_hand.S rktcrypto_bn.c rktcrypto_bn_op.S rktcrypto_bn_fips.S rktcrypto_bn_sqr.S"
   "p256_hand|-I.|asm/tests/test_mont_mul.c asm/tests/test_p256_extra.c asm/tests/test_mixed_add.c asm/tests/test_mont_sqrn.c|rktcrypto_p256_asm.S rktcrypto_p256_hand.S rktcrypto_bn.c rktcrypto_bn_op.S rktcrypto_bn_fips.S rktcrypto_bn_sqr.S"
   "mont_cios|-I..|asm/tests/test_mont_cios.c|rktcrypto_mont_cios_asm.S"
+  # 六个分组密码的 harness 都 include rktcrypto_legacy_ciphers.c, 它引用全部六个内核
+  "bf|-I.|asm/tests/test_bf.c|rktcrypto_bf_asm.S rktcrypto_cast5_asm.S rktcrypto_des_asm.S rktcrypto_idea_asm.S rktcrypto_rc2_asm.S rktcrypto_seed_asm.S"
+  "cast5|-I.|asm/tests/test_cast5.c|rktcrypto_bf_asm.S rktcrypto_cast5_asm.S rktcrypto_des_asm.S rktcrypto_idea_asm.S rktcrypto_rc2_asm.S rktcrypto_seed_asm.S"
+  "des|-I.|asm/tests/test_des.c|rktcrypto_bf_asm.S rktcrypto_cast5_asm.S rktcrypto_des_asm.S rktcrypto_idea_asm.S rktcrypto_rc2_asm.S rktcrypto_seed_asm.S"
+  "idea|-I.|asm/tests/test_idea.c|rktcrypto_bf_asm.S rktcrypto_cast5_asm.S rktcrypto_des_asm.S rktcrypto_idea_asm.S rktcrypto_rc2_asm.S rktcrypto_seed_asm.S"
+  "rc2|-I.|asm/tests/test_rc2.c|rktcrypto_bf_asm.S rktcrypto_cast5_asm.S rktcrypto_des_asm.S rktcrypto_idea_asm.S rktcrypto_rc2_asm.S rktcrypto_seed_asm.S"
+  "seed|-I.|asm/tests/test_seed.c|rktcrypto_bf_asm.S rktcrypto_cast5_asm.S rktcrypto_des_asm.S rktcrypto_idea_asm.S rktcrypto_rc2_asm.S rktcrypto_seed_asm.S"
+  "ccm||asm/tests/test_ccm.c|rktcrypto_ccm_asm.S"
 )
 
 # 选出一个平台分支，并剥掉所有 cpp 条件指令行。$1=1：APPLE 分支（__aarch64__ 与
@@ -366,6 +384,17 @@ build_current_S() { # $1=dest, $2=kernel row
 do_regen() { # $1=kernel row
   IFS='|' read -r k gen srcs out <<< "$1"
   if [ -n "$gen" ] && [ -n "$srcs" ]; then eval "$gen" >/dev/null; echo "regen($k): sources refreshed"; fi
+  # 只有 Apple 分支的 .S (遗留分组密码、CCM): 保留文件头与 guard, 只换指令体, 不加 ELF 分支
+  # (C 一侧只在 __APPLE__ 下路由到它们)
+  if [ -n "$srcs" ] && [ -f "$out" ] && ! grep -q '^# else$' "$out" \
+     && grep -q '^#if defined(__aarch64__) && defined(__APPLE__)$' "$out"; then
+    { awk '{ print } /^#if defined\(__aarch64__\) && defined\(__APPLE__\)$/ { exit }' "$out"
+      assemble $srcs
+      printf '\n#endif\n'; } > "$out.new"
+    mv "$out.new" "$out"
+    echo "regen($k): wrote $out (Apple 分支, 文件头不变) — 重提交前必须过 asm/tests/ 差分门禁"
+    return 0
+  fi
   local tmp; tmp=$(mktemp)
   if [ -n "$srcs" ]; then
     # asmp 产物体：双分支包裹（apple 体 + ELF 体）
@@ -556,6 +585,9 @@ case "$cmd" in
     for g in "${GATE[@]}"; do
       IFS='|' read -r k flags harnesses deps <<< "$g"
       [ -n "$want" ] && [ "$want" != "$k" ] && continue
+      # 只有 Apple 分支的 .S 在 ELF 上是空的, 没有可门禁的内核
+      kout=""; for row in "${TABLE[@]}"; do IFS='|' read -r tk _ _ tout <<< "$row"; [ "$tk" = "$k" ] && kout=$tout; done
+      if [ -n "$kout" ] && ! grep -q '^# else$' "$kout"; then echo "  gate-elf($k): $kout 只有 Apple 分支, 跳过"; continue; fi
       for h in $harnesses; do
         set +e; run_elf_harness "$k" "$flags" "$h" "$deps"; [ $? -ne 0 ] && fail=1; set -e
       done

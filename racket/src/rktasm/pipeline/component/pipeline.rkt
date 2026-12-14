@@ -10,6 +10,7 @@
          "../util/regalloc/liveness.rkt"
          "../util/regalloc/interference.rkt"
          "../util/regalloc/allocator.rkt"
+         "../util/regalloc/zero-ext.rkt"
          "../util/regalloc/rewriter.rkt"
          "../util/regalloc/abi.rkt"
          "../util/regalloc/spill-config.rkt"
@@ -134,6 +135,10 @@
 
   ;; 本函数一侧的契约: 手写指令不写 fixed 寄存器, 被调方也不改它们 (contract-check.rkt)
   (let ([bad (fixed-register-violations fn abi contracts)])
+    (unless (null? bad)
+      (error 'run-regalloc-pipeline "~a" (string-join bad "\n"))))
+  ;; 上下文字段绑在 x16/x17、跨过到本文件之外的调用 (contract-check.rkt; 复审 r16 C3)
+  (let ([bad (veneer-field-violations fn contracts)])
     (unless (null? bad)
       (error 'run-regalloc-pipeline "~a" (string-join bad "\n"))))
   (define spill-cfg (pipeline-config-spill config))
@@ -265,13 +270,15 @@
 
       ;; 无溢出 - 完成
       [else
-       ;; 4. 重写虚拟寄存器为物理寄存器
-       (define rewritten-fn (rewrite-function current-fn/debug alloc-result
-                                               #:abi effective-abi
-                                               #:call-contracts contracts
-                                               #:contract-abi abi
-                                               #:fpr-temps fpr-temps
-                                               #:pred-temps pred-temps))
+       ;; 4. 重写虚拟寄存器为物理寄存器; 删高 32 位已为零的 mov wN, wN (zero-ext.rkt)
+       (define rewritten-fn
+         (eliminate-redundant-zero-extensions
+          (rewrite-function current-fn/debug alloc-result
+                            #:abi effective-abi
+                            #:call-contracts contracts
+                            #:contract-abi abi
+                            #:fpr-temps fpr-temps
+                            #:pred-temps pred-temps)))
 
        ;; 4.5 溢出代码写的 x16/x17 契约要保住时须由 .save 存 (callee-saved.rkt; 评审 3 R-8)
        (let ([bad (spill-temp-clobbers fn rewritten-fn abi)])

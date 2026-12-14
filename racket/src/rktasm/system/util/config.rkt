@@ -29,7 +29,8 @@
          (struct-out pipeline-abi-config-config)
          (struct-out pipeline-allocator-config)
          (struct-out pipeline-schedule-config)
-         (struct-out x86-spec-config))
+         (struct-out x86-spec-config)
+         (struct-out x86-decode-config))
 
 (struct system-config
   (grammar-store
@@ -120,7 +121,16 @@
 
 ;; x86/component/spec.rkt (只由 driver/wiring-x86.rkt 组装, 不在 system-config 里)
 (struct x86-spec-config
-  (data-dir)                     ; 含 XED 表
+  (data-dir                      ; 含 XED 表
+   config-dir)                   ; 含 x86-assembler-names.rktd 与 x86-isa-levels.rktd
+  #:transparent)
+
+;; x86/component/decode.rkt (只由 driver/wiring-x86.rkt 组装): 解码表 xed-decode.rktd 所在目录
+;; (driver/x86-xed-decode-gen.rkt 生成, 不入库) 与解码控制字段 (#f = x86/util/decode.rkt 的
+;; default-controls; 否则 hasheq 字段 -> 值, 见那里的说明)
+(struct x86-decode-config
+  (data-dir
+   controls)
   #:transparent)
 
 ;; ============================================================

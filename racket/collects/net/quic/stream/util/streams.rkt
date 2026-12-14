@@ -241,10 +241,9 @@
     (define end (+ (stream-frame-offset f) (bytes-length (stream-frame-data f))))
     (when (> end (stream-recv-limit s))
       (flow-error "stream ~a: data up to ~a beyond MAX_STREAM_DATA ~a" (stream-id s) end (stream-recv-limit s)))
+    ;; after a reset the buffer checks the data and keeps none of it (recv-buffer-discard!)
     (define delta (recv-buffer-insert! b (stream-frame-offset f) (stream-frame-data f) (stream-frame-fin? f)))
     (account-received! m delta)
-    (unless (memq (stream-recv-state s) '(recv size-known data-recvd data-read))
-      (recv-buffer-read! b (recv-buffer-buffered b)))   ; after a reset: checked, not kept
     (when (memq (stream-recv-state s) '(recv size-known))
       (when (recv-buffer-final-size b) (set-stream-recv-state! s 'size-known))
       (when (recv-buffer-complete? b) (set-stream-recv-state! s 'data-recvd))
@@ -269,7 +268,8 @@
     (when (memq (stream-recv-state s) '(recv size-known))
       ;; what was not read counts as consumed (§4.5)
       (consume! m (- final (recv-buffer-read-offset b)))
-      (recv-buffer-read! b (recv-buffer-buffered b))
+      ;; also the chunks past a gap, which reading in order does not reach
+      (recv-buffer-discard! b)
       (cond
         [(stream-stop-code s) (set-stream-recv-state! s 'reset-read) (maybe-close! m s)]
         [else

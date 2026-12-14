@@ -2025,74 +2025,36 @@
   ) ; end cond
 ) ; end define
 
-(define (core-sorted-vector->intmap vec
-        ) ; end core-sorted-vector->intmap
-  (unless (vector? vec
-          ) ; end vector?
-    (raise-argument-error 'sorted-vector->intmap "vector?" vec
-    ) ; end raise-argument-error
-  ) ; end unless
-  (let ([len (#%vector-length vec
-             ) ; end %vector-length
-        ] ; end len
-       ) ; end form
-    (let check-loop ([i 0] [previous #f
-                           ] ; end previous
-                    ) ; end form
-      (when (fx< i len
-            ) ; end fx<
-        (let* ([entry (#3%vector-ref vec i
-                      ) ; end 3%vector-ref
-               ] ; end entry
-               [key (core-intmap-entry-key 'sorted-vector->intmap entry
-                    ) ; end core-intmap-entry-key
-               ] ; end key
-              ) ; end form
-          (core-check-intmap-key 'sorted-vector->intmap key
-          ) ; end core-check-intmap-key
-          (when (and previous (not (core-intmap-key<? previous key
-                                   ) ; end core-intmap-key<?
-                              ) ; end not
-                ) ; end and
-            (raise-arguments-error 'sorted-vector->intmap
-                                   "expected strictly increasing integer keys"
-                                   "previous key" previous
-                                   "key" key
-            ) ; end raise-arguments-error
-          ) ; end when
-          (check-loop (fx+ i 1) key
-          ) ; end check-loop
-        ) ; end let*
-      ) ; end when
-    ) ; end let
-    (let build ([start 0] [end len
-                          ] ; end end
-               ) ; end form
-      (if (fx>= start end
-          ) ; end fx>=
-          empty-core-intmap
-          (let* ([mid (fxquotient (fx+ start end) 2
-                      ) ; end fxquotient
-                 ] ; end mid
-                 [entry (#3%vector-ref vec mid
-                        ) ; end 3%vector-ref
-                 ] ; end entry
-                ) ; end form
-            (core-intmap-make-node
-             (core-intmap-entry-key 'sorted-vector->intmap entry
-             ) ; end core-intmap-entry-key
-             (core-intmap-entry-value 'sorted-vector->intmap entry
-             ) ; end core-intmap-entry-value
-             (build start mid
-             ) ; end build
-             (build (fx+ mid 1) end
-             ) ; end build
-            ) ; end core-intmap-make-node
-          ) ; end let*
-      ) ; end if
-    ) ; end let
-  ) ; end let
-) ; end define
+(define (core-sorted-vector->intmap vec)
+  (unless (vector? vec)
+    (raise-argument-error 'sorted-vector->intmap "vector?" vec))
+  (let ([len (vector-length vec)])
+    (if (fx= len 0)
+        empty-core-intmap
+        (let ([snap (#%make-vector len)])
+          (let check-loop ([i 0] [previous #f])
+            (when (fx< i len)
+              (let* ([entry (vector-ref vec i)]
+                     [key (core-intmap-entry-key 'sorted-vector->intmap entry)]
+                     [val (core-intmap-entry-value 'sorted-vector->intmap entry)])
+                (core-check-intmap-key 'sorted-vector->intmap key)
+                (when (and previous (not (core-intmap-key<? previous key)))
+                  (raise-arguments-error 'sorted-vector->intmap
+                                         "expected strictly increasing integer keys"
+                                         "previous key" previous
+                                         "key" key))
+                (#%vector-set! snap i (cons key val))
+                (check-loop (fx+ i 1) key))))
+          (let build ([start 0] [end len])
+            (if (fx>= start end)
+                empty-core-intmap
+                (let* ([mid (fxquotient (fx+ start end) 2)]
+                       [entry (#3%vector-ref snap mid)])
+                  (core-intmap-make-node
+                   (#3%car entry)
+                   (#3%cdr entry)
+                   (build start mid)
+                   (build (fx+ mid 1) end)))))))))
 
 (define (core-intmap-literal-error msg . args
         ) ; end core-intmap-literal-error

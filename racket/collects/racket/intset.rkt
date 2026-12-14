@@ -2,8 +2,8 @@
 
 ;; racket/intset — 大端 Patricia trie 整数集合, hash-consing, 节点即 intset (无 wrapper)
 ;;
-;; 每节点缓存 Merkle 结构 hash; 所有节点经弱内插表构造 (mk-tip/mk-bin), 结构相等
-;; 的节点复用同一对象。Patricia canonical (同集合同树形) + 内插 (同树形同对象) ⟹
+;; 每节点缓存 Merkle 结构 hash; 所有节点经线程安全、可缩容弱内插表构造 (mk-tip/mk-bin),
+;; 结构相等的节点复用同一对象。Patricia canonical (同集合同树形) + 内插 (同树形同对象) ⟹
 ;; **同一集合恒为同一节点对象** ⟹ Patricia 节点自身就是公开的 intset (无外层
 ;; wrapper): eq? ⟺ 相同集合 (零额外表), equal? = eq?, hasheq 亦 O(1) 可作 memo 键。
 ;; 任何子树都是合法 intset (它确实表示一个集合)。
@@ -14,11 +14,9 @@
 ;;   - 稀疏大 id 不动点: intset 快 intbits ~7x (intbits 退化为巨 bignum);
 ;;   - 集合作 hasheq memo 键 (GVN/状态去重/分析缓存): intset 快 intbits 22~38x
 ;;     (hash-cons ⟹ eq? O(1) vs equal-hash O(bits))——此为 intset 的杀手锏场景。
-;;
-;; 单线程假设: 内插表是全局可变态 (CS 协作调度纯计算不被抢占)。
 
-(require "private/patricia-bits.rkt" racket/swisstable
-) ; end require
+(require "private/patricia-bits.rkt"
+         "private/weak-intern-table.rkt")
 
 (provide intset intset? intset-empty intset-empty?
          intset-member? intset-add intset-remove
@@ -26,1071 +24,411 @@
          intset-subset? intset-count intset-min intset-max
          intset->list list->intset in-intset intset-foldr intset-foldl
          for/intset for*/intset
-         intset-intern-count
-) ; end provide
+         intset-intern-count)
 
-;; ---- Merkle hash ----
-(define HMASK #x3FFFFFFF
-) ; end define
-(define (mix h x
-        ) ; end mix
-        (bitwise-and (+ (* h 31
-                        ) ; end *
-                        x
-                     ) ; end +
-                     HMASK
-        ) ; end bitwise-and
-) ; end define
-(define (tip-hash k
-        ) ; end tip-hash
-        (mix (mix 17 1
-             ) ; end mix
-             (bitwise-and k HMASK
-             ) ; end bitwise-and
-        ) ; end mix
-) ; end define
-(define (bin-hash p m lh rh
-        ) ; end bin-hash
-  (mix (mix (mix (mix (mix 17 2
-                      ) ; end mix
-                      (bitwise-and p HMASK
-                      ) ; end bitwise-and
-                 ) ; end mix
-                 (bitwise-and m HMASK
-                 ) ; end bitwise-and
-            ) ; end mix
-            lh
-       ) ; end mix
-       rh
-  ) ; end mix
-) ; end define
+;; ---- Merkle hash (折叠全位宽, 避免 30 位截断碰撞) ----
+(define HMASK #x3FFFFFFF)
 
-;; ---- 节点 = 公开 intset 类型 (property 挂节点本身) ----
-;; canonical + 内插 ⟹ eq? ⟺ 相同集合; equal-hash 读缓存 Merkle hash。
-(define (node-write s port mode
-        ) ; end node-write
-        (fprintf port "#<intset:~a>" (intset->list s
-                                     ) ; end intset->list
-        ) ; end fprintf
-) ; end define
-(define (node-hash1 s _
-        ) ; end node-hash1
-        (node-hash s
-        ) ; end node-hash
-) ; end define
+(define (fold30 h)
+  (let* ([h (bitwise-xor h (arithmetic-shift h -30))]
+         [h (bitwise-xor h (arithmetic-shift h -15))])
+    (bitwise-and h HMASK)))
 
-(struct pt-nil ()               #:property prop:custom-write node-write
-) ; end struct
-(struct pt-tip (key hash
-               ) ; end key
-        #:property prop:equal+hash (list (lambda (a b _
-                                                 ) ; end a
-                                                 (eq? a b
-                                                 ) ; end eq?
-                                         ) ; end lambda
-                                         node-hash1 node-hash1
-                                   ) ; end list
-                                #:property prop:custom-write node-write
-                                #:property prop:sequence (lambda (s
-                                                                 ) ; end s
-                                                                 (in-intset s
-                                                                 ) ; end in-intset
-                                                         ) ; end lambda
-) ; end struct
-(struct pt-bin (prefix mask left right hash
-               ) ; end prefix
-                                #:property prop:equal+hash (list (lambda (a b _
-                                                                         ) ; end a
-                                                                         (eq? a b
-                                                                         ) ; end eq?
-                                                                 ) ; end lambda
-                                                                 node-hash1 node-hash1
-                                                           ) ; end list
-                                #:property prop:custom-write node-write
-                                #:property prop:sequence (lambda (s
-                                                                 ) ; end s
-                                                                 (in-intset s
-                                                                 ) ; end in-intset
-                                                         ) ; end lambda
-) ; end struct
+(define (int-hash x)
+  (if (fixnum? x)
+      (fold30 x)
+      (fold30 (equal-hash-code x))))
 
-(define the-nil (pt-nil
-                ) ; end pt-nil
-) ; end define
-(define intset-empty the-nil
-) ; end define
-(define (intset? x
-        ) ; end intset?
-        (or (pt-nil? x
-            ) ; end pt-nil?
-            (pt-tip? x
-            ) ; end pt-tip?
-            (pt-bin? x
-            ) ; end pt-bin?
-        ) ; end or
-) ; end define
-(define (node-hash t
-        ) ; end node-hash
-  (cond [(pt-bin? t
-         ) ; end pt-bin?
-          (pt-bin-hash t
-          ) ; end pt-bin-hash
-        ] ; end
-        [(pt-tip? t
-         ) ; end pt-tip?
-          (pt-tip-hash t
-          ) ; end pt-tip-hash
-        ] ; end
-        [else 0
-        ] ; end else
-  ) ; end cond
-) ; end define
+(define (mix h x)
+  (bitwise-and (+ (* h 31) x) HMASK))
 
-;; ---- 弱内插表 (core/fallback 双后端, 同 pvector 哲学) ----
-;; fixnum 结构hash -> (listof weak-box[node])。core swisstable 可用则用它
-;; (eqv fixnum 键实测端到端 ~1.16x), 否则退回内建 hasheqv (不退化)。
-(define-values (intern-table intern-ref intern-set! intern-for-each
-               ) ; end intern-table
-  (if (swisstable-runtime-adapter-core-available?
-      ) ; end swisstable-runtime-adapter-core-available?
-      (values (make-swisstable-eqv
-              ) ; end make-swisstable-eqv
-              swisstable-ref swisstable-set! swisstable-for-each
-      ) ; end values
-      (values (make-hasheqv
-              ) ; end make-hasheqv
-              hash-ref hash-set! hash-for-each
-      ) ; end values
-  ) ; end if
-) ; end define-values
-(define (prune bs
-        ) ; end prune
-        (filter weak-box-value bs
-        ) ; end filter
-) ; end define
-(define (intern h match? make
-        ) ; end intern
-  (define bucket (intern-ref intern-table h '()
-                 ) ; end intern-ref
-  ) ; end define
-  (let loop ([bs bucket
-             ] ; end bs
-            ) ; end
-    (if (null? bs
-        ) ; end null?
-        (let ([node (make
-                    ) ; end make
-              ] ; end node
-             ) ; end
-          (intern-set! intern-table h (cons (make-weak-box node
-                                            ) ; end make-weak-box
-                                            (prune bucket
-                                            ) ; end prune
-                                      ) ; end cons
-          ) ; end intern-set!
-          node
-        ) ; end let
-        (let ([n (weak-box-value (car bs
-                                 ) ; end car
-                 ) ; end weak-box-value
-              ] ; end n
-             ) ; end
-          (if (and n (match? n
-                     ) ; end match?
-              ) ; end and
-              n (loop (cdr bs
-                      ) ; end cdr
-                ) ; end loop
-          ) ; end if
-        ) ; end let
-    ) ; end if
-  ) ; end let
-) ; end define
+(define (tip-hash k)
+  (mix (mix 17 1) (int-hash k)))
 
-(define (mk-tip k
-        ) ; end mk-tip
-  (define h (tip-hash k
-            ) ; end tip-hash
-  ) ; end define
-  (intern h (lambda (n
-                    ) ; end n
-                    (and (pt-tip? n
-                         ) ; end pt-tip?
-                         (= (pt-tip-key n
-                            ) ; end pt-tip-key
-                            k
-                         ) ; end =
-                    ) ; end and
-            ) ; end lambda
-          (lambda () (pt-tip k h
-                     ) ; end pt-tip
-          ) ; end lambda
-  ) ; end intern
-) ; end define
+(define (bin-hash p m lh rh)
+  (mix (mix (mix (mix (mix 17 2) (int-hash p))
+                 (fold30 (integer-length m)))
+            lh)
+       rh))
 
-(define (mk-bin p m l r
-        ) ; end mk-bin
-  (define h (bin-hash p m (node-hash l
-                          ) ; end node-hash
-                      (node-hash r
-                      ) ; end node-hash
-            ) ; end bin-hash
-  ) ; end define
-  (intern h
-          (lambda (n
-                  ) ; end n
-                  (and (pt-bin? n
-                       ) ; end pt-bin?
-                       (= (pt-bin-prefix n
-                          ) ; end pt-bin-prefix
-                          p
-                       ) ; end =
-                       (= (pt-bin-mask n
-                          ) ; end pt-bin-mask
-                          m
-                       ) ; end =
-                           (eq? (pt-bin-left n
-                                ) ; end pt-bin-left
-                                l
-                           ) ; end eq?
-                       (eq? (pt-bin-right n
-                            ) ; end pt-bin-right
-                            r
-                       ) ; end eq?
-                  ) ; end and
-          ) ; end lambda
-          (lambda () (pt-bin p m l r h
-                     ) ; end pt-bin
-          ) ; end lambda
-  ) ; end intern
-) ; end define
+;; ---- 节点 = 公开 intset 类型 (property 挂节点本身, #:authentic 防代理破坏 eq?) ----
+(define (node-write s port _mode)
+  (fprintf port "#<intset:~a>" (tree->list s)))
 
-(define (intset-intern-count
-        ) ; end intset-intern-count
-  (define n 0
-  ) ; end define
-  (intern-for-each intern-table (lambda (h bs
-                                        ) ; end h
-                                        (set! n (+ n (length (prune bs
-                                                             ) ; end prune
-                                                     ) ; end length
-                                                ) ; end +
-                                        ) ; end set!
-                                ) ; end lambda
-  ) ; end intern-for-each
-  n
-) ; end define
+(define (node-hash1 s _rec)
+  (node-hash s))
 
-;; ---- 树级 = intset 级 (构造走 mk-*) ----
-(define (join p1 t1 p2 t2
-        ) ; end join
-  (define m (branch-mask p1 p2
-            ) ; end branch-mask
-  ) ; end define
-  (if (zero-bit? p1 m
-      ) ; end zero-bit?
-      (mk-bin (mask-of p1 m
-              ) ; end mask-of
-              m t1 t2
-      ) ; end mk-bin
-      (mk-bin (mask-of p1 m
-              ) ; end mask-of
-              m t2 t1
-      ) ; end mk-bin
-  ) ; end if
-) ; end define
+(define node-equal+hash
+  (list (lambda (a b _rec) (eq? a b))
+        node-hash1
+        node-hash1))
 
-(define (bin* p m l r
-        ) ; end bin*
-  (cond [(pt-nil? l
-         ) ; end pt-nil?
-          r
-        ] ; end r
-        [(pt-nil? r
-         ) ; end pt-nil?
-          l
-        ] ; end l
-        [else (mk-bin p m l r
-              ) ; end mk-bin
-        ] ; end else
-  ) ; end cond
-) ; end define
+(define (node-seq s)
+  (in-intset s))
 
-(define (intset-member? s k
-        ) ; end intset-member?
-  (check-key 'intset-member? k
-  ) ; end check-key
-  (let loop ([t s
-             ] ; end t
-            ) ; end
+(struct pt-nil ()
+  #:authentic
+  #:property prop:equal+hash node-equal+hash
+  #:property prop:custom-write node-write
+  #:property prop:sequence node-seq)
+
+(struct pt-tip (key hash)
+  #:authentic
+  #:property prop:equal+hash node-equal+hash
+  #:property prop:custom-write node-write
+  #:property prop:sequence node-seq)
+
+(struct pt-bin (prefix mask left right hash)
+  #:authentic
+  #:property prop:equal+hash node-equal+hash
+  #:property prop:custom-write node-write
+  #:property prop:sequence node-seq)
+
+(define the-nil (pt-nil))
+(define intset-empty the-nil)
+
+(define (intset? x)
+  (or (pt-nil? x) (pt-tip? x) (pt-bin? x)))
+
+(define (node-hash t)
+  (cond
+    [(pt-bin? t) (pt-bin-hash t)]
+    [(pt-tip? t) (pt-tip-hash t)]
+    [else 0]))
+
+;; ---- 弱内插表 (private/weak-intern-table.rkt) ----
+;; 渐进式重散列: 每次内插在一个原子区内完成, 顺带迁移固定数目的旧桶; 线程在任何
+;; 时刻被 kill、suspend 或 break 都不会让表停在需要它本人完成的状态。
+(define the-table (make-weak-intern-table node-hash))
+
+(define (mk-tip k)
+  (define h (tip-hash k))
+  (intern-fast the-table h (n)
+               (and (pt-tip? n) (= (pt-tip-key n) k))
+               (pt-tip k h)))
+
+(define (mk-bin p m l r)
+  (define h (bin-hash p m (node-hash l) (node-hash r)))
+  (intern-fast the-table h (n)
+               (and (pt-bin? n)
+                    (= (pt-bin-prefix n) p)
+                    (= (pt-bin-mask n) m)
+                    (eq? (pt-bin-left n) l)
+                    (eq? (pt-bin-right n) r))
+               (pt-bin p m l r h)))
+
+;; 完成一次完整迁移 (清除已死节点) 并返回存活节点数; 耗时 O(表大小), 但每个
+;; 原子区只做固定量的工作。
+(define (intset-intern-count)
+  (intern-live-count the-table))
+
+;; ---- 参数校验 ----
+(define (check-intset who s)
+  (unless (intset? s)
+    (raise-argument-error who "intset?" s)))
+
+(define (check-key who k)
+  (unless (exact-nonnegative-integer? k)
+    (raise-argument-error who "exact-nonnegative-integer?" k)))
+
+(define (check-proc2 who f)
+  (unless (and (procedure? f) (procedure-arity-includes? f 2))
+    (raise-argument-error who "(procedure-arity-includes/c 2)" f)))
+
+;; ---- 内部树运算 (入口已校验容器与键) ----
+(define (join p1 t1 p2 t2)
+  (define m (branch-mask p1 p2))
+  (if (zero-bit? p1 m)
+      (mk-bin (mask-of p1 m) m t1 t2)
+      (mk-bin (mask-of p1 m) m t2 t1)))
+
+(define (bin* p m l r)
+  (cond
+    [(pt-nil? l) r]
+    [(pt-nil? r) l]
+    [else (mk-bin p m l r)]))
+
+(define (tree-member? s k)
+  (let loop ([t s])
     (cond
-      [(pt-bin? t
-       ) ; end pt-bin?
-       (and (match-prefix? k (pt-bin-prefix t
-                             ) ; end pt-bin-prefix
-                           (pt-bin-mask t
-                           ) ; end pt-bin-mask
-            ) ; end match-prefix?
-            (loop (if (zero-bit? k (pt-bin-mask t
-                                   ) ; end pt-bin-mask
-                      ) ; end zero-bit?
-                      (pt-bin-left t
-                      ) ; end pt-bin-left
-                      (pt-bin-right t
-                      ) ; end pt-bin-right
-                  ) ; end if
-            ) ; end loop
-       ) ; end and
-      ] ; end
-      [(pt-tip? t
-       ) ; end pt-tip?
-        (= (pt-tip-key t
-           ) ; end pt-tip-key
-           k
-        ) ; end =
-      ] ; end
-      [else #f
-      ] ; end else
-    ) ; end cond
-  ) ; end let
-) ; end define
+      [(pt-bin? t)
+       (and (match-prefix? k (pt-bin-prefix t) (pt-bin-mask t))
+            (loop (if (zero-bit? k (pt-bin-mask t))
+                      (pt-bin-left t)
+                      (pt-bin-right t))))]
+      [(pt-tip? t) (= (pt-tip-key t) k)]
+      [else #f])))
 
-(define (intset-add s k
-        ) ; end intset-add
-  (check-key 'intset-add k
-  ) ; end check-key
-  (let ins ([t s
-            ] ; end t
-           ) ; end
+(define (tree-add s k)
+  (let ins ([t s])
     (cond
-      [(pt-bin? t
-       ) ; end pt-bin?
-       (define p (pt-bin-prefix t
-                 ) ; end pt-bin-prefix
-       ) ; end define
-        (define m (pt-bin-mask t
-                  ) ; end pt-bin-mask
-        ) ; end define
+      [(pt-bin? t)
+       (define p (pt-bin-prefix t))
+       (define m (pt-bin-mask t))
        (cond
-         [(not (match-prefix? k p m
-               ) ; end match-prefix?
-          ) ; end not
-           (join k (mk-tip k
-                   ) ; end mk-tip
-                 p t
-           ) ; end join
-         ] ; end
-         [(zero-bit? k m
-          ) ; end zero-bit?
-          (define l (pt-bin-left t
-                    ) ; end pt-bin-left
-          ) ; end define
-           (define l* (ins l
-                      ) ; end ins
-           ) ; end define
-          (if (eq? l l*
-              ) ; end eq?
-              t (mk-bin p m l* (pt-bin-right t
-                               ) ; end pt-bin-right
-                ) ; end mk-bin
-          ) ; end if
-         ] ; end
+         [(not (match-prefix? k p m))
+          (join k (mk-tip k) p t)]
+         [(zero-bit? k m)
+          (define l (pt-bin-left t))
+          (define l* (ins l))
+          (if (eq? l l*) t (mk-bin p m l* (pt-bin-right t)))]
          [else
-          (define r (pt-bin-right t
-                    ) ; end pt-bin-right
-          ) ; end define
-          (define r* (ins r
-                     ) ; end ins
-          ) ; end define
-          (if (eq? r r*
-              ) ; end eq?
-              t (mk-bin p m (pt-bin-left t
-                            ) ; end pt-bin-left
-                        r*
-                ) ; end mk-bin
-          ) ; end if
-         ] ; end else
-       ) ; end cond
-      ] ; end
-      [(pt-tip? t
-       ) ; end pt-tip?
-        (define tk (pt-tip-key t
-                   ) ; end pt-tip-key
-        ) ; end define
-        (if (= tk k
-            ) ; end =
-            t (join k (mk-tip k
-                      ) ; end mk-tip
-                    tk t
-              ) ; end join
-        ) ; end if
-      ] ; end
-      [else (mk-tip k
-            ) ; end mk-tip
-      ] ; end else
-    ) ; end cond
-  ) ; end let
-) ; end define
+          (define r (pt-bin-right t))
+          (define r* (ins r))
+          (if (eq? r r*) t (mk-bin p m (pt-bin-left t) r*))])]
+      [(pt-tip? t)
+       (define tk (pt-tip-key t))
+       (if (= tk k) t (join k (mk-tip k) tk t))]
+      [else (mk-tip k)])))
 
-(define (intset-remove s k
-        ) ; end intset-remove
-  (check-key 'intset-remove k
-  ) ; end check-key
-  (let del ([t s
-            ] ; end t
-           ) ; end
+(define (tree-remove s k)
+  (let del ([t s])
     (cond
-      [(pt-bin? t
-       ) ; end pt-bin?
-       (define p (pt-bin-prefix t
-                 ) ; end pt-bin-prefix
-       ) ; end define
-        (define m (pt-bin-mask t
-                  ) ; end pt-bin-mask
-        ) ; end define
+      [(pt-bin? t)
+       (define p (pt-bin-prefix t))
+       (define m (pt-bin-mask t))
        (cond
-         [(not (match-prefix? k p m
-               ) ; end match-prefix?
-          ) ; end not
-           t
-         ] ; end t
-         [(zero-bit? k m
-          ) ; end zero-bit?
-          (define l (pt-bin-left t
-                    ) ; end pt-bin-left
-          ) ; end define
-           (define l* (del l
-                      ) ; end del
-           ) ; end define
-          (if (eq? l l*
-              ) ; end eq?
-              t (bin* p m l* (pt-bin-right t
-                             ) ; end pt-bin-right
-                ) ; end bin*
-          ) ; end if
-         ] ; end
+         [(not (match-prefix? k p m)) t]
+         [(zero-bit? k m)
+          (define l (pt-bin-left t))
+          (define l* (del l))
+          (if (eq? l l*) t (bin* p m l* (pt-bin-right t)))]
          [else
-          (define r (pt-bin-right t
-                    ) ; end pt-bin-right
-          ) ; end define
-          (define r* (del r
-                     ) ; end del
-          ) ; end define
-          (if (eq? r r*
-              ) ; end eq?
-              t (bin* p m (pt-bin-left t
-                          ) ; end pt-bin-left
-                      r*
-                ) ; end bin*
-          ) ; end if
-         ] ; end else
-       ) ; end cond
-      ] ; end
-      [(pt-tip? t
-       ) ; end pt-tip?
-        (if (= (pt-tip-key t
-               ) ; end pt-tip-key
-               k
-            ) ; end =
-            the-nil t
-        ) ; end if
-      ] ; end
-      [else t
-      ] ; end else
-    ) ; end cond
-  ) ; end let
-) ; end define
+          (define r (pt-bin-right t))
+          (define r* (del r))
+          (if (eq? r r*) t (bin* p m (pt-bin-left t) r*))])]
+      [(pt-tip? t)
+       (if (= (pt-tip-key t) k) the-nil t)]
+      [else t])))
 
-(define (intset-union s t
-        ) ; end intset-union
+(define (tree-union s t)
   (cond
-    [(eq? s t
-     ) ; end eq?
-      s
-    ] ; end s
-    [(pt-nil? s
-     ) ; end pt-nil?
-      t
-    ] ; end t
-    [(pt-nil? t
-     ) ; end pt-nil?
-      s
-    ] ; end s
-    [(pt-tip? s
-     ) ; end pt-tip?
-      (intset-add t (pt-tip-key s
-                    ) ; end pt-tip-key
-      ) ; end intset-add
-    ] ; end
-    [(pt-tip? t
-     ) ; end pt-tip?
-      (intset-add s (pt-tip-key t
-                    ) ; end pt-tip-key
-      ) ; end intset-add
-    ] ; end
+    [(eq? s t) s]
+    [(pt-nil? s) t]
+    [(pt-nil? t) s]
+    [(pt-tip? s) (tree-add t (pt-tip-key s))]
+    [(pt-tip? t) (tree-add s (pt-tip-key t))]
     [else
-     (define p1 (pt-bin-prefix s
-                ) ; end pt-bin-prefix
-     ) ; end define
-     (define m1 (pt-bin-mask s
-                ) ; end pt-bin-mask
-     ) ; end define
-     (define l1 (pt-bin-left s
-                ) ; end pt-bin-left
-     ) ; end define
-     (define r1 (pt-bin-right s
-                ) ; end pt-bin-right
-     ) ; end define
-     (define p2 (pt-bin-prefix t
-                ) ; end pt-bin-prefix
-     ) ; end define
-     (define m2 (pt-bin-mask t
-                ) ; end pt-bin-mask
-     ) ; end define
-     (define l2 (pt-bin-left t
-                ) ; end pt-bin-left
-     ) ; end define
-     (define r2 (pt-bin-right t
-                ) ; end pt-bin-right
-     ) ; end define
+     (define p1 (pt-bin-prefix s))
+     (define m1 (pt-bin-mask s))
+     (define l1 (pt-bin-left s))
+     (define r1 (pt-bin-right s))
+     (define p2 (pt-bin-prefix t))
+     (define m2 (pt-bin-mask t))
+     (define l2 (pt-bin-left t))
+     (define r2 (pt-bin-right t))
      (cond
-       [(and (= m1 m2
-             ) ; end =
-             (= p1 p2
-             ) ; end =
-        ) ; end and
-         (mk-bin p1 m1 (intset-union l1 l2
-                       ) ; end intset-union
-                 (intset-union r1 r2
-                 ) ; end intset-union
-         ) ; end mk-bin
-       ] ; end
-       [(and (shorter? m1 m2
-             ) ; end shorter?
-             (match-prefix? p2 p1 m1
-             ) ; end match-prefix?
-        ) ; end and
-        (if (zero-bit? p2 m1
-            ) ; end zero-bit?
-            (mk-bin p1 m1 (intset-union l1 t
-                          ) ; end intset-union
-                    r1
-            ) ; end mk-bin
-            (mk-bin p1 m1 l1 (intset-union r1 t
-                             ) ; end intset-union
-            ) ; end mk-bin
-        ) ; end if
-       ] ; end
-       [(and (shorter? m2 m1
-             ) ; end shorter?
-             (match-prefix? p1 p2 m2
-             ) ; end match-prefix?
-        ) ; end and
-        (if (zero-bit? p1 m2
-            ) ; end zero-bit?
-            (mk-bin p2 m2 (intset-union s l2
-                          ) ; end intset-union
-                    r2
-            ) ; end mk-bin
-            (mk-bin p2 m2 l2 (intset-union s r2
-                             ) ; end intset-union
-            ) ; end mk-bin
-        ) ; end if
-       ] ; end
-       [else (join p1 s p2 t
-             ) ; end join
-       ] ; end else
-     ) ; end cond
-    ] ; end else
-  ) ; end cond
-) ; end define
+       [(and (= m1 m2) (= p1 p2))
+        (mk-bin p1 m1 (tree-union l1 l2) (tree-union r1 r2))]
+       [(and (shorter? m1 m2) (match-prefix? p2 p1 m1))
+        (if (zero-bit? p2 m1)
+            (mk-bin p1 m1 (tree-union l1 t) r1)
+            (mk-bin p1 m1 l1 (tree-union r1 t)))]
+       [(and (shorter? m2 m1) (match-prefix? p1 p2 m2))
+        (if (zero-bit? p1 m2)
+            (mk-bin p2 m2 (tree-union s l2) r2)
+            (mk-bin p2 m2 l2 (tree-union s r2)))]
+       [else (join p1 s p2 t)])]))
 
-(define (intset-intersect s t
-        ) ; end intset-intersect
+(define (tree-intersect s t)
   (cond
-    [(eq? s t
-     ) ; end eq?
-      s
-    ] ; end s
-    [(or (pt-nil? s
-         ) ; end pt-nil?
-         (pt-nil? t
-         ) ; end pt-nil?
-     ) ; end or
-      the-nil
-    ] ; end the-nil
-    [(pt-tip? s
-     ) ; end pt-tip?
-      (if (intset-member? t (pt-tip-key s
-                            ) ; end pt-tip-key
-          ) ; end intset-member?
-          s the-nil
-      ) ; end if
-    ] ; end
-    [(pt-tip? t
-     ) ; end pt-tip?
-      (if (intset-member? s (pt-tip-key t
-                            ) ; end pt-tip-key
-          ) ; end intset-member?
-          t the-nil
-      ) ; end if
-    ] ; end
+    [(eq? s t) s]
+    [(or (pt-nil? s) (pt-nil? t)) the-nil]
+    [(pt-tip? s) (if (tree-member? t (pt-tip-key s)) s the-nil)]
+    [(pt-tip? t) (if (tree-member? s (pt-tip-key t)) t the-nil)]
     [else
-     (define p1 (pt-bin-prefix s
-                ) ; end pt-bin-prefix
-     ) ; end define
-     (define m1 (pt-bin-mask s
-                ) ; end pt-bin-mask
-     ) ; end define
-     (define l1 (pt-bin-left s
-                ) ; end pt-bin-left
-     ) ; end define
-     (define r1 (pt-bin-right s
-                ) ; end pt-bin-right
-     ) ; end define
-     (define p2 (pt-bin-prefix t
-                ) ; end pt-bin-prefix
-     ) ; end define
-     (define m2 (pt-bin-mask t
-                ) ; end pt-bin-mask
-     ) ; end define
-     (define l2 (pt-bin-left t
-                ) ; end pt-bin-left
-     ) ; end define
-     (define r2 (pt-bin-right t
-                ) ; end pt-bin-right
-     ) ; end define
+     (define p1 (pt-bin-prefix s))
+     (define m1 (pt-bin-mask s))
+     (define l1 (pt-bin-left s))
+     (define r1 (pt-bin-right s))
+     (define p2 (pt-bin-prefix t))
+     (define m2 (pt-bin-mask t))
+     (define l2 (pt-bin-left t))
+     (define r2 (pt-bin-right t))
      (cond
-       [(and (= m1 m2
-             ) ; end =
-             (= p1 p2
-             ) ; end =
-        ) ; end and
-         (bin* p1 m1 (intset-intersect l1 l2
-                     ) ; end intset-intersect
-               (intset-intersect r1 r2
-               ) ; end intset-intersect
-         ) ; end bin*
-       ] ; end
-       [(and (shorter? m1 m2
-             ) ; end shorter?
-             (match-prefix? p2 p1 m1
-             ) ; end match-prefix?
-        ) ; end and
-         (intset-intersect (if (zero-bit? p2 m1
-                               ) ; end zero-bit?
-                               l1 r1
-                           ) ; end if
-                           t
-         ) ; end intset-intersect
-       ] ; end
-       [(and (shorter? m2 m1
-             ) ; end shorter?
-             (match-prefix? p1 p2 m2
-             ) ; end match-prefix?
-        ) ; end and
-         (intset-intersect s (if (zero-bit? p1 m2
-                                 ) ; end zero-bit?
-                                 l2 r2
-                             ) ; end if
-         ) ; end intset-intersect
-       ] ; end
-       [else the-nil
-       ] ; end else
-     ) ; end cond
-    ] ; end else
-  ) ; end cond
-) ; end define
+       [(and (= m1 m2) (= p1 p2))
+        (bin* p1 m1 (tree-intersect l1 l2) (tree-intersect r1 r2))]
+       [(and (shorter? m1 m2) (match-prefix? p2 p1 m1))
+        (tree-intersect (if (zero-bit? p2 m1) l1 r1) t)]
+       [(and (shorter? m2 m1) (match-prefix? p1 p2 m2))
+        (tree-intersect s (if (zero-bit? p1 m2) l2 r2))]
+       [else the-nil])]))
 
-(define (intset-difference s t
-        ) ; end intset-difference
+(define (tree-difference s t)
   (cond
-    [(eq? s t
-     ) ; end eq?
-      the-nil
-    ] ; end the-nil
-    [(pt-nil? s
-     ) ; end pt-nil?
-      the-nil
-    ] ; end the-nil
-    [(pt-nil? t
-     ) ; end pt-nil?
-      s
-    ] ; end s
-    [(pt-tip? s
-     ) ; end pt-tip?
-      (if (intset-member? t (pt-tip-key s
-                            ) ; end pt-tip-key
-          ) ; end intset-member?
-          the-nil s
-      ) ; end if
-    ] ; end
-    [(pt-tip? t
-     ) ; end pt-tip?
-      (intset-remove s (pt-tip-key t
-                       ) ; end pt-tip-key
-      ) ; end intset-remove
-    ] ; end
+    [(eq? s t) the-nil]
+    [(pt-nil? s) the-nil]
+    [(pt-nil? t) s]
+    [(pt-tip? s) (if (tree-member? t (pt-tip-key s)) the-nil s)]
+    [(pt-tip? t) (tree-remove s (pt-tip-key t))]
     [else
-     (define p1 (pt-bin-prefix s
-                ) ; end pt-bin-prefix
-     ) ; end define
-     (define m1 (pt-bin-mask s
-                ) ; end pt-bin-mask
-     ) ; end define
-     (define l1 (pt-bin-left s
-                ) ; end pt-bin-left
-     ) ; end define
-     (define r1 (pt-bin-right s
-                ) ; end pt-bin-right
-     ) ; end define
-     (define p2 (pt-bin-prefix t
-                ) ; end pt-bin-prefix
-     ) ; end define
-     (define m2 (pt-bin-mask t
-                ) ; end pt-bin-mask
-     ) ; end define
-     (define l2 (pt-bin-left t
-                ) ; end pt-bin-left
-     ) ; end define
-     (define r2 (pt-bin-right t
-                ) ; end pt-bin-right
-     ) ; end define
+     (define p1 (pt-bin-prefix s))
+     (define m1 (pt-bin-mask s))
+     (define l1 (pt-bin-left s))
+     (define r1 (pt-bin-right s))
+     (define p2 (pt-bin-prefix t))
+     (define m2 (pt-bin-mask t))
+     (define l2 (pt-bin-left t))
+     (define r2 (pt-bin-right t))
      (cond
-       [(and (= m1 m2
-             ) ; end =
-             (= p1 p2
-             ) ; end =
-        ) ; end and
-         (bin* p1 m1 (intset-difference l1 l2
-                     ) ; end intset-difference
-               (intset-difference r1 r2
-               ) ; end intset-difference
-         ) ; end bin*
-       ] ; end
-       [(and (shorter? m1 m2
-             ) ; end shorter?
-             (match-prefix? p2 p1 m1
-             ) ; end match-prefix?
-        ) ; end and
-        (if (zero-bit? p2 m1
-            ) ; end zero-bit?
-            (bin* p1 m1 (intset-difference l1 t
-                        ) ; end intset-difference
-                  r1
-            ) ; end bin*
-            (bin* p1 m1 l1 (intset-difference r1 t
-                           ) ; end intset-difference
-            ) ; end bin*
-        ) ; end if
-       ] ; end
-       [(and (shorter? m2 m1
-             ) ; end shorter?
-             (match-prefix? p1 p2 m2
-             ) ; end match-prefix?
-        ) ; end and
-         (intset-difference s (if (zero-bit? p1 m2
-                                  ) ; end zero-bit?
-                                  l2 r2
-                              ) ; end if
-         ) ; end intset-difference
-       ] ; end
-       [else s
-       ] ; end else
-     ) ; end cond
-    ] ; end else
-  ) ; end cond
-) ; end define
+       [(and (= m1 m2) (= p1 p2))
+        (bin* p1 m1 (tree-difference l1 l2) (tree-difference r1 r2))]
+       [(and (shorter? m1 m2) (match-prefix? p2 p1 m1))
+        (if (zero-bit? p2 m1)
+            (bin* p1 m1 (tree-difference l1 t) r1)
+            (bin* p1 m1 l1 (tree-difference r1 t)))]
+       [(and (shorter? m2 m1) (match-prefix? p1 p2 m2))
+        (tree-difference s (if (zero-bit? p1 m2) l2 r2))]
+       [else s])]))
 
-(define (intset-subset? s t
-        ) ; end intset-subset?
+(define (tree-subset? s t)
   (cond
-    [(eq? s t
-     ) ; end eq?
-      #t
-    ] ; end #t
-    [(pt-nil? s
-     ) ; end pt-nil?
-      #t
-    ] ; end #t
-    [(pt-nil? t
-     ) ; end pt-nil?
-      #f
-    ] ; end #f
-    [(pt-tip? s
-     ) ; end pt-tip?
-      (intset-member? t (pt-tip-key s
-                        ) ; end pt-tip-key
-      ) ; end intset-member?
-    ] ; end
-    [(pt-tip? t
-     ) ; end pt-tip?
-      #f
-    ] ; end #f
+    [(eq? s t) #t]
+    [(pt-nil? s) #t]
+    [(pt-nil? t) #f]
+    [(pt-tip? s) (tree-member? t (pt-tip-key s))]
+    [(pt-tip? t) #f]
     [else
-     (define p1 (pt-bin-prefix s
-                ) ; end pt-bin-prefix
-     ) ; end define
-     (define m1 (pt-bin-mask s
-                ) ; end pt-bin-mask
-     ) ; end define
-     (define l1 (pt-bin-left s
-                ) ; end pt-bin-left
-     ) ; end define
-     (define r1 (pt-bin-right s
-                ) ; end pt-bin-right
-     ) ; end define
-     (define p2 (pt-bin-prefix t
-                ) ; end pt-bin-prefix
-     ) ; end define
-     (define m2 (pt-bin-mask t
-                ) ; end pt-bin-mask
-     ) ; end define
-     (define l2 (pt-bin-left t
-                ) ; end pt-bin-left
-     ) ; end define
-     (define r2 (pt-bin-right t
-                ) ; end pt-bin-right
-     ) ; end define
+     (define p1 (pt-bin-prefix s))
+     (define m1 (pt-bin-mask s))
+     (define l1 (pt-bin-left s))
+     (define r1 (pt-bin-right s))
+     (define p2 (pt-bin-prefix t))
+     (define m2 (pt-bin-mask t))
+     (define l2 (pt-bin-left t))
+     (define r2 (pt-bin-right t))
      (cond
-       [(and (= m1 m2
-             ) ; end =
-             (= p1 p2
-             ) ; end =
-        ) ; end and
-         (and (intset-subset? l1 l2
-              ) ; end intset-subset?
-              (intset-subset? r1 r2
-              ) ; end intset-subset?
-         ) ; end and
-       ] ; end
-       [(and (shorter? m2 m1
-             ) ; end shorter?
-             (match-prefix? p1 p2 m2
-             ) ; end match-prefix?
-        ) ; end and
-        (if (zero-bit? p1 m2
-            ) ; end zero-bit?
-            (intset-subset? s l2
-            ) ; end intset-subset?
-            (intset-subset? s r2
-            ) ; end intset-subset?
-        ) ; end if
-       ] ; end
-       [else #f
-       ] ; end else
-     ) ; end cond
-    ] ; end else
-  ) ; end cond
-) ; end define
+       [(and (= m1 m2) (= p1 p2))
+        (and (tree-subset? l1 l2) (tree-subset? r1 r2))]
+       [(and (shorter? m2 m1) (match-prefix? p1 p2 m2))
+        (if (zero-bit? p1 m2)
+            (tree-subset? s l2)
+            (tree-subset? s r2))]
+       [else #f])]))
 
-(define (intset-empty? s
-        ) ; end intset-empty?
-        (pt-nil? s
-        ) ; end pt-nil?
-) ; end define
-(define (intset-count s
-        ) ; end intset-count
-  (let loop ([t s
-             ] ; end t
-              [acc 0
-              ] ; end acc
-            ) ; end
-    (cond [(pt-bin? t
-           ) ; end pt-bin?
-            (loop (pt-bin-left t
-                  ) ; end pt-bin-left
-                  (loop (pt-bin-right t
-                        ) ; end pt-bin-right
-                        acc
-                  ) ; end loop
-            ) ; end loop
-          ] ; end
-          [(pt-tip? t
-           ) ; end pt-tip?
-            (add1 acc
-            ) ; end add1
-          ] ; end
-          [else acc
-          ] ; end else
-    ) ; end cond
-  ) ; end let
-) ; end define
-(define (intset-foldr s f init
-        ) ; end intset-foldr
-  (let loop ([t s
-             ] ; end t
-              [acc init
-              ] ; end acc
-            ) ; end
-    (cond [(pt-bin? t
-           ) ; end pt-bin?
-            (loop (pt-bin-left t
-                  ) ; end pt-bin-left
-                  (loop (pt-bin-right t
-                        ) ; end pt-bin-right
-                        acc
-                  ) ; end loop
-            ) ; end loop
-          ] ; end
-          [(pt-tip? t
-           ) ; end pt-tip?
-            (f (pt-tip-key t
-               ) ; end pt-tip-key
-               acc
-            ) ; end f
-          ] ; end
-          [else acc
-          ] ; end else
-    ) ; end cond
-  ) ; end let
-) ; end define
-(define (intset-foldl s f init
-        ) ; end intset-foldl
-  (let loop ([t s
-             ] ; end t
-              [acc init
-              ] ; end acc
-            ) ; end
-    (cond [(pt-bin? t
-           ) ; end pt-bin?
-            (loop (pt-bin-right t
-                  ) ; end pt-bin-right
-                  (loop (pt-bin-left t
-                        ) ; end pt-bin-left
-                        acc
-                  ) ; end loop
-            ) ; end loop
-          ] ; end
-          [(pt-tip? t
-           ) ; end pt-tip?
-            (f (pt-tip-key t
-               ) ; end pt-tip-key
-               acc
-            ) ; end f
-          ] ; end
-          [else acc
-          ] ; end else
-    ) ; end cond
-  ) ; end let
-) ; end define
-(define (intset-min s
-        ) ; end intset-min
-  (let loop ([t s
-             ] ; end t
-            ) ; end
-       (cond [(pt-bin? t
-              ) ; end pt-bin?
-               (loop (pt-bin-left t
-                     ) ; end pt-bin-left
-               ) ; end loop
-             ] ; end
-             [(pt-tip? t
-              ) ; end pt-tip?
-               (pt-tip-key t
-               ) ; end pt-tip-key
-             ] ; end
-             [else #f
-             ] ; end else
-       ) ; end cond
-  ) ; end let
-) ; end define
-(define (intset-max s
-        ) ; end intset-max
-  (let loop ([t s
-             ] ; end t
-            ) ; end
-       (cond [(pt-bin? t
-              ) ; end pt-bin?
-               (loop (pt-bin-right t
-                     ) ; end pt-bin-right
-               ) ; end loop
-             ] ; end
-             [(pt-tip? t
-              ) ; end pt-tip?
-               (pt-tip-key t
-               ) ; end pt-tip-key
-             ] ; end
-             [else #f
-             ] ; end else
-       ) ; end cond
-  ) ; end let
-) ; end define
-(define (intset->list s
-        ) ; end intset->list
-        (intset-foldr s cons '()
-        ) ; end intset-foldr
-) ; end define
-(define (in-intset s
-        ) ; end in-intset
-        (make-do-sequence (lambda () (values car cdr (intset->list s
-                                                     ) ; end intset->list
-                                             pair? #f #f
-                                     ) ; end values
-                          ) ; end lambda
-        ) ; end make-do-sequence
-) ; end define
+(define (tree-foldr s f init)
+  (let loop ([t s] [acc init])
+    (cond
+      [(pt-bin? t) (loop (pt-bin-left t) (loop (pt-bin-right t) acc))]
+      [(pt-tip? t) (f (pt-tip-key t) acc)]
+      [else acc])))
 
-(define (check-key who k
-        ) ; end check-key
-  (unless (exact-nonnegative-integer? k
-          ) ; end exact-nonnegative-integer?
-          (raise-argument-error who "exact-nonnegative-integer?" k
-          ) ; end raise-argument-error
-  ) ; end unless
-) ; end define
+(define (tree-foldl s f init)
+  (let loop ([t s] [acc init])
+    (cond
+      [(pt-bin? t) (loop (pt-bin-right t) (loop (pt-bin-left t) acc))]
+      [(pt-tip? t) (f (pt-tip-key t) acc)]
+      [else acc])))
+
+(define (tree->list s)
+  (tree-foldr s cons '()))
+
+;; ---- 公开 API ----
+(define (intset-member? s k)
+  (check-intset 'intset-member? s)
+  (check-key 'intset-member? k)
+  (tree-member? s k))
+
+(define (intset-add s k)
+  (check-intset 'intset-add s)
+  (check-key 'intset-add k)
+  (tree-add s k))
+
+(define (intset-remove s k)
+  (check-intset 'intset-remove s)
+  (check-key 'intset-remove k)
+  (tree-remove s k))
+
+(define (intset-union s t)
+  (check-intset 'intset-union s)
+  (check-intset 'intset-union t)
+  (tree-union s t))
+
+(define (intset-intersect s t)
+  (check-intset 'intset-intersect s)
+  (check-intset 'intset-intersect t)
+  (tree-intersect s t))
+
+(define (intset-difference s t)
+  (check-intset 'intset-difference s)
+  (check-intset 'intset-difference t)
+  (tree-difference s t))
+
+(define (intset-subset? s t)
+  (check-intset 'intset-subset? s)
+  (check-intset 'intset-subset? t)
+  (tree-subset? s t))
+
+(define (intset-empty? s)
+  (check-intset 'intset-empty? s)
+  (pt-nil? s))
+
+(define (intset-count s)
+  (check-intset 'intset-count s)
+  (let loop ([t s] [acc 0])
+    (cond
+      [(pt-bin? t) (loop (pt-bin-left t) (loop (pt-bin-right t) acc))]
+      [(pt-tip? t) (add1 acc)]
+      [else acc])))
+
+(define (intset-foldr s f init)
+  (check-intset 'intset-foldr s)
+  (check-proc2 'intset-foldr f)
+  (tree-foldr s f init))
+
+(define (intset-foldl s f init)
+  (check-intset 'intset-foldl s)
+  (check-proc2 'intset-foldl f)
+  (tree-foldl s f init))
+
+(define (intset-min s)
+  (check-intset 'intset-min s)
+  (let loop ([t s])
+    (cond
+      [(pt-bin? t) (loop (pt-bin-left t))]
+      [(pt-tip? t) (pt-tip-key t)]
+      [else #f])))
+
+(define (intset-max s)
+  (check-intset 'intset-max s)
+  (let loop ([t s])
+    (cond
+      [(pt-bin? t) (loop (pt-bin-right t))]
+      [(pt-tip? t) (pt-tip-key t)]
+      [else #f])))
+
+(define (intset->list s)
+  (check-intset 'intset->list s)
+  (tree->list s))
+
+(define (in-intset s)
+  (check-intset 'in-intset s)
+  (make-do-sequence
+   (lambda ()
+     (values car cdr (tree->list s) pair? #f #f))))
 
 ;; ---- 构造糖 / 推导式 ----
-(define (list->intset ks
-        ) ; end list->intset
-        (for/fold ([s intset-empty
-                   ] ; end s
-                  ) ; end
-                  ([k (in-list ks
-                      ) ; end in-list
-                   ] ; end k
-                  ) ; end
-                  (intset-add s k
-                  ) ; end intset-add
-        ) ; end for/fold
-) ; end define
-(define (intset . ks
-        ) ; end intset
-        (list->intset ks
-        ) ; end list->intset
-) ; end define
-(define (intset-union* . sets
-        ) ; end intset-union*
-        (foldl intset-union intset-empty sets
-        ) ; end foldl
-) ; end define
+(define (list->intset ks)
+  (unless (list? ks)
+    (raise-argument-error 'list->intset "list?" ks))
+  (for/fold ([s intset-empty]) ([k (in-list ks)])
+    (check-key 'list->intset k)
+    (tree-add s k)))
 
-(define-syntax-rule (for/intset (clause ...
-                                ) ; end clause
-                                body ...
-                    ) ; end for/intset
-  (for/fold ([s intset-empty
-             ] ; end s
-            ) ; end
-            (clause ...
-            ) ; end clause
-            (intset-add s (let () body ...
-                          ) ; end let
-            ) ; end intset-add
-  ) ; end for/fold
-) ; end define-syntax-rule
-(define-syntax-rule (for*/intset (clause ...
-                                 ) ; end clause
-                                 body ...
-                    ) ; end for*/intset
-  (for*/fold ([s intset-empty
-              ] ; end s
-             ) ; end
-             (clause ...
-             ) ; end clause
-             (intset-add s (let () body ...
-                           ) ; end let
-             ) ; end intset-add
-  ) ; end for*/fold
-) ; end define-syntax-rule
+(define (intset . ks)
+  (for/fold ([s intset-empty]) ([k (in-list ks)])
+    (check-key 'intset k)
+    (tree-add s k)))
 
+(define (intset-union* . sets)
+  (for ([s (in-list sets)])
+    (check-intset 'intset-union* s))
+  (foldl tree-union intset-empty sets))
+
+(define-syntax-rule (for/intset (clause ...) body ...)
+  (for/fold ([s intset-empty]) (clause ...)
+    (intset-add s (let () body ...))))
+
+(define-syntax-rule (for*/intset (clause ...) body ...)
+  (for*/fold ([s intset-empty]) (clause ...)
+    (intset-add s (let () body ...))))

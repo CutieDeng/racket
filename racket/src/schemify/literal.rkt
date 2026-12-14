@@ -4,7 +4,9 @@
          (only-in '#%kernel
                   core-pvector?
                   core-pvector-empty?
-                  core-pvector-for-each)
+                  core-pvector-for-each
+                  core-intmap?
+                  core-intmap-range->list)
          "wrap.rkt")
 
 (provide literal?
@@ -139,5 +141,15 @@
        (check-cycle
         seen
         (core-pvector-for-each q (lambda (e) (check-register e seen))))]
+      [(core-intmap? q)
+       (register! q)
+       (check-cycle
+        seen
+        (let loop ([kvs (core-intmap-range->list q #f #f #t #f)])
+          (unless (null? kvs)
+            (define kv (car kvs))
+            (check-register (car kv) seen)
+            (check-register (cdr kv) seen)
+            (loop (cdr kvs)))))]
       [else
        (register! q)])))

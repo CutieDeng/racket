@@ -3,7 +3,12 @@
 (require "support/native.rkt")   ; 本机测试的共用辅助 (评审 3 S-10)
 
 ;; ============================================================
-;; SVE 流模式运行: 合并谓词的目的是读+写 (只在有 SME 的 macOS/aarch64 上跑)
+;; SVE 流模式运行: 合并谓词的目的是读+写
+;; 运行方式随主机 (run-mode):
+;;   macOS/aarch64 有 FEAT_SME (sysctl)       流模式: 包装里 smstart sm / smstop sm
+;;   Linux/aarch64 HWCAP 有 SVE               非流模式: 内核只用 SVE1 指令, 直接调用
+;;   Linux/aarch64 HWCAP2 有 SME 而没有 SVE   流模式 (同 macOS; 这一支没有在真机上跑过)
+;;   其余                                     跳过, 打印主机与缺的能力
 ;; ============================================================
 ;; 评审 2 U-1: MOVPRFX、BRKA、BRKB 的合并谓词写在 Pg/<ZM> 里 (<ZM> 选 M), 不是写死的
 ;; "/M", 目的原先按只写算: 未激活通道的旧值不算活着, 它的寄存器在定义与 movprfx/brka
@@ -88,13 +93,25 @@
    (p "  st1b {z.r.b}, p0, [x1]")
    (p "  ret") (p ".asmp.end_function")))
 
-;; 包装: svlb 返回流模式向量字节数; call_k 在流模式里调 k
+;; 运行方式: 'streaming、'sve 或 #f (跑不了), 见文件头
+(define run-mode
+  (cond
+    [(sme-macos?) 'streaming]
+    [(linux-hwcap? 'sve) 'sve]
+    [(linux-hwcap? 'sme) 'streaming]
+    [else #f]))
+(define streaming? (not (eq? run-mode 'sve)))
+
+;; 包装: svlb 返回 (流模式) 向量字节数; call_k (在流模式里) 调 k。符号写法跟主机走
 (define wrapper
   (string-append
-   "__asm__(\".globl _svlb\\n_svlb:\\n rdsvl x0, #1\\n ret\\n\"\n"
-   "        \".globl _call_k\\n_call_k:\\n stp x29, x30, [sp, #-80]!\\n mov x29, sp\\n\"\n"
+   (format "__asm__(\".globl ~a\\n~a:\\n ~a x0, #1\\n ret\\n\"\n"
+           (native-c-symbol "svlb") (native-c-symbol "svlb") (if streaming? "rdsvl" "rdvl"))
+   (format "        \".globl ~a\\n~a:\\n stp x29, x30, [sp, #-80]!\\n mov x29, sp\\n\"\n"
+           (native-c-symbol "call_k") (native-c-symbol "call_k"))
    "        \" stp d8, d9, [sp, #16]\\n stp d10, d11, [sp, #32]\\n stp d12, d13, [sp, #48]\\n stp d14, d15, [sp, #64]\\n\"\n"
-   "        \" smstart sm\\n bl _k\\n smstop sm\\n\"\n"
+   (format "        \" ~abl ~a\\n~a\"\n"
+           (if streaming? "smstart sm\\n " "") (native-c-symbol "k") (if streaming? " smstop sm\\n" ""))
    "        \" ldp d8, d9, [sp, #16]\\n ldp d10, d11, [sp, #32]\\n ldp d12, d13, [sp, #48]\\n ldp d14, d15, [sp, #64]\\n\"\n"
    "        \" ldp x29, x30, [sp], #80\\n ret\\n\");\n"))
 
@@ -301,8 +318,12 @@ C
    "SVE 流模式: 合并谓词的目的"
    (test-case "产物与 C 参考一致"
      (cond
-       [(not (sme-macos?))
-        (skip-native (format "SVE streaming test on ~a/~a (needs macOS with FEAT_SME)" (system-type 'os) (system-type 'arch)))]
+       [(not run-mode)
+        (skip-native (format "SVE streaming test on ~a/~a: ~a" (system-type 'os) (system-type 'arch)
+                             (cond
+                               [(native-linux-aarch64?) "HWCAP 没有 SVE, HWCAP2 没有 SME"]
+                               [(native-macos-aarch64?) "sysctl hw.optional.arm.FEAT_SME 不是 1"]
+                               [else "要 macOS/aarch64 (FEAT_SME) 或 Linux/aarch64 (SVE 或 SME)"])))]
        [(not (find-executable-path "clang"))
         (skip-native (format "SVE streaming test: clang not found"))]
        [else
@@ -322,14 +343,16 @@ C
               ;; 只允许这一种警告, 别的输出算失败 (raco test 把非空 stderr 算作失败)
               (define warnings (open-output-string))
               (check-equal? (parameterize ([current-error-port warnings])
-                              (assemble src #:input-syntax 'gnu #:asm-syntax 'apple #:output asm
+                              (assemble src #:input-syntax 'gnu #:asm-syntax native-asm-syntax #:output asm
                                         #:abi-config abi-config #:default-abi 'aapcs64))
                             0 (format "assemble: ~a" name))
               (for ([line (in-list (regexp-split #rx"\n" (get-output-string warnings)))]
                     #:unless (equal? line ""))
                 (check-regexp-match #rx"^警告: .*addvl sp sp .*直接写入 sp" line
                                     (format "assemble: ~a: 未预期的输出" name)))
-              (check-true (system* (find-executable-path "clang") "-O1" "-march=armv9-a+sme+sve2"
+              ;; 非流模式只给 +sve: 内核里若有 SVE2 指令, 汇编时就拒, 不会到没有 SVE2 的主机上 SIGILL
+              (check-true (system* (find-executable-path "clang") "-O1"
+                                   (if streaming? "-march=armv9-a+sme+sve2" "-march=armv8.2-a+sve")
                                    harness asm "-o" exe)
                           (format "link: ~a" name))
               (check-true (parameterize ([current-output-port (open-output-nowhere)])

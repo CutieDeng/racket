@@ -7,7 +7,8 @@
 ;;   Linux: /proc/<pid>/status VmRSS + VmSwap
 ;; Limit: env MEM_LIMIT_GB (default 8). Sampling every 1 s.
 (require ffi/unsafe racket/port racket/string racket/list racket/system racket/file)
-(provide wait/cap mem-limit-kb group-footprint-kb)
+(require "procs.rkt")
+(provide wait/cap mem-limit-kb group-footprint-kb footprint-kb)
 
 (define mem-limit-kb
   (* 1024 1024 (string->number (or (getenv "MEM_LIMIT_GB") "8"))))
@@ -18,13 +19,16 @@
 ;; rusage_info_v0: uuid[16], then uint64 fields; ri_phys_footprint is the 8th (offset 16+7*8)
 (define proc_pid_rusage
   (and macos? (get-ffi-obj "proc_pid_rusage" #f (_fun _int _int _pointer -> _int) (lambda () #f))))
-(define rusage-buf (and macos? (malloc 256 'raw)))
 
+;; Each call has its own buffer: several threads sample at once (the gate's
+;; `raco test` workers), and a buffer shared by them could be filled for
+;; another pid between the call and the read.
 (define (footprint-kb pid)
   (cond
     [macos?
-     (if (and proc_pid_rusage (zero? (proc_pid_rusage pid 0 rusage-buf)))
-         (quotient (ptr-ref rusage-buf _uint64 'abs 72) 1024)
+     (define buf (malloc 256 'atomic-interior))
+     (if (and proc_pid_rusage (zero? (proc_pid_rusage pid 0 buf)))
+         (quotient (ptr-ref buf _uint64 'abs 72) 1024)
          0)]
     [else
      (with-handlers ([exn:fail? (lambda (e) 0)])
@@ -48,20 +52,39 @@
   (for/sum ([pid (group-pids pgid)]) (footprint-kb pid)))
 
 ;; -> (values outcome peak-kb), outcome is 'done, 'timeout, or 'memlimit;
-;; on 'timeout and 'memlimit the whole group has been killed
-(define (wait/cap p timeout-secs [limit-kb mem-limit-kb])
+;; on 'timeout and 'memlimit the whole group has been killed. Every
+;; `tick-interval` seconds `tick` gets a process snapshot (see "procs.rkt");
+;; the memory is checked once a second. `before-kill` is called with the
+;; outcome before the group is killed, while the processes can still be
+;; examined. An exception in a hook is reported on the current error port
+;; and does not keep the group from being killed.
+(define (wait/cap p timeout-secs [limit-kb mem-limit-kb]
+                  #:tick [tick0 void]
+                  #:before-kill [before-kill0 void])
+  (define ((guarded who f) . args)
+    (with-handlers ([exn:fail? (lambda (e) (eprintf "wait/cap: ~a: ~a\n" who (exn-message e)))])
+      (apply f args)))
+  (define tick (guarded "tick" tick0))
+  (define before-kill (guarded "before-kill" before-kill0))
   (define pgid (subprocess-pid p))
   (define deadline (+ (current-inexact-milliseconds) (* 1000 timeout-secs)))
-  (let loop ([peak 0])
-    (define done (sync/timeout 1 p))
+  (define ticks-per-check (max 1 (inexact->exact (round (/ 1 tick-interval)))))
+  (let loop ([peak 0] [n 1])
+    (define done (sync/timeout tick-interval p))
     (cond
       [done (values 'done peak)]
       [else
-       (define kb (group-footprint-kb pgid))
-       (define pk (max peak kb))
+       (define snap (snapshot))
+       (tick snap)
        (cond
-         [(> kb limit-kb)
-          (subprocess-kill p #t) (sync p) (values 'memlimit pk)]
-         [(> (current-inexact-milliseconds) deadline)
-          (subprocess-kill p #t) (sync p) (values 'timeout pk)]
-         [else (loop pk)])])))
+         [(< n ticks-per-check) (loop peak (add1 n))]
+         [else
+          (define kb (for/sum ([pid (in-list (snapshot-group-pids snap pgid))]) (footprint-kb pid)))
+          (define pk (max peak kb))
+          (define (stop outcome)
+            (before-kill outcome)
+            (subprocess-kill p #t) (sync p) (values outcome pk))
+          (cond
+            [(> kb limit-kb) (stop 'memlimit)]
+            [(> (current-inexact-milliseconds) deadline) (stop 'timeout)]
+            [else (loop pk 1)])])])))

@@ -25,6 +25,7 @@
                 (1/regexp-replace regexp-replace)
                 (1/regexp-replace* regexp-replace*)
                 (1/regexp? regexp?)))
+(define hash2725 (hash))
 (define hash1688
   (hash
    '#vu8(97 108 110 117 109)
@@ -817,46 +818,51 @@
           #f
           (range-within? (cdr range_0) low_0 hi_0))))))
 (define range->list (lambda (range_0) range_0))
-(define cell.1 (unsafe-make-place-local (make-weak-hash)))
+(define cell.1 (unsafe-make-place-local (make-weak-box hash2725)))
 (define range-place-init!
-  (lambda () (unsafe-place-local-set! cell.1 (make-weak-hash))))
+  (lambda () (unsafe-place-local-set! cell.1 (make-weak-box hash2725))))
 (define compile-range
   (lambda (range_0)
-    (let ((or-part_0 (hash-ref (unsafe-place-local-ref cell.1) range_0 #f)))
-      (if or-part_0
-        or-part_0
-        (let ((rng_0 (make-bytes 256 0)))
-          (begin
-            (letrec*
-             ((for-loop_0
-               (|#%name|
-                for-loop
-                (lambda (lst_0)
-                  (if (pair? lst_0)
-                    (let ((p_0 (unsafe-car lst_0)))
-                      (let ((rest_0 (unsafe-cdr lst_0)))
-                        (call-with-values
-                         (lambda ()
-                           (let ((start_0 (car p_0)))
-                             (let ((end_0 (add1 (cdr p_0))))
-                               (let ((start_1 start_0))
-                                 (letrec*
-                                  ((for-loop_1
-                                    (|#%name|
-                                     for-loop
-                                     (lambda (pos_0)
-                                       (if (< pos_0 end_0)
-                                         (begin
-                                           (unsafe-bytes-set! rng_0 pos_0 1)
-                                           (for-loop_1 (+ pos_0 1)))
-                                         (values))))))
-                                  (for-loop_1 start_1))))))
-                         (lambda () (for-loop_0 rest_0)))))
-                    (values))))))
-             (for-loop_0 range_0))
-            (void)
-            (hash-set! (unsafe-place-local-ref cell.1) range_0 rng_0)
-            rng_0))))))
+    (let ((ht_0
+           (let ((or-part_0 (weak-box-value (unsafe-place-local-ref cell.1))))
+             (if or-part_0 or-part_0 hash2725))))
+      (let ((or-part_0 (hash-ref ht_0 range_0 #f)))
+        (if or-part_0
+          or-part_0
+          (let ((rng_0 (make-bytes 256 0)))
+            (begin
+              (letrec*
+               ((for-loop_0
+                 (|#%name|
+                  for-loop
+                  (lambda (lst_0)
+                    (if (pair? lst_0)
+                      (let ((p_0 (unsafe-car lst_0)))
+                        (let ((rest_0 (unsafe-cdr lst_0)))
+                          (call-with-values
+                           (lambda ()
+                             (let ((start_0 (car p_0)))
+                               (let ((end_0 (add1 (cdr p_0))))
+                                 (let ((start_1 start_0))
+                                   (letrec*
+                                    ((for-loop_1
+                                      (|#%name|
+                                       for-loop
+                                       (lambda (pos_0)
+                                         (if (< pos_0 end_0)
+                                           (begin
+                                             (unsafe-bytes-set! rng_0 pos_0 1)
+                                             (for-loop_1 (+ pos_0 1)))
+                                           (values))))))
+                                    (for-loop_1 start_1))))))
+                           (lambda () (for-loop_0 rest_0)))))
+                      (values))))))
+               (for-loop_0 range_0))
+              (void)
+              (unsafe-place-local-set!
+               cell.1
+               (make-weak-box (hash-set ht_0 range_0 rng_0)))
+              rng_0)))))))
 (define rng-in? (lambda (rng_0 v_0) (eq? 1 (unsafe-bytes-ref rng_0 v_0))))
 (define rx:never 'never)
 (define rx:empty 'empty)

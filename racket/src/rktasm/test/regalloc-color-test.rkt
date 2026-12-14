@@ -99,12 +99,13 @@ ASM
         ))
      (define result (run-pipeline fn (make-pipeline-config #:abi arm64-abi)))
      (check-equal? (pipeline-result-errors result) '())
-     (define assignment (alloc-result-assignment (pipeline-result-allocation result)))
-     (define color (reg-om-ref assignment (make-virtual-gpr 'v) #f))
-     (check-not-false color)
+     ;; v 是 x0 的值复制, 可以与 x0 合并 (value-copy.rkt): 按合并表解析
      (define effective-abi
        (multi-class-ig-effective-abi (pipeline-result-interference result)))
-     (check-not-equal? (abi-color->reg effective-abi 'gpr color) 19))
+     (define phys (allocated-phys-reg (pipeline-result-allocation result) effective-abi
+                                      (make-virtual-gpr 'v)))
+     (check-not-false phys)
+     (check-not-equal? phys 19))
 
    (test-case "reserved rewrite scratch registers do not capture virtual coalesces"
      (define fn

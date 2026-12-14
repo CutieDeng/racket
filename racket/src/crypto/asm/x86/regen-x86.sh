@@ -3,10 +3,20 @@
 #   regen-x86.sh regen <kernel>    regenerate rktcrypto_<kernel>_x86.S from asm/x86/<kernel>.asm (Mac or Linux)
 #   regen-x86.sh check [kernel]    regenerate to a temp file and require a byte-identical committed .S
 #   regen-x86.sh gate  [kernel]    x86-64 Linux only: build the C harness against the committed .S,
-#                                  run the differential/KAT, print the BENCH lines (fails on any mismatch)
+#                                  run the differential/KAT, print the BENCH lines (fails on any mismatch).
+#                                  A harness that finds the CPU without the kernel's ISA (it prints
+#                                  "no <ISA>" and exits 2) gives "gate(<kernel>): SKIP", not a failure.
+#                                  Known coverage gap: rows that share a harness are skipped by the
+#                                  harness's strongest ISA check, so on a CPU without AVX-512 / SHA-NI /
+#                                  VAES the fallback kernels chacha20_ssse3, chacha20_ssse3_4,
+#                                  chacha20_avx2, sha256_avx2, gcm_aesni, gcm_aesni_sse and
+#                                  keccak_scalar are not tested either.
 #   regen-x86.sh gensrc [--write] emitted .asm sources (GENSRC table): regenerate from their Racket
 #                                  emitter and require a byte-identical committed .asm (--write: rewrite it)
 #   regen-x86.sh list
+# RKTASM_FLAGS: extra options for the generator (driver/x86-as.rkt), e.g. what to do with the
+# allocator's suspicious records: RKTASM_FLAGS="--suspicious-default error" makes check and regen
+# fail on any of them, RKTASM_FLAGS="--suspicious callee-saved-entry-read=ignore" silences one category.
 # The generator runs on any host (clang cross round trip is optional: RT=1); the gate needs the
 # target ISA (SHA-NI/AES-NI/...) on the running CPU, i.e. lan-11-class hardware.
 set -eu
@@ -48,7 +58,7 @@ NL='
 '
 gen() { # $1=kernel $2=out  (a row's fifth column names the .asm when it is not asm/x86/<kernel>.asm)
   src=$(rows "$1" | cut -d'|' -f5); [ -n "$src" ] || src="asm/x86/$1.asm"
-  ( cd "$ROOT" && "$RACKET" "$RKTASM" ${RT:+--roundtrip} -o "$2" "$src" )
+  ( cd "$ROOT" && "$RACKET" "$RKTASM" ${RT:+--roundtrip} ${RKTASM_FLAGS:-} -o "$2" "$src" )
 }
 cmd=${1:-}; k=${2:-}
 # emitted .asm sources: kernel | emitter (run from racket/src/crypto, output path as its argument)
@@ -60,7 +70,7 @@ case "$cmd" in
   list) rows | cut -d'|' -f1 ;;
   gensrc)
     rc=0
-    IFS=$NL; for row in $GENSRC; do IFS=' 	$NL'
+    IFS=$NL; for row in $GENSRC; do IFS=" 	$NL"
       kk=$(echo "$row" | cut -d'|' -f1); emitter=$(echo "$row" | cut -d'|' -f2); src="asm/x86/$kk.asm"
       if [ "$k" = "--write" ]; then ( cd "$ROOT" && "$RACKET" $emitter "$src" ) && echo "gensrc($kk): wrote $src"; continue; fi
       tmp=$(mktemp "${TMPDIR:-/tmp}/rktasm-x86-gensrc.XXXXXX")
@@ -75,7 +85,7 @@ case "$cmd" in
     gen "$k" "$ROOT/$out" && echo "regen($k): wrote $out" ;;
   check)
     rc=0
-    IFS=$NL; for row in $(rows "$k"); do IFS=' 	$NL'
+    IFS=$NL; for row in $(rows "$k"); do IFS=" 	$NL"
       kk=$(echo "$row" | cut -d'|' -f1); out=$(echo "$row" | cut -d'|' -f2)
       tmp=$(mktemp "${TMPDIR:-/tmp}/rktasm-x86-check.XXXXXX")
       if gen "$kk" "$tmp" && cmp -s "$tmp" "$ROOT/$out"; then echo "check($kk): byte-identical $out"
@@ -85,14 +95,20 @@ case "$cmd" in
   gate)
     case "$(uname -s)-$(uname -m)" in Linux-x86_64) ;; *) echo "gate: needs x86-64 Linux (got $(uname -s)-$(uname -m))"; exit 2 ;; esac
     rc=0
-    IFS=$NL; for row in $(rows "$k"); do IFS=' 	$NL'
+    IFS=$NL; for row in $(rows "$k"); do IFS=" 	$NL"
       kk=$(echo "$row" | cut -d'|' -f1); out=$(echo "$row" | cut -d'|' -f2)
       h=$(echo "$row" | cut -d'|' -f3); deps=$(echo "$row" | cut -d'|' -f4)
       bin=$(mktemp "${TMPDIR:-/tmp}/rktasm-x86-gate.XXXXXX")
       alls=$(rows | cut -d'|' -f2 | sort -u | tr '\n' ' ')   # two rows may share one .S
-      if ( cd "$ROOT" && $CC -O2 -I. -o "$bin" "$h" $alls $deps ) && "$bin" > "$bin.txt" 2>&1; then
-        echo "gate($kk): PASS  $(grep -c '^BENCH' "$bin.txt") BENCH line(s)"; grep '^BENCH\|mismatches' "$bin.txt" | sed 's/^/  /'
-      else echo "gate($kk): FAIL"; sed 's/^/  /' "$bin.txt" 2>/dev/null | tail -8; rc=1; fi
+      if ( cd "$ROOT" && $CC -O2 -I. -o "$bin" "$h" $alls $deps ); then
+        hrc=0; "$bin" > "$bin.txt" 2>&1 || hrc=$?
+        # exit 2 + "no <ISA>": the harnesses' CPU-feature check (test_*_x86.c), not a result
+        if [ "$hrc" -eq 0 ]; then
+          echo "gate($kk): PASS  $(grep -c '^BENCH' "$bin.txt") BENCH line(s)"; grep '^BENCH\|mismatches' "$bin.txt" | sed 's/^/  /'
+        elif [ "$hrc" -eq 2 ] && grep -q '^no ' "$bin.txt"; then
+          echo "gate($kk): SKIP  CPU: $(grep -m1 '^no ' "$bin.txt")"
+        else echo "gate($kk): FAIL  exit $hrc"; sed 's/^/  /' "$bin.txt" | tail -8; rc=1; fi
+      else echo "gate($kk): FAIL  build"; rc=1; fi
       rm -f "$bin" "$bin.txt"
     done; exit $rc ;;
   *) echo "usage: regen-x86.sh {regen <kernel> | check [kernel] | gate [kernel] | gensrc [--write] | list}"; exit 2 ;;

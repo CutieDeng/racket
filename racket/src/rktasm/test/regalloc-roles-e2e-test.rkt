@@ -349,15 +349,15 @@
      (check-true (clang-accepts? asm))
      ;; 评审 3 S-9: 原先只查 clang 收。本机运行: .save 之后改写的值存到 x2, .restore 之后的原值存到 x3
      (cond
-       [(not (and (native-macos-aarch64?) (find-executable-path "clang")))
-        (skip-native "FPR 虚拟寄存器 .save/.restore 的本机运行 (需 macOS/aarch64 与 clang)")]
+       [(not (and (native-aarch64?) (find-executable-path "clang")))
+        (skip-native "FPR 虚拟寄存器 .save/.restore 的本机运行 (需 macOS 或 Linux 的 aarch64 与 clang)")]
        [else
         (call-with-temp-dir
          (lambda (dir)
            (define s-path (build-path dir "vs.s"))
            (define c-path (build-path dir "h.c"))
            (define exe (build-path dir "h"))
-           (write-text s-path (assemble-gnu src #:apple? #t))
+           (write-text s-path (assemble-gnu src #:apple? (eq? native-asm-syntax 'apple)))
            (write-text c-path #<<C
 #include <stdint.h>
 #include <stdio.h>

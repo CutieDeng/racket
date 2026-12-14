@@ -252,11 +252,13 @@ C
   (check-true
    (regexp-match? #rx"\\.globl[ \t]+_?asmp_deflate_raw_fixed" asm)
    "runtime dispatcher should export the stable fixed entry")
+  ;; 不对外可见: Mach-O 写 .private_extern, ELF 写 .hidden; 数据段: __DATA,__data 对 .data
+  (define hidden (if (eq? native-asm-syntax 'apple) "\\.private_extern" "\\.hidden"))
   (check-true
-   (regexp-match? #rx"\\.private_extern[ \t]+_?asmp_deflate_runtime_init" asm)
+   (regexp-match? (regexp (string-append hidden "[ \t]+_?asmp_deflate_runtime_init")) asm)
    "runtime init should be hidden from external linkage")
   (check-true
-   (regexp-match? #rx"\\.private_extern[ \t]+_?asmp_deflate_runtime_detect_features" asm)
+   (regexp-match? (regexp (string-append hidden "[ \t]+_?asmp_deflate_runtime_detect_features")) asm)
    "runtime feature detector should be hidden from external linkage")
   (check-true
    (regexp-match? #rx"\\.weak(?:_definition)?[ \t]+_?asmp_deflate_runtime_detect_features" asm)
@@ -295,10 +297,10 @@ C
    (regexp-match? #rx"str[ \t]+x9, \\[x16\\], #8" asm)
    "runtime setter should update selected target slots with a compact loop")
   (check-true
-   (regexp-match? #rx"\\.section __DATA,__data" asm)
-   "runtime feature word should live in the Apple data section")
+   (regexp-match? (if (eq? native-asm-syntax 'apple) #rx"\\.section __DATA,__data" #rx"\\.section \\.data") asm)
+   "runtime feature word should live in the data section")
   (check-true
-   (regexp-match? #rx"_asmp_deflate_runtime_features:" asm)
+   (regexp-match? (regexp (string-append "(?m:^" (native-c-symbol "asmp_deflate_runtime_features") ":)")) asm)
    "runtime feature word should be emitted as a symbol")
   (check-true
    (regexp-match? #rx"\\.8byte 1" asm)
@@ -326,7 +328,7 @@ C
 
    (test-case "runtime selector switches stable raw-deflate API between word and NEON implementations"
      (cond
-       [(not (native-macos-aarch64?))
+       [(not (native-aarch64?))
         (skip-native (format "native deflate runtime dispatch on ~a/~a"
                 (system-type 'os)
                 (system-type 'arch)))]
@@ -350,15 +352,15 @@ C
              #:exists 'truncate/replace
              (lambda (out) (display override-harness-source out)))
            (let ([code (assemble word-extend-source
-                                 #:input-syntax 'gnu #:asm-syntax 'apple #:elim? #t
+                                 #:input-syntax 'gnu #:asm-syntax native-asm-syntax #:elim? #t
                                  #:output word-asm-path)])
              (unless (zero? code) (error 'runtime-dispatch "assemble failed: ~a" code)))
            (let ([code (assemble neon-extend-source
-                                 #:input-syntax 'gnu #:asm-syntax 'apple #:elim? #t
+                                 #:input-syntax 'gnu #:asm-syntax native-asm-syntax #:elim? #t
                                  #:output neon-asm-path)])
              (unless (zero? code) (error 'runtime-dispatch "assemble failed: ~a" code)))
            (let ([code (assemble runtime-dispatch-source
-                                 #:input-syntax 'gnu #:asm-syntax 'apple #:elim? #t
+                                 #:input-syntax 'gnu #:asm-syntax native-asm-syntax #:elim? #t
                                  #:public-c-header header-path #:output runtime-asm-path)])
              (unless (zero? code) (error 'runtime-dispatch "assemble failed: ~a" code)))
            (check-runtime-dispatch-asm runtime-asm-path)

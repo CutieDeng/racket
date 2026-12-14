@@ -1159,10 +1159,236 @@
 ;; so entry identity and GC registration carry over.  The old arrays
 ;; stay intact until the rebuild completes, so an escape from a user
 ;; hash procedure cannot corrupt the table.
+;;
+;; The hash procedure of an equal-based table is user code, and it can
+;; change this table (insert, remove, clear).  A change made while
+;; entries are being copied would be overwritten when the new arrays
+;; are installed, so for those kinds all hash codes are computed first,
+;; under the same stamp check that a locate uses, and the copy that
+;; follows runs no user code.  When a hash procedure did change the
+;; table, nothing is rebuilt and the result is #f: the table may no
+;; longer need a rebuild, and the key being inserted may now be
+;; present, so the caller has to start over from its locate.  The
+;; result is #t when the table was rebuilt.  The eq and eqv hash
+;; functions run no user code, so those kinds hash while copying.
+;;
+;; A plain equal table (kind 2) usually holds only keys whose
+;; `equal-hash-code` runs no user code either (see
+;; `swisstable-plain-hash-key?`), so it first tries to hash while
+;; copying, too; the copy gives up at the first other key, having
+;; changed nothing in the table, and the two steps above take over.
+;; Kinds 3 and 4 always take the two steps: `key-equal-hash-code`
+;; honors an equality-wrap redirection, which can run user code for any
+;; key.
 (define (swisstable-rehash! st
         ) ; end swisstable-rehash!
-  (swisstable-bump! st
-  ) ; end swisstable-bump!
+  (let ([kind (swisstable-kind-code st
+              ) ; end swisstable-kind-code
+        ] ; end kind
+       ) ; end let args
+    (cond
+      [(fx< kind 2
+       ) ; end fx<
+       (swisstable-rehash-copy! st #f #f
+       ) ; end swisstable-rehash-copy!
+      ] ; end clause
+      [(and (fx= kind 2
+            ) ; end fx=
+            (swisstable-rehash-copy! st #f #t
+            ) ; end swisstable-rehash-copy!
+       ) ; end and
+       #t
+      ] ; end clause
+      [else
+       (let* ([s0 (swisstable-stamp st
+                  ) ; end swisstable-stamp
+              ] ; end s0
+              [hashes (swisstable-rehash-hashes st s0
+                      ) ; end swisstable-rehash-hashes
+              ] ; end hashes
+             ) ; end let* args
+         (and hashes
+              (swisstable-rehash-copy! st hashes #f
+              ) ; end swisstable-rehash-copy!
+         ) ; end and
+       ) ; end let*
+      ] ; end else
+    ) ; end cond
+  ) ; end let
+) ; end define
+
+;; Keys for which `equal-hash-code` runs no user code: each of these
+;; types is hashed by `equal-hash-loop` or `number-hash` in
+;; "hash-code.ss" with arithmetic and Chez Scheme primitives only (a
+;; keyword through `eq-hash-code`).  Complex numbers and the container
+;; types are left out, as is anything that could be a struct or an
+;; impersonator.
+(define-syntax swisstable-plain-hash-key?
+  (syntax-rules (
+                ) ; end literals
+    [(_ key
+     ) ; end pattern
+     (or (fixnum? key
+         ) ; end fixnum?
+         (string? key
+         ) ; end string?
+         (symbol? key
+         ) ; end symbol?
+         (flonum? key
+         ) ; end flonum?
+         (char? key
+         ) ; end char?
+         (bytevector? key
+         ) ; end bytevector?
+         (bignum? key
+         ) ; end bignum?
+         (ratnum? key
+         ) ; end ratnum?
+         (boolean? key
+         ) ; end boolean?
+         (null? key
+         ) ; end null?
+         (keyword? key
+         ) ; end keyword?
+     ) ; end or
+    ] ; end clause
+  ) ; end syntax-rules
+) ; end define-syntax
+
+;; The hash code for the key of slot `i` during the copy of a rebuild,
+;; or #f when the copy has to give up: only plain keys are allowed and
+;; this one is not.  For a fixnum and for a string, the plain keys that
+;; matter most, the code is computed by the function that
+;; `equal-hash-loop` in "hash-code.ss" uses for the type, which gives
+;; the result of `equal-hash-code` without its dispatch; the two have
+;; to stay in step.
+(define-syntax swisstable-rehash-key-hash
+  (syntax-rules (
+                ) ; end literals
+    [(_ st hashes plain-only? i key
+     ) ; end pattern
+     (cond
+       [hashes (#3%fxvector-ref hashes i
+               ) ; end fxvector-ref
+       ] ; end clause
+       [(not plain-only?
+        ) ; end not
+        (swisstable-hash-for st key
+        ) ; end swisstable-hash-for
+       ] ; end clause
+       [(fixnum? key
+        ) ; end fixnum?
+        (swisstable-mix (number-hash key
+                        ) ; end number-hash
+        ) ; end swisstable-mix
+       ] ; end clause
+       [(string? key
+        ) ; end string?
+        (swisstable-mix (string-hash key
+                        ) ; end string-hash
+        ) ; end swisstable-mix
+       ] ; end clause
+       [(swisstable-plain-hash-key? key
+        ) ; end swisstable-plain-hash-key?
+        (swisstable-equal-hash key
+        ) ; end swisstable-equal-hash
+       ] ; end clause
+       [else #f
+       ] ; end else
+     ) ; end cond
+    ] ; end clause
+  ) ; end syntax-rules
+) ; end define-syntax
+
+;; Hash codes of the live entries, indexed by slot, or #f as soon as a
+;; hash procedure has changed the layout (the stamp is no longer `s0`).
+;; The arrays read here are the ones current at entry; they stay valid
+;; objects even when a hash procedure replaces them.
+(define (swisstable-rehash-hashes st s0
+        ) ; end swisstable-rehash-hashes
+  (let* ([ctrl (swisstable-ctrl st
+               ) ; end swisstable-ctrl
+         ] ; end ctrl
+         [slots (swisstable-slots st
+                ) ; end swisstable-slots
+         ] ; end slots
+         [cap (swisstable-capacity st
+              ) ; end swisstable-capacity
+         ] ; end cap
+         [weakness (swisstable-weakness-code st
+                   ) ; end swisstable-weakness-code
+         ] ; end weakness
+         [hashes (make-fxvector cap 0
+                 ) ; end make-fxvector
+         ] ; end hashes
+        ) ; end let* args
+    (let loop ([i 0
+               ] ; end i
+              ) ; end loop args
+      (cond
+        [(fx= i cap
+         ) ; end fx=
+         hashes
+        ] ; end clause
+        [(fx>= (#3%bytevector-u8-ref ctrl i
+               ) ; end bytevector-u8-ref
+               #x80
+         ) ; end fx>=
+         (loop (fx+ i 1
+               ) ; end fx+
+         ) ; end loop
+        ] ; end clause
+        [else
+         (let ([content (#3%vector-ref slots (fxsll i 1
+                                             ) ; end fxsll
+                        ) ; end vector-ref
+               ] ; end content
+              ) ; end let args
+           (cond
+             [(fx= weakness 0
+              ) ; end fx=
+              (#3%fxvector-set! hashes i (swisstable-hash-for st content
+                                         ) ; end swisstable-hash-for
+              ) ; end fxvector-set!
+             ] ; end clause
+             [(swisstable-cell-dead? content
+              ) ; end swisstable-cell-dead?
+              (void
+              ) ; end void
+             ] ; end clause
+             [else
+              (#3%fxvector-set! hashes i (swisstable-hash-for st (car content
+                                                                 ) ; end car
+                                         ) ; end swisstable-hash-for
+              ) ; end fxvector-set!
+             ] ; end else
+           ) ; end cond
+           (and (fx= s0 (swisstable-stamp st
+                        ) ; end swisstable-stamp
+                ) ; end fx=
+                (loop (fx+ i 1
+                      ) ; end fx+
+                ) ; end loop
+           ) ; end and
+         ) ; end let
+        ] ; end else
+      ) ; end cond
+    ) ; end let
+  ) ; end let*
+) ; end define
+
+;; The copy of a rebuild.  `hashes` is the result of
+;; `swisstable-rehash-hashes` for the current layout, or #f to hash
+;; while copying: every key when `plain-only?` is #f (a kind whose hash
+;; function runs no user code), and otherwise only as long as the keys
+;; are plain ones.  The result is #t when the table was rebuilt and #f
+;; when the copy gave up.  The table is not changed in any way, the
+;; stamp and the count included, before the new arrays are complete, so
+;; giving up leaves no trace; that holds for a weak table, too, where a
+;; collection during the copy only clears cells that the old arrays
+;; still hold.
+(define (swisstable-rehash-copy! st hashes plain-only?
+        ) ; end swisstable-rehash-copy!
   (let* ([old-ctrl (swisstable-ctrl st
                    ) ; end swisstable-ctrl
          ] ; end old-ctrl
@@ -1201,95 +1427,122 @@
                      ) ; end swisstable-make-slots
           ] ; end new-slots
          ) ; end let args
-      (let loop ([i 0
-                 ] ; end i
-                 [live 0
-                 ] ; end live
-                ) ; end loop args
-        (cond
-          [(fx= i old-cap
-           ) ; end fx=
-           (swisstable-count-set! st live
-           ) ; end swisstable-count-set!
-          ] ; end clause
-          [(fx>= (#3%bytevector-u8-ref old-ctrl i
-                 ) ; end bytevector-u8-ref
-                 #x80
-           ) ; end fx>=
-           (loop (fx+ i 1
-                 ) ; end fx+
-                 live
-           ) ; end loop
-          ] ; end clause
-          [(fx= weakness 0
-           ) ; end fx=
-           (let ([key (#3%vector-ref old-slots (fxsll i 1
-                                               ) ; end fxsll
-                      ) ; end vector-ref
-                 ] ; end key
-                ) ; end let args
-             (swisstable-insert-fresh! new-ctrl
-                                       new-slots
-                                       new-cap
-                                       key
-                                       (#3%vector-ref old-slots (fx+ (fxsll i 1
-                                                                     ) ; end fxsll
-                                                                     1
-                                                                ) ; end fx+
-                                       ) ; end vector-ref
-                                       (swisstable-hash-for st key
-                                       ) ; end swisstable-hash-for
-             ) ; end swisstable-insert-fresh!
-             (loop (fx+ i 1
-                   ) ; end fx+
-                   (fx+ live 1
-                   ) ; end fx+
-             ) ; end loop
-           ) ; end let
-          ] ; end clause
-          [else
-           (let ([cell (#3%vector-ref old-slots (fxsll i 1
-                                                ) ; end fxsll
-                       ) ; end vector-ref
-                 ] ; end cell
-                ) ; end let args
-             (if (swisstable-cell-dead? cell
-                 ) ; end swisstable-cell-dead?
-                 (loop (fx+ i 1
-                       ) ; end fx+
-                       live
-                 ) ; end loop
-                 (begin
-                   (swisstable-insert-fresh! new-ctrl
-                                             new-slots
-                                             new-cap
-                                             cell
-                                             swisstable-hole
-                                             (swisstable-hash-for st (car cell
-                                                                     ) ; end car
-                                             ) ; end swisstable-hash-for
-                   ) ; end swisstable-insert-fresh!
-                   (loop (fx+ i 1
-                         ) ; end fx+
-                         (fx+ live 1
-                         ) ; end fx+
-                   ) ; end loop
-                 ) ; end begin
-             ) ; end if
-           ) ; end let
-          ] ; end else
-        ) ; end cond
+      ;; the number of entries copied, or #f for giving up
+      (let ([live
+             (let loop ([i 0
+                        ] ; end i
+                        [live 0
+                        ] ; end live
+                       ) ; end loop args
+               (cond
+                 [(fx= i old-cap
+                  ) ; end fx=
+                  live
+                 ] ; end clause
+                 [(fx>= (#3%bytevector-u8-ref old-ctrl i
+                        ) ; end bytevector-u8-ref
+                        #x80
+                  ) ; end fx>=
+                  (loop (fx+ i 1
+                        ) ; end fx+
+                        live
+                  ) ; end loop
+                 ] ; end clause
+                 [(fx= weakness 0
+                  ) ; end fx=
+                  (let* ([key (#3%vector-ref old-slots (fxsll i 1
+                                                       ) ; end fxsll
+                              ) ; end vector-ref
+                         ] ; end key
+                         [h (swisstable-rehash-key-hash st hashes plain-only? i key
+                            ) ; end swisstable-rehash-key-hash
+                         ] ; end h
+                        ) ; end let* args
+                    (and h
+                         (begin
+                           (swisstable-insert-fresh! new-ctrl
+                                                     new-slots
+                                                     new-cap
+                                                     key
+                                                     (#3%vector-ref old-slots (fx+ (fxsll i 1
+                                                                                   ) ; end fxsll
+                                                                                   1
+                                                                              ) ; end fx+
+                                                     ) ; end vector-ref
+                                                     h
+                           ) ; end swisstable-insert-fresh!
+                           (loop (fx+ i 1
+                                 ) ; end fx+
+                                 (fx+ live 1
+                                 ) ; end fx+
+                           ) ; end loop
+                         ) ; end begin
+                    ) ; end and
+                  ) ; end let*
+                 ] ; end clause
+                 [else
+                  (let ([cell (#3%vector-ref old-slots (fxsll i 1
+                                                       ) ; end fxsll
+                              ) ; end vector-ref
+                        ] ; end cell
+                       ) ; end let args
+                    (if (swisstable-cell-dead? cell
+                        ) ; end swisstable-cell-dead?
+                        (loop (fx+ i 1
+                              ) ; end fx+
+                              live
+                        ) ; end loop
+                        (let* ([key (car cell
+                                    ) ; end car
+                               ] ; end key
+                               [h (swisstable-rehash-key-hash st hashes plain-only? i key
+                                  ) ; end swisstable-rehash-key-hash
+                               ] ; end h
+                              ) ; end let* args
+                          (and h
+                               (begin
+                                 (swisstable-insert-fresh! new-ctrl
+                                                           new-slots
+                                                           new-cap
+                                                           cell
+                                                           swisstable-hole
+                                                           h
+                                 ) ; end swisstable-insert-fresh!
+                                 (loop (fx+ i 1
+                                       ) ; end fx+
+                                       (fx+ live 1
+                                       ) ; end fx+
+                                 ) ; end loop
+                               ) ; end begin
+                          ) ; end and
+                        ) ; end let*
+                    ) ; end if
+                  ) ; end let
+                 ] ; end else
+               ) ; end cond
+             ) ; end let
+            ] ; end live
+           ) ; end let args
+        (and live
+             (begin
+               (swisstable-bump! st
+               ) ; end swisstable-bump!
+               (swisstable-count-set! st live
+               ) ; end swisstable-count-set!
+               (swisstable-ctrl-set! st new-ctrl
+               ) ; end swisstable-ctrl-set!
+               (swisstable-slots-set! st new-slots
+               ) ; end swisstable-slots-set!
+               (swisstable-capacity-set! st new-cap
+               ) ; end swisstable-capacity-set!
+               (swisstable-deleted-set! st 0
+               ) ; end swisstable-deleted-set!
+               (swisstable-swept-epoch-set! st swisstable-gc-epoch
+               ) ; end swisstable-swept-epoch-set!
+               #t
+             ) ; end begin
+        ) ; end and
       ) ; end let
-      (swisstable-ctrl-set! st new-ctrl
-      ) ; end swisstable-ctrl-set!
-      (swisstable-slots-set! st new-slots
-      ) ; end swisstable-slots-set!
-      (swisstable-capacity-set! st new-cap
-      ) ; end swisstable-capacity-set!
-      (swisstable-deleted-set! st 0
-      ) ; end swisstable-deleted-set!
-      (swisstable-swept-epoch-set! st swisstable-gc-epoch
-      ) ; end swisstable-swept-epoch-set!
     ) ; end let
   ) ; end let*
 ) ; end define
@@ -1434,7 +1687,10 @@
 ;; Place a key known to be absent: one C probe finds a reusable
 ;; tombstone or the target empty slot (see prim5.c for the return
 ;; encoding); the load-factor check runs before an empty slot is
-;; consumed.
+;; consumed.  The result is #t when the key was placed, or #f when a
+;; rebuild was needed and a hash procedure changed the table instead
+;; (see `swisstable-rehash!`): the key may then be present, so the
+;; caller must locate it again.
 (define (swisstable-insert-absent! st key val h
         ) ; end swisstable-insert-absent!
   (let retry (
@@ -1508,19 +1764,21 @@
                   (fx* 7 cap
                   ) ; end fx*
              ) ; end fx>
+             (and (swisstable-rehash! st
+                  ) ; end swisstable-rehash!
+                  (retry
+                  ) ; end retry
+             ) ; end and
              (begin
-               (swisstable-rehash! st
-               ) ; end swisstable-rehash!
-               (retry
-               ) ; end retry
+               (place! (fxsrl (fx- (fx- r
+                                   ) ; end fx-
+                                   3
+                              ) ; end fx-
+                              1
+                       ) ; end fxsrl
+               ) ; end place!
+               #t
              ) ; end begin
-             (place! (fxsrl (fx- (fx- r
-                                 ) ; end fx-
-                                 3
-                            ) ; end fx-
-                            1
-                     ) ; end fxsrl
-             ) ; end place!
          ) ; end if
         ] ; end clause
         [else
@@ -1536,12 +1794,11 @@
                                           1
                                      ) ; end fx-
          ) ; end swisstable-deleted-set!
+         #t
         ] ; end else
       ) ; end cond
     ) ; end let*
   ) ; end let
-  (void
-  ) ; end void
 ) ; end define
 
 ;; Narrow-platform substitute for the C find-slot probe's negative
@@ -1770,6 +2027,9 @@
                   ) ; end fx*
              ) ; end fx>
              (begin
+               ;; the result is always #t here: this path serves the
+               ;; eq and eqv kinds, whose rebuild runs no user code;
+               ;; the retry probes the new arrays for the key again
                (swisstable-rehash! st
                ) ; end swisstable-rehash!
                (retry
@@ -1806,23 +2066,41 @@
 
 ;; Insert for equal tables and non-immediate eqv keys: the locate
 ;; step (with user-level comparisons) establishes presence/absence,
-;; then absent keys are placed without further comparisons.
-(define (swisstable-compare-set! st key val h i
-        ) ; end swisstable-compare-set!
-  (if (fx>= i 0
-      ) ; end fx>=
-      (begin
-        (swisstable-overwrite! st i val
-        ) ; end swisstable-overwrite!
-        i
-      ) ; end begin
-      (begin
-        (swisstable-insert-absent! st key val h
-        ) ; end swisstable-insert-absent!
-        -1
-      ) ; end begin
-  ) ; end if
-) ; end define
+;; then absent keys are placed without further comparisons.  When the
+;; placement needed a rebuild and a hash procedure changed the table,
+;; absence is no longer established, so the locate runs again; as with
+;; a locate, a hash procedure that changes the table every time loops.
+(define-syntax swisstable-compare-set!
+  (syntax-rules (
+                ) ; end literals
+    [(_ st key val h locate
+     ) ; end pattern
+     (let retry (
+                ) ; end retry args
+       (let ([i (locate st key h
+                ) ; end locate
+             ] ; end i
+            ) ; end let args
+         (cond
+           [(fx>= i 0
+            ) ; end fx>=
+            (swisstable-overwrite! st i val
+            ) ; end swisstable-overwrite!
+            i
+           ] ; end clause
+           [(swisstable-insert-absent! st key val h
+            ) ; end swisstable-insert-absent!
+            -1
+           ] ; end clause
+           [else (retry
+                 ) ; end retry
+           ] ; end else
+         ) ; end cond
+       ) ; end let
+     ) ; end let
+    ] ; end clause
+  ) ; end syntax-rules
+) ; end define-syntax
 
 (define (swisstable-do-set! st key val
         ) ; end swisstable-do-set!
@@ -1845,9 +2123,7 @@
              ) ; end swisstable-eqv-immediate?
              (swisstable-eq-like-set! st key val h
              ) ; end swisstable-eq-like-set!
-             (swisstable-compare-set! st key val h
-                                      (swisstable-locate-eqv-slow st key h
-                                      ) ; end swisstable-locate-eqv-slow
+             (swisstable-compare-set! st key val h swisstable-locate-eqv-slow
              ) ; end swisstable-compare-set!
          ) ; end if
        ) ; end let
@@ -1857,9 +2133,7 @@
                 ) ; end swisstable-equal-hash
              ] ; end h
             ) ; end let args
-         (swisstable-compare-set! st key val h
-                                  (swisstable-locate-equal-slow st key h
-                                  ) ; end swisstable-locate-equal-slow
+         (swisstable-compare-set! st key val h swisstable-locate-equal-slow
          ) ; end swisstable-compare-set!
        ) ; end let
       ] ; end clause
@@ -1868,9 +2142,7 @@
                 ) ; end swisstable-keyequal-hash
              ] ; end h
             ) ; end let args
-         (swisstable-compare-set! st key val h
-                                  (swisstable-locate-keyequal-slow st key h
-                                  ) ; end swisstable-locate-keyequal-slow
+         (swisstable-compare-set! st key val h swisstable-locate-keyequal-slow
          ) ; end swisstable-compare-set!
        ) ; end let
       ] ; end clause
@@ -1879,9 +2151,7 @@
                 ) ; end swisstable-keyalw-hash
              ] ; end h
             ) ; end let args
-         (swisstable-compare-set! st key val h
-                                  (swisstable-locate-keyalw-slow st key h
-                                  ) ; end swisstable-locate-keyalw-slow
+         (swisstable-compare-set! st key val h swisstable-locate-keyalw-slow
          ) ; end swisstable-compare-set!
        ) ; end let
       ] ; end else
@@ -2586,6 +2856,10 @@
 ) ; end define
 
 ;; Fresh backend table with the same kind and copies of all entries.
+;; The result of `swisstable-insert-absent!` is ignored: it is #f only
+;; when a hash procedure changed the table being filled, and the new
+;; table is not reachable by user code before it is returned, so its
+;; stamp changes only here.
 (define (swisstable-table-copy st
         ) ; end swisstable-table-copy
   (let ([new-st (swisstable-make-hash-backend (swisstable-kind-code st

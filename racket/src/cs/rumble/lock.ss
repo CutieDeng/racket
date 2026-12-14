@@ -4,16 +4,19 @@
 ;; Returns #t when acquired, #f when interrupted (see `with-hash-lock`)
 (define scheduler-lock-acquire (lambda (l) #t))
 (define scheduler-lock-release (lambda (l) (#%void)))
-;; The continuation attachment for a `break-enabled-key` mark whose
-;; value is a thread cell that the scheduler treats as "breaks
-;; disabled"; attachments are never mutated, so one pair is shared
+;; The continuation attachment for a lock region: a mark frame that
+;; maps `break-enabled-key` to a thread cell that the scheduler treats
+;; as "breaks disabled", and that maps the scheduler's own region key
+;; to #t; a mark frame is never mutated, so one is shared
 (define scheduler-lock-break-mark #f)
 
-(define (set-scheduler-lock-callbacks! make acquire release break-cell)
+(define (set-scheduler-lock-callbacks! make acquire release break-cell region-key)
   (set! make-scheduler-lock make)
   (set! scheduler-lock-acquire acquire)
   (set! scheduler-lock-release release)
-  (set! scheduler-lock-break-mark (cons break-enabled-key break-cell)))
+  (set! scheduler-lock-break-mark (mark-frame-update (cons break-enabled-key break-cell)
+                                                     region-key
+                                                     #t)))
 
 ;; Use `with-global-lock` to guard against both engine-based
 ;; concurrency and Scheme thread concurrency.
@@ -183,7 +186,11 @@
 ;; and every later operation on the table would block. So breaks are
 ;; disabled, through the `break-enabled-key` mark, from before the
 ;; wait until after the release; a break that arrives meanwhile is
-;; delivered by the transition hook after the region. Disabling
+;; delivered by the transition hook after the region. Code in a key
+;; procedure can install a `break-enabled-key` mark of its own that
+;; enables breaks, so the region's frame also has a mark for a key
+;; that only the scheduler knows, and the scheduler does not deliver a
+;; break anywhere inside a frame with that mark. Disabling
 ;; before the wait closes the gap between taking the lock and
 ;; entering the region, including a lock handed over to a blocked
 ;; waiter. A blocked wait stays breakable: when a break interrupts

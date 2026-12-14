@@ -6020,5 +6020,267 @@
   ) ; end err/rt-test
 ) ; end let
 
+;; the same for a continuation captured outside the body of a `for/sek`
+;; form: in a `#:when` or `#:break` guard, in the sequence expression of
+;; a nested clause, or in the sequence itself (the result used to be
+;; (a b a b c) for a guard captured at the first of (a b c) and resumed
+;; at the third)
+(let (
+     ) ; end bindings
+  ;; a procedure that captures its continuation when first called and
+  ;; resumes it, once, when called for the third time
+  (define (make-point
+          ) ; end make-point
+    (define k #f
+    ) ; end define
+    (define calls 0
+    ) ; end define
+    (define jumped? #f
+    ) ; end define
+    (lambda (
+            ) ; end formals
+      (set! calls (add1 calls
+                  ) ; end add1
+      ) ; end set!
+      (when (= calls 1
+            ) ; end =
+        (let/cc c (set! k c
+                  ) ; end set!
+        ) ; end let/cc
+      ) ; end when
+      (when (and (>= calls 3
+                 ) ; end >=
+                 (not jumped?
+                 ) ; end not
+            ) ; end and
+        (set! jumped? #t
+        ) ; end set!
+        (k 'again
+        ) ; end k
+      ) ; end when
+      #t
+    ) ; end lambda
+  ) ; end define
+  (err/rt-test (let ([point (make-point
+                            ) ; end make-point
+                     ] ; end point
+                    ) ; end bindings
+                 (for/sek ([x '(a b c)
+                           ] ; end clause
+                           #:when (point
+                                  ) ; end point
+                          ) ; end clauses
+                   x
+                 ) ; end for/sek
+               ) ; end let
+               exn:fail:contract?
+               #rx"^for/sek: continuation re-entered"
+  ) ; end err/rt-test
+  (err/rt-test (let ([point (make-point
+                            ) ; end make-point
+                     ] ; end point
+                    ) ; end bindings
+                 (for/sek ([x '(a b c)
+                           ] ; end clause
+                          ) ; end clauses
+                   #:break (not (point
+                                ) ; end point
+                           ) ; end not
+                   x
+                 ) ; end for/sek
+               ) ; end let
+               exn:fail:contract?
+               #rx"^for/sek: continuation re-entered"
+  ) ; end err/rt-test
+  (err/rt-test (let ([point (make-point
+                            ) ; end make-point
+                     ] ; end point
+                    ) ; end bindings
+                 (for*/sek ([x '(a b c)
+                            ] ; end clause
+                            [y (begin
+                                 (point
+                                 ) ; end point
+                                 (list x
+                                 ) ; end list
+                               ) ; end begin
+                            ] ; end clause
+                           ) ; end clauses
+                   y
+                 ) ; end for*/sek
+               ) ; end let
+               exn:fail:contract?
+               #rx"^for[*]/sek: continuation re-entered"
+  ) ; end err/rt-test
+  (err/rt-test (let ([point (make-point
+                            ) ; end make-point
+                     ] ; end point
+                    ) ; end bindings
+                 (for/mutable-sek ([x '(a b c)
+                                   ] ; end clause
+                                   #:break (not (point
+                                                ) ; end point
+                                           ) ; end not
+                                  ) ; end clauses
+                   x
+                 ) ; end for/mutable-sek
+               ) ; end let
+               exn:fail:contract?
+               #rx"^for/mutable-sek: continuation re-entered"
+  ) ; end err/rt-test
+  (err/rt-test (let ([point (make-point
+                            ) ; end make-point
+                     ] ; end point
+                    ) ; end bindings
+                 (for*/mutable-sek ([x '(a b c)
+                                    ] ; end clause
+                                    #:when (point
+                                           ) ; end point
+                                    [y '(1)
+                                    ] ; end clause
+                                   ) ; end clauses
+                   (cons x y
+                   ) ; end cons
+                 ) ; end for*/mutable-sek
+               ) ; end let
+               exn:fail:contract?
+               #rx"^for[*]/mutable-sek: continuation re-entered"
+  ) ; end err/rt-test
+  (err/rt-test (let ([point (make-point
+                            ) ; end make-point
+                     ] ; end point
+                    ) ; end bindings
+                 (for/sek ([x (in-producer (let ([l '(a b c stop)
+                                                 ] ; end l
+                                                ) ; end bindings
+                                             (lambda (
+                                                     ) ; end formals
+                                               (point
+                                               ) ; end point
+                                               (begin0
+                                                 (car l
+                                                 ) ; end car
+                                                 (set! l (cdr l
+                                                         ) ; end cdr
+                                                 ) ; end set!
+                                               ) ; end begin0
+                                             ) ; end lambda
+                                           ) ; end let
+                                           'stop
+                              ) ; end in-producer
+                           ] ; end clause
+                          ) ; end clauses
+                   x
+                 ) ; end for/sek
+               ) ; end let
+               exn:fail:contract?
+               #rx"^for/sek: continuation re-entered"
+  ) ; end err/rt-test
+  ;; guards and nested clauses without a continuation
+  (test '((1 . a) (1 . b) (3 . a) (3 . b))
+        sek->list
+        (for*/sek ([x '(1 2 3)
+                   ] ; end clause
+                   #:when (odd? x
+                          ) ; end odd?
+                   [y '(a b)
+                   ] ; end clause
+                  ) ; end clauses
+          (cons x y
+          ) ; end cons
+        ) ; end for*/sek
+  ) ; end test
+  (test '(1 2)
+        mutable-sek->list
+        (for/mutable-sek ([x '(1 2 3 4)
+                          ] ; end clause
+                          #:break (= x 3
+                                  ) ; end =
+                         ) ; end clauses
+          x
+        ) ; end for/mutable-sek
+  ) ; end test
+) ; end let
+
+;; `sequence->mutable-sek` returns the sek that it builds, so a
+;; continuation of the sequence that is re-entered after the result was
+;; returned must not add to it; one captured where the sequence reports
+;; its end has the index of the next element, which is the length (the
+;; returned sek used to become (1 2 3 3))
+(let (
+     ) ; end bindings
+  ;; `note-first` receives the result when it is first returned
+  (define (convert-and-re-enter note-first
+          ) ; end convert-and-re-enter
+    (define k #f
+    ) ; end define
+    (define n 0
+    ) ; end define
+    (define seq (in-producer (lambda (
+                                     ) ; end formals
+                               (set! n (add1 n
+                                       ) ; end add1
+                               ) ; end set!
+                               (when (and (= n 4
+                                          ) ; end =
+                                          (not k
+                                          ) ; end not
+                                     ) ; end and
+                                 (let/cc c (set! k c
+                                           ) ; end set!
+                                 ) ; end let/cc
+                               ) ; end when
+                               (if (> n 3
+                                   ) ; end >
+                                   'stop
+                                   n
+                               ) ; end if
+                             ) ; end lambda
+                             'stop
+                ) ; end in-producer
+    ) ; end define
+    (define re-entered? #f
+    ) ; end define
+    (define r (sequence->mutable-sek seq
+              ) ; end sequence->mutable-sek
+    ) ; end define
+    (unless re-entered?
+      (set! re-entered? #t
+      ) ; end set!
+      (note-first r
+      ) ; end note-first
+      (set! n 3
+      ) ; end set!
+      (k #f
+      ) ; end k
+    ) ; end unless
+    r
+  ) ; end define
+  (err/rt-test (convert-and-re-enter void
+               ) ; end convert-and-re-enter
+               exn:fail:contract?
+               #rx"^sequence->mutable-sek: continuation re-entered"
+  ) ; end err/rt-test
+  (test '(1 2 3)
+        'sequence->mutable-sek-result-kept
+        (let ([first-result #f
+              ] ; end first-result
+             ) ; end bindings
+          (with-handlers ([exn:fail:contract? void
+                          ] ; end clause
+                         ) ; end handlers
+            (convert-and-re-enter (lambda (r
+                                          ) ; end r
+                                    (set! first-result r
+                                    ) ; end set!
+                                  ) ; end lambda
+            ) ; end convert-and-re-enter
+          ) ; end with-handlers
+          (mutable-sek->list first-result
+          ) ; end mutable-sek->list
+        ) ; end let
+  ) ; end test
+) ; end let
+
 (report-errs
 ) ; end report-errs
