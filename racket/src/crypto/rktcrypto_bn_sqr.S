@@ -684,7 +684,14 @@ Lbn_sqr_mont_8w$Lzero:
 
 .globl bn_sqr_mont_8w
 .p2align 4
+# if defined(__ELF__)
 .type bn_sqr_mont_8w, %function
+# elif defined(_WIN32)
+.def bn_sqr_mont_8w
+.scl 2
+.type 32
+.endef
+# endif
 bn_sqr_mont_8w:
 .Lbn_sqr_mont_8w$entry:
     mov x5, x4    // num (words)
@@ -1325,6 +1332,8 @@ bn_sqr_mont_8w:
     stp xzr, xzr, [x2, #32]
     stp xzr, xzr, [x2, #48]
     b .Lbn_sqr_mont_8w$Lzero_start
+# if defined(__ELF__)
 .size bn_sqr_mont_8w, .-bn_sqr_mont_8w
+# endif
 # endif
 #endif

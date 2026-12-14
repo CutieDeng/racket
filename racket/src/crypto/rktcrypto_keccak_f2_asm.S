@@ -178,7 +178,14 @@ Lkeccak_f2_asm$round:
 
 .globl keccak_f2_asm
 .p2align 2
+# if defined(__ELF__)
 .type keccak_f2_asm, %function
+# elif defined(_WIN32)
+.def keccak_f2_asm
+.scl 2
+.type 32
+.endef
+# endif
 keccak_f2_asm:
 .Lkeccak_f2_asm$entry:
     stp x29, x30, [sp, #-144]!
@@ -327,6 +334,8 @@ keccak_f2_asm:
     ldp q8, q9, [sp, #16]
     ldp x29, x30, [sp], #144
     ret
+# if defined(__ELF__)
 .size keccak_f2_asm, .-keccak_f2_asm
+# endif
 # endif
 #endif

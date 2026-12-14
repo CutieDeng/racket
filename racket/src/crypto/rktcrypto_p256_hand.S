@@ -768,7 +768,14 @@ Lmont_sqrn_p256$sqloop:
 
 
 .p2align 2
+# if defined(__ELF__)
 .type p256_mul, %function
+# elif defined(_WIN32)
+.def p256_mul
+.scl 2
+.type 32
+.endef
+# endif
 p256_mul:
 .Lp256_mul$entry:
     ldr x12, [x2, #8]
@@ -894,10 +901,19 @@ p256_mul:
     stp x14, x15, [x0]
     stp x16, x17, [x0, #16]
     ret
+# if defined(__ELF__)
 .size p256_mul, .-p256_mul
+# endif
 
 .p2align 2
+# if defined(__ELF__)
 .type p256_sqr, %function
+# elif defined(_WIN32)
+.def p256_sqr
+.scl 2
+.type 32
+.endef
+# endif
 p256_sqr:
 .Lp256_sqr$entry:
     mul x15, x5, x4
@@ -997,10 +1013,19 @@ p256_sqr:
     stp x14, x15, [x0]
     stp x16, x17, [x0, #16]
     ret
+# if defined(__ELF__)
 .size p256_sqr, .-p256_sqr
+# endif
 
 .p2align 2
+# if defined(__ELF__)
 .type p256_add, %function
+# elif defined(_WIN32)
+.def p256_add
+.scl 2
+.type 32
+.endef
+# endif
 p256_add:
 .Lp256_add$entry:
     adds x14, x14, x8
@@ -1028,10 +1053,19 @@ p256_add:
     str x16, [x0, #16]
     str x17, [x0, #24]
     ret
+# if defined(__ELF__)
 .size p256_add, .-p256_add
+# endif
 
 .p2align 2
+# if defined(__ELF__)
 .type p256_sub_from, %function
+# elif defined(_WIN32)
+.def p256_sub_from
+.scl 2
+.type 32
+.endef
+# endif
 p256_sub_from:
 .Lp256_sub_from$entry:
     ldr x10, [x2, #0]
@@ -1061,10 +1095,19 @@ p256_sub_from:
     str x16, [x0, #16]
     str x17, [x0, #24]
     ret
+# if defined(__ELF__)
 .size p256_sub_from, .-p256_sub_from
+# endif
 
 .p2align 2
+# if defined(__ELF__)
 .type p256_sub_morf, %function
+# elif defined(_WIN32)
+.def p256_sub_morf
+.scl 2
+.type 32
+.endef
+# endif
 p256_sub_morf:
 .Lp256_sub_morf$entry:
     ldr x10, [x2, #0]
@@ -1094,10 +1137,19 @@ p256_sub_morf:
     str x16, [x0, #16]
     str x17, [x0, #24]
     ret
+# if defined(__ELF__)
 .size p256_sub_morf, .-p256_sub_morf
+# endif
 
 .p2align 2
+# if defined(__ELF__)
 .type p256_div2, %function
+# elif defined(_WIN32)
+.def p256_div2
+.scl 2
+.type 32
+.endef
+# endif
 p256_div2:
 .Lp256_div2$entry:
     and x9, x14, #1
@@ -1125,11 +1177,20 @@ p256_div2:
     str x16, [x0, #16]
     str x17, [x0, #24]
     ret
+# if defined(__ELF__)
 .size p256_div2, .-p256_div2
+# endif
 
 .globl jac_double_hw
 .p2align 2
+# if defined(__ELF__)
 .type jac_double_hw, %function
+# elif defined(_WIN32)
+.def jac_double_hw
+.scl 2
+.type 32
+.endef
+# endif
 jac_double_hw:
 .Ljac_double_hw$entry:
     stp x29, x30, [sp, #-32]!
@@ -1242,11 +1303,20 @@ jac_double_hw:
     ldp x21, x22, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
+# if defined(__ELF__)
 .size jac_double_hw, .-jac_double_hw
+# endif
 
 .globl mixed_add_hw
 .p2align 2
+# if defined(__ELF__)
 .type mixed_add_hw, %function
+# elif defined(_WIN32)
+.def mixed_add_hw
+.scl 2
+.type 32
+.endef
+# endif
 mixed_add_hw:
 .Lmixed_add_hw$entry:
     stp x29, x30, [sp, #-48]!
@@ -1395,11 +1465,20 @@ mixed_add_hw:
     stp x8, x9, [x21, #0]
     stp x10, x11, [x21, #16]
     b .Lmixed_add_hw$Lma_epi
+# if defined(__ELF__)
 .size mixed_add_hw, .-mixed_add_hw
+# endif
 
 .globl mont_sqrn_p256
 .p2align 2
+# if defined(__ELF__)
 .type mont_sqrn_p256, %function
+# elif defined(_WIN32)
+.def mont_sqrn_p256
+.scl 2
+.type 32
+.endef
+# endif
 mont_sqrn_p256:
 .Lmont_sqrn_p256$entry:
     ldr x4, [x1, #0]
@@ -1507,6 +1586,8 @@ mont_sqrn_p256:
     stp x4, x5, [x0]
     stp x6, x7, [x0, #16]
     ret
+# if defined(__ELF__)
 .size mont_sqrn_p256, .-mont_sqrn_p256
+# endif
 # endif
 #endif

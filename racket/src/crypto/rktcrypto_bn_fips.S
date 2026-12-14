@@ -15655,7 +15655,14 @@ Lbn_mul_mont_fips32$entry:
 
 .globl bn_mul_mont_fips32
 .p2align 2
+# if defined(__ELF__)
 .type bn_mul_mont_fips32, %function
+# elif defined(_WIN32)
+.def bn_mul_mont_fips32
+.scl 2
+.type 32
+.endef
+# endif
 bn_mul_mont_fips32:
 .Lbn_mul_mont_fips32$entry:
     stp x29, x30, [sp, #-80]!
@@ -31281,6 +31288,8 @@ bn_mul_mont_fips32:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
     ret
+# if defined(__ELF__)
 .size bn_mul_mont_fips32, .-bn_mul_mont_fips32
+# endif
 # endif
 #endif

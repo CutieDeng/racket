@@ -50,6 +50,16 @@ ELF_NATIVE=${ELF_NATIVE:-}
 # -march)的真实构建场景——若某 feature .S 漏了 .arch_extension，这里会装配失败暴露。
 ELF_MARCH=${ELF_MARCH:-armv8-a}
 ELF_SHIM=${ELF_SHIM:-asm/tests/elf-shim}
+# 链接库与可执行文件后缀。同一个门禁也用来在 Windows/ARM64 上跑非 Apple 分支（它在 COFF
+# 下与 ELF 用同一份指令体，见 portable_symbols）：在 windows-11-arm 的 bash 里
+#   ELF_NATIVE=1 ELF_CC="zig cc -target aarch64-windows-gnu" ELF_MARCH_FLAG=-mcpu=generic \
+#   ELF_LIBS=-lbcrypt ELF_EXE=.exe
+ELF_LIBS=${ELF_LIBS:--lm}
+ELF_EXE=${ELF_EXE:-}
+# 基线 arch 的编译器写法（zig cc 不认 -march=armv8-a，用 ELF_MARCH_FLAG=-mcpu=generic）
+# 与测试程序的输出目录。
+ELF_MARCH_FLAG=${ELF_MARCH_FLAG--march=$ELF_MARCH}
+ELF_BINDIR=${ELF_BINDIR:-/tmp}
 # 已知漂移（当前 asmp 产物 != 已提交 .S）。两者正确性均由 gate 差分证实，但性能不同：
 #   keccak — 当前 rktasm 分配**慢 2~5%**（gate 交织 A/B 实测 2026-08-02；空对照 ±0.2%，
 #            五个 rate 同向 → 真回归，非噪声）。**故不可重提交**，白名单保留旧 .S。
@@ -188,6 +198,29 @@ elf_arch_ext() { # $1=kernel → ELF 分支 arch 指令整行（可空）
   esac
 }
 
+# 非 Apple 体里只有两种行是 ELF 专用的：函数符号的 `.type f, %function` 与 `.size f, .-f`
+# （COFF 的汇编器不接受）。Windows/ARM64 上这些内核与 AAPCS64 用同一份指令体：参数都是
+# 整数/指针、非变参，x18 不用，不在 sp 之下读写，栈帧不到一页（bn_sqr 的动态帧上限
+# 32 字 × 16 = 512 字节），所以不另出一份指令体，只把这两种行按目标格式分开：
+#   .type → ELF 原样；COFF 用 .def/.scl/.type/.endef 把符号标成函数
+#   .size → 只在 ELF 出现（COFF 符号没有大小）
+# 其它以 .type/.size 开头的行不认识，报错退出（不猜）。check 的 select_branch 对
+# defined(__ELF__) 取真、跳过 elif，故剥掉 guard 后的 ELF 体与 rktasm 直出仍逐字节相同。
+portable_symbols() { # stdin: rktasm 的 GNU/ELF 直出 → stdout: ELF 与 COFF 都能汇编的体
+  awk '
+    /^\.type [A-Za-z_.$][A-Za-z0-9_.$]*, %function$/ {
+      name = $2; sub(/,$/, "", name)
+      print "# if defined(__ELF__)"; print
+      print "# elif defined(_WIN32)"
+      print ".def " name; print ".scl 2"; print ".type 32"; print ".endef"
+      print "# endif"; next }
+    /^\.size [A-Za-z_.$][A-Za-z0-9_.$]*, \.-[A-Za-z_.$][A-Za-z0-9_.$]*$/ {
+      print "# if defined(__ELF__)"; print; print "# endif"; next }
+    /^[ \t]*\.(type|size)[ \t]/ { print "portable_symbols: 不认识的行: " $0 > "/dev/stderr"; bad = 1 }
+    { print }
+    END { exit bad }'
+}
+
 # 输出双分支包裹体：__APPLE__ 走 $1（apple 体），否则走 $2（ELF 体）。
 # $3（可选）=ELF 分支 arch 指令整行，使 ELF 体自声明所需指令扩展。
 emit_dual() { # $1=apple 体文件 $2=elf 体文件 $3=elf arch 指令整行（可空）
@@ -196,7 +229,7 @@ emit_dual() { # $1=apple 体文件 $2=elf 体文件 $3=elf arch 指令整行（�
   cat "$1"
   printf '# else\n'
   [ -n "$3" ] && printf '%s\n' "$3"
-  cat "$2"
+  portable_symbols < "$2"
   printf '# endif\n'
   printf '#endif\n'
 }
@@ -442,7 +475,7 @@ do_regen_elf() { # $1=kernel row
   local arch; arch=$(elf_arch_ext "$k")
   { awk '{ print } /^# else$/ { exit }' "$out"
     if [ -n "$arch" ]; then printf '%s\n' "$arch"; fi
-    assemble_elf $srcs
+    assemble_elf $srcs | portable_symbols
     printf '# endif\n#endif\n'; } > "$out.new"
   mv "$out.new" "$out"
   echo "regen-elf($k): $out ELF 分支已再生（头部与 Apple 体不变）— 提交前跑 asm/regen.sh gate-elf $k"
@@ -451,8 +484,8 @@ do_regen_elf() { # $1=kernel row
 # 在 aarch64-linux（容器或本机）编译并运行一个差分 harness，断言 0 mismatch。
 run_elf_harness() { # $1=k $2=cc额外flag $3=harness $4=链接依赖 → 0 通过 /1 失败
   local k=$1 flags=$2 h=$3 deps=$4
-  local bin="/tmp/elfgate_${k}_$$"
-  local build="$ELF_CC -O2 -march=$ELF_MARCH -I$ELF_SHIM $flags \"$h\" $deps -lm -o \"$bin\""
+  local bin="$ELF_BINDIR/elfgate_${k}_$$$ELF_EXE"
+  local build="$ELF_CC -O2 $ELF_MARCH_FLAG -I$ELF_SHIM $flags \"$h\" $deps $ELF_LIBS -o \"$bin\""
   local run="\"$bin\""
   local sh_cmd="set -e; $build; $run; rm -f \"$bin\""
   local log rc

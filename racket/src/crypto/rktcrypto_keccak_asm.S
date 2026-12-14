@@ -950,7 +950,14 @@ Lkeccak_absorb9_asm$round:
 
 .globl keccak_absorb21_asm
 .p2align 2
+# if defined(__ELF__)
 .type keccak_absorb21_asm, %function
+# elif defined(_WIN32)
+.def keccak_absorb21_asm
+.scl 2
+.type 32
+.endef
+# endif
 keccak_absorb21_asm:
 .Lkeccak_absorb21_asm$entry:
     stp x29, x30, [sp, #-144]!
@@ -1144,11 +1151,20 @@ keccak_absorb21_asm:
     ldp q8, q9, [sp, #16]
     ldp x29, x30, [sp], #144
     ret
+# if defined(__ELF__)
 .size keccak_absorb21_asm, .-keccak_absorb21_asm
+# endif
 
 .globl keccak_absorb18_asm
 .p2align 2
+# if defined(__ELF__)
 .type keccak_absorb18_asm, %function
+# elif defined(_WIN32)
+.def keccak_absorb18_asm
+.scl 2
+.type 32
+.endef
+# endif
 keccak_absorb18_asm:
 .Lkeccak_absorb18_asm$entry:
     stp x29, x30, [sp, #-144]!
@@ -1336,11 +1352,20 @@ keccak_absorb18_asm:
     ldp q8, q9, [sp, #16]
     ldp x29, x30, [sp], #144
     ret
+# if defined(__ELF__)
 .size keccak_absorb18_asm, .-keccak_absorb18_asm
+# endif
 
 .globl keccak_absorb17_asm
 .p2align 2
+# if defined(__ELF__)
 .type keccak_absorb17_asm, %function
+# elif defined(_WIN32)
+.def keccak_absorb17_asm
+.scl 2
+.type 32
+.endef
+# endif
 keccak_absorb17_asm:
 .Lkeccak_absorb17_asm$entry:
     stp x29, x30, [sp, #-144]!
@@ -1526,11 +1551,20 @@ keccak_absorb17_asm:
     ldp q8, q9, [sp, #16]
     ldp x29, x30, [sp], #144
     ret
+# if defined(__ELF__)
 .size keccak_absorb17_asm, .-keccak_absorb17_asm
+# endif
 
 .globl keccak_absorb13_asm
 .p2align 2
+# if defined(__ELF__)
 .type keccak_absorb13_asm, %function
+# elif defined(_WIN32)
+.def keccak_absorb13_asm
+.scl 2
+.type 32
+.endef
+# endif
 keccak_absorb13_asm:
 .Lkeccak_absorb13_asm$entry:
     stp x29, x30, [sp, #-144]!
@@ -1708,11 +1742,20 @@ keccak_absorb13_asm:
     ldp q8, q9, [sp, #16]
     ldp x29, x30, [sp], #144
     ret
+# if defined(__ELF__)
 .size keccak_absorb13_asm, .-keccak_absorb13_asm
+# endif
 
 .globl keccak_absorb9_asm
 .p2align 2
+# if defined(__ELF__)
 .type keccak_absorb9_asm, %function
+# elif defined(_WIN32)
+.def keccak_absorb9_asm
+.scl 2
+.type 32
+.endef
+# endif
 keccak_absorb9_asm:
 .Lkeccak_absorb9_asm$entry:
     stp x29, x30, [sp, #-144]!
@@ -1882,6 +1925,8 @@ keccak_absorb9_asm:
     ldp q8, q9, [sp, #16]
     ldp x29, x30, [sp], #144
     ret
+# if defined(__ELF__)
 .size keccak_absorb9_asm, .-keccak_absorb9_asm
+# endif
 # endif
 #endif
