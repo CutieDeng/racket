@@ -20,6 +20,9 @@
          literal->integer
          spill-area
          spill-area?
+         incoming-area
+         incoming-area?
+         frame-area?
          local-label-name)
 
 
@@ -33,6 +36,14 @@
 (struct spill-area-marker ())
 (define spill-area (spill-area-marker))
 (define (spill-area? v) (spill-area-marker? v))
+;; The same for an argument the caller left on the stack ([rsp + incoming area + offset],
+;; offset counted from the byte above the return address): where that is from rsp depends on
+;; what the prologue pushes and allocates, which the emitter knows.
+(struct incoming-area-marker ())
+(define incoming-area (incoming-area-marker))
+(define (incoming-area? v) (incoming-area-marker? v))
+;; either: a stack location the allocator wrote, not the program
+(define (frame-area? v) (or (spill-area? v) (incoming-area? v)))
 ;; the assembler name of a label of a function: local to the object file, and apart from the
 ;; labels of the other functions as long as the names come out different (parse-string checks)
 (define (local-label-name fn-name label) (format ".L~a_~a" fn-name label))

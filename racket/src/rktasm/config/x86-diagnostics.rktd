@@ -13,4 +13,6 @@
 (callee-saved-not-restored report "under .save none the function changes a callee-saved register")
 (sse-avx-mix               report "an instruction without a VEX prefix in a function that uses ymm or zmm registers")
 (immediate-semantic-range  report "an immediate the encoding holds but the processor treats differently from how it reads (a count it masks, or one that shifts every bit out or rotates by the remainder; an element index beyond the vector; reserved predicate bits)")
+(physical-argument-moved   report "in: names a physical register for an argument the calling convention passes somewhere else; a move is put at the entry")
+(hand-placed-call-arguments report "a call the body writes itself takes its arguments from registers the body loaded by hand, which are those of one calling convention")
 (isa-beyond-simd-level     error  "an instruction form of an instruction set that is in no .simd level and is not a listed extension (config/x86-isa-levels.rktd)")
