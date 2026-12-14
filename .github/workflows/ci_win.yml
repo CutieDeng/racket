@@ -104,18 +104,48 @@ jobs:
         msg=${msg//$'\r'/}
         msg=${msg//$'\n'/'%0A'}
         if [ "$rc" -eq 0 ]; then echo "::notice title=AArch64 kernel gate::$msg"; else echo "::error title=AArch64 kernel gate exit $rc::$msg"; exit 1; fi
+    # VCPREP is the command that sets up the MSVC environment: msvcprep.bat where it finds
+    # Visual Studio, and vcvarsall.bat as vswhere reports it on the AArch64 runner.
+    - name: Locate the MSVC environment script
+      shell: pwsh
+      run: |
+        if ("${{ matrix.arch }}" -eq "x86_64") {
+          $prep = "racket\src\worksp\msvcprep.bat ${{ matrix.vcmode }}"
+        } else {
+          $vswhere = Join-Path ([Environment]::GetFolderPath("ProgramFilesX86")) "Microsoft Visual Studio\Installer\vswhere.exe"
+          if (!(Test-Path $vswhere)) { throw "vswhere.exe not found: $vswhere" }
+          $vs = & $vswhere -latest -products * -property installationPath
+          if (!$vs) { throw "Visual Studio was not found" }
+          $bat = Join-Path $vs "VC\Auxiliary\Build\vcvarsall.bat"
+          if (!(Test-Path $bat)) { throw "vcvarsall.bat not found: $bat" }
+          $prep = "`"$bat`" ${{ matrix.vcmode }}"
+        }
+        Write-Output "VCPREP=$prep"
+        "VCPREP=$prep" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
     - name: Build 3m
       if: matrix.mode == '3m'
       shell: cmd
       run: |
-        call racket\src\worksp\msvcprep.bat ${{ matrix.vcmode }}
+        call %VCPREP%
         nmake bc-base RACKETBC_SUFFIX=
     - name: Build CS
       if: matrix.mode == 'CS'
       shell: cmd
       run: |
-        call racket\src\worksp\msvcprep.bat ${{ matrix.vcmode }}
-        nmake cs-base RACKETCS_SUFFIX=
+        call %VCPREP%
+        nmake cs-base RACKETCS_SUFFIX= > build.log 2>&1
+        set rc=%ERRORLEVEL%
+        type build.log
+        exit /b %rc%
+    # Temporary, while the AArch64 job is being brought up: the end of the build output as an
+    # annotation, which can be read without access to the job log.
+    - name: Report a failed build
+      if: failure() && matrix.mode == 'CS'
+      shell: pwsh
+      run: |
+        if (Test-Path build.log) { $t = @(Get-Content build.log -Tail 24 | ForEach-Object { if ($_.Length -gt 160) { $_.Substring(0,160) } else { $_ } }) } else { $t = @("no build.log") }
+        $m = ($t -join "%0A").Replace("`r","")
+        Write-Output "::error title=build output tail::$m"
     - name: Check reported racket version
       shell: cmd
       run: |
@@ -137,7 +167,7 @@ jobs:
       timeout-minutes: 60
       shell: cmd
       run: |
-        call .\racket\src\worksp\msvcprep.bat ${{ matrix.vcmode }}
+        call %VCPREP%
         racket\raco.exe test -l tests/racket/test
     - name: Run tests/racket/contract/all
       shell: cmd
