@@ -186,19 +186,7 @@ jobs:
           Write-Output "::notice title=$t::passed"
         }
         exit 0
-    # Temporary: the 3m job does not come back from tests/racket/test; it stops in
-    # Section(portlib). This step loads that file with a trace of top-level forms and a limit
-    # of 6 minutes. Until the cause is fixed, the regular step runs in the CS job only.
-    - name: Diagnose tests/racket/test in 3m
-      if: matrix.mode == '3m'
-      continue-on-error: true
-      shell: cmd
-      run: |
-        call .\racket\src\worksp\msvcprep.bat x86_amd64
-        pwsh -NoProfile -File .github\workflows\diag-test.ps1
-        exit /b 0
     - name: Run tests/racket/test
-      if: matrix.mode == 'CS'
       timeout-minutes: 60
       shell: cmd
       run: |
