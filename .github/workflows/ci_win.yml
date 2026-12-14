@@ -230,9 +230,20 @@ jobs:
     - name: Run syntax tests
       shell: cmd
       run: racket\raco.exe test -c tests/syntax
+    # Temporary: the end of the output of a failing installation goes to an annotation
     - name: Install demo tests dependency
-      shell: cmd
-      run: racket\raco.exe pkg install --auto compiler-test
+      shell: pwsh
+      run: |
+        $log = Join-Path $env:RUNNER_TEMP "install2.log"
+        cmd /c "racket\raco.exe pkg install --auto compiler-test > `"$log`" 2>&1"
+        $code = $LASTEXITCODE
+        Get-Content $log | Select-Object -Last 200
+        if ($code -ne 0) {
+          $lines = Get-Content $log | Select-Object -Last 60
+          $text = ($lines -join "`n") -replace "%", "%25" -replace "`r", "" -replace "`n", "%0A"
+          Write-Output "::error title=compiler-test install exit $code::$text"
+          exit 1
+        }
     - name: Run demod tests
       shell: cmd
       run: racket\raco.exe test  -l tests/compiler/demodularizer/demod-test.rkt
