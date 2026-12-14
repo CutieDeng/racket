@@ -182,9 +182,15 @@
                                   (build-shell (string->shell zig-exe)
                                                "cc" "-target" (string->shell zig-triple)
                                                "-O3" "-fno-sanitize=undefined" "-fno-stack-protector"
-                                    ;; exported from the DLL that the library is linked into,
-                                    ;; so that `(ffi-lib #f)` finds the functions
-                                    (string->shell "-DRKTCRYPTO_EXTERN=extern __declspec(dllexport)")
+                                               ;; exported from the DLL that the library is
+                                               ;; linked into, so that `(ffi-lib #f)` finds the
+                                               ;; functions; a definition is exported only if the
+                                               ;; file has seen the declaration, and not every
+                                               ;; file includes "rktcrypto.h" itself
+                                               (string->shell "-DRKTCRYPTO_EXTERN=extern __declspec(dllexport)")
+                                               (if (glob-match? "*.c" src)
+                                                   (build-shell "-include" (string->shell (at-source "rktcrypto.h")))
+                                                   "")
                                                (string->shell (~a "-I" (at-source ".")))
                                                "-c" (string->shell src)
                                                "-o" (string->shell obj)))
