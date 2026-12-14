@@ -15,13 +15,21 @@
   … `.end`、`.save all|none`、`.rodata NAME [align=N]` … `.end`、`label:`、`.p2align`；虚拟寄存器
   `q./d./w./b.name`、`xmm./ymm./zmm.name`、`k.name`；内存 `[base + index*scale + disp + sym]` 带可选
   `size ptr` 与 `{…}` 修饰。先经共享的 `parser/util/unroll.rkt`（`.for var, lo, hi` / `${expr}`）展开。
-- `x86/util/emit.rkt`：输出 `.S`（`#if defined(__x86_64__) && defined(__ELF__)` 整体守卫、`.intel_syntax noprefix`、
-  被调用者保存寄存器自动 push/pop、用到 ymm/zmm 时 `ret` 前自动 `vzeroupper`、局部标号改名
-  `.L<fn>_<label>`、`.note.GNU-stack`）。非 ELF 的 x86-64（macOS/Windows）保持 C/intrinsics 路径。
-- `driver/x86-as.rkt`：驱动。`racket driver/x86-as.rkt [-o out.S] [--roundtrip] [--dump-usedef] [--dump-alloc] [--abi NAME] [--suspicious CATEGORY=ACTION]… [--suspicious-default ACTION] in.asm`
-  （后三个选项见「调用约定」「诊断分级」）。
-  `--roundtrip` 在 Mac 上用 `clang --target=x86_64-unknown-linux-gnu -c` 交叉汇编并以
-  `llvm-objdump --x86-asm-syntax=intel` 读回，比对助记符序列（parse→emit→assemble→disassemble 闭环）。
+- `x86/util/emit.rkt`：输出 `.S`（整体预处理守卫、`.intel_syntax noprefix`、被调用者保存寄存器自动保存恢复、
+  用到 ymm/zmm 时 `ret` 前自动 `vzeroupper`、局部标号改名 `.L<fn>_<label>`）。守卫、符号与段指示、调用后缀、
+  文件尾、展开信息的写法来自目标格式数据（`elf`、`coff`，见「目标格式」一节）；一个输出文件可含多个
+  （调用约定，目标格式）变体，各在自己的 `#if`/`#elif` 分支里。macOS 的 x86-64 保持 C/intrinsics 路径。
+- `driver/x86-as.rkt`：驱动。`racket driver/x86-as.rkt [-o out.S] [--roundtrip] [--dump-usedef] [--dump-alloc] [--abi NAME] [--format NAME] [--also ABI:FORMAT]… [--suspicious CATEGORY=ACTION]… [--suspicious-in ABI:CATEGORY=ACTION]… [--suspicious-default ACTION] in.asm`
+  （`--abi` 以后的选项见「调用约定」「目标格式」「诊断分级」）。
+  `--roundtrip` 对每个变体各做一次：用 `clang --target=<该目标格式的 assembler-target> -c` 交叉汇编，以
+  `llvm-objdump --x86-asm-syntax=intel`（没有则 `objdump`）读回，比对助记符序列（parse→emit→assemble→disassemble
+  闭环）。比对的一方是发射器逐条上报的指令（`current-instruction-listener`），含该变体约定的序言与尾部
+  （push/pop、`sub`/`add rsp`、向量保存恢复、`vzeroupper`），不再按助记符过滤；两侧只去掉填充（nop 形式与
+  `xchg`）。本机没有 clang、没有反汇编器或 clang 不支持该目标时，该变体打印 `roundtrip: … NOT CHECKED: 原因`。
+  检查范围：比对的是助记符序列，期望序列由发射器在写出每条指令时记录。它能查出「汇编器读回的指令与发射器写出的不同」，
+  查不出发射器逻辑本身的错误（序言/尾部的偏移量、pop 顺序、保存的寄存器条数）；这部分由执行门禁检查
+  （`regen-x86.sh gate`、`gate-win64` 的 callee-saved 与结果比对）。
+  退出码：3 有变体不一致，2 汇编器拒绝，4 有变体未检查，0 全部检查且一致。
 
 内核源在 `racket/src/crypto/asm/x86/<kernel>.asm`，维护脚本 `racket/src/crypto/asm/x86/regen-x86.sh`
 （`regen <kernel>` / `check [kernel]`（字节级再生稳定）/ `gate [kernel]`（仅 x86-64 Linux：
@@ -169,10 +177,102 @@ rsp 以外的每个通用寄存器、xmm0–31、k0–7 必须恰好属于 calle
 寄存器分类、序言保存的寄存器、帧对齐、`call` 处的 rsp 对齐检查、`.call` 的实参个数上限（整数实参寄存器
 个数，在分配阶段检查）。`gpr-pool` 的顺序是分配偏好，不属于调用约定（先取各约定下都可改写的寄存器；
 换约定时结果仍正确，只是保存的寄存器未必最少），为保持生成物逐字节稳定不随约定改变。由调用方选择：`allocate-fn f abi`、`emit-module … #:abi abi`，
-驱动的 `--abi NAME`（默认 `sysv`；未知名字报错退出）。不支持：栈上传参（第 7 个整数实参起）、以 al 传
+驱动的 `--abi NAME`（默认 `sysv`；未知名字报错退出）。不支持：`sysv` 下的栈上传参（第 7 个整数实参起；
+该约定的 `stack-args` 为 `#f`）、以 al 传
 变参向量个数的入口、以 r10 传静态链的入口（读这两个寄存器的入口值与读其他未写寄存器一样报错，消息文本
 对所有寄存器相同；仅当函数体任何位置都不写该寄存器时，记录的 `note` 字段说明「若本意是读入口值：该约定
 下它是变参计数/静态链，不支持」，驱动在错误行之后另起一行 `note:` 打印）、按内存返回的聚合。
+
+### win64 与约定之间不同的部分
+
+`config/x86-abi.rktd` 有两个条目：`sysv` 与 `win64`（Microsoft x64）。两者不同的地方全部是数据字段，分配器与
+发射器没有按约定名字分支：
+
+- `arg-slots`：`separate`（整数实参与向量实参各自计数）或 `shared`（第 i 个实参占第 i 个位置，按类别取
+  `int-args` 或 `vec-args` 的第 i 个；两个列表必须等长）。win64：rcx rdx r8 r9 / xmm0–3，`shared`。
+- `stack-args`：`#t` 时寄存器位置用完后的整数实参在栈上，入口处第 k 个栈实参位于
+  `[rsp + 8 + shadow-space + 8*k]`。分配器在函数体最前把它读进寄存器（`lower-signature`），地址用标记
+  `incoming-area` 表示，发射器在帧布局确定后换成 `帧大小 + 8*push 个数 + 8 + shadow-space + 8*k`，所以偏移
+  随序言的 push 与帧分配变化。栈上的向量实参、栈上的 `inout:` 报错。
+- `shadow-space`：调用者在调用点为被调函数留出的字节数（win64 为 32）。函数体里有 `call`/`.call` 时，这块
+  空间放在本函数帧的最低处，`.frame` 区与溢出槽整体上移（函数体写的 `[rsp + c]` 由发射器加上这个基址）；
+  没有调用的函数不留。此时把 rsp 当作值使用（`mov q.t, rsp`）不再是 `.frame` 区的地址，报错并提示改用
+  `lea r, [rsp]`（lea 的地址会被重定位）。函数体把 rsp 移离入口深度（push、`sub rsp`）之后的 `call`
+  报错：影子空间只在入口深度处预留，此时被调函数的 home 区会落在函数体自己压栈的值上。
+  `lea rsp, [rsp + c]` 是对 rsp 的调整，其位移不加基址。
+- `callee-saved` 可含 `xmmN`（N ≤ 15；掩码寄存器与 xmm16–31 拒绝），此时 `callee-saved-vector-bits` 必须是
+  128：发射器只保存低 128 位，用帧内 16 字节槽与 `movaps`（函数用到 VEX/EVEX 时 `vmovaps`）。对齐依据：
+  序言之后 rsp 是 `stack-align`（16）的倍数（返回地址 8 字节 + push + 帧大小按此取整），保存槽的帧内偏移
+  是 16 的倍数，所以对齐形式的存取不会 fault。ymm/zmm 的高位不在保存范围内：函数里有 ymm/zmm 值时，
+  `call` 视为同时定义这些 callee-saved 向量寄存器（`abi-call-defines`），跨调用存活的宽值因此被溢出；
+  只含 128 位值的函数里，跨调用的值可以留在 xmm6–15。
+- `unprobed-frame-limit`：序言一次移动 rsp 的字节数达到该值即报错（win64 为 4096：再大需要 `__chkstk`
+  探测，本后端不生成）；`#f` 表示不限。
+- `int-rets` 在 win64 只有 rax：第二个 `out:` 报错。`variadic-count`、`static-chain` 为 `#f`。
+
+帧布局（自 rsp 向上）：被调函数的影子空间（仅当本函数有调用）｜`.frame` 区｜溢出槽｜向量保存槽｜填充｜
+push 的通用寄存器｜返回地址｜调用者留的影子空间｜栈实参。两个约定都没有使用 rsp 以下的区域（红区）。
+
+- `vec-values`：向量实参/结果寄存器承载什么。`vector`（sysv）：任意宽度的向量值按值在寄存器里。`scalar`
+  （win64）：只承载 float/double；`__m128i`/`__m256i`/`__m512` 等向量值按引用传递（指针在该位置的整数寄存器），
+  向量结果经隐藏指针返回。内核 DSL 的签名只能声明整数值与向量值，没有声明标量浮点的写法，所以 `scalar`
+  约定下 `in:`/`out:`/`inout:` 里出现向量类寄存器（虚拟或物理，xmm/ymm/zmm）一律报错，提示改为声明指针。
+  它与 `arg-slots` 是两个独立字段。
+
+签名里的物理寄存器（**相对旧行为的不兼容变更**）：`in:` 写物理寄存器表示函数体期望该位置的实参在这个
+寄存器里。约定把该位置的实参放在别处时，分配器在函数体最前插入搬运（先把仍需要的入口值移出再写；两个
+互换时经临时寄存器），并记一条 suspicious 记录 `physical-argument-moved`（写明寄存器、第几个实参、约定、
+约定给出的位置）。此前的行为是：把这种写法当作「入口时值就在该寄存器里」，不产生指令。所以 `sysv` 下
+`in: r10, q.x`、`in: rdi, rsi, rcx`、`in: rsi, rdi`、`in: q.a, xmm3` 这类签名的输出比以前多出搬运指令；
+位置与约定一致的签名（24 个内核的 sysv 变体全部如此）不产生指令也不产生记录，输出不变。要读入口时某个
+寄存器的原值，不要把它写进 `in:`（直接读会按「入口寄存器分类」记录或报错）。`out:`/`inout:` 写的物理寄存器
+必须就是约定给出的寄存器，否则报错。
+
+内核与 `physical-argument-moved`：6 个内核源（p256_mul_x86、x25519_x86、poly1305_x86、chacha20poly1305_x86/
+avx2/ssse3，共 9 个函数）把 rdx 写在第 3 个实参位置（sysv 的位置），win64 变体因此在入口有 `mov rdx, r8`
+并各记一条。处理方式是驱动的按约定策略，不改内核源、不加标注语法：`--suspicious-in ABI:CATEGORY=ACTION`
+只对该约定的变体生效，优先级高于 `--suspicious`、`--suspicious-default` 与数据文件。`regen-x86.sh` 的
+`W64_POLICY` 写的是 `--suspicious-in win64:physical-argument-moved=report`：win64 变体的这类记录总是打印
+（`[win64] … suspicious: …`），不随 `RKTASM_FLAGS="--suspicious-default error"` 变成错误；sysv 变体仍受
+`RKTASM_FLAGS` 约束，且没有这类记录。选这种方式的理由：这次搬运正是「一份源码生成两种约定」所需要的，
+其正确性由 gate-win64 实跑验证；源码标注会让同一事实在 6 个源文件里各写一遍，而策略只在脚本里写一处，
+每次再生成时都把记录打印出来。
+
+手写实参的 `call`：函数体自己写的 `call NAME`（不是 `.call`）之前的实参寄存器是手写的，属于写源码时所依据
+的那个约定；换一个约定，被调函数读的是别的寄存器，而源码里没有写明它依据哪个约定，分配器无法判断对错。
+因此每个这样的 `call` 在任何约定下都记一条 suspicious 记录 `hand-placed-call-arguments`（写明当前约定的
+实参寄存器），指令按原样发射。`.call NAME(a, b)` 由分配器按当前约定摆放实参，不记录。24 个内核没有这种
+写法（唯一的调用是 p256 的 `.call`）。
+
+## 目标格式
+
+目标格式也是一份数据：`config/x86-object-formats.rktd`，由 `x86/component/object-format.rkt` 的
+`load-x86-object-format PATH NAME` 读入，结构与校验在 `x86/util/object-format.rkt`。它与调用约定是两个
+独立的选择（测试用的 win64 + ELF 即由此得到）。字段：`guard`（该变体的预处理条件）、`export-symbol` /
+`local-symbol` / `function-end`（`{name}` 为占位）、`rodata-section`、`call-suffix`、`trailer`、`unwind`
+（`none` 或 `seh`）。
+
+- `elf`：`.globl` + `.type NAME, @function`、`.size`、`.section .rodata`、`call NAME@PLT`、文件尾
+  `.note.GNU-stack`。
+- `coff`：`.def NAME; .scl 2; .type 32; .endef` + `.globl`（非导出函数 `.scl 3`）、没有 `.size`、
+  `.section .rdata,"dr"`、`call NAME`、没有文件尾；`unwind seh`：有序言的函数带 `.seh_proc`、每个 push 后
+  `.seh_pushreg`、`sub rsp` 后 `.seh_stackalloc`、每个向量保存后 `.seh_savexmm`、`.seh_endprologue`、
+  `.seh_endproc`；不 push 也不分配帧的函数是叶函数，不带展开信息。展开信息只描述一个固定帧，函数体里
+  移动 rsp（push/pop/sub rsp）的函数在该格式下报错。常量块的对齐由块前的 `.p2align` 给出，汇编器把段的
+  对齐取为段内最大的 `.p2align`（COFF 段头的对齐位最大可表示 8192 字节），64 字节对齐的块因此保持对齐。
+
+驱动：`--format NAME`（默认 `elf`）与 `--abi` 一起给出第一个变体，`--also ABI:FORMAT`（可重复）追加变体；
+输出为 `#if 守卫1 … #elif 守卫2 … #endif`，两个变体的守卫相同则报错。只有一个变体时输出与此前逐字节相同。
+多于一个变体时诊断消息前加 `[约定名] `。`--roundtrip` 对每个变体各检查一次（见上）。格式数据另有字段
+`assembler-target`（`elf`：`x86_64-unknown-linux-gnu`；`coff`：`x86_64-pc-windows-gnu`），供 round trip 选汇编目标。
+
+发射阶段对输入的拒绝（COFF 下函数体移动 rsp：`unwind-frame`；帧达到 `unprobed-frame-limit`：`frame-limit`；
+两个变体守卫相同：`variant-guard`）与分配阶段的诊断是同一种异常（`exn:fail:x86-alloc`，带记录，消息前缀
+`x86-emit: `），驱动打印 `FILE: error: x86-emit: …`、退出码 1；发射器里其余异常（未分配的虚拟寄存器、
+认不出的操作数）仍按内部错误打印。
+
+win64 的已知限制：不生成栈探测（帧受 `unprobed-frame-limit` 限制）；签名里不能有向量类实参/结果
+（`vec-values scalar`），也没有标量浮点实参的写法；`.call` 最多 4 个寄存器实参；宽向量函数里 `call` 对 xmm6–15 按整个寄存器被改写处理（保守，多溢出，不出错码）。
 
 已知限制：经第二个整数结果寄存器（rdx）返回值必须声明第二个 `out:`；没有声明时 rdx 在 `ret` 处不受保护
 （分配器可以把别的值放进去）。无 `out:` 的函数显式写 rdx（`mov rdx, 5`）会记 `undeclared-result-write`；
@@ -235,6 +335,8 @@ rsp 以外的每个通用寄存器、xmm0–31、k0–7 必须恰好属于 calle
 | `callee-saved-not-restored` | `.save none` 的函数（含分配结果）写了 callee-saved 寄存器，发射器不保存恢复 | `.save none` / `mov rbx, 1` |
 | `sse-avx-mix` | 用到 ymm/zmm 的函数里有不带 VEX 前缀的向量指令（每个函数记第一条）：多数处理器上有状态切换代价，且该写保留寄存器 128 位以上的旧值 | `vmovdqu ymm1, [p]` 之后 `movdqa xmm2, xmm3` |
 | `isa-beyond-simd-level` | 匹配到的指令形式的 isa-set 不在 `config/x86-isa-levels.rktd` 列出的集合里（见下「指令集白名单」）。代码在有该指令集的处理器上正确，所以是 suspicious 而不是 error 级；默认动作取 `error`，命令行可改 | `vaddbf16 zmm1, zmm2, zmm3`、`vpdpbusd zmm1, zmm2, zmm3`、`vsm4key4 …`、`add rax, rbx, rcx`、`rdrand rax` |
+| `physical-argument-moved` | `in:` 的物理寄存器不在约定给该位置实参的寄存器上：入口插入了搬运（见「调用约定」；旧行为不搬运） | sysv 下 `in: r10, q.x`；win64 下 `in: q.a, q.b, rdx` |
+| `hand-placed-call-arguments` | 函数体自己写的 `call NAME`：实参寄存器是手写的，只对一个约定成立 | `mov rdi, q.b` / `call g` |
 | `immediate-semantic-range` | 立即数装得进字段、编码照写，但处理器对它的处理与字面不同（规则是数据：`x86/util/operand-check.rkt` 的 `immediate-meanings`；记录的消息写出处理器的实际行为）。`shl`/`shr`/`sar`：计数按 5 位（64 位操作数 6 位）掩码，掩码改变了计数、或掩码后计数不小于操作数位宽（8/16 位操作数的 8…31/16…31：全部位移出，结果与操作数无关）时记录。`rol`/`ror`：掩码后计数不小于位宽时等价于按位宽取模后的循环，记录。`rcl`/`rcr` 循环的是操作数加 CF 共 位宽+1 位：8/16 位操作数的计数 0…8/0…16 不记录（计数等于位宽是独立的有效循环），9…31/17…31 记录（处理器按 9/17 取模）。`shld`/`shrd`：计数 0…位宽 不记录（16 位操作数计数 16 有定义，目的操作数变为源操作数；依据是手册 Operation 段以 COUNT > SIZE 判定未定义），16 位操作数计数 17…31 记录为结果和标志未定义。`bt` 类立即数位偏移按位宽取模；元素下标、比较谓词、舍入控制、128 位通道号超出指令定义的取值时记录。本类别只记录不拦截（默认处置 `report`，可由 `--suspicious` 改为 `error`） |
 
 ### 指令集白名单

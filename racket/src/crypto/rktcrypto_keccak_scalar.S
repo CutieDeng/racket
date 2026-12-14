@@ -450,4 +450,471 @@ keccak_f1600_scalar_x86:
         .size   keccak_f1600_scalar_x86, .-keccak_f1600_scalar_x86
 
         .section .note.GNU-stack,"",@progbits
-#endif /* defined(__x86_64__) && defined(__ELF__) */
+#elif defined(__x86_64__) && defined(_WIN32)
+        .intel_syntax noprefix
+        .text
+
+        .section .rdata,"dr"
+        .p2align 6
+keccak_scalar_rc:
+        .quad 0x0000000000000001, 0x0000000000008082, 0x800000000000808a, 0x8000000080008000
+        .quad 0x000000000000808b, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009
+        .quad 0x000000000000008a, 0x0000000000000088, 0x0000000080008009, 0x000000008000000a
+        .quad 0x000000008000808b, 0x800000000000008b, 0x8000000000008089, 0x8000000000008003
+        .quad 0x8000000000008002, 0x8000000000000080, 0x000000000000800a, 0x800000008000000a
+        .quad 0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008
+        .text
+
+        .def    keccak_f1600_scalar_x86
+        .scl    2
+        .type   32
+        .endef
+        .globl  keccak_f1600_scalar_x86
+        .p2align 5
+keccak_f1600_scalar_x86:
+        .seh_proc keccak_f1600_scalar_x86
+        push    rbx
+        .seh_pushreg rbx
+        push    rdi
+        .seh_pushreg rdi
+        push    rsi
+        .seh_pushreg rsi
+        push    r12
+        .seh_pushreg r12
+        push    r13
+        .seh_pushreg r13
+        push    r14
+        .seh_pushreg r14
+        push    r15
+        .seh_pushreg r15
+        sub     rsp, 240
+        .seh_stackalloc 240
+        .seh_endprologue
+        mov rax, qword ptr [rcx]
+        xor rax, qword ptr [rcx + 40]
+        xor rax, qword ptr [rcx + 80]
+        xor rax, qword ptr [rcx + 120]
+        xor rax, qword ptr [rcx + 160]
+        mov qword ptr [rsp + 200], rax
+        mov rax, qword ptr [rcx + 8]
+        xor rax, qword ptr [rcx + 48]
+        xor rax, qword ptr [rcx + 88]
+        xor rax, qword ptr [rcx + 128]
+        xor rax, qword ptr [rcx + 168]
+        mov qword ptr [rsp + 208], rax
+        mov rax, qword ptr [rcx + 16]
+        xor rax, qword ptr [rcx + 56]
+        xor rax, qword ptr [rcx + 96]
+        xor rax, qword ptr [rcx + 136]
+        xor rax, qword ptr [rcx + 176]
+        mov qword ptr [rsp + 216], rax
+        mov rax, qword ptr [rcx + 24]
+        xor rax, qword ptr [rcx + 64]
+        xor rax, qword ptr [rcx + 104]
+        xor rax, qword ptr [rcx + 144]
+        xor rax, qword ptr [rcx + 184]
+        mov qword ptr [rsp + 224], rax
+        mov rax, qword ptr [rcx + 32]
+        xor rax, qword ptr [rcx + 72]
+        xor rax, qword ptr [rcx + 112]
+        xor rax, qword ptr [rcx + 152]
+        xor rax, qword ptr [rcx + 192]
+        mov qword ptr [rsp + 232], rax
+        lea r11, [rip + keccak_scalar_rc]
+        mov r10d, 0xc
+.Lkeccak_f1600_scalar_x86_round2:
+        mov r12, qword ptr [rsp + 208]
+        rol r12, 0x1
+        xor r12, qword ptr [rsp + 232]
+        mov rbx, qword ptr [rsp + 216]
+        rol rbx, 0x1
+        xor rbx, qword ptr [rsp + 200]
+        mov r8, qword ptr [rsp + 224]
+        rol r8, 0x1
+        xor r8, qword ptr [rsp + 208]
+        mov rdi, qword ptr [rsp + 232]
+        rol rdi, 0x1
+        xor rdi, qword ptr [rsp + 216]
+        mov r13, qword ptr [rsp + 200]
+        rol r13, 0x1
+        xor r13, qword ptr [rsp + 224]
+        mov r14, qword ptr [rcx]
+        xor r14, r12
+        mov r9, qword ptr [rcx + 48]
+        xor r9, rbx
+        rol r9, 0x2c
+        mov r15, qword ptr [rcx + 96]
+        xor r15, r8
+        rol r15, 0x2b
+        mov rsi, qword ptr [rcx + 144]
+        xor rsi, rdi
+        rol rsi, 0x15
+        mov rdx, qword ptr [rcx + 192]
+        xor rdx, r13
+        rol rdx, 0xe
+        andn rax, r9, r15
+        xor rax, r14
+        xor rax, qword ptr [r11]
+        mov qword ptr [rsp], rax
+        mov qword ptr [rsp + 200], rax
+        andn rax, r15, rsi
+        xor rax, r9
+        mov qword ptr [rsp + 8], rax
+        mov qword ptr [rsp + 208], rax
+        andn rax, rsi, rdx
+        xor rax, r15
+        mov qword ptr [rsp + 16], rax
+        mov qword ptr [rsp + 216], rax
+        andn rax, rdx, r14
+        xor rax, rsi
+        mov qword ptr [rsp + 24], rax
+        mov qword ptr [rsp + 224], rax
+        andn rax, r14, r9
+        xor rax, rdx
+        mov qword ptr [rsp + 32], rax
+        mov qword ptr [rsp + 232], rax
+        mov r14, qword ptr [rcx + 24]
+        xor r14, rdi
+        rol r14, 0x1c
+        mov r9, qword ptr [rcx + 72]
+        xor r9, r13
+        rol r9, 0x14
+        mov r15, qword ptr [rcx + 80]
+        xor r15, r12
+        rol r15, 0x3
+        mov rsi, qword ptr [rcx + 128]
+        xor rsi, rbx
+        rol rsi, 0x2d
+        mov rdx, qword ptr [rcx + 176]
+        xor rdx, r8
+        rol rdx, 0x3d
+        andn rax, r9, r15
+        xor rax, r14
+        mov qword ptr [rsp + 40], rax
+        xor qword ptr [rsp + 200], rax
+        andn rax, r15, rsi
+        xor rax, r9
+        mov qword ptr [rsp + 48], rax
+        xor qword ptr [rsp + 208], rax
+        andn rax, rsi, rdx
+        xor rax, r15
+        mov qword ptr [rsp + 56], rax
+        xor qword ptr [rsp + 216], rax
+        andn rax, rdx, r14
+        xor rax, rsi
+        mov qword ptr [rsp + 64], rax
+        xor qword ptr [rsp + 224], rax
+        andn rax, r14, r9
+        xor rax, rdx
+        mov qword ptr [rsp + 72], rax
+        xor qword ptr [rsp + 232], rax
+        mov r14, qword ptr [rcx + 8]
+        xor r14, rbx
+        rol r14, 0x1
+        mov r9, qword ptr [rcx + 56]
+        xor r9, r8
+        rol r9, 0x6
+        mov r15, qword ptr [rcx + 104]
+        xor r15, rdi
+        rol r15, 0x19
+        mov rsi, qword ptr [rcx + 152]
+        xor rsi, r13
+        rol rsi, 0x8
+        mov rdx, qword ptr [rcx + 160]
+        xor rdx, r12
+        rol rdx, 0x12
+        andn rax, r9, r15
+        xor rax, r14
+        mov qword ptr [rsp + 80], rax
+        xor qword ptr [rsp + 200], rax
+        andn rax, r15, rsi
+        xor rax, r9
+        mov qword ptr [rsp + 88], rax
+        xor qword ptr [rsp + 208], rax
+        andn rax, rsi, rdx
+        xor rax, r15
+        mov qword ptr [rsp + 96], rax
+        xor qword ptr [rsp + 216], rax
+        andn rax, rdx, r14
+        xor rax, rsi
+        mov qword ptr [rsp + 104], rax
+        xor qword ptr [rsp + 224], rax
+        andn rax, r14, r9
+        xor rax, rdx
+        mov qword ptr [rsp + 112], rax
+        xor qword ptr [rsp + 232], rax
+        mov r14, qword ptr [rcx + 32]
+        xor r14, r13
+        rol r14, 0x1b
+        mov r9, qword ptr [rcx + 40]
+        xor r9, r12
+        rol r9, 0x24
+        mov r15, qword ptr [rcx + 88]
+        xor r15, rbx
+        rol r15, 0xa
+        mov rsi, qword ptr [rcx + 136]
+        xor rsi, r8
+        rol rsi, 0xf
+        mov rdx, qword ptr [rcx + 184]
+        xor rdx, rdi
+        rol rdx, 0x38
+        andn rax, r9, r15
+        xor rax, r14
+        mov qword ptr [rsp + 120], rax
+        xor qword ptr [rsp + 200], rax
+        andn rax, r15, rsi
+        xor rax, r9
+        mov qword ptr [rsp + 128], rax
+        xor qword ptr [rsp + 208], rax
+        andn rax, rsi, rdx
+        xor rax, r15
+        mov qword ptr [rsp + 136], rax
+        xor qword ptr [rsp + 216], rax
+        andn rax, rdx, r14
+        xor rax, rsi
+        mov qword ptr [rsp + 144], rax
+        xor qword ptr [rsp + 224], rax
+        andn rax, r14, r9
+        xor rax, rdx
+        mov qword ptr [rsp + 152], rax
+        xor qword ptr [rsp + 232], rax
+        mov r9, qword ptr [rcx + 16]
+        xor r9, r8
+        rol r9, 0x3e
+        mov r8, qword ptr [rcx + 64]
+        xor r8, rdi
+        rol r8, 0x37
+        mov rdi, qword ptr [rcx + 112]
+        xor rdi, r13
+        rol rdi, 0x27
+        mov rsi, qword ptr [rcx + 120]
+        xor rsi, r12
+        rol rsi, 0x29
+        mov rdx, qword ptr [rcx + 168]
+        xor rdx, rbx
+        rol rdx, 0x2
+        andn rax, r8, rdi
+        xor rax, r9
+        mov qword ptr [rsp + 160], rax
+        xor qword ptr [rsp + 200], rax
+        andn rax, rdi, rsi
+        xor rax, r8
+        mov qword ptr [rsp + 168], rax
+        xor qword ptr [rsp + 208], rax
+        andn rax, rsi, rdx
+        xor rax, rdi
+        mov qword ptr [rsp + 176], rax
+        xor qword ptr [rsp + 216], rax
+        andn rax, rdx, r9
+        xor rax, rsi
+        mov qword ptr [rsp + 184], rax
+        xor qword ptr [rsp + 224], rax
+        andn rax, r9, r8
+        xor rax, rdx
+        mov qword ptr [rsp + 192], rax
+        xor qword ptr [rsp + 232], rax
+        mov r12, qword ptr [rsp + 208]
+        rol r12, 0x1
+        xor r12, qword ptr [rsp + 232]
+        mov rbx, qword ptr [rsp + 216]
+        rol rbx, 0x1
+        xor rbx, qword ptr [rsp + 200]
+        mov r8, qword ptr [rsp + 224]
+        rol r8, 0x1
+        xor r8, qword ptr [rsp + 208]
+        mov rdi, qword ptr [rsp + 232]
+        rol rdi, 0x1
+        xor rdi, qword ptr [rsp + 216]
+        mov r13, qword ptr [rsp + 200]
+        rol r13, 0x1
+        xor r13, qword ptr [rsp + 224]
+        mov r14, qword ptr [rsp]
+        xor r14, r12
+        mov r9, qword ptr [rsp + 48]
+        xor r9, rbx
+        rol r9, 0x2c
+        mov r15, qword ptr [rsp + 96]
+        xor r15, r8
+        rol r15, 0x2b
+        mov rsi, qword ptr [rsp + 144]
+        xor rsi, rdi
+        rol rsi, 0x15
+        mov rdx, qword ptr [rsp + 192]
+        xor rdx, r13
+        rol rdx, 0xe
+        andn rax, r9, r15
+        xor rax, r14
+        xor rax, qword ptr [r11 + 8]
+        mov qword ptr [rcx], rax
+        mov qword ptr [rsp + 200], rax
+        andn rax, r15, rsi
+        xor rax, r9
+        mov qword ptr [rcx + 8], rax
+        mov qword ptr [rsp + 208], rax
+        andn rax, rsi, rdx
+        xor rax, r15
+        mov qword ptr [rcx + 16], rax
+        mov qword ptr [rsp + 216], rax
+        andn rax, rdx, r14
+        xor rax, rsi
+        mov qword ptr [rcx + 24], rax
+        mov qword ptr [rsp + 224], rax
+        andn rax, r14, r9
+        xor rax, rdx
+        mov qword ptr [rcx + 32], rax
+        mov qword ptr [rsp + 232], rax
+        mov r14, qword ptr [rsp + 24]
+        xor r14, rdi
+        rol r14, 0x1c
+        mov r9, qword ptr [rsp + 72]
+        xor r9, r13
+        rol r9, 0x14
+        mov r15, qword ptr [rsp + 80]
+        xor r15, r12
+        rol r15, 0x3
+        mov rsi, qword ptr [rsp + 128]
+        xor rsi, rbx
+        rol rsi, 0x2d
+        mov rdx, qword ptr [rsp + 176]
+        xor rdx, r8
+        rol rdx, 0x3d
+        andn rax, r9, r15
+        xor rax, r14
+        mov qword ptr [rcx + 40], rax
+        xor qword ptr [rsp + 200], rax
+        andn rax, r15, rsi
+        xor rax, r9
+        mov qword ptr [rcx + 48], rax
+        xor qword ptr [rsp + 208], rax
+        andn rax, rsi, rdx
+        xor rax, r15
+        mov qword ptr [rcx + 56], rax
+        xor qword ptr [rsp + 216], rax
+        andn rax, rdx, r14
+        xor rax, rsi
+        mov qword ptr [rcx + 64], rax
+        xor qword ptr [rsp + 224], rax
+        andn rax, r14, r9
+        xor rax, rdx
+        mov qword ptr [rcx + 72], rax
+        xor qword ptr [rsp + 232], rax
+        mov r14, qword ptr [rsp + 8]
+        xor r14, rbx
+        rol r14, 0x1
+        mov r9, qword ptr [rsp + 56]
+        xor r9, r8
+        rol r9, 0x6
+        mov r15, qword ptr [rsp + 104]
+        xor r15, rdi
+        rol r15, 0x19
+        mov rsi, qword ptr [rsp + 152]
+        xor rsi, r13
+        rol rsi, 0x8
+        mov rdx, qword ptr [rsp + 160]
+        xor rdx, r12
+        rol rdx, 0x12
+        andn rax, r9, r15
+        xor rax, r14
+        mov qword ptr [rcx + 80], rax
+        xor qword ptr [rsp + 200], rax
+        andn rax, r15, rsi
+        xor rax, r9
+        mov qword ptr [rcx + 88], rax
+        xor qword ptr [rsp + 208], rax
+        andn rax, rsi, rdx
+        xor rax, r15
+        mov qword ptr [rcx + 96], rax
+        xor qword ptr [rsp + 216], rax
+        andn rax, rdx, r14
+        xor rax, rsi
+        mov qword ptr [rcx + 104], rax
+        xor qword ptr [rsp + 224], rax
+        andn rax, r14, r9
+        xor rax, rdx
+        mov qword ptr [rcx + 112], rax
+        xor qword ptr [rsp + 232], rax
+        mov r14, qword ptr [rsp + 32]
+        xor r14, r13
+        rol r14, 0x1b
+        mov r9, qword ptr [rsp + 40]
+        xor r9, r12
+        rol r9, 0x24
+        mov r15, qword ptr [rsp + 88]
+        xor r15, rbx
+        rol r15, 0xa
+        mov rsi, qword ptr [rsp + 136]
+        xor rsi, r8
+        rol rsi, 0xf
+        mov rdx, qword ptr [rsp + 184]
+        xor rdx, rdi
+        rol rdx, 0x38
+        andn rax, r9, r15
+        xor rax, r14
+        mov qword ptr [rcx + 120], rax
+        xor qword ptr [rsp + 200], rax
+        andn rax, r15, rsi
+        xor rax, r9
+        mov qword ptr [rcx + 128], rax
+        xor qword ptr [rsp + 208], rax
+        andn rax, rsi, rdx
+        xor rax, r15
+        mov qword ptr [rcx + 136], rax
+        xor qword ptr [rsp + 216], rax
+        andn rax, rdx, r14
+        xor rax, rsi
+        mov qword ptr [rcx + 144], rax
+        xor qword ptr [rsp + 224], rax
+        andn rax, r14, r9
+        xor rax, rdx
+        mov qword ptr [rcx + 152], rax
+        xor qword ptr [rsp + 232], rax
+        mov r9, qword ptr [rsp + 16]
+        xor r9, r8
+        rol r9, 0x3e
+        mov r8, qword ptr [rsp + 64]
+        xor r8, rdi
+        rol r8, 0x37
+        mov rdi, qword ptr [rsp + 112]
+        xor rdi, r13
+        rol rdi, 0x27
+        mov rsi, qword ptr [rsp + 120]
+        xor rsi, r12
+        rol rsi, 0x29
+        mov rdx, qword ptr [rsp + 168]
+        xor rdx, rbx
+        rol rdx, 0x2
+        andn rax, r8, rdi
+        xor rax, r9
+        mov qword ptr [rcx + 160], rax
+        xor qword ptr [rsp + 200], rax
+        andn rax, rdi, rsi
+        xor rax, r8
+        mov qword ptr [rcx + 168], rax
+        xor qword ptr [rsp + 208], rax
+        andn rax, rsi, rdx
+        xor rax, rdi
+        mov qword ptr [rcx + 176], rax
+        xor qword ptr [rsp + 216], rax
+        andn rax, rdx, r9
+        xor rax, rsi
+        mov qword ptr [rcx + 184], rax
+        xor qword ptr [rsp + 224], rax
+        andn rax, r9, r8
+        xor rax, rdx
+        mov qword ptr [rcx + 192], rax
+        xor qword ptr [rsp + 232], rax
+        add r11, 0x10
+        sub r10d, 0x1
+        jnz .Lkeccak_f1600_scalar_x86_round2
+        add     rsp, 240
+        pop     r15
+        pop     r14
+        pop     r13
+        pop     r12
+        pop     rsi
+        pop     rdi
+        pop     rbx
+        ret
+        .seh_endproc
+
+#endif /* (defined(__x86_64__) && defined(__ELF__)) || (defined(__x86_64__) && defined(_WIN32)) */

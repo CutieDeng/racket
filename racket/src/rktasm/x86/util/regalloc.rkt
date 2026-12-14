@@ -192,8 +192,15 @@
      ;; writes itself says nothing about its arguments, so every argument register counts as read
      ;; and whatever the body put there stays put until the call)
      (define m (regexp-match #rx"^call ([0-9]+)$" (instr-text x)))
+     ;; the registers the body loaded before a call of its own are those of the convention the
+     ;; source was written for; nothing in the source says which, and the callee reads the
+     ;; ones of the convention in use
+     (unless m
+       (note-suspicious! 'hand-placed-call-arguments (instr-line x) (instr-text x)
+                         "the arguments of this call are in the registers the body loaded by hand; a function of the calling convention ~a takes its arguments in ~a (.call NAME(a, b) places them for the convention in use)"
+                         (abi-name (current-abi)) (string-join (map symbol->string (abi-int-args (current-abi))) " ")))
      (define reads (if m (take (abi-int-args (current-abi)) (string->number (cadr m))) (abi-direct-call-reads (current-abi))))
-     (values reads (abi-caller-saved (current-abi)) #f (for/list ([r reads]) (cons r 64)) '())]
+     (values reads (abi-call-defines (current-abi) (current-fn-wide?)) #f (for/list ([r reads]) (cons r 64)) '())]
     [(unmodelled-state-instruction? mn (spec-category mn))
      (refuse 'unmodelled-state "this instruction changes or depends on machine state the allocator does not model")]
     ;; vzeroall clears xmm/ymm/zmm 0-15 whole. vzeroupper clears their bits 128 and up and keeps
@@ -797,28 +804,37 @@
 
 ;; ---------------------------------------------------------------- the signature
 ;; Where the calling convention puts the registers of a signature: arguments (in: then inout:)
-;; and results (out:) each take the next register of their class, integer and vector counted
-;; apart. -> (in-locs . out-locs), physical registers parallel to (append ins inouts) and outs.
+;; by abi-signature-locations (a register, or (stack OFFSET)), results (out:) each in the next
+;; result register of their class. -> (in-locs . out-locs), parallel to (append ins inouts) and
+;; outs.
 (define (signature-locations f)
   (define abi (current-abi))
   (define (cls r)
     (match r
       [(list* 'vreg c _) (vreg-class c)]
       [(list* 'reg n _) (case (car (reg-name-info n)) [(gpr) 'gpr] [(xmm ymm zmm) 'vec] [else 'k])]))
+  (define (class-of r what)
+    (define c (cls r))
+    (unless (memq c '(gpr vec))
+      (raise-alloc-error 'signature #f #f "~a: a mask register cannot be ~a" (fn-name f) what))
+    ;; a signature declares integer and vector values; where the convention's vector registers
+    ;; carry scalar floating-point values only, a vector value has no register to be in
+    (when (and (eq? c 'vec) (eq? (abi-vec-values abi) 'scalar))
+      (raise-alloc-error 'signature #f #f "~a: a vector register cannot be ~a in the calling convention ~a: its vector registers carry float and double values only, and a vector value is passed by reference (declare the pointer, a general-purpose register)"
+                         (fn-name f) (case what [(argument) "an argument"] [(result) "a result"] [else what]) (abi-name abi)))
+    c)
   (define (assign regs ints vecs what)
     (let loop ([regs regs] [ints ints] [vecs vecs])
       (cond
         [(null? regs) '()]
         [else
-         (define c (cls (car regs)))
-         (define from (case c [(gpr) ints] [(vec) vecs]
-                        [else (raise-alloc-error 'signature #f #f "~a: a mask register cannot be ~a" (fn-name f) what)]))
+         (define c (class-of (car regs) what))
+         (define from (case c [(gpr) ints] [(vec) vecs]))
          (when (null? from)
            (raise-alloc-error 'signature #f #f "~a: more than ~a ~a ~a" (fn-name f)
-                  (length (case c [(gpr) (if (eq? what 'result) (abi-int-rets abi) (abi-int-args abi))]
-                            [else (if (eq? what 'result) (abi-vec-rets abi) (abi-vec-args abi))]))
+                  (length (case c [(gpr) (abi-int-rets abi)] [else (abi-vec-rets abi)]))
                   (if (eq? c 'gpr) "register" "vector register")
-                  (if (eq? what 'result) "results" "arguments")))
+                  "results"))
          (cons (car from)
                (if (eq? c 'gpr) (loop (cdr regs) (cdr ints) vecs) (loop (cdr regs) ints (cdr vecs))))])))
   ;; What the caller reads after the return - every out: and every inout: - is checked here
@@ -831,16 +847,103 @@
         [(list* 'reg n _) (and (memq (car (reg-name-info n)) '(ymm zmm)) #t)]))
     (when wide?
       (raise-alloc-error 'signature #f #f "~a: a vector result wider than xmm is not supported (out: and inout: take xmm views only)" (fn-name f))))
-  (cons (assign (append (fn-ins f) (fn-inouts f)) (abi-int-args abi) (abi-vec-args abi) 'argument)
+  (define in-locs
+    (abi-signature-locations abi (for/list ([r (append (fn-ins f) (fn-inouts f))]) (class-of r 'argument))))
+  (for ([l in-locs])
+    (match l
+      [(list 'unsupported why) (raise-alloc-error 'signature #f #f "~a: ~a is not supported in the calling convention ~a" (fn-name f) why (abi-name abi))]
+      [_ (void)]))
+  (cons in-locs
         (assign (fn-outs f) (abi-int-rets abi) (abi-vec-rets abi) 'result)))
 
-(define (allocate-fn f abi)
+;; The signature as the allocation proper takes it: every in: and inout: a register that holds
+;; its value at the entry. What the convention does differently is written out as moves at the
+;; top of the body:
+;;   - an argument on the stack: loaded from [rsp + incoming area + OFFSET] (8 bytes; a
+;;     virtual register is then a value like any other, defined by the load);
+;;   - a physical register named in in: where the convention passes that argument somewhere
+;;     else: the argument is a fresh virtual register (precoloured to the convention's
+;;     register, or loaded from the stack) and the named register is loaded from it. The
+;;     arguments that sit in registers the moves write are copied out first by the usual
+;;     means (they stay live across the write: precolor-request).
+;; A physical register in inout: or out: has to be the register of the convention: the value
+;; is read there by the caller, and nothing says where the body means to leave it.
+;; -> (values f* (in-locs . out-locs)); in-locs parallel to (append ins* inouts) of f*.
+(define (lower-signature f)
+  (define sig (signature-locations f))
+  (define ins (fn-ins f)) (define inouts (fn-inouts f))
+  (define line (fn-line f))
+  (define (phys-base* o) (match o [(list* 'reg n _) (operand-key o)] [_ #f]))
+  (for ([o (append (fn-outs f) inouts)] [loc (append (cdr sig) (list-tail (car sig) (length ins)))] [what (append (map (lambda (_) "out:") (fn-outs f)) (map (lambda (_) "inout:") inouts))])
+    (match o
+      [(list* 'reg n _)
+       (unless (eq? (phys-base* o) loc)
+         (raise-alloc-error 'signature #f #f "~a: ~a ~a: the calling convention ~a has this ~a in ~a; name that register or a virtual one"
+                            (fn-name f) what n (abi-name (current-abi)) (if (equal? what "out:") "result" "argument")
+                            (match loc [(list 'stack _) "memory"] [_ loc])))]
+      [_
+       (when (pair? loc)
+         (raise-alloc-error 'signature #f #f "~a: an inout: argument on the stack is not supported (the calling convention ~a passes it in memory)" (fn-name f) (abi-name (current-abi))))]))
+  (define vex? (for/or ([x (fn-body f)]) (and (instr? x) (regexp-match? #rx"^v" (symbol->string (instr-mnemonic x))))))
+  ;; The move is correct for the convention in use. It is recorded because the same text read
+  ;; the other way - the argument is in the named register when the function is entered, as a
+  ;; caller that does not follow the convention would have it - needs no move, and which of
+  ;; the two the source means is not written in it.
+  (define (moved! n i loc)
+    (note-suspicious! 'physical-argument-moved line #f
+                      "in: ~a is argument ~a, which the calling convention ~a passes ~a: it is moved to ~a at the entry (name a virtual register to let the argument stay where it arrives)"
+                      n (add1 i) (abi-name (current-abi))
+                      (match loc [(list 'stack off) (format "on the stack (~a bytes above the return address)" off)] [_ (format "in ~a" loc)])
+                      n))
+  (define-values (ins* in-locs* loads moves)
+    (for/fold ([ins* '()] [locs* '()] [loads '()] [moves '()] #:result (values (reverse ins*) (reverse locs*) (reverse loads) (reverse moves)))
+              ([o ins] [loc (car sig)] [i (in-naturals)])
+      (define (stack-load dst off)
+        (instr 'mov (list dst (list 'mem (list 'reg 'rsp) #f 1 off incoming-area 'qword '())) "argument load" line))
+      (match o
+        [(list* 'reg n _)
+         #:when (not (eq? (phys-base* o) loc))
+         (define info (reg-name-info n))
+         (define tmp-name (string->symbol (format "~~in~a" i)))
+         (cond
+           [(eq? (car info) 'gpr)
+            (define tmp (list 'vreg 'gpr tmp-name 'q))
+            (define mv (instr 'mov (list (list 'reg (phys-base* o)) tmp) "argument move" line))
+            (moved! n i loc)
+            (if (pair? loc)
+                (values ins* locs* (cons (stack-load tmp (cadr loc)) loads) (cons mv moves))
+                (values (cons tmp ins*) (cons loc locs*) loads (cons mv moves)))]
+           [else
+            ;; a vector argument is passed as an xmm value; the named register is loaded whole
+            ;; at the width it is named with
+            (define view (car info))
+            (define tmp (list 'vreg view tmp-name view))
+            (define mn (cond [(eq? (fn-simd f) 'avx512) 'vmovdqa64] [(or vex? (not (eq? view 'xmm))) 'vmovdqa] [else 'movdqa]))
+            (moved! n i loc)
+            (values (cons tmp ins*) (cons loc locs*) loads (cons (instr mn (list (list 'reg n) tmp) "argument move" line) moves))])]
+        [(list* 'vreg _)
+         #:when (pair? loc)
+         (match o
+           [(list* 'vreg 'gpr name _)
+            (values ins* locs* (cons (stack-load (list 'vreg 'gpr name 'q) (cadr loc)) loads) moves)])]
+        [_ (values (cons o ins*) (cons loc locs*) loads moves)])))
+  (cond
+    [(and (null? loads) (null? moves)) (values f sig)]
+    [else
+     (define g (fn (fn-name f) (fn-export? f) ins* (fn-outs f) inouts (append loads moves (fn-body f)) (fn-save f) (fn-line f)))
+     (set-fn-simd! g (fn-simd f))
+     (set-fn-frame! g (fn-frame f))
+     (values g (cons (append in-locs* (list-tail (car sig) (length ins))) (cdr sig)))]))
+
+(define (allocate-fn f0 abi)
   (define-values (r notes)
     (call-with-diagnostics
-     (fn-name f)
+     (fn-name f0)
      (lambda ()
        (parameterize ([current-abi abi] [current-checked-instructions (make-hasheq)])
-         (parameterize ([current-signature (signature-locations f)])
+         (define-values (f* signature) (lower-signature f0))
+         (parameterize ([current-signature signature])
+           (define f f*)
            ;; anything but a diagnosis is a defect of the allocator: say so, and where
            (define r
              (with-handlers ([(lambda (e) (and (exn:fail? e) (not (exn:fail:x86-alloc? e))))
@@ -1071,7 +1174,7 @@
     (match u
       [(list* 'reg r _) (rsp-name? r)]
       [(list 'mem base index _ _ sym _ _)
-       (and (not (spill-area? sym)) (or (and base (user-rsp? base)) (and index (user-rsp? index))))]
+       (and (not (frame-area? sym)) (or (and base (user-rsp? base)) (and index (user-rsp? index))))]
       [_ #f]))
   (define (qword-operand? u)
     (match u
@@ -1099,7 +1202,7 @@
     (for ([u ops] [i (in-naturals)])
       (match u
         [(list 'mem base index _ disp sym _ _)
-         #:when (and (not (spill-area? sym)) (or (and base (user-rsp? base)) (and index (user-rsp? index))))
+         #:when (and (not (frame-area? sym)) (or (and base (user-rsp? base)) (and index (user-rsp? index))))
          (unless (and (rsp? base) (not index) (not sym) (exact-integer? disp))
            (refuse x 'frame-access "an rsp-relative access must be [rsp + constant] inside the .frame area"))
          (define address-only? (memq (instr-mnemonic x) '(lea)))
@@ -1115,8 +1218,19 @@
          (unless (and (>= disp 0) (<= (+ disp bytes) frame))
            (refuse x 'frame-access "[rsp + ~a] (~a bytes) is outside the .frame area of ~a bytes" disp bytes frame))]
         [_ (void)])))
+  ;; Where the convention has the callee's shadow space, a function that calls keeps it at the
+  ;; bottom of its frame and the emitter moves the .frame area up by as much: every
+  ;; [rsp + constant] is printed with the larger displacement, and rsp itself is then not the
+  ;; address of the .frame area.
+  (define frame-moved?
+    (and (> (abi-shadow-space (current-abi)) 0)
+         (for/or ([x (in-vector body)]) (and (instr? x) (eq? (instr-mnemonic x) 'call)))))
   (define (no-user-rsp! x d)
     (cond
+      [(and frame-moved? (not (memq (instr-mnemonic x) '(push pop call ret)))
+            (for/or ([u (instr-ops x)] [i (in-naturals)])
+              (match u [(list* 'reg r _) (and (rsp-name? r) (not (and (= i 0) (memq (instr-mnemonic x) '(sub add lea)))))] [_ #f])))
+       (refuse x 'frame-access "rsp is not the address of the .frame area in a function that calls (the ~a bytes of shadow space of the calling convention lie below the area); take the address with lea r, [rsp]" (abi-shadow-space (current-abi)))]
       [(zero? d) (frame-access! x)]
       [(ormap user-rsp? (instr-ops x))
        (refuse x 'rsp-at-depth "names rsp while rsp is ~a bytes below its value at entry; which stack location that means is not defined" d)]))
@@ -1150,6 +1264,10 @@
        (no-user-rsp! x d)
        (unless (zero? (remainder d (abi-stack-align (current-abi))))
          (refuse x 'call-alignment "rsp is ~a bytes below its value at entry at this call; the stack is aligned only for a multiple of ~a" d (abi-stack-align (current-abi))))
+       ;; the callee's shadow space is the bottom of this function's frame, which is at rsp
+       ;; only at depth 0: below that the callee would write over what the body pushed
+       (unless (or (zero? d) (zero? (abi-shadow-space (current-abi))))
+         (refuse x 'rsp-at-depth "rsp is ~a bytes below its value at entry at this call, and the ~a bytes of shadow space the calling convention gives the callee are reserved at the entry depth only" d (abi-shadow-space (current-abi))))
        d]
       [(eq? mn 'ret)
        ;; ret N would also pop the caller's stack arguments; the emitter writes a plain ret
@@ -1193,7 +1311,7 @@
        (instr (instr-mnemonic x)
               (for/list ([u (instr-ops x)])
                 (match u
-                  [(list 'mem base index scale disp (? spill-area? area) size decor)
+                  [(list 'mem base index scale disp (? frame-area? area) size decor)
                    (list 'mem base index scale (+ disp d) area size decor)]
                   [_ u]))
               (instr-text x) (instr-line x))]
@@ -1364,7 +1482,7 @@
        (hash-set! precolor k phys)]
       [_ (void)]))
   (define (moved? r) (match r [(list* 'vreg _ name _) (memq name moved)] [_ #f]))
-  (for ([r (append (fn-ins f) (fn-inouts f))] [p (car (current-signature))]) (unless (moved? r) (precolor! r p)))
+  (for ([r (append (fn-ins f) (fn-inouts f))] [p (car (current-signature))]) (unless (moved? r) (precolor! r p)))   ; lower-signature left registers only
   (for ([r (fn-outs f)] [p (cdr (current-signature))]) (unless (moved? r) (precolor! r p)))
   ;; control flow
   (define succs (body-succs body))

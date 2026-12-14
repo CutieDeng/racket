@@ -6,6 +6,7 @@
    on x86; guarded at every call site by a CPUID feature check. */
 
 #include <stdint.h>
+#include "rktcrypto_private.h"   /* RKTCRYPTO_X86_KERNELS */
 
 #if defined(__x86_64__) || defined(__i386__)
 
@@ -19,7 +20,7 @@ void rktcrypto_ghash_x86(const uint64_t h[2],
 
 void rktcrypto_sha256_block_shani(uint32_t state[8], const unsigned char *data);
 void rktcrypto_sha1_blocks_shani(uint32_t state[5], const unsigned char *data, intptr_t nblk);
-/* rktasm/x86 kernel (rktcrypto_sha256_x86.S, from asm/x86/sha256.asm); x86-64 ELF only */
+/* rktasm/x86 kernel (rktcrypto_sha256_x86.S, from asm/x86/sha256.asm); where RKTCRYPTO_X86_KERNELS is defined */
 void rktcrypto_sha256_blocks_x86(uint32_t state[8], const unsigned char *data, intptr_t nblk);
 /* rktasm/x86 kernel (rktcrypto_sha256_avx2.S): the tier without SHA-NI (BMI2 rorx rounds, AVX schedule) */
 void rktcrypto_sha256_blocks_avx2(uint32_t state[8], const unsigned char *data, intptr_t nblk);

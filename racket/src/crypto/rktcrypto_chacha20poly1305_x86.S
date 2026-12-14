@@ -3057,4 +3057,3114 @@ rktcrypto_chacha20poly1305_units_x86:
         .size   rktcrypto_chacha20poly1305_units_x86, .-rktcrypto_chacha20poly1305_units_x86
 
         .section .note.GNU-stack,"",@progbits
-#endif /* defined(__x86_64__) && defined(__ELF__) */
+#elif defined(__x86_64__) && defined(_WIN32)
+        .intel_syntax noprefix
+        .text
+
+        .section .rdata,"dr"
+        .p2align 6
+chacha20poly1305_x86_idx:
+        .long 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+        .text
+
+        .def    rktcrypto_chacha20poly1305_units_x86
+        .scl    2
+        .type   32
+        .endef
+        .globl  rktcrypto_chacha20poly1305_units_x86
+        .p2align 5
+rktcrypto_chacha20poly1305_units_x86:
+        .seh_proc rktcrypto_chacha20poly1305_units_x86
+        push    rbx
+        .seh_pushreg rbx
+        push    rdi
+        .seh_pushreg rdi
+        push    rsi
+        .seh_pushreg rsi
+        push    r12
+        .seh_pushreg r12
+        push    r13
+        .seh_pushreg r13
+        push    r14
+        .seh_pushreg r14
+        push    r15
+        .seh_pushreg r15
+        sub     rsp, 160
+        .seh_stackalloc 160
+        vmovaps xmmword ptr [rsp + 0], xmm6
+        .seh_savexmm xmm6, 0
+        vmovaps xmmword ptr [rsp + 16], xmm7
+        .seh_savexmm xmm7, 16
+        vmovaps xmmword ptr [rsp + 32], xmm8
+        .seh_savexmm xmm8, 32
+        vmovaps xmmword ptr [rsp + 48], xmm9
+        .seh_savexmm xmm9, 48
+        vmovaps xmmword ptr [rsp + 64], xmm10
+        .seh_savexmm xmm10, 64
+        vmovaps xmmword ptr [rsp + 80], xmm11
+        .seh_savexmm xmm11, 80
+        vmovaps xmmword ptr [rsp + 96], xmm12
+        .seh_savexmm xmm12, 96
+        vmovaps xmmword ptr [rsp + 112], xmm13
+        .seh_savexmm xmm13, 112
+        vmovaps xmmword ptr [rsp + 128], xmm14
+        .seh_savexmm xmm14, 128
+        vmovaps xmmword ptr [rsp + 144], xmm15
+        .seh_savexmm xmm15, 144
+        .seh_endprologue
+        mov r12, rdx
+        mov rbx, qword ptr [rsp + 256]
+        mov r11, qword ptr [rsp + 264]
+        mov rdx, r8
+        mov r13, rdx
+        test r9, r9
+        jz .Lrktcrypto_chacha20poly1305_units_x86_done
+        mov rdx, qword ptr [r11]
+        mov r15, qword ptr [r11 + 8]
+        mov r8, qword ptr [r11 + 16]
+        vmovdqa64 zmm17, zmmword ptr [rip + chacha20poly1305_x86_idx]
+.Lrktcrypto_chacha20poly1305_units_x86_unit:
+        vpbroadcastd zmm2, dword ptr [rcx]
+        vpbroadcastd zmm1, dword ptr [rcx + 4]
+        vpbroadcastd zmm12, dword ptr [rcx + 8]
+        vpbroadcastd zmm8, dword ptr [rcx + 12]
+        vpbroadcastd zmm19, dword ptr [rcx + 16]
+        vpbroadcastd zmm13, dword ptr [rcx + 20]
+        vpbroadcastd zmm11, dword ptr [rcx + 24]
+        vpbroadcastd zmm7, dword ptr [rcx + 28]
+        vpbroadcastd zmm10, dword ptr [rcx + 32]
+        vpbroadcastd zmm9, dword ptr [rcx + 36]
+        vpbroadcastd zmm6, dword ptr [rcx + 40]
+        vpbroadcastd zmm4, dword ptr [rcx + 44]
+        vpbroadcastd zmm18, dword ptr [rcx + 48]
+        vpbroadcastd zmm16, dword ptr [rcx + 52]
+        vpbroadcastd zmm15, dword ptr [rcx + 56]
+        vpbroadcastd zmm5, dword ptr [rcx + 60]
+        vpaddd zmm18, zmm18, zmm17
+        vpaddd zmm2, zmm2, zmm19
+        vpaddd zmm1, zmm1, zmm13
+        vpaddd zmm12, zmm12, zmm11
+        vpaddd zmm8, zmm8, zmm7
+        vpxord zmm18, zmm18, zmm2
+        vpxord zmm16, zmm16, zmm1
+        vpxord zmm15, zmm15, zmm12
+        vpxord zmm5, zmm5, zmm8
+        vprold zmm18, zmm18, 0x10
+        vprold zmm16, zmm16, 0x10
+        vprold zmm15, zmm15, 0x10
+        vprold zmm5, zmm5, 0x10
+        vpaddd zmm10, zmm10, zmm18
+        vpaddd zmm9, zmm9, zmm16
+        vpaddd zmm6, zmm6, zmm15
+        vpaddd zmm4, zmm4, zmm5
+        vpxord zmm19, zmm19, zmm10
+        vpxord zmm13, zmm13, zmm9
+        vpxord zmm11, zmm11, zmm6
+        vpxord zmm7, zmm7, zmm4
+        vprold zmm19, zmm19, 0xc
+        vprold zmm13, zmm13, 0xc
+        vprold zmm11, zmm11, 0xc
+        vprold zmm7, zmm7, 0xc
+        add rdx, qword ptr [rbx]
+        adc r15, qword ptr [rbx + 8]
+        adc r8, 0x1
+        mulx r14, rdi, qword ptr [r11 + 24]
+        mulx rsi, r10, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r10, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r14, rdx
+        mov rax, r8
+        imul rax, qword ptr [r11 + 40]
+        add r10, rax
+        adc rsi, 0x0
+        imul r8, qword ptr [r11 + 24]
+        add r14, r10
+        adc rsi, r8
+        mov r15, r14
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm19
+        vpaddd zmm1, zmm1, zmm13
+        vpaddd zmm12, zmm12, zmm11
+        vpaddd zmm8, zmm8, zmm7
+        vpxord zmm18, zmm18, zmm2
+        vpxord zmm16, zmm16, zmm1
+        vpxord zmm15, zmm15, zmm12
+        vpxord zmm5, zmm5, zmm8
+        vprold zmm18, zmm18, 0x8
+        vprold zmm16, zmm16, 0x8
+        vprold zmm15, zmm15, 0x8
+        vprold zmm5, zmm5, 0x8
+        vpaddd zmm10, zmm10, zmm18
+        vpaddd zmm9, zmm9, zmm16
+        vpaddd zmm6, zmm6, zmm15
+        vpaddd zmm4, zmm4, zmm5
+        vpxord zmm19, zmm19, zmm10
+        vpxord zmm13, zmm13, zmm9
+        vpxord zmm11, zmm11, zmm6
+        vpxord zmm7, zmm7, zmm4
+        vprold zmm19, zmm19, 0x7
+        vprold zmm13, zmm13, 0x7
+        vprold zmm11, zmm11, 0x7
+        vprold zmm7, zmm7, 0x7
+        add rdi, qword ptr [rbx + 16]
+        adc r15, qword ptr [rbx + 24]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 32]
+        adc r15, qword ptr [rbx + 40]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm13
+        vpaddd zmm1, zmm1, zmm11
+        vpaddd zmm12, zmm12, zmm7
+        vpaddd zmm8, zmm8, zmm19
+        vpxord zmm5, zmm5, zmm2
+        vpxord zmm18, zmm18, zmm1
+        vpxord zmm16, zmm16, zmm12
+        vpxord zmm15, zmm15, zmm8
+        vprold zmm5, zmm5, 0x10
+        vprold zmm18, zmm18, 0x10
+        vprold zmm16, zmm16, 0x10
+        vprold zmm15, zmm15, 0x10
+        vpaddd zmm6, zmm6, zmm5
+        vpaddd zmm4, zmm4, zmm18
+        vpaddd zmm10, zmm10, zmm16
+        vpaddd zmm9, zmm9, zmm15
+        vpxord zmm13, zmm13, zmm6
+        vpxord zmm11, zmm11, zmm4
+        vpxord zmm7, zmm7, zmm10
+        vpxord zmm19, zmm19, zmm9
+        vprold zmm13, zmm13, 0xc
+        vprold zmm11, zmm11, 0xc
+        vprold zmm7, zmm7, 0xc
+        vprold zmm19, zmm19, 0xc
+        add rdi, qword ptr [rbx + 48]
+        adc r15, qword ptr [rbx + 56]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm13
+        vpaddd zmm1, zmm1, zmm11
+        vpaddd zmm12, zmm12, zmm7
+        vpaddd zmm8, zmm8, zmm19
+        vpxord zmm5, zmm5, zmm2
+        vpxord zmm18, zmm18, zmm1
+        vpxord zmm16, zmm16, zmm12
+        vpxord zmm15, zmm15, zmm8
+        vprold zmm5, zmm5, 0x8
+        vprold zmm18, zmm18, 0x8
+        vprold zmm16, zmm16, 0x8
+        vprold zmm15, zmm15, 0x8
+        vpaddd zmm6, zmm6, zmm5
+        vpaddd zmm4, zmm4, zmm18
+        vpaddd zmm10, zmm10, zmm16
+        vpaddd zmm9, zmm9, zmm15
+        vpxord zmm13, zmm13, zmm6
+        vpxord zmm11, zmm11, zmm4
+        vpxord zmm7, zmm7, zmm10
+        vpxord zmm19, zmm19, zmm9
+        vprold zmm13, zmm13, 0x7
+        vprold zmm11, zmm11, 0x7
+        vprold zmm7, zmm7, 0x7
+        vprold zmm19, zmm19, 0x7
+        add rdi, qword ptr [rbx + 64]
+        adc r15, qword ptr [rbx + 72]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 80]
+        adc r15, qword ptr [rbx + 88]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm19
+        vpaddd zmm1, zmm1, zmm13
+        vpaddd zmm12, zmm12, zmm11
+        vpaddd zmm8, zmm8, zmm7
+        vpxord zmm18, zmm18, zmm2
+        vpxord zmm16, zmm16, zmm1
+        vpxord zmm15, zmm15, zmm12
+        vpxord zmm5, zmm5, zmm8
+        vprold zmm18, zmm18, 0x10
+        vprold zmm16, zmm16, 0x10
+        vprold zmm15, zmm15, 0x10
+        vprold zmm5, zmm5, 0x10
+        vpaddd zmm10, zmm10, zmm18
+        vpaddd zmm9, zmm9, zmm16
+        vpaddd zmm6, zmm6, zmm15
+        vpaddd zmm4, zmm4, zmm5
+        vpxord zmm19, zmm19, zmm10
+        vpxord zmm13, zmm13, zmm9
+        vpxord zmm11, zmm11, zmm6
+        vpxord zmm7, zmm7, zmm4
+        vprold zmm19, zmm19, 0xc
+        vprold zmm13, zmm13, 0xc
+        vprold zmm11, zmm11, 0xc
+        vprold zmm7, zmm7, 0xc
+        add rdi, qword ptr [rbx + 96]
+        adc r15, qword ptr [rbx + 104]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 112]
+        adc r15, qword ptr [rbx + 120]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm19
+        vpaddd zmm1, zmm1, zmm13
+        vpaddd zmm12, zmm12, zmm11
+        vpaddd zmm8, zmm8, zmm7
+        vpxord zmm18, zmm18, zmm2
+        vpxord zmm16, zmm16, zmm1
+        vpxord zmm15, zmm15, zmm12
+        vpxord zmm5, zmm5, zmm8
+        vprold zmm18, zmm18, 0x8
+        vprold zmm16, zmm16, 0x8
+        vprold zmm15, zmm15, 0x8
+        vprold zmm5, zmm5, 0x8
+        vpaddd zmm10, zmm10, zmm18
+        vpaddd zmm9, zmm9, zmm16
+        vpaddd zmm6, zmm6, zmm15
+        vpaddd zmm4, zmm4, zmm5
+        vpxord zmm19, zmm19, zmm10
+        vpxord zmm13, zmm13, zmm9
+        vpxord zmm11, zmm11, zmm6
+        vpxord zmm7, zmm7, zmm4
+        vprold zmm19, zmm19, 0x7
+        vprold zmm13, zmm13, 0x7
+        vprold zmm11, zmm11, 0x7
+        vprold zmm7, zmm7, 0x7
+        add rdi, qword ptr [rbx + 128]
+        adc r15, qword ptr [rbx + 136]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm13
+        vpaddd zmm1, zmm1, zmm11
+        vpaddd zmm12, zmm12, zmm7
+        vpaddd zmm8, zmm8, zmm19
+        vpxord zmm5, zmm5, zmm2
+        vpxord zmm18, zmm18, zmm1
+        vpxord zmm16, zmm16, zmm12
+        vpxord zmm15, zmm15, zmm8
+        vprold zmm5, zmm5, 0x10
+        vprold zmm18, zmm18, 0x10
+        vprold zmm16, zmm16, 0x10
+        vprold zmm15, zmm15, 0x10
+        vpaddd zmm6, zmm6, zmm5
+        vpaddd zmm4, zmm4, zmm18
+        vpaddd zmm10, zmm10, zmm16
+        vpaddd zmm9, zmm9, zmm15
+        vpxord zmm13, zmm13, zmm6
+        vpxord zmm11, zmm11, zmm4
+        vpxord zmm7, zmm7, zmm10
+        vpxord zmm19, zmm19, zmm9
+        vprold zmm13, zmm13, 0xc
+        vprold zmm11, zmm11, 0xc
+        vprold zmm7, zmm7, 0xc
+        vprold zmm19, zmm19, 0xc
+        add rdi, qword ptr [rbx + 144]
+        adc r15, qword ptr [rbx + 152]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 160]
+        adc r15, qword ptr [rbx + 168]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm13
+        vpaddd zmm1, zmm1, zmm11
+        vpaddd zmm12, zmm12, zmm7
+        vpaddd zmm8, zmm8, zmm19
+        vpxord zmm5, zmm5, zmm2
+        vpxord zmm18, zmm18, zmm1
+        vpxord zmm16, zmm16, zmm12
+        vpxord zmm15, zmm15, zmm8
+        vprold zmm5, zmm5, 0x8
+        vprold zmm18, zmm18, 0x8
+        vprold zmm16, zmm16, 0x8
+        vprold zmm15, zmm15, 0x8
+        vpaddd zmm6, zmm6, zmm5
+        vpaddd zmm4, zmm4, zmm18
+        vpaddd zmm10, zmm10, zmm16
+        vpaddd zmm9, zmm9, zmm15
+        vpxord zmm13, zmm13, zmm6
+        vpxord zmm11, zmm11, zmm4
+        vpxord zmm7, zmm7, zmm10
+        vpxord zmm19, zmm19, zmm9
+        vprold zmm13, zmm13, 0x7
+        vprold zmm11, zmm11, 0x7
+        vprold zmm7, zmm7, 0x7
+        vprold zmm19, zmm19, 0x7
+        add rdi, qword ptr [rbx + 176]
+        adc r15, qword ptr [rbx + 184]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm19
+        vpaddd zmm1, zmm1, zmm13
+        vpaddd zmm12, zmm12, zmm11
+        vpaddd zmm8, zmm8, zmm7
+        vpxord zmm18, zmm18, zmm2
+        vpxord zmm16, zmm16, zmm1
+        vpxord zmm15, zmm15, zmm12
+        vpxord zmm5, zmm5, zmm8
+        vprold zmm18, zmm18, 0x10
+        vprold zmm16, zmm16, 0x10
+        vprold zmm15, zmm15, 0x10
+        vprold zmm5, zmm5, 0x10
+        vpaddd zmm10, zmm10, zmm18
+        vpaddd zmm9, zmm9, zmm16
+        vpaddd zmm6, zmm6, zmm15
+        vpaddd zmm4, zmm4, zmm5
+        vpxord zmm19, zmm19, zmm10
+        vpxord zmm13, zmm13, zmm9
+        vpxord zmm11, zmm11, zmm6
+        vpxord zmm7, zmm7, zmm4
+        vprold zmm19, zmm19, 0xc
+        vprold zmm13, zmm13, 0xc
+        vprold zmm11, zmm11, 0xc
+        vprold zmm7, zmm7, 0xc
+        add rdi, qword ptr [rbx + 192]
+        adc r15, qword ptr [rbx + 200]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 208]
+        adc r15, qword ptr [rbx + 216]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm19
+        vpaddd zmm1, zmm1, zmm13
+        vpaddd zmm12, zmm12, zmm11
+        vpaddd zmm8, zmm8, zmm7
+        vpxord zmm18, zmm18, zmm2
+        vpxord zmm16, zmm16, zmm1
+        vpxord zmm15, zmm15, zmm12
+        vpxord zmm5, zmm5, zmm8
+        vprold zmm18, zmm18, 0x8
+        vprold zmm16, zmm16, 0x8
+        vprold zmm15, zmm15, 0x8
+        vprold zmm5, zmm5, 0x8
+        vpaddd zmm10, zmm10, zmm18
+        vpaddd zmm9, zmm9, zmm16
+        vpaddd zmm6, zmm6, zmm15
+        vpaddd zmm4, zmm4, zmm5
+        vpxord zmm19, zmm19, zmm10
+        vpxord zmm13, zmm13, zmm9
+        vpxord zmm11, zmm11, zmm6
+        vpxord zmm7, zmm7, zmm4
+        vprold zmm19, zmm19, 0x7
+        vprold zmm13, zmm13, 0x7
+        vprold zmm11, zmm11, 0x7
+        vprold zmm7, zmm7, 0x7
+        add rdi, qword ptr [rbx + 224]
+        adc r15, qword ptr [rbx + 232]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 240]
+        adc r15, qword ptr [rbx + 248]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm13
+        vpaddd zmm1, zmm1, zmm11
+        vpaddd zmm12, zmm12, zmm7
+        vpaddd zmm8, zmm8, zmm19
+        vpxord zmm5, zmm5, zmm2
+        vpxord zmm18, zmm18, zmm1
+        vpxord zmm16, zmm16, zmm12
+        vpxord zmm15, zmm15, zmm8
+        vprold zmm5, zmm5, 0x10
+        vprold zmm18, zmm18, 0x10
+        vprold zmm16, zmm16, 0x10
+        vprold zmm15, zmm15, 0x10
+        vpaddd zmm6, zmm6, zmm5
+        vpaddd zmm4, zmm4, zmm18
+        vpaddd zmm10, zmm10, zmm16
+        vpaddd zmm9, zmm9, zmm15
+        vpxord zmm13, zmm13, zmm6
+        vpxord zmm11, zmm11, zmm4
+        vpxord zmm7, zmm7, zmm10
+        vpxord zmm19, zmm19, zmm9
+        vprold zmm13, zmm13, 0xc
+        vprold zmm11, zmm11, 0xc
+        vprold zmm7, zmm7, 0xc
+        vprold zmm19, zmm19, 0xc
+        add rdi, qword ptr [rbx + 256]
+        adc r15, qword ptr [rbx + 264]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm13
+        vpaddd zmm1, zmm1, zmm11
+        vpaddd zmm12, zmm12, zmm7
+        vpaddd zmm8, zmm8, zmm19
+        vpxord zmm5, zmm5, zmm2
+        vpxord zmm18, zmm18, zmm1
+        vpxord zmm16, zmm16, zmm12
+        vpxord zmm15, zmm15, zmm8
+        vprold zmm5, zmm5, 0x8
+        vprold zmm18, zmm18, 0x8
+        vprold zmm16, zmm16, 0x8
+        vprold zmm15, zmm15, 0x8
+        vpaddd zmm6, zmm6, zmm5
+        vpaddd zmm4, zmm4, zmm18
+        vpaddd zmm10, zmm10, zmm16
+        vpaddd zmm9, zmm9, zmm15
+        vpxord zmm13, zmm13, zmm6
+        vpxord zmm11, zmm11, zmm4
+        vpxord zmm7, zmm7, zmm10
+        vpxord zmm19, zmm19, zmm9
+        vprold zmm13, zmm13, 0x7
+        vprold zmm11, zmm11, 0x7
+        vprold zmm7, zmm7, 0x7
+        vprold zmm19, zmm19, 0x7
+        add rdi, qword ptr [rbx + 272]
+        adc r15, qword ptr [rbx + 280]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 288]
+        adc r15, qword ptr [rbx + 296]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm19
+        vpaddd zmm1, zmm1, zmm13
+        vpaddd zmm12, zmm12, zmm11
+        vpaddd zmm8, zmm8, zmm7
+        vpxord zmm18, zmm18, zmm2
+        vpxord zmm16, zmm16, zmm1
+        vpxord zmm15, zmm15, zmm12
+        vpxord zmm5, zmm5, zmm8
+        vprold zmm18, zmm18, 0x10
+        vprold zmm16, zmm16, 0x10
+        vprold zmm15, zmm15, 0x10
+        vprold zmm5, zmm5, 0x10
+        vpaddd zmm10, zmm10, zmm18
+        vpaddd zmm9, zmm9, zmm16
+        vpaddd zmm6, zmm6, zmm15
+        vpaddd zmm4, zmm4, zmm5
+        vpxord zmm19, zmm19, zmm10
+        vpxord zmm13, zmm13, zmm9
+        vpxord zmm11, zmm11, zmm6
+        vpxord zmm7, zmm7, zmm4
+        vprold zmm19, zmm19, 0xc
+        vprold zmm13, zmm13, 0xc
+        vprold zmm11, zmm11, 0xc
+        vprold zmm7, zmm7, 0xc
+        add rdi, qword ptr [rbx + 304]
+        adc r15, qword ptr [rbx + 312]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm19
+        vpaddd zmm1, zmm1, zmm13
+        vpaddd zmm12, zmm12, zmm11
+        vpaddd zmm8, zmm8, zmm7
+        vpxord zmm18, zmm18, zmm2
+        vpxord zmm16, zmm16, zmm1
+        vpxord zmm15, zmm15, zmm12
+        vpxord zmm5, zmm5, zmm8
+        vprold zmm18, zmm18, 0x8
+        vprold zmm16, zmm16, 0x8
+        vprold zmm15, zmm15, 0x8
+        vprold zmm5, zmm5, 0x8
+        vpaddd zmm10, zmm10, zmm18
+        vpaddd zmm9, zmm9, zmm16
+        vpaddd zmm6, zmm6, zmm15
+        vpaddd zmm4, zmm4, zmm5
+        vpxord zmm19, zmm19, zmm10
+        vpxord zmm13, zmm13, zmm9
+        vpxord zmm11, zmm11, zmm6
+        vpxord zmm7, zmm7, zmm4
+        vprold zmm19, zmm19, 0x7
+        vprold zmm13, zmm13, 0x7
+        vprold zmm11, zmm11, 0x7
+        vprold zmm7, zmm7, 0x7
+        add rdi, qword ptr [rbx + 320]
+        adc r15, qword ptr [rbx + 328]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 336]
+        adc r15, qword ptr [rbx + 344]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm13
+        vpaddd zmm1, zmm1, zmm11
+        vpaddd zmm12, zmm12, zmm7
+        vpaddd zmm8, zmm8, zmm19
+        vpxord zmm5, zmm5, zmm2
+        vpxord zmm18, zmm18, zmm1
+        vpxord zmm16, zmm16, zmm12
+        vpxord zmm15, zmm15, zmm8
+        vprold zmm5, zmm5, 0x10
+        vprold zmm18, zmm18, 0x10
+        vprold zmm16, zmm16, 0x10
+        vprold zmm15, zmm15, 0x10
+        vpaddd zmm6, zmm6, zmm5
+        vpaddd zmm4, zmm4, zmm18
+        vpaddd zmm10, zmm10, zmm16
+        vpaddd zmm9, zmm9, zmm15
+        vpxord zmm13, zmm13, zmm6
+        vpxord zmm11, zmm11, zmm4
+        vpxord zmm7, zmm7, zmm10
+        vpxord zmm19, zmm19, zmm9
+        vprold zmm13, zmm13, 0xc
+        vprold zmm11, zmm11, 0xc
+        vprold zmm7, zmm7, 0xc
+        vprold zmm19, zmm19, 0xc
+        add rdi, qword ptr [rbx + 352]
+        adc r15, qword ptr [rbx + 360]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 368]
+        adc r15, qword ptr [rbx + 376]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm13
+        vpaddd zmm1, zmm1, zmm11
+        vpaddd zmm12, zmm12, zmm7
+        vpaddd zmm8, zmm8, zmm19
+        vpxord zmm5, zmm5, zmm2
+        vpxord zmm18, zmm18, zmm1
+        vpxord zmm16, zmm16, zmm12
+        vpxord zmm15, zmm15, zmm8
+        vprold zmm5, zmm5, 0x8
+        vprold zmm18, zmm18, 0x8
+        vprold zmm16, zmm16, 0x8
+        vprold zmm15, zmm15, 0x8
+        vpaddd zmm6, zmm6, zmm5
+        vpaddd zmm4, zmm4, zmm18
+        vpaddd zmm10, zmm10, zmm16
+        vpaddd zmm9, zmm9, zmm15
+        vpxord zmm13, zmm13, zmm6
+        vpxord zmm11, zmm11, zmm4
+        vpxord zmm7, zmm7, zmm10
+        vpxord zmm19, zmm19, zmm9
+        vprold zmm13, zmm13, 0x7
+        vprold zmm11, zmm11, 0x7
+        vprold zmm7, zmm7, 0x7
+        vprold zmm19, zmm19, 0x7
+        add rdi, qword ptr [rbx + 384]
+        adc r15, qword ptr [rbx + 392]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm19
+        vpaddd zmm1, zmm1, zmm13
+        vpaddd zmm12, zmm12, zmm11
+        vpaddd zmm8, zmm8, zmm7
+        vpxord zmm18, zmm18, zmm2
+        vpxord zmm16, zmm16, zmm1
+        vpxord zmm15, zmm15, zmm12
+        vpxord zmm5, zmm5, zmm8
+        vprold zmm18, zmm18, 0x10
+        vprold zmm16, zmm16, 0x10
+        vprold zmm15, zmm15, 0x10
+        vprold zmm5, zmm5, 0x10
+        vpaddd zmm10, zmm10, zmm18
+        vpaddd zmm9, zmm9, zmm16
+        vpaddd zmm6, zmm6, zmm15
+        vpaddd zmm4, zmm4, zmm5
+        vpxord zmm19, zmm19, zmm10
+        vpxord zmm13, zmm13, zmm9
+        vpxord zmm11, zmm11, zmm6
+        vpxord zmm7, zmm7, zmm4
+        vprold zmm19, zmm19, 0xc
+        vprold zmm13, zmm13, 0xc
+        vprold zmm11, zmm11, 0xc
+        vprold zmm7, zmm7, 0xc
+        add rdi, qword ptr [rbx + 400]
+        adc r15, qword ptr [rbx + 408]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 416]
+        adc r15, qword ptr [rbx + 424]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm19
+        vpaddd zmm1, zmm1, zmm13
+        vpaddd zmm12, zmm12, zmm11
+        vpaddd zmm8, zmm8, zmm7
+        vpxord zmm18, zmm18, zmm2
+        vpxord zmm16, zmm16, zmm1
+        vpxord zmm15, zmm15, zmm12
+        vpxord zmm5, zmm5, zmm8
+        vprold zmm18, zmm18, 0x8
+        vprold zmm16, zmm16, 0x8
+        vprold zmm15, zmm15, 0x8
+        vprold zmm5, zmm5, 0x8
+        vpaddd zmm10, zmm10, zmm18
+        vpaddd zmm9, zmm9, zmm16
+        vpaddd zmm6, zmm6, zmm15
+        vpaddd zmm4, zmm4, zmm5
+        vpxord zmm19, zmm19, zmm10
+        vpxord zmm13, zmm13, zmm9
+        vpxord zmm11, zmm11, zmm6
+        vpxord zmm7, zmm7, zmm4
+        vprold zmm19, zmm19, 0x7
+        vprold zmm13, zmm13, 0x7
+        vprold zmm11, zmm11, 0x7
+        vprold zmm7, zmm7, 0x7
+        add rdi, qword ptr [rbx + 432]
+        adc r15, qword ptr [rbx + 440]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm13
+        vpaddd zmm1, zmm1, zmm11
+        vpaddd zmm12, zmm12, zmm7
+        vpaddd zmm8, zmm8, zmm19
+        vpxord zmm5, zmm5, zmm2
+        vpxord zmm18, zmm18, zmm1
+        vpxord zmm16, zmm16, zmm12
+        vpxord zmm15, zmm15, zmm8
+        vprold zmm5, zmm5, 0x10
+        vprold zmm18, zmm18, 0x10
+        vprold zmm16, zmm16, 0x10
+        vprold zmm15, zmm15, 0x10
+        vpaddd zmm6, zmm6, zmm5
+        vpaddd zmm4, zmm4, zmm18
+        vpaddd zmm10, zmm10, zmm16
+        vpaddd zmm9, zmm9, zmm15
+        vpxord zmm13, zmm13, zmm6
+        vpxord zmm11, zmm11, zmm4
+        vpxord zmm7, zmm7, zmm10
+        vpxord zmm19, zmm19, zmm9
+        vprold zmm13, zmm13, 0xc
+        vprold zmm11, zmm11, 0xc
+        vprold zmm7, zmm7, 0xc
+        vprold zmm19, zmm19, 0xc
+        add rdi, qword ptr [rbx + 448]
+        adc r15, qword ptr [rbx + 456]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 464]
+        adc r15, qword ptr [rbx + 472]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm13
+        vpaddd zmm1, zmm1, zmm11
+        vpaddd zmm12, zmm12, zmm7
+        vpaddd zmm8, zmm8, zmm19
+        vpxord zmm5, zmm5, zmm2
+        vpxord zmm18, zmm18, zmm1
+        vpxord zmm16, zmm16, zmm12
+        vpxord zmm15, zmm15, zmm8
+        vprold zmm5, zmm5, 0x8
+        vprold zmm18, zmm18, 0x8
+        vprold zmm16, zmm16, 0x8
+        vprold zmm15, zmm15, 0x8
+        vpaddd zmm6, zmm6, zmm5
+        vpaddd zmm4, zmm4, zmm18
+        vpaddd zmm10, zmm10, zmm16
+        vpaddd zmm9, zmm9, zmm15
+        vpxord zmm13, zmm13, zmm6
+        vpxord zmm11, zmm11, zmm4
+        vpxord zmm7, zmm7, zmm10
+        vpxord zmm19, zmm19, zmm9
+        vprold zmm13, zmm13, 0x7
+        vprold zmm11, zmm11, 0x7
+        vprold zmm7, zmm7, 0x7
+        vprold zmm19, zmm19, 0x7
+        add rdi, qword ptr [rbx + 480]
+        adc r15, qword ptr [rbx + 488]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 496]
+        adc r15, qword ptr [rbx + 504]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm19
+        vpaddd zmm1, zmm1, zmm13
+        vpaddd zmm12, zmm12, zmm11
+        vpaddd zmm8, zmm8, zmm7
+        vpxord zmm18, zmm18, zmm2
+        vpxord zmm16, zmm16, zmm1
+        vpxord zmm15, zmm15, zmm12
+        vpxord zmm5, zmm5, zmm8
+        vprold zmm18, zmm18, 0x10
+        vprold zmm16, zmm16, 0x10
+        vprold zmm15, zmm15, 0x10
+        vprold zmm5, zmm5, 0x10
+        vpaddd zmm10, zmm10, zmm18
+        vpaddd zmm9, zmm9, zmm16
+        vpaddd zmm6, zmm6, zmm15
+        vpaddd zmm4, zmm4, zmm5
+        vpxord zmm19, zmm19, zmm10
+        vpxord zmm13, zmm13, zmm9
+        vpxord zmm11, zmm11, zmm6
+        vpxord zmm7, zmm7, zmm4
+        vprold zmm19, zmm19, 0xc
+        vprold zmm13, zmm13, 0xc
+        vprold zmm11, zmm11, 0xc
+        vprold zmm7, zmm7, 0xc
+        add rdi, qword ptr [rbx + 512]
+        adc r15, qword ptr [rbx + 520]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm19
+        vpaddd zmm1, zmm1, zmm13
+        vpaddd zmm12, zmm12, zmm11
+        vpaddd zmm8, zmm8, zmm7
+        vpxord zmm18, zmm18, zmm2
+        vpxord zmm16, zmm16, zmm1
+        vpxord zmm15, zmm15, zmm12
+        vpxord zmm5, zmm5, zmm8
+        vprold zmm18, zmm18, 0x8
+        vprold zmm16, zmm16, 0x8
+        vprold zmm15, zmm15, 0x8
+        vprold zmm5, zmm5, 0x8
+        vpaddd zmm10, zmm10, zmm18
+        vpaddd zmm9, zmm9, zmm16
+        vpaddd zmm6, zmm6, zmm15
+        vpaddd zmm4, zmm4, zmm5
+        vpxord zmm19, zmm19, zmm10
+        vpxord zmm13, zmm13, zmm9
+        vpxord zmm11, zmm11, zmm6
+        vpxord zmm7, zmm7, zmm4
+        vprold zmm19, zmm19, 0x7
+        vprold zmm13, zmm13, 0x7
+        vprold zmm11, zmm11, 0x7
+        vprold zmm7, zmm7, 0x7
+        add rdi, qword ptr [rbx + 528]
+        adc r15, qword ptr [rbx + 536]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 544]
+        adc r15, qword ptr [rbx + 552]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm13
+        vpaddd zmm1, zmm1, zmm11
+        vpaddd zmm12, zmm12, zmm7
+        vpaddd zmm8, zmm8, zmm19
+        vpxord zmm5, zmm5, zmm2
+        vpxord zmm18, zmm18, zmm1
+        vpxord zmm16, zmm16, zmm12
+        vpxord zmm15, zmm15, zmm8
+        vprold zmm5, zmm5, 0x10
+        vprold zmm18, zmm18, 0x10
+        vprold zmm16, zmm16, 0x10
+        vprold zmm15, zmm15, 0x10
+        vpaddd zmm6, zmm6, zmm5
+        vpaddd zmm4, zmm4, zmm18
+        vpaddd zmm10, zmm10, zmm16
+        vpaddd zmm9, zmm9, zmm15
+        vpxord zmm13, zmm13, zmm6
+        vpxord zmm11, zmm11, zmm4
+        vpxord zmm7, zmm7, zmm10
+        vpxord zmm19, zmm19, zmm9
+        vprold zmm13, zmm13, 0xc
+        vprold zmm11, zmm11, 0xc
+        vprold zmm7, zmm7, 0xc
+        vprold zmm19, zmm19, 0xc
+        add rdi, qword ptr [rbx + 560]
+        adc r15, qword ptr [rbx + 568]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm13
+        vpaddd zmm1, zmm1, zmm11
+        vpaddd zmm12, zmm12, zmm7
+        vpaddd zmm8, zmm8, zmm19
+        vpxord zmm5, zmm5, zmm2
+        vpxord zmm18, zmm18, zmm1
+        vpxord zmm16, zmm16, zmm12
+        vpxord zmm15, zmm15, zmm8
+        vprold zmm5, zmm5, 0x8
+        vprold zmm18, zmm18, 0x8
+        vprold zmm16, zmm16, 0x8
+        vprold zmm15, zmm15, 0x8
+        vpaddd zmm6, zmm6, zmm5
+        vpaddd zmm4, zmm4, zmm18
+        vpaddd zmm10, zmm10, zmm16
+        vpaddd zmm9, zmm9, zmm15
+        vpxord zmm13, zmm13, zmm6
+        vpxord zmm11, zmm11, zmm4
+        vpxord zmm7, zmm7, zmm10
+        vpxord zmm19, zmm19, zmm9
+        vprold zmm13, zmm13, 0x7
+        vprold zmm11, zmm11, 0x7
+        vprold zmm7, zmm7, 0x7
+        vprold zmm19, zmm19, 0x7
+        add rdi, qword ptr [rbx + 576]
+        adc r15, qword ptr [rbx + 584]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 592]
+        adc r15, qword ptr [rbx + 600]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm19
+        vpaddd zmm1, zmm1, zmm13
+        vpaddd zmm12, zmm12, zmm11
+        vpaddd zmm8, zmm8, zmm7
+        vpxord zmm18, zmm18, zmm2
+        vpxord zmm16, zmm16, zmm1
+        vpxord zmm15, zmm15, zmm12
+        vpxord zmm5, zmm5, zmm8
+        vprold zmm18, zmm18, 0x10
+        vprold zmm16, zmm16, 0x10
+        vprold zmm15, zmm15, 0x10
+        vprold zmm5, zmm5, 0x10
+        vpaddd zmm10, zmm10, zmm18
+        vpaddd zmm9, zmm9, zmm16
+        vpaddd zmm6, zmm6, zmm15
+        vpaddd zmm4, zmm4, zmm5
+        vpxord zmm19, zmm19, zmm10
+        vpxord zmm13, zmm13, zmm9
+        vpxord zmm11, zmm11, zmm6
+        vpxord zmm7, zmm7, zmm4
+        vprold zmm19, zmm19, 0xc
+        vprold zmm13, zmm13, 0xc
+        vprold zmm11, zmm11, 0xc
+        vprold zmm7, zmm7, 0xc
+        add rdi, qword ptr [rbx + 608]
+        adc r15, qword ptr [rbx + 616]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 624]
+        adc r15, qword ptr [rbx + 632]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm19
+        vpaddd zmm1, zmm1, zmm13
+        vpaddd zmm12, zmm12, zmm11
+        vpaddd zmm8, zmm8, zmm7
+        vpxord zmm18, zmm18, zmm2
+        vpxord zmm16, zmm16, zmm1
+        vpxord zmm15, zmm15, zmm12
+        vpxord zmm5, zmm5, zmm8
+        vprold zmm18, zmm18, 0x8
+        vprold zmm16, zmm16, 0x8
+        vprold zmm15, zmm15, 0x8
+        vprold zmm5, zmm5, 0x8
+        vpaddd zmm10, zmm10, zmm18
+        vpaddd zmm9, zmm9, zmm16
+        vpaddd zmm6, zmm6, zmm15
+        vpaddd zmm4, zmm4, zmm5
+        vpxord zmm19, zmm19, zmm10
+        vpxord zmm13, zmm13, zmm9
+        vpxord zmm11, zmm11, zmm6
+        vpxord zmm7, zmm7, zmm4
+        vprold zmm19, zmm19, 0x7
+        vprold zmm13, zmm13, 0x7
+        vprold zmm11, zmm11, 0x7
+        vprold zmm7, zmm7, 0x7
+        add rdi, qword ptr [rbx + 640]
+        adc r15, qword ptr [rbx + 648]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm13
+        vpaddd zmm1, zmm1, zmm11
+        vpaddd zmm12, zmm12, zmm7
+        vpaddd zmm8, zmm8, zmm19
+        vpxord zmm5, zmm5, zmm2
+        vpxord zmm18, zmm18, zmm1
+        vpxord zmm16, zmm16, zmm12
+        vpxord zmm15, zmm15, zmm8
+        vprold zmm5, zmm5, 0x10
+        vprold zmm18, zmm18, 0x10
+        vprold zmm16, zmm16, 0x10
+        vprold zmm15, zmm15, 0x10
+        vpaddd zmm6, zmm6, zmm5
+        vpaddd zmm4, zmm4, zmm18
+        vpaddd zmm10, zmm10, zmm16
+        vpaddd zmm9, zmm9, zmm15
+        vpxord zmm13, zmm13, zmm6
+        vpxord zmm11, zmm11, zmm4
+        vpxord zmm7, zmm7, zmm10
+        vpxord zmm19, zmm19, zmm9
+        vprold zmm13, zmm13, 0xc
+        vprold zmm11, zmm11, 0xc
+        vprold zmm7, zmm7, 0xc
+        vprold zmm19, zmm19, 0xc
+        add rdi, qword ptr [rbx + 656]
+        adc r15, qword ptr [rbx + 664]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 672]
+        adc r15, qword ptr [rbx + 680]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm13
+        vpaddd zmm1, zmm1, zmm11
+        vpaddd zmm12, zmm12, zmm7
+        vpaddd zmm8, zmm8, zmm19
+        vpxord zmm5, zmm5, zmm2
+        vpxord zmm18, zmm18, zmm1
+        vpxord zmm16, zmm16, zmm12
+        vpxord zmm15, zmm15, zmm8
+        vprold zmm5, zmm5, 0x8
+        vprold zmm18, zmm18, 0x8
+        vprold zmm16, zmm16, 0x8
+        vprold zmm15, zmm15, 0x8
+        vpaddd zmm6, zmm6, zmm5
+        vpaddd zmm4, zmm4, zmm18
+        vpaddd zmm10, zmm10, zmm16
+        vpaddd zmm9, zmm9, zmm15
+        vpxord zmm13, zmm13, zmm6
+        vpxord zmm11, zmm11, zmm4
+        vpxord zmm7, zmm7, zmm10
+        vpxord zmm19, zmm19, zmm9
+        vprold zmm13, zmm13, 0x7
+        vprold zmm11, zmm11, 0x7
+        vprold zmm7, zmm7, 0x7
+        vprold zmm19, zmm19, 0x7
+        add rdi, qword ptr [rbx + 688]
+        adc r15, qword ptr [rbx + 696]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm19
+        vpaddd zmm1, zmm1, zmm13
+        vpaddd zmm12, zmm12, zmm11
+        vpaddd zmm8, zmm8, zmm7
+        vpxord zmm18, zmm18, zmm2
+        vpxord zmm16, zmm16, zmm1
+        vpxord zmm15, zmm15, zmm12
+        vpxord zmm5, zmm5, zmm8
+        vprold zmm18, zmm18, 0x10
+        vprold zmm16, zmm16, 0x10
+        vprold zmm15, zmm15, 0x10
+        vprold zmm5, zmm5, 0x10
+        vpaddd zmm10, zmm10, zmm18
+        vpaddd zmm9, zmm9, zmm16
+        vpaddd zmm6, zmm6, zmm15
+        vpaddd zmm4, zmm4, zmm5
+        vpxord zmm19, zmm19, zmm10
+        vpxord zmm13, zmm13, zmm9
+        vpxord zmm11, zmm11, zmm6
+        vpxord zmm7, zmm7, zmm4
+        vprold zmm19, zmm19, 0xc
+        vprold zmm13, zmm13, 0xc
+        vprold zmm11, zmm11, 0xc
+        vprold zmm7, zmm7, 0xc
+        add rdi, qword ptr [rbx + 704]
+        adc r15, qword ptr [rbx + 712]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 720]
+        adc r15, qword ptr [rbx + 728]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm19
+        vpaddd zmm1, zmm1, zmm13
+        vpaddd zmm12, zmm12, zmm11
+        vpaddd zmm8, zmm8, zmm7
+        vpxord zmm18, zmm18, zmm2
+        vpxord zmm16, zmm16, zmm1
+        vpxord zmm15, zmm15, zmm12
+        vpxord zmm5, zmm5, zmm8
+        vprold zmm18, zmm18, 0x8
+        vprold zmm16, zmm16, 0x8
+        vprold zmm15, zmm15, 0x8
+        vprold zmm5, zmm5, 0x8
+        vpaddd zmm10, zmm10, zmm18
+        vpaddd zmm9, zmm9, zmm16
+        vpaddd zmm6, zmm6, zmm15
+        vpaddd zmm4, zmm4, zmm5
+        vpxord zmm19, zmm19, zmm10
+        vpxord zmm13, zmm13, zmm9
+        vpxord zmm11, zmm11, zmm6
+        vpxord zmm7, zmm7, zmm4
+        vprold zmm19, zmm19, 0x7
+        vprold zmm13, zmm13, 0x7
+        vprold zmm11, zmm11, 0x7
+        vprold zmm7, zmm7, 0x7
+        add rdi, qword ptr [rbx + 736]
+        adc r15, qword ptr [rbx + 744]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 752]
+        adc r15, qword ptr [rbx + 760]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm13
+        vpaddd zmm1, zmm1, zmm11
+        vpaddd zmm12, zmm12, zmm7
+        vpaddd zmm8, zmm8, zmm19
+        vpxord zmm5, zmm5, zmm2
+        vpxord zmm18, zmm18, zmm1
+        vpxord zmm16, zmm16, zmm12
+        vpxord zmm15, zmm15, zmm8
+        vprold zmm5, zmm5, 0x10
+        vprold zmm18, zmm18, 0x10
+        vprold zmm16, zmm16, 0x10
+        vprold zmm15, zmm15, 0x10
+        vpaddd zmm6, zmm6, zmm5
+        vpaddd zmm4, zmm4, zmm18
+        vpaddd zmm10, zmm10, zmm16
+        vpaddd zmm9, zmm9, zmm15
+        vpxord zmm13, zmm13, zmm6
+        vpxord zmm11, zmm11, zmm4
+        vpxord zmm7, zmm7, zmm10
+        vpxord zmm19, zmm19, zmm9
+        vprold zmm13, zmm13, 0xc
+        vprold zmm11, zmm11, 0xc
+        vprold zmm7, zmm7, 0xc
+        vprold zmm19, zmm19, 0xc
+        add rdi, qword ptr [rbx + 768]
+        adc r15, qword ptr [rbx + 776]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm13
+        vpaddd zmm1, zmm1, zmm11
+        vpaddd zmm12, zmm12, zmm7
+        vpaddd zmm8, zmm8, zmm19
+        vpxord zmm5, zmm5, zmm2
+        vpxord zmm18, zmm18, zmm1
+        vpxord zmm16, zmm16, zmm12
+        vpxord zmm15, zmm15, zmm8
+        vprold zmm5, zmm5, 0x8
+        vprold zmm18, zmm18, 0x8
+        vprold zmm16, zmm16, 0x8
+        vprold zmm15, zmm15, 0x8
+        vpaddd zmm6, zmm6, zmm5
+        vpaddd zmm4, zmm4, zmm18
+        vpaddd zmm10, zmm10, zmm16
+        vpaddd zmm9, zmm9, zmm15
+        vpxord zmm13, zmm13, zmm6
+        vpxord zmm11, zmm11, zmm4
+        vpxord zmm7, zmm7, zmm10
+        vpxord zmm19, zmm19, zmm9
+        vprold zmm13, zmm13, 0x7
+        vprold zmm11, zmm11, 0x7
+        vprold zmm7, zmm7, 0x7
+        vprold zmm19, zmm19, 0x7
+        add rdi, qword ptr [rbx + 784]
+        adc r15, qword ptr [rbx + 792]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 800]
+        adc r15, qword ptr [rbx + 808]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm19
+        vpaddd zmm1, zmm1, zmm13
+        vpaddd zmm12, zmm12, zmm11
+        vpaddd zmm8, zmm8, zmm7
+        vpxord zmm18, zmm18, zmm2
+        vpxord zmm16, zmm16, zmm1
+        vpxord zmm15, zmm15, zmm12
+        vpxord zmm5, zmm5, zmm8
+        vprold zmm18, zmm18, 0x10
+        vprold zmm16, zmm16, 0x10
+        vprold zmm15, zmm15, 0x10
+        vprold zmm5, zmm5, 0x10
+        vpaddd zmm10, zmm10, zmm18
+        vpaddd zmm9, zmm9, zmm16
+        vpaddd zmm6, zmm6, zmm15
+        vpaddd zmm4, zmm4, zmm5
+        vpxord zmm19, zmm19, zmm10
+        vpxord zmm13, zmm13, zmm9
+        vpxord zmm11, zmm11, zmm6
+        vpxord zmm7, zmm7, zmm4
+        vprold zmm19, zmm19, 0xc
+        vprold zmm13, zmm13, 0xc
+        vprold zmm11, zmm11, 0xc
+        vprold zmm7, zmm7, 0xc
+        add rdi, qword ptr [rbx + 816]
+        adc r15, qword ptr [rbx + 824]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm19
+        vpaddd zmm1, zmm1, zmm13
+        vpaddd zmm12, zmm12, zmm11
+        vpaddd zmm8, zmm8, zmm7
+        vpxord zmm18, zmm18, zmm2
+        vpxord zmm16, zmm16, zmm1
+        vpxord zmm15, zmm15, zmm12
+        vpxord zmm5, zmm5, zmm8
+        vprold zmm18, zmm18, 0x8
+        vprold zmm16, zmm16, 0x8
+        vprold zmm15, zmm15, 0x8
+        vprold zmm5, zmm5, 0x8
+        vpaddd zmm10, zmm10, zmm18
+        vpaddd zmm9, zmm9, zmm16
+        vpaddd zmm6, zmm6, zmm15
+        vpaddd zmm4, zmm4, zmm5
+        vpxord zmm19, zmm19, zmm10
+        vpxord zmm13, zmm13, zmm9
+        vpxord zmm11, zmm11, zmm6
+        vpxord zmm7, zmm7, zmm4
+        vprold zmm19, zmm19, 0x7
+        vprold zmm13, zmm13, 0x7
+        vprold zmm11, zmm11, 0x7
+        vprold zmm7, zmm7, 0x7
+        add rdi, qword ptr [rbx + 832]
+        adc r15, qword ptr [rbx + 840]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 848]
+        adc r15, qword ptr [rbx + 856]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm13
+        vpaddd zmm1, zmm1, zmm11
+        vpaddd zmm12, zmm12, zmm7
+        vpaddd zmm8, zmm8, zmm19
+        vpxord zmm5, zmm5, zmm2
+        vpxord zmm18, zmm18, zmm1
+        vpxord zmm16, zmm16, zmm12
+        vpxord zmm15, zmm15, zmm8
+        vprold zmm5, zmm5, 0x10
+        vprold zmm18, zmm18, 0x10
+        vprold zmm16, zmm16, 0x10
+        vprold zmm15, zmm15, 0x10
+        vpaddd zmm6, zmm6, zmm5
+        vpaddd zmm4, zmm4, zmm18
+        vpaddd zmm10, zmm10, zmm16
+        vpaddd zmm9, zmm9, zmm15
+        vpxord zmm13, zmm13, zmm6
+        vpxord zmm11, zmm11, zmm4
+        vpxord zmm7, zmm7, zmm10
+        vpxord zmm19, zmm19, zmm9
+        vprold zmm13, zmm13, 0xc
+        vprold zmm11, zmm11, 0xc
+        vprold zmm7, zmm7, 0xc
+        vprold zmm19, zmm19, 0xc
+        add rdi, qword ptr [rbx + 864]
+        adc r15, qword ptr [rbx + 872]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 880]
+        adc r15, qword ptr [rbx + 888]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm13
+        vpaddd zmm1, zmm1, zmm11
+        vpaddd zmm12, zmm12, zmm7
+        vpaddd zmm8, zmm8, zmm19
+        vpxord zmm5, zmm5, zmm2
+        vpxord zmm18, zmm18, zmm1
+        vpxord zmm16, zmm16, zmm12
+        vpxord zmm15, zmm15, zmm8
+        vprold zmm5, zmm5, 0x8
+        vprold zmm18, zmm18, 0x8
+        vprold zmm16, zmm16, 0x8
+        vprold zmm15, zmm15, 0x8
+        vpaddd zmm6, zmm6, zmm5
+        vpaddd zmm4, zmm4, zmm18
+        vpaddd zmm10, zmm10, zmm16
+        vpaddd zmm9, zmm9, zmm15
+        vpxord zmm13, zmm13, zmm6
+        vpxord zmm11, zmm11, zmm4
+        vpxord zmm7, zmm7, zmm10
+        vpxord zmm19, zmm19, zmm9
+        vprold zmm13, zmm13, 0x7
+        vprold zmm11, zmm11, 0x7
+        vprold zmm7, zmm7, 0x7
+        vprold zmm19, zmm19, 0x7
+        add rdi, qword ptr [rbx + 896]
+        adc r15, qword ptr [rbx + 904]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm19
+        vpaddd zmm1, zmm1, zmm13
+        vpaddd zmm12, zmm12, zmm11
+        vpaddd zmm8, zmm8, zmm7
+        vpxord zmm18, zmm18, zmm2
+        vpxord zmm16, zmm16, zmm1
+        vpxord zmm15, zmm15, zmm12
+        vpxord zmm5, zmm5, zmm8
+        vprold zmm18, zmm18, 0x10
+        vprold zmm16, zmm16, 0x10
+        vprold zmm15, zmm15, 0x10
+        vprold zmm5, zmm5, 0x10
+        vpaddd zmm10, zmm10, zmm18
+        vpaddd zmm9, zmm9, zmm16
+        vpaddd zmm6, zmm6, zmm15
+        vpaddd zmm4, zmm4, zmm5
+        vpxord zmm19, zmm19, zmm10
+        vpxord zmm13, zmm13, zmm9
+        vpxord zmm11, zmm11, zmm6
+        vpxord zmm7, zmm7, zmm4
+        vprold zmm19, zmm19, 0xc
+        vprold zmm13, zmm13, 0xc
+        vprold zmm11, zmm11, 0xc
+        vprold zmm7, zmm7, 0xc
+        add rdi, qword ptr [rbx + 912]
+        adc r15, qword ptr [rbx + 920]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 928]
+        adc r15, qword ptr [rbx + 936]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm19
+        vpaddd zmm1, zmm1, zmm13
+        vpaddd zmm12, zmm12, zmm11
+        vpaddd zmm8, zmm8, zmm7
+        vpxord zmm18, zmm18, zmm2
+        vpxord zmm16, zmm16, zmm1
+        vpxord zmm15, zmm15, zmm12
+        vpxord zmm5, zmm5, zmm8
+        vprold zmm18, zmm18, 0x8
+        vprold zmm16, zmm16, 0x8
+        vprold zmm15, zmm15, 0x8
+        vprold zmm5, zmm5, 0x8
+        vpaddd zmm10, zmm10, zmm18
+        vpaddd zmm9, zmm9, zmm16
+        vpaddd zmm6, zmm6, zmm15
+        vpaddd zmm4, zmm4, zmm5
+        vpxord zmm19, zmm19, zmm10
+        vpxord zmm13, zmm13, zmm9
+        vpxord zmm11, zmm11, zmm6
+        vpxord zmm7, zmm7, zmm4
+        vprold zmm19, zmm19, 0x7
+        vprold zmm13, zmm13, 0x7
+        vprold zmm11, zmm11, 0x7
+        vprold zmm7, zmm7, 0x7
+        add rdi, qword ptr [rbx + 944]
+        adc r15, qword ptr [rbx + 952]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm13
+        vpaddd zmm1, zmm1, zmm11
+        vpaddd zmm12, zmm12, zmm7
+        vpaddd zmm8, zmm8, zmm19
+        vpxord zmm5, zmm5, zmm2
+        vpxord zmm18, zmm18, zmm1
+        vpxord zmm16, zmm16, zmm12
+        vpxord zmm15, zmm15, zmm8
+        vprold zmm5, zmm5, 0x10
+        vprold zmm18, zmm18, 0x10
+        vprold zmm16, zmm16, 0x10
+        vprold zmm15, zmm15, 0x10
+        vpaddd zmm6, zmm6, zmm5
+        vpaddd zmm4, zmm4, zmm18
+        vpaddd zmm10, zmm10, zmm16
+        vpaddd zmm9, zmm9, zmm15
+        vpxord zmm13, zmm13, zmm6
+        vpxord zmm11, zmm11, zmm4
+        vpxord zmm7, zmm7, zmm10
+        vpxord zmm19, zmm19, zmm9
+        vprold zmm13, zmm13, 0xc
+        vprold zmm11, zmm11, 0xc
+        vprold zmm7, zmm7, 0xc
+        vprold zmm19, zmm19, 0xc
+        add rdi, qword ptr [rbx + 960]
+        adc r15, qword ptr [rbx + 968]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 976]
+        adc r15, qword ptr [rbx + 984]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd zmm2, zmm2, zmm13
+        vpaddd zmm1, zmm1, zmm11
+        vpaddd zmm12, zmm12, zmm7
+        vpaddd zmm8, zmm8, zmm19
+        vpxord zmm5, zmm5, zmm2
+        vpxord zmm18, zmm18, zmm1
+        vpxord zmm16, zmm16, zmm12
+        vpxord zmm15, zmm15, zmm8
+        vprold zmm5, zmm5, 0x8
+        vprold zmm18, zmm18, 0x8
+        vprold zmm16, zmm16, 0x8
+        vprold zmm15, zmm15, 0x8
+        vpaddd zmm6, zmm6, zmm5
+        vpaddd zmm4, zmm4, zmm18
+        vpaddd zmm10, zmm10, zmm16
+        vpaddd zmm9, zmm9, zmm15
+        vpxord zmm13, zmm13, zmm6
+        vpxord zmm11, zmm11, zmm4
+        vpxord zmm7, zmm7, zmm10
+        vpxord zmm19, zmm19, zmm9
+        vprold zmm13, zmm13, 0x7
+        vprold zmm11, zmm11, 0x7
+        vprold zmm7, zmm7, 0x7
+        vprold zmm19, zmm19, 0x7
+        add rdi, qword ptr [rbx + 992]
+        adc r15, qword ptr [rbx + 1000]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        add rdi, qword ptr [rbx + 1008]
+        adc r15, qword ptr [rbx + 1016]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, r8, qword ptr [r11 + 24]
+        mulx rdi, rsi, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add rsi, rax
+        adc rdi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add rsi, rax
+        adc rdi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, rsi
+        adc rdi, r14
+        mov rdx, r8
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rdi
+        mov r8, rdi
+        shr rdi, 0x2
+        and r8, 0x3
+        add rax, rdi
+        add rdx, rax
+        adc r15, 0x0
+        adc r8, 0x0
+        vpaddd zmm2, zmm2, dword ptr [rcx]{1to16}
+        vpaddd zmm1, zmm1, dword ptr [rcx + 4]{1to16}
+        vpaddd zmm12, zmm12, dword ptr [rcx + 8]{1to16}
+        vpaddd zmm8, zmm8, dword ptr [rcx + 12]{1to16}
+        vpaddd zmm19, zmm19, dword ptr [rcx + 16]{1to16}
+        vpaddd zmm13, zmm13, dword ptr [rcx + 20]{1to16}
+        vpaddd zmm11, zmm11, dword ptr [rcx + 24]{1to16}
+        vpaddd zmm7, zmm7, dword ptr [rcx + 28]{1to16}
+        vpaddd zmm10, zmm10, dword ptr [rcx + 32]{1to16}
+        vpaddd zmm9, zmm9, dword ptr [rcx + 36]{1to16}
+        vpaddd zmm6, zmm6, dword ptr [rcx + 40]{1to16}
+        vpaddd zmm4, zmm4, dword ptr [rcx + 44]{1to16}
+        vpbroadcastd zmm0, dword ptr [rcx + 48]
+        vpaddd zmm0, zmm0, zmm17
+        vpaddd zmm18, zmm18, zmm0
+        vpaddd zmm16, zmm16, dword ptr [rcx + 52]{1to16}
+        vpaddd zmm15, zmm15, dword ptr [rcx + 56]{1to16}
+        vpaddd zmm5, zmm5, dword ptr [rcx + 60]{1to16}
+        vpunpckldq zmm3, zmm2, zmm1
+        vpunpckhdq zmm2, zmm2, zmm1
+        vpunpckldq zmm1, zmm12, zmm8
+        vpunpckhdq zmm0, zmm12, zmm8
+        vpunpcklqdq zmm14, zmm3, zmm1
+        vpunpckhqdq zmm12, zmm3, zmm1
+        vpunpcklqdq zmm8, zmm2, zmm0
+        vpunpckhqdq zmm21, zmm2, zmm0
+        vpunpckldq zmm3, zmm19, zmm13
+        vpunpckhdq zmm2, zmm19, zmm13
+        vpunpckldq zmm1, zmm11, zmm7
+        vpunpckhdq zmm0, zmm11, zmm7
+        vpunpcklqdq zmm13, zmm3, zmm1
+        vpunpckhqdq zmm11, zmm3, zmm1
+        vpunpcklqdq zmm7, zmm2, zmm0
+        vpunpckhqdq zmm20, zmm2, zmm0
+        vpunpckldq zmm3, zmm10, zmm9
+        vpunpckhdq zmm2, zmm10, zmm9
+        vpunpckldq zmm1, zmm6, zmm4
+        vpunpckhdq zmm0, zmm6, zmm4
+        vpunpcklqdq zmm10, zmm3, zmm1
+        vpunpckhqdq zmm9, zmm3, zmm1
+        vpunpcklqdq zmm6, zmm2, zmm0
+        vpunpckhqdq zmm19, zmm2, zmm0
+        vpunpckldq zmm4, zmm18, zmm16
+        vpunpckhdq zmm3, zmm18, zmm16
+        vpunpckldq zmm2, zmm15, zmm5
+        vpunpckhdq zmm1, zmm15, zmm5
+        vpunpcklqdq zmm0, zmm4, zmm2
+        vpunpckhqdq zmm5, zmm4, zmm2
+        vpunpcklqdq zmm4, zmm3, zmm1
+        vpunpckhqdq zmm18, zmm3, zmm1
+        vshufi32x4 zmm3, zmm14, zmm13, 0x44
+        vshufi32x4 zmm2, zmm14, zmm13, 0xee
+        vshufi32x4 zmm1, zmm10, zmm0, 0x44
+        vshufi32x4 zmm0, zmm10, zmm0, 0xee
+        vshufi32x4 zmm16, zmm3, zmm1, 0x88
+        vshufi32x4 zmm15, zmm3, zmm1, 0xdd
+        vshufi32x4 zmm14, zmm2, zmm0, 0x88
+        vshufi32x4 zmm13, zmm2, zmm0, 0xdd
+        vshufi32x4 zmm3, zmm12, zmm11, 0x44
+        vshufi32x4 zmm2, zmm12, zmm11, 0xee
+        vshufi32x4 zmm1, zmm9, zmm5, 0x44
+        vshufi32x4 zmm0, zmm9, zmm5, 0xee
+        vshufi32x4 zmm12, zmm3, zmm1, 0x88
+        vshufi32x4 zmm11, zmm3, zmm1, 0xdd
+        vshufi32x4 zmm10, zmm2, zmm0, 0x88
+        vshufi32x4 zmm9, zmm2, zmm0, 0xdd
+        vshufi32x4 zmm3, zmm8, zmm7, 0x44
+        vshufi32x4 zmm2, zmm8, zmm7, 0xee
+        vshufi32x4 zmm1, zmm6, zmm4, 0x44
+        vshufi32x4 zmm0, zmm6, zmm4, 0xee
+        vshufi32x4 zmm8, zmm3, zmm1, 0x88
+        vshufi32x4 zmm7, zmm3, zmm1, 0xdd
+        vshufi32x4 zmm6, zmm2, zmm0, 0x88
+        vshufi32x4 zmm5, zmm2, zmm0, 0xdd
+        vshufi32x4 zmm2, zmm21, zmm20, 0x44
+        vshufi32x4 zmm4, zmm21, zmm20, 0xee
+        vshufi32x4 zmm1, zmm19, zmm18, 0x44
+        vshufi32x4 zmm0, zmm19, zmm18, 0xee
+        vshufi32x4 zmm3, zmm2, zmm1, 0x88
+        vshufi32x4 zmm2, zmm2, zmm1, 0xdd
+        vshufi32x4 zmm1, zmm4, zmm0, 0x88
+        vshufi32x4 zmm0, zmm4, zmm0, 0xdd
+        vpxord zmm16, zmm16, zmmword ptr [r12]
+        vmovdqu64 zmmword ptr [r13], zmm16
+        vpxord zmm12, zmm12, zmmword ptr [r12 + 64]
+        vmovdqu64 zmmword ptr [r13 + 64], zmm12
+        vpxord zmm8, zmm8, zmmword ptr [r12 + 128]
+        vmovdqu64 zmmword ptr [r13 + 128], zmm8
+        vpxord zmm3, zmm3, zmmword ptr [r12 + 192]
+        vmovdqu64 zmmword ptr [r13 + 192], zmm3
+        vpxord zmm15, zmm15, zmmword ptr [r12 + 256]
+        vmovdqu64 zmmword ptr [r13 + 256], zmm15
+        vpxord zmm11, zmm11, zmmword ptr [r12 + 320]
+        vmovdqu64 zmmword ptr [r13 + 320], zmm11
+        vpxord zmm7, zmm7, zmmword ptr [r12 + 384]
+        vmovdqu64 zmmword ptr [r13 + 384], zmm7
+        vpxord zmm2, zmm2, zmmword ptr [r12 + 448]
+        vmovdqu64 zmmword ptr [r13 + 448], zmm2
+        vpxord zmm14, zmm14, zmmword ptr [r12 + 512]
+        vmovdqu64 zmmword ptr [r13 + 512], zmm14
+        vpxord zmm10, zmm10, zmmword ptr [r12 + 576]
+        vmovdqu64 zmmword ptr [r13 + 576], zmm10
+        vpxord zmm6, zmm6, zmmword ptr [r12 + 640]
+        vmovdqu64 zmmword ptr [r13 + 640], zmm6
+        vpxord zmm1, zmm1, zmmword ptr [r12 + 704]
+        vmovdqu64 zmmword ptr [r13 + 704], zmm1
+        vpxord zmm13, zmm13, zmmword ptr [r12 + 768]
+        vmovdqu64 zmmword ptr [r13 + 768], zmm13
+        vpxord zmm9, zmm9, zmmword ptr [r12 + 832]
+        vmovdqu64 zmmword ptr [r13 + 832], zmm9
+        vpxord zmm5, zmm5, zmmword ptr [r12 + 896]
+        vmovdqu64 zmmword ptr [r13 + 896], zmm5
+        vpxord zmm0, zmm0, zmmword ptr [r12 + 960]
+        vmovdqu64 zmmword ptr [r13 + 960], zmm0
+        add dword ptr [rcx + 48], 0x10
+        add r12, 0x400
+        add r13, 0x400
+        add rbx, 0x400
+        sub r9, 0x1
+        jnz .Lrktcrypto_chacha20poly1305_units_x86_unit
+        mov qword ptr [r11], rdx
+        mov qword ptr [r11 + 8], r15
+        mov qword ptr [r11 + 16], r8
+.Lrktcrypto_chacha20poly1305_units_x86_done:
+        vzeroupper
+        vmovaps xmm6, xmmword ptr [rsp + 0]
+        vmovaps xmm7, xmmword ptr [rsp + 16]
+        vmovaps xmm8, xmmword ptr [rsp + 32]
+        vmovaps xmm9, xmmword ptr [rsp + 48]
+        vmovaps xmm10, xmmword ptr [rsp + 64]
+        vmovaps xmm11, xmmword ptr [rsp + 80]
+        vmovaps xmm12, xmmword ptr [rsp + 96]
+        vmovaps xmm13, xmmword ptr [rsp + 112]
+        vmovaps xmm14, xmmword ptr [rsp + 128]
+        vmovaps xmm15, xmmword ptr [rsp + 144]
+        add     rsp, 160
+        pop     r15
+        pop     r14
+        pop     r13
+        pop     r12
+        pop     rsi
+        pop     rdi
+        pop     rbx
+        ret
+        .seh_endproc
+
+#endif /* (defined(__x86_64__) && defined(__ELF__)) || (defined(__x86_64__) && defined(_WIN32)) */

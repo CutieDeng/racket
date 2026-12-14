@@ -13,7 +13,7 @@
 #include "rktcrypto_private.h"
 #include <string.h>
 #include <stdint.h>
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
 # include "rktcrypto_cpu.h"
 #endif
 
@@ -115,7 +115,7 @@ static inline void mont_mul_dispatch(u64 r[4],const u64 a[4],const u64 b[4],cons
    point op. */
 #define fp_mul(r,a,b) mont_mul_p256((r),(a),(b))
 #define fp_sqr(r,a)   mont_mul_p256((r),(a),(a))
-#elif defined(__x86_64__) && defined(__ELF__) && !defined(RKTCRYPTO_P256_NO_ASM)
+#elif defined(RKTCRYPTO_X86_KERNELS) && !defined(RKTCRYPTO_P256_NO_ASM)
 /* rktasm/x86 kernel (rktcrypto_p256_mul_x86.S, MULX/ADX) for the field prime; the scalar
    order keeps the portable CIOS. The feature test reads the cached CPUID word each time
    (an inline flag test), which keeps the test hook that flips features effective. */

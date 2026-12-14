@@ -8,7 +8,8 @@
 
 #include <string.h>
 #include <stdint.h>
-#if defined(__x86_64__) && defined(__ELF__)
+#include "rktcrypto_private.h"
+#if defined(RKTCRYPTO_X86_KERNELS)
 # include "rktcrypto_cpu.h"
 # include "rktcrypto_x86.h"
 #endif
@@ -194,7 +195,7 @@ static void fe_cswap(fe f, fe g, uint64_t b)
   }
 }
 
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
 /* Radix-2^64 ladder on the rktasm/x86 kernels (fe64_mul/sqr/mul121665 on MULX/ADX): the same
    Montgomery ladder as below over four-limb elements that stay below 2^256 (2^256 = 38 mod p is
    folded after every operation); only the output encoding is made canonical. */
@@ -308,7 +309,7 @@ int rktcrypto_x25519(unsigned char out[32], const unsigned char scalar[32],
   uint64_t swap = 0;
   int pos;
 
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
   if (rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_BMI2ADX)) return x25519_fe64(out, scalar, point);
 #endif
   memcpy(e, scalar, 32);

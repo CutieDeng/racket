@@ -10,7 +10,8 @@
 ;; This layer only produces the records. Which suspicious categories are ignored, printed or
 ;; turned into errors is a policy of the caller (x86/util/diag-policy.rkt; the defaults are data in config/x86-diagnostics.rktd, the driver's options override them).
 (provide (struct-out diagnostic) (struct-out exn:fail:x86-alloc) suspicious-category-ids
-         current-diagnostic-function call-with-diagnostics note-suspicious! raise-alloc-error raise-alloc-error/note)
+         current-diagnostic-function call-with-diagnostics note-suspicious! raise-alloc-error raise-alloc-error/note
+         raise-emit-error)
 
 ;; category: symbol; fn: function name or #f; line: source line or #f; text: the instruction as
 ;; written, or #f for a diagnostic about the function as a whole; message: string;
@@ -24,7 +25,8 @@
 (define suspicious-category-ids
   '(value-independent-idiom partial-write-wide-read undeclared-argument-read callee-saved-entry-read
     undeclared-result-write undefined-virtual-read direction-flag-set unreachable-code
-    callee-saved-not-restored sse-avx-mix isa-beyond-simd-level immediate-semantic-range))
+    callee-saved-not-restored sse-avx-mix isa-beyond-simd-level immediate-semantic-range
+    physical-argument-moved hand-placed-call-arguments))
 (define current-diagnostic-function (make-parameter #f))
 (define current-collector (make-parameter #f))
 
@@ -50,3 +52,10 @@
   (define d (diagnostic category 'error (current-diagnostic-function) line text msg))
   (set-diagnostic-note! d note)
   (raise (exn:fail:x86-alloc (string-append "x86-regalloc: " msg) (current-continuation-marks) d)))
+;; What the emitter refuses is a diagnosis of the input like the allocator's: the same kind of
+;; exception with the same kind of record, under the emitter's name. fn: the function, or #f for
+;; a refusal about the output as a whole. message: the complete text after "x86-emit: "
+(define (raise-emit-error category fn line text fmt . args)
+  (define msg (apply format fmt args))
+  (raise (exn:fail:x86-alloc (string-append "x86-emit: " msg) (current-continuation-marks)
+                             (diagnostic category 'error fn line text msg))))

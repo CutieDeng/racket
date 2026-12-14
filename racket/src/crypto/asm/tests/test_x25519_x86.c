@@ -8,6 +8,7 @@
 #include <time.h>
 #include "rktcrypto.h"
 #include "rktcrypto_cpu.h"
+#include "rktcrypto_x86.h"
 
 static uint64_t st = 0x1f83d9abfb41bd6bULL;
 static unsigned rnd(void) { st = st * 6364136223846793005ULL + 1442695040888963407ULL; return (unsigned)(st >> 33); }
@@ -33,10 +34,52 @@ static void special_point(unsigned char u[32], int kind)
   }
 }
 
+/* v (below 2^256) -> its canonical residue mod p = 2^255 - 19 */
+static void canon(uint64_t v[4])
+{
+  int round;
+  for (round = 0; round < 3; round++) {
+    /* v - p; kept when it does not borrow */
+    uint64_t d[4]; unsigned __int128 acc; uint64_t borrow = 0; int j;
+    static const uint64_t p[4] = {0xffffffffffffffedULL, 0xffffffffffffffffULL, 0xffffffffffffffffULL, 0x7fffffffffffffffULL};
+    for (j = 0; j < 4; j++) { acc = (unsigned __int128)v[j] - p[j] - borrow; d[j] = (uint64_t)acc; borrow = (uint64_t)(acc >> 64) & 1; }
+    if (!borrow) memcpy(v, d, sizeof d);
+  }
+}
+/* fe64_mul121665_x86 is a kernel of the file that no C path calls (the ladder step kernel has
+   the same arithmetic inline): r = 121665 * a mod p, loosely reduced, against plain C */
+static long mul121665_cases(long *tot)
+{
+  long bad = 0; int t, j;
+  for (t = 0; t < 4000; t++) {
+    uint64_t a[4], r[4], want[4]; unsigned __int128 acc = 0; uint64_t top;
+    for (j = 0; j < 4; j++) a[j] = ((uint64_t)rnd() << 32 | rnd()) ^ ((uint64_t)rnd() << 11);
+    if (t % 7 == 0) memset(a, 0xff, sizeof a);                    /* 2^256 - 1 */
+    if (t % 7 == 1) { memset(a, 0, sizeof a); a[t % 4] = 1; }
+    if (t % 7 == 2) { memset(a, 0xff, sizeof a); a[0] = 0xffffffffffffffedULL; a[3] = 0x7fffffffffffffffULL; }   /* p */
+    for (j = 0; j < 4; j++) { acc += (unsigned __int128)a[j] * 121665; want[j] = (uint64_t)acc; acc >>= 64; }
+    top = (uint64_t)acc;                                          /* 2^256 = 38 mod p */
+    while (top) {
+      acc = (unsigned __int128)top * 38;
+      for (j = 0; j < 4; j++) { acc += want[j]; want[j] = (uint64_t)acc; acc >>= 64; }
+      top = (uint64_t)acc;
+    }
+    canon(want);
+    fe64_mul121665_x86(r, a);
+    canon(r);
+    (*tot)++; if (memcmp(r, want, sizeof r)) { bad++; if (bad <= 5) printf("MUL121665 MISMATCH t=%d\n", t); }
+    /* the result may alias the input */
+    memcpy(r, a, sizeof r); fe64_mul121665_x86(r, r); canon(r);
+    (*tot)++; if (memcmp(r, want, sizeof r)) { bad++; if (bad <= 5) printf("MUL121665 IN-PLACE MISMATCH t=%d\n", t); }
+  }
+  return bad;
+}
+
 int main(void)
 {
   long bad = 0, tot = 0; int t, i;
   if (!rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_BMI2ADX)) { printf("no BMI2/ADX\n"); return 2; }
+  bad += mul121665_cases(&tot);
   for (t = 0; t < 3000; t++) {
     unsigned char k[32], u[32], a[32], b[32]; int ra, rb;
     for (i = 0; i < 32; i++) k[i] = (unsigned char)rnd();

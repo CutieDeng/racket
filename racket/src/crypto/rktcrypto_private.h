@@ -13,6 +13,15 @@
 # define RKTCRYPTO_OS_BSD 1
 #endif
 
+/* The rktasm/x86 kernels (the .S files generated from asm/x86/, see asm/x86/regen-x86.sh):
+   each file holds the System V variant in ELF and the Microsoft x64 variant in COFF, so the
+   kernels exist where the compiler is a GNU-style one for x86-64 (__x86_64__; MSVC's own
+   compiler does not define it and cannot assemble a .S) and the object format is one of
+   the two. Everything that selects a kernel tests this one macro. */
+#if defined(__x86_64__) && (defined(__ELF__) || defined(_WIN32))
+# define RKTCRYPTO_X86_KERNELS 1
+#endif
+
 /* One-time setup of a static table. Any function of the library may run in several
    threads at once, and the first uses of a table can coincide: `rktcrypto_once` runs
    `fn` in exactly one of them and returns in the others after it has finished. A

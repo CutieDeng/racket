@@ -49,6 +49,21 @@ void bn_shl(BN*r,const BN*a,int s){
   for(int i=a->top-1;i>=0;i--){ u128 v=(u128)a->d[i]<<bsh; t[i+wsh]|=(uint64_t)v; if(bsh)t[i+wsh+1]|=(uint64_t)(v>>64); }
   memcpy(r->d,t,sizeof r->d); r->top=a->top+wsh+1; bn_norm(r);
 }
+
+/* (hi:lo) / d for hi < d, so that the quotient fits 64 bits; *rem gets the remainder.
+   On x86-64 this is one div instruction. Written as a 128-bit division the compiler
+   calls __udivti3 and __umodti3 of its runtime library instead, and a Windows build
+   links the objects with link.exe, which is not given that library. */
+static inline uint64_t bn_div128_64(uint64_t hi,uint64_t lo,uint64_t d,uint64_t*rem){
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+  uint64_t q,r;
+  __asm__("divq %[d]" : "=a"(q), "=d"(r) : "a"(lo), "d"(hi), [d]"rm"(d) : "cc");
+  *rem=r; return q;
+#else
+  u128 num=((u128)hi<<64)|lo;
+  *rem=(uint64_t)(num%d); return (uint64_t)(num/d);
+#endif
+}
 /* Remainder r = a mod m by Knuth Algorithm D (word-wise long division) --
    ~110x faster than the old bit-by-bit shift/subtract, which was 44 us per
    2048-mod-1024 and dominated RSA-CRT signing (3 such reductions). Bit-exact
@@ -57,7 +72,7 @@ void bn_shl(BN*r,const BN*a,int s){
 void bn_mod(BN*r,const BN*a,const BN*m){
   int n=m->top,i,j;
   if(n==0){ bn_copy(r,a); return; }
-  if(n==1){ uint64_t d=m->d[0],rem=0; for(i=a->top-1;i>=0;i--){ u128 cur=((u128)rem<<64)|a->d[i]; rem=(uint64_t)(cur%d); }
+  if(n==1){ uint64_t d=m->d[0],rem=0; for(i=a->top-1;i>=0;i--){ (void)bn_div128_64(rem,a->d[i],d,&rem); }
     bn_zero(r); if(rem){ r->d[0]=rem; r->top=1; } return; }
   if(bn_cmp(a,m)<0){ bn_copy(r,a); return; }
   { int s=0; uint64_t vn[BN_LIMBS],un[BN_LIMBS+1]; int an=a->top,mlen;
@@ -74,7 +89,7 @@ void bn_mod(BN*r,const BN*a,const BN*m){
          divisor; when they are equal the quotient digit estimate is B-1, since num/v
          does not fit one limb */
       if(un[j+n]>=vn[n-1]){ qhat=~(uint64_t)0; rhat=num-(u128)qhat*vn[n-1]; }
-      else { qhat=(uint64_t)(num/vn[n-1]); rhat=num%vn[n-1]; }
+      else { uint64_t r64; qhat=bn_div128_64(un[j+n],un[j+n-1],vn[n-1],&r64); rhat=r64; }
       while(!(rhat>>64) && (u128)qhat*vn[n-2] > ((rhat<<64)|un[j+n-2])){ qhat--; rhat+=vn[n-1]; }
       { u128 borrow=0,carry=0; for(i=0;i<n;i++){ u128 p=(u128)qhat*vn[i]+carry; carry=p>>64;
           u128 t=(u128)un[j+i]-(uint64_t)p-borrow; un[j+i]=(uint64_t)t; borrow=(t>>64)&1; }

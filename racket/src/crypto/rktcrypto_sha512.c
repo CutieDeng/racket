@@ -8,7 +8,7 @@
 
 #include "rktcrypto_digest.h"
 #include <string.h>
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
 # include "rktcrypto_cpu.h"
 # include "rktcrypto_x86.h"
 #endif
@@ -139,7 +139,7 @@ static void sha512_transform_hw(rktcrypto_sha512_ctx_t *ctx, const unsigned char
 }
 #endif
 
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
 /* rktasm/x86 kernels: the vector-schedule one needs AVX-512VL on top of BMI2 */
 static void sha512_blocks_x86(uint64_t *h, const unsigned char *data, intptr_t nblocks)
 {
@@ -155,7 +155,7 @@ static void sha512_transform(rktcrypto_sha512_ctx_t *ctx, const unsigned char *p
 {
 #if defined(__ARM_FEATURE_SHA512)
   sha512_transform_hw(ctx, p);
-#elif defined(__x86_64__) && defined(__ELF__)
+#elif defined(RKTCRYPTO_X86_KERNELS)
   if (rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_BMI2ADX)) sha512_blocks_x86(ctx->h, p, 1);
   else sha512_transform_portable(ctx, p);
 #else
@@ -178,7 +178,7 @@ void rktcrypto_sha512_core_update(rktcrypto_sha512_ctx_t *ctx,
       ctx->len_lo += add;
       if (ctx->len_lo < old) ctx->len_hi++;
       ctx->len_hi += (uint64_t)nbytes >> 61;
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
       if (rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_BMI2ADX)) {
         sha512_blocks_x86(ctx->h, data, nblocks);   /* state resident across blocks */
         data += nbytes; b = nblocks;

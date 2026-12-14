@@ -9,14 +9,16 @@
   the library.  `racket/crypto` and `racket/private/crypto-core` import
   them from `#%kernel`.
 
-  librktcrypto is not part of Windows builds (its C needs a 128-bit
-  integer type and other non-MSVC features); there every primitive
-  raises and `crypto-primitives-available?` reports #f, as on CS.
+  librktcrypto is part of a Windows build only when the build found
+  `zig` to compile it (its C needs a 128-bit integer type and other
+  non-MSVC features; see "../build.zuo"), which the build tells with
+  RACKET_USE_RKTCRYPTO. Without the library every primitive raises
+  and `crypto-primitives-available?` reports #f, as on CS.
 */
 
 #include "schpriv.h"
 
-#if defined(WIN32) || defined(_WIN32)
+#if (defined(WIN32) || defined(_WIN32)) && !defined(RACKET_USE_RKTCRYPTO)
 # define RKTCRYPTO_UNAVAILABLE
 #endif
 

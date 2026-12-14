@@ -3664,4 +3664,3695 @@ rktcrypto_sha256_blocks_avx2:
         .size   rktcrypto_sha256_blocks_avx2, .-rktcrypto_sha256_blocks_avx2
 
         .section .note.GNU-stack,"",@progbits
-#endif /* defined(__x86_64__) && defined(__ELF__) */
+#elif defined(__x86_64__) && defined(_WIN32)
+        .intel_syntax noprefix
+        .text
+
+        .section .rdata,"dr"
+        .p2align 6
+sha256_avx2_k2:
+        .long 0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5
+        .long 0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5
+        .long 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5
+        .long 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5
+        .long 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3
+        .long 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3
+        .long 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174
+        .long 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174
+        .long 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc
+        .long 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc
+        .long 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da
+        .long 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da
+        .long 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7
+        .long 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7
+        .long 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967
+        .long 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967
+        .long 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13
+        .long 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13
+        .long 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85
+        .long 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85
+        .long 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3
+        .long 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3
+        .long 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070
+        .long 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070
+        .long 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5
+        .long 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5
+        .long 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3
+        .long 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3
+        .long 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208
+        .long 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208
+        .long 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+        .long 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+        .text
+
+        .section .rdata,"dr"
+        .p2align 4
+sha256_avx2_bswap:
+        .byte 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12
+        .text
+
+        .def    rktcrypto_sha256_blocks_avx2
+        .scl    2
+        .type   32
+        .endef
+        .globl  rktcrypto_sha256_blocks_avx2
+        .p2align 5
+rktcrypto_sha256_blocks_avx2:
+        .seh_proc rktcrypto_sha256_blocks_avx2
+        push    rbx
+        .seh_pushreg rbx
+        push    rbp
+        .seh_pushreg rbp
+        push    rdi
+        .seh_pushreg rdi
+        push    rsi
+        .seh_pushreg rsi
+        push    r12
+        .seh_pushreg r12
+        push    r13
+        .seh_pushreg r13
+        push    r14
+        .seh_pushreg r14
+        push    r15
+        .seh_pushreg r15
+        sub     rsp, 568
+        .seh_stackalloc 568
+        vmovaps xmmword ptr [rsp + 512], xmm6
+        .seh_savexmm xmm6, 512
+        vmovaps xmmword ptr [rsp + 528], xmm7
+        .seh_savexmm xmm7, 528
+        vmovaps xmmword ptr [rsp + 544], xmm8
+        .seh_savexmm xmm8, 544
+        .seh_endprologue
+        test r8, r8
+        jz .Lrktcrypto_sha256_blocks_avx2_done
+        vbroadcasti128 ymm3, xmmword ptr [rip + sha256_avx2_bswap]
+        mov r15d, dword ptr [rcx]
+        mov r14d, dword ptr [rcx + 4]
+        mov r13d, dword ptr [rcx + 8]
+        mov r12d, dword ptr [rcx + 12]
+        mov ebx, dword ptr [rcx + 16]
+        mov r11d, dword ptr [rcx + 20]
+        mov r10d, dword ptr [rcx + 24]
+        mov r9d, dword ptr [rcx + 28]
+.Lrktcrypto_sha256_blocks_avx2_pair:
+        mov rax, rdx
+        cmp r8, 0x1
+        je .Lrktcrypto_sha256_blocks_avx2_one
+        add rax, 0x40
+.Lrktcrypto_sha256_blocks_avx2_one:
+        vmovdqu xmm5, xmmword ptr [rdx]
+        vinserti128 ymm5, ymm5, xmmword ptr [rax], 0x1
+        vpshufb ymm5, ymm5, ymm3
+        vpaddd ymm0, ymm5, ymmword ptr [rip + sha256_avx2_k2]
+        vmovdqu ymmword ptr [rsp], ymm0
+        vmovdqu xmm7, xmmword ptr [rdx + 16]
+        vinserti128 ymm7, ymm7, xmmword ptr [rax + 16], 0x1
+        vpshufb ymm7, ymm7, ymm3
+        vpaddd ymm0, ymm7, ymmword ptr [rip + sha256_avx2_k2 + 32]
+        vmovdqu ymmword ptr [rsp + 32], ymm0
+        vmovdqu xmm8, xmmword ptr [rdx + 32]
+        vinserti128 ymm8, ymm8, xmmword ptr [rax + 32], 0x1
+        vpshufb ymm8, ymm8, ymm3
+        vpaddd ymm0, ymm8, ymmword ptr [rip + sha256_avx2_k2 + 64]
+        vmovdqu ymmword ptr [rsp + 64], ymm0
+        vmovdqu xmm6, xmmword ptr [rdx + 48]
+        vinserti128 ymm6, ymm6, xmmword ptr [rax + 48], 0x1
+        vpshufb ymm6, ymm6, ymm3
+        vpaddd ymm0, ymm6, ymmword ptr [rip + sha256_avx2_k2 + 96]
+        vmovdqu ymmword ptr [rsp + 96], ymm0
+        mov ebp, r14d
+        xor ebp, r13d
+        vpalignr ymm2, ymm7, ymm5, 0x4
+        vpsrld ymm4, ymm2, 0x7
+        vpslld ymm0, ymm2, 0x19
+        vpor ymm4, ymm4, ymm0
+        vpsrld ymm1, ymm2, 0x12
+        vpslld ymm0, ymm2, 0xe
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm4, ymm4, ymm1
+        vpsrld ymm0, ymm2, 0x3
+        vpxor ymm4, ymm4, ymm0
+        add r9d, dword ptr [rsp]
+        mov eax, r11d
+        xor eax, r10d
+        and eax, ebx
+        xor eax, r10d
+        add r9d, eax
+        rorx esi, ebx, 0x6
+        rorx eax, ebx, 0xb
+        xor esi, eax
+        rorx eax, ebx, 0x19
+        xor esi, eax
+        add r9d, esi
+        add r12d, r9d
+        rorx esi, r15d, 0x2
+        rorx eax, r15d, 0xd
+        xor esi, eax
+        rorx eax, r15d, 0x16
+        xor esi, eax
+        mov edi, r15d
+        xor edi, r14d
+        and ebp, edi
+        xor ebp, r14d
+        add esi, ebp
+        add r9d, esi
+        vpalignr ymm0, ymm6, ymm8, 0x4
+        vpaddd ymm4, ymm4, ymm5
+        vpaddd ymm4, ymm4, ymm0
+        vpsrld ymm2, ymm6, 0x11
+        vpslld ymm0, ymm6, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm6, 0x13
+        vpslld ymm0, ymm6, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm6, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r10d, dword ptr [rsp + 4]
+        mov eax, ebx
+        xor eax, r11d
+        and eax, r12d
+        xor eax, r11d
+        add r10d, eax
+        rorx esi, r12d, 0x6
+        rorx eax, r12d, 0xb
+        xor esi, eax
+        rorx eax, r12d, 0x19
+        xor esi, eax
+        add r10d, esi
+        add r13d, r10d
+        rorx esi, r9d, 0x2
+        rorx eax, r9d, 0xd
+        xor esi, eax
+        rorx eax, r9d, 0x16
+        xor esi, eax
+        mov ebp, r9d
+        xor ebp, r15d
+        and edi, ebp
+        xor edi, r15d
+        add esi, edi
+        add r10d, esi
+        vpsrldq ymm2, ymm2, 0x8
+        vpaddd ymm4, ymm4, ymm2
+        vpsrld ymm2, ymm4, 0x11
+        vpslld ymm0, ymm4, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm4, 0x13
+        vpslld ymm0, ymm4, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm4, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r11d, dword ptr [rsp + 8]
+        mov eax, r12d
+        xor eax, ebx
+        and eax, r13d
+        xor eax, ebx
+        add r11d, eax
+        rorx esi, r13d, 0x6
+        rorx eax, r13d, 0xb
+        xor esi, eax
+        rorx eax, r13d, 0x19
+        xor esi, eax
+        add r11d, esi
+        add r14d, r11d
+        rorx esi, r10d, 0x2
+        rorx eax, r10d, 0xd
+        xor esi, eax
+        rorx eax, r10d, 0x16
+        xor esi, eax
+        mov edi, r10d
+        xor edi, r9d
+        and ebp, edi
+        xor ebp, r9d
+        add esi, ebp
+        add r11d, esi
+        vpslldq ymm2, ymm2, 0x8
+        vpaddd ymm5, ymm4, ymm2
+        vpaddd ymm0, ymm5, ymmword ptr [rip + sha256_avx2_k2 + 128]
+        vmovdqu ymmword ptr [rsp + 128], ymm0
+        add ebx, dword ptr [rsp + 12]
+        mov eax, r13d
+        xor eax, r12d
+        and eax, r14d
+        xor eax, r12d
+        add ebx, eax
+        rorx esi, r14d, 0x6
+        rorx eax, r14d, 0xb
+        xor esi, eax
+        rorx eax, r14d, 0x19
+        xor esi, eax
+        add ebx, esi
+        add r15d, ebx
+        rorx esi, r11d, 0x2
+        rorx eax, r11d, 0xd
+        xor esi, eax
+        rorx eax, r11d, 0x16
+        xor esi, eax
+        mov ebp, r11d
+        xor ebp, r10d
+        and edi, ebp
+        xor edi, r10d
+        add esi, edi
+        add ebx, esi
+        vpalignr ymm2, ymm8, ymm7, 0x4
+        vpsrld ymm4, ymm2, 0x7
+        vpslld ymm0, ymm2, 0x19
+        vpor ymm4, ymm4, ymm0
+        vpsrld ymm1, ymm2, 0x12
+        vpslld ymm0, ymm2, 0xe
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm4, ymm4, ymm1
+        vpsrld ymm0, ymm2, 0x3
+        vpxor ymm4, ymm4, ymm0
+        add r12d, dword ptr [rsp + 32]
+        mov eax, r14d
+        xor eax, r13d
+        and eax, r15d
+        xor eax, r13d
+        add r12d, eax
+        rorx esi, r15d, 0x6
+        rorx eax, r15d, 0xb
+        xor esi, eax
+        rorx eax, r15d, 0x19
+        xor esi, eax
+        add r12d, esi
+        add r9d, r12d
+        rorx esi, ebx, 0x2
+        rorx eax, ebx, 0xd
+        xor esi, eax
+        rorx eax, ebx, 0x16
+        xor esi, eax
+        mov edi, ebx
+        xor edi, r11d
+        and ebp, edi
+        xor ebp, r11d
+        add esi, ebp
+        add r12d, esi
+        vpalignr ymm0, ymm5, ymm6, 0x4
+        vpaddd ymm4, ymm4, ymm7
+        vpaddd ymm4, ymm4, ymm0
+        vpsrld ymm2, ymm5, 0x11
+        vpslld ymm0, ymm5, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm5, 0x13
+        vpslld ymm0, ymm5, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm5, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r13d, dword ptr [rsp + 36]
+        mov eax, r15d
+        xor eax, r14d
+        and eax, r9d
+        xor eax, r14d
+        add r13d, eax
+        rorx esi, r9d, 0x6
+        rorx eax, r9d, 0xb
+        xor esi, eax
+        rorx eax, r9d, 0x19
+        xor esi, eax
+        add r13d, esi
+        add r10d, r13d
+        rorx esi, r12d, 0x2
+        rorx eax, r12d, 0xd
+        xor esi, eax
+        rorx eax, r12d, 0x16
+        xor esi, eax
+        mov ebp, r12d
+        xor ebp, ebx
+        and edi, ebp
+        xor edi, ebx
+        add esi, edi
+        add r13d, esi
+        vpsrldq ymm2, ymm2, 0x8
+        vpaddd ymm4, ymm4, ymm2
+        vpsrld ymm2, ymm4, 0x11
+        vpslld ymm0, ymm4, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm4, 0x13
+        vpslld ymm0, ymm4, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm4, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r14d, dword ptr [rsp + 40]
+        mov eax, r9d
+        xor eax, r15d
+        and eax, r10d
+        xor eax, r15d
+        add r14d, eax
+        rorx esi, r10d, 0x6
+        rorx eax, r10d, 0xb
+        xor esi, eax
+        rorx eax, r10d, 0x19
+        xor esi, eax
+        add r14d, esi
+        add r11d, r14d
+        rorx esi, r13d, 0x2
+        rorx eax, r13d, 0xd
+        xor esi, eax
+        rorx eax, r13d, 0x16
+        xor esi, eax
+        mov edi, r13d
+        xor edi, r12d
+        and ebp, edi
+        xor ebp, r12d
+        add esi, ebp
+        add r14d, esi
+        vpslldq ymm2, ymm2, 0x8
+        vpaddd ymm7, ymm4, ymm2
+        vpaddd ymm0, ymm7, ymmword ptr [rip + sha256_avx2_k2 + 160]
+        vmovdqu ymmword ptr [rsp + 160], ymm0
+        add r15d, dword ptr [rsp + 44]
+        mov eax, r10d
+        xor eax, r9d
+        and eax, r11d
+        xor eax, r9d
+        add r15d, eax
+        rorx esi, r11d, 0x6
+        rorx eax, r11d, 0xb
+        xor esi, eax
+        rorx eax, r11d, 0x19
+        xor esi, eax
+        add r15d, esi
+        add ebx, r15d
+        rorx esi, r14d, 0x2
+        rorx eax, r14d, 0xd
+        xor esi, eax
+        rorx eax, r14d, 0x16
+        xor esi, eax
+        mov ebp, r14d
+        xor ebp, r13d
+        and edi, ebp
+        xor edi, r13d
+        add esi, edi
+        add r15d, esi
+        vpalignr ymm2, ymm6, ymm8, 0x4
+        vpsrld ymm4, ymm2, 0x7
+        vpslld ymm0, ymm2, 0x19
+        vpor ymm4, ymm4, ymm0
+        vpsrld ymm1, ymm2, 0x12
+        vpslld ymm0, ymm2, 0xe
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm4, ymm4, ymm1
+        vpsrld ymm0, ymm2, 0x3
+        vpxor ymm4, ymm4, ymm0
+        add r9d, dword ptr [rsp + 64]
+        mov eax, r11d
+        xor eax, r10d
+        and eax, ebx
+        xor eax, r10d
+        add r9d, eax
+        rorx esi, ebx, 0x6
+        rorx eax, ebx, 0xb
+        xor esi, eax
+        rorx eax, ebx, 0x19
+        xor esi, eax
+        add r9d, esi
+        add r12d, r9d
+        rorx esi, r15d, 0x2
+        rorx eax, r15d, 0xd
+        xor esi, eax
+        rorx eax, r15d, 0x16
+        xor esi, eax
+        mov edi, r15d
+        xor edi, r14d
+        and ebp, edi
+        xor ebp, r14d
+        add esi, ebp
+        add r9d, esi
+        vpalignr ymm0, ymm7, ymm5, 0x4
+        vpaddd ymm4, ymm4, ymm8
+        vpaddd ymm4, ymm4, ymm0
+        vpsrld ymm2, ymm7, 0x11
+        vpslld ymm0, ymm7, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm7, 0x13
+        vpslld ymm0, ymm7, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm7, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r10d, dword ptr [rsp + 68]
+        mov eax, ebx
+        xor eax, r11d
+        and eax, r12d
+        xor eax, r11d
+        add r10d, eax
+        rorx esi, r12d, 0x6
+        rorx eax, r12d, 0xb
+        xor esi, eax
+        rorx eax, r12d, 0x19
+        xor esi, eax
+        add r10d, esi
+        add r13d, r10d
+        rorx esi, r9d, 0x2
+        rorx eax, r9d, 0xd
+        xor esi, eax
+        rorx eax, r9d, 0x16
+        xor esi, eax
+        mov ebp, r9d
+        xor ebp, r15d
+        and edi, ebp
+        xor edi, r15d
+        add esi, edi
+        add r10d, esi
+        vpsrldq ymm2, ymm2, 0x8
+        vpaddd ymm4, ymm4, ymm2
+        vpsrld ymm2, ymm4, 0x11
+        vpslld ymm0, ymm4, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm4, 0x13
+        vpslld ymm0, ymm4, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm4, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r11d, dword ptr [rsp + 72]
+        mov eax, r12d
+        xor eax, ebx
+        and eax, r13d
+        xor eax, ebx
+        add r11d, eax
+        rorx esi, r13d, 0x6
+        rorx eax, r13d, 0xb
+        xor esi, eax
+        rorx eax, r13d, 0x19
+        xor esi, eax
+        add r11d, esi
+        add r14d, r11d
+        rorx esi, r10d, 0x2
+        rorx eax, r10d, 0xd
+        xor esi, eax
+        rorx eax, r10d, 0x16
+        xor esi, eax
+        mov edi, r10d
+        xor edi, r9d
+        and ebp, edi
+        xor ebp, r9d
+        add esi, ebp
+        add r11d, esi
+        vpslldq ymm2, ymm2, 0x8
+        vpaddd ymm8, ymm4, ymm2
+        vpaddd ymm0, ymm8, ymmword ptr [rip + sha256_avx2_k2 + 192]
+        vmovdqu ymmword ptr [rsp + 192], ymm0
+        add ebx, dword ptr [rsp + 76]
+        mov eax, r13d
+        xor eax, r12d
+        and eax, r14d
+        xor eax, r12d
+        add ebx, eax
+        rorx esi, r14d, 0x6
+        rorx eax, r14d, 0xb
+        xor esi, eax
+        rorx eax, r14d, 0x19
+        xor esi, eax
+        add ebx, esi
+        add r15d, ebx
+        rorx esi, r11d, 0x2
+        rorx eax, r11d, 0xd
+        xor esi, eax
+        rorx eax, r11d, 0x16
+        xor esi, eax
+        mov ebp, r11d
+        xor ebp, r10d
+        and edi, ebp
+        xor edi, r10d
+        add esi, edi
+        add ebx, esi
+        vpalignr ymm2, ymm5, ymm6, 0x4
+        vpsrld ymm4, ymm2, 0x7
+        vpslld ymm0, ymm2, 0x19
+        vpor ymm4, ymm4, ymm0
+        vpsrld ymm1, ymm2, 0x12
+        vpslld ymm0, ymm2, 0xe
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm4, ymm4, ymm1
+        vpsrld ymm0, ymm2, 0x3
+        vpxor ymm4, ymm4, ymm0
+        add r12d, dword ptr [rsp + 96]
+        mov eax, r14d
+        xor eax, r13d
+        and eax, r15d
+        xor eax, r13d
+        add r12d, eax
+        rorx esi, r15d, 0x6
+        rorx eax, r15d, 0xb
+        xor esi, eax
+        rorx eax, r15d, 0x19
+        xor esi, eax
+        add r12d, esi
+        add r9d, r12d
+        rorx esi, ebx, 0x2
+        rorx eax, ebx, 0xd
+        xor esi, eax
+        rorx eax, ebx, 0x16
+        xor esi, eax
+        mov edi, ebx
+        xor edi, r11d
+        and ebp, edi
+        xor ebp, r11d
+        add esi, ebp
+        add r12d, esi
+        vpalignr ymm0, ymm8, ymm7, 0x4
+        vpaddd ymm4, ymm4, ymm6
+        vpaddd ymm4, ymm4, ymm0
+        vpsrld ymm2, ymm8, 0x11
+        vpslld ymm0, ymm8, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm8, 0x13
+        vpslld ymm0, ymm8, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm8, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r13d, dword ptr [rsp + 100]
+        mov eax, r15d
+        xor eax, r14d
+        and eax, r9d
+        xor eax, r14d
+        add r13d, eax
+        rorx esi, r9d, 0x6
+        rorx eax, r9d, 0xb
+        xor esi, eax
+        rorx eax, r9d, 0x19
+        xor esi, eax
+        add r13d, esi
+        add r10d, r13d
+        rorx esi, r12d, 0x2
+        rorx eax, r12d, 0xd
+        xor esi, eax
+        rorx eax, r12d, 0x16
+        xor esi, eax
+        mov ebp, r12d
+        xor ebp, ebx
+        and edi, ebp
+        xor edi, ebx
+        add esi, edi
+        add r13d, esi
+        vpsrldq ymm2, ymm2, 0x8
+        vpaddd ymm4, ymm4, ymm2
+        vpsrld ymm2, ymm4, 0x11
+        vpslld ymm0, ymm4, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm4, 0x13
+        vpslld ymm0, ymm4, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm4, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r14d, dword ptr [rsp + 104]
+        mov eax, r9d
+        xor eax, r15d
+        and eax, r10d
+        xor eax, r15d
+        add r14d, eax
+        rorx esi, r10d, 0x6
+        rorx eax, r10d, 0xb
+        xor esi, eax
+        rorx eax, r10d, 0x19
+        xor esi, eax
+        add r14d, esi
+        add r11d, r14d
+        rorx esi, r13d, 0x2
+        rorx eax, r13d, 0xd
+        xor esi, eax
+        rorx eax, r13d, 0x16
+        xor esi, eax
+        mov edi, r13d
+        xor edi, r12d
+        and ebp, edi
+        xor ebp, r12d
+        add esi, ebp
+        add r14d, esi
+        vpslldq ymm2, ymm2, 0x8
+        vpaddd ymm6, ymm4, ymm2
+        vpaddd ymm0, ymm6, ymmword ptr [rip + sha256_avx2_k2 + 224]
+        vmovdqu ymmword ptr [rsp + 224], ymm0
+        add r15d, dword ptr [rsp + 108]
+        mov eax, r10d
+        xor eax, r9d
+        and eax, r11d
+        xor eax, r9d
+        add r15d, eax
+        rorx esi, r11d, 0x6
+        rorx eax, r11d, 0xb
+        xor esi, eax
+        rorx eax, r11d, 0x19
+        xor esi, eax
+        add r15d, esi
+        add ebx, r15d
+        rorx esi, r14d, 0x2
+        rorx eax, r14d, 0xd
+        xor esi, eax
+        rorx eax, r14d, 0x16
+        xor esi, eax
+        mov ebp, r14d
+        xor ebp, r13d
+        and edi, ebp
+        xor edi, r13d
+        add esi, edi
+        add r15d, esi
+        vpalignr ymm2, ymm7, ymm5, 0x4
+        vpsrld ymm4, ymm2, 0x7
+        vpslld ymm0, ymm2, 0x19
+        vpor ymm4, ymm4, ymm0
+        vpsrld ymm1, ymm2, 0x12
+        vpslld ymm0, ymm2, 0xe
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm4, ymm4, ymm1
+        vpsrld ymm0, ymm2, 0x3
+        vpxor ymm4, ymm4, ymm0
+        add r9d, dword ptr [rsp + 128]
+        mov eax, r11d
+        xor eax, r10d
+        and eax, ebx
+        xor eax, r10d
+        add r9d, eax
+        rorx esi, ebx, 0x6
+        rorx eax, ebx, 0xb
+        xor esi, eax
+        rorx eax, ebx, 0x19
+        xor esi, eax
+        add r9d, esi
+        add r12d, r9d
+        rorx esi, r15d, 0x2
+        rorx eax, r15d, 0xd
+        xor esi, eax
+        rorx eax, r15d, 0x16
+        xor esi, eax
+        mov edi, r15d
+        xor edi, r14d
+        and ebp, edi
+        xor ebp, r14d
+        add esi, ebp
+        add r9d, esi
+        vpalignr ymm0, ymm6, ymm8, 0x4
+        vpaddd ymm4, ymm4, ymm5
+        vpaddd ymm4, ymm4, ymm0
+        vpsrld ymm2, ymm6, 0x11
+        vpslld ymm0, ymm6, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm6, 0x13
+        vpslld ymm0, ymm6, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm6, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r10d, dword ptr [rsp + 132]
+        mov eax, ebx
+        xor eax, r11d
+        and eax, r12d
+        xor eax, r11d
+        add r10d, eax
+        rorx esi, r12d, 0x6
+        rorx eax, r12d, 0xb
+        xor esi, eax
+        rorx eax, r12d, 0x19
+        xor esi, eax
+        add r10d, esi
+        add r13d, r10d
+        rorx esi, r9d, 0x2
+        rorx eax, r9d, 0xd
+        xor esi, eax
+        rorx eax, r9d, 0x16
+        xor esi, eax
+        mov ebp, r9d
+        xor ebp, r15d
+        and edi, ebp
+        xor edi, r15d
+        add esi, edi
+        add r10d, esi
+        vpsrldq ymm2, ymm2, 0x8
+        vpaddd ymm4, ymm4, ymm2
+        vpsrld ymm2, ymm4, 0x11
+        vpslld ymm0, ymm4, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm4, 0x13
+        vpslld ymm0, ymm4, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm4, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r11d, dword ptr [rsp + 136]
+        mov eax, r12d
+        xor eax, ebx
+        and eax, r13d
+        xor eax, ebx
+        add r11d, eax
+        rorx esi, r13d, 0x6
+        rorx eax, r13d, 0xb
+        xor esi, eax
+        rorx eax, r13d, 0x19
+        xor esi, eax
+        add r11d, esi
+        add r14d, r11d
+        rorx esi, r10d, 0x2
+        rorx eax, r10d, 0xd
+        xor esi, eax
+        rorx eax, r10d, 0x16
+        xor esi, eax
+        mov edi, r10d
+        xor edi, r9d
+        and ebp, edi
+        xor ebp, r9d
+        add esi, ebp
+        add r11d, esi
+        vpslldq ymm2, ymm2, 0x8
+        vpaddd ymm5, ymm4, ymm2
+        vpaddd ymm0, ymm5, ymmword ptr [rip + sha256_avx2_k2 + 256]
+        vmovdqu ymmword ptr [rsp + 256], ymm0
+        add ebx, dword ptr [rsp + 140]
+        mov eax, r13d
+        xor eax, r12d
+        and eax, r14d
+        xor eax, r12d
+        add ebx, eax
+        rorx esi, r14d, 0x6
+        rorx eax, r14d, 0xb
+        xor esi, eax
+        rorx eax, r14d, 0x19
+        xor esi, eax
+        add ebx, esi
+        add r15d, ebx
+        rorx esi, r11d, 0x2
+        rorx eax, r11d, 0xd
+        xor esi, eax
+        rorx eax, r11d, 0x16
+        xor esi, eax
+        mov ebp, r11d
+        xor ebp, r10d
+        and edi, ebp
+        xor edi, r10d
+        add esi, edi
+        add ebx, esi
+        vpalignr ymm2, ymm8, ymm7, 0x4
+        vpsrld ymm4, ymm2, 0x7
+        vpslld ymm0, ymm2, 0x19
+        vpor ymm4, ymm4, ymm0
+        vpsrld ymm1, ymm2, 0x12
+        vpslld ymm0, ymm2, 0xe
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm4, ymm4, ymm1
+        vpsrld ymm0, ymm2, 0x3
+        vpxor ymm4, ymm4, ymm0
+        add r12d, dword ptr [rsp + 160]
+        mov eax, r14d
+        xor eax, r13d
+        and eax, r15d
+        xor eax, r13d
+        add r12d, eax
+        rorx esi, r15d, 0x6
+        rorx eax, r15d, 0xb
+        xor esi, eax
+        rorx eax, r15d, 0x19
+        xor esi, eax
+        add r12d, esi
+        add r9d, r12d
+        rorx esi, ebx, 0x2
+        rorx eax, ebx, 0xd
+        xor esi, eax
+        rorx eax, ebx, 0x16
+        xor esi, eax
+        mov edi, ebx
+        xor edi, r11d
+        and ebp, edi
+        xor ebp, r11d
+        add esi, ebp
+        add r12d, esi
+        vpalignr ymm0, ymm5, ymm6, 0x4
+        vpaddd ymm4, ymm4, ymm7
+        vpaddd ymm4, ymm4, ymm0
+        vpsrld ymm2, ymm5, 0x11
+        vpslld ymm0, ymm5, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm5, 0x13
+        vpslld ymm0, ymm5, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm5, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r13d, dword ptr [rsp + 164]
+        mov eax, r15d
+        xor eax, r14d
+        and eax, r9d
+        xor eax, r14d
+        add r13d, eax
+        rorx esi, r9d, 0x6
+        rorx eax, r9d, 0xb
+        xor esi, eax
+        rorx eax, r9d, 0x19
+        xor esi, eax
+        add r13d, esi
+        add r10d, r13d
+        rorx esi, r12d, 0x2
+        rorx eax, r12d, 0xd
+        xor esi, eax
+        rorx eax, r12d, 0x16
+        xor esi, eax
+        mov ebp, r12d
+        xor ebp, ebx
+        and edi, ebp
+        xor edi, ebx
+        add esi, edi
+        add r13d, esi
+        vpsrldq ymm2, ymm2, 0x8
+        vpaddd ymm4, ymm4, ymm2
+        vpsrld ymm2, ymm4, 0x11
+        vpslld ymm0, ymm4, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm4, 0x13
+        vpslld ymm0, ymm4, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm4, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r14d, dword ptr [rsp + 168]
+        mov eax, r9d
+        xor eax, r15d
+        and eax, r10d
+        xor eax, r15d
+        add r14d, eax
+        rorx esi, r10d, 0x6
+        rorx eax, r10d, 0xb
+        xor esi, eax
+        rorx eax, r10d, 0x19
+        xor esi, eax
+        add r14d, esi
+        add r11d, r14d
+        rorx esi, r13d, 0x2
+        rorx eax, r13d, 0xd
+        xor esi, eax
+        rorx eax, r13d, 0x16
+        xor esi, eax
+        mov edi, r13d
+        xor edi, r12d
+        and ebp, edi
+        xor ebp, r12d
+        add esi, ebp
+        add r14d, esi
+        vpslldq ymm2, ymm2, 0x8
+        vpaddd ymm7, ymm4, ymm2
+        vpaddd ymm0, ymm7, ymmword ptr [rip + sha256_avx2_k2 + 288]
+        vmovdqu ymmword ptr [rsp + 288], ymm0
+        add r15d, dword ptr [rsp + 172]
+        mov eax, r10d
+        xor eax, r9d
+        and eax, r11d
+        xor eax, r9d
+        add r15d, eax
+        rorx esi, r11d, 0x6
+        rorx eax, r11d, 0xb
+        xor esi, eax
+        rorx eax, r11d, 0x19
+        xor esi, eax
+        add r15d, esi
+        add ebx, r15d
+        rorx esi, r14d, 0x2
+        rorx eax, r14d, 0xd
+        xor esi, eax
+        rorx eax, r14d, 0x16
+        xor esi, eax
+        mov ebp, r14d
+        xor ebp, r13d
+        and edi, ebp
+        xor edi, r13d
+        add esi, edi
+        add r15d, esi
+        vpalignr ymm2, ymm6, ymm8, 0x4
+        vpsrld ymm4, ymm2, 0x7
+        vpslld ymm0, ymm2, 0x19
+        vpor ymm4, ymm4, ymm0
+        vpsrld ymm1, ymm2, 0x12
+        vpslld ymm0, ymm2, 0xe
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm4, ymm4, ymm1
+        vpsrld ymm0, ymm2, 0x3
+        vpxor ymm4, ymm4, ymm0
+        add r9d, dword ptr [rsp + 192]
+        mov eax, r11d
+        xor eax, r10d
+        and eax, ebx
+        xor eax, r10d
+        add r9d, eax
+        rorx esi, ebx, 0x6
+        rorx eax, ebx, 0xb
+        xor esi, eax
+        rorx eax, ebx, 0x19
+        xor esi, eax
+        add r9d, esi
+        add r12d, r9d
+        rorx esi, r15d, 0x2
+        rorx eax, r15d, 0xd
+        xor esi, eax
+        rorx eax, r15d, 0x16
+        xor esi, eax
+        mov edi, r15d
+        xor edi, r14d
+        and ebp, edi
+        xor ebp, r14d
+        add esi, ebp
+        add r9d, esi
+        vpalignr ymm0, ymm7, ymm5, 0x4
+        vpaddd ymm4, ymm4, ymm8
+        vpaddd ymm4, ymm4, ymm0
+        vpsrld ymm2, ymm7, 0x11
+        vpslld ymm0, ymm7, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm7, 0x13
+        vpslld ymm0, ymm7, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm7, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r10d, dword ptr [rsp + 196]
+        mov eax, ebx
+        xor eax, r11d
+        and eax, r12d
+        xor eax, r11d
+        add r10d, eax
+        rorx esi, r12d, 0x6
+        rorx eax, r12d, 0xb
+        xor esi, eax
+        rorx eax, r12d, 0x19
+        xor esi, eax
+        add r10d, esi
+        add r13d, r10d
+        rorx esi, r9d, 0x2
+        rorx eax, r9d, 0xd
+        xor esi, eax
+        rorx eax, r9d, 0x16
+        xor esi, eax
+        mov ebp, r9d
+        xor ebp, r15d
+        and edi, ebp
+        xor edi, r15d
+        add esi, edi
+        add r10d, esi
+        vpsrldq ymm2, ymm2, 0x8
+        vpaddd ymm4, ymm4, ymm2
+        vpsrld ymm2, ymm4, 0x11
+        vpslld ymm0, ymm4, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm4, 0x13
+        vpslld ymm0, ymm4, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm4, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r11d, dword ptr [rsp + 200]
+        mov eax, r12d
+        xor eax, ebx
+        and eax, r13d
+        xor eax, ebx
+        add r11d, eax
+        rorx esi, r13d, 0x6
+        rorx eax, r13d, 0xb
+        xor esi, eax
+        rorx eax, r13d, 0x19
+        xor esi, eax
+        add r11d, esi
+        add r14d, r11d
+        rorx esi, r10d, 0x2
+        rorx eax, r10d, 0xd
+        xor esi, eax
+        rorx eax, r10d, 0x16
+        xor esi, eax
+        mov edi, r10d
+        xor edi, r9d
+        and ebp, edi
+        xor ebp, r9d
+        add esi, ebp
+        add r11d, esi
+        vpslldq ymm2, ymm2, 0x8
+        vpaddd ymm8, ymm4, ymm2
+        vpaddd ymm0, ymm8, ymmword ptr [rip + sha256_avx2_k2 + 320]
+        vmovdqu ymmword ptr [rsp + 320], ymm0
+        add ebx, dword ptr [rsp + 204]
+        mov eax, r13d
+        xor eax, r12d
+        and eax, r14d
+        xor eax, r12d
+        add ebx, eax
+        rorx esi, r14d, 0x6
+        rorx eax, r14d, 0xb
+        xor esi, eax
+        rorx eax, r14d, 0x19
+        xor esi, eax
+        add ebx, esi
+        add r15d, ebx
+        rorx esi, r11d, 0x2
+        rorx eax, r11d, 0xd
+        xor esi, eax
+        rorx eax, r11d, 0x16
+        xor esi, eax
+        mov ebp, r11d
+        xor ebp, r10d
+        and edi, ebp
+        xor edi, r10d
+        add esi, edi
+        add ebx, esi
+        vpalignr ymm2, ymm5, ymm6, 0x4
+        vpsrld ymm4, ymm2, 0x7
+        vpslld ymm0, ymm2, 0x19
+        vpor ymm4, ymm4, ymm0
+        vpsrld ymm1, ymm2, 0x12
+        vpslld ymm0, ymm2, 0xe
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm4, ymm4, ymm1
+        vpsrld ymm0, ymm2, 0x3
+        vpxor ymm4, ymm4, ymm0
+        add r12d, dword ptr [rsp + 224]
+        mov eax, r14d
+        xor eax, r13d
+        and eax, r15d
+        xor eax, r13d
+        add r12d, eax
+        rorx esi, r15d, 0x6
+        rorx eax, r15d, 0xb
+        xor esi, eax
+        rorx eax, r15d, 0x19
+        xor esi, eax
+        add r12d, esi
+        add r9d, r12d
+        rorx esi, ebx, 0x2
+        rorx eax, ebx, 0xd
+        xor esi, eax
+        rorx eax, ebx, 0x16
+        xor esi, eax
+        mov edi, ebx
+        xor edi, r11d
+        and ebp, edi
+        xor ebp, r11d
+        add esi, ebp
+        add r12d, esi
+        vpalignr ymm0, ymm8, ymm7, 0x4
+        vpaddd ymm4, ymm4, ymm6
+        vpaddd ymm4, ymm4, ymm0
+        vpsrld ymm2, ymm8, 0x11
+        vpslld ymm0, ymm8, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm8, 0x13
+        vpslld ymm0, ymm8, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm8, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r13d, dword ptr [rsp + 228]
+        mov eax, r15d
+        xor eax, r14d
+        and eax, r9d
+        xor eax, r14d
+        add r13d, eax
+        rorx esi, r9d, 0x6
+        rorx eax, r9d, 0xb
+        xor esi, eax
+        rorx eax, r9d, 0x19
+        xor esi, eax
+        add r13d, esi
+        add r10d, r13d
+        rorx esi, r12d, 0x2
+        rorx eax, r12d, 0xd
+        xor esi, eax
+        rorx eax, r12d, 0x16
+        xor esi, eax
+        mov ebp, r12d
+        xor ebp, ebx
+        and edi, ebp
+        xor edi, ebx
+        add esi, edi
+        add r13d, esi
+        vpsrldq ymm2, ymm2, 0x8
+        vpaddd ymm4, ymm4, ymm2
+        vpsrld ymm2, ymm4, 0x11
+        vpslld ymm0, ymm4, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm4, 0x13
+        vpslld ymm0, ymm4, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm4, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r14d, dword ptr [rsp + 232]
+        mov eax, r9d
+        xor eax, r15d
+        and eax, r10d
+        xor eax, r15d
+        add r14d, eax
+        rorx esi, r10d, 0x6
+        rorx eax, r10d, 0xb
+        xor esi, eax
+        rorx eax, r10d, 0x19
+        xor esi, eax
+        add r14d, esi
+        add r11d, r14d
+        rorx esi, r13d, 0x2
+        rorx eax, r13d, 0xd
+        xor esi, eax
+        rorx eax, r13d, 0x16
+        xor esi, eax
+        mov edi, r13d
+        xor edi, r12d
+        and ebp, edi
+        xor ebp, r12d
+        add esi, ebp
+        add r14d, esi
+        vpslldq ymm2, ymm2, 0x8
+        vpaddd ymm6, ymm4, ymm2
+        vpaddd ymm0, ymm6, ymmword ptr [rip + sha256_avx2_k2 + 352]
+        vmovdqu ymmword ptr [rsp + 352], ymm0
+        add r15d, dword ptr [rsp + 236]
+        mov eax, r10d
+        xor eax, r9d
+        and eax, r11d
+        xor eax, r9d
+        add r15d, eax
+        rorx esi, r11d, 0x6
+        rorx eax, r11d, 0xb
+        xor esi, eax
+        rorx eax, r11d, 0x19
+        xor esi, eax
+        add r15d, esi
+        add ebx, r15d
+        rorx esi, r14d, 0x2
+        rorx eax, r14d, 0xd
+        xor esi, eax
+        rorx eax, r14d, 0x16
+        xor esi, eax
+        mov ebp, r14d
+        xor ebp, r13d
+        and edi, ebp
+        xor edi, r13d
+        add esi, edi
+        add r15d, esi
+        vpalignr ymm2, ymm7, ymm5, 0x4
+        vpsrld ymm4, ymm2, 0x7
+        vpslld ymm0, ymm2, 0x19
+        vpor ymm4, ymm4, ymm0
+        vpsrld ymm1, ymm2, 0x12
+        vpslld ymm0, ymm2, 0xe
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm4, ymm4, ymm1
+        vpsrld ymm0, ymm2, 0x3
+        vpxor ymm4, ymm4, ymm0
+        add r9d, dword ptr [rsp + 256]
+        mov eax, r11d
+        xor eax, r10d
+        and eax, ebx
+        xor eax, r10d
+        add r9d, eax
+        rorx esi, ebx, 0x6
+        rorx eax, ebx, 0xb
+        xor esi, eax
+        rorx eax, ebx, 0x19
+        xor esi, eax
+        add r9d, esi
+        add r12d, r9d
+        rorx esi, r15d, 0x2
+        rorx eax, r15d, 0xd
+        xor esi, eax
+        rorx eax, r15d, 0x16
+        xor esi, eax
+        mov edi, r15d
+        xor edi, r14d
+        and ebp, edi
+        xor ebp, r14d
+        add esi, ebp
+        add r9d, esi
+        vpalignr ymm0, ymm6, ymm8, 0x4
+        vpaddd ymm4, ymm4, ymm5
+        vpaddd ymm4, ymm4, ymm0
+        vpsrld ymm2, ymm6, 0x11
+        vpslld ymm0, ymm6, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm6, 0x13
+        vpslld ymm0, ymm6, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm6, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r10d, dword ptr [rsp + 260]
+        mov eax, ebx
+        xor eax, r11d
+        and eax, r12d
+        xor eax, r11d
+        add r10d, eax
+        rorx esi, r12d, 0x6
+        rorx eax, r12d, 0xb
+        xor esi, eax
+        rorx eax, r12d, 0x19
+        xor esi, eax
+        add r10d, esi
+        add r13d, r10d
+        rorx esi, r9d, 0x2
+        rorx eax, r9d, 0xd
+        xor esi, eax
+        rorx eax, r9d, 0x16
+        xor esi, eax
+        mov ebp, r9d
+        xor ebp, r15d
+        and edi, ebp
+        xor edi, r15d
+        add esi, edi
+        add r10d, esi
+        vpsrldq ymm2, ymm2, 0x8
+        vpaddd ymm4, ymm4, ymm2
+        vpsrld ymm2, ymm4, 0x11
+        vpslld ymm0, ymm4, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm4, 0x13
+        vpslld ymm0, ymm4, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm4, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r11d, dword ptr [rsp + 264]
+        mov eax, r12d
+        xor eax, ebx
+        and eax, r13d
+        xor eax, ebx
+        add r11d, eax
+        rorx esi, r13d, 0x6
+        rorx eax, r13d, 0xb
+        xor esi, eax
+        rorx eax, r13d, 0x19
+        xor esi, eax
+        add r11d, esi
+        add r14d, r11d
+        rorx esi, r10d, 0x2
+        rorx eax, r10d, 0xd
+        xor esi, eax
+        rorx eax, r10d, 0x16
+        xor esi, eax
+        mov edi, r10d
+        xor edi, r9d
+        and ebp, edi
+        xor ebp, r9d
+        add esi, ebp
+        add r11d, esi
+        vpslldq ymm2, ymm2, 0x8
+        vpaddd ymm4, ymm4, ymm2
+        vpaddd ymm0, ymm4, ymmword ptr [rip + sha256_avx2_k2 + 384]
+        vmovdqu ymmword ptr [rsp + 384], ymm0
+        add ebx, dword ptr [rsp + 268]
+        mov eax, r13d
+        xor eax, r12d
+        and eax, r14d
+        xor eax, r12d
+        add ebx, eax
+        rorx esi, r14d, 0x6
+        rorx eax, r14d, 0xb
+        xor esi, eax
+        rorx eax, r14d, 0x19
+        xor esi, eax
+        add ebx, esi
+        add r15d, ebx
+        rorx esi, r11d, 0x2
+        rorx eax, r11d, 0xd
+        xor esi, eax
+        rorx eax, r11d, 0x16
+        xor esi, eax
+        mov ebp, r11d
+        xor ebp, r10d
+        and edi, ebp
+        xor edi, r10d
+        add esi, edi
+        add ebx, esi
+        vpalignr ymm2, ymm8, ymm7, 0x4
+        vpsrld ymm5, ymm2, 0x7
+        vpslld ymm0, ymm2, 0x19
+        vpor ymm5, ymm5, ymm0
+        vpsrld ymm1, ymm2, 0x12
+        vpslld ymm0, ymm2, 0xe
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm5, ymm5, ymm1
+        vpsrld ymm0, ymm2, 0x3
+        vpxor ymm5, ymm5, ymm0
+        add r12d, dword ptr [rsp + 288]
+        mov eax, r14d
+        xor eax, r13d
+        and eax, r15d
+        xor eax, r13d
+        add r12d, eax
+        rorx esi, r15d, 0x6
+        rorx eax, r15d, 0xb
+        xor esi, eax
+        rorx eax, r15d, 0x19
+        xor esi, eax
+        add r12d, esi
+        add r9d, r12d
+        rorx esi, ebx, 0x2
+        rorx eax, ebx, 0xd
+        xor esi, eax
+        rorx eax, ebx, 0x16
+        xor esi, eax
+        mov edi, ebx
+        xor edi, r11d
+        and ebp, edi
+        xor ebp, r11d
+        add esi, ebp
+        add r12d, esi
+        vpalignr ymm0, ymm4, ymm6, 0x4
+        vpaddd ymm5, ymm5, ymm7
+        vpaddd ymm5, ymm5, ymm0
+        vpsrld ymm2, ymm4, 0x11
+        vpslld ymm0, ymm4, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm4, 0x13
+        vpslld ymm0, ymm4, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm4, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r13d, dword ptr [rsp + 292]
+        mov eax, r15d
+        xor eax, r14d
+        and eax, r9d
+        xor eax, r14d
+        add r13d, eax
+        rorx esi, r9d, 0x6
+        rorx eax, r9d, 0xb
+        xor esi, eax
+        rorx eax, r9d, 0x19
+        xor esi, eax
+        add r13d, esi
+        add r10d, r13d
+        rorx esi, r12d, 0x2
+        rorx eax, r12d, 0xd
+        xor esi, eax
+        rorx eax, r12d, 0x16
+        xor esi, eax
+        mov ebp, r12d
+        xor ebp, ebx
+        and edi, ebp
+        xor edi, ebx
+        add esi, edi
+        add r13d, esi
+        vpsrldq ymm2, ymm2, 0x8
+        vpaddd ymm5, ymm5, ymm2
+        vpsrld ymm2, ymm5, 0x11
+        vpslld ymm0, ymm5, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm5, 0x13
+        vpslld ymm0, ymm5, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm5, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r14d, dword ptr [rsp + 296]
+        mov eax, r9d
+        xor eax, r15d
+        and eax, r10d
+        xor eax, r15d
+        add r14d, eax
+        rorx esi, r10d, 0x6
+        rorx eax, r10d, 0xb
+        xor esi, eax
+        rorx eax, r10d, 0x19
+        xor esi, eax
+        add r14d, esi
+        add r11d, r14d
+        rorx esi, r13d, 0x2
+        rorx eax, r13d, 0xd
+        xor esi, eax
+        rorx eax, r13d, 0x16
+        xor esi, eax
+        mov edi, r13d
+        xor edi, r12d
+        and ebp, edi
+        xor ebp, r12d
+        add esi, ebp
+        add r14d, esi
+        vpslldq ymm2, ymm2, 0x8
+        vpaddd ymm7, ymm5, ymm2
+        vpaddd ymm0, ymm7, ymmword ptr [rip + sha256_avx2_k2 + 416]
+        vmovdqu ymmword ptr [rsp + 416], ymm0
+        add r15d, dword ptr [rsp + 300]
+        mov eax, r10d
+        xor eax, r9d
+        and eax, r11d
+        xor eax, r9d
+        add r15d, eax
+        rorx esi, r11d, 0x6
+        rorx eax, r11d, 0xb
+        xor esi, eax
+        rorx eax, r11d, 0x19
+        xor esi, eax
+        add r15d, esi
+        add ebx, r15d
+        rorx esi, r14d, 0x2
+        rorx eax, r14d, 0xd
+        xor esi, eax
+        rorx eax, r14d, 0x16
+        xor esi, eax
+        mov ebp, r14d
+        xor ebp, r13d
+        and edi, ebp
+        xor edi, r13d
+        add esi, edi
+        add r15d, esi
+        vpalignr ymm2, ymm6, ymm8, 0x4
+        vpsrld ymm5, ymm2, 0x7
+        vpslld ymm0, ymm2, 0x19
+        vpor ymm5, ymm5, ymm0
+        vpsrld ymm1, ymm2, 0x12
+        vpslld ymm0, ymm2, 0xe
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm5, ymm5, ymm1
+        vpsrld ymm0, ymm2, 0x3
+        vpxor ymm5, ymm5, ymm0
+        add r9d, dword ptr [rsp + 320]
+        mov eax, r11d
+        xor eax, r10d
+        and eax, ebx
+        xor eax, r10d
+        add r9d, eax
+        rorx esi, ebx, 0x6
+        rorx eax, ebx, 0xb
+        xor esi, eax
+        rorx eax, ebx, 0x19
+        xor esi, eax
+        add r9d, esi
+        add r12d, r9d
+        rorx esi, r15d, 0x2
+        rorx eax, r15d, 0xd
+        xor esi, eax
+        rorx eax, r15d, 0x16
+        xor esi, eax
+        mov edi, r15d
+        xor edi, r14d
+        and ebp, edi
+        xor ebp, r14d
+        add esi, ebp
+        add r9d, esi
+        vpalignr ymm0, ymm7, ymm4, 0x4
+        vpaddd ymm5, ymm5, ymm8
+        vpaddd ymm5, ymm5, ymm0
+        vpsrld ymm2, ymm7, 0x11
+        vpslld ymm0, ymm7, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm7, 0x13
+        vpslld ymm0, ymm7, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm7, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r10d, dword ptr [rsp + 324]
+        mov eax, ebx
+        xor eax, r11d
+        and eax, r12d
+        xor eax, r11d
+        add r10d, eax
+        rorx esi, r12d, 0x6
+        rorx eax, r12d, 0xb
+        xor esi, eax
+        rorx eax, r12d, 0x19
+        xor esi, eax
+        add r10d, esi
+        add r13d, r10d
+        rorx esi, r9d, 0x2
+        rorx eax, r9d, 0xd
+        xor esi, eax
+        rorx eax, r9d, 0x16
+        xor esi, eax
+        mov ebp, r9d
+        xor ebp, r15d
+        and edi, ebp
+        xor edi, r15d
+        add esi, edi
+        add r10d, esi
+        vpsrldq ymm2, ymm2, 0x8
+        vpaddd ymm5, ymm5, ymm2
+        vpsrld ymm2, ymm5, 0x11
+        vpslld ymm0, ymm5, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm5, 0x13
+        vpslld ymm0, ymm5, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm5, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r11d, dword ptr [rsp + 328]
+        mov eax, r12d
+        xor eax, ebx
+        and eax, r13d
+        xor eax, ebx
+        add r11d, eax
+        rorx esi, r13d, 0x6
+        rorx eax, r13d, 0xb
+        xor esi, eax
+        rorx eax, r13d, 0x19
+        xor esi, eax
+        add r11d, esi
+        add r14d, r11d
+        rorx esi, r10d, 0x2
+        rorx eax, r10d, 0xd
+        xor esi, eax
+        rorx eax, r10d, 0x16
+        xor esi, eax
+        mov edi, r10d
+        xor edi, r9d
+        and ebp, edi
+        xor ebp, r9d
+        add esi, ebp
+        add r11d, esi
+        vpslldq ymm2, ymm2, 0x8
+        vpaddd ymm5, ymm5, ymm2
+        vpaddd ymm0, ymm5, ymmword ptr [rip + sha256_avx2_k2 + 448]
+        vmovdqu ymmword ptr [rsp + 448], ymm0
+        add ebx, dword ptr [rsp + 332]
+        mov eax, r13d
+        xor eax, r12d
+        and eax, r14d
+        xor eax, r12d
+        add ebx, eax
+        rorx esi, r14d, 0x6
+        rorx eax, r14d, 0xb
+        xor esi, eax
+        rorx eax, r14d, 0x19
+        xor esi, eax
+        add ebx, esi
+        add r15d, ebx
+        rorx esi, r11d, 0x2
+        rorx eax, r11d, 0xd
+        xor esi, eax
+        rorx eax, r11d, 0x16
+        xor esi, eax
+        mov ebp, r11d
+        xor ebp, r10d
+        and edi, ebp
+        xor edi, r10d
+        add esi, edi
+        add ebx, esi
+        vpalignr ymm2, ymm4, ymm6, 0x4
+        vpsrld ymm4, ymm2, 0x7
+        vpslld ymm0, ymm2, 0x19
+        vpor ymm4, ymm4, ymm0
+        vpsrld ymm1, ymm2, 0x12
+        vpslld ymm0, ymm2, 0xe
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm4, ymm4, ymm1
+        vpsrld ymm0, ymm2, 0x3
+        vpxor ymm4, ymm4, ymm0
+        add r12d, dword ptr [rsp + 352]
+        mov eax, r14d
+        xor eax, r13d
+        and eax, r15d
+        xor eax, r13d
+        add r12d, eax
+        rorx esi, r15d, 0x6
+        rorx eax, r15d, 0xb
+        xor esi, eax
+        rorx eax, r15d, 0x19
+        xor esi, eax
+        add r12d, esi
+        add r9d, r12d
+        rorx esi, ebx, 0x2
+        rorx eax, ebx, 0xd
+        xor esi, eax
+        rorx eax, ebx, 0x16
+        xor esi, eax
+        mov edi, ebx
+        xor edi, r11d
+        and ebp, edi
+        xor ebp, r11d
+        add esi, ebp
+        add r12d, esi
+        vpalignr ymm0, ymm5, ymm7, 0x4
+        vpaddd ymm4, ymm4, ymm6
+        vpaddd ymm4, ymm4, ymm0
+        vpsrld ymm2, ymm5, 0x11
+        vpslld ymm0, ymm5, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm5, 0x13
+        vpslld ymm0, ymm5, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm5, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r13d, dword ptr [rsp + 356]
+        mov eax, r15d
+        xor eax, r14d
+        and eax, r9d
+        xor eax, r14d
+        add r13d, eax
+        rorx esi, r9d, 0x6
+        rorx eax, r9d, 0xb
+        xor esi, eax
+        rorx eax, r9d, 0x19
+        xor esi, eax
+        add r13d, esi
+        add r10d, r13d
+        rorx esi, r12d, 0x2
+        rorx eax, r12d, 0xd
+        xor esi, eax
+        rorx eax, r12d, 0x16
+        xor esi, eax
+        mov ebp, r12d
+        xor ebp, ebx
+        and edi, ebp
+        xor edi, ebx
+        add esi, edi
+        add r13d, esi
+        vpsrldq ymm2, ymm2, 0x8
+        vpaddd ymm4, ymm4, ymm2
+        vpsrld ymm2, ymm4, 0x11
+        vpslld ymm0, ymm4, 0xf
+        vpor ymm2, ymm2, ymm0
+        vpsrld ymm1, ymm4, 0x13
+        vpslld ymm0, ymm4, 0xd
+        vpor ymm1, ymm1, ymm0
+        vpxor ymm2, ymm2, ymm1
+        vpsrld ymm0, ymm4, 0xa
+        vpxor ymm2, ymm2, ymm0
+        add r14d, dword ptr [rsp + 360]
+        mov eax, r9d
+        xor eax, r15d
+        and eax, r10d
+        xor eax, r15d
+        add r14d, eax
+        rorx esi, r10d, 0x6
+        rorx eax, r10d, 0xb
+        xor esi, eax
+        rorx eax, r10d, 0x19
+        xor esi, eax
+        add r14d, esi
+        add r11d, r14d
+        rorx esi, r13d, 0x2
+        rorx eax, r13d, 0xd
+        xor esi, eax
+        rorx eax, r13d, 0x16
+        xor esi, eax
+        mov edi, r13d
+        xor edi, r12d
+        and ebp, edi
+        xor ebp, r12d
+        add esi, ebp
+        add r14d, esi
+        vpslldq ymm2, ymm2, 0x8
+        vpaddd ymm0, ymm4, ymm2
+        vpaddd ymm0, ymm0, ymmword ptr [rip + sha256_avx2_k2 + 480]
+        vmovdqu ymmword ptr [rsp + 480], ymm0
+        add r15d, dword ptr [rsp + 364]
+        mov eax, r10d
+        xor eax, r9d
+        and eax, r11d
+        xor eax, r9d
+        add r15d, eax
+        rorx esi, r11d, 0x6
+        rorx eax, r11d, 0xb
+        xor esi, eax
+        rorx eax, r11d, 0x19
+        xor esi, eax
+        add r15d, esi
+        add ebx, r15d
+        rorx esi, r14d, 0x2
+        rorx eax, r14d, 0xd
+        xor esi, eax
+        rorx eax, r14d, 0x16
+        xor esi, eax
+        mov ebp, r14d
+        xor ebp, r13d
+        and edi, ebp
+        xor edi, r13d
+        add esi, edi
+        add r15d, esi
+        add r9d, dword ptr [rsp + 384]
+        mov eax, r11d
+        xor eax, r10d
+        and eax, ebx
+        xor eax, r10d
+        add r9d, eax
+        rorx esi, ebx, 0x6
+        rorx eax, ebx, 0xb
+        xor esi, eax
+        rorx eax, ebx, 0x19
+        xor esi, eax
+        add r9d, esi
+        add r12d, r9d
+        rorx esi, r15d, 0x2
+        rorx eax, r15d, 0xd
+        xor esi, eax
+        rorx eax, r15d, 0x16
+        xor esi, eax
+        mov edi, r15d
+        xor edi, r14d
+        and ebp, edi
+        xor ebp, r14d
+        add esi, ebp
+        add r9d, esi
+        add r10d, dword ptr [rsp + 388]
+        mov eax, ebx
+        xor eax, r11d
+        and eax, r12d
+        xor eax, r11d
+        add r10d, eax
+        rorx esi, r12d, 0x6
+        rorx eax, r12d, 0xb
+        xor esi, eax
+        rorx eax, r12d, 0x19
+        xor esi, eax
+        add r10d, esi
+        add r13d, r10d
+        rorx esi, r9d, 0x2
+        rorx eax, r9d, 0xd
+        xor esi, eax
+        rorx eax, r9d, 0x16
+        xor esi, eax
+        mov ebp, r9d
+        xor ebp, r15d
+        and edi, ebp
+        xor edi, r15d
+        add esi, edi
+        add r10d, esi
+        add r11d, dword ptr [rsp + 392]
+        mov eax, r12d
+        xor eax, ebx
+        and eax, r13d
+        xor eax, ebx
+        add r11d, eax
+        rorx esi, r13d, 0x6
+        rorx eax, r13d, 0xb
+        xor esi, eax
+        rorx eax, r13d, 0x19
+        xor esi, eax
+        add r11d, esi
+        add r14d, r11d
+        rorx esi, r10d, 0x2
+        rorx eax, r10d, 0xd
+        xor esi, eax
+        rorx eax, r10d, 0x16
+        xor esi, eax
+        mov edi, r10d
+        xor edi, r9d
+        and ebp, edi
+        xor ebp, r9d
+        add esi, ebp
+        add r11d, esi
+        add ebx, dword ptr [rsp + 396]
+        mov eax, r13d
+        xor eax, r12d
+        and eax, r14d
+        xor eax, r12d
+        add ebx, eax
+        rorx esi, r14d, 0x6
+        rorx eax, r14d, 0xb
+        xor esi, eax
+        rorx eax, r14d, 0x19
+        xor esi, eax
+        add ebx, esi
+        add r15d, ebx
+        rorx esi, r11d, 0x2
+        rorx eax, r11d, 0xd
+        xor esi, eax
+        rorx eax, r11d, 0x16
+        xor esi, eax
+        mov ebp, r11d
+        xor ebp, r10d
+        and edi, ebp
+        xor edi, r10d
+        add esi, edi
+        add ebx, esi
+        add r12d, dword ptr [rsp + 416]
+        mov eax, r14d
+        xor eax, r13d
+        and eax, r15d
+        xor eax, r13d
+        add r12d, eax
+        rorx esi, r15d, 0x6
+        rorx eax, r15d, 0xb
+        xor esi, eax
+        rorx eax, r15d, 0x19
+        xor esi, eax
+        add r12d, esi
+        add r9d, r12d
+        rorx esi, ebx, 0x2
+        rorx eax, ebx, 0xd
+        xor esi, eax
+        rorx eax, ebx, 0x16
+        xor esi, eax
+        mov edi, ebx
+        xor edi, r11d
+        and ebp, edi
+        xor ebp, r11d
+        add esi, ebp
+        add r12d, esi
+        add r13d, dword ptr [rsp + 420]
+        mov eax, r15d
+        xor eax, r14d
+        and eax, r9d
+        xor eax, r14d
+        add r13d, eax
+        rorx esi, r9d, 0x6
+        rorx eax, r9d, 0xb
+        xor esi, eax
+        rorx eax, r9d, 0x19
+        xor esi, eax
+        add r13d, esi
+        add r10d, r13d
+        rorx esi, r12d, 0x2
+        rorx eax, r12d, 0xd
+        xor esi, eax
+        rorx eax, r12d, 0x16
+        xor esi, eax
+        mov ebp, r12d
+        xor ebp, ebx
+        and edi, ebp
+        xor edi, ebx
+        add esi, edi
+        add r13d, esi
+        add r14d, dword ptr [rsp + 424]
+        mov eax, r9d
+        xor eax, r15d
+        and eax, r10d
+        xor eax, r15d
+        add r14d, eax
+        rorx esi, r10d, 0x6
+        rorx eax, r10d, 0xb
+        xor esi, eax
+        rorx eax, r10d, 0x19
+        xor esi, eax
+        add r14d, esi
+        add r11d, r14d
+        rorx esi, r13d, 0x2
+        rorx eax, r13d, 0xd
+        xor esi, eax
+        rorx eax, r13d, 0x16
+        xor esi, eax
+        mov edi, r13d
+        xor edi, r12d
+        and ebp, edi
+        xor ebp, r12d
+        add esi, ebp
+        add r14d, esi
+        add r15d, dword ptr [rsp + 428]
+        mov eax, r10d
+        xor eax, r9d
+        and eax, r11d
+        xor eax, r9d
+        add r15d, eax
+        rorx esi, r11d, 0x6
+        rorx eax, r11d, 0xb
+        xor esi, eax
+        rorx eax, r11d, 0x19
+        xor esi, eax
+        add r15d, esi
+        add ebx, r15d
+        rorx esi, r14d, 0x2
+        rorx eax, r14d, 0xd
+        xor esi, eax
+        rorx eax, r14d, 0x16
+        xor esi, eax
+        mov ebp, r14d
+        xor ebp, r13d
+        and edi, ebp
+        xor edi, r13d
+        add esi, edi
+        add r15d, esi
+        add r9d, dword ptr [rsp + 448]
+        mov eax, r11d
+        xor eax, r10d
+        and eax, ebx
+        xor eax, r10d
+        add r9d, eax
+        rorx esi, ebx, 0x6
+        rorx eax, ebx, 0xb
+        xor esi, eax
+        rorx eax, ebx, 0x19
+        xor esi, eax
+        add r9d, esi
+        add r12d, r9d
+        rorx esi, r15d, 0x2
+        rorx eax, r15d, 0xd
+        xor esi, eax
+        rorx eax, r15d, 0x16
+        xor esi, eax
+        mov edi, r15d
+        xor edi, r14d
+        and ebp, edi
+        xor ebp, r14d
+        add esi, ebp
+        add r9d, esi
+        add r10d, dword ptr [rsp + 452]
+        mov eax, ebx
+        xor eax, r11d
+        and eax, r12d
+        xor eax, r11d
+        add r10d, eax
+        rorx esi, r12d, 0x6
+        rorx eax, r12d, 0xb
+        xor esi, eax
+        rorx eax, r12d, 0x19
+        xor esi, eax
+        add r10d, esi
+        add r13d, r10d
+        rorx esi, r9d, 0x2
+        rorx eax, r9d, 0xd
+        xor esi, eax
+        rorx eax, r9d, 0x16
+        xor esi, eax
+        mov ebp, r9d
+        xor ebp, r15d
+        and edi, ebp
+        xor edi, r15d
+        add esi, edi
+        add r10d, esi
+        add r11d, dword ptr [rsp + 456]
+        mov eax, r12d
+        xor eax, ebx
+        and eax, r13d
+        xor eax, ebx
+        add r11d, eax
+        rorx esi, r13d, 0x6
+        rorx eax, r13d, 0xb
+        xor esi, eax
+        rorx eax, r13d, 0x19
+        xor esi, eax
+        add r11d, esi
+        add r14d, r11d
+        rorx esi, r10d, 0x2
+        rorx eax, r10d, 0xd
+        xor esi, eax
+        rorx eax, r10d, 0x16
+        xor esi, eax
+        mov edi, r10d
+        xor edi, r9d
+        and ebp, edi
+        xor ebp, r9d
+        add esi, ebp
+        add r11d, esi
+        add ebx, dword ptr [rsp + 460]
+        mov eax, r13d
+        xor eax, r12d
+        and eax, r14d
+        xor eax, r12d
+        add ebx, eax
+        rorx esi, r14d, 0x6
+        rorx eax, r14d, 0xb
+        xor esi, eax
+        rorx eax, r14d, 0x19
+        xor esi, eax
+        add ebx, esi
+        add r15d, ebx
+        rorx esi, r11d, 0x2
+        rorx eax, r11d, 0xd
+        xor esi, eax
+        rorx eax, r11d, 0x16
+        xor esi, eax
+        mov ebp, r11d
+        xor ebp, r10d
+        and edi, ebp
+        xor edi, r10d
+        add esi, edi
+        add ebx, esi
+        add r12d, dword ptr [rsp + 480]
+        mov eax, r14d
+        xor eax, r13d
+        and eax, r15d
+        xor eax, r13d
+        add r12d, eax
+        rorx esi, r15d, 0x6
+        rorx eax, r15d, 0xb
+        xor esi, eax
+        rorx eax, r15d, 0x19
+        xor esi, eax
+        add r12d, esi
+        add r9d, r12d
+        rorx esi, ebx, 0x2
+        rorx eax, ebx, 0xd
+        xor esi, eax
+        rorx eax, ebx, 0x16
+        xor esi, eax
+        mov edi, ebx
+        xor edi, r11d
+        and ebp, edi
+        xor ebp, r11d
+        add esi, ebp
+        add r12d, esi
+        add r13d, dword ptr [rsp + 484]
+        mov eax, r15d
+        xor eax, r14d
+        and eax, r9d
+        xor eax, r14d
+        add r13d, eax
+        rorx esi, r9d, 0x6
+        rorx eax, r9d, 0xb
+        xor esi, eax
+        rorx eax, r9d, 0x19
+        xor esi, eax
+        add r13d, esi
+        add r10d, r13d
+        rorx esi, r12d, 0x2
+        rorx eax, r12d, 0xd
+        xor esi, eax
+        rorx eax, r12d, 0x16
+        xor esi, eax
+        mov ebp, r12d
+        xor ebp, ebx
+        and edi, ebp
+        xor edi, ebx
+        add esi, edi
+        add r13d, esi
+        add r14d, dword ptr [rsp + 488]
+        mov eax, r9d
+        xor eax, r15d
+        and eax, r10d
+        xor eax, r15d
+        add r14d, eax
+        rorx esi, r10d, 0x6
+        rorx eax, r10d, 0xb
+        xor esi, eax
+        rorx eax, r10d, 0x19
+        xor esi, eax
+        add r14d, esi
+        add r11d, r14d
+        rorx esi, r13d, 0x2
+        rorx eax, r13d, 0xd
+        xor esi, eax
+        rorx eax, r13d, 0x16
+        xor esi, eax
+        mov edi, r13d
+        xor edi, r12d
+        and ebp, edi
+        xor ebp, r12d
+        add esi, ebp
+        add r14d, esi
+        add r15d, dword ptr [rsp + 492]
+        mov eax, r10d
+        xor eax, r9d
+        and eax, r11d
+        xor eax, r9d
+        add r15d, eax
+        rorx esi, r11d, 0x6
+        rorx eax, r11d, 0xb
+        xor esi, eax
+        rorx eax, r11d, 0x19
+        xor esi, eax
+        add r15d, esi
+        add ebx, r15d
+        rorx esi, r14d, 0x2
+        rorx eax, r14d, 0xd
+        xor esi, eax
+        rorx eax, r14d, 0x16
+        xor esi, eax
+        mov eax, r14d
+        xor eax, r13d
+        and edi, eax
+        xor edi, r13d
+        add esi, edi
+        add r15d, esi
+        add r15d, dword ptr [rcx]
+        mov dword ptr [rcx], r15d
+        add r14d, dword ptr [rcx + 4]
+        mov dword ptr [rcx + 4], r14d
+        add r13d, dword ptr [rcx + 8]
+        mov dword ptr [rcx + 8], r13d
+        add r12d, dword ptr [rcx + 12]
+        mov dword ptr [rcx + 12], r12d
+        add ebx, dword ptr [rcx + 16]
+        mov dword ptr [rcx + 16], ebx
+        add r11d, dword ptr [rcx + 20]
+        mov dword ptr [rcx + 20], r11d
+        add r10d, dword ptr [rcx + 24]
+        mov dword ptr [rcx + 24], r10d
+        add r9d, dword ptr [rcx + 28]
+        mov dword ptr [rcx + 28], r9d
+        sub r8, 0x1
+        jz .Lrktcrypto_sha256_blocks_avx2_done
+        mov ebp, r14d
+        xor ebp, r13d
+        add r9d, dword ptr [rsp + 16]
+        mov eax, r11d
+        xor eax, r10d
+        and eax, ebx
+        xor eax, r10d
+        add r9d, eax
+        rorx esi, ebx, 0x6
+        rorx eax, ebx, 0xb
+        xor esi, eax
+        rorx eax, ebx, 0x19
+        xor esi, eax
+        add r9d, esi
+        add r12d, r9d
+        rorx esi, r15d, 0x2
+        rorx eax, r15d, 0xd
+        xor esi, eax
+        rorx eax, r15d, 0x16
+        xor esi, eax
+        mov edi, r15d
+        xor edi, r14d
+        and ebp, edi
+        xor ebp, r14d
+        add esi, ebp
+        add r9d, esi
+        add r10d, dword ptr [rsp + 20]
+        mov eax, ebx
+        xor eax, r11d
+        and eax, r12d
+        xor eax, r11d
+        add r10d, eax
+        rorx esi, r12d, 0x6
+        rorx eax, r12d, 0xb
+        xor esi, eax
+        rorx eax, r12d, 0x19
+        xor esi, eax
+        add r10d, esi
+        add r13d, r10d
+        rorx esi, r9d, 0x2
+        rorx eax, r9d, 0xd
+        xor esi, eax
+        rorx eax, r9d, 0x16
+        xor esi, eax
+        mov ebp, r9d
+        xor ebp, r15d
+        and edi, ebp
+        xor edi, r15d
+        add esi, edi
+        add r10d, esi
+        add r11d, dword ptr [rsp + 24]
+        mov eax, r12d
+        xor eax, ebx
+        and eax, r13d
+        xor eax, ebx
+        add r11d, eax
+        rorx esi, r13d, 0x6
+        rorx eax, r13d, 0xb
+        xor esi, eax
+        rorx eax, r13d, 0x19
+        xor esi, eax
+        add r11d, esi
+        add r14d, r11d
+        rorx esi, r10d, 0x2
+        rorx eax, r10d, 0xd
+        xor esi, eax
+        rorx eax, r10d, 0x16
+        xor esi, eax
+        mov edi, r10d
+        xor edi, r9d
+        and ebp, edi
+        xor ebp, r9d
+        add esi, ebp
+        add r11d, esi
+        add ebx, dword ptr [rsp + 28]
+        mov eax, r13d
+        xor eax, r12d
+        and eax, r14d
+        xor eax, r12d
+        add ebx, eax
+        rorx esi, r14d, 0x6
+        rorx eax, r14d, 0xb
+        xor esi, eax
+        rorx eax, r14d, 0x19
+        xor esi, eax
+        add ebx, esi
+        add r15d, ebx
+        rorx esi, r11d, 0x2
+        rorx eax, r11d, 0xd
+        xor esi, eax
+        rorx eax, r11d, 0x16
+        xor esi, eax
+        mov ebp, r11d
+        xor ebp, r10d
+        and edi, ebp
+        xor edi, r10d
+        add esi, edi
+        add ebx, esi
+        add r12d, dword ptr [rsp + 48]
+        mov eax, r14d
+        xor eax, r13d
+        and eax, r15d
+        xor eax, r13d
+        add r12d, eax
+        rorx esi, r15d, 0x6
+        rorx eax, r15d, 0xb
+        xor esi, eax
+        rorx eax, r15d, 0x19
+        xor esi, eax
+        add r12d, esi
+        add r9d, r12d
+        rorx esi, ebx, 0x2
+        rorx eax, ebx, 0xd
+        xor esi, eax
+        rorx eax, ebx, 0x16
+        xor esi, eax
+        mov edi, ebx
+        xor edi, r11d
+        and ebp, edi
+        xor ebp, r11d
+        add esi, ebp
+        add r12d, esi
+        add r13d, dword ptr [rsp + 52]
+        mov eax, r15d
+        xor eax, r14d
+        and eax, r9d
+        xor eax, r14d
+        add r13d, eax
+        rorx esi, r9d, 0x6
+        rorx eax, r9d, 0xb
+        xor esi, eax
+        rorx eax, r9d, 0x19
+        xor esi, eax
+        add r13d, esi
+        add r10d, r13d
+        rorx esi, r12d, 0x2
+        rorx eax, r12d, 0xd
+        xor esi, eax
+        rorx eax, r12d, 0x16
+        xor esi, eax
+        mov ebp, r12d
+        xor ebp, ebx
+        and edi, ebp
+        xor edi, ebx
+        add esi, edi
+        add r13d, esi
+        add r14d, dword ptr [rsp + 56]
+        mov eax, r9d
+        xor eax, r15d
+        and eax, r10d
+        xor eax, r15d
+        add r14d, eax
+        rorx esi, r10d, 0x6
+        rorx eax, r10d, 0xb
+        xor esi, eax
+        rorx eax, r10d, 0x19
+        xor esi, eax
+        add r14d, esi
+        add r11d, r14d
+        rorx esi, r13d, 0x2
+        rorx eax, r13d, 0xd
+        xor esi, eax
+        rorx eax, r13d, 0x16
+        xor esi, eax
+        mov edi, r13d
+        xor edi, r12d
+        and ebp, edi
+        xor ebp, r12d
+        add esi, ebp
+        add r14d, esi
+        add r15d, dword ptr [rsp + 60]
+        mov eax, r10d
+        xor eax, r9d
+        and eax, r11d
+        xor eax, r9d
+        add r15d, eax
+        rorx esi, r11d, 0x6
+        rorx eax, r11d, 0xb
+        xor esi, eax
+        rorx eax, r11d, 0x19
+        xor esi, eax
+        add r15d, esi
+        add ebx, r15d
+        rorx esi, r14d, 0x2
+        rorx eax, r14d, 0xd
+        xor esi, eax
+        rorx eax, r14d, 0x16
+        xor esi, eax
+        mov ebp, r14d
+        xor ebp, r13d
+        and edi, ebp
+        xor edi, r13d
+        add esi, edi
+        add r15d, esi
+        add r9d, dword ptr [rsp + 80]
+        mov eax, r11d
+        xor eax, r10d
+        and eax, ebx
+        xor eax, r10d
+        add r9d, eax
+        rorx esi, ebx, 0x6
+        rorx eax, ebx, 0xb
+        xor esi, eax
+        rorx eax, ebx, 0x19
+        xor esi, eax
+        add r9d, esi
+        add r12d, r9d
+        rorx esi, r15d, 0x2
+        rorx eax, r15d, 0xd
+        xor esi, eax
+        rorx eax, r15d, 0x16
+        xor esi, eax
+        mov edi, r15d
+        xor edi, r14d
+        and ebp, edi
+        xor ebp, r14d
+        add esi, ebp
+        add r9d, esi
+        add r10d, dword ptr [rsp + 84]
+        mov eax, ebx
+        xor eax, r11d
+        and eax, r12d
+        xor eax, r11d
+        add r10d, eax
+        rorx esi, r12d, 0x6
+        rorx eax, r12d, 0xb
+        xor esi, eax
+        rorx eax, r12d, 0x19
+        xor esi, eax
+        add r10d, esi
+        add r13d, r10d
+        rorx esi, r9d, 0x2
+        rorx eax, r9d, 0xd
+        xor esi, eax
+        rorx eax, r9d, 0x16
+        xor esi, eax
+        mov ebp, r9d
+        xor ebp, r15d
+        and edi, ebp
+        xor edi, r15d
+        add esi, edi
+        add r10d, esi
+        add r11d, dword ptr [rsp + 88]
+        mov eax, r12d
+        xor eax, ebx
+        and eax, r13d
+        xor eax, ebx
+        add r11d, eax
+        rorx esi, r13d, 0x6
+        rorx eax, r13d, 0xb
+        xor esi, eax
+        rorx eax, r13d, 0x19
+        xor esi, eax
+        add r11d, esi
+        add r14d, r11d
+        rorx esi, r10d, 0x2
+        rorx eax, r10d, 0xd
+        xor esi, eax
+        rorx eax, r10d, 0x16
+        xor esi, eax
+        mov edi, r10d
+        xor edi, r9d
+        and ebp, edi
+        xor ebp, r9d
+        add esi, ebp
+        add r11d, esi
+        add ebx, dword ptr [rsp + 92]
+        mov eax, r13d
+        xor eax, r12d
+        and eax, r14d
+        xor eax, r12d
+        add ebx, eax
+        rorx esi, r14d, 0x6
+        rorx eax, r14d, 0xb
+        xor esi, eax
+        rorx eax, r14d, 0x19
+        xor esi, eax
+        add ebx, esi
+        add r15d, ebx
+        rorx esi, r11d, 0x2
+        rorx eax, r11d, 0xd
+        xor esi, eax
+        rorx eax, r11d, 0x16
+        xor esi, eax
+        mov ebp, r11d
+        xor ebp, r10d
+        and edi, ebp
+        xor edi, r10d
+        add esi, edi
+        add ebx, esi
+        add r12d, dword ptr [rsp + 112]
+        mov eax, r14d
+        xor eax, r13d
+        and eax, r15d
+        xor eax, r13d
+        add r12d, eax
+        rorx esi, r15d, 0x6
+        rorx eax, r15d, 0xb
+        xor esi, eax
+        rorx eax, r15d, 0x19
+        xor esi, eax
+        add r12d, esi
+        add r9d, r12d
+        rorx esi, ebx, 0x2
+        rorx eax, ebx, 0xd
+        xor esi, eax
+        rorx eax, ebx, 0x16
+        xor esi, eax
+        mov edi, ebx
+        xor edi, r11d
+        and ebp, edi
+        xor ebp, r11d
+        add esi, ebp
+        add r12d, esi
+        add r13d, dword ptr [rsp + 116]
+        mov eax, r15d
+        xor eax, r14d
+        and eax, r9d
+        xor eax, r14d
+        add r13d, eax
+        rorx esi, r9d, 0x6
+        rorx eax, r9d, 0xb
+        xor esi, eax
+        rorx eax, r9d, 0x19
+        xor esi, eax
+        add r13d, esi
+        add r10d, r13d
+        rorx esi, r12d, 0x2
+        rorx eax, r12d, 0xd
+        xor esi, eax
+        rorx eax, r12d, 0x16
+        xor esi, eax
+        mov ebp, r12d
+        xor ebp, ebx
+        and edi, ebp
+        xor edi, ebx
+        add esi, edi
+        add r13d, esi
+        add r14d, dword ptr [rsp + 120]
+        mov eax, r9d
+        xor eax, r15d
+        and eax, r10d
+        xor eax, r15d
+        add r14d, eax
+        rorx esi, r10d, 0x6
+        rorx eax, r10d, 0xb
+        xor esi, eax
+        rorx eax, r10d, 0x19
+        xor esi, eax
+        add r14d, esi
+        add r11d, r14d
+        rorx esi, r13d, 0x2
+        rorx eax, r13d, 0xd
+        xor esi, eax
+        rorx eax, r13d, 0x16
+        xor esi, eax
+        mov edi, r13d
+        xor edi, r12d
+        and ebp, edi
+        xor ebp, r12d
+        add esi, ebp
+        add r14d, esi
+        add r15d, dword ptr [rsp + 124]
+        mov eax, r10d
+        xor eax, r9d
+        and eax, r11d
+        xor eax, r9d
+        add r15d, eax
+        rorx esi, r11d, 0x6
+        rorx eax, r11d, 0xb
+        xor esi, eax
+        rorx eax, r11d, 0x19
+        xor esi, eax
+        add r15d, esi
+        add ebx, r15d
+        rorx esi, r14d, 0x2
+        rorx eax, r14d, 0xd
+        xor esi, eax
+        rorx eax, r14d, 0x16
+        xor esi, eax
+        mov ebp, r14d
+        xor ebp, r13d
+        and edi, ebp
+        xor edi, r13d
+        add esi, edi
+        add r15d, esi
+        add r9d, dword ptr [rsp + 144]
+        mov eax, r11d
+        xor eax, r10d
+        and eax, ebx
+        xor eax, r10d
+        add r9d, eax
+        rorx esi, ebx, 0x6
+        rorx eax, ebx, 0xb
+        xor esi, eax
+        rorx eax, ebx, 0x19
+        xor esi, eax
+        add r9d, esi
+        add r12d, r9d
+        rorx esi, r15d, 0x2
+        rorx eax, r15d, 0xd
+        xor esi, eax
+        rorx eax, r15d, 0x16
+        xor esi, eax
+        mov edi, r15d
+        xor edi, r14d
+        and ebp, edi
+        xor ebp, r14d
+        add esi, ebp
+        add r9d, esi
+        add r10d, dword ptr [rsp + 148]
+        mov eax, ebx
+        xor eax, r11d
+        and eax, r12d
+        xor eax, r11d
+        add r10d, eax
+        rorx esi, r12d, 0x6
+        rorx eax, r12d, 0xb
+        xor esi, eax
+        rorx eax, r12d, 0x19
+        xor esi, eax
+        add r10d, esi
+        add r13d, r10d
+        rorx esi, r9d, 0x2
+        rorx eax, r9d, 0xd
+        xor esi, eax
+        rorx eax, r9d, 0x16
+        xor esi, eax
+        mov ebp, r9d
+        xor ebp, r15d
+        and edi, ebp
+        xor edi, r15d
+        add esi, edi
+        add r10d, esi
+        add r11d, dword ptr [rsp + 152]
+        mov eax, r12d
+        xor eax, ebx
+        and eax, r13d
+        xor eax, ebx
+        add r11d, eax
+        rorx esi, r13d, 0x6
+        rorx eax, r13d, 0xb
+        xor esi, eax
+        rorx eax, r13d, 0x19
+        xor esi, eax
+        add r11d, esi
+        add r14d, r11d
+        rorx esi, r10d, 0x2
+        rorx eax, r10d, 0xd
+        xor esi, eax
+        rorx eax, r10d, 0x16
+        xor esi, eax
+        mov edi, r10d
+        xor edi, r9d
+        and ebp, edi
+        xor ebp, r9d
+        add esi, ebp
+        add r11d, esi
+        add ebx, dword ptr [rsp + 156]
+        mov eax, r13d
+        xor eax, r12d
+        and eax, r14d
+        xor eax, r12d
+        add ebx, eax
+        rorx esi, r14d, 0x6
+        rorx eax, r14d, 0xb
+        xor esi, eax
+        rorx eax, r14d, 0x19
+        xor esi, eax
+        add ebx, esi
+        add r15d, ebx
+        rorx esi, r11d, 0x2
+        rorx eax, r11d, 0xd
+        xor esi, eax
+        rorx eax, r11d, 0x16
+        xor esi, eax
+        mov ebp, r11d
+        xor ebp, r10d
+        and edi, ebp
+        xor edi, r10d
+        add esi, edi
+        add ebx, esi
+        add r12d, dword ptr [rsp + 176]
+        mov eax, r14d
+        xor eax, r13d
+        and eax, r15d
+        xor eax, r13d
+        add r12d, eax
+        rorx esi, r15d, 0x6
+        rorx eax, r15d, 0xb
+        xor esi, eax
+        rorx eax, r15d, 0x19
+        xor esi, eax
+        add r12d, esi
+        add r9d, r12d
+        rorx esi, ebx, 0x2
+        rorx eax, ebx, 0xd
+        xor esi, eax
+        rorx eax, ebx, 0x16
+        xor esi, eax
+        mov edi, ebx
+        xor edi, r11d
+        and ebp, edi
+        xor ebp, r11d
+        add esi, ebp
+        add r12d, esi
+        add r13d, dword ptr [rsp + 180]
+        mov eax, r15d
+        xor eax, r14d
+        and eax, r9d
+        xor eax, r14d
+        add r13d, eax
+        rorx esi, r9d, 0x6
+        rorx eax, r9d, 0xb
+        xor esi, eax
+        rorx eax, r9d, 0x19
+        xor esi, eax
+        add r13d, esi
+        add r10d, r13d
+        rorx esi, r12d, 0x2
+        rorx eax, r12d, 0xd
+        xor esi, eax
+        rorx eax, r12d, 0x16
+        xor esi, eax
+        mov ebp, r12d
+        xor ebp, ebx
+        and edi, ebp
+        xor edi, ebx
+        add esi, edi
+        add r13d, esi
+        add r14d, dword ptr [rsp + 184]
+        mov eax, r9d
+        xor eax, r15d
+        and eax, r10d
+        xor eax, r15d
+        add r14d, eax
+        rorx esi, r10d, 0x6
+        rorx eax, r10d, 0xb
+        xor esi, eax
+        rorx eax, r10d, 0x19
+        xor esi, eax
+        add r14d, esi
+        add r11d, r14d
+        rorx esi, r13d, 0x2
+        rorx eax, r13d, 0xd
+        xor esi, eax
+        rorx eax, r13d, 0x16
+        xor esi, eax
+        mov edi, r13d
+        xor edi, r12d
+        and ebp, edi
+        xor ebp, r12d
+        add esi, ebp
+        add r14d, esi
+        add r15d, dword ptr [rsp + 188]
+        mov eax, r10d
+        xor eax, r9d
+        and eax, r11d
+        xor eax, r9d
+        add r15d, eax
+        rorx esi, r11d, 0x6
+        rorx eax, r11d, 0xb
+        xor esi, eax
+        rorx eax, r11d, 0x19
+        xor esi, eax
+        add r15d, esi
+        add ebx, r15d
+        rorx esi, r14d, 0x2
+        rorx eax, r14d, 0xd
+        xor esi, eax
+        rorx eax, r14d, 0x16
+        xor esi, eax
+        mov ebp, r14d
+        xor ebp, r13d
+        and edi, ebp
+        xor edi, r13d
+        add esi, edi
+        add r15d, esi
+        add r9d, dword ptr [rsp + 208]
+        mov eax, r11d
+        xor eax, r10d
+        and eax, ebx
+        xor eax, r10d
+        add r9d, eax
+        rorx esi, ebx, 0x6
+        rorx eax, ebx, 0xb
+        xor esi, eax
+        rorx eax, ebx, 0x19
+        xor esi, eax
+        add r9d, esi
+        add r12d, r9d
+        rorx esi, r15d, 0x2
+        rorx eax, r15d, 0xd
+        xor esi, eax
+        rorx eax, r15d, 0x16
+        xor esi, eax
+        mov edi, r15d
+        xor edi, r14d
+        and ebp, edi
+        xor ebp, r14d
+        add esi, ebp
+        add r9d, esi
+        add r10d, dword ptr [rsp + 212]
+        mov eax, ebx
+        xor eax, r11d
+        and eax, r12d
+        xor eax, r11d
+        add r10d, eax
+        rorx esi, r12d, 0x6
+        rorx eax, r12d, 0xb
+        xor esi, eax
+        rorx eax, r12d, 0x19
+        xor esi, eax
+        add r10d, esi
+        add r13d, r10d
+        rorx esi, r9d, 0x2
+        rorx eax, r9d, 0xd
+        xor esi, eax
+        rorx eax, r9d, 0x16
+        xor esi, eax
+        mov ebp, r9d
+        xor ebp, r15d
+        and edi, ebp
+        xor edi, r15d
+        add esi, edi
+        add r10d, esi
+        add r11d, dword ptr [rsp + 216]
+        mov eax, r12d
+        xor eax, ebx
+        and eax, r13d
+        xor eax, ebx
+        add r11d, eax
+        rorx esi, r13d, 0x6
+        rorx eax, r13d, 0xb
+        xor esi, eax
+        rorx eax, r13d, 0x19
+        xor esi, eax
+        add r11d, esi
+        add r14d, r11d
+        rorx esi, r10d, 0x2
+        rorx eax, r10d, 0xd
+        xor esi, eax
+        rorx eax, r10d, 0x16
+        xor esi, eax
+        mov edi, r10d
+        xor edi, r9d
+        and ebp, edi
+        xor ebp, r9d
+        add esi, ebp
+        add r11d, esi
+        add ebx, dword ptr [rsp + 220]
+        mov eax, r13d
+        xor eax, r12d
+        and eax, r14d
+        xor eax, r12d
+        add ebx, eax
+        rorx esi, r14d, 0x6
+        rorx eax, r14d, 0xb
+        xor esi, eax
+        rorx eax, r14d, 0x19
+        xor esi, eax
+        add ebx, esi
+        add r15d, ebx
+        rorx esi, r11d, 0x2
+        rorx eax, r11d, 0xd
+        xor esi, eax
+        rorx eax, r11d, 0x16
+        xor esi, eax
+        mov ebp, r11d
+        xor ebp, r10d
+        and edi, ebp
+        xor edi, r10d
+        add esi, edi
+        add ebx, esi
+        add r12d, dword ptr [rsp + 240]
+        mov eax, r14d
+        xor eax, r13d
+        and eax, r15d
+        xor eax, r13d
+        add r12d, eax
+        rorx esi, r15d, 0x6
+        rorx eax, r15d, 0xb
+        xor esi, eax
+        rorx eax, r15d, 0x19
+        xor esi, eax
+        add r12d, esi
+        add r9d, r12d
+        rorx esi, ebx, 0x2
+        rorx eax, ebx, 0xd
+        xor esi, eax
+        rorx eax, ebx, 0x16
+        xor esi, eax
+        mov edi, ebx
+        xor edi, r11d
+        and ebp, edi
+        xor ebp, r11d
+        add esi, ebp
+        add r12d, esi
+        add r13d, dword ptr [rsp + 244]
+        mov eax, r15d
+        xor eax, r14d
+        and eax, r9d
+        xor eax, r14d
+        add r13d, eax
+        rorx esi, r9d, 0x6
+        rorx eax, r9d, 0xb
+        xor esi, eax
+        rorx eax, r9d, 0x19
+        xor esi, eax
+        add r13d, esi
+        add r10d, r13d
+        rorx esi, r12d, 0x2
+        rorx eax, r12d, 0xd
+        xor esi, eax
+        rorx eax, r12d, 0x16
+        xor esi, eax
+        mov ebp, r12d
+        xor ebp, ebx
+        and edi, ebp
+        xor edi, ebx
+        add esi, edi
+        add r13d, esi
+        add r14d, dword ptr [rsp + 248]
+        mov eax, r9d
+        xor eax, r15d
+        and eax, r10d
+        xor eax, r15d
+        add r14d, eax
+        rorx esi, r10d, 0x6
+        rorx eax, r10d, 0xb
+        xor esi, eax
+        rorx eax, r10d, 0x19
+        xor esi, eax
+        add r14d, esi
+        add r11d, r14d
+        rorx esi, r13d, 0x2
+        rorx eax, r13d, 0xd
+        xor esi, eax
+        rorx eax, r13d, 0x16
+        xor esi, eax
+        mov edi, r13d
+        xor edi, r12d
+        and ebp, edi
+        xor ebp, r12d
+        add esi, ebp
+        add r14d, esi
+        add r15d, dword ptr [rsp + 252]
+        mov eax, r10d
+        xor eax, r9d
+        and eax, r11d
+        xor eax, r9d
+        add r15d, eax
+        rorx esi, r11d, 0x6
+        rorx eax, r11d, 0xb
+        xor esi, eax
+        rorx eax, r11d, 0x19
+        xor esi, eax
+        add r15d, esi
+        add ebx, r15d
+        rorx esi, r14d, 0x2
+        rorx eax, r14d, 0xd
+        xor esi, eax
+        rorx eax, r14d, 0x16
+        xor esi, eax
+        mov ebp, r14d
+        xor ebp, r13d
+        and edi, ebp
+        xor edi, r13d
+        add esi, edi
+        add r15d, esi
+        add r9d, dword ptr [rsp + 272]
+        mov eax, r11d
+        xor eax, r10d
+        and eax, ebx
+        xor eax, r10d
+        add r9d, eax
+        rorx esi, ebx, 0x6
+        rorx eax, ebx, 0xb
+        xor esi, eax
+        rorx eax, ebx, 0x19
+        xor esi, eax
+        add r9d, esi
+        add r12d, r9d
+        rorx esi, r15d, 0x2
+        rorx eax, r15d, 0xd
+        xor esi, eax
+        rorx eax, r15d, 0x16
+        xor esi, eax
+        mov edi, r15d
+        xor edi, r14d
+        and ebp, edi
+        xor ebp, r14d
+        add esi, ebp
+        add r9d, esi
+        add r10d, dword ptr [rsp + 276]
+        mov eax, ebx
+        xor eax, r11d
+        and eax, r12d
+        xor eax, r11d
+        add r10d, eax
+        rorx esi, r12d, 0x6
+        rorx eax, r12d, 0xb
+        xor esi, eax
+        rorx eax, r12d, 0x19
+        xor esi, eax
+        add r10d, esi
+        add r13d, r10d
+        rorx esi, r9d, 0x2
+        rorx eax, r9d, 0xd
+        xor esi, eax
+        rorx eax, r9d, 0x16
+        xor esi, eax
+        mov ebp, r9d
+        xor ebp, r15d
+        and edi, ebp
+        xor edi, r15d
+        add esi, edi
+        add r10d, esi
+        add r11d, dword ptr [rsp + 280]
+        mov eax, r12d
+        xor eax, ebx
+        and eax, r13d
+        xor eax, ebx
+        add r11d, eax
+        rorx esi, r13d, 0x6
+        rorx eax, r13d, 0xb
+        xor esi, eax
+        rorx eax, r13d, 0x19
+        xor esi, eax
+        add r11d, esi
+        add r14d, r11d
+        rorx esi, r10d, 0x2
+        rorx eax, r10d, 0xd
+        xor esi, eax
+        rorx eax, r10d, 0x16
+        xor esi, eax
+        mov edi, r10d
+        xor edi, r9d
+        and ebp, edi
+        xor ebp, r9d
+        add esi, ebp
+        add r11d, esi
+        add ebx, dword ptr [rsp + 284]
+        mov eax, r13d
+        xor eax, r12d
+        and eax, r14d
+        xor eax, r12d
+        add ebx, eax
+        rorx esi, r14d, 0x6
+        rorx eax, r14d, 0xb
+        xor esi, eax
+        rorx eax, r14d, 0x19
+        xor esi, eax
+        add ebx, esi
+        add r15d, ebx
+        rorx esi, r11d, 0x2
+        rorx eax, r11d, 0xd
+        xor esi, eax
+        rorx eax, r11d, 0x16
+        xor esi, eax
+        mov ebp, r11d
+        xor ebp, r10d
+        and edi, ebp
+        xor edi, r10d
+        add esi, edi
+        add ebx, esi
+        add r12d, dword ptr [rsp + 304]
+        mov eax, r14d
+        xor eax, r13d
+        and eax, r15d
+        xor eax, r13d
+        add r12d, eax
+        rorx esi, r15d, 0x6
+        rorx eax, r15d, 0xb
+        xor esi, eax
+        rorx eax, r15d, 0x19
+        xor esi, eax
+        add r12d, esi
+        add r9d, r12d
+        rorx esi, ebx, 0x2
+        rorx eax, ebx, 0xd
+        xor esi, eax
+        rorx eax, ebx, 0x16
+        xor esi, eax
+        mov edi, ebx
+        xor edi, r11d
+        and ebp, edi
+        xor ebp, r11d
+        add esi, ebp
+        add r12d, esi
+        add r13d, dword ptr [rsp + 308]
+        mov eax, r15d
+        xor eax, r14d
+        and eax, r9d
+        xor eax, r14d
+        add r13d, eax
+        rorx esi, r9d, 0x6
+        rorx eax, r9d, 0xb
+        xor esi, eax
+        rorx eax, r9d, 0x19
+        xor esi, eax
+        add r13d, esi
+        add r10d, r13d
+        rorx esi, r12d, 0x2
+        rorx eax, r12d, 0xd
+        xor esi, eax
+        rorx eax, r12d, 0x16
+        xor esi, eax
+        mov ebp, r12d
+        xor ebp, ebx
+        and edi, ebp
+        xor edi, ebx
+        add esi, edi
+        add r13d, esi
+        add r14d, dword ptr [rsp + 312]
+        mov eax, r9d
+        xor eax, r15d
+        and eax, r10d
+        xor eax, r15d
+        add r14d, eax
+        rorx esi, r10d, 0x6
+        rorx eax, r10d, 0xb
+        xor esi, eax
+        rorx eax, r10d, 0x19
+        xor esi, eax
+        add r14d, esi
+        add r11d, r14d
+        rorx esi, r13d, 0x2
+        rorx eax, r13d, 0xd
+        xor esi, eax
+        rorx eax, r13d, 0x16
+        xor esi, eax
+        mov edi, r13d
+        xor edi, r12d
+        and ebp, edi
+        xor ebp, r12d
+        add esi, ebp
+        add r14d, esi
+        add r15d, dword ptr [rsp + 316]
+        mov eax, r10d
+        xor eax, r9d
+        and eax, r11d
+        xor eax, r9d
+        add r15d, eax
+        rorx esi, r11d, 0x6
+        rorx eax, r11d, 0xb
+        xor esi, eax
+        rorx eax, r11d, 0x19
+        xor esi, eax
+        add r15d, esi
+        add ebx, r15d
+        rorx esi, r14d, 0x2
+        rorx eax, r14d, 0xd
+        xor esi, eax
+        rorx eax, r14d, 0x16
+        xor esi, eax
+        mov ebp, r14d
+        xor ebp, r13d
+        and edi, ebp
+        xor edi, r13d
+        add esi, edi
+        add r15d, esi
+        add r9d, dword ptr [rsp + 336]
+        mov eax, r11d
+        xor eax, r10d
+        and eax, ebx
+        xor eax, r10d
+        add r9d, eax
+        rorx esi, ebx, 0x6
+        rorx eax, ebx, 0xb
+        xor esi, eax
+        rorx eax, ebx, 0x19
+        xor esi, eax
+        add r9d, esi
+        add r12d, r9d
+        rorx esi, r15d, 0x2
+        rorx eax, r15d, 0xd
+        xor esi, eax
+        rorx eax, r15d, 0x16
+        xor esi, eax
+        mov edi, r15d
+        xor edi, r14d
+        and ebp, edi
+        xor ebp, r14d
+        add esi, ebp
+        add r9d, esi
+        add r10d, dword ptr [rsp + 340]
+        mov eax, ebx
+        xor eax, r11d
+        and eax, r12d
+        xor eax, r11d
+        add r10d, eax
+        rorx esi, r12d, 0x6
+        rorx eax, r12d, 0xb
+        xor esi, eax
+        rorx eax, r12d, 0x19
+        xor esi, eax
+        add r10d, esi
+        add r13d, r10d
+        rorx esi, r9d, 0x2
+        rorx eax, r9d, 0xd
+        xor esi, eax
+        rorx eax, r9d, 0x16
+        xor esi, eax
+        mov ebp, r9d
+        xor ebp, r15d
+        and edi, ebp
+        xor edi, r15d
+        add esi, edi
+        add r10d, esi
+        add r11d, dword ptr [rsp + 344]
+        mov eax, r12d
+        xor eax, ebx
+        and eax, r13d
+        xor eax, ebx
+        add r11d, eax
+        rorx esi, r13d, 0x6
+        rorx eax, r13d, 0xb
+        xor esi, eax
+        rorx eax, r13d, 0x19
+        xor esi, eax
+        add r11d, esi
+        add r14d, r11d
+        rorx esi, r10d, 0x2
+        rorx eax, r10d, 0xd
+        xor esi, eax
+        rorx eax, r10d, 0x16
+        xor esi, eax
+        mov edi, r10d
+        xor edi, r9d
+        and ebp, edi
+        xor ebp, r9d
+        add esi, ebp
+        add r11d, esi
+        add ebx, dword ptr [rsp + 348]
+        mov eax, r13d
+        xor eax, r12d
+        and eax, r14d
+        xor eax, r12d
+        add ebx, eax
+        rorx esi, r14d, 0x6
+        rorx eax, r14d, 0xb
+        xor esi, eax
+        rorx eax, r14d, 0x19
+        xor esi, eax
+        add ebx, esi
+        add r15d, ebx
+        rorx esi, r11d, 0x2
+        rorx eax, r11d, 0xd
+        xor esi, eax
+        rorx eax, r11d, 0x16
+        xor esi, eax
+        mov ebp, r11d
+        xor ebp, r10d
+        and edi, ebp
+        xor edi, r10d
+        add esi, edi
+        add ebx, esi
+        add r12d, dword ptr [rsp + 368]
+        mov eax, r14d
+        xor eax, r13d
+        and eax, r15d
+        xor eax, r13d
+        add r12d, eax
+        rorx esi, r15d, 0x6
+        rorx eax, r15d, 0xb
+        xor esi, eax
+        rorx eax, r15d, 0x19
+        xor esi, eax
+        add r12d, esi
+        add r9d, r12d
+        rorx esi, ebx, 0x2
+        rorx eax, ebx, 0xd
+        xor esi, eax
+        rorx eax, ebx, 0x16
+        xor esi, eax
+        mov edi, ebx
+        xor edi, r11d
+        and ebp, edi
+        xor ebp, r11d
+        add esi, ebp
+        add r12d, esi
+        add r13d, dword ptr [rsp + 372]
+        mov eax, r15d
+        xor eax, r14d
+        and eax, r9d
+        xor eax, r14d
+        add r13d, eax
+        rorx esi, r9d, 0x6
+        rorx eax, r9d, 0xb
+        xor esi, eax
+        rorx eax, r9d, 0x19
+        xor esi, eax
+        add r13d, esi
+        add r10d, r13d
+        rorx esi, r12d, 0x2
+        rorx eax, r12d, 0xd
+        xor esi, eax
+        rorx eax, r12d, 0x16
+        xor esi, eax
+        mov ebp, r12d
+        xor ebp, ebx
+        and edi, ebp
+        xor edi, ebx
+        add esi, edi
+        add r13d, esi
+        add r14d, dword ptr [rsp + 376]
+        mov eax, r9d
+        xor eax, r15d
+        and eax, r10d
+        xor eax, r15d
+        add r14d, eax
+        rorx esi, r10d, 0x6
+        rorx eax, r10d, 0xb
+        xor esi, eax
+        rorx eax, r10d, 0x19
+        xor esi, eax
+        add r14d, esi
+        add r11d, r14d
+        rorx esi, r13d, 0x2
+        rorx eax, r13d, 0xd
+        xor esi, eax
+        rorx eax, r13d, 0x16
+        xor esi, eax
+        mov edi, r13d
+        xor edi, r12d
+        and ebp, edi
+        xor ebp, r12d
+        add esi, ebp
+        add r14d, esi
+        add r15d, dword ptr [rsp + 380]
+        mov eax, r10d
+        xor eax, r9d
+        and eax, r11d
+        xor eax, r9d
+        add r15d, eax
+        rorx esi, r11d, 0x6
+        rorx eax, r11d, 0xb
+        xor esi, eax
+        rorx eax, r11d, 0x19
+        xor esi, eax
+        add r15d, esi
+        add ebx, r15d
+        rorx esi, r14d, 0x2
+        rorx eax, r14d, 0xd
+        xor esi, eax
+        rorx eax, r14d, 0x16
+        xor esi, eax
+        mov ebp, r14d
+        xor ebp, r13d
+        and edi, ebp
+        xor edi, r13d
+        add esi, edi
+        add r15d, esi
+        add r9d, dword ptr [rsp + 400]
+        mov eax, r11d
+        xor eax, r10d
+        and eax, ebx
+        xor eax, r10d
+        add r9d, eax
+        rorx esi, ebx, 0x6
+        rorx eax, ebx, 0xb
+        xor esi, eax
+        rorx eax, ebx, 0x19
+        xor esi, eax
+        add r9d, esi
+        add r12d, r9d
+        rorx esi, r15d, 0x2
+        rorx eax, r15d, 0xd
+        xor esi, eax
+        rorx eax, r15d, 0x16
+        xor esi, eax
+        mov edi, r15d
+        xor edi, r14d
+        and ebp, edi
+        xor ebp, r14d
+        add esi, ebp
+        add r9d, esi
+        add r10d, dword ptr [rsp + 404]
+        mov eax, ebx
+        xor eax, r11d
+        and eax, r12d
+        xor eax, r11d
+        add r10d, eax
+        rorx esi, r12d, 0x6
+        rorx eax, r12d, 0xb
+        xor esi, eax
+        rorx eax, r12d, 0x19
+        xor esi, eax
+        add r10d, esi
+        add r13d, r10d
+        rorx esi, r9d, 0x2
+        rorx eax, r9d, 0xd
+        xor esi, eax
+        rorx eax, r9d, 0x16
+        xor esi, eax
+        mov ebp, r9d
+        xor ebp, r15d
+        and edi, ebp
+        xor edi, r15d
+        add esi, edi
+        add r10d, esi
+        add r11d, dword ptr [rsp + 408]
+        mov eax, r12d
+        xor eax, ebx
+        and eax, r13d
+        xor eax, ebx
+        add r11d, eax
+        rorx esi, r13d, 0x6
+        rorx eax, r13d, 0xb
+        xor esi, eax
+        rorx eax, r13d, 0x19
+        xor esi, eax
+        add r11d, esi
+        add r14d, r11d
+        rorx esi, r10d, 0x2
+        rorx eax, r10d, 0xd
+        xor esi, eax
+        rorx eax, r10d, 0x16
+        xor esi, eax
+        mov edi, r10d
+        xor edi, r9d
+        and ebp, edi
+        xor ebp, r9d
+        add esi, ebp
+        add r11d, esi
+        add ebx, dword ptr [rsp + 412]
+        mov eax, r13d
+        xor eax, r12d
+        and eax, r14d
+        xor eax, r12d
+        add ebx, eax
+        rorx esi, r14d, 0x6
+        rorx eax, r14d, 0xb
+        xor esi, eax
+        rorx eax, r14d, 0x19
+        xor esi, eax
+        add ebx, esi
+        add r15d, ebx
+        rorx esi, r11d, 0x2
+        rorx eax, r11d, 0xd
+        xor esi, eax
+        rorx eax, r11d, 0x16
+        xor esi, eax
+        mov ebp, r11d
+        xor ebp, r10d
+        and edi, ebp
+        xor edi, r10d
+        add esi, edi
+        add ebx, esi
+        add r12d, dword ptr [rsp + 432]
+        mov eax, r14d
+        xor eax, r13d
+        and eax, r15d
+        xor eax, r13d
+        add r12d, eax
+        rorx esi, r15d, 0x6
+        rorx eax, r15d, 0xb
+        xor esi, eax
+        rorx eax, r15d, 0x19
+        xor esi, eax
+        add r12d, esi
+        add r9d, r12d
+        rorx esi, ebx, 0x2
+        rorx eax, ebx, 0xd
+        xor esi, eax
+        rorx eax, ebx, 0x16
+        xor esi, eax
+        mov edi, ebx
+        xor edi, r11d
+        and ebp, edi
+        xor ebp, r11d
+        add esi, ebp
+        add r12d, esi
+        add r13d, dword ptr [rsp + 436]
+        mov eax, r15d
+        xor eax, r14d
+        and eax, r9d
+        xor eax, r14d
+        add r13d, eax
+        rorx esi, r9d, 0x6
+        rorx eax, r9d, 0xb
+        xor esi, eax
+        rorx eax, r9d, 0x19
+        xor esi, eax
+        add r13d, esi
+        add r10d, r13d
+        rorx esi, r12d, 0x2
+        rorx eax, r12d, 0xd
+        xor esi, eax
+        rorx eax, r12d, 0x16
+        xor esi, eax
+        mov ebp, r12d
+        xor ebp, ebx
+        and edi, ebp
+        xor edi, ebx
+        add esi, edi
+        add r13d, esi
+        add r14d, dword ptr [rsp + 440]
+        mov eax, r9d
+        xor eax, r15d
+        and eax, r10d
+        xor eax, r15d
+        add r14d, eax
+        rorx esi, r10d, 0x6
+        rorx eax, r10d, 0xb
+        xor esi, eax
+        rorx eax, r10d, 0x19
+        xor esi, eax
+        add r14d, esi
+        add r11d, r14d
+        rorx esi, r13d, 0x2
+        rorx eax, r13d, 0xd
+        xor esi, eax
+        rorx eax, r13d, 0x16
+        xor esi, eax
+        mov edi, r13d
+        xor edi, r12d
+        and ebp, edi
+        xor ebp, r12d
+        add esi, ebp
+        add r14d, esi
+        add r15d, dword ptr [rsp + 444]
+        mov eax, r10d
+        xor eax, r9d
+        and eax, r11d
+        xor eax, r9d
+        add r15d, eax
+        rorx esi, r11d, 0x6
+        rorx eax, r11d, 0xb
+        xor esi, eax
+        rorx eax, r11d, 0x19
+        xor esi, eax
+        add r15d, esi
+        add ebx, r15d
+        rorx esi, r14d, 0x2
+        rorx eax, r14d, 0xd
+        xor esi, eax
+        rorx eax, r14d, 0x16
+        xor esi, eax
+        mov ebp, r14d
+        xor ebp, r13d
+        and edi, ebp
+        xor edi, r13d
+        add esi, edi
+        add r15d, esi
+        add r9d, dword ptr [rsp + 464]
+        mov eax, r11d
+        xor eax, r10d
+        and eax, ebx
+        xor eax, r10d
+        add r9d, eax
+        rorx esi, ebx, 0x6
+        rorx eax, ebx, 0xb
+        xor esi, eax
+        rorx eax, ebx, 0x19
+        xor esi, eax
+        add r9d, esi
+        add r12d, r9d
+        rorx esi, r15d, 0x2
+        rorx eax, r15d, 0xd
+        xor esi, eax
+        rorx eax, r15d, 0x16
+        xor esi, eax
+        mov edi, r15d
+        xor edi, r14d
+        and ebp, edi
+        xor ebp, r14d
+        add esi, ebp
+        add r9d, esi
+        add r10d, dword ptr [rsp + 468]
+        mov eax, ebx
+        xor eax, r11d
+        and eax, r12d
+        xor eax, r11d
+        add r10d, eax
+        rorx esi, r12d, 0x6
+        rorx eax, r12d, 0xb
+        xor esi, eax
+        rorx eax, r12d, 0x19
+        xor esi, eax
+        add r10d, esi
+        add r13d, r10d
+        rorx esi, r9d, 0x2
+        rorx eax, r9d, 0xd
+        xor esi, eax
+        rorx eax, r9d, 0x16
+        xor esi, eax
+        mov ebp, r9d
+        xor ebp, r15d
+        and edi, ebp
+        xor edi, r15d
+        add esi, edi
+        add r10d, esi
+        add r11d, dword ptr [rsp + 472]
+        mov eax, r12d
+        xor eax, ebx
+        and eax, r13d
+        xor eax, ebx
+        add r11d, eax
+        rorx esi, r13d, 0x6
+        rorx eax, r13d, 0xb
+        xor esi, eax
+        rorx eax, r13d, 0x19
+        xor esi, eax
+        add r11d, esi
+        add r14d, r11d
+        rorx esi, r10d, 0x2
+        rorx eax, r10d, 0xd
+        xor esi, eax
+        rorx eax, r10d, 0x16
+        xor esi, eax
+        mov edi, r10d
+        xor edi, r9d
+        and ebp, edi
+        xor ebp, r9d
+        add esi, ebp
+        add r11d, esi
+        add ebx, dword ptr [rsp + 476]
+        mov eax, r13d
+        xor eax, r12d
+        and eax, r14d
+        xor eax, r12d
+        add ebx, eax
+        rorx esi, r14d, 0x6
+        rorx eax, r14d, 0xb
+        xor esi, eax
+        rorx eax, r14d, 0x19
+        xor esi, eax
+        add ebx, esi
+        add r15d, ebx
+        rorx esi, r11d, 0x2
+        rorx eax, r11d, 0xd
+        xor esi, eax
+        rorx eax, r11d, 0x16
+        xor esi, eax
+        mov ebp, r11d
+        xor ebp, r10d
+        and edi, ebp
+        xor edi, r10d
+        add esi, edi
+        add ebx, esi
+        add r12d, dword ptr [rsp + 496]
+        mov eax, r14d
+        xor eax, r13d
+        and eax, r15d
+        xor eax, r13d
+        add r12d, eax
+        rorx esi, r15d, 0x6
+        rorx eax, r15d, 0xb
+        xor esi, eax
+        rorx eax, r15d, 0x19
+        xor esi, eax
+        add r12d, esi
+        add r9d, r12d
+        rorx esi, ebx, 0x2
+        rorx eax, ebx, 0xd
+        xor esi, eax
+        rorx eax, ebx, 0x16
+        xor esi, eax
+        mov edi, ebx
+        xor edi, r11d
+        and ebp, edi
+        xor ebp, r11d
+        add esi, ebp
+        add r12d, esi
+        add r13d, dword ptr [rsp + 500]
+        mov eax, r15d
+        xor eax, r14d
+        and eax, r9d
+        xor eax, r14d
+        add r13d, eax
+        rorx esi, r9d, 0x6
+        rorx eax, r9d, 0xb
+        xor esi, eax
+        rorx eax, r9d, 0x19
+        xor esi, eax
+        add r13d, esi
+        add r10d, r13d
+        rorx esi, r12d, 0x2
+        rorx eax, r12d, 0xd
+        xor esi, eax
+        rorx eax, r12d, 0x16
+        xor esi, eax
+        mov ebp, r12d
+        xor ebp, ebx
+        and edi, ebp
+        xor edi, ebx
+        add esi, edi
+        add r13d, esi
+        add r14d, dword ptr [rsp + 504]
+        mov eax, r9d
+        xor eax, r15d
+        and eax, r10d
+        xor eax, r15d
+        add r14d, eax
+        rorx esi, r10d, 0x6
+        rorx eax, r10d, 0xb
+        xor esi, eax
+        rorx eax, r10d, 0x19
+        xor esi, eax
+        add r14d, esi
+        add r11d, r14d
+        rorx esi, r13d, 0x2
+        rorx eax, r13d, 0xd
+        xor esi, eax
+        rorx eax, r13d, 0x16
+        xor esi, eax
+        mov edi, r13d
+        xor edi, r12d
+        and ebp, edi
+        xor ebp, r12d
+        add esi, ebp
+        add r14d, esi
+        add r15d, dword ptr [rsp + 508]
+        mov eax, r10d
+        xor eax, r9d
+        and eax, r11d
+        xor eax, r9d
+        add r15d, eax
+        rorx esi, r11d, 0x6
+        rorx eax, r11d, 0xb
+        xor esi, eax
+        rorx eax, r11d, 0x19
+        xor esi, eax
+        add r15d, esi
+        add ebx, r15d
+        rorx esi, r14d, 0x2
+        rorx eax, r14d, 0xd
+        xor esi, eax
+        rorx eax, r14d, 0x16
+        xor esi, eax
+        mov eax, r14d
+        xor eax, r13d
+        and edi, eax
+        xor edi, r13d
+        add esi, edi
+        add r15d, esi
+        add r15d, dword ptr [rcx]
+        mov dword ptr [rcx], r15d
+        add r14d, dword ptr [rcx + 4]
+        mov dword ptr [rcx + 4], r14d
+        add r13d, dword ptr [rcx + 8]
+        mov dword ptr [rcx + 8], r13d
+        add r12d, dword ptr [rcx + 12]
+        mov dword ptr [rcx + 12], r12d
+        add ebx, dword ptr [rcx + 16]
+        mov dword ptr [rcx + 16], ebx
+        add r11d, dword ptr [rcx + 20]
+        mov dword ptr [rcx + 20], r11d
+        add r10d, dword ptr [rcx + 24]
+        mov dword ptr [rcx + 24], r10d
+        add r9d, dword ptr [rcx + 28]
+        mov dword ptr [rcx + 28], r9d
+        add rdx, 0x80
+        sub r8, 0x1
+        jnz .Lrktcrypto_sha256_blocks_avx2_pair
+.Lrktcrypto_sha256_blocks_avx2_done:
+        vzeroupper
+        vmovaps xmm6, xmmword ptr [rsp + 512]
+        vmovaps xmm7, xmmword ptr [rsp + 528]
+        vmovaps xmm8, xmmword ptr [rsp + 544]
+        add     rsp, 568
+        pop     r15
+        pop     r14
+        pop     r13
+        pop     r12
+        pop     rsi
+        pop     rdi
+        pop     rbp
+        pop     rbx
+        ret
+        .seh_endproc
+
+#endif /* (defined(__x86_64__) && defined(__ELF__)) || (defined(__x86_64__) && defined(_WIN32)) */

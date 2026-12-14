@@ -4,7 +4,7 @@
 ;;   racket test/x86/alloc-tests.rkt
 ;; Parser + spec matching + register allocation on small kernels, asserting the
 ;; properties the SHA-256 bring-up relies on.
-(require racket/list racket/match racket/string racket/system racket/port rackunit "../../x86/util/parse.rkt" "../../x86/component/spec.rkt" "../../x86/util/regalloc.rkt" "../../x86/util/emit.rkt" "../../x86/component/abi.rkt" "../../x86/util/abi.rkt" "../../x86/component/diag.rkt" "../../x86/util/diag-policy.rkt" racket/runtime-path)
+(require racket/list racket/match racket/string racket/system racket/port rackunit "../../x86/util/parse.rkt" "../../x86/component/spec.rkt" "../../x86/util/regalloc.rkt" "../../x86/util/emit.rkt" "../../x86/util/object-format.rkt" "../../x86/component/object-format.rkt" "../../x86/component/abi.rkt" "../../x86/util/abi.rkt" "../../x86/component/diag.rkt" "../../x86/util/diag-policy.rkt" racket/runtime-path)
 (require (only-in "../../x86/util/spec.rkt" widen-address-reads datum->isa-classes datum->assembler-names) racket/file)
 
 ;; The instruction table x86/data/xed-x86.rktd is generated from a checkout of
@@ -30,6 +30,7 @@
 ;; the calling conventions and the default actions for suspicious records are data
 (define-runtime-path x86-config-dir "../../config")
 (define (x86-abi name) (load-x86-abi (build-path x86-config-dir "x86-abi.rktd") name))
+(define (x86-format name) (load-x86-object-format (build-path x86-config-dir "x86-object-formats.rktd") name))
 (define diag-table (load-diagnostic-table (build-path x86-config-dir "x86-diagnostics.rktd")))
 (define (alloc src)
   (define items (parse-string src 'test))
@@ -38,7 +39,7 @@
 (define (mapping-ref r name) (cdr (assq name (alloc-result-mapping r))))
 (define (emitted r)
   (define o (open-output-string))
-  (emit-module (list (alloc-result-fn r)) o #:abi (x86-abi 'sysv))
+  (emit-module (list (alloc-result-fn r)) o #:abi (x86-abi 'sysv) #:format (x86-format 'elf))
   (get-output-string o))
 
 ;; 1. arguments are precolored by SysV position; q./d. views share one register
@@ -1560,7 +1561,30 @@ over:
 ;;   undeclared-argument-read; a declared argument is no record
 (for ([b '("add q.a, rsi" "add q.a, r9" "movdqu xmmword ptr [q.p + 16], xmm3" "mov sil, 1\n  add q.a, rsi")])
   (check-equal? (cats (alloc (f1 b))) '(undeclared-argument-read) b))
-(check-equal? (cats (alloc (f1 "add q.a, rsi" #:sig "  in: q.p, rsi"))) '())
+(check-equal? (cats (alloc (f1 "add q.a, rsi" #:sig "  in: q.p, rsi"))) '())   ; rsi is where the second argument arrives: no move
+;;   physical-argument-moved: a physical register in in: is the register the body wants the
+;;   argument of that position in. Where the convention passes the argument somewhere else it
+;;   is moved there at the entry, and the move is recorded: the same text used to mean "the
+;;   value is in that register at the entry" and produced no instruction.
+(let ([r (alloc ".function f export (\n  in: r10, q.x\n)\n  add r10, q.x\n  mov rax, r10\n  ret\n.end")])
+  (check-equal? (cats r) '(physical-argument-moved))
+  (check-regexp-match #rx"line 1: f: \\[physical-argument-moved\\] in: r10 is argument 1, which the calling convention sysv passes in rdi: it is moved to r10 at the entry"
+                      (diagnostic->string (car (alloc-result-diagnostics r))))
+  (check-regexp-match #rx"f:\n +mov r10, rdi\n +add r10, rsi\n +mov rax, r10\n +ret\n" (emitted r)))
+(let ([r (alloc ".function f export (\n  in: rdi, rsi, rcx\n)\n  rep movsb\n  ret\n.end")])
+  (check-equal? (cats r) '(physical-argument-moved))
+  (check-regexp-match #rx"f:\n +mov rcx, rdx\n +rep movsb\n +ret\n" (emitted r)))
+;;   two that change places: one record each, and the exchange goes through a third register
+(let ([r (alloc ".function f export (\n  in: rsi, rdi\n  out: q.r\n)\n  mov q.r, rsi\n  sub q.r, rdi\n  ret\n.end")])
+  (check-equal? (cats r) '(physical-argument-moved physical-argument-moved))
+  (check-regexp-match #px"f:\n +mov ([a-z0-9]+), rsi\n +mov rsi, rdi\n +mov rdi, \\1\n +mov rax, rsi\n +sub rax, rdi\n +ret\n" (emitted r)))
+(let ([r (alloc ".function f export (\n  in: q.a, xmm3\n  out: q.r\n)\n  movq q.r, xmm3\n  add q.r, q.a\n  ret\n.end")])
+  (check-equal? (cats r) '(physical-argument-moved))
+  (check-regexp-match #rx"f:\n +movdqa xmm3, xmm0\n +movq rax, xmm3\n" (emitted r)))
+;;   in its own position: nothing is moved and nothing is recorded
+(let ([r (alloc ".function f export (\n  in: rdi, rsi, rdx, xmm0\n  out: rax\n)\n  movq rax, xmm0\n  add rax, rdx\n  ret\n.end")])
+  (check-equal? (cats r) '())
+  (check-regexp-match #rx"f:\n +movq rax, xmm0\n +add rax, rdx\n +ret\n" (emitted r)))
 (check-equal? (cats (alloc (f1 "add q.a, q.x" #:sig "  in: q.p, q.x"))) '())
 ;;   callee-saved-entry-read: accepted, recorded, and the register is still saved and restored
 ;;   when the body or the allocation writes it afterwards
@@ -1617,7 +1641,8 @@ over:
 (check-exn #rx"unknown action loud" (lambda () (make-diagnostic-policy diag-table 'loud '())))
 ;;   every category the allocator can note is in the table
 (check-equal? (sort (map car diag-table) symbol<?)
-              '(callee-saved-entry-read callee-saved-not-restored direction-flag-set immediate-semantic-range isa-beyond-simd-level partial-write-wide-read sse-avx-mix
+              '(callee-saved-entry-read callee-saved-not-restored direction-flag-set hand-placed-call-arguments immediate-semantic-range isa-beyond-simd-level
+                partial-write-wide-read physical-argument-moved sse-avx-mix
                 undeclared-argument-read undeclared-result-write undefined-virtual-read unreachable-code value-independent-idiom))
 ;;   (an instruction set no .simd level declares is refused unless the command line says otherwise)
 (check-equal? (for/list ([c diag-table] #:unless (eq? (cadr c) 'report)) (list (car c) (cadr c))) '((isa-beyond-simd-level error)))
@@ -1699,6 +1724,11 @@ over:
   (check-not-false form (car c))
   (when form (check-true (regexp-match? (regexp (cadr c)) (list-ref form 5)) (format "~a: ~a" (car c) (list-ref form 5))))
   (check-not-exn (lambda () (alloc (format ".function f export (\n  in: rdi, xmm1, xmm2, xmm3\n)\n  .simd avx512\n  kxnorw k1, k1, k1\n  ~a\n  ret\n.end" (car c)))) (car c)))
+;;   (that signature names xmm1-xmm3 for the vector arguments the convention has in xmm0-xmm2:
+;;   three moves at the entry, each recorded, the registers in the instruction as written)
+(let ([r (alloc ".function f export (\n  in: rdi, xmm1, xmm2, xmm3\n)\n  .simd avx512\n  kxnorw k1, k1, k1\n  vpgatherqd xmm1{k1}, [rdi + ymm2*4]\n  vmovdqu64 xmmword ptr [rdi], xmm3\n  ret\n.end")])
+  (check-equal? (filter (lambda (c) (eq? c 'physical-argument-moved)) (cats r)) '(physical-argument-moved physical-argument-moved physical-argument-moved))
+  (check-regexp-match #rx"f:\n +vmovdqa64 xmm3, xmm2\n +vmovdqa64 xmm2, xmm1\n +vmovdqa64 xmm1, xmm0\n(?: +vmovdqa64 xmm2, xmm2\n)? +kxnorw k1, k1, k1\n +vpgatherqd xmm1{k1}, \\[rdi \\+ ymm2[*]4\\]\n" (emitted r)))
 ;;   a vector index where the form takes none, and the reverse
 (check-false (match-form 'mov (list '(reg rax) '(mem (reg rdi) (reg xmm2) 4 0 #f #f ()))))
 (check-false (match-form 'vgatherqps (list '(reg xmm1) '(mem (reg rdi) (reg rsi) 4 0 #f #f ()) '(reg xmm3))))
@@ -1830,13 +1860,22 @@ over:
 (check-true (with-handlers ([exn:fail? exn-message])
               (regexp-match? #rx"xchg [a-z0-9]+, qword ptr \\[rdi\\]"
                              (emitted (alloc ".function f export (\n  in: q.p, rcx\n)\n  mov q.a, 1\n  xchg q.a, qword ptr [q.p]\n  xchg rcx, qword ptr [q.p + 8]\n  mov qword ptr [q.p + 16], q.a\n  ret\n.end")))))
+;;   (the signatures of this section name rcx for the second argument, which the convention
+;;   has in rsi: a move at the entry, recorded; xmm0 is where the first vector argument is)
+(let ([r (alloc ".function f export (\n  in: q.p, rcx, xmm0\n)\n  .frame 64\n  xchg cx, [rsp + 62]\n  ret\n.end")])
+  (check-equal? (cats r) '(physical-argument-moved))
+  (check-regexp-match #rx"f:\n +sub     rsp, 72\n +mov rcx, rsi\n +xchg cx, \\[rsp \\+ 62\\]\n" (emitted r)))
+(let ([r (alloc ".function f export (\n  in: q.p, rcx\n)\n  bt qword ptr [q.p], rcx\n  ret\n.end")])
+  (check-equal? (cats r) '(physical-argument-moved))
+  (check-regexp-match #rx"f:\n +mov rcx, rsi\n +bt qword ptr \\[rdi\\], rcx\n" (emitted r)))
 (displayln "alloc-tests: bit offset and operand order checks passed")
 
 ;; ---- what the calling convention says is read from its description, and a description the
 ;; back end cannot honour is refused when it is read
 (define sysv-datum
   `(sysv (int-args rdi rsi rdx rcx r8 r9) (vec-args xmm0 xmm1) (int-rets rax rdx) (vec-rets xmm0 xmm1)
-         (callee-saved rbx rbp r12 r13 r14 r15)
+         (vec-values vector) (arg-slots separate) (stack-args #f) (shadow-space 0)
+         (callee-saved rbx rbp r12 r13 r14 r15) (callee-saved-vector-bits #f) (unprobed-frame-limit #f)
          (caller-saved rax rcx rdx rsi rdi r8 r9 r10 r11
                        ,@(for/list ([i 32]) (string->symbol (format "xmm~a" i))) ,@(for/list ([i 8]) (string->symbol (format "k~a" i))))
          (stack-align 16) (variadic-count rax) (static-chain r10)))
@@ -1849,7 +1888,7 @@ over:
                (list (with-field sysv-datum 'int-args 'rdi 'rsp) #rx"int-args: rsp is not")
                (list (with-field sysv-datum 'vec-args 'ymm0) #rx"vec-args: ymm0 is not xmmN")
                (list (with-field sysv-datum 'int-rets 'rax 'rax) #rx"int-rets: rax listed twice")
-               (list (with-field sysv-datum 'callee-saved 'rbx 'xmm6) #rx"callee-saved: xmm6 is not a general-purpose register; saving vector or mask registers is not supported")
+               (list (with-field sysv-datum 'callee-saved 'rbx 'k1) #rx"callee-saved: k1 is a mask register; saving mask registers is not supported")
                (list (with-field sysv-datum 'callee-saved 'rbx 'rax) #rx"rax is both callee-saved and caller-saved")
                (list (with-field sysv-datum 'stack-align 12) #rx"stack-align: expected a power of two")
                (list (with-field sysv-datum 'static-chain 'xmm0) #rx"static-chain: expected a 64-bit general-purpose register or #f")
@@ -1873,7 +1912,7 @@ over:
            (lambda () (alloc ".function f export (\n  in: q.p\n)\n  add q.p, r10\n  mov qword ptr [q.p], q.p\n  ret\n.end")))
 (check-exn #rx"reads rax, which nothing has written on some path from the entry and which is not an argument register$"
            (lambda () (alloc ".function f export (\n  in: q.p\n)\n  add q.p, rax\n  mov qword ptr [q.p], q.p\n  ret\n.end")))
-(check-exn #rx"unknown calling convention win64" (lambda () (x86-abi 'win64)))
+(check-exn #rx"unknown calling convention vectorcall \\(known: \\(sysv win64\\)\\)" (lambda () (x86-abi 'vectorcall)))
 ;;   the default actions are data as well
 (check-exn #rx"defaults: category sse-avx-mix is missing" (lambda () (datum->diagnostic-table (filter (lambda (e) (not (eq? (car e) 'sse-avx-mix))) diag-table))))
 (check-exn #rx"defaults: unknown category no-such" (lambda () (datum->diagnostic-table (cons '(no-such report "x") diag-table))))
@@ -2473,6 +2512,331 @@ over:
   (check-false (car r2))
   (check-regexp-match #rx": error: cannot write the output file [^\n]*: it is a directory\n$" (cdr r2)))
 (displayln "alloc-tests: driver checks passed")
+
+;; ---- a second calling convention (win64) and a second object format (coff): what differs is
+;; read from the two descriptions, and each pair of them can be emitted
+(define (emitted/variant src abi-name format-name)
+  (with-handlers ([exn:fail? exn-message])
+    (define r (allocate-fn (last (filter fn? (parse-string src 'test))) (x86-abi abi-name)))
+    (define o (open-output-string))
+    (emit-module (list (alloc-result-fn r)) o #:abi (x86-abi abi-name) #:format (x86-format format-name))
+    (get-output-string o)))
+(define (fn-src sig . body) (format ".function f export (\n  ~a\n)\n  ~a\n.end" sig (string-join body "\n  ")))
+(define (w64 sig . body) (emitted/variant (apply fn-src sig body) 'win64 'elf))
+(define (sysv sig . body) (emitted/variant (apply fn-src sig body) 'sysv 'elf))
+(define win64-datum
+  `(win64 (int-args rcx rdx r8 r9) (vec-args xmm0 xmm1 xmm2 xmm3) (int-rets rax) (vec-rets xmm0)
+          (vec-values scalar) (arg-slots shared) (stack-args #t) (shadow-space 32)
+          (callee-saved rbx rbp rdi rsi r12 r13 r14 r15 ,@(for/list ([i (in-range 6 16)]) (string->symbol (format "xmm~a" i))))
+          (callee-saved-vector-bits 128)
+          (caller-saved rax rcx rdx r8 r9 r10 r11 ,@(for/list ([i 6]) (string->symbol (format "xmm~a" i)))
+                        ,@(for/list ([i (in-range 16 32)]) (string->symbol (format "xmm~a" i))) ,@(for/list ([i 8]) (string->symbol (format "k~a" i))))
+          (stack-align 16) (unprobed-frame-limit 4096) (variadic-count #f) (static-chain #f)))
+;;   win64's vector registers carry float and double values only (vec-values scalar): a
+;;   signature has no way to declare one, and a vector value is passed by reference there, so
+;;   a vector register in in:, out: or inout: is refused, virtual or physical
+(for ([sig '("in: q.p, ymm0" "in: xmm.a, q.b, ymm.c" "in: q.p, xmm.v" "in: xmm0")])
+  (check-regexp-match #rx"x86-regalloc: f: a vector register cannot be an argument in the calling convention win64: its vector registers carry float and double values only"
+                      (w64 sig "ret") sig))
+(check-regexp-match #rx"a vector register cannot be a result in the calling convention win64" (w64 "in: q.p\n  out: xmm.r" "movdqu xmm.r, xmmword ptr [q.p]" "ret"))
+(check-regexp-match #rx"a vector register cannot be an argument in the calling convention win64" (w64 "in: q.p\n  inout: xmm.x" "paddd xmm.x, xmm.x" "ret"))
+(check-false (regexp-match? #rx"^x86-" (sysv "in: q.p, ymm0" ".simd avx2" "vmovdqu ymmword ptr [q.p], ymm0" "ret")))
+;;   argument slots (separate or shared) and what the vector registers carry are two fields:
+;;   a convention with shared slots and vector values has the i-th argument in the i-th
+;;   register of its class
+(define shared-vector-abi
+  (datum->abi (cons 'shared-vector (for/list ([e (cdr (with-field win64-datum 'vec-values 'vector))]) e))))
+(define (shared-vector sig . body)
+  (with-handlers ([exn:fail? exn-message])
+    (define r (allocate-fn (findf fn? (parse-string (apply fn-src sig body) 'test)) shared-vector-abi))
+    (define o (open-output-string))
+    (emit-module (list (alloc-result-fn r)) o #:abi shared-vector-abi #:format (x86-format 'elf))
+    (get-output-string o)))
+(check-regexp-match #rx"f:\n +movq rax, xmm1\n +add rax, r8\n +mov qword ptr \\[rcx\\], rax\n"
+                    (shared-vector "in: q.a, xmm.v, q.b" "movq q.t, xmm.v" "add q.t, q.b" "mov qword ptr [q.a], q.t" "ret"))
+(check-regexp-match #rx"f:\n +movq rax, xmm0\n +add rax, rsi\n +mov qword ptr \\[rdi\\], rax\n"
+                    (sysv "in: q.a, xmm.v, q.b" "movq q.t, xmm.v" "add q.t, q.b" "mov qword ptr [q.a], q.t" "ret"))
+(check-regexp-match #rx"paddd xmm3, xmm2\n"   ; the third and fourth slots, after two integer arguments
+                    (shared-vector "in: q.a, q.b, xmm.v, xmm.w" "paddd xmm.w, xmm.v" "movdqu xmmword ptr [q.a], xmm.w" "mov qword ptr [q.b], q.a" "ret"))
+(check-regexp-match #rx"a vector argument on the stack is not supported in the calling convention shared-vector"
+                    (shared-vector "in: q.a, q.b, q.c, q.d, xmm.v" "ret"))
+;;   a call the body writes itself has its arguments in registers the body loaded by hand:
+;;   they are the argument registers of one convention, and under another the callee reads
+;;   other registers. The text cannot say which convention it was written for: recorded under
+;;   every convention; .call, which places them, is not
+(for ([a '(sysv win64)] [regs '("rdi rsi rdx rcx r8 r9" "rcx rdx r8 r9")])
+  (define r (allocate-fn (findf fn? (parse-string (fn-src "in: q.a, q.b" "mov rdi, q.b" "call g" "ret") 'test)) (x86-abi a)))
+  (check-equal? (cats r) '(hand-placed-call-arguments))
+  (check-regexp-match (regexp (format "line 5: f: \\[hand-placed-call-arguments\\] call g: the arguments of this call are in the registers the body loaded by hand; a function of the calling convention ~a takes its arguments in ~a " a regs))
+                      (diagnostic->string (car (alloc-result-diagnostics r))))
+  (check-equal? (cats (allocate-fn (findf fn? (parse-string (fn-src "in: q.a, q.b" ".call g(q.b)" "ret") 'test)) (x86-abi a))) '()))
+(check-regexp-match #rx"mov rdi, rdx\n +call    g@PLT\n" (w64 "in: q.a, q.b" "mov rdi, q.b" "call g" "ret"))   ; emitted as written
+;;   from the fifth on the arguments are on the stack, above the return address and the 32
+;;   bytes of shadow space; the offset follows what the prologue pushes and allocates
+(let ([leaf (w64 "in: q.a, q.b, q.c, q.d, q.e, q.f" "add q.a, q.e" "add q.a, q.f" "mov qword ptr [q.b], q.a" "ret")]
+      [pushed (w64 "in: q.a, q.b, q.c, q.d, q.e, q.f" "add q.a, q.e" "add q.a, q.f" "mov rbx, q.a" "mov qword ptr [q.b], rbx" "ret")]
+      [framed (w64 "in: q.a, q.b, q.c, q.d, q.e, q.f" ".frame 24" "add q.a, q.e" "add q.a, q.f" "mov qword ptr [rsp + 16], q.a" "mov rbx, qword ptr [rsp + 16]" "mov qword ptr [q.b], rbx" "ret")])
+  (let ([pushes (length (regexp-match* #rx"push " leaf))])
+    (check-regexp-match (regexp (format "qword ptr \\[rsp \\+ ~a\\]\n +mov [a-z0-9]+, qword ptr \\[rsp \\+ ~a\\]\n" (+ 40 (* 8 pushes)) (+ 48 (* 8 pushes)))) leaf))
+  ;; with nothing pushed they are at 40 and 48: the return address and the shadow space
+  (check-regexp-match #rx"f:\n +mov rax, qword ptr \\[rsp \\+ 40\\]\n +mov rcx, qword ptr \\[rsp \\+ 48\\]\n +add rax, rcx\n +ret\n"
+                      (w64 "in: q.a, q.b, q.c, q.d, rax, q.f" "add rax, q.f" "ret"))
+  ;; every push moves them by 8
+  (let ([pushes (length (regexp-match* #rx"push " pushed))])
+    (check-true (>= pushes 1))
+    (check-regexp-match (regexp (format "qword ptr \\[rsp \\+ ~a\\]\n +mov [a-z0-9]+, qword ptr \\[rsp \\+ ~a\\]\n" (+ 40 (* 8 pushes)) (+ 48 (* 8 pushes)))) pushed))
+  ;; and the frame by its size
+  (let ([pushes (length (regexp-match* #rx"push " framed))]
+        [frame (string->number (cadr (regexp-match #rx"sub     rsp, ([0-9]+)" framed)))])
+    (check-regexp-match (regexp (format "qword ptr \\[rsp \\+ ~a\\]\n +mov [a-z0-9]+, qword ptr \\[rsp \\+ ~a\\]\n" (+ 40 frame (* 8 pushes)) (+ 48 frame (* 8 pushes)))) framed)
+    (check-equal? (remainder (+ 8 frame (* 8 pushes)) 16) 0)))
+;;   where the description has no stack arguments the seventh is refused, as before
+(check-regexp-match #rx"more than 6 register arguments is not supported in the calling convention sysv"
+                    (sysv "in: q.a, q.b, q.c, q.d, q.e, q.f, q.g" "ret"))
+(check-regexp-match #rx"an inout: argument on the stack is not supported"
+                    (w64 "in: q.a, q.b, q.c, q.d\n  inout: q.e" "add q.e, q.a" "ret"))
+;;   a physical register in in: is where the body expects the argument: where the convention
+;;   passes it elsewhere it is moved there, after the arguments that were in its way
+(check-regexp-match #px"f:\n +mov ([a-z0-9]+), rdx\n +mov rdx, r8\n +mulx [a-z0-9]+, [a-z0-9]+, qword ptr \\[\\1\\]\n"
+                    (w64 "in: q.p, q.q, rdx" "mulx q.a, q.b, qword ptr [q.q]" "mov qword ptr [q.p], q.a" "ret"))
+(check-regexp-match #rx"f:\n +mulx [a-z0-9]+, [a-z0-9]+, qword ptr \\[rsi\\]\n"   ; sysv has it in rdx already
+                    (sysv "in: q.p, q.q, rdx" "mulx q.a, q.b, qword ptr [q.q]" "mov qword ptr [q.p], q.a" "ret"))
+(check-regexp-match #rx"f:\n +mov rdx, qword ptr \\[rsp \\+ 40\\]\n +mulx"
+                    (w64 "in: q.a, q.b, q.c, q.d, rdx" "mulx q.a, q.b, q.c" "mov qword ptr [q.d], q.a" "ret"))
+;;   two that change places go through a copy
+(let ([t (w64 "in: rdx, rcx" "sub rdx, rcx" "mov rax, rdx" "ret")])
+  (check-false (regexp-match? #rx"^x86-" t) t)
+  (check-regexp-match #rx"sub rdx, rcx" t)
+  ;; rdx ends up with the first argument (it came in rcx), rcx with the second
+  (check-regexp-match #px"f:\n +mov ([a-z0-9]+), rdx\n +mov rdx, rcx\n +mov rcx, \\1\n +sub rdx, rcx\n" t))
+;;   a result or an inout in a register the convention does not use for it is refused
+(check-regexp-match #rx"out: rdx: the calling convention sysv has this result in rax" (sysv "in: q.p\n  out: rdx" "mov rdx, q.p" "ret"))
+(check-regexp-match #rx"inout: rdx: the calling convention win64 has this argument in rcx" (w64 "inout: rdx" "add rdx, 1" "ret"))
+;;   one integer result register: a second out: has no place
+(check-regexp-match #rx"more than 1 register results" (w64 "in: q.p\n  out: q.r, q.s" "mov q.r, q.p" "mov q.s, q.p" "ret"))
+(check-false (regexp-match? #rx"^x86-" (sysv "in: q.p\n  out: q.r, q.s" "mov q.r, q.p" "mov q.s, q.p" "ret")))
+;;   rdi and rsi are callee-saved, and so are xmm6-xmm15 (their low 128 bits): saved in the
+;;   frame at a multiple of 16 from an rsp that is a multiple of 16, with an aligned move
+(check-regexp-match #rx"f:\n +push    rdi\n +push    rsi\n.*pop     rsi\n +pop     rdi\n +ret\n"
+                    (w64 "in: q.p" "mov rdi, q.p" "mov rsi, rdi" "mov qword ptr [q.p], rsi" "ret"))
+(check-false (regexp-match? #rx"push" (sysv "in: q.p" "mov rax, q.p" "mov rcx, rax" "mov qword ptr [q.p], rcx" "ret")))
+(check-regexp-match #rx"f:\n +sub     rsp, 24\n +movaps  xmmword ptr \\[rsp \\+ 0\\], xmm6\n +pxor xmm6, xmm6\n.*\n +movaps  xmm6, xmmword ptr \\[rsp \\+ 0\\]\n +add     rsp, 24\n +ret\n"
+                    (w64 "in: q.p" "pxor xmm6, xmm6" "movdqu xmmword ptr [q.p], xmm6" "ret"))
+(check-false (regexp-match? #rx"movaps|sub     rsp" (sysv "in: q.p" "pxor xmm6, xmm6" "movdqu xmmword ptr [q.p], xmm6" "ret")))
+(check-false (regexp-match? #rx"movaps|sub     rsp" (w64 "in: q.p" "pxor xmm5, xmm5" "movdqu xmmword ptr [q.p], xmm5" "ret")))
+;;   a wider view of the register is the same register; VEX code is saved with a VEX move,
+;;   after the vzeroupper (which keeps the low halves)
+(check-regexp-match #rx"sub     rsp, 40\n +vmovaps xmmword ptr \\[rsp \\+ 0\\], xmm7\n +vmovaps xmmword ptr \\[rsp \\+ 16\\], xmm15\n.*vzeroupper\n +vmovaps xmm7, xmmword ptr \\[rsp \\+ 0\\]\n +vmovaps xmm15, xmmword ptr \\[rsp \\+ 16\\]\n +add     rsp, 40\n"
+                    (w64 "in: q.p" "vpxor ymm7, ymm7, ymm7" "vpxor ymm15, ymm15, ymm15" "vmovdqu ymmword ptr [q.p], ymm7" "vmovdqu ymmword ptr [q.p + 32], ymm15" "ret"))
+;;   xmm16-xmm31 and the mask registers are a call's to change: nothing to save
+(check-false (regexp-match? #rx"vmovaps|sub     rsp" (w64 "in: q.p" ".simd avx512" "vpxorq zmm20, zmm20, zmm20" "vmovdqu64 zmmword ptr [q.p], zmm20" "ret")))
+;;   .save none saves none of them, and says so
+(let ([r (allocate-fn (findf fn? (parse-string (fn-src "in: q.p" ".save none" "pxor xmm6, xmm6" "movdqu xmmword ptr [q.p], xmm6" "ret") 'test)) (x86-abi 'win64))])
+  (check-equal? (cats r) '(callee-saved-not-restored)))
+;;   the saves come above the .frame area and the spill slots
+(check-regexp-match #rx"sub     rsp, 56\n +movaps  xmmword ptr \\[rsp \\+ 32\\], xmm6\n +movdqu xmmword ptr \\[rsp \\+ 8\\], xmm6\n"
+                    (w64 "in: q.p" ".frame 24" "movdqu xmmword ptr [rsp + 8], xmm6" "pxor xmm6, xmm6" "movdqu xmmword ptr [q.p], xmm6" "ret"))
+;;   a function that calls keeps the callee's shadow space at the bottom of its frame: the
+;;   .frame area starts above it
+(let ([t (w64 "in: q.p" ".frame 16" "mov qword ptr [rsp + 8], q.p" ".call g(q.p)" "mov q.p, qword ptr [rsp + 8]" "mov qword ptr [q.p], q.p" "ret")]
+      [u (sysv "in: q.p" ".frame 16" "mov qword ptr [rsp + 8], q.p" ".call g(q.p)" "mov q.p, qword ptr [rsp + 8]" "mov qword ptr [q.p], q.p" "ret")])
+  (check-regexp-match #rx"sub     rsp, 56\n +mov qword ptr \\[rsp \\+ 40\\], rcx\n +call    g@PLT\n +mov rcx, qword ptr \\[rsp \\+ 40\\]\n" t)
+  (check-regexp-match #rx"sub     rsp, 24\n +mov qword ptr \\[rsp \\+ 8\\], rdi\n +call    g@PLT\n +mov [a-z0-9]+, qword ptr \\[rsp \\+ 8\\]\n" u))
+;;   no frame of its own: the shadow space alone, and rsp aligned at the call
+(check-regexp-match #rx"f:\n +sub     rsp, 40\n +call    g@PLT\n +add     rsp, 40\n +ret\n" (w64 "in: q.p" ".call g(q.p)" "ret"))
+(check-regexp-match #rx"f:\n +sub     rsp, 8\n +call    g@PLT\n +add     rsp, 8\n +ret\n" (sysv "in: q.p" ".call g(q.p)" "ret"))
+;;   a body that moves rsp with lea keeps the amount it wrote (the ELF variant: the unwind
+;;   data of coff refuses a body that moves rsp)
+(check-regexp-match #rx"sub rsp, 0x18\n +lea rsp, \\[rsp \\+ 24\\]\n +call    g@PLT\n"
+                    (w64 "in: q.p" "sub rsp, 24" "lea rsp, [rsp + 24]" ".call g(q.p)" "ret"))
+;;   a call below the entry depth has no shadow space under it (what the body pushed is there)
+(check-regexp-match #rx"call g: rsp is 16 bytes below its value at entry at this call, and the 32 bytes of shadow space"
+                    (w64 "in: q.p" "push q.p" "push q.p" "call g" "pop q.p" "pop q.p" "ret"))
+(check-false (regexp-match? #rx"^x86-" (sysv "in: q.p" "push q.p" "push q.p" "call g" "pop q.p" "pop q.p" "ret")))
+;;   a leaf keeps its .frame area at rsp
+(check-regexp-match #rx"mov qword ptr \\[rsp \\+ 8\\], rcx\n" (w64 "in: q.p" ".frame 16" "mov qword ptr [rsp + 8], q.p" "mov qword ptr [q.p], q.p" "ret"))
+;;   rsp as a value is then not the address of the area; lea is
+(check-regexp-match #rx"mov q.t, rsp: rsp is not the address of the .frame area in a function that calls \\(the 32 bytes of shadow space"
+                    (w64 "in: q.p" ".frame 16" "mov q.t, rsp" ".call g(q.t)" "ret"))
+(check-regexp-match #rx"lea rcx, \\[rsp \\+ 32\\]\n +call    g@PLT\n" (w64 "in: q.p" ".frame 16" "lea q.t, [rsp]" ".call g(q.t)" "ret"))
+(check-false (regexp-match? #rx"^x86-" (sysv "in: q.p" ".frame 16" "mov q.t, rsp" ".call g(q.t)" "ret")))
+;;   the allocator's spill slots move with it (twenty values live across the call)
+(let* ([body (append (for/list ([i 20]) (format "mov q.v~a, qword ptr [q.p + ~a]" i (* 8 i)))
+                     (list "mov q.s, q.p" ".call g(q.p)")
+                     (for/list ([i 20]) (format "mov qword ptr [q.s + ~a], q.v~a" (* 8 i) i))
+                     (list "ret"))]
+       [t (apply w64 "in: q.p" body)])
+  (check-false (regexp-match? #rx"^x86-" t) t)
+  ;; no slot inside the 32 bytes that belong to g
+  (check-true (pair? (regexp-match* #rx"\\[rsp \\+ ([0-9]+)\\]" t)))
+  (check-true (for/and ([m (regexp-match* #rx"\\[rsp \\+ ([0-9]+)\\]" t #:match-select cadr)]) (>= (string->number m) 32)) t))
+;;   .call takes the convention's four register arguments
+(check-regexp-match #rx"[.]call takes at most 4 register arguments" (w64 "in: q.p" ".call g(q.p, q.p, q.p, q.p, q.p)" "ret"))
+(check-regexp-match #rx"mov r9, [a-z0-9]+\n +call    g@PLT\n|mov r9, " (w64 "in: q.p" ".call g(q.p, q.p, q.p, q.p)" "ret"))
+;;   a call keeps the low 128 bits of xmm6-xmm15 only: a wider value does not stay in a
+;;   register across it, a 128-bit one in a function of 128-bit values does
+(let ([wide (allocate-fn (findf fn? (parse-string (fn-src "in: q.p" "mov q.s, q.p" "vmovdqu ymm.a, ymmword ptr [q.p]" ".call g(q.p)" "vmovdqu ymmword ptr [q.s], ymm.a" "ret") 'test)) (x86-abi 'win64))]
+      [narrow (allocate-fn (findf fn? (parse-string (fn-src "in: q.p" "mov q.s, q.p" "movdqu xmm.a, xmmword ptr [q.p]" ".call g(q.p)" "movdqu xmmword ptr [q.s], xmm.a" "ret") 'test)) (x86-abi 'win64))]
+      [narrow-sysv (allocate-fn (findf fn? (parse-string (fn-src "in: q.p" "mov q.s, q.p" "movdqu xmm.a, xmmword ptr [q.p]" ".call g(q.p)" "movdqu xmmword ptr [q.s], xmm.a" "ret") 'test)) (x86-abi 'sysv))])
+  (check-equal? (map car (alloc-result-spills wide)) '(a))
+  (check-equal? (alloc-result-spills narrow) '())
+  (check-not-false (memq (mapping-ref narrow 'a) '(xmm6 xmm7 xmm8 xmm9 xmm10 xmm11 xmm12 xmm13 xmm14 xmm15)))
+  (check-equal? (map car (alloc-result-spills narrow-sysv)) '(a)))
+;;   a frame of a page or more needs a stack probe there
+(check-regexp-match #rx"the prologue moves rsp by [0-9]+ bytes, and the calling convention win64 needs a stack probe from 4096 bytes on"
+                    (w64 "in: q.p" ".frame 4096" "mov qword ptr [rsp + 4088], q.p" "ret"))
+(check-false (regexp-match? #rx"^x86-" (w64 "in: q.p" ".frame 4000" "mov qword ptr [rsp + 3992], q.p" "ret")))
+(check-false (regexp-match? #rx"^x86-" (sysv "in: q.p" ".frame 4096" "mov qword ptr [rsp + 4088], q.p" "ret")))
+;;   reading a register the convention has no argument in is what it was: rdi is callee-saved here
+(let ([r (allocate-fn (findf fn? (parse-string (fn-src "in: q.p" "mov qword ptr [q.p], rdi" "ret") 'test)) (x86-abi 'win64))])
+  (check-equal? (cats r) '(callee-saved-entry-read)))
+;;   the object format: coff has its own symbol and section directives, no @PLT, no .size, and
+;;   describes the prologue for the unwinder
+(define (coff sig . body) (emitted/variant (apply fn-src sig body) 'win64 'coff))
+(let ([t (coff "in: q.p" ".frame 16" "mov rbx, q.p" "pxor xmm6, xmm6" "mov qword ptr [rsp + 8], rbx" ".call g(q.p)" "ret")])
+  (check-regexp-match #rx"#if defined\\(__x86_64__\\) && defined\\(_WIN32\\)\n" t)
+  (check-regexp-match #px" +[.]def    f\n +[.]scl    2\n +[.]type   32\n +[.]endef\n +[.]globl  f\n +[.]p2align 5\nf:\n +[.]seh_proc f\n +push    rbx\n +[.]seh_pushreg rbx\n +sub     rsp, ([0-9]+)\n +[.]seh_stackalloc \\1\n +movaps  xmmword ptr \\[rsp \\+ 48\\], xmm6\n +[.]seh_savexmm xmm6, 48\n +[.]seh_endprologue\n" t)
+  (check-regexp-match #rx"call    g\n" t)
+  (check-regexp-match #rx"ret\n +[.]seh_endproc\n\n#endif" t)
+  (check-false (regexp-match? #rx"@PLT|[.]size|@function|GNU-stack" t)))
+;;   a function that pushes nothing and allocates nothing is a leaf: no unwind data
+(check-false (regexp-match? #rx"seh_" (coff "in: q.p" "mov qword ptr [q.p], q.p" "ret")))
+;;   not exported: a static symbol
+(check-regexp-match #rx"[.]def    f\n +[.]scl    3\n +[.]type   32\n +[.]endef\n +[.]p2align 5\nf:\n"
+                    (emitted/variant ".function f (\n  in: q.p\n)\n  ret\n.end" 'win64 'coff))
+;;   constants go to .rdata
+(let ([o (open-output-string)])
+  (emit-module (parse-string ".rodata t align=64\n  .quad 1\n.end" 'test) o #:abi (x86-abi 'win64) #:format (x86-format 'coff))
+  (check-regexp-match #rx" +[.]section [.]rdata,\"dr\"\n +[.]p2align 6\nt:\n" (get-output-string o)))
+;;   the unwind data describes one frame: a body that moves rsp is refused in that format, not in the other
+(check-regexp-match #rx"x86-emit: f: line 4: push rax: the body moves rsp, and the unwind information of the object format coff describes one frame"
+                    (coff "in: q.p" "push rax" "pop rax" "ret"))
+(check-false (regexp-match? #rx"^x86-" (w64 "in: q.p" "push rax" "pop rax" "ret")))
+;;   what the emitter refuses is a diagnosis of the input, raised like the allocator's with a
+;;   record of its own
+(for ([c (list (list 'win64 'coff 'unwind-frame (fn-src "in: q.p" "push rax" "pop rax" "ret"))
+               (list 'win64 'elf 'frame-limit (fn-src "in: q.p" ".frame 4096" "mov qword ptr [rsp + 4088], q.p" "ret")))])
+  (define r (allocate-fn (findf fn? (parse-string (cadddr c) 'test)) (x86-abi (car c))))
+  (define e (with-handlers ([exn:fail? values])
+              (emit-module (list (alloc-result-fn r)) (open-output-string) #:abi (x86-abi (car c)) #:format (x86-format (cadr c)))))
+  (check-true (exn:fail:x86-alloc? e) (format "~a" (caddr c)))
+  (when (exn:fail:x86-alloc? e)
+    (check-equal? (diagnostic-category (exn:fail:x86-alloc-diagnostic e)) (caddr c))
+    (check-equal? (diagnostic-level (exn:fail:x86-alloc-diagnostic e)) 'error)
+    (check-equal? (diagnostic-fn (exn:fail:x86-alloc-diagnostic e)) 'f)))
+;;   the convention and the format are independent: sysv in coff is emitted as well
+(check-regexp-match #rx"[.]seh_proc f\n +push    rbx\n +[.]seh_pushreg rbx\n +[.]seh_endprologue\n +mov rbx, rdi\n"
+                    (emitted/variant (fn-src "in: q.p" "mov rbx, q.p" "mov qword ptr [q.p], rbx" "ret") 'sysv 'coff))
+;;   several variants in one output: #if, #elif, one #endif; two under one condition are refused
+(let* ([src (fn-src "in: q.p" "mov qword ptr [q.p], q.p" "ret")]
+       [variant (lambda (a f) (list (list (alloc-result-fn (allocate-fn (findf fn? (parse-string src 'test)) (x86-abi a)))) (x86-abi a) (x86-format f)))]
+       [o (open-output-string)])
+  (emit-variants (list (variant 'sysv 'elf) (variant 'win64 'coff)) o)
+  (check-regexp-match #rx"^/[*][^\n]*[*]/\n#if defined\\(__x86_64__\\) && defined\\(__ELF__\\)\n.*mov qword ptr \\[rdi\\], rdi\n.*GNU-stack[^\n]*\n#elif defined\\(__x86_64__\\) && defined\\(_WIN32\\)\n.*mov qword ptr \\[rcx\\], rcx\n.*\n#endif /[*] \\(defined\\(__x86_64__\\) && defined\\(__ELF__\\)\\) \\|\\| \\(defined\\(__x86_64__\\) && defined\\(_WIN32\\)\\) [*]/\n$"
+                      (get-output-string o))
+  (check-exn #rx"two variants are under the condition defined\\(__x86_64__\\) && defined\\(__ELF__\\)"
+             (lambda () (emit-variants (list (variant 'sysv 'elf) (variant 'win64 'elf)) (open-output-string)))))
+(check-exn #rx"unknown object format macho \\(known: \\(elf coff\\)\\)" (lambda () (x86-format 'macho)))
+;;   a description of a convention or a format that cannot be honoured is refused when it is read
+(check-true (abi? (datum->abi win64-datum)))
+(check-equal? (datum->abi win64-datum) (x86-abi 'win64))
+(for ([c (list (list (with-field win64-datum 'vec-args 'xmm0 'xmm1) #rx"arg-slots: shared, and there are 4 integer and 2 vector argument registers")
+               (list (with-field win64-datum 'arg-slots 'positional) #rx"arg-slots: expected separate or shared")
+               (list (with-field win64-datum 'stack-args 'yes) #rx"stack-args: expected #t or #f")
+               (list (with-field win64-datum 'vec-values 'by-reference) #rx"vec-values: expected vector or scalar")
+               (list (cons 'win64 (filter (lambda (e) (not (eq? (car e) 'vec-values))) (cdr win64-datum))) #rx"win64: missing field vec-values")
+               (list (with-field win64-datum 'shadow-space 12) #rx"shadow-space: expected a multiple of 8")
+               (list (with-field win64-datum 'callee-saved-vector-bits #f) #rx"callee-saved-vector-bits: xmm6 is callee-saved, and the emitter saves 128 bits of a vector register, not none")
+               (list (with-field win64-datum 'callee-saved-vector-bits 256) #rx"the emitter saves 128 bits of a vector register, not 256")
+               (list (with-field sysv-datum 'callee-saved-vector-bits 128) #rx"callee-saved-vector-bits: 128 given, and no vector register is callee-saved")
+               (list (with-field win64-datum 'unprobed-frame-limit 0) #rx"unprobed-frame-limit: expected a number of bytes or #f")
+               (list (cons 'win64 (for/list ([e (cdr win64-datum)])
+                                    (case (car e) [(caller-saved) (remq 'xmm16 e)] [(callee-saved) (append e '(xmm16))] [else e])))
+                     #rx"callee-saved: xmm16 needs an EVEX encoding; only xmm0-xmm15 can be callee-saved")
+               (list (cons 'win64 (for/list ([e (cdr win64-datum)])
+                                    (case (car e) [(caller-saved) (remq 'k1 e)] [(callee-saved) (append e '(k1))] [else e])))
+                     #rx"callee-saved: k1 is a mask register")
+               (list (cons 'win64 (for/list ([e (cdr win64-datum)]) (if (eq? (car e) 'callee-saved) (remq 'xmm9 e) e))) #rx"xmm9 is neither callee-saved nor caller-saved")
+               (list (cons 'win64 (filter (lambda (e) (not (eq? (car e) 'shadow-space))) (cdr win64-datum))) #rx"win64: missing field shadow-space"))])
+  (check-exn (cadr c) (lambda () (datum->abi (car c))) (format "~a" (cadr c))))
+(define coff-datum
+  '(coff (guard "defined(_WIN32)") (export-symbol ".globl {name}") (local-symbol) (function-end) (rodata-section ".section .rdata,\"dr\"")
+         (call-suffix "") (trailer) (unwind seh) (assembler-target "x86_64-pc-windows-gnu")))
+(check-true (object-format? (datum->object-format coff-datum)))
+(for ([c (list (list (append coff-datum '((section-align 64))) #rx"coff: unknown field section-align")
+               (list (cons 'coff (filter (lambda (e) (not (eq? (car e) 'unwind))) (cdr coff-datum))) #rx"coff: missing field unwind")
+               (list (with-field coff-datum 'unwind 'dwarf) #rx"unwind: expected none or seh")
+               (list (with-field coff-datum 'assembler-target "x86_64 -Wl,x") #rx"assembler-target: expected a target triple")
+               (list (with-field coff-datum 'guard "1 */ x") #rx"guard: [*]/ would end the comment")
+               (list (with-field coff-datum 'guard) #rx"guard: expected a preprocessor condition")
+               (list (with-field coff-datum 'export-symbol ".globl {name}\n.evil") #rx"export-symbol: expected strings without a line break")
+               (list (with-field coff-datum 'rodata-section) #rx"rodata-section: expected one directive")
+               (list '(coff guard) #rx"expected \\(NAME \\(FIELD VALUE"))])
+  (check-exn (cadr c) (lambda () (datum->object-format (car c))) (format "~a" (cadr c))))
+;;   the driver: --format and --also pick from the two data files
+(let ([src (make-temporary-file "rktasm-x86-variants-~a.asm")] [out (make-temporary-file "rktasm-x86-variants-~a.S")])
+  (call-with-output-file src #:exists 'truncate
+    (lambda (o) (display ".function f export (\n  in: q.p\n)\n  mov rdi, q.p\n  mov qword ptr [q.p], rdi\n  ret\n.end\n" o)))
+  (let ([r (run-driver "--also" "win64:coff" "-o" (path->string out) (path->string src))])
+    (check-true (car r) (cdr r))
+    (define t (call-with-input-file out port->string))
+    (check-regexp-match #rx"#if defined\\(__x86_64__\\) && defined\\(__ELF__\\)\n.*#elif defined\\(__x86_64__\\) && defined\\(_WIN32\\)\n.*[.]seh_pushreg rdi\n" t)
+    ;; a record about one variant says which
+    (check-regexp-match #rx"^\\[sysv\\] [^\n]*suspicious: [^\n]*undeclared-argument-read|^$" (cdr r)))
+  (let ([r (run-driver "--abi" "win64" "--format" "elf" "-o" (path->string out) (path->string src))])
+    (check-true (car r) (cdr r))
+    (define t (call-with-input-file out port->string))
+    (check-regexp-match #rx"#if defined\\(__x86_64__\\) && defined\\(__ELF__\\)\n.*push    rdi\n.*[.]size   f, [.]-f\n" t)
+    (check-false (regexp-match? #rx"seh_|#elif" t)))
+  (check-regexp-match #rx"unknown object format pe" (cdr (run-driver "--format" "pe" (path->string src))))
+  (check-regexp-match #rx"unknown calling convention ms" (cdr (run-driver "--also" "ms:coff" (path->string src))))
+  (check-regexp-match #rx"--also: expected ABI:FORMAT, got win64" (cdr (run-driver "--also" "win64" (path->string src))))
+  ;; a refusal of the emitter is printed as an error of the input, not as a defect of the program
+  (let ([r (run-driver "--also" "win64:elf" (path->string src))])
+    (check-false (car r))
+    (check-regexp-match #rx": error: x86-emit: two variants are under the condition" (cdr r))
+    (check-false (regexp-match? #rx"internal error" (cdr r))))
+  (let ([src2 (make-temporary-file "rktasm-x86-refusal-~a.asm")])
+    (call-with-output-file src2 #:exists 'truncate
+      (lambda (o) (display ".function f export (\n  in: q.p\n)\n  push rax\n  pop rax\n  ret\n.end\n.function g export (\n  in: q.p\n)\n  .frame 4096\n  mov qword ptr [rsp + 8], q.p\n  ret\n.end\n" o)))
+    (let ([r (run-driver "--abi" "win64" "--format" "coff" (path->string src2))])
+      (check-false (car r))
+      (check-regexp-match #rx": error: x86-emit: f: line 4: push rax: the body moves rsp, and the unwind information of the object format coff" (cdr r))
+      (check-false (regexp-match? #rx"internal error" (cdr r))))
+    ;; the action for a category in the variants of one convention only
+    (call-with-output-file src2 #:exists 'truncate
+      (lambda (o) (display ".function f export (\n  in: q.a, q.b, rdx\n  out: rax\n)\n  mulx rax, q.t, q.a\n  ret\n.end\n" o)))
+    (let ([r (run-driver "--also" "win64:coff" "--suspicious-default" "error" "-o" (path->string out) (path->string src2))])
+      (check-false (car r))
+      (check-regexp-match #rx"^\\[win64\\] [^\n]*: error: line 1: f: \\[physical-argument-moved\\] in: rdx is argument 3, which the calling convention win64 passes in r8: it is moved to rdx at the entry[^\n]*\n1 error\\(s\\)\n$" (cdr r)))
+    (let ([r (run-driver "--also" "win64:coff" "--suspicious-default" "error" "--suspicious-in" "win64:physical-argument-moved=report" "-o" (path->string out) (path->string src2))])
+      (check-true (car r) (cdr r))
+      (check-regexp-match #rx"^\\[win64\\] [^\n]*: suspicious: line 1: f: \\[physical-argument-moved\\][^\n]*\n$" (cdr r))
+      (check-regexp-match #rx"#elif defined\\(__x86_64__\\) && defined\\(_WIN32\\)\n.*f:\n +mov rdx, r8\n +mulx rax, [a-z0-9]+, rcx\n" (call-with-input-file out port->string)))
+    (check-regexp-match #rx"--suspicious-in win64:physical-argument-moved=report: no variant of the output has the calling convention win64"
+                        (cdr (run-driver "--suspicious-in" "win64:physical-argument-moved=report" (path->string src2))))
+    (check-regexp-match #rx"--suspicious-in: expected ABI:CATEGORY=ACTION" (cdr (run-driver "--suspicious-in" "physical-argument-moved=report" (path->string src2))))
+    ;; --roundtrip: every variant, with the prologue and the epilogue of its convention (the
+    ;; saves of xmm6 and rbx here); a variant this machine cannot assemble is "NOT CHECKED"
+    ;; with exit status 4, never OK
+    (call-with-output-file src2 #:exists 'truncate
+      (lambda (o) (display ".function f export (\n  in: q.p\n)\n  pxor xmm6, xmm6\n  movdqu xmmword ptr [q.p], xmm6\n  mov rbx, q.p\n  xchg rbx, q.p\n  mov qword ptr [q.p], rbx\n  ret\n.end\n" o)))
+    (let ([r (run-driver "--also" "win64:coff" "--roundtrip" "-o" (path->string out) (path->string src2))])
+      (define lines (filter (lambda (l) (regexp-match? #rx"^roundtrip: " l)) (string-split (cdr r) "\n")))
+      (check-equal? (length lines) 2 (cdr r))
+      (check-false (regexp-match? #rx"MISMATCH|rejected" (cdr r)) (cdr r))
+      (for ([l lines] [which '("sysv/elf" "win64/coff")])
+        (check-regexp-match (regexp (format "^roundtrip: \\[~a\\] (OK \\([0-9]+ instructions assembled and read back\\)|NOT CHECKED: .*)$" which)) l))
+      (check-equal? (car r) (not (regexp-match? #rx"NOT CHECKED" (cdr r))) (cdr r))
+      ;; where both were checked: the win64 variant has the three instructions that save and
+      ;; the three that restore, and they were compared, not left out
+      (when (car r)
+        (check-equal? (map (lambda (l) (string->number (cadr (regexp-match #rx"OK \\(([0-9]+) " l)))) lines) '(7 11))))   ; xchg counts as padding on both sides
+    (let ([r (run-driver "--abi" "win64" "--format" "elf" "--roundtrip" "-o" (path->string out) (path->string src2))])
+      (check-regexp-match #rx"^roundtrip: (OK \\(11 instructions assembled and read back\\)|NOT CHECKED: [^\n]*)\n$" (cdr r)))
+    (delete-file src2))
+  (delete-file src) (delete-file out))
+(displayln "alloc-tests: win64 and coff checks passed")
 
 (unless (zero? failures)
   (eprintf "alloc-tests: ~a check(s) FAILED\n" failures)

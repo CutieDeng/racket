@@ -528,7 +528,7 @@ static void sha512_3(const unsigned char *m1,intptr_t l1,const unsigned char *m2
 }
 
 
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
 /* ---------------- x86-64 path: radix-2^64 field on the rktasm/x86 kernels ----------------
    Four 64-bit limbs, loosely reduced (below 2^256), multiplied and squared by fe64_mul_x86 /
    fe64_sqr_x86 (MULX/ADX, rktcrypto_x25519_x86.S); the point operations are the ed25519_*_x86
@@ -737,7 +737,7 @@ static int ed25519_verify_x86(const unsigned char sig[64],const unsigned char *m
 #endif
 
 int rktcrypto_ed25519_pubkey(unsigned char pk[32],const unsigned char seed[32]){
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
   if(ed25519_x86_ready()) return ed25519_pubkey_x86(pk,seed);
 #endif
   unsigned char h[64]; ge A,B; fe d2;
@@ -752,7 +752,7 @@ int rktcrypto_ed25519_pubkey(unsigned char pk[32],const unsigned char seed[32]){
 static int ed25519_sign_core(unsigned char sig[64],const unsigned char *msg,intptr_t msglen,
                              const unsigned char seed[32],const unsigned char *pk_in){
   unsigned char h[64],rr[64],k[64],pk[32],a[32]; ge R,A,B; fe d2;
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
   if(ed25519_x86_ready()) return ed25519_sign_x86(sig,msg,msglen,seed,pk_in);
 #endif
   sha512_3(seed,32,0,0,0,0,h);
@@ -799,7 +799,7 @@ int rktcrypto_ed25519_verify(const unsigned char sig[64],
       0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x10};
     int j,lt=0; for(j=31;j>=0;j--){ if(sig[32+j]!=L[j]){ lt=sig[32+j]<L[j]; break; } }
     if(!lt) return 0; }               /* S >= L (or S == L) */
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
   if(ed25519_x86_ready()) return ed25519_verify_x86(sig,msg,msglen,pk);
 #endif
   curve_d2(d2); ge_base(&B);

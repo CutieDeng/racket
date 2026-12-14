@@ -318,4 +318,363 @@ rktcrypto_poly1305_blocks_sse2:
         .size   rktcrypto_poly1305_blocks_sse2, .-rktcrypto_poly1305_blocks_sse2
 
         .section .note.GNU-stack,"",@progbits
-#endif /* defined(__x86_64__) && defined(__ELF__) */
+#elif defined(__x86_64__) && defined(_WIN32)
+        .intel_syntax noprefix
+        .text
+
+        .section .rdata,"dr"
+        .p2align 4
+poly1305_sse2_consts:
+        .quad 0x3ffffff, 0x3ffffff
+        .quad 0x1000000, 0x1000000
+        .text
+
+        .def    rktcrypto_poly1305_blocks_sse2
+        .scl    2
+        .type   32
+        .endef
+        .globl  rktcrypto_poly1305_blocks_sse2
+        .p2align 5
+rktcrypto_poly1305_blocks_sse2:
+        .seh_proc rktcrypto_poly1305_blocks_sse2
+        push    rsi
+        .seh_pushreg rsi
+        sub     rsp, 160
+        .seh_stackalloc 160
+        movaps  xmmword ptr [rsp + 0], xmm6
+        .seh_savexmm xmm6, 0
+        movaps  xmmword ptr [rsp + 16], xmm7
+        .seh_savexmm xmm7, 16
+        movaps  xmmword ptr [rsp + 32], xmm8
+        .seh_savexmm xmm8, 32
+        movaps  xmmword ptr [rsp + 48], xmm9
+        .seh_savexmm xmm9, 48
+        movaps  xmmword ptr [rsp + 64], xmm10
+        .seh_savexmm xmm10, 64
+        movaps  xmmword ptr [rsp + 80], xmm11
+        .seh_savexmm xmm11, 80
+        movaps  xmmword ptr [rsp + 96], xmm12
+        .seh_savexmm xmm12, 96
+        movaps  xmmword ptr [rsp + 112], xmm13
+        .seh_savexmm xmm13, 112
+        movaps  xmmword ptr [rsp + 128], xmm14
+        .seh_savexmm xmm14, 128
+        movaps  xmmword ptr [rsp + 144], xmm15
+        .seh_savexmm xmm15, 144
+        .seh_endprologue
+        movq xmm10, qword ptr [rcx]
+        movq xmm9, qword ptr [rcx + 8]
+        movq xmm8, qword ptr [rcx + 16]
+        movq xmm7, qword ptr [rcx + 24]
+        movq xmm6, qword ptr [rcx + 32]
+        pxor xmm15, xmm15
+        pxor xmm14, xmm14
+        pxor xmm13, xmm13
+        pxor xmm12, xmm12
+        pxor xmm1, xmm1
+        xor rsi, rsi
+        cmp r9, 0x1
+        jne .Lrktcrypto_poly1305_blocks_sse2_grp
+        mov rsi, 0x90
+.Lrktcrypto_poly1305_blocks_sse2_grp:
+        movdqu xmm3, xmmword ptr [r8]
+        movdqu xmm0, xmmword ptr [r8 + 16]
+        movdqa xmm2, xmm3
+        punpcklqdq xmm3, xmm0
+        punpckhqdq xmm2, xmm0
+        movdqa xmm0, xmm3
+        pand xmm0, xmmword ptr [rip + poly1305_sse2_consts]
+        paddq xmm10, xmm0
+        movdqa xmm0, xmm3
+        psrlq xmm0, 0x1a
+        pand xmm0, xmmword ptr [rip + poly1305_sse2_consts]
+        paddq xmm9, xmm0
+        psrlq xmm3, 0x34
+        movdqa xmm0, xmm2
+        psllq xmm0, 0xc
+        por xmm3, xmm0
+        pand xmm3, xmmword ptr [rip + poly1305_sse2_consts]
+        paddq xmm8, xmm3
+        movdqa xmm0, xmm2
+        psrlq xmm0, 0xe
+        pand xmm0, xmmword ptr [rip + poly1305_sse2_consts]
+        paddq xmm7, xmm0
+        psrlq xmm2, 0x28
+        por xmm2, xmmword ptr [rip + poly1305_sse2_consts + 16]
+        paddq xmm6, xmm2
+        lea rax, [rdx + rsi]
+        movdqa xmm11, xmm10
+        pmuludq xmm11, xmmword ptr [rax]
+        movdqa xmm0, xmm9
+        pmuludq xmm0, xmmword ptr [rax + 128]
+        paddq xmm11, xmm0
+        movdqa xmm0, xmm8
+        pmuludq xmm0, xmmword ptr [rax + 112]
+        paddq xmm11, xmm0
+        movdqa xmm0, xmm7
+        pmuludq xmm0, xmmword ptr [rax + 96]
+        paddq xmm11, xmm0
+        movdqa xmm0, xmm6
+        pmuludq xmm0, xmmword ptr [rax + 80]
+        paddq xmm11, xmm0
+        movdqa xmm5, xmm10
+        pmuludq xmm5, xmmword ptr [rax + 16]
+        movdqa xmm0, xmm9
+        pmuludq xmm0, xmmword ptr [rax]
+        paddq xmm5, xmm0
+        movdqa xmm0, xmm8
+        pmuludq xmm0, xmmword ptr [rax + 128]
+        paddq xmm5, xmm0
+        movdqa xmm0, xmm7
+        pmuludq xmm0, xmmword ptr [rax + 112]
+        paddq xmm5, xmm0
+        movdqa xmm0, xmm6
+        pmuludq xmm0, xmmword ptr [rax + 96]
+        paddq xmm5, xmm0
+        movdqa xmm4, xmm10
+        pmuludq xmm4, xmmword ptr [rax + 32]
+        movdqa xmm0, xmm9
+        pmuludq xmm0, xmmword ptr [rax + 16]
+        paddq xmm4, xmm0
+        movdqa xmm0, xmm8
+        pmuludq xmm0, xmmword ptr [rax]
+        paddq xmm4, xmm0
+        movdqa xmm0, xmm7
+        pmuludq xmm0, xmmword ptr [rax + 128]
+        paddq xmm4, xmm0
+        movdqa xmm0, xmm6
+        pmuludq xmm0, xmmword ptr [rax + 112]
+        paddq xmm4, xmm0
+        movdqa xmm3, xmm10
+        pmuludq xmm3, xmmword ptr [rax + 48]
+        movdqa xmm0, xmm9
+        pmuludq xmm0, xmmword ptr [rax + 32]
+        paddq xmm3, xmm0
+        movdqa xmm0, xmm8
+        pmuludq xmm0, xmmword ptr [rax + 16]
+        paddq xmm3, xmm0
+        movdqa xmm0, xmm7
+        pmuludq xmm0, xmmword ptr [rax]
+        paddq xmm3, xmm0
+        movdqa xmm0, xmm6
+        pmuludq xmm0, xmmword ptr [rax + 128]
+        paddq xmm3, xmm0
+        movdqa xmm2, xmm10
+        pmuludq xmm2, xmmword ptr [rax + 64]
+        movdqa xmm0, xmm9
+        pmuludq xmm0, xmmword ptr [rax + 48]
+        paddq xmm2, xmm0
+        movdqa xmm0, xmm8
+        pmuludq xmm0, xmmword ptr [rax + 32]
+        paddq xmm2, xmm0
+        movdqa xmm0, xmm7
+        pmuludq xmm0, xmmword ptr [rax + 16]
+        paddq xmm2, xmm0
+        movdqa xmm0, xmm6
+        pmuludq xmm0, xmmword ptr [rax]
+        paddq xmm2, xmm0
+        movdqa xmm0, xmm11
+        psrlq xmm0, 0x1a
+        pand xmm11, xmmword ptr [rip + poly1305_sse2_consts]
+        paddq xmm5, xmm0
+        movdqa xmm0, xmm5
+        psrlq xmm0, 0x1a
+        pand xmm5, xmmword ptr [rip + poly1305_sse2_consts]
+        paddq xmm4, xmm0
+        movdqa xmm0, xmm4
+        psrlq xmm0, 0x1a
+        pand xmm4, xmmword ptr [rip + poly1305_sse2_consts]
+        paddq xmm3, xmm0
+        movdqa xmm0, xmm3
+        psrlq xmm0, 0x1a
+        pand xmm3, xmmword ptr [rip + poly1305_sse2_consts]
+        paddq xmm2, xmm0
+        movdqa xmm6, xmm2
+        psrlq xmm6, 0x1a
+        pand xmm2, xmmword ptr [rip + poly1305_sse2_consts]
+        movdqa xmm0, xmm6
+        psllq xmm0, 0x2
+        paddq xmm6, xmm0
+        paddq xmm11, xmm6
+        movdqa xmm0, xmm11
+        psrlq xmm0, 0x1a
+        pand xmm11, xmmword ptr [rip + poly1305_sse2_consts]
+        paddq xmm5, xmm0
+        movdqa xmm10, xmm11
+        movdqa xmm9, xmm5
+        movdqa xmm8, xmm4
+        movdqa xmm7, xmm3
+        movdqa xmm6, xmm2
+        movdqu xmm3, xmmword ptr [r8 + 32]
+        movdqu xmm0, xmmword ptr [r8 + 48]
+        movdqa xmm2, xmm3
+        punpcklqdq xmm3, xmm0
+        punpckhqdq xmm2, xmm0
+        movdqa xmm0, xmm3
+        pand xmm0, xmmword ptr [rip + poly1305_sse2_consts]
+        paddq xmm15, xmm0
+        movdqa xmm0, xmm3
+        psrlq xmm0, 0x1a
+        pand xmm0, xmmword ptr [rip + poly1305_sse2_consts]
+        paddq xmm14, xmm0
+        psrlq xmm3, 0x34
+        movdqa xmm0, xmm2
+        psllq xmm0, 0xc
+        por xmm3, xmm0
+        pand xmm3, xmmword ptr [rip + poly1305_sse2_consts]
+        paddq xmm13, xmm3
+        movdqa xmm0, xmm2
+        psrlq xmm0, 0xe
+        pand xmm0, xmmword ptr [rip + poly1305_sse2_consts]
+        paddq xmm12, xmm0
+        psrlq xmm2, 0x28
+        por xmm2, xmmword ptr [rip + poly1305_sse2_consts + 16]
+        paddq xmm1, xmm2
+        lea rax, [rdx + rsi]
+        add rax, rsi
+        movdqa xmm11, xmm15
+        pmuludq xmm11, xmmword ptr [rax]
+        movdqa xmm0, xmm14
+        pmuludq xmm0, xmmword ptr [rax + 128]
+        paddq xmm11, xmm0
+        movdqa xmm0, xmm13
+        pmuludq xmm0, xmmword ptr [rax + 112]
+        paddq xmm11, xmm0
+        movdqa xmm0, xmm12
+        pmuludq xmm0, xmmword ptr [rax + 96]
+        paddq xmm11, xmm0
+        movdqa xmm0, xmm1
+        pmuludq xmm0, xmmword ptr [rax + 80]
+        paddq xmm11, xmm0
+        movdqa xmm5, xmm15
+        pmuludq xmm5, xmmword ptr [rax + 16]
+        movdqa xmm0, xmm14
+        pmuludq xmm0, xmmword ptr [rax]
+        paddq xmm5, xmm0
+        movdqa xmm0, xmm13
+        pmuludq xmm0, xmmword ptr [rax + 128]
+        paddq xmm5, xmm0
+        movdqa xmm0, xmm12
+        pmuludq xmm0, xmmword ptr [rax + 112]
+        paddq xmm5, xmm0
+        movdqa xmm0, xmm1
+        pmuludq xmm0, xmmword ptr [rax + 96]
+        paddq xmm5, xmm0
+        movdqa xmm4, xmm15
+        pmuludq xmm4, xmmword ptr [rax + 32]
+        movdqa xmm0, xmm14
+        pmuludq xmm0, xmmword ptr [rax + 16]
+        paddq xmm4, xmm0
+        movdqa xmm0, xmm13
+        pmuludq xmm0, xmmword ptr [rax]
+        paddq xmm4, xmm0
+        movdqa xmm0, xmm12
+        pmuludq xmm0, xmmword ptr [rax + 128]
+        paddq xmm4, xmm0
+        movdqa xmm0, xmm1
+        pmuludq xmm0, xmmword ptr [rax + 112]
+        paddq xmm4, xmm0
+        movdqa xmm3, xmm15
+        pmuludq xmm3, xmmword ptr [rax + 48]
+        movdqa xmm0, xmm14
+        pmuludq xmm0, xmmword ptr [rax + 32]
+        paddq xmm3, xmm0
+        movdqa xmm0, xmm13
+        pmuludq xmm0, xmmword ptr [rax + 16]
+        paddq xmm3, xmm0
+        movdqa xmm0, xmm12
+        pmuludq xmm0, xmmword ptr [rax]
+        paddq xmm3, xmm0
+        movdqa xmm0, xmm1
+        pmuludq xmm0, xmmword ptr [rax + 128]
+        paddq xmm3, xmm0
+        movdqa xmm2, xmm15
+        pmuludq xmm2, xmmword ptr [rax + 64]
+        movdqa xmm0, xmm14
+        pmuludq xmm0, xmmword ptr [rax + 48]
+        paddq xmm2, xmm0
+        movdqa xmm0, xmm13
+        pmuludq xmm0, xmmword ptr [rax + 32]
+        paddq xmm2, xmm0
+        movdqa xmm0, xmm12
+        pmuludq xmm0, xmmword ptr [rax + 16]
+        paddq xmm2, xmm0
+        movdqa xmm0, xmm1
+        pmuludq xmm0, xmmword ptr [rax]
+        paddq xmm2, xmm0
+        movdqa xmm0, xmm11
+        psrlq xmm0, 0x1a
+        pand xmm11, xmmword ptr [rip + poly1305_sse2_consts]
+        paddq xmm5, xmm0
+        movdqa xmm0, xmm5
+        psrlq xmm0, 0x1a
+        pand xmm5, xmmword ptr [rip + poly1305_sse2_consts]
+        paddq xmm4, xmm0
+        movdqa xmm0, xmm4
+        psrlq xmm0, 0x1a
+        pand xmm4, xmmword ptr [rip + poly1305_sse2_consts]
+        paddq xmm3, xmm0
+        movdqa xmm0, xmm3
+        psrlq xmm0, 0x1a
+        pand xmm3, xmmword ptr [rip + poly1305_sse2_consts]
+        paddq xmm2, xmm0
+        movdqa xmm1, xmm2
+        psrlq xmm1, 0x1a
+        pand xmm2, xmmword ptr [rip + poly1305_sse2_consts]
+        movdqa xmm0, xmm1
+        psllq xmm0, 0x2
+        paddq xmm1, xmm0
+        paddq xmm11, xmm1
+        movdqa xmm0, xmm11
+        psrlq xmm0, 0x1a
+        pand xmm11, xmmword ptr [rip + poly1305_sse2_consts]
+        paddq xmm5, xmm0
+        movdqa xmm15, xmm11
+        movdqa xmm14, xmm5
+        movdqa xmm13, xmm4
+        movdqa xmm12, xmm3
+        movdqa xmm1, xmm2
+        add r8, 0x40
+        sub r9, 0x1
+        jz .Lrktcrypto_poly1305_blocks_sse2_done
+        cmp r9, 0x1
+        jne .Lrktcrypto_poly1305_blocks_sse2_grp
+        mov rsi, 0x90
+        jmp .Lrktcrypto_poly1305_blocks_sse2_grp
+.Lrktcrypto_poly1305_blocks_sse2_done:
+        paddq xmm10, xmm15
+        pshufd xmm0, xmm10, 0x4e
+        paddq xmm10, xmm0
+        movq qword ptr [rcx], xmm10
+        paddq xmm9, xmm14
+        pshufd xmm0, xmm9, 0x4e
+        paddq xmm9, xmm0
+        movq qword ptr [rcx + 8], xmm9
+        paddq xmm8, xmm13
+        pshufd xmm0, xmm8, 0x4e
+        paddq xmm8, xmm0
+        movq qword ptr [rcx + 16], xmm8
+        paddq xmm7, xmm12
+        pshufd xmm0, xmm7, 0x4e
+        paddq xmm7, xmm0
+        movq qword ptr [rcx + 24], xmm7
+        paddq xmm6, xmm1
+        pshufd xmm0, xmm6, 0x4e
+        paddq xmm6, xmm0
+        movq qword ptr [rcx + 32], xmm6
+        movaps  xmm6, xmmword ptr [rsp + 0]
+        movaps  xmm7, xmmword ptr [rsp + 16]
+        movaps  xmm8, xmmword ptr [rsp + 32]
+        movaps  xmm9, xmmword ptr [rsp + 48]
+        movaps  xmm10, xmmword ptr [rsp + 64]
+        movaps  xmm11, xmmword ptr [rsp + 80]
+        movaps  xmm12, xmmword ptr [rsp + 96]
+        movaps  xmm13, xmmword ptr [rsp + 112]
+        movaps  xmm14, xmmword ptr [rsp + 128]
+        movaps  xmm15, xmmword ptr [rsp + 144]
+        add     rsp, 160
+        pop     rsi
+        ret
+        .seh_endproc
+
+#endif /* (defined(__x86_64__) && defined(__ELF__)) || (defined(__x86_64__) && defined(_WIN32)) */
