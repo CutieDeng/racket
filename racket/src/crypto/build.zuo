@@ -182,6 +182,9 @@
                                   (build-shell (string->shell zig-exe)
                                                "cc" "-target" (string->shell zig-triple)
                                                "-O3" "-fno-sanitize=undefined" "-fno-stack-protector"
+                                    ;; exported from the DLL that the library is linked into,
+                                    ;; so that `(ffi-lib #f)` finds the functions
+                                    (string->shell "-DRKTCRYPTO_EXTERN=extern __declspec(dllexport)")
                                                (string->shell (~a "-I" (at-source ".")))
                                                "-c" (string->shell src)
                                                "-o" (string->shell obj)))

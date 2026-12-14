@@ -687,9 +687,20 @@
                                           windows-libs
                                           (make-mingw-to-ms-link-libraries m (at-dir) config)))
                               (if msvc?
-                                  (config-merge config
-                                                'CFLAGS
-                                                "/LD")
+                                  ;; The `openssl` collection finds librktcrypto's functions
+                                  ;; with `(ffi-lib #f)`, which on Windows looks at the exports
+                                  ;; of the loaded modules. The objects carry export directives
+                                  ;; (see "../../crypto/build.zuo"); /WHOLEARCHIVE makes the
+                                  ;; linker read every one of them, referenced or not.
+                                  (let ([config (config-merge config 'CFLAGS "/LD")])
+                                    (if rktcrypto?
+                                        (config-merge config
+                                                      'LDFLAGS
+                                                      (build-shell "/link"
+                                                                   (string->shell
+                                                                    (~a "/WHOLEARCHIVE:"
+                                                                        (target->path librktcrypto.a)))))
+                                        config))
                                   (config-merge (config-merge config
                                                               'CFLAGS
                                                               "--shared")
