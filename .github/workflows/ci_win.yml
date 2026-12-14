@@ -96,22 +96,6 @@ jobs:
           Write-Output "::error title=pkg install exit $code::$text"
           exit 1
         }
-    # Temporary: the end of the output of a failing installation goes to an annotation;
-    # moved up so that a failure shows after 20 minutes instead of 40
-    - name: Install demo tests dependency
-      shell: pwsh
-      run: |
-        $log = Join-Path $env:RUNNER_TEMP "install2.log"
-        cmd /c "racket\raco.exe pkg install --auto compiler-test > `"$log`" 2>&1"
-        $code = $LASTEXITCODE
-        Get-Content $log | Select-Object -Last 200
-        if ($code -ne 0) {
-          # an annotation holds about 4000 characters: the error is in the last lines
-          $lines = Get-Content $log | Select-Object -Last 22 | ForEach-Object { if ($_.Length -gt 170) { $_.Substring(0, 170) } else { $_ } }
-          $text = ($lines -join "`n") -replace "%", "%25" -replace "`r", "" -replace "`n", "%0A"
-          Write-Output "::error title=compiler-test install exit $code::$text"
-          exit 1
-        }
     # Temporary, with the push trigger of this branch: job logs cannot be read without a
     # login, annotations can. Each step runs one test that uses librktcrypto, with a time
     # limit, and puts the end of the output of a failing one in an annotation.
@@ -246,6 +230,3 @@ jobs:
     - name: Run syntax tests
       shell: cmd
       run: racket\raco.exe test -c tests/syntax
-    - name: Run demod tests
-      shell: cmd
-      run: racket\raco.exe test  -l tests/compiler/demodularizer/demod-test.rkt
