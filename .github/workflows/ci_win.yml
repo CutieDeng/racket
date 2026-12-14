@@ -186,7 +186,18 @@ jobs:
           Write-Output "::notice title=$t::passed"
         }
         exit 0
+    # Temporary: the 3m job does not come back from tests/racket/test. This step runs the
+    # test with a limit of 30 minutes and puts the end of its output in an annotation.
+    - name: Diagnose tests/racket/test in 3m
+      if: matrix.mode == '3m'
+      continue-on-error: true
+      shell: cmd
+      run: |
+        call .\racket\src\worksp\msvcprep.bat x86_amd64
+        pwsh -NoProfile -File .github\workflows\diag-test.ps1
+        exit /b 0
     - name: Run tests/racket/test
+      timeout-minutes: 60
       shell: cmd
       run: |
         call .\racket\src\worksp\msvcprep.bat x86_amd64
