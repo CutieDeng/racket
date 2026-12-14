@@ -7,7 +7,9 @@ $p = Start-Process -FilePath "racket\racket.exe" -ArgumentList ".github\workflow
 $done = $p.WaitForExit(6 * 60 * 1000)
 if (-not $done) { taskkill /T /F /PID $p.Id | Out-Null }
 $state = if ($done) { "exit $($p.ExitCode)" } else { "killed after 6 minutes" }
-$lines = @(Get-Content $err -ErrorAction SilentlyContinue | Select-Object -Last 12) + @("--- stdout ---") + @(Get-Content $out -ErrorAction SilentlyContinue | Select-Object -Last 14)
+# what the converter of the hanging form answers for an invalid sequence
+$probe = & racket\racket.exe -e "(define c (bytes-open-converter (string #\U #\T #\F #\- #\8) (string #\u #\t #\f #\- #\8)))" -e "(write (and c (call-with-values (lambda () (bytes-convert c (bytes 255 255))) list)))" 2>&1 | Out-String
+$lines = @("probe: $probe") + @(Get-Content $err -ErrorAction SilentlyContinue | Select-Object -Last 12) + @("--- stdout ---") + @(Get-Content $out -ErrorAction SilentlyContinue | Select-Object -Last 14)
 $lines = $lines | ForEach-Object { if ($_.Length -gt 180) { $_.Substring(0, 180) } else { $_ } }
 $lines
 $text = ($lines -join "`n") -replace "%", "%25" -replace "`r", "" -replace "`n", "%0A"
